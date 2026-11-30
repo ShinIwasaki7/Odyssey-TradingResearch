@@ -32,7 +32,7 @@
 | [0026](0026-config-parser-rule-covers-whole-app.md) | 設定解析ライブラリの禁止範囲は `app` 配下全体（`app.config` を除く） | D01 §6 F5c |
 | [0027](0027-fs-parquet-json-artifacts.md) | 成果物保存はファイルシステムに Parquet（表）＋ JSON（manifest） | B-7 |
 | [0028](0028-argparse-cli.md) | CLI ライブラリは argparse | B-8 |
-| [0029](0029-swap-rollover-not-modeled-in-initial-version.md) | swap / rollover は初版で未計上とし結果に明記する | C-5 |
+| [0029](0029-swap-rollover-not-modeled-in-initial-version.md) | swap / rollover は初版で未計上とし結果に明記する（研究ポリシー第 6 版からは ADR-0047 で改める（提案）） | C-5 |
 | [0030](0030-sl-priority-on-intrabar-sl-tp-conflict.md) | 足内の SL/TP 競合は下位足で再帰的に解決し、観測不能な場合だけ SL 優先 | E-1 |
 | [0031](0031-opportunity-validity-spec-for-waiting-conditions.md) | 確認待ち中の条件は固定／継続要求に明示分類し `OpportunityValiditySpec` を必須にする | E-2 |
 | [0032](0032-opportunity-concurrency-spec-for-retrigger.md) | 再発火は常に新しい Opportunity を生成し `OpportunityConcurrencySpec` を必須にする | E-3 |
@@ -40,7 +40,7 @@
 | [0034](0034-review-rules-in-agents-md.md) | レビュー観点は AGENTS.md を正本とし両レーンで共有する | PR レビュー方針 §5 |
 | [0035](0035-quality-check-access-vs-strategy-selection-access.md) | 2024 年以降のデータの閲覧は品質確認と戦略選定に分け、品質確認の閲覧は必ず記録する | D11 §6 の 6-7a、D15 §2.2 の S1 |
 | [0036](0036-quality-check-permit-in-holdout-gate.md) | 2024 年以降のデータの品質確認の読み取りは、読み取りの関所の品質確認専用の許可を通す | D11 §6 の 6-7c、D15 §2.2 の S1 |
-| [0037](0037-revised-constraint-on-data-from-2024.md) | 2024-01-01 以降のデータは OANDA MT5 の 1 分足の取得と関所の下での封印の取り込みだけを許し、閲覧は引き続き禁止する（制約の改定文。第3項の 3〜5 は ADR-0045 で撤回（提案）） | D15 §2.2 の S2a（D15-2） |
+| [0037](0037-revised-constraint-on-data-from-2024.md) | 2024-01-01 以降のデータは OANDA MT5 の 1 分足の取得と関所の下での封印の取り込みだけを許し、閲覧は引き続き禁止する（制約の改定文。第3項の 3〜5 は ADR-0045 で撤回（提案）。第1項の 2 に 2024 年以降の取引条件の値を ADR-0046 で足す（提案）） | D15 §2.2 の S2a（D15-2） |
 | [0038](0038-sealed-classes-from-2024-replacing-adr-0014.md) | ADR-0014 を置き換える。新たに取得する OANDA MT5 の 1 分足の 2024-01-01 以降は封印の区分として取り込み、封印で始める | D15 §2.2 の S2a |
 | [0039](0039-mt5-route-replaces-d11-expansion-prerequisites.md) | OANDA MT5 の経路では、他の通貨へ広げる前提（D11 §9 の順 14）を、USDJPY と同じ最小の規則で置き換える（提案） | D17 §2.4 の A1（D17-2） |
 | [0040](0040-quality-check-permit-extended-to-research-raw-files.md) | 品質確認の許可の定義が覆ってよい範囲を、研究期間の原ファイルの確認の読み取りへ広げる（ADR-0036 第4項の追補。提案） | D17 §2.4 の A1（D17-12・D17-15） |
@@ -49,3 +49,6 @@
 | [0043](0043-ledger-and-routine-prs-merged-by-ci.md) | 台帳の行と、実行器が作る定型の PR は、CI の機械の検査で main に入れる（候補の固定の記録は除く。提案） | D23 §4.3・§4.4 の W1・W5（D23-14・D23-15、決定 144・145） |
 | [0044](0044-research-policy-v5-loss-side-judgement.md) | 研究ポリシー第 5 版で、過剰最適化を損失の側の判定で扱い、局面は表示・分析に使う（提案） | D23 §3（D23-1〜D23-12、決定 130〜142） |
 | [0045](0045-withdraw-outside-viewing-declaration.md) | 研究の外の相場の申告を無くす（ADR-0037 第3項の 3〜5 の改訂。提案） | D23 §4.4 の決定 150 による撤回（D23-20） |
+| [0046](0046-trading-condition-values-from-2024-sealed.md) | 2024-01-01 以降の日ごとに変わる取引条件の値は、封印と同じ扱いにする（ADR-0037 第1項の改訂。提案。番号は仮置き） | D28（PR #223）の D28-4・D28-5・D28-10・D28-11 |
+| [0047](0047-swap-accrual-revising-adr-0029.md) | スワップを、研究ポリシー第 6 版から、基準の取引の場の公開の値で計上する（ADR-0029 の改訂。提案。番号は仮置き） | D29（PR #224）の D29-1〜D29-13、D28-3 |
+| [0048](0048-execution-reconciliation-as-cost-measurement-channel.md) | 実際の約定との照合は、デモ口座で検証戦略 A・B だけを動かす費用の測定の専用の口とし、道具は研究のエンジンの外に置く（提案。番号は仮置き） | D28（PR #223）の D28-6・D28-7・仮置き 13 |
