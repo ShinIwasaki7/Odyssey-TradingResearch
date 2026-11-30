@@ -28,7 +28,7 @@
 | # | 提供者 | URL | 何が取れるか | さかのぼれる期間 | 形式 | 取得に要るもの | 利用条件 | 単位 | 確からしさ |
 |---|---|---|---|---|---|---|---|---|---|
 | 1 | OANDA 証券（東京サーバー）スワップポイントカレンダー | https://www.oanda.jp/fx/ty3/swap | 通貨ペアごとの買い・売り、日ごと。東京サーバー（裁量・スタンダード共通） | ページ本文は「2020年5月2日以降」と記載。ただし CSV の末尾の行は 2019-04-01 だった（下記 A-2 参照） | ウェブの表＋CSV | 登録なし（公開ページ。ログイン不要で読めた） | 専用の利用規約は見つからず【未確認】 | 「0.1Lot（10,000通貨）単位」、決済通貨（通貨ペアの右側）建て。円建てではない（ページ記載。例: EUR/GBP の値はポンド建て。値は省略） | 高（発行元の公式。ただしカレンダーの値が MT5 の実際の受け払いと一致するかは【未確認】） |
-| 1b | 同 CSV | https://storage.googleapis.com/oanda-prod-asne1-oj-jp-hp/downloads/swaps/Tokyo-mt4-and-mt5swaps.csv | 列は TradeDate, Symbol, SwapLong, SwapShort。約 40 ペアが 1 日ずつ並ぶ。ファイル名に mt4-and-mt5 とある | 最新 2026-11-27、末尾（最古側）で 2019-04-01 を確認（読んだのは先頭と末尾のみ。途中の抜けは【未確認】） | CSV（約 226 万文字） | 登録なし | 同上【未確認】 | ファイルには単位の記載なし。値の大きさ（AUD/JPY の買い・売り。値は省略）はページの「1 万通貨あたり」と整合する【推測】。一部の行は特別な値だった（値は省略。無効の日か実際の値かは不明）【未確認】 | 中〜高 |
+| 1b | 同 CSV | https://storage.googleapis.com/oanda-prod-asne1-oj-jp-hp/downloads/swaps/Tokyo-mt4-and-mt5swaps.csv | 列は TradeDate, Symbol, SwapLong, SwapShort。約 40 ペアが 1 日ずつ並ぶ。ファイル名に mt4-and-mt5 とある | 最新 2026-11-27、末尾（最古側）で 2019-04-01 を確認（読んだのは先頭と末尾のみ。途中の抜けは【未確認】） | CSV（約 226 万文字） | 登録なし | 同上【未確認】 | ファイルには単位の記載なし。（2024 年以降の値の性質の記述は伏せた） | 中〜高 |
 | 2 | OANDA 証券（NY サーバー）スワップポイントカレンダー | https://www.oanda.jp/fx/ny4/swap | 買い・売り、日ごと | 期間の記載なし【未確認】。CSV のリンクもページ内で見つからず【未確認】 | ウェブの表 | 登録なし | 【未確認】 | 10,000 通貨あたり、円建て表示（ZAR/JPY と HKD/JPY のみ 10 万通貨）（ページ記載。東京サーバーのページと円建て・決済通貨建ての扱いが異なる点に注意） | 中 |
 | 3 | OANDA 証券 マイページ（口座の持ち主の分） | https://help.oanda.jp/oanda/faq/show/228?site_domain=default ほか | 自分の口座で実際に受け払いされたスワップ（取引履歴のスワップ欄） | 口座の履歴の保存期間次第。MT4/MT5 の画面上の履歴は数か月で消える旨の説明あり（https://www.oanda.jp/trade/htdocs/pdf/how-to-read-transaction-histories.pdf、検索要約。原文は未精読）。帳票は PDF で最大 1 か月ごと、取引履歴は CSV で最大 1000 件（検索要約。確認は【未確認】） | PDF・CSV | 実口座（ログイン） | 自分の口座の記録 | 円（実際の受払額） | 高（実際の値）。ただし自分が持った期間・ペアだけ |
 | 4 | OANDA（海外、v20 REST API）財務の年率 | https://developer.oanda.com/rest-live-v20/primitives-df/ | `Instrument.financing` に longRate / shortRate（小数の年率。5% は 0.05）と financingDaysOfWeek（どの曜日に何日分か） | 履歴の取得口は見つからず。現在値のみに見える。口座の銘柄一覧エンドポイントの例には financing の項目がなかった（https://developer.oanda.com/rest-live-v20/account-ep/） | API（要 API キー） | OANDA 海外口座（登録・口座が必要。デモ可かは【未確認】） | 【未確認】 | 年率（小数） | 高（仕様）／履歴は取れない可能性が高い【推測】 |
@@ -55,7 +55,7 @@
 | 通貨ペアごとの違い | 3 倍デーは通貨ペアごとに違いうるとの説明（MT5 アプリで確認できる）。具体的な一覧は【未確認】 | 検索結果の要約（https://www.oanda.jp/lab-education/blog_mt5/android/terms_trade_android/ 付近。原文未精読） |
 | 計算に使う価格 | NY クローズ時点の終値レート | https://help.oanda.jp/oanda/faq/show/1759?site_domain=default |
 | 計算式（CFD の例） | 取引数量 × NY17 時の価格 × 年利 ÷ 360 × 付与日数 × 決済通貨の対円レート（株価指数 CFD のページ。FX の式そのものは未確認） | https://www.oanda.jp/indices/financing |
-| 売りと買いの非対称 | 東京サーバーの CSV では買いと売りが別の値（例: AUD/CAD の買い・売り。値は省略）で、値は対称でない。通貨ペアによっては両方マイナスもありうる（海外の説明: 手数料に当たる上乗せを両側に不均等に配分し、平均すると公表の値になる） | CSV ／ https://www.oanda.com/ca-en/trading/financing-costs |
+| 売りと買いの非対称 | 東京サーバーの CSV では買いと売りが別の値（2024 年以降の値の性質の記述は伏せた）。通貨ペアによっては両方マイナスもありうる（海外の説明: 手数料に当たる上乗せを両側に不均等に配分し、平均すると公表の値になる） | CSV ／ https://www.oanda.com/ca-en/trading/financing-costs |
 | 祝日 | 祝日・休場日は付与日数が変則になる。祝日の具体的な日付は公式カレンダーで見るよう案内 | https://help.oanda.jp/oanda/faq/show/1759?site_domain=default |
 
 ### A-4. MT5 の仕様とストラテジーテスター
