@@ -1,0 +1,16 @@
+schema_version: 1
+card: "h-20261117-daily-up-dip-turn"
+version: 2
+experiment_id: "c_h20261117_daily_up_dip_turn_usdjpy"
+execution: 1
+started_at: "2026-11-30T04:06:04Z"
+finished_at: "2026-11-30T10:56:46Z"
+exit_code: 0
+max_rss_bytes: 5204930560
+record_id: "586fc27a20743961801856fa2fe8f7b8e85fc8809dcca7350003db70a82ad32d"
+artifacts:
+  - path: "runs/experiments/c_h20261117_daily_up_dip_turn_usdjpy/v2/experiment_manifest.json"
+    sha256: "4d07123813e7668ea7d7bcf4961eba5e3ea4318635955ad38b6ff14cd06ab316"
+  - path: "runs/experiments/c_h20261117_daily_up_dip_turn_usdjpy/v2/search/ledger_execution.json"
+    sha256: "6f8c38c4b72e7bc55581ffe2c3b463ac479facbcba80a9d4be86eac7a624eaaf"
+memo: null
