@@ -1,0 +1,16 @@
+schema_version: 1
+card: "a-20261125-channel-trail-long"
+version: 3
+experiment_id: "c_a20261125_channel_trail_long_gbpjpy"
+execution: 1
+started_at: "2026-11-30T11:24:27Z"
+finished_at: "2026-11-30T15:22:17Z"
+exit_code: 0
+max_rss_bytes: 5234933760
+record_id: "b42f3b670ef273d32f2e6ab329df6c265a8c56a1b5dd247378cbcb1dc82f8cec"
+artifacts:
+  - path: "runs/experiments/c_a20261125_channel_trail_long_gbpjpy/v3/experiment_manifest.json"
+    sha256: "0ceb7043af991d1a7b7f1717d803caca0a9a46ad2f8687d4948e63684bc6702e"
+  - path: "runs/experiments/c_a20261125_channel_trail_long_gbpjpy/v3/search/ledger_execution.json"
+    sha256: "9a6f43638450962070d5e9b9445d38677c31a820f6ff19e96a85bf1a2297bbb1"
+memo: null
