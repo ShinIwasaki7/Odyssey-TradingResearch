@@ -1,0 +1,25 @@
+schema_version: 1
+card: "h-20261117-daily-up-dip-turn"
+final_version: 2
+text:
+  prediction: "カードは、日足が上向きの局面でだけ押し目の後の戻りで買い、下げが続く期間では取引機会が期限切れで捨てられると予想した。どちらの版も両組とも共通基準を満たさず、証拠は足りていたが収益性とリスクの軸で届かなかった。両組の判定は割れなかった。押し目の後の戻りという入場の信号に、費用を払える大きさの優位は見つからなかった。結果の差の中身は比較表に置く。"
+  change_reasons: ["最初の版の結果から、押し目の後の入場は損切りが直近の安値の近くになって狭く、建玉が大きくなって固定の費用が損失の予算の大きな割合を占めると考えた。費用の負担を軽くすれば損失とドローダウンが小さくなるかを確かめるため、損切りを広げる試行を足した。"]
+  change_contents: ["パラメータの変更。損切りの水準の参照本数を探索の軸に足して広い値まで試し、試行の数を決まった範囲に収めるため利確の倍率の軸を外して宣言の値に固定した。一時間足の移動平均の期間の軸はそのまま残した。結果として費用の負担は軽くなり保有は長くなったが、費用を除いた損益の優位も消え、共通基準には届かなかったので、二つ目の版の後で終えた。"]
+comparison:
+  path: "runs/experiments/c_h20261117_daily_up_dip_turn_usdjpy/v2/analysis/comparison.md"
+  sha256: "199b0e06ca68a3713c44b7be237a219101b67140c8825367e15193e1c5084bb9"
+gate:
+  items:
+    - item: 1
+      result: "PASS"
+    - item: 2
+      result: "PASS"
+    - item: 3
+      result: "PASS"
+    - item: 4
+      result: "PASS"
+    - item: 5
+      result: "PASS"
+  verifier:
+    result: "PASS"
+    reasons: []
