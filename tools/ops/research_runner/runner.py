@@ -67,6 +67,29 @@ from tools.ops.hypothesis_cards.queue import (
 from tools.ops.hypothesis_cards.repo import LOOPS_DIR, RepoView, ToolFailure
 from tools.ops.hypothesis_cards.screening import CARD_PREREG_REJECTED, check_change, screen_card
 from tools.ops.research_runner.commands import unlisted_command
+from tools.ops.research_runner.disk import (
+    BYTES_PER_TRIAL,
+    KEPT_LINK,
+    KEPT_UNREADABLE,
+    PLACE_REPRO,
+    PLACE_RUN,
+    REPRO_KEEP,
+    REPRO_RUNS,
+    ScanStatus,
+    file_digest,
+    gb,
+    is_run_id,
+    kept_place,
+    mark_deleted,
+    mark_kept,
+    parse_place,
+    place_done,
+    place_name,
+    places_of,
+    remaining_bytes,
+    scan_place,
+    tree_size,
+)
 from tools.ops.research_runner.events import EventLog
 from tools.ops.research_runner.intake import full_mouths, mouth_limits, mouth_of_card
 from tools.ops.research_runner.ledger_rows import (
@@ -93,6 +116,7 @@ from tools.ops.research_runner.ports import (
     PrState,
     PullStatus,
     ReportOutput,
+    RunIdsUnreadable,
     System,
     VerdictOutput,
     WorkerPoll,
@@ -129,6 +153,7 @@ from tools.ops.research_runner.state import (
     StateStore,
     format_time,
     parse_time,
+    write_json,
 )
 from tools.ops.research_runner.texts import (
     STOP_LABEL,
@@ -185,6 +210,11 @@ _WORKER_PHASES: Final = {
 }
 #: 自動の削除の置き場に使う実験名（D07 §19.1 の実験の名前の字種。D25 の仮置き 4）。
 _EXPERIMENT_NAME: Final = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_-]*")
+#: 報告の書き直し（`REWRITE_REPORT`）でも消さない記録（片づけ済みの置き場。D32 の仮置き 20）。
+_DISK_RECORDS: Final = ("deleted_places", "kept_places", "deleted_versions")
+#: 消すと作り直せなくなるもの（D32 §3.1 の表の列の名前。候補の一覧の短い区分）。
+_REBUILD_RUN: Final = "レポートの作り直し・審査のやり直し・トレードの図示（走らせ直しが要る）"
+_REBUILD_REPRO: Final = "走らせ直した run の詳細（照合の報告は残る。元の run の詳細の写し）"
 
 
 @dataclass(frozen=True, slots=True)
@@ -269,6 +299,10 @@ class _Context:
     origin: str
     notes: list[str] = field(default_factory=list)
     view_cache: dict[str, RepoView] = field(default_factory=dict)
+    #: 版のディレクトリ → run の識別子（読めなければ `None`）。1 歩の中で 1 回だけ読む
+    #: （D32 §3.11）。
+    run_index: dict[tuple[str, int], tuple[str, ...] | None] | None = None
+    version_dirs: dict[tuple[str, int], Path] = field(default_factory=dict)
 
 
 class Runner:
@@ -324,6 +358,7 @@ class Runner:
             self._watch_ledger_lock,
             self._exec_flow,
             self._cards_pr,
+            self._tidy,
             self._schedule,
             self._intake,
             self._ideator,
@@ -437,6 +472,7 @@ class Runner:
         detail: str,
         *,
         question: str | None = None,
+        appendix: Sequence[str] = (),
     ) -> int:
         row = reason(identifier)
         stage = CardPhase[card.phase].value if card is not None else "全体"
@@ -448,6 +484,7 @@ class Runner:
             version=card.version if card is not None else None,
             at=format_time(ctx.now),
             options=options_for(identifier, version=card.version if card is not None else None),
+            appendix=appendix,
         )
         self.events.add(ctx.now, "stop_new", reason=identifier)
         return self._create_issue(
@@ -457,12 +494,18 @@ class Runner:
         )
 
     def _stop_global(
-        self, ctx: _Context, identifier: str, detail: str = "", *, card: str | None = None
+        self,
+        ctx: _Context,
+        identifier: str,
+        detail: str = "",
+        *,
+        card: str | None = None,
+        appendix: Sequence[str] = (),
     ) -> None:
         existing = ctx.state.find_reason(identifier)
         if existing is not None:
             return
-        issue = self._ask(ctx, identifier, None, detail)
+        issue = self._ask(ctx, identifier, None, detail, appendix=appendix)
         ctx.state.reasons.append(
             OpenReason(identifier, issue, detail, format_time(ctx.now), card=card)
         )
@@ -612,7 +655,8 @@ class Runner:
         elif action is Action.RESET_REJECTS:
             ctx.state.reject_streak = 0
         elif action is Action.RECHECK_DISK:
-            if self.ports.system.free_disk_bytes(self.paths.repo) < DISK_FLOOR_BYTES:
+            # 起動の前の確かめと同じ式で確かめる（D32 の仮置き 19）。
+            if not self._disk_enough_for_head(ctx):
                 return False
         elif action is Action.IDEATE_ONCE:
             ctx.state.ideator["extra"] = 1
@@ -687,7 +731,8 @@ class Runner:
             return True
         if action is Action.REWRITE_REPORT:
             card.verifier_failures = 0
-            card.checks = {}
+            # 片づけ済みの置き場の記録はディスクの事実なので残す（D32 の仮置き 20）。
+            card.checks = {key: card.checks[key] for key in _DISK_RECORDS if key in card.checks}
             self._discard_worker(card)
             self._release_card(ctx, card, identifier, to=CardPhase.C8.name)
             return True
@@ -740,9 +785,9 @@ class Runner:
         # 作業役の境目の破れの停止（`hold`）は、前提がそろっていても自動では外さない（決定 245）。
         if tool is not None and not tool.hold and self._preconditions_ok(ctx):
             self._release_global(ctx, "TOOL_FAILURE_GLOBAL")
-        if state.find_reason("DISK_LOW") is not None:
-            if self.ports.system.free_disk_bytes(self.paths.repo) >= DISK_FLOOR_BYTES:
-                self._release_global(ctx, "DISK_LOW")
+        if state.find_reason("DISK_LOW") is not None and self._disk_enough_for_head(ctx):
+            # 解除も起動の前の確かめと同じ式（先頭の待ちに当てる。D32 の仮置き 19）。
+            self._release_global(ctx, "DISK_LOW")
         if state.find_reason("QUEUE_EMPTY") is not None and queued_cards(self._view(ctx)):
             self._release_global(ctx, "QUEUE_EMPTY")
         if state.find_reason("LEDGER_CHECK_FAILED") is not None:
@@ -2621,10 +2666,12 @@ class Runner:
                     heavy += 1
         return used, heavy
 
-    def _schedule(self, ctx: _Context) -> None:
-        if self._stopped(ctx):
-            return
-        order = [ctx.cards[card_id] for card_id in ctx.state.cards if card_id in ctx.cards]
+    def _ordered(self, ctx: _Context) -> list[CardState]:
+        return [ctx.cards[card_id] for card_id in ctx.state.cards if card_id in ctx.cards]
+
+    def _launch_queue(self, ctx: _Context) -> list[tuple[CardState, str]]:
+        """起動の順（D25 §4.4: 起動待ちの C3 の古い順、次に審査・最終検証・再現の予約）。"""
+        order = self._ordered(ctx)
         queue: list[tuple[CardState, str]] = []
         queue += [(card, "run") for card in order if _phase(card) is CardPhase.C3]
         for kind in ("review", "final", "reproduce"):
@@ -2633,7 +2680,12 @@ class Runner:
                 for card in order
                 if kind in card.reservations and _phase(card) is not CardPhase.C13
             ]
-        for card, kind in queue:
+        return queue
+
+    def _schedule(self, ctx: _Context) -> None:
+        if self._stopped(ctx):
+            return
+        for card, kind in self._launch_queue(ctx):
             if self._stopped(ctx):
                 return
             used, heavy = self._used(ctx)
@@ -2645,7 +2697,7 @@ class Runner:
             )
             if not plan.allowed:
                 return
-            if not self._disk_ok(ctx):
+            if not self._disk_ok(ctx, card, kind):
                 return
             if kind == "run":
                 self._launch_run(ctx, card, plan.slots, plan.mode or SERIAL)
@@ -2698,14 +2750,99 @@ class Runner:
         git.exec_fast_forward(ctx.origin)
         return True
 
-    def _disk_ok(self, ctx: _Context) -> bool:
-        free = self.ports.system.free_disk_bytes(self.paths.repo)
-        if free >= DISK_FLOOR_BYTES:
+    def _free_disk(self) -> int:
+        return self.ports.system.free_disk_bytes(self.paths.repo)
+
+    def _launch_estimate(self, card: CardState, kind: str, version: int | None = None) -> int:
+        """起動するものの見込みの大きさ（D32 の決定 12: 1 試行 4 GB × 試行の数）。探索の run はその
+        版の試行の数、再現は版 1 の試行の数。審査は固定した試行 1 つ、最終検証は 4 GB（本 PR の
+        仮置き P1）。"""
+        if kind == "run":
+            trials = card.trial_counts.get(str(version or card.version), 1)
+        elif kind == "reproduce":
+            trials = card.trial_counts.get("1", 1)
+        else:
+            trials = 1
+        return BYTES_PER_TRIAL * max(1, int(trials or 1))
+
+    def _disk_marks(self, card: CardState, kind: str) -> dict[str, int]:
+        """起動の印に残す見込みと起動の時の空き（D32 の仮置き 7）。"""
+        return {
+            "disk_estimate": self._launch_estimate(card, kind),
+            "disk_free_at_launch": self._free_disk(),
+        }
+
+    def _running_remaining(self, ctx: _Context, free_now: int) -> int:
+        """走っている重い処理の残りの見込みの合計（D32 の仮置き 7）。印に見込みが無い（この PR の
+        前に起動した）処理は見込みの全量で数える（安全側）。"""
+
+        def number(value: Any) -> int | None:
+            return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+        total = 0
+        for card in ctx.cards.values():
+            run = card.run or {}
+            if _phase(card) in {CardPhase.C4, CardPhase.C5} or (
+                run.get("launched_at") and not run.get("finished") and card.ending is not None
+            ):
+                estimate = number(run.get("disk_estimate"))
+                if estimate is None:
+                    estimate = self._launch_estimate(card, "run", int(run.get("version") or 0))
+                total += remaining_bytes(estimate, number(run.get("disk_free_at_launch")), free_now)
+            for name, proc in card.procs.items():
+                if not int(proc.get("slots", 0) or 0):
+                    continue
+                estimate = number(proc.get("disk_estimate"))
+                if estimate is None:
+                    estimate = self._launch_estimate(card, name)
+                total += remaining_bytes(
+                    estimate, number(proc.get("disk_free_at_launch")), free_now
+                )
+        return total
+
+    def _disk_need(self, ctx: _Context, card: CardState, kind: str, free_now: int) -> int:
+        """起動に要る空き = 25 GB ＋ 起動するものの見込み ＋ 走っている重い処理の残りの見込み
+        （D32 の決定 4）。"""
+        return (
+            DISK_FLOOR_BYTES
+            + self._launch_estimate(card, kind)
+            + self._running_remaining(ctx, free_now)
+        )
+
+    def _disk_enough_for_head(self, ctx: _Context) -> bool:
+        """ディスク不足の止まりの解除の確かめ（D32 の仮置き 19）: 起動の順で先頭の待ちに、起動の前の
+        確かめと同じ式を当てる。待ちが無ければ 25 GB 以上。"""
+        free = self._free_disk()
+        queue = self._launch_queue(ctx)
+        if not queue:
+            return free >= DISK_FLOOR_BYTES
+        card, kind = queue[0]
+        return free >= self._disk_need(ctx, card, kind, free)
+
+    def _disk_ok(self, ctx: _Context, card: CardState, kind: str) -> bool:
+        """起動の前の確かめ（D32 の決定 4・仮置き 8）。足りなければ、走っている重い処理があれば
+        待ち（止めない）、無ければ下限の手前の削除を当て、それでも足りなければ `DISK_LOW`。"""
+        free = self._free_disk()
+        need = self._disk_need(ctx, card, kind, free)
+        if free >= need:
             return True
-        self._auto_delete(ctx)
-        if self.ports.system.free_disk_bytes(self.paths.repo) >= DISK_FLOOR_BYTES:
+        if self._used(ctx)[1]:
+            ctx.notes.append(
+                f"ディスクの空きが起動に足りないので、走っている処理を待つ（空き {gb(free)}・"
+                f"要る量 {gb(need)}）"
+            )
+            return False
+        self._auto_delete(ctx, need)
+        free = self._free_disk()
+        if free >= need:
             return True
-        self._stop_global(ctx, "DISK_LOW")
+        if ctx.state.find_reason("DISK_LOW") is None:
+            self._stop_global(
+                ctx,
+                "DISK_LOW",
+                f"空き {gb(free)}・要る量 {gb(need)}",
+                appendix=self._disk_candidates(ctx, free=free, need=need),
+            )
         return False
 
     def _launch_run(self, ctx: _Context, card: CardState, slots: int, mode: str) -> None:
@@ -2739,6 +2876,7 @@ class Runner:
             "mode": mode,
             "run_pid": None,
             "finished": False,
+            **self._disk_marks(card, "run"),
         }
         self.store.save_card(card)
         code = self.ports.wrapper.launch(
@@ -2802,7 +2940,7 @@ class Runner:
             command,
             slots=1,
             cwd=self.paths.exec_worktree,
-            marks={"prior_rows": prior},
+            marks={"prior_rows": prior, **self._disk_marks(card, "review")},
         )
 
     def _launch_final(self, ctx: _Context, card: CardState) -> None:
@@ -2844,7 +2982,15 @@ class Runner:
             RUNNER_BY,
         ]
         card.reservations.remove("final")
-        self._spawn(ctx, card, "final", command, slots=1, cwd=self.paths.repo)
+        self._spawn(
+            ctx,
+            card,
+            "final",
+            command,
+            slots=1,
+            cwd=self.paths.repo,
+            marks=self._disk_marks(card, "final"),
+        )
 
     def _launch_reproduce(self, ctx: _Context, card: CardState, slots: int, mode: str) -> None:
         """元の実験の再現。探索の run と同じく、空きが 2 つなら並列、1 つなら順番を要求する
@@ -2874,48 +3020,296 @@ class Runner:
         ]
         card.reservations.remove("reproduce")
         card.checks.pop("repro_retry_after", None)
-        self._spawn(ctx, card, "reproduce", command, slots=slots, cwd=self.paths.exec_worktree)
+        self._spawn(
+            ctx,
+            card,
+            "reproduce",
+            command,
+            slots=slots,
+            cwd=self.paths.exec_worktree,
+            marks=self._disk_marks(card, "reproduce"),
+        )
 
-    # --- 自動の削除（決定 147、仮置き 19） ----------------------------------------------------
+    # --- ディスクの片づけ（決定 147、D32 の決定 1〜6・10〜19、仮置き 2〜4・17〜23） -------------
+    #
+    # 経路は 3 つ（D32 §5.1）。どれも置き場ごとの記録（`checks.deleted_places`・`kept_places`）と
+    # 消し方の守り（`disk.scan_place`）と消した一覧（`runs/runner/deleted/`）を共にする。
+    # (1) 候補でない終わりのカードの全版（1 歩ごと・空きに関係なく・1 歩に 1 つの置き場）。
+    # (2) 下限の手前の削除（起動の前に空きが足りないとき。審査が「進めない」と分かったカードだけ）。
+    # (3) 再現の一致の直後の、再現の出力の `runs/`（照合の報告は残す）。
 
-    def _auto_delete(self, ctx: _Context) -> None:
-        listed: list[dict[str, Any]] = []
-        stamp = ctx.now.strftime("%Y%m%dT%H%M%SZ")
-        listing = self.paths.deleted_dir / f"{stamp}.jsonl"
-        for card_id in ctx.state.cards:
-            card = ctx.cards.get(card_id)
-            if card is None or not card.checks.get("gate_passed"):
+    def _finished_not_candidate(self, card: CardState) -> bool:
+        """経路 (1) の条件の (1)〜(3)（D32 §3.2）: 候補でない終わり（`phase` が C14・関門を通った・
+        審査が `NOT_ADVANCE`。D32 の決定 10）・未解除の理由が 0 件・一巡の報告の PR が merge 済み
+        （`card.pr` と送信待ちが空）。"""
+        return (
+            card.phase == CardPhase.C14.name
+            and bool(card.checks.get("gate_passed"))
+            and card.review == "NOT_ADVANCE"
+            and not card.reasons
+            and card.pr is None
+            and card.sending is None
+            and card.ending is None
+        )
+
+    def _cleanable(self, card: CardState, *, low_disk: bool) -> list[int]:
+        """そのカードで片づけてよい版。経路 (1) の条件がそろえば全版（決定 1・2）。下限の手前
+        （`low_disk`）では、関門を通り審査が「進めない」と分かったカードの最後でない版と、判定が
+        「満たす」でない最後の版も（経路 (2)。D25 §4.5 の 2、決定 17・18）。候補のカード・審査の
+        結果がまだ出ていないカード・関門を通らずに終わったカードは空（決定 10・17・18）。"""
+        if not _EXPERIMENT_NAME.fullmatch(card.experiment or "") or card.version < 1:
+            return []
+        if self._finished_not_candidate(card):
+            return list(range(1, card.version + 1))
+        if low_disk and card.checks.get("gate_passed") and card.review == "NOT_ADVANCE":
+            versions = list(range(1, card.version))
+            if self._cannot_enter_review(card):
+                versions.append(card.version)
+            return versions
+        return []
+
+    def _run_index(self, ctx: _Context) -> dict[tuple[str, int], tuple[str, ...] | None] | None:
+        """すべての版のディレクトリ（`runs/experiments/*/v<版>/` と、実行器のカードの版）の run の
+        識別子。読めない版は `None`。`runs/experiments/` の一覧を読めなければ全体が `None`。"""
+        if ctx.run_index is not None:
+            return ctx.run_index
+        dirs: dict[tuple[str, int], Path] = {}
+        root = self.paths.repo / "runs" / "experiments"
+        try:
+            experiments = sorted(root.iterdir()) if root.exists() else []
+            for experiment in experiments:
+                if not experiment.is_dir():
+                    continue
+                for child in sorted(experiment.iterdir()):
+                    found = re.fullmatch(r"v([1-9][0-9]*)", child.name)
+                    if found is not None and child.is_dir():
+                        dirs[(experiment.name, int(found.group(1)))] = child
+        except OSError:
+            return None
+        for card in ctx.cards.values():
+            if _EXPERIMENT_NAME.fullmatch(card.experiment or ""):
+                for version in range(1, card.version + 1):
+                    key = (card.experiment, version)
+                    dirs.setdefault(key, self.paths.version_dir(card.experiment, version))
+        index: dict[tuple[str, int], tuple[str, ...] | None] = {}
+        for key, path in dirs.items():
+            try:
+                index[key] = tuple(
+                    item for item in self.ports.evaluation.run_ids(path) if is_run_id(item)
+                )
+            except RunIdsUnreadable:
+                index[key] = None
+        ctx.version_dirs = dirs
+        ctx.run_index = index
+        return index
+
+    def _released(self, ctx: _Context, *, low_disk: bool) -> set[tuple[str, int]]:
+        """run の詳細を守らない版（片づけ済みか、いまの経路で片づけてよい版）。実行器のカードで
+        ない版（手で走らせた研究など）は入らない（守る）。同じ実験の版を 2 枚のカードが持てば、
+        両方が手放したときだけ入る。"""
+        owners: dict[tuple[str, int], bool] = {}
+        for card in ctx.cards.values():
+            if not _EXPERIMENT_NAME.fullmatch(card.experiment or ""):
+                continue
+            cleanable = set(self._cleanable(card, low_disk=low_disk))
+            for version in range(1, card.version + 1):
+                free = version in cleanable or place_done(
+                    card.checks, place_name(PLACE_RUN, version)
+                )
+                key = (card.experiment, version)
+                owners[key] = owners.get(key, True) and free
+        return {key for key, free in owners.items() if free}
+
+    def _protected_ids(self, ctx: _Context, released: set[tuple[str, int]]) -> set[str] | None:
+        """残す版（`released` でない版）が使う run の識別子（D32 の仮置き 21・§3.14 の実装で
+        閉じる 1）。残す版の探索の記録が 1 つでも読めなければ `None`（共有を確かめられないので
+        消さない）。"""
+        index = self._run_index(ctx)
+        if index is None:
+            return None
+        protected: set[str] = set()
+        for key, ids in index.items():
+            if key in released:
+                continue
+            if ids is None:
+                return None
+            protected |= set(ids)
+        return protected
+
+    def _clear_place(
+        self,
+        ctx: _Context,
+        card: CardState,
+        place: str,
+        listing: Path,
+        *,
+        released: set[tuple[str, int]],
+        allowed: bool,
+    ) -> str:
+        """1 つの置き場を片づける（D32 §3.11 の手順 1〜3）。
+
+        返す値: `"work"`（ファイルを消した。経路 (1) の 1 歩の枠を使う）、`"free"`（消すものが
+        無く、枠を使わずに片づけ済みにした。守りで残したときも）、`"wait"`（`allowed` が偽で消す
+        ものがある・共有を確かめられない。記録を変えない。次の 1 歩でやり直す）。
+        """
+        parsed = parse_place(place)
+        if parsed is None or not _EXPERIMENT_NAME.fullmatch(card.experiment or ""):
+            return "wait"
+        kind, version = parsed
+        runs = self.paths.repo / "runs"
+        if kind == PLACE_REPRO:
+            # 照合の報告 `reproduction.json` と基点のほかのものは消さない（仮置き 22、§3.14 の 3）。
+            targets = [self.paths.repro_out(card.experiment, version) / REPRO_RUNS]
+        else:
+            index = self._run_index(ctx)
+            if index is None:
+                ctx.notes.append("版のディレクトリの一覧を読めないので、run の詳細を消さない")
+                return "wait"
+            ids = index.get((card.experiment, version), ())
+            if ids is None:
+                # run の識別子を読めない: 「無い」と分けて、守りで残す（仮置き 20）。
+                where = ctx.version_dirs.get((card.experiment, version))
+                paths = [] if where is None else [where.relative_to(self.paths.repo).as_posix()]
+                mark_kept(card.checks, place, KEPT_UNREADABLE, paths)
+                self.store.save_card(card)
+                return "free"
+            present = [item for item in ids if os.path.lexists(runs / item)]
+            targets = []
+            if present and self._used(ctx)[1]:
+                # 走っている探索・審査は、既にある run の詳細を（別の実験のものでも）使いうるが、
+                # 探索の記録（`trial_units.parquet`）は探索の終わりに書かれるので、走っている間は
+                # 共有を確かめられない。終わるまで run の詳細を消さない（本 PR の仮置き P15）。
+                ctx.notes.append(
+                    f"{card.card_id}: 重い処理が走っている間は {place} の run の詳細を消さない"
+                    "（共有を確かめられない。終わった後の 1 歩で続ける）"
+                )
+                return "wait"
+            if present:
+                protected = self._protected_ids(ctx, released)
+                if protected is None:
+                    ctx.notes.append(
+                        f"{card.card_id}: 残す版の探索の記録を読めないので、{place} の run の詳細の"
+                        "共有を確かめられない（消さずに待つ）"
+                    )
+                    return "wait"
+                targets = [runs / item for item in present if item not in protected]
+        scans = [(target, scan_place(runs, target)) for target in targets]
+        ready = [(target, scan) for target, scan in scans if scan.status is ScanStatus.READY]
+        kept = [target for target, scan in scans if scan.status is ScanStatus.PROTECTED]
+        heavy = any(scan.files for _, scan in ready)
+        if heavy and not allowed:
+            return "wait"
+        removed: list[dict[str, Any]] = []
+        for target, scan in ready:
+            try:
+                items = []
+                for path in scan.files:
+                    size, digest = file_digest(path)
+                    items.append(
+                        {
+                            "path": path.relative_to(self.paths.repo).as_posix(),
+                            "size": size,
+                            "sha256": digest,
+                        }
+                    )
+                # 手順 1: 消す前に一覧を書き足して fsync（消した後に止まっても一覧を失わない）。
+                listing.parent.mkdir(parents=True, exist_ok=True)
+                with listing.open("a", encoding="utf-8") as handle:
+                    for item in items:
+                        handle.write(_json_line(item))
+                    handle.flush()
+                    os.fsync(handle.fileno())
+                # 手順 2: 置き場を消す。
+                shutil.rmtree(target)
+            except OSError as exc:
+                raise ToolFailure(
+                    f"{card.card_id} {place} を消せない: {type(exc).__name__}"
+                ) from exc
+            removed += items
+        # 手順 3: 置き場をカードの記録に足し、その場で保存する。
+        if kept:
+            paths = [target.relative_to(self.paths.repo).as_posix() for target in kept]
+            mark_kept(card.checks, place, KEPT_LINK, paths)
+        else:
+            mark_deleted(card.checks, place)
+        self.store.save_card(card)
+        if removed:
+            self.events.add(
+                ctx.now,
+                "deleted",
+                files=len(removed),
+                bytes=sum(int(item["size"]) for item in removed),
+                card=card.card_id,
+                place=place,
+            )
+        return "work" if heavy else "free"
+
+    def _listing(self, ctx: _Context) -> Path:
+        return self.paths.deleted_dir / f"{ctx.now.strftime('%Y%m%dT%H%M%SZ')}.jsonl"
+
+    def _tidy(self, ctx: _Context) -> None:
+        """1 歩ごとの片づけ（全体の停止の間も。D32 §3.5）: 経路 (3) と経路 (1)。"""
+        listing = self._listing(ctx)
+        for card in self._ordered(ctx):
+            # 経路 (3): 再現が一致と記録された（決定 3・19）。終わったカード（C14）は経路 (1) か、
+            # 関門を通らずに終わったなら残す（決定 10）ので当てない。
+            place = place_name(PLACE_REPRO, 1)
+            if (
+                card.repro == "MATCH"
+                and card.phase != CardPhase.C14.name
+                and _EXPERIMENT_NAME.fullmatch(card.experiment or "")
+                and not place_done(card.checks, place)
+            ):
+                self._clear_place(ctx, card, place, listing, released=set(), allowed=True)
+        allowance = 1  # 経路 (1) は 1 歩に 1 つの置き場まで（仮置き 18）
+        released: set[tuple[str, int]] | None = None
+        for card in self._ordered(ctx):
+            if not self._finished_not_candidate(card):
                 continue
             if not _EXPERIMENT_NAME.fullmatch(card.experiment or ""):
+                ctx.notes.append(
+                    f"{card.card_id}: 実験名が置き場の名前でないので自動の削除をしない"
+                )
+                continue
+            for place in places_of(card.version):
+                if place_done(card.checks, place):
+                    continue
+                if released is None:
+                    released = self._released(ctx, low_disk=False)
+                result = self._clear_place(
+                    ctx, card, place, listing, released=released, allowed=allowance > 0
+                )
+                if result == "work":
+                    allowance -= 1
+
+    def _auto_delete(self, ctx: _Context, need: int) -> None:
+        """経路 (2): 下限の手前の削除。片づけてよい置き場を古いカード・古い版から順に、空きが
+        `need` に足りるまで消す（1 歩の枠は無い。足りないまま起動を待たせないため）。"""
+        listing = self._listing(ctx)
+        released = self._released(ctx, low_disk=True)
+        for card in self._ordered(ctx):
+            if card.checks.get("gate_passed") and not _EXPERIMENT_NAME.fullmatch(
+                card.experiment or ""
+            ):
                 # 置き場の名前に使えない実験名（空・`..`・区切り文字など）: 消さない（残す側）。
                 ctx.notes.append(
                     f"{card.card_id}: 実験名が置き場の名前でないので自動の削除をしない"
                 )
                 continue
-            deleted = set(card.checks.get("deleted_versions", []))
-            last_open = not self._cannot_enter_review(card)
-            for version in range(1, card.version + 1):
-                if version in deleted or (version == card.version and last_open):
-                    continue
-                listed += self._delete_version(card, version, listing)
-                deleted.add(version)
-                card.checks["deleted_versions"] = sorted(deleted)
-                if self.ports.system.free_disk_bytes(self.paths.repo) >= DISK_FLOOR_BYTES:
-                    break
-            if self.ports.system.free_disk_bytes(self.paths.repo) >= DISK_FLOOR_BYTES:
-                break
-        if listed:
-            self.events.add(
-                ctx.now,
-                "deleted",
-                files=len(listed),
-                bytes=sum(int(item["size"]) for item in listed),
-            )
+            for version in self._cleanable(card, low_disk=True):
+                for kind in (PLACE_RUN, PLACE_REPRO):
+                    place = place_name(kind, version)
+                    if place_done(card.checks, place):
+                        continue
+                    self._clear_place(ctx, card, place, listing, released=released, allowed=True)
+                    if self._free_disk() >= need:
+                        return
 
     def _cannot_enter_review(self, card: CardState) -> bool:
         """最後の版が審査の入口を通りえないか（D25 §4.5 の 2「台帳の結末の行の判定が『満たす』で
         ない」）。結末の行が無い・判定が読めないときは通りうるとみなして消さない（残す側）。機構の
-        確認の「満たす」（`MET_IN_MECHANISM_CHECK`）も「満たす」として残す（本 PR の仮置き 16）。"""
+        確認の「満たす」（`MET_IN_MECHANISM_CHECK`）も「満たす」として残す（本 PR の仮置き 16）。
+        下限の手前の削除（経路 (2)）だけが使う（経路 (1) は判定の値を見ない。D32 の決定 2）。"""
         info = card.executions.get(str(card.version), {})
         if not info.get("experiment_id"):
             return False
@@ -2926,86 +3320,234 @@ class Runner:
         )
         return verdict is not None and verdict not in _MEETS
 
-    def _delete_version(self, card: CardState, version: int, listing: Path) -> list[dict[str, Any]]:
-        """版の中間の出力を消す。消す前に一覧（パス・大きさ・SHA-256）を書き足す（消した後、
-        一覧を書く前に実行器が止まっても、一覧を失わない。決定 147）。"""
-        if not _EXPERIMENT_NAME.fullmatch(card.experiment or "") or version < 1:
-            return []  # 置き場の名前に使えない値: 消さない（残す側）
-        version_dir = self.paths.version_dir(card.experiment, version)
-        targets = [
-            self.paths.repo / "runs" / run_id
-            for run_id in self.ports.evaluation.run_ids(version_dir)
-            if re.fullmatch(r"[0-9a-f]{64}", run_id)
-        ]
-        targets.append(self.paths.repro_out(card.experiment, version))
-        listed: list[dict[str, Any]] = []
-        for target in targets:
-            files = self._deletable_files(target)
-            if files is None:
-                continue
-            items = []
-            for path in files:
-                data = path.read_bytes()
-                items.append(
-                    {
-                        "path": path.relative_to(self.paths.repo).as_posix(),
-                        "size": len(data),
-                        "sha256": _sha(data),
-                    }
-                )
-            listing.parent.mkdir(parents=True, exist_ok=True)
-            with listing.open("a", encoding="utf-8") as handle:
-                for item in items:
-                    handle.write(_json_line(item))
-                handle.flush()
-                os.fsync(handle.fileno())
-            shutil.rmtree(target)
-            listed += items
-        return listed
+    # --- ディスク不足の問いの候補の一覧（D32 の決定 5・13、仮置き 9・10、§3.14 の 2・3） ----------
 
-    def _deletable_files(self, target: Path) -> list[Path] | None:
-        """消してよい置き場の中のファイル（名前の順）。消さないなら `None`。
+    def _place_state(self, card: CardState, place: str) -> str:
+        """候補の一覧の「状態」の欄（段・記録だけから決める。判定の値を使わない）。"""
+        checks = card.checks
+        kept = kept_place(checks, place)
+        if kept is not None:
+            return f"守りで残した（実行器は消さない。{kept.get('reason')}）"
+        if place_done(checks, place):
+            return "共有で残した（ほかの版が使っている。使う版が片づくと消える）"
+        parsed = parse_place(place)
+        if parsed is not None and parsed[0] == PLACE_REPRO:
+            if card.repro == "MISMATCH":
+                return "再現の不一致（原因の調べに要る。実行器は消さない）"
+            if card.repro == "MATCH" and card.phase != CardPhase.C14.name:
+                return "再現の一致の写し（次の 1 歩で実行器が消す）"
+        if self._finished_not_candidate(card):
+            return "候補でない終わり（実行器が 1 歩に 1 つずつ消している途中）"
+        if card.review == "ADVANCE":
+            return "候補のカード（実行器は消さない）"
+        if card.checks.get("gate_passed") and card.review == "NOT_ADVANCE":
+            return "審査が「進めない」（カードの終わりの後に実行器が消す）"
+        if card.checks.get("gate_passed"):
+            return "審査の結果待ち（実行器は消さない）"
+        if card.phase == CardPhase.C14.name:
+            return "関門を通らずに終わった（実行器は消さない）"
+        return "一巡の途中（実行器は消さない）"
 
-        シンボリックリンクは先を読まず、消さない（残す側）: `runs/` そのもの（後追いの PR。#201 の
-        仮置き F6 の「`runs/` のリンクは見ない」を残す側に改めた）、`runs/` から置き場までの途中の
-        ディレクトリ・置き場そのもの・中のどれか 1 つでもリンクなら、その置き場を丸ごと残す。
-        普通のファイルとディレクトリのほか（名前付きパイプなど）があるときも残す。置き場が無い・
-        ディレクトリでないときも `None`。
+    def _disk_candidates(self, ctx: _Context, *, free: int, need: int) -> list[str]:
+        """消してよい候補の一覧を `runs/runner/disk/<時刻>.json` に書き、issue に載せる行を返す。
+
+        載せるのは `runs/` の中の名前・大きさ・件数・カードの識別子・段・版・状態だけ（成績・判定の
+        値・中身は読まない・載せない。ADR-0041 第2項）。区分は (i) 実行器のカードの出力、
+        (ii) 実行器の外の run の詳細（`runs/` 直下の 64 桁の名前）、(iii) その他の `runs/` 直下
+        （消してはいけない区分。名前と大きさだけ）。消すのは人間（決定 5）。
         """
         runs = self.paths.repo / "runs"
-        try:
-            relative = target.relative_to(runs)
-        except ValueError:
-            return None
-        if not relative.parts or ".." in relative.parts:
-            return None
-        try:
-            if not stat.S_ISDIR(runs.lstat().st_mode):
-                return None  # `runs/` そのものがリンク（か、ディレクトリでない）: 丸ごと残す
-        except OSError:
-            return None
-        current = runs
-        for part in relative.parts:
-            current = current / part
+        index = self._run_index(ctx) or {}
+        entries: list[dict[str, Any]] = []
+        assigned: set[str] = set()
+        inside: dict[str, int] = {}
+
+        def relative(path: Path) -> str:
+            return path.relative_to(self.paths.repo).as_posix()
+
+        def real_dir(path: Path) -> bool:
             try:
-                mode = current.lstat().st_mode
+                return stat.S_ISDIR(path.lstat().st_mode)
             except OSError:
-                return None
-            if not stat.S_ISDIR(mode):
-                return None  # リンク・ファイル・無い
-        found: list[Path] = []
-        for root, dirs, names in os.walk(target, followlinks=False):
-            for name in [*dirs, *names]:
-                path = Path(root) / name
+                return False
+
+        for card in self._ordered(ctx):
+            if not _EXPERIMENT_NAME.fullmatch(card.experiment or ""):
+                continue
+            stage = CardPhase[card.phase].value
+            for version in range(1, card.version + 1):
+                place = place_name(PLACE_RUN, version)
+                ids = index.get((card.experiment, version), ())
+                base: dict[str, Any] = {
+                    "category": "i",
+                    "card": card.card_id,
+                    "stage": stage,
+                    "version": version,
+                }
+                if ids is None:
+                    where = ctx.version_dirs.get((card.experiment, version))
+                    entries.append(
+                        {
+                            **base,
+                            "place": place,
+                            "name": f"カード {card.card_id} の版 {version} の run の詳細"
+                            "（run の識別子を読めない）",
+                            "count": 0,
+                            "bytes": 0,
+                            "state": self._place_state(card, place),
+                            "rebuild": _REBUILD_RUN,
+                            "paths": [] if where is None else [relative(where)],
+                        }
+                    )
+                else:
+                    present = [
+                        item for item in ids if item not in assigned and real_dir(runs / item)
+                    ]
+                    if present:
+                        assigned |= set(present)
+                        entries.append(
+                            {
+                                **base,
+                                "place": place,
+                                "name": f"カード {card.card_id} の版 {version} の run の詳細"
+                                f"（runs/ 直下の 64 桁の名前 {len(present)} 個）",
+                                "count": len(present),
+                                "bytes": sum(tree_size(runs / item) for item in present),
+                                "state": self._place_state(card, place),
+                                "rebuild": _REBUILD_RUN,
+                                "paths": [f"runs/{item}" for item in present],
+                            }
+                        )
+                origin = self.paths.repro_out(card.experiment, version)
+                if not real_dir(origin):
+                    continue
+                place = place_name(PLACE_REPRO, version)
+                copies = origin / REPRO_RUNS
+                if os.path.lexists(copies):
+                    size = tree_size(copies)
+                    inside["reproductions"] = inside.get("reproductions", 0) + size
+                    entries.append(
+                        {
+                            **base,
+                            "place": place,
+                            "name": f"カード {card.card_id} の版 {version} の再現の出力の runs/",
+                            "count": 1,
+                            "bytes": size,
+                            "state": self._place_state(card, place),
+                            "rebuild": _REBUILD_REPRO,
+                            "paths": [relative(copies)],
+                        }
+                    )
                 try:
-                    mode = path.lstat().st_mode
+                    others = sorted(
+                        child
+                        for child in origin.iterdir()
+                        if child.name not in {REPRO_KEEP, REPRO_RUNS}
+                    )
                 except OSError:
-                    return None
-                if stat.S_ISREG(mode):
-                    found.append(path)
-                elif not stat.S_ISDIR(mode):
-                    return None  # リンク・パイプなど: 丸ごと残す
-        return sorted(found)
+                    others = []
+                if others:
+                    size = sum(tree_size(child) for child in others)
+                    inside["reproductions"] = inside.get("reproductions", 0) + size
+                    entries.append(
+                        {
+                            **base,
+                            "place": None,
+                            "name": f"カード {card.card_id} の版 {version} の再現の置き場の基点の"
+                            f"ほかのもの（{len(others)} 個）",
+                            "count": len(others),
+                            "bytes": size,
+                            "state": "再現の置き場の基点の照合の報告と runs/ のほかのもの"
+                            "（実行器は消さない）",
+                            "rebuild": "不明（実行器は中身を読まない）",
+                            "paths": [relative(child) for child in others],
+                        }
+                    )
+        referenced = {item for ids in index.values() if ids for item in ids}
+        unreadable = sorted(
+            relative(path)
+            for key, path in ctx.version_dirs.items()
+            if index.get(key, ()) is None and path.is_relative_to(self.paths.repo)
+        )
+        try:
+            children = sorted(runs.iterdir()) if runs.is_dir() else []
+        except OSError:
+            children = []
+        for child in children:
+            if is_run_id(child.name):
+                if child.name in assigned:
+                    continue
+                entries.append(
+                    {
+                        "category": "ii",
+                        "name": f"runs/{child.name}",
+                        "count": 1,
+                        "bytes": tree_size(child),
+                        "state": "実行器のカードでない実験の版の探索の記録にある"
+                        if child.name in referenced
+                        else "どの実験の版の探索の記録にも無い",
+                        "paths": [f"runs/{child.name}"],
+                    }
+                )
+            else:
+                entries.append(
+                    {
+                        "category": "iii",
+                        "name": f"runs/{child.name}",
+                        "count": 1,
+                        "bytes": max(0, tree_size(child) - inside.get(child.name, 0)),
+                        "state": "消してはいけない区分（名前と大きさだけ）",
+                        "paths": [f"runs/{child.name}"],
+                    }
+                )
+        entries.sort(key=lambda item: (-int(item["bytes"]), str(item["name"])))
+        labels = {
+            "i": "(i) 実行器のカードの出力",
+            "ii": "(ii) 実行器の外の run の詳細",
+            "iii": "(iii) その他の runs/ 直下（消してはいけない区分）",
+        }
+        summary = {
+            key: {
+                "count": sum(1 for item in entries if item["category"] == key),
+                "bytes": sum(int(item["bytes"]) for item in entries if item["category"] == key),
+            }
+            for key in labels
+        }
+        stamp = ctx.now.strftime("%Y%m%dT%H%M%SZ")
+        path = self.paths.runner_dir / "disk" / f"{stamp}.json"
+        write_json(
+            path,
+            {
+                "created_at": format_time(ctx.now),
+                "free_bytes": free,
+                "need_bytes": need,
+                "summary": summary,
+                "unreadable_records": unreadable,
+                "entries": entries,
+            },
+        )
+        lines = [
+            "【消してよい候補の一覧】runs/ の中だけ（名前・大きさ・件数・カード・段・版・状態だけ。"
+            "成績・判定の値は載せない）。消すのは人間（実行器は消す範囲を広げない）。",
+            f"空き {gb(free)}・起動に要る量 {gb(need)}（25 GB ＋ 起動するものの見込み ＋ 走っている"
+            f"処理の残りの見込み）。全件: {relative(path)}",
+        ]
+        lines += [
+            f"- {label}: {summary[key]['count']} 件・{gb(summary[key]['bytes'])}"
+            for key, label in labels.items()
+        ]
+        if unreadable:
+            lines.append(
+                f"- 探索の記録を読めない版のディレクトリが {len(unreadable)} 個ある"
+                "（(ii) の見分けは確かでない。全件のファイルの `unreadable_records`）"
+            )
+        lines.append("大きい順の上位 10 件:")
+        lines += [
+            f"{number}. {item['name']} — {gb(int(item['bytes']))} — "
+            f"{labels[item['category']].split(' ')[0]} {item['state']}"
+            for number, item in enumerate(entries[:10], 1)
+        ]
+        return lines
 
     # --- 取り出し（D25 §3.6。決定 151） ---------------------------------------------------------
 

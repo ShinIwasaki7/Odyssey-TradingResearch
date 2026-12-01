@@ -226,8 +226,13 @@ def question_body(
     version: int | None,
     at: str,
     options: Sequence[Option],
+    appendix: Sequence[str] = (),
 ) -> str:
-    """無人運転の取り決め §2 の様式の問い（背景はカード・段・版・時刻・理由の識別子だけ）。"""
+    """無人運転の取り決め §2 の様式の問い（背景はカード・段・版・時刻・理由の識別子だけ）。
+
+    `appendix` は背景の後に足す行（ディスク不足の問いの消してよい候補の一覧。名前・大きさ・件数
+    だけ。D32 の決定 5）。
+    """
     background = [
         f"カード {card}" if card is not None else "全体",
         stage,
@@ -235,7 +240,7 @@ def question_body(
         at,
         shown_identifier(reason),
     ]
-    lines = [f"【何を決めるか】{question}", f"【背景】{'・'.join(background)}"]
+    lines = [f"【何を決めるか】{question}", f"【背景】{'・'.join(background)}", *appendix]
     lines += [
         f"{index}. {option.label} — {option.impact}" for index, option in enumerate(options, 1)
     ]

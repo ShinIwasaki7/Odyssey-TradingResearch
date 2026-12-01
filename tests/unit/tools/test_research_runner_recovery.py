@@ -662,8 +662,10 @@ def _put(path: Path, text: str = "x") -> Path:
 
 
 def _deletion_world(rig: Rig, last_verdict: Any) -> dict[str, Any]:
-    """確かめを通ったカード A（版 2）と、確かめを通っていないカード B の世界を作る。A の最後の版の
-    試行台帳の結末の行の判定は `last_verdict`（人工の値）。"""
+    """確かめを通り審査が「進めない」と分かったカード A（版 2。C10 で審査の行の記録を待つ。下限の
+    手前の削除（D32 の経路 (2)）だけが当たる）と、確かめを通っていないカード B の世界を作る。A の
+    最後の版の試行台帳の結末の行の判定は `last_verdict`（人工の値）。再現の出力は基点の `runs/` の
+    下に置き、照合の報告 `reproduction.json` を基点に置く（D32 の仮置き 22）。"""
     from odyssey_fx.evaluation.adapters.fs_store import ledger_line_bytes
     from odyssey_fx.evaluation.domain.search import SearchVerdict
     from tests.fixtures.evaluation.trial_ledger import chain, finished, started
@@ -690,6 +692,7 @@ def _deletion_world(rig: Rig, last_verdict: Any) -> dict[str, Any]:
         reservations=["review"],
         executions=executions,
         checks={"gate_passed": True},
+        review="NOT_ADVANCE",
     )
     store = StateStore(rig.paths.state_dir)
     other = CardState(
@@ -718,8 +721,9 @@ def _deletion_world(rig: Rig, last_verdict: Any) -> dict[str, Any]:
         "run_a1": _put(repo / "runs" / runs["a1"] / "trades.parquet"),
         "run_a2": _put(repo / "runs" / runs["a2"] / "trades.parquet"),
         "run_b1": _put(repo / "runs" / runs["b1"] / "trades.parquet"),
-        "repro_a1": _put(rig.paths.repro_out(EXPERIMENT, 1) / "out.json"),
-        "repro_a2": _put(rig.paths.repro_out(EXPERIMENT, 2) / "out.json"),
+        "repro_a1": _put(rig.paths.repro_out(EXPERIMENT, 1) / "runs" / "r1" / "out.json"),
+        "repro_a2": _put(rig.paths.repro_out(EXPERIMENT, 2) / "runs" / "r2" / "out.json"),
+        "report_a1": _put(rig.paths.repro_out(EXPERIMENT, 1) / "reproduction.json"),
         "record_a1": _put(version_dirs["a1"] / "record.json"),
         "search_a1": _put(version_dirs["a1"] / "search" / "trial_units.parquet"),
         "fix": _put(rig.world.exec_dir / "research/candidate_fixes" / ("a" * 64) / "1" / "1.yaml"),
@@ -755,17 +759,31 @@ def test_auto_deletion_removes_only_what_the_design_allows(rig: Rig, verdict: st
 
 
 def test_auto_deletion_keeps_a_last_version_that_meets_the_standard(rig: Rig) -> None:
-    """最後の版の判定が「満たす」なら、審査で「進めない」でも審査の入口を通りうるので残す（D25 §4.5
-    の 2。直す前は審査の結果だけで消していた）。最後でない版は消す。"""
+    """下限の手前の削除（D32 の経路 (2)）は、最後の版の判定が「満たす」なら、審査で「進めない」でも
+    残す（D25 §4.5 の 2。直す前は審査の結果だけで消していた）。最後でない版は消す。
+
+    D32 の決定 2 で、この規則は**まだ終わっていないカード**だけに当たる: カードが候補でない終わり
+    （C14・関門を通った・審査が「進めない」・理由 0 件・報告の PR が merge 済み）になると、
+    経路 (1) が判定の値を見ずに最後の版も消す（D32 §7 の改訂依頼の試験の直し）。"""
     from odyssey_fx.evaluation.domain.search import SearchVerdict
 
     paths = _deletion_world(rig, SearchVerdict.MEETS_STANDARD)
-    card = StateStore(rig.paths.state_dir).load_card(CARD_ID)
-    card.review = "NOT_ADVANCE"
-    StateStore(rig.paths.state_dir).save_card(card)
     _low_disk_step(rig)
     assert not paths["run_a1"].exists() and not paths["repro_a1"].exists()
     assert paths["run_a2"].exists() and paths["repro_a2"].exists()
+    store = StateStore(rig.paths.state_dir)
+    card = store.load_card(CARD_ID)
+    card.phase, card.reservations = "C14", []
+    store.save_card(card)
+    whole = store.load_global()
+    assert whole is not None
+    whole.reasons = []
+    store.save_global(whole)
+    rig.system.disk = 100 * 1000**3
+    for _ in range(3):
+        rig.step()
+    assert not paths["run_a2"].exists() and not paths["repro_a2"].exists()
+    assert paths["report_a1"].exists() and paths["record_a1"].exists()
 
 
 def test_auto_deletion_keeps_a_last_version_without_an_outcome_row(rig: Rig) -> None:
@@ -798,6 +816,7 @@ def test_the_deletion_list_is_written_before_each_removal(
         for name, path in paths.items()
         if name in {"run_a1", "run_a2", "repro_a1", "repro_a2"}
     }
+    assert paths["report_a1"].exists()
     original = shutil.rmtree
     seen: list[set[str]] = []
 
