@@ -1815,11 +1815,21 @@ def _swap_by_position(reads: Mapping[TraceTable, _Rows]) -> dict[str, _SwapSum] 
     """建玉ごとの付与の合計・回数・仮定付きの回数。表23 を読まない（計上しない）run は `None`。
 
     付与の金額は口座通貨建て（C8 が口座通貨と確かめてある）で、丸めずに足す（D29 §4.6）。
+    **足す順は主キー `(position_id, rollover_at)` の順に固定する**。足し算はカーネル精度
+    （28 桁）で行うので、保存された表の行の並びで足す順が変わると合計の末尾の桁が変わり、
+    取引表と結果のダイジェストが揺れる（D07 §9.1。主キーの一意は C12 で確かめてある）。
     """
     if TraceTable.SWAP_ACCRUALS not in reads:
         return None
+    rows = sorted(
+        reads[TraceTable.SWAP_ACCRUALS].records,
+        key=lambda row: (
+            PositionId.parse(_text(row, "position_id")).seq,
+            _time(row, "rollover_at"),
+        ),
+    )
     sums: dict[str, _SwapSum] = {}
-    for row in reads[TraceTable.SWAP_ACCRUALS].records:
+    for row in rows:
         amount = Money(
             _decimal(row, "amount_account_amount"),
             CurrencyCode(_text(row, "amount_account_currency")),

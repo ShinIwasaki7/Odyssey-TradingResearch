@@ -35,9 +35,12 @@ from odyssey_fx.evaluation.adapters.fs_store import (
 from odyssey_fx.evaluation.adapters.report import _Evaluation, _swap_lines
 from odyssey_fx.evaluation.adapters.search_report import _read_trades, _trade_diagnosis_rows
 from odyssey_fx.evaluation.application.evaluate_run import (
+    COLUMN_SPECS,
     INPUT_TABLES,
     EvaluateRun,
     EvaluationReport,
+    _Rows,
+    _swap_by_position,
 )
 from odyssey_fx.evaluation.application.manifest import (
     METRIC_SET_VERSION,
@@ -46,6 +49,7 @@ from odyssey_fx.evaluation.application.manifest import (
     evaluation_row_columns,
     evaluation_table_columns,
 )
+from odyssey_fx.evaluation.application.ports import TableReadResult
 from odyssey_fx.evaluation.domain.diagnostics import SwapFact, TradeFact, swap_summary
 from odyssey_fx.evaluation.domain.metrics import (
     MetricCaveat,
@@ -439,3 +443,39 @@ def test_the_screen_shows_the_swap_only_for_a_modelled_run(tmp_path: Path) -> No
     assert "スワップ" not in plain_line
     assert plain_line.endswith(f"保有 {plain.trades[0].holding}")
     assert swap_line.endswith("スワップ 80 JPY（付与 1 回・仮定付き 0 回）")
+
+
+def test_the_swap_total_does_not_depend_on_the_stored_row_order() -> None:
+    """付与を主キーの順に足すので、保存された表の行の並びで合計の末尾の桁が変わらない（D07 §9.1）。
+
+    28 桁で足すと 80・0.1234567890123456789012345678・−80 は足す順で末尾が違う（Codex 1 巡目）。
+    """
+    specs = COLUMN_SPECS[TraceTable.SWAP_ACCRUALS]
+    amounts = (
+        ("2023-01-10T22:00:00Z", "80"),
+        ("2023-01-11T22:00:00Z", "0.1234567890123456789012345678"),
+        ("2023-01-12T22:00:00Z", "-80"),
+    )
+
+    def total(order: tuple[int, ...]) -> Money:
+        rows = tuple(
+            tuple(
+                {
+                    "run_id": "r",
+                    "position_id": "POS:00000001",
+                    "rollover_at": amounts[index][0],
+                    "amount_account_amount": amounts[index][1],
+                    "amount_account_currency": "JPY",
+                    "assumed": "False",
+                }[spec.column]
+                for spec in specs
+            )
+            for index in order
+        )
+        read = TableReadResult(table=TraceTable.SWAP_ACCRUALS, table_present=True, rows=rows)
+        sums = _swap_by_position({TraceTable.SWAP_ACCRUALS: _Rows(read, specs)})
+        assert sums is not None
+        return sums["POS:00000001"].total
+
+    # 80 と −80 を先に足す並び（0, 2, 1）だけ、並べ替えなしなら末尾が違う。
+    assert total((0, 2, 1)) == total((0, 1, 2)) == total((2, 0, 1)) == total((1, 2, 0))
