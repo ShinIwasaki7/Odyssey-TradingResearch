@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from datetime import date
 from decimal import Decimal
@@ -206,3 +207,55 @@ def test_approval_of_an_unknown_version_fails(tmp_path: Path) -> None:
     ws = complete(tmp_path)
     assert approve(ws.layout, version="a" * 64, by="tester", comment=None, now=NOW, out=print) == 2
     assert approve(ws.layout, version="../x", by="tester", comment=None, now=NOW, out=print) == 2
+
+
+# --- 封印の部分のハッシュは受け取ったままのバイト列から（仮置き 56【決定】の読み。控えの第39節）
+
+
+def _csv_with_newlines(newline: str, *, trailing: bool) -> tuple[bytes, bytes]:
+    """人工の CSV と、その中の封印の部分の行（行末を含む）をそのまま連結したバイト列。
+
+    最後の行を封印の部分の行にして、末尾の改行の有無がハッシュに効くようにする。
+    """
+    research = [",".join(r) for r in sorted(_research_rows())]
+    sealed = [",".join(r) for r in sorted(sealed_rows(date(2024, 1, 2), date(2024, 1, 5)))]
+    lines = ["TradeDate,Symbol,SwapLong,SwapShort", *research, *sealed]
+    data = (newline.join(lines) + (newline if trailing else "")).encode("utf-8")
+    endings = [newline] * (len(sealed) - 1) + [newline if trailing else ""]
+    sealed_bytes = "".join(line + end for line, end in zip(sealed, endings, strict=True))
+    assert sealed_bytes.encode("utf-8") in data
+    return data, sealed_bytes.encode("utf-8")
+
+
+NEWLINE_VARIANTS = {
+    "lf": ("\n", True),
+    "crlf": ("\r\n", True),
+    "lf_without_trailing_newline": ("\n", False),
+}
+
+
+def test_sealed_part_hash_is_taken_from_the_bytes_as_received(tmp_path: Path) -> None:
+    digests = set()
+    for name, (newline, trailing) in NEWLINE_VARIANTS.items():
+        data, sealed_bytes = _csv_with_newlines(newline, trailing=trailing)
+        expected = hashlib.sha256(sealed_bytes).hexdigest()
+        version = _ingest(complete(tmp_path / name), tmp_path / name, data)
+        manifest = _manifest(version)
+        report = json.loads((version / "check_report.json").read_text(encoding="utf-8"))
+        assert manifest["sealed_part"]["sha256"] == expected, name
+        assert report["sealed_part"]["sha256"] == expected, name
+        # 封印の部分のハッシュは値の版の識別の材料に入らない
+        assert expected not in json.dumps(manifest["identity"]), name
+        digests.add(expected)
+    assert len(digests) == len(NEWLINE_VARIANTS)  # 改行の形が違えば、記録するハッシュも違う
+
+
+def test_newline_style_does_not_change_the_research_part_digest(tmp_path: Path) -> None:
+    research_digests = set()
+    for name, (newline, trailing) in NEWLINE_VARIANTS.items():
+        data, _ = _csv_with_newlines(newline, trailing=trailing)
+        version = _ingest(complete(tmp_path / name), tmp_path / name, data)
+        manifest = _manifest(version)
+        assert version_id(manifest["identity"]) == version.name
+        research_digests.add(manifest["research_part_digest"])
+    assert len(research_digests) == 1

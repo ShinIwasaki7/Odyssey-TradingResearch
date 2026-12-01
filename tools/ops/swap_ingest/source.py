@@ -7,8 +7,9 @@
   に持つ（十進数として読むのは取り込みの段だけ。受け取りの段は値の列を使わない）。
 - 封印の部分: 日付と通貨ペアの列だけを読み、値の列は解釈せず、どこにも持たない（D29-14 (a)【決定
   】）。列の数が 4 であることだけを、区切りの数で確かめる（値の中身は見ない）。封印の部分のハッシュ
-  は、その行のバイト列をそのまま SHA-256 に通して作る（出してよいのはハッシュ・件数・日付の範囲・合
-  否だけ）。
+  は、その行の受け取ったままのバイト列（行末の CR・LF を含む。最後の行の後に改行が無ければ無いま
+  ま）を連結して SHA-256 に通して作る（仮置き 56【決定】の読み）。出してよいのはハッシュ・件数・日
+  付の範囲・合否だけ。
 
 この段の失敗は「検査 1 の失敗」として件数と種類だけを返し、値は返さない。
 """
@@ -120,6 +121,8 @@ def parse_source(data: bytes) -> ParsedSource:
         lines.pop()
     if not lines or lines[0].removesuffix("\r") != HEADER:
         return ParsedSource(encoding_ok=True, header_ok=False)
+    # 最後の行の後に改行があるか（無ければ、封印の部分のハッシュにも改行を足さない）。
+    last_line_has_newline = text.endswith("\n")
 
     research: list[ResearchRow] = []
     sealed: list[SealedRow] = []
@@ -136,7 +139,10 @@ def parse_source(data: bytes) -> ParsedSource:
             continue
         if trade_date >= SEALED_FROM:
             # 封印の部分: 日付と通貨ペアの列だけを読む。値の列は区切りの数だけを数え、中身は見ない。
-            sealed_hash.update(line.encode("utf-8") + b"\n")
+            # ハッシュは受け取ったままのバイト列（行末の CR・LF を含む）から作る（仮置き 56【決定】
+            # の読み。控えの第39節）。
+            ending = b"\n" if number < len(lines) or last_line_has_newline else b""
+            sealed_hash.update(raw.encode("utf-8") + ending)
             if len(head) != 3 or head[2].count(",") != 1 or "\r" in line or not head[1]:
                 sealed_problems += 1
                 continue
