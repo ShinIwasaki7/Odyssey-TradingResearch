@@ -428,9 +428,17 @@ def approve(
         out("manifest の識別子が、識別の材料から計算し直した値と合わない。承認しない")
         return 1
     for key in ("check_report", "table"):
-        target = directory / manifest[key]["file"]
-        if not target.is_file() or _sha256(target.read_bytes()) != manifest[key]["sha256"]:
-            out(f"{manifest[key]['file']} のダイジェストが manifest と合わない。承認しない")
+        entry = manifest.get(key)
+        if (
+            not isinstance(entry, dict)
+            or not isinstance(entry.get("file"), str)
+            or not isinstance(entry.get("sha256"), str)
+        ):
+            out(f"manifest に {key} のファイル名とダイジェストの記録が無い。承認しない")
+            return 1
+        target = directory / entry["file"]
+        if not target.is_file() or _sha256(target.read_bytes()) != entry["sha256"]:
+            out(f"{entry['file']} のダイジェストが manifest と合わない。承認しない")
             return 1
     if manifest.get("approval") is not None:
         out("この値の版は承認済み。承認は 1 回だけ")

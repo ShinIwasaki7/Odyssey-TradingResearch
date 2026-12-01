@@ -182,6 +182,26 @@ def test_approval_refuses_a_changed_check_report(tmp_path: Path) -> None:
     assert _manifest(version)["approval"] is None
 
 
+def test_approval_refuses_a_manifest_without_the_report_or_table_record(tmp_path: Path) -> None:
+    ws = complete(tmp_path)
+    version = _ingest(ws, tmp_path, csv_bytes(_research_rows()))
+    original = (version / "manifest.json").read_bytes()
+    for key, broken in (("check_report", None), ("table", None), ("table", {"file": "table.csv"})):
+        manifest = json.loads(original)
+        if broken is None:
+            del manifest[key]
+        else:
+            manifest[key] = broken
+        (version / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+        lines: list[str] = []
+        result = approve(
+            ws.layout, version=version.name, by="tester", comment=None, now=NOW, out=lines.append
+        )
+        assert result == 1, key
+        assert lines == [f"manifest に {key} のファイル名とダイジェストの記録が無い。承認しない"]
+        assert _manifest(version).get("approval") is None
+
+
 def test_approval_of_an_unknown_version_fails(tmp_path: Path) -> None:
     ws = complete(tmp_path)
     assert approve(ws.layout, version="a" * 64, by="tester", comment=None, now=NOW, out=print) == 2
