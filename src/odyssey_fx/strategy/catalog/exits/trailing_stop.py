@@ -39,6 +39,7 @@ from odyssey_fx.strategy.declarations.datatypes import (
     POSITION_CONTEXT_V1,
     PRICE_V1,
 )
+from odyssey_fx.strategy.declarations.description import ComponentDescription
 from odyssey_fx.strategy.declarations.evaluation import AllowedBarClose, EvaluationSpec
 from odyssey_fx.strategy.declarations.missing import SkipEvaluation
 from odyssey_fx.strategy.declarations.read_spec import CurrentContext, LatestAvailable
@@ -85,6 +86,25 @@ CONTRACT = ComponentContract(
     evaluation_spec=EvaluationSpec(allowed=(AllowedBarClose(timeframes=None),), fixed=False),
     state_spec=None,
     temporal_constraints=TemporalConstraints(warmup=None, alignment=()),
+    description=ComponentDescription(
+        name="損切りラインの引き上げ",
+        template=(
+            "{level} が {position} の今の損切りより有利な側にあれば、損切りを {level} に動かす"
+        ),
+        inputs={
+            "position": (
+                "保有中の建玉（向きと今の損切りの価格）。建玉がある間、足が確定するたびに動く"
+            ),
+            "level": "新しい損切りの候補の価格（読めないときはその回を見送る）",
+        },
+        outputs={
+            "action": (
+                "損切りを動かす指示。買いなら上へ、売りなら下へ動くときだけ出し、"
+                "不利な向きには動かさない"
+            )
+        },
+        parameters={},
+    ),
 )
 
 

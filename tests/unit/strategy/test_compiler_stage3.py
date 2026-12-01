@@ -417,8 +417,10 @@ def _go_back_by_parameter(version: int) -> ComponentRegistration:
         ),
         version=version,
     )
+    # 説明はパラメータと名前が一致しなければならない（D30 §4.2）ので、試験用の契約では外す。
     contract = replace(
         registration.contract,
+        description=None,
         parameters={
             **registration.contract.parameters,
             "go_back_bars": ParameterSpec(
@@ -580,7 +582,8 @@ def test_a_confirmation_component_must_state_the_start_bar() -> None:
 
 def test_a_confirmation_contract_must_declare_the_start_bar() -> None:
     """検査 a: 契約が `include_start_bar` を持たない確認部品は `ROLE_MISMATCH`。"""
-    contract = replace(condition_filter.CONTRACT, version=92, parameters={})
+    # 説明はパラメータと名前が一致しなければならない（D30 §4.2）ので、試験用の契約では外す。
+    contract = replace(condition_filter.CONTRACT, version=92, parameters={}, description=None)
     registration = replace(condition_filter.REGISTRATION, contract=contract)
     definition = _swap(
         strategy_b(), "entry_filter", contract_ref=contract_ref_for(contract), parameters={}

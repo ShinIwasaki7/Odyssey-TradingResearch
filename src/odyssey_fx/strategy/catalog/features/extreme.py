@@ -31,6 +31,7 @@ from odyssey_fx.strategy.catalog.registry import (
 )
 from odyssey_fx.strategy.declarations.contract import ComponentContract
 from odyssey_fx.strategy.declarations.datatypes import PRICE_V1
+from odyssey_fx.strategy.declarations.description import ComponentDescription
 from odyssey_fx.strategy.declarations.evaluation import AllowedBarClose, EvaluationSpec
 from odyssey_fx.strategy.declarations.missing import SkipEvaluation
 from odyssey_fx.strategy.declarations.read_spec import BarsWindow, HistoryWindow, ParameterRef
@@ -93,6 +94,16 @@ CONTRACT = ComponentContract(
     evaluation_spec=EvaluationSpec(allowed=(AllowedBarClose(timeframes=None),), fixed=False),
     state_spec=None,
     temporal_constraints=TemporalConstraints(warmup=None, alignment=()),
+    description=ComponentDescription(
+        name="直近の最大・最小",
+        template="{prices} の直近 {lookback} 本（今の足を除く）の最大または最小（{mode}）",
+        inputs={"prices": "最大・最小を探す価格の系列"},
+        outputs={"level": "見つけた最大または最小の価格"},
+        parameters={
+            "lookback": "さかのぼる足の本数（今の足は数えない）",
+            "mode": "MAX = 最大、MIN = 最小",
+        },
+    ),
 )
 
 

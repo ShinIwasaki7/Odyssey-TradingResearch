@@ -39,6 +39,7 @@ from odyssey_fx.strategy.declarations.datatypes import (
     MANAGEMENT_ACTION_V1,
     POSITION_CONTEXT_V1,
 )
+from odyssey_fx.strategy.declarations.description import ComponentDescription
 from odyssey_fx.strategy.declarations.evaluation import (
     AllowedRuntimeEvent,
     EvaluationSpec,
@@ -99,6 +100,16 @@ CONTRACT = ComponentContract(
     ),
     state_spec=None,
     temporal_constraints=TemporalConstraints(warmup=None, alignment=()),
+    description=ComponentDescription(
+        name="リスクリワード比による利確",
+        template=(
+            "{position} の約定の価格から、損切りまでの幅の {reward_risk} 倍だけ有利な側に"
+            "利確の価格を置く"
+        ),
+        inputs={"position": "約定した建玉（向き・約定の価格・その時点の損切りの価格）"},
+        outputs={"action": "利確の価格を置く指示（建玉ができたときに動く）"},
+        parameters={"reward_risk": "損切りまでの幅の何倍で利確するか（0 より大きく 100 以下）"},
+    ),
 )
 
 

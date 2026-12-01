@@ -6,13 +6,18 @@
 
 | 参照 | 対象 |
 |---|---|
-| `ContractRef.digest` | `ComponentContract` から **`implementation_ref` を除いた**全フィールド |
+| `ContractRef.digest` | `ComponentContract` から **`implementation_ref` と `description` を
+  除いた**全フィールド |
 | `StrategyRef.digest` | `StrategyDefinition` 全体（各使用箇所の `contract_ref` を通じて
   契約の指紋を含む） |
 
 契約の指紋から実装参照を除くのは、**実装コードを直すたびに人間が管理する戦略の版まで
 変わってしまう**のを避けるためである。実装の同一性は解決済み設定の指紋
 （`CompiledStrategyRef`、D05 §5.5）にだけ入れる。
+
+部品の日本語の説明（`description`）も同じ理由で除く（D30-9 (a) の決定、D04 §13.2）。説明は
+戦略の振る舞いを変えない字句であり、字句を直すたびに「別の戦略」と判定されないようにする。
+除いたフィールドは対応表に現れないので、説明を足す前の契約と同じ指紋になる。
 
 順序に意味を持たせないコレクションは構築時に正規化済みなので（D04 §3）、ここで並べ替えを
 重複実装しない。
@@ -35,12 +40,12 @@ from odyssey_fx.strategy.declarations.definition import StrategyDefinition
 
 __all__ = ["contract_digest", "contract_ref_for", "strategy_digest", "strategy_ref_for"]
 
-#: 契約の指紋から外すフィールド（D04 §13.2、Q2 決定）。
-_CONTRACT_DIGEST_EXCLUDED = frozenset({"implementation_ref"})
+#: 契約の指紋から外すフィールド（D04 §13.2。実装参照は Q2 決定、説明は D30-9 (a) の決定）。
+_CONTRACT_DIGEST_EXCLUDED = frozenset({"implementation_ref", "description"})
 
 
 def contract_digest(contract: ComponentContract) -> ContentDigest:
-    """契約の内容ハッシュ（D04 §13.2）。`implementation_ref` を除いて計算する。"""
+    """契約の内容ハッシュ（D04 §13.2）。`implementation_ref` と `description` を除いて計算する。"""
     payload = {
         item.name: getattr(contract, item.name)
         for item in fields(contract)

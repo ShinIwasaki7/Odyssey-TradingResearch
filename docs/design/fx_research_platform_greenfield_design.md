@@ -203,7 +203,7 @@ StrategyDefinition
 
 | クラス | 共通フィールド | 部品・戦略ごとに変わる内容 |
 |---|---|---|
-| `ComponentContract` | `component_id`、`version`、`implementation_ref`、`inputs`、`outputs`、`parameters`、`evaluation_spec`、`state_spec`、`temporal_constraints` | 名前付き入出力の数・型、パラメータの名前・型・範囲、許可イベント、状態の構造等 |
+| `ComponentContract` | `component_id`、`version`、`implementation_ref`、`inputs`、`outputs`、`parameters`、`evaluation_spec`、`state_spec`、`temporal_constraints`、`description`（2026-12-01 追加、D30-9 (a)） | 名前付き入出力の数・型、パラメータの名前・型・範囲、許可イベント、状態の構造、人間向けの日本語の説明等 |
 | `ComponentInstance` | `instance_id`、`contract_ref`、`inputs`、`parameters`、`evaluation` | 参照する契約、入力の接続先、具体的なパラメータ値、許可条件内での評価イベント指定 |
 | `StrategyDefinition` | `strategy_id`、`version`、`components`、`market_state`、`trigger`、`execution_filter`、`order`、`protection`、`exit`、`entry_policy`、`opportunity_validity`、`opportunity_concurrency` | 使用する部品数、接続グラフ、各役割の参照先、確認待ち等の方針 |
 
@@ -230,6 +230,9 @@ Pythonの型注釈だけに依存せず、構築・読込・コンパイル時�
 | `evaluation_spec` | `EvaluationSpec` | 許可する評価イベントと、固定条件または選択可能範囲 |
 | `state_spec` | `StateSpec \| None` | 内部状態の型・初期化・リセット規則。状態を持たない部品はNone |
 | `temporal_constraints` | `TemporalConstraints` | ウォームアップなど、部品全体の時刻に関する制約 |
+| `description` | `ComponentDescription \| None` | 人間向けの日本語の説明（短い名前・1文の型・入力ごと・出力ごと・パラメータごとの説明）。既定は None。**契約の内容ハッシュに入らない**（2026-12-01 追加、D30-9 (a)。D30 §4.2、D04 §13.2） |
+
+`description` は仮説カードの読み戻し（D30 §4.3）の文の素であり、戦略の振る舞いを変えない字句なので、`implementation_ref` と同じく契約の内容ハッシュの対象から外す。説明を足しても直しても、契約・戦略定義の内容ハッシュと保存形式のスキーマ版は変わらない。カタログの全部品に説明があることは単体試験で守る（2026-12-01 追加）。
 
 入力ごとの読み取り条件・鮮度・観測履歴の必要量は `InputSpec`、入力を跨ぐ制約等は `TemporalConstraints` に置き、同じ規則を両方に重複定義しない。`InputBinding` は接続先だけを持ち、読み取り条件を上書きしない。`OutputSpec` は出力の仕様であり、実行結果の `Opportunity` 等の値そのものではない。
 
