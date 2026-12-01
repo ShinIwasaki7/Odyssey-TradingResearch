@@ -981,3 +981,93 @@ def test_run_details_wait_while_a_heavy_process_is_running(rig: Rig) -> None:
     rig.step()
     assert not (rig.world.repo / "runs" / shared).exists()
     assert "run:v1" in _load(rig, HUMAN).checks["deleted_places"]
+
+
+# --- 設計適合レビューの後の追加: 1l の通し、読めない記録、状態の一覧から外れたカード ------------
+
+
+def test_a_card_that_becomes_a_candidate_after_the_match_keeps_everything_else(rig: Rig) -> None:
+    """1l の通し: 再現が一致 → 写しの `runs/` だけが消える → その後に審査が「進める」になる。候補に
+    なった後は、下限の手前（経路 (2)）でも何歩進めても、版のディレクトリ・全版の run の詳細・
+    照合の報告は残り、ほかには何も消えない（決定 3・17・19、仮置き 3）。"""
+    card = _card(HUMAN, EXP_H, 2, phase="C9", review=None, gate=False, repro="MATCH")
+    _save(rig, card)
+    _runs_of(rig, {(EXP_H, 1): (_hex("v1"),), (EXP_H, 2): (_hex("v2"),)})
+    report, copy = _repro(rig, EXP_H)
+    rig.workers.hold.add("verifier")
+    rig.step()
+    assert not copy.exists() and report.exists()
+    copies = _listed(rig)
+    assert copies and all("/reproductions/" in row for row in copies)
+    _update(
+        rig,
+        HUMAN,
+        phase="C14",
+        review="ADVANCE",
+        checks={"gate_passed": True, "deleted_places": ["repro:v1"]},
+        outcome="FINAL_VALIDATED",
+    )
+    _disk_low_with_candidates(rig)
+    for _ in range(3):
+        rig.step()
+    runs = rig.world.repo / "runs"
+    assert (runs / _hex("v1")).exists() and (runs / _hex("v2")).exists() and report.exists()
+    for version in (1, 2):
+        assert (rig.paths.version_dir(EXP_H, version) / "record.json").exists()
+    assert _listed(rig) == copies
+    assert _load(rig, HUMAN).checks["deleted_places"] == ["repro:v1"]
+
+
+def test_a_search_record_cut_in_the_middle_is_unreadable_not_empty(tmp_path: Path) -> None:
+    """探索が書いている途中で切れた（中身の半分だけの）`trial_units.parquet` は「無い」でなく
+    `RunIdsUnreadable` になる（読む側は消さずに待つ側に倒れる）。"""
+    import polars as pl
+
+    from tools.ops.research_runner.adapters import LocalEvaluation
+
+    table = tmp_path / "v1" / "search" / "s1" / "trial_units.parquet"
+    table.parent.mkdir(parents=True)
+    pl.DataFrame({"run_id": [_hex(str(index)) for index in range(50)]}).write_parquet(table)
+    data = table.read_bytes()
+    table.write_bytes(data[: len(data) // 2])
+    with pytest.raises(RunIdsUnreadable):
+        LocalEvaluation(snapshots=tmp_path).run_ids(tmp_path / "v1")
+
+
+def test_an_unreadable_record_of_a_kept_version_makes_run_details_wait(rig: Rig) -> None:
+    """残す版（ここでは審査が保留で止まったカード）の探索の記録が読めない間は、共有を確かめられない
+    ので、終わったカードの run の詳細を消さずに待つ（記録しない）。再現の写しは消す。読めるように
+    なった後の 1 歩で続ける（仮置き P5）。"""
+    waiting = [OpenReason("REVIEW_DEFERRED", None, "", "2026-11-24T00:00:00Z")]
+    kept = _card(AI, EXP_A, 1, phase="C13", review="DEFERRED", repro=None, reasons=waiting)
+    finished = _card(HUMAN, EXP_H, 1)
+    _save(rig, finished, kept)
+    ids = {(EXP_H, 1): (_hex("h"),), (EXP_A, 1): (_hex("a"),)}
+    _runs_of(rig, ids, unreadable={rig.paths.version_dir(EXP_A, 1)})
+    report, copy = _repro(rig, EXP_H)
+    for _ in range(3):
+        rig.step()
+    runs = rig.world.repo / "runs"
+    assert (runs / _hex("h")).exists() and not copy.exists() and report.exists()
+    assert _load(rig, HUMAN).checks["deleted_places"] == ["repro:v1"]
+    assert not _load(rig, HUMAN).checks.get("kept_places")
+    _runs_of(rig, ids)
+    rig.step()
+    assert not (runs / _hex("h")).exists() and (runs / _hex("a")).exists()
+
+
+def test_a_card_missing_from_the_state_list_keeps_its_runs_and_shared_ones(rig: Rig) -> None:
+    """状態の一覧（`state.cards`）に無いカード（実行器は一覧から外さないが、手で直された場合）は、
+    終わっていても実行器のカードとして扱わない: その版は残す版として共有の run の詳細を守り、
+    その版自身の run の詳細も消さない（残す側）。"""
+    other = _card(AI, EXP_A, 1, repro=None)
+    shared, own_h, own_a = _shared_world(rig, other)
+    store = StateStore(rig.paths.state_dir)
+    whole = store.load_global()
+    assert whole is not None
+    whole.cards = [HUMAN]
+    store.save_global(whole)
+    for _ in range(4):
+        rig.step()
+    assert not own_h.exists() and shared.exists() and own_a.exists()
+    assert not _load(rig, AI).checks.get("deleted_places")
