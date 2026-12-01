@@ -44,6 +44,9 @@ research/adoption_reviews.lock
 # 最終検証の台帳の追記のロック（D09 v0.5 §9.10.5、仮置き R2-5）。追記の1回ごとに作って消すもので
 # 版管理しない。台帳そのもの（research/final_validations.jsonl）は追跡する（空のファイルで置く）。
 research/final_validations.lock
+# 評価の仕組みの見分ける力の検査の結果（D31 §6.1、D31-5 = (a)）。人工の値だけの結果で、版管理しない。
+# `runs/` と分ける。リポジトリの根の checks/ だけを指す（他の階層の checks/ を巻き込まない）。
+/checks/
 
 # --- Python -----------------------------------------------------------------
 __pycache__/
