@@ -99,6 +99,18 @@ def merge_base(repo: Path, first: str, second: str) -> str:
     return completed.stdout.decode().strip()
 
 
+def merge_first_parent(repo: Path, rev: str) -> str | None:
+    """merge のコミット（親が 2 つ）なら最初の親、そうでなければ `None`。
+
+    GitHub の `refs/pull/<n>/merge` では最初の親が基点の枝の先頭、2 番目が PR の先頭である。
+    """
+    completed = _git(repo, "rev-list", "--parents", "-n", "1", rev)
+    if completed.returncode != 0:
+        raise GitError(f"git rev-list {rev} failed: {completed.stderr.decode().strip()}")
+    parents = completed.stdout.decode().split()[1:]
+    return parents[0] if len(parents) == 2 else None
+
+
 def git_changes(repo: Path, base: str, head: str) -> tuple[Change, ...]:
     """基点から先頭までの変更の一覧（移動を削除と追加に分ける。パスの辞書順）。"""
     completed = _git(repo, "diff", "--name-status", "--no-renames", "-z", base, head)

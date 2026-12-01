@@ -5,13 +5,17 @@ name: Ledger and routine PR
 # 編集と自動 merge の指定・外しの出来事でもこの段だけを走らせ直す（検査 7・8）ためである
 # （ci.yml の取り消しの組に入れると、編集のたびに走っている試験が取り消される）。
 #
-# 検査の道具は PR の中身ではなく、基点（PR の基点と先頭の合流の基点。push では main 自身）の
+# 検査の道具は PR の中身ではなく、基点（PR では取り出した merge のコミットの最初の親 = GitHub が
+# merge のコミットを作った時点の基点の枝の先頭。push では main 自身）の
 # tools/ops/runner_ci/ と src/ を別のディレクトリ trusted/ に取り出して走らせる。PR の中身（pr/）は
 # 入力として git で読むだけにする（PR が検査の道具を書き換えて自分を通すことを防ぐ）。
 # 基点にまだ道具が無いのは、この段を足す PR だけである（その PR に限り PR の道具を使う）。
 # 限界: `pull_request` の出来事は PR の側のこのワークフローのファイルを使うので、このファイル自身の
 # 書き換えはここでは防げない（定型 PR では検査 3 が .github/ と tools/ops/runner_ci/ を落とす。
 # 定型でない PR は人間が merge する）。
+# 出来事の pull_request.base.sha は PR を作った時点の基点のまま進まないことがあるので、基点には
+# 使わない（使うと、PR の後に main に入った変更まで PR の変更に数える。PR #229 の不合格）。
+# 基点の計算は tools/ops/runner_ci/cli.py の pull_request_base と同じにする。
 
 on:
   push:
@@ -52,7 +56,11 @@ jobs:
         run: |
           set -euo pipefail
           if [ "$EVENT_NAME" = "pull_request" ]; then
-            base="$(git -C pr merge-base "$BASE_SHA" HEAD)"
+            if git -C pr rev-parse --verify --quiet "HEAD^2^{commit}" >/dev/null; then
+              base="$(git -C pr rev-parse "HEAD^1")"
+            else
+              base="$(git -C pr merge-base "$BASE_SHA" HEAD)"
+            fi
           else
             base="$(git -C pr rev-parse HEAD)"
           fi
