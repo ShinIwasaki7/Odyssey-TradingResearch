@@ -1683,3 +1683,62 @@ def test_rule_section_shows_arabic_timeframe_names_and_says_so(tmp_path: Path) -
     plain = card_workspace(tmp_path / "plain")
     _, page = build(plain)
     assert "算用数字に直して" not in rule_section(page)
+
+
+# --- 見た目: ローソク足を最も目立たせ、指標の線は薄くする（D30 §5.4 の 10） -----------------
+
+
+def _css_rule(selector: str) -> dict[str, str]:
+    """`_PAGE` の CSS から、選択子がちょうど `selector` の宣言を読む。"""
+    match = re.search(rf"(?m)^{re.escape(selector)} \{{([^}}]*)\}}", tc._PAGE)
+    assert match, f"CSS の規則 {selector} が無い"
+    pairs = (item.split(":", 1) for item in match.group(1).split(";") if item.strip())
+    return {name.strip(): value.strip() for name, value in pairs}
+
+
+def _scheme_vars(block: str) -> dict[str, str]:
+    return dict(re.findall(r"--([\w-]+):\s*([^;]+);", block))
+
+
+def test_indicator_lines_are_thinner_and_fainter_than_candles() -> None:
+    line = _css_rule("svg .line")
+    wick = _css_rule("svg .candle line")
+    body = _css_rule("svg .candle rect")
+    assert float(line["stroke-width"]) < float(wick["stroke-width"])
+    assert float(line["stroke-opacity"]) < 1
+    assert float(wick["stroke-opacity"]) == 1
+    assert float(body["fill-opacity"]) == 1 and float(body["stroke-opacity"]) == 1
+    # 陽線も陰線も塗る（中抜きにしない）。
+    assert _css_rule("svg .candle.up line, svg .candle.up rect")["fill"] == "var(--up)"
+    assert _css_rule("svg .candle.down line, svg .candle.down rect")["fill"] == "var(--down)"
+    # 薄くしても見分けられるように、線の種類も変える（色相に加えて）。
+    assert "stroke-dasharray" not in _css_rule("svg .candle line")
+    dashes = {css: _css_rule(f"svg .{css}").get("stroke-dasharray") for css in ("l3", "l4")}
+    assert len({value for value in dashes.values() if value}) == 2
+
+
+def test_light_and_dark_schemes_define_the_same_chart_colors() -> None:
+    light = _scheme_vars(tc._PAGE[tc._PAGE.index(":root {") : tc._PAGE.index("@media")])
+    dark_start = tc._PAGE.index(':root:not([data-theme="light"])')
+    dark = _scheme_vars(tc._PAGE[dark_start : tc._PAGE.index("}", dark_start)])
+    names = {"up", "down", "l0", "l1", "l2", "l3", "l4", "mark", "signal", "stop", "tp"}
+    assert names <= light.keys() and names <= dark.keys()
+    # 線の色はどれも違う（色相で見分ける）。
+    for scheme in (light, dark):
+        assert len({scheme[f"l{number}"] for number in range(5)}) == 5
+
+
+def test_layer_order_lines_then_candles_then_levels_then_marks(tmp_path: Path) -> None:
+    ws = workspace(tmp_path)
+    ws.write_records()
+    ws.write_trades(DEFAULT_TRADES)
+    _, page = build(ws)
+    for kind in ("win", "loss"):
+        section = scene_html(page, kind)
+        price_lines = [m.start() for m in re.finditer(r"<polyline class='line ", section)]
+        candles = [m.start() for m in re.finditer(r"<g class='candle ", section)]
+        levels = [m.start() for m in re.finditer(r"<polyline class='level ", section)]
+        marks = [m.start() for m in re.finditer(r"<g class='mark ", section)]
+        assert price_lines and candles and levels and marks
+        assert max(price_lines) < min(candles)  # 指標の線はローソク足の下
+        assert max(candles) < min(levels) and max(levels) < min(marks)  # 矢印と印が最も上

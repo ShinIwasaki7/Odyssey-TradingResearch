@@ -68,6 +68,10 @@ Entry・Exit を矢印で示す。金額は出さない。
   同じ値の階段の線にする。図に出せない指標は「図に出していない条件の指標」に名前を出す。
 - **足の名前**: 算用数字で書く（「15分足」）。カードの規則の文の中の「十五分足」も表示では
   「15分足」に直す（カードのファイルは変えない。仮置き 34）。
+
+見た目（D30 v0.6 §5.4 の 10。人間の 3 回目の感想）: ローソク足を最も濃く不透明に塗り、指標の
+線は薄い色・細い線・低めの不透明度にして色相と線の種類で見分ける。重ね順は 指標の線 →
+ローソク足 → 損切り・利確 → 矢印と印。明るい配色と暗い配色で同じ考え方にする。
 """
 
 from __future__ import annotations
@@ -1503,7 +1507,14 @@ def _scene_svg(
             f"transform='rotate(-90 {middle:.1f} {_PLOT_TOP + _PLOT_HEIGHT / 2:.1f})'>"
             f"中略 {slot.omitted} 本</text></g>"
         )
-    # ローソク足。
+    # 重ね順（D30 §5.4 の 10）: 指標の線 → ローソク足 → 損切り・利確 → 矢印と印。
+    # 価格の図に重ねる線（薄く、ローソク足の下）。
+    for line in lines:
+        if line.panel != PANEL_PRICE:
+            continue
+        key = (line.instance_id, line.output_name)
+        out.extend(_line_svg(line, line_values[key], shown, centers, unit, y, css_of[key]))
+    # ローソク足（図の中で最も濃い要素）。
     body = max(1.0, unit * 0.6)
     for index in shown:
         bar = bars[index]
@@ -1517,12 +1528,6 @@ def _scene_svg(
             f"<rect x='{cx - body / 2:.1f}' y='{top:.1f}' width='{body:.1f}' "
             f"height='{max(1.0, bottom_ - top):.1f}'/></g>"
         )
-    # 価格の図に重ねる線。
-    for line in lines:
-        if line.panel != PANEL_PRICE:
-            continue
-        key = (line.instance_id, line.output_name)
-        out.extend(_line_svg(line, line_values[key], shown, centers, unit, y, css_of[key]))
     # 損切り・利確（保有中の足だけ。段の線）。
     for css, label, per_bar in (("stop", "損切り", stop_values), ("tp", "利確", tp_values)):
         for group in _runs_of([index for index in held if index in per_bar]):
@@ -1559,7 +1564,7 @@ def _scene_svg(
             f"<g class='mark {name}' data-mark='{name}' data-bar='{index}'>"
             f"<line x1='{tail_x:.1f}' x2='{cx + offset * 3:.1f}' y1='{yy:.1f}' y2='{yy:.1f}' "
             "marker-end='url(#ah)'/>"
-            f"<circle cx='{cx:.1f}' cy='{yy:.1f}' r='2.5'/>"
+            f"<circle cx='{cx:.1f}' cy='{yy:.1f}' r='3'/>"
             f"<text x='{tail_x + offset * 4:.1f}' y='{yy + 4:.1f}' text-anchor='{anchor}'>"
             f"{_esc(label)}</text></g>"
         )
@@ -1869,16 +1874,16 @@ _PAGE = """<!doctype html>
 <style>
 :root {
   --bg: #f6f7f9; --panel: #ffffff; --text: #1d2330; --muted: #677085; --line: #dfe3ea;
-  --code: #f0f2f5; --up: #1f7a4d; --down: #b42318; --grid: #e8ebf0;
+  --code: #f0f2f5; --up: #0b6b3a; --down: #b3140c; --grid: #e8ebf0;
   --stop: #c2410c; --tp: #15803d; --mark: #1d2330; --signal: #b7791f;
-  --l0: #2f6fdb; --l1: #8b5cf6; --l2: #0e9384; --l3: #c11574; --l4: #667085;
+  --l0: #8fb3ee; --l1: #bea6f2; --l2: #7fcbc1; --l3: #eba3c9; --l4: #b3b9c6;
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
     --bg: #14171d; --panel: #1c2028; --text: #e4e7ee; --muted: #9aa3b5; --line: #2e3442;
-    --code: #262b35; --up: #6fd29b; --down: #ff8a80; --grid: #262b35;
+    --code: #262b35; --up: #4fd18b; --down: #ff6b5e; --grid: #262b35;
     --stop: #fb923c; --tp: #4ade80; --mark: #e4e7ee; --signal: #f0b860;
-    --l0: #7aa7ff; --l1: #b79cff; --l2: #4fd1c5; --l3: #f472b6; --l4: #a0a8b8;
+    --l0: #5d7fb8; --l1: #8a78bf; --l2: #4a9e95; --l3: #b46a92; --l4: #7d8595;
   }
 }
 * { box-sizing: border-box; }
@@ -1909,19 +1914,22 @@ svg.chart { width: 100%; min-width: 560px; height: auto; display: block; }
 svg .plot { fill: var(--panel); }
 svg .grid { stroke: var(--grid); stroke-width: 1; }
 svg .axis { fill: var(--muted); font-size: 11px; }
-svg .candle line { stroke-width: 1; }
-svg .candle.up line, svg .candle.up rect { stroke: var(--up); fill: var(--panel); }
+/* ローソク足を最も目立たせ、指標の線は薄くする（D30 §5.4 の 10）。 */
+svg .candle line { stroke-width: 1.4; stroke-opacity: 1; }
+svg .candle rect { stroke-width: 1; stroke-opacity: 1; fill-opacity: 1; }
+svg .candle.up line, svg .candle.up rect { stroke: var(--up); fill: var(--up); }
 svg .candle.down line, svg .candle.down rect { stroke: var(--down); fill: var(--down); }
 svg .gap line { stroke: var(--muted); stroke-dasharray: 3 3; }
 svg .gap text { fill: var(--muted); font-size: 11px; }
-svg .line { fill: none; stroke-width: 1.6; }
+svg .line { fill: none; stroke-width: 1.1; stroke-opacity: 0.75; }
 svg .l0 { stroke: var(--l0); } svg .l1 { stroke: var(--l1); } svg .l2 { stroke: var(--l2); }
-svg .l3 { stroke: var(--l3); } svg .l4 { stroke: var(--l4); }
+svg .l3 { stroke: var(--l3); stroke-dasharray: 5 3; }
+svg .l4 { stroke: var(--l4); stroke-dasharray: 2 2; }
 svg .level { fill: none; stroke-width: 1.4; stroke-dasharray: 6 3; }
 svg .level.stop { stroke: var(--stop); } svg .level.tp { stroke: var(--tp); }
 svg .mark line { stroke: var(--mark); stroke-width: 1.6; }
 svg .mark text { fill: var(--mark); font-size: 12px; font-weight: 600; }
-svg .mark circle { fill: var(--mark); }
+svg .mark circle { fill: none; stroke: var(--mark); stroke-width: 1.6; }
 svg .mark.signal line { stroke: var(--signal); }
 svg .mark.signal text { fill: var(--signal); }
 svg .arrowhead { fill: var(--mark); } svg .arrowhead.signal { fill: var(--signal); }
@@ -1929,10 +1937,11 @@ svg .arrowhead { fill: var(--mark); } svg .arrowhead.signal { fill: var(--signal
   font-size: 12.5px; margin: 8px 0; }
 .sw { display: inline-block; width: 18px; height: 0; border-top: 2px solid var(--muted);
   vertical-align: middle; margin-right: 6px; }
-.sw.candle-sw { height: 10px; width: 8px; border: 1px solid var(--up); }
+.sw.candle-sw { height: 10px; width: 8px; border: 1px solid var(--up); background: var(--up); }
 .sw.l0 { border-color: var(--l0); } .sw.l1 { border-color: var(--l1); }
-.sw.l2 { border-color: var(--l2); } .sw.l3 { border-color: var(--l3); }
-.sw.l4 { border-color: var(--l4); }
+.sw.l2 { border-color: var(--l2); }
+.sw.l3 { border-color: var(--l3); border-top-style: dashed; }
+.sw.l4 { border-color: var(--l4); border-top-style: dotted; }
 .sw.stop { border-top: 2px dashed var(--stop); } .sw.tp { border-top: 2px dashed var(--tp); }
 .sw.signal { border-color: var(--signal); }
 table.kv { border-collapse: collapse; font-size: 13px; margin-top: 8px; }
