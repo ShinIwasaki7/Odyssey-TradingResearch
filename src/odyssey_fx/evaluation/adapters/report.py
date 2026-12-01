@@ -25,7 +25,7 @@ import json
 from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from decimal import ROUND_HALF_EVEN
+from decimal import ROUND_HALF_EVEN, localcontext
 from enum import Enum
 from pathlib import Path
 from typing import Any, Final
@@ -55,7 +55,12 @@ from odyssey_fx.evaluation.domain.experiment import (
     ExperimentStatus,
     all_allowed_partitions,
 )
-from odyssey_fx.evaluation.domain.metrics import CategoryCount, MetricId, MetricRecord
+from odyssey_fx.evaluation.domain.metrics import (
+    CategoryCount,
+    MetricId,
+    MetricRecord,
+    TradeRecord,
+)
 from odyssey_fx.evaluation.domain.research_policy import PolicyCheckResult
 from odyssey_fx.evaluation.domain.status import (
     CheckOutcome,
@@ -167,6 +172,21 @@ _TABLE_ROW_TYPES: Final[Mapping[EvaluationTable, type]] = {
 }
 
 
+def _swap_modeled(manifest: Mapping[str, Any]) -> bool:
+    """評価 manifest が swap / rollover を計上した run の評価か（D29 §5.4。`true` のときだけ）。"""
+    return manifest.get("swap_modeled") is True
+
+
+def _tables_to_read(manifest: Mapping[str, Any]) -> Mapping[EvaluationTable, type]:
+    """レポートが読む評価の表。計上した run だけ取引表も読む（スワップの表示。D29 §5.4）。
+
+    計上しない run は今までの3表だけを読む（読む成果物を変えない。D07 §22.2）。
+    """
+    if not _swap_modeled(manifest):
+        return _TABLE_ROW_TYPES
+    return {**_TABLE_ROW_TYPES, EvaluationTable.TRADES: TradeRecord}
+
+
 def _evaluation_mismatch(manifest: Mapping[str, Any], outcome: ExperimentOutcome) -> str | None:
     """評価 manifest が結末記録の指す評価そのものかを確かめる。違えば理由を返す。
 
@@ -235,7 +255,16 @@ def _read_evaluation(root: Path, outcome: ExperimentOutcome) -> _Evaluation | st
         if mismatch is not None:
             return f"{relative}/: {mismatch}"
         tables: dict[EvaluationTable, tuple[Mapping[str, str | None], ...]] = {}
-        for table, row_type in _TABLE_ROW_TYPES.items():
+        for table, row_type in _tables_to_read(manifest).items():
+            if table not in _TABLE_ROW_TYPES:
+                linked = _linked_element(
+                    root, (run_id, "eval", run_evaluation_id, f"{table.value}.parquet")
+                )
+                if linked is not None:
+                    return (
+                        f"{linked} がシンボリックリンクである"
+                        "（成果物の根より下のリンクは辿らない。R4）"
+                    )
             path = directory / f"{table.value}.parquet"
             present = pl.read_parquet_schema(path)
             missing = [name for name in column_names(row_type) if name not in present]
@@ -740,7 +769,48 @@ def _metric_lines(inputs: _Inputs) -> list[str]:
         "比率は小数第6位まで表示している（`ROUND_HALF_EVEN`）。保存値は丸めていない"
         "（評価の成果物 `metrics.parquet` が正本）。"
     )
+    lines.extend(_swap_lines(inputs))
     return lines
+
+
+def _swap_lines(inputs: _Inputs) -> list[str]:
+    """スワップの計上の小見出し（D29 §5.4。計上した run の評価だけ。表示だけ）。
+
+    費用の合計（`COST_CHARGED_TOTAL`）にはスワップを入れない（仮置き 16【決定】）ので、費用の
+    指標の後に別の小見出しで出す。完了取引の合計は取引表から、run 全体の仮定付きの付与の件数
+    （未決済の建玉の付与を含む）は評価 manifest から読む。理由は持たない（仮置き 24【決定】）。
+    計上しない run には何も足さない（今と同じレポート）。
+    """
+    evaluation = inputs.evaluation
+    if not isinstance(evaluation, _Evaluation) or not _swap_modeled(evaluation.manifest):
+        return []
+    trades = evaluation.tables.get(EvaluationTable.TRADES, ())
+    with localcontext(kernel_context()):
+        total = sum(
+            (decimal_from_str(str(row.get("swap_total_amount"))) for row in trades),
+            decimal_from_str("0"),
+        )
+    accruals = sum(int(str(row.get("swap_accrual_count"))) for row in trades)
+    assumed = sum(int(str(row.get("swap_assumed_count"))) for row in trades)
+    ref = evaluation.manifest.get("swap_table_ref")
+    version = (
+        _code(ref.get("version_id"))
+        if isinstance(ref, Mapping)
+        else "不明（run manifest を読めない）"
+    )
+    currency = evaluation.manifest.get("account_currency") or ""
+    return [
+        "",
+        "### スワップ（swap / rollover）の計上（費用の合計には入れない。D29 §5.4）",
+        "",
+        f"- 計上: あり（値の版 {version}）",
+        f"- 完了取引 {len(trades)} 件のスワップの合計: {format(total, 'f')} {currency}".rstrip(),
+        f"- 完了取引の付与の回数: {accruals} 回（うち仮定付きの値の付与 {assumed} 回）",
+        "- run 全体の仮定付きの値の付与の回数（未決済の建玉の付与を含む。評価 manifest）: "
+        f"{evaluation.manifest.get('swap_assumed_count')} 回",
+        "- 仮定付きの値は、値が無い日・値が 0 の日を 0 で埋めた付与である（理由は持たない。"
+        "金額の合計には見えず、回数でだけ見える）。",
+    ]
 
 
 def _category_lines(inputs: _Inputs) -> list[str]:

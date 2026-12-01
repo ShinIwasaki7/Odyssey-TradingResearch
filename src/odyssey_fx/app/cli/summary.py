@@ -41,6 +41,7 @@ __all__ = [
     "category_lines",
     "classifiable_intervals",
     "consistency_lines",
+    "swap_modeled_text",
     "findings_lines",
     "merged_warning_spans",
     "metric_lines",
@@ -334,17 +335,40 @@ def consistency_lines(checks: Sequence[ConsistencyCheckResult]) -> list[str]:
 
 
 def trade_lines(trades: Sequence[TradeRecord]) -> list[str]:
-    """完了取引の一覧（D07 §5.2 の `TradeRecord`）。"""
+    """完了取引の一覧（D07 §5.2 の `TradeRecord`）。
+
+    swap / rollover を計上した run の取引だけ、行の末尾にスワップの合計・付与の回数・仮定付きの
+    付与の回数を添える（D29 §5.4。表示だけ）。計上しない run の行は今と同じ。
+    """
     lines = ["完了取引:"]
     for trade in trades:
         cause = "—" if trade.close_cause is None else trade.close_cause.value
+        swap = (
+            ""
+            if trade.swap_total is None
+            else f"  スワップ {trade.swap_total}（付与 {trade.swap_accrual_count} 回・"
+            f"仮定付き {trade.swap_assumed_count} 回）"
+        )
         lines.append(
             f"  #{trade.trade_seq} {trade.symbol} {trade.side.value} {trade.quantity}"
             f"  {trade.entry_price} → {trade.exit_price}"
             f"  {trade.realized}  取引損益 {trade.trade_profit}  {trade.outcome.value}"
-            f"  {cause}  保有 {trade.holding}"
+            f"  {cause}  保有 {trade.holding}{swap}"
         )
     return lines
+
+
+def swap_modeled_text(version_id: str | None, assumed_count: int | None) -> str:
+    """swap / rollover を計上した run の画面の表示（D29 §5.4）。
+
+    「あり（値の版 <識別子>、仮定付きの付与 n 件）」。値の版の識別子が分からないとき（`run`
+    コマンドの結果・run manifest を読めない評価）は件数だけを出す。計上しない run の表示
+    「なし（ADR-0029）」は呼び出し側が今のまま出す。
+    """
+    count = "不明" if assumed_count is None else f"{assumed_count} 件"
+    if version_id is None:
+        return f"あり（仮定付きの付与 {count}）"
+    return f"あり（値の版 {version_id}、仮定付きの付与 {count}）"
 
 
 def category_lines(categories: Sequence[CategoryCount]) -> list[str]:
