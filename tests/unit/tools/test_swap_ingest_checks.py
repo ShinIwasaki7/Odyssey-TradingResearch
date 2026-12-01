@@ -6,6 +6,7 @@ import csv
 import io
 import json
 from datetime import date
+from decimal import Decimal, localcontext
 from pathlib import Path
 from typing import Any
 
@@ -21,6 +22,8 @@ from tests.fixtures.swap_ingest import (
     sealed_rows,
     workspace,
 )
+from tools.ops.swap_ingest.checks import decimal_median
+from tools.ops.swap_ingest.report import ratio_text
 from tools.ops.swap_ingest.stages import ingest, receive
 
 FETCH_DATE = "2026-12-01"
@@ -66,7 +69,7 @@ def _only_version(ws: Workspace) -> Path:
 
 
 def _failed_report(ws: Workspace) -> dict[str, Any]:
-    reports = list((ws.layout.tables() / "_failed").glob("*/check_report.json"))
+    reports = list((ws.layout.tables() / "_failed").glob("*/*/check_report.json"))
     assert len(reports) == 1
     payload: dict[str, Any] = json.loads(reports[0].read_text(encoding="utf-8"))
     return payload
@@ -209,13 +212,15 @@ def test_extra_dates_are_unused_and_warnings_do_not_stop(tmp_path: Path) -> None
     limits["GBPJPY"] = "2"  # 人工の小さい上限（検査 7 の警告を起こす）
     ws = complete(tmp_path, limits=limits)
     rows = list(_rows().values())
-    rows.append(["2023-11-11", "USD/JPY", "1.25", "-1.5"])  # 土曜（取引日の終わりでない）
+    for spelling in SPELLING:  # 土曜（取引日の終わりでない）に 8 通貨の行
+        rows.append(["2023-11-11", spelling, "1.25", "-1.5"])
     for r in rows:
         if r[1] == "AUD/JPY" and r[0] == "2023-12-05":
             r[3] = "0.5"  # 検査 9: 買いと売りがどちらも正
     assert _run(ws, tmp_path, csv_bytes(rows)) == 0
     report = _version_report(ws)["research_part"]
-    assert report["check5_unused_dates"] == {"count": 1, "dates": ["2023-11-11"]}
+    # 件数は日付の数ではなく使わない行の数（Codex の 1 巡目の指摘）
+    assert report["check5_unused_rows"] == {"rows": 8, "dates": ["2023-11-11"]}
     assert report["check7_magnitude_warnings"]["status"] == "EVALUATED"
     assert _item(report["check7_magnitude_warnings"]["items"], "GBPJPY", "LONG")["count"] > 0
     assert _item(report["check9_both_positive_warnings"], "AUDJPY", None)["dates"] == ["2023-12-05"]
@@ -280,7 +285,7 @@ def test_measure_only_writes_only_the_html_even_with_band_and_limits_unset(tmp_p
     ws = workspace(tmp_path, symbol_map=dict(SPELLING))
     assert _run(ws, tmp_path, csv_bytes(_rows().values()), measure_only=True) == 0
     assert _versions(ws) == []
-    pages = list((ws.layout.tables() / "_measure").glob("*/measure.html"))
+    pages = list((ws.layout.tables() / "_measure").glob("*/*/measure.html"))
     assert len(pages) == 1
     page = pages[0].read_text(encoding="utf-8")
     assert "検査 8" in page and "検査 7" in page
@@ -292,3 +297,66 @@ def test_measure_only_needs_the_symbol_map(tmp_path: Path) -> None:
     assert _run(ws, tmp_path, csv_bytes(_rows().values()), measure_only=True) == 2
     assert not ws.layout.tables().exists()
     assert "symbol_map" in ws.stdout
+
+
+# --- 呼び出し側の Decimal のコンテキストによらないこと（Codex の 1 巡目の指摘） ---
+
+
+def test_decimal_arithmetic_ignores_the_callers_context() -> None:
+    with localcontext() as ctx:
+        ctx.prec = 3
+        assert decimal_median([Decimal("1.25"), Decimal("1.26")]) == Decimal("1.255")
+        assert ratio_text(Decimal("3.1375") / Decimal("1.255")) is not None
+        assert ratio_text(Decimal("123456.789")) == "123456.7890"
+
+
+def test_reports_are_the_same_under_a_low_precision_caller(tmp_path: Path) -> None:
+    rows = _rows()
+    rows[(date(2023, 11, 8), "USD/JPY")][2] = "3.1375"  # 人工の値（比が中央値の精度に効く）
+    rows[(date(2023, 11, 9), "USD/JPY")][2] = "1.26"
+    rows[(date(2023, 11, 10), "USD/JPY")][2] = "1.26"  # ほかの日の中央値は 1.255（4 桁が要る）
+    data = csv_bytes(rows.values())
+    normal = complete(tmp_path / "a")
+    assert _run(normal, tmp_path / "a", data, measure_only=True) == 0
+    low = complete(tmp_path / "b")
+    with localcontext() as ctx:
+        ctx.prec = 3
+        assert _run(low, tmp_path / "b", data, measure_only=True) == 0
+    page_a = next((normal.layout.tables() / "_measure").glob("*/*/measure.html")).read_bytes()
+    page_b = next((low.layout.tables() / "_measure").glob("*/*/measure.html")).read_bytes()
+    assert page_a == page_b
+
+
+# --- 前に書いた報告を上書きしないこと（Codex の 1 巡目の指摘） ---
+
+
+def test_failed_reports_under_different_rules_are_kept_separately(tmp_path: Path) -> None:
+    ws = complete(tmp_path)
+    rows = _rows()
+    for (d, s), r in rows.items():
+        if s == "GBP/USD" and d.weekday() == 2:
+            r[2] = "7.25"
+    assert _run(ws, tmp_path, csv_bytes(rows.values())) == 1
+    first = list((ws.layout.tables() / "_failed").glob("*/*/check_report.json"))
+    assert len(first) == 1
+    before = first[0].read_bytes()
+    # 同じ原ファイル・同じ規則でやり直しても、同じ中身なので通る（上書きはしない）
+    assert ingest(ws.layout, ws.rules, fetch_date=FETCH_DATE, measure_only=False, out=print) == 1
+    # 規則（幅）を変えてやり直すと、別の置き場に書き、前の報告は残る
+    text = ws.rules.read_text(encoding="utf-8").replace('"high": "3.5"', '"high": "3.6"')
+    ws.rules.write_text(text, encoding="utf-8")
+    assert ingest(ws.layout, ws.rules, fetch_date=FETCH_DATE, measure_only=False, out=print) == 1
+    reports = list((ws.layout.tables() / "_failed").glob("*/*/check_report.json"))
+    assert len(reports) == 2
+    assert first[0].read_bytes() == before
+
+
+def test_a_different_report_at_the_same_place_is_not_overwritten(tmp_path: Path) -> None:
+    ws = complete(tmp_path)
+    rows = list(_rows().values())
+    rows.append(list(rows[0]))
+    assert _run(ws, tmp_path, csv_bytes(rows)) == 1
+    report = next((ws.layout.tables() / "_failed").glob("*/*/check_report.json"))
+    report.write_bytes(b"{}\n")
+    assert ingest(ws.layout, ws.rules, fetch_date=FETCH_DATE, measure_only=False, out=print) == 2
+    assert report.read_bytes() == b"{}\n"

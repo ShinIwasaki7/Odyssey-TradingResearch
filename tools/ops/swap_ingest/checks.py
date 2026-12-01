@@ -17,8 +17,9 @@ from collections import defaultdict
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta
-from decimal import Decimal
+from decimal import Decimal, localcontext
 
+from odyssey_fx.common.money import kernel_context
 from odyssey_fx.common.time import Interval, UtcTime
 from odyssey_fx.evaluation.domain.metrics import trading_day_ends
 from odyssey_fx.marketdata.domain.calendar import TradingCalendar
@@ -71,7 +72,11 @@ class CheckRun:
 
 
 def decimal_median(values: list[Decimal]) -> Decimal:
-    """十進数の中央値（偶数個は真ん中の 2 つの平均）。"""
+    """十進数の中央値（偶数個は真ん中の 2 つの平均）。
+
+    呼び出し側の Decimal のコンテキストによらず、カーネルの固定のコンテキスト（`kernel_context`。精
+    度 28・偶数丸め）で計算する。
+    """
     ordered = sorted(values)
     n = len(ordered)
     if n == 0:
@@ -79,7 +84,8 @@ def decimal_median(values: list[Decimal]) -> Decimal:
     mid = n // 2
     if n % 2 == 1:
         return ordered[mid]
-    return (ordered[mid - 1] + ordered[mid]) / 2
+    with localcontext(kernel_context()):
+        return (ordered[mid - 1] + ordered[mid]) / 2
 
 
 def trading_dates(calendar: TradingCalendar, first: date, last: date) -> tuple[date, ...]:
@@ -129,6 +135,7 @@ def _empty_research(rules: Rules, problems: tuple[LineProblem, ...]) -> Research
         check3_duplicates=(),
         check10_missing=(),
         check4=(),
+        check5_rows=0,
         check5_dates=(),
         check6=(),
         check7_status="NOT_RUN",
@@ -150,7 +157,35 @@ def run_checks(
     dates_for: Callable[[date, date], tuple[date, ...]],
     measure_only: bool,
 ) -> CheckRun:
-    """検査 1〜10 を当てる。`symbol_map` は規則の対応の表（未設定なら呼び出し側が先に止める）。"""
+    """検査 1〜10 を当てる。`symbol_map` は規則の対応の表（未設定なら呼び出し側が先に止める）。
+
+    十進数の演算（絶対値・比・中央値）は、呼び出し側の Decimal のコンテキストによらず、カーネルの固
+    定のコンテキスト（`kernel_context`）で行う。同じ CSV と規則なら、いつも同じ合否と報告になる。
+    """
+    with localcontext(kernel_context()):
+        return _run_checks(
+            parsed,
+            rules,
+            symbol_map,
+            source_sha256=source_sha256,
+            fetch_date=fetch_date,
+            calendar_label=calendar_label,
+            dates_for=dates_for,
+            measure_only=measure_only,
+        )
+
+
+def _run_checks(
+    parsed: ParsedSource,
+    rules: Rules,
+    symbol_map: Mapping[str, str],
+    *,
+    source_sha256: str,
+    fetch_date: str,
+    calendar_label: str,
+    dates_for: Callable[[date, date], tuple[date, ...]],
+    measure_only: bool,
+) -> CheckRun:
 
     def report(
         verdict: str,
@@ -305,7 +340,8 @@ def run_checks(
     day_set = set(days)
 
     # --- 検査 5（取引日の終わりでない日付の行は使わない） ---
-    unused_dates = sorted({d.isoformat() for (d, _) in used if d not in day_set})
+    unused_keys = [(d, base) for (d, base) in used if d not in day_set]
+    unused_dates = sorted({d.isoformat() for (d, _) in unused_keys})
 
     # --- 表の行と、検査 4・6・7・9 ---
     rows: list[TableRow] = []
@@ -430,6 +466,7 @@ def run_checks(
         check3_duplicates=(),
         check10_missing=(),
         check4=dated(c4),
+        check5_rows=len(unused_keys),
         check5_dates=tuple(unused_dates),
         check6=dated(c6),
         check7_status="LIMITS_UNSET" if limits is None else "EVALUATED",

@@ -18,9 +18,10 @@ from __future__ import annotations
 
 import html
 from collections.abc import Sequence
-from decimal import Decimal
+from decimal import Decimal, localcontext
 from typing import Final
 
+from odyssey_fx.common.money import kernel_context
 from tools.ops.swap_ingest.checks import Measurements
 from tools.ops.swap_ingest.report import CheckReport, ratio_text
 from tools.ops.swap_ingest.table import SIDES
@@ -39,12 +40,13 @@ def quantile(values: Sequence[Decimal], q: Decimal) -> Decimal | None:
     """分位点（並べた値の間を直線で補う形。`q` は 0〜1）。空なら `None`。"""
     if not values:
         return None
-    ordered = sorted(values)
-    position = q * (len(ordered) - 1)
-    lower = int(position)
-    upper = min(lower + 1, len(ordered) - 1)
-    fraction = position - lower
-    return ordered[lower] + (ordered[upper] - ordered[lower]) * fraction
+    with localcontext(kernel_context()):
+        ordered = sorted(values)
+        position = q * (len(ordered) - 1)
+        lower = int(position)
+        upper = min(lower + 1, len(ordered) - 1)
+        fraction = position - lower
+        return ordered[lower] + (ordered[upper] - ordered[lower]) * fraction
 
 
 def _cell(value: Decimal | None) -> str:
@@ -134,4 +136,4 @@ def _abs_row(symbol: str, side: str, sample: Sequence[Decimal]) -> str:
 def _abs_cell(value: Decimal | None) -> str:
     if value is None:
         return "—"
-    return html.escape(format(value.quantize(Decimal("0.0001")), "f"))
+    return html.escape(format(value.quantize(Decimal("0.0001"), context=kernel_context()), "f"))

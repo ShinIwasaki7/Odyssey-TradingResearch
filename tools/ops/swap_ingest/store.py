@@ -15,6 +15,7 @@ __all__ = [
     "json_bytes",
     "publish_dir",
     "write_atomic",
+    "write_once",
 ]
 
 #: 原ファイルの写しの名前（D29 §3.2）。人間が保存したファイルの名前によらない。
@@ -40,11 +41,13 @@ class Layout:
     def version_dir(self, version_id: str) -> Path:
         return self.tables() / version_id
 
-    def failed_dir(self, source_sha256: str) -> Path:
-        return self.tables() / "_failed" / source_sha256
+    def failed_dir(self, source_sha256: str, rules_key: str) -> Path:
+        """検査で止まった回の報告の置き場。原ファイルと規則（規則とカレンダーの中身）の組ごと。"""
+        return self.tables() / "_failed" / source_sha256 / rules_key
 
-    def measure_dir(self, source_sha256: str) -> Path:
-        return self.tables() / "_measure" / source_sha256
+    def measure_dir(self, source_sha256: str, rules_key: str) -> Path:
+        """「測るだけ」の回の置き場。原ファイルと規則の組ごと。"""
+        return self.tables() / "_measure" / source_sha256 / rules_key
 
     def relative(self, path: Path) -> str:
         """リポジトリの根からの相対パス（記録に書く形）。根の外なら絶対パス。"""
@@ -71,6 +74,15 @@ def write_atomic(path: Path, data: bytes) -> None:
     finally:
         if temp.exists():
             temp.unlink()
+
+
+def write_once(path: Path, data: bytes) -> None:
+    """一度書いたら変えない書き込み。同じ中身なら何もしない。違う中身があれば `FileExistsError`。"""
+    if path.exists():
+        if path.read_bytes() != data:
+            raise FileExistsError(str(path))
+        return
+    write_atomic(path, data)
 
 
 def publish_dir(staging: Path, final: Path) -> None:

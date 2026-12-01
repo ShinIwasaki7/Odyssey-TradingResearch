@@ -28,7 +28,7 @@ from tools.ops.swap_ingest.measure import measure_html
 from tools.ops.swap_ingest.report import CheckReport, report_html, report_json_bytes
 from tools.ops.swap_ingest.rules import Rules, load_rules
 from tools.ops.swap_ingest.source import ParsedSource, parse_source
-from tools.ops.swap_ingest.store import Layout, json_bytes, publish_dir, write_atomic
+from tools.ops.swap_ingest.store import Layout, json_bytes, publish_dir, write_atomic, write_once
 from tools.ops.swap_ingest.table import (
     EARLY_PERIOD_UNSELECTED,
     SEALED_NOT_INGESTED,
@@ -195,7 +195,7 @@ def _print_report(out: Out, report: CheckReport) -> None:
     if r.check4 or r.check6:
         out(
             f"    検査 4（行が無く 0 で埋めた）{sum(c.count for c in r.check4)}、"
-            f"検査 5（使わない日付）{len(r.check5_dates)}、"
+            f"検査 5（使わない行）{r.check5_rows}、"
             f"検査 6（0 の値を 0 で埋めた）{sum(c.count for c in r.check6)}、"
             f"検査 7（{r.check7_status}）{sum(c.count for c in r.check7)}、"
             f"検査 9 {sum(c.count for c in r.check9)}"
@@ -210,8 +210,20 @@ def _print_report(out: Out, report: CheckReport) -> None:
 
 
 def _write_report(directory: Path, report: CheckReport) -> None:
-    write_atomic(directory / "check_report.json", report_json_bytes(report))
-    write_atomic(directory / "check_report.html", report_html(report).encode("utf-8"))
+    """止まった回の報告を書く。同じ原ファイルと規則の組で前に書いた報告は上書きしない。"""
+    json_body = report_json_bytes(report)
+    html_body = report_html(report).encode("utf-8")
+    for name, body in (("check_report.json", json_body), ("check_report.html", html_body)):
+        target = directory / name
+        if target.exists() and target.read_bytes() != body:
+            raise FileExistsError(str(target))
+    write_once(directory / "check_report.json", json_body)
+    write_once(directory / "check_report.html", html_body)
+
+
+def _rules_key(rules_path: Path, calendar_path: Path) -> str:
+    """規則の組の鍵（規則のファイルと取引カレンダーのファイルの中身の SHA-256）。"""
+    return _sha256(rules_path.read_bytes() + b"\0" + calendar_path.read_bytes())
 
 
 def _load_source(layout: Layout, fetch_date: str, out: Out) -> tuple[bytes, str] | None:
@@ -251,8 +263,9 @@ def ingest(
         )
         return 2
     assert rules.symbol_map is not None  # noqa: S101 - unset_items で確かめた
+    calendar_path = layout.repo / rules.calendar
     try:
-        calendar = load_calendar(layout.repo / rules.calendar)
+        calendar = load_calendar(calendar_path)
     except ConfigError as exc:
         out(f"取引カレンダーが読めない: {exc}")
         return 2
@@ -271,17 +284,28 @@ def ingest(
         measure_only=measure_only,
     )
     report = run.report
+    rules_key = _rules_key(rules_path, calendar_path)
     if report.verdict in ("FAILED", "MISMATCH"):
-        directory = layout.failed_dir(digest)
-        _write_report(directory, report)
+        directory = layout.failed_dir(digest, rules_key)
+        try:
+            _write_report(directory, report)
+        except FileExistsError as exc:
+            out(
+                f"前に書いた検査の報告と中身が違う: {layout.relative(Path(str(exc)))}。上書きしない"
+            )
+            return 2
         out(f"値の版を作らずに止めた: {layout.relative(directory)} に検査の報告を書いた")
         _print_report(out, report)
         return 1
     if measure_only:
         assert run.measurements is not None  # noqa: S101 - 検査 1〜3・10 を通った
-        directory = layout.measure_dir(digest)
+        directory = layout.measure_dir(digest, rules_key)
         page = measure_html(report, run.measurements, rules.symbols)
-        write_atomic(directory / "measure.html", page.encode("utf-8"))
+        try:
+            write_once(directory / "measure.html", page.encode("utf-8"))
+        except FileExistsError as exc:
+            out(f"前に書いたページと中身が違う: {layout.relative(Path(str(exc)))}。上書きしない")
+            return 2
         page_path = layout.relative(directory / "measure.html")
         out(f"測るだけの回: 値の版は作っていない。{page_path} を書いた")
         out("  （このページは値の絶対値の散らばりを含む。人間がブラウザで見る。")

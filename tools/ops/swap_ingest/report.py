@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any, Final
 
+from odyssey_fx.common.money import kernel_context
 from tools.ops.swap_ingest.source import LineProblem
 
 __all__ = [
@@ -40,7 +41,7 @@ def ratio_text(ratio: Decimal | None) -> str | None:
     """比の表示（小数 4 桁に丸めた文字列）。判定は丸める前の値で行う。"""
     if ratio is None:
         return None
-    return str(ratio.quantize(_RATIO_PLACES))
+    return str(ratio.quantize(_RATIO_PLACES, context=kernel_context()))
 
 
 @dataclass(frozen=True, slots=True)
@@ -89,6 +90,7 @@ class ResearchPart:
     check3_duplicates: tuple[tuple[str, str], ...]
     check10_missing: tuple[str, ...]
     check4: tuple[DatedCount, ...]
+    check5_rows: int
     check5_dates: tuple[str, ...]
     check6: tuple[DatedCount, ...]
     check7_status: str
@@ -175,7 +177,7 @@ def report_payload(report: CheckReport) -> dict[str, Any]:
             "check3_duplicates": [{"date": d, "csv_symbol": sym} for d, sym in r.check3_duplicates],
             "check10_missing_symbols": list(r.check10_missing),
             "check4_missing_rows_zero_filled": _dated(r.check4),
-            "check5_unused_dates": {"count": len(r.check5_dates), "dates": list(r.check5_dates)},
+            "check5_unused_rows": {"rows": r.check5_rows, "dates": list(r.check5_dates)},
             "check6_zero_values_zero_filled": _dated(r.check6),
             "check7_magnitude_warnings": {"status": r.check7_status, "items": _dated(r.check7)},
             "check8_wednesday_ratio": {
