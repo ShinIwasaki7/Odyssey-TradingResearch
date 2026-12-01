@@ -28,6 +28,14 @@ data/snapshots/*/*
 !data/snapshots/*/integrity_report.json
 !data/snapshots/*/integrity_report_provisional.json
 !data/snapshots/*/access_log.jsonl
+# スワップの値の版（D29 §3.6・§3.8.6、仮置き 9・38・43【決定】）: data/swap_tables/<値の版の識別子>/ の
+# manifest.json と check_report.json（値を含まない）だけを追跡する。値の表 table.csv と、人間がブラウザで
+# 見る check_report.html は追跡しない。検査で止まった回の報告 _failed/<SHA-256>/ と「測るだけ」の回の
+# _measure/<SHA-256>/（値の絶対値の散らばりを含む measure.html）は 1 段深いので、ディレクトリごと除外されたまま。
+# 原ファイルの写し data/raw/oanda_swap/ は上の data/raw/* の規則で追跡しない。
+data/swap_tables/*/*
+!data/swap_tables/*/manifest.json
+!data/swap_tables/*/check_report.json
 runs/
 # 実行記録の文書（D07 §23.3 の `docs/runs/stage4_realdata_run.md`）は追跡する。上の `runs/` は
 # どの階層の `runs/` にも当たるので、文書の置き場だけを戻す。
