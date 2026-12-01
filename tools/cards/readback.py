@@ -1,0 +1,586 @@
+"""仮説カードの読み戻し（D30 §4、実装 PR 5）: カードから機械的に日本語の説明と配線の図を作る。
+
+人間はカードの YAML を読まずに、この画面だけでカードを確かめる。**AI を呼ばない**。同じカード
+からはいつも同じバイト列の HTML を作る（時刻などを埋め込まない。試験 R1）。
+
+章立て（D30 §4.3。上から読む順）:
+
+1. ひとことで: 部品の短い名前の並び・通貨・向き・時間足と、「Entry の条件」「Exit の条件」。
+2. 役割ごとの文: 役割の部品から配線を遡り、部品ごとの文とパラメータの説明。交差を見る部品は
+   決まった言い換えを並べる（仮置き 12）。
+3. 待ち・期限・同時の数。
+4. 探索する値: 格子の軸と全試行の組み合わせ。
+5. 配線の図（§4.6）。
+6. 人間の原文（`request`。版 1 なら「原文の項目が無い」）と、カードに書かれた文（機械の文では
+   ない）。
+7. `rule` の数の対応（§4.4）と機械の検査の結果（`--check` のときだけ呼ぶ。既定は「未実行」）。
+
+使い方（リポジトリの根で）::
+
+    uv run python -m tools.cards.readback research/hypotheses/queue/<カード>.yaml
+    uv run python -m tools.cards.readback --all --runs-root <置き場>
+
+- 出力: 既定は `<runs-root>/runs/viewer/cards/<カード>.html`（git 管理外。仮置き 10）。
+  `--all` は `<repo-root>/research/hypotheses/` の `queue/`・`taken/`・`done/` の全カードと、
+  一覧のページ `cards/index.html`（仮置き 9）を書く。
+- 終了コード: 0 = 作れた、1 = 説明が無い部品（カタログに無い部品を含む）がある（推測の文は
+  書かない。仮置き 11）、2 = 入力の誤り（カードが無い・書式に合わない）。
+- 標準出力は置き場と件数だけ。カードと部品の説明だけを読み、成績を読まない（ADR-0041 第2項。
+  読み戻しは誰が開いてもよい。D30 §6）。
+"""
+
+from __future__ import annotations
+
+import argparse
+import html
+import itertools
+import re
+import sys
+import unicodedata
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
+from pathlib import Path
+from typing import Final
+
+from odyssey_fx.strategy.catalog.initial import INITIAL_CATALOG
+from odyssey_fx.strategy.catalog.registry import ComponentRegistry
+from tools.cards.sentences import ComponentText, Line, StrategyText, describe_strategy
+from tools.cards.wiring import wiring_svg
+from tools.ops.hypothesis_cards.card import Card, CardFormatError, parse_card, strategy_values
+from tools.ops.hypothesis_cards.repo import CARD_PLACES, HYPOTHESES_DIR
+
+__all__ = [
+    "CARDS_DIR",
+    "Readback",
+    "build",
+    "card_page",
+    "index_page",
+    "main",
+    "rule_numbers",
+]
+
+#: 読み戻しの置き場（`<runs-root>` からの相対。研究の画面 `runs/viewer/index.html` の隣）。
+CARDS_DIR: Final = "runs/viewer/cards"
+_NUMBER: Final = re.compile(r"[0-9]+(?:\.[0-9]+)?")
+_MOUTH_NAMES: Final[Mapping[str, str]] = {"human": "人間の口", "ai": "AI の口"}
+_CHECK_NOT_RUN: Final = (
+    "未実行（読み戻しは既定では機械の検査を呼ばない。`--check` を付けると、"
+    "`check` コマンドと同じ検査を当てて合否と理由の識別子を出す）"
+)
+
+#: 機械の検査を当てる関数（カードのバイト列とリポジトリの中のパス → 合否の文の並び）。
+Checker = Callable[[bytes, str | None], tuple[str, ...]]
+
+
+@dataclass(frozen=True, slots=True)
+class Readback:
+    """カード 1 枚の読み戻し。`problems` が空でなければ終了コード 1（仮置き 11）。"""
+
+    card: Card
+    text: StrategyText
+    html: str
+
+    @property
+    def problems(self) -> tuple[str, ...]:
+        return self.text.problems
+
+
+def _esc(value: object) -> str:
+    return html.escape(str(value))
+
+
+def _axes(card: Card) -> dict[tuple[str, str], tuple[object, ...]]:
+    return {(axis.instance, axis.parameter): tuple(axis.values) for axis in card.axes}
+
+
+# --- 章 7: `rule` の数の対応（D30 §4.4） --------------------------------------------------
+
+
+def _parameter_targets(card: Card) -> list[tuple[str, str, object, str]]:
+    """数を持つ値の一覧: (使用箇所, パラメータ, 値, どこに書いたか)。"""
+    found: list[tuple[str, str, object, str]] = []
+    for component in card.strategy.get("components") or ():
+        instance = str(component.get("instance_id"))
+        for name, spec in (component.get("parameters") or {}).items():
+            if isinstance(spec, Mapping) and "value" in spec:
+                found.append((instance, str(name), spec["value"], "戦略"))
+    for axis in card.axes:
+        for value in axis.values:
+            found.append((axis.instance, axis.parameter, value, "格子"))
+    return found
+
+
+def rule_numbers(card: Card) -> list[tuple[str, list[str], bool]]:
+    """`rule` の数ごとに、同じ値を持つパラメータ・格子の軸を並べる（D30 §4.4）。
+
+    返す行は (数, 当たる先の一覧, どれを指すか決まらないか)。当たる先は（使用箇所.パラメータ）
+    ごとにまとめ、2 つ以上なら「どれを指すか文からは決まらない」の印を立てる。数は文に出た順。
+    """
+    rows: list[tuple[str, list[str], bool]] = []
+    seen: set[Decimal] = set()
+    targets = _parameter_targets(card)
+    for token in _NUMBER.findall(unicodedata.normalize("NFKC", card.rule)):
+        try:
+            number = Decimal(token).normalize()
+        except InvalidOperation:  # pragma: no cover - 正規表現が数だけを拾う
+            continue
+        if number in seen:
+            continue
+        seen.add(number)
+        hits: dict[str, list[str]] = {}
+        for instance, name, value, where in targets:
+            if number in strategy_values(value):
+                places = hits.setdefault(f"{instance}.{name}", [])
+                if where not in places:
+                    places.append(where)
+        listed = [f"{target}（{'・'.join(places)}）" for target, places in hits.items()]
+        rows.append((token, listed, len(hits) >= 2))
+    return rows
+
+
+# --- HTML ----------------------------------------------------------------------------------
+
+
+def _line_html(line: Line) -> str:
+    alternatives = "".join(
+        f"<div class='alt'>言い換え（同じ意味）: {_esc(text)}</div>" for text in line.alternatives
+    )
+    return (
+        f"<tr data-key='{_esc(line.key)}'><th>{_esc(line.label)}</th>"
+        f"<td><div class='machine'>{_esc(line.text)}</div>{alternatives}</td></tr>"
+    )
+
+
+def _lines_table(lines: Sequence[Line], css: str) -> str:
+    if not lines:
+        return "<p class='muted'>なし</p>"
+    return (
+        f"<table class='kv {css}'><tbody>"
+        + "".join(_line_html(line) for line in lines)
+        + "</tbody></table>"
+    )
+
+
+def _component_html(item: ComponentText) -> str:
+    name = item.name if item.name is not None else "〔説明が無い部品〕"
+    alternatives = "".join(
+        f"<div class='alt'>言い換え（同じ意味）: {_esc(text)}</div>" for text in item.alternatives
+    )
+    parameters = "".join(
+        f"<li><code>{_esc(param)}</code> = {_esc(value)}"
+        + (f" <span class='muted'>— {_esc(note)}</span>" if note else "")
+        + "</li>"
+        for param, value, note in item.parameters
+    )
+    return (
+        f"<div class='component' data-instance='{_esc(item.instance)}'>"
+        f"<div class='component-head'><strong>{_esc(name)}</strong> "
+        f"<code>{_esc(item.instance)}</code> <span class='muted'>{_esc(item.component)} 版 "
+        f"{_esc(item.version)}</span></div>"
+        f"<div class='machine'>{_esc(item.text)}</div>{alternatives}"
+        + (f"<ul class='params'>{parameters}</ul>" if parameters else "")
+        + "</div>"
+    )
+
+
+def _summary_html(card: Card, text: StrategyText) -> str:
+    timeframes = "・".join(text.timeframes) or "部品からは決まらない"
+    return (
+        "<section id='summary'><h2>1. ひとことで</h2>"
+        f"<p class='headline machine'>{_esc(text.headline)}</p>"
+        "<table class='kv'><tbody>"
+        f"<tr><th>通貨</th><td>{_esc(card.symbol)}</td></tr>"
+        f"<tr><th>向き</th><td>{_esc(text.side)}</td></tr>"
+        f"<tr><th>使う時間足</th><td>{_esc(timeframes)}</td></tr>"
+        "</tbody></table>"
+        "<h3>Entry の条件</h3>"
+        f"{_lines_table(text.conditions.entry, 'entry-conditions')}"
+        "<h3>Exit の条件</h3>"
+        f"{_lines_table(text.conditions.exit, 'exit-conditions')}"
+        "</section>"
+    )
+
+
+def _roles_html(text: StrategyText) -> str:
+    out = ["<section id='roles'><h2>2. 役割ごとの文</h2>"]
+    for line, components in text.roles:
+        out.append(
+            f"<div class='role-block' data-role='{_esc(line.key)}'><h3>{_esc(line.label)}</h3>"
+            + "".join(_component_html(item) for item in components)
+            + "</div>"
+        )
+    if text.unreached:
+        out.append(
+            "<div class='role-block' data-role=''><h3>どの役割からも辿れない部品</h3>"
+            + "".join(_component_html(item) for item in text.unreached)
+            + "</div>"
+        )
+    out.append("</section>")
+    return "".join(out)
+
+
+def _grid_html(card: Card) -> str:
+    axes = card.axes
+    head = "".join(f"<th><code>{_esc(a.instance)}.{_esc(a.parameter)}</code></th>" for a in axes)
+    rows = "".join(
+        f"<tr><td>{index}</td>"
+        + "".join(f"<td>{_esc(_value(value))}</td>" for value in values)
+        + "</tr>"
+        for index, values in enumerate(itertools.product(*(a.values for a in axes)), start=1)
+    )
+    return (
+        "<section id='grid'><h2>4. 探索する値</h2>"
+        "<p class='muted'>格子の軸の値の組み合わせを、軸の順に全部並べた。</p>"
+        f"<table><thead><tr><th>組み合わせ</th>{head}</tr></thead><tbody>{rows}</tbody></table>"
+        "</section>"
+    )
+
+
+def _value(value: object) -> str:
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    return str(value)
+
+
+def _texts_html(card: Card) -> str:
+    if card.request is None:
+        request = "<p class='missing'>原文の項目が無い（書式の版 1 のカード）。</p>"
+    else:
+        request = f"<pre class='request'>{_esc(card.request)}</pre>"
+    regimes = "、".join(card.favored_regimes) if card.favored_regimes else "書かれていない"
+    rows = [
+        ("規則の文（rule）", card.rule),
+        ("予想（prediction）", card.prediction),
+        ("発想のもと（inspiration）", card.inspiration),
+        ("好む局面（favored_regimes）", regimes),
+        ("取引の頻度の見込み（evidence_estimate.frequency_band）", card.frequency_band),
+        ("証拠の要件に届く見込み（evidence_estimate.reaches_floor）", card.reaches_floor),
+    ]
+    body = "".join(f"<tr><th>{_esc(k)}</th><td>{_esc(v)}</td></tr>" for k, v in rows)
+    return (
+        "<section id='texts'><h2>6. 人間の原文と、カードに書かれた文</h2>"
+        f"<h3>人間の原文（request）</h3>{request}"
+        "<h3>カードに書かれた文（カードを書いた人・AI の文。機械の文ではない）</h3>"
+        f"<table class='kv written'><tbody>{body}</tbody></table></section>"
+    )
+
+
+def _numbers_html(card: Card, check: tuple[str, ...] | None) -> str:
+    rows = []
+    for token, targets, ambiguous in rule_numbers(card):
+        mark = "<span class='badge warn'>どれを指すか文からは決まらない</span>" if ambiguous else ""
+        listed = "<br>".join(_esc(item) for item in targets) or "当たる値が無い"
+        rows.append(
+            f"<tr{' class=ambiguous' if ambiguous else ''}><td>{_esc(token)}</td>"
+            f"<td>{listed}</td><td>{mark}</td></tr>"
+        )
+    table = (
+        "<table><thead><tr><th>rule の数</th><th>同じ値のパラメータ・格子の軸</th><th></th></tr>"
+        f"</thead><tbody>{''.join(rows)}</tbody></table>"
+        if rows
+        else "<p class='muted'>rule に数が無い。</p>"
+    )
+    checked = (
+        "<ul>" + "".join(f"<li>{_esc(item)}</li>" for item in check) + "</ul>"
+        if check is not None
+        else f"<p class='muted'>{_esc(_CHECK_NOT_RUN)}</p>"
+    )
+    return (
+        "<section id='numbers'><h2>7. 数の対応と機械の検査</h2>"
+        "<p class='muted'>意味が合っているかは機械では判定しない。章 2 と章 6 を並べて見る"
+        "（D30-4）。</p>"
+        f"{table}<h3>機械の検査の結果</h3>{checked}</section>"
+    )
+
+
+def card_page(
+    card: Card,
+    text: StrategyText,
+    *,
+    catalog: ComponentRegistry = INITIAL_CATALOG,
+    check: tuple[str, ...] | None = None,
+) -> str:
+    """カード 1 枚の読み戻しの HTML（同じ入力から同じバイト列）。"""
+    problems = (
+        "<div class='problems'><strong>説明を出せない部品がある（推測の文は書かない）</strong><ul>"
+        + "".join(f"<li>{_esc(item)}</li>" for item in text.problems)
+        + "</ul></div>"
+        if text.problems
+        else ""
+    )
+    body = "".join(
+        [
+            f"<header><h1>読み戻し <code>{_esc(card.card_id)}</code></h1>"
+            f"<p class='muted'>{_esc(_MOUTH_NAMES.get(card.mouth, card.mouth))}・"
+            f"書式の版 {card.schema_version}・実験の名前 "
+            f"<code>{_esc(card.experiment_id)}</code></p>"
+            "<p class='note'>この画面の 1〜5 の文と図は、カードと部品の説明から機械が作った"
+            "（AI は書いていない）。同じカードからは同じ文が出る。</p>"
+            f"{problems}</header>",
+            _summary_html(card, text),
+            _roles_html(text),
+            "<section id='waiting'><h2>3. 待ち・期限・同時の数</h2>"
+            f"{_lines_table(text.waiting, 'waiting')}</section>",
+            _grid_html(card),
+            "<section id='wiring'><h2>5. 配線の図</h2><div class='wiring-wrap'>"
+            f"{wiring_svg(card.strategy, catalog=catalog)}</div></section>",
+            _texts_html(card),
+            _numbers_html(card, check),
+        ]
+    )
+    return _PAGE.replace("__TITLE__", _esc(f"読み戻し {card.card_id}")).replace("__BODY__", body)
+
+
+def build(
+    raw: bytes,
+    *,
+    path: str | None = None,
+    catalog: ComponentRegistry = INITIAL_CATALOG,
+    check: tuple[str, ...] | None = None,
+) -> Readback:
+    """カードのバイト列から読み戻しを作る（書式に合わなければ `CardFormatError`）。"""
+    card = parse_card(raw, path=path)
+    text = describe_strategy(card.strategy, axes=_axes(card), catalog=catalog)
+    return Readback(card, text, card_page(card, text, catalog=catalog, check=check))
+
+
+@dataclass(frozen=True, slots=True)
+class IndexRow:
+    """一覧のページの 1 行。読めなかったカードは `readback` が `None` で `reason` を持つ。"""
+
+    place: str
+    name: str
+    readback: Readback | None
+    reason: str | None = None
+
+
+def index_page(rows: Sequence[IndexRow]) -> str:
+    """一覧のページ（置き場ごと。D30 §4.5、仮置き 9）。"""
+    out = [
+        "<header><h1>カードの読み戻しの一覧</h1><p class='note'>カードと部品の説明から機械が"
+        "作った。成績は含まない。</p></header>"
+    ]
+    for place in CARD_PLACES:
+        items = [row for row in rows if row.place == place]
+        out.append(f"<section><h2>{_esc(place)}/</h2>")
+        if not items:
+            out.append("<p class='muted'>カードが無い。</p></section>")
+            continue
+        body = []
+        for row in items:
+            if row.readback is None:
+                body.append(
+                    f"<tr><td><code>{_esc(row.name)}</code></td><td colspan='3'>"
+                    f"<span class='missing'>読めない: {_esc(row.reason)}</span></td></tr>"
+                )
+                continue
+            card = row.readback.card
+            warn = (
+                " <span class='badge warn'>説明が無い部品がある</span>"
+                if row.readback.problems
+                else ""
+            )
+            body.append(
+                f"<tr><td><a href='{_esc(card.card_id)}.html'><code>{_esc(card.card_id)}</code>"
+                f"</a></td><td>{_esc(_MOUTH_NAMES.get(card.mouth, card.mouth))}</td>"
+                f"<td>{_esc(card.symbol)}</td>"
+                f"<td>{_esc(row.readback.text.headline)}{warn}</td></tr>"
+            )
+        out.append(
+            "<table><thead><tr><th>カード</th><th>口</th><th>通貨</th><th>ひとことで</th></tr>"
+            f"</thead><tbody>{''.join(body)}</tbody></table></section>"
+        )
+    return _PAGE.replace("__TITLE__", "カードの読み戻しの一覧").replace("__BODY__", "".join(out))
+
+
+# --- コマンド ----------------------------------------------------------------------------------
+
+
+def _screen_checker(repo_root: Path) -> Checker:
+    """`check` コマンドと同じ検査（D25 §3.5 の検査 1〜7）を当てる関数。"""
+    from tools.ops.hypothesis_cards.repo import DirView, ToolFailure
+    from tools.ops.hypothesis_cards.screening import screen_card
+
+    def checker(raw: bytes, relative: str | None) -> tuple[str, ...]:
+        try:
+            result = screen_card(DirView(repo_root), raw, path=relative)
+        except ToolFailure as exc:
+            return (f"検査を呼べなかった（TOOL_FAILURE: {exc}）",)
+        if result.passed:
+            return ("合格",)
+        return (f"不合格: {result.reason}", *result.problems)
+
+    return checker
+
+
+def _relative(path: Path, root: Path) -> str | None:
+    try:
+        return path.resolve().relative_to(root.resolve()).as_posix()
+    except ValueError:
+        return None
+
+
+def _write(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+
+
+def _one(card_path: Path, out: Path | None, args: argparse.Namespace) -> int:
+    if not card_path.is_file():
+        print(f"カードが無い: {card_path}", file=sys.stderr)
+        return 2
+    raw = card_path.read_bytes()
+    relative = _relative(card_path, args.repo_root)
+    check = _screen_checker(args.repo_root)(raw, relative) if args.check else None
+    try:
+        readback = build(raw, path=card_path.name, check=check)
+    except CardFormatError as exc:
+        print(f"カードが書式に合わない（CARD_FORMAT）: {card_path}", file=sys.stderr)
+        for problem in exc.problems:
+            print(f"  - {problem}", file=sys.stderr)
+        return 2
+    target = out or args.runs_root / CARDS_DIR / f"{readback.card.card_id}.html"
+    _write(target, readback.html)
+    print(f"読み戻しを書き出した: {target.resolve()}（説明が無い部品 {len(readback.problems)} 件）")
+    return 1 if readback.problems else 0
+
+
+def _all(args: argparse.Namespace) -> int:
+    rows: list[IndexRow] = []
+    checker = _screen_checker(args.repo_root) if args.check else None
+    out_dir = args.runs_root / CARDS_DIR
+    for place in CARD_PLACES:
+        directory = args.repo_root / HYPOTHESES_DIR / place
+        for path in sorted(directory.glob("*.yaml")):
+            if path.is_symlink() or not path.is_file():
+                continue
+            raw = path.read_bytes()
+            relative = f"{HYPOTHESES_DIR}/{place}/{path.name}"
+            check = checker(raw, relative) if checker is not None else None
+            try:
+                readback = build(raw, path=path.name, check=check)
+            except CardFormatError as exc:
+                rows.append(IndexRow(place, path.name, None, "; ".join(exc.problems)))
+                continue
+            _write(out_dir / f"{readback.card.card_id}.html", readback.html)
+            rows.append(IndexRow(place, path.name, readback))
+    _write(out_dir / "index.html", index_page(rows))
+    written = sum(1 for row in rows if row.readback is not None)
+    unreadable = sum(1 for row in rows if row.readback is None)
+    missing = sum(1 for row in rows if row.readback is not None and row.readback.problems)
+    print(
+        f"読み戻しを書き出した: {out_dir.resolve()}（カード {written} 枚・"
+        f"読めない {unreadable} 枚・"
+        f"説明が無い部品のあるカード {missing} 枚）"
+    )
+    if unreadable:
+        return 2
+    return 1 if missing else 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="python -m tools.cards.readback",
+        description="仮説カードの読み戻し（機械の文と配線の図。D30 §4）",
+    )
+    parser.add_argument("card", type=Path, nargs="?", help="カードの YAML")
+    parser.add_argument("--all", action="store_true", help="置き場の全カードと一覧を作る")
+    parser.add_argument("--out", type=Path, help="出力の HTML（カード 1 枚のときだけ）")
+    parser.add_argument(
+        "--runs-root",
+        type=Path,
+        default=Path("."),
+        help="出力の置き場の根（その下の runs/viewer/cards/ に書く）",
+    )
+    parser.add_argument(
+        "--repo-root", type=Path, default=Path("."), help="カードの置き場を持つリポジトリの根"
+    )
+    parser.add_argument(
+        "--check", action="store_true", help="機械の検査（check と同じ）を当てて章 7 に出す"
+    )
+    args = parser.parse_args(argv)
+    if args.all == (args.card is not None) or (args.all and args.out is not None):
+        print(
+            "カード 1 枚か --all のどちらか 1 つを指定する（--out はカード 1 枚のとき）",
+            file=sys.stderr,
+        )
+        return 2
+    if args.all:
+        return _all(args)
+    return _one(args.card, args.out, args)
+
+
+_PAGE: Final = """<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>__TITLE__</title>
+<style>
+:root {
+  --bg: #f6f7f9; --panel: #ffffff; --text: #1d2330; --muted: #677085; --line: #dfe3ea;
+  --accent: #2f6fdb; --accent-soft: #e8f0fd; --code: #f0f2f5; --warn: #9a5b00;
+  --warn-soft: #fdf1dc; --bad: #b42318; --bad-soft: #fde8e6; --machine: #f3f7ff;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #14171d; --panel: #1c2028; --text: #e4e7ee; --muted: #9aa3b5; --line: #2e3442;
+    --accent: #7aa7ff; --accent-soft: #22304a; --code: #262b35; --warn: #f0b860;
+    --warn-soft: #3a2d14; --bad: #ff8a80; --bad-soft: #3d1d1b; --machine: #1f2736;
+  }
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; background: var(--bg); color: var(--text); }
+body { font: 14px/1.7 -apple-system, BlinkMacSystemFont, "Hiragino Sans",
+  "Hiragino Kaku Gothic ProN", "Noto Sans JP", sans-serif; padding: 16px; max-width: 1100px;
+  margin: 0 auto; }
+code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; }
+code { background: var(--code); padding: 1px 4px; border-radius: 4px; }
+h1 { font-size: 19px; margin: 4px 0; } h2 { font-size: 16px; margin: 0 0 10px; }
+h3 { font-size: 14px; margin: 14px 0 6px; }
+header, section { background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
+  padding: 14px 18px; margin-bottom: 14px; }
+.muted { color: var(--muted); }
+.note { margin: 6px 0 0; }
+.machine { background: var(--machine); border-left: 3px solid var(--accent); padding: 4px 10px;
+  border-radius: 4px; }
+.headline { font-weight: 600; }
+.alt { color: var(--muted); padding: 2px 10px 0 13px; }
+.problems { background: var(--bad-soft); color: var(--bad); border-radius: 8px;
+  padding: 8px 12px; margin-top: 10px; }
+.missing { color: var(--bad); }
+.badge { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 12px;
+  font-weight: 600; }
+.badge.warn { background: var(--warn-soft); color: var(--warn); }
+table { border-collapse: collapse; font-size: 13px; width: 100%; }
+th, td { border: 1px solid var(--line); padding: 5px 9px; text-align: left; vertical-align: top; }
+thead th { background: var(--code); }
+table.kv th { background: var(--code); white-space: nowrap; width: 1%; }
+.component { border-top: 1px dashed var(--line); padding: 8px 0; }
+.component-head { margin-bottom: 4px; }
+ul.params { margin: 6px 0 0; padding-left: 20px; }
+pre.request { background: var(--code); padding: 10px; border-radius: 8px; white-space: pre-wrap; }
+.wiring-wrap { overflow-x: auto; }
+svg.wiring rect { fill: var(--panel); stroke: var(--line); stroke-width: 1.5; }
+svg.wiring .comp rect { stroke: var(--accent); }
+svg.wiring .role rect { fill: var(--accent-soft); stroke: var(--accent); }
+svg.wiring .source rect { fill: var(--code); }
+svg.wiring text { fill: var(--text); font-size: 12px; }
+svg.wiring .box-sub { fill: var(--muted); font-size: 11px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+svg.wiring line { stroke: var(--muted); stroke-width: 1.2; }
+svg.wiring .role-wire line { stroke: var(--accent); stroke-dasharray: 4 3; }
+svg.wiring .arrowhead { fill: var(--muted); }
+svg.wiring .edge-label { fill: var(--muted); font-size: 10.5px; }
+</style>
+</head>
+<body>
+__BODY__
+</body>
+</html>
+"""
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

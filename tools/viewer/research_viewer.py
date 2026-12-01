@@ -36,6 +36,14 @@
 人間の指示で決めた表示（2026-10-27）: 選定区間・検証区間・実行区間の列は日付だけ
 （`markdown_html.DATE_ONLY_COLUMNS`）、実験の条件の項目名（口座名・初期残高・1取引のリスク上限ほか）、
 結果の欄に「保存済みの成果物だけから作った表示…」の前置きを出さない。
+
+**カードの読み戻しの章**（D30 §5.6・D30-8 (b)、実装 PR 5）: 版の「戦略」の欄に「カードの読み戻し」
+を置く。実験の名前からカードの識別子を引き（カードの識別子と通貨から実験の名前を作る
+`experiment_id_of` の逆。作り直して名前が一致するときだけ）、`runs/viewer/cards/<カード>.html`
+（読み戻しの道具 `tools.cards.readback` の出力）が**あるかどうかだけ**を見る。中身は読まない。
+あれば埋め込み（iframe）と別窓のリンクを置き、無ければ「まだ無い」と作り方のコマンドを書く。
+カードから作った名前でない実験には「読み戻しは無い」と書く。改善の版（版 2 以降）には、読み戻しは
+カード（版 1 の戦略）から作ったもので、その後の変更を反映していないと添える。
 """
 
 from __future__ import annotations
@@ -44,11 +52,12 @@ import argparse
 import difflib
 import html
 import json
+import os
 import re
 import subprocess
 import sys
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
@@ -56,6 +65,7 @@ from typing import Any
 
 import yaml
 
+from tools.ops.hypothesis_cards.card import CARD_ID_PATTERN, SYMBOLS, experiment_id_of
 from tools.viewer.markdown_html import Document, convert
 
 # --- 語彙の表示 ---------------------------------------------------------------------
@@ -115,6 +125,13 @@ _MARKET_REF = re.compile(
     r"^market:(?P<symbol>[A-Z]+)/(?P<tf>[^/]+)/(?P<side>[a-z]+):(?P<field>\w+)$"
 )
 
+#: 読み戻しの置き場（`<runs-root>` からの相対。`tools.cards.readback.CARDS_DIR` と同じ）。
+READBACK_DIR = "runs/viewer/cards"
+#: カードから作った実験の名前（`experiment_id_of` の形）。
+_CARD_EXPERIMENT = re.compile(
+    r"^c_(?P<mouth>[ha])(?P<date>[0-9]{8})_(?P<title>[a-z0-9_]+)_(?P<symbol>[a-z]{6})$"
+)
+
 
 # --- 集めた内容 -----------------------------------------------------------------------
 
@@ -148,6 +165,9 @@ class VersionView:
     verdict: str | None = None
     verdict_split: bool | None = None
     report: Document | None = None
+    #: カードの識別子（カードから作った名前の実験だけ）と、読み戻しの HTML（あるときだけ）。
+    card_id: str | None = None
+    readback_file: Path | None = None
 
 
 @dataclass(slots=True)
@@ -289,6 +309,31 @@ def _registered_versions(
     return found
 
 
+def card_id_of_experiment(name: str) -> str | None:
+    """カードから作った実験の名前なら、そのカードの識別子（`experiment_id_of` の逆）。
+
+    名前を分け、カードの識別子の形と通貨を確かめ、`experiment_id_of` で作り直して同じ名前に
+    なるときだけ返す。ファイルは読まない。
+    """
+    matched = _CARD_EXPERIMENT.fullmatch(name)
+    if matched is None:
+        return None
+    symbol = matched["symbol"].upper()
+    card_id = f"{matched['mouth']}-{matched['date']}-{matched['title'].replace('_', '-')}"
+    if symbol not in SYMBOLS or CARD_ID_PATTERN.fullmatch(card_id) is None:
+        return None
+    return card_id if experiment_id_of(card_id, symbol) == name else None
+
+
+def _with_readback(view: VersionView, runs_root: Path) -> VersionView:
+    """読み戻しの HTML が**あるかどうかだけ**を見る（中身は読まない。D30 §5.6）。"""
+    card_id = card_id_of_experiment(view.name)
+    if card_id is None:
+        return view
+    path = runs_root / READBACK_DIR / f"{card_id}.html"
+    return replace(view, card_id=card_id, readback_file=path if path.is_file() else None)
+
+
 def collect(runs_root: Path, repo_root: Path) -> list[ExperimentView]:
     """実験の一覧を、名前の順・版の順に集める。"""
     experiments: dict[str, ExperimentView] = {}
@@ -302,6 +347,7 @@ def collect(runs_root: Path, repo_root: Path) -> list[ExperimentView]:
     for view in _registered_versions(repo_root, set(experiments), seen):
         experiments[view.name].versions.append(view)
     for exp in experiments.values():
+        exp.versions = [_with_readback(view, runs_root) for view in exp.versions]
         exp.versions.sort(key=lambda item: item.version)
     return [experiments[name] for name in sorted(experiments)]
 
@@ -380,11 +426,16 @@ def _comment_html(text: str) -> str:
     return "".join(out)
 
 
+def timeframe_name(timeframe: str) -> str:
+    """系列の時間足の名前（例: `1h` → 1 時間足）。知らない名前はそのまま返す。"""
+    return _TIMEFRAME_NAMES.get(timeframe, timeframe)
+
+
 def describe_ref(ref: str) -> str:
     """入力の参照を読める形にする（例: `market:USDJPY/1h/bid:CLOSE` → 1 時間足の終値）。"""
     market = _MARKET_REF.match(ref)
     if market:
-        timeframe = _TIMEFRAME_NAMES.get(market["tf"], market["tf"])
+        timeframe = timeframe_name(market["tf"])
         field_name = _FIELD_NAMES.get(market["field"], market["field"])
         return f"{timeframe}の{field_name}（{market['symbol']} {market['side']}）"
     if ref.startswith("output:"):
@@ -738,11 +789,54 @@ def _yaml_details(title: str, text: str) -> str:
     return f"<details class='raw'><summary>{_esc(title)}</summary><pre>{_esc(text)}</pre></details>"
 
 
-def strategy_html(view: VersionView) -> str:
-    """「戦略」の欄。仮説・戦略の説明・部品・役割・探索の軸・条件・元のファイル。"""
+READBACK_COMMAND = (
+    "uv run python -m tools.cards.readback --all --repo-root <リポジトリ> --runs-root <置き場>"
+)
+
+
+def readback_html(view: VersionView, out_dir: Path | None = None) -> str:
+    """「カードの読み戻し」の章（D30 §5.6）。読み戻しのファイルの有無だけで決める。
+
+    `out_dir` は研究の画面の HTML を書くフォルダ（埋め込みの相対パスの起点。既定は
+    `runs/viewer/` に書いたときの `cards/<カード>.html`）。
+    """
+    head = "<section class='card readback'><h3>カードの読み戻し</h3>"
+    if view.card_id is None:
+        return (
+            f"{head}<p class='muted'>この実験の名前はカードから作った形ではないので、"
+            "読み戻しは無い。</p></section>"
+        )
+    card = f"<code>{_esc(view.card_id)}</code>"
+    if view.readback_file is None:
+        return (
+            f"{head}<p class='muted'>カード {card} の読み戻しはまだ無い。作り方:</p>"
+            f"<pre>{_esc(READBACK_COMMAND)}</pre></section>"
+        )
+    if out_dir is None:
+        href = f"cards/{view.card_id}.html"
+    else:
+        href = Path(os.path.relpath(view.readback_file, out_dir)).as_posix()
+    note = (
+        f"<p class='muted'>読み戻しはカード（版 1 の戦略）から作った。この版 {view.version} は"
+        "改善の変更を経た版で、読み戻しはその後の変更を反映していない（変更は「版の比較」と"
+        "「前の版からの変更」を見る）。</p>"
+        if view.version > 1
+        else ""
+    )
+    return (
+        f"{head}<p>カード {card} から機械が作った説明（AI は書いていない）。"
+        f"<a href='{_esc(href)}' target='_blank' rel='noopener'>別窓で開く</a></p>{note}"
+        f"<iframe class='readback-frame' src='{_esc(href)}' title='カードの読み戻し'"
+        " loading='lazy'></iframe></section>"
+    )
+
+
+def strategy_html(view: VersionView, out_dir: Path | None = None) -> str:
+    """「戦略」の欄。仮説・カードの読み戻し・戦略の説明・部品・役割・探索の軸・条件・元のファイル。"""
     out = [
         "<section class='card'><h3>仮説</h3>"
-        f"<p class='hypothesis'>{_esc(view.experiment.get('hypothesis', ''))}</p></section>"
+        f"<p class='hypothesis'>{_esc(view.experiment.get('hypothesis', ''))}</p></section>",
+        readback_html(view, out_dir),
     ]
     if view.strategy is not None:
         strategy = view.strategy
@@ -894,7 +988,9 @@ def verdict_badge(view: VersionView) -> str:
 # --- 画面 -----------------------------------------------------------------------------
 
 
-def _version_payload(view: VersionView, previous: VersionView | None) -> dict[str, Any]:
+def _version_payload(
+    view: VersionView, previous: VersionView | None, out_dir: Path | None = None
+) -> dict[str, Any]:
     report = view.report
     return {
         "version": view.version,
@@ -903,7 +999,7 @@ def _version_payload(view: VersionView, previous: VersionView | None) -> dict[st
         "badge": verdict_badge(view),
         "verdict": VERDICT_NAMES.get(view.verdict, view.verdict) if view.verdict else None,
         "previous": previous.version if previous else None,
-        "strategy": strategy_html(view),
+        "strategy": strategy_html(view, out_dir),
         "change": change_html(view, previous),
         "facts": facts_html(view),
         "reportPreamble": report.preamble if report else "",
@@ -911,13 +1007,13 @@ def _version_payload(view: VersionView, previous: VersionView | None) -> dict[st
     }
 
 
-def page_data(experiments: Sequence[ExperimentView]) -> dict[str, Any]:
+def page_data(experiments: Sequence[ExperimentView], out_dir: Path | None = None) -> dict[str, Any]:
     payload = []
     for exp in experiments:
         versions = []
         for index, view in enumerate(exp.versions):
             previous = exp.versions[index - 1] if index > 0 else None
-            versions.append(_version_payload(view, previous))
+            versions.append(_version_payload(view, previous, out_dir))
         payload.append(
             {
                 "name": exp.name,
@@ -928,8 +1024,10 @@ def page_data(experiments: Sequence[ExperimentView]) -> dict[str, Any]:
     return {"experiments": payload}
 
 
-def render_page(experiments: Sequence[ExperimentView], generated_at: str) -> str:
-    data = json.dumps(page_data(experiments), ensure_ascii=False).replace("</", "<\\/")
+def render_page(
+    experiments: Sequence[ExperimentView], generated_at: str, out_dir: Path | None = None
+) -> str:
+    data = json.dumps(page_data(experiments, out_dir), ensure_ascii=False).replace("</", "<\\/")
     return _PAGE.replace("__GENERATED_AT__", _esc(generated_at)).replace("__DATA__", data)
 
 
@@ -961,7 +1059,7 @@ def main(argv: list[str] | None = None) -> int:
     out = args.out or args.runs_root / "runs" / "viewer" / "index.html"
     out.parent.mkdir(parents=True, exist_ok=True)
     generated_at = datetime.now(UTC).astimezone().strftime("%Y-%m-%d %H:%M")
-    out.write_text(render_page(experiments, generated_at), encoding="utf-8")
+    out.write_text(render_page(experiments, generated_at, out.parent), encoding="utf-8")
     count = sum(len(exp.versions) for exp in experiments)
     # 成績の数値は出さない（置き場と件数だけ）。
     print(f"研究の画面を書き出した: {out.resolve()}（実験 {len(experiments)} 件・版 {count} 件）")
@@ -1073,6 +1171,8 @@ pre.diff .del { background: var(--del); } pre.diff .hunk { color: var(--muted); 
 .compare > div { min-width: 0; }
 .compare .colhead { font-weight: 700; margin-bottom: 4px; }
 .empty { color: var(--muted); padding: 24px; text-align: center; }
+iframe.readback-frame { width: 100%; height: 900px; border: 1px solid var(--line);
+  border-radius: 8px; background: var(--panel); resize: vertical; }
 @media (max-width: 800px) {
   body { grid-template-columns: 1fr; }
   nav { position: static; height: auto; }

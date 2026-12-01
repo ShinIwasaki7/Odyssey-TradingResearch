@@ -324,3 +324,79 @@ def test_main_writes_page_without_printing_numbers(tmp_path: Path, capsys: objec
     printed = capsys.readouterr().out  # type: ignore[attr-defined]
     assert "実験 1 件・版 2 件" in printed
     assert "0.012345" not in printed
+
+
+# --- カードの読み戻しの章（D30 §5.6、実装 PR 5） ------------------------------------------------
+
+CARD_EXPERIMENT = "c_h20261120_dual_ema_gbpusd"
+CARD_ID = "h-20261120-dual-ema"
+
+
+def write_card_run(root: Path, version: int, name: str = CARD_EXPERIMENT) -> None:
+    """カードから作った名前の実験の版（記録票だけの最小の形。人工の値）。"""
+    directory = root / "runs" / "experiments" / name / f"v{version}"
+    directory.mkdir(parents=True)
+    text = experiment_text(version, [20, 50]).replace("synthetic_cross", name)
+    manifest = {
+        "experiment_name": name,
+        "experiment_version": version,
+        "resolved_files": [
+            {"role": "experiment", "text": text},
+            {"role": "strategy", "text": STRATEGY_V1},
+        ],
+    }
+    (directory / "experiment_manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+
+
+def write_readback(root: Path, text: str = "x") -> None:
+    readback = root / "runs" / "viewer" / "cards" / f"{CARD_ID}.html"
+    readback.parent.mkdir(parents=True)
+    readback.write_text(text, encoding="utf-8")
+
+
+def test_card_ids_are_found_from_experiment_names_only_when_they_round_trip() -> None:
+    assert rv.card_id_of_experiment(CARD_EXPERIMENT) == CARD_ID
+    assert rv.card_id_of_experiment("c_a20261125_channel_trail_long_gbpjpy") == (
+        "a-20261125-channel-trail-long"
+    )
+    assert rv.card_id_of_experiment("synthetic_cross") is None
+    assert rv.card_id_of_experiment("c_h20261120_dual_ema_eurgbp") is None  # 研究の通貨でない
+    assert rv.card_id_of_experiment("c_h20261120_x_gbpusd") is None  # 題が短すぎる
+
+
+def test_the_readback_chapter_embeds_the_file_without_reading_it(tmp_path: Path) -> None:
+    write_card_run(tmp_path, 1)
+    write_card_run(tmp_path, 2)
+    write_readback(tmp_path, "中身の印 MARKER-NOT-READ")
+    assert rv.main(["--runs-root", str(tmp_path), "--repo-root", str(tmp_path)]) == 0
+    page = (tmp_path / "runs" / "viewer" / "index.html").read_text(encoding="utf-8")
+    assert "MARKER-NOT-READ" not in page
+    payload = page.split('<script id="data" type="application/json">', 1)[1].split("</script>")[0]
+    first, second = json.loads(payload)["experiments"][0]["versions"]
+    assert f"<iframe class='readback-frame' src='cards/{CARD_ID}.html'" in first["strategy"]
+    assert f"<a href='cards/{CARD_ID}.html' target='_blank'" in first["strategy"]
+    assert "その後の変更を反映していない" not in first["strategy"]
+    assert "この版 2 は改善の変更を経た版" in second["strategy"]
+
+
+def test_the_readback_chapter_says_missing_or_not_a_card(tmp_path: Path) -> None:
+    write_card_run(tmp_path, 1)
+    make_fixture(tmp_path)
+    by_name = {exp.name: exp for exp in rv.collect(tmp_path, tmp_path)}
+    card_view = by_name[CARD_EXPERIMENT].versions[0]
+    assert (card_view.card_id, card_view.readback_file) == (CARD_ID, None)
+    missing = rv.strategy_html(card_view)
+    assert f"カード <code>{CARD_ID}</code> の読み戻しはまだ無い" in missing
+    assert "python -m tools.cards.readback --all" in missing
+    assert "<iframe" not in missing
+    other = rv.strategy_html(by_name["synthetic_cross"].versions[0])
+    assert "カードから作った形ではないので、読み戻しは無い" in other
+
+
+def test_the_embedded_path_follows_the_output_folder(tmp_path: Path) -> None:
+    write_card_run(tmp_path, 1)
+    write_readback(tmp_path)
+    out = tmp_path / "elsewhere" / "page.html"
+    args = ["--runs-root", str(tmp_path), "--repo-root", str(tmp_path), "--out", str(out)]
+    assert rv.main(args) == 0
+    assert f"src='../runs/viewer/cards/{CARD_ID}.html'" in out.read_text(encoding="utf-8")
