@@ -11,6 +11,11 @@
   （仮置き 6）。`rule` の中の数は、戦略のパラメータか格子の値に現れる数だけ（仮置き 6）。
 - 格子の軸のパラメータを戦略に書いたなら、その値は格子の先頭の値（第3.1節の `strategy` の行）。
 - AI の口は `read_scope` を必ず書き、読む束の一覧が渡されたらその中のパスだけ（第5.2節）。
+- 書式の版（D30 §3.2、D30 の仮置き 21〜23）: 版 1 と版 2 を受ける。版 2 = 版 1 の全項目 ＋
+  `request`（人間が書いた日本語の原文。空でない文字列で必須）。版 2 は人間の口だけで、AI の口の
+  版 2 は落とす。版 1 に `request` を書いたら書式に無い項目として落とす。`request` は人間の文を
+  そのまま残す項目なので、自由文の数字の検査・`rule` の数の検査・重なりの検査（正規化。戦略だけを
+  見る）の外に置く。
 
 カードの YAML は設定ファイルと同じ安全な読込（重複キー・anchor・alias・merge key を拒む。
 `app.config.loader`）で読む。
@@ -32,8 +37,9 @@ from tools.ops.hypothesis_cards.frozen import freeze, plain_problems
 
 __all__ = [
     "CARD_ID_PATTERN",
-    "CARD_SCHEMA_VERSION",
+    "CARD_SCHEMA_VERSIONS",
     "MOUTHS",
+    "REQUEST_SCHEMA_VERSION",
     "STRATEGY_KEYS",
     "SYMBOLS",
     "Axis",
@@ -46,7 +52,10 @@ __all__ = [
     "strategy_values",
 ]
 
-CARD_SCHEMA_VERSION: Final = 1
+#: 受けるカードの書式の版（D30 §3.2、仮置き 21）。版 1 のカードは書き換えずにそのまま有効。
+CARD_SCHEMA_VERSIONS: Final = (1, 2)
+#: 人間の原文の項目 `request` を持つ版（版 1 ＋ `request`）。人間の口だけ（D30 の仮置き 23）。
+REQUEST_SCHEMA_VERSION: Final = 2
 #: 口の値と識別子の 1 文字（D23 §5.1、仮置き 4）。
 MOUTHS: Final[Mapping[str, str]] = {"human": "h", "ai": "a"}
 #: カードの識別子（仮置き 4）: `<口の 1 文字>-<YYYYMMDD>-<短い名前>`。
@@ -84,6 +93,8 @@ _REQUIRED: Final = (
     "evidence_estimate",
 )
 _OPTIONAL: Final = ("favored_regimes", "read_scope")
+#: 版 2 だけの必須の項目（人間が書いた日本語の原文。D30 §3.2）。
+_REQUEST: Final = "request"
 _FREQUENCY_BANDS: Final = ("LOW", "MEDIUM", "HIGH")
 _REACHES_FLOOR: Final = ("LIKELY", "UNSURE", "UNLIKELY")
 
@@ -110,7 +121,10 @@ class Axis:
 
 @dataclass(frozen=True, slots=True)
 class Card:
-    """読んだカード（`raw` はファイルのバイト列。凍結の SHA-256 の対象。D25 §3.4）。"""
+    """読んだカード（`raw` はファイルのバイト列。凍結の SHA-256 の対象。D25 §3.4）。
+
+    `request` は版 2 の人間の原文（版 1 では `None`）。生成の道具は写さない（生成物は版 1 と同じ）。
+    """
 
     raw: bytes
     card_id: str
@@ -127,6 +141,8 @@ class Card:
     reaches_floor: str
     favored_regimes: tuple[str, ...] | None
     read_scope: tuple[str, ...] | None
+    schema_version: int
+    request: str | None
 
     @property
     def experiment_id(self) -> str:
@@ -421,20 +437,41 @@ def parse_card(
     if plain:
         raise CardFormatError(plain)
     problems: list[str] = []
-    missing = [key for key in _REQUIRED if key not in data]
-    extra = [key for key in data if key not in _REQUIRED and key not in _OPTIONAL]
+    version = data.get("schema_version")
+    known_version = not isinstance(version, bool) and version in CARD_SCHEMA_VERSIONS
+    with_request = known_version and version == REQUEST_SCHEMA_VERSION
+    required = (*_REQUIRED, _REQUEST) if with_request else _REQUIRED
+    missing = [key for key in required if key not in data]
+    extra = [key for key in data if key not in required and key not in _OPTIONAL]
+    misplaced_request = known_version and _REQUEST in extra
+    if misplaced_request:
+        extra.remove(_REQUEST)
     if missing:
         problems.append(f"必須の項目が無い（{', '.join(missing)}）")
     if extra:
         problems.append(f"書式に無い項目（{', '.join(map(str, extra))}）")
-    version = data.get("schema_version")
-    if isinstance(version, bool) or version != CARD_SCHEMA_VERSION:
-        problems.append(f"`schema_version`: {CARD_SCHEMA_VERSION} でない")
+    if not known_version:
+        problems.append(
+            f"`schema_version`: {' か '.join(map(str, CARD_SCHEMA_VERSIONS))} でない（D30 §3.2）"
+        )
+    if misplaced_request:
+        problems.append(
+            f"`{_REQUEST}`: 書式の版 {REQUEST_SCHEMA_VERSION} の項目（版 1 のカードには書けない。"
+            "D30 §3.2）"
+        )
     card_id = data.get("id")
     if not isinstance(card_id, str) or CARD_ID_PATTERN.fullmatch(card_id) is None:
         problems.append("`id`: `<口の 1 文字>-<YYYYMMDD>-<短い名前>` の形でない（仮置き 4）")
         card_id = ""
     mouth = _one_of(data, "mouth", MOUTHS, problems)
+    if with_request and mouth == "ai":
+        problems.append(
+            f"`schema_version`: 版 {REQUEST_SCHEMA_VERSION}（人間の原文 `{_REQUEST}` を持つ）は"
+            "人間の口だけ。AI の口のカードは版 1（D30 の仮置き 23）"
+        )
+    # 人間の原文はそのまま残す項目なので、空でない文字列であることだけを見る。数字の検査
+    # （自由文・`rule` の数）は当てない（D30 の仮置き 22）。
+    request = _text(data, _REQUEST, problems) if with_request and _REQUEST in data else None
     created_at = _created_at(data, problems)
     title = data.get("title")
     if not isinstance(title, str) or _TITLE_PATTERN.fullmatch(title) is None:
@@ -497,4 +534,7 @@ def parse_card(
         reaches_floor=floor,
         favored_regimes=regimes,
         read_scope=scope,
+        # 問題が無ければ版は 1 か 2（`CARD_SCHEMA_VERSIONS`）。
+        schema_version=REQUEST_SCHEMA_VERSION if with_request else 1,
+        request=request,
     )

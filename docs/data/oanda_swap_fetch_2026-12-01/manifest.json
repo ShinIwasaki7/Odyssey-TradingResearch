@@ -1,0 +1,90 @@
+{
+  "bytes": 2256839,
+  "fetch_date": "2026-12-01",
+  "raw_copy": "/Users/sanchez/Desktop/Odyssey-TradingResearch/data/raw/oanda_swap/2026-12-01/Tokyo-mt4-and-mt5swaps.csv",
+  "rows": {
+    "from_2024_01_01": {
+      "first_date": "2024-01-01",
+      "last_date": "2026-11-27",
+      "rows": 30400
+    },
+    "rows_with_unreadable_date": 0,
+    "through_2023_12_31": {
+      "first_date": "2019-04-01",
+      "last_date": "2023-12-29",
+      "rows": 43385
+    },
+    "total": {
+      "first_date": "2019-04-01",
+      "last_date": "2026-11-27",
+      "rows": 73785
+    }
+  },
+  "schema": "odyssey.swap_fetch.manifest.v1",
+  "sha256": "182123a673eca94493ac683bb72d04807e13c95fd4264dba5da0454b3cde1750",
+  "site_terms": {
+    "checked_on": "2026-11-30",
+    "human_reading": "サイトポリシーの禁止事項の「データマイニング」「AI 等の利用」は、人間がブラウザで保存した値を研究の計算に使うことまで含まない（D29 仮置き 32【決定】。人間の読みの原文は D29 §0.1 の控えの第26節）",
+    "k10_site_policy": {
+      "result": "明文の禁止あり（自動化されたデータ抽出ツールの使用など）。取得は人間がブラウザで保存し、道具は手元のファイルを取り込むだけ（D29 §2.3 の K10・§3.2）",
+      "url": "https://www.oanda.jp/site"
+    },
+    "k9_calendar_page": {
+      "result": "保存・自動取得についての注記は、貼られた注記には無い（D29 §2.3 の K9）",
+      "url": "https://www.oanda.jp/fx/ty3/swap"
+    }
+  },
+  "source": {
+    "file_mtime_utc": "2026-12-01T03:16:38.400981Z",
+    "original_file_name": "Tokyo-mt4-and-mt5swaps.csv",
+    "received_at_utc": "2026-12-01T06:09:20.319859Z",
+    "saved_at": {
+      "kind": "HUMAN_DECLARED",
+      "value": "2026-12-01T12:16:38+09:00"
+    },
+    "url": "https://www.oanda.jp/fx/ty3/swap",
+    "url_note": "文字列として記録しただけで、道具は接続していない（D29 §3.2）"
+  },
+  "symbols": [
+    "AUD/CAD",
+    "AUD/CHF",
+    "AUD/JPY",
+    "AUD/NZD",
+    "AUD/USD",
+    "CAD/CHF",
+    "CAD/JPY",
+    "CHF/JPY",
+    "CNH/JPY",
+    "EUR/AUD",
+    "EUR/CAD",
+    "EUR/CHF",
+    "EUR/GBP",
+    "EUR/JPY",
+    "EUR/NZD",
+    "EUR/USD",
+    "GBP/AUD",
+    "GBP/CAD",
+    "GBP/CHF",
+    "GBP/JPY",
+    "GBP/NZD",
+    "GBP/USD",
+    "MXN/JPY",
+    "NZD/CAD",
+    "NZD/CHF",
+    "NZD/JPY",
+    "NZD/USD",
+    "TRY/JPY",
+    "USD/CAD",
+    "USD/CHF",
+    "USD/CNH",
+    "USD/DKK",
+    "USD/JPY",
+    "USD/MXN",
+    "USD/NOK",
+    "USD/SEK",
+    "USD/SGD",
+    "USD/TRY",
+    "USD/ZAR",
+    "ZAR/JPY"
+  ]
+}
