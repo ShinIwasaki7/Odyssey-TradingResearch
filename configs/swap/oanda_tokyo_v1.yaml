@@ -5,9 +5,8 @@
 # 値の版にする（D29 §3.8.3）。
 #
 # 「未設定」（null）の項目（D29 §3.8.6）:
-# - symbol_map（検査 2 の通貨ペアの対応の表）: CSV の `Symbol` の綴りを設計役は知らない（CSV を開いていない）。
+# - symbol_map（検査 2 の通貨ペアの対応の表）: 2026-12-01 に設定した（下の symbol_map の注）。
 #   受け取りの段の取得の記録の通貨ペアの一覧を見てから書き、その変更は PR で人間が merge する（仮置き 47【決定】）。
-#   未設定の間は「測るだけ」の回も値の版を作る取り込みも走らない。
 # - check7_abs_limits（検査 7 の値の大きさの上限）と check8_ratio_band（検査 8 の幅）: 実物の CSV で最初の 1 回を
 #   「測るだけ」で走らせ、散らばりを人間がブラウザで見て決める（D29-17 (a)【決定】・仮置き 41【決定】）。
 #   未設定の間は値の版を作る取り込みは失敗する（幅と上限を道具が勝手に置かない）。
@@ -22,9 +21,18 @@ version: 1
 # 基盤の銘柄名（研究の 8 通貨。D29 §3.3 の検査 2）
 symbols: [USDJPY, USDCHF, AUDJPY, EURUSD, EURJPY, GBPJPY, GBPUSD, AUDUSD]
 
-# 検査 2: CSV の `Symbol` の綴り → 基盤の銘柄名。未設定（仮置き 47【決定】）。
-# 書くときの形: {"<CSV の綴り>": USDJPY, ...}（8 通貨すべて・重なりなし）
-symbol_map: null
+# 検査 2: CSV の `Symbol` の綴り → 基盤の銘柄名（仮置き 47【決定】）。
+# 2026-12-01 の受け取りの段の取得の記録（docs/data/oanda_swap_fetch_2026-12-01/manifest.json の symbols。
+# 40 種類の綴り。値ではない）を見て書いた。綴りは「基軸通貨/決済通貨」の形で、8 通貨すべてが一覧にある。
+symbol_map:
+  "USD/JPY": USDJPY
+  "USD/CHF": USDCHF
+  "AUD/JPY": AUDJPY
+  "EUR/USD": EURUSD
+  "EUR/JPY": EURJPY
+  "GBP/JPY": GBPJPY
+  "GBP/USD": GBPUSD
+  "AUD/USD": AUDUSD
 
 # 検査 7: 通貨ペアごとの値の絶対値の上限（1 万通貨あたり・決済通貨建て。十進数の文字列）。未設定（仮置き 41【決定】）。
 # 書くときの形: {USDJPY: "<上限>", ...}（8 通貨すべて）
