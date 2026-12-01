@@ -68,6 +68,7 @@ __all__ = [
     "METRIC_SET_VERSIONS",
     "MISSING_INPUT_KEYS",
     "OPPORTUNITY_TERMINAL_KEYS",
+    "TRADE_SWAP_FIELDS",
     "AmountValue",
     "CategoryCount",
     "CategoryKind",
@@ -192,17 +193,22 @@ class MetricUnavailableReason(Enum):
 
 
 class MetricCaveat(Enum):
-    """指標1件だけを見た人にも伝える必要のある注記4件（D07 §7.2・§7.3）。
+    """指標1件だけを見た人にも伝える必要のある注記5件（D07 §7.2・§7.3・§29）。
 
     段階2 の `ENTRY_COST_EXCLUDED`（入場側の費用を含まない）は、指標集合 v2 で取引損益に
     入場費用を含めたので**列挙から外した**（D07 v2.0 §7.3）。
 
     **宣言順が `MetricRecord.caveats` の並びである**。同じ指標から常に同じ並びが出ないと
-    結果のダイジェストが揺れる（D07 §9.1 の条件4）。
+    結果のダイジェストが揺れる（D07 §9.1 の条件4）。`SWAP_NOT_MODELED` と
+    `SWAP_ASSUMED_PERIOD` は同じ指標に同時には付かない（前者は計上しない run、後者は計上した
+    run だけ。D29 §5.3）ので、後者を足しても計上しない run の並びは変わらない。
     """
 
     #: swap / rollover を計上していない（ADR-0029）。
     SWAP_NOT_MODELED = "SWAP_NOT_MODELED"
+    #: swap / rollover を計上した run が、仮定付きの値（値が無い日・0 の日を 0 で埋めた行）の
+    #: 付与を 1 件以上含む（D29 §5.3・§5.4、仮置き 13・24【決定】。理由は持たない）。
+    SWAP_ASSUMED_PERIOD = "SWAP_ASSUMED_PERIOD"
     #: 価格に反映済みで、balance から控除していない参考値。
     PRICE_EMBEDDED_COST = "PRICE_EMBEDDED_COST"
     #: 未決済建玉の評価に依存する、または未決済建玉を含まない。
@@ -370,6 +376,14 @@ class TradeRecord:
     区分別の列をそのまま写す。`None` はその区分の**費用記録が無い**ことで、0 円に置き換え
     ない）と、入場費用を含む取引損益 `trade_profit = realized − entry_commission`。
     勝敗（`outcome`）は `trade_profit` の符号で決める（Q10 決定）。
+
+    **swap / rollover を計上した run だけが持つ3項目**（D29 §5.2・§5.5、D07 §29。仮置き 15
+    【決定】）: その建玉の付与の合計 `swap_total`（口座通貨。`realized` と `trade_profit` に
+    既に入っている）、付与の回数 `swap_accrual_count`、仮定付きの値の付与の回数
+    `swap_assumed_count`（理由は持たない。仮置き 24【決定】）。スワップの付与の表（表23）を
+    建玉ごとに合計して作る。**計上しない run では3つとも `None`**（0 と区別する）で、保存する
+    表にもその列を書かない（`TRADE_SWAP_COLUMNS`。計上しない run の取引表と結果のダイジェストを
+    変えないため。D29 §7.4）。
     """
 
     trade_seq: int
@@ -395,6 +409,9 @@ class TradeRecord:
     close_slippage_in_price: Money | None
     close_spread_in_price: Money | None
     trade_profit: Money
+    swap_total: Money | None = None
+    swap_accrual_count: int | None = None
+    swap_assumed_count: int | None = None
 
     def __post_init__(self) -> None:
         if isinstance(self.trade_seq, bool) or not isinstance(self.trade_seq, int):
@@ -434,6 +451,47 @@ class TradeRecord:
             raise KernelValueError(
                 "TradeRecord.outcome is decided by the sign of trade_profit (D07 §7.3, Q10)"
             )
+        self._check_swap()
+
+    def _check_swap(self) -> None:
+        """計上した run の3項目は揃って在るか揃って無い（D29 §5.2）。"""
+        present = (
+            self.swap_total is not None,
+            self.swap_accrual_count is not None,
+            self.swap_assumed_count is not None,
+        )
+        if any(present) and not all(present):
+            raise KernelValueError(
+                "TradeRecord keeps swap_total, swap_accrual_count and swap_assumed_count together:"
+                " all three for a run that models swap, none for one that does not (D29 §5.2)"
+            )
+        if self.swap_total is None:
+            return
+        if not isinstance(self.swap_total, Money):
+            raise KernelValueError("TradeRecord.swap_total must be a Money or None")
+        if self.swap_total.currency != self.realized.currency:
+            raise KernelValueError(
+                "TradeRecord.swap_total must be in the account currency like realized (D07 §7.1)"
+            )
+        counts: list[int] = []
+        for name in ("swap_accrual_count", "swap_assumed_count"):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+                raise KernelValueError(f"TradeRecord.{name} must be a non-negative int or None")
+            counts.append(value)
+        accruals, assumed = counts
+        if assumed > accruals:
+            raise KernelValueError(
+                "TradeRecord.swap_assumed_count cannot exceed swap_accrual_count (D29 §5.4)"
+            )
+
+
+#: 取引の記録のうち、swap / rollover を計上した run だけが持つ項目（D29 §5.2）。
+TRADE_SWAP_FIELDS: Final[tuple[str, ...]] = (
+    "swap_total",
+    "swap_accrual_count",
+    "swap_assumed_count",
+)
 
 
 #: 取引の記録が持つ区分別の費用6項目（D07 §7.3）。並びは入場3つ・決済3つ。
@@ -790,13 +848,32 @@ _UNRESOLVED_INTRABAR_METRICS: Final[frozenset[MetricId]] = frozenset(
 )
 
 
-def metric_caveats(metric_id: MetricId, *, unresolved_intrabar: bool) -> tuple[MetricCaveat, ...]:
-    """指標1件に付ける注記（D07 §7.2）。宣言順に並べる。
+def metric_caveats(
+    metric_id: MetricId,
+    *,
+    unresolved_intrabar: bool,
+    swap_modeled: bool = False,
+    swap_assumed: bool = False,
+) -> tuple[MetricCaveat, ...]:
+    """指標1件に付ける注記（D07 §7.2・§29）。宣言順に並べる。
 
     `UNRESOLVED_INTRABAR_PRESENT` は `BacktestResult.unresolved_intrabar_count > 0` の
     ときだけ付ける。常に付けると、解決済みの run でも未解決があるかのように読める。
+
+    swap / rollover を計上した run（`swap_modeled`）では `SWAP_NOT_MODELED` を付けず、仮定付きの
+    付与が 1 件以上ある（`swap_assumed`）ときだけ、`SWAP_NOT_MODELED` が付くはずだった指標に
+    `SWAP_ASSUMED_PERIOD` を付ける（D29 §5.3、仮置き 13【決定】）。計上しない run の注記は今と
+    同じ（`swap_assumed` は計上した run でしか真にならない）。
     """
+    if swap_assumed and not swap_modeled:
+        raise KernelValueError(
+            "a run that does not model swap has no assumed swap accruals (D29 §5.3)"
+        )
     caveats = set(_BASE_CAVEATS[metric_id])
+    if swap_modeled and MetricCaveat.SWAP_NOT_MODELED in caveats:
+        caveats.discard(MetricCaveat.SWAP_NOT_MODELED)
+        if swap_assumed:
+            caveats.add(MetricCaveat.SWAP_ASSUMED_PERIOD)
     if unresolved_intrabar and metric_id in _UNRESOLVED_INTRABAR_METRICS:
         caveats.add(MetricCaveat.UNRESOLVED_INTRABAR_PRESENT)
     return tuple(item for item in MetricCaveat if item in caveats)

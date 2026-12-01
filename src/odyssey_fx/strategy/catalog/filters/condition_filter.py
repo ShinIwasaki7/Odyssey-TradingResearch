@@ -41,6 +41,7 @@ from odyssey_fx.strategy.declarations.datatypes import (
     CONFIRMATION_RESULT_V1,
     OPPORTUNITY_V1,
 )
+from odyssey_fx.strategy.declarations.description import ComponentDescription
 from odyssey_fx.strategy.declarations.evaluation import AllowedBarClose, EvaluationSpec
 from odyssey_fx.strategy.declarations.missing import SkipEvaluation
 from odyssey_fx.strategy.declarations.read_spec import CurrentContext, LatestAvailable
@@ -89,6 +90,23 @@ CONTRACT = ComponentContract(
     evaluation_spec=EvaluationSpec(allowed=(AllowedBarClose(timeframes=None),), fixed=False),
     state_spec=None,
     temporal_constraints=TemporalConstraints(warmup=None, alignment=()),
+    description=ComponentDescription(
+        name="条件による確認",
+        template="{condition} が成り立てば、確認が取れたとする",
+        inputs={
+            "condition": "確認に使う条件（読めないときはその回を見送る）",
+            "opportunity": "確認を待っている取引機会（計算には使わず、どの取引機会の確認かを示す）",
+        },
+        outputs={
+            "confirmation": "確認の結果。成り立たなかったときも「確認が取れなかった」として出す"
+        },
+        parameters={
+            "include_start_bar": (
+                "取引機会が生まれた時点の確認の足でも確かめるか"
+                "（true = その足から、false = 次の確認の足から）"
+            )
+        },
+    ),
 )
 
 

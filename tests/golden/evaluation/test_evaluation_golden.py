@@ -16,10 +16,14 @@ from __future__ import annotations
 from collections.abc import Sequence
 from pathlib import Path
 
-from odyssey_fx.backtest.trace.recorder import column_names, flatten_row
 from odyssey_fx.common.refs import CodeDigest, ContentDigest
 from odyssey_fx.evaluation.application.evaluate_run import EvaluateRun, EvaluationReport
-from odyssey_fx.evaluation.application.manifest import METRIC_SET_VERSION, EvaluationTable
+from odyssey_fx.evaluation.application.manifest import (
+    METRIC_SET_VERSION,
+    EvaluationTable,
+    evaluation_row_columns,
+    evaluation_table_columns,
+)
 from odyssey_fx.evaluation.domain.metrics import (
     CategoryCount,
     FillDiagnostic,
@@ -61,13 +65,15 @@ def _render(table: EvaluationTable, rows: Sequence[object], run_id: str) -> str:
     """表を1行1レコードのテキストへ書き出す（比較と差分の読みやすさのため）。
 
     列は行の型の宣言から引く（D06 §9.1 の平坦化規則）。行が1件も無い表でも見出しは出る。
+    列と値は保存する形（`fs_store` と結果のダイジェストが使う関数。計上しない run の取引表は
+    swap の列を持たない。D29 §7.4）で引く。T01 の run は計上しない run である。
     区切りにタブを使うのは、整合検査の期待値・観測値が正規化エンコード（読点を含む JSON
     互換のテキスト、D02 §9.3）だからである。読点で区切ると列の境目が読めなくなる。
     """
-    names = column_names(_ROW_TYPES[table])
+    names = evaluation_table_columns(table, _ROW_TYPES[table], swap_modeled=False)
     lines = ["\t".join(names)]
     for row in rows:
-        columns = flatten_row(row)
+        columns = evaluation_row_columns(row)
         values: list[str] = []
         for name in names:
             value = columns.get(name)
