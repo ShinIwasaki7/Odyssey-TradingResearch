@@ -578,14 +578,15 @@ def _shared_world(rig: Rig, other: CardState) -> tuple[Path, Path, Path]:
 def test_runs_shared_across_experiments_are_collected_with_the_last_card(rig: Rig) -> None:
     """2 つの実験が同じ run の識別子を使う: 片方のカードだけが片づいても残り、もう片方も候補でない
     終わりになると、その片づけの歩で回収され、消す前の一覧に載る（D32 §3.14 の (b)(1)(4)）。"""
-    other = _card(AI, EXP_A, 1, phase="C10", review=None, repro=None, reservations=["review"])
+    # 相手は審査が保留で止まったカード（審査の結果がまだ出ていない。重い処理は走っていない）。
+    waiting = [OpenReason("REVIEW_DEFERRED", None, "", "2026-11-24T00:00:00Z")]
+    other = _card(AI, EXP_A, 1, phase="C13", review="DEFERRED", repro=None, reasons=waiting)
     shared, own_h, own_a = _shared_world(rig, other)
-    rig.workers.hold.add("verifier")
     for _ in range(2):
         rig.step()
     assert not own_h.exists() and shared.exists() and own_a.exists()
     assert _load(rig, HUMAN).checks["deleted_places"] == ["run:v1", "repro:v1"]
-    _update(rig, AI, phase="C14", review="NOT_ADVANCE", reservations=[])
+    _update(rig, AI, phase="C14", review="NOT_ADVANCE", reasons=[])
     rig.step()
     assert not shared.exists() and not own_a.exists()
     assert any(row.startswith(f"runs/{shared.name}/") for row in _listed(rig))
@@ -947,3 +948,36 @@ def test_the_adapter_tells_unreadable_records_from_missing_ones(tmp_path: Path) 
     _put(tmp_path / "v1" / "search" / "s1" / "trial_units.parquet", "not a parquet file")
     with pytest.raises(RunIdsUnreadable):
         evaluation.run_ids(tmp_path / "v1")
+
+
+def test_run_details_wait_while_a_heavy_process_is_running(rig: Rig) -> None:
+    """走っている審査・探索は既にある run の詳細を（別の実験のものでも）使いうるが、探索の記録は
+    探索の終わりに書かれるので、走っている間は共有を確かめられない。経路 (1) は run の詳細を消さずに
+    待ち（再現の写しは消す）、処理が終わった後の 1 歩で続ける（Codex 1 巡目の指摘。仮置き P15）。"""
+    pid = 7101
+    rig.procs.alive_pids.add(pid)
+    state_dir = rig.paths.proc_dir(AI, "review", 1)
+    state_dir.mkdir(parents=True)
+    review = {
+        "attempt": 1,
+        "started_at": "2026-11-24T00:00:00Z",
+        "slots": 1,
+        "state_dir": str(state_dir),
+        "pid": pid,
+    }
+    running = _card(AI, EXP_A, 1, phase="C10", review=None, repro=None, procs={"review": review})
+    finished = _card(HUMAN, EXP_H, 1)
+    _save(rig, finished, running)
+    shared = _hex("maybe-reused")
+    _runs_of(rig, {(EXP_H, 1): (shared,)})
+    report, copy = _repro(rig, EXP_H)
+    for _ in range(3):
+        rig.step()
+    assert (rig.world.repo / "runs" / shared).exists()
+    assert not copy.exists() and report.exists()
+    assert "run:v1" not in _load(rig, HUMAN).checks["deleted_places"]
+    rig.procs.alive_pids.discard(pid)
+    _update(rig, AI, procs={}, reservations=[])
+    rig.step()
+    assert not (rig.world.repo / "runs" / shared).exists()
+    assert "run:v1" in _load(rig, HUMAN).checks["deleted_places"]

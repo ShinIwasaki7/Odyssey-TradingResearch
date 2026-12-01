@@ -3172,6 +3172,15 @@ class Runner:
                 return "free"
             present = [item for item in ids if os.path.lexists(runs / item)]
             targets = []
+            if present and self._used(ctx)[1]:
+                # 走っている探索・審査は、既にある run の詳細を（別の実験のものでも）使いうるが、
+                # 探索の記録（`trial_units.parquet`）は探索の終わりに書かれるので、走っている間は
+                # 共有を確かめられない。終わるまで run の詳細を消さない（本 PR の仮置き P15）。
+                ctx.notes.append(
+                    f"{card.card_id}: 重い処理が走っている間は {place} の run の詳細を消さない"
+                    "（共有を確かめられない。終わった後の 1 歩で続ける）"
+                )
+                return "wait"
             if present:
                 protected = self._protected_ids(ctx, released)
                 if protected is None:
