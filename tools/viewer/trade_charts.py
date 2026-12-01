@@ -55,7 +55,8 @@ from bisect import bisect_right
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta, timezone
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation, localcontext
+from fractions import Fraction
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -64,6 +65,7 @@ import yaml
 
 from odyssey_fx.backtest.trace.recorder import TraceTable
 from odyssey_fx.common.errors import KernelValueError
+from odyssey_fx.common.money import kernel_context
 from odyssey_fx.common.time import UtcTime
 from odyssey_fx.evaluation.adapters.fs_store import (
     FileSystemResultRepository,
@@ -214,11 +216,15 @@ class Trade:
     profit: Decimal
 
 
-def median(values: Sequence[Decimal]) -> Decimal:
-    """中央値。件数が偶数なら中央の 2 つの平均（D30 の仮置き 25）。"""
+def median(values: Sequence[Decimal]) -> Fraction:
+    """中央値。件数が偶数なら中央の 2 つの平均（D30 の仮置き 25）。
+
+    有理数（`Fraction`）で丸めずに求める。Decimal の算術は文脈の精度で丸まり、呼び出し側の
+    文脈によって選ぶ取引が変わりうるため（ADR-0012 のグローバルな文脈への依存の禁止）。
+    """
     if not values:
         raise ValueError("median of no values")
-    ordered = sorted(values)
+    ordered = sorted(Fraction(value) for value in values)
     middle = len(ordered) // 2
     if len(ordered) % 2 == 1:
         return ordered[middle]
@@ -231,7 +237,7 @@ def select_scene(trades: Sequence[Trade], outcome: str) -> Trade | None:
     if not pool:
         return None
     center = median([trade.profit for trade in pool])
-    return min(pool, key=lambda trade: (abs(trade.profit - center), trade.seq))
+    return min(pool, key=lambda trade: (abs(Fraction(trade.profit) - center), trade.seq))
 
 
 # --- 戦略の宣言から読むこと ----------------------------------------------------------------
@@ -926,7 +932,7 @@ def _esc(value: object) -> str:
 
 
 def _price_text(value: Decimal) -> str:
-    return format(value.normalize(), "f")
+    return format(value.normalize(kernel_context()), "f")
 
 
 def _pip(symbol: str) -> Decimal:
@@ -936,8 +942,11 @@ def _pip(symbol: str) -> Decimal:
 
 def pips_text(trade: Trade) -> str:
     direction = Decimal(1) if trade.side == "BUY" else Decimal(-1)
-    pips = (trade.exit_price - trade.entry_price) * direction / _pip(trade.symbol)
-    return f"{pips.quantize(Decimal('0.1')):+} pips"
+    # 表示だけの算術も、プロセスの既定の文脈ではなくカーネルの文脈で行う（ADR-0012）。
+    with localcontext(kernel_context()):
+        pips = (trade.exit_price - trade.entry_price) * direction / _pip(trade.symbol)
+        rounded = pips.quantize(Decimal("0.1"))
+    return f"{rounded:+} pips"
 
 
 def _time_text(moment: datetime) -> str:

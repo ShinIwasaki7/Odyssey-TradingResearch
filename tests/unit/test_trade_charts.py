@@ -18,7 +18,8 @@ import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from decimal import Decimal
+from decimal import Decimal, localcontext
+from fractions import Fraction
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -601,8 +602,21 @@ def _trade(seq: int, outcome: str, profit: str) -> tc.Trade:
 
 
 def test_t1_median_of_odd_and_even_counts() -> None:
-    assert tc.median([Decimal(3), Decimal(1), Decimal(2)]) == Decimal(2)
-    assert tc.median([Decimal(4), Decimal(1), Decimal(2), Decimal(10)]) == Decimal(3)
+    assert tc.median([Decimal(3), Decimal(1), Decimal(2)]) == Fraction(2)
+    assert tc.median([Decimal(4), Decimal(1), Decimal(2), Decimal(10)]) == Fraction(3)
+
+
+@pytest.mark.parametrize("precision", [5, 28, 50])
+def test_t1_tie_does_not_depend_on_the_decimal_context(precision: int) -> None:
+    # 中央値 (a + b) / 2 は Decimal の精度 28 では丸まり、b に寄ってしまう値（Codex の 1 巡目）。
+    trades = [
+        _trade(1, "WIN", "1.000000000000000000000000001"),
+        _trade(2, "WIN", "1.000000000000000000000000002"),
+    ]
+    with localcontext() as context:
+        context.prec = precision
+        chosen = tc.select_scene(trades, "WIN")
+    assert chosen is not None and chosen.seq == 1
 
 
 def test_t1_picks_trade_nearest_to_median_within_each_outcome() -> None:
