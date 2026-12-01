@@ -15,9 +15,10 @@ from typing import Any
 import pytest
 
 from tests.fixtures.research_runner import FakePr, Rig, make_rig
+from tools.ops.hypothesis_cards.repo import ToolFailure
 from tools.ops.research_runner import cli, runner
 from tools.ops.research_runner.commands import unlisted_command
-from tools.ops.research_runner.ports import PrState
+from tools.ops.research_runner.ports import PrState, PullStatus
 from tools.ops.research_runner.state import GlobalState, StateStore, format_time
 from tools.ops.research_runner.streaks import reset_streaks
 
@@ -293,6 +294,34 @@ def test_a_listed_merge_cut_before_saving_is_applied_next_step(
     assert (_ci(rig), _failed(rig)) == (0, [])
 
 
+def test_an_unreadable_listed_pr_changes_nothing_in_that_step(tmp_path: Path) -> None:
+    """並びの PR を読めない 1 歩では、追っている PR の結果も当てず、数えと並びは変わらない。読める
+    ようになった 1 歩で、(1) → (2) の順に当てる（本 PR の仮置き 6）。"""
+    rig = _rig(tmp_path)
+    first = _fail(rig)
+    failing = _pr(rig, ci_ok=False)
+    _track(rig, failing)
+    _merge_later(rig, first)
+    read = rig.github.pr_status
+    broken = {first}
+
+    def status(number: int) -> PullStatus:
+        if number in broken:
+            raise ToolFailure("試験: gh の一時の失敗")
+        return read(number)
+
+    rig.github.pr_status = status  # type: ignore[method-assign]
+    for _ in range(2):
+        rig.step()
+        assert (_ci(rig), _failed(rig)) == (1, [first])
+        assert rig.state()["cards_pr"]["number"] == failing
+        assert rig.world.prs[failing].state is PrState.OPEN
+    broken.clear()
+    rig.step()
+    assert (_ci(rig), _failed(rig)) == (1, [failing])
+    assert _reasons(rig) == set()
+
+
 def test_the_current_state_without_the_list_keeps_its_count(tmp_path: Path) -> None:
     """表の 6: いまの全体の状態（`ci` = 1、並びの項目が無い）は 1 歩で変わらず、コマンドで戻す。"""
     rig = _rig(tmp_path)
@@ -390,15 +419,51 @@ def test_the_command_line_refuses_while_a_step_runs(
     assert _ci(rig) == 1
 
 
+def test_status_shows_every_kind_and_the_failed_prs(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rig = _rig(tmp_path, ci=1, failed=[9, 11])
+    assert cli.main(["status", "--repo", str(rig.world.repo)]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[1] == (
+        "失敗の連続の数: prereg 0、run 0、ledger 0、ci 1"
+        "（落ちたと数えた発想役のカードの PR: #9, #11）"
+    )
+    reset_streaks(rig.paths, ["ci"], now=rig.clock.now, alive=rig.procs.alive)
+    assert cli.main(["status", "--repo", str(rig.world.repo)]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[1].endswith("ci 0（落ちたと数えた発想役のカードの PR: なし）")
+
+
+def test_the_command_line_takes_several_kinds(tmp_path: Path) -> None:
+    rig = _rig(tmp_path, ci=1, failed=[9])
+    store = StateStore(rig.paths.state_dir)
+    state = store.load_global()
+    assert state is not None
+    state.failure_streaks["run"] = 1
+    store.save_global(state)
+    repo = str(rig.world.repo)
+    assert cli.main(["reset-streaks", "--repo", repo, "--kind", "ci", "--kind", "run"]) == 0
+    assert rig.state()["failure_streaks"] == {"prereg": 0, "run": 0, "ledger": 0, "ci": 0}
+    assert _failed(rig) == []
+
+
 @pytest.mark.parametrize(
     "argv",
     [
         ["reset-streaks"],  # 種類も --all も無い
         ["reset-streaks", "--kind", "ci", "--all"],  # 両方
+        ["reset-streaks", "--all", "--kind", "run"],  # 両方（逆の順）
         ["reset-streaks", "--kind", "unknown"],  # 知らない種類
+        ["reset-streaks", "--kind"],  # 種類の値が無い
+        ["reset-streaks", "--all", "ci"],  # --all に値は取らない
     ],
 )
 def test_the_command_line_needs_exactly_one_target(tmp_path: Path, argv: list[str]) -> None:
+    _rig(tmp_path, ci=1, failed=[9])
+    repo = tmp_path / "repo"
     with pytest.raises(SystemExit) as caught:
-        cli.main([*argv, "--repo", str(tmp_path)])
+        cli.main([*argv, "--repo", str(repo)])
     assert caught.value.code == 2
+    data = json.loads((repo / "runs/runner/state/global.json").read_text(encoding="utf-8"))
+    assert (data["failure_streaks"]["ci"], data["ci_failed_cards_prs"]) == (1, [9])
