@@ -26,7 +26,7 @@ import pytest
 
 from odyssey_fx.app import composition
 from odyssey_fx.app.cli.main import main as odyssey_main
-from odyssey_fx.backtest.trace.recorder import TraceTable, table_columns
+from odyssey_fx.backtest.trace.recorder import TraceTable, table_columns, trace_tables_for
 from odyssey_fx.common.canonical import digest
 from odyssey_fx.common.refs import CodeDigest
 from odyssey_fx.evaluation.adapters.fs_store import EXPERIMENT_OUTCOME_FILE
@@ -362,9 +362,9 @@ def test_two_synthetic_runs_with_different_code_digests_match(
     result = compare_runs(before, after)
     assert result.matches, result.failures
     assert set(result.compared_tables) == {table.value for table in EvaluationTable} | {
-        table.value for table in TraceTable
+        table.value for table in trace_tables_for(swap_modeled=False)
     }
-    for table in TraceTable:
+    for table in trace_tables_for(swap_modeled=False):
         assert result.dropped_columns[table.value] == ("run_id",)
     for evaluation_table in EvaluationTable:
         assert result.dropped_columns[evaluation_table.value] == ()

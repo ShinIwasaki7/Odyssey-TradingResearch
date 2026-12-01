@@ -33,7 +33,7 @@ import polars as pl
 import pytest
 
 from odyssey_fx.app.config.experiment_v2 import load_experiment_v2
-from odyssey_fx.backtest.trace.recorder import TraceTable
+from odyssey_fx.backtest.trace.recorder import TraceTable, trace_tables_for
 from odyssey_fx.backtest.trace.result import RunStatus
 from odyssey_fx.evaluation.adapters.fs_store import FileSystemTraceSink, run_directory
 from odyssey_fx.evaluation.application.manifest import METRIC_SET_VERSION
@@ -55,7 +55,7 @@ def workspace(tmp_path_factory: pytest.TempPathFactory) -> T02Workspace:
 def _tables(directory: Path) -> dict[str, list[dict[str, object]]]:
     """判断履歴の19表を、`run_id` 列を除いた辞書の列として読む。"""
     tables: dict[str, list[dict[str, object]]] = {}
-    for table in TraceTable:
+    for table in trace_tables_for(swap_modeled=False):
         frame = pl.read_parquet(directory / f"{table.value}.parquet")
         assert "run_id" in frame.columns, table
         tables[table.value] = frame.drop("run_id").to_dicts()
@@ -78,7 +78,7 @@ def _engine_run(case: str, workspace: T02Workspace) -> RunOutput:
 def _saved_tables(output: RunOutput, root: Path) -> dict[str, list[dict[str, object]]]:
     """エンジン直呼びの run を同じ書き出し口で保存して読み戻す。"""
     sink = FileSystemTraceSink(root=root, run_id=output.result.run_id)
-    for table in TraceTable:
+    for table in trace_tables_for(swap_modeled=False):
         sink.write(table, output.rows(table))
     return _tables(run_directory(root, output.result.run_id))
 
@@ -96,7 +96,7 @@ def test_the_run_command_reproduces_the_engine_trace(
 
     assert run_id != str(output.result.run_id)
     assert output.result.status is RunStatus.COMPLETED
-    for table in TraceTable:
+    for table in trace_tables_for(swap_modeled=False):
         if table is TraceTable.PUBLICATIONS:
             # 表20（公開記録）は snapshot が持つ全系列の公開を載せる。エンジン直呼びの組み立ては
             # 戦略が読む 3 系列だけを配送するので、同じ系列の行どうしで比べる（4 時間足は

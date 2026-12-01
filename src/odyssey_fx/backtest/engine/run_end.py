@@ -27,6 +27,7 @@ from odyssey_fx.backtest.execution.cost_model import FillPurpose
 from odyssey_fx.backtest.execution.fill_model import fill_price
 from odyssey_fx.backtest.portfolio.mtm import exit_price_for
 from odyssey_fx.backtest.trace.result import FinalSummaries, HypotheticalCloseLine
+from odyssey_fx.common.ids import PositionId
 from odyssey_fx.common.money import Money, Price, decimal_from_int, kernel_context
 
 __all__ = ["RUN_END_STEPS", "final_summaries"]
@@ -52,6 +53,7 @@ def final_summaries(
     cost_model: CostModel,
     cost_totals: Mapping[CostKind, Money],
     rate: Decimal | None = None,
+    swap_accrued: Mapping[PositionId, Money] | None = None,
 ) -> FinalSummaries | None:
     """末尾の3集計（D06 §10.3、上位設計書 §4.7.13 E）。
 
@@ -65,6 +67,10 @@ def final_summaries(
     `rate` は run の末尾の決済通貨から口座通貨への率 `X_end`（D06 v1.20 案 §19.6 の (3)）。仮決済の
     損益は価格の差に `X_end` を掛け、手数料は口座通貨のまま引く。明細の滑りの金額も `× X_end`。
     `None` は恒等換算（今までと同じ式）。
+
+    `swap_accrued` は残存建玉ごとのスワップの付与の累計（口座通貨。D29 §4.5）。仮決済の損益
+    （明細の `profit` と `hypothetical_closed`）に足す。スワップを計上しない run では `None`
+    （今までと同じ式）。
     """
     positions = ledger.open_positions()
     if positions and last_close is None:
@@ -88,6 +94,8 @@ def final_summaries(
                 gross = gross * rate
                 slippage = slippage * rate
         profit = Money(gross - commission, currency)
+        if swap_accrued is not None and position.position_id in swap_accrued:
+            profit = profit + swap_accrued[position.position_id]
         hypothetical = hypothetical + profit
         # 明細は区間の終わりの決済の事実を辿るためだけのもの（方式 (ii)。実装 PR の仮置き 45）。
         lines.append(

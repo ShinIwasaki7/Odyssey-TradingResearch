@@ -18,7 +18,7 @@ from enum import Enum
 from odyssey_fx.backtest.domain.fills import CostKind
 from odyssey_fx.backtest.domain.orders import OrderSide
 from odyssey_fx.backtest.trace.manifest import DataCapabilityReport
-from odyssey_fx.backtest.trace.recorder import TraceTable
+from odyssey_fx.backtest.trace.recorder import TraceTable, trace_tables_for
 from odyssey_fx.common.errors import KernelValueError
 from odyssey_fx.common.ids import PositionId, RunId
 from odyssey_fx.common.money import Money, Price, Quantity
@@ -126,6 +126,9 @@ class BacktestResult:
     trade_count: int = 0
     opportunity_count: int = 0
     summaries: FinalSummaries | None = None
+    #: 仮定付きの値を使った付与の件数の合計（D29 §5.4・§5.5。理由は持たない。仮置き 24【決定】）。
+    #: スワップを計上する run だけが持ち、計上しない run では `None`（0 と区別する）。
+    swap_assumed_count: int | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.run_id, RunId):
@@ -134,17 +137,37 @@ class BacktestResult:
             raise KernelValueError("BacktestResult.status must be a RunStatus")
         if not isinstance(self.trace_tables, Mapping):
             raise KernelValueError("BacktestResult.trace_tables must be a Mapping")
-        missing = [table.value for table in TraceTable if table not in self.trace_tables]
+        if not isinstance(self.swap_modeled, bool):
+            raise KernelValueError("BacktestResult.swap_modeled must be a bool")
+        # スワップの付与の表（表23）は計上する run だけが載せる（D29 §5.1）。計上しない run の
+        # 表の並びは表を足す前と同じ。
+        expected = trace_tables_for(swap_modeled=self.swap_modeled)
+        missing = [table.value for table in expected if table not in self.trace_tables]
         if missing:
             raise KernelValueError(
                 f"BacktestResult.trace_tables must name all 15 tables (D06 §9.4); missing {missing}"
+            )
+        extra = [table.value for table in self.trace_tables if table not in expected]
+        if extra:
+            raise KernelValueError(
+                "BacktestResult.trace_tables names the swap accrual table only for a run that"
+                f" models swap (D29 §5.1); unexpected {extra}"
             )
         if not isinstance(self.capability_report, DataCapabilityReport):
             raise KernelValueError(
                 "BacktestResult.capability_report must be a DataCapabilityReport"
             )
-        if self.swap_modeled is not False:
-            raise KernelValueError("BacktestResult.swap_modeled must be False (ADR-0029)")
+        if self.swap_modeled != (self.swap_assumed_count is not None):
+            raise KernelValueError(
+                "BacktestResult.swap_assumed_count is present exactly when the run models swap"
+                " (D29 §5.4)"
+            )
+        if self.swap_assumed_count is not None and (
+            isinstance(self.swap_assumed_count, bool)
+            or not isinstance(self.swap_assumed_count, int)
+            or self.swap_assumed_count < 0
+        ):
+            raise KernelValueError("BacktestResult.swap_assumed_count must be a non-negative int")
         if (self.status is RunStatus.COMPLETED) != (self.summaries is not None):
             raise KernelValueError(
                 "FinalSummaries is present exactly when the run completed (D06 §9.4)"

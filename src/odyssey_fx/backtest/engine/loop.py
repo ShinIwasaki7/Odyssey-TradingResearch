@@ -141,6 +141,7 @@ from odyssey_fx.backtest.trace.recorder import (
     MarketObservationRef,
     ResumptionRow,
     SubstitutionOwner,
+    SwapAccrualRow,
     TraceTable,
 )
 from odyssey_fx.backtest.trace.result import FinalSummaries, RunStatus
@@ -177,8 +178,13 @@ from odyssey_fx.common.refs import EvidenceRef, PolicyRef
 from odyssey_fx.common.symbol import SymbolSpec
 from odyssey_fx.common.time import Interval, PhaseSet, ProcessingPoint, UtcTime
 from odyssey_fx.marketdata.domain.bar import Bar, BarKey
-from odyssey_fx.marketdata.domain.calendar import TradingCalendar
+from odyssey_fx.marketdata.domain.calendar import TradingCalendar, trading_day_ends
 from odyssey_fx.marketdata.domain.series import PriceBasis, SeriesId
+from odyssey_fx.marketdata.domain.swap_table import (
+    SwapLookupMiss,
+    SwapTable,
+    SwapTableUnavailable,
+)
 from odyssey_fx.strategy.compiler.compiled import CompiledStrategy
 from odyssey_fx.strategy.declarations.evaluation import RuntimeEventKind
 from odyssey_fx.strategy.declarations.refs import MarketDataField
@@ -240,6 +246,9 @@ _ONE_WEEK = timedelta(days=7)
 
 #: 換算の脚（1 分足）の長さ。
 _ONE_MINUTE = timedelta(minutes=1)
+
+#: スワップの値の単位の数量（0.1 Lot = 1 万通貨。D29 §4.2、K4）。
+_SWAP_UNITS = decimal_from_int(10000)
 
 
 # --- ポート（構造） ----------------------------------------------------------
@@ -497,8 +506,21 @@ class BacktestEngine:
         phases: PhaseSet = BACKTEST_PHASES,
         minutes: MinuteObservation | None = None,
         conversion_quotes: ConversionQuotes | None = None,
+        swap_table: SwapTable | SwapTableUnavailable | None = None,
     ) -> None:
         self._config = config
+        # スワップの付与（D29 §4。実装 PR 3）。計上する run（設定が値の版の参照を持つ run）だけが
+        # 使う。計上しない run では何も読まず、処理点も採番も増やさない（D29 §7.4）。
+        self._swap = swap_table
+        self._swap_modeled = config.swap_table_ref is not None
+        #: 日替わり（取引日の終わり）の列と、付与を済ませた次の位置（D29 §4.4 の `R`）。
+        self._swap_rollovers: tuple[UtcTime, ...] | None = (
+            trading_day_ends(calendar, config.run_interval) if self._swap_modeled else ()
+        )
+        self._swap_next = 0
+        #: 開いている建玉ごとの付与の累計（口座通貨。D29 §4.5。決済で確定損益へ足して消す）。
+        self._swap_accrued: dict[PositionId, Money] = {}
+        self._swap_assumed = 0
         self._minutes = minutes
         # 換算の経路（D06 v1.20 案 §19.3）。決済通貨が口座通貨と同じなら恒等（空のタプル）で、
         # 脚の供給（`conversion_quotes`）を読まない。組めなければ `None`（能力検査で止まる）。
@@ -629,6 +651,11 @@ class BacktestEngine:
         return self._expired_in_unrecorded
 
     @property
+    def swap_assumed_count(self) -> int | None:
+        """仮定付きの値を使った付与の件数（D29 §5.4）。計上しない run では `None`。"""
+        return self._swap_assumed if self._swap_modeled else None
+
+    @property
     def resumption_count(self) -> int:
         """表21 の行数（run 区間の執行系列の再開の分の数）。"""
         return len(self._rows[TraceTable.RESUMPTIONS])
@@ -640,6 +667,14 @@ class BacktestEngine:
         if not self._capability.runnable:
             self._status = RunStatus.FAILED_CAPABILITY
             self._failure = self._capability.reason
+            return
+        unavailable = self._swap_unavailable()
+        if unavailable is not None:
+            # 計上する run が参照する値の版を読めない（無い・承認前など）か、日替わりを数えられ
+            # ないカレンダー。架空の値で埋めずに run の失敗にする（D29 §4.6 の (4)、D06 §10.4）。
+            self._status = RunStatus.FAILED_DATA_ERROR
+            self._failure = self._swap_reason(unavailable)
+            self._finalize_tables()
             return
         run_end = self._config.run_interval.end
         self._seed_last_complete()
@@ -879,6 +914,9 @@ class BacktestEngine:
 
     def _phase_bar_complete(self, clock: PhaseClock, events: _DecisionEvents) -> None:
         if events.bar_complete is None:
+            # 完了した執行足の無い判断時点でも、未処理の日替わり（`r ≤ T`）を済ませる
+            # （D29 §4.4）。
+            self._accrue_swaps(clock, through=clock.decision_time)
             return
         bar = self._execution.bar(events.bar_complete)
         if bar is None:
@@ -886,6 +924,9 @@ class BacktestEngine:
                 self._data_error(events.bar_complete, "execution bar is missing"),
                 PHASE_EXECUTION_BAR_COMPLETE,
             )
+        # D29 §4.4 の手順 1: 足の開始までの未処理の日替わり（`r ≤ s`）。足が欠けて判断時点が
+        # 飛んだときに複数ありうる。
+        self._accrue_swaps(clock, through=bar.bar_start)
         self._last_complete = bar
         for current in self._context.ledger.open_positions():
             # その足の開始前に有効だった保護水準だけを判定の対象にする（D06 §7.3）。更新が次の足
@@ -897,6 +938,119 @@ class BacktestEngine:
                 self._scan_minutes(clock, position, bar)
                 continue
             self._resolve_protection(clock, position, bar)
+        # D29 §4.4 の手順 3: 足の中の日替わり（`s < r ≤ T`）。手順 2（保護水準）で閉じた建玉
+        # は日替わりより前に閉じたので付けない（仮置き 3【決定】）。
+        self._accrue_swaps(clock, through=clock.decision_time)
+
+    # --- rank 0 の中: スワップの付与（D29 §4。計上する run だけ） --------------------------
+
+    def _swap_unavailable(self) -> str | None:
+        """計上する run が付与を始められない理由（無ければ `None`）。"""
+        if not self._swap_modeled:
+            return None
+        if isinstance(self._swap, SwapTableUnavailable):
+            return f"the swap table cannot be read: {self._swap.cause}"
+        if self._swap is None:  # pragma: no cover - RunBacktest が組み立てで確かめる
+            return "the run models swap but no swap table was supplied"
+        if self._swap_rollovers is None:
+            return (
+                "the trading calendar has no single trading-day boundary, so rollovers cannot"
+                " be counted (D29 §4.1)"
+            )
+        return None
+
+    def _swap_reason(self, cause: str) -> Reason:
+        """スワップの付与の失敗の理由（値を書かない。日付・通貨ペア・識別子だけ）。"""
+        series = self._config.execution_series
+        return Reason(
+            ReasonCode.DATA_ERROR,
+            DataErrorDetail(
+                symbol=series.symbol,
+                timeframe=series.timeframe,
+                field="swap",
+                expected_interval=None,
+                observed_interval=None,
+                cause=cause,
+            ),
+        )
+
+    def _accrue_swaps(self, clock: PhaseClock, *, through: UtcTime) -> None:
+        """`through` までの未処理の日替わりごとに、開いている建玉へ付与する（D29 §4.4）。
+
+        日替わり `r` の対象は約定の実行時刻で `入場 < r` の建玉（ここで開いている建玉は
+        `r` より後に閉じる。D29 §4.1、仮置き 3【決定】）。済ませた日替わりは二度と付けない。
+        """
+        if not self._swap_modeled:
+            return
+        rollovers = self._swap_rollovers
+        table = self._swap
+        if rollovers is None or not isinstance(table, SwapTable):  # pragma: no cover
+            return
+        while self._swap_next < len(rollovers) and rollovers[self._swap_next] <= through:
+            rollover = rollovers[self._swap_next]
+            for position in self._context.ledger.open_positions():
+                if position.opened_at.time < rollover:
+                    self._accrue_one(clock, table, position, rollover)
+            self._swap_next += 1
+
+    def _accrue_one(
+        self, clock: PhaseClock, table: SwapTable, position: Position, rollover: UtcTime
+    ) -> None:
+        """1 つの建玉 × 1 回の日替わりの付与（D29 §4.2・§4.3・§4.5）。
+
+        金額（決済通貨建て）= 数量 ÷ 10,000 × 値（仮置き 4・5【決定】）。付与の処理点の率で
+        口座通貨に直して固定する（仮置き 6【決定】）。丸めない（仮置き 7【決定】）。0 の行
+        （仮定付き）も同じ経路を通す。`balance` は変えず、建玉の付与の累計に積む（D29-5）。
+        """
+        trade_date = rollover.value.astimezone(self._calendar.tz).date()
+        side = "LONG" if position.side is OrderSide.BUY else "SHORT"
+        found = table.lookup(trade_date, str(position.symbol), side)
+        if isinstance(found, SwapLookupMiss):
+            raise _RunFailure(
+                self._swap_reason(
+                    f"no swap value for {position.symbol} {side} on {trade_date.isoformat()}"
+                    f" in the swap table version {table.ref.version_id} ({found.value};"
+                    " D29 §4.6)"
+                ),
+                PHASE_EXECUTION_BAR_COMPLETE,
+            )
+        at = clock.next(PHASE_EXECUTION_BAR_COMPLETE)
+        path = self._path_or_fail(at.time, PHASE_EXECUTION_BAR_COMPLETE)
+        account = self._config.account.currency
+        with localcontext(kernel_context()):
+            settlement = position.quantity.units / _SWAP_UNITS * found.value
+            converted = settlement * path.rate
+        evidence: EvidenceId | None = None
+        if not path.is_identity:
+            evidence = self._evidence(
+                at,
+                EvidenceKind.SWAP_ACCRUAL,
+                position_id=position.position_id,
+                conversion_paths=(path,),
+                market_refs=self._leg_market_refs(path),
+                policy_refs=(self._config.conversion_policy_ref,),
+            ).evidence_id
+        amount = Money(converted, account)
+        previous = self._swap_accrued.get(position.position_id)
+        self._swap_accrued[position.position_id] = amount if previous is None else previous + amount
+        if found.assumed:
+            self._swap_assumed += 1
+        self._emit(
+            TraceTable.SWAP_ACCRUALS,
+            SwapAccrualRow(
+                position_id=position.position_id,
+                rollover_at=rollover,
+                side=position.side,
+                quantity=position.quantity,
+                table_date=trade_date.isoformat(),
+                value=found.value,
+                assumed=found.assumed,
+                amount_settlement=Money(settlement, self._settlement),
+                amount_account=amount,
+                at=at,
+                conversion_evidence_id=evidence,
+            ),
+        )
 
     def _phase_mid_bar_resumption(self, clock: PhaseClock, minute: UtcTime) -> None:
         """執行足の途中の再開の分の判断時点（D06 §18.4 の順 1・§18.5、D12-115）。
@@ -1220,6 +1374,10 @@ class BacktestEngine:
                 ledger.currency,
                 rate=None if path.is_identity else path.rate,
             )
+            # スワップの付与の累計は含み損益として資産に入る（D29 §4.5。計上する run だけ）。
+            accrued = self._swap_accrued.get(position.position_id)
+            if accrued is not None:
+                equity = equity + accrued
         return equity, path
 
     # --- rank 2: 期限 --------------------------------------------------------
@@ -2316,6 +2474,11 @@ class BacktestEngine:
                 * path.rate,
                 self._config.account.currency,
             )
+        # スワップの付与の累計は決済の確定単位で確定損益に足して balance へ入れる（D29 §4.5、
+        # D29-5【決定】）。計上しない run では累計が無く、今までと同じ式。
+        accrued = self._swap_accrued.pop(position.position_id, None)
+        if accrued is not None:
+            gross = gross + accrued
         balance = self._apply_costs(self._context.ledger.balance + gross, costs)
         commission = next(
             (entry.account for entry in costs if entry.kind is CostKind.COMMISSION), self._zero()
@@ -2794,6 +2957,8 @@ class BacktestEngine:
             rate=None
             if self._end_path is None or self._end_path.is_identity
             else self._end_path.rate,
+            # 残存建玉の付与の累計を仮決済の損益に含める（D29 §4.5。計上する run だけ）。
+            swap_accrued=dict(self._swap_accrued) if self._swap_modeled else None,
         )
         if summaries is None:
             self._status = RunStatus.FAILED_DATA_ERROR

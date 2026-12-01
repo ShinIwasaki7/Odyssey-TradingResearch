@@ -29,7 +29,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import date, timedelta
+from datetime import timedelta
 from decimal import Decimal, localcontext
 from enum import Enum
 from typing import Final
@@ -48,8 +48,11 @@ from odyssey_fx.common.money import (
 )
 from odyssey_fx.common.reason import MissingInputReason, ReasonCode
 from odyssey_fx.common.symbol import Symbol
-from odyssey_fx.common.time import Interval, ProcessingPoint, UtcTime
-from odyssey_fx.marketdata.domain.calendar import ClosureRule, TradingCalendar
+from odyssey_fx.common.time import ProcessingPoint, UtcTime
+
+# 取引日の終わりの数え方は、スワップの付与（D29 §4.1。backtest）と同じ関数を使うため
+# `marketdata.domain.calendar` へ移した（D29 実装 PR 3）。ここからも同じ名前で引ける。
+from odyssey_fx.marketdata.domain.calendar import trading_day_ends
 
 __all__ = [
     "ADMISSION_REJECTION_KEYS",
@@ -905,41 +908,6 @@ def trade_profit(realized: Money, entry_commission: Money | None) -> Money:
 #: 年率化の係数（年 260 取引日 = 週5日 × 52週）。**指標集合 v2 の定義の一部**であり、設定で
 #: 変えない（変えると同じ run の年率化の値が設定で変わる。D07 §5.5）。
 TRADING_DAYS_PER_YEAR: Final = 260
-
-
-def trading_day_ends(calendar: TradingCalendar, interval: Interval) -> tuple[UtcTime, ...] | None:
-    """run 区間に終わりが入る取引日の、終わりの時刻の列（D07 §5.5 の `N`、Q8 決定）。
-
-    取引日の区間は、取引カレンダーが取引日単位の休場に使う区間（D03 §3.4.1: 現地日付
-    `d` の前日の取引日の境界〜`d` の取引日の境界。初版カレンダーでは NY 17:00〜17:00）を
-    そのまま使う。取引日の境界と夏時間の解決を評価側で決め直さないためである。
-
-    **数える取引日**は、終わりが `(interval.start, interval.end]` にあり、かつ**その区間に
-    開場時間が少しでもある**もの（`calendar.sessions` が空でない）である。週末（金曜 17:00〜
-    日曜 17:00）と取引日単位の休場は開場時間が無いので数えない。
-
-    取引日の境界が1つに決まらないカレンダー（週の開閉の時刻が違う）では `None` を返す
-    （D03 §3.4.1 の `trading_day_boundary`）。
-    """
-    if not isinstance(calendar, TradingCalendar):
-        raise KernelValueError("trading_day_ends requires a TradingCalendar")
-    if not isinstance(interval, Interval):
-        raise KernelValueError("trading_day_ends requires an Interval")
-    boundary = calendar.trading_day_boundary
-    if boundary is None:
-        return None
-    first: date = interval.start.value.astimezone(calendar.tz).date()
-    last: date = interval.end.value.astimezone(calendar.tz).date() + timedelta(days=1)
-    ends: list[UtcTime] = []
-    day = first
-    while day <= last:
-        span = ClosureRule(local_date=day, covers_trading_day=True).utc_interval(
-            calendar.tz, trading_day_boundary=boundary
-        )
-        if interval.start < span.end <= interval.end and calendar.sessions(span):
-            ends.append(span.end)
-        day = day + timedelta(days=1)
-    return tuple(ends)
 
 
 def annualized_return(net_return: Decimal, trading_days: int) -> Decimal | None:

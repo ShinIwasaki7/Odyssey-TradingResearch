@@ -117,6 +117,8 @@ TRACE_SORT_KEYS: Final[Mapping[TraceTable, tuple[str, ...]]] = {
         "window_duration",
         "insufficient_from",
     ),
+    # 表23（D29 §5.1）。スワップを計上する run だけが書く（無い run では比べない）。
+    TraceTable.SWAP_ACCRUALS: ("position_id", "rollover_at"),
 }
 
 #: 手順 3 で列の名前で除く列: run の識別子・評価の識別子・コード・依存・環境・設定のダイジェストと、

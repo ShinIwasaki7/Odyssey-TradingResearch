@@ -41,7 +41,7 @@ def test_ct11_no_conversion_snapshot_leaves_the_config_digest_as_before() -> Non
     before = {
         item.name: getattr(config, item.name)
         for item in fields(config)
-        if item.name not in ("sealed_reads", "conversion_snapshot_ref")
+        if item.name not in ("sealed_reads", "conversion_snapshot_ref", "swap_table_ref")
     }
     expected = ConfigDigest(
         digest=digest(

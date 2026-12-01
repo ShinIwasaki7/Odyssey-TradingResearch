@@ -22,9 +22,9 @@ from decimal import Decimal, localcontext
 from typing import Final
 
 from odyssey_fx.common.money import kernel_context
+from odyssey_fx.marketdata.domain.swap_table import SIDES
 from tools.ops.swap_ingest.checks import Measurements
 from tools.ops.swap_ingest.report import CheckReport, ratio_text
-from tools.ops.swap_ingest.table import SIDES
 
 __all__ = ["measure_html", "quantile"]
 

@@ -44,7 +44,7 @@ from typing import Any, Final, Protocol, runtime_checkable
 
 from odyssey_fx.backtest.domain.events import OrderEvent
 from odyssey_fx.backtest.domain.fills import CostKind, FillRecord
-from odyssey_fx.backtest.domain.orders import AcceptedOrder, OrderRequest
+from odyssey_fx.backtest.domain.orders import AcceptedOrder, OrderRequest, OrderSide
 from odyssey_fx.backtest.domain.policies import ConversionPath
 from odyssey_fx.backtest.domain.positions import (
     Position,
@@ -76,7 +76,9 @@ __all__ = [
     "EvidenceRecord",
     "ManagementApplication",
     "MarketObservationRef",
+    "SWAP_ONLY_TABLES",
     "SubstitutionOwner",
+    "SwapAccrualRow",
     "TraceTable",
     "canonical_text",
     "cost_columns",
@@ -89,6 +91,7 @@ __all__ = [
     "flatten_row",
     "flatten_union",
     "plain_decimal",
+    "trace_tables_for",
 ]
 
 
@@ -124,6 +127,23 @@ class TraceTable(Enum):
     RESUMPTIONS = "RESUMPTIONS"
     #: 表22 準備のやり直し（D06 §18.10）。HistData の経路の run では 0 行。
     HISTORY_RESETS = "HISTORY_RESETS"
+    #: 表23 スワップの付与（D29 §5.1、D29-7【決定】）。**スワップを計上する run だけ**が書き、
+    #: 結果の `trace_tables` にも計上する run だけが載せる（`trace_tables_for`）。計上しない run の
+    #: 記録（表1〜22 と `result.json`）は、この表を足す前と同じ。
+    SWAP_ACCRUALS = "SWAP_ACCRUALS"
+
+
+#: スワップを計上する run だけが書く表（D29 §5.1）。
+SWAP_ONLY_TABLES: Final = frozenset({TraceTable.SWAP_ACCRUALS})
+
+
+def trace_tables_for(*, swap_modeled: bool) -> tuple[TraceTable, ...]:
+    """run が書き出し、結果の `trace_tables` に載せる表（列挙の順）。
+
+    スワップを計上しない run は表1〜22（今までと同じ）、計上する run はそれに表23 を足す
+    （D29 §5.1、D29-7【決定】の「計上しない実行の記録は変わりません」）。
+    """
+    return tuple(table for table in TraceTable if swap_modeled or table not in SWAP_ONLY_TABLES)
 
 
 @dataclass(frozen=True, slots=True)
@@ -191,6 +211,55 @@ class HistoryResetRow:
     ready_at: UtcTime | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class SwapAccrualRow:
+    """表23 の 1 行（D29 §5.1）: 1 つの建玉 × 1 回の日替わりの付与。
+
+    主キーは `(position_id, rollover_at)`。
+
+    - `rollover_at`: 日替わりの時刻（取引日の終わり。ニューヨーク 17 時。D29 §4.1）。
+    - `table_date`: 値の版の行の日付（`YYYY-MM-DD`。日替わりのニューヨークの暦の日付。K2）。
+    - `value`: 値の版の値（1 万通貨あたり・決済通貨建て）。
+    - `assumed`: 仮定付きの印（理由は持たない。仮置き 24【決定】）。
+    - `amount_settlement` / `amount_account`: 決済通貨建て・口座通貨建ての金額
+      （丸めない。仮置き 7【決定】）。
+    - `conversion_evidence_id`: 換算の根拠（表15）。恒等換算の付与では `None`。
+    - `at`: 付与の処理点（rank 0「執行足の終了」。D29-6【決定】）。
+    """
+
+    position_id: PositionId
+    rollover_at: UtcTime
+    side: OrderSide
+    quantity: Quantity
+    table_date: str
+    value: Decimal
+    assumed: bool
+    amount_settlement: Money
+    amount_account: Money
+    at: ProcessingPoint
+    conversion_evidence_id: EvidenceId | None = None
+
+    def __post_init__(self) -> None:
+        for name, expected in (
+            ("position_id", PositionId),
+            ("rollover_at", UtcTime),
+            ("side", OrderSide),
+            ("quantity", Quantity),
+            ("table_date", str),
+            ("value", Decimal),
+            ("assumed", bool),
+            ("amount_settlement", Money),
+            ("amount_account", Money),
+            ("at", ProcessingPoint),
+        ):
+            if not isinstance(getattr(self, name), expected):
+                raise KernelValueError(f"SwapAccrualRow.{name} must be a {expected.__name__}")
+        if self.conversion_evidence_id is not None and not isinstance(
+            self.conversion_evidence_id, EvidenceId
+        ):
+            raise KernelValueError("SwapAccrualRow.conversion_evidence_id must be an EvidenceId")
+
+
 class EvidenceKind(Enum):
     """根拠記録の種別（D06 §9.2）。
 
@@ -204,6 +273,9 @@ class EvidenceKind(Enum):
     FILL = "FILL"
     PROTECTION_UPDATE = "PROTECTION_UPDATE"
     MARK_TO_MARKET = "MARK_TO_MARKET"
+    #: スワップの付与の換算の経路（D29 §4.3・§5.5。決済通貨が口座通貨と違う付与だけ。恒等換算
+    #: の付与では作らない。時価評価の根拠と同じ扱い）。
+    SWAP_ACCRUAL = "SWAP_ACCRUAL"
 
 
 @dataclass(frozen=True, slots=True)
@@ -745,6 +817,7 @@ _TABLE_TYPES: Final[Mapping[TraceTable, tuple[type, tuple[tuple[str, type], ...]
     TraceTable.PUBLICATIONS: (PublicationRow, ()),
     TraceTable.RESUMPTIONS: (ResumptionRow, ()),
     TraceTable.HISTORY_RESETS: (HistoryResetRow, ()),
+    TraceTable.SWAP_ACCRUALS: (SwapAccrualRow, ()),
 }
 
 #: 型をここから参照できない11表の列。理由は2つある。

@@ -278,6 +278,7 @@ from odyssey_fx.marketdata.domain.integrity import (
 )
 from odyssey_fx.marketdata.domain.series import PriceBasis, SeriesId
 from odyssey_fx.marketdata.domain.snapshot import PartitionId
+from odyssey_fx.marketdata.domain.swap_table import SwapTableRef
 from odyssey_fx.marketdata.domain.time_rule import TimeRuleTableRef, TimeRuleVariant
 from odyssey_fx.strategy.declarations.specs import (
     BoolValue,
@@ -969,7 +970,7 @@ def _result_payload(
     ここで作る。
     """
     summaries = result.summaries
-    return {
+    payload: dict[str, Any] = {
         "run_id": str(result.run_id),
         "status": result.status.value,
         "manifest_ref": result.manifest_ref,
@@ -997,6 +998,10 @@ def _result_payload(
             ],
         },
     }
+    if result.swap_assumed_count is not None:
+        # スワップを計上する run だけが書く（D29 §5.4。計上しない run の result.json は変えない）。
+        payload["swap_assumed_count"] = result.swap_assumed_count
+    return payload
 
 
 def _close_line_of(text: object) -> HypotheticalCloseLine:
@@ -1228,6 +1233,14 @@ def _run_config_of(payload: Mapping[str, Any], timeframes: Mapping[str, Timefram
                 )
             )
         ),
+        # スワップの値の版の参照の無い run manifest は `None`（計上しない run）と読む
+        # （D29 §3.6、仮置き 10【決定】。実装 PR 3）。
+        swap_table_ref=None
+        if payload.get("swap_table_ref") is None
+        else SwapTableRef(
+            version_id=str(payload["swap_table_ref"]["version_id"]),
+            research_part_digest=str(payload["swap_table_ref"]["research_part_digest"]),
+        ),
     )
 
 
@@ -1359,6 +1372,9 @@ def result_from_payload(
         unresolved_intrabar_count=int(payload["unresolved_intrabar_count"]),
         trade_count=int(payload["trade_count"]),
         opportunity_count=int(payload["opportunity_count"]),
+        swap_assumed_count=None
+        if payload.get("swap_assumed_count") is None
+        else int(payload["swap_assumed_count"]),
         summaries=None
         if summaries is None
         else FinalSummaries(
