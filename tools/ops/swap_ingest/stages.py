@@ -23,13 +23,7 @@ from zoneinfo import ZoneInfo
 from odyssey_fx.app.config.calendars import load_calendar
 from odyssey_fx.app.config.loader import ConfigError
 from odyssey_fx.marketdata.domain.calendar import TradingCalendar
-from tools.ops.swap_ingest.checks import CheckRun, run_checks, trading_dates
-from tools.ops.swap_ingest.measure import measure_html
-from tools.ops.swap_ingest.report import CheckReport, report_html, report_json_bytes
-from tools.ops.swap_ingest.rules import Rules, load_rules
-from tools.ops.swap_ingest.source import ParsedSource, parse_source
-from tools.ops.swap_ingest.store import Layout, json_bytes, publish_dir, write_atomic, write_once
-from tools.ops.swap_ingest.table import (
+from odyssey_fx.marketdata.domain.swap_table import (
     EARLY_PERIOD_UNSELECTED,
     SEALED_NOT_INGESTED,
     identity_material,
@@ -37,6 +31,12 @@ from tools.ops.swap_ingest.table import (
     table_csv_bytes,
     version_id,
 )
+from tools.ops.swap_ingest.checks import CheckRun, run_checks, trading_dates
+from tools.ops.swap_ingest.measure import measure_html
+from tools.ops.swap_ingest.report import CheckReport, report_html, report_json_bytes
+from tools.ops.swap_ingest.rules import Rules, load_rules
+from tools.ops.swap_ingest.source import ParsedSource, parse_source
+from tools.ops.swap_ingest.store import Layout, json_bytes, publish_dir, write_atomic, write_once
 
 __all__ = ["approve", "ingest", "receive"]
 

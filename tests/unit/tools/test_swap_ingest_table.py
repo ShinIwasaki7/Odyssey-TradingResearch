@@ -1,4 +1,9 @@
-"""値の版の識別子と承認の試験（D29 §3.8.7 の T9・T12、D29-16 (a)【決定】の固定値。人工データ）。"""
+"""値の版の識別子と承認の試験（D29 §3.8.7 の T9・T12、D29-16 (a)【決定】の固定値。人工データ）。
+
+形と識別子の計算は PR 3 で `tools/ops/swap_ingest/table.py` から
+`odyssey_fx.marketdata.domain.swap_table` へ移した。下の固定値（`FIXED_RESEARCH_PART_DIGEST`・
+`FIXED_VERSION_ID`）は移す前に PR 2 で固定した値のままで、移した後も同じ値になることを確かめる。
+"""
 
 from __future__ import annotations
 
@@ -9,6 +14,14 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
+from odyssey_fx.marketdata.domain.swap_table import (
+    TableRow,
+    identity_material,
+    period_table,
+    research_part_digest,
+    table_csv_bytes,
+    version_id,
+)
 from tests.fixtures.swap_ingest import (
     NOW,
     Workspace,
@@ -19,14 +32,6 @@ from tests.fixtures.swap_ingest import (
     sealed_rows,
 )
 from tools.ops.swap_ingest.stages import approve, ingest, receive
-from tools.ops.swap_ingest.table import (
-    TableRow,
-    identity_material,
-    period_table,
-    research_part_digest,
-    table_csv_bytes,
-    version_id,
-)
 
 FIRST = date(2023, 10, 2)
 LAST = date(2023, 12, 29)

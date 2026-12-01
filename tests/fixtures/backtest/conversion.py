@@ -46,7 +46,9 @@ from odyssey_fx.marketdata.domain.calendar import TradingCalendar
 from odyssey_fx.marketdata.domain.integrity import IntegrityReport
 from odyssey_fx.marketdata.domain.schedule import SeriesSchedule
 from odyssey_fx.marketdata.domain.series import PriceBasis, SeriesId
+from odyssey_fx.marketdata.domain.swap_table import SwapTable, SwapTableUnavailable
 from odyssey_fx.strategy.catalog.initial import INITIAL_CATALOG
+from odyssey_fx.strategy.declarations.definition import StrategyDefinition
 from odyssey_fx.strategy.runtime.evaluator import StrategyEvaluator
 from tests.fixtures.backtest.harness import (
     ACCOUNT,
@@ -260,16 +262,24 @@ def run_converted(
     present: frozenset[SeriesId] | None = None,
     conversion_snapshot: SnapshotRef | None = CONVERSION_SNAPSHOT,
     minutes: MinuteObservation | None = None,
+    swap_table: SwapTable | SwapTableUnavailable | None = None,
+    definition: Callable[[SeriesId], StrategyDefinition] | None = None,
 ) -> RunOutput:
     """執行の通貨ペア `symbol` の run を 1 回通す（換算の脚は `quotes`）。
 
     `signal_bars` と `execution_bars` は `symbol` の系列の足を渡す（`relabel` で付け替える）。
     `quotes` が `None` なら換算の脚の供給を渡さない（決済通貨が円の run）。`minutes` は取引の
     通貨ペアの 1 分足（MT5 経路の run。渡さなければ 1 分足を持たない run）。
+    `definition` は評価系列から戦略の宣言を作る関数（渡さなければ検証戦略 A）。`swap_table` を
+    渡すとスワップを計上する run（D29。設定に値の版の参照、費用モデルは `swap_modeled=True`）。
     """
+    if swap_table is not None:
+        cost_model = replace(cost_model, swap_modeled=True)
     signal = SeriesId(symbol=symbol, timeframe=market.TF_1H.ref, basis=PriceBasis.BID)
     execution = SeriesId(symbol=symbol, timeframe=TF_15M.ref, basis=PriceBasis.BID)
-    compiled = compiled_strategy(strategy_a(signal_series=signal))
+    compiled = compiled_strategy(
+        strategy_a(signal_series=signal) if definition is None else definition(signal)
+    )
     spec = _spec(symbol)
     spec_ref = SymbolSpecRef(symbol=symbol, version=1, digest=_digest(f"s-{symbol}"))
     execution_policy = ExecutionPolicy(
@@ -290,6 +300,7 @@ def run_converted(
         delay_scenario_ref=_policy_ref("delay", "d"),
         execution_series=execution,
         conversion_snapshot_ref=None if quotes is None else conversion_snapshot,
+        swap_table_ref=None if swap_table is None else swap_table.ref,
     )
     calendar_ref = calendar_ref_of(calendar)
     digest = config_digest_of(
@@ -366,6 +377,7 @@ def run_converted(
         publication_rows=published,
         conversion=supply,
         minutes=minutes,
+        swap_table=swap_table,
     )
     result = use_case.run(config, compiled)
     assert writer.manifest is not None

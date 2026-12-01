@@ -34,6 +34,7 @@ from odyssey_fx.common.time import Interval, UtcTime
 from odyssey_fx.marketdata.domain.bar import BarKey
 from odyssey_fx.marketdata.domain.final_grant import GrantedRead, require_ordered_reads
 from odyssey_fx.marketdata.domain.series import PriceBasis, SeriesId
+from odyssey_fx.marketdata.domain.swap_table import SwapTableRef
 
 __all__ = [
     "ConversionLeg",
@@ -238,7 +239,14 @@ class ExecutionPolicy:
 
 @dataclass(frozen=True, slots=True)
 class CostModel:
-    """費用モデル（D06 §7.6）。swap / rollover は計上しない（ADR-0029）。"""
+    """費用モデル（D06 §7.6）。
+
+    `swap_modeled` はスワップ（swap / rollover）を計上する run かどうか（D29、ADR-0047）。計上する
+    run は、run の設定が値の版の参照（`RunConfig.swap_table_ref`）を持ち、この値が `True` の費用
+    モデルを使う。両者が揃っていることは run の組み立て（`RunBacktest`）が確かめる（D29 §5.4: 「計
+    上する run では値の版の参照が必ずあり、計上しない run では無い」の検査）。既定は `False`（計上
+    しない。今までの run と同じ）。
+    """
 
     commission_per_unit: Money
     entry_slippage: PriceOffset
@@ -261,11 +269,8 @@ class CostModel:
                 raise KernelValueError(f"CostModel.{label} must be >= 0, got {value}")
         if not isinstance(self.spread_model, FixedSpread):
             raise KernelValueError("CostModel.spread_model must be a SpreadModel")
-        if self.swap_modeled is not False:
-            raise KernelValueError(
-                "CostModel.swap_modeled must be False in stage 2 (ADR-0029); modelling swap"
-                " requires a separate decision that revises that ADR"
-            )
+        if not isinstance(self.swap_modeled, bool):
+            raise KernelValueError("CostModel.swap_modeled must be a bool")
 
     def budget_per_unit(self) -> Decimal:
         """1通貨あたりの費用予算（D06 §7.6）。
@@ -430,6 +435,10 @@ class RunConfig:
     口座通貨と違う run だけが持ち（換算の率を読む承認済みの USDJPY の snapshot）、要否の規則
     （仮置き C1-3）は合成（`app`）が確かめる。**`None` のときは `ConfigDigest` の材料に入れない**
     （`backtest.trace.manifest.config_mapping`）ので、既存の run の識別子は変わらない。
+
+    `swap_table_ref` はスワップの値の版の参照（D29 §3.6、仮置き 10【決定】。実装 PR 3）。スワップを
+    計上する run だけが持つ。**`None` のときは `ConfigDigest` の材料に入れない**
+    （`backtest.trace.manifest.config_mapping`）ので、計上しない既存の run の識別子は変わらない。
     """
 
     run_interval: Interval
@@ -446,10 +455,13 @@ class RunConfig:
     run_end: RunEndMode = RunEndMode.MARK_TO_MARKET
     sealed_reads: tuple[GrantedRead, ...] = ()
     conversion_snapshot_ref: SnapshotRef | None = None
+    swap_table_ref: SwapTableRef | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.run_interval, Interval):
             raise KernelValueError("RunConfig.run_interval must be an Interval")
+        if self.swap_table_ref is not None and not isinstance(self.swap_table_ref, SwapTableRef):
+            raise KernelValueError("RunConfig.swap_table_ref must be a SwapTableRef or None")
         require_ordered_reads(self.sealed_reads, "RunConfig.sealed_reads")
         if self.conversion_snapshot_ref is not None and not isinstance(
             self.conversion_snapshot_ref, SnapshotRef

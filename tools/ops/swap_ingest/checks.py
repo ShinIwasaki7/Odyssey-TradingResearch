@@ -23,6 +23,12 @@ from odyssey_fx.common.money import kernel_context
 from odyssey_fx.common.time import Interval, UtcTime
 from odyssey_fx.evaluation.domain.metrics import trading_day_ends
 from odyssey_fx.marketdata.domain.calendar import TradingCalendar
+from odyssey_fx.marketdata.domain.swap_table import (
+    RESEARCH_PART_END,
+    SEALED_NOT_INGESTED,
+    SIDES,
+    TableRow,
+)
 from tools.ops.swap_ingest.report import (
     CheckReport,
     DatedCount,
@@ -32,7 +38,6 @@ from tools.ops.swap_ingest.report import (
 )
 from tools.ops.swap_ingest.rules import Rules
 from tools.ops.swap_ingest.source import LineProblem, ParsedSource
-from tools.ops.swap_ingest.table import RESEARCH_PART_END, SEALED_NOT_INGESTED, SIDES, TableRow
 
 __all__ = [
     "CheckRun",

@@ -31,7 +31,7 @@ from odyssey_fx.backtest.application.run_backtest import RunBacktest
 from odyssey_fx.backtest.domain.policies import RunConfig
 from odyssey_fx.backtest.engine.loop import EngineContext, TraceOutputSink
 from odyssey_fx.backtest.trace.manifest import config_digest_of
-from odyssey_fx.backtest.trace.recorder import TraceTable
+from odyssey_fx.backtest.trace.recorder import trace_tables_for
 from odyssey_fx.backtest.trace.result import BacktestResult
 from odyssey_fx.common.ids import IdAllocator, SnapshotId
 from odyssey_fx.common.refs import ContentDigest, PolicyRef, SnapshotRef, run_id
@@ -312,7 +312,7 @@ def evaluate_case(case: T02Case, root: Path) -> EvaluationReport:
     """
     output = run_case(case)
     sink = FileSystemTraceSink(root=root, run_id=output.result.run_id)
-    for table in TraceTable:
+    for table in trace_tables_for(swap_modeled=False):
         sink.write(table, output.rows(table))
     FileSystemResultWriter(root=root).write(output.result, output.manifest)
     repository = FileSystemResultRepository(root=root)

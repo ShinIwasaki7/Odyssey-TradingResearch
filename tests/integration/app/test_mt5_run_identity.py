@@ -33,7 +33,7 @@ import pytest
 
 from odyssey_fx.app import composition
 from odyssey_fx.app.cli.main import main
-from odyssey_fx.backtest.trace.recorder import TraceTable
+from odyssey_fx.backtest.trace.recorder import trace_tables_for
 from odyssey_fx.common.time import Interval, UtcTime
 from odyssey_fx.evaluation.adapters.fs_store import EXPERIMENT_OUTCOME_FILE
 from tests.fixtures.backtest.harness import CODE_DIGEST, ENV_DIGEST
@@ -113,7 +113,9 @@ def _trace_digest(run_directory: Path, *, without: tuple[str, ...] = ()) -> str:
     JSON にして SHA-256 を取る。表が無ければ「無い」ことを入れる。
     """
     payload: dict[str, object] = {}
-    for table in sorted(TraceTable, key=lambda item: item.value):
+    # スワップを計上しない run が書く表（表1〜22）。表23（スワップの付与。D29 §5.1）は計上する
+    # run だけが書くので、固定値を記録した時点の表の並びと同じにする（固定値は変えない）。
+    for table in sorted(trace_tables_for(swap_modeled=False), key=lambda item: item.value):
         path = run_directory / f"{table.value}.parquet"
         if not path.is_file():
             payload[table.value] = None

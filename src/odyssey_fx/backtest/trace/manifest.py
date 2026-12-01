@@ -200,6 +200,9 @@ def config_mapping(config: RunConfig, *, omit: frozenset[str] = frozenset()) -> 
     換算の snapshot（`conversion_snapshot_ref`）も**`None` のときキーを除く**（D06 v1.20 案 §19.2、
     仮置き C1-1）。封印の並びと同じ作り方で、換算の snapshot を持たない既存の run の識別子と
     run manifest は変わらない。
+
+    スワップの値の版の参照（`swap_table_ref`）も**`None` のときキーを除く**（D29 §3.6・§7.4、
+    仮置き 10【決定】）。スワップを計上しない既存の run の識別子と run manifest は変わらない。
     """
     if not isinstance(config, RunConfig):
         raise KernelValueError("config_mapping requires a RunConfig")
@@ -209,6 +212,7 @@ def config_mapping(config: RunConfig, *, omit: frozenset[str] = frozenset()) -> 
         if item.name not in omit
         and not (item.name == "sealed_reads" and not config.sealed_reads)
         and not (item.name == "conversion_snapshot_ref" and config.conversion_snapshot_ref is None)
+        and not (item.name == "swap_table_ref" and config.swap_table_ref is None)
     }
 
 
@@ -344,5 +348,12 @@ class RunManifest:
             self.unresolved_intrabar_count, int
         ):
             raise KernelValueError("RunManifest.unresolved_intrabar_count must be an int")
-        if self.swap_modeled is not False:
-            raise KernelValueError("RunManifest.swap_modeled must be False in stage 2 (ADR-0029)")
+        # スワップを計上する run だけが値の版の参照を持つ（D29 §5.4 の検査。ADR-0029 の
+        # 「常に False」を ADR-0047 で改めた）。
+        if not isinstance(self.swap_modeled, bool):
+            raise KernelValueError("RunManifest.swap_modeled must be a bool")
+        if self.swap_modeled != (self.config.swap_table_ref is not None):
+            raise KernelValueError(
+                "RunManifest.swap_modeled must be True exactly when the run config refers to a"
+                " swap table version (D29 §5.4)"
+            )

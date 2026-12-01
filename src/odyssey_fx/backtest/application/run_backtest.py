@@ -54,7 +54,12 @@ from odyssey_fx.backtest.trace.manifest import (
     RunManifest,
     config_digest_of,
 )
-from odyssey_fx.backtest.trace.recorder import HistoryResetRow, PublicationRow, TraceTable
+from odyssey_fx.backtest.trace.recorder import (
+    HistoryResetRow,
+    PublicationRow,
+    TraceTable,
+    trace_tables_for,
+)
 from odyssey_fx.backtest.trace.result import BacktestResult, RunStatus
 from odyssey_fx.common.errors import KernelValueError
 from odyssey_fx.common.ids import IdAllocator
@@ -67,6 +72,7 @@ from odyssey_fx.common.time import Interval
 from odyssey_fx.common.timeframe import TimeframeRef
 from odyssey_fx.marketdata.domain.integrity import CheckKind, IntegrityReport
 from odyssey_fx.marketdata.domain.series import SeriesId
+from odyssey_fx.marketdata.domain.swap_table import SwapTable, SwapTableUnavailable
 from odyssey_fx.strategy.compiler.compiled import CompiledStrategy
 from odyssey_fx.strategy.runtime.ports import StrategyRuntime
 
@@ -352,8 +358,13 @@ class RunBacktest:
         publication_rows: tuple[PublicationRow, ...] = (),
         history_resets: tuple[HistoryResetRow, ...] = (),
         conversion: ConversionSupply | None = None,
+        swap_table: SwapTable | SwapTableUnavailable | None = None,
     ) -> None:
         """実行に要るポートとポリシー、そして**実行の出どころ**を受け取る。
+
+        `swap_table` はスワップを計上する run が読む値の版（D29 §4.6。実装 PR 3）。合成（`app`）が
+        run の設定の値の版の参照から読み込んで渡す。読めなかったときは `SwapTableUnavailable` を
+        渡す（run の失敗になる。D29 §4.6 の (4)）。計上しない run では `None`。
 
         コード・依存 lock・環境のダイジェストと git の状態は、実行環境の事実であって設定では
         ない（D06 §9.3 の識別の群）。合成（`app`）が解決して渡す。これが無いと、成果物から
@@ -390,6 +401,7 @@ class RunBacktest:
         self._publication_rows = publication_rows
         self._history_resets = history_resets
         self._conversion = conversion
+        self._swap_table = swap_table
 
     def config_digest(self, config: RunConfig) -> ConfigDigest:
         """この実行の `ConfigDigest`（D06 §9.3）。
@@ -408,6 +420,7 @@ class RunBacktest:
         """1回の run を実行し、結果 DTO を返す。"""
         if not isinstance(config, RunConfig):
             raise KernelValueError("RunBacktest.run requires a RunConfig")
+        self._require_swap_inputs(config)
         # 識別子の検査は**何かを書き出す前に**行う。manifest を作る段になって初めて気付くと、
         # 表だけが書かれて manifest の無いディレクトリが残り、既存成果物の検査（ADR-0006）
         # のせいで直した再実行まで塞がれてしまう。
@@ -451,8 +464,12 @@ class RunBacktest:
             strategy_priority=self._priority,
             minutes=self._minutes,
             conversion_quotes=None if self._conversion is None else self._conversion.quotes,
+            swap_table=self._swap_table,
         )
         engine.execute()
+        swap_modeled = config.swap_table_ref is not None
+        # スワップの付与の表（表23）は計上する run だけが書き・載せる（D29 §5.1）。
+        tables = trace_tables_for(swap_modeled=swap_modeled)
 
         rows = dict(engine.rows)
         # 表20（公開記録）と表22（準備のやり直し）は run の開始の時に snapshot と戦略の宣言から
@@ -460,7 +477,7 @@ class RunBacktest:
         if report.runnable:
             rows[TraceTable.PUBLICATIONS] = self._publication_rows
             rows[TraceTable.HISTORY_RESETS] = self._history_resets
-        for table in TraceTable:
+        for table in tables:
             self._trace_sink.write(table, rows[table])
         gaps = engine.gap_counts
         counts = ResumptionCounts(
@@ -489,7 +506,7 @@ class RunBacktest:
             unresolved_intrabar_ratio=_ratio(
                 engine.unresolved_intrabar_count, engine.intrabar_conflict_count
             ),
-            swap_modeled=self._cost_model.swap_modeled,
+            swap_modeled=swap_modeled,
             status=engine.status.value,
             symbol_spec_ref=self._symbol_spec_ref,
             calendar_ref=self._calendar_ref,
@@ -503,19 +520,49 @@ class RunBacktest:
             run_id=self._allocator.run_id,
             status=engine.status,
             trace_tables={
-                table: f"runs/{self._allocator.run_id}/{table.value}.parquet"
-                for table in TraceTable
+                table: f"runs/{self._allocator.run_id}/{table.value}.parquet" for table in tables
             },
             capability_report=report,
             manifest_ref=f"runs/{self._allocator.run_id}/manifest.json",
-            swap_modeled=self._cost_model.swap_modeled,
+            swap_modeled=swap_modeled,
             unresolved_intrabar_count=engine.unresolved_intrabar_count,
             trade_count=engine.trade_count,
             opportunity_count=engine.opportunity_count,
             summaries=engine.summaries if engine.status is RunStatus.COMPLETED else None,
+            swap_assumed_count=engine.swap_assumed_count,
         )
         self._result_writer.write(result, manifest)
         return result
+
+    def _require_swap_inputs(self, config: RunConfig) -> None:
+        """スワップの計上の入力が揃っていること（D29 §5.4 の検査。組み立ての誤りは例外）。
+
+        計上する run は、設定が値の版の参照を持ち、費用モデルが `swap_modeled=True` で、合成が
+        同じ参照の値の版（読めなかったときは `SwapTableUnavailable`）を渡している。計上しない run
+        は、参照も値の版も持たず、費用モデルは `swap_modeled=False`。
+        """
+        ref = config.swap_table_ref
+        modeled = ref is not None
+        if self._cost_model.swap_modeled != modeled:
+            raise KernelValueError(
+                "CostModel.swap_modeled must be True exactly when the run config refers to a"
+                " swap table version (D29 §5.4)"
+            )
+        supplied = self._swap_table
+        if not modeled:
+            if supplied is not None:
+                raise KernelValueError(
+                    "a swap table was supplied to a run that does not model swap (D29 §5.4)"
+                )
+            return
+        if supplied is None:
+            raise KernelValueError(
+                "a run that models swap needs the swap table (or why it is unavailable)"
+            )
+        if supplied.ref != ref:
+            raise KernelValueError(
+                "the supplied swap table is not the version the run config refers to (D29 §3.6)"
+            )
 
 
 def _ratio(count: int, total: int) -> Decimal:

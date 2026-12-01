@@ -33,7 +33,12 @@ from odyssey_fx.backtest.domain.orders import (
 )
 from odyssey_fx.backtest.execution.protection_hits import IntrabarResolution, ResolutionMethod
 from odyssey_fx.backtest.portfolio.ledger import LedgerSnapshot
-from odyssey_fx.backtest.trace.recorder import CompositeRow, ManagementApplication, TraceTable
+from odyssey_fx.backtest.trace.recorder import (
+    CompositeRow,
+    ManagementApplication,
+    TraceTable,
+    trace_tables_for,
+)
 from odyssey_fx.backtest.trace.result import RunStatus
 from odyssey_fx.common.money import Money, Price, decimal_from_str
 from odyssey_fx.common.reason import ReasonCode
@@ -213,10 +218,13 @@ def test_path1_costs_are_split_by_kind() -> None:
 
 
 def test_path1_writes_all_fifteen_tables() -> None:
-    """D06 §9.4: 19表すべてのパスを結果 DTO が持つ。"""
+    """D06 §9.4: 19表すべてのパスを結果 DTO が持つ。
+
+    スワップを計上しない run なので、表23（スワップの付与。D29 §5.1）は載らない。
+    """
     output = _run_take_profit()
 
-    assert set(output.result.trace_tables) == set(TraceTable)
+    assert set(output.result.trace_tables) == set(trace_tables_for(swap_modeled=False))
     assert output.result.status is RunStatus.COMPLETED
 
 
