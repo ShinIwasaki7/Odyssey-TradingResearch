@@ -104,9 +104,21 @@ _MARKET_SERIES: Final = re.compile(r"^market:(?P<series>[A-Z]+/[^/:]+/[a-z]+):\w
 
 #: 確認の待ち方（`entry_policy`）・取引機会を有効に保つ条件（`opportunity_validity`）・同時の数
 #: （`opportunity_concurrency`）の語彙の文（D04 §10）。
-_VALIDITY_MODES: Final[Mapping[str, str]] = {
-    "SNAPSHOT_AT_OPPORTUNITY": "合図が出た時点で成り立っていること",
-    "REQUIRE_UNTIL_ORDER_REQUEST": "合図から注文を出すまで成り立ち続けること",
+#: 束縛の向き（D05 §7.3）: `REQUIRE_UNTIL_ORDER_REQUEST` は確認のたびと注文の直前に読み直し、
+#: 成り立たなくなっていれば取引機会を終わらせる（Entry の条件に入る）。`SNAPSHOT_AT_OPPORTUNITY`
+#: は合図の時点の値を記録に固定するだけで、成り立つことは求めない（Entry の条件に入れない。
+#: Codex 2 巡目）。値は (行の鍵, 見出し, 文の後半)。
+_VALIDITY_MODES: Final[Mapping[str, tuple[str, str, str]]] = {
+    "REQUIRE_UNTIL_ORDER_REQUEST": (
+        "validity",
+        "取引機会を有効に保つ条件",
+        "を確認のたびと注文を出す直前に読み直し、成り立っていなければ取引機会を終わらせる",
+    ),
+    "SNAPSHOT_AT_OPPORTUNITY": (
+        "snapshot",
+        "合図の時点で固定する値",
+        "の合図の時点の値を記録に固定し、以後は読み直さない（成り立つことは求めない）",
+    ),
 }
 _ON_NEW_TRIGGER: Final[Mapping[str, str]] = {
     "KEEP_EXISTING": (
@@ -440,8 +452,10 @@ class _Describer:
             else:
                 self._problem(f"取引機会を有効に保つ条件 {source}: その部品が戦略に無い")
                 subject = f"〔戦略に無い部品 {instance}〕"
-            condition = _VALIDITY_MODES.get(mode, f"〔読めない束縛 {mode}〕")
-            lines.append(Line("validity", "取引機会を有効に保つ条件", f"{subject} が{condition}"))
+            key, label, rest = _VALIDITY_MODES.get(
+                mode, ("validity", "取引機会を有効に保つ条件", f" 〔読めない束縛 {mode}〕")
+            )
+            lines.append(Line(key, label, f"{subject} {rest}"))
         return lines
 
     def concurrency_lines(self) -> list[Line]:
@@ -521,7 +535,8 @@ def _conditions(describer: _Describer) -> ConditionTexts:
     for role in ENTRY_ROLES:
         if role == "order":
             entry.append(describer.entry_policy_line())
-            entry.extend(describer.validity_lines())
+            # 合図の時点の値の固定は条件ではないので、Entry の条件には入れない（章 3 に出す）。
+            entry.extend(line for line in describer.validity_lines() if line.key == "validity")
         line = describer.role_line(role)
         if line is not None:
             entry.append(line)

@@ -185,9 +185,25 @@ def test_confirmation_market_state_and_validity_are_entry_conditions() -> None:
     assert entry["entry_policy"] == (
         "合図の後、確認の足 4 本以内に確認が取れれば注文へ進み、取れなければ取引機会を失効させる"
     )
-    assert entry["validity"] == f"{daily} が合図から注文を出すまで成り立ち続けること"
+    assert entry["validity"] == (
+        f"{daily} を確認のたびと注文を出す直前に読み直し、成り立っていなければ取引機会を終わらせる"
+    )
     assert entry["order"] == (
         "【入る前の確認】 で確認が取れたら、【入る合図】 の通貨と向きで成行の注文を出す"
+    )
+
+
+def test_a_snapshot_binding_is_not_an_entry_condition() -> None:
+    """合図の時点の値の固定（SNAPSHOT_AT_OPPORTUNITY）は成り立つことを求めない（D05 §7.3）。"""
+    data = _confirmed_card()
+    data["strategy"]["opportunity_validity"]["bindings"][0]["mode"] = "SNAPSHOT_AT_OPPORTUNITY"
+    text = describe_strategy(_strategy(data))
+    assert "validity" not in [line.key for line in text.conditions.entry]
+    assert "snapshot" not in [line.key for line in text.conditions.entry]
+    snapshot = [line for line in text.waiting if line.key == "snapshot"]
+    assert [line.label for line in snapshot] == ["合図の時点で固定する値"]
+    assert snapshot[0].text.endswith(
+        "の合図の時点の値を記録に固定し、以後は読み直さない（成り立つことは求めない）"
     )
 
 
