@@ -23,11 +23,11 @@ import hashlib
 import io
 import json
 from datetime import date
-from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 
 from odyssey_fx.common.errors import KernelValueError
+from odyssey_fx.common.money import decimal_from_str
 from odyssey_fx.marketdata.domain.swap_table import (
     SIDES,
     TABLE_COLUMNS,
@@ -151,8 +151,8 @@ def _row_of(record: list[str], number: int, ref: SwapTableRef) -> TableRow:
     trade_date_text, symbol, side, value_text, assumed_text = record
     try:
         trade_date = date.fromisoformat(trade_date_text)
-        value = Decimal(value_text)
-    except (ValueError, InvalidOperation) as error:
+        value = decimal_from_str(value_text)
+    except (ValueError, KernelValueError) as error:
         raise _Refused(f"{where} cannot be read as a date and a decimal") from error
     if (
         not value.is_finite()

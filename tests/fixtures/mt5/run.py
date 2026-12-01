@@ -32,6 +32,7 @@ from odyssey_fx.marketdata.domain.bar import Bar
 from odyssey_fx.marketdata.domain.calendar import TradingCalendar
 from odyssey_fx.marketdata.domain.schedule import SeriesSchedule
 from odyssey_fx.marketdata.domain.series import SeriesId
+from odyssey_fx.marketdata.domain.swap_table import SwapTable, SwapTableUnavailable
 from odyssey_fx.strategy.catalog.initial import INITIAL_CATALOG
 from odyssey_fx.strategy.compiler.compiled import CompiledStrategy
 from odyssey_fx.strategy.declarations.definition import StrategyDefinition
@@ -92,8 +93,13 @@ def run_mt5(
     definition: StrategyDefinition | None = None,
     artifacts_root: Path | None = None,
     compiled: CompiledStrategy | None = None,
+    swap_table: SwapTable | SwapTableUnavailable | None = None,
 ) -> Mt5RunOutput:
-    """MT5 経路の snapshot で run を 1 回通す。`artifacts_root` を渡すと成果物をファイルに書く。"""
+    """MT5 経路の snapshot で run を 1 回通す。`artifacts_root` を渡すと成果物をファイルに書く。
+
+    `swap_table` を渡すとスワップを計上する run（D29。設定に値の版の参照、費用モデルは
+    `swap_modeled=True`）。
+    """
     partition_bars = dict(pending.partition_bars)
     allowed = frozenset(partition_bars)
     schedules = {
@@ -154,6 +160,7 @@ def run_mt5(
         conversion_policy_ref=_policy_ref("conversion", "v"),
         delay_scenario_ref=_policy_ref("delay", "d"),
         execution_series=EXECUTION_SERIES,
+        swap_table_ref=None if swap_table is None else swap_table.ref,
     )
     calendar_ref = calendar_ref_of(calendar)
     digest = config_digest_of(
@@ -209,7 +216,7 @@ def run_mt5(
         calendar=calendar,
         risk_policy=RISK_POLICY,
         execution_policy=execution_policy,
-        cost_model=COST_MODEL,
+        cost_model=COST_MODEL if swap_table is None else replace(COST_MODEL, swap_modeled=True),
         conversion_policy=CONVERSION_POLICY,
         symbol_spec=SYMBOL_SPEC,
         symbol_spec_ref=SYMBOL_SPEC_REF,
@@ -228,6 +235,7 @@ def run_mt5(
         mt5_capability=parts.capability,
         publication_rows=published,
         history_resets=parts.history_resets,
+        swap_table=swap_table,
     )
     result = use_case.run(config, compiled)
     assert collecting_writer.manifest is not None

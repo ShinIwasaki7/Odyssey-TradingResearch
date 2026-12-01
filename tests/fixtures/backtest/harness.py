@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import hashlib
 from collections.abc import Iterator, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import timedelta
 from decimal import Decimal
 
@@ -56,6 +56,7 @@ from odyssey_fx.marketdata.domain.calendar import TradingCalendar
 from odyssey_fx.marketdata.domain.integrity import IntegrityReport
 from odyssey_fx.marketdata.domain.schedule import SeriesSchedule
 from odyssey_fx.marketdata.domain.series import PriceBasis, SeriesId
+from odyssey_fx.marketdata.domain.swap_table import SwapTable, SwapTableUnavailable
 from odyssey_fx.strategy.catalog.initial import INITIAL_CATALOG
 from odyssey_fx.strategy.compiler.compiled import CompiledStrategy, CompileSucceeded
 from odyssey_fx.strategy.compiler.validate import compile_strategy
@@ -364,6 +365,7 @@ def build_run(
     allocator_run_id: RunId | None = None,
     calendar: TradingCalendar = CALENDAR,
     context: EngineContext | None = None,
+    swap_table: SwapTable | SwapTableUnavailable | None = None,
 ) -> RunSetup:
     """run を組み立てるだけで実行はしない。
 
@@ -377,8 +379,14 @@ def build_run(
     `context` を渡すと、エンジンと戦略ランタイムが共有する実行コンテキストを差し替えられる。
     台帳の差し替えを1回ずつ観測するテスト（D06 §4.4 の確定単位）と、受付を経由しない注文を
     台帳に置いてから走らせる表現可能性のテスト（D08 §6.2）が使う。
+
+    `swap_table` を渡すと、スワップを計上する run になる（D29。設定に値の版の参照を入れ、費用
+    モデルを `swap_modeled=True` にする）。渡さなければ今までと同じ計上しない run。
     """
     compiled = compiled_strategy(definition)
+    swap_ref = None if swap_table is None else swap_table.ref
+    if swap_table is not None:
+        cost_model = replace(cost_model, swap_modeled=True)
     config = RunConfig(
         run_interval=run_interval,
         snapshot_ref=SnapshotRef(snapshot_id=SnapshotId(_digest("n"))),
@@ -390,6 +398,7 @@ def build_run(
         conversion_policy_ref=_policy_ref("conversion", "v"),
         delay_scenario_ref=_policy_ref("delay", "d"),
         execution_series=EXECUTION_SERIES,
+        swap_table_ref=swap_ref,
     )
     # `RunId = digest(ConfigDigest, CodeDigest, LockDigest, EnvDigest)`（ADR-0006）。
     # manifest がこの関係を検査するので、テストでも同じ組み立て方で作る。
@@ -463,6 +472,7 @@ def build_run(
         timeframe_refs=TIMEFRAME_REFS,
         intrabar_series=None if intrabar is None else FakeIntrabarSeries(intrabar),
         publication_rows=published,
+        swap_table=swap_table,
     )
     return RunSetup(
         use_case=use_case,
@@ -488,6 +498,7 @@ def run_backtest(
     execution_view_bars: Sequence[Bar] | None = None,
     calendar: TradingCalendar = CALENDAR,
     context: EngineContext | None = None,
+    swap_table: SwapTable | SwapTableUnavailable | None = None,
 ) -> RunOutput:
     """人工データで1回の run を通す。
 
@@ -509,6 +520,7 @@ def run_backtest(
         execution_view_bars=execution_view_bars,
         calendar=calendar,
         context=context,
+        swap_table=swap_table,
     )
     result = setup.use_case.run(setup.config, setup.compiled)
     assert setup.result_writer.manifest is not None

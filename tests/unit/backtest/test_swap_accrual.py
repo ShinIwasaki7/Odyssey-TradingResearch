@@ -1,0 +1,693 @@
+"""スワップの付与の意味論の試験（D29 §9.1。人工データ。手計算と照らす。実装 PR 3）。
+
+値の版の値・価格・率はすべて試験のための人工の値で、実際のスワップ・換算率の値ではない。
+
+数え方の前提（D29 §4）:
+
+- 日替わりはニューヨーク 17 時（1 月は標準時なので UTC 22:00）。週末（金曜の終わり〜日曜）と
+  休場は数えない（`trading_day_ends`）。日替わり `r` の値の版の行の日付は、`r` のニューヨークの
+  暦の日付（K2）。
+- 付与の金額（決済通貨建て）= 数量 ÷ 10,000 × 値。円の通貨ペアは口座通貨（円）と同じで率 1。
+- 付与の対象は約定の実行時刻で `入場 < r ≤ 決済`（未決済なら `入場 < r`）の建玉。
+
+手計算は「同じ設定の計上しない run」との差で確かめる。計上する run と計上しない run は、付与に
+よる差（建玉の確定損益・`balance`・`equity`・末尾の 3 集計）だけが違い、ほかの判断（約定の
+時刻・価格・数量）は同じになる（受付の予約額にスワップを入れない。仮置き 8【決定】）。
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+from dataclasses import replace
+from datetime import date, timedelta
+from decimal import Decimal
+
+from odyssey_fx.backtest.domain.orders import OrderSide
+from odyssey_fx.backtest.domain.positions import Position
+from odyssey_fx.backtest.portfolio.ledger import LedgerSnapshot
+from odyssey_fx.backtest.trace.recorder import (
+    CompositeRow,
+    EvidenceKind,
+    EvidenceRecord,
+    SwapAccrualRow,
+    TraceTable,
+    flatten_row,
+    trace_tables_for,
+)
+from odyssey_fx.backtest.trace.result import RunStatus
+from odyssey_fx.common.reason import DataErrorDetail, ReasonCode
+from odyssey_fx.common.time import Interval, UtcTime
+from odyssey_fx.marketdata.domain.bar import Bar
+from odyssey_fx.marketdata.domain.swap_table import (
+    SwapTable,
+    SwapTableRef,
+    SwapTableUnavailable,
+    SwapValue,
+    TableRow,
+    identity_material,
+    period_table,
+    version_id,
+)
+from odyssey_fx.strategy.declarations.definition import StrategyDefinition
+from odyssey_fx.strategy.declarations.refs import MarketDataField, MarketDataRef
+from odyssey_fx.strategy.declarations.specs import InputBinding, StrValue
+from tests.fixtures.backtest.conversion import (
+    EURUSD,
+    FakeQuotes,
+    minute_rates,
+    relabel,
+    run_converted,
+)
+from tests.fixtures.backtest.harness import (
+    CALENDAR,
+    EXECUTION_SERIES,
+    RunOutput,
+    bars,
+    run_backtest,
+)
+from tests.fixtures.strategy.strategy_a import SIGNAL_SERIES, strategy_a
+
+_FIFTEEN = timedelta(minutes=15)
+
+# 人工の 4 本値（T01 の経路の値。`tests/fixtures/backtest/paths.py` と同じ）。
+_REFERENCE = ("150.040", "150.060", "150.040", "150.040")
+_ENTRY = ("150.050", "150.120", "150.020", "150.100")
+_QUIET = ("150.100", "150.200", "150.050", "150.150")
+_TAKE_PROFIT = ("151.000", "151.300", "151.000", "151.200")
+_STOP_LOSS = ("150.100", "150.900", "149.400", "149.500")
+
+# 売り建玉の人工の 4 本値（買いの経路を上下に写したもの）。
+_SHORT_REFERENCE = ("149.960", "149.980", "149.940", "149.960")
+_SHORT_ENTRY = ("149.950", "149.980", "149.900", "149.920")
+_SHORT_QUIET = ("149.900", "149.950", "149.850", "149.900")
+
+
+def _at(year: int, month: int, day: int, hour: int, minute: int = 0) -> UtcTime:
+    return UtcTime.from_components(year, month, day, hour, minute)
+
+
+# 2023-01-10 は火曜。ニューヨーク 17 時は UTC 22:00（標準時）。
+TUESDAY_0900 = _at(2023, 1, 10, 9)
+TUESDAY_ROLLOVER = _at(2023, 1, 10, 22)
+WEDNESDAY_ROLLOVER = _at(2023, 1, 11, 22)
+FRIDAY_0900 = _at(2023, 1, 13, 9)
+FRIDAY_ROLLOVER = _at(2023, 1, 13, 22)
+
+
+# --- 人工の入力 -------------------------------------------------------------------------------
+
+
+def _signal(decision: UtcTime, *, short: bool = False) -> tuple[Bar, ...]:
+    """判断時刻に終わる 1 時間足 21 本（20 本の窓 ＋ 突破した足）。"""
+    if short:
+        specs = [("150.495", "150.500", "150.000", "150.495")] * 20
+        specs.append(("150.100", "150.200", "149.900", "149.960"))
+    else:
+        specs = [("149.505", "150.000", "149.500", "149.505")] * 20
+        specs.append(("149.900", "150.100", "149.800", "150.040"))
+    return bars(SIGNAL_SERIES, decision - timedelta(hours=21), timedelta(hours=1), specs)
+
+
+def _execution(
+    decision: UtcTime,
+    end: UtcTime,
+    *,
+    overrides: Mapping[UtcTime, tuple[str, str, str, str]] | None = None,
+    holes: Sequence[UtcTime] = (),
+    short: bool = False,
+) -> tuple[Bar, ...]:
+    """判断時刻の 15 分前から `end` までの開場中の 15 分足（`holes` の足は作らない）。"""
+    reference, entry, quiet = (
+        (_SHORT_REFERENCE, _SHORT_ENTRY, _SHORT_QUIET) if short else (_REFERENCE, _ENTRY, _QUIET)
+    )
+    made: list[Bar] = []
+    start = decision - _FIFTEEN
+    moment = start
+    while moment < end:
+        if CALENDAR.is_open(moment) and moment not in holes:
+            if overrides is not None and moment in overrides:
+                spec = overrides[moment]
+            elif moment == start:
+                spec = reference
+            elif moment == decision:
+                spec = entry
+            else:
+                spec = quiet
+            made.extend(bars(EXECUTION_SERIES, moment, _FIFTEEN, [spec]))
+        moment = moment + _FIFTEEN
+    return tuple(made)
+
+
+def _short_strategy() -> StrategyDefinition:
+    """検証戦略 A を売りにした宣言（窓の安値を下抜けて売り、窓の高値に損切り）。"""
+    base = strategy_a()
+    components = []
+    for instance in base.components:
+        if instance.instance_id == "breakout_level":
+            instance = replace(
+                instance,
+                inputs={
+                    "prices": InputBinding(
+                        sources=(MarketDataRef(SIGNAL_SERIES, MarketDataField.LOW),)
+                    )
+                },
+                parameters={**instance.parameters, "mode": StrValue("MIN")},
+            )
+        elif instance.instance_id == "stop_level":
+            instance = replace(
+                instance,
+                inputs={
+                    "prices": InputBinding(
+                        sources=(MarketDataRef(SIGNAL_SERIES, MarketDataField.HIGH),)
+                    )
+                },
+                parameters={**instance.parameters, "mode": StrValue("MAX")},
+            )
+        elif instance.instance_id == "entry_trigger":
+            instance = replace(
+                instance, parameters={**instance.parameters, "direction": StrValue("SHORT")}
+            )
+        components.append(instance)
+    return replace(base, components=tuple(components))
+
+
+def _weekdays(first: date, last: date) -> list[date]:
+    days: list[date] = []
+    day = first
+    while day <= last:
+        if day.weekday() < 5:
+            days.append(day)
+        day = day + timedelta(days=1)
+    return days
+
+
+def _rows(
+    first: date,
+    last: date,
+    *,
+    symbol: str = "USDJPY",
+    values: Mapping[date, tuple[str, str]] | None = None,
+) -> list[TableRow]:
+    """平日ごとの人工の値（既定は買い 10・売り −20）。値 0 の向きは仮定付き（D29-4）。"""
+    rows: list[TableRow] = []
+    for day in _weekdays(first, last):
+        long_text, short_text = (values or {}).get(day, ("10", "-20"))
+        for side, text in (("LONG", long_text), ("SHORT", short_text)):
+            value = Decimal(text)
+            rows.append(TableRow(day, symbol, side, value, value.is_zero()))
+    return rows
+
+
+def _table(rows: Sequence[TableRow], *, source: str = "0") -> SwapTable:
+    """人工の行から、識別子つきの承認済みの値の版を組み立てる（道具と同じ識別子の計算）。
+
+    `source` は原ファイルの SHA-256 の代わりの 1 文字（取り直した原ファイルは別のハッシュ）。
+    """
+    identity = identity_material(
+        rows,
+        source_sha256=source * 64,
+        rules_id="test_rules",
+        rules_version=1,
+        calendar_id="fx_ny17",
+        calendar_version=1,
+        symbol_map={"USD/JPY": "USDJPY", "EUR/USD": "EURUSD"},
+        periods=period_table(date(2019, 4, 1), date(2020, 5, 1)),
+        early_period_method="UNSELECTED",
+        sealed_status="NOT_INGESTED",
+    )
+    ref = SwapTableRef(
+        version_id=version_id(identity), research_part_digest=identity["research_part_digest"]
+    )
+    return SwapTable(
+        ref=ref,
+        early_period_method="UNSELECTED",
+        values={
+            (row.trade_date, row.symbol, row.side): SwapValue(
+                trade_date=row.trade_date, value=row.value, assumed=row.assumed
+            )
+            for row in rows
+        },
+    )
+
+
+def _january(values: Mapping[date, tuple[str, str]] | None = None) -> SwapTable:
+    return _table(_rows(date(2023, 1, 2), date(2023, 1, 31), values=values))
+
+
+def _pair(
+    decision: UtcTime,
+    end: UtcTime,
+    table: SwapTable,
+    *,
+    overrides: Mapping[UtcTime, tuple[str, str, str, str]] | None = None,
+    holes: Sequence[UtcTime] = (),
+    short: bool = False,
+) -> tuple[RunOutput, RunOutput]:
+    """同じ入力で、計上しない run と計上する run を 1 回ずつ通す。"""
+    kwargs = {
+        "signal_bars": _signal(decision, short=short),
+        "execution_bars": _execution(decision, end, overrides=overrides, holes=holes, short=short),
+        "run_interval": Interval(start=decision, end=end),
+        "definition": _short_strategy() if short else None,
+    }
+    plain = run_backtest(**kwargs)  # type: ignore[arg-type]
+    swap = run_backtest(**kwargs, swap_table=table)  # type: ignore[arg-type]
+    return plain, swap
+
+
+# --- 読み出し ---------------------------------------------------------------------------------
+
+
+def _accruals(output: RunOutput) -> list[SwapAccrualRow]:
+    rows = output.tables[TraceTable.SWAP_ACCRUALS]
+    assert all(isinstance(row, SwapAccrualRow) for row in rows)
+    return list(rows)  # type: ignore[arg-type]
+
+
+def _positions(output: RunOutput) -> list[Position]:
+    found: list[Position] = []
+    for row in output.rows(TraceTable.POSITIONS):
+        assert isinstance(row, CompositeRow)
+        assert isinstance(row.primary, Position)
+        found.append(row.primary)
+    return found
+
+
+def _snapshots(output: RunOutput) -> list[LedgerSnapshot]:
+    rows = output.rows(TraceTable.LEDGER_SNAPSHOTS)
+    assert all(isinstance(row, LedgerSnapshot) for row in rows)
+    return list(rows)  # type: ignore[arg-type]
+
+
+def _amount(quantity: Decimal, value: str) -> Decimal:
+    """手計算: 数量 ÷ 10,000 × 値（D29 §4.2）。"""
+    return quantity / Decimal(10000) * Decimal(value)
+
+
+def _same_except_swap(plain: RunOutput, swap: RunOutput) -> None:
+    """付与で変わる表（建玉・台帳 snapshot）と表23 を除き、判断履歴が同じ（run_id の列を除く）。"""
+    skip = {TraceTable.POSITIONS, TraceTable.LEDGER_SNAPSHOTS}
+    for table in trace_tables_for(swap_modeled=False):
+        if table in skip:
+            continue
+        left = [_without_run_id(flatten_row(row)) for row in plain.rows(table)]
+        right = [_without_run_id(flatten_row(row)) for row in swap.rows(table)]
+        assert left == right, table.value
+
+
+def _without_run_id(columns: dict[str, object]) -> dict[str, object]:
+    return {key: value for key, value in columns.items() if key != "run_id"}
+
+
+# --- S1・S2: 付与の回数と金額 -----------------------------------------------------------------
+
+
+def test_s1_one_rollover_adds_the_value_to_balance_and_equity() -> None:
+    """S1: 火曜に入り水曜に決済。火曜の値（買い）80 の付与 1 回（数量 ÷ 10,000 × 80）。"""
+    exit_bar = _at(2023, 1, 11, 10)
+    table = _january({date(2023, 1, 10): ("80", "-90")})
+    plain, swap = _pair(
+        TUESDAY_0900, _at(2023, 1, 11, 12), table, overrides={exit_bar: _TAKE_PROFIT}
+    )
+    assert plain.result.status is RunStatus.COMPLETED
+    assert swap.result.status is RunStatus.COMPLETED
+    accruals = _accruals(swap)
+    assert len(accruals) == 1
+    accrual = accruals[0]
+    quantity = accrual.quantity.units
+    expected = _amount(quantity, "80")
+    assert accrual.rollover_at == TUESDAY_ROLLOVER
+    assert accrual.table_date == "2023-01-10"
+    assert accrual.side is OrderSide.BUY
+    assert accrual.value == Decimal("80")
+    assert accrual.assumed is False
+    assert accrual.amount_settlement.amount == expected
+    assert accrual.amount_account.amount == expected
+    assert accrual.conversion_evidence_id is None  # 円の通貨ペアは恒等換算（根拠の行を作らない）
+    assert accrual.at.time == TUESDAY_ROLLOVER
+    assert accrual.at.phase.name == "EXECUTION_BAR_COMPLETE"
+
+    # balance は決済で +付与。建玉の確定損益にも入る（D29-5【決定】）。
+    gap = swap.context.ledger.balance.amount - plain.context.ledger.balance.amount
+    assert gap == expected
+    (plain_position,) = _positions(plain)
+    (swap_position,) = _positions(swap)
+    assert plain_position.realized is not None and swap_position.realized is not None
+    assert swap_position.realized.amount - plain_position.realized.amount == expected
+    assert swap.result.summaries is not None and plain.result.summaries is not None
+    assert swap.result.summaries.realized.amount - plain.result.summaries.realized.amount == (
+        expected
+    )
+
+    # equity は火曜 17:00 の後から +付与（決済までは含み損益として。balance は決済まで同じ）。
+    for left, right in zip(_snapshots(plain), _snapshots(swap), strict=True):
+        assert left.at == right.at
+        after = TUESDAY_ROLLOVER <= left.at.time
+        assert right.equity.amount - left.equity.amount == (expected if after else Decimal(0)), (
+            left.at
+        )
+        if left.open_position_ids:
+            assert right.balance == left.balance
+    _same_except_swap(plain, swap)
+    assert swap.result.swap_assumed_count == 0
+    assert plain.result.swap_assumed_count is None
+
+
+def test_s2_two_rollovers_include_the_three_day_wednesday_value() -> None:
+    """S2: 水曜 17:00 もまたいで木曜に決済。水曜の値（3 日分を含む）240。80 + 240 = 320。"""
+    table = _january({date(2023, 1, 10): ("80", "-90"), date(2023, 1, 11): ("240", "-270")})
+    plain, swap = _pair(
+        TUESDAY_0900,
+        _at(2023, 1, 12, 12),
+        table,
+        overrides={_at(2023, 1, 12, 10): _TAKE_PROFIT},
+    )
+    accruals = _accruals(swap)
+    assert [row.rollover_at for row in accruals] == [TUESDAY_ROLLOVER, WEDNESDAY_ROLLOVER]
+    assert [row.value for row in accruals] == [Decimal("80"), Decimal("240")]
+    quantity = accruals[0].quantity.units
+    total = _amount(quantity, "320")
+    assert sum(row.amount_account.amount for row in accruals) == total
+    gap = swap.context.ledger.balance.amount - plain.context.ledger.balance.amount
+    assert gap == total
+
+
+# --- S3: 日をまたがない取引 -------------------------------------------------------------------
+
+
+def test_s3_a_trade_inside_one_trading_day_has_no_accrual_and_the_same_records() -> None:
+    """S3: 火曜 09:00〜11:15 の取引。付与の表は空で、判断履歴は計上しない run と同じ。"""
+    plain, swap = _pair(
+        TUESDAY_0900,
+        _at(2023, 1, 10, 12),
+        _january(),
+        overrides={_at(2023, 1, 10, 11): _TAKE_PROFIT},
+    )
+    assert _accruals(swap) == []
+    for table in trace_tables_for(swap_modeled=False):
+        left = [_without_run_id(flatten_row(row)) for row in plain.rows(table)]
+        right = [_without_run_id(flatten_row(row)) for row in swap.rows(table)]
+        assert left == right, table.value
+    assert swap.context.ledger.balance == plain.context.ledger.balance
+    # 計上する run だけが表23 を書き、結果に載せる（D29 §5.1）。
+    assert TraceTable.SWAP_ACCRUALS in swap.result.trace_tables
+    assert TraceTable.SWAP_ACCRUALS not in plain.result.trace_tables
+    assert TraceTable.SWAP_ACCRUALS not in plain.tables
+    assert swap.result.swap_modeled is True
+    assert plain.result.swap_modeled is False
+    assert swap.manifest.swap_modeled is True
+    # 値の版の参照だけが違うので run の識別子は違う（D29 §9.3）。
+    assert swap.result.run_id != plain.result.run_id
+
+
+# --- S4・S12: 売り建玉と片方の向きだけ 0 -----------------------------------------------------
+
+
+def test_s4_a_short_position_uses_the_short_value() -> None:
+    """S4: 売り建玉は売りの値（−120）で付与（支払い）。"""
+    table = _january({date(2023, 1, 10): ("50", "-120")})
+    plain, swap = _pair(TUESDAY_0900, _at(2023, 1, 11, 12), table, short=True)
+    assert plain.result.status is RunStatus.COMPLETED
+    (accrual,) = _accruals(swap)
+    assert accrual.side is OrderSide.SELL
+    assert accrual.value == Decimal("-120")
+    expected = _amount(accrual.quantity.units, "-120")
+    assert expected < 0
+    assert accrual.amount_account.amount == expected
+    assert swap.result.summaries is not None and plain.result.summaries is not None
+    assert (
+        swap.result.summaries.equity_with_mtm.amount - plain.result.summaries.equity_with_mtm.amount
+        == expected
+    )
+
+
+def test_s12_only_the_missing_side_is_assumed() -> None:
+    """S12: 売りだけ 0（仮定付き）の日。売り建玉は付与 0・仮定付き、買い建玉は確認済み。"""
+    table = _january({date(2023, 1, 10): ("70", "0")})
+    _, short = _pair(TUESDAY_0900, _at(2023, 1, 11, 12), table, short=True)
+    (short_accrual,) = _accruals(short)
+    assert short_accrual.assumed is True
+    assert short_accrual.amount_account.amount == 0
+    assert short.result.swap_assumed_count == 1
+    _, long = _pair(TUESDAY_0900, _at(2023, 1, 11, 12), table)
+    (long_accrual,) = _accruals(long)
+    assert long_accrual.assumed is False
+    assert long_accrual.amount_account.amount == _amount(long_accrual.quantity.units, "70")
+    assert long.result.swap_assumed_count == 0
+
+
+# --- S5: 円以外の決済通貨 ---------------------------------------------------------------------
+
+
+def test_s5_a_dollar_value_is_converted_at_the_accrual_and_leaves_evidence() -> None:
+    """S5: EURUSD の買い建玉で値 −0.40 米ドル、USDJPY の率 140.00。
+
+    決済通貨建て = 数量 ÷ 10,000 × (−0.40)、円 = それ × 140（付与の時点の率。仮置き 6【決定】）。
+    換算の根拠が表15 に残る。
+    """
+    decision = TUESDAY_0900
+    end = _at(2023, 1, 11, 12)
+    rows = _rows(
+        date(2023, 1, 2),
+        date(2023, 1, 31),
+        symbol="EURUSD",
+        values={date(2023, 1, 10): ("-0.40", "0.10")},
+    )
+    table = _table(rows)
+    signal = relabel(_signal(decision), EURUSD)
+    execution = relabel(_execution(decision, end), EURUSD)
+    quotes = FakeQuotes(
+        symbols=frozenset({EURUSD, _USDJPY}),
+        bars={
+            _USDJPY: minute_rates(
+                _USDJPY, Interval(start=decision - timedelta(hours=2), end=end), "140.00"
+            )
+        },
+    )
+    output = run_converted(
+        symbol=EURUSD,
+        signal_bars=signal,
+        execution_bars=execution,
+        run_interval=Interval(start=decision, end=end),
+        quotes=quotes,
+        swap_table=table,
+    )
+    assert output.result.status is RunStatus.COMPLETED, output.manifest.reason
+    (accrual,) = _accruals(output)
+    settlement = _amount(accrual.quantity.units, "-0.40")
+    assert accrual.amount_settlement.amount == settlement
+    assert str(accrual.amount_settlement.currency) == "USD"
+    assert accrual.amount_account.amount == settlement * Decimal("140.00")
+    assert str(accrual.amount_account.currency) == "JPY"
+    evidence = [
+        row
+        for row in output.rows(TraceTable.EVIDENCE)
+        if isinstance(row, EvidenceRecord) and row.kind is EvidenceKind.SWAP_ACCRUAL
+    ]
+    assert len(evidence) == 1
+    assert evidence[0].evidence_id == accrual.conversion_evidence_id
+    assert evidence[0].position_id == accrual.position_id
+    assert evidence[0].conversion_paths[0].rate == Decimal("140.00")
+
+
+# --- S6・S7: 17:00 の足の中の決済と、17:00 ちょうどの入場 --------------------------------------
+
+
+def test_s6_a_stop_inside_the_bar_ending_at_17_gets_no_accrual() -> None:
+    """S6: 損切りが 16:45〜17:00 の足の中で到達。17:00 の付与なし（D29 §4.4 の手順 3）。"""
+    plain, swap = _pair(
+        TUESDAY_0900,
+        _at(2023, 1, 11, 12),
+        _january(),
+        overrides={_at(2023, 1, 10, 21, 45): _STOP_LOSS},
+    )
+    assert _accruals(swap) == []
+    assert swap.context.ledger.balance == plain.context.ledger.balance
+
+
+def test_s6b_a_stop_inside_the_bar_starting_at_17_gets_the_accrual() -> None:
+    """S6 の対: 17:00〜17:15 の足の中の損切り（決済は 17:00 より後）には 17:00 の付与あり。"""
+    table = _january({date(2023, 1, 10): ("80", "-90")})
+    plain, swap = _pair(
+        TUESDAY_0900,
+        _at(2023, 1, 11, 12),
+        table,
+        overrides={TUESDAY_ROLLOVER: _STOP_LOSS},
+    )
+    (accrual,) = _accruals(swap)
+    assert accrual.rollover_at == TUESDAY_ROLLOVER
+    expected = _amount(accrual.quantity.units, "80")
+    gap = swap.context.ledger.balance.amount - plain.context.ledger.balance.amount
+    assert gap == expected
+
+
+def test_s7_an_entry_exactly_at_17_gets_no_accrual_for_that_rollover() -> None:
+    """S7: 入場が 17:00 ちょうど（その足の始値）。17:00 の付与なし、次の日替わりから付く。"""
+    table = _january({date(2023, 1, 10): ("80", "-90"), date(2023, 1, 11): ("30", "-40")})
+    plain, swap = _pair(TUESDAY_ROLLOVER, _at(2023, 1, 12, 3), table)
+    assert plain.result.status is RunStatus.COMPLETED
+    (entry,) = _positions(swap)
+    assert entry.opened_at.time == TUESDAY_ROLLOVER
+    accruals = _accruals(swap)
+    assert [row.rollover_at for row in accruals] == [WEDNESDAY_ROLLOVER]
+    assert accruals[0].value == Decimal("30")
+
+
+# --- S8: 値が無い日（0 の行・仮定付き） -------------------------------------------------------
+
+
+def test_s8_a_zero_filled_day_is_an_assumed_accrual_of_zero() -> None:
+    """S8: 公開の値の期間の中で値が無い日（値の版では 0 の行・仮定付き）をまたぐ。"""
+    table = _january({date(2023, 1, 10): ("0", "0")})
+    plain, swap = _pair(
+        TUESDAY_0900,
+        _at(2023, 1, 11, 12),
+        table,
+        overrides={_at(2023, 1, 11, 10): _TAKE_PROFIT},
+    )
+    (accrual,) = _accruals(swap)
+    assert accrual.assumed is True
+    assert accrual.amount_account.amount == 0
+    assert swap.result.swap_assumed_count == 1
+    assert swap.context.ledger.balance == plain.context.ledger.balance
+    columns = flatten_row(accrual)
+    assert not any("reason" in name for name in columns)  # 理由の列は無い（仮置き 24【決定】）
+
+
+# --- S9: 足の欠けで 17:00 の判断時点が無い ----------------------------------------------------
+
+
+def test_s9_a_missing_bar_at_17_defers_the_accrual_to_the_next_decision_point() -> None:
+    """S9: 16:45〜17:15 の足が無い。17:00 の付与は次の判断時点（17:15）の rank 0 で 1 回だけ。"""
+    table = _january({date(2023, 1, 10): ("80", "-90")})
+    holes = (_at(2023, 1, 10, 21, 45), TUESDAY_ROLLOVER)
+    plain, swap = _pair(TUESDAY_0900, _at(2023, 1, 11, 12), table, holes=holes)
+    assert plain.result.status is RunStatus.COMPLETED
+    (accrual,) = _accruals(swap)
+    assert accrual.rollover_at == TUESDAY_ROLLOVER
+    assert accrual.at.time == _at(2023, 1, 10, 22, 15)
+    assert accrual.at.phase.name == "EXECUTION_BAR_COMPLETE"
+
+
+# --- S10: run の末尾に未決済 ------------------------------------------------------------------
+
+
+def test_s10_an_open_position_at_the_run_end_keeps_the_accrual_in_the_summaries() -> None:
+    """S10: 未決済のまま末尾。付与の累計を含めて時価評価し、仮に閉じた損益にも含める。"""
+    table = _january({date(2023, 1, 10): ("80", "-90")})
+    plain, swap = _pair(TUESDAY_0900, _at(2023, 1, 11, 12), table)
+    (accrual,) = _accruals(swap)
+    expected = _amount(accrual.quantity.units, "80")
+    left = plain.result.summaries
+    right = swap.result.summaries
+    assert left is not None and right is not None
+    assert right.realized == left.realized  # 未決済なので balance は同じ
+    assert right.equity_with_mtm.amount - left.equity_with_mtm.amount == expected
+    assert right.hypothetical_closed.amount - left.hypothetical_closed.amount == expected
+    (left_line,) = left.hypothetical_close_lines
+    (right_line,) = right.hypothetical_close_lines
+    assert right_line.profit.amount - left_line.profit.amount == expected
+    assert swap.context.ledger.balance == plain.context.ledger.balance
+
+
+# --- S11: 金曜の付与は 1 日分 -----------------------------------------------------------------
+
+
+def test_s11_a_weekend_hold_gets_only_the_friday_value() -> None:
+    """S11: 金曜 09:00 入場・月曜 10:00 決済。金曜の値 80 の付与 1 回（日数を掛けない）。"""
+    table = _january({date(2023, 1, 13): ("80", "-90"), date(2023, 1, 11): ("240", "-270")})
+    plain, swap = _pair(
+        FRIDAY_0900,
+        _at(2023, 1, 16, 12),
+        table,
+        overrides={_at(2023, 1, 16, 10): _TAKE_PROFIT},
+    )
+    assert plain.result.status is RunStatus.COMPLETED
+    accruals = _accruals(swap)
+    assert [row.rollover_at for row in accruals] == [FRIDAY_ROLLOVER]
+    quantity = accruals[0].quantity.units
+    expected = _amount(quantity, "80")
+    assert accruals[0].amount_account.amount == expected
+    gap = swap.context.ledger.balance.amount - plain.context.ledger.balance.amount
+    assert gap == expected
+
+
+# --- S13・S14: 値の版の外の日替わり（run の失敗） ---------------------------------------------
+
+
+def test_s13_a_rollover_before_the_first_date_fails_the_run() -> None:
+    """S13: 値の版の最初の日より前（2017-01〜2019-03 の作り方が未選択の期間など）の付与は失敗。"""
+    table = _table(_rows(date(2023, 1, 11), date(2023, 1, 31)))
+    _, swap = _pair(TUESDAY_0900, _at(2023, 1, 11, 12), table)
+    assert swap.result.status is RunStatus.FAILED_DATA_ERROR
+    assert swap.result.summaries is None
+    assert _accruals(swap) == []
+
+
+def test_s14_a_rollover_after_the_last_date_fails_the_run() -> None:
+    """S14: 値の版の最後の日より後の付与は失敗（D29-12【決定】。架空の値で埋めない）。"""
+    table = _table(_rows(date(2023, 1, 2), date(2023, 1, 9)))
+    _, swap = _pair(TUESDAY_0900, _at(2023, 1, 11, 12), table)
+    assert swap.result.status is RunStatus.FAILED_DATA_ERROR
+    assert swap.result.summaries is None
+
+
+def test_a_rollover_with_no_row_for_the_symbol_fails_the_run() -> None:
+    """値の版にその通貨ペアの行が無い（期間の中）ときも、値を埋めずに失敗する。"""
+    table = _table(_rows(date(2023, 1, 2), date(2023, 1, 31), symbol="EURUSD"))
+    _, swap = _pair(TUESDAY_0900, _at(2023, 1, 11, 12), table)
+    assert swap.result.status is RunStatus.FAILED_DATA_ERROR
+
+
+# --- S16: 取り直した値の版 --------------------------------------------------------------------
+
+
+def test_s16_a_refetched_version_keeps_the_research_part_digest_and_runs() -> None:
+    """S16: 研究の期間の行が同じで後の日付の行を足した値の版。全体の識別子は違い、研究の期間の
+    部分のダイジェストは同じ。S14 で失敗した run が、取り直した値の版では付与まで進む。"""
+    research = _rows(date(2023, 12, 1), date(2023, 12, 29))
+    first = _table(research)
+    # 取り直した原ファイルはハッシュが違う（後の日付の行が足された）。
+    refetched = _table([*research, *_rows(date(2024, 1, 2), date(2024, 1, 31))], source="1")
+    assert first.ref.version_id != refetched.ref.version_id
+    assert first.ref.research_part_digest == refetched.ref.research_part_digest
+    # 2024-01-09（火）09:00 UTC 入場・翌日まで。日替わりは 2024-01-09 の 17:00（UTC 22:00）。
+    decision = _at(2024, 1, 9, 9)
+    _, failed = _pair(decision, _at(2024, 1, 10, 12), first)
+    assert failed.result.status is RunStatus.FAILED_DATA_ERROR
+    _, ran = _pair(decision, _at(2024, 1, 10, 12), refetched)
+    assert ran.result.status is RunStatus.COMPLETED
+    (accrual,) = _accruals(ran)
+    assert accrual.table_date == "2024-01-09"
+    # 研究の期間の部分のダイジェストだけを違えた値の版は別の研究の期間（照合で拒む材料）。
+    changed = _table(
+        _rows(date(2023, 12, 1), date(2023, 12, 29), values={date(2023, 12, 5): ("11", "-20")})
+    )
+    assert changed.ref.research_part_digest != first.ref.research_part_digest
+
+
+# --- 値の版が読めないとき（D29 §4.6 の (4)） --------------------------------------------------
+
+
+def test_an_unavailable_swap_table_fails_the_run_before_any_decision() -> None:
+    """値の版が無い・承認前のときは、run の失敗（`FAILED_DATA_ERROR`）。判断は 1 つも行わない。"""
+    table = _january()
+    unavailable = SwapTableUnavailable(ref=table.ref, cause="not approved yet")
+    output = run_backtest(
+        signal_bars=_signal(TUESDAY_0900),
+        execution_bars=_execution(TUESDAY_0900, _at(2023, 1, 11, 12)),
+        run_interval=Interval(start=TUESDAY_0900, end=_at(2023, 1, 11, 12)),
+        swap_table=unavailable,
+    )
+    assert output.result.status is RunStatus.FAILED_DATA_ERROR
+    reason = output.manifest.reason
+    assert reason is not None and reason.code is ReasonCode.DATA_ERROR
+    assert isinstance(reason.detail, DataErrorDetail)
+    assert reason.detail.field == "swap"
+    assert "not approved yet" in reason.detail.cause
+    assert output.rows(TraceTable.FILLS) == ()
+    assert output.rows(TraceTable.LEDGER_SNAPSHOTS) == ()
+    assert output.result.swap_assumed_count == 0
+
+
+_USDJPY = EXECUTION_SERIES.symbol
