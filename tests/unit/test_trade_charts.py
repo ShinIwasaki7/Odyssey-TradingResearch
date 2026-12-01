@@ -13,6 +13,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import html
 import json
 import re
 from collections.abc import Mapping, Sequence
@@ -63,6 +65,7 @@ from odyssey_fx.evaluation.domain.search import (
 from odyssey_fx.evaluation.domain.status import CheckOutcome, EvaluationStatus
 from odyssey_fx.evaluation.domain.variant import Variant
 from odyssey_fx.marketdata.domain.access import AccessClass
+from tools.ops.hypothesis_cards.generate import header_line
 from tools.viewer import trade_charts as tc
 
 NAME = "synthetic_cross"
@@ -198,7 +201,7 @@ class TradeSpec:
     signal: int
     entry: int
     exit: int
-    cause: str = "TAKE_PROFIT"
+    cause: str | None = "TAKE_PROFIT"
 
 
 def _iso(moment: datetime) -> str:
@@ -252,12 +255,15 @@ class Workspace:
     run_end: int = 600
     selected: int | None = 1
     strategy: str = STRATEGY
+    name: str = NAME
+    #: 記録票の実験設定の全文（無し = 記録票に入れない）。
+    experiment_text: str | None = None
     run_id: RunId = field(default_factory=lambda: RunId(ContentDigest.sha256(_hex("a"))))
     evaluation: ContentDigest = field(default_factory=lambda: ContentDigest.sha256(_hex("e")))
 
     @property
     def directory(self) -> Path:
-        return experiment_directory(self.root, NAME, VERSION)
+        return experiment_directory(self.root, self.name, VERSION)
 
     @property
     def run_dir(self) -> Path:
@@ -279,10 +285,15 @@ class Workspace:
             }
             for index in (0, 1)
         ]
+        resolved = [{"role": "strategy", "sha256": _hex("0"), "text": self.strategy}]
+        if self.experiment_text is not None:
+            resolved.append(
+                {"role": "experiment", "sha256": _hex("0"), "text": self.experiment_text}
+            )
         manifest = {
-            "experiment_name": NAME,
+            "experiment_name": self.name,
             "experiment_version": VERSION,
-            "resolved_files": [{"role": "strategy", "sha256": _hex("0"), "text": self.strategy}],
+            "resolved_files": resolved,
             "split": {"kind": "STANDARD", "folds": folds, "purge_seconds": 0},
             "trials": [
                 {
@@ -303,7 +314,7 @@ class Workspace:
         )
         store = FileSystemExperimentStore(
             root=self.root,
-            experiment_name=NAME,
+            experiment_name=self.name,
             experiment_version=VERSION,
             identity_of=lambda _: ExperimentId(ContentDigest.sha256(_hex("1"))),
         )
@@ -558,7 +569,7 @@ DEFAULT_TRADES = (
 
 
 def build(ws: Workspace, source: FakeBars | None = None) -> tuple[tc.Result, str]:
-    result = tc.build(ws.root, NAME, VERSION, source or FakeBars(ws.bars))
+    result = tc.build(ws.root, ws.name, VERSION, source or FakeBars(ws.bars), repo_root=ws.root)
     text = ws.chart.read_text(encoding="utf-8") if ws.chart.exists() else ""
     return result, text
 
@@ -655,8 +666,8 @@ def test_t1_build_draws_median_win_and_loss(tmp_path: Path) -> None:
     win, loss = scene_html(page, "win"), scene_html(page, "loss")
     assert "<th>取引の番号</th><td>2</td>" in win
     assert "<th>取引の番号</th><td>5</td>" in loss
-    assert "勝ちの取引のうち、損益が中央値に最も近い 1 件" in win
-    assert "負けの取引のうち、損益が中央値に最も近い 1 件" in loss
+    # 「選び方: …」の行は出さない（人間の指示。D30 §0.4 の 2026-12-01 12:31）。選び方は同じ。
+    assert "選び方" not in page and "中央値" not in page
 
 
 @pytest.mark.parametrize(
@@ -756,7 +767,7 @@ def test_t4_arrows_on_signal_entry_and_exit_bars(tmp_path: Path) -> None:
         301,
         309,
     )
-    assert ">合図</text>" in win and ">Entry</text>" in win and ">Exit（利確）</text>" in win
+    assert ">合図</text>" in win and ">Entry</text>" in win and ">Exit（利確に到達）</text>" in win
 
 
 # --- T5: 損切り・利確 ------------------------------------------------------------------------
@@ -1094,3 +1105,188 @@ def test_svg_is_well_formed_xml(tmp_path: Path) -> None:
     assert len(svgs) == 1
     for svg in svgs:
         ElementTree.fromstring(svg)
+
+
+# --- 規則の文（カードの rule。D30 v0.4 §5.4 の 4・6） ------------------------------------------
+
+CARD_ID = "h-20200106-synthetic-cross"
+#: カードの識別子と通貨から作る実験の名前（`experiment_id_of`）。
+CARD_EXPERIMENT = "c_h20200106_synthetic_cross_usdjpy"
+#: 人工の規則の文（作り物）。
+CARD_RULE = (
+    "人工の規則: 1 時間足の終値が直近 10 本の高値を上に抜けたら買う。\n利確はリスクの 1.5 倍。"
+)
+
+
+def _card_text(symbol: str = SYMBOL, rule: str = CARD_RULE) -> str:
+    return (
+        "schema_version: 1\n"
+        f'id: "{CARD_ID}"\n'
+        'mouth: "human"\n'
+        f'symbol: "{symbol}"\n'
+        f"rule: {json.dumps(rule, ensure_ascii=False)}\n"
+    )
+
+
+def card_workspace(
+    tmp_path: Path,
+    *,
+    place: str | None = "done",
+    card: str | None = None,
+    stored: str | None = None,
+) -> Workspace:
+    """カードから作った実験の人工の版。`card` が実験を作ったときの中身、`stored` が今の中身。"""
+    created = (card or _card_text()).encode("utf-8")
+    header = "# " + header_line(CARD_ID, hashlib.sha256(created).hexdigest(), _hex("9"))
+    if place is not None:
+        path = tmp_path / "research" / "hypotheses" / place / f"{CARD_ID}.yaml"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(created if stored is None else stored.encode("utf-8"))
+    ws = workspace(
+        tmp_path,
+        name=CARD_EXPERIMENT,
+        experiment_text=header + "\n# 人工の生成物の説明。\n\nschema_version: 2\n",
+    )
+    ws.write_records()
+    ws.write_trades(DEFAULT_TRADES)
+    return ws
+
+
+def rule_section(page: str) -> str:
+    match = re.search(r"<section class='strategy-rule'.*?</section>", page, re.S)
+    assert match, "規則の文の欄が無い"
+    return match.group(0)
+
+
+@pytest.mark.parametrize("place", ["queue", "taken", "done"])
+def test_rule_comes_from_the_card_that_made_the_experiment(tmp_path: Path, place: str) -> None:
+    ws = card_workspace(tmp_path, place=place)
+    _, page = build(ws)
+    section = rule_section(page)
+    assert html.escape(CARD_RULE) in section
+    assert tc.RULE_PROVISIONAL_NOTE in section
+    assert f"<code>{CARD_ID}</code>" in section
+    assert f"<code>research/hypotheses/{place}/</code>" in section
+    assert "版 1 のときの文" not in section  # 版 1 には改善の注記を付けない
+
+
+def test_rule_section_stays_provisional_until_readback(tmp_path: Path) -> None:
+    """規則の文の欄は仮（人間の指示「後で差し替え忘れないように」）。
+
+    読み戻しの実装（D30 実装 PR 5）は、この試験を受入テスト R7（規則の文が読み戻しの機械の文
+    「Entry の条件」「Exit の条件」になり、仮の注記と `data-provisional` が無い）に置き換える。
+    """
+    ws = card_workspace(tmp_path)
+    _, page = build(ws)
+    section = rule_section(page)
+    assert "data-provisional='card-rule'" in section
+    assert "読み戻し（部品の配線から機械が作る文）ができたら" in section
+    assert "Entry の条件" in section and "Exit の条件" in section
+
+
+@pytest.mark.parametrize(
+    ("experiment_text", "reason"),
+    [
+        (None, "記録票に実験設定の全文が無い"),
+        (
+            "# 手で書いた実験設定（人工）。\nschema_version: 2\n",
+            "この実験はカードから作られていない（カードより前の実験か、手で書いた実験設定）",
+        ),
+    ],
+)
+def test_experiment_without_a_card_says_there_is_no_rule(
+    tmp_path: Path, experiment_text: str | None, reason: str
+) -> None:
+    ws = workspace(tmp_path, experiment_text=experiment_text)
+    ws.write_records()
+    ws.write_trades(DEFAULT_TRADES)
+    result, page = build(ws)
+    assert result.code == tc.EXIT_OK and result.scenes == 2
+    section = rule_section(page)
+    assert f"<p class='missing'>規則の文が無い: {reason}。</p>" in section
+    assert tc.RULE_MISSING_NOTE in section
+    assert "rule-text" not in section and tc.RULE_PROVISIONAL_NOTE not in section
+
+
+def test_missing_or_changed_card_gives_no_rule(tmp_path: Path) -> None:
+    missing = card_workspace(tmp_path / "missing", place=None)
+    _, page = build(missing)
+    assert "が置き場（research/hypotheses の queue・taken・done）に無い" in rule_section(page)
+    # 実験を作った後に中身が変わったカードの文は写さない。
+    other = "人工の別の規則: 売る。"
+    changed = card_workspace(tmp_path / "changed", stored=_card_text(rule=other))
+    _, page = build(changed)
+    section = rule_section(page)
+    assert "実験を作ったときの中身と違う" in section
+    assert other not in page and "rule-text" not in section
+
+
+def test_card_of_another_experiment_gives_no_rule(tmp_path: Path) -> None:
+    ws = card_workspace(tmp_path, card=_card_text(symbol="EURUSD"))
+    _, page = build(ws)
+    section = rule_section(page)
+    assert "識別子と通貨が、この実験の名前と合わない" in section
+    assert "rule-text" not in section
+
+
+def test_rule_of_an_improved_version_is_marked_as_version_one_text() -> None:
+    rule = tc.RuleText(CARD_RULE, None, CARD_ID, "done")
+    assert "版 1 のときの文" in tc.rule_html(rule, 2)
+    assert "版 1 のときの文" not in tc.rule_html(rule, 1)
+
+
+# --- 場面の説明と決済の理由（D30 v0.4 §5.4 の 5） ---------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("cause", "text"),
+    [
+        ("STOP_LOSS", "損切りに到達"),
+        ("TAKE_PROFIT", "利確に到達"),
+        ("STRATEGY_EXIT", "戦略の出口の部品が決済を指示"),
+        ("EMERGENCY", "約定の直後の緊急決済（約定のずれが許容を超えた）"),
+        ("SOMETHING_NEW", "SOMETHING_NEW"),  # 表に無い値は値のまま（推測の訳を付けない）
+        (None, "決済の理由の記録なし"),
+    ],
+)
+def test_close_cause_text(cause: str | None, text: str) -> None:
+    assert tc.close_cause_text(cause) == text
+
+
+def test_every_close_cause_of_the_engine_has_a_text() -> None:
+    from odyssey_fx.backtest.domain.orders import CloseCause
+
+    assert set(tc.CLOSE_CAUSE_TEXTS) == {cause.value for cause in CloseCause}
+
+
+def test_story_reads_signal_entry_exit_in_order(tmp_path: Path) -> None:
+    ws = workspace(tmp_path)
+    ws.write_records()
+    specs = (
+        TradeSpec(1, "WIN", "7777.25", 150, 151, 160, "TAKE_PROFIT"),
+        TradeSpec(2, "LOSS", "-3333.25", 300, 301, 309, "STOP_LOSS"),
+    )
+    ws.write_trades(specs)
+    _, page = build(ws)
+    for kind, spec, cause in (("win", specs[0], "利確に到達"), ("loss", specs[1], "損切りに到達")):
+        section = scene_html(page, kind)
+        story = re.search(r"<ol class='story'>(.*?)</ol>", section, re.S)
+        assert story
+        items = re.findall(r"<li><b>(.*?)</b> (.*?)</li>", story.group(1))
+        assert [name for name, _ in items] == ["合図", "Entry", "Exit"]
+        entry = ws.bars[spec.entry].open
+        assert ws.bars[spec.signal].end.strftime("%Y-%m-%d %H:%M UTC") in items[0][1]
+        assert f"合図の足の終値 {tc._price_text(ws.bars[spec.signal].close)}" in items[0][1]
+        assert f"{tc._price_text(entry)} で買い。" in items[1][1]
+        assert items[2][1].endswith(f"で決済。理由: {cause}。")
+        assert f">Exit（{cause}）</text>" in section
+        # 合図・Entry・Exit は説明に出すので、表には重ねない。
+        assert "<th>合図</th>" not in section and "<th>Entry</th>" not in section
+
+
+def test_unknown_close_cause_is_shown_as_is(tmp_path: Path) -> None:
+    ws = workspace(tmp_path)
+    ws.write_records()
+    ws.write_trades((TradeSpec(1, "WIN", "7777.25", 150, 151, 160, "SOMETHING_NEW"),))
+    _, page = build(ws)
+    assert "理由: SOMETHING_NEW。" in scene_html(page, "win")

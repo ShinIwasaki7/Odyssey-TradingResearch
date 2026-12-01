@@ -27,6 +27,8 @@ Entry・Exit を矢印で示す。金額は出さない。
 
     python -m tools.viewer.trade_charts --runs-root <置き場> --experiment <実験> --version <版>
 
+カードの置き場は `--repo-root`（既定は `--runs-root` と同じ）の下の `research/hypotheses/`。
+
 終了コード: 0 = 書いた（または「選ばれた試行が無い」の 1 文を書いた、または run のフォルダが
 無いので書かなかった）、1 = 材料が読めない・足りない（何も書かない）、2 = run の区間が
 2024 年にかかる（何も書かない）。
@@ -43,13 +45,27 @@ Entry・Exit を矢印で示す。金額は出さない。
    適用された最後の水準」。
 4. 中略の区切りは両端の足を含めて数える（3 つの区切りで最大 133 本。設計の「最大 130 本」は
    概数として読んだ）。
+
+規則の文と場面の説明（D30 v0.4 §5.4 の 4〜6。人間の 2026-12-01 の感想 §0.4）:
+
+- **規則の文**: 記録票の実験設定の全文の先頭の生成の印（`generated-by: research_runner
+  card=<カード> card_sha256=<SHA-256> …`。D25 §3.8）からカードを引き、`research/hypotheses/` の
+  `queue/`・`taken/`・`done/` で同じ名前・同じ SHA-256 のファイルの `rule` を写す。印が無い
+  （カードより前の実験・手で書いた実験設定）・ファイルが無い・中身が違う・読めないときは、
+  推測の文を書かずに「規則の文が無い」と理由を出す。欄には仮であることを明記する。読み戻しの
+  実装（D30 実装 PR 5）で「Entry の条件」「Exit の条件」の機械の文に差し替え、仮の注記を消す。
+- **場面の説明**: 合図 → Entry → Exit の時刻と価格と決済の理由を 3 行にまとめる。決済の理由は
+  対応の表（`CLOSE_CAUSE_TEXTS`）で平易な日本語にし、表に無い値は値のまま出す（推測の訳を
+  付けない）。
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import html
 import json
+import re
 import sys
 from bisect import bisect_right
 from collections.abc import Mapping, Sequence
@@ -63,6 +79,7 @@ from typing import Any, Protocol
 import polars as pl
 import yaml
 
+from odyssey_fx.app.config.loader import ConfigError, load_yaml_mapping
 from odyssey_fx.backtest.trace.recorder import TraceTable
 from odyssey_fx.common.errors import KernelValueError
 from odyssey_fx.common.money import kernel_context
@@ -84,6 +101,8 @@ from odyssey_fx.marketdata.domain.access import AccessClass
 from odyssey_fx.strategy.catalog.initial import INITIAL_CATALOG
 from odyssey_fx.strategy.catalog.registry import ContractKey
 from odyssey_fx.strategy.declarations.datatypes import PRICE_V1
+from tools.ops.hypothesis_cards.card import CARD_ID_PATTERN, experiment_id_of
+from tools.ops.hypothesis_cards.repo import CARD_PLACES, HYPOTHESES_DIR
 
 EXIT_OK = 0
 EXIT_INPUT = 1
@@ -114,12 +133,32 @@ _TIMEFRAME_NAMES: Mapping[str, str] = {
     "1d_ny17": "日足",
 }
 
-_CLOSE_CAUSE_NAMES: Mapping[str, str] = {
-    "STOP_LOSS": "損切り",
-    "TAKE_PROFIT": "利確",
-    "STRATEGY_EXIT": "出口の部品",
-    "EMERGENCY": "緊急",
+#: 取引表の決済の理由（`close_cause`。D06 §7.3・§7.5 の `CloseCause`）→ 平易な日本語。
+#: 表に無い値は値のまま出し、推測の訳を付けない（D30 §5.4 の 5）。
+CLOSE_CAUSE_TEXTS: Mapping[str, str] = {
+    "STOP_LOSS": "損切りに到達",
+    "TAKE_PROFIT": "利確に到達",
+    "STRATEGY_EXIT": "戦略の出口の部品が決済を指示",
+    "EMERGENCY": "約定の直後の緊急決済（約定のずれが許容を超えた）",
 }
+NO_CLOSE_CAUSE = "決済の理由の記録なし"
+
+#: 規則の文の欄の仮の注記（D30 §5.4 の 6。人間の指示「後で差し替え忘れないように」）。
+#: 読み戻しの実装（D30 実装 PR 5）で機械の文に差し替え、この注記と `data-provisional` を消す。
+RULE_PROVISIONAL_NOTE = (
+    "この文はカードの規則の文の写し（仮）。読み戻し（部品の配線から機械が作る文）ができたら、"
+    "『Entry の条件』『Exit の条件』の機械の文に差し替える。"
+)
+RULE_MISSING_NOTE = (
+    "読み戻し（部品の配線から機械が作る文）ができたら、"
+    "『Entry の条件』『Exit の条件』の機械の文をここに出す（仮の欄）。"
+)
+
+#: 実験設定の先頭の生成の印（D25 §3.8。`generate.header_line` に `# ` を付けた形）。
+_GENERATED_BY = re.compile(
+    r"^# generated-by: research_runner card=(?P<card>\S+) "
+    r"card_sha256=(?P<sha>[0-9a-f]{64}) generator=\S+$"
+)
 
 _SIDE_NAMES: Mapping[str, str] = {"BUY": "買い", "SELL": "売り"}
 
@@ -774,6 +813,86 @@ def _last_fold(manifest: Mapping[str, Any]) -> int:
         raise ChartInputError("記録票の fold の番号を読めない") from exc
 
 
+# --- 規則の文（カードの `rule`。D30 §5.4 の 4・6） --------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class RuleText:
+    """図に添える規則の文。`text` が無ければ `reason` に無い理由（推測の文は書かない）。"""
+
+    text: str | None
+    reason: str | None = None
+    card_id: str | None = None
+    place: str | None = None
+
+
+def _resolved_text(manifest: Mapping[str, Any], role: str) -> str | None:
+    for item in manifest.get("resolved_files") or []:
+        if isinstance(item, Mapping) and item.get("role") == role:
+            text = item.get("text")
+            return text if isinstance(text, str) else None
+    return None
+
+
+def card_rule(manifest: Mapping[str, Any], repo_root: Path, experiment: str) -> RuleText:
+    """記録票の実験設定の生成の印からカードを引き、その `rule` を返す。
+
+    カードは `research/hypotheses/` の `queue/`・`taken/`・`done/` の `<カード>.yaml` のうち、
+    バイト列の SHA-256 が生成の印と同じもの（実験を作ったときのカードそのもの。D25 §3.4）。
+    カードの識別子と通貨から作る実験の名前（`experiment_id_of`）が、この実験の名前と同じことも
+    確かめる。どれかが合わなければ規則の文を出さず、理由だけを返す。
+    """
+    text = _resolved_text(manifest, "experiment")
+    if text is None:
+        return RuleText(None, "記録票に実験設定の全文が無い")
+    first = text.split("\n", 1)[0].rstrip("\r")
+    matched = _GENERATED_BY.fullmatch(first)
+    if matched is None:
+        return RuleText(
+            None, "この実験はカードから作られていない（カードより前の実験か、手で書いた実験設定）"
+        )
+    card_id, expected = matched["card"], matched["sha"]
+    if CARD_ID_PATTERN.fullmatch(card_id) is None:
+        return RuleText(None, "実験設定の生成の印のカードの識別子を読めない")
+    places = "・".join(CARD_PLACES)
+    changed = False
+    for place in CARD_PLACES:
+        path = repo_root / HYPOTHESES_DIR / place / f"{card_id}.yaml"
+        if path.is_symlink() or not path.is_file():
+            continue
+        try:
+            raw = path.read_bytes()
+        except OSError:
+            return RuleText(None, f"カード {card_id} のファイルを読めない", card_id)
+        if hashlib.sha256(raw).hexdigest() != expected:
+            changed = True
+            continue
+        try:
+            data = load_yaml_mapping(path, text=raw.decode("utf-8"))
+        except (ConfigError, UnicodeDecodeError):
+            return RuleText(None, f"カード {card_id} を YAML として読めない", card_id)
+        symbol = data.get("symbol")
+        if (
+            data.get("id") != card_id
+            or not isinstance(symbol, str)
+            or experiment_id_of(card_id, symbol) != experiment
+        ):
+            return RuleText(
+                None, f"カード {card_id} の識別子と通貨が、この実験の名前と合わない", card_id
+            )
+        rule = data.get("rule")
+        if not isinstance(rule, str) or not rule.strip():
+            return RuleText(None, f"カード {card_id} に規則の文（rule）が無い", card_id)
+        return RuleText(rule.strip(), None, card_id, place)
+    if changed:
+        return RuleText(
+            None, f"カード {card_id} のファイルが、実験を作ったときの中身と違う", card_id
+        )
+    return RuleText(
+        None, f"カード {card_id} のファイルが置き場（{HYPOTHESES_DIR} の {places}）に無い", card_id
+    )
+
+
 def _write(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="utf-8")
@@ -785,8 +904,13 @@ def build(
     version: int,
     bars: BarSource,
     out: Path | None = None,
+    *,
+    repo_root: Path | None = None,
 ) -> Result:
-    """1 つの実験の版の図を作る。失敗は `ChartInputError` で知らせる（何も書かない）。"""
+    """1 つの実験の版の図を作る。失敗は `ChartInputError` で知らせる（何も書かない）。
+
+    `repo_root` はカードの置き場（`research/hypotheses/`）を持つリポジトリ。既定は `runs_root`。
+    """
     directory = experiment_directory(runs_root, experiment, version)
     target = out or directory / "charts" / "index.html"
     manifest = _read_json(directory / "experiment_manifest.json", "実験の記録票")
@@ -905,6 +1029,8 @@ def build(
             raise ChartInputError(f"snapshot に系列 {series} の選定区間の足が無い")
     page = render_page(
         title=title,
+        rule=card_rule(manifest, repo_root or runs_root, experiment),
+        version=version,
         fold=last,
         trial=trial,
         run_id=str(record.run_id),
@@ -1190,7 +1316,7 @@ def _scene_svg(
             "marker-end='url(#ah-signal)'/>"
             f"<text x='{cx:.1f}' y='{tail - 4:.1f}' text-anchor='middle'>合図</text></g>"
         )
-    cause = _CLOSE_CAUSE_NAMES.get(trade.close_cause or "", trade.close_cause or "理由の記録なし")
+    cause = close_cause_text(trade.close_cause)
     for name, label, index, price, anchor, offset in (
         ("entry", "Entry", entry, trade.entry_price, "end", -1),
         ("exit", f"Exit（{cause}）", exit_, trade.exit_price, "start", 1),
@@ -1212,10 +1338,34 @@ def _scene_svg(
 
 
 _KIND_TITLES: Mapping[str, str] = {"WIN": "勝ちの場面", "LOSS": "負けの場面"}
-_KIND_RULES: Mapping[str, str] = {
-    "WIN": "勝ちの取引のうち、損益が中央値に最も近い 1 件",
-    "LOSS": "負けの取引のうち、損益が中央値に最も近い 1 件",
-}
+
+
+def close_cause_text(cause: str | None) -> str:
+    """決済の理由の平易な日本語。対応の表に無い値は値のまま（推測の訳を付けない）。"""
+    if cause is None:
+        return NO_CLOSE_CAUSE
+    return CLOSE_CAUSE_TEXTS.get(cause, cause)
+
+
+def story_html(trade: Trade, signal_at: datetime | None, signal_close: Decimal | None) -> str:
+    """場面の説明: 合図 → Entry → Exit の時刻・価格・決済の理由を 3 行で（D30 §5.4 の 5）。"""
+    side = _SIDE_NAMES.get(trade.side, trade.side)
+    if signal_at is None:
+        signal = "取引機会の記録が無い（合図の時刻が分からない）。"
+    else:
+        close = "" if signal_close is None else f"（合図の足の終値 {_price_text(signal_close)}）"
+        signal = f"{_time_text(signal_at)}: 取引機会が生まれた{close}。"
+    steps = [
+        ("合図", signal),
+        ("Entry", f"{_time_text(trade.entry_at)}: {_price_text(trade.entry_price)} で{side}。"),
+        (
+            "Exit",
+            f"{_time_text(trade.exit_at)}: {_price_text(trade.exit_price)} で決済。"
+            f"理由: {close_cause_text(trade.close_cause)}。",
+        ),
+    ]
+    items = "".join(f"<li><b>{_esc(name)}</b> {_esc(text)}</li>" for name, text in steps)
+    return f"<ol class='story'>{items}</ol>"
 
 
 def _scene_html(
@@ -1232,19 +1382,11 @@ def _scene_html(
     signal = None if scene.signal_at is None else bar_closed_by(bars, scene.signal_at)
     if scene.signal_at is not None and signal is None:
         notes.append("合図の足が選定区間の足の中に無いので、合図の矢印を描かない。")
+    # 合図・Entry・Exit は場面の説明（story）に出すので、表には重ねない。
     rows = [
         ("取引の番号", str(trade.seq)),
         ("向き", _SIDE_NAMES.get(trade.side, trade.side)),
         ("結果", _OUTCOME_NAMES.get(trade.outcome, trade.outcome)),
-        ("合図", "記録なし" if scene.signal_at is None else _time_text(scene.signal_at)),
-        ("Entry", f"{_time_text(trade.entry_at)}・{_price_text(trade.entry_price)}"),
-        (
-            "Exit",
-            f"{_time_text(trade.exit_at)}・{_price_text(trade.exit_price)}・"
-            + _CLOSE_CAUSE_NAMES.get(
-                trade.close_cause or "", trade.close_cause or "理由の記録なし"
-            ),
-        ),
         ("値幅", pips_text(trade)),
         ("保有時間", holding_text(trade.exit_at - trade.entry_at)),
         (
@@ -1260,7 +1402,7 @@ def _scene_html(
     table = "".join(f"<tr><th>{_esc(k)}</th><td>{_esc(v)}</td></tr>" for k, v in rows)
     head = (
         f"<section class='scene' id='{scene.kind.lower()}'><h2>{_KIND_TITLES[scene.kind]}</h2>"
-        f"<p class='rule'>選び方: {_KIND_RULES[scene.kind]}。</p>"
+        + story_html(trade, scene.signal_at, None if signal is None else bars[signal].close)
     )
     if entry is None or exit_ is None:
         notes.append("Entry か Exit の足が選定区間の足の中に無いので、図を描かない。")
@@ -1322,9 +1464,34 @@ def _missing_text(missing: set[str]) -> str:
     return ""
 
 
+def rule_html(rule: RuleText, version: int) -> str:
+    """規則の文の欄（仮。D30 §5.4 の 4・6）。`data-provisional` は読み戻しで消す印。"""
+    parts = ["<section class='strategy-rule' data-provisional='card-rule'><h2>この戦略の規則</h2>"]
+    if rule.text is None:
+        parts.append(f"<p class='missing'>規則の文が無い: {_esc(rule.reason)}。</p>")
+        parts.append(f"<p class='provisional'>{_esc(RULE_MISSING_NOTE)}</p>")
+    else:
+        parts.append(f"<p class='rule-text'>{_esc(rule.text)}</p>")
+        parts.append(f"<p class='provisional'>{_esc(RULE_PROVISIONAL_NOTE)}</p>")
+        parts.append(
+            f"<p class='source'>出どころ: カード <code>{_esc(rule.card_id)}</code>"
+            f"（<code>{_esc(HYPOTHESES_DIR)}/{_esc(rule.place)}/</code>）の規則の文"
+            "（<code>rule</code>）。</p>"
+        )
+        if version > 1:
+            parts.append(
+                f"<p class='source'>この実験の版 {version} は、改善の変更の提案を経た版。"
+                "カードの規則の文は版 1 のときの文で、その後の変更を反映していない。</p>"
+            )
+    parts.append("</section>")
+    return "".join(parts)
+
+
 def render_page(
     *,
     title: str,
+    rule: RuleText,
+    version: int,
     fold: int,
     trial: int,
     run_id: str,
@@ -1340,7 +1507,7 @@ def render_page(
         f"（<code>{_esc(run_id[:12])}</code>…）の取引から 2 場面を選んだ。"
         f"図の時間足は {_esc(timeframe_name(timeframe))}、時刻の目盛りは UTC。金額は出さない。</p>"
     )
-    body = [intro]
+    body = [intro, rule_html(rule, version)]
     if _missing_text(missing):
         body.append(f"<p class='missing'>{_esc(_missing_text(missing))}</p>")
     for scene in scenes:
@@ -1368,13 +1535,23 @@ def main(argv: list[str] | None = None) -> int:
         "--snapshots", type=Path, help="snapshot の置き場（既定: <runs-root>/data/snapshots）"
     )
     parser.add_argument(
+        "--repo-root",
+        type=Path,
+        help="カードの置き場（research/hypotheses/）を持つリポジトリ（既定: --runs-root と同じ）",
+    )
+    parser.add_argument(
         "--out", type=Path, help="出力の HTML（既定: 実験の版のフォルダの charts/index.html）"
     )
     args = parser.parse_args(argv)
     snapshots = args.snapshots or args.runs_root / "data" / "snapshots"
     try:
         result = build(
-            args.runs_root, args.experiment, args.version, SnapshotBars(snapshots), args.out
+            args.runs_root,
+            args.experiment,
+            args.version,
+            SnapshotBars(snapshots),
+            args.out,
+            repo_root=args.repo_root,
         )
     except ChartInputError as exc:
         print(f"図の材料を読めない: {exc}（何も書かない）", file=sys.stderr)
@@ -1423,7 +1600,14 @@ h2 { font-size: 16px; margin: 0 0 4px; }
 code { background: var(--code); padding: 1px 4px; border-radius: 4px; font-size: 12.5px; }
 .scene { background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
   padding: 16px; margin: 16px 0; }
-.rule, .notes, .missing { color: var(--muted); }
+.notes, .missing, .source { color: var(--muted); }
+.strategy-rule { background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
+  padding: 16px; margin: 16px 0; }
+.rule-text { white-space: pre-wrap; margin: 4px 0 8px; }
+.provisional { border-left: 3px solid var(--signal); padding: 2px 10px; margin: 6px 0;
+  font-size: 13px; }
+.story { margin: 6px 0 10px; padding-left: 22px; }
+.story li { margin: 2px 0; }
 .chart-wrap { overflow-x: auto; }
 svg.chart { width: 100%; min-width: 560px; height: auto; display: block; }
 svg .plot { fill: var(--panel); }
