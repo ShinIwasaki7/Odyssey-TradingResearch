@@ -53,6 +53,12 @@ def load_swap_table(tables_root: Path, ref: SwapTableRef) -> SwapTable | SwapTab
         return _load(tables_root / ref.version_id, ref)
     except _Refused as refused:
         return SwapTableUnavailable(ref=ref, cause=str(refused))
+    except OSError as error:
+        # 置き場のどのファイルの読み取りの失敗（権限・I/O）も、読めない値の版として返す
+        # （run の失敗として記録できるようにする。例外で run の記録を残さずに止めない）。
+        return SwapTableUnavailable(
+            ref=ref, cause=f"the swap table version {ref.version_id} cannot be read: {error}"
+        )
 
 
 def _load(directory: Path, ref: SwapTableRef) -> SwapTable:
@@ -135,12 +141,15 @@ def _read_rows(directory: Path, manifest: dict[str, Any], ref: SwapTableRef) -> 
     except UnicodeDecodeError as error:
         raise _Refused(f"the table file of {ref.version_id} is not UTF-8") from error
     reader = csv.reader(io.StringIO(text, newline=""))
-    header = next(reader, None)
-    if header is None or tuple(header) != TABLE_COLUMNS:
-        raise _Refused(f"the table file of {ref.version_id} has an unexpected header")
     rows: list[TableRow] = []
-    for number, record in enumerate(reader, start=2):
-        rows.append(_row_of(record, number, ref))
+    try:
+        header = next(reader, None)
+        if header is None or tuple(header) != TABLE_COLUMNS:
+            raise _Refused(f"the table file of {ref.version_id} has an unexpected header")
+        for number, record in enumerate(reader, start=2):
+            rows.append(_row_of(record, number, ref))
+    except csv.Error as error:
+        raise _Refused(f"the table file of {ref.version_id} is not a readable CSV") from error
     return rows
 
 

@@ -12,6 +12,8 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from odyssey_fx.marketdata.adapters.swap_table_store import load_swap_table
 from odyssey_fx.marketdata.domain.swap_table import (
     SwapLookupMiss,
@@ -158,3 +160,23 @@ def test_a_manifest_whose_identity_was_edited_is_refused(tmp_path: Path) -> None
     loaded = load_swap_table(ws.layout.tables(), ref)
     assert isinstance(loaded, SwapTableUnavailable)
     assert "identifier" in loaded.cause
+
+
+def test_an_io_error_while_reading_is_reported_as_unavailable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """表のファイルの読み取りの失敗（権限など）も、例外にせず読めない値の版として返す。"""
+    ws = complete(tmp_path)
+    version, ref = _ingest(ws, tmp_path)
+    _approve(ws, version)
+    original = Path.read_bytes
+
+    def refuse(self: Path) -> bytes:
+        if self.name == "table.csv":
+            raise PermissionError("denied")
+        return original(self)
+
+    monkeypatch.setattr(Path, "read_bytes", refuse)
+    loaded = load_swap_table(ws.layout.tables(), ref)
+    assert isinstance(loaded, SwapTableUnavailable)
+    assert "cannot be read" in loaded.cause
