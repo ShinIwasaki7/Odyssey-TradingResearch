@@ -193,6 +193,17 @@ def test_confirmation_market_state_and_validity_are_entry_conditions() -> None:
     )
 
 
+def test_superseding_excludes_opportunities_with_an_order_in_flight() -> None:
+    """置き換えは発注の途中でない取引機会だけが対象（D05 §7.4 の手順 3a）。"""
+    data = card_data()
+    data["strategy"]["opportunity_concurrency"]["on_new_trigger"] = "SUPERSEDE_EXISTING"
+    lines = {line.key: line.text for line in describe_strategy(_strategy(data)).waiting}
+    assert lines["on_new_trigger"] == (
+        "上限に達しているときに新しい合図が出たら、発注の途中でない取引機会のうち最も古い 1 件を"
+        "終わらせて新しい合図に置き換える。発注の途中のものしか無ければ、新しい合図は見送る"
+    )
+
+
 def test_a_snapshot_binding_is_not_an_entry_condition() -> None:
     """合図の時点の値の固定（SNAPSHOT_AT_OPPORTUNITY）は成り立つことを求めない（D05 §7.3）。"""
     data = _confirmed_card()
