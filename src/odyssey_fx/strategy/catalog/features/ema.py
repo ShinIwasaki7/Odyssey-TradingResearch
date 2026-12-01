@@ -48,6 +48,7 @@ from odyssey_fx.strategy.catalog.registry import (
 )
 from odyssey_fx.strategy.declarations.contract import ComponentContract
 from odyssey_fx.strategy.declarations.datatypes import PRICE_V1
+from odyssey_fx.strategy.declarations.description import ComponentDescription
 from odyssey_fx.strategy.declarations.entry_policy import BarsDeadline
 from odyssey_fx.strategy.declarations.evaluation import AllowedBarClose, EvaluationSpec
 from odyssey_fx.strategy.declarations.missing import (
@@ -128,6 +129,32 @@ _PARAMETERS = {
 }
 
 
+#: 版ごとの `prices` の読めないときの扱い（説明の文。D30 §4.2）。
+_PRICES_NOTES = {
+    1: "平均を取る価格の系列。今の足を含む（読めないときはその回を見送る）",
+    2: (
+        "平均を取る価格の系列。今の足を含む（読めないときは足 1 本ぶんまで待ち、"
+        "来なければその回を見送る）"
+    ),
+}
+
+
+def _description(version: int) -> ComponentDescription:
+    return ComponentDescription(
+        name="指数移動平均",
+        template="{prices} の指数移動平均（期間 {period} 本、直近 {window_bars} 本から計算）",
+        inputs={"prices": _PRICES_NOTES[version]},
+        outputs={"value": "指数移動平均の値（価格）"},
+        parameters={
+            "period": "平均の期間（足の本数）。新しい足ほど重く数える",
+            "window_bars": (
+                "計算に使う足の本数。古い側の period 本の単純平均から始め、残りの足で"
+                "ならしていく。period の 2 倍以上が要る"
+            ),
+        },
+    )
+
+
 def _contract(version: int, on_missing: MissingInputPolicy) -> ComponentContract:
     return ComponentContract(
         component_id="ema",
@@ -158,6 +185,7 @@ def _contract(version: int, on_missing: MissingInputPolicy) -> ComponentContract
         evaluation_spec=EvaluationSpec(allowed=(AllowedBarClose(timeframes=None),), fixed=False),
         state_spec=None,
         temporal_constraints=TemporalConstraints(warmup=None, alignment=()),
+        description=_description(version),
     )
 
 

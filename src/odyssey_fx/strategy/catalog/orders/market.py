@@ -36,6 +36,7 @@ from odyssey_fx.strategy.declarations.datatypes import (
     OPPORTUNITY_V1,
     ORDER_INTENT_V1,
 )
+from odyssey_fx.strategy.declarations.description import ComponentDescription
 from odyssey_fx.strategy.declarations.evaluation import AllowedInputEvent, EvaluationSpec
 from odyssey_fx.strategy.declarations.read_spec import CurrentContext, DeliveredEvent
 from odyssey_fx.strategy.declarations.specs import (
@@ -57,6 +58,9 @@ __all__ = [
 ]
 
 IMPLEMENTATION_REF = declared_implementation_ref("market_order_intent", 1)
+
+#: 注文の意図の出力の説明（v1・v2 で同じ。D30 §4.2）。
+_INTENT_TEXT = "成行の注文の意図。数量と有効時間はこの部品では決めない（取引の側の決まりに従う）"
 
 CONTRACT = ComponentContract(
     component_id="market_order_intent",
@@ -84,6 +88,13 @@ CONTRACT = ComponentContract(
     ),
     state_spec=None,
     temporal_constraints=TemporalConstraints(warmup=None, alignment=()),
+    description=ComponentDescription(
+        name="成行注文",
+        template="{opportunity} が届いたら、その通貨と向きで成行の注文を出す",
+        inputs={"opportunity": "注文のもとになる取引機会（届いたときに動く）"},
+        outputs={"intent": _INTENT_TEXT},
+        parameters={},
+    ),
 )
 
 #: 確認結果の配送で起動する版（D05 §9.2）。
@@ -119,6 +130,16 @@ CONTRACT_V2 = ComponentContract(
     ),
     state_spec=None,
     temporal_constraints=TemporalConstraints(warmup=None, alignment=()),
+    description=ComponentDescription(
+        name="成行注文",
+        template="{confirmation} で確認が取れたら、{opportunity} の通貨と向きで成行の注文を出す",
+        inputs={
+            "confirmation": "確認の結果（確認が取れたものだけが届き、届いたときに動く）",
+            "opportunity": "確認を待っていた取引機会（通貨と向きをここから取る）",
+        },
+        outputs={"intent": _INTENT_TEXT},
+        parameters={},
+    ),
 )
 
 

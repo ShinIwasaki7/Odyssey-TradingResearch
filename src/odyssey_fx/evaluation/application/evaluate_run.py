@@ -39,7 +39,7 @@ from odyssey_fx.backtest.domain.fills import CostKind
 from odyssey_fx.backtest.domain.orders import CloseCause, OrderSide
 from odyssey_fx.backtest.domain.positions import PositionStatus
 from odyssey_fx.backtest.trace.manifest import RunManifest
-from odyssey_fx.backtest.trace.recorder import TraceTable, canonical_text, flatten_row
+from odyssey_fx.backtest.trace.recorder import TraceTable, canonical_text
 from odyssey_fx.backtest.trace.result import BacktestResult, FinalSummaries, RunStatus
 from odyssey_fx.common.canonical import digest
 from odyssey_fx.common.errors import KernelValueError
@@ -71,6 +71,7 @@ from odyssey_fx.evaluation.application.manifest import (
     CalendarRef,
     EvaluationManifest,
     EvaluationTable,
+    evaluation_row_columns,
     run_evaluation_id,
 )
 from odyssey_fx.evaluation.application.ports import (
@@ -140,11 +141,13 @@ from odyssey_fx.marketdata.domain.calendar import TradingCalendar
 __all__ = [
     "COLUMN_SPECS",
     "INPUT_TABLES",
+    "SWAP_INPUT_TABLES",
     "EvaluateRun",
     "EvaluationReport",
     "calendar_ref_text",
     "equity_points",
     "equity_series",
+    "input_tables_for",
     "OpenPositionEntry",
     "SegmentTradeFacts",
     "segment_trade_facts",
@@ -174,6 +177,20 @@ INPUT_TABLES: Final[tuple[TraceTable, ...]] = (
     TraceTable.RESUMPTIONS,
     TraceTable.HISTORY_RESETS,
 )
+
+#: swap / rollover を計上した run だけが読む表（D29 §5.5・D07 §29。表23 スワップの付与）。
+#: 計上しない run は読まない（その run は表23 を書かない。D29 §5.1）ので、計上しない run の
+#: 評価の読む表・整合検査・評価 manifest の `input_tables` は今と同じ。
+SWAP_INPUT_TABLES: Final[tuple[TraceTable, ...]] = (TraceTable.SWAP_ACCRUALS,)
+
+
+def input_tables_for(*, swap_modeled: bool) -> tuple[TraceTable, ...]:
+    """評価が読む表（宣言の順）。計上した run だけ `SWAP_INPUT_TABLES` を後ろに足す。"""
+    return INPUT_TABLES + SWAP_INPUT_TABLES if swap_modeled else INPUT_TABLES
+
+
+#: 読んだ表の並び（読めない値の整列鍵の第1鍵。計上しない run の並びは `INPUT_TABLES` のまま）。
+_TABLE_ORDER: Final[tuple[TraceTable, ...]] = INPUT_TABLES + SWAP_INPUT_TABLES
 
 #: 約定1件の区分別の費用の列（D06 §9.2 の表9、Q12 決定）。`(区分, 金額の列, 通貨の列)`。
 _FILL_COST_COLUMNS: Final[tuple[tuple[CostKind, str, str], ...]] = (
@@ -302,6 +319,15 @@ _COLUMNS: Final[dict[TraceTable, tuple[tuple[str, ColumnValueKind], ...]]] = {
         ("window_duration", _STRING),
         ("ready_at", _TIME),
     ),
+    # D29 §5.1・§5.5（実装 PR 4）: 計上した run だけが読む。取引の記録の swap の3項目を建玉ごとに
+    # 作る列だけを読む（決済通貨建ての金額は口座通貨でないので読まない。C8 の対象外）。
+    TraceTable.SWAP_ACCRUALS: (
+        ("position_id", _STRING),
+        ("rollover_at", _TIME),
+        ("amount_account_amount", _DECIMAL),
+        ("amount_account_currency", _STRING),
+        ("assumed", _ENUM),
+    ),
 }
 
 #: 実際に読み出しへ渡す宣言。`run_id` を先頭に足し、すべて必須列とする（D07 §4.2・§4.3）。
@@ -344,6 +370,8 @@ _PRIMARY_KEYS: Final[dict[TraceTable, tuple[str, ...]]] = {
         # D12-128: 同じ無記録の足・同じ窓から不足期間が 2 つ以上生じうるので、不足になる時刻も鍵。
         "insufficient_from",
     ),
+    # D29 §5.1 の主キー。
+    TraceTable.SWAP_ACCRUALS: ("position_id", "rollover_at"),
 }
 
 
@@ -361,6 +389,9 @@ _CLOSED: Final = PositionStatus.CLOSED.value
 _TERMINATED: Final = "TERMINATED"
 #: 評価の結果区分のうち、見送り（D05 §6.4 の `Skipped`）。
 _SKIPPED: Final = "SKIPPED"
+#: 真偽の列（表23 の仮定付きの印）を読み出した文字列（`str(True)` / `str(False)`）。
+_TRUE: Final = "True"
+_FALSE: Final = "False"
 
 
 def calendar_ref_text(calendar: TradingCalendar) -> str:
@@ -483,6 +514,8 @@ _ENUM_VOCABULARIES: Final[dict[tuple[TraceTable, str], frozenset[str]]] = {
     (TraceTable.ORDERS, "terms_cause"): frozenset(cause.value for cause in CloseCause),
     (TraceTable.POSITIONS, "side"): frozenset(side.value for side in OrderSide),
     (TraceTable.POSITIONS, "status"): frozenset(status.value for status in PositionStatus),
+    # 仮定付きの印（表23 の `bool` 列。読み出しは `str(bool)` の文字列。D29 §5.1）。
+    (TraceTable.SWAP_ACCRUALS, "assumed"): frozenset({_TRUE, _FALSE}),
 }
 
 #: 価格・数量として正の値でなければならない十進数の列（D02 §4.3・§4.4）。
@@ -589,7 +622,7 @@ class _Unreadable:
         """整列鍵の順（表の宣言順・主キー・列の宣言順）。行の並びに依らない。"""
         columns = [spec.column for spec in COLUMN_SPECS[self.table]]
         return (
-            INPUT_TABLES.index(self.table),
+            _TABLE_ORDER.index(self.table),
             self.key,
             columns.index(self.column),
             "" if self.raw is None else self.raw,
@@ -936,12 +969,21 @@ class EvaluateRun:
                 "ResultRepository.read_manifest must return a RunManifest or a ManifestReadFailure"
             )
 
+        if manifest is not None and manifest.swap_modeled != result.swap_modeled:
+            # 同じ run の2つの成果物が、スワップを計上したかで食い違う（読む表も注記も決まらない）。
+            # 整合検査を足すと計上しない run の検査の表まで変わるので、構造エラーとして止める
+            # （実装 PR 4 の仮置き S4-4）。
+            raise KernelValueError(
+                "the result and the run manifest disagree on whether the run modelled swap"
+                f" (result {result.swap_modeled}, manifest {manifest.swap_modeled}; D29 §5.4)"
+            )
+        input_tables = input_tables_for(swap_modeled=result.swap_modeled)
         reads = {
             table: _Rows(
                 repository.read_table(result.run_id, table, COLUMN_SPECS[table]),
                 COLUMN_SPECS[table],
             )
-            for table in INPUT_TABLES
+            for table in input_tables
         }
         phases = (
             None if manifest is None else {phase.name: phase for phase in manifest.phases.ordered()}
@@ -1037,11 +1079,14 @@ class EvaluateRun:
             swap_modeled=result.swap_modeled,
             status=status,
             result_digest=_result_digest(report_rows),
-            input_tables=INPUT_TABLES,
+            input_tables=input_tables,
             fatal_failure_count=fatal,
             warning_failure_count=warnings,
             unreadable_check_count=unreadable_checks,
             time_rule_table_ref=None if manifest is None else manifest.time_rule_table_ref,
+            # 計上した run だけ（D29 §5.4・§5.5）。計上しない run は `None` でキーも書かない。
+            swap_table_ref=None if manifest is None else manifest.config.swap_table_ref,
+            swap_assumed_count=result.swap_assumed_count,
         )
         return EvaluationReport(
             manifest=evaluation_manifest,
@@ -1061,7 +1106,10 @@ def _result_digest(rows: Mapping[EvaluationTable, tuple[object, ...]]) -> Conten
     判定はファイルの一致ではなくこの値の一致で行う。行は**保存する形**（D06 §9.1 の平坦化）
     に落としてから符号化するので、ダイジェストと保存された表の内容が食い違わない。
     """
-    payload = {table.value: [flatten_row(row) for row in rows[table]] for table in EvaluationTable}
+    payload = {
+        table.value: [evaluation_row_columns(row) for row in rows[table]]
+        for table in EvaluationTable
+    }
     return digest(payload)
 
 
@@ -1092,7 +1140,7 @@ def _scan_unreadable(
     読めないことを区別する。D07 §4.3）。
     """
     found: list[_Unreadable] = []
-    for table in INPUT_TABLES:
+    for table in reads:
         read = reads[table]
         if not read.usable:
             continue
@@ -1119,9 +1167,12 @@ def _scan_unreadable(
 
 
 def _check_required_columns(reads: Mapping[TraceTable, _Rows]) -> ConsistencyCheckResult:
-    """C1: 9表が揃い、必須列が1つも欠けていない（D07 §10.2）。**値は読まない**。"""
+    """C1: 9表が揃い、必須列が1つも欠けていない（D07 §10.2）。**値は読まない**。
+
+    読む表は `reads` の表（計上した run は表23 を足す。`input_tables_for`）。
+    """
     missing: list[str] = []
-    for table in INPUT_TABLES:
+    for table in reads:
         read = reads[table].result
         if not read.table_present:
             missing.append(f"{table.value}: table absent")
@@ -1131,18 +1182,22 @@ def _check_required_columns(reads: Mapping[TraceTable, _Rows]) -> ConsistencyChe
     return _judged(
         CHECK_REQUIRED_COLUMNS_PRESENT,
         not missing,
-        expected=canonical_text(tuple(table.value for table in INPUT_TABLES)),
+        expected=canonical_text(tuple(table.value for table in reads)),
         observed=canonical_text(tuple(missing)),
     )
 
 
 def _check_run_id(context: _Context) -> ConsistencyCheckResult:
-    """C2: 結果 DTO・run manifest・各表の `run_id` 列が一致する（D07 §10.2）。"""
+    """C2: 結果 DTO・run manifest・各表の `run_id` 列が一致する（D07 §10.2）。
+
+    各表は読んだ表すべて（計上した run は表23 も。D07 §29.5）。建玉の識別子は run の中でしか
+    一意でないので、別の run の付与が混ざると取引のスワップの合計を取り違える。
+    """
 
     def run() -> ConsistencyCheckResult:
         expected = str(context.result.run_id)
         observed: set[str] = {str(context.run_manifest.run_id)}
-        for table in INPUT_TABLES:
+        for table in context.reads:
             for row in context.reads[table].records:
                 observed.add(_text(row, "run_id"))
         return _judged(
@@ -1155,7 +1210,7 @@ def _check_run_id(context: _Context) -> ConsistencyCheckResult:
     return _guarded(
         CHECK_RUN_ID_CONSISTENT,
         context,
-        tuple((table, "run_id") for table in INPUT_TABLES),
+        tuple((table, "run_id") for table in context.reads),
         run,
         needs_manifest=True,
     )
@@ -1422,7 +1477,14 @@ _CURRENCY_COLUMNS: Final[tuple[tuple[TraceTable, str], ...]] = (
     *_columns_of(TraceTable.LEDGER_SNAPSHOTS, "balance_currency", "equity_currency"),
     *_columns_of(TraceTable.POSITIONS, "realized_currency"),
     *_columns_of(TraceTable.FILLS, *(currency for _, _, currency in _FILL_COST_COLUMNS)),
+    # 計上した run だけ: 付与の口座通貨建ての金額（D29 §5.1）。表を読んだ run だけで見る。
+    *_columns_of(TraceTable.SWAP_ACCRUALS, "amount_account_currency"),
 )
+
+
+def _currency_columns(context: _Context) -> tuple[tuple[TraceTable, str], ...]:
+    """C8 が見る通貨の列のうち、この評価が読んだ表のもの（計上しない run は今と同じ）。"""
+    return tuple(item for item in _CURRENCY_COLUMNS if item[0] in context.reads)
 
 
 def _check_account_currency(context: _Context) -> ConsistencyCheckResult:
@@ -1434,7 +1496,7 @@ def _check_account_currency(context: _Context) -> ConsistencyCheckResult:
     def run() -> ConsistencyCheckResult:
         currency = context.run_manifest.config.account.currency
         observed: set[str] = set()
-        for table, column in _CURRENCY_COLUMNS:
+        for table, column in _currency_columns(context):
             for row in context.reads[table].records:
                 value = row.get(column)
                 if value is not None:
@@ -1454,7 +1516,11 @@ def _check_account_currency(context: _Context) -> ConsistencyCheckResult:
         )
 
     return _guarded(
-        CHECK_SINGLE_ACCOUNT_CURRENCY, context, _CURRENCY_COLUMNS, run, needs_manifest=True
+        CHECK_SINGLE_ACCOUNT_CURRENCY,
+        context,
+        _currency_columns(context),
+        run,
+        needs_manifest=True,
     )
 
 
@@ -1471,7 +1537,7 @@ def _check_all_values_readable(context: _Context) -> ConsistencyCheckResult:
     if not found:
         missing = tuple(
             f"{table.value}: table or required columns missing"
-            for table in INPUT_TABLES
+            for table in context.reads
             if not context.reads[table].usable
         )
         if missing:
@@ -1594,7 +1660,7 @@ def _check_input_keys_unique(context: _Context) -> ConsistencyCheckResult:
 
     def run() -> ConsistencyCheckResult:
         duplicates: list[tuple[int, tuple[str, ...], str]] = []
-        for position, table in enumerate(INPUT_TABLES):
+        for position, table in enumerate(context.reads):
             columns = _PRIMARY_KEYS[table]
             kinds = {spec.column: spec.value_kind for spec in COLUMN_SPECS[table]}
             seen: set[tuple[str, ...]] = set()
@@ -1616,7 +1682,7 @@ def _check_input_keys_unique(context: _Context) -> ConsistencyCheckResult:
             observed=canonical_text(observed),
         )
 
-    columns = tuple((table, column) for table in INPUT_TABLES for column in _PRIMARY_KEYS[table])
+    columns = tuple((table, column) for table in context.reads for column in _PRIMARY_KEYS[table])
     return _guarded(CHECK_INPUT_KEYS_UNIQUE, context, columns, run)
 
 
@@ -1681,6 +1747,7 @@ def _build_trades(
     fills = _by_key(reads[TraceTable.FILLS].records, "fill_id")
     orders = _by_key(reads[TraceTable.ORDERS].records, "order_id")
     requests = _by_key(reads[TraceTable.ORDER_REQUESTS].records, "attempt_id")
+    swaps = _swap_by_position(reads)
 
     built: list[TradeRecord] = []
     complete, _ = _complete_closed_positions(reads)
@@ -1697,6 +1764,7 @@ def _build_trades(
         entry_costs = _fill_costs(entry_fill)
         close_costs = _fill_costs(close_fill)
         profit = trade_profit(realized, entry_costs[CostKind.COMMISSION])
+        swap = None if swaps is None else swaps.get(_text(row, "position_id"), _no_swap(realized))
         built.append(
             TradeRecord(
                 trade_seq=1,
@@ -1722,12 +1790,67 @@ def _build_trades(
                 close_slippage_in_price=close_costs[CostKind.SLIPPAGE_IN_PRICE],
                 close_spread_in_price=close_costs[CostKind.SPREAD_IN_PRICE],
                 trade_profit=profit,
+                swap_total=None if swap is None else swap.total,
+                swap_accrual_count=None if swap is None else swap.accruals,
+                swap_assumed_count=None if swap is None else swap.assumed,
             )
         )
     built.sort(key=lambda trade: (trade.entry_at.sort_key, trade.position_id.seq))
     return tuple(
         replace(trade, trade_seq=position) for position, trade in enumerate(built, start=1)
     )
+
+
+@dataclass(frozen=True, slots=True)
+class _SwapSum:
+    """1つの建玉のスワップの付与の合計（D29 §5.2・§5.5。表23 を建玉ごとに合計する）。"""
+
+    total: Money
+    accruals: int
+    assumed: int
+
+
+def _no_swap(realized: Money) -> _SwapSum:
+    """計上した run で付与の行が1つも無い建玉（日をまたがなかった取引。合計 0・回数 0）。"""
+    return _SwapSum(total=Money(decimal_from_int(0), realized.currency), accruals=0, assumed=0)
+
+
+def _swap_by_position(reads: Mapping[TraceTable, _Rows]) -> dict[str, _SwapSum] | None:
+    """建玉ごとの付与の合計・回数・仮定付きの回数。表23 を読まない（計上しない）run は `None`。
+
+    付与の金額は口座通貨建て（C8 が口座通貨と確かめてある）で、丸めずに足す（D29 §4.6）。
+    **足す順は主キー `(position_id, rollover_at)` の順に固定する**。足し算はカーネル精度
+    （28 桁）で行うので、保存された表の行の並びで足す順が変わると合計の末尾の桁が変わり、
+    取引表と結果のダイジェストが揺れる（D07 §9.1。主キーの一意は C12 で確かめてある）。
+    """
+    if TraceTable.SWAP_ACCRUALS not in reads:
+        return None
+    rows = sorted(
+        reads[TraceTable.SWAP_ACCRUALS].records,
+        key=lambda row: (
+            PositionId.parse(_text(row, "position_id")).seq,
+            _time(row, "rollover_at"),
+        ),
+    )
+    sums: dict[str, _SwapSum] = {}
+    for row in rows:
+        amount = Money(
+            _decimal(row, "amount_account_amount"),
+            CurrencyCode(_text(row, "amount_account_currency")),
+        )
+        position = _text(row, "position_id")
+        assumed = 1 if _text(row, "assumed") == _TRUE else 0
+        current = sums.get(position)
+        sums[position] = (
+            _SwapSum(total=amount, accruals=1, assumed=assumed)
+            if current is None
+            else _SwapSum(
+                total=current.total + amount,
+                accruals=current.accruals + 1,
+                assumed=current.assumed + assumed,
+            )
+        )
+    return sums
 
 
 def _opportunity_of(
@@ -1987,11 +2110,18 @@ def _record(
     *,
     observations: int,
     unresolved_intrabar: bool,
+    swap_modeled: bool = False,
+    swap_assumed: bool = False,
 ) -> MetricRecord:
     return MetricRecord(
         metric_id=metric_id,
         value=value,
-        caveats=metric_caveats(metric_id, unresolved_intrabar=unresolved_intrabar),
+        caveats=metric_caveats(
+            metric_id,
+            unresolved_intrabar=unresolved_intrabar,
+            swap_modeled=swap_modeled,
+            swap_assumed=swap_assumed,
+        ),
         observation_count=observations,
         inputs=METRIC_INPUTS[metric_id],
     )
@@ -2012,6 +2142,10 @@ def _build_metrics(
     並びは `MetricId` の宣言順（D07 §8.1）。`metric_ids` は評価する指標集合の版が持つ指標。
     """
     unresolved = result.unresolved_intrabar_count > 0
+    # 計上した run は `SWAP_NOT_MODELED` を付けず、仮定付きの付与があれば `SWAP_ASSUMED_PERIOD`
+    # を付ける（D29 §5.3、仮置き 13【決定】）。件数は run 全体（未決済の建玉の付与を含む）。
+    swap_modeled = result.swap_modeled
+    swap_assumed = (result.swap_assumed_count or 0) > 0
     snapshots = _ordered_snapshots(reads, phases)
     initial = manifest.config.account.initial_balance
     currency = manifest.config.account.currency
@@ -2019,7 +2153,14 @@ def _build_metrics(
     profits = [trade.trade_profit for trade in trades]
 
     def make(metric_id: MetricId, value: MetricValue, observations: int) -> MetricRecord:
-        return _record(metric_id, value, observations=observations, unresolved_intrabar=unresolved)
+        return _record(
+            metric_id,
+            value,
+            observations=observations,
+            unresolved_intrabar=unresolved,
+            swap_modeled=swap_modeled,
+            swap_assumed=swap_assumed,
+        )
 
     records: list[MetricRecord] = []
 

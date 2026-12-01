@@ -36,6 +36,7 @@ from odyssey_fx.strategy.catalog.registry import (
 )
 from odyssey_fx.strategy.declarations.contract import ComponentContract
 from odyssey_fx.strategy.declarations.datatypes import CONDITION_STATE_V1, MARKET_PERMISSION_V1
+from odyssey_fx.strategy.declarations.description import ComponentDescription
 from odyssey_fx.strategy.declarations.entry_policy import BarsDeadline
 from odyssey_fx.strategy.declarations.evaluation import AllowedBarClose, EvaluationSpec
 from odyssey_fx.strategy.declarations.missing import (
@@ -90,6 +91,26 @@ def _condition_input(on_missing: MissingInputPolicy) -> InputSpec:
     )
 
 
+#: 版ごとの `long_allowed` の読めないときの扱い（説明の文。D30 §4.2）。
+_LONG_NOTES = {
+    1: "成り立てば買いを許す条件（読めないときはその回を見送る）",
+    2: "成り立てば買いを許す条件（読めないときは足 1 本ぶんまで待ち、来なければその回を見送る）",
+}
+
+
+def _description(version: int) -> ComponentDescription:
+    return ComponentDescription(
+        name="取引の許可",
+        template="{long_allowed} なら買いを、{short_allowed} なら売りを許す",
+        inputs={
+            "long_allowed": _LONG_NOTES[version],
+            "short_allowed": "成り立てば売りを許す条件（読めないときはその回を見送る）",
+        },
+        outputs={"permission": "買いと売りのそれぞれを許すかどうか"},
+        parameters={},
+    )
+
+
 def _contract(version: int, long_on_missing: MissingInputPolicy) -> ComponentContract:
     return ComponentContract(
         component_id="permission_from_condition",
@@ -111,6 +132,7 @@ def _contract(version: int, long_on_missing: MissingInputPolicy) -> ComponentCon
         evaluation_spec=EvaluationSpec(allowed=(AllowedBarClose(timeframes=None),), fixed=False),
         state_spec=None,
         temporal_constraints=TemporalConstraints(warmup=None, alignment=()),
+        description=_description(version),
     )
 
 
@@ -134,6 +156,13 @@ CONSTANT_CONTRACT = ComponentContract(
     evaluation_spec=EvaluationSpec(allowed=(AllowedBarClose(timeframes=None),), fixed=False),
     state_spec=None,
     temporal_constraints=TemporalConstraints(warmup=None, alignment=()),
+    description=ComponentDescription(
+        name="固定の条件",
+        template="いつも {value} のまま変わらない条件",
+        inputs={},
+        outputs={"condition": "設定した値のままの条件"},
+        parameters={"value": "true = いつも成り立つ、false = いつも成り立たない"},
+    ),
 )
 
 

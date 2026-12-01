@@ -15,6 +15,12 @@
 型整合・銘柄の伝播は `compiler` が行い、3箇所で同じ規則を重複実装しない。例外は
 `evaluation_spec` の内部整合（許可する入力イベント名が契約の `inputs` にあるか）で、
 これは契約1件を見れば判定でき、外部を参照しないため構築時に弾く（D04 §8）。
+
+**`description`**（D30 §4.2、D30-3 (c)・D30-9 (a) の決定）: 人間が読む日本語の説明
+（`ComponentDescription`）。既定は無し。構築時に、文の型の差し込みの名前が入力かパラメータに
+あること、説明の入力・出力・パラメータの名前が契約の同じ項目の名前と一致することを確かめる
+（契約1件で判定できる構造の不変条件）。**説明は契約の指紋に入らない**（D04 §13.2、
+`declarations/digest.py`）。カタログの全登録に説明があることは単体試験が守る。
 """
 
 from __future__ import annotations
@@ -24,6 +30,7 @@ from dataclasses import dataclass
 
 from odyssey_fx.common.errors import KernelValueError
 from odyssey_fx.common.refs import ImplementationRef
+from odyssey_fx.strategy.declarations.description import ComponentDescription
 from odyssey_fx.strategy.declarations.evaluation import AllowedInputEvent, EvaluationSpec
 from odyssey_fx.strategy.declarations.read_spec import DeliveredEvent
 from odyssey_fx.strategy.declarations.specs import InputSpec, OutputSpec, ParameterSpec
@@ -47,7 +54,10 @@ SCHEMA_VERSION = 1
 
 @dataclass(frozen=True, slots=True)
 class ComponentContract:
-    """部品の契約（上位設計書 §4.3.5 の9フィールド ＋ `schema_version`）。"""
+    """部品の契約（上位設計書 §4.3.5 の10フィールド ＋ `schema_version`）。
+
+    10 フィールド目の `description` は 2026-12-01 に足した（D30-9 (a)）。
+    """
 
     component_id: str
     version: int
@@ -59,6 +69,7 @@ class ComponentContract:
     state_spec: StateSpec | None
     temporal_constraints: TemporalConstraints
     schema_version: int = SCHEMA_VERSION
+    description: ComponentDescription | None = None
 
     def __post_init__(self) -> None:
         require_identifier(self.component_id, "ComponentContract.component_id")
@@ -87,6 +98,7 @@ class ComponentContract:
 
         self._require_allowed_input_events_exist()
         self._require_alignment_inputs_exist()
+        self._require_description_matches()
 
     def _require_allowed_input_events_exist(self) -> None:
         """許可する入力イベント名が、配送イベントを読む入力であることを要求する（D04 §8）。"""
@@ -115,3 +127,31 @@ class ComponentContract:
                         f"AlignmentRequirement names input {name!r}, which is not declared in"
                         f" ComponentContract.inputs"
                     )
+
+    def _require_description_matches(self) -> None:
+        """説明の名前が契約の入力・出力・パラメータと一致することを要求する（D30 §4.2）。
+
+        説明の `inputs`・`outputs`・`parameters` は契約の同じ項目と名前の集合が等しく、文の型の
+        差し込みの名前は入力かパラメータのどちらかでなければならない。
+        """
+        if self.description is None:
+            return
+        description = require_instance(
+            self.description, ComponentDescription, "ComponentContract.description"
+        )
+        for label, declared, described in (
+            ("inputs", self.inputs, description.inputs),
+            ("outputs", self.outputs, description.outputs),
+            ("parameters", self.parameters, description.parameters),
+        ):
+            if set(described) != set(declared):
+                raise KernelValueError(
+                    f"ComponentContract.description.{label} must describe exactly the contract's"
+                    f" {label} {sorted(declared)}, got {sorted(described)}"
+                )
+        for name in description.placeholders:
+            if name not in self.inputs and name not in self.parameters:
+                raise KernelValueError(
+                    f"ComponentContract.description.template inserts {{{name}}}, which is"
+                    " neither an input nor a parameter of the contract"
+                )

@@ -31,6 +31,7 @@ from odyssey_fx.strategy.catalog.registry import (
 )
 from odyssey_fx.strategy.declarations.contract import ComponentContract
 from odyssey_fx.strategy.declarations.datatypes import CONDITION_STATE_V1
+from odyssey_fx.strategy.declarations.description import ComponentDescription
 from odyssey_fx.strategy.declarations.evaluation import AllowedBarClose, EvaluationSpec
 from odyssey_fx.strategy.declarations.missing import SkipEvaluation
 from odyssey_fx.strategy.declarations.read_spec import LatestAvailable
@@ -99,6 +100,20 @@ CONTRACT = ComponentContract(
         reset_on=(ResetTrigger.RUN_START,),
     ),
     temporal_constraints=TemporalConstraints(warmup=None, alignment=()),
+    description=ComponentDescription(
+        name="条件の切り替わり",
+        template="{condition} が切り替わった足（向き {edge}）",
+        inputs={"condition": "切り替わりを見る条件（読めないときはその回を見送る）"},
+        outputs={
+            "condition": (
+                "1 つ前に見た回から edge の向きに切り替わった足でだけ成り立ち、それ以外の足では"
+                "成り立たない。run の最初の回は、1 つ前を「成り立たない」とみなす"
+            )
+        },
+        parameters={
+            "edge": "RISING = 成り立たないから成り立つへ、FALLING = 成り立つから成り立たないへ"
+        },
+    ),
 )
 
 

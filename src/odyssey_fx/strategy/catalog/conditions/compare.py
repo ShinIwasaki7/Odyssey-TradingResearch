@@ -29,6 +29,7 @@ from odyssey_fx.strategy.catalog.registry import (
 )
 from odyssey_fx.strategy.declarations.contract import ComponentContract
 from odyssey_fx.strategy.declarations.datatypes import CONDITION_STATE_V1, PRICE_V1
+from odyssey_fx.strategy.declarations.description import ComponentDescription
 from odyssey_fx.strategy.declarations.entry_policy import BarsDeadline
 from odyssey_fx.strategy.declarations.evaluation import AllowedBarClose, EvaluationSpec
 from odyssey_fx.strategy.declarations.missing import (
@@ -83,6 +84,31 @@ def _price_input(on_missing: MissingInputPolicy) -> InputSpec:
     )
 
 
+#: 版ごとの入力の読めないときの扱い（説明の文。D30 §4.2）。
+_MISSING_NOTES = {
+    1: "読めないときはその回を見送る",
+    2: "読めないときは足 1 本ぶんまで待ち、来なければその回を見送る",
+}
+
+
+def _description(version: int) -> ComponentDescription:
+    note = _MISSING_NOTES[version]
+    return ComponentDescription(
+        name="価格の比較",
+        template="{left} と {right} を比べて {operator} が成り立つ",
+        inputs={
+            "left": f"比べる左の価格（{note}）",
+            "right": f"比べる右の価格（{note}）",
+        },
+        outputs={"condition": "比べた結果（成り立つ・成り立たない）"},
+        parameters={
+            "operator": (
+                "GT = 左が右より大きい、GE = 左が右以上、LT = 左が右より小さい、LE = 左が右以下"
+            )
+        },
+    )
+
+
 def _contract(version: int, on_missing: MissingInputPolicy) -> ComponentContract:
     return ComponentContract(
         component_id="price_compare",
@@ -106,6 +132,7 @@ def _contract(version: int, on_missing: MissingInputPolicy) -> ComponentContract
         evaluation_spec=EvaluationSpec(allowed=(AllowedBarClose(timeframes=None),), fixed=False),
         state_spec=None,
         temporal_constraints=TemporalConstraints(warmup=None, alignment=()),
+        description=_description(version),
     )
 
 
