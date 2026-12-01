@@ -37,6 +37,9 @@ EVENT_KINDS: Final = frozenset(
         "cards_written",
         "cards_discarded",
         "deleted",
+        # 人間のコマンド `reset-streaks` が失敗の連続の数を 0 に戻した（種類と前の値。D32 の決定 9、
+        # 仮置き 13）。実行器の 1 歩は書かない。
+        "streaks_reset",
     }
 )
 
