@@ -9,6 +9,8 @@
   取り、`fs_store` と同じ物理型で Parquet にする（列の名前をコードで確かめる）。
 - 記録票と run の記録: 読み手（`fs_store` の `_fold_of`・`_trial_plan_of`・`_run_config_of`）が
   読むキーだけを持つ最小の JSON。
+- 部品の出力の表の `payload`: 本物の書き手（`flatten_row`）に本物の出力の記録（観測の包み
+  `Observation` に包んだ `Price`・`PriceOffset`）を渡して作る（本物の run と同じ形の文字列）。
 """
 
 from __future__ import annotations
@@ -30,17 +32,28 @@ from xml.etree import ElementTree
 import polars as pl
 import pytest
 
-from odyssey_fx.backtest.trace.recorder import TraceTable, column_kinds, table_column_kinds
+from odyssey_fx.backtest.trace.recorder import (
+    TraceTable,
+    column_kinds,
+    flatten_row,
+    table_column_kinds,
+)
 from odyssey_fx.backtest.trace.result import RunStatus
 from odyssey_fx.common.ids import (
+    EvaluationId,
     ExperimentId,
     FillId,
     OpportunityId,
     OrderId,
+    OutputId,
     PositionId,
     RunId,
 )
+from odyssey_fx.common.money import Price, PriceOffset
 from odyssey_fx.common.refs import ContentDigest
+from odyssey_fx.common.symbol import Symbol
+from odyssey_fx.common.time import Interval, UtcTime
+from odyssey_fx.common.timeframe import TimeframeRef
 from odyssey_fx.evaluation.adapters.fs_store import (
     FileSystemExperimentStore,
     evaluation_directory,
@@ -65,6 +78,10 @@ from odyssey_fx.evaluation.domain.search import (
 from odyssey_fx.evaluation.domain.status import CheckOutcome, EvaluationStatus
 from odyssey_fx.evaluation.domain.variant import Variant
 from odyssey_fx.marketdata.domain.access import AccessClass
+from odyssey_fx.marketdata.domain.bar import BarKey
+from odyssey_fx.marketdata.domain.series import PriceBasis, SeriesId
+from odyssey_fx.strategy.declarations.refs import OutputRef
+from odyssey_fx.strategy.records.records import Observation, OutputRecord
 from tools.ops.hypothesis_cards.generate import header_line
 from tools.viewer import trade_charts as tc
 
@@ -221,6 +238,33 @@ def _dtype(kind: str) -> pl.DataType:
     }.get(kind, pl.String())
 
 
+def observed_payload(
+    value: Decimal, series: str, start: datetime, end: datetime, *, offset: bool = False
+) -> str:
+    """本物の書き手が部品の出力の表の `payload` 列に書く文字列（観測の包みごと）。"""
+    symbol, timeframe, basis = series.split("/")
+    bar = BarKey(
+        SeriesId(Symbol(symbol), TimeframeRef(timeframe, 1), PriceBasis(basis)),
+        UtcTime.parse(_iso(start)),
+    )
+    at = UtcTime.parse(_iso(end))
+    record = OutputRecord(
+        output_id=OutputId(1),
+        evaluation_id=EvaluationId(1),
+        producer=OutputRef("x", "value"),
+        decision_time=at,
+        available_at=at,
+        sequence=0,
+        payload=Observation(
+            value=PriceOffset(value) if offset else Price(value),
+            subject=bar,
+            observation_interval=Interval(UtcTime.parse(_iso(start)), at),
+            freshness_time=at,
+        ),
+    )
+    return str(flatten_row(record)["payload"])
+
+
 def write_table(path: Path, kinds: Mapping[str, str], rows: Sequence[Mapping[str, Any]]) -> None:
     """書く側のコードの列と型で Parquet を書く（無い列は None）。知らない列は書かない。"""
     for row in rows:
@@ -258,6 +302,8 @@ class Workspace:
     name: str = NAME
     #: 記録票の実験設定の全文（無し = 記録票に入れない）。
     experiment_text: str | None = None
+    #: 値幅の平均（ATR）の出力を書く使用箇所の名前（無し = 書かない）。
+    atr: str | None = None
     run_id: RunId = field(default_factory=lambda: RunId(ContentDigest.sha256(_hex("a"))))
     evaluation: ContentDigest = field(default_factory=lambda: ContentDigest.sha256(_hex("e")))
 
@@ -520,7 +566,12 @@ class Workspace:
                         "decision_time": _iso(bar.end),
                         "available_at": _iso(bar.end),
                         "sequence": index,
-                        "payload": str(Decimal("100.2") + Decimal(index % 7) / 100),
+                        "payload": observed_payload(
+                            Decimal("100.2") + Decimal(index % 7) / 100,
+                            "USDJPY/1h/bid",
+                            bar.start,
+                            bar.end,
+                        ),
                     }
                 )
                 outputs.append(
@@ -532,7 +583,12 @@ class Workspace:
                         "decision_time": _iso(bar.end),
                         "available_at": _iso(bar.end),
                         "sequence": index,
-                        "payload": str(Decimal("100.6") + Decimal(index % 3) / 100),
+                        "payload": observed_payload(
+                            Decimal("100.6") + Decimal(index % 3) / 100,
+                            "USDJPY/1h/bid",
+                            bar.start,
+                            bar.end,
+                        ),
                     }
                 )
                 if index % 24 == 23:
@@ -545,12 +601,41 @@ class Workspace:
                             "decision_time": _iso(bar.end),
                             "available_at": _iso(bar.end),
                             "sequence": index,
-                            "payload": str(Decimal("99.9") + Decimal(index // 24) / 10),
+                            "payload": observed_payload(
+                                Decimal("99.9") + Decimal(index // 24) / 10,
+                                "USDJPY/1d_ny17/bid",
+                                bar.end - 24 * HOUR,
+                                bar.end,
+                            ),
                         }
                     )
+                outputs.extend(self.extra_outputs(index, bar))
         write_table(
             self.run_dir / "OUTPUTS.parquet", table_column_kinds(TraceTable.OUTPUTS), outputs
         )
+
+    def extra_outputs(self, index: int, bar: tc.ChartBar) -> list[dict[str, Any]]:
+        """足ごとに足す出力の行（既定は無し。値幅の平均の試験が使う）。"""
+        if self.atr is None:
+            return []
+        return [
+            {
+                "run_id": str(self.run_id),
+                "producer_instance_id": self.atr,
+                "producer_output_name": "value",
+                "producer_kind": "OUTPUT",
+                "decision_time": _iso(bar.end),
+                "available_at": _iso(bar.end),
+                "sequence": index,
+                "payload": observed_payload(
+                    Decimal("0.3") + Decimal(index % 5) / 100,
+                    "USDJPY/1h/bid",
+                    bar.start,
+                    bar.end,
+                    offset=True,
+                ),
+            }
+        ]
 
 
 def workspace(tmp_path: Path, count: int = 700, **kwargs: Any) -> Workspace:
@@ -717,11 +802,11 @@ def test_t3_moving_average_lines_and_stepped_higher_timeframe(tmp_path: Path) ->
     d1_levels = [point.split(",")[1] for point in d1_points]
     assert all(d1_levels[i] == d1_levels[i + 1] for i in range(0, len(d1_levels), 2))
     # 凡例に時間足と期間。期間は選ばれた試行（1）の割り当て 30 が宣言の 20 より優先。
-    assert "移動平均線 EMA（1 時間足・期間 30）（線）" in win
+    assert "移動平均線 EMA（1時間足・期間 30）（線）" in win
     assert "移動平均線 EMA（日足・期間 50）（階段の線）" in win
     # ほかの価格の単位の出力（高値）も線になる。
     assert "data-line='breakout_level.level'" in win
-    assert "直近 10 本の高値（1 時間足）（線）" in win
+    assert "直近 10 本の高値（1時間足）（線）" in win
 
 
 def test_t3_strategy_without_price_outputs_has_no_lines(tmp_path: Path) -> None:
@@ -742,7 +827,7 @@ def test_t3_line_values_come_from_recorded_outputs(tmp_path: Path) -> None:
     win = scene_html(page, "win")
     assert "data-line=" not in win
     assert (
-        "移動平均線 EMA（1 時間足・期間 30） は、この窓の中に記録の出力が無いので描かない。" in win
+        "移動平均線 EMA（1時間足・期間 30） は、この窓の中に記録の出力が無いので描かない。" in win
     )
     assert "（線）" not in win and "（階段の線）" not in win  # 凡例にも出さない
 
@@ -1290,3 +1375,287 @@ def test_unknown_close_cause_is_shown_as_is(tmp_path: Path) -> None:
     ws.write_trades((TradeSpec(1, "WIN", "7777.25", 150, 151, 160, "SOMETHING_NEW"),))
     _, page = build(ws)
     assert "理由: SOMETHING_NEW。" in scene_html(page, "win")
+
+
+# --- 条件の指標と足の名前（D30 v0.5 §5.4 の 8・9。人間の 2026-12-01 18:44 の感想） -------------
+
+#: 値幅の平均（ATR。価格と目盛りの違う指標）を持つ人工の戦略。
+STRATEGY_ATR = STRATEGY.replace(
+    "roles:\n",
+    """  - instance_id: "h1_atr"
+    component: "atr"
+    component_version: 1
+    inputs:
+      closes: ["market:USDJPY/1h/bid:CLOSE"]
+      highs: ["market:USDJPY/1h/bid:HIGH"]
+      lows: ["market:USDJPY/1h/bid:LOW"]
+    parameters:
+      period: {type: "INT", value: 14}
+      window_bars: {type: "INT", value: 28}
+    triggers:
+      - {name: "h1", when: "bar_close", series: "USDJPY/1h/bid"}
+roles:
+""",
+)
+
+#: 人間の口のカードと同じ形の配線（日足の EMA で局面、1時間足で合図、15分足で確かめ）の人工の
+#: 戦略。カタログに無い部品を 1 つ混ぜる。
+STRATEGY_LAYERED = {
+    "components": [
+        {
+            "instance_id": "daily_ema",
+            "component": "ema",
+            "component_version": 2,
+            "inputs": {"prices": ["market:USDJPY/1d_ny17/bid:CLOSE"]},
+            "parameters": {"period": {"type": "INT", "value": 20}},
+            "triggers": [{"when": "bar_close", "series": "USDJPY/1d_ny17/bid"}],
+        },
+        {
+            "instance_id": "daily_above",
+            "component": "price_compare",
+            "component_version": 2,
+            "inputs": {
+                "left": ["market:USDJPY/1d_ny17/bid:CLOSE"],
+                "right": ["output:daily_ema.value"],
+            },
+            "triggers": [{"when": "bar_close", "series": "USDJPY/1d_ny17/bid"}],
+        },
+        {
+            "instance_id": "h1_ema",
+            "component": "ema",
+            "component_version": 1,
+            "inputs": {"prices": ["market:USDJPY/1h/bid:CLOSE"]},
+            "parameters": {"period": {"type": "INT", "value": 20}},
+            "triggers": [{"when": "bar_close", "series": "USDJPY/1h/bid"}],
+        },
+        {
+            "instance_id": "entry_trigger",
+            "component": "breakout_trigger",
+            "component_version": 1,
+            "inputs": {
+                "price": ["output:h1_ema.value"],
+                "level": ["market:USDJPY/1h/bid:CLOSE"],
+            },
+            "triggers": [{"when": "bar_close", "series": "USDJPY/1h/bid"}],
+        },
+        {
+            "instance_id": "m15_ema",
+            "component": "ema",
+            "component_version": 1,
+            "inputs": {"prices": ["market:USDJPY/15m/bid:CLOSE"]},
+            "parameters": {"period": {"type": "INT", "value": 20}},
+            "triggers": [{"when": "bar_close", "series": "USDJPY/15m/bid"}],
+        },
+        {
+            "instance_id": "stop_level",
+            "component": "extreme_price",
+            "component_version": 1,
+            "inputs": {"prices": ["market:USDJPY/1h/bid:LOW"]},
+            "parameters": {"lookback": {"value": 20}, "mode": {"value": "MIN"}},
+            "triggers": [{"when": "bar_close", "series": "USDJPY/1h/bid"}],
+        },
+        {
+            "instance_id": "h1_atr",
+            "component": "atr",
+            "component_version": 1,
+            "inputs": {"closes": ["market:USDJPY/1h/bid:CLOSE"]},
+            "parameters": {"period": {"type": "INT", "value": 14}},
+            "triggers": [{"when": "bar_close", "series": "USDJPY/1h/bid"}],
+        },
+        {
+            "instance_id": "mystery",
+            "component": "mystery_feature",
+            "component_version": 1,
+            "triggers": [{"when": "bar_close", "series": "USDJPY/1h/bid"}],
+        },
+        {
+            "instance_id": "take_profit",
+            "component": "fixed_rr_take_profit",
+            "component_version": 1,
+            "triggers": [{"when": "runtime_event", "event": "POSITION_OPENED"}],
+        },
+    ],
+    "roles": {"trigger": "entry_trigger.opportunity", "exit": "take_profit.action"},
+}
+
+
+def test_condition_indicators_are_picked_from_the_declaration_and_catalog() -> None:
+    picked = tc.indicator_lines(STRATEGY_LAYERED, "1h", {("h1_ema", "period"): 50})
+    assert [
+        (line.instance_id, line.output_name, line.timeframe, line.stepped, line.panel)
+        for line in picked.lines
+    ] == [
+        ("daily_ema", "value", "1d_ny17", True, tc.PANEL_PRICE),  # 上の時間足 → 階段
+        ("h1_ema", "value", "1h", False, tc.PANEL_PRICE),
+        ("m15_ema", "value", "15m", False, tc.PANEL_PRICE),  # 図より短い時間足は階段にしない
+        ("stop_level", "level", "1h", False, tc.PANEL_PRICE),
+        ("h1_atr", "value", "1h", False, tc.PANEL_LOWER),  # 目盛りの違う指標 → 下の図
+    ]
+    # 条件の真偽（price_compare）・合図・利確は指標ではないので線にしない。
+    assert [line.label for line in picked.lines] == [
+        "移動平均線 EMA（日足・期間 20）",
+        "移動平均線 EMA（1時間足・期間 50）",
+        "移動平均線 EMA（15分足・期間 20）",
+        "直近 20 本の安値（1時間足）",
+        "値幅の平均 ATR（1時間足・期間 14）",
+    ]
+    assert picked.not_drawn == ("mystery（mystery_feature 版 1）: 部品のカタログに無い",)
+
+
+def test_component_outside_the_catalog_is_named_on_the_page(tmp_path: Path) -> None:
+    strategy = STRATEGY.replace(
+        "roles:\n",
+        """  - instance_id: "mystery"
+    component: "mystery_feature"
+    component_version: 1
+    triggers:
+      - {name: "h1", when: "bar_close", series: "USDJPY/1h/bid"}
+roles:
+""",
+    )
+    ws = workspace(tmp_path, strategy=strategy)
+    ws.write_records()
+    ws.write_trades(DEFAULT_TRADES)
+    _, page = build(ws)
+    section = re.search(r"<section class='not-drawn'>.*?</section>", page, re.S)
+    assert section and "図に出していない条件の指標" in section.group(0)
+    assert "mystery（mystery_feature 版 1）: 部品のカタログに無い" in section.group(0)
+    # カタログにある指標は今までどおり描く。
+    assert "data-line='d1_ema.value'" in scene_html(page, "win")
+
+
+def test_page_without_unknown_indicators_has_no_not_drawn_section(tmp_path: Path) -> None:
+    ws = workspace(tmp_path)
+    ws.write_records()
+    ws.write_trades(DEFAULT_TRADES)
+    _, page = build(ws)
+    assert "<section class='not-drawn'>" not in page
+
+
+def test_output_value_reads_the_payload_the_recorder_writes() -> None:
+    start, end = BASE, BASE + HOUR
+    assert tc.output_value(
+        observed_payload(Decimal("100.125"), "USDJPY/1h/bid", start, end)
+    ) == Decimal("100.125")
+    assert tc.output_value(
+        observed_payload(Decimal("0.35"), "USDJPY/1h/bid", start, end, offset=True)
+    ) == Decimal("0.35")
+    assert tc.output_value("150.5") == Decimal("150.5")  # 包まれていない十進
+    for broken in ("", "not a number", "NaN", '{"value": {"value": "x"}}', "[1, 2]"):
+        assert tc.output_value(broken) is None
+
+
+def test_unreadable_payload_is_noted_instead_of_silently_dropped(tmp_path: Path) -> None:
+    ws = workspace(tmp_path)
+    ws.write_records()
+    ws.write_trades(DEFAULT_TRADES)
+    path = ws.run_dir / "OUTPUTS.parquet"
+    frame = pl.read_parquet(path).with_columns(
+        pl.when(pl.col("producer_instance_id") == "h1_ema")
+        .then(pl.lit("{broken"))
+        .otherwise(pl.col("payload"))
+        .alias("payload")
+    )
+    frame.write_parquet(path)
+    _, page = build(ws)
+    win = scene_html(page, "win")
+    assert (
+        "移動平均線 EMA（1時間足・期間 30） は、記録の出力を数として読めないので描かない。" in win
+    )
+    assert "data-line='h1_ema.value'" not in win and "data-line='d1_ema.value'" in win
+
+
+def test_higher_timeframe_step_starts_when_that_bar_is_confirmed() -> None:
+    bars = make_bars(30)
+    line = tc.LineSpec("d1", "value", "日足", "1d_ny17", stepped=True)
+    same = tc.LineSpec("h1", "value", "1時間足", "1h", stepped=False)
+    # 日足の値は足 23 の終わり（= 足 24 の始め）に確定した。
+    series = [
+        tc.LinePoint(bars[0].start, Decimal("1")),
+        tc.LinePoint(bars[23].end, Decimal("2")),
+    ]
+    assert tc.line_value(line, series, bars[23]) == Decimal("1")  # 確定より前の足には描かない
+    assert tc.line_value(line, series, bars[24]) == Decimal("2")
+    assert tc.line_value(line, series, bars[29]) == Decimal("2")  # 次の確定まで同じ値
+    # 同じ時間足の線は、ローソク足と同じくその足の終わりの値。
+    assert tc.line_value(same, series, bars[23]) == Decimal("2")
+
+
+def test_higher_timeframe_step_in_the_chart_does_not_look_ahead(tmp_path: Path) -> None:
+    ws = workspace(tmp_path)
+    ws.write_records()
+    ws.write_trades(DEFAULT_TRADES)
+    _, page = build(ws)
+    win = scene_html(page, "win")
+    d1 = re.search(r"data-line='d1_ema.value' points='([^']*)'", win)
+    assert d1
+    # 勝ちの場面の窓は足 110〜170（合図 150 の 40 本前から Exit 160 の 10 本後）。日足の値は
+    # 足 119・143・167 の終わりに確定するので、段は足 120・144・168（窓の 10・34・58 本目）で
+    # 変わる。
+    levels = [point.split(",")[1] for point in d1.group(1).split()[::2]]
+    assert len(levels) == 61
+    changes = [index for index in range(1, len(levels)) if levels[index] != levels[index - 1]]
+    assert changes == [10, 34, 58]
+    assert "確定より前の足には描かない（先の値を使わない）。" in win
+
+
+def test_indicator_on_another_scale_goes_to_the_lower_panel(tmp_path: Path) -> None:
+    ws = workspace(tmp_path, strategy=STRATEGY_ATR, atr="h1_atr")
+    ws.write_records()
+    ws.write_trades(DEFAULT_TRADES)
+    _, page = build(ws)
+    win = scene_html(page, "win")
+    sub = re.search(r"<g class='sub' data-sub='h1_atr.value'>.*?</g>", win, re.S)
+    assert sub, "下の小さな図が無い"
+    assert "data-line='h1_atr.value'" in sub.group(0) and "data-panel='lower'" in sub.group(0)
+    assert win.count("data-line='h1_atr.value'") == 1  # 価格の図には重ねない
+    assert "data-line='h1_ema.value'" not in sub.group(0)
+    assert "値幅の平均 ATR（1時間足・期間 14）（線、下の図）" in win
+    # 価格の図の縦の目盛りは値幅の平均の値（0.3 前後）に引きずられない。
+    price_ticks = [
+        float(value)
+        for value in re.findall(r"<text class='axis' x='[\d.]+' y='[\d.]+'>([\d.]+)</text>", win)
+    ]
+    assert min(price_ticks) < 1 and max(price_ticks) > 99  # 下の図の目盛りと価格の目盛りがある
+    assert not any(1 < tick < 99 for tick in price_ticks)
+    svg = re.search(r"<svg.*?</svg>", win, re.S)
+    assert svg
+    ElementTree.fromstring(svg.group(0))
+
+
+def test_timeframe_names_use_arabic_numerals() -> None:
+    assert tc.timeframe_name("15m") == "15分足"
+    assert tc.timeframe_name("1h") == "1時間足"
+    assert tc.timeframe_name("4h_ny17") == "4時間足"
+    kanji = re.compile("[〇一二三四五六七八九十百千]")
+    for name in tc._TIMEFRAME_NAMES.values():
+        assert not kanji.search(name) and " " not in name
+
+
+@pytest.mark.parametrize(
+    ("text", "number"),
+    [("一", 1), ("十", 10), ("十五", 15), ("二十", 20), ("二百四十", 240), ("二四〇", 240)],
+)
+def test_kanji_number(text: str, number: int) -> None:
+    assert tc.kanji_number(text) == number
+
+
+def test_timeframe_names_in_the_rule_text_are_shown_with_arabic_numerals() -> None:
+    text = "日足の EMA、一時間足の終値、十五分足、二百四十分足。一時的に十分足りる。一時間足らず。"
+    assert tc.arabic_timeframe_names(text) == (
+        "日足の EMA、1時間足の終値、15分足、240分足。一時的に十分足りる。一時間足らず。"
+    )
+
+
+def test_rule_section_shows_arabic_timeframe_names_and_says_so(tmp_path: Path) -> None:
+    rule = "人工の規則: 一時間足の終値が上抜けたら、十五分足で確かめて買う。"
+    ws = card_workspace(tmp_path, card=_card_text(rule=rule))
+    _, page = build(ws)
+    section = rule_section(page)
+    assert "人工の規則: 1時間足の終値が上抜けたら、15分足で確かめて買う。" in section
+    assert "十五" not in section and "一時間足" not in section
+    assert "足の名前の漢数字は算用数字に直して出した（カードのファイルは変えていない）。" in section
+    # 漢数字の無い文には直した旨を書かない。
+    plain = card_workspace(tmp_path / "plain")
+    _, page = build(plain)
+    assert "算用数字に直して" not in rule_section(page)

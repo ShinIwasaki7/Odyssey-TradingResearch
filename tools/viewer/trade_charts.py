@@ -57,6 +57,17 @@ Entry・Exit を矢印で示す。金額は出さない。
 - **場面の説明**: 合図 → Entry → Exit の時刻と価格と決済の理由を 3 行にまとめる。決済の理由は
   対応の表（`CLOSE_CAUSE_TEXTS`）で平易な日本語にし、表に無い値は値のまま出す（推測の訳を
   付けない）。
+
+条件の指標と足の名前（D30 v0.5 §5.4 の 8・9。人間の 2026-12-01 18:44 の感想）:
+
+- **条件の指標**: 戦略の部品の一覧とカタログの契約の出力の型から機械的に決める（カードごとの
+  決め打ちは無い）。価格の単位の指標（移動平均線・高値安値など）は価格の図に重ね、価格と
+  目盛りの違う指標（値幅の平均など）は価格の図の下の小さな図に出す（仮置き 33）。値は戦略の
+  本体が run の中で出した値そのもの（部品の出力の表）で、図の道具は計算し直さない。図より
+  長い時間足の指標（1時間足の図の日足の EMA など）は、その足が確定した時点から次の確定まで
+  同じ値の階段の線にする。図に出せない指標は「図に出していない条件の指標」に名前を出す。
+- **足の名前**: 算用数字で書く（「15分足」）。カードの規則の文の中の「十五分足」も表示では
+  「15分足」に直す（カードのファイルは変えない。仮置き 34）。
 """
 
 from __future__ import annotations
@@ -68,7 +79,7 @@ import json
 import re
 import sys
 from bisect import bisect_right
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation, localcontext
@@ -100,7 +111,22 @@ from odyssey_fx.marketdata.adapters.parquet_store import ParquetSnapshotStore
 from odyssey_fx.marketdata.domain.access import AccessClass
 from odyssey_fx.strategy.catalog.initial import INITIAL_CATALOG
 from odyssey_fx.strategy.catalog.registry import ContractKey
-from odyssey_fx.strategy.declarations.datatypes import PRICE_V1
+from odyssey_fx.strategy.declarations.datatypes import (
+    ACCOUNT_CONTEXT_V1,
+    CONDITION_STATE_V1,
+    CONFIRMATION_RESULT_V1,
+    MANAGEMENT_ACTION_V1,
+    MARKET_PERMISSION_V1,
+    OPPORTUNITY_V1,
+    ORDER_INTENT_V1,
+    POSITION_CONTEXT_V1,
+    PRICE_OFFSET_V1,
+    PRICE_V1,
+    PROTECTION_LEVELS_V1,
+    RATIO_V1,
+    VOLUME_V1,
+)
+from odyssey_fx.strategy.declarations.specs import PortKind
 from tools.ops.hypothesis_cards.card import CARD_ID_PATTERN, experiment_id_of
 from tools.ops.hypothesis_cards.repo import CARD_PLACES, HYPOTHESES_DIR
 
@@ -125,13 +151,24 @@ JST = timezone(timedelta(hours=9))
 #: 標準の組（D30 の仮置き 5）。
 VARIANT = Variant.STANDARD
 
+#: 足の名前は算用数字で書く（人間の 2026-12-01 18:44 の感想「十五分足の十五が漢字」。D30 v0.5）。
 _TIMEFRAME_NAMES: Mapping[str, str] = {
-    "1m": "1 分足",
-    "15m": "15 分足",
-    "1h": "1 時間足",
-    "4h_ny17": "4 時間足",
+    "1m": "1分足",
+    "15m": "15分足",
+    "1h": "1時間足",
+    "4h_ny17": "4時間足",
     "1d_ny17": "日足",
 }
+
+#: 規則の文の中の足の名前の漢数字（「十五分足」「一時間足」）。「十分足りる」「一時間足らず」の
+#: ような足の名前でない語は、後ろの「り・る・ら・れ・ろ」で除く（D30 の仮置き 34）。
+_KANJI_TIMEFRAME = re.compile(
+    r"([〇零一二三四五六七八九十百千]+)(分足|時間足|日足|週足|か月足|ヶ月足|カ月足|月足)(?![りるられろ])"
+)
+_KANJI_DIGITS: Mapping[str, int] = {
+    char: number for number, char in enumerate("〇一二三四五六七八九")
+} | {"零": 0}
+_KANJI_UNITS: Mapping[str, int] = {"十": 10, "百": 100, "千": 1000}
 
 #: 取引表の決済の理由（`close_cause`。D06 §7.3・§7.5 の `CloseCause`）→ 平易な日本語。
 #: 表に無い値は値のまま出し、推測の訳を付けない（D30 §5.4 の 5）。
@@ -305,6 +342,38 @@ def timeframe_name(timeframe: str) -> str:
     return _TIMEFRAME_NAMES.get(timeframe, timeframe)
 
 
+def kanji_number(text: str) -> int | None:
+    """漢数字（「十五」「二十」「二百四十」「二四〇」）を整数にする。読めなければ None。"""
+    if all(char in _KANJI_DIGITS for char in text):
+        number = 0
+        for char in text:
+            number = number * 10 + _KANJI_DIGITS[char]
+        return number
+    total, pending = 0, None
+    for char in text:
+        if char in _KANJI_DIGITS:
+            if pending is not None:
+                return None
+            pending = _KANJI_DIGITS[char]
+        else:
+            total += (1 if pending is None else pending) * _KANJI_UNITS[char]
+            pending = None
+    return total + (pending or 0)
+
+
+def arabic_timeframe_names(text: str) -> str:
+    """文の中の足の名前の漢数字を算用数字にする（「十五分足」→「15分足」。D30 の仮置き 34）。
+
+    表示だけを変え、カードのファイルは変えない。足の名前のほかの語は変えない。
+    """
+
+    def replace(matched: re.Match[str]) -> str:
+        number = kanji_number(matched[1])
+        return matched[0] if number is None else f"{number}{matched[2]}"
+
+    return _KANJI_TIMEFRAME.sub(replace, text)
+
+
 def _components(strategy: Mapping[str, Any]) -> dict[str, Mapping[str, Any]]:
     return {
         str(item.get("instance_id")): item
@@ -363,15 +432,44 @@ def signal_series(strategy: Mapping[str, Any]) -> str:
     raise ChartInputError("役割「入る合図」の部品の時間足が戦略の宣言から決まらない")
 
 
+#: 線の置き場: 価格の図に重ねる／価格の図の下の小さな図（D30 §5.4 の 8・仮置き 33）。
+PANEL_PRICE = "price"
+PANEL_LOWER = "lower"
+
+#: 価格と同じ目盛りの指標の型（価格の図に重ねる）。
+_OVERLAY_TYPES = frozenset({PRICE_V1})
+#: 価格と目盛りの違う数の指標の型（下の小さな図に出す。仮置き 33）。
+_LOWER_TYPES = frozenset({PRICE_OFFSET_V1, RATIO_V1, VOLUME_V1})
+#: 指標ではない出力の型（条件の真偽・許可・取引機会・注文・管理など。線にしない）。
+_NOT_INDICATOR_TYPES = frozenset(
+    {
+        CONDITION_STATE_V1,
+        MARKET_PERMISSION_V1,
+        OPPORTUNITY_V1,
+        CONFIRMATION_RESULT_V1,
+        ORDER_INTENT_V1,
+        PROTECTION_LEVELS_V1,
+        MANAGEMENT_ACTION_V1,
+        POSITION_CONTEXT_V1,
+        ACCOUNT_CONTEXT_V1,
+    }
+)
+
+
 @dataclass(frozen=True, slots=True)
 class LineSpec:
-    """重ねる線 1 本（価格の単位の出力。D30 §5.4 の 2・仮置き 7）。"""
+    """描く指標の線 1 本（D30 §5.4 の 2・8、仮置き 7・28・33）。
+
+    `stepped` は、図より長い時間足の指標（例: 1時間足の図の日足の EMA）。その足が確定した
+    時点から次の確定まで同じ値の階段の線にする（先の値を使わない）。
+    """
 
     instance_id: str
     output_name: str
     label: str
     timeframe: str
     stepped: bool
+    panel: str = PANEL_PRICE
 
 
 def _parameter_value(spec: object) -> object:
@@ -394,25 +492,57 @@ def trial_assignment(
     return {}
 
 
-def price_lines(
+@dataclass(frozen=True, slots=True)
+class Indicators:
+    """戦略の宣言と部品のカタログから機械的に決めた、条件の指標（D30 §5.4 の 8）。
+
+    `lines` は図に出す線、`not_drawn` は図に出していない指標の名前と理由（画面に出す）。
+    """
+
+    lines: tuple[LineSpec, ...]
+    not_drawn: tuple[str, ...]
+
+
+def indicator_lines(
     strategy: Mapping[str, Any],
     chart_timeframe: str,
     assignment: Mapping[tuple[str, str], object],
-) -> list[LineSpec]:
-    """戦略の部品のうち、契約の出力が価格（`price@v1`）のものを線にする（宣言の順）。"""
+) -> Indicators:
+    """戦略の部品の値の出力のうち、数の指標を線にする（宣言の順。カードごとの決め打ちは無い）。
+
+    どの部品が指標かは、部品の一覧（宣言の `components`）とカタログの契約の出力の型だけで
+    決める: 価格（`price@v1`）は価格の図に重ね、価格の差・比・量は下の小さな図に出す
+    （仮置き 33）。条件の真偽・許可・取引機会などの型は指標ではない。カタログに無い部品と、
+    型を知らない値の出力は図に出さず、`not_drawn` に名前と理由を返す。
+    """
+    chart_minutes = _timeframe_minutes(chart_timeframe)
     lines: list[LineSpec] = []
+    not_drawn: list[str] = []
     for instance, component in _components(strategy).items():
+        kind = str(component.get("component"))
         try:
-            key = ContractKey(str(component.get("component")), int(component["component_version"]))
+            key = ContractKey(kind, int(component["component_version"]))
         except (KeyError, TypeError, ValueError, KernelValueError):
+            not_drawn.append(f"{instance}（{kind}）: 部品の版を読めない")
             continue
         registration = INITIAL_CATALOG.get(key)
         if registration is None:
+            not_drawn.append(f"{instance}（{kind} 版 {key.version}）: 部品のカタログに無い")
             continue
         own = _own_series(component)
         timeframe = _timeframe_of_series(_shortest(own)) if own else chart_timeframe
         for output_name, spec in registration.contract.outputs.items():
-            if spec.data_type != PRICE_V1:
+            if spec.kind is not PortKind.VALUE or spec.data_type in _NOT_INDICATOR_TYPES:
+                continue
+            if spec.data_type in _OVERLAY_TYPES:
+                panel = PANEL_PRICE
+            elif spec.data_type in _LOWER_TYPES:
+                panel = PANEL_LOWER
+            else:
+                not_drawn.append(
+                    f"{instance}.{output_name}（{kind}）: 出力の型 {spec.data_type} を図にする"
+                    "決まりが無い"
+                )
                 continue
             lines.append(
                 LineSpec(
@@ -420,10 +550,11 @@ def price_lines(
                     output_name=output_name,
                     label=_line_label(instance, component, output_name, timeframe, assignment),
                     timeframe=timeframe,
-                    stepped=timeframe != chart_timeframe,
+                    stepped=_timeframe_minutes(timeframe) > chart_minutes,
+                    panel=panel,
                 )
             )
-    return lines
+    return Indicators(tuple(lines), tuple(not_drawn))
 
 
 def _line_label(
@@ -447,6 +578,8 @@ def _line_label(
     if kind == "extreme_price":
         mode = {"MAX": "高値", "MIN": "安値"}.get(str(value("mode")), str(value("mode")))
         return f"直近 {value('lookback')} 本の{mode}（{tf}）"
+    if kind == "atr":
+        return f"値幅の平均 ATR（{tf}・期間 {value('period')}）"
     return f"{instance}.{output_name}（{kind}・{tf}）"
 
 
@@ -730,24 +863,73 @@ def management_levels(
     return stops, take_profits
 
 
-def line_points(
-    rows: Sequence[Mapping[str, str | None]], lines: Sequence[LineSpec]
-) -> dict[tuple[str, str], list[LinePoint]]:
+def _finite(text: object) -> Decimal | None:
+    try:
+        value = Decimal(str(text))
+    except InvalidOperation:
+        return None
+    return value if value.is_finite() else None
+
+
+def output_value(payload: str) -> Decimal | None:
+    """部品の出力の表の `payload` 列から数を取り出す。読めなければ None。
+
+    値の出力は、記録の書き手（`backtest.trace.recorder` の `canonical_text`）が観測の包み
+    （`Observation`: `value`・`subject`・`observation_interval`・`freshness_time`）ごと正規化
+    エンコード（D02 §9.3）の文字列にしている。価格・価格の差は `{"value": "<十進>"}`、十進は
+    `100125e-3` の形（`encode_decimal`）。包まれていない十進の文字列（`plain_decimal`）も読む。
+    値は記録から引くだけで、計算し直さない（仮置き 7）。
+    """
+    plain = _finite(payload.strip())
+    if plain is not None:
+        return plain
+    try:
+        data: object = json.loads(payload)
+    except ValueError:
+        return None
+    if isinstance(data, Mapping) and "freshness_time" in data:
+        data = data.get("value")
+    if isinstance(data, Mapping) and set(data) == {"value"}:
+        data = data["value"]
+    return _finite(data) if isinstance(data, str) else None
+
+
+@dataclass(frozen=True, slots=True)
+class LineData:
+    """線ごとの記録の値（判断の時刻の順）と、数として読めなかった行の数。"""
+
+    points: dict[tuple[str, str], list[LinePoint]]
+    unreadable: dict[tuple[str, str], int]
+
+
+def line_points(rows: Sequence[Mapping[str, str | None]], lines: Sequence[LineSpec]) -> LineData:
     """部品の出力の表から、線ごとの値（判断の時刻の順）。値は記録から引き、計算し直さない。"""
     wanted = {(line.instance_id, line.output_name) for line in lines}
     points: dict[tuple[str, str], list[LinePoint]] = {key: [] for key in wanted}
+    unreadable: dict[tuple[str, str], int] = {}
     for row in rows:
         key = (str(row["producer_instance_id"]), str(row["producer_output_name"]))
         if key not in wanted or row["decision_time"] is None or row["payload"] is None:
             continue
-        try:
-            value = Decimal(str(row["payload"]))
-        except InvalidOperation:
+        value = output_value(str(row["payload"]))
+        if value is None:
+            unreadable[key] = unreadable.get(key, 0) + 1
             continue
         points[key].append(LinePoint(_utc(row["decision_time"]), value))
     for items in points.values():
         items.sort(key=lambda point: point.at)
-    return points
+    return LineData(points, unreadable)
+
+
+def line_value(line: LineSpec, series: Sequence[LinePoint], bar: ChartBar) -> Decimal | None:
+    """図の足 1 本に描く線の値（先の値を使わない）。
+
+    - 図と同じか短い時間足の線: その足の終わりまでに出た最後の値（ローソク足と同じ時点）。
+    - 図より長い時間足の線（階段）: その足の始めまでに確定した最後の値。長い時間足の足が
+      確定した時点（例: 日足の終わり）から次の確定まで同じ値になり、確定より前の足には
+      その値を描かない。
+    """
+    return value_at(series, bar.start if line.stepped else bar.end, strict=False)
 
 
 # --- 1 つの版の図 ---------------------------------------------------------------------------
@@ -947,7 +1129,8 @@ def build(
     strategy = _strategy_of(manifest)
     series = signal_series(strategy)
     chart_timeframe = _timeframe_of_series(series)
-    lines = price_lines(strategy, chart_timeframe, trial_assignment(manifest, trial))
+    indicators = indicator_lines(strategy, chart_timeframe, trial_assignment(manifest, trial))
+    lines = list(indicators.lines)
 
     trades = read_trades(runs_root, record)
     chosen = [
@@ -956,7 +1139,7 @@ def build(
         if (trade := select_scene(trades, kind)) is not None
     ]
     scenes: list[Scene] = []
-    points: dict[tuple[str, str], list[LinePoint]] = {}
+    data = LineData({}, {})
     chart_bars: Sequence[ChartBar] = []
     if chosen:
         repository = FileSystemResultRepository(root=runs_root)
@@ -990,7 +1173,7 @@ def build(
             ],
         )
         if lines:
-            points = line_points(
+            data = line_points(
                 read_trace(
                     repository,
                     record,
@@ -1038,7 +1221,8 @@ def build(
         bars=chart_bars,
         scenes=scenes,
         lines=lines,
-        points=points,
+        data=data,
+        not_drawn=indicators.not_drawn,
         missing={kind for kind in ("WIN", "LOSS")} - {kind for kind, _ in chosen},
     )
     _write(target, page)
@@ -1125,8 +1309,70 @@ _LINE_CLASSES = ("l0", "l1", "l2", "l3", "l4")
 _GAP_UNITS = 3
 _PLOT_TOP = 36
 _PLOT_HEIGHT = 380
+#: 下の小さな図（価格と目盛りの違う指標。仮置き 33）の高さと間隔。
+_SUB_HEIGHT = 96
+_SUB_GAP = 16
 _AXIS_WIDTH = 78
 _TIME_AXIS = 34
+
+
+def _runs_of(indices: Sequence[int]) -> list[list[int]]:
+    """続いた足の番号のまとまり（線を中略の前後で切る）。"""
+    groups: list[list[int]] = []
+    for index in indices:
+        if groups and index == groups[-1][-1] + 1:
+            groups[-1].append(index)
+        else:
+            groups.append([index])
+    return groups
+
+
+def _line_svg(
+    line: LineSpec,
+    per_bar: Mapping[int, Decimal],
+    shown: Sequence[int],
+    centers: Mapping[int, float],
+    unit: float,
+    y: Callable[[Decimal | float], float],
+    css: str,
+) -> list[str]:
+    """1 本の線の polyline（中略の前後で切る。階段の線は足の幅いっぱいに同じ値）。"""
+    out: list[str] = []
+    for group in _runs_of([index for index in shown if index in per_bar]):
+        coords: list[str] = []
+        for index in group:
+            yy = y(per_bar[index])
+            if line.stepped:
+                coords.append(f"{centers[index] - unit / 2:.1f},{yy:.1f}")
+                coords.append(f"{centers[index] + unit / 2:.1f},{yy:.1f}")
+            else:
+                coords.append(f"{centers[index]:.1f},{yy:.1f}")
+        if len(coords) == 1:
+            coords.append(coords[0])
+        out.append(
+            f"<polyline class='line {css}{' stepped' if line.stepped else ''}' "
+            f"data-line='{_esc(line.instance_id)}.{_esc(line.output_name)}' "
+            f"points='{' '.join(coords)}' data-panel='{line.panel}'>"
+            f"<title>{_esc(line.label)}</title></polyline>"
+        )
+    return out
+
+
+def _range(values: Sequence[Decimal]) -> tuple[float, float]:
+    low, high = float(min(values)), float(max(values))
+    pad = (high - low) * 0.06 or max(abs(high) * 0.001, 1e-6)
+    return low - pad, high + pad
+
+
+def _scaler(
+    low: float, high: float, top: float, height: float
+) -> Callable[[Decimal | float], float]:
+    """値 → 縦の位置（`top` から `height` の幅に `low`〜`high` を当てる）。"""
+
+    def scale(value: Decimal | float) -> float:
+        return top + (high - float(value)) / (high - low) * height
+
+    return scale
 
 
 def _scene_svg(
@@ -1144,7 +1390,17 @@ def _scene_svg(
     units = sum(_GAP_UNITS if slot.bar is None else 1 for slot in slots)
     unit = max(3.0, min(12.0, 900.0 / units))
     width = units * unit + _AXIS_WIDTH + 12
-    height = _PLOT_TOP + _PLOT_HEIGHT + _TIME_AXIS
+    lower = [line for line in lines if line.panel == PANEL_LOWER]
+    sub_tops = [
+        _PLOT_TOP + _PLOT_HEIGHT + _SUB_GAP + number * (_SUB_HEIGHT + _SUB_GAP)
+        for number in range(len(lower))
+    ]
+    bottom = sub_tops[-1] + _SUB_HEIGHT if sub_tops else _PLOT_TOP + _PLOT_HEIGHT
+    height = bottom + _TIME_AXIS
+    css_of = {
+        (line.instance_id, line.output_name): _LINE_CLASSES[number % len(_LINE_CLASSES)]
+        for number, line in enumerate(lines)
+    }
 
     # 横の位置（足の番号 → 区画の中心）。
     centers: dict[int, float] = {}
@@ -1161,20 +1417,22 @@ def _scene_svg(
 
     shown = [slot.bar for slot in slots if slot.bar is not None]
     held = [index for index in shown if entry <= index <= exit_]
+    line_values: dict[tuple[str, str], dict[int, Decimal]] = {}
+    for line in lines:
+        key = (line.instance_id, line.output_name)
+        series = points.get(key, ())
+        line_values[key] = {
+            index: value
+            for index in shown
+            if (value := line_value(line, series, bars[index])) is not None
+        }
     values: list[Decimal] = []
     for index in shown:
         values.extend((bars[index].high, bars[index].low))
     values.extend((trade.entry_price, trade.exit_price))
-    line_values: dict[tuple[str, str], dict[int, Decimal]] = {}
     for line in lines:
-        key = (line.instance_id, line.output_name)
-        per_bar: dict[int, Decimal] = {}
-        for index in shown:
-            value = value_at(points.get(key, ()), bars[index].end, strict=False)
-            if value is not None:
-                per_bar[index] = value
-        line_values[key] = per_bar
-        values.extend(per_bar.values())
+        if line.panel == PANEL_PRICE:
+            values.extend(line_values[(line.instance_id, line.output_name)].values())
     stop_values = {
         index: value
         for index in held
@@ -1187,12 +1445,8 @@ def _scene_svg(
     }
     values.extend(stop_values.values())
     values.extend(tp_values.values())
-    low, high = float(min(values)), float(max(values))
-    pad = (high - low) * 0.06 or max(abs(high) * 0.001, 1e-6)
-    low, high = low - pad, high + pad
-
-    def y(value: Decimal | float) -> float:
-        return _PLOT_TOP + (high - float(value)) / (high - low) * _PLOT_HEIGHT
+    low, high = _range(values)
+    y = _scaler(low, high, _PLOT_TOP, _PLOT_HEIGHT)
 
     out: list[str] = [
         f"<svg class='chart' viewBox='0 0 {width:.0f} {height}' role='img' "
@@ -1218,7 +1472,7 @@ def _scene_svg(
             f"<text class='axis' x='{plot_right + 8:.1f}' y='{yy + 4:.1f}'>"
             f"{tick:.{digits}f}</text>"
         )
-    # 時刻の目盛り（下側。UTC）。
+    # 時刻の目盛り（いちばん下。UTC）。
     label_every = max(1, len(shown) // 6)
     daily = _timeframe_minutes(timeframe) >= 1440
     for position, index in enumerate(shown):
@@ -1228,10 +1482,10 @@ def _scene_svg(
         text = moment.strftime("%Y-%m-%d") if daily else moment.strftime("%m-%d %H:%M")
         anchor = "start" if position == 0 else "middle"
         out.append(
-            f"<text class='axis' x='{centers[index]:.1f}' y='{_PLOT_TOP + _PLOT_HEIGHT + 22}' "
+            f"<text class='axis' x='{centers[index]:.1f}' y='{bottom + 22}' "
             f"text-anchor='{anchor}'>{_esc(text)}</text>"
         )
-    # 中略。
+    # 中略（下の小さな図まで縦の破線を通す）。
     for left, right, slot in gaps:
         middle = (left + right) / 2
         detail = (
@@ -1243,8 +1497,8 @@ def _scene_svg(
         out.append(
             f"<g class='gap'><title>{_esc(detail)}</title>"
             f"<line x1='{left + 1:.1f}' x2='{left + 1:.1f}' y1='{_PLOT_TOP}' "
-            f"y2='{_PLOT_TOP + _PLOT_HEIGHT}'/><line x1='{right - 1:.1f}' x2='{right - 1:.1f}' "
-            f"y1='{_PLOT_TOP}' y2='{_PLOT_TOP + _PLOT_HEIGHT}'/>"
+            f"y2='{bottom}'/><line x1='{right - 1:.1f}' x2='{right - 1:.1f}' "
+            f"y1='{_PLOT_TOP}' y2='{bottom}'/>"
             f"<text x='{middle:.1f}' y='{_PLOT_TOP + _PLOT_HEIGHT / 2:.1f}' text-anchor='middle' "
             f"transform='rotate(-90 {middle:.1f} {_PLOT_TOP + _PLOT_HEIGHT / 2:.1f})'>"
             f"中略 {slot.omitted} 本</text></g>"
@@ -1255,47 +1509,23 @@ def _scene_svg(
         bar = bars[index]
         cx = centers[index]
         tone = "up" if bar.close >= bar.open else "down"
-        top, bottom = y(max(bar.open, bar.close)), y(min(bar.open, bar.close))
+        top, bottom_ = y(max(bar.open, bar.close)), y(min(bar.open, bar.close))
         out.append(
             f"<g class='candle {tone}'><title>{_esc(_time_text(bar.start))} 始 {bar.open} 高 "
             f"{bar.high} 安 {bar.low} 終 {bar.close}</title>"
             f"<line x1='{cx:.1f}' x2='{cx:.1f}' y1='{y(bar.high):.1f}' y2='{y(bar.low):.1f}'/>"
             f"<rect x='{cx - body / 2:.1f}' y='{top:.1f}' width='{body:.1f}' "
-            f"height='{max(1.0, bottom - top):.1f}'/></g>"
+            f"height='{max(1.0, bottom_ - top):.1f}'/></g>"
         )
-
-    # 線（中略の前後で切る）。
-    def runs_of(indices_: Sequence[int]) -> list[list[int]]:
-        groups: list[list[int]] = []
-        for index in indices_:
-            if groups and index == groups[-1][-1] + 1:
-                groups[-1].append(index)
-            else:
-                groups.append([index])
-        return groups
-
-    for number, line in enumerate(lines):
-        per_bar = line_values[(line.instance_id, line.output_name)]
-        css = _LINE_CLASSES[number % len(_LINE_CLASSES)]
-        for group in runs_of([index for index in shown if index in per_bar]):
-            coords: list[str] = []
-            for index in group:
-                yy = y(per_bar[index])
-                if line.stepped:
-                    coords.append(f"{centers[index] - unit / 2:.1f},{yy:.1f}")
-                    coords.append(f"{centers[index] + unit / 2:.1f},{yy:.1f}")
-                else:
-                    coords.append(f"{centers[index]:.1f},{yy:.1f}")
-            if len(coords) == 1:
-                coords.append(coords[0])
-            out.append(
-                f"<polyline class='line {css}{' stepped' if line.stepped else ''}' "
-                f"data-line='{_esc(line.instance_id)}.{_esc(line.output_name)}' "
-                f"points='{' '.join(coords)}'><title>{_esc(line.label)}</title></polyline>"
-            )
+    # 価格の図に重ねる線。
+    for line in lines:
+        if line.panel != PANEL_PRICE:
+            continue
+        key = (line.instance_id, line.output_name)
+        out.extend(_line_svg(line, line_values[key], shown, centers, unit, y, css_of[key]))
     # 損切り・利確（保有中の足だけ。段の線）。
     for css, label, per_bar in (("stop", "損切り", stop_values), ("tp", "利確", tp_values)):
-        for group in runs_of([index for index in held if index in per_bar]):
+        for group in _runs_of([index for index in held if index in per_bar]):
             coords = []
             for index in group:
                 yy = y(per_bar[index])
@@ -1333,6 +1563,29 @@ def _scene_svg(
             f"<text x='{tail_x + offset * 4:.1f}' y='{yy + 4:.1f}' text-anchor='{anchor}'>"
             f"{_esc(label)}</text></g>"
         )
+    # 下の小さな図（価格と目盛りの違う指標。1 本に 1 つ、それぞれの目盛り。仮置き 33）。
+    for line, sub_top in zip(lower, sub_tops, strict=True):
+        key = (line.instance_id, line.output_name)
+        per_bar = line_values[key]
+        sub_low, sub_high = _range(list(per_bar.values()))
+        sub_y = _scaler(sub_low, sub_high, sub_top, _SUB_HEIGHT)
+
+        out.append(
+            f"<g class='sub' data-sub='{_esc(line.instance_id)}.{_esc(line.output_name)}'>"
+            f"<rect class='plot' x='0' y='{sub_top - 4}' width='{plot_right + 6:.1f}' "
+            f"height='{_SUB_HEIGHT + 8}'/>"
+        )
+        for step in range(3):
+            tick = sub_low + (sub_high - sub_low) * step / 2
+            yy = sub_y(tick)
+            out.append(
+                f"<line class='grid' x1='0' x2='{plot_right:.1f}' y1='{yy:.1f}' y2='{yy:.1f}'/>"
+                f"<text class='axis' x='{plot_right + 8:.1f}' y='{yy + 4:.1f}'>"
+                f"{tick:.{digits}f}</text>"
+            )
+        out.append(f"<text class='sub-label' x='8' y='{sub_top + 12}'>{_esc(line.label)}</text>")
+        out.extend(_line_svg(line, per_bar, shown, centers, unit, sub_y, css_of[key]))
+        out.append("</g>")
     out.append("</svg>")
     return "".join(out)
 
@@ -1372,9 +1625,10 @@ def _scene_html(
     bars: Sequence[ChartBar],
     scene: Scene,
     lines: Sequence[LineSpec],
-    points: Mapping[tuple[str, str], Sequence[LinePoint]],
+    data: LineData,
     timeframe: str,
 ) -> str:
+    points = data.points
     trade = scene.trade
     notes = list(scene.notes)
     entry = bar_containing(bars, trade.entry_at)
@@ -1426,12 +1680,20 @@ def _scene_html(
     shown = [index for lo, hi in window.segments for index in range(lo, hi + 1)]
     visible: list[LineSpec] = []
     for line in lines:
-        series = points.get((line.instance_id, line.output_name), ())
-        if any(value_at(series, bars[index].end, strict=False) is not None for index in shown):
+        key = (line.instance_id, line.output_name)
+        series = points.get(key, ())
+        if any(line_value(line, series, bars[index]) is not None for index in shown):
             visible.append(line)
+        elif data.unreadable.get(key) and not series:
+            notes.append(f"{line.label} は、記録の出力を数として読めないので描かない。")
         else:
             notes.append(f"{line.label} は、この窓の中に記録の出力が無いので描かない。")
     lines = visible
+    if any(line.stepped for line in lines):
+        notes.append(
+            "階段の線は図より長い時間足の指標。その足が確定した時点から次の確定まで同じ値で、"
+            "確定より前の足には描かない（先の値を使わない）。"
+        )
     svg = _scene_svg(bars, window, scene, (signal, entry, exit_), lines, points, timeframe)
     legend = [
         "<li><span class='sw candle-sw'></span>"
@@ -1440,7 +1702,10 @@ def _scene_html(
     for number, line in enumerate(lines):
         css = _LINE_CLASSES[number % len(_LINE_CLASSES)]
         shape = "階段の線" if line.stepped else "線"
-        legend.append(f"<li><span class='sw {css}'></span>{_esc(line.label)}（{shape}）</li>")
+        place = "、下の図" if line.panel == PANEL_LOWER else ""
+        legend.append(
+            f"<li><span class='sw {css}'></span>{_esc(line.label)}（{shape}{place}）</li>"
+        )
     legend.append("<li><span class='sw stop'></span>損切りの水準</li>")
     legend.append("<li><span class='sw tp'></span>利確の水準</li>")
     legend.append("<li><span class='sw signal'></span>矢印: 合図・Entry・Exit</li>")
@@ -1471,12 +1736,18 @@ def rule_html(rule: RuleText, version: int) -> str:
         parts.append(f"<p class='missing'>規則の文が無い: {_esc(rule.reason)}。</p>")
         parts.append(f"<p class='provisional'>{_esc(RULE_MISSING_NOTE)}</p>")
     else:
-        parts.append(f"<p class='rule-text'>{_esc(rule.text)}</p>")
+        shown_text = arabic_timeframe_names(rule.text)
+        parts.append(f"<p class='rule-text'>{_esc(shown_text)}</p>")
         parts.append(f"<p class='provisional'>{_esc(RULE_PROVISIONAL_NOTE)}</p>")
+        converted = (
+            "足の名前の漢数字は算用数字に直して出した（カードのファイルは変えていない）。"
+            if shown_text != rule.text
+            else ""
+        )
         parts.append(
             f"<p class='source'>出どころ: カード <code>{_esc(rule.card_id)}</code>"
             f"（<code>{_esc(HYPOTHESES_DIR)}/{_esc(rule.place)}/</code>）の規則の文"
-            "（<code>rule</code>）。</p>"
+            f"（<code>rule</code>）。{converted}</p>"
         )
         if version > 1:
             parts.append(
@@ -1485,6 +1756,17 @@ def rule_html(rule: RuleText, version: int) -> str:
             )
     parts.append("</section>")
     return "".join(parts)
+
+
+def not_drawn_html(not_drawn: Sequence[str]) -> str:
+    """図に出していない条件の指標の欄（D30 §5.4 の 8）。無ければ空。"""
+    if not not_drawn:
+        return ""
+    items = "".join(f"<li>{_esc(item)}</li>" for item in not_drawn)
+    return (
+        "<section class='not-drawn'><h2>図に出していない条件の指標</h2>"
+        f"<ul class='notes'>{items}</ul></section>"
+    )
 
 
 def render_page(
@@ -1499,7 +1781,8 @@ def render_page(
     bars: Sequence[ChartBar],
     scenes: Sequence[Scene],
     lines: Sequence[LineSpec],
-    points: Mapping[tuple[str, str], Sequence[LinePoint]],
+    data: LineData,
+    not_drawn: Sequence[str],
     missing: set[str],
 ) -> str:
     intro = (
@@ -1507,11 +1790,11 @@ def render_page(
         f"（<code>{_esc(run_id[:12])}</code>…）の取引から 2 場面を選んだ。"
         f"図の時間足は {_esc(timeframe_name(timeframe))}、時刻の目盛りは UTC。金額は出さない。</p>"
     )
-    body = [intro, rule_html(rule, version)]
+    body = [intro, rule_html(rule, version), not_drawn_html(not_drawn)]
     if _missing_text(missing):
         body.append(f"<p class='missing'>{_esc(_missing_text(missing))}</p>")
     for scene in scenes:
-        body.append(_scene_html(bars, scene, lines, points, timeframe))
+        body.append(_scene_html(bars, scene, lines, data, timeframe))
     return _PAGE.replace("__TITLE__", _esc(title)).replace("__BODY__", "".join(body))
 
 
@@ -1607,6 +1890,9 @@ code { background: var(--code); padding: 1px 4px; border-radius: 4px; font-size:
 .provisional { border-left: 3px solid var(--signal); padding: 2px 10px; margin: 6px 0;
   font-size: 13px; }
 .story { margin: 6px 0 10px; padding-left: 22px; }
+.not-drawn { background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
+  padding: 16px; margin: 16px 0; }
+svg .sub-label { fill: var(--muted); font-size: 11px; }
 .story li { margin: 2px 0; }
 .chart-wrap { overflow-x: auto; }
 svg.chart { width: 100%; min-width: 560px; height: auto; display: block; }
