@@ -47,7 +47,13 @@ from odyssey_fx.strategy.catalog.initial import INITIAL_CATALOG
 from odyssey_fx.strategy.catalog.registry import ComponentRegistry
 from tools.cards.sentences import ComponentText, Line, StrategyText, describe_strategy
 from tools.cards.wiring import wiring_svg
-from tools.ops.hypothesis_cards.card import Card, CardFormatError, parse_card, strategy_values
+from tools.ops.hypothesis_cards.card import (
+    CARD_ID_PATTERN,
+    Card,
+    CardFormatError,
+    parse_card,
+    strategy_values,
+)
 from tools.ops.hypothesis_cards.repo import CARD_PLACES, HYPOTHESES_DIR
 
 __all__ = [
@@ -446,6 +452,11 @@ def _one(card_path: Path, out: Path | None, args: argparse.Namespace) -> int:
     return 1 if readback.problems else 0
 
 
+def is_card_file_name(name: str) -> bool:
+    """カードのファイル名（`<カードの識別子>.yaml`）か。終了記録 `<カード>.outcome.yaml` は違う。"""
+    return name.endswith(".yaml") and CARD_ID_PATTERN.fullmatch(name[: -len(".yaml")]) is not None
+
+
 def _all(args: argparse.Namespace) -> int:
     rows: list[IndexRow] = []
     checker = _screen_checker(args.repo_root) if args.check else None
@@ -453,6 +464,10 @@ def _all(args: argparse.Namespace) -> int:
     for place in CARD_PLACES:
         directory = args.repo_root / HYPOTHESES_DIR / place
         for path in sorted(directory.glob("*.yaml")):
+            # カードは `<カードの識別子>.yaml` だけ。`done/` の終了記録 `<カード>.outcome.yaml`
+            # （`queue.outcome_path`）などカードでないファイルは読まない（Codex 1 巡目）。
+            if not is_card_file_name(path.name):
+                continue
             if path.is_symlink() or not path.is_file():
                 continue
             raw = path.read_bytes()

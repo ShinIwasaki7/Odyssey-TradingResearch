@@ -22,6 +22,7 @@ from tools.cards.readback import build, main, rule_numbers
 from tools.cards.sentences import MISSING_MARK, describe_strategy, entry_exit_conditions
 from tools.cards.wiring import wiring_svg
 from tools.ops.hypothesis_cards.card import parse_card
+from tools.ops.hypothesis_cards.queue import outcome_bytes, outcome_path
 
 FAST = "「1 時間足の終値（GBPUSD bid） の指数移動平均（期間 20 本、直近 60 本から計算）」"
 SLOW = "「1 時間足の終値（GBPUSD bid） の指数移動平均（期間 50 本、直近 300 本から計算）」"
@@ -359,6 +360,11 @@ def test_all_writes_every_place_and_an_index(tmp_path: Path, capsys: Any) -> Non
     (places / "queue/h-20261120-dual-ema.yaml").write_bytes(card_bytes(queued))
     done = card_data(mouth="ai", title="old-cross")
     (places / "done/a-20261120-old-cross.yaml").write_bytes(card_bytes(done))
+    # 終了記録はカードではないので読まない（Codex 1 巡目）。
+    outcome = outcome_bytes(
+        "a-20261120-old-cross", reason="X", at="2026-11-21T00:00:00Z", last_version=1
+    )
+    (tmp_path / outcome_path("a-20261120-old-cross")).write_bytes(outcome)
     code = main(["--all", "--repo-root", str(tmp_path), "--runs-root", str(tmp_path)])
     assert code == 0
     out = tmp_path / "runs/viewer/cards"
