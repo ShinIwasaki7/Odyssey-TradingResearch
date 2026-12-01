@@ -34,7 +34,7 @@ def test_runner_tools_cover_uv_and_allowed_programs() -> None:
     assert RUNNER_TOOLS[0] == "uv"
 
 
-def test_launchd_path_puts_tool_dirs_first_without_duplicates() -> None:
+def test_launchd_path_puts_system_dirs_first_without_duplicates() -> None:
     found = {
         "uv": "/usr/local/bin/uv",
         "gh": "/usr/local/bin/gh",
@@ -43,13 +43,15 @@ def test_launchd_path_puts_tool_dirs_first_without_duplicates() -> None:
     }
     path, missing = launchd_path(_which(found))
     assert missing == ()
-    assert path == "/usr/local/bin:/Users/u/.nvm/versions/node/v20/bin:" + SYSTEM
+    # システムの場所が先（人間の決定 2026-12-01）。/usr/bin は 2 度書かない。
+    assert path == SYSTEM + ":/usr/local/bin:/Users/u/.nvm/versions/node/v20/bin"
+    assert path.split(":")[: len(SYSTEM_PATH)] == list(SYSTEM_PATH)
 
 
 def test_launchd_path_reports_missing_tools() -> None:
     path, missing = launchd_path(_which({"uv": "/opt/homebrew/bin/uv", "git": "/usr/bin/git"}))
     assert set(missing) == {"gh", "claude"}
-    assert path == "/opt/homebrew/bin:" + SYSTEM
+    assert path == SYSTEM + ":/opt/homebrew/bin"
 
 
 def test_launchd_path_with_no_tools_is_system_path() -> None:
@@ -58,33 +60,58 @@ def test_launchd_path_with_no_tools_is_system_path() -> None:
     assert set(missing) == set(RUNNER_TOOLS)
 
 
+@pytest.mark.parametrize("relative", ["./gh", "gh", "bin/gh"])
+def test_launchd_path_treats_relative_result_as_missing(relative: str) -> None:
+    found = {tool: f"/t/{tool}" for tool in RUNNER_TOOLS} | {"gh": relative}
+    path, missing = launchd_path(_which(found))
+    assert missing == ("gh",)
+    assert path == SYSTEM + ":/t"
+    assert all(part.startswith("/") for part in path.split(":"))
+
+
 def test_plist_text_is_a_plist_with_path(tmp_path: Path) -> None:
     repo = tmp_path / "repo & <x>"
-    text = plist_text(repo, path="/a/b:" + SYSTEM)
+    text = plist_text(repo, path=SYSTEM + ":/a/b")
     data = plistlib.loads(text.encode())
     assert data["Label"] == LABEL
-    assert data["EnvironmentVariables"] == {"PATH": "/a/b:" + SYSTEM}
+    assert data["EnvironmentVariables"] == {"PATH": SYSTEM + ":/a/b"}
     assert data["ProgramArguments"][:2] == ["/usr/bin/env", "uv"]
     assert data["ProgramArguments"][-1] == str(repo)
     assert data["WorkingDirectory"] == str(repo)
     assert data["StartInterval"] == 300
 
 
-def test_main_writes_plist_and_warns_on_missing_tools(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+def test_plist_text_escapes_special_characters_in_path(tmp_path: Path) -> None:
+    path = SYSTEM + ":/Users/a & b/<bin>"
+    text = plist_text(tmp_path, path=path)
+    assert "&amp;" in text and "&lt;bin&gt;" in text
+    assert plistlib.loads(text.encode())["EnvironmentVariables"]["PATH"] == path
+
+
+@pytest.mark.parametrize(
+    "found",
+    [
+        {"uv": "/usr/local/bin/uv", "git": "/usr/bin/git"},
+        {"uv": "/usr/local/bin/uv", "git": "/usr/bin/git", "gh": "./gh", "claude": "claude"},
+    ],
+)
+def test_main_stops_without_plist_on_missing_tools(
+    found: dict[str, str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
-    found = {"uv": "/usr/local/bin/uv", "git": "/usr/bin/git"}
     monkeypatch.setattr(shutil, "which", _which(found))
-    assert cli.main(["launchd-plist", "--repo", str(tmp_path)]) == 0
+    assert cli.main(["launchd-plist", "--repo", str(tmp_path)]) == 2
     out, err = capsys.readouterr()
-    data = plistlib.loads(out.encode())
-    assert data["EnvironmentVariables"]["PATH"] == "/usr/local/bin:" + SYSTEM
+    assert out == ""
     lines = err.strip().splitlines()
     assert len(lines) == 1
     assert "claude" in lines[0] and "gh" in lines[0]
+    assert "uv" not in lines[0] and "git" not in lines[0]
 
 
-def test_main_is_silent_on_stderr_when_all_tools_found(
+def test_main_writes_plist_and_is_silent_on_stderr_when_all_tools_found(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     found = {tool: f"/t/{tool}" for tool in RUNNER_TOOLS}
@@ -92,4 +119,4 @@ def test_main_is_silent_on_stderr_when_all_tools_found(
     assert cli.main(["launchd-plist", "--repo", str(tmp_path)]) == 0
     out, err = capsys.readouterr()
     assert err == ""
-    assert plistlib.loads(out.encode())["EnvironmentVariables"]["PATH"] == "/t:" + SYSTEM
+    assert plistlib.loads(out.encode())["EnvironmentVariables"]["PATH"] == SYSTEM + ":/t"

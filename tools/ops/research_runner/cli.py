@@ -10,10 +10,11 @@
 - `status`: 全体とカードの状態（段・版・未解除の理由の識別子）を表示する（成績の数値は持たない）。
 - `launchd-plist`: launchd の利用者のエージェントの定義の例を標準出力に書く（登録はしない。
   登録は人間が `launchctl bootstrap` で行う）。launchd の既定の検索の道筋（PATH）には `uv`・`gh`・
-  `claude` が無いので、定義は `EnvironmentVariables` の `PATH` を持つ。値は、定義を出す時点で
-  実行器が呼ぶ道具（`uv` と許可の一覧の `git`・`gh`・`claude`）が見つかるディレクトリを重複なしで
-  並べ、その後に `/usr/bin:/bin:/usr/sbin:/sbin` を付けたもの。見つからない道具があれば、定義は
-  出しつつ、標準エラーにその名前を 1 行書く。
+  `claude` が無いので、定義は `EnvironmentVariables` の `PATH` を持つ。値は、システムの場所
+  `/usr/bin:/bin:/usr/sbin:/sbin` を先に置き、その後に、定義を出す時点で実行器が呼ぶ道具
+  （`uv` と許可の一覧の `git`・`gh`・`claude`）が見つかるディレクトリを重複なしで並べたもの
+  （人間の決定 2026-12-01）。道具のどれかが絶対の場所で見つからなければ、定義を出さずに
+  （標準出力に何も書かずに）、標準エラーにその名前を 1 行書いて終了コード 2 で終わる。
 
 終了コード: 0 = 進めた・走っていた・表示した、2 = 入力・道具の誤り。
 """
@@ -53,7 +54,8 @@ UV: Final = "uv"
 #: 定義の `PATH` に入れる道具: 定義が呼ぶ `uv` と、実行器が起動してよいプログラムの一覧
 #: （`commands.ALLOWED_PROGRAMS`。D25 §4.6 の `git`・`gh`・`claude`）。
 RUNNER_TOOLS: Final = (UV, *sorted(ALLOWED_PROGRAMS))
-#: 道具のディレクトリの後に付ける道筋（macOS の標準のコマンドの置き場）。
+#: 道具のディレクトリより先に置く道筋（macOS の標準のコマンドの置き場。利用者の書き込める
+#: 場所の同名のファイルが `git` などより先に当たらないように。人間の決定 2026-12-01）。
 SYSTEM_PATH: Final = ("/usr/bin", "/bin", "/usr/sbin", "/sbin")
 
 
@@ -88,18 +90,20 @@ def launchd_path(
 ) -> tuple[str, tuple[str, ...]]:
     """定義の `PATH` の値と、見つからなかった道具の名前を返す。
 
-    `RUNNER_TOOLS` の各道具を `which` で探し、見つかったディレクトリを順に重複なしで並べ、
-    その後に `SYSTEM_PATH` を付ける（ディレクトリは symlink を解かずにそのまま使う）。
+    `SYSTEM_PATH` を先に置き、その後に `RUNNER_TOOLS` の各道具を `which` で探して見つかった
+    ディレクトリを順に重複なしで並べる（ディレクトリは symlink を解かずにそのまま使う）。
+    `which` が絶対パスでない結果を返したとき（PATH に `.` や空の要素があるとき）は、見つからない
+    のと同じに扱う（相対の場所は launchd の作業ディレクトリで意味が変わるので定義に入れない）。
     """
     directories: list[str] = []
     missing: list[str] = []
     for tool in RUNNER_TOOLS:
         found = which(tool)
-        if found is None:
+        if found is None or not Path(found).is_absolute():
             missing.append(tool)
             continue
         directories.append(str(Path(found).parent))
-    unique = dict.fromkeys([*directories, *SYSTEM_PATH])
+    unique = dict.fromkeys([*SYSTEM_PATH, *directories])
     return ":".join(unique), tuple(missing)
 
 
@@ -182,9 +186,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         path, missing = launchd_path(shutil.which)
         if missing:
             print(
-                f"道具が見つからない（定義の PATH に入らない）: {', '.join(missing)}",
+                f"道具が絶対の場所で見つからないので定義を出さない: {', '.join(missing)}",
                 file=sys.stderr,
             )
+            return 2
         sys.stdout.write(plist_text(repo, path=path))
         return 0
     exec_worktree = (args.exec_worktree or repo / EXEC_WORKTREE).resolve()
