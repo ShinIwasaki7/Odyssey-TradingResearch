@@ -79,11 +79,13 @@ from odyssey_fx.evaluation.application.ports import (
     TrialLedgerReadFailure,
 )
 from odyssey_fx.evaluation.domain.diagnostics import (
+    SwapFact,
     TradeFact,
     concentration,
     holding_summary,
     reward_summary,
     statistics_summary,
+    swap_summary,
     timing_summary,
     yearly_counts,
 )
@@ -2132,25 +2134,50 @@ def _selection_rows(inputs: _Inputs) -> list[str]:
 def _read_trades(
     root: Path, run_id: RunId, evaluation: ContentDigest
 ) -> tuple[TradeFact, ...] | str:
-    """評価の取引表から診断の入力（入場・決済の時刻と取引損益）を読む（実装 PR の仮置き 59）。"""
+    """評価の取引表から診断の入力（入場・決済の時刻と取引損益）を読む（実装 PR の仮置き 59）。
+
+    swap / rollover を計上した run の取引表（swap の列を持つ。D29 §5.2）からは、スワップの
+    3項目も読む（D29 §5.4 の診断の表示）。計上しない run の取引表は今と同じ3列だけを読む。
+    """
     path = evaluation_directory(root, run_id, RunEvaluationId(evaluation)) / (
         f"{EvaluationTable.TRADES.value}.parquet"
     )
     if path.is_symlink() or not path.is_file():
         return f"取引表（runs/{run_id.hex} の下）が無い"
     try:
-        frame = pl.read_parquet(
-            path, columns=["entry_at_time", "exit_at_time", "trade_profit_amount"]
-        )
+        schema = pl.read_parquet_schema(path)
+        present = [name in schema for name in _SWAP_TRADE_COLUMNS]
+        if any(present) and not all(present):
+            # 計上した run の取引表は swap の列をすべて持つ（D07 §29.3）。一部だけなら壊れている。
+            raise ValueError("the trades table carries only some of the swap columns")
+        modeled = all(present)
+        columns = ["entry_at_time", "exit_at_time", "trade_profit_amount"]
+        if modeled:
+            columns.extend(_SWAP_TRADE_COLUMNS)
+        frame = pl.read_parquet(path, columns=columns)
         return tuple(
             TradeFact(
-                entry_at=UtcTime.parse(str(entry)),
-                exit_at=UtcTime.parse(str(exit_at)),
-                profit=decimal_from_str(str(profit)),
+                entry_at=UtcTime.parse(str(row[0])),
+                exit_at=UtcTime.parse(str(row[1])),
+                profit=decimal_from_str(str(row[2])),
+                swap=SwapFact(
+                    total=decimal_from_str(str(row[3])),
+                    accruals=int(row[4]),
+                    assumed=int(row[5]),
+                )
+                if modeled
+                else None,
             )
-            for entry, exit_at, profit in frame.iter_rows()
+            for row in frame.iter_rows()
         )
-    except (OSError, ValueError, KernelValueError, pl.exceptions.PolarsError) as exc:
+    except (
+        OSError,
+        ValueError,
+        TypeError,
+        ArithmeticError,
+        KernelValueError,
+        pl.exceptions.PolarsError,
+    ) as exc:
         return f"取引表（runs/{run_id.hex} の下）を読めない: {type(exc).__name__}"
 
 
@@ -2192,6 +2219,33 @@ def _optional_fixed(value: Decimal | None) -> str:
 
 def _money_text(value: Decimal) -> str:
     return format(value, "f")
+
+
+#: 取引表のうち、診断が読むスワップの列（D29 §5.2。計上した run の取引表だけが持つ）。
+_SWAP_TRADE_COLUMNS: Final = ("swap_total_amount", "swap_accrual_count", "swap_assumed_count")
+
+
+def _swap_diagnosis_rows(label: str, trades: Sequence[TradeFact]) -> list[list[object]]:
+    """保有期間の行の後に置くスワップの行（D29 §5.4）。
+
+    計上した run の取引が 1 件も無ければ行を出さない（計上しない run の診断は今と同じ）。
+    """
+    summary = swap_summary(trades)
+    if summary is None:
+        return []
+    text = f"{_money_text(summary.total)}・{summary.accruals} 回・{summary.assumed} 回"
+    if summary.unmodeled:
+        text += (
+            f"（計上した run の取引 {summary.modeled} 件だけ。計上しない run の取引"
+            f" {summary.unmodeled} 件を含まない）"
+        )
+    return [
+        [
+            label,
+            "スワップの合計・付与の回数・仮定付きの付与の回数（完了取引。費用の合計には入れない）",
+            text,
+        ]
+    ]
 
 
 def _trade_diagnosis_rows(
@@ -2239,6 +2293,7 @@ def _trade_diagnosis_rows(
             if holding.day_end_crossings is None
             else holding.day_end_crossings,
         ],
+        *_swap_diagnosis_rows(label, trades),
         [
             label,
             "リスクリワード（平均利益 ÷ 平均損失）・勝率",

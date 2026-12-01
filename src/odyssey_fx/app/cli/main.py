@@ -1715,7 +1715,14 @@ def _run_run(args: argparse.Namespace, out: _Writer) -> int:
     out.line(f"完了した取引: {result.trade_count} 件")
     out.line(f"生成した取引機会: {result.opportunity_count} 件")
     out.line(f"解決できなかった足内競合: {result.unresolved_intrabar_count} 件")
-    out.line(f"swap / rollover の計上: {'あり' if result.swap_modeled else 'なし'}（ADR-0029）")
+    out.line(
+        "swap / rollover の計上: "
+        + (
+            summary.swap_modeled_text(None, result.swap_assumed_count)
+            if result.swap_modeled
+            else "なし（ADR-0029）"
+        )
+    )
     summaries = result.summaries
     if summaries is not None:
         out.line("")
@@ -1800,7 +1807,14 @@ def _run_evaluate(args: argparse.Namespace, out: _Writer) -> int:
     out.line(f"結果のダイジェスト（result_digest）: {manifest.result_digest.hex}")
     out.line(
         "swap / rollover の計上: "
-        f"{'あり' if manifest.swap_modeled else 'なし'}（ADR-0029。manifest の必須項目）"
+        + (
+            summary.swap_modeled_text(
+                None if manifest.swap_table_ref is None else manifest.swap_table_ref.version_id,
+                manifest.swap_assumed_count,
+            )
+            if manifest.swap_modeled
+            else "なし（ADR-0029。manifest の必須項目）"
+        )
     )
     if (
         manifest.run_code_digest is not None

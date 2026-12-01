@@ -7,7 +7,9 @@
   上位 3 件を除いた全体の純損益）。
 - 時期の集中（UTC 暦月ごとの件数、最も件数の多い連続 12 か月に入る取引の割合、取引どうしの
   最長の間隔）。
-- 保有期間（最小・中央値・最大、取引日の終わり（NY17）をまたいだ回数）。
+- 保有期間（最小・中央値・最大、取引日の終わり（NY17）をまたいだ回数）。swap / rollover を
+  計上した run の取引では、同じ行の並びにスワップの合計・付与の回数・仮定付きの付与の回数
+  （合計だけ。理由は持たない）を足す（D29 §5.4。表示だけ）。
 - リスクリワード・勝率。
 - 統計の診断: 1 件あたりの平均損益と標準誤差、片側 t 検定の t 値（p 値は出さない）、符号検定
   （勝ちの件数と、勝ち負けが半々という仮説の下で勝ちがその件数以上になる片側の正確な確率）。
@@ -35,24 +37,50 @@ __all__ = [
     "HoldingSummary",
     "RewardSummary",
     "StatisticsSummary",
+    "SwapFact",
+    "SwapSummary",
     "TimingSummary",
     "TradeFact",
     "concentration",
     "holding_summary",
     "reward_summary",
     "statistics_summary",
+    "swap_summary",
     "timing_summary",
     "yearly_counts",
 ]
 
 
 @dataclass(frozen=True, slots=True)
+class SwapFact:
+    """swap / rollover を計上した run の取引 1 件のスワップ（取引の記録の3項目。D29 §5.2）。"""
+
+    total: Decimal
+    accruals: int
+    assumed: int
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.total, Decimal) or not self.total.is_finite():
+            raise KernelValueError("SwapFact.total must be a finite Decimal")
+        for name in ("accruals", "assumed"):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+                raise KernelValueError(f"SwapFact.{name} must be a non-negative int")
+        if self.assumed > self.accruals:
+            raise KernelValueError("SwapFact.assumed cannot exceed accruals (D29 §5.4)")
+
+
+@dataclass(frozen=True, slots=True)
 class TradeFact:
-    """診断の入力の取引 1 件（入場・決済の時刻と取引損益（入場費用込み。D07 §7.3））。"""
+    """診断の入力の取引 1 件（入場・決済の時刻と取引損益（入場費用込み。D07 §7.3））。
+
+    `swap` は swap / rollover を計上した run の取引だけが持つ（計上しない run は `None`）。
+    """
 
     entry_at: UtcTime
     exit_at: UtcTime
     profit: Decimal
+    swap: SwapFact | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.entry_at, UtcTime) or not isinstance(self.exit_at, UtcTime):
@@ -61,6 +89,8 @@ class TradeFact:
             raise KernelValueError("TradeFact.exit_at must not precede entry_at")
         if not isinstance(self.profit, Decimal) or not self.profit.is_finite():
             raise KernelValueError("TradeFact.profit must be a finite Decimal")
+        if self.swap is not None and not isinstance(self.swap, SwapFact):
+            raise KernelValueError("TradeFact.swap must be a SwapFact or None")
 
 
 def _year(moment: UtcTime) -> int:
@@ -189,6 +219,39 @@ def holding_summary(
             1 for trade in trades for end in day_ends if trade.entry_at < end <= trade.exit_at
         )
     return HoldingSummary(spans[0], median, spans[-1], crossings)
+
+
+@dataclass(frozen=True, slots=True)
+class SwapSummary:
+    """スワップの合計・付与の回数・仮定付きの付与の回数（D29 §5.4。表示だけ。感度は出さない）。
+
+    `modeled` は計上した run の取引の件数、`unmodeled` は計上しない run の取引の件数。
+    """
+
+    total: Decimal
+    accruals: int
+    assumed: int
+    modeled: int
+    unmodeled: int
+
+
+def swap_summary(trades: Sequence[TradeFact]) -> SwapSummary | None:
+    """計上した run の取引のスワップを合計する。計上した run の取引が 1 件も無ければ `None`。
+
+    `None` のとき表示は今と同じ（計上しない run の診断に行を足さない。D29 §7.4）。
+    """
+    modeled = [trade.swap for trade in trades if trade.swap is not None]
+    if not modeled:
+        return None
+    with localcontext(kernel_context()):
+        total = sum((item.total for item in modeled), decimal_from_int(0))
+    return SwapSummary(
+        total=total,
+        accruals=sum(item.accruals for item in modeled),
+        assumed=sum(item.assumed for item in modeled),
+        modeled=len(modeled),
+        unmodeled=len(trades) - len(modeled),
+    )
 
 
 @dataclass(frozen=True, slots=True)

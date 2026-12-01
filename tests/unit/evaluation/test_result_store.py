@@ -29,7 +29,11 @@ from odyssey_fx.evaluation.adapters.fs_store import (
     run_directory,
 )
 from odyssey_fx.evaluation.application.evaluate_run import COLUMN_SPECS, EvaluateRun
-from odyssey_fx.evaluation.application.manifest import METRIC_SET_VERSION, EvaluationTable
+from odyssey_fx.evaluation.application.manifest import (
+    METRIC_SET_VERSION,
+    TRADE_SWAP_COLUMNS,
+    EvaluationTable,
+)
 from odyssey_fx.evaluation.application.ports import (
     ColumnValueKind,
     ManifestReadFailure,
@@ -238,7 +242,14 @@ def test_every_evaluation_table_keeps_its_columns_when_empty(tmp_path: Path) -> 
         (EvaluationTable.CONSISTENCY_CHECKS, ConsistencyCheckResult),
     ):
         frame = pl.read_parquet(directory / f"{table.value}.parquet")
-        assert list(frame.columns) == list(column_names(row_type)), table
+        # 計上しない run の取引表は swap の列を持たない今までの形（D29 §7.4。D07 §29）。
+        expected = [
+            name
+            for name in column_names(row_type)
+            if table is not EvaluationTable.TRADES or name not in TRADE_SWAP_COLUMNS
+        ]
+        assert list(frame.columns) == expected, table
+        assert not any(name.startswith("swap_") for name in frame.columns), table
     # 検査の表だけは行が入る（失敗を成果物だけで説明できるようにするため）。
     assert pl.read_parquet(directory / "CONSISTENCY_CHECKS.parquet").height > 0
     assert pl.read_parquet(directory / "METRICS.parquet").height == 0
