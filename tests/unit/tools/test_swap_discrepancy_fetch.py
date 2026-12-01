@@ -5,7 +5,9 @@ HTTP は偽物の `transport` だけで、どこにも接続しない（仮置�
 
 from __future__ import annotations
 
+import http.client
 import json
+import urllib.request
 from pathlib import Path
 from typing import Any
 
@@ -229,3 +231,42 @@ def test_u8_the_fetch_record_has_hashes_counts_and_attribution_but_no_values(
     assert "BIS" in manifest["attribution"]
     assert manifest["request"]["go"] == GO
     assert manifest["out_of_range_rows"] is False
+
+
+def test_u5_a_transport_that_raises_is_recorded_and_blocks_a_resend(tmp_path: Path) -> None:
+    """送る前に「送ろうとした」記録を書くので、途中で止まっても再送は `--refetch` が要る。"""
+    ws = workspace(tmp_path)
+
+    def broken(url: str, headers: Any, timeout: float) -> HttpResult:
+        raise http.client.IncompleteRead(RATE_MARKER.encode())
+
+    assert _fetch(ws, broken) == 1  # type: ignore[arg-type]
+    record_dir = ws.layout.bis_record_dir("2026-12-02")
+    names = sorted(p.name for p in record_dir.iterdir())
+    assert [n.split("_")[0] for n in names] == ["attempt", "failed"]
+    assert RATE_MARKER not in "".join(p.read_text(encoding="utf-8") for p in record_dir.iterdir())
+    again = ok(bis_csv())
+    assert _fetch(ws, again) == 2
+    assert again.calls == []
+
+
+def test_https_get_turns_a_cut_response_into_a_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    class _Response:
+        status = 200
+
+        def __enter__(self) -> _Response:
+            return self
+
+        def __exit__(self, *_args: object) -> None:
+            return None
+
+        def read(self) -> bytes:
+            raise http.client.IncompleteRead(RATE_MARKER.encode())
+
+    class _Opener:
+        def open(self, *_args: object, **_kwargs: object) -> _Response:
+            return _Response()
+
+    monkeypatch.setattr(urllib.request, "build_opener", lambda *_a: _Opener())
+    result = https_get("https://example.invalid/x", {}, 1.0)
+    assert (result.status, result.body, result.error) == (None, None, "IncompleteRead")

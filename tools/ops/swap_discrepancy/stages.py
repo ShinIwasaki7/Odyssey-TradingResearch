@@ -61,6 +61,7 @@ PricesFor = Callable[[Mapping[date, UtcTime]], Mapping[tuple[str, date], Decimal
 
 BIS_FETCH_SCHEMA: Final = "odyssey.swap_discrepancy.bis_fetch.v1"
 BIS_FAILURE_SCHEMA: Final = "odyssey.swap_discrepancy.bis_fetch_failure.v1"
+BIS_ATTEMPT_SCHEMA: Final = "odyssey.swap_discrepancy.bis_fetch_attempt.v1"
 TFX_RECEIVE_SCHEMA: Final = "odyssey.swap_discrepancy.tfx_receive.v1"
 INPUT_SCHEMA: Final = "odyssey.swap_discrepancy.input.v1"
 MEASURE_SCHEMA: Final = "odyssey.swap_discrepancy.measure.v1"
@@ -106,7 +107,7 @@ def _existing_bis_records(layout: Layout) -> list[Path]:
     return sorted(
         path
         for path in root.glob("bis_cbpol_fetch_*/*.json")
-        if path.name == "manifest.json" or path.name.startswith("failed_")
+        if path.name == "manifest.json" or path.name.startswith(("failed_", "attempt_"))
     )
 
 
@@ -151,9 +152,20 @@ def fetch_bis(
         return 2
 
     sent_at = _utc_text(now)
-    result = transport(
-        url, {"User-Agent": USER_AGENT, "Accept": "text/csv"}, float(config.bis.timeout_seconds)
-    )
+    stamp = f"{now.astimezone(UTC):%Y%m%dT%H%M%SZ}"
+    # 送る前に「送ろうとした」記録を書く。送った後に何が起きても（途中の切断・道具の停止）、
+    # この記録が残るので、次の実行は `--refetch`（人間の新しい go）なしでは送らない
+    # （1 回だけ。D29 §6.3.4）。
+    attempt = {"schema": BIS_ATTEMPT_SCHEMA, "url": url, "sent_at_utc": sent_at, "go": go}
+    write_once(record_dir / f"attempt_{stamp}.json", json_bytes(attempt))
+    try:
+        result = transport(
+            url,
+            {"User-Agent": USER_AGENT, "Accept": "text/csv"},
+            float(config.bis.timeout_seconds),
+        )
+    except Exception as exc:  # noqa: BLE001 - どの失敗も応答の中身を書かずに記録して止める
+        result = HttpResult(status=None, body=None, error=type(exc).__name__)
     base: dict[str, Any] = {
         "url": url,
         "sent_at_utc": sent_at,
@@ -167,7 +179,7 @@ def fetch_bis(
             "error": result.error or "HTTP_STATUS",
             "note": "応答の中身は書いていない。自動の再試行はしない（D29 仮置き 62）",
         }
-        path = record_dir / f"failed_{now.astimezone(UTC):%Y%m%dT%H%M%SZ}.json"
+        path = record_dir / f"failed_{stamp}.json"
         write_once(path, json_bytes(failure))
         out(
             f"BIS の取得に失敗（状態 {result.status}、{failure['error']}）。記録: "
@@ -188,7 +200,7 @@ def fetch_bis(
                 "設定の bis.columns.date を直し、取り直しは人間の新しい go の下で（D29 仮置き 62）"
             ),
         }
-        path = record_dir / f"failed_{now.astimezone(UTC):%Y%m%dT%H%M%SZ}.json"
+        path = record_dir / f"failed_{stamp}.json"
         write_once(path, json_bytes(failure))
         out(
             f"BIS の応答の見出しに日付の列 {config.bis.date_column!r} が無い（列: "

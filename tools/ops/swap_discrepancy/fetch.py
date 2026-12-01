@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+import http.client
 import urllib.error
 import urllib.request
 from collections.abc import Mapping
@@ -46,5 +47,6 @@ def https_get(url: str, headers: Mapping[str, str], timeout: float) -> HttpResul
             return HttpResult(status=int(response.status), body=response.read(), error=None)
     except urllib.error.HTTPError as exc:
         return HttpResult(status=int(exc.code), body=None, error="HTTP_ERROR")
-    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+    except (urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError) as exc:
+        # 応答の途中の切断（`IncompleteRead` など）も、本文を持たない失敗として返す
         return HttpResult(status=None, body=None, error=type(exc).__name__)
