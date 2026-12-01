@@ -118,6 +118,10 @@ from tools.ops.research_runner.resources import (
 )
 from tools.ops.research_runner.runs import MODE_ARGUMENT, move_attempt, read_run
 from tools.ops.research_runner.state import (
+    FAIL_CI,
+    FAIL_LEDGER,
+    FAIL_PREREG,
+    FAIL_RUN,
     CardPhase,
     CardState,
     GlobalState,
@@ -171,11 +175,6 @@ JST: Final = ZoneInfo("Asia/Tokyo")
 RUNNER_BY: Final = "research_runner"
 #: 最終検証の終了コード（D09 §9.10.6）: 状態 A（消費の行が無い）、B（ロックが残る）、C（消費の後）。
 FINAL_STATE_A: Final = frozenset({2, 7, 8})
-#: 失敗の種類（D25 §4.6 の `SAME_FAILURE_TWICE`）。
-FAIL_PREREG: Final = "prereg"
-FAIL_RUN: Final = "run"
-FAIL_LEDGER: Final = "ledger"
-FAIL_CI: Final = "ci"
 _MAX_RSS: Final = re.compile(r"([0-9]+)\s+maximum resident set size")
 _TERMINAL: Final = frozenset({CardPhase.C14.name})
 #: カードの作業役の役と、その終わりを見る段（`_worker` を呼ぶ段。D25 §5.1 の表）。
@@ -563,7 +562,9 @@ class Runner:
             self._stop_global(ctx, "SAME_FAILURE_TWICE", kind)
 
     def _clear_failure(self, ctx: _Context, kind: str) -> None:
-        ctx.state.failure_streaks[kind] = 0
+        """その種類の処理が成功した: 0 に戻す（`ci` なら落ちた PR の並びも空にする。D32 の
+        仮置き 12 の (ii)）。"""
+        ctx.state.clear_failures((kind,))
 
     # --- 関所 2 の答え ----------------------------------------------------------------------
 
@@ -605,7 +606,9 @@ class Runner:
         if action is Action.KEEP:
             return False
         if action is Action.RESET_FAILURES:
-            ctx.state.failure_streaks = {}
+            # 失敗の連続の数を全部 0 に戻し、落ちた発想役のカードの PR の並びも空にする（D25 §4.7、
+            # D32 の仮置き 12）。
+            ctx.state.clear_failures()
         elif action is Action.RESET_REJECTS:
             ctx.state.reject_streak = 0
         elif action is Action.RECHECK_DISK:
@@ -3212,7 +3215,16 @@ class Runner:
         ctx.state.cards_sending = None
 
     def _cards_pr(self, ctx: _Context) -> None:
+        """発想役のカードの定型 PR の段（D25 §5.3 の 5、D32 の決定 7・仮置き 12・24）。
+
+        1 歩の中の順（D32 §4.5）: (1) 落ちたと数えた PR の並びの各 PR を読み、どれかが（実行器の
+        外で）merge されていれば `ci` を 0 に戻して並びを空にする。(2) その後に、いま追っている PR
+        の結果を当てる。(1) を先にするのは、古い PR の merge（以前の成功）で、同じ 1 歩に起きた
+        新しい失敗を消さないため。並びの PR を読めなければ（道具の失敗）、(2) も当てずに次の 1 歩で
+        やり直す（順を崩さない）。全体の停止の間も当てる（止まりは外さない。外すのは人間の答え）。
+        """
         self._flush_cards(ctx)
+        self._failed_cards_prs(ctx)
         pull = ctx.state.cards_pr
         if pull is None:
             return
@@ -3223,10 +3235,26 @@ class Runner:
             self._clear_failure(ctx, FAIL_CI)
         elif status.state is PrState.CLOSED or status.checks is Checks.FAIL:
             # カードは待ち行列に入らない。失敗の種類 CI_FAILED として数える（D25 §5.3 の 5）。
+            # 番号は並びに残し、次の PR を作っても捨てない（D32 の決定 7。後で開き直されて
+            # merge されうる）。手放す・数える・並びに足すは同じ保存に入る（2 度は数えない）。
             if status.state is PrState.OPEN:
                 self.ports.github.close_pr(number)
             ctx.state.cards_pr = None
+            if number not in ctx.state.ci_failed_cards_prs:
+                ctx.state.ci_failed_cards_prs.append(number)
             self._count_failure(ctx, FAIL_CI)
+
+    def _failed_cards_prs(self, ctx: _Context) -> None:
+        """落ちたと数えた発想役のカードの PR のどれかが後で merge されていれば、`ci` を 0 に戻し、
+        並びを空にする（D32 の決定 7、仮置き 12 の (i)）。閉じられたまま・開いたままなら残す。"""
+        for number in list(ctx.state.ci_failed_cards_prs):
+            if self._pr_status(ctx, number).state is PrState.MERGED:
+                self._clear_failure(ctx, FAIL_CI)
+                ctx.notes.append(
+                    f"落ちたと数えた発想役のカードの PR #{number} が merge された: "
+                    "CI の落ちの連続の数を 0 に戻した"
+                )
+                return
 
     # --- 週の要約・4 週の報告（D25 §7・§4.8） -----------------------------------------------------
 
