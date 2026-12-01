@@ -97,6 +97,8 @@ from odyssey_fx.evaluation.application.manifest import (
     EvaluationManifest,
     EvaluationTable,
     RunEvaluationId,
+    evaluation_row_columns,
+    evaluation_table_columns,
 )
 from odyssey_fx.evaluation.application.ports import (
     ColumnValueKind,
@@ -1696,8 +1698,9 @@ class FileSystemResultRepository:
         )
         for table in EvaluationTable:
             row_type = _EVALUATION_ROW_TYPES[table]
-            declared = column_names(row_type)
-            flattened = [flatten_row(row) for row in rows.get(table, ())]
+            # 計上しない run の取引表は swap の列を持たない今までの形（D29 §7.4、D07 §29）。
+            declared = evaluation_table_columns(table, row_type, swap_modeled=manifest.swap_modeled)
+            flattened = [evaluation_row_columns(row) for row in rows.get(table, ())]
             values = _columns(flattened, declared)
             kinds = column_kinds(row_type)
             frame = pl.DataFrame(
@@ -1750,6 +1753,9 @@ def _evaluation_payload(manifest: EvaluationManifest) -> dict[str, Any]:
         "run_status": None if manifest.run_status is None else manifest.run_status.value,
         "run_failure_reason": None if reason is None else reason.code.value,
         "swap_modeled": manifest.swap_modeled,
+        # 計上した run だけが持つ2項目（D29 §5.4・§5.5）。計上しない run はキーを書かない
+        # （今までの評価 manifest と同じバイト列。D29 §7.4）。
+        **_swap_payload(manifest),
         "status": manifest.status.value,
         "fatal_failure_count": manifest.fatal_failure_count,
         "warning_failure_count": manifest.warning_failure_count,
@@ -1758,6 +1764,19 @@ def _evaluation_payload(manifest: EvaluationManifest) -> dict[str, Any]:
         "time_rule_table_ref": None
         if manifest.time_rule_table_ref is None
         else dict(manifest.time_rule_table_ref.payload()),
+    }
+
+
+def _swap_payload(manifest: EvaluationManifest) -> dict[str, Any]:
+    """評価 manifest の swap の2項目（計上した run だけ。D29 §5.4・§5.5、D07 §29）。"""
+    if not manifest.swap_modeled:
+        return {}
+    ref = manifest.swap_table_ref
+    return {
+        "swap_table_ref": None
+        if ref is None
+        else {"version_id": ref.version_id, "research_part_digest": ref.research_part_digest},
+        "swap_assumed_count": manifest.swap_assumed_count,
     }
 
 

@@ -193,6 +193,8 @@ def test_the_entry_cost_caveat_is_gone_in_metric_set_two() -> None:
     """指標集合 v2 は入場費用を含めるので、注記 `ENTRY_COST_EXCLUDED` を列挙から外した（§7.3）。"""
     assert [item.value for item in MetricCaveat] == [
         "SWAP_NOT_MODELED",
+        # D29 §5.3（実装 PR 4）: 計上した run だけに付く。計上しない run には付かない。
+        "SWAP_ASSUMED_PERIOD",
         "PRICE_EMBEDDED_COST",
         "OPEN_POSITION_EXCLUDED",
         "UNRESOLVED_INTRABAR_PRESENT",
