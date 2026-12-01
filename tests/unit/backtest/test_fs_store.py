@@ -28,6 +28,7 @@ from odyssey_fx.backtest.trace.recorder import (
     flatten_row,
     table_column_kinds,
     table_columns,
+    trace_tables_for,
 )
 from odyssey_fx.common.errors import KernelValueError
 from odyssey_fx.common.ids import (
@@ -169,7 +170,7 @@ def _write(root: Path) -> tuple[RunOutput, Path]:
         run_interval=RUN_INTERVAL,
     )
     sink = FileSystemTraceSink(root=root, run_id=output.result.run_id)
-    for table in TraceTable:
+    for table in trace_tables_for(swap_modeled=False):
         sink.write(table, _rows(output, table))
     FileSystemResultWriter(root=root).write(output.result, output.manifest)
     return output, run_directory(root, output.result.run_id)
@@ -184,7 +185,9 @@ def test_all_twenty_two_tables_are_written(tmp_path: Path) -> None:
     _, directory = _write(tmp_path)
 
     written = sorted(path.name for path in directory.glob("*.parquet"))
-    assert written == sorted(f"{table.value}.parquet" for table in TraceTable)
+    assert written == sorted(
+        f"{table.value}.parquet" for table in trace_tables_for(swap_modeled=False)
+    )
     assert len(written) == 22
 
 
@@ -240,7 +243,9 @@ def test_the_result_names_all_the_tables(tmp_path: Path) -> None:
     _, directory = _write(tmp_path)
 
     result = json.loads((directory / "result.json").read_text(encoding="utf-8"))
-    assert set(result["trace_tables"]) == {table.value for table in TraceTable}
+    assert set(result["trace_tables"]) == {
+        table.value for table in trace_tables_for(swap_modeled=False)
+    }
     assert result["status"] == "COMPLETED"
     assert result["trade_count"] == 1
     assert result["unresolved_intrabar_count"] == 1
@@ -264,7 +269,7 @@ def test_every_row_carries_the_run_id(tmp_path: Path) -> None:
     """
     output, directory = _write(tmp_path)
 
-    for table in TraceTable:
+    for table in trace_tables_for(swap_modeled=False):
         frame = pl.read_parquet(directory / f"{table.value}.parquet")
         assert frame.columns[0] == "run_id", table.value
         assert set(frame.columns) == set(table_columns(table)), table.value
@@ -296,7 +301,7 @@ def test_the_declared_columns_match_the_real_rows(tmp_path: Path) -> None:
     """
     output, _ = _write(tmp_path)
 
-    for table in TraceTable:
+    for table in trace_tables_for(swap_modeled=False):
         if table in (TraceTable.RESUMPTIONS, TraceTable.HISTORY_RESETS):
             # MT5 経路の run だけが行を持つ（列は正本の型から決まる。D06 §18.10）。
             continue
@@ -315,10 +320,10 @@ def test_an_empty_table_keeps_the_same_column_types(tmp_path: Path) -> None:
     _, directory = _write(tmp_path)
     empty_root = tmp_path / "empty"
     sink = FileSystemTraceSink(root=empty_root, run_id="RUN")
-    for table in TraceTable:
+    for table in trace_tables_for(swap_modeled=False):
         sink.write(table, ())
 
-    for table in TraceTable:
+    for table in trace_tables_for(swap_modeled=False):
         populated = pl.read_parquet(directory / f"{table.value}.parquet")
         empty = pl.read_parquet(run_directory(empty_root, "RUN") / f"{table.value}.parquet")
         assert empty.height == 0, table.value
@@ -335,7 +340,7 @@ def test_the_declared_types_match_the_real_rows(tmp_path: Path) -> None:
         "list": pl.List(pl.String),
     }
 
-    for table in TraceTable:
+    for table in trace_tables_for(swap_modeled=False):
         frame = pl.read_parquet(directory / f"{table.value}.parquet")
         for name, kind in table_column_kinds(table).items():
             assert frame.schema[name] == expected[kind], f"{table.value}.{name}"
@@ -365,7 +370,7 @@ def test_replacing_a_run_keeps_the_previous_manifest(tmp_path: Path) -> None:
     output, directory = _write(tmp_path)
 
     sink = FileSystemTraceSink(root=tmp_path, run_id=output.result.run_id, replace=True)
-    for table in TraceTable:
+    for table in trace_tables_for(swap_modeled=False):
         sink.write(table, _rows(output, table))
 
     assert (directory / "manifest.replaced.001.json").exists()

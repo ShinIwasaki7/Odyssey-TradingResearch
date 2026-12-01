@@ -4,6 +4,8 @@
   順 10 の研究仮説 H7 の宣言と同じで、通貨だけが違う。決定 173 の「通貨が違えば別の規則」の確かめに
   使う）。値は書式を示すための仮の値で、成績を見て選んでいない。
 - `card_bytes`: 中身をカードのバイト列にする（生成の道具と同じ書き方）。
+- `with_request`: カードの中身を書式の版 2（版 1 ＋ 人間の日本語の原文 `request`。D30 §3.2）にした
+  写し。`REQUEST_TEXT` は人工の原文の例（数字を含む。人間の文ではない）。
 - `workspace`: テストの中のリポジトリの根に、`configs/` の全体と、現行の研究ポリシーの前提のファイル
   を写す（`load_experiment_v2` が実ファイルと照合する。D18 §3.4）。
 - `install_policy_v5`: 作業場に試験用の第 5 版を置き、登録簿に足す（第 4 版の本文に、第 5 版の
@@ -33,10 +35,12 @@ from tools.ops.hypothesis_cards.emit import dump_document
 
 __all__ = [
     "REPO_ROOT",
+    "REQUEST_TEXT",
     "card_bytes",
     "card_data",
     "install_policy_v5",
     "run_record",
+    "with_request",
     "workspace",
 ]
 
@@ -166,6 +170,23 @@ def card_data(
     if mouth == "ai":
         data["read_scope"] = ["ledger/trial_ledger.jsonl"]
     return data
+
+
+#: 版 2 の `request` の人工の例（D30 §3.2）。人間の文はそのまま写すので数字を含みうる。ここでは
+#: `rule` の数の検査なら落ちる数（系列名の `1`）と、自由文の数字の検査なら落ちる数を含め、`request`
+#: がどちらの検査の外でもあることを確かめる。値は書式を示すための仮の値。
+REQUEST_TEXT: Final = (
+    "ポンドドルの 1 時間足で、短い EMA（期間 20）が長い EMA（期間 50）を上に抜けたら成行で買う。\n"
+    "損切りは直近 20 本の安値、利確は損切りの幅の 1.5 倍。合図から ２ 本以内に入れなければ見送る。"
+)
+
+
+def with_request(data: dict[str, Any], request: object = REQUEST_TEXT) -> dict[str, Any]:
+    """書式の版 2（版 1 ＋ 人間の原文 `request`）にした写し（D30 §3.2）。"""
+    changed = copy.deepcopy(data)
+    changed["schema_version"] = 2
+    changed["request"] = request
+    return changed
 
 
 def card_bytes(data: dict[str, Any]) -> bytes:

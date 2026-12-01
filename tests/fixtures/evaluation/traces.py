@@ -16,7 +16,7 @@ from odyssey_fx.backtest.domain.fills import CostKind
 from odyssey_fx.backtest.domain.policies import ResolutionHierarchy, RunConfig
 from odyssey_fx.backtest.engine.phases import BACKTEST_PHASES
 from odyssey_fx.backtest.trace.manifest import DataCapabilityReport, RunManifest
-from odyssey_fx.backtest.trace.recorder import TraceTable
+from odyssey_fx.backtest.trace.recorder import TraceTable, trace_tables_for
 from odyssey_fx.backtest.trace.result import BacktestResult, FinalSummaries, RunStatus
 from odyssey_fx.common.canonical import digest
 from odyssey_fx.common.ids import AccountId, RunId, SnapshotId
@@ -182,7 +182,8 @@ def result_for(
         run_id=manifest.run_id,
         status=status,
         trace_tables={
-            table: f"runs/{manifest.run_id}/{table.value}.parquet" for table in TraceTable
+            table: f"runs/{manifest.run_id}/{table.value}.parquet"
+            for table in trace_tables_for(swap_modeled=False)
         },
         capability_report=manifest.capability_report,
         manifest_ref=f"runs/{manifest.run_id}/manifest.json",

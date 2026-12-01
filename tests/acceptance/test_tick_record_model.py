@@ -46,6 +46,7 @@ from odyssey_fx.backtest.trace.recorder import (
     ResumptionRow,
     TraceTable,
     flatten_row,
+    trace_tables_for,
 )
 from odyssey_fx.backtest.trace.result import BacktestResult, RunStatus
 from odyssey_fx.common.money import Price, decimal_from_str
@@ -510,7 +511,7 @@ def test_fully_recorded_mt5_run_matches_the_single_level_run(tmp_path: Path) -> 
 def _evaluate(output: Mt5RunOutput, root: Path) -> EvaluationReport:
     """run の成果物をファイルに書き、単一 run の評価（D07）を本物の読み出し口で通す。"""
     sink = FileSystemTraceSink(root=root, run_id=output.result.run_id)
-    for table in TraceTable:
+    for table in trace_tables_for(swap_modeled=False):
         sink.write(table, output.rows(table))
     FileSystemResultWriter(root=root).write(output.result, output.manifest)
     repository = FileSystemResultRepository(root=root)

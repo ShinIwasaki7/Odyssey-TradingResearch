@@ -33,7 +33,13 @@ from odyssey_fx.marketdata.domain.errors import MarketDataValueError
 if TYPE_CHECKING:
     from odyssey_fx.marketdata.domain.timeframe_def import TimeframeDefinition
 
-__all__ = ["ClosureRule", "OpeningRule", "TradingCalendar", "WeeklyMoment"]
+__all__ = [
+    "ClosureRule",
+    "OpeningRule",
+    "TradingCalendar",
+    "WeeklyMoment",
+    "trading_day_ends",
+]
 
 #: 週境界の探索で前後に見る日数。週の開閉の両端を必ず含むよう8日ぶん見る。
 _WEEK_SEARCH_DAYS = 8
@@ -668,3 +674,38 @@ class TradingCalendar:
                     starts.append(aligned.start)
             current = aligned.end
         return tuple(starts)
+
+
+def trading_day_ends(calendar: TradingCalendar, interval: Interval) -> tuple[UtcTime, ...] | None:
+    """run 区間に終わりが入る取引日の、終わりの時刻の列（D07 §5.5 の `N`、Q8 決定）。
+
+    取引日の区間は、取引カレンダーが取引日単位の休場に使う区間（D03 §3.4.1: 現地日付
+    `d` の前日の取引日の境界〜`d` の取引日の境界。初版カレンダーでは NY 17:00〜17:00）を
+    そのまま使う。取引日の境界と夏時間の解決を評価側で決め直さないためである。
+
+    **数える取引日**は、終わりが `(interval.start, interval.end]` にあり、かつ**その区間に
+    開場時間が少しでもある**もの（`calendar.sessions` が空でない）である。週末（金曜 17:00〜
+    日曜 17:00）と取引日単位の休場は開場時間が無いので数えない。
+
+    取引日の境界が1つに決まらないカレンダー（週の開閉の時刻が違う）では `None` を返す
+    （D03 §3.4.1 の `trading_day_boundary`）。
+    """
+    if not isinstance(calendar, TradingCalendar):
+        raise KernelValueError("trading_day_ends requires a TradingCalendar")
+    if not isinstance(interval, Interval):
+        raise KernelValueError("trading_day_ends requires an Interval")
+    boundary = calendar.trading_day_boundary
+    if boundary is None:
+        return None
+    first: date = interval.start.value.astimezone(calendar.tz).date()
+    last: date = interval.end.value.astimezone(calendar.tz).date() + timedelta(days=1)
+    ends: list[UtcTime] = []
+    day = first
+    while day <= last:
+        span = ClosureRule(local_date=day, covers_trading_day=True).utc_interval(
+            calendar.tz, trading_day_boundary=boundary
+        )
+        if interval.start < span.end <= interval.end and calendar.sessions(span):
+            ends.append(span.end)
+        day = day + timedelta(days=1)
+    return tuple(ends)

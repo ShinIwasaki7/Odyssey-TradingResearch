@@ -4,7 +4,8 @@
 一巡の記録の置き場 `research/loops/` の下のもの（削除は対象外。移動の先は足されたファイルとして
 読む）。
 
-- カード `research/hypotheses/{queue,taken,done}/<カード>.yaml`: D25 §3.1 の項目・型・語彙。戦略の
+- カード `research/hypotheses/{queue,taken,done}/<カード>.yaml`: D25 §3.1 の項目・型・語彙（書式の版
+  1 と、版 1 ＋ 人間の原文 `request` の版 2。版 2 は人間の口だけ。D30 §3.2）。戦略の
   宣言の中身（部品・接続）と格子の試行の数は、取り出しの後の機械の検査（D25 §3.5。PR 7）が見る。
 - 終わり方 `research/hypotheses/done/<カード>.outcome.yaml`、事前登録の注記 `prereg_v<版>.yaml`、
   変更の提案 `change_v<版>.yaml`（D25 §3.9）、実行記録 `run_v<版>.yaml`、一巡の報告 `report.yaml`:
@@ -33,7 +34,12 @@ from typing import Any, Final
 from odyssey_fx.app.config.loader import ConfigError, load_yaml_mapping
 from odyssey_fx.common.errors import KernelValueError
 from odyssey_fx.evaluation.domain.regimes import favored_regimes_of
-from tools.ops.hypothesis_cards.card import rule_numbers_outside, unreadable_digits
+from tools.ops.hypothesis_cards.card import (
+    CARD_SCHEMA_VERSIONS,
+    REQUEST_SCHEMA_VERSION,
+    rule_numbers_outside,
+    unreadable_digits,
+)
 from tools.ops.runner_ci.model import ChangeStatus, CheckInput, CheckResult, Status, result
 
 HYPOTHESES: Final = "research/hypotheses/"
@@ -291,8 +297,21 @@ _STRATEGY: Final = mapping(
         "opportunity_concurrency": anything_mapping,
     }
 )
+
+
+def card_version(value: object, where: str) -> list[str]:
+    """カードの書式の版（D30 §3.2、D30 の仮置き 21〜23）: 版 1 と版 2。
+
+    版 2 = 版 1 ＋ `request`（人間が書いた日本語の原文。必須）で、人間の口だけ。版の値は仮説カードの
+    道具（`card.py`）と同じものを使う。
+    """
+    if isinstance(value, bool) or value not in CARD_SCHEMA_VERSIONS:
+        return [f"{where}: {' か '.join(map(str, CARD_SCHEMA_VERSIONS))} でない"]
+    return []
+
+
 _CARD_FIELDS: Final[dict[str, Check]] = {
-    "schema_version": equals(1),
+    "schema_version": card_version,
     "id": pattern(_CARD_ID_RE, "カードの識別子"),
     "mouth": one_of("human", "ai"),
     "created_at": utc_time,
@@ -314,7 +333,30 @@ _CARD_OPTIONAL: Final[dict[str, Check]] = {
     "favored_regimes": favored_regimes,
     "read_scope": sequence(relative_path, minimum=1),
 }
-CARD: Final = mapping(_CARD_FIELDS, _CARD_OPTIONAL)
+_CARD_V1: Final = mapping(_CARD_FIELDS, _CARD_OPTIONAL)
+#: 版 2 の `request` は空でない文字列であることだけを見る。検査 6（自由文の数字・`rule` の数）の外
+#: （人間の文をそのまま残す項目。D30 の仮置き 22）。
+_CARD_V2: Final = mapping({**_CARD_FIELDS, "request": text}, _CARD_OPTIONAL)
+
+
+def card_shape(value: object, where: str) -> list[str]:
+    """カードの書式（版 1・版 2）。版 1 に `request` があれば書式に無い項目、版 2 で無ければ必須の
+    項目が無い、版 2 の AI の口は落とす（D30 §3.2、仮置き 21〜23）。"""
+    if not isinstance(value, dict):
+        return _CARD_V1(value, where)
+    version = value.get("schema_version")
+    if isinstance(version, bool) or version != REQUEST_SCHEMA_VERSION:
+        return _CARD_V1(value, where)
+    errors = _CARD_V2(value, where)
+    if value.get("mouth") == "ai":
+        errors.append(
+            f"{where}.schema_version: 版 {REQUEST_SCHEMA_VERSION}（人間の原文 `request` を持つ）は"
+            "人間の口だけ。AI の口のカードは版 1"
+        )
+    return errors
+
+
+CARD: Final[Check] = card_shape
 
 OUTCOME: Final = mapping(
     {
@@ -570,6 +612,8 @@ def has_digit(value: str) -> bool:
 
 
 def _free_texts(kind: RecordKind, data: Mapping[str, Any]) -> Iterator[tuple[str, object]]:
+    # カードの版 2 の `request`（人間が書いた日本語の原文）は数字を含んでよいので、ここに入れない
+    # （D30 の仮置き 22）。
     if kind is RecordKind.CARD:
         yield "prediction", data.get("prediction")
         yield "inspiration", data.get("inspiration")

@@ -31,6 +31,7 @@ from tests.fixtures.hypothesis_cards import (
     card_data,
     install_policy_v5,
     run_record,
+    with_request,
     workspace,
 )
 from tools.ops.hypothesis_cards.changes import CHANGE_PREREG_REJECTED
@@ -136,6 +137,23 @@ def test_a_changed_card_byte_changes_the_generated_bytes(root: Path) -> None:
     first = generate(DirView(root), card=raw, version=1).files
     edited = generate(DirView(root), card=raw + b"\n", version=1).files
     assert first.keys() == edited.keys() and first != edited
+
+
+def test_the_request_of_a_version_2_card_does_not_reach_the_generated_files(root: Path) -> None:
+    """版 2 の `request` は生成物に写さない（D30 §3.2）。生成物は、先頭の生成の印の行（カードの
+    バイト列の SHA-256 を含む）のほかは、同じ戦略と格子の版 1 のカードとバイト単位で同じ。"""
+    version_1 = generate(DirView(root), card=card_bytes(card_data()), version=1)
+    raw = card_bytes(with_request(card_data()))
+    version_2 = generate(DirView(root), card=raw, version=1)
+    assert version_2.card_sha256 == hashlib.sha256(raw).hexdigest()
+    assert version_2.files.keys() == version_1.files.keys()
+    for path, body in version_2.files.items():
+        first, rest = body.split(b"\n", 1)
+        assert first.decode() == "# " + header_line(
+            CARD_ID, version_2.card_sha256, generator_digest()
+        )
+        assert rest == version_1.files[path].split(b"\n", 1)[1]
+        assert b"request" not in body
 
 
 def test_policy_version_five_selects_metric_set_four_and_copies_favored_regimes(

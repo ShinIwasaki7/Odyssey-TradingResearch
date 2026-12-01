@@ -384,6 +384,7 @@ D23 §6 の終了条件の文言【原文】: 「第 5 版で判定し、人間�
 | H8 | launchd の登録 | `~/Library/LaunchAgents/local.odyssey.research-runner.plist` と `launchctl bootstrap gui/$(id -u) <定義>` | 実行器を動かす（D25-14 (a)）。**通しの開始そのもの**なので、H1〜H7 と第3.3〜3.4節がそろい、開始の go の後に行う（決定 253・254） | `launchctl print gui/$(id -u)/local.odyssey.research-runner`（読むだけ）が定義を表示する | **未了**（開始の操作） |
 
 - 定義の例は `uv run python -m tools.ops.research_runner launchd-plist --repo /Users/sanchez/Desktop/Odyssey-TradingResearch` で出せる（登録はしない）【事実】（`cli.py`）。
+  - 【2026-12-01 注記】定義の検索の道筋（PATH）の扱いは D25 §2.4 の【2026-12-01 注記（PR #241 の決定 1〜4）】。
 - **順番: H3（main の保護の規則）を先に入れて確かめてから、H1（自動 merge の許可）を入れる**【案】。保護の規則が無いまま自動 merge を有効にすると、定型 PR が検査を待たずに merge されうるため（D25 §6.6 の「無いときに起きること」）。H3 の確かめ（上の表の確かめ方）が通るまで H1 を有効にしない。
 
 ### 3.3 仮説カード
