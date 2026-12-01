@@ -79,6 +79,18 @@ def test_default_output_dir_names_the_utc_time_and_the_hash(tmp_path: Path) -> N
     )
 
 
+def test_default_output_dir_is_the_same_for_a_relative_repo_root(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "repo").mkdir()
+    monkeypatch.chdir(tmp_path)
+    now = datetime(2026, 12, 1, tzinfo=UTC)
+    relative = default_output_dir(Path("repo"), config_hash="0123abcd", now=now)
+    absolute = default_output_dir(tmp_path / "repo", config_hash="0123abcd", now=now)
+    assert relative == absolute
+    assert absolute == (tmp_path / "repo" / OUTPUT_ROOT / "20261201T000000Z_0123abcd").resolve()
+
+
 def _ignored(path: str) -> bool:
     found = subprocess.run(
         ["git", "check-ignore", "--no-index", "-v", path],

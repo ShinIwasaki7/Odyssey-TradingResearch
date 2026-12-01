@@ -175,8 +175,9 @@ def load_policy(repo_root: Path, version: int) -> LoadedPolicy:
 class _Run:
     """人工の run 1 本（独立口座か経路の区間）の資産の列と取引の損益。
 
-    `equities` は `E_0`（始まりの残高）と区間の各取引日の終わりの資産。`points` は資産が動いた
-    取引日の終わりの時刻と資産。`profits` は決済の順の取引の損益。
+    `equities` は `E_0`（始まりの残高）と区間の各取引日の終わりの資産（#17・#23 の材料）。
+    `points` は決済ごとの時刻（その取引日の終わり）と決済の後の資産（#20 と経路の材料。同じ日の
+    決済は 1 件ずつ点になる）。`profits` は決済の順の取引の損益。
     """
 
     initial: Decimal
@@ -245,7 +246,11 @@ def _metric_rows(run: _Run, currency: CurrencyCode) -> tuple[MetricRecord, ...]:
         MetricId.TRADE_COUNT: CountValue(len(run.profits)),
         MetricId.ANNUALIZED_SHARPE_RATIO: _ratio(annualized_sharpe_ratio(run.equities)),
         MetricId.PROFIT_FACTOR: _ratio(profit_factor(run.profits)),
-        MetricId.MAX_DRAWDOWN_MTM_RATE_PEAK: _ratio(max_drawdown_rate_peak(run.equities)),
+        # #20 は資産の点の列（初期残高と決済ごとの資産）に当てる。日の終わりだけに間引くと、同じ
+        # 日の複数の決済の途中の下落を落とす（D31 §2.2）。
+        MetricId.MAX_DRAWDOWN_MTM_RATE_PEAK: _ratio(
+            max_drawdown_rate_peak([run.initial, *(value for _, value in run.points)])
+        ),
         MetricId.NET_RETURN_RATE_CLOSED_OUT: _ratio(
             net_return_rate_closed_out(
                 Money(run.final, currency), zero, Money(run.initial, currency)
@@ -376,16 +381,9 @@ def _path(
     whole = Interval(start=segments[0].interval.start, end=segments[-1].interval.end)
     days = calendar.indices(whole)
     day_ends = tuple(calendar.ends[day] for day in days)
-    # 経路の資産の系列（取引日の終わりごと。資産が動くのは決済の日だけなので、点の列と同じ
-    # 下落になる）。
-    series: list[Decimal] = []
-    current = initial
-    position = 0
-    for end in day_ends:
-        while position < len(points) and points[position][0] <= end:
-            current = points[position][1]
-            position += 1
-        series.append(current)
+    # 経路の資産の系列は決済ごとの資産の点（同じ日の複数の決済の途中の下落も落とさない。D31 §2.2、
+    # D07 §5.6）。`path_metrics` が初期残高を先頭に置く。
+    series = [value for _, value in points]
     wins = decimal_from_int(0)
     losses = decimal_from_int(0)
     win_count = 0

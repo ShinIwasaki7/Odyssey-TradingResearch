@@ -64,4 +64,6 @@ def default_output_dir(repo_root: Path, *, config_hash: str, now: datetime) -> P
     if now.tzinfo is None or now.utcoffset() is None:
         raise ValueError("now must be a tz-aware datetime")
     stamp = now.astimezone(UTC).strftime("%Y%m%dT%H%M%SZ")
-    return check_output_dir(repo_root / OUTPUT_ROOT / f"{stamp}_{config_hash[:8]}", repo_root)
+    # 相対の置き場を渡し、`check_output_dir` が解決したリポジトリの根に 1 回だけつなぐ
+    # （相対の `repo_root` を 2 回つながない）。
+    return check_output_dir(OUTPUT_ROOT / f"{stamp}_{config_hash[:8]}", repo_root)

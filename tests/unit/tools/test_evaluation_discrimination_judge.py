@@ -254,6 +254,25 @@ def test_decline_must_name_a_fold(standard: EvaluationStandardV5) -> None:
         judge_replicate(standard, late, seed=0)
 
 
+def test_drawdown_sees_every_settlement_within_a_day(standard: EvaluationStandardV5) -> None:
+    """同じ日に負け → 勝ちと決済すると、日の終わりの資産は上がっても途中の下落 2% を数える。"""
+    calendar = generator.SyntheticCalendar.of(standard.split.range)
+    day = 10
+    trades = (
+        generator.SyntheticTrade(0, day - 2, day, False, True, _D("-1")),
+        generator.SyntheticTrade(0, day - 2, day, True, False, _D("3")),
+    )
+    currency = CurrencyCode("JPY")
+    run = judge._run(
+        judge._by_exit(trades), range(0, 20), calendar, _D("100"), _D("0.02"), currency
+    )
+    assert run.final == _D("103.88")
+    rows = {row.metric_id: row.value for row in judge._metric_rows(run, currency)}
+    assert rows[MetricId.MAX_DRAWDOWN_MTM_RATE_PEAK] == RatioValue(_D("0.02"))
+    # 経路も決済ごとの点で下落を数える（同じ 2 件を 1 つの区間の経路に通す）。
+    assert [value for _, value in run.points] == [_D("98"), _D("103.88")]
+
+
 # --- 判定の入力の形 -----------------------------------------------------------------------
 
 
