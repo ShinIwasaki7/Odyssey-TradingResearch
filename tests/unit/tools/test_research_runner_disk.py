@@ -935,3 +935,15 @@ def test_rewriting_the_report_keeps_the_deletion_records(rig: Rig) -> None:
     rig.workers.hold.add("analyst_report")
     rig.step()
     assert _load(rig, HUMAN).checks == records
+
+
+def test_the_adapter_tells_unreadable_records_from_missing_ones(tmp_path: Path) -> None:
+    """探索の記録が無ければ空、あるのに読めなければ `RunIdsUnreadable`（旧: 読めない表を飛ばして
+    空を返し、「無い」と区別できなかった。仮置き 20）。"""
+    from tools.ops.research_runner.adapters import LocalEvaluation
+
+    evaluation = LocalEvaluation(snapshots=tmp_path)
+    assert evaluation.run_ids(tmp_path / "v1") == ()
+    _put(tmp_path / "v1" / "search" / "s1" / "trial_units.parquet", "not a parquet file")
+    with pytest.raises(RunIdsUnreadable):
+        evaluation.run_ids(tmp_path / "v1")
