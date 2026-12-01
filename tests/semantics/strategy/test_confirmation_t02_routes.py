@@ -667,9 +667,11 @@ def _filter_waiting_for_the_condition() -> ComponentRegistration:
 
 def _filter_with_an_inverted_echo() -> ComponentRegistration:
     """役割の出力 `confirmation` のほかに、成否を反転した `echo` も返す確認部品（試験用）。"""
+    # 説明は出力と名前が一致しなければならない（D30 §4.2）ので、試験用の契約では外す。
     contract = replace(
         condition_filter.CONTRACT,
         version=91,
+        description=None,
         outputs={
             **condition_filter.CONTRACT.outputs,
             "echo": condition_filter.CONTRACT.outputs["confirmation"],

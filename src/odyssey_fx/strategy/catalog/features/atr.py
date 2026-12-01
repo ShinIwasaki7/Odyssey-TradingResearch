@@ -36,6 +36,7 @@ from odyssey_fx.strategy.catalog.registry import (
 )
 from odyssey_fx.strategy.declarations.contract import ComponentContract
 from odyssey_fx.strategy.declarations.datatypes import PRICE_OFFSET_V1, PRICE_V1
+from odyssey_fx.strategy.declarations.description import ComponentDescription
 from odyssey_fx.strategy.declarations.evaluation import AllowedBarClose, EvaluationSpec
 from odyssey_fx.strategy.declarations.missing import SkipEvaluation
 from odyssey_fx.strategy.declarations.read_spec import BarsWindow, HistoryWindow, ParameterRef
@@ -113,6 +114,31 @@ CONTRACT = ComponentContract(
                 rule=AlignmentRule.SAME_OBSERVATION_INTERVAL,
             ),
         ),
+    ),
+    description=ComponentDescription(
+        name="平均の値幅（ATR）",
+        template=(
+            "{highs}・{lows}・{closes} から求めた 1 本の足の値幅の平均"
+            "（期間 {period} 本、直近 {window_bars} 本から計算）"
+        ),
+        inputs={
+            "highs": "高値の系列（3 つの系列は同じ足の区間でそろえる）",
+            "lows": "安値の系列",
+            "closes": "終値の系列（1 本前の足の終値として使う）",
+        },
+        outputs={
+            "value": (
+                "値幅の平均（価格の差）。1 本の値幅は、高値と安値の差、高値と 1 本前の終値の差、"
+                "安値と 1 本前の終値の差のうち最も大きいもの"
+            )
+        },
+        parameters={
+            "period": "平均の期間（足の本数）",
+            "window_bars": (
+                "計算に使う足の本数。最初の足は 1 本前の終値が無いので数えず、2 本目から数える。"
+                "period の 2 倍以上が要る"
+            ),
+        },
     ),
 )
 

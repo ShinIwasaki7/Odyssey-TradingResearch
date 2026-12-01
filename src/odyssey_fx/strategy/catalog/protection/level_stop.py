@@ -39,6 +39,7 @@ from odyssey_fx.strategy.declarations.datatypes import (
     PRICE_V1,
     PROTECTION_LEVELS_V1,
 )
+from odyssey_fx.strategy.declarations.description import ComponentDescription
 from odyssey_fx.strategy.declarations.evaluation import AllowedInputEvent, EvaluationSpec
 from odyssey_fx.strategy.declarations.missing import SkipEvaluation
 from odyssey_fx.strategy.declarations.read_spec import DeliveredEvent, LatestAvailable
@@ -61,6 +62,10 @@ __all__ = [
 ]
 
 IMPLEMENTATION_REF = declared_implementation_ref("level_stop_loss", 1)
+
+#: v1・v2 で同じ説明の文（D30 §4.2）。
+_LEVEL_TEXT = "損切りに使う価格の水準（読めないときはその回を見送る）"
+_PROTECTION_TEXT = "初期の損切りの価格。利確はこの部品では決めない"
 
 CONTRACT = ComponentContract(
     component_id="level_stop_loss",
@@ -94,6 +99,16 @@ CONTRACT = ComponentContract(
     ),
     state_spec=None,
     temporal_constraints=TemporalConstraints(warmup=None, alignment=()),
+    description=ComponentDescription(
+        name="水準での損切り",
+        template="{opportunity} が届いた時点の {level} を、損切りの価格にする",
+        inputs={
+            "opportunity": "損切りを決める取引機会（届いたときに動く）",
+            "level": _LEVEL_TEXT,
+        },
+        outputs={"protection": _PROTECTION_TEXT},
+        parameters={},
+    ),
 )
 
 #: 確認結果の配送で起動する版（D05 §9.2）。
@@ -129,6 +144,16 @@ CONTRACT_V2 = ComponentContract(
     ),
     state_spec=None,
     temporal_constraints=TemporalConstraints(warmup=None, alignment=()),
+    description=ComponentDescription(
+        name="水準での損切り",
+        template="{confirmation} で確認が取れた時点の {level} を、損切りの価格にする",
+        inputs={
+            "confirmation": "確認の結果（確認が取れたものだけが届き、届いたときに動く）",
+            "level": _LEVEL_TEXT,
+        },
+        outputs={"protection": _PROTECTION_TEXT},
+        parameters={},
+    ),
 )
 
 

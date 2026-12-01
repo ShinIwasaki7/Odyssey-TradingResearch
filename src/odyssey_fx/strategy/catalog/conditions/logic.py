@@ -25,6 +25,7 @@ from odyssey_fx.strategy.catalog.registry import (
 )
 from odyssey_fx.strategy.declarations.contract import ComponentContract
 from odyssey_fx.strategy.declarations.datatypes import CONDITION_STATE_V1
+from odyssey_fx.strategy.declarations.description import ComponentDescription
 from odyssey_fx.strategy.declarations.evaluation import AllowedBarClose, EvaluationSpec
 from odyssey_fx.strategy.declarations.missing import SkipEvaluation
 from odyssey_fx.strategy.declarations.read_spec import LatestAvailable
@@ -52,7 +53,34 @@ ALL_IMPLEMENTATION_REF = declared_implementation_ref("all_conditions", 1)
 ANY_IMPLEMENTATION_REF = declared_implementation_ref("any_condition", 1)
 
 
-def _contract(component_id: str, implementation_ref: ImplementationRef) -> ComponentContract:
+#: 条件の入力の説明（論理積・論理和で同じ。D30 §4.2）。欠けた条件を「成り立たない」と
+#: みなさないことを書く（上位設計書 §4.3.15）。
+_CONDITIONS_TEXT = (
+    "まとめる条件（2 つ以上）。1 つでも読めないときは、成り立たないとはみなさず、その回を見送る"
+)
+
+_ALL_DESCRIPTION = ComponentDescription(
+    name="すべて成り立つ（かつ）",
+    template="{conditions} がすべて成り立つ",
+    inputs={"conditions": _CONDITIONS_TEXT},
+    outputs={"condition": "つないだ条件がすべて成り立てば成り立つ"},
+    parameters={},
+)
+
+_ANY_DESCRIPTION = ComponentDescription(
+    name="どれか成り立つ（または）",
+    template="{conditions} のどれか 1 つ以上が成り立つ",
+    inputs={"conditions": _CONDITIONS_TEXT},
+    outputs={"condition": "つないだ条件のどれか 1 つ以上が成り立てば成り立つ"},
+    parameters={},
+)
+
+
+def _contract(
+    component_id: str,
+    implementation_ref: ImplementationRef,
+    description: ComponentDescription,
+) -> ComponentContract:
     return ComponentContract(
         component_id=component_id,
         version=1,
@@ -77,11 +105,12 @@ def _contract(component_id: str, implementation_ref: ImplementationRef) -> Compo
         evaluation_spec=EvaluationSpec(allowed=(AllowedBarClose(timeframes=None),), fixed=False),
         state_spec=None,
         temporal_constraints=TemporalConstraints(warmup=None, alignment=()),
+        description=description,
     )
 
 
-ALL_CONTRACT = _contract("all_conditions", ALL_IMPLEMENTATION_REF)
-ANY_CONTRACT = _contract("any_condition", ANY_IMPLEMENTATION_REF)
+ALL_CONTRACT = _contract("all_conditions", ALL_IMPLEMENTATION_REF, _ALL_DESCRIPTION)
+ANY_CONTRACT = _contract("any_condition", ANY_IMPLEMENTATION_REF, _ANY_DESCRIPTION)
 
 
 def evaluate_all(

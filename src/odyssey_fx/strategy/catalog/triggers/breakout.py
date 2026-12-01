@@ -42,6 +42,7 @@ from odyssey_fx.strategy.catalog.registry import (
 )
 from odyssey_fx.strategy.declarations.contract import ComponentContract
 from odyssey_fx.strategy.declarations.datatypes import CONDITION_STATE_V1, OPPORTUNITY_V1, PRICE_V1
+from odyssey_fx.strategy.declarations.description import ComponentDescription
 from odyssey_fx.strategy.declarations.entry_policy import BarsDeadline
 from odyssey_fx.strategy.declarations.evaluation import AllowedBarClose, EvaluationSpec
 from odyssey_fx.strategy.declarations.missing import (
@@ -99,6 +100,36 @@ _WAIT_ONE_BAR = WaitForInput(
 )
 
 
+#: 版ごとの `level` の読めないときの扱い（説明の文。D30 §4.2）。
+_LEVEL_NOTES = {
+    1: "抜けるかを見る水準（読めないときはその回を見送る）",
+    2: "抜けるかを見る水準（読めないときは足 1 本ぶんまで待ち、来なければその回を見送る）",
+}
+
+
+def _description(version: int) -> ComponentDescription:
+    return ComponentDescription(
+        name="水準の突破",
+        template="{price} が {level} を {direction} に抜けたとき",
+        inputs={
+            "price": "水準と比べる価格（読めないときはその回を見送る）",
+            "level": _LEVEL_NOTES[version],
+        },
+        outputs={
+            "opportunity": (
+                "取引機会（向きと、抜けた水準を持つ）。抜けていない状態から抜けた状態に"
+                "変わった足でだけ出し、抜けたままの間は出さない。run の最初の回は、1 つ前を"
+                "「抜けていない」とみなす"
+            )
+        },
+        parameters={
+            "direction": (
+                "LONG = 価格が水準より上になったら買い、SHORT = 価格が水準より下になったら売り"
+            )
+        },
+    )
+
+
 def _contract(version: int, level_on_missing: MissingInputPolicy) -> ComponentContract:
     return ComponentContract(
         component_id="breakout_trigger",
@@ -142,6 +173,7 @@ def _contract(version: int, level_on_missing: MissingInputPolicy) -> ComponentCo
             reset_on=(ResetTrigger.RUN_START,),
         ),
         temporal_constraints=TemporalConstraints(warmup=None, alignment=()),
+        description=_description(version),
     )
 
 
