@@ -224,3 +224,19 @@ def test_a_swap_table_refuses_a_zero_value_without_the_assumed_mark() -> None:
         SwapTableRef(version_id="A" * 64, research_part_digest="b" * 64)
     with pytest.raises(KernelValueError, match="cause"):
         SwapTableUnavailable(ref=ref, cause="")
+
+
+def test_a_swap_table_keeps_a_read_only_copy_of_its_values() -> None:
+    """構築の後に元の辞書を書き換えても、値の版の値は変わらない（同じ参照で違う付与額を返さない）。"""
+    ref = SwapTableRef(version_id="a" * 64, research_part_digest="b" * 64)
+    day = date(2023, 1, 10)
+    source = {(day, "USDJPY", "LONG"): SwapValue(day, Decimal("1"), False)}
+    table = SwapTable(ref=ref, early_period_method="UNSELECTED", values=source)
+    source[(day, "USDJPY", "LONG")] = SwapValue(day, Decimal("999"), False)
+    found = table.lookup(day, "USDJPY", "LONG")
+    assert isinstance(found, SwapValue)
+    assert found.value == Decimal("1")
+    with pytest.raises(TypeError):
+        table.values[(day, "USDJPY", "SHORT")] = SwapValue(  # type: ignore[index]
+            day, Decimal("2"), False
+        )

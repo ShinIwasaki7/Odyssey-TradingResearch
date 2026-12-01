@@ -37,6 +37,7 @@ from dataclasses import dataclass, field
 from datetime import date
 from decimal import Decimal
 from enum import Enum
+from types import MappingProxyType
 from typing import Any, Final
 
 from odyssey_fx.common.canonical import digest
@@ -273,6 +274,11 @@ class SwapTable:
             raise KernelValueError("SwapTable.ref must be a SwapTableRef")
         if not isinstance(self.early_period_method, str) or not self.early_period_method:
             raise KernelValueError("SwapTable.early_period_method must be a non-empty str")
+        if not isinstance(self.values, Mapping):
+            raise KernelValueError("SwapTable.values must be a Mapping")
+        # 呼び出し側の辞書を後から書き換えても値が変わらないよう、写しを読み取り専用で持つ
+        # （同じ値の版の参照のまま違う付与額を返さない）。
+        object.__setattr__(self, "values", MappingProxyType(dict(self.values)))
         if not self.values:
             raise KernelValueError("SwapTable.values must not be empty")
         for (trade_date, symbol, side), value in self.values.items():
