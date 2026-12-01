@@ -9,7 +9,12 @@
 - `step`: 「1 歩進める」。別の「1 歩」が走っていれば何もせずに終わる。
 - `status`: 全体とカードの状態（段・版・未解除の理由の識別子）を表示する（成績の数値は持たない）。
 - `launchd-plist`: launchd の利用者のエージェントの定義の例を標準出力に書く（登録はしない。
-  登録は人間が `launchctl bootstrap` で行う）。
+  登録は人間が `launchctl bootstrap` で行う）。launchd の既定の検索の道筋（PATH）には `uv`・`gh`・
+  `claude` が無いので、定義は `EnvironmentVariables` の `PATH` を持つ。値は、システムの場所
+  `/usr/bin:/bin:/usr/sbin:/sbin` を先に置き、その後に、定義を出す時点で実行器が呼ぶ道具
+  （`uv` と許可の一覧の `git`・`gh`・`claude`）が見つかるディレクトリを重複なしで並べたもの
+  （人間の決定 2026-12-01）。道具のどれかが絶対の場所で見つからなければ、定義を出さずに
+  （標準出力に何も書かずに）、標準エラーにその名前を 1 行書いて終了コード 2 で終わる。
 
 終了コード: 0 = 進めた・走っていた・表示した、2 = 入力・道具の誤り。
 """
@@ -17,9 +22,11 @@
 from __future__ import annotations
 
 import argparse
+import shutil
 import sys
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
+from typing import Final
 from xml.sax.saxutils import escape
 
 from tools.ops.hypothesis_cards.repo import RepoView, ToolFailure
@@ -31,16 +38,25 @@ from tools.ops.research_runner.adapters import (
     LocalSystem,
     SystemClock,
 )
+from tools.ops.research_runner.commands import ALLOWED_PROGRAMS
 from tools.ops.research_runner.gate import LocalGate
 from tools.ops.research_runner.runner import Paths, Ports, Runner
 from tools.ops.research_runner.runs import WrapperProcess
 from tools.ops.research_runner.state import StateStore
 from tools.ops.research_runner.workers import ClaudeWorkers
 
-__all__ = ["build_runner", "main", "plist_text"]
+__all__ = ["RUNNER_TOOLS", "SYSTEM_PATH", "build_runner", "launchd_path", "main", "plist_text"]
 
 EXEC_WORKTREE = Path(".claude/worktrees/runner-exec")
 LABEL = "local.odyssey.research-runner"
+#: 定義の `ProgramArguments` が `/usr/bin/env` 越しに呼ぶプログラム（`uv run ... step`）。
+UV: Final = "uv"
+#: 定義の `PATH` に入れる道具: 定義が呼ぶ `uv` と、実行器が起動してよいプログラムの一覧
+#: （`commands.ALLOWED_PROGRAMS`。D25 §4.6 の `git`・`gh`・`claude`）。
+RUNNER_TOOLS: Final = (UV, *sorted(ALLOWED_PROGRAMS))
+#: 道具のディレクトリより先に置く道筋（macOS の標準のコマンドの置き場。利用者の書き込める
+#: 場所の同名のファイルが `git` などより先に当たらないように。人間の決定 2026-12-01）。
+SYSTEM_PATH: Final = ("/usr/bin", "/bin", "/usr/sbin", "/sbin")
 
 
 def build_runner(repo: Path, exec_worktree: Path, snapshots: Path) -> Runner:
@@ -69,14 +85,39 @@ def build_runner(repo: Path, exec_worktree: Path, snapshots: Path) -> Runner:
     return Runner(paths, ports)
 
 
-def plist_text(repo: Path, *, interval: int = 300) -> str:
-    """5 分ごとに `step` を呼ぶ利用者のエージェントの定義の例（D25-14 (a)）。"""
+def launchd_path(
+    which: Callable[[str], str | None] = shutil.which,
+) -> tuple[str, tuple[str, ...]]:
+    """定義の `PATH` の値と、見つからなかった道具の名前を返す。
+
+    `SYSTEM_PATH` を先に置き、その後に `RUNNER_TOOLS` の各道具を `which` で探して見つかった
+    ディレクトリを順に重複なしで並べる（ディレクトリは symlink を解かずにそのまま使う）。
+    `which` が絶対パスでない結果を返したとき（PATH に `.` や空の要素があるとき）は、見つからない
+    のと同じに扱う（相対の場所は launchd の作業ディレクトリで意味が変わるので定義に入れない）。
+    """
+    directories: list[str] = []
+    missing: list[str] = []
+    for tool in RUNNER_TOOLS:
+        found = which(tool)
+        if found is None or not Path(found).is_absolute():
+            missing.append(tool)
+            continue
+        directories.append(str(Path(found).parent))
+    unique = dict.fromkeys([*SYSTEM_PATH, *directories])
+    return ":".join(unique), tuple(missing)
+
+
+def plist_text(repo: Path, *, path: str, interval: int = 300) -> str:
+    """5 分ごとに `step` を呼ぶ利用者のエージェントの定義の例（D25-14 (a)）。
+
+    `path` は定義の `EnvironmentVariables` の `PATH`（`launchd_path` の値）。
+    """
     log = repo / "runs" / "runner" / "log"
     arguments = "".join(
         f"\n    <string>{escape(part)}</string>"
         for part in (
             "/usr/bin/env",
-            "uv",
+            UV,
             "run",
             "--frozen",
             "python",
@@ -96,6 +137,11 @@ def plist_text(repo: Path, *, interval: int = 300) -> str:
   <key>ProgramArguments</key>
   <array>{arguments}
   </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>{escape(path)}</string>
+  </dict>
   <key>WorkingDirectory</key>
   <string>{escape(str(repo))}</string>
   <key>StartInterval</key>
@@ -137,7 +183,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.command == "status":
         return _status(repo)
     if args.command == "launchd-plist":
-        sys.stdout.write(plist_text(repo))
+        path, missing = launchd_path(shutil.which)
+        if missing:
+            print(
+                f"道具が絶対の場所で見つからないので定義を出さない: {', '.join(missing)}",
+                file=sys.stderr,
+            )
+            return 2
+        sys.stdout.write(plist_text(repo, path=path))
         return 0
     exec_worktree = (args.exec_worktree or repo / EXEC_WORKTREE).resolve()
     snapshots = (args.snapshots or repo / "data" / "snapshots").resolve()
