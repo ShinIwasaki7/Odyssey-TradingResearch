@@ -110,10 +110,12 @@ __all__ = [
     "METRIC_SET_VERSION",
     "LoadedPolicy",
     "PolicyShapeError",
+    "ReplicateInputs",
     "ReplicateJudgement",
     "ReplicateRecord",
     "judge_replicate",
     "load_policy",
+    "prepare_replicate",
     "replicate_seed",
     "run_replicates",
     "verdict_hash",
@@ -529,10 +531,26 @@ def _record(
     )
 
 
-def judge_replicate(
-    standard: EvaluationStandardV5, scenario: Scenario, *, seed: int, replicate: int = 0
-) -> ReplicateJudgement:
-    """1 回の繰り返し: 人工の取引の列を作り、判定まで通す（D31 §2.1）。"""
+@dataclass(frozen=True, slots=True)
+class ReplicateInputs:
+    """1 回の繰り返しで判定の関数に渡す入力（D31 §2.1。受入テスト DC-9・DC-10 が中を見る）。
+
+    `trials` は試行ごとの人工の取引の列（評価範囲の全体で 1 本）、`evidence` は fold ごとの選定の
+    記録と単位の指標の行、`path` は経路の要約、`loss_side` は近傍の表と割り引きの入力。
+    """
+
+    folds: tuple[Fold, ...]
+    calendar: SyntheticCalendar
+    trials: tuple[tuple[SyntheticTrade, ...], ...]
+    evidence: tuple[FoldEvidence, ...]
+    path: PathSummaryV5
+    loss_side: LossSideEvidence
+
+
+def prepare_replicate(
+    standard: EvaluationStandardV5, scenario: Scenario, *, seed: int
+) -> ReplicateInputs:
+    """1 回の繰り返しの判定の入力を作る（D31 §2.1 の手順 1〜5）。"""
     if not isinstance(standard, EvaluationStandardV5):
         raise PolicyShapeError("judge_replicate requires an EvaluationStandardV5 (D31 §2)")
     if not isinstance(scenario, Scenario):
@@ -605,15 +623,31 @@ def judge_replicate(
             trials=tuple(trial_returns),
         ),
     )
+    return ReplicateInputs(
+        folds=tuple(folds),
+        calendar=calendar,
+        trials=trials,
+        evidence=tuple(evidence),
+        path=path.summary,
+        loss_side=loss_side,
+    )
+
+
+def judge_replicate(
+    standard: EvaluationStandardV5, scenario: Scenario, *, seed: int, replicate: int = 0
+) -> ReplicateJudgement:
+    """1 回の繰り返し: 人工の取引の列を作り、判定まで通す（D31 §2.1）。"""
+    inputs = prepare_replicate(standard, scenario, seed=seed)
+    # 標準と候補の 2 組に同じ値を渡す（D31 の仮置き 9）。
     standard_outcome = build_variant_outcome(
-        standard, Variant.STANDARD, evidence, path.summary, loss_side
+        standard, Variant.STANDARD, inputs.evidence, inputs.path, inputs.loss_side
     )
     candidate_outcome = build_variant_outcome(
-        standard, Variant.CANDIDATE, evidence, path.summary, loss_side
+        standard, Variant.CANDIDATE, inputs.evidence, inputs.path, inputs.loss_side
     )
     outcome = build_search_outcome(standard_outcome, candidate_outcome, _LEDGER_EXECUTION)
     return ReplicateJudgement(
-        outcome=outcome, record=_record(scenario, replicate, seed, outcome, evidence)
+        outcome=outcome, record=_record(scenario, replicate, seed, outcome, inputs.evidence)
     )
 
 
