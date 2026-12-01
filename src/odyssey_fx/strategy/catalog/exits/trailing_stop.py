@@ -87,7 +87,7 @@ CONTRACT = ComponentContract(
     state_spec=None,
     temporal_constraints=TemporalConstraints(warmup=None, alignment=()),
     description=ComponentDescription(
-        name="損切りの追従",
+        name="損切りラインの引き上げ",
         template=(
             "{level} が {position} の今の損切りより有利な側にあれば、損切りを {level} に動かす"
         ),

@@ -101,7 +101,7 @@ CONTRACT = ComponentContract(
     state_spec=None,
     temporal_constraints=TemporalConstraints(warmup=None, alignment=()),
     description=ComponentDescription(
-        name="損切り幅の倍数での利確",
+        name="リスクリワード比による利確",
         template=(
             "{position} の約定の価格から、損切りまでの幅の {reward_risk} 倍だけ有利な側に"
             "利確の価格を置く"

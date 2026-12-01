@@ -89,7 +89,7 @@ CONTRACT = ComponentContract(
     state_spec=None,
     temporal_constraints=TemporalConstraints(warmup=None, alignment=()),
     description=ComponentDescription(
-        name="成行の注文",
+        name="成行注文",
         template="{opportunity} が届いたら、その通貨と向きで成行の注文を出す",
         inputs={"opportunity": "注文のもとになる取引機会（届いたときに動く）"},
         outputs={"intent": _INTENT_TEXT},
@@ -131,7 +131,7 @@ CONTRACT_V2 = ComponentContract(
     state_spec=None,
     temporal_constraints=TemporalConstraints(warmup=None, alignment=()),
     description=ComponentDescription(
-        name="成行の注文",
+        name="成行注文",
         template="{confirmation} で確認が取れたら、{opportunity} の通貨と向きで成行の注文を出す",
         inputs={
             "confirmation": "確認の結果（確認が取れたものだけが届き、届いたときに動く）",

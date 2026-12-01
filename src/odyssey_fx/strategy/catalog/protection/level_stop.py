@@ -100,7 +100,7 @@ CONTRACT = ComponentContract(
     state_spec=None,
     temporal_constraints=TemporalConstraints(warmup=None, alignment=()),
     description=ComponentDescription(
-        name="水準での損切り",
+        name="ストップロス",
         template="{opportunity} が届いた時点の {level} を、損切りの価格にする",
         inputs={
             "opportunity": "損切りを決める取引機会（届いたときに動く）",
@@ -145,7 +145,7 @@ CONTRACT_V2 = ComponentContract(
     state_spec=None,
     temporal_constraints=TemporalConstraints(warmup=None, alignment=()),
     description=ComponentDescription(
-        name="水準での損切り",
+        name="ストップロス",
         template="{confirmation} で確認が取れた時点の {level} を、損切りの価格にする",
         inputs={
             "confirmation": "確認の結果（確認が取れたものだけが届き、届いたときに動く）",

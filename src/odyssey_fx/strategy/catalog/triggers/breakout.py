@@ -109,7 +109,7 @@ _LEVEL_NOTES = {
 
 def _description(version: int) -> ComponentDescription:
     return ComponentDescription(
-        name="水準の突破",
+        name="ブレイクアウト",
         template="{price} が {level} を {direction} に抜けたとき",
         inputs={
             "price": "水準と比べる価格（読めないときはその回を見送る）",

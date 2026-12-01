@@ -60,7 +60,7 @@ _CONDITIONS_TEXT = (
 )
 
 _ALL_DESCRIPTION = ComponentDescription(
-    name="すべて成り立つ（かつ）",
+    name="完全条件一致",
     template="{conditions} がすべて成り立つ",
     inputs={"conditions": _CONDITIONS_TEXT},
     outputs={"condition": "つないだ条件がすべて成り立てば成り立つ"},
@@ -68,7 +68,7 @@ _ALL_DESCRIPTION = ComponentDescription(
 )
 
 _ANY_DESCRIPTION = ComponentDescription(
-    name="どれか成り立つ（または）",
+    name="部分条件一致",
     template="{conditions} のどれか 1 つ以上が成り立つ",
     inputs={"conditions": _CONDITIONS_TEXT},
     outputs={"condition": "つないだ条件のどれか 1 つ以上が成り立てば成り立つ"},
