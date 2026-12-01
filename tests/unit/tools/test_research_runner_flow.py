@@ -603,7 +603,13 @@ def test_low_disk_stops_everything_after_trying_to_delete(rig: Rig) -> None:
     rig.step()
     assert _phase(rig) == "C3"
     assert rig.world.issue_for("DISK_LOW")
-    rig.system.disk = 30 * 1000**3
+    # 解除は起動の前の確かめと同じ式（25 GB ＋ 先頭の待ちの見込み。D32 の仮置き 19）。
+    need = 25 * 1000**3 + 4 * 1000**3 * int(rig.card(CARD_ID)["trial_counts"]["1"])
+    rig.system.disk = need - 1
+    rig.step()
+    assert [item["reason"] for item in rig.state()["reasons"]] == ["DISK_LOW"]
+    assert _phase(rig) == "C3"
+    rig.system.disk = need
     rig.step()
     assert rig.state()["reasons"] == []
     assert _phase(rig) == "C4"

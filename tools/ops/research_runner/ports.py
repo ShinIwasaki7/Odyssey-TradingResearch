@@ -37,6 +37,7 @@ __all__ = [
     "MainCheckout",
     "PrState",
     "PrepareFailed",
+    "RunIdsUnreadable",
     "Processes",
     "PullStatus",
     "ReportOutput",
@@ -274,6 +275,10 @@ class PrepareFailed(Exception):
     """準備の確かめ（`prepare_search`）がカードの中身の理由で通らない。"""
 
 
+class RunIdsUnreadable(Exception):
+    """版の探索の記録から run の識別子を読めない（「無い」と分ける。D32 の仮置き 20）。"""
+
+
 class Evaluation(Protocol):
     def ledger_check(self, worktree: Path, out: Path) -> int:
         """`experiment ledger`（L0〜L11）の終了コード。"""
@@ -286,7 +291,8 @@ class Evaluation(Protocol):
     def binding(self, version_dir: Path) -> Binding | None: ...
 
     def run_ids(self, version_dir: Path) -> tuple[str, ...]:
-        """版の試行ごとの run の識別子（自動の削除の対象。D25 §4.5）。"""
+        """版の試行ごとの run の識別子（自動の削除の対象。D25 §4.5）。探索の記録が無ければ空。
+        記録があるのに読めなければ `RunIdsUnreadable`（D32 の仮置き 20）。"""
         ...
 
     def fix_available(self) -> bool:
