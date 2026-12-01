@@ -5,8 +5,8 @@ GitHub Actions では出来事のファイルから読む::
     uv run python -m tools.ops.runner_ci --repo . \\
         --event-name "$GITHUB_EVENT_NAME" --event-path "$GITHUB_EVENT_PATH"
 
-- `pull_request`: 基点は `pull_request.base.sha` と先頭の合流の基点、先頭は取り出した merge の
-  コミット（`HEAD`）。
+- `pull_request`: 先頭は取り出した merge のコミット（`HEAD`）、基点はその最初の親（最新の基点の
+  枝。`pull_request_base`）。merge のコミットでなければ `pull_request.base.sha` と先頭の合流の基点。
   枝・題・本文・自動 merge の指定は出来事のファイルから読む。検査 1〜8 を当てる。
 - `push`（main）: 基点は `before`（新しい枝で基点が無ければ追記だけの確かめは当てない）、先頭は
   `HEAD`。検査 1 だけを当てる（2〜8 は PR の検査）。
@@ -37,6 +37,7 @@ from tools.ops.runner_ci.model import (
     Status,
     git_changes,
     merge_base,
+    merge_first_parent,
     resolve,
 )
 from tools.ops.runner_ci.records import changed_records, check_formats, check_free_text
@@ -109,13 +110,25 @@ def _field(payload: Mapping[str, Any], *keys: str) -> Any:
     return value
 
 
+def pull_request_base(repo: Path, event_base_sha: str, head: str) -> str:
+    """PR の基点（PR の変更を数える起点。ワークフローが検査の道具を取り出すコミットと同じ）。
+
+    先頭が GitHub の merge のコミットなら、その最初の親（merge のコミットを作った時点の基点の
+    枝の先頭）。出来事の `base.sha` は PR を作った時点のまま進まないことがあり、それとの合流の
+    基点を使うと、PR の後に基点の枝に入った変更まで PR の変更に数えてしまう。merge のコミットで
+    なければ（手元の確かめ）、従来どおり `base.sha` と先頭の合流の基点。
+    """
+    first_parent = merge_first_parent(repo, head)
+    if first_parent is not None:
+        return first_parent
+    return merge_base(repo, resolve(repo, event_base_sha), head)
+
+
 def input_from_event(repo: Path, event_name: str, payload: Mapping[str, Any]) -> CheckInput:
     head = resolve(repo, "HEAD")
     if event_name == "pull_request":
         pr = _field(payload, "pull_request")
-        # 出来事の base.sha は merge のコミットを作った後に進んでいることがあるので、先頭との
-        # 合流の基点（merge のコミットなら最初の親）と比べる。
-        base = merge_base(repo, resolve(repo, str(_field(pr, "base", "sha"))), head)
+        base = pull_request_base(repo, str(_field(pr, "base", "sha")), head)
         request = PullRequest(
             branch=str(_field(pr, "head", "ref")),
             title=str(_field(pr, "title")),

@@ -15,7 +15,8 @@ import yaml
 
 from tests.fixtures.git_origin import isolate_git
 from tests.fixtures.runner_ci import CARD_ID, TRIAL, card_bytes, ledgers, trial_ledger
-from tools.ops.runner_ci.cli import main
+from tools.ops.runner_ci.cli import input_from_event, main
+from tools.ops.runner_ci.model import GitSnapshot, git_changes, merge_base
 
 
 def _git(repo: Path, *args: str) -> str:
@@ -208,6 +209,70 @@ def test_the_pull_request_base_is_the_merge_base(repo: Path, tmp_path: Path) -> 
     assert main(["--repo", str(repo), "--event-name", "pull_request", "--event-path", event]) == 0
 
 
+def _github_merge(repo: Path, base_tip: str, branch: str) -> str:
+    """GitHub の `refs/pull/<n>/merge` に当たるコミット（最初の親 = 基点の枝、2 番目 = PR）。"""
+    _git(repo, "checkout", "-q", "--detach", base_tip)
+    _git(repo, "merge", "-q", "--no-ff", "-m", f"Merge {branch} into {base_tip}", branch)
+    return _git(repo, "rev-parse", "HEAD")
+
+
+def test_a_stale_base_sha_does_not_count_later_main_changes(
+    repo: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """PR を作った後に main でカードが taken/ → done/ に動いても、定型でない PR の変更に数えない。
+
+    出来事の base.sha は PR を作った時点の main のまま進まない（PR #229 の不合格）。merge の
+    コミットの最初の親（最新の main）と比べる。
+    """
+    taken = f"research/hypotheses/taken/{CARD_ID}.yaml"
+    start = _commit(repo, {**ledgers(tmp_path / "l"), taken: card_bytes()}, "base")
+    _git(repo, "checkout", "-q", "-b", "docs/x")
+    _commit(repo, {"docs/design/D99.md": b"# d99\n"}, "design")
+    _git(repo, "checkout", "-q", "main")
+    (repo / "research/hypotheses/done").mkdir(parents=True)
+    _git(repo, "mv", taken, taken.replace("/taken/", "/done/"))
+    _git(repo, "commit", "-q", "-m", "report: taken -> done")
+    advanced = _git(repo, "rev-parse", "HEAD")
+    merged = _github_merge(repo, advanced, "docs/x")
+    assert _git(repo, "merge-base", start, merged) == start  # 直す前の基点はここになる
+    payload = {
+        "pull_request": {
+            "base": {"sha": start},
+            "head": {"ref": "docs/x"},
+            "title": "docs: D99",
+            "body": "",
+            "auto_merge": None,
+        }
+    }
+    given = input_from_event(repo, "pull_request", payload)
+    assert isinstance(given.base, GitSnapshot) and given.base.rev == advanced
+    assert [change.path for change in given.changes] == ["docs/design/D99.md"]
+    event = _event(tmp_path, payload)
+    assert main(["--repo", str(repo), "--event-name", "pull_request", "--event-path", event]) == 0
+    assert "凍結" not in capsys.readouterr().out
+
+
+def test_a_routine_pr_on_the_latest_main_keeps_the_same_input(repo: Path, tmp_path: Path) -> None:
+    """実行器の定型 PR（main の先頭から作る）は、直す前の基点の計算と同じ入力になる。"""
+    start = _commit(repo, ledgers(tmp_path / "l"), "base")
+    _git(repo, "checkout", "-q", "-b", "runner/exec")
+    _commit(repo, {TRIAL: trial_ledger(4)}, "append")
+    merged = _github_merge(repo, start, "runner/exec")
+    payload = {
+        "pull_request": {
+            "base": {"sha": start},
+            "head": {"ref": "runner/exec"},
+            "title": "[runner] 実行記録",
+            "body": "",
+            "auto_merge": None,
+        }
+    }
+    given = input_from_event(repo, "pull_request", payload)
+    before = merge_base(repo, start, merged)  # 直す前の計算
+    assert isinstance(given.base, GitSnapshot) and given.base.rev == before == start
+    assert given.changes == git_changes(repo, before, merged)
+
+
 def test_the_workflow_runs_the_trusted_copy_of_the_checks() -> None:
     """検査の道具は基点から取り出したものを走らせ、PR の中身は --repo の入力にするだけ。"""
     workflow = Path(__file__).resolve().parents[3] / ".github/workflows/ledger.yml"
@@ -215,6 +280,8 @@ def test_the_workflow_runs_the_trusted_copy_of_the_checks() -> None:
     steps = loaded["jobs"]["ledger"]["steps"]
     trusted = next(step for step in steps if step.get("id") == "trusted")
     assert "merge-base" in trusted["run"] and "worktree add" in trusted["run"]
+    # 基点は merge のコミットの最初の親（cli.pull_request_base と同じ）。
+    assert 'rev-parse "HEAD^1"' in trusted["run"]
     check = steps[-1]
     assert check["working-directory"] == "${{ steps.trusted.outputs.dir }}"
     assert '--repo "$GITHUB_WORKSPACE/pr"' in check["run"]
