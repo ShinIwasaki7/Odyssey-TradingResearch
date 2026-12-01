@@ -1682,12 +1682,22 @@ def _scene_html(
     for line in lines:
         key = (line.instance_id, line.output_name)
         series = points.get(key, ())
+        unreadable = data.unreadable.get(key, 0)
         if any(line_value(line, series, bars[index]) is not None for index in shown):
             visible.append(line)
-        elif data.unreadable.get(key) and not series:
+            if unreadable:
+                # 一部だけ読めないときも黙って消さない（D30 §5.4 の 8）。
+                notes.append(
+                    f"{line.label} は、記録の出力のうち {unreadable} 件を数として読めないので、"
+                    "その値を飛ばして描いた。"
+                )
+        elif unreadable and not series:
             notes.append(f"{line.label} は、記録の出力を数として読めないので描かない。")
         else:
-            notes.append(f"{line.label} は、この窓の中に記録の出力が無いので描かない。")
+            unread = (
+                f"（ほかに数として読めない記録の出力が {unreadable} 件ある）" if unreadable else ""
+            )
+            notes.append(f"{line.label} は、この窓の中に記録の出力が無いので描かない。{unread}")
     lines = visible
     if any(line.stepped for line in lines):
         notes.append(

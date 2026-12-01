@@ -1565,6 +1565,30 @@ def test_unreadable_payload_is_noted_instead_of_silently_dropped(tmp_path: Path)
     assert "data-line='h1_ema.value'" not in win and "data-line='d1_ema.value'" in win
 
 
+def test_partly_unreadable_payload_is_noted_while_the_line_is_drawn(tmp_path: Path) -> None:
+    ws = workspace(tmp_path)
+    ws.write_records()
+    ws.write_trades(DEFAULT_TRADES)
+    path = ws.run_dir / "OUTPUTS.parquet"
+    # 1 時間足の EMA の出力のうち 3 件（足 0〜2 の分）だけを読めない形にする。
+    frame = pl.read_parquet(path).with_row_index("row")
+    broken = frame.filter(pl.col("producer_instance_id") == "h1_ema")["row"].head(3)
+    frame = frame.with_columns(
+        pl.when(pl.col("row").is_in(broken.to_list()))
+        .then(pl.lit("{broken"))
+        .otherwise(pl.col("payload"))
+        .alias("payload")
+    ).drop("row")
+    frame.write_parquet(path)
+    _, page = build(ws)
+    win = scene_html(page, "win")
+    assert "data-line='h1_ema.value'" in win  # 読める値で線は描く
+    assert (
+        "移動平均線 EMA（1時間足・期間 30） は、記録の出力のうち 3 件を数として読めないので、"
+        "その値を飛ばして描いた。" in win
+    )
+
+
 def test_higher_timeframe_step_starts_when_that_bar_is_confirmed() -> None:
     bars = make_bars(30)
     line = tc.LineSpec("d1", "value", "日足", "1d_ny17", stepped=True)
