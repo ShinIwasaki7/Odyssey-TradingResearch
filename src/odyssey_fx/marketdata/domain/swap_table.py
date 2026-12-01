@@ -23,8 +23,9 @@ run が読む側（D29 §4.6・§3.7。PR 3 で足した）:
 - `SwapTableRef`: run の設定（`RunConfig.swap_table_ref`）が持つ値の版の参照。
   計上する run だけが持ち、`ConfigDigest` の材料に入る（仮置き 10【決定】）。
 - `SwapTable`: 承認済みの値の版を読み込んだもの。`lookup` は値と仮定付きの印を返す。
-  値の版の最初の日より前（2017-01〜2019-03 の作り方が未選択。D29-3）・最後の日より後
-  （D29-12【決定】）・行が無いときは、値を埋めずに理由を返す（エンジンが run の失敗にする）。
+  2017-01〜2019-03 で作り方が未選択（D29-3。行の有無によらない）・値の版の最初の日より前・
+  最後の日より後（D29-12【決定】）・行が無いときは、値を埋めずに理由を返す（エンジンが
+  run の失敗にする）。
 - `SwapTableUnavailable`: 値の版が無い・承認前・中身が識別子と合わないなど、読めなかった
   こと（D29 §4.6 の (4)。エンジンが run の失敗にする）。
 """
@@ -44,6 +45,8 @@ from odyssey_fx.common.canonical import digest
 from odyssey_fx.common.errors import KernelValueError
 
 __all__ = [
+    "EARLY_PERIOD_FIRST",
+    "EARLY_PERIOD_LAST",
     "EARLY_PERIOD_UNSELECTED",
     "IDENTITY_SCHEMA",
     "RESEARCH_PART_END",
@@ -70,6 +73,9 @@ SIDES: Final = ("LONG", "SHORT")
 RESEARCH_PART_END: Final = date(2023, 12, 31)
 #: 2017-01〜2019-03 の作り方（D29-3。測定の後に人間が選ぶまで「未選択」）。
 EARLY_PERIOD_UNSELECTED: Final = "UNSELECTED"
+#: 2017-01〜2019-03（公開の履歴が無く、作り方を測ってから選ぶ期間。D29-3）の最初と最後の日。
+EARLY_PERIOD_FIRST: Final = date(2017, 1, 1)
+EARLY_PERIOD_LAST: Final = date(2019, 3, 31)
 #: 封印の部分の取り込みの状態（D29-14 (a)・仮置き 45【決定】。PR 2b で取り込むまで）。
 SEALED_NOT_INGESTED: Final = "NOT_INGESTED"
 
@@ -243,13 +249,15 @@ class SwapValue:
 class SwapLookupMiss(Enum):
     """値の版から値を引けなかった理由（D29 §4.6 の (1)・(2)。値を埋めない）。
 
-    - `BEFORE_FIRST_DATE`: 値の版の最初の日より前（2017-01〜2019-03 の作り方が未選択の期間など。
-      D29-3）。
+    - `EARLY_PERIOD_UNSELECTED`: 2017-01〜2019-03 の日付で、値の版の作り方が「未選択」
+      （D29 §4.6 の (1)、D29-3）。その期間の行が値の版にあっても値を使わない。
+    - `BEFORE_FIRST_DATE`: 値の版の最初の日より前。
     - `AFTER_LAST_DATE`: 値の版の最後の日より後（D29-12【決定】。値の表を取り直してから走らせる）。
     - `NO_ROW`: 値の版の期間の中なのに、その日付・通貨ペア・向きの行が無い（通貨ペアが値の版に無い、
       カレンダーの食い違いなど）。
     """
 
+    EARLY_PERIOD_UNSELECTED = "EARLY_PERIOD_UNSELECTED"
     BEFORE_FIRST_DATE = "BEFORE_FIRST_DATE"
     AFTER_LAST_DATE = "AFTER_LAST_DATE"
     NO_ROW = "NO_ROW"
@@ -298,7 +306,16 @@ class SwapTable:
         object.__setattr__(self, "last_date", max(dates))
 
     def lookup(self, trade_date: date, symbol: str, side: str) -> SwapValue | SwapLookupMiss:
-        """日付・通貨ペア・向きの値。引けなければ理由（値を埋めない）。"""
+        """日付・通貨ペア・向きの値。引けなければ理由（値を埋めない）。
+
+        2017-01〜2019-03 の日付は、作り方が「未選択」なら値の版の行の有無によらず引けない
+        （D29 §4.6 の (1)。作り方を人間が選ぶまで、その期間の付与が要る run は失敗）。
+        """
+        if (
+            self.early_period_method == EARLY_PERIOD_UNSELECTED
+            and EARLY_PERIOD_FIRST <= trade_date <= EARLY_PERIOD_LAST
+        ):
+            return SwapLookupMiss.EARLY_PERIOD_UNSELECTED
         if trade_date < self.first_date:
             return SwapLookupMiss.BEFORE_FIRST_DATE
         if trade_date > self.last_date:
