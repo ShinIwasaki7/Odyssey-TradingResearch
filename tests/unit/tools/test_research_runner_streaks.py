@@ -20,7 +20,7 @@ from tools.ops.research_runner import cli, runner
 from tools.ops.research_runner.commands import unlisted_command
 from tools.ops.research_runner.ports import PrState, PullStatus
 from tools.ops.research_runner.state import GlobalState, StateStore, format_time
-from tools.ops.research_runner.streaks import reset_streaks
+from tools.ops.research_runner.streaks import ResetOutcome, reset_streaks
 
 ODYSSEY = ("uv", "run", "--frozen", "odyssey-fx")
 
@@ -356,6 +356,17 @@ def test_reset_streaks_resets_the_given_kind_and_logs_one_line(tmp_path: Path) -
     assert event["kinds"] == ["ci"]
     assert event["previous"] == {"ci": 1}
     assert event["cleared_prs"] == [5, 6]
+
+
+def test_the_reset_outcome_cannot_be_changed_afterwards() -> None:
+    """結果の前の値は読むだけの写し（渡した辞書を後で変えても、結果を書き換えようとしても変わらない）。"""
+    given = {"ci": 1}
+    outcome = ResetOutcome(ran=True, previous=given, cleared_prs=(5,))
+    given["ci"] = 99
+    assert outcome.previous == {"ci": 1}
+    with pytest.raises(TypeError):
+        outcome.previous["ci"] = 99  # type: ignore[index]
+    assert outcome.previous == {"ci": 1}
 
 
 def test_reset_streaks_of_another_kind_keeps_the_list(tmp_path: Path) -> None:

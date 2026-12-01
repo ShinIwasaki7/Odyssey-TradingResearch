@@ -14,9 +14,10 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
+from types import MappingProxyType
 
 from tools.ops.research_runner.events import EventLog
 from tools.ops.research_runner.lock import StepLock
@@ -32,10 +33,14 @@ class ResetOutcome:
 
     ran: bool
     busy: bool = False
-    #: 戻す前の値（種類 → 数）。
-    previous: dict[str, int] = field(default_factory=dict)
+    #: 戻す前の値（種類 → 数）。読むだけの写しで持つ（渡した辞書を後で変えても変わらない）。
+    previous: Mapping[str, int] = field(default_factory=dict)
     #: 空にした落ちた発想役のカードの PR の番号の並び。
     cleared_prs: tuple[int, ...] = ()
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "previous", MappingProxyType(dict(self.previous)))
+        object.__setattr__(self, "cleared_prs", tuple(self.cleared_prs))
 
 
 def reset_streaks(
