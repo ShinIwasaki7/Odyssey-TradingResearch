@@ -2145,7 +2145,12 @@ def _read_trades(
     if path.is_symlink() or not path.is_file():
         return f"取引表（runs/{run_id.hex} の下）が無い"
     try:
-        modeled = all(name in pl.read_parquet_schema(path) for name in _SWAP_TRADE_COLUMNS)
+        schema = pl.read_parquet_schema(path)
+        present = [name in schema for name in _SWAP_TRADE_COLUMNS]
+        if any(present) and not all(present):
+            # 計上した run の取引表は swap の列をすべて持つ（D07 §29.3）。一部だけなら壊れている。
+            raise ValueError("the trades table carries only some of the swap columns")
+        modeled = all(present)
         columns = ["entry_at_time", "exit_at_time", "trade_profit_amount"]
         if modeled:
             columns.extend(_SWAP_TRADE_COLUMNS)
@@ -2165,7 +2170,14 @@ def _read_trades(
             )
             for row in frame.iter_rows()
         )
-    except (OSError, ValueError, KernelValueError, pl.exceptions.PolarsError) as exc:
+    except (
+        OSError,
+        ValueError,
+        TypeError,
+        ArithmeticError,
+        KernelValueError,
+        pl.exceptions.PolarsError,
+    ) as exc:
         return f"取引表（runs/{run_id.hex} の下）を読めない: {type(exc).__name__}"
 
 

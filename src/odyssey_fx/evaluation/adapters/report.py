@@ -785,13 +785,23 @@ def _swap_lines(inputs: _Inputs) -> list[str]:
     if not isinstance(evaluation, _Evaluation) or not _swap_modeled(evaluation.manifest):
         return []
     trades = evaluation.tables.get(EvaluationTable.TRADES, ())
-    with localcontext(kernel_context()):
-        total = sum(
-            (decimal_from_str(str(row.get("swap_total_amount"))) for row in trades),
-            decimal_from_str("0"),
-        )
-    accruals = sum(int(str(row.get("swap_accrual_count"))) for row in trades)
-    assumed = sum(int(str(row.get("swap_assumed_count"))) for row in trades)
+    try:
+        with localcontext(kernel_context()):
+            total = sum(
+                (decimal_from_str(str(row.get("swap_total_amount"))) for row in trades),
+                decimal_from_str("0"),
+            )
+        accruals = sum(int(str(row.get("swap_accrual_count"))) for row in trades)
+        assumed = sum(int(str(row.get("swap_assumed_count"))) for row in trades)
+    except (ValueError, ArithmeticError):
+        # 計上した run の取引表は swap の3列が必ず埋まる（D07 §29.2）。埋まっていない表は
+        # 壊れた成果物なので、例外にせず「読めない」と書く（レポートの読み方。D07 §22.2）。
+        return [
+            "",
+            "### スワップ（swap / rollover）の計上（費用の合計には入れない。D29 §5.4）",
+            "",
+            "- 取引表のスワップの列を読めない（空の値か、数として読めない値がある）。",
+        ]
     ref = evaluation.manifest.get("swap_table_ref")
     version = (
         _code(ref.get("version_id"))
