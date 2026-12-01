@@ -295,6 +295,24 @@ def test_a_modelled_run_without_its_swap_table_is_not_evaluated_as_complete(
     assert report.trades == ()
 
 
+def test_a_swap_row_of_another_run_fails_the_run_id_check(tmp_path: Path) -> None:
+    """表23 にも run の識別子の一致の検査（C2）が当たる（D07 §29.5。Codex 2 巡目）。"""
+    _, swap, _ = _s1(tmp_path)
+    root = tmp_path / "swap"
+    path = root / "runs" / swap.manifest.run_id.hex / f"{TraceTable.SWAP_ACCRUALS.value}.parquet"
+    frame = pl.read_parquet(path)
+    frame.with_columns(pl.lit("f" * 64).alias("run_id")).write_parquet(path)
+    repository = FileSystemResultRepository(root=root)
+    result = repository.read_result(swap.manifest.run_id)
+    assert isinstance(result, BacktestResult)
+    report = EvaluateRun(evaluation_code_digest=_CODE).evaluate(
+        result, repository, METRIC_SET_VERSION, CALENDAR
+    )
+    assert report.status is EvaluationStatus.FAILED
+    (check,) = [item for item in report.checks if "f" * 64 in item.observed]
+    assert not check.passed
+
+
 def test_a_result_and_manifest_that_disagree_on_swap_are_refused(tmp_path: Path) -> None:
     """結果と run manifest が計上の有無で食い違えば、評価を始めない（仮置き S4-4）。"""
     _, swap, _ = _s1(tmp_path)

@@ -1188,12 +1188,16 @@ def _check_required_columns(reads: Mapping[TraceTable, _Rows]) -> ConsistencyChe
 
 
 def _check_run_id(context: _Context) -> ConsistencyCheckResult:
-    """C2: 結果 DTO・run manifest・各表の `run_id` 列が一致する（D07 §10.2）。"""
+    """C2: 結果 DTO・run manifest・各表の `run_id` 列が一致する（D07 §10.2）。
+
+    各表は読んだ表すべて（計上した run は表23 も。D07 §29.5）。建玉の識別子は run の中でしか
+    一意でないので、別の run の付与が混ざると取引のスワップの合計を取り違える。
+    """
 
     def run() -> ConsistencyCheckResult:
         expected = str(context.result.run_id)
         observed: set[str] = {str(context.run_manifest.run_id)}
-        for table in INPUT_TABLES:
+        for table in context.reads:
             for row in context.reads[table].records:
                 observed.add(_text(row, "run_id"))
         return _judged(
@@ -1206,7 +1210,7 @@ def _check_run_id(context: _Context) -> ConsistencyCheckResult:
     return _guarded(
         CHECK_RUN_ID_CONSISTENT,
         context,
-        tuple((table, "run_id") for table in INPUT_TABLES),
+        tuple((table, "run_id") for table in context.reads),
         run,
         needs_manifest=True,
     )

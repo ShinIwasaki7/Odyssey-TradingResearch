@@ -1545,7 +1545,7 @@ complexity_limits:
 ### 29.5 読む表と整合検査（第4.2節・第10.2節・第10.4節）
 
 - 計上した run は、第4.2節の 12 表に表23（`SWAP_ACCRUALS`）を足した 13 表を読む。読む列は `position_id`・`rollover_at`・`amount_account_amount`・`amount_account_currency`・`assumed` の 5 列（と `run_id`）で、主キーは `(position_id, rollover_at)`。決済通貨建ての金額は口座通貨でないので読まない。
-- 既存の整合検査が、読んだ表の分だけ表23 にも当たる: C1（表と必須列。表23 が無い計上した run は C1 の不合格で `FAILED`）、C8（`amount_account_currency` が口座通貨）、C9（値が読める。仮定付きの印の語彙は `True` / `False`）、C12（主キーの重複が無い）。検査の数と名前は変えない（計上しない run の検査の表を変えないため）。
+- 既存の整合検査が、読んだ表の分だけ表23 にも当たる: C1（表と必須列。表23 が無い計上した run は C1 の不合格で `FAILED`）、C2（`run_id` の一致。建玉の識別子は run の中でしか一意でないので、別の run の付与が混ざれば不合格）、C8（`amount_account_currency` が口座通貨）、C9（値が読める。仮定付きの印の語彙は `True` / `False`）、C12（主キーの重複が無い）。検査の数と名前は変えない（計上しない run の検査の表を変えないため）。
 
 ### 29.6 注記（第7.2節。D29 §5.3、仮置き 13・14【決定】）
 
