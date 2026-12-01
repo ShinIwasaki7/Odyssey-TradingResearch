@@ -12,8 +12,8 @@ from typing import Any
 
 import pytest
 
+from tests.fixtures.hypothesis_cards import REQUEST_TEXT, card_data, with_request
 from tests.fixtures.hypothesis_cards import card_bytes as hc_card_bytes
-from tests.fixtures.hypothesis_cards import card_data
 from tests.fixtures.runner_ci import (
     CARD_ID,
     EXPERIMENT,
@@ -405,6 +405,100 @@ def test_the_ci_and_the_card_tool_judge_the_rule_numbers_alike(
 ) -> None:
     data = _d04_card(rule, series=series, version=version)
     assert bool(_ci_rule_messages(base, data)) == bool(_tool_rule_problems(data))
+
+
+# --- 書式の版 2（人間の原文 `request`。D30 §3.2・仮置き 21〜23、受入テスト C2） -------------------
+
+_HUMAN_QUEUE = "research/hypotheses/queue/h-20261120-dual-ema.yaml"
+
+
+def _v2_checks(base: Mapping[str, bytes], data: dict[str, Any]) -> dict[int, CheckResult]:
+    """カードを置き場に足す PR の検査（人間の口は定型でない PR、AI の口は発想役の定型 PR）。"""
+    if data.get("mouth") == "ai":
+        head = dict(base, **{f"research/hypotheses/queue/{_D04_CARD_ID}.yaml": hc_card_bytes(data)})
+        given = make_input(
+            base,
+            head,
+            branch="runner/cards-20261120T030000Z",
+            title="[runner] 事前登録 cards-20261120T030000Z",
+            kind="事前登録",
+            card_line=_D04_CARD_ID,
+            version=None,
+        )
+    else:
+        head = dict(base, **{_HUMAN_QUEUE: hc_card_bytes(data)})
+        given = make_input(base, head, branch="docs/card")
+    return _by_number(run_checks(given))
+
+
+def _without_request() -> dict[str, Any]:
+    data = with_request(card_data())
+    del data["request"]
+    return data
+
+
+def _version_1_with_request() -> dict[str, Any]:
+    data = card_data()
+    data["request"] = REQUEST_TEXT
+    return data
+
+
+def test_a_version_2_human_card_passes_and_digits_in_the_request_are_not_checked(
+    base: dict[str, bytes],
+) -> None:
+    results = _v2_checks(base, with_request(card_data()))
+    assert {n for n, check in results.items() if check.status is Status.FAIL} == set()
+    assert results[5].status is Status.PASS and results[6].status is Status.PASS
+
+
+def test_a_version_1_human_card_still_passes(base: dict[str, bytes]) -> None:
+    results = _v2_checks(base, card_data())
+    assert {n for n, check in results.items() if check.status is Status.FAIL} == set()
+
+
+@pytest.mark.parametrize(
+    ("data", "expected"),
+    [
+        (with_request(card_data(mouth="ai")), "人間の口だけ"),
+        (_without_request(), "request: 必須の項目が無い"),
+        (_version_1_with_request(), "request: 書式に無い項目"),
+        (with_request(card_data(), ""), "request: 空でない文字列でない"),
+    ],
+    ids=["ai-version-2", "version-2-without-request", "version-1-with-request", "empty-request"],
+)
+def test_version_2_cards_outside_the_format_fail_the_format_check(
+    base: dict[str, bytes], data: dict[str, Any], expected: str
+) -> None:
+    results = _v2_checks(base, data)
+    assert results[5].status is Status.FAIL
+    assert any(expected in message for message in results[5].messages), results[5].messages
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        card_data(),
+        with_request(card_data()),
+        with_request(card_data(), "期間 ２０ の EMA と Ⅱ の局面"),
+        with_request(card_data(mouth="ai")),
+        _without_request(),
+        _version_1_with_request(),
+        with_request(card_data(), " "),
+    ],
+    ids=["v1", "v2", "v2-digits", "v2-ai", "v2-no-request", "v1-request", "v2-blank"],
+)
+def test_the_ci_and_the_card_tool_judge_the_card_versions_alike(
+    base: dict[str, bytes], data: dict[str, Any]
+) -> None:
+    results = _v2_checks(base, data)
+    ci_fails = results[5].status is Status.FAIL or results[6].status is Status.FAIL
+    try:
+        parse_card(hc_card_bytes(data))
+    except CardFormatError:
+        tool_fails = True
+    else:
+        tool_fails = False
+    assert ci_fails == tool_fails
 
 
 @pytest.mark.parametrize(

@@ -12,7 +12,7 @@ from typing import Any
 
 import pytest
 
-from tests.fixtures.hypothesis_cards import REPO_ROOT, card_bytes, card_data
+from tests.fixtures.hypothesis_cards import REPO_ROOT, card_bytes, card_data, with_request
 from tools.ops.hypothesis_cards.normalize import NormalizationError, rule_digest
 from tools.ops.hypothesis_cards.repo import DirView, OverlayView
 from tools.ops.hypothesis_cards.screening import (
@@ -144,12 +144,29 @@ def test_identifier_collisions_are_card_format() -> None:
     assert screen_card(OverlayView(VIEW, {own: raw}), raw, path=own).passed
 
 
-def test_cards_in_taken_and_done_count_as_existing_rules() -> None:
+@pytest.mark.parametrize("other_has_request", [False, True])
+def test_cards_in_taken_and_done_count_as_existing_rules(other_has_request: bool) -> None:
+    """版 2 のカードも既出の規則に数え、`request` の違いは重なりの判定に入らない（D30 の仮置き
+    22。正規化は戦略だけを見る）。"""
     other = card_data(title="other-ema")
+    if other_has_request:
+        other = with_request(other)
     view = OverlayView(
         VIEW, {"research/hypotheses/taken/h-20261120-other-ema.yaml": card_bytes(other)}
     )
     assert _screen(card_data(), view)[0] == CARD_DUPLICATE_RULE
+    assert _screen(with_request(card_data(), "別の言い方の原文"), view)[0] == CARD_DUPLICATE_RULE
+
+
+def test_a_version_2_human_card_passes_all_checks_like_its_version_1() -> None:
+    """受入テスト C1: 版 2 の人間の口のカードは 7 つの検査を版 1 と同じく通る。"""
+    result = screen_card(VIEW, card_bytes(with_request(card_data())))
+    assert result.passed, result.problems
+    assert result.card is not None and result.card.schema_version == 2
+    assert result.verification is not None
+    assert (result.verification.trial_count, result.verification.rejected_count) == (4, 0)
+    rejected = screen_card(VIEW, card_bytes(with_request(card_data(mouth="ai"))))
+    assert rejected.reason == CARD_FORMAT
 
 
 # --- 正規化（仮置き 29） ---------------------------------------------------------------

@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import pytest
 
-from tests.fixtures.hypothesis_cards import card_bytes, card_data
+from tests.fixtures.hypothesis_cards import REQUEST_TEXT, card_bytes, card_data, with_request
 from tools.ops.hypothesis_cards.card import (
     CardFormatError,
     experiment_id_of,
@@ -40,6 +40,9 @@ def test_the_default_card_reads_and_derives_the_identifiers() -> None:
         ("mouth", "robot"),
         ("symbol", "EURGBP"),
         ("schema_version", 2),
+        ("schema_version", 3),
+        ("schema_version", True),
+        ("schema_version", "1"),
         ("title", "X"),
         ("created_at", "2026-11-20"),
         ("rule", ""),
@@ -119,6 +122,62 @@ def test_the_strategy_must_have_exactly_the_five_body_keys() -> None:
     problems = _problems(data)
     assert any("必須の項目が無い（roles）" in item for item in problems)
     assert any("strategy_id" in item for item in problems)
+
+
+# --- 書式の版 2（人間の原文 `request`。D30 §3.2・仮置き 21〜23、受入テスト C1） -------------------
+
+
+def test_a_version_1_card_reads_as_before_without_a_request() -> None:
+    card = parse_card(card_bytes(card_data()))
+    assert (card.schema_version, card.request) == (1, None)
+
+
+def test_a_version_2_human_card_keeps_the_request_verbatim() -> None:
+    path = "research/hypotheses/queue/h-20261120-dual-ema.yaml"
+    version_1 = parse_card(card_bytes(card_data()), path=path)
+    version_2 = parse_card(card_bytes(with_request(card_data())), path=path)
+    assert (version_2.schema_version, version_2.request) == (2, REQUEST_TEXT)
+    # `request` のほかの読んだ値は版 1 と同じ（生成の道具が使う値は変わらない）。
+    for name in ("card_id", "mouth", "symbol", "rule", "strategy", "axes", "prediction"):
+        assert getattr(version_2, name) == getattr(version_1, name)
+    assert version_2.experiment_id == version_1.experiment_id
+
+
+@pytest.mark.parametrize(
+    "request_text",
+    [
+        REQUEST_TEXT,
+        "期間 ２０ の EMA と Ⅱ の局面と ① の場面（半角・全角・読めない数字）",
+        "数字の無い一行の文",
+    ],
+)
+def test_digits_in_the_request_are_not_checked(request_text: str) -> None:
+    """`request` は自由文の数字の検査と `rule` の数の検査の外（D30 の仮置き 22）。"""
+    card = parse_card(card_bytes(with_request(card_data(), request_text)))
+    assert card.request == request_text
+
+
+def test_a_version_2_ai_card_is_card_format() -> None:
+    problems = _problems(with_request(card_data(mouth="ai")))
+    assert any("人間の口だけ" in item for item in problems)
+
+
+def test_a_version_2_card_without_a_request_is_card_format() -> None:
+    data = with_request(card_data())
+    del data["request"]
+    assert any("必須の項目が無い（request）" in item for item in _problems(data))
+
+
+def test_a_version_1_card_with_a_request_is_card_format() -> None:
+    data = card_data()
+    data["request"] = REQUEST_TEXT
+    problems = _problems(data)
+    assert any("`request`: 書式の版 2 の項目" in item for item in problems)
+
+
+@pytest.mark.parametrize("value", ["", " \n ", None, 3, ["原文"], {"text": "原文"}])
+def test_the_request_must_be_a_non_empty_string(value: object) -> None:
+    assert any("`request`" in item for item in _problems(with_request(card_data(), value)))
 
 
 def test_yaml_that_does_not_read_is_card_format() -> None:
