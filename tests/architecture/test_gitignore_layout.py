@@ -63,6 +63,23 @@ IGNORED_PATHS = [
     f"data/swap_tables/{'e' * 64}/check_report.html",
     f"data/swap_tables/_failed/{'e' * 64}/{'f' * 64}/check_report.json",
     f"data/swap_tables/_measure/{'e' * 64}/{'f' * 64}/measure.html",
+    # スワップのズレの測定の正規化した入力の表・人間が見る結果のページ・組み立ての途中の置き場
+    # （D29 仮置き 72、D29-18 (a)）。版管理しない。BIS・くりっく 365 の原ファイルも版管理しない。
+    f"data/swap_discrepancy/inputs/bis/{'e' * 64}/table.csv",
+    f"data/swap_discrepancy/measure/{'e' * 64}/report.html",
+    f"data/swap_discrepancy/_staging/{'f' * 32}/report.json",
+    "data/swap_discrepancy/stray.txt",
+    "data/raw/bis_cbpol/2026-12-02/WS_CBPOL_D.csv",
+    "data/raw/tfx_click365/2026-12-02/2017.csv",
+]
+
+#: スワップのズレの測定で追跡するファイル（値を含まない manifest と統計だけの report.json。
+#: D29 仮置き 72、D29-18 (a)【決定】）。
+SWAP_DISCREPANCY_TRACKED_PATHS = [
+    f"data/swap_discrepancy/inputs/bis/{'e' * 64}/manifest.json",
+    f"data/swap_discrepancy/inputs/tfx/{'e' * 64}/manifest.json",
+    f"data/swap_discrepancy/measure/{'e' * 64}/manifest.json",
+    f"data/swap_discrepancy/measure/{'e' * 64}/report.json",
 ]
 
 #: スワップの値の版で追跡するファイル（値を含まない manifest と検査の報告。
@@ -132,7 +149,15 @@ def test_data_and_run_artifacts_are_ignored(path: str) -> None:
     assert _is_ignored(path), f"{path} は git 管理外でなければならない"
 
 
-@pytest.mark.parametrize("path", [*TRACKED_PATHS, *REFILL_TRACKED_PATHS, *SWAP_TABLE_TRACKED_PATHS])
+@pytest.mark.parametrize(
+    "path",
+    [
+        *TRACKED_PATHS,
+        *REFILL_TRACKED_PATHS,
+        *SWAP_TABLE_TRACKED_PATHS,
+        *SWAP_DISCREPANCY_TRACKED_PATHS,
+    ],
+)
 def test_snapshot_manifest_reports_and_access_log_are_not_ignored(path: str) -> None:
     """manifest.json・検査報告・access_log.jsonl は再包含される（ADR-0013 改訂、ADR-0014）。"""
     pattern = _matched_pattern(path)
@@ -189,6 +214,7 @@ def test_no_ignored_data_artifact_is_actually_tracked() -> None:
     tracked = [line for line in result.stdout.splitlines() if line]
     refill_names = {Path(path).name for path in REFILL_TRACKED_PATHS}
     swap_table_names = {Path(path).name for path in SWAP_TABLE_TRACKED_PATHS}
+    discrepancy_names = {Path(path).name for path in SWAP_DISCREPANCY_TRACKED_PATHS}
     unexpected = [
         path
         for path in tracked
@@ -208,6 +234,18 @@ def test_no_ignored_data_artifact_is_actually_tracked() -> None:
             and len(Path(path).parts) == 4
             and not Path(path).parts[2].startswith("_")
             and Path(path).name in swap_table_names
+        )
+        and not (
+            (
+                path.startswith("data/swap_discrepancy/inputs/")
+                and len(Path(path).parts) == 6
+                and Path(path).name == "manifest.json"
+            )
+            or (
+                path.startswith("data/swap_discrepancy/measure/")
+                and len(Path(path).parts) == 5
+                and Path(path).name in discrepancy_names
+            )
         )
     ]
     assert not unexpected, (

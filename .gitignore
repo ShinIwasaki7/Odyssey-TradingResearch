@@ -36,6 +36,17 @@ data/snapshots/*/*
 data/swap_tables/*/*
 !data/swap_tables/*/manifest.json
 !data/swap_tables/*/check_report.json
+# スワップのズレの測定（D29 §6.3.8、仮置き 72・D29-18 (a)【決定】）: data/swap_discrepancy/ の下は、
+# 正規化した入力の manifest.json（inputs/<出どころ>/<識別子>/）と、測定の manifest.json・report.json
+# （measure/<識別子>/。統計だけで値を含まない）だけを追跡する。正規化した入力の表 table.csv と、人間が
+# ブラウザで見る report.html と、組み立ての途中の _staging/ は追跡しない。BIS・くりっく 365 の原ファイル
+# data/raw/bis_cbpol/・data/raw/tfx_click365/ は上の data/raw/* の規則で追跡しない。
+data/swap_discrepancy/**
+!data/swap_discrepancy/**/
+!data/swap_discrepancy/inputs/*/*/manifest.json
+!data/swap_discrepancy/measure/*/manifest.json
+!data/swap_discrepancy/measure/*/report.json
+data/swap_discrepancy/_staging/
 runs/
 # 実行記録の文書（D07 §23.3 の `docs/runs/stage4_realdata_run.md`）は追跡する。上の `runs/` は
 # どの階層の `runs/` にも当たるので、文書の置き場だけを戻す。

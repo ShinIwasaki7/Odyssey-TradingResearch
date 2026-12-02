@@ -1,7 +1,14 @@
 name: CI
 
+# 枝への push では main だけで走らせる（人間の決定 2026-12-02「絞り込み + 止まりの検知（推奨）」の
+# 絞り込み。D25 §6.4 の【2026-12-02 注記】）。main 以外の枝は PR（pull_request）でだけ走る。
+# 枝の指定なしの push と pull_request の両方で起動すると、取り消しの組（下の concurrency。push は
+# refs/heads/<枝>、PR は refs/pull/<番号>/merge）が別れて、PR の 1 回の push で同じ名前の検査が
+# 2 本走り、push 側の古い失敗が PR の merge を止めることがあった（通しの確かめの PR #210）。
+# PR の無い枝では CI は走らない。
 on:
   push:
+    branches: [main]
   pull_request:
 
 concurrency:
