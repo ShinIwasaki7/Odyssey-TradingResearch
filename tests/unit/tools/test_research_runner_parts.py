@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 
+from tools.ops.research_runner.boot import SAME_BOOT_TOLERANCE_SECONDS, boot_seconds, is_new_boot
 from tools.ops.research_runner.lock import StepLock
 from tools.ops.research_runner.reasons import REASONS, Action, Scope, options_for
 from tools.ops.research_runner.resources import (
@@ -214,3 +215,39 @@ def test_the_state_round_trips(tmp_path: Path) -> None:
     assert loaded is not None and loaded.phase.name == "G1"
     assert next(store.cards(loaded)) == card
     assert not list(tmp_path.rglob("*.tmp"))
+
+
+#: `sysctl -n kern.boottime` の出力の形（値は人工）。
+_BOOT = "{ sec = 1000000000, usec = 527424 } Wed Nov 25 10:18:03 2026"
+
+
+def test_boot_seconds_reads_only_sec() -> None:
+    assert boot_seconds(_BOOT) == 1_000_000_000
+    assert boot_seconds("{ usec = 5, sec = 7 }") == 7  # usec の中の sec に当たらない
+    assert boot_seconds("{ usec = 527424 }") is None
+    assert boot_seconds("") is None
+    assert boot_seconds("boot-1") is None
+
+
+@pytest.mark.parametrize(
+    ("previous", "current", "expected"),
+    [
+        (_BOOT, _BOOT, False),
+        (_BOOT, "{ sec = 1000000004, usec = 1 } Wed Nov 25 10:18:07 2026", False),
+        (_BOOT, f"{{ sec = {1_000_000_000 + SAME_BOOT_TOLERANCE_SECONDS}, usec = 0 }} x", False),
+        (_BOOT, f"{{ sec = {1_000_000_000 - SAME_BOOT_TOLERANCE_SECONDS}, usec = 0 }} x", False),
+        (_BOOT, "{ sec = 1000000121, usec = 527424 } Wed Nov 25 10:20:04 2026", True),
+        (_BOOT, "{ sec = 999999879, usec = 527424 } Wed Nov 25 10:16:02 2026", True),
+        (_BOOT, "{ sec = 1000000000, usec = 0 } Thu Jan  1 00:00:00 2026", False),
+        ("", _BOOT, False),  # 前回が空: 比べない
+        (_BOOT, "", False),  # 今回が空（コマンドの失敗）: 比べない
+        (_BOOT, "{ sec = ?, usec = 0 }", True),  # 秒を読めない: 文字列の全体で比べる
+        ("boot-1", "boot-1", False),
+        ("boot-1", "boot-2", True),
+    ],
+)
+def test_is_new_boot_compares_seconds_within_120(
+    previous: str, current: str, expected: bool
+) -> None:
+    assert SAME_BOOT_TOLERANCE_SECONDS == 120
+    assert is_new_boot(previous, current) is expected

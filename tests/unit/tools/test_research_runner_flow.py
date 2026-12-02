@@ -500,6 +500,58 @@ def test_a_vanished_run_without_an_exit_code_is_a_failure(rig: Rig) -> None:
     assert rig.world.issue_for("RUN_FAILED")
 
 
+def _boottime(sec: int, usec: int = 527424, when: str = "Wed Nov 25 10:18:03 2026") -> str:
+    """`sysctl -n kern.boottime` の出力の形（値は人工）。"""
+    return f"{{ sec = {sec}, usec = {usec} }} {when}"
+
+
+def _restarted(notes: tuple[str, ...]) -> bool:
+    return any("起動し直した" in note for note in notes)
+
+
+@pytest.mark.parametrize(
+    ("shift", "expected"),
+    [(0, False), (3, False), (-5, False), (120, False), (-120, False), (121, True), (-121, True)],
+)
+def test_only_a_boot_time_shift_over_120_seconds_is_a_restart(
+    rig: Rig, shift: int, expected: bool
+) -> None:
+    """秒の差が 120 秒以内なら同じ起動（D25 §2.4 の【2026-12-02 注記】）。
+
+    usec と日時の文字列は見ない。"""
+    rig.system.boot = _boottime(1_000_000_000)
+    assert not _restarted(rig.step())  # 前回が空: 比べない
+    rig.system.boot = _boottime(1_000_000_000 + shift, usec=1, when="Thu Nov 26 00:00:00 2026")
+    assert _restarted(rig.step()) is expected
+    assert rig.state()["boot_id"] == rig.system.boot  # どちらでも今回の値で上書きする
+
+
+def test_small_shifts_do_not_add_up_to_a_restart(rig: Rig) -> None:
+    """同じ起動でも上書きするので、1 回ずつは小さいずれが合わせて 120 秒を超えても注記しない。"""
+    rig.system.boot = _boottime(1_000_000_000)
+    rig.step()
+    for index in range(1, 5):
+        rig.system.boot = _boottime(1_000_000_000 + 100 * index)
+        assert not _restarted(rig.step())
+
+
+def test_an_unreadable_boot_value_does_not_break_the_step(rig: Rig) -> None:
+    """コマンドの失敗（空）は比べず前回の値を残す。形の違う値は文字列の全体で比べる。"""
+    first = _boottime(1_000_000_000)
+    rig.system.boot = first
+    rig.step()
+    rig.system.boot = ""
+    assert not _restarted(rig.step())
+    assert rig.state()["boot_id"] == first
+    rig.system.boot = _boottime(1_000_000_030)
+    assert not _restarted(rig.step())
+    rig.system.boot = "{ sec = ?, usec = 0 }"
+    notes = rig.step()
+    assert _restarted(notes)
+    assert rig.state()["boot_id"] == "{ sec = ?, usec = 0 }"
+    assert not _restarted(rig.step())  # 同じ値なら同じ起動
+
+
 def test_ci_failure_reruns_once_then_stops_and_resolves_on_merge(rig: Rig) -> None:
     rig.step()
     pr = rig.world.routine()[0]
