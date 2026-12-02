@@ -5,9 +5,11 @@
     uv run python -m tools.ops.research_runner step --repo <主の作業木>
     uv run python -m tools.ops.research_runner status --repo <主の作業木>
     uv run python -m tools.ops.research_runner launchd-plist --repo <主の作業木>
+    uv run python -m tools.ops.research_runner reset-streaks --repo <主の作業木> --kind ci
 
 - `step`: 「1 歩進める」。別の「1 歩」が走っていれば何もせずに終わる。
-- `status`: 全体とカードの状態（段・版・未解除の理由の識別子）を表示する（成績の数値は持たない）。
+- `status`: 全体とカードの状態（段・版・未解除の理由の識別子）と、失敗の種類ごとの連続の数・落ちたと
+  数えた発想役のカードの PR の番号を表示する（成績の数値は持たない）。
 - `launchd-plist`: launchd の利用者のエージェントの定義の例を標準出力に書く（登録はしない。
   登録は人間が `launchctl bootstrap` で行う）。launchd の既定の検索の道筋（PATH）には `uv`・`gh`・
   `claude` が無いので、定義は `EnvironmentVariables` の `PATH` を持つ。値は、システムの場所
@@ -16,7 +18,12 @@
   （人間の決定 2026-12-01）。道具のどれかが絶対の場所で見つからなければ、定義を出さずに
   （標準出力に何も書かずに）、標準エラーにその名前を 1 行書いて終了コード 2 で終わる。
 
-終了コード: 0 = 進めた・走っていた・表示した、2 = 入力・道具の誤り。
+- `reset-streaks`: 人間（または人間の go を受けた司令塔）だけが呼ぶ。失敗の連続の数を 0 に戻す
+  （`--kind <種類>` を 1 つ以上か `--all`。D32 の決定 9、`streaks.py`）。1 歩のロックが取れなければ
+  何もせずに終わる。実行器の 1 歩はこのコマンドを呼ばない。
+
+終了コード: 0 = 進めた・走っていた・表示した・戻した、1 = `reset-streaks` が 1 歩の走っている間に
+呼ばれて何もしなかった、2 = 入力・道具の誤り。
 """
 
 from __future__ import annotations
@@ -42,7 +49,8 @@ from tools.ops.research_runner.commands import ALLOWED_PROGRAMS
 from tools.ops.research_runner.gate import LocalGate
 from tools.ops.research_runner.runner import Paths, Ports, Runner
 from tools.ops.research_runner.runs import WrapperProcess
-from tools.ops.research_runner.state import StateStore
+from tools.ops.research_runner.state import FAILURE_KINDS, StateStore
+from tools.ops.research_runner.streaks import reset_streaks
 from tools.ops.research_runner.workers import ClaudeWorkers
 
 __all__ = ["RUNNER_TOOLS", "SYSTEM_PATH", "build_runner", "launchd_path", "main", "plist_text"]
@@ -163,25 +171,61 @@ def _status(repo: Path) -> int:
         return 0
     reasons = ", ".join(sorted(state.reason_ids())) or "なし"
     print(f"全体: {state.phase.value}（未解除の理由: {reasons}）")
+    streaks = "、".join(f"{kind} {state.failure_streaks.get(kind, 0)}" for kind in FAILURE_KINDS)
+    failed = ", ".join(f"#{number}" for number in state.ci_failed_cards_prs) or "なし"
+    print(f"失敗の連続の数: {streaks}（落ちたと数えた発想役のカードの PR: {failed}）")
     for card in store.cards(state):
         open_reasons = ", ".join(sorted(card.reason_ids())) or "なし"
         print(f"- {card.card_id}: {card.phase} 版 {card.version}（未解除の理由: {open_reasons}）")
     return 0
 
 
+def _reset_streaks(repo: Path, kinds: Sequence[str] | None) -> int:
+    paths = Paths(
+        repo=repo, exec_worktree=repo / EXEC_WORKTREE, snapshots=repo / "data" / "snapshots"
+    )
+    outcome = reset_streaks(paths, kinds, now=SystemClock().now, alive=LocalProcesses().alive)
+    if outcome.busy:
+        print(
+            "別の「1 歩」が走っているので何もしなかった（少し待ってからもう一度呼ぶ）",
+            file=sys.stderr,
+        )
+        return 1
+    if not outcome.ran:
+        print("実行器の状態はまだ無い（何もしなかった）")
+        return 0
+    before = "、".join(f"{kind} {count}" for kind, count in outcome.previous.items()) or "なし"
+    print(f"失敗の連続の数を 0 に戻した（前の値: {before}）")
+    if outcome.cleared_prs:
+        cleared = ", ".join(f"#{number}" for number in outcome.cleared_prs)
+        print(f"落ちたと数えた発想役のカードの PR の並びを空にした: {cleared}")
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m tools.ops.research_runner")
     sub = parser.add_subparsers(dest="command", required=True)
-    for name in ("step", "status", "launchd-plist"):
+    for name in ("step", "status", "launchd-plist", "reset-streaks"):
         command = sub.add_parser(name)
         command.add_argument("--repo", type=Path, default=Path("."), help="人間の主の作業木の根")
         if name == "step":
             command.add_argument("--exec-worktree", type=Path, default=None)
             command.add_argument("--snapshots", type=Path, default=None)
+        if name == "reset-streaks":
+            which = command.add_mutually_exclusive_group(required=True)
+            which.add_argument(
+                "--kind",
+                action="append",
+                choices=FAILURE_KINDS,
+                help="0 に戻す失敗の種類（何度でも指定できる）",
+            )
+            which.add_argument("--all", action="store_true", help="すべての種類を 0 に戻す")
     args = parser.parse_args(argv)
     repo = args.repo.resolve()
     if args.command == "status":
         return _status(repo)
+    if args.command == "reset-streaks":
+        return _reset_streaks(repo, None if args.all else args.kind)
     if args.command == "launchd-plist":
         path, missing = launchd_path(shutil.which)
         if missing:

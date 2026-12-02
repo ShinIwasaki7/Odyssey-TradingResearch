@@ -1,0 +1,90 @@
+# スワップのズレの測定の設定 discrepancy 版 1（D29 §6.3、仮置き 59【仮置き】・65〜66・76・77【決定】）
+#
+# 道具 `uv run python -m tools.ops.swap_discrepancy` が読む。2017-01〜2019-03 の値の作り方（R・C・Z）を
+# 人間が選ぶために、OANDA 証券の公開の値（承認済みの値の版）と、
+#   R: BIS（国際決済銀行）の政策金利の差から作る値
+#   C: くりっく 365（東京金融取引所）の公表のスワップ
+# の「ズレ」の統計を出す（D29 §6.2）。測定にだけ使い、バックテストの値ではない（ADR-0047 第3項の 4）。
+#
+# 守ること:
+# - BIS の要求の終わりの日の上限 2023-12-31 は道具のコードの定数（ここでは変えられない。仮置き 60）。
+#   input_period.end に 2024-01-01 以後の日を書くと、道具は何も送らずに止まる。
+# - くりっく 365 には道具は接続しない。人間がブラウザで 2017〜2023 の 1 年ずつ 7 本を保存し、道具は
+#   手元のファイルを受け取るだけ（控えの第58節）。
+# - 値・日付の例はこのファイルに書かない（2024-01-01 以降の値を版管理に入れない。ADR-0037・ADR-0046）。
+
+schema_version: 1
+
+id: swap_discrepancy
+version: 1
+
+# 研究の 8 通貨（基盤の銘柄名。値の版と同じ）
+symbols: [USDJPY, USDCHF, AUDJPY, EURUSD, EURJPY, GBPJPY, GBPUSD, AUDUSD]
+
+# 通貨 → BIS の経済の符号（D29 §6.3.5。控えの第54.1節の 6 か国・地域）
+currency_areas:
+  JPY: JP
+  USD: US
+  EUR: XM
+  GBP: GB
+  AUD: AU
+  CHF: CH
+
+# 日替わりを数える取引カレンダー（研究の期間は版 1。仮置き 26【決定】）
+calendar: configs/calendars/fx_ny17_oanda_v1.yaml
+
+# 入力（BIS・くりっく 365）の期間（D29 §6.3.4。終わりはコードの定数 2023-12-31 を超えられない）
+input_period:
+  start: "2017-01-01"
+  end: "2023-12-31"
+
+# 測定（D29 §6.2 の 3、仮置き 66・68）
+measure:
+  # 測る日（公開の値の期間）。区分は start〜assumed_period_end と、その翌日〜end（仮置き 11【決定】）
+  start: "2019-04-01"
+  assumed_period_end: "2020-05-01"
+  end: "2023-12-31"
+  # R の日数（D29-20 (a)【決定】: 曜日の規則だけ。水曜は 3 日分、ほかの取引日の終わりは 1 日分）
+  wednesday_days: 3
+  other_days: 1
+  # R の年の日数（仮置き 66【決定】: どの通貨も 365）
+  year_days: 365
+  # R の業者の上乗せ（年率 %。D29-19 (a)【決定】: 測定では 0）
+  broker_markup_annual_percent: "0"
+  # R の価格 P: 日替わり（NY 17 時）までの最後の 1 分足（bid）の終値。この分数の中に足が無ければ作らない（仮置き 66【決定】）
+  price_window_minutes: 15
+  # くりっく 365 の値を米ドル建てと「みなし」た通貨ペア（仮置き 77【決定】の (2)。結果のページにその旨を出す）
+  usd_assumed_symbols: [EURUSD, GBPUSD, AUDUSD]
+
+bis:
+  # 要求の形（控えの第57節の A2。人間が書き出しの画面で見た形）。期間は input_period から付ける
+  url_base: "https://stats.bis.org/api/v2/data/dataflow/BIS/WS_CBPOL/1.0/"
+  key: "D.AU+CH+GB+JP+US+XM"
+  response_format: csv
+  timeout_seconds: 60
+  # 応答の CSV の列（SDMX の標準の名前。取得の段は date の列だけを読み、ほかは検査の段で確かめる。D29 §6.3.9 の B-3）
+  columns:
+    date: TIME_PERIOD
+    area: REF_AREA
+    value: OBS_VALUE
+  # 単位の列（取得の後、取得の記録の列名を見てから書く。未設定の間は検査の報告に「単位: 未確認」と出す。B-3）
+  unit_column: null
+  unit_expected: null
+  attribution: "出典: BIS（国際決済銀行）の中央銀行の政策金利の統計（https://data.bis.org/topics/CBPOL）"
+  terms:
+    url: "https://data.bis.org/help/legal"
+    read_on: "2026-12-01"
+    reading: "統計の利用は、複製するときに BIS を出典として引用することなどを条件に自由。自動取得を禁じる文は無い。API は接続を制限することがある（D29 §0.1 の控えの第53節）"
+
+tfx:
+  # 人間が保存する CSV の見出し（控えの第57節の B4）
+  columns: [商品名, 商品タイプ, 取引日, スワップポイント]
+  # 商品名 → 基盤の銘柄名（8 通貨。ラージは使わない。仮置き 75・76）。
+  # 受け取りの段の標準出力に出る商品名の一覧（値ではない）を見てから書き、その変更は PR で人間が merge する。
+  # 未設定（null）の間は、受け取りの段は商品名の一覧を出して何も書かずに止まる。
+  product_map: null
+  attribution: "出典: 東京金融取引所（くりっく 365）のヒストリカルデータ（https://www.tfx.co.jp/historical/fx/）"
+  terms:
+    url: "https://www.tfx.co.jp/historical/"
+    read_on: "2026-12-01"
+    reading: "「データベースのご利用は無料で自由にご活用いただけます。」。サイト全体の免責事項は「無断で転用・複製することはできません。」。人間がブラウザで保存し、研究に使うだけで再配布しない（D29 §0.1 の控えの第53節・第58節）"

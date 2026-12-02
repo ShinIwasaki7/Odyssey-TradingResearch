@@ -40,6 +40,7 @@ from tools.ops.research_runner.ports import (
     PrepareFailed,
     PrState,
     PullStatus,
+    RunIdsUnreadable,
 )
 from tools.ops.research_runner.resources import free_memory_from_vm_stat
 from tools.ops.runner_ci.model import GitSnapshot
@@ -549,8 +550,10 @@ class LocalEvaluation:
         for table in sorted((version_dir / "search").rglob("trial_units.parquet")):
             try:
                 column = pl.read_parquet(table, columns=["run_id"])["run_id"]
-            except (OSError, pl.exceptions.PolarsError):
-                continue
+            except (OSError, pl.exceptions.PolarsError) as exc:
+                # 読めない表を飛ばすと「無い」と区別できず、共有の run の詳細を消しうる
+                # （D32 の仮置き 20・21）。読めないことを呼び手に渡す。
+                raise RunIdsUnreadable(f"{table.name}: {type(exc).__name__}") from exc
             found |= {str(value) for value in column.to_list() if value}
         return tuple(sorted(item for item in found if re.fullmatch(r"[0-9a-f]{64}", item)))
 

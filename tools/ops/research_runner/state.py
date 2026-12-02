@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import json
 import os
-from collections.abc import Iterator
+from collections.abc import Collection, Iterator
 from dataclasses import asdict, dataclass, field, fields
 from datetime import UTC, datetime
 from enum import Enum
@@ -25,6 +25,11 @@ from pathlib import Path
 from typing import Any, Final
 
 __all__ = [
+    "FAILURE_KINDS",
+    "FAIL_CI",
+    "FAIL_LEDGER",
+    "FAIL_PREREG",
+    "FAIL_RUN",
     "CardPhase",
     "CardState",
     "GlobalPhase",
@@ -38,6 +43,13 @@ __all__ = [
 ]
 
 SCHEMA_VERSION: Final = 1
+#: 失敗の種類（D25 §4.6 の `SAME_FAILURE_TWICE`）。
+FAIL_PREREG: Final = "prereg"
+FAIL_RUN: Final = "run"
+FAIL_LEDGER: Final = "ledger"
+#: 発想役のカードの定型 PR の CI の落ち（D25 §5.3 の 5）。
+FAIL_CI: Final = "ci"
+FAILURE_KINDS: Final = (FAIL_PREREG, FAIL_RUN, FAIL_LEDGER, FAIL_CI)
 
 
 class CardPhase(Enum):
@@ -219,6 +231,11 @@ class GlobalState:
     ideator: dict[str, Any] = field(default_factory=dict)
     #: 発想役のカードの定型 PR（`runner/cards-<時刻>`）。
     cards_pr: dict[str, Any] | None = None
+    #: CI が落ちた（または閉じられた）と数えた発想役のカードの定型 PR の番号の並び（D32 の
+    #: 決定 7、仮置き 12・24）。次のカードの PR を作っても捨てず、1 歩ごとに各 PR を読み、どれかが
+    #: 後で（実行器の外で）merge されたら `ci` を 0 に戻して並びを空にする。`ci` がほかの理由で
+    #: 0 に戻ったときも空にする（`clear_failures`）。閉じられたままの PR は消さない。
+    ci_failed_cards_prs: list[int] = field(default_factory=list)
     #: 発想役のカードの定型 PR のうち、コミットの後に送信がまだ終わっていないもの（カードの
     #: `sending` と同じ形）。
     cards_sending: dict[str, Any] | None = None
@@ -240,6 +257,24 @@ class GlobalState:
 
     def find_reason(self, identifier: str) -> OpenReason | None:
         return next((item for item in self.reasons if item.reason == identifier), None)
+
+    def clear_failures(self, kinds: Collection[str] | None = None) -> dict[str, int]:
+        """失敗の連続の数を 0 に戻し、戻す前の値を返す（`kinds` が `None` なら全部）。
+
+        `ci` を戻すときは、落ちた発想役のカードの PR の並びも空にする（D32 の仮置き 12 の (ii)。
+        0 に戻った後の新しい失敗の数えを、古い PR の後日の merge で誤って消さないため）。成功の
+        merge・関所 2 の答え「続ける」・人間のコマンド `reset-streaks` の 3 つが、すべてここを通る。
+        """
+        if kinds is None:
+            previous = dict(self.failure_streaks)
+            self.failure_streaks = {}
+        else:
+            previous = {kind: self.failure_streaks.get(kind, 0) for kind in kinds}
+            for kind in kinds:
+                self.failure_streaks[kind] = 0
+        if kinds is None or FAIL_CI in kinds:
+            self.ci_failed_cards_prs = []
+        return previous
 
     def to_json(self) -> dict[str, Any]:
         return asdict(self)
