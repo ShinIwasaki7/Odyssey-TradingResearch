@@ -69,6 +69,7 @@ from tools.ops.hypothesis_cards.queue import (
 )
 from tools.ops.hypothesis_cards.repo import LOOPS_DIR, RepoView, ToolFailure
 from tools.ops.hypothesis_cards.screening import CARD_PREREG_REJECTED, check_change, screen_card
+from tools.ops.research_runner.boot import is_new_boot
 from tools.ops.research_runner.commands import unlisted_command
 from tools.ops.research_runner.disk import (
     BYTES_PER_TRIAL,
@@ -349,8 +350,12 @@ class Runner:
         now = ports.clock.now()
         state = self.store.load_global() or GlobalState()
         boot = ports.system.boot_id()
-        restarted = bool(state.boot_id) and state.boot_id != boot
-        state.boot_id = boot
+        # 起動の時刻の秒だけを比べ、差が 120 秒以内なら同じ起動（D25 §2.4 の【2026-12-02 注記】）。
+        # 同じ起動でも今回の値で上書きし、小さなずれを積み重ねない。今回の値が空（コマンドの
+        # 失敗）なら前回の値を残す。
+        restarted = is_new_boot(state.boot_id, boot)
+        if boot:
+            state.boot_id = boot
         ports.git.fetch()
         ports.git.ensure_exec_worktree()
         ctx = _Context(
