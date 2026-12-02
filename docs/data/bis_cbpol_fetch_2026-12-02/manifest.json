@@ -1,0 +1,64 @@
+{
+  "attribution": "出典: BIS（国際決済銀行）の中央銀行の政策金利の統計（https://data.bis.org/topics/CBPOL）",
+  "columns": [
+    "FREQ",
+    "REF_AREA",
+    "UNIT_MEASURE",
+    "UNIT_MULT",
+    "TIME_FORMAT",
+    "COMPILATION",
+    "DECIMALS",
+    "SOURCE_REF",
+    "SUPP_INFO_BREAKS",
+    "TITLE",
+    "TIME_PERIOD",
+    "OBS_VALUE",
+    "OBS_STATUS",
+    "OBS_CONF",
+    "OBS_PRE_BREAK"
+  ],
+  "config": {
+    "id": "swap_discrepancy",
+    "sha256": "68cab36713f5ef9a4524a2fc54bd8bd2b268dc8e623e011d26bdba8f124dbab3",
+    "version": 1
+  },
+  "encoding": "utf-8",
+  "fetch_date": "2026-12-02",
+  "out_of_range_rows": false,
+  "raw_copy": {
+    "bytes": 9276737,
+    "path": "/Users/sanchez/Desktop/Odyssey-TradingResearch/data/raw/bis_cbpol/2026-12-02/WS_CBPOL_D.csv",
+    "sha256": "dcfa79a43906c20328156d89709be2f82afdf60f9446fe35e31f20f0c86d15bd"
+  },
+  "request": {
+    "go": "realism verbatim 第65節（2026-12-02）",
+    "params": {
+      "endPeriod": "2023-12-31",
+      "format": "csv",
+      "startPeriod": "2017-01-01"
+    },
+    "sent_at_utc": "2026-12-02T00:35:06.871616Z",
+    "status": 200,
+    "url": "https://stats.bis.org/api/v2/data/dataflow/BIS/WS_CBPOL/1.0/D.AU+CH+GB+JP+US+XM?startPeriod=2017-01-01&endPeriod=2023-12-31&format=csv",
+    "user_agent": "odyssey-swap-discrepancy-tool/1"
+  },
+  "response": {
+    "bytes": 9276737,
+    "sha256": "dcfa79a43906c20328156d89709be2f82afdf60f9446fe35e31f20f0c86d15bd"
+  },
+  "rows": {
+    "dropped_from_2024_01_01": 0,
+    "dropped_unreadable_date": 0,
+    "first_date": "2017-01-01",
+    "kept": 12404,
+    "last_date": "2023-12-31",
+    "total": 12404
+  },
+  "schema": "odyssey.swap_discrepancy.bis_fetch.v1",
+  "source": "bis",
+  "terms": {
+    "read_on": "2026-12-01",
+    "reading": "統計の利用は、複製するときに BIS を出典として引用することなどを条件に自由。自動取得を禁じる文は無い。API は接続を制限することがある（D29 §0.1 の控えの第53節）",
+    "url": "https://data.bis.org/help/legal"
+  }
+}
