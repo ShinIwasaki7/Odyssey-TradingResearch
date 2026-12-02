@@ -563,6 +563,7 @@ def build_parser() -> argparse.ArgumentParser:
     _add_final_validate_parser(experiment)
     _add_fix_parsers(experiment)
     _add_gate_parsers(top)
+    _add_swap_parsers(top)
     return parser
 
 
@@ -730,6 +731,29 @@ def _add_gate_parsers(top: argparse._SubParsersAction[argparse.ArgumentParser]) 
         "--dry-run",
         action="store_true",
         help="何も書かず、git も動かさず、判定の行と重なる partition の数だけを出す",
+    )
+
+
+def _add_swap_parsers(top: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
+    """スワップの値の封印の部分の取り込みのコマンド（D29 §3.9.4、仮置き 157【決定】）。"""
+    swap = top.add_parser(
+        "swap", help="スワップの値の版（封印の部分の取り込み。D29 §3.9）"
+    ).add_subparsers(dest="swap_command", required=True)
+    accept = swap.add_parser(
+        "accept-sealed",
+        help=(
+            "承認済みの値の版に、同じ原ファイルの 2024-01-01 以後の行を関所の品質確認の許可の下で"
+            "足した後継の版（確定・未承認）を書く（D29 §3.9.4・§3.9.5）"
+        ),
+    )
+    accept.set_defaults(command="swap_accept_sealed")
+    accept.add_argument("--base", required=True, help="承認済みの元の値の版の識別子")
+    accept.add_argument("--fetch-date", required=True, help="元の版を作った原ファイルの取得日")
+    accept.add_argument(
+        "--repo-root",
+        type=Path,
+        default=Path("."),
+        help="リポジトリの位置（設定・原ファイル・値の版・閲覧の記録の基点）",
     )
 
 
@@ -2117,6 +2141,51 @@ def _run_experiment_fix_show(args: argparse.Namespace, out: _Writer) -> int:
 # --- gate judge-violation（ADR-0035 第3項）----------------------------------
 
 
+def _run_swap_accept_sealed(args: argparse.Namespace, out: _Writer) -> int:
+    """スワップの値の封印の部分の取り込み（D29 §3.9.4。関所の品質確認の許可の下）。
+
+    出力は封印の部分について検査の番号と合否・警告の有無・行の数・日付の範囲・ハッシュ・識別子だけ
+    （D29 §3.9.6、仮置き 154・155【決定】）。値・行番号・形は出さない。終了コードは、後継の版を書
+    けば0、検査に失敗した・許可が出ない・読む前の照合に外れた・途中で止めたときは 1。
+    """
+    # 結線（関所を含む）は使うときだけ読み込む（探索・run の経路の CLI の import で関所を読み込ま
+    # ないため。tests/integration/app/test_search_run.py の test_8）。
+    from odyssey_fx.app import swap_sealed
+    from odyssey_fx.app.quality_check import QualityCheckRefused
+    from odyssey_fx.marketdata.domain.errors import SealedSwapStop
+
+    try:
+        result = swap_sealed.accept_sealed_swap(
+            repo_root=args.repo_root, base=args.base, fetch_date=args.fetch_date
+        )
+    except QualityCheckRefused as refused:
+        out.line(f"封印の部分の取り込みを始めなかった（何も読んでいない・書いていない）: {refused}")
+        return _EXIT_FAILED
+    except SealedSwapStop as stopped:
+        out.line(f"封印の部分の取り込みを途中で止めた（何も書いていない）: {stopped}")
+        return _EXIT_FAILED
+    checks = " ".join(f"{number}={value}" for number, value in result.checks.record().items())
+    if isinstance(result, swap_sealed.SealedSwapFailed):
+        out.line(
+            f"検査に失敗した。後継の版は作っていない（閲覧の識別子 {result.access_id}）。"
+            "原因は人間がブラウザで CSV を開いて調べる（D29 §3.9.6）"
+        )
+        out.line(f"  検査: {checks}")
+        return _EXIT_FAILED
+    out.line(f"後継の版を作った（確定・未承認）: {result.version_id}")
+    out.line(f"  元の版: {result.base}")
+    out.line(f"  研究の期間の部分のダイジェスト（元の版と同じ）: {result.research_part_digest}")
+    out.line(f"  品質確認の閲覧の識別子: {result.access_id}（終了の行は「完了」）")
+    out.line(f"  封印の部分: 原ファイルの行 {result.sealed_rows}、partition {result.partitions}")
+    out.line(f"  検査: {checks}（7・9 は警告の有無だけ）")
+    out.line(f"  検査の報告: {result.directory / 'check_report.html'}（人間がブラウザで見る）")
+    out.line(
+        f"  承認: uv run python -m tools.ops.swap_ingest approve --id {result.version_id}"
+        " --by <名前>"
+    )
+    return _EXIT_OK
+
+
 def _run_gate_judge_violation(args: argparse.Namespace, out: _Writer) -> int:
     """後から品質確認の条件違反と判定した閲覧を記録する（人間だけが使う管理コマンド）。
 
@@ -2372,6 +2441,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "experiment_fix_check": _run_experiment_fix,
         "experiment_fix_show": _run_experiment_fix_show,
         "gate_judge_violation": _run_gate_judge_violation,
+        "swap_accept_sealed": _run_swap_accept_sealed,
         "experiment_review": _run_experiment_review,
     }
     try:

@@ -129,6 +129,8 @@ def _target_problem(
             return f"the raw file {target.location} is not a target kind of the definition"
         if target.sha256 is None:
             return f"the raw file {target.location} has no hash"
+        if definition.is_swap:
+            return _swap_location_problem(target, definition.raw_root)
         if target.symbol is None or target.symbol not in definition.symbols:
             return f"the symbol of the raw file {target.location} is not in the definition"
         return _raw_location_problem(target, definition.raw_root)
@@ -174,6 +176,32 @@ def _raw_location_problem(target: RawFileTarget, raw_root: tuple[str, ...]) -> s
         )
     if parts[root + 1] != str(target.symbol):
         return f"the raw file {location} is not in the directory of its symbol {target.symbol}"
+    return None
+
+
+def _swap_location_problem(target: RawFileTarget, raw_root: tuple[str, ...]) -> str | None:
+    """スワップの CSV が `data/raw/oanda_swap/<取得日>/<ファイル>` にあるか（D29 §3.9.4）。
+
+    スワップの CSV は 1 本が 8 通貨を含み、通貨ごとの階層を持たない（D29 §3.2）。対象の銘柄は書か
+    ない（`symbol` は空）。置き場はパスの部分ごとに比べる（`oanda_swap` と `oanda_swapx` を取り違
+    えない）。
+    """
+    location = target.location
+    parts = PurePosixPath(location).parts
+    root = len(raw_root)
+    if (
+        location.startswith("/")
+        or "\\" in location
+        or any(part in ("", ".", "..") for part in location.split("/"))
+        or len(parts) != root + 2
+        or parts[:root] != raw_root
+    ):
+        return (
+            f"the raw file {location} is not under {'/'.join(raw_root)}/<date>/<file>; only the"
+            " swap CSV saved by a human may be covered (D29 §3.9.4)"
+        )
+    if target.symbol is not None:
+        return f"the raw file {location} of the swap CSV names a symbol; it holds all 8 currencies"
     return None
 
 

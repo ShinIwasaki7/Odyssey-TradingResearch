@@ -22,6 +22,7 @@ from zoneinfo import ZoneInfo
 
 from odyssey_fx.app.config.calendars import load_calendar
 from odyssey_fx.app.config.loader import ConfigError
+from odyssey_fx.marketdata.adapters.swap_table_store import sealed_partition_problems
 from odyssey_fx.marketdata.domain.calendar import TradingCalendar
 from odyssey_fx.marketdata.domain.swap_table import (
     EARLY_PERIOD_UNSELECTED,
@@ -440,6 +441,12 @@ def approve(
         if not target.is_file() or _sha256(target.read_bytes()) != entry["sha256"]:
             out(f"{entry['file']} のダイジェストが manifest と合わない。承認しない")
             return 1
+    # 封印の部分（後継の版。D29 §3.9.5）: `sealed/` のファイルのハッシュを識別の材料の記録と照らす
+    # （ファイルの中身を解釈しない）。未取り込みの版は `sealed/` を持たない。
+    problem = sealed_partition_problems(directory, manifest["identity"].get("sealed_part"))
+    if problem is not None:
+        out(f"封印の部分のファイルが記録と合わない: {problem}。承認しない")
+        return 1
     if manifest.get("approval") is not None:
         out("この値の版は承認済み。承認は 1 回だけ")
         return 1

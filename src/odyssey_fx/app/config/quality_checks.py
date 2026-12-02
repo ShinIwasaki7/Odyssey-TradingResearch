@@ -28,6 +28,11 @@ targets: {kind: RAW_FILE, symbols: [USDJPY], timeframes: [1m]}
 output_kinds: [COUNTS, HASHES, INTERVALS, PASS_FAIL, TIMES]
 ```
 
+スワップの CSV の封印の部分の受入れの定義（ADR-0036 第4項の 2026-12-02 の注記、D29 §3.9.4・仮置き
+156【決定】）は `datasource: oanda_tokyo_swap_csv`、`targets: {kind: RAW_FILE, symbols: <8 通貨>,
+timeframes: []}`（時間足を持たない）、`output_kinds` は `COUNTS`・`HASHES`・`PASS_FAIL`・`TIMES` の
+部分集合で書く。
+
 `timeframes` は時間足の定義の識別（`TimeframeRef.id`。例 `1m`・`15m`・`1h`）で書く。照合は
 partition の系列の時間足の識別と比べるので、窓の設定の `timeframe: M1`（MT5 の時間足の名前）の
 綴りでは一致しない。読込は識別の形（`^[a-z0-9_]+$`）でない値を止める（S3 の残 P2 の 2）。
@@ -140,10 +145,14 @@ def load_quality_check_definition(path: Path) -> QualityCheckDefinition:
             symbols=frozenset(
                 Symbol(code) for code in _distinct(model.targets.symbols, "targets.symbols", path)
             ),
+            # スワップの CSV の定義は時間足を持たない（空の列。D29 仮置き 156）。空を許すかは
+            # データ源ごとに `QualityCheckDefinition` が確かめる。
             timeframes=frozenset(
                 _timeframe_ids(
                     _distinct(model.targets.timeframes, "targets.timeframes", path), path
                 )
+                if model.targets.timeframes
+                else ()
             ),
             output_kinds=frozenset(
                 QualityOutputKind(value)
