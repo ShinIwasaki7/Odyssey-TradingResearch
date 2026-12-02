@@ -620,49 +620,64 @@ class Runner:
             return STALL_CLOSE_CARDS
         return STALL_TWO
 
-    def _comment_stall(self, item: OpenReason | None, text: str) -> None:
-        if item is not None and item.issue is not None:
+    def _comment_stall(self, ctx: _Context, item: OpenReason | None, text: str) -> bool:
+        """止まりの issue に書く（書けたら `True`）。書けなくても止まり・並びは変えない（書けない
+        ことで実行器の状態の動きを止めない。次の 1 歩の確かめは `_settle_stalls` が行う）。"""
+        if item is None or item.issue is None:
+            return False
+        try:
             self.ports.github.comment(item.issue, text)
+        except ToolFailure as exc:
+            ctx.notes.append(f"止まりの issue #{item.issue} に書けない: {exc}")
+            return False
+        return True
 
     def _unstall(self, ctx: _Context, number: int, *, merged: bool) -> None:
         """PR が merge された・閉じられたのを見た: その番号をすべての `MERGE_STALLED` の並びから
         外し、並びが空になればその止まりを外して issue に書いて閉じる（D33 の仮置き 9・12、
         第3.9節の (B)）。全体の並びが残り、答え 3 の出し方が変わる（発想役のカードの PR が外れた）
         ときは、新しい issue で問い直す（試験 15）。"""
-        what = "merge された" if merged else "閉じられた"
+        event = f"原因の PR #{number} が{'merge された' if merged else '閉じられた'}"
         state = ctx.state
         if number in state.merge_stalled_prs:
             state.merge_stalled_prs.remove(number)
             item = state.find_reason("MERGE_STALLED")
-            if not state.merge_stalled_prs:
-                self._comment_stall(
-                    item, f"原因の PR #{number} が{what}。原因の PR が残っていないので外した。"
-                )
-                self._release_global(ctx, "MERGE_STALLED")
-            elif item is not None:
-                left = "、".join(f"#{n}" for n in state.merge_stalled_prs)
-                variant = self._global_variant(ctx, state.merge_stalled_prs)
-                if variant != item.variant:
-                    self._reask_global_stall(ctx, item, variant, f"原因の PR #{number} が{what}")
-                else:
-                    self._comment_stall(
-                        item, f"原因の PR #{number} が{what}。残る原因の PR: {left}（止まりは残る）"
-                    )
+            left = state.merge_stalled_prs
+            if left and item is not None and item.variant == self._global_variant(ctx, left):
+                listed = "、".join(f"#{n}" for n in left)
+                self._comment_stall(ctx, item, f"{event}。残る原因の PR: {listed}（止まりは残る）")
         for card in ctx.cards.values():
             causes = [int(n) for n in card.checks.get("merge_stalled_prs", [])]
             if number not in causes:
                 continue
             causes.remove(number)
-            item = card.find_reason("MERGE_STALLED")
             if causes:
                 card.checks["merge_stalled_prs"] = causes
-                self._comment_stall(item, f"原因の PR #{number} が{what}。止まりは残る。")
-                continue
-            card.checks.pop("merge_stalled_prs", None)
-            self._comment_stall(
-                item, f"原因の PR #{number} が{what}。原因の PR が残っていないので外した。"
-            )
-            self._release_card(ctx, card, "MERGE_STALLED")
+                item = card.find_reason("MERGE_STALLED")
+                self._comment_stall(ctx, item, f"{event}。止まりは残る")
+            else:
+                card.checks.pop("merge_stalled_prs", None)
+        self._settle_stalls(ctx, event)
+
+    def _settle_stalls(self, ctx: _Context, why: str = "原因の PR の並びが変わった") -> None:
+        """`MERGE_STALLED` の理由と並びを合わせる: 並びが空なら理由を外して issue に書いて閉じ、
+        全体の答えの組が並びと合わなければ新しい issue で問い直す（`_unstall` の後と、毎歩の自動の
+        確かめ。途中で issue の操作に失敗しても次の 1 歩で合わせ直す）。"""
+        state = ctx.state
+        item = state.find_reason("MERGE_STALLED")
+        if item is not None and not state.merge_stalled_prs:
+            self._comment_stall(ctx, item, f"{why}。原因の PR が残っていないので外した。")
+            self._release_global(ctx, "MERGE_STALLED")
+        elif item is not None:
+            variant = self._global_variant(ctx, state.merge_stalled_prs)
+            if variant != item.variant:
+                self._reask_global_stall(ctx, item, variant, why)
+        for card in ctx.cards.values():
+            item = card.find_reason("MERGE_STALLED")
+            if item is not None and not card.checks.get("merge_stalled_prs"):
+                card.checks.pop("merge_stalled_prs", None)
+                self._comment_stall(ctx, item, f"{why}。原因の PR が残っていないので外した。")
+                self._release_card(ctx, card, "MERGE_STALLED")
 
     def _reask_global_stall(self, ctx: _Context, item: OpenReason, variant: str, why: str) -> None:
         """全体の止まりを、残る原因の PR について新しい issue で問い直す（答えの組が変わった。
@@ -686,8 +701,15 @@ class Runner:
         old = item.issue
         item.issue, item.variant, item.seen_comment, item.answer = issue, variant, None, None
         if old is not None:
-            self.ports.github.comment(old, f"{why}。残る原因の PR を issue #{issue} で問い直す。")
-            self.ports.github.close_issue(old)
+            self._comment_stall(
+                ctx,
+                OpenReason("MERGE_STALLED", old),
+                f"{why}。残る原因の PR を #{issue} で問い直す。",
+            )
+            try:
+                self.ports.github.close_issue(old)
+            except ToolFailure as exc:
+                ctx.notes.append(f"前の止まりの issue #{old} を閉じられない: {exc}")
 
     def _watch_merge(
         self,
@@ -777,12 +799,11 @@ class Runner:
         else:
             listed = number in ctx.state.merge_stalled_prs
             item = ctx.state.find_reason("MERGE_STALLED")
-        if not listed or item is None or item.issue is None:
+        if not listed:
             return False
-        self.ports.github.comment(
-            item.issue, f"追記: PR #{number} の検査が落ちに変わった（止まりはそのまま）。"
+        return self._comment_stall(
+            ctx, item, f"追記: PR #{number} の検査が落ちに変わった（止まりはそのまま）。"
         )
-        return True
 
     def _merge_stalled(
         self,
@@ -818,7 +839,7 @@ class Runner:
             causes = [int(n) for n in card.checks.get("merge_stalled_prs", [])]
             existing = card.find_reason("MERGE_STALLED")
             if existing is not None:
-                self._comment_stall(existing, "\n".join([f"追記: {question}", *lines]))
+                self._comment_stall(ctx, existing, "\n".join([f"追記: {question}", *lines]))
             else:
                 variant = {"done": STALL_REDO_DONE, "final": STALL_TWO}.get(kind, STALL_END_CARD)
                 self._stop_card(
@@ -840,15 +861,18 @@ class Runner:
         existing = state.find_reason("MERGE_STALLED")
         if existing is not None:
             text = [f"追記: {question}", *lines]
-            if existing.variant != variant:
+            renumber = existing.variant != variant
+            if renumber:
                 # 並びに発想役のカードの PR が加わった: 答えの組を改めて番号を示す（同じ issue）。
-                existing.variant = variant
                 text.append("答えの番号を次のとおりに改める:")
                 text += [
                     f"{index}. {option.label} — {option.impact}"
                     for index, option in enumerate(options_for("MERGE_STALLED", variant=variant), 1)
                 ]
-            self._comment_stall(existing, "\n".join(text))
+            # 書けたときだけ答えの組を改める（書けなければ、次の 1 歩の `_settle_stalls` が組の
+            # 食い違いを見つけて新しい issue で問い直す）。
+            if self._comment_stall(ctx, existing, "\n".join(text)) and renumber:
+                existing.variant = variant
         else:
             self._stop_global(
                 ctx, "MERGE_STALLED", detail, question=question, appendix=lines, variant=variant
@@ -1330,6 +1354,10 @@ class Runner:
                 self._pr_status(ctx, number)
             except ToolFailure as exc:
                 ctx.notes.append(f"止まりの原因の PR #{number} を読めない: {exc}")
+        try:
+            self._settle_stalls(ctx)
+        except ToolFailure as exc:
+            ctx.notes.append(f"止まりの issue を合わせられない（次の 1 歩でやり直す）: {exc}")
 
     def _preconditions_ok(self, ctx: _Context) -> bool:
         if not self.ports.wrapper.contract().ready:

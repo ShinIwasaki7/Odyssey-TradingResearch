@@ -617,3 +617,57 @@ def test_closed_seen_numbers_are_dropped_once_the_pr_leaves_the_waiting_slot(rig
     rig.step()
     assert rig.card(CARD_ID)["pr"] is None
     assert rig.state()["closed_seen_prs"] == []
+
+
+# --- issue に書けないときも、止まりと並びは食い違わない -------------------------------------------
+
+
+def test_a_failed_comment_does_not_keep_a_stop_without_causes(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tests.fixtures.research_runner import FakeGitHub
+    from tools.ops.hypothesis_cards.repo import ToolFailure
+
+    pull = _place(rig, "prereg")
+    _steps(rig, STALL_STEPS)
+    (issue,) = _stall_issues(rig)
+
+    def broken(self: FakeGitHub, number: int, body: str) -> None:
+        raise ToolFailure("gh issue comment: 502")
+
+    monkeypatch.setattr(FakeGitHub, "comment", broken)
+    rig.world.merge(pull.number)
+    rig.step()
+    assert "MERGE_STALLED" not in _reasons(rig) and issue.closed
+
+
+def test_a_failed_renumbering_comment_is_asked_again_in_a_new_issue(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """発想役のカードの PR が加わったときに答えの番号を書けなかった: 次の 1 歩で組の食い違いを
+    見つけ、3 つ目を出した新しい issue で問い直す（答え 3 を読めないまま残さない）。"""
+    from tests.fixtures.research_runner import FakeGitHub
+    from tools.ops.hypothesis_cards.repo import ToolFailure
+
+    run = _place(rig, "exec")
+    _steps(rig, 2)
+    cards = _open(rig, BRANCH["cards"])
+    state = _store(rig).load_global()
+    assert state is not None
+    state.cards_pr = {"number": cards.number, "cards": []}
+    _store(rig).save_global(state)
+    _steps(rig, STALL_STEPS - 2)
+    (issue,) = _stall_issues(rig)
+    original = FakeGitHub.comment
+
+    def broken(self: FakeGitHub, number: int, body: str) -> None:
+        raise ToolFailure("gh issue comment: 502")
+
+    monkeypatch.setattr(FakeGitHub, "comment", broken)
+    _steps(rig, 2)  # 発想役のカードの PR も止まったが、番号を書けない
+    assert rig.state()["merge_stalled_prs"] == [run.number, cards.number]
+    monkeypatch.setattr(FakeGitHub, "comment", original)
+    rig.step()
+    (again,) = [item for item in _stall_issues(rig) if not item.closed]
+    assert again.number != issue.number and issue.closed
+    assert "3. 発想役のカードの PR を閉じる" in again.body
