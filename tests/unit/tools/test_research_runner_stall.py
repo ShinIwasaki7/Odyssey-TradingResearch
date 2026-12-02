@@ -432,6 +432,10 @@ def test_a_pr_reopened_between_steps_is_not_asked_but_stops_after_30_minutes(
         issue.body
     )
     assert "実行器が merge を頼んだ回数: 0" in issue.body
+    # 答え 2 は、選んでも実行器は merge しないと分かる文（人間の決定「答えの文を直す（推奨）」）。
+    assert "2. 時計だけ戻す（この PR は実行器が merge しない。手で merge する）" in issue.body
+    assert "確かめ直して merge を頼み直す" not in issue.body
+    assert (THIRD[kind] is None) == ("\n3. " not in issue.body)  # 答えの数は変えない
     # 人間が決定 8 の手順で手で merge すると外れる（仮置き 9）。
     rig.world.merge(pull.number)
     rig.step()
@@ -453,6 +457,130 @@ def test_a_pr_seen_closed_and_reopened_gets_the_stall_on_top_of_ci_failed(rig: R
     rig.world.merge(pull.number)
     rig.step()
     assert _reasons(rig) == set()
+
+
+def test_answer_two_for_a_reopened_pr_only_resets_the_clock(rig: Rig) -> None:
+    """答え 2 の文は変わっても動きは同じ（時計を 0 から）。頼まないまま、30 分でまた追記する。"""
+    pull = _place(rig, "prereg")
+    pull.merge_refusal = None
+    rig.github.close_pr(pull.number)
+    rig.world.reopen(pull.number)
+    _steps(rig, STALL_STEPS)
+    (issue,) = _stall_issues(rig)
+    rig.world.answer(issue.number, "2")
+    _steps(rig, STALL_STEPS - 1)
+    assert not [c for c in issue.comments if c.body.startswith("追記:")]
+    rig.step()
+    assert [c for c in issue.comments if c.body.startswith("追記:")]
+    assert _calls(rig, pull.number) == [] and _reasons(rig) == {"MERGE_STALLED"}
+
+
+def test_a_global_stop_mixing_asked_and_reopened_prs_says_which_are_not_asked(rig: Rig) -> None:
+    """全体の並びに、実行器が頼む PR（実行記録）と頼まない PR（開き直された発想役のカードの PR）が
+    混ざる: 答え 2 は「頼み直す（頼まない PR は時計だけ戻す）」の文に改める（同じ issue に番号を
+    示す）。答えの数は 3 つのまま。"""
+    run = _place(rig, "exec")
+    _steps(rig, 2)
+    cards = _open(rig, BRANCH["cards"])
+    cards.merge_refusal = None
+    rig.github.close_pr(cards.number)
+    rig.world.reopen(cards.number)
+    state = _store(rig).load_global()
+    assert state is not None
+    state.cards_pr = {"number": cards.number, "cards": []}
+    _store(rig).save_global(state)
+    _steps(rig, STALL_STEPS - 2)
+    (issue,) = _stall_issues(rig)
+    assert "2. 確かめ直して merge を頼み直す —" in issue.body  # 実行記録の PR だけの間
+    _steps(rig, 2)
+    assert rig.state()["merge_stalled_prs"] == [run.number, cards.number]
+    (added,) = [c for c in issue.comments if f"PR #{cards.number}" in c.body]
+    assert "2. 確かめ直して merge を頼み直す（実行器が頼まない PR は時計だけ戻す）" in added.body
+    assert "3. 発想役のカードの PR を閉じる" in added.body
+    assert _calls(rig, cards.number) == []
+
+
+# --- 人間の決定「新しい issue で問い直す（推奨）」: 止まりの issue が消された・移された ---
+
+
+@pytest.mark.parametrize("kind", ["prereg", "exec"])
+def test_a_deleted_stop_issue_is_asked_again_in_a_new_issue(rig: Rig, kind: str) -> None:
+    """止まりの issue が無いと分かったら、同じ止まりの同じ問い（同じ答えの組）を新しい issue で
+    出し直し、番号を置き換える（出来事の記録に残す）。置き換えた後は新しい issue を読むので、
+    作り直しはくり返さない。新しい issue への答えが効く。"""
+    pull = _place(rig, kind)
+    _steps(rig, STALL_STEPS)
+    (issue,) = _stall_issues(rig)
+    rig.world.delete_issue(issue.number)
+    rig.step()
+    (again,) = [item for item in _stall_issues(rig) if item.number != issue.number]
+    assert f"前の問いの issue #{issue.number} が無い" in again.body
+    assert f"原因の PR: #{pull.number}" in again.body
+    assert (
+        "1. 止めたまま（推奨）" in again.body and "2. 確かめ直して merge を頼み直す" in again.body
+    )
+    assert (THIRD[kind] is None) == ("\n3. " not in again.body)
+    reasons = rig.card(CARD_ID)["reasons"] if kind in CARD_PHASE else rig.state()["reasons"]
+    assert [item["issue"] for item in reasons if item["reason"] == "MERGE_STALLED"] == [
+        again.number
+    ]
+    events = rig.paths.events_path.read_text(encoding="utf-8")
+    assert '"kind": "stop_reasked"' in events and f'"old_issue": {issue.number}' in events
+    _steps(rig, 3)
+    assert len(_stall_issues(rig)) == 2  # くり返し作らない
+    rig.world.merge(pull.number)
+    rig.step()
+    assert again.closed and "MERGE_STALLED" not in _stalled_reasons(rig, kind)
+
+
+def test_an_answer_on_the_new_issue_is_read(rig: Rig) -> None:
+    pull = _place(rig, "prereg")
+    _steps(rig, STALL_STEPS)
+    (issue,) = _stall_issues(rig)
+    rig.world.delete_issue(issue.number)
+    rig.step()
+    (again,) = [item for item in _stall_issues(rig) if item.number != issue.number]
+    rig.world.answer(again.number, "3")  # このカードを終える
+    rig.step()
+    assert pull.state is PrState.CLOSED and again.closed and _phase(rig) == "C14"
+
+
+def test_a_failed_reask_keeps_the_number_and_tries_again_next_step(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tests.fixtures.research_runner import FakeGitHub
+    from tools.ops.hypothesis_cards.repo import ToolFailure
+
+    _place(rig, "prereg")
+    _steps(rig, STALL_STEPS)
+    (issue,) = _stall_issues(rig)
+    rig.world.delete_issue(issue.number)
+    original = FakeGitHub.create_issue
+
+    def broken(self: FakeGitHub, *, title: str, body: str, label: str) -> int:
+        raise ToolFailure("gh issue create: 502")
+
+    monkeypatch.setattr(FakeGitHub, "create_issue", broken)
+    rig.step()
+    assert len(_stall_issues(rig)) == 1
+    assert [item["issue"] for item in rig.card(CARD_ID)["reasons"]] == [issue.number]
+    monkeypatch.setattr(FakeGitHub, "create_issue", original)
+    rig.step()
+    (again,) = [item for item in _stall_issues(rig) if item.number != issue.number]
+    assert [item["issue"] for item in rig.card(CARD_ID)["reasons"]] == [again.number]
+
+
+def test_a_deleted_weekly_issue_does_not_stop_the_step(rig: Rig) -> None:
+    """週の要約の issue（止まりの問いではない）が消えても、1 歩は止まらず、出し直さない。"""
+    _place(rig, "prereg")
+    store = _store(rig)
+    state = store.load_global()
+    assert state is not None
+    state.weekly_issue = 999
+    store.save_global(state)
+    rig.world.delete_issue(999)
+    rig.step()
+    assert _stall_issues(rig) == [] and rig.state()["weekly_issue"] == 999
 
 
 @pytest.mark.parametrize("kind", ["prereg", "exec"])

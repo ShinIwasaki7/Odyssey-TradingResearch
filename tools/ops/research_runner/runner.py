@@ -117,6 +117,7 @@ from tools.ops.research_runner.ports import (
     Git,
     GitHub,
     IdeatorOutput,
+    IssueGone,
     PrepareFailed,
     Processes,
     PrState,
@@ -143,6 +144,7 @@ from tools.ops.research_runner.reasons import (
     Scope,
     options_for,
     reason,
+    stall_variant,
 )
 from tools.ops.research_runner.resources import (
     DISK_FLOOR_BYTES,
@@ -626,8 +628,31 @@ class Runner:
         の PR だけなら答えは 2 つ（D33 の決定 9、第3.7節）。"""
         pull = ctx.state.cards_pr
         if pull is not None and int(pull["number"]) in numbers:
-            return STALL_CLOSE_CARDS
-        return STALL_TWO
+            return self._with_hand(ctx, STALL_CLOSE_CARDS, numbers)
+        return self._with_hand(ctx, STALL_TWO, numbers)
+
+    def _with_hand(self, ctx: _Context, base: str, numbers: Sequence[int]) -> str:
+        """答えの組に、答え 2 の文の印を付ける: 並びの PR のうち、閉じられたことがある PR（実行器は
+        merge を頼まない。決定 12）の数で決める（人間の決定「答えの文を直す（推奨）」。控え 4ck の
+        問い 2）。歴史を読めないだけの PR は、読めれば頼むので印に数えない（毎歩変わりうる読みで
+        問い直しをくり返さない。後片付けの PR の仮置き）。"""
+        closed = set(ctx.state.closed_seen_prs)
+        listed = list(dict.fromkeys(int(n) for n in numbers))
+        hand = sum(1 for n in listed if n in closed)
+        return stall_variant(base, not_asked=hand, total=len(listed))
+
+    def _card_variant(self, ctx: _Context, kind: str, numbers: Sequence[int]) -> str:
+        """カードの止まりの答えの組（決定 9: 終わり・棄却は作り直し、最終検証の台帳は 2 つ、ほかは
+        「このカードを終える」）と答え 2 の文の印。"""
+        base = {"done": STALL_REDO_DONE, "final": STALL_TWO}.get(kind, STALL_END_CARD)
+        return self._with_hand(ctx, base, numbers)
+
+    def _renumber_lines(self, variant: str) -> list[str]:
+        """同じ issue で答えの組を改めるときに書く行（番号はこの組で読む）。"""
+        return ["答えの番号を次のとおりに改める:"] + [
+            f"{index}. {option.label} — {option.impact}"
+            for index, option in enumerate(options_for("MERGE_STALLED", variant=variant), 1)
+        ]
 
     def _comment_stall(self, ctx: _Context, item: OpenReason | None, text: str) -> bool:
         """止まりの issue に書く（書けたら `True`）。書けなくても止まり・並びは変えない（書けない
@@ -684,10 +709,25 @@ class Runner:
                     self._reask_global_stall(ctx, item, variant, why)
             for card in ctx.cards.values():
                 item = card.find_reason("MERGE_STALLED")
-                if item is not None and not card.checks.get("merge_stalled_prs"):
+                causes = [int(n) for n in card.checks.get("merge_stalled_prs", [])]
+                if item is not None and not causes:
                     card.checks.pop("merge_stalled_prs", None)
                     self._comment_stall(ctx, item, f"{why}。原因の PR が残っていないので外した。")
                     self._release_card(ctx, card, "MERGE_STALLED")
+                elif item is not None and item.variant is not None:
+                    # 答え 2 の文の印が並びと合わない（頼まない PR だと後で分かった）: 同じ issue に
+                    # 番号を示して改める（書けなければ次の 1 歩でやり直す）。
+                    base = item.variant.partition(":")[0]
+                    variant = self._with_hand(ctx, base, causes)
+                    if variant != item.variant and self._comment_stall(
+                        ctx,
+                        item,
+                        "\n".join(
+                            ["実行器が merge を頼む PR・頼まない PR の組が変わった。"]
+                            + self._renumber_lines(variant)
+                        ),
+                    ):
+                        item.variant = variant
         except ToolFailure as exc:
             # issue を閉じる・作るのに失敗: 理由は残っている（閉じてから外す）ので、次の 1 歩の
             # 自動の確かめでやり直す（道具の失敗に数えない。PR #273 の Codex 1 巡目の指摘）。
@@ -854,10 +894,17 @@ class Runner:
         if card is not None:
             causes = [int(n) for n in card.checks.get("merge_stalled_prs", [])]
             existing = card.find_reason("MERGE_STALLED")
+            variant = self._card_variant(
+                ctx, kind, causes if number in causes else [*causes, number]
+            )
             if existing is not None:
-                self._comment_stall(ctx, existing, "\n".join([f"追記: {question}", *lines]))
+                text = [f"追記: {question}", *lines]
+                renumber = existing.variant != variant
+                if renumber:
+                    text += self._renumber_lines(variant)
+                if self._comment_stall(ctx, existing, "\n".join(text)) and renumber:
+                    existing.variant = variant
             else:
-                variant = {"done": STALL_REDO_DONE, "final": STALL_TWO}.get(kind, STALL_END_CARD)
                 self._stop_card(
                     ctx,
                     card,
@@ -879,12 +926,9 @@ class Runner:
             text = [f"追記: {question}", *lines]
             renumber = existing.variant != variant
             if renumber:
-                # 並びに発想役のカードの PR が加わった: 答えの組を改めて番号を示す（同じ issue）。
-                text.append("答えの番号を次のとおりに改める:")
-                text += [
-                    f"{index}. {option.label} — {option.impact}"
-                    for index, option in enumerate(options_for("MERGE_STALLED", variant=variant), 1)
-                ]
+                # 並びに発想役のカードの PR が加わった・実行器が頼まない PR が加わった: 答えの組を
+                # 改めて番号を示す（同じ issue）。
+                text += self._renumber_lines(variant)
             # 書けたときだけ答えの組を改める（書けなければ、次の 1 歩の `_settle_stalls` が組の
             # 食い違いを見つけて新しい issue で問い直す）。
             if self._comment_stall(ctx, existing, "\n".join(text)) and renumber:
@@ -949,6 +993,7 @@ class Runner:
         question: str | None = None,
         appendix: Sequence[str] = (),
         variant: str | None = None,
+        new_stop: bool = True,
     ) -> int:
         row = reason(identifier)
         stage = CardPhase[card.phase].value if card is not None else "全体"
@@ -964,7 +1009,8 @@ class Runner:
             ),
             appendix=appendix,
         )
-        self.events.add(ctx.now, "stop_new", reason=identifier)
+        if new_stop:
+            self.events.add(ctx.now, "stop_new", reason=identifier)
         return self._create_issue(
             title=question_title(identifier, card.card_id if card is not None else None),
             body=body,
@@ -1110,13 +1156,22 @@ class Runner:
 
     # --- 関所 2 の答え ----------------------------------------------------------------------
 
-    def _new_answers(self, item: OpenReason, choices: int) -> list[tuple[str, int, str]]:
-        """問いの後に書かれた、まだ読んでいない番号の答え（書かれた順）。"""
+    def _new_answers(
+        self, ctx: _Context, item: OpenReason, choices: int, card: CardState | None = None
+    ) -> list[tuple[str, int, str]]:
+        """問いの後に書かれた、まだ読んでいない番号の答え（書かれた順）。問いの issue が無い
+        （消された・移された）と分かったら、同じ止まりを新しい issue で問い直す
+        （`_reask_gone`）。"""
         if item.issue is None:
+            return []
+        try:
+            listed = self.ports.github.comments(item.issue)
+        except IssueGone:
+            self._reask_gone(ctx, item, card)
             return []
         found: list[tuple[str, int, str]] = []
         passed = item.seen_comment is None
-        for comment in self.ports.github.comments(item.issue):
+        for comment in listed:
             if not passed:
                 passed = comment.identifier == item.seen_comment
                 continue
@@ -1126,10 +1181,54 @@ class Runner:
             item.seen_comment = comment.identifier
         return found
 
+    def _reask_gone(self, ctx: _Context, item: OpenReason, card: CardState | None) -> None:
+        """止まりの問いの issue が無い（消された・移された）: 同じ止まりの同じ問い（同じ理由・同じ
+        答えの組）を新しい issue で出し直し、理由の issue の番号を置き換える（人間の決定「新しい
+        issue で問い直す（推奨）」。控え 4ck の問い 4）。止まりは外さない。すべての止まりの理由で
+        同じ扱い（merge で自動で外れる止まりも、外れるまでの間に人間が答えられるように）。
+        作れなければ番号を残し、次の 1 歩でやり直す（道具の失敗に数えない）。"""
+        old = item.issue
+        appendix = [
+            f"問い直しの理由: 前の問いの issue #{old} が無い（消された・移された）。"
+            "答えはこの issue に番号だけで書く"
+        ]
+        if item.reason == "MERGE_STALLED":
+            causes = (
+                card.checks.get("merge_stalled_prs", [])
+                if card is not None
+                else ctx.state.merge_stalled_prs
+            )
+            if causes:
+                appendix.append(f"原因の PR: {'、'.join(f'#{int(n)}' for n in causes)}")
+        try:
+            issue = self._ask(
+                ctx,
+                item.reason,
+                card,
+                item.detail,
+                question=BOUNDARY_QUESTION if item.hold else None,
+                appendix=appendix,
+                variant=item.variant,
+                new_stop=False,
+            )
+        except ToolFailure as exc:
+            ctx.notes.append(f"消えた止まりの issue #{old} を問い直せない（次の 1 歩で）: {exc}")
+            return
+        item.issue, item.seen_comment, item.answer = issue, None, None
+        self.events.add(
+            ctx.now,
+            "stop_reasked",
+            reason=item.reason,
+            card=card.card_id if card is not None else None,
+            old_issue=old,
+            issue=issue,
+        )
+        ctx.notes.append(f"止まりの issue #{old} が無い: {item.reason} を #{issue} で問い直した")
+
     def _answers(self, ctx: _Context) -> None:
         for item in list(ctx.state.reasons):
             options = options_for(item.reason, variant=item.variant)
-            for _, number, at in self._new_answers(item, len(options)):
+            for _, number, at in self._new_answers(ctx, item, len(options)):
                 ctx.state.last_human_answer_at = at
                 item.answer = number
                 if self._apply_global(ctx, item, options[number - 1].action):
@@ -1137,7 +1236,7 @@ class Runner:
         for card in ctx.cards.values():
             for item in list(card.reasons):
                 options = options_for(item.reason, version=card.version, variant=item.variant)
-                for _, number, at in self._new_answers(item, len(options)):
+                for _, number, at in self._new_answers(ctx, item, len(options), card):
                     ctx.state.last_human_answer_at = at
                     item.answer = number
                     if self._apply_card(ctx, card, item, options[number - 1].action):
@@ -1391,7 +1490,13 @@ class Runner:
         if state.weekly_issue is None:
             return
         passed = state.weekly_seen_comment is None
-        for comment in self.ports.github.comments(state.weekly_issue):
+        try:
+            listed = self.ports.github.comments(state.weekly_issue)
+        except IssueGone:
+            # 週の要約の issue は止まりの問いではないので出し直さない（「止めて」は無いと読む。
+            # 次の週の要約は今の作りのまま。後片付けの PR の仮置き）。
+            return
+        for comment in listed:
             if not passed:
                 passed = comment.identifier == state.weekly_seen_comment
                 continue

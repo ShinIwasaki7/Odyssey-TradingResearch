@@ -33,6 +33,9 @@ EVENT_KINDS: Final = frozenset(
         "review_not",
         "review_deferred",
         "stop_new",
+        # 止まりの問いの issue が無い（消された・移された）ので、同じ止まりを新しい issue で
+        # 問い直した（新しい止まりではないので `stop_new` に数えない。後片付けの PR）。
+        "stop_reasked",
         "ideator_run",
         "cards_written",
         "cards_discarded",

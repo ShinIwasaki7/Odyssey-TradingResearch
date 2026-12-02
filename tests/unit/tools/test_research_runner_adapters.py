@@ -870,12 +870,13 @@ def test_a_successful_close_reads_nothing_else(
     assert calls == [["gh", "issue", "close", "12"]]
 
 
-def test_the_comments_of_a_missing_issue_are_empty(
+def test_reading_the_comments_of_a_missing_issue_says_it_is_gone(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """消された issue のコメントの読みで 1 歩を止めない（答えは読めないので無い）。接続の失敗は
-    今までどおり道具の失敗。"""
+    """消された issue のコメントの読みは `IssueGone`（実行器が問いを出し直す）。接続の失敗は
+    今までどおりの道具の失敗で、`IssueGone` ではない。"""
     from tools.ops.hypothesis_cards.repo import ToolFailure
+    from tools.ops.research_runner.ports import IssueGone
 
     answers = {
         "comments": _done(1, err="gh: This issue was deleted (HTTP 410)\n"),
@@ -884,11 +885,13 @@ def test_the_comments_of_a_missing_issue_are_empty(
     }
     _fake_gh(monkeypatch, answers)
     github = GhGitHub(tmp_path)
-    assert github.comments(12) == ()
+    with pytest.raises(IssueGone):
+        github.comments(12)
     answers["comments"] = _done(1, err="gh: Server Error (HTTP 502)\n")
     answers["issue"] = _done(1, err="gh: Server Error (HTTP 502)\n")
-    with pytest.raises(ToolFailure):
+    with pytest.raises(ToolFailure) as caught:
         github.comments(12)
+    assert not isinstance(caught.value, IssueGone)
     body = [{"id": 7, "body": "1", "created_at": "2026-12-02T00:00:00Z"}]
     answers["comments"] = _done(0, out=json.dumps(body))
     (comment,) = github.comments(12)

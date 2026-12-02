@@ -38,6 +38,7 @@ from tools.ops.research_runner.ports import (
     Binding,
     Checks,
     Comment,
+    IssueGone,
     MainCheckout,
     PrepareFailed,
     PrState,
@@ -614,14 +615,15 @@ class GhGitHub:
         self._gh("issue", "comment", str(number), "--body-file", "-", stdin=body.encode("utf-8"))
 
     def comments(self, number: int) -> tuple[Comment, ...]:
-        """issue のコメント。GitHub がその issue は無い（消された・移された）と答えたときは、読める
-        答えが無いとして空を返す（閉じたとみなす issue の読みで 1 歩を止めない。後片付けの PR）。"""
+        """issue のコメント。GitHub がその issue は無い（消された・移された）と答えたときは
+        `IssueGone`（実行器は止まりの問いを新しい issue で出し直す。人間の決定「新しい issue で
+        問い直す（推奨）」）。ほかの読めない失敗は今までどおり `ToolFailure`。"""
         completed = _run(
             ["gh", "api", "--paginate", f"repos/{{owner}}/{{repo}}/issues/{number}/comments"],
             cwd=self.repo,
         )
         if completed.returncode != 0 and self._issue_gone(number):
-            return ()
+            raise IssueGone(f"issue #{number} は無い（消された・移された）")
         data = json.loads(_ok(completed, "gh api"))
         return tuple(
             Comment(str(item["id"]), str(item.get("body") or ""), str(item["created_at"]))

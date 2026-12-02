@@ -29,12 +29,15 @@ __all__ = [
     "Recovery",
     "STALL_CLOSE_CARDS",
     "STALL_END_CARD",
+    "STALL_HAND",
+    "STALL_MIXED",
     "STALL_REDO_DONE",
     "STALL_TWO",
     "Scope",
     "options_for",
     "reason",
     "shown_identifier",
+    "stall_variant",
 ]
 
 
@@ -99,6 +102,11 @@ STALL_REDO_DONE: Final = "redo_done"
 STALL_CLOSE_CARDS: Final = "close_cards"
 #: 最終検証の台帳の PR・実行記録の PR だけ: 答えは 2 つ（3 つ目を出さない）。
 STALL_TWO: Final = "two"
+#: 答え 2 の文の出し分け（答えの組の後ろに `:` で付ける印。答えの数と動きは変えない。人間の決定
+#: 「答えの文を直す（推奨）」。控え 4ck の問い 2）。原因の PR がすべて実行器が merge を頼まない PR
+#: （閉じられたことがある PR。D33 の決定 12）なら `hand`、一部なら `mixed`、無ければ印なし。
+STALL_HAND: Final = "hand"
+STALL_MIXED: Final = "mixed"
 
 
 @dataclass(frozen=True, slots=True)
@@ -139,6 +147,23 @@ _STALL_RETRY: Final = Option(
     "時計は 0 から。また入らなければ、この issue に追記する",
     Action.RETRY_MERGE,
 )
+#: 答え 2 の、実行器が merge を頼まない PR のときの文（動きは同じ: 時計を 0 から）。
+_STALL_RETRY_BY_MARK: Final = {
+    STALL_HAND: Option(
+        "時計だけ戻す（この PR は実行器が merge しない。手で merge する）",
+        "この PR は実行器が merge しません。手で merge してください（時計だけ戻します）。"
+        "D25 第6.4節の手順で merge すれば止まりは自動で外れる。また入らなければ、この issue に"
+        "追記する",
+        Action.RETRY_MERGE,
+    ),
+    STALL_MIXED: Option(
+        "確かめ直して merge を頼み直す（実行器が頼まない PR は時計だけ戻す）",
+        "次の 1 歩で必須の検査を読み直し、merge できると読めた PR に頼み直す（管理者の迂回は"
+        "使わない）。背景の行に「実行器は merge を頼まない」とある PR は実行器が merge しません。"
+        "手で merge してください（時計だけ戻します）。また入らなければ、この issue に追記する",
+        Action.RETRY_MERGE,
+    ),
+}
 _STALL_THIRD: Final = {
     STALL_END_CARD: Option(
         "このカードを終える", "その PR を閉じ、カードを done/ に移す", Action.END_CARD
@@ -592,16 +617,27 @@ def options_for(
 
     `CONVERSION_STALE` は版 3 なら「別の変更を選ぶ」を出さない（再評価は最大 2 回。決定 103）。
     `MERGE_STALLED` は答えの組（`variant`）で 3 つ目を決める（D33 の決定 9: 最終検証の台帳・
-    実行記録の PR だけなら 2 つ）。
+    実行記録の PR だけなら 2 つ）。組の後ろの印（`:hand`・`:mixed`）は答え 2 の文だけを変える
+    （答えの数と動きは変えない。`stall_variant`）。
     """
     if identifier == "MERGE_STALLED" and variant is not None:
-        if variant == STALL_TWO:
-            return (_STALL_KEEP, _STALL_RETRY)
-        return (_STALL_KEEP, _STALL_RETRY, _STALL_THIRD[variant])
+        base, _, mark = variant.partition(":")
+        retry = _STALL_RETRY_BY_MARK.get(mark, _STALL_RETRY)
+        if base == STALL_TWO:
+            return (_STALL_KEEP, retry)
+        return (_STALL_KEEP, retry, _STALL_THIRD[base])
     options = reason(identifier).options
     if identifier == "CONVERSION_STALE" and version is not None and version >= 3:
         return tuple(option for option in options if option.action is not Action.OTHER_CHANGE)
     return options
+
+
+def stall_variant(base: str, *, not_asked: int, total: int) -> str:
+    """`MERGE_STALLED` の答えの組に、答え 2 の文の印を付ける（`total` 本の原因の PR のうち
+    `not_asked` 本が、実行器が merge を頼まない PR）。"""
+    if not_asked <= 0 or total <= 0:
+        return base
+    return f"{base}:{STALL_HAND if not_asked >= total else STALL_MIXED}"
 
 
 def shown_identifier(identifier: str) -> str:
