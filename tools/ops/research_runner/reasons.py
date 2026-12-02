@@ -5,7 +5,8 @@
 
 - **範囲**（D25-8 (a)。決定 179）: 全体（新しい起動をすべて止める）か、カード（そのカードの
   一巡だけ）。
-  `LEDGER_CHECK_FAILED` はカードと全体の両方に足す（D25 §4.6 の注記）。
+  `LEDGER_CHECK_FAILED` はカードと全体の両方に足す（D25 §4.6 の注記）。`MERGE_STALLED` は止めた
+  PR の種類で決める（D33 の決定 4。カードの PR はカード、実行記録・発想役のカードの PR は全体）。
 - **回復の型**（D25-16 (a)。決定 188、仮置き 32）: 再試行 1 回の後に停止・待つ・棄却・停止。
 - **問い**（D25 §4.7 の表）: 【何を決めるか】・選択肢（推奨を先頭）・答えの後にすること。
 - **自動で解ける理由**（D25 §4.7 の「自動」）: 答えが無くても毎回の「1 歩」で確かめを当てる。
@@ -26,6 +27,10 @@ __all__ = [
     "Reason",
     "REASONS",
     "Recovery",
+    "STALL_CLOSE_CARDS",
+    "STALL_END_CARD",
+    "STALL_REDO_DONE",
+    "STALL_TWO",
     "Scope",
     "options_for",
     "reason",
@@ -39,6 +44,8 @@ class Scope(Enum):
     GLOBAL = "全体"
     CARD = "カード"
     BOTH = "カードと全体"
+    #: 止めた PR の種類で決める（`MERGE_STALLED`。D33 の決定 4「PR に合わせる（推奨）」）。
+    PR = "PR に合わせる"
 
 
 class Recovery(Enum):
@@ -72,6 +79,8 @@ class Action(Enum):
     RECHECK = "確かめをやり直す（T39）"
     FINAL_RECOVERED = "回復した後に続ける"
     FINAL_RESTART = "状態 A なので最終検証を起動し直す"
+    RETRY_MERGE = "確かめ直して merge を頼み直す（時計を 0 から）"
+    CLOSE_CARDS_PR = "発想役のカードの PR を閉じて手放す（失敗の数えに足さない）"
 
 
 @dataclass(frozen=True, slots=True)
@@ -79,6 +88,17 @@ class Option:
     label: str
     impact: str
     action: Action
+
+
+#: `MERGE_STALLED` の答えの組（D33 の決定 5・9。止めた PR の種類で答え 3 の出し方を決め、問いを
+#: 作ったときに理由に残す）。事前登録・一巡の報告の PR: 3 つ目は「このカードを終える」。
+STALL_END_CARD: Final = "end_card"
+#: 終わり・棄却の PR: 3 つ目は「終わりの PR を閉じて作り直す」。
+STALL_REDO_DONE: Final = "redo_done"
+#: 全体の止まりの並びに発想役のカードの PR がある: 3 つ目は「発想役のカードの PR を閉じる」。
+STALL_CLOSE_CARDS: Final = "close_cards"
+#: 最終検証の台帳の PR・実行記録の PR だけ: 答えは 2 つ（3 つ目を出さない）。
+STALL_TWO: Final = "two"
 
 
 @dataclass(frozen=True, slots=True)
@@ -107,6 +127,33 @@ _KEEP_INVESTIGATE: Final = Option(
 _END_CARD: Final = Option(
     "このカードを終える", "カードを done/ に移し、次のカードへ進む", Action.END_CARD
 )
+_STALL_KEEP: Final = Option(
+    "止めたまま（推奨）",
+    "人間が原因（GitHub の設定・必須の検査・衝突）を直す。原因の PR がすべて merge されたら"
+    "（誰が merge しても）自動で外れて続ける",
+    Action.KEEP,
+)
+_STALL_RETRY: Final = Option(
+    "確かめ直して merge を頼み直す",
+    "次の 1 歩で必須の検査を読み直し、merge できると読めたら頼み直す（管理者の迂回は使わない）。"
+    "時計は 0 から。また入らなければ、この issue に追記する",
+    Action.RETRY_MERGE,
+)
+_STALL_THIRD: Final = {
+    STALL_END_CARD: Option(
+        "このカードを終える", "その PR を閉じ、カードを done/ に移す", Action.END_CARD
+    ),
+    STALL_REDO_DONE: Option(
+        "終わりの PR を閉じて作り直す",
+        "閉じて、同じ中身の終わりの PR を作り直す（新しい PR は時計を新しく始める）",
+        Action.END_CARD,
+    ),
+    STALL_CLOSE_CARDS: Option(
+        "発想役のカードの PR を閉じる",
+        "閉じて手放す（カードは待ち行列に入らない。CI の落ちの数えに足さない）",
+        Action.CLOSE_CARDS_PR,
+    ),
+}
 _OTHER_CHANGE_FIRST: Final = Option(
     "範囲を変えずに別の変更を選ぶ（推奨）",
     "分析役を前の提案と理由の識別子つきでもう一度起動する（版は増えない）",
@@ -265,6 +312,17 @@ _ROWS: Final = (
                 Action.RESUME,
             ),
         ),
+    ),
+    Reason(
+        # D33 の決定 3・4・5・9・10。範囲は止めた PR の種類で決める（カードの PR はカード、実行
+        # 記録・発想役のカードの PR は全体）。答え 3 の出し方も PR の種類で決める（`options_for`）。
+        # 原因の PR の並びがすべて merge された（閉じたものは並びから外れる）ら自動で外れる。
+        "MERGE_STALLED",
+        Scope.PR,
+        Recovery.WAIT,
+        "検査は終わって落ちと読めていないのに、PR が merge されていない。止めたまま原因を調べるか",
+        (_STALL_KEEP, _STALL_RETRY, _STALL_THIRD[STALL_END_CARD]),
+        auto=True,
     ),
     Reason(
         "CHANGE_OUT_OF_RULES",
@@ -527,11 +585,19 @@ def reason(identifier: str) -> Reason:
     return REASONS[identifier]
 
 
-def options_for(identifier: str, *, version: int | None = None) -> tuple[Option, ...]:
+def options_for(
+    identifier: str, *, version: int | None = None, variant: str | None = None
+) -> tuple[Option, ...]:
     """問いに出す選択肢（推奨を先頭）。
 
     `CONVERSION_STALE` は版 3 なら「別の変更を選ぶ」を出さない（再評価は最大 2 回。決定 103）。
+    `MERGE_STALLED` は答えの組（`variant`）で 3 つ目を決める（D33 の決定 9: 最終検証の台帳・
+    実行記録の PR だけなら 2 つ）。
     """
+    if identifier == "MERGE_STALLED" and variant is not None:
+        if variant == STALL_TWO:
+            return (_STALL_KEEP, _STALL_RETRY)
+        return (_STALL_KEEP, _STALL_RETRY, _STALL_THIRD[variant])
     options = reason(identifier).options
     if identifier == "CONVERSION_STALE" and version is not None and version >= 3:
         return tuple(option for option in options if option.action is not Action.OTHER_CHANGE)
