@@ -671,3 +671,30 @@ def test_a_failed_renumbering_comment_is_asked_again_in_a_new_issue(
     (again,) = [item for item in _stall_issues(rig) if not item.closed]
     assert again.number != issue.number and issue.closed
     assert "3. 発想役のカードの PR を閉じる" in again.body
+
+
+def test_a_failed_issue_close_keeps_the_stop_until_it_can_be_released(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """PR #273 の Codex 1 巡目の指摘: 原因の PR が merge された歩で issue を閉じられなくても、
+    理由を残して次の 1 歩でやり直す（理由だけ消えて C13 に取り残されない）。"""
+    from tests.fixtures.research_runner import FakeGitHub
+    from tools.ops.hypothesis_cards.repo import ToolFailure
+
+    pull = _place(rig, "prereg")
+    _steps(rig, STALL_STEPS)
+    (issue,) = _stall_issues(rig)
+    original = FakeGitHub.close_issue
+
+    def broken(self: FakeGitHub, number: int) -> None:
+        raise ToolFailure("gh issue close: 502")
+
+    monkeypatch.setattr(FakeGitHub, "close_issue", broken)
+    rig.world.merge(pull.number)
+    rig.step()
+    assert _reasons(rig) == {"MERGE_STALLED"} and _phase(rig) == "C13"  # 理由を残した
+    assert "TOOL_FAILURE" not in rig.card(CARD_ID)["retries"]
+    monkeypatch.setattr(FakeGitHub, "close_issue", original)
+    rig.step()
+    assert _reasons(rig) == set() and issue.closed
+    assert _phase(rig) in {"C3", "C4"}  # 止まる前の段に戻り、merge の後の段へ進んだ

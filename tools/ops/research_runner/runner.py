@@ -664,20 +664,25 @@ class Runner:
         全体の答えの組が並びと合わなければ新しい issue で問い直す（`_unstall` の後と、毎歩の自動の
         確かめ。途中で issue の操作に失敗しても次の 1 歩で合わせ直す）。"""
         state = ctx.state
-        item = state.find_reason("MERGE_STALLED")
-        if item is not None and not state.merge_stalled_prs:
-            self._comment_stall(ctx, item, f"{why}。原因の PR が残っていないので外した。")
-            self._release_global(ctx, "MERGE_STALLED")
-        elif item is not None:
-            variant = self._global_variant(ctx, state.merge_stalled_prs)
-            if variant != item.variant:
-                self._reask_global_stall(ctx, item, variant, why)
-        for card in ctx.cards.values():
-            item = card.find_reason("MERGE_STALLED")
-            if item is not None and not card.checks.get("merge_stalled_prs"):
-                card.checks.pop("merge_stalled_prs", None)
+        try:
+            item = state.find_reason("MERGE_STALLED")
+            if item is not None and not state.merge_stalled_prs:
                 self._comment_stall(ctx, item, f"{why}。原因の PR が残っていないので外した。")
-                self._release_card(ctx, card, "MERGE_STALLED")
+                self._release_global(ctx, "MERGE_STALLED")
+            elif item is not None:
+                variant = self._global_variant(ctx, state.merge_stalled_prs)
+                if variant != item.variant:
+                    self._reask_global_stall(ctx, item, variant, why)
+            for card in ctx.cards.values():
+                item = card.find_reason("MERGE_STALLED")
+                if item is not None and not card.checks.get("merge_stalled_prs"):
+                    card.checks.pop("merge_stalled_prs", None)
+                    self._comment_stall(ctx, item, f"{why}。原因の PR が残っていないので外した。")
+                    self._release_card(ctx, card, "MERGE_STALLED")
+        except ToolFailure as exc:
+            # issue を閉じる・作るのに失敗: 理由は残っている（閉じてから外す）ので、次の 1 歩の
+            # 自動の確かめでやり直す（道具の失敗に数えない。PR #273 の Codex 1 巡目の指摘）。
+            ctx.notes.append(f"止まりの issue を合わせられない（次の 1 歩でやり直す）: {exc}")
 
     def _reask_global_stall(self, ctx: _Context, item: OpenReason, variant: str, why: str) -> None:
         """全体の止まりを、残る原因の PR について新しい issue で問い直す（答えの組が変わった。
@@ -1046,9 +1051,11 @@ class Runner:
         item = ctx.state.find_reason(identifier)
         if item is None:
             return
-        ctx.state.reasons.remove(item)
+        # issue を先に閉じる（閉じられなければ理由を残し、次の 1 歩でやり直す。理由だけ消えて
+        # 状態の移りが途中で止まらないように。PR #273 の Codex 1 巡目の指摘）。
         if item.issue is not None:
             self.ports.github.close_issue(item.issue)
+        ctx.state.reasons.remove(item)
 
     def _release_card(
         self, ctx: _Context, card: CardState, identifier: str, *, to: str | None = None
@@ -1057,9 +1064,10 @@ class Runner:
         item = card.find_reason(identifier)
         if item is None:
             return
-        card.reasons.remove(item)
+        # issue を先に閉じる（閉じられなければ理由を残す。理由が消えたのに C13 のまま残らない）。
         if item.issue is not None:
             self.ports.github.close_issue(item.issue)
+        card.reasons.remove(item)
         if to is not None:
             card.resume_to = to
         if not card.reasons and _phase(card) is CardPhase.C13:
@@ -1183,9 +1191,9 @@ class Runner:
                 run["paused_since"] = None
                 run["limit_seconds"] = active + int(run["estimate_seconds"])
             card.run = run
-            card.reasons.remove(item)
             if item.issue is not None:
                 self.ports.github.close_issue(item.issue)
+            card.reasons.remove(item)
             # 他の理由（遅れて届いた再現の不一致など）は集合に残り、run の終わりの後に
             # 止まる（T16）。
             card.phase = CardPhase.C4.name
@@ -1354,10 +1362,7 @@ class Runner:
                 self._pr_status(ctx, number)
             except ToolFailure as exc:
                 ctx.notes.append(f"止まりの原因の PR #{number} を読めない: {exc}")
-        try:
-            self._settle_stalls(ctx)
-        except ToolFailure as exc:
-            ctx.notes.append(f"止まりの issue を合わせられない（次の 1 歩でやり直す）: {exc}")
+        self._settle_stalls(ctx)
 
     def _preconditions_ok(self, ctx: _Context) -> bool:
         if not self.ports.wrapper.contract().ready:
@@ -1687,9 +1692,9 @@ class Runner:
         if _phase(card) is CardPhase.C5:
             item = card.find_reason("RUN_OVER_ESTIMATE")
             if item is not None:
-                card.reasons.remove(item)
                 if item.issue is not None:
                     self.ports.github.close_issue(item.issue)
+                card.reasons.remove(item)
         card.return_phase = CardPhase.C3.name
         card.phase = CardPhase.C13.name
         self._stop_card(ctx, card, "RUN_FAILED", detail)
@@ -2489,9 +2494,9 @@ class Runner:
             # 失わない。答えは読んだものとし、issue は開いたまま）。
             return False
         for item in list(card.reasons):
-            card.reasons.remove(item)
             if item.issue is not None:
                 self.ports.github.close_issue(item.issue)
+            card.reasons.remove(item)
         card.ending = identifier
         card.reservations = []
         self._discard_worker(card)
