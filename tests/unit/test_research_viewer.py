@@ -16,13 +16,16 @@ import shutil
 import subprocess
 from dataclasses import replace
 from pathlib import Path
-from typing import Any
+from types import SimpleNamespace
+from typing import Any, cast
 
 import pytest
 import yaml
 
+from odyssey_fx.evaluation.adapters import search_report as writer
 from odyssey_fx.evaluation.adapters.fs_store import experiment_manifest_payload
 from odyssey_fx.evaluation.domain.experiment import ResolvedFile
+from odyssey_fx.evaluation.domain.search import StandardPurpose
 from tests.fixtures.evaluation.experiments import make_manifest
 from tests.fixtures.hypothesis_cards import card_bytes, card_data, workspace
 from tools.ops.hypothesis_cards.generate import generate
@@ -853,3 +856,114 @@ def test_odd_axes_are_skipped_without_breaking_the_tables(plan: object) -> None:
     experiment = {"search_plan": plan}
     assert rv._axis_values(experiment) == {}
     assert rv._axes_table(experiment) == "<p class='muted'>探索の軸はない。</p>"
+
+
+# --- 判定の節で出さない注記（D30-15、D30 §13.3。2026-12-02 夜の人間の指示）-----------------
+
+#: レポートの書き手（`search_report.py`）が判定の節に書く、画面に出さない注記 5 つの全文。書き手の
+#: 定数から取るので、書き手の字句が変わると下の試験が落ちる（画面の書き出しを直す合図）。
+_WRITER_HIDDEN = (
+    f"{writer._FIXED_NOTES[StandardPurpose.STANDARD]}。",
+    f"{writer._NOT_INDEPENDENT_NOTE}。",
+    f"{writer._PROCEDURE_NOTE}。",
+    f"{writer._MINIMUM_NOTE}。",
+    writer._final_validation_line(cast(Any, SimpleNamespace(outcome=None))),
+)
+#: 人間が挙げていないので出し続ける判定の節の文（D30 の仮置き 45）。
+_WRITER_KEPT = (
+    f"{writer._FIXED_NOTES[StandardPurpose.MECHANISM_CHECK]}。",
+    f"{writer._LINEAGE_UNKNOWN_NOTE}。",
+)
+
+_NOTES_REPORT = """# 実験レポート: synthetic_cross 版 2
+
+## 1. 判定
+
+用途: 共通基準の判定
+
+- 組の判定: 共通基準を満たさない
+- 研究ポリシー: `research_policy` 版 6（現行）
+- {fixed}
+- {lineage}
+- {procedure}
+- {minimum}
+- {final}
+  続きの行
+  - 入れ子の箇条
+- {kept}
+
+### 標準の組（standard）
+
+- 判定: 共通基準を満たさない
+
+## 2. 判定の理由
+
+- {procedure}
+"""
+
+
+def _notes_report() -> str:
+    fixed, lineage, procedure, minimum, final = _WRITER_HIDDEN
+    return _NOTES_REPORT.format(
+        fixed=fixed,
+        lineage=lineage,
+        procedure=procedure,
+        minimum=minimum,
+        final=final,
+        kept=_WRITER_KEPT[1],
+    )
+
+
+def test_d30_15_the_hidden_prefixes_match_the_report_writer() -> None:
+    """書き出しは書き手の今の文の先頭と同じで、出し続ける文には当たらない。"""
+    for prefix, text in zip(rv.HIDDEN_VERDICT_NOTES, _WRITER_HIDDEN, strict=True):
+        assert text.startswith(prefix), (prefix, text)
+    for text in _WRITER_KEPT:
+        assert not text.startswith(rv.HIDDEN_VERDICT_NOTES), text
+
+
+def test_d30_15_the_final_validation_line_is_hidden_in_every_form() -> None:
+    """最終検証に進める条件の行は、満たす・満たさない・理由に関わらず出さない（数に頼らない）。"""
+    label = _WRITER_HIDDEN[4].split(":")[0]
+    tails = (": 満たす（…）", ": 満たさない（判定が BELOW_STANDARD）（…）", ": 満たさない（x）")
+    for tail in tails:
+        report = f"## 1. 判定\n\n- 組の判定: 証拠不足\n- {label}{tail}\n"
+        html_text = rv._report(report).sections[0].html
+        assert "最終検証" not in html_text
+        assert "組の判定: 証拠不足" in html_text
+
+
+def test_d30_15_the_verdict_section_hides_the_five_notes_and_keeps_the_rest() -> None:
+    document = rv._report(_notes_report())
+    first = document.sections[0].html
+    for text in _WRITER_HIDDEN:
+        assert text.rstrip("。")[:20] not in first, text
+    assert "続きの行" not in first and "入れ子の箇条" not in first
+    for kept in (
+        "組の判定: 共通基準を満たさない",
+        "研究ポリシー:",
+        "用途: 共通基準の判定",
+        "判定: 共通基準を満たさない",
+        writer._LINEAGE_UNKNOWN_NOTE[:20],
+    ):
+        assert kept in first, kept
+    # 2 節目からは変えない（同じ字句でも判定の節の外なら出す）。
+    assert writer._PROCEDURE_NOTE[:20] in document.sections[1].html
+
+
+@pytest.mark.parametrize(
+    "report",
+    [
+        "",
+        "前置きだけ",
+        "## 1. 判定\n\n- 最終検証に進める条件（x）: 満たす\n",
+        "## 1. 判定\n\n- 最終検証に進める条件（x）: 満たす\n## 2. 理由\n\n本文\n",
+        "- 最終検証に進める条件（節の前）\n",
+    ],
+)
+def test_d30_15_odd_shapes_do_not_break_the_page(report: str) -> None:
+    """箇条が 0 個になる節・節の無い報告・節の前の箇条でも落ちない（節の前は変えない）。"""
+    document = rv._report(report)
+    if document.sections:
+        assert "最終検証" not in document.sections[0].html
+    assert ("最終検証" in document.preamble) is report.startswith("- ")
