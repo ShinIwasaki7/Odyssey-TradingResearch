@@ -5,6 +5,17 @@
     uv run python -m tools.evaluation_checks.run --mode pilot        # 下見（各組 200 回）
     uv run python -m tools.evaluation_checks.run --mode production   # 本番（各組 1000 回）
 
+格子の一部だけを走らせる（D31-8 = (a) の足した衰えの 2 組と比べる元。D31 §5 の「部分の実行」）::
+
+    uv run python -m tools.evaluation_checks.run --mode production \
+        --scenarios main-s0.3-f50-t6 decline-s0.3-f50-t6-fold2 decline-s0.3-f50-t6-fold4 \
+        --reference-run checks/evaluation_discrimination/20261201T074043Z_befe1bb8
+
+- `--scenarios`: 走らせる組の名前（格子の並びのまま走らせる。組の番号と seed は全体の実行と同じ）。
+  衰えの組を選ぶときは、その比べる元も選ぶ（無ければ走らせる前に止まる）。
+- `--reference-run`: 前の実行の置き場。この実行の組のうち前の実行にもある組の判定の列のハッシュを
+  照合し、`provenance.json` と画面に残す。一致しない・比べられない組があれば終了コード 1。
+
 出力（既定の置き場は `checks/evaluation_discrimination/<UTC の日時>_<設定のハッシュ 8 文字>/`。
 D31 §6.1）:
 
@@ -36,7 +47,13 @@ from typing import Any, Final, TextIO
 
 import yaml
 
-from tools.evaluation_checks.grid import GridScenario, Mode, decision_grid
+from tools.evaluation_checks.grid import (
+    GridScenario,
+    Mode,
+    check_baselines,
+    decision_grid,
+    select_scenarios,
+)
 from tools.evaluation_checks.judge import (
     POLICY_ID,
     LoadedPolicy,
@@ -45,6 +62,7 @@ from tools.evaluation_checks.judge import (
     run_replicates,
 )
 from tools.evaluation_checks.output_guard import check_output_dir, default_output_dir
+from tools.evaluation_checks.reference import compare_with_reference, load_reference
 from tools.evaluation_checks.report import render_html
 from tools.evaluation_checks.summary import build_summary
 
@@ -137,6 +155,7 @@ class RunResult:
 
     out: Path
     summary: dict[str, Any]
+    reference_check: dict[str, Any] | None = None
 
 
 def execute(
@@ -148,20 +167,28 @@ def execute(
     out: Path | None = None,
     grid: Sequence[GridScenario] | None = None,
     replicates: int | None = None,
+    reference: Path | None = None,
     now: Callable[[], datetime] = lambda: datetime.now(UTC),
     progress: TextIO | None = None,
 ) -> RunResult:
     """格子を走らせ、5 つのファイルを書く。
 
-    `grid` と `replicates` は試験と小さな確かめのための差し替え口（既定は決定の格子と `mode` の
-    回数）。
+    `grid` は走らせる組（既定は決定の格子の全組。一部だけを走らせるときは `select_scenarios` で
+    選ぶ）。`replicates` は試験と小さな確かめのための差し替え口（既定は `mode` の回数）。
     差し替えたときも、設定のハッシュと `config.yaml` は実際に走らせた格子と回数を記録する。
+    `reference` を渡すと、前の実行にもある組の判定の列のハッシュを照合し、`provenance.json` の
+    `reference_check` に残す（前の実行は走らせる前に読む）。
     """
     if isinstance(base_seed, bool) or not isinstance(base_seed, int) or base_seed < 0:
         raise ValueError("base_seed must be an int >= 0")
     chosen = tuple(decision_grid() if grid is None else grid)
     if not chosen:
         raise ValueError("the grid is empty")
+    check_baselines(chosen)
+    full = [item.name for item in decision_grid()]
+    names = [item.name for item in chosen]
+    selection = None if names == full else names
+    previous = None if reference is None else load_reference(reference, repo_root)
     count = mode.value if replicates is None else replicates
     policy = load_policy(repo_root, policy_version)
     document = config_document(chosen, mode, count, base_seed, policy)
@@ -216,6 +243,11 @@ def execute(
         policy=policy_entry,
         config_hash=digest,
     )
+    reference_check = (
+        None
+        if previous is None
+        else compare_with_reference(previous, document=document, summary=summary)
+    )
     commit, dirty = _tool_commit(repo_root)
     provenance = {
         "design": "D31",
@@ -232,11 +264,13 @@ def execute(
         "scenario_seconds": elapsed,
         "python": platform.python_version(),
         "verdict_hash": summary["verdict_hash"],
+        "scenario_selection": selection,
+        "reference_check": reference_check,
     }
     _write_json(target / "summary.json", summary)
     _write_json(target / "provenance.json", provenance)
     (target / "index.html").write_text(render_html(summary, provenance), encoding="utf-8")
-    return RunResult(target, summary)
+    return RunResult(target, summary, reference_check)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -259,19 +293,42 @@ def main(argv: list[str] | None = None) -> int:
         type=Path,
         help="出力先（既定: checks/evaluation_discrimination/<日時>_<ハッシュ>/）",
     )
+    parser.add_argument(
+        "--scenarios",
+        nargs="+",
+        metavar="NAME",
+        help="走らせる組の名前（既定は格子の全組。衰えの組を選ぶときは比べる元も選ぶ）",
+    )
+    parser.add_argument(
+        "--reference-run",
+        type=Path,
+        metavar="DIR",
+        help="照合する前の実行の置き場（同じ組の判定の列のハッシュを比べる）",
+    )
     args = parser.parse_args(argv)
     mode = Mode.PILOT if args.mode == "pilot" else Mode.PRODUCTION
+    try:
+        grid = None if args.scenarios is None else select_scenarios(args.scenarios)
+    except ValueError as error:
+        parser.error(str(error))
     result = execute(
         repo_root=args.repo_root,
         mode=mode,
         policy_version=args.policy_version,
         base_seed=args.base_seed,
         out=args.out,
+        grid=grid,
+        reference=args.reference_run,
         progress=sys.stderr,
     )
     # 人工の値から出た結果の置き場だけを出す（割合は画面で見る）。
     print(f"見分ける力の検査の結果を書いた: {result.out / 'index.html'}")
-    return 0
+    check = result.reference_check
+    if check is None:
+        return 0
+    statuses = ", ".join(f"{row['name']}={row['status']}" for row in check["scenarios"])
+    print(f"前の実行との照合（判定の列のハッシュ）: {statuses or '照合できる組が無い'}")
+    return 0 if check["all_match"] else 1
 
 
 if __name__ == "__main__":

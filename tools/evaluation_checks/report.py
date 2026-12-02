@@ -164,10 +164,20 @@ _BREAKDOWN_NOTE: Final = (
     "空欄は 0 回です。"
 )
 _DECLINE_NOTE: Final = (
-    "途中で優位性が消える組（s = 0.2・年 12 回・試行数 6）の判定の内訳です。括弧の中は、"
-    "衰えの無い同じ組（main-s0.2-f12-t6）の回数です。fold の番号は 0 から数えます"
+    "途中で優位性が消える組の判定の内訳です。括弧の中は、衰えの無い同じ組（比べる元の列の組）の"
+    "回数です。fold の番号は 0 から数えます"
     "（fold 2 は経路の前から約 4 割の点、fold 4 は最後の検証の区間の始まり）。"
 )
+_REFERENCE_NOTE: Final = (
+    "この実行の組のうち前の実行にもある組について、判定の列のハッシュを前の実行の値と比べました。"
+    "一致すれば、同じ seed で同じ判定の列が出たことを示します。実行の設定（基の seed・繰り返しの"
+    "回数・研究ポリシー）か組の設定が違う組は、比べられないと書きます。"
+)
+_REFERENCE_LABELS: Final = {
+    "match": "一致",
+    "mismatch": "不一致",
+    "not_comparable": "比べられない",
+}
 _GUIDE_NOTE: Final = (
     "右の列は、各行が見る数をこの結果から並べたものです。目安に当てはまるかどうかの印は"
     "付けていません。「疑うこと」は次に調べる場所の候補で、目安に当てはまったことだけで道具や"
@@ -305,6 +315,8 @@ _INTRO_NOTE: Final = (
 
 def _intro(summary: Mapping[str, Any], provenance: Mapping[str, Any]) -> str:
     mode = "下見" if summary.get("mode") == "pilot" else "本番"
+    if provenance.get("scenario_selection"):
+        mode += "・格子の一部だけの実行"
     count = len(_scenarios(summary))
     replicates = _esc(summary.get("replicates_per_scenario"))
     made = _esc(provenance.get("finished_at", "―"))
@@ -518,7 +530,38 @@ def _breakdown_table(summary: Mapping[str, Any]) -> str:
 </section>"""
 
 
-def _declines(summary: Mapping[str, Any]) -> str:
+def _hash_head(value: object) -> str:
+    return f"<code>{_esc(value)[:12]}</code>" if isinstance(value, str) else "―"
+
+
+def _reference_check(provenance: Mapping[str, Any]) -> str:
+    check = provenance.get("reference_check")
+    if not isinstance(check, Mapping):
+        return ""
+    rows: list[str] = []
+    for row in check.get("scenarios") or []:
+        status = str(row.get("status"))
+        cells = [
+            f"<code>{_esc(row.get('name'))}</code>",
+            _esc(_REFERENCE_LABELS.get(status, status)),
+            _hash_head(row.get("expected")),
+            _hash_head(row.get("actual")),
+            _esc(row.get("reason") or ""),
+        ]
+        rows.append("<tr>" + "".join(f"<td>{cell}</td>" for cell in cells) + "</tr>")
+    head = ("組の名前", "照合", "前の実行のハッシュ（先頭 12 文字）", "この実行のハッシュ", "理由")
+    return f"""
+  <h3>前の実行との照合</h3>
+  <p>{_esc(_REFERENCE_NOTE)}</p>
+  <p>前の実行: <code>{_esc(check.get("reference"))}</code>（設定のハッシュ
+  {_hash_head(check.get("reference_config_hash"))}）</p>
+  <div class="scroll"><table class="data">
+    <thead><tr>{"".join(f"<th>{_esc(text)}</th>" for text in head)}</tr></thead>
+    <tbody>{"".join(rows) or "<tr><td colspan='5'>照合できる組がありません。</td></tr>"}</tbody>
+  </table></div>"""
+
+
+def _declines(summary: Mapping[str, Any], provenance: Mapping[str, Any]) -> str:
     items = summary.get("declines")
     rows: list[str] = []
     for entry in items if isinstance(items, list) else []:
@@ -526,6 +569,7 @@ def _declines(summary: Mapping[str, Any]) -> str:
         baseline = entry.get("baseline_verdicts") or {}
         cells = [
             f"<code>{_esc(entry.get('name'))}</code>",
+            f"<code>{_esc(entry.get('baseline'))}</code>",
             f"fold {_esc(entry.get('decline_from_fold'))} の検証の区間の始まり",
             *(
                 f"{_esc(verdicts.get(key, 0))} <span class='range'>（衰えなし "
@@ -539,6 +583,7 @@ def _declines(summary: Mapping[str, Any]) -> str:
         rows.append("<tr>" + "".join(f"<td>{cell}</td>" for cell in cells) + "</tr>")
     head = [
         "組の名前",
+        "比べる元（衰えなし）",
         "変化点（ここから優位性が 0）",
         *(f"{label}（回）" for label in _VERDICT_LABELS.values()),
         "合格の割合",
@@ -551,8 +596,8 @@ def _declines(summary: Mapping[str, Any]) -> str:
   <p>{_esc(_DECLINE_NOTE)}</p>
   <div class="scroll"><table class="data">
     <thead><tr>{"".join(f"<th>{_esc(text)}</th>" for text in head)}</tr></thead>
-    <tbody>{"".join(rows) or "<tr><td colspan='9'>衰えの組がありません。</td></tr>"}</tbody>
-  </table></div>
+    <tbody>{"".join(rows) or "<tr><td colspan='10'>衰えの組がありません。</td></tr>"}</tbody>
+  </table></div>{_reference_check(provenance)}
 </section>"""
 
 
@@ -753,7 +798,7 @@ def render_html(summary: Mapping[str, Any], provenance: Mapping[str, Any]) -> st
             _scenario_table(summary),
             _chart(summary),
             _breakdown_table(summary),
-            _declines(summary),
+            _declines(summary, provenance),
             _guide(summary),
             _footnotes(summary, provenance),
         )
