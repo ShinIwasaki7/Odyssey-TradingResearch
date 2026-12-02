@@ -107,6 +107,9 @@ class OpenReason:
     #: 自動の確かめで外さない（人間の答えでだけ外す）。作業役の境目の破れで止めた
     #: `TOOL_FAILURE_GLOBAL`（人間の決定 245。後追いの PR の仮置き H1）。
     hold: bool = False
+    #: 問いに出した答えの組（`MERGE_STALLED` だけ。止めた PR の種類で答え 3 の出し方が変わる。
+    #: 答えの番号はこの組で読む。D33 の決定 5・9）。
+    variant: str | None = None
 
     @classmethod
     def from_json(cls, data: dict[str, Any]) -> OpenReason:
@@ -133,7 +136,9 @@ class CardState:
     reasons: list[OpenReason] = field(default_factory=list)
     #: 再試行の数（理由の識別子か `CI_FAILED:<PR>` などの鍵 → 回数。D25 §4.6.1）。
     retries: dict[str, int] = field(default_factory=dict)
-    #: いま待っている PR（`kind`・`number`・`branch`・`purpose`）。
+    #: いま待っている PR（`kind`・`number`・`branch`・`purpose`）。`merge_watch` は「合格なのに
+    #: merge されない」の時計（`clock`（`end`・`wait`）・`since`・`head`・`asked`・`stalled`・
+    #: `fail_noted`。D33 の仮置き 4・11・14。全体の `exec_pr`・`cards_pr` も同じ形で持つ）。
     pr: dict[str, Any] | None = None
     #: 探索の run の試み（`version`・`attempt`・`version_dir`・`launched_at`・`paused_since`・
     #: `paused_seconds`・`limit_seconds`・`estimate_seconds`・`slots`・`mode`・`retry_after`）。
@@ -259,6 +264,11 @@ class GlobalState:
     merge_checks: list[dict[str, Any]] = field(default_factory=list)
     #: 「迂回か確かめられなかった」の知らせの issue（答えを求めない。D33 の決定 11・仮置き 15）。
     notice_issue: int | None = None
+    #: 全体の「合格なのに merge されない」止まり（`MERGE_STALLED`）の原因の PR の番号の並び（実行
+    #: 記録の PR と発想役のカードの PR）。merge か閉じたのを見たら外し、空になったら理由を外す
+    #: （D33 の仮置き 9・12、第3.9節の (B)）。カードの止まりの並びはカードの `checks` の
+    #: `merge_stalled_prs`。
+    merge_stalled_prs: list[int] = field(default_factory=list)
 
     @property
     def phase(self) -> GlobalPhase:
