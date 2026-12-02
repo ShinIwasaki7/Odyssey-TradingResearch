@@ -246,6 +246,27 @@ _ROWS: Final = (
         auto=True,
     ),
     Reason(
+        # D33 の決定 6（「全体を止めて知らせる（推奨）」）。入ったものは元に戻さない。止まっている
+        # 間、実行器は新しい merge を頼まない（次の PR が入る前に人間が見られる）。
+        "MERGE_BYPASSED",
+        Scope.GLOBAL,
+        Recovery.STOP,
+        "実行器が頼んだ PR の merge が、規則の評価の記録で迂回（bypass）だった。"
+        "止めたまま原因を調べるか",
+        (
+            Option(
+                "止めたまま（推奨）",
+                "人間が原因を調べる（入ったものは元に戻さない。実行器は新しい merge を頼まない）",
+                Action.KEEP,
+            ),
+            Option(
+                "続ける（記録を残して進める）",
+                "この理由を外し、merge の頼みと新しい起動を再開する",
+                Action.RESUME,
+            ),
+        ),
+    ),
+    Reason(
         "CHANGE_OUT_OF_RULES",
         Scope.CARD,
         Recovery.STOP,

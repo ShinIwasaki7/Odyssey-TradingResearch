@@ -296,6 +296,8 @@ def test_finished_cards_are_cleared_one_place_per_step_in_seven_steps(
 def _open_pr(rig: Rig) -> dict[str, Any]:
     rig.world.branches["runner/report-x"] = rig.world.main
     number = rig.world.open_pr("runner/report-x", "報告", "本文")
+    # merge されないまま（GitHub が実行器の頼みを拒む。D33 の決定 1 の後は実行器が頼む）。
+    rig.world.prs[number].merge_refusal = "Pull request is not mergeable"
     return {"kind": "report", "number": number}
 
 

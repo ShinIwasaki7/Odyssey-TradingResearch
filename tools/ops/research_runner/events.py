@@ -40,6 +40,11 @@ EVENT_KINDS: Final = frozenset(
         # 人間のコマンド `reset-streaks` が失敗の連続の数を 0 に戻した（種類と前の値。D32 の決定 9、
         # 仮置き 13）。実行器の 1 歩は書かない。
         "streaks_reset",
+        # merge の頼みと、merge の後の規則の評価の記録の確かめ（D33 の決定 1・6・11）。
+        "merge_requested",
+        "merge_verified",
+        "merge_bypassed",
+        "merge_unverified",
     }
 )
 

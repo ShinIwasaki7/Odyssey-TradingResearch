@@ -12,6 +12,9 @@
    そろっていなければ全体の停止（`TOOL_FAILURE`）にし、新しい起動をしない。
 4. 関所 2 の答え（issue の番号のコメント）と自動で解ける理由の確かめを当てる。
 5. カードごとに今の段を進める（表 2-1）。実行記録の定型 PR（枝 `runner/exec`）を進める。
+   待ちの枠の定型 PR は、必須の検査がいまの head で merge できると読めた歩で実行器が merge を
+   頼み（自動 merge は使わない）、入った後に main の規則の評価の記録で迂回でなかったことを確かめる
+   （D33 の決定 1・2・6・11〜13。`_request_merge`・`_merge_checks`）。
 6. 空き（スロット）を、起動待ち（C3）→ 審査の予約 → 最終検証の予約 → 再現の予約 の順に渡す
    （起動の前の確かめ。D25 §4.4・§4.5）。
 7. 取り出し（D25 §3.6）、発想役（§3.7）、週の要約（§7）。取り出しと発想役の起動は、口ごとの
@@ -156,6 +159,8 @@ from tools.ops.research_runner.state import (
     write_json,
 )
 from tools.ops.research_runner.texts import (
+    NOTICE_LABEL,
+    NOTICE_TITLE,
     STOP_LABEL,
     WEEKLY_LABEL,
     WEEKLY_TITLE,
@@ -165,6 +170,8 @@ from tools.ops.research_runner.texts import (
     exec_pull,
     final_pull,
     fix_pull,
+    notice_body,
+    notice_line,
     parse_answer,
     prereg_pull,
     question_body,
@@ -196,6 +203,12 @@ MAIN_WAIT: Final = timedelta(days=1)
 #: 固定の延期の後にやり直す間隔（本 PR の仮置き。D15-15 (a) の「次の定期取得の承認の後」の代わり）。
 FIX_DEFER: Final = timedelta(days=1)
 FOUR_WEEKS: Final = timedelta(days=28)
+#: merge の後、規則の評価の記録を探し続ける長さ（D33 の仮置き 6・決定 11）。
+MERGE_CHECK_WAIT: Final = timedelta(hours=1)
+#: 実行器が merge を頼む PR の枝の頭（定型 PR。ADR-0043・方針文書 §2。D33 §3.2 の 2）。
+RUNNER_BRANCH: Final = "runner/"
+#: 実行器が merge を頼むカードの待ちの枠の種類（`card.pr` の `kind`。D33 §3.2 の 1）。
+_MERGE_KINDS: Final = frozenset({"prereg", "report", "done", "final"})
 JST: Final = ZoneInfo("Asia/Tokyo")
 RUNNER_BY: Final = "research_runner"
 #: 最終検証の終了コード（D09 §9.10.6）: 状態 A（消費の行が無い）、B（ロックが残る）、C（消費の後）。
@@ -303,6 +316,8 @@ class _Context:
     #: （D32 §3.11）。
     run_index: dict[tuple[str, int], tuple[str, ...] | None] | None = None
     version_dirs: dict[tuple[str, int], Path] = field(default_factory=dict)
+    #: この 1 歩で merge を頼んだ PR（PR ごとに 1 歩に 1 回。D33 の仮置き 5）。
+    merge_asked: set[int] = field(default_factory=set)
 
 
 class Runner:
@@ -358,6 +373,7 @@ class Runner:
             self._watch_ledger_lock,
             self._exec_flow,
             self._cards_pr,
+            self._merge_checks,
             self._tidy,
             self._schedule,
             self._intake,
@@ -386,6 +402,8 @@ class Runner:
             found |= {item.issue for item in card.reasons if item.issue is not None}
         if ctx.state.weekly_issue is not None:
             found.add(ctx.state.weekly_issue)
+        if ctx.state.notice_issue is not None:
+            found.add(ctx.state.notice_issue)
         return found
 
     def _close_orphan_issues(self, ctx: _Context) -> None:
@@ -442,7 +460,83 @@ class Runner:
         if status.state is PrState.MERGED and status.merge_commit not in ctx.view_cache:
             self.ports.git.fetch()
             ctx.origin = self.ports.git.origin_main()
+        self._note_pr_end(ctx, number, status)
         return status
+
+    # --- merge の頼み（D33 の決定 1・2・12・13） ------------------------------------------
+
+    def _note_pr_end(self, ctx: _Context, number: int, status: PullStatus) -> None:
+        """PR が閉じられた・merge されたのを見た: 閉じた番号を覚え（決定 12）、実行器の頼みで
+        入った merge を後の確かめに回す（仮置き 7。人間の手の merge は回さない）。"""
+        state = ctx.state
+        if status.state is PrState.CLOSED:
+            if number not in state.closed_seen_prs:
+                state.closed_seen_prs.append(number)
+            state.merge_requests.pop(str(number), None)
+        elif status.state is PrState.MERGED:
+            asked = state.merge_requests.pop(str(number), None)
+            if asked is None or not asked.get("accepted") or not status.merge_commit:
+                return
+            if any(item.get("commit") == status.merge_commit for item in state.merge_checks):
+                return
+            state.merge_checks.append(
+                {
+                    "pr": number,
+                    "commit": status.merge_commit,
+                    "merged_at": status.closed_at or format_time(ctx.now),
+                }
+            )
+
+    def _request_merge(self, ctx: _Context, number: int, status: PullStatus) -> PullStatus:
+        """待ちの枠の PR が merge できると読めたら、読んだ head で merge を 1 回頼む（D33 の
+        決定 1・2）。呼ぶのは待ちの枠（カードの `card.pr` の事前登録・一巡の報告・終わり・最終
+        検証の台帳、全体の実行記録・発想役のカード）の PR だけ（第3.2節の 1）。
+
+        頼まないとき: 枝が `runner/` で始まらない（固定の記録の PR など。関所 1）、閉じられたのを
+        見た・出来事の歴史に「閉じた」がある（開き直された PR。決定 12）、必須の検査が merge
+        できると読めない（古い落ちが残る・無い・待ち。決定 13）、迂回の止まり（`MERGE_BYPASSED`）
+        の間（決定 6。次の PR が入る前に人間が見る）、この 1 歩で既に頼んだ。
+
+        GitHub が受けたら PR を読み直して返す（同じ 1 歩で merge の後の段へ進む）。拒否は待ち
+        （拒否の文の最初の 1 行を状態に残す。道具の失敗にしない。仮置き 5）。
+        """
+        state = ctx.state
+        if (
+            status.state is not PrState.OPEN
+            or status.checks is Checks.FAIL
+            or not status.mergeable
+            or status.head is None
+            or not (status.branch or "").startswith(RUNNER_BRANCH)
+            or number in state.closed_seen_prs
+            or number in ctx.merge_asked
+            or state.find_reason("MERGE_BYPASSED") is not None
+        ):
+            return status
+        ctx.merge_asked.add(number)
+        try:
+            reopened = self.ports.github.was_closed(number)
+        except ToolFailure as exc:
+            # 歴史を読めない: この 1 歩は頼まない（安全側。次の 1 歩で読み直す）。
+            ctx.notes.append(f"PR #{number} の歴史を読めない（merge を頼まずに待つ）: {exc}")
+            return status
+        if reopened:
+            state.closed_seen_prs.append(number)
+            ctx.notes.append(f"PR #{number} は閉じられたことがある: merge を頼まない（決定 12）")
+            return status
+        refusal = self.ports.github.request_merge(number, status.head)
+        record = state.merge_requests.setdefault(str(number), {"count": 0})
+        record.update(
+            head=status.head,
+            at=format_time(ctx.now),
+            count=int(record.get("count", 0)) + 1,
+            refusal=refusal,
+        )
+        self.events.add(ctx.now, "merge_requested", pr=number, accepted=refusal is None)
+        if refusal is not None:
+            ctx.notes.append(f"PR #{number} の merge を GitHub が拒んだ（待つ）: {refusal}")
+            return status
+        record["accepted"] = status.head
+        return self._pr_status(ctx, number)
 
     def _stopped(self, ctx: _Context) -> bool:
         return bool(ctx.state.reasons)
@@ -501,11 +595,12 @@ class Runner:
         *,
         card: str | None = None,
         appendix: Sequence[str] = (),
+        question: str | None = None,
     ) -> None:
         existing = ctx.state.find_reason(identifier)
         if existing is not None:
             return
-        issue = self._ask(ctx, identifier, None, detail, appendix=appendix)
+        issue = self._ask(ctx, identifier, None, detail, question=question, appendix=appendix)
         ctx.state.reasons.append(
             OpenReason(identifier, issue, detail, format_time(ctx.now), card=card)
         )
@@ -804,6 +899,7 @@ class Runner:
             ):
                 self._release_global(ctx, "LEDGER_CHECK_FAILED")
         for card in ctx.cards.values():
+            self._merge_stopped_card_pr(ctx, card)
             ids = card.reason_ids()
             causes = [int(item) for item in card.checks.get("ci_failed_prs", [])]
             if "CI_FAILED" in ids and causes:
@@ -824,6 +920,26 @@ class Runner:
                 self._release_card(ctx, card, "REVIEW_NEEDS_DECLARATION")
             if "LEDGER_CHECK_FAILED" in ids and card.checks.get("ledger_committed"):
                 self._release_card(ctx, card, "LEDGER_CHECK_FAILED")
+
+    def _merge_stopped_card_pr(self, ctx: _Context, card: CardState) -> None:
+        """止まっている（C13）カードの待ちの枠の PR にも merge を頼む（D33 §3.2 の 1、仮置き 10・
+        決定 12）。自動 merge をやめたので、頼む者がいないと `CI_FAILED` の自動の外し（原因の PR
+        の merge）が働かない。止まりの段は PR を読まないので、ここで読む。「このカードを終える」
+        の途中（`ending`）のカードには頼まない（その PR は閉じる）。"""
+        pull = card.pr
+        if (
+            _phase(card) is not CardPhase.C13
+            or pull is None
+            or card.ending is not None
+            or pull.get("kind") not in _MERGE_KINDS
+        ):
+            return
+        number = int(pull["number"])
+        try:
+            status = self._pr_status(ctx, number)
+            self._request_merge(ctx, number, status)
+        except ToolFailure as exc:
+            ctx.notes.append(f"{card.card_id}: 止まりの間の PR #{number} を読めない: {exc}")
 
     def _preconditions_ok(self, ctx: _Context) -> bool:
         if not self.ports.wrapper.contract().ready:
@@ -1029,6 +1145,8 @@ class Runner:
             return None
         number = int(card.pr["number"])
         status = self._pr_status(ctx, number)
+        if card.pr.get("kind") in _MERGE_KINDS:
+            status = self._request_merge(ctx, number, status)
         if status.state is PrState.OPEN and status.checks is Checks.FAIL:
             self._ci_failed(ctx, card, number)
         elif status.state is PrState.CLOSED:
@@ -1788,7 +1906,6 @@ class Runner:
             {records[0]: body},
             text,
             record={"target": "fix"},
-            auto=False,
         )
         card.procs.pop("fix", None)
         self.store.save_card(card)
@@ -2163,7 +2280,6 @@ class Runner:
         files: Mapping[str, bytes | None],
         text: PullText,
         *,
-        auto: bool,
         record: Mapping[str, Any],
     ) -> dict[str, Any]:
         """PR のコミットを作り（作業木に触れない）、送るための記録を返す。送るのは `_deliver`。"""
@@ -2173,20 +2289,20 @@ class Runner:
             "branch": text.branch,
             "title": text.title,
             "body": text.body,
-            "auto": auto,
             "record": dict(record),
         }
 
     def _deliver(self, sending: Mapping[str, Any]) -> int:
         """記録したコミットを push して PR を作る（同じ枝の開いた PR があればそれを使う）。何度
-        呼んでも同じ結果になる（push は同じコミット、自動 merge の指定は何度でもよい）。"""
+        呼んでも同じ結果になる（push は同じコミット）。
+
+        自動 merge は指定しない（D33 の決定 1）。定型 PR（枝 `runner/`）は、必須の検査がいまの
+        head で merge できると読めた歩で実行器が頼む（`_request_merge`）。前の版の状態に残る
+        `auto` の印は読まない。"""
         self.ports.git.push_branch(str(sending["commit"]), str(sending["branch"]))
-        number = self.ports.github.create_pr(
+        return self.ports.github.create_pr(
             branch=str(sending["branch"]), title=str(sending["title"]), body=str(sending["body"])
         )
-        if sending.get("auto"):
-            self.ports.github.enable_auto_merge(number)
-        return number
 
     def _queue_pr(
         self,
@@ -2196,7 +2312,6 @@ class Runner:
         text: PullText,
         *,
         record: Mapping[str, Any],
-        auto: bool = True,
     ) -> None:
         """カードの PR のコミットを作り、送信待ちとして状態に置く（送るのは同じ段の後の `_flush`）。
 
@@ -2205,7 +2320,7 @@ class Runner:
         """
         if card.sending is not None:
             raise ToolFailure(f"{card.card_id}: 前の PR の送信が終わっていない")
-        card.sending = self._prepare_pr(ctx, files, text, auto=auto, record=record)
+        card.sending = self._prepare_pr(ctx, files, text, record=record)
 
     def _flush(self, ctx: _Context, card: CardState) -> None:
         """送信待ちの PR を送る。送る前に状態を保存する（push の後に止まっても同じコミットを
@@ -2361,6 +2476,20 @@ class Runner:
             number = int(state.exec_pr["number"])
             status = self._pr_status(ctx, number)
             card = ctx.cards.get(str(state.exec_pr["card"]))
+            commit = state.exec_pr.get("commit")
+            if (
+                status.state is PrState.OPEN
+                and commit
+                and self.ports.git.is_ancestor(str(commit), ctx.origin)
+            ):
+                # 中身（同じコミット）が別の道で main に入った（送り直しの後に、閉じた古い PR が
+                # 開き直されて merge されたなど）: merge と同じに扱い、待ち続けない。古い PR にも
+                # この PR にも merge を頼まない（台帳の行は 1 回だけ入る。D33 §3.10 の 1）。
+                self.ports.github.close_pr(number)
+                ctx.notes.append(f"実行記録の PR #{number} の中身は main に入っていた: 閉じた")
+                status = PullStatus(PrState.MERGED, status.checks, ctx.origin)
+            else:
+                status = self._request_merge(ctx, number, status)
             if status.state is PrState.MERGED:
                 done = state.exec_pr
                 state.exec_pr = None
@@ -2562,8 +2691,8 @@ class Runner:
             lines=lines,
             files=files,
         )
+        # 自動 merge は指定しない（D33 の決定 1。merge は `_exec_flow` が読めた歩で頼む）。
         number = self.ports.github.create_pr(branch=text.branch, title=text.title, body=text.body)
-        self.ports.github.enable_auto_merge(number)
         request = {key: sending[key] for key in ("card", "version", "purpose")}
         ctx.state.exec_pr = {
             **request,
@@ -3678,7 +3807,7 @@ class Runner:
             # コミットと送信待ちを全体の状態に残してから送る（送信が失敗しても、受け取ったカードを
             # 失わずに次の 1 歩が送り直す。`_cards_pr`）。
             ctx.state.cards_sending = self._prepare_pr(
-                ctx, files, text, auto=True, record={"cards": sorted(accepted)}
+                ctx, files, text, record={"cards": sorted(accepted)}
             )
             self._flush_cards(ctx)
         elif trigger in {"queue_empty", "extra"} and not self._has_takeable(ctx):
@@ -3771,7 +3900,7 @@ class Runner:
         if pull is None:
             return
         number = int(pull["number"])
-        status = self._pr_status(ctx, number)
+        status = self._request_merge(ctx, number, self._pr_status(ctx, number))
         if status.state is PrState.MERGED:
             ctx.state.cards_pr = None
             self._clear_failure(ctx, FAIL_CI)
@@ -3797,6 +3926,79 @@ class Runner:
                     "CI の落ちの連続の数を 0 に戻した"
                 )
                 return
+
+    # --- merge の後の確かめ（D33 の決定 6・11、仮置き 6・7・15） -------------------------------
+
+    def _merge_checks(self, ctx: _Context) -> None:
+        """実行器の頼みで入った merge ごとに、main の規則の評価の記録の結果を読む。
+
+        `bypass` なら全体の止まり `MERGE_BYPASSED`（決定 6。入ったものは戻さない）。`pass` なら
+        何もしない。見つからない・読めないときは次の 1 歩で読み直し、merge から 1 時間たっても
+        確かめられなければ、止めずに知らせの issue に書く（決定 11、仮置き 6・15）。記録は 1 歩に
+        1 回だけ読む（直近 1 日の一覧）。
+        """
+        state = ctx.state
+        if not state.merge_checks:
+            return
+        try:
+            results: Mapping[str, str] | None = self.ports.github.merge_rule_results()
+        except ToolFailure as exc:
+            results = None
+            ctx.notes.append(f"規則の評価の記録を読めない（次の 1 歩で読み直す）: {exc}")
+        for item in list(state.merge_checks):
+            number, commit = int(item["pr"]), str(item["commit"])
+            result = None if results is None else results.get(commit)
+            if result == "pass":
+                state.merge_checks.remove(item)
+                self.events.add(ctx.now, "merge_verified", pr=number)
+            elif result == "bypass":
+                state.merge_checks.remove(item)
+                self.events.add(ctx.now, "merge_bypassed", pr=number)
+                self._merge_bypassed(ctx, number, commit)
+            elif ctx.now - parse_time(str(item["merged_at"])) >= MERGE_CHECK_WAIT:
+                state.merge_checks.remove(item)
+                self.events.add(ctx.now, "merge_unverified", pr=number)
+                if results is None:
+                    why = "規則の評価の記録を読めない"
+                elif result is None:
+                    why = "規則の評価の記録に見つからない"
+                else:
+                    why = f"規則の評価の記録の結果が {result}"
+                self._notice_unverified(ctx, number, commit, why)
+
+    def _merge_bypassed(self, ctx: _Context, number: int, commit: str) -> None:
+        """実行器が頼んだ merge が迂回だった: 全体の止まり（決定 6）。既に同じ止まりがあれば、その
+        issue に 1 行足す（新しい issue を作らない。D25 §4.3）。"""
+        line = f"PR #{number} の merge（{commit[:7]}）が、規則の評価の記録で迂回（bypass）だった"
+        existing = ctx.state.find_reason("MERGE_BYPASSED")
+        if existing is not None:
+            if existing.issue is not None:
+                self.ports.github.comment(existing.issue, f"追記: {line}。")
+            return
+        self._stop_global(
+            ctx,
+            "MERGE_BYPASSED",
+            line,
+            question=(
+                f"実行器が頼んだ PR #{number} の merge（{commit[:7]}）が、規則の評価の記録で迂回"
+                "（bypass）だった。止めたまま原因を調べるか"
+            ),
+        )
+
+    def _notice_unverified(self, ctx: _Context, number: int, commit: str, why: str) -> None:
+        """「迂回か確かめられなかった」を、答えを求めない知らせの issue に書く（決定 11、仮置き
+        15）。開いている知らせの issue があれば 1 行追記し、無ければ（人間が閉じた後を含む）新しく
+        作る。実行器は止まらず、この issue のコメントを読まない。"""
+        state = ctx.state
+        line = notice_line(pr=number, commit=commit, at=format_time(ctx.now), why=why)
+        if state.notice_issue is not None and state.notice_issue in self.ports.github.open_issues(
+            NOTICE_TITLE
+        ):
+            self.ports.github.comment(state.notice_issue, line)
+            return
+        state.notice_issue = self._create_issue(
+            title=NOTICE_TITLE, body=notice_body(line), label=NOTICE_LABEL
+        )
 
     # --- 週の要約・4 週の報告（D25 §7・§4.8） -----------------------------------------------------
 
@@ -3896,6 +4098,8 @@ class Runner:
             deleted_gb=deleted_bytes / 1000**3,
             four_weeks=self._four_weeks(ctx),
             needs_declaration=needs,
+            merges_bypassed=tally.get("merge_bypassed", 0),
+            merges_unverified=tally.get("merge_unverified", 0),
         )
 
 

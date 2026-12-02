@@ -2,7 +2,9 @@
 
 - git: 定型 PR のコミットは作業木に触れずに一時の索引で作る（`commit_files`。本 PR の仮置き）。
   枝を書くのは `runner/`・`candidate-fix/` だけ。管理者の権限で検査を飛ばす merge はしない。
-- `gh`: PR の作成・様子・自動 merge の指定（merge のコミットの方式）・issue の問いとコメント。
+- `gh`: PR の作成・様子・merge の頼み（merge のコミットの方式。読んだ head と同じときだけ。
+  自動 merge は指定しない。D33 の決定 1・2）・main の規則の評価の記録の読み・issue の問いと
+  コメント。
 - プロセス: 切り離した処理は新しいセッション（プロセスグループの先頭）で起動する。
 - 作業役の起動と出力の検査は `workers`、関門の機械の項目は `gate`（PR 8b の 2 本目）。
 
@@ -40,6 +42,7 @@ from tools.ops.research_runner.ports import (
     PrepareFailed,
     PrState,
     PullStatus,
+    RequiredCheck,
     RunIdsUnreadable,
 )
 from tools.ops.research_runner.resources import free_memory_from_vm_stat
@@ -51,9 +54,17 @@ __all__ = [
     "LocalGit",
     "LocalProcesses",
     "LocalSystem",
+    "REQUIRED_CHECKS",
     "SystemClock",
     "checks_from_rollup",
+    "required_checks_from_rollup",
 ]
+
+#: 必須の検査の名前（D33 の仮置き 2。正本は実行器のコード。`ci.yml` と `ledger.yml` のジョブの
+#: 名前と一致することは単体試験で確かめ、ルールセットの必須の検査との照合は実機で行う）。
+REQUIRED_CHECKS: Final = ("lint / types / imports / tests", "ledger / routine PR checks")
+#: GitHub の merge の拒否の文を状態に残す長さ（D33 の仮置き 5）。
+_REFUSAL_CHARS: Final = 200
 
 _OWNED_BRANCHES: Final = ("runner/", "candidate-fix/")
 #: 実行器のコードの根（`tools/ops/research_runner/adapters.py` の 3 つ上。包みの import 元）。
@@ -291,6 +302,63 @@ def checks_from_rollup(rollup: Sequence[Mapping[str, Any]]) -> Checks:
     return checks
 
 
+def _required_name(item: Mapping[str, Any]) -> str:
+    """必須の検査として GitHub が照らす名前（Actions の検査はジョブの名前、外部の状態は文脈の名前。
+    定義（workflow）の名前は問わない）。"""
+    if item.get("context") is not None:
+        return str(item.get("context"))
+    return str(item.get("name") or "")
+
+
+def _required_verdict(listed: Sequence[tuple[str, int, Mapping[str, Any]]]) -> RequiredCheck:
+    """必須の検査 1 つの読み（D33 の仮置き 3。厳しい側に読む）。"""
+    if not listed:
+        return RequiredCheck.MISSING
+    finished: list[tuple[str, int, str]] = []
+    for moment, index, item in listed:
+        conclusion = str(item.get("conclusion") or item.get("state") or "").upper()
+        status = str(item.get("status") or "COMPLETED").upper()
+        if status != "COMPLETED" or conclusion in {"", "PENDING", "EXPECTED"}:
+            return RequiredCheck.PENDING
+        finished.append((moment, index, conclusion))
+    _, _, newest = max(finished)
+    if newest not in _PASSED_CONCLUSIONS:
+        return RequiredCheck.FAILED
+    # 取り消し（後の実行に置き換えられた実行）は落ちに数えない。ほかの合格でない結論はすべて落ち
+    # （`STARTUP_FAILURE`・`STALE` など、名前を挙げていない結論も厳しい側に読む）。
+    if any(
+        conclusion not in _PASSED_CONCLUSIONS and conclusion != "CANCELLED"
+        for _, _, conclusion in finished
+    ):
+        return RequiredCheck.STALE_FAILURE
+    return RequiredCheck.READY
+
+
+def required_checks_from_rollup(
+    rollup: Sequence[Mapping[str, Any]],
+) -> tuple[tuple[str, RequiredCheck], ...]:
+    """PR の検査の一覧から、必須の検査の名前ごとの読み（D33 の決定 13・仮置き 3）。
+
+    名前ごとに、(i) どの実行も待ち・実行中でない、(ii) 取り消し以外の落ちが 1 本も無い、
+    (iii) いちばん新しい実行（開始の時刻。無ければ終わりの時刻。同じなら一覧で後のもの）が合格
+    （`SUCCESS`・`NEUTRAL`・`SKIPPED`）のとき「merge できると読める」。名前が一覧に無ければ
+    「まだ」（`MISSING`）。
+
+    `checks_from_rollup`（`CI_FAILED` に使う。いちばん新しい 1 本だけを見る）は変えない。走らせ直し
+    （同じ実行の次の試み）の前の試みは、GitHub の検査の一覧に出ない（PR #244 で確かめた。D33
+    §3.10 の 2）ので、実行器の走らせ直しが合格すれば「merge できる」と読める。
+    """
+    runs: dict[str, list[tuple[str, int, Mapping[str, Any]]]] = {
+        name: [] for name in REQUIRED_CHECKS
+    }
+    for index, item in enumerate(rollup):
+        name = _required_name(item)
+        if name in runs:
+            moment = str(item.get("startedAt") or item.get("completedAt") or "")
+            runs[name].append((moment, index, item))
+    return tuple((name, _required_verdict(runs[name])) for name in REQUIRED_CHECKS)
+
+
 @dataclass(frozen=True, slots=True)
 class GhGitHub:
     """`gh` の呼び出し（リポジトリは `repo` の origin）。"""
@@ -326,24 +394,73 @@ class GhGitHub:
         return int(matched.group(1))
 
     def pr_status(self, number: int) -> PullStatus:
+        # 1 回の読みで、状態・head・枝・検査の一覧・自動 merge の指定・merge の可否の表示を読む
+        # （同じ応答から読むので食い違わない。D33 §3.1）。
         data = json.loads(
             self._gh(
-                "pr", "view", str(number), "--json", "state,mergeCommit,closedAt,statusCheckRollup"
+                "pr",
+                "view",
+                str(number),
+                "--json",
+                "state,mergeCommit,closedAt,statusCheckRollup,headRefOid,headRefName,"
+                "autoMergeRequest,mergeStateStatus",
             )
         )
         state = PrState(str(data.get("state", "OPEN")))
-        checks = checks_from_rollup(data.get("statusCheckRollup") or [])
+        rollup = data.get("statusCheckRollup") or []
         merge = data.get("mergeCommit") or {}
         closed = data.get("closedAt")
         return PullStatus(
             state=state,
-            checks=checks,
+            checks=checks_from_rollup(rollup),
             merge_commit=merge.get("oid") if isinstance(merge, dict) else None,
             closed_at=str(closed).replace(".000", "") if closed else None,
+            head=str(data["headRefOid"]) if data.get("headRefOid") else None,
+            branch=str(data["headRefName"]) if data.get("headRefName") else None,
+            required=required_checks_from_rollup(rollup),
+            auto_merge=bool(data.get("autoMergeRequest")),
+            merge_state=str(data["mergeStateStatus"]) if data.get("mergeStateStatus") else None,
         )
 
-    def enable_auto_merge(self, number: int) -> None:
-        self._gh("pr", "merge", str(number), "--auto", "--merge")
+    def request_merge(self, number: int, head: str) -> str | None:
+        # 自動 merge の旗と管理者の迂回の旗は付けない（D33 の決定 1、D25 §6.4）。読んだ head と
+        # 違えば GitHub が拒む（`--match-head-commit`。決定 2）。拒否は道具の失敗にしない
+        # （仮置き 5）。
+        completed = _run(
+            ["gh", "pr", "merge", str(number), "--merge", "--match-head-commit", head],
+            cwd=self.repo,
+        )
+        if completed.returncode == 0:
+            return None
+        text = (completed.stderr or completed.stdout or b"").decode("utf-8", "replace")
+        first = next((line.strip() for line in text.splitlines() if line.strip()), "")
+        return (first or f"終了コード {completed.returncode}")[:_REFUSAL_CHARS]
+
+    def was_closed(self, number: int) -> bool:
+        out = self._gh(
+            "api",
+            "--paginate",
+            f"repos/{{owner}}/{{repo}}/issues/{number}/events",
+            "--jq",
+            '.[] | select(.event == "closed") | .id',
+        )
+        return any(line.strip() for line in out.splitlines())
+
+    def merge_rule_results(self) -> Mapping[str, str]:
+        out = self._gh(
+            "api",
+            "--paginate",
+            "repos/{owner}/{repo}/rulesets/rule-suites?ref=refs/heads/main&time_period=day"
+            "&per_page=100",
+            "--jq",
+            ".[] | [.after_sha, .result] | @tsv",
+        )
+        found: dict[str, str] = {}
+        for line in out.splitlines():
+            sha, _, result = line.strip().partition("\t")
+            if sha and result:
+                found[sha] = result
+        return found
 
     def rerun_checks(self, number: int) -> None:
         branch = json.loads(self._gh("pr", "view", str(number), "--json", "headRefName"))[

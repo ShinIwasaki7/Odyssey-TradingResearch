@@ -213,6 +213,8 @@ def test_a_review_record_merged_while_the_card_was_stopped_is_followed_after_res
     従う（入ったことはカードの要求が無いことで分かる）。"""
     rig.world.branches["runner/report-x"] = rig.world.main
     report = rig.world.open_pr("runner/report-x", "[runner] 報告", "本文")
+    # GitHub が merge を拒み続ける（閉じられるまで開いたまま。D33 の決定 1 の後は実行器が頼む）。
+    rig.world.prs[report].merge_refusal = "Pull request is not mergeable"
     _inject(
         rig,
         "C10",
