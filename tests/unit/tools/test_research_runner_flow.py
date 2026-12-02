@@ -23,7 +23,7 @@ from tools.ops.research_runner.ports import (
     VerdictOutput,
     WorkerStatus,
 )
-from tools.ops.research_runner.resources import estimate_seconds
+from tools.ops.research_runner.resources import PARALLEL, SERIAL, estimate_seconds
 from tools.ops.research_runner.runner import Runner
 
 CARD_ID = "h-20261120-dual-ema"
@@ -142,7 +142,11 @@ def test_a_human_card_goes_through_the_whole_loop(rig: Rig) -> None:
     assert rig.world.merge_calls == [(prereg.number, prereg.commit)]
     assert rig.wrapper.launched[0]["mode"] == "parallel"
     assert rig.card(CARD_ID)["run"]["slots"] == 2
-    assert rig.card(CARD_ID)["run"]["limit_seconds"] == 2 * estimate_seconds(4)
+    # 並列で起動した run の見積りは順番の値の半分。上限はその 2 倍（D25 の仮置き 17・31）。
+    assert rig.card(CARD_ID)["run"]["mode"] == PARALLEL
+    assert rig.card(CARD_ID)["run"]["estimate_seconds"] == estimate_seconds(4, mode=PARALLEL)
+    assert rig.card(CARD_ID)["run"]["estimate_seconds"] == estimate_seconds(4, mode=SERIAL) // 2
+    assert rig.card(CARD_ID)["run"]["limit_seconds"] == 2 * estimate_seconds(4, mode=PARALLEL)
 
     _run_version(rig, 1)  # T8: 記録の PR（台帳の追記と数値なしの実行記録）
     exec_pr = rig.world.routine()[-1]
@@ -387,7 +391,11 @@ def test_a_run_over_twice_the_estimate_is_paused_and_resumed(rig: Rig) -> None:
     _launch(rig)
     run_pid = rig.wrapper.launched[0]["pids"][0]
     limit = int(rig.card(CARD_ID)["run"]["limit_seconds"])
-    rig.step(minutes=limit / 60 + 1)  # T10
+    assert limit == 2 * estimate_seconds(4, mode=PARALLEL)  # 並列の見積り（半分）の 2 倍
+    rig.step(minutes=limit / 60 - 5)  # 上限の手前では止めない
+    assert _phase(rig) == "C4"
+    assert not [signal_ for _, signal_ in rig.procs.signals if signal_ == signal.SIGSTOP]
+    rig.step(minutes=6)  # T10
     assert _phase(rig) == "C5"
     assert (run_pid, signal.SIGSTOP) in rig.procs.signals
     issue = rig.world.issue_for("RUN_OVER_ESTIMATE")
@@ -400,7 +408,11 @@ def test_a_run_over_twice_the_estimate_is_paused_and_resumed(rig: Rig) -> None:
     assert _phase(rig) == "C4" and issue.closed
     assert (run_pid, signal.SIGCONT) in rig.procs.signals
     assert run["paused_seconds"] >= 40 * 60
-    assert run["limit_seconds"] == pytest.approx(limit + 60 + estimate_seconds(4), abs=600)
+    # 再開の後の上限は「止めた時点まで＋状態に残る見積り 1 倍」（並列の見積り）。
+    assert run["estimate_seconds"] == estimate_seconds(4, mode=PARALLEL)
+    assert run["limit_seconds"] == pytest.approx(
+        limit + 60 + estimate_seconds(4, mode=PARALLEL), abs=600
+    )
 
 
 def test_ending_a_paused_run_terminates_the_group_and_moves_the_card(rig: Rig) -> None:
@@ -539,6 +551,10 @@ def test_a_second_run_waits_for_the_first_start_line_to_be_merged(tmp_path: Path
     _until(rig, "C4", card=second)  # merge → 早送り → 2 本目を順番（枠 1 つ）で起動
     assert rig.wrapper.launched[1]["mode"] == "serial"
     assert rig.card(second)["run"]["slots"] == 1
+    # 順番で起動した run の見積りは今のまま（半分にしない）。上限はその 2 倍。
+    assert rig.card(second)["run"]["mode"] == SERIAL
+    assert rig.card(second)["run"]["estimate_seconds"] == estimate_seconds(4, mode=SERIAL)
+    assert rig.card(second)["run"]["limit_seconds"] == 2 * estimate_seconds(4, mode=SERIAL)
 
 
 def test_a_reproduction_refused_by_the_lock_waits_and_is_relaunched(rig: Rig) -> None:

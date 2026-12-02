@@ -3008,7 +3008,9 @@ class Runner:
             return
         version_dir = self.paths.version_dir(card.experiment, card.version)
         trials = int(card.trial_counts.get(str(card.version), 1))
-        estimate = estimate_seconds(trials)
+        # 見積りは起動の時に要求する方式で決める（並列は順番の半分。D25 の仮置き 17 の
+        # 【2026-12-02 注記】）。再開の後の上限（`_apply_card`）は状態のこの値を使う。
+        estimate = estimate_seconds(trials, mode=mode)
         # 包みを呼ぶ前に「起動する」の印を書き残す（包みが run を起動した後、状態を保存する前に
         # 実行器が止まっても、次の 1 歩が `launch.json` から引き取る。`_c3_waiting`）。
         card.run = {
