@@ -24,6 +24,14 @@
   `--all` は `<repo-root>/research/hypotheses/` の `queue/`・`taken/`・`done/` の全カードと、
   一覧のページ `cards/index.html`（仮置き 9）を書く。カードのページの上と下に、一覧へ戻る
   リンク（同じフォルダの `index.html`）を置く。
+- 研究の画面へ戻るリンク（D30 §13.3、仮置き 37・38。実装 PR 8）: カードのページの上と下に
+  「← 研究の画面へ戻る」（行き先は研究の画面のそのカードの実験の版 1 の「戦略」）、一覧のページの
+  上と下にも「← 研究の画面へ戻る」（研究の画面の先頭）。行き先は研究の画面の既定の置き場
+  （`runs/viewer/index.html`。このページの 1 つ上のフォルダ）を前提にした相対のパスで、研究の画面や
+  このページを `--out` で別の場所に書いたときは届かない。別窓で開いた（タブの履歴が 1 つ）ときは
+  タブを閉じて元の研究の画面に戻し、閉じられないとき・同じタブ・埋め込みの中では研究の画面へ移る
+  （`target="_top"`。小さなスクリプト 1 つで、外部へ通信しない）。同じカードから同じバイト列（R1）は
+  保つ。
 - 終了コード: 0 = 作れた、1 = 説明が無い部品（カタログに無い部品を含む）がある（推測の文は
   書かない。仮置き 11）、2 = 入力の誤り（カードが無い・書式に合わない）。
 - 標準出力は置き場と件数だけ。カードと部品の説明だけを読み、成績を読まない（ADR-0041 第2項。
@@ -43,6 +51,7 @@ from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Final
+from urllib.parse import quote
 
 from odyssey_fx.strategy.catalog.initial import INITIAL_CATALOG
 from odyssey_fx.strategy.catalog.registry import ComponentRegistry
@@ -67,6 +76,7 @@ from tools.ops.hypothesis_cards.repo import CARD_PLACES, HYPOTHESES_DIR
 __all__ = [
     "CARDS_DIR",
     "INDEX_FILE",
+    "VIEWER_PAGE",
     "Readback",
     "build",
     "card_conditions",
@@ -74,6 +84,7 @@ __all__ = [
     "index_page",
     "main",
     "rule_numbers",
+    "viewer_href",
 ]
 
 #: 読み戻しの置き場（`<runs-root>` からの相対。研究の画面 `runs/viewer/index.html` の隣）。
@@ -83,7 +94,21 @@ _NUMBER: Final = re.compile(r"[0-9]+(?:\.[0-9]+)?")
 _MOUTH_NAMES: Final[Mapping[str, str]] = {"human": "人間", "ai": "AI"}
 #: カードのページから一覧へ戻るリンク（一覧 `index.html` は同じフォルダ。`--all` が書く）。
 INDEX_FILE: Final = "index.html"
-_BACK_TO_INDEX: Final = f"<nav class='back'><a href='{INDEX_FILE}'>← カードの一覧へ戻る</a></nav>"
+#: 研究の画面（既定の置き場 `runs/viewer/index.html`。このページの 1 つ上のフォルダ）。仮置き 38。
+VIEWER_PAGE: Final = "../index.html"
+_TO_INDEX: Final = f"<a href='{INDEX_FILE}'>← カードの一覧へ戻る</a>"
+
+
+def _to_viewer(href: str) -> str:
+    """研究の画面へ戻るリンク。`data-back` は別窓のときにタブを閉じる印（仮置き 37）。"""
+    return f"<a href='{_esc(href)}' target='_top' data-back>← 研究の画面へ戻る</a>"
+
+
+def viewer_href(experiment_id: str) -> str:
+    """カードのページから、研究の画面のそのカードの実験の版 1 の「戦略」への相対のリンク。"""
+    return f"{VIEWER_PAGE}#{quote(experiment_id, safe='')}/1/strategy"
+
+
 _CHECK_NOT_RUN: Final = (
     "未実行（読み戻しは既定では機械の検査を呼ばない。`--check` を付けると、"
     "`check` コマンドと同じ検査を当てて合否と理由の識別子を出す）"
@@ -338,9 +363,10 @@ def card_page(
         if text.problems
         else ""
     )
+    back = f"<nav class='back'>{_TO_INDEX}{_to_viewer(viewer_href(card.experiment_id))}</nav>"
     body = "".join(
         [
-            _BACK_TO_INDEX,
+            back,
             f"<header><h1>読み戻し <code>{_esc(card.card_id)}</code></h1>"
             f"<p class='muted'>口: {_esc(_MOUTH_NAMES.get(card.mouth, card.mouth))}・"
             f"書式の版 {card.schema_version}・実験の名前 "
@@ -357,7 +383,7 @@ def card_page(
             f"{wiring_svg(card.strategy, catalog=catalog)}</div></section>",
             _texts_html(card),
             _numbers_html(card, check),
-            _BACK_TO_INDEX,
+            back,
         ]
     )
     return _PAGE.replace("__TITLE__", _esc(f"読み戻し {card.card_id}")).replace("__BODY__", body)
@@ -388,9 +414,11 @@ class IndexRow:
 
 def index_page(rows: Sequence[IndexRow]) -> str:
     """一覧のページ（置き場ごと。D30 §4.5、仮置き 9）。"""
+    back = f"<nav class='back'>{_to_viewer(VIEWER_PAGE)}</nav>"
     out = [
+        back,
         "<header><h1>カードの読み戻しの一覧</h1><p class='note'>カードと部品の説明から機械が"
-        "作った。成績は含まない。</p></header>"
+        "作った。成績は含まない。</p></header>",
     ]
     for place in CARD_PLACES:
         items = [row for row in rows if row.place == place]
@@ -422,6 +450,7 @@ def index_page(rows: Sequence[IndexRow]) -> str:
             "<table><thead><tr><th>カード</th><th>口</th><th>通貨</th><th>ひとことで</th></tr>"
             f"</thead><tbody>{''.join(body)}</tbody></table></section>"
         )
+    out.append(back)
     return _PAGE.replace("__TITLE__", "カードの読み戻しの一覧").replace("__BODY__", "".join(out))
 
 
@@ -590,7 +619,7 @@ header, section { background: var(--panel); border: 1px solid var(--line); borde
 .problems { background: var(--bad-soft); color: var(--bad); border-radius: 8px;
   padding: 8px 12px; margin-top: 10px; }
 .missing { color: var(--bad); }
-nav.back { margin: 0 0 12px; }
+nav.back { margin: 0 0 12px; display: flex; gap: 16px; flex-wrap: wrap; }
 nav.back:last-child { margin: 12px 0 0; }
 .badge { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 12px;
   font-weight: 600; }
@@ -616,6 +645,17 @@ svg.wiring .role-wire line { stroke: var(--accent); stroke-dasharray: 4 3; }
 svg.wiring .arrowhead { fill: var(--muted); }
 svg.wiring .edge-label { fill: var(--muted); font-size: 10.5px; }
 </style>
+<script>
+// 研究の画面へ戻る（D30 の仮置き 37）: 別窓で開いた（タブの履歴が 1 つ）ときはタブを閉じて元の
+// 研究の画面に戻す。閉じられないとき・同じタブで開いたとき・埋め込みの中では研究の画面へ移る。
+document.addEventListener("click", (event) => {
+  const link = event.target instanceof Element ? event.target.closest("a[data-back]") : null;
+  if (!link || window.top !== window.self || window.history.length > 1) return;
+  event.preventDefault();
+  window.close();
+  setTimeout(() => { window.location.href = link.href; }, 200);
+});
+</script>
 </head>
 <body>
 __BODY__

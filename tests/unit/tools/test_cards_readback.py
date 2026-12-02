@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import copy
 import dataclasses
+import re
 from pathlib import Path
 from typing import Any
 
@@ -439,15 +440,46 @@ def test_each_card_page_links_back_to_the_index_at_top_and_bottom(tmp_path: Path
     page = (out / "h-20261120-dual-ema.html").read_text(encoding="utf-8")
     back = "<a href='index.html'>← カードの一覧へ戻る</a>"
     assert page.count(back) == 2
+    experiment = build(card_bytes(card_data(title="dual-ema"))).card.experiment_id
+    viewer = (
+        f"<a href='../index.html#{experiment}/1/strategy' target='_top' data-back>"
+        "← 研究の画面へ戻る</a>"
+    )
+    nav = f"<nav class='back'>{back}{viewer}</nav>"
     body = page.split("<body>", 1)[1]
-    assert body.lstrip().startswith(f"<nav class='back'>{back}</nav>")
-    assert body.split("</body>", 1)[0].rstrip().endswith(f"<nav class='back'>{back}</nav>")
+    assert body.lstrip().startswith(nav)
+    assert body.split("</body>", 1)[0].rstrip().endswith(nav)
     assert "口: 人間・" in page
     # 相対パスの行き先が実在する（同じフォルダの一覧と、一覧からのカード）。
     assert (out / "index.html").is_file()
     index = (out / "index.html").read_text(encoding="utf-8")
     assert "<a href='h-20261120-dual-ema.html'>" in index
     assert (out / "h-20261120-dual-ema.html").is_file()
+
+
+def test_u5_the_card_page_and_the_index_link_back_to_the_research_viewer(tmp_path: Path) -> None:
+    """読み戻しのページと一覧の上と下に研究の画面へ戻るリンク（D30 §9 の U5、仮置き 37・38）。"""
+    places = tmp_path / "research/hypotheses/queue"
+    places.mkdir(parents=True)
+    (places / "h-20261120-dual-ema.yaml").write_bytes(card_bytes(card_data(title="dual-ema")))
+    assert main(["--all", "--repo-root", str(tmp_path), "--runs-root", str(tmp_path)]) == 0
+    out = tmp_path / "runs/viewer/cards"
+    index = (out / "index.html").read_text(encoding="utf-8")
+    nav = (
+        "<nav class='back'><a href='../index.html' target='_top' data-back>"
+        "← 研究の画面へ戻る</a></nav>"
+    )
+    body = index.split("<body>", 1)[1].split("</body>", 1)[0].strip()
+    assert body.startswith(nav) and body.endswith(nav)
+    # 相対の行き先は研究の画面の既定の置き場（runs/viewer/index.html）に届く。
+    assert (out / readback.VIEWER_PAGE).resolve() == (tmp_path / "runs/viewer/index.html").resolve()
+    page = (out / "h-20261120-dual-ema.html").read_text(encoding="utf-8")
+    assert page.count("← 研究の画面へ戻る</a>") == 2
+    for text in (index, page):
+        # 別窓のときにタブを閉じるスクリプトがあり、外部へ通信しない。
+        assert "window.close()" in text and "a[data-back]" in text
+        assert re.search(r"(?:src|href|action)=['\"]?(?:https?:)?//", text) is None
+        assert "fetch(" not in text and "XMLHttpRequest" not in text
 
 
 def test_input_errors_end_with_exit_code_2(tmp_path: Path) -> None:

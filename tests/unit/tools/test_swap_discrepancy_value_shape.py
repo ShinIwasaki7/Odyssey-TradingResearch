@@ -117,7 +117,7 @@ def test_u18_tfx_unreadable_values_show_the_place_and_shape_but_no_value(tmp_pat
     ws = workspace(tmp_path)
     values = {(date(2019, 1, 4), s): "1" for s in SYMBOLS}
     values[(date(2019, 1, 4), "USDJPY")] = "－4.3217"
-    values[(date(2019, 1, 7), "EURJPY")] = '"5,678.1"'
+    values[(date(2019, 1, 7), "EURJPY")] = '"5,67.1"'
     values[(date(2019, 1, 8), "GBPJPY")] = "＋６．５"
     values[(date(2019, 1, 9), "AUDJPY")] = "△0.7"
     contents = {2019: tfx_year_csv(2019, values=values, preamble=real_preamble(2019))}
@@ -127,12 +127,12 @@ def test_u18_tfx_unreadable_values_show_the_place_and_shape_but_no_value(tmp_pat
     assert "何も書いていない" in out and _inputs(ws, "tfx") == []
     assert "数値として読めない値の行: 4 行" in out
     assert "2019.csv USDJPY 2019-01-04 形 '－9.9999'" in out
-    assert "2019.csv EURJPY 2019-01-07 形 '9,999.9'" in out
+    assert "2019.csv EURJPY 2019-01-07 形 '9,99.9'" in out
     assert "2019.csv GBPJPY 2019-01-08 形 '＋9．9'" in out
     assert "2019.csv AUDJPY 2019-01-09 形 '△9.9'" in out
     assert "形ごとの行の数（4 種類）" in out
     # 値そのもの（元の数字の並び）はどこにも出ない
-    for value in ("4.3217", "4,3217", "5,678", "678.1", "６．５", "0.7"):
+    for value in ("4.3217", "4,3217", "5,67", "67.1", "６．５", "0.7"):
         assert value not in out
     # 報告（JSON の行）には形を入れない（記録の形は変えない）
     report_line = next(line for line in ws.lines if line.startswith("  {"))
@@ -166,7 +166,10 @@ def test_u18_the_rows_and_shapes_shown_are_capped(tmp_path: Path) -> None:
 
 
 def test_u18_a_passing_check_writes_the_same_record_as_before(tmp_path: Path) -> None:
-    """読めない値が無ければ何も足さず、記録（manifest.json）の形も変わらない。"""
+    """読めない値が無ければ形の行を出さず、記録（manifest.json）に形を足さない。
+
+    記録の項目は、桁区切りの行の数（控えの第75節で足した）のほかは今までどおり。
+    """
     ws = workspace(tmp_path)
     _receive(ws, {2019: tfx_year_csv(2019, preamble=real_preamble(2019))})
     assert _check(ws, "tfx") == 0
@@ -179,6 +182,7 @@ def test_u18_a_passing_check_writes_the_same_record_as_before(tmp_path: Path) ->
         "rows_on_non_trading_days",
         "rows_used",
         "symbols_without_values",
+        "thousands_separator_rows",
         "trading_days_without_value",
     ]
 
