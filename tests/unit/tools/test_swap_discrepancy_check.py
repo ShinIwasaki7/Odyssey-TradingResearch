@@ -59,7 +59,8 @@ def test_bis_check_writes_a_normalized_input_with_counts(tmp_path: Path) -> None
     assert manifest["digest"] == directory.name
     assert manifest["table"]["rows"] == 26 * 6
     assert manifest["check"]["missing_value_rows"] == {"US": 1}
-    assert manifest["check"]["unit"]["checked"] is False
+    unit = {"column": "UNIT_MEASURE", "expected": "368", "checked": True}
+    assert manifest["check"]["unit"] == unit
     days = (date(2023, 12, 31) - date(2017, 1, 1)).days + 1
     assert manifest["check"]["calendar_days_without_value"]["JP"] == days - 26
     assert RATE_MARKER not in manifest_text + ws.stdout
