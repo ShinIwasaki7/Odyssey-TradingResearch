@@ -82,6 +82,8 @@ from odyssey_fx.marketdata.domain.bar import BarKey
 from odyssey_fx.marketdata.domain.series import PriceBasis, SeriesId
 from odyssey_fx.strategy.declarations.refs import OutputRef
 from odyssey_fx.strategy.records.records import Observation, OutputRecord
+from tests.fixtures.hypothesis_cards import card_bytes, card_data
+from tools.cards import readback
 from tools.ops.hypothesis_cards.generate import header_line
 from tools.viewer import trade_charts as tc
 
@@ -1192,25 +1194,25 @@ def test_svg_is_well_formed_xml(tmp_path: Path) -> None:
         ElementTree.fromstring(svg)
 
 
-# --- 規則の文（カードの rule。D30 v0.4 §5.4 の 4・6） ------------------------------------------
+# --- 規則の文（読み戻しの Entry の条件・Exit の条件。D30 §5.4 の 5・7、試験 R7） --------------
 
 CARD_ID = "h-20200106-synthetic-cross"
 #: カードの識別子と通貨から作る実験の名前（`experiment_id_of`）。
 CARD_EXPERIMENT = "c_h20200106_synthetic_cross_usdjpy"
-#: 人工の規則の文（作り物）。
-CARD_RULE = (
-    "人工の規則: 1 時間足の終値が直近 10 本の高値を上に抜けたら買う。\n利確はリスクの 1.5 倍。"
-)
+#: 人工の規則の文（作り物。図には出てはいけない。R7）。
+CARD_RULE = "人工の規則の印 RULE-TEXT-NOT-SHOWN: 短い移動平均が長い移動平均を上に抜けたら買う。"
 
 
 def _card_text(symbol: str = SYMBOL, rule: str = CARD_RULE) -> str:
-    return (
-        "schema_version: 1\n"
-        f'id: "{CARD_ID}"\n'
-        'mouth: "human"\n'
-        f'symbol: "{symbol}"\n'
-        f"rule: {json.dumps(rule, ensure_ascii=False)}\n"
-    )
+    """人工のカード（試験の既定のカードの識別子・通貨・規則の文を差し替えたもの）。"""
+    data = card_data(symbol=symbol, title="synthetic-cross", created_at="2020-01-06T00:00:00Z")
+    data["rule"] = rule
+    return card_bytes(data).decode("utf-8")
+
+
+def _readback_conditions(card: str) -> Any:
+    """同じカードの読み戻しの章 1 の「Entry の条件」「Exit の条件」。"""
+    return readback.build(card.encode("utf-8")).text.conditions
 
 
 def card_workspace(
@@ -1248,25 +1250,42 @@ def test_rule_comes_from_the_card_that_made_the_experiment(tmp_path: Path, place
     ws = card_workspace(tmp_path, place=place)
     _, page = build(ws)
     section = rule_section(page)
-    assert html.escape(CARD_RULE) in section
-    assert tc.RULE_PROVISIONAL_NOTE in section
+    assert "<h3>Entry の条件</h3>" in section and "<h3>Exit の条件</h3>" in section
     assert f"<code>{CARD_ID}</code>" in section
     assert f"<code>research/hypotheses/{place}/</code>" in section
     assert "版 1 のときの文" not in section  # 版 1 には改善の注記を付けない
 
 
-def test_rule_section_stays_provisional_until_readback(tmp_path: Path) -> None:
-    """規則の文の欄は仮（人間の指示「後で差し替え忘れないように」）。
+def test_r7_rule_section_shows_the_readback_conditions_not_the_card_rule(tmp_path: Path) -> None:
+    """受入テスト R7: 規則の欄は読み戻しの機械の文「Entry の条件」「Exit の条件」そのもの。
 
-    読み戻しの実装（D30 実装 PR 5）は、この試験を受入テスト R7（規則の文が読み戻しの機械の文
-    「Entry の条件」「Exit の条件」になり、仮の注記と `data-provisional` が無い）に置き換える。
+    カードの `rule` の写しと仮の注記（`data-provisional`）が無い。PR 1 の試験
+    `test_rule_section_stays_provisional_until_readback` をこの試験に置き換えた（D30 §9）。
     """
     ws = card_workspace(tmp_path)
     _, page = build(ws)
     section = rule_section(page)
-    assert "data-provisional='card-rule'" in section
-    assert "読み戻し（部品の配線から機械が作る文）ができたら" in section
-    assert "Entry の条件" in section and "Exit の条件" in section
+    conditions = _readback_conditions(_card_text())
+    assert conditions.entry and conditions.exit
+    for heading, lines in (("Entry の条件", conditions.entry), ("Exit の条件", conditions.exit)):
+        table = section.split(f"<h3>{heading}</h3>", 1)[1].split("</table>", 1)[0]
+        for line in lines:
+            # 読み戻しと同じ文・同じ言い換えを、そのままの順で出す（図の側で作り足さない）。
+            assert f"<th>{html.escape(line.label)}</th><td>{html.escape(line.text)}" in table
+            for alternative in line.alternatives:
+                assert html.escape(alternative) in table
+        assert table.count("<tr ") == len(lines)
+    assert "RULE-TEXT-NOT-SHOWN" not in page  # カードの rule を写さない
+    assert "data-provisional" not in page
+    assert "（仮）" not in section and "仮の欄" not in section
+    assert "AI は書いて" in section
+
+
+def test_readback_and_chart_use_the_same_condition_function() -> None:
+    card = _card_text().encode("utf-8")
+    parsed = readback.build(card).card
+    assert readback.card_conditions(parsed).entry == readback.build(card).text.conditions.entry
+    assert readback.card_conditions(parsed).exit == readback.build(card).text.conditions.exit
 
 
 @pytest.mark.parametrize(
@@ -1289,8 +1308,7 @@ def test_experiment_without_a_card_says_there_is_no_rule(
     assert result.code == tc.EXIT_OK and result.scenes == 2
     section = rule_section(page)
     assert f"<p class='missing'>規則の文が無い: {reason}。</p>" in section
-    assert tc.RULE_MISSING_NOTE in section
-    assert "rule-text" not in section and tc.RULE_PROVISIONAL_NOTE not in section
+    assert "Entry の条件" not in section and "data-provisional" not in section
 
 
 def test_missing_or_changed_card_gives_no_rule(tmp_path: Path) -> None:
@@ -1303,21 +1321,29 @@ def test_missing_or_changed_card_gives_no_rule(tmp_path: Path) -> None:
     _, page = build(changed)
     section = rule_section(page)
     assert "実験を作ったときの中身と違う" in section
-    assert other not in page and "rule-text" not in section
+    assert other not in page and "Entry の条件" not in section
+    # 実験を作ったときの中身のまま、カードの書式に合わないファイルからは文を作らない。
+    broken = "schema_version: 1\nid: x\n"
+    unreadable = card_workspace(tmp_path / "broken", card=broken)
+    _, page = build(unreadable)
+    section = rule_section(page)
+    assert "カードの書式に合わない（読み戻しを作れない）" in section
+    assert "Entry の条件" not in section
 
 
 def test_card_of_another_experiment_gives_no_rule(tmp_path: Path) -> None:
-    ws = card_workspace(tmp_path, card=_card_text(symbol="EURUSD"))
+    ws = card_workspace(tmp_path, card=_card_text(symbol="GBPUSD"))
     _, page = build(ws)
     section = rule_section(page)
     assert "識別子と通貨が、この実験の名前と合わない" in section
-    assert "rule-text" not in section
+    assert "Entry の条件" not in section
 
 
 def test_rule_of_an_improved_version_is_marked_as_version_one_text() -> None:
-    rule = tc.RuleText(CARD_RULE, None, CARD_ID, "done")
-    assert "版 1 のときの文" in tc.rule_html(rule, 2)
-    assert "版 1 のときの文" not in tc.rule_html(rule, 1)
+    rule = tc.RuleText(_readback_conditions(_card_text()), None, CARD_ID, "done")
+    improved = tc.rule_html(rule, 2)
+    assert "カード（版 1 の戦略）から作った文で、その後の変更を反映していない" in improved
+    assert "版 1 の戦略" not in tc.rule_html(rule, 1)
 
 
 # --- 場面の説明と決済の理由（D30 v0.4 §5.4 の 5） ---------------------------------------------
@@ -1656,33 +1682,13 @@ def test_timeframe_names_use_arabic_numerals() -> None:
         assert not kanji.search(name) and " " not in name
 
 
-@pytest.mark.parametrize(
-    ("text", "number"),
-    [("一", 1), ("十", 10), ("十五", 15), ("二十", 20), ("二百四十", 240), ("二四〇", 240)],
-)
-def test_kanji_number(text: str, number: int) -> None:
-    assert tc.kanji_number(text) == number
-
-
-def test_timeframe_names_in_the_rule_text_are_shown_with_arabic_numerals() -> None:
-    text = "日足の EMA、一時間足の終値、十五分足、二百四十分足。一時的に十分足りる。一時間足らず。"
-    assert tc.arabic_timeframe_names(text) == (
-        "日足の EMA、1時間足の終値、15分足、240分足。一時的に十分足りる。一時間足らず。"
-    )
-
-
-def test_rule_section_shows_arabic_timeframe_names_and_says_so(tmp_path: Path) -> None:
-    rule = "人工の規則: 一時間足の終値が上抜けたら、十五分足で確かめて買う。"
-    ws = card_workspace(tmp_path, card=_card_text(rule=rule))
+def test_rule_section_uses_arabic_timeframe_names(tmp_path: Path) -> None:
+    """規則の欄の足の名前も算用数字（読み戻しの訳。カードの rule の漢数字はもう写さない）。"""
+    ws = card_workspace(tmp_path, card=_card_text(rule="人工の規則: 十五分足と一時間足で買う。"))
     _, page = build(ws)
     section = rule_section(page)
-    assert "人工の規則: 1時間足の終値が上抜けたら、15分足で確かめて買う。" in section
-    assert "十五" not in section and "一時間足" not in section
-    assert "足の名前の漢数字は算用数字に直して出した（カードのファイルは変えていない）。" in section
-    # 漢数字の無い文には直した旨を書かない。
-    plain = card_workspace(tmp_path / "plain")
-    _, page = build(plain)
-    assert "算用数字に直して" not in rule_section(page)
+    assert "1 時間足" in section or "1時間足" in section
+    assert not re.search("[〇一二三四五六七八九十百千](分足|時間足)", section)
 
 
 # --- 見た目: ローソク足を最も目立たせ、指標の線は薄くする（D30 §5.4 の 10） -----------------

@@ -46,7 +46,14 @@ from typing import Final
 
 from odyssey_fx.strategy.catalog.initial import INITIAL_CATALOG
 from odyssey_fx.strategy.catalog.registry import ComponentRegistry
-from tools.cards.sentences import ComponentText, Line, StrategyText, describe_strategy
+from tools.cards.sentences import (
+    ComponentText,
+    ConditionTexts,
+    Line,
+    StrategyText,
+    describe_strategy,
+    entry_exit_conditions,
+)
 from tools.cards.wiring import wiring_svg
 from tools.ops.hypothesis_cards.card import (
     CARD_ID_PATTERN,
@@ -62,6 +69,7 @@ __all__ = [
     "INDEX_FILE",
     "Readback",
     "build",
+    "card_conditions",
     "card_page",
     "index_page",
     "main",
@@ -106,6 +114,15 @@ def _esc(value: object) -> str:
 
 def _axes(card: Card) -> dict[tuple[str, str], tuple[object, ...]]:
     return {(axis.instance, axis.parameter): tuple(axis.values) for axis in card.axes}
+
+
+def card_conditions(card: Card, *, catalog: ComponentRegistry = INITIAL_CATALOG) -> ConditionTexts:
+    """章 1 の「Entry の条件」「Exit の条件」と同じ文（トレードの図の規則の欄が使う。試験 R7）。
+
+    読み戻しと同じ入力（カードの戦略と格子の軸）から同じ関数で作るので、図と読み戻しで文が
+    食い違わない。図の側で文を作り足さない。
+    """
+    return entry_exit_conditions(card.strategy, axes=_axes(card), catalog=catalog)
 
 
 # --- 章 7: `rule` の数の対応（D30 §4.4） --------------------------------------------------

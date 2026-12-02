@@ -50,10 +50,11 @@ Entry・Exit を矢印で示す。金額は出さない。
 
 - **規則の文**: 記録票の実験設定の全文の先頭の生成の印（`generated-by: research_runner
   card=<カード> card_sha256=<SHA-256> …`。D25 §3.8）からカードを引き、`research/hypotheses/` の
-  `queue/`・`taken/`・`done/` で同じ名前・同じ SHA-256 のファイルの `rule` を写す。印が無い
-  （カードより前の実験・手で書いた実験設定）・ファイルが無い・中身が違う・読めないときは、
-  推測の文を書かずに「規則の文が無い」と理由を出す。欄には仮であることを明記する。読み戻しの
-  実装（D30 実装 PR 5）で「Entry の条件」「Exit の条件」の機械の文に差し替え、仮の注記を消す。
+  `queue/`・`taken/`・`done/` で同じ名前・同じ SHA-256 のファイルを読む。欄には、そのカードの
+  読み戻し（`tools.cards.readback`）の章 1 と同じ「Entry の条件」「Exit の条件」の機械の文を
+  そのまま出す（D30 実装 PR 5 で、カードの `rule` の写しと仮の注記から差し替えた。試験 R7）。
+  印が無い（カードより前の実験・手で書いた実験設定）・ファイルが無い・中身が違う・カードの書式に
+  合わないときは、推測の文を書かずに「規則の文が無い」と理由を出す。
 - **場面の説明**: 合図 → Entry → Exit の時刻と価格と決済の理由を 3 行にまとめる。決済の理由は
   対応の表（`CLOSE_CAUSE_TEXTS`）で平易な日本語にし、表に無い値は値のまま出す（推測の訳を
   付けない）。
@@ -66,8 +67,9 @@ Entry・Exit を矢印で示す。金額は出さない。
   本体が run の中で出した値そのもの（部品の出力の表）で、図の道具は計算し直さない。図より
   長い時間足の指標（1時間足の図の日足の EMA など）は、その足が確定した時点から次の確定まで
   同じ値の階段の線にする。図に出せない指標は「図に出していない条件の指標」に名前を出す。
-- **足の名前**: 算用数字で書く（「15分足」）。カードの規則の文の中の「十五分足」も表示では
-  「15分足」に直す（カードのファイルは変えない。仮置き 34）。
+- **足の名前**: 算用数字で書く（「15分足」）。規則の欄の機械の文も算用数字で出る（読み戻しの
+  足の名前の訳。カードの `rule` の漢数字を直す処理（仮置き 34）は、`rule` を写さなくなったので
+  D30 実装 PR 5 で外した）。
 
 見た目（D30 v0.6 §5.4 の 10。人間の 3 回目の感想）: ローソク足を最も濃く不透明に塗り、指標の
 線は薄い色・細い線・低めの不透明度にして色相と線の種類で見分ける。重ね順は 指標の線 →
@@ -94,7 +96,6 @@ from typing import Any, Protocol
 import polars as pl
 import yaml
 
-from odyssey_fx.app.config.loader import ConfigError, load_yaml_mapping
 from odyssey_fx.backtest.trace.recorder import TraceTable
 from odyssey_fx.common.errors import KernelValueError
 from odyssey_fx.common.money import kernel_context
@@ -131,7 +132,14 @@ from odyssey_fx.strategy.declarations.datatypes import (
     VOLUME_V1,
 )
 from odyssey_fx.strategy.declarations.specs import PortKind
-from tools.ops.hypothesis_cards.card import CARD_ID_PATTERN, experiment_id_of
+from tools.cards.readback import card_conditions
+from tools.cards.sentences import ConditionTexts, Line
+from tools.ops.hypothesis_cards.card import (
+    CARD_ID_PATTERN,
+    CardFormatError,
+    experiment_id_of,
+    parse_card,
+)
 from tools.ops.hypothesis_cards.repo import CARD_PLACES, HYPOTHESES_DIR
 
 EXIT_OK = 0
@@ -164,16 +172,6 @@ _TIMEFRAME_NAMES: Mapping[str, str] = {
     "1d_ny17": "日足",
 }
 
-#: 規則の文の中の足の名前の漢数字（「十五分足」「一時間足」）。「十分足りる」「一時間足らず」の
-#: ような足の名前でない語は、後ろの「り・る・ら・れ・ろ」で除く（D30 の仮置き 34）。
-_KANJI_TIMEFRAME = re.compile(
-    r"([〇零一二三四五六七八九十百千]+)(分足|時間足|日足|週足|か月足|ヶ月足|カ月足|月足)(?![りるられろ])"
-)
-_KANJI_DIGITS: Mapping[str, int] = {
-    char: number for number, char in enumerate("〇一二三四五六七八九")
-} | {"零": 0}
-_KANJI_UNITS: Mapping[str, int] = {"十": 10, "百": 100, "千": 1000}
-
 #: 取引表の決済の理由（`close_cause`。D06 §7.3・§7.5 の `CloseCause`）→ 平易な日本語。
 #: 表に無い値は値のまま出し、推測の訳を付けない（D30 §5.4 の 5）。
 CLOSE_CAUSE_TEXTS: Mapping[str, str] = {
@@ -183,17 +181,6 @@ CLOSE_CAUSE_TEXTS: Mapping[str, str] = {
     "EMERGENCY": "約定の直後の緊急決済（約定のずれが許容を超えた）",
 }
 NO_CLOSE_CAUSE = "決済の理由の記録なし"
-
-#: 規則の文の欄の仮の注記（D30 §5.4 の 6。人間の指示「後で差し替え忘れないように」）。
-#: 読み戻しの実装（D30 実装 PR 5）で機械の文に差し替え、この注記と `data-provisional` を消す。
-RULE_PROVISIONAL_NOTE = (
-    "この文はカードの規則の文の写し（仮）。読み戻し（部品の配線から機械が作る文）ができたら、"
-    "『Entry の条件』『Exit の条件』の機械の文に差し替える。"
-)
-RULE_MISSING_NOTE = (
-    "読み戻し（部品の配線から機械が作る文）ができたら、"
-    "『Entry の条件』『Exit の条件』の機械の文をここに出す（仮の欄）。"
-)
 
 #: 実験設定の先頭の生成の印（D25 §3.8。`generate.header_line` に `# ` を付けた形）。
 _GENERATED_BY = re.compile(
@@ -344,38 +331,6 @@ def _timeframe_minutes(timeframe: str) -> int:
 
 def timeframe_name(timeframe: str) -> str:
     return _TIMEFRAME_NAMES.get(timeframe, timeframe)
-
-
-def kanji_number(text: str) -> int | None:
-    """漢数字（「十五」「二十」「二百四十」「二四〇」）を整数にする。読めなければ None。"""
-    if all(char in _KANJI_DIGITS for char in text):
-        number = 0
-        for char in text:
-            number = number * 10 + _KANJI_DIGITS[char]
-        return number
-    total, pending = 0, None
-    for char in text:
-        if char in _KANJI_DIGITS:
-            if pending is not None:
-                return None
-            pending = _KANJI_DIGITS[char]
-        else:
-            total += (1 if pending is None else pending) * _KANJI_UNITS[char]
-            pending = None
-    return total + (pending or 0)
-
-
-def arabic_timeframe_names(text: str) -> str:
-    """文の中の足の名前の漢数字を算用数字にする（「十五分足」→「15分足」。D30 の仮置き 34）。
-
-    表示だけを変え、カードのファイルは変えない。足の名前のほかの語は変えない。
-    """
-
-    def replace(matched: re.Match[str]) -> str:
-        number = kanji_number(matched[1])
-        return matched[0] if number is None else f"{number}{matched[2]}"
-
-    return _KANJI_TIMEFRAME.sub(replace, text)
 
 
 def _components(strategy: Mapping[str, Any]) -> dict[str, Mapping[str, Any]]:
@@ -999,14 +954,14 @@ def _last_fold(manifest: Mapping[str, Any]) -> int:
         raise ChartInputError("記録票の fold の番号を読めない") from exc
 
 
-# --- 規則の文（カードの `rule`。D30 §5.4 の 4・6） --------------------------------------------
+# --- 規則の文（読み戻しの「Entry の条件」「Exit の条件」。D30 §5.4 の 5・7、試験 R7） --------
 
 
 @dataclass(frozen=True, slots=True)
 class RuleText:
-    """図に添える規則の文。`text` が無ければ `reason` に無い理由（推測の文は書かない）。"""
+    """図に添える規則の文。`conditions` が無ければ `reason` に無い理由（推測の文は書かない）。"""
 
-    text: str | None
+    conditions: ConditionTexts | None
     reason: str | None = None
     card_id: str | None = None
     place: str | None = None
@@ -1021,12 +976,13 @@ def _resolved_text(manifest: Mapping[str, Any], role: str) -> str | None:
 
 
 def card_rule(manifest: Mapping[str, Any], repo_root: Path, experiment: str) -> RuleText:
-    """記録票の実験設定の生成の印からカードを引き、その `rule` を返す。
+    """記録票の実験設定の生成の印からカードを引き、読み戻しの「Entry の条件」「Exit の条件」を返す。
 
     カードは `research/hypotheses/` の `queue/`・`taken/`・`done/` の `<カード>.yaml` のうち、
     バイト列の SHA-256 が生成の印と同じもの（実験を作ったときのカードそのもの。D25 §3.4）。
     カードの識別子と通貨から作る実験の名前（`experiment_id_of`）が、この実験の名前と同じことも
-    確かめる。どれかが合わなければ規則の文を出さず、理由だけを返す。
+    確かめる。どれかが合わなければ規則の文を出さず、理由だけを返す。文は読み戻しの章 1 と同じ
+    関数（`tools.cards.readback.card_conditions`）で作り、図の側で作り足さない。
     """
     text = _resolved_text(manifest, "experiment")
     if text is None:
@@ -1054,22 +1010,16 @@ def card_rule(manifest: Mapping[str, Any], repo_root: Path, experiment: str) -> 
             changed = True
             continue
         try:
-            data = load_yaml_mapping(path, text=raw.decode("utf-8"))
-        except (ConfigError, UnicodeDecodeError):
-            return RuleText(None, f"カード {card_id} を YAML として読めない", card_id)
-        symbol = data.get("symbol")
-        if (
-            data.get("id") != card_id
-            or not isinstance(symbol, str)
-            or experiment_id_of(card_id, symbol) != experiment
-        ):
+            card = parse_card(raw, path=path.name)
+        except CardFormatError:
+            return RuleText(
+                None, f"カード {card_id} がカードの書式に合わない（読み戻しを作れない）", card_id
+            )
+        if card.card_id != card_id or experiment_id_of(card_id, card.symbol) != experiment:
             return RuleText(
                 None, f"カード {card_id} の識別子と通貨が、この実験の名前と合わない", card_id
             )
-        rule = data.get("rule")
-        if not isinstance(rule, str) or not rule.strip():
-            return RuleText(None, f"カード {card_id} に規則の文（rule）が無い", card_id)
-        return RuleText(rule.strip(), None, card_id, place)
+        return RuleText(card_conditions(card), None, card_id, place)
     if changed:
         return RuleText(
             None, f"カード {card_id} のファイルが、実験を作ったときの中身と違う", card_id
@@ -1744,30 +1694,48 @@ def _missing_text(missing: set[str]) -> str:
     return ""
 
 
-def rule_html(rule: RuleText, version: int) -> str:
-    """規則の文の欄（仮。D30 §5.4 の 4・6）。`data-provisional` は読み戻しで消す印。"""
-    parts = ["<section class='strategy-rule' data-provisional='card-rule'><h2>この戦略の規則</h2>"]
-    if rule.text is None:
-        parts.append(f"<p class='missing'>規則の文が無い: {_esc(rule.reason)}。</p>")
-        parts.append(f"<p class='provisional'>{_esc(RULE_MISSING_NOTE)}</p>")
-    else:
-        shown_text = arabic_timeframe_names(rule.text)
-        parts.append(f"<p class='rule-text'>{_esc(shown_text)}</p>")
-        parts.append(f"<p class='provisional'>{_esc(RULE_PROVISIONAL_NOTE)}</p>")
-        converted = (
-            "足の名前の漢数字は算用数字に直して出した（カードのファイルは変えていない）。"
-            if shown_text != rule.text
-            else ""
+def _condition_rows(lines: Sequence[Line]) -> str:
+    """機械の文の行（読み戻しの章 1 と同じ文・同じ言い換え）。行が無ければ「なし」。"""
+    if not lines:
+        return "<p class='missing'>なし</p>"
+    rows = []
+    for line in lines:
+        alternatives = "".join(
+            f"<div class='alt'>言い換え（同じ意味）: {_esc(text)}</div>"
+            for text in line.alternatives
         )
+        rows.append(
+            f"<tr data-key='{_esc(line.key)}'><th>{_esc(line.label)}</th>"
+            f"<td>{_esc(line.text)}{alternatives}</td></tr>"
+        )
+    return f"<table class='conditions'><tbody>{''.join(rows)}</tbody></table>"
+
+
+def rule_html(rule: RuleText, version: int) -> str:
+    """規則の文の欄（D30 §5.4 の 5・7、試験 R7）。読み戻しの機械の文をそのまま出す。"""
+    parts = ["<section class='strategy-rule'><h2>この戦略の規則</h2>"]
+    if rule.conditions is None:
+        parts.append(f"<p class='missing'>規則の文が無い: {_esc(rule.reason)}。</p>")
+    else:
+        conditions = rule.conditions
+        parts.append(f"<h3>Entry の条件</h3>{_condition_rows(conditions.entry)}")
+        parts.append(f"<h3>Exit の条件</h3>{_condition_rows(conditions.exit)}")
+        if conditions.problems:
+            items = "".join(f"<li>{_esc(item)}</li>" for item in conditions.problems)
+            parts.append(
+                "<p class='missing'>説明を出せない部品がある（推測の文は書かない）:</p>"
+                f"<ul class='notes'>{items}</ul>"
+            )
         parts.append(
             f"<p class='source'>出どころ: カード <code>{_esc(rule.card_id)}</code>"
-            f"（<code>{_esc(HYPOTHESES_DIR)}/{_esc(rule.place)}/</code>）の規則の文"
-            f"（<code>rule</code>）。{converted}</p>"
+            f"（<code>{_esc(HYPOTHESES_DIR)}/{_esc(rule.place)}/</code>）の読み戻しの"
+            "「Entry の条件」「Exit の条件」（カードと部品の説明から機械が作った文。AI は書いて"
+            "いない）。</p>"
         )
         if version > 1:
             parts.append(
                 f"<p class='source'>この実験の版 {version} は、改善の変更の提案を経た版。"
-                "カードの規則の文は版 1 のときの文で、その後の変更を反映していない。</p>"
+                "この文はカード（版 1 の戦略）から作った文で、その後の変更を反映していない。</p>"
             )
     parts.append("</section>")
     return "".join(parts)
@@ -1901,9 +1869,12 @@ code { background: var(--code); padding: 1px 4px; border-radius: 4px; font-size:
 .notes, .missing, .source { color: var(--muted); }
 .strategy-rule { background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
   padding: 16px; margin: 16px 0; }
-.rule-text { white-space: pre-wrap; margin: 4px 0 8px; }
-.provisional { border-left: 3px solid var(--signal); padding: 2px 10px; margin: 6px 0;
-  font-size: 13px; }
+.strategy-rule h3 { font-size: 14px; margin: 10px 0 4px; }
+table.conditions { border-collapse: collapse; width: 100%; font-size: 13px; }
+table.conditions th, table.conditions td { border: 1px solid var(--line); padding: 4px 8px;
+  text-align: left; vertical-align: top; }
+table.conditions th { background: var(--code); white-space: nowrap; width: 1%; }
+table.conditions .alt { color: var(--muted); }
 .story { margin: 6px 0 10px; padding-left: 22px; }
 .not-drawn { background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
   padding: 16px; margin: 16px 0; }
