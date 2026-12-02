@@ -114,6 +114,10 @@ def test_the_definition_names_the_output_and_the_report() -> None:
     # 検査は合わせて 3 回まで（D30 の仮置き 2）。補ったことは一覧で返す（仮置き 1）。
     assert "3 回まで" in body
     assert "補ったことの一覧" in body
+    # 新しく書くときは既存のカードを上書きしない（Codex 1 巡目）。起動した側も git で確かめる。
+    assert "既にあるファイルを上書きしない" in body
+    assert "`research/hypotheses/*/<カードの識別子>.yaml`" in body
+    assert "git status --porcelain research/hypotheses" in _section_1_2()
 
 
 def test_the_check_command_is_the_cards_tool_check(tmp_path: Path) -> None:

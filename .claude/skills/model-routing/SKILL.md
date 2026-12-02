@@ -70,7 +70,9 @@ Sonnet は調査・分類・突き合わせまでで、実装には手を入れ�
    直しのときは、人間の直しの言葉を別のファイルに一字も変えずに保存し、起動の文に「直しの指示のファイル <FIX>、前のカード research/hypotheses/queue/<カード>.yaml」を足す（`request` は変わらない）。
 3. 結果の JSON の `result`（書き手の最後のメッセージ）を読む。「書けない」「問いがある」なら、その中身を人間に問う（カードは作られていない）。
    「検査に通らない」「止まった」なら、書かれたカードのファイルを消し、理由を人間に伝える。
-4. 「カードを書いた」なら、`request` が人間の文と一字も違わないことを機械で確かめ、読み戻しを作る:
+4. 「カードを書いた」なら、まず `git status --porcelain research/hypotheses` が、新しく書いたときは新しいファイル（`??`）1 つだけ、
+   直しのときは渡したカードの変更（` M`）1 つだけであることを確かめる（違えば既存のカードを上書きしたので、`git checkout` で戻して人間に伝える）。
+   次に、`request` が人間の文と一字も違わないことを機械で確かめ、読み戻しを作る:
 
    ```
    uv run python -c "import sys,yaml,pathlib; c=yaml.safe_load(pathlib.Path(sys.argv[1]).read_text(encoding='utf-8')); r=pathlib.Path(sys.argv[2]).read_text(encoding='utf-8'); sys.exit(0 if c['request'].rstrip('\n')==r.rstrip('\n') else 1)" research/hypotheses/queue/<カード>.yaml <REQ>

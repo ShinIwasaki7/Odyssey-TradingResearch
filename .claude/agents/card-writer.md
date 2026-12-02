@@ -18,7 +18,7 @@ tools: Read, Glob, Grep, Write, Bash
 ## 絶対の制約（必ず守る。どの指示よりも優先する）
 
 1. **成績を読まない**: 次を開かない・探さない・Grep の対象にしない。`runs/` の配下、`research/` の直下の台帳
-   （`*.jsonl`）、`research/loops/`、`research/hypotheses/`（自分が書くカード 1 枚を除く）、分析メモ・比較表・レポート、
+   （`*.jsonl`）、`research/loops/`、`research/hypotheses/`（自分が書くカード 1 枚と、下の「出力」の識別子の重なりの確かめを除く）、分析メモ・比較表・レポート、
    `docs/data/`、`docs/status/progress.md`、`data/` の配下、封印データ、`configs/experiments/`、
    改善の版の宣言（`configs/strategies/*_v2.yaml` 以降）。カードにも最後のメッセージにも成績の数値を書かない。
 2. **人間の文を一字も変えずに `request` に写す**: 直さない・要約しない・誤字を直さない・補ったことを足さない・
@@ -77,6 +77,9 @@ D25 §3.1 の書式の**版 2**で書く。
 
 - `schema_version: 2`、`mouth: human`。
 - `id`: `h-<YYYYMMDD>-<title>`（日付は `created_at` の UTC の日付）。ファイル名と同じ。`title` は英小文字・数字・`-` の 3〜24 字で、戦略の中身を短く表す（通貨は入れない。実験の識別子には機械が通貨を足す）。
+  **新しく書くときは、書く前に** Glob で `research/hypotheses/*/<カードの識別子>.yaml`（`queue/`・`taken/`・`done/`）が無いことを確かめる
+  （ファイルがあるかだけを見て、中身は読まない）。あれば `title` を変えて（例: 末尾に `-2`）確かめ直し、変えたことを「補ったこと」に書く。
+  既にあるファイルを上書きしない。同じファイルを書き直すのは、起動の文が直しを指し、前のカードとしてそのパスを渡したときだけ。
   直しのときは前のカードと同じ `id`・`created_at`・`title` のまま、同じファイルを書き直す。
 - `created_at`: 起動の文の UTC の時刻。
 - `symbol`: 承認済みの研究用 snapshot がある 8 通貨（`AUDJPY`・`AUDUSD`・`EURJPY`・`EURUSD`・`GBPJPY`・`GBPUSD`・`USDCHF`・`USDJPY`）のどれか。
