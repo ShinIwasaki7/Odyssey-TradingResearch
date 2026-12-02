@@ -437,7 +437,7 @@ def test_each_card_page_links_back_to_the_index_at_top_and_bottom(tmp_path: Path
     assert main(["--all", "--repo-root", str(tmp_path), "--runs-root", str(tmp_path)]) == 0
     out = tmp_path / "runs/viewer/cards"
     page = (out / "h-20261120-dual-ema.html").read_text(encoding="utf-8")
-    back = "<a href='index.html'>← カードの読み戻しの一覧へ戻る</a>"
+    back = "<a href='index.html'>← カードの一覧へ戻る</a>"
     assert page.count(back) == 2
     body = page.split("<body>", 1)[1]
     assert body.lstrip().startswith(f"<nav class='back'>{back}</nav>")

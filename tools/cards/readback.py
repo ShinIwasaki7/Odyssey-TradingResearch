@@ -83,9 +83,7 @@ _NUMBER: Final = re.compile(r"[0-9]+(?:\.[0-9]+)?")
 _MOUTH_NAMES: Final[Mapping[str, str]] = {"human": "人間", "ai": "AI"}
 #: カードのページから一覧へ戻るリンク（一覧 `index.html` は同じフォルダ。`--all` が書く）。
 INDEX_FILE: Final = "index.html"
-_BACK_TO_INDEX: Final = (
-    f"<nav class='back'><a href='{INDEX_FILE}'>← カードの読み戻しの一覧へ戻る</a></nav>"
-)
+_BACK_TO_INDEX: Final = f"<nav class='back'><a href='{INDEX_FILE}'>← カードの一覧へ戻る</a></nav>"
 _CHECK_NOT_RUN: Final = (
     "未実行（読み戻しは既定では機械の検査を呼ばない。`--check` を付けると、"
     "`check` コマンドと同じ検査を当てて合否と理由の識別子を出す）"
