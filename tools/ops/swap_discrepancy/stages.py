@@ -42,8 +42,12 @@ from tools.ops.swap_discrepancy.store import Layout
 from tools.ops.swap_ingest.store import json_bytes, write_atomic, write_once
 
 __all__ = [
+    "SHAPES_SHOWN",
+    "SHAPE_MAX_CHARS",
+    "UNREADABLE_ROWS_SHOWN",
     "PricesFor",
     "Transport",
+    "Unreadable",
     "bis_url",
     "check",
     "fetch_bis",
@@ -51,6 +55,8 @@ __all__ = [
     "receive_tfx",
     "snapshot_prices_for",
     "trading_day_end_times",
+    "unreadable_lines",
+    "value_shape",
 ]
 
 Out = Callable[[str], None]
@@ -73,6 +79,11 @@ _FETCH_DATE: Final = re.compile(r"\d{4}-\d{2}-\d{2}")
 _DECIMAL_TEXT: Final = re.compile(r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)")
 _MISSING_VALUES: Final = frozenset({"", "NaN", "nan", "NA"})
 _BOM: Final = b"\xef\xbb\xbf"
+#: 読めない値の「形」の最大の長さ（字。超えた分は切る）と、画面に出す行・形の種類の上限
+#: （控えの第73節）。
+SHAPE_MAX_CHARS: Final = 20
+UNREADABLE_ROWS_SHOWN: Final = 50
+SHAPES_SHOWN: Final = 20
 
 
 def _sha256(data: bytes) -> str:
@@ -591,6 +602,56 @@ def _read_record(layout: Layout, source: str, fetch_date: str) -> tuple[dict[str
     return payload, data
 
 
+def value_shape(text: str) -> tuple[str, int]:
+    """数値として読めない値の「形」と、元の字数を返す（控えの第73節）。
+
+    数字（`str.isdigit` が真の字。半角の 0〜9・全角の ０〜９ などを含む）をすべて「9」に置き換え、
+    それ以外の字はそのまま残す。`SHAPE_MAX_CHARS` 字を超えた分は切る。値そのものは返さない。
+    """
+    shaped = "".join("9" if ch.isdigit() else ch for ch in text)
+    return shaped[:SHAPE_MAX_CHARS], len(shaped)
+
+
+@dataclass(frozen=True, slots=True)
+class Unreadable:
+    """数値として読めない値の行の場所と形（値は持たない。標準出力に出すだけで記録には書かない）。"""
+
+    where: str  # くりっく 365 は写しのファイル名（年）、BIS は「BIS」
+    key: str  # 通貨ペアか経済
+    day: date
+    shape: str
+    length: int
+
+
+def unreadable_lines(found: Sequence[Unreadable]) -> list[str]:
+    """読めない値の行を標準出力に出す行にする（上限つき。値は出さない）。"""
+    if not found:
+        return []
+    ordered = sorted(found, key=lambda u: (u.where, u.day, u.key))
+    lines = [
+        f"  数値として読めない値の行: {len(ordered)} 行（場所と「形」だけ。形は数字をすべて 9 に"
+        f"置き換えた文字列で、{SHAPE_MAX_CHARS} 字を超えた分は切る。値は出さない。控えの第73節）"
+    ]
+    for u in ordered[:UNREADABLE_ROWS_SHOWN]:
+        cut = (
+            f"（全 {u.length} 字のうち先頭 {SHAPE_MAX_CHARS} 字）"
+            if u.length > SHAPE_MAX_CHARS
+            else ""
+        )
+        lines.append(f"    {u.where} {u.key} {u.day.isoformat()} 形 {u.shape!r}{cut}")
+    if len(ordered) > UNREADABLE_ROWS_SHOWN:
+        lines.append(f"    …ほか {len(ordered) - UNREADABLE_ROWS_SHOWN} 行（出していない）")
+    counted = Counter((u.shape, u.length > SHAPE_MAX_CHARS) for u in ordered)
+    kinds = sorted(counted.items(), key=lambda item: (-item[1], item[0]))
+    shown = ", ".join(
+        f"{shape!r}{'（切った）' if cut else ''} {count}"
+        for (shape, cut), count in kinds[:SHAPES_SHOWN]
+    )
+    rest = f"、ほか {len(kinds) - SHAPES_SHOWN} 種類" if len(kinds) > SHAPES_SHOWN else ""
+    lines.append(f"  形ごとの行の数（{len(kinds)} 種類）: {shown}{rest}")
+    return lines
+
+
 def _decimal(text: str) -> Decimal | None:
     return Decimal(text) if _DECIMAL_TEXT.fullmatch(text) else None
 
@@ -600,9 +661,12 @@ def _decimal_text(value: Decimal) -> str:
 
 
 def _check_bis(
-    raw: bytes, config: Config
+    raw: bytes, config: Config, unreadable: list[Unreadable] | None = None
 ) -> tuple[dict[str, Any], list[tuple[str, str, str]], bool]:
-    """BIS の原ファイルの検査（仮置き 65【決定】）。報告・正規化した行・合否を返す。"""
+    """BIS の原ファイルの検査（仮置き 65【決定】）。報告・正規化した行・合否を返す。
+
+    `unreadable` を渡すと、数値として読めない値の行の場所と形を足す（報告には入れない）。
+    """
     text = raw[len(_BOM) :].decode("utf-8") if raw.startswith(_BOM) else raw.decode("utf-8")
     reader = csv.reader(io.StringIO(text, newline=""))
     header = next(reader, [])
@@ -655,6 +719,9 @@ def _check_bis(
         value = _decimal(value_text)
         if value is None:
             failures["VALUE_FORMAT"] += 1
+            if unreadable is not None:
+                shape, length = value_shape(value_text)
+                unreadable.append(Unreadable("BIS", area, day, shape, length))
             continue
         rows.append((day.isoformat(), area, _decimal_text(value)))
     present: dict[str, set[str]] = defaultdict(set)
@@ -684,9 +751,16 @@ def _check_bis(
 
 
 def _check_tfx(
-    files: Sequence[tuple[str, bytes]], config: Config, calendar: TradingCalendar
+    files: Sequence[tuple[str, bytes]],
+    config: Config,
+    calendar: TradingCalendar,
+    unreadable: list[Unreadable] | None = None,
 ) -> tuple[dict[str, Any], list[tuple[str, str, str]], bool]:
-    """くりっく 365 の写しの検査（仮置き 65・76【決定】）。報告・正規化した行・合否を返す。"""
+    """くりっく 365 の写しの検査（仮置き 65・76【決定】）。報告・正規化した行・合否を返す。
+
+    `unreadable` を渡すと、数値として読めない値の行の場所（写しのファイル名・通貨ペア・取引日）と
+    形を足す（報告には入れない。控えの第73節）。
+    """
     failures: Counter[str] = Counter()
     missing_values: Counter[str] = Counter()
     rows: list[tuple[str, str, str]] = []
@@ -694,7 +768,7 @@ def _check_tfx(
     product_map = config.tfx.product_map
     if product_map is None:
         return {"failures": {"PRODUCT_MAP_UNSET": 1}}, [], False
-    for _name, data in files:
+    for name, data in files:
         parsed = read_tfx(data, config.tfx.columns)
         if parsed.encoding is None or not parsed.header_ok:
             failures["HEADER_OR_ENCODING"] += 1
@@ -728,6 +802,10 @@ def _check_tfx(
             value = _decimal(row.value_text.replace(" ", ""))
             if value is None:
                 failures["VALUE_FORMAT"] += 1
+                if unreadable is not None:
+                    shape, length = value_shape(row.value_text)
+                    where = Path(name).name
+                    unreadable.append(Unreadable(where, symbol, row.trade_date, shape, length))
                 continue
             rows.append((row.trade_date.isoformat(), symbol, _decimal_text(value)))
     trading_days = {
@@ -828,15 +906,18 @@ def check(layout: Layout, config: Config, *, source: str, fetch_date: str, out: 
             return 2
         raws.append((entry["path"], data))
 
+    unreadable: list[Unreadable] = []
     if source == "bis":
-        report, rows, passed = _check_bis(raws[0][1], config)
+        report, rows, passed = _check_bis(raws[0][1], config, unreadable)
         header = "date,area,rate"
     else:
         calendar = load_calendar(layout.repo / config.calendar)
-        report, rows, passed = _check_tfx(raws, config, calendar)
+        report, rows, passed = _check_tfx(raws, config, calendar, unreadable)
         header = "trade_date,symbol,value"
     out(f"検査（{source}、取得日 {fetch_date}）: {'合格' if passed else '不合格'}")
     out(f"  {json.dumps(report, ensure_ascii=False, sort_keys=True)}")
+    for line in unreadable_lines(unreadable):
+        out(line)
     if not passed:
         out("  何も書いていない（D29 §6.3.3 の段 3）")
         return 1
