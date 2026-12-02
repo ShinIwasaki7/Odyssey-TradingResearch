@@ -1078,10 +1078,12 @@ def test_t9_no_selected_trial_writes_one_sentence_without_reading_units(tmp_path
     source = FakeBars(ws.bars)
     result, page = build(ws, source)
     assert result.code == tc.EXIT_OK and result.scenes == 0
-    body = re.search(r"</h1>\n(.*)\n</body>", page, re.S)
+    # 中身は 1 文だけ（下の研究の画面へ戻るリンクは道案内で、中身ではない。D30 実装 PR 2）。
+    body = re.search(r"</h1>\n(.*)\n<nav class='back'>[^\n]*</nav>\n</body>", page, re.S)
     assert body and body.group(1) == (
         "<p class='missing'>最後の fold で選ばれた試行が無いので図が無い。</p>"
     )
+    assert page.count(f"href='{BACK_TO_VIEWER}'") == 2
     assert source.calls == []
 
 
@@ -1092,6 +1094,40 @@ def test_last_fold_without_selection_record_is_an_input_error(tmp_path: Path) ->
     with pytest.raises(tc.ChartInputError, match="fold 1"):
         build(ws)
     assert not ws.chart.exists()
+
+
+# --- 研究の画面へ戻るリンク（D30 実装 PR 2） ------------------------------------------------------
+
+#: 図のページ（`runs/experiments/<実験>/v<版>/charts/index.html`）から研究の画面
+#: （`runs/viewer/index.html`）のその版の「結果」への相対のリンク。
+BACK_TO_VIEWER = f"../../../../viewer/index.html#{NAME}/{VERSION}/results"
+
+
+def test_chart_page_links_back_to_the_viewer_at_top_and_bottom(tmp_path: Path) -> None:
+    ws = workspace(tmp_path)
+    ws.write_records()
+    ws.write_trades(DEFAULT_TRADES)
+    _, page = build(ws)
+    link = (
+        f"<nav class='back'><a href='{BACK_TO_VIEWER}' target='_top'>← 研究の画面へ戻る</a></nav>"
+    )
+    assert page.count(link) == 2
+    assert f"<body>\n{link}\n<h1>" in page  # 上
+    assert page.rstrip().endswith(f"{link}\n</body>\n</html>")  # 下
+    # リンクの行き先は、図のページのフォルダから見て研究の画面の既定の置き場に当たる。
+    target = (ws.chart.parent / BACK_TO_VIEWER.split("#", 1)[0]).resolve()
+    assert target == (tmp_path / "runs" / "viewer" / "index.html").resolve()
+
+
+def test_back_link_follows_the_output_place(tmp_path: Path) -> None:
+    out = tmp_path / "elsewhere" / "chart.html"
+    href = tc.viewer_href(tmp_path, out, "c_h20261120_dual_ema_gbpusd", 3)
+    assert href == "../runs/viewer/index.html#c_h20261120_dual_ema_gbpusd/3/results"
+
+
+def test_render_without_back_link_has_no_navigation() -> None:
+    assert "<nav class='back'>" not in tc.render_empty("x 版 1", "文")
+    assert "__BACK__" not in tc.render_empty("x 版 1", "文")
 
 
 # --- T10: 長い取引の中略 ----------------------------------------------------------------------
