@@ -19,6 +19,7 @@ from pathlib import Path
 import pytest
 
 from tests.fixtures.git_origin import git, isolate_git, publish_repo
+from tools.ops.research_runner import adapters
 from tools.ops.research_runner.adapters import (
     GhGitHub,
     LocalGit,
@@ -413,6 +414,141 @@ def test_commit_statuses_are_read_by_their_context() -> None:
         is Checks.PASS
     )
     assert checks_from_rollup([status("ERROR", "2026-11-25T10:05:00Z")]) is Checks.FAIL
+
+
+# --- 結論ごとの読み（2026-12-02 の人間の決定「(b)(c) 検査の読み方 = 両方直す（推奨）」） -------
+
+_PASSED = ["SUCCESS", "NEUTRAL", "SKIPPED"]
+# 名前を挙げていない結論（`STARTUP_FAILURE`・`STALE`・将来の値）も落ち。
+# 取り消しも 1 本としては落ち。
+_FAILED = [
+    "FAILURE",
+    "ERROR",
+    "CANCELLED",
+    "TIMED_OUT",
+    "ACTION_REQUIRED",
+    "STARTUP_FAILURE",
+    "STALE",
+    "SOMETHING_NEW",
+]
+
+
+@pytest.mark.parametrize("conclusion", _PASSED)
+def test_only_the_three_passing_conclusions_read_as_pass(conclusion: str) -> None:
+    rollup = [_ledger("2026-11-25T10:35:42Z", conclusion), _ci("2026-11-25T10:35:36Z", "SUCCESS")]
+    assert checks_from_rollup(rollup) is Checks.PASS
+
+
+@pytest.mark.parametrize("conclusion", _FAILED)
+def test_every_other_finished_conclusion_reads_as_a_failure(conclusion: str) -> None:
+    rollup = [_ledger("2026-11-25T10:35:42Z", conclusion), _ci("2026-11-25T10:35:36Z", "SUCCESS")]
+    assert checks_from_rollup(rollup) is Checks.FAIL
+    # 外部の状態（`state`）も同じ分け方。
+    status = {"__typename": "StatusContext", "context": "ci/outside", "state": conclusion}
+    assert checks_from_rollup([status]) is Checks.FAIL
+
+
+def test_waiting_and_running_runs_read_as_pending() -> None:
+    assert checks_from_rollup([_ci("2026-11-25T10:35:27Z", status="QUEUED")]) is Checks.PENDING
+    assert checks_from_rollup([_ci("2026-11-25T10:35:27Z", status="IN_PROGRESS")]) is (
+        Checks.PENDING
+    )
+    assert checks_from_rollup([_ci("2026-11-25T10:35:27Z", status="WAITING")]) is Checks.PENDING
+    # 終わったのに結論が無い実行は合格と読まない（まだ）。
+    assert checks_from_rollup([_ci("2026-11-25T10:35:27Z", "")]) is Checks.PENDING
+    for state in ("PENDING", "EXPECTED"):
+        status = {"__typename": "StatusContext", "context": "ci/outside", "state": state}
+        assert checks_from_rollup([status]) is Checks.PENDING, state
+
+
+@pytest.mark.parametrize("older", [*_FAILED, *_PASSED])
+def test_the_newest_run_rule_is_unchanged_for_every_older_conclusion(older: str) -> None:
+    """取り消しの規則（#214）といちばん新しい 1 本を見る規則は変えない: 古い実行の結論が何で
+    あっても、いちばん新しい 1 本が合格なら合格、落ちなら落ち。"""
+    passed = [_ledger("2026-11-25T10:35:35Z", older), _ledger("2026-11-25T10:35:42Z", "SUCCESS")]
+    assert checks_from_rollup(passed) is Checks.PASS
+    failed = [_ledger("2026-11-25T10:35:35Z", older), _ledger("2026-11-25T10:35:42Z", "CANCELLED")]
+    assert checks_from_rollup(failed) is Checks.FAIL
+
+
+@pytest.mark.parametrize(
+    ("conclusion", "status"),
+    [*((c, "COMPLETED") for c in [*_PASSED, *_FAILED]), ("", "QUEUED"), ("", "IN_PROGRESS")],
+)
+def test_the_ci_failed_reading_and_the_merge_reading_split_conclusions_alike(
+    conclusion: str, status: str
+) -> None:
+    """実行 1 本のとき、`CI_FAILED` の読みと merge の読みは同じ結論を同じ側に分ける。"""
+    rollup = [
+        _ci("2026-11-25T10:35:36Z", conclusion, status=status),
+        _ledger("2026-11-25T10:35:42Z", "SUCCESS"),
+    ]
+    expected = {
+        Checks.PASS: RequiredCheck.READY,
+        Checks.FAIL: RequiredCheck.FAILED,
+        Checks.PENDING: RequiredCheck.PENDING,
+    }
+    assert dict(required_checks_from_rollup(rollup))[CI] is expected[checks_from_rollup(rollup)]
+
+
+def _rerun_world(
+    monkeypatch: pytest.MonkeyPatch, runs: list[dict[str, object]], *, refuse: bool = False
+) -> list[list[str]]:
+    reruns: list[list[str]] = []
+
+    def fake_gh(self: GhGitHub, *args: str, stdin: bytes | None = None) -> str:
+        if args[:2] == ("pr", "view"):
+            return json.dumps({"headRefName": "runner/prereg-h-20261120-card-v1"})
+        assert args[:2] == ("run", "list")
+        return json.dumps(runs)
+
+    def fake_run(
+        args: list[str], *, cwd: Path | None = None, **_: object
+    ) -> subprocess.CompletedProcess[bytes]:
+        reruns.append(list(args))
+        return subprocess.CompletedProcess(args, 1 if refuse else 0, b"", b"refused")
+
+    monkeypatch.setattr(GhGitHub, "_gh", fake_gh)
+    monkeypatch.setattr(adapters, "_run", fake_run)
+    return reruns
+
+
+def test_rerun_covers_every_finished_run_that_is_not_passed_or_cancelled(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    conclusions = [
+        "success",
+        "neutral",
+        "skipped",
+        "cancelled",
+        "",  # まだ走っている
+        "failure",
+        "timed_out",
+        "startup_failure",
+        "action_required",
+        "stale",
+    ]
+    runs: list[dict[str, object]] = [
+        {"databaseId": 100 + index, "conclusion": conclusion}
+        for index, conclusion in enumerate(conclusions)
+    ]
+    reruns = _rerun_world(monkeypatch, runs)
+    GhGitHub(tmp_path).rerun_checks(210)
+    assert reruns == [
+        ["gh", "run", "rerun", str(number), "--failed"] for number in (105, 106, 107, 108, 109)
+    ]
+
+
+def test_a_refused_rerun_is_not_a_tool_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runs: list[dict[str, object]] = [
+        {"databaseId": 1, "conclusion": "action_required"},
+        {"databaseId": 2, "conclusion": "failure"},
+    ]
+    reruns = _rerun_world(monkeypatch, runs, refuse=True)
+    GhGitHub(tmp_path).rerun_checks(210)  # 例外にしない（次の歩の読みで決まる）
+    assert [args[3] for args in reruns] == ["1", "2"]
 
 
 def test_pr_status_reads_the_newest_run_of_each_check(
