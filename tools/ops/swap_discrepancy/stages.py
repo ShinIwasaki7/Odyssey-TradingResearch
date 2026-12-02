@@ -54,6 +54,7 @@ __all__ = [
     "measure_stage",
     "receive_tfx",
     "snapshot_prices_for",
+    "tfx_value",
     "trading_day_end_times",
     "unreadable_lines",
     "value_shape",
@@ -76,7 +77,11 @@ USER_AGENT: Final = "odyssey-swap-discrepancy-tool/1"
 _JST: Final = ZoneInfo("Asia/Tokyo")
 _HEX64: Final = re.compile(r"[0-9a-f]{64}")
 _FETCH_DATE: Final = re.compile(r"\d{4}-\d{2}-\d{2}")
-_DECIMAL_TEXT: Final = re.compile(r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)")
+#: 十進数として読む値の形。数字は半角の 0〜9 だけ（全角の数字などは読まない。PR の仮置き）。
+_DECIMAL_TEXT: Final = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)")
+#: くりっく 365 の値の桁区切りの正しい形: 1〜3 桁 +（コンマ + 3 桁）のくり返し、符号と小数部分も
+#: 許す（控えの第75節）。コンマは半角だけ。
+_GROUPED_TEXT: Final = re.compile(r"[+-]?[0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]*)?")
 _MISSING_VALUES: Final = frozenset({"", "NaN", "nan", "NA"})
 _BOM: Final = b"\xef\xbb\xbf"
 #: 読めない値の「形」の最大の長さ（字。超えた分は切る）と、画面に出す行・形の種類の上限
@@ -656,6 +661,19 @@ def _decimal(text: str) -> Decimal | None:
     return Decimal(text) if _DECIMAL_TEXT.fullmatch(text) else None
 
 
+def tfx_value(text: str) -> tuple[Decimal | None, bool]:
+    """くりっく 365 の値を十進数として読む（読めなければ `None`）。2 つ目は桁区切りのコンマを
+    取り除いて読んだか（控えの第75節）。
+
+    中の半角の空白は今までどおり取り除く。コンマは「1〜3 桁 +（,3 桁）のくり返し」の正しい形の
+    ときだけ取り除き、崩れた形（`1,23`・`12,3456`・`,123` など）は読まない。
+    """
+    compact = text.replace(" ", "")
+    if _GROUPED_TEXT.fullmatch(compact):
+        return _decimal(compact.replace(",", "")), True
+    return _decimal(compact), False
+
+
 def _decimal_text(value: Decimal) -> str:
     return "0" if value.is_zero() else format(value.normalize(), "f")
 
@@ -763,6 +781,7 @@ def _check_tfx(
     """
     failures: Counter[str] = Counter()
     missing_values: Counter[str] = Counter()
+    grouped_rows: Counter[str] = Counter()
     rows: list[tuple[str, str, str]] = []
     seen: set[tuple[str, date]] = set()
     product_map = config.tfx.product_map
@@ -799,7 +818,7 @@ def _check_tfx(
             if row.value_text in _MISSING_VALUES:
                 missing_values[symbol] += 1
                 continue
-            value = _decimal(row.value_text.replace(" ", ""))
+            value, grouped = tfx_value(row.value_text)
             if value is None:
                 failures["VALUE_FORMAT"] += 1
                 if unreadable is not None:
@@ -807,6 +826,8 @@ def _check_tfx(
                     where = Path(name).name
                     unreadable.append(Unreadable(where, symbol, row.trade_date, shape, length))
                 continue
+            if grouped:
+                grouped_rows[symbol] += 1
             rows.append((row.trade_date.isoformat(), symbol, _decimal_text(value)))
     trading_days = {
         d.isoformat() for d in trading_day_end_times(calendar, config.input_start, config.input_end)
@@ -821,6 +842,8 @@ def _check_tfx(
         "failures": dict(sorted(failures.items())),
         "rows_used": len(rows),
         "missing_value_rows": dict(sorted(missing_values.items())),
+        # 桁区切りのコンマを取り除いて読んだ行の数（通貨ペアごと。控えの第75節）
+        "thousands_separator_rows": dict(sorted(grouped_rows.items())),
         "symbols_without_values": absent,
         "trading_days_without_value": {s: len(trading_days - present[s]) for s in config.symbols},
         "rows_on_non_trading_days": {s: len(present[s] - trading_days) for s in config.symbols},
