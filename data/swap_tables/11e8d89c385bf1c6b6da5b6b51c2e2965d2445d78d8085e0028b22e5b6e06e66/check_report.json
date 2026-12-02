@@ -1,0 +1,41 @@
+{
+  "base": {
+    "id": "4bcdcbb185fbbcf0ebeedd773e4b664c4e266473cfa8976b50a0c1181c2fbad8",
+    "research_part_digest": "568b2679cee1cb5dde66459fd793d5fbb2d8f92a70780ae9c74892e868d503fd"
+  },
+  "calendar": {
+    "id": "fx_ny17_oanda",
+    "version": 2
+  },
+  "checks": {
+    "1": "PASS",
+    "10": "PASS",
+    "2": "PASS",
+    "3": "PASS",
+    "7": "WARNING",
+    "9": "NO_WARNING"
+  },
+  "failed_checks": [],
+  "partitions": {
+    "files": 1216,
+    "rows": 12080
+  },
+  "quality_access_id": "358e8aad42957fa46c2553f4945cbe40",
+  "research_part_digest_unchanged": true,
+  "schema": "odyssey.swap_table.sealed_check_report.v1",
+  "sealed_source": {
+    "first_date": "2024-01-01",
+    "last_date": "2026-11-27",
+    "rows": 30400,
+    "sha256": "d413a2cf2c3b0a4d85b3ec36a75883490e291d684fc3528abd5a697240e06434"
+  },
+  "source": {
+    "fetch_date": "2026-12-01",
+    "sha256": "182123a673eca94493ac683bb72d04807e13c95fd4264dba5da0454b3cde1750"
+  },
+  "successor": {
+    "id": "11e8d89c385bf1c6b6da5b6b51c2e2965d2445d78d8085e0028b22e5b6e06e66",
+    "research_part_digest": "568b2679cee1cb5dde66459fd793d5fbb2d8f92a70780ae9c74892e868d503fd"
+  },
+  "verdict": "PASSED"
+}
