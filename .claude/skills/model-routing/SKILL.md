@@ -42,6 +42,48 @@ Sonnet は調査・分類・突き合わせまでで、実装には手を入れ�
 - 作業役のセッションは同時に 1 つまで（使用量の 5 時間の枠を守るため。D25 の仮置き 15）。利用上限で作業役が止まると、
   実行器が全体を止める（`USAGE_LIMIT`。D25 §4.6）。
 
+### 1.2 司令塔か人間が起動する作業役: カードの書き手（D30 §3.1、D30-1 (a)）
+
+人間が日本語で書いた戦略の文から、人間の口の仮説カード（書式の版 2。人間の文を項目 `request` にそのまま写す）を 1 枚書く役。
+**成績を読まない**（§1.1 の 3 つとは違う）。実行器は起動しない。
+
+| 役割 | 定義 | モデル | 起動する者 | やること |
+|---|---|---|---|---|
+| **カードの書き手** | `card-writer` | Opus | 司令塔か人間（実行器ではない） | 既存の部品だけでカードを `research/hypotheses/queue/` に 1 枚書き、カードの機械の検査（`check`）を当て、補ったこと・足りない部品・問いを返す |
+
+起動の手順（カードは PR になるので、カードの PR のための worktree の根で行う。CLAUDE.md の隔離）:
+
+1. 人間の文を、一字も変えずにリポジトリの外のファイル（例: scratchpad の `request.txt`。末尾は改行 1 つ）に保存する。worktree で `uv sync` を 1 回済ませる。
+2. 書き手を別プロセスで起動する（道具を `check` の 1 コマンドと `queue/` への書き込みに絞る。`<REQ>` は 1 のファイル、`<NOW>` はいまの UTC の時刻）:
+
+   ```
+   CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 CLAUDE_CODE_DISABLE_CLAUDE_MDS=1 \
+   claude -p "カードの書き手として、人間の文のファイル <REQ> からカードを書く。いまの UTC の時刻: <NOW>。" \
+     --agent card-writer --permission-mode dontAsk --output-format json --no-session-persistence \
+     --setting-sources project --strict-mcp-config --add-dir "$(dirname <REQ>)" \
+     --tools "Read,Glob,Grep,Write,Bash" \
+     --allowedTools "Read(./**),Edit(./research/hypotheses/queue/**),Bash(uv run python -m tools.ops.hypothesis_cards check:*)" \
+     --disallowedTools "Read(./runs/**),Read(./data/**),Read(./research/*.jsonl),Read(./research/loops/**),Read(./docs/data/**),Read(./docs/status/**)" \
+     --max-turns 60
+   ```
+
+   直しのときは、人間の直しの言葉を別のファイルに一字も変えずに保存し、起動の文に「直しの指示のファイル <FIX>、前のカード research/hypotheses/queue/<カード>.yaml」を足す（`request` は変わらない）。
+3. 結果の JSON の `result`（書き手の最後のメッセージ）を読む。「書けない」「問いがある」なら、その中身を人間に問う（カードは作られていない）。
+   「検査に通らない」「止まった」なら、書かれたカードのファイルを消し、理由を人間に伝える。
+4. 「カードを書いた」なら、まず `git status --porcelain research/hypotheses` の行が 1 つだけで、そのパスが、新しく書いたときは書き手が返したカード
+   （状態は新しいファイルの `??`）、直しのときは渡したカード（まだコミットしていなければ `??`、コミット済みなら ` M`）であることを確かめる
+   （違えば既存のカードを上書きしたので、コミット済みのカードは `git checkout` で戻して人間に伝える）。
+   次に、`request` が人間の文と一字も違わないことを機械で確かめ、読み戻しを作る:
+
+   ```
+   uv run python -c "import sys,yaml,pathlib; c=yaml.safe_load(pathlib.Path(sys.argv[1]).read_text(encoding='utf-8')); r=pathlib.Path(sys.argv[2]).read_text(encoding='utf-8'); sys.exit(0 if c['request'].rstrip('\n')==r.rstrip('\n') else 1)" research/hypotheses/queue/<カード>.yaml <REQ>
+   uv run python -m tools.cards.readback research/hypotheses/queue/<カード>.yaml --check
+   ```
+
+   1 つ目が終了コード 1 なら、カードを消して書き手を起動し直す（人間に出さない。2 回続けば止めて人間に伝える）。2 つ目は `runs/viewer/cards/<カード>.html` を書く（git 管理外）。
+5. 読み戻しの HTML と、書き手が返した「補ったこと」を人間に見せる（人間は YAML を読まない）。人間が「直す」と言えば 2 の直しに戻る。
+   「良い」と言えば、カード 1 ファイルだけを定型でない PR にする（本文に読み戻しの要約と補ったことの一覧。D30 §3.3）。人間の merge が確かめた印（D30 の仮置き 3）。
+
 ## 2. 振り分けの判定表
 
 | 作業の例 | モデル |
@@ -56,6 +98,7 @@ Sonnet は調査・分類・突き合わせまでで、実装には手を入れ�
 | 設計文書の未決定事項を洗い出し、選択肢と推奨を作る | Opus（人間に出す質問は司令塔が整形） |
 | 人間に質問する、作業役を起動する、全体の順序を決める | Fable（司令塔のみ） |
 | 実行器の一巡の中の仮説の発想・原因分析・説明の確かめ（段 5・段 7・段 8 と発想役） | 実行器が起動する（§1.1。司令塔は起動しない） |
+| 人間の日本語の戦略の文から人間の口のカードを書く | カードの書き手（Opus。§1.2 の手順で司令塔か人間が起動する） |
 
 ## 3. 司令塔を軽く保つ規律
 
@@ -72,7 +115,7 @@ Sonnet は調査・分類・突き合わせまでで、実装には手を入れ�
 7. **人間への質問はまとめて1回**。作業役が返した「要決定」を司令塔が集約し、選択肢は3つ以内・推奨を先頭に置く。
 8. **司令塔は実行器の一巡の中に関わらない**（D25 §2.2）。一巡の段（取り出し〜審査の入口・関所 1 の後の最終検証）は実行器が進め、
    止まったときの問い（関所 2）は実行器が GitHub の issue に書き、人間が番号で答える（決定 181）。司令塔は実行器の issue に答えない・
-   §1.1 の作業役を起動しない・成績を読まない。司令塔が起動するのは、今のまま設計文書と実装の PR の作業役だけ。
+   §1.1 の作業役を起動しない・成績を読まない。司令塔が起動するのは、今のまま設計文書と実装の PR の作業役と、§1.2 のカードの書き手だけ。
 
 ## 4. 作業役の報告様式（300語以内）
 
