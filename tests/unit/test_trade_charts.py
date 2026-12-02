@@ -1,4 +1,4 @@
-"""トレードの図（tools/viewer/trade_charts.py）のテスト。D30 §9 の T1〜T10。
+"""トレードの図（tools/viewer/trade_charts.py）のテスト。D30 §9 の T1〜T15・U4〜U6。
 
 材料はすべて手書きの人工データ（実データ・本物の成績・2024 年以降の値には触れない。D30 の
 仮置き 15）。足は手書きの 1 時間足、記録は次の形で作る。
@@ -19,6 +19,8 @@ import hashlib
 import html
 import json
 import re
+import shutil
+import subprocess
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -85,6 +87,7 @@ from odyssey_fx.strategy.records.records import Observation, OutputRecord
 from tests.fixtures.hypothesis_cards import card_bytes, card_data
 from tools.cards import readback
 from tools.ops.hypothesis_cards.generate import header_line
+from tools.viewer import research_viewer as rv
 from tools.viewer import trade_charts as tc
 
 NAME = "synthetic_cross"
@@ -1109,7 +1112,8 @@ def test_chart_page_links_back_to_the_viewer_at_top_and_bottom(tmp_path: Path) -
     ws.write_trades(DEFAULT_TRADES)
     _, page = build(ws)
     link = (
-        f"<nav class='back'><a href='{BACK_TO_VIEWER}' target='_top'>← 研究の画面へ戻る</a></nav>"
+        f"<nav class='back'><a href='{BACK_TO_VIEWER}' target='_top' data-back>"
+        "← 研究の画面へ戻る</a></nav>"
     )
     assert page.count(link) == 2
     assert f"<body>\n{link}\n<h1>" in page  # 上
@@ -1117,6 +1121,52 @@ def test_chart_page_links_back_to_the_viewer_at_top_and_bottom(tmp_path: Path) -
     # リンクの行き先は、図のページのフォルダから見て研究の画面の既定の置き場に当たる。
     target = (ws.chart.parent / BACK_TO_VIEWER.split("#", 1)[0]).resolve()
     assert target == (tmp_path / "runs" / "viewer" / "index.html").resolve()
+
+
+def _page_script(page: str) -> str:
+    scripts: list[str] = re.findall(r"<script>(.*?)</script>", page, re.S)
+    assert len(scripts) == 1, "スクリプトは戻るためのもの 1 つだけ"
+    return scripts[0]
+
+
+def test_u5_back_link_closes_a_new_window_like_the_readback_page(tmp_path: Path) -> None:
+    """受入テスト U5（D30 の仮置き 37）: 別窓ではタブを閉じ、閉じられなければ研究の画面へ移る。
+
+    スクリプトは読み戻しのページ（実装 PR 8）と同じもの。外部へ通信しない。
+    """
+    ws = workspace(tmp_path)
+    ws.write_records()
+    ws.write_trades(DEFAULT_TRADES)
+    _, page = build(ws)
+    script = _page_script(page)
+
+    def code(text: str) -> list[str]:
+        return [line for line in text.strip().splitlines() if not line.startswith("//")]
+
+    assert code(script) == code(_page_script(readback._PAGE))
+    assert "window.close()" in script and "window.history.length > 1" in script
+    assert "a[data-back]" in script and "window.top !== window.self" in script
+    for network in ("fetch", "XMLHttpRequest", "http:", "https:", "import(", "src="):
+        assert network not in script
+    # 図のページに外部への参照が無い（SVG の名前空間の宣言は通信ではないので図のページには無い）。
+    assert "http" not in page
+    # 同じ入力から同じバイト列（スクリプトを足しても保つ）。
+    _, again = build(ws)
+    assert page == again
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node が無い")
+def test_u5_back_script_parses(tmp_path: Path) -> None:
+    ws = workspace(tmp_path)
+    ws.write_records()
+    ws.write_trades(DEFAULT_TRADES)
+    _, page = build(ws)
+    path = tmp_path / "back.js"
+    path.write_text(_page_script(page), encoding="utf-8")
+    node = shutil.which("node")
+    assert node is not None
+    result = subprocess.run([node, "--check", str(path)], capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
 
 
 def test_back_link_follows_the_output_place(tmp_path: Path) -> None:
@@ -1784,3 +1834,284 @@ def test_layer_order_lines_then_candles_then_levels_then_marks(tmp_path: Path) -
         assert price_lines and candles and levels and marks
         assert max(price_lines) < min(candles)  # 指標の線はローソク足の下
         assert max(candles) < min(levels) and max(levels) < min(marks)  # 矢印と印が最も上
+
+
+# --- 縮小の図のファイル（受入テスト U4。D30-11 (a)、仮置き 41。D30 実装 PR 9） ---------------
+
+_STANDALONE_OPEN = re.compile(
+    r"^<svg xmlns='http://www\.w3\.org/2000/svg' width='\d+' height='\d+' "
+)
+
+
+def thumbnail(ws: Workspace, kind: str) -> Path:
+    return ws.chart.parent / f"{kind}.svg"
+
+
+def bare_svg(text: str) -> str:
+    """縮小の図から、単体のファイルにするために足したもの（名前空間・大きさ・CSS）を除く。"""
+    opened = _STANDALONE_OPEN.sub("<svg ", text, count=1)
+    return re.sub(r"<style>.*?</style>", "", opened, count=1, flags=re.S).rstrip("\n")
+
+
+def page_svg(page: str, kind: str) -> str:
+    match = re.search(r"<svg.*?</svg>", scene_html(page, kind), re.S)
+    assert match, f"場面 {kind} に図が無い"
+    return match.group(0)
+
+
+def test_u4_thumbnails_are_the_same_pictures_as_the_page(tmp_path: Path) -> None:
+    ws = workspace(tmp_path)
+    ws.write_records()
+    ws.write_trades(DEFAULT_TRADES)
+    result, page = build(ws)
+    assert result.code == tc.EXIT_OK and result.scenes == 2
+    for kind in ("win", "loss"):
+        text = thumbnail(ws, kind).read_text(encoding="utf-8")
+        # 単体の SVG として読める（研究の画面が <img> で載せる）。
+        root = ElementTree.fromstring(text)
+        assert root.tag == "{http://www.w3.org/2000/svg}svg"
+        # 絵は図のページの同じ場面と同じ: 開きのタグの名前空間と大きさ、中の CSS を除けば一致する。
+        assert _STANDALONE_OPEN.match(text)
+        width, height = root.get("width"), root.get("height")
+        assert root.get("viewBox") == f"0 0 {width} {height}"
+        assert bare_svg(text) == page_svg(page, kind)
+        # 色と線の太さはファイルの中に持つ（明るい配色と暗い配色。図のページと同じ規則）。
+        style = re.search(r"<style><!\[CDATA\[(.*?)\]\]></style>", text, re.S)
+        assert style and tc._COLORS in style.group(1) and tc._SVG_CSS in style.group(1)
+        assert tc._COLORS in tc._PAGE and tc._SVG_CSS in tc._PAGE
+        assert "prefers-color-scheme: dark" in style.group(1)
+        # 外のものを読まない（スクリプト・外部の参照が無い。矢じりは中の印 `url(#…)`）。
+        for forbidden in ("<script", "href", "<image", "@import", "https:"):
+            assert forbidden not in text
+        assert text.count("http://") == 1  # 名前空間の宣言だけ
+        # 金額は縮小の図にも出ない。
+        for secret in SECRET_PROFITS:
+            assert secret not in text
+
+
+def test_u4_thumbnails_keep_candles_strong_and_indicator_lines_faint(tmp_path: Path) -> None:
+    """人間の好み（D30 §5.4 の 10）は縮小の図でも同じ: 重ね順と、線の薄さの規則を中に持つ。"""
+    ws = workspace(tmp_path)
+    ws.write_records()
+    ws.write_trades(DEFAULT_TRADES)
+    build(ws)
+    text = thumbnail(ws, "win").read_text(encoding="utf-8")
+    for rule in (
+        "svg .line { fill: none; stroke-width: 1.1; stroke-opacity: 0.75; }",
+        "svg .candle line { stroke-width: 1.4; stroke-opacity: 1; }",
+        "svg .candle rect { stroke-width: 1; stroke-opacity: 1; fill-opacity: 1; }",
+    ):
+        assert rule in text
+    lines = [m.start() for m in re.finditer(r"<polyline class='line ", text)]
+    candles = [m.start() for m in re.finditer(r"<g class='candle ", text)]
+    marks = [m.start() for m in re.finditer(r"<g class='mark ", text)]
+    assert lines and candles and marks
+    assert max(lines) < min(candles) and max(candles) < min(marks)
+
+
+@pytest.mark.parametrize(
+    ("specs", "written"),
+    [
+        (DEFAULT_TRADES[3:6], {"loss"}),
+        (DEFAULT_TRADES[:3], {"win"}),
+        ((DEFAULT_TRADES[6],), set()),
+        ((), set()),
+    ],
+)
+def test_u4_only_drawn_scenes_have_files_and_old_ones_are_removed(
+    tmp_path: Path, specs: Sequence[TradeSpec], written: set[str]
+) -> None:
+    ws = workspace(tmp_path)
+    ws.write_records()
+    ws.write_trades(DEFAULT_TRADES)
+    build(ws)
+    assert thumbnail(ws, "win").is_file() and thumbnail(ws, "loss").is_file()
+    # 同じ版の図を作り直したら、場面の無い方の古いファイルが残らない。
+    ws.write_trades(specs)
+    result, page = build(ws)
+    assert result.code == tc.EXIT_OK
+    assert {kind for kind in ("win", "loss") if thumbnail(ws, kind).exists()} == written
+    for kind in written:
+        assert bare_svg(thumbnail(ws, kind).read_text(encoding="utf-8")) == page_svg(page, kind)
+
+
+@pytest.mark.parametrize("svg", ["", "<svg class='chart'>", "<g>x</g>", "<svg viewBox='a'>x</svg>"])
+def test_u4_unreadable_scene_svg_gives_no_thumbnail_instead_of_failing(svg: str) -> None:
+    """縮小の図を作れない形なら縮小の図だけを諦める（図のページ全体を落とさない）。"""
+    assert tc.standalone_svg(svg) is None
+
+
+def test_u4_scene_without_a_drawn_chart_has_no_file(tmp_path: Path) -> None:
+    """Entry と Exit の足が選定区間の足に無い場面は図を描かないので、縮小の図も書かない。"""
+    ws = workspace(tmp_path, run_start=100, run_end=400)
+    ws.write_records()
+    ws.write_trades(
+        (
+            TradeSpec(1, "WIN", "7777.25", 40, 41, 50),
+            TradeSpec(2, "LOSS", "-3333.25", 250, 251, 255),
+        )
+    )
+    thumbnail(ws, "win").parent.mkdir(parents=True, exist_ok=True)
+    thumbnail(ws, "win").write_text("前に作った縮小の図", encoding="utf-8")
+    _, page = build(ws)
+    assert "Entry か Exit の足が選定区間の足の中に無いので、図を描かない。" in scene_html(
+        page, "win"
+    )
+    assert not thumbnail(ws, "win").exists()
+    assert thumbnail(ws, "loss").is_file()
+
+
+def test_u4_no_selected_trial_removes_old_thumbnails(tmp_path: Path) -> None:
+    ws = workspace(tmp_path, selected=None)
+    ws.write_records()
+    charts = ws.chart.parent
+    charts.mkdir(parents=True, exist_ok=True)
+    for kind in ("win", "loss"):
+        (charts / f"{kind}.svg").write_text("前の図", encoding="utf-8")
+    result, page = build(ws)
+    assert result.code == tc.EXIT_OK and "選ばれた試行が無いので図が無い" in page
+    assert not thumbnail(ws, "win").exists() and not thumbnail(ws, "loss").exists()
+
+
+def test_u4_writing_nothing_leaves_the_thumbnails_alone(tmp_path: Path) -> None:
+    """何も書かない結末（2024 年にかかる・run のフォルダが無い）は縮小の図にも触れない。"""
+    ws = workspace(tmp_path)
+    ws.write_records(run_end_time=datetime(2024, 1, 1, 0, 1, tzinfo=UTC))
+    ws.write_trades(DEFAULT_TRADES)
+    charts = ws.chart.parent
+    for kind in ("win", "loss"):
+        (charts / f"{kind}.svg").parent.mkdir(parents=True, exist_ok=True)
+        (charts / f"{kind}.svg").write_text(f"前の {kind}", encoding="utf-8")
+    result, _ = build(ws)
+    assert result.code == tc.EXIT_SEALED
+    for path in sorted(ws.run_dir.rglob("*"), reverse=True):
+        path.unlink() if path.is_file() else path.rmdir()
+    ws.run_dir.rmdir()
+    result, _ = build(ws)
+    assert result.code == tc.EXIT_OK and result.written is None
+    for kind in ("win", "loss"):
+        assert (charts / f"{kind}.svg").read_text(encoding="utf-8") == f"前の {kind}"
+
+
+def test_u4_partial_page_name_gives_partial_thumbnail_names(tmp_path: Path) -> None:
+    """run の直後の段が渡す書きかけの名前（`index.html.tmp`）なら、縮小の図も書きかけの名前。"""
+    ws = workspace(tmp_path)
+    ws.write_records()
+    ws.write_trades(DEFAULT_TRADES[:3])
+    charts = ws.chart.parent
+    charts.mkdir(parents=True, exist_ok=True)
+    (charts / "loss.svg").write_text("前の負け", encoding="utf-8")
+    (charts / "loss.svg.tmp").write_text("前の書きかけ", encoding="utf-8")
+    partial = charts / "index.html.tmp"
+    result = tc.build(ws.root, ws.name, VERSION, FakeBars(ws.bars), partial, repo_root=ws.root)
+    assert result.code == tc.EXIT_OK
+    assert sorted(path.name for path in charts.iterdir()) == [
+        "index.html.tmp",
+        "loss.svg",
+        "win.svg.tmp",
+    ]
+    # 書きかけの名前のときは、置き換え（と古い場面の始末）は段の側が行う。
+    assert (charts / "loss.svg").read_text(encoding="utf-8") == "前の負け"
+    assert tc.thumbnail_path(partial, "WIN") == charts / "win.svg.tmp"
+    assert tc.thumbnail_path(ws.chart, "LOSS") == charts / "loss.svg"
+
+
+def test_u4_the_viewer_shows_the_thumbnails_the_tool_wrote(tmp_path: Path) -> None:
+    """図の道具が書いたファイルを、研究の画面がそのままの名前で見つけ、ページの場面へつなぐ。"""
+    ws = workspace(tmp_path, experiment_text=f"schema_version: 2\nid: {NAME}\nversion: {VERSION}\n")
+    ws.write_records()
+    ws.write_trades(DEFAULT_TRADES)
+    _, page = build(ws)
+    view = next(
+        version
+        for experiment in rv.collect(ws.root, ws.root)
+        for version in experiment.versions
+        if version.name == NAME
+    )
+    assert view.charts_file == ws.chart
+    assert list(view.chart_thumbs) == [
+        ("win", thumbnail(ws, "win")),
+        ("loss", thumbnail(ws, "loss")),
+    ]
+    chapter = rv.charts_html(view)
+    for kind in ("win", "loss"):
+        assert f"index.html#{kind}'" in chapter and f"charts/{kind}.svg'" in chapter
+        assert f"<section class='scene' id='{kind}'>" in page  # 押した先の場面がある
+    assert [kind for kind, _ in rv.CHART_SCENES] == list(tc.SCENE_FILES.values())
+
+
+# --- 図のページの順（受入テスト U6。D30 の仮置き 40。D30 実装 PR 9） --------------------------
+
+
+def _positions(page: str, *needles: str) -> list[int]:
+    found = [page.find(needle) for needle in needles]
+    assert all(index >= 0 for index in found), dict(zip(needles, found, strict=True))
+    return found
+
+
+def test_u6_page_order_is_rule_win_loss_then_about(tmp_path: Path) -> None:
+    ws = workspace(tmp_path)
+    ws.write_records()
+    ws.write_trades(DEFAULT_TRADES)
+    _, page = build(ws)
+    order = _positions(
+        page,
+        "<h1>",
+        "<section class='strategy-rule'>",
+        "<section class='scene' id='win'>",
+        "<section class='scene' id='loss'>",
+        "<details class='about' id='about'><summary>この図について</summary>",
+    )
+    assert order == sorted(order)
+    # 前置き（組・fold・試行・run・時間足）は閉じた「この図について」の中だけ。
+    about = page[order[-1] :]
+    assert "標準の組・最後の fold（fold 1）で選ばれた試行 1 の" in about
+    assert page.count("標準の組・最後の fold") == 1
+    assert "<details class='about' id='about' open" not in page
+    # 「この図について」の後は下の戻るリンクだけ。
+    assert re.search(r"</details>\n<nav class='back'>[^\n]*</nav>\n</body>", page)
+    # 図に出していない指標が無ければ、案内の行も欄も無い。
+    assert tc.NOT_DRAWN_NOTE not in page and "<section class='not-drawn'>" not in page
+
+
+def test_u6_not_drawn_indicators_are_announced_under_the_rule(tmp_path: Path) -> None:
+    strategy = STRATEGY.replace(
+        "roles:\n",
+        """  - instance_id: "mystery"
+    component: "mystery_feature"
+    component_version: 1
+    triggers:
+      - {name: "h1", when: "bar_close", series: "USDJPY/1h/bid"}
+roles:
+""",
+    )
+    ws = workspace(tmp_path, strategy=strategy)
+    ws.write_records()
+    ws.write_trades(DEFAULT_TRADES)
+    _, page = build(ws)
+    note = f"<p class='not-drawn-note'>{html.escape(tc.NOT_DRAWN_NOTE)}</p></section>"
+    assert rule_section(page).endswith(note)
+    order = _positions(
+        page,
+        "<section class='strategy-rule'>",
+        "<section class='scene' id='loss'>",
+        "<details class='about' id='about'>",
+        "<section class='not-drawn'>",
+    )
+    assert order == sorted(order)
+    assert page.count("mystery（mystery_feature 版 1）: 部品のカタログに無い") == 1
+
+
+def test_u6_missing_outcome_is_stated_between_the_rule_and_the_scenes(tmp_path: Path) -> None:
+    ws = workspace(tmp_path)
+    ws.write_records()
+    ws.write_trades(DEFAULT_TRADES[3:6])
+    _, page = build(ws)
+    order = _positions(
+        page,
+        "<section class='strategy-rule'>",
+        "<p class='missing'>勝ちの取引が無い。</p>",
+        "<section class='scene' id='loss'>",
+        "<details class='about' id='about'>",
+    )
+    assert order == sorted(order)

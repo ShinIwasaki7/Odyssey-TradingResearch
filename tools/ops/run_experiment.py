@@ -20,7 +20,8 @@
 5. ``exit_code.txt`` と ``finished_at_utc.txt``（開始と同じ ISO 8601 の形。仮置き 20）を書く。
 6. run の終了コードが 0 なら、その版のトレードの図を作る（D30 §5.5、D30-7 (a)。D30 実装 PR 7）。
    図の道具（``tools.viewer.trade_charts``）を別のプロセスで呼び、書くのは版のディレクトリの
-   ``charts/`` の下だけ（``index.html`` と、段の記録 ``charts_exit_code.txt``・``charts.log``）。
+   ``charts/`` の下だけ（``index.html`` と縮小の図 ``win.svg``・``loss.svg``（D30 実装 PR 9）、
+   段の記録 ``charts_exit_code.txt``・``charts.log``）。
    図の段の失敗・時間切れは記録に残すだけで、run の終了コードと ``exit_code.txt`` を変えない。
    run の終了コードが 0 でなければ図の段を呼ばない（``charts/`` も作らない）。
 7. run の終了コードによらず研究の画面を作り直してブラウザで開き、結果を
@@ -77,9 +78,15 @@ DEFAULT_VARIANT_MODE = "parallel"
 #: 図の段（手順 6）の置き場（版のディレクトリの下。D30 §5.5）と、そこに書くファイルの名前。
 CHARTS_DIR = "charts"
 CHARTS_PAGE = "index.html"
+#: 書きかけの名前の印。図の道具は、ページを書きかけの名前で渡されると縮小の図も書きかけの
+#: 名前で書く（`tools.viewer.trade_charts` の `thumbnail_path`）。
+PARTIAL_SUFFIX = ".tmp"
 #: 図の道具の書きかけ。終了コード 0 で書き終えたときだけ `index.html` に置き換える（途中で
 #: 止まった書きかけが、前に作った図を壊さないように）。
-CHARTS_PARTIAL = "index.html.tmp"
+CHARTS_PARTIAL = CHARTS_PAGE + PARTIAL_SUFFIX
+#: 縮小の図（D30-11 (a)、D30 の仮置き 41。研究の画面が画像として載せる）。図のページと同じく
+#: 書きかけ（`win.svg.tmp`）から置き換える。
+CHARTS_THUMBNAILS = ("win.svg", "loss.svg")
 CHARTS_EXIT_CODE = "charts_exit_code.txt"
 CHARTS_LOG = "charts.log"
 #: 図の段の時間の上限（秒）。止まった図の道具が研究の画面の作り直し（手順 7）を待たせ続けない
@@ -374,10 +381,13 @@ def refresh_charts(plan: Plan, run_code: int) -> int | None:
     """手順 6: その版のトレードの図を作る（D30 §5.5、D30-7 (a)）。例外にしない（run の扱いを
     変えない）。
 
-    書くのは `<版のディレクトリ>/charts/` の下だけ。図の道具の書きかけ（`index.html.tmp`）は、
-    終了コード 0 で書き終えたときだけ `index.html` に置き換え、それ以外では消す（前に作った図を
-    壊さない）。終了コードと標準出力・標準エラー（道具は置き場と場面の件数・誤りの種類だけを
-    出す）を `charts_exit_code.txt`・`charts.log` に残す。
+    書くのは `<版のディレクトリ>/charts/` の下だけ。図の道具の書きかけ（`index.html.tmp` と、
+    縮小の図の `win.svg.tmp`・`loss.svg.tmp`）は、終了コード 0 でページを書き終えたときだけ
+    置き換え、それ以外では消す（前に作った図を壊さない）。置き換えるときは縮小の図を先にし、
+    書きかけの無い場面の縮小の図は消す（新しい図にその場面が無い。古い場面を研究の画面に
+    残さない）。道具が 0 で終わってページを書かなかった（run のフォルダが無い）ときは、前の
+    図も縮小の図もそのまま。終了コードと標準出力・標準エラー（道具は置き場と場面の件数・誤りの
+    種類だけを出す）を `charts_exit_code.txt`・`charts.log` に残す。
 
     run の終了コードが 0 でなければ呼ばない（`None` を返す。`charts/` も作らない）: 途中で
     止まった run・同じ版の別の実行が走っている拒否（終了コード 10）の版から図を作らないため。
@@ -387,21 +397,40 @@ def refresh_charts(plan: Plan, run_code: int) -> int | None:
         return None
     directory = plan.version_dir / CHARTS_DIR
     partial = directory / CHARTS_PARTIAL
+    partials = [directory / (name + PARTIAL_SUFFIX) for name in CHARTS_THUMBNAILS] + [partial]
     try:
         directory.mkdir(exist_ok=True)
-        partial.unlink(missing_ok=True)
+        for path in partials:
+            path.unlink(missing_ok=True)
         code, stdout, stderr = _run_charts_tool(plan, partial)
         placed = ""
         if code == 0 and partial.is_file():
+            steps: list[str] = []
+            for name in CHARTS_THUMBNAILS:
+                thumb = directory / (name + PARTIAL_SUFFIX)
+                if thumb.is_file():
+                    thumb.replace(directory / name)
+                    steps.append(f"{name}{PARTIAL_SUFFIX} を {name} に置いた")
+                elif (directory / name).exists():
+                    (directory / name).unlink()
+                    steps.append(f"{name} を消した（新しい図にその場面が無い）")
             partial.replace(directory / CHARTS_PAGE)
-            placed = f"[wrapper]\n{CHARTS_PARTIAL} を {CHARTS_PAGE} に置いた\n"
-        partial.unlink(missing_ok=True)
+            steps.append(f"{CHARTS_PARTIAL} を {CHARTS_PAGE} に置いた")
+            placed = "[wrapper]\n" + "".join(f"{step}\n" for step in steps)
+        for path in partials:
+            path.unlink(missing_ok=True)
         (directory / CHARTS_LOG).write_text(
             f"[stdout]\n{stdout}[stderr]\n{stderr}{placed}", encoding="utf-8"
         )
         (directory / CHARTS_EXIT_CODE).write_text(f"{code}\n", encoding="utf-8")
     except OSError as exc:
         # 記録も書けない（ディスクの不足など）: 包みの出力（launcher.log）にだけ残して先へ進む。
+        # 置き換えの途中で止まっても、書きかけは残さない（次の段の書きかけと混ざらないように）。
+        for path in partials:
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                pass
         print(f"トレードの図の段を記録できない: {type(exc).__name__}", flush=True)
         return EXIT_NOT_STARTED
     return code
