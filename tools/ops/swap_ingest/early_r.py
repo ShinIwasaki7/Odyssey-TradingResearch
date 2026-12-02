@@ -37,7 +37,7 @@ import re
 from collections import defaultdict
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal, localcontext
 from pathlib import Path
 from typing import Any, Final
@@ -47,6 +47,7 @@ from odyssey_fx.app.config.loader import ConfigError, load_yaml_mapping
 from odyssey_fx.common.canonical import digest
 from odyssey_fx.common.errors import KernelValueError
 from odyssey_fx.common.money import kernel_context
+from odyssey_fx.common.time import UtcTime
 from odyssey_fx.marketdata.adapters.swap_table_store import load_swap_table
 from odyssey_fx.marketdata.domain.swap_table import (
     EARLY_PERIOD_FIRST,
@@ -64,11 +65,14 @@ from odyssey_fx.marketdata.domain.swap_table import (
 )
 from tools.ops.swap_discrepancy.compute import RateSeries, annualized_percent, day_count, r_value
 from tools.ops.swap_discrepancy.config import Config, DiscrepancyConfigError, load_config
-from tools.ops.swap_discrepancy.prices import parse_snapshot_args
+from tools.ops.swap_discrepancy.prices import (
+    MinuteCloses,
+    parse_snapshot_args,
+    pick_close,
+    read_minute_closes,
+)
 from tools.ops.swap_discrepancy.stages import (
-    PricesFor,
     _load_input,
-    snapshot_prices_for,
     trading_day_end_times,
 )
 from tools.ops.swap_discrepancy.store import Layout as DiscrepancyLayout
@@ -82,6 +86,8 @@ __all__ = [
     "METHOD_R",
     "EarlyRConfig",
     "EarlyRConfigError",
+    "GAP_FILL_RULE",
+    "MinuteBarsFor",
     "early_r",
     "load_early_r_config",
 ]
@@ -110,6 +116,19 @@ _TOP_KEYS: Final = frozenset(
 _HEX64: Final = re.compile(r"[0-9a-f]{64}")
 _DISPLAY: Final = Decimal("0.0001")
 _HALF: Final = Decimal("0.5")
+#: R の行の穴を近い値で埋める規則（控えの第81節「近い値で埋める (Recommended)」。
+#: D29 仮置き 143〜145）。
+GAP_FILL_RULE: Final = "nearest_value_v1"
+#: 価格を前の取引日の値で埋めるとき、遡る取引日の数の上限（D29 仮置き 144）。
+PRICE_LOOKBACK_TRADING_DAYS: Final = 1
+#: 埋めた理由（検査の報告と注記に出す）。
+FILL_RATE_FIRST: Final = "rate_first_published"
+FILL_PRICE_SAME_DAY: Final = "price_same_trading_day_bar"
+FILL_PRICE_PREVIOUS_DAY: Final = "price_previous_trading_day"
+
+#: 通貨ペアの 1 分足（bid）の時刻と終値を返す関数（試験の差し替え口。
+#: 既定は承認済みの価格の版を読む）。
+MinuteBarsFor = Callable[[str], MinuteCloses]
 #: 期間ごとの表で、作り方を選ぶまで値の無い行の状態（`period_table()` の最初の行）。
 _UNSELECTED_STATUS: Final = "NO_VALUES_UNTIL_METHOD_SELECTED"
 
@@ -256,6 +275,94 @@ def _r(inputs: _Inputs, symbol: str, side: str, day: date, markup: Decimal) -> D
     )
 
 
+def _r_from(
+    inputs: _Inputs,
+    side: str,
+    day: date,
+    markup: Decimal,
+    price: Decimal,
+    base_rate: Decimal,
+    quote_rate: Decimal,
+) -> Decimal:
+    """与えた価格と金利での R の値（式は測定の道具のもの。埋めた値を使う R の行のため）。"""
+    return r_value(
+        side=side,
+        price=price,
+        base_rate=base_rate,
+        quote_rate=quote_rate,
+        days=day_count(day, inputs.measurement),
+        config=replace(inputs.measurement, markup_percent=markup),
+    )
+
+
+# --- R の行の穴を近い値で埋める（控えの第81節） ---------------------------------------
+# R の期間の行だけに使う。上乗せと当てはまりの計算には使わない。
+
+
+@dataclass(frozen=True, slots=True)
+class _Filled:
+    """R の期間の（通貨ペア, 日）の価格・金利と、埋めた理由（埋めなければ空）。"""
+
+    price: Decimal | None
+    base_rate: Decimal | None
+    quote_rate: Decimal | None
+    reasons: tuple[str, ...]
+
+
+def _rate_filled(series: RateSeries | None, day: date) -> tuple[Decimal | None, bool]:
+    """その日以前の最後の公表値。無ければ入力の中の最初の公表値（埋めた印つき）。"""
+    if series is None:
+        return None, False
+    value = series.on(day)
+    if value is not None:
+        return value, False
+    if series.rates:
+        return series.rates[0], True
+    return None, False
+
+
+def _early_prices(
+    bars: MinuteCloses,
+    symbol: str,
+    ends: Sequence[tuple[date, UtcTime]],
+    early_start: date,
+    window: timedelta,
+) -> tuple[dict[date, Decimal], dict[date, tuple[Decimal, str]]]:
+    """R の期間の価格（窓の中の値）と、窓の中に足の無い日の埋めた価格と理由。
+
+    `ends` は R の期間とその前の取引日の終わり（昇順）。埋め方（D29 仮置き 143・144）:
+    1. その取引日の中（前の取引日の終わりより後に始まる足）で、NY17 時までに終わった最後の足の終値。
+    2. それも無ければ、前の取引日（`PRICE_LOOKBACK_TRADING_DAYS` 日まで）の価格（窓の中の値か 1）。
+    """
+    standard: dict[date, Decimal] = {}
+    same_day: dict[date, Decimal] = {}
+    for index, (day, end) in enumerate(ends):
+        price = pick_close(bars, end, window)
+        if price is not None:
+            standard[day] = price
+        if index > 0:
+            span = end.value - ends[index - 1][1].value
+            later = pick_close(bars, end, span)
+            if later is not None:
+                same_day[day] = later
+    filled: dict[date, tuple[Decimal, str]] = {}
+    for index, (day, _end) in enumerate(ends):
+        if day < early_start or day in standard:
+            continue
+        if day in same_day:
+            filled[day] = (same_day[day], FILL_PRICE_SAME_DAY)
+            continue
+        for back in range(1, PRICE_LOOKBACK_TRADING_DAYS + 1):
+            if index - back < 0:
+                break
+            previous = ends[index - back][0]
+            value = standard.get(previous, same_day.get(previous))
+            if value is not None:
+                filled[day] = (value, FILL_PRICE_PREVIOUS_DAY)
+                break
+    return {d: p for d, p in standard.items() if d >= early_start}, filled
+
+
 def _sign(value: Decimal) -> int:
     return (value > 0) - (value < 0)
 
@@ -357,6 +464,7 @@ def _check_report(
     fit: Sequence[Mapping[str, Any]] = (),
     check7: Sequence[Mapping[str, Any]] = (),
     check9: Sequence[Mapping[str, Any]] = (),
+    filled: Sequence[Mapping[str, Any]] = (),
     rows: int | None = None,
     first_date: str | None = None,
     last_date: str | None = None,
@@ -381,6 +489,13 @@ def _check_report(
             for (symbol, side), value in sorted((markups or {}).items())
         ],
         "fit_after_markup": list(fit),
+        "gap_fill": {
+            "rule": GAP_FILL_RULE,
+            "price_lookback_trading_days": PRICE_LOOKBACK_TRADING_DAYS,
+            "filled": len(filled),
+            "by_reason": _reason_counts(filled),
+            "items": list(filled),
+        },
         "check7_warnings": list(check7),
         "check9_warnings": list(check9),
         "notes": [
@@ -392,9 +507,22 @@ def _check_report(
             "（仮置き 126【決定】）。",
             "ユーロ/円の買いは、測定で符号の一致率が低かった（0.03・0.37）。値は変えず注記だけ"
             "（仮置き 129【決定】）。上の「上乗せを引いた後」の符号の一致率で確かめる。",
+            "R の期間で価格か金利の無い（通貨ペア, 日）は近い値で埋めた（控えの第81節）。金利は"
+            "その日以前の最後の公表値（無ければ入力の中の最初の公表値）、価格はその取引日の NY17 時"
+            "までの最後の 1 分足（15 分の窓の外でもよい）、無ければ前の取引日の値。"
+            "埋めた件数と理由は"
+            "gap_fill。埋めた行も仮定付き。上乗せと当てはまりの計算には埋めた値を使わない。",
             "日ごとの値・価格・金利はこの報告に入れていない。2024 年以降の値は入っていない。",
         ],
     }
+
+
+def _reason_counts(filled: Sequence[Mapping[str, Any]]) -> dict[str, int]:
+    counts: dict[str, int] = defaultdict(int)
+    for item in filled:
+        for reason in item["reasons"]:
+            counts[reason] += 1
+    return dict(sorted(counts.items()))
 
 
 def _html(report: Mapping[str, Any]) -> str:
@@ -425,6 +553,13 @@ def _html(report: Mapping[str, Any]) -> str:
         table("検査", checks),
         table("R の行", [report["r_rows"]]),
         table("作れなかった日", report["not_made"]),
+        table(
+            "近い値で埋めた（通貨ペア, 日）（控えの第81節）",
+            [
+                {"date": i["date"], "symbol": i["symbol"], "reasons": " / ".join(i["reasons"])}
+                for i in report["gap_fill"]["items"]
+            ],
+        ),
         table("上乗せを計算できなかった組", report["markup_unavailable"]),
         table("上乗せ（年率 %）", report["markup_annual_percent"]),
         table("上乗せを引いた後の当てはまり（重なる期間）", report["fit_after_markup"]),
@@ -517,7 +652,45 @@ def _r_period_entry(
             "calendar": dict(calendar_record),
         },
         "markup_annual_percent": {s: dict(sorted(v.items())) for s, v in sorted(by_symbol.items())},
+        "gap_fill": {
+            "rule": GAP_FILL_RULE,
+            "price_lookback_trading_days": PRICE_LOOKBACK_TRADING_DAYS,
+        },
     }
+
+
+def _early_inputs(
+    inputs: _Inputs,
+    price_fills: Mapping[tuple[str, date], tuple[Decimal, str]],
+    symbol: str,
+    day: date,
+) -> _Filled:
+    """R の期間の（通貨ペア, 日）の価格と金利（穴は近い値で埋め、理由を付ける）。"""
+    reasons: list[str] = []
+    price = inputs.prices.get((symbol, day))
+    if price is None and (symbol, day) in price_fills:
+        price, reason = price_fills[(symbol, day)]
+        reasons.append(reason)
+    base_area, quote_area = inputs.measurement.areas_of(symbol)
+    base_rate, base_filled = _rate_filled(inputs.rates.get(base_area), day)
+    quote_rate, quote_filled = _rate_filled(inputs.rates.get(quote_area), day)
+    if base_filled:
+        reasons.append(f"{FILL_RATE_FIRST}:{base_area}")
+    if quote_filled:
+        reasons.append(f"{FILL_RATE_FIRST}:{quote_area}")
+    return _Filled(price=price, base_rate=base_rate, quote_rate=quote_rate, reasons=tuple(reasons))
+
+
+def _snapshot_minute_bars(layout: DiscrepancyLayout, snapshots: Mapping[str, str]) -> MinuteBarsFor:
+    """既定の 1 分足の読み方（承認済みの snapshot の研究履歴の partition だけ。測定と同じ守り）。"""
+
+    def read(symbol: str) -> MinuteCloses:
+        from odyssey_fx.marketdata.adapters.parquet_store import ParquetSnapshotStore
+
+        store = ParquetSnapshotStore(root=layout.snapshots())
+        return read_minute_closes(store, snapshots[symbol], symbol)
+
+    return read
 
 
 def early_r(
@@ -528,11 +701,14 @@ def early_r(
     bis_input: str,
     snapshot_args: Sequence[str],
     out: Out,
-    prices_for: PricesFor | None = None,
+    minute_bars: MinuteBarsFor | None = None,
 ) -> int:
     """段 `early-r`: R の値を足した新しい値の版（確定・未承認）を書く（D29 §6.4.3 の段 1）。
 
-    `prices_for` は試験の差し替え口。`None` なら承認済みの価格の版を読む（測定と同じ読み方）。
+    `minute_bars` は試験の差し替え口。`None` なら承認済みの価格の版の 1 分足を読む
+    （測定と同じ守り）。上乗せと当てはまりの価格は測定と同じ読み方（NY17 時の前
+    `price_window_minutes` 分の中の最後の足）。
+    R の期間の価格の穴だけを近い値で埋める（控えの第81節）。
     """
     try:
         config = load_early_r_config(config_path)
@@ -599,9 +775,25 @@ def early_r(
     }
     early_ends = trading_day_end_times(calendar, config.early_start, config.early_end)
     overlap_ends = trading_day_end_times(calendar, config.overlap_start, config.overlap_end)
-    reader = prices_for or snapshot_prices_for(discrepancy_layout, measurement, snapshots)
+    window = timedelta(minutes=measurement.price_window_minutes)
+    # R の期間の前の取引日（前の取引日の値で埋めるため）も並べる。
+    lead = config.early_start - timedelta(days=14)
+    early_with_lead = list(trading_day_end_times(calendar, lead, config.early_end).items())
+    reader = minute_bars or _snapshot_minute_bars(discrepancy_layout, snapshots)
+    prices: dict[tuple[str, date], Decimal] = {}
+    price_fills: dict[tuple[str, date], tuple[Decimal, str]] = {}
     try:
-        prices = reader({**early_ends, **overlap_ends})
+        for symbol in symbols:
+            bars = reader(symbol)
+            for day, end in overlap_ends.items():
+                price = pick_close(bars, end, window)
+                if price is not None:
+                    prices[(symbol, day)] = price
+            early_standard, early_filled = _early_prices(
+                bars, symbol, early_with_lead, config.early_start, window
+            )
+            prices.update({(symbol, d): p for d, p in early_standard.items()})
+            price_fills.update({(symbol, d): v for d, v in early_filled.items()})
     except Exception as exc:  # noqa: BLE001 - 価格を読めなければ何も書かずに止める
         out(f"価格が読めない（E3。{type(exc).__name__}: {exc}）。何も書いていない")
         return 2
@@ -642,22 +834,38 @@ def early_r(
         )
         return _write_failed(layout, base, failed_key, report, out)
 
-    # R の行（仮置き 120・123〜125）。
+    # R の行（仮置き 120・123〜125。穴は近い値で埋める。控えの第81節・仮置き 143〜145）。
     r_rows: list[TableRow] = []
     missing: list[dict[str, str]] = []
+    filled: list[dict[str, Any]] = []
     for day in early_ends:
         for symbol in symbols:
+            got = _early_inputs(inputs, price_fills, symbol, day)
+            if got.price is None or got.base_rate is None or got.quote_rate is None:
+                cause = "price" if got.price is None else "rate"
+                missing.append({"date": day.isoformat(), "symbol": symbol, "cause": cause})
+                continue
+            if got.reasons:
+                filled.append(
+                    {"date": day.isoformat(), "symbol": symbol, "reasons": list(got.reasons)}
+                )
             for side in SIDES:
-                value = _r(inputs, symbol, side, day, markups[(symbol, side)])
-                if value is None:
-                    if side == SIDES[0]:
-                        cause = "price" if (symbol, day) not in prices else "rate"
-                        missing.append({"date": day.isoformat(), "symbol": symbol, "cause": cause})
-                    continue
+                value = _r_from(
+                    inputs,
+                    side,
+                    day,
+                    markups[(symbol, side)],
+                    got.price,
+                    got.base_rate,
+                    got.quote_rate,
+                )
                 r_rows.append(TableRow(day, symbol, side, value, True))
     if missing:
         checks["E4"] = "FAILED"
-        out(f"R を作れない（通貨ペア, 日）が {len(missing)} 件ある（E4。0 や前の日の値で埋めない）")
+        out(
+            f"R を作れない（通貨ペア, 日）が {len(missing)} 件ある（E4。近い値でも埋められない。"
+            "0 では埋めない）"
+        )
         for item in missing[:20]:
             out(f"  {item['date']} {item['symbol']}（{item['cause']} が無い）")
         report = _check_report(
@@ -668,9 +876,11 @@ def early_r(
             missing=missing,
             markups=markups,
             markup_days=markup_days,
+            filled=filled,
         )
         return _write_failed(layout, base, failed_key, report, out)
     checks["E4"] = "PASSED"
+    checks["gap_fill"] = "FILLED" if filled else "NONE"
 
     # E5: 2019-04-01 以後の行は既存の値の版と同じ（引き継ぐだけ）。R の行は R の期間の中だけ。
     base_rows = [
@@ -752,6 +962,7 @@ def early_r(
         fit=fit,
         check7=check7,
         check9=check9,
+        filled=filled,
         rows=len(r_rows),
         first_date=r_dates[0].isoformat() if r_dates else None,
         last_date=r_dates[-1].isoformat() if r_dates else None,
@@ -778,6 +989,7 @@ def early_r(
         "early_period": {
             "method": METHOD_R,
             "rows": len(r_rows),
+            "gap_filled": len(filled),
             "first_date": report["r_rows"]["first_date"],
             "last_date": report["r_rows"]["last_date"],
         },
@@ -807,6 +1019,11 @@ def early_r(
     out(
         f"  警告: 検査 7 の上限 {sum(len(v) for v in over.values())} 行、"
         f"買い・売りがどちらも正 {sum(len(v) for v in both.values())} 件"
+    )
+    counts = _reason_counts(filled)
+    out(
+        f"  近い値で埋めた（通貨ペア, 日）{len(filled)} 件"
+        + (f"（{', '.join(f'{k} {v}' for k, v in counts.items())}）" if counts else "")
     )
     out(f"  検査の報告: {layout.relative(final / 'check_report.html')}（人間がブラウザで見る）")
     out(f"  承認: python -m tools.ops.swap_ingest approve --id {vid} --by <名前>")
