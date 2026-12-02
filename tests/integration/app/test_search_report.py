@@ -91,6 +91,8 @@ from tests.fixtures.evaluation.search_experiments import (
     install_policy_v3,
     write_search_experiment,
 )
+from tools.viewer import research_viewer as rv
+from tools.viewer.markdown_html import inline
 
 #: 4 試行ともコンパイルが通る2軸（`test_search_run.py` と同じ）。
 AXES = (
@@ -175,11 +177,20 @@ def _run(workspace: T02Workspace, out: Path, name: str, **kwargs: Any) -> tuple[
 
 
 def _run_derived(
-    workspace: T02Workspace, out: Path, name: str, origin: str, execution: int
+    workspace: T02Workspace,
+    out: Path,
+    name: str,
+    origin: str,
+    execution: int,
+    policy_version: int = 3,
 ) -> tuple[int, str]:
     """系譜（`lineage`）で `origin` の実行 `execution` を指す探索の実験を走らせる（D13 §7.1）。"""
     experiment = write_search_experiment(
-        workspace.repo, f"{name}.yaml", experiment_id=name, axes=AXES
+        workspace.repo,
+        f"{name}.yaml",
+        experiment_id=name,
+        axes=AXES,
+        policy_version=policy_version,
     )
     with experiment.open("a", encoding="utf-8") as stream:
         stream.write(
@@ -554,6 +565,42 @@ def test_a_derived_experiment_is_marked_not_an_independent_confirmation(
     code, output = _report(_version(out, "derived"), workspace.repo)
     assert code == 0, output
     assert second_path.read_text(encoding="utf-8") == second
+
+
+def test_the_research_viewer_hides_the_five_verdict_notes_but_the_report_keeps_them(
+    workspace: T02Workspace, base: _Base, tmp_path: Path
+) -> None:
+    """研究の画面（`tools/viewer/research_viewer.py`）は、判定の節の注記 5 つを出さず、ほかの箇条は
+    出す。`report.md` には 5 つとも残る（D30-15。2026-12-02 夜の人間の指示）。本物の書き手で書いた
+    レポートで確かめるので、書き手の字句が変わって画面の書き出しと合わなくなると落ちる。
+
+    5 つが揃うのは、用途が共通基準の判定の版（版 6）で、系譜が先行の実行を指す実験。用途が機構の
+    確認の版（`base`）の定型の注記は人間が挙げていないので出し続ける（D30 の仮置き 45）。
+    """
+    out = _seeded(base, tmp_path)
+    assert _run(workspace, out, "origin6", policy_version=6)[0] == 0
+    origin = read_experiment_manifest(_version(out, "origin6")).experiment_id.hex
+    code, output = _run_derived(workspace, out, "derived6", origin, 1, policy_version=6)
+    assert code == 0, output
+    text = (_version(out, "derived6") / "report.md").read_text(encoding="utf-8")
+    items = [line[2:] for line in _section(text, 1).splitlines() if line.startswith("- ")]
+    hidden = [
+        [item for item in items if item.startswith(prefix)] for prefix in rv.HIDDEN_VERDICT_NOTES
+    ]
+    assert [len(found) for found in hidden] == [1] * 5, items
+    kept = [item for item in items if not item.startswith(rv.HIDDEN_VERDICT_NOTES)]
+    assert any(item.startswith("組の判定: ") for item in kept), kept
+    assert any(item.startswith("判定: ") for item in kept), kept
+    shown = rv._report(text).sections[0].html
+    for found in hidden:
+        assert inline(found[0]) not in shown
+    for item in kept:
+        assert inline(item) in shown
+
+    mechanism = rv._report(base.report).sections[0].html
+    assert "最終検証に進める条件" in _section(base.report, 1)
+    assert "最終検証に進める条件" not in mechanism
+    assert "この判定は仕組みの動作を確かめたもので" in mechanism
 
 
 # --- 途中で止まった実行（#25）-------------------------------------------------------------------
