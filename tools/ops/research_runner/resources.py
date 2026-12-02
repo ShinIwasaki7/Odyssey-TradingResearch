@@ -10,7 +10,11 @@
 - **空きメモリ**（仮置き 18）: `vm_stat` の free・inactive・speculative のページの合計。
 - **ディスク**（決定 147）: 重い処理の起動の前に 25 GB 以上。
 - **見積り**（仮置き 17）: 模擬する日数 2 組 ×（5 × N × 728 + 1,743 + 1,743）日 × 約 1.40 秒/日。
-  上限は見積りの 2 倍（探索の run だけ。仮置き 31）。
+  この式は 2 組を順番に走らせる前提の秒数なので、順番（`serial`）で起動する run にはそのまま当て、
+  並列（`parallel`。枠 2 つ）で起動する run にはその半分（切り捨て）を当てる（D25 の仮置き 17 の
+  【2026-12-02 注記】。人間の決定「並列のときだけ半分にする（推奨）」）。方式は起動の時に要求した
+  もの（`launch.json` の `variant_mode` と同じ）。上限は見積りの 2 倍（探索の run だけ。
+  仮置き 31）。
 """
 
 from __future__ import annotations
@@ -44,12 +48,16 @@ _VARIANTS: Final = 2
 _SECONDS_PER_DAY: Final = 1.40
 
 
-def estimate_seconds(trials: int) -> int:
-    """1 実験の見積り（秒。成績を使わずに決まる）。"""
+def estimate_seconds(trials: int, *, mode: str) -> int:
+    """1 実験の見積り（秒。成績を使わずに決まる）。`mode` は起動の時に要求した方式
+    （`PARALLEL` か `SERIAL`）。並列は順番の値の半分（切り捨て）。"""
     if trials < 1:
         raise ValueError("試行の数は 1 以上")
+    if mode not in {PARALLEL, SERIAL}:
+        raise ValueError(f"方式は {PARALLEL} か {SERIAL}: {mode!r}")
     days = _VARIANTS * (_DAYS_PER_TRIAL * trials + _FIXED_DAYS)
-    return int(days * _SECONDS_PER_DAY)
+    serial = int(days * _SECONDS_PER_DAY)
+    return serial // 2 if mode == PARALLEL else serial
 
 
 @dataclass(frozen=True, slots=True)
