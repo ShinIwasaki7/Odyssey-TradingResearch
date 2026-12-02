@@ -1935,6 +1935,12 @@ def test_u4_only_drawn_scenes_have_files_and_old_ones_are_removed(
         assert bare_svg(thumbnail(ws, kind).read_text(encoding="utf-8")) == page_svg(page, kind)
 
 
+@pytest.mark.parametrize("svg", ["", "<svg class='chart'>", "<g>x</g>", "<svg viewBox='a'>x</svg>"])
+def test_u4_unreadable_scene_svg_gives_no_thumbnail_instead_of_failing(svg: str) -> None:
+    """縮小の図を作れない形なら縮小の図だけを諦める（図のページ全体を落とさない）。"""
+    assert tc.standalone_svg(svg) is None
+
+
 def test_u4_scene_without_a_drawn_chart_has_no_file(tmp_path: Path) -> None:
     """Entry と Exit の足が選定区間の足に無い場面は図を描かないので、縮小の図も書かない。"""
     ws = workspace(tmp_path, run_start=100, run_end=400)

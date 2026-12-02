@@ -1843,17 +1843,18 @@ def about_html(intro: str, not_drawn: Sequence[str]) -> str:
 _SVG_NS = "http://www.w3.org/2000/svg"
 
 
-def standalone_svg(svg: str) -> str:
+def standalone_svg(svg: str) -> str | None:
     """図のページの場面の SVG を、そのまま単体のファイル（縮小の図）にする（D30 の仮置き 41）。
 
     絵は変えない: 開きのタグに名前空間と大きさ（`viewBox` と同じ）を足し、色と線の太さの
     CSS（図のページと同じ値。明るい配色と暗い配色）を中に入れるだけ。研究の画面は `<img>` で
-    載せるので、ページの CSS は届かない。
+    載せるので、ページの CSS は届かない。開きのタグを読めなければ None（縮小の図だけを
+    諦め、図のページは書く）。
     """
-    head, rest = svg.split(">", 1)
+    head, _, rest = svg.partition(">")
     match = re.search(r"viewBox='0 0 (\d+) (\d+)'", head)
-    if not head.startswith("<svg ") or match is None:
-        raise ValueError("場面の SVG の開きのタグを読めない")
+    if not head.startswith("<svg ") or not rest or match is None:
+        return None
     size = f" width='{match[1]}' height='{match[2]}'"
     return (
         f"<svg xmlns='{_SVG_NS}'{size} {head[len('<svg ') :]}>"
@@ -1894,8 +1895,9 @@ def render_chart(
     for scene in scenes:
         section, svg = _scene_html(bars, scene, lines, data, timeframe)
         body.append(section)
-        if svg is not None:
-            thumbnails[scene.kind] = standalone_svg(svg)
+        thumb = None if svg is None else standalone_svg(svg)
+        if thumb is not None:
+            thumbnails[scene.kind] = thumb
     body.append(about_html(intro, not_drawn))
     return Rendered(_page(title, "".join(body), back_href), thumbnails)
 
