@@ -425,6 +425,12 @@ def refresh_charts(plan: Plan, run_code: int) -> int | None:
         (directory / CHARTS_EXIT_CODE).write_text(f"{code}\n", encoding="utf-8")
     except OSError as exc:
         # 記録も書けない（ディスクの不足など）: 包みの出力（launcher.log）にだけ残して先へ進む。
+        # 置き換えの途中で止まっても、書きかけは残さない（次の段の書きかけと混ざらないように）。
+        for path in partials:
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                pass
         print(f"トレードの図の段を記録できない: {type(exc).__name__}", flush=True)
         return EXIT_NOT_STARTED
     return code

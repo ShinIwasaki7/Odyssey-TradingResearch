@@ -12,6 +12,7 @@ import os
 import re
 import sys
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -550,6 +551,26 @@ def test_unfinished_chart_never_replaces_the_existing_chart(
     assert (charts / "index.html").read_text() == "old chart"
     assert (charts / "win.svg").read_text() == "old win"
     assert (charts / "loss.svg").read_text() == "old loss"
+    assert not any(path.name.endswith(".tmp") for path in charts.iterdir())
+
+
+def test_failure_while_placing_leaves_no_partial_files(
+    chart_plan: tuple[re_mod.Plan, tct.Workspace], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """置き換えの途中で失敗しても（ディスクの不足など）、書きかけ（.tmp）を残さない。"""
+    plan, _ = chart_plan
+    charts = plan.version_dir / "charts"
+    real_replace = Path.replace
+
+    def failing_replace(self: Path, target: Any) -> Path:
+        if self.name == "loss.svg.tmp":
+            raise OSError("disk full")
+        return real_replace(self, target)
+
+    monkeypatch.setattr(Path, "replace", failing_replace)
+
+    assert re_mod.refresh_charts(plan, 0) == re_mod.EXIT_NOT_STARTED
+
     assert not any(path.name.endswith(".tmp") for path in charts.iterdir())
 
 
