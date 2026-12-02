@@ -68,8 +68,11 @@ bis:
     area: REF_AREA
     value: OBS_VALUE
   # 単位の列（取得の後、取得の記録の列名を見てから書く。未設定の間は検査の報告に「単位: 未確認」と出す。B-3）
-  unit_column: null
-  unit_expected: null
+  # 2026-12-02 の取得の記録（docs/data/bis_cbpol_fetch_2026-12-02/manifest.json）の列名に UNIT_MEASURE がある。
+  # 368 は BIS の単位の符号の「年率 %」（司令塔の知識。元のファイルでは確かめていない）。
+  # 違えば検査の段が何も書かずに止まる（控えの第71節「UNIT_MEASURE = 368 で確かめる (Recommended)」）。
+  unit_column: UNIT_MEASURE
+  unit_expected: "368"
   attribution: "出典: BIS（国際決済銀行）の中央銀行の政策金利の統計（https://data.bis.org/topics/CBPOL）"
   terms:
     url: "https://data.bis.org/help/legal"
@@ -82,7 +85,16 @@ tfx:
   # 商品名 → 基盤の銘柄名（8 通貨。ラージは使わない。仮置き 75・76）。
   # 受け取りの段の標準出力に出る商品名の一覧（値ではない）を見てから書き、その変更は PR で人間が merge する。
   # 未設定（null）の間は、受け取りの段は商品名の一覧を出して何も書かずに止まる。
-  product_map: null
+  # 2026-12-02 の受け取りの段の標準出力の商品名の一覧（8 つ。ラージは無い）を見て書いた（控えの第71節の前提）。
+  product_map:
+    "USD/JPY": USDJPY
+    "USD/CHF": USDCHF
+    "AUD/JPY": AUDJPY
+    "EUR/USD": EURUSD
+    "EUR/JPY": EURJPY
+    "GBP/JPY": GBPJPY
+    "GBP/USD": GBPUSD
+    "AUD/USD": AUDUSD
   attribution: "出典: 東京金融取引所（くりっく 365）のヒストリカルデータ（https://www.tfx.co.jp/historical/fx/）"
   terms:
     url: "https://www.tfx.co.jp/historical/"
