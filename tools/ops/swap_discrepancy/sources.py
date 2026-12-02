@@ -20,6 +20,7 @@ from datetime import date
 from typing import Final
 
 __all__ = [
+    "PERIOD_LABEL",
     "SEALED_FROM",
     "BisSplit",
     "HttpResult",
@@ -36,6 +37,10 @@ _BOM: Final = b"\xef\xbb\xbf"
 _ISO_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 _SLASH_DATE = re.compile(r"(\d{4})[/-](\d{1,2})[/-](\d{1,2})")
 _COMPACT_DATE = re.compile(r"(\d{4})(\d{2})(\d{2})")
+#: くりっく 365 の CSV の 1 行目の前置きの行の最初の欄（控えの第66節）。
+PERIOD_LABEL: Final = "期間指定"
+#: 前置きの行の期間。区切りは全角の「～」（U+FF5E。cp932 の 0x8160 を読んだ文字）か半角の「~」。
+_PERIOD = re.compile(r"([0-9/-]+)\s*[～~]\s*([0-9/-]+)")
 
 
 @dataclass(frozen=True, slots=True)
@@ -185,6 +190,13 @@ class TfxFile:
 
     `encoding` は読めた文字コード（`utf-8` か `cp932`。読めなければ `None`）。`problems` は
     2023-12-31 以前とみなせない行の失敗（行番号と種類）で、1 つでもあれば受け取りの検査に通らない。
+
+    `period` は 1 行目の前置きの行「期間指定」の期間（始まり・終わり。前置きが無ければ `None`）、
+    `period_text` はその期間の文字列（受け取ったまま。日付だけで値ではないので失敗の文に出して
+    よい）。
+    `preamble_problem` は前置きの行の失敗の種類（`PERIOD_FORMAT`: 期間が読めない・欄の数が違う、
+    `PERIOD_NOT_ONE_YEAR`: 期間が 1 月 1 日〜12 月 31 日の 1 年でない）。失敗があれば行は読まない
+    （D29 §6.3.5、控えの第66節）。
     """
 
     encoding: str | None
@@ -195,6 +207,9 @@ class TfxFile:
     dropped_from_2024: int = 0
     kept: bytes = b""
     rows_total: int = 0
+    period: tuple[date, date] | None = None
+    period_text: str | None = None
+    preamble_problem: str | None = None
 
 
 def _decode(data: bytes) -> tuple[str, str] | None:
@@ -206,13 +221,28 @@ def _decode(data: bytes) -> tuple[str, str] | None:
     return None
 
 
+def _period(text: str) -> tuple[date, date] | None:
+    """前置きの行の期間（`YYYY/MM/DD～YYYY/MM/DD`）を読む。区切りは全角の「～」か半角の「~」。"""
+    match = _PERIOD.fullmatch(text.strip())
+    if match is None:
+        return None
+    start = parse_tfx_date(match.group(1))
+    end = parse_tfx_date(match.group(2))
+    if start is None or end is None:
+        return None
+    return start, end
+
+
 def read_tfx(data: bytes, columns: Sequence[str]) -> TfxFile:
     """くりっく 365 の CSV を読み分ける。
 
-    文字コードは UTF-8（先頭の BOM は許す）か Shift_JIS（cp932）。見出しが `columns` と
-    違えば行は読まない。2024-01-01 以後の行は日付の列だけを見て捨て、数だけを返す（仮置き
+    文字コードは UTF-8（先頭の BOM は許す）か Shift_JIS（cp932）。1 行目の最初の欄が
+    「期間指定」なら前置きの行として期間を読み、見出しは 2 行目とする（控えの第66節。それ以外の
+    前置きは見出しの違いとして止まる）。期間が読めない・1 年でないときと、見出しが `columns` と
+    違うときは行を読まない。2024-01-01 以後の行は日付の列だけを見て捨て、数だけを返す（仮置き
     61【決定】）。欄の数が違う行と日付の読めない行は `problems` に入れる（受け取りの検査に
-    通らない。仮置き 76【決定】）。
+    通らない。仮置き 76【決定】）。前置きの行も写しに残す（受け取ったバイト列から 2024-01-01
+    以後の行を除いたもの）。
     """
     bom = _BOM if data.startswith(_BOM) else b""
     body = data[len(bom) :]
@@ -223,15 +253,54 @@ def read_tfx(data: bytes, columns: Sequence[str]) -> TfxFile:
     lines = _lines(body)
     if not lines:
         return TfxFile(encoding=encoding, header=(), header_ok=False)
+    first = [f.strip() for f in (_fields(lines[0].decode(encoding)) or ())]
+    preamble: list[bytes] = []
+    period: tuple[date, date] | None = None
+    period_text: str | None = None
+    if first and first[0] == PERIOD_LABEL:
+        preamble = [lines[0]]
+        lines = lines[1:]
+        period_text = first[1] if len(first) == 2 else None
+        period = _period(period_text) if period_text is not None else None
+        problem: str | None = None
+        if period is None:
+            problem = "PERIOD_FORMAT"
+        elif not (
+            period[0] == date(period[0].year, 1, 1) and period[1] == date(period[0].year, 12, 31)
+        ):
+            problem = "PERIOD_NOT_ONE_YEAR"
+        if problem is not None:
+            return TfxFile(
+                encoding=encoding,
+                header=(),
+                header_ok=False,
+                period=period,
+                period_text=period_text,
+                preamble_problem=problem,
+            )
+        if not lines:
+            return TfxFile(
+                encoding=encoding,
+                header=(),
+                header_ok=False,
+                period=period,
+                period_text=period_text,
+            )
     header = tuple(f.strip() for f in (_fields(lines[0].decode(encoding)) or ()))
     if header != tuple(columns):
-        return TfxFile(encoding=encoding, header=header, header_ok=False)
+        return TfxFile(
+            encoding=encoding,
+            header=header,
+            header_ok=False,
+            period=period,
+            period_text=period_text,
+        )
     date_index = 2
-    kept: list[bytes] = [bom, lines[0]]
+    kept: list[bytes] = [bom, *preamble, lines[0]]
     rows: list[TfxRow] = []
     problems: list[tuple[int, str]] = []
     dropped = total = 0
-    for number, raw in enumerate(lines[1:], start=2):
+    for number, raw in enumerate(lines[1:], start=2 + len(preamble)):
         if not raw.strip():
             continue
         total += 1
@@ -265,4 +334,6 @@ def read_tfx(data: bytes, columns: Sequence[str]) -> TfxFile:
         dropped_from_2024=dropped,
         kept=b"".join(kept),
         rows_total=total,
+        period=period,
+        period_text=period_text,
     )

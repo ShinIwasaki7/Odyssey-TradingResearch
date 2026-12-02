@@ -165,10 +165,12 @@ def tfx_year_csv(
     products: Mapping[str, str] = PRODUCTS,
     extra_lines: Iterable[str] = (),
     encoding: str = "cp932",
+    preamble: str | None = None,
 ) -> bytes:
     """人工のくりっく 365 の 1 年の CSV。`values` が無ければ、その年の 1 月 4
-    日の行を通貨ペアごとに 1 つ。"""
-    lines = [header]
+    日の行を通貨ペアごとに 1 つ。`preamble` は見出しの前に置く 1 行（実物の形は
+    `period_line(year)`。控えの第66節）。"""
+    lines = [header] if preamble is None else [preamble, header]
     if values is None:
         values = {(date(year, 1, 4), s): "1" for s in SYMBOLS}
     by_symbol = {v: k for k, v in products.items()}
@@ -177,6 +179,11 @@ def tfx_year_csv(
             lines.append(f"{by_symbol[symbol]},通常,{day:%Y/%m/%d},{value}")
     lines.extend(extra_lines)
     return ("\r\n".join(lines) + "\r\n").encode(encoding)
+
+
+def period_line(year: int, *, tilde: str = "～") -> str:
+    """実物の CSV の 1 行目の前置きの形（「期間指定」と、その年の 1 月 1 日〜12 月 31 日）。"""
+    return f"期間指定,{year}/01/01{tilde}{year}/12/31"
 
 
 def write_tfx_files(directory: Path, contents: Mapping[int, bytes] | None = None) -> list[Path]:

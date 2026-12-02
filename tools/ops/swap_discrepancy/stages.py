@@ -298,6 +298,12 @@ class _Received:
     parsed: TfxFile
 
 
+def _masked(field_text: str) -> str:
+    """見出しの違いを出すとき、数字を含む欄は伏せる（見出しの位置の行が値の行かもしれないので、
+    値・日付を失敗の文に出さない。列名は数字を含まない）。"""
+    return "<数字を含む欄>" if any(ch.isdigit() for ch in field_text) else field_text
+
+
 def _tfx_problems(
     received: Sequence[_Received], config: Config
 ) -> tuple[list[str], dict[int, int], list[tuple[str, str]]]:
@@ -310,10 +316,25 @@ def _tfx_problems(
         if parsed.encoding is None:
             problems.append(f"{item.name}: 文字コードが UTF-8 でも Shift_JIS でも読めない")
             continue
-        if not parsed.header_ok:
+        if parsed.preamble_problem == "PERIOD_FORMAT":
+            shown = "読めない" if parsed.period_text is None else f"'{parsed.period_text}'"
             problems.append(
-                f"{item.name}: 見出しが {list(config.tfx.columns)} でない（見出し: "
-                f"{list(parsed.header)}）"
+                f"{item.name}: 1 行目の「期間指定」の行の期間が 'YYYY/MM/DD～YYYY/MM/DD' の形で"
+                f"読めない（期間: {shown}。欄は 2 つであること。控えの第66節）"
+            )
+            continue
+        if parsed.preamble_problem == "PERIOD_NOT_ONE_YEAR":
+            problems.append(
+                f"{item.name}: 1 行目の「期間指定」の期間 '{parsed.period_text}' が 1 月 1 日〜"
+                "12 月 31 日の 1 年でない（控えの第66節）"
+            )
+            continue
+        if not parsed.header_ok:
+            where = "2 行目" if parsed.period is not None else "1 行目"
+            problems.append(
+                f"{item.name}: {where}の見出しが {list(config.tfx.columns)} でない（見出し: "
+                f"{[_masked(f) for f in parsed.header]}。「期間指定」のほかの前置きの行も"
+                "ここで止まる。控えの第66節）"
             )
             continue
         kinds = Counter(kind for _line, kind in parsed.problems)
@@ -328,7 +349,14 @@ def _tfx_problems(
                 f"の行は捨てた後で数えた）"
             )
             continue
-        years[index] = next(iter(file_years))
+        year = next(iter(file_years))
+        if parsed.period is not None and parsed.period[0].year != year:
+            problems.append(
+                f"{item.name}: 1 行目の「期間指定」の期間 '{parsed.period_text}' の年と、取引日の"
+                f"年 {year} が合わない（控えの第66節）"
+            )
+            continue
+        years[index] = year
     expected = _expected_years(config)
     counted = Counter(years.values())
     duplicated = sorted(y for y, n in counted.items() if n > 1)
@@ -650,6 +678,13 @@ def _check_tfx(
             failures["ROW_FORMAT"] += len(parsed.problems)
         if parsed.dropped_from_2024:
             failures["ROWS_FROM_2024"] += parsed.dropped_from_2024
+        if parsed.period is not None:
+            # 「期間指定」の年と取引日の年が合わない行（受け取りの検査と同じ。控えの第66節）
+            other_year = sum(
+                1 for row in parsed.rows if row.trade_date.year != parsed.period[0].year
+            )
+            if other_year:
+                failures["PERIOD_YEAR"] += other_year
         for row in parsed.rows:
             if not config.input_start <= row.trade_date <= config.input_end:
                 failures["OUT_OF_PERIOD"] += 1
