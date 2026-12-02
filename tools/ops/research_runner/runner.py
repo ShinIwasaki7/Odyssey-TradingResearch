@@ -475,7 +475,10 @@ class Runner:
             state.merge_requests.pop(str(number), None)
         elif status.state is PrState.MERGED:
             asked = state.merge_requests.pop(str(number), None)
-            if asked is None or not asked.get("accepted") or not status.merge_commit:
+            # 受けられた頼みか、頼んでいる途中に実行器が止まった頼み（結果を記録できなかった）の
+            # merge だけを確かめる。拒まれた後の人間の手の merge は確かめない（仮置き 7）。
+            ours = asked is not None and bool(asked.get("accepted") or asked.get("inflight"))
+            if not ours or not status.merge_commit:
                 return
             if any(item.get("commit") == status.merge_commit for item in state.merge_checks):
                 return
@@ -499,6 +502,12 @@ class Runner:
 
         GitHub が受けたら PR を読み直して返す（同じ 1 歩で merge の後の段へ進む）。拒否は待ち
         （拒否の文の最初の 1 行を状態に残す。道具の失敗にしない。仮置き 5）。
+
+        前の merge の後の確かめが済むまでは次の merge を頼まない（決定 6「次の PR が入る前に
+        見られます」）。頼む前に確かめ待ちの merge の記録を読み、迂回なら止まり、まだ確かめられ
+        ない merge が残れば頼まずに待つ（merge から 1 時間で知らせの issue に回れば待ちは解ける）。
+        頼む直前に、頼む head を「頼んでいる途中」として状態のファイルに保存する（頼みの後、記録
+        の前に実行器が止まっても、次の 1 歩でその merge を後の確かめに回す。D33 §4.2）。
         """
         state = ctx.state
         if (
@@ -512,6 +521,15 @@ class Runner:
             or state.find_reason("MERGE_BYPASSED") is not None
         ):
             return status
+        if state.merge_checks:
+            try:
+                self._merge_checks(ctx)
+            except ToolFailure as exc:
+                ctx.notes.append(f"前の merge の確かめを終えられない（頼まずに待つ）: {exc}")
+                return status
+            if state.merge_checks or state.find_reason("MERGE_BYPASSED") is not None:
+                ctx.notes.append(f"PR #{number}: 前の merge の確かめが済むまで頼まない（決定 6）")
+                return status
         ctx.merge_asked.add(number)
         try:
             reopened = self.ports.github.was_closed(number)
@@ -523,8 +541,11 @@ class Runner:
             state.closed_seen_prs.append(number)
             ctx.notes.append(f"PR #{number} は閉じられたことがある: merge を頼まない（決定 12）")
             return status
-        refusal = self.ports.github.request_merge(number, status.head)
         record = state.merge_requests.setdefault(str(number), {"count": 0})
+        record["inflight"] = status.head
+        self.store.save_global(state)
+        refusal = self.ports.github.request_merge(number, status.head)
+        record.pop("inflight", None)
         record.update(
             head=status.head,
             at=format_time(ctx.now),
@@ -3948,16 +3969,16 @@ class Runner:
         for item in list(state.merge_checks):
             number, commit = int(item["pr"]), str(item["commit"])
             result = None if results is None else results.get(commit)
+            # 止まり・知らせ（issue の作成・追記）が済んでから確かめ待ちから外す（途中で失敗したら
+            # 残り、次の 1 歩で同じ結果からやり直す。止まり・知らせを失わない）。
             if result == "pass":
                 state.merge_checks.remove(item)
                 self.events.add(ctx.now, "merge_verified", pr=number)
             elif result == "bypass":
+                self._merge_bypassed(ctx, number, commit)
                 state.merge_checks.remove(item)
                 self.events.add(ctx.now, "merge_bypassed", pr=number)
-                self._merge_bypassed(ctx, number, commit)
             elif ctx.now - parse_time(str(item["merged_at"])) >= MERGE_CHECK_WAIT:
-                state.merge_checks.remove(item)
-                self.events.add(ctx.now, "merge_unverified", pr=number)
                 if results is None:
                     why = "規則の評価の記録を読めない"
                 elif result is None:
@@ -3965,6 +3986,8 @@ class Runner:
                 else:
                     why = f"規則の評価の記録の結果が {result}"
                 self._notice_unverified(ctx, number, commit, why)
+                state.merge_checks.remove(item)
+                self.events.add(ctx.now, "merge_unverified", pr=number)
 
     def _merge_bypassed(self, ctx: _Context, number: int, commit: str) -> None:
         """実行器が頼んだ merge が迂回だった: 全体の止まり（決定 6）。既に同じ止まりがあれば、その

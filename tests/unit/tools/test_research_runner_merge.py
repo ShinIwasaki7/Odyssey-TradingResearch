@@ -346,6 +346,118 @@ def test_a_bypassed_merge_stops_everything_and_no_further_merge_is_asked(rig: Ri
     assert _calls(rig, report) == [rig.world.prs[report].commit]
 
 
+def _tracked_cards_pr(rig: Rig) -> int:
+    """発想役のカードの PR を 1 本、実行器が追っている形で置く（検査は合格）。"""
+    rig.world.branches["runner/cards-x"] = rig.world.main
+    number = rig.world.open_pr("runner/cards-x", "[runner] cards", "本文")
+    state = rig.state()
+    state["cards_pr"] = {"number": number, "cards": []}
+    StateStore(rig.paths.state_dir).save_global(GlobalState.from_json(state))
+    return number
+
+
+def test_a_bypass_in_the_same_step_stops_the_next_merge(rig: Rig) -> None:
+    """Codex 1 巡目の指摘 1: 同じ 1 歩で 2 本が merge できると読めても、1 本目の merge が迂回
+    なら、2 本目を頼む前に止まる（決定 6「次の PR が入る前に見られます」）。"""
+    rig.world.rule_result = "bypass"
+    pull = _prereg(rig)
+    cards = _tracked_cards_pr(rig)
+    rig.step()
+    assert pull.state is PrState.MERGED
+    assert _global_reasons(rig) == {"MERGE_BYPASSED"}
+    assert _calls(rig, cards) == []
+    assert rig.world.prs[cards].state is PrState.OPEN
+
+
+def test_an_unverified_merge_holds_the_next_merge_until_it_is_settled(rig: Rig) -> None:
+    """前の merge の記録がまだ見つからない間は次の merge を頼まない。1 時間で知らせに回れば
+    頼む（決定 11 で止まらない）。"""
+    rig.world.rule_result = None
+    pull = _prereg(rig)
+    cards = _tracked_cards_pr(rig)
+    rig.step()
+    assert pull.state is PrState.MERGED
+    assert _calls(rig, cards) == []
+    rig.step()
+    assert _calls(rig, cards) == []
+    rig.world.rule_result = "pass"
+    rig.step(minutes=60)
+    assert [issue for issue in rig.world.issues.values() if issue.title == NOTICE_TITLE]
+    assert _calls(rig, cards) == [rig.world.prs[cards].commit]
+    assert rig.world.prs[cards].state is PrState.MERGED
+
+
+def test_a_failed_stop_issue_keeps_the_bypass_to_retry(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Codex 1 巡目の指摘 2: 止まりの issue を作れなかったら、確かめ待ちから外さず次の 1 歩で
+    もう一度止まる（止まりを失わない）。"""
+    from tests.fixtures.research_runner import FakeGitHub
+    from tools.ops.hypothesis_cards.repo import ToolFailure
+
+    rig.world.rule_result = "bypass"
+    pull = _prereg(rig)
+    original = FakeGitHub.create_issue
+    failing = {"on": True}
+
+    def flaky(self: FakeGitHub, *, title: str, body: str, label: str) -> int:
+        if failing["on"]:
+            raise ToolFailure("gh issue create: 502")
+        return original(self, title=title, body=body, label=label)
+
+    monkeypatch.setattr(FakeGitHub, "create_issue", flaky)
+    rig.step()
+    assert pull.state is PrState.MERGED
+    assert _global_reasons(rig) == set()
+    assert [item["pr"] for item in rig.state()["merge_checks"]] == [pull.number]
+    failing["on"] = False
+    rig.step()
+    assert _global_reasons(rig) == {"MERGE_BYPASSED"}
+    assert rig.state()["merge_checks"] == []
+
+
+class _Crash(BaseException):
+    """実行器のプロセスが途中で止まった（`ToolFailure` ではない）。"""
+
+
+def test_a_merge_accepted_just_before_a_crash_is_still_checked(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Codex 1 巡目の指摘 3: GitHub が頼みを受けた直後、記録を保存する前に実行器が止まっても、
+    頼む前に保存した「頼んでいる途中」の印から、次の 1 歩でその merge を確かめる。"""
+    from tests.fixtures.research_runner import FakeGitHub
+
+    rig.world.rule_result = "bypass"
+    pull = _prereg(rig)
+    original = FakeGitHub.request_merge
+
+    def crash_after(self: FakeGitHub, number: int, head: str) -> str | None:
+        original(self, number, head)
+        raise _Crash
+
+    monkeypatch.setattr(FakeGitHub, "request_merge", crash_after)
+    monkeypatch.setattr(StateStore, "save_card", lambda self, value: None)
+    with pytest.raises(_Crash):
+        rig.step()
+    monkeypatch.undo()
+    assert pull.state is PrState.MERGED
+    assert rig.state()["merge_requests"][str(pull.number)]["inflight"] == pull.commit
+    rig.step()
+    assert _global_reasons(rig) == {"MERGE_BYPASSED"}
+
+
+def test_a_human_merge_after_a_refusal_is_not_checked(rig: Rig) -> None:
+    """拒まれた後に人間が手で merge した PR は、後の確かめに回さない（仮置き 7）。"""
+    rig.world.rule_result = "bypass"
+    pull = _prereg(rig)
+    pull.merge_refusal = "Pull request is not mergeable"
+    rig.step()
+    rig.world.merge(pull.number)  # 人間が承認して手で merge した
+    rig.step()
+    assert _global_reasons(rig) == set()
+    assert rig.state()["merge_checks"] == []
+
+
 def test_an_unverifiable_merge_raises_one_notice_without_stopping(rig: Rig) -> None:
     rig.world.rule_results_broken = True
     pull = _prereg(rig)
