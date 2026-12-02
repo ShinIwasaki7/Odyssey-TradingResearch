@@ -22,6 +22,14 @@ Entry・Exit を矢印で示す。金額は出さない。
 - **出力**: `<runs-root>/runs/experiments/<実験>/v<版>/charts/index.html`（git 管理外）。
   CSS と SVG は埋め込み、外部へ通信しない。作成時刻を入れず、同じ入力からは同じ
   バイト列になる。
+- **縮小の図**（D30-11 (a)、D30 の仮置き 41。D30 実装 PR 9）: 図のページと同じフォルダに、
+  場面ごとの図（SVG）を同じ絵のまま `win.svg`・`loss.svg` にも書く（研究の画面が画像として載せる。
+  色と線の太さはファイルの中に持つ）。図を描いていない場面（取引が無い・Entry か Exit の足が
+  無い）のファイルは書かず、前に書いた同じ名前のファイルを消す（古い場面が残らないように）。
+  ページを書きかけの名前（`.tmp` で終わる名前。run の直後の段 `tools.ops.run_experiment` が
+  渡す）で書くときは、縮小の図も書きかけの名前（`win.svg.tmp`・`loss.svg.tmp`）で書き、
+  置き換えは段の側が行う。何も書かない結末（run のフォルダが無い・終了コード 1・2）では
+  縮小の図にも触れない。
 
 使い方（順 11 の終了までは人間が手で呼ぶ。D30 §5.5）::
 
@@ -73,7 +81,14 @@ Entry・Exit を矢印で示す。金額は出さない。
 
 研究の画面へ戻るリンク（D30 実装 PR 2）: ページの上と下に、研究の画面（既定の置き場
 `<runs-root>/runs/viewer/index.html`）のその版の「結果」へ戻るリンクを置く。研究の画面に
-埋め込まれて開いたときも画面全体を移す（`target="_top"`）。
+埋め込まれて開いたときも画面全体を移す（`target="_top"`）。別窓で開いた（タブの履歴が 1 つ）
+ときはタブを閉じて元の研究の画面に戻し、閉じられないとき・同じタブで開いたときは研究の画面へ
+移る（D30 の仮置き 37。読み戻しのページと同じ小さなスクリプト 1 つで、外部へ通信しない）。
+
+ページの順（D30 §13.3・仮置き 40。D30 実装 PR 9）: 戻る → 見出し → この戦略の規則 →
+（取引が無い旨）→ 勝ちの場面 → 負けの場面 → 閉じた「この図について」（組・fold・試行・run の
+前置きと、図に出していない条件の指標）→ 戻る。図に出していない指標があるときは、規則の欄の
+下に 1 行の案内を出す。場面の中の順と中身は変えない。
 
 見た目（D30 v0.6 §5.4 の 10。人間の 3 回目の感想）: ローソク足を最も濃く不透明に塗り、指標の
 線は薄い色・細い線・低めの不透明度にして色相と線の種類で見分ける。重ね順は 指標の線 →
@@ -197,6 +212,12 @@ _GENERATED_BY = re.compile(
 _SIDE_NAMES: Mapping[str, str] = {"BUY": "買い", "SELL": "売り"}
 
 _OUTCOME_NAMES: Mapping[str, str] = {"WIN": "勝ち", "LOSS": "負け"}
+
+#: 場面の種類 → 図のページの節の `id` と縮小の図のファイルの名前の頭（研究の画面の
+#: `CHART_SCENES` と同じ。`charts/win.svg`・`charts/loss.svg`。D30 の仮置き 41）。
+SCENE_FILES: Mapping[str, str] = {"WIN": "win", "LOSS": "loss"}
+#: 書きかけの名前の印（run の直後の段 `tools.ops.run_experiment` の `index.html.tmp` と同じ）。
+PARTIAL_SUFFIX = ".tmp"
 
 
 class ChartInputError(Exception):
@@ -911,6 +932,14 @@ class Result:
 
 
 @dataclass(frozen=True, slots=True)
+class Rendered:
+    """書く中身: 図のページと、場面ごとの縮小の図（`WIN`・`LOSS` → 単体の SVG。描いた場面だけ）。"""
+
+    page: str
+    thumbnails: Mapping[str, str] = field(default_factory=dict)
+
+
+@dataclass(frozen=True, slots=True)
 class RunFacts:
     """run の記録（run manifest）から読む区間と snapshot。"""
 
@@ -1050,6 +1079,28 @@ def _write(path: Path, text: str) -> None:
     path.write_text(text, encoding="utf-8")
 
 
+def thumbnail_path(page: Path, kind: str) -> Path:
+    """場面 `kind`（`WIN`・`LOSS`）の縮小の図の置き場: 図のページと同じフォルダの `win.svg` など。
+
+    ページが書きかけの名前（`.tmp` で終わる）なら、縮小の図も書きかけの名前（`win.svg.tmp`）。
+    """
+    suffix = PARTIAL_SUFFIX if page.name.endswith(PARTIAL_SUFFIX) else ""
+    return page.parent / f"{SCENE_FILES[kind]}.svg{suffix}"
+
+
+def write_outputs(target: Path, rendered: Rendered) -> None:
+    """図のページと縮小の図を書く。縮小の図を先に書き、図を描いていない場面のファイルは消す。"""
+    for kind in SCENE_FILES:
+        path = thumbnail_path(target, kind)
+        svg = rendered.thumbnails.get(kind)
+        if svg is None:
+            # 前に書いた古い場面を残さない（研究の画面はファイルの有無だけを見るため）。
+            path.unlink(missing_ok=True)
+        else:
+            _write(path, svg)
+    _write(target, rendered.page)
+
+
 def build(
     runs_root: Path,
     experiment: str,
@@ -1077,10 +1128,8 @@ def build(
     back = viewer_href(runs_root, target, experiment, version)
     if selection.selected_trial_index is None:
         # ほかの fold・試行で代えない（D30 の仮置き 31）。
-        _write(
-            target,
-            render_empty(title, "最後の fold で選ばれた試行が無いので図が無い。", back_href=back),
-        )
+        sentence = "最後の fold で選ばれた試行が無いので図が無い。"
+        write_outputs(target, Rendered(render_empty(title, sentence, back_href=back)))
         return Result(EXIT_OK, f"トレードの図を書き出した: {target.resolve()}（場面 0 件）", target)
     trial = selection.selected_trial_index
     try:
@@ -1184,7 +1233,7 @@ def build(
         chart_bars = bars.bars(facts.snapshot_id, series, facts.start, min(facts.end, SEALED_FROM))
         if not chart_bars:
             raise ChartInputError(f"snapshot に系列 {series} の選定区間の足が無い")
-    page = render_page(
+    rendered = render_chart(
         title=title,
         rule=card_rule(manifest, repo_root or runs_root, experiment),
         version=version,
@@ -1200,7 +1249,7 @@ def build(
         missing={kind for kind in ("WIN", "LOSS")} - {kind for kind, _ in chosen},
         back_href=back,
     )
-    _write(target, page)
+    write_outputs(target, rendered)
     return Result(
         EXIT_OK,
         f"トレードの図を書き出した: {target.resolve()}（場面 {len(scenes)} 件）",
@@ -1603,7 +1652,8 @@ def _scene_html(
     lines: Sequence[LineSpec],
     data: LineData,
     timeframe: str,
-) -> str:
+) -> tuple[str, str | None]:
+    """場面の節の HTML と、その場面の図の SVG（図を描かなかった場面は None）。"""
     points = data.points
     trade = scene.trade
     notes = list(scene.notes)
@@ -1631,7 +1681,7 @@ def _scene_html(
     ]
     table = "".join(f"<tr><th>{_esc(k)}</th><td>{_esc(v)}</td></tr>" for k, v in rows)
     head = (
-        f"<section class='scene' id='{scene.kind.lower()}'><h2>{_KIND_TITLES[scene.kind]}</h2>"
+        f"<section class='scene' id='{SCENE_FILES[scene.kind]}'><h2>{_KIND_TITLES[scene.kind]}</h2>"
         + story_html(trade, scene.signal_at, None if signal is None else bars[signal].close)
     )
     if entry is None or exit_ is None:
@@ -1640,7 +1690,7 @@ def _scene_html(
         return (
             f"{head}<table class='kv'><tbody>{table}</tbody></table>"
             f"<ul class='notes'>{note_html}</ul></section>"
-        )
+        ), None
     start = signal if signal is not None else entry
     window = plan_window(len(bars), min(start, entry), entry, exit_)
     if window.cut_at_edge:
@@ -1702,7 +1752,7 @@ def _scene_html(
         f"<table class='kv'><tbody>{table}</tbody></table>"
         + (f"<ul class='notes'>{note_html}</ul>" if notes else "")
         + "</section>"
-    )
+    ), svg
 
 
 def _missing_text(missing: set[str]) -> str:
@@ -1732,8 +1782,15 @@ def _condition_rows(lines: Sequence[Line]) -> str:
     return f"<table class='conditions'><tbody>{''.join(rows)}</tbody></table>"
 
 
-def rule_html(rule: RuleText, version: int) -> str:
-    """規則の文の欄（D30 §5.4 の 5・7、試験 R7）。読み戻しの機械の文をそのまま出す。"""
+#: 図に出していない指標があるときに、規則の欄の下に出す 1 行の案内（D30 の仮置き 40）。
+NOT_DRAWN_NOTE = "図に出していない条件の指標がある（下の「この図について」）。"
+
+
+def rule_html(rule: RuleText, version: int, *, has_not_drawn: bool = False) -> str:
+    """規則の文の欄（D30 §5.4 の 5・7、試験 R7）。読み戻しの機械の文をそのまま出す。
+
+    `has_not_drawn` なら、欄の下に「この図について」への 1 行の案内を足す（仮置き 40）。
+    """
     parts = ["<section class='strategy-rule'><h2>この戦略の規則</h2>"]
     if rule.conditions is None:
         parts.append(f"<p class='missing'>規則の文が無い: {_esc(rule.reason)}。</p>")
@@ -1758,6 +1815,8 @@ def rule_html(rule: RuleText, version: int) -> str:
                 f"<p class='source'>この実験の版 {version} は、改善の変更の提案を経た版。"
                 "この文はカード（版 1 の戦略）から作った文で、その後の変更を反映していない。</p>"
             )
+    if has_not_drawn:
+        parts.append(f"<p class='not-drawn-note'>{_esc(NOT_DRAWN_NOTE)}</p>")
     parts.append("</section>")
     return "".join(parts)
 
@@ -1768,12 +1827,41 @@ def not_drawn_html(not_drawn: Sequence[str]) -> str:
         return ""
     items = "".join(f"<li>{_esc(item)}</li>" for item in not_drawn)
     return (
-        "<section class='not-drawn'><h2>図に出していない条件の指標</h2>"
+        "<section class='not-drawn'><h3>図に出していない条件の指標</h3>"
         f"<ul class='notes'>{items}</ul></section>"
     )
 
 
-def render_page(
+def about_html(intro: str, not_drawn: Sequence[str]) -> str:
+    """閉じた「この図について」（D30 の仮置き 40）: 前置きと、図に出していない条件の指標。"""
+    return (
+        "<details class='about' id='about'><summary>この図について</summary>"
+        f"<div class='body'>{intro}{not_drawn_html(not_drawn)}</div></details>"
+    )
+
+
+_SVG_NS = "http://www.w3.org/2000/svg"
+
+
+def standalone_svg(svg: str) -> str:
+    """図のページの場面の SVG を、そのまま単体のファイル（縮小の図）にする（D30 の仮置き 41）。
+
+    絵は変えない: 開きのタグに名前空間と大きさ（`viewBox` と同じ）を足し、色と線の太さの
+    CSS（図のページと同じ値。明るい配色と暗い配色）を中に入れるだけ。研究の画面は `<img>` で
+    載せるので、ページの CSS は届かない。
+    """
+    head, rest = svg.split(">", 1)
+    match = re.search(r"viewBox='0 0 (\d+) (\d+)'", head)
+    if not head.startswith("<svg ") or match is None:
+        raise ValueError("場面の SVG の開きのタグを読めない")
+    size = f" width='{match[1]}' height='{match[2]}'"
+    return (
+        f"<svg xmlns='{_SVG_NS}'{size} {head[len('<svg ') :]}>"
+        f"<style><![CDATA[\n{_COLORS}{_SVG_FONT}{_SVG_CSS}]]></style>{rest}\n"
+    )
+
+
+def render_chart(
     *,
     title: str,
     rule: RuleText,
@@ -1789,18 +1877,27 @@ def render_page(
     not_drawn: Sequence[str],
     missing: set[str],
     back_href: str | None = None,
-) -> str:
+) -> Rendered:
+    """図のページと縮小の図（D30 §13.3・仮置き 40・41）。
+
+    順: 規則 →（取引が無い旨）→ 勝ちの場面 → 負けの場面 → 閉じた「この図について」。
+    """
     intro = (
         f"<p>標準の組・最後の fold（fold {fold}）で選ばれた試行 {trial} の、選定区間の run"
         f"（<code>{_esc(run_id[:12])}</code>…）の取引から 2 場面を選んだ。"
         f"図の時間足は {_esc(timeframe_name(timeframe))}、時刻の目盛りは UTC。金額は出さない。</p>"
     )
-    body = [intro, rule_html(rule, version), not_drawn_html(not_drawn)]
+    body = [rule_html(rule, version, has_not_drawn=bool(not_drawn))]
     if _missing_text(missing):
         body.append(f"<p class='missing'>{_esc(_missing_text(missing))}</p>")
+    thumbnails: dict[str, str] = {}
     for scene in scenes:
-        body.append(_scene_html(bars, scene, lines, data, timeframe))
-    return _page(title, "".join(body), back_href)
+        section, svg = _scene_html(bars, scene, lines, data, timeframe)
+        body.append(section)
+        if svg is not None:
+            thumbnails[scene.kind] = standalone_svg(svg)
+    body.append(about_html(intro, not_drawn))
+    return Rendered(_page(title, "".join(body), back_href), thumbnails)
 
 
 def render_empty(title: str, sentence: str, back_href: str | None = None) -> str:
@@ -1808,11 +1905,15 @@ def render_empty(title: str, sentence: str, back_href: str | None = None) -> str
 
 
 def _page(title: str, body: str, back_href: str | None) -> str:
-    """ページの全体。`back_href` があれば、上と下に研究の画面へ戻るリンクを置く。"""
+    """ページの全体。`back_href` があれば、上と下に研究の画面へ戻るリンクを置く。
+
+    `data-back` は、別窓で開いたときにタブを閉じる印（D30 の仮置き 37。ページの頭の
+    スクリプトが見る。読み戻しのページと同じ作り）。
+    """
     back = (
         ""
         if back_href is None
-        else f"<nav class='back'><a href='{_esc(back_href)}' target='_top'>"
+        else f"<nav class='back'><a href='{_esc(back_href)}' target='_top' data-back>"
         "← 研究の画面へ戻る</a></nav>"
     )
     return (
@@ -1866,14 +1967,8 @@ def main(argv: list[str] | None = None) -> int:
     return result.code
 
 
-_PAGE = """<!doctype html>
-<html lang="ja">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>トレードの図 — __TITLE__</title>
-<style>
-:root {
+#: 配色（明るい配色と暗い配色。図のページと縮小の図で同じ値。D30 §5.4 の 10）。
+_COLORS = """:root {
   --bg: #f6f7f9; --panel: #ffffff; --text: #1d2330; --muted: #677085; --line: #dfe3ea;
   --code: #f0f2f5; --up: #0b6b3a; --down: #b3140c; --grid: #e8ebf0;
   --stop: #c2410c; --tp: #15803d; --mark: #1d2330; --signal: #b7791f;
@@ -1887,34 +1982,17 @@ _PAGE = """<!doctype html>
     --l0: #5d7fb8; --l1: #8a78bf; --l2: #4a9e95; --l3: #b46a92; --l4: #7d8595;
   }
 }
-* { box-sizing: border-box; }
-html, body { margin: 0; background: var(--bg); color: var(--text); }
-body {
-  font: 14px/1.6 -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Hiragino Kaku Gothic ProN",
+"""
+
+#: 縮小の図（単体の SVG）の文字（図のページでは本文の文字を引き継ぐ）。
+_SVG_FONT = """svg.chart {
+  font-family: -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Hiragino Kaku Gothic ProN",
     "Noto Sans JP", sans-serif;
-  padding: 20px 16px 48px; max-width: 1180px; margin: 0 auto;
 }
-h1 { font-size: 19px; margin: 0 0 8px; }
-h2 { font-size: 16px; margin: 0 0 4px; }
-code { background: var(--code); padding: 1px 4px; border-radius: 4px; font-size: 12.5px; }
-.scene { background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
-  padding: 16px; margin: 16px 0; }
-.notes, .missing, .source { color: var(--muted); }
-.strategy-rule { background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
-  padding: 16px; margin: 16px 0; }
-.strategy-rule h3 { font-size: 14px; margin: 10px 0 4px; }
-table.conditions { border-collapse: collapse; width: 100%; font-size: 13px; }
-table.conditions th, table.conditions td { border: 1px solid var(--line); padding: 4px 8px;
-  text-align: left; vertical-align: top; }
-table.conditions th { background: var(--code); white-space: nowrap; width: 1%; }
-table.conditions .alt { color: var(--muted); }
-.story { margin: 6px 0 10px; padding-left: 22px; }
-.not-drawn { background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
-  padding: 16px; margin: 16px 0; }
-svg .sub-label { fill: var(--muted); font-size: 11px; }
-.story li { margin: 2px 0; }
-.chart-wrap { overflow-x: auto; }
-svg.chart { width: 100%; min-width: 560px; height: auto; display: block; }
+"""
+
+#: 場面の図（SVG）の見た目。図のページと縮小の図で同じ規則（D30 §5.4 の 10、仮置き 41）。
+_SVG_CSS = """svg .sub-label { fill: var(--muted); font-size: 11px; }
 svg .plot { fill: var(--panel); }
 svg .grid { stroke: var(--grid); stroke-width: 1; }
 svg .axis { fill: var(--muted); font-size: 11px; }
@@ -1937,6 +2015,39 @@ svg .mark circle { fill: none; stroke: var(--mark); stroke-width: 1.6; }
 svg .mark.signal line { stroke: var(--signal); }
 svg .mark.signal text { fill: var(--signal); }
 svg .arrowhead { fill: var(--mark); } svg .arrowhead.signal { fill: var(--signal); }
+"""
+
+#: 図のページだけの見た目。
+_PAGE_CSS = """* { box-sizing: border-box; }
+html, body { margin: 0; background: var(--bg); color: var(--text); }
+body {
+  font: 14px/1.6 -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Hiragino Kaku Gothic ProN",
+    "Noto Sans JP", sans-serif;
+  padding: 20px 16px 48px; max-width: 1180px; margin: 0 auto;
+}
+h1 { font-size: 19px; margin: 0 0 8px; }
+h2 { font-size: 16px; margin: 0 0 4px; }
+code { background: var(--code); padding: 1px 4px; border-radius: 4px; font-size: 12.5px; }
+.scene { background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
+  padding: 16px; margin: 16px 0; }
+.notes, .missing, .source, .not-drawn-note { color: var(--muted); }
+.strategy-rule { background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
+  padding: 16px; margin: 16px 0; }
+.strategy-rule h3 { font-size: 14px; margin: 10px 0 4px; }
+table.conditions { border-collapse: collapse; width: 100%; font-size: 13px; }
+table.conditions th, table.conditions td { border: 1px solid var(--line); padding: 4px 8px;
+  text-align: left; vertical-align: top; }
+table.conditions th { background: var(--code); white-space: nowrap; width: 1%; }
+table.conditions .alt { color: var(--muted); }
+.story { margin: 6px 0 10px; padding-left: 22px; }
+.story li { margin: 2px 0; }
+details.about { background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
+  padding: 10px 16px; margin: 16px 0; }
+details.about summary { cursor: pointer; font-weight: 600; }
+details.about .body { margin-top: 8px; }
+.not-drawn h3 { font-size: 14px; margin: 10px 0 4px; }
+.chart-wrap { overflow-x: auto; }
+svg.chart { width: 100%; min-width: 560px; height: auto; display: block; }
 .legend { list-style: none; padding: 0; display: flex; flex-wrap: wrap; gap: 6px 16px;
   font-size: 12.5px; margin: 8px 0; }
 .sw { display: inline-block; width: 18px; height: 0; border-top: 2px solid var(--muted);
@@ -1953,8 +2064,37 @@ table.kv th, table.kv td { border: 1px solid var(--line); padding: 4px 9px; text
 table.kv th { background: var(--code); white-space: nowrap; }
 nav.back { margin: 0 0 12px; font-size: 13px; }
 nav.back a { color: var(--muted); }
-</style>
-</head>
+"""
+
+#: 研究の画面へ戻る（D30 の仮置き 37）: 別窓で開いた（タブの履歴が 1 つ）ときはタブを閉じて元の
+#: 研究の画面に戻す。閉じられないとき・同じタブで開いたとき・埋め込みの中では研究の画面へ移る。
+#: 読み戻しのページ（`tools.cards.readback`）と同じスクリプト。外部へ通信しない。
+_BACK_SCRIPT = """<script>
+document.addEventListener("click", (event) => {
+  const link = event.target instanceof Element ? event.target.closest("a[data-back]") : null;
+  if (!link || window.top !== window.self || window.history.length > 1) return;
+  event.preventDefault();
+  window.close();
+  setTimeout(() => { window.location.href = link.href; }, 200);
+});
+</script>
+"""
+
+_PAGE = (
+    """<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>トレードの図 — __TITLE__</title>
+<style>
+"""
+    + _COLORS
+    + _PAGE_CSS
+    + _SVG_CSS
+    + "</style>\n"
+    + _BACK_SCRIPT
+    + """</head>
 <body>
 __BACK__
 <h1>トレードの図 — __TITLE__</h1>
@@ -1963,6 +2103,7 @@ __BACK__
 </body>
 </html>
 """
+)
 
 
 if __name__ == "__main__":

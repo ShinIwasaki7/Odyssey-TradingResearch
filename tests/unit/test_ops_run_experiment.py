@@ -442,6 +442,14 @@ def test_charts_are_built_right_after_a_successful_run_and_before_the_viewer(
     log = (charts / "charts.log").read_text(encoding="utf-8")
     assert "場面 2 件" in log and "index.html.tmp を index.html に置いた" in log
     assert not (charts / "index.html.tmp").exists()
+    # 縮小の図（D30 実装 PR 9）も書きかけから置き換わり、ページの場面と同じ絵を持つ。
+    for kind in ("win", "loss"):
+        thumb = (charts / f"{kind}.svg").read_text(encoding="utf-8")
+        assert tct.bare_svg(thumb) == tct.page_svg(page, kind)
+        assert f"{kind}.svg.tmp を {kind}.svg に置いた" in log
+        assert not (charts / f"{kind}.svg.tmp").exists()
+        for secret in tct.SECRET_PROFITS:
+            assert secret not in thumb
     # 成績の数値（人工の損益）は図にも記録にも出ない（D30 の仮置き 4・13）。
     for secret in tct.SECRET_PROFITS:
         assert secret not in page and secret not in log
@@ -466,8 +474,28 @@ def test_chart_step_writes_only_under_the_charts_folder(
         "charts.log",
         "charts_exit_code.txt",
         "index.html",
+        "loss.svg",
+        "win.svg",
     ]
     assert ws.chart.is_file()
+
+
+def test_chart_step_removes_the_thumbnail_of_a_scene_the_new_chart_lacks(
+    chart_plan: tuple[re_mod.Plan, tct.Workspace],
+) -> None:
+    """作り直した図に負けの場面が無ければ、前の負けの縮小の図を残さない（研究の画面は有無を見る）。"""
+    plan, ws = chart_plan
+    charts = plan.version_dir / "charts"
+    assert re_mod.refresh_charts(plan, 0) == 0
+    assert (charts / "win.svg").is_file() and (charts / "loss.svg").is_file()
+    ws.write_trades(tct.DEFAULT_TRADES[:3])  # 勝ちだけ
+
+    assert re_mod.refresh_charts(plan, 0) == 0
+
+    assert (charts / "win.svg").is_file() and not (charts / "loss.svg").exists()
+    log = (charts / "charts.log").read_text(encoding="utf-8")
+    assert "loss.svg を消した（新しい図にその場面が無い）" in log
+    assert not any(path.name.endswith(".tmp") for path in charts.iterdir())
 
 
 @pytest.mark.parametrize("case", ["tool_fails", "cannot_start", "timed_out"])
@@ -504,16 +532,49 @@ def test_unfinished_chart_never_replaces_the_existing_chart(
     charts = _version_dir(repo) / "charts"
     charts.mkdir(parents=True)
     (charts / "index.html").write_text("old chart")
+    (charts / "win.svg").write_text("old win")
+    (charts / "loss.svg").write_text("old loss")
+    # 縮小の図の書きかけを書いてから途中で止まる道具。
+    thumb = charts / "win.svg.tmp"
     monkeypatch.setattr(
         re_mod,
         "build_charts_command",
-        lambda plan, out: _py(f"import sys; open({str(out)!r}, 'w').write('half'); sys.exit(1)"),
+        lambda plan, out: _py(
+            f"import sys; open({str(thumb)!r}, 'w').write('half');"
+            f" open({str(out)!r}, 'w').write('half'); sys.exit(1)"
+        ),
     )
 
     assert re_mod.main(_args(repo, worktree, "--foreground")) == 0
 
     assert (charts / "index.html").read_text() == "old chart"
-    assert not (charts / "index.html.tmp").exists()
+    assert (charts / "win.svg").read_text() == "old win"
+    assert (charts / "loss.svg").read_text() == "old loss"
+    assert not any(path.name.endswith(".tmp") for path in charts.iterdir())
+
+
+def test_leftover_partial_thumbnails_are_not_placed(
+    dirs: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """前に止められた段の書きかけ（`loss.svg.tmp`）を、次の図の縮小の図として置かない。"""
+    repo, worktree = dirs
+    _fake(monkeypatch, tmp_path, run_exit=0, viewer_exit=0)
+    charts = _version_dir(repo) / "charts"
+    charts.mkdir(parents=True)
+    (charts / "loss.svg").write_text("old loss")
+    (charts / "loss.svg.tmp").write_text("stale half")
+    monkeypatch.setattr(
+        re_mod,
+        "build_charts_command",
+        lambda plan, out: _py(f"open({str(out)!r}, 'w').write('new chart')"),
+    )
+
+    assert re_mod.main(_args(repo, worktree, "--foreground")) == 0
+
+    assert (charts / "index.html").read_text() == "new chart"
+    # 新しい図に負けの場面が無い（道具が書きかけを書かなかった）ので、古い負けの図も消える。
+    assert not (charts / "loss.svg").exists()
+    assert not any(path.name.endswith(".tmp") for path in charts.iterdir())
 
 
 def test_tool_writing_nothing_keeps_the_existing_chart(
@@ -525,10 +586,12 @@ def test_tool_writing_nothing_keeps_the_existing_chart(
     charts = _version_dir(repo) / "charts"
     charts.mkdir(parents=True)
     (charts / "index.html").write_text("old chart")
+    (charts / "win.svg").write_text("old win")
 
     assert re_mod.main(_args(repo, worktree, "--foreground")) == 0
 
     assert (charts / "index.html").read_text() == "old chart"
+    assert (charts / "win.svg").read_text() == "old win"  # 縮小の図もそのまま
     assert (charts / "charts_exit_code.txt").read_text() == "0\n"
 
 
