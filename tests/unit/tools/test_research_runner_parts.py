@@ -16,6 +16,8 @@ from tools.ops.research_runner.lock import StepLock
 from tools.ops.research_runner.reasons import REASONS, Action, Scope, options_for
 from tools.ops.research_runner.resources import (
     MEMORY_FLOOR_BYTES,
+    PARALLEL,
+    SERIAL,
     estimate_seconds,
     free_memory_from_vm_stat,
     plan_slots,
@@ -116,13 +118,24 @@ def test_the_weekly_summary_has_counts_only() -> None:
 
 
 def test_the_estimate_and_the_slots() -> None:
-    assert estimate_seconds(4) == int(2 * (5 * 728 * 4 + 1743 + 1743) * 1.40)
+    serial = int(2 * (5 * 728 * 4 + 1743 + 1743) * 1.40)
+    assert estimate_seconds(4, mode=SERIAL) == serial == 50528  # 順番は今のまま
     with pytest.raises(ValueError):
-        estimate_seconds(0)
+        estimate_seconds(0, mode=SERIAL)
+    with pytest.raises(ValueError):
+        estimate_seconds(4, mode="other")
     assert plan_slots(used=0, heavy_running=0, free_memory=0, run=True).mode == "parallel"
     assert plan_slots(used=0, heavy_running=0, free_memory=0, run=False).slots == 1
     low = plan_slots(used=1, heavy_running=1, free_memory=MEMORY_FLOOR_BYTES - 1, run=True)
     assert not low.allowed
+
+
+@pytest.mark.parametrize(("trials", "serial"), [(1, 19952), (4, 50528), (6, 70912)])
+def test_a_parallel_estimate_is_half_of_the_serial_one(trials: int, serial: int) -> None:
+    """並列で起動する run の見積りは順番の値の半分（切り捨て）。順番は今のまま（D25 の仮置き 17 の
+    【2026-12-02 注記】。人間の決定「並列のときだけ半分にする（推奨）」）。"""
+    assert estimate_seconds(trials, mode=SERIAL) == serial
+    assert estimate_seconds(trials, mode=PARALLEL) == serial // 2
     one = plan_slots(used=1, heavy_running=1, free_memory=MEMORY_FLOOR_BYTES, run=True)
     assert (one.allowed, one.slots, one.mode) == (True, 1, "serial")
     assert not plan_slots(used=2, heavy_running=1, free_memory=10**12, run=False).allowed
