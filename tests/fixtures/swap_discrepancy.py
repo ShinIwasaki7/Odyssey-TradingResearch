@@ -186,6 +186,15 @@ def period_line(year: int, *, tilde: str = "～") -> str:
     return f"期間指定,{year}/01/01{tilde}{year}/12/31"
 
 
+#: 実物の CSV の 2 行目の前置きの形（「通貨ペア」と、引用符で囲んだ 1 欄の並び。控えの第68節）。
+PAIRS_LINE = '通貨ペア,"USD/JPY,EUR/JPY,GBP/JPY,AUD/JPY"'
+
+
+def real_preamble(year: int, *, tilde: str = "～", pairs: str = PAIRS_LINE) -> str:
+    """実物の CSV の前置きの 2 行（「期間指定」→「通貨ペア」。見出しは 3 行目）。"""
+    return f"{period_line(year, tilde=tilde)}\r\n{pairs}"
+
+
 def write_tfx_files(directory: Path, contents: Mapping[int, bytes] | None = None) -> list[Path]:
     """7 本（2017〜2023）を書き、パスの並びを返す。`contents` で年ごとの中身を差し替える。"""
     directory.mkdir(parents=True, exist_ok=True)
