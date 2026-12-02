@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -14,6 +15,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.unit import test_trade_charts as tct
 from tools.ops import run_experiment as re_mod
 
 EXPERIMENT = "configs/experiments/synthetic.yaml"
@@ -54,12 +56,17 @@ def _fake(
         "build_run_command",
         lambda plan: _py(f"import sys; print('run output'); sys.exit({run_exit})"),
     )
+    # 図の段（D30 §5.5）は本物の道具を呼ばない（図の段の試験は下の節）。
+    monkeypatch.setattr(
+        re_mod, "build_charts_command", lambda plan, out: _py("print('charts out')")
+    )
     monkeypatch.setattr(
         re_mod,
         "build_viewer_command",
         lambda plan: _py(
-            f"import sys; open({str(marker)!r}, 'w').write('x'); print('viewer out'); "
-            f"print('viewer err', file=sys.stderr); sys.exit({viewer_exit})"
+            f"import os, sys; open({str(marker)!r}, 'w').write("
+            f"str(os.path.exists({str(plan.version_dir / 'charts' / 'charts_exit_code.txt')!r})));"
+            f" print('viewer out'); print('viewer err', file=sys.stderr); sys.exit({viewer_exit})"
         ),
     )
     return marker
@@ -333,3 +340,214 @@ def test_the_run_leads_its_own_process_group_outside_the_launcher(
     launch = json.loads((_version_dir(repo) / "launch.json").read_text())
     assert launch["run_pid"] == pid == group
     assert group != os.getpgrp()
+
+
+# --- run の直後のトレードの図（D30 §5.5、D30-7 (a)。D30 実装 PR 7）---------------------------
+#
+# 材料は図の道具の試験と同じ人工の実験の版（`test_trade_charts.Workspace`。実データ・本物の成績に
+# 触れない。D30 の仮置き 15）。図の道具は本物を別のプロセスで呼び、足（snapshot）だけを人工の足に
+# 差し替える。
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+CHART_EXPERIMENT = "configs/experiments/synthetic_cross.yaml"
+#: 本物の図の道具の `main` を、足だけ人工にして呼ぶ小さな入口（引数は包みが作ったものをそのまま）。
+CHARTS_ENTRY = """import sys
+from tests.unit import test_trade_charts as t
+from tools.viewer import trade_charts as tc
+tc.SnapshotBars = lambda root: t.FakeBars(t.make_bars(700))
+sys.exit(tc.main(sys.argv[1:]))
+"""
+
+
+@pytest.fixture
+def chart_plan(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> tuple[re_mod.Plan, tct.Workspace]:
+    """人工の実験の版（run の記録・取引表・判断履歴）を置いた包みの計画。"""
+    repo = tmp_path / "repo"
+    worktree = tmp_path / "worktree"
+    (worktree / "configs" / "experiments").mkdir(parents=True)
+    (worktree / CHART_EXPERIMENT).write_text(
+        f"schema_version: 2\nid: {tct.NAME}\nversion: {tct.VERSION}\n"
+    )
+    ws = tct.workspace(repo)
+    ws.write_records()
+    ws.write_trades(tct.DEFAULT_TRADES)
+    entry = tmp_path / "charts_entry.py"
+    entry.write_text(CHARTS_ENTRY)
+    real = re_mod.build_charts_command
+    monkeypatch.setattr(
+        re_mod,
+        "build_charts_command",
+        lambda plan, out: [sys.executable, str(entry), *real(plan, out)[3:]],
+    )
+    paths = [str(REPO_ROOT), os.environ.get("PYTHONPATH", "")]
+    monkeypatch.setenv("PYTHONPATH", os.pathsep.join(path for path in paths if path))
+    args = re_mod._parser().parse_args(
+        ["--experiment", CHART_EXPERIMENT, "--repo", str(repo), "--worktree", str(worktree)]
+    )
+    return re_mod.plan_from_args(args), ws
+
+
+def _tree(*roots: Path) -> dict[str, str]:
+    """置き場の下の全ファイルの SHA-256（パス → 値）。"""
+    return {
+        str(path): hashlib.sha256(path.read_bytes()).hexdigest()
+        for root in roots
+        for path in sorted(root.rglob("*"))
+        if path.is_file()
+    }
+
+
+def test_charts_command_names_the_version_and_absolute_places(dirs: tuple[Path, Path]) -> None:
+    repo, worktree = dirs
+    plan = re_mod.plan_from_args(re_mod._parser().parse_args(_args(repo, worktree)))
+    out = plan.version_dir / "charts" / "index.html.tmp"
+
+    command = re_mod.build_charts_command(plan, out)
+
+    assert command[:3] == [sys.executable, "-m", "tools.viewer.trade_charts"]
+    flag = {command[index]: command[index + 1] for index in range(3, len(command), 2)}
+    assert flag == {
+        "--runs-root": str(repo.resolve()),
+        "--experiment": "synthetic",
+        "--version": "3",
+        "--snapshots": str(repo.resolve() / "data" / "snapshots"),
+        "--repo-root": str(worktree.resolve()),
+        "--out": str(out),
+    }
+
+
+def test_charts_are_built_right_after_a_successful_run_and_before_the_viewer(
+    chart_plan: tuple[re_mod.Plan, tct.Workspace],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    plan, ws = chart_plan
+    charts_command = re_mod.build_charts_command
+    marker = _fake(monkeypatch, tmp_path, run_exit=0, viewer_exit=0)
+    monkeypatch.setattr(re_mod, "build_charts_command", charts_command)
+
+    code = re_mod.main(
+        ["--experiment", CHART_EXPERIMENT, "--repo", str(plan.repo)]
+        + ["--worktree", str(plan.worktree), "--foreground"]
+    )
+
+    assert code == 0
+    charts = plan.version_dir / "charts"
+    assert ws.chart == charts / "index.html"
+    page = ws.chart.read_text(encoding="utf-8")
+    assert "id='win'" in page and "id='loss'" in page
+    assert (charts / "charts_exit_code.txt").read_text() == "0\n"
+    log = (charts / "charts.log").read_text(encoding="utf-8")
+    assert "場面 2 件" in log and "index.html.tmp を index.html に置いた" in log
+    assert not (charts / "index.html.tmp").exists()
+    # 成績の数値（人工の損益）は図にも記録にも出ない（D30 の仮置き 4・13）。
+    for secret in tct.SECRET_PROFITS:
+        assert secret not in page and secret not in log
+    # 図の段は研究の画面の作り直しの直前（D30 §5.5）: 画面の道具が走った時点で記録がある。
+    assert marker.read_text() == "True"
+    assert (plan.version_dir / "exit_code.txt").read_text() == "0\n"
+
+
+def test_chart_step_writes_only_under_the_charts_folder(
+    chart_plan: tuple[re_mod.Plan, tct.Workspace],
+) -> None:
+    """図の段は run の記録・結果のファイル（再現の照合が読むもの）に触れない。"""
+    plan, ws = chart_plan
+    before = _tree(plan.repo, plan.worktree)
+
+    assert re_mod.refresh_charts(plan, 0) == 0
+
+    after = _tree(plan.repo, plan.worktree)
+    charts = str(plan.version_dir / "charts") + os.sep
+    assert {path: digest for path, digest in after.items() if not path.startswith(charts)} == before
+    assert sorted(Path(path).name for path in after if path.startswith(charts)) == [
+        "charts.log",
+        "charts_exit_code.txt",
+        "index.html",
+    ]
+    assert ws.chart.is_file()
+
+
+@pytest.mark.parametrize("case", ["tool_fails", "cannot_start", "timed_out"])
+def test_chart_step_failure_keeps_the_run_result_and_is_recorded(
+    dirs: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch, tmp_path: Path, case: str
+) -> None:
+    repo, worktree = dirs
+    marker = _fake(monkeypatch, tmp_path, run_exit=0, viewer_exit=0)
+    commands = {
+        "tool_fails": _py("import sys; print('図の材料を読めない', file=sys.stderr); sys.exit(1)"),
+        "cannot_start": [str(tmp_path / "missing-python")],
+        "timed_out": _py("import time; time.sleep(30)"),
+    }
+    monkeypatch.setattr(re_mod, "build_charts_command", lambda plan, out: commands[case])
+    monkeypatch.setattr(re_mod, "CHARTS_TIMEOUT_SECONDS", 1)
+
+    assert re_mod.main(_args(repo, worktree, "--foreground")) == 0
+
+    out = _version_dir(repo)
+    assert (out / "exit_code.txt").read_text() == "0\n"
+    expected = {"tool_fails": 1, "cannot_start": 127, "timed_out": 124}[case]
+    assert (out / "charts" / "charts_exit_code.txt").read_text() == f"{expected}\n"
+    assert (out / "charts" / "charts.log").read_text(encoding="utf-8").startswith("[stdout]\n")
+    assert not (out / "charts" / "index.html").exists()
+    # 研究の画面は図の段の失敗によらず作り直される。
+    assert marker.read_text() == "True"
+
+
+def test_unfinished_chart_never_replaces_the_existing_chart(
+    dirs: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    repo, worktree = dirs
+    _fake(monkeypatch, tmp_path, run_exit=0, viewer_exit=0)
+    charts = _version_dir(repo) / "charts"
+    charts.mkdir(parents=True)
+    (charts / "index.html").write_text("old chart")
+    monkeypatch.setattr(
+        re_mod,
+        "build_charts_command",
+        lambda plan, out: _py(f"import sys; open({str(out)!r}, 'w').write('half'); sys.exit(1)"),
+    )
+
+    assert re_mod.main(_args(repo, worktree, "--foreground")) == 0
+
+    assert (charts / "index.html").read_text() == "old chart"
+    assert not (charts / "index.html.tmp").exists()
+
+
+def test_tool_writing_nothing_keeps_the_existing_chart(
+    dirs: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """run のフォルダが消された版など、道具が 0 で終わって何も書かないときは前の図のまま。"""
+    repo, worktree = dirs
+    _fake(monkeypatch, tmp_path, run_exit=0, viewer_exit=0)
+    charts = _version_dir(repo) / "charts"
+    charts.mkdir(parents=True)
+    (charts / "index.html").write_text("old chart")
+
+    assert re_mod.main(_args(repo, worktree, "--foreground")) == 0
+
+    assert (charts / "index.html").read_text() == "old chart"
+    assert (charts / "charts_exit_code.txt").read_text() == "0\n"
+
+
+@pytest.mark.parametrize("run_exit", [1, 10])
+def test_no_chart_step_when_the_run_did_not_succeed(
+    dirs: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch, tmp_path: Path, run_exit: int
+) -> None:
+    repo, worktree = dirs
+    marker = _fake(monkeypatch, tmp_path, run_exit=run_exit, viewer_exit=0)
+    called: list[Path] = []
+
+    def record(plan: re_mod.Plan, out: Path) -> list[str]:
+        called.append(out)
+        return _py("")
+
+    monkeypatch.setattr(re_mod, "build_charts_command", record)
+
+    assert re_mod.main(_args(repo, worktree, "--foreground")) == run_exit
+
+    assert called == []
+    assert not (_version_dir(repo) / "charts").exists()
+    assert marker.read_text() == "False"
