@@ -243,10 +243,51 @@ class LocalGit:
         self._git("checkout", "-q", "--", path)
 
 
-_FAILED_CONCLUSIONS: Final = frozenset(
-    {"FAILURE", "ERROR", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED"}
-)
+# 検査の実行 1 本の結論の分け方（`CI_FAILED` の読みと merge の読みで同じ定数を使う）。合格は
+# この 3 種だけ。まだ終わっていない（待ち・実行中・外部の状態の待ち）は下の「まだ」。それ以外の
+# 結論は、名前を挙げていないもの（`STARTUP_FAILURE`・`STALE` など）も含めてすべて落ちと読む
+# （人間の決定「(b)(c) 検査の読み方 = 両方直す（推奨）」の (c)。2026-12-02）。
 _PASSED_CONCLUSIONS: Final = frozenset({"SUCCESS", "NEUTRAL", "SKIPPED"})
+_PENDING_CONCLUSIONS: Final = frozenset({"", "PENDING", "EXPECTED"})
+# 走らせ直さない結論（合格 3 種と、後の実行に置き換えられた取り消し）。`gh run list` の結論は
+# 小文字なので大文字にそろえて比べる。
+_NOT_RERUN_CONCLUSIONS: Final = _PASSED_CONCLUSIONS | {"CANCELLED"}
+# GitHub がその実行の走らせ直しをはっきり拒んだときの `gh run rerun` の標準エラーの形。`gh` は
+# 再実行の API が HTTP 403 を返したときだけ `run <番号> cannot be rerun; <GitHub の文>` を返し、
+# ほかの失敗（接続の失敗・時間切れ・5xx・ほかの 4xx）は `failed to rerun: ...`、実行の読みの失敗は
+# `failed to get run: ...` になる（cli/cli v2.92.0 の `pkg/cmd/run/rerun/rerun.go` の `rerunRun`）。
+# GitHub の REST の文書は 201 しか挙げておらず、どの結論・状態で 403 を返すかは未確認。
+_RERUN_REFUSED: Final = "run {number} cannot be rerun; "
+# 403 でも利用の上限（rate limit）は一時の失敗なので、拒否と読まない（道具の失敗にする）。
+_RERUN_TRANSIENT_403: Final = ("rate limit",)
+
+
+def rerun_refused(number: int, completed: subprocess.CompletedProcess[bytes]) -> bool:
+    """`gh run rerun <number>` の失敗が、GitHub のはっきりした拒否か（拒否なら無視してよい）。
+
+    終了コードが 0 でなく、標準エラーのどれかの行が「`run <number> cannot be rerun; `」で始まり、
+    利用の上限の文を含まないときだけ拒否。判定できない失敗はすべて拒否でない（道具の失敗の側）。
+    """
+    if completed.returncode == 0:
+        return False
+    prefix = _RERUN_REFUSED.format(number=number)
+    for line in completed.stderr.decode("utf-8", "replace").splitlines():
+        text = line.strip()
+        if text.startswith(prefix):
+            return not any(word in text.lower() for word in _RERUN_TRANSIENT_403)
+    return False
+
+
+def _conclusion_and_status(item: Mapping[str, Any]) -> tuple[str, str]:
+    """検査の実行 1 本の結論（外部の状態は `state`）と進み具合（外部の状態は無いので終わり）。"""
+    conclusion = str(item.get("conclusion") or item.get("state") or "").upper()
+    status = str(item.get("status") or "COMPLETED").upper()
+    return conclusion, status
+
+
+def _is_unsettled(conclusion: str, status: str) -> bool:
+    """まだ終わっていない実行（待ち・実行中。結論がまだ無い・外部の状態が待ち）。"""
+    return status != "COMPLETED" or conclusion in _PENDING_CONCLUSIONS
 
 
 def _check_key(item: Mapping[str, Any]) -> tuple[str, str, str]:
@@ -257,14 +298,18 @@ def _check_key(item: Mapping[str, Any]) -> tuple[str, str, str]:
 
 
 def _run_verdict(item: Mapping[str, Any]) -> Checks:
-    """検査の実行 1 本の合否（落ち・まだ走っている・合格）。"""
-    conclusion = str(item.get("conclusion") or item.get("state") or "").upper()
-    status = str(item.get("status") or "COMPLETED").upper()
-    if conclusion in _FAILED_CONCLUSIONS:
-        return Checks.FAIL
-    if status != "COMPLETED" and conclusion not in _PASSED_CONCLUSIONS:
+    """検査の実行 1 本の合否（まだ走っている・合格・落ち）。
+
+    合格は `SUCCESS`・`NEUTRAL`・`SKIPPED` だけ。取り消し（`CANCELLED`）も 1 本としては落ち
+    （置き換えられた古い取り消しを落ちに数えないのは、いちばん新しい 1 本だけを見る
+    `checks_from_rollup` の規則。#214）。
+    """
+    conclusion, status = _conclusion_and_status(item)
+    if _is_unsettled(conclusion, status):
         return Checks.PENDING
-    return Checks.PASS
+    if conclusion in _PASSED_CONCLUSIONS:
+        return Checks.PASS
+    return Checks.FAIL
 
 
 def checks_from_rollup(rollup: Sequence[Mapping[str, Any]]) -> Checks:
@@ -279,7 +324,9 @@ def checks_from_rollup(rollup: Sequence[Mapping[str, Any]]) -> Checks:
       なら、その検査は「まだ」。新旧を時刻で決めない（置き換えの実行が待ちの間に、取り消された
       古い実行を落ちと数えない。古い合格を合格とも数えない）。
     - すべて終わっているなら、いちばん新しい実行（`startedAt`。無ければ `completedAt`。同じ時刻・
-      時刻なしは一覧で後のもの）だけを見る。それが取り消し・失敗なら、これまでどおり落ち。
+      時刻なしは一覧で後のもの）だけを見る。それが合格（`SUCCESS`・`NEUTRAL`・`SKIPPED`）で
+      なければ落ち（取り消し・失敗に加え、起動の失敗・古くなった実行など名前を挙げていない
+      結論も落ち。2026-12-02 の人間の決定の (c)。結論の分け方は merge の読みと同じ定数）。
 
     全体は、どれかの検査が落ちなら落ち、そうでなくどれかが「まだ」なら「まだ」、ほかは合格。
     """
@@ -316,9 +363,8 @@ def _required_verdict(listed: Sequence[tuple[str, int, Mapping[str, Any]]]) -> R
         return RequiredCheck.MISSING
     finished: list[tuple[str, int, str]] = []
     for moment, index, item in listed:
-        conclusion = str(item.get("conclusion") or item.get("state") or "").upper()
-        status = str(item.get("status") or "COMPLETED").upper()
-        if status != "COMPLETED" or conclusion in {"", "PENDING", "EXPECTED"}:
+        conclusion, status = _conclusion_and_status(item)
+        if _is_unsettled(conclusion, status):
             return RequiredCheck.PENDING
         finished.append((moment, index, conclusion))
     _, _, newest = max(finished)
@@ -463,6 +509,19 @@ class GhGitHub:
         return found
 
     def rerun_checks(self, number: int) -> None:
+        """PR の枝の直近の実行のうち、合格でも取り消しでもない終わった実行を走らせ直す。
+
+        対象は、結論が合格（`success`・`neutral`・`skipped`）でも取り消し（`cancelled`。後の実行に
+        置き換えられた実行）でもなく、空（まだ終わっていない）でもない実行すべて（`failure` に
+        加え、`timed_out`・`startup_failure`・`action_required`・`stale` など名前を挙げていない
+        結論も。2026-12-02 の人間の決定の (b)）。GitHub の再実行がどの結論を受け付けるかは公式の
+        文書に書かれていない（未確認）ので、対象から外す結論は決めない。GitHub がはっきり拒んだ
+        走らせ直し（`rerun_refused`）だけは道具の失敗にせず、次の実行へ進む（次の歩の読みで
+        決まる。2 回目の落ちは今までどおり `CI_FAILED`）。接続の失敗・時間切れ・サーバー側の
+        失敗・`gh` が無いなど、拒否と判定できない失敗は、直す前と同じく道具の失敗
+        （人間の決定「副作用を直してから merge（推奨）」。2026-12-02）。直近の実行の一覧が読め
+        ないときも今までどおり道具の失敗。
+        """
         branch = json.loads(self._gh("pr", "view", str(number), "--json", "headRefName"))[
             "headRefName"
         ]
@@ -472,8 +531,13 @@ class GhGitHub:
             )
         )
         for item in runs:
-            if item.get("conclusion") == "failure":
-                self._gh("run", "rerun", str(item["databaseId"]), "--failed")
+            conclusion = str(item.get("conclusion") or "").upper()
+            if conclusion in _PENDING_CONCLUSIONS or conclusion in _NOT_RERUN_CONCLUSIONS:
+                continue
+            number = int(item["databaseId"])
+            completed = _run(["gh", "run", "rerun", str(number), "--failed"], cwd=self.repo)
+            if not rerun_refused(number, completed):
+                _ok(completed, "gh run rerun")
 
     def close_pr(self, number: int) -> None:
         self._gh("pr", "close", str(number))
