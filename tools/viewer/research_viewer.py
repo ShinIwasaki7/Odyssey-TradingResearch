@@ -517,13 +517,22 @@ def _trigger_text(trigger: Mapping[str, Any]) -> str:
 
 
 def _axis_values(experiment: Mapping[str, Any]) -> dict[tuple[str, str], list[Any]]:
+    """格子の軸（部品, パラメータ）→ 値の並び。探索の実験でなければ空（`_grid_text` の形を参照）。
+
+    形の違う軸（対応表でない・値が並びでない）は飛ばし、画面を落とさない。
+    """
     plan = experiment.get("search_plan")
-    if not isinstance(plan, dict):
+    if not isinstance(plan, Mapping):
         return {}
-    return {
-        (str(axis.get("instance")), str(axis.get("parameter"))): list(axis.get("values") or [])
-        for axis in plan.get("axes") or []
-    }
+    axes = plan.get("axes")
+    if not isinstance(axes, list):
+        return {}
+    found: dict[tuple[str, str], list[Any]] = {}
+    for axis in axes:
+        values = axis.get("values") if isinstance(axis, Mapping) else None
+        if isinstance(values, list):
+            found[(str(axis.get("instance")), str(axis.get("parameter")))] = list(values)
+    return found
 
 
 def _values_text(values: Sequence[Any]) -> str:
@@ -587,9 +596,26 @@ def _roles_table(strategy: Mapping[str, Any]) -> str:
     )
 
 
-def _grid_text(experiment: Mapping[str, Any]) -> str:
-    plan = experiment.get("search_plan") or {}
-    return f"格子（{plan.get('kind')}）・試行数の上限 {plan.get('max_trials')}"
+#: 単一実行の実験の `search_plan`（書式 v2。`app.config.experiment_v2` の `SEARCH_PLAN_NONE`）。
+_SEARCH_PLAN_NONE = "NONE"
+
+
+def _grid_text(experiment: Mapping[str, Any]) -> str | None:
+    """探索計画の 1 行。分からない形なら `None`（行を出さない。画面は落とさない）。
+
+    実験設定の `search_plan` が取りうる形（`app.config.experiment_v2` の `_ExperimentV2Model`）:
+    探索の実験は `{kind, max_trials, axes}` の対応表、単一実行の実験は文字列 `NONE`、書式 v1 の
+    実験設定は項目が無い。
+    """
+    plan = experiment.get("search_plan")
+    if plan == _SEARCH_PLAN_NONE:
+        return "探索しない（単一実行）"
+    if not isinstance(plan, Mapping):
+        return None
+    kind, trials = plan.get("kind"), plan.get("max_trials")
+    if not isinstance(kind, str) or not isinstance(trials, int) or isinstance(trials, bool):
+        return None
+    return f"格子（{kind}）・試行数の上限 {trials}"
 
 
 def _axes_table(experiment: Mapping[str, Any]) -> str:
@@ -601,9 +627,10 @@ def _axes_table(experiment: Mapping[str, Any]) -> str:
         f"<td>{_esc(_values_text(values))}</td></tr>"
         for (instance, parameter), values in axes.items()
     )
+    grid = _grid_text(experiment)
     return (
-        f"<p>{_esc(_grid_text(experiment))}</p>"
-        "<div class='table-wrap'><table><thead><tr><th>軸（部品.パラメータ）</th><th>値</th></tr>"
+        (f"<p>{_esc(grid)}</p>" if grid is not None else "")
+        + "<div class='table-wrap'><table><thead><tr><th>軸（部品.パラメータ）</th><th>値</th></tr>"
         f"</thead><tbody>{rows}</tbody></table></div>"
     )
 
@@ -1075,10 +1102,11 @@ def change_html(view: VersionView, previous: VersionView | None) -> str:
             f"<td>{_esc(_values_text(old)) if old is not None else '―'}</td>"
             f"<td>{_esc(_values_text(new)) if new is not None else '―'}</td></tr>"
         )
+    grid = _grid_text(view.experiment)
     out.append(
         "<h4>探索する軸</h4>"
-        f"<p class='muted'>版 {view.version}: {_esc(_grid_text(view.experiment))}</p>"
-        "<div class='table-wrap'><table><thead><tr><th>軸</th>"
+        + (f"<p class='muted'>版 {view.version}: {_esc(grid)}</p>" if grid is not None else "")
+        + "<div class='table-wrap'><table><thead><tr><th>軸</th>"
         f"<th>版 {previous.version}</th><th>版 {view.version}</th></tr></thead><tbody>"
         + "".join(rows)
         + "</tbody></table></div>"

@@ -19,7 +19,14 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
 
+from odyssey_fx.evaluation.adapters.fs_store import experiment_manifest_payload
+from odyssey_fx.evaluation.domain.experiment import ResolvedFile
+from tests.fixtures.evaluation.experiments import make_manifest
+from tests.fixtures.hypothesis_cards import card_bytes, card_data, workspace
+from tools.ops.hypothesis_cards.generate import generate
+from tools.ops.hypothesis_cards.repo import DirView
 from tools.viewer import research_viewer as rv
 from tools.viewer.markdown_html import convert, inline, split_cells
 
@@ -729,3 +736,120 @@ def test_v1_the_viewer_opens_no_parquet_run_folder_or_chart_page(
     run, _ = page_versions(tmp_path)
     assert run["hasCharts"] is True
     assert "#win'" in str(run["charts"]) and "#loss'" in str(run["charts"])
+
+
+# --- 実験設定の `search_plan` の取りうる形（本物の書き手で書いた記録票） ---------------------
+#
+# 研究の画面は記録票の `resolved_files` の実験設定の本文（設定ファイルをそのまま写したもの）を読む。
+# `search_plan` は、探索の実験では対応表（カードからは生成の道具が書く）、単一実行の実験では文字列
+# `NONE`、書式 v1 の実験設定では項目が無い（`app.config.experiment_v2`）。手で書いた対応表だけの
+# 試験では、文字列の形で画面全体が落ちるのを見逃した。
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+
+
+def write_real_manifest(
+    root: Path, name: str, version: int, experiment: str, strategy: str
+) -> None:
+    """本物の記録票の書き手（`experiment_manifest_payload`）で版のフォルダに記録票を書く。"""
+    files = (
+        ResolvedFile.of("experiment", experiment),
+        ResolvedFile.of("strategy", strategy),
+        *(
+            ResolvedFile.of(role, "schema_version: 1\n")
+            for role in ("research_policy", "calendar", "timeframes", "symbol:USDJPY")
+        ),
+    )
+    manifest = replace(
+        make_manifest(resolved_files=files), experiment_name=name, experiment_version=version
+    )
+    directory = root / "runs" / "experiments" / name / f"v{version}"
+    directory.mkdir(parents=True)
+    payload = json.dumps(experiment_manifest_payload(manifest))
+    (directory / "experiment_manifest.json").write_text(payload, encoding="utf-8")
+
+
+def strategy_texts(root: Path, name: str) -> list[str]:
+    run_viewer_at(root)
+    page = (root / "runs" / "viewer" / "index.html").read_text(encoding="utf-8")
+    payload = page.split('<script id="data" type="application/json">', 1)[1].split("</script>")[0]
+    (exp,) = (e for e in json.loads(payload)["experiments"] if e["name"] == name)
+    return [str(v["strategy"]) for v in exp["versions"]]
+
+
+def run_viewer_at(root: Path) -> None:
+    repo = root / "empty_repo"  # 事前登録の版を混ぜない
+    repo.mkdir(exist_ok=True)
+    assert rv.main(["--runs-root", str(root), "--repo-root", str(repo)]) == 0
+
+
+def test_a_single_run_experiment_with_search_plan_none_does_not_break_the_page(
+    tmp_path: Path,
+) -> None:
+    """単一実行の実験（`search_plan: "NONE"`）の版 2 で画面全体が落ちた不具合の再現と直し。"""
+    experiment = (REPO_ROOT / "configs/experiments/strategy_a_t01_v2.yaml").read_text("utf-8")
+    assert 'search_plan: "NONE"' in experiment  # 本物の実験設定の形
+    strategy = (REPO_ROOT / "configs/strategies/strategy_a_v1.yaml").read_text("utf-8")
+    for version in (1, 2):
+        write_real_manifest(tmp_path, "strategy_a_t01", version, experiment, strategy)
+    first, second = strategy_texts(tmp_path, "strategy_a_t01")
+    assert "探索の軸はない。" in first
+    assert "<h3>版 1 からの変更</h3>" in second
+    assert "<p class='muted'>版 2: 探索しない（単一実行）</p>" in second
+
+
+def test_a_schema_v1_experiment_without_search_plan_shows_no_grid_line(tmp_path: Path) -> None:
+    experiment = (REPO_ROOT / "configs/experiments/strategy_a_t01.yaml").read_text("utf-8")
+    assert "search_plan" not in experiment and "schema_version: 1" in experiment
+    strategy = (REPO_ROOT / "configs/strategies/strategy_a_v1.yaml").read_text("utf-8")
+    for version in (1, 2):
+        write_real_manifest(tmp_path, "strategy_a_t01", version, experiment, strategy)
+    first, second = strategy_texts(tmp_path, "strategy_a_t01")
+    assert "探索の軸はない。" in first
+    assert "<h3>版 1 からの変更</h3>" in second and "版 2: " not in second
+
+
+def test_a_card_experiment_written_by_the_generator_shows_the_grid_line(tmp_path: Path) -> None:
+    root = workspace(tmp_path / "repo")
+    prereg = generate(DirView(root), card=card_bytes(card_data()), version=1)
+    experiment = prereg.files[prereg.experiment_path].decode("utf-8")
+    strategy = prereg.files[prereg.strategy_path].decode("utf-8")
+    name = str(yaml.safe_load(experiment)["id"])
+    runs = tmp_path / "runs_root"
+    for version in (1, 2):
+        write_real_manifest(runs, name, version, experiment, strategy)
+    first, second = strategy_texts(runs, name)
+    assert re.search(r"<p>格子（GRID）・試行数の上限 \d+</p>", first)
+    assert re.search(r"<p class='muted'>版 2: 格子（GRID）・試行数の上限 \d+</p>", second)
+
+
+@pytest.mark.parametrize(
+    ("plan", "expected"),
+    [
+        ({"kind": "GRID", "max_trials": 4, "axes": []}, "格子（GRID）・試行数の上限 4"),
+        ("NONE", "探索しない（単一実行）"),
+        (None, None),
+        ("GRID", None),
+        ({"kind": "GRID"}, None),
+        ({"kind": "GRID", "max_trials": "4"}, None),
+        ({"kind": "GRID", "max_trials": True}, None),
+        (["GRID"], None),
+    ],
+)
+def test_the_grid_line_is_omitted_for_unknown_shapes(plan: object, expected: str | None) -> None:
+    experiment = {} if plan is None else {"search_plan": plan}
+    assert rv._grid_text(experiment) == expected
+
+
+@pytest.mark.parametrize(
+    "plan",
+    [
+        "NONE",
+        {"kind": "GRID", "axes": "x"},
+        {"kind": "GRID", "axes": ["x", {"instance": "a", "parameter": "p", "values": 3}]},
+    ],
+)
+def test_odd_axes_are_skipped_without_breaking_the_tables(plan: object) -> None:
+    experiment = {"search_plan": plan}
+    assert rv._axis_values(experiment) == {}
+    assert rv._axes_table(experiment) == "<p class='muted'>探索の軸はない。</p>"
