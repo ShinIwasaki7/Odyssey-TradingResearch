@@ -438,6 +438,23 @@ def test_a_pr_reopened_between_steps_is_not_asked_but_stops_after_30_minutes(
     assert issue.closed and "MERGE_STALLED" not in _reasons(rig) | _global_reasons(rig)
 
 
+def test_a_pr_seen_closed_and_reopened_gets_the_stall_on_top_of_ci_failed(rig: Rig) -> None:
+    """実行器が閉じたのを 1 歩の中で見た（カードは `CI_FAILED`）後に、人間が開き直した PR も、待ちの
+    枠に残る間は時計が進み、30 分で `MERGE_STALLED` が重なる。手の merge で両方外れる。"""
+    pull = _place(rig, "prereg")
+    pull.merge_refusal = None
+    rig.github.close_pr(pull.number)
+    rig.step()
+    assert _reasons(rig) == {"CI_FAILED"}
+    rig.world.reopen(pull.number)
+    _steps(rig, STALL_STEPS)
+    assert _calls(rig, pull.number) == []
+    assert _reasons(rig) == {"CI_FAILED", "MERGE_STALLED"} and len(_stall_issues(rig)) == 1
+    rig.world.merge(pull.number)
+    rig.step()
+    assert _reasons(rig) == set()
+
+
 @pytest.mark.parametrize("kind", ["prereg", "exec"])
 def test_a_pr_whose_history_cannot_be_read_is_not_asked_but_stops_after_30_minutes(
     rig: Rig, kind: str, monkeypatch: pytest.MonkeyPatch
