@@ -172,7 +172,8 @@ class CardState:
     #: 理由の集合が空になったときに戻る先（答えの指す状態。既定は `return_phase`）。
     resume_to: str | None = None
     #: コミットを作った後、push と PR の作成がまだ終わっていない PR（`commit`・`branch`・`title`・
-    #: `body`・`auto`・`record`）。次の 1 歩は同じコミットを送り直す（作り直さない）。
+    #: `body`・`record`。前の版は自動 merge の印 `auto` も持っていた。D33 の決定 1 の後は
+    #: 読まない）。次の 1 歩は同じコミットを送り直す（作り直さない）。
     sending: dict[str, Any] | None = None
     #: このカードの実行記録の要求（`version`・`purpose`）。段の移りと同じ保存で残し、実行記録の
     #: PR が入る（または足すものが無い）まで消さない。全体の待ち（`exec_queue`）はこの写し
@@ -247,6 +248,17 @@ class GlobalState:
     weekly_seen_comment: str | None = None
     #: 最後の「1 歩」の時刻。
     last_step_at: str | None = None
+    #: 実行器が merge を頼んだ PR（番号の文字列 → `head`（最後に頼んだ head）・`at`（最後に
+    #: 頼んだ時刻）・`count`（頼んだ回数）・`refusal`（最後の拒否の文の最初の 1 行）・`accepted`
+    #: （GitHub が受けた head））。merge か閉じたのを見たら外す（D33 の決定 1・2、仮置き 5・7）。
+    merge_requests: dict[str, dict[str, Any]] = field(default_factory=dict)
+    #: 閉じられたのを見た PR の番号（開き直されても merge を頼まない。D33 の決定 12）。
+    closed_seen_prs: list[int] = field(default_factory=list)
+    #: 実行器の頼みで入った merge のうち、規則の評価の記録をまだ確かめていないもの（`pr`・
+    #: `commit`・`merged_at`）。D33 の決定 6・11、仮置き 6・7。
+    merge_checks: list[dict[str, Any]] = field(default_factory=list)
+    #: 「迂回か確かめられなかった」の知らせの issue（答えを求めない。D33 の決定 11・仮置き 15）。
+    notice_issue: int | None = None
 
     @property
     def phase(self) -> GlobalPhase:

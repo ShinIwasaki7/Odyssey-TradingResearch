@@ -40,8 +40,11 @@ def _rig(tmp_path: Path, *, ci: int = 0, failed: Sequence[int] = ()) -> Rig:
     return rig
 
 
-def _pr(rig: Rig, *, ci_ok: bool = True, state: PrState = PrState.OPEN, auto: bool = True) -> int:
-    """発想役のカードの定型 PR の形の偽の PR（中身の変更なし）。"""
+def _pr(
+    rig: Rig, *, ci_ok: bool = True, state: PrState = PrState.OPEN, mergeable: bool = True
+) -> int:
+    """発想役のカードの定型 PR の形の偽の PR（中身の変更なし）。`mergeable` が偽なら、GitHub が
+    実行器の merge の頼みを拒む（CI は通るが merge されない）。"""
     number = next(rig.world.numbers)
     rig.world.prs[number] = FakePr(
         number,
@@ -51,8 +54,8 @@ def _pr(rig: Rig, *, ci_ok: bool = True, state: PrState = PrState.OPEN, auto: bo
         rig.world.main,
         rig.world.main,
         state=state,
-        auto=auto,
         ci_ok=ci_ok,
+        merge_refusal=None if mergeable else "Pull request is not mergeable",
     )
     return number
 
@@ -144,7 +147,7 @@ def test_a_failed_number_survives_the_next_cards_pr_and_old_ones_do_not_count(
 ) -> None:
     rig = _rig(tmp_path)
     first = _fail(rig)
-    following = _pr(rig, auto=False)  # 次の発想役のカードの PR（CI は通り、merge はまだ）
+    following = _pr(rig, mergeable=False)  # 次の発想役のカードの PR（CI は通り、merge はまだ）
     _track(rig, following)
     rig.step()
     assert rig.state()["cards_pr"]["number"] == following

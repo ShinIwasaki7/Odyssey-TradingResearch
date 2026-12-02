@@ -21,6 +21,8 @@ from tools.ops.runner_ci.routine import FIXED_SENTENCE, Kind
 
 __all__ = [
     "Answer",
+    "NOTICE_LABEL",
+    "NOTICE_TITLE",
     "PullText",
     "STOP_LABEL",
     "WEEKLY_LABEL",
@@ -30,6 +32,8 @@ __all__ = [
     "exec_pull",
     "final_pull",
     "fix_pull",
+    "notice_body",
+    "notice_line",
     "parse_answer",
     "prereg_pull",
     "question_body",
@@ -41,6 +45,9 @@ __all__ = [
 STOP_LABEL: Final = "runner-stop"
 WEEKLY_LABEL: Final = "runner-weekly"
 WEEKLY_TITLE: Final = "[runner] 週の要約"
+#: 答えを求めない知らせの issue（D33 の決定 11・仮置き 15）。止まりの issue とは別のラベル。
+NOTICE_LABEL: Final = "runner-notice"
+NOTICE_TITLE: Final = "[runner] 知らせ: 迂回か確かめられなかった merge"
 
 
 @dataclass(frozen=True, slots=True)
@@ -251,6 +258,22 @@ def question_body(
     return "\n".join(lines) + "\n"
 
 
+def notice_line(*, pr: int, commit: str, at: str, why: str) -> str:
+    """知らせの issue の 1 行（PR の番号・merge のコミットの先頭 7 桁・時刻・理由。仮置き 15）。"""
+    return f"- PR #{pr}・merge のコミット {commit[:7]}・{at}・{why}"
+
+
+def notice_body(line: str) -> str:
+    """知らせの issue の本文（答えを求めない。D33 の決定 11・仮置き 15）。"""
+    return (
+        "実行器が頼んで入った merge のうち、main の規則の評価の記録で「迂回（bypass）でなかった」"
+        "ことを merge から 1 時間のうちに確かめられなかったものの知らせ（D33 の決定 11）。"
+        "実行器は止まらずに進んでいる。答えは要らない（実行器はこの issue のコメントを読まない）。"
+        "開いている間は同じ issue に 1 行ずつ追記し、閉じた後に新しく起きたら新しい issue を作る。"
+        "成績の数値・判定の値は書かない。\n\n" + line + "\n"
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class Answer:
     comment: str
@@ -305,6 +328,9 @@ class WeeklyCounts:
     deleted_gb: float = 0.0
     four_weeks: bool = False
     needs_declaration: int = 0
+    #: merge の後の確かめ（D33 の決定 6・11、仮置き 6）: 迂回だった・確かめられなかった件数。
+    merges_bypassed: int = 0
+    merges_unverified: int = 0
 
 
 def weekly_body(*, start: str, end: str, counts: WeeklyCounts) -> str:
@@ -329,6 +355,11 @@ def weekly_body(*, start: str, end: str, counts: WeeklyCounts) -> str:
     ]
     if counts.needs_declaration:
         lines.append(f"申告の撤去を待つ審査: {counts.needs_declaration}")
+    if counts.merges_bypassed or counts.merges_unverified:
+        lines.append(
+            f"merge の後の確かめ: 迂回 {counts.merges_bypassed}、"
+            f"確かめられなかった {counts.merges_unverified}"
+        )
     if counts.four_weeks:
         lines.append("前の関所の答えから 4 週が経った")
     return "\n".join(lines) + "\n"

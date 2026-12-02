@@ -6,9 +6,10 @@
 - 履歴の各コミットは、作業場（`tests.fixtures.hypothesis_cards.workspace` に試験用の第 5 版を置いた
   もの）の上に重ねるファイルの辞書を持つ。台帳は空のファイルから始める（人工の行だけを足す）。
 - 偽の GitHub は、実行器が作った PR に CI の段（`tools.ops.runner_ci.cli.run_checks`）を本物の
-  まま当て、全部の検査が通れば必須の検査が合格したとする。自動 merge が指定され検査が合格した
-  PR は、作った 1 歩の後の様子の読みで merge のコミットの方式で main に入る（同じ 1 歩の中では
-  CI の途中）。
+  まま当て、全部の検査が通れば必須の検査 2 つが合格したとする（作った 1 歩の中では CI の途中）。
+  実行器が merge を頼む（`request_merge`）と、読んだ head が PR の head と同じで検査が合格なら
+  merge のコミットの方式で main に入る（D33 の決定 1・2）。規則の評価の記録は、merge ごとに
+  `World.rule_result`（既定 `pass`）を残す。
 - 台帳の行・カード・記録はすべて人工の値（成績・判定の値・価格を読まない・書かない）。
 """
 
@@ -25,8 +26,9 @@ from typing import Any
 from tests.fixtures.hypothesis_cards import install_policy_v5, workspace
 from tests.fixtures.runner_ci import trial_ledger
 from tools.ops.hypothesis_cards.generate import PreregChecks
-from tools.ops.hypothesis_cards.repo import DirView, OverlayView, RepoView
+from tools.ops.hypothesis_cards.repo import DirView, OverlayView, RepoView, ToolFailure
 from tools.ops.hypothesis_cards.screening import Verification
+from tools.ops.research_runner.adapters import REQUIRED_CHECKS
 from tools.ops.research_runner.intake import INTAKE_PATH
 from tools.ops.research_runner.ports import (
     Binding,
@@ -37,6 +39,7 @@ from tools.ops.research_runner.ports import (
     MainCheckout,
     PrState,
     PullStatus,
+    RequiredCheck,
     WorkerOutput,
     WorkerPoll,
     WorkerRequest,
@@ -80,6 +83,10 @@ class FakePr:
     merge_commit: str | None = None
     #: 作った時刻（同じ 1 歩の中では CI が走っている途中とする）。
     created_at: datetime | None = None
+    #: 必須の検査の読みを試験が決める（`None` なら CI の結果から作る）。
+    required: tuple[tuple[str, RequiredCheck], ...] | None = None
+    #: merge の頼みを GitHub が拒む文（`None` なら受ける）。
+    merge_refusal: str | None = None
 
 
 @dataclass
@@ -141,6 +148,15 @@ class World:
         self.exec_head = self.main
         self.main_head = self.main
         self.main_clean = True
+        #: 実行器の merge の頼み（PR の番号・head）。
+        self.merge_calls: list[tuple[int, str]] = []
+        #: 閉じた出来事のあった PR の番号（人間・実行器のどちらが閉じても）。
+        self.closed_events: set[int] = set()
+        #: 規則の評価の記録（merge のコミット → 結果）と、次の merge に付ける結果。
+        self.rule_results: dict[str, str] = {}
+        self.rule_result: str | None = "pass"
+        #: 規則の評価の記録を読めない（`ToolFailure`）。
+        self.rule_results_broken = False
         for path in LEDGERS:
             for where in (self.exec_dir, self.repo):
                 (where / path).parent.mkdir(parents=True, exist_ok=True)
@@ -243,6 +259,17 @@ class World:
         self.main = self._commit((self.main, pr.commit), merged)
         pr.state = PrState.MERGED
         pr.merge_commit = self.main
+        if self.rule_result is not None:
+            self.rule_results[self.main] = self.rule_result
+
+    def close(self, number: int) -> None:
+        """PR を閉じる（人間か実行器）。"""
+        self.prs[number].state = PrState.CLOSED
+        self.closed_events.add(number)
+
+    def reopen(self, number: int) -> None:
+        """閉じた PR を人間が開き直す（#210・#212 の型）。"""
+        self.prs[number].state = PrState.OPEN
 
     def routine(self) -> list[FakePr]:
         return [pr for pr in self.prs.values() if pr.branch.startswith("runner/")]
@@ -366,11 +393,23 @@ class FakeGitHub:
 
     def pr_status(self, number: int) -> PullStatus:
         pr = self.world.prs[number]
-        if pr.created_at == self.world.clock.now() and pr.state is PrState.OPEN:
-            return PullStatus(pr.state, Checks.PENDING)
-        if pr.state is PrState.OPEN and pr.auto and pr.ci_ok and pr.forced_fail == 0:
-            self.world.merge(number)
-        checks = Checks.PASS if pr.ci_ok and pr.forced_fail == 0 else Checks.FAIL
+        running = pr.created_at == self.world.clock.now() and pr.state is PrState.OPEN
+        passing = pr.ci_ok and pr.forced_fail == 0
+        if running:
+            checks = Checks.PENDING
+        else:
+            checks = Checks.PASS if passing else Checks.FAIL
+        if pr.required is not None:
+            required = pr.required
+        else:
+            verdict = (
+                RequiredCheck.PENDING
+                if running
+                else RequiredCheck.READY
+                if passing
+                else RequiredCheck.FAILED
+            )
+            required = tuple((name, verdict) for name in REQUIRED_CHECKS)
         return PullStatus(
             pr.state,
             checks,
@@ -378,12 +417,34 @@ class FakeGitHub:
             self.world.clock.now().strftime("%Y-%m-%dT%H:%M:%SZ")
             if pr.state is not PrState.OPEN
             else None,
+            head=pr.commit,
+            branch=pr.branch,
+            required=required,
+            auto_merge=pr.auto,
         )
 
-    def enable_auto_merge(self, number: int) -> None:
-        pr = self.world.prs[number]
-        pr.auto = True
-        self.world.ci(pr)
+    def request_merge(self, number: int, head: str) -> str | None:
+        world = self.world
+        world.merge_calls.append((number, head))
+        pr = world.prs[number]
+        if pr.state is not PrState.OPEN:
+            return "Pull request is not open"
+        if head != pr.commit:
+            return "Head branch was modified. Review and try the merge again."
+        if pr.merge_refusal is not None:
+            return pr.merge_refusal
+        if not (pr.ci_ok and pr.forced_fail == 0) or pr.created_at == world.clock.now():
+            return "Pull request is not mergeable: the base branch policy prohibits the merge."
+        world.merge(number)
+        return None
+
+    def was_closed(self, number: int) -> bool:
+        return number in self.world.closed_events
+
+    def merge_rule_results(self) -> Mapping[str, str]:
+        if self.world.rule_results_broken:
+            raise ToolFailure("gh api rulesets/rule-suites: 403")
+        return dict(self.world.rule_results)
 
     def rerun_checks(self, number: int) -> None:
         pr = self.world.prs[number]
@@ -392,7 +453,7 @@ class FakeGitHub:
             pr.forced_fail -= 1
 
     def close_pr(self, number: int) -> None:
-        self.world.prs[number].state = PrState.CLOSED
+        self.world.close(number)
 
     def create_issue(self, *, title: str, body: str, label: str) -> int:
         number = next(self.world.numbers)

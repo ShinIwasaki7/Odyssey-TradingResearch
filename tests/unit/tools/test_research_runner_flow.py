@@ -132,11 +132,14 @@ def test_a_human_card_goes_through_the_whole_loop(rig: Rig) -> None:
     assert _phase(rig) == "C2"
     prereg = rig.world.routine()[0]
     assert prereg.branch == f"runner/prereg-{CARD_ID}-v1"
-    assert prereg.auto
+    # 自動 merge は指定しない。merge は検査の合格を読んだ次の 1 歩で実行器が頼む（D33 の決定 1）。
+    assert not prereg.auto
+    assert rig.world.merge_calls == []
     _assert_ci_passed(rig)
 
     rig.step()  # T5・T7: merge → 起動（空きが 2 つなので並列を要求し、枠を 2 つ使う）
     assert _phase(rig) == "C4"
+    assert rig.world.merge_calls == [(prereg.number, prereg.commit)]
     assert rig.wrapper.launched[0]["mode"] == "parallel"
     assert rig.card(CARD_ID)["run"]["slots"] == 2
     # 並列で起動した run の見積りは順番の値の半分。上限はその 2 倍（D25 の仮置き 17・31）。

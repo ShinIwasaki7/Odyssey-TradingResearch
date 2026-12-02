@@ -41,6 +41,7 @@ __all__ = [
     "Processes",
     "PullStatus",
     "ReportOutput",
+    "RequiredCheck",
     "System",
     "VerdictOutput",
     "WorkerOutput",
@@ -68,11 +69,31 @@ class PrState(Enum):
 
 
 class Checks(Enum):
-    """必須の検査の合否（まだ走っている・合格・どれかが不合格）。"""
+    """PR の検査の一覧の**すべて**（必須かどうかを問わない）の合否（まだ走っている・合格・どれかが
+    不合格）。同じ名前の検査はいちばん新しい 1 本だけを見る（`adapters.checks_from_rollup`）。
+
+    CI の落ち（`CI_FAILED`）と PR の様子の判定に使う。merge を頼んでよいかには使わない（それは
+    必須の検査 2 つだけを厳しい側に読む `PullStatus.mergeable`。D33 の決定 1・13）。
+    """
 
     PENDING = "PENDING"
     PASS = "PASS"
     FAIL = "FAIL"
+
+
+class RequiredCheck(Enum):
+    """必須の検査 1 つの、いまの head での読み（D33 の仮置き 3・決定 13）。"""
+
+    #: どの実行も待ち・実行中でなく、取り消し以外の落ちが 1 本も無く、いちばん新しい実行が合格。
+    READY = "READY"
+    #: 待ち・実行中の実行がある。
+    PENDING = "PENDING"
+    #: 一覧に無い（ワークフローが起動していない）。
+    MISSING = "MISSING"
+    #: いちばん新しい実行が合格でない。
+    FAILED = "FAILED"
+    #: いちばん新しい実行は合格だが、同じ名前の取り消し以外の落ちが残る（#210 の型）。
+    STALE_FAILURE = "STALE_FAILURE"
 
 
 @dataclass(frozen=True, slots=True)
@@ -82,6 +103,23 @@ class PullStatus:
     merge_commit: str | None = None
     #: merge・閉じた時刻（UTC の `YYYY-MM-DDTHH:MM:SSZ`）。
     closed_at: str | None = None
+    #: PR の head のコミット（`headRefOid`）。
+    head: str | None = None
+    #: PR の枝の名前（`headRefName`）。
+    branch: str | None = None
+    #: 必須の検査の名前ごとの読み（`adapters.REQUIRED_CHECKS` の順）。
+    required: tuple[tuple[str, RequiredCheck], ...] = ()
+    #: 自動 merge が指定されているか（実行器は指定しない。人間が付けた場合に分かるように読む）。
+    auto_merge: bool = False
+    #: GitHub の merge の可否の表示（`mergeStateStatus`。読むだけで判断には使わない）。
+    merge_state: str | None = None
+
+    @property
+    def mergeable(self) -> bool:
+        """必須の検査がすべていまの head で「merge できると読める」（D33 の決定 1・13）。"""
+        return bool(self.required) and all(
+            verdict is RequiredCheck.READY for _, verdict in self.required
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -92,14 +130,29 @@ class Comment:
 
 
 class GitHub(Protocol):
-    """PR・issue の操作（`gh`）。管理者の権限で検査を飛ばす merge はしない（D25 §6.4）。"""
+    """PR・issue の操作（`gh`）。管理者の権限で検査を飛ばす merge はしない（D25 §6.4）。自動 merge
+    も指定しない（D33 の決定 1）。"""
 
     def create_pr(self, *, branch: str, title: str, body: str) -> int: ...
 
     def pr_status(self, number: int) -> PullStatus: ...
 
-    def enable_auto_merge(self, number: int) -> None:
-        """merge のコミットの方式で自動 merge を指定する（`gh pr merge --auto --merge`）。"""
+    def request_merge(self, number: int, head: str) -> str | None:
+        """merge のコミットの方式で、読んだ head と同じときだけ merge を頼む
+        （`gh pr merge <番号> --merge --match-head-commit <head>`。自動 merge の旗と管理者の
+        迂回の旗は付けない。D33 の決定 1・2）。受けられたら `None`、GitHub が拒否したら拒否の文の
+        最初の 1 行（最大 200 字。D33 の仮置き 5。拒否は道具の失敗にしない）。"""
+        ...
+
+    def was_closed(self, number: int) -> bool:
+        """PR が一度でも閉じられたことがあるか（出来事の歴史に「閉じた」がある。1 歩の間に閉じて
+        開き直された PR も見落とさない。D33 の決定 12）。読めなければ `ToolFailure`。"""
+        ...
+
+    def merge_rule_results(self) -> Mapping[str, str]:
+        """main の規則の評価の記録（rule suites。直近 1 日）の、変更の後のコミット（`after_sha`）→
+        結果（`pass`・`fail`・`bypass`）。読めなければ `ToolFailure`（D33 の決定 6・11、
+        仮置き 6）。"""
         ...
 
     def rerun_checks(self, number: int) -> None: ...

@@ -25,9 +25,10 @@ from tools.ops.research_runner.adapters import (
     LocalProcesses,
     LocalSystem,
     checks_from_rollup,
+    required_checks_from_rollup,
 )
 from tools.ops.research_runner.detached import main as detached_main
-from tools.ops.research_runner.ports import Checks, PrState
+from tools.ops.research_runner.ports import Checks, PrState, PullStatus, RequiredCheck
 
 TRIAL = "research/trial_ledger.jsonl"
 
@@ -437,6 +438,126 @@ def test_pr_status_reads_the_newest_run_of_each_check(
     status = GhGitHub(tmp_path).pr_status(210)
     assert status.state is PrState.OPEN
     assert status.checks is Checks.PASS
+    # 1 回の読みで head・枝・自動 merge の指定・merge の可否の表示も読む（D33 §3.1）。
     assert calls == [
-        ("pr", "view", "210", "--json", "state,mergeCommit,closedAt,statusCheckRollup")
+        (
+            "pr",
+            "view",
+            "210",
+            "--json",
+            "state,mergeCommit,closedAt,statusCheckRollup,headRefOid,headRefName,"
+            "autoMergeRequest,mergeStateStatus",
+        )
     ]
+
+
+# --- 必須の検査の読み（D33 の決定 13・仮置き 3） ------------------------------------------------
+
+
+def _verdicts(rollup: list[Mapping[str, str | None]]) -> dict[str, RequiredCheck]:
+    return dict(required_checks_from_rollup(rollup))
+
+
+def test_required_checks_read_ready_only_when_every_run_of_each_name_is_settled() -> None:
+    ready: list[Mapping[str, str | None]] = [
+        _ledger("2026-11-25T10:35:35Z", "CANCELLED"),  # 置き換えられた取り消しは落ちでない
+        _ledger("2026-11-25T10:35:42Z", "SUCCESS"),
+        _ci("2026-11-25T10:35:36Z", "SUCCESS"),
+    ]
+    assert _verdicts(ready) == {CI: RequiredCheck.READY, LEDGER: RequiredCheck.READY}
+    status = PullStatus(PrState.OPEN, Checks.PASS, required=tuple(_verdicts(ready).items()))
+    assert status.mergeable
+
+
+def test_an_old_failure_of_the_same_name_blocks_the_request() -> None:
+    """#210 の型: いちばん新しい実行は合格でも、同じ名前の取り消し以外の落ちが残れば頼まない
+    （`checks_from_rollup` は合格と読む。`CI_FAILED` の読みは変えない）。"""
+    rollup: list[Mapping[str, str | None]] = [
+        _ci("2026-11-25T10:35:27Z", "FAILURE"),
+        _ci("2026-11-25T13:15:12Z", "SUCCESS"),
+        _ledger("2026-11-25T13:15:13Z", "SUCCESS"),
+    ]
+    assert checks_from_rollup(rollup) is Checks.PASS
+    assert _verdicts(rollup)[CI] is RequiredCheck.STALE_FAILURE
+    for conclusion in ("ERROR", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE", "STALE"):
+        older = [{**rollup[0], "conclusion": conclusion}, *rollup[1:]]
+        assert _verdicts(older)[CI] is RequiredCheck.STALE_FAILURE, conclusion
+
+
+def test_required_checks_missing_pending_and_failed() -> None:
+    only_ci: list[Mapping[str, str | None]] = [_ci("2026-11-25T10:35:36Z", "SUCCESS")]
+    assert _verdicts(only_ci)[LEDGER] is RequiredCheck.MISSING
+    waiting: list[Mapping[str, str | None]] = [
+        _ci("2026-11-25T10:35:36Z", "SUCCESS"),
+        _queued(LEDGER, "Ledger and routine PR"),
+    ]
+    assert _verdicts(waiting)[LEDGER] is RequiredCheck.PENDING
+    newest_cancelled: list[Mapping[str, str | None]] = [
+        _ledger("2026-11-25T10:35:35Z", "SUCCESS"),
+        _ledger("2026-11-25T10:35:42Z", "CANCELLED"),
+    ]
+    assert _verdicts(newest_cancelled)[LEDGER] is RequiredCheck.FAILED
+    # 必須でない検査の落ち・待ちは、必須の読みに使わない（D33 の仮置き 4 の v0.6 の直し）。
+    other: list[Mapping[str, str | None]] = [
+        _ci("2026-11-25T10:35:36Z", "SUCCESS"),
+        _ledger("2026-11-25T10:35:42Z", "SUCCESS"),
+        _run_item("other", "Other", "2026-11-25T10:40:00Z", conclusion="FAILURE"),
+    ]
+    assert set(_verdicts(other).values()) == {RequiredCheck.READY}
+    status: Mapping[str, str | None] = {
+        "__typename": "StatusContext",
+        "context": LEDGER,
+        "state": "PENDING",
+    }
+    pending = _verdicts([_ci("2026-11-25T10:35:36Z", "SUCCESS"), status])
+    assert pending[LEDGER] is RequiredCheck.PENDING
+
+
+def test_pr_status_reads_head_branch_and_the_merge_display(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    answer = {
+        "state": "OPEN",
+        "mergeCommit": None,
+        "closedAt": None,
+        "headRefOid": "c" * 40,
+        "headRefName": "runner/prereg-h-20261120-card-v1",
+        "autoMergeRequest": {"mergeMethod": "MERGE"},
+        "mergeStateStatus": "BLOCKED",
+        "statusCheckRollup": [
+            _ci("2026-11-25T10:35:27Z", "FAILURE"),
+            _ci("2026-11-25T13:15:12Z", "SUCCESS"),
+            _ledger("2026-11-25T13:15:13Z", "SUCCESS"),
+        ],
+    }
+
+    def fake_gh(self: GhGitHub, *args: str, stdin: bytes | None = None) -> str:
+        return json.dumps(answer)
+
+    monkeypatch.setattr(GhGitHub, "_gh", fake_gh)
+    status = GhGitHub(tmp_path).pr_status(210)
+    assert (status.head, status.branch) == ("c" * 40, "runner/prereg-h-20261120-card-v1")
+    assert status.auto_merge and status.merge_state == "BLOCKED"
+    assert dict(status.required) == {CI: RequiredCheck.STALE_FAILURE, LEDGER: RequiredCheck.READY}
+    assert not status.mergeable
+
+
+def test_the_history_and_the_rule_suites_are_read_with_gh_api(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    answers = {"events": "", "rule-suites": ""}
+    calls: list[tuple[str, ...]] = []
+
+    def fake_gh(self: GhGitHub, *args: str, stdin: bytes | None = None) -> str:
+        calls.append(args)
+        return answers["events"] if args[2].endswith("/events") else answers["rule-suites"]
+
+    monkeypatch.setattr(GhGitHub, "_gh", fake_gh)
+    github = GhGitHub(tmp_path)
+    assert github.was_closed(210) is False
+    answers["events"] = "12345\n"
+    assert github.was_closed(210) is True
+    assert calls[0][:3] == ("api", "--paginate", "repos/{owner}/{repo}/issues/210/events")
+    answers["rule-suites"] = f"{'a' * 40}\tpass\n{'b' * 40}\tbypass\n\n"
+    assert github.merge_rule_results() == {"a" * 40: "pass", "b" * 40: "bypass"}
+    assert "rulesets/rule-suites?ref=refs/heads/main&time_period=day" in calls[-1][2]
