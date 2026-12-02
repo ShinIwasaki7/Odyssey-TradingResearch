@@ -183,7 +183,8 @@ def test_confirmation_market_state_and_validity_are_entry_conditions() -> None:
     )
     assert entry["execution_filter"] == f"{daily} が成り立てば、確認が取れたとする"
     assert entry["entry_policy"] == (
-        "合図の後、確認の足 4 本以内に確認が取れれば注文へ進み、取れなければ取引機会を失効させる"
+        "合図の後、合図の足の次の確認の足を 1 本目と数えて 4 本目に達する前に確認が取れれば"
+        "注文へ進み、4 本目に達したら（その足で確認が成り立っても）取引機会を失効させる"
     )
     assert entry["validity"] == (
         f"{daily} を確認のたびと注文を出す直前に読み直し、成り立っていなければ取引機会を終わらせる"
@@ -191,6 +192,19 @@ def test_confirmation_market_state_and_validity_are_entry_conditions() -> None:
     assert entry["order"] == (
         "【入る前の確認】 で確認が取れたら、【入る合図】 の通貨と向きで成行の注文を出す"
     )
+
+
+def test_the_deadline_bar_or_time_is_not_a_confirmation_chance() -> None:
+    """期限の足・時刻では確認しない（D05 §7.7。期限の到達を確認より先に判定する。Codex）。"""
+    data = _confirmed_card()
+    data["strategy"]["entry_policy"]["deadline"] = {"kind": "DURATION", "duration": "PT1H"}
+    line = entry_exit_conditions(_strategy(data)).entry
+    text = {item.key: item.text for item in line}["entry_policy"]
+    assert text == (
+        "合図の後、合図から PT1H が経つ前に確認が取れれば注文へ進み、"
+        "PT1H が経ったら（その時点で確認が成り立っても）取引機会を失効させる"
+    )
+    assert "以内" not in text
 
 
 def test_superseding_excludes_opportunities_with_an_order_in_flight() -> None:

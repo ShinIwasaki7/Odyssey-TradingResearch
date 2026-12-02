@@ -424,20 +424,28 @@ class _Describer:
         if kind == "IMMEDIATE":
             text = "合図が出たら、確認を待たずに注文へ進む"
         elif kind == "AWAIT_CONFIRMATION":
+            # 期限の到達は確認の評価より先に判定する（D05 §7.7 の「判定の順序」）。期限の足・時刻
+            # では確認が成立しても失効するので、確認に使えるのは期限に達する「前」だけ（Codex）。
             deadline = _mapping(policy.get("deadline"))
             if deadline.get("kind") == "BARS":
-                within = f"確認の足 {_value_text(deadline.get('bars'))} 本以内"
+                bars = _value_text(deadline.get("bars"))
+                before = f"合図の足の次の確認の足を 1 本目と数えて {bars} 本目に達する前"
+                reached = f"{bars} 本目に達したら（その足で確認が成り立っても）"
             elif deadline.get("kind") == "DURATION":
-                within = f"{_value_text(deadline.get('duration'))} 以内"
+                duration = _value_text(deadline.get("duration"))
+                before = f"合図から {duration} が経つ前"
+                reached = f"{duration} が経ったら（その時点で確認が成り立っても）"
             else:
-                within = f"期限 {_value_text(dict(deadline))} 以内"
+                limit = _value_text(dict(deadline))
+                before = f"期限 {limit} に達する前"
+                reached = "期限に達したら（その時点で確認が成り立っても）"
             on_deadline = policy.get("on_deadline")
             expire = (
                 "取引機会を失効させる"
                 if on_deadline == "EXPIRE"
                 else f"{_value_text(on_deadline)} とする"
             )
-            text = f"合図の後、{within}に確認が取れれば注文へ進み、取れなければ{expire}"
+            text = f"合図の後、{before}に確認が取れれば注文へ進み、{reached}{expire}"
         else:
             text = f"〔読めない待ち方 {_value_text(kind)}〕"
         return Line("entry_policy", "確認の待ち方", text)
