@@ -20,6 +20,7 @@ from datetime import date
 from typing import Final
 
 __all__ = [
+    "PAIRS_LABEL",
     "PERIOD_LABEL",
     "SEALED_FROM",
     "BisSplit",
@@ -41,6 +42,10 @@ _COMPACT_DATE = re.compile(r"(\d{4})(\d{2})(\d{2})")
 PERIOD_LABEL: Final = "期間指定"
 #: 前置きの行の期間。区切りは全角の「～」（U+FF5E。cp932 の 0x8160 を読んだ文字）か半角の「~」。
 _PERIOD = re.compile(r"([0-9/-]+)\s*[～~]\s*([0-9/-]+)")
+#: 2 行目の前置きの行の最初の欄（控えの第68節・第69節）。
+PAIRS_LABEL: Final = "通貨ペア"
+#: 2 行目の通貨ペアの並びの 1 つ（例の形: `USD/JPY`）。
+_LISTED_PAIR = re.compile(r"[A-Z]{3}/[A-Z]{3}")
 
 
 @dataclass(frozen=True, slots=True)
@@ -194,9 +199,12 @@ class TfxFile:
     `period` は 1 行目の前置きの行「期間指定」の期間（始まり・終わり。前置きが無ければ `None`）、
     `period_text` はその期間の欄の文字列（受け取ったまま。読めなかったときは値かもしれないので、
     失敗の文には出さず、読めた `period` から作った文字列だけを出す）。
-    `preamble_problem` は前置きの行の失敗の種類（`PERIOD_FORMAT`: 期間が読めない・欄の数が違う、
-    `PERIOD_NOT_ONE_YEAR`: 期間が 1 月 1 日〜12 月 31 日の 1 年でない）。失敗があれば行は読まない
-    （D29 §6.3.5、控えの第66節）。
+    `listed_pairs` は 2 行目の前置きの行「通貨ペア」の並び（検査には使わず、受け取りの記録に書く
+    だけ。控えの第69節）。`header_line` は見出しの行の番号（前置きが無ければ 1、あれば 3）。
+    `preamble_problem` は前置きの行の失敗の種類（`PREAMBLE_FORM`: 前置きが「期間指定」→
+    「通貨ペア」の 2 行の形でない、`PERIOD_FORMAT`: 期間が読めない・欄の数が違う、
+    `PERIOD_NOT_ONE_YEAR`: 期間が 1 月 1 日〜12 月 31 日の 1 年でない、`PAIRS_FORMAT`: 通貨ペアの
+    並びが読めない・欄の数が違う）。失敗があれば行は読まない（D29 §6.3.5、控えの第66節・第69節）。
     """
 
     encoding: str | None
@@ -210,6 +218,8 @@ class TfxFile:
     period: tuple[date, date] | None = None
     period_text: str | None = None
     preamble_problem: str | None = None
+    listed_pairs: tuple[str, ...] | None = None
+    header_line: int = 1
 
 
 def _decode(data: bytes) -> tuple[str, str] | None:
@@ -233,12 +243,23 @@ def _period(text: str) -> tuple[date, date] | None:
     return start, end
 
 
+def _listed_pairs(fields: Sequence[str]) -> tuple[str, ...] | None:
+    """2 行目の「通貨ペア」の行の並びを読む（欄はちょうど 2 つ。並びは引用符で囲んだ 1 欄）。"""
+    if len(fields) != 2:
+        return None
+    pairs = tuple(p.strip() for p in fields[1].split(","))
+    if not pairs or not all(_LISTED_PAIR.fullmatch(p) for p in pairs):
+        return None
+    return pairs
+
+
 def read_tfx(data: bytes, columns: Sequence[str]) -> TfxFile:
     """くりっく 365 の CSV を読み分ける。
 
     文字コードは UTF-8（先頭の BOM は許す）か Shift_JIS（cp932）。1 行目の最初の欄が
-    「期間指定」なら前置きの行として期間を読み、見出しは 2 行目とする（控えの第66節。それ以外の
-    前置きは見出しの違いとして止まる）。期間が読めない・1 年でないときと、見出しが `columns` と
+    「期間指定」か「通貨ペア」なら、前置きは「期間指定」→「通貨ペア」の 2 行だけを許し、期間と
+    通貨ペアの並びを読んで、見出しは 3 行目とする（控えの第66節・第69節。ほかの形の前置きは
+    失敗。前置きの無いファイルは見出しが 1 行目）。前置きの失敗と、見出しが `columns` と
     違うときは行を読まない。2024-01-01 以後の行は日付の列だけを見て捨て、数だけを返す（仮置き
     61【決定】）。欄の数が違う行と日付の読めない行は `problems` に入れる（受け取りの検査に
     通らない。仮置き 76【決定】）。前置きの行も写しに残す（受け取ったバイト列から 2024-01-01
@@ -257,18 +278,27 @@ def read_tfx(data: bytes, columns: Sequence[str]) -> TfxFile:
     preamble: list[bytes] = []
     period: tuple[date, date] | None = None
     period_text: str | None = None
-    if first and first[0] == PERIOD_LABEL:
-        preamble = [lines[0]]
-        lines = lines[1:]
-        period_text = first[1] if len(first) == 2 else None
-        period = _period(period_text) if period_text is not None else None
+    listed_pairs: tuple[str, ...] | None = None
+    if first and first[0] in (PERIOD_LABEL, PAIRS_LABEL):
         problem: str | None = None
-        if period is None:
+        second: list[str] = []
+        if first[0] == PERIOD_LABEL:
+            period_text = first[1] if len(first) == 2 else None
+            period = _period(period_text) if period_text is not None else None
+        if len(lines) > 1:
+            second = [f.strip() for f in (_fields(lines[1].decode(encoding)) or ())]
+        if first[0] != PERIOD_LABEL or not second or second[0] != PAIRS_LABEL:
+            problem = "PREAMBLE_FORM"
+        elif period is None:
             problem = "PERIOD_FORMAT"
         elif not (
             period[0] == date(period[0].year, 1, 1) and period[1] == date(period[0].year, 12, 31)
         ):
             problem = "PERIOD_NOT_ONE_YEAR"
+        else:
+            listed_pairs = _listed_pairs(second)
+            if listed_pairs is None:
+                problem = "PAIRS_FORMAT"
         if problem is not None:
             return TfxFile(
                 encoding=encoding,
@@ -278,6 +308,8 @@ def read_tfx(data: bytes, columns: Sequence[str]) -> TfxFile:
                 period_text=period_text,
                 preamble_problem=problem,
             )
+        preamble = lines[:2]
+        lines = lines[2:]
         if not lines:
             return TfxFile(
                 encoding=encoding,
@@ -285,6 +317,8 @@ def read_tfx(data: bytes, columns: Sequence[str]) -> TfxFile:
                 header_ok=False,
                 period=period,
                 period_text=period_text,
+                listed_pairs=listed_pairs,
+                header_line=3,
             )
     header = tuple(f.strip() for f in (_fields(lines[0].decode(encoding)) or ()))
     if header != tuple(columns):
@@ -294,6 +328,8 @@ def read_tfx(data: bytes, columns: Sequence[str]) -> TfxFile:
             header_ok=False,
             period=period,
             period_text=period_text,
+            listed_pairs=listed_pairs,
+            header_line=1 + len(preamble),
         )
     date_index = 2
     kept: list[bytes] = [bom, *preamble, lines[0]]
@@ -336,4 +372,6 @@ def read_tfx(data: bytes, columns: Sequence[str]) -> TfxFile:
         rows_total=total,
         period=period,
         period_text=period_text,
+        listed_pairs=listed_pairs,
+        header_line=1 + len(preamble),
     )
