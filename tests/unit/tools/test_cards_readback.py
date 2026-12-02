@@ -1,0 +1,477 @@
+"""カードの読み戻し（D30 §4、実装 PR 5。受入テスト R1・R3〜R6）と、トレードの図が使う
+「Entry の条件」「Exit の条件」の機械の文の試験。
+
+人工のカードだけを使う（`tests.fixtures.hypothesis_cards` の既定のカードと、それを書き換えた
+カード）。値は書式を示すための仮の値で、成績を見て選んでいない。本物のカード・run は読まない。
+"""
+
+from __future__ import annotations
+
+import copy
+import dataclasses
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from odyssey_fx.strategy.catalog.initial import INITIAL_CATALOG
+from odyssey_fx.strategy.catalog.registry import ComponentRegistry, build_registry
+from tests.fixtures.hypothesis_cards import REQUEST_TEXT, card_bytes, card_data, with_request
+from tools.cards import readback
+from tools.cards.readback import build, main, rule_numbers
+from tools.cards.sentences import MISSING_MARK, describe_strategy, entry_exit_conditions
+from tools.cards.wiring import wiring_svg
+from tools.ops.hypothesis_cards.card import parse_card
+from tools.ops.hypothesis_cards.queue import outcome_bytes, outcome_path
+
+FAST = "「1 時間足の終値（GBPUSD bid） の指数移動平均（期間 20 本、直近 60 本から計算）」"
+SLOW = "「1 時間足の終値（GBPUSD bid） の指数移動平均（期間 50 本、直近 300 本から計算）」"
+
+
+def _strategy(data: dict[str, Any] | None = None) -> Any:
+    return parse_card(card_bytes(data or card_data())).strategy
+
+
+def _confirmed_card() -> dict[str, Any]:
+    """市場状態・入る前の確認・確認の待ち方・有効の束縛を持つ人工のカード（版 2 の部品）。"""
+    data = card_data()
+    h1, d1 = "GBPUSD/1h/bid", "GBPUSD/1d_ny17/bid"
+    on_h1 = [{"name": "h1", "when": "bar_close", "series": h1}]
+    on_d1 = [{"name": "d1", "when": "bar_close", "series": d1}]
+    components = data["strategy"]["components"]
+    components[0]["triggers"] = copy.deepcopy(on_h1)
+    components.extend(
+        [
+            {
+                "instance_id": "daily_up",
+                "component": "price_compare",
+                "component_version": 2,
+                "inputs": {"left": [f"market:{d1}:CLOSE"], "right": [f"market:{d1}:OPEN"]},
+                "parameters": {"operator": {"type": "STR", "value": "GT"}},
+                "triggers": copy.deepcopy(on_d1),
+            },
+            {
+                "instance_id": "no_short",
+                "component": "constant_condition",
+                "component_version": 1,
+                "parameters": {"value": {"type": "BOOL", "value": False}},
+                "triggers": copy.deepcopy(on_d1),
+            },
+            {
+                "instance_id": "market_state",
+                "component": "permission_from_condition",
+                "component_version": 2,
+                "inputs": {
+                    "long_allowed": ["output:daily_up.condition"],
+                    "short_allowed": ["output:no_short.condition"],
+                },
+                "triggers": copy.deepcopy(on_d1),
+            },
+            {
+                "instance_id": "entry_filter",
+                "component": "condition_filter",
+                "component_version": 1,
+                "inputs": {
+                    "condition": ["output:daily_up.condition"],
+                    "opportunity": ["runtime:OPPORTUNITY"],
+                },
+                "parameters": {"include_start_bar": {"type": "BOOL", "value": False}},
+                "triggers": copy.deepcopy(on_h1),
+            },
+        ]
+    )
+    by_id = {item["instance_id"]: item for item in components}
+    by_id["entry_order"].update(
+        component_version=2,
+        inputs={
+            "confirmation": ["output:entry_filter.confirmation"],
+            "opportunity": ["runtime:OPPORTUNITY"],
+        },
+        triggers=[{"name": "conf", "when": "input_event", "input_name": "confirmation"}],
+    )
+    strategy = data["strategy"]
+    strategy["entry_policy"] = {
+        "kind": "AWAIT_CONFIRMATION",
+        "deadline": {"kind": "BARS", "bars": 4},
+        "on_deadline": "EXPIRE",
+    }
+    strategy["opportunity_validity"] = {
+        "bindings": [
+            {
+                "source": "daily_up.condition",
+                "mode": "REQUIRE_UNTIL_ORDER_REQUEST",
+                "on_missing": {"kind": "SKIP_EVALUATION"},
+            }
+        ]
+    }
+    strategy["roles"].update(
+        market_state="market_state.permission", execution_filter="entry_filter.confirmation"
+    )
+    return data
+
+
+def _without_description(component: str, version: int) -> ComponentRegistry:
+    registrations = []
+    for key, registration in INITIAL_CATALOG.registrations.items():
+        if (key.component_id, key.version) == (component, version):
+            contract = dataclasses.replace(registration.contract, description=None)
+            registration = dataclasses.replace(registration, contract=contract)
+        registrations.append(registration)
+    return build_registry(registrations)
+
+
+# --- Entry の条件・Exit の条件（トレードの図が使う。試験 R7 の材料） ---------------------------
+
+
+def test_entry_and_exit_conditions_are_built_from_the_component_descriptions() -> None:
+    texts = entry_exit_conditions(_strategy())
+    assert texts.problems == ()
+    entry = {line.key: line for line in texts.entry}
+    assert [line.key for line in texts.entry] == ["trigger", "entry_policy", "order"]
+    assert entry["trigger"].label == "入る合図（取引機会）"
+    assert entry["trigger"].text == (
+        f"{FAST} が {SLOW} を LONG（価格が水準より上になったら買い） に抜けたとき"
+    )
+    assert entry["entry_policy"].text == "合図が出たら、確認を待たずに注文へ進む"
+    assert entry["order"].text == "【入る合図】 が届いたら、その通貨と向きで成行の注文を出す"
+    assert [(line.key, line.text) for line in texts.exit] == [
+        (
+            "protection",
+            "【入る合図】 が届いた時点の 「1 時間足の安値（GBPUSD bid） の直近 20 本（今の足を"
+            "除く）の最大または最小（MIN（最小））」 を、損切りの価格にする",
+        ),
+        (
+            "exit",
+            "保有中のポジション の約定の価格から、損切りまでの幅の 1.5 倍だけ有利な側に利確の"
+            "価格を置く",
+        ),
+    ]
+
+
+def test_grid_axes_list_every_value_of_the_parameter() -> None:
+    card = parse_card(card_bytes(card_data()))
+    axes = {(axis.instance, axis.parameter): axis.values for axis in card.axes}
+    texts = entry_exit_conditions(card.strategy, axes=axes)
+    assert "期間 50 / 100（探索する値） 本" in texts.entry[0].text
+    assert "幅の 1.5 / 3.0（探索する値） 倍" in texts.exit[1].text
+
+
+def test_the_same_strategy_gives_the_same_sentences() -> None:
+    assert entry_exit_conditions(_strategy()) == entry_exit_conditions(_strategy())
+
+
+def test_confirmation_market_state_and_validity_are_entry_conditions() -> None:
+    texts = entry_exit_conditions(_strategy(_confirmed_card()))
+    assert texts.problems == ()
+    keys = [line.key for line in texts.entry]
+    assert keys == [
+        "market_state",
+        "trigger",
+        "execution_filter",
+        "entry_policy",
+        "validity",
+        "order",
+    ]
+    entry = {line.key: line.text for line in texts.entry}
+    daily = (
+        "「日足の終値（GBPUSD bid） と 日足の始値（GBPUSD bid） を比べて "
+        "GT（左が右より大きい） が成り立つ」"
+    )
+    assert entry["market_state"] == (
+        f"{daily} なら買いを、「いつも false（いつも成り立たない） のまま変わらない条件」 "
+        "なら売りを許す"
+    )
+    assert entry["execution_filter"] == f"{daily} が成り立てば、確認が取れたとする"
+    assert entry["entry_policy"] == (
+        "合図の後、合図の足の次の確認の足を 1 本目と数えて 4 本目に達する前に確認が取れれば"
+        "注文へ進み、4 本目に達したら（その足で確認が成り立っても）取引機会を失効させる"
+    )
+    assert entry["validity"] == (
+        f"{daily} を確認のたびと注文を出す直前に読み直し、成り立っていなければ取引機会を終わらせる"
+    )
+    assert entry["order"] == (
+        "【入る前の確認】 で確認が取れたら、【入る合図】 の通貨と向きで成行の注文を出す"
+    )
+
+
+def test_the_deadline_bar_or_time_is_not_a_confirmation_chance() -> None:
+    """期限の足・時刻では確認しない（D05 §7.7。期限の到達を確認より先に判定する。Codex）。"""
+    data = _confirmed_card()
+    data["strategy"]["entry_policy"]["deadline"] = {"kind": "DURATION", "duration": "PT1H"}
+    line = entry_exit_conditions(_strategy(data)).entry
+    text = {item.key: item.text for item in line}["entry_policy"]
+    assert text == (
+        "合図の後、合図から PT1H が経つ前に確認が取れれば注文へ進み、"
+        "PT1H が経ったら（その時点で確認が成り立っても）取引機会を失効させる"
+    )
+    assert "以内" not in text
+
+
+def test_superseding_excludes_opportunities_with_an_order_in_flight() -> None:
+    """置き換えは発注の途中でない取引機会だけが対象（D05 §7.4 の手順 3a）。"""
+    data = card_data()
+    data["strategy"]["opportunity_concurrency"]["on_new_trigger"] = "SUPERSEDE_EXISTING"
+    lines = {line.key: line.text for line in describe_strategy(_strategy(data)).waiting}
+    assert lines["on_new_trigger"] == (
+        "上限に達しているときに新しい合図が出たら、発注の途中でない取引機会のうち最も古い 1 件を"
+        "終わらせて新しい合図に置き換える。発注の途中のものしか無ければ、新しい合図は見送る"
+    )
+
+
+def test_a_snapshot_binding_is_not_an_entry_condition() -> None:
+    """合図の時点の値の固定（SNAPSHOT_AT_OPPORTUNITY）は成り立つことを求めない（D05 §7.3）。"""
+    data = _confirmed_card()
+    data["strategy"]["opportunity_validity"]["bindings"][0]["mode"] = "SNAPSHOT_AT_OPPORTUNITY"
+    text = describe_strategy(_strategy(data))
+    assert "validity" not in [line.key for line in text.conditions.entry]
+    assert "snapshot" not in [line.key for line in text.conditions.entry]
+    snapshot = [line for line in text.waiting if line.key == "snapshot"]
+    assert [line.label for line in snapshot] == ["合図の時点で固定する値"]
+    assert snapshot[0].text.endswith(
+        "の合図の時点の値を記録に固定し、以後は読み直さない（成り立つことは求めない）"
+    )
+
+
+# --- R5: 交差を見る部品の決まった言い換え（仮置き 12） ------------------------------------------
+
+
+@pytest.mark.parametrize(("direction", "word"), [("LONG", "下"), ("SHORT", "上")])
+def test_the_breakout_has_the_wired_sentence_and_one_fixed_paraphrase(
+    direction: str, word: str
+) -> None:
+    data = card_data()
+    data["strategy"]["components"][3]["parameters"]["direction"]["value"] = direction
+    trigger = entry_exit_conditions(_strategy(data)).entry[0]
+    assert trigger.text.startswith(f"{FAST} が {SLOW} を {direction}（")
+    assert trigger.alternatives == (f"{SLOW} が {FAST} を{word}に抜けたとき",)
+
+
+def test_a_direction_axis_gives_one_paraphrase_per_value_and_both_sides() -> None:
+    data = card_data()
+    data["grid"]["axes"][1] = {
+        "instance": "entry_trigger",
+        "parameter": "direction",
+        "values": ["LONG", "SHORT"],
+    }
+    card = parse_card(card_bytes(data))
+    axes = {(axis.instance, axis.parameter): axis.values for axis in card.axes}
+    text = describe_strategy(card.strategy, axes=axes)
+    trigger = text.conditions.entry[0]
+    assert [item.rsplit("（", 1)[1] for item in trigger.alternatives] == [
+        "LONG のとき）",
+        "SHORT のとき）",
+    ]
+    assert text.side == "買いと売り（探索する値）"
+
+
+# --- R3: 説明が無い部品・カタログに無い部品（仮置き 11） ---------------------------------------
+
+
+def test_a_component_without_a_description_is_marked_and_not_guessed() -> None:
+    catalog = _without_description("ema", 1)
+    result = build(card_bytes(card_data()), catalog=catalog)
+    assert result.problems == (
+        "部品 fast_ema（ema 版 1）: 部品の説明が無い",
+        "部品 slow_ema（ema 版 1）: 部品の説明が無い",
+    )
+    trigger = result.text.conditions.entry[0].text
+    assert trigger.startswith(f"「{MISSING_MARK} fast_ema〕」 が 「{MISSING_MARK} slow_ema〕」")
+    assert "の指数移動平均（期間" not in result.html
+    assert "説明を出せない部品がある" in result.html
+
+
+def test_a_component_outside_the_catalog_ends_with_exit_code_1(tmp_path: Path) -> None:
+    data = card_data()
+    data["strategy"]["components"][2]["component"] = "unknown_part"
+    path = tmp_path / "h-20261120-dual-ema.yaml"
+    path.write_bytes(card_bytes(data))
+    assert main([str(path), "--runs-root", str(tmp_path)]) == 1
+    page = (tmp_path / "runs/viewer/cards/h-20261120-dual-ema.html").read_text(encoding="utf-8")
+    assert "部品 stop_level（unknown_part 版 1）: 部品のカタログに無い" in page
+    assert f"{MISSING_MARK} stop_level〕" in page
+
+
+# --- R4: rule の数の対応（D30 §4.4） ---------------------------------------------------------
+
+
+def test_a_rule_number_matching_two_parameters_is_marked_ambiguous() -> None:
+    data = card_data()
+    data["rule"] = "期間 20 の短い EMA が期間 50 の長い EMA を上抜けたら買う規則"
+    rows = rule_numbers(parse_card(card_bytes(data)))
+    assert rows == [
+        ("20", ["fast_ema.period（戦略）", "stop_level.lookback（戦略）"], True),
+        ("50", ["slow_ema.period（戦略・格子）"], False),
+    ]
+    page = build(card_bytes(data)).html
+    assert page.count("どれを指すか文からは決まらない") == 1
+
+
+# --- R6: 配線の図・原文の項目 ----------------------------------------------------------------
+
+
+def test_the_wiring_has_one_box_per_component_and_one_arrow_per_input() -> None:
+    strategy = _strategy(_confirmed_card())
+    svg = wiring_svg(strategy)
+    components = strategy["components"]
+    inputs = sum(len(sources) for item in components for sources in item.get("inputs", {}).values())
+    assert svg.count("<g class='comp'>") == len(components) == 11
+    assert svg.count("<g class='wire'>") == inputs
+    assert svg.count("<g class='role-wire'>") == len(strategy["roles"]) == 6
+    assert svg.count("<g class='role'>") == 6
+    assert wiring_svg(strategy) == svg
+
+
+def test_too_many_components_are_not_drawn() -> None:
+    data = card_data()
+    template = data["strategy"]["components"][0]
+    for index in range(30):
+        extra = copy.deepcopy(template)
+        extra["instance_id"] = f"extra_{index}"
+        data["strategy"]["components"].append(extra)
+    assert "部品が多い（37 個。上限 30）" in wiring_svg(_strategy(data))
+
+
+def test_version_1_cards_say_the_request_is_missing_and_version_2_show_it() -> None:
+    assert "原文の項目が無い（書式の版 1 のカード）" in build(card_bytes(card_data())).html
+    page = build(card_bytes(with_request(card_data()))).html
+    assert "原文の項目が無い" not in page
+    assert REQUEST_TEXT.splitlines()[0] in page
+
+
+# --- 入れ子の深さ・ひとことで ------------------------------------------------------------------
+
+
+def test_nesting_stops_at_depth_three_with_the_short_name() -> None:
+    data = card_data()
+    components = data["strategy"]["components"]
+    chain = []
+    for index in (1, 2, 3):
+        item = copy.deepcopy(components[0])
+        item["instance_id"] = f"chain_{index}"
+        if index > 1:
+            item["inputs"]["prices"] = [f"output:chain_{index - 1}.value"]
+        chain.append(item)
+    components.extend(chain)
+    components[3]["inputs"]["price"] = ["output:chain_3.value"]
+    trigger = entry_exit_conditions(_strategy(data)).entry[0].text
+    assert trigger.startswith(
+        "「「「指数移動平均（chain_1）」 の指数移動平均（期間 20 本、直近 60 本から計算）」"
+        " の指数移動平均（期間 20 本、直近 60 本から計算）」 が "
+    )
+
+
+def test_the_summary_gives_names_side_and_timeframes() -> None:
+    text = describe_strategy(_strategy(_confirmed_card()))
+    assert text.headline == (
+        "取引の許可 → ブレイクアウト → 条件による確認 → 成行注文 → ストップロス → "
+        "リスクリワード比による利確"
+    )
+    assert text.side == "買い"
+    assert text.timeframes == ("1 時間足", "日足")
+    assert [line.key for line, _ in text.roles] == [
+        "market_state",
+        "trigger",
+        "execution_filter",
+        "order",
+        "protection",
+        "exit",
+    ]
+    assert text.unreached == ()
+
+
+# --- R1: 同じカードから同じ HTML・コマンド ---------------------------------------------------
+
+
+def test_the_same_card_gives_the_same_bytes(tmp_path: Path) -> None:
+    raw = card_bytes(with_request(_confirmed_card()))
+    assert build(raw).html == build(raw).html
+    path = tmp_path / "h-20261120-dual-ema.yaml"
+    path.write_bytes(raw)
+    first, second = tmp_path / "a.html", tmp_path / "b.html"
+    assert main([str(path), "--out", str(first)]) == 0
+    assert main([str(path), "--out", str(second)]) == 0
+    assert first.read_bytes() == second.read_bytes()
+
+
+def test_all_writes_every_place_and_an_index(tmp_path: Path, capsys: Any) -> None:
+    places = tmp_path / "research/hypotheses"
+    (places / "queue").mkdir(parents=True)
+    (places / "done").mkdir(parents=True)
+    queued = with_request(card_data(title="dual-ema"))
+    (places / "queue/h-20261120-dual-ema.yaml").write_bytes(card_bytes(queued))
+    done = card_data(mouth="ai", title="old-cross")
+    (places / "done/a-20261120-old-cross.yaml").write_bytes(card_bytes(done))
+    # 終了記録はカードではないので読まない（Codex 1 巡目）。
+    outcome = outcome_bytes(
+        "a-20261120-old-cross", reason="X", at="2026-11-21T00:00:00Z", last_version=1
+    )
+    (tmp_path / outcome_path("a-20261120-old-cross")).write_bytes(outcome)
+    code = main(["--all", "--repo-root", str(tmp_path), "--runs-root", str(tmp_path)])
+    assert code == 0
+    out = tmp_path / "runs/viewer/cards"
+    assert sorted(path.name for path in out.iterdir()) == [
+        "a-20261120-old-cross.html",
+        "h-20261120-dual-ema.html",
+        "index.html",
+    ]
+    index = (out / "index.html").read_text(encoding="utf-8")
+    assert "<a href='h-20261120-dual-ema.html'>" in index
+    # 口の列は「AI」「人間」（人間の画面の感想 2026-12-01）。カードの値 `mouth` は変えない。
+    assert "<td>AI</td>" in index
+    assert "<td>人間</td>" in index
+    assert "の口" not in index
+    assert "ブレイクアウト → 成行注文 → ストップロス → リスクリワード比による利確" in index
+    printed = capsys.readouterr().out
+    assert "カード 2 枚・読めない 0 枚" in printed
+
+    (places / "queue/h-20261121-broken.yaml").write_bytes(b"schema_version: 9\n")
+    assert main(["--all", "--repo-root", str(tmp_path), "--runs-root", str(tmp_path)]) == 2
+    assert "読めない:" in (out / "index.html").read_text(encoding="utf-8")
+
+
+def test_each_card_page_links_back_to_the_index_at_top_and_bottom(tmp_path: Path) -> None:
+    """一覧 → カード → 一覧と行き来できる（人間の画面の感想 2026-12-01）。"""
+    places = tmp_path / "research/hypotheses/queue"
+    places.mkdir(parents=True)
+    (places / "h-20261120-dual-ema.yaml").write_bytes(card_bytes(card_data(title="dual-ema")))
+    assert main(["--all", "--repo-root", str(tmp_path), "--runs-root", str(tmp_path)]) == 0
+    out = tmp_path / "runs/viewer/cards"
+    page = (out / "h-20261120-dual-ema.html").read_text(encoding="utf-8")
+    back = "<a href='index.html'>← カードの一覧へ戻る</a>"
+    assert page.count(back) == 2
+    body = page.split("<body>", 1)[1]
+    assert body.lstrip().startswith(f"<nav class='back'>{back}</nav>")
+    assert body.split("</body>", 1)[0].rstrip().endswith(f"<nav class='back'>{back}</nav>")
+    assert "口: 人間・" in page
+    # 相対パスの行き先が実在する（同じフォルダの一覧と、一覧からのカード）。
+    assert (out / "index.html").is_file()
+    index = (out / "index.html").read_text(encoding="utf-8")
+    assert "<a href='h-20261120-dual-ema.html'>" in index
+    assert (out / "h-20261120-dual-ema.html").is_file()
+
+
+def test_input_errors_end_with_exit_code_2(tmp_path: Path) -> None:
+    assert main([str(tmp_path / "missing.yaml")]) == 2
+    broken = tmp_path / "h-20261120-dual-ema.yaml"
+    broken.write_bytes(b"schema_version: 1\n")
+    assert main([str(broken), "--runs-root", str(tmp_path)]) == 2
+    assert main(["--all", str(broken)]) == 2
+    assert main([]) == 2
+
+
+def test_the_machine_check_is_not_run_unless_asked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "h-20261120-dual-ema.yaml"
+    path.write_bytes(card_bytes(card_data()))
+    assert main([str(path), "--out", str(tmp_path / "plain.html")]) == 0
+    assert "未実行" in (tmp_path / "plain.html").read_text(encoding="utf-8")
+
+    def fake(_root: Path) -> readback.Checker:
+        return lambda _raw, _relative: ("不合格: CARD_DUPLICATE_RULE", "人工の食い違い")
+
+    monkeypatch.setattr(readback, "_screen_checker", fake)
+    assert main([str(path), "--check", "--out", str(tmp_path / "checked.html")]) == 0
+    checked = (tmp_path / "checked.html").read_text(encoding="utf-8")
+    assert "<li>不合格: CARD_DUPLICATE_RULE</li>" in checked
+    assert "未実行" not in checked
