@@ -46,6 +46,13 @@
 コマンドを書く。
 カードから作った名前でない実験には「読み戻しは無い」と書く。改善の版（版 2 以降）には、読み戻しは
 カード（版 1 の戦略）から作ったもので、その後の変更を反映していないと添える。
+
+**トレードの図の章**（D30 §5.6・D30-8 (b)、実装 PR 2）: 走らせた版の「結果」の欄の先頭に
+「トレードの図」を置く。版のフォルダの `charts/index.html`（図示の道具 `tools.viewer.trade_charts`
+の出力）が**あるかどうかだけ**を見る。中身は読まず、Parquet・run のフォルダ・足も開かない。
+あれば埋め込み（iframe）と別窓のリンクを置き、無ければ「図はまだ無い」と作り方のコマンドを書く。
+図があれば、報告（`report.md`）が無い版でも「結果」の欄を開ける。事前登録だけの版には章を出さない。
+図のページの上と下には、研究の画面のその版の「結果」へ戻るリンクがある（図示の道具が書く）。
 """
 
 from __future__ import annotations
@@ -131,6 +138,8 @@ _MARKET_REF = re.compile(
 READBACK_DIR = "runs/viewer/cards"
 #: 読み戻しの一覧のページ（`READBACK_DIR` の中。`tools.cards.readback.INDEX_FILE` と同じ）。
 READBACK_INDEX = "index.html"
+#: トレードの図のページ（版のフォルダからの相対。`tools.viewer.trade_charts` の既定の出力）。
+CHARTS_FILE = Path("charts") / "index.html"
 #: カードから作った実験の名前（`experiment_id_of` の形）。
 _CARD_EXPERIMENT = re.compile(
     r"^c_(?P<mouth>[ha])(?P<date>[0-9]{8})_(?P<title>[a-z0-9_]+)_(?P<symbol>[a-z]{6})$"
@@ -174,6 +183,9 @@ class VersionView:
     readback_file: Path | None = None
     #: 読み戻しの一覧のページ（`cards/index.html`。あるときだけ。中身は読まない）。
     readback_index: Path | None = None
+    #: 版のフォルダ（走らせた版だけ）と、トレードの図のページ（あるときだけ。中身は読まない）。
+    directory: Path | None = None
+    charts_file: Path | None = None
 
 
 @dataclass(slots=True)
@@ -264,6 +276,8 @@ def _run_version(directory: Path) -> VersionView:
         exit_code=exit_code,
         max_memory_bytes=_max_memory(_read_text(directory / "time.log")),
     )
+    # 図のページは**あるかどうかだけ**を見る（中身は読まない。D30 §5.6）。
+    charts = directory / CHARTS_FILE
     return VersionView(
         name=str(manifest.get("experiment_name") or experiment.get("id")),
         version=int(manifest.get("experiment_version") or experiment.get("version") or 0),
@@ -278,6 +292,8 @@ def _run_version(directory: Path) -> VersionView:
         verdict=combined.get("verdict"),
         verdict_split=combined.get("split"),
         report=_report(report_text) if report_text else None,
+        directory=directory,
+        charts_file=charts if charts.is_file() else None,
     )
 
 
@@ -854,6 +870,40 @@ def readback_html(view: VersionView, out_dir: Path | None = None) -> str:
     )
 
 
+CHARTS_COMMAND = (
+    "uv run python -m tools.viewer.trade_charts --runs-root <置き場>"
+    " --experiment {name} --version {version}"
+)
+
+
+def charts_html(view: VersionView, out_dir: Path | None = None) -> str:
+    """「トレードの図」の章（D30 §5.6、実装 PR 2）。図のページの有無だけで決める。
+
+    事前登録だけの版（版のフォルダが無い）は空。`out_dir` は研究の画面の HTML を書くフォルダ
+    （埋め込みの相対パスの起点。既定は `runs/viewer/` に書いたときの
+    `../experiments/<実験>/v<版>/charts/index.html`）。
+    """
+    if view.directory is None:
+        return ""
+    head = "<section class='card charts'><h3>トレードの図</h3>"
+    if view.charts_file is None:
+        command = CHARTS_COMMAND.format(name=view.name, version=view.version)
+        return (
+            f"{head}<p class='muted'>図はまだ無い。作り方:</p><pre>{_esc(command)}</pre></section>"
+        )
+    if out_dir is None:
+        directory = view.directory
+        href = Path("..", "experiments", directory.parent.name, directory.name, CHARTS_FILE)
+    else:
+        href = Path(os.path.relpath(view.charts_file, out_dir))
+    src = _esc(href.as_posix())
+    return (
+        f"{head}<p><a href='{src}' target='_blank' rel='noopener'>別窓で開く</a></p>"
+        f"<iframe class='chart-frame' src='{src}' title='トレードの図'"
+        " loading='lazy'></iframe></section>"
+    )
+
+
 def strategy_html(view: VersionView, out_dir: Path | None = None) -> str:
     """「戦略」の欄。仮説・カードの読み戻し・戦略の説明・部品・役割・探索の軸・条件・元のファイル。"""
     out = [
@@ -1025,6 +1075,8 @@ def _version_payload(
         "strategy": strategy_html(view, out_dir),
         "change": change_html(view, previous),
         "facts": facts_html(view),
+        "charts": charts_html(view, out_dir),
+        "hasCharts": view.charts_file is not None,
         "reportPreamble": report.preamble if report else "",
         "sections": [{"title": s.title, "html": s.html} for s in report.sections] if report else [],
     }
@@ -1196,6 +1248,8 @@ pre.diff .del { background: var(--del); } pre.diff .hunk { color: var(--muted); 
 .empty { color: var(--muted); padding: 24px; text-align: center; }
 iframe.readback-frame { width: 100%; height: 900px; border: 1px solid var(--line);
   border-radius: 8px; background: var(--panel); resize: vertical; }
+iframe.chart-frame { width: 100%; height: 1100px; border: 1px solid var(--line);
+  border-radius: 8px; background: var(--panel); resize: vertical; }
 @media (max-width: 800px) {
   body { grid-template-columns: 1fr; }
   nav { position: static; height: auto; }
@@ -1247,7 +1301,8 @@ iframe.readback-frame { width: 100%; height: 900px; border: 1px solid var(--line
   function link(exp, ver, tab) { return `#${encodeURIComponent(exp.name)}/${ver.version}/${tab}`; }
 
   function render(exp, ver, tab) {
-    const hasReport = ver.sections.length > 0;
+    // 図のページがあれば、報告が無い版でも「結果」を開ける（D30 §5.6）。
+    const hasReport = ver.sections.length > 0 || ver.hasCharts;
     const canCompare = exp.versions.length > 1;
     const tabs = [["strategy", "戦略"], ["results", "結果"], ["compare", "版の比較"]];
     main.innerHTML = `
@@ -1286,13 +1341,15 @@ iframe.readback-frame { width: 100%; height: 900px; border: 1px solid var(--line
         });
       }
       const toggle = main.querySelector("#toggle-all");
-      toggle.addEventListener("click", () => {
+      if (toggle) toggle.addEventListener("click", () => {
         const all = [...main.querySelectorAll("details.sec")];
         const open = !all.every((d) => d.open);
         all.forEach((d) => { d.open = open; });
       });
     });
-    return `<div class="toolbar"><div class="toc">${toc}</div>
+    // トレードの図の章を先頭に置く（D30 §5.6。図の中身は読まずに埋め込むだけ）。
+    if (!ver.sections.length) return ver.charts;
+    return `${ver.charts}<div class="toolbar"><div class="toc">${toc}</div>
         <button id="toggle-all">すべて開く／閉じる</button></div>
       ${ver.reportPreamble ? `<div class="card">${ver.reportPreamble}</div>` : ""}
       ${sectionsHtml(ver, "r")}`;

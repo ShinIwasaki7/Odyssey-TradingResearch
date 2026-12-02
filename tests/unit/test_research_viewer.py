@@ -7,9 +7,15 @@
 
 from __future__ import annotations
 
+import builtins
+import io
 import json
+import os
 import re
 from pathlib import Path
+from typing import Any
+
+import pytest
 
 from tools.viewer import research_viewer as rv
 from tools.viewer.markdown_html import convert, inline, split_cells
@@ -421,3 +427,138 @@ def test_the_readback_chapter_links_to_the_card_index_when_it_exists(tmp_path: P
     view = rv.collect(tmp_path, tmp_path)[0].versions[0]
     elsewhere = rv.readback_html(view, tmp_path / "elsewhere")
     assert "<a href='../runs/viewer/cards/index.html'" in elsewhere
+
+
+# --- トレードの図の章（D30 §5.6、実装 PR 2。受入テスト V1） ------------------------------------
+
+#: 研究の画面の既定の置き場（runs/viewer/）から見た、版 1 の図のページ。
+CHARTS_HREF = "../experiments/synthetic_cross/v1/charts/index.html"
+
+
+def write_charts(root: Path, version: int = 1, text: str = "x") -> Path:
+    path = root / "runs" / "experiments" / "synthetic_cross" / f"v{version}" / "charts"
+    path.mkdir(parents=True)
+    (path / "index.html").write_text(text, encoding="utf-8")
+    return path / "index.html"
+
+
+def page_versions(root: Path) -> list[dict[str, object]]:
+    page = (root / "runs" / "viewer" / "index.html").read_text(encoding="utf-8")
+    payload = page.split('<script id="data" type="application/json">', 1)[1].split("</script>")[0]
+    versions: list[dict[str, object]] = json.loads(payload)["experiments"][0]["versions"]
+    return versions
+
+
+def test_v1_the_charts_chapter_embeds_and_links_the_page_without_reading_it(
+    tmp_path: Path,
+) -> None:
+    make_fixture(tmp_path)
+    chart = write_charts(tmp_path, text="図の中身の印 CHARTS-NOT-READ")
+    assert rv.main(["--runs-root", str(tmp_path), "--repo-root", str(tmp_path)]) == 0
+    page = (tmp_path / "runs" / "viewer" / "index.html").read_text(encoding="utf-8")
+    assert "CHARTS-NOT-READ" not in page
+    run, registered = page_versions(tmp_path)
+    charts = str(run["charts"])
+    assert run["hasCharts"] is True
+    assert "<h3>トレードの図</h3>" in charts
+    assert f"<iframe class='chart-frame' src='{CHARTS_HREF}' title='トレードの図'" in charts
+    assert f"<a href='{CHARTS_HREF}' target='_blank' rel='noopener'>別窓で開く</a>" in charts
+    assert "図はまだ無い" not in charts
+    # 相対パスは、研究の画面の置き場から図のページそのものに当たる。
+    assert (tmp_path / "runs" / "viewer" / CHARTS_HREF).resolve() == chart.resolve()
+    # 事前登録だけの版には章を出さない。
+    assert registered["charts"] == "" and registered["hasCharts"] is False
+
+
+def test_v1_the_charts_chapter_says_missing_with_the_command(tmp_path: Path) -> None:
+    make_fixture(tmp_path)
+    view = rv.collect(tmp_path, tmp_path)[0].versions[0]
+    assert view.charts_file is None
+    missing = rv.charts_html(view)
+    assert "図はまだ無い。作り方:" in missing
+    assert (
+        "uv run python -m tools.viewer.trade_charts --runs-root &lt;置き場&gt;"
+        " --experiment synthetic_cross --version 1"
+    ) in missing
+    assert "<iframe" not in missing and "<a " not in missing
+
+
+def test_v1_the_charts_path_follows_the_output_folder(tmp_path: Path) -> None:
+    make_fixture(tmp_path)
+    write_charts(tmp_path)
+    out = tmp_path / "elsewhere" / "page.html"
+    args = ["--runs-root", str(tmp_path), "--repo-root", str(tmp_path), "--out", str(out)]
+    assert rv.main(args) == 0
+    href = "../runs/experiments/synthetic_cross/v1/charts/index.html"
+    assert f"src='{href}'" in out.read_text(encoding="utf-8")
+    view = rv.collect(tmp_path, tmp_path)[0].versions[0]
+    assert f"src='{CHARTS_HREF}'" in rv.charts_html(view)  # 既定の置き場（runs/viewer/）から
+
+
+def test_v1_charts_open_the_results_tab_even_without_a_report(tmp_path: Path) -> None:
+    """報告が無い版でも、図があれば「結果」の欄に図の章が出る（画面のスクリプトの条件）。"""
+    directory = write_run(tmp_path, 1, [20, 50])
+    (directory / "report.md").unlink()
+    write_charts(tmp_path)
+    assert rv.main(["--runs-root", str(tmp_path), "--repo-root", str(tmp_path)]) == 0
+    (version,) = page_versions(tmp_path)
+    assert version["sections"] == [] and version["hasCharts"] is True
+    page = (tmp_path / "runs" / "viewer" / "index.html").read_text(encoding="utf-8")
+    assert "const hasReport = ver.sections.length > 0 || ver.hasCharts;" in page
+    assert "if (!ver.sections.length) return ver.charts;" in page
+
+
+def test_v1_the_viewer_opens_no_parquet_run_folder_or_chart_page(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Parquet・run のフォルダ・図のページを開こうとすると落ちる形で確かめる（D30 §9 の V1）。"""
+    make_fixture(tmp_path)
+    chart = write_charts(tmp_path)
+    run_dir = tmp_path / "runs" / "run_synthetic"
+    (run_dir / "eval" / "e1").mkdir(parents=True)
+    (run_dir / "OUTPUTS.parquet").write_bytes(b"PAR1")
+    (run_dir / "eval" / "e1" / "TRADES.parquet").write_bytes(b"PAR1")
+    (tmp_path / "runs" / "experiments" / "synthetic_cross" / "v1" / "X.parquet").write_bytes(b"P")
+
+    def forbidden(path: object) -> bool:
+        resolved = Path(os.fsdecode(path)).resolve()  # type: ignore[arg-type]
+        return (
+            resolved.suffix == ".parquet"
+            or resolved == chart.resolve()
+            or resolved.is_relative_to(run_dir.resolve())
+        )
+
+    real_open, real_path_open = builtins.open, Path.open
+    real_scandir, real_listdir = os.scandir, os.listdir
+
+    def guarded_open(file: Any, *args: Any, **kwargs: Any) -> Any:
+        if isinstance(file, (str, bytes, os.PathLike)) and forbidden(file):
+            raise AssertionError(f"開いてはならない: {file!r}")
+        return real_open(file, *args, **kwargs)
+
+    def guarded_path_open(self: Path, *args: Any, **kwargs: Any) -> Any:
+        if forbidden(self):
+            raise AssertionError(f"開いてはならない: {self}")
+        return real_path_open(self, *args, **kwargs)
+
+    def guarded_scandir(path: Any = ".") -> Any:
+        if forbidden(path):
+            raise AssertionError(f"一覧を取ってはならない: {path}")
+        return real_scandir(path)
+
+    def guarded_listdir(path: Any = ".") -> Any:
+        if forbidden(path):
+            raise AssertionError(f"一覧を取ってはならない: {path}")
+        return real_listdir(path)
+
+    monkeypatch.setattr(builtins, "open", guarded_open)
+    monkeypatch.setattr(io, "open", guarded_open)
+    monkeypatch.setattr(Path, "open", guarded_path_open)
+    monkeypatch.setattr(os, "scandir", guarded_scandir)
+    monkeypatch.setattr(os, "listdir", guarded_listdir)
+    with pytest.raises(AssertionError, match="開いてはならない"):
+        chart.read_text(encoding="utf-8")  # 守りが効いていること
+    assert rv.main(["--runs-root", str(tmp_path), "--repo-root", str(tmp_path)]) == 0
+    monkeypatch.undo()
+    run, _ = page_versions(tmp_path)
+    assert run["hasCharts"] is True
