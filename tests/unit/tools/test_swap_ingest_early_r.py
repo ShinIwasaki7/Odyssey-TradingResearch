@@ -18,7 +18,7 @@ import json
 import shutil
 import socket
 from collections.abc import Callable, Mapping
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -49,11 +49,12 @@ from tests.fixtures.swap_discrepancy import (
     SYMBOLS,
     Workspace,
     bis_csv,
+    day_end_times,
     ok,
     trading_days,
     workspace,
 )
-from tools.ops.swap_discrepancy.prices import PriceRefused
+from tools.ops.swap_discrepancy.prices import MinuteCloses, PriceRefused
 from tools.ops.swap_discrepancy.stages import check, fetch_bis
 from tools.ops.swap_ingest.cli import main
 from tools.ops.swap_ingest.early_r import (
@@ -71,7 +72,9 @@ OVERLAP = (date(2019, 4, 1), date(2019, 4, 19))
 RATES = {"AU": "1.5", "CH": "-0.75", "GB": "0.75", "JP": "0", "US": "2.0", "XM": "0"}
 TOLERANCE = Decimal("1e-18")
 
-PricesFor = Callable[[Mapping[date, UtcTime]], Mapping[tuple[str, date], Decimal]]
+BarsFor = Callable[[str], MinuteCloses]
+#: 人工の 1 分足を置く取引日の終わり（R の期間の前の取引日から重なる期間の終わりまで）。
+BAR_DAYS = day_end_times(date(2016, 12, 15), OVERLAP[1])
 
 
 def _days(day: date) -> int:
@@ -138,12 +141,34 @@ def _write_base(
     return vid
 
 
-def _prices(price: str = "100", *, drop: tuple[str, date] | None = None) -> PricesFor:
-    def read(day_ends: Mapping[date, UtcTime]) -> Mapping[tuple[str, date], Decimal]:
-        found = {(s, d): Decimal(price) for s in SYMBOLS for d in day_ends}
-        if drop is not None:
-            found.pop(drop, None)
-        return found
+def _bars(
+    price: str = "100",
+    *,
+    drop: frozenset[tuple[str, date]] = frozenset(),
+    early: Mapping[tuple[str, date], str] | None = None,
+) -> BarsFor:
+    """人工の 1 分足: 取引日の終わりごとに、NY17 時に終わる足を 1 本（終値 `price`）。
+
+    `drop` の（通貨ペア, 日）には足を置かない。`early` の（通貨ペア, 日）には、NY17 時の 60 分前に
+    終わる足を 1 本だけ置く（15 分の窓の外。値はその終値）。
+    """
+
+    def read(symbol: str) -> MinuteCloses:
+        starts: list[UtcTime] = []
+        ends: list[UtcTime] = []
+        closes: list[str] = []
+        for day, end in BAR_DAYS.items():
+            if (symbol, day) in drop:
+                continue
+            close = price
+            bar_end = end.value
+            if early is not None and (symbol, day) in early:
+                close = early[(symbol, day)]
+                bar_end = end.value - timedelta(minutes=60)
+            starts.append(UtcTime(bar_end - timedelta(minutes=1)))
+            ends.append(UtcTime(bar_end))
+            closes.append(close)
+        return MinuteCloses(starts=tuple(starts), ends=tuple(ends), closes=tuple(closes))
 
     return read
 
@@ -161,6 +186,7 @@ def _setup(
     method: str = EARLY_PERIOD_UNSELECTED,
     approved: bool = True,
     edit_rules: Callable[[dict[str, Any]], None] | None = None,
+    bis_first: date = date(2017, 1, 1),
 ) -> tuple[Workspace, Layout, str, str]:
     """設定・カレンダー・BIS の整えた入力・既存の値の版を置く。"""
     ws = workspace(tmp_path)
@@ -173,7 +199,7 @@ def _setup(
     early["markup"]["overlap"] = {"start": OVERLAP[0].isoformat(), "end": OVERLAP[1].isoformat()}
     (ws.root / EARLY_CONFIG).write_text(yaml.safe_dump(early, allow_unicode=True), encoding="utf-8")
     out = ws.capture()
-    transport = ok(bis_csv(dict(rates), first=date(2017, 1, 1), last=OVERLAP[1]))
+    transport = ok(bis_csv(dict(rates), first=bis_first, last=OVERLAP[1]))
     assert (
         fetch_bis(
             ws.layout, ws.config, go="試験", refetch=False, now=NOW, transport=transport, out=out
@@ -190,7 +216,7 @@ def _setup(
 
 
 def _run(
-    ws: Workspace, layout: Layout, base: str, bis_input: str, prices: PricesFor | None = None
+    ws: Workspace, layout: Layout, base: str, bis_input: str, bars: BarsFor | None = None
 ) -> int:
     return early_r(
         layout,
@@ -199,7 +225,7 @@ def _run(
         bis_input=bis_input,
         snapshot_args=_snapshot_args(),
         out=ws.capture(),
-        prices_for=prices or _prices(),
+        minute_bars=bars or _bars(),
     )
 
 
@@ -339,17 +365,19 @@ def test_the_hand_example_of_the_design() -> None:
 # --- V3・V4・V9: 止まる場合 -----------------------------------------------------------------------
 
 
-def test_v3_a_missing_price_stops_without_a_version(tmp_path: Path) -> None:
+def test_v3_a_price_that_cannot_be_filled_stops_without_a_version(tmp_path: Path) -> None:
+    """その日にも前の取引日にも足が無ければ、埋めずに止める（控えの第81節。仮置き 144）。"""
     ws, layout, base, bis_input = _setup(tmp_path)
     missing_day = date(2018, 1, 10)
-    code = _run(ws, layout, base, bis_input, _prices(drop=("USDJPY", missing_day)))
+    drop = frozenset({("USDJPY", missing_day), ("USDJPY", date(2018, 1, 9))})
+    code = _run(ws, layout, base, bis_input, _bars(drop=drop))
     assert code == 1
     assert _versions(layout, base) == []
     (failed,) = (layout.tables() / "_failed" / base).iterdir()
     report = json.loads((failed / "check_report.json").read_text(encoding="utf-8"))
     assert report["verdict"] == "FAILED"
-    assert report["not_made"] == [
-        {"date": missing_day.isoformat(), "symbol": "USDJPY", "cause": "price"}
+    assert {"date": missing_day.isoformat(), "symbol": "USDJPY", "cause": "price"} in report[
+        "not_made"
     ]
     assert "2018-01-10 USDJPY" in ws.stdout
 
@@ -379,7 +407,7 @@ def test_v4_the_base_must_be_approved_unselected_and_without_early_rows(
 def test_v9_refused_prices_stop_before_writing(tmp_path: Path) -> None:
     ws, layout, base, bis_input = _setup(tmp_path)
 
-    def refuse(_day_ends: Mapping[date, UtcTime]) -> Mapping[tuple[str, date], Decimal]:
+    def refuse(_symbol: str) -> MinuteCloses:
         raise PriceRefused("2024 年以降の partition")
 
     assert _run(ws, layout, base, bis_input, refuse) == 2
@@ -461,7 +489,7 @@ def test_the_outputs_do_not_depend_on_the_callers_decimal_context(tmp_path: Path
 
 def test_v8_values_prices_and_rates_appear_only_in_the_table(tmp_path: Path) -> None:
     ws, layout, base, bis_input = _setup(tmp_path, rates={**RATES, "JP": RATE_MARKER})
-    assert _run(ws, layout, base, bis_input, _prices(PRICE_MARKER)) == 0
+    assert _run(ws, layout, base, bis_input, _bars(PRICE_MARKER)) == 0
     (directory,) = _versions(layout, base)
     table = (directory / "table.csv").read_text(encoding="utf-8").splitlines()[1:]
     values = [line.split(",")[3] for line in table if line < "2019-04-01"]
@@ -532,3 +560,91 @@ def test_the_command_refuses_incomplete_snapshots_and_writes_nothing(tmp_path: P
     )
     assert code == 2
     assert _versions(layout, base) == []
+
+
+# --- 近い値で埋める（控えの第81節。D29 仮置き 143〜146） -------------------------------------
+
+
+def _filled_version(
+    tmp_path: Path, bars: BarsFor, **kwargs: Any
+) -> tuple[Workspace, Layout, Path, dict[str, Any]]:
+    ws, layout, base, bis_input = _setup(tmp_path, **kwargs)
+    assert _run(ws, layout, base, bis_input, bars) == 0
+    (directory,) = _versions(layout, base)
+    report = json.loads((directory / "check_report.json").read_text(encoding="utf-8"))
+    return ws, layout, directory, report
+
+
+def _approved_table(layout: Layout, directory: Path) -> SwapTable:
+    manifest = _manifest(directory)
+    out: list[str] = []
+    assert (
+        approve(layout, version=directory.name, by="tester", comment=None, now=NOW, out=out.append)
+        == 0
+    )
+    ref = SwapTableRef(
+        version_id=directory.name, research_part_digest=manifest["research_part_digest"]
+    )
+    table = load_swap_table(layout.tables(), ref)
+    assert isinstance(table, SwapTable)
+    return table
+
+
+def test_a_price_outside_the_window_is_filled_with_the_same_trading_day_bar(
+    tmp_path: Path,
+) -> None:
+    """15 分の窓の外でも、同じ取引日の NY17 時までの最後の足の終値で埋める（値は 2 倍の価格）。"""
+    day = date(2018, 3, 14)  # 水曜（日数 3）
+    ws, layout, directory, report = _filled_version(tmp_path, _bars(early={("USDJPY", day): "200"}))
+    assert report["checks"]["gap_fill"] == "FILLED"
+    assert report["gap_fill"]["items"] == [
+        {"date": day.isoformat(), "symbol": "USDJPY", "reasons": ["price_same_trading_day_bar"]}
+    ]
+    assert report["gap_fill"]["by_reason"] == {"price_same_trading_day_bar": 1}
+    assert _manifest(directory)["early_period"]["gap_filled"] == 1
+    assert "近い値で埋めた（通貨ペア, 日）1 件" in ws.stdout
+    table = _approved_table(layout, directory)
+    value = table.lookup(day, "USDJPY", "LONG")
+    assert isinstance(value, SwapValue) and value.assumed
+    # R は価格に比例する: 価格 200 なら 10 × 3 × 2 = 60。
+    assert _close(value.value, Decimal(60))
+
+
+def test_a_day_without_any_bar_is_filled_with_the_previous_trading_day(tmp_path: Path) -> None:
+    day = date(2018, 3, 14)
+    _ws, layout, directory, report = _filled_version(
+        tmp_path, _bars(drop=frozenset({("EURUSD", day)}))
+    )
+    assert report["gap_fill"]["items"] == [
+        {"date": day.isoformat(), "symbol": "EURUSD", "reasons": ["price_previous_trading_day"]}
+    ]
+    table = _approved_table(layout, directory)
+    value = table.lookup(day, "EURUSD", "SHORT")
+    assert isinstance(value, SwapValue) and _close(value.value, Decimal(-30))
+
+
+def test_a_rate_before_the_first_publication_uses_the_first_published_value(
+    tmp_path: Path,
+) -> None:
+    """BIS の入力が 2017-01-03 からなら、2017-01-02 は入力の中の最初の公表値で埋める。"""
+    _ws, layout, directory, report = _filled_version(tmp_path, _bars(), bis_first=date(2017, 1, 3))
+    items = [i for i in report["gap_fill"]["items"] if i["date"] == "2017-01-02"]
+    assert len(items) == len(SYMBOLS)
+    usdjpy = next(i for i in items if i["symbol"] == "USDJPY")
+    assert usdjpy["reasons"] == ["rate_first_published:US", "rate_first_published:JP"]
+    table = _approved_table(layout, directory)
+    value = table.lookup(date(2017, 1, 2), "USDJPY", "LONG")
+    assert isinstance(value, SwapValue) and _close(value.value, Decimal(10))
+
+
+def test_the_markup_does_not_use_filled_prices(tmp_path: Path) -> None:
+    """重なる期間の窓の外の足は、上乗せの計算に使わない（測定と同じ入力）。"""
+    day = date(2019, 4, 3)
+    _ws, _layout, _directory, report = _filled_version(
+        tmp_path, _bars(early={("USDJPY", day): "200"})
+    )
+    days = {(m["symbol"], m["side"]): m["overlap_days"] for m in report["markup_annual_percent"]}
+    full = len(trading_days(*OVERLAP))
+    assert days[("USDJPY", "LONG")] == full - 1
+    assert days[("EURUSD", "LONG")] == full
+    assert report["gap_fill"]["filled"] == 0
