@@ -324,15 +324,18 @@ def _fit(
             with localcontext(kernel_context()):
                 diffs.append(value - found.value)
             agree += _sign(value) == _sign(found.value)
+        agreement: Decimal | None = None
+        if diffs:
+            # 除算も固定の文脈の中で行う（呼び出し側の精度の設定によらず報告を再現する）。
+            with localcontext(kernel_context()):
+                agreement = Decimal(agree) / Decimal(len(diffs))
         rows.append(
             {
                 "symbol": symbol,
                 "side": side,
                 "days": len(diffs),
                 "median_difference": _display(quantile(diffs, _HALF)),
-                "sign_agreement": (
-                    _display(Decimal(agree) / Decimal(len(diffs))) if diffs else None
-                ),
+                "sign_agreement": _display(agreement),
             }
         )
     return rows
@@ -692,7 +695,8 @@ def early_r(
     over: dict[PairSide, list[str]] = defaultdict(list)
     by_day: dict[tuple[date, str], dict[str, Decimal]] = defaultdict(dict)
     for row in r_rows:
-        if abs(row.value) > limits[row.symbol]:
+        # copy_abs は文脈の精度で丸めない（abs() は丸める）。
+        if row.value.copy_abs() > limits[row.symbol]:
             over[(row.symbol, row.side)].append(row.trade_date.isoformat())
         by_day[(row.trade_date, row.symbol)][row.side] = row.value
     both: dict[str, list[str]] = defaultdict(list)

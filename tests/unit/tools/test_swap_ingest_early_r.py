@@ -436,6 +436,26 @@ def test_v5_the_same_run_twice_does_not_overwrite(tmp_path: Path) -> None:
     assert (directory / "manifest.json").read_bytes() == before
 
 
+def test_the_outputs_do_not_depend_on_the_callers_decimal_context(tmp_path: Path) -> None:
+    """呼び出し側が Decimal の精度を変えても、値の版と検査の報告は同じ（固定の文脈で計算する）。"""
+    import decimal
+
+    def made(root: Path, precision: int | None) -> tuple[bytes, bytes]:
+        ws, layout, base, bis_input = _setup(root)
+        if precision is None:
+            assert _run(ws, layout, base, bis_input) == 0
+        else:
+            with decimal.localcontext() as context:
+                context.prec = precision
+                assert _run(ws, layout, base, bis_input) == 0
+        (directory,) = _versions(layout, base)
+        return (directory / "manifest.json").read_bytes(), (
+            directory / "check_report.json"
+        ).read_bytes()
+
+    assert made(tmp_path / "low", 2) == made(tmp_path / "default", None)
+
+
 # --- V8: 値を出さない ---------------------------------------------------------------------------
 
 
