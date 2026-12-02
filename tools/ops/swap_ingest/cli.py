@@ -7,6 +7,8 @@
     uv run python -m tools.ops.swap_ingest ingest --fetch-date <取得日> --measure-only
     uv run python -m tools.ops.swap_ingest ingest --fetch-date <取得日>
     uv run python -m tools.ops.swap_ingest approve --id <値の版の識別子> --by <承認した人の名前>
+    uv run python -m tools.ops.swap_ingest early-r --base <既存の値の版の識別子> \\
+        --bis <BIS の整えた入力の識別子> --snapshot <通貨ペア>=<価格の版の識別子> ...（8 通貨）
 
 - `receive`: 人間がブラウザで保存したファイルを `data/raw/oanda_swap/<取得日>/` へ写し、取得の記録
   の写し `docs/data/oanda_swap_fetch_<取得日>/manifest.json` を書く。取得日は `--saved-at` を日本時
@@ -16,6 +18,9 @@
 - `ingest`: 検査 1〜10 → 値の版 `data/swap_tables/<識別子>/`（確定・未承認）。取り込みの規則の未設
   定の項目（通貨ペアの対応の表・検査 7 の上限・検査 8 の幅）があれば走らない。
 - `approve`: 人間の承認の発言の後に 1 回だけ実行する。
+- `early-r`: 承認済みの既存の値の版に、2017-01〜2019-03 の R（政策金利の差から計算）の行を
+  足した新しい値の版（確定・未承認）を書く（D29 §6.4。設定は
+  `configs/swap/early_r_v1.yaml`）。承認は `approve`。
 
 終了コード: 0 = 成功、1 = 検査で止まった・承認を拒んだ、2 = 入力・道具の誤り（何も書かない）。
 """
@@ -28,6 +33,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from odyssey_fx.app.config.loader import ConfigError
+from tools.ops.swap_ingest.early_r import DEFAULT_CONFIG as DEFAULT_EARLY_R_CONFIG
+from tools.ops.swap_ingest.early_r import early_r
 from tools.ops.swap_ingest.rules import RulesError
 from tools.ops.swap_ingest.stages import approve, ingest, receive
 from tools.ops.swap_ingest.store import Layout
@@ -54,6 +61,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     app.add_argument("--id", required=True)
     app.add_argument("--by", required=True)
     app.add_argument("--comment", default=None)
+    early = sub.add_parser("early-r", help="段 2R: 2017-01〜2019-03 の R の行を足した値の版")
+    early.add_argument("--base", required=True, help="承認済みの既存の値の版の識別子")
+    early.add_argument("--bis", required=True, help="BIS の整えた入力の識別子")
+    early.add_argument("--snapshot", action="append", required=True, help="<通貨ペア>=<識別子>")
+    early.add_argument(
+        "--config", type=Path, default=None, help=f"既定は <repo>/{DEFAULT_EARLY_R_CONFIG}"
+    )
     args = parser.parse_args(argv)
 
     repo: Path = args.repo
@@ -77,6 +91,15 @@ def main(argv: Sequence[str] | None = None) -> int:
                 rules_path,
                 fetch_date=args.fetch_date,
                 measure_only=args.measure_only,
+                out=print,
+            )
+        if args.command == "early-r":
+            return early_r(
+                layout,
+                config_path=args.config or repo / DEFAULT_EARLY_R_CONFIG,
+                base=args.base,
+                bis_input=args.bis,
+                snapshot_args=args.snapshot,
                 out=print,
             )
         return approve(
