@@ -16,11 +16,21 @@
    --variant-mode <方式>`` を走らせる。標準出力と標準エラーは ``console.log`` に保存し、読まない
    （判定が画面に出るため）。``caffeinate`` は新しいプロセスグループの先頭として起動し（``run_pid``
    がそのグループの番号になる）、包み自身はそのグループに入らない（実行器がグループ全体に一時
-   停止・終了の合図を送っても、包みが 5・6 を行えるように。D26 §3.8 の 2、D14 §2.3.1）。
+   停止・終了の合図を送っても、包みが 5〜7 を行えるように。D26 §3.8 の 2、D14 §2.3.1）。
 5. ``exit_code.txt`` と ``finished_at_utc.txt``（開始と同じ ISO 8601 の形。仮置き 20）を書く。
-6. run の終了コードによらず研究の画面を作り直してブラウザで開き、結果を
+6. run の終了コードが 0 なら、その版のトレードの図を作る（D30 §5.5、D30-7 (a)。D30 実装 PR 7）。
+   図の道具（``tools.viewer.trade_charts``）を別のプロセスで呼び、書くのは版のディレクトリの
+   ``charts/`` の下だけ（``index.html`` と、段の記録 ``charts_exit_code.txt``・``charts.log``）。
+   図の段の失敗・時間切れは記録に残すだけで、run の終了コードと ``exit_code.txt`` を変えない。
+   run の終了コードが 0 でなければ図の段を呼ばない（``charts/`` も作らない）。
+7. run の終了コードによらず研究の画面を作り直してブラウザで開き、結果を
    ``viewer_exit_code.txt`` と ``viewer.log`` に残す（仮置き 21）。画面の道具が失敗しても run の
    扱いは変えない。
+
+図の段は 5 の後に走るので、実行器（``tools/ops/research_runner``）は ``exit_code.txt`` を見て
+次の段へ進み、図の段の終わりを待たない。実行器が run の詳細を消す（D32）のは、そのカードが関門を
+通り審査が「進めない」になった後だけで、図の段はそれより前に終わる（図の段には時間の上限
+``CHARTS_TIMEOUT_SECONDS`` がある）。
 
 しないこと: 成績・``console.log``・レポート・画面の HTML を読むこと、台帳のコミットと push（人間が
 行う。D14-11 (a)）、snapshot の事前確認、再現の実行（仮置き 18）、止まった run の再実行。
@@ -64,6 +74,19 @@ EXIT_NOT_STARTED = 127
 #: の 1）。
 VARIANT_MODES = ("parallel", "serial")
 DEFAULT_VARIANT_MODE = "parallel"
+#: 図の段（手順 6）の置き場（版のディレクトリの下。D30 §5.5）と、そこに書くファイルの名前。
+CHARTS_DIR = "charts"
+CHARTS_PAGE = "index.html"
+#: 図の道具の書きかけ。終了コード 0 で書き終えたときだけ `index.html` に置き換える（途中で
+#: 止まった書きかけが、前に作った図を壊さないように）。
+CHARTS_PARTIAL = "index.html.tmp"
+CHARTS_EXIT_CODE = "charts_exit_code.txt"
+CHARTS_LOG = "charts.log"
+#: 図の段の時間の上限（秒）。止まった図の道具が研究の画面の作り直し（手順 7）を待たせ続けない
+#: ように。図は run 1 つ・場面 2 つだけを読む。
+CHARTS_TIMEOUT_SECONDS = 30 * 60
+#: 図の段が時間の上限で止められたときに書く終了コード（GNU `timeout` と同じ値）。
+EXIT_TIMED_OUT = 124
 
 
 class LaunchError(Exception):
@@ -171,6 +194,31 @@ def build_viewer_command(plan: Plan) -> list[str]:
     ]
 
 
+def build_charts_command(plan: Plan, out: Path) -> list[str]:
+    """その版のトレードの図を作るコマンド（D30 §5.5。道具の使い方は `trade_charts` の説明）。
+
+    置き場はすべて絶対パスで渡す。run と同じ snapshot の基点（`--snapshots`）を読み、カードは
+    研究の画面と同じく worktree の `research/hypotheses/` から引く。出力は `out`（書きかけ）。
+    """
+    return [
+        sys.executable,
+        "-m",
+        "tools.viewer.trade_charts",
+        "--runs-root",
+        str(plan.repo),
+        "--experiment",
+        plan.experiment_id,
+        "--version",
+        str(plan.experiment_version),
+        "--snapshots",
+        str(plan.snapshots),
+        "--repo-root",
+        str(plan.worktree),
+        "--out",
+        str(out),
+    ]
+
+
 def _git(directory: Path, *args: str) -> str | None:
     try:
         completed = subprocess.run(
@@ -262,7 +310,10 @@ def prepare(plan: Plan, *, mode: str) -> None:
 
 
 def execute(plan: Plan) -> int:
-    """手順 4〜6: run を走らせ、終了を記録し、研究の画面を作り直す。run の終了コードを返す。"""
+    """手順 4〜7: run を走らせ、終了を記録し、図を作り、研究の画面を作り直す。
+
+    run の終了コードを返す（図の段と画面の段の結果はこの値を変えない）。
+    """
     _update_launch(plan, launcher_pid=os.getpid())
     with (plan.version_dir / "console.log").open("wb") as console:
         try:
@@ -284,12 +335,80 @@ def execute(plan: Plan) -> int:
             code = process.wait()
     (plan.version_dir / "exit_code.txt").write_text(f"{code}\n", encoding="utf-8")
     (plan.version_dir / "finished_at_utc.txt").write_text(_now() + "\n", encoding="utf-8")
+    refresh_charts(plan, code)
     refresh_viewer(plan)
     return code
 
 
+def _text(value: str | bytes | None) -> str:
+    if value is None:
+        return ""
+    return value.decode("utf-8", "replace") if isinstance(value, bytes) else value
+
+
+def _run_charts_tool(plan: Plan, out: Path) -> tuple[int, str, str]:
+    """図の道具を別のプロセスで走らせる（終了コード・標準出力・標準エラー）。例外にしない。"""
+    try:
+        completed = subprocess.run(
+            build_charts_command(plan, out),
+            cwd=plan.worktree,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=CHARTS_TIMEOUT_SECONDS,
+        )
+    except OSError as exc:
+        return EXIT_NOT_STARTED, "", f"図の道具を起動できない: {exc}\n"
+    except subprocess.TimeoutExpired as exc:
+        return (
+            EXIT_TIMED_OUT,
+            _text(exc.stdout),
+            _text(exc.stderr)
+            + f"図の道具が {CHARTS_TIMEOUT_SECONDS} 秒で終わらないので止めた（図は置かない）\n",
+        )
+    return completed.returncode, completed.stdout, completed.stderr
+
+
+def refresh_charts(plan: Plan, run_code: int) -> int | None:
+    """手順 6: その版のトレードの図を作る（D30 §5.5、D30-7 (a)）。例外にしない（run の扱いを
+    変えない）。
+
+    書くのは `<版のディレクトリ>/charts/` の下だけ。図の道具の書きかけ（`index.html.tmp`）は、
+    終了コード 0 で書き終えたときだけ `index.html` に置き換え、それ以外では消す（前に作った図を
+    壊さない）。終了コードと標準出力・標準エラー（道具は置き場と場面の件数・誤りの種類だけを
+    出す）を `charts_exit_code.txt`・`charts.log` に残す。
+
+    run の終了コードが 0 でなければ呼ばない（`None` を返す。`charts/` も作らない）: 途中で
+    止まった run・同じ版の別の実行が走っている拒否（終了コード 10）の版から図を作らないため。
+    """
+    if run_code != 0:
+        print(f"run の終了コードが {run_code} なので、トレードの図を作らない", flush=True)
+        return None
+    directory = plan.version_dir / CHARTS_DIR
+    partial = directory / CHARTS_PARTIAL
+    try:
+        directory.mkdir(exist_ok=True)
+        partial.unlink(missing_ok=True)
+        code, stdout, stderr = _run_charts_tool(plan, partial)
+        placed = ""
+        if code == 0 and partial.is_file():
+            partial.replace(directory / CHARTS_PAGE)
+            placed = f"[wrapper]\n{CHARTS_PARTIAL} を {CHARTS_PAGE} に置いた\n"
+        partial.unlink(missing_ok=True)
+        (directory / CHARTS_LOG).write_text(
+            f"[stdout]\n{stdout}[stderr]\n{stderr}{placed}", encoding="utf-8"
+        )
+        (directory / CHARTS_EXIT_CODE).write_text(f"{code}\n", encoding="utf-8")
+    except OSError as exc:
+        # 記録も書けない（ディスクの不足など）: 包みの出力（launcher.log）にだけ残して先へ進む。
+        print(f"トレードの図の段を記録できない: {type(exc).__name__}", flush=True)
+        return EXIT_NOT_STARTED
+    return code
+
+
 def refresh_viewer(plan: Plan) -> int:
-    """手順 6: 研究の画面を作り直す。失敗しても例外にしない（run の扱いを変えない）。"""
+    """手順 7: 研究の画面を作り直す。失敗しても例外にしない（run の扱いを変えない）。"""
     try:
         completed = subprocess.run(
             build_viewer_command(plan),
@@ -331,7 +450,7 @@ def child_command(plan: Plan) -> list[str]:
 
 
 def spawn_child(plan: Plan) -> int:
-    """手順 3: 端末から切り離した子のプロセスで手順 4〜6 を行う。子の PID を返す。"""
+    """手順 3: 端末から切り離した子のプロセスで手順 4〜7 を行う。子の PID を返す。"""
     with (plan.version_dir / "launcher.log").open("ab") as log:
         process = subprocess.Popen(
             child_command(plan),
