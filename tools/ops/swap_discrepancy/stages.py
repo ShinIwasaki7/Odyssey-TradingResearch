@@ -321,6 +321,19 @@ def _tfx_problems(
         if parsed.encoding is None:
             problems.append(f"{item.name}: 文字コードが UTF-8 でも Shift_JIS でも読めない")
             continue
+        if parsed.preamble_problem == "PREAMBLE_FORM":
+            # 前置きの行の中身は出さない（値かもしれない）
+            problems.append(
+                f"{item.name}: 前置きの行が「期間指定」（1 行目）→「通貨ペア」（2 行目）の 2 行の"
+                "形でない（1 行だけ・順が逆を含む。前置きの行の中身は出さない。控えの第69節）"
+            )
+            continue
+        if parsed.preamble_problem == "PAIRS_FORMAT":
+            problems.append(
+                f"{item.name}: 2 行目の「通貨ペア」の行の並びが 'AAA/BBB,CCC/DDD,…' の形で読めない"
+                "（欄は 2 つであること。読めなかった欄の中身は出さない。控えの第69節）"
+            )
+            continue
         if parsed.preamble_problem is not None:
             if parsed.period is None:
                 # 読めなかった欄は日付と確かめられないので中身を出さない（値かもしれない）
@@ -337,11 +350,10 @@ def _tfx_problems(
                 )
             continue
         if not parsed.header_ok:
-            where = "2 行目" if parsed.period is not None else "1 行目"
             problems.append(
-                f"{item.name}: {where}の見出しが {list(config.tfx.columns)} でない（見出し: "
-                f"{[_masked(f) for f in parsed.header]}。「期間指定」のほかの前置きの行も"
-                "ここで止まる。控えの第66節）"
+                f"{item.name}: {parsed.header_line} 行目の見出しが {list(config.tfx.columns)} "
+                f"でない（見出し: {[_masked(f) for f in parsed.header]}。前置きの 2 行の後の"
+                "未知の行もここで止まる。控えの第66節・第69節）"
             )
             continue
         kinds = Counter(kind for _line, kind in parsed.problems)
@@ -498,6 +510,11 @@ def receive_tfx(
                 "received": {"sha256": _sha256(r.data), "bytes": len(r.data)},
                 "file_mtime_utc": _utc_text(r.mtime),
                 "encoding": r.parsed.encoding,
+                # 前置きの 2 行目「通貨ペア」の並び（検査には使わず、記録だけ。控えの第69節。
+                # 前置きの無いファイルは null）
+                "listed_pairs": (
+                    None if r.parsed.listed_pairs is None else list(r.parsed.listed_pairs)
+                ),
                 "rows": {
                     "total": r.parsed.rows_total,
                     "kept": len(r.parsed.rows),

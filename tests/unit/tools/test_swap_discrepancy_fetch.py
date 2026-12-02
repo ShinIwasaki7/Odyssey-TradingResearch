@@ -227,7 +227,7 @@ def test_u8_the_fetch_record_has_hashes_counts_and_attribution_but_no_values(
         "2019-03-25",
         "2019-04-19",
     )
-    assert manifest["columns"] == ["FREQ", "REF_AREA", "TIME_PERIOD", "OBS_VALUE"]
+    assert manifest["columns"] == ["FREQ", "REF_AREA", "TIME_PERIOD", "OBS_VALUE", "UNIT_MEASURE"]
     assert "BIS" in manifest["attribution"]
     assert manifest["request"]["go"] == GO
     assert manifest["out_of_range_rows"] is False

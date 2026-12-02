@@ -111,6 +111,8 @@ def day_end_times(first: date, last: date) -> dict[date, UtcTime]:
 
 # --- BIS ------------------------------------------------------------------------------------------
 
+BIS_UNIT = "368"
+
 
 def bis_csv(
     rates: Mapping[str, str] | None = None,
@@ -128,13 +130,15 @@ def bis_csv(
         "US": "2.0",
         "XM": "0",
     }
-    lines = ["FREQ,REF_AREA,TIME_PERIOD,OBS_VALUE"]
+    # 単位の列（UNIT_MEASURE）は設定の bis.unit_column / unit_expected（符号 368）に合わせる。
+    # 4 欄で書かれた extra_lines には同じ単位を足す（欄の数が違う行は試験の意図どおりそのまま）。
+    lines = ["FREQ,REF_AREA,TIME_PERIOD,OBS_VALUE,UNIT_MEASURE"]
     day = first
     while day <= last:
         for area in AREAS:
-            lines.append(f"D,{area},{day.isoformat()},{rates[area]}")
+            lines.append(f"D,{area},{day.isoformat()},{rates[area]},{BIS_UNIT}")
         day = date.fromordinal(day.toordinal() + 1)
-    lines.extend(extra_lines)
+    lines.extend(f"{line},{BIS_UNIT}" if line.count(",") == 3 else line for line in extra_lines)
     return ("\n".join(lines) + "\n").encode("utf-8")
 
 
@@ -184,6 +188,15 @@ def tfx_year_csv(
 def period_line(year: int, *, tilde: str = "～") -> str:
     """実物の CSV の 1 行目の前置きの形（「期間指定」と、その年の 1 月 1 日〜12 月 31 日）。"""
     return f"期間指定,{year}/01/01{tilde}{year}/12/31"
+
+
+#: 実物の CSV の 2 行目の前置きの形（「通貨ペア」と、引用符で囲んだ 1 欄の並び。控えの第68節）。
+PAIRS_LINE = '通貨ペア,"USD/JPY,EUR/JPY,GBP/JPY,AUD/JPY"'
+
+
+def real_preamble(year: int, *, tilde: str = "～", pairs: str = PAIRS_LINE) -> str:
+    """実物の CSV の前置きの 2 行（「期間指定」→「通貨ペア」。見出しは 3 行目）。"""
+    return f"{period_line(year, tilde=tilde)}\r\n{pairs}"
 
 
 def write_tfx_files(directory: Path, contents: Mapping[int, bytes] | None = None) -> list[Path]:

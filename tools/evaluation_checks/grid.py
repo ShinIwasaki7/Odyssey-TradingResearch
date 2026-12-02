@@ -1,4 +1,5 @@
-"""検査の組の格子（D31 §3.4。D31-2 = (a) の 35 組。すべて人工の値）。
+"""検査の組の格子（D31 §3.4。D31-2 = (a) の 35 組に、D31-8 = (a) の衰えの 2 組を足した 37 組。
+すべて人工の値）。
 
 - 主の格子 30 組: 優位性 5 段（なし・費用込みのなし・`s` = 0.1・0.2・0.3）× 頻度 3 段（年 3・12・
   50 回）× 試行数 2 段（6・20）。リスクリワード `b` = 1、滑らかな形、衰えなし。
@@ -6,6 +7,12 @@
   （D31 §3.3）。
 - 高リスクリワード 2 組: `b` = 3、優位性なしと `s` = 0.2、年 12 回・試行数 6。
 - 尖った形 1 組: `s` = 0.2・年 12 回・試行数 6（中央の 1 試行だけ `s`。D31 の仮置き 18）。
+- 合格の多い組を元にした衰え 2 組（D31-8 = (a)。人間の 2026-12-02 の決定）: `s` = 0.3・年 50 回・
+  試行数 6（比べる元は `main-s0.3-f50-t6`）。変化点は上の衰えの組と同じ fold 2 と fold 4。
+
+組の番号は seed の材料なので、足した 2 組は 35 組の後ろ（番号 35・36）に置く。前の 35 組の定義・
+番号・seed は D31 v0.4 の本番の実行（`checks/evaluation_discrimination/20261201T074043Z_befe1bb8/`）
+と同じまま変えない。
 
 滑らかな形の下げ方は幾何（中央の優位性 × 0.7 の段数乗）。人間の 2026-12-01 13:14 の決定（D31 §0.5 の
 9 行目、§3.2）。試行どうしの共有の割合は 0.5（D31-4 = (a)）。費用込みのなしは 1 取引あたり 0.05 R
@@ -16,6 +23,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from decimal import Decimal
 from enum import Enum
@@ -38,12 +46,15 @@ __all__ = [
     "FREQUENCIES",
     "SHARED_RATIO",
     "TRIAL_COUNTS",
+    "V04_SCENARIO_COUNT",
     "EdgeLevel",
     "GridScenario",
     "Group",
     "Mode",
     "Shape",
+    "check_baselines",
     "decision_grid",
+    "select_scenarios",
 ]
 
 
@@ -132,6 +143,13 @@ _HIGH_REWARD: Final = Decimal("3")
 _SIDE_EDGE: Final = Decimal("0.2")
 _SIDE_FREQUENCY: Final = Decimal("12")
 _SIDE_TRIALS: Final = 6
+#: 合格の多い組を元にした衰えの組の母数（D31-8 = (a)。比べる元 `main-s0.3-f50-t6` と同じ）。
+_STRONG_EDGE_TOKEN: Final = "s0.3"
+_STRONG_FREQUENCY: Final = Decimal("50")
+_STRONG_TRIALS: Final = 6
+
+#: D31 v0.4 の本番の実行が走らせた組の数（格子の前から数える。この組の定義と番号は変えない）。
+V04_SCENARIO_COUNT: Final = 35
 
 
 @dataclass(frozen=True, slots=True)
@@ -215,7 +233,11 @@ def _main_name(level: EdgeLevel, frequency: Decimal, trials: int) -> str:
 
 
 def decision_grid() -> tuple[GridScenario, ...]:
-    """決定の格子の 35 組（D31 §3.4。並びが組の番号で、seed の材料になる）。"""
+    """決定の格子の 37 組（D31 §3.4。並びが組の番号で、seed の材料になる）。
+
+    前の 35 組（番号 0〜34）は D31 v0.4 の本番と同じ。足した衰えの 2 組（D31-8 = (a)）は
+    番号 35・36。
+    """
     found: list[GridScenario] = []
 
     def add(
@@ -286,4 +308,54 @@ def decision_grid() -> tuple[GridScenario, ...]:
         ),
         None,
     )
+    # ここまでの 35 組は D31 v0.4 の本番と同じ。足す組は必ずこの後ろに置く（番号と seed を保つ）。
+    strong = _level(_STRONG_EDGE_TOKEN)
+    strong_baseline = _main_name(strong, _STRONG_FREQUENCY, _STRONG_TRIALS)
+    for fold in DECLINE_FOLDS:
+        add(
+            Group.DECLINE,
+            strong,
+            Shape.SMOOTH,
+            _scenario(
+                f"decline-{strong_baseline.removeprefix('main-')}-fold{fold}",
+                strong,
+                frequency=_STRONG_FREQUENCY,
+                trials=_STRONG_TRIALS,
+                decline=fold,
+            ),
+            strong_baseline,
+        )
     return tuple(found)
+
+
+def check_baselines(grid: Sequence[GridScenario]) -> None:
+    """衰えの組の比べる元が、同じ格子に入っているかを確かめる（無ければ `ValueError`）。"""
+    names = {item.name for item in grid}
+    missing = sorted(
+        f"{item.name} → {item.baseline}"
+        for item in grid
+        if item.baseline is not None and item.baseline not in names
+    )
+    if missing:
+        raise ValueError(f"the baselines are not in the grid: {missing}")
+
+
+def select_scenarios(names: Sequence[str]) -> tuple[GridScenario, ...]:
+    """決定の格子から名前で組を選ぶ（格子の並びのまま。番号と seed は全体の実行と同じ）。
+
+    知らない名前・重なった名前・比べる元を欠く衰えの組は `ValueError` で止める。
+    """
+    if not names:
+        raise ValueError("no scenario names are given")
+    duplicated = sorted({name for name in names if names.count(name) > 1})
+    if duplicated:
+        raise ValueError(f"scenario names are repeated: {duplicated}")
+    grid = decision_grid()
+    known = {item.name for item in grid}
+    unknown = [name for name in names if name not in known]
+    if unknown:
+        raise ValueError(f"unknown scenario names: {unknown}")
+    wanted = set(names)
+    chosen = tuple(item for item in grid if item.name in wanted)
+    check_baselines(chosen)
+    return chosen
