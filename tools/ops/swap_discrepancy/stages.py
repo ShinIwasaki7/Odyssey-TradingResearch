@@ -304,6 +304,11 @@ def _masked(field_text: str) -> str:
     return "<数字を含む欄>" if any(ch.isdigit() for ch in field_text) else field_text
 
 
+def _period_shown(period: tuple[date, date]) -> str:
+    """失敗の文に出す期間。読めた日付だけから作る（受け取った文字列はそのまま出さない）。"""
+    return f"'{period[0]:%Y/%m/%d}～{period[1]:%Y/%m/%d}'"
+
+
 def _tfx_problems(
     received: Sequence[_Received], config: Config
 ) -> tuple[list[str], dict[int, int], list[tuple[str, str]]]:
@@ -316,18 +321,20 @@ def _tfx_problems(
         if parsed.encoding is None:
             problems.append(f"{item.name}: 文字コードが UTF-8 でも Shift_JIS でも読めない")
             continue
-        if parsed.preamble_problem == "PERIOD_FORMAT":
-            shown = "読めない" if parsed.period_text is None else f"'{parsed.period_text}'"
-            problems.append(
-                f"{item.name}: 1 行目の「期間指定」の行の期間が 'YYYY/MM/DD～YYYY/MM/DD' の形で"
-                f"読めない（期間: {shown}。欄は 2 つであること。控えの第66節）"
-            )
-            continue
-        if parsed.preamble_problem == "PERIOD_NOT_ONE_YEAR":
-            problems.append(
-                f"{item.name}: 1 行目の「期間指定」の期間 '{parsed.period_text}' が 1 月 1 日〜"
-                "12 月 31 日の 1 年でない（控えの第66節）"
-            )
+        if parsed.preamble_problem is not None:
+            if parsed.period is None:
+                # 読めなかった欄は日付と確かめられないので中身を出さない（値かもしれない）
+                problems.append(
+                    f"{item.name}: 1 行目の「期間指定」の行の期間が 'YYYY/MM/DD～YYYY/MM/DD' の"
+                    "形で読めない（欄は 2 つであること。読めなかった欄の中身は出さない。"
+                    "控えの第66節）"
+                )
+            else:
+                shown = _period_shown(parsed.period)
+                problems.append(
+                    f"{item.name}: 1 行目の「期間指定」の期間 {shown} が 1 月 1 日〜12 月 31 日の"
+                    " 1 年でない（控えの第66節）"
+                )
             continue
         if not parsed.header_ok:
             where = "2 行目" if parsed.period is not None else "1 行目"
@@ -351,9 +358,10 @@ def _tfx_problems(
             continue
         year = next(iter(file_years))
         if parsed.period is not None and parsed.period[0].year != year:
+            shown = _period_shown(parsed.period)
             problems.append(
-                f"{item.name}: 1 行目の「期間指定」の期間 '{parsed.period_text}' の年と、取引日の"
-                f"年 {year} が合わない（控えの第66節）"
+                f"{item.name}: 1 行目の「期間指定」の期間 {shown} の年と、取引日の年 {year} が"
+                "合わない（控えの第66節）"
             )
             continue
         years[index] = year

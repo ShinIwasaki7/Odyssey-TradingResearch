@@ -138,14 +138,14 @@ _BROKEN: dict[str, tuple[bytes, str]] = {
         tfx_year_csv(2019, preamble="期間指定,2019/01/01～2020/12/31"),
         "1 年でない",
     ),
-    "no period": (tfx_year_csv(2019, preamble="期間指定"), "（期間: 読めない。"),
+    "no period": (tfx_year_csv(2019, preamble="期間指定"), "の形で読めない"),
     "another separator": (
         tfx_year_csv(2019, preamble="期間指定,2019/01/01-2019/12/31"),
-        "（期間: '2019/01/01-2019/12/31'。",
+        "読めなかった欄の中身は出さない",
     ),
     "the wave dash U+301C": (
         tfx_year_csv(2019, preamble="期間指定,2019/01/01〜2019/12/31", encoding="utf-8"),
-        "（期間: '2019/01/01〜2019/12/31'。",
+        "読めなかった欄の中身は出さない",
     ),
     "an impossible date": (
         tfx_year_csv(2019, preamble="期間指定,2019/01/01～2019/12/32"),
@@ -153,7 +153,7 @@ _BROKEN: dict[str, tuple[bytes, str]] = {
     ),
     "an extra field": (
         tfx_year_csv(2019, preamble="期間指定,2019/01/01～2019/12/31,x"),
-        "（期間: 読めない。欄は 2 つであること",
+        "欄は 2 つであること",
     ),
     "an unknown preamble": (
         tfx_year_csv(2019, preamble="作成日,2026/12/02"),
@@ -179,6 +179,8 @@ def test_u17_a_broken_or_unknown_preamble_writes_nothing(tmp_path: Path, case: s
     assert _receive(ws, write_tfx_files(tmp_path / "saved", contents)) == 1
     assert "何も書いていない" in ws.stdout
     assert message in ws.stdout
+    if "中身は出さない" in message:
+        assert "2019/01/01" not in ws.stdout
     assert _nothing_written(ws)
 
 
@@ -191,6 +193,8 @@ def test_u17_failure_messages_show_no_values(tmp_path: Path) -> None:
     contents[2019] = tfx_year_csv(
         2019, values=values, preamble=f"テストUSDJPY,通常,2019/01/04,{TFX_MARKER}"
     )
+    # 期間の欄に値が入っている（読めなかった欄の中身は出さない。Codex の 1 巡目の指摘）
+    contents[2021] = tfx_year_csv(2021, preamble=f"期間指定,{TFX_MARKER}")
     # 期間の年が合わない（期間の文字列だけを出す）
     contents[2020] = tfx_year_csv(
         2020,
@@ -202,6 +206,7 @@ def test_u17_failure_messages_show_no_values(tmp_path: Path) -> None:
     assert "2019/01/04" not in ws.stdout
     assert "['テストUSDJPY', '通常', '<数字を含む欄>', '<数字を含む欄>']" in ws.stdout
     assert "'2021/01/01～2021/12/31'" in ws.stdout
+    assert "saved_2021.csv: 1 行目の「期間指定」の行の期間が" in ws.stdout
     assert _nothing_written(ws)
 
 
