@@ -12,6 +12,9 @@ import io
 import json
 import os
 import re
+import shutil
+import subprocess
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -332,7 +335,7 @@ def test_main_writes_page_without_printing_numbers(tmp_path: Path, capsys: objec
     assert "0.012345" not in printed
 
 
-# --- カードの読み戻しの章（D30 §5.6、実装 PR 5） ------------------------------------------------
+# --- 「戦略」のリンク行（D30-10 (a)、仮置き 36。受入テスト U1） ----------------------------------
 
 CARD_EXPERIMENT = "c_h20261120_dual_ema_gbpusd"
 CARD_ID = "h-20261120-dual-ema"
@@ -360,6 +363,27 @@ def write_readback(root: Path, text: str = "x") -> None:
     readback.write_text(text, encoding="utf-8")
 
 
+def write_card_index(root: Path, text: str = "x") -> None:
+    index = root / "runs" / "viewer" / "cards" / "index.html"
+    index.parent.mkdir(parents=True, exist_ok=True)
+    index.write_text(text, encoding="utf-8")
+
+
+def page_text(root: Path) -> str:
+    return (root / "runs" / "viewer" / "index.html").read_text(encoding="utf-8")
+
+
+def page_versions(root: Path, experiment: int = 0) -> list[dict[str, object]]:
+    payload = page_text(root).split('<script id="data" type="application/json">', 1)[1]
+    data = json.loads(payload.split("</script>")[0])
+    versions: list[dict[str, object]] = data["experiments"][experiment]["versions"]
+    return versions
+
+
+def run_viewer(root: Path, *extra: str) -> None:
+    assert rv.main(["--runs-root", str(root), "--repo-root", str(root), *extra]) == 0
+
+
 def test_card_ids_are_found_from_experiment_names_only_when_they_round_trip() -> None:
     assert rv.card_id_of_experiment(CARD_EXPERIMENT) == CARD_ID
     assert rv.card_id_of_experiment("c_a20261125_channel_trail_long_gbpjpy") == (
@@ -370,129 +394,266 @@ def test_card_ids_are_found_from_experiment_names_only_when_they_round_trip() ->
     assert rv.card_id_of_experiment("c_h20261120_x_gbpusd") is None  # 題が短すぎる
 
 
-def test_the_readback_chapter_embeds_the_file_without_reading_it(tmp_path: Path) -> None:
+def test_u1_the_link_row_opens_the_readback_in_a_new_window_without_embedding_it(
+    tmp_path: Path,
+) -> None:
     write_card_run(tmp_path, 1)
     write_card_run(tmp_path, 2)
     write_readback(tmp_path, "中身の印 MARKER-NOT-READ")
-    assert rv.main(["--runs-root", str(tmp_path), "--repo-root", str(tmp_path)]) == 0
-    page = (tmp_path / "runs" / "viewer" / "index.html").read_text(encoding="utf-8")
-    assert "MARKER-NOT-READ" not in page
-    payload = page.split('<script id="data" type="application/json">', 1)[1].split("</script>")[0]
-    first, second = json.loads(payload)["experiments"][0]["versions"]
-    assert f"<iframe class='readback-frame' src='cards/{CARD_ID}.html'" in first["strategy"]
-    assert f"<a href='cards/{CARD_ID}.html' target='_blank'" in first["strategy"]
-    assert "その後の変更を反映していない" not in first["strategy"]
-    assert "カードの読み戻しの一覧" not in first["strategy"]  # 一覧のページが無いときは出さない
-    assert "この版 2 は改善の変更を経た版" in second["strategy"]
+    write_card_index(tmp_path, "一覧の中身の印 INDEX-NOT-READ")
+    run_viewer(tmp_path)
+    page = page_text(tmp_path)
+    assert "MARKER-NOT-READ" not in page and "INDEX-NOT-READ" not in page
+    first, second = (str(v["strategy"]) for v in page_versions(tmp_path))
+    readback = (
+        f"<a class='btn' href='cards/{CARD_ID}.html' target='_blank' rel='noopener'"
+        f" title='カード {CARD_ID} の読み戻しを別窓で開く'>読み戻し ↗</a>"
+    )
+    index = (
+        "<a class='btn' href='cards/index.html' target='_blank' rel='noopener'"
+        " title='カードの読み戻しの一覧を別窓で開く'>カードの一覧 ↗</a>"
+    )
+    assert first.startswith("<section class='card links'")
+    assert readback in first and index in first
+    assert "<iframe" not in page  # 研究の画面は何も埋め込まない
+    assert "作り方" not in first  # 2 つともあるときは作り方を出さない
+    assert "版 1 のカードの説明" not in first
+    assert "<span class='muted'>版 1 のカードの説明</span>" in second
+    # 相対パスは、研究の画面の既定の置き場（runs/viewer/）から読み戻しのページに当たる。
+    viewer_dir = tmp_path / "runs" / "viewer"
+    assert (viewer_dir / "cards" / f"{CARD_ID}.html").is_file()
 
 
-def test_the_readback_chapter_says_missing_or_not_a_card(tmp_path: Path) -> None:
+def test_u1_missing_files_are_grey_with_a_closed_command(tmp_path: Path) -> None:
     write_card_run(tmp_path, 1)
     make_fixture(tmp_path)
     by_name = {exp.name: exp for exp in rv.collect(tmp_path, tmp_path)}
     card_view = by_name[CARD_EXPERIMENT].versions[0]
-    assert (card_view.card_id, card_view.readback_file) == (CARD_ID, None)
-    missing = rv.strategy_html(card_view)
-    assert f"カード <code>{CARD_ID}</code> の読み戻しはまだ無い" in missing
+    assert (card_view.card_id, card_view.readback_file, card_view.readback_index) == (
+        CARD_ID,
+        None,
+        None,
+    )
+    missing = rv.readback_html(card_view)
+    assert "<span class='btn off'>読み戻し（まだ無い）</span>" in missing
+    assert "<span class='btn off'>カードの一覧（まだ無い）</span>" in missing
+    assert "<details class='raw how'><summary>作り方</summary>" in missing
     assert "python -m tools.cards.readback --all" in missing
-    assert "<iframe" not in missing
-    other = rv.strategy_html(by_name["synthetic_cross"].versions[0])
-    assert "カードから作った形ではないので、読み戻しは無い" in other
-
-
-def test_the_embedded_path_follows_the_output_folder(tmp_path: Path) -> None:
-    write_card_run(tmp_path, 1)
+    assert "<a " not in missing and "<iframe" not in missing
+    # 読み戻しだけがあり一覧が無いときは、ある方をリンクにし、無い方を灰色にする。
     write_readback(tmp_path)
-    out = tmp_path / "elsewhere" / "page.html"
-    args = ["--runs-root", str(tmp_path), "--repo-root", str(tmp_path), "--out", str(out)]
-    assert rv.main(args) == 0
-    assert f"src='../runs/viewer/cards/{CARD_ID}.html'" in out.read_text(encoding="utf-8")
-
-
-def test_the_readback_chapter_links_to_the_card_index_when_it_exists(tmp_path: Path) -> None:
-    """版の章から読み戻しの一覧へ行ける（人間の画面の感想 2026-12-01）。中身は読まない。"""
-    write_card_run(tmp_path, 1)
-    write_readback(tmp_path)
-    index = tmp_path / "runs" / "viewer" / "cards" / "index.html"
-    index.write_text("一覧の中身の印 INDEX-NOT-READ", encoding="utf-8")
-    assert rv.main(["--runs-root", str(tmp_path), "--repo-root", str(tmp_path)]) == 0
-    page = (tmp_path / "runs" / "viewer" / "index.html").read_text(encoding="utf-8")
-    assert "INDEX-NOT-READ" not in page
-    payload = page.split('<script id="data" type="application/json">', 1)[1].split("</script>")[0]
-    strategy = json.loads(payload)["experiments"][0]["versions"][0]["strategy"]
-    link = "<a href='cards/index.html' target='_blank' rel='noopener'>カードの読み戻しの一覧</a>"
-    assert link in strategy
-    # 研究の画面の置き場（runs/viewer/）から見た相対パスが一覧のページを指す。
-    assert (tmp_path / "runs" / "viewer" / "cards" / "index.html").is_file()
     view = rv.collect(tmp_path, tmp_path)[0].versions[0]
-    elsewhere = rv.readback_html(view, tmp_path / "elsewhere")
-    assert "<a href='../runs/viewer/cards/index.html'" in elsewhere
+    partial = rv.readback_html(view)
+    assert "読み戻し ↗" in partial and "カードの一覧（まだ無い）" in partial
+    # カードから作った名前でない実験にはリンク行を出さない。
+    other = rv.strategy_html(by_name["synthetic_cross"].versions[0])
+    assert rv.readback_html(by_name["synthetic_cross"].versions[0]) == ""
+    assert "読み戻し" not in other and "class='card links'" not in other
 
 
-# --- トレードの図の章（D30 §5.6、実装 PR 2。受入テスト V1） ------------------------------------
+def test_u1_the_link_paths_follow_the_output_folder(tmp_path: Path) -> None:
+    write_card_run(tmp_path, 1)
+    write_readback(tmp_path)
+    write_card_index(tmp_path)
+    out = tmp_path / "elsewhere" / "page.html"
+    run_viewer(tmp_path, "--out", str(out))
+    text = out.read_text(encoding="utf-8")
+    assert f"href='../runs/viewer/cards/{CARD_ID}.html'" in text
+    assert "href='../runs/viewer/cards/index.html'" in text
+    view = rv.collect(tmp_path, tmp_path)[0].versions[0]
+    assert f"href='cards/{CARD_ID}.html'" in rv.readback_html(view)  # 既定の置き場から
+
+
+# --- 「戦略」と「結果」の粒度と順（D30-12 (a)・D30-13 (a)。受入テスト U2・U3） -------------------
+
+
+def test_u2_the_strategy_tab_keeps_the_details_in_one_closed_fold(tmp_path: Path) -> None:
+    make_fixture(tmp_path)
+    write_card_run(tmp_path, 1)
+    write_readback(tmp_path)
+    by_name = {exp.name: exp for exp in rv.collect(tmp_path, tmp_path)}
+    view = by_name[CARD_EXPERIMENT].versions[0]
+    page = rv.strategy_html(view)
+    order = [
+        page.index("class='card links'"),
+        page.index("<h3>仮説</h3>"),
+        page.index("<h3>探索する軸</h3>"),
+        page.index("<details class='sec more'>"),
+    ]
+    assert order == sorted(order)
+    assert "<details class='sec more' open" not in page
+    details = page.split("<details class='sec more'>", 1)[1]
+    titles = [
+        "<h3>戦略の説明",
+        "<h3>部品の組み合わせ</h3>",
+        "<h4>役割</h4>",
+        "<h3>実験の条件（全実験で揃える前提）</h3>",
+        "戦略宣言の全文",
+        "実験設定の全文",
+        "<h3>実行の記録</h3>",
+    ]
+    positions = [details.index(title) for title in titles]
+    assert positions == sorted(positions)  # 今の順のまま
+    # 中身と字句は変えない（今までの章の文がそのまま入る）。
+    assert "合成の戦略。日足の上昇局面で 1 時間足の移動平均を上抜けたら買う。" in details
+    assert "1 時間足の終値（USDJPY bid）" in details
+    assert "<th>状態</th><td>実行済み</td>" not in details  # 記録票だけの版は「実行中…」
+    assert "<th>状態</th>" in details
+
+
+def test_u2_later_versions_show_the_change_summary_instead_of_the_axes_card(
+    tmp_path: Path,
+) -> None:
+    make_fixture(tmp_path)
+    first, second = rv.collect(tmp_path, tmp_path)[0].versions
+    page = rv.strategy_html(second, previous=first)
+    assert "<h3>版 1 からの変更</h3>" in page
+    assert "<section class='card'><h3>探索する軸</h3>" not in page  # 同じ表を 2 回出さない
+    assert "版 2: 格子（GRID）・試行数の上限 4" in page
+    assert page.index("<h3>仮説</h3>") < page.index("<h3>版 1 からの変更</h3>")
+    assert page.index("<h3>版 1 からの変更</h3>") < page.index("<details class='sec more'>")
+    # 戦略宣言の差分は閉じた折りたたみに入れる。同じなら 1 行だけ。
+    assert "戦略宣言は変わっていない（注記の行を除いて同じ）。" in page
+    changed = replace(second, strategy_text=STRATEGY_V1.replace("value: 20", "value: 25"))
+    change = rv.change_html(changed, first)
+    assert "<details class='raw strategy-diff'><summary>戦略宣言の差分（注記の行を除く）" in change
+    assert "<details class='raw strategy-diff' open" not in change
+
+
+def test_u2_u3_the_page_script_opens_results_first_with_the_verdict_on_top(
+    tmp_path: Path,
+) -> None:
+    make_fixture(tmp_path)
+    run_viewer(tmp_path)
+    page = page_text(tmp_path)
+    payload = page.split('<script id="data" type="application/json">', 1)[1].split("</script>")[0]
+    assert json.loads(payload)["openSections"] == rv.OPEN_REPORT_SECTIONS == 2
+    # 左の一覧はタブを書かない（版の既定のタブを route が決める）。
+    assert 'href="#${encodeURIComponent(exp.name)}/${v.version}"' in page
+    assert ': (hasResults(ver) ? "results" : "strategy");' in page
+    assert 'const tabs = [["results", "結果"], ["strategy", "戦略"], ["compare", "版の比較"]];' in (
+        page
+    )
+    # 判定の要点（開く）→ 図 → ほかの節（閉じる）。
+    assert (
+        "${sectionsHtml(head, 0, true)}${ver.charts}${sectionsHtml(rest, head.length, false)}"
+    ) in page
+    assert "const hasResults = (ver) => ver.sections.length > 0 || ver.hasCharts;" in page
+    assert "if (!ver.sections.length) return ver.charts;" in page
+    # 「版の比較」では戦略宣言の差分を開く（このタブは変えない）。
+    assert 'pane.querySelectorAll("details.strategy-diff")) d.open = true;' in page
+    assert "<iframe" not in page
+
+
+def test_u3_the_viewer_script_parses(tmp_path: Path) -> None:
+    """画面のスクリプトの文法（node があるときだけ）。"""
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node が無い")
+    make_fixture(tmp_path)
+    run_viewer(tmp_path)
+    script = page_text(tmp_path).rsplit("<script>", 1)[1].split("</script>", 1)[0]
+    path = tmp_path / "viewer.js"
+    path.write_text(script, encoding="utf-8")
+    result = subprocess.run([node, "--check", str(path)], capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+
+
+# --- トレードの図の章（D30-11 (a)、仮置き 41。受入テスト V1・U4） ---------------------------
 
 #: 研究の画面の既定の置き場（runs/viewer/）から見た、版 1 の図のページ。
 CHARTS_HREF = "../experiments/synthetic_cross/v1/charts/index.html"
 
 
-def write_charts(root: Path, version: int = 1, text: str = "x") -> Path:
+def write_charts(
+    root: Path, version: int = 1, text: str = "x", thumbs: tuple[str, ...] = ()
+) -> Path:
     path = root / "runs" / "experiments" / "synthetic_cross" / f"v{version}" / "charts"
     path.mkdir(parents=True)
     (path / "index.html").write_text(text, encoding="utf-8")
+    for kind in thumbs:
+        (path / f"{kind}.svg").write_text(f"<svg>{kind.upper()}-NOT-READ</svg>", encoding="utf-8")
     return path / "index.html"
 
 
-def page_versions(root: Path) -> list[dict[str, object]]:
-    page = (root / "runs" / "viewer" / "index.html").read_text(encoding="utf-8")
-    payload = page.split('<script id="data" type="application/json">', 1)[1].split("</script>")[0]
-    versions: list[dict[str, object]] = json.loads(payload)["experiments"][0]["versions"]
-    return versions
-
-
-def test_v1_the_charts_chapter_embeds_and_links_the_page_without_reading_it(
+def test_v1_u4_the_charts_chapter_shows_the_thumbnails_and_the_link_without_reading_them(
     tmp_path: Path,
 ) -> None:
     make_fixture(tmp_path)
-    chart = write_charts(tmp_path, text="図の中身の印 CHARTS-NOT-READ")
-    assert rv.main(["--runs-root", str(tmp_path), "--repo-root", str(tmp_path)]) == 0
-    page = (tmp_path / "runs" / "viewer" / "index.html").read_text(encoding="utf-8")
-    assert "CHARTS-NOT-READ" not in page
+    chart = write_charts(tmp_path, text="図の中身の印 CHARTS-NOT-READ", thumbs=("win", "loss"))
+    run_viewer(tmp_path)
+    page = page_text(tmp_path)
+    for marker in ("CHARTS-NOT-READ", "WIN-NOT-READ", "LOSS-NOT-READ", "<iframe"):
+        assert marker not in page
     run, registered = page_versions(tmp_path)
     charts = str(run["charts"])
     assert run["hasCharts"] is True
     assert "<h3>トレードの図</h3>" in charts
-    assert f"<iframe class='chart-frame' src='{CHARTS_HREF}' title='トレードの図'" in charts
-    assert f"<a href='{CHARTS_HREF}' target='_blank' rel='noopener'>別窓で開く</a>" in charts
+    assert (
+        f"<a class='btn' href='{CHARTS_HREF}' target='_blank' rel='noopener'"
+        " title='トレードの図のページを別窓で開く'>トレードの図 ↗</a>"
+    ) in charts
+    win = "../experiments/synthetic_cross/v1/charts/win.svg"
+    assert (
+        f"<a class='thumb' href='{CHARTS_HREF}#win' target='_blank' rel='noopener'"
+        " title='図のページの勝ちの場面を別窓で開く'><span class='cap'>勝ちの場面</span>"
+        f"<img src='{win}' alt='勝ちの場面の縮小の図' loading='lazy'></a>"
+    ) in charts
+    assert charts.index("#win'") < charts.index("#loss'")  # 勝ち → 負けの順
     assert "図はまだ無い" not in charts
-    # 相対パスは、研究の画面の置き場から図のページそのものに当たる。
-    assert (tmp_path / "runs" / "viewer" / CHARTS_HREF).resolve() == chart.resolve()
+    # 相対パスは、研究の画面の置き場から図のページと縮小の図そのものに当たる。
+    viewer_dir = tmp_path / "runs" / "viewer"
+    assert (viewer_dir / CHARTS_HREF).resolve() == chart.resolve()
+    assert (viewer_dir / win).resolve() == (chart.parent / "win.svg").resolve()
     # 事前登録だけの版には章を出さない。
     assert registered["charts"] == "" and registered["hasCharts"] is False
 
 
-def test_v1_the_charts_chapter_says_missing_with_the_command(tmp_path: Path) -> None:
+def test_u4_only_existing_thumbnails_are_shown_and_none_leaves_only_the_link(
+    tmp_path: Path,
+) -> None:
     make_fixture(tmp_path)
+    write_charts(tmp_path, thumbs=("loss",))
     view = rv.collect(tmp_path, tmp_path)[0].versions[0]
-    assert view.charts_file is None
+    assert [kind for kind, _ in view.chart_thumbs] == ["loss"]
+    only_loss = rv.charts_html(view)
+    assert "#loss'" in only_loss and "#win'" not in only_loss
+    (view.directory / "charts" / "loss.svg").unlink()  # type: ignore[operator]
+    view = rv.collect(tmp_path, tmp_path)[0].versions[0]
+    assert view.chart_thumbs == ()
+    link_only = rv.charts_html(view)
+    assert "トレードの図 ↗" in link_only
+    assert "<img" not in link_only and "class='thumbs'" not in link_only
+
+
+def test_u4_thumbnails_without_the_chart_page_are_ignored(tmp_path: Path) -> None:
+    """図のページが無ければ縮小の図も見ない（「図はまだ無い」と作り方）。"""
+    make_fixture(tmp_path)
+    charts = tmp_path / "runs" / "experiments" / "synthetic_cross" / "v1" / "charts"
+    charts.mkdir(parents=True)
+    (charts / "win.svg").write_text("<svg/>", encoding="utf-8")
+    view = rv.collect(tmp_path, tmp_path)[0].versions[0]
+    assert view.charts_file is None and view.chart_thumbs == ()
     missing = rv.charts_html(view)
-    assert "図はまだ無い。作り方:" in missing
+    assert "<p class='muted'>図はまだ無い。</p>" in missing
+    assert "<details class='raw how'><summary>作り方</summary>" in missing
     assert (
         "uv run python -m tools.viewer.trade_charts --runs-root &lt;置き場&gt;"
         " --experiment synthetic_cross --version 1"
     ) in missing
-    assert "<iframe" not in missing and "<a " not in missing
+    assert "<img" not in missing and "<a " not in missing
 
 
-def test_v1_the_charts_path_follows_the_output_folder(tmp_path: Path) -> None:
+def test_v1_the_charts_paths_follow_the_output_folder(tmp_path: Path) -> None:
     make_fixture(tmp_path)
-    write_charts(tmp_path)
+    write_charts(tmp_path, thumbs=("win",))
     out = tmp_path / "elsewhere" / "page.html"
-    args = ["--runs-root", str(tmp_path), "--repo-root", str(tmp_path), "--out", str(out)]
-    assert rv.main(args) == 0
-    href = "../runs/experiments/synthetic_cross/v1/charts/index.html"
-    assert f"src='{href}'" in out.read_text(encoding="utf-8")
+    run_viewer(tmp_path, "--out", str(out))
+    text = out.read_text(encoding="utf-8")
+    assert "href='../runs/experiments/synthetic_cross/v1/charts/index.html'" in text
+    assert "src='../runs/experiments/synthetic_cross/v1/charts/win.svg'" in text
     view = rv.collect(tmp_path, tmp_path)[0].versions[0]
-    assert f"src='{CHARTS_HREF}'" in rv.charts_html(view)  # 既定の置き場（runs/viewer/）から
+    assert f"href='{CHARTS_HREF}'" in rv.charts_html(view)  # 既定の置き場（runs/viewer/）から
 
 
 def test_v1_charts_open_the_results_tab_even_without_a_report(tmp_path: Path) -> None:
@@ -500,20 +661,24 @@ def test_v1_charts_open_the_results_tab_even_without_a_report(tmp_path: Path) ->
     directory = write_run(tmp_path, 1, [20, 50])
     (directory / "report.md").unlink()
     write_charts(tmp_path)
-    assert rv.main(["--runs-root", str(tmp_path), "--repo-root", str(tmp_path)]) == 0
+    run_viewer(tmp_path)
     (version,) = page_versions(tmp_path)
     assert version["sections"] == [] and version["hasCharts"] is True
-    page = (tmp_path / "runs" / "viewer" / "index.html").read_text(encoding="utf-8")
-    assert "const hasReport = ver.sections.length > 0 || ver.hasCharts;" in page
+    page = page_text(tmp_path)
+    assert "const hasResults = (ver) => ver.sections.length > 0 || ver.hasCharts;" in page
     assert "if (!ver.sections.length) return ver.charts;" in page
 
 
 def test_v1_the_viewer_opens_no_parquet_run_folder_or_chart_page(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Parquet・run のフォルダ・図のページを開こうとすると落ちる形で確かめる（D30 §9 の V1）。"""
+    """Parquet・run のフォルダ・図のページ・縮小の図を開こうとすると落ちる形で確かめる。
+
+    受入テスト V1・U4。
+    """
     make_fixture(tmp_path)
-    chart = write_charts(tmp_path)
+    chart = write_charts(tmp_path, thumbs=("win", "loss"))
+    pictures = {(chart.parent / f"{kind}.svg").resolve() for kind in ("win", "loss")}
     run_dir = tmp_path / "runs" / "run_synthetic"
     (run_dir / "eval" / "e1").mkdir(parents=True)
     (run_dir / "OUTPUTS.parquet").write_bytes(b"PAR1")
@@ -525,6 +690,7 @@ def test_v1_the_viewer_opens_no_parquet_run_folder_or_chart_page(
         return (
             resolved.suffix == ".parquet"
             or resolved == chart.resolve()
+            or resolved in pictures
             or resolved.is_relative_to(run_dir.resolve())
         )
 
@@ -558,7 +724,8 @@ def test_v1_the_viewer_opens_no_parquet_run_folder_or_chart_page(
     monkeypatch.setattr(os, "listdir", guarded_listdir)
     with pytest.raises(AssertionError, match="開いてはならない"):
         chart.read_text(encoding="utf-8")  # 守りが効いていること
-    assert rv.main(["--runs-root", str(tmp_path), "--repo-root", str(tmp_path)]) == 0
+    run_viewer(tmp_path)
     monkeypatch.undo()
     run, _ = page_versions(tmp_path)
     assert run["hasCharts"] is True
+    assert "#win'" in str(run["charts"]) and "#loss'" in str(run["charts"])
