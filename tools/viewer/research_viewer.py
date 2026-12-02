@@ -41,7 +41,9 @@
 を置く。実験の名前からカードの識別子を引き（カードの識別子と通貨から実験の名前を作る
 `experiment_id_of` の逆。作り直して名前が一致するときだけ）、`runs/viewer/cards/<カード>.html`
 （読み戻しの道具 `tools.cards.readback` の出力）が**あるかどうかだけ**を見る。中身は読まない。
-あれば埋め込み（iframe）と別窓のリンクを置き、無ければ「まだ無い」と作り方のコマンドを書く。
+あれば埋め込み（iframe）と別窓のリンクを置き、一覧のページ `runs/viewer/cards/index.html` も
+あれば一覧へのリンクを添える（人間の画面の感想 2026-12-01）。無ければ「まだ無い」と作り方の
+コマンドを書く。
 カードから作った名前でない実験には「読み戻しは無い」と書く。改善の版（版 2 以降）には、読み戻しは
 カード（版 1 の戦略）から作ったもので、その後の変更を反映していないと添える。
 """
@@ -127,6 +129,8 @@ _MARKET_REF = re.compile(
 
 #: 読み戻しの置き場（`<runs-root>` からの相対。`tools.cards.readback.CARDS_DIR` と同じ）。
 READBACK_DIR = "runs/viewer/cards"
+#: 読み戻しの一覧のページ（`READBACK_DIR` の中。`tools.cards.readback.INDEX_FILE` と同じ）。
+READBACK_INDEX = "index.html"
 #: カードから作った実験の名前（`experiment_id_of` の形）。
 _CARD_EXPERIMENT = re.compile(
     r"^c_(?P<mouth>[ha])(?P<date>[0-9]{8})_(?P<title>[a-z0-9_]+)_(?P<symbol>[a-z]{6})$"
@@ -168,6 +172,8 @@ class VersionView:
     #: カードの識別子（カードから作った名前の実験だけ）と、読み戻しの HTML（あるときだけ）。
     card_id: str | None = None
     readback_file: Path | None = None
+    #: 読み戻しの一覧のページ（`cards/index.html`。あるときだけ。中身は読まない）。
+    readback_index: Path | None = None
 
 
 @dataclass(slots=True)
@@ -331,7 +337,13 @@ def _with_readback(view: VersionView, runs_root: Path) -> VersionView:
     if card_id is None:
         return view
     path = runs_root / READBACK_DIR / f"{card_id}.html"
-    return replace(view, card_id=card_id, readback_file=path if path.is_file() else None)
+    index = runs_root / READBACK_DIR / READBACK_INDEX
+    return replace(
+        view,
+        card_id=card_id,
+        readback_file=path if path.is_file() else None,
+        readback_index=index if index.is_file() else None,
+    )
 
 
 def collect(runs_root: Path, repo_root: Path) -> list[ExperimentView]:
@@ -816,6 +828,16 @@ def readback_html(view: VersionView, out_dir: Path | None = None) -> str:
         href = f"cards/{view.card_id}.html"
     else:
         href = Path(os.path.relpath(view.readback_file, out_dir)).as_posix()
+    index_link = ""
+    if view.readback_index is not None:
+        if out_dir is None:
+            index_href = f"cards/{READBACK_INDEX}"
+        else:
+            index_href = Path(os.path.relpath(view.readback_index, out_dir)).as_posix()
+        index_link = (
+            f"・<a href='{_esc(index_href)}' target='_blank' rel='noopener'>"
+            "カードの読み戻しの一覧</a>"
+        )
     note = (
         f"<p class='muted'>読み戻しはカード（版 1 の戦略）から作った。この版 {view.version} は"
         "改善の変更を経た版で、読み戻しはその後の変更を反映していない（変更は「版の比較」と"
@@ -825,7 +847,8 @@ def readback_html(view: VersionView, out_dir: Path | None = None) -> str:
     )
     return (
         f"{head}<p>カード {card} から機械が作った説明（AI は書いていない）。"
-        f"<a href='{_esc(href)}' target='_blank' rel='noopener'>別窓で開く</a></p>{note}"
+        f"<a href='{_esc(href)}' target='_blank' rel='noopener'>別窓で開く</a>{index_link}</p>"
+        f"{note}"
         f"<iframe class='readback-frame' src='{_esc(href)}' title='カードの読み戻し'"
         " loading='lazy'></iframe></section>"
     )

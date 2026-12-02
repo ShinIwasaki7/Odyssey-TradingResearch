@@ -376,6 +376,7 @@ def test_the_readback_chapter_embeds_the_file_without_reading_it(tmp_path: Path)
     assert f"<iframe class='readback-frame' src='cards/{CARD_ID}.html'" in first["strategy"]
     assert f"<a href='cards/{CARD_ID}.html' target='_blank'" in first["strategy"]
     assert "その後の変更を反映していない" not in first["strategy"]
+    assert "カードの読み戻しの一覧" not in first["strategy"]  # 一覧のページが無いときは出さない
     assert "この版 2 は改善の変更を経た版" in second["strategy"]
 
 
@@ -400,3 +401,23 @@ def test_the_embedded_path_follows_the_output_folder(tmp_path: Path) -> None:
     args = ["--runs-root", str(tmp_path), "--repo-root", str(tmp_path), "--out", str(out)]
     assert rv.main(args) == 0
     assert f"src='../runs/viewer/cards/{CARD_ID}.html'" in out.read_text(encoding="utf-8")
+
+
+def test_the_readback_chapter_links_to_the_card_index_when_it_exists(tmp_path: Path) -> None:
+    """版の章から読み戻しの一覧へ行ける（人間の画面の感想 2026-12-01）。中身は読まない。"""
+    write_card_run(tmp_path, 1)
+    write_readback(tmp_path)
+    index = tmp_path / "runs" / "viewer" / "cards" / "index.html"
+    index.write_text("一覧の中身の印 INDEX-NOT-READ", encoding="utf-8")
+    assert rv.main(["--runs-root", str(tmp_path), "--repo-root", str(tmp_path)]) == 0
+    page = (tmp_path / "runs" / "viewer" / "index.html").read_text(encoding="utf-8")
+    assert "INDEX-NOT-READ" not in page
+    payload = page.split('<script id="data" type="application/json">', 1)[1].split("</script>")[0]
+    strategy = json.loads(payload)["experiments"][0]["versions"][0]["strategy"]
+    link = "<a href='cards/index.html' target='_blank' rel='noopener'>カードの読み戻しの一覧</a>"
+    assert link in strategy
+    # 研究の画面の置き場（runs/viewer/）から見た相対パスが一覧のページを指す。
+    assert (tmp_path / "runs" / "viewer" / "cards" / "index.html").is_file()
+    view = rv.collect(tmp_path, tmp_path)[0].versions[0]
+    elsewhere = rv.readback_html(view, tmp_path / "elsewhere")
+    assert "<a href='../runs/viewer/cards/index.html'" in elsewhere

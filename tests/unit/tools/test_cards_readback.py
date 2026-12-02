@@ -402,7 +402,10 @@ def test_all_writes_every_place_and_an_index(tmp_path: Path, capsys: Any) -> Non
     ]
     index = (out / "index.html").read_text(encoding="utf-8")
     assert "<a href='h-20261120-dual-ema.html'>" in index
-    assert "AI の口" in index
+    # 口の列は「AI」「人間」（人間の画面の感想 2026-12-01）。カードの値 `mouth` は変えない。
+    assert "<td>AI</td>" in index
+    assert "<td>人間</td>" in index
+    assert "の口" not in index
     assert "ブレイクアウト → 成行注文 → ストップロス → リスクリワード比による利確" in index
     printed = capsys.readouterr().out
     assert "カード 2 枚・読めない 0 枚" in printed
@@ -410,6 +413,27 @@ def test_all_writes_every_place_and_an_index(tmp_path: Path, capsys: Any) -> Non
     (places / "queue/h-20261121-broken.yaml").write_bytes(b"schema_version: 9\n")
     assert main(["--all", "--repo-root", str(tmp_path), "--runs-root", str(tmp_path)]) == 2
     assert "読めない:" in (out / "index.html").read_text(encoding="utf-8")
+
+
+def test_each_card_page_links_back_to_the_index_at_top_and_bottom(tmp_path: Path) -> None:
+    """一覧 → カード → 一覧と行き来できる（人間の画面の感想 2026-12-01）。"""
+    places = tmp_path / "research/hypotheses/queue"
+    places.mkdir(parents=True)
+    (places / "h-20261120-dual-ema.yaml").write_bytes(card_bytes(card_data(title="dual-ema")))
+    assert main(["--all", "--repo-root", str(tmp_path), "--runs-root", str(tmp_path)]) == 0
+    out = tmp_path / "runs/viewer/cards"
+    page = (out / "h-20261120-dual-ema.html").read_text(encoding="utf-8")
+    back = "<a href='index.html'>← カードの読み戻しの一覧へ戻る</a>"
+    assert page.count(back) == 2
+    body = page.split("<body>", 1)[1]
+    assert body.lstrip().startswith(f"<nav class='back'>{back}</nav>")
+    assert body.split("</body>", 1)[0].rstrip().endswith(f"<nav class='back'>{back}</nav>")
+    assert "口: 人間・" in page
+    # 相対パスの行き先が実在する（同じフォルダの一覧と、一覧からのカード）。
+    assert (out / "index.html").is_file()
+    index = (out / "index.html").read_text(encoding="utf-8")
+    assert "<a href='h-20261120-dual-ema.html'>" in index
+    assert (out / "h-20261120-dual-ema.html").is_file()
 
 
 def test_input_errors_end_with_exit_code_2(tmp_path: Path) -> None:

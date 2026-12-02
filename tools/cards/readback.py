@@ -22,7 +22,8 @@
 
 - 出力: 既定は `<runs-root>/runs/viewer/cards/<カード>.html`（git 管理外。仮置き 10）。
   `--all` は `<repo-root>/research/hypotheses/` の `queue/`・`taken/`・`done/` の全カードと、
-  一覧のページ `cards/index.html`（仮置き 9）を書く。
+  一覧のページ `cards/index.html`（仮置き 9）を書く。カードのページの上と下に、一覧へ戻る
+  リンク（同じフォルダの `index.html`）を置く。
 - 終了コード: 0 = 作れた、1 = 説明が無い部品（カタログに無い部品を含む）がある（推測の文は
   書かない。仮置き 11）、2 = 入力の誤り（カードが無い・書式に合わない）。
 - 標準出力は置き場と件数だけ。カードと部品の説明だけを読み、成績を読まない（ADR-0041 第2項。
@@ -58,6 +59,7 @@ from tools.ops.hypothesis_cards.repo import CARD_PLACES, HYPOTHESES_DIR
 
 __all__ = [
     "CARDS_DIR",
+    "INDEX_FILE",
     "Readback",
     "build",
     "card_page",
@@ -69,7 +71,13 @@ __all__ = [
 #: 読み戻しの置き場（`<runs-root>` からの相対。研究の画面 `runs/viewer/index.html` の隣）。
 CARDS_DIR: Final = "runs/viewer/cards"
 _NUMBER: Final = re.compile(r"[0-9]+(?:\.[0-9]+)?")
-_MOUTH_NAMES: Final[Mapping[str, str]] = {"human": "人間の口", "ai": "AI の口"}
+#: 口の表示（人間の画面の感想 2026-12-01 で「AI の口」→「AI」。カードの値 `mouth` は変えない）。
+_MOUTH_NAMES: Final[Mapping[str, str]] = {"human": "人間", "ai": "AI"}
+#: カードのページから一覧へ戻るリンク（一覧 `index.html` は同じフォルダ。`--all` が書く）。
+INDEX_FILE: Final = "index.html"
+_BACK_TO_INDEX: Final = (
+    f"<nav class='back'><a href='{INDEX_FILE}'>← カードの読み戻しの一覧へ戻る</a></nav>"
+)
 _CHECK_NOT_RUN: Final = (
     "未実行（読み戻しは既定では機械の検査を呼ばない。`--check` を付けると、"
     "`check` コマンドと同じ検査を当てて合否と理由の識別子を出す）"
@@ -317,8 +325,9 @@ def card_page(
     )
     body = "".join(
         [
+            _BACK_TO_INDEX,
             f"<header><h1>読み戻し <code>{_esc(card.card_id)}</code></h1>"
-            f"<p class='muted'>{_esc(_MOUTH_NAMES.get(card.mouth, card.mouth))}・"
+            f"<p class='muted'>口: {_esc(_MOUTH_NAMES.get(card.mouth, card.mouth))}・"
             f"書式の版 {card.schema_version}・実験の名前 "
             f"<code>{_esc(card.experiment_id)}</code></p>"
             "<p class='note'>この画面の 1〜5 の文と図は、カードと部品の説明から機械が作った"
@@ -333,6 +342,7 @@ def card_page(
             f"{wiring_svg(card.strategy, catalog=catalog)}</div></section>",
             _texts_html(card),
             _numbers_html(card, check),
+            _BACK_TO_INDEX,
         ]
     )
     return _PAGE.replace("__TITLE__", _esc(f"読み戻し {card.card_id}")).replace("__BODY__", body)
@@ -480,7 +490,7 @@ def _all(args: argparse.Namespace) -> int:
                 continue
             _write(out_dir / f"{readback.card.card_id}.html", readback.html)
             rows.append(IndexRow(place, path.name, readback))
-    _write(out_dir / "index.html", index_page(rows))
+    _write(out_dir / INDEX_FILE, index_page(rows))
     written = sum(1 for row in rows if row.readback is not None)
     unreadable = sum(1 for row in rows if row.readback is None)
     missing = sum(1 for row in rows if row.readback is not None and row.readback.problems)
@@ -565,6 +575,8 @@ header, section { background: var(--panel); border: 1px solid var(--line); borde
 .problems { background: var(--bad-soft); color: var(--bad); border-radius: 8px;
   padding: 8px 12px; margin-top: 10px; }
 .missing { color: var(--bad); }
+nav.back { margin: 0 0 12px; }
+nav.back:last-child { margin: 12px 0 0; }
 .badge { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 12px;
   font-weight: 600; }
 .badge.warn { background: var(--warn-soft); color: var(--warn); }
