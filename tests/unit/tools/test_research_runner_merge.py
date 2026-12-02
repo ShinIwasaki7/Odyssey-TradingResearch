@@ -541,6 +541,41 @@ def test_a_resent_run_record_pr_whose_rows_came_in_another_way_is_not_waited_for
     assert len(rows) == len(set(rows))  # 台帳の行は 1 回だけ入った
 
 
+def test_a_closed_resent_run_record_pr_whose_rows_came_in_another_way_is_released(
+    rig: Rig,
+) -> None:
+    """Codex 3 巡目: 送り直した新しい実行記録の PR を人間が閉じ、その後に古い PR を開き直して
+    merge した。新しい PR は閉じていても merge と同じに扱い、待ちの枠を空け、その PR が原因の
+    `CI_FAILED` を外す（閉じた PR は閉じ直さない。どちらの PR にも頼まない）。"""
+    rig.step()
+    rig.step()
+    rig.wrapper.finish(0, 0, lines=2)
+    rig.step()
+    (old,) = [pr for pr in rig.world.routine() if pr.branch == "runner/exec"]
+    rig.github.close_pr(old.number)
+    rig.step()
+    rig.world.answer(rig.world.issue_for("CI_FAILED").number, "2")  # このカードを終える
+    for _ in range(3):
+        rig.step()
+        resent = [pr for pr in rig.world.routine() if pr.branch == "runner/exec"][1:]
+        if resent:
+            break
+    (new,) = resent
+    rig.github.close_pr(new.number)  # 人間が新しい PR を閉じた
+    rig.step()
+    assert _reasons(rig) == {"CI_FAILED"}
+    assert rig.card(CARD_ID)["checks"]["ci_failed_prs"] == [new.number]
+    rig.world.reopen(old.number)  # 人間が古い PR を開き直して手で merge した
+    rig.world.merge(old.number)
+    before = list(rig.world.merge_calls)
+    rig.step()
+    assert rig.state()["exec_pr"] is None
+    assert _reasons(rig) == set()
+    assert _phase(rig) == "C14"
+    assert new.state is PrState.CLOSED
+    assert rig.world.merge_calls == before
+
+
 # --- 試験 13: 必須の検査の名前の定数がワークフローのジョブの名前と一致する（仮置き 2） ------------
 
 

@@ -2445,6 +2445,20 @@ class Runner:
         # 送り直しの印を先に残す（カードの保存の後に止まっても、閉じた PR を待ち続けない）。
         self.store.save_global(state)
 
+    def _cause_merged(self, ctx: _Context, card: CardState, number: int) -> None:
+        """止まる原因の PR（`ci_failed_prs`）の中身が別の道で main に入った: その番号を merge と
+        同じに扱って並びから外し、並びが空なら `CI_FAILED` を外す（`_auto_checks` の自動の外しと
+        同じ。その PR 自体は merge されないので、外さないと止まり続ける。Codex 3 巡目）。"""
+        causes = [int(item) for item in card.checks.get("ci_failed_prs", [])]
+        if number not in causes:
+            return
+        causes.remove(number)
+        if causes:
+            card.checks["ci_failed_prs"] = causes
+            return
+        card.checks.pop("ci_failed_prs", None)
+        self._release_card(ctx, card, "CI_FAILED")
+
     def _exec_file(self, path: str) -> bytes | None:
         target = self.paths.exec_worktree / path
         return target.read_bytes() if target.is_file() else None
@@ -2499,15 +2513,19 @@ class Runner:
             card = ctx.cards.get(str(state.exec_pr["card"]))
             commit = state.exec_pr.get("commit")
             if (
-                status.state is PrState.OPEN
+                status.state is not PrState.MERGED
                 and commit
                 and self.ports.git.is_ancestor(str(commit), ctx.origin)
             ):
                 # 中身（同じコミット）が別の道で main に入った（送り直しの後に、閉じた古い PR が
-                # 開き直されて merge されたなど）: merge と同じに扱い、待ち続けない。古い PR にも
-                # この PR にも merge を頼まない（台帳の行は 1 回だけ入る。D33 §3.10 の 1）。
-                self.ports.github.close_pr(number)
-                ctx.notes.append(f"実行記録の PR #{number} の中身は main に入っていた: 閉じた")
+                # 開き直されて merge されたなど）: この PR が開いていても閉じていても merge と同じ
+                # に扱い、待ち続けない。閉じるのは開いているときだけ。古い PR にもこの PR にも
+                # merge を頼まない（台帳の行は 1 回だけ入る。D33 §3.10 の 1。Codex 3 巡目）。
+                if status.state is PrState.OPEN:
+                    self.ports.github.close_pr(number)
+                ctx.notes.append(f"実行記録の PR #{number} の中身は main に入っていた")
+                if card is not None:
+                    self._cause_merged(ctx, card, number)
                 status = PullStatus(PrState.MERGED, status.checks, ctx.origin)
             else:
                 status = self._request_merge(ctx, number, status)
