@@ -60,12 +60,16 @@ def _pr(
     return number
 
 
-def _track(rig: Rig, number: int) -> None:
-    """実行器が `number` を追っている発想役のカードの PR にする（`_flush_cards` の後と同じ形）。"""
+def _track(rig: Rig, number: int, *, rerun: bool = False) -> None:
+    """実行器が `number` を追っている発想役のカードの PR にする（`_flush_cards` の後と同じ形）。
+    `rerun` なら、検査の走らせ直しを 1 回やった後にする（次の落ちが 2 回目の落ちになり、閉じて
+    数える。人間の決定 (a)「ほかの PR と同じにする（推奨）」の後の形）。"""
     store = StateStore(rig.paths.state_dir)
     state = store.load_global()
     assert state is not None
     state.cards_pr = {"number": number, "cards": []}
+    if rerun:
+        state.cards_pr[f"CI_FAILED:{number}"] = 1
     store.save_global(state)
 
 
@@ -95,9 +99,14 @@ def _events(rig: Rig) -> list[dict[str, Any]]:
 
 
 def _fail(rig: Rig) -> int:
-    """追っている発想役のカードの PR の CI が落ちる 1 歩を進める。落ちた PR の番号を返す。"""
+    """追っている発想役のカードの PR の CI が落ちる 2 歩を進める（1 回目の落ちは閉じずに検査を
+    走らせ直し、2 回目の落ちで閉じて数える。人間の決定 (a)）。落ちた PR の番号を返す。"""
     number = _pr(rig, ci_ok=False)
     _track(rig, number)
+    ci = _ci(rig)
+    rig.step()
+    assert rig.world.prs[number].state is PrState.OPEN and rig.world.prs[number].reruns == 1
+    assert _ci(rig) == ci  # 1 回目の落ちは数えない
     rig.step()
     assert rig.world.prs[number].state is PrState.CLOSED
     assert rig.state()["cards_pr"] is None
@@ -158,6 +167,8 @@ def test_a_failed_number_survives_the_next_cards_pr_and_old_ones_do_not_count(
     assert rig.state()["cards_pr"]["number"] == following  # 追っている PR はそのまま
     # 0 に戻った後に、追っている PR が落ちた: 1 になり、並びはその PR だけ。
     rig.world.prs[following].ci_ok = False
+    rig.step()  # 1 回目の落ち: 走らせ直す
+    assert (_ci(rig), _failed(rig)) == (0, [])
     rig.step()
     assert (_ci(rig), _failed(rig)) == (1, [following])
     # 古い PR（merge 済み）は並びに無いので、何歩進めても数えに効かない。
@@ -199,7 +210,7 @@ def test_a_listed_merge_and_a_new_failure_in_the_same_step(tmp_path: Path) -> No
     rig = _rig(tmp_path)
     first = _fail(rig)
     failing = _pr(rig, ci_ok=False)
-    _track(rig, failing)
+    _track(rig, failing, rerun=True)
     _merge_later(rig, first)
     rig.step()
     assert (_ci(rig), _failed(rig)) == (1, [failing])
@@ -269,7 +280,7 @@ def test_a_failure_cut_before_saving_is_counted_once(
     """表の 5（落ちの数え）: 次の 1 歩は同じ PR をもう一度読み、1 回だけ数える。"""
     rig = _rig(tmp_path)
     failing = _pr(rig, ci_ok=False)
-    _track(rig, failing)
+    _track(rig, failing, rerun=True)
     _cut_when_the_count_changes(monkeypatch)
     with pytest.raises(_Cut):
         rig.step()
@@ -303,7 +314,7 @@ def test_an_unreadable_listed_pr_changes_nothing_in_that_step(tmp_path: Path) ->
     rig = _rig(tmp_path)
     first = _fail(rig)
     failing = _pr(rig, ci_ok=False)
-    _track(rig, failing)
+    _track(rig, failing, rerun=True)
     _merge_later(rig, first)
     read = rig.github.pr_status
     broken = {first}

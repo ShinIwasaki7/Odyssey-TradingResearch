@@ -224,6 +224,10 @@ STALL_END_AFTER: Final = timedelta(minutes=30)
 #: 待ちの時計の上限: 必須の検査に待ち・実行中があると初めて読んでから（D33 の決定 10「90 分で
 #: 同じ止まりに入れる（推奨）」、仮置き 14）。
 STALL_WAIT_AFTER: Final = timedelta(minutes=90)
+#: カードの段の外の PR（実行記録・発想役のカード）で、検査の走らせ直しが道具の失敗で続いたとき、
+#: 「1 回やった」とみなすまでの歩の数（後片付けの PR の仮置き。カードの段の T4 と同じ「1 回やり
+#: 直して、2 回目で諦める」）。
+RERUN_TOOL_TRIES: Final = 2
 #: 実行器が merge を頼む PR の枝の頭（定型 PR。ADR-0043・方針文書 §2。D33 §3.2 の 2）。
 RUNNER_BRANCH: Final = "runner/"
 #: 実行器が merge を頼むカードの待ちの枠の種類（`card.pr` の `kind`。D33 §3.2 の 1）。
@@ -337,6 +341,9 @@ class _Context:
     version_dirs: dict[tuple[str, int], Path] = field(default_factory=dict)
     #: この 1 歩で merge を頼んだ PR（PR ごとに 1 歩に 1 回。D33 の仮置き 5）。
     merge_asked: set[int] = field(default_factory=set)
+    #: この 1 歩で出来事の歴史（閉じられたことがあるか）を読めなかった PR（頼めない。止まりの
+    #: 時計は進める。後片付けの PR。D33 §3.9 の v1.0 の注記）。
+    history_unread: set[int] = field(default_factory=set)
 
 
 class Runner:
@@ -562,7 +569,9 @@ class Runner:
         try:
             reopened = self.ports.github.was_closed(number)
         except ToolFailure as exc:
-            # 歴史を読めない: この 1 歩は頼まない（安全側。次の 1 歩で読み直す）。
+            # 歴史を読めない: この 1 歩は頼まない（安全側。次の 1 歩で読み直す）。止まりの時計は
+            # 進め、「頼めない」として扱う（`_watch_merge`。黙って待たない。後片付けの PR）。
+            ctx.history_unread.add(number)
             ctx.notes.append(f"PR #{number} の歴史を読めない（merge を頼まずに待つ）: {exc}")
             return status
         if reopened:
@@ -737,16 +746,15 @@ class Runner:
           消す（仮置き 14）。
         - 終わりの時計で止まるのは、その歩で merge できると読めるなら、実行器がこの時計の間に
           merge を頼んでから 1 歩以上経ったときだけ（仮置き 11）。
-        - 止まる直前に出来事の歴史を読み、閉じられたことがある PR（開き直された PR）には止まりを
-          当てない（決定 12。merge も頼まない）。
+        - 閉じられたことがある PR（開き直された PR。決定 12 で merge は頼まない）と、出来事の歴史を
+          読めない PR（頼めない）も、待ちの枠に残る間は時計を進め、上限で止まりに入れる（頼まずに
+          止まりで人間に渡す。決定 13 の形。黙って待たない。後片付けの PR、D33 §3.9 の v1.0 の
+          注記）。頼めないので、上の「頼んでから 1 歩」は当てない（merge できると読めない場合と
+          同じ）。
         - 止まりの間に落ちに変わったら、issue に 1 回だけ書く（止まりはそのまま。仮置き 9）。
         """
         state = ctx.state
-        if (
-            status.state is not PrState.OPEN
-            or not (status.branch or "").startswith(RUNNER_BRANCH)
-            or number in state.closed_seen_prs
-        ):
+        if status.state is not PrState.OPEN or not (status.branch or "").startswith(RUNNER_BRANCH):
             slot.pop("merge_watch", None)
             return
         verdicts = [verdict for _, verdict in status.required]
@@ -778,23 +786,25 @@ class Runner:
         limit = STALL_WAIT_AFTER if clock == CLOCK_WAIT else STALL_END_AFTER
         if ctx.now - since < limit:
             return
-        if clock == CLOCK_END and status.mergeable:
+        if clock == CLOCK_END and status.mergeable and self._not_asked(ctx, number) is None:
             asked = watch.get("asked")
             if asked is None or parse_time(str(asked)) >= ctx.now:
                 return  # 頼んでから 1 歩は待つ（眠りの後の最初の歩で、頼む前に止まらない）
-        try:
-            reopened = self.ports.github.was_closed(number)
-        except ToolFailure as exc:
-            ctx.notes.append(f"PR #{number} の歴史を読めない（止まりの判定を次の 1 歩へ）: {exc}")
-            return
-        if reopened:
-            state.closed_seen_prs.append(number)
-            slot.pop("merge_watch", None)
-            ctx.notes.append(f"PR #{number} は閉じられたことがある: 止まりを当てない（決定 12）")
-            return
         minutes = int((ctx.now - since).total_seconds() // 60)
         self._merge_stalled(ctx, number, status, clock=clock, minutes=minutes, kind=kind, card=card)
         watch["stalled"] = True
+
+    def _not_asked(self, ctx: _Context, number: int) -> str | None:
+        """merge できると読めても実行器が頼まない理由（閉じられたことがある・出来事の歴史を読め
+        ない）。頼めるなら `None`。止まりの issue の背景にも書く（後片付けの PR）。"""
+        if number in ctx.state.closed_seen_prs:
+            return (
+                "閉じられたことがある PR（開き直された PR には頼まない。D33 の決定 12。"
+                "人間が D25 第6.4節の手順で手で merge する）"
+            )
+        if number in ctx.history_unread:
+            return "PR の出来事の歴史を読めない（閉じられたことがあるか確かめられないので頼まない）"
+        return None
 
     def _note_stalled_failure(self, ctx: _Context, number: int, card: CardState | None) -> bool:
         """止まりの原因の PR が落ちに変わった: その止まりの issue に書く（書いたら `True`）。"""
@@ -838,6 +848,7 @@ class Runner:
             merge_state=status.merge_state,
             asked=int(record.get("count", 0)),
             refusal=record.get("refusal"),
+            not_asked=self._not_asked(ctx, number),
         )
         detail = f"PR #{number}（{PR_KIND_NAMES.get(kind, kind)}）"
         if card is not None:
@@ -1587,18 +1598,62 @@ class Runner:
         *,
         closed: bool = False,
         detail: str = "",
+        give_up: bool = False,
     ) -> None:
         """PR の CI の落ち（1 回だけ走らせ直し、2 回目で停止。T6）か、merge されずに閉じられた
-        （すぐに停止。仮置き 13）。止まる原因の PR を覚え、それが merge されたら自動で外す。"""
+        （すぐに停止。仮置き 13）。止まる原因の PR を覚え、それが merge されたら自動で外す。
+        `give_up` はカードの段の外の PR（実行記録）の走らせ直しの道具の失敗の扱い
+        （`_rerun_once`）。"""
         key = f"CI_FAILED:{number}"
-        if not closed and card.retries.get(key, 0) == 0:
-            card.retries[key] = 1
-            self.ports.github.rerun_checks(number)
+        if not closed and self._rerun_once(ctx, card.retries, key, number, give_up=give_up):
             return
         causes = [int(item) for item in card.checks.get("ci_failed_prs", [])]
         if number not in causes:
             card.checks["ci_failed_prs"] = [*causes, number]
         self._stop_card(ctx, card, "CI_FAILED", detail)
+
+    def _rerun_once(
+        self,
+        ctx: _Context,
+        marks: dict[str, Any],
+        key: str,
+        number: int,
+        *,
+        give_up: bool = False,
+    ) -> bool:
+        """検査の落ちの 1 回目なら検査を走らせ直して `True`（次の 1 歩で読み直す）。「1 回やった」の
+        印（`marks[key]`）があれば `False`（2 回目の落ち。呼び手が止まる・閉じる）。実行器のすべての
+        待ちの PR（カードの PR・実行記録・発想役のカード）がこれを通る（T6、D25 §5.3 の 5 の注記）。
+
+        印は、走らせ直しが受け付けられたときだけ書く（人間の決定「成功したときだけ数える
+        （推奨）」。2026-12-02）。GitHub がはっきり拒んだ走らせ直しは `rerun_checks` が失敗にしない
+        ので、やったと数える（試み直しても同じ答えなので繰り返さない）。道具の失敗（接続の失敗など）
+        では印を書かずに失敗を呼び手へ返し、次の 1 歩でもう一度試みる。
+
+        道具の失敗が続くとき: カードの段（`give_up=False`）はカードの道具の失敗（T4。1 回やり直し、
+        2 回目でカードの止まり）で人間に渡る。カードの段の外（`give_up=True`。段の道具の失敗は数え
+        ずに次の 1 歩でやり直すので、試みが尽きない）は、`RERUN_TOOL_TRIES` 歩続いたら「1 回
+        やった」とみなす（直す前と同じ動きに戻る。次の 1 歩も落ちなら止まる・閉じる。後片付けの
+        PR の仮置き）。
+        """
+        if marks.get(key):
+            return False
+        tries = f"{key}:tool"
+        try:
+            self.ports.github.rerun_checks(number)
+        except ToolFailure as exc:
+            failed = int(marks.get(tries, 0)) + 1
+            if not give_up or failed < RERUN_TOOL_TRIES:
+                if give_up:
+                    marks[tries] = failed
+                raise
+            ctx.notes.append(
+                f"PR #{number} の検査の走らせ直しが {failed} 歩続けて道具の失敗: "
+                f"1 回やったとみなす（次の 1 歩も落ちなら止まる）: {exc}"
+            )
+        marks.pop(tries, None)
+        marks[key] = 1
+        return True
 
     # C3 起動待ち → C4（T7）は `_schedule` が行う。
 
@@ -2950,7 +3005,8 @@ class Runner:
                 # 直す（`_resend_failed_exec`。Codex 4 巡目の指摘 1）。
                 self._ci_failed(ctx, card, number, closed=True, detail="実行記録の PR が閉じられた")
             elif status.checks is Checks.FAIL:
-                self._ci_failed(ctx, card, number)
+                # 段の外なので、走らせ直しの道具の失敗は 2 歩で諦める（`_rerun_once`）。
+                self._ci_failed(ctx, card, number, give_up=True)
             return
         if state.exec_sending is not None and state.exec_sending.get("commit") is None:
             # コミットの直前に印を書いた後に止まった: コミットが出来ていれば（先頭が印の前の先頭の
@@ -4351,19 +4407,28 @@ class Runner:
         if status.state is PrState.MERGED:
             ctx.state.cards_pr = None
             self._clear_failure(ctx, FAIL_CI)
-        elif status.state is PrState.CLOSED or status.checks is Checks.FAIL:
-            # カードは待ち行列に入らない。失敗の種類 CI_FAILED として数える（D25 §5.3 の 5）。
-            # 番号は並びに残し、次の PR を作っても捨てない（D32 の決定 7。後で開き直されて
-            # merge されうる）。手放す・数える・並びに足すは同じ保存に入る（2 度は数えない）。
+            return
+        # 開いている間は時計を当てる（止まりは全体。D33 の決定 4。落ちなら時計を持たず、止まりの
+        # 並びにあれば issue に 1 回書く。仮置き 9。ほかの PR の `_poll_pr` と同じ順）。
+        self._watch_merge(ctx, pull, number, status, kind="cards", card=None)
+        failed = status.state is PrState.OPEN and status.checks is Checks.FAIL
+        # 1 回目の落ちは閉じずに検査を 1 回走らせ直し、次の 1 歩で読み直す（ほかの PR と同じ。
+        # 人間の決定「(a) 誤った閉じ = ほかの PR と同じにする（推奨）」。2026-12-02。段の外なので、
+        # 走らせ直しの道具の失敗は 2 歩で諦める）。閉じられたのを見たときは走らせ直さない。
+        if failed and self._rerun_once(ctx, pull, f"CI_FAILED:{number}", number, give_up=True):
+            ctx.notes.append(f"発想役のカードの PR #{number} の検査が落ちた: 1 回走らせ直す")
+            return
+        if status.state is PrState.CLOSED or failed:
+            # 2 回目の落ち・閉じられた: カードは待ち行列に入らない。失敗の種類 CI_FAILED として
+            # 数える（D25 §5.3 の 5）。番号は並びに残し、次の PR を作っても捨てない（D32 の決定 7。
+            # 後で開き直されて merge されうる）。手放す・数える・並びに足すは同じ保存に入る
+            # （2 度は数えない）。
             if status.state is PrState.OPEN:
                 self._close_pr(ctx, number)
             ctx.state.cards_pr = None
             if number not in ctx.state.ci_failed_cards_prs:
                 ctx.state.ci_failed_cards_prs.append(number)
             self._count_failure(ctx, FAIL_CI)
-        else:
-            # 開いたまま落ちでない: 時計を当てる（止まりは全体。D33 の決定 4）。
-            self._watch_merge(ctx, pull, number, status, kind="cards", card=None)
 
     def _failed_cards_prs(self, ctx: _Context) -> None:
         """落ちたと数えた発想役のカードの PR のどれかが後で merge されていれば、`ci` を 0 に戻し、

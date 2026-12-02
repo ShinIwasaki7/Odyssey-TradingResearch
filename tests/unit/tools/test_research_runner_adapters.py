@@ -561,3 +561,153 @@ def test_the_history_and_the_rule_suites_are_read_with_gh_api(
     answers["rule-suites"] = f"{'a' * 40}\tpass\n{'b' * 40}\tbypass\n\n"
     assert github.merge_rule_results() == {"a" * 40: "pass", "b" * 40: "bypass"}
     assert "rulesets/rule-suites?ref=refs/heads/main&time_period=day" in calls[-1][2]
+
+
+# --- 止まりの issue が無いとき（人間の決定「issue が無ければ閉じたとみなす（推奨）」） ---
+
+_REPO_URL = "https://api.github.com/repos/owner/repo"
+_OTHER_URL = "https://api.github.com/repos/o/other"
+
+
+def _done(code: int, *, out: str = "", err: str = "") -> subprocess.CompletedProcess[bytes]:
+    return subprocess.CompletedProcess(["gh"], code, out.encode(), err.encode())
+
+
+@pytest.mark.parametrize(
+    ("completed", "gone"),
+    [
+        (_done(1, err="gh: Not Found (HTTP 404)\n"), True),  # 無い・見えない所へ移された
+        (_done(1, err="gh: This issue was deleted (HTTP 410)\n"), True),  # 消された
+        # 見える所へ移された（GitHub の 301 を gh が追い、移った先の issue を返す）。
+        (_done(0, out=json.dumps({"repository_url": _OTHER_URL})), True),
+        (_done(0, out=json.dumps({"repository_url": _REPO_URL, "state": "open"})), False),
+        (_done(0, out=json.dumps({"repository_url": _REPO_URL.upper(), "state": "closed"})), False),
+        (_done(1, err="gh: Server Error (HTTP 502)\n"), False),
+        (_done(1, err="gh: Must have admin rights (HTTP 403)\n"), False),
+        (_done(1, err="error connecting to api.github.com\n"), False),
+        (_done(1, err="Not Found (HTTP 404) は行の終わりでない文\n"), False),
+        (_done(0, out="読めない応答"), False),
+        (_done(0, out=json.dumps({"number": 1})), False),
+    ],
+)
+def test_issue_gone_is_true_only_when_github_says_the_issue_is_not_here(
+    completed: subprocess.CompletedProcess[bytes], gone: bool
+) -> None:
+    from tools.ops.research_runner.adapters import issue_gone
+
+    assert issue_gone(completed, _REPO_URL) is gone
+
+
+def test_issue_gone_needs_the_repository_url_for_a_moved_issue() -> None:
+    from tools.ops.research_runner.adapters import issue_gone
+
+    assert issue_gone(_done(0, out=json.dumps({"repository_url": _OTHER_URL})), "") is False
+
+
+def _fake_gh(
+    monkeypatch: pytest.MonkeyPatch, answers: Mapping[str, subprocess.CompletedProcess[bytes]]
+) -> list[list[str]]:
+    """`gh` の呼び出しを作り物にする（本物の GitHub に触れない）。"""
+    from tools.ops.research_runner import adapters
+
+    calls: list[list[str]] = []
+
+    def run(args: list[str], **_: object) -> subprocess.CompletedProcess[bytes]:
+        calls.append(list(args))
+        if args[1:3] == ["issue", "close"]:
+            return answers["close"]
+        if args[-1].endswith("/comments"):
+            return answers["comments"]
+        if args[1:3] == ["api", "repos/{owner}/{repo}"]:
+            return answers["repo"]
+        return answers["issue"]
+
+    monkeypatch.setattr(adapters, "_run", run)
+    return calls
+
+
+@pytest.mark.parametrize(
+    ("issue", "closed"),
+    [
+        (_done(1, err="gh: This issue was deleted (HTTP 410)\n"), True),
+        (_done(1, err="gh: Not Found (HTTP 404)\n"), True),
+        (_done(1, err="gh: Server Error (HTTP 502)\n"), False),
+        (_done(0, out=json.dumps({"repository_url": _REPO_URL, "state": "open"})), False),
+    ],
+)
+def test_close_issue_treats_a_missing_issue_as_closed(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    issue: subprocess.CompletedProcess[bytes],
+    closed: bool,
+) -> None:
+    from tools.ops.hypothesis_cards.repo import ToolFailure
+
+    calls = _fake_gh(
+        monkeypatch,
+        {
+            "close": _done(1, err="GraphQL: Could not resolve to an issue or pull request\n"),
+            "repo": _done(0, out=_REPO_URL + "\n"),
+            "issue": issue,
+        },
+    )
+    github = GhGitHub(tmp_path)
+    if closed:
+        github.close_issue(12)
+    else:
+        with pytest.raises(ToolFailure, match="gh issue close"):
+            github.close_issue(12)
+    assert calls[0] == ["gh", "issue", "close", "12"]
+    assert ["gh", "api", "repos/{owner}/{repo}/issues/12"] in calls
+
+
+def test_close_issue_does_not_read_a_404_as_missing_when_the_repository_is_unreadable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """リポジトリそのものを読めない（権限・接続）ときは、issue の 404 を「無い」と読まない。"""
+    from tools.ops.hypothesis_cards.repo import ToolFailure
+
+    calls = _fake_gh(
+        monkeypatch,
+        {
+            "close": _done(1, err="GraphQL: Could not resolve to a Repository\n"),
+            "repo": _done(1, err="gh: Not Found (HTTP 404)\n"),
+            "issue": _done(1, err="gh: Not Found (HTTP 404)\n"),
+        },
+    )
+    with pytest.raises(ToolFailure):
+        GhGitHub(tmp_path).close_issue(12)
+    assert ["gh", "api", "repos/{owner}/{repo}/issues/12"] not in calls
+
+
+def test_a_successful_close_reads_nothing_else(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = _fake_gh(monkeypatch, {"close": _done(0)})
+    GhGitHub(tmp_path).close_issue(12)
+    assert calls == [["gh", "issue", "close", "12"]]
+
+
+def test_the_comments_of_a_missing_issue_are_empty(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """消された issue のコメントの読みで 1 歩を止めない（答えは読めないので無い）。接続の失敗は
+    今までどおり道具の失敗。"""
+    from tools.ops.hypothesis_cards.repo import ToolFailure
+
+    answers = {
+        "comments": _done(1, err="gh: This issue was deleted (HTTP 410)\n"),
+        "repo": _done(0, out=_REPO_URL + "\n"),
+        "issue": _done(1, err="gh: This issue was deleted (HTTP 410)\n"),
+    }
+    _fake_gh(monkeypatch, answers)
+    github = GhGitHub(tmp_path)
+    assert github.comments(12) == ()
+    answers["comments"] = _done(1, err="gh: Server Error (HTTP 502)\n")
+    answers["issue"] = _done(1, err="gh: Server Error (HTTP 502)\n")
+    with pytest.raises(ToolFailure):
+        github.comments(12)
+    body = [{"id": 7, "body": "1", "created_at": "2026-12-02T00:00:00Z"}]
+    answers["comments"] = _done(0, out=json.dumps(body))
+    (comment,) = github.comments(12)
+    assert (comment.identifier, comment.body) == ("7", "1")
