@@ -38,6 +38,7 @@ from tools.ops.research_runner.ports import (
     Binding,
     Checks,
     Comment,
+    IssueGone,
     MainCheckout,
     PrepareFailed,
     PrState,
@@ -405,6 +406,38 @@ def required_checks_from_rollup(
     return tuple((name, _required_verdict(runs[name])) for name in REQUIRED_CHECKS)
 
 
+#: `gh api` が HTTP の失敗を返すときの標準エラーの行の終わり（`gh: <GitHub の文> (HTTP <番号>)`。
+#: 2026-12-02 に gh 2.92.0 で無い issue を読んで `gh: Not Found (HTTP 404)` を確かめた）。404 は
+#: 無い・見えない所へ移された issue、410 は消された issue（GitHub の REST「Get an issue」の文書）。
+_ISSUE_GONE_STATUSES: Final = ("(HTTP 404)", "(HTTP 410)")
+
+
+def issue_gone(completed: subprocess.CompletedProcess[bytes], repository_url: str) -> bool:
+    """issue の読み（`gh api repos/{owner}/{repo}/issues/<番号>`）の結果から、その issue がこの
+    リポジトリに無いと GitHub が答えたか（人間の決定「issue が無ければ閉じたとみなす（推奨）」。
+    2026-12-02）。
+
+    - 読みが失敗し、標準エラーのどれかの行が `(HTTP 404)`・`(HTTP 410)` で終わる: 無い。
+    - 読みが成功し、issue の `repository_url` がこのリポジトリ（`repository_url`。`gh api
+      repos/{owner}/{repo}` の `url`）と違う: 無い（見える所への移管。GitHub は移った先を 301 で
+      示し、`gh` はそれを読む【未確認: 移した issue で確かめていない】）。
+    - ほか（接続の失敗・時間切れ・5xx・ほかの 4xx・読めない応答・このリポジトリの issue）:
+      無いと言えない（`False`。呼び手は今までどおり道具の失敗にする）。
+    """
+    if completed.returncode != 0:
+        lines = completed.stderr.decode("utf-8", "replace").splitlines()
+        return any(line.strip().endswith(_ISSUE_GONE_STATUSES) for line in lines)
+    if not repository_url:
+        return False
+    try:
+        found = json.loads(completed.stdout.decode("utf-8", "replace"))
+    except ValueError:
+        return False
+    if not isinstance(found, dict) or not found.get("repository_url"):
+        return False
+    return str(found["repository_url"]).rstrip("/").lower() != repository_url.rstrip("/").lower()
+
+
 @dataclass(frozen=True, slots=True)
 class GhGitHub:
     """`gh` の呼び出し（リポジトリは `repo` の origin）。"""
@@ -582,16 +615,39 @@ class GhGitHub:
         self._gh("issue", "comment", str(number), "--body-file", "-", stdin=body.encode("utf-8"))
 
     def comments(self, number: int) -> tuple[Comment, ...]:
-        data = json.loads(
-            self._gh("api", "--paginate", f"repos/{{owner}}/{{repo}}/issues/{number}/comments")
+        """issue のコメント。GitHub がその issue は無い（消された・移された）と答えたときは
+        `IssueGone`（実行器は止まりの問いを新しい issue で出し直す。人間の決定「新しい issue で
+        問い直す（推奨）」）。ほかの読めない失敗は今までどおり `ToolFailure`。"""
+        completed = _run(
+            ["gh", "api", "--paginate", f"repos/{{owner}}/{{repo}}/issues/{number}/comments"],
+            cwd=self.repo,
         )
+        if completed.returncode != 0 and self._issue_gone(number):
+            raise IssueGone(f"issue #{number} は無い（消された・移された）")
+        data = json.loads(_ok(completed, "gh api"))
         return tuple(
             Comment(str(item["id"]), str(item.get("body") or ""), str(item["created_at"]))
             for item in data
         )
 
     def close_issue(self, number: int) -> None:
-        self._gh("issue", "close", str(number))
+        """issue を閉じる。閉じられず、GitHub がその issue は無い（消された・移された）と答えたとき
+        だけ、閉じたのと同じに扱う（人間の決定「issue が無ければ閉じたとみなす（推奨）」。
+        2026-12-02）。接続の失敗・判定できない失敗は今までどおり道具の失敗（呼び手は理由を残し、
+        次の 1 歩でやり直す）。"""
+        completed = _run(["gh", "issue", "close", str(number)], cwd=self.repo)
+        if completed.returncode != 0 and self._issue_gone(number):
+            return
+        _ok(completed, "gh issue close")
+
+    def _issue_gone(self, number: int) -> bool:
+        """その issue がこのリポジトリに無いと GitHub が答えたか（`issue_gone`）。リポジトリ
+        そのものを読めないとき（権限・接続）は、issue の 404 を「無い」と読まない（`False`）。"""
+        repository = _run(["gh", "api", "repos/{owner}/{repo}", "--jq", ".url"], cwd=self.repo)
+        if repository.returncode != 0:
+            return False
+        issue = _run(["gh", "api", f"repos/{{owner}}/{{repo}}/issues/{number}"], cwd=self.repo)
+        return issue_gone(issue, repository.stdout.decode("utf-8", "replace").strip())
 
 
 class LocalProcesses:

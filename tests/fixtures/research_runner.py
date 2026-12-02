@@ -36,6 +36,7 @@ from tools.ops.research_runner.ports import (
     Comment,
     GateInputs,
     GateResult,
+    IssueGone,
     MainCheckout,
     PrState,
     PullStatus,
@@ -144,6 +145,9 @@ class World:
         self.branches: dict[str, str] = {}
         self.prs: dict[int, FakePr] = {}
         self.issues: dict[int, FakeIssue] = {}
+        #: 消された・移された issue の番号（`comments` は `IssueGone`、`close_issue` は閉じた
+        #: とみなす）。
+        self.gone_issues: set[int] = set()
         self.first_seen: dict[str, int] = {}
         self.exec_head = self.main
         self.main_head = self.main
@@ -275,7 +279,15 @@ class World:
         return [pr for pr in self.prs.values() if pr.branch.startswith("runner/")]
 
     def open_issues(self) -> list[FakeIssue]:
-        return [issue for issue in self.issues.values() if not issue.closed]
+        return [
+            issue
+            for issue in self.issues.values()
+            if not issue.closed and issue.number not in self.gone_issues
+        ]
+
+    def delete_issue(self, number: int) -> None:
+        """人間が issue を消した・別のリポジトリへ移した（GitHub は「無い」と答える）。"""
+        self.gone_issues.add(number)
 
     def answer(self, issue: int, body: str) -> None:
         item = self.issues[issue]
@@ -473,9 +485,14 @@ class FakeGitHub:
         )
 
     def comments(self, number: int) -> tuple[Comment, ...]:
+        if number in self.world.gone_issues:
+            raise IssueGone(f"issue #{number} は無い")
         return tuple(self.world.issues[number].comments)
 
     def close_issue(self, number: int) -> None:
+        # 無い issue は閉じたのと同じ（人間の決定「issue が無ければ閉じたとみなす（推奨）」）。
+        if number in self.world.gone_issues:
+            return
         self.world.issues[number].closed = True
 
 

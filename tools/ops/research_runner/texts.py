@@ -313,15 +313,22 @@ def stall_lines(
     merge_state: str | None,
     asked: int,
     refusal: str | None,
+    not_asked: str | None = None,
 ) -> list[str]:
-    """`MERGE_STALLED` の問いの背景の後に足す行（D33 §3.6）。成績の数値・判定の値は書かない。"""
+    """`MERGE_STALLED` の問いの背景の後に足す行（D33 §3.6）。成績の数値・判定の値は書かない。
+
+    `not_asked` は、merge できると読めても実行器が頼まない理由（開き直された PR・出来事の歴史を
+    読めない。後片付けの PR）。
+    """
     which = (
         "検査が終わらない（待ち・実行中が 90 分。待ちの時計）"
         if clock == CLOCK_WAIT
         else "検査は終わったが merge されない（30 分。終わりの時計）"
     )
     reads = "、".join(f"{name} = {_REQUIRED_WORDS[verdict]}" for name, verdict in required)
-    if mergeable:
+    if mergeable and not_asked:
+        readable = f"読めた（実行器は merge を頼まない: {not_asked}）"
+    elif mergeable:
         readable = "読めた（実行器は merge を頼んだ）"
     else:
         problems = [name for name, verdict in required if verdict is not RequiredCheck.READY]

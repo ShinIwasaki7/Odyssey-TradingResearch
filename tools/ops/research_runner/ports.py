@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Protocol
 
 from tools.ops.hypothesis_cards.generate import PreregChecks
-from tools.ops.hypothesis_cards.repo import RepoView
+from tools.ops.hypothesis_cards.repo import RepoView, ToolFailure
 from tools.ops.hypothesis_cards.screening import Verification
 
 __all__ = [
@@ -34,6 +34,7 @@ __all__ = [
     "Git",
     "GitHub",
     "IdeatorOutput",
+    "IssueGone",
     "MainCheckout",
     "PrState",
     "PrepareFailed",
@@ -168,10 +169,20 @@ class GitHub(Protocol):
     def comment(self, number: int, body: str) -> None: ...
 
     def comments(self, number: int) -> tuple[Comment, ...]:
-        """issue のコメント（書かれた順）。"""
+        """issue のコメント（書かれた順）。GitHub がその issue は無い（消された・移された）と
+        答えたら `IssueGone`、ほかの読めない失敗は `ToolFailure`。"""
         ...
 
-    def close_issue(self, number: int) -> None: ...
+    def close_issue(self, number: int) -> None:
+        """issue を閉じる。GitHub がその issue は無いと答えたときは、閉じたのと同じに扱う
+        （人間の決定「issue が無ければ閉じたとみなす（推奨）」）。"""
+        ...
+
+
+class IssueGone(ToolFailure):
+    """GitHub がその issue は無い（消された・移された）と答えた（後片付けの PR。止まりの issue
+    なら、実行器は同じ問いを新しい issue で出し直す。人間の決定「新しい issue で問い直す
+    （推奨）」）。"""
 
 
 # --- git ------------------------------------------------------------------------------
