@@ -1,0 +1,6 @@
+{
+  "go": "realism verbatim 第65節（2026-12-02）",
+  "schema": "odyssey.swap_discrepancy.bis_fetch_attempt.v1",
+  "sent_at_utc": "2026-12-02T00:35:06.871616Z",
+  "url": "https://stats.bis.org/api/v2/data/dataflow/BIS/WS_CBPOL/1.0/D.AU+CH+GB+JP+US+XM?startPeriod=2017-01-01&endPeriod=2023-12-31&format=csv"
+}

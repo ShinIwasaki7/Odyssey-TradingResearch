@@ -1,0 +1,70 @@
+{
+  "check": {
+    "failures": {},
+    "missing_value_rows": {
+      "AUDJPY": 253,
+      "AUDUSD": 142,
+      "EURJPY": 195,
+      "EURUSD": 85,
+      "GBPJPY": 212,
+      "GBPUSD": 145,
+      "USDCHF": 106,
+      "USDJPY": 162
+    },
+    "rows_on_non_trading_days": {
+      "AUDJPY": 0,
+      "AUDUSD": 0,
+      "EURJPY": 1,
+      "EURUSD": 1,
+      "GBPJPY": 0,
+      "GBPUSD": 0,
+      "USDCHF": 1,
+      "USDJPY": 5
+    },
+    "rows_used": 13252,
+    "symbols_without_values": [],
+    "thousands_separator_rows": {
+      "EURJPY": 1,
+      "GBPJPY": 12,
+      "USDJPY": 7
+    },
+    "trading_days_without_value": {
+      "AUDJPY": 250,
+      "AUDUSD": 139,
+      "EURJPY": 193,
+      "EURUSD": 83,
+      "GBPJPY": 209,
+      "GBPUSD": 142,
+      "USDCHF": 104,
+      "USDJPY": 164
+    }
+  },
+  "digest": "b9cd8a1869941f1475ddcc6f71e1864d8671fcc3f6b54efd911753b875ea3183",
+  "fetch_date": "2026-12-02",
+  "identity": {
+    "config": {
+      "id": "swap_discrepancy",
+      "sha256": "08324a82883339660bd8f11d76039427090f9960a918b16a8e326c541bd76c41",
+      "version": 1
+    },
+    "fetch_record_sha256": "f5d77c194e1547a9505c26dc9248e0cada37a889c183e9320e9b373aace517a1",
+    "raw_sha256": [
+      "83ba7ead24ac47c073301f822fa19fd3a3e110bb797bd446ec231ceec5094c2a",
+      "55f52d2444d1835b3ff935a827be10b1a76400918fc5734584d7132ada23fb49",
+      "37ed7fe05cdaa2f415a3fd11d468eccbae9ec24589721b27794f4de74a02571f",
+      "6b20cb750b5cb099a55153704af3ddac98cc67969cf7b8f5e58b58495ffc4c9e",
+      "e6eadfeb072fcf223306a3d630a0f25d5e9eec93d132c9c755bc58a13367e93a",
+      "2812f294209c7eae6a9d622f11ab00f78a675686c81e20578ab898324bcb0581",
+      "4a9e280d90e576d554e73a5737fefa4b99b2a1b87f07414dbb4ac4a45f932045"
+    ],
+    "schema": "odyssey.swap_discrepancy.input.v1",
+    "source": "tfx",
+    "table_sha256": "063d062aa5a3cb59fb0d6f75113fec74f28f4f93eb5a553db6b675e173d69257"
+  },
+  "schema": "odyssey.swap_discrepancy.input.v1",
+  "table": {
+    "file": "table.csv",
+    "rows": 13252,
+    "sha256": "063d062aa5a3cb59fb0d6f75113fec74f28f4f93eb5a553db6b675e173d69257"
+  }
+}
