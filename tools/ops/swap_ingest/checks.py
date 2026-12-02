@@ -12,17 +12,19 @@
 
 from __future__ import annotations
 
-import re
 from collections import defaultdict
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
-from datetime import UTC, date, datetime, timedelta
+from datetime import date
 from decimal import Decimal, localcontext
 
 from odyssey_fx.common.money import kernel_context
-from odyssey_fx.common.time import Interval, UtcTime
-from odyssey_fx.evaluation.domain.metrics import trading_day_ends
-from odyssey_fx.marketdata.domain.calendar import TradingCalendar
+from odyssey_fx.marketdata.domain.swap_checks import (
+    DECIMAL_TEXT,
+    PairSide,
+    build_day_rows,
+    trading_dates,
+)
 from odyssey_fx.marketdata.domain.swap_table import (
     RESEARCH_PART_END,
     SEALED_NOT_INGESTED,
@@ -47,9 +49,9 @@ __all__ = [
     "trading_dates",
 ]
 
-_DECIMAL_TEXT = re.compile(r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)")
-
-PairSide = tuple[str, str]
+#: 検査 1 の十進数の書式（`odyssey_fx.marketdata.domain.swap_checks` へ移した。封印の部分の取り込み
+#: と同じ関数を使う。D29 §3.9.4）。
+_DECIMAL_TEXT = DECIMAL_TEXT
 
 
 @dataclass(frozen=True, slots=True)
@@ -91,21 +93,6 @@ def decimal_median(values: list[Decimal]) -> Decimal:
         return ordered[mid]
     with localcontext(kernel_context()):
         return (ordered[mid - 1] + ordered[mid]) / 2
-
-
-def trading_dates(calendar: TradingCalendar, first: date, last: date) -> tuple[date, ...]:
-    """`first`〜`last`（両端を含む）の取引日の終わりの日付（ニューヨークの暦）。
-
-    `trading_day_ends`（D07 §5.5。週末と取引日単位の休場は数えない）と同じ数え方（D29 仮置き 2【決
-    定】）。
-    """
-    start = UtcTime(datetime(first.year, first.month, first.day, tzinfo=UTC) - timedelta(days=1))
-    end = UtcTime(datetime(last.year, last.month, last.day, tzinfo=UTC) + timedelta(days=2))
-    ends = trading_day_ends(calendar, Interval(start, end))
-    if ends is None:
-        raise ValueError("calendar has no single trading-day boundary")
-    days = sorted({e.value.astimezone(calendar.tz).date() for e in ends})
-    return tuple(d for d in days if first <= d <= last)
 
 
 def _iso(d: date | None) -> str | None:
@@ -348,40 +335,21 @@ def _run_checks(
     unused_keys = [(d, base) for (d, base) in used if d not in day_set]
     unused_dates = sorted({d.isoformat() for (d, _) in unused_keys})
 
-    # --- 表の行と、検査 4・6・7・9 ---
-    rows: list[TableRow] = []
-    c4: dict[PairSide, list[str]] = defaultdict(list)
-    c6: dict[PairSide, list[str]] = defaultdict(list)
-    c7: dict[PairSide, list[str]] = defaultdict(list)
-    c9: dict[str, list[str]] = defaultdict(list)
-    abs_values: dict[PairSide, list[Decimal]] = defaultdict(list)
+    # --- 表の行と、検査 4・6・7・9（封印の部分の取り込みと同じ関数。D29 §3.9.4） ---
     limits = rules.abs_limits
-    zero = Decimal(0)
-    for d in days:
-        for base in rules.symbols:
-            pair = used.get((d, base))
-            if pair is None:
-                for side in SIDES:
-                    c4[(base, side)].append(d.isoformat())
-                    rows.append(TableRow(d, base, side, zero, True))
-                continue
-            if pair[0] > 0 and pair[1] > 0:
-                c9[base].append(d.isoformat())
-            for side, value in zip(SIDES, pair, strict=True):
-                if value.is_zero():
-                    c6[(base, side)].append(d.isoformat())
-                    rows.append(TableRow(d, base, side, zero, True))
-                    continue
-                abs_values[(base, side)].append(abs(value))
-                if limits is not None and abs(value) > limits[base]:
-                    c7[(base, side)].append(d.isoformat())
-                rows.append(TableRow(d, base, side, value, d <= rules.assumed_period_end))
+    built = build_day_rows(
+        days, rules.symbols, used, limits=limits, assumed_until=rules.assumed_period_end
+    )
+    rows = list(built.rows)
+    c4 = built.check4
+    c6 = built.check6
+    c7 = built.check7
+    c9 = built.check9
+    abs_values = built.abs_values
 
-    def dated(source: Mapping[PairSide, list[str]]) -> tuple[DatedCount, ...]:
+    def dated(source: Mapping[PairSide, tuple[str, ...]]) -> tuple[DatedCount, ...]:
         return tuple(
-            DatedCount(
-                base, side, len(source.get((base, side), [])), tuple(source.get((base, side), []))
-            )
+            DatedCount(base, side, len(source.get((base, side), ())), source.get((base, side), ()))
             for base in rules.symbols
             for side in SIDES
         )
@@ -479,7 +447,7 @@ def _run_checks(
         check8_status="BAND_UNSET" if band is None else "EVALUATED",
         check8=tuple(verdicts),
         check9=tuple(
-            DatedCount(base, None, len(c9.get(base, [])), tuple(c9.get(base, [])))
+            DatedCount(base, None, len(c9.get(base, ())), c9.get(base, ()))
             for base in rules.symbols
         ),
     )

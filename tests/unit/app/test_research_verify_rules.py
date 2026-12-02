@@ -92,7 +92,8 @@ def test_the_whole_definition_directory_loads_with_the_research_definition() -> 
     """
     definitions = load_quality_check_definitions(ROOT / QUALITY_CHECKS_DIRECTORY)
     assert RESEARCH_VERIFY_TOOL in {definition.tool for definition in definitions}
-    assert len(definitions) == 3
+    # 封印の 2 つ・研究期間の 1 つ・スワップの CSV の封印の部分の受入れの 1 つ（D29 §3.9.4）。
+    assert len(definitions) == 4
 
 
 # --- 確認済みハッシュの一覧の読込（D03 §17.3 の 4） ---------------------------------------------

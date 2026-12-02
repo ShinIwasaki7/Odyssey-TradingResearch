@@ -53,6 +53,7 @@ __all__ = [
     "RefillStoreInconsistent",
     "RefillValidationFailed",
     "SealedBoundaryBar",
+    "SealedSwapStop",
     "SnapshotAlreadyExists",
     "SnapshotNotApproved",
     "TimeLabelCorrectionFailed",
@@ -80,6 +81,15 @@ class SealedBoundaryBar(MarketDataValueError):
 
     取得の範囲とカレンダーから現れないはずの足なので、研究期間の snapshot の受入れでも封印の
     取り込みの受入れでも構造エラーで止める（PR #109 の仮置き S2b-7。どちらも何も書かない）。
+    """
+
+
+class SealedSwapStop(MarketDataError):
+    """スワップの値の封印の部分（2024-01-01 以後）の取り込みを止めた（D29 §3.9.6、仮置き 155）。
+
+    文には検査の番号・合否・種別・識別子・置き場だけを書き、封印の行の値・日付・行番号・形（数字を 9
+    に置き換えた文字列）を書かない。値を含みうる他の例外の文は、封印の部分を読んだ後では出さずに、
+    この例外（種類と処理の名前だけ）に置き換える（`app.swap_sealed`）。
     """
 
 

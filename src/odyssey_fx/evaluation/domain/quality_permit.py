@@ -18,6 +18,14 @@
 内側、種類が確認の読み取り、対象が原ファイル、出力が件数・ハッシュ・合否の部分集合に限る。封印の
 定義の規則は変えない。原ファイルの置き場の根は区分で決まる（`QualityCheckDefinition.raw_root`）。
 
+**スワップの CSV の封印の部分の定義**（ADR-0036 第4項の 2026-12-02 の注記、D29 §3.9.4・仮置き
+156【決定】）: データ源 `oanda_tokyo_swap_csv`（OANDA 東京サーバーの公開のスワップの CSV を人間が
+ブラウザで保存したもの）の定義も置ける。区分は 2 つの封印の区分の中だけ、種類は受入れだけ、期間は
+2024-01-01T00:00Z から、対象は原ファイル（置き場 `data/raw/oanda_swap/<取得日>/<ファイル>`。通貨ご
+との階層は無く、1 本が 8 通貨を含むので対象の銘柄は書かない。SHA-256 が必須）、時間足は持たない、
+出力は件数・ハッシュ・合否・時刻（日付の範囲）だけ（区間は出さない）。MT5 の 1 分足の定義の規則は
+変えない。
+
 **要求**（`QualityCheckRequest`）: 実行しようとする道具の名前と版・設定のダイジェスト・要求する
 区分と期間・対象。関所は要求が承認済みの定義と一致することを確かめてから許可を出す。
 """
@@ -40,6 +48,7 @@ from odyssey_fx.marketdata.domain.quality_access import (
     RESEARCH_QUALITY_CLASSES,
     RESEARCH_VERIFY_OUTPUT_KINDS,
     SEALED_INTAKE_OUTPUT_KINDS,
+    SWAP_SEALED_OUTPUT_KINDS,
     AccessPeriod,
     PartitionTarget,
     QualityCheckKind,
@@ -56,6 +65,8 @@ __all__ = [
     "SEALED_INTAKE_DATASOURCE",
     "SEALED_INTAKE_SYMBOLS",
     "SEALED_RAW_ROOT",
+    "SWAP_SEALED_DATASOURCE",
+    "SWAP_SEALED_RAW_ROOT",
     "QualityCheckDefinition",
     "QualityCheckRequest",
     "QualityPermitRefusal",
@@ -65,6 +76,10 @@ __all__ = [
 
 #: 許可の定義が覆ってよいデータ源（OANDA MT5 API の 1 分足の列対応の宣言。ADR-0037 第1項の 2）。
 SEALED_INTAKE_DATASOURCE: Final = "oanda_mt5_m1"
+
+#: スワップの CSV の封印の部分の受入れのデータ源（ADR-0036 第4項の 2026-12-02 の注記、D29 §3.9.4・
+#: 仮置き 156【決定】。ADR-0046 の承認で改定文の許す範囲に入った）。
+SWAP_SEALED_DATASOURCE: Final = "oanda_tokyo_swap_csv"
 
 #: 改定文が取得と取り込みを許す 8 通貨（ADR-0037 第1項の 2 の 1）。許可の定義の銘柄はこの中に限る。
 SEALED_INTAKE_SYMBOLS: Final = frozenset(
@@ -76,6 +91,10 @@ SEALED_INTAKE_SYMBOLS: Final = frozenset(
 #: PR #109 の仮置き S2b-6）。品質確認の許可が覆う原ファイルはこの下に限る（旧データの CSV
 #: `data/raw/market/` などを許可の対象にしない。ADR-0036 第4項）。
 SEALED_RAW_ROOT: Final = ("data", "raw", "oanda_mt5_sealed")
+
+#: スワップの CSV の原ファイルの置き場（`data/raw/oanda_swap/<取得日>/<ファイル>`。通貨ごとの階層は
+#: 無い。D29 §3.2・§3.9.4）。スワップの定義が覆う原ファイルはこの下に限る。
+SWAP_SEALED_RAW_ROOT: Final = ("data", "raw", "oanda_swap")
 
 #: 研究履歴の区分の期間 `[2016-01-01T00:00Z, 2024-01-01T00:00Z)`（D03 §3.8）。研究期間の定義の
 #: 期間はこの内側に限る（ADR-0040 第1項の 1）。
@@ -135,11 +154,13 @@ class QualityCheckDefinition:
         if not isinstance(self.tool, ToolRef):
             raise EvaluationError("QualityCheckDefinition.tool must be a ToolRef")
         _require_hex64(self.config_digest, "QualityCheckDefinition.config_digest")
-        if self.datasource != SEALED_INTAKE_DATASOURCE:
+        if self.datasource not in (SEALED_INTAKE_DATASOURCE, SWAP_SEALED_DATASOURCE):
             raise EvaluationError(
                 f"a quality-check permit may only cover the OANDA MT5 one-minute data"
-                f" ({SEALED_INTAKE_DATASOURCE}), got {self.datasource!r} (ADR-0036 第4項、"
-                " ADR-0037 第1項の 2。旧データの CSV の 2024 年以降は対象にしない)"
+                f" ({SEALED_INTAKE_DATASOURCE}) or the sealed part of the swap CSV"
+                f" ({SWAP_SEALED_DATASOURCE}), got {self.datasource!r} (ADR-0036 第4項と同項の"
+                " 2026-12-02 の注記、ADR-0037 第1項の 2。旧データの CSV の 2024 年以降は対象に"
+                "しない)"
             )
         if not isinstance(self.check_kind, QualityCheckKind):
             raise EvaluationError("QualityCheckDefinition.check_kind must be a QualityCheckKind")
@@ -154,6 +175,8 @@ class QualityCheckDefinition:
             raise EvaluationError("QualityCheckDefinition.period must be an AccessPeriod")
         if not isinstance(self.target_kind, QualityTargetKind):
             raise EvaluationError("QualityCheckDefinition.target_kind must be a QualityTargetKind")
+        if self.is_swap:
+            self._require_swap_scope()
         if self.is_research:
             self._require_research_scope()
         else:
@@ -172,11 +195,15 @@ class QualityCheckDefinition:
                 f"a quality-check permit may only cover the 8 currencies of the revised"
                 f" constraint, got {outside_symbols} (ADR-0037 第1項の 2 の 1)"
             )
-        if (
-            not isinstance(self.timeframes, frozenset)
-            or not self.timeframes
-            or not all(isinstance(item, str) and item for item in self.timeframes)
+        if not isinstance(self.timeframes, frozenset) or not all(
+            isinstance(item, str) and item for item in self.timeframes
         ):
+            raise EvaluationError("QualityCheckDefinition.timeframes must be a frozenset of str")
+        if self.is_swap and self.timeframes:
+            raise EvaluationError(
+                "a quality-check permit on the swap CSV has no timeframes (D29 仮置き 156)"
+            )
+        if not self.is_swap and not self.timeframes:
             raise EvaluationError("QualityCheckDefinition.timeframes must be a non-empty frozenset")
         if (
             not isinstance(self.output_kinds, frozenset)
@@ -184,9 +211,19 @@ class QualityCheckDefinition:
             or not all(isinstance(item, QualityOutputKind) for item in self.output_kinds)
         ):
             raise EvaluationError("QualityCheckDefinition.output_kinds must be a non-empty set")
-        allowed = RESEARCH_VERIFY_OUTPUT_KINDS if self.is_research else SEALED_INTAKE_OUTPUT_KINDS
+        if self.is_research:
+            allowed = RESEARCH_VERIFY_OUTPUT_KINDS
+        elif self.is_swap:
+            allowed = SWAP_SEALED_OUTPUT_KINDS
+        else:
+            allowed = SEALED_INTAKE_OUTPUT_KINDS
         extra = sorted(kind.value for kind in self.output_kinds if kind not in allowed)
         if extra:
+            if self.is_swap:
+                raise EvaluationError(
+                    "the acceptance of the sealed part of the swap CSV may only output counts,"
+                    f" hashes, pass/fail and times (date ranges), got {extra} (D29 仮置き 156)"
+                )
             if self.is_research:
                 raise EvaluationError(
                     "the verification read of the research raw files may only output counts,"
@@ -205,8 +242,15 @@ class QualityCheckDefinition:
         return self.classes == RESEARCH_QUALITY_CLASSES
 
     @property
+    def is_swap(self) -> bool:
+        """スワップの CSV の封印の部分の定義（データ源が `oanda_tokyo_swap_csv`）か。"""
+        return self.datasource == SWAP_SEALED_DATASOURCE
+
+    @property
     def raw_root(self) -> tuple[str, ...]:
-        """原ファイルの置き場の根（区分で決まる。ADR-0040 第2項の 2）。"""
+        """原ファイルの置き場の根（区分とデータ源で決まる。ADR-0040 第2項の 2、D29 §3.9.4）。"""
+        if self.is_swap:
+            return SWAP_SEALED_RAW_ROOT
         return RESEARCH_RAW_ROOT if self.is_research else SEALED_RAW_ROOT
 
     def _require_research_scope(self) -> None:
@@ -247,6 +291,24 @@ class QualityCheckDefinition:
             raise EvaluationError(
                 f"the period of a quality-check permit starts at {SEALED_RESEARCH_UNTIL} or"
                 f" later, got {self.period.start} (ADR-0037 第2項の 1)"
+            )
+
+    def _require_swap_scope(self) -> None:
+        """スワップの CSV の封印の部分の定義の規則（D29 §3.9.4・仮置き 156【決定】）。
+
+        区分が研究履歴だけの定義と、対象が原ファイルでない定義をここで拒む。区分（2 つの封印の区分の
+        中だけ）・種類（受入れだけ）・期間（2024-01-01T00:00Z から）は、続けて封印の定義の規則
+        （`_require_sealed_scope`）で確かめる。
+        """
+        if self.is_research:
+            raise EvaluationError(
+                "a quality-check permit on the swap CSV covers the two sealed classes only"
+                " (D29 仮置き 156)"
+            )
+        if self.target_kind is not QualityTargetKind.RAW_FILE:
+            raise EvaluationError(
+                "a quality-check permit on the swap CSV only covers raw files (RAW_FILE), got"
+                f" {self.target_kind.value} (D29 仮置き 156)"
             )
 
 

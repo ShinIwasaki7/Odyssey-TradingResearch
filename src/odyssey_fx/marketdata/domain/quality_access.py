@@ -48,6 +48,7 @@ __all__ = [
     "RESEARCH_QUALITY_CLASSES",
     "RESEARCH_VERIFY_OUTPUT_KINDS",
     "SEALED_INTAKE_OUTPUT_KINDS",
+    "SWAP_SEALED_OUTPUT_KINDS",
     "VIOLABLE_CONDITIONS",
     "AccessPeriod",
     "PartitionTarget",
@@ -116,6 +117,18 @@ SEALED_INTAKE_OUTPUT_KINDS: Final = frozenset(
         QualityOutputKind.INTERVALS,
         QualityOutputKind.HASHES,
         QualityOutputKind.PASS_FAIL,
+    }
+)
+
+
+#: スワップの CSV の封印の部分の受入れが出してよいもの（件数・ハッシュ・合否・時刻（日付の範囲）
+#: だけ。区間は出さない。D29 §3.9.4・仮置き 156【決定】、ADR-0036 第4項の 2026-12-02 の注記）。
+SWAP_SEALED_OUTPUT_KINDS: Final = frozenset(
+    {
+        QualityOutputKind.COUNTS,
+        QualityOutputKind.HASHES,
+        QualityOutputKind.PASS_FAIL,
+        QualityOutputKind.TIMES,
     }
 )
 

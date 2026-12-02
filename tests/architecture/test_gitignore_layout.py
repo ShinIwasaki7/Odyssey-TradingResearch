@@ -63,6 +63,11 @@ IGNORED_PATHS = [
     f"data/swap_tables/{'e' * 64}/check_report.html",
     f"data/swap_tables/_failed/{'e' * 64}/{'f' * 64}/check_report.json",
     f"data/swap_tables/_measure/{'e' * 64}/{'f' * 64}/measure.html",
+    # スワップの値の版の封印の部分（通貨ペア × 区分 × 取引週）と組み立ての途中の置き場（D29 仮置き
+    # 152・162【決定】）。`data/swap_tables/*/*` の規則で版管理の外。
+    f"data/swap_tables/{'e' * 64}/sealed/USDJPY/HOLDOUT_SINCE_2024/20240101T0000Z.csv",
+    f"data/swap_tables/{'e' * 64}/sealed/AUDUSD/FORWARD_HOLDOUT/20261101T2200Z.csv",
+    f"data/swap_tables/.staging-{'e' * 64}-1/sealed/USDJPY/HOLDOUT_SINCE_2024/20240101T0000Z.csv",
     # スワップのズレの測定の正規化した入力の表・人間が見る結果のページ・組み立ての途中の置き場
     # （D29 仮置き 72、D29-18 (a)）。版管理しない。BIS・くりっく 365 の原ファイルも版管理しない。
     f"data/swap_discrepancy/inputs/bis/{'e' * 64}/table.csv",

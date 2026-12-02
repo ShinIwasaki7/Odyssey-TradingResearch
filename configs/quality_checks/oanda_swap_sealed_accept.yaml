@@ -1,0 +1,26 @@
+# 品質確認の許可の定義（ADR-0036 第4項と同項の 2026-12-02 の注記。人間が PR の merge で承認する。D29 §3.9.4・
+# 仮置き 156【決定】。実装 PR 2b-1）。
+#
+# 道具: スワップの値の封印の部分（2024-01-01 以後の行）の受入れ（odyssey-fx swap accept-sealed）。人間がブラウザで
+# 保存した OANDA 東京サーバーのスワップの CSV（data/raw/oanda_swap/<取得日>/Tokyo-mt4-and-mt5swaps.csv。取得の記録
+# の写しのハッシュと一致するものだけ）を 1 本読み、承認済みの値の版に封印の部分を足した後継の版（確定・未承認）を書く。
+# 2024 年以降について許す品質確認は受入れの検査だけ（ADR-0037 第9項）で、出力は件数・ハッシュ・合否・時刻（日付の
+# 範囲）だけ（区間は出さない。ADR-0046 第2項の 2、D29 §3.9.6）。
+#
+# - ファイル名（拡張子を除く）は道具の名前と同じ。1 つの道具に承認済みの版は 1 つ。
+# - datasource は MT5 の 1 分足（oanda_mt5_m1）と別のデータ源 oanda_tokyo_swap_csv。原ファイルは 1 本が 8 通貨を
+#   含み、通貨ごとの階層を持たないので、symbols は覆う 8 通貨を書き、timeframes は空（時間足を持たない）。
+# - config_digest は固定したファイル（取り込みの規則 configs/swap/oanda_tokyo_v1.yaml・カレンダー fx_ny17_oanda
+#   版 2 configs/calendars/fx_ny17_oanda_v2.yaml・窓の設定 configs/acquisition/oanda_mt5_m1_sealed_window.yaml）の
+#   置き場と SHA-256 の正規化 JSON の SHA-256（odyssey_fx.app.swap_sealed.swap_sealed_config_digest）。どれか 1 バイト
+#   でも変われば関所は許可を出さない（定義を直して人間が承認し直す）。単体テストで今のファイルと照合する。
+
+schema_version: 1
+tool: {name: oanda_swap_sealed_accept, version: "1"}
+config_digest: ccee300990efefc773924c7838df87535807f72c319d6e8cd1301c154465584c
+datasource: oanda_tokyo_swap_csv
+check_kind: ACCEPTANCE
+classes: [HOLDOUT_SINCE_2024, FORWARD_HOLDOUT]
+period: {start: "2024-01-01T00:00:00Z", end: null}
+targets: {kind: RAW_FILE, symbols: [USDJPY, USDCHF, AUDJPY, EURUSD, EURJPY, GBPJPY, GBPUSD, AUDUSD], timeframes: []}
+output_kinds: [COUNTS, HASHES, PASS_FAIL, TIMES]
