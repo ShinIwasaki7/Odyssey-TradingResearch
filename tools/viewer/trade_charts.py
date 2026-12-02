@@ -71,6 +71,10 @@ Entry・Exit を矢印で示す。金額は出さない。
   足の名前の訳。カードの `rule` の漢数字を直す処理（仮置き 34）は、`rule` を写さなくなったので
   D30 実装 PR 5 で外した）。
 
+研究の画面へ戻るリンク（D30 実装 PR 2）: ページの上と下に、研究の画面（既定の置き場
+`<runs-root>/runs/viewer/index.html`）のその版の「結果」へ戻るリンクを置く。研究の画面に
+埋め込まれて開いたときも画面全体を移す（`target="_top"`）。
+
 見た目（D30 v0.6 §5.4 の 10。人間の 3 回目の感想）: ローソク足を最も濃く不透明に塗り、指標の
 線は薄い色・細い線・低めの不透明度にして色相と線の種類で見分ける。重ね順は 指標の線 →
 ローソク足 → 損切り・利確 → 矢印と印。明るい配色と暗い配色で同じ考え方にする。
@@ -82,6 +86,7 @@ import argparse
 import hashlib
 import html
 import json
+import os
 import re
 import sys
 from bisect import bisect_right
@@ -92,6 +97,7 @@ from decimal import Decimal, InvalidOperation, localcontext
 from fractions import Fraction
 from pathlib import Path
 from typing import Any, Protocol
+from urllib.parse import quote
 
 import polars as pl
 import yaml
@@ -1029,6 +1035,16 @@ def card_rule(manifest: Mapping[str, Any], repo_root: Path, experiment: str) -> 
     )
 
 
+#: 研究の画面の既定の置き場（`<runs-root>` からの相対。`research_viewer` の既定の出力と同じ）。
+VIEWER_PAGE = Path("runs") / "viewer" / "index.html"
+
+
+def viewer_href(runs_root: Path, target: Path, experiment: str, version: int) -> str:
+    """図のページ `target` から、研究の画面のその版の「結果」への相対のリンク。"""
+    relative = Path(os.path.relpath(runs_root / VIEWER_PAGE, target.parent)).as_posix()
+    return f"{relative}#{quote(experiment, safe='')}/{version}/results"
+
+
 def _write(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="utf-8")
@@ -1058,9 +1074,13 @@ def build(
     if selection is None:
         raise ChartInputError(f"最後の fold（fold {last}）の選定記録がまだ無い")
     title = f"{experiment} 版 {version}"
+    back = viewer_href(runs_root, target, experiment, version)
     if selection.selected_trial_index is None:
         # ほかの fold・試行で代えない（D30 の仮置き 31）。
-        _write(target, render_empty(title, "最後の fold で選ばれた試行が無いので図が無い。"))
+        _write(
+            target,
+            render_empty(title, "最後の fold で選ばれた試行が無いので図が無い。", back_href=back),
+        )
         return Result(EXIT_OK, f"トレードの図を書き出した: {target.resolve()}（場面 0 件）", target)
     trial = selection.selected_trial_index
     try:
@@ -1178,6 +1198,7 @@ def build(
         data=data,
         not_drawn=indicators.not_drawn,
         missing={kind for kind in ("WIN", "LOSS")} - {kind for kind, _ in chosen},
+        back_href=back,
     )
     _write(target, page)
     return Result(
@@ -1767,6 +1788,7 @@ def render_page(
     data: LineData,
     not_drawn: Sequence[str],
     missing: set[str],
+    back_href: str | None = None,
 ) -> str:
     intro = (
         f"<p>標準の組・最後の fold（fold {fold}）で選ばれた試行 {trial} の、選定区間の run"
@@ -1778,12 +1800,23 @@ def render_page(
         body.append(f"<p class='missing'>{_esc(_missing_text(missing))}</p>")
     for scene in scenes:
         body.append(_scene_html(bars, scene, lines, data, timeframe))
-    return _PAGE.replace("__TITLE__", _esc(title)).replace("__BODY__", "".join(body))
+    return _page(title, "".join(body), back_href)
 
 
-def render_empty(title: str, sentence: str) -> str:
-    return _PAGE.replace("__TITLE__", _esc(title)).replace(
-        "__BODY__", f"<p class='missing'>{_esc(sentence)}</p>"
+def render_empty(title: str, sentence: str, back_href: str | None = None) -> str:
+    return _page(title, f"<p class='missing'>{_esc(sentence)}</p>", back_href)
+
+
+def _page(title: str, body: str, back_href: str | None) -> str:
+    """ページの全体。`back_href` があれば、上と下に研究の画面へ戻るリンクを置く。"""
+    back = (
+        ""
+        if back_href is None
+        else f"<nav class='back'><a href='{_esc(back_href)}' target='_top'>"
+        "← 研究の画面へ戻る</a></nav>"
+    )
+    return (
+        _PAGE.replace("__TITLE__", _esc(title)).replace("__BACK__", back).replace("__BODY__", body)
     )
 
 
@@ -1918,11 +1951,15 @@ svg .arrowhead { fill: var(--mark); } svg .arrowhead.signal { fill: var(--signal
 table.kv { border-collapse: collapse; font-size: 13px; margin-top: 8px; }
 table.kv th, table.kv td { border: 1px solid var(--line); padding: 4px 9px; text-align: left; }
 table.kv th { background: var(--code); white-space: nowrap; }
+nav.back { margin: 0 0 12px; font-size: 13px; }
+nav.back a { color: var(--muted); }
 </style>
 </head>
 <body>
+__BACK__
 <h1>トレードの図 — __TITLE__</h1>
 __BODY__
+__BACK__
 </body>
 </html>
 """
