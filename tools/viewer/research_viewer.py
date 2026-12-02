@@ -70,6 +70,11 @@
   作った名前でない実験にはリンク行を出さない。
 - **「版の比較」**は変えない（D30 の仮置き 42）。前の版からの変更の要点は「戦略」と同じ HTML を
   使い、このタブでは戦略宣言の差分を開いて出す。
+- **判定の節で出さない注記**（D30-15、D30 §13.3。2026-12-02 夜の人間の指示）: 報告の最初の節
+  （今の報告では「1. 判定」）の箇条のうち、注記 5 つ（実運用の利益を示さない旨・独立した確認では
+  ない旨・選び直しの手続きの結果である旨・方針上の最低件数の意味・最終検証に進める条件の行）を
+  画面に出さない（`HIDDEN_VERDICT_NOTES`）。`report.md` には残る。「結果」と「版の比較」の両方に
+  効く。
 """
 
 from __future__ import annotations
@@ -251,8 +256,56 @@ def _max_memory(time_log: str | None) -> int | None:
 _HIDDEN_PREAMBLE_PREFIX = "<p>保存済みの成果物"
 
 
+#: 「結果」の判定の節（報告の最初の節）に出さない注記の箇条の書き出し（2026-12-02 夜の人間の指示
+#: 「判定における下記記述は不要なので削除してください」。D30-15、D30 §13.3）。`report.md` と
+#: その書き手（`search_report.py`）は変えない（D09・D13 が「レポートに出す」と決めた文で、実行器の
+#: 関門も読む）。画面に写すときだけ出さない。書き出しは書き手の定数の先頭と同じ字句で、数（4.8 年
+#: など）と、満たす・満たさないで変わる部分の手前で切る。書き手の字句が変わったら試験が落ちる
+#: （`tests/unit/test_research_viewer.py` と `tests/integration/app/test_search_report.py`）。
+HIDDEN_VERDICT_NOTES: tuple[str, ...] = (
+    # 判定の直後の定型の注記（用途が共通基準の判定のときの文。`_FIXED_NOTES[STANDARD]`）。
+    # 用途が機構の確認のときの文（「この判定は仕組みの動作を確かめたもので…」）は出す。
+    "この判定は研究履歴の中の検証区間で共通基準を満たしたかどうかを示すもので",
+    # 系譜の先行の実行が既に見た検証区間を含むときの注記（`_NOT_INDEPENDENT_NOTE`）。
+    # 系譜を照合できないときの 1 行（「台帳のこの実行の開始の行と照合できないので…」）は出す。
+    "この判定の検証区間は、系譜の先行の実行が既に見た区間を含む",
+    # 全体の結果は選び直しの手続きの結果である旨（`_PROCEDURE_NOTE`。年数の手前で切る）。
+    "全体の結果は fold ごとに選び直す手続きの結果で",
+    # 方針上の最低件数の意味（`_MINIMUM_NOTE`）。
+    "方針上の最低件数は「この件数より少ない結果は研究候補として扱わない」",
+    # 最終検証に進める条件の行（`_final_validation_line`。満たす・満たさない・理由のすべての形）。
+    "最終検証に進める条件（",
+)
+
+
+def without_hidden_notes(markdown: str) -> str:
+    """報告の最初の節（`## ` の 1 つ目）から、`HIDDEN_VERDICT_NOTES` で始まる最上位の箇条を除く。
+
+    除いた箇条の続きの行（字下げした行・入れ子の箇条）も一緒に除く。ほかの節・ほかの箇条・段落・
+    表は変えない。箇条が 0 個になっても、形が思ったものと違っても落とさない（当てはまらなければ
+    そのまま返す）。
+    """
+    out: list[str] = []
+    sections = 0
+    hiding = False
+    for line in markdown.splitlines():
+        if line.startswith("## "):
+            sections += 1
+            hiding = False
+        elif sections == 1 and line.startswith("- "):
+            hiding = line[2:].startswith(HIDDEN_VERDICT_NOTES)
+            if hiding:
+                continue
+        elif hiding and line.startswith(" ") and line.strip():
+            continue
+        else:
+            hiding = False
+        out.append(line)
+    return "\n".join(out)
+
+
 def _report(text: str) -> Document:
-    document = convert(text)
+    document = convert(without_hidden_notes(text))
     document.preamble = "\n".join(
         block
         for block in document.preamble.split("\n")
