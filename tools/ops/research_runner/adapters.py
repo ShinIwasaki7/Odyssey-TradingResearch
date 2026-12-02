@@ -252,6 +252,30 @@ _PENDING_CONCLUSIONS: Final = frozenset({"", "PENDING", "EXPECTED"})
 # 走らせ直さない結論（合格 3 種と、後の実行に置き換えられた取り消し）。`gh run list` の結論は
 # 小文字なので大文字にそろえて比べる。
 _NOT_RERUN_CONCLUSIONS: Final = _PASSED_CONCLUSIONS | {"CANCELLED"}
+# GitHub がその実行の走らせ直しをはっきり拒んだときの `gh run rerun` の標準エラーの形。`gh` は
+# 再実行の API が HTTP 403 を返したときだけ `run <番号> cannot be rerun; <GitHub の文>` を返し、
+# ほかの失敗（接続の失敗・時間切れ・5xx・ほかの 4xx）は `failed to rerun: ...`、実行の読みの失敗は
+# `failed to get run: ...` になる（cli/cli v2.92.0 の `pkg/cmd/run/rerun/rerun.go` の `rerunRun`）。
+# GitHub の REST の文書は 201 しか挙げておらず、どの結論・状態で 403 を返すかは未確認。
+_RERUN_REFUSED: Final = "run {number} cannot be rerun; "
+# 403 でも利用の上限（rate limit）は一時の失敗なので、拒否と読まない（道具の失敗にする）。
+_RERUN_TRANSIENT_403: Final = ("rate limit",)
+
+
+def rerun_refused(number: int, completed: subprocess.CompletedProcess[bytes]) -> bool:
+    """`gh run rerun <number>` の失敗が、GitHub のはっきりした拒否か（拒否なら無視してよい）。
+
+    終了コードが 0 でなく、標準エラーのどれかの行が「`run <number> cannot be rerun; `」で始まり、
+    利用の上限の文を含まないときだけ拒否。判定できない失敗はすべて拒否でない（道具の失敗の側）。
+    """
+    if completed.returncode == 0:
+        return False
+    prefix = _RERUN_REFUSED.format(number=number)
+    for line in completed.stderr.decode("utf-8", "replace").splitlines():
+        text = line.strip()
+        if text.startswith(prefix):
+            return not any(word in text.lower() for word in _RERUN_TRANSIENT_403)
+    return False
 
 
 def _conclusion_and_status(item: Mapping[str, Any]) -> tuple[str, str]:
@@ -491,9 +515,12 @@ class GhGitHub:
         置き換えられた実行）でもなく、空（まだ終わっていない）でもない実行すべて（`failure` に
         加え、`timed_out`・`startup_failure`・`action_required`・`stale` など名前を挙げていない
         結論も。2026-12-02 の人間の決定の (b)）。GitHub の再実行がどの結論を受け付けるかは公式の
-        文書に書かれていない（未確認）ので、対象から外す結論は決めず、走らせ直しの拒否は道具の
-        失敗にしない（拒否されても次の歩の読みで決まる。2 回目の落ちは今までどおり `CI_FAILED`）。
-        直近の実行の一覧が読めないときは、今までどおり道具の失敗。
+        文書に書かれていない（未確認）ので、対象から外す結論は決めない。GitHub がはっきり拒んだ
+        走らせ直し（`rerun_refused`）だけは道具の失敗にせず、次の実行へ進む（次の歩の読みで
+        決まる。2 回目の落ちは今までどおり `CI_FAILED`）。接続の失敗・時間切れ・サーバー側の
+        失敗・`gh` が無いなど、拒否と判定できない失敗は、直す前と同じく道具の失敗
+        （人間の決定「副作用を直してから merge（推奨）」。2026-12-02）。直近の実行の一覧が読め
+        ないときも今までどおり道具の失敗。
         """
         branch = json.loads(self._gh("pr", "view", str(number), "--json", "headRefName"))[
             "headRefName"
@@ -507,7 +534,10 @@ class GhGitHub:
             conclusion = str(item.get("conclusion") or "").upper()
             if conclusion in _PENDING_CONCLUSIONS or conclusion in _NOT_RERUN_CONCLUSIONS:
                 continue
-            _run(["gh", "run", "rerun", str(item["databaseId"]), "--failed"], cwd=self.repo)
+            number = int(item["databaseId"])
+            completed = _run(["gh", "run", "rerun", str(number), "--failed"], cwd=self.repo)
+            if not rerun_refused(number, completed):
+                _ok(completed, "gh run rerun")
 
     def close_pr(self, number: int) -> None:
         self._gh("pr", "close", str(number))
