@@ -1,0 +1,294 @@
+{
+  "attribution": "出典: 東京金融取引所（くりっく 365）のヒストリカルデータ（https://www.tfx.co.jp/historical/fx/）",
+  "columns": [
+    "商品名",
+    "商品タイプ",
+    "取引日",
+    "スワップポイント"
+  ],
+  "config": {
+    "id": "swap_discrepancy",
+    "sha256": "08324a82883339660bd8f11d76039427090f9960a918b16a8e326c541bd76c41",
+    "version": 1
+  },
+  "fetch_date": "2026-12-02",
+  "files": [
+    {
+      "encoding": "cp932",
+      "file_mtime_utc": "2026-12-01T23:57:54.556086Z",
+      "first_date": "2017-01-03",
+      "last_date": "2017-12-29",
+      "listed_pairs": [
+        "USD/JPY",
+        "EUR/JPY",
+        "GBP/JPY",
+        "AUD/JPY"
+      ],
+      "original_file_name": "fx_result (1).csv",
+      "raw_copy": {
+        "bytes": 103388,
+        "path": "/Users/sanchez/Desktop/Odyssey-TradingResearch/data/raw/tfx_click365/2026-12-02/2017.csv",
+        "sha256": "83ba7ead24ac47c073301f822fa19fd3a3e110bb797bd446ec231ceec5094c2a"
+      },
+      "received": {
+        "bytes": 103388,
+        "sha256": "83ba7ead24ac47c073301f822fa19fd3a3e110bb797bd446ec231ceec5094c2a"
+      },
+      "rows": {
+        "dropped_from_2024_01_01": 0,
+        "kept": 2072,
+        "total": 2072
+      },
+      "year": 2017
+    },
+    {
+      "encoding": "cp932",
+      "file_mtime_utc": "2026-12-01T23:58:07.479046Z",
+      "first_date": "2018-01-02",
+      "last_date": "2018-12-31",
+      "listed_pairs": [
+        "USD/JPY",
+        "EUR/JPY",
+        "GBP/JPY",
+        "AUD/JPY"
+      ],
+      "original_file_name": "fx_result (2).csv",
+      "raw_copy": {
+        "bytes": 103880,
+        "path": "/Users/sanchez/Desktop/Odyssey-TradingResearch/data/raw/tfx_click365/2026-12-02/2018.csv",
+        "sha256": "55f52d2444d1835b3ff935a827be10b1a76400918fc5734584d7132ada23fb49"
+      },
+      "received": {
+        "bytes": 103880,
+        "sha256": "55f52d2444d1835b3ff935a827be10b1a76400918fc5734584d7132ada23fb49"
+      },
+      "rows": {
+        "dropped_from_2024_01_01": 0,
+        "kept": 2080,
+        "total": 2080
+      },
+      "year": 2018
+    },
+    {
+      "encoding": "cp932",
+      "file_mtime_utc": "2026-12-01T23:58:15.546728Z",
+      "first_date": "2019-01-02",
+      "last_date": "2019-12-31",
+      "listed_pairs": [
+        "USD/JPY",
+        "EUR/JPY",
+        "GBP/JPY",
+        "AUD/JPY"
+      ],
+      "original_file_name": "fx_result (3).csv",
+      "raw_copy": {
+        "bytes": 103928,
+        "path": "/Users/sanchez/Desktop/Odyssey-TradingResearch/data/raw/tfx_click365/2026-12-02/2019.csv",
+        "sha256": "37ed7fe05cdaa2f415a3fd11d468eccbae9ec24589721b27794f4de74a02571f"
+      },
+      "received": {
+        "bytes": 103928,
+        "sha256": "37ed7fe05cdaa2f415a3fd11d468eccbae9ec24589721b27794f4de74a02571f"
+      },
+      "rows": {
+        "dropped_from_2024_01_01": 0,
+        "kept": 2080,
+        "total": 2080
+      },
+      "year": 2019
+    },
+    {
+      "encoding": "cp932",
+      "file_mtime_utc": "2026-12-01T23:58:23.568649Z",
+      "first_date": "2020-01-02",
+      "last_date": "2020-12-31",
+      "listed_pairs": [
+        "USD/JPY",
+        "EUR/JPY",
+        "GBP/JPY",
+        "AUD/JPY"
+      ],
+      "original_file_name": "fx_result (4).csv",
+      "raw_copy": {
+        "bytes": 104098,
+        "path": "/Users/sanchez/Desktop/Odyssey-TradingResearch/data/raw/tfx_click365/2026-12-02/2020.csv",
+        "sha256": "6b20cb750b5cb099a55153704af3ddac98cc67969cf7b8f5e58b58495ffc4c9e"
+      },
+      "received": {
+        "bytes": 104098,
+        "sha256": "6b20cb750b5cb099a55153704af3ddac98cc67969cf7b8f5e58b58495ffc4c9e"
+      },
+      "rows": {
+        "dropped_from_2024_01_01": 0,
+        "kept": 2088,
+        "total": 2088
+      },
+      "year": 2020
+    },
+    {
+      "encoding": "cp932",
+      "file_mtime_utc": "2026-12-01T23:58:30.435601Z",
+      "first_date": "2021-01-04",
+      "last_date": "2021-12-31",
+      "listed_pairs": [
+        "USD/JPY",
+        "EUR/JPY",
+        "GBP/JPY",
+        "AUD/JPY"
+      ],
+      "original_file_name": "fx_result (5).csv",
+      "raw_copy": {
+        "bytes": 103435,
+        "path": "/Users/sanchez/Desktop/Odyssey-TradingResearch/data/raw/tfx_click365/2026-12-02/2021.csv",
+        "sha256": "e6eadfeb072fcf223306a3d630a0f25d5e9eec93d132c9c755bc58a13367e93a"
+      },
+      "received": {
+        "bytes": 103435,
+        "sha256": "e6eadfeb072fcf223306a3d630a0f25d5e9eec93d132c9c755bc58a13367e93a"
+      },
+      "rows": {
+        "dropped_from_2024_01_01": 0,
+        "kept": 2080,
+        "total": 2080
+      },
+      "year": 2021
+    },
+    {
+      "encoding": "cp932",
+      "file_mtime_utc": "2026-12-01T23:58:36.938025Z",
+      "first_date": "2022-01-03",
+      "last_date": "2022-12-30",
+      "listed_pairs": [
+        "USD/JPY",
+        "EUR/JPY",
+        "GBP/JPY",
+        "AUD/JPY"
+      ],
+      "original_file_name": "fx_result (6).csv",
+      "raw_copy": {
+        "bytes": 103860,
+        "path": "/Users/sanchez/Desktop/Odyssey-TradingResearch/data/raw/tfx_click365/2026-12-02/2022.csv",
+        "sha256": "2812f294209c7eae6a9d622f11ab00f78a675686c81e20578ab898324bcb0581"
+      },
+      "received": {
+        "bytes": 103860,
+        "sha256": "2812f294209c7eae6a9d622f11ab00f78a675686c81e20578ab898324bcb0581"
+      },
+      "rows": {
+        "dropped_from_2024_01_01": 0,
+        "kept": 2080,
+        "total": 2080
+      },
+      "year": 2022
+    },
+    {
+      "encoding": "cp932",
+      "file_mtime_utc": "2026-12-01T23:58:45.386048Z",
+      "first_date": "2023-01-03",
+      "last_date": "2023-12-29",
+      "listed_pairs": [
+        "USD/JPY",
+        "EUR/JPY",
+        "GBP/JPY",
+        "AUD/JPY"
+      ],
+      "original_file_name": "fx_result (7).csv",
+      "raw_copy": {
+        "bytes": 104289,
+        "path": "/Users/sanchez/Desktop/Odyssey-TradingResearch/data/raw/tfx_click365/2026-12-02/2023.csv",
+        "sha256": "4a9e280d90e576d554e73a5737fefa4b99b2a1b87f07414dbb4ac4a45f932045"
+      },
+      "received": {
+        "bytes": 104289,
+        "sha256": "4a9e280d90e576d554e73a5737fefa4b99b2a1b87f07414dbb4ac4a45f932045"
+      },
+      "rows": {
+        "dropped_from_2024_01_01": 0,
+        "kept": 2072,
+        "total": 2072
+      },
+      "year": 2023
+    }
+  ],
+  "out_of_range_rows": false,
+  "products": [
+    {
+      "name": "AUD/JPY",
+      "symbol": "AUDJPY",
+      "type": "Australian Dollar-Japanese Yen"
+    },
+    {
+      "name": "AUD/USD",
+      "symbol": "AUDUSD",
+      "type": "Australian Dollar-U.S. Dollar"
+    },
+    {
+      "name": "EUR/JPY",
+      "symbol": "EURJPY",
+      "type": "Euro-Japanese Yen"
+    },
+    {
+      "name": "EUR/USD",
+      "symbol": "EURUSD",
+      "type": "Euro-U.S. Dollar"
+    },
+    {
+      "name": "GBP/JPY",
+      "symbol": "GBPJPY",
+      "type": "British Pound-Japanese Yen"
+    },
+    {
+      "name": "GBP/USD",
+      "symbol": "GBPUSD",
+      "type": "British Pound-U.S. Dollar"
+    },
+    {
+      "name": "USD/CHF",
+      "symbol": "USDCHF",
+      "type": "U.S. Dollar-Swiss Franc"
+    },
+    {
+      "name": "USD/JPY",
+      "symbol": "USDJPY",
+      "type": "U.S. Dollar-Japanese Yen"
+    }
+  ],
+  "rows_dropped_from_2024_01_01": 0,
+  "rows_on_non_trading_days": {
+    "AUDJPY": 5,
+    "AUDUSD": 5,
+    "EURJPY": 5,
+    "EURUSD": 5,
+    "GBPJPY": 5,
+    "GBPUSD": 5,
+    "USDCHF": 5,
+    "USDJPY": 5
+  },
+  "saved": {
+    "received_at_utc": "2026-12-02T06:26:00.502177Z",
+    "saved_at": {
+      "kind": "HUMAN_DECLARED",
+      "value": "2026-12-02T08:58:00+09:00"
+    },
+    "url": "https://www.tfx.co.jp/historical/fx/",
+    "url_note": "文字列として記録しただけで、道具は接続していない（D29 §6.3.3、控えの第58節）"
+  },
+  "schema": "odyssey.swap_discrepancy.tfx_receive.v1",
+  "source": "tfx",
+  "symbols_without_rows": [],
+  "terms": {
+    "read_on": "2026-12-01",
+    "reading": "「データベースのご利用は無料で自由にご活用いただけます。」。サイト全体の免責事項は「無断で転用・複製することはできません。」。人間がブラウザで保存し、研究に使うだけで再配布しない（D29 §0.1 の控えの第53節・第58節）",
+    "url": "https://www.tfx.co.jp/historical/"
+  },
+  "trading_days_without_row": {
+    "AUDJPY": 2,
+    "AUDUSD": 2,
+    "EURJPY": 2,
+    "EURUSD": 2,
+    "GBPJPY": 2,
+    "GBPUSD": 2,
+    "USDCHF": 2,
+    "USDJPY": 2
+  }
+}

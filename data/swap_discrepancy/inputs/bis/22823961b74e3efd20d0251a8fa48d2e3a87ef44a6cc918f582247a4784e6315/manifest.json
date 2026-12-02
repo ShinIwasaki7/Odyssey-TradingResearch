@@ -1,0 +1,63 @@
+{
+  "check": {
+    "areas_without_values": [],
+    "calendar_days_without_value": {
+      "AU": 786,
+      "CH": 731,
+      "GB": 793,
+      "JP": 684,
+      "US": 0,
+      "XM": 0
+    },
+    "columns": [
+      "FREQ",
+      "REF_AREA",
+      "UNIT_MEASURE",
+      "UNIT_MULT",
+      "TIME_FORMAT",
+      "COMPILATION",
+      "DECIMALS",
+      "SOURCE_REF",
+      "SUPP_INFO_BREAKS",
+      "TITLE",
+      "TIME_PERIOD",
+      "OBS_VALUE",
+      "OBS_STATUS",
+      "OBS_CONF",
+      "OBS_PRE_BREAK"
+    ],
+    "failures": {},
+    "missing_columns": [],
+    "missing_value_rows": {
+      "GB": 62
+    },
+    "rows_used": 12342,
+    "unit": {
+      "checked": true,
+      "column": "UNIT_MEASURE",
+      "expected": "368"
+    }
+  },
+  "digest": "22823961b74e3efd20d0251a8fa48d2e3a87ef44a6cc918f582247a4784e6315",
+  "fetch_date": "2026-12-02",
+  "identity": {
+    "config": {
+      "id": "swap_discrepancy",
+      "sha256": "08324a82883339660bd8f11d76039427090f9960a918b16a8e326c541bd76c41",
+      "version": 1
+    },
+    "fetch_record_sha256": "8e12aa331e07d79c953c85a1c393f0622add946b3619241fc68dd214f9f099b0",
+    "raw_sha256": [
+      "dcfa79a43906c20328156d89709be2f82afdf60f9446fe35e31f20f0c86d15bd"
+    ],
+    "schema": "odyssey.swap_discrepancy.input.v1",
+    "source": "bis",
+    "table_sha256": "ba7d4a2d432cd0df8b4bd11dc8f39d8b1e587b57b6e8dbae644ca310a30fec0a"
+  },
+  "schema": "odyssey.swap_discrepancy.input.v1",
+  "table": {
+    "file": "table.csv",
+    "rows": 12342,
+    "sha256": "ba7d4a2d432cd0df8b4bd11dc8f39d8b1e587b57b6e8dbae644ca310a30fec0a"
+  }
+}

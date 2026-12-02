@@ -1,0 +1,47 @@
+{
+  "files": {
+    "report.html": "c4e6e61ef45cc13d23d9116cb25fd0579e27b177fd928793ceb61148ff8e1c66",
+    "report.json": "50572c480d9b3569ada2c96e3364775a3c09e739ee6386917e8ff5cf5958c9bb"
+  },
+  "identity": {
+    "bis_input": "22823961b74e3efd20d0251a8fa48d2e3a87ef44a6cc918f582247a4784e6315",
+    "calendar": {
+      "id": "fx_ny17_oanda",
+      "version": 1
+    },
+    "config": {
+      "id": "swap_discrepancy",
+      "sha256": "08324a82883339660bd8f11d76039427090f9960a918b16a8e326c541bd76c41",
+      "version": 1
+    },
+    "price_snapshots": {
+      "AUDJPY": "dc411b9ec1054b073d0c610d74bad27a6801d85c9b46f76ff0a0ac705dc36843",
+      "AUDUSD": "07362e2223e99b24030b61433c0cc6a78c1a34cbbe9708e1cc04adb744bfe75d",
+      "EURJPY": "db6cf465bcfd40ff250bdd70c254fbde3dd3c1c42d538f4b731456f21fc0380d",
+      "EURUSD": "4e6eb8d40df023685b6b0739bd202d132c97997de68e8d55f0b4114c89bb917b",
+      "GBPJPY": "455d1d38f924f2711aea51eebea7d5d8d24708505e64c7085c7b099333fa5188",
+      "GBPUSD": "b9ca3a2142bf7c498c5b0b1fb803c0c44df6938dad76a11bd6203e9667437f6e",
+      "USDCHF": "1139abd01c3d1f1d4c564e5f123e4a979b42b8ed8ae1fc8b15b0d27752472298",
+      "USDJPY": "ecaaf53fcdedbc1977184b390c36e2714c658829341eed3ec5d71588d3bfc622"
+    },
+    "schema": "odyssey.swap_discrepancy.measure.v1",
+    "swap_table": {
+      "id": "1b799bbccba6c7ed66a050017ae713e6d4e55b6263ca6c31978cda22a1d427cb",
+      "research_part_digest": "c1f88149606e4f17f74ef3b3644e7ac81cdf0315ce6cd83dfa7f66889126319e"
+    },
+    "tfx_input": "b9cd8a1869941f1475ddcc6f71e1864d8671fcc3f6b54efd911753b875ea3183"
+  },
+  "inputs": {
+    "bis": {
+      "table_rows": 12342
+    },
+    "price_days": 9872,
+    "tfx": {
+      "table_rows": 13252
+    }
+  },
+  "measure_id": "c2c45383c0202f9f5bc09427c723e141eb7e9971e9422654852fa8c2e81ad5a5",
+  "measured_trading_day_ends": 1235,
+  "public_value_missing": 0,
+  "schema": "odyssey.swap_discrepancy.measure.v1"
+}

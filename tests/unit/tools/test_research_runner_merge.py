@@ -128,7 +128,7 @@ def test_no_request_while_the_required_checks_cannot_be_read_as_mergeable(
     assert rig.world.merge_calls == []
     assert pull.state is PrState.OPEN
     assert _phase(rig) == "C2"
-    assert _reasons(rig) == set()  # 止まり（PR 2 の範囲）はまだ無い
+    assert _reasons(rig) == set()  # 30 分の前なので止まり（MERGE_STALLED）はまだ無い
 
 
 def _check_run(name: str, started: str, conclusion: str) -> dict[str, str]:

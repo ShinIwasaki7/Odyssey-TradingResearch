@@ -16,13 +16,17 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Final
 
+from tools.ops.research_runner.ports import RequiredCheck
 from tools.ops.research_runner.reasons import Option, shown_identifier
 from tools.ops.runner_ci.routine import FIXED_SENTENCE, Kind
 
 __all__ = [
     "Answer",
+    "CLOCK_END",
+    "CLOCK_WAIT",
     "NOTICE_LABEL",
     "NOTICE_TITLE",
+    "PR_KIND_NAMES",
     "PullText",
     "STOP_LABEL",
     "WEEKLY_LABEL",
@@ -39,6 +43,8 @@ __all__ = [
     "question_body",
     "question_title",
     "report_pull",
+    "stall_lines",
+    "stall_question",
     "weekly_body",
 ]
 
@@ -256,6 +262,80 @@ def question_body(
         "止まったまま司令塔・設計役の作業になる）。"
     )
     return "\n".join(lines) + "\n"
+
+
+#: 「合格なのに merge されない」の時計（D33 の仮置き 4・14）: 終わりの時計（決定 3）と待ちの時計
+#: （決定 10）。
+CLOCK_END: Final = "end"
+CLOCK_WAIT: Final = "wait"
+
+#: 実行器が merge を頼む PR の種類の名前（D33 第3.9節の表の行の名前。`MERGE_STALLED` の問い）。
+PR_KIND_NAMES: Final = {
+    "prereg": "事前登録",
+    "report": "一巡の報告",
+    "done": "終わり・棄却",
+    "final": "最終検証の台帳",
+    "exec": "実行記録",
+    "cards": "発想役のカード",
+}
+
+_REQUIRED_WORDS: Final = {
+    RequiredCheck.READY: "合格",
+    RequiredCheck.PENDING: "まだ（待ち・実行中）",
+    RequiredCheck.MISSING: "まだ（一覧に無い）",
+    RequiredCheck.FAILED: "落ち",
+    RequiredCheck.STALE_FAILURE: "合格（同じ名前の取り消し以外の古い落ちが残る）",
+}
+
+
+def stall_question(*, clock: str, number: int, minutes: int) -> str:
+    """`MERGE_STALLED` の【何を決めるか】（止まった時計で分ける。D33 §3.6）。"""
+    if clock == CLOCK_WAIT:
+        return (
+            f"必須の検査が待ち・実行中のまま {minutes} 分終わらず、PR #{number} が merge されて"
+            "いない。止めたまま原因を調べるか"
+        )
+    return (
+        f"検査は終わって落ちと読めていないのに、PR #{number} が {minutes} 分 merge されていない。"
+        "止めたまま原因を調べるか"
+    )
+
+
+def stall_lines(
+    *,
+    clock: str,
+    number: int,
+    kind: str,
+    head: str | None,
+    required: Sequence[tuple[str, RequiredCheck]],
+    mergeable: bool,
+    auto_merge: bool,
+    merge_state: str | None,
+    asked: int,
+    refusal: str | None,
+) -> list[str]:
+    """`MERGE_STALLED` の問いの背景の後に足す行（D33 §3.6）。成績の数値・判定の値は書かない。"""
+    which = (
+        "検査が終わらない（待ち・実行中が 90 分。待ちの時計）"
+        if clock == CLOCK_WAIT
+        else "検査は終わったが merge されない（30 分。終わりの時計）"
+    )
+    reads = "、".join(f"{name} = {_REQUIRED_WORDS[verdict]}" for name, verdict in required)
+    if mergeable:
+        readable = "読めた（実行器は merge を頼んだ）"
+    else:
+        problems = [name for name, verdict in required if verdict is not RequiredCheck.READY]
+        readable = f"読めない（{'、'.join(problems) or '必須の検査の読みが無い'}）"
+    return [
+        f"止まった時計: {which}",
+        f"PR: #{number}（{PR_KIND_NAMES.get(kind, kind)}）・head {(head or '不明')[:7]}",
+        f"必須の検査の読み: {reads or '無い'}",
+        f"merge できると読めたか: {readable}",
+        f"自動 merge の指定: {'あり（実行器は指定しない）' if auto_merge else 'なし'}",
+        f"GitHub の merge の可否の表示（mergeStateStatus）: {merge_state or '読めない'}",
+        f"実行器が merge を頼んだ回数: {asked}"
+        + (f"・最後の拒否の文の最初の 1 行: {refusal}" if refusal else ""),
+    ]
 
 
 def notice_line(*, pr: int, commit: str, at: str, why: str) -> str:

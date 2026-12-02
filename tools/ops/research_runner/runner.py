@@ -14,7 +14,9 @@
 5. カードごとに今の段を進める（表 2-1）。実行記録の定型 PR（枝 `runner/exec`）を進める。
    待ちの枠の定型 PR は、必須の検査がいまの head で merge できると読めた歩で実行器が merge を
    頼み（自動 merge は使わない）、入った後に main の規則の評価の記録で迂回でなかったことを確かめる
-   （D33 の決定 1・2・6・11〜13。`_request_merge`・`_merge_checks`）。
+   （D33 の決定 1・2・6・11〜13。`_request_merge`・`_merge_checks`）。開いたまま merge されない
+   PR は、2 つの時計（終わり 30 分・待ち 90 分）で止まりに入れ、issue で問う（D33 の決定 3〜5・
+   9・10。`_watch_merge`・`_merge_stalled`）。
 6. 空き（スロット）を、起動待ち（C3）→ 審査の予約 → 最終検証の予約 → 再現の予約 の順に渡す
    （起動の前の確かめ。D25 §4.4・§4.5）。
 7. 取り出し（D25 §3.6）、発想役（§3.7）、週の要約（§7）。取り出しと発想役の起動は、口ごとの
@@ -120,6 +122,7 @@ from tools.ops.research_runner.ports import (
     PrState,
     PullStatus,
     ReportOutput,
+    RequiredCheck,
     RunIdsUnreadable,
     System,
     VerdictOutput,
@@ -132,6 +135,10 @@ from tools.ops.research_runner.ports import (
 )
 from tools.ops.research_runner.reasons import (
     BOUNDARY_QUESTION,
+    STALL_CLOSE_CARDS,
+    STALL_END_CARD,
+    STALL_REDO_DONE,
+    STALL_TWO,
     Action,
     Scope,
     options_for,
@@ -160,8 +167,11 @@ from tools.ops.research_runner.state import (
     write_json,
 )
 from tools.ops.research_runner.texts import (
+    CLOCK_END,
+    CLOCK_WAIT,
     NOTICE_LABEL,
     NOTICE_TITLE,
+    PR_KIND_NAMES,
     STOP_LABEL,
     WEEKLY_LABEL,
     WEEKLY_TITLE,
@@ -178,6 +188,8 @@ from tools.ops.research_runner.texts import (
     question_body,
     question_title,
     report_pull,
+    stall_lines,
+    stall_question,
     weekly_body,
 )
 
@@ -206,6 +218,12 @@ FIX_DEFER: Final = timedelta(days=1)
 FOUR_WEEKS: Final = timedelta(days=28)
 #: merge の後、規則の評価の記録を探し続ける長さ（D33 の仮置き 6・決定 11）。
 MERGE_CHECK_WAIT: Final = timedelta(hours=1)
+#: 終わりの時計の上限: 必須の検査が終わって落ちでないと初めて読んでから（D33 の決定 3「30 分
+#: （推奨）」、仮置き 4）。
+STALL_END_AFTER: Final = timedelta(minutes=30)
+#: 待ちの時計の上限: 必須の検査に待ち・実行中があると初めて読んでから（D33 の決定 10「90 分で
+#: 同じ止まりに入れる（推奨）」、仮置き 14）。
+STALL_WAIT_AFTER: Final = timedelta(minutes=90)
 #: 実行器が merge を頼む PR の枝の頭（定型 PR。ADR-0043・方針文書 §2。D33 §3.2 の 2）。
 RUNNER_BRANCH: Final = "runner/"
 #: 実行器が merge を頼むカードの待ちの枠の種類（`card.pr` の `kind`。D33 §3.2 の 1）。
@@ -394,6 +412,7 @@ class Runner:
                     self.store.save_card(card)
                 self.store.save_global(ctx.state)
         state.last_step_at = format_time(now)
+        self._prune_closed_seen(ctx)
         for card in ctx.cards.values():
             self.store.save_card(card)
         self.store.save_global(state)
@@ -478,7 +497,11 @@ class Runner:
             if number not in state.closed_seen_prs:
                 state.closed_seen_prs.append(number)
             state.merge_requests.pop(str(number), None)
+            # 閉じられた PR は「合格なのに merge されない」の並びから外す（D33 §3.9 の (B)）。
+            self._unstall(ctx, number, merged=False)
         elif status.state is PrState.MERGED:
+            # merge された PR も並びから外し、空になれば止まりを外す（仮置き 9）。
+            self._unstall(ctx, number, merged=True)
             asked = state.merge_requests.pop(str(number), None)
             # 受けられた頼みか、頼んでいる途中に実行器が止まった頼み（結果を記録できなかった）の
             # merge だけを確かめる。拒まれた後の人間の手の merge は確かめない（仮置き 7）。
@@ -564,6 +587,327 @@ class Runner:
         record["accepted"] = status.head
         return self._pr_status(ctx, number)
 
+    # --- 合格なのに merge されない止まり（D33 の決定 3・4・5・9・10） ----------------------------
+
+    def _slots(self, ctx: _Context) -> list[dict[str, Any]]:
+        """実行器が merge を待つ枠（カードの `card.pr`、全体の `exec_pr`・`cards_pr`）。"""
+        slots = [card.pr for card in ctx.cards.values() if card.pr is not None]
+        slots += [pull for pull in (ctx.state.exec_pr, ctx.state.cards_pr) if pull is not None]
+        return slots
+
+    def _prune_closed_seen(self, ctx: _Context) -> None:
+        """閉じられたのを見た番号は、待ちの枠にある PR の分だけ残す（増え続けない。PR #266 の設計
+        適合レビューの軽い指摘 3）。枠に無い PR には merge を頼まないので覚えておく必要が無く、
+        枠に戻った（同じ枝の開いた PR を使い直した）ときは、頼む直前の出来事の歴史の読み
+        （`was_closed`）が閉じたことを見つける（決定 12）。"""
+        live = {int(pull["number"]) for pull in self._slots(ctx)}
+        ctx.state.closed_seen_prs = [n for n in ctx.state.closed_seen_prs if n in live]
+
+    def _close_pr(self, ctx: _Context, number: int) -> None:
+        """実行器が PR を閉じる（閉じた番号を覚え、止まりの並びから外す。D33 §3.9 の (B)）。"""
+        self.ports.github.close_pr(number)
+        state = ctx.state
+        state.merge_requests.pop(str(number), None)
+        if number not in state.closed_seen_prs:
+            state.closed_seen_prs.append(number)
+        self._unstall(ctx, number, merged=False)
+
+    def _global_variant(self, ctx: _Context, numbers: Sequence[int]) -> str:
+        """全体の止まりの答えの組: 並びに発想役のカードの PR があれば答え 3 は「閉じる」、実行記録
+        の PR だけなら答えは 2 つ（D33 の決定 9、第3.7節）。"""
+        pull = ctx.state.cards_pr
+        if pull is not None and int(pull["number"]) in numbers:
+            return STALL_CLOSE_CARDS
+        return STALL_TWO
+
+    def _comment_stall(self, ctx: _Context, item: OpenReason | None, text: str) -> bool:
+        """止まりの issue に書く（書けたら `True`）。書けなくても止まり・並びは変えない（書けない
+        ことで実行器の状態の動きを止めない。次の 1 歩の確かめは `_settle_stalls` が行う）。"""
+        if item is None or item.issue is None:
+            return False
+        try:
+            self.ports.github.comment(item.issue, text)
+        except ToolFailure as exc:
+            ctx.notes.append(f"止まりの issue #{item.issue} に書けない: {exc}")
+            return False
+        return True
+
+    def _unstall(self, ctx: _Context, number: int, *, merged: bool) -> None:
+        """PR が merge された・閉じられたのを見た: その番号をすべての `MERGE_STALLED` の並びから
+        外し、並びが空になればその止まりを外して issue に書いて閉じる（D33 の仮置き 9・12、
+        第3.9節の (B)）。全体の並びが残り、答え 3 の出し方が変わる（発想役のカードの PR が外れた）
+        ときは、新しい issue で問い直す（試験 15）。"""
+        event = f"原因の PR #{number} が{'merge された' if merged else '閉じられた'}"
+        state = ctx.state
+        if number in state.merge_stalled_prs:
+            state.merge_stalled_prs.remove(number)
+            item = state.find_reason("MERGE_STALLED")
+            left = state.merge_stalled_prs
+            if left and item is not None and item.variant == self._global_variant(ctx, left):
+                listed = "、".join(f"#{n}" for n in left)
+                self._comment_stall(ctx, item, f"{event}。残る原因の PR: {listed}（止まりは残る）")
+        for card in ctx.cards.values():
+            causes = [int(n) for n in card.checks.get("merge_stalled_prs", [])]
+            if number not in causes:
+                continue
+            causes.remove(number)
+            if causes:
+                card.checks["merge_stalled_prs"] = causes
+                item = card.find_reason("MERGE_STALLED")
+                self._comment_stall(ctx, item, f"{event}。止まりは残る")
+            else:
+                card.checks.pop("merge_stalled_prs", None)
+        self._settle_stalls(ctx, event)
+
+    def _settle_stalls(self, ctx: _Context, why: str = "原因の PR の並びが変わった") -> None:
+        """`MERGE_STALLED` の理由と並びを合わせる: 並びが空なら理由を外して issue に書いて閉じ、
+        全体の答えの組が並びと合わなければ新しい issue で問い直す（`_unstall` の後と、毎歩の自動の
+        確かめ。途中で issue の操作に失敗しても次の 1 歩で合わせ直す）。"""
+        state = ctx.state
+        try:
+            item = state.find_reason("MERGE_STALLED")
+            if item is not None and not state.merge_stalled_prs:
+                self._comment_stall(ctx, item, f"{why}。原因の PR が残っていないので外した。")
+                self._release_global(ctx, "MERGE_STALLED")
+            elif item is not None:
+                variant = self._global_variant(ctx, state.merge_stalled_prs)
+                if variant != item.variant:
+                    self._reask_global_stall(ctx, item, variant, why)
+            for card in ctx.cards.values():
+                item = card.find_reason("MERGE_STALLED")
+                if item is not None and not card.checks.get("merge_stalled_prs"):
+                    card.checks.pop("merge_stalled_prs", None)
+                    self._comment_stall(ctx, item, f"{why}。原因の PR が残っていないので外した。")
+                    self._release_card(ctx, card, "MERGE_STALLED")
+        except ToolFailure as exc:
+            # issue を閉じる・作るのに失敗: 理由は残っている（閉じてから外す）ので、次の 1 歩の
+            # 自動の確かめでやり直す（道具の失敗に数えない。PR #273 の Codex 1 巡目の指摘）。
+            ctx.notes.append(f"止まりの issue を合わせられない（次の 1 歩でやり直す）: {exc}")
+
+    def _reask_global_stall(self, ctx: _Context, item: OpenReason, variant: str, why: str) -> None:
+        """全体の止まりを、残る原因の PR について新しい issue で問い直す（答えの組が変わった。
+        新しい issue を作ってから古い issue を閉じる。作れなければ古い問いのまま次の 1 歩で
+        やり直す）。"""
+        left = "、".join(f"#{n}" for n in ctx.state.merge_stalled_prs)
+        question = (
+            f"合格なのに merge されない止まりが続いている（残る原因の PR: {left}）。"
+            "止めたまま原因を調べるか"
+        )
+        appendix = [f"問い直しの理由: {why}。前の問い: issue #{item.issue}"]
+        issue = self._ask(
+            ctx,
+            "MERGE_STALLED",
+            None,
+            question,
+            question=question,
+            appendix=appendix,
+            variant=variant,
+        )
+        old = item.issue
+        item.issue, item.variant, item.seen_comment, item.answer = issue, variant, None, None
+        if old is not None:
+            self._comment_stall(
+                ctx,
+                OpenReason("MERGE_STALLED", old),
+                f"{why}。残る原因の PR を #{issue} で問い直す。",
+            )
+            try:
+                self.ports.github.close_issue(old)
+            except ToolFailure as exc:
+                ctx.notes.append(f"前の止まりの issue #{old} を閉じられない: {exc}")
+
+    def _watch_merge(
+        self,
+        ctx: _Context,
+        slot: dict[str, Any],
+        number: int,
+        status: PullStatus,
+        *,
+        kind: str,
+        card: CardState | None,
+    ) -> None:
+        """「合格なのに merge されない」の 2 つの時計を進め、上限に達したら止まりに入れる（D33 の
+        決定 3・10、仮置き 4・11・14）。呼ぶのは merge を頼む枠の PR だけ（第3.2節の列挙。merge
+        を頼むのと同じ PR に当てる）。
+
+        - 時計は必須の検査 2 つの読みだけで決める: どれかが待ち・実行中なら**待ちの時計**（90 分）、
+          どれかのいちばん新しい実行が落ちなら時計を持たない（既存の `CI_FAILED` の経路）、ほか
+          （合格・一覧に無い・古い落ちが残る）は**終わりの時計**（30 分。merge できると読めなく
+          ても進む）。同時に 1 つだけ進み、読みが移ると移った先を 0 から始める。head が変わると
+          消す（仮置き 14）。
+        - 終わりの時計で止まるのは、その歩で merge できると読めるなら、実行器がこの時計の間に
+          merge を頼んでから 1 歩以上経ったときだけ（仮置き 11）。
+        - 止まる直前に出来事の歴史を読み、閉じられたことがある PR（開き直された PR）には止まりを
+          当てない（決定 12。merge も頼まない）。
+        - 止まりの間に落ちに変わったら、issue に 1 回だけ書く（止まりはそのまま。仮置き 9）。
+        """
+        state = ctx.state
+        if (
+            status.state is not PrState.OPEN
+            or not (status.branch or "").startswith(RUNNER_BRANCH)
+            or number in state.closed_seen_prs
+        ):
+            slot.pop("merge_watch", None)
+            return
+        verdicts = [verdict for _, verdict in status.required]
+        clock: str | None = CLOCK_END
+        if RequiredCheck.PENDING in verdicts:
+            clock = CLOCK_WAIT
+        elif RequiredCheck.FAILED in verdicts:
+            clock = None
+        watch = dict(slot.get("merge_watch") or {})
+        same_head = watch.get("head") == status.head
+        noted = same_head and bool(watch.get("fail_noted"))
+        if not same_head or watch.get("clock") != clock:
+            watch = {"head": status.head, "clock": clock}
+            if clock is not None:
+                watch["since"] = format_time(ctx.now)
+        if (clock is None or status.checks is Checks.FAIL) and not noted:
+            noted = self._note_stalled_failure(ctx, number, card)
+        if noted:
+            watch["fail_noted"] = True
+        slot["merge_watch"] = watch
+        if clock is None:
+            return
+        record = state.merge_requests.get(str(number)) or {}
+        if record.get("at") == format_time(ctx.now) and record.get("head") == status.head:
+            watch.setdefault("asked", format_time(ctx.now))
+        if watch.get("stalled"):
+            return
+        since = parse_time(str(watch["since"]))
+        limit = STALL_WAIT_AFTER if clock == CLOCK_WAIT else STALL_END_AFTER
+        if ctx.now - since < limit:
+            return
+        if clock == CLOCK_END and status.mergeable:
+            asked = watch.get("asked")
+            if asked is None or parse_time(str(asked)) >= ctx.now:
+                return  # 頼んでから 1 歩は待つ（眠りの後の最初の歩で、頼む前に止まらない）
+        try:
+            reopened = self.ports.github.was_closed(number)
+        except ToolFailure as exc:
+            ctx.notes.append(f"PR #{number} の歴史を読めない（止まりの判定を次の 1 歩へ）: {exc}")
+            return
+        if reopened:
+            state.closed_seen_prs.append(number)
+            slot.pop("merge_watch", None)
+            ctx.notes.append(f"PR #{number} は閉じられたことがある: 止まりを当てない（決定 12）")
+            return
+        minutes = int((ctx.now - since).total_seconds() // 60)
+        self._merge_stalled(ctx, number, status, clock=clock, minutes=minutes, kind=kind, card=card)
+        watch["stalled"] = True
+
+    def _note_stalled_failure(self, ctx: _Context, number: int, card: CardState | None) -> bool:
+        """止まりの原因の PR が落ちに変わった: その止まりの issue に書く（書いたら `True`）。"""
+        if card is not None:
+            listed = number in [int(n) for n in card.checks.get("merge_stalled_prs", [])]
+            item = card.find_reason("MERGE_STALLED")
+        else:
+            listed = number in ctx.state.merge_stalled_prs
+            item = ctx.state.find_reason("MERGE_STALLED")
+        if not listed:
+            return False
+        return self._comment_stall(
+            ctx, item, f"追記: PR #{number} の検査が落ちに変わった（止まりはそのまま）。"
+        )
+
+    def _merge_stalled(
+        self,
+        ctx: _Context,
+        number: int,
+        status: PullStatus,
+        *,
+        clock: str,
+        minutes: int,
+        kind: str,
+        card: CardState | None,
+    ) -> None:
+        """`MERGE_STALLED` に入れる。範囲は PR の種類で決める（決定 4: カードの PR はそのカード、
+        実行記録・発想役のカードの PR は全体）。原因の PR は範囲ごとの並びに足す（仮置き 12）。
+        同じ範囲の止まりが既にあれば、新しい issue を作らず同じ issue に追記する。失敗の連続の
+        数えには足さない（仮置き 8）。"""
+        record = ctx.state.merge_requests.get(str(number)) or {}
+        question = stall_question(clock=clock, number=number, minutes=minutes)
+        lines = stall_lines(
+            clock=clock,
+            number=number,
+            kind=kind,
+            head=status.head,
+            required=status.required,
+            mergeable=status.mergeable,
+            auto_merge=status.auto_merge,
+            merge_state=status.merge_state,
+            asked=int(record.get("count", 0)),
+            refusal=record.get("refusal"),
+        )
+        detail = f"PR #{number}（{PR_KIND_NAMES.get(kind, kind)}）"
+        if card is not None:
+            causes = [int(n) for n in card.checks.get("merge_stalled_prs", [])]
+            existing = card.find_reason("MERGE_STALLED")
+            if existing is not None:
+                self._comment_stall(ctx, existing, "\n".join([f"追記: {question}", *lines]))
+            else:
+                variant = {"done": STALL_REDO_DONE, "final": STALL_TWO}.get(kind, STALL_END_CARD)
+                self._stop_card(
+                    ctx,
+                    card,
+                    "MERGE_STALLED",
+                    detail,
+                    question=question,
+                    appendix=lines,
+                    variant=variant,
+                )
+            if number not in causes:
+                card.checks["merge_stalled_prs"] = [*causes, number]
+            return
+        state = ctx.state
+        causes = list(state.merge_stalled_prs)
+        after = causes if number in causes else [*causes, number]
+        variant = self._global_variant(ctx, after)
+        existing = state.find_reason("MERGE_STALLED")
+        if existing is not None:
+            text = [f"追記: {question}", *lines]
+            renumber = existing.variant != variant
+            if renumber:
+                # 並びに発想役のカードの PR が加わった: 答えの組を改めて番号を示す（同じ issue）。
+                text.append("答えの番号を次のとおりに改める:")
+                text += [
+                    f"{index}. {option.label} — {option.impact}"
+                    for index, option in enumerate(options_for("MERGE_STALLED", variant=variant), 1)
+                ]
+            # 書けたときだけ答えの組を改める（書けなければ、次の 1 歩の `_settle_stalls` が組の
+            # 食い違いを見つけて新しい issue で問い直す）。
+            if self._comment_stall(ctx, existing, "\n".join(text)) and renumber:
+                existing.variant = variant
+        else:
+            self._stop_global(
+                ctx, "MERGE_STALLED", detail, question=question, appendix=lines, variant=variant
+            )
+        state.merge_stalled_prs = after
+
+    def _retry_merge(self, ctx: _Context, numbers: Sequence[int]) -> None:
+        """答え 2「確かめ直して merge を頼み直す」: 並びの PR の 2 つの時計を消す（次の 1 歩で読み
+        直し、merge できると読めたら頼み直す。止まりは残し、また入らなければ同じ issue に追記
+        する。D33 §3.7 の 2、仮置き 14）。"""
+        targets = {int(n) for n in numbers}
+        for pull in self._slots(ctx):
+            if int(pull["number"]) in targets:
+                pull.pop("merge_watch", None)
+        ctx.notes.append(f"merge を頼み直す: {'、'.join(f'#{n}' for n in sorted(targets))}")
+
+    def _close_stalled_cards_pr(self, ctx: _Context) -> bool:
+        """全体の止まりの答え 3「発想役のカードの PR を閉じる」: 閉じて手放す（カードは待ち行列に
+        入らない。失敗の連続の数え `ci` にも、落ちた PR の並びにも足さない。D33 の仮置き 8）。閉じた
+        番号は並びから外れ、空なら止まりも外れる。実行記録の PR が残れば問い直す（第3.7節）。"""
+        state = ctx.state
+        pull = state.cards_pr
+        if pull is None or int(pull["number"]) not in state.merge_stalled_prs:
+            return False
+        number = int(pull["number"])
+        self._close_pr(ctx, number)
+        state.cards_pr = None
+        ctx.notes.append(f"発想役のカードの PR #{number} を閉じた（止まりの答え 3）")
+        return True
+
     def _stopped(self, ctx: _Context) -> bool:
         return bool(ctx.state.reasons)
 
@@ -593,6 +937,7 @@ class Runner:
         *,
         question: str | None = None,
         appendix: Sequence[str] = (),
+        variant: str | None = None,
     ) -> int:
         row = reason(identifier)
         stage = CardPhase[card.phase].value if card is not None else "全体"
@@ -603,7 +948,9 @@ class Runner:
             stage=stage,
             version=card.version if card is not None else None,
             at=format_time(ctx.now),
-            options=options_for(identifier, version=card.version if card is not None else None),
+            options=options_for(
+                identifier, version=card.version if card is not None else None, variant=variant
+            ),
             appendix=appendix,
         )
         self.events.add(ctx.now, "stop_new", reason=identifier)
@@ -622,13 +969,16 @@ class Runner:
         card: str | None = None,
         appendix: Sequence[str] = (),
         question: str | None = None,
+        variant: str | None = None,
     ) -> None:
         existing = ctx.state.find_reason(identifier)
         if existing is not None:
             return
-        issue = self._ask(ctx, identifier, None, detail, question=question, appendix=appendix)
+        issue = self._ask(
+            ctx, identifier, None, detail, question=question, appendix=appendix, variant=variant
+        )
         ctx.state.reasons.append(
-            OpenReason(identifier, issue, detail, format_time(ctx.now), card=card)
+            OpenReason(identifier, issue, detail, format_time(ctx.now), card=card, variant=variant)
         )
         ctx.notes.append(f"全体の停止: {identifier}")
 
@@ -661,11 +1011,25 @@ class Runner:
         )
         ctx.notes.append("全体の停止: TOOL_FAILURE_GLOBAL（作業役の境目の破れ）")
 
-    def _stop_card(self, ctx: _Context, card: CardState, identifier: str, detail: str = "") -> None:
+    def _stop_card(
+        self,
+        ctx: _Context,
+        card: CardState,
+        identifier: str,
+        detail: str = "",
+        *,
+        question: str | None = None,
+        appendix: Sequence[str] = (),
+        variant: str | None = None,
+    ) -> None:
         """カードの停止（C13。C4・C5 では状態を変えずに理由の集合に足す。T16）。"""
         if card.find_reason(identifier) is None:
-            issue = self._ask(ctx, identifier, card, detail)
-            card.reasons.append(OpenReason(identifier, issue, detail, format_time(ctx.now)))
+            issue = self._ask(
+                ctx, identifier, card, detail, question=question, appendix=appendix, variant=variant
+            )
+            card.reasons.append(
+                OpenReason(identifier, issue, detail, format_time(ctx.now), variant=variant)
+            )
         phase = _phase(card)
         if phase not in {CardPhase.C4, CardPhase.C5, CardPhase.C13}:
             card.return_phase = card.phase
@@ -687,9 +1051,11 @@ class Runner:
         item = ctx.state.find_reason(identifier)
         if item is None:
             return
-        ctx.state.reasons.remove(item)
+        # issue を先に閉じる（閉じられなければ理由を残し、次の 1 歩でやり直す。理由だけ消えて
+        # 状態の移りが途中で止まらないように。PR #273 の Codex 1 巡目の指摘）。
         if item.issue is not None:
             self.ports.github.close_issue(item.issue)
+        ctx.state.reasons.remove(item)
 
     def _release_card(
         self, ctx: _Context, card: CardState, identifier: str, *, to: str | None = None
@@ -698,9 +1064,10 @@ class Runner:
         item = card.find_reason(identifier)
         if item is None:
             return
-        card.reasons.remove(item)
+        # issue を先に閉じる（閉じられなければ理由を残す。理由が消えたのに C13 のまま残らない）。
         if item.issue is not None:
             self.ports.github.close_issue(item.issue)
+        card.reasons.remove(item)
         if to is not None:
             card.resume_to = to
         if not card.reasons and _phase(card) is CardPhase.C13:
@@ -750,7 +1117,7 @@ class Runner:
 
     def _answers(self, ctx: _Context) -> None:
         for item in list(ctx.state.reasons):
-            options = options_for(item.reason)
+            options = options_for(item.reason, variant=item.variant)
             for _, number, at in self._new_answers(item, len(options)):
                 ctx.state.last_human_answer_at = at
                 item.answer = number
@@ -758,7 +1125,7 @@ class Runner:
                     break
         for card in ctx.cards.values():
             for item in list(card.reasons):
-                options = options_for(item.reason, version=card.version)
+                options = options_for(item.reason, version=card.version, variant=item.variant)
                 for _, number, at in self._new_answers(item, len(options)):
                     ctx.state.last_human_answer_at = at
                     item.answer = number
@@ -769,6 +1136,12 @@ class Runner:
         """全体の理由への答え（D25 §4.7 の表）。状態が動いたら `True`。"""
         if action is Action.KEEP:
             return False
+        if action is Action.RETRY_MERGE:
+            # 止まりは残し、並びの PR の時計を消す（D33 §3.7 の 2）。
+            self._retry_merge(ctx, ctx.state.merge_stalled_prs)
+            return True
+        if action is Action.CLOSE_CARDS_PR:
+            return self._close_stalled_cards_pr(ctx)
         if action is Action.RESET_FAILURES:
             # 失敗の連続の数を全部 0 に戻し、落ちた発想役のカードの PR の並びも空にする（D25 §4.7、
             # D32 の仮置き 12）。
@@ -799,6 +1172,9 @@ class Runner:
         identifier = item.reason
         if action is Action.KEEP:
             return False
+        if action is Action.RETRY_MERGE:
+            self._retry_merge(ctx, card.checks.get("merge_stalled_prs", []))
+            return True
         if action in {Action.END_CARD, Action.END_RUN}:
             return self._begin_end(ctx, card, identifier)
         if action is Action.RESUME_RUN:
@@ -815,9 +1191,9 @@ class Runner:
                 run["paused_since"] = None
                 run["limit_seconds"] = active + int(run["estimate_seconds"])
             card.run = run
-            card.reasons.remove(item)
             if item.issue is not None:
                 self.ports.github.close_issue(item.issue)
+            card.reasons.remove(item)
             # 他の理由（遅れて届いた再現の不一致など）は集合に残り、run の終わりの後に
             # 止まる（T16）。
             card.phase = CardPhase.C4.name
@@ -924,6 +1300,7 @@ class Runner:
                 and self._ledger_quiet()
             ):
                 self._release_global(ctx, "LEDGER_CHECK_FAILED")
+        self._read_stalled_orphans(ctx)
         for card in ctx.cards.values():
             self._merge_stopped_card_pr(ctx, card)
             ids = card.reason_ids()
@@ -963,9 +1340,29 @@ class Runner:
         number = int(pull["number"])
         try:
             status = self._pr_status(ctx, number)
-            self._request_merge(ctx, number, status)
+            status = self._request_merge(ctx, number, status)
+            # 止まっているカードの枠の PR にも時計を当てる（CI_FAILED の後に直って合格したが入らない
+            # #210 の型は、合格なのに merge されない止まりも足す。D33 の仮置き 10）。
+            if card.pr is pull:
+                self._watch_merge(ctx, pull, number, status, kind=str(pull["kind"]), card=card)
         except ToolFailure as exc:
             ctx.notes.append(f"{card.card_id}: 止まりの間の PR #{number} を読めない: {exc}")
+
+    def _read_stalled_orphans(self, ctx: _Context) -> None:
+        """止まりの並びにあるが待ちの枠に無い PR（枠を外した後に実行器が止まったなど）も 1 歩ごとに
+        読み、merge・閉じたのを見れば並びから外す（D33 の仮置き 9。枠の PR は各段が読む）。"""
+        live = {int(pull["number"]) for pull in self._slots(ctx)}
+        listed = list(ctx.state.merge_stalled_prs)
+        for card in ctx.cards.values():
+            listed += [int(n) for n in card.checks.get("merge_stalled_prs", [])]
+        for number in dict.fromkeys(listed):
+            if number in live:
+                continue
+            try:
+                self._pr_status(ctx, number)
+            except ToolFailure as exc:
+                ctx.notes.append(f"止まりの原因の PR #{number} を読めない: {exc}")
+        self._settle_stalls(ctx)
 
     def _preconditions_ok(self, ctx: _Context) -> bool:
         if not self.ports.wrapper.contract().ready:
@@ -1169,10 +1566,12 @@ class Runner:
         """待っている PR の様子。CI が落ちたら 1 回だけ走らせ直し、2 回目で停止（T6）。"""
         if card.pr is None:
             return None
-        number = int(card.pr["number"])
+        pull = card.pr
+        number = int(pull["number"])
         status = self._pr_status(ctx, number)
-        if card.pr.get("kind") in _MERGE_KINDS:
+        if pull.get("kind") in _MERGE_KINDS:
             status = self._request_merge(ctx, number, status)
+            self._watch_merge(ctx, pull, number, status, kind=str(pull["kind"]), card=card)
         if status.state is PrState.OPEN and status.checks is Checks.FAIL:
             self._ci_failed(ctx, card, number)
         elif status.state is PrState.CLOSED:
@@ -1293,9 +1692,9 @@ class Runner:
         if _phase(card) is CardPhase.C5:
             item = card.find_reason("RUN_OVER_ESTIMATE")
             if item is not None:
-                card.reasons.remove(item)
                 if item.issue is not None:
                     self.ports.github.close_issue(item.issue)
+                card.reasons.remove(item)
         card.return_phase = CardPhase.C3.name
         card.phase = CardPhase.C13.name
         self._stop_card(ctx, card, "RUN_FAILED", detail)
@@ -2095,9 +2494,9 @@ class Runner:
             # 失わない。答えは読んだものとし、issue は開いたまま）。
             return False
         for item in list(card.reasons):
-            card.reasons.remove(item)
             if item.issue is not None:
                 self.ports.github.close_issue(item.issue)
+            card.reasons.remove(item)
         card.ending = identifier
         card.reservations = []
         self._discard_worker(card)
@@ -2151,7 +2550,7 @@ class Runner:
         if card.pr is not None and card.pr.get("kind") in {"prereg", "report", "done"}:
             status = self._pr_status(ctx, int(card.pr["number"]))
             if status.state is PrState.OPEN:
-                self.ports.github.close_pr(int(card.pr["number"]))
+                self._close_pr(ctx, int(card.pr["number"]))
             card.pr = None
         if source is not None:
             self._open_done_pr(ctx, card, outcome, source=source)
@@ -2437,7 +2836,7 @@ class Runner:
         if status.state is PrState.MERGED:
             return
         if status.state is PrState.OPEN:
-            self.ports.github.close_pr(number)
+            self._close_pr(ctx, number)
         request = self._request_of(pull) or {}
         state.exec_sending = {
             **request,
@@ -2527,13 +2926,15 @@ class Runner:
                 # に扱い、待ち続けない。閉じるのは開いているときだけ。古い PR にもこの PR にも
                 # merge を頼まない（台帳の行は 1 回だけ入る。D33 §3.10 の 1。Codex 3 巡目）。
                 if status.state is PrState.OPEN:
-                    self.ports.github.close_pr(number)
+                    self._close_pr(ctx, number)
                 ctx.notes.append(f"実行記録の PR #{number} の中身は main に入っていた")
                 if card is not None:
                     self._cause_merged(ctx, card, number)
                 status = PullStatus(PrState.MERGED, status.checks, ctx.origin)
             else:
                 status = self._request_merge(ctx, number, status)
+                # 実行記録の PR が入らないと全体が進まない: 止まりは全体（D33 の決定 4）。
+                self._watch_merge(ctx, state.exec_pr, number, status, kind="exec", card=None)
             if status.state is PrState.MERGED:
                 done = state.exec_pr
                 state.exec_pr = None
@@ -3955,11 +4356,14 @@ class Runner:
             # 番号は並びに残し、次の PR を作っても捨てない（D32 の決定 7。後で開き直されて
             # merge されうる）。手放す・数える・並びに足すは同じ保存に入る（2 度は数えない）。
             if status.state is PrState.OPEN:
-                self.ports.github.close_pr(number)
+                self._close_pr(ctx, number)
             ctx.state.cards_pr = None
             if number not in ctx.state.ci_failed_cards_prs:
                 ctx.state.ci_failed_cards_prs.append(number)
             self._count_failure(ctx, FAIL_CI)
+        else:
+            # 開いたまま落ちでない: 時計を当てる（止まりは全体。D33 の決定 4）。
+            self._watch_merge(ctx, pull, number, status, kind="cards", card=None)
 
     def _failed_cards_prs(self, ctx: _Context) -> None:
         """落ちたと数えた発想役のカードの PR のどれかが後で merge されていれば、`ci` を 0 に戻し、
