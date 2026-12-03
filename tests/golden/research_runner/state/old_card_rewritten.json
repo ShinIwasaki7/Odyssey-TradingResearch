@@ -1,0 +1,121 @@
+{
+  "card_id": "a-20261120-artificial-card",
+  "mouth": "ai",
+  "phase": "C13",
+  "taken_at": "2026-11-20T00:00:00Z",
+  "card_sha256": "abababababababababababababababababababababababababababababababab",
+  "symbol": "USDJPY",
+  "experiment": "artificial_experiment",
+  "version": 2,
+  "return_phase": "C6",
+  "reasons": [
+    {
+      "reason": "MERGE_STALLED",
+      "issue": 41,
+      "detail": "合格なのに merge されない（人工）",
+      "opened_at": "2026-11-20T01:02:03Z",
+      "seen_comment": "IC_kwDO0000000001",
+      "answer": 2,
+      "card": "a-20261120-artificial-card",
+      "hold": false,
+      "variant": null
+    },
+    {
+      "reason": "TOOL_FAILURE_GLOBAL",
+      "issue": 42,
+      "detail": "作業役の境目の破れ（人工）",
+      "opened_at": "2026-11-20T02:03:04Z",
+      "seen_comment": "IC_kwDO0000000002",
+      "answer": 1,
+      "card": null,
+      "hold": false,
+      "variant": null
+    }
+  ],
+  "retries": {
+    "TOOL_FAILURE": 1,
+    "CI_FAILED:12": 1
+  },
+  "pr": {
+    "kind": "exec",
+    "number": 12,
+    "branch": "runner/exec",
+    "purpose": "記録",
+    "merge_watch": {
+      "clock": "end",
+      "since": "2026-11-20T03:00:00Z",
+      "head": "cccccccccccccccccccccccccccccccccccccccc"
+    }
+  },
+  "run": {
+    "version": 2,
+    "attempt": 1,
+    "version_dir": "runs/experiments/artificial_experiment/v2",
+    "launched_at": "2026-11-20T00:10:00Z",
+    "paused_since": null,
+    "paused_seconds": 0,
+    "limit_seconds": 7200,
+    "estimate_seconds": 3600,
+    "slots": 1,
+    "mode": "serial",
+    "retry_after": null
+  },
+  "procs": {
+    "run": {
+      "attempt": 1,
+      "started_at": "2026-11-20T00:10:00Z",
+      "slots": 1,
+      "state_dir": "runs/runner/procs/run-1",
+      "pid": 4321
+    }
+  },
+  "reservations": [
+    "review"
+  ],
+  "executions": {
+    "2": {
+      "experiment_id": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      "execution": 3
+    }
+  },
+  "prereg_commits": {
+    "2": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+  },
+  "trial_counts": {
+    "2": 5
+  },
+  "repro": "MATCH",
+  "checks": {
+    "gate": true,
+    "verifier": false,
+    "ledger_committed": true
+  },
+  "verifier_failures": 1,
+  "review": "DEFERRED",
+  "late": {
+    "review": 8
+  },
+  "report": {
+    "out": "runs/runner/bundles/x/out",
+    "sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+  },
+  "main_wait_since": "2026-11-20T04:00:00Z",
+  "fix_retry_after": "2026-11-27T00:00:00Z",
+  "outcome": "REPORTED",
+  "redo_note": "前の提案と理由の識別子（人工）",
+  "ending": "HUMAN_ENDED",
+  "resume_to": "C7",
+  "sending": {
+    "commit": "1111111111111111111111111111111111111111",
+    "branch": "runner/report-a",
+    "title": "報告（人工）",
+    "body": "本文",
+    "record": "done/a.outcome.yaml"
+  },
+  "exec_requests": [
+    {
+      "version": 2,
+      "purpose": "記録"
+    }
+  ]
+}
