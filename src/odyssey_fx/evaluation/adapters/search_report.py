@@ -2131,13 +2131,42 @@ def _selection_rows(inputs: _Inputs) -> list[str]:
     )
 
 
-def _read_trades(
-    root: Path, run_id: RunId, evaluation: ContentDigest
-) -> tuple[TradeFact, ...] | str:
+@dataclass(frozen=True, slots=True)
+class _RunTrades:
+    """1 本の run の取引表から読んだ診断の入力と、その run がスワップを計上したかの印。
+
+    `modeled` は取引表にスワップの 3 列があるか（計上した run の取引表は 0 行でも列を持つ。
+    D29 §5.2）。取引の有無ではなくこの印で計上を決める（D34 §8、仮置き 13【決定】）。
+    """
+
+    trades: tuple[TradeFact, ...]
+    modeled: bool
+
+
+@dataclass(frozen=True, slots=True)
+class _RangeTrades:
+    """範囲（独立口座の fold・連続口座の経路）の取引と、取引表を読めた run の計上の本数。"""
+
+    trades: tuple[TradeFact, ...]
+    modeled_runs: int
+    unmodeled_runs: int
+
+
+def _range_trades(reads: Sequence[_RunTrades]) -> _RangeTrades:
+    modeled = sum(1 for read in reads if read.modeled)
+    return _RangeTrades(
+        trades=tuple(trade for read in reads for trade in read.trades),
+        modeled_runs=modeled,
+        unmodeled_runs=len(reads) - modeled,
+    )
+
+
+def _read_trades(root: Path, run_id: RunId, evaluation: ContentDigest) -> _RunTrades | str:
     """評価の取引表から診断の入力（入場・決済の時刻と取引損益）を読む（実装 PR の仮置き 59）。
 
     swap / rollover を計上した run の取引表（swap の列を持つ。D29 §5.2）からは、スワップの
     3項目も読む（D29 §5.4 の診断の表示）。計上しない run の取引表は今と同じ3列だけを読む。
+    取引の行と一緒に、この run が計上したか（スワップの列の有無）を返す（D34 §8）。
     """
     path = evaluation_directory(root, run_id, RunEvaluationId(evaluation)) / (
         f"{EvaluationTable.TRADES.value}.parquet"
@@ -2155,7 +2184,7 @@ def _read_trades(
         if modeled:
             columns.extend(_SWAP_TRADE_COLUMNS)
         frame = pl.read_parquet(path, columns=columns)
-        return tuple(
+        trades = tuple(
             TradeFact(
                 entry_at=UtcTime.parse(str(row[0])),
                 exit_at=UtcTime.parse(str(row[1])),
@@ -2170,6 +2199,7 @@ def _read_trades(
             )
             for row in frame.iter_rows()
         )
+        return _RunTrades(trades=trades, modeled=modeled)
     except (
         OSError,
         ValueError,
@@ -2181,9 +2211,9 @@ def _read_trades(
         return f"取引表（runs/{run_id.hex} の下）を読めない: {type(exc).__name__}"
 
 
-def _fold_trades(inputs: _Inputs) -> tuple[tuple[TradeFact, ...], list[str]]:
+def _fold_trades(inputs: _Inputs) -> tuple[_RangeTrades, list[str]]:
     """独立口座の検証区間の run の取引（読めない fold は理由を返す）。"""
-    trades: list[TradeFact] = []
+    reads: list[_RunTrades] = []
     problems: list[str] = []
     for fold in inputs.folds:
         unit = _selected_unit(inputs, fold.fold_index)
@@ -2194,13 +2224,13 @@ def _fold_trades(inputs: _Inputs) -> tuple[tuple[TradeFact, ...], list[str]]:
         if isinstance(read, str):
             problems.append(f"fold {fold.fold_index}: {_scrub(read, inputs.roots)}")
         else:
-            trades.extend(read)
-    return tuple(trades), problems
+            reads.append(read)
+    return _range_trades(reads), problems
 
 
-def _path_trades(inputs: _Inputs) -> tuple[tuple[TradeFact, ...], list[str]]:
+def _path_trades(inputs: _Inputs) -> tuple[_RangeTrades, list[str]]:
     """連続口座の検証経路の区間の run の取引（区間の終わりの決済は取引表に無い。仮置き 45）。"""
-    trades: list[TradeFact] = []
+    reads: list[_RunTrades] = []
     problems: list[str] = []
     for index, end in sorted(inputs.segment_ends.items()):
         if end.run_evaluation_id is None or end.evaluation_status is not EvaluationStatus.COMPLETED:
@@ -2209,8 +2239,8 @@ def _path_trades(inputs: _Inputs) -> tuple[tuple[TradeFact, ...], list[str]]:
         if isinstance(read, str):
             problems.append(f"区間 {index}: {_scrub(read, inputs.roots)}")
         else:
-            trades.extend(read)
-    return tuple(trades), problems
+            reads.append(read)
+    return _range_trades(reads), problems
 
 
 def _optional_fixed(value: Decimal | None) -> str:
@@ -2225,20 +2255,30 @@ def _money_text(value: Decimal) -> str:
 _SWAP_TRADE_COLUMNS: Final = ("swap_total_amount", "swap_accrual_count", "swap_assumed_count")
 
 
-def _swap_diagnosis_rows(label: str, trades: Sequence[TradeFact]) -> list[list[object]]:
+def _swap_diagnosis_rows(label: str, runs: _RangeTrades) -> list[list[object]]:
     """保有期間の行の後に置くスワップの行（D29 §5.4）。
 
-    計上した run の取引が 1 件も無ければ行を出さない（計上しない run の診断は今と同じ）。
+    計上したかは run ごとの印で決める（D34 §8、仮置き 13【決定】）。計上した run が 1 本も無ければ
+    行を出さない（計上しない run の診断は今と同じ）。計上した run が 1 本でもあれば、取引が 0 件
+    でも「0・0 回・0 回（取引 0 件）」の行を出す。計上しない run が混ざれば、計上した分だけを
+    合計したことを注記する。
     """
-    summary = swap_summary(trades)
+    summary = swap_summary(
+        runs.trades, modeled_runs=runs.modeled_runs, unmodeled_runs=runs.unmodeled_runs
+    )
     if summary is None:
         return []
     text = f"{_money_text(summary.total)}・{summary.accruals} 回・{summary.assumed} 回"
-    if summary.unmodeled:
-        text += (
-            f"（計上した run の取引 {summary.modeled} 件だけ。計上しない run の取引"
-            f" {summary.unmodeled} 件を含まない）"
+    notes: list[str] = []
+    if not summary.modeled:
+        notes.append("取引 0 件")
+    if summary.unmodeled_runs:
+        notes.append(
+            f"計上した run {summary.modeled_runs} 本の取引 {summary.modeled} 件だけ。"
+            f"計上しない run {summary.unmodeled_runs} 本の取引 {summary.unmodeled} 件を含まない"
         )
+    if notes:
+        text += f"（{'。'.join(notes)}）"
     return [
         [
             label,
@@ -2249,8 +2289,9 @@ def _swap_diagnosis_rows(label: str, trades: Sequence[TradeFact]) -> list[list[o
 
 
 def _trade_diagnosis_rows(
-    label: str, trades: Sequence[TradeFact], day_ends: Sequence[UtcTime] | None
+    label: str, runs: _RangeTrades, day_ends: Sequence[UtcTime] | None
 ) -> list[list[object]]:
+    trades = runs.trades
     concentration_ = concentration(trades)
     timing = timing_summary(trades)
     holding = holding_summary(trades, day_ends)
@@ -2293,7 +2334,7 @@ def _trade_diagnosis_rows(
             if holding.day_end_crossings is None
             else holding.day_end_crossings,
         ],
-        *_swap_diagnosis_rows(label, trades),
+        *_swap_diagnosis_rows(label, runs),
         [
             label,
             "リスクリワード（平均利益 ÷ 平均損失）・勝率",
@@ -2518,7 +2559,7 @@ def _evaluation_diagnosis_lines(inputs: _Inputs) -> list[str]:
                 ["年", "取引件数", "純損益（取引損益の和）"],
                 [
                     [year, "無取引" if count == 0 else count, _money_text(total)]
-                    for year, count, total in yearly_counts(path_trades, span)
+                    for year, count, total in yearly_counts(path_trades.trades, span)
                 ],
             )
         )
@@ -2568,8 +2609,8 @@ def _evaluation_diagnosis_lines(inputs: _Inputs) -> list[str]:
                 "符号検定の片側の確率",
             ],
             [
-                *_statistics_rows("独立口座の fold（検証区間）", fold_trades),
-                *_statistics_rows("連続口座の経路", path_trades),
+                *_statistics_rows("独立口座の fold（検証区間）", fold_trades.trades),
+                *_statistics_rows("連続口座の経路", path_trades.trades),
             ],
         )
     )

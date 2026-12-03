@@ -33,7 +33,11 @@ from odyssey_fx.evaluation.adapters.fs_store import (
     evaluation_directory,
 )
 from odyssey_fx.evaluation.adapters.report import _Evaluation, _swap_lines
-from odyssey_fx.evaluation.adapters.search_report import _read_trades, _trade_diagnosis_rows
+from odyssey_fx.evaluation.adapters.search_report import (
+    _range_trades,
+    _read_trades,
+    _trade_diagnosis_rows,
+)
 from odyssey_fx.evaluation.application.evaluate_run import (
     COLUMN_SPECS,
     INPUT_TABLES,
@@ -399,10 +403,11 @@ def test_the_diagnosis_shows_the_swap_row_only_for_a_modelled_run(tmp_path: Path
         tmp_path / "swap", swap.manifest.run_id, swap.manifest.run_evaluation_id.digest
     )
     assert not isinstance(plain_trades, str) and not isinstance(swap_trades, str)
-    assert [trade.swap for trade in plain_trades] == [None]
-    assert [trade.swap for trade in swap_trades] == [SwapFact(Decimal("80"), 1, 0)]
-    plain_rows = _trade_diagnosis_rows("fold", plain_trades, None)
-    swap_rows = _trade_diagnosis_rows("fold", swap_trades, None)
+    assert [trade.swap for trade in plain_trades.trades] == [None]
+    assert [trade.swap for trade in swap_trades.trades] == [SwapFact(Decimal("80"), 1, 0)]
+    assert (plain_trades.modeled, swap_trades.modeled) == (False, True)
+    plain_rows = _trade_diagnosis_rows("fold", _range_trades([plain_trades]), None)
+    swap_rows = _trade_diagnosis_rows("fold", _range_trades([swap_trades]), None)
     assert len(swap_rows) == len(plain_rows) + 1
     assert not any("スワップ" in str(row[1]) for row in plain_rows)
     (added,) = [row for row in swap_rows if "スワップ" in str(row[1])]
@@ -421,11 +426,12 @@ def test_the_swap_summary_names_unmodelled_trades_when_mixed() -> None:
         TradeFact(moment, later, Decimal("1"), SwapFact(Decimal("-20"), 2, 1)),
         TradeFact(moment, later, Decimal("1")),
     ]
-    summary = swap_summary(trades)
+    summary = swap_summary(trades, modeled_runs=2, unmodeled_runs=1)
     assert summary is not None
     assert (summary.total, summary.accruals, summary.assumed) == (Decimal("60"), 3, 1)
     assert (summary.modeled, summary.unmodeled) == (2, 1)
-    assert swap_summary(trades[2:]) is None
+    assert (summary.modeled_runs, summary.unmodeled_runs) == (2, 1)
+    assert swap_summary(trades[2:], modeled_runs=0, unmodeled_runs=1) is None
 
 
 def test_the_report_adds_the_swap_block_only_for_a_modelled_run(tmp_path: Path) -> None:

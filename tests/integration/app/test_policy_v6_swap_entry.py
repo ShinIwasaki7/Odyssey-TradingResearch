@@ -163,11 +163,10 @@ class _Setup:
         return self.workspace.repo / "data/snapshots"
 
 
-@pytest.fixture(scope="module")
-def setup(tmp_path_factory: pytest.TempPathFactory) -> Iterator[_Setup]:
+def build_setup(root: Path) -> _Setup:
     """T02 の作業場に、用途が共通基準の判定の試験用の版 5（第 5 版の形）と版 6（第 6 版の形。
-    比較の前提の `swap` は作業場の置き場に書いた人工の値の版）を足したもの。"""
-    root = tmp_path_factory.mktemp("policy-v6-entry")
+    比較の前提の `swap` は作業場の置き場に書いた人工の値の版）を足したもの（実装 PR 6-2 の
+    試験 `test_policy_v6_review.py` も同じ作業場を使う）。"""
     patch = pytest.MonkeyPatch()
     patch.setattr(composition, "code_version", lambda: FIXED_CODE_VERSION)
     try:
@@ -189,7 +188,12 @@ def setup(tmp_path_factory: pytest.TempPathFactory) -> Iterator[_Setup]:
     # 用途が共通基準の判定の探索は試行台帳に書く（台帳は版管理の下に空で置く。D09 §10.12.2）。
     (built.repo / "research").mkdir(exist_ok=True)
     (built.repo / "research/trial_ledger.jsonl").write_bytes(b"")
-    yield _Setup(workspace=built, ref=ref)
+    return _Setup(workspace=built, ref=ref)
+
+
+@pytest.fixture(scope="module")
+def setup(tmp_path_factory: pytest.TempPathFactory) -> Iterator[_Setup]:
+    yield build_setup(tmp_path_factory.mktemp("policy-v6-entry"))
 
 
 def _load(path: Path, repo: Path) -> ExperimentV2:

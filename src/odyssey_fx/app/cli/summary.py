@@ -361,8 +361,9 @@ def trade_lines(trades: Sequence[TradeRecord]) -> list[str]:
 def swap_modeled_text(version_id: str | None, assumed_count: int | None) -> str:
     """swap / rollover を計上した run の画面の表示（D29 §5.4）。
 
-    「あり（値の版 <識別子>、仮定付きの付与 n 件）」。値の版の識別子が分からないとき（`run`
-    コマンドの結果・run manifest を読めない評価）は件数だけを出す。計上しない run の表示
+    「あり（値の版 <識別子>、仮定付きの付与 n 件）」。識別子は 64 桁を省略せずに出す（`run` の
+    画面も同じ。D34 §5.4、仮置き 14【決定】）。値の版の識別子が分からないとき（run manifest を
+    読めない評価）は件数だけを出す。計上しない run の表示
     「なし（ADR-0029）」は呼び出し側が今のまま出す。
     """
     count = "不明" if assumed_count is None else f"{assumed_count} 件"
