@@ -187,6 +187,7 @@ from odyssey_fx.marketdata.adapters.csv_source import CsvRawBarSource
 from odyssey_fx.marketdata.adapters.dukascopy_source import DukascopyTickSource
 from odyssey_fx.marketdata.adapters.parquet_store import ParquetSnapshotStore, manifest_payload
 from odyssey_fx.marketdata.adapters.refill_store import FsRefillStore
+from odyssey_fx.marketdata.adapters.swap_table_store import load_swap_table
 from odyssey_fx.marketdata.application.acceptance import (
     PendingSnapshot,
     RawFile,
@@ -254,7 +255,11 @@ from odyssey_fx.marketdata.domain.snapshot import (
     PartitionId,
     SnapshotManifest,
 )
-from odyssey_fx.marketdata.domain.swap_table import SwapTable, SwapTableUnavailable
+from odyssey_fx.marketdata.domain.swap_table import (
+    SwapTable,
+    SwapTableRef,
+    SwapTableUnavailable,
+)
 from odyssey_fx.marketdata.domain.time_label_correction import (
     TimeLabelCorrectionRecord,
     TimeLabelCorrectionRule,
@@ -1008,6 +1013,41 @@ class _RunPlan:
     surfaces: ReadSurfaces | None = None
     #: 換算の snapshot の入力一式（決済通貨が口座通貨と違う run だけ。D06 v1.20 案 §19.2）。
     conversion_inputs: SnapshotInputs | None = None
+    #: スワップを計上する研究の run が読む値の版（実験設定の `swap_table` が指す版を置き場から
+    #: 読んだもの。読めなければ `SwapTableUnavailable` で、エンジンが run の失敗にする。計上しない
+    #: run は `None`。D34 §5.2、仮置き 8【決定】）。最終検証の run は `surfaces.swap_table` を使う。
+    swap_table: SwapTable | SwapTableUnavailable | None = None
+
+
+#: スワップの値の版の置き場のディレクトリの名前（`--snapshots` の親の下。D34 §5.3、仮置き 7
+#: 【決定】）。
+SWAP_TABLES_DIRECTORY_NAME: Final = "swap_tables"
+
+
+def default_swap_tables_root(snapshots_root: Path) -> Path:
+    """値の版の置き場の既定（`--snapshots` の親の下の `swap_tables`。D34 §5.3、仮置き 7【決定】）。
+
+    実行器の基点 `data/snapshots` なら `data/swap_tables`。画面の入口は `--swap-tables` で上書き
+    できる。
+    """
+    return Path(snapshots_root).parent / SWAP_TABLES_DIRECTORY_NAME
+
+
+def _swap_tables_root(snapshots_root: Path, swap_tables_root: Path | None) -> Path:
+    return (
+        default_swap_tables_root(snapshots_root) if swap_tables_root is None else swap_tables_root
+    )
+
+
+def _swap_table_of(
+    ref: SwapTableRef | None, swap_tables_root: Path
+) -> SwapTable | SwapTableUnavailable | None:
+    """実行の本体の値の版の参照が指す版を読む（計上しない実験は `None`。D34 §5.2）。
+
+    読めない（置き場に無い・承認前・中身が参照と合わない）ときは `SwapTableUnavailable` を返し、
+    エンジンが run の失敗にする（D29 §4.6 の (4)、D34 §4.2）。
+    """
+    return None if ref is None else load_swap_table(swap_tables_root, ref)
 
 
 @dataclass(frozen=True, slots=True)
@@ -1042,8 +1082,14 @@ def _plan_run(
     symbol_specs: Mapping[Symbol, SymbolSpec],
     snapshots_root: Path,
     repo_root: Path,
+    swap_tables_root: Path | None = None,
 ) -> _RunPlan:
-    """snapshot を開き、戦略をコンパイルし、実行条件と識別子を計算する（run はまだ始めない）。"""
+    """snapshot を開き、戦略をコンパイルし、実行条件と識別子を計算する（run はまだ始めない）。
+
+    スワップを計上する実験（`experiment.swap_table_ref` がある）は、値の版の参照を `RunConfig` に
+    入れ（`ConfigDigest` の材料。D29 仮置き 10【決定】）、`swap_tables_root`（省くと
+    `default_swap_tables_root(snapshots_root)`）から値の版を読む（D34 §5.2・§5.3）。
+    """
     inputs = open_snapshot_inputs(
         snapshots_root=snapshots_root,
         snapshot_id=str(experiment.snapshot_ref.snapshot_id),
@@ -1098,12 +1144,16 @@ def _plan_run(
         execution_series=experiment.execution_series,
         seed=experiment.seed,
         conversion_snapshot_ref=experiment.conversion_snapshot_ref,
+        swap_table_ref=experiment.swap_table_ref,
     )
     config_digest = config_digest_of(
         config,
         symbol_spec_ref=symbol_spec_ref,
         calendar_ref=calendar_ref,
         timeframe_def_refs=timeframe_refs,
+    )
+    swap_table = _swap_table_of(
+        experiment.swap_table_ref, _swap_tables_root(snapshots_root, swap_tables_root)
     )
     code = code_digest()
     lock = lock_digest(repo_root)
@@ -1129,6 +1179,7 @@ def _plan_run(
         publication_log=publication_log,
         repo_root=repo_root,
         conversion_inputs=conversion_inputs,
+        swap_table=swap_table,
     )
 
 
@@ -1321,7 +1372,7 @@ def _run_use_case(plan: _RunPlan, artifacts_root: Path, *, replace: bool) -> Run
         publication_rows=published,
         history_resets=() if mt5_parts is None else mt5_parts.history_resets,
         conversion=_conversion_supply(plan, verified),
-        swap_table=None if surfaces is None else surfaces.swap_table,
+        swap_table=plan.swap_table if surfaces is None else surfaces.swap_table,
     )
 
 
@@ -1335,6 +1386,7 @@ def execute_run(
     artifacts_root: Path,
     repo_root: Path,
     replace: bool = False,
+    swap_tables_root: Path | None = None,
 ) -> RunOutcome:
     """実験設定から1回の run を実行し、判断履歴・manifest・結果を保存する（D06 §4.2）。
 
@@ -1343,6 +1395,9 @@ def execute_run(
 
     識別の4群（コード・依存 lock・環境のダイジェストと git の状態）は**この層が計算する**
     （D06 §9.3）。実行環境の事実であって設定ではないためである。
+
+    `swap_tables_root` はスワップの値の版の置き場（省くと `--snapshots` の親の下の
+    `swap_tables`。D34 §5.3）。
     """
     plan = _plan_run(
         experiment=experiment,
@@ -1351,6 +1406,7 @@ def execute_run(
         symbol_specs=symbol_specs,
         snapshots_root=snapshots_root,
         repo_root=repo_root,
+        swap_tables_root=swap_tables_root,
     )
     if not replace:
         # 保存先が既にあれば、run を始める前に何も書かずに失敗する（D06 §10.6、R4）。
@@ -1606,11 +1662,15 @@ def run_experiment(
     repo_root: Path,
     variant_mode: VariantMode = VariantMode.SERIAL,
     notify: Callable[[str], None] | None = None,
+    swap_tables_root: Path | None = None,
 ) -> ExperimentRunOutcome:
     """書式 v2 の実験設定から1つの実験を進める（D07 §19.4、`experiment run`）。
 
     記録票を組み立て（事前検査を含む）、`RunExperiment` に渡す。記録票の保存・run・評価・
     事後検査の順序と拒否の判断は `RunExperiment` が持つ（ここは結線だけ）。
+
+    `swap_tables_root` はスワップの値の版の置き場（省くと `--snapshots` の親の下の
+    `swap_tables`。D34 §5.3）。
 
     探索の実験（`search_plan` / `split` が `NONE` でない）は `run_search_experiment` へ渡す
     （D09 §4.1・§10.7）。`variant_mode` は探索の実験の組の走らせ方（D26-2 (a)）で、単一実行の
@@ -1624,6 +1684,7 @@ def run_experiment(
             repo_root=repo_root,
             variant_mode=variant_mode,
             notify=notify,
+            swap_tables_root=swap_tables_root,
         )
     environment = loaded.environment
     plan = _plan_run(
@@ -1633,6 +1694,7 @@ def run_experiment(
         symbol_specs=environment.symbol_specs,
         snapshots_root=snapshots_root,
         repo_root=repo_root,
+        swap_tables_root=swap_tables_root,
     )
     manifest = build_experiment_manifest(loaded, plan, INITIAL_CATALOG)
     store = FileSystemExperimentStore(
@@ -1714,6 +1776,10 @@ def _unit_run_config(
     `interval` は単位の実行区間（fold の選定区間か検証区間）で、評価範囲ではない。`experiment` は
     組の実行の本体（snapshot が組で違う。2026-10-21 改訂）。run の終わり方は `MARK_TO_MARKET`
     （独立口座の run。D06 §3 の改訂）。
+
+    スワップを計上する実験は、実行の本体の値の版の参照を入れる（両組・全単位・経路の区間・最終
+    検証の run の設定がここを通る。D34 §5.2、仮置き 8【決定】）。最終検証は、この参照を持つ候補で
+    だけ後継の値の版の確かめ（D29 §3.9.7、仮置き 160）に進む（D34 §9.2。控えの第97節）。
     """
     return RunConfig(
         run_interval=interval,
@@ -1729,6 +1795,7 @@ def _unit_run_config(
         seed=experiment.seed,
         run_end=RunEndMode.MARK_TO_MARKET,
         conversion_snapshot_ref=experiment.conversion_snapshot_ref,
+        swap_table_ref=experiment.swap_table_ref,
     )
 
 
@@ -2159,6 +2226,9 @@ class _SearchRunner:
     artifacts_root: Path
     publication_logs: _PerVariant[PublicationLog]
     planned: dict[RunConfig, CompiledStrategy]
+    #: スワップを計上する実験が読む値の版（両組・全単位・経路の区間で同じ。計上しない実験は
+    #: `None`。D34 §5.2、仮置き 8【決定】）。
+    swap_table: SwapTable | SwapTableUnavailable | None = None
 
     def variant_of(self, config: RunConfig) -> Variant:
         search = self.loaded.search
@@ -2213,6 +2283,7 @@ class _SearchRunner:
             conversion_inputs=None
             if self.parts.conversion_inputs is None
             else self.parts.conversion_inputs.of(variant),
+            swap_table=self.swap_table,
         )
         return _run_use_case(plan, self.artifacts_root, replace=False).run(config, compiled)
 
@@ -2336,11 +2407,17 @@ class _SearchDailyBars:
 
 
 def _search_wiring(
-    loaded: ExperimentV2, parts: _SearchParts, artifacts_root: Path, only: Variant | None = None
+    loaded: ExperimentV2,
+    parts: _SearchParts,
+    artifacts_root: Path,
+    swap_tables_root: Path,
+    only: Variant | None = None,
 ) -> tuple[_SearchRunner, _SegmentPlanner]:
     """探索の実験の runner と経路の区間の設定の組み立てを結線する。
 
     `only` を渡すと、その組の公開記録だけを組み立てる（並列の子。D26 §3.2 の 2）。
+    スワップを計上する実験は、値の版を `swap_tables_root` から 1 回だけ読み、全単位・経路の区間の
+    run に渡す（D34 §5.2）。
     """
     search = loaded.search
     if search is None:  # pragma: no cover - 呼び出し側が探索の実験だけを渡す
@@ -2367,6 +2444,7 @@ def _search_wiring(
             if trial.compiled is not None
             for _, config in trial.run_configs
         },
+        swap_table=_swap_table_of(loaded.body.swap_table_ref, swap_tables_root),
     )
     return runner, _SegmentPlanner(loaded=loaded, parts=parts, runner=runner)
 
@@ -2412,6 +2490,8 @@ class _SearchTask:
     snapshots_root: Path
     artifacts_root: Path
     repo_root: Path | None
+    #: スワップの値の版の置き場（子が値の版を読み直す。D34 §5.3）。
+    swap_tables_root: Path
 
 
 @dataclass(frozen=True, slots=True)
@@ -2490,7 +2570,11 @@ def search_variant_work(payload: bytes, boundary: Callable[[], None]) -> Variant
     work = _load_work(payload)
     parts = _child_parts(work)
     runner, planner = _search_wiring(
-        work.task.loaded, parts, work.task.artifacts_root, only=work.variant
+        work.task.loaded,
+        parts,
+        work.task.artifacts_root,
+        work.task.swap_tables_root,
+        only=work.variant,
     )
     return _child_use_case(work, runner).execute_variant(
         work.prepared,
@@ -2510,7 +2594,11 @@ def reproduce_variant_work(
         raise KernelValueError("a reproduction child needs the recorded search of its variant")
     parts = _child_parts(work)
     runner, planner = _search_wiring(
-        work.task.loaded, parts, work.task.artifacts_root, only=work.variant
+        work.task.loaded,
+        parts,
+        work.task.artifacts_root,
+        work.task.swap_tables_root,
+        only=work.variant,
     )
     return _child_use_case(work, runner).reproduce_variant(
         work.prepared, work.variant, work.recorded, planner, boundary=boundary
@@ -2597,8 +2685,12 @@ def run_search_experiment(
     repo_root: Path,
     variant_mode: VariantMode = VariantMode.SERIAL,
     notify: Callable[[str], None] | None = None,
+    swap_tables_root: Path | None = None,
 ) -> ExperimentRunOutcome:
     """探索の実験の1回の実行（D09 §4.1・§10.7・§10.12、`experiment run`）。
+
+    `swap_tables_root` はスワップの値の版の置き場（省くと `--snapshots` の親の下の
+    `swap_tables`。D34 §5.3）。
 
     合成は結線だけを行う: 準備（両組の snapshot・試行の列挙・コンパイル・記録票）、組ごとの
     比較の前提、系譜、実行ごとの乱数（`execution_nonce`。128 ビット。D09 §10.12.1 の W3）、試行
@@ -2641,6 +2733,7 @@ def run_search_experiment(
             artifacts_root=artifacts_root,
             repo_root=repo_root,
             parallel=None if mode is VariantMode.SERIAL else (lock, notify),
+            swap_tables_root=_swap_tables_root(snapshots_root, swap_tables_root),
         )
 
 
@@ -2656,6 +2749,7 @@ def _run_search_locked(
     artifacts_root: Path,
     repo_root: Path,
     parallel: tuple[ExecutionLock, Callable[[str], None] | None] | None,
+    swap_tables_root: Path,
 ) -> ExperimentRunOutcome:
     """実行中の印のロックを取った後の探索の実験の 1 回の実行（`run_search_experiment` の本体）。"""
     parts = _prepare_search(
@@ -2699,7 +2793,7 @@ def _run_search_locked(
     daily_bars: _SearchDailyBars | None = None
     variants: _ParallelSearch | None = None
     if parallel is None:
-        runner, planner = _search_wiring(loaded, parts, artifacts_root)
+        runner, planner = _search_wiring(loaded, parts, artifacts_root, swap_tables_root)
         daily_bars = _daily_bars_of(loaded, parts, runner)
     else:
         lock, notify = parallel
@@ -2714,6 +2808,7 @@ def _run_search_locked(
                 snapshots_root=snapshots_root,
                 artifacts_root=artifacts_root,
                 repo_root=repo_root,
+                swap_tables_root=swap_tables_root,
             ),
             held=_HeldParts(parts),
             lock=lock,
@@ -2973,8 +3068,12 @@ def reproduce_experiment(
     repo_root: Path,
     variant_mode: VariantMode = VariantMode.SERIAL,
     notify: Callable[[str], None] | None = None,
+    swap_tables_root: Path | None = None,
 ) -> ReproductionOutcome:
     """記録票と結末記録だけから run と評価をやり直し、判定を書く（D07 §21.2）。
+
+    `swap_tables_root` はスワップの値の版の置き場（省くと `--snapshots` の親の下の
+    `swap_tables`。D34 §5.3）。値の版の参照は記録票の実験設定の本文から取る。
 
     探索の実験は `variant_mode` で組の走らせ方を選ぶ（D26-3 (a)。既定は今の順番）。探索の実験の
     再現は、元の版のディレクトリの実行中の印のロックを取ってからやり直す（D26 仮置き 11）。
@@ -3023,6 +3122,7 @@ def reproduce_experiment(
                 out_root=out_root,
                 repo_root=repo_root,
                 parallel=None if mode is VariantMode.SERIAL else (lock, notify),
+                swap_tables_root=_swap_tables_root(snapshots_root, swap_tables_root),
             )
     if outcome is None:
         raise ConfigError(
@@ -3097,6 +3197,7 @@ def reproduce_experiment(
         symbol_specs=environment.symbol_specs,
         snapshots_root=snapshots_root,
         repo_root=repo_root,
+        swap_tables_root=swap_tables_root,
     )
     if plan.config_digest != manifest.expected_config_digest or plan.run_id != expected_run_id:
         return report(
@@ -3138,6 +3239,7 @@ def _reproduce_search(
     snapshots_root: Path,
     out_root: Path,
     repo_root: Path,
+    swap_tables_root: Path,
     parallel: tuple[ExecutionLock, Callable[[str], None] | None] | None = None,
 ) -> ReproductionOutcome:
     """探索の実験の別プロセスでの再現（D07 §21 の 2026-10-21 改訂。D13-25 (a)、仮置き 20、
@@ -3231,7 +3333,7 @@ def _reproduce_search(
     except KernelValueError as exc:
         raise ConfigError(f"探索の記録を読めない: {exc}") from exc
     if parallel is None:
-        runner, planner = _search_wiring(loaded, parts, out_root)
+        runner, planner = _search_wiring(loaded, parts, out_root, swap_tables_root)
         use_case = RunExperiment(
             store=FileSystemExperimentStore(
                 root=out_root,
@@ -3253,6 +3355,7 @@ def _reproduce_search(
             snapshots_root=snapshots_root,
             artifacts_root=out_root,
             repo_root=None,
+            swap_tables_root=swap_tables_root,
         )
         held = _HeldParts(parts)
         del parts
@@ -3301,12 +3404,14 @@ def review_run_wiring(
     snapshots_root: Path,
     repo_root: Path,
     artifacts_root: Path,
+    swap_tables_root: Path | None = None,
 ) -> ReviewRunWiring | str:
     """記録票の本文だけから探索の準備を組み立て直し、固定した試行の run を結線する（D16 §4.2）。
 
     別プロセスでの再現（`_reproduce_search`）と同じ手順で、元の実験設定ファイルは読まない。試行の
     計画（割当・コンパイルの結果・予測 `ConfigDigest`）が記録票と食い違えば理由の文字列を返す
-    （審査はその組の検査を「判定できない」にする。run はしない）。
+    （審査はその組の検査を「判定できない」にする。run はしない）。`swap_tables_root` は
+    スワップの値の版の置き場（省くと `--snapshots` の親の下の `swap_tables`。D34 §5.3）。
     """
     loaded = experiment_v2_from_texts(
         {role: manifest.file(role).text for role in TEXT_ROLES},
@@ -3321,7 +3426,9 @@ def review_run_wiring(
         return "the trials rebuilt from the manifest do not reach the recorded units"
     rebuilt = replace(parts.prepared, manifest=manifest)
     parts = replace(parts, prepared=rebuilt)
-    runner, _ = _search_wiring(loaded, parts, artifacts_root)
+    runner, _ = _search_wiring(
+        loaded, parts, artifacts_root, _swap_tables_root(snapshots_root, swap_tables_root)
+    )
     return ReviewRunWiring(prepared=rebuilt, runner=runner)
 
 

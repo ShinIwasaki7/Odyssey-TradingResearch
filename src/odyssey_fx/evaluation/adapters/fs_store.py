@@ -22,6 +22,7 @@ import socket
 import tempfile
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
+from dataclasses import fields as dataclass_fields
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal, localcontext
 from pathlib import Path
@@ -155,9 +156,11 @@ from odyssey_fx.evaluation.domain.path import (
 from odyssey_fx.evaluation.domain.policy_basis import (
     FixedComparisonBasis,
     PerSymbolComparisonBasis,
+    PerSymbolComparisonBasisV6,
     PerSymbolPolicyBasis,
     PolicyBasis,
     PremiseFile,
+    SwapBasis,
     SymbolCosts,
     SymbolSnapshots,
 )
@@ -2993,10 +2996,39 @@ def _any_policy_basis_of(payload: object) -> PolicyBasis | PerSymbolPolicyBasis:
 
 
 def _any_comparison_of(payload: object) -> FixedComparisonBasis | PerSymbolComparisonBasis:
-    """比較の前提を読む。版 4 以上の形（`symbols` を持つ。D18 §3.2）と版 3 の形を鍵で分ける。"""
+    """比較の前提を読む。版 4 以上の形（`symbols` を持つ。D18 §3.2）と版 3 の形を鍵で分ける。
+
+    版 6 以上の形（`symbols` と `swap` を持つ。D34 §3.2・§6）は `PerSymbolComparisonBasisV6`。
+    """
     if isinstance(payload, Mapping) and "symbols" in payload:
+        if "swap" in payload:
+            return _per_symbol_comparison_v6_of(payload)
         return _per_symbol_comparison_of(payload)
     return _fixed_comparison_of(payload)
+
+
+def _per_symbol_comparison_v6_of(payload: Mapping[str, Any]) -> PerSymbolComparisonBasisV6:
+    """版 6 以上の比較の前提（版 4 以上の形 ＋ スワップの値の版。D34 §3.2・§6）。"""
+    common = _per_symbol_comparison_of(
+        {key: value for key, value in payload.items() if key != "swap"}
+    )
+    swap = _keys(
+        payload["swap"],
+        ("version_id", "research_part_digest", "early_period_method"),
+        "comparison_basis.swap",
+    )
+    return PerSymbolComparisonBasisV6(
+        **{item.name: getattr(common, item.name) for item in dataclass_fields(common)},
+        swap=SwapBasis(
+            version_id=_str_of(swap["version_id"], "comparison_basis.swap.version_id"),
+            research_part_digest=_str_of(
+                swap["research_part_digest"], "comparison_basis.swap.research_part_digest"
+            ),
+            early_period_method=_str_of(
+                swap["early_period_method"], "comparison_basis.swap.early_period_method"
+            ),
+        ),
+    )
 
 
 def _premises_of(payload: object) -> tuple[PremiseFile, ...]:

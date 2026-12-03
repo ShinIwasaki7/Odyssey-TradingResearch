@@ -562,7 +562,9 @@ def test_the_balance_passes_to_the_next_trial_across_real_segment_runs(
     prepared = parts.prepared
     assert len(prepared.trials) == 2
     out = tmp_path / "out"
-    runner, planner = composition._search_wiring(loaded, parts, out)
+    runner, planner = composition._search_wiring(
+        loaded, parts, out, setup.workspace.repo / "data/swap_tables"
+    )
     use_case = RunExperiment(
         store=FileSystemExperimentStore(
             root=out,
