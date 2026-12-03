@@ -575,7 +575,7 @@ def _check_parameter_constraints(
         )
         try:
             holds = constraint.check(values)
-        except Exception as exc:  # 関数の失敗はすべて拒否に変える（D05 §5.6 の検査 e）
+        except Exception as exc:  # noqa: BLE001 - 関数の失敗はすべて拒否に変える（D05 §5.6 の検査 e）
             errors.append(
                 _error(
                     "#12",
@@ -1060,7 +1060,7 @@ def _resolve_window(
     """本数のパラメータ参照を具体値へ置き換えた窓を返す。解決できることは段3 が確かめ済み。"""
     if isinstance(window, BarsWindow) and isinstance(window.count, ParameterRef):
         parameter = parameters[window.count.parameter_name]
-        assert isinstance(parameter.value, IntValue)  # 段3 が保証する
+        assert isinstance(parameter.value, IntValue)  # noqa: S101 - 段3 が保証する
         return BarsWindow(count=parameter.value.value)
     return window
 
@@ -1602,10 +1602,10 @@ def _confirmation_plan(
     if ref is None:
         return None
     policy = definition.entry_policy
-    assert isinstance(policy, AwaitConfirmation)  # 段2 の #5 が保証する
+    assert isinstance(policy, AwaitConfirmation)  # noqa: S101 - 段2 の #5 が保証する
     (series,) = _bar_close_series(by_id[ref.instance_id])  # 段7 の #9 が保証する
     include_start_bar = parameters[ref.instance_id][INCLUDE_START_BAR].value
-    assert isinstance(include_start_bar, BoolValue)  # 段2 の #8 と段3 が保証する
+    assert isinstance(include_start_bar, BoolValue)  # noqa: S101 - 段2 の #8 と段3 が保証する
     return ConfirmationPlan(
         filter_instance=ref.instance_id,
         series=series,
@@ -1642,8 +1642,8 @@ def _output_retention_plan(
                 wanted = 1
             elif isinstance(plan.read_spec, HistoryWindow):
                 window = plan.resolved_window
-                assert isinstance(window, BarsWindow)  # 段9 の #13 が保証する
-                assert isinstance(window.count, int)  # 入力の計画が保証する
+                assert isinstance(window, BarsWindow)  # noqa: S101 - 段9 の #13 が保証する
+                assert isinstance(window.count, int)  # noqa: S101 - 入力の計画が保証する
                 wanted = window.count + plan.read_spec.exclude_latest_bars
             else:
                 continue

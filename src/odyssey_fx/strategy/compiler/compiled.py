@@ -434,7 +434,7 @@ class CompiledRoles:
                 )
             return
         require_instance(self.confirmation, ConfirmationPlan, "CompiledRoles.confirmation")
-        assert self.confirmation is not None  # require_instance が保証する
+        assert self.confirmation is not None  # noqa: S101 - require_instance が保証する
         if self.confirmation.filter_instance != self.execution_filter.instance_id:
             raise KernelValueError(
                 "CompiledRoles.confirmation.filter_instance must be the execution_filter's"

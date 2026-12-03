@@ -78,16 +78,26 @@ adapters/app 限定を機械検査する。
 
 ```text
 src/odyssey_fx/   common / marketdata / strategy / backtest / evaluation / app
-tests/            unit / semantics / property / golden / architecture / fixtures
-tools/ops/        リポジトリ運用スクリプト（Codex review poller）
+tests/            unit / semantics / property / golden / integration / acceptance / architecture / fixtures
+tools/            パッケージ外の道具（src/odyssey_fx からは import しない。依存規則の契約の外）
+  ops/              リポジトリ運用（レビューの取得、研究の実行器、仮説カード、スワップの取り込みと照合 ほか）
+  survey/           データ提供元・時刻の規則の調査スクリプト（D12）
+  viewer/           研究の画面（実験を人間が画面で確かめる表示）
+  cards/            仮説カードの読み戻し（D30 §4）
+  evaluation_checks/ 評価の仕組みの見分ける力の検査（D31。人工の値だけ）
+configs/          設定ファイル（データ源・カレンダー・銘柄・実験・戦略・研究ポリシーと審査の規則・実行器・スワップ ほか）
 docs/             設計文書・決定記録
 data/             原データと snapshot（実体は git 管理外。manifest.json と access_log.jsonl を追跡）
+research/         試行・審査・最終検証の台帳、品質確認の閲覧の記録、申告、仮説カードと一巡の記録（git 管理）
 runs/             実行成果物（git 管理外）
+checks/           評価の仕組みの見分ける力の検査の結果（git 管理外。D31 §6.1）
 ```
 
 ## 設計文書
 
 実装の前に設計文書を書き、人間の合意を得る（CLAUDE.md）。
+D08 以降の行の内容は各文書の見出しの要約で、状態（承認・案）と版は各文書の冒頭が正本である。
+D10 は全体構築計画書 §8.1 が拡張能力設計に予約した番号で、文書はまだ無い。
 
 | 場所 | 内容 |
 |---|---|
@@ -100,6 +110,33 @@ runs/             実行成果物（git 管理外）
 | [docs/design/D05_strategy_runtime.md](docs/design/D05_strategy_runtime.md) | 戦略ランタイム設計（承認 2026-09-21） |
 | [docs/design/D06_backtest_vertical_slice.md](docs/design/D06_backtest_vertical_slice.md) | バックテストの最小縦断設計（承認 2026-09-21） |
 | [docs/design/D07_single_run_evaluation.md](docs/design/D07_single_run_evaluation.md) | 単一実行の評価境界設計（承認 2026-09-21） |
+| [docs/design/D08_test_strategy.md](docs/design/D08_test_strategy.md) | テスト戦略（`tests/` の層・意味論テスト一覧・人工データ生成仕様・golden の運用） |
+| [docs/design/D09_multi_run_evaluation.md](docs/design/D09_multi_run_evaluation.md) | 複数実行の評価設計（探索・期間分割・関所） |
+| [docs/design/D11_long_range_data_and_evaluation.md](docs/design/D11_long_range_data_and_evaluation.md) | 長期間のデータ追跡と欠落がある期間の評価の設計 |
+| [docs/design/D12_data_source_strategy_review.md](docs/design/D12_data_source_strategy_review.md) | 研究用データの提供元の再検討（付録: [提供元の調査の記録](docs/design/D12_appendix_provider_survey.md)） |
+| [docs/design/D13_research_policy_v3.md](docs/design/D13_research_policy_v3.md) | 研究ポリシー第 3 版の設計 |
+| [docs/design/D14_step5_research_loop_plan.md](docs/design/D14_step5_research_loop_plan.md) | 順 5 の計画書（研究仮説 1 件で、探索 → 原因分析 → 改善を一巡する） |
+| [docs/design/D15_step6_adoption_path_plan.md](docs/design/D15_step6_adoption_path_plan.md) | 順 6 の計画書（採用判断への経路。封印 → 審査 → 前向き検証） |
+| [docs/design/D16_adoption_review_design.md](docs/design/D16_adoption_review_design.md) | 採用審査の設計 |
+| [docs/design/D17_step7_eight_pairs_plan.md](docs/design/D17_step7_eight_pairs_plan.md) | 順 7 の計画書（8 通貨で研究を回せる状態にする） |
+| [docs/design/D18_research_policy_v4.md](docs/design/D18_research_policy_v4.md) | 研究ポリシー第 4 版の設計 |
+| [docs/design/D19_step8_research_round2_plan.md](docs/design/D19_step8_research_round2_plan.md) | 順 8 の計画書（研究 2 巡目） |
+| [docs/design/D20_step9_candidates.md](docs/design/D20_step9_candidates.md) | 次の順（順 9・順 10）の候補の整理（相談用） |
+| [docs/design/D21_step9_adoption_path_plan.md](docs/design/D21_step9_adoption_path_plan.md) | 順 9 の計画書（採用への経路を実データで通す） |
+| [docs/design/D22_step10_research_round3_plan.md](docs/design/D22_step10_research_round3_plan.md) | 順 10 の計画書（研究 3 巡目） |
+| [docs/design/D23_step11_research_automation_plan.md](docs/design/D23_step11_research_automation_plan.md) | 順 11 の計画書（研究の自動化） |
+| [docs/design/D24_research_policy_v5.md](docs/design/D24_research_policy_v5.md) | 研究ポリシー第 5 版の設計 |
+| [docs/design/D25_research_runner_and_queue.md](docs/design/D25_research_runner_and_queue.md) | 実行器と待ち行列の設計 |
+| [docs/design/D26_run_speedup.md](docs/design/D26_run_speedup.md) | 実行時間の短縮 |
+| [docs/design/D27_step11_end_to_end_check.md](docs/design/D27_step11_end_to_end_check.md) | 順 11 の通しの確かめの手順書 |
+| [docs/design/D28_trading_realism_tobe.md](docs/design/D28_trading_realism_tobe.md) | 実際の取引に近づける目標の形（ToBe）（付録: [外部データの調査](docs/design/D28_appendix_external_data_survey.md)） |
+| [docs/design/D29_swap_accrual_design.md](docs/design/D29_swap_accrual_design.md) | スワップの計上の設計 |
+| [docs/design/D30_card_authoring_and_trade_charts.md](docs/design/D30_card_authoring_and_trade_charts.md) | 仮説カードの書き口・読み戻しと、トレードの図示の設計 |
+| [docs/design/D31_evaluation_discrimination_check.md](docs/design/D31_evaluation_discrimination_check.md) | 評価の仕組みの見分ける力の検査 |
+| [docs/design/D32_runner_disk_and_failure_streak.md](docs/design/D32_runner_disk_and_failure_streak.md) | 実行器のディスク不足の止まりと、失敗の連続の数え |
+| [docs/design/D33_runner_merge_guard.md](docs/design/D33_runner_merge_guard.md) | 実行器の merge の守り |
+| [docs/design/D34_research_policy_v6.md](docs/design/D34_research_policy_v6.md) | 研究ポリシー第 6 版（スワップの計上と手数料 0）と採用審査の規則 版 3 |
+| [docs/design/D35_refactoring_plan.md](docs/design/D35_refactoring_plan.md) | リファクタリングの計画（段階 0〜3）（付録: [調査の指摘の一覧](docs/design/D35_appendix_refactoring_survey.md)） |
 | [docs/traces/T01_paper_trace.md](docs/traces/T01_paper_trace.md) | 紙上トレース（検証戦略 A・B の期待値の正本） |
 | [docs/decisions/](docs/decisions/README.md) | ADR。技術選定・構成・運用の決定を1件1ファイルで記録 |
 | [docs/pr_review_policy.md](docs/pr_review_policy.md) | PR レビュー方針（Codex review の運用、指摘の分類） |

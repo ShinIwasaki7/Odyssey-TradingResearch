@@ -681,7 +681,7 @@ def check_finals(
     ):
         if final.outcome is HourOutcome.NOT_FETCHED:
             continue
-        assert final.tick_digest is not None  # FinalResult の不変条件
+        assert final.tick_digest is not None  # noqa: S101 - FinalResult の不変条件
         expected = _expected_archive_file(hour, source_digest, final.tick_digest)
         if final.archive_file != expected:
             raise RefillStoreInconsistent(
