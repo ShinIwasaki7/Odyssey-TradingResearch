@@ -49,7 +49,6 @@ from odyssey_fx.backtest.trace.recorder import (
     trace_tables_for,
 )
 from odyssey_fx.backtest.trace.result import BacktestResult, RunStatus
-from odyssey_fx.common.money import Price, decimal_from_str
 from odyssey_fx.common.time import Interval, UtcTime
 from odyssey_fx.evaluation.adapters.fs_store import (
     FileSystemResultRepository,
@@ -67,6 +66,7 @@ from tests.fixtures.backtest.harness import CODE_DIGEST, compiled_strategy, run_
 from tests.fixtures.mt5 import market as m5
 from tests.fixtures.mt5.run import MINUTE_SERIES, Mt5RunOutput, run_mt5
 from tests.fixtures.synthetic import market
+from tests.fixtures.synthetic.market import _price
 
 CALENDAR = market.calendar()
 DECISION = UtcTime.parse("2026-01-23T20:00:00Z")
@@ -80,10 +80,6 @@ FLAT = ("149.005", "149.005", "149.005", "149.005")
 
 def _at(text: str) -> UtcTime:
     return UtcTime.parse(f"2026-01-23T{text}:00Z")
-
-
-def _price(text: str) -> Price:
-    return Price(decimal_from_str(text))
 
 
 def _signal_prices() -> dict[UtcTime, tuple[str, str, str, str]]:

@@ -99,6 +99,8 @@ from odyssey_fx.strategy.declarations.temporal import (
     TemporalConstraints,
 )
 from tests.fixtures.strategy import strategy_a as fixture_a
+from tests.fixtures.strategy.definitions import _replace
+from tests.fixtures.strategy.definitions import _swap_component as _swap
 from tests.fixtures.strategy.strategy_b import (
     DAILY_SERIES,
     EVALUATION_ORDER,
@@ -130,45 +132,6 @@ def _compiled(definition: StrategyDefinition) -> CompiledStrategy:
 def _failed(result: CompileFailed | CompileSucceeded) -> list[tuple[str, CompileRejection]]:
     assert isinstance(result, CompileFailed), "expected the compilation to be rejected"
     return [(error.check_id, error.rejection) for error in result.errors]
-
-
-def _replace(definition: StrategyDefinition, **overrides: object) -> StrategyDefinition:
-    fields: dict[str, object] = {
-        "strategy_id": definition.strategy_id,
-        "version": definition.version,
-        "components": definition.components,
-        "market_state": definition.market_state,
-        "trigger": definition.trigger,
-        "execution_filter": definition.execution_filter,
-        "order": definition.order,
-        "protection": definition.protection,
-        "exit": definition.exit,
-        "entry_policy": definition.entry_policy,
-        "opportunity_validity": definition.opportunity_validity,
-        "opportunity_concurrency": definition.opportunity_concurrency,
-    }
-    fields.update(overrides)
-    return StrategyDefinition(**fields)  # type: ignore[arg-type]
-
-
-def _swap(
-    definition: StrategyDefinition, instance_id: str, **overrides: object
-) -> StrategyDefinition:
-    components = []
-    for item in definition.components:
-        if item.instance_id != instance_id:
-            components.append(item)
-            continue
-        fields: dict[str, object] = {
-            "instance_id": item.instance_id,
-            "contract_ref": item.contract_ref,
-            "inputs": dict(item.inputs),
-            "parameters": dict(item.parameters),
-            "evaluation": item.evaluation,
-        }
-        fields.update(overrides)
-        components.append(ComponentInstance(**fields))  # type: ignore[arg-type]
-    return _replace(definition, components=tuple(components))
 
 
 def _with_registrations(*extra: ComponentRegistration) -> ComponentRegistry:

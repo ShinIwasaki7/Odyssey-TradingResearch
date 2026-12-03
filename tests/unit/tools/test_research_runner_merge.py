@@ -13,17 +13,20 @@ from typing import Any
 import pytest
 import yaml
 
-from tests.fixtures.hypothesis_cards import card_bytes, card_data
-from tests.fixtures.research_runner import FakePr, Rig, make_rig
+from tests.fixtures.research_runner import (
+    CARD_ID,
+    QUEUE,
+    RAW,
+    FakePr,
+    Rig,
+    _inject,
+    make_rig,
+)
 from tools.ops.research_runner.adapters import REQUIRED_CHECKS, required_checks_from_rollup
 from tools.ops.research_runner.ports import PrState, RequiredCheck
-from tools.ops.research_runner.state import CardState, GlobalState, StateStore, format_time
+from tools.ops.research_runner.state import GlobalState, StateStore, format_time
 from tools.ops.research_runner.texts import NOTICE_LABEL, NOTICE_TITLE, STOP_LABEL
 
-CARD_ID = "h-20261120-dual-ema"
-EXPERIMENT = "c_h20261120_dual_ema_gbpusd"
-QUEUE = f"research/hypotheses/queue/{CARD_ID}.yaml"
-RAW = card_bytes(card_data())
 LINT, LEDGER = REQUIRED_CHECKS
 ROOT = Path(__file__).resolve().parents[3]
 
@@ -65,27 +68,6 @@ def _events(rig: Rig, kind: str) -> list[dict[str, Any]]:
         return []
     rows = [yaml.safe_load(line) for line in path.read_text(encoding="utf-8").splitlines()]
     return [row for row in rows if row["kind"] == kind]
-
-
-def _inject(rig: Rig, phase: str, **fields: Any) -> None:
-    """カードを done/ に置いた main と、`phase` の状態のファイルを作る（版 2・再現は一致）。"""
-    rig.world.put_on_main({f"research/hypotheses/done/{CARD_ID}.yaml": RAW, QUEUE: None})
-    store = StateStore(rig.paths.state_dir)
-    card = CardState(
-        card_id=CARD_ID,
-        mouth="human",
-        phase=phase,
-        taken_at=format_time(rig.clock.now()),
-        symbol="GBPUSD",
-        experiment=EXPERIMENT,
-        version=2,
-        executions={"2": {"experiment_id": "a" * 64, "execution": 1}},
-        repro="MATCH",
-    )
-    for key, value in fields.items():
-        setattr(card, key, value)
-    store.save_card(card)
-    store.save_global(GlobalState(boot_id="boot-1", cards=[CARD_ID], weekly_last_week="2026-11-16"))
 
 
 # --- 試験 1: 自動 merge を指定せず、合格を読んだ歩で head つきで 1 回だけ頼む ---------------------

@@ -47,6 +47,7 @@ from tests.fixtures.acceptance.t02_run import (
     run_case,
 )
 from tests.fixtures.strategy.strategy_b import DAILY_SERIES
+from tests.fixtures.synthetic.market import _t
 
 _DELAYED = ("d1_2s", "d1_25h", "d1_bar_hold")
 
@@ -90,10 +91,6 @@ _ORDER_DEPENDENT_SUFFIXES = ("output_id", "output_ids", "evaluation_id", "reques
 #: 日足の連鎖（日足の確定で起動する使用箇所と、市場状態の連鎖で待機する突破 Trigger）。
 #: ケース2 で出力の判断時刻が2秒ずれてよいのはこの5件だけである（T02 §7.2）。
 _DAILY_CHAIN = ("daily_ema", "daily_above_ema", "market_state", "entry_trigger", "no_short")
-
-
-def _t(text: str) -> UtcTime:
-    return UtcTime.parse(text)
 
 
 def _flat(case: str, table: TraceTable) -> list[dict[str, object]]:

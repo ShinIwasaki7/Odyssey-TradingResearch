@@ -10,34 +10,29 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator
-from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from tests.fixtures.hypothesis_cards import card_bytes, card_data
 from tests.fixtures.research_runner import (
+    CARD_ID,
+    EXPERIMENT,
     FINAL,
+    QUEUE,
+    RAW,
     REVIEW,
     FakeGit,
     FakeGitHub,
     Rig,
+    _Crash,
+    _inject,
+    _kill,
     make_rig,
 )
 from tests.fixtures.runner_ci import final_ledger, review_ledger
 from tools.ops.research_runner.ports import PrState, WorkerStatus
 from tools.ops.research_runner.state import CardState, GlobalState, StateStore, format_time
-
-CARD_ID = "h-20261120-dual-ema"
-EXPERIMENT = "c_h20261120_dual_ema_gbpusd"
-QUEUE = f"research/hypotheses/queue/{CARD_ID}.yaml"
-RAW = card_bytes(card_data())
-
-
-class _Crash(BaseException):
-    """実行器のプロセスが途中で止まった（`ToolFailure` ではない）。"""
 
 
 @pytest.fixture
@@ -45,30 +40,6 @@ def rig(tmp_path: Path) -> Rig:
     made = make_rig(tmp_path)
     made.world.put_on_main({QUEUE: RAW})
     return made
-
-
-@contextmanager
-def _kill(monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[[], None]]:
-    """呼ぶと「実行器が止まった」になる関数を渡す。止まった後の状態の保存はすべて捨てる。"""
-    killed = {"on": False}
-    save_card, save_global = StateStore.save_card, StateStore.save_global
-
-    def card(self: StateStore, value: CardState) -> None:
-        if not killed["on"]:
-            save_card(self, value)
-
-    def whole(self: StateStore, value: GlobalState) -> None:
-        if not killed["on"]:
-            save_global(self, value)
-
-    def kill() -> None:
-        killed["on"] = True
-        raise _Crash
-
-    monkeypatch.setattr(StateStore, "save_card", card)
-    monkeypatch.setattr(StateStore, "save_global", whole)
-    yield kill
-    monkeypatch.undo()
 
 
 def _phase(rig: Rig) -> str:
@@ -99,27 +70,6 @@ def _until(rig: Rig, phase: str, *, limit: int = 6) -> None:
             return
         rig.step()
     assert _phase(rig) == phase
-
-
-def _inject(rig: Rig, phase: str, **fields: Any) -> None:
-    """カードを done/ に置いた main と、`phase` の状態のファイルを作る（版 2・再現は一致）。"""
-    rig.world.put_on_main({f"research/hypotheses/done/{CARD_ID}.yaml": RAW, QUEUE: None})
-    store = StateStore(rig.paths.state_dir)
-    card = CardState(
-        card_id=CARD_ID,
-        mouth="human",
-        phase=phase,
-        taken_at=format_time(rig.clock.now()),
-        symbol="GBPUSD",
-        experiment=EXPERIMENT,
-        version=2,
-        executions={"2": {"experiment_id": "a" * 64, "execution": 1}},
-        repro="MATCH",
-    )
-    for key, value in fields.items():
-        setattr(card, key, value)
-    store.save_card(card)
-    store.save_global(GlobalState(boot_id="boot-1", cards=[CARD_ID], weekly_last_week="2026-11-16"))
 
 
 # --- 実行記録の PR（Codex 4 巡目の指摘 1・2） ----------------------------------------------
