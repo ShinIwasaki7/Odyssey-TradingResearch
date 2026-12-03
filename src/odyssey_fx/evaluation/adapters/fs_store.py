@@ -356,6 +356,9 @@ __all__ = [
     "write_reproduction",
 ]
 
+#: 記録票・結末記録を読めなかったときの例外（形の違い・項目の欠け・JSON の壊れ）。
+_READ_ERRORS = (ValueError, KeyError, TypeError, AttributeError, ArithmeticError)
+
 
 def run_directory(root: Path, run_id: object) -> Path:
     """`runs/<run_id>/`（ADR-0027）。"""
@@ -1483,7 +1486,7 @@ class FileSystemResultRepository:
                 run_id=run_id,
                 detail=canonical_text(f"{type(exc).__name__}: {exc.strerror} ({path.name})"),
             )
-        except (ValueError, KeyError, TypeError, AttributeError, ArithmeticError) as exc:
+        except _READ_ERRORS as exc:
             # `KernelValueError` と JSON の読み取りの失敗は `ValueError` の派生。項目の欠落は
             # `KeyError`、形の違う値は `TypeError` / `AttributeError`、桁あふれ（JSON の
             # `1e999` を整数にするなど）は `ArithmeticError` として来る。
@@ -1534,7 +1537,7 @@ class FileSystemResultRepository:
             return ResultReadFailure(
                 run_id=run_id, detail=f"{type(exc).__name__}: {exc.strerror} ({result_path})"
             )
-        except (ValueError, KeyError, TypeError, AttributeError, ArithmeticError) as exc:
+        except _READ_ERRORS as exc:
             return ResultReadFailure(
                 run_id=run_id, detail=f"{result_path}: {type(exc).__name__}: {exc}"
             )
@@ -1585,7 +1588,7 @@ class FileSystemResultRepository:
             return EvaluationReadFailure(
                 run_id=run_id, detail=f"{type(exc).__name__}: {exc.strerror} ({path})"
             )
-        except (ValueError, KeyError, TypeError, AttributeError, ArithmeticError) as exc:
+        except _READ_ERRORS as exc:
             return EvaluationReadFailure(
                 run_id=run_id, detail=f"{path}: {type(exc).__name__}: {exc}"
             )
@@ -1635,7 +1638,7 @@ class FileSystemResultRepository:
             return EvaluationReadFailure(
                 run_id=run_id, detail=f"{type(exc).__name__}: {exc.strerror} ({path})"
             )
-        except (ValueError, KeyError, TypeError, AttributeError, ArithmeticError) as exc:
+        except _READ_ERRORS as exc:
             return EvaluationReadFailure(
                 run_id=run_id, detail=f"{path}: {type(exc).__name__}: {exc}"
             )
@@ -2261,10 +2264,6 @@ def experiment_outcome_from_payload(payload: Mapping[str, Any]) -> ExperimentOut
         if "regimes" in payload
         else (),
     )
-
-
-#: 記録票・結末記録を読めなかったときの例外（形の違い・項目の欠け・JSON の壊れ）。
-_READ_ERRORS = (ValueError, KeyError, TypeError, AttributeError, ArithmeticError)
 
 
 def _read_json_object(path: Path, label: str) -> Mapping[str, Any]:

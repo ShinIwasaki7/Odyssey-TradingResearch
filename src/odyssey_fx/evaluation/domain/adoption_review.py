@@ -45,7 +45,7 @@ from odyssey_fx.evaluation.domain.search import (
     finished_line_of,
     started_line_of,
 )
-from odyssey_fx.evaluation.domain.variant import VARIANTS, Paired, Variant
+from odyssey_fx.evaluation.domain.variant import VARIANTS, Paired
 from odyssey_fx.marketdata.domain.calendar import TradingCalendar
 
 __all__ = [
@@ -1295,16 +1295,3 @@ def combine_result(
     if reasons:
         return ReviewResult.DEFERRED, everything
     return ReviewResult.PROCEED, ()
-
-
-def needed_capabilities(fits: Paired[tuple[CostFitRow, ...]]) -> tuple[Capability, ...]:
-    """両組の `NEEDS_CAPABILITY` の行が要る能力（重複を除き、宣言の順）。"""
-    found = {item for _, rows in fits.items() for row in rows for item in row.capabilities}
-    return tuple(item for item in Capability if item in found)
-
-
-def variants_of[T](build: dict[Variant, T]) -> Paired[T]:
-    """組ごとの辞書から `Paired`（両組がそろっていなければ構造エラー）。"""
-    if set(build) != set(VARIANTS):
-        raise KernelValueError("both variants are required")
-    return Paired(standard=build[Variant.STANDARD], candidate=build[Variant.CANDIDATE])

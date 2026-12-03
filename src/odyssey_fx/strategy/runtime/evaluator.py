@@ -538,7 +538,7 @@ def _project(bar: Bar, market_field: MarketDataField) -> Price | Decimal:
     return bar.volume
 
 
-def _resolved_window(
+def _history_window_view(
     window: BarsWindow | DurationWindow | None, input_name: str
 ) -> HistoryWindowView:
     """解決済みの窓を、市場データビューの受け口の形で返す（D05 §6.3 v1.4）。
@@ -1856,7 +1856,7 @@ class _StepRun:
                     resolution, name, index, source, MissingInputReason.INPUT_MISSING_OR_INVALID
                 )
                 continue
-            window = _resolved_window(plan.resolved_window, name)
+            window = _history_window_view(plan.resolved_window, name)
             if pinned is not None:
                 bars = self._market_data.history_ending_at(
                     source.series,
@@ -2022,7 +2022,7 @@ class _StepRun:
                     source.series,
                     expected.bar_start,
                     self._now,
-                    max_lookback=_resolved_window(lookback, name),
+                    max_lookback=_history_window_view(lookback, name),
                 )
                 if not isinstance(bar, Bar):
                     return None

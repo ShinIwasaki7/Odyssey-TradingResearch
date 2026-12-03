@@ -97,7 +97,6 @@ def _at(year: int, month: int, day: int, hour: int, minute: int = 0) -> UtcTime:
 TUESDAY_0900 = _at(2023, 1, 10, 9)
 TUESDAY_ROLLOVER = _at(2023, 1, 10, 22)
 WEDNESDAY_ROLLOVER = _at(2023, 1, 11, 22)
-FRIDAY_0900 = _at(2023, 1, 13, 9)
 FRIDAY_ROLLOVER = _at(2023, 1, 13, 22)
 
 
