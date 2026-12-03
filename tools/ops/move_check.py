@@ -473,7 +473,12 @@ def units_at(repo: Path, rev: str, files: Sequence[str]) -> dict[str, Unit]:
 
 
 def _normalized(path: str) -> str:
-    """`--paths` の書き方の揺れを揃える（`./src`・`src/`・`src/../src` → `src`、`./` → `.`）。"""
+    """`--paths` の書き方の揺れを揃える（`./src`・`src/`・`src/../src` → `src`、`./` → `.`）。
+
+    空の文字列は全体（`.`）に広げず、入力の誤りにする（空の変数の渡し間違いを素通りさせない）。
+    """
+    if not path.strip():
+        raise MoveCheckError("--paths に空のパスがある")
     return posixpath.normpath(path)
 
 
@@ -503,8 +508,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     parser.add_argument("--all", action="store_true", help="変化なしの行も出す")
     args = parser.parse_args(argv)
-    paths = [_normalized(path) for path in args.paths]
     try:
+        paths = [_normalized(path) for path in args.paths]
         before_commit = _resolve(args.repo, args.before)
         after_commit = _resolve(args.repo, args.after)
         before_files = _python_files(args.repo, before_commit, paths)

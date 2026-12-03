@@ -465,6 +465,16 @@ def test_main_path_without_python_files_is_input_error(
     assert "srcx" in capsys.readouterr().err
 
 
+def test_main_empty_path_is_input_error(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """空の `--paths ""`（空の変数の渡し間違い）は全体に広げず入力の誤り（設計適合レビュー）。"""
+    first = _commit(repo, {"src/pkg/a.py": "X = 1\n"}, "前")
+    code = main(["--repo", str(repo), "--before", first, "--after", first, "--paths", "src", ""])
+    captured = capsys.readouterr()
+    assert code == EXIT_INPUT_ERROR
+    assert captured.out == ""
+    assert len(captured.err.strip().splitlines()) == 1
+
+
 @pytest.mark.parametrize("path", ["src", "./src", "src/", "./src/", "src/../src"])
 def test_main_accepts_equivalent_spellings_of_a_directory(
     repo: Path, capsys: pytest.CaptureFixture[str], path: str
