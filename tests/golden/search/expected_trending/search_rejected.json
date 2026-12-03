@@ -1,0 +1,9 @@
+{
+  "files": {
+    "execution.lock": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "experiment_manifest.json": "e6de3937f388a22790fcbe0ca7f7a962e93d494295f2c14d0162deff9db648bf",
+    "experiment_outcome.json": "9d63566148dc17ed494d0e126620ea1107c67bc9040660df2b059788a144ba44",
+    "report.md": "41a8911ba4075c4890ada15710c7be85c9c658d40930c0c1eb362c937f76e32c"
+  },
+  "trial_ledger": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+}
