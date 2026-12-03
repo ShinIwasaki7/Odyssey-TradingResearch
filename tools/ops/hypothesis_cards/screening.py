@@ -131,7 +131,7 @@ class Verification:
         return not self.problems
 
 
-def _text(view: RepoView, extra: Mapping[str, bytes], path: str) -> str:
+def _read_text(view: RepoView, extra: Mapping[str, bytes], path: str) -> str:
     raw = extra.get(path)
     if raw is None:
         raw = view.read(path)
@@ -158,14 +158,14 @@ def verify_preregistration(view: RepoView, prereg: Preregistration) -> Verificat
     policy = select_policy(view)
     texts = {
         "experiment": experiment_text,
-        "strategy": _text(view, files, prereg.strategy_path),
-        "research_policy": _text(view, files, policy.path),
-        "calendar": _text(view, files, environment["calendar"]),
-        "timeframes": _text(view, files, environment["timeframes"]),
+        "strategy": _read_text(view, files, prereg.strategy_path),
+        "research_policy": _read_text(view, files, policy.path),
+        "calendar": _read_text(view, files, environment["calendar"]),
+        "timeframes": _read_text(view, files, environment["timeframes"]),
     }
     prefix = environment["symbols"].rstrip("/") + "/"
     symbol_texts = {
-        Path(path).stem: _text(view, files, path)
+        Path(path).stem: _read_text(view, files, path)
         for path in view.list(prefix)
         if path.endswith(".yaml") and "/" not in path[len(prefix) :]
     }
@@ -178,7 +178,7 @@ def verify_preregistration(view: RepoView, prereg: Preregistration) -> Verificat
     registry_path = f"{POLICY_DIR}/registry.yaml"
     try:
         entries = load_research_policy_registry(
-            Path(registry_path), text=_text(view, files, registry_path)
+            Path(registry_path), text=_read_text(view, files, registry_path)
         )
         verify_registered(loaded.policy, entries, registry_path=Path(registry_path))
     except ConfigError as exc:

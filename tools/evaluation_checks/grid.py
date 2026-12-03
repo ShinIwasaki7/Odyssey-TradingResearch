@@ -140,7 +140,6 @@ DECLINE_FOLDS: Final = (2, 4)
 
 _BASE_REWARD: Final = Decimal("1")
 _HIGH_REWARD: Final = Decimal("3")
-_SIDE_EDGE: Final = Decimal("0.2")
 _SIDE_FREQUENCY: Final = Decimal("12")
 _SIDE_TRIALS: Final = 6
 #: 合格の多い組を元にした衰えの組の母数（D31-8 = (a)。比べる元 `main-s0.3-f50-t6` と同じ）。
