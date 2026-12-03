@@ -23,7 +23,7 @@ import pytest
 
 from odyssey_fx.common.errors import KernelValueError
 from odyssey_fx.common.ids import OpportunityId, OutputId, PositionId
-from odyssey_fx.common.money import Price, PriceOffset, decimal_from_str
+from odyssey_fx.common.money import Price, PriceOffset
 from odyssey_fx.common.time import Interval, UtcTime
 from odyssey_fx.strategy.catalog.conditions import compare, logic, transition
 from odyssey_fx.strategy.catalog.exits import trailing_stop
@@ -84,6 +84,7 @@ from odyssey_fx.strategy.runtime.requests import (
 )
 from tests.fixtures.strategy.fakes import FakePositionContext
 from tests.fixtures.strategy.strategy_a import SIGNAL_SERIES
+from tests.fixtures.synthetic.market import _price
 
 MOMENT = UtcTime.from_components(2015, 1, 7, 9, 0)
 EARLIER = UtcTime.from_components(2015, 1, 7, 8, 0)
@@ -95,10 +96,6 @@ WAIT_ONE_BAR = WaitForInput(
     on_deadline=WaitDeadlineAction.SKIP_EVALUATION,
     on_superseded=OnSuperseded.EXPIRE_REQUEST,
 )
-
-
-def _price(text: str) -> Price:
-    return Price(decimal_from_str(text))
 
 
 def _sample(payload: object) -> ValueSample:

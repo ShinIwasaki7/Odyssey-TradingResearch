@@ -11,15 +11,14 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Callable, Iterator, Mapping
-from contextlib import contextmanager
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from tests.fixtures.research_runner import START, FakeSystem, Rig, make_rig
+from tests.fixtures.research_runner import START, FakeSystem, Rig, _Crash, _kill, make_rig
 from tools.ops.research_runner import runner as runner_module
 from tools.ops.research_runner.disk import file_digest, tree_size
 from tools.ops.research_runner.ports import RunIdsUnreadable
@@ -36,34 +35,6 @@ HUMAN = "h-20261125-pullback"
 AI = "h-20261125-ai-breakout"
 EXP_H = "c_h20261125_pullback_usdjpy"
 EXP_A = "c_h20261125_ai_breakout_eurusd"
-
-
-class _Crash(BaseException):
-    """実行器のプロセスが途中で止まった（`ToolFailure` ではない）。"""
-
-
-@contextmanager
-def _kill(monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[[], None]]:
-    """呼ぶと「実行器が止まった」になる関数を渡す。止まった後の状態の保存はすべて捨てる。"""
-    killed = {"on": False}
-    save_card, save_global = StateStore.save_card, StateStore.save_global
-
-    def card(self: StateStore, value: CardState) -> None:
-        if not killed["on"]:
-            save_card(self, value)
-
-    def whole(self: StateStore, value: GlobalState) -> None:
-        if not killed["on"]:
-            save_global(self, value)
-
-    def kill() -> None:
-        killed["on"] = True
-        raise _Crash
-
-    monkeypatch.setattr(StateStore, "save_card", card)
-    monkeypatch.setattr(StateStore, "save_global", whole)
-    yield kill
-    monkeypatch.undo()
 
 
 @dataclass

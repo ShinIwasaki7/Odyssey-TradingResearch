@@ -20,7 +20,7 @@ import pytest
 
 from odyssey_fx.common.errors import KernelValueError
 from odyssey_fx.common.ids import OpportunityId, OutputId, PositionId
-from odyssey_fx.common.money import Price, decimal_from_str
+from odyssey_fx.common.money import decimal_from_str
 from odyssey_fx.common.refs import ContentDigest, ImplementationRef
 from odyssey_fx.common.time import Interval, UtcTime
 from odyssey_fx.strategy.catalog.exits import fixed_rr
@@ -68,14 +68,11 @@ from odyssey_fx.strategy.runtime.requests import (
 )
 from tests.fixtures.strategy.fakes import FakePositionContext
 from tests.fixtures.strategy.strategy_a import SIGNAL_SERIES
+from tests.fixtures.synthetic.market import _price
 
 MOMENT = UtcTime.from_components(2026, 1, 6, 9, 0)
 EARLIER = UtcTime.from_components(2026, 1, 6, 8, 0)
 SOURCE = ResolvedMarketSource(SIGNAL_SERIES, MarketDataField.CLOSE)
-
-
-def _price(text: str) -> Price:
-    return Price(decimal_from_str(text))
 
 
 def _sample(text: str) -> ValueSample:

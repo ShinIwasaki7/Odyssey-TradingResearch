@@ -11,18 +11,16 @@
 
 from __future__ import annotations
 
-import io
 import json
-from contextlib import redirect_stdout
 from dataclasses import dataclass
 from pathlib import Path
 
 import polars as pl
 import pytest
 
-from odyssey_fx.app.cli.main import main
 from odyssey_fx.marketdata.application.snapshot_access import PENDING_DIRECTORY
 from tests.fixtures.acceptance import t01_market
+from tests.fixtures.acceptance.t02_workspace import call as _call
 from tests.fixtures.synthetic import market
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -116,16 +114,6 @@ def _workspace(root: Path) -> Path:
             t01_market.csv_text(bars), encoding="utf-8"
         )
     return repo
-
-
-def _call(argv: list[str]) -> str:
-    """コマンドを実行し、画面へ出た内容を返す。終了コードが 0 でなければ失敗させる。"""
-    buffer = io.StringIO()
-    with redirect_stdout(buffer):
-        code = main(argv)
-    output = buffer.getvalue()
-    assert code == 0, f"{argv} exited with {code}\n{output}"
-    return output
 
 
 def run_argv(repo: Path, artifacts_root: Path, *, replace: bool = False) -> list[str]:

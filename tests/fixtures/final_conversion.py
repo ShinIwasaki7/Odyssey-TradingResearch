@@ -49,6 +49,7 @@ from odyssey_fx.marketdata.domain.snapshot import (
 )
 from odyssey_fx.marketdata.domain.time_rule import TimeRuleTableRef, TimeRuleVariant
 from tests.fixtures.acceptance import t02_market
+from tests.fixtures.backtest.conversion import relabel as _relabel
 from tests.fixtures.synthetic import market
 from tests.fixtures.synthetic import snapshots as synthetic
 
@@ -108,16 +109,6 @@ def sealed_weeks(interval: Interval = SEALED) -> list[Interval]:
             return out
         out.append(period)
         start = period.end
-
-
-def _relabel(bars: Sequence[Bar], symbol: Symbol) -> tuple[Bar, ...]:
-    return tuple(
-        replace(
-            bar,
-            series=SeriesId(symbol=symbol, timeframe=bar.series.timeframe, basis=bar.series.basis),
-        )
-        for bar in bars
-    )
 
 
 def quarter_minutes(

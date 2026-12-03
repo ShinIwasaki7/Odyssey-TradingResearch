@@ -17,13 +17,16 @@ from __future__ import annotations
 
 import itertools
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from tests.fixtures.hypothesis_cards import install_policy_v5, workspace
+import pytest
+
+from tests.fixtures.hypothesis_cards import card_bytes, card_data, install_policy_v5, workspace
 from tests.fixtures.runner_ci import trial_ledger
 from tools.ops.hypothesis_cards.generate import PreregChecks
 from tools.ops.hypothesis_cards.repo import DirView, OverlayView, RepoView, ToolFailure
@@ -49,6 +52,7 @@ from tools.ops.research_runner.ports import (
     WrapperContract,
 )
 from tools.ops.research_runner.runner import Paths, Ports, Runner
+from tools.ops.research_runner.state import CardState, GlobalState, StateStore, format_time
 from tools.ops.runner_ci.cli import run_checks
 from tools.ops.runner_ci.model import Change, ChangeStatus, CheckInput, PullRequest, Status
 from tools.ops.runner_ci.regen import REGENERATOR
@@ -58,6 +62,12 @@ REVIEW = "research/adoption_reviews.jsonl"
 FINAL = "research/final_validations.jsonl"
 LEDGERS = (TRIAL, REVIEW, FINAL)
 START = datetime(2026, 11, 24, 1, 0, tzinfo=UTC)  # 月曜 10:00 JST
+
+#: 回復と merge の試験が共有する人間の口のカード（`_inject` が使う。D35 の PR 2-3 で寄せた）。
+CARD_ID = "h-20261120-dual-ema"
+EXPERIMENT = "c_h20261120_dual_ema_gbpusd"
+QUEUE = f"research/hypotheses/queue/{CARD_ID}.yaml"
+RAW = card_bytes(card_data())
 
 
 @dataclass
@@ -789,3 +799,55 @@ def make_rig(root: Path) -> Rig:
         gate=FakeGate(),
         github=FakeGitHub(world),
     )
+
+
+# --- 回復・ディスク・merge の試験が共有する補助（D35 の PR 2-3） ---------------------------------
+
+
+class _Crash(BaseException):
+    """実行器のプロセスが途中で止まった（`ToolFailure` ではない）。"""
+
+
+@contextmanager
+def _kill(monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[[], None]]:
+    """呼ぶと「実行器が止まった」になる関数を渡す。止まった後の状態の保存はすべて捨てる。"""
+    killed = {"on": False}
+    save_card, save_global = StateStore.save_card, StateStore.save_global
+
+    def card(self: StateStore, value: CardState) -> None:
+        if not killed["on"]:
+            save_card(self, value)
+
+    def whole(self: StateStore, value: GlobalState) -> None:
+        if not killed["on"]:
+            save_global(self, value)
+
+    def kill() -> None:
+        killed["on"] = True
+        raise _Crash
+
+    monkeypatch.setattr(StateStore, "save_card", card)
+    monkeypatch.setattr(StateStore, "save_global", whole)
+    yield kill
+    monkeypatch.undo()
+
+
+def _inject(rig: Rig, phase: str, **fields: Any) -> None:
+    """カードを done/ に置いた main と、`phase` の状態のファイルを作る（版 2・再現は一致）。"""
+    rig.world.put_on_main({f"research/hypotheses/done/{CARD_ID}.yaml": RAW, QUEUE: None})
+    store = StateStore(rig.paths.state_dir)
+    card = CardState(
+        card_id=CARD_ID,
+        mouth="human",
+        phase=phase,
+        taken_at=format_time(rig.clock.now()),
+        symbol="GBPUSD",
+        experiment=EXPERIMENT,
+        version=2,
+        executions={"2": {"experiment_id": "a" * 64, "execution": 1}},
+        repro="MATCH",
+    )
+    for key, value in fields.items():
+        setattr(card, key, value)
+    store.save_card(card)
+    store.save_global(GlobalState(boot_id="boot-1", cards=[CARD_ID], weekly_last_week="2026-11-16"))

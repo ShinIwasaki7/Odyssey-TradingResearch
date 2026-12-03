@@ -23,7 +23,6 @@ from dataclasses import replace
 from datetime import timedelta
 
 from odyssey_fx.common.ids import EventId, OpportunityId, PositionId
-from odyssey_fx.common.money import Price, decimal_from_str
 from odyssey_fx.common.reason import Reason, ReasonCode
 from odyssey_fx.common.time import Interval, UtcTime
 from odyssey_fx.marketdata.domain.bar import BarKey
@@ -89,6 +88,7 @@ from tests.fixtures.strategy.strategy_b import (
     M15_SERIES,
     strategy_b,
 )
+from tests.fixtures.synthetic.market import _price
 
 START = UtcTime.parse("2015-01-06T22:00:00Z")
 AT_0900 = UtcTime.parse("2015-01-07T09:00:00Z")
@@ -108,10 +108,6 @@ P1 = PositionId(1)
 START_BAR = BarKey(series=M15_SERIES, bar_start=UtcTime.parse("2015-01-07T08:45:00Z"))
 SIGNAL_INTERVAL = Interval(start=UtcTime.parse("2015-01-07T08:00:00Z"), end=AT_0900)
 START_BAR_INTERVAL = Interval(start=START_BAR.bar_start, end=AT_0900)
-
-
-def _price(text: str) -> Price:
-    return Price(decimal_from_str(text))
 
 
 def _m15(start: str) -> BarKey:
