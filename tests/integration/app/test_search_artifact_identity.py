@@ -147,7 +147,7 @@ STOP_AT: Final = TrialUnitKey(
 
 @dataclass(frozen=True)
 class _Scene:
-    """場面の定義（実験の名前・研究ポリシーの版・試行の軸・`experiment run` の終了コード）。"""
+    """場面の定義（研究ポリシーの版・試行の軸と数・`experiment run` の終了コード・基点）。"""
 
     policy_version: int
     axes: str
