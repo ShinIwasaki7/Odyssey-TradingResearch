@@ -1,0 +1,2329 @@
+{
+  "commands": [
+    {
+      "path": [],
+      "prog": "odyssey-fx",
+      "help": null,
+      "description": "FX 戦略研究基盤のコマンドライン入口（D03 §10）",
+      "defaults": {},
+      "subcommands": {
+        "dest": "group",
+        "required": true,
+        "names": [
+          "data",
+          "run",
+          "evaluate",
+          "experiment",
+          "gate",
+          "swap"
+        ]
+      },
+      "arguments": [],
+      "mutually_exclusive": []
+    },
+    {
+      "path": [
+        "data"
+      ],
+      "prog": "odyssey-fx data",
+      "help": "市場データの受入れ・分類・承認",
+      "description": null,
+      "defaults": {},
+      "subcommands": {
+        "dest": "command",
+        "required": true,
+        "names": [
+          "accept",
+          "accept-mt5",
+          "verify-raw-mt5",
+          "classify",
+          "approve",
+          "refill"
+        ]
+      },
+      "arguments": [],
+      "mutually_exclusive": []
+    },
+    {
+      "path": [
+        "data",
+        "accept"
+      ],
+      "prog": "odyssey-fx data accept",
+      "help": "原ファイルを受け入れて暫定 snapshot を作る（D03 §4 の 1〜8）",
+      "description": null,
+      "defaults": {},
+      "subcommands": null,
+      "arguments": [
+        {
+          "option_strings": [
+            "--datasource"
+          ],
+          "dest": "datasource",
+          "action": "_StoreAction",
+          "required": true,
+          "default": null,
+          "const": null,
+          "type": "Path",
+          "nargs": null,
+          "choices": null,
+          "metavar": null,
+          "help": "列対応の宣言（YAML）"
+        },
+        {
+          "option_strings": [
+            "--calendar"
+          ],
+          "dest": "calendar",
+          "action": "_StoreAction",
+          "required": true,
+          "default": null,
+          "const": null,
+          "type": "Path",
+          "nargs": null,
+          "choices": null,
+          "metavar": null,
+          "help": "取引カレンダー（YAML）"
+        },
+        {
+          "option_strings": [
+            "--timeframes"
+          ],
+          "dest": "timeframes",
+          "action": "_StoreAction",
+          "required": true,
+          "default": null,
+          "const": null,
+          "type": "Path",
+          "nargs": null,
+          "choices": null,
+          "metavar": null,
+          "help": "時間足定義（YAML）"
+        },
+        {
+          "option_strings": [
+            "--symbols"
+          ],
+          "dest": "symbols",
+          "action": "_StoreAction",
+          "required": true,
+          "default": null,
+          "const": null,
+          "type": "Path",
+          "nargs": null,
+          "choices": null,
+          "metavar": null,
+          "help": "銘柄仕様のディレクトリ（configs/symbols/）"
+        },
+        {
+          "option_strings": [
+            "--out"
+          ],
+          "dest": "out",
+          "action": "_StoreAction",
+          "required": true,
+          "default": null,
+          "const": null,
+          "type": "Path",
+          "nargs": null,
+          "choices": null,
+          "metavar": null,
+          "help": "snapshot の基点（data/snapshots/）"
+        },
+        {
+          "option_strings": [
+            "--repo-root"
+          ],
+          "dest": "repo_root",
+          "action": "_StoreAction",
+          "required": false,
+          "default": "Path('.')",
+          "const": null,
+          "type": "Path",
+          "nargs": null,
+          "choices": null,
+          "metavar": null,
+          "help": "原データの基点を解決するリポジトリの位置（既定は現在のディレクトリ）"
+        },
+        {
+          "option_strings": [
+            "--refill"
+          ],
+          "dest": "refill",
+          "action": "_AppendAction",
+          "required": false,
+          "default": [],
+          "const": null,
+          "type": "Path",
+          "nargs": null,
+          "choices": null,
+          "metavar": null,
+          "help": "原データと合わせる補充分のディレクトリ（data/raw/market/refill/<refill_id>。0 回以上。D03 §14.11）。指定しなければ従来の受入れ"
+        }
+      ],
+      "mutually_exclusive": []
+    },
+    {
+      "path": [
+        "data",
+        "accept-mt5"
+      ],
+      "prog": "odyssey-fx data accept-mt5",
+      "help": "OANDA MT5 API の 1 分足を受け入れて暫定 snapshot を作る（D03 §15.3）",
+      "description": null,
+      "defaults": {},
+      "subcommands": null,
+      "arguments": [
+        {
+          "option_strings": [
+            "--fetch-date"
+          ],
+          "dest": "fetch_date",
+          "action": "_StoreAction",
+          "required": true,
+          "default": null,
+          "const": null,
+          "type": null,
+          "nargs": null,
+          "choices": null,
+          "metavar": null,
+          "help": "取得日（例 2026-10-16）"
+        },
+        {
+          "option_strings": [
+            "--symbol"
+          ],
+          "dest": "symbol",
+          "action": "_StoreAction",
+          "required": true,
+          "default": null,
+          "const": null,
+          "type": null,
+          "nargs": null,
+          "choices": null,
+          "metavar": null,
+          "help": "通貨（例 USDJPY）"
+        },
+        {
+          "option_strings": [
+            "--variant"
+          ],
+          "dest": "variant",
+          "action": "_StoreAction",
+          "required": false,
+          "default": "standard",
+          "const": null,
+          "type": null,
+          "nargs": null,
+          "choices": [
+            "standard",
+            "candidate"
+          ],
+          "metavar": null,
+          "help": "時刻の規則の表の変換の組（D12-92 (a)。既定は standard）"
+        },
+        {
+          "option_strings": [
+            "--months"
+          ],
+          "dest": "months",
+          "action": "_StoreAction",
+          "required": false,
+          "default": null,
+          "const": null,
+          "type": null,
+          "nargs": "*",
+          "choices": null,
+          "metavar": null,
+          "help": "受け入れる年月（API の時刻。例 2018-12 2019-01）。省略するとすべて"
+        },
+        {
+          "option_strings": [
+            "--raw-root"
+          ],
+          "dest": "raw_root",
+          "action": "_StoreAction",
+          "required": false,
+          "default": null,
+          "const": null,
+          "type": "Path",
+          "nargs": null,
+          "choices": null,
+          "metavar": null,
+          "help": "原データの基点（既定は列対応の宣言の root。例 data/raw/oanda_mt5）"
+        },
+        {
+          "option_strings": [
+            "--out"
+          ],
+          "dest": "out",
+          "action": "_StoreAction",
+          "required": true,
+          "default": null,
+          "const": null,
+          "type": "Path",
+          "nargs": null,
+          "choices": null,
+          "metavar": null,
+          "help": "snapshot の基点（data/snapshots/）"
+        },
+        {
+          "option_strings": [
+            "--repo-root"
+          ],
+          "dest": "repo_root",
+          "action": "_StoreAction",
+          "required": false,
+          "default": "Path('.')",
+          "const": null,
+          "type": "Path",
+          "nargs": null,
+          "choices": null,
+          "metavar": null,
+          "help": "リポジトリの位置（規則のファイルの基点）"
+        },
+        {
+          "option_strings": [
+            "--sealed"
+          ],
+          "dest": "sealed",
+          "action": "_StoreTrueAction",
+          "required": false,
+          "default": false,
+          "const": true,
+          "type": null,
+          "nargs": 0,
+          "choices": null,
+          "metavar": null,
+          "help": "2024 年以降の封印の取り込み（ADR-0037。関所の品質確認の許可の下。原データは data/raw/oanda_mt5_sealed/<取得日>/。D03 §16.3）"
+        },
+        {
+          "option_strings": [
+            "--manifest-copy"
+          ],
+          "dest": "manifest_copy",
+          "action": "_StoreAction",
+          "required": false,
+          "default": null,
+          "const": null,
+          "type": "Path",
+          "nargs": null,
+          "choices": null,
+          "metavar": null,
+          "help": "--sealed のとき: 取得記録の版管理の写し（docs/data/sealed/<取得日>_<段>/manifest.json）"
+        }
+      ],
+      "mutually_exclusive": []
+    },
+    {
+      "path": [
+        "data",
+        "verify-raw-mt5"
+      ],
+      "prog": "odyssey-fx data verify-raw-mt5",
+      "help": "研究期間の原ファイルを品質確認の許可の下で確かめる（確認の読み取り。確認済みハッシュの一覧の材料。D03 §17.4、ADR-0040）",
+      "description": null,
+      "defaults": {},
+      "subcommands": null,
+      "arguments": [
+        {
+          "option_strings": [
+            "--fetch-date"
+          ],
+          "dest": "fetch_date",
+          "action": "_StoreAction",
+          "required": true,
+          "default": null,
+          "const": null,
+          "type": null,
+          "nargs": null,
+          "choices": null,
+          "metavar": null,
+          "help": "取得日（例 2026-10-16）"
+        },
+        {
+          "option_strings": [
+            "--symbol"
+          ],
+          "dest": "symbol",
+          "action": "_StoreAction",
+          "required": true,
+          "default": null,
+          "const": null,
+          "type": null,
+          "nargs": null,
+          "choices": null,
+          "metavar": null,
+          "help": "通貨（例 EURJPY）。1 回で 1 通貨"
+        },
+        {
+          "option_strings": [
+            "--raw-root"
+          ],
+          "dest": "raw_root",
+          "action": "_StoreAction",
+          "required": false,
+          "default": null,
+          "const": null,
+          "type": "Path",
+          "nargs": null,
+          "choices": null,
+          "metavar": null,
+          "help": "原データを実際に読む基点（既定は列対応の宣言の root。許可の対象と結果の置き場は正規の置き場 data/raw/oanda_mt5/<取得日>/ のまま）"
+        },
+        {
+          "option_strings": [
+            "--repo-root"
+          ],
+          "dest": "repo_root",
+          "action": "_StoreAction",
+          "required": false,
+          "default": "Path('.')",
+          "const": null,
+          "type": "Path",
+          "nargs": null,
+          "choices": null,
+          "metavar": null,
+          "help": "リポジトリの位置（規則・許可・記録の基点）"
+        },
+        {
+          "option_strings": [
+            "--out"
+          ],
+          "dest": "out",
+          "action": "_StoreAction",
+          "required": false,
+          "default": null,
+          "const": null,
+          "type": "Path",
+          "nargs": null,
+          "choices": null,
+          "metavar": null,
+          "help": "結果の JSON の書き出し先（置き場・ハッシュ・合否・閲覧の識別子だけ。省略可。既にあれば失敗）"
+        }
+      ],
+      "mutually_exclusive": []
+    },
+    {
+      "path": [
+        "data",
+        "classify"
+      ],
+      "prog": "odyssey-fx data classify",
+      "help": "分類対象の警告の分類を記入して snapshot を確定する（D03 §4 の 9）",
+      "description": null,
+      "defaults": {},
+      "subcommands": null,
+      "arguments": [
+        {
+          "option_strings": [
+            "--pending"
+          ],
+          "dest": "pending",
+          "action": "_StoreAction",
+          "required": true,
+          "default": null,
+          "const": null,
+          "type": null,
+          "nargs": null,
+          "choices": null,
+          "metavar": null,
+          "help": "暫定の識別子（provisional_id）"
+        },
+        {
+          "option_strings": [
+            "--decisions"
+          ],
+          "dest": "decisions",
+          "action": "_StoreAction",
+          "required": true,
+          "default": null,
+          "const": null,
+          "type": "Path",
+          "nargs": null,
+          "choices": null,
+          "metavar": null,
+          "help": "分類ファイル（YAML、形式版 2）"
+        },
+        {
+          "option_strings": [
+            "--timeframes"
+          ],
+          "dest": "timeframes",
+          "action": "_StoreAction",
+          "required": true,
+          "default": null,
+          "const": null,
+          "type": "Path",
+          "nargs": null,
+          "choices": null,
+          "metavar": null,
+          "help": "時間足定義（YAML）"
+        },
+        {
+          "option_strings": [
+            "--out"
+          ],
+          "dest": "out",
+          "action": "_StoreAction",
+          "required": true,
+          "default": null,
+          "const": null,
+          "type": "Path",
+          "nargs": null,
+          "choices": null,
+          "metavar": null,
+          "help": "snapshot の基点（data/snapshots/）"
+        },
+        {
+          "option_strings": [
+            "--repo-root"
+          ],
+          "dest": "repo_root",
+          "action": "_StoreAction",
+          "required": false,
+          "default": "Path('.')",
+          "const": null,
+          "type": "Path",
+          "nargs": null,
+          "choices": null,
+          "metavar": null,
+          "help": "リポジトリの位置（品質確認の閲覧の記録・許可の定義・窓の設定の基点）"
+        }
+      ],
+      "mutually_exclusive": []
+    },
+    {
+      "path": [
+        "data",
+        "approve"
+      ],
+      "prog": "odyssey-fx data approve",
+      "help": "確定済み snapshot に承認を記入する（D03 §3.7.1 の 2）",
+      "description": null,
+      "defaults": {},
+      "subcommands": null,
+      "arguments": [
+        {
+          "option_strings": [
+            "--snapshot"
+          ],
+          "dest": "snapshot",
+          "action": "_StoreAction",
+          "required": true,
+          "default": null,
+          "const": null,
+          "type": null,
+          "nargs": null,
+          "choices": null,
+          "metavar": null,
+          "help": "最終の識別子（snapshot_id）"
+        },
+        {
+          "option_strings": [
+            "--by"
+          ],
+          "dest": "by",
+          "action": "_StoreAction",
+          "required": true,
+          "default": null,
+          "const": null,
+          "type": null,
+          "nargs": null,
+          "choices": null,
+          "metavar": null,
+          "help": "承認者の名前"
+        },
+        {
+          "option_strings": [
+            "--comment"
+          ],
+          "dest": "comment",
+          "action": "_StoreAction",
+          "required": false,
+          "default": "",
+          "const": null,
+          "type": null,
+          "nargs": null,
+          "choices": null,
+          "metavar": null,
+          "help": "承認時のコメント"
+        },
+        {
+          "option_strings": [
+            "--out"
+          ],
+          "dest": "out",
+          "action": "_StoreAction",
+          "required": true,
+          "default": null,
+          "const": null,
+          "type": "Path",
+          "nargs": null,
+          "choices": null,
+          "metavar": null,
+          "help": "snapshot の基点（data/snapshots/）"
+        },
+        {
+          "option_strings": [
+            "--repo-root"
+          ],
+          "dest": "repo_root",
+          "action": "_StoreAction",
+          "required": false,
+          "default": "Path('.')",
+          "const": null,
+          "type": "Path",
+          "nargs": null,
+          "choices": null,
+          "metavar": null,
+          "help": "リポジトリの位置（品質確認の閲覧の記録・許可の定義・窓の設定の基点）"
+        }
+      ],
+      "mutually_exclusive": []
+    },
+    {
+      "path": [
+        "data",
+        "refill"
+      ],
+      "prog": "odyssey-fx data refill",
+      "help": "欠落と分類した足を提供元から取り直して補う（D03 §14）",
+      "description": null,
+      "defaults": {},
+      "subcommands": {
+        "dest": "refill_command",
+        "required": true,
+        "names": [
+          "plan",
+          "fetch",
+          "finalize"
+        ]
+      },
+      "arguments": [],
+      "mutually_exclusive": []
+    },
+    {
+      "path": [
+        "data",
+        "refill",
+        "plan"
+      ],
+      "prog": "odyssey-fx data refill plan",
+      "help": "承認済み snapshot から取得計画を作り plan_id を表示する（D03 §14.4）",
+      "description": null,
+      "defaults": {
+        "command": "refill_plan"
+      },
+      "subcommands": null,
+      "arguments": [
+        {
+          "option_strings": [
+            "--snapshot"
+          ],
+          "dest": "snapshot",
+          "action": "_StoreAction",
+          "required": true,
+          "default": null,
+          "const": null,
+          "type": null,
+          "nargs": null,
+          "choices": null,
+          "metavar": null,
+          "help": "承認済み snapshot の識別子"
+        },
+        {
+          "option_strings": [
+            "--calendar"
+          ],
+          "dest": "calendar",
+          "action": "_StoreAction",
+          "required": true,
+          "default": null,
+          "const": null,
+          "type": "Path",
+          "nargs": null,
+          "choices": null,
+          "metavar": null,
+          "help": "取引カレンダー（YAML）"
+        },
+        {
+          "option_strings": [
+            "--provider"
+          ],
+          "dest": "provider",
+          "action": "_StoreAction",
+          "required": true,
+          "default": null,
+          "const": null,
+          "type": "Path",
+          "nargs": null,
+          "choices": null,
+          "metavar": null,
+          "help": "提供元の設定（configs/datasources/dukascopy_tick_v1.yaml）"
+        },
+        {
+          "option_strings": [
+            "--symbols"
+          ],
+          "dest": "symbols",
+          "action": "_StoreAction",
+          "required": false,
+          "default": null,
+          "const": null,
+          "type": null,
+          "nargs": "+",
+          "choices": null,
+          "metavar": null,
+          "help": "絞り込む銘柄（任意。代表例の試行に使う）"
+        },
+        {
+          "option_strings": [
+            "--interval"
+          ],
+          "dest": "interval",
+          "action": "_StoreAction",
+          "required": false,
+          "default": null,
+          "const": null,
+          "type": null,
+          "nargs": 2,
+          "choices": null,
+          "metavar": [
+            "START",
+            "END"
+          ],
+          "help": "絞り込む区間（任意。UTC の時刻 2 つ。足の区間がこの中に収まる対象足だけを残す）"
+        },
+        {
+          "option_strings": [
+            "--out"
+          ],
+          "dest": "out",
+          "action": "_StoreAction",
+          "required": true,
+          "default": null,
+          "const": null,
+          "type": "Path",
+          "nargs": null,
+          "choices": null,
+          "metavar": null,
+          "help": "補充の置き場（data/raw/market/refill/）"
+        },
+        {
+          "option_strings": [
+            "--snapshots"
+          ],
+          "dest": "snapshots",
+          "action": "_StoreAction",
+          "required": false,
+          "default": "Path('data/snapshots')",
+          "const": null,
+          "type": "Path",
+          "nargs": null,
+          "choices": null,
+          "metavar": null,
+          "help": "snapshot の基点（既定は data/snapshots）"
+        },
+        {
+          "option_strings": [
+            "--datasource"
+          ],
+          "dest": "datasource",
+          "action": "_StoreAction",
+          "required": false,
+          "default": "Path('configs/datasources/legacy_merged_csv_v1.yaml')",
+          "const": null,
+          "type": "Path",
+          "nargs": null,
+          "choices": null,
+          "metavar": null,
+          "help": "原データの列対応の宣言（既定は configs/datasources/legacy_merged_csv_v1.yaml）"
+        },
+        {
+          "option_strings": [
+            "--timeframes"
+          ],
+          "dest": "timeframes",
+          "action": "_StoreAction",
+          "required": false,
+          "default": "Path('configs/calendars/timeframes_v1.yaml')",
+          "const": null,
+          "type": "Path",
+          "nargs": null,
+          "choices": null,
+          "metavar": null,
+          "help": "時間足定義（既定は configs/calendars/timeframes_v1.yaml）"
+        },
+        {
+          "option_strings": [
+            "--repo-root"
+          ],
+          "dest": "repo_root",
+          "action": "_StoreAction",
+          "required": false,
+          "default": "Path('.')",
+          "const": null,
+          "type": "Path",
+          "nargs": null,
+          "choices": null,
+          "metavar": null,
+          "help": "原データのパスを解決するリポジトリの位置（既定は現在のディレクトリ）"
+        }
+      ],
+      "mutually_exclusive": []
+    },
+    {
+      "path": [
+        "data",
+        "refill",
+        "fetch"
+      ],
+      "prog": "odyssey-fx data refill fetch",
+      "help": "取得計画の時間ファイルを取得し、取得記録に追記する（D03 §14.9）",
+      "description": null,
+      "defaults": {
+        "command": "refill_fetch"
+      },
+      "subcommands": null,
+      "arguments": [
+        {
+          "option_strings": [
+            "--plan"
+          ],
+          "dest": "plan",
+          "action": "_StoreAction",
+          "required": true,
+          "default": null,
+          "const": null,
+          "type": null,
+          "nargs": null,
+          "choices": null,
+          "metavar": null,
+          "help": "取得計画の識別子（plan_id）"
+        },
+        {
+          "option_strings": [
+            "--retry-failed"
+          ],
+          "dest": "retry_failed",
+          "action": "_StoreTrueAction",
+          "required": false,
+          "default": false,
+          "const": true,
+          "type": null,
+          "nargs": 0,
+          "choices": null,
+          "metavar": null,
+          "help": "取得できなかった時間ファイルを取り直しの対象に戻してから取得する（D03 §14.12）"
+        },
+        {
+          "option_strings": [
+            "--out"
+          ],
+          "dest": "out",
+          "action": "_StoreAction",
+          "required": true,
+          "default": null,
+          "const": null,
+          "type": "Path",
+          "nargs": null,
+          "choices": null,
+          "metavar": null,
+          "help": "補充の置き場（data/raw/market/refill/）"
+        },
+        {
+          "option_strings": [
+            "--repo-root"
+          ],
+          "dest": "repo_root",
+          "action": "_StoreAction",
+          "required": false,
+          "default": "Path('.')",
+          "const": null,
+          "type": "Path",
+          "nargs": null,
+          "choices": null,
+          "metavar": null,
+          "help": "リポジトリの位置（既定は現在のディレクトリ。補充の置き場の検査に使う）"
+        }
+      ],
+      "mutually_exclusive": []
+    },
+    {
+      "path": [
+        "data",
+        "refill",
+        "finalize"
+      ],
+      "prog": "odyssey-fx data refill finalize",
+      "help": "取得を終えた計画を検証し、合格なら補充分を書き出す（D03 §14.7）",
+      "description": null,
+      "defaults": {
+        "command": "refill_finalize"
+      },
+      "subcommands": null,
+      "arguments": [
+        {
+          "option_strings": [
+            "--plan"
+          ],
+          "dest": "plan",
+          "action": "_StoreAction",
+          "required": true,
+          "default": null,
+          "const": null,
+          "type": null,
+          "nargs": null,
+          "choices": null,
+          "metavar": null,
+          "help": "取得計画の識別子（plan_id）"
+        },
+        {
+          "option_strings": [
+            "--out"
+          ],
+          "dest": "out",
+          "action": "_StoreAction",
+          "required": true,
+          "default": null,
+          "const": null,
+          "type": "Path",
+          "nargs": null,
+          "choices": null,
+          "metavar": null,
+          "help": "補充の置き場（data/raw/market/refill/）"
+        },
+        {
+          "option_strings": [
+            "--snapshots"
+          ],
+          "dest": "snapshots",
+          "action": "_StoreAction",
+          "required": false,
+          "default": "Path('data/snapshots')",
+          "const": null,
+          "type": "Path",
+          "nargs": null,
+          "choices": null,
+          "metavar": null,
+          "help": "snapshot の基点（既定は data/snapshots。計画の入力 snapshot を読む）"
+        },
+        {
+          "option_strings": [
+            "--datasource"
+          ],
+          "dest": "datasource",
+          "action": "_StoreAction",
+          "required": false,
+          "default": "Path('configs/datasources/legacy_merged_csv_v1.yaml')",
+          "const": null,
+          "type": "Path",
+          "nargs": null,
+          "choices": null,
+          "metavar": null,
+          "help": "原データの列対応の宣言（既定は configs/datasources/legacy_merged_csv_v1.yaml）"
+        },
+        {
+          "option_strings": [
+            "--timeframes"
+          ],
+          "dest": "timeframes",
+          "action": "_StoreAction",
+          "required": false,
+          "default": "Path('configs/calendars/timeframes_v1.yaml')",
+          "const": null,
+          "type": "Path",
+          "nargs": null,
+          "choices": null,
+          "metavar": null,
+          "help": "時間足定義（既定は configs/calendars/timeframes_v1.yaml）"
+        },
+        {
+          "option_strings": [
+            "--repo-root"
+          ],
+          "dest": "repo_root",
+          "action": "_StoreAction",
+          "required": false,
+          "default": "Path('.')",
+          "const": null,
+          "type": "Path",
+          "nargs": null,
+          "choices": null,
+          "metavar": null,
+          "help": "原データのパスを解決するリポジトリの位置（既定は現在のディレクトリ）"
+        }
+      ],
+      "mutually_exclusive": []
+    },
+    {
+      "path": [
+        "run"
+      ],
+      "prog": "odyssey-fx run",
+      "help": "実験設定から1回の run を実行する（D06 §4.2）",
+      "description": null,
+      "defaults": {
+        "command": "run"
+      },
+      "subcommands": null,
+      "arguments": [
+        {
+          "option_strings": [
+            "--experiment"
+          ],
+          "dest": "experiment",
+          "action": "_StoreAction",
+          "required": true,
+          "default": null,
+          "const": null,
+          "type": "Path",
+          "nargs": null,
+          "choices": null,
+          "metavar": null,
+          "help": "実験設定（YAML。書式 v1・v2）"
+        },
+        {
+          "option_strings": [
+            "--calendar"
+          ],
+          "dest": "calendar",
+          "action": "_StoreAction",
+          "required": false,
+          "default": null,
+          "const": null,
+          "type": "Path",
+          "nargs": null,
+          "choices": null,
+          "metavar": null,
+          "help": "取引カレンダー（YAML）。書式 v1 だけで使う（v2 は実験設定の environment で指す）"
+        },
+        {
+          "option_strings": [
+            "--timeframes"
+          ],
+          "dest": "timeframes",
+          "action": "_StoreAction",
+          "required": false,
+          "default": null,
+          "const": null,
+          "type": "Path",
+          "nargs": null,
+          "choices": null,
+          "metavar": null,
+          "help": "時間足定義（YAML）。書式 v1 だけで使う（v2 は実験設定の environment で指す）"
+        },
+        {
+          "option_strings": [
+            "--symbols"
+          ],
+          "dest": "symbols",
+          "action": "_StoreAction",
+          "required": false,
+          "default": null,
+          "const": null,
+          "type": "Path",
+          "nargs": null,
+          "choices": null,
+          "metavar": null,
+          "help": "銘柄仕様のディレクトリ（configs/symbols/）。書式 v1 だけで使う"
+        },
+        {
+          "option_strings": [
+            "--snapshots"
+          ],
+          "dest": "snapshots",
+          "action": "_StoreAction",
+          "required": true,
+          "default": null,
+          "const": null,
+          "type": "Path",
+          "nargs": null,
+          "choices": null,
+          "metavar": null,
+          "help": "snapshot の基点（data/snapshots/）"
+        },
+        {
+          "option_strings": [
+            "--out"
+          ],
+          "dest": "out",
+          "action": "_StoreAction",
+          "required": false,
+          "default": "Path('.')",
+          "const": null,
+          "type": "Path",
+          "nargs": null,
+          "choices": null,
+          "metavar": null,
+          "help": "成果物の基点（この下に runs/<run_id>/ を作る。既定は現在のディレクトリ）"
+        },
+        {
+          "option_strings": [
+            "--repo-root"
+          ],
+          "dest": "repo_root",
+          "action": "_StoreAction",
+          "required": false,
+          "default": "Path('.')",
+          "const": null,
+          "type": "Path",
+          "nargs": null,
+          "choices": null,
+          "metavar": null,
+          "help": "`uv.lock` と作業ツリーの状態を読むリポジトリの位置。書式 v2 の実験設定のパスもここを基点に解決する（既定は現在のディレクトリ）"
+        },
+        {
+          "option_strings": [
+            "--replace"
+          ],
+          "dest": "replace",
+          "action": "_StoreTrueAction",
+          "required": false,
+          "default": false,
+          "const": true,
+          "type": null,
+          "nargs": 0,
+          "choices": null,
+          "metavar": null,
+          "help": "同じ実行の識別子の成果物が既にある場合に置き換える（既定は失敗、ADR-0006）"
+        },
+        {
+          "option_strings": [
+            "--swap-tables"
+          ],
+          "dest": "swap_tables",
+          "action": "_StoreAction",
+          "required": false,
+          "default": null,
+          "const": null,
+          "type": "Path",
+          "nargs": null,
+          "choices": null,
+          "metavar": null,
+          "help": "スワップの値の版の置き場（data/swap_tables/）。実験設定が swap_table を書くときだけ読む。既定は --snapshots の親の下の swap_tables"
+        }
+      ],
+      "mutually_exclusive": []
+    },
+    {
+      "path": [
+        "evaluate"
+      ],
+      "prog": "odyssey-fx evaluate",
+      "help": "保存済みの run を評価する（D07 §4・§8）",
+      "description": null,
+      "defaults": {
+        "command": "evaluate"
+      },
+      "subcommands": null,
+      "arguments": [
+        {
+          "option_strings": [
+            "--run"
+          ],
+          "dest": "run",
+          "action": "_StoreAction",
+          "required": true,
+          "default": null,
+          "const": null,
+          "type": null,
+          "nargs": null,
+          "choices": null,
+          "metavar": null,
+          "help": "実行の識別子（run_id、16進64文字）"
+        },
+        {
+          "option_strings": [
+            "--calendar"
+          ],
+          "dest": "calendar",
+          "action": "_StoreAction",
+          "required": true,
+          "default": null,
+          "const": null,
+          "type": "Path",
+          "nargs": null,
+          "choices": null,
+          "metavar": null,
+          "help": "取引カレンダー（YAML）。run が使ったカレンダーと同じ識別と版であること（D07 §4.1）"
+        },
+        {
+          "option_strings": [
+            "--out"
+          ],
+          "dest": "out",
+          "action": "_StoreAction",
+          "required": false,
+          "default": "Path('.')",
+          "const": null,
+          "type": "Path",
+          "nargs": null,
+          "choices": null,
+          "metavar": null,
+          "help": "成果物の基点（runs/<run_id>/ を探す位置。既定は現在のディレクトリ）"
+        },
+        {
+          "option_strings": [
+            "--metric-set-version"
+          ],
+          "dest": "metric_set_version",
+          "action": "_StoreAction",
+          "required": false,
+          "default": 2,
+          "const": null,
+          "type": "int",
+          "nargs": null,
+          "choices": null,
+          "metavar": null,
+          "help": "指標集合の版（既定は 2）"
+        }
+      ],
+      "mutually_exclusive": []
+    },
+    {
+      "path": [
+        "experiment"
+      ],
+      "prog": "odyssey-fx experiment",
+      "help": "実験の記録票を残して run・評価し、別プロセスで再現する（D07 §19〜§21）",
+      "description": null,
+      "defaults": {},
+      "subcommands": {
+        "dest": "experiment_command",
+        "required": true,
+        "names": [
+          "run",
+          "report",
+          "ledger",
+          "review",
+          "reproduce",
+          "final-validate",
+          "fix",
+          "fix-check",
+          "fix-show"
+        ]
+      },
+      "arguments": [],
+      "mutually_exclusive": []
+    },
+    {
+      "path": [
+        "experiment",
+        "run"
+      ],
+      "prog": "odyssey-fx experiment run",
+      "help": "書式 v2 の実験設定から、記録票を保存してから run と評価を行う（D07 §19.4）",
+      "description": null,
+      "defaults": {
+        "command": "experiment_run"
+      },
+      "subcommands": null,
+      "arguments": [
+        {
+          "option_strings": [
+            "--experiment"
+          ],
+          "dest": "experiment",
+          "action": "_StoreAction",
+          "required": true,
+          "default": null,
+          "const": null,
+          "type": "Path",
+          "nargs": null,
+          "choices": null,
+          "metavar": null,
+          "help": "実験設定（YAML。書式 v2 だけ）"
+        },
+        {
+          "option_strings": [
+            "--snapshots"
+          ],
+          "dest": "snapshots",
+          "action": "_StoreAction",
+          "required": true,
+          "default": null,
+          "const": null,
+          "type": "Path",
+          "nargs": null,
+          "choices": null,
+          "metavar": null,
+          "help": "snapshot の基点（data/snapshots/）"
+        },
+        {
+          "option_strings": [
+            "--out"
+          ],
+          "dest": "out",
+          "action": "_StoreAction",
+          "required": false,
+          "default": "Path('.')",
+          "const": null,
+          "type": "Path",
+          "nargs": null,
+          "choices": null,
+          "metavar": null,
+          "help": "成果物の基点（この下に runs/experiments/<名前>/v<版>/ と runs/<run_id>/ を作る。既定は現在のディレクトリ）"
+        },
+        {
+          "option_strings": [
+            "--repo-root"
+          ],
+          "dest": "repo_root",
+          "action": "_StoreAction",
+          "required": false,
+          "default": "Path('.')",
+          "const": null,
+          "type": "Path",
+          "nargs": null,
+          "choices": null,
+          "metavar": null,
+          "help": "実験設定のパスを解決し、`uv.lock` と作業ツリーの状態を読むリポジトリの位置"
+        },
+        {
+          "option_strings": [
+            "--variant-mode"
+          ],
+          "dest": "variant_mode",
+          "action": "_StoreAction",
+          "required": false,
+          "default": "serial",
+          "const": null,
+          "type": null,
+          "nargs": null,
+          "choices": [
+            "serial",
+            "parallel"
+          ],
+          "metavar": null,
+          "help": "探索の実験の標準と候補の組の走らせ方。serial = 今の順番（既定）、parallel = 2 つの子プロセスで同時に走らせる（空きメモリが足りなければ順番に切り替える。D26 §3）"
+        },
+        {
+          "option_strings": [
+            "--swap-tables"
+          ],
+          "dest": "swap_tables",
+          "action": "_StoreAction",
+          "required": false,
+          "default": null,
+          "const": null,
+          "type": "Path",
+          "nargs": null,
+          "choices": null,
+          "metavar": null,
+          "help": "スワップの値の版の置き場（data/swap_tables/）。実験設定が swap_table を書くときだけ読む。既定は --snapshots の親の下の swap_tables"
+        }
+      ],
+      "mutually_exclusive": []
+    },
+    {
+      "path": [
+        "experiment",
+        "report"
+      ],
+      "prog": "odyssey-fx experiment report",
+      "help": "保存済みの成果物だけから実験のレポート（report.md）を作り直す（D07 §22）",
+      "description": null,
+      "defaults": {
+        "command": "experiment_report"
+      },
+      "subcommands": null,
+      "arguments": [
+        {
+          "option_strings": [
+            "--experiment-dir"
+          ],
+          "dest": "experiment_dir",
+          "action": "_StoreAction",
+          "required": true,
+          "default": null,
+          "const": null,
+          "type": "Path",
+          "nargs": null,
+          "choices": null,
+          "metavar": null,
+          "help": "実験の版のディレクトリ（runs/experiments/<名前>/v<版>/）"
+        },
+        {
+          "option_strings": [
+            "--repo-root"
+          ],
+          "dest": "repo_root",
+          "action": "_StoreAction",
+          "required": false,
+          "default": null,
+          "const": null,
+          "type": "Path",
+          "nargs": null,
+          "choices": null,
+          "metavar": null,
+          "help": "試行台帳と研究ポリシーの版の登録簿を読むリポジトリの根（探索の実験では必須。単一実行の実験では使わない。D09 §11.4）"
+        }
+      ],
+      "mutually_exclusive": []
+    },
+    {
+      "path": [
+        "experiment",
+        "ledger"
+      ],
+      "prog": "odyssey-fx experiment ledger",
+      "help": "試行台帳を研究ポリシーの版ごとにまとめた一覧を出す（ファイルは書かない。D09 §11.4）",
+      "description": null,
+      "defaults": {
+        "command": "experiment_ledger"
+      },
+      "subcommands": null,
+      "arguments": [
+        {
+          "option_strings": [
+            "--repo-root"
+          ],
+          "dest": "repo_root",
+          "action": "_StoreAction",
+          "required": true,
+          "default": null,
+          "const": null,
+          "type": "Path",
+          "nargs": null,
+          "choices": null,
+          "metavar": null,
+          "help": "試行台帳（research/trial_ledger.jsonl）と研究ポリシーの版の登録簿を読むリポジトリの根"
+        },
+        {
+          "option_strings": [
+            "--out"
+          ],
+          "dest": "out",
+          "action": "_StoreAction",
+          "required": true,
+          "default": null,
+          "const": null,
+          "type": "Path",
+          "nargs": null,
+          "choices": null,
+          "metavar": null,
+          "help": "束縛の記録を集める成果物の基点（`experiment run` の --out と同じ指し方。D09 §10.12.2）"
+        },
+        {
+          "option_strings": [
+            "--strategy"
+          ],
+          "dest": "strategy",
+          "action": "_StoreAction",
+          "required": false,
+          "default": null,
+          "const": null,
+          "type": null,
+          "nargs": null,
+          "choices": null,
+          "metavar": null,
+          "help": "1つの戦略（strategy_id）に絞る"
+        }
+      ],
+      "mutually_exclusive": []
+    },
+    {
+      "path": [
+        "experiment",
+        "review"
+      ],
+      "prog": "odyssey-fx experiment review",
+      "help": "探索の実験の1つの実行を採用審査し、審査台帳に1行足す（D16 §11。標準出力に数値を出さない）",
+      "description": null,
+      "defaults": {
+        "command": "experiment_review"
+      },
+      "subcommands": null,
+      "arguments": [
+        {
+          "option_strings": [
+            "--experiment-id"
+          ],
+          "dest": "experiment_id",
+          "action": "_StoreAction",
+          "required": true,
+          "default": null,
+          "const": null,
+          "type": null,
+          "nargs": null,
+          "choices": null,
+          "metavar": null,
+          "help": "審査する実験の記録票の識別子（16 進 64 文字）"
+        },
+        {
+          "option_strings": [
+            "--execution"
+          ],
+          "dest": "execution",
+          "action": "_StoreAction",
+          "required": true,
+          "default": null,
+          "const": null,
+          "type": "int",
+          "nargs": null,
+          "choices": null,
+          "metavar": null,
+          "help": "審査する試行台帳の実行番号（1 以上）"
+        },
+        {
+          "option_strings": [
+            "--repo-root"
+          ],
+          "dest": "repo_root",
+          "action": "_StoreAction",
+          "required": false,
+          "default": "Path('.')",
+          "const": null,
+          "type": "Path",
+          "nargs": null,
+          "choices": null,
+          "metavar": null,
+          "help": "試行台帳・登録簿・審査の規則のファイル・審査台帳を読むリポジトリの根"
+        },
+        {
+          "option_strings": [
+            "--experiment-dir"
+          ],
+          "dest": "experiment_dir",
+          "action": "_StoreAction",
+          "required": false,
+          "default": null,
+          "const": null,
+          "type": "Path",
+          "nargs": null,
+          "choices": null,
+          "metavar": null,
+          "help": "実験の版のディレクトリ（runs/experiments/<名前>/v<版>/）。入口を通った後にだけ開く（入口で拒否するときは無くてよい。仮置き 13）"
+        },
+        {
+          "option_strings": [
+            "--snapshots"
+          ],
+          "dest": "snapshots",
+          "action": "_StoreAction",
+          "required": false,
+          "default": null,
+          "const": null,
+          "type": "Path",
+          "nargs": null,
+          "choices": null,
+          "metavar": null,
+          "help": "snapshot の基点（data/snapshots/）。固定した試行の run に使う（研究履歴だけ）"
+        },
+        {
+          "option_strings": [
+            "--out"
+          ],
+          "dest": "out",
+          "action": "_StoreAction",
+          "required": false,
+          "default": null,
+          "const": null,
+          "type": "Path",
+          "nargs": null,
+          "choices": null,
+          "metavar": null,
+          "help": "成果物の基点（固定した試行の run と、数値の記録 runs/experiments/<名前>/v<版>/review/<乱数>/ を書く）"
+        },
+        {
+          "option_strings": [
+            "--swap-tables"
+          ],
+          "dest": "swap_tables",
+          "action": "_StoreAction",
+          "required": false,
+          "default": null,
+          "const": null,
+          "type": "Path",
+          "nargs": null,
+          "choices": null,
+          "metavar": null,
+          "help": "スワップの値の版の置き場（data/swap_tables/）。実験設定が swap_table を書くときだけ読む。既定は --snapshots の親の下の swap_tables"
+        }
+      ],
+      "mutually_exclusive": []
+    },
+    {
+      "path": [
+        "experiment",
+        "reproduce"
+      ],
+      "prog": "odyssey-fx experiment reproduce",
+      "help": "記録票と結末記録だけから run と評価をやり直し、結果が一致するかを判定する（D07 §21）",
+      "description": null,
+      "defaults": {
+        "command": "experiment_reproduce"
+      },
+      "subcommands": null,
+      "arguments": [
+        {
+          "option_strings": [
+            "--experiment-dir"
+          ],
+          "dest": "experiment_dir",
+          "action": "_StoreAction",
+          "required": true,
+          "default": null,
+          "const": null,
+          "type": "Path",
+          "nargs": null,
+          "choices": null,
+          "metavar": null,
+          "help": "実験の版のディレクトリ（runs/experiments/<名前>/v<版>/）"
+        },
+        {
+          "option_strings": [
+            "--snapshots"
+          ],
+          "dest": "snapshots",
+          "action": "_StoreAction",
+          "required": true,
+          "default": null,
+          "const": null,
+          "type": "Path",
+          "nargs": null,
+          "choices": null,
+          "metavar": null,
+          "help": "snapshot の基点（data/snapshots/）"
+        },
+        {
+          "option_strings": [
+            "--out"
+          ],
+          "dest": "out",
+          "action": "_StoreAction",
+          "required": true,
+          "default": null,
+          "const": null,
+          "type": "Path",
+          "nargs": null,
+          "choices": null,
+          "metavar": null,
+          "help": "再現の成果物の基点（元の成果物とは別の場所。直下に reproduction.json を書く）"
+        },
+        {
+          "option_strings": [
+            "--repo-root"
+          ],
+          "dest": "repo_root",
+          "action": "_StoreAction",
+          "required": false,
+          "default": "Path('.')",
+          "const": null,
+          "type": "Path",
+          "nargs": null,
+          "choices": null,
+          "metavar": null,
+          "help": "現在の環境の `uv.lock` を読むリポジトリの位置（設定ファイルは読まない）"
+        },
+        {
+          "option_strings": [
+            "--variant-mode"
+          ],
+          "dest": "variant_mode",
+          "action": "_StoreAction",
+          "required": false,
+          "default": "serial",
+          "const": null,
+          "type": null,
+          "nargs": null,
+          "choices": [
+            "serial",
+            "parallel"
+          ],
+          "metavar": null,
+          "help": "探索の実験の標準と候補の組の走らせ方。serial = 今の順番（既定）、parallel = 2 つの子プロセスで同時に走らせる（空きメモリが足りなければ順番に切り替える。D26 §3）"
+        },
+        {
+          "option_strings": [
+            "--swap-tables"
+          ],
+          "dest": "swap_tables",
+          "action": "_StoreAction",
+          "required": false,
+          "default": null,
+          "const": null,
+          "type": "Path",
+          "nargs": null,
+          "choices": null,
+          "metavar": null,
+          "help": "スワップの値の版の置き場（data/swap_tables/）。実験設定が swap_table を書くときだけ読む。既定は --snapshots の親の下の swap_tables"
+        }
+      ],
+      "mutually_exclusive": []
+    },
+    {
+      "path": [
+        "experiment",
+        "final-validate"
+      ],
+      "prog": "odyssey-fx experiment final-validate",
+      "help": "選別を通った候補を封印期間で 1 回だけ確かめる（関所の最終評価の許可・消費の記録・判定。D09 §9.10）",
+      "description": null,
+      "defaults": {
+        "command": "experiment_final_validate"
+      },
+      "subcommands": null,
+      "arguments": [
+        {
+          "option_strings": [
+            "--experiment-dir"
+          ],
+          "dest": "experiment_dir",
+          "action": "_StoreAction",
+          "required": true,
+          "default": null,
+          "const": null,
+          "type": "Path",
+          "nargs": null,
+          "choices": null,
+          "metavar": null,
+          "help": "実験の版のディレクトリ（runs/experiments/<名前>/v<版>/）"
+        },
+        {
+          "option_strings": [
+            "--execution"
+          ],
+          "dest": "execution",
+          "action": "_StoreAction",
+          "required": true,
+          "default": null,
+          "const": null,
+          "type": "int",
+          "nargs": null,
+          "choices": null,
+          "metavar": null,
+          "help": "実行番号（試行台帳の番号）"
+        },
+        {
+          "option_strings": [
+            "--repo-root"
+          ],
+          "dest": "repo_root",
+          "action": "_StoreAction",
+          "required": false,
+          "default": "Path('.')",
+          "const": null,
+          "type": "Path",
+          "nargs": null,
+          "choices": null,
+          "metavar": null,
+          "help": "リポジトリの根（git の作業木）"
+        },
+        {
+          "option_strings": [
+            "--snapshots"
+          ],
+          "dest": "snapshots",
+          "action": "_StoreAction",
+          "required": false,
+          "default": null,
+          "const": null,
+          "type": "Path",
+          "nargs": null,
+          "choices": null,
+          "metavar": null,
+          "help": "snapshot の基点（既定は <repo-root>/data/snapshots。リポジトリの中に置く）"
+        },
+        {
+          "option_strings": [
+            "--out"
+          ],
+          "dest": "out",
+          "action": "_StoreAction",
+          "required": false,
+          "default": "Path('.')",
+          "const": null,
+          "type": "Path",
+          "nargs": null,
+          "choices": null,
+          "metavar": null,
+          "help": "run の基点（この下に runs/<run_id>/ を作る）"
+        },
+        {
+          "option_strings": [
+            "--by"
+          ],
+          "dest": "by",
+          "action": "_StoreAction",
+          "required": true,
+          "default": null,
+          "const": null,
+          "type": null,
+          "nargs": null,
+          "choices": null,
+          "metavar": null,
+          "help": "実行者"
+        },
+        {
+          "option_strings": [
+            "--dry-run"
+          ],
+          "dest": "dry_run",
+          "action": "_StoreTrueAction",
+          "required": false,
+          "default": false,
+          "const": true,
+          "type": null,
+          "nargs": 0,
+          "choices": null,
+          "metavar": null,
+          "help": "段 1・段 2 だけを行い、何も書かない"
+        },
+        {
+          "option_strings": [
+            "--resume"
+          ],
+          "dest": "resume",
+          "action": "_StoreTrueAction",
+          "required": false,
+          "default": false,
+          "const": true,
+          "type": null,
+          "nargs": 0,
+          "choices": null,
+          "metavar": null,
+          "help": "状態 C の申請を同じ許可の識別子で段 5 からやり直す（要決定 R2-8 (b)。条件は仮置き R2-21〜R2-25。回数の上限 2 回。外れれば終了コード 8）"
+        },
+        {
+          "option_strings": [
+            "--close-failed"
+          ],
+          "dest": "close_failed",
+          "action": "_StoreTrueAction",
+          "required": false,
+          "default": false,
+          "const": true,
+          "type": null,
+          "nargs": 0,
+          "choices": null,
+          "metavar": null,
+          "help": "状態 C の申請を、データを読まずに台帳の失敗の行で閉じる"
+        },
+        {
+          "option_strings": [
+            "--withdraw"
+          ],
+          "dest": "withdraw",
+          "action": "_StoreTrueAction",
+          "required": false,
+          "default": false,
+          "const": true,
+          "type": null,
+          "nargs": 0,
+          "choices": null,
+          "metavar": null,
+          "help": "状態 A の候補を取り下げる（消費しない）"
+        }
+      ],
+      "mutually_exclusive": [
+        {
+          "required": false,
+          "dests": [
+            "dry_run",
+            "resume",
+            "close_failed",
+            "withdraw"
+          ]
+        }
+      ]
+    },
+    {
+      "path": [
+        "experiment",
+        "fix"
+      ],
+      "prog": "odyssey-fx experiment fix",
+      "help": "採用審査で「進める」になった候補の固定の前の確かめ（8 項目）を行い、通れば固定の記録を作業木に書く（commit・PR・merge はしない。D09 §9.11.10）",
+      "description": null,
+      "defaults": {
+        "command": "experiment_fix"
+      },
+      "subcommands": null,
+      "arguments": [
+        {
+          "option_strings": [
+            "--experiment-dir"
+          ],
+          "dest": "experiment_dir",
+          "action": "_StoreAction",
+          "required": true,
+          "default": null,
+          "const": null,
+          "type": "Path",
+          "nargs": null,
+          "choices": null,
+          "metavar": null,
+          "help": "実験の版のディレクトリ（runs/experiments/<名前>/v<版>/）"
+        },
+        {
+          "option_strings": [
+            "--execution"
+          ],
+          "dest": "execution",
+          "action": "_StoreAction",
+          "required": true,
+          "default": null,
+          "const": null,
+          "type": "int",
+          "nargs": null,
+          "choices": null,
+          "metavar": null,
+          "help": "実行番号（試行台帳の番号）"
+        },
+        {
+          "option_strings": [
+            "--repo-root"
+          ],
+          "dest": "repo_root",
+          "action": "_StoreAction",
+          "required": false,
+          "default": "Path('.')",
+          "const": null,
+          "type": "Path",
+          "nargs": null,
+          "choices": null,
+          "metavar": null,
+          "help": "リポジトリの根（git の作業木）"
+        },
+        {
+          "option_strings": [
+            "--snapshots"
+          ],
+          "dest": "snapshots",
+          "action": "_StoreAction",
+          "required": false,
+          "default": null,
+          "const": null,
+          "type": "Path",
+          "nargs": null,
+          "choices": null,
+          "metavar": null,
+          "help": "snapshot の基点（既定は <repo-root>/data/snapshots。リポジトリの中に置く）"
+        },
+        {
+          "option_strings": [
+            "--by"
+          ],
+          "dest": "by",
+          "action": "_StoreAction",
+          "required": true,
+          "default": null,
+          "const": null,
+          "type": null,
+          "nargs": null,
+          "choices": null,
+          "metavar": null,
+          "help": "記録者（固定の記録の fixed_by）"
+        },
+        {
+          "option_strings": [
+            "--supersede"
+          ],
+          "dest": "supersede",
+          "action": "_StoreTrueAction",
+          "required": false,
+          "default": false,
+          "const": true,
+          "type": null,
+          "nargs": 0,
+          "choices": null,
+          "metavar": null,
+          "help": "この実行の有効な固定の記録を、新しい番号の記録で置き換える（最終検証の申請の前の書き誤りの直しだけ。仮置き F1-12）"
+        },
+        {
+          "option_strings": [
+            "--dry-run"
+          ],
+          "dest": "dry_run",
+          "action": "_StoreTrueAction",
+          "required": false,
+          "default": false,
+          "const": true,
+          "type": null,
+          "nargs": 0,
+          "choices": null,
+          "metavar": null,
+          "help": "確かめだけを行い、何も書かない"
+        }
+      ],
+      "mutually_exclusive": []
+    },
+    {
+      "path": [
+        "experiment",
+        "fix-check"
+      ],
+      "prog": "odyssey-fx experiment fix-check",
+      "help": "作業木の既存の固定の記録に固定の前の確かめ（8 項目）を当て直す（何も書かない）",
+      "description": null,
+      "defaults": {
+        "command": "experiment_fix_check"
+      },
+      "subcommands": null,
+      "arguments": [
+        {
+          "option_strings": [
+            "--experiment-dir"
+          ],
+          "dest": "experiment_dir",
+          "action": "_StoreAction",
+          "required": true,
+          "default": null,
+          "const": null,
+          "type": "Path",
+          "nargs": null,
+          "choices": null,
+          "metavar": null,
+          "help": "実験の版のディレクトリ（runs/experiments/<名前>/v<版>/）"
+        },
+        {
+          "option_strings": [
+            "--execution"
+          ],
+          "dest": "execution",
+          "action": "_StoreAction",
+          "required": true,
+          "default": null,
+          "const": null,
+          "type": "int",
+          "nargs": null,
+          "choices": null,
+          "metavar": null,
+          "help": "実行番号（試行台帳の番号）"
+        },
+        {
+          "option_strings": [
+            "--repo-root"
+          ],
+          "dest": "repo_root",
+          "action": "_StoreAction",
+          "required": false,
+          "default": "Path('.')",
+          "const": null,
+          "type": "Path",
+          "nargs": null,
+          "choices": null,
+          "metavar": null,
+          "help": "リポジトリの根（git の作業木）"
+        },
+        {
+          "option_strings": [
+            "--snapshots"
+          ],
+          "dest": "snapshots",
+          "action": "_StoreAction",
+          "required": false,
+          "default": null,
+          "const": null,
+          "type": "Path",
+          "nargs": null,
+          "choices": null,
+          "metavar": null,
+          "help": "snapshot の基点（既定は <repo-root>/data/snapshots。リポジトリの中に置く）"
+        },
+        {
+          "option_strings": [
+            "--record"
+          ],
+          "dest": "record",
+          "action": "_StoreAction",
+          "required": true,
+          "default": null,
+          "const": null,
+          "type": "Path",
+          "nargs": null,
+          "choices": null,
+          "metavar": null,
+          "help": "確かめ直す固定の記録（research/candidate_fixes/…）"
+        }
+      ],
+      "mutually_exclusive": []
+    },
+    {
+      "path": [
+        "experiment",
+        "fix-show"
+      ],
+      "prog": "odyssey-fx experiment fix-show",
+      "help": "origin の既定ブランチ上の有効な固定の記録と、固定時点・開始・前向きの期間を出す（何も書かない）",
+      "description": null,
+      "defaults": {
+        "command": "experiment_fix_show"
+      },
+      "subcommands": null,
+      "arguments": [
+        {
+          "option_strings": [
+            "--experiment-id"
+          ],
+          "dest": "experiment_id",
+          "action": "_StoreAction",
+          "required": true,
+          "default": null,
+          "const": null,
+          "type": null,
+          "nargs": null,
+          "choices": null,
+          "metavar": null,
+          "help": "実験の記録票の識別子（16 進 64 文字）"
+        },
+        {
+          "option_strings": [
+            "--execution"
+          ],
+          "dest": "execution",
+          "action": "_StoreAction",
+          "required": true,
+          "default": null,
+          "const": null,
+          "type": "int",
+          "nargs": null,
+          "choices": null,
+          "metavar": null,
+          "help": "実行番号"
+        },
+        {
+          "option_strings": [
+            "--repo-root"
+          ],
+          "dest": "repo_root",
+          "action": "_StoreAction",
+          "required": false,
+          "default": "Path('.')",
+          "const": null,
+          "type": "Path",
+          "nargs": null,
+          "choices": null,
+          "metavar": null,
+          "help": "リポジトリの根（git の作業木）"
+        }
+      ],
+      "mutually_exclusive": []
+    },
+    {
+      "path": [
+        "gate"
+      ],
+      "prog": "odyssey-fx gate",
+      "help": "関所の管理コマンド（人間だけが使う。ADR-0035 第3項）",
+      "description": null,
+      "defaults": {},
+      "subcommands": {
+        "dest": "gate_command",
+        "required": true,
+        "names": [
+          "judge-violation"
+        ]
+      },
+      "arguments": [],
+      "mutually_exclusive": []
+    },
+    {
+      "path": [
+        "gate",
+        "judge-violation"
+      ],
+      "prog": "odyssey-fx gate judge-violation",
+      "help": "品質確認の条件違反の判定を記録し、重なる封印の partition に消費の記録を追記して commit・origin の既定ブランチへ push する（ADR-0035 第3項）",
+      "description": null,
+      "defaults": {
+        "command": "gate_judge_violation"
+      },
+      "subcommands": null,
+      "arguments": [
+        {
+          "option_strings": [
+            "--access-id"
+          ],
+          "dest": "access_id",
+          "action": "_StoreAction",
+          "required": true,
+          "default": null,
+          "const": null,
+          "type": null,
+          "nargs": null,
+          "choices": null,
+          "metavar": null,
+          "help": "違反と判定した閲覧の識別子"
+        },
+        {
+          "option_strings": [
+            "--conditions"
+          ],
+          "dest": "conditions",
+          "action": "_StoreAction",
+          "required": true,
+          "default": null,
+          "const": null,
+          "type": "int",
+          "nargs": "+",
+          "choices": [
+            1,
+            3,
+            6
+          ],
+          "metavar": null,
+          "help": "違反した条件（ADR-0035 第3項の 1・3・6 の 1 つ以上）"
+        },
+        {
+          "option_strings": [
+            "--by"
+          ],
+          "dest": "by",
+          "action": "_StoreAction",
+          "required": true,
+          "default": null,
+          "const": null,
+          "type": null,
+          "nargs": null,
+          "choices": null,
+          "metavar": null,
+          "help": "判定者"
+        },
+        {
+          "option_strings": [
+            "--judged-at"
+          ],
+          "dest": "judged_at",
+          "action": "_StoreAction",
+          "required": true,
+          "default": null,
+          "const": null,
+          "type": null,
+          "nargs": null,
+          "choices": null,
+          "metavar": null,
+          "help": "判定の日時（UTC。例 2026-10-29T12:00:00Z）"
+        },
+        {
+          "option_strings": [
+            "--repo-root"
+          ],
+          "dest": "repo_root",
+          "action": "_StoreAction",
+          "required": false,
+          "default": "Path('.')",
+          "const": null,
+          "type": "Path",
+          "nargs": null,
+          "choices": null,
+          "metavar": null,
+          "help": "リポジトリの位置（品質確認の閲覧の記録と git の作業木。既定は現在のディレクトリ）"
+        },
+        {
+          "option_strings": [
+            "--snapshots"
+          ],
+          "dest": "snapshots",
+          "action": "_StoreAction",
+          "required": false,
+          "default": null,
+          "const": null,
+          "type": "Path",
+          "nargs": null,
+          "choices": null,
+          "metavar": null,
+          "help": "snapshot の基点（既定は <repo-root>/data/snapshots。リポジトリの中に置く）"
+        },
+        {
+          "option_strings": [
+            "--dry-run"
+          ],
+          "dest": "dry_run",
+          "action": "_StoreTrueAction",
+          "required": false,
+          "default": false,
+          "const": true,
+          "type": null,
+          "nargs": 0,
+          "choices": null,
+          "metavar": null,
+          "help": "何も書かず、git も動かさず、判定の行と重なる partition の数だけを出す"
+        }
+      ],
+      "mutually_exclusive": []
+    },
+    {
+      "path": [
+        "swap"
+      ],
+      "prog": "odyssey-fx swap",
+      "help": "スワップの値の版（封印の部分の取り込み。D29 §3.9）",
+      "description": null,
+      "defaults": {},
+      "subcommands": {
+        "dest": "swap_command",
+        "required": true,
+        "names": [
+          "accept-sealed"
+        ]
+      },
+      "arguments": [],
+      "mutually_exclusive": []
+    },
+    {
+      "path": [
+        "swap",
+        "accept-sealed"
+      ],
+      "prog": "odyssey-fx swap accept-sealed",
+      "help": "承認済みの値の版に、同じ原ファイルの 2024-01-01 以後の行を関所の品質確認の許可の下で足した後継の版（確定・未承認）を書く（D29 §3.9.4・§3.9.5）",
+      "description": null,
+      "defaults": {
+        "command": "swap_accept_sealed"
+      },
+      "subcommands": null,
+      "arguments": [
+        {
+          "option_strings": [
+            "--base"
+          ],
+          "dest": "base",
+          "action": "_StoreAction",
+          "required": true,
+          "default": null,
+          "const": null,
+          "type": null,
+          "nargs": null,
+          "choices": null,
+          "metavar": null,
+          "help": "承認済みの元の値の版の識別子"
+        },
+        {
+          "option_strings": [
+            "--fetch-date"
+          ],
+          "dest": "fetch_date",
+          "action": "_StoreAction",
+          "required": true,
+          "default": null,
+          "const": null,
+          "type": null,
+          "nargs": null,
+          "choices": null,
+          "metavar": null,
+          "help": "元の版を作った原ファイルの取得日"
+        },
+        {
+          "option_strings": [
+            "--repo-root"
+          ],
+          "dest": "repo_root",
+          "action": "_StoreAction",
+          "required": false,
+          "default": "Path('.')",
+          "const": null,
+          "type": "Path",
+          "nargs": null,
+          "choices": null,
+          "metavar": null,
+          "help": "リポジトリの位置（設定・原ファイル・値の版・閲覧の記録の基点）"
+        }
+      ],
+      "mutually_exclusive": []
+    }
+  ]
+}

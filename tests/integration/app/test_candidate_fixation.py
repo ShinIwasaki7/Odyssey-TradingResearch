@@ -828,3 +828,54 @@ def test_the_cli_reports_read_errors_and_shows_a_fixed_record(
     assert code == EXIT_OK
     assert "固定時点 T_fix: 2025-02-21T00:00:00Z" in out
     assert "開始 S: 2025-02-23T22:00:00Z" in out
+
+
+#: `experiment fix-check` が記録票を読めないときの標準出力（D35 §4.3 の PR 1-3 の 2。置き換えの印は
+#: `<origin-head>` = origin の既定ブランチの先頭の SHA の 12 桁、`<experiment-dir>` = 実験の版の
+#: ディレクトリの一時の絶対パス）。
+_FIX_CHECK_READ_ERROR_STDOUT = (
+    "origin の既定ブランチ: main（<origin-head>）\n"
+    "詳細: 記録票・結末記録・束縛の記録を読めない: <experiment-dir>/experiment_manifest.json"
+    " is not a readable experiment manifest file（何も書いていない）\n"
+    "終了コード: 2\n"
+)
+
+
+def test_the_cli_fix_check_reports_a_read_error_and_writes_nothing(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`experiment fix-check` の入口の終了コードと標準出力（D35 §4.3 の PR 1-3 の 2。TEST-03）。
+
+    本番の記録票の読み口は、記録票の無い版のディレクトリを読込の誤り（終了コード 2）にする
+    （`experiment fix` の入口の試験と同じ作業場）。確かめ直す固定の記録は作業木にあり、変わらない。
+    """
+    ws, _ = _workspace(tmp_path)
+    made = _fix(ws)
+    assert made.record_path is not None
+    record = ws.repo / made.record_path
+    before = record.read_bytes()
+    capsys.readouterr()
+    code = main(
+        [
+            "experiment",
+            "fix-check",
+            "--experiment-dir",
+            str(ws.experiment_dir),
+            "--execution",
+            "1",
+            "--repo-root",
+            str(ws.repo),
+            "--record",
+            made.record_path,
+        ]
+    )
+    captured = capsys.readouterr()
+    assert code == EXIT_READ_ERROR
+    assert captured.err == ""
+    head = ws.git("rev-parse", "HEAD")[:12]
+    out = captured.out
+    for value, mark in ((head, "<origin-head>"), (str(ws.experiment_dir), "<experiment-dir>")):
+        assert value in out, mark
+        out = out.replace(value, mark)
+    assert out == _FIX_CHECK_READ_ERROR_STDOUT
+    assert record.read_bytes() == before

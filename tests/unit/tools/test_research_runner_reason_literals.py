@@ -1,0 +1,155 @@
+"""実行器の止まり理由の文字列がすべて理由の表にあること（D35 §4.3 の PR 1-3 の 3。付録 A の
+OPS-7）。
+
+実行器（`tools/ops/research_runner/`）は止まり理由を文字列の識別子で書き（`_stop_card(ctx, card,
+"CI_FAILED")` など）、理由の表 `REASONS` を引く。綴りを誤ると、無人の実行の途中で初めて `KeyError`
+になる。そこで、実行器の全モジュールのソースを実行せずに読み（`ast`）、大文字と `_` だけの 5 文字
+以上の文字列の定数（`"[A-Z_]{5,}"` の形）を集め、**理由の表に無いものが、下に名前で挙げた「止まり
+理由でない文字列」とちょうど一致する**ことを確かめる。新しい文字列を足したら、理由の表に足すか、
+下の一覧に足すかを意識して選ぶことになる。
+
+数えないもの: 公開の名前の一覧 `__all__` の要素（値ではなく名前）。説明文とコメントは定数ではない
+ので数えない。
+"""
+
+from __future__ import annotations
+
+import ast
+import re
+from collections import defaultdict
+from pathlib import Path
+
+from tools.ops.research_runner.reasons import REASONS
+
+RUNNER_DIR = Path(__file__).resolve().parents[3] / "tools" / "ops" / "research_runner"
+
+_UPPER = re.compile(r"[A-Z_]{5,}")
+
+#: 止まり理由でない大文字の文字列（着手時の main c93dbb6 で数えた 53 個。値の意味ごとに並べた）。
+NON_REASON_LITERALS = frozenset(
+    {
+        # 審査・候補の結果（試行台帳・審査台帳の値と、カードの `review`）。
+        "PROCEED",
+        "DO_NOT_PROCEED",
+        "DEFERRED",
+        "ADVANCE",
+        "NOT_ADVANCE",
+        "NOT_CANDIDATE",
+        "MEETS_STANDARD",
+        "MET_IN_MECHANISM_CHECK",
+        # 再現の結果（カードの `repro`）。
+        "MATCH",
+        "MISMATCH",
+        # カードの終わり方・台帳の行の値。
+        "REPORTED",
+        "HUMAN_DECLINED",
+        "HUMAN_ENDED",
+        "FINAL_VALIDATED",
+        "FINAL_STATE_A",
+        "FINISHED",
+        "STARTED",
+        "CONSUMED",
+        "FINAL_EVALUATION",
+        # 作業役の出力の値（分析役の判断・確かめ役の理由の識別子・境目の破れ）。
+        "AMBIGUOUS",
+        "CHANGE",
+        "FINISH",
+        "REASON_NOT_FROM_MEMO",
+        "CONTENT_NOT_MATCHING_REASON",
+        "PREDICTION_OR_RESULT_PLACE_MISSING",
+        "DIGITS_IN_REPORT_TEXT",
+        "BOUNDARY_BROKEN",
+        # GitHub の PR・検査の状態と結論。
+        "MERGED",
+        "CLOSED",
+        "PENDING",
+        "READY",
+        "MISSING",
+        "FAILED",
+        "STALE_FAILURE",
+        "RUNNING",
+        "REJECTED",
+        "SUCCESS",
+        "NEUTRAL",
+        "SKIPPED",
+        "CANCELLED",
+        "COMPLETED",
+        "EXPECTED",
+        # 環境変数の名前。
+        "CLAUDECODE",
+        "CLAUDE_CODE_DISABLE_AUTO_MEMORY",
+        "CLAUDE_CODE_DISABLE_CLAUDE_MDS",
+        "GIT_INDEX_FILE",
+        # 実機の確かめの印。
+        "AGENT",
+        "CANARY",
+        "INSIDE",
+        "SECRET",
+        # ディスクの片付けの残した理由。
+        "LINK_OR_SPECIAL_FILE",
+        "RUN_IDS_UNREADABLE",
+        # 定数の名前の文字列。
+        "VARIANT_MODES",
+    }
+)
+
+
+def _all_elements(tree: ast.Module) -> set[int]:
+    """`__all__` の代入の右辺に含まれる節の識別（数えない）。"""
+    skipped: set[int] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign):
+            targets: list[ast.expr] = list(node.targets)
+            value: ast.expr | None = node.value
+        elif isinstance(node, ast.AnnAssign):
+            targets, value = [node.target], node.value
+        else:
+            continue
+        if value is not None and any(
+            isinstance(target, ast.Name) and target.id == "__all__" for target in targets
+        ):
+            skipped.update(id(item) for item in ast.walk(value))
+    return skipped
+
+
+def upper_case_literals() -> dict[str, list[str]]:
+    """実行器の全モジュールの大文字の文字列の定数 → 現れた場所（`ファイル:行`）。"""
+    found: dict[str, list[str]] = defaultdict(list)
+    for path in sorted(RUNNER_DIR.glob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        skipped = _all_elements(tree)
+        for node in ast.walk(tree):
+            if (
+                isinstance(node, ast.Constant)
+                and isinstance(node.value, str)
+                and _UPPER.fullmatch(node.value)
+                and id(node) not in skipped
+            ):
+                found[node.value].append(f"{path.name}:{node.lineno}")
+    return dict(found)
+
+
+def test_every_upper_case_literal_of_the_runner_is_a_reason_or_a_listed_non_reason() -> None:
+    found = upper_case_literals()
+    unknown = {
+        name: places
+        for name, places in found.items()
+        if name not in REASONS and name not in NON_REASON_LITERALS
+    }
+    assert unknown == {}, (
+        "理由の表 REASONS に無い大文字の文字列がある。止まり理由なら綴りを確かめて表に足し、"
+        "止まり理由でないなら NON_REASON_LITERALS に足す"
+    )
+    # 一覧が古くなっていない（消えた文字列を一覧に残さない）。
+    assert set(found) - set(REASONS) == NON_REASON_LITERALS
+
+
+def test_the_non_reason_list_does_not_hide_a_reason() -> None:
+    assert NON_REASON_LITERALS.isdisjoint(REASONS)
+
+
+def test_worker_failed_is_used_by_the_runner_and_is_in_the_table() -> None:
+    """名前で参照する試験が無かった `WORKER_FAILED`（OPS-7）も、本体が書き、表にある。"""
+    places = upper_case_literals()["WORKER_FAILED"]
+    assert any(not place.startswith("reasons.py:") for place in places), places
+    assert "WORKER_FAILED" in REASONS
