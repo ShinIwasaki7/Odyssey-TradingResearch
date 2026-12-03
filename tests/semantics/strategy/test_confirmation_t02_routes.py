@@ -692,12 +692,6 @@ def _extended(*extra: ComponentRegistration) -> ComponentRegistry:
     return build_registry((*INITIAL_CATALOG.registrations.values(), *extra))
 
 
-def _replacing(registration: ComponentRegistration) -> ComponentRegistry:
-    table = dict(INITIAL_CATALOG.registrations)
-    table[registration.key] = registration
-    return build_registry(table.values())
-
-
 def _swap(
     definition: StrategyDefinition, instance_id: str, **overrides: object
 ) -> StrategyDefinition:

@@ -48,7 +48,7 @@ from odyssey_fx.app.mt5 import (
     load_datasource,
     load_mt5_rules,
 )
-from odyssey_fx.app.quality_check import QualityCheckRefused, run_quality_check
+from odyssey_fx.app.quality_check import run_quality_check
 from odyssey_fx.common.errors import KernelValueError
 from odyssey_fx.common.money import decimal_from_str
 from odyssey_fx.common.symbol import Symbol
@@ -56,8 +56,6 @@ from odyssey_fx.common.time import Interval, UtcTime
 from odyssey_fx.evaluation.domain.quality_permit import (
     SEALED_RAW_ROOT,
     QualityCheckRequest,
-    QualityPermitRefusal,
-    QualityReadRefused,
 )
 from odyssey_fx.marketdata.adapters.mt5_csv_source import (
     file_sha256,
@@ -863,10 +861,3 @@ def finalize_request(repo_root: Path, manifest: SnapshotManifest) -> QualityChec
         targets=tuple(targets),
         output_kinds=SEALED_INTAKE_OUTPUT_KINDS,
     )
-
-
-def refusal_detail(error: QualityCheckRefused) -> str:
-    """拒否の理由（種類と詳細。価格は含まない）。"""
-    refusal: QualityReadRefused = error.refusal
-    kind: QualityPermitRefusal = refusal.kind
-    return f"{kind.value}: {refusal.detail}"

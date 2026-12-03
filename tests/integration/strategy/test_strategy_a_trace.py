@@ -78,7 +78,6 @@ SIGNAL_INTERVAL = Interval(start=UtcTime.from_components(2026, 1, 6, 8, 0), end=
 #: T01 §2.1 の人工データが決める水準。
 BREAKOUT_LEVEL = Price(decimal_from_str("150.000"))
 STOP_LEVEL = Price(decimal_from_str("149.500"))
-SIGNAL_CLOSE = Price(decimal_from_str("150.040"))
 ENTRY_PRICE = Price(decimal_from_str("150.080"))
 TAKE_PROFIT = Price(decimal_from_str("151.240"))
 

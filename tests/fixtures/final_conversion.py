@@ -18,7 +18,6 @@
 
 from __future__ import annotations
 
-import shutil
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from datetime import timedelta
@@ -326,8 +325,3 @@ def sealed_snapshot(
         report=IntegrityReport() if report is None else report,
         approved_at=approved_at,
     )
-
-
-def copy_tree(source: Path, target: Path) -> None:
-    """作業場の写し（`shutil.copytree` の薄い包み。シンボリックリンクはそのまま写す）。"""
-    shutil.copytree(source, target, symlinks=True)

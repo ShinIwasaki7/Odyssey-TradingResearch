@@ -48,7 +48,7 @@ from odyssey_fx.common.refs import (
     SnapshotRef,
     run_id,
 )
-from odyssey_fx.common.symbol import Symbol, SymbolSpec, SymbolSpecRef
+from odyssey_fx.common.symbol import SymbolSpec, SymbolSpecRef
 from odyssey_fx.common.time import Interval, UtcTime
 from odyssey_fx.common.timeframe import TimeframeRef
 from odyssey_fx.marketdata.domain.bar import Bar, BarKey, Provenance, ProvenanceKind
@@ -547,8 +547,3 @@ def flatten_all(output: RunOutput) -> dict[str, list[dict[str, object]]]:
 def amount(value: Money) -> Decimal:
     """金額の数値だけを取り出す（検算の比較に使う）。"""
     return value.amount
-
-
-def compiled_symbol() -> Symbol:
-    """検証戦略 A の銘柄。"""
-    return USDJPY

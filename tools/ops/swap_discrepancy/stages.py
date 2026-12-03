@@ -51,6 +51,7 @@ __all__ = [
     "bis_url",
     "check",
     "fetch_bis",
+    "load_input",
     "measure_stage",
     "receive_tfx",
     "snapshot_prices_for",
@@ -973,7 +974,7 @@ def check(layout: Layout, config: Config, *, source: str, fetch_date: str, out: 
 # --- 段 4: 測定 ---------------------------------------------------------------------------------
 
 
-def _load_input(
+def load_input(
     layout: Layout, source: str, input_digest: str
 ) -> tuple[dict[str, Any], list[list[str]]]:
     if not _HEX64.fullmatch(input_digest):
@@ -1019,8 +1020,8 @@ def measure_stage(
     """段 4: 公開の値と R・C の差の統計を `data/swap_discrepancy/measure/<識別子>/` に書く。"""
     try:
         ref = _swap_table_ref(layout, swap_table)
-        bis_manifest, bis_rows = _load_input(layout, "bis", bis_input)
-        tfx_manifest, tfx_rows = _load_input(layout, "tfx", tfx_input)
+        bis_manifest, bis_rows = load_input(layout, "bis", bis_input)
+        tfx_manifest, tfx_rows = load_input(layout, "tfx", tfx_input)
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
         out(f"入力が読めない（{type(exc).__name__}: {exc}）。何も書いていない")
         return 2

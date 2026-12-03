@@ -51,10 +51,6 @@ class MinuteStatus(Enum):
     UNRECORDED = "unrecorded"
 
 
-#: 実装が判定する区分の順（数え方の規則 `minute_status_order` と照合する。D03 §15.12）。
-IMPLEMENTED_STATUS_ORDER: tuple[str, ...] = tuple(status.value for status in MinuteStatus)
-
-
 class ShortfallReason(Enum):
     """取得不足の理由（D03 §15.2 の順 2 の (a)〜(d)）。
 
@@ -335,7 +331,7 @@ def classify_minutes(
     - `data_start` / `data_end`: 台帳が扱う範囲（取得の範囲の最初から最後まで）。
 
     判定の順（休場 → 取得不足 → 記録あり → 無記録）はこの関数の手順そのもので、数え方の規則の
-    `minute_status_order` と照合済みの順（`IMPLEMENTED_STATUS_ORDER`）。
+    `minute_status_order` と照合済みの順。
     """
     _require_minute_span(data_start, data_end, "classify_minutes")
     in_range = [(max(start, data_start), min(end, data_end)) for start, end in sessions]

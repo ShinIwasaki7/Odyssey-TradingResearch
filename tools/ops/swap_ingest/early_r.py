@@ -72,7 +72,7 @@ from tools.ops.swap_discrepancy.prices import (
     read_minute_closes,
 )
 from tools.ops.swap_discrepancy.stages import (
-    _load_input,
+    load_input,
     trading_day_end_times,
 )
 from tools.ops.swap_discrepancy.store import Layout as DiscrepancyLayout
@@ -760,7 +760,7 @@ def early_r(
     # E3: 入力（BIS の整えた入力・価格）。価格の守り（研究の区分・2024-01-01 より前）は読み方の側。
     discrepancy_layout = DiscrepancyLayout(repo=layout.repo, data_root=layout.data_root)
     try:
-        _, bis_rows = _load_input(discrepancy_layout, "bis", bis_input)
+        _, bis_rows = load_input(discrepancy_layout, "bis", bis_input)
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
         out(f"BIS の入力が読めない（E3。{type(exc).__name__}: {exc}）。何も書いていない")
         return 2
