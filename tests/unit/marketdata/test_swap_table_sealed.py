@@ -128,14 +128,18 @@ def test_status_and_partitions_must_agree() -> None:
 
 
 def test_the_tracked_approved_versions_keep_their_identifiers() -> None:
-    """版管理の承認済みの 2 つの版（封印の部分は未取り込み）は、今の形のまま識別子と合う。
+    """版管理の承認済みの版は、今の形のまま識別子と合う。
 
-    読むのは版管理の `manifest.json`（値を含まない）だけで、`table.csv` は開かない。
+    封印の部分を取り込んでいない版（未取り込み）と、取り込んだ後継の版（D29 §3.9）の両方を含む。
+    取り込んだ版は、封印の部分の記述が読み直しても同じ形に戻ることも確かめる。
+    読むのは版管理の `manifest.json`（値を含まない）だけで、`table.csv` と `sealed/` は開かない。
     """
     manifests = sorted((REPO_ROOT / "data" / "swap_tables").glob("*/manifest.json"))
     assert len(manifests) >= 2
     for path in manifests:
         manifest = json.loads(path.read_text(encoding="utf-8"))
         identity = manifest["identity"]
-        assert sealed_part_of(identity["sealed_part"]) is None
+        part = sealed_part_of(identity["sealed_part"])
+        if part is not None:
+            assert part.material() == identity["sealed_part"]
         assert version_id(identity) == manifest["id"] == path.parent.name
