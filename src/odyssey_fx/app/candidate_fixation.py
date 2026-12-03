@@ -41,12 +41,14 @@ import hashlib
 import json
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
 from decimal import Decimal
 from enum import Enum
 from pathlib import Path
 from typing import Any, Final, Protocol
 
+# 現在時刻の補助は `app/_clock.py` に寄せた（D35 の PR 3-2）。元の名前を別名で残す。
+from odyssey_fx.app._clock import now_utc as _now
 from odyssey_fx.app.candidate_fix_records import (
     Reservation,
     fix_ids_at_origin,
@@ -257,10 +259,6 @@ class _Stop(Exception):
         super().__init__(detail)
         self.exit_code = exit_code
         self.detail = detail
-
-
-def _now() -> UtcTime:
-    return UtcTime(datetime.now(UTC))
 
 
 def _sha(data: bytes) -> str:
