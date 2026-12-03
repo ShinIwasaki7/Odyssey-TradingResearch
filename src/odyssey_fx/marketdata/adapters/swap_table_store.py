@@ -588,10 +588,16 @@ def _load_final(
             " is read (D29 仮置き 159)"
         )
     research = _load(directory, ref)
-    manifest = json.loads((directory / "manifest.json").read_text(encoding="utf-8"))
     try:
-        ingested = sealed_part_of(manifest["identity"]["sealed_part"])
-    except (KeyError, TypeError, KernelValueError) as error:
+        manifest = json.loads((directory / "manifest.json").read_text(encoding="utf-8"))
+        identity = manifest["identity"]
+        # 読み直した識別の材料も識別子と合うこと（`_load` の確かめの後に書き換わっていない）。
+        if version_id(identity) != ref.version_id:
+            raise _Refused(
+                f"the manifest of {ref.version_id} does not hash to its identifier (D29 §3.6)"
+            )
+        ingested = sealed_part_of(identity["sealed_part"])
+    except (KeyError, TypeError, ValueError, KernelValueError) as error:
         raise _Refused(f"the sealed part of {ref.version_id} has an unexpected shape") from error
     if ingested is None:
         raise _Refused(
