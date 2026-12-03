@@ -63,6 +63,7 @@ from odyssey_fx.app.config.research_policy import (
     load_research_policy_registry,
     research_policy_registry_path,
 )
+from odyssey_fx.app.exit_codes import EXIT_FAILED, EXIT_OK, EXIT_READ_ERROR, EXIT_REFUSED
 from odyssey_fx.app.final_validation_records import (
     ATTEMPTS_DIRECTORY,
     ATTEMPTS_FILE,
@@ -193,11 +194,9 @@ __all__ = [
     "sealed_facts_at_origin",
 ]
 
-EXIT_OK: Final = 0
-EXIT_FAILED: Final = 1
-EXIT_READ_ERROR: Final = 2
-#: 申請の拒否（D09 §9.10.7。仮置き R2-4）。
-EXIT_REFUSED: Final = 7
+# 終了コード `EXIT_OK`（0）・`EXIT_FAILED`（1）・`EXIT_READ_ERROR`（2）・`EXIT_REFUSED`（7 =
+# 申請の拒否。D09 §9.10.7。仮置き R2-4）は `app/exit_codes.py` の定義を import する
+# （D35 の PR 3-1）。
 #: 関所の拒否。
 EXIT_GATE_REFUSED: Final = 8
 #: 消費の後の失敗。

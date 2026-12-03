@@ -90,6 +90,13 @@ from odyssey_fx.common.ids import ExperimentId, SnapshotId
 from odyssey_fx.common.refs import ContentDigest, PolicyRef, SnapshotRef
 from odyssey_fx.common.symbol import Symbol, SymbolSpec
 from odyssey_fx.common.time import Interval, UtcTime
+from odyssey_fx.evaluation.domain.experiment import (
+    ROLE_CALENDAR,
+    ROLE_EXPERIMENT,
+    ROLE_RESEARCH_POLICY,
+    ROLE_STRATEGY,
+    ROLE_TIMEFRAMES,
+)
 from odyssey_fx.evaluation.domain.metrics import METRIC_SET_V4_ADDED, MetricId, metric_ids_of
 from odyssey_fx.evaluation.domain.policy_basis import (
     FixedComparisonBasis,
@@ -713,12 +720,8 @@ def _delay_ref_of(scenario: DelayScenario, path: Path) -> PolicyRef:
         ) from exc
 
 
-#: 記録票の `resolved_files` の役割名（D07 §19.2）。
-ROLE_EXPERIMENT: Final = "experiment"
-ROLE_STRATEGY: Final = "strategy"
-ROLE_RESEARCH_POLICY: Final = "research_policy"
-ROLE_CALENDAR: Final = "calendar"
-ROLE_TIMEFRAMES: Final = "timeframes"
+# 記録票の `resolved_files` の役割名 `ROLE_*`（D07 §19.2）は `evaluation.domain.experiment` の定義を
+# import する（D35 の PR 3-1）。
 
 #: 本文から組み立て直すときに揃っていなければならない役割（銘柄仕様は別に渡す）。
 TEXT_ROLES: Final = (

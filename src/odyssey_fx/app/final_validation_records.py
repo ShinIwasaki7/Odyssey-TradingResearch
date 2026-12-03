@@ -32,6 +32,7 @@ from odyssey_fx.app.final_pending import (
     PERMIT_FILE,
 )
 from odyssey_fx.common.canonical import encode
+from odyssey_fx.evaluation.adapters.fs_store import REPORT_FILE
 from odyssey_fx.evaluation.domain.final_validation import CandidateKey, FinalLedgerResult
 
 __all__ = [
@@ -64,7 +65,8 @@ __all__ = [
 
 #: 台帳の追記のロック（版管理しない。`.gitignore`）。
 FINAL_LEDGER_LOCK_PATH: Final = Path("research") / "final_validations.lock"
-REPORT_FILE: Final = "report.md"
+# レポートのファイル名 `REPORT_FILE` は `evaluation.adapters.fs_store` の定義を import する
+# （D35 の PR 3-1）。
 #: 段 5 の試みの記録（仮置き R2-25・R2-27。2026-10-30 に決定。R4b）。試みを始める時（段 5 に
 #: 入る前）に `STARTED` の行を、その試みが消費の後の失敗で終わったら `FAILED` の行を足す。
 #: 最初の試み（段 4 の直後）も 1 回と数える（やり直しの回数は `STARTED` の行の数 − 1。R4b）。

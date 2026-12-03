@@ -72,6 +72,8 @@ from tools.ops.hypothesis_cards.queue import (
 from tools.ops.hypothesis_cards.repo import LOOPS_DIR, RepoView, ToolFailure
 from tools.ops.hypothesis_cards.screening import CARD_PREREG_REJECTED, check_change, screen_card
 from tools.ops.research_runner.boot import is_new_boot
+from tools.ops.research_runner.bundle import REVIEW_LEDGER as REVIEW_LEDGER
+from tools.ops.research_runner.bundle import TRIAL_LEDGER as TRIAL_LEDGER
 from tools.ops.research_runner.commands import unlisted_command
 from tools.ops.research_runner.disk import (
     BYTES_PER_TRIAL,
@@ -197,8 +199,8 @@ from tools.ops.research_runner.texts import (
 
 __all__ = ["Paths", "Ports", "Runner", "StepOutcome"]
 
-TRIAL_LEDGER: Final = "research/trial_ledger.jsonl"
-REVIEW_LEDGER: Final = "research/adoption_reviews.jsonl"
+# 試行の台帳と審査の台帳のパス `TRIAL_LEDGER`・`REVIEW_LEDGER` は `bundle` の定義を import する
+# （D35 の PR 3-1。`as` の同名は、このモジュールの名前として参照できることの印）。
 FINAL_LEDGER: Final = "research/final_validations.jsonl"
 LEDGER_LOCKS: Final = (
     "research/trial_ledger.lock",

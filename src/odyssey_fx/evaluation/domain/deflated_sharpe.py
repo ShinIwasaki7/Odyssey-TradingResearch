@@ -27,6 +27,7 @@ from typing import Final
 from odyssey_fx.common.errors import KernelValueError
 from odyssey_fx.common.money import decimal_from_int, decimal_from_str, kernel_context
 from odyssey_fx.common.time import UtcTime
+from odyssey_fx.evaluation.domain.normal_distribution import _PPF_BOUND as _PPF_BOUND
 from odyssey_fx.evaluation.domain.normal_distribution import WORKING_PRECISION
 from odyssey_fx.evaluation.domain.normal_distribution import cdf_in_context as _cdf
 
@@ -55,7 +56,8 @@ _EULER_GAMMA: Final = decimal_from_str(
 _TRADING_DAYS: Final = 260
 #: 二分法の回数（区間 [-40, 40] を 2^-260 まで縮める）。
 _BISECTION_STEPS: Final = 260
-_PPF_BOUND: Final = 40
+# 挟みの端 `_PPF_BOUND` は `normal_distribution` の定義を import する（D35 の PR 3-1。`as` の同名は
+# このモジュールの名前として参照できることの印）。
 
 
 def _context() -> Context:

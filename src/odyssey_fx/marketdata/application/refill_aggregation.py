@@ -15,19 +15,19 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from datetime import timedelta
-from typing import Final
 
 from odyssey_fx.common.money import Price, decimal_from_int
 from odyssey_fx.common.time import Interval, UtcTime
 from odyssey_fx.marketdata.domain.bar import Bar, Provenance, ProvenanceKind
 from odyssey_fx.marketdata.domain.errors import MarketDataValueError
 from odyssey_fx.marketdata.domain.refill import HourKey, ProviderSymbol, Tick
+from odyssey_fx.marketdata.domain.refill_manifest import REFILL_AGGREGATION_RULE_VERSION
 from odyssey_fx.marketdata.domain.series import SeriesId
 
 __all__ = ["REFILL_AGGREGATION_RULE_VERSION", "bar_from_ticks", "tick_time", "ticks_in"]
 
-#: 集約規則の版（D03 §14.10 の仮称 `refill_ticks_v1`）。補充の識別子 `refill_id` に入る。
-REFILL_AGGREGATION_RULE_VERSION: Final = "refill_ticks_v1"
+# 集約規則の版 `REFILL_AGGREGATION_RULE_VERSION`（D03 §14.10 の仮称 `refill_ticks_v1`。補充の識別子
+# `refill_id` に入る）は `marketdata.domain.refill_manifest` の定義を import する（D35 の PR 3-1）。
 
 
 def tick_time(hour: HourKey, tick: Tick) -> UtcTime:

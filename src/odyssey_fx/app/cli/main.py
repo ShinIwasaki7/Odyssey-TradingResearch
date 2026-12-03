@@ -165,6 +165,10 @@ _EXIT_REVIEW_DEFERRED = 8
 #: 仮置き 36）。
 _EXIT_EXECUTION_LOCKED = 10
 
+#: `data refill plan` と `data refill finalize` に共通の既定のパス（D35 の PR 3-1）。
+_DEFAULT_REFILL_DATASOURCE = Path("configs/datasources/legacy_merged_csv_v1.yaml")
+_DEFAULT_REFILL_TIMEFRAMES = Path("configs/calendars/timeframes_v1.yaml")
+
 
 def _add_variant_mode(command: argparse.ArgumentParser) -> None:
     """探索の実験の組の走らせ方の引数（D26-2 (a)。既定は今の順番）。"""
@@ -818,13 +822,13 @@ def _add_refill_parsers(data: argparse._SubParsersAction[argparse.ArgumentParser
     plan.add_argument(
         "--datasource",
         type=Path,
-        default=Path("configs/datasources/legacy_merged_csv_v1.yaml"),
+        default=_DEFAULT_REFILL_DATASOURCE,
         help="原データの列対応の宣言（既定は configs/datasources/legacy_merged_csv_v1.yaml）",
     )
     plan.add_argument(
         "--timeframes",
         type=Path,
-        default=Path("configs/calendars/timeframes_v1.yaml"),
+        default=_DEFAULT_REFILL_TIMEFRAMES,
         help="時間足定義（既定は configs/calendars/timeframes_v1.yaml）",
     )
     plan.add_argument(
@@ -872,13 +876,13 @@ def _add_refill_parsers(data: argparse._SubParsersAction[argparse.ArgumentParser
     finalize_command.add_argument(
         "--datasource",
         type=Path,
-        default=Path("configs/datasources/legacy_merged_csv_v1.yaml"),
+        default=_DEFAULT_REFILL_DATASOURCE,
         help="原データの列対応の宣言（既定は configs/datasources/legacy_merged_csv_v1.yaml）",
     )
     finalize_command.add_argument(
         "--timeframes",
         type=Path,
-        default=Path("configs/calendars/timeframes_v1.yaml"),
+        default=_DEFAULT_REFILL_TIMEFRAMES,
         help="時間足定義（既定は configs/calendars/timeframes_v1.yaml）",
     )
     finalize_command.add_argument(
