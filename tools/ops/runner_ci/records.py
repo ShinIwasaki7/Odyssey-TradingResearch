@@ -64,9 +64,6 @@ _LOOP_PATH_RE: Final = re.compile(
 SYMBOLS: Final = frozenset(
     {"AUDJPY", "AUDUSD", "EURJPY", "EURUSD", "GBPJPY", "GBPUSD", "USDCHF", "USDJPY"}
 )
-_STRATEGY_KEYS: Final = frozenset(
-    {"entry_policy", "opportunity_validity", "components", "roles", "opportunity_concurrency"}
-)
 _OPERATIONS: Final = {
     "set_axis_values": "PARAMETERS",
     "add_axis": "PARAMETERS",

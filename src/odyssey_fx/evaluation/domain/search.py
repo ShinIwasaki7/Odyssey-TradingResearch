@@ -1564,15 +1564,6 @@ class ConditionOutcome(Enum):
     NOT_JUDGED = "NOT_JUDGED"
 
 
-#: 版 5 以上の条件の当て先（それぞれ専用の結果の型だけが持つ。D24 §9.3）。
-_V5_SCOPES: Final = frozenset(
-    {
-        ConditionScope.NEIGHBOR_FLOOR,
-        ConditionScope.LOSS_CONCENTRATION,
-        ConditionScope.DEFLATED_DOWNSIDE_RATIO,
-    }
-)
-
 #: 版 5 以上の結果の値（版 5 の条件の結果の型だけが持つ。D24 の仮置き 17）。
 _V5_OUTCOMES: Final = frozenset({ConditionOutcome.NOT_APPLICABLE, ConditionOutcome.NOT_JUDGED})
 
