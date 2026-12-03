@@ -226,6 +226,8 @@ class SwapSummary:
     """スワップの合計・付与の回数・仮定付きの付与の回数（D29 §5.4。表示だけ。感度は出さない）。
 
     `modeled` は計上した run の取引の件数、`unmodeled` は計上しない run の取引の件数。
+    `modeled_runs`・`unmodeled_runs` は取引表を読めた run のうち、計上した run・計上しない run の
+    本数（D34 §8、仮置き 13【決定】。取引が 0 件の run も数える）。
     """
 
     total: Decimal
@@ -233,15 +235,26 @@ class SwapSummary:
     assumed: int
     modeled: int
     unmodeled: int
+    modeled_runs: int
+    unmodeled_runs: int
 
 
-def swap_summary(trades: Sequence[TradeFact]) -> SwapSummary | None:
-    """計上した run の取引のスワップを合計する。計上した run の取引が 1 件も無ければ `None`。
+def swap_summary(
+    trades: Sequence[TradeFact], *, modeled_runs: int, unmodeled_runs: int
+) -> SwapSummary | None:
+    """計上した run の取引のスワップを合計する。計上した run が 1 本も無ければ `None`。
 
-    `None` のとき表示は今と同じ（計上しない run の診断に行を足さない。D29 §7.4）。
+    計上したかは取引の有無ではなく run ごとの印（取引表のスワップの列の有無）で決める（D34 §8、
+    仮置き 13【決定】）。計上した run が 1 本でもあれば、取引が 0 件でも合計 0・0 回・0 回の要約を
+    返す。`None` のとき表示は今と同じ（計上しない run の診断に行を足さない。D29 §7.4）。
     """
+    for label, value in (("modeled_runs", modeled_runs), ("unmodeled_runs", unmodeled_runs)):
+        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+            raise KernelValueError(f"swap_summary.{label} must be a non-negative int")
     modeled = [trade.swap for trade in trades if trade.swap is not None]
-    if not modeled:
+    if modeled and not modeled_runs:
+        raise KernelValueError("swap_summary: trades of a modeled run need a modeled run")
+    if not modeled_runs:
         return None
     with localcontext(kernel_context()):
         total = sum((item.total for item in modeled), decimal_from_int(0))
@@ -251,6 +264,8 @@ def swap_summary(trades: Sequence[TradeFact]) -> SwapSummary | None:
         assumed=sum(item.assumed for item in modeled),
         modeled=len(modeled),
         unmodeled=len(trades) - len(modeled),
+        modeled_runs=modeled_runs,
+        unmodeled_runs=unmodeled_runs,
     )
 
 

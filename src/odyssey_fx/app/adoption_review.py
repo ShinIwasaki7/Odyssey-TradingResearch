@@ -92,6 +92,8 @@ from odyssey_fx.evaluation.domain.adoption_review import (
     ReviewReason,
     ReviewResult,
     ReviewRules,
+    RunSwapState,
+    SwapModeledFitRow,
     check_entrance,
     combine_result,
     cost_model_fit,
@@ -273,6 +275,8 @@ class _FoldRun:
     trade_count: int | None
     trades: tuple[TradeRecord, ...] | None
     detail: str
+    #: スワップの計上（完了した run だけ。審査の規則 版 3 の行 3 が読む。D34 §7.1）。
+    swap: RunSwapState | None = None
 
 
 def _metric(metrics: Sequence[MetricRecord], metric_id: MetricId) -> MetricRecord | None:
@@ -342,7 +346,15 @@ def _fixed_run(
     count = _trade_count(report.metrics)
     if count is None:
         return _FoldRun(unit.fold_index, result.run_id, reused, None, None, "no trade count")
-    return _FoldRun(unit.fold_index, result.run_id, reused, count, report.trades, "completed")
+    # 計上の有無と値の版の識別子は run manifest（`ConfigDigest` に束縛された設定）から、仮定付きの
+    # 付与の件数は run の結果から読む（D34 §7.1・§11.2）。食い違えば `RunSwapState` が拒む。
+    ref = read_manifest.config.swap_table_ref
+    swap = RunSwapState(
+        modeled=read_manifest.swap_modeled,
+        version_id=None if ref is None else ref.version_id,
+        assumed_count=result.swap_assumed_count,
+    )
+    return _FoldRun(unit.fold_index, result.run_id, reused, count, report.trades, "completed", swap)
 
 
 # --- 割り引いた指標の入力（D16 §5.1。R1-3 (a)）------------------------------------------
@@ -529,8 +541,14 @@ def _review_variant(
     counts: list[int | None] = [run.trade_count for run in runs] if runs else [None]
     floor = evidence_floor(counts, minimum)
     trades: tuple[TradeRecord, ...] | None = None
+    swap_runs: tuple[RunSwapState, ...] | None = None
     if runs and all(run.trades is not None for run in runs):
         trades = tuple(trade for run in runs for trade in (run.trades or ()))
+        states = [run.swap for run in runs]
+        # 完了した run は計上の印を持つ。欠ければ空（版 3 の行 3 は判定できない側に置く）。
+        swap_runs = tuple(item for item in states if item is not None)
+        if len(swap_runs) != len(states):
+            swap_runs = ()
     fit = cost_model_fit(
         rules=rules,
         trades=trades,
@@ -538,6 +556,7 @@ def _review_variant(
         calendar=calendar,
         symbol=basis.execution_series.symbol,
         account_currency=basis.account.currency,
+        swap_runs=swap_runs,
     )
     dsr = _deflated(
         directory=directory,
@@ -597,17 +616,24 @@ def _dsr_payload(outcome: DeflatedSharpeOutcome | str) -> dict[str, object]:
     }
 
 
+def _fit_row_payload(row: CostFitRow) -> dict[str, object]:
+    """適合の検査の 1 行。版 3 で計上した run の行 3 だけ 3 項目を足す（D34 §7.2、仮置き 11）。"""
+    payload: dict[str, object] = {
+        "row": row.row.value,
+        "outcome": row.outcome.value,
+        "capabilities": [item.value for item in row.capabilities],
+    }
+    if isinstance(row, SwapModeledFitRow):
+        payload["swap_modeled"] = row.swap_modeled
+        payload["swap_table_version_id"] = row.swap_table_version_id
+        payload["swap_assumed_total"] = row.swap_assumed_total
+    return payload
+
+
 def _fit_payload(fit: CostFitResult) -> dict[str, object]:
     measures = fit.measures
     return {
-        "rows": [
-            {
-                "row": row.row.value,
-                "outcome": row.outcome.value,
-                "capabilities": [item.value for item in row.capabilities],
-            }
-            for row in fit.rows
-        ],
+        "rows": [_fit_row_payload(row) for row in fit.rows],
         "measures": {
             name: _text(getattr(measures, name)) for name in type(measures).__dataclass_fields__
         },

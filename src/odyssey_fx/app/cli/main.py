@@ -1757,10 +1757,15 @@ def _run_run(args: argparse.Namespace, out: _Writer) -> int:
     out.line(f"完了した取引: {result.trade_count} 件")
     out.line(f"生成した取引機会: {result.opportunity_count} 件")
     out.line(f"解決できなかった足内競合: {result.unresolved_intrabar_count} 件")
+    # 計上した run は値の版の全体の識別子（64 桁。照合しやすいよう省略しない）を出す（D34 §5.4、
+    # 仮置き 14【決定】）。識別子は run の設定に渡したのと同じ実験の参照から取る。
+    swap_ref = experiment.swap_table_ref
     out.line(
         "swap / rollover の計上: "
         + (
-            summary.swap_modeled_text(None, result.swap_assumed_count)
+            summary.swap_modeled_text(
+                None if swap_ref is None else swap_ref.version_id, result.swap_assumed_count
+            )
             if result.swap_modeled
             else "なし（ADR-0029）"
         )

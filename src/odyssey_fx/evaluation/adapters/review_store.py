@@ -50,6 +50,7 @@ from odyssey_fx.evaluation.domain.adoption_review import (
     ReviewReason,
     ReviewResult,
     ReviewRulesRef,
+    SwapModeledFitRow,
     last_review_digest,
     review_ledger_defect,
     review_line_digest,
@@ -197,18 +198,38 @@ def _fixed_trial(payload: object) -> FixedTrial | None:
     )
 
 
+#: 行の項目（版 1・版 2 の行と、計上しない run の行）。
+_FIT_ROW_KEYS: Final = ("capabilities", "outcome", "row")
+#: 審査の規則 版 3 で計上した run の行 3 だけが足す項目（D34 §7.2、仮置き 11）。
+_SWAP_MODELED_KEYS: Final = ("swap_assumed_total", "swap_modeled", "swap_table_version_id")
+
+
 def _fit_rows(payload: object) -> tuple[CostFitRow, ...]:
     rows: list[CostFitRow] = []
     for raw in _list(payload, "cost_model_fit"):
-        item = _keys(raw, ("capabilities", "outcome", "row"), "cost_model_fit[]")
+        modeled = isinstance(raw, Mapping) and any(key in raw for key in _SWAP_MODELED_KEYS)
+        names = _FIT_ROW_KEYS + _SWAP_MODELED_KEYS if modeled else _FIT_ROW_KEYS
+        item = _keys(raw, names, "cost_model_fit[]")
+        row = CostModelRow(_str(item["row"], "row"))
+        outcome = FitOutcome(_str(item["outcome"], "outcome"))
+        capabilities = tuple(
+            Capability(_str(value, "capabilities"))
+            for value in _list(item["capabilities"], "capabilities")
+        )
+        if not modeled:
+            rows.append(CostFitRow(row=row, outcome=outcome, capabilities=capabilities))
+            continue
+        flag = item["swap_modeled"]
+        if not isinstance(flag, bool):
+            raise KernelValueError(f"swap_modeled must be a bool, got {flag!r}")
         rows.append(
-            CostFitRow(
-                row=CostModelRow(_str(item["row"], "row")),
-                outcome=FitOutcome(_str(item["outcome"], "outcome")),
-                capabilities=tuple(
-                    Capability(_str(value, "capabilities"))
-                    for value in _list(item["capabilities"], "capabilities")
-                ),
+            SwapModeledFitRow(
+                row=row,
+                outcome=outcome,
+                capabilities=capabilities,
+                swap_modeled=flag,
+                swap_table_version_id=_str(item["swap_table_version_id"], "swap_table_version_id"),
+                swap_assumed_total=_int(item["swap_assumed_total"], "swap_assumed_total"),
             )
         )
     return tuple(rows)

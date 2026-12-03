@@ -73,6 +73,8 @@ __all__ = [
     "ReviewRules",
     "ReviewRulesEntry",
     "ReviewRulesRef",
+    "RunSwapState",
+    "SwapModeledFitRow",
     "SwapRule",
     "check_entrance",
     "combine_result",
@@ -93,6 +95,8 @@ EVIDENCE_NOTE: Final = "研究履歴の中の確認で、独立した確認で�
 #: 審査ごとの乱数（16 進で 32 文字以上＝128 ビット以上。D16 §10.4）。
 #: 試行台帳の `execution_nonce` と同じ形。
 _NONCE: Final = re.compile(r"[0-9a-f]{32,}")
+#: 値の版の全体の識別子（16 進 64 文字。D29 §3.6 の `SwapTableRef.version_id` と同じ形）。
+_HEX64: Final = re.compile(r"[0-9a-f]{64}")
 _NAME: Final = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*")
 
 
@@ -183,9 +187,17 @@ class Capability(Enum):
 
 
 class SwapRule(Enum):
-    """行 3（スワップ未計上）の規則（R1-5 (a)。日替わりをまたいだ完了取引が 1 件でもあれば）。"""
+    """行 3（スワップ未計上）の規則。
+
+    - `ANY_CROSSING`: 版 1・版 2（R1-5 (a)）。日替わりをまたいだ完了取引が 1 件でもあれば
+      `NEEDS_CAPABILITY`。run がスワップを計上したかを見ない。
+    - `FITS_WHEN_MODELED`: 版 3（D34 §7.1、仮置き 10【決定】。D29-8【決定】）。固定した試行の 5 本の
+      run がすべて計上なら `FITS`（またいだ取引の数・仮定付きの付与の件数によらない）、すべて計上
+      しないなら `ANY_CROSSING` と同じ判定、混ざれば `UNDETERMINED`。
+    """
 
     ANY_CROSSING = "ANY_CROSSING"
+    FITS_WHEN_MODELED = "FITS_WHEN_MODELED"
 
 
 class WindowAnchor(Enum):
@@ -392,6 +404,40 @@ class CostFitRow:
             raise KernelValueError("CostFitRow.capabilities must be a tuple of Capability")
         if (self.outcome is FitOutcome.NEEDS_CAPABILITY) != bool(self.capabilities):
             raise KernelValueError("CostFitRow has capabilities exactly when it NEEDS_CAPABILITY")
+
+
+@dataclass(frozen=True, slots=True)
+class SwapModeledFitRow(CostFitRow):
+    """審査の規則 版 3 で、固定した試行の 5 本の run がすべて計上したときの行 3（D34 §7.2）。
+
+    行の結果は `FITS` だけ。確かめた事実として、計上の有無（`swap_modeled`。いつも真）・値の版の
+    全体の識別子・5 本の仮定付きの付与の件数の合計を持つ（理由は持たない。D29 §7.2、D29 の
+    仮置き 24【決定】）。件数は結論を変えない。
+
+    **版 1・版 2 の行と、計上しない run の行は `CostFitRow` のまま**（項目を足さない。D34 の
+    仮置き 11【決定】）。正規化はフィールドをすべて書くので、項目を足した型をこの場合だけに使う
+    ことで、既存の審査台帳の行の形とダイジェストは変わらない。
+    """
+
+    swap_modeled: bool
+    swap_table_version_id: str
+    swap_assumed_total: int
+
+    def __post_init__(self) -> None:
+        CostFitRow.__post_init__(self)
+        if self.row is not CostModelRow.SWAP_ROLLOVER or self.outcome is not FitOutcome.FITS:
+            raise KernelValueError(
+                "SwapModeledFitRow is the SWAP_ROLLOVER row that FITS (D34 §7.2)"
+            )
+        if self.swap_modeled is not True:
+            raise KernelValueError("SwapModeledFitRow.swap_modeled must be True")
+        if not isinstance(self.swap_table_version_id, str) or not _HEX64.fullmatch(
+            self.swap_table_version_id
+        ):
+            raise KernelValueError(
+                "SwapModeledFitRow.swap_table_version_id must be 64 lowercase hex characters"
+            )
+        _require_int(self.swap_assumed_total, "SwapModeledFitRow.swap_assumed_total", minimum=0)
 
 
 @dataclass(frozen=True, slots=True)
@@ -901,6 +947,35 @@ class CostFitMeasures:
 
 
 @dataclass(frozen=True, slots=True)
+class RunSwapState:
+    """固定した試行の 1 本の run のスワップの計上（run の結果と run manifest から。D34 §7.1）。
+
+    計上した run は値の版の全体の識別子と仮定付きの付与の件数を持ち、計上しない run はどちらも
+    持たない（`BacktestResult.swap_assumed_count`・`RunManifest.swap_modeled` と同じ対応）。
+    """
+
+    modeled: bool
+    version_id: str | None
+    assumed_count: int | None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.modeled, bool):
+            raise KernelValueError("RunSwapState.modeled must be a bool")
+        if self.modeled != (self.version_id is not None) or self.modeled != (
+            self.assumed_count is not None
+        ):
+            raise KernelValueError(
+                "RunSwapState has a version id and an assumed count exactly when it is modeled"
+            )
+        if self.version_id is not None and (
+            not isinstance(self.version_id, str) or not _HEX64.fullmatch(self.version_id)
+        ):
+            raise KernelValueError("RunSwapState.version_id must be 64 lowercase hex characters")
+        if self.assumed_count is not None:
+            _require_int(self.assumed_count, "RunSwapState.assumed_count", minimum=0)
+
+
+@dataclass(frozen=True, slots=True)
 class CostFitResult:
     """適合の検査の結果（行ごと）と印の値。"""
 
@@ -1071,6 +1146,51 @@ def _swap_row(
     }
 
 
+def _modeled_swap_row(
+    rules: ReviewRules,
+    crossing: FitOutcome,
+    trades: Sequence[TradeRecord] | None,
+    swap_runs: Sequence[RunSwapState] | None,
+) -> CostFitRow:
+    """行 3 の結果（D16 §7.4。版 3 は D34 §7.1・§7.2）。
+
+    `crossing` は日替わりをまたいだ完了取引の規則（`ANY_CROSSING`）で出した結果。版 1・2 の規則
+    はそれだけで決まる（`swap_runs` を見ない）。版 3 の規則（`FITS_WHEN_MODELED`）は、5 本の run
+    の計上で分ける:
+
+    - どれかの run が失敗した・取引が読めない（`trades` が `None`）: `UNDETERMINED`（今と同じ）。
+    - すべて計上し、値の版の識別子が 1 つ: `FITS`（またいだ取引の数・仮定付きの付与の件数に
+      よらない。D29-8【決定】）。行に計上の有無・値の版の識別子・仮定付きの付与の件数の合計を残す。
+    - すべて計上しない: `ANY_CROSSING` と同じ（`crossing`）。
+    - 混ざる・計上した run の値の版の識別子が 2 つ以上・run の計上が分からない（空）:
+      `UNDETERMINED`（結果は `DEFERRED`。進めない側に置く。仮置き 10【決定】）。
+    """
+    if rules.swap_rule is SwapRule.ANY_CROSSING or trades is None:
+        return _row(CostModelRow.SWAP_ROLLOVER, crossing, Capability.SWAP_ROLLOVER)
+    if swap_runs is None:
+        raise KernelValueError(
+            "cost_model_fit needs the swap state of every run under FITS_WHEN_MODELED (D34 §7.1)"
+        )
+    if not all(isinstance(item, RunSwapState) for item in swap_runs):
+        raise KernelValueError("cost_model_fit.swap_runs must be RunSwapState values")
+    modeled = [item for item in swap_runs if item.modeled]
+    if swap_runs and not modeled:
+        return _row(CostModelRow.SWAP_ROLLOVER, crossing, Capability.SWAP_ROLLOVER)
+    versions = {item.version_id for item in modeled}
+    if not swap_runs or len(modeled) != len(swap_runs) or len(versions) != 1:
+        return _row(CostModelRow.SWAP_ROLLOVER, FitOutcome.UNDETERMINED, Capability.SWAP_ROLLOVER)
+    (version_id,) = versions
+    assert version_id is not None  # noqa: S101  計上した run は識別子を持つ（RunSwapState）
+    return SwapModeledFitRow(
+        row=CostModelRow.SWAP_ROLLOVER,
+        outcome=FitOutcome.FITS,
+        capabilities=(),
+        swap_modeled=True,
+        swap_table_version_id=version_id,
+        swap_assumed_total=sum(item.assumed_count or 0 for item in modeled),
+    )
+
+
 def cost_model_fit(
     *,
     rules: ReviewRules,
@@ -1079,6 +1199,7 @@ def cost_model_fit(
     calendar: TradingCalendar | None,
     symbol: Symbol,
     account_currency: CurrencyCode,
+    swap_runs: Sequence[RunSwapState] | None = None,
 ) -> CostFitResult:
     """1 つの組の適合の検査（D16 §7.2〜§7.4）。
 
@@ -1087,6 +1208,8 @@ def cost_model_fit(
     行 1・4・6 は宣言の形で常に `FITS`（仮置き 9）。行 5 は銘柄の決済通貨と口座の通貨。
     行 5 の版 2（D16 v0.4 案 §7.2。D06 §19.13）では、決済通貨が口座の通貨と違っても、規則の
     「換算の能力が実装された決済通貨の一覧」にあれば `FITS`（版 1 の形の規則では一覧が空）。
+    `swap_runs` は 5 本の run のスワップの計上（行 3 の版 3 だけが読む。`_modeled_swap_row`）。
+    またいだ取引の数・割合・保有の中央値の印は、どの版でも今までどおり記録する（D34 §7.2）。
     """
     if not isinstance(rules, ReviewRules):
         raise KernelValueError("cost_model_fit requires ReviewRules")
@@ -1108,7 +1231,7 @@ def cost_model_fit(
     rows = (
         _fits(CostModelRow.BAR_RESOLUTION),
         _row(CostModelRow.FIXED_SPREAD, spread, Capability.SPREAD_VARIATION),
-        _row(CostModelRow.SWAP_ROLLOVER, swap, Capability.SWAP_ROLLOVER),
+        _modeled_swap_row(rules, swap, trades, swap_runs),
         _fits(CostModelRow.SINGLE_POSITION_MARKET_ENTRY),
         _row(CostModelRow.CURRENCY_CONVERSION, conversion, Capability.CURRENCY_CONVERSION),
         _fits(CostModelRow.NON_LEARNING),
