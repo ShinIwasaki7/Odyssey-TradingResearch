@@ -24,6 +24,14 @@
 封印の部分のファイルのハッシュを manifest と照らす口（`sealed_partition_problems`。ファイルの中身を
 解釈しない）もここに置く（D29 §3.9.5）。封印の部分の原ファイルを読むのは、関所の品質確認の許可を
 受け取る `read_permitted_raw` だけ（D29 §3.9.4）。
+
+**最終検証の読む口**（D29 §3.9.7、仮置き 159・160【決定】。PR 2b-2）: 封印の部分のファイルを読む
+のは、関所の最終評価の許可（`FinalReadGrant`）を受け取る `load_final_swap_table` だけ。許可の
+並びに入った価格の partition と同じ通貨ペア・区分・週のファイルだけを開き、並びに無い週・別の
+通貨ペア・換算用にだけ読む partition の週のファイルは開かない。許可を渡さない読み取りは何も開か
+ずに拒む。スワップの partition は状態を持たず、消費の記録も書かない（D29-15 (a)）。最終検証の
+計画の段の確かめ（`final_successor_problems`）は manifest と置き場の有無だけを見て、封印の部分の
+ファイルを開かない。
 """
 
 from __future__ import annotations
@@ -35,7 +43,7 @@ import io
 import json
 import os
 import shutil
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -43,11 +51,16 @@ from typing import Any
 from odyssey_fx.common.errors import KernelValueError
 from odyssey_fx.common.money import decimal_from_str
 from odyssey_fx.marketdata.domain.errors import HoldoutAccessViolation, SealedSwapStop
+from odyssey_fx.marketdata.domain.final_grant import FinalReadGrant, GrantedRead
 from odyssey_fx.marketdata.domain.quality_access import QualityReadPermit
+from odyssey_fx.marketdata.domain.snapshot import PartitionId
 from odyssey_fx.marketdata.domain.swap_table import (
+    RESEARCH_PART_END,
     SEALED_DIRECTORY,
+    SEALED_INGESTED,
     SIDES,
     TABLE_COLUMNS,
+    SealedPartitionEntry,
     SwapTable,
     SwapTableRef,
     SwapTableUnavailable,
@@ -59,7 +72,11 @@ from odyssey_fx.marketdata.domain.swap_table import (
 )
 
 __all__ = [
+    "SwapPartitionKey",
     "discard_staged",
+    "final_successor_problems",
+    "granted_swap_partitions",
+    "load_final_swap_table",
     "load_swap_table",
     "publish_staged",
     "read_permitted_raw",
@@ -394,3 +411,274 @@ def sealed_report_html(report: Mapping[str, Any]) -> str:
         "決める。</p>"
         f"<table>{''.join(rows)}</table></body></html>\n"
     )
+
+
+# --- 最終検証の読む口（D29 §3.9.7、仮置き 159・160【決定】。PR 2b-2）---------------------------
+
+#: 封印の部分の partition の鍵（通貨ペア・区分・週の始まり `YYYYMMDDTHHMMZ`。仮置き 152【決定】）。
+type SwapPartitionKey = tuple[str, str, str]
+
+
+def granted_swap_partitions(
+    reads: Iterable[GrantedRead], symbol: str, *, exclude: Iterable[PartitionId] = ()
+) -> tuple[SwapPartitionKey, ...]:
+    """許可の並び（価格の partition）に対応する封印のスワップの partition の鍵（仮置き 159）。
+
+    `symbol`（執行の通貨ペア）の partition の区分と週だけを取り、`exclude`（換算用にだけ読む
+    partition）は除く。同じ週の複数の系列（時間足・bid/ask）は 1 つの鍵にまとめる。
+    """
+    excluded = frozenset(exclude)
+    keys: set[SwapPartitionKey] = set()
+    for item in reads:
+        partition = item.partition_id
+        if str(partition.series.symbol) != symbol or partition in excluded:
+            continue
+        start = partition.period_start
+        if start is None:  # pragma: no cover - GrantedRead は封印の区分だけ（週の始まりを持つ）
+            continue
+        keys.add((symbol, partition.access_class.value, start.value.strftime("%Y%m%dT%H%MZ")))
+    return tuple(sorted(keys))
+
+
+def _relative(key: SwapPartitionKey) -> str:
+    symbol, access_class, week = key
+    return f"{SEALED_DIRECTORY}/{symbol}/{access_class}/{week}.csv"
+
+
+def final_successor_problems(
+    tables_root: Path,
+    version: str,
+    *,
+    research_part_digest: str,
+    required_last_date: date | None,
+    partitions: Iterable[SwapPartitionKey],
+) -> str | None:
+    """最終検証が使う後継の版の確かめ（計画の段。封印を開く前。仮置き 160【決定】）。
+
+    `manifest.json`（値を含まない）と置き場の有無だけで、(1) 承認済み、(2) 研究の期間の部分の
+    ダイジェストが `research_part_digest`（記録票の値の版の参照。研究ポリシー第 6 版が固定する値）
+    と同じ、(3) 封印の部分の最後の日が `required_last_date`（最終検証の区間の最後の日替わりの日付）
+    以後、を確かめる。あわせて、`partitions`（許可の並びが読ませる週）の封印の partition が識別の
+    材料に記録され、`table.csv` とそのファイルが置き場にあることを確かめる（ファイルは開かない。
+    実行の場所に置き場が無いときに封印を失敗で消費しないため）。満たさない理由を返す（値を含めない）。
+    満たせば `None`。
+    """
+    directory = Path(tables_root) / version
+    manifest_path = directory / "manifest.json"
+    try:
+        if not manifest_path.is_file():
+            return f"the swap table version {version} does not exist"
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
+        return f"the manifest of {version} cannot be read ({type(error).__name__})"
+    if not isinstance(manifest, dict) or not isinstance(manifest.get("identity"), dict):
+        return f"the manifest of {version} has no identity material"
+    identity = manifest["identity"]
+    if manifest.get("id") != version or version_id(identity) != version:
+        return f"the manifest of {version} does not hash to its identifier (D29 §3.6)"
+    # (1) 承認済み
+    try:
+        _require_approval(
+            manifest.get("approval"),
+            SwapTableRef(version_id=version, research_part_digest=research_part_digest),
+        )
+    except _Refused as refused:
+        return str(refused)
+    # (2) 研究の期間の部分のダイジェスト
+    if (
+        manifest.get("research_part_digest") != research_part_digest
+        or identity.get("research_part_digest") != research_part_digest
+    ):
+        return (
+            f"the research-period digest of {version} differs from the swap table reference of"
+            " the record (D29 仮置き 160 の (2))"
+        )
+    # (3) 封印の部分の最後の日
+    try:
+        ingested = sealed_part_of(identity.get("sealed_part"))
+    except KernelValueError:
+        return f"the sealed part of the identity material of {version} has an unexpected shape"
+    record = manifest.get("sealed_part")
+    if (
+        ingested is None
+        or not isinstance(record, dict)
+        or record.get("status") != SEALED_INGESTED
+        or not isinstance(record.get("source"), dict)
+    ):
+        return f"the swap table version {version} has no ingested sealed part (D29 §3.9.5)"
+    try:
+        last = date.fromisoformat(str(record["source"].get("last_date")))
+    except ValueError:
+        return f"the manifest of {version} has no last date of the sealed part"
+    if required_last_date is not None and last < required_last_date:
+        return (
+            f"the sealed part of {version} ends on {last.isoformat()}, before the last rollover"
+            f" {required_last_date.isoformat()} of the final-validation window"
+            " (D29 仮置き 160 の (3))"
+        )
+    # 許可の並びが読ませる週の封印の partition と置き場（開かない）
+    recorded = {
+        (entry.symbol, entry.access_class, entry.week_start) for entry in ingested.partitions
+    }
+    wanted = sorted(set(partitions))
+    missing = [key for key in wanted if key not in recorded]
+    if missing:
+        return (
+            f"the sealed part of {version} records no swap partition for {len(missing)} of the"
+            f" {len(wanted)} granted week(s) (first: {_relative(missing[0])})"
+        )
+    if not (directory / "table.csv").is_file():
+        return f"the table file of {version} is not present here"
+    absent = [
+        key
+        for key in wanted
+        if (directory / _relative(key)).is_symlink() or not (directory / _relative(key)).is_file()
+    ]
+    if absent:
+        return (
+            f"{len(absent)} sealed swap partition file(s) of {version} are not present here"
+            f" (first: {_relative(absent[0])})"
+        )
+    return None
+
+
+def load_final_swap_table(
+    tables_root: Path,
+    ref: SwapTableRef,
+    grant: FinalReadGrant | None,
+    *,
+    symbol: str,
+    exclude: Iterable[PartitionId] = (),
+) -> SwapTable | SwapTableUnavailable:
+    """最終検証の run が読む値の版（研究の期間の行 ＋ 許可の週の封印の行。D29 §3.9.7）。
+
+    `grant` は関所の最終評価の許可の並び（価格の partition を読ませるのと同じ許可）。許可が無ければ
+    何も開かずに `HoldoutAccessViolation`。研究の期間の行は後継の版の `table.csv` から研究の run の
+    読む口と同じ確かめで読み（`load_swap_table`）、封印の行は許可の並びの `symbol` の区分と週の
+    ファイルだけを、識別の材料のハッシュと行の数と照らしてから読む（仮置き 159）。並びに無い週・別の
+    通貨ペア・`exclude`（換算用にだけ読む partition）の週のファイルは開かない。消費の記録は書かない
+    （D29-15 (a)）。読めないときは `SwapTableUnavailable`（理由の文に値・日付・行番号を書かない）。
+    """
+    if not isinstance(grant, FinalReadGrant):
+        raise HoldoutAccessViolation(
+            "the sealed swap partitions are read only under the final-evaluation grant; nothing"
+            " was opened (D29 §3.9.7, 仮置き 159)"
+        )
+    keys = granted_swap_partitions(grant.reads, symbol, exclude=exclude)
+    directory = Path(tables_root) / ref.version_id
+    try:
+        return _load_final(directory, ref, keys, symbol)
+    except _Refused as refused:
+        return SwapTableUnavailable(ref=ref, cause=str(refused))
+    except OSError as error:
+        return SwapTableUnavailable(
+            ref=ref,
+            cause=(
+                f"the swap table version {ref.version_id} cannot be read ({type(error).__name__})"
+            ),
+        )
+
+
+def _load_final(
+    directory: Path, ref: SwapTableRef, keys: tuple[SwapPartitionKey, ...], symbol: str
+) -> SwapTable:
+    if not keys:
+        raise _Refused(
+            f"the final-evaluation grant reads no partition of {symbol}; no sealed swap partition"
+            " is read (D29 仮置き 159)"
+        )
+    research = _load(directory, ref)
+    try:
+        manifest = json.loads((directory / "manifest.json").read_text(encoding="utf-8"))
+        identity = manifest["identity"]
+        # 読み直した識別の材料も識別子と合うこと（`_load` の確かめの後に書き換わっていない）。
+        if version_id(identity) != ref.version_id:
+            raise _Refused(
+                f"the manifest of {ref.version_id} does not hash to its identifier (D29 §3.6)"
+            )
+        ingested = sealed_part_of(identity["sealed_part"])
+    except (KeyError, TypeError, ValueError, KernelValueError) as error:
+        raise _Refused(f"the sealed part of {ref.version_id} has an unexpected shape") from error
+    if ingested is None:
+        raise _Refused(
+            f"the swap table version {ref.version_id} has no ingested sealed part (D29 §3.9.5)"
+        )
+    entries = {
+        (entry.symbol, entry.access_class, entry.week_start): entry for entry in ingested.partitions
+    }
+    values = dict(research.values)
+    for key in keys:
+        entry = entries.get(key)
+        if entry is None:
+            raise _Refused(
+                f"the sealed part of {ref.version_id} records no swap partition {_relative(key)}"
+            )
+        for row in _read_sealed_partition(directory, entry, ref):
+            slot = (row.trade_date, row.symbol, row.side)
+            if slot in values:
+                raise _Refused(f"{entry.relative_path} of {ref.version_id} repeats a row")
+            values[slot] = SwapValue(
+                trade_date=row.trade_date, value=row.value, assumed=row.assumed
+            )
+    try:
+        return SwapTable(ref=ref, early_period_method=research.early_period_method, values=values)
+    except KernelValueError:
+        raise _Refused(f"the sealed swap partitions of {ref.version_id} are malformed") from None
+
+
+def _read_sealed_partition(
+    directory: Path, entry: SealedPartitionEntry, ref: SwapTableRef
+) -> list[TableRow]:
+    """封印の partition の 1 ファイル（ハッシュと行の数を識別の材料と照らす）。
+
+    理由の文には置き場と種別だけを書く（行番号・日付・値・形を書かない。仮置き 155【決定】）。
+    """
+    where = f"{entry.relative_path} of {ref.version_id}"
+    path = directory / entry.relative_path
+    if path.is_symlink():
+        raise _Refused(f"{where} is a symbolic link")
+    if not path.is_file():
+        raise _Refused(f"{where} is missing")
+    data = path.read_bytes()
+    if hashlib.sha256(data).hexdigest() != entry.sha256:
+        raise _Refused(f"{where} does not match its recorded SHA-256")
+    rows = _sealed_rows(data, entry.symbol)
+    if rows is None or len(rows) != entry.rows:
+        raise _Refused(f"{where} is malformed")
+    return rows
+
+
+def _sealed_rows(data: bytes, symbol: str) -> list[TableRow] | None:
+    """封印の partition のファイルの行（読めなければ `None`。理由は返さない。仮置き 155）。"""
+    try:
+        reader = csv.reader(io.StringIO(data.decode("utf-8"), newline=""))
+        header = next(reader, None)
+        if header is None or tuple(header) != TABLE_COLUMNS:
+            return None
+        rows: list[TableRow] = []
+        for record in reader:
+            if len(record) != len(TABLE_COLUMNS):
+                return None
+            trade_date_text, row_symbol, side, value_text, assumed_text = record
+            trade_date = date.fromisoformat(trade_date_text)
+            value = decimal_from_str(value_text)
+            if (
+                row_symbol != symbol
+                or side not in SIDES
+                or assumed_text not in ("true", "false")
+                or not value.is_finite()
+                or trade_date <= RESEARCH_PART_END
+            ):
+                return None
+            rows.append(
+                TableRow(
+                    trade_date=trade_date,
+                    symbol=row_symbol,
+                    side=side,
+                    value=value,
+                    assumed=assumed_text == "true",
+                )
+            )
+    except (UnicodeDecodeError, csv.Error, ValueError, KernelValueError):
+        return None
+    return rows

@@ -254,6 +254,7 @@ from odyssey_fx.marketdata.domain.snapshot import (
     PartitionId,
     SnapshotManifest,
 )
+from odyssey_fx.marketdata.domain.swap_table import SwapTable, SwapTableUnavailable
 from odyssey_fx.marketdata.domain.time_label_correction import (
     TimeLabelCorrectionRecord,
     TimeLabelCorrectionRule,
@@ -1028,6 +1029,9 @@ class ReadSurfaces:
     approved_list: Path = DEFAULT_APPROVED_LIST
     #: 換算の脚の供給（決済通貨が口座通貨と違う最終検証の run だけ。D06 v1.20 案 §19.14）。
     conversion: ConversionSupply | None = None
+    #: スワップを計上する最終検証の run が読む値の版（後継の版の研究の期間の行と、関所の許可の週の
+    #: 封印の行。D29 §3.9.7。計上しない run は `None`）。
+    swap_table: SwapTable | SwapTableUnavailable | None = None
 
 
 def _plan_run(
@@ -1317,6 +1321,7 @@ def _run_use_case(plan: _RunPlan, artifacts_root: Path, *, replace: bool) -> Run
         publication_rows=published,
         history_resets=() if mt5_parts is None else mt5_parts.history_resets,
         conversion=_conversion_supply(plan, verified),
+        swap_table=None if surfaces is None else surfaces.swap_table,
     )
 
 

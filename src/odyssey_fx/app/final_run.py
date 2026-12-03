@@ -57,6 +57,7 @@ from odyssey_fx.app.composition import (
 from odyssey_fx.app.config.calendars import load_calendar
 from odyssey_fx.app.config.experiment_v2 import TEXT_ROLES, ExperimentV2, experiment_v2_from_texts
 from odyssey_fx.app.config.loader import ConfigError
+from odyssey_fx.app.config.swap_successor import SEALED_SUCCESSOR_PATH, load_sealed_successor
 from odyssey_fx.app.conversion import (
     ConversionSnapshotMismatch,
     ConversionSource,
@@ -119,6 +120,11 @@ from odyssey_fx.evaluation.domain.search import ValidationRuleV5
 from odyssey_fx.evaluation.domain.status import EvaluationStatus
 from odyssey_fx.evaluation.domain.variant import VARIANTS, Paired, Variant
 from odyssey_fx.marketdata.adapters.parquet_store import ParquetSnapshotStore
+from odyssey_fx.marketdata.adapters.swap_table_store import (
+    final_successor_problems,
+    granted_swap_partitions,
+    load_final_swap_table,
+)
 from odyssey_fx.marketdata.application.asof import AsOfView, ExecutionSeriesView
 from odyssey_fx.marketdata.application.mt5_observation import Mt5Observation
 from odyssey_fx.marketdata.application.publication import build_feed, build_publication_log
@@ -128,12 +134,14 @@ from odyssey_fx.marketdata.application.snapshot_access import (
     VerifiedPartitionBars,
 )
 from odyssey_fx.marketdata.domain.bar import Bar
-from odyssey_fx.marketdata.domain.calendar import TradingCalendar
+from odyssey_fx.marketdata.domain.calendar import TradingCalendar, trading_day_ends
+from odyssey_fx.marketdata.domain.final_grant import FinalReadGrant
 from odyssey_fx.marketdata.domain.integrity import CheckKind, IntegrityReport, Severity
 from odyssey_fx.marketdata.domain.publication_log import PublicationLog
 from odyssey_fx.marketdata.domain.schedule import SeriesSchedule
 from odyssey_fx.marketdata.domain.series import SeriesId
 from odyssey_fx.marketdata.domain.snapshot import PartitionId, SnapshotManifest
+from odyssey_fx.marketdata.domain.swap_table import SwapTable, SwapTableRef, SwapTableUnavailable
 from odyssey_fx.marketdata.domain.timeframe_def import TimeframeDefinition
 from odyssey_fx.strategy.catalog.initial import INITIAL_CATALOG
 from odyssey_fx.strategy.compiler.compiled import CompiledStrategy, CompileSucceeded
@@ -143,6 +151,8 @@ __all__ = ["CALENDARS_DIRECTORY", "RecordedFinalRunner"]
 
 #: 封印の snapshot のカレンダーのファイルの置き場（`<id>_v<版>.yaml`。番号付きの仮置き）。
 CALENDARS_DIRECTORY: Final = Path("configs") / "calendars"
+#: スワップの値の版の置き場（`data/swap_tables/<識別子>/`。D29 §3.8.3）。
+SWAP_TABLES_DIRECTORY: Final = Path("data") / "swap_tables"
 
 _TINY: Final = timedelta(microseconds=1)
 
@@ -213,14 +223,27 @@ class RecordedFinalRunner:
     """最終検証の run の本番の実装（`app.final_validation.FinalRunner`）。
 
     `snapshots_root` は snapshot の基点、`out_root` は最終検証の run と評価の成果物の基点
-    （`<out_root>/runs/<run_id>/`）、`repo_root` は封印のカレンダー・承認済みの表の一覧と lock を
-    読むリポジトリの根。
+    （`<out_root>/runs/<run_id>/`）、`repo_root` は封印のカレンダー・承認済みの表の一覧と lock・
+    スワップの後継の値の版の指し示し（`configs/swap/sealed_successor.yaml`）を読むリポジトリの根。
+    `swap_tables_root` はスワップの値の版の置き場（既定は `<repo_root>/data/swap_tables`）。
     """
 
-    def __init__(self, *, repo_root: Path, snapshots_root: Path, out_root: Path) -> None:
+    def __init__(
+        self,
+        *,
+        repo_root: Path,
+        snapshots_root: Path,
+        out_root: Path,
+        swap_tables_root: Path | None = None,
+    ) -> None:
         self._repo_root = Path(repo_root)
         self._snapshots_root = Path(snapshots_root)
         self._out_root = Path(out_root)
+        self._swap_tables_root = (
+            self._repo_root / SWAP_TABLES_DIRECTORY
+            if swap_tables_root is None
+            else Path(swap_tables_root)
+        )
         self._records: dict[Path, _Record] = {}
         self._compiled: dict[tuple[Path, int], CompiledStrategy] = {}
         self._planned: dict[Variant, _Planned] = {}
@@ -376,8 +399,27 @@ class RecordedFinalRunner:
         for variant in VARIANTS:
             compiled = self._compile(experiment_dir, record, preparation.final_trials.of(variant))
             base = _unit_run_config(record.loaded.body_of(variant), compiled, interval)
+            # スワップを計上する候補（記録票の run の設定が値の版の参照を持つ）は、指し示しの
+            # ファイルが指す後継の版を、封印を開く前に manifest だけで確かめてから参照する
+            # （D29 §3.9.7、仮置き 160）。参照は予測 `ConfigDigest`・予測 `RunId` の材料に入る。
+            swap_ref = base.swap_table_ref
+            if swap_ref is not None:
+                successor = self._swap_successor(
+                    swap_ref,
+                    window,
+                    variant,
+                    str(base.execution_series.symbol),
+                    calendar,
+                    interval,
+                )
+                if isinstance(successor, WindowRefusal):
+                    return successor
+                swap_ref = successor
             config = replace(
-                base, run_end=RunEndMode.CLOSE_ALL, sealed_reads=window.reads.of(variant)
+                base,
+                run_end=RunEndMode.CLOSE_ALL,
+                sealed_reads=window.reads.of(variant),
+                swap_table_ref=swap_ref,
             )
             digest = config_digest_of(
                 config,
@@ -475,6 +517,66 @@ class RecordedFinalRunner:
                 f"{path.name} is not the calendar {name}@v{version}",
             )
         return calendar
+
+    def _swap_successor(
+        self,
+        record_ref: SwapTableRef,
+        window: FinalWindow,
+        variant: Variant,
+        symbol: str,
+        calendar: TradingCalendar,
+        interval: Interval,
+    ) -> SwapTableRef | WindowRefusal:
+        """最終検証が使う後継の値の版の参照（D29-26 (a)【決定】、仮置き 160。封印を開く前）。
+
+        指し示しのファイルが指す版を、manifest と置き場の有無だけで確かめる: (1) 承認済み、
+        (2) 研究の期間の部分のダイジェストが記録票の値の版の参照（研究ポリシー第 6 版が固定する
+        値）と同じ、(3) 封印の部分の最後の日が run 区間の最後の日替わりの日付以後。あわせて、この
+        組の並びの執行の通貨ペアの週（換算用にだけ読む partition を除く）の封印のスワップの
+        partition が記録され、置き場にあること。満たさなければ `SWAP_SEALED_PART_MISSING`（終了
+        コード 7。何も書かない）。
+        """
+        try:
+            successor = load_sealed_successor(self._repo_root / SEALED_SUCCESSOR_PATH)
+        except ConfigError as exc:
+            return _refusal(
+                FinalReason.SWAP_SEALED_PART_MISSING,
+                f"the swap successor pointer cannot be read: {exc} (D29-26 (a))",
+            )
+        ends = trading_day_ends(calendar, interval)
+        if ends is None:
+            return _refusal(
+                FinalReason.SWAP_SEALED_PART_MISSING,
+                f"the calendar {calendar.id}@v{calendar.version} has no single trading-day"
+                " boundary, so the rollovers of the window cannot be counted (D29 §4.1)",
+            )
+        required = None if not ends else ends[-1].value.astimezone(calendar.tz).date()
+        keys = granted_swap_partitions(
+            window.reads.of(variant),
+            symbol,
+            exclude={partition for _, partition in window.conversion},
+        )
+        if not keys:
+            return _refusal(
+                FinalReason.SWAP_SEALED_PART_MISSING,
+                f"the {variant.value} reads hold no partition of {symbol}, so no sealed swap"
+                " partition can be read (D29 仮置き 159)",
+            )
+        problem = final_successor_problems(
+            self._swap_tables_root,
+            successor,
+            research_part_digest=record_ref.research_part_digest,
+            required_last_date=required,
+            partitions=keys,
+        )
+        if problem is not None:
+            return _refusal(
+                FinalReason.SWAP_SEALED_PART_MISSING,
+                f"the swap successor {successor} of the pointer: {problem}",
+            )
+        return SwapTableRef(
+            version_id=successor, research_part_digest=record_ref.research_part_digest
+        )
 
     # --- 段 5 ------------------------------------------------------------------------------
 
@@ -620,6 +722,7 @@ class RecordedFinalRunner:
             integrity=merged,
             approved_list=SEALED_APPROVED_TABLES,
             conversion=None if conversion is None else conversion(verified),
+            swap_table=self._swap_table(planned, grant, conversion_reads),
         )
         spec = environment.symbol_specs[experiment.execution_series.symbol]
         code, lock, env = code_digest(), lock_digest(self._repo_root), env_digest()
@@ -672,6 +775,30 @@ class RecordedFinalRunner:
             config_digest=manifest.config_digest.digest.hex,
             metric_set_version=report.manifest.metric_set_version,
             summary=summary,
+        )
+
+    def _swap_table(
+        self,
+        planned: _Planned,
+        grant: FinalReadGrant,
+        conversion_reads: frozenset[PartitionId] | set[PartitionId],
+    ) -> SwapTable | SwapTableUnavailable | None:
+        """スワップを計上する run が読む値の版（D29 §3.9.7、仮置き 159。計上しない run は `None`）。
+
+        研究の期間の付与は後継の版の `table.csv` から、封印の期間の付与は関所の最終評価の許可の
+        並びの執行の通貨ペアの週の封印の partition から引く（同じ許可を渡す。換算用にだけ読む
+        partition の週は読まない）。読めなければ `SwapTableUnavailable`（エンジンが run の失敗に
+        する）。
+        """
+        ref = planned.config.swap_table_ref
+        if ref is None:
+            return None
+        return load_final_swap_table(
+            self._swap_tables_root,
+            ref,
+            grant,
+            symbol=str(planned.config.execution_series.symbol),
+            exclude=conversion_reads,
         )
 
     def _conversion(

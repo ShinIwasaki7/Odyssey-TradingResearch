@@ -20,14 +20,19 @@ snapshot（標準・候補の 2 組。足は T02 の人工の値の表から作�
 
 from __future__ import annotations
 
+import dataclasses
+import hashlib
 import json
 import shutil
 from collections.abc import Iterator
 from dataclasses import dataclass, replace
+from datetime import date
 from pathlib import Path
+from typing import Any
 
 import pytest
 
+from odyssey_fx.app.config.swap_successor import SEALED_SUCCESSOR_PATH
 from odyssey_fx.app.final_run import RecordedFinalRunner
 from odyssey_fx.app.final_validation import (
     EXIT_OK,
@@ -39,12 +44,13 @@ from odyssey_fx.app.final_validation import (
     final_validate,
 )
 from odyssey_fx.app.final_validation_records import final_directory, read_final_ledger
+from odyssey_fx.app.swap_sealed import SealedSwapAccepted, accept_sealed_swap
 from odyssey_fx.backtest.trace.manifest import RunManifest
 from odyssey_fx.common.ids import RunId
 from odyssey_fx.common.refs import ContentDigest
 from odyssey_fx.common.time import Interval, UtcTime
 from odyssey_fx.evaluation.adapters.fs_store import FileSystemResultRepository
-from odyssey_fx.evaluation.domain.final_validation import FinalReason
+from odyssey_fx.evaluation.domain.final_validation import WINDOW_START, FinalReason
 from odyssey_fx.evaluation.domain.search import SearchVerdict
 from odyssey_fx.evaluation.domain.variant import VARIANTS, Paired
 from odyssey_fx.marketdata.adapters.parquet_store import ParquetSnapshotStore
@@ -61,6 +67,7 @@ from odyssey_fx.marketdata.domain.snapshot import (
     PartitionRecord,
     SeriesManifest,
 )
+from odyssey_fx.marketdata.domain.swap_table import SwapTableRef
 from odyssey_fx.marketdata.domain.time_rule import TimeRuleTableRef, TimeRuleVariant
 from tests.fixtures.acceptance import t02_market
 from tests.fixtures.acceptance.t02_workspace import T02Workspace, build_workspace, install_candidate
@@ -503,6 +510,200 @@ def test_fv5_t4_t7_a_v5_candidate_runs_as_a_v4_one_and_judges_the_run_trades(
     rows4 = read_final_ledger(root4 / "repo").rows
     rows5 = read_final_ledger(root5 / "repo").rows
     assert [set(row.payload) for row in rows4] == [set(row.payload) for row in rows5]
+
+
+# --- スワップを計上する候補の最終検証（D29 §3.9.7・§3.9.10 の W8・W9。実装 PR 2b-2）---
+#
+# 記録票の run の設定が値の版の参照を持つ（スワップを計上する）候補は、実験設定の入口（D34 の
+# 実装 PR 6-1）がまだ無いので、最終検証の run の設定を作る関数（`final_run._unit_run_config`）に
+# 人工の参照を足して模す（研究履歴の区間の再計算（段 2 (f)）は今のまま）。値の版は封印の部分の
+# 取り込みの試験と同じ人工のリポジトリ（`tests/fixtures/swap_sealed.py`）で作った後継の版
+# （**人工データ**）。
+
+
+def _swap_candidate(patch: pytest.MonkeyPatch, ref: SwapTableRef) -> None:
+    """段 2 (g) の最終検証の run の設定だけに値の版の参照を足す（6-1 が入れる参照を模す）。"""
+    from odyssey_fx.app import final_run as module
+
+    real = module.__dict__["_unit_run_config"]
+
+    def unit(experiment: Any, compiled: Any, interval: Interval) -> Any:
+        config = real(experiment, compiled, interval)
+        if interval.start < WINDOW_START:
+            return config
+        return replace(config, swap_table_ref=ref)
+
+    patch.setattr(module, "_unit_run_config", unit)
+
+
+def _swap_successor(tmp_path: Path, last: date) -> tuple[Path, SwapTableRef]:
+    """承認済みの人工の後継の版（封印の部分は `last` まで。区分の境界はこの作業場の窓の設定）。"""
+    from tests.fixtures.swap_ingest import NOW
+    from tests.fixtures.swap_sealed import (
+        FETCH_DATE,
+        fixed_ids,
+        fixed_now,
+        sealed_csv_rows,
+        sealed_repo,
+    )
+    from tools.ops.swap_ingest.stages import approve
+
+    repo = sealed_repo(tmp_path, sealed=sealed_csv_rows(last=last), with_definition=False)
+    window_config(repo.root)
+    repo.write_definition()
+    result = accept_sealed_swap(
+        repo_root=repo.root,
+        base=repo.base,
+        fetch_date=FETCH_DATE,
+        now=fixed_now,
+        new_id=fixed_ids(),
+    )
+    assert isinstance(result, SealedSwapAccepted), result
+    out: list[str] = []
+    assert (
+        approve(
+            repo.workspace.layout,
+            version=result.version_id,
+            by="tester",
+            comment=None,
+            now=NOW,
+            out=out.append,
+        )
+        == 0
+    ), out
+    return repo.tables, SwapTableRef(
+        version_id=result.version_id, research_part_digest=result.research_part_digest
+    )
+
+
+def _point(repo: Path, version: str) -> None:
+    path = repo / SEALED_SUCCESSOR_PATH
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        f"schema_version: 1\ndecision: D29-26\nversion_id: {version}\n", encoding="utf-8"
+    )
+
+
+def _tree(*roots: Path) -> dict[str, str]:
+    """作業木（`.git` を除く）・origin・成果物のファイルのハッシュ（何も書かない確かめ）。"""
+    out: dict[str, str] = {}
+    for root in roots:
+        for path in sorted(root.rglob("*")):
+            if path.is_file() and ".git" not in path.relative_to(root).parts:
+                out[str(path)] = hashlib.sha256(path.read_bytes()).hexdigest()
+    return out
+
+
+def _swap_validate(
+    root: Path, directory: Path, facts: CandidateFacts, tables: Path
+) -> FinalValidationOutcome:
+    repo = root / "repo"
+    with pytest.MonkeyPatch.context() as patch:
+        isolate_git(patch, root / "githome")
+        return final_validate(
+            FinalValidationRequest(
+                experiment_dir=directory,
+                execution=1,
+                repo_root=repo,
+                snapshots_root=repo / "data" / "snapshots",
+                out_root=root / "final_out",
+                by="人工の実行者",
+            ),
+            candidates=_Candidates(facts),
+            runner=RecordedFinalRunner(
+                repo_root=repo,
+                snapshots_root=repo / "data" / "snapshots",
+                out_root=root / "final_out",
+                swap_tables_root=tables,
+            ),
+        )
+
+
+@pytest.mark.parametrize("case", ["no_pointer", "ends_early", "other_digest"])
+def test_w9_a_swap_candidate_stops_before_any_seal_is_used(
+    env: _Env, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    """W9: 指し示しのファイルが無い・後継の版の封印の部分が窓の最後の日替わりより前に終わる・研究の
+    期間の部分のダイジェストが違う → 段 2 で止まり（終了コード 7）、消費の記録・控え・台帳・run の
+    どれも書かない（封印の利用の記録が増えない）。"""
+    root, directory = _pristine_copy(env, tmp_path, "swap")
+    tables, successor = _swap_successor(tmp_path / "swap_repo", date(2024, 1, 26))
+    if case != "no_pointer":
+        _point(root / "repo", successor.version_id)
+    record_ref = (
+        SwapTableRef(version_id=successor.version_id, research_part_digest="0" * 64)
+        if case == "other_digest"
+        else successor
+    )
+    before = _tree(root / "repo", root / "origin.git", root / "out")
+    _swap_candidate(monkeypatch, record_ref)
+    outcome = _swap_validate(root, directory, env.facts, tables)
+    assert (outcome.exit_code, outcome.reason) == (
+        EXIT_REFUSED,
+        FinalReason.SWAP_SEALED_PART_MISSING,
+    ), (outcome.detail, outcome.lines)
+    expected = {
+        "no_pointer": "pointer cannot be read",
+        "ends_early": "仮置き 160 の (3)",
+        "other_digest": "仮置き 160 の (2)",
+    }[case]
+    assert expected in outcome.detail
+    assert _tree(root / "repo", root / "origin.git", root / "out") == before
+    assert not final_directory(directory, 1).exists()
+    assert not (root / "final_out").exists()
+
+
+def test_w8_a_swap_candidate_runs_with_the_successor_and_reads_only_the_granted_weeks(
+    env: _Env, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """W8: 計上する候補の run の設定は後継の版を指し（予測 RunId に入る）、段 5 は関所の許可の並びの
+    執行の通貨ペアの週の封印のスワップの partition だけを、同じ許可の下で読む。"""
+    from odyssey_fx.app import final_run as module
+
+    root, directory = _pristine_copy(env, tmp_path, "swap")
+    tables, successor = _swap_successor(tmp_path / "swap_repo", date(2025, 1, 10))
+    _point(root / "repo", successor.version_id)
+    _swap_candidate(monkeypatch, successor)
+    # 計上する run の費用モデル（6-1 が実験設定から入れる `swap_modeled=True`）を模す。
+    real_use = module.__dict__["_run_use_case"]
+
+    def use(plan: Any, artifacts_root: Path, *, replace: bool) -> Any:
+        experiment = plan.experiment
+        cost = dataclasses.replace(experiment.cost_model, swap_modeled=True)
+        patched = dataclasses.replace(
+            plan, experiment=dataclasses.replace(experiment, cost_model=cost)
+        )
+        return real_use(patched, artifacts_root, replace=replace)
+
+    monkeypatch.setattr(module, "_run_use_case", use)
+    opened: set[str] = set()
+    real_read_bytes = Path.read_bytes
+
+    def read_bytes(self: Path) -> bytes:
+        if self.is_relative_to(tables):
+            parts = self.relative_to(tables).parts
+            if "sealed" in parts:
+                opened.add("/".join(parts[parts.index("sealed") :]))
+        return real_read_bytes(self)
+
+    monkeypatch.setattr(Path, "read_bytes", read_bytes)
+    outcome = _swap_validate(root, directory, env.facts, tables)
+    assert outcome.exit_code == EXIT_OK, (outcome.detail, outcome.lines)
+    permit = json.loads((final_directory(directory, 1) / "permit.json").read_text())
+    record = json.loads((final_directory(directory, 1) / "final_evaluation.json").read_text())
+    repository = FileSystemResultRepository(root=root / "final_out")
+    expected: set[str] = set()
+    for variant in VARIANTS:
+        block = record["variants"][variant.value]
+        assert block["run_id"] == permit["predicted"][variant.value]["run_id"]
+        manifest = repository.read_manifest(RunId(ContentDigest.sha256(block["run_id"])))
+        assert isinstance(manifest, RunManifest), manifest
+        assert manifest.config.swap_table_ref == successor
+        for item in permit["reads"][variant.value]:
+            name, access_class, week = item.split(":", 1)[1].split("/")
+            expected.add(f"sealed/{name.split('_')[0]}/{access_class}/{week}.csv")
+    assert opened == expected
+    assert all(item.startswith("sealed/USDJPY/") for item in opened)
 
 
 # --- CT-22・CT-23・CT-25・CT-27: 円以外の決済通貨の候補の本番の run（D06 §19.14） ---------------
