@@ -19,7 +19,8 @@ dependencies = [
     "pyyaml>=6.0.3",
 ]
 
-# CLI の入口（D03 §10）。3コマンド（data accept / classify / approve）を提供する。
+# CLI の入口（D03 §10）。コマンドのまとまりは data / run / evaluate / experiment / gate / swap の
+# 6 つ（各まとまりのコマンドは `uv run odyssey-fx <まとまり> --help`）。
 [project.scripts]
 odyssey-fx = "odyssey_fx.app.cli.main:main"
 
@@ -47,7 +48,20 @@ target-version = "py312"
 src = [".", "src", "tests", "tools"]
 
 [tool.ruff.lint]
-select = ["E", "F", "I", "B", "UP"]
+# BLE001（広い例外の捕捉）と S101（assert）は製品コードと道具（src/・tools/）に当てる
+# （D35 の決定 2）。意図した箇所は理由つきの `# noqa: BLE001` / `# noqa: S101` で残す。
+select = ["E", "F", "I", "B", "UP", "BLE001", "S101"]
+
+[tool.ruff.lint.per-file-ignores]
+# テストの assert は検査そのもの。2 規則の対象は src/ と tools/ だけ（D35 の仮置き 10）。
+"tests/**" = ["BLE001", "S101"]
+# 1 回限りの道具は手を入れない（D35 の決定 4）。mt5_api_probe.py は配備物のハッシュが
+# 変わるので 1 字も変えない。注記を足さずにファイルごとに外す（D35 の仮置き 10）。
+"tools/ops/refill_report.py" = ["S101"]
+"tools/survey/mt5_api_probe.py" = ["S101"]
+"tools/survey/mt5_platform_crosscheck.py" = ["S101"]
+"tools/survey/mt5_single_run_checks.py" = ["BLE001"]
+"tools/survey/mt5_time_survey.py" = ["S101"]
 
 # --- mypy -------------------------------------------------------------------
 

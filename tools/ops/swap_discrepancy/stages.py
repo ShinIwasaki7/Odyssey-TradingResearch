@@ -498,7 +498,7 @@ def receive_tfx(
             out(f"置き場に中身の違うファイルが既にある: {layout.relative(path)}。何も書いていない")
             return 2
 
-    assert config.tfx.product_map is not None
+    assert config.tfx.product_map is not None  # noqa: S101 - 未設定は _tfx_problems が問題に挙げ、上で返す
     product_map = config.tfx.product_map
     calendar = load_calendar(layout.repo / config.calendar)
     trading_days = set(trading_day_end_times(calendar, config.input_start, config.input_end))

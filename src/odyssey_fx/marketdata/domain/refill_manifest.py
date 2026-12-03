@@ -932,7 +932,7 @@ class RefillManifest:
             if count.not_built != not_built:
                 raise MarketDataValueError(f"{series}: the not-built count differs from its list")
         for item in bar_files:
-            assert item.series is not None  # is_bar_file
+            assert item.series is not None  # noqa: S101 - is_bar_file
             listed = counts.get(item.series)
             if listed is None or listed.built != item.rows:
                 raise MarketDataValueError(
