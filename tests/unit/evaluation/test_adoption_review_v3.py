@@ -142,7 +142,8 @@ def test_the_digests_of_versions_1_and_2_do_not_change() -> None:
     _, second = load_adoption_review_rules(_V2_PATH, version=2)
     assert (first.hex, second.hex) == (_V1_DIGEST, _V2_DIGEST)
     registry = load_adoption_review_registry(adoption_review_registry_path(REPO_ROOT))
-    assert [(entry.version, entry.digest.hex) for entry in registry] == [
+    # 版 3 は登録の PR 6-3 で後ろに足した（D34 §13.3。`test_research_policy_v6_file.py`）。
+    assert [(entry.version, entry.digest.hex) for entry in registry][:2] == [
         (1, _V1_DIGEST),
         (2, _V2_DIGEST),
     ]

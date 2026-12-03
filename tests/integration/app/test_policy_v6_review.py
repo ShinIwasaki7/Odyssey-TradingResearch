@@ -3,8 +3,8 @@
 
 作業場は `test_policy_v6_swap_entry.py` と同じ（T02 の作業場・試験用の第 5 版の形と第 6 版の形・
 人工の値の版。`build_setup`）。審査の規則 版 3 は**この試験の作業場の中だけ**に、版管理の版 2 の
-写しで行 3 だけを `FITS_WHEN_MODELED` にしたファイルと登録簿の 1 行で置く（版管理の規則・登録簿には
-足さない。登録は D34 の 6-3）。
+写しで行 3 だけを `FITS_WHEN_MODELED` にしたファイルと登録簿の 1 行で置く（効き始めの行を作業場の
+人工の試行台帳に合わせるため。値は登録の PR 6-3 で版管理に足した版 3 と同じ）。
 
 確かめること（数値は読まない。終了コード・審査台帳の行の項目・数値の記録の行 3 の項目だけ）:
 
@@ -310,8 +310,14 @@ def test_pv6_14_the_run_screen_shows_the_whole_swap_version_id(env: _Env, tmp_pa
     assert "値の版" not in output
 
 
-def test_the_review_fixture_keeps_the_committed_rules_untouched() -> None:
-    """版 3 は試験の作業場の中だけ（版管理の規則・登録簿は版 1・版 2 のまま。登録は 6-3）。"""
-    committed = REPO_ROOT / _RULES
-    assert not (committed / "adoption_review_v3.yaml").exists()
-    assert "version: 3" not in (committed / "registry.yaml").read_text(encoding="utf-8")
+def test_the_review_fixture_has_the_values_of_the_committed_rules_version_3() -> None:
+    """試験の作業場の版 3（版 2 の写しで行 3 だけ `FITS_WHEN_MODELED`）は、登録の PR 6-3 で版管理に
+    足した版 3 と同じ解決済みの値（同じダイジェスト）。この試験は登録した版 3 を当てている。"""
+    text = (REPO_ROOT / _RULES / "adoption_review_v2.yaml").read_text(encoding="utf-8")
+    text = text.replace("\nversion: 2\n", "\nversion: 3\n").replace(
+        _SWAP_V2, "swap_rollover: {rule: FITS_WHEN_MODELED}"
+    )
+    committed = REPO_ROOT / _RULES / "adoption_review_v3.yaml"
+    _, fixture_digest = load_adoption_review_rules(committed, version=3, text=text)
+    _, committed_digest = load_adoption_review_rules(committed, version=3)
+    assert fixture_digest == committed_digest

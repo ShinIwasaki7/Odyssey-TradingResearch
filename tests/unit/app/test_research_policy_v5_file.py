@@ -69,6 +69,7 @@ from tests.fixtures.evaluation.search_units import (
     train_unit,
     validation_unit,
 )
+from tests.fixtures.hypothesis_cards import workspace as card_workspace
 from tests.unit.app.test_research_policy_v4_file import (
     _COPIED as V4_COPIED,
 )
@@ -140,8 +141,9 @@ def test_rp5_1_the_v5_file_matches_its_registry_line() -> None:
 
 
 def test_the_registry_holds_versions_one_to_five_and_the_old_lines_are_unchanged() -> None:
+    # 第 6 版は第 6 版の登録の PR で後ろに足した（D34 §13.3。`test_research_policy_v6_file.py`）。
     entries = load_research_policy_registry(research_policy_registry_path(REPO_ROOT))
-    assert [(item.policy_id, item.version) for item in entries] == [
+    assert [(item.policy_id, item.version) for item in entries][:5] == [
         ("research_policy", version) for version in range(1, 6)
     ]
     digests = {item.version: item.digest.hex for item in entries}
@@ -295,17 +297,38 @@ def test_the_test_standard_of_the_judgement_tests_has_the_registered_values() ->
 
 
 # --- 登録の後の版の選び方 -------------------------------------------------------------------
+#
+# 第 6 版の登録（D34 §13.3）の後は現行の版が第 6 版になった（`test_research_policy_v6_file.py`）。
+# 第 5 版の登録の後・第 6 版の登録の前の形は、登録簿から第 6 版より後の行を除いて確かめる。
+
+
+def _registry_text_up_to_5() -> str:
+    lines = research_policy_registry_path(REPO_ROOT).read_text(encoding="utf-8").splitlines(True)
+    kept = [
+        line
+        for line in lines
+        if not (
+            line.lstrip().startswith("- {id: research_policy, version: ")
+            and int(line.split("version: ", 1)[1].split(",", 1)[0]) > 5
+        )
+    ]
+    assert len(kept) < len(lines)
+    return "".join(kept)
 
 
 def test_the_current_version_is_v5_after_the_registration() -> None:
-    entries = load_research_policy_registry(research_policy_registry_path(REPO_ROOT))
+    entries = load_research_policy_registry(
+        research_policy_registry_path(REPO_ROOT), text=_registry_text_up_to_5()
+    )
     assert current_standard_version(entries, "research_policy") == 5
     # 第 4 版を指す記録は「現行でない」側になる（審査の入口の検査 6 の比べ方。ADR-0044 第3項）。
     assert current_standard_version(entries, "research_policy") != 4
 
 
-def test_the_hypothesis_card_tool_selects_v5_and_metric_set_four() -> None:
-    choice = select_policy(DirView(REPO_ROOT))
+def test_the_hypothesis_card_tool_selects_v5_and_metric_set_four(tmp_path: Path) -> None:
+    root = card_workspace(tmp_path)
+    research_policy_registry_path(root).write_text(_registry_text_up_to_5(), encoding="utf-8")
+    choice = select_policy(DirView(root))
     assert (choice.version, choice.path) == (5, str(POLICY_V5))
     assert choice.policy.digest.hex == V5_DIGEST
     assert _metric_set_version(choice.policy) == 4
