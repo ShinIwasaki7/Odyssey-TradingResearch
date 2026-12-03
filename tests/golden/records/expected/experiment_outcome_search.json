@@ -1,0 +1,805 @@
+{
+  "experiment_id": "102056f042f36b8b6ebcffdbf7b3e722c73965df64720c0dbd1518e4f2b8f643",
+  "status": "COMPLETED",
+  "expected_run_id": null,
+  "code_digest": "4a1933b06cf695fcff4acaba1fdbaa7f10ce109d3c7f57bbf62f6bb572658de8",
+  "lock_digest": "e9deb04763ac1bbf5687ea1ee52a5a92a54b495c3330cc1ebcee646634daa471",
+  "env_digest": "4147dd2e1fb1e7ca4c039d76925ef97033462ccd4edb15a98b6605b97a2c6dd7",
+  "git_commit": "0000000000000000000000000000000000000000",
+  "git_dirty": false,
+  "run_id": null,
+  "run_status": null,
+  "run_reused": null,
+  "run_evaluation_id": null,
+  "evaluation_status": null,
+  "result_digest": null,
+  "outcome_checks": [
+    {
+      "check": "preregistration_unchanged",
+      "stage": "ON_SAVE",
+      "outcome": "PASSED",
+      "expected": "{\"experiment_id\":\"102056f042f36b8b6ebcffdbf7b3e722c73965df64720c0dbd1518e4f2b8f643\"}",
+      "observed": "{\"existing_experiment_id\":null}"
+    }
+  ],
+  "failed_checks": [],
+  "search": {
+    "combined": {
+      "hold": null,
+      "split": false,
+      "verdict": "MEETS_STANDARD"
+    },
+    "ledger_execution": 1,
+    "purpose": "STANDARD",
+    "variants": {
+      "candidate": {
+        "condition_results": [
+          {
+            "comparator": "LE",
+            "fold_index": 0,
+            "metric": "MAX_DRAWDOWN_MTM_RATE_PEAK",
+            "observed": "1e-1",
+            "outcome": "MET",
+            "scope": "FOLD_FLOOR",
+            "statistic": null,
+            "threshold": "3e-1",
+            "unavailable_reason": null
+          },
+          {
+            "comparator": "GE",
+            "fold_index": 0,
+            "metric": "NET_RETURN_RATE_CLOSED_OUT",
+            "observed": "1e-1",
+            "outcome": "MET",
+            "scope": "FOLD_FLOOR",
+            "statistic": null,
+            "threshold": "-15e-2",
+            "unavailable_reason": null
+          },
+          {
+            "comparator": "LE",
+            "fold_index": 0,
+            "metric": "MAX_DRAWDOWN_MTM_RATE_PEAK",
+            "neighbor_trial_index": 0,
+            "observed": "1e-1",
+            "outcome": "MET",
+            "scope": "NEIGHBOR_FLOOR",
+            "statistic": null,
+            "threshold": "3e-1",
+            "unavailable_reason": null
+          },
+          {
+            "comparator": "GE",
+            "fold_index": 0,
+            "metric": "NET_RETURN_RATE_CLOSED_OUT",
+            "neighbor_trial_index": 0,
+            "observed": "1e-1",
+            "outcome": "MET",
+            "scope": "NEIGHBOR_FLOOR",
+            "statistic": null,
+            "threshold": "-3e-1",
+            "unavailable_reason": null
+          },
+          {
+            "comparator": "LE",
+            "fold_index": 1,
+            "metric": "MAX_DRAWDOWN_MTM_RATE_PEAK",
+            "observed": "1e-1",
+            "outcome": "MET",
+            "scope": "FOLD_FLOOR",
+            "statistic": null,
+            "threshold": "3e-1",
+            "unavailable_reason": null
+          },
+          {
+            "comparator": "GE",
+            "fold_index": 1,
+            "metric": "NET_RETURN_RATE_CLOSED_OUT",
+            "observed": "1e-1",
+            "outcome": "MET",
+            "scope": "FOLD_FLOOR",
+            "statistic": null,
+            "threshold": "-15e-2",
+            "unavailable_reason": null
+          },
+          {
+            "comparator": "LE",
+            "fold_index": 1,
+            "metric": "MAX_DRAWDOWN_MTM_RATE_PEAK",
+            "neighbor_trial_index": 0,
+            "observed": "1e-1",
+            "outcome": "MET",
+            "scope": "NEIGHBOR_FLOOR",
+            "statistic": null,
+            "threshold": "3e-1",
+            "unavailable_reason": null
+          },
+          {
+            "comparator": "GE",
+            "fold_index": 1,
+            "metric": "NET_RETURN_RATE_CLOSED_OUT",
+            "neighbor_trial_index": 0,
+            "observed": "1e-1",
+            "outcome": "MET",
+            "scope": "NEIGHBOR_FLOOR",
+            "statistic": null,
+            "threshold": "-3e-1",
+            "unavailable_reason": null
+          },
+          {
+            "comparator": "LE",
+            "fold_index": null,
+            "metric": "MAX_DRAWDOWN_MTM_RATE_PEAK",
+            "observed": "0e0",
+            "outcome": "MET",
+            "scope": "PATH_FLOOR",
+            "statistic": null,
+            "threshold": "3e-1",
+            "unavailable_reason": null
+          },
+          {
+            "comparator": "GT",
+            "fold_index": null,
+            "metric": "NET_RETURN_RATE",
+            "observed": "5e-2",
+            "outcome": "MET",
+            "scope": "PATH_AGGREGATE",
+            "statistic": null,
+            "threshold": "0e0",
+            "unavailable_reason": null
+          },
+          {
+            "comparator": "GE",
+            "fold_index": null,
+            "metric": "PROFIT_FACTOR",
+            "observed": "5e0",
+            "outcome": "MET",
+            "profit_factor": {
+              "closed_count": 10,
+              "loss_count": 1,
+              "losses": {
+                "amount": "1e4",
+                "currency": "JPY"
+              },
+              "settlement_count": 0,
+              "win_count": 9,
+              "wins": {
+                "amount": "5e4",
+                "currency": "JPY"
+              }
+            },
+            "scope": "PATH_AGGREGATE",
+            "statistic": null,
+            "threshold": "12e-1",
+            "unavailable_reason": null
+          },
+          {
+            "comparator": "LE",
+            "fold_index": null,
+            "loss_concentration": {
+              "applies_when_at_least": "1e-1",
+              "folds": 2,
+              "path_net_return": "5e-2",
+              "worst_fold_index": null,
+              "worst_fold_loss": "0e0"
+            },
+            "metric": "NET_RETURN_RATE_CLOSED_OUT",
+            "observed": "0e0",
+            "outcome": "NOT_APPLICABLE",
+            "scope": "LOSS_CONCENTRATION",
+            "statistic": null,
+            "threshold": "1e0",
+            "unavailable_reason": null
+          },
+          {
+            "comparator": "GE",
+            "deflated_downside": {
+              "benchmark": "0e0",
+              "correlation_pairs": 0,
+              "effective_trials": "1e0",
+              "excluded_pairs": 0,
+              "mean_correlation": null,
+              "observations": 200,
+              "probability": "9999999999981883373645283322e-28",
+              "ratio": "5375872022286244864398119026e-27",
+              "sigma": "7733793234173300784036736706e-28",
+              "trial_count": 1,
+              "unavailable_reason": null,
+              "variance": null,
+              "variance_folds": 0
+            },
+            "fold_index": null,
+            "metric": "ANNUALIZED_DOWNSIDE_RATIO",
+            "observed": "9999999999981883373645283322e-28",
+            "outcome": "MET",
+            "scope": "DEFLATED_DOWNSIDE_RATIO",
+            "statistic": null,
+            "threshold": "95e-2",
+            "unavailable_reason": null
+          }
+        ],
+        "evidence": "SUFFICIENT",
+        "fold_verdicts": [
+          [
+            0,
+            "FLOORS_MET"
+          ],
+          [
+            1,
+            "FLOORS_MET"
+          ]
+        ],
+        "frequency": {
+          "class_name": "ALL",
+          "train_seconds": 63072000,
+          "train_trade_count": 20
+        },
+        "hold": null,
+        "path": {
+          "end": "COMPLETED",
+          "end_reason": null,
+          "end_segment": null,
+          "final_balance": {
+            "amount": "105e4",
+            "currency": "JPY"
+          },
+          "metrics": [
+            [
+              "NET_RETURN_RATE",
+              {
+                "kind": "RATIO",
+                "ratio": "5e-2"
+              }
+            ],
+            [
+              "MAX_DRAWDOWN_MTM_RATE_PEAK",
+              {
+                "kind": "RATIO",
+                "ratio": "0e0"
+              }
+            ]
+          ],
+          "segments": [
+            {
+              "carried_boundaries": 0,
+              "end_balance": {
+                "amount": "1e6",
+                "currency": "JPY"
+              },
+              "fold_indices": [
+                0
+              ],
+              "initial_balance": {
+                "amount": "1e6",
+                "currency": "JPY"
+              },
+              "interval": {
+                "end": "2019-03-21T22:00:00Z",
+                "start": "2019-01-07T22:00:00Z"
+              },
+              "run_id": null,
+              "run_reused": null,
+              "segment_index": 0,
+              "settlement_cost": null,
+              "settlement_count": 0,
+              "trade_count": null,
+              "trial_index": null
+            },
+            {
+              "carried_boundaries": 0,
+              "end_balance": {
+                "amount": "1e6",
+                "currency": "JPY"
+              },
+              "fold_indices": [
+                1
+              ],
+              "initial_balance": {
+                "amount": "1e6",
+                "currency": "JPY"
+              },
+              "interval": {
+                "end": "2019-06-02T22:00:00Z",
+                "start": "2019-03-21T22:00:00Z"
+              },
+              "run_id": null,
+              "run_reused": null,
+              "segment_index": 1,
+              "settlement_cost": null,
+              "settlement_count": 0,
+              "trade_count": null,
+              "trial_index": null
+            }
+          ],
+          "trade_count": 0,
+          "trades": {
+            "closed_count": 10,
+            "loss_count": 1,
+            "losses": {
+              "amount": "1e4",
+              "currency": "JPY"
+            },
+            "settlement_count": 0,
+            "win_count": 9,
+            "wins": {
+              "amount": "5e4",
+              "currency": "JPY"
+            }
+          }
+        },
+        "profitability": "MET",
+        "purpose": "STANDARD",
+        "selections": [
+          {
+            "fold_index": 0,
+            "inputs": [
+              [
+                0,
+                {
+                  "algorithm": "sha256",
+                  "hex": "00000000000000000000000000000000000000000000000000000000000003e8"
+                },
+                "CANDIDATE"
+              ],
+              [
+                1,
+                {
+                  "algorithm": "sha256",
+                  "hex": "00000000000000000000000000000000000000000000000000000000000003e9"
+                },
+                "CANDIDATE"
+              ],
+              [
+                2,
+                null,
+                "EXCLUDED_TRIAL_FAILED"
+              ]
+            ],
+            "selected_train_trade_count": 10,
+            "selected_trial_index": 1,
+            "selected_value": "2e-1"
+          },
+          {
+            "fold_index": 1,
+            "inputs": [
+              [
+                0,
+                {
+                  "algorithm": "sha256",
+                  "hex": "00000000000000000000000000000000000000000000000000000000000003e8"
+                },
+                "CANDIDATE"
+              ],
+              [
+                1,
+                {
+                  "algorithm": "sha256",
+                  "hex": "00000000000000000000000000000000000000000000000000000000000003e9"
+                },
+                "CANDIDATE"
+              ],
+              [
+                2,
+                null,
+                "EXCLUDED_TRIAL_FAILED"
+              ]
+            ],
+            "selected_train_trade_count": 10,
+            "selected_trial_index": 1,
+            "selected_value": "2e-1"
+          }
+        ],
+        "shortfalls": [],
+        "trial_counts": [
+          [
+            "NOT_STARTED",
+            0
+          ],
+          [
+            "COMPLETED",
+            6
+          ],
+          [
+            "FAILED",
+            2
+          ],
+          [
+            "ABORTED",
+            0
+          ]
+        ],
+        "variant": "candidate",
+        "verdict": "MEETS_STANDARD"
+      },
+      "standard": {
+        "condition_results": [
+          {
+            "comparator": "LE",
+            "fold_index": 0,
+            "metric": "MAX_DRAWDOWN_MTM_RATE_PEAK",
+            "observed": "1e-1",
+            "outcome": "MET",
+            "scope": "FOLD_FLOOR",
+            "statistic": null,
+            "threshold": "3e-1",
+            "unavailable_reason": null
+          },
+          {
+            "comparator": "GE",
+            "fold_index": 0,
+            "metric": "NET_RETURN_RATE_CLOSED_OUT",
+            "observed": "1e-1",
+            "outcome": "MET",
+            "scope": "FOLD_FLOOR",
+            "statistic": null,
+            "threshold": "-15e-2",
+            "unavailable_reason": null
+          },
+          {
+            "comparator": "LE",
+            "fold_index": 0,
+            "metric": "MAX_DRAWDOWN_MTM_RATE_PEAK",
+            "neighbor_trial_index": 0,
+            "observed": "1e-1",
+            "outcome": "MET",
+            "scope": "NEIGHBOR_FLOOR",
+            "statistic": null,
+            "threshold": "3e-1",
+            "unavailable_reason": null
+          },
+          {
+            "comparator": "GE",
+            "fold_index": 0,
+            "metric": "NET_RETURN_RATE_CLOSED_OUT",
+            "neighbor_trial_index": 0,
+            "observed": "1e-1",
+            "outcome": "MET",
+            "scope": "NEIGHBOR_FLOOR",
+            "statistic": null,
+            "threshold": "-3e-1",
+            "unavailable_reason": null
+          },
+          {
+            "comparator": "LE",
+            "fold_index": 1,
+            "metric": "MAX_DRAWDOWN_MTM_RATE_PEAK",
+            "observed": "1e-1",
+            "outcome": "MET",
+            "scope": "FOLD_FLOOR",
+            "statistic": null,
+            "threshold": "3e-1",
+            "unavailable_reason": null
+          },
+          {
+            "comparator": "GE",
+            "fold_index": 1,
+            "metric": "NET_RETURN_RATE_CLOSED_OUT",
+            "observed": "1e-1",
+            "outcome": "MET",
+            "scope": "FOLD_FLOOR",
+            "statistic": null,
+            "threshold": "-15e-2",
+            "unavailable_reason": null
+          },
+          {
+            "comparator": "LE",
+            "fold_index": 1,
+            "metric": "MAX_DRAWDOWN_MTM_RATE_PEAK",
+            "neighbor_trial_index": 0,
+            "observed": "1e-1",
+            "outcome": "MET",
+            "scope": "NEIGHBOR_FLOOR",
+            "statistic": null,
+            "threshold": "3e-1",
+            "unavailable_reason": null
+          },
+          {
+            "comparator": "GE",
+            "fold_index": 1,
+            "metric": "NET_RETURN_RATE_CLOSED_OUT",
+            "neighbor_trial_index": 0,
+            "observed": "1e-1",
+            "outcome": "MET",
+            "scope": "NEIGHBOR_FLOOR",
+            "statistic": null,
+            "threshold": "-3e-1",
+            "unavailable_reason": null
+          },
+          {
+            "comparator": "LE",
+            "fold_index": null,
+            "metric": "MAX_DRAWDOWN_MTM_RATE_PEAK",
+            "observed": "0e0",
+            "outcome": "MET",
+            "scope": "PATH_FLOOR",
+            "statistic": null,
+            "threshold": "3e-1",
+            "unavailable_reason": null
+          },
+          {
+            "comparator": "GT",
+            "fold_index": null,
+            "metric": "NET_RETURN_RATE",
+            "observed": "5e-2",
+            "outcome": "MET",
+            "scope": "PATH_AGGREGATE",
+            "statistic": null,
+            "threshold": "0e0",
+            "unavailable_reason": null
+          },
+          {
+            "comparator": "GE",
+            "fold_index": null,
+            "metric": "PROFIT_FACTOR",
+            "observed": "5e0",
+            "outcome": "MET",
+            "profit_factor": {
+              "closed_count": 10,
+              "loss_count": 1,
+              "losses": {
+                "amount": "1e4",
+                "currency": "JPY"
+              },
+              "settlement_count": 0,
+              "win_count": 9,
+              "wins": {
+                "amount": "5e4",
+                "currency": "JPY"
+              }
+            },
+            "scope": "PATH_AGGREGATE",
+            "statistic": null,
+            "threshold": "12e-1",
+            "unavailable_reason": null
+          },
+          {
+            "comparator": "LE",
+            "fold_index": null,
+            "loss_concentration": {
+              "applies_when_at_least": "1e-1",
+              "folds": 2,
+              "path_net_return": "5e-2",
+              "worst_fold_index": null,
+              "worst_fold_loss": "0e0"
+            },
+            "metric": "NET_RETURN_RATE_CLOSED_OUT",
+            "observed": "0e0",
+            "outcome": "NOT_APPLICABLE",
+            "scope": "LOSS_CONCENTRATION",
+            "statistic": null,
+            "threshold": "1e0",
+            "unavailable_reason": null
+          },
+          {
+            "comparator": "GE",
+            "deflated_downside": {
+              "benchmark": "0e0",
+              "correlation_pairs": 0,
+              "effective_trials": "1e0",
+              "excluded_pairs": 0,
+              "mean_correlation": null,
+              "observations": 200,
+              "probability": "9999999999981883373645283322e-28",
+              "ratio": "5375872022286244864398119026e-27",
+              "sigma": "7733793234173300784036736706e-28",
+              "trial_count": 1,
+              "unavailable_reason": null,
+              "variance": null,
+              "variance_folds": 0
+            },
+            "fold_index": null,
+            "metric": "ANNUALIZED_DOWNSIDE_RATIO",
+            "observed": "9999999999981883373645283322e-28",
+            "outcome": "MET",
+            "scope": "DEFLATED_DOWNSIDE_RATIO",
+            "statistic": null,
+            "threshold": "95e-2",
+            "unavailable_reason": null
+          }
+        ],
+        "evidence": "SUFFICIENT",
+        "fold_verdicts": [
+          [
+            0,
+            "FLOORS_MET"
+          ],
+          [
+            1,
+            "FLOORS_MET"
+          ]
+        ],
+        "frequency": {
+          "class_name": "ALL",
+          "train_seconds": 63072000,
+          "train_trade_count": 20
+        },
+        "hold": null,
+        "path": {
+          "end": "COMPLETED",
+          "end_reason": null,
+          "end_segment": null,
+          "final_balance": {
+            "amount": "105e4",
+            "currency": "JPY"
+          },
+          "metrics": [
+            [
+              "NET_RETURN_RATE",
+              {
+                "kind": "RATIO",
+                "ratio": "5e-2"
+              }
+            ],
+            [
+              "MAX_DRAWDOWN_MTM_RATE_PEAK",
+              {
+                "kind": "RATIO",
+                "ratio": "0e0"
+              }
+            ]
+          ],
+          "segments": [
+            {
+              "carried_boundaries": 0,
+              "end_balance": {
+                "amount": "1e6",
+                "currency": "JPY"
+              },
+              "fold_indices": [
+                0
+              ],
+              "initial_balance": {
+                "amount": "1e6",
+                "currency": "JPY"
+              },
+              "interval": {
+                "end": "2019-03-21T22:00:00Z",
+                "start": "2019-01-07T22:00:00Z"
+              },
+              "run_id": null,
+              "run_reused": null,
+              "segment_index": 0,
+              "settlement_cost": null,
+              "settlement_count": 0,
+              "trade_count": null,
+              "trial_index": null
+            },
+            {
+              "carried_boundaries": 0,
+              "end_balance": {
+                "amount": "1e6",
+                "currency": "JPY"
+              },
+              "fold_indices": [
+                1
+              ],
+              "initial_balance": {
+                "amount": "1e6",
+                "currency": "JPY"
+              },
+              "interval": {
+                "end": "2019-06-02T22:00:00Z",
+                "start": "2019-03-21T22:00:00Z"
+              },
+              "run_id": null,
+              "run_reused": null,
+              "segment_index": 1,
+              "settlement_cost": null,
+              "settlement_count": 0,
+              "trade_count": null,
+              "trial_index": null
+            }
+          ],
+          "trade_count": 0,
+          "trades": {
+            "closed_count": 10,
+            "loss_count": 1,
+            "losses": {
+              "amount": "1e4",
+              "currency": "JPY"
+            },
+            "settlement_count": 0,
+            "win_count": 9,
+            "wins": {
+              "amount": "5e4",
+              "currency": "JPY"
+            }
+          }
+        },
+        "profitability": "MET",
+        "purpose": "STANDARD",
+        "selections": [
+          {
+            "fold_index": 0,
+            "inputs": [
+              [
+                0,
+                {
+                  "algorithm": "sha256",
+                  "hex": "00000000000000000000000000000000000000000000000000000000000003e8"
+                },
+                "CANDIDATE"
+              ],
+              [
+                1,
+                {
+                  "algorithm": "sha256",
+                  "hex": "00000000000000000000000000000000000000000000000000000000000003e9"
+                },
+                "CANDIDATE"
+              ],
+              [
+                2,
+                null,
+                "EXCLUDED_TRIAL_FAILED"
+              ]
+            ],
+            "selected_train_trade_count": 10,
+            "selected_trial_index": 1,
+            "selected_value": "2e-1"
+          },
+          {
+            "fold_index": 1,
+            "inputs": [
+              [
+                0,
+                {
+                  "algorithm": "sha256",
+                  "hex": "00000000000000000000000000000000000000000000000000000000000003e8"
+                },
+                "CANDIDATE"
+              ],
+              [
+                1,
+                {
+                  "algorithm": "sha256",
+                  "hex": "00000000000000000000000000000000000000000000000000000000000003e9"
+                },
+                "CANDIDATE"
+              ],
+              [
+                2,
+                null,
+                "EXCLUDED_TRIAL_FAILED"
+              ]
+            ],
+            "selected_train_trade_count": 10,
+            "selected_trial_index": 1,
+            "selected_value": "2e-1"
+          }
+        ],
+        "shortfalls": [],
+        "trial_counts": [
+          [
+            "NOT_STARTED",
+            0
+          ],
+          [
+            "COMPLETED",
+            6
+          ],
+          [
+            "FAILED",
+            2
+          ],
+          [
+            "ABORTED",
+            0
+          ]
+        ],
+        "variant": "standard",
+        "verdict": "MEETS_STANDARD"
+      }
+    }
+  },
+  "regimes": [
+    {
+      "variant": "standard",
+      "digest": "35578d55bb955d45f10491579112c6c97cbaf39752b8f316911cc945ca5a8b11"
+    },
+    {
+      "variant": "candidate",
+      "digest": "1b90011d5c35596da363084f03cb18c3bc86551346c069edbd034256a0afd91b"
+    }
+  ]
+}

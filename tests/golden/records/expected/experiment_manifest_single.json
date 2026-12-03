@@ -1,0 +1,101 @@
+{
+  "schema_version": 2,
+  "experiment_id": "d08441d91f5287c2d641dfcee8e474598d8aa6da6a270ac6e6bec6e276bbb2e9",
+  "experiment_name": "strategy_a_t01",
+  "experiment_version": 1,
+  "hypothesis": "T01 の経路どおりに記録する",
+  "research_policy_ref": {
+    "id": "research_policy",
+    "version": 1,
+    "digest": "17ad92e63c962393c0329c658937d16eccaea13036412a3d1d0a5b6b8f29d738"
+  },
+  "metric_set_version": 2,
+  "search_plan": "NONE",
+  "split": "NONE",
+  "resolved_files": [
+    {
+      "role": "calendar",
+      "sha256": "5c9536c0f64193f535c425baf9f2c7431b89eb46bab5fb85d4bfcffabb565f43",
+      "text": "schema_version: 1\n"
+    },
+    {
+      "role": "experiment",
+      "sha256": "85c8762a36d1ad5fe45af4fab6fb8e6ebc0f5646dc60c76b33e37c32f4f49b8c",
+      "text": "schema_version: 2\n"
+    },
+    {
+      "role": "research_policy",
+      "sha256": "5c9536c0f64193f535c425baf9f2c7431b89eb46bab5fb85d4bfcffabb565f43",
+      "text": "schema_version: 1\n"
+    },
+    {
+      "role": "strategy",
+      "sha256": "5c9536c0f64193f535c425baf9f2c7431b89eb46bab5fb85d4bfcffabb565f43",
+      "text": "schema_version: 1\n"
+    },
+    {
+      "role": "symbol:USDJPY",
+      "sha256": "5c9536c0f64193f535c425baf9f2c7431b89eb46bab5fb85d4bfcffabb565f43",
+      "text": "schema_version: 1\n"
+    },
+    {
+      "role": "timeframes",
+      "sha256": "5c9536c0f64193f535c425baf9f2c7431b89eb46bab5fb85d4bfcffabb565f43",
+      "text": "schema_version: 1\n"
+    }
+  ],
+  "strategy_ref": {
+    "id": "strategy_a",
+    "version": 1,
+    "digest": "a3904526460ae6032e1b4e24632f71640902f4537dd3f8e02cbd00445f331fde"
+  },
+  "compiled_ref": "14f97a1951f00ba2e6ae548d651ed182f98f013f7b7583b9fea49b7f261f202b",
+  "expected_config_digest": "559e705add4d58ebfc9dc57b800179c517ccd63de33e940c097cfa3513b46efb",
+  "snapshot_id": "20ccb3d1c6ef3be0acf3dc63016cbd4b0ffeb7c4ca329fdf7ae02a591c5de486",
+  "allowed_partitions": [
+    {
+      "partition": "USDJPY_15m_bid/RESEARCH_HISTORY",
+      "access_class": "RESEARCH_HISTORY"
+    }
+  ],
+  "complexity": {
+    "component_kinds": 5,
+    "instances": 6,
+    "parameters": 6,
+    "decision_outputs": 1
+  },
+  "complexity_limits": {
+    "component_kinds": 30,
+    "instances": 36,
+    "parameters": 33,
+    "decision_outputs": 18
+  },
+  "pre_run_checks": [
+    {
+      "check": "hypothesis_present",
+      "stage": "PRE_RUN",
+      "outcome": "PASSED",
+      "expected": "\"a non-blank hypothesis\"",
+      "observed": "{\"characters\":15}"
+    },
+    {
+      "check": "research_history_only",
+      "stage": "PRE_RUN",
+      "outcome": "PASSED",
+      "expected": "{\"access_classes\":[\"RESEARCH_HISTORY\"]}",
+      "observed": "{\"partitions_outside_research_history\":{}}"
+    },
+    {
+      "check": "complexity_within_limits",
+      "stage": "PRE_RUN",
+      "outcome": "PASSED",
+      "expected": "{\"limits\":{\"component_kinds\":30,\"decision_outputs\":18,\"instances\":36,\"parameters\":33}}",
+      "observed": "{\"measures\":{\"component_kinds\":5,\"decision_outputs\":1,\"instances\":6,\"parameters\":6},\"over_limit\":{}}"
+    }
+  ],
+  "code_digest": "4a1933b06cf695fcff4acaba1fdbaa7f10ce109d3c7f57bbf62f6bb572658de8",
+  "lock_digest": "e9deb04763ac1bbf5687ea1ee52a5a92a54b495c3330cc1ebcee646634daa471",
+  "env_digest": "4147dd2e1fb1e7ca4c039d76925ef97033462ccd4edb15a98b6605b97a2c6dd7",
+  "git_commit": "0000000000000000000000000000000000000000",
+  "git_dirty": false
+}

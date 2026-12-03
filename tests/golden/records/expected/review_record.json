@@ -1,0 +1,113 @@
+{
+  "variants": {
+    "candidate": {
+      "cost_model_fit": {
+        "measures": {
+          "account_currency": "JPY",
+          "concentration_ratio": "2.5",
+          "cost_total": "1234.5",
+          "crossing_share": "0.5",
+          "crossing_trades": 4,
+          "fill_count": 12,
+          "fill_share": "0.25",
+          "fixed_cost_share": "0",
+          "holding_median_trading_days": "1.5",
+          "move_total": null,
+          "settlement_currency": "JPY",
+          "time_share": "0.1",
+          "window_fill_count": 3
+        },
+        "rows": [
+          {
+            "capabilities": [],
+            "outcome": "FITS",
+            "row": "BAR_RESOLUTION"
+          },
+          {
+            "capabilities": [
+              "SPREAD_VARIATION"
+            ],
+            "outcome": "NEEDS_CAPABILITY",
+            "row": "FIXED_SPREAD"
+          },
+          {
+            "capabilities": [],
+            "outcome": "FITS",
+            "row": "SWAP_ROLLOVER",
+            "swap_assumed_total": 3,
+            "swap_modeled": true,
+            "swap_table_version_id": "6666666666666666666666666666666666666666666666666666666666666666"
+          },
+          {
+            "capabilities": [],
+            "outcome": "FITS",
+            "row": "SINGLE_POSITION_MARKET_ENTRY"
+          },
+          {
+            "capabilities": [],
+            "outcome": "FITS",
+            "row": "CURRENCY_CONVERSION"
+          },
+          {
+            "capabilities": [],
+            "outcome": "FITS",
+            "row": "NON_LEARNING"
+          }
+        ]
+      }
+    },
+    "standard": {
+      "cost_model_fit": {
+        "measures": {
+          "account_currency": "JPY",
+          "concentration_ratio": "2.5",
+          "cost_total": "1234.5",
+          "crossing_share": "0.5",
+          "crossing_trades": 4,
+          "fill_count": 12,
+          "fill_share": "0.25",
+          "fixed_cost_share": "0",
+          "holding_median_trading_days": "1.5",
+          "move_total": null,
+          "settlement_currency": "JPY",
+          "time_share": "0.1",
+          "window_fill_count": 3
+        },
+        "rows": [
+          {
+            "capabilities": [],
+            "outcome": "FITS",
+            "row": "BAR_RESOLUTION"
+          },
+          {
+            "capabilities": [
+              "SPREAD_VARIATION"
+            ],
+            "outcome": "NEEDS_CAPABILITY",
+            "row": "FIXED_SPREAD"
+          },
+          {
+            "capabilities": [],
+            "outcome": "FITS",
+            "row": "SWAP_ROLLOVER"
+          },
+          {
+            "capabilities": [],
+            "outcome": "FITS",
+            "row": "SINGLE_POSITION_MARKET_ENTRY"
+          },
+          {
+            "capabilities": [],
+            "outcome": "FITS",
+            "row": "CURRENCY_CONVERSION"
+          },
+          {
+            "capabilities": [],
+            "outcome": "FITS",
+            "row": "NON_LEARNING"
+          }
+        ]
+      }
+    }
+  }
+}
