@@ -10,6 +10,7 @@
 
 - 読み方: `git ls-tree -r --name-only <rev> -- <paths>` と `git show <rev>:<path>` だけで読む
   （作業ツリーは読まない・変えない）。対象は `.py` のファイルだけ。`--paths` の既定は `src tools`。
+  `--paths` はリポジトリの直下からのパス（`./src`・`src/` は `src` と同じ。`.` は全体）。
   `--repo <dir>` で git のリポジトリを指す（既定は今のディレクトリ）。
 - モジュール名: パスの先頭の `src/` を除いてドットでつなぐ（`src/odyssey_fx/app/x.py` →
   `odyssey_fx.app.x`、`tools/ops/a.py` → `tools.ops.a`）。`__init__.py` はパッケージの名前。
@@ -64,6 +65,7 @@ import argparse
 import ast
 import copy
 import inspect
+import posixpath
 import subprocess
 import sys
 from collections.abc import Mapping, Sequence
@@ -470,9 +472,16 @@ def units_at(repo: Path, rev: str, files: Sequence[str]) -> dict[str, Unit]:
     return units
 
 
+def _normalized(path: str) -> str:
+    """`--paths` の書き方の揺れを揃える（`./src`・`src/`・`src/../src` → `src`、`./` → `.`）。"""
+    return posixpath.normpath(path)
+
+
 def _covers(path: str, files: Sequence[str]) -> bool:
-    prefix = path.rstrip("/")
-    return any(name == prefix or name.startswith(f"{prefix}/") for name in files)
+    """`path`（`_normalized` を通したもの）の下に `files` の 1 つがあるか（`.` は全体）。"""
+    if path == ".":
+        return bool(files)
+    return any(name == path or name.startswith(f"{path}/") for name in files)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -494,12 +503,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     parser.add_argument("--all", action="store_true", help="変化なしの行も出す")
     args = parser.parse_args(argv)
+    paths = [_normalized(path) for path in args.paths]
     try:
         before_commit = _resolve(args.repo, args.before)
         after_commit = _resolve(args.repo, args.after)
-        before_files = _python_files(args.repo, before_commit, args.paths)
-        after_files = _python_files(args.repo, after_commit, args.paths)
-        for path in args.paths:
+        before_files = _python_files(args.repo, before_commit, paths)
+        after_files = _python_files(args.repo, after_commit, paths)
+        for path in paths:
             if not _covers(path, before_files) and not _covers(path, after_files):
                 raise MoveCheckError(f"--paths の {path} に .py のファイルが前にも後にも無い")
         report = classify(

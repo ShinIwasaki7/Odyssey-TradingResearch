@@ -9,7 +9,8 @@
   モジュールの `_sha256` を新しいモジュールの `sha256_hex` 1 つに寄せる）、既存の変化なしの単位
   への統合。
 - 一時の git リポジトリで `main` を通す: 終了コード 0・1 と件数の行、版が無いときと構文の誤りの
-  ファイルがあるときの終了コード 2。
+  ファイルがあるときの終了コード 2、`--paths` の書き方の揺れ（`./src`・`src/`・`.`）、入れ子の
+  関数の説明文だけの違い。
 """
 
 from __future__ import annotations
@@ -462,3 +463,75 @@ def test_main_path_without_python_files_is_input_error(
     code = main(["--repo", str(repo), "--before", first, "--after", first, "--paths", "srcx"])
     assert code == EXIT_INPUT_ERROR
     assert "srcx" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("path", ["src", "./src", "src/", "./src/", "src/../src"])
+def test_main_accepts_equivalent_spellings_of_a_directory(
+    repo: Path, capsys: pytest.CaptureFixture[str], path: str
+) -> None:
+    """`./src` のような書き方も `src` と同じに扱う（Codex の指摘。head 564a49f）。"""
+    first = _commit(
+        repo,
+        {"src/pkg/a.py": "def f() -> int:\n    return 1\n", "notes.py": "X = 1\n"},
+        "前",
+    )
+    second = _commit(repo, {"src/pkg/a.py": "def f() -> int:\n    return 2\n"}, "後")
+    code = main(["--repo", str(repo), "--before", first, "--after", second, "--paths", path])
+    out = capsys.readouterr().out.splitlines()
+    assert code == EXIT_CHANGED
+    assert f"{CHANGED}\tpkg.a:f → pkg.a:f" in out
+    assert f"{UNCHANGED}\t0" in out  # リポジトリの直下の notes.py は対象の外
+
+
+@pytest.mark.parametrize("path", [".", "./"])
+def test_main_dot_means_the_whole_repository(
+    repo: Path, capsys: pytest.CaptureFixture[str], path: str
+) -> None:
+    """`--paths .` はリポジトリ全体（Codex の指摘。head 564a49f）。"""
+    first = _commit(
+        repo,
+        {"src/pkg/a.py": "def f() -> int:\n    return 1\n", "notes.py": "X = 1\n"},
+        "前",
+    )
+    second = _commit(repo, {"src/pkg/a.py": "def f() -> int:\n    return 2\n"}, "後")
+    code = main(
+        ["--repo", str(repo), "--before", first, "--after", second, "--all", "--paths", path]
+    )
+    out = capsys.readouterr().out.splitlines()
+    assert code == EXIT_CHANGED
+    assert f"{CHANGED}\tpkg.a:f → pkg.a:f" in out
+    assert f"{UNCHANGED}\tnotes:X → notes:X" in out
+
+
+def test_main_nested_docstring_only_change_through_git(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """関数の中の関数の複数行の説明文だけの違いは終了コード 0（Codex の指摘。head 564a49f）。"""
+    template = textwrap.dedent(
+        '''
+        def outer(*, items: list[int]) -> list[int]:
+            seen: set[int] = set()
+            kept: list[int] = []
+
+            def add(values: list[int]) -> None:
+                """{doc}"""
+                for value in values:
+                    if value not in seen:
+                        seen.add(value)
+                        kept.append(value)
+
+            add(items)
+            return kept
+        '''
+    )
+    first = _commit(
+        repo, {"src/pkg/a.py": template.format(doc="1 本 1 回だけ数える。\n    続きの行。")}, "前"
+    )
+    second = _commit(
+        repo, {"src/pkg/a.py": template.format(doc="1本1回だけ数える。\n    続きの行。")}, "後"
+    )
+    code = main(["--repo", str(repo), "--before", first, "--after", second, "--paths", "src"])
+    out = capsys.readouterr().out.splitlines()
+    assert code == EXIT_OK
+    assert f"{CHANGED}\t0" in out
+    assert f"{DOCSTRING_ONLY}\tpkg.a:outer → pkg.a:outer" in out
