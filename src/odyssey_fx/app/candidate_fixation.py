@@ -71,6 +71,7 @@ from odyssey_fx.app.config.research_policy import (
     load_research_policy_registry,
     research_policy_registry_path,
 )
+from odyssey_fx.app.exit_codes import EXIT_FAILED, EXIT_OK, EXIT_READ_ERROR, EXIT_REFUSED
 from odyssey_fx.app.final_validation import (
     CandidateFacts,
     ExperimentCandidates,
@@ -160,11 +161,9 @@ __all__ = [
     "show_fix",
 ]
 
-EXIT_OK: Final = 0
-EXIT_FAILED: Final = 1
-EXIT_READ_ERROR: Final = 2
-#: 固定しない（項目 1〜5・7・8 のどれか、または項目 6 の延期できない理由で外れた。D25 の T32）。
-EXIT_REFUSED: Final = 7
+# 終了コード `EXIT_OK`（0）・`EXIT_FAILED`（1）・`EXIT_READ_ERROR`（2）・`EXIT_REFUSED`（7 =
+# 固定しない。項目 1〜5・7・8 のどれか、または項目 6 の延期できない理由で外れた。D25 の T32）は
+# `app/exit_codes.py` の定義を import する（D35 の PR 3-1）。
 #: 固定の延期（項目 6 の窓の長さだけが、待てば解けうる理由で外れた。D15-15 (a)、D25 §6.5 の 3。
 #: 項目 7 が先の候補の最終検証が終わっていないことだけで外れたときも。決定 210）。
 EXIT_DEFERRED: Final = 8

@@ -33,6 +33,7 @@ from types import ModuleType
 from typing import Final
 
 from tools.ops.research_runner.ports import WrapperContract
+from tools.ops.research_runner.resources import PARALLEL, SERIAL
 
 __all__ = [
     "EXIT_RUN_LOCKED",
@@ -48,9 +49,8 @@ __all__ = [
 ]
 
 MODE_ARGUMENT: Final = "--variant-mode"
-#: 方式の値（包みの `VARIANT_MODES`。`experiment reproduce --variant-mode` も同じ値）。
-PARALLEL: Final = "parallel"
-SERIAL: Final = "serial"
+# 方式の値 `PARALLEL`・`SERIAL`（包みの `VARIANT_MODES`。`experiment reproduce --variant-mode`
+# も同じ値）は `resources` の定義を import する（D35 の PR 3-1）。
 #: ロックが取れない拒否の専用の終了コード（D26 の仮置き 3。run の終了コードとして
 #: `exit_code.txt` に書かれる。`experiment reproduce` も同じ値）。
 EXIT_RUN_LOCKED: Final = 10

@@ -30,6 +30,7 @@ from pathlib import Path
 from typing import Final
 
 from tools.ops.hypothesis_cards.repo import RepoView
+from tools.ops.research_runner.bundle import TRIAL_LEDGER as TRIAL_LEDGER
 from tools.ops.research_runner.commands import unlisted_command
 from tools.ops.research_runner.ledger_rows import lineage_of_execution
 from tools.ops.research_runner.ports import CommandNotAllowed, GateInputs, GateResult
@@ -40,7 +41,8 @@ __all__ = ["NOT_INDEPENDENT_NOTE", "REPORT_TIMEOUT_SECONDS", "LocalGate", "run_q
 NOT_INDEPENDENT_NOTE: Final = (
     "この判定の検証区間は、系譜の先行の実行が既に見た区間を含む（独立した確認ではない）"
 )
-TRIAL_LEDGER: Final = "research/trial_ledger.jsonl"
+# 試行の台帳のパス `TRIAL_LEDGER` は `bundle` の定義を import する（D35 の PR 3-1。`as` の同名は
+# このモジュールの名前として参照できることの印）。
 ODYSSEY: Final = ("uv", "run", "--frozen", "odyssey-fx")
 #: レポートの作り直しの待ちの上限（本 PR の仮置き G8。「1 歩」のロックの 30 分より短く）。
 REPORT_TIMEOUT_SECONDS: Final = 20 * 60

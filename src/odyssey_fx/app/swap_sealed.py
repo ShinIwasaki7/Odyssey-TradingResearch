@@ -49,6 +49,7 @@ from odyssey_fx.app.config.swap_rules import Rules, RulesError, load_rules
 from odyssey_fx.app.quality_check import run_quality_check
 from odyssey_fx.common.errors import KernelValueError
 from odyssey_fx.common.time import UtcTime
+from odyssey_fx.evaluation.domain.quality_permit import SWAP_SEALED_RAW_ROOT as SWAP_RAW_ROOT
 from odyssey_fx.evaluation.domain.quality_permit import QualityCheckRequest
 from odyssey_fx.marketdata.adapters.swap_table_store import (
     discard_staged,
@@ -86,6 +87,7 @@ from odyssey_fx.marketdata.domain.swap_table import (
 )
 
 __all__ = [
+    "SWAP_RAW_ROOT",
     "SWAP_RULES_PATH",
     "SWAP_SEALED_CALENDAR_PATH",
     "SWAP_SEALED_CONFIG_FILES",
@@ -107,8 +109,9 @@ SWAP_SEALED_CALENDAR_PATH: Final = Path("configs") / "calendars" / "fx_ny17_oand
 SWAP_SEALED_CALENDAR: Final = ("fx_ny17_oanda", 2)
 #: 設定のダイジェストの材料（D29 §3.9.4。取り込みの規則・カレンダー版 2・封印の窓の設定）。
 SWAP_SEALED_CONFIG_FILES: Final = (SWAP_RULES_PATH, SWAP_SEALED_CALENDAR_PATH, SEALED_WINDOW_PATH)
-#: 原ファイルの置き場と名前（D29 §3.2。取り込みの道具の `tools/ops/swap_ingest/store.py` と同じ）。
-SWAP_RAW_ROOT: Final = ("data", "raw", "oanda_swap")
+#: 原ファイルの名前（D29 §3.2。取り込みの道具の `tools/ops/swap_ingest/store.py` と同じ）。置き場
+#: `SWAP_RAW_ROOT` は品質の許可の `SWAP_SEALED_RAW_ROOT` の import の別名（D35 の PR 3-1。別名の
+#: まま参照できるよう `__all__` に載せる）。
 SWAP_SOURCE_FILE_NAME: Final = "Tokyo-mt4-and-mt5swaps.csv"
 #: 値の版の manifest の形（取り込みの道具と同じ。`tools/ops/swap_ingest/stages.py`）。
 VERSION_MANIFEST_SCHEMA: Final = "odyssey.swap_table.manifest.v1"
