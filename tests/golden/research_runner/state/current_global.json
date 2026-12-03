@@ -1,0 +1,111 @@
+{
+  "schema_version": 1,
+  "boot_id": "2026-11-20T00:00:00Z",
+  "reasons": [
+    {
+      "reason": "MERGE_STALLED",
+      "issue": 41,
+      "detail": "合格なのに merge されない（人工）",
+      "opened_at": "2026-11-20T01:02:03Z",
+      "seen_comment": "IC_kwDO0000000001",
+      "answer": 2,
+      "card": "a-20261120-artificial-card",
+      "hold": false,
+      "variant": "end_card:hand"
+    },
+    {
+      "reason": "TOOL_FAILURE_GLOBAL",
+      "issue": 42,
+      "detail": "作業役の境目の破れ（人工）",
+      "opened_at": "2026-11-20T02:03:04Z",
+      "seen_comment": "IC_kwDO0000000002",
+      "answer": 1,
+      "card": null,
+      "hold": true,
+      "variant": null
+    }
+  ],
+  "failure_streaks": {
+    "run": 1,
+    "ci": 2
+  },
+  "reject_streak": 2,
+  "cards": [
+    "a-20261120-artificial-card"
+  ],
+  "exec_pr": {
+    "card": "a-20261120-artificial-card",
+    "version": 2,
+    "purpose": "記録",
+    "number": 12,
+    "commit": "2222222222222222222222222222222222222222",
+    "paths": [
+      "research/trial_ledger.jsonl"
+    ]
+  },
+  "exec_queue": [
+    {
+      "card": "a-20261120-artificial-card",
+      "version": 2,
+      "purpose": "記録"
+    }
+  ],
+  "ledger_lock_since": "2026-11-20T05:00:00Z",
+  "exec_sending": {
+    "card": "a-20261120-artificial-card",
+    "version": 2,
+    "purpose": "記録",
+    "paths": [
+      "research/trial_ledger.jsonl"
+    ],
+    "parent": "3333333333333333333333333333333333333333",
+    "commit": null
+  },
+  "ideator": {
+    "running": false,
+    "attempt": 1,
+    "after_done": 0,
+    "queue_empty_used": true,
+    "extra": 0
+  },
+  "cards_pr": {
+    "number": 13,
+    "branch": "runner/cards-20261120T000000Z"
+  },
+  "ci_failed_cards_prs": [
+    11
+  ],
+  "cards_sending": {
+    "commit": "4444444444444444444444444444444444444444",
+    "branch": "runner/cards-20261120T000000Z"
+  },
+  "last_human_answer_at": "2026-11-20T06:00:00Z",
+  "four_week_notice_for": "2026-11-16",
+  "weekly_issue": 40,
+  "weekly_last_week": "2026-W47",
+  "weekly_seen_comment": "IC_kwDO0000000003",
+  "last_step_at": "2026-11-20T07:00:00Z",
+  "merge_requests": {
+    "12": {
+      "head": "5555555555555555555555555555555555555555",
+      "at": "2026-11-20T08:00:00Z",
+      "count": 1,
+      "refusal": null,
+      "accepted": "5555555555555555555555555555555555555555"
+    }
+  },
+  "closed_seen_prs": [
+    10
+  ],
+  "merge_checks": [
+    {
+      "pr": 9,
+      "commit": "6666666666666666666666666666666666666666",
+      "merged_at": "2026-11-19T00:00:00Z"
+    }
+  ],
+  "notice_issue": 43,
+  "merge_stalled_prs": [
+    12
+  ]
+}
