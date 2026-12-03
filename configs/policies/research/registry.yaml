@@ -18,6 +18,10 @@
 # 版 5（損失の側の判定・試行数で割り引いた指標・局面の表示）は決定 130〜142・155・158〜167（D24）の値で、
 # 順 11 の登録の PR で足した（D24 §8.2、仮置き 20。`digest` は読込が計算した値）。人間がその PR を
 # merge した時点が登録で、そこから版 5 が現行の版になり、版 4 は旧版になる（決定 142）。
+# 版 6（比較の前提の手数料 0 とスワップの計上）は D34（研究ポリシー第 6 版の設計。D34-1〜D34-3 と仮置き
+# 1〜19 はすべて人間の決定）の値で、登録の PR 6-3 で採用審査の規則 版 3 と同じコミットで足した（D34 §13.3、
+# 仮置き 12。`digest` は読込が計算した値）。人間がその PR を merge した時点が登録で、そこから版 6 が現行の
+# 版になり、版 5 は旧版になる（ADR-0044 第3項）。
 
 schema_version: 1
 entries:
@@ -26,3 +30,4 @@ entries:
   - {id: research_policy, version: 3, digest: "f2e5d8f47489beac23d340438684aafc20c83ff7c7a1619e2aa6eb4b94ef1c3b", purpose: STANDARD}
   - {id: research_policy, version: 4, digest: "5e9ac02b3e8102479ad843852833757acc0b92747501af823b2f940aecfc7149", purpose: STANDARD}
   - {id: research_policy, version: 5, digest: "3aff86c5c46f3848e060dfa2ace1d9971e84146c4c7a84190c28eefb8ef8f663", purpose: STANDARD}
+  - {id: research_policy, version: 6, digest: "be59e7217b5ae09df6879300b613d8ba3d76e396693f013b02b47bcca8e63b24", purpose: STANDARD}

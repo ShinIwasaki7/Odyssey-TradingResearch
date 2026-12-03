@@ -113,11 +113,15 @@ def test_a_declaration_that_does_not_compile_is_rejected_at_check_seven() -> Non
 
 
 def _registry_without_v5() -> bytes:
-    """リポジトリの登録簿から第 5 版の行を除いた本文（第 5 版の登録の前の時点。D24 §8.2）。"""
+    """リポジトリの登録簿から第 5 版の行を除いた本文（第 5 版の登録の前の時点。D24 §8.2）。
+
+    第 6 版の登録（D34 §13.3）の後は、第 6 版の行も除く（第 5 版の登録の前に第 6 版は無い）。
+    """
     path = "configs/policies/research/registry.yaml"
     lines = (REPO_ROOT / path).read_bytes().splitlines(keepends=True)
-    kept = [line for line in lines if b"version: 5," not in line]
-    assert len(kept) == len(lines) - 1
+    dropped = (b"{id: research_policy, version: 5,", b"{id: research_policy, version: 6,")
+    kept = [line for line in lines if not any(item in line for item in dropped)]
+    assert len(kept) == len(lines) - 2
     return b"".join(kept)
 
 

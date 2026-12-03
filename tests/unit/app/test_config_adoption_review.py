@@ -45,7 +45,8 @@ def test_the_committed_rules_version_2_matches_its_registry_entry() -> None:
     """版 2（行 5 の版 2。D16 v0.4 案 §10.3）は登録簿の 2 つ目の要素で、ダイジェストが一致し、
     効き始めの行は版管理の試行台帳の行（登録の時点の末尾の行）である（R1-10 (a)）。"""
     rules, rules_digest = load_adoption_review_rules(_RULES_V2, version=2)
-    _, second = load_adoption_review_registry(adoption_review_registry_path(REPO_ROOT))
+    # 版 3 は研究ポリシー第 6 版の登録の PR で後ろに足した（D34 §13.3）。
+    _, second, *_ = load_adoption_review_registry(adoption_review_registry_path(REPO_ROOT))
     assert (second.rules_id, second.version, second.digest) == (
         rules.rules_id,
         rules.version,

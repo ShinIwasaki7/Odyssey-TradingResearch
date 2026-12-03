@@ -148,12 +148,15 @@ def test_r5_the_step5_h2_executions_also_point_at_a_policy_version_that_is_not_c
 
     2026-11-17 改訂: 第 5 版を登録した（D24 §8.2、決定 142）ので現行の版は第 5 版になり、
     対照は第 4 版と第 5 版の要素を除いた登録簿にした。
+
+    2026-12-03 改訂: 第 6 版を登録した（D34 §13.3）ので現行の版は第 6 版になり、対照は第 4 版〜
+    第 6 版の要素を除いた登録簿にした。
     """
     opening = _h2_started(experiment)
     refs = {basis.research_policy_ref for _, basis in opening.basis.items()}
     assert {(ref.policy_id, ref.version) for ref in refs} == {("research_policy", 3)}
     registry = load_research_policy_registry(research_policy_registry_path(REPO_ROOT))
-    assert current_standard_version(registry, "research_policy") == 5
+    assert current_standard_version(registry, "research_policy") == 6
     lines = chain([opening, finished(opening, verdict=SearchVerdict.MEETS_STANDARD)])
     rules = load_adoption_review_registry(adoption_review_registry_path(REPO_ROOT))
     target = ExperimentId(ContentDigest.sha256(experiment))
@@ -169,7 +172,7 @@ def test_r5_the_step5_h2_executions_also_point_at_a_policy_version_that_is_not_c
         )
 
     assert entrance(registry) == EntranceRejected(ReviewReason.ENTRY_POLICY_NOT_CURRENT)
-    without_v4 = tuple(item for item in registry if item.version not in (4, 5))
+    without_v4 = tuple(item for item in registry if item.version not in (4, 5, 6))
     assert isinstance(entrance(without_v4), EntranceAccepted)
 
 

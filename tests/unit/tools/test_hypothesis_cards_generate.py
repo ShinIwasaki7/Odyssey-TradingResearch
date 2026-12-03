@@ -96,8 +96,8 @@ def test_version_1_loads_with_the_policy_checks_and_every_trial_compiles(
     assert set(prereg.files) == {prereg.strategy_path, prereg.experiment_path}
     _write(root, dict(prereg.files))
     loaded = _load(root, prereg.experiment_path)
-    # 登録簿の現行の版（第 5 版。D24 §8.2）と、その条件の指標を持つ指標集合 v4 を選ぶ。
-    assert loaded.policy.version == 5 and loaded.metric_set_version == 4
+    # 登録簿の現行の版（第 6 版。D34 §13.3）と、その条件の指標を持つ指標集合 v4 を選ぶ。
+    assert loaded.policy.version == 6 and loaded.metric_set_version == 4
     assert _compile_all(loaded) == 4
     search = loaded.search
     assert search is not None and search.final_holdout is not None
@@ -125,7 +125,7 @@ def test_regeneration_is_byte_identical_and_reads_only_the_given_view(root: Path
     # 同じファイルを辞書で持つ時点（git のコミットの代わり）からも同じバイト列になる。
     needed = [
         "configs/policies/research/registry.yaml",
-        "configs/policies/research/research_policy_v5.yaml",
+        "configs/policies/research/research_policy_v6.yaml",
         "configs/runner/experiment_templates/GBPUSD.yaml",
     ]
     snapshot = DictView({path: (root / path).read_bytes() for path in needed})
@@ -159,6 +159,12 @@ def test_the_request_of_a_version_2_card_does_not_reach_the_generated_files(root
 def test_policy_version_five_selects_metric_set_four_and_copies_favored_regimes(
     root: Path,
 ) -> None:
+    # 第 6 版の登録（D34 §13.3）の後も第 5 版の形を確かめるため、作業場の登録簿を版 5 までにする。
+    registry = root / "configs/policies/research/registry.yaml"
+    lines = registry.read_text(encoding="utf-8").splitlines(keepends=True)
+    kept = [line for line in lines if "{id: research_policy, version: 6," not in line]
+    assert len(kept) == len(lines) - 1
+    registry.write_text("".join(kept), encoding="utf-8")
     install_policy_v5(root)
     data = card_data()
     data["favored_regimes"] = ["UP_HIGH", "UP_LOW"]
