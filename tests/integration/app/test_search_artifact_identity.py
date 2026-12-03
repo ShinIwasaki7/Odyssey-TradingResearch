@@ -34,9 +34,8 @@
 `v6_swap` は計上する run が別の識別子なので、何も無い基点から走らせる。
 
 比べ方（PR 1-1 の `test_artifact_tree_identity.py` と同じ考え方）: parquet は列名・列の型・全行、
-JSON は `JSON_AS_BYTES` で切り替える（既定は読んで項目の並びのまま書き直した文。PR 1-1 の仮置き 3
-が決まったら合わせる）、Markdown と実行の印（`execution.lock`）はバイト列。それ以外の種類のファイル
-が書かれたら落とす。
+JSON・Markdown・実行の印（`execution.lock`）はバイト列（JSON をバイト列で比べるのは PR 1-1・1-2 の
+仮置き 3 の決定。2026-12-03）。それ以外の種類のファイルが書かれたら落とす。
 
 期待値の取り直し: 固定値が変わったら、失敗の文に出る観測値を期待値のファイルに写す。写してよいのは、
 保存物か報告が変わることを設計で決めた変更のときだけである（D35 の段階 2・3 では写さない）。
@@ -101,11 +100,6 @@ from tests.integration.app.test_policy_v6_swap_entry import write_swap_version
 
 GOLDEN: Final = Path(__file__).resolve().parents[2] / "golden/search/expected"
 
-#: JSON の比べ方（モジュールの説明）。True = バイト列。False = 読んで項目の並びのまま詰めて
-#: 書き直した文（空白・字下げ・エスケープの形だけを除く。項目の並び順と値は比べる）。切り替えたら
-#: 期待値の `files` を取り直す（JSON のファイルのダイジェストだけが変わる）。
-JSON_AS_BYTES: Final = False
-
 #: 実行ごと・環境ごとに変わりうる値の扱い（D35 §4.3 の共通の規則。差し替えたもの）。
 SUBSTITUTED: Final = (
     "コードの指紋 composition.code_digest → tests.fixtures.backtest.harness.CODE_DIGEST",
@@ -122,7 +116,6 @@ EXCLUDED: Final = (
     "の固定は単一の実験の場面（PR 1-1）が持つ）",
     "試行台帳のロック research/trial_ledger.lock（実行の後に消える。時刻・ホスト名・PID を持つ）",
     "parquet のバイト列（圧縮の設定とライブラリの版で変わりうる。列名・列の型・全行は比べる）",
-    "JSON の空白・字下げ・エスケープの形（JSON_AS_BYTES が偽のとき。項目の並び順と値は比べる）",
 )
 
 #: 作業場の snapshot の変換コード版の固定値（人工の値。`test_policy_v6_swap_entry.py` の PV6-5 と
@@ -184,9 +177,6 @@ def file_digest(path: Path) -> str:
         }
         text = json.dumps(payload, ensure_ascii=False, sort_keys=True, default=str)
         return _sha256(text.encode("utf-8"))
-    if path.suffix == ".json" and not JSON_AS_BYTES:
-        loaded = json.loads(path.read_text(encoding="utf-8"))
-        return _sha256(json.dumps(loaded, ensure_ascii=False, separators=(",", ":")).encode())
     if path.suffix in {".json", ".md", ".lock"}:
         return _sha256(path.read_bytes())
     raise AssertionError(f"比べ方の決まっていない種類のファイルが書かれた: {path}")
