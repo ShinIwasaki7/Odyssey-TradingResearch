@@ -139,6 +139,11 @@ class FinalReason(Enum):
     #: 組・時刻の規則の表・取得の回・カレンダー・集約規則の版・承認のどれかで食い違う（D06 v1.20 案
     #: §19.14、仮置き C1-14）。
     CONVERSION_PARTITION_MISMATCH = "CONVERSION_PARTITION_MISMATCH"
+    #: スワップを計上する候補の最終検証で、指し示しのファイル
+    #: （`configs/swap/sealed_successor.yaml`）が指す後継の値の版が、承認済み・研究の期間の部分の
+    #: ダイジェストが同じ・封印の部分の最後の日が区間の最後の日替わり以後、のどれかを満たさない
+    #: （D29 仮置き 160、D34 第9.2節の案の名前）。封印を開く前に止める。
+    SWAP_SEALED_PART_MISSING = "SWAP_SEALED_PART_MISSING"
     RECOMPUTATION_MISMATCH = "RECOMPUTATION_MISMATCH"
     P2F_NOT_PASSED = "P2F_NOT_PASSED"
     OUTPUT_NOT_EMPTY = "OUTPUT_NOT_EMPTY"
