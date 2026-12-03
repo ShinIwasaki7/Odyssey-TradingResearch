@@ -1,7 +1,8 @@
 # D35 付録 A: リファクタリング前の調査の指摘の一覧
 
 作成日: 2026-12-03
-状態: **v0.2 案**（本体 [D35_refactoring_plan.md](D35_refactoring_plan.md) と同じ PR。本体の merge で一緒に承認）。v0.2 案は「読み方」に D35-1 の決定の注を 1 つ足しただけで、各指摘の本文と「D35 での扱い」の欄は v0.1 案のまま（調査の整理の時点の仕分けとして残す）
+状態: **v1.0 案**（本体 v1.0 案と同じ PR。段階 0 の PR 0-2。本体の merge で一緒に承認）。v1.0 案は、スワップ関連のコードの調べ直し（main ab0defb）の指摘 SWAP-1〜SWAP-14 を第 A.12 節に足し、「読み方」と目次に注を足しただけで、第 A.1〜A.11 節の本文は v0.2 案のまま。以下は v0.2 案の状態の行（記録として残す）。
+v0.2 の状態: **v0.2 案**（本体 [D35_refactoring_plan.md](D35_refactoring_plan.md) と同じ PR。本体の merge で一緒に承認）。v0.2 案は「読み方」に D35-1 の決定の注を 1 つ足しただけで、各指摘の本文と「D35 での扱い」の欄は v0.1 案のまま（調査の整理の時点の仕分けとして残す）
 
 **この付録の役目**: 2026-12-02〜03 に 9 つの調査役が読むだけで行った調査（報告 01〜09）の指摘を、ID つきで写す。元の報告は一時の作業場所（再起動で消える）にあるので、後で作業を再開できる粒度で残す。範囲外になった段階 4（巨大ファイルの分割）と段階 5（長い関数の分解）の材料は、各指摘の中と第 A.11 節にまとめた。
 
@@ -14,9 +15,10 @@
 - 「決定 1〜6」= 本体 第0.4節の人間の決定。
 - 「【SW】」「スワップの作業の後に調べ直し」= 別セッションがスワップの取り込みを変更中だったため、完了後に再確認する印（本体の始める条件 (c)、PR 0-2）。
 - 調査は読むだけで行い、実データ・成績・2024 年以降の値は開いていない。**この付録に成績の値・2024 年以降の市場の値は無い**。
-- 調査の方法と限界: 未使用と重複の検出は、導入済みの道具（ruff・mypy・import-linter）と `ast`・`grep` の自作の集計で行った。専用の道具より粗い（名前単位の突き合わせで、同名の別の関数・fixture を取り違えうる。本体 第7.2節の `_isolated_git` がその例）。性能とカバレッジは計測していない。スワップ関連のコードは深く読んでいない。
+- 調査の方法と限界: 未使用と重複の検出は、導入済みの道具（ruff・mypy・import-linter）と `ast`・`grep` の自作の集計で行った。専用の道具より粗い（名前単位の突き合わせで、同名の別の関数・fixture を取り違えうる。本体 第7.2節の `_isolated_git` がその例）。性能とカバレッジは計測していない。スワップ関連のコードは深く読んでいない（**v1.0 案の注**: 第 A.12 節で読んだ）。
+- **v1.0 案の注**: 「【SW】」「スワップの作業の後に調べ直し」と書いた指摘（ARCH-4 の (ii)、OPS-13、STAT-06・MKT-3 のスワップの道具の分、第 A.2 節の付録 A の `FRIDAY_0900`、TOOL の `conversion_staleness_scan.py`）は、第 A.12 節の調べ直しと、人間の決定 D-1〜D-4（本体 第0.2節）で閉じた。閉じ方の正本は本体の第4節・第6節・第7.3節。各指摘の「D35 での扱い」の欄は v0.2 案のまま残した。
 
-**目次**: A.1 構成（ARCH）／A.2 静的な数え上げ（STAT）／A.3 評価（EVAL）／A.4 アプリ層（APP）／A.5 市場データと共通部品（MKT・CMN）／A.6 戦略とバックテスト（BT・STR）／A.7 運用の道具（OPS）／A.8 調査スクリプト・画面・評価の検査（TOOL）／A.9 テストと CI（TEST）／A.10 未使用のコード（報告 06〜09 の分）／A.11 段階 4・5 を再開するときの材料のまとめ
+**目次**: A.1 構成（ARCH）／A.2 静的な数え上げ（STAT）／A.3 評価（EVAL）／A.4 アプリ層（APP）／A.5 市場データと共通部品（MKT・CMN）／A.6 戦略とバックテスト（BT・STR）／A.7 運用の道具（OPS）／A.8 調査スクリプト・画面・評価の検査（TOOL）／A.9 テストと CI（TEST）／A.10 未使用のコード（報告 06〜09 の分）／A.11 段階 4・5 を再開するときの材料のまとめ／A.12 スワップ関連のコードの調べ直し（SWAP。v1.0 案）
 
 ---
 
@@ -2029,3 +2031,162 @@ tools 外の 1 回限り: `docs/data/step7_mechanism_check/` の `.py` 2 本。�
 - 探索の報告（`search_report`）: 非公開名の参照 47 件・15 ファイル（TEST-04・TEST-10）。
 - 実行器（`runner`）: 3 か所（OPS-12）。
 - 全体: 非公開名を import する試験 68 件・29 ファイル、差し替え 164 か所・54 ファイル（TEST-10）。
+
+---
+
+### A.12 スワップ関連のコードの調べ直し（v1.0 案。指摘 ID の接頭辞 SWAP-）
+
+本体の始める条件 (c) と段階 0 の PR 0-2（本体 第3.1節・第4.2節）の調べ直しの報告（版管理の外の `refactor_survey/10_swap_resurvey.md`。再起動で消える場所なので、後で作業を再開できる粒度でここに写した）。
+
+- 基点: main **ab0defb**（調査の時点 e71b96c からの差分）。この節の行番号・件数はすべて ab0defb の時点。
+- 方法: 読むだけ。`git diff e71b96c ab0defb`、`git grep -nw`（`.claude/worktrees/` は対象外）、`ruff check --select BLE001,S101 --no-cache`（読み取りだけ。設定は変えていない）、`ast` の集計、`build_parser()` を import して葉のコマンドを数えた（コマンドは実行していない）。SWAP-12b の 5 つの補助と SWAP-10 の 2 つの補助は、本体 v1.0 案の作成時に `ast` で確かめ直した。
+- 開いていない場所: `runs/` `data/` `research/*.jsonl` `research/loops/` `docs/data/` `docs/status/` `docs/runs/` `docs/traces/` `.hypothesis/`。実データと 2024 年以降の値は開いていない・引用していない。
+- 変わったファイルの数【事実】: `git diff --stat e71b96c ab0defb` で `src` 29 ファイル（+3,178／-81）、`tools` 5（+69／-393）、`tests` 32（+4,133／-49。うち新規 13）。計 66。`src` の中身は、封印の部分（2024 年以降）のスワップの取り込み（`app/swap_sealed.py` 578 行、`marketdata/application/swap_sealed_intake.py`、`marketdata/domain/swap_checks.py`・`swap_source.py`・`swap_table.py`、`marketdata/adapters/swap_table_store.py`）、最終検証の後継の値の版（`app/final_run.py`・`app/config/swap_successor.py`）、研究ポリシー第 6 版の読込（`app/config/research_policy.py`・`experiment_v2.py`・`experiment.py`・`evaluation/domain/policy_basis.py`）、採用審査の規則 版 3（`evaluation/domain/adoption_review.py`・`app/adoption_review.py`・`evaluation/adapters/review_store.py`）、診断・報告（`diagnostics.py`・`search_report.py`）、関所と許可（`holdout_gate.py`・`quality_permit.py`・`quality_access.py`）、画面（`cli/main.py`・`cli/summary.py`）、組み立て（`composition.py`）。`tools` は、`tools/ops/swap_ingest/{rules,source,checks}.py` の本体を `src` へ移し、道具の側は import の名前を保つだけの薄い再公開になった（-393 行）。`swap_ingest/stages.py` は +7 行（封印の部分のファイルの照合）、`tools/ops/hypothesis_cards/generate.py` は照合 C8（`swap_table` を記録票に写す）。`tools/ops/swap_discrepancy/` は変更なし。
+- コードの指紋: `src` が変わったので、すでに調査の時点と別の値（本体 第2節の説明どおりで、追加の論点はない）。
+- 各指摘の「本体での扱い」は v1.0 案の時点の閉じ方。正本は本体の第4節・第6節・第7.3節。
+
+#### A.12.1 段階 1（テストを足す）への影響
+
+##### SWAP-1 コマンドの表面が 20 から 21 の葉になった
+- 場所: `src/odyssey_fx/app/cli/main.py`（`_add_swap_parsers`・`_run_swap_accept_sealed`・`_add_swap_tables`）
+- 事実: `build_parser()` を辿った葉は 21（e71b96c の時点の 20 より 1 増えた）。増えたのは `swap accept-sealed`（引数 `--base`・`--fetch-date`・`--repo-root`）。`--swap-tables` が `run`・`experiment run`・`experiment review`・`experiment reproduce` の 4 つに増えた。終了コードは既存の 0 と 1 を使い、新しい値は無い。標準出力の文面が新しい（封印の部分は値を出さない約束のため、文面そのものが外部仕様）。既存の `tests/unit/app/test_swap_sealed.py` は文を固定していない。
+- 確度: 確認済み
+- 本体での扱い: PR 1-3 の葉の数を 21 に、`swap accept-sealed` と `--swap-tables` を固定の対象に明記、`swap accept-sealed` の出力の文を人工の入力で 1 件固定（本体 第4.3節）。
+
+##### SWAP-2 最終検証の拒否の理由に新しい値 `SWAP_SEALED_PART_MISSING`
+- 場所: `src/odyssey_fx/evaluation/domain/final_validation.py:146`、`app/final_run.py:536-575`
+- 事実: 拒否の終了コードは既存の `EXIT_REFUSED`（7。`final_validation.py:200`）。新しいのは理由の文字列だけ。`tests/integration/app/test_final_run.py:643` が 1 か所で参照する。
+- 確度: 確認済み
+- 本体での扱い: PR 1-3 の終了コードの表は変わらない。理由の列挙の固定は本体が指していないので足さない（PR 1-4 の注）。
+
+##### SWAP-3 単一の実験の保存物の固定（PR 1-1）に、スワップを計上する場面が無い
+- 事実: スワップを計上しない run（実験設定に `swap_table` を書かない。書かなければ今と同じで識別子も変わらない）は、既存の `test_mt5_run_identity.py` と `test_policy_v6_swap_entry.py` の PV6-5 が守る。計上する run は新しい保存物を持つ: スワップの計上の表 `SWAP_ACCRUALS`（`backtest/engine/loop.py:1039`、`recorder.py:133`）、取引表のスワップの 3 列（`swap_total_amount`・`swap_accrual_count` ほか）、run の manifest の `swap_modeled` と値の版の参照。これらは `_assert_modeled`（PV6-6）が項目単位で見るだけで、全ファイルのダイジェストの固定は無い。人工の値の版は `tests/integration/app/test_policy_v6_swap_entry.py` が試験の中で作っている。
+- 確度: 推定（保存物の全ファイルの一覧は PR 1-1 の試作で確定する）
+- 本体での扱い: PR 1-1 に「スワップを計上する単一の実験」の場面を足す。値の版を作る補助を `tests/fixtures/` に出すかは PR 1-1 の仮置き。
+
+##### SWAP-4 探索の報告の全文の固定（PR 1-2）に、第 6 版の場面が無い
+- 場所: `evaluation/adapters/search_report.py:2134-2340`（`_RunTrades`・`_RangeTrades`・`_swap_diagnosis_rows`・`_range_trades`）
+- 事実: 診断の文面が増えた（計上した run が 1 本でもあれば取引 0 件でも行を出す。計上しない run が混ざれば合計の注記を足す）。PR 1-2 の場面は「版 3・4・5、失敗、途中停止」の 5 つで、第 6 版（計上する探索）が無い。`tests/unit/evaluation/test_swap_diagnosis_runs.py` と `tests/integration/app/test_search_report.py` の +31 行は部分の文面だけ。
+- 確度: 確認済み（場面の欠落）／推定（全文で固定できるかは試作）
+- 本体での扱い: PR 1-2 の場面に「第 6 版の計上する探索」を足して 6 つに。計上する run が混ざる場合の注記の文を含める。
+
+##### SWAP-5 記録の往復の固定（PR 1-4）に足す型
+- 場所: `evaluation/adapters/fs_store.py:3002-3030`（`_per_symbol_comparison_v6_of`、`_any_comparison_of` が鍵 `swap` で分ける）、`evaluation/adapters/review_store.py:201-232`（`_FIT_ROW_KEYS`・`_SWAP_MODELED_KEYS`。計上した run の行だけ 3 項目を足す）、`app/adoption_review.py`（`_fit_row_payload`）
+- 事実: 新しい記録の型が 2 つ。(i) 実験の記録票の比較の前提 `PerSymbolComparisonBasisV6`（`policy_basis.py`。第 5 版以前の型を継承して `swap` を足す）、(ii) 採用審査の適合の検査の行 `SwapModeledFitRow`。往復は `test_adoption_review_v3.py`・`test_policy_v6_review.py` が値として見ているが、書いた JSON のバイト列が「読んで書き戻して同じ」ことは固定されていない。
+- 確度: 確認済み
+- 本体での扱い: PR 1-4 の型ごとの往復に (i)(ii) を足す。(ii) は JSON の項目の並び（`row`・`outcome`・`capabilities` の後に `swap_modeled`・`swap_table_version_id`・`swap_assumed_total`）がそのまま保存物なので、バイト列で固定する。
+
+##### SWAP-6 重複した定数が等しいことの固定（PR 1-1 の表）に足す組
+- 事実（値と意味が同じで、等しいことを固定する試験が無い組）:
+
+  | 組 | 場所 | 備考 |
+  |---|---|---|
+  | `SWAP_RAW_ROOT` と `SWAP_SEALED_RAW_ROOT`（`("data","raw","oanda_swap")`） | `app/swap_sealed.py:111`、`evaluation/domain/quality_permit.py:97` | `tests/unit/evaluation/test_quality_permit_swap.py:88` は後者を文字列の組と比べるだけで、両者の等しさは未固定 |
+  | `VERSION_MANIFEST_SCHEMA`（`"odyssey.swap_table.manifest.v1"`） | `app/swap_sealed.py:114`、`tools/ops/swap_ingest/stages.py:47`、`tools/ops/swap_ingest/early_r.py:101` | `src` の説明が「取り込みの道具と同じ」と書くが、試験で固定していない |
+  | `SWAP_SOURCE_FILE_NAME` と `SOURCE_FILE_NAME`（原ファイルの名前） | `app/swap_sealed.py:112`、`tools/ops/swap_ingest/store.py:22` | 同上 |
+  | `SEALED_FROM`（`date(2024, 1, 1)`） | `marketdata/domain/swap_source.py:46`、`tools/ops/swap_discrepancy/sources.py:36` | `tools/ops/swap_ingest/source.py` は `src` のものを再公開している。`tools/viewer/trade_charts.py:171` の同じ名前は `datetime` 型で別物（組に入れない） |
+
+- 確度: 確認済み
+- 本体での扱い: PR 1-1 の表に 4 組を足す（等しいことだけを固定）。統合は 1 組目だけ（調べ直しの決定 D-4。PR 3-1）。
+
+#### A.12.2 段階 2（掃除）への影響
+
+##### SWAP-7 未使用の削除 12 件は、いまも呼び出し 0。行番号が動いたのは 2 件
+- 方法: `git grep -nw <名前> ab0defb -- src tools tests configs pyproject.toml docs/design docs/decisions .github`（本体と付録は除く）。
+- 結果: 12 件とも定義の 1 行だけ（`IMPLEMENTED_STATUS_ORDER` は同じファイルの docstring の言及 1 件で、本体の記述どおり）。`refusal_detail`（`app/sealed_intake.py:868`）・`IMPLEMENTED_STATUS_ORDER`（`marketdata/domain/minute_status.py:55`）・`_V5_SCOPES`（`evaluation/domain/search.py:1568`）・`_SIDE_EDGE`（`tools/evaluation_checks/grid.py:143`）・`_STRATEGY_KEYS`（`tools/ops/runner_ci/records.py:67`）・`FRIDAY_0900`（`tests/unit/backtest/test_swap_accrual.py:100`。スワップの試験の中。参照 0 を再確認）・`SIGNAL_CLOSE`・`_replacing`・`copy_tree`・`compiled_symbol` は行も同じ。`needed_capabilities` は 1177 → **1300**、`variants_of` は 1183 → **1306**（`evaluation/domain/adoption_review.py`）。
+- 確度: 確認済み
+- 本体での扱い: 削除 12 件は変わらない。PR 2-1 の表の行番号 2 つを改め、`FRIDAY_0900` を再確認済みに。
+
+##### SWAP-8 新しいコードの中の確実な未使用は 0 件
+- 方法: e71b96c に無く ab0defb にある最上位の関数・クラス・定数・クラスのメソッド（`src`・`tools`・`tests/fixtures` の変更 36 ファイル）を `ast` で集め、名前ごとに全体で `grep -w`。定義の行と `__all__` の文字列を除いた参照が 0、または参照が試験だけの `src`・`tools` の名前は 0 件。
+- 限界: docstring の言及も参照に数える粗い確認。`SWAP_SEALED_CALENDAR`・`SWAP_SOURCE_FILE_NAME` などは参照が 1 件だけで、削除ではなく通常の使用。
+- 本体での扱い: 削除の対象は増えない。
+
+##### SWAP-9 2 つの検査規則（広い例外の捕捉 BLE001・`assert` の S101）の件数は本体の記載と同じ
+- 実行: `ruff check --select BLE001,S101 --no-cache --statistics src tools`（設定は変えていない）→ S101 19、BLE001 2、計 21 件。
+- 内訳: `src/` 9 件（`marketdata/application/refill_fetch.py:684`、`marketdata/domain/refill_manifest.py:935`、`strategy/compiler/compiled.py:437`、`strategy/compiler/validate.py:578`（BLE001）・`1063`・`1605`・`1608`・`1645`・`1646`。行番号も本体の記載と同じ）、`tools/ops/swap_discrepancy/stages.py:500` の 1 件（`assert config.tfx.product_map is not None`）、1 回限りの道具と配備物の 11 件（`refill_report.py` 4、`mt5_api_probe.py` 2、`mt5_platform_crosscheck.py` 1、`mt5_single_run_checks.py` 1（BLE001）、`mt5_time_survey.py` 3）。
+- 結論: 注記を足すのは「`src/` の 9 件とスワップの道具の 1 件」で、本体の記載（計 10 件）は今も合っている。差は 0。新しいコードが足した違反は 0。
+- 理由: 新しいコードは自分で注記を付けた。足された `# noqa` は 6 行（S101 5・BLE001 1: `app/swap_sealed.py:308・406・455・537`、`evaluation/domain/adoption_review.py:1183`、`marketdata/application/swap_sealed_intake.py:227`）。足された `except BaseException:` の 2 件（`app/swap_sealed.py:517`、`marketdata/adapters/swap_table_store.py:319`）は後始末をして再送出する形で、BLE001 に掛からない（ruff の出力に出ない）。`app/swap_sealed.py:308` の広い `except Exception` は、封印の値を含みうる例外の文を出さずに `SealedSwapStop` に置き換えるための意図（D29 §3.9.6、D29 の仮置き 155）で、理由つきの注記を保つ（SWAP-14 の「触らない」）。`tools/ops/swap_discrepancy/stages.py:183・1048`、`swap_ingest/early_r.py:797` の広い `except Exception` は既に `# noqa: BLE001` つき（変更なし）。OPS-13 の見込みどおり、変更は要らない。
+- 確度: 確認済み
+- 本体での扱い: PR 2-2 の数（10 件）はそのまま。確かめた旨を注記。
+
+##### SWAP-10 テスト補助の重複が増えた
+- 事実（`ast.dump` が一致するものだけ）: `_promote` が 2 から 3 か所に（`tests/integration/app/test_experiment_review.py:127`・`test_experiment_review_conversion.py:143` に加え、新しく `test_policy_v6_review.py:108`。本体は 3 つとも同じ）。`_trial_lines` も同じ 3 ファイル（`:121`・`:137`・`:102`）で本体が同じ（本体 v0.2 案の PR 2-3 の対象には名前が無かった）。`_replaced` が 5 か所（`test_research_policy_v4_file.py`・`v5_file.py`・`v5_loading.py`・`v6_file.py`・`v6_loading.py`）、`_load_policy`・`_refused_policy` が 2 か所（`test_research_policy_v5_loading.py` と `v6_loading.py`）で本体が同じ。後者は方針の版ごとに複製された試験で、本体の「工程ごとに複製された試験は触らない」と同じ性質。
+- 確度: 確認済み
+- 本体での扱い: 調べ直しの決定 D-3「3 か所の補助だけ足す」。`_promote`・`_trial_lines` を PR 2-3 に足し、版ごとの複製は触らない。
+
+##### SWAP-11 非公開名の横断 import（ARCH-4 の (ii)）はそのまま残っている
+- 場所: `tools/ops/swap_ingest/early_r.py:75`（`from tools.ops.swap_discrepancy.stages import _load_input, …`）と呼び出し `:763`。定義は `tools/ops/swap_discrepancy/stages.py:976`、同じファイルの呼び出し `:1022`・`:1023`。
+- 事実: 試験からの参照は 0（`tests/` に `_load_input` は無い）。`early_r.py` は他にも `swap_discrepancy` の公開の名前を import しているので、向きは既にある。報告は参照を「定義 1・同じファイルの呼び出し 2・`early_r` 1 の計 4 行」と数えたが、`early_r.py` の import の行と呼び出しの行は別の行なので、改名で変わる行は 5 行（本体 v1.0 案で確かめた。仮置き 18）。
+- 確度: 確認済み
+- 本体での扱い: 調べ直しの決定 D-1「入れる」。PR 2-1 で `load_input` に改名（道具なので指紋は変わらず、本体・文面も変わらない）。
+
+#### A.12.3 段階 3（本体が同じ重複の統合）への影響
+
+方針: 実際に本体を並べて比べた。
+
+##### SWAP-12 新しく持ち込まれた重複のうち、統合の対象に当たるもの・当たらないもの
+1. `SWAP_RAW_ROOT` ≡ `SWAP_SEALED_RAW_ROOT`: 値・意味とも同じ（3 要素の組の定数）。`app/swap_sealed.py` は既に `evaluation.domain.quality_permit` から `QualityCheckRequest` を import しており（`:52`。報告は `:44` と書いたが、本体 v1.0 案の作成時に `:52` と確かめた）、app → evaluation.domain の向きは依存の向きの規則で許される。→ 調べ直しの決定 D-4「1 つにする」。PR 3-1（PR 1-1 の等しいことの固定が先）。
+2. `VERSION_MANIFEST_SCHEMA`（`src` 1・道具 2）、`SOURCE_FILE_NAME`、`SEALED_FROM`（`swap_source.py` と `swap_discrepancy/sources.py`）: 値と意味は同じ。ただし `src` と道具をまたぎ、道具の側は別セッションの領域だった。保存物の中身（manifest の `schema` の文字列）に入る値で、書式の確かめが要る。→ 統合は入れない（SWAP-6 の等しいことの固定だけ）。
+3. 本体が同じだが本体の統合の対象の外（新しい種類の重複）:
+   - 正規表現 `_HEX64 = re.compile(r"[0-9a-f]{64}")`: 新しく `app/swap_sealed.py:118`、`app/config/swap_successor.py:29` が増え、既存の `app/config/adoption_review.py:67`・`candidate_fix.py:53`・`evaluation/domain/adoption_review.py:99`・`marketdata/domain/swap_table.py:101` と合わせて `src` に 6 つ（`_SHA256_HEX`・`_HEX`・`_HEX_PATTERN` の同じ式も別の名前で 5 つ）。置き場は共通部品しか無く、本体は共通部品に新しい公開の名前を足さない（D02 を変えない）ので、入れない。
+   - JSON のバイト列: `app/swap_sealed.py:376 _json_bytes` ≡ `tools/ops/swap_ingest/store.py:60 json_bytes` ≡ `tools/ops/swap_discrepancy/report.py:149 report_json_bytes`（`json.dumps(..., ensure_ascii=False, indent=2, sort_keys=True) + "\n"` を UTF-8 にする。本体は 3 つとも同じ）。保存物の書式そのもの（値の版の manifest・検査の報告）で、本体の統合の対象に無い。入れない（SWAP-14 の「触らない」）。
+
+##### SWAP-12b スワップの道具の中の重複（OPS-13。調査の時点からある。今回の増減なし）
+- `_sha256(data: bytes) -> str`: `tools/ops/swap_ingest/stages.py:53`、`swap_ingest/early_r.py:588`、`tools/ops/swap_discrepancy/stages.py:94`。3 つとも本体が同じ。
+- `_utc_text(moment: datetime) -> str`: `swap_ingest/stages.py:57`、`swap_discrepancy/stages.py:98`。2 つとも本体が同じ。
+- 報告の見立て: `early_r.py` は既に `swap_discrepancy` から import しているが、使う名前は非公開（`_load_input`）。寄せるには公開の名前を新設するか、`swap_ingest/stages.py` に `swap_discrepancy` への向きを新しく足す必要がある。モジュールの単位で読むと寄せられるのは `early_r.py` の `_sha256` 1 件だけで、得るものが 2〜3 行の関数なので「入れない」を推奨した（問い D-2）。
+- 本体 v1.0 案の確かめ直し: 5 つの定義の全文が、同じ名前どうしで 1 文字も違わない（`ast.dump` も一致）。呼び出しは `_sha256` 22 か所・`_utc_text` 6 か所。仮置き 9 の前例（`research_runner` → `runner_ci.model`）はパッケージの単位で読まれている（寄せる側の 3 つのモジュールは `runner_ci` を import していない）ので、スワップの 2 つの道具のパッケージの間には両方向の import が既にある、と読む。
+- 本体での扱い: 調べ直しの決定 D-2「公開の名前を作って寄せる」（推奨と違う選択）。寄せ方は本体 第4.5節の PR 3-2 の「D-2 の寄せ方」（仮置き 19・20）。
+
+##### SWAP-13 本体が同じでない（寄せない）と確かめたもの
+- `app/swap_sealed.py` の `_file_sha256(path)`: 読めないとき `SwapSealedRefused`（文面つき）を上げる。`final_validation.py:340`（無ければ空文字）、`mt5.py:95`（例外は素通し）、`config/time_rules.py:104`（`ConfigError`）と、失敗のときの振る舞いが違う。
+- `tools/ops/swap_discrepancy/prices.py:52` と `tools/survey/conversion_staleness_scan.py:377` の `require_research_partition`: 構造は同じだが、例外の型（`PriceRefused`／`ScanRefused`）と文面が違う。2024 年以降を開かないための安全の関数でもあり、触らない。
+- `tools/ops/swap_discrepancy/config.py:149`・`swap_ingest/early_r.py:160` の `_mapping`（と `_text`）: 関数の中身は同じだが、どちらも `_fail` で自分の例外の型（`DiscrepancyConfigError`／`EarlyRConfigError`）を作る。上げる例外の型が違うので同じではない（STAT-06・MKT-3 の「本体 7 行が同一」は例外の型を見ていなかった）。
+- `marketdata/domain/swap_checks.py:48 trading_day_end_moments`: `calendar.py:679 trading_day_ends` を呼んで日付に直す薄い包みで、重複ではない。
+- 新しいコードに、現在時刻・乱数 ID の補助（`_now`・`_new_id`）は無い（封印の取り込みは `app.quality_check.run_quality_check` に任せている）。読み戻しの検査補助・表の部品・台帳のロックと追記の補助の新しい複製も無い。`marketdata/adapters/swap_table_store.py` の `publish_staged`（`os.rename`）は原子的な書き込みの補助の一種で、本体が「入れない」とした範囲（OPS-4・STAT-07）。
+- 本体での扱い: どれも入れない（本体 第7.3節）。
+
+#### A.12.4 本体が既に挙げた対象への影響
+
+行番号が動いたもの（中身は同じ。本体 v1.0 案で表の番号を「（ab0defb）」つきで改めた）:
+
+| 対象 | e71b96c | ab0defb |
+|---|---|---|
+| `adoption_review.py` の `needed_capabilities`・`variants_of` | 1177・1183 | 1300・1306 |
+| `composition.py` の `now_utc` | 320 | 326 |
+| `fs_store.py` の `_keys`〜`_list_of` | 2634〜2681 | 定義の行 2637・2648・2654・2664 |
+| `fs_store.py` の `_READ_ERRORS` | 2264 | 2267 |
+| `fs_store.py` の例外の組 4 か所 | 1483・1534・1585・1635 | 1486・1537・1588・1638 |
+| `fs_store.py` の `_lock_text`・`_append_bytes` | 4567・4582 | 4599・4614 |
+| `review_store.py` の `_keys`〜`_list` | 148〜185 | 定義の行 149・159・165・171 |
+| `review_store.py` の `_lock_text` | 384 | 405 |
+| `cli/main.py` の既定のパスの文字列（`legacy_merged_csv_v1.yaml`・`timeframes_v1.yaml`） | 行は書かれていない | 引数の既定値の行 821・827・875・881（2 回ずつ。変わらず） |
+
+変わらないもの（確認済み）: `_now`（`quality_check.py:53`・`final_validation.py:735`・`candidate_fixation.py:263`・`violation_judgment.py:138`）、`_new_id`（`quality_check.py:57`・`final_validation.py:739`・`violation_judgment.py:142`）、`candidate_fixation.py:267 _sha`、`final_validation.py:340 _sha256`、`mt5.py:95`、`refill.py`・`refill_manifest.py` の `_mapping`・`_sequence`、`report.py` と `search_report.py` の `_code`・`_cell`（`search_report.py` は 271・275。大きく変わったが先頭の側の位置は同じ）、`quality_access_log_store.py` の `_lock_text`・`_append_bytes`（107・141）、`ROLE_*`・`PHASE_*`・`REFILL_AGGREGATION_RULE_VERSION`・`_PPF_BOUND`・`REPORT_FILE`・台帳のパス・`PARALLEL`/`SERIAL`・`EXIT_NOT_STARTED`/`EXIT_TIMED_OUT`・`_resolved_window` 2 か所・`_text` 2 か所・`category_lines`・`has_processed`。本体が「改名 2 組」とした 2 組もそのまま残っている。消えたもの・移ったものは 0 件。
+
+件数の変化: 葉のコマンド 20 → 21（SWAP-1）、`_promote` の複製 2 → 3（SWAP-10）。BLE001・S101 の件数は変わらない（SWAP-9）。
+
+`tools/survey/conversion_staleness_scan.py`（本体 第7.1節が「スワップの調べ直しで再確認」とした道具）: 変更なし（最終の変更は 2026-11-05）。試験 `tests/unit/test_conversion_staleness_scan.py` があり、`src/odyssey_fx/backtest/portfolio/conversion.py:175` と `swap_discrepancy/prices.py:12` が言及する。現役のまま、決定 4 の「1 回限りの道具」に当たらない。
+
+#### A.12.5 SWAP-14 触ってはいけないものの追加（本体 第6節の表に足した）
+
+統合・改名・整形をすると、保存物のバイト列・識別子・ハッシュ・計算の順序・封印の安全の約束が変わりうる箇所:
+
+1. 封印の取り込みの結線と書き出し: `app/swap_sealed.py` 全体（手順の順序＝止まる側に倒す順序、`_guard` の `except Exception` の置き換え、`_json_bytes`・`_manifest`・`_report` が書く manifest と検査の報告のバイト列、`swap_sealed_config_digest`、`SWAP_SEALED_CONFIG_FILES`）。`marketdata/application/swap_sealed_intake.py`（検査の順序と区切り）、`marketdata/domain/swap_checks.py`・`swap_source.py`（行の組み立てと行のハッシュの材料）、`marketdata/adapters/swap_table_store.py`（`stage_sealed_successor`・`publish_staged`・`sealed_report_html`・最終検証の読み口）。値の版の識別子の計算（`swap_table.py` の `identity_material`・`version_id`）と `SEALED_*` の定数。理由: 版の識別子・ファイルのハッシュ・ADR-0036 の「値を出さない」約束に直結する。**例外（本体 v1.0 案）**: `SWAP_RAW_ROOT` の定義の 1 行は、調べ直しの決定 D-4 で PR 3-1 が import に置き換える（値は変えない）。
+2. 第 6 版・規則 版 3 の読み書きの鍵と順序: `policy_basis.py` の `PerSymbolComparisonBasisV6`（第 5 版以前の型を継承して欄を足す形。型の正規化は dataclass の全項目を書くので、基底の型に欄を足すと既存の記録票の識別子が変わる。D34 §2 の事実）、`fs_store._per_symbol_comparison_v6_of`・`_any_comparison_of`（鍵 `swap` での分岐）、`review_store._fit_rows` と `app/adoption_review._fit_row_payload`（計上した run の行だけ 3 項目を足す。項目の並びがそのまま保存物）、`app/config/research_policy.py` の第 6 版の判定（`_FIRST_VERSION_WITH_SWAP`・`_require_swap_by_version`）、`experiment_v2.py` の照合 C8 の文面。
+3. 関所と最終検証: `evaluation/application/holdout_gate.py`（`_swap_location_problem`）、`evaluation/domain/quality_permit.py` の `is_swap` 系の検査、`app/final_run.py` の `_swap_successor`（判定の順序と `SWAP_SEALED_PART_MISSING` の文面。封印を開く前に止める順序）、`configs/swap/sealed_successor.yaml` の読み口。理由: 2024 年以降の値を開かない約束（ADR-0036・ADR-0037）の実装で、順序と文面が外部仕様。
+4. 診断の文面: `search_report.py` の `_swap_diagnosis_rows`・`diagnostics.py` の `swap_summary`（報告の全文に入る。PR 1-2 で固定するまで触らない）。
+5. スワップの道具の本体（`tools/ops/swap_ingest/`・`swap_discrepancy/`）は、段階 2・3 では本体に挙げた 3 つ（D-1 の改名、PR 2-2 の注記 1 件、D-2 の寄せ）を除き触らない。
+
+#### A.12.6 報告の設計判断（人間に問うた 4 件）と答え
+
+報告が問うた 4 件（D-1〜D-4）は、2026-12-03 に人間が答えた（原文は本体 第0.4節の控えの第 7 節、決定の表は本体 第0.2節）。D-1 入れる（推奨どおり）、D-2 公開の名前を作って寄せる（推奨と違う）、D-3 3 か所の補助だけ足す（推奨どおり）、D-4 1 つにする（推奨どおり）。
+
+#### A.12.7 確かめられなかったこと（報告の第 9 節）と、本体 v1.0 案での扱い
+
+| 確かめられなかったこと | 本体 v1.0 案での扱い |
+|---|---|
+| 段階 1 の固定が全文でできるか（SWAP-3・SWAP-4） | 試作しないと分からない。PR 1-1・1-2 の共通の規則（固定できない値は製品コードを変えずに止めて要決定）で扱う |
+| 層 3 の基準の実データの run が、研究ポリシーの第 5 版か第 6 版のどちらを使うか（スワップの計上の有無で基準の run の中身が変わりうる） | **決まっていた**: 仮置き 15【決定】で同じ設定ファイルを変えずに使い、その設定は研究ポリシー第 1 版を指し `swap_table` を書かないので、スワップを計上しない（本体 第5.3節）。層 3 はスワップの計上の経路を通らず、その経路は層 1・層 2 で守る |
+| 別セッションが今後スワップのコードをさらに変えるか | 調べ直しの外。各実装 PR の着手時の確かめ直し（本体 第3.2節）で扱う |
