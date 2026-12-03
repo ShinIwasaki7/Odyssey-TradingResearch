@@ -66,6 +66,7 @@ from odyssey_fx.common.symbol import Symbol
 from odyssey_fx.common.time import Interval, UtcTime
 from odyssey_fx.marketdata.domain.schedule import DelayScenario
 from odyssey_fx.marketdata.domain.series import SeriesId
+from odyssey_fx.marketdata.domain.swap_table import SwapTableRef
 from odyssey_fx.marketdata.domain.timeframe_def import TimeframeDefinition
 from odyssey_fx.strategy.catalog.registry import ComponentRegistry
 from odyssey_fx.strategy.declarations.definition import StrategyDefinition
@@ -211,11 +212,15 @@ class ExperimentConfig:
     delay_scenario: DelayScenario | None = None
     #: 換算の snapshot（決済通貨が口座通貨と違う実験だけ。D06 v1.20 案 §19.2）。
     conversion_snapshot_ref: SnapshotRef | None = None
+    #: スワップの値の版の参照（書式 v2 の `swap_table` を書いた実験だけ。D34 §5、仮置き 3・8
+    #: 【決定】）。持つ実験は `cost_model.swap_modeled` が `True`。
+    swap_table_ref: SwapTableRef | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "policy_refs", MappingProxyType(dict(self.policy_refs)))
         if self.delay_scenario is not None and not isinstance(self.delay_scenario, DelayScenario):
             raise ConfigError("ExperimentConfig.delay_scenario must be a DelayScenario or None")
+        _require_swap_pairing(self.swap_table_ref, self.cost_model, "ExperimentConfig")
 
     def policy_ref(self, kind: str) -> PolicyRef:
         """種別で版参照を引く（`risk` / `execution` / `cost` / `conversion` / `delay`）。"""
@@ -251,11 +256,15 @@ class RunBody:
     delay_scenario: DelayScenario | None = None
     #: 換算の snapshot（決済通貨が口座通貨と違う実験だけ。探索の実験では組ごとに差し替える）。
     conversion_snapshot_ref: SnapshotRef | None = None
+    #: スワップの値の版の参照（書式 v2 の `swap_table` を書いた実験だけ。両組で同じ。D34 §5、
+    #: 仮置き 3・8【決定】）。持つ実験は `cost_model.swap_modeled` が `True`。
+    swap_table_ref: SwapTableRef | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "policy_refs", MappingProxyType(dict(self.policy_refs)))
         if self.delay_scenario is not None and not isinstance(self.delay_scenario, DelayScenario):
             raise ConfigError("RunBody.delay_scenario must be a DelayScenario or None")
+        _require_swap_pairing(self.swap_table_ref, self.cost_model, "RunBody")
 
     def policy_ref(self, kind: str) -> PolicyRef:
         """種別で版参照を引く（`risk` / `execution` / `cost` / `conversion` / `delay`）。"""
@@ -291,6 +300,26 @@ class RunBody:
             policy_refs=self.policy_refs,
             delay_scenario=self.delay_scenario,
             conversion_snapshot_ref=self.conversion_snapshot_ref,
+            swap_table_ref=self.swap_table_ref,
+        )
+
+    def with_swap_table(self, ref: SwapTableRef) -> RunBody:
+        """スワップを計上する実行の本体（値の版の参照と、費用モデルの計上の印を揃えて足す。
+        D34 §5.2、仮置き 8【決定】）。"""
+        return replace(
+            self, swap_table_ref=ref, cost_model=replace(self.cost_model, swap_modeled=True)
+        )
+
+
+def _require_swap_pairing(ref: SwapTableRef | None, cost_model: CostModel, owner: str) -> None:
+    """値の版の参照と費用モデルの計上の印が揃っていること（D34 §5.2、仮置き 8【決定】。`RunBacktest`
+    が run の組み立てで確かめる条件を、実行の本体の時点でも崩さない）。"""
+    if ref is not None and not isinstance(ref, SwapTableRef):
+        raise ConfigError(f"{owner}.swap_table_ref must be a SwapTableRef or None")
+    if cost_model.swap_modeled != (ref is not None):
+        raise ConfigError(
+            f"{owner}: the cost model must model swaps exactly when the body refers to a swap"
+            " table version (D34 §5.2, D29 §5.4)"
         )
 
 

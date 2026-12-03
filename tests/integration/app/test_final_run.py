@@ -664,14 +664,18 @@ def test_w8_a_swap_candidate_runs_with_the_successor_and_reads_only_the_granted_
     tables, successor = _swap_successor(tmp_path / "swap_repo", date(2025, 1, 10))
     _point(root / "repo", successor.version_id)
     _swap_candidate(monkeypatch, successor)
-    # 計上する run の費用モデル（6-1 が実験設定から入れる `swap_modeled=True`）を模す。
+    # 計上する run の費用モデル（6-1 が実験設定から入れる `swap_modeled=True`）を模す。実行の本体は
+    # 参照と `swap_modeled` の組を揃えて持つ（PR 6-1 の検査）ので、参照も run の設定から写す。
     real_use = module.__dict__["_run_use_case"]
 
     def use(plan: Any, artifacts_root: Path, *, replace: bool) -> Any:
         experiment = plan.experiment
         cost = dataclasses.replace(experiment.cost_model, swap_modeled=True)
         patched = dataclasses.replace(
-            plan, experiment=dataclasses.replace(experiment, cost_model=cost)
+            plan,
+            experiment=dataclasses.replace(
+                experiment, cost_model=cost, swap_table_ref=plan.config.swap_table_ref
+            ),
         )
         return real_use(patched, artifacts_root, replace=replace)
 

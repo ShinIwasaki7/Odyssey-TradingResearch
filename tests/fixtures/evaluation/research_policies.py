@@ -11,6 +11,8 @@
   版 5 以上は、さらに損失の側の判定の 3 群（`validation.loss_concentration`・
   `validation.neighbor_floors`・`validation.deflated_downside_ratio`）と局面の値（`regimes`）を書く
   （研究ポリシー第 5 版の形。D24 §2.1・§8.1 の検査 E6。`TEST_VALIDATION_V5`・`TEST_REGIMES`）。
+  版 6 以上は、比較の前提にスワップの値の版の参照（`swap`）を足し、手数料を 0 にする（研究ポリシー
+  第 6 版の形。D34 §3.1・§4.1 の検査 E13。`TEST_COMPARISON_BASIS_V6`。値の版の識別子は人工の値）。
 - `write_policy`: 作業場に研究ポリシーファイルを書く。版 4 以上では、試験用の前提のファイル
   （`TEST_PREMISE_FILES`。読込が SHA-256 を実ファイルと照合する。D18 §3.4）も書く。
 - `append_registry_entry`: 作業場の登録簿に1行足す（無ければ作る）。ダイジェストは作業場の
@@ -36,9 +38,12 @@ __all__ = [
     "TEST_BASIS_V4",
     "TEST_COMPARISON_BASIS",
     "TEST_COMPARISON_BASIS_V4",
+    "TEST_COMPARISON_BASIS_V6",
     "TEST_PATH",
     "TEST_PREMISE_FILES",
     "TEST_REGIMES",
+    "TEST_SWAP_RESEARCH_PART_DIGEST",
+    "TEST_SWAP_VERSION_ID",
     "TEST_VALIDATION_V5",
     "TEST_VALIDATION_V5_GROUPS",
     "append_registry_entry",
@@ -150,6 +155,19 @@ TEST_COMPARISON_BASIS_V4: Final = (
     "    symbols:\n"
     '      USDJPY: {spread_offset: "0.02", entry_slippage: "0.01", close_slippage: "0.01",'
     ' adverse_fill_limit: "0.05"}'
+)
+
+#: 版 6 以上の試験用のスワップの値の版の参照（人工の値。本物の値の版を指さない。D34 §12）。
+TEST_SWAP_VERSION_ID: Final = "5" * 64
+TEST_SWAP_RESEARCH_PART_DIGEST: Final = "6" * 64
+
+#: 版 6 以上の試験用の比較の前提（版 4 の形に `swap` を足し、手数料を 0 にする。D34 §3.1）。
+TEST_COMPARISON_BASIS_V6: Final = (
+    TEST_COMPARISON_BASIS_V4.replace('commission_per_unit: "0.001"', 'commission_per_unit: "0"')
+    + "\n    swap:\n"
+    + f'      version_id: "{TEST_SWAP_VERSION_ID}"\n'
+    + f'      research_part_digest: "{TEST_SWAP_RESEARCH_PART_DIGEST}"\n'
+    + "      early_period_method: R"
 )
 
 #: 試験用の比較の前提の固定（今の同梱の実験設定と同じ値）。
@@ -267,6 +285,7 @@ def policy_v3_text(
     以上は `regimes` も）から差し替える行への対応。`None` を渡すとそのキーを書かない（省略の拒否を
     確かめるため）。版 4 以上の既定の `basis`・`comparison_basis` は通貨ごとの形（D18 §3.4）。
     版 5 以上の既定の `validation` は損失の側の判定の 3 群を持ち、`regimes` を足す（D24 §2.1）。
+    版 6 以上の既定の `comparison_basis` は `swap` を持ち、手数料が 0（D34 §3.1）。
     """
     lines = dict(DEFAULT_STANDARD_LINES)
     if version >= 4:
@@ -275,6 +294,8 @@ def policy_v3_text(
     if version >= 5:
         lines["validation"] = TEST_VALIDATION_V5
         lines["regimes"] = TEST_REGIMES
+    if version >= 6:
+        lines["comparison_basis"] = TEST_COMPARISON_BASIS_V6
     for key, value in (replace or {}).items():
         if value is None:
             lines.pop(key, None)

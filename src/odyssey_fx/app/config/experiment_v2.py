@@ -13,6 +13,15 @@
 | `search_plan` / `split` | `NONE`（単一実行）か、`{kind: GRID, max_trials, axes}` と `STANDARD` |
 | `final_holdout` | 探索の実験では必須（`NONE` か `{interval, purpose}`）、単一実行では拒否 |
 | `favored_regimes` | 任意。得意な局面の宣言（局面の名前の列。版 5 以上を指す探索だけ。D24 E12） |
+| `swap_table` | 任意。スワップの値の版の参照 `{version_id, research_part_digest}`（D34 §5.1） |
+
+**スワップの値の版の参照**（研究ポリシー第 6 版。D34 §4.2・§5、仮置き 3・4・8【決定】。実装
+PR 6-1）: `swap_table` を書いた実験はスワップを計上する。読込は値の版の参照を実行の本体
+（`RunBody.swap_table_ref`）に持たせ、費用モデルを `swap_modeled=True` にする（run を作るすべての
+経路がここから取る）。探索の実験には照合 C8（`_require_swap_match`）を当てる。単一実行の実験は
+照合しない。読込は `data/` を読まない（値の版が無い・承認前なら run の失敗。D34 §4.2）。
+`swap_table` は実験設定の値として記録票の識別の入力 2 に入り、参照は `ConfigDigest` に入る
+（書かない実験の識別子は変わらない）。
 
 `search_plan` / `split` / `final_holdout` の語彙と拒否の正本は D09 §5・§6.1・§5.5 である。
 
@@ -85,6 +94,7 @@ from odyssey_fx.evaluation.domain.metrics import METRIC_SET_V4_ADDED, MetricId, 
 from odyssey_fx.evaluation.domain.policy_basis import (
     FixedComparisonBasis,
     PerSymbolComparisonBasis,
+    PerSymbolComparisonBasisV6,
     PerSymbolPolicyBasis,
     PolicyBasis,
 )
@@ -119,6 +129,7 @@ from odyssey_fx.marketdata.domain.schedule import (
     SeriesSchedule,
 )
 from odyssey_fx.marketdata.domain.series import SeriesId
+from odyssey_fx.marketdata.domain.swap_table import SwapTableRef
 from odyssey_fx.marketdata.domain.timeframe_def import TimeframeDefinition
 from odyssey_fx.strategy.catalog.registry import ComponentRegistry, ContractKey
 from odyssey_fx.strategy.declarations.definition import StrategyDefinition
@@ -242,6 +253,11 @@ class _LineageModel(StrictModel):
     note: str
 
 
+class _SwapTableModel(StrictModel):
+    version_id: str
+    research_part_digest: str
+
+
 class _ExperimentV2Model(RunBodyModel):
     schema_version: int
     id: str
@@ -249,6 +265,9 @@ class _ExperimentV2Model(RunBodyModel):
     hypothesis: str
     snapshots: _SnapshotsModel | None = None
     conversion_snapshots: _SnapshotsModel | None = None
+    #: スワップの値の版の参照（任意。書けば計上、書かなければ計上しない。D34 §5.1、仮置き 3
+    #: 【決定】）。
+    swap_table: _SwapTableModel | None = None
     lineage: _LineageModel | None = None
     research_policy: _ResearchPolicyRefModel
     strategy: str
@@ -738,6 +757,11 @@ def _validated(
                 "条件を実験ごとに書く経路は無い。D07 §18.2 v2.9、D09 §5.5 の7・§7.6）"
             )
     _reject_unwritable_delay(payload, path)
+    if "swap_table" in payload and payload["swap_table"] is None:
+        raise ConfigError(
+            f"{path}: `swap_table` に null は書けない。スワップを計上しない実験は `swap_table` を"
+            " 書かない形だけで表す（D34 §5.1）"
+        )
     model = validate(_ExperimentV2Model, payload, path)
     require_schema_version(model.schema_version, _SCHEMA_VERSION, path)
 
@@ -1179,6 +1203,68 @@ def _require_per_symbol_match(
         )
 
 
+def _require_swap_match(standard: EvaluationStandard, ref: SwapTableRef | None, path: Path) -> None:
+    """照合 C8（D34 §4.2、仮置き 4【決定】。D34-1 (a)）。探索の実験だけに当てる。
+
+    - 比較の前提にスワップの値の版（`swap`）を持つ版（第 6 版以上）で用途が `STANDARD`: 実験設定の
+      `swap_table` は必須で、`version_id`・`research_part_digest` の 2 つが比較の前提と完全に一致
+      する（後継の値の版は書けない。D34 §9.1）。
+    - `swap` を持たない版（第 5 版以前）: `swap_table` を書けば拒否する（第 5 版以前に計上の有無を
+      選べると比べられなくなる）。
+
+    作り方（`early_period_method`）は研究の期間の部分のダイジェストに入る（D29 §3.6）ので、
+    ダイジェストの一致で作り方も一致する。違えば設定の誤り（`ConfigError`）。理由に照合の番号と
+    項目名と両方の値を書く。
+    """
+    fixed = standard.comparison_basis
+    if not isinstance(fixed, PerSymbolComparisonBasisV6):
+        if ref is not None:
+            raise ConfigError(
+                f"{path}: 照合 C8: この研究ポリシーの版はスワップの計上を比較の前提に持たない"
+                "（`comparison_basis.swap` が無い。第 5 版以前）ので、探索の実験に `swap_table` を"
+                "書けない（D34 §4.2、仮置き 4【決定】）"
+            )
+        return
+    if standard.purpose is not StandardPurpose.STANDARD:
+        return
+    expected = fixed.swap.ref
+    if ref is None:
+        raise ConfigError(
+            f"{path}: 照合 C8: 比較の前提にスワップの値の版を持つ版（第 6 版以上）を指す探索の"
+            "実験は `swap_table: {version_id, research_part_digest}` を書く（研究ポリシー"
+            f" `comparison_basis.swap` の値: version_id {expected.version_id}、research_part_digest"
+            f" {expected.research_part_digest}。D34 §4.2、仮置き 4【決定】）"
+        )
+    differing = [
+        f"照合 C8 swap_table.{name}: 実験設定 {getattr(ref, name)} / 研究ポリシー"
+        f" {getattr(expected, name)}"
+        for name in ("version_id", "research_part_digest")
+        if getattr(ref, name) != getattr(expected, name)
+    ]
+    if differing:
+        raise ConfigError(
+            f"{path}: 実験設定のスワップの値の版が研究ポリシーの比較の前提"
+            f" `comparison_basis.swap` と違う（{'; '.join(differing)}）。第 6 版を指す探索の実験は"
+            "第 6 版に書いた 1 つの値の版だけを書く（D34-1 (a)、D34 §4.2）"
+        )
+
+
+def _swap_table_ref_of(model: _ExperimentV2Model, path: Path) -> SwapTableRef | None:
+    """実験設定の `swap_table`（D34 §5.1、仮置き 3【決定】）。書かなければ `None`（計上しない）。"""
+    written = model.swap_table
+    if written is None:
+        return None
+    try:
+        return SwapTableRef(
+            version_id=written.version_id, research_part_digest=written.research_part_digest
+        )
+    except KernelValueError as exc:
+        raise ConfigError(
+            f"{path}: `swap_table` の version_id・research_part_digest は 16 進 64 文字（小文字）で"
+            f"書くこと（D34 §5.1）: {exc}"
+        ) from exc
+
+
 def _lineage_of(model: _LineageModel | None, path: Path) -> LineageSetting | None:
     """系譜を読む（D13 §7.1。仮置き 9、実装 PR の仮置き 56）。"""
     if model is None:
@@ -1278,6 +1364,7 @@ def _search_setting_of(
             _require_comparison_match(fixed, body, path)
         else:  # pragma: no cover - `EvaluationStandard` が組み合わせを強制している
             raise ConfigError(f"{path}: 研究ポリシーの前提の記録と比較の前提の形が食い違う")
+    _require_swap_match(standard, body.swap_table_ref, path)
     plan = _search_plan_of(plan_model, strategy, registry, path)
     split = split_spec_of(standard.split)
     holdout: FinalHoldoutSpec | None = None
@@ -1387,6 +1474,11 @@ def _assemble(
         if model.conversion_snapshots is None
         else model.conversion_snapshots.standard,
     )
+    swap_ref = _swap_table_ref_of(model, path)
+    if swap_ref is not None:
+        # 値の版の参照と費用モデルの計上の印を揃えて持たせる（run を作るすべての経路がこの本体から
+        # `RunConfig.swap_table_ref` と `CostModel` を取る。D34 §5.2、仮置き 8【決定】）。
+        body = body.with_swap_table(swap_ref)
     search: SearchSetting | None = None
     run_interval: Interval | None = None
     if isinstance(model.search_plan, str):

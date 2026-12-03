@@ -179,6 +179,19 @@ def _add_variant_mode(command: argparse.ArgumentParser) -> None:
     )
 
 
+def _add_swap_tables(command: argparse.ArgumentParser) -> None:
+    """スワップの値の版の置き場の引数（D34 §5.3）。実験設定が `swap_table` を書くときだけ読む。"""
+    command.add_argument(
+        "--swap-tables",
+        type=Path,
+        default=None,
+        help=(
+            "スワップの値の版の置き場（data/swap_tables/）。実験設定が swap_table を書くときだけ"
+            "読む。既定は --snapshots の親の下の swap_tables"
+        ),
+    )
+
+
 def build_parser() -> argparse.ArgumentParser:
     """3コマンドの引数定義（D03 §10）。"""
     parser = argparse.ArgumentParser(
@@ -393,6 +406,7 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="同じ実行の識別子の成果物が既にある場合に置き換える（既定は失敗、ADR-0006）",
     )
+    _add_swap_tables(run_command)
 
     evaluate_command = top.add_parser(
         "evaluate",
@@ -449,6 +463,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="実験設定のパスを解決し、`uv.lock` と作業ツリーの状態を読むリポジトリの位置",
     )
     _add_variant_mode(experiment_run)
+    _add_swap_tables(experiment_run)
     report_command = experiment.add_parser(
         "report",
         help="保存済みの成果物だけから実験のレポート（report.md）を作り直す（D07 §22）",
@@ -533,6 +548,7 @@ def build_parser() -> argparse.ArgumentParser:
             "review/<乱数>/ を書く）"
         ),
     )
+    _add_swap_tables(review_command)
     reproduce = experiment.add_parser(
         "reproduce",
         help="記録票と結末記録だけから run と評価をやり直し、結果が一致するかを判定する（D07 §21）",
@@ -560,6 +576,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="現在の環境の `uv.lock` を読むリポジトリの位置（設定ファイルは読まない）",
     )
     _add_variant_mode(reproduce)
+    _add_swap_tables(reproduce)
     _add_final_validate_parser(experiment)
     _add_fix_parsers(experiment)
     _add_gate_parsers(top)
@@ -1729,6 +1746,7 @@ def _run_run(args: argparse.Namespace, out: _Writer) -> int:
         artifacts_root=args.out,
         repo_root=args.repo_root,
         replace=args.replace,
+        swap_tables_root=args.swap_tables,
     )
     result = outcome.result
 
@@ -1914,6 +1932,7 @@ def _run_experiment_run(args: argparse.Namespace, out: _Writer) -> int:
         repo_root=args.repo_root,
         variant_mode=composition.VariantMode(args.variant_mode),
         notify=_notice,
+        swap_tables_root=args.swap_tables,
     )
     manifest = outcome.manifest
     out.line(f"実験: {manifest.experiment_name} v{manifest.experiment_version}")
@@ -2022,6 +2041,7 @@ def _run_experiment_reproduce(args: argparse.Namespace, out: _Writer) -> int:
         repo_root=args.repo_root,
         variant_mode=composition.VariantMode(args.variant_mode),
         notify=_notice,
+        swap_tables_root=args.swap_tables,
     )
     report = outcome.report
     out.line(f"記録票の識別子（experiment_id）: {report.experiment_id}")
@@ -2370,6 +2390,7 @@ def _run_experiment_review(args: argparse.Namespace, out: _Writer) -> int:
             experiment_dir=args.experiment_dir,
             snapshots_root=args.snapshots,
             out_root=args.out,
+            swap_tables_root=args.swap_tables,
         )
     except adoption_review.ArtifactBindingMismatch as exc:
         out.line(f"理由の識別子: {ReviewReason.ARTIFACT_BINDING_MISMATCH.value}")

@@ -319,13 +319,18 @@ def _dig(raw: Mapping[str, Any], *keys: str) -> Any:
 
 
 def _comparison_values(choice: PolicyChoice, symbol: str) -> dict[str, Any]:
-    """研究ポリシーの前提の記録と比較の前提から、その通貨の値を写す（照合 C1〜C7）。"""
+    """研究ポリシーの前提の記録と比較の前提から、その通貨の値を写す（照合 C1〜C8）。
+
+    比較の前提に `swap`（第 6 版以降）があれば、その値の版の参照を `swap_table` に写す。無ければ
+    `None`（実験設定に書かない。D34 §10、仮置き 15）。
+    """
     standard = _dig(choice.raw, "evaluation_standard")
     pair = _dig(standard, "basis", "symbols", symbol)
     conversion = _dig(standard, "basis", "conversion_snapshots")
     fixed = _dig(standard, "comparison_basis")
     costs = _dig(fixed, "symbols", symbol)
     account = _dig(fixed, "account")
+    swap = fixed.get("swap") if isinstance(fixed, Mapping) else None
     return {
         "snapshots": {"standard": pair["standard"], "candidate": pair["candidate"]},
         "conversion_snapshots": {
@@ -349,6 +354,12 @@ def _comparison_values(choice: PolicyChoice, symbol: str) -> dict[str, Any]:
         "conversion_policy": {
             "pivot_currency": _dig(fixed, "conversion_policy", "pivot_currency"),
             "max_observation_skew": _dig(fixed, "conversion_policy", "max_observation_skew"),
+        },
+        "swap_table": None
+        if swap is None
+        else {
+            "version_id": _dig(fixed, "swap", "version_id"),
+            "research_part_digest": _dig(fixed, "swap", "research_part_digest"),
         },
     }
 
@@ -468,6 +479,8 @@ def _experiment_document(
     # （D06 §19.2。書くかどうかは読込が確かめる）。
     if card.symbol[3:] != values["account_currency"]:
         data["conversion_snapshots"] = values["conversion_snapshots"]
+    if values["swap_table"] is not None:
+        data["swap_table"] = values["swap_table"]
     data["execution_series"] = template.execution_series
     data["resolution_hierarchy"] = list(template.resolution_hierarchy)
     data["seed"] = template.seed

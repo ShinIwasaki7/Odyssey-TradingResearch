@@ -226,7 +226,9 @@ def _daily_source(setup: _Setup) -> composition._SearchDailyBars:
         repo_root=setup.workspace.repo,
         registry=INITIAL_CATALOG,
     )
-    runner, _ = composition._search_wiring(loaded, parts, setup.out)
+    runner, _ = composition._search_wiring(
+        loaded, parts, setup.out, setup.workspace.repo / "data/swap_tables"
+    )
     return composition._SearchDailyBars(
         loaded=loaded, parts=parts, publication_logs=runner.publication_logs, timeframe_id="1d_ny17"
     )

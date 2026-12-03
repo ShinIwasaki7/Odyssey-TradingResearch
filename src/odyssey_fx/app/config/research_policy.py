@@ -12,6 +12,7 @@
 | 2 | 版 1 ＋ `search_limits: {trials}`（1実験の試行数の上限。Q7 決定） |
 | 3 | 版 2 ＋ `evaluation_standard`（下の 7 群） |
 | 4 以上 | 版 3 と同じ群で、`basis` と `comparison_basis` を通貨ごとの形にしたもの（D18 §3.4） |
+| 6 以上 | 版 5 の形の `comparison_basis` に `swap`（スワップの値の版）を足したもの（D34 §3.2） |
 
 `evaluation_standard` の群: `purpose` / `basis` / `comparison_basis` / `split` / `selection` /
 `validation` / `sufficiency`。
@@ -55,6 +56,13 @@
 から当てる `PROFIT_FACTOR`（`GE`）を書ける（`PathRuleV5`）。#23 `ANNUALIZED_DOWNSIDE_RATIO` は
 どの版の選定・条件にも書けない（E9）。検査の規則は `evaluation.domain.search`・
 `evaluation.domain.regimes` の型が持つ。版 4 以下の形・ファイル・ダイジェストは変えない。
+
+**版 6 以上の形**（研究ポリシー第 6 版。D34 §3・§4.1、仮置き 2・5・6【決定】。実装 PR 6-1）:
+版 5 の形の `comparison_basis` に `swap: {version_id, research_part_digest, early_period_method}`
+（スワップの値の版。欄があることが計上すること）を**必須**で足す。版 5 以下に書けば拒否する
+（検査 E13）。2 つの識別子は 16 進 64 文字の小文字、作り方は `R` だけ（型 `SwapBasis` が当てる）。
+比較の前提の型は新しい `PerSymbolComparisonBasisV6` で、版 5 以下の型・ファイル・ダイジェストは
+変えない。
 
 版 4 以上の読込の検査（D18 §3.4）: 前提の記録・比較の前提・対象系列の通貨の集合が同じこと、
 換算の snapshot の組が換算の率を取る通貨ペア（中継の通貨＋口座の通貨。USDJPY）の組と同じこと
@@ -102,9 +110,11 @@ from odyssey_fx.evaluation.domain.policy_basis import (
     SYMBOL_PREMISE_PREFIX,
     FixedComparisonBasis,
     PerSymbolComparisonBasis,
+    PerSymbolComparisonBasisV6,
     PerSymbolPolicyBasis,
     PolicyBasis,
     PremiseFile,
+    SwapBasis,
     SymbolCosts,
     SymbolSnapshots,
     symbol_premise_name,
@@ -195,6 +205,9 @@ _FIRST_VERSION_PER_SYMBOL: Final = 4
 #: 損失の側の判定の 4 群（損失の集中・近傍の床・割り引いた比率・局面）を持つ最初の版（D24 §2.1・
 #: §8.1 の検査 E6）。
 _FIRST_VERSION_WITH_LOSS_SIDE: Final = 5
+
+#: 比較の前提にスワップの値の版（`comparison_basis.swap`）を持つ最初の版（D34 §4.1 の検査 E13）。
+_FIRST_VERSION_WITH_SWAP: Final = 6
 
 #: 費用の値を pip の数で写す元の通貨ペア（D06 §19.11。D17-11 (a)）。
 _PIP_COPY_SOURCE: Final = "USDJPY"
@@ -395,6 +408,17 @@ class _ComparisonBasisV4Model(StrictModel):
     symbols: dict[str, _SymbolCostsModel]
 
 
+class _SwapBasisModel(StrictModel):
+    version_id: str
+    research_part_digest: str
+    early_period_method: str
+
+
+class _ComparisonBasisV6Model(_ComparisonBasisV4Model):
+    #: スワップの値の版（版 6 以上は必須。D34 §3.2・§4.1 の検査 E13、仮置き 2・5【決定】）。
+    swap: _SwapBasisModel
+
+
 class _EvaluationStandardCommonModel(StrictModel):
     purpose: str
     split: _SplitModel
@@ -418,6 +442,10 @@ class _EvaluationStandardV5Model(_EvaluationStandardV4Model):
     regimes: _RegimesModel
 
 
+class _EvaluationStandardV6Model(_EvaluationStandardV5Model):
+    comparison_basis: _ComparisonBasisV6Model
+
+
 class _ResearchPolicyV1Model(StrictModel):
     schema_version: int
     id: str
@@ -439,6 +467,10 @@ class _ResearchPolicyV4Model(_ResearchPolicyV2Model):
 
 class _ResearchPolicyV5Model(_ResearchPolicyV2Model):
     evaluation_standard: _EvaluationStandardV5Model
+
+
+class _ResearchPolicyV6Model(_ResearchPolicyV2Model):
+    evaluation_standard: _EvaluationStandardV6Model
 
 
 class _RegistryEntryModel(StrictModel):
@@ -619,12 +651,30 @@ def _basis_v4_of(model: _BasisV4Model, label: str) -> PerSymbolPolicyBasis:
 
 
 def _comparison_basis_v4_of(model: _ComparisonBasisV4Model, label: str) -> PerSymbolComparisonBasis:
-    """版 4 以上の比較の前提（D18 §3.2。通貨の昇順に並べる）。"""
+    """版 4 以上の比較の前提（D18 §3.2。通貨の昇順に並べる）。
+
+    版 6 以上（`swap` を持つ形）は `PerSymbolComparisonBasisV6`（D34 §3.2・§6、仮置き 2・6
+    【決定】）。
+    値の版の識別子の綴りと作り方の検査（E13）は型が当てる。
+    """
     skew = parse_duration(
         model.conversion_policy.max_observation_skew,
         f"{label}.conversion_policy.max_observation_skew",
     )
-    return PerSymbolComparisonBasis(
+    values: dict[str, Any] = {}
+    basis_type: type[PerSymbolComparisonBasis] = PerSymbolComparisonBasis
+    if isinstance(model, _ComparisonBasisV6Model):
+        basis_type = PerSymbolComparisonBasisV6
+        try:
+            values["swap"] = SwapBasis(
+                version_id=model.swap.version_id,
+                research_part_digest=model.swap.research_part_digest,
+                early_period_method=model.swap.early_period_method,
+            )
+        except KernelValueError as exc:
+            raise ConfigError(f"{label}.swap: {exc}") from exc
+    return basis_type(
+        **values,
         currency=model.account.currency,
         initial_balance=require_decimal(
             model.account.initial_balance, f"{label}.account.initial_balance"
@@ -878,6 +928,8 @@ def _model_for(payload: dict[str, Any]) -> type[_ResearchPolicyV1Model]:
     version = payload.get("version")
     if isinstance(version, bool) or not isinstance(version, int):
         return _ResearchPolicyV1Model
+    if version >= _FIRST_VERSION_WITH_SWAP:
+        return _ResearchPolicyV6Model
     if version >= _FIRST_VERSION_WITH_LOSS_SIDE:
         return _ResearchPolicyV5Model
     if version >= _FIRST_VERSION_PER_SYMBOL:
@@ -887,6 +939,35 @@ def _model_for(payload: dict[str, Any]) -> type[_ResearchPolicyV1Model]:
     if version >= _FIRST_VERSION_WITH_TRIAL_LIMIT:
         return _ResearchPolicyV2Model
     return _ResearchPolicyV1Model
+
+
+def _require_swap_by_version(payload: dict[str, Any], path: Path) -> None:
+    """検査 E13 の有無の側（D34 §4.1、仮置き 5【決定】）: 版 6 以上は `comparison_basis.swap` を
+    必ず持ち、版 5 以下は持たない。
+
+    形の検証（未宣言キー・必須キー）でも拒否されるが、理由の分かる文にするためここで先に当てる。
+    値の綴りと作り方は型（`SwapBasis`）が当てる。版が整数でない・評価基準の群が無いなどの形の
+    誤りは、後の形の検証に任せる。
+    """
+    version = payload.get("version")
+    standard = payload.get("evaluation_standard")
+    if isinstance(version, bool) or not isinstance(version, int) or not isinstance(standard, dict):
+        return
+    comparison = standard.get("comparison_basis")
+    if not isinstance(comparison, dict):
+        return
+    if version >= _FIRST_VERSION_WITH_SWAP and "swap" not in comparison:
+        raise ConfigError(
+            f"{path}: 研究ポリシーの版 {version} は比較の前提にスワップの値の版"
+            " `evaluation_standard.comparison_basis.swap: {version_id, research_part_digest,"
+            " early_period_method}` を必ず書く（版 6 以上。D34 §4.1 の検査 E13）"
+        )
+    if version < _FIRST_VERSION_WITH_SWAP and "swap" in comparison:
+        raise ConfigError(
+            f"{path}: 研究ポリシーの版 {version} にはスワップの値の版"
+            " `evaluation_standard.comparison_basis.swap` を書けない（書けるのは版 6 以上。"
+            "D34 §4.1 の検査 E13）"
+        )
 
 
 def load_research_policy(
@@ -909,6 +990,7 @@ def load_research_policy(
     何もしない（版 3 の前提の SHA-256 はテストで確かめる。D13 の実装 PR の仮置き 51）。
     """
     payload = load_yaml_mapping(path, text=text)
+    _require_swap_by_version(payload, path)
     model = validate(_model_for(payload), payload, path)
     require_schema_version(model.schema_version, RESEARCH_POLICY_SCHEMA_VERSION, path)
     if (model.id, model.version) != (policy_id, version):
@@ -935,7 +1017,13 @@ def load_research_policy(
     if isinstance(model, _ResearchPolicyV2Model):
         trial_limit = model.search_limits.trials
         resolved["search_limits"] = {"trials": trial_limit}
-    if isinstance(model, (_ResearchPolicyV3Model, _ResearchPolicyV4Model, _ResearchPolicyV5Model)):
+    with_standard = (
+        _ResearchPolicyV3Model,
+        _ResearchPolicyV4Model,
+        _ResearchPolicyV5Model,
+        _ResearchPolicyV6Model,
+    )
+    if isinstance(model, with_standard):
         standard = _standard_of(model.evaluation_standard, path, research_until)
         resolved["evaluation_standard"] = standard
         if repo_root is not None:

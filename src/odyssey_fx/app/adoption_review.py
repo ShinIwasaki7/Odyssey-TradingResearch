@@ -743,8 +743,13 @@ def review_experiment(
     experiment_dir: Path | None,
     snapshots_root: Path | None,
     out_root: Path | None,
+    swap_tables_root: Path | None = None,
 ) -> ReviewOutcome:
-    """`odyssey-fx experiment review` の 1 回（D16 §2.2・§11）。"""
+    """`odyssey-fx experiment review` の 1 回（D16 §2.2・§11）。
+
+    `swap_tables_root` はスワップの値の版の置き場（省くと `--snapshots` の親の下の
+    `swap_tables`。D34 §5.3）。記録票の実験設定が `swap_table` を書くときだけ読む。
+    """
     repo_root = Path(repo_root)
     target = _experiment_id(experiment_id)
     if isinstance(execution, bool) or execution < 1:
@@ -795,6 +800,7 @@ def review_experiment(
             snapshots_root=snapshots_root,
             repo_root=repo_root,
             artifacts_root=out_root,
+            swap_tables_root=swap_tables_root,
         )
     except (ConfigError, KernelValueError, OSError, ValueError) as exc:
         wiring = f"the search cannot be rebuilt from the manifest: {type(exc).__name__}"

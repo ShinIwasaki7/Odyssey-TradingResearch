@@ -106,9 +106,10 @@ _MECHANISM_PURPOSE = "用途: 機構の確認（共通基準の判定ではな�
 
 @pytest.fixture(scope="module")
 def workspace(tmp_path_factory: pytest.TempPathFactory) -> T02Workspace:
-    """試験用の研究ポリシー版 3（機構の確認）・版 4（試行数の上限 3）・版 6（共通基準の判定）。
+    """試験用の研究ポリシー版 3（機構の確認）・版 4（試行数の上限 3）・版 5（共通基準の判定。
+    スワップを書かない第 5 版の形）。
 
-    探索の実験は両組の snapshot を書く（2026-10-21 改訂）。用途が共通基準の判定の版 6 は、前提の
+    探索の実験は両組の snapshot を書く（2026-10-21 改訂）。用途が共通基準の判定の版 5 は、前提の
     記録の snapshot が実験の両組と役割ごとに一致しないと読込で拒否されるので、作業場の 2 つの
     snapshot を書く（D13-16 (a)・仮置き 21）。
     """
@@ -119,17 +120,17 @@ def workspace(tmp_path_factory: pytest.TempPathFactory) -> T02Workspace:
     install_policy_v3(built.repo, version=4, trials=3)
     basis = TEST_BASIS_V4.replace("1" * 64, built.snapshot_id).replace("2" * 64, candidate)
     text = policy_v3_text(
-        version=6,
+        version=5,
         replace={"split": TWO_FOLD_SPLIT, "purpose": "  purpose: STANDARD", "basis": basis},
     )
-    # 版 6 は版 5 の形。経路の全体の水準に PROFIT_FACTOR ≥ 1.2（D24 §7.1 の値の写し）も書く。
+    # 版 5 の形。経路の全体の水準に PROFIT_FACTOR ≥ 1.2（D24 §7.1 の値の写し）も書く。
     line = '        - {metric: NET_RETURN_RATE, comparator: GE, threshold: "-1"}'
     assert text.count(line) == 1
     text = text.replace(
         line, line + '\n        - {metric: PROFIT_FACTOR, comparator: GE, threshold: "1.2"}'
     )
-    write_policy(built.repo, "research_policy", 6, text)
-    append_registry_entry(built.repo, "research_policy", 6)
+    write_policy(built.repo, "research_policy", 5, text)
+    append_registry_entry(built.repo, "research_policy", 5)
     return built
 
 
@@ -360,26 +361,26 @@ def test_a_standard_purpose_report_shows_the_current_version_and_turns_older_whe
     """用途が共通基準の判定の版: 1行目と「現行」。登録簿に新しい版が足されると「旧版」になり、
     内容の違うレポートは退避してから書く（D09 §10.11 の2・§11.5）。"""
     out = _seeded(base, tmp_path)
-    code, output = _run(workspace, out, "standard", policy_version=6)
+    code, output = _run(workspace, out, "standard", policy_version=5)
     assert code == 0, output
     directory = _version(out, "standard")
     text = (directory / "report.md").read_text(encoding="utf-8")
     assert _section(text, 1).splitlines()[2] == "用途: 共通基準の判定"
-    assert "版 6（現行）" in text
+    assert "版 5（現行）" in text
     assert "この判定は研究履歴の中の検証区間で共通基準を満たしたかどうかを示すもの" in text
 
     repo = _repo_copy(workspace, tmp_path, (workspace.repo / _LEDGER).read_bytes())
     entry = (repo / _REGISTRY).read_text(encoding="utf-8").splitlines()[-1]
     (repo / _REGISTRY).write_text(
         (repo / _REGISTRY).read_text(encoding="utf-8")
-        + entry.replace("version: 6", "version: 7")
+        + entry.replace("version: 5", "version: 6")
         + "\n",
         encoding="utf-8",
     )
     code, output = _report(directory, repo)
     assert code == 0, output
     assert "退避（report.<n>.md）してから書いた" in output
-    assert "版 6（旧版）" in (directory / "report.md").read_text(encoding="utf-8")
+    assert "版 5（旧版）" in (directory / "report.md").read_text(encoding="utf-8")
     assert (directory / "report.1.md").read_text(encoding="utf-8") == text
 
 
@@ -574,13 +575,13 @@ def test_the_research_viewer_hides_the_five_verdict_notes_but_the_report_keeps_t
     出す。`report.md` には 5 つとも残る（D30-15。2026-12-02 夜の人間の指示）。本物の書き手で書いた
     レポートで確かめるので、書き手の字句が変わって画面の書き出しと合わなくなると落ちる。
 
-    5 つが揃うのは、用途が共通基準の判定の版（版 6）で、系譜が先行の実行を指す実験。用途が機構の
+    5 つが揃うのは、用途が共通基準の判定の版（版 5）で、系譜が先行の実行を指す実験。用途が機構の
     確認の版（`base`）の定型の注記は人間が挙げていないので出し続ける（D30 の仮置き 45）。
     """
     out = _seeded(base, tmp_path)
-    assert _run(workspace, out, "origin6", policy_version=6)[0] == 0
+    assert _run(workspace, out, "origin6", policy_version=5)[0] == 0
     origin = read_experiment_manifest(_version(out, "origin6")).experiment_id.hex
-    code, output = _run_derived(workspace, out, "derived6", origin, 1, policy_version=6)
+    code, output = _run_derived(workspace, out, "derived6", origin, 1, policy_version=5)
     assert code == 0, output
     text = (_version(out, "derived6") / "report.md").read_text(encoding="utf-8")
     items = [line[2:] for line in _section(text, 1).splitlines() if line.startswith("- ")]
@@ -950,11 +951,11 @@ def test_reproduce_refuses_a_search_experiment_without_an_outcome(
 def test_a_v5_search_records_the_loss_side_conditions_and_shows_them(
     workspace: T02Workspace, base: _Base, tmp_path: Path
 ) -> None:
-    """版 5 の形の試験用の版 6 で、実際の run の成果物から経路の取引の集合（恒等式つき）・近傍の
+    """試験用の版 5 で、実際の run の成果物から経路の取引の集合（恒等式つき）・近傍の
     床・損失の集中・割り引いた確率を組み立てて結末記録に残し、レポートの順 2・3・5 に出す。
     判定の値そのもの（人工データの成績）は確かめない。"""
     out = _seeded(base, tmp_path)
-    code, output = _run(workspace, out, "lossside", policy_version=6)
+    code, output = _run(workspace, out, "lossside", policy_version=5)
     assert code == 0, output
     directory = _version(out, "lossside")
     outcome = read_experiment_outcome(directory)

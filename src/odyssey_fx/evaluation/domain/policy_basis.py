@@ -22,6 +22,10 @@
 
 版 3 の型（`PolicyBasis`・`FixedComparisonBasis`）の形と検査は変えない（版 3 のダイジェストを
 保つ。D18 の仮置き 7）。
+
+**版 6 以上の形**（研究ポリシー第 6 版。D34 §3・§4.1・§6、仮置き 2・5・6【決定】）:
+`PerSymbolComparisonBasisV6` は版 4 以上の比較の前提に、スワップの値の版（`SwapBasis`）を足した
+新しい型。第 5 版以前の型の欄は増やさない（既存の識別子を変えない）。
 """
 
 from __future__ import annotations
@@ -34,16 +38,20 @@ from typing import Final
 from odyssey_fx.common.errors import KernelValueError
 from odyssey_fx.common.ids import SnapshotId
 from odyssey_fx.evaluation.domain.variant import Paired
+from odyssey_fx.marketdata.domain.swap_table import SwapTableRef
 
 __all__ = [
     "PREMISE_NAMES",
+    "SWAP_EARLY_PERIOD_METHODS",
     "SYMBOL_PREMISE_PREFIX",
     "VERIFIED_RAW_PREMISE",
     "FixedComparisonBasis",
     "PerSymbolComparisonBasis",
+    "PerSymbolComparisonBasisV6",
     "PerSymbolPolicyBasis",
     "PolicyBasis",
     "PremiseFile",
+    "SwapBasis",
     "SymbolCosts",
     "SymbolSnapshots",
     "symbol_premise_name",
@@ -437,3 +445,63 @@ class PerSymbolComparisonBasis:
     def costs_of(self, symbol: str) -> SymbolCosts | None:
         """通貨の 4 つの値（無ければ `None`）。"""
         return next((item for item in self.symbols if item.symbol == symbol), None)
+
+
+# --- 版 6 以上の形（研究ポリシー第 6 版。D34 §3・§4.1・§6、仮置き 2・5・6【決定】）---------------
+
+#: 第 6 版の比較の前提に書ける 2017-01〜2019-03 の作り方（D29-13・控えの第77節で「R」に決まった。
+#: 「未選択」は書けない。D34 の仮置き 5【決定】）。
+SWAP_EARLY_PERIOD_METHODS: Final[frozenset[str]] = frozenset({"R"})
+
+
+@dataclass(frozen=True, slots=True)
+class SwapBasis:
+    """第 6 版の比較の前提が固定するスワップの値の版（`comparison_basis.swap`。D34 §3.2、
+    仮置き 2・5【決定】）。
+
+    欄があることが「スワップを計上する」ことで、`version_id`（値の版の全体の識別子）と
+    `research_part_digest`（研究の期間の部分のダイジェスト）は 16 進 64 文字の小文字、
+    `early_period_method` は 2017-01〜2019-03 の作り方（`R` だけ）。
+    """
+
+    version_id: str
+    research_part_digest: str
+    early_period_method: str
+
+    def __post_init__(self) -> None:
+        for name in ("version_id", "research_part_digest"):
+            value = getattr(self, name)
+            if not isinstance(value, str) or not _SHA256_HEX.fullmatch(value):
+                raise KernelValueError(
+                    f"comparison_basis.swap.{name} は 16 進 64 文字（小文字）: {value!r}"
+                    "（D34 §4.1 の検査 E13）"
+                )
+        if self.early_period_method not in SWAP_EARLY_PERIOD_METHODS:
+            raise KernelValueError(
+                f"comparison_basis.swap.early_period_method が {self.early_period_method!r} だが、"
+                f"書けるのは {sorted(SWAP_EARLY_PERIOD_METHODS)} だけ（「未選択」は書けない。"
+                "D29-13、D34 §4.1 の検査 E13）"
+            )
+
+    @property
+    def ref(self) -> SwapTableRef:
+        """run の設定が持つ値の版の参照の形（`RunConfig.swap_table_ref` と同じ 2 つの値）。"""
+        return SwapTableRef(
+            version_id=self.version_id, research_part_digest=self.research_part_digest
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class PerSymbolComparisonBasisV6(PerSymbolComparisonBasis):
+    """版 6 以上の比較の前提（版 4 以上の形に `swap` を足したもの。D34 §3・§6、仮置き 6【決定】）。
+
+    第 5 版以前の型（`PerSymbolComparisonBasis`）の欄は増やさない（型の正規化は dataclass の全項目を
+    書くので、欄を足すと第 5 版を指す既存の実験の記録票の識別子が変わる。D34 §2 の事実 4・5）。
+    """
+
+    swap: SwapBasis
+
+    def __post_init__(self) -> None:
+        PerSymbolComparisonBasis.__post_init__(self)
+        if not isinstance(self.swap, SwapBasis):
+            raise KernelValueError("comparison_basis.swap must be a SwapBasis（D34 §4.1）")
