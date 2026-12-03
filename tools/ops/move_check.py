@@ -26,6 +26,7 @@
     出てくる順に 1 つの単位にまとめる。
 - 比べ方: 位置の情報を含めない `ast.dump`。各単位の docstring（本体の最初の文の文字列）は比べる
   対象から外し、違えば別に「説明文だけ違う」と出す（`inspect.cleandoc` で字下げを揃えて比べる）。
+  単位の中の入れ子の関数・クラスの docstring も同じく外し、説明文の比較に入れる。
   コメントは抽象構文木に無いので比べない。移動・名前の変更・統合の対応は「本体」（単位の自分の
   名前と docstring を除いた dump。代入は左辺を除いた値と型の注記）が同じことで決める。
 - 分類:
@@ -213,25 +214,62 @@ def _split_docstring(body: list[ast.stmt]) -> tuple[str | None, list[ast.stmt]]:
     return None, body
 
 
+#: 単位の説明文と、入れ子の定義の説明文をつなぐ区切り（説明文の比較だけに使う）。
+_NESTED_SEPARATOR: Final = "\n--- 入れ子の説明文 ---\n"
+
+
+def _without_nested_docstrings(
+    statements: list[ast.stmt],
+) -> tuple[list[ast.stmt], list[str]]:
+    """文の写しから、入れ子の関数・クラスの docstring を除く（除いた説明文を出てくる順に返す）。
+
+    単位の中の入れ子の定義（関数の中の関数、クラスの中のクラスなど）の説明文も比べる対象から外し、
+    違えば「説明文だけ違う」と出すため（D35 §5.2 の「docstring は比べる対象から外し」）。
+    """
+    copied = [copy.deepcopy(statement) for statement in statements]
+    found: list[str] = []
+    for statement in copied:
+        for node in ast.walk(statement):
+            if isinstance(node, _Function | ast.ClassDef):
+                docstring, rest = _split_docstring(node.body)
+                if docstring is not None:
+                    found.append(docstring)
+                    node.body = rest
+    return copied, found
+
+
+def _docstring_of(own: str | None, nested: list[str]) -> str | None:
+    """単位の説明文と入れ子の説明文を 1 つの比べる文字列にする（どれも無ければ `None`）。"""
+    if own is None and not nested:
+        return None
+    return _NESTED_SEPARATOR.join(["" if own is None else own, *nested])
+
+
 def _function_part(node: _Function) -> _Part:
     docstring, statements = _split_docstring(node.body)
+    statements, nested = _without_nested_docstrings(statements)
     full = copy.copy(node)
     full.body = statements
     nameless = copy.copy(full)
     nameless.name = ""
-    return _Part(_dump(full), _dump(nameless), docstring)
+    return _Part(_dump(full), _dump(nameless), _docstring_of(docstring, nested))
 
 
 def _class_part(node: ast.ClassDef) -> _Part:
     docstring, statements = _split_docstring(node.body)
+    statements, nested = _without_nested_docstrings(
+        [statement for statement in statements if not isinstance(statement, _Function)]
+    )
     full = copy.copy(node)
-    full.body = [statement for statement in statements if not isinstance(statement, _Function)]
+    full.body = statements
     nameless = copy.copy(full)
     nameless.name = ""
     # 対応に使う本体には、メソッドの名前の並びを足す（メソッドだけのクラスの単位はどれも
     # 同じ dump になり、別のクラスと取り違えるため）。
     methods = [statement.name for statement in node.body if isinstance(statement, _Function)]
-    return _Part(_dump(full), f"{_dump(nameless)}\nmethods={methods!r}", docstring)
+    return _Part(
+        _dump(full), f"{_dump(nameless)}\nmethods={methods!r}", _docstring_of(docstring, nested)
+    )
 
 
 def _target_names(target: ast.expr) -> list[str]:
@@ -282,8 +320,9 @@ def units_of(module: str, source: str) -> dict[str, Unit]:
         else:
             others.append(node)
     if others:
-        dumped = _dump(ast.Module(body=others, type_ignores=[]))
-        parts[MODULE_STATEMENTS] = [_Part(dumped, dumped, None)]
+        cleaned, nested = _without_nested_docstrings(others)
+        dumped = _dump(ast.Module(body=cleaned, type_ignores=[]))
+        parts[MODULE_STATEMENTS] = [_Part(dumped, dumped, _docstring_of(None, nested))]
     units: dict[str, Unit] = {}
     for qualname, found in parts.items():
         key = f"{module}:{qualname}"

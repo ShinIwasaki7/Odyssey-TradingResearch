@@ -183,6 +183,52 @@ def test_docstring_only_change_is_unchanged_and_listed() -> None:
     assert f"{DOCSTRING_ONLY}\t1" in lines
 
 
+@pytest.mark.parametrize(
+    ("before_source", "after_source", "key"),
+    [
+        (
+            'def f() -> int:\n    def g() -> int:\n        """古い。"""\n        return 1\n'
+            "    return g()\n",
+            'def f() -> int:\n    def g() -> int:\n        """新しい。"""\n        return 1\n'
+            "    return g()\n",
+            "a:f",
+        ),
+        (
+            'class C:\n    class D:\n        """古い。"""\n\n        x = 1\n',
+            'class C:\n    class D:\n        """新しい。"""\n\n        x = 1\n',
+            "a:C",
+        ),
+        (
+            'if True:\n\n    def h() -> None:\n        """古い。"""\n',
+            'if True:\n\n    def h() -> None:\n        """新しい。"""\n',
+            f"a:{MODULE_STATEMENTS}",
+        ),
+    ],
+    ids=["nested-function", "nested-class", "module-statements"],
+)
+def test_nested_docstring_only_change_is_unchanged_and_listed(
+    before_source: str, after_source: str, key: str
+) -> None:
+    """入れ子の定義の説明文だけの違いも「本体が変わった」にしない（Codex の指摘 1 巡目）。"""
+    report = _report({"a": before_source}, {"a": after_source})
+    assert report.count(CHANGED) == 0
+    assert report.docstring_only == (Finding(DOCSTRING_ONLY, key, key),)
+
+
+def test_nested_body_change_is_still_a_change() -> None:
+    before = {
+        "a": 'def f() -> int:\n    def g() -> int:\n        """説明。"""\n        return 1\n'
+        "    return g()\n"
+    }
+    after = {
+        "a": 'def f() -> int:\n    def g() -> int:\n        """説明。"""\n        return 2\n'
+        "    return g()\n"
+    }
+    report = _report(before, after)
+    assert report.findings == (Finding(CHANGED, "a:f", "a:f"),)
+    assert report.docstring_only == ()
+
+
 def test_method_change_inside_class_is_reported_on_the_method_only() -> None:
     before = {"a": "class K:\n    def m(self) -> int:\n        return 1\n"}
     after = {"a": "class K:\n    def m(self) -> int:\n        return 2\n"}
