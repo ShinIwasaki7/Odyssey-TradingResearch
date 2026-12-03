@@ -19,10 +19,8 @@ T02 の人工データを受け入れた作業場に候補の組の snapshot を
 
 from __future__ import annotations
 
-import io
 import json
 import shutil
-from contextlib import redirect_stderr, redirect_stdout
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
@@ -30,7 +28,6 @@ from typing import Final
 import pytest
 
 from odyssey_fx.app import composition
-from odyssey_fx.app.cli.main import main
 from odyssey_fx.app.config.experiment_v2 import ExperimentV2, load_experiment_v2
 from odyssey_fx.common.canonical import digest
 from odyssey_fx.common.time import UtcTime
@@ -54,7 +51,12 @@ from tests.fixtures.evaluation.research_policies import (
     policy_v3_text,
     write_policy,
 )
-from tests.fixtures.evaluation.search_experiments import TWO_FOLD_SPLIT, write_search_experiment
+from tests.fixtures.evaluation.search_experiments import (
+    TWO_FOLD_SPLIT,
+    _call,
+    _run,
+    write_search_experiment,
+)
 
 #: 1 試行（両軸とも値 1 つ）。両 fold で同じ試行が選ばれ、経路は 1 区間になる。
 ONE_TRIAL: Final = (
@@ -83,30 +85,6 @@ class _Setup:
     out: Path
     code: int
     output: str
-
-
-def _call(argv: list[str]) -> tuple[int, str]:
-    stdout, stderr = io.StringIO(), io.StringIO()
-    with redirect_stdout(stdout), redirect_stderr(stderr):
-        code = main(argv)
-    return code, stdout.getvalue() + stderr.getvalue()
-
-
-def _run(workspace: T02Workspace, experiment: Path, out: Path) -> tuple[int, str]:
-    return _call(
-        [
-            "experiment",
-            "run",
-            "--experiment",
-            str(experiment),
-            "--snapshots",
-            str(workspace.repo / "data/snapshots"),
-            "--out",
-            str(out),
-            "--repo-root",
-            str(workspace.repo),
-        ]
-    )
 
 
 @pytest.fixture(scope="module")

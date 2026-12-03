@@ -35,7 +35,7 @@ import io
 import shutil
 from collections.abc import Iterator, Sequence
 from contextlib import redirect_stderr, redirect_stdout
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
@@ -46,8 +46,6 @@ from odyssey_fx.common.ids import ExperimentId
 from odyssey_fx.common.time import Interval, UtcTime
 from odyssey_fx.evaluation.adapters.fs_store import (
     TRIAL_LEDGER_PATH,
-    ledger_line_bytes,
-    read_trial_ledger_file,
 )
 from odyssey_fx.evaluation.adapters.review_store import (
     ADOPTION_REVIEW_LEDGER_PATH,
@@ -55,7 +53,6 @@ from odyssey_fx.evaluation.adapters.review_store import (
     ReviewLedgerContents,
     read_review_ledger_file,
 )
-from odyssey_fx.evaluation.application.ports import TrialLedgerContents
 from odyssey_fx.evaluation.domain.adoption_review import (
     AdoptionReviewEntry,
     Capability,
@@ -64,14 +61,6 @@ from odyssey_fx.evaluation.domain.adoption_review import (
     FitOutcome,
     ReviewReason,
     ReviewResult,
-)
-from odyssey_fx.evaluation.domain.search import (
-    EvidenceAxis,
-    LedgerResults,
-    ProfitabilityAxis,
-    SearchVerdict,
-    TrialLedgerEvent,
-    TrialLedgerLine,
 )
 from odyssey_fx.evaluation.domain.variant import Paired, Variant
 from odyssey_fx.marketdata.domain.time_rule import TimeRuleVariant
@@ -90,6 +79,7 @@ from tests.fixtures.evaluation.search_experiments import (
     TWO_FOLD_SPLIT,
     search_experiment_text,
 )
+from tests.fixtures.evaluation.trial_ledger import _promote, _trial_lines
 from tests.fixtures.synthetic import market
 
 #: 選定 2 日・検証 2 日の 5 fold（試験用。`test_experiment_review.py` と同じ）。
@@ -132,41 +122,6 @@ def _cli(args: Sequence[str]) -> tuple[int, str, str]:
     with redirect_stdout(stdout), redirect_stderr(stderr):
         code = main(list(args))
     return code, stdout.getvalue(), stderr.getvalue()
-
-
-def _trial_lines(repo: Path) -> tuple[TrialLedgerLine, ...]:
-    contents = read_trial_ledger_file(repo / TRIAL_LEDGER_PATH)
-    assert isinstance(contents, TrialLedgerContents), contents
-    return contents.lines
-
-
-def _promote(repo: Path, experiment_id: ExperimentId, execution: int) -> None:
-    """その実行の結末の行（台帳の最後の行）の判定を人工の `MEETS_STANDARD` にする。"""
-    lines = list(_trial_lines(repo))
-    last = lines[-1].entry
-    assert (last.experiment_id, last.execution, last.event) == (
-        experiment_id,
-        execution,
-        TrialLedgerEvent.FINISHED,
-    )
-    assert last.results is not None
-    variants = last.results.variants.map(
-        lambda _, item: replace(
-            item,
-            verdict=SearchVerdict.MEETS_STANDARD,
-            frequency_class="ALL",
-            profitability=ProfitabilityAxis.MET,
-            evidence=EvidenceAxis.SUFFICIENT,
-            hold=None,
-        )
-    )
-    entry = replace(
-        last,
-        verdict=SearchVerdict.MEETS_STANDARD,
-        results=LedgerResults(split=False, hold=None, variants=variants),
-    )
-    lines[-1] = TrialLedgerLine.of(entry, lines[-1].prev)
-    (repo / TRIAL_LEDGER_PATH).write_bytes(b"".join(ledger_line_bytes(line) for line in lines))
 
 
 def _run(repo: Path, experiment: Path, out: Path) -> None:

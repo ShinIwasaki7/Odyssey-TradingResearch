@@ -58,15 +58,12 @@ from odyssey_fx.strategy.declarations.read_spec import DurationWindow
 from tests.fixtures.backtest.harness import EXECUTION_SERIES, compiled_strategy
 from tests.fixtures.mt5 import market as m5
 from tests.fixtures.synthetic import market
+from tests.fixtures.synthetic.market import _t
 
 CALENDAR = market.calendar(closures=(market.closure(m5.day("2026-01-14"), trading_day=True),))
 DAILY = market.series(timeframe_id="1d_ny17")
 HOURLY = market.series(timeframe_id="1h")
 M15 = market.series(timeframe_id="15m")
-
-
-def _t(text: str) -> UtcTime:
-    return UtcTime.parse(text)
 
 
 def _span(start: str, end: str) -> Interval:

@@ -11,10 +11,11 @@ from datetime import timedelta
 
 import pytest
 
-from odyssey_fx.common.money import Price, PriceOffset, decimal_from_str
+from odyssey_fx.common.money import PriceOffset, decimal_from_str
 from odyssey_fx.common.time import Interval, UtcTime
 from odyssey_fx.marketdata.domain.bar import Bar
 from tests.fixtures.synthetic import market
+from tests.fixtures.synthetic.market import _price
 
 SERIES = market.series()
 CALENDAR = market.calendar()
@@ -26,10 +27,6 @@ WINDOW = Interval(
 )
 THIRD = WINDOW.start + timedelta(hours=2)
 FOURTH = WINDOW.start + timedelta(hours=3)
-
-
-def _price(text: str) -> Price:
-    return Price(decimal_from_str(text))
 
 
 def _offset(text: str) -> PriceOffset:

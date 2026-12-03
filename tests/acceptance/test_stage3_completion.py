@@ -24,8 +24,8 @@ import pytest
 
 from odyssey_fx.backtest.trace.recorder import CompositeRow, TraceTable, flatten_row
 from odyssey_fx.backtest.trace.result import RunStatus
-from odyssey_fx.common.money import Price, decimal_from_str
-from odyssey_fx.common.time import Interval, UtcTime
+from odyssey_fx.common.money import decimal_from_str
+from odyssey_fx.common.time import Interval
 from odyssey_fx.evaluation.application.evaluate_run import EvaluationReport
 from odyssey_fx.evaluation.domain.metrics import MetricId
 from odyssey_fx.evaluation.domain.status import EvaluationStatus
@@ -36,16 +36,9 @@ from odyssey_fx.strategy.runtime.requests import ManagementRequest
 from tests.fixtures.acceptance.t02_run import build_case, evaluate_case, run_case
 from tests.fixtures.backtest.harness import RunOutput, flatten_all
 from tests.fixtures.strategy.strategy_b import DAILY_SERIES, HOURLY_SERIES, M15_SERIES
+from tests.fixtures.synthetic.market import _price, _t
 
 _CASE = "none"
-
-
-def _t(text: str) -> UtcTime:
-    return UtcTime.parse(text)
-
-
-def _price(text: str) -> Price:
-    return Price(decimal_from_str(text))
 
 
 def _decimal(value: object) -> Decimal:

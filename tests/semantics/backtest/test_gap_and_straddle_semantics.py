@@ -23,7 +23,7 @@ from odyssey_fx.backtest.domain.fills import FillRecord
 from odyssey_fx.backtest.domain.orders import CloseCause, CloseRequest, OrderRequest
 from odyssey_fx.backtest.execution.protection_hits import IntrabarResolution, ResolutionMethod
 from odyssey_fx.backtest.trace.recorder import TraceTable
-from odyssey_fx.common.money import Money, Price, PriceOffset, decimal_from_str
+from odyssey_fx.common.money import Money, PriceOffset, decimal_from_str
 from odyssey_fx.common.time import Interval, UtcTime
 from odyssey_fx.marketdata.domain.bar import Bar
 from tests.fixtures.backtest.harness import (
@@ -36,6 +36,7 @@ from tests.fixtures.backtest.harness import (
 )
 from tests.fixtures.strategy.strategy_a import SIGNAL_SERIES
 from tests.fixtures.synthetic import market
+from tests.fixtures.synthetic.market import _price
 
 #: 判断時刻（金曜 20:00Z）。
 DECISION_TIME = UtcTime.from_components(2026, 1, 23, 20, 0)
@@ -45,10 +46,6 @@ WEEK_REOPEN = UtcTime.from_components(2026, 1, 25, 22, 0)
 
 #: 執行系列の先頭（判断時刻の直前に完了する足。参照価格の出どころ）。
 _EXECUTION_START = DECISION_TIME - timedelta(minutes=15)
-
-
-def _price(text: str) -> Price:
-    return Price(decimal_from_str(text))
 
 
 def _signal_bars() -> tuple[Bar, ...]:

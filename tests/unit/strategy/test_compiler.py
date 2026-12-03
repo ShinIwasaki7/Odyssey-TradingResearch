@@ -64,7 +64,6 @@ from odyssey_fx.strategy.declarations.evaluation import (
     OnRuntimeEvent,
     RuntimeEventKind,
 )
-from odyssey_fx.strategy.declarations.instance import ComponentInstance
 from odyssey_fx.strategy.declarations.opportunity import (
     OpportunityValiditySpec,
     ValidityBinding,
@@ -81,6 +80,7 @@ from odyssey_fx.strategy.declarations.temporal import (
     TemporalConstraints,
     WarmupSpec,
 )
+from tests.fixtures.strategy.definitions import _replace, _swap_component
 from tests.fixtures.strategy.strategy_a import SIGNAL_SERIES, TIMEFRAMES, strategy_a
 
 breakout_contract = breakout.CONTRACT
@@ -88,47 +88,6 @@ breakout_contract = breakout.CONTRACT
 
 def _compile(definition: StrategyDefinition) -> CompileFailed | CompileSucceeded:
     return compile_strategy(definition, INITIAL_CATALOG, TIMEFRAMES)
-
-
-def _replace(definition: StrategyDefinition, **overrides: object) -> StrategyDefinition:
-    """戦略定義の一部を差し替える（宣言は不変なので作り直す）。"""
-    fields: dict[str, object] = {
-        "strategy_id": definition.strategy_id,
-        "version": definition.version,
-        "components": definition.components,
-        "market_state": definition.market_state,
-        "trigger": definition.trigger,
-        "execution_filter": definition.execution_filter,
-        "order": definition.order,
-        "protection": definition.protection,
-        "exit": definition.exit,
-        "entry_policy": definition.entry_policy,
-        "opportunity_validity": definition.opportunity_validity,
-        "opportunity_concurrency": definition.opportunity_concurrency,
-    }
-    fields.update(overrides)
-    return StrategyDefinition(**fields)  # type: ignore[arg-type]
-
-
-def _swap_component(
-    definition: StrategyDefinition, instance_id: str, **overrides: object
-) -> StrategyDefinition:
-    """1つの使用箇所を差し替えた戦略定義を作る。"""
-    components = []
-    for item in definition.components:
-        if item.instance_id != instance_id:
-            components.append(item)
-            continue
-        fields: dict[str, object] = {
-            "instance_id": item.instance_id,
-            "contract_ref": item.contract_ref,
-            "inputs": dict(item.inputs),
-            "parameters": dict(item.parameters),
-            "evaluation": item.evaluation,
-        }
-        fields.update(overrides)
-        components.append(ComponentInstance(**fields))  # type: ignore[arg-type]
-    return _replace(definition, components=tuple(components))
 
 
 def _rejections(result: CompileFailed | CompileSucceeded) -> list[CompileRejection]:

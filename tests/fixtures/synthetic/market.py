@@ -124,6 +124,17 @@ def series(
     return SeriesId(symbol=symbol, timeframe=TimeframeRef(timeframe_id, 1), basis=basis)
 
 
+# 文字列から価格と時刻を作る短い補助（多くの試験に同じ本体で複製されていた。D35 の PR 2-3）。
+
+
+def _price(text: str) -> Price:
+    return Price(decimal_from_str(text))
+
+
+def _t(text: str) -> UtcTime:
+    return UtcTime.parse(text)
+
+
 def _price_at(bar_start: UtcTime, offset: int = 0) -> Decimal:
     """足の開始時刻から決まる価格（乱数を使わない）。
 

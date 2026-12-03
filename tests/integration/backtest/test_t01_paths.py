@@ -40,7 +40,7 @@ from odyssey_fx.backtest.trace.recorder import (
     trace_tables_for,
 )
 from odyssey_fx.backtest.trace.result import RunStatus
-from odyssey_fx.common.money import Money, Price, decimal_from_str
+from odyssey_fx.common.money import Money, decimal_from_str
 from odyssey_fx.common.reason import ReasonCode
 from odyssey_fx.common.time import Interval, UtcTime
 from tests.fixtures.backtest.harness import (
@@ -64,10 +64,7 @@ from tests.fixtures.backtest.paths import (
 )
 from tests.fixtures.strategy.strategy_a import SIGNAL_SERIES
 from tests.fixtures.synthetic import market
-
-
-def _price(text: str) -> Price:
-    return Price(decimal_from_str(text))
+from tests.fixtures.synthetic.market import _price
 
 
 def _money(text: str) -> Money:
