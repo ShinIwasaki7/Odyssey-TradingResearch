@@ -14,8 +14,8 @@ TEST-02 の (A)1・SWAP-3）。
    スワップの列の値が 0 でない run になる。
 
 比べ方（D35 §4.3 の PR 1-1 の 1）: parquet は列名・列の型・全行（`test_mt5_run_identity.py` の
-`_trace_digest` と同じ考え方）、JSON は読んで項目の並びのまま書き直した文（空白と字下げだけを
-除く）、Markdown はバイト列。それ以外の種類のファイルが書かれたら落とす。
+`_trace_digest` と同じ考え方）、JSON と Markdown はバイト列（JSON の空白・字下げ・エスケープの
+違いも検出する。PR 1-1 の仮置き 3 の決定）。それ以外の種類のファイルが書かれたら落とす。
 
 期待値の取り直し: 固定値が変わったら、失敗の文に出る観測値の JSON を期待値のファイルに写す。写して
 よいのは、保存物が変わることを設計で決めた変更のときだけである（D35 の段階 2・3 では写さない）。
@@ -62,7 +62,6 @@ SUBSTITUTED: Final = (
 EXCLUDED: Final = (
     "標準出力と標準エラー（保存物ではない。作業場の一時ディレクトリの絶対パスを含む）",
     "parquet のバイト列（圧縮の設定とライブラリの版で変わりうる。列名・列の型・全行は比べる）",
-    "JSON の空白・字下げ・文字のエスケープの形（項目の並び順と値は比べる）",
 )
 
 #: 場面 2 の日（木曜）。場面 1 の金曜の 1 日前。
@@ -129,10 +128,7 @@ def file_digest(path: Path) -> str:
             "rows": frame.rows(),
         }
         return _sha256(json.dumps(payload, ensure_ascii=False, sort_keys=True, default=str))
-    if path.suffix == ".json":
-        loaded = json.loads(path.read_text(encoding="utf-8"))
-        return _sha256(json.dumps(loaded, ensure_ascii=False, separators=(",", ":")))
-    if path.suffix == ".md":
+    if path.suffix in (".json", ".md"):
         return hashlib.sha256(path.read_bytes()).hexdigest()
     raise AssertionError(f"比べ方の決まっていない種類のファイルが書かれた: {path}")
 
