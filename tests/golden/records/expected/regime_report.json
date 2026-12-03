@@ -1,0 +1,310 @@
+{
+  "daily_series": "USDJPY/1d_ny17/bid",
+  "day_table": [
+    {
+      "days": 0,
+      "label": "UP_HIGH",
+      "share": "0e0"
+    },
+    {
+      "days": 10,
+      "label": "UP_LOW",
+      "share": "1e0"
+    },
+    {
+      "days": 0,
+      "label": "FLAT_HIGH",
+      "share": "0e0"
+    },
+    {
+      "days": 0,
+      "label": "FLAT_LOW",
+      "share": "0e0"
+    },
+    {
+      "days": 0,
+      "label": "DOWN_HIGH",
+      "share": "0e0"
+    },
+    {
+      "days": 0,
+      "label": "DOWN_LOW",
+      "share": "0e0"
+    },
+    {
+      "days": 0,
+      "label": "UNLABELED",
+      "share": "0e0"
+    }
+  ],
+  "days": [
+    {
+      "daily_bar_start": "2015-01-03T22:00:00Z",
+      "day": {
+        "end": "2015-01-05T22:00:00Z",
+        "start": "2015-01-04T22:00:00Z"
+      },
+      "label": "UP_LOW",
+      "reason": null
+    },
+    {
+      "daily_bar_start": "2015-01-04T22:00:00Z",
+      "day": {
+        "end": "2015-01-06T22:00:00Z",
+        "start": "2015-01-05T22:00:00Z"
+      },
+      "label": "UP_LOW",
+      "reason": null
+    },
+    {
+      "daily_bar_start": "2015-01-05T22:00:00Z",
+      "day": {
+        "end": "2015-01-07T22:00:00Z",
+        "start": "2015-01-06T22:00:00Z"
+      },
+      "label": "UP_LOW",
+      "reason": null
+    },
+    {
+      "daily_bar_start": "2015-01-06T22:00:00Z",
+      "day": {
+        "end": "2015-01-08T22:00:00Z",
+        "start": "2015-01-07T22:00:00Z"
+      },
+      "label": "UP_LOW",
+      "reason": null
+    },
+    {
+      "daily_bar_start": "2015-01-07T22:00:00Z",
+      "day": {
+        "end": "2015-01-09T22:00:00Z",
+        "start": "2015-01-08T22:00:00Z"
+      },
+      "label": "UP_LOW",
+      "reason": null
+    },
+    {
+      "daily_bar_start": "2015-01-10T22:00:00Z",
+      "day": {
+        "end": "2015-01-12T22:00:00Z",
+        "start": "2015-01-11T22:00:00Z"
+      },
+      "label": "UP_LOW",
+      "reason": null
+    },
+    {
+      "daily_bar_start": "2015-01-11T22:00:00Z",
+      "day": {
+        "end": "2015-01-13T22:00:00Z",
+        "start": "2015-01-12T22:00:00Z"
+      },
+      "label": "UP_LOW",
+      "reason": null
+    },
+    {
+      "daily_bar_start": "2015-01-12T22:00:00Z",
+      "day": {
+        "end": "2015-01-14T22:00:00Z",
+        "start": "2015-01-13T22:00:00Z"
+      },
+      "label": "UP_LOW",
+      "reason": null
+    },
+    {
+      "daily_bar_start": "2015-01-13T22:00:00Z",
+      "day": {
+        "end": "2015-01-15T22:00:00Z",
+        "start": "2015-01-14T22:00:00Z"
+      },
+      "label": "UP_LOW",
+      "reason": null
+    },
+    {
+      "daily_bar_start": "2015-01-14T22:00:00Z",
+      "day": {
+        "end": "2015-01-16T22:00:00Z",
+        "start": "2015-01-15T22:00:00Z"
+      },
+      "label": "UP_LOW",
+      "reason": null
+    }
+  ],
+  "favored": {
+    "declared": [
+      "UP_LOW"
+    ],
+    "favored_count": 2,
+    "favored_total": {
+      "amount": "31706e0",
+      "currency": "JPY"
+    },
+    "favored_total_positive": true,
+    "other_count": 0,
+    "other_total": {
+      "amount": "0e0",
+      "currency": "JPY"
+    }
+  },
+  "favored_regimes": [
+    "UP_LOW"
+  ],
+  "initial_balance": {
+    "amount": "1e6",
+    "currency": "JPY"
+  },
+  "path_net": {
+    "amount": "31706e0",
+    "currency": "JPY"
+  },
+  "reason": null,
+  "regime_net": {
+    "amount": "31706e0",
+    "currency": "JPY"
+  },
+  "schema_version": 1,
+  "spec": {
+    "direction": {
+      "atr_bars": 1,
+      "dead_band_atr_multiple": "5e-1",
+      "ema_bars": 2,
+      "slope_bars": 1
+    },
+    "label_at": "LATEST_AVAILABLE_DAILY_BAR_AT_ENTRY",
+    "role": "DISPLAY_ONLY",
+    "timeframe": "1d",
+    "volatility": {
+      "atr_bars": 1,
+      "median_window_bars": 1
+    }
+  },
+  "status": "AVAILABLE",
+  "table": [
+    {
+      "average_win_loss": null,
+      "average_win_loss_unavailable": "NO_TRADES",
+      "closed_count": 0,
+      "label": "UP_HIGH",
+      "loss_count": 0,
+      "settled_count": 0,
+      "total": {
+        "amount": "0e0",
+        "currency": "JPY"
+      },
+      "total_rate": "0e0",
+      "win_count": 0
+    },
+    {
+      "average_win_loss": "7303379721669980119284294235e-27",
+      "average_win_loss_unavailable": null,
+      "closed_count": 1,
+      "label": "UP_LOW",
+      "loss_count": 1,
+      "settled_count": 1,
+      "total": {
+        "amount": "31706e0",
+        "currency": "JPY"
+      },
+      "total_rate": "31706e-6",
+      "win_count": 1
+    },
+    {
+      "average_win_loss": null,
+      "average_win_loss_unavailable": "NO_TRADES",
+      "closed_count": 0,
+      "label": "FLAT_HIGH",
+      "loss_count": 0,
+      "settled_count": 0,
+      "total": {
+        "amount": "0e0",
+        "currency": "JPY"
+      },
+      "total_rate": "0e0",
+      "win_count": 0
+    },
+    {
+      "average_win_loss": null,
+      "average_win_loss_unavailable": "NO_TRADES",
+      "closed_count": 0,
+      "label": "FLAT_LOW",
+      "loss_count": 0,
+      "settled_count": 0,
+      "total": {
+        "amount": "0e0",
+        "currency": "JPY"
+      },
+      "total_rate": "0e0",
+      "win_count": 0
+    },
+    {
+      "average_win_loss": null,
+      "average_win_loss_unavailable": "NO_TRADES",
+      "closed_count": 0,
+      "label": "DOWN_HIGH",
+      "loss_count": 0,
+      "settled_count": 0,
+      "total": {
+        "amount": "0e0",
+        "currency": "JPY"
+      },
+      "total_rate": "0e0",
+      "win_count": 0
+    },
+    {
+      "average_win_loss": null,
+      "average_win_loss_unavailable": "NO_TRADES",
+      "closed_count": 0,
+      "label": "DOWN_LOW",
+      "loss_count": 0,
+      "settled_count": 0,
+      "total": {
+        "amount": "0e0",
+        "currency": "JPY"
+      },
+      "total_rate": "0e0",
+      "win_count": 0
+    },
+    {
+      "average_win_loss": null,
+      "average_win_loss_unavailable": "NO_TRADES",
+      "closed_count": 0,
+      "label": "UNLABELED",
+      "loss_count": 0,
+      "settled_count": 0,
+      "total": {
+        "amount": "0e0",
+        "currency": "JPY"
+      },
+      "total_rate": "0e0",
+      "win_count": 0
+    }
+  ],
+  "trades": [
+    {
+      "daily_bar_start": "2015-01-04T22:00:00Z",
+      "entry_at": "2015-01-06T09:00:00Z",
+      "kind": "CLOSED_TRADE",
+      "label": "UP_LOW",
+      "position_id": "POS:00000001",
+      "profit": {
+        "amount": "36736e0",
+        "currency": "JPY"
+      },
+      "reason": null,
+      "segment_index": 0
+    },
+    {
+      "daily_bar_start": "2015-01-06T22:00:00Z",
+      "entry_at": "2015-01-08T10:00:00Z",
+      "kind": "SEGMENT_END_SETTLEMENT",
+      "label": "UP_LOW",
+      "position_id": "POS:00000002",
+      "profit": {
+        "amount": "-503e1",
+        "currency": "JPY"
+      },
+      "reason": null,
+      "segment_index": 0
+    }
+  ],
+  "variant": "standard"
+}

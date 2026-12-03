@@ -1,0 +1,29 @@
+{
+  "fold_index": 1,
+  "inputs": [
+    [
+      0,
+      {
+        "algorithm": "sha256",
+        "hex": "00000000000000000000000000000000000000000000000000000000000003e8"
+      },
+      "CANDIDATE"
+    ],
+    [
+      1,
+      {
+        "algorithm": "sha256",
+        "hex": "00000000000000000000000000000000000000000000000000000000000003e9"
+      },
+      "CANDIDATE"
+    ],
+    [
+      2,
+      null,
+      "EXCLUDED_TRIAL_FAILED"
+    ]
+  ],
+  "selected_train_trade_count": 10,
+  "selected_trial_index": 1,
+  "selected_value": "2e-1"
+}

@@ -1,0 +1,972 @@
+{
+  "schema_version": 2,
+  "experiment_id": "2d55a52be34cd8cf71873b313ab0b89b605b1e326ec4777eda28651e9932a14f",
+  "experiment_name": "search_v3",
+  "experiment_version": 1,
+  "hypothesis": "T01 の経路どおりに記録する",
+  "research_policy_ref": {
+    "id": "research_policy",
+    "version": 1,
+    "digest": "17ad92e63c962393c0329c658937d16eccaea13036412a3d1d0a5b6b8f29d738"
+  },
+  "metric_set_version": 2,
+  "search_plan": {
+    "axes": [
+      {
+        "instance_id": "ema",
+        "parameter": "period",
+        "values": [
+          {
+            "kind": "INT",
+            "value": 10
+          },
+          {
+            "kind": "INT",
+            "value": 20
+          },
+          {
+            "kind": "INT",
+            "value": 40
+          }
+        ]
+      }
+    ],
+    "kind": "GRID",
+    "max_trials": 3
+  },
+  "split": {
+    "folds": [
+      {
+        "fold_index": 0,
+        "partial": false,
+        "train": {
+          "end": "2019-01-07T22:00:00Z",
+          "start": "2018-01-07T22:00:00Z"
+        },
+        "validation": {
+          "end": "2019-03-21T22:00:00Z",
+          "start": "2019-01-07T22:00:00Z"
+        }
+      },
+      {
+        "fold_index": 1,
+        "partial": false,
+        "train": {
+          "end": "2019-03-21T22:00:00Z",
+          "start": "2018-03-21T22:00:00Z"
+        },
+        "validation": {
+          "end": "2019-06-02T22:00:00Z",
+          "start": "2019-03-21T22:00:00Z"
+        }
+      },
+      {
+        "fold_index": 2,
+        "partial": false,
+        "train": {
+          "end": "2019-06-02T22:00:00Z",
+          "start": "2018-06-02T22:00:00Z"
+        },
+        "validation": {
+          "end": "2019-08-14T22:00:00Z",
+          "start": "2019-06-02T22:00:00Z"
+        }
+      },
+      {
+        "fold_index": 3,
+        "partial": false,
+        "train": {
+          "end": "2019-08-14T22:00:00Z",
+          "start": "2018-08-14T22:00:00Z"
+        },
+        "validation": {
+          "end": "2019-10-26T22:00:00Z",
+          "start": "2019-08-14T22:00:00Z"
+        }
+      },
+      {
+        "fold_index": 4,
+        "partial": false,
+        "train": {
+          "end": "2019-10-26T22:00:00Z",
+          "start": "2018-10-26T22:00:00Z"
+        },
+        "validation": {
+          "end": "2020-01-07T22:00:00Z",
+          "start": "2019-10-26T22:00:00Z"
+        }
+      }
+    ],
+    "kind": "STANDARD",
+    "purge_seconds": 0
+  },
+  "resolved_files": [
+    {
+      "role": "calendar",
+      "sha256": "5c9536c0f64193f535c425baf9f2c7431b89eb46bab5fb85d4bfcffabb565f43",
+      "text": "schema_version: 1\n"
+    },
+    {
+      "role": "experiment",
+      "sha256": "85c8762a36d1ad5fe45af4fab6fb8e6ebc0f5646dc60c76b33e37c32f4f49b8c",
+      "text": "schema_version: 2\n"
+    },
+    {
+      "role": "research_policy",
+      "sha256": "5c9536c0f64193f535c425baf9f2c7431b89eb46bab5fb85d4bfcffabb565f43",
+      "text": "schema_version: 1\n"
+    },
+    {
+      "role": "strategy",
+      "sha256": "5c9536c0f64193f535c425baf9f2c7431b89eb46bab5fb85d4bfcffabb565f43",
+      "text": "schema_version: 1\n"
+    },
+    {
+      "role": "symbol:USDJPY",
+      "sha256": "5c9536c0f64193f535c425baf9f2c7431b89eb46bab5fb85d4bfcffabb565f43",
+      "text": "schema_version: 1\n"
+    },
+    {
+      "role": "timeframes",
+      "sha256": "5c9536c0f64193f535c425baf9f2c7431b89eb46bab5fb85d4bfcffabb565f43",
+      "text": "schema_version: 1\n"
+    }
+  ],
+  "strategy_ref": {
+    "id": "strategy_a",
+    "version": 1,
+    "digest": "a3904526460ae6032e1b4e24632f71640902f4537dd3f8e02cbd00445f331fde"
+  },
+  "compiled_ref": null,
+  "expected_config_digest": null,
+  "snapshot_id": {
+    "standard": "c5f0c37156e2d166abacea16303fc66d1e8220d87ec8702e3c9c7420ea304fe1",
+    "candidate": "59c9e6f1ec127b043f17c1c86d08322f5b7eef6d90360fe2afec976a9a75b665"
+  },
+  "allowed_partitions": {
+    "standard": [
+      {
+        "partition": "USDJPY_15m_bid/RESEARCH_HISTORY",
+        "access_class": "RESEARCH_HISTORY"
+      }
+    ],
+    "candidate": [
+      {
+        "partition": "USDJPY_15m_bid/RESEARCH_HISTORY",
+        "access_class": "RESEARCH_HISTORY"
+      }
+    ]
+  },
+  "complexity": {
+    "component_kinds": 5,
+    "instances": 6,
+    "parameters": 6,
+    "decision_outputs": 1
+  },
+  "complexity_limits": {
+    "component_kinds": 30,
+    "instances": 36,
+    "parameters": 33,
+    "decision_outputs": 18
+  },
+  "pre_run_checks": [
+    {
+      "check": "hypothesis_present",
+      "stage": "PRE_RUN",
+      "outcome": "PASSED",
+      "expected": "\"a non-blank hypothesis\"",
+      "observed": "{\"characters\":15}"
+    },
+    {
+      "check": "research_history_only",
+      "stage": "PRE_RUN",
+      "outcome": "PASSED",
+      "expected": "{\"access_classes\":[\"RESEARCH_HISTORY\"]}",
+      "observed": "{\"partitions_outside_research_history\":{}}"
+    },
+    {
+      "check": "complexity_within_limits",
+      "stage": "PRE_RUN",
+      "outcome": "PASSED",
+      "expected": "{\"limits\":{\"component_kinds\":30,\"decision_outputs\":18,\"instances\":36,\"parameters\":33}}",
+      "observed": "{\"measures\":{\"component_kinds\":5,\"decision_outputs\":1,\"instances\":6,\"parameters\":6},\"over_limit\":{}}"
+    },
+    {
+      "check": "trial_count_within_limit",
+      "stage": "PRE_RUN",
+      "outcome": "PASSED",
+      "expected": "{\"trial_limit\":100}",
+      "observed": "{\"trial_count\":3}"
+    }
+  ],
+  "code_digest": "4a1933b06cf695fcff4acaba1fdbaa7f10ce109d3c7f57bbf62f6bb572658de8",
+  "lock_digest": "e9deb04763ac1bbf5687ea1ee52a5a92a54b495c3330cc1ebcee646634daa471",
+  "env_digest": "4147dd2e1fb1e7ca4c039d76925ef97033462ccd4edb15a98b6605b97a2c6dd7",
+  "git_commit": "0000000000000000000000000000000000000000",
+  "git_dirty": false,
+  "evaluation_standard": {
+    "basis": {
+      "premises": [
+        {
+          "name": "approved_time_rule_tables",
+          "path": "configs/premises/approved_time_rule_tables.yaml",
+          "sha256": "3333333333333333333333333333333333333333333333333333333333333333",
+          "version": 1
+        },
+        {
+          "name": "calendar",
+          "path": "configs/premises/calendar.yaml",
+          "sha256": "3333333333333333333333333333333333333333333333333333333333333333",
+          "version": 1
+        },
+        {
+          "name": "counting_rules",
+          "path": "configs/premises/counting_rules.yaml",
+          "sha256": "3333333333333333333333333333333333333333333333333333333333333333",
+          "version": 1
+        },
+        {
+          "name": "datasource",
+          "path": "configs/premises/datasource.yaml",
+          "sha256": "3333333333333333333333333333333333333333333333333333333333333333",
+          "version": 1
+        },
+        {
+          "name": "fetch_manifest",
+          "path": "configs/premises/fetch_manifest.yaml",
+          "sha256": "3333333333333333333333333333333333333333333333333333333333333333",
+          "version": 1
+        },
+        {
+          "name": "time_rule_table",
+          "path": "configs/premises/time_rule_table.yaml",
+          "sha256": "3333333333333333333333333333333333333333333333333333333333333333",
+          "version": 1
+        },
+        {
+          "name": "timeframes",
+          "path": "configs/premises/timeframes.yaml",
+          "sha256": "3333333333333333333333333333333333333333333333333333333333333333",
+          "version": 1
+        }
+      ],
+      "snapshots": {
+        "candidate": "2222222222222222222222222222222222222222222222222222222222222222",
+        "standard": "1111111111111111111111111111111111111111111111111111111111111111"
+      },
+      "target_series": [
+        "USDJPY/15m/bid"
+      ]
+    },
+    "comparison_basis": {
+      "account_risk_cap": "2e-1",
+      "adverse_fill_limits": [
+        [
+          "USDJPY",
+          "5e-2"
+        ]
+      ],
+      "close_slippage": "1e-2",
+      "commission_per_unit": "1e-3",
+      "currency": "JPY",
+      "entry_delay_bars": 0,
+      "entry_slippage": "1e-2",
+      "initial_balance": "1e6",
+      "spread_offset": "2e-2",
+      "trial_risk_rate": "2e-2"
+    },
+    "purpose": "MECHANISM_CHECK",
+    "selection": {
+      "direction": "MAXIMIZE",
+      "eligibility": [],
+      "metric": "NET_RETURN_RATE"
+    },
+    "split": {
+      "min_folds": 1,
+      "partial_fold": "AT_START",
+      "purge_seconds": 0,
+      "range": {
+        "end": "2020-01-07T22:00:00Z",
+        "start": "2018-01-07T22:00:00Z"
+      },
+      "train_seconds": 31536000,
+      "validation_seconds": 6307200,
+      "window": "ROLLING"
+    },
+    "sufficiency": {
+      "classes": [
+        {
+          "min_train_trades_per_365d": "0e0",
+          "min_validation_trades_per_fold": 5,
+          "min_validation_trades_total": 20,
+          "name": "ALL"
+        }
+      ]
+    },
+    "validation": {
+      "aggregate": [
+        {
+          "comparator": "GT",
+          "metric": "NET_RETURN_RATE",
+          "statistic": "MEDIAN",
+          "threshold": "0e0"
+        }
+      ],
+      "fold_floors": [
+        {
+          "comparator": "LE",
+          "metric": "MAX_DRAWDOWN_MTM_RATE",
+          "threshold": "2e-1"
+        }
+      ],
+      "path": {
+        "aggregate": [
+          {
+            "comparator": "GT",
+            "metric": "NET_RETURN_RATE",
+            "threshold": "0e0"
+          }
+        ],
+        "boundary": "CARRY_IF_SAME_TRIAL",
+        "floors": [
+          {
+            "comparator": "LE",
+            "metric": "MAX_DRAWDOWN_MTM_RATE_PEAK",
+            "threshold": "3e-1"
+          }
+        ]
+      }
+    }
+  },
+  "final_holdout": null,
+  "trials": [
+    {
+      "assignment": {
+        "values": [
+          [
+            "ema",
+            "period",
+            {
+              "kind": "INT",
+              "value": 10
+            }
+          ]
+        ]
+      },
+      "compile_rejections": [],
+      "compiled_ref": {
+        "digest": {
+          "algorithm": "sha256",
+          "hex": "4ff1ab0da41e712183cf788fdb4b5df157921e2bb3414e1275e3d18ddf44a7bf"
+        }
+      },
+      "expected_config_digests": [
+        [
+          {
+            "fold_index": 0,
+            "phase": "TRAIN",
+            "trial_index": 0,
+            "variant": "standard"
+          },
+          {
+            "digest": {
+              "algorithm": "sha256",
+              "hex": "4fa204740d5d66fadd48039ff31eaea1c04484abb0796b3649451112ed38bd9b"
+            }
+          }
+        ],
+        [
+          {
+            "fold_index": 0,
+            "phase": "VALIDATION",
+            "trial_index": 0,
+            "variant": "standard"
+          },
+          {
+            "digest": {
+              "algorithm": "sha256",
+              "hex": "0a4f6b602904f0371cca7dcc1265f270b863e2176ab8eec42435ec7328bc95ed"
+            }
+          }
+        ],
+        [
+          {
+            "fold_index": 1,
+            "phase": "TRAIN",
+            "trial_index": 0,
+            "variant": "standard"
+          },
+          {
+            "digest": {
+              "algorithm": "sha256",
+              "hex": "cbaf724e8375c9f7bb75aa23325dc5498ccd2566a795f5a38e214211808cbd3b"
+            }
+          }
+        ],
+        [
+          {
+            "fold_index": 1,
+            "phase": "VALIDATION",
+            "trial_index": 0,
+            "variant": "standard"
+          },
+          {
+            "digest": {
+              "algorithm": "sha256",
+              "hex": "be9f2ef56f2ef9780ccef59678875dfcc08ce36485a8c2618a9e2858f66e0490"
+            }
+          }
+        ],
+        [
+          {
+            "fold_index": 2,
+            "phase": "TRAIN",
+            "trial_index": 0,
+            "variant": "standard"
+          },
+          {
+            "digest": {
+              "algorithm": "sha256",
+              "hex": "9ceddcb4cb0bc0b4220e611c40a2055fa602b790427c14c58a1da3c726003bfb"
+            }
+          }
+        ],
+        [
+          {
+            "fold_index": 2,
+            "phase": "VALIDATION",
+            "trial_index": 0,
+            "variant": "standard"
+          },
+          {
+            "digest": {
+              "algorithm": "sha256",
+              "hex": "3bc17a520de9ff735a3bd176a4ac618b58227d5cde66b15b0e59a04277bc4a57"
+            }
+          }
+        ],
+        [
+          {
+            "fold_index": 3,
+            "phase": "TRAIN",
+            "trial_index": 0,
+            "variant": "standard"
+          },
+          {
+            "digest": {
+              "algorithm": "sha256",
+              "hex": "dca52d8c57aa55491e52b7a5f5a8b578200fa977c4112c4fd828f617730ec0c1"
+            }
+          }
+        ],
+        [
+          {
+            "fold_index": 3,
+            "phase": "VALIDATION",
+            "trial_index": 0,
+            "variant": "standard"
+          },
+          {
+            "digest": {
+              "algorithm": "sha256",
+              "hex": "7290944ed1fdb7e57fca7d57ef8dfc69f7fb15816053b16184d5167eefe9865e"
+            }
+          }
+        ],
+        [
+          {
+            "fold_index": 4,
+            "phase": "TRAIN",
+            "trial_index": 0,
+            "variant": "standard"
+          },
+          {
+            "digest": {
+              "algorithm": "sha256",
+              "hex": "38fbfa992f98a120b980bdd1d01c63aa6662951cab2c9073cc044e23888f741a"
+            }
+          }
+        ],
+        [
+          {
+            "fold_index": 4,
+            "phase": "VALIDATION",
+            "trial_index": 0,
+            "variant": "standard"
+          },
+          {
+            "digest": {
+              "algorithm": "sha256",
+              "hex": "256416ee401b8b1506d42de9ac29795eee8a05739d1750df5bd2f22fde9410b8"
+            }
+          }
+        ],
+        [
+          {
+            "fold_index": 0,
+            "phase": "TRAIN",
+            "trial_index": 0,
+            "variant": "candidate"
+          },
+          {
+            "digest": {
+              "algorithm": "sha256",
+              "hex": "6c14e9f1e3b308239208f84ab071a1e1c3a43749740f1224e44fa705c8c5c632"
+            }
+          }
+        ],
+        [
+          {
+            "fold_index": 0,
+            "phase": "VALIDATION",
+            "trial_index": 0,
+            "variant": "candidate"
+          },
+          {
+            "digest": {
+              "algorithm": "sha256",
+              "hex": "6750963d19dcd43698bbdce12a07c507b3f0a0ee962945b2bf3daef03b823dba"
+            }
+          }
+        ],
+        [
+          {
+            "fold_index": 1,
+            "phase": "TRAIN",
+            "trial_index": 0,
+            "variant": "candidate"
+          },
+          {
+            "digest": {
+              "algorithm": "sha256",
+              "hex": "32d07cc5b5e751e158345f6652e7d179c912bf3db7a7b3c8311bba9c684f0ad5"
+            }
+          }
+        ],
+        [
+          {
+            "fold_index": 1,
+            "phase": "VALIDATION",
+            "trial_index": 0,
+            "variant": "candidate"
+          },
+          {
+            "digest": {
+              "algorithm": "sha256",
+              "hex": "df7aa56a72ecc74d3a1b1f27aaf6d52ca525e1887ac64b6e9194ba9f38572334"
+            }
+          }
+        ],
+        [
+          {
+            "fold_index": 2,
+            "phase": "TRAIN",
+            "trial_index": 0,
+            "variant": "candidate"
+          },
+          {
+            "digest": {
+              "algorithm": "sha256",
+              "hex": "bc636a50df0a18b0d35a7cbd27ee817d4ee46a37e896dc08867a86e52084a4c9"
+            }
+          }
+        ],
+        [
+          {
+            "fold_index": 2,
+            "phase": "VALIDATION",
+            "trial_index": 0,
+            "variant": "candidate"
+          },
+          {
+            "digest": {
+              "algorithm": "sha256",
+              "hex": "87830985a61add79ecdf06fef867dec07c9d4db22baee3541fa61c8cd8d246b6"
+            }
+          }
+        ],
+        [
+          {
+            "fold_index": 3,
+            "phase": "TRAIN",
+            "trial_index": 0,
+            "variant": "candidate"
+          },
+          {
+            "digest": {
+              "algorithm": "sha256",
+              "hex": "3862cc657ee225e898c7102cc76088037cdd11e078ba09bf135a775d2e33291e"
+            }
+          }
+        ],
+        [
+          {
+            "fold_index": 3,
+            "phase": "VALIDATION",
+            "trial_index": 0,
+            "variant": "candidate"
+          },
+          {
+            "digest": {
+              "algorithm": "sha256",
+              "hex": "07c7899bd12aec0b08dc94e02d4bfbbe43949f678c7e6cd10a7e9a96ae44dae9"
+            }
+          }
+        ],
+        [
+          {
+            "fold_index": 4,
+            "phase": "TRAIN",
+            "trial_index": 0,
+            "variant": "candidate"
+          },
+          {
+            "digest": {
+              "algorithm": "sha256",
+              "hex": "11980350766f4783643dc6793fd7c3a2702f6396406452d985e29d9fdd8f5aa0"
+            }
+          }
+        ],
+        [
+          {
+            "fold_index": 4,
+            "phase": "VALIDATION",
+            "trial_index": 0,
+            "variant": "candidate"
+          },
+          {
+            "digest": {
+              "algorithm": "sha256",
+              "hex": "2d36328dca15caa70b0cf7f55a92474ce7ea8e9716b45025e1afa56a43d84f1e"
+            }
+          }
+        ]
+      ],
+      "trial_index": 0
+    },
+    {
+      "assignment": {
+        "values": [
+          [
+            "ema",
+            "period",
+            {
+              "kind": "INT",
+              "value": 20
+            }
+          ]
+        ]
+      },
+      "compile_rejections": [],
+      "compiled_ref": {
+        "digest": {
+          "algorithm": "sha256",
+          "hex": "3d41e10eb31f142bb4ffdc1289dedc642a02b47edf1259ced4906ebc953fcc7f"
+        }
+      },
+      "expected_config_digests": [
+        [
+          {
+            "fold_index": 0,
+            "phase": "TRAIN",
+            "trial_index": 1,
+            "variant": "standard"
+          },
+          {
+            "digest": {
+              "algorithm": "sha256",
+              "hex": "d0584f3f718356948e10758e8c9b8ac913ef885139420c782ec54c9a811671f2"
+            }
+          }
+        ],
+        [
+          {
+            "fold_index": 0,
+            "phase": "VALIDATION",
+            "trial_index": 1,
+            "variant": "standard"
+          },
+          {
+            "digest": {
+              "algorithm": "sha256",
+              "hex": "5fd1d927ea3b6154abedca548f3de98eb7169340e017432af985762de9fa335d"
+            }
+          }
+        ],
+        [
+          {
+            "fold_index": 1,
+            "phase": "TRAIN",
+            "trial_index": 1,
+            "variant": "standard"
+          },
+          {
+            "digest": {
+              "algorithm": "sha256",
+              "hex": "67005244b1178fb495d329d95f0244c58fc103582b1b0f5047a1e6705ee55516"
+            }
+          }
+        ],
+        [
+          {
+            "fold_index": 1,
+            "phase": "VALIDATION",
+            "trial_index": 1,
+            "variant": "standard"
+          },
+          {
+            "digest": {
+              "algorithm": "sha256",
+              "hex": "31ff8501c08cd7d657200cd4f3ec6e3e1a2fb2b43a7a5bb3be8971937822ed3b"
+            }
+          }
+        ],
+        [
+          {
+            "fold_index": 2,
+            "phase": "TRAIN",
+            "trial_index": 1,
+            "variant": "standard"
+          },
+          {
+            "digest": {
+              "algorithm": "sha256",
+              "hex": "34e82bea9862b003d999f2e6a0a72431f07bce22f83a96967373899c97d328e3"
+            }
+          }
+        ],
+        [
+          {
+            "fold_index": 2,
+            "phase": "VALIDATION",
+            "trial_index": 1,
+            "variant": "standard"
+          },
+          {
+            "digest": {
+              "algorithm": "sha256",
+              "hex": "18b88019202b0c0f07d2ffa452220c854c40ef60638e364c7b5629070c5497c2"
+            }
+          }
+        ],
+        [
+          {
+            "fold_index": 3,
+            "phase": "TRAIN",
+            "trial_index": 1,
+            "variant": "standard"
+          },
+          {
+            "digest": {
+              "algorithm": "sha256",
+              "hex": "7066454c54413cd84f6ad4dde5bddccf4ee0ce73c73235b68f51b84333746f15"
+            }
+          }
+        ],
+        [
+          {
+            "fold_index": 3,
+            "phase": "VALIDATION",
+            "trial_index": 1,
+            "variant": "standard"
+          },
+          {
+            "digest": {
+              "algorithm": "sha256",
+              "hex": "7cf2fc7baaa575e5313353cdaba811e2c38808d14c0949a26f1176b2375e6a17"
+            }
+          }
+        ],
+        [
+          {
+            "fold_index": 4,
+            "phase": "TRAIN",
+            "trial_index": 1,
+            "variant": "standard"
+          },
+          {
+            "digest": {
+              "algorithm": "sha256",
+              "hex": "9f4d5cba8b47b29213805410880d27a94e0c921d54cfe342969aa9cdabe13f49"
+            }
+          }
+        ],
+        [
+          {
+            "fold_index": 4,
+            "phase": "VALIDATION",
+            "trial_index": 1,
+            "variant": "standard"
+          },
+          {
+            "digest": {
+              "algorithm": "sha256",
+              "hex": "7608eb4656ea6c7c6c52f664f51da9051f327de4933af21cc9f8a5d59306bd34"
+            }
+          }
+        ],
+        [
+          {
+            "fold_index": 0,
+            "phase": "TRAIN",
+            "trial_index": 1,
+            "variant": "candidate"
+          },
+          {
+            "digest": {
+              "algorithm": "sha256",
+              "hex": "7d84a21d8d83d435bbcba39b47b2ab79d9729b4d91d428eb5363d3302c7ba6f9"
+            }
+          }
+        ],
+        [
+          {
+            "fold_index": 0,
+            "phase": "VALIDATION",
+            "trial_index": 1,
+            "variant": "candidate"
+          },
+          {
+            "digest": {
+              "algorithm": "sha256",
+              "hex": "ac12d6d210ba23ddd4a332527dc8798f26c25b9626cab8a2a45ecee1a4bb95f1"
+            }
+          }
+        ],
+        [
+          {
+            "fold_index": 1,
+            "phase": "TRAIN",
+            "trial_index": 1,
+            "variant": "candidate"
+          },
+          {
+            "digest": {
+              "algorithm": "sha256",
+              "hex": "037da8163a89dfd3280277ea7e50c330e0d395a0c4b2bd8db09ad7b8dba6238d"
+            }
+          }
+        ],
+        [
+          {
+            "fold_index": 1,
+            "phase": "VALIDATION",
+            "trial_index": 1,
+            "variant": "candidate"
+          },
+          {
+            "digest": {
+              "algorithm": "sha256",
+              "hex": "339ed91e92abb13dc04d1bdc1724540f3e04bfb93b896547ee5b8c03018a297d"
+            }
+          }
+        ],
+        [
+          {
+            "fold_index": 2,
+            "phase": "TRAIN",
+            "trial_index": 1,
+            "variant": "candidate"
+          },
+          {
+            "digest": {
+              "algorithm": "sha256",
+              "hex": "93b2fb38dec6a0459c0126029c4707dce7f35c58413ced86e805dfdb3eca569a"
+            }
+          }
+        ],
+        [
+          {
+            "fold_index": 2,
+            "phase": "VALIDATION",
+            "trial_index": 1,
+            "variant": "candidate"
+          },
+          {
+            "digest": {
+              "algorithm": "sha256",
+              "hex": "d9a784daf7f967668477db39c43dd8e18f679b42a0190a904fecc6f0f5d42345"
+            }
+          }
+        ],
+        [
+          {
+            "fold_index": 3,
+            "phase": "TRAIN",
+            "trial_index": 1,
+            "variant": "candidate"
+          },
+          {
+            "digest": {
+              "algorithm": "sha256",
+              "hex": "24a61dbbb199d827572b503be757d7b5db8dcc3b22c9d13c3c0fbdbbd6e67c16"
+            }
+          }
+        ],
+        [
+          {
+            "fold_index": 3,
+            "phase": "VALIDATION",
+            "trial_index": 1,
+            "variant": "candidate"
+          },
+          {
+            "digest": {
+              "algorithm": "sha256",
+              "hex": "04247345039ccb72c6e3022a8567181ee4e0f12479682432c5ed18b274800a80"
+            }
+          }
+        ],
+        [
+          {
+            "fold_index": 4,
+            "phase": "TRAIN",
+            "trial_index": 1,
+            "variant": "candidate"
+          },
+          {
+            "digest": {
+              "algorithm": "sha256",
+              "hex": "8bebdc406d3028c038faaf213fc9a7a1ed29eb6c07bafcd25941c2b97a0a1b4a"
+            }
+          }
+        ],
+        [
+          {
+            "fold_index": 4,
+            "phase": "VALIDATION",
+            "trial_index": 1,
+            "variant": "candidate"
+          },
+          {
+            "digest": {
+              "algorithm": "sha256",
+              "hex": "d2733e6e55962dca6d7c972c59e3152c447ce2c80cd7cad0c4159638e192e0c2"
+            }
+          }
+        ]
+      ],
+      "trial_index": 1
+    },
+    {
+      "assignment": {
+        "values": [
+          [
+            "ema",
+            "period",
+            {
+              "kind": "INT",
+              "value": 40
+            }
+          ]
+        ]
+      },
+      "compile_rejections": [
+        "{\"check_id\":\"C12\",\"location\":{\"field_path\":\"parameters\",\"instance_id\":\"ema\"},\"rejection\":\"PARAMETER_INVALID\"}"
+      ],
+      "compiled_ref": null,
+      "expected_config_digests": [],
+      "trial_index": 2
+    }
+  ]
+}

@@ -1,0 +1,76 @@
+{
+  "evaluation_status": "COMPLETED",
+  "expected_run_id": "92f639bea9ecb5ad11d1caf1384aebd3c79c700760e6ea526ae1f2fb92b14f73",
+  "experiment_id": "be87f4458de93c87fd5639be0c0f3cb063fa818e20cd167c81713404b3bf7e0d",
+  "final_balance": {
+    "amount": "10123455e-1",
+    "currency": "JPY"
+  },
+  "final_equity": {
+    "amount": "10123455e-1",
+    "currency": "JPY"
+  },
+  "key": {
+    "segment_index": 1,
+    "variant": "standard"
+  },
+  "outcome_checks": [
+    {
+      "check": "run_matches_preregistration",
+      "expected": "{\"config_digest\":\"48882ab48bfdf3bef2fe65e3304e91ccfd8f74e357c183367ad6fe903fe0e697\",\"run_id\":\"92f639bea9ecb5ad11d1caf1384aebd3c79c700760e6ea526ae1f2fb92b14f73\"}",
+      "observed": "{\"config_digest\":\"48882ab48bfdf3bef2fe65e3304e91ccfd8f74e357c183367ad6fe903fe0e697\",\"run_id\":\"92f639bea9ecb5ad11d1caf1384aebd3c79c700760e6ea526ae1f2fb92b14f73\"}",
+      "outcome": "PASSED",
+      "stage": "POST_RUN"
+    },
+    {
+      "check": "evaluation_rule_matches",
+      "expected": "{\"metric_set_version\":4}",
+      "observed": "{\"metric_set_version\":4}",
+      "outcome": "PASSED",
+      "stage": "POST_RUN"
+    }
+  ],
+  "result_digest": {
+    "algorithm": "sha256",
+    "hex": "755d52fe00ba72e90e5e5ce79a7c77cddfa6d520a05ba3003b6bc11fcaa65d64"
+  },
+  "run_evaluation_id": {
+    "algorithm": "sha256",
+    "hex": "751e401ec7ae1e685c12a0012243ca3083a5f5aa10f451b32fbd6b6486a0bd5e"
+  },
+  "run_id": "92f639bea9ecb5ad11d1caf1384aebd3c79c700760e6ea526ae1f2fb92b14f73",
+  "run_reused": false,
+  "run_status": "COMPLETED",
+  "settled_equity": {
+    "amount": "10123455e-1",
+    "currency": "JPY"
+  },
+  "settlement_lines": [
+    {
+      "commission": {
+        "amount": "3e1",
+        "currency": "JPY"
+      },
+      "exit_price": {
+        "value": "15079e-2"
+      },
+      "position_id": "POS:00000002",
+      "profit": {
+        "amount": "-5e3",
+        "currency": "JPY"
+      },
+      "quantity": {
+        "units": "3e4"
+      },
+      "reference_bid": {
+        "value": "1508e-1"
+      },
+      "side": "BUY",
+      "slippage": {
+        "amount": "3e2",
+        "currency": "JPY"
+      }
+    }
+  ],
+  "trade_count": 1
+}

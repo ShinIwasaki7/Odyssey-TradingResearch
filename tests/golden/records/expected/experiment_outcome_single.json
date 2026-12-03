@@ -1,0 +1,40 @@
+{
+  "experiment_id": "d08441d91f5287c2d641dfcee8e474598d8aa6da6a270ac6e6bec6e276bbb2e9",
+  "status": "COMPLETED",
+  "expected_run_id": "467b13a403ec3ab604f1c1e00144e29340e379b303f62db3ca6ecccc96875e26",
+  "code_digest": "4a1933b06cf695fcff4acaba1fdbaa7f10ce109d3c7f57bbf62f6bb572658de8",
+  "lock_digest": "e9deb04763ac1bbf5687ea1ee52a5a92a54b495c3330cc1ebcee646634daa471",
+  "env_digest": "4147dd2e1fb1e7ca4c039d76925ef97033462ccd4edb15a98b6605b97a2c6dd7",
+  "git_commit": "0000000000000000000000000000000000000000",
+  "git_dirty": false,
+  "run_id": "467b13a403ec3ab604f1c1e00144e29340e379b303f62db3ca6ecccc96875e26",
+  "run_status": "COMPLETED",
+  "run_reused": false,
+  "run_evaluation_id": "0dac1fd9148804d0b163da6bcc2374b99203070f4d520707b346970d16e5c3a8",
+  "evaluation_status": "COMPLETED",
+  "result_digest": "1a8bc0bf9c7cc7a45deeb450636c3b2a3ec58b306562c39271de2d4da672bf96",
+  "outcome_checks": [
+    {
+      "check": "preregistration_unchanged",
+      "stage": "ON_SAVE",
+      "outcome": "PASSED",
+      "expected": "{\"experiment_id\":\"d08441d91f5287c2d641dfcee8e474598d8aa6da6a270ac6e6bec6e276bbb2e9\"}",
+      "observed": "{\"existing_experiment_id\":null}"
+    },
+    {
+      "check": "run_matches_preregistration",
+      "stage": "POST_RUN",
+      "outcome": "PASSED",
+      "expected": "{\"config_digest\":\"559e705add4d58ebfc9dc57b800179c517ccd63de33e940c097cfa3513b46efb\",\"run_id\":\"467b13a403ec3ab604f1c1e00144e29340e379b303f62db3ca6ecccc96875e26\"}",
+      "observed": "{\"config_digest\":\"559e705add4d58ebfc9dc57b800179c517ccd63de33e940c097cfa3513b46efb\",\"run_id\":\"467b13a403ec3ab604f1c1e00144e29340e379b303f62db3ca6ecccc96875e26\"}"
+    },
+    {
+      "check": "evaluation_rule_matches",
+      "stage": "POST_RUN",
+      "outcome": "PASSED",
+      "expected": "{\"metric_set_version\":2}",
+      "observed": "{\"metric_set_version\":2}"
+    }
+  ],
+  "failed_checks": []
+}
