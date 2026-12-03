@@ -55,7 +55,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from decimal import Decimal
 
-from odyssey_fx.common.money import Price, decimal_from_str
+from odyssey_fx.common.money import Price
 from odyssey_fx.common.time import Interval, UtcTime
 from odyssey_fx.marketdata.application.aggregation import aggregate as aggregate_bars
 from odyssey_fx.marketdata.domain.bar import Bar, Provenance, ProvenanceKind
@@ -64,6 +64,7 @@ from odyssey_fx.marketdata.domain.schedule import DelayScenario
 from odyssey_fx.marketdata.domain.series import SeriesId
 from odyssey_fx.marketdata.domain.timeframe_def import TimeframeDefinition
 from tests.fixtures.synthetic import market
+from tests.fixtures.synthetic.market import _price, _t
 
 __all__ = [
     "DAILY_TIMEFRAME_ID",
@@ -95,10 +96,6 @@ DAILY_TIMEFRAME_ID = "1d_ny17"
 
 #: 4本値（始値・高値・安値・終値）。
 _Ohlc = tuple[str, str, str, str]
-
-
-def _t(text: str) -> UtcTime:
-    return UtcTime.parse(text)
 
 
 #: 1時間足の表（T02 §2.1）。各行は (その行が始まる時刻, 4本値)。次の行が始まるまで同じ値。
@@ -196,10 +193,6 @@ class _Expected:
     #: EMA のパラメータ（T02 §1.3。`period=20`、`window_bars=60`）。
     period: int
     window_bars: int
-
-
-def _price(text: str) -> Price:
-    return Price(decimal_from_str(text))
 
 
 #: T02 の検算値（§2.4・§16）。

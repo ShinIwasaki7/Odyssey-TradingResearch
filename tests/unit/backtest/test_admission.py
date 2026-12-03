@@ -45,7 +45,7 @@ from odyssey_fx.common.ids import (
     PositionId,
     RunId,
 )
-from odyssey_fx.common.money import Money, Price, PriceOffset, decimal_from_str
+from odyssey_fx.common.money import Money, PriceOffset, decimal_from_str
 from odyssey_fx.common.reason import ReasonCode
 from odyssey_fx.common.refs import (
     CompiledStrategyRef,
@@ -64,17 +64,13 @@ from tests.fixtures.backtest.harness import (
     RISK_POLICY,
     SYMBOL_SPEC,
 )
-from tests.fixtures.synthetic.market import USDJPY
+from tests.fixtures.synthetic.market import USDJPY, _price
 
 MOMENT = UtcTime.from_components(2026, 1, 6, 9, 0)
 DIGEST = ContentDigest.sha256("0" * 64)
 POLICY = PolicyRef(policy_kind="risk", policy_id="risk_v1", version=1, digest=DIGEST)
 RUN_ID = RunId(digest=DIGEST)
 POINT = ProcessingPoint(MOMENT, PhaseRank(10, "ADMISSION"), 0)
-
-
-def _price(text: str) -> Price:
-    return Price(decimal_from_str(text))
 
 
 def _money(text: str) -> Money:

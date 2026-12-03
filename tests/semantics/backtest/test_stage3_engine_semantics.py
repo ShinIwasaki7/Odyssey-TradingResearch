@@ -79,7 +79,7 @@ from tests.fixtures.backtest.harness import (
     compiled_strategy,
 )
 from tests.fixtures.backtest.paths import DECISION_TIME, RUN_INTERVAL, execution_bars
-from tests.fixtures.synthetic.market import USDJPY, calendar
+from tests.fixtures.synthetic.market import USDJPY, _price, calendar
 from tests.semantics.backtest.test_engine_semantics import _config, _run_id
 
 _P1 = PositionId(1)
@@ -87,10 +87,6 @@ _ENTRY = Price(decimal_from_str("150.080"))
 _STOP = Price(decimal_from_str("149.500"))
 #: 直前に完了した執行足の終値（bid）。損切りの検査はこれと比べる（D06 §8.3）。
 _LAST_CLOSE = "150.700"
-
-
-def _price(text: str) -> Price:
-    return Price(decimal_from_str(text))
 
 
 class _Scripted:

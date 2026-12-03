@@ -13,7 +13,7 @@ from decimal import Decimal
 import pytest
 
 from odyssey_fx.common.errors import KernelValueError
-from odyssey_fx.common.time import Interval, UtcTime
+from odyssey_fx.common.time import Interval
 from odyssey_fx.evaluation.domain.candidate_fixation import (
     FixCheckItem,
     FixCheckOutcome,
@@ -36,6 +36,7 @@ from odyssey_fx.evaluation.domain.forward_validation import (
 )
 from odyssey_fx.evaluation.domain.variant import Paired
 from odyssey_fx.marketdata.domain.access import is_trading_week_start
+from tests.fixtures.synthetic.market import _t
 
 #: 前向き検証の規則の版 1 の長さの規則（D09 §9.11.12 の 1 の表の値）。
 _RULE = LengthRule(
@@ -47,10 +48,6 @@ _RULE = LengthRule(
     pair_combination=PairCombination.MAX,
     precision_digits=50,
 )
-
-
-def _t(text: str) -> UtcTime:
-    return UtcTime.parse(text)
 
 
 # --- F-3: 長さの計算 -----------------------------------------------------------------------

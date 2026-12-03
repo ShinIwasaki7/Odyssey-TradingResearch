@@ -32,7 +32,7 @@ from odyssey_fx.backtest.execution.protection_hits import (
 from odyssey_fx.backtest.execution.spread import quote_for_side
 from odyssey_fx.backtest.portfolio.conversion import identity_path, rate_of
 from odyssey_fx.common.ids import FillId, PositionId
-from odyssey_fx.common.money import Price, PriceOffset, Quantity, decimal_from_str
+from odyssey_fx.common.money import PriceOffset, Quantity, decimal_from_str
 from odyssey_fx.common.time import Interval, UtcTime
 from odyssey_fx.marketdata.domain.bar import Bar
 from odyssey_fx.marketdata.domain.series import PriceBasis
@@ -43,15 +43,11 @@ from tests.fixtures.backtest.harness import (
     FakeIntrabarSeries,
     bars,
 )
-from tests.fixtures.synthetic.market import USDJPY, series
+from tests.fixtures.synthetic.market import USDJPY, _price, series
 
 SPREAD = COST_MODEL.spread_model
 MOMENT = UtcTime.from_components(2026, 1, 6, 11, 0)
 CHILD_SERIES = series(USDJPY, "5m", PriceBasis.BID)
-
-
-def _price(text: str) -> Price:
-    return Price(decimal_from_str(text))
 
 
 def _offset(text: str) -> PriceOffset:

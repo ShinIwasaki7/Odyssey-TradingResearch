@@ -13,10 +13,14 @@ fold 0 の検証区間と fold 1 の選定区間が同じ区間になる。D09 �
 
 from __future__ import annotations
 
+import io
 import re
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from typing import Final
 
+from odyssey_fx.app.cli.main import main
+from tests.fixtures.acceptance.t02_workspace import T02Workspace
 from tests.fixtures.evaluation.research_policies import (
     append_registry_entry,
     policy_v3_text,
@@ -167,3 +171,30 @@ def write_search_experiment(
         text = text.replace(written, f"evaluation: {{metric_set_version: {metric_set_version}}}")
     path.write_text(text, encoding="utf-8")
     return path
+
+
+# --- 探索の実験を T02 の作業場で走らせる補助（D35 の PR 2-3。2 つの試験に同じ本体で複製されていた）
+
+
+def _call(argv: list[str]) -> tuple[int, str]:
+    stdout, stderr = io.StringIO(), io.StringIO()
+    with redirect_stdout(stdout), redirect_stderr(stderr):
+        code = main(argv)
+    return code, stdout.getvalue() + stderr.getvalue()
+
+
+def _run(workspace: T02Workspace, experiment: Path, out: Path) -> tuple[int, str]:
+    return _call(
+        [
+            "experiment",
+            "run",
+            "--experiment",
+            str(experiment),
+            "--snapshots",
+            str(workspace.repo / "data/snapshots"),
+            "--out",
+            str(out),
+            "--repo-root",
+            str(workspace.repo),
+        ]
+    )

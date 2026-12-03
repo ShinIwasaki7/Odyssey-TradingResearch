@@ -28,7 +28,12 @@ from odyssey_fx.common.refs import (
 from odyssey_fx.common.symbol import Symbol, SymbolSpecRef
 from odyssey_fx.common.time import Interval, UtcTime
 from odyssey_fx.common.timeframe import TimeframeRef
-from odyssey_fx.evaluation.adapters.fs_store import TRIAL_LEDGER_PATH, ledger_line_bytes
+from odyssey_fx.evaluation.adapters.fs_store import (
+    TRIAL_LEDGER_PATH,
+    ledger_line_bytes,
+    read_trial_ledger_file,
+)
+from odyssey_fx.evaluation.application.ports import TrialLedgerContents
 from odyssey_fx.evaluation.domain.experiment import ExperimentStatus
 from odyssey_fx.evaluation.domain.search import (
     TRIAL_LEDGER_SCHEMA_VERSION,
@@ -195,3 +200,41 @@ def write_ledger(
 
 def with_nonce(entry: TrialLedgerEntry, nonce: str) -> TrialLedgerEntry:
     return replace(entry, execution_nonce=nonce)
+
+
+# --- 採用審査の試験が共有する補助（D35 の PR 2-3。3 つの試験に同じ本体で複製されていた） ---------
+
+
+def _trial_lines(repo: Path) -> tuple[TrialLedgerLine, ...]:
+    contents = read_trial_ledger_file(repo / TRIAL_LEDGER_PATH)
+    assert isinstance(contents, TrialLedgerContents), contents
+    return contents.lines
+
+
+def _promote(repo: Path, experiment_id: ExperimentId, execution: int) -> None:
+    """その実行の結末の行（台帳の最後の行）の判定を人工の `MEETS_STANDARD` にする。"""
+    lines = list(_trial_lines(repo))
+    last = lines[-1].entry
+    assert (last.experiment_id, last.execution, last.event) == (
+        experiment_id,
+        execution,
+        TrialLedgerEvent.FINISHED,
+    )
+    assert last.results is not None
+    variants = last.results.variants.map(
+        lambda _, item: replace(
+            item,
+            verdict=SearchVerdict.MEETS_STANDARD,
+            frequency_class="ALL",
+            profitability=ProfitabilityAxis.MET,
+            evidence=EvidenceAxis.SUFFICIENT,
+            hold=None,
+        )
+    )
+    entry = replace(
+        last,
+        verdict=SearchVerdict.MEETS_STANDARD,
+        results=LedgerResults(split=False, hold=None, variants=variants),
+    )
+    lines[-1] = TrialLedgerLine.of(entry, lines[-1].prev)
+    (repo / TRIAL_LEDGER_PATH).write_bytes(b"".join(ledger_line_bytes(line) for line in lines))

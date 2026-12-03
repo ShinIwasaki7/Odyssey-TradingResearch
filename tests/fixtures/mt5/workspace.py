@@ -16,16 +16,15 @@
 
 from __future__ import annotations
 
-import io
 from collections.abc import Mapping
-from contextlib import redirect_stdout
 from pathlib import Path
 from typing import Final
 
-from odyssey_fx.app.cli.main import _write_snapshot, main
+from odyssey_fx.app.cli.main import _write_snapshot
 from odyssey_fx.common.time import Interval, UtcTime
 from odyssey_fx.marketdata.adapters.parquet_store import ParquetSnapshotStore
 from odyssey_fx.marketdata.application.snapshot_access import PENDING_DIRECTORY
+from tests.fixtures.acceptance.t02_workspace import call as _call
 from tests.fixtures.evaluation.research_policies import append_registry_entry
 from tests.fixtures.mt5 import market as m5
 from tests.fixtures.synthetic import market
@@ -117,15 +116,6 @@ evaluation: {{metric_set_version: 2}}
 search_plan: "NONE"
 split: "NONE"
 """
-
-
-def _call(argv: list[str]) -> str:
-    buffer = io.StringIO()
-    with redirect_stdout(buffer):
-        code = main(argv)
-    output = buffer.getvalue()
-    assert code == 0, f"{argv} exited with {code}\n{output}"
-    return output
 
 
 class Mt5Workspace:
