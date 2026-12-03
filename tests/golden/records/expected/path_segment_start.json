@@ -1,0 +1,34 @@
+{
+  "compiled_ref": {
+    "digest": {
+      "algorithm": "sha256",
+      "hex": "3d41e10eb31f142bb4ffdc1289dedc642a02b47edf1259ced4906ebc953fcc7f"
+    }
+  },
+  "config_digest": {
+    "digest": {
+      "algorithm": "sha256",
+      "hex": "ed3dd5aff98f5907202d6fe1b180ca955806a75dd92215aa4b51b3da2b580a74"
+    }
+  },
+  "expected_run_id": "92f639bea9ecb5ad11d1caf1384aebd3c79c700760e6ea526ae1f2fb92b14f73",
+  "experiment_id": "be87f4458de93c87fd5639be0c0f3cb063fa818e20cd167c81713404b3bf7e0d",
+  "fold_indices": [
+    1,
+    2
+  ],
+  "initial_balance": {
+    "amount": "1e6",
+    "currency": "JPY"
+  },
+  "interval": {
+    "end": "2019-08-14T22:00:00Z",
+    "start": "2019-03-21T22:00:00Z"
+  },
+  "key": {
+    "segment_index": 1,
+    "variant": "standard"
+  },
+  "run_end": "CLOSE_ALL",
+  "trial_index": 1
+}

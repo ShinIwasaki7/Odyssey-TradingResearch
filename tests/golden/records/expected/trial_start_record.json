@@ -1,0 +1,10 @@
+{
+  "expected_run_id": "92f639bea9ecb5ad11d1caf1384aebd3c79c700760e6ea526ae1f2fb92b14f73",
+  "experiment_id": "be87f4458de93c87fd5639be0c0f3cb063fa818e20cd167c81713404b3bf7e0d",
+  "unit": {
+    "fold_index": 1,
+    "phase": "VALIDATION",
+    "trial_index": 2,
+    "variant": "candidate"
+  }
+}

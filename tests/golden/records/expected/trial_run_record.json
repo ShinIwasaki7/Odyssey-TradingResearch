@@ -1,0 +1,39 @@
+{
+  "evaluation_status": "COMPLETED",
+  "expected_run_id": "92f639bea9ecb5ad11d1caf1384aebd3c79c700760e6ea526ae1f2fb92b14f73",
+  "experiment_id": "be87f4458de93c87fd5639be0c0f3cb063fa818e20cd167c81713404b3bf7e0d",
+  "outcome_checks": [
+    {
+      "check": "run_matches_preregistration",
+      "expected": "{\"config_digest\":\"48882ab48bfdf3bef2fe65e3304e91ccfd8f74e357c183367ad6fe903fe0e697\",\"run_id\":\"92f639bea9ecb5ad11d1caf1384aebd3c79c700760e6ea526ae1f2fb92b14f73\"}",
+      "observed": "{\"config_digest\":\"48882ab48bfdf3bef2fe65e3304e91ccfd8f74e357c183367ad6fe903fe0e697\",\"run_id\":\"06049354f69cb4d6ab6c12f3effb4f0588d9fd1941797e7b86f22f8ee83ee6a9\"}",
+      "outcome": "FAILED",
+      "stage": "POST_RUN"
+    },
+    {
+      "check": "evaluation_rule_matches",
+      "expected": "{\"metric_set_version\":4}",
+      "observed": "{\"metric_set_version\":4}",
+      "outcome": "PASSED",
+      "stage": "POST_RUN"
+    }
+  ],
+  "result_digest": {
+    "algorithm": "sha256",
+    "hex": "346ab44c4e5c6e14f2583a8c8bee9f5c569c884638b0cc1fbcb7e02a2f4c7a46"
+  },
+  "run_evaluation_id": {
+    "algorithm": "sha256",
+    "hex": "b16bbaade26dc16666d8c05409fb3743289eacbd1dfab4949528dedf2b905af4"
+  },
+  "run_id": "92f639bea9ecb5ad11d1caf1384aebd3c79c700760e6ea526ae1f2fb92b14f73",
+  "run_reused": true,
+  "run_status": "COMPLETED",
+  "status": "COMPLETED",
+  "unit": {
+    "fold_index": 1,
+    "phase": "VALIDATION",
+    "trial_index": 2,
+    "variant": "candidate"
+  }
+}
