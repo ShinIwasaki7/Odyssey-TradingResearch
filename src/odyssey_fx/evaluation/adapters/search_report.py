@@ -69,7 +69,9 @@ from odyssey_fx.evaluation.adapters.fs_store import (
     run_directory,
     unit_name,
 )
-from odyssey_fx.evaluation.adapters.report import ReportWrite, write_report_text
+
+# 表の部品 `_code`・`_cell` は `report.py` の定義に寄せた（D35 の PR 3-3）。同じ名前で import する。
+from odyssey_fx.evaluation.adapters.report import ReportWrite, _cell, _code, write_report_text
 from odyssey_fx.evaluation.application.evaluate_run import equity_points
 from odyssey_fx.evaluation.application.manifest import EvaluationTable, RunEvaluationId
 from odyssey_fx.evaluation.application.ports import (
@@ -266,15 +268,6 @@ _SECONDS_PER_DAY: Final = 86_400
 
 _STOPPED: Final = "未確定（途中で止まった）"
 _NOT_SEARCHED: Final = "探索を行っていない（事前検査で止めた）。"
-
-
-def _code(text: object) -> str:
-    return f"`{text}`"
-
-
-def _cell(text: object) -> str:
-    """表のセル。縦棒と改行を逃がす（Markdown の表を壊さない）。"""
-    return str(text).replace("\\", "\\\\").replace("|", "\\|").replace("\n", " ")
 
 
 def _table(header: Sequence[str], rows: Sequence[Sequence[object]]) -> list[str]:

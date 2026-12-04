@@ -18,10 +18,8 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import socket
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import UTC, datetime
 from enum import Enum
 from pathlib import Path
 from typing import Any, Final
@@ -30,6 +28,14 @@ from odyssey_fx.common.canonical import encode
 from odyssey_fx.common.errors import KernelValueError
 from odyssey_fx.common.ids import ExperimentId
 from odyssey_fx.common.refs import CodeDigest, ContentDigest, LockDigest, PolicyRef
+
+# 読み戻しの検査補助 4 つは `adapters/_decode.py` に、台帳のロックの中身は
+# `adapters/_ledger_lock.py` に寄せた（D35 の PR 3-3。ロックは決定 3）。元の名前を別名で残す。
+from odyssey_fx.evaluation.adapters._decode import int_of as _int
+from odyssey_fx.evaluation.adapters._decode import keys as _keys
+from odyssey_fx.evaluation.adapters._decode import list_of as _list
+from odyssey_fx.evaluation.adapters._decode import str_of as _str
+from odyssey_fx.evaluation.adapters._ledger_lock import lock_text as _lock_text
 from odyssey_fx.evaluation.adapters.fs_store import ensure_experiment_directory, write_new_file
 from odyssey_fx.evaluation.domain.adoption_review import (
     EVIDENCE_NOTE,
@@ -144,34 +150,6 @@ def review_line_bytes(line: AdoptionReviewLine) -> bytes:
         )
         + b"\n"
     )
-
-
-def _keys(payload: object, names: Sequence[str], label: str) -> Mapping[str, Any]:
-    if not isinstance(payload, Mapping):
-        raise KernelValueError(f"{label} must be a JSON object")
-    if set(payload) != set(names):
-        raise KernelValueError(
-            f"{label} must have exactly the keys {sorted(names)}, got {sorted(payload)}"
-        )
-    return payload
-
-
-def _int(value: object, label: str) -> int:
-    if isinstance(value, bool) or not isinstance(value, int):
-        raise KernelValueError(f"{label} must be an int, got {value!r}")
-    return value
-
-
-def _str(value: object, label: str) -> str:
-    if not isinstance(value, str):
-        raise KernelValueError(f"{label} must be a str, got {value!r}")
-    return value
-
-
-def _list(value: object, label: str) -> list[Any]:
-    if not isinstance(value, list):
-        raise KernelValueError(f"{label} must be a JSON array")
-    return value
 
 
 def _digest(payload: object, label: str) -> ContentDigest:
@@ -400,21 +378,6 @@ def parse_review_ledger_bytes(data: bytes) -> ReviewLedgerContents | ReviewLedge
 
 
 # --- 追記 ---------------------------------------------------------------------------
-
-
-def _lock_text() -> str:
-    """ロックの中身（人間が読むためのもの。ツールはこれを見て判断しない）。"""
-    return (
-        json.dumps(
-            {
-                "created_at": datetime.now(UTC).isoformat(),
-                "host": socket.gethostname(),
-                "pid": os.getpid(),
-            },
-            ensure_ascii=False,
-        )
-        + "\n"
-    )
 
 
 def _sync(descriptor: int) -> None:

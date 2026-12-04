@@ -18,7 +18,6 @@ import json
 import os
 import re
 import shutil
-import socket
 import tempfile
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -93,6 +92,14 @@ from odyssey_fx.common.refs import (
 from odyssey_fx.common.symbol import Symbol, SymbolSpecRef
 from odyssey_fx.common.time import Interval, PhaseRank, PhaseSet, UtcTime
 from odyssey_fx.common.timeframe import TimeframeRef
+
+# 読み戻しの検査補助 4 つは `adapters/_decode.py` に、台帳のロックの中身は
+# `adapters/_ledger_lock.py` に寄せた（D35 の PR 3-3。ロックは決定 3）。元の名前を別名で残す。
+from odyssey_fx.evaluation.adapters._decode import int_of as _int_of
+from odyssey_fx.evaluation.adapters._decode import keys as _keys
+from odyssey_fx.evaluation.adapters._decode import list_of as _list_of
+from odyssey_fx.evaluation.adapters._decode import str_of as _str_of
+from odyssey_fx.evaluation.adapters._ledger_lock import lock_text as _lock_text
 from odyssey_fx.evaluation.application.evaluate_run import EvaluationReport
 from odyssey_fx.evaluation.application.manifest import (
     EvaluationManifest,
@@ -2633,37 +2640,8 @@ def _canonical_json(value: object) -> Any:
     return json.loads(encode(value))
 
 
-def _keys(payload: object, names: Sequence[str], label: str) -> Mapping[str, Any]:
-    """キーの集合がちょうど `names` の JSON オブジェクトであることを確かめる。"""
-    if not isinstance(payload, Mapping):
-        raise KernelValueError(f"{label} must be a JSON object")
-    if set(payload) != set(names):
-        raise KernelValueError(
-            f"{label} must have exactly the keys {sorted(names)}, got {sorted(payload)}"
-        )
-    return payload
-
-
-def _int_of(value: object, label: str) -> int:
-    if isinstance(value, bool) or not isinstance(value, int):
-        raise KernelValueError(f"{label} must be an int, got {value!r}")
-    return value
-
-
-def _str_of(value: object, label: str) -> str:
-    if not isinstance(value, str):
-        raise KernelValueError(f"{label} must be a str, got {value!r}")
-    return value
-
-
 def _decimal_of(value: object, label: str) -> Decimal:
     return decimal_from_str(_str_of(value, label))
-
-
-def _list_of(value: object, label: str) -> list[Any]:
-    if not isinstance(value, list):
-        raise KernelValueError(f"{label} must be a JSON array")
-    return value
 
 
 def _cdigest_of(payload: object, label: str) -> ContentDigest:
@@ -4593,21 +4571,6 @@ def parse_trial_ledger_bytes(data: bytes) -> TrialLedgerContents | TrialLedgerRe
     if stopped is not None:
         return stopped
     return TrialLedgerContents(lines=tuple(lines), torn_tail=bool(fragment))
-
-
-def _lock_text() -> str:
-    """ロックの中身（人間が読むためのもの。ツールはこれを見て判断しない。D09 §10.12.1 の W1）。"""
-    return (
-        json.dumps(
-            {
-                "created_at": datetime.now(UTC).isoformat(),
-                "host": socket.gethostname(),
-                "pid": os.getpid(),
-            },
-            ensure_ascii=False,
-        )
-        + "\n"
-    )
 
 
 def _append_bytes(path: Path, keep: int, data: bytes) -> None:

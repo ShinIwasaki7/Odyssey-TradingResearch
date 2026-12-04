@@ -39,6 +39,11 @@ from odyssey_fx.common import canonical
 from odyssey_fx.common.errors import KernelValueError
 from odyssey_fx.common.money import decimal_from_str
 from odyssey_fx.common.time import Interval, UtcTime
+
+# 読み戻しの検査補助 `_mapping`・`_sequence` は `domain/_decode.py` に寄せた（D35 の PR 3-3）。
+# 元の名前を別名で残す。
+from odyssey_fx.marketdata.domain._decode import mapping as _mapping
+from odyssey_fx.marketdata.domain._decode import sequence as _sequence
 from odyssey_fx.marketdata.domain.errors import MarketDataValueError
 from odyssey_fx.marketdata.domain.refill import (
     REFILL_TIMEFRAME_IDS,
@@ -160,18 +165,6 @@ def refill_id_of(
 
 
 # --- 読み取りの補助 -----------------------------------------------------------------
-
-
-def _mapping(value: object, label: str) -> Mapping[str, Any]:
-    if not isinstance(value, Mapping):
-        raise MarketDataValueError(f"{label} must be a mapping, got {type(value).__name__}")
-    return value
-
-
-def _sequence(value: object, label: str) -> Sequence[Any]:
-    if not isinstance(value, (list, tuple)):
-        raise MarketDataValueError(f"{label} must be a list, got {type(value).__name__}")
-    return value
 
 
 def _keys(mapping: Mapping[str, Any], expected: frozenset[str], label: str) -> None:

@@ -14,6 +14,10 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Final
 
+# 道の判定の補助は `tools/evaluation_checks/paths.py` に寄せた（D35 の PR 3-3）。
+# 元の名前を別名で残す。
+from tools.evaluation_checks.paths import is_within as _is_within
+
 __all__ = [
     "FORBIDDEN_OUTPUT_ROOTS",
     "OUTPUT_ROOT",
@@ -37,10 +41,6 @@ _HASH_PATTERN: Final = re.compile(r"[0-9a-f]{8,64}")
 
 class OutputLocationError(ValueError):
     """出力先が本物の台帳・成果物・データの置き場の下にある（D31 の仮置き 17）。"""
-
-
-def _is_within(path: Path, root: Path) -> bool:
-    return path == root or root in path.parents
 
 
 def check_output_dir(out: Path, repo_root: Path) -> Path:
