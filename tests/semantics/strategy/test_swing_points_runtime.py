@@ -18,10 +18,11 @@
 
 from __future__ import annotations
 
+from datetime import timedelta
+
 from odyssey_fx.common.ids import EventId, IdAllocator, RunId
 from odyssey_fx.common.money import decimal_from_str
 from odyssey_fx.common.refs import ContentDigest
-from odyssey_fx.common.time import UtcTime
 from odyssey_fx.marketdata.domain.bar import Bar
 from odyssey_fx.strategy.catalog.features import swing
 from odyssey_fx.strategy.catalog.initial import INITIAL_CATALOG
@@ -45,9 +46,11 @@ from tests.fixtures.strategy.fakes import (
 )
 from tests.fixtures.strategy.phases import BACKTEST_PHASES
 from tests.fixtures.strategy.strategy_a import SIGNAL_SERIES, TIMEFRAMES, strategy_a
-from tests.fixtures.strategy.swing import inputs_at, parameters
+from tests.fixtures.strategy.swing import FIRST_END, inputs_at, parameters
 
-FIRST_START = UtcTime.from_components(2026, 1, 5, 12, 0)
+#: 足 0 の始まり。試験の道具（`tests.fixtures.strategy.swing`）の足 0 と同じ区間にして、部品を直接
+#: 呼んだ結果と覚えたものの時刻まで比べる。
+FIRST_START = FIRST_END - timedelta(hours=1)
 
 #: 左右の本数と窓（登録の関係 4 ×（2 × 1 ＋ 1）＝ 12 本ちょうど）。
 STRENGTH = 1
