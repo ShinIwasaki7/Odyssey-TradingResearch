@@ -67,6 +67,7 @@ __all__ = [
     "M15",
     "PATH_A",
     "PATH_B",
+    "PATH_EDGE",
     "PATH_GAP",
     "POINT",
     "RUN",
@@ -236,6 +237,21 @@ def _path_gap() -> PricePath:
 PATH_A: Final = _path_a()
 PATH_B: Final = _path_b()
 PATH_GAP: Final = _path_gap()
+
+
+def _path_edge() -> PricePath:
+    """波の起点の谷が窓の古い側にあり、その後に谷が無い値動き（D36 §7 の 13、仮置き 15・28）。
+
+    1 時間足 0〜3 で下げて 3 の終わりを谷にし（左に 3 本ある最も古い位置）、200 本上げて山を作り、
+    押しに入る。1 時間足の窓 240 本（波・追従とも）が最初に満ちる足 239 では、谷は窓の 4 本目に
+    あり、その後に谷は無い。
+    """
+    path = PricePath()
+    path.add(DOWN, 4).mark("origin").add(UP, 200).mark("top").add(DOWN, 46)
+    return path
+
+
+PATH_EDGE: Final = _path_edge()
 
 #: `PATH_GAP` の試験で使う小さな窓（どれも登録の関係 `window_bars >= 4 * (2 * strength + 1)`
 #: の下限。ATR は `window_bars >= 2 * period` の下限）。欠けた足が窓から早く出るようにする。

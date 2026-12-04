@@ -27,13 +27,14 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import timedelta
+from decimal import Decimal
 
 import pytest
 
 from odyssey_fx.common.ids import IdAllocator, RunId
 from odyssey_fx.common.money import Price
 from odyssey_fx.common.refs import ContentDigest
-from odyssey_fx.common.time import UtcTime
+from odyssey_fx.common.time import Interval, UtcTime
 from odyssey_fx.marketdata.domain.bar import Bar
 from odyssey_fx.marketdata.domain.series import SeriesId
 from odyssey_fx.strategy.catalog.initial import INITIAL_CATALOG
@@ -78,14 +79,18 @@ class _Stepped:
         return self.outputs.get((instance_id, name), {})
 
 
-def _bars(root_factory: pytest.TempPathFactory) -> dict[SeriesId, tuple[Bar, ...]]:
+def _bars(
+    root_factory: pytest.TempPathFactory,
+    path: pp.PricePath = G,
+    unrecorded: tuple[Interval, ...] = (pp.gap_minutes(),),
+) -> dict[SeriesId, tuple[Bar, ...]]:
     root = root_factory.mktemp("pullback_gap")
     table = m5.write_rule_files(root)
     rows = m5.minute_rows(
         CALENDAR,
-        pp.data_for(G),
-        prices=pp.minute_prices(CALENDAR, G),
-        unrecorded=(pp.gap_minutes(),),
+        pp.data_for(path),
+        prices=pp.minute_prices(CALENDAR, path),
+        unrecorded=unrecorded,
     )
     pending = m5.build_pending(
         CALENDAR, table, [m5.MonthSpec(2025, 12, rows), m5.MonthSpec(2026, 1, rows)]
@@ -101,10 +106,14 @@ def _bars(root_factory: pytest.TempPathFactory) -> dict[SeriesId, tuple[Bar, ...
 
 
 def _step(
-    bars: Mapping[SeriesId, Sequence[Bar]], start: int, end: int, capture: Sequence[UtcTime]
+    bars: Mapping[SeriesId, Sequence[Bar]],
+    start: int,
+    end: int,
+    capture: Sequence[UtcTime],
+    windows: Mapping[str, int] = pp.SMALL_WINDOWS,
 ) -> _Stepped:
     """1 時間足 `start` の始まりから `end` の終わりまで、戦略ランタイムだけを動かす。"""
-    outcome = compile_strategy(pp.definition(windows=pp.SMALL_WINDOWS), INITIAL_CATALOG, TIMEFRAMES)
+    outcome = compile_strategy(pp.definition(windows=windows), INITIAL_CATALOG, TIMEFRAMES)
     assert isinstance(outcome, CompileSucceeded), outcome
     sink = CollectingSink()
     evaluator = StrategyEvaluator(
@@ -282,3 +291,30 @@ def test_after_the_carried_values_are_replaced_the_run_matches_a_fresh_run(
 
     assert later(gap_run) == later(fresh_run)
     assert sum(len(values) for values in later(fresh_run).values()) > 500
+
+
+def test_a_wave_origin_at_the_old_edge_of_the_window_still_has_a_trailing_level(
+    tmp_path_factory: pytest.TempPathFactory,
+) -> None:
+    """D36 §7 の 13（仮置き 15・28）: 波の起点の谷が窓の古い側（窓 240 本の 4 本目。左に 3 本ある
+    最も古い位置）にあり、その後に谷が無いとき、波が有効な 1 時間足の確定では追従の水準も出ている。
+
+    パラメータは D36 §8.1 のまま（波 N = 3・窓 240 本、追従 N = 2・窓 240 本）。窓が最初に満ちる
+    1 時間足 239 から、起点が窓を出た後（243 以降）まで、波は有効で、追従の水準は起点の谷 −
+    ATR(14)（0.008。上げと下げの足だけなので）のまま出続ける。
+    """
+    edge = pp.PATH_EDGE
+    bars = _bars(tmp_path_factory, edge, ())
+    last = len(edge.hours) - 1
+    run = _step(bars, 239, last, (), windows=pp.WINDOWS)
+    valid = run.values("h1_wave", "valid")
+    origin = run.values("h1_wave", "wave_origin")
+    trail = run.values("trail_level", "level")
+    low = run.values("h1_swing", "last_low")
+    hours = [_end(index) for index in range(239, last + 1)]
+    expected_trail = Price(edge.level("origin") - Decimal("0.008"))
+    for moment in hours:
+        assert valid[moment] == ConditionState(True), moment
+        assert origin[moment] == Price(edge.level("origin")), moment
+        assert low[moment] == Price(edge.level("origin")), moment
+        assert trail[moment] == expected_trail, moment
