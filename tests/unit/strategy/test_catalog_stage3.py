@@ -27,7 +27,7 @@ from odyssey_fx.common.money import Price, PriceOffset
 from odyssey_fx.common.time import Interval, UtcTime
 from odyssey_fx.strategy.catalog.conditions import compare, logic, transition
 from odyssey_fx.strategy.catalog.exits import trailing_exit, trailing_stop
-from odyssey_fx.strategy.catalog.features import atr, buffered_level, ema
+from odyssey_fx.strategy.catalog.features import atr, buffered_level, ema, swing
 from odyssey_fx.strategy.catalog.filters import condition_filter
 from odyssey_fx.strategy.catalog.initial import INITIAL_CATALOG
 from odyssey_fx.strategy.catalog.orders import market
@@ -575,10 +575,12 @@ STAGE3_REGISTRATIONS = (
 )
 
 
-#: D36 で足した登録（D36 §4。計算規則の試験は `test_catalog_d36_exits.py`）。
+#: D36 で足した登録（D36 §4。計算規則の試験は `test_catalog_d36_exits.py` と
+#: `test_swing_points.py`）。
 D36_REGISTRATIONS = (
     buffered_level.REGISTRATION,
     trailing_exit.REGISTRATION,
+    swing.REGISTRATION,
 )
 
 
@@ -606,6 +608,7 @@ def test_the_catalog_holds_stage_2_and_stage_3_in_one_table() -> None:
         "permission_from_condition@v2",
         "price_compare@v1",
         "price_compare@v2",
+        "swing_points@v1",
         "trailing_stop@v1",
         "trailing_stop_with_exit@v1",
     ]

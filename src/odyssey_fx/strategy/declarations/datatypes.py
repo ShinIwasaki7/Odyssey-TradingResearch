@@ -38,6 +38,8 @@ __all__ = [
     "PROTECTION_LEVELS_V1",
     "RATIO_V1",
     "RUNTIME_TARGET_TYPES",
+    "STATE_ONLY_DATA_TYPES",
+    "SWING_MEMORY_V1",
     "VOLUME_V1",
     "DataTypeRef",
     "is_registered",
@@ -80,8 +82,11 @@ MANAGEMENT_ACTION_V1: Final = DataTypeRef("management_action", 1)
 POSITION_CONTEXT_V1: Final = DataTypeRef("position_context", 1)
 ACCOUNT_CONTEXT_V1: Final = DataTypeRef("account_context", 1)
 VOLUME_V1: Final = DataTypeRef("volume", 1)
+#: 山と谷を覚える部品の覚えたもの（D36 §4.2、ADR-0049）。**状態にだけ使う**。
+SWING_MEMORY_V1: Final = DataTypeRef("swing_memory", 1)
 
-#: 初版の登録（D04 §5）。静的テーブルであり、実行時の登録 API は持たない。
+#: 登録（D04 §5）。静的テーブルであり、実行時の登録 API は持たない。初版の13件に、D36 の
+#: 覚える部品の状態の型 `swing_memory@v1` を足した14件（D36 §4.9・§11、ADR-0049）。
 DATA_TYPE_REGISTRY: Final[frozenset[DataTypeRef]] = frozenset(
     {
         PRICE_V1,
@@ -97,8 +102,16 @@ DATA_TYPE_REGISTRY: Final[frozenset[DataTypeRef]] = frozenset(
         POSITION_CONTEXT_V1,
         ACCOUNT_CONTEXT_V1,
         VOLUME_V1,
+        SWING_MEMORY_V1,
     }
 )
+
+#: 状態（`StateSpec.state_type`）にだけ使い、部品の入力・出力の型にしないデータ型（D04 §5）。
+#:
+#: 覚えたものは部品どうしで渡す値ではない（D36 §4.0 の不採用「覚える仕組みを1つの部品に
+#: まとめ、その出力を3部品が読む」）。部品の登録の検査（D05 §4.1 の (a)）がこの集合を読み、
+#: 入力・出力に使った契約を拒否する。
+STATE_ONLY_DATA_TYPES: Final[frozenset[DataTypeRef]] = frozenset({SWING_MEMORY_V1})
 
 #: 市場データの項目とデータ型の対応（D04 §5）。
 #:

@@ -32,7 +32,7 @@ from odyssey_fx.common.errors import KernelValueError
 from odyssey_fx.common.ids import AccountId, OpportunityId, PositionId
 from odyssey_fx.common.money import CurrencyCode, Money, Price, PriceOffset, Quantity
 from odyssey_fx.common.symbol import Symbol
-from odyssey_fx.common.time import Interval, ProcessingPoint
+from odyssey_fx.common.time import Interval, ProcessingPoint, UtcTime
 from odyssey_fx.strategy.declarations import datatypes
 from odyssey_fx.strategy.declarations.datatypes import DataTypeRef
 from odyssey_fx.strategy.declarations.refs import require_kind
@@ -45,6 +45,7 @@ from odyssey_fx.strategy.declarations.validation import (
 
 __all__ = [
     "PAYLOAD_BINDINGS",
+    "SWING_MEMORY_MAX_POINTS",
     "AccountContext",
     "ClosePosition",
     "ConditionState",
@@ -60,6 +61,9 @@ __all__ = [
     "PositionContext",
     "ProtectionLevels",
     "SetTakeProfit",
+    "SwingKind",
+    "SwingMemory",
+    "SwingPoint",
     "TradeDirection",
     "UpdateStop",
     "payload_type_for",
@@ -364,6 +368,128 @@ class AccountContext:
                 )
 
 
+class SwingKind(Enum):
+    """スイングの点の種類（D36 §3.1）。山は高値の折り返し、谷は安値の折り返し。"""
+
+    HIGH = "HIGH"
+    LOW = "LOW"
+
+
+#: 覚える山と谷の並びの点の上限（D36 の仮置き 22。交互なので山3つ・谷3つ）。
+SWING_MEMORY_MAX_POINTS: Final = 6
+
+
+@dataclass(frozen=True, slots=True)
+class SwingPoint:
+    """確定した山か谷の1点と、その足より後に取り込んだ足の極値（D36 §4.2）。
+
+    `bar_end` は点の足の区間の終わりの時刻で、足を見分ける鍵である（D36 の仮置き 20）。
+    `*_after` は**その足より後に取り込んだ足**だけの極値で、点の足そのものは含まない。
+    終値の極値は、終値の窓を読む部品だけが持つ（終値を読まない部品では空。読む部品は
+    D36 §4.5・§4.6）。
+    """
+
+    kind: SwingKind
+    price: Price
+    bar_end: UtcTime
+    bar_high: Price
+    bar_low: Price
+    high_after: Price
+    low_after: Price
+    max_close_after: Price | None = None
+    min_close_after: Price | None = None
+
+    def __post_init__(self) -> None:
+        require_instance(self.kind, SwingKind, "SwingPoint.kind")
+        require_instance(self.bar_end, UtcTime, "SwingPoint.bar_end")
+        for value, label in (
+            (self.price, "price"),
+            (self.bar_high, "bar_high"),
+            (self.bar_low, "bar_low"),
+            (self.high_after, "high_after"),
+            (self.low_after, "low_after"),
+        ):
+            require_instance(value, Price, f"SwingPoint.{label}")
+        expected = self.bar_high if self.kind is SwingKind.HIGH else self.bar_low
+        if self.price != expected:
+            raise KernelValueError(
+                f"SwingPoint.price must be the {self.kind.value.lower()} of its bar, got"
+                f" {self.price} (bar high {self.bar_high}, low {self.bar_low})"
+            )
+        if (self.max_close_after is None) != (self.min_close_after is None):
+            raise KernelValueError(
+                "SwingPoint.max_close_after and min_close_after must be both set or both empty"
+            )
+        if self.max_close_after is not None:
+            require_instance(self.max_close_after, Price, "SwingPoint.max_close_after")
+            require_instance(self.min_close_after, Price, "SwingPoint.min_close_after")
+
+
+@dataclass(frozen=True, slots=True)
+class SwingMemory:
+    """山と谷を覚える部品の覚えたもの（`swing_memory@v1`。D36 §4.2、ADR-0049）。
+
+    **状態にだけ使う**（D04 §5）。部品は純粋関数のままで、ランタイムが使用箇所ごとに持ち、
+    部品の戻り値の新しい状態で置き換える（ADR-0008、D05 §6.5）。宣言の初期値は「準備が
+    済んでいない」（`ready=False`）の1項目だけで、他の項目は空から始まる（D36 §4.2）。
+
+    | 項目 | 中身 |
+    |---|---|
+    | `ready` | 準備が済んだか |
+    | `last_bar_end` | 最後に取り込んだ足の区間の終わりの時刻 |
+    | `points` | 山と谷の交互の並び（古い順、末尾 `SWING_MEMORY_MAX_POINTS` 点まで） |
+    | `last_high` / `last_low` | 直近の山・直近の谷（並びにまとめる前） |
+    | `key_level` | 守っている押し安値（戻り高値）。ダウ理論のトレンドだけが使う |
+
+    準備が済んでいないのに `last_high` などを持つのは、作り直しの途中（引き継いだものを
+    持ったまま今の窓を取り込み直す。D36 の仮置き 32）だけである。部品が返す状態は必ず
+    準備済みになる。
+    """
+
+    ready: bool
+    last_bar_end: UtcTime | None = None
+    points: tuple[SwingPoint, ...] = ()
+    last_high: SwingPoint | None = None
+    last_low: SwingPoint | None = None
+    key_level: SwingPoint | None = None
+
+    def __post_init__(self) -> None:
+        require_bool(self.ready, "SwingMemory.ready")
+        if self.ready:
+            require_instance(self.last_bar_end, UtcTime, "SwingMemory.last_bar_end")
+        elif self.last_bar_end is not None or self.points:
+            raise KernelValueError(
+                "SwingMemory that is not ready must not have ingested bars or swing points"
+            )
+        if not isinstance(self.points, tuple):
+            raise KernelValueError("SwingMemory.points must be a tuple")
+        if len(self.points) > SWING_MEMORY_MAX_POINTS:
+            raise KernelValueError(
+                f"SwingMemory.points must hold at most {SWING_MEMORY_MAX_POINTS} points,"
+                f" got {len(self.points)}"
+            )
+        for index, point in enumerate(self.points):
+            require_instance(point, SwingPoint, f"SwingMemory.points[{index}]")
+            if index == 0:
+                continue
+            previous = self.points[index - 1]
+            if point.kind is previous.kind:
+                raise KernelValueError("SwingMemory.points must alternate between highs and lows")
+            if not previous.bar_end < point.bar_end:
+                raise KernelValueError("SwingMemory.points must be in time order")
+        for value, kind, label in (
+            (self.last_high, SwingKind.HIGH, "last_high"),
+            (self.last_low, SwingKind.LOW, "last_low"),
+        ):
+            if value is None:
+                continue
+            require_instance(value, SwingPoint, f"SwingMemory.{label}")
+            if value.kind is not kind:
+                raise KernelValueError(f"SwingMemory.{label} must be a {kind.value} point")
+        if self.key_level is not None:
+            require_instance(self.key_level, SwingPoint, "SwingMemory.key_level")
+
+
 @dataclass(frozen=True, slots=True)
 class DataTypePayloadBinding:
     """データ型識別子と実行時クラスの対応1件（D05 §4.2）。"""
@@ -382,7 +508,8 @@ class DataTypePayloadBinding:
 #: データ型識別子と、その型の値として配送される実行時クラスの対応（D05 §4.2）。
 #:
 #: `position_context@v1` / `account_context@v1` は入力専用で、payload の項目は D06 が定める。
-#: `declarations` は識別子と版だけを持つため、この表はここにしか置けない。
+#: `declarations` は識別子と版だけを持つため、この表はここにしか置けない。`swing_memory@v1` は
+#: 状態にだけ使う型で、ランタイムが宣言の初期値からこの型の値を作る（D05 §6.5、D36 §4.2）。
 PAYLOAD_BINDINGS: Final[tuple[DataTypePayloadBinding, ...]] = (
     DataTypePayloadBinding(datatypes.PRICE_V1, Price),
     DataTypePayloadBinding(datatypes.PRICE_OFFSET_V1, PriceOffset),
@@ -395,6 +522,7 @@ PAYLOAD_BINDINGS: Final[tuple[DataTypePayloadBinding, ...]] = (
     DataTypePayloadBinding(datatypes.ORDER_INTENT_V1, OrderIntent),
     DataTypePayloadBinding(datatypes.PROTECTION_LEVELS_V1, ProtectionLevels),
     DataTypePayloadBinding(datatypes.MANAGEMENT_ACTION_V1, SetTakeProfit),
+    DataTypePayloadBinding(datatypes.SWING_MEMORY_V1, SwingMemory),
 )
 
 #: 部品が返す型が、配送される型と異なるデータ型（D05 §4.2）。確認結果は段階3 で足した。
