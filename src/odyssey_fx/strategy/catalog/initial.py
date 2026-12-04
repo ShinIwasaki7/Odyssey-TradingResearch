@@ -35,6 +35,13 @@ v1 は検証戦略 A のために残す。
 まま宣言が通る）。**それらを実行時に動かす仕組みはランタイム側の後続の変更で入る**
 （D05 §6.7〜§6.12・§7.6・§7.7）。
 
+**D36 で足した登録**（D36 §4。契約の正本は D36 §4 の各節）。
+
+| 部品 | 版 | 役割 |
+|---|---|---|
+| `buffered_level` | v1 | 価格の水準を値幅（ATR）の何倍かだけ下（上）にずらす（ATR バッファ） |
+| `trailing_stop_with_exit` | v1 | 条件が崩れたら成行で手仕舞い、成り立つ間は損切りを追従 |
+
 **いずれの部品も NumPy を使わない**（D05 §4.1・§4.5 の末尾）。
 """
 
@@ -43,8 +50,8 @@ from __future__ import annotations
 from typing import Final
 
 from odyssey_fx.strategy.catalog.conditions import compare, logic, transition
-from odyssey_fx.strategy.catalog.exits import fixed_rr, trailing_stop
-from odyssey_fx.strategy.catalog.features import atr, ema, extreme
+from odyssey_fx.strategy.catalog.exits import fixed_rr, trailing_exit, trailing_stop
+from odyssey_fx.strategy.catalog.features import atr, buffered_level, ema, extreme
 from odyssey_fx.strategy.catalog.filters import condition_filter
 from odyssey_fx.strategy.catalog.orders import market
 from odyssey_fx.strategy.catalog.permissions import from_condition
@@ -54,7 +61,7 @@ from odyssey_fx.strategy.catalog.triggers import breakout
 
 __all__ = ["INITIAL_CATALOG"]
 
-#: 部品テーブル（段階2 の5部品 D05 §4.3 と、段階3 の登録 D05 §4.5〜§4.10・§9.2）。
+#: 部品テーブル（段階2 の5部品 D05 §4.3、段階3 の登録 D05 §4.5〜§4.10・§9.2、D36 の部品 D36 §4）。
 INITIAL_CATALOG: Final[ComponentRegistry] = build_registry(
     (
         # 段階2 の5部品（D05 §4.3）
@@ -81,5 +88,8 @@ INITIAL_CATALOG: Final[ComponentRegistry] = build_registry(
         breakout.REGISTRATION_V2,
         market.REGISTRATION_V2,
         level_stop.REGISTRATION_V2,
+        # D36 の部品（D36 §4.7・§4.8。実装 PR 3）
+        buffered_level.REGISTRATION,
+        trailing_exit.REGISTRATION,
     )
 )
