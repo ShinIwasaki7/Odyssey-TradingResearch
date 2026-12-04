@@ -6,6 +6,8 @@
    当てた検査を通り、6 通りすべてがコンパイルできる。履歴窓の最大は 4 時間足 180 本 = 30 日
    （日足 60 本の決まりの内側。D36 §5.1）。複雑さは D36 §8.1 の手計算（部品の種類 13・使用箇所 16・
    パラメータ 22・判断を出す使用箇所 8）と同じで、上限（30・36・33・18）の内側。
+   同じ配線の本物のカード（D36 §8）が登録された後も確かめられるように、既出の規則との重なりの
+   照合からは、この配線と同じ規則の登録済みの出どころだけを隠す（`_WithoutSameRule`）。
 2. **事前登録 → run**: 検査が作った事前登録の戦略の宣言（生成物のバイト列）を、人工の 1 分足
    （値動き A）から受け入れ・承認した MT5 経路の snapshot に対して、書式 v2 の単一実行の実験設定で
    `odyssey-fx experiment run` に通す（設定の読込 → コンパイル → 実行 → 記録）。記録の表
@@ -42,9 +44,16 @@ from tests.fixtures.strategy import pullback_path as pp
 from tests.fixtures.synthetic import market
 from tools.cards.sentences import describe_strategy
 from tools.ops.hypothesis_cards.card import parse_card
+from tools.ops.hypothesis_cards.frozen import thaw
 from tools.ops.hypothesis_cards.history import measure_history
+from tools.ops.hypothesis_cards.normalize import rule_digest
 from tools.ops.hypothesis_cards.repo import DirView
-from tools.ops.hypothesis_cards.screening import Screening, screen_card
+from tools.ops.hypothesis_cards.screening import (
+    CARD_DUPLICATE_RULE,
+    Screening,
+    known_rule_digests,
+    screen_card,
+)
 from tools.viewer import trade_charts as tc
 
 CALENDAR = market.calendar()
@@ -53,8 +62,37 @@ A = pp.PATH_A
 _S = ColumnValueKind.STRING
 
 
+@dataclass(frozen=True, slots=True)
+class _WithoutSameRule:
+    """本物のリポジトリから、この配線と同じ規則の登録済みの出どころ（戦略の宣言・カード）だけを
+    隠した時点。
+
+    人工のカードは本物のカード（D36 §8 の USDJPY の配線）と同じ部品・接続・通貨なので、本物が
+    登録される（実行器の事前登録で `configs/strategies/` と `research/hypotheses/taken/` に
+    入る）と、既出の規則との重なりの検査（`CARD_DUPLICATE_RULE`）で落ちる。この試験が確かめるのは配線の
+    カードが検査を通り格子が 6 通りになることなので、同じ規則の登録だけを隠す。ほかの既出の規則・
+    研究ポリシー・型板はそのまま読み、重なりの検査そのものも当てる。
+    """
+
+    base: DirView
+    hidden: frozenset[str]
+
+    def read(self, path: str) -> bytes | None:
+        return None if path in self.hidden else self.base.read(path)
+
+    def list(self, prefix: str) -> tuple[str, ...]:
+        return tuple(path for path in self.base.list(prefix) if path not in self.hidden)
+
+
+def _view() -> _WithoutSameRule:
+    base = DirView(REPO_ROOT)
+    own = rule_digest(thaw(parse_card(card_bytes(pp.card_data())).strategy))
+    same = known_rule_digests(base).digests.get(own, ())
+    return _WithoutSameRule(base, frozenset(same))
+
+
 def _screen() -> Screening:
-    return screen_card(DirView(REPO_ROOT), card_bytes(pp.card_data()))
+    return screen_card(_view(), card_bytes(pp.card_data()))
 
 
 # --- 1. カードの機械の検査（D36 §6 の 1、§8.1・§8.3） ------------------------------------------
@@ -65,6 +103,19 @@ def test_the_card_passes_the_check_with_the_six_trial_grid() -> None:
     assert result.passed, (result.reason, result.problems)
     assert result.verification is not None
     assert (result.verification.trial_count, result.verification.rejected_count) == (6, 0)
+
+
+def test_only_registered_copies_of_this_wiring_are_hidden() -> None:
+    """隠したのは同じ規則の登録だけで、本物のリポジトリのままなら重なりの検査がちょうどそれらを
+    挙げる（隠す前の結果。同じ規則の登録が無い時点なら、隠すものも無く検査を通る）。
+    """
+    hidden = _view().hidden
+    result = screen_card(DirView(REPO_ROOT), card_bytes(pp.card_data()))
+    if not hidden:
+        assert result.passed, (result.reason, result.problems)
+        return
+    assert result.reason == CARD_DUPLICATE_RULE
+    assert set(result.problems) == {f"既出の規則と同じ（{path}）" for path in hidden}
 
 
 def test_every_trial_keeps_the_history_window_within_60_daily_bars() -> None:
