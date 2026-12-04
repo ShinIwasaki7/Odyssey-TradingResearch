@@ -25,6 +25,7 @@ import pytest
 
 from odyssey_fx.common.errors import KernelValueError
 from odyssey_fx.common.money import Price
+from odyssey_fx.common.time import UtcTime
 from odyssey_fx.strategy.catalog.features import swing, swing_memory
 from odyssey_fx.strategy.catalog.initial import INITIAL_CATALOG
 from odyssey_fx.strategy.catalog.registry import ComponentRegistration, StatefulImplementation
@@ -36,6 +37,7 @@ from odyssey_fx.strategy.records.payloads import (
     SwingPoint,
     payload_type_for,
 )
+from odyssey_fx.strategy.runtime.requests import ResolvedInputs, ValueWindow
 from tests.fixtures.strategy.swing import (
     Step,
     bar_end,
@@ -581,3 +583,91 @@ def test_the_memory_type_rejects_a_sequence_that_does_not_alternate() -> None:
         SwingMemory(ready=True, last_bar_end=bar_end(4), points=(high, later_high))
     with pytest.raises(KernelValueError, match="not ready"):
         SwingMemory(ready=False, points=(high,))
+
+
+# --- 窓の読み方の失敗（D36 §14.2 の 4、ADR-0049 の不採用「評価の回数で足を数える」） ---------
+
+
+def _windows(t: int) -> tuple[ValueWindow, ValueWindow]:
+    inputs = inputs_at([price(v) for v in WAVE_HIGHS], [price(v) for v in WAVE_LOWS], t, 6)
+    (highs,) = inputs.by_name["highs"]
+    (lows,) = inputs.by_name["lows"]
+    assert isinstance(highs, ValueWindow)
+    assert isinstance(lows, ValueWindow)
+    return highs, lows
+
+
+def _evaluate_windows(highs: ValueWindow, lows: ValueWindow) -> object:
+    return swing.evaluate(
+        ResolvedInputs(by_name={"highs": (highs,), "lows": (lows,)}),
+        parameters(strength=1, window_bars=6),
+        SwingMemory(ready=False),
+    )
+
+
+def test_a_window_element_without_its_bar_interval_fails() -> None:
+    """足の区間を持たない要素があれば、位置で数えずに失敗させる。"""
+    highs, lows = _windows(5)
+    samples = list(highs.samples)
+    samples[2] = replace(samples[2], observation_interval=None)
+
+    with pytest.raises(KernelValueError, match="observation interval"):
+        _evaluate_windows(ValueWindow(samples=tuple(samples)), lows)
+
+
+def test_highs_and_lows_read_from_different_bars_fail() -> None:
+    """高値の窓と安値の窓が別の足を読んでいたら、失敗させる。"""
+    highs, _ = _windows(5)
+    _, later_lows = _windows(6)
+
+    with pytest.raises(KernelValueError, match="same bars"):
+        _evaluate_windows(highs, later_lows)
+
+
+def test_a_window_out_of_time_order_fails() -> None:
+    """窓の足が古い順に並んでいなければ、失敗させる。"""
+    highs, lows = _windows(5)
+
+    with pytest.raises(KernelValueError, match="time order"):
+        _evaluate_windows(
+            ValueWindow(samples=tuple(reversed(highs.samples))),
+            ValueWindow(samples=tuple(reversed(lows.samples))),
+        )
+
+
+# --- 実装 PR 2 が使う経路: 終値の極値と、足ごとの手順（D36 §4.2 の手順 4） --------------------
+
+
+def test_close_extremes_and_the_after_bar_step_follow_each_ingested_bar() -> None:
+    """終値を読むと点に終値の極値が付き、`after_bar` は取り込む足ごとに 1 回ずつ呼ばれる。
+
+    追いつき（新しい足 2 本）でも足ごとに呼ばれ、`after_bar` が置いた守っている押し安値は、
+    以後の足の取り込みで「その後」の終値の極値が延びる。
+    """
+    highs = [price(v) for v in WAVE_HIGHS]
+    lows = [price(v) for v in WAVE_LOWS]
+    closes = [price(v) for v in WAVE_HIGHS[:1] + WAVE_LOWS[1:]]
+    seen: list[UtcTime] = []
+
+    def after_bar(memory: SwingMemory, bar: swing_memory.SwingBar) -> SwingMemory:
+        seen.append(bar.end)
+        if memory.key_level is None and memory.last_low is not None:
+            return replace(memory, key_level=memory.last_low)
+        return memory
+
+    def bars_at(t: int) -> tuple[swing_memory.SwingBar, ...]:
+        return swing_memory.read_bars(
+            inputs_at(highs, lows, t, 6, closes=closes), window_bars=6, with_closes=True
+        )
+
+    first = swing_memory.advance(SwingMemory(ready=False), bars_at(5), 1, after_bar=after_bar)
+    assert seen == [bar_end(i) for i in (2, 3, 4, 5)]  # 窓 6 本のうち 2N+1 本目以降
+    later = swing_memory.advance(first, bars_at(7), 1, after_bar=after_bar)
+    assert seen[4:] == [bar_end(6), bar_end(7)]  # 追いつきで足ごとに 1 回
+
+    key_level = later.key_level
+    assert key_level is not None
+    key_index = next(i for i in range(20) if bar_end(i) == key_level.bar_end)
+    assert key_level.min_close_after == min(closes[key_index + 1 : 8])
+    assert key_level.max_close_after == max(closes[key_index + 1 : 8])
+    assert all(point.max_close_after is not None for point in later.points)

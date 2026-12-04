@@ -652,3 +652,14 @@ def test_an_unknown_field_or_a_wrong_type_is_still_rejected() -> None:
     assert _initial_state_errors(SWING_MEMORY_V1, {"ready": BoolValue(False), "x": IntValue(1)})
     assert _initial_state_errors(SWING_MEMORY_V1, {"ready": IntValue(0)})
     assert _initial_state_errors(CONDITION_STATE_V1, {"satisfied": BoolValue(False)}) == []
+
+
+def test_a_field_that_cannot_be_written_as_a_literal_is_rejected_when_declared() -> None:
+    """並び・時刻のように素の値で書けない項目は、既定値があっても宣言に書けば拒否する。
+
+    書けば検査を素通りし、run の開始で内容型を作るときに落ちる（設計適合レビューの指摘）。
+    """
+    for field, value in (("points", IntValue(1)), ("last_bar_end", StrValue("x"))):
+        errors = _initial_state_errors(SWING_MEMORY_V1, {"ready": BoolValue(False), field: value})
+        assert errors, field
+        assert "cannot be written as a literal" in errors[0]

@@ -30,17 +30,18 @@ v1 は検証戦略 A のために残す。
 | `breakout_trigger` | v2 | 水準突破の検出（水準を1本ぶん待つ） |
 | `market_order_intent` / `level_stop_loss` | v2 | 確認結果の配送で起動する版 |
 
-**D36 で足した登録**（D36 §4・§9。上位足の向きへの押し目買い・戻り売りの部品）。実装 PR ごと
-に足す。
-
-| 部品 | 版 | 役割 |
-|---|---|---|
-| `swing_points` | v1 | 覚えた直近の確定した山と谷（状態を持つ。ADR-0049） |
-
 段階3 の部品を載せたのは、コンパイラが後続確認・待機・遡りなどの能力検査を外し、段階3 の
 新しい検査（D05 §5.6 の検査 a〜h）を備えた変更と同時である（部品が先に載ると、検査の無い
 まま宣言が通る）。**それらを実行時に動かす仕組みはランタイム側の後続の変更で入る**
 （D05 §6.7〜§6.12・§7.6・§7.7）。
+
+**D36 で足した登録**（D36 §4。契約の正本は D36 §4 の各節）。
+
+| 部品 | 版 | 役割 |
+|---|---|---|
+| `buffered_level` | v1 | 価格の水準を値幅（ATR）の何倍かだけ下（上）にずらす（ATR バッファ） |
+| `trailing_stop_with_exit` | v1 | 条件が崩れたら成行で手仕舞い、成り立つ間は損切りを追従 |
+| `swing_points` | v1 | 覚えた直近の確定した山と谷（状態を持つ。ADR-0049） |
 
 **いずれの部品も NumPy を使わない**（D05 §4.1・§4.5 の末尾）。
 """
@@ -50,8 +51,8 @@ from __future__ import annotations
 from typing import Final
 
 from odyssey_fx.strategy.catalog.conditions import compare, logic, transition
-from odyssey_fx.strategy.catalog.exits import fixed_rr, trailing_stop
-from odyssey_fx.strategy.catalog.features import atr, ema, extreme, swing
+from odyssey_fx.strategy.catalog.exits import fixed_rr, trailing_exit, trailing_stop
+from odyssey_fx.strategy.catalog.features import atr, buffered_level, ema, extreme, swing
 from odyssey_fx.strategy.catalog.filters import condition_filter
 from odyssey_fx.strategy.catalog.orders import market
 from odyssey_fx.strategy.catalog.permissions import from_condition
@@ -61,7 +62,7 @@ from odyssey_fx.strategy.catalog.triggers import breakout
 
 __all__ = ["INITIAL_CATALOG"]
 
-#: 部品テーブル（段階2 の5部品 D05 §4.3、段階3 の登録 D05 §4.5〜§4.10・§9.2、D36 の登録 D36 §4）。
+#: 部品テーブル（段階2 の5部品 D05 §4.3、段階3 の登録 D05 §4.5〜§4.10・§9.2、D36 の部品 D36 §4）。
 INITIAL_CATALOG: Final[ComponentRegistry] = build_registry(
     (
         # 段階2 の5部品（D05 §4.3）
@@ -88,7 +89,10 @@ INITIAL_CATALOG: Final[ComponentRegistry] = build_registry(
         breakout.REGISTRATION_V2,
         market.REGISTRATION_V2,
         level_stop.REGISTRATION_V2,
-        # D36 の部品（D36 §4。実装 PR 1）
+        # D36 の部品（D36 §4.7・§4.8。実装 PR 3）
+        buffered_level.REGISTRATION,
+        trailing_exit.REGISTRATION,
+        # D36 の部品（D36 §4.4。実装 PR 1）
         swing.REGISTRATION,
     )
 )

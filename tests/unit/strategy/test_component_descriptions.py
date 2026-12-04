@@ -1,6 +1,6 @@
 """部品の日本語の説明（D30 §4.2・§9 の試験 R2・D1、D30-3 (c)・D30-9 (a) の決定）。
 
-- R2: カタログの全登録（説明を足した時点の 21 件と、その後に足した部品）に説明があり、
+- R2: カタログの全登録（説明を足した時点の 21 件と、その後に足した登録）に説明があり、
   差し込みと説明の名前が契約の入力・出力・パラメータと一致する。
 - D1: 説明を足す前と後で、全登録の契約の指紋が同じ。既存の戦略ファイルの戦略定義のハッシュも
   同じ。説明だけが違う 2 つの契約の指紋が同じ。
@@ -8,9 +8,8 @@
   拒否する。
 
 D1 の固定値は、説明を足す前の main（834e93a）で計算した値である。説明は指紋に入らないので、
-説明を書き足しても直しても、この値は変わってはならない。説明を足した後に足した部品
-（D36 の部品など）には「足す前」の指紋が無いので、説明を外しても指紋が変わらないことだけを
-確かめる。
+説明を書き足しても直しても、この値は変わってはならない。説明を足した後に増えた登録
+（`ADDED_AFTER_DESCRIPTIONS`）には「足す前」が無いので、説明が指紋に入らないことだけを確かめる。
 """
 
 from __future__ import annotations
@@ -65,6 +64,17 @@ CONTRACT_DIGESTS_BEFORE_DESCRIPTIONS: dict[tuple[str, int], str] = {
     ("trailing_stop", 1): "630afcacc5bfe66795fd189604d924f1e06f51e41d31c78a6874a366632b127c",
 }
 
+#: 説明を足した後に足した登録（部品を足す PR が説明と一緒に足す）。
+ADDED_AFTER_DESCRIPTIONS: frozenset[tuple[str, int]] = frozenset(
+    {
+        # D36 の実装 PR 3（ATR バッファと、条件で手仕舞いするトレーリングストップ）
+        ("buffered_level", 1),
+        ("trailing_stop_with_exit", 1),
+        # D36 の実装 PR 1（スイングハイ・スイングロー）
+        ("swing_points", 1),
+    }
+)
+
 #: 説明を足す前（main 834e93a）の、既存の戦略ファイルの戦略定義のハッシュ（D30 §9 の D1）。
 STRATEGY_DIGESTS_BEFORE_DESCRIPTIONS: dict[str, str] = {
     "c_a20261125_channel_trail_long_gbpjpy_v1.yaml": (
@@ -92,10 +102,6 @@ STRATEGY_DIGESTS_BEFORE_DESCRIPTIONS: dict[str, str] = {
 }
 
 
-#: 説明を足した後に足した登録（D36 §4。実装 PR ごとに足す）。最初から説明を持って登録される。
-ADDED_AFTER_DESCRIPTIONS: frozenset[tuple[str, int]] = frozenset({("swing_points", 1)})
-
-
 def _keys() -> list[ContractKey]:
     return sorted(INITIAL_CATALOG.registrations, key=lambda key: (key.component_id, key.version))
 
@@ -111,11 +117,14 @@ def _description(contract: ComponentContract) -> ComponentDescription:
 # --- R2: 全登録に説明がある ---------------------------------------------------------
 
 
-def test_the_catalog_has_the_described_registrations() -> None:
+def test_the_catalog_holds_the_pinned_and_the_added_registrations() -> None:
     """件数が変わったら、この試験と D1 の固定値を見直す（部品を足す PR が説明も書く）。
 
-    説明を足した時点の 21 件に、その後に足した登録（D36）を加えた件数である。
+    説明を足した時点の 21 件は D1 の固定値で、その後に足した登録は `ADDED_AFTER_DESCRIPTIONS`
+    で数える（21 件 + D36 の 3 件 = 24 件）。
     """
+    assert len(CONTRACT_DIGESTS_BEFORE_DESCRIPTIONS) == 21
+    assert not ADDED_AFTER_DESCRIPTIONS & set(CONTRACT_DIGESTS_BEFORE_DESCRIPTIONS)
     assert len(INITIAL_CATALOG.registrations) == 21 + len(ADDED_AFTER_DESCRIPTIONS)
     assert {(key.component_id, key.version) for key in _keys()} == (
         set(CONTRACT_DIGESTS_BEFORE_DESCRIPTIONS) | ADDED_AFTER_DESCRIPTIONS
@@ -147,13 +156,18 @@ def test_every_registration_has_a_description(key: ContractKey) -> None:
 
 @pytest.mark.parametrize("key", _keys(), ids=str)
 def test_contract_digests_are_unchanged_by_descriptions(key: ContractKey) -> None:
-    """D1: 説明を足した後も、全登録の契約の指紋が足す前と同じ（D30-9 (a)）。"""
+    """D1: 説明を足した後も、全登録の契約の指紋が足す前と同じ（D30-9 (a)）。
+
+    後から足した登録には「足す前」が無いので、説明を外しても指紋が同じことだけを確かめる。
+    """
     contract = INITIAL_CATALOG.registrations[key].contract
-    without = contract_digest(replace(contract, description=None)).hex
-    assert contract_digest(contract).hex == without
-    if (key.component_id, key.version) in ADDED_AFTER_DESCRIPTIONS:
+    without_description = contract_digest(replace(contract, description=None)).hex
+    assert contract_digest(contract).hex == without_description
+    expected = CONTRACT_DIGESTS_BEFORE_DESCRIPTIONS.get((key.component_id, key.version))
+    if expected is None:
+        assert (key.component_id, key.version) in ADDED_AFTER_DESCRIPTIONS
         return
-    assert without == CONTRACT_DIGESTS_BEFORE_DESCRIPTIONS[(key.component_id, key.version)]
+    assert without_description == expected
 
 
 def test_contracts_that_differ_only_in_description_share_a_digest() -> None:

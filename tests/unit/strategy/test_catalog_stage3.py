@@ -26,8 +26,8 @@ from odyssey_fx.common.ids import OpportunityId, OutputId, PositionId
 from odyssey_fx.common.money import Price, PriceOffset
 from odyssey_fx.common.time import Interval, UtcTime
 from odyssey_fx.strategy.catalog.conditions import compare, logic, transition
-from odyssey_fx.strategy.catalog.exits import trailing_stop
-from odyssey_fx.strategy.catalog.features import atr, ema, swing
+from odyssey_fx.strategy.catalog.exits import trailing_exit, trailing_stop
+from odyssey_fx.strategy.catalog.features import atr, buffered_level, ema, swing
 from odyssey_fx.strategy.catalog.filters import condition_filter
 from odyssey_fx.strategy.catalog.initial import INITIAL_CATALOG
 from odyssey_fx.strategy.catalog.orders import market
@@ -574,21 +574,25 @@ STAGE3_REGISTRATIONS = (
     level_stop.REGISTRATION_V2,
 )
 
-#: D36 で足した登録（D36 §4・§9。実装 PR ごとに足す）。
-D36_REGISTRATIONS = (swing.REGISTRATION,)
+
+#: D36 で足した登録（D36 §4。計算規則の試験は `test_catalog_d36_exits.py` と
+#: `test_swing_points.py`）。
+D36_REGISTRATIONS = (
+    buffered_level.REGISTRATION,
+    trailing_exit.REGISTRATION,
+    swing.REGISTRATION,
+)
 
 
 def test_the_catalog_holds_stage_2_and_stage_3_in_one_table() -> None:
-    """D05 §4.1: 同じ鍵が2度現れない。段階3 は新しい部品10件と v2 の契約6件。
-
-    D36 の部品（`swing_points` など。D36 §4）も同じ表に載る。
-    """
+    """D05 §4.1: 同じ鍵が2度現れない。段階3 は新しい部品10件と v2 の契約6件。D36 の登録も同じ表。"""
     assert sorted(str(key) for key in INITIAL_CATALOG.registrations) == [
         "all_conditions@v1",
         "any_condition@v1",
         "atr@v1",
         "breakout_trigger@v1",
         "breakout_trigger@v2",
+        "buffered_level@v1",
         "condition_filter@v1",
         "condition_transition@v1",
         "constant_condition@v1",
@@ -606,6 +610,7 @@ def test_the_catalog_holds_stage_2_and_stage_3_in_one_table() -> None:
         "price_compare@v2",
         "swing_points@v1",
         "trailing_stop@v1",
+        "trailing_stop_with_exit@v1",
     ]
 
 
@@ -613,8 +618,8 @@ def test_every_stage_3_registration_is_in_the_catalog() -> None:
     """段階3 の登録は、コンパイラが新しい検査を備えた変更で部品テーブルに載せた（D05 §5.6）。"""
     for registration in (*STAGE3_REGISTRATIONS, *D36_REGISTRATIONS):
         assert INITIAL_CATALOG.get(registration.key) is registration
-    assert len(INITIAL_CATALOG.registrations) == (
-        5 + len(STAGE3_REGISTRATIONS) + len(D36_REGISTRATIONS)
+    assert len(INITIAL_CATALOG.registrations) == 5 + len(STAGE3_REGISTRATIONS) + len(
+        D36_REGISTRATIONS
     )
 
 

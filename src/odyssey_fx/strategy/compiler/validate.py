@@ -1168,7 +1168,8 @@ def _check_state_initializer(instance_id: str, contract: ComponentContract) -> l
     **内容型が既定値を持つ項目は省いてよい**（D04 §9.1 v1.18。2026-12-04 の人間の決定
     「検査を少し緩める」、D36 §4.2）。既定値は `records` の型の定義に1つだけあり、部品の
     実装には無いので、同じ宣言から同じ初期状態になる性質は保たれる。既定値の無い項目は
-    今までどおり必ず宣言し、内容型に無い項目の宣言は拒否する。
+    今までどおり必ず宣言し、内容型に無い項目の宣言は拒否する。素の値で書けない型の項目
+    （並び・時刻など）を宣言に書いた場合も拒否する（内容型を作れず run の開始で落ちるため）。
     """
     state_spec = contract.state_spec
     if state_spec is None:
@@ -1211,7 +1212,21 @@ def _check_state_initializer(instance_id: str, contract: ComponentContract) -> l
     for name, value_type in expected.items():
         if name not in values:
             continue
-        if value_type is not None and not isinstance(values[name], value_type):
+        if value_type is None:
+            # 素の値（真偽値・整数・小数・文字列）で書けない項目（並び・時刻・点など）は、
+            # 宣言に書いても内容型を作れない。省いて既定値に任せるほかない（D04 §9.1 v1.18）。
+            errors.append(
+                _error(
+                    "#6b",
+                    CompileRejection.OUTPUT_SPEC_INVALID,
+                    instance_id,
+                    field_path,
+                    f"the initial state field {name!r} cannot be written as a literal;"
+                    " leave it out so that it takes its default",
+                )
+            )
+            continue
+        if not isinstance(values[name], value_type):
             errors.append(
                 _error(
                     "#6b",

@@ -292,6 +292,79 @@ def test_a_component_outside_the_catalog_ends_with_exit_code_1(tmp_path: Path) -
     assert f"{MISSING_MARK} stop_level〕" in page
 
 
+def _trailing_exit_card() -> dict[str, Any]:
+    """出口を D36 の ATR バッファと条件で手仕舞いするトレーリングストップにした人工のカード。"""
+    data = card_data()
+    h1 = "GBPUSD/1h/bid"
+    bar = [{"name": "h1", "when": "bar_close", "series": h1}]
+    components = [
+        item for item in data["strategy"]["components"] if item["instance_id"] != "take_profit"
+    ]
+    components.extend(
+        [
+            {
+                "instance_id": "h1_atr",
+                "component": "atr",
+                "component_version": 1,
+                "inputs": {
+                    "highs": [f"market:{h1}:HIGH"],
+                    "lows": [f"market:{h1}:LOW"],
+                    "closes": [f"market:{h1}:CLOSE"],
+                },
+                "parameters": {
+                    "period": {"type": "INT", "value": 14},
+                    "window_bars": {"type": "INT", "value": 56},
+                },
+                "triggers": copy.deepcopy(bar),
+            },
+            {
+                "instance_id": "trail_level",
+                "component": "buffered_level",
+                "component_version": 1,
+                "inputs": {"level": ["output:stop_level.level"], "offset": ["output:h1_atr.value"]},
+                "parameters": {
+                    "multiplier": {"type": "FLOAT", "value": 1.0},
+                    "side": {"type": "STR", "value": "BELOW"},
+                },
+                "triggers": copy.deepcopy(bar),
+            },
+            {
+                "instance_id": "still_up",
+                "component": "price_compare",
+                "component_version": 1,
+                "inputs": {"left": ["output:fast_ema.value"], "right": ["output:slow_ema.value"]},
+                "parameters": {"operator": {"type": "STR", "value": "GT"}},
+                "triggers": copy.deepcopy(bar),
+            },
+            {
+                "instance_id": "exit",
+                "component": "trailing_stop_with_exit",
+                "component_version": 1,
+                "inputs": {
+                    "position": ["runtime:POSITION"],
+                    "level": ["output:trail_level.level"],
+                    "hold": ["output:still_up.condition"],
+                },
+                "triggers": copy.deepcopy(bar),
+            },
+        ]
+    )
+    data["strategy"]["components"] = components
+    data["strategy"]["roles"]["exit"] = "exit.action"
+    data["grid"]["axes"] = [data["grid"]["axes"][0]]
+    return data
+
+
+def test_the_d36_exit_parts_read_back_without_missing_descriptions() -> None:
+    """D36 §7 の 7・仮置き 17: ATR バッファと条件で手仕舞いするトレーリングストップの読み戻し。"""
+    text = describe_strategy(_strategy(_trailing_exit_card()))
+    assert text.problems == ()
+    exit_text = " ".join(line.text for line in text.conditions.exit)
+    assert MISSING_MARK not in exit_text
+    assert "が成り立たなくなったら" in exit_text
+    assert "BELOW（下）" in exit_text
+
+
 # --- R4: rule の数の対応（D30 §4.4） ---------------------------------------------------------
 
 
