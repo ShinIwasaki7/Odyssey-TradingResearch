@@ -10,6 +10,8 @@
 D1 の固定値は、説明を足す前の main（834e93a）で計算した値である。説明は指紋に入らないので、
 説明を書き足しても直しても、この値は変わってはならない。説明を足した後に増えた登録
 （`ADDED_AFTER_DESCRIPTIONS`）には「足す前」が無いので、説明が指紋に入らないことだけを確かめる。
+戦略ファイルも同じで、説明を足した後に登録された戦略ファイル（実行器の事前登録など）には「足す前」
+が無いので固定値の対象にしない。固定値の表にあるファイルがすべて在り、ハッシュが同じことを確かめる。
 """
 
 from __future__ import annotations
@@ -194,14 +196,20 @@ def _strategy_files() -> list[Path]:
     return sorted((CONFIGS / "strategies").glob("*.yaml"))
 
 
-def test_every_strategy_file_has_a_pinned_digest() -> None:
-    """戦略ファイルを足したら、D1 の固定値にも足す（漏れたファイルを黙って通さない）。"""
-    assert {path.name for path in _strategy_files()} == set(STRATEGY_DIGESTS_BEFORE_DESCRIPTIONS)
+def test_every_pinned_strategy_file_still_exists() -> None:
+    """説明を足す前から在った戦略ファイルは、すべて今も在る（固定値の対象を黙って減らさない）。
+
+    説明を足した後に登録された戦略ファイル（実行器の事前登録など）には「足す前」が無いので、
+    固定値の表には足さない（`ADDED_AFTER_DESCRIPTIONS` と同じ扱い）。
+    """
+    names = {path.name for path in _strategy_files()}
+    assert set(STRATEGY_DIGESTS_BEFORE_DESCRIPTIONS) <= names
 
 
-@pytest.mark.parametrize("path", _strategy_files(), ids=lambda path: path.name)
-def test_strategy_digests_are_unchanged_by_descriptions(path: Path) -> None:
-    """D1: 既存の戦略ファイルの戦略定義のハッシュが、説明を足す前と同じ。"""
+@pytest.mark.parametrize("name", sorted(STRATEGY_DIGESTS_BEFORE_DESCRIPTIONS))
+def test_strategy_digests_are_unchanged_by_descriptions(name: str) -> None:
+    """D1: 説明を足す前から在った戦略ファイルの戦略定義のハッシュが、説明を足す前と同じ。"""
+    path = CONFIGS / "strategies" / name
     timeframes = dict(load_timeframes(CONFIGS / "calendars/timeframes_v1.yaml"))
     definition = load_strategy_file(path, INITIAL_CATALOG, timeframes)
     assert strategy_digest(definition).hex == STRATEGY_DIGESTS_BEFORE_DESCRIPTIONS[path.name]
