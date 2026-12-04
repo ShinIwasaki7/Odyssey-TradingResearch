@@ -27,7 +27,7 @@ from odyssey_fx.common.money import Price, PriceOffset
 from odyssey_fx.common.time import Interval, UtcTime
 from odyssey_fx.strategy.catalog.conditions import compare, logic, transition
 from odyssey_fx.strategy.catalog.exits import trailing_stop
-from odyssey_fx.strategy.catalog.features import atr, ema
+from odyssey_fx.strategy.catalog.features import atr, ema, swing
 from odyssey_fx.strategy.catalog.filters import condition_filter
 from odyssey_fx.strategy.catalog.initial import INITIAL_CATALOG
 from odyssey_fx.strategy.catalog.orders import market
@@ -574,9 +574,15 @@ STAGE3_REGISTRATIONS = (
     level_stop.REGISTRATION_V2,
 )
 
+#: D36 で足した登録（D36 §4・§9。実装 PR ごとに足す）。
+D36_REGISTRATIONS = (swing.REGISTRATION,)
+
 
 def test_the_catalog_holds_stage_2_and_stage_3_in_one_table() -> None:
-    """D05 §4.1: 同じ鍵が2度現れない。段階3 は新しい部品10件と v2 の契約6件。"""
+    """D05 §4.1: 同じ鍵が2度現れない。段階3 は新しい部品10件と v2 の契約6件。
+
+    D36 の部品（`swing_points` など。D36 §4）も同じ表に載る。
+    """
     assert sorted(str(key) for key in INITIAL_CATALOG.registrations) == [
         "all_conditions@v1",
         "any_condition@v1",
@@ -598,15 +604,18 @@ def test_the_catalog_holds_stage_2_and_stage_3_in_one_table() -> None:
         "permission_from_condition@v2",
         "price_compare@v1",
         "price_compare@v2",
+        "swing_points@v1",
         "trailing_stop@v1",
     ]
 
 
 def test_every_stage_3_registration_is_in_the_catalog() -> None:
     """段階3 の登録は、コンパイラが新しい検査を備えた変更で部品テーブルに載せた（D05 §5.6）。"""
-    for registration in STAGE3_REGISTRATIONS:
+    for registration in (*STAGE3_REGISTRATIONS, *D36_REGISTRATIONS):
         assert INITIAL_CATALOG.get(registration.key) is registration
-    assert len(INITIAL_CATALOG.registrations) == 5 + len(STAGE3_REGISTRATIONS)
+    assert len(INITIAL_CATALOG.registrations) == (
+        5 + len(STAGE3_REGISTRATIONS) + len(D36_REGISTRATIONS)
+    )
 
 
 def test_a_parameter_constraint_must_read_declared_parameters() -> None:

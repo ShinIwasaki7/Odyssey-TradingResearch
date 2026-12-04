@@ -22,6 +22,7 @@ from typing import Protocol, runtime_checkable
 
 from odyssey_fx.common.errors import KernelValueError
 from odyssey_fx.common.money import Price
+from odyssey_fx.common.time import Interval
 from odyssey_fx.strategy.declarations.specs import (
     BoolValue,
     IntValue,
@@ -50,15 +51,25 @@ __all__ = [
     "price_window",
     "single_payload",
     "str_parameter",
+    "window_intervals",
 ]
 
 
 @runtime_checkable
 class ValueSampleView(Protocol):
-    """繰り返し参照する値の1件（`runtime.requests.ValueSample` が満たす）。"""
+    """繰り返し参照する値の1件（`runtime.requests.ValueSample` が満たす）。
+
+    `observation_interval` は、その値が観測した足の区間（市場データなら射影元の足の区間、
+    出力参照なら上流の `Observation` の区間。D05 §6.7）。山と谷を覚える部品が窓の各足を
+    区間の終わりの時刻で見分けるために読む（D36 の仮置き 20、ADR-0049 第4項）。読む口を
+    足しただけで、値はランタイムが既に持っている。
+    """
 
     @property
     def payload(self) -> object: ...
+
+    @property
+    def observation_interval(self) -> Interval | None: ...
 
 
 @runtime_checkable
@@ -180,6 +191,31 @@ def price_window(inputs: ResolvedInputsView, name: str) -> tuple[Price, ...]:
     if not prices:
         raise KernelValueError(f"input {name!r} must not be an empty history window")
     return tuple(prices)
+
+
+def window_intervals(inputs: ResolvedInputsView, name: str) -> tuple[Interval, ...]:
+    """履歴窓で読む入力の各要素が観測した足の区間を、古い順に取り出す（D36 の仮置き 20）。
+
+    区間を持たない要素（対象区間を持たない評価の出力。D05 §6.7）が混じっていたら、足を
+    見分けられないので失敗させる。黙って位置で数えない（ADR-0049 の不採用「評価の回数で
+    足を数える」と同じ理由）。
+    """
+    element = _single(inputs, name)
+    samples = getattr(element, "samples", None)
+    if samples is None:
+        raise KernelValueError(f"input {name!r} does not carry a history window: {element!r}")
+    intervals: list[Interval] = []
+    for index, sample in enumerate(samples):
+        interval = getattr(sample, "observation_interval", None)
+        if not isinstance(interval, Interval):
+            raise KernelValueError(
+                f"input {name!r} sample {index} must carry its observation interval,"
+                f" got {interval!r}"
+            )
+        intervals.append(interval)
+    if not intervals:
+        raise KernelValueError(f"input {name!r} must not be an empty history window")
+    return tuple(intervals)
 
 
 def condition_payload(inputs: ResolvedInputsView, name: str) -> ConditionState:
