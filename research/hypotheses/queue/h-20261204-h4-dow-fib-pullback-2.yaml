@@ -1,0 +1,293 @@
+schema_version: 2
+id: "h-20261204-h4-dow-fib-pullback-2"
+mouth: "human"
+created_at: "2026-12-04T15:29:38Z"
+title: "h4-dow-fib-pullback-2"
+symbol: "EURJPY"
+rule: >-
+  四時間足のダウ理論の上昇（左右 3 本で決めた直近の 2 つの山と 2 つの谷がどちらも切り上がり、
+  押し安値を終値で割っていない。run の始めに過去 180 本の足から山と谷を作り直し、その後は足をまたいで覚える）
+  のときだけ買う。一時間足の直近の上昇の波（左右 3 本で決めた谷から山。過去 240 本の足から作り直す）を
+  0.382 と 0.618 の比率で戻した帯の中（浅い線以下かつ深い線以上）に、十五分足の直近の確定した山
+  （左右 2 本。過去 96 本の足から作り直す）があり、十五分足の終値がその山を上抜けたら、成行で買う。
+  波の山の後の終値が起点の谷を下回ったか、山の後の高値が山を上回ったら、その波では買わない。
+  最初のストップロスは、一時間足の波の山の足を含めたその後の最安値から、一時間足の ATR（期間 14、
+  直近 56 本から計算）の 1.0 倍だけ下に置く。利確は置かない。建玉がある間、一時間足が確定するたびに、
+  一時間足の直近の確定した谷（左右 2 本。過去 240 本の足から作り直す）から ATR の 1.0 倍だけ下まで、
+  ストップロスを上向きにだけ引き上げる。四時間足が上昇でなくなったら新しくは買わないが、持っている買いは、
+  四時間足が最後に上昇だったときの押し安値を四時間足の終値が下回ったときだけ成行で全数量決済する。
+  同時に持つ取引機会は 1 つ。四時間足の左右の本数は 3 と 2、一時間足の波の左右の本数は 3 と 2 と 5 を試す。
+strategy:
+  entry_policy:
+    kind: "IMMEDIATE"
+  opportunity_validity:
+    bindings: []
+  components:
+    - instance_id: "h4_trend"
+      component: "dow_trend"
+      component_version: 1
+      inputs:
+        highs: ["market:EURJPY/4h_ny17/bid:HIGH"]
+        lows: ["market:EURJPY/4h_ny17/bid:LOW"]
+        closes: ["market:EURJPY/4h_ny17/bid:CLOSE"]
+      parameters:
+        direction:
+          type: "STR"
+          value: "UP"
+        strength:
+          type: "INT"
+          value: 3
+        window_bars:
+          type: "INT"
+          value: 180
+      triggers:
+        - name: "h4"
+          when: "bar_close"
+          series: "EURJPY/4h_ny17/bid"
+    - instance_id: "h1_wave"
+      component: "fib_retracement"
+      component_version: 1
+      inputs:
+        highs: ["market:EURJPY/1h/bid:HIGH"]
+        lows: ["market:EURJPY/1h/bid:LOW"]
+        closes: ["market:EURJPY/1h/bid:CLOSE"]
+      parameters:
+        direction:
+          type: "STR"
+          value: "UP"
+        strength:
+          type: "INT"
+          value: 3
+        window_bars:
+          type: "INT"
+          value: 240
+        shallow_ratio:
+          type: "FLOAT"
+          value: 0.382
+        deep_ratio:
+          type: "FLOAT"
+          value: 0.618
+      triggers:
+        - name: "h1"
+          when: "bar_close"
+          series: "EURJPY/1h/bid"
+    - instance_id: "h1_atr"
+      component: "atr"
+      component_version: 1
+      inputs:
+        highs: ["market:EURJPY/1h/bid:HIGH"]
+        lows: ["market:EURJPY/1h/bid:LOW"]
+        closes: ["market:EURJPY/1h/bid:CLOSE"]
+      parameters:
+        period:
+          type: "INT"
+          value: 14
+        window_bars:
+          type: "INT"
+          value: 56
+      triggers:
+        - name: "h1"
+          when: "bar_close"
+          series: "EURJPY/1h/bid"
+    - instance_id: "initial_stop_level"
+      component: "buffered_level"
+      component_version: 1
+      inputs:
+        level: ["output:h1_wave.pullback_extreme"]
+        offset: ["output:h1_atr.value"]
+      parameters:
+        multiplier:
+          type: "FLOAT"
+          value: 1.0
+        side:
+          type: "STR"
+          value: "BELOW"
+      triggers:
+        - name: "h1"
+          when: "bar_close"
+          series: "EURJPY/1h/bid"
+    - instance_id: "m15_swing"
+      component: "swing_points"
+      component_version: 1
+      inputs:
+        highs: ["market:EURJPY/15m/bid:HIGH"]
+        lows: ["market:EURJPY/15m/bid:LOW"]
+      parameters:
+        strength:
+          type: "INT"
+          value: 2
+        window_bars:
+          type: "INT"
+          value: 96
+      triggers:
+        - name: "m15"
+          when: "bar_close"
+          series: "EURJPY/15m/bid"
+    - instance_id: "band_upper"
+      component: "price_compare"
+      component_version: 1
+      inputs:
+        left: ["output:m15_swing.last_high"]
+        right: ["output:h1_wave.shallow_level"]
+      parameters:
+        operator:
+          type: "STR"
+          value: "LE"
+      triggers:
+        - name: "m15"
+          when: "bar_close"
+          series: "EURJPY/15m/bid"
+    - instance_id: "band_lower"
+      component: "price_compare"
+      component_version: 1
+      inputs:
+        left: ["output:m15_swing.last_high"]
+        right: ["output:h1_wave.deep_level"]
+      parameters:
+        operator:
+          type: "STR"
+          value: "GE"
+      triggers:
+        - name: "m15"
+          when: "bar_close"
+          series: "EURJPY/15m/bid"
+    - instance_id: "long_ok"
+      component: "all_conditions"
+      component_version: 1
+      inputs:
+        conditions:
+          - "output:h4_trend.condition"
+          - "output:h1_wave.valid"
+          - "output:band_upper.condition"
+          - "output:band_lower.condition"
+      triggers:
+        - name: "m15"
+          when: "bar_close"
+          series: "EURJPY/15m/bid"
+    - instance_id: "no_short"
+      component: "constant_condition"
+      component_version: 1
+      parameters:
+        value:
+          type: "BOOL"
+          value: false
+      triggers:
+        - name: "m15"
+          when: "bar_close"
+          series: "EURJPY/15m/bid"
+    - instance_id: "market_state"
+      component: "permission_from_condition"
+      component_version: 1
+      inputs:
+        long_allowed: ["output:long_ok.condition"]
+        short_allowed: ["output:no_short.condition"]
+      triggers:
+        - name: "m15"
+          when: "bar_close"
+          series: "EURJPY/15m/bid"
+    - instance_id: "entry_trigger"
+      component: "breakout_trigger"
+      component_version: 1
+      inputs:
+        price: ["market:EURJPY/15m/bid:CLOSE"]
+        level: ["output:m15_swing.last_high"]
+      parameters:
+        direction:
+          type: "STR"
+          value: "LONG"
+      triggers:
+        - name: "m15"
+          when: "bar_close"
+          series: "EURJPY/15m/bid"
+    - instance_id: "entry_order"
+      component: "market_order_intent"
+      component_version: 1
+      inputs:
+        opportunity: ["output:entry_trigger.opportunity"]
+      triggers:
+        - name: "opp"
+          when: "input_event"
+          input_name: "opportunity"
+    - instance_id: "initial_stop"
+      component: "level_stop_loss"
+      component_version: 1
+      inputs:
+        opportunity: ["output:entry_trigger.opportunity"]
+        level: ["output:initial_stop_level.level"]
+      triggers:
+        - name: "opp"
+          when: "input_event"
+          input_name: "opportunity"
+    - instance_id: "h1_swing"
+      component: "swing_points"
+      component_version: 1
+      inputs:
+        highs: ["market:EURJPY/1h/bid:HIGH"]
+        lows: ["market:EURJPY/1h/bid:LOW"]
+      parameters:
+        strength:
+          type: "INT"
+          value: 2
+        window_bars:
+          type: "INT"
+          value: 240
+      triggers:
+        - name: "h1"
+          when: "bar_close"
+          series: "EURJPY/1h/bid"
+    - instance_id: "trail_level"
+      component: "buffered_level"
+      component_version: 1
+      inputs:
+        level: ["output:h1_swing.last_low"]
+        offset: ["output:h1_atr.value"]
+      parameters:
+        multiplier:
+          type: "FLOAT"
+          value: 1.0
+        side:
+          type: "STR"
+          value: "BELOW"
+      triggers:
+        - name: "h1"
+          when: "bar_close"
+          series: "EURJPY/1h/bid"
+    - instance_id: "exit"
+      component: "trailing_stop_with_exit"
+      component_version: 1
+      inputs:
+        position: ["runtime:POSITION"]
+        level: ["output:trail_level.level"]
+        hold: ["output:h4_trend.key_level_intact"]
+      triggers:
+        - name: "h1"
+          when: "bar_close"
+          series: "EURJPY/1h/bid"
+  roles:
+    market_state: "market_state.permission"
+    trigger: "entry_trigger.opportunity"
+    order: "entry_order.intent"
+    protection: "initial_stop.protection"
+    exit: "exit.action"
+  opportunity_concurrency:
+    max_active: 1
+    on_new_trigger: "KEEP_EXISTING"
+    on_order_accepted: "KEEP_OTHERS"
+grid:
+  axes:
+    - instance: "h4_trend"
+      parameter: "strength"
+      values: [3, 2]
+    - instance: "h1_wave"
+      parameter: "strength"
+      values: [3, 2, 5]
+prediction: >-
+  四時間足の上昇の中で一時間足の押しが帯の中で止まり、十五分足が戻り高値を上抜けて押しの終わりを示した所で買えば、
+  上昇の続きを取れる。損切りを一時間足の谷に沿って引き上げ、四時間足の押し安値を割るまで持つので、
+  勝つ取引が負ける取引より大きくなると予想する。
+inspiration: "人間の文（押し目買いの配線の補足の表。人間の口の既存のドル円のカードと通貨ペアだけが違う）"
+evidence_estimate:
+  frequency_band: "MEDIUM"
+  reaches_floor: "UNSURE"
+request: |
+  4 時間足でダウ理論の上昇（直近の 2 つの山と 2 つの谷がどちらも切り上がり、押し安値を終値で割っていない）のときだけ買う。1 時間足の直近の上昇の波（谷から山）を 38.2% と 61.8% で戻した帯の中に、15 分足の直近の戻り高値があり、15 分足の終値がその戻り高値を上抜けたら、成行で買う。波の起点を終値で割ったら、その波では買わない。最初のストップロスは、1 時間足の波の山の後の最安値から、1 時間足の ATR(14) の 1.0 倍だけ下に置く。利確は置かず、1 時間足の谷が切り上がるたびに、ストップロスをその谷から 1 時間足の ATR(14) の 1.0 倍だけ下まで引き上げる。4 時間足が上昇でなくなったら新しくは買わないが、持っている買いは、4 時間足の終値が押し安値を下回ったときだけ成行で決済する（山が切り下がっただけでは持ち続ける。守る押し安値は、4 時間足が最後に上昇だったときの押し安値）。山と谷は左右の本数で決め（4 時間足は 3 本、1 時間足の波は 3 本、1 時間足の追従は 2 本、15 分足は 2 本）、確定する前の山と谷は使わない。山と谷は足をまたいで覚えておき、run の始めに過去の足（4 時間足は 180 本、1 時間足の波は 240 本、1 時間足の追従は 240 本、15 分足は 96 本）から作り直す。EURJPY で、買いだけ。
