@@ -49,7 +49,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import re
@@ -97,6 +96,10 @@ from tools.ops.research_runner.ports import (
     WorkerUnavailable,
 )
 from tools.ops.research_runner.state import format_time, parse_time
+
+# バイト列のハッシュの補助は `tools/ops/runner_ci/model.py` の `sha256_hex` に寄せた
+# （D35 の PR 3-4）。元の名前を別名で残す。
+from tools.ops.runner_ci.model import sha256_hex as _sha
 
 __all__ = [
     "ALLOWED_TOOLS",
@@ -204,10 +207,6 @@ def worker_limits(view: RepoView) -> WorkerLimits:
             raise ToolFailure(f"{LIMITS_PATH} の {key} が {low}〜{high} の整数でない")
         values[key] = value
     return WorkerLimits(**values)
-
-
-def _sha(data: bytes) -> str:
-    return hashlib.sha256(data).hexdigest()
 
 
 def ended_by_max_turns(envelope: object) -> bool:

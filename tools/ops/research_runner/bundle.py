@@ -27,7 +27,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import re
@@ -49,6 +48,10 @@ from tools.ops.hypothesis_cards.repo import (
     ToolFailure,
 )
 from tools.ops.research_runner.ports import BundleOutOfScope
+
+# バイト列のハッシュの補助は `tools/ops/runner_ci/model.py` の `sha256_hex` に寄せた
+# （D35 の PR 3-4）。元の名前を別名で残す。
+from tools.ops.runner_ci.model import sha256_hex as _sha
 
 __all__ = [
     "AGENT_OF_ROLE",
@@ -610,10 +613,6 @@ def _rule_entries(view: RepoView, policy_path: str) -> list[Entry]:
 
 
 # --- 写す ---------------------------------------------------------------------------------
-
-
-def _sha(data: bytes) -> str:
-    return hashlib.sha256(data).hexdigest()
 
 
 def _safe_remove(target: Path) -> None:

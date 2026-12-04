@@ -65,6 +65,10 @@ from odyssey_fx.marketdata.domain.swap_table import (
 )
 from tools.ops.swap_discrepancy.compute import RateSeries, annualized_percent, day_count, r_value
 from tools.ops.swap_discrepancy.config import Config, DiscrepancyConfigError, load_config
+
+# ハッシュの補助は `tools/ops/swap_discrepancy/helpers.py` に寄せた（D35 の PR 3-4）。
+# 元の名前を別名で残す。
+from tools.ops.swap_discrepancy.helpers import sha256_hex as _sha256
 from tools.ops.swap_discrepancy.prices import (
     MinuteCloses,
     parse_snapshot_args,
@@ -583,10 +587,6 @@ def _write_failed(layout: Layout, base: str, key: str, report: Mapping[str, Any]
 
 
 # --- 段 -----------------------------------------------------------------------------------------
-
-
-def _sha256(data: bytes) -> str:
-    return hashlib.sha256(data).hexdigest()
 
 
 def _load_base(layout: Layout, base: str) -> tuple[SwapTable, dict[str, Any]] | str:

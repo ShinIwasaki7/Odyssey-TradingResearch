@@ -10,7 +10,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import re
@@ -32,6 +31,11 @@ from odyssey_fx.marketdata.domain.swap_table import (
     table_csv_bytes,
     version_id,
 )
+
+# ハッシュと時刻の補助は `tools/ops/swap_discrepancy/helpers.py` に寄せた（D35 の PR 3-4）。
+# 元の名前を別名で残す。
+from tools.ops.swap_discrepancy.helpers import sha256_hex as _sha256
+from tools.ops.swap_discrepancy.helpers import utc_text as _utc_text
 from tools.ops.swap_ingest.checks import CheckRun, run_checks, trading_dates
 from tools.ops.swap_ingest.measure import measure_html
 from tools.ops.swap_ingest.report import CheckReport, report_html, report_json_bytes
@@ -48,14 +52,6 @@ VERSION_MANIFEST_SCHEMA = "odyssey.swap_table.manifest.v1"
 _JST = ZoneInfo("Asia/Tokyo")
 _VERSION_ID = re.compile(r"[0-9a-f]{64}")
 _FETCH_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
-
-
-def _sha256(data: bytes) -> str:
-    return hashlib.sha256(data).hexdigest()
-
-
-def _utc_text(moment: datetime) -> str:
-    return moment.astimezone(UTC).isoformat().replace("+00:00", "Z")
 
 
 def _part(count: int, dates: list[date]) -> dict[str, Any]:
