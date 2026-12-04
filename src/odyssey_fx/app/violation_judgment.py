@@ -39,13 +39,14 @@ origin の状態をすべて確かめる。途中で止まったときは、ど�
 
 from __future__ import annotations
 
-import secrets
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import Final
 
+# 現在時刻と乱数の識別子の補助は `app/_clock.py` に寄せた（D35 の PR 3-2）。元の名前を別名で残す。
+from odyssey_fx.app._clock import new_id as _new_id
+from odyssey_fx.app._clock import now_utc as _now
 from odyssey_fx.app.sealed_intake import SnapshotSealedPartition, snapshot_sealed_partitions
 from odyssey_fx.common.time import UtcTime
 from odyssey_fx.evaluation.application.ports import (
@@ -133,14 +134,6 @@ class JudgmentPlan:
     snapshots: tuple[str, ...]
     #: commit する消費の記録の snapshot（この判定と、他のすべての判定の行の範囲の snapshot）。
     publish_snapshots: tuple[str, ...] = ()
-
-
-def _now() -> UtcTime:
-    return UtcTime(datetime.now(UTC))
-
-
-def _new_id() -> str:
-    return secrets.token_hex(16)
 
 
 def _pending_sealed_covered(snapshots_root: Path, scopes: Sequence[ViolationScope]) -> int:

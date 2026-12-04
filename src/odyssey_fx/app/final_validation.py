@@ -40,15 +40,17 @@ from __future__ import annotations
 
 import hashlib
 import json
-import secrets
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
 from decimal import Decimal
 from enum import Enum
 from pathlib import Path
 from typing import Any, Final, Protocol
 
+# 現在時刻と乱数の識別子の補助は `app/_clock.py` に寄せた（D35 の PR 3-2）。元の名前を別名で残す。
+from odyssey_fx.app._clock import new_id as _new_id
+from odyssey_fx.app._clock import now_utc as _now
 from odyssey_fx.app.candidate_fix_records import (
     FixRecordStop,
     reservations_at_origin,
@@ -729,14 +731,6 @@ def _count_lines(window: FinalWindow) -> list[str]:
             )
         ),
     ]
-
-
-def _now() -> UtcTime:
-    return UtcTime(datetime.now(UTC))
-
-
-def _new_id() -> str:
-    return secrets.token_hex(16)
 
 
 # --- 台帳の行 ---------------------------------------------------------------------------------

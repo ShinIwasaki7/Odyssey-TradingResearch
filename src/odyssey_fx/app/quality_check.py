@@ -24,11 +24,12 @@ application は乱数と実時計を読まない。D01 §2.2 規則2）。
 
 from __future__ import annotations
 
-import secrets
 from collections.abc import Callable
-from datetime import UTC, datetime
 from pathlib import Path
 
+# 現在時刻と乱数の識別子の補助は `app/_clock.py` に寄せた（D35 の PR 3-2）。元の名前を別名で残す。
+from odyssey_fx.app._clock import new_id as _new_id
+from odyssey_fx.app._clock import now_utc as _now
 from odyssey_fx.app.config.quality_checks import (
     QUALITY_CHECKS_DIRECTORY,
     load_quality_check_definitions,
@@ -48,14 +49,6 @@ class QualityCheckRefused(Exception):
     def __init__(self, refusal: QualityReadRefused) -> None:
         super().__init__(f"{refusal.kind.value}: {refusal.detail}")
         self.refusal = refusal
-
-
-def _now() -> UtcTime:
-    return UtcTime(datetime.now(UTC))
-
-
-def _new_id() -> str:
-    return secrets.token_hex(16)
 
 
 def run_quality_check[T](
