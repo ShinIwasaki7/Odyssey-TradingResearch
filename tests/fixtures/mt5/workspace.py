@@ -156,8 +156,13 @@ def build_mt5_workspace(
     run: Interval,
     unrecorded: tuple[Interval, ...] = (),
     prices: Mapping[UtcTime, tuple[str, str, str, str]] | None = None,
+    months: tuple[tuple[int, int], ...] | None = None,
 ) -> Mt5Workspace:
-    """作業場を作り、人工の 1 分足（`data` の区間）を受け入れて承認し、`run` の実験設定を書く。"""
+    """作業場を作り、人工の 1 分足（`data` の区間）を受け入れて承認し、`run` の実験設定を書く。
+
+    `months` は取得記録の要求の月（API の時刻の年と月）の並び。既定の `None` は `data` の始まりの
+    月 1 つだけ（既存の試験の snapshot を変えない）。月をまたぐ `data` では全部の月を渡す。
+    """
     repo = root / "repo"
     for name in _COPIED:
         target = repo / name
@@ -169,8 +174,11 @@ def build_mt5_workspace(
 
     calendar = market.calendar()
     rows = m5.minute_rows(calendar, data, unrecorded=unrecorded, prices=prices)
-    year, month = data.start.value.year, data.start.value.month
-    pending = m5.build_pending(calendar, table, [m5.MonthSpec(year, month, rows)])
+    if months is None:
+        months = ((data.start.value.year, data.start.value.month),)
+    pending = m5.build_pending(
+        calendar, table, [m5.MonthSpec(year, month, rows) for year, month in months]
+    )
     snapshots = repo / "data/snapshots"
     store = ParquetSnapshotStore(root=snapshots)
     provisional = str(pending.provisional_id)
