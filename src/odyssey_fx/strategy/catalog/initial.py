@@ -42,6 +42,8 @@ v1 は検証戦略 A のために残す。
 | `buffered_level` | v1 | 価格の水準を値幅（ATR）の何倍かだけ下（上）にずらす（ATR バッファ） |
 | `trailing_stop_with_exit` | v1 | 条件が崩れたら成行で手仕舞い、成り立つ間は損切りを追従 |
 | `swing_points` | v1 | 覚えた直近の確定した山と谷（状態を持つ。ADR-0049） |
+| `dow_trend` | v1 | 上昇（下降）と、守っている押し安値を終値で割っていないか（状態を持つ） |
+| `fib_retracement` | v1 | 覚えた直近の波を比率で戻した 2 本の線と押しの最安値（状態を持つ） |
 
 **いずれの部品も NumPy を使わない**（D05 §4.1・§4.5 の末尾）。
 """
@@ -50,9 +52,9 @@ from __future__ import annotations
 
 from typing import Final
 
-from odyssey_fx.strategy.catalog.conditions import compare, logic, transition
+from odyssey_fx.strategy.catalog.conditions import compare, dow, logic, transition
 from odyssey_fx.strategy.catalog.exits import fixed_rr, trailing_exit, trailing_stop
-from odyssey_fx.strategy.catalog.features import atr, buffered_level, ema, extreme, swing
+from odyssey_fx.strategy.catalog.features import atr, buffered_level, ema, extreme, fib, swing
 from odyssey_fx.strategy.catalog.filters import condition_filter
 from odyssey_fx.strategy.catalog.orders import market
 from odyssey_fx.strategy.catalog.permissions import from_condition
@@ -94,5 +96,8 @@ INITIAL_CATALOG: Final[ComponentRegistry] = build_registry(
         trailing_exit.REGISTRATION,
         # D36 の部品（D36 §4.4。実装 PR 1）
         swing.REGISTRATION,
+        # D36 の部品（D36 §4.5・§4.6。実装 PR 2）
+        dow.REGISTRATION,
+        fib.REGISTRATION,
     )
 )

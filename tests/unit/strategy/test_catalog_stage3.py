@@ -25,9 +25,9 @@ from odyssey_fx.common.errors import KernelValueError
 from odyssey_fx.common.ids import OpportunityId, OutputId, PositionId
 from odyssey_fx.common.money import Price, PriceOffset
 from odyssey_fx.common.time import Interval, UtcTime
-from odyssey_fx.strategy.catalog.conditions import compare, logic, transition
+from odyssey_fx.strategy.catalog.conditions import compare, dow, logic, transition
 from odyssey_fx.strategy.catalog.exits import trailing_exit, trailing_stop
-from odyssey_fx.strategy.catalog.features import atr, buffered_level, ema, swing
+from odyssey_fx.strategy.catalog.features import atr, buffered_level, ema, fib, swing
 from odyssey_fx.strategy.catalog.filters import condition_filter
 from odyssey_fx.strategy.catalog.initial import INITIAL_CATALOG
 from odyssey_fx.strategy.catalog.orders import market
@@ -576,11 +576,13 @@ STAGE3_REGISTRATIONS = (
 
 
 #: D36 で足した登録（D36 §4。計算規則の試験は `test_catalog_d36_exits.py` と
-#: `test_swing_points.py`）。
+#: `test_swing_points.py`・`test_dow_fib.py`）。
 D36_REGISTRATIONS = (
     buffered_level.REGISTRATION,
     trailing_exit.REGISTRATION,
     swing.REGISTRATION,
+    dow.REGISTRATION,
+    fib.REGISTRATION,
 )
 
 
@@ -596,9 +598,11 @@ def test_the_catalog_holds_stage_2_and_stage_3_in_one_table() -> None:
         "condition_filter@v1",
         "condition_transition@v1",
         "constant_condition@v1",
+        "dow_trend@v1",
         "ema@v1",
         "ema@v2",
         "extreme_price@v1",
+        "fib_retracement@v1",
         "fixed_rr_take_profit@v1",
         "level_stop_loss@v1",
         "level_stop_loss@v2",
