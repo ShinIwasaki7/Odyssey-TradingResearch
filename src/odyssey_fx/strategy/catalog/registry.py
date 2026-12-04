@@ -47,7 +47,11 @@ from odyssey_fx.common.errors import KernelValueError
 from odyssey_fx.common.refs import ImplementationRef
 from odyssey_fx.strategy.catalog.inputs import ResolvedInputsView, ResolvedParameterView
 from odyssey_fx.strategy.declarations.contract import ComponentContract
-from odyssey_fx.strategy.declarations.datatypes import DataTypeRef, is_registered
+from odyssey_fx.strategy.declarations.datatypes import (
+    STATE_ONLY_DATA_TYPES,
+    DataTypeRef,
+    is_registered,
+)
 from odyssey_fx.strategy.declarations.refs import require_kind
 from odyssey_fx.strategy.declarations.validation import (
     freeze_mapping,
@@ -247,11 +251,17 @@ class ComponentRegistration:
         宣言型の構築時にも登録済みかどうかは見ているが、ここでもう一度見るのは、
         **実行時クラスとの対応表（D05 §4.2）が引けること**まで含めて登録時に確かめるため
         である。入力専用のデータ型（建玉・口座）は対応表を持たないので、出力側だけを見る。
+        状態にだけ使うデータ型（`swing_memory@v1`。D04 §5）は、入力にも出力にも使えない。
         """
         for name, spec in self.contract.outputs.items():
             if not is_registered(spec.data_type):
                 raise KernelValueError(
                     f"{self.key}: output {name!r} uses an unregistered data type {spec.data_type}"
+                )
+            if spec.data_type in STATE_ONLY_DATA_TYPES:
+                raise KernelValueError(
+                    f"{self.key}: output {name!r} uses {spec.data_type}, which is only for state"
+                    " (D04 §5)"
                 )
             if not payload_type_for(spec.data_type, as_component_return=True):
                 raise KernelValueError(
@@ -263,6 +273,11 @@ class ComponentRegistration:
                 raise KernelValueError(
                     f"{self.key}: input {name!r} uses an unregistered data type"
                     f" {input_spec.data_type}"
+                )
+            if input_spec.data_type in STATE_ONLY_DATA_TYPES:
+                raise KernelValueError(
+                    f"{self.key}: input {name!r} uses {input_spec.data_type}, which is only for"
+                    " state (D04 §5)"
                 )
 
     def _require_state_agreement(self) -> None:

@@ -34,7 +34,7 @@ from odyssey_fx.marketdata.domain.timeframe_def import (
     TimeframeDefinition,
 )
 from odyssey_fx.strategy.catalog.exits import fixed_rr
-from odyssey_fx.strategy.catalog.features import extreme
+from odyssey_fx.strategy.catalog.features import extreme, swing
 from odyssey_fx.strategy.catalog.initial import INITIAL_CATALOG
 from odyssey_fx.strategy.catalog.orders import market
 from odyssey_fx.strategy.catalog.protection import level_stop
@@ -45,6 +45,7 @@ from odyssey_fx.strategy.catalog.registry import (
     build_registry,
 )
 from odyssey_fx.strategy.catalog.triggers import breakout
+from odyssey_fx.strategy.compiler import validate
 from odyssey_fx.strategy.compiler.compiled import (
     CompileFailed,
     CompileRejection,
@@ -53,7 +54,11 @@ from odyssey_fx.strategy.compiler.compiled import (
 from odyssey_fx.strategy.compiler.graph import EdgeKind, build_dependency_graph
 from odyssey_fx.strategy.compiler.validate import compile_strategy
 from odyssey_fx.strategy.declarations.contract import ComponentContract
-from odyssey_fx.strategy.declarations.datatypes import CONDITION_STATE_V1
+from odyssey_fx.strategy.declarations.datatypes import (
+    CONDITION_STATE_V1,
+    SWING_MEMORY_V1,
+    DataTypeRef,
+)
 from odyssey_fx.strategy.declarations.definition import StrategyDefinition
 from odyssey_fx.strategy.declarations.digest import contract_ref_for
 from odyssey_fx.strategy.declarations.entry_policy import AwaitConfirmation, BarsDeadline
@@ -74,7 +79,13 @@ from odyssey_fx.strategy.declarations.refs import (
     MarketDataRef,
     OutputRef,
 )
-from odyssey_fx.strategy.declarations.specs import BoolValue, InputBinding, IntValue, StrValue
+from odyssey_fx.strategy.declarations.specs import (
+    BoolValue,
+    InputBinding,
+    IntValue,
+    ParameterValue,
+    StrValue,
+)
 from odyssey_fx.strategy.declarations.state_spec import LiteralInitialState, StateSpec
 from odyssey_fx.strategy.declarations.temporal import (
     TemporalConstraints,
@@ -612,3 +623,43 @@ def test_a_malformed_initial_state_is_rejected_for_any_stateful_component() -> N
     result = compile_strategy(definition, registry, TIMEFRAMES)
 
     assert CompileRejection.OUTPUT_SPEC_INVALID in _rejections(result)
+
+
+# --- 初期値の検査: 既定値のある項目は省いてよい（D04 §9.1 v1.18、2026-12-04 の人間の決定） ---
+
+
+def _initial_state_errors(state_type: DataTypeRef, values: dict[str, ParameterValue]) -> list[str]:
+    contract = replace(
+        swing.CONTRACT,
+        state_spec=StateSpec(state_type=state_type, initial=LiteralInitialState(values)),
+    )
+    return [error.message for error in validate._check_state_initializer("x", contract)]
+
+
+def test_fields_with_a_default_may_be_left_out_of_the_initial_state() -> None:
+    """覚えたもの（`swing_memory@v1`）は `ready` だけを書けば、残りは内容型の既定値（空）になる。"""
+    assert _initial_state_errors(SWING_MEMORY_V1, {"ready": BoolValue(False)}) == []
+
+
+def test_a_field_without_a_default_must_still_be_declared() -> None:
+    """既定値の無い項目を省いた宣言は、今までどおり拒否する（条件の状態・覚えたものの `ready`）。"""
+    assert _initial_state_errors(CONDITION_STATE_V1, {})
+    assert _initial_state_errors(SWING_MEMORY_V1, {})
+
+
+def test_an_unknown_field_or_a_wrong_type_is_still_rejected() -> None:
+    """内容型に無い項目と、型の違う値は、今までどおり拒否する。既存の宣言は通る。"""
+    assert _initial_state_errors(SWING_MEMORY_V1, {"ready": BoolValue(False), "x": IntValue(1)})
+    assert _initial_state_errors(SWING_MEMORY_V1, {"ready": IntValue(0)})
+    assert _initial_state_errors(CONDITION_STATE_V1, {"satisfied": BoolValue(False)}) == []
+
+
+def test_a_field_that_cannot_be_written_as_a_literal_is_rejected_when_declared() -> None:
+    """並び・時刻のように素の値で書けない項目は、既定値があっても宣言に書けば拒否する。
+
+    書けば検査を素通りし、run の開始で内容型を作るときに落ちる（設計適合レビューの指摘）。
+    """
+    for field, value in (("points", IntValue(1)), ("last_bar_end", StrValue("x"))):
+        errors = _initial_state_errors(SWING_MEMORY_V1, {"ready": BoolValue(False), field: value})
+        assert errors, field
+        assert "cannot be written as a literal" in errors[0]
