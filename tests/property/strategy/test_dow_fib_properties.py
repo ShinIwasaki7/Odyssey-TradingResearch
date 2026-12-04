@@ -317,24 +317,25 @@ def _lead_in_common_tail(points: Sequence[SwingPoint], lead: SwingKind) -> bool:
     return bool(leads) and leads[-1] >= 2
 
 
-@given(_series(), st.data())
-@settings(max_examples=120, deadline=None)
+@given(_series(), st.data(), st.sampled_from(["UP", "DOWN"]))
+@settings(max_examples=150, deadline=None)
 def test_runs_started_at_different_bars_agree_after_they_meet(
-    data: Series, choice: st.DataObject
+    data: Series, choice: st.DataObject, direction: str
 ) -> None:
-    """D36 §4.3 の 3・§7 の 9・10、ADR-0049 第6項（部品の単位）。
+    """D36 §4.3 の 3・§7 の 9・10、ADR-0049 第6項（部品の単位。`UP` と `DOWN` の両方）。
 
     - トレンドの `condition`: 遅い run の並びの 2 点目から先に山 2 つ・谷 2 つがそろった後は同じ。
-    - `key_level_intact`・`key_level`: その後に上昇が一度成り立った後は同じ。
-    - 帯: 遅い run の並びの最後の山とその直前の谷が 2 点目から先にある回は同じ。
+    - `key_level_intact`・`key_level`: その後に上昇（下降）が一度成り立った後は同じ。
+    - 帯: 遅い run の並びの最後の山（`DOWN` では谷）とその直前の点が 2 点目から先にある回は同じ。
     - 覚えたものが一度同じになれば、以後ずっと同じ。
     """
+    lead = SwingKind.HIGH if direction == "UP" else SwingKind.LOW
     late_start = choice.draw(st.integers(min_value=data[4] - 1, max_value=len(data[0]) - 1))
     late_times = range(late_start, len(data[0]))
 
-    early = {s.t: s for s in _dow(data, _every(data))}
+    early = {s.t: s for s in _dow(data, _every(data), direction=direction)}
     agreed = kept = met = False
-    for s in _dow(data, late_times):
+    for s in _dow(data, late_times, direction=direction):
         other = early[s.t]
         tail = s.memory.points[1:]
         highs = sum(point.kind is SwingKind.HIGH for point in tail)
@@ -349,9 +350,9 @@ def test_runs_started_at_different_bars_agree_after_they_meet(
             assert s.memory == other.memory
         met = met or s.memory == other.memory
 
-    early_band = {s.t: s for s in _fib(data, _every(data))}
-    for s in _fib(data, late_times):
-        if _lead_in_common_tail(s.memory.points, SwingKind.HIGH):
+    early_band = {s.t: s for s in _fib(data, _every(data), direction=direction)}
+    for s in _fib(data, late_times, direction=direction):
+        if _lead_in_common_tail(s.memory.points, lead):
             assert s.outputs == early_band[s.t].outputs
 
 

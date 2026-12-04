@@ -378,6 +378,20 @@ def test_a_wick_below_the_wave_origin_keeps_the_wave() -> None:
     assert step.outputs["wave_origin"] == price("100.90")
 
 
+def test_a_high_equal_to_the_wave_high_and_a_close_at_the_origin_keep_the_wave() -> None:
+    """仮置き 5・6 の境界: 山と同じ高値は「上回った」でなく、起点と同じ終値は「下回った」でない。"""
+    rows = (
+        *FIB_EXAMPLE_ROWS[:14],
+        ("102.00", "101.10", "101.20"),  # 14 高値が山 102.00 と同じ
+        ("101.40", "100.00", "100.00"),  # 15 終値が起点 100.00 と同じ
+    )
+    steps = _fib(rows, range(11, 16))
+    for t in (14, 15):
+        assert steps[t].outputs["valid"] == ConditionState(True), t
+        assert steps[t].outputs["wave_extreme"] == price("102.00"), t
+    assert steps[15].outputs["pullback_extreme"] == price("100.00")
+
+
 def test_the_falling_wave_mirrors_the_rising_one() -> None:
     """D36-5・§3.3: `DOWN` の波は山 → 谷で、線は 谷 ＋ 比率 ×（山 − 谷）。折り返しで一致する。"""
     rising = _fib(FIB_EXAMPLE_ROWS, FIB_TIMES)
