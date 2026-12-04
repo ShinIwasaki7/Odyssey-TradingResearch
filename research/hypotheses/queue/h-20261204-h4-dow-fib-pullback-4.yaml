@@ -1,0 +1,286 @@
+schema_version: 2
+id: "h-20261204-h4-dow-fib-pullback-4"
+mouth: "human"
+created_at: "2026-12-04T15:34:48Z"
+title: "h4-dow-fib-pullback-4"
+symbol: "AUDUSD"
+rule: >-
+  四時間足の左右 3 本の山と谷（過去 180 本から作り直す）でダウ理論の上昇（直近の 2 つの山と 2 つの谷が切り上がり、押し安値を終値で割っていない）のときだけ買う。
+  一時間足の左右 3 本の山と谷（過去 240 本から作り直す）で見た直近の上昇の波を 0.382 と 0.618 の比率で戻した帯の中に、
+  十五分足の左右 2 本で決めた直近の山（過去 96 本から作り直す）があり、十五分足の終値がその山を上抜けたら成行で買う。
+  波の起点を終値で割ったか、波が伸びている途中なら買わない。
+  最初の損切りは、一時間足の波の山の後の最安値から一時間足の ATR（期間 14、直近 56 本）の 1.0 倍だけ下に置く。
+  利確は置かず、一時間足の左右 2 本で決めた直近の谷（過去 240 本から作り直す）から ATR の 1.0 倍だけ下まで、損切りを有利な向きにだけ引き上げる。
+  四時間足が上昇でなくなったら新しくは買わず、持っている買いは四時間足の終値が守っている押し安値を下回ったときだけ成行で決済する。
+  売りはしない。同時に持つ取引機会は 1 つ。
+strategy:
+  entry_policy:
+    kind: "IMMEDIATE"
+  opportunity_validity:
+    bindings: []
+  components:
+    - instance_id: "h4_trend"
+      component: "dow_trend"
+      component_version: 1
+      inputs:
+        highs: ["market:AUDUSD/4h_ny17/bid:HIGH"]
+        lows: ["market:AUDUSD/4h_ny17/bid:LOW"]
+        closes: ["market:AUDUSD/4h_ny17/bid:CLOSE"]
+      parameters:
+        strength:
+          type: "INT"
+          value: 3
+        window_bars:
+          type: "INT"
+          value: 180
+        direction:
+          type: "STR"
+          value: "UP"
+      triggers:
+        - name: "h4"
+          when: "bar_close"
+          series: "AUDUSD/4h_ny17/bid"
+    - instance_id: "h1_wave"
+      component: "fib_retracement"
+      component_version: 1
+      inputs:
+        highs: ["market:AUDUSD/1h/bid:HIGH"]
+        lows: ["market:AUDUSD/1h/bid:LOW"]
+        closes: ["market:AUDUSD/1h/bid:CLOSE"]
+      parameters:
+        strength:
+          type: "INT"
+          value: 3
+        window_bars:
+          type: "INT"
+          value: 240
+        direction:
+          type: "STR"
+          value: "UP"
+        shallow_ratio:
+          type: "FLOAT"
+          value: 0.382
+        deep_ratio:
+          type: "FLOAT"
+          value: 0.618
+      triggers:
+        - name: "h1"
+          when: "bar_close"
+          series: "AUDUSD/1h/bid"
+    - instance_id: "h1_atr"
+      component: "atr"
+      component_version: 1
+      inputs:
+        highs: ["market:AUDUSD/1h/bid:HIGH"]
+        lows: ["market:AUDUSD/1h/bid:LOW"]
+        closes: ["market:AUDUSD/1h/bid:CLOSE"]
+      parameters:
+        period:
+          type: "INT"
+          value: 14
+        window_bars:
+          type: "INT"
+          value: 56
+      triggers:
+        - name: "h1"
+          when: "bar_close"
+          series: "AUDUSD/1h/bid"
+    - instance_id: "initial_stop_level"
+      component: "buffered_level"
+      component_version: 1
+      inputs:
+        level: ["output:h1_wave.pullback_extreme"]
+        offset: ["output:h1_atr.value"]
+      parameters:
+        multiplier:
+          type: "FLOAT"
+          value: 1.0
+        side:
+          type: "STR"
+          value: "BELOW"
+      triggers:
+        - name: "h1"
+          when: "bar_close"
+          series: "AUDUSD/1h/bid"
+    - instance_id: "m15_swing"
+      component: "swing_points"
+      component_version: 1
+      inputs:
+        highs: ["market:AUDUSD/15m/bid:HIGH"]
+        lows: ["market:AUDUSD/15m/bid:LOW"]
+      parameters:
+        strength:
+          type: "INT"
+          value: 2
+        window_bars:
+          type: "INT"
+          value: 96
+      triggers:
+        - name: "m15"
+          when: "bar_close"
+          series: "AUDUSD/15m/bid"
+    - instance_id: "band_upper"
+      component: "price_compare"
+      component_version: 1
+      inputs:
+        left: ["output:m15_swing.last_high"]
+        right: ["output:h1_wave.shallow_level"]
+      parameters:
+        operator:
+          type: "STR"
+          value: "LE"
+      triggers:
+        - name: "m15"
+          when: "bar_close"
+          series: "AUDUSD/15m/bid"
+    - instance_id: "band_lower"
+      component: "price_compare"
+      component_version: 1
+      inputs:
+        left: ["output:m15_swing.last_high"]
+        right: ["output:h1_wave.deep_level"]
+      parameters:
+        operator:
+          type: "STR"
+          value: "GE"
+      triggers:
+        - name: "m15"
+          when: "bar_close"
+          series: "AUDUSD/15m/bid"
+    - instance_id: "long_ok"
+      component: "all_conditions"
+      component_version: 1
+      inputs:
+        conditions:
+          - "output:h4_trend.condition"
+          - "output:h1_wave.valid"
+          - "output:band_upper.condition"
+          - "output:band_lower.condition"
+      triggers:
+        - name: "m15"
+          when: "bar_close"
+          series: "AUDUSD/15m/bid"
+    - instance_id: "no_short"
+      component: "constant_condition"
+      component_version: 1
+      parameters:
+        value:
+          type: "BOOL"
+          value: false
+      triggers:
+        - name: "m15"
+          when: "bar_close"
+          series: "AUDUSD/15m/bid"
+    - instance_id: "market_state"
+      component: "permission_from_condition"
+      component_version: 1
+      inputs:
+        long_allowed: ["output:long_ok.condition"]
+        short_allowed: ["output:no_short.condition"]
+      triggers:
+        - name: "m15"
+          when: "bar_close"
+          series: "AUDUSD/15m/bid"
+    - instance_id: "entry_trigger"
+      component: "breakout_trigger"
+      component_version: 1
+      inputs:
+        price: ["market:AUDUSD/15m/bid:CLOSE"]
+        level: ["output:m15_swing.last_high"]
+      parameters:
+        direction:
+          type: "STR"
+          value: "LONG"
+      triggers:
+        - name: "m15"
+          when: "bar_close"
+          series: "AUDUSD/15m/bid"
+    - instance_id: "entry_order"
+      component: "market_order_intent"
+      component_version: 1
+      inputs:
+        opportunity: ["output:entry_trigger.opportunity"]
+      triggers:
+        - name: "opp"
+          when: "input_event"
+          input_name: "opportunity"
+    - instance_id: "initial_stop"
+      component: "level_stop_loss"
+      component_version: 1
+      inputs:
+        opportunity: ["output:entry_trigger.opportunity"]
+        level: ["output:initial_stop_level.level"]
+      triggers:
+        - name: "opp"
+          when: "input_event"
+          input_name: "opportunity"
+    - instance_id: "h1_swing"
+      component: "swing_points"
+      component_version: 1
+      inputs:
+        highs: ["market:AUDUSD/1h/bid:HIGH"]
+        lows: ["market:AUDUSD/1h/bid:LOW"]
+      parameters:
+        strength:
+          type: "INT"
+          value: 2
+        window_bars:
+          type: "INT"
+          value: 240
+      triggers:
+        - name: "h1"
+          when: "bar_close"
+          series: "AUDUSD/1h/bid"
+    - instance_id: "trail_level"
+      component: "buffered_level"
+      component_version: 1
+      inputs:
+        level: ["output:h1_swing.last_low"]
+        offset: ["output:h1_atr.value"]
+      parameters:
+        multiplier:
+          type: "FLOAT"
+          value: 1.0
+        side:
+          type: "STR"
+          value: "BELOW"
+      triggers:
+        - name: "h1"
+          when: "bar_close"
+          series: "AUDUSD/1h/bid"
+    - instance_id: "exit"
+      component: "trailing_stop_with_exit"
+      component_version: 1
+      inputs:
+        position: ["runtime:POSITION"]
+        level: ["output:trail_level.level"]
+        hold: ["output:h4_trend.key_level_intact"]
+      triggers:
+        - name: "h1"
+          when: "bar_close"
+          series: "AUDUSD/1h/bid"
+  roles:
+    market_state: "market_state.permission"
+    trigger: "entry_trigger.opportunity"
+    order: "entry_order.intent"
+    protection: "initial_stop.protection"
+    exit: "exit.action"
+  opportunity_concurrency:
+    max_active: 1
+    on_new_trigger: "KEEP_EXISTING"
+    on_order_accepted: "KEEP_OTHERS"
+grid:
+  axes:
+    - instance: "h4_trend"
+      parameter: "strength"
+      values: [3, 2]
+    - instance: "h1_wave"
+      parameter: "strength"
+      values: [3, 2, 5]
+prediction: "上位足の上昇の中で一時間足の押しが黄金比の帯に収まり、十五分足の戻り高値を上抜けた所で買うと、押し目の終わりに乗れて、谷の切り上がりに沿った損切りの引き上げで上昇の伸びを取れると予想する。"
+inspiration: "人間の文（ダウ理論とフィボナッチ・リトレースメントによる押し目買い）"
+evidence_estimate:
+  frequency_band: "LOW"
+  reaches_floor: "UNSURE"
+request: |
+  4 時間足でダウ理論の上昇（直近の 2 つの山と 2 つの谷がどちらも切り上がり、押し安値を終値で割っていない）のときだけ買う。1 時間足の直近の上昇の波（谷から山）を 38.2% と 61.8% で戻した帯の中に、15 分足の直近の戻り高値があり、15 分足の終値がその戻り高値を上抜けたら、成行で買う。波の起点を終値で割ったら、その波では買わない。最初のストップロスは、1 時間足の波の山の後の最安値から、1 時間足の ATR(14) の 1.0 倍だけ下に置く。利確は置かず、1 時間足の谷が切り上がるたびに、ストップロスをその谷から 1 時間足の ATR(14) の 1.0 倍だけ下まで引き上げる。4 時間足が上昇でなくなったら新しくは買わないが、持っている買いは、4 時間足の終値が押し安値を下回ったときだけ成行で決済する（山が切り下がっただけでは持ち続ける。守る押し安値は、4 時間足が最後に上昇だったときの押し安値）。山と谷は左右の本数で決め（4 時間足は 3 本、1 時間足の波は 3 本、1 時間足の追従は 2 本、15 分足は 2 本）、確定する前の山と谷は使わない。山と谷は足をまたいで覚えておき、run の始めに過去の足（4 時間足は 180 本、1 時間足の波は 240 本、1 時間足の追従は 240 本、15 分足は 96 本）から作り直す。AUDUSD で、買いだけ。
