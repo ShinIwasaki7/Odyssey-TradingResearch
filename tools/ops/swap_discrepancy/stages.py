@@ -13,7 +13,6 @@ BIS へ接続するのは `fetch_bis` に渡す `transport` だけ（既定は�
 from __future__ import annotations
 
 import csv
-import hashlib
 import io
 import json
 import re
@@ -36,6 +35,11 @@ from odyssey_fx.marketdata.domain.calendar import TradingCalendar, trading_day_e
 from odyssey_fx.marketdata.domain.swap_table import SwapTable, SwapTableRef
 from tools.ops.swap_discrepancy.compute import RateSeries, measure
 from tools.ops.swap_discrepancy.config import REQUEST_END_LIMIT, Config
+
+# ハッシュと時刻の補助は `tools/ops/swap_discrepancy/helpers.py` に寄せた（D35 の PR 3-4）。
+# 元の名前を別名で残す。
+from tools.ops.swap_discrepancy.helpers import sha256_hex as _sha256
+from tools.ops.swap_discrepancy.helpers import utc_text as _utc_text
 from tools.ops.swap_discrepancy.report import report_html, report_json_bytes, report_payload
 from tools.ops.swap_discrepancy.sources import HttpResult, TfxFile, read_tfx, split_bis
 from tools.ops.swap_discrepancy.store import Layout
@@ -90,14 +94,6 @@ _BOM: Final = b"\xef\xbb\xbf"
 SHAPE_MAX_CHARS: Final = 20
 UNREADABLE_ROWS_SHOWN: Final = 50
 SHAPES_SHOWN: Final = 20
-
-
-def _sha256(data: bytes) -> str:
-    return hashlib.sha256(data).hexdigest()
-
-
-def _utc_text(moment: datetime) -> str:
-    return moment.astimezone(UTC).isoformat().replace("+00:00", "Z")
 
 
 def _iso(day: date | None) -> str | None:

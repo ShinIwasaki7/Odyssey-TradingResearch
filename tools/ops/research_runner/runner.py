@@ -32,7 +32,6 @@
 from __future__ import annotations
 
 import base64
-import hashlib
 import json
 import os
 import re
@@ -197,6 +196,10 @@ from tools.ops.research_runner.texts import (
     weekly_body,
 )
 
+# バイト列のハッシュの補助は `tools/ops/runner_ci/model.py` の `sha256_hex` に寄せた
+# （D35 の PR 3-4）。元の名前を別名で残す。
+from tools.ops.runner_ci.model import sha256_hex as _sha
+
 __all__ = ["Paths", "Ports", "Runner", "StepOutcome"]
 
 # 試行の台帳と審査の台帳のパス `TRIAL_LEDGER`・`REVIEW_LEDGER` は `bundle` の定義を import する
@@ -325,10 +328,6 @@ class StepOutcome:
 
 def _phase(card: CardState) -> CardPhase:
     return CardPhase[card.phase]
-
-
-def _sha(data: bytes) -> str:
-    return hashlib.sha256(data).hexdigest()
 
 
 @dataclass
