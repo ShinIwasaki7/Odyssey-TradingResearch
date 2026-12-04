@@ -278,14 +278,32 @@ class _Describer:
             role = self.role_of_output.get(ref)
             if role is not None:
                 return _ROLE_REFS.get(role, role)
-            instance = ref.partition(".")[0]
+            instance, _, output = ref.partition(".")
             if instance not in self.components:
                 self._problem(f"入力 {text}: その部品が戦略に無い")
                 return f"〔戦略に無い部品 {instance}〕"
-            return f"「{self.sentence(instance, depth + 1)}」"
+            nested = f"「{self.sentence(instance, depth + 1)}」"
+            part = self.output_part(instance, output)
+            return nested if part is None else f"{nested}のうち「{part}」"
         if text == _RUNTIME_OPPORTUNITY:
             return _ROLE_REFS["trigger"]
         return describe_ref(text)
+
+    def output_part(self, instance: str, output: str) -> str | None:
+        """出力が 2 つ以上ある部品の、どの出力を読むか（出力の説明の最初の文）。
+
+        出力が 1 つの部品は部品の文だけで足りるので `None`（既存の部品の文は変わらない）。
+        D36 の山と谷を使う部品は出力が複数あり、同じ部品の別の出力（例: 新しい買いを止める
+        上昇の判定と、手仕舞いに使う押し安値を割っていないか）を読み分ける（D36 §4.11）。
+        """
+        contract = self.contract(instance)
+        if contract is None or len(contract.outputs) < 2:
+            return None
+        description = contract.description
+        note = description.outputs.get(output) if description is not None else None
+        if not note:
+            return f"出力 {output}"
+        return note.split("。", 1)[0]
 
     def input_text(self, instance: str, name: str, depth: int) -> str:
         sources = _sequence(_mapping(self.components[instance].get("inputs")).get(name))

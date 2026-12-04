@@ -111,7 +111,7 @@ from datetime import UTC, datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation, localcontext
 from fractions import Fraction
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, Final, Protocol
 from urllib.parse import quote
 
 import polars as pl
@@ -119,7 +119,7 @@ import yaml
 
 from odyssey_fx.backtest.trace.recorder import TraceTable
 from odyssey_fx.common.errors import KernelValueError
-from odyssey_fx.common.money import kernel_context
+from odyssey_fx.common.money import decimal_from_str, kernel_context
 from odyssey_fx.common.time import UtcTime
 from odyssey_fx.evaluation.adapters.fs_store import (
     FileSystemResultRepository,
@@ -534,7 +534,9 @@ def indicator_lines(
                 LineSpec(
                     instance_id=instance,
                     output_name=output_name,
-                    label=_line_label(instance, component, output_name, timeframe, assignment),
+                    label=_line_label(
+                        instance, component, output_name, timeframe, assignment, strategy
+                    ),
                     timeframe=timeframe,
                     stepped=_timeframe_minutes(timeframe) > chart_minutes,
                     panel=panel,
@@ -549,6 +551,7 @@ def _line_label(
     output_name: str,
     timeframe: str,
     assignment: Mapping[tuple[str, str], object],
+    strategy: Mapping[str, Any],
 ) -> str:
     parameters = component.get("parameters") or {}
 
@@ -566,7 +569,62 @@ def _line_label(
         return f"直近 {value('lookback')} 本の{mode}（{tf}）"
     if kind == "atr":
         return f"値幅の平均 ATR（{tf}・期間 {value('period')}）"
+    label = _swing_label(kind, output_name, tf, value)
+    if label is not None:
+        return label
+    if kind == "buffered_level":
+        return f"{_buffer_use(strategy, instance)}（ATR バッファ・{tf}）"
     return f"{instance}.{output_name}（{kind}・{tf}）"
+
+
+#: D36 の山と谷を使う部品の価格の出力の名前（D36 §4.11。`UP` の向きの名前、`DOWN` は括弧の後）。
+_SWING_LINE_NAMES: Final[Mapping[tuple[str, str], tuple[str, str]]] = {
+    ("swing_points", "last_high"): ("直近の山", "直近の山"),
+    ("swing_points", "last_low"): ("直近の谷", "直近の谷"),
+    ("swing_points", "low_since_high"): ("直近の山の後の最安値", "直近の山の後の最安値"),
+    ("swing_points", "high_since_low"): ("直近の谷の後の最高値", "直近の谷の後の最高値"),
+    ("dow_trend", "key_level"): ("守っている押し安値", "守っている戻り高値"),
+    ("fib_retracement", "wave_origin"): ("波の起点", "波の起点"),
+    ("fib_retracement", "wave_extreme"): ("波の頂点", "波の頂点"),
+    ("fib_retracement", "pullback_extreme"): ("押しの最安値", "戻りの最高値"),
+}
+
+
+def _swing_label(
+    kind: str, output_name: str, tf: str, value: Callable[[str], object]
+) -> str | None:
+    """スイングハイ・スイングロー、ダウ理論のトレンド、フィボナッチ・リトレースメントの線の名前。"""
+    if kind == "fib_retracement" and output_name in ("shallow_level", "deep_level"):
+        ratio = value("shallow_ratio" if output_name == "shallow_level" else "deep_ratio")
+        try:
+            percent = (decimal_from_str(repr(ratio)) * 100).normalize()
+        except (KernelValueError, TypeError, ValueError):
+            return f"フィボナッチ {ratio} の線（{tf}）"
+        return f"フィボナッチ {percent:f}% の線（{tf}）"
+    names = _SWING_LINE_NAMES.get((kind, output_name))
+    if names is None:
+        return None
+    name = names[1] if str(value("direction")) == "DOWN" else names[0]
+    if kind == "swing_points":
+        return f"{name}（{tf}・左右 {value('strength')} 本）"
+    return f"{name}（{tf}）"
+
+
+def _buffer_use(strategy: Mapping[str, Any], instance: str) -> str:
+    """ATR バッファの水準がどこで使われるか（配線から決める。D36 §4.11 の線の名前の例）。"""
+    uses: set[str] = set()
+    for item in _components(strategy).values():
+        level = (item.get("inputs") or {}).get("level") or []
+        if f"output:{instance}.level" not in [str(ref) for ref in level]:
+            continue
+        kind = str(item.get("component"))
+        if kind == "level_stop_loss":
+            uses.add("最初のストップロスの水準")
+        elif kind in ("trailing_stop", "trailing_stop_with_exit"):
+            uses.add("引き上げる損切りの水準")
+    if len(uses) == 1:
+        return uses.pop()
+    return "ずらした水準"
 
 
 # --- 窓 ---------------------------------------------------------------------------------
