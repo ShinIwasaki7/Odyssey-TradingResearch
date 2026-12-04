@@ -54,6 +54,7 @@ from odyssey_fx.strategy.declarations.specs import (
     ParameterSpec,
     ParameterType,
     PortKind,
+    StrValue,
     UnitRef,
 )
 from odyssey_fx.strategy.declarations.state_spec import (
@@ -69,9 +70,13 @@ from odyssey_fx.strategy.records.payloads import (
 )
 
 __all__ = [
+    "DIRECTIONS",
+    "DIRECTION_PARAMETER",
+    "DOWN",
     "PARAMETER_CONSTRAINT",
     "STATE_SPEC",
     "STRENGTH_PARAMETER",
+    "UP",
     "WINDOW_PARAMETER",
     "AfterBar",
     "SwingBar",
@@ -111,6 +116,18 @@ WINDOW_PARAMETER = ParameterSpec(
     value_type=ParameterType.INT,
     unit=UnitRef.BARS,
     bounds=NumericBounds(minimum=10, maximum=1000),
+)
+
+#: 向き（パラメータ `direction` の値。D36 §4.5・§4.6）。部品は最初から売りの向きにも使える
+#: 形にする（D36-5）。`UP` は上昇（谷 → 山の波）、`DOWN` は下降（山 → 谷の波）を見る。
+UP = "UP"
+DOWN = "DOWN"
+DIRECTIONS = (UP, DOWN)
+
+#: 向きのパラメータ（「ダウ理論のトレンド」と「フィボナッチ・リトレースメント」が共有する）。
+DIRECTION_PARAMETER = ParameterSpec(
+    value_type=ParameterType.STR,
+    allowed_values=tuple(StrValue(direction) for direction in DIRECTIONS),
 )
 
 #: 覚えたものの宣言（D36 §4.2）。初期値は「準備が済んでいない」の1項目だけで、run の開始で

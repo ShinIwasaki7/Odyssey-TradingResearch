@@ -72,6 +72,9 @@ ADDED_AFTER_DESCRIPTIONS: frozenset[tuple[str, int]] = frozenset(
         ("trailing_stop_with_exit", 1),
         # D36 の実装 PR 1（スイングハイ・スイングロー）
         ("swing_points", 1),
+        # D36 の実装 PR 2（ダウ理論のトレンドとフィボナッチ・リトレースメント）
+        ("dow_trend", 1),
+        ("fib_retracement", 1),
     }
 )
 
@@ -121,7 +124,7 @@ def test_the_catalog_holds_the_pinned_and_the_added_registrations() -> None:
     """件数が変わったら、この試験と D1 の固定値を見直す（部品を足す PR が説明も書く）。
 
     説明を足した時点の 21 件は D1 の固定値で、その後に足した登録は `ADDED_AFTER_DESCRIPTIONS`
-    で数える（21 件 + D36 の 3 件 = 24 件）。
+    で数える（21 件 + D36 の 5 件 = 26 件）。
     """
     assert len(CONTRACT_DIGESTS_BEFORE_DESCRIPTIONS) == 21
     assert not ADDED_AFTER_DESCRIPTIONS & set(CONTRACT_DIGESTS_BEFORE_DESCRIPTIONS)
