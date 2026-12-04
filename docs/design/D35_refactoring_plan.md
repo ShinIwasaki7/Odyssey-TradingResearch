@@ -1064,6 +1064,52 @@ PR 3-2 が寄せたのは本項の表の `src/` の側（現在時刻 `_now` 4 �
 - 完了条件: CI 合格。台帳の読み書きの試験（`tests/semantics/evaluation/test_trial_ledger_semantics.py`・`tests/unit/evaluation/test_review_store.py`・`tests/unit/marketdata/test_quality_access_log.py`・`tests/unit/evaluation/test_write_once.py`）と、PR 1-2・1-4・1-5 の固定値が書き換えなしで合格。
 - 同等性: 層 1・層 2。
 
+#### PR 3-3 の仮置き 1〜6 の決定（人間の委任による。同じ PR の改訂。方針文書 §6）
+
+PR 3-3 の実装の作業役が、設計書に無い細部を 6 件、暫定の前提として置いた（PR 本文の「仮置き」の 1〜6）。**第0.3節の仮置き 1〜20 とも、PR 3-1・PR 3-2 の仮置きとも別の番号**なので、以下は「PR 3-3 の仮置き 1」のように呼ぶ。**人間の委任による決定**である: 人間は 2026-12-04 08:07 ごろ、段階 3 の PR の merge を司令塔に任せた（「段階 3 も任せる」。原文は下の控えの写し）。条件と仮置きの扱いは夜の委任（下の 2 つ目の写し）と同じで、「仮置きは推奨の案で決定として扱い、「人間の委任による」と設計書に記録」する。6 件とも **PR 本文の推奨の案（いまの実装）のまま【決定】** とした。決定日 2026-12-04。変えたい仮置きは、後から直す PR で改める（委任の選択肢の説明のとおり）。本節は版の履歴の表と第0節に触れない。
+
+| 呼び方 | 決めたこと |
+|---|---|
+| PR 3-3 の仮置き 1【決定。人間の委任による】 | 評価の読み戻しの検査補助 4 組の寄せ先は、新しい小さな非公開のモジュール `src/odyssey_fx/evaluation/adapters/_decode.py`（調査の提案 EVAL-04 の「`adapters/_decode.py` 等」の名前）。中身は関数 `keys`・`int_of`・`str_of`・`list_of` の 4 つと `__all__` だけで、import は標準ライブラリと `odyssey_fx.common.errors` の `KernelValueError` だけ（`evaluation` の他のモジュールを import しないので、import の循環を作らない）。`fs_store.py` は `keys as _keys`・`int_of as _int_of`・`str_of as _str_of`・`list_of as _list_of`、`review_store.py` は `keys as _keys`・`int_of as _int`・`str_of as _str`・`list_of as _list` の import の別名で元の名前を残し、呼び出しの行は変えない（第0.3節の仮置き 13【決定】）。`keys` の説明文は `fs_store.py` の版（`review_store.py` の `_keys` は説明文を持たなかった）を使う。エラーの型と文面は寄せる前と同じ |
+| PR 3-3 の仮置き 2【決定。人間の委任による】 | 表の部品 `_code`・`_cell` は、新しいモジュールを作らず、既存の `evaluation/adapters/report.py` の定義を正にする。`search_report.py` は定義を消し、`from odyssey_fx.evaluation.adapters.report import … _cell, _code …` の同じ名前で import する（`search_report.py` → `report.py` の import の向きは既にある）。新しいモジュールに置いて `report.py` が別名で import する形にすると、試験 `tests/unit/evaluation/test_report_parts.py` が読む `report._cell` が型検査 mypy の strict で「明示して再公開していない名前」になり、試験を書き換えることになるため（実際に試して確かめた）。`_table`（見出しを `_cell` に通すかが違う）と小数の表示（`_ratio_text` と `_fixed`）は本項のとおり寄せない |
+| PR 3-3 の仮置き 3【決定。人間の委任による】 | 評価の台帳のロックの中身 `_lock_text` の寄せ先は、新しい小さな非公開のモジュール `src/odyssey_fx/evaluation/adapters/_ledger_lock.py`。中身は関数 `lock_text` と `__all__` だけで、import は標準ライブラリ（`json`・`os`・`socket`・`datetime`）だけ。`fs_store.py` と `review_store.py` は `lock_text as _lock_text` の別名で元の名前を残し、ロックを作る場所・消す場所・順序（`write_new_file(lock, _lock_text())` の呼び出し）は各モジュールに残す。説明文は `fs_store.py` の版（D09 §10.12.1 の W1 の参照を含む）を使う。追記の補助 `_append_bytes` は評価のパッケージの中に同じ本体の複製が無い（`review_store.py` は同期 `_sync` を試験が差し替えられるように分け、手順ごとに断りの種類を返すので、本体が違う）ので動かさない。市場データの側は、`marketdata/adapters/` の中で `quality_access_log_store.py` の `_lock_text`・`_append_bytes` が既に 1 つずつで、`refill_store.py` の `_lock_content` は本体とロックの書式が違う（時刻の書式、`token` の欄、`sort_keys=True`、戻り値がバイト列）ので寄せず、市場データの側は変えない（決定 3 の「市場データに 1 つ、評価に 1 つ」の形はこれで満たす） |
+| PR 3-3 の仮置き 4【決定。人間の委任による】 | 市場データの読み戻しの検査補助 `_mapping`・`_sequence` の寄せ先は、新しい小さな非公開のモジュール `src/odyssey_fx/marketdata/domain/_decode.py`。中身は関数 `mapping`・`sequence` と `__all__` だけで、import は標準ライブラリと `marketdata/domain/errors.py` の `MarketDataValueError` だけ。`refill.py` と `refill_manifest.py` は `mapping as _mapping`・`sequence as _sequence` の別名で元の名前を残す。文面が違う組（`time_label_correction.py`・`application/quality_access_log.py`・`adapters/mt5_csv_source.py`）は本項のとおり寄せない |
+| PR 3-3 の仮置き 5【決定。人間の委任による】 | 評価の検査の道具の `_is_within` の寄せ先は、新しい小さなモジュール `tools/evaluation_checks/paths.py`（公開の関数 `is_within` と `__all__` だけ。import は標準ライブラリの `pathlib` だけ）。`output_guard.py` と `reference.py` は `is_within as _is_within` の別名で元の名前を残す。2 つのモジュールの間には import の向きが無いので、片方を正にせず、調べ直しの決定 D-2 の `swap_discrepancy/helpers.py` と同じく小さな公開のモジュールにした。道具のパッケージの説明文（`tools/evaluation_checks/__init__.py` のモジュールの一覧）は変えない |
+| PR 3-3 の仮置き 6【決定。人間の委任による】 | 補助の定義を消して使われなくなった標準ライブラリの import（`fs_store.py` の `socket`、`review_store.py` の `socket`・`Sequence`・`UTC`・`datetime`）を消す（PR 3-2 の仮置き 4 と同じ扱い）。着手時の `grep` で、これらのモジュールの属性として読む・差し替える試験と道具は 0 件だった。定義を消した場所には、import の直前に「…に寄せた（D35 の PR 3-3）。元の名前を別名で残す」（`search_report.py` は「`report.py` の定義に寄せた（D35 の PR 3-3）。同じ名前で import する」）の 1〜2 行の `#` の注記を置く |
+
+寄せなかったもの（本項の表にあるが、本項の条件に当てはまらなかったもの。第3.2節の 4）: 評価の追記の補助 `_append_bytes` と、市場データの `refill_store.py` の `_lock_content`・`_fsync_directory` は、上の PR 3-3 の仮置き 3 のとおり、同じパッケージの中に本体が同じ複製が無いので寄せない。`_table` と小数の表示は本項のとおり寄せない。本項の表に無い同じ形の補助（評価の `_cdigest_of`・`_digest`、`_wrapped_digest`・`_wrapped`。市場データの `refill.py` の `_require_keys`・`_require_str`・`_require_int` と `refill_manifest.py` の `_keys`・`_str`・`_int`）は、本項の表に無いので触らない（市場データの組は文面も違う）。
+
+決定の原文（控えのファイル `phase3_delegation_2026-12-04_verbatim.md` の第 1 節と第 2 節、`night_delegation_2026-12-03_verbatim.md` の第 2 節を、**一字も変えずに**次に写す。引用の印 `>` の中が控えの該当の節の全文。`phase3_delegation_2026-12-04_verbatim.md` の第 3 節は司令塔の読み方（人間の文ではない）なので写さない）:
+
+> ## 1. 問い（司令塔が出した原文。報告の文のうち、問いに当たる部分）
+>
+> 冒頭の段落:
+>
+> > 段階 3 の残り 4 本を「条件がそろえば確認なしで merge」にするかを決めてください（夜の委任は 8:30 で切れます）。決めない場合は、1 本ごとに merge と仮置きをあなたに問います。
+>
+> 末尾の行:
+>
+> > Next: 「段階 3 も任せる」か「1 本ずつ聞いて」のどちらかを返信してください。
+>
+> ## 2. 人間の答え（原文）
+>
+> > 段階 3 も任せる
+
+> ## 2. 問い 1（司令塔が出した原文）と人間の答え
+>
+> 問い:
+>
+> > あなたが寝ている間（0:00〜8:30）の merge をどこまで任せますか。いまの決まりは「merge の前に必ずあなたに問う」「仮置き（設計書で決まっていなかった細かい判断）は 1 つずつあなたが決める」です。この決まりのままだと、夜の間は PR を作ってレビューを通すところまでしか進まず、後ろの PR は前の PR の merge を待って止まります。任せる場合の merge の条件: 独立レビュー（Codex）と設計適合レビューで重大・重要な指摘が 0 件、自動の検査（CI）合格、固定値のテストを 1 つも書き換えていないこと。作業役が「設計の判断が要る（要決定）」と報告した PR と、固定値が変わった PR は、どの選択肢でも merge せずに朝まで止めます。
+>
+> 選んだ選択肢の名前と説明（原文）:
+>
+> > 全部任せる (Recommended)
+> > 条件がそろった PR は確認なしで merge します。仮置きは推奨の案で決定として扱い、「人間の委任による」と設計書に記録します。朝に一覧を見せるので、変えたい仮置きは後から直す PR を出せます。最も速く進みます。
+>
+> 人間の答え（原文）:
+>
+> > 全部任せる (Recommended)
+
 **PR 3-4（0〜1 本）**: 3-1〜3-3 のどれかの差分が大きくなったとき（目安: 道具の側の項目が 5 ファイルを超えるとき）に、道具の側（`tools/`）の項目を分けて出す。中身と規則は元の PR のまま。**v1.0 案**: 調べ直しの決定 D-2 で PR 3-2 の道具の側が 7 ファイルになり目安に当たるので、この枠は PR 3-2 の道具の側（研究の実行器のハッシュ 3 本と D-2 の寄せ）に使う見込み。v1.1: 仮置き 20 は案のまま【決定】（PR 3-1 は大きくても分けない）。PR 3-1 の道具の側が目安を超えても、分けずに PR 3-1 に入れる（仮置き 20）。
 
 **段階 3 の完了**: PR 3-3（3-4 があれば 3-4）の merge の後、層 3 の後の 1 本を走らせる（第5.3節）。

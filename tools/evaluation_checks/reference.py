@@ -23,6 +23,10 @@ from typing import Any, Final
 
 import yaml
 
+# 道の判定の補助は `tools/evaluation_checks/paths.py` に寄せた（D35 の PR 3-3）。
+# 元の名前を別名で残す。
+from tools.evaluation_checks.paths import is_within as _is_within
+
 __all__ = [
     "FORBIDDEN_REFERENCE_ROOTS",
     "MATCH",
@@ -57,10 +61,6 @@ class ReferenceRun:
     path: Path
     config: Mapping[str, Any]
     summary: Mapping[str, Any]
-
-
-def _is_within(path: Path, root: Path) -> bool:
-    return path == root or root in path.parents
 
 
 def _mapping(value: object, label: str) -> Mapping[str, Any]:

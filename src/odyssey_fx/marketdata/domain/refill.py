@@ -36,6 +36,11 @@ from odyssey_fx.common.money import decimal_from_int, decimal_from_str, kernel_c
 from odyssey_fx.common.symbol import Symbol
 from odyssey_fx.common.time import Interval, UtcTime
 from odyssey_fx.common.timeframe import TimeframeRef
+
+# 読み戻しの検査補助 `_mapping`・`_sequence` は `domain/_decode.py` に寄せた（D35 の PR 3-3）。
+# 元の名前を別名で残す。
+from odyssey_fx.marketdata.domain._decode import mapping as _mapping
+from odyssey_fx.marketdata.domain._decode import sequence as _sequence
 from odyssey_fx.marketdata.domain.errors import MarketDataValueError
 from odyssey_fx.marketdata.domain.series import PriceBasis, SeriesId
 
@@ -180,18 +185,6 @@ def _optional_int(value: object, label: str, *, minimum: int) -> int | None:
 
 def _optional_hex(value: object, label: str) -> str | None:
     return None if value is None else require_hex_digest(value, label)
-
-
-def _mapping(value: object, label: str) -> Mapping[str, Any]:
-    if not isinstance(value, Mapping):
-        raise MarketDataValueError(f"{label} must be a mapping, got {type(value).__name__}")
-    return value
-
-
-def _sequence(value: object, label: str) -> Sequence[Any]:
-    if not isinstance(value, (list, tuple)):
-        raise MarketDataValueError(f"{label} must be a list, got {type(value).__name__}")
-    return value
 
 
 def _require_keys(payload: Mapping[str, Any], expected: frozenset[str], label: str) -> None:
