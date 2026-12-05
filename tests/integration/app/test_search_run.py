@@ -46,15 +46,17 @@ import pytest
 
 from odyssey_fx.app import composition
 from odyssey_fx.app.cli.main import main
+from odyssey_fx.app.config.trial_ledger_store import TRIAL_LEDGER_STORE_PATH
 from odyssey_fx.app.parallel_search import EXECUTION_LOCK_FILE
 from odyssey_fx.common.canonical import digest, encode
 from odyssey_fx.common.errors import KernelValueError
-from odyssey_fx.common.ids import RunId
+from odyssey_fx.common.ids import ExperimentId, RunId
 from odyssey_fx.common.refs import ContentDigest
 from odyssey_fx.evaluation.adapters.fs_store import (
     TRIAL_LEDGER_LOCK_PATH,
     FileSystemExperimentStore,
     FileSystemResultRepository,
+    parse_trial_ledger_bytes,
     read_experiment_manifest,
     read_experiment_outcome,
     read_ledger_binding,
@@ -85,6 +87,7 @@ from tests.fixtures.acceptance.t02_workspace import (
     build_workspace,
     install_candidate,
 )
+from tests.fixtures.evaluation import fake_s3
 from tests.fixtures.evaluation.research_policies import (
     append_registry_entry,
     policy_v3_text,
@@ -1073,3 +1076,106 @@ def test_metrics_that_become_unreadable_during_the_search_interrupt_it(
     starts, runs = read_unit_records(directory, Variant.STANDARD)
     assert list(starts) == [_unit(0, TrialPhase.TRAIN, 0)] and runs == {}
     assert [line.entry.event for line in _ledger(workspace)] == [TrialLedgerEvent.STARTED]
+
+
+# --- 試行台帳の置き場が S3 のとき（D37 §5.4・§10 の 1、仮置き 41・63）-------------------------
+
+
+@pytest.fixture
+def s3_declared(workspace: T02Workspace) -> Iterator[Path]:
+    """作業場の台帳の置き場の宣言を S3 にする（試験の後に消して手元のファイルへ戻す）。"""
+    path = workspace.repo / TRIAL_LEDGER_STORE_PATH
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        f"schema_version: 1\nstore: s3\ns3:\n  bucket: {fake_s3.BUCKET}\n  profile: ledger-test\n",
+        encoding="utf-8",
+    )
+    yield path
+    path.unlink()
+
+
+@dataclass
+class _FakeS3:
+    target: fake_s3.FakeLedgerObject
+    client: fake_s3.FakeS3Client
+    profiles: list[str | None]
+
+
+def _fake_s3(monkeypatch: pytest.MonkeyPatch, data: bytes = b"") -> _FakeS3:
+    """合成が作る S3 の client を偽物に差し替える（AWS を呼ばない。D37 の仮置き 59）。"""
+    target = fake_s3.FakeLedgerObject(data)
+    made = _FakeS3(target=target, client=fake_s3.FakeS3Client(target), profiles=[])
+
+    def client(*, profile: str | None) -> fake_s3.FakeS3Client:
+        made.profiles.append(profile)
+        return made.client
+
+    monkeypatch.setattr(composition, "s3_client", client)
+    return made
+
+
+_PLACEHOLDER_ID = ExperimentId(digest("placeholder"))
+
+
+def _neutral(line: TrialLedgerLine) -> object:
+    """実験の名前から決まる項目（識別子・名前）と実行ごとの乱数を除いた行の中身。"""
+    return replace(
+        line.entry,
+        experiment_id=_PLACEHOLDER_ID,
+        experiment_name="-",
+        execution_nonce="0" * 32,
+    )
+
+
+def test_with_an_s3_ledger_the_search_writes_the_same_lines_to_s3_and_leaves_the_file(
+    workspace: T02Workspace,
+    tmp_path: Path,
+    full: _Full,
+    empty_ledger: Path,
+    s3_declared: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """宣言が S3 の間、`experiment run` は台帳の置き場の物に開始と結末の行を書き、手元のファイル
+    は読みも書きもしない。行は手元のファイルで走らせたときと同じ（識別子と乱数を除く）。"""
+    fake = _fake_s3(monkeypatch)
+    out = _seeded(full, tmp_path)
+
+    code, output = _run(workspace, out, _experiment(workspace, "s3ledger"))
+
+    assert code == 0, output
+    assert empty_ledger.read_bytes() == b""
+    assert fake.profiles == ["ledger-test"]
+    assert {name for name, _ in fake.client.calls} == {"get_object", "put_object"}
+    assert fake.target.data is not None
+    contents = parse_trial_ledger_bytes(fake.target.data)
+    assert isinstance(contents, TrialLedgerContents) and not contents.torn_tail
+    assert [line.entry.event for line in contents.lines] == [
+        TrialLedgerEvent.STARTED,
+        TrialLedgerEvent.FINISHED,
+    ]
+    assert [_neutral(line) for line in contents.lines] == [_neutral(line) for line in full.lines]
+    binding = read_ledger_binding(_version(out, "s3ledger"))
+    assert binding is not None
+    assert binding.started_line_digest == contents.lines[0].digest
+
+
+def test_with_an_s3_ledger_that_cannot_be_read_nothing_runs_and_the_file_is_not_used(
+    workspace: T02Workspace,
+    tmp_path: Path,
+    empty_ledger: Path,
+    s3_declared: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """S3 の台帳が読めないとき、手元のファイルへ逃げずに run を1つも始めずに終了コード 1。"""
+    fake = _fake_s3(monkeypatch)
+    fake.client.get_faults.append(fake_s3.client_error("AccessDenied", 403, "GetObject"))
+
+    code, output = _run(workspace, tmp_path, _experiment(workspace, "s3denied"))
+
+    assert code == 1, output
+    assert "FILE_UNREADABLE" in output
+    assert empty_ledger.read_bytes() == b""
+    assert fake.target.versions == [b""]
+    directory = _version(tmp_path, "s3denied")
+    assert read_experiment_outcome(directory) is None
+    assert not (directory / "search").exists()

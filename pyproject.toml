@@ -13,7 +13,11 @@ readme = "README.md"
 # 使用は marketdata.adapters / evaluation.adapters / app に限り、契約 F5a が機械検査する。
 # pydantic / pyyaml: 設定ファイルの検証と安全な読込（ADR-0018）。使用は app.config だけで、
 # 契約 F5c が app 配下全体からの直接 import を禁じて機械検査する（ADR-0026）。
+# boto3: 試行台帳の S3 の置き場（D37 §5.4・§5.9、決定 20）。`src/` の中で使えるのは
+# evaluation.adapters だけで、契約 F5d が機械検査する（D37 の仮置き 58）。`tools/` は対象外。
+# 足すと lock と環境の要約値が変わり、以後の run の識別子が変わる（D37 §5.9 の 1）。
 dependencies = [
+    "boto3>=1.44.19",
     "polars>=1.44.2",
     "pydantic>=2.13.5",
     "pyyaml>=6.0.3",
@@ -73,6 +77,13 @@ mypy_path = "src"
 # `packages` と `files` は排他なので、tests/ と tools/ も対象にするため files を使う。
 # 製品コードの対象は src/odyssey_fx（= packages = ["odyssey_fx"] と同じ範囲）。
 files = ["src/odyssey_fx", "tests", "tools"]
+
+# boto3 / botocore は型の情報を持たない（py.typed が無い）。型の stub の依存は足さず
+# （D37 の仮置き 59 と同じく依存を増やさない）、Any として扱う。使うのは
+# evaluation.adapters.s3_trial_ledger だけで、口（S3ObjectClient）の型を自前で書く。
+[[tool.mypy.overrides]]
+module = ["boto3", "boto3.*", "botocore", "botocore.*"]
+ignore_missing_imports = true
 
 # --- pytest -----------------------------------------------------------------
 
@@ -215,6 +226,24 @@ ignore_imports = [
 allow_indirect_imports = true
 # app.config が設定解析ライブラリを import するまでは ignore_imports が未使用になるため、エラーにせず警告に留める
 unmatched_ignore_imports_alerting = "warn"
+
+# (F5d) AWS の SDK は evaluation.adapters だけ（D37 §5.9 の 5、仮置き 58）。app は宣言の文字を
+#       渡すだけで import しない。app -> evaluation.adapters -> boto3 の間接経路は正当なので、
+#       直接 import だけを禁止する（ほかの source からの間接経路は L1・L2a・F1b が先に塞ぐ）。
+[[tool.importlinter.contracts]]
+name = "F5d: AWS SDK only in evaluation.adapters"
+type = "forbidden"
+source_modules = [
+    "odyssey_fx.common",
+    "odyssey_fx.marketdata",
+    "odyssey_fx.strategy",
+    "odyssey_fx.backtest",
+    "odyssey_fx.evaluation.domain",
+    "odyssey_fx.evaluation.application",
+    "odyssey_fx.app",
+]
+forbidden_modules = ["boto3", "botocore"]
+allow_indirect_imports = true
 
 [[tool.importlinter.contracts]]
 name = "F5b: no numpy outside adapters, app and strategy.catalog"
