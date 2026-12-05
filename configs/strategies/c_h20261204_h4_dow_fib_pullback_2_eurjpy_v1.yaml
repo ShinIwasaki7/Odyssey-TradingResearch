@@ -1,0 +1,259 @@
+# generated-by: research_runner card=h-20261204-h4-dow-fib-pullback-2 card_sha256=4edd17b89cc124cf86089252440ef571bf908cfcf9e36114b61d7299787013a7 generator=31a2566f0c84d76e42aff603e476b219864e32aad6edb6059ffcdff13db0fb66
+# 順 11 の実行器が仮説カード h-20261204-h4-dow-fib-pullback-2 から生成した戦略の宣言（D25 §3.8）。
+# 手で直さない（CI がカードから作り直してバイト単位で一致を確かめる。D25 §3.4）。
+# 成績の数値を書かない。
+
+schema_version: 1
+strategy_id: "c_h20261204_h4_dow_fib_pullback_2_eurjpy"
+version: 1
+entry_policy:
+  kind: "IMMEDIATE"
+opportunity_validity:
+  bindings: []
+components:
+  - instance_id: "h4_trend"
+    component: "dow_trend"
+    component_version: 1
+    inputs:
+      highs: ["market:EURJPY/4h_ny17/bid:HIGH"]
+      lows: ["market:EURJPY/4h_ny17/bid:LOW"]
+      closes: ["market:EURJPY/4h_ny17/bid:CLOSE"]
+    parameters:
+      direction:
+        type: "STR"
+        value: "UP"
+      strength:
+        type: "INT"
+        value: 3
+      window_bars:
+        type: "INT"
+        value: 180
+    triggers:
+      - name: "h4"
+        when: "bar_close"
+        series: "EURJPY/4h_ny17/bid"
+  - instance_id: "h1_wave"
+    component: "fib_retracement"
+    component_version: 1
+    inputs:
+      highs: ["market:EURJPY/1h/bid:HIGH"]
+      lows: ["market:EURJPY/1h/bid:LOW"]
+      closes: ["market:EURJPY/1h/bid:CLOSE"]
+    parameters:
+      direction:
+        type: "STR"
+        value: "UP"
+      strength:
+        type: "INT"
+        value: 3
+      window_bars:
+        type: "INT"
+        value: 240
+      shallow_ratio:
+        type: "FLOAT"
+        value: 0.382
+      deep_ratio:
+        type: "FLOAT"
+        value: 0.618
+    triggers:
+      - name: "h1"
+        when: "bar_close"
+        series: "EURJPY/1h/bid"
+  - instance_id: "h1_atr"
+    component: "atr"
+    component_version: 1
+    inputs:
+      highs: ["market:EURJPY/1h/bid:HIGH"]
+      lows: ["market:EURJPY/1h/bid:LOW"]
+      closes: ["market:EURJPY/1h/bid:CLOSE"]
+    parameters:
+      period:
+        type: "INT"
+        value: 14
+      window_bars:
+        type: "INT"
+        value: 56
+    triggers:
+      - name: "h1"
+        when: "bar_close"
+        series: "EURJPY/1h/bid"
+  - instance_id: "initial_stop_level"
+    component: "buffered_level"
+    component_version: 1
+    inputs:
+      level: ["output:h1_wave.pullback_extreme"]
+      offset: ["output:h1_atr.value"]
+    parameters:
+      multiplier:
+        type: "FLOAT"
+        value: 1.0
+      side:
+        type: "STR"
+        value: "BELOW"
+    triggers:
+      - name: "h1"
+        when: "bar_close"
+        series: "EURJPY/1h/bid"
+  - instance_id: "m15_swing"
+    component: "swing_points"
+    component_version: 1
+    inputs:
+      highs: ["market:EURJPY/15m/bid:HIGH"]
+      lows: ["market:EURJPY/15m/bid:LOW"]
+    parameters:
+      strength:
+        type: "INT"
+        value: 2
+      window_bars:
+        type: "INT"
+        value: 96
+    triggers:
+      - name: "m15"
+        when: "bar_close"
+        series: "EURJPY/15m/bid"
+  - instance_id: "band_upper"
+    component: "price_compare"
+    component_version: 1
+    inputs:
+      left: ["output:m15_swing.last_high"]
+      right: ["output:h1_wave.shallow_level"]
+    parameters:
+      operator:
+        type: "STR"
+        value: "LE"
+    triggers:
+      - name: "m15"
+        when: "bar_close"
+        series: "EURJPY/15m/bid"
+  - instance_id: "band_lower"
+    component: "price_compare"
+    component_version: 1
+    inputs:
+      left: ["output:m15_swing.last_high"]
+      right: ["output:h1_wave.deep_level"]
+    parameters:
+      operator:
+        type: "STR"
+        value: "GE"
+    triggers:
+      - name: "m15"
+        when: "bar_close"
+        series: "EURJPY/15m/bid"
+  - instance_id: "long_ok"
+    component: "all_conditions"
+    component_version: 1
+    inputs:
+      conditions: ["output:h4_trend.condition", "output:h1_wave.valid", "output:band_upper.condition", "output:band_lower.condition"]
+    triggers:
+      - name: "m15"
+        when: "bar_close"
+        series: "EURJPY/15m/bid"
+  - instance_id: "no_short"
+    component: "constant_condition"
+    component_version: 1
+    parameters:
+      value:
+        type: "BOOL"
+        value: false
+    triggers:
+      - name: "m15"
+        when: "bar_close"
+        series: "EURJPY/15m/bid"
+  - instance_id: "market_state"
+    component: "permission_from_condition"
+    component_version: 1
+    inputs:
+      long_allowed: ["output:long_ok.condition"]
+      short_allowed: ["output:no_short.condition"]
+    triggers:
+      - name: "m15"
+        when: "bar_close"
+        series: "EURJPY/15m/bid"
+  - instance_id: "entry_trigger"
+    component: "breakout_trigger"
+    component_version: 1
+    inputs:
+      price: ["market:EURJPY/15m/bid:CLOSE"]
+      level: ["output:m15_swing.last_high"]
+    parameters:
+      direction:
+        type: "STR"
+        value: "LONG"
+    triggers:
+      - name: "m15"
+        when: "bar_close"
+        series: "EURJPY/15m/bid"
+  - instance_id: "entry_order"
+    component: "market_order_intent"
+    component_version: 1
+    inputs:
+      opportunity: ["output:entry_trigger.opportunity"]
+    triggers:
+      - name: "opp"
+        when: "input_event"
+        input_name: "opportunity"
+  - instance_id: "initial_stop"
+    component: "level_stop_loss"
+    component_version: 1
+    inputs:
+      opportunity: ["output:entry_trigger.opportunity"]
+      level: ["output:initial_stop_level.level"]
+    triggers:
+      - name: "opp"
+        when: "input_event"
+        input_name: "opportunity"
+  - instance_id: "h1_swing"
+    component: "swing_points"
+    component_version: 1
+    inputs:
+      highs: ["market:EURJPY/1h/bid:HIGH"]
+      lows: ["market:EURJPY/1h/bid:LOW"]
+    parameters:
+      strength:
+        type: "INT"
+        value: 2
+      window_bars:
+        type: "INT"
+        value: 240
+    triggers:
+      - name: "h1"
+        when: "bar_close"
+        series: "EURJPY/1h/bid"
+  - instance_id: "trail_level"
+    component: "buffered_level"
+    component_version: 1
+    inputs:
+      level: ["output:h1_swing.last_low"]
+      offset: ["output:h1_atr.value"]
+    parameters:
+      multiplier:
+        type: "FLOAT"
+        value: 1.0
+      side:
+        type: "STR"
+        value: "BELOW"
+    triggers:
+      - name: "h1"
+        when: "bar_close"
+        series: "EURJPY/1h/bid"
+  - instance_id: "exit"
+    component: "trailing_stop_with_exit"
+    component_version: 1
+    inputs:
+      position: ["runtime:POSITION"]
+      level: ["output:trail_level.level"]
+      hold: ["output:h4_trend.key_level_intact"]
+    triggers:
+      - name: "h1"
+        when: "bar_close"
+        series: "EURJPY/1h/bid"
+roles:
+  market_state: "market_state.permission"
+  trigger: "entry_trigger.opportunity"
+  order: "entry_order.intent"
+  protection: "initial_stop.protection"
+  exit: "exit.action"
+opportunity_concurrency:
+  max_active: 1
+  on_new_trigger: "KEEP_EXISTING"
+  on_order_accepted: "KEEP_OTHERS"
