@@ -399,6 +399,14 @@ _ROWS: Final = (
         ),
     ),
     Reason(
+        "VERSION_DIR_CONFLICT",
+        Scope.CARD,
+        Recovery.STOP,
+        "版のディレクトリを正本に反映する前に、正本が取ってきた時点から変わっていた"
+        "（書き手が 1 者の規則が崩れた疑い。正本は変えていない。D37 §5.3.3・§5.6）",
+        (_KEEP_INVESTIGATE, _END_CARD),
+    ),
+    Reason(
         "TOOL_FAILURE",
         Scope.CARD,
         Recovery.RETRY_ONCE,

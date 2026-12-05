@@ -19,6 +19,8 @@
   `console.log` は読まない（判定が出るため。D14 §2.3.1）。
 - **同じ版の走らせ直し**（D25 §4.7）: 包みが書いたファイルを `runner_attempts/<試みの番号>/` に
   移してから包みを呼ぶ（包みは `launch.json` があると拒否する）。中身は読まない。
+- **置き場の口**（D37 §5.3.4、実装 PR 5）: 包みのファイルの読みと退避は、版のディレクトリの置き場
+  （`store.VersionDir`）を通す。手元のパスを渡したとき（Mac のカード）はいまと同じ動き。
 """
 
 from __future__ import annotations
@@ -30,10 +32,11 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 from types import ModuleType
-from typing import Final
+from typing import Final, overload
 
 from tools.ops.research_runner.ports import WrapperContract
 from tools.ops.research_runner.resources import PARALLEL, SERIAL
+from tools.ops.research_runner.store import LocalStore, StoreUnavailable, VersionDir
 
 __all__ = [
     "EXIT_RUN_LOCKED",
@@ -129,20 +132,38 @@ class RunFiles:
     launcher_pid: int | None
 
 
-def _int_file(path: Path) -> int | None:
+def _version_dir(where: Path | VersionDir) -> VersionDir:
+    """パスは手元のディレクトリの実装として扱う（いまの呼び方。D37 仮置き 54）。"""
+    return where if isinstance(where, VersionDir) else VersionDir(LocalStore(where), "")
+
+
+def _read(where: VersionDir, name: str) -> bytes | None:
     try:
-        return int(path.read_text(encoding="utf-8").strip())
-    except (OSError, ValueError):
+        return where.read(name)
+    except StoreUnavailable:
         return None
 
 
-def read_run(version_dir: Path) -> RunFiles:
-    launch = version_dir / "launch.json"
+def _int_file(where: VersionDir, name: str) -> int | None:
+    data = _read(where, name)
+    if data is None:
+        return None
+    try:
+        return int(data.decode("utf-8").strip())
+    except (UnicodeDecodeError, ValueError):
+        return None
+
+
+def read_run(where: Path | VersionDir) -> RunFiles:
+    """包みのファイルを置き場の口で読む（D37 §5.3.4 の「終了の拾い方」。手元のパスも渡せる）。"""
+    version_dir = _version_dir(where)
+    launched = version_dir.exists("launch.json")
     run_pid = launcher_pid = None
-    if launch.is_file():
+    raw = _read(version_dir, "launch.json") if launched else None
+    if raw is not None:
         try:
-            data = json.loads(launch.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+            data = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError):
             data = {}
         if isinstance(data, dict):
             run_pid = data.get("run_pid") if isinstance(data.get("run_pid"), int) else None
@@ -150,19 +171,41 @@ def read_run(version_dir: Path) -> RunFiles:
                 data.get("launcher_pid") if isinstance(data.get("launcher_pid"), int) else None
             )
     return RunFiles(
-        launched=launch.is_file(),
-        exit_code=_int_file(version_dir / "exit_code.txt"),
+        launched=launched,
+        exit_code=_int_file(version_dir, "exit_code.txt"),
         run_pid=run_pid,
         launcher_pid=launcher_pid,
     )
 
 
-def move_attempt(version_dir: Path, attempt: int) -> Path:
-    """包みが書いたファイルを `runner_attempts/<attempt>/` に移す（消さない。中身は読まない）。"""
-    target = version_dir / "runner_attempts" / str(attempt)
-    target.mkdir(parents=True, exist_ok=False)
+@overload
+def move_attempt(where: Path, attempt: int) -> Path: ...
+
+
+@overload
+def move_attempt(where: VersionDir, attempt: int) -> Path | None: ...
+
+
+def move_attempt(where: Path | VersionDir, attempt: int) -> Path | None:
+    """包みが書いたファイルを `runner_attempts/<attempt>/` に移す（消さない。中身は読まない）。
+
+    手元のディレクトリは名前の付け替え（いまと同じ）。S3 などの置き場は、置き場の口で写してから
+    元を消す（D37 §5.3.4 の「走らせ直しの退避」）。移し先に既に物があれば `FileExistsError`。
+    手元なら移し先のパス、それ以外は `None` を返す。
+    """
+    version_dir = _version_dir(where)
+    local = version_dir.local_path()
+    if local is not None:
+        target = local / "runner_attempts" / str(attempt)
+        target.mkdir(parents=True, exist_ok=False)
+        for name in WRAPPER_FILES:
+            source = local / name
+            if source.exists():
+                source.replace(target / name)
+        return target
+    base = f"runner_attempts/{attempt}"
+    if version_dir.list(base):
+        raise FileExistsError(f"{version_dir.key(base)} に既に物がある")
     for name in WRAPPER_FILES:
-        source = version_dir / name
-        if source.exists():
-            source.replace(target / name)
-    return target
+        version_dir.move(name, f"{base}/{name}")
+    return None
