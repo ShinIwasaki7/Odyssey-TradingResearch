@@ -1,0 +1,858 @@
+# AWS の土台（D37 の実装 PR 1。設計の正本は docs/design/D37_cloud_execution_aws.md 第4節）
+#
+# 1 つの型板で、研究の置き場・台帳の置き場・権限・計算機の起動の型板・予算と動作・
+# S3 のゲートウェイ型の口を作る（D37 の仮置き 9）。配備するのは人間だけ（手順は同じ
+# ディレクトリの README.md）。AI の作業役はこの型板を AWS に送らない。
+#
+# 書き方の約束:
+# - 組み込み関数は長い形（`Ref:`・`Fn::Sub:`・`Fn::GetAtt:`）だけを使う。短縮のタグ（`!Ref` など）を
+#   使わないので、標準の YAML の読み手（yaml.safe_load）で読める（型板の試験が読む）。
+# - 鍵・アカウント番号・メールアドレスは書かない。すべてパラメータか疑似パラメータ
+#   （`AWS::AccountId`・`AWS::Region`）で受け取る。
+# - 起動の手順（user-data）の bash は `$VAR` の形だけを使い、`${...}` は型板のパラメータの
+#   埋め込みにだけ使う（Fn::Sub が置き換えるのは `${...}` だけ）。
+
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  Odyssey research foundation (D37 implementation PR 1): research bucket with sealed/ explicit
+  deny, versioned trial-ledger bucket, IAM, compute launch template, budget and budget action,
+  S3 gateway endpoint. Deployed by a human only.
+
+Parameters:
+  AdminPrincipalArn:
+    Type: String
+    Description: >-
+      ARN of the human administrator (IAM user or role, or the account root). The only principal
+      exempt from the explicit denies on sealed/ (with the two roles below) and on the ledger bucket.
+    AllowedPattern: "^arn:aws:iam::[0-9]{12}:(root|user/.+|role/.+)$"
+  RunnerUserName:
+    Type: String
+    Default: odyssey-runner
+    Description: >-
+      Name of the runner-only IAM user that the human creates BEFORE deploying (D37 decision 18).
+      The stack attaches the runner policy to it and names it in the budget action.
+    AllowedPattern: "^[A-Za-z0-9+=,.@_-]{1,64}$"
+  ResearchBucketName:
+    Type: String
+    Description: Globally unique name of the research bucket (data/, runs/, jobs/, migration/, sealed/).
+    AllowedPattern: "^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$"
+  LedgerBucketName:
+    Type: String
+    Description: Globally unique name of the trial-ledger bucket (trial_ledger.jsonl only).
+    AllowedPattern: "^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$"
+  NotifyEmail:
+    Type: String
+    Description: E-mail address that receives the budget notification and the budget action notice.
+    AllowedPattern: "^[^@\\s]+@[^@\\s]+$"
+  DefaultVpcId:
+    Type: AWS::EC2::VPC::Id
+    Description: ID of the default VPC in ap-northeast-1 (D37 assumption 7).
+  ComputeSubnetId:
+    Type: AWS::EC2::Subnet::Id
+    Description: A public subnet of the default VPC where compute instances start.
+  S3RouteTableId:
+    Type: String
+    Description: Main route table of the default VPC (gets the free S3 gateway endpoint route).
+    AllowedPattern: "^rtb-[0-9a-f]+$"
+  ComputeImageId:
+    Type: AWS::EC2::Image::Id
+    Description: Fixed ID of the official Ubuntu 24.04 (amd64) image (D37 assumption 4).
+  RepositoryUrl:
+    Type: String
+    Description: HTTPS URL of this public GitHub repository (D37 assumption 2). No key is placed.
+    AllowedPattern: "^https://github\\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\\.git$"
+  UvVersion:
+    Type: String
+    Default: 0.11.24
+    Description: Fixed uv version installed on compute instances (D37 assumption 5).
+    AllowedPattern: "^[0-9]+\\.[0-9]+\\.[0-9]+$"
+  PythonVersion:
+    Type: String
+    Default: 3.12.13
+    Description: Fixed Python version installed by uv (D37 assumption 5).
+    AllowedPattern: "^[0-9]+\\.[0-9]+\\.[0-9]+$"
+  BudgetLimitUsd:
+    Type: Number
+    Default: 70
+    MinValue: 1
+    Description: Monthly cost budget amount in USD (the action threshold below is an absolute value).
+  NotifyThresholdUsd:
+    Type: Number
+    Default: 40
+    MinValue: 1
+    Description: Actual monthly cost in USD at which the human is notified (D37 decision 12).
+  ActionThresholdUsd:
+    Type: Number
+    Default: 70
+    MinValue: 1
+    Description: >-
+      Actual monthly cost in USD at which the deny-launch policy is attached to the runner user
+      (D37 decision 12). Only the human detaches it.
+
+Rules:
+  TokyoOnly:
+    Assertions:
+      - Assert:
+          Fn::Equals:
+            - Ref: AWS::Region
+            - ap-northeast-1
+        AssertDescription: Deploy this stack in ap-northeast-1 (Tokyo) only (D37 decision 1).
+
+Resources:
+  # ---------------------------------------------------------------------------------------------
+  # 研究の置き場（D37 第4.3節。版の保持なし・公開を全部止める・TLS 必須・SSE-S3・
+  # 途中で切れた分割の上げ込みは 7 日で消す。仮置き 11）
+  # ---------------------------------------------------------------------------------------------
+  ResearchBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketName:
+        Ref: ResearchBucketName
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      LifecycleConfiguration:
+        Rules:
+          - Id: abort-incomplete-multipart-7d
+            Status: Enabled
+            AbortIncompleteMultipartUpload:
+              DaysAfterInitiation: 7
+      Tags:
+        - Key: Project
+          Value: odyssey
+
+  ResearchBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket:
+        Ref: ResearchBucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: DenyInsecureTransport
+            Effect: Deny
+            Principal: "*"
+            Action: "s3:*"
+            Resource:
+              - Fn::Sub: "arn:aws:s3:::${ResearchBucketName}"
+              - Fn::Sub: "arn:aws:s3:::${ResearchBucketName}/*"
+            Condition:
+              Bool:
+                aws:SecureTransport: "false"
+          # 封印の場所の明示の拒否（D37 第4.4節、決定 15、仮置き 49）。
+          # 拒否しない者は 3 つだけ: 最終検証の読み手の役割・移す係の役割・人間の管理者。
+          # 物への操作（読む・書く・消す）と、sealed/ を接頭辞にした一覧の 2 文で 1 つの決まり。
+          - Sid: DenySealedObjectsExceptThree
+            Effect: Deny
+            Principal: "*"
+            Action: "s3:*"
+            Resource:
+              Fn::Sub: "arn:aws:s3:::${ResearchBucketName}/sealed/*"
+            Condition:
+              ArnNotEquals:
+                aws:PrincipalArn:
+                  - Fn::GetAtt: [FinalReaderRole, Arn]
+                  - Fn::GetAtt: [MigratorRole, Arn]
+                  - Ref: AdminPrincipalArn
+          - Sid: DenySealedListingExceptThree
+            Effect: Deny
+            Principal: "*"
+            Action: "s3:ListBucket*"
+            Resource:
+              Fn::Sub: "arn:aws:s3:::${ResearchBucketName}"
+            Condition:
+              StringLike:
+                s3:prefix:
+                  - sealed
+                  - sealed/*
+              ArnNotEquals:
+                aws:PrincipalArn:
+                  - Fn::GetAtt: [FinalReaderRole, Arn]
+                  - Fn::GetAtt: [MigratorRole, Arn]
+                  - Ref: AdminPrincipalArn
+
+  # ---------------------------------------------------------------------------------------------
+  # 台帳の置き場（D37 第4.3節・第5.4.6節、決定 22、仮置き 55・56）。
+  # 置くのは trial_ledger.jsonl だけ。版の保持あり・古い版は 90 日で消す。
+  # ---------------------------------------------------------------------------------------------
+  LedgerBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketName:
+        Ref: LedgerBucketName
+      VersioningConfiguration:
+        Status: Enabled
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      LifecycleConfiguration:
+        Rules:
+          - Id: expire-noncurrent-versions-90d
+            Status: Enabled
+            NoncurrentVersionExpiration:
+              NoncurrentDays: 90
+          - Id: abort-incomplete-multipart-7d
+            Status: Enabled
+            AbortIncompleteMultipartUpload:
+              DaysAfterInitiation: 7
+      Tags:
+        - Key: Project
+          Value: odyssey
+
+  LedgerBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket:
+        Ref: LedgerBucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: DenyInsecureTransport
+            Effect: Deny
+            Principal: "*"
+            Action: "s3:*"
+            Resource:
+              - Fn::Sub: "arn:aws:s3:::${LedgerBucketName}"
+              - Fn::Sub: "arn:aws:s3:::${LedgerBucketName}/*"
+            Condition:
+              Bool:
+                aws:SecureTransport: "false"
+          # 人間の管理者のほかは、物を消せず（版を指定した削除も）、版の保持・古い版を消す規則・
+          # バケットの決まりを変えられない（仮置き 56）。
+          - Sid: DenyDeleteAndConfigChangesExceptAdmin
+            Effect: Deny
+            Principal: "*"
+            Action:
+              - s3:DeleteObject
+              - s3:DeleteObjectVersion
+              - s3:PutBucketVersioning
+              - s3:PutLifecycleConfiguration
+              - s3:PutBucketPolicy
+              - s3:DeleteBucketPolicy
+              - s3:DeleteBucket
+            Resource:
+              - Fn::Sub: "arn:aws:s3:::${LedgerBucketName}"
+              - Fn::Sub: "arn:aws:s3:::${LedgerBucketName}/*"
+            Condition:
+              ArnNotEquals:
+                aws:PrincipalArn:
+                  Ref: AdminPrincipalArn
+          # 置くのは trial_ledger.jsonl だけ（D37 第4.3節）。
+          - Sid: DenyOtherKeysExceptAdmin
+            Effect: Deny
+            Principal: "*"
+            Action: s3:PutObject
+            NotResource:
+              Fn::Sub: "arn:aws:s3:::${LedgerBucketName}/trial_ledger.jsonl"
+            Condition:
+              ArnNotEquals:
+                aws:PrincipalArn:
+                  Ref: AdminPrincipalArn
+          # 管理者のほかは条件つきの書き込み（If-Match か If-None-Match）だけ（D37 第5.4.2節）。
+          # 置き直し（切り替え・戻し）は管理者が行う（第5.4.5節・第5.4.6節）。
+          - Sid: DenyUnconditionalWritesExceptAdmin
+            Effect: Deny
+            Principal: "*"
+            Action: s3:PutObject
+            Resource:
+              Fn::Sub: "arn:aws:s3:::${LedgerBucketName}/*"
+            Condition:
+              "Null":
+                s3:if-match: "true"
+                s3:if-none-match: "true"
+              ArnNotEquals:
+                aws:PrincipalArn:
+                  Ref: AdminPrincipalArn
+
+  # ---------------------------------------------------------------------------------------------
+  # 計算機が名乗る役割（D37 第4.4節）。data/ を読む、runs/・jobs/ を読み書き、
+  # 版のディレクトリの反映（runs/experiments/）と jobs/ の一時の物だけを消す、台帳を読む・条件つきで書く。
+  # sealed/・ほかの物を消す・計算機を起こすは無い。
+  # ---------------------------------------------------------------------------------------------
+  ComputeRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: odyssey-compute-role
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ec2.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: odyssey-compute-s3
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: ReadData
+                Effect: Allow
+                Action: s3:GetObject
+                Resource:
+                  Fn::Sub: "arn:aws:s3:::${ResearchBucketName}/data/*"
+              - Sid: ReadWriteRunsAndJobs
+                Effect: Allow
+                Action:
+                  - s3:GetObject
+                  - s3:PutObject
+                  - s3:AbortMultipartUpload
+                Resource:
+                  - Fn::Sub: "arn:aws:s3:::${ResearchBucketName}/runs/*"
+                  - Fn::Sub: "arn:aws:s3:::${ResearchBucketName}/jobs/*"
+              - Sid: DeleteOnlyVersionDirsAndJobs
+                Effect: Allow
+                Action: s3:DeleteObject
+                Resource:
+                  - Fn::Sub: "arn:aws:s3:::${ResearchBucketName}/runs/experiments/*"
+                  - Fn::Sub: "arn:aws:s3:::${ResearchBucketName}/jobs/*"
+              - Sid: ListResearchPrefixes
+                Effect: Allow
+                Action: s3:ListBucket
+                Resource:
+                  Fn::Sub: "arn:aws:s3:::${ResearchBucketName}"
+                Condition:
+                  StringLike:
+                    s3:prefix:
+                      - data/*
+                      - runs/*
+                      - jobs/*
+              - Sid: LedgerReadAndConditionalWrite
+                Effect: Allow
+                Action:
+                  - s3:GetObject
+                  - s3:PutObject
+                Resource:
+                  Fn::Sub: "arn:aws:s3:::${LedgerBucketName}/trial_ledger.jsonl"
+              - Sid: LedgerList
+                Effect: Allow
+                Action: s3:ListBucket
+                Resource:
+                  Fn::Sub: "arn:aws:s3:::${LedgerBucketName}"
+      Tags:
+        - Key: Project
+          Value: odyssey
+
+  ComputeInstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      InstanceProfileName: odyssey-compute
+      Roles:
+        - Ref: ComputeRole
+
+  # ---------------------------------------------------------------------------------------------
+  # 最終検証の読み手の役割（D37 第4.4節、決定 14）。Mac の実行器が最終検証のときだけ名乗る。
+  # sealed/ と runs/ を読む・一覧だけ。書く・消すは無い。
+  # ---------------------------------------------------------------------------------------------
+  FinalReaderRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: odyssey-final-reader
+      MaxSessionDuration: 43200
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              AWS:
+                Fn::Sub: "arn:aws:iam::${AWS::AccountId}:user/${RunnerUserName}"
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: odyssey-final-reader-s3
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: ReadSealedAndRuns
+                Effect: Allow
+                Action: s3:GetObject
+                Resource:
+                  - Fn::Sub: "arn:aws:s3:::${ResearchBucketName}/sealed/*"
+                  - Fn::Sub: "arn:aws:s3:::${ResearchBucketName}/runs/*"
+              - Sid: ListSealedAndRuns
+                Effect: Allow
+                Action: s3:ListBucket
+                Resource:
+                  Fn::Sub: "arn:aws:s3:::${ResearchBucketName}"
+                Condition:
+                  StringLike:
+                    s3:prefix:
+                      - sealed/*
+                      - runs/*
+      Tags:
+        - Key: Project
+          Value: odyssey
+
+  # ---------------------------------------------------------------------------------------------
+  # 移す係の役割（D37 第4.4節・第6節）。人間の管理者が移す道具を走らせるときに名乗る。
+  # sealed/・data/・runs/・migration/ に書く・照合のために読み直す。消すは無い。
+  # ---------------------------------------------------------------------------------------------
+  MigratorRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: odyssey-migrator
+      MaxSessionDuration: 43200
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              AWS:
+                Ref: AdminPrincipalArn
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: odyssey-migrator-s3
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: WriteAndReadBackMigrationTargets
+                Effect: Allow
+                Action:
+                  - s3:PutObject
+                  - s3:GetObject
+                  - s3:AbortMultipartUpload
+                Resource:
+                  - Fn::Sub: "arn:aws:s3:::${ResearchBucketName}/sealed/*"
+                  - Fn::Sub: "arn:aws:s3:::${ResearchBucketName}/data/*"
+                  - Fn::Sub: "arn:aws:s3:::${ResearchBucketName}/runs/*"
+                  - Fn::Sub: "arn:aws:s3:::${ResearchBucketName}/migration/*"
+              - Sid: ListMigrationTargets
+                Effect: Allow
+                Action: s3:ListBucket
+                Resource:
+                  Fn::Sub: "arn:aws:s3:::${ResearchBucketName}"
+                Condition:
+                  StringLike:
+                    s3:prefix:
+                      - sealed/*
+                      - data/*
+                      - runs/*
+                      - migration/*
+      Tags:
+        - Key: Project
+          Value: odyssey
+
+  # ---------------------------------------------------------------------------------------------
+  # 実行器専用の利用者の権限（D37 第4.4節、決定 18）。利用者そのものは人間が配備の前に作る。
+  # 東京・起動の型板・m7i.xlarge・目印のタグ・ディスク 200 GB まで、の計算機だけを起こせる。
+  # sealed/ を読めず、台帳の物を消せず、バケットの決まりや権限を変えられない。
+  # ---------------------------------------------------------------------------------------------
+  RunnerPolicy:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      ManagedPolicyName: odyssey-runner-policy
+      Description: Runner-only user permissions (D37 section 4.4, decision 18).
+      Users:
+        - Ref: RunnerUserName
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: DescribeTokyo
+            Effect: Allow
+            Action:
+              - ec2:DescribeInstances
+              - ec2:DescribeInstanceStatus
+              - ec2:DescribeLaunchTemplates
+              - ec2:DescribeLaunchTemplateVersions
+            Resource: "*"
+            Condition:
+              StringEquals:
+                aws:RequestedRegion: ap-northeast-1
+          - Sid: RunOnlyFromTemplateTypeAndTag
+            Effect: Allow
+            Action: ec2:RunInstances
+            Resource:
+              Fn::Sub: "arn:aws:ec2:${AWS::Region}:${AWS::AccountId}:instance/*"
+            Condition:
+              StringEquals:
+                aws:RequestedRegion: ap-northeast-1
+                ec2:InstanceType: m7i.xlarge
+                aws:RequestTag/Project: odyssey-compute
+                ec2:MetadataHttpTokens: required
+              ArnEquals:
+                ec2:LaunchTemplate:
+                  Fn::Sub: "arn:aws:ec2:${AWS::Region}:${AWS::AccountId}:launch-template/${ComputeLaunchTemplate}"
+                ec2:InstanceProfile:
+                  Fn::GetAtt: [ComputeInstanceProfile, Arn]
+          - Sid: RunVolumeCapped
+            Effect: Allow
+            Action: ec2:RunInstances
+            Resource:
+              Fn::Sub: "arn:aws:ec2:${AWS::Region}:${AWS::AccountId}:volume/*"
+            Condition:
+              StringEquals:
+                aws:RequestedRegion: ap-northeast-1
+                ec2:VolumeType: gp3
+                aws:RequestTag/Project: odyssey-compute
+              Bool:
+                ec2:Encrypted: "true"
+              NumericLessThanEquals:
+                ec2:VolumeSize: "200"
+          - Sid: RunWithTemplateResources
+            Effect: Allow
+            Action: ec2:RunInstances
+            Resource:
+              - Fn::Sub: "arn:aws:ec2:${AWS::Region}:${AWS::AccountId}:launch-template/${ComputeLaunchTemplate}"
+              - Fn::Sub: "arn:aws:ec2:${AWS::Region}::image/${ComputeImageId}"
+              - Fn::Sub: "arn:aws:ec2:${AWS::Region}:${AWS::AccountId}:subnet/${ComputeSubnetId}"
+              - Fn::Sub:
+                  - "arn:aws:ec2:${AWS::Region}:${AWS::AccountId}:security-group/${GroupId}"
+                  - GroupId:
+                      Fn::GetAtt: [ComputeSecurityGroup, GroupId]
+              - Fn::Sub: "arn:aws:ec2:${AWS::Region}:${AWS::AccountId}:network-interface/*"
+            Condition:
+              StringEquals:
+                aws:RequestedRegion: ap-northeast-1
+          - Sid: TagOnlyAtLaunch
+            Effect: Allow
+            Action: ec2:CreateTags
+            Resource:
+              - Fn::Sub: "arn:aws:ec2:${AWS::Region}:${AWS::AccountId}:instance/*"
+              - Fn::Sub: "arn:aws:ec2:${AWS::Region}:${AWS::AccountId}:volume/*"
+            Condition:
+              StringEquals:
+                aws:RequestedRegion: ap-northeast-1
+                ec2:CreateAction: RunInstances
+          - Sid: TerminateOnlyTagged
+            Effect: Allow
+            Action: ec2:TerminateInstances
+            Resource:
+              Fn::Sub: "arn:aws:ec2:${AWS::Region}:${AWS::AccountId}:instance/*"
+            Condition:
+              StringEquals:
+                aws:RequestedRegion: ap-northeast-1
+                aws:ResourceTag/Project: odyssey-compute
+          - Sid: PassOnlyComputeRoleToEc2
+            Effect: Allow
+            Action: iam:PassRole
+            Resource:
+              Fn::GetAtt: [ComputeRole, Arn]
+            Condition:
+              StringEquals:
+                iam:PassedToService: ec2.amazonaws.com
+          - Sid: AssumeFinalReaderRole
+            Effect: Allow
+            Action: sts:AssumeRole
+            Resource:
+              Fn::GetAtt: [FinalReaderRole, Arn]
+          - Sid: ReadWriteResearchPrefixes
+            Effect: Allow
+            Action:
+              - s3:GetObject
+              - s3:PutObject
+              - s3:AbortMultipartUpload
+            Resource:
+              - Fn::Sub: "arn:aws:s3:::${ResearchBucketName}/data/*"
+              - Fn::Sub: "arn:aws:s3:::${ResearchBucketName}/runs/*"
+              - Fn::Sub: "arn:aws:s3:::${ResearchBucketName}/jobs/*"
+          - Sid: DeleteRunsAndJobs
+            Effect: Allow
+            Action: s3:DeleteObject
+            Resource:
+              - Fn::Sub: "arn:aws:s3:::${ResearchBucketName}/runs/*"
+              - Fn::Sub: "arn:aws:s3:::${ResearchBucketName}/jobs/*"
+          - Sid: ListResearchPrefixes
+            Effect: Allow
+            Action: s3:ListBucket
+            Resource:
+              Fn::Sub: "arn:aws:s3:::${ResearchBucketName}"
+            Condition:
+              StringLike:
+                s3:prefix:
+                  - data/*
+                  - runs/*
+                  - jobs/*
+          - Sid: LedgerReadAndConditionalWrite
+            Effect: Allow
+            Action:
+              - s3:GetObject
+              - s3:PutObject
+            Resource:
+              Fn::Sub: "arn:aws:s3:::${LedgerBucketName}/trial_ledger.jsonl"
+          - Sid: LedgerList
+            Effect: Allow
+            Action: s3:ListBucket
+            Resource:
+              Fn::Sub: "arn:aws:s3:::${LedgerBucketName}"
+
+  # ---------------------------------------------------------------------------------------------
+  # 予算の動作が実行器の利用者に付ける「計算機を起こしてはいけない」の決まり（D37 第4.6節の 4）。
+  # 型板では誰にも付けない。外すのは人間。
+  # ---------------------------------------------------------------------------------------------
+  DenyLaunchPolicy:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      ManagedPolicyName: odyssey-runner-deny-launch
+      Description: Attached to the runner user by the budget action at the action threshold.
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: DenyLaunchingCompute
+            Effect: Deny
+            Action:
+              - ec2:RunInstances
+              - ec2:StartInstances
+            Resource: "*"
+
+  BudgetActionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: odyssey-budget-action-role
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: budgets.amazonaws.com
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount:
+                  Ref: AWS::AccountId
+      Policies:
+        - PolicyName: odyssey-budget-action-attach
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: AttachOnlyDenyLaunchToRunner
+                Effect: Allow
+                Action:
+                  - iam:AttachUserPolicy
+                  - iam:DetachUserPolicy
+                Resource:
+                  Fn::Sub: "arn:aws:iam::${AWS::AccountId}:user/${RunnerUserName}"
+                Condition:
+                  ArnEquals:
+                    iam:PolicyARN:
+                      Ref: DenyLaunchPolicy
+      Tags:
+        - Key: Project
+          Value: odyssey
+
+  # 月の予算（D37 決定 12）: 40 ドルで知らせ、70 ドルで実行器の利用者に DenyLaunchPolicy を付ける。
+  MonthlyBudget:
+    Type: AWS::Budgets::Budget
+    Properties:
+      Budget:
+        BudgetName: odyssey-monthly
+        BudgetType: COST
+        TimeUnit: MONTHLY
+        BudgetLimit:
+          Amount:
+            Ref: BudgetLimitUsd
+          Unit: USD
+      NotificationsWithSubscribers:
+        - Notification:
+            NotificationType: ACTUAL
+            ComparisonOperator: GREATER_THAN
+            ThresholdType: ABSOLUTE_VALUE
+            Threshold:
+              Ref: NotifyThresholdUsd
+          Subscribers:
+            - SubscriptionType: EMAIL
+              Address:
+                Ref: NotifyEmail
+
+  MonthlyBudgetAction:
+    Type: AWS::Budgets::BudgetsAction
+    Properties:
+      BudgetName:
+        Ref: MonthlyBudget
+      NotificationType: ACTUAL
+      ActionType: APPLY_IAM_POLICY
+      ActionThreshold:
+        Type: ABSOLUTE_VALUE
+        Value:
+          Ref: ActionThresholdUsd
+      ApprovalModel: AUTOMATIC
+      ExecutionRoleArn:
+        Fn::GetAtt: [BudgetActionRole, Arn]
+      Definition:
+        IamActionDefinition:
+          PolicyArn:
+            Ref: DenyLaunchPolicy
+          Users:
+            - Ref: RunnerUserName
+      Subscribers:
+        - Type: EMAIL
+          Address:
+            Ref: NotifyEmail
+
+  # ---------------------------------------------------------------------------------------------
+  # 網（D37 第4.5節、仮置き 7・8）。外から入る口なし（受け入れの規則なし・鍵ペアなし・SSM なし）。
+  # 外へは HTTPS（443）だけ（GitHub・Python の配布元・uv の配布元・S3）。
+  # ---------------------------------------------------------------------------------------------
+  ComputeSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupName: odyssey-compute
+      GroupDescription: Odyssey compute instances. No inbound rules. Outbound HTTPS only.
+      VpcId:
+        Ref: DefaultVpcId
+      SecurityGroupEgress:
+        - IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          CidrIp: 0.0.0.0/0
+          Description: HTTPS to GitHub, Python and uv distribution, S3
+      Tags:
+        - Key: Project
+          Value: odyssey
+
+  S3GatewayEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Properties:
+      VpcEndpointType: Gateway
+      VpcId:
+        Ref: DefaultVpcId
+      ServiceName:
+        Fn::Sub: "com.amazonaws.${AWS::Region}.s3"
+      RouteTableIds:
+        - Ref: S3RouteTableId
+
+  # ---------------------------------------------------------------------------------------------
+  # 計算機の起動の型板（D37 第4.2節、仮置き 3・4・6・7・27・60）。
+  # 起動の手順（user-data）は、最初の命令で電源を切る予約「準備 1 時間 + 10 分」を置き、
+  # 目印のタグから仕事の識別子・処理の種類・コミットを読み、公開のリポジトリから
+  # そのコミットを取り出して HEAD と clean を確かめ、固定の版の uv と Python で依存を入れ、
+  # 計算機の係（実装 PR 3）を起動する。処理の種類 selfcheck は、配備の後の小さな動作の確かめ
+  # （D37 第10節の 7）で人工のデータの固定値の試験を走らせ、結果の 1 行をシステムログに出す。
+  # 失敗したら印を上げずに電源を切る（止めたら消える）。
+  # ---------------------------------------------------------------------------------------------
+  ComputeLaunchTemplate:
+    Type: AWS::EC2::LaunchTemplate
+    Properties:
+      LaunchTemplateName: odyssey-compute
+      TagSpecifications:
+        - ResourceType: launch-template
+          Tags:
+            - Key: Project
+              Value: odyssey
+      LaunchTemplateData:
+        InstanceType: m7i.xlarge
+        ImageId:
+          Ref: ComputeImageId
+        IamInstanceProfile:
+          Arn:
+            Fn::GetAtt: [ComputeInstanceProfile, Arn]
+        InstanceInitiatedShutdownBehavior: terminate
+        MetadataOptions:
+          HttpEndpoint: enabled
+          HttpTokens: required
+          HttpPutResponseHopLimit: 1
+          InstanceMetadataTags: enabled
+        BlockDeviceMappings:
+          - DeviceName: /dev/sda1
+            Ebs:
+              VolumeSize: 30
+              VolumeType: gp3
+              DeleteOnTermination: true
+              Encrypted: true
+        NetworkInterfaces:
+          - DeviceIndex: 0
+            AssociatePublicIpAddress: true
+            DeleteOnTermination: true
+            SubnetId:
+              Ref: ComputeSubnetId
+            Groups:
+              - Fn::GetAtt: [ComputeSecurityGroup, GroupId]
+        TagSpecifications:
+          - ResourceType: instance
+            Tags:
+              - Key: Project
+                Value: odyssey-compute
+          - ResourceType: volume
+            Tags:
+              - Key: Project
+                Value: odyssey-compute
+        UserData:
+          Fn::Base64:
+            Fn::Sub: |
+              #!/bin/bash
+              shutdown -h +70
+              set -euo pipefail
+              export HOME=/root
+              log() { echo "odyssey-boot: $*"; }
+              fail() { log "failed: $1"; shutdown -h now; exit 1; }
+              trap 'fail "line $LINENO"' ERR
+              IMDS=http://169.254.169.254/latest
+              TOKEN=$(curl -sSf -X PUT "$IMDS/api/token" -H "X-aws-ec2-metadata-token-ttl-seconds: 21600")
+              tag() { curl -sSf -H "X-aws-ec2-metadata-token: $TOKEN" "$IMDS/meta-data/tags/instance/$1"; }
+              JOB_ID=$(tag OdysseyJobId)
+              JOB_KIND=$(tag OdysseyJobKind)
+              COMMIT=$(tag OdysseyCommit)
+              [[ "$COMMIT" =~ ^[0-9a-f]{40}$ ]] || fail "commit tag"
+              [[ "$JOB_ID" =~ ^[A-Za-z0-9._-]{1,128}$ ]] || fail "job id tag"
+              case "$JOB_KIND" in job|selfcheck) ;; *) fail "job kind tag" ;; esac
+              REPO=/opt/odyssey/repo
+              mkdir -p /opt/odyssey
+              git init -q "$REPO"
+              git -C "$REPO" remote add origin "${RepositoryUrl}"
+              git -C "$REPO" fetch -q --depth 1 origin "$COMMIT"
+              git -C "$REPO" checkout -q --detach FETCH_HEAD
+              [ "$(git -C "$REPO" rev-parse HEAD)" = "$COMMIT" ] || fail "HEAD differs from commit"
+              [ -z "$(git -C "$REPO" status --porcelain)" ] || fail "work tree not clean"
+              curl -LsSf "https://astral.sh/uv/${UvVersion}/install.sh" | env UV_INSTALL_DIR=/usr/local/bin UV_NO_MODIFY_PATH=1 sh
+              [ "$(/usr/local/bin/uv --version | cut -d ' ' -f 2)" = "${UvVersion}" ] || fail "uv version"
+              cd "$REPO"
+              /usr/local/bin/uv python install "${PythonVersion}"
+              /usr/local/bin/uv sync --frozen --python "${PythonVersion}"
+              log "prepared job=$JOB_ID kind=$JOB_KIND commit=$COMMIT"
+              set +e
+              if [ "$JOB_KIND" = selfcheck ]; then
+                /usr/local/bin/uv run --frozen pytest -q -p no:cacheprovider tests/integration/app/test_mt5_run_identity.py tests/integration/app/test_artifact_tree_identity.py tests/integration/app/test_search_artifact_identity.py tests/integration/app/test_search_artifact_identity_trending.py tests/golden > /var/log/odyssey-selfcheck.log 2>&1
+                rc=$?
+                log "selfcheck exit=$rc summary=$(tail -n 1 /var/log/odyssey-selfcheck.log)"
+                shutdown -h +20
+                exit 0
+              fi
+              /usr/local/bin/uv run --frozen python -m tools.cloud.compute_agent --job-id "$JOB_ID"
+              rc=$?
+              log "agent exit=$rc"
+              shutdown -h now
+
+Outputs:
+  OutResearchBucket:
+    Value:
+      Ref: ResearchBucket
+  OutLedgerBucket:
+    Value:
+      Ref: LedgerBucket
+  OutComputeLaunchTemplateId:
+    Value:
+      Ref: ComputeLaunchTemplate
+  OutComputeRoleArn:
+    Value:
+      Fn::GetAtt: [ComputeRole, Arn]
+  OutFinalReaderRoleArn:
+    Value:
+      Fn::GetAtt: [FinalReaderRole, Arn]
+  OutMigratorRoleArn:
+    Value:
+      Fn::GetAtt: [MigratorRole, Arn]
+  OutRunnerPolicyArn:
+    Value:
+      Ref: RunnerPolicy
+  OutDenyLaunchPolicyArn:
+    Value:
+      Ref: DenyLaunchPolicy
