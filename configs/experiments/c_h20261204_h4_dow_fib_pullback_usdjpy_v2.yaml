@@ -1,0 +1,72 @@
+# generated-by: research_runner card=h-20261204-h4-dow-fib-pullback card_sha256=449626bbd19c9cee6062a7a15c2864e657404274e3ed16409f498c7c8ce230a7 generator=31a2566f0c84d76e42aff603e476b219864e32aad6edb6059ffcdff13db0fb66
+# 順 11 の実行器が仮説カード h-20261204-h4-dow-fib-pullback から生成した実験設定（D25 §3.8）。
+# 手で直さない（CI がカードから作り直してバイト単位で一致を確かめる。D25 §3.4）。
+# 成績の数値を書かない。
+
+schema_version: 2
+id: "c_h20261204_h4_dow_fib_pullback_usdjpy"
+version: 2
+lineage:
+  derived_from:
+    experiment_id: "cc6c249634a0d5fcb091d1ffc8d2114363caec2ee4eaa7228e91b679f39af483"
+    execution: 1
+  change_kinds: ["PARAMETERS"]
+  note: "両組とも証拠は足りており収益性で落ちた。損失の大半は値動きの大きい上昇の局面で、勝てば平均損失を大きく上回るのに負けの件数が圧倒的に多く、保有も短いので、最初の損切りが近すぎて値動きに刈られていると読む。四時間足の山と谷の本数はほぼ同じ値が選ばれ、どの値でも損の出た時期を避けられなかったので、その軸を外して最初の損切りの平均の値幅に掛ける倍率の軸に置き換える。"
+hypothesis: "四時間足のダウ理論で上昇（直近の二つの山と二つの谷がどちらも切り上がり、押し安値を終値で割っていない）のときだけ買う。 一時間足の直近の上昇の波（谷から山）を浅い比率と深い比率で戻した帯の中に十五分足の直近の確定した山があり、 波が有効（山の後の終値が起点の谷を割っていない）で、十五分足の終値がその山を上抜けたら成行で買う。 最初の損切りは、一時間足の波の山の後の最安値から一時間足の平均の値幅（ATR）の倍率ぶん下に置く。 利確は置かず、一時間足の谷が切り上がるたびに、損切りをその谷から一時間足の平均の値幅の倍率ぶん下まで引き上げる。 四時間足が上昇でなくなったら新しくは買わず、持っている買いは四時間足の終値が守っている押し安値を下回ったときだけ成行で決済する。 山と谷は左右の本数で決め、確定したものだけを使い、足をまたいで覚え、run の始めに過去の足から作り直す。買いだけ。は、費用を引いた後も、両組で共通基準を満たす"
+research_policy:
+  id: "research_policy"
+  version: 6
+strategy: "configs/strategies/c_h20261204_h4_dow_fib_pullback_usdjpy_v1.yaml"
+environment:
+  calendar: "configs/calendars/fx_ny17_oanda_v1.yaml"
+  timeframes: "configs/calendars/timeframes_v2.yaml"
+  symbols: "configs/symbols"
+snapshots:
+  standard: "ecaaf53fcdedbc1977184b390c36e2714c658829341eed3ec5d71588d3bfc622"
+  candidate: "f5214ed8b5e4bc0ca669b1fdd770b8522cc3e924cb96e60f22b08e238c7f25ca"
+swap_table:
+  version_id: "4bcdcbb185fbbcf0ebeedd773e4b664c4e266473cfa8976b50a0c1181c2fbad8"
+  research_part_digest: "568b2679cee1cb5dde66459fd793d5fbb2d8f92a70780ae9c74892e868d503fd"
+execution_series: "USDJPY/15m/bid"
+resolution_hierarchy: ["USDJPY/15m/bid", "USDJPY/1m/bid"]
+seed: 0
+account:
+  account_id: "ACC1"
+  currency: "JPY"
+  initial_balance: "1000000"
+risk_policy:
+  trial_risk_rate: "0.02"
+  account_risk_cap: "0.20"
+execution_policy:
+  entry_delay_bars: 0
+  entry_valid_for: "PT20M"
+  close_valid_for: "PT20M"
+  adverse_fill_limits:
+    USDJPY: "0.05"
+  reference_quote_source: "EXECUTION_SERIES_LAST_CLOSE"
+cost_model:
+  commission_per_unit: "0"
+  entry_slippage: "0.01"
+  close_slippage: "0.01"
+  spread_offset: "0.02"
+conversion_policy:
+  pivot_currency: "USD"
+  max_observation_skew: "PT30M"
+evaluation:
+  metric_set_version: 4
+search_plan:
+  kind: "GRID"
+  max_trials: 6
+  axes:
+    - instance: "h1_wave"
+      parameter: "strength"
+      values: [3, 2, 5]
+    - instance: "initial_stop_level"
+      parameter: "multiplier"
+      values: [1.0, 2.0]
+split: "STANDARD"
+final_holdout:
+  interval:
+    start: "2024-01-01T00:00:00Z"
+    end: "2100-01-01T00:00:00Z"
+  purpose: "順 11 の実行器のカード h-20261204-h4-dow-fib-pullback の研究候補の最終検証（D09 §9.10）"
