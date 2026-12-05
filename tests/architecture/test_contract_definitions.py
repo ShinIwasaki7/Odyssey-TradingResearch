@@ -17,6 +17,11 @@
   app.config だけを `ignore_imports` で除外する。`ignore_imports` が欠けると app.config 自身が
   違反になり、source_modules を列挙式に戻すと新設される app 配下のモジュールが検査から漏れる。
   `allow_indirect_imports` を落とすと app.cli -> app.config -> yaml の正当な間接経路まで違反になる。
+- F5d（AWS の SDK の evaluation.adapters 集約。D37 §5.9 の 5、仮置き 58）の source / forbidden /
+  `allow_indirect_imports` が D01 §6 のとおりであること。source から `evaluation.adapters` を
+  外さないと試行台帳の S3 の置き場が置けず、source に `app` が無いと合成の層が boto3 を直接使える。
+  `allow_indirect_imports` を落とすと app -> evaluation.adapters -> boto3 の正当な経路まで
+  違反になる。
 """
 
 from __future__ import annotations
@@ -38,6 +43,7 @@ EXPECTED_FORBIDDEN_CONTRACTS = [
     "F4: evaluation may use backtest.domain / trace only",
     "F5a: no dataframe / serialization libraries outside adapters and app",
     "F5c: config parsers only in app.config",
+    "F5d: AWS SDK only in evaluation.adapters",
     "F5b: no numpy outside adapters, app and strategy.catalog",
     "F6: backtest may use marketdata.domain only",
     "F7: evaluation may use marketdata.domain only",
@@ -123,6 +129,30 @@ def test_config_parser_contract_is_scoped_to_app_config() -> None:
         "app.config が設定解析ライブラリを import するまで ignore_imports は未使用になるため、"
         "エラーではなく警告に留める"
     )
+
+
+def test_aws_sdk_contract_is_scoped_to_evaluation_adapters() -> None:
+    """F5d は evaluation.adapters の外の全部から boto3 / botocore の直接 import を禁じる。
+
+    D37 §5.9 の 5、仮置き 58。
+    """
+    contract = _contract_by_name_prefix("F5d:")
+
+    assert contract["type"] == "forbidden"
+    assert sorted(contract["source_modules"]) == [
+        "odyssey_fx.app",
+        "odyssey_fx.backtest",
+        "odyssey_fx.common",
+        "odyssey_fx.evaluation.application",
+        "odyssey_fx.evaluation.domain",
+        "odyssey_fx.marketdata",
+        "odyssey_fx.strategy",
+    ], "boto3 を置けるのは src/ の中では evaluation.adapters だけ（D37 の仮置き 58）"
+    assert sorted(contract["forbidden_modules"]) == ["boto3", "botocore"]
+    assert contract.get("allow_indirect_imports") is True, (
+        "app -> evaluation.adapters -> boto3 の間接経路は正当なので、直接 import だけを禁止する"
+    )
+    assert "ignore_imports" not in contract, "例外を置かない（app.config のような抜け道を作らない）"
 
 
 def test_external_packages_are_analysed() -> None:
