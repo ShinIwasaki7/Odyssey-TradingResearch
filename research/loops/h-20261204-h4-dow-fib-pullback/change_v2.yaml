@@ -1,0 +1,16 @@
+schema_version: 1
+card: "h-20261204-h4-dow-fib-pullback"
+from_version: 1
+decision: "CHANGE"
+change_kind: "PARAMETERS"
+operations:
+  - op: "remove_axis"
+    instance: "h4_trend"
+    parameter: "strength"
+  - op: "add_axis"
+    instance: "initial_stop_level"
+    parameter: "multiplier"
+    values: [1.0, 2.0]
+reason: "両組とも証拠は足りており収益性で落ちた。損失の大半は値動きの大きい上昇の局面で、勝てば平均損失を大きく上回るのに負けの件数が圧倒的に多く、保有も短いので、最初の損切りが近すぎて値動きに刈られていると読む。四時間足の山と谷の本数はほぼ同じ値が選ばれ、どの値でも損の出た時期を避けられなかったので、その軸を外して最初の損切りの平均の値幅に掛ける倍率の軸に置き換える。"
+prediction: "倍率の大きい試行が多くの fold で選ばれ、値動きの大きい上昇の局面での勝率が上がって損失が縮み、保有は長くなり、取引件数は大きくは変わらない。下降の局面での負けは残り、共通基準に届くかは分からない。"
+memo_sha256: "acb50f098fb97476107d40a4dc316ba4eaa280381d7d7e24253d192c41c263f2"
