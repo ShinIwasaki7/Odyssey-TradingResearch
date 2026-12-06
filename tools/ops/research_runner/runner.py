@@ -489,6 +489,7 @@ class Runner:
         restarted = is_new_boot(state.boot_id, boot)
         if boot:
             state.boot_id = boot
+        early = self._remove_sealed_offline(state, now)
         ports.git.fetch()
         ports.git.ensure_exec_worktree()
         ctx = _Context(
@@ -497,6 +498,7 @@ class Runner:
             now=now,
             origin=ports.git.origin_main(),
         )
+        ctx.notes.extend(early)
         if restarted:
             ctx.notes.append("起動し直した（G2 → 各カードに e17 を当てる）")
         self._close_orphan_issues(ctx)
@@ -2904,6 +2906,22 @@ class Runner:
         """作業用の写しの置き場（リポジトリの外。起動ごとの写しと同じ `private/` の下）。"""
         return self._workcopy_root() / "private"
 
+    def _final_copy_in_use(self, ctx: _Context, card: CardState) -> bool:
+        """最終検証を起動すると封印の写しを共有しうるか（同時に 1 本。本 PR の仮置き）。
+
+        ほかのカードの写しの控えがある、または（このカードが AWS のカードなら）ほかのカードの
+        最終検証が走っている。
+        """
+        folder = self.paths.cloud_dir / "final_copy"
+        if folder.is_dir() and any(path.stem != card.card_id for path in folder.glob("*.json")):
+            return True
+        if not self._aws(card):
+            return False
+        return any(
+            other.card_id != card.card_id and other.procs.get("final") is not None
+            for other in ctx.cards.values()
+        )
+
     def _final_plan_path(self, card_id: str) -> Path:
         return self.paths.cloud_dir / "reflect" / f"{card_id}--final.json"
 
@@ -3009,9 +3027,22 @@ class Runner:
         封印の写しは、処理が終わっていれば（印が残っていても）すぐ消す（手元だけ）。処理の印が無い
         写しは、`final/` の反映と作業用の写しの削除まで行う。走っている処理の写しには触れない。
         """
+        for path in self._remove_finished_sealed(ctx):
+            card = ctx.cards.get(path.stem)
+            if card is None:
+                ctx.notes.append(f"{path.stem}: カードの無い最終検証の写しの控えが残っている")
+                continue
+            if card.procs.get("final") is None:
+                self._final_copy_closed(ctx, card)
+            # 処理の印が残っていれば、反映は C12 の段が行う
+
+    def _remove_finished_sealed(self, ctx: _Context) -> list[Path]:
+        """走っていない最終検証の封印の写しを消す（手元の操作だけ。通信の前にも呼ぶ。Codex
+        1 巡目）。走っていない写しの控えのパスを返す。"""
         folder = self.paths.cloud_dir / "final_copy"
         if not folder.is_dir():
-            return
+            return []
+        idle: list[Path] = []
         for path in sorted(folder.glob("*.json")):
             card = ctx.cards.get(path.stem)
             proc = None if card is None else card.procs.get("final")
@@ -3028,12 +3059,21 @@ class Runner:
                 continue
             if removed:
                 ctx.notes.append(f"{path.stem}: 最終検証の封印の写しを消した（{removed} 件）")
-            if proc is not None:
-                continue  # 終わった処理の後始末（反映）は C12 の段が行う
-            if card is None:
-                ctx.notes.append(f"{path.stem}: カードの無い最終検証の写しの控えが残っている")
-                continue
-            self._final_copy_closed(ctx, card)
+            idle.append(path)
+        return idle
+
+    def _remove_sealed_offline(self, state: GlobalState, now: datetime) -> tuple[str, ...]:
+        """1 歩の最初（取得などの通信の前）に、終わった最終検証の封印の写しを消す。通信が
+        失敗して 1 歩が途中で終わっても、封印の写しは手元に残らない（Codex 1 巡目）。"""
+        if not (self.paths.cloud_dir / "final_copy").is_dir():
+            return ()
+        try:
+            cards = {card_id: self.store.load_card(card_id) for card_id in state.cards}
+            ctx = _Context(state=state, cards=cards, now=now, origin="")
+            self._remove_finished_sealed(ctx)
+        except Exception as exc:  # noqa: BLE001 - 1 歩の残りで同じ片づけをもう一度行う
+            return (f"封印の写しの先の片づけに失敗（1 歩の中でやり直す）: {exc}",)
+        return tuple(ctx.notes)
 
     # C14 終わり
 
@@ -4134,6 +4174,12 @@ class Runner:
         )
 
     def _launch_final(self, ctx: _Context, card: CardState) -> None:
+        if self._final_copy_in_use(ctx, card):
+            # 封印の写しは置き場が 1 つ（主の作業木の snapshot の根）なので、AWS のカードの写しが
+            # ある間は、ほかのカードの最終検証を起動しない（後から起動したカードが先のカードの
+            # 写しを「元からあるファイル」と読み、先のカードの後始末で消されるため。Codex 1 巡目）。
+            ctx.notes.append(f"{card.card_id}: ほかのカードの最終検証の写しが片づくのを待つ")
+            return
         git = self.ports.git
         checkout = git.main_checkout()
         ready = checkout.clean and checkout.branch == "main"

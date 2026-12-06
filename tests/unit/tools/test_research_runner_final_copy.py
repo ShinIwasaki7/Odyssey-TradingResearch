@@ -617,3 +617,52 @@ def test_the_cli_builds_the_final_copy_ports_without_calling_aws(tmp_path: Path)
     assert isinstance(reader, S3Downloader) and reader.bucket == "odyssey-research"
     # 作るだけでは client を作らない（名乗りも AWS の呼び出しもしない）。
     assert cloud.research_reader._client is None and reader._client is None  # noqa: SLF001
+
+
+def test_the_sealed_copy_goes_even_when_the_step_cannot_reach_github(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """取得（通信）が失敗して 1 歩が途中で終わっても、終わった処理の封印の写しは消える
+    （Codex 1 巡目）。"""
+    from tests.fixtures.research_runner import FakeGit
+
+    world, _, _ = _final_world(tmp_path)
+    rig = world.rig
+    rig.step()
+    assert len(_sealed_on_mac(world)) == 3
+
+    def offline(self: FakeGit) -> None:
+        raise ToolFailure("偽物: GitHub に届かない")
+
+    monkeypatch.setattr(FakeGit, "fetch", offline)
+    with pytest.raises(ToolFailure):
+        rig.step()
+    assert len(_sealed_on_mac(world)) == 3  # 走っている処理の写しは消さない
+    rig.procs.finish("final-validate", 1)
+    with pytest.raises(ToolFailure):
+        rig.step()
+    assert _sealed_on_mac(world) == []
+
+
+def test_only_one_final_validation_shares_the_sealed_place(tmp_path: Path) -> None:
+    """ほかのカードの写しの控えがある間は、最終検証を起動しない（Codex 1 巡目）。"""
+    world, _, _ = _final_world(tmp_path)
+    rig = world.rig
+    other = rig.paths.cloud_dir / "final_copy" / "h-other-card.json"
+    other.parent.mkdir(parents=True)
+    other.write_text("{}", encoding="utf-8")
+    notes = rig.step()
+    assert not rig.procs.spawned
+    assert _sealed_on_mac(world) == []
+    assert any("片づくのを待つ" in note for note in notes)
+    other.unlink()
+    rig.step()
+    assert rig.procs.by_kind("final-validate")
+
+
+def test_a_running_final_validation_keeps_its_sealed_copy(tmp_path: Path) -> None:
+    world, _, _ = _final_world(tmp_path)
+    rig = world.rig
+    for _ in range(4):
+        rig.step()
+    assert len(_sealed_on_mac(world)) == 3  # 走っている間は消さない
