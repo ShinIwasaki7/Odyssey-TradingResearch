@@ -662,3 +662,45 @@ def test_six_hours_unreachable_before_launch_stops_the_card(tmp_path: Path) -> N
     world.rig.step(minutes=61)
     assert world.reasons() == ["TOOL_FAILURE"]
     assert not world.machines.launched
+
+
+def test_each_report_job_gets_its_own_version_directory(tmp_path: Path) -> None:
+    """版 1 の仕事には版 1 の一覧のダイジェスト（いまの run の版ではない。Codex 2 巡目）。"""
+    from tools.cloud.compute_agent.job import listing_digest
+    from tools.ops.runner_ci.model import sha256_hex
+
+    v2 = f"runs/experiments/{EXPERIMENT}/v2"
+    world = _aws_card(
+        tmp_path,
+        "C9",
+        run={"version": 2, "attempt": 1, "version_dir": str(world_dir(tmp_path, v2))},
+    )
+    world.put(f"{VERSION_DIR}/report.md", b"v1")
+    world.put(f"{v2}/report.md", b"v2 differs")
+    world.rig.step()
+    for version, prefix in ((1, VERSION_DIR), (2, v2)):
+        spec = json.loads(world.client.objects[f"jobs/{CARD_ID}-report-v{version}-a1/job.json"][0])
+        names = {
+            key[len(prefix) + 1 :]: sha256_hex(data)
+            for key, (data, _meta) in world.client.objects.items()
+            if key.startswith(prefix + "/")
+        }
+        assert spec["version_dir"]["listing_digest"] == listing_digest(names)
+
+
+def world_dir(tmp_path: Path, prefix: str) -> Path:
+    return tmp_path / "repo" / prefix
+
+
+def test_a_stopped_card_does_not_relaunch_a_waiting_job(tmp_path: Path) -> None:
+    """起こせないまま 1 時間で止まったカードは、空きが戻っても答えの前に起こさない
+    （Codex 2 巡目）。"""
+    world = _aws_card(tmp_path, "C7", checks={"repro_wanted": True}, repro=None)
+    world.machines.refuse = LaunchRefused("InsufficientInstanceCapacity", denied=False)
+    world.rig.step()
+    world.rig.step(minutes=61)
+    assert "TOOL_FAILURE" in world.reasons()
+    world.machines.refuse = None
+    for _ in range(3):
+        world.rig.step()
+    assert not world.machines.launched

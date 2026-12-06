@@ -4300,6 +4300,10 @@ class Runner:
         """J0 の仕事の計算機を起こす（e1・e2・e3）。起こした（J1 以降）なら `True`。"""
         if record.state != JobState.J0.name:
             return True
+        if card.reasons:
+            # カードに未解除の止まりがある間は計算機を起こさない（人間の答えの前に費用を
+            # 発生させない。Codex 2 巡目の指摘）。走っている仕事の印は拾い続ける。
+            return False
         cloud = self._cloud()
         if not self._cloud_plan(
             ctx,
@@ -4625,18 +4629,23 @@ class Runner:
             estimate=estimate,
             disk=disk,
             argv=argv,
-            version_dir=self._version_store_dir(card, version),
+            version_dir=self._cloud_version_dir(card, version),
             runs=runs,
             launch_mark=False,
         )
         self._cloud_fire(ctx, card, record)
         return True
 
+    def _cloud_version_dir(self, card: CardState, version: int) -> VersionDir:
+        """その仕事の版の版のディレクトリ（いまの run のパスではなく、指定した版から組み立てる。
+        関門のレポートは全版を、再現は版 1 を取ってくる。Codex 2 巡目の指摘）。"""
+        return self.stores.version_dir(card.card_id, card.experiment, version)
+
     def _cloud_runs(self, card: CardState, version: int) -> tuple[str, ...]:
         """元の版の run の識別子（審査・再現・レポートの計算機が取ってくる。D37 §5.2 の手順 4）。"""
         try:
             return self.ports.evaluation.run_ids(
-                self._working_dir(self._version_store_dir(card, version))
+                self._working_dir(self._cloud_version_dir(card, version))
             )
         except RunIdsUnreadable as exc:
             raise ToolFailure(f"版 {version} の run の識別子を読めない: {exc}") from exc
