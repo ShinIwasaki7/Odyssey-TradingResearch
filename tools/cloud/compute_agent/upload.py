@@ -25,6 +25,13 @@
 「分からない」として (c) に入れる（Mac と AWS の run の識別子は環境の要約値で必ず違うので、
 ふつうは起きない）。
 
+**手元の単位が書き終わっているかを先に確かめる**（PR #324 の Codex の 1 巡目の指摘）: 書き手
+（`FileSystemResultWriter.write`）は run 本体の最後に `manifest.json` → `result.json` の順に
+書くので、コマンドがその間で落ちると `manifest.json` だけがある。run 本体は `manifest.json` と
+`result.json` の両方が JSON の対応表として読めるときだけ、評価の成果物は `evaluation.json` が読めて
+`result_digest` を持つときだけ「書き終わった」とし、そうでなければ上げずに `incomplete` に残す
+（不完全な単位に完成の印を付けると、次の正しい走らせ直しが食い違いになって直せない）。
+
 ほかの成果物（run の詳細でも版のディレクトリでもない、新しく書かれたファイル。再現の出力など）は、
 物ごとに「無ければ作る」（`If-None-Match`）で上げる。既にあって SHA-256 が同じなら上げない、違えば
 食い違いの印（本 PR の仮置き）。
@@ -55,6 +62,8 @@ __all__ = [
 ]
 
 RUN_MANIFEST: Final = "manifest.json"
+#: run 本体の最後に書かれる物（`FileSystemResultWriter.write` が manifest の後に書く）。
+RUN_RESULT: Final = "result.json"
 EVALUATION_DIRECTORY: Final = "eval"
 EVALUATION_MANIFEST: Final = "evaluation.json"
 #: 完成の印の付記の名前（結果のダイジェスト）。
@@ -118,6 +127,30 @@ def evaluation_result_digest(eval_dir: Path) -> str:
     if not isinstance(value, str) or not value:
         raise ValueError(f"{eval_dir}/{EVALUATION_MANIFEST} に result_digest が無い")
     return value
+
+
+def _json_object(path: Path) -> bool:
+    """ファイルが JSON の対応表として最後まで読めるか（書きかけなら読めない）。"""
+    try:
+        return isinstance(json.loads(path.read_text(encoding="utf-8")), dict)
+    except (OSError, UnicodeDecodeError, ValueError):
+        return False
+
+
+def _run_body_complete(body: Mapping[str, Path]) -> bool:
+    """run 本体が書き終わっているか（`manifest.json` と `result.json` が読める。上の説明）。"""
+    return all(name in body and _json_object(body[name]) for name in (RUN_MANIFEST, RUN_RESULT))
+
+
+def _evaluation_digest_or_none(files: Mapping[str, Path]) -> str | None:
+    """評価の成果物が書き終わっていれば結果のダイジェスト、そうでなければ `None`。"""
+    path = files.get(EVALUATION_MANIFEST)
+    if path is None:
+        return None
+    try:
+        return evaluation_result_digest(path.parent)
+    except (OSError, UnicodeDecodeError, ValueError):
+        return None
 
 
 def _upload_unit(
@@ -192,7 +225,7 @@ def upload_runs(
             continue
         relative = f"runs/{run_dir.name}/"
         body = _files(run_dir, exclude_dir=EVALUATION_DIRECTORY)
-        if RUN_MANIFEST not in body:
+        if not _run_body_complete(body):
             result.incomplete.append(relative)
             continue
         if not _unchanged(relative, body, inputs):
@@ -214,7 +247,8 @@ def upload_runs(
                 continue
             eval_relative = f"{relative}{EVALUATION_DIRECTORY}/{eval_dir.name}/"
             files = _files(eval_dir)
-            if EVALUATION_MANIFEST not in files:
+            digest = _evaluation_digest_or_none(files)
+            if digest is None:
                 result.incomplete.append(eval_relative)
                 continue
             if _unchanged(eval_relative, files, inputs):
@@ -224,7 +258,7 @@ def upload_runs(
                     store,
                     files=files,
                     marker=EVALUATION_MANIFEST,
-                    digest=evaluation_result_digest(eval_dir),
+                    digest=digest,
                     remote_prefix=output_prefix + eval_relative,
                     staging_prefix=staging_prefix + eval_relative,
                 )

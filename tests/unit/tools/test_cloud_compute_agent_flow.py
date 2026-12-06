@@ -60,6 +60,7 @@ if mode == "ledger":
 if mode == "sleep":
     time.sleep(120)
 (run / "manifest.json").write_text(json.dumps({"run_id": "x", "git_commit": "c"}))
+(run / "result.json").write_text(json.dumps({"status": "completed"}))
 (vd / "experiment_outcome.json").write_text("{}")
 sys.exit(3 if mode == "fail" else 0)
 """

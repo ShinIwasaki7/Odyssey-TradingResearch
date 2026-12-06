@@ -27,6 +27,7 @@ def _write_run(out: Path, *, trades: bytes = b"t1", commit: str = "c1") -> Path:
     (run / "config.json").write_bytes(b"{}")
     manifest = {"run_id": RUN, "git_commit": commit, "git_dirty": False, "files": 2}
     (run / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    (run / "result.json").write_text(json.dumps({"status": "completed"}), encoding="utf-8")
     return run
 
 
@@ -61,7 +62,7 @@ def test_case_a_copies_with_manifest_last(tmp_path: Path) -> None:
     assert copies.index(body[-1]) < copies.index(evals[0])
     head = store.head(f"runs/{RUN}/manifest.json")
     assert head is not None and head.metadata[RESULT_DIGEST_METADATA] == run_body_digest(run)
-    assert result.objects == 5
+    assert result.objects == 6
 
 
 def test_case_b_same_content_is_not_copied_even_from_another_commit(tmp_path: Path) -> None:
@@ -122,10 +123,23 @@ def test_evaluation_with_other_digest_is_a_conflict(tmp_path: Path) -> None:
     assert [c["path"] for c in result.conflicts] == [f"runs/{RUN}/eval/e1/"]
 
 
-def test_run_without_manifest_is_incomplete_and_not_uploaded(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "damage",
+    ["no_manifest", "no_result", "truncated_result", "truncated_manifest"],
+)
+def test_unfinished_run_body_is_incomplete_and_not_uploaded(tmp_path: Path, damage: str) -> None:
+    """manifest の後・result の前に落ちた run に完成の印を付けない（Codex の 1 巡目の指摘）。"""
     store = FakeObjectStore()
     run = _write_run(tmp_path)
-    (run / "manifest.json").unlink()
+    _write_eval(run, "e1", "d1")
+    if damage == "no_manifest":
+        (run / "manifest.json").unlink()
+    elif damage == "no_result":
+        (run / "result.json").unlink()
+    elif damage == "truncated_result":
+        (run / "result.json").write_text('{"status": "comp', encoding="utf-8")
+    else:
+        (run / "manifest.json").write_text('{"run_id"', encoding="utf-8")
     result = _upload(store, tmp_path)
     assert result.incomplete == [f"runs/{RUN}/"]
     assert store.objects == {}
@@ -186,3 +200,27 @@ def test_other_outputs_use_if_none_match(tmp_path: Path) -> None:
     third = other()
     assert [c["kind"] for c in third.conflicts] == ["RUN_ARTIFACT_CONFLICT"]
     assert store.text("runs/reproductions/exp_a/v1/report.json") == "r"
+
+
+@pytest.mark.parametrize("content", ['{"result_dig', '{"other": 1}', "[]"])
+def test_unfinished_evaluation_is_incomplete_not_a_conflict(tmp_path: Path, content: str) -> None:
+    store = FakeObjectStore()
+    run = _write_run(tmp_path)
+    _write_eval(run, "e1", "d1")
+    (run / "eval" / "e1" / "evaluation.json").write_text(content, encoding="utf-8")
+    result = _upload(store, tmp_path)
+    assert result.conflicts == []
+    assert result.incomplete == [f"runs/{RUN}/eval/e1/"]
+    assert f"runs/{RUN}/manifest.json" in store.objects
+    assert store.keys(f"runs/{RUN}/eval/") == []
+
+
+def test_later_complete_rerun_is_uploaded_after_an_unfinished_one(tmp_path: Path) -> None:
+    """不完全な run を上げなければ、次の正しい走らせ直しは (a) で上がる。"""
+    store = FakeObjectStore()
+    run = _write_run(tmp_path / "first")
+    (run / "result.json").write_text("{", encoding="utf-8")
+    assert _upload(store, tmp_path / "first").incomplete == [f"runs/{RUN}/"]
+    _write_run(tmp_path / "second")
+    result = _upload(store, tmp_path / "second")
+    assert result.conflicts == [] and f"runs/{RUN}/manifest.json" in store.objects
