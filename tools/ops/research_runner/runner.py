@@ -425,6 +425,10 @@ class _Context:
     #: この 1 歩で出来事の歴史（閉じられたことがあるか）を読めなかった PR（頼めない。止まりの
     #: 時計は進める。後片付けの PR。D33 §3.9 の v1.0 の注記）。
     history_unread: set[int] = field(default_factory=set)
+    #: この 1 歩で S3・EC2 に届かなかった AWS のカード（6 時間の時計を消さない。D37 §5.3.5）。
+    cloud_failed: set[str] = field(default_factory=set)
+    #: この 1 歩で S3・EC2 に届いた（読み書き・起こす・状態を読むのどれかが成功した）。
+    cloud_ok: bool = False
 
 
 class Runner:
@@ -507,6 +511,7 @@ class Runner:
                 for card in ctx.cards.values():
                     self.store.save_card(card)
                 self.store.save_global(ctx.state)
+        self._settle_unreachable(ctx)
         state.last_step_at = format_time(now)
         self._prune_closed_seen(ctx)
         for card in ctx.cards.values():
@@ -1649,9 +1654,6 @@ class Runner:
         except ToolFailure as exc:
             # git・gh・コマンドの一時の失敗: このカードの道具の失敗として数える（T4・D25 §4.6.1）。
             self._tool_failure(ctx, card, str(exc))
-        else:
-            if self._aws(card):
-                self.unreachable.clear(card.card_id)
         finally:
             # 外に作った PR・プロセスを状態に残す（次の 1 歩で同じものを作り直さない）。
             self.store.save_card(card)
@@ -2066,6 +2068,7 @@ class Runner:
                     f"束縛の記録の写しを S3 に置いた（書いた {written}・消した {removed}）"
                 )
             sync_tree(remote, EXPERIMENTS_PREFIX, self._workcopy_root(), now=self.ports.clock.now)
+            ctx.cloud_ok = True
         except StoreUnavailable as exc:
             # 届かない: 写しは最後に取ってきたまま（画面は取ってきた時刻を出す）。次の 1 歩で
             # やり直す。6 時間を超えたときの止め方は外の仕事と一緒に実装 PR 6（D37 §5.3.5）。
@@ -4091,8 +4094,18 @@ class Runner:
             for record in self.jobs.of_card(card.card_id)
         )
 
+    def _settle_unreachable(self, ctx: _Context) -> None:
+        """6 時間の時計を消す: この 1 歩で S3・EC2 に届いたことを確かめ、そのカードがこの 1 歩で
+        届かなかったのでないときだけ（段が通信を試さなかっただけの 1 歩では消さない）。"""
+        if not ctx.cloud_ok:
+            return
+        for card_id in ctx.cards:
+            if card_id not in ctx.cloud_failed:
+                self.unreachable.clear(card_id)
+
     def _cloud_unreachable(self, ctx: _Context, card: CardState, detail: str) -> None:
         """S3・EC2 に届かない（e11）: 6 時間まで変化なし、超えたら道具の失敗（仮置き 19）。"""
+        ctx.cloud_failed.add(card.card_id)
         waited = self.unreachable.note(card.card_id, ctx.now)
         if waited > UNREACHABLE_LIMIT:
             self.unreachable.clear(card.card_id)
@@ -4253,6 +4266,7 @@ class Runner:
                     raise ToolFailure(f"{version_dir.prefix}/launch.json が既にある（ほかの起動）")
         key = job_key(job_id, JOB_FILE)
         if remote.read(key) is not None:
+            ctx.cloud_ok = True
             return record  # 仕事の書式は置き済み（作り直さない。一覧のダイジェストを変えない）
         snapshots, swaps = self._experiment_inputs(ctx, card, version)
         spec = validate_spec(
@@ -4279,6 +4293,7 @@ class Runner:
         payload = (json.dumps(job_payload(spec), ensure_ascii=False, indent=2) + "\n").encode()
         if not remote.create(key, payload) and remote.read(key) != payload:
             raise ToolFailure(f"{key} が既にあり、中身が違う")
+        ctx.cloud_ok = True
         return record
 
     def _cloud_fire(self, ctx: _Context, card: CardState, record: JobRecord) -> bool:
@@ -4334,6 +4349,7 @@ class Runner:
             self._cloud_launch_failed(ctx, card, record, str(exc))
             return False
         self._cloud_adopt(ctx, record, instance, ctx.now)
+        ctx.cloud_ok = True
         self.events.add(ctx.now, "cloud_launched", card=card.card_id, job=record.job_id)
         return True
 
@@ -4373,6 +4389,7 @@ class Runner:
         remote = self._remote()
         started = remote.info(job_key(record.job_id, STARTED_FILE)) is not None
         done = remote.read(job_key(record.job_id, DONE_FILE))
+        ctx.cloud_ok = True
         if started and record.state == JobState.J1.name:
             self._apply_job(ctx, record, JobEvent.E4)
         if done is not None:

@@ -647,3 +647,18 @@ def test_a_foreign_launch_mark_is_the_cards_tool_failure(tmp_path: Path) -> None
         world.rig.step()
     assert not world.machines.launched
     assert world.reasons() == ["TOOL_FAILURE"]
+
+
+def test_six_hours_unreachable_before_launch_stops_the_card(tmp_path: Path) -> None:
+    """起動待ちの段で S3 の台帳に届かない: 段が通信を試さない 1 歩でも時計は消えない
+    （Codex 1 巡目）。"""
+    world = _aws_world(tmp_path)
+    world.ledger.unreachable = True
+    for _ in range(3):
+        world.rig.step()
+    assert world.phase() == "C3" and world.reasons() == []
+    world.rig.step(minutes=60 * 5)
+    assert world.reasons() == []
+    world.rig.step(minutes=61)
+    assert world.reasons() == ["TOOL_FAILURE"]
+    assert not world.machines.launched
