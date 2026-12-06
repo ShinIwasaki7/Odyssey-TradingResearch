@@ -48,6 +48,7 @@ from odyssey_fx.app.config.research_policy import (
     load_research_policy_registry,
     research_policy_registry_path,
 )
+from odyssey_fx.app.config.trial_ledger_store import load_trial_ledger_store
 from odyssey_fx.app.conversion import (
     ConversionSource,
     conversion_supply,
@@ -97,6 +98,7 @@ from odyssey_fx.evaluation.adapters.fs_store import (
     FileSystemResultRepository,
     FileSystemResultWriter,
     FileSystemTraceSink,
+    TrialLedgerPlace,
     ensure_experiment_directory,
     evaluation_directory,
     experiment_directory,
@@ -117,6 +119,7 @@ from odyssey_fx.evaluation.adapters.fs_store import (
     write_reproduction,
 )
 from odyssey_fx.evaluation.adapters.report import ReportWrite, write_report
+from odyssey_fx.evaluation.adapters.s3_trial_ledger import S3TrialLedger, s3_client
 from odyssey_fx.evaluation.adapters.search_report import ledger_listing, write_search_report
 from odyssey_fx.evaluation.application.evaluate_run import EvaluateRun, EvaluationReport
 from odyssey_fx.evaluation.application.manifest import METRIC_SET_VERSION
@@ -2737,6 +2740,25 @@ def run_search_experiment(
         )
 
 
+def trial_ledger_place(repo_root: Path) -> TrialLedgerPlace | None:
+    """`experiment run` が追記する試行台帳の置き場（D37 §5.4、仮置き 41・63）。
+
+    台帳の置き場の宣言 `configs/ledger/trial_ledger_store.yaml` が手元のファイルなら `None`（保存が
+    `<repo_root>/research/trial_ledger.jsonl` を使う。いまどおり）。S3 なら台帳の置き場の物で、
+    その間は手元のファイルを読みも書きもしない（仮置き 41）。宣言が読めなければ `ConfigError`
+    （記録票の保存の前に止まる）。boto3 は `evaluation.adapters` の中だけで使う（仮置き 58）ので、
+    ここは宣言の文字（バケットとプロファイルの名前）を渡すだけ。
+    """
+    declaration = load_trial_ledger_store(repo_root)
+    if declaration.s3 is None:
+        return None
+    profile = declaration.s3.profile
+    return S3TrialLedger(
+        bucket=declaration.s3.bucket,
+        client_factory=lambda: s3_client(profile=profile),
+    )
+
+
 def _notify(notify: Callable[[str], None] | None, text: str) -> None:
     if notify is not None:
         notify(text)
@@ -2766,6 +2788,7 @@ def _run_search_locked(
         experiment_version=manifest.experiment_version,
         identity_of=recompute_experiment_id,
         repo_root=repo_root,
+        trial_ledger=trial_ledger_place(repo_root),
     )
     # 同じ版の最終検証の申請が状態 B・C の間は、記録票の保存の前に拒否する（終了コード 5。D09
     # 仮置き R2-29 の (1)・R4b-9。再実行の退避でやり直しの再計算の材料が動かないようにする）。
@@ -2837,12 +2860,15 @@ def _run_search_locked(
     if isinstance(result, ExperimentOutcome):
         try:
             registry = search_registry(repo_root, manifest)
+            # 台帳は、この実行が台帳を書いたのと同じ置き場から読む（宣言が手元のファイルなら
+            # `None` でいまどおり。D37 §5.4.1、人間の決定 2026-12-06）。
             write_search_report(
                 store.directory,
                 artifacts_root,
                 repo_root=repo_root,
                 registry=registry,
                 calendar=loaded.environment.calendar,
+                trial_ledger=store.trial_ledger,
             )
             report = store.directory / REPORT_FILE
         except (ConfigError, KernelValueError, OSError, ValueError) as exc:

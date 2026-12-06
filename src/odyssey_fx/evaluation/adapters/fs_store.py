@@ -25,7 +25,7 @@ from dataclasses import fields as dataclass_fields
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal, localcontext
 from pathlib import Path
-from typing import Any, Final
+from typing import Any, Final, Protocol
 
 import polars as pl
 
@@ -319,6 +319,7 @@ __all__ = [
     "FileSystemResultRepository",
     "FileSystemResultWriter",
     "FileSystemTraceSink",
+    "TrialLedgerPlace",
     "create_artifact_directory",
     "ensure_experiment_directory",
     "evaluation_directory",
@@ -2311,6 +2312,18 @@ def read_experiment_outcome(directory: Path) -> ExperimentOutcome | None:
         ) from exc
 
 
+class TrialLedgerPlace(Protocol):
+    """試行台帳の手元のファイルでない置き場（D37 §5.4。実装は `s3_trial_ledger.S3TrialLedger`）。
+
+    読込の検査（L1〜L10）・断る理由の種類・書いた後のバイトの形は手元のファイルと同じにする
+    （D37 §5.4.2 の表）。
+    """
+
+    def read(self) -> TrialLedgerContents | TrialLedgerReadFailure: ...
+
+    def append(self, line: TrialLedgerLine) -> TrialLedgerLine | TrialLedgerAppendRefused: ...
+
+
 @dataclass(frozen=True, slots=True)
 class FileSystemExperimentStore:
     """1つの実験の版の記録票と結末記録の保存（D01 §4、D07 §19.3）。
@@ -2328,6 +2341,11 @@ class FileSystemExperimentStore:
     #: 試行台帳を置くリポジトリの根（`<根>/research/trial_ledger.jsonl`。D09 §10.10）。探索の
     #: 実験だけが使う（単一実行の実験は台帳に書かない）。
     repo_root: Path | None = None
+    #: 試行台帳の置き場が手元のファイルでないとき（S3 の台帳の置き場。D37 §5.4）の置き場。
+    #: 渡すと試行台帳の読み（`read_trial_ledger`）と追記（`append_trial_ledger`）だけがそこへ向き、
+    #: 手元の `research/trial_ledger.jsonl` は読みも書きもしない（D37 の仮置き 41）。省くと手元の
+    #: ファイル（いまどおり）。束縛の記録（`read_ledger_bindings`）は置き場によらず `--out` を読む。
+    trial_ledger: TrialLedgerPlace | None = None
 
     @property
     def directory(self) -> Path:
@@ -2565,12 +2583,16 @@ class FileSystemExperimentStore:
 
     def read_trial_ledger(self) -> TrialLedgerContents | TrialLedgerReadFailure:
         """試行台帳を読む（D09 §10.12.1・§10.12.2。ロックは取らない）。"""
+        if self.trial_ledger is not None:
+            return self.trial_ledger.read()
         return read_trial_ledger_file(self._ledger_root() / TRIAL_LEDGER_PATH)
 
     def append_trial_ledger(
         self, line: TrialLedgerLine
     ) -> TrialLedgerLine | TrialLedgerAppendRefused:
-        """1行を台帳へ追記する（D09 §10.12.1 の操作の形）。"""
+        """1行を台帳へ追記する（D09 §10.12.1 の操作の形。S3 の置き場は D37 §5.4.2）。"""
+        if self.trial_ledger is not None:
+            return self.trial_ledger.append(line)
         return append_trial_ledger_file(self._ledger_root(), line)
 
     def read_ledger_bindings(
