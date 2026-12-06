@@ -1,0 +1,42 @@
+# カードごとの実行の場所と、AWS の計算機の設定（D37 §5.7・§4.6、決定 11・12・17、仮置き 29・34）。
+#
+# place: mac  新しく取り出すカードを Mac で走らせる（いまの動き）。
+# place: aws  新しく取り出すカードを AWS の計算機で走らせる（重い処理・関門のレポートの作り直し）。
+#
+# 実行器は 1 歩ごとに origin/main のこのファイルを読み、カードを取り出したとき（段 1）の place を
+# runs/runner/state/cloud/places/<カード>.json に固定する。走っているカードの場所は途中で変わらない
+# （カードの状態のファイルには足さない。D37 の仮置き 62）。この PR の前に取り出したカードは Mac。
+#
+# aws: の値は、place が mac の間は使わない（研究の置き場の名前が空なら、実行器は研究の置き場を
+# 持たず、いまと同じ手元の runs/ だけを読み書きする）。AWS に切り替える手順は D37 §5.7:
+#   (0) boto3 の PR の merge (1) 台帳の切り替え (2) 本物のデータの 1 本の確かめが一致
+#   (3) 人間が research_bucket を書き place: aws にする PR を merge (4) その後に取り出すカードから AWS
+# 戻すときは place: mac に戻す PR（AWS で走っているカードは AWS で最後まで。research_bucket は消さない）。
+#
+# 台数・審査の本数・月の上限は人間の決定（D37 の決定 11・12、仮置き 45）。単価は 2026-12-05 の
+# 東京の公開の料金（D37 §9）。改定は人間の PR（仮置き 29）。
+schema_version: 1
+
+place: mac
+
+aws:
+  # 研究の置き場（S3）のバケットの名前。AWS に切り替える PR で人間が書く（空 = 研究の置き場なし）。
+  research_bucket: ""
+  # 実行器専用の利用者のプロファイルの名前（D37 §4.4、決定 18）。
+  profile: odyssey-runner
+  # 計算機の起動の型板の名前（tools/cloud/aws/odyssey_foundation.yaml の ComputeLaunchTemplate）。
+  launch_template: odyssey-compute
+  # 同時に起こす計算機の台数の上限（決定 11）。
+  max_machines: 3
+  # 同時に走らせる審査の本数の上限（仮置き 45）。
+  max_reviews: 1
+  # 実行器の月の費用の数えの上限（決定 12。超えるなら起こさずに CLOUD_BUDGET で問う）。
+  monthly_budget_usd: 50
+  # 単価（ドル）。計算機 1 時間・ディスク 1 GB 1 か月・公開のアドレス 1 時間、置き場の月の見込み。
+  prices_usd:
+    instance_hour: 0.2604
+    disk_gb_month: 0.096
+    public_ip_hour: 0.005
+    storage_month: 5
+  # 研究の置き場の作業用の写しの根（リポジトリの外。D37 の仮置き 53。~ は利用者のホーム）。
+  workcopy_root: "~/.cache/odyssey-research-store"

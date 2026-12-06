@@ -47,6 +47,17 @@ from zoneinfo import ZoneInfo
 
 import yaml
 
+from tools.cloud.compute_agent.job import (
+    DONE_FILE,
+    JOB_FILE,
+    STARTED_FILE,
+    JobSpec,
+    VersionDirSpec,
+    job_key,
+    job_payload,
+    listing_digest,
+    validate_spec,
+)
 from tools.ops.hypothesis_cards.card import CardFormatError, parse_card
 from tools.ops.hypothesis_cards.emit import dump_document
 from tools.ops.hypothesis_cards.generate import (
@@ -73,7 +84,34 @@ from tools.ops.hypothesis_cards.screening import CARD_PREREG_REJECTED, check_cha
 from tools.ops.research_runner.boot import is_new_boot
 from tools.ops.research_runner.bundle import REVIEW_LEDGER as REVIEW_LEDGER
 from tools.ops.research_runner.bundle import TRIAL_LEDGER as TRIAL_LEDGER
+from tools.ops.research_runner.cloud import (
+    LAUNCH_RETRY_LIMIT,
+    LOST_GRACE,
+    UNREACHABLE_LIMIT,
+    CloudUnavailable,
+    Effect,
+    JobEvent,
+    JobRecord,
+    JobState,
+    JobStore,
+    LaunchRefused,
+    LaunchRequest,
+    LedgerSource,
+    Machines,
+    UnreachableClock,
+    job_id_for,
+    month_of,
+    plan_launch,
+    transition,
+    window_seconds,
+)
 from tools.ops.research_runner.commands import unlisted_command
+from tools.ops.research_runner.compute import (
+    PLACE_AWS,
+    AwsSettings,
+    PlaceStore,
+    compute_from_view,
+)
 from tools.ops.research_runner.disk import (
     BYTES_PER_TRIAL,
     KEPT_LINK,
@@ -105,6 +143,7 @@ from tools.ops.research_runner.ledger_rows import (
     has_consumption_row,
     review_result,
     review_row_count,
+    start_row_count,
 )
 from tools.ops.research_runner.ports import (
     BundleOutOfScope,
@@ -151,6 +190,7 @@ from tools.ops.research_runner.reflect import VersionDirConflict
 from tools.ops.research_runner.resources import (
     DISK_FLOOR_BYTES,
     MAX_SLOTS,
+    PARALLEL,
     SERIAL,
     estimate_seconds,
     plan_slots,
@@ -172,9 +212,11 @@ from tools.ops.research_runner.state import (
 )
 from tools.ops.research_runner.store import (
     LocalStore,
+    ObjectStore,
     StoreUnavailable,
     VersionDir,
     VersionStores,
+    version_prefix,
 )
 from tools.ops.research_runner.texts import (
     CLOCK_END,
@@ -214,7 +256,7 @@ from tools.ops.research_runner.workcopy import (
 # （D35 の PR 3-4）。元の名前を別名で残す。
 from tools.ops.runner_ci.model import sha256_hex as _sha
 
-__all__ = ["Paths", "Ports", "Runner", "StepOutcome"]
+__all__ = ["CloudPorts", "Paths", "Ports", "Runner", "StepOutcome"]
 
 # 試行の台帳と審査の台帳のパス `TRIAL_LEDGER`・`REVIEW_LEDGER` は `bundle` の定義を import する
 # （D35 の PR 3-1。`as` の同名は、このモジュールの名前として参照できることの印）。
@@ -326,6 +368,14 @@ class Paths:
 
 
 @dataclass(frozen=True, slots=True)
+class CloudPorts:
+    """AWS のカードの口（D37 §5.1・§5.8。実装 PR 6）。研究の置き場は `Ports.stores.remote`。"""
+
+    settings: AwsSettings
+    machines: Machines
+
+
+@dataclass(frozen=True, slots=True)
 class Ports:
     clock: Clock
     git: Git
@@ -341,6 +391,11 @@ class Ports:
     #: 版のディレクトリの置き場の選び方（置き場の口。D37 §5.3、実装 PR 5）。`None` は手元の
     #: ディレクトリだけ（リポジトリの根。いまと同じ）。
     stores: VersionStores | None = None
+    #: AWS の計算機の口（`configs/runner/compute.yaml` に研究の置き場があるときだけ。D37 §5.1）。
+    #: `None` なら AWS のカードは走らせられない（いまの動き: すべて Mac）。
+    cloud: CloudPorts | None = None
+    #: 試行台帳の置き場（S3）の正本を読む口（台帳の宣言が S3 のときだけ。D37 §5.4.3）。
+    ledger: LedgerSource | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -382,6 +437,10 @@ class Runner:
         self.events = EventLog(paths.events_path)
         #: 版のディレクトリの置き場（D37 §5.3.1）。研究の置き場（S3）が無ければすべて手元。
         self.stores = ports.stores or VersionStores(local=LocalStore(paths.repo))
+        #: カードの実行の場所の固定（D37 §5.7、仮置き 34・62）と外の仕事の記録（§5.8）。
+        self.places = PlaceStore(paths.cloud_dir)
+        self.jobs = JobStore(paths.cloud_dir)
+        self.unreachable = UnreachableClock(paths.cloud_dir)
         #: 研究ポリシーの現行の版の下限（仮置き 10。試験だけが変える）。
         self.policy_floor = POLICY_FLOOR
 
@@ -430,6 +489,7 @@ class Runner:
         for stage in (
             self._watch_ledger_lock,
             self._store_upkeep,
+            self._ledger_mirror,
             self._exec_flow,
             self._cards_pr,
             self._merge_checks,
@@ -1424,6 +1484,10 @@ class Runner:
             self._release_global(ctx, "DISK_LOW")
         if state.find_reason("QUEUE_EMPTY") is not None and queued_cards(self._view(ctx)):
             self._release_global(ctx, "QUEUE_EMPTY")
+        budget = state.find_reason("CLOUD_BUDGET")
+        if budget is not None and month_of(parse_time(budget.opened_at)) != month_of(ctx.now):
+            # 月の費用の数えは月ごと: 翌月の 1 日（UTC）に自動で外す（D37 §5.6）。
+            self._release_global(ctx, "CLOUD_BUDGET")
         if state.find_reason("LEDGER_CHECK_FAILED") is not None:
             pending = any(
                 card.find_reason("LEDGER_CHECK_FAILED") is not None for card in ctx.cards.values()
@@ -1435,6 +1499,7 @@ class Runner:
                 and state.exec_pr is None
                 and state.exec_sending is None
                 and self._ledger_quiet()
+                and not self._ledger_mirror_broken()
             ):
                 self._release_global(ctx, "LEDGER_CHECK_FAILED")
         self._read_stalled_orphans(ctx)
@@ -1550,6 +1615,9 @@ class Runner:
             CardPhase.C14: self._c14_done,
         }
         try:
+            # AWS のカードの外の仕事（審査・再現・関門のレポート）の印を読み、終わった仕事の終了
+            # コードを処理の状態のディレクトリに書く（D37 §5.8。以後はいまの読み方のまま）。
+            self._cloud_poll_procs(ctx, card)
             self._poll_repro(ctx, card)
             # 前の 1 歩がコミットの後に送れなかった PR を先に送る（送れるまで段を進めない）。
             self._flush(ctx, card)
@@ -1571,9 +1639,19 @@ class Runner:
             # 版のディレクトリの正本が控えのままでも計画を済ませた姿でもない（書き手が 1 者の規則が
             # 崩れた疑い）: 正本を変えずに止め、停止に残す（D37 §5.3.3・§5.6）。
             self._stop_card(ctx, card, "VERSION_DIR_CONFLICT", str(exc))
+        except (StoreUnavailable, CloudUnavailable) as exc:
+            # S3・EC2 に届かない: AWS のカードは 6 時間まで「変化なし」で待ち、超えたら道具の失敗
+            # （D37 §5.3.5・§5.8 の e11、仮置き 19）。Mac のカードはいまの道具の失敗のまま。
+            if self._aws(card):
+                self._cloud_unreachable(ctx, card, str(exc))
+            else:
+                self._tool_failure(ctx, card, str(exc))
         except ToolFailure as exc:
             # git・gh・コマンドの一時の失敗: このカードの道具の失敗として数える（T4・D25 §4.6.1）。
             self._tool_failure(ctx, card, str(exc))
+        else:
+            if self._aws(card):
+                self.unreachable.clear(card.card_id)
         finally:
             # 外に作った PR・プロセスを状態に残す（次の 1 歩で同じものを作り直さない）。
             self.store.save_card(card)
@@ -1799,6 +1877,13 @@ class Runner:
         run = card.run or {}
         if not run.get("launching_at") or run.get("version") != card.version:
             return
+        if self._aws(card):
+            # 外の仕事: 起こした計算機の記録があれば引き取る（D37 §5.8 の e3。J0 のままなら
+            # 起動の順で照合して起こし直す）。
+            record = self._run_job(card)
+            if record is not None and record.state != JobState.J0.name:
+                self._adopt_run(card)
+            return
         if read_run(self._run_dir(card)).launched:
             self._adopt_run(card)
 
@@ -1827,6 +1912,9 @@ class Runner:
         run = card.run
         if run is None:
             self._tool_failure(ctx, card, "実行中の run の記録が無い")
+            return
+        if self._aws(card):
+            self._cloud_run_poll(ctx, card)
             return
         files, alive = self._run_alive(ctx, card)
         if files.exit_code is not None:
@@ -2004,7 +2092,12 @@ class Runner:
     def _rerun_same_version(self, ctx: _Context, card: CardState, identifier: str) -> bool:
         """同じ版の走らせ直し（D25 §4.7。`RUN_FAILED` の 1）。"""
         run = card.run or {}
-        if run.get("version_dir"):
+        if run.get("version_dir") and self._aws(card):
+            if self._cloud_busy(card):
+                return False  # 計算機が残っている（消えるのを待つ）
+            if run.get("launched_at") or run.get("launching_at"):
+                self._move_attempt(card)
+        elif run.get("version_dir"):
             files = read_run(self._run_dir(card))
             pids = [pid for pid in (files.run_pid, files.launcher_pid) if pid is not None]
             if any(self.ports.procs.alive(pid) for pid in pids):
@@ -2368,6 +2461,13 @@ class Runner:
         if "gate" not in card.checks:
             if card.repro is None:
                 return  # 元の実験の再現を待つ（関門の機械の項目の 4）
+            report_codes: dict[str, int] | None = None
+            if self._aws(card):
+                # 項目 3（レポートの作り直し）は外の計算機の軽い仕事（D37 の仮置き 25）。全版の
+                # 仕事が終わるまで待つ。
+                report_codes = self._cloud_reports(ctx, card)
+                if report_codes is None:
+                    return
             inputs = GateInputs(
                 card_id=card.card_id,
                 experiment=card.experiment,
@@ -2375,6 +2475,7 @@ class Runner:
                 prereg_commits=dict(card.prereg_commits),
                 executions={key: dict(value) for key, value in card.executions.items()},
                 repro=card.repro,
+                report_codes=report_codes,
             )
             try:
                 result = self.ports.gate.check(inputs)
@@ -2385,6 +2486,8 @@ class Runner:
                 self._tool_failure(ctx, card, str(exc))
                 return
             card.checks["gate"] = [[item, ok] for item, ok in result.items]
+            for name in [name for name in card.procs if name.startswith(_REPORT_PROC)]:
+                card.procs.pop(name, None)
         # 結果は状態に残してから当てる（棄却の PR のコミットが作れずにやり直すとき、関門の不合格を
         # 忘れて確かめ役へ進まない）。
         if not all(ok for _, ok in card.checks["gate"]):
@@ -2822,7 +2925,7 @@ class Runner:
     def _groups(self, card: CardState) -> list[int]:
         groups: list[int] = []
         run = card.run or {}
-        if run.get("version_dir"):
+        if run.get("version_dir") and not self._aws(card):
             files = read_run(self._run_dir(card))
             if files.run_pid is not None:
                 groups.append(files.run_pid)
@@ -2839,10 +2942,19 @@ class Runner:
             if self.ports.procs.alive(group):
                 self.ports.procs.signal_group(group, signal.SIGTERM)
                 self.ports.procs.signal_group(group, signal.SIGCONT)
+        if self._aws(card):
+            # AWS のカード: 走っている計算機を直接消す（D37 の仮置き 48、§5.8 の e10）。届かなければ
+            # 終わりの処理（`_finish_end`）が次の 1 歩でやり直す。
+            try:
+                self._cloud_end(card)
+            except ToolFailure:
+                pass
 
     def _finish_end(self, ctx: _Context, card: CardState) -> None:
         if any(self.ports.procs.alive(group) for group in self._groups(card)):
             return  # 終わったことを確かめられるまで C13 のまま
+        if self._aws(card) and not self._cloud_end(card):
+            return  # 計算機を消し終えるまで（e10。届かなければ次の 1 歩でやり直す）
         if isinstance(card.procs.get("worker"), dict):
             # 作業役が終わるまで待つ（印を消すと次の作業役が同時に起動しうる。`_sweep_workers`）
             return
@@ -3005,6 +3117,10 @@ class Runner:
         return found
 
     def _proc_alive(self, ctx: _Context, proc: dict[str, Any]) -> bool:
+        if proc.get("job_id"):
+            # 外の仕事（D37 §5.8）: 計算機を起こす前〜走っている間は生きている。
+            record = self.jobs.load(str(proc["job_id"]))
+            return record is not None and record.active
         pid = self._proc_pid(proc)
         if pid is not None:
             return self.ports.procs.alive(pid)
@@ -3532,6 +3648,8 @@ class Runner:
         """使っている枠の数と、走っている重い処理の数。"""
         used = heavy = 0
         for card in ctx.cards.values():
+            if self._aws(card):
+                continue  # AWS のカードの仕事は計算機の台数で数える（D37 §4.6。Mac の枠とは別）
             run = card.run or {}
             if _phase(card) in {CardPhase.C4, CardPhase.C5} or (
                 run.get("launched_at") and not run.get("finished") and card.ending is not None
@@ -3564,9 +3682,17 @@ class Runner:
     def _schedule(self, ctx: _Context) -> None:
         if self._stopped(ctx):
             return
+        mac_blocked = False
         for card, kind in self._launch_queue(ctx):
             if self._stopped(ctx):
                 return
+            if self._aws(card):
+                # AWS のカード: 計算機の台数・審査の本数・月の費用で起こす（D37 §4.6・§5.1）。Mac の
+                # 枠・メモリ・ディスクの確かめは当てない。
+                self._launch_cloud(ctx, card, kind)
+                continue
+            if mac_blocked:
+                continue
             used, heavy = self._used(ctx)
             plan = plan_slots(
                 used=used,
@@ -3575,9 +3701,11 @@ class Runner:
                 run=kind in {"run", "reproduce"},
             )
             if not plan.allowed:
-                return
+                mac_blocked = True
+                continue
             if not self._disk_ok(ctx, card, kind):
-                return
+                mac_blocked = True
+                continue
             if kind == "run":
                 self._launch_run(ctx, card, plan.slots, plan.mode or SERIAL)
             elif kind == "review":
@@ -3618,9 +3746,12 @@ class Runner:
             return True
         if not git.is_ancestor(head, ctx.origin):
             return False
-        if running:
+        # 走っている run があるときの差分の確かめ（D25 §4.4 の 4）は Mac のカードにだけ当てる
+        # （AWS の計算機はそれぞれ自分の写しで走る。D37 の仮置き 46）。
+        mac_running = [card for card in running if not self._aws(card)]
+        if mac_running:
             launch_commits = [
-                str((card.run or {}).get("launch_commit") or head) for card in running
+                str((card.run or {}).get("launch_commit") or head) for card in mac_running
             ]
             for commit in launch_commits:
                 changed = git.changed_paths(commit, ctx.origin)
@@ -3660,6 +3791,8 @@ class Runner:
 
         total = 0
         for card in ctx.cards.values():
+            if self._aws(card):
+                continue  # Mac の空きの確かめは Mac のカードにだけ（D37 §4.3）
             run = card.run or {}
             if _phase(card) in {CardPhase.C4, CardPhase.C5} or (
                 run.get("launched_at") and not run.get("finished") and card.ending is not None
@@ -3910,6 +4043,844 @@ class Runner:
             cwd=self.paths.exec_worktree,
             marks=self._disk_marks(card, "reproduce"),
         )
+
+    # --- AWS のカードの外の仕事（D37 §5.1・§5.5・§5.7・§5.8、実装 PR 6） ----------------------
+    #
+    # AWS のカード（取り出したときの `configs/runner/compute.yaml` が `place: aws`）の重い処理
+    # （探索の run・再現・審査）と関門の項目 3（レポートの作り直し）は、使うときだけ起こす計算機の
+    # 仕事にする。仕事の記録は `runs/runner/state/cloud/jobs/`（カードの状態のファイルには項目を
+    # 足さない。仮置き 62）。カードの状態の入れ子の値（`run`・`procs`）には、いまの形のまま仕事の
+    # 識別子だけを書く。
+
+    def _aws(self, card: CardState) -> bool:
+        """カードの実行の場所が AWS か（取り出したときに固定した値。D37 §5.7）。"""
+        return self.places.place_of(card.card_id) == PLACE_AWS
+
+    def _cloud(self) -> CloudPorts:
+        if self.ports.cloud is None or self.stores.remote is None:
+            raise ToolFailure(
+                "AWS のカードだが、実行器に AWS の口か研究の置き場が無い"
+                "（configs/runner/compute.yaml の aws.research_bucket）"
+            )
+        return self.ports.cloud
+
+    def _remote(self) -> ObjectStore:
+        self._cloud()
+        remote = self.stores.remote
+        if remote is None:  # `_cloud` が確かめ済み（型のため）
+            raise ToolFailure("研究の置き場が無い")
+        return remote
+
+    def _run_job(self, card: CardState) -> JobRecord | None:
+        run = card.run or {}
+        job_id = run.get("job_id")
+        return self.jobs.load(str(job_id)) if job_id else None
+
+    def _cloud_busy(self, card: CardState) -> bool:
+        """そのカードの計算機が起こった後でまだ消えていない仕事があるか。"""
+        return any(
+            record.state in {JobState.J1.name, JobState.J2.name}
+            for record in self.jobs.of_card(card.card_id)
+        )
+
+    def _cloud_unreachable(self, ctx: _Context, card: CardState, detail: str) -> None:
+        """S3・EC2 に届かない（e11）: 6 時間まで変化なし、超えたら道具の失敗（仮置き 19）。"""
+        waited = self.unreachable.note(card.card_id, ctx.now)
+        if waited > UNREACHABLE_LIMIT:
+            self.unreachable.clear(card.card_id)
+            self._stop_card(
+                ctx, card, "TOOL_FAILURE", f"S3・EC2 に 6 時間を超えて届かない: {detail}"
+            )
+            return
+        minutes = int(waited.total_seconds() // 60)
+        ctx.notes.append(
+            f"{card.card_id}: S3・EC2 に届かない（{minutes} 分。6 時間まで変化なしで待つ）: "
+            f"{detail}"
+        )
+
+    def _apply_job(self, ctx: _Context, record: JobRecord, event: JobEvent) -> Effect:
+        """状態×出来事表の 1 マスを当てる（「—」の組は記録だけして状態を変えない）。"""
+        step = transition(record.state_enum, event)
+        if step.effect is Effect.INVALID:
+            ctx.notes.append(
+                f"外の仕事 {record.job_id}: 起きない組（{record.state} × {event.name}）"
+            )
+            self.events.add(ctx.now, "cloud_invalid", job=record.job_id, event=event.name)
+            return step.effect
+        if step.to is not None:
+            record.state = step.to.name
+        self.jobs.save(record)
+        return step.effect
+
+    def _experiment_inputs(
+        self, ctx: _Context, card: CardState, version: int
+    ) -> tuple[tuple[str, ...], tuple[str, ...]]:
+        """その版の実験設定の snapshot の識別子とスワップの値の版（計算機が取ってくるもの）。"""
+        path = experiment_path(card.experiment, version)
+        raw = self._view(ctx).read(path)
+        try:
+            data = yaml.safe_load(raw or b"")
+        except yaml.YAMLError as exc:
+            raise ToolFailure(f"{path} を読めない: {exc}") from exc
+        if not isinstance(data, dict):
+            raise ToolFailure(f"{path} が origin/main に無いか対応表でない")
+        snapshots = data.get("snapshots")
+        found: list[str] = []
+        if isinstance(snapshots, dict):
+            found = sorted({str(value) for value in snapshots.values() if isinstance(value, str)})
+        elif isinstance(snapshots, str):
+            found = [snapshots]
+        swap = data.get("swap_table")
+        swaps: tuple[str, ...] = ()
+        if isinstance(swap, dict) and isinstance(swap.get("version_id"), str):
+            swaps = (str(swap["version_id"]),)
+        if not found:
+            raise ToolFailure(f"{path} に snapshots が無い")
+        return tuple(found), swaps
+
+    @staticmethod
+    def _listing_digest(version_dir: VersionDir) -> str:
+        """版のディレクトリの一覧のダイジェスト（物の名前と中身の SHA-256。計算機の係が取ってきた
+        中身で確かめる値と同じ。D37 §5.1 の 4・§5.2 の手順 4）。"""
+        entries: dict[str, str] = {}
+        for info in version_dir.list():
+            data = version_dir.read(info.key)
+            if data is not None:
+                entries[info.key] = _sha(data)
+        return listing_digest(entries)
+
+    def _s3_ledger(self) -> bytes:
+        """試行台帳の置き場（S3）の正本の中身（宣言が S3 でなければ・無ければ `ToolFailure`）。"""
+        source = self.ports.ledger
+        if source is None:
+            raise ToolFailure(
+                "試行台帳の置き場の宣言が S3 でない（AWS のカードは S3 の台帳に書く。D37 §5.7 の"
+                "切り替えの手順 (1)）"
+            )
+        found = source.read()
+        if found is None:
+            raise ToolFailure("試行台帳の置き場の物が無い（D37 §5.4.4 の L0）")
+        return found[0]
+
+    def _cloud_plan(
+        self, ctx: _Context, card: CardState, *, job_id: str, kind: str, disk: int, limit: int
+    ) -> bool:
+        """起こしてよいか（台数・審査の本数・月の費用。D37 §4.6）。費用の上限なら全体の停止。"""
+        if self._stopped(ctx):
+            return False
+        cloud = self._cloud()
+        others = [record for record in self.jobs.all() if record.job_id != job_id]
+        plan = plan_launch(
+            others,
+            kind=kind,
+            disk_gib=disk,
+            time_limit_seconds=limit,
+            now=ctx.now,
+            settings=cloud.settings,
+        )
+        if plan.blocked_by == "budget":
+            self._stop_global(
+                ctx,
+                "CLOUD_BUDGET",
+                f"今月の数え（使った分 ＋ 残りの予約 ＋ 起こす仕事の見込み ＋ 置き場の見込み）"
+                f"{plan.month_total:.2f} ドル > 上限 {cloud.settings.monthly_budget_usd:g} ドル",
+                card=card.card_id,
+            )
+        return plan.allowed
+
+    def _cloud_prepare(
+        self,
+        ctx: _Context,
+        card: CardState,
+        *,
+        job_id: str,
+        kind: str,
+        version: int,
+        attempt: int,
+        limit: int,
+        estimate: int,
+        disk: int,
+        argv: Sequence[str],
+        version_dir: VersionDir,
+        runs: Sequence[str],
+        launch_mark: bool,
+    ) -> JobRecord:
+        """起動の印（J0 の記録）・`launch.json`・仕事の書式を置く（何度呼んでも同じ。D37 §5.1 の
+        2〜4）。費用はまだ発生しない。"""
+        remote = self._remote()
+        record = self.jobs.load(job_id)
+        if record is None:
+            rows = (
+                start_row_count(self._s3_ledger(), card.experiment, version)
+                if kind == "run"
+                else None
+            )
+            record = JobRecord(
+                job_id=job_id,
+                card_id=card.card_id,
+                kind=kind,
+                version=version,
+                attempt=attempt,
+                created_at=format_time(ctx.now),
+                commit=ctx.origin,
+                time_limit_seconds=limit,
+                estimate_seconds=estimate,
+                disk_gib=disk,
+                start_rows_before=rows,
+            )
+            self.jobs.save(record)  # 起動の印を先に（e3 の照合の材料）
+        if record.state != JobState.J0.name:
+            return record
+        if launch_mark:
+            mark = (
+                json.dumps({"job_id": job_id, "variant_mode": PARALLEL}, sort_keys=True) + "\n"
+            ).encode("utf-8")
+            if not version_dir.create("launch.json", mark):
+                existing = version_dir.read("launch.json")
+                try:
+                    owner = json.loads(existing or b"{}").get("job_id")
+                except ValueError:
+                    owner = None
+                if owner != job_id:
+                    raise ToolFailure(f"{version_dir.prefix}/launch.json が既にある（ほかの起動）")
+        key = job_key(job_id, JOB_FILE)
+        if remote.read(key) is not None:
+            return record  # 仕事の書式は置き済み（作り直さない。一覧のダイジェストを変えない）
+        snapshots, swaps = self._experiment_inputs(ctx, card, version)
+        spec = validate_spec(
+            JobSpec(
+                job_id=job_id,
+                kind=kind,
+                commit=record.commit,
+                argv=tuple(argv),
+                output_prefix="",
+                version_dir=VersionDirSpec(
+                    experiment=card.experiment,
+                    version=version,
+                    listing_digest=self._listing_digest(version_dir),
+                ),
+                snapshots=snapshots,
+                swap_tables=swaps,
+                runs=tuple(runs),
+                experiment_bindings=kind == "run",
+                time_limit_seconds=limit,
+                charts=kind == "run",
+                disk_gib=disk,
+            )
+        )
+        payload = (json.dumps(job_payload(spec), ensure_ascii=False, indent=2) + "\n").encode()
+        if not remote.create(key, payload) and remote.read(key) != payload:
+            raise ToolFailure(f"{key} が既にあり、中身が違う")
+        return record
+
+    def _cloud_fire(self, ctx: _Context, card: CardState, record: JobRecord) -> bool:
+        """J0 の仕事の計算機を起こす（e1・e2・e3）。起こした（J1 以降）なら `True`。"""
+        if record.state != JobState.J0.name:
+            return True
+        cloud = self._cloud()
+        if not self._cloud_plan(
+            ctx,
+            card,
+            job_id=record.job_id,
+            kind=record.kind,
+            disk=record.disk_gib,
+            limit=record.time_limit_seconds,
+        ):
+            return False
+        if self._remote().read(job_key(record.job_id, JOB_FILE)) is None:
+            raise ToolFailure(f"仕事の書式 jobs/{record.job_id}/{JOB_FILE} が無い")
+        if record.note == _LAUNCHING:
+            # e3: 前の 1 歩が起こす呼び出しの途中で止まったかもしれない（照合）。目印の計算機が
+            # あれば引き取る。無ければ同じ重複よけの値で起こし直す。
+            self._apply_job(ctx, record, JobEvent.E3)
+            found = cloud.machines.find(record.job_id)
+            if found:
+                self._cloud_adopt(ctx, record, found[0].instance_id, parse_time(record.created_at))
+                return True
+        settings = cloud.settings
+        if settings.research_bucket is None:
+            raise ToolFailure("研究の置き場の名前が無い（configs/runner/compute.yaml）")
+        record.note = _LAUNCHING
+        self.jobs.save(record)
+        request = LaunchRequest(
+            job_id=record.job_id,
+            commit=record.commit,
+            research_bucket=settings.research_bucket,
+            disk_gib=record.disk_gib,
+            launch_template=settings.launch_template,
+        )
+        try:
+            instance = cloud.machines.launch(request)
+        except LaunchRefused as exc:
+            record.note = ""
+            if exc.denied:
+                # AWS の予算の動作で起こす権限が外された（D37 §5.6 の 2 行目）。
+                self.jobs.save(record)
+                self._stop_global(
+                    ctx, "CLOUD_BUDGET", f"計算機を起こす権限が外された: {exc}", card=card.card_id
+                )
+                return False
+            self._cloud_launch_failed(ctx, card, record, str(exc))
+            return False
+        except CloudUnavailable as exc:
+            self._cloud_launch_failed(ctx, card, record, str(exc))
+            return False
+        self._cloud_adopt(ctx, record, instance, ctx.now)
+        self.events.add(ctx.now, "cloud_launched", card=card.card_id, job=record.job_id)
+        return True
+
+    def _cloud_adopt(
+        self, ctx: _Context, record: JobRecord, instance: str, launched: datetime
+    ) -> None:
+        self._apply_job(ctx, record, JobEvent.E1)
+        record.instance_id = instance
+        record.launched_at = format_time(launched)
+        record.deadline_at = format_time(
+            launched + timedelta(seconds=window_seconds(record.time_limit_seconds))
+        )
+        record.launch_failing_since = None
+        record.note = ""
+        self.jobs.save(record)
+
+    def _cloud_launch_failed(
+        self, ctx: _Context, card: CardState, record: JobRecord, detail: str
+    ) -> None:
+        """e2: 次の 1 歩で起こし直す。1 時間続けば道具の失敗で止めて問う（D37 §5.6）。"""
+        self._apply_job(ctx, record, JobEvent.E2)
+        since = record.launch_failing_since or format_time(ctx.now)
+        record.launch_failing_since = since
+        self.jobs.save(record)
+        if ctx.now - parse_time(since) > LAUNCH_RETRY_LIMIT:
+            record.launch_failing_since = None
+            self.jobs.save(record)
+            self._stop_card(ctx, card, "TOOL_FAILURE", f"計算機を 1 時間起こせない: {detail}")
+            return
+        ctx.notes.append(f"{card.card_id}: 計算機を起こせない（次の 1 歩でやり直す）: {detail}")
+
+    def _cloud_observe(self, ctx: _Context, record: JobRecord) -> JobRecord:
+        """J1・J2 の仕事の印と計算機の状態を読み、出来事を e4 → e5・e6 → e7 → e13 の順に当てる
+        （D37 §5.8 の「1 歩で複数の印を見つけたとき」）。"""
+        if record.state not in {JobState.J1.name, JobState.J2.name}:
+            return record
+        remote = self._remote()
+        started = remote.info(job_key(record.job_id, STARTED_FILE)) is not None
+        done = remote.read(job_key(record.job_id, DONE_FILE))
+        if started and record.state == JobState.J1.name:
+            self._apply_job(ctx, record, JobEvent.E4)
+        if done is not None:
+            try:
+                payload = json.loads(done.decode("utf-8"))
+            except (UnicodeDecodeError, ValueError) as exc:
+                raise ToolFailure(f"jobs/{record.job_id}/{DONE_FILE} を読めない: {exc}") from exc
+            if not isinstance(payload, dict):
+                raise ToolFailure(f"jobs/{record.job_id}/{DONE_FILE} が対応表でない")
+            code = payload.get("exit_code")
+            record.exit_code = code if isinstance(code, int) and not isinstance(code, bool) else 1
+            record.timed_out = payload.get("timed_out") is True
+            record.conflicts = sorted(
+                {
+                    str(item.get("kind"))
+                    for item in payload.get("conflicts") or []
+                    if isinstance(item, dict) and item.get("kind")
+                }
+            )
+            record.ended_at = format_time(ctx.now)
+            self._apply_job(ctx, record, JobEvent.E6 if record.timed_out else JobEvent.E5)
+            return record
+        machines = self._cloud().machines.find(record.job_id)
+        launched = parse_time(record.launched_at or record.created_at)
+        alive = any(machine.alive for machine in machines) or (
+            not machines and ctx.now - launched < LAUNCH_GRACE
+        )
+        if not alive:
+            record.ended_at = format_time(ctx.now)
+            record.note = "計算機が消えた（done.json が無い）"
+            self._apply_job(ctx, record, JobEvent.E7)
+            return record
+        if record.state == JobState.J1.name and ctx.now - launched > LOST_GRACE:
+            # e13: 準備 1 時間 ＋ 10 分を過ぎても準備ができた印が無い（Mac が起きているときの
+            # 守り）。
+            self._cloud().machines.terminate(m.instance_id for m in machines if m.live)
+            record.ended_at = format_time(ctx.now)
+            record.note = "準備 1 時間 ＋ 10 分を過ぎても started.json が無い（実行器が消した）"
+            self._apply_job(ctx, record, JobEvent.E13)
+        return record
+
+    def _cloud_launch_run(self, ctx: _Context, card: CardState) -> None:
+        """探索の run を外の仕事にする（D37 §5.1。起動の前の確かめは仮置き 46）。"""
+        run = card.run or {}
+        retry_after = run.get("retry_after")
+        if retry_after and ctx.now < parse_time(str(retry_after)):
+            return
+        prereg = card.prereg_commits.get(str(card.version))
+        if prereg and not self.ports.git.is_ancestor(prereg, ctx.origin):
+            return  # 使うコミット（origin/main）が事前登録の merge を含むまで待つ
+        if self.ports.ledger is None:
+            self._tool_failure(ctx, card, "試行台帳の置き場の宣言が S3 でない（D37 §5.7 の (1)）")
+            return
+        trials = int(card.trial_counts.get(str(card.version), 1))
+        attempt = int(run.get("attempt", 1)) if run.get("version") == card.version else 1
+        job_id = job_id_for(card.card_id, "run", card.version, attempt)
+        record = self.jobs.load(job_id)
+        if record is None:
+            # 1 台の計算機の中で 2 組を並列に走らせる（m7i.xlarge は 16 GiB。D26 の安全値 10 GiB に
+            # 収まる。本 PR の仮置き）。上限は見積りの 2 倍、上限で消えた版の走らせ直しは「前の
+            # 上限 ＋ 見積り 1 倍」（D37 の仮置き 36・37）。
+            estimate = estimate_seconds(trials, mode=PARALLEL)
+            limit = 2 * estimate
+            previous = (
+                self.jobs.load(job_id_for(card.card_id, "run", card.version, attempt - 1))
+                if attempt > 1
+                else None
+            )
+            if previous is not None and previous.timed_out:
+                limit = previous.time_limit_seconds + estimate
+            disk = _cloud_disk(trials)
+            if not self._cloud_plan(ctx, card, job_id=job_id, kind="run", disk=disk, limit=limit):
+                return
+        else:
+            estimate = record.estimate_seconds
+            limit = record.time_limit_seconds
+            disk = record.disk_gib
+        version_dir = self.paths.version_dir(card.experiment, card.version)
+        if not (run.get("launching_at") and run.get("job_id") == job_id):
+            card.run = {
+                "version": card.version,
+                "attempt": attempt,
+                "version_dir": str(version_dir),
+                "launched_at": None,
+                "launching_at": format_time(ctx.now),
+                "launch_commit": ctx.origin,
+                "paused_since": None,
+                "paused_seconds": 0,
+                "estimate_seconds": estimate,
+                "limit_seconds": limit,
+                "slots": 0,
+                "mode": PARALLEL,
+                "run_pid": None,
+                "finished": False,
+                "job_id": job_id,
+            }
+            self.store.save_card(card)
+        record = self._cloud_prepare(
+            ctx,
+            card,
+            job_id=job_id,
+            kind="run",
+            version=card.version,
+            attempt=attempt,
+            limit=limit,
+            estimate=estimate,
+            disk=disk,
+            argv=(
+                "experiment",
+                "run",
+                "--experiment",
+                experiment_path(card.experiment, card.version),
+                "--snapshots",
+                "{snapshots}",
+                "--out",
+                "{out}",
+                "--repo-root",
+                "{repo}",
+                MODE_ARGUMENT,
+                PARALLEL,
+            ),
+            version_dir=self._run_dir(card),
+            runs=(),
+            launch_mark=True,
+        )
+        if self._cloud_fire(ctx, card, record):
+            self._adopt_run(card)
+
+    def _cloud_run_poll(self, ctx: _Context, card: CardState) -> None:
+        """C4 の AWS の run（D37 §5.8 の J1〜J4 と e8・e9）。"""
+        record = self._run_job(card)
+        if record is None:
+            self._tool_failure(ctx, card, "外の仕事の記録が無い")
+            return
+        record = self._cloud_observe(ctx, record)
+        state = record.state_enum
+        if state is JobState.J3:
+            self._cloud_run_result(ctx, card, record)
+        elif state is JobState.J4:
+            self._cloud_run_lost(ctx, card, record)
+        elif state is JobState.J5:
+            self._tool_failure(ctx, card, f"外の仕事 {record.job_id} は拾い終わっている")
+
+    def _cloud_stop_finished(
+        self, ctx: _Context, card: CardState, identifier: str, detail: str
+    ) -> None:
+        """終わった run を停止に残す（`RUN_ARTIFACT_CONFLICT`・`VERSION_DIR_CONFLICT`）。"""
+        (card.run or {})["finished"] = True
+        card.return_phase = CardPhase.C3.name
+        card.phase = CardPhase.C13.name
+        self._stop_card(ctx, card, identifier, detail)
+
+    def _cloud_run_result(self, ctx: _Context, card: CardState, record: JobRecord) -> None:
+        """e8: `done.json` と版のディレクトリの終了の印を読み、いまの終わりの拾い方へ。"""
+        conflict = _conflict_of(record)
+        if conflict is not None:
+            self._cloud_stop_finished(ctx, card, conflict, f"外の仕事 {record.job_id}")
+        elif record.timed_out:
+            self._run_failed(
+                ctx,
+                card,
+                f"時間の上限で消した（上限 {record.time_limit_seconds} 秒。外の仕事 "
+                f"{record.job_id}。走らせ直しの上限は前の上限 ＋ 見積り 1 倍）",
+            )
+        else:
+            self._run_finished(ctx, card, 1 if record.exit_code is None else record.exit_code)
+        self._apply_job(ctx, record, JobEvent.E8)
+
+    def _cloud_run_lost(self, ctx: _Context, card: CardState, record: JobRecord) -> None:
+        """e9: S3 の台帳にこの実行の開始の行があれば `RUN_FAILED`、無ければ `TOOL_FAILURE`
+        （1 回やり直し）。"""
+        rows = start_row_count(self._s3_ledger(), card.experiment, record.version)
+        if rows > int(record.start_rows_before or 0):
+            self._run_failed(ctx, card, f"{record.note}（外の仕事 {record.job_id}）")
+        else:
+            (card.run or {})["finished"] = True
+            self._move_attempt(card)
+            card.phase = CardPhase.C3.name
+            self._retry_or_stop(ctx, card, "TOOL_FAILURE", key="cloud_lost:run")
+        self._apply_job(ctx, record, JobEvent.E9)
+
+    def _cloud_spawn(
+        self,
+        ctx: _Context,
+        card: CardState,
+        name: str,
+        *,
+        kind: str,
+        version: int,
+        trials: int,
+        limit: int,
+        estimate: int,
+        argv: Sequence[str],
+        runs: Sequence[str],
+        marks: Mapping[str, Any] | None = None,
+    ) -> bool:
+        """審査・再現・関門のレポートを外の仕事にする（`_spawn` の代わり）。起動の印を書いたら
+        `True`。台数・費用で起こせなければ何も書かずに `False`。"""
+        attempt = int(card.retries.get(f"spawn:{name}", 0)) + 1
+        job_id = job_id_for(card.card_id, kind, version, attempt)
+        disk = _cloud_disk(trials)
+        if not self._cloud_plan(ctx, card, job_id=job_id, kind=kind, disk=disk, limit=limit):
+            return False
+        card.retries[f"spawn:{name}"] = attempt
+        state_dir = self.paths.proc_dir(card.card_id, name, attempt)
+        if state_dir.exists():
+            shutil.rmtree(state_dir)
+        state_dir.mkdir(parents=True)
+        card.procs[name] = {
+            "attempt": attempt,
+            "started_at": format_time(ctx.now),
+            "slots": 0,
+            "state_dir": str(state_dir),
+            "pid": None,
+            "job_id": job_id,
+            **dict(marks or {}),
+        }
+        self.store.save_card(card)
+        record = self._cloud_prepare(
+            ctx,
+            card,
+            job_id=job_id,
+            kind=kind,
+            version=version,
+            attempt=attempt,
+            limit=limit,
+            estimate=estimate,
+            disk=disk,
+            argv=argv,
+            version_dir=self._version_store_dir(card, version),
+            runs=runs,
+            launch_mark=False,
+        )
+        self._cloud_fire(ctx, card, record)
+        return True
+
+    def _cloud_runs(self, card: CardState, version: int) -> tuple[str, ...]:
+        """元の版の run の識別子（審査・再現・レポートの計算機が取ってくる。D37 §5.2 の手順 4）。"""
+        try:
+            return self.ports.evaluation.run_ids(
+                self._working_dir(self._version_store_dir(card, version))
+            )
+        except RunIdsUnreadable as exc:
+            raise ToolFailure(f"版 {version} の run の識別子を読めない: {exc}") from exc
+
+    def _launch_cloud(self, ctx: _Context, card: CardState, kind: str) -> None:
+        if kind == "run":
+            self._cloud_launch_run(ctx, card)
+        elif kind == "review":
+            self._cloud_launch_review(ctx, card)
+        elif kind == "reproduce":
+            self._cloud_launch_reproduce(ctx, card)
+        else:
+            # 最終検証は Mac で走らせる（決定 14）。AWS のカードの作業用の写し（封印データ・候補の
+            # run の詳細）は実装 PR 8 で足す。それまでは止めて問う（本 PR の仮置き）。
+            card.reservations.remove(kind)
+            self._stop_card(
+                ctx,
+                card,
+                "TOOL_FAILURE",
+                "AWS のカードの最終検証の作業用の写しは D37 の実装 PR 8 で足す（まだ走らせない）",
+            )
+
+    def _cloud_launch_review(self, ctx: _Context, card: CardState) -> None:
+        if self.ports.evaluation.declaration_required():
+            card.reservations.remove("review")
+            self._stop_card(ctx, card, "REVIEW_NEEDS_DECLARATION")
+            return
+        # その版の台帳の行が origin/main に入っていて（D37 の仮置き 46）、実行用の作業木の審査台帳が
+        # origin/main と同じ（計算機の写しの末尾に足した行だけを戻すため。仮置き 45）ときに起こす。
+        if card.exec_requests or REVIEW_LEDGER in self.ports.git.exec_dirty_paths():
+            return
+        if self._view(ctx).read(REVIEW_LEDGER) != self._exec_file(REVIEW_LEDGER):
+            return
+        eid, execution = self._execution(card)
+        trials = int(card.trial_counts.get(str(card.version), 1))
+        # 審査の時間の上限は順番の 1 試行の見積りの 2 倍（審査は選んだ 1 つの試行を検証の区間
+        # ごとに走らせ直す。本 PR の仮置き）。
+        estimate = estimate_seconds(1, mode=SERIAL)
+        if self._cloud_spawn(
+            ctx,
+            card,
+            "review",
+            kind="review",
+            version=card.version,
+            trials=trials,
+            limit=2 * estimate,
+            estimate=estimate,
+            argv=(
+                "experiment",
+                "review",
+                "--experiment-id",
+                eid,
+                "--execution",
+                str(execution),
+                "--repo-root",
+                "{repo}",
+                "--experiment-dir",
+                f"{{out}}/{version_prefix(card.experiment, card.version)}",
+                "--snapshots",
+                "{snapshots}",
+                "--out",
+                "{out}",
+            ),
+            runs=self._cloud_runs(card, card.version),
+            marks={"prior_rows": review_row_count(self._exec_file(REVIEW_LEDGER), eid, execution)},
+        ):
+            card.reservations.remove("review")
+
+    def _cloud_launch_reproduce(self, ctx: _Context, card: CardState) -> None:
+        retry_after = card.checks.get("repro_retry_after")
+        if retry_after and ctx.now < parse_time(str(retry_after)):
+            return
+        trials = int(card.trial_counts.get("1", 1))
+        estimate = estimate_seconds(trials, mode=PARALLEL)
+        if self._cloud_spawn(
+            ctx,
+            card,
+            "reproduce",
+            kind="reproduce",
+            version=1,
+            trials=trials,
+            limit=2 * estimate,
+            estimate=estimate,
+            argv=(
+                "experiment",
+                "reproduce",
+                "--experiment-dir",
+                f"{{out}}/{version_prefix(card.experiment, 1)}",
+                "--snapshots",
+                "{snapshots}",
+                "--out",
+                f"{{out}}/runs/reproductions/{card.experiment}/v1",
+                "--repo-root",
+                "{repo}",
+                MODE_ARGUMENT,
+                PARALLEL,
+            ),
+            runs=self._cloud_runs(card, 1),
+        ):
+            card.reservations.remove("reproduce")
+            card.checks.pop("repro_retry_after", None)
+
+    def _cloud_reports(self, ctx: _Context, card: CardState) -> dict[str, int] | None:
+        """関門の項目 3: 全版のレポートの作り直しの外の仕事の終了コード（そろうまで `None`）。"""
+        codes: dict[str, int] = {}
+        waiting = False
+        for version in range(1, card.version + 1):
+            name = f"{_REPORT_PROC}{version}"
+            proc = card.procs.get(name)
+            if proc is None:
+                waiting = True
+                if not card.exec_requests:
+                    self._cloud_spawn(
+                        ctx,
+                        card,
+                        name,
+                        kind="report",
+                        version=version,
+                        trials=int(card.trial_counts.get(str(version), 1)),
+                        limit=REPORT_LIMIT_SECONDS,
+                        estimate=REPORT_LIMIT_SECONDS // 2,
+                        argv=(
+                            "experiment",
+                            "report",
+                            "--experiment-dir",
+                            f"{{out}}/{version_prefix(card.experiment, version)}",
+                            "--repo-root",
+                            "{repo}",
+                        ),
+                        runs=self._cloud_runs(card, version),
+                    )
+                continue
+            code = self._proc_exit(ctx, proc)
+            if code is None:
+                if self._proc_alive(ctx, proc):
+                    waiting = True
+                    continue
+                card.procs.pop(name, None)
+                if self._retry_or_stop(ctx, card, "TOOL_FAILURE", key=f"cloud_lost:{name}"):
+                    waiting = True
+                    continue
+                return None
+            codes[str(version)] = code
+        return None if waiting else codes
+
+    def _cloud_poll_procs(self, ctx: _Context, card: CardState) -> None:
+        """AWS のカードの外の仕事（審査・再現・レポート）の印を読む（D37 §5.8）。終わった仕事は
+        終了コード（時間の上限なら 124）を処理の状態のディレクトリに書く。失われた仕事は書かない
+        （いまの「プロセスが消えた」の扱いになる）。"""
+        for name, proc in list(card.procs.items()):
+            job_id = proc.get("job_id")
+            if not job_id or self._proc_exit(ctx, proc) is not None:
+                continue
+            record = self.jobs.load(str(job_id))
+            if record is None:
+                continue
+            if record.state == JobState.J0.name:
+                if self._remote().read(job_key(record.job_id, JOB_FILE)) is None:
+                    record.note = "仕事の書式を置く前に止まった"
+                    self._apply_job(ctx, record, JobEvent.E10)  # 起こさずに終わる
+                    continue
+                self._cloud_fire(ctx, card, record)
+                continue
+            record = self._cloud_observe(ctx, record)
+            if record.state == JobState.J3.name:
+                conflict = _conflict_of(record)
+                if conflict is not None:
+                    self._stop_card(ctx, card, conflict, f"外の仕事 {record.job_id}（{name}）")
+                    self._apply_job(ctx, record, JobEvent.E8)
+                    continue
+                if record.kind == "review" and not self._cloud_review_ledger(ctx, card, record):
+                    self._apply_job(ctx, record, JobEvent.E8)
+                    continue
+                code = 1 if record.exit_code is None else record.exit_code
+                if record.timed_out:
+                    code = EXIT_TIMED_OUT
+                (Path(str(proc["state_dir"])) / "exit_code.txt").write_text(
+                    f"{code}\n", encoding="utf-8"
+                )
+                self._apply_job(ctx, record, JobEvent.E8)
+            elif record.state == JobState.J4.name:
+                self._apply_job(ctx, record, JobEvent.E9)
+
+    def _cloud_review_ledger(self, ctx: _Context, card: CardState, record: JobRecord) -> bool:
+        """審査台帳の写しを、末尾に足しただけと確かめて実行用の作業木に戻す（D37 の仮置き 45）。"""
+        copied = self._remote().read(job_key(record.job_id, REVIEW_COPY))
+        if copied is None:
+            return True  # 行を書かなかった（`_c10_review` が台帳で結果の有無を見る）
+        local = self._exec_file(REVIEW_LEDGER) or b""
+        if not copied.startswith(local) or (copied and not copied.endswith(b"\n")):
+            self._stop_card(
+                ctx,
+                card,
+                "LEDGER_CHECK_FAILED",
+                f"審査台帳の写しが末尾に足しただけでない（外の仕事 {record.job_id}）",
+            )
+            return False
+        if len(copied) > len(local):
+            _write_bytes(self.paths.exec_worktree / REVIEW_LEDGER, copied)
+        return True
+
+    def _cloud_end(self, card: CardState) -> bool:
+        """e10: そのカードの外の仕事を終える（起こす前は起こさない、走っていれば計算機を消す）。
+        すべて終えたら `True`。届かなければ `CloudUnavailable`。"""
+        records = [
+            record for record in self.jobs.of_card(card.card_id) if record.state != JobState.J5.name
+        ]
+        if not records:
+            return True
+        cloud = self._cloud()
+        now = self.ports.clock.now()
+        for record in records:
+            if record.state in {JobState.J1.name, JobState.J2.name}:
+                record.ending = True
+                self.jobs.save(record)
+                live = [m.instance_id for m in cloud.machines.find(record.job_id) if m.live]
+                cloud.machines.terminate(live)
+                record.ended_at = record.ended_at or format_time(now)
+            record.ending = False
+            step = transition(record.state_enum, JobEvent.E10)
+            if step.to is not None:
+                record.state = step.to.name
+            self.jobs.save(record)
+        return True
+
+    # --- 試行台帳の S3 の正本を git に写す（D37 §5.4.3、仮置き 20・21・50） ----------------------
+
+    @property
+    def _mirror_path(self) -> Path:
+        return self.paths.cloud_dir / "ledger_mirror.json"
+
+    def _ledger_mirror_broken(self) -> bool:
+        try:
+            data = json.loads(self._mirror_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return False
+        return isinstance(data, dict) and data.get("broken") is True
+
+    def _ledger_mirror(self, ctx: _Context) -> None:
+        """S3 の台帳の物の ETag が変わっていれば取ってきて、実行用の作業木の台帳がその先頭の部分と
+        バイトで同じことを確かめてから置き換える（増えるのは末尾の行だけ）。コミットと定型 PR は
+        いまの段 4 の流れ（`_exec_flow`）が行う。台帳の宣言が手元のファイルなら何もしない。"""
+        source = self.ports.ledger
+        if source is None or ctx.state.exec_sending is not None or not self._ledger_quiet():
+            return
+        try:
+            mark = json.loads(self._mirror_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            mark = {}
+        try:
+            etag = source.etag()
+            if etag is not None and etag == mark.get("etag") and not mark.get("broken"):
+                return
+            found = source.read()
+        except CloudUnavailable as exc:
+            ctx.notes.append(f"試行台帳の置き場に届かない（次の 1 歩でやり直す）: {exc}")
+            return
+        local = self._exec_file(TRIAL_LEDGER) or b""
+        if found is None:
+            problem = "試行台帳の置き場の物が無い（D37 §5.4.4 の L0）"
+        elif not found[0].startswith(local):
+            problem = "S3 の台帳の先頭の部分が実行用の作業木の台帳と違う（D37 の仮置き 21）"
+        elif found[0] and not found[0].endswith(b"\n"):
+            problem = "S3 の台帳の末尾が行の終わりでない"
+        else:
+            problem = ""
+        if found is None or problem:
+            write_json(self._mirror_path, {"etag": None, "broken": True})
+            self._stop_global(ctx, "LEDGER_CHECK_FAILED", problem)
+            return
+        data, etag = found
+        if len(data) > len(local):
+            _write_bytes(self.paths.exec_worktree / TRIAL_LEDGER, data)
+            ctx.notes.append("S3 の台帳の新しい行を実行用の作業木に写した")
+        write_json(self._mirror_path, {"etag": etag, "broken": False})
 
     # --- ディスクの片づけ（決定 147、D32 の決定 1〜6・10〜19、仮置き 2〜4・17〜23） -------------
     #
@@ -4440,10 +5411,20 @@ class Runner:
             for card in ctx.cards.values()
             if _phase(card) in {CardPhase.C1, CardPhase.C2, CardPhase.C3}
         ]
-        used, _ = self._used(ctx)
-        if MAX_SLOTS - used < 1 or waiting:
+        if waiting:
             return
         view = self._view(ctx)
+        # 取り出すカードの実行の場所（D37 §5.7、仮置き 34）。Mac のカードは Mac の枠の空きを待つ。
+        # AWS のカードは AWS の口が無ければ取り出さない（形が違う設定も取り出さない）。
+        place = compute_from_view(view).place
+        if place == PLACE_AWS:
+            if self.ports.cloud is None or self.stores.remote is None:
+                raise ToolFailure(
+                    "configs/runner/compute.yaml が place: aws だが、実行器に AWS の口か研究の"
+                    "置き場が無い（実行用の作業木の設定を読み直すまで取り出さない）"
+                )
+        elif MAX_SLOTS - self._used(ctx)[0] < 1:
+            return
         # 口ごとの上限（決定 256、D27 §4.6）: 上限に達した口のカードは取り出さない。設定が壊れて
         # いれば `ToolFailure`（この 1 歩では取り出さない。上限なしに倒さない）。
         full = self._full_mouths(ctx, view)
@@ -4460,6 +5441,9 @@ class Runner:
         if not ordered:
             return
         chosen = ordered[0]
+        # 場所の固定をカードの状態より先に書く（書いた後に止まっても、記録の無いカードは Mac の
+        # 扱いにならず、取り出し直したときに同じ記録が残る）。
+        self.places.fix(chosen.card_id, place, format_time(ctx.now))
         card = CardState(
             card_id=chosen.card_id,
             mouth=chosen.mouth,
@@ -4870,6 +5854,38 @@ class Runner:
 
 
 _LEDGER_FILES: Final = frozenset({TRIAL_LEDGER, REVIEW_LEDGER})
+#: 関門の項目 3 の外の仕事の処理の名前の頭（`report-v<版>`。D37 の仮置き 25）。
+_REPORT_PROC: Final = "report-v"
+#: 関門のレポートの作り直しの外の仕事の時間の上限（秒。本 PR の仮置き。D37 §9.1 の未実測の
+#: 10〜20 分の見込みに余裕を持たせた）。
+REPORT_LIMIT_SECONDS: Final = 2 * 3600
+#: 計算機が上げる審査台帳の写しの名前（`jobs/<id>/adoption_reviews.jsonl`。実装 PR 3）。
+REVIEW_COPY: Final = "adoption_reviews.jsonl"
+#: 外の仕事の時間の上限で消した終了コード（`detached.py` の `EXIT_TIMED_OUT` と同じ。D37 §5.5）。
+EXIT_TIMED_OUT: Final = 124
+#: 起こす呼び出しの途中の印（外の仕事の記録の `note`。次の 1 歩の照合 e3 の材料）。
+_LAUNCHING: Final = "launching"
+_CONFLICT_KINDS: Final = ("RUN_ARTIFACT_CONFLICT", "VERSION_DIR_CONFLICT")
+
+
+def _conflict_of(record: JobRecord) -> str | None:
+    """外の仕事の `done.json` の食い違いの種類（run の詳細・版のディレクトリ。D37 §5.6）。"""
+    return next((kind for kind in _CONFLICT_KINDS if kind in record.conflicts), None)
+
+
+def _cloud_disk(trials: int) -> int:
+    """計算機のディスク（GiB。30 GB ＋ 4 GB × 試行の数、上限 200 GB。D37 の仮置き 6）。"""
+    return min(200, 30 + 4 * max(1, int(trials)))
+
+
+def _write_bytes(path: Path, data: bytes) -> None:
+    """一時名に書いてから置き換える（書きかけの台帳を残さない）。"""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.tmp")
+    tmp.write_bytes(data)
+    os.replace(tmp, path)
+
+
 #: 試行台帳の結末の行の判定のうち「満たす」（自動の削除で最後の版を残す。D25 §4.5 の 2）。
 _MEETS: Final = frozenset({"MEETS_STANDARD", "MET_IN_MECHANISM_CHECK"})
 

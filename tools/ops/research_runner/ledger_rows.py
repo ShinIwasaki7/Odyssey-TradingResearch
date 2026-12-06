@@ -24,6 +24,7 @@ __all__ = [
     "lineage_of_execution",
     "review_result",
     "review_row_count",
+    "start_row_count",
 ]
 
 REVIEW_RESULTS: Final = frozenset({"PROCEED", "DO_NOT_PROCEED", "DEFERRED"})
@@ -101,6 +102,19 @@ def finished_verdict(data: bytes | None, experiment_id: str, execution: int) -> 
             verdict = body.get("verdict")
             found = str(verdict) if isinstance(verdict, str) else None
     return found
+
+
+def start_row_count(data: bytes | None, experiment_name: str, experiment_version: int) -> int:
+    """試行台帳のうち、この実験の名前と版の開始の行（`event` = `STARTED`）の数（D37 §5.8 の e9。
+    外の仕事が消えたとき「この実行の開始の行があるか」を、起こす前の数と比べて見る）。識別子と
+    行の種類のほかは読まない。"""
+    return sum(
+        1
+        for row in _rows(data or b"")
+        if (body := _body(row)).get("event") == "STARTED"
+        and body.get("experiment_name") == experiment_name
+        and str(body.get("experiment_version")) == str(experiment_version)
+    )
 
 
 def has_consumption_row(data: bytes | None, experiment_id: str, execution: int) -> bool:

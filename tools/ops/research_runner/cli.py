@@ -45,15 +45,37 @@ from tools.ops.research_runner.adapters import (
     LocalSystem,
     SystemClock,
 )
+from tools.ops.research_runner.cloud import Ec2Machines, LedgerSource, S3LedgerSource
 from tools.ops.research_runner.commands import ALLOWED_PROGRAMS
+from tools.ops.research_runner.compute import (
+    COMPUTE_PATH,
+    PLACE_AWS,
+    ComputeSettings,
+    PlaceStore,
+    load_compute,
+)
 from tools.ops.research_runner.gate import LocalGate
-from tools.ops.research_runner.runner import Paths, Ports, Runner
+from tools.ops.research_runner.runner import CloudPorts, Paths, Ports, Runner
 from tools.ops.research_runner.runs import WrapperProcess
 from tools.ops.research_runner.state import FAILURE_KINDS, StateStore
+from tools.ops.research_runner.store import (
+    LocalStore,
+    S3Store,
+    VersionStores,
+    research_store_client,
+)
 from tools.ops.research_runner.streaks import reset_streaks
 from tools.ops.research_runner.workers import ClaudeWorkers
 
-__all__ = ["RUNNER_TOOLS", "SYSTEM_PATH", "build_runner", "launchd_path", "main", "plist_text"]
+__all__ = [
+    "RUNNER_TOOLS",
+    "SYSTEM_PATH",
+    "build_runner",
+    "cloud_ports",
+    "launchd_path",
+    "main",
+    "plist_text",
+]
 
 EXEC_WORKTREE = Path(".claude/worktrees/runner-exec")
 LABEL = "local.odyssey.research-runner"
@@ -67,8 +89,49 @@ RUNNER_TOOLS: Final = (UV, *sorted(ALLOWED_PROGRAMS))
 SYSTEM_PATH: Final = ("/usr/bin", "/bin", "/usr/sbin", "/sbin")
 
 
+def cloud_ports(
+    settings: ComputeSettings, paths: Paths
+) -> tuple[VersionStores | None, CloudPorts | None]:
+    """研究の置き場と AWS の口（`configs/runner/compute.yaml` に研究の置き場の名前があるときだけ。
+    D37 §5.3.1・§5.7、実装 PR 5 の仮置き 1）。無ければ両方 `None`（いまの動き: 手元の `runs/`
+    だけ）。口を作るだけで AWS は呼ばない。"""
+    aws = settings.aws
+    if aws is None or aws.research_bucket is None:
+        return None, None
+    places = PlaceStore(paths.cloud_dir)
+    profile = aws.profile
+    remote = S3Store(
+        bucket=aws.research_bucket,
+        client_factory=lambda: research_store_client(profile=profile),
+    )
+    stores = VersionStores(
+        local=LocalStore(paths.repo),
+        remote=remote,
+        is_remote=lambda card_id: places.place_of(card_id) == PLACE_AWS,
+        workcopy_root=aws.workcopy_root,
+    )
+    return stores, CloudPorts(settings=aws, machines=Ec2Machines.for_profile(profile))
+
+
+def ledger_source(exec_worktree: Path) -> LedgerSource | None:
+    """試行台帳の置き場の宣言が S3 なら、その正本を読む口（D37 §5.4.3）。手元のファイルなら
+    `None`。"""
+    from odyssey_fx.app.config.trial_ledger_store import (
+        TrialLedgerStoreKind,
+        load_trial_ledger_store,
+    )
+
+    declaration = load_trial_ledger_store(exec_worktree)
+    if declaration.kind is not TrialLedgerStoreKind.S3 or declaration.s3 is None:
+        return None
+    return S3LedgerSource.for_declaration(declaration.s3.bucket, declaration.s3.profile)
+
+
 def build_runner(repo: Path, exec_worktree: Path, snapshots: Path) -> Runner:
     paths = Paths(repo=repo, exec_worktree=exec_worktree, snapshots=snapshots)
+    # 実行の場所の設定と台帳の置き場の宣言は、実行用の作業木（実行器が取り出す origin/main）から
+    # 読む（D37 §5.7・§5.4）。
+    stores, cloud = cloud_ports(load_compute(exec_worktree / COMPUTE_PATH), paths)
     git = LocalGit(repo, exec_worktree)
     clock = SystemClock()
     procs = LocalProcesses()
@@ -87,8 +150,15 @@ def build_runner(repo: Path, exec_worktree: Path, snapshots: Path) -> Runner:
         evaluation=LocalEvaluation(snapshots),
         workers=ClaudeWorkers(repo=repo, view=view, procs=procs, clock=clock),
         gate=LocalGate(
-            repo=repo, exec_worktree=exec_worktree, view=view, is_ancestor=git.is_ancestor
+            repo=repo,
+            exec_worktree=exec_worktree,
+            view=view,
+            is_ancestor=git.is_ancestor,
+            stores=stores,
         ),
+        stores=stores,
+        cloud=cloud,
+        ledger=ledger_source(exec_worktree),
     )
     return Runner(paths, ports)
 

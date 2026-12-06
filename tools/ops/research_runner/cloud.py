@@ -1,0 +1,703 @@
+"""外の仕事の口と AWS の口（D37 §5.1・§5.5・§5.8・§4.6、決定 8〜13、仮置き 15・16・18・27〜29・
+61・62）。
+
+実行器（Mac）が AWS の計算機に出す 1 つの仕事（1 仕事 = 1 台）の記録と状態×出来事表、計算機を
+起こす・読む・消す口、台数と月の費用の数えを置く。実行器の本体（`runner`）は、AWS のカードの
+起動と終了の拾い方だけをここに通す。
+
+- **AWS の口**（仮置き 15・61）: 実行器の AWS の呼び出しは EC2 の 3 つの操作
+  （`EC2_OPERATIONS`: 起こす・状態を読む・消す）と、置き場の口（`store.S3_OPERATIONS`）と試行台帳の
+  読み（`LEDGER_OPERATIONS`）だけ。boto3 の client を `GuardedClient` で包み、一覧の外の操作は
+  呼ぶ前に断る（試験で固定）。外のコマンドの許可の一覧（`commands`）に `aws` は足さない。
+- **費用の守り**（D37 §4.6 の 2・3）: 計算機を起こすのは `plan_launch` が「台数（3 台）・審査
+  （1 本）・月の費用（50 ドル。走っている仕事の残りの予約つき）」の確かめを通したときだけ。
+- **外の仕事の記録**（仮置き 62）: `runs/runner/state/cloud/jobs/<仕事の識別子>.json`。カードの
+  状態のファイルと全体の状態のファイルには項目を足さない。
+- **状態×出来事表**（D37 §5.8。必須表）: `TRANSITIONS`。表の「—」の組は `Effect.INVALID`
+  （道具の失敗として記録し、状態は変えない）。
+
+成績を読まない（読むのは終了コード・時間の上限で消したか・食い違いの種類・印の有無だけ）。
+macOS の前提を入れない（D37 §11 の 1）。
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import asdict, dataclass, field, fields
+from datetime import datetime, timedelta
+from enum import Enum
+from pathlib import Path
+from typing import Any, Final, Protocol
+
+from tools.cloud.compute_agent.agent import (
+    BUCKET_TAG,
+    PREPARE_SECONDS,
+    SHUTDOWN_MARGIN_SECONDS,
+    UPLOAD_SECONDS,
+)
+from tools.cloud.compute_agent.job import JOB_ID
+from tools.cloud.one_job import PROJECT_TAG, ROOT_DEVICE, client_token
+from tools.ops.hypothesis_cards.repo import ToolFailure
+from tools.ops.research_runner.compute import AwsSettings, Prices
+from tools.ops.research_runner.state import format_time, parse_time, write_json
+from tools.ops.run_experiment import CHARTS_TIMEOUT_SECONDS
+
+__all__ = [
+    "EC2_OPERATIONS",
+    "LEDGER_OPERATIONS",
+    "LOST_GRACE",
+    "REGION",
+    "TRANSITIONS",
+    "UNREACHABLE_LIMIT",
+    "CloudUnavailable",
+    "Ec2Machines",
+    "Effect",
+    "GuardedClient",
+    "JobEvent",
+    "JobRecord",
+    "JobState",
+    "JobStore",
+    "LaunchPlan",
+    "LaunchRefused",
+    "LaunchRequest",
+    "LedgerSource",
+    "Machine",
+    "Machines",
+    "S3LedgerSource",
+    "Transition",
+    "UnreachableClock",
+    "job_cost",
+    "job_id_for",
+    "month_of",
+    "plan_launch",
+    "run_instances_request",
+    "transition",
+    "window_seconds",
+]
+
+REGION: Final = "ap-northeast-1"
+#: 実行器が呼ぶ EC2 の操作（D37 の仮置き 61。起こす・状態を読む・消す）。
+EC2_OPERATIONS: Final = frozenset({"run_instances", "describe_instances", "terminate_instances"})
+#: 実行器が試行台帳の置き場に呼ぶ操作（読むだけ。D37 §5.4.3 の 1、仮置き 50）。
+LEDGER_OPERATIONS: Final = frozenset({"head_object", "get_object"})
+#: S3・EC2 に届かないとき「変化なし」で待つ長さ（D37 の仮置き 19）。
+UNREACHABLE_LIMIT: Final = timedelta(hours=6)
+#: 起こしてから「準備 1 時間 ＋ 10 分」を過ぎても `started.json` が無ければ消す（D37 §5.8 の e13）。
+LOST_GRACE: Final = timedelta(seconds=PREPARE_SECONDS + SHUTDOWN_MARGIN_SECONDS)
+#: 起こす呼び出しの失敗が続いたら止める長さ（D37 §5.6 の「1 時間続けば止めて問う」）。
+LAUNCH_RETRY_LIMIT: Final = timedelta(hours=1)
+#: 月の時間（ディスクの月の単価を 1 時間の単価に直す。730 時間 = 365 × 24 ÷ 12）。
+_HOURS_PER_MONTH: Final = 730.0
+#: 生きている計算機の状態（D37 の仮置き 18。起動中・稼働中）。
+_ALIVE_STATES: Final = frozenset({"pending", "running"})
+#: 消す対象の状態（終わっていない計算機）。
+_LIVE_STATES: Final = frozenset({"pending", "running", "stopping", "stopped"})
+#: 起こす権限が外された（AWS の予算の動作。D37 §5.6 の `CLOUD_BUDGET` の 2 行目）を表す応答。
+_DENIED_CODES: Final = frozenset({"UnauthorizedOperation", "AccessDenied", "AccessDeniedException"})
+#: 届かない・AWS の側の一時の失敗。
+_TRANSIENT_STATUS: Final = frozenset({500, 502, 503, 504})
+
+
+class CloudUnavailable(ToolFailure):
+    """AWS（EC2・試行台帳の置き場）に届かない・読めない（D37 §5.3.5・仮置き 19。6 時間まで
+    待つ）。"""
+
+
+class LaunchRefused(Exception):
+    """計算機を起こす呼び出しが断られた（空きが無い・上限・権限）。`denied` は権限の拒否
+    （予算の動作で外された。`CLOUD_BUDGET`）。"""
+
+    def __init__(self, message: str, *, denied: bool) -> None:
+        super().__init__(message)
+        self.denied = denied
+
+
+# --- AWS の口 ---------------------------------------------------------------------------------
+
+
+class GuardedClient:
+    """boto3 の client を包み、許した操作だけを通す（D37 の仮置き 61）。
+
+    許していない操作の名前を引くと、呼ぶ前に `PermissionError`（実行器の誤り。費用を発生させない）。
+    """
+
+    __slots__ = ("_allowed", "_client")
+
+    def __init__(self, client: Any, allowed: Iterable[str]) -> None:
+        self._client = client
+        self._allowed = frozenset(allowed)
+
+    def __getattr__(self, name: str) -> Any:
+        if name not in self._allowed:
+            raise PermissionError(f"AWS の口で許していない操作: {name}")
+        return getattr(self._client, name)
+
+
+@dataclass(frozen=True, slots=True)
+class Machine:
+    instance_id: str
+    state: str
+
+    @property
+    def alive(self) -> bool:
+        return self.state in _ALIVE_STATES
+
+    @property
+    def live(self) -> bool:
+        return self.state in _LIVE_STATES
+
+
+@dataclass(frozen=True, slots=True)
+class LaunchRequest:
+    """計算機 1 台を起こす要求（仕事ごとの値だけ。型・像・網・役割は起動の型板が固定する）。"""
+
+    job_id: str
+    commit: str
+    research_bucket: str
+    disk_gib: int
+    launch_template: str
+
+
+class Machines(Protocol):
+    """計算機の口（実物は `Ec2Machines`。試験は偽物）。"""
+
+    def launch(self, request: LaunchRequest) -> str:
+        """1 台を起こし、計算機の識別子を返す。断られたら `LaunchRefused`、届かなければ
+        `CloudUnavailable`。同じ仕事の識別子の再度の呼び出しは同じ計算機を返す（重複よけ）。"""
+        ...
+
+    def find(self, job_id: str) -> tuple[Machine, ...]:
+        """その仕事の目印の計算機（消えたものを含む）。届かなければ `CloudUnavailable`。"""
+        ...
+
+    def terminate(self, instance_ids: Iterable[str]) -> None:
+        """消す（目印の計算機だけ。権限が目印で限る）。届かなければ `CloudUnavailable`。"""
+        ...
+
+
+def run_instances_request(request: LaunchRequest) -> dict[str, Any]:
+    """計算機を 1 台起こす要求（手で 1 本出す道具 `tools.cloud.one_job` と同じ目印・ディスク）。"""
+    tags = [
+        {"Key": PROJECT_TAG[0], "Value": PROJECT_TAG[1]},
+        {"Key": "OdysseyJobId", "Value": request.job_id},
+        {"Key": "OdysseyJobKind", "Value": "job"},
+        {"Key": "OdysseyCommit", "Value": request.commit},
+        {"Key": BUCKET_TAG, "Value": request.research_bucket},
+    ]
+    return {
+        "LaunchTemplate": {"LaunchTemplateName": request.launch_template, "Version": "$Default"},
+        "MinCount": 1,
+        "MaxCount": 1,
+        "ClientToken": client_token(request.job_id),
+        "BlockDeviceMappings": [
+            {
+                "DeviceName": ROOT_DEVICE,
+                "Ebs": {
+                    "VolumeSize": request.disk_gib,
+                    "VolumeType": "gp3",
+                    "DeleteOnTermination": True,
+                    "Encrypted": True,
+                },
+            }
+        ],
+        "TagSpecifications": [
+            {"ResourceType": "instance", "Tags": tags},
+            {"ResourceType": "volume", "Tags": [{"Key": PROJECT_TAG[0], "Value": PROJECT_TAG[1]}]},
+        ],
+    }
+
+
+def _code(error: BaseException) -> tuple[str, int | None]:
+    response = getattr(error, "response", None) or {}
+    code = str(response.get("Error", {}).get("Code", ""))
+    status = response.get("ResponseMetadata", {}).get("HTTPStatusCode")
+    return code, status if isinstance(status, int) else None
+
+
+def _transient(error: BaseException) -> bool:
+    code, status = _code(error)
+    return status in _TRANSIENT_STATUS or code in {"RequestLimitExceeded", "Throttling"}
+
+
+@dataclass
+class Ec2Machines:
+    """EC2 の実物（boto3。名乗りは実行器専用の利用者のプロファイル。D37 §4.4、決定 18）。
+
+    client は最初に呼ぶときに 1 回だけ作る（作るだけでは AWS を呼ばない）。
+    """
+
+    client_factory: Callable[[], Any]
+    _client: GuardedClient | None = field(default=None, repr=False)
+
+    @classmethod
+    def for_profile(cls, profile: str | None) -> Ec2Machines:
+        def factory() -> Any:
+            import boto3
+            from botocore.config import Config
+
+            session = boto3.session.Session(profile_name=profile, region_name=REGION)
+            return session.client(
+                "ec2",
+                region_name=REGION,
+                config=Config(
+                    retries={"mode": "standard", "max_attempts": 3},
+                    connect_timeout=10,
+                    read_timeout=60,
+                ),
+            )
+
+        return cls(client_factory=factory)
+
+    @property
+    def client(self) -> GuardedClient:
+        if self._client is None:
+            self._client = GuardedClient(self.client_factory(), EC2_OPERATIONS)
+        return self._client
+
+    def launch(self, request: LaunchRequest) -> str:
+        from botocore.exceptions import BotoCoreError, ClientError
+
+        try:
+            response = self.client.run_instances(**run_instances_request(request))
+        except ClientError as exc:
+            code, _ = _code(exc)
+            if _transient(exc):
+                raise CloudUnavailable(f"run_instances: {code}") from exc
+            raise LaunchRefused(f"run_instances: {code}", denied=code in _DENIED_CODES) from exc
+        except BotoCoreError as exc:
+            raise CloudUnavailable(f"run_instances: {type(exc).__name__}") from exc
+        instances = response.get("Instances") or []
+        if len(instances) != 1:
+            raise LaunchRefused(f"起こした計算機の数が 1 でない（{len(instances)}）", denied=False)
+        return str(instances[0]["InstanceId"])
+
+    def find(self, job_id: str) -> tuple[Machine, ...]:
+        from botocore.exceptions import BotoCoreError, ClientError
+
+        found: list[Machine] = []
+        token: str | None = None
+        while True:
+            request: dict[str, Any] = {
+                "Filters": [
+                    {"Name": f"tag:{PROJECT_TAG[0]}", "Values": [PROJECT_TAG[1]]},
+                    {"Name": "tag:OdysseyJobId", "Values": [job_id]},
+                ]
+            }
+            if token is not None:
+                request["NextToken"] = token
+            try:
+                response = self.client.describe_instances(**request)
+            except (ClientError, BotoCoreError) as exc:
+                raise CloudUnavailable(f"describe_instances: {_code(exc)[0]}") from exc
+            for reservation in response.get("Reservations", []) or []:
+                for instance in reservation.get("Instances", []) or []:
+                    found.append(
+                        Machine(
+                            instance_id=str(instance["InstanceId"]),
+                            state=str((instance.get("State") or {}).get("Name", "")),
+                        )
+                    )
+            token = response.get("NextToken")
+            if not token:
+                break
+        return tuple(sorted(found, key=lambda item: item.instance_id))
+
+    def terminate(self, instance_ids: Iterable[str]) -> None:
+        from botocore.exceptions import BotoCoreError, ClientError
+
+        ids = sorted(set(instance_ids))
+        if not ids:
+            return
+        try:
+            self.client.terminate_instances(InstanceIds=ids)
+        except (ClientError, BotoCoreError) as exc:
+            raise CloudUnavailable(f"terminate_instances: {_code(exc)[0]}") from exc
+
+
+class LedgerSource(Protocol):
+    """試行台帳の置き場（S3）の正本を読む口（D37 §5.4.3。書かない）。"""
+
+    def etag(self) -> str | None:
+        """物の ETag（無ければ `None`）。届かなければ `CloudUnavailable`。"""
+        ...
+
+    def read(self) -> tuple[bytes, str] | None:
+        """中身と ETag（無ければ `None`）。届かなければ `CloudUnavailable`。"""
+        ...
+
+
+@dataclass
+class S3LedgerSource:
+    """試行台帳の置き場の 1 つの物を読む実物（`head_object`・`get_object` だけ）。"""
+
+    bucket: str
+    key: str
+    client_factory: Callable[[], Any]
+    _client: GuardedClient | None = field(default=None, repr=False)
+
+    @classmethod
+    def for_declaration(cls, bucket: str, profile: str | None) -> S3LedgerSource:
+        from odyssey_fx.evaluation.adapters.s3_trial_ledger import (
+            TRIAL_LEDGER_OBJECT_KEY,
+            s3_client,
+        )
+
+        return cls(
+            bucket=bucket,
+            key=TRIAL_LEDGER_OBJECT_KEY,
+            client_factory=lambda: s3_client(profile=profile),
+        )
+
+    @property
+    def client(self) -> GuardedClient:
+        if self._client is None:
+            self._client = GuardedClient(self.client_factory(), LEDGER_OPERATIONS)
+        return self._client
+
+    def etag(self) -> str | None:
+        from botocore.exceptions import BotoCoreError, ClientError
+
+        try:
+            response = self.client.head_object(Bucket=self.bucket, Key=self.key)
+        except ClientError as exc:
+            code, status = _code(exc)
+            if code in {"404", "NoSuchKey", "NotFound"} or status == 404:
+                return None
+            raise CloudUnavailable(f"台帳の head_object: {code}") from exc
+        except BotoCoreError as exc:
+            raise CloudUnavailable(f"台帳の head_object: {type(exc).__name__}") from exc
+        return str(response.get("ETag", ""))
+
+    def read(self) -> tuple[bytes, str] | None:
+        from botocore.exceptions import BotoCoreError, ClientError
+
+        try:
+            response = self.client.get_object(Bucket=self.bucket, Key=self.key)
+            return bytes(response["Body"].read()), str(response.get("ETag", ""))
+        except ClientError as exc:
+            code, status = _code(exc)
+            if code in {"404", "NoSuchKey", "NotFound"} or status == 404:
+                return None
+            raise CloudUnavailable(f"台帳の get_object: {code}") from exc
+        except BotoCoreError as exc:
+            raise CloudUnavailable(f"台帳の get_object: {type(exc).__name__}") from exc
+
+
+# --- 外の仕事の状態×出来事表（D37 §5.8） ------------------------------------------------------
+
+
+class JobState(Enum):
+    """外の仕事（計算機 1 台）の状態（D37 §5.8）。"""
+
+    J0 = "J0 起こす前（起動の印だけ）"
+    J1 = "J1 起こした（started.json 待ち）"
+    J2 = "J2 走っている"
+    J3 = "J3 反映し終わり（done.json あり）"
+    J4 = "J4 失われた"
+    J5 = "J5 拾い終わり"
+
+
+class JobEvent(Enum):
+    """外の仕事の出来事（D37 §5.8 の e1〜e13）。"""
+
+    E1 = "e1 起こす呼び出しが成功"
+    E2 = "e2 起こす呼び出しが失敗"
+    E3 = "e3 起こした直後に止まった（再起動の照合）"
+    E4 = "e4 started.json が届いた"
+    E5 = "e5 done.json が届いた（コマンドが終わった）"
+    E6 = "e6 done.json が届いた（時間の上限で消した）"
+    E7 = "e7 計算機が消えた・止まった（done.json 無し）"
+    E8 = "e8 done.json と終了の印を読み終えた"
+    E9 = "e9 J4 の扱い"
+    E10 = "e10 カードを終える"
+    E11 = "e11 S3・EC2 が読めない"
+    E12 = "e12 費用の上限に達した"
+    E13 = "e13 準備 1 時間 ＋ 10 分を過ぎても started.json が無い"
+
+
+class Effect(Enum):
+    """遷移で実行器がすること。"""
+
+    NONE = "何もしない（変化なし）"
+    RETRY_LAUNCH = "次の 1 歩で起こし直す（1 時間で TOOL_FAILURE。権限の拒否は CLOUD_BUDGET）"
+    RECONCILE = "目印と重複よけの値で探す（あれば J1、無ければ起こし直す）"
+    ADOPT = "起こした計算機を記録する"
+    RESULT = "done.json を読む（実行器の終了の拾い方へ）"
+    TIMED_OUT = "done.json を読み、時間の上限で消した run の失敗（RUN_FAILED）にする"
+    LOST = "失われた（e9 で扱う）"
+    LOST_DECIDE = "開始の行があれば RUN_FAILED、無ければ TOOL_FAILURE（1 回やり直し）"
+    TERMINATE = "計算機を消す"
+    END = "終わりの処理（起こさない・消した・読んだ）"
+    WAIT_UNREACHABLE = "6 時間まで変化なし、超えたら TOOL_FAILURE"
+    INVALID = "起きない組（道具の失敗として記録し、状態は変えない）"
+
+
+@dataclass(frozen=True, slots=True)
+class Transition:
+    #: 次の状態（`None` は変えない）。
+    to: JobState | None
+    effect: Effect
+
+
+_S = JobState
+_E = JobEvent
+_X = Effect
+
+#: 外の仕事の状態×出来事表（D37 §5.8。行 = 出来事、列 = 状態 J0〜J4。J5 は終端で出来事を受けない）。
+TRANSITIONS: Final[Mapping[tuple[JobState, JobEvent], Transition]] = {
+    (_S.J0, _E.E1): Transition(_S.J1, _X.ADOPT),
+    (_S.J0, _E.E2): Transition(None, _X.RETRY_LAUNCH),
+    (_S.J0, _E.E3): Transition(None, _X.RECONCILE),
+    (_S.J1, _E.E3): Transition(None, _X.NONE),
+    (_S.J2, _E.E3): Transition(None, _X.NONE),
+    (_S.J3, _E.E3): Transition(None, _X.NONE),
+    (_S.J4, _E.E3): Transition(None, _X.NONE),
+    (_S.J1, _E.E4): Transition(_S.J2, _X.NONE),
+    (_S.J1, _E.E5): Transition(_S.J3, _X.RESULT),
+    (_S.J2, _E.E5): Transition(_S.J3, _X.RESULT),
+    (_S.J1, _E.E6): Transition(_S.J3, _X.TIMED_OUT),
+    (_S.J2, _E.E6): Transition(_S.J3, _X.TIMED_OUT),
+    (_S.J1, _E.E7): Transition(_S.J4, _X.LOST),
+    (_S.J2, _E.E7): Transition(_S.J4, _X.LOST),
+    (_S.J3, _E.E7): Transition(None, _X.NONE),
+    (_S.J3, _E.E8): Transition(_S.J5, _X.END),
+    (_S.J4, _E.E9): Transition(_S.J5, _X.LOST_DECIDE),
+    (_S.J0, _E.E10): Transition(_S.J5, _X.END),
+    (_S.J1, _E.E10): Transition(_S.J5, _X.TERMINATE),
+    (_S.J2, _E.E10): Transition(_S.J5, _X.TERMINATE),
+    (_S.J3, _E.E10): Transition(_S.J5, _X.END),
+    (_S.J4, _E.E10): Transition(_S.J5, _X.END),
+    (_S.J0, _E.E11): Transition(None, _X.NONE),
+    (_S.J1, _E.E11): Transition(None, _X.WAIT_UNREACHABLE),
+    (_S.J2, _E.E11): Transition(None, _X.WAIT_UNREACHABLE),
+    (_S.J3, _E.E11): Transition(None, _X.WAIT_UNREACHABLE),
+    (_S.J4, _E.E11): Transition(None, _X.WAIT_UNREACHABLE),
+    (_S.J0, _E.E12): Transition(None, _X.NONE),
+    (_S.J1, _E.E12): Transition(None, _X.NONE),
+    (_S.J2, _E.E12): Transition(None, _X.NONE),
+    (_S.J3, _E.E12): Transition(None, _X.NONE),
+    (_S.J4, _E.E12): Transition(None, _X.NONE),
+    (_S.J1, _E.E13): Transition(_S.J4, _X.TERMINATE),
+}
+
+
+def transition(state: JobState, event: JobEvent) -> Transition:
+    """表の 1 マス。表に無い組（「—」と終端の J5）は `INVALID`（状態を変えない）。"""
+    return TRANSITIONS.get((state, event), Transition(None, Effect.INVALID))
+
+
+# --- 外の仕事の記録（runs/runner/state/cloud/jobs/） -------------------------------------------
+
+
+def job_id_for(card_id: str, kind: str, version: int, attempt: int) -> str:
+    """仕事の識別子 `<カード>-<処理>-v<版>-a<試みの番号>`（D37 の仮置き 16）。"""
+    job_id = f"{card_id}-{kind}-v{version}-a{attempt}"
+    if not JOB_ID.fullmatch(job_id):
+        raise ValueError(f"仕事の識別子の形が違う: {job_id!r}")
+    return job_id
+
+
+def window_seconds(time_limit_seconds: int) -> int:
+    """計算機の枠の長さ（準備 1 時間 ＋ コマンドの上限 ＋ 図の段 30 分 ＋ 上げ込み 1 時間 ＋
+    10 分。D37 の仮置き 27。電源を切る予約の最も遅い時刻までの長さ）。"""
+    return (
+        PREPARE_SECONDS
+        + time_limit_seconds
+        + CHARTS_TIMEOUT_SECONDS
+        + UPLOAD_SECONDS
+        + SHUTDOWN_MARGIN_SECONDS
+    )
+
+
+def month_of(moment: datetime) -> str:
+    """費用を数える月（UTC。AWS の請求の月と同じ。月をまたぐ仕事は起動した月。仮置き 29）。"""
+    return format_time(moment)[:7]
+
+
+@dataclass(slots=True)
+class JobRecord:
+    """外の仕事 1 つの記録（成績を持たない）。"""
+
+    job_id: str
+    card_id: str
+    #: 処理の種類（`run`・`reproduce`・`review`・`report`）。
+    kind: str
+    version: int
+    attempt: int
+    state: str = JobState.J0.name
+    created_at: str = ""
+    #: 計算機が取り出すコミット（起こす前の印を書いたときの `origin/main`。仕事の書式と同じ）。
+    commit: str = ""
+    #: 起こす呼び出しが初めて断られた・届かなかった時刻（e2。1 時間で止める）。
+    launch_failing_since: str | None = None
+    instance_id: str | None = None
+    launched_at: str | None = None
+    #: 枠の終わり（電源を切る予約の最も遅い時刻。費用の予約の終わり）。
+    deadline_at: str | None = None
+    #: 消えたと見た・反映し終わりを読んだ時刻（費用の数えの終わり）。
+    ended_at: str | None = None
+    time_limit_seconds: int = 0
+    estimate_seconds: int = 0
+    disk_gib: int = 0
+    #: 起こす前の S3 の台帳の、この実験の名前と版の開始の行の数（e9 の判定）。
+    start_rows_before: int | None = None
+    #: カードを終える（e10）の途中（計算機を消すまで）。
+    ending: bool = False
+    #: 結果（終了コード・時間の上限で消したか・食い違いの種類。成績は持たない）。
+    exit_code: int | None = None
+    timed_out: bool = False
+    conflicts: list[str] = field(default_factory=list)
+    #: 失われた・止めた理由の短い文。
+    note: str = ""
+
+    @property
+    def state_enum(self) -> JobState:
+        return JobState[self.state]
+
+    @property
+    def active(self) -> bool:
+        """計算機の台数に数える（起こす前の印〜走っている）。"""
+        return self.state in {JobState.J0.name, JobState.J1.name, JobState.J2.name}
+
+    def to_json(self) -> dict[str, Any]:
+        return asdict(self)
+
+    @classmethod
+    def from_json(cls, data: Mapping[str, Any]) -> JobRecord:
+        return cls(**{item.name: data[item.name] for item in fields(cls) if item.name in data})
+
+
+@dataclass(frozen=True, slots=True)
+class JobStore:
+    """`runs/runner/state/cloud/jobs/` の読み書き。"""
+
+    root: Path
+
+    def _path(self, job_id: str) -> Path:
+        return self.root / "jobs" / f"{job_id}.json"
+
+    def load(self, job_id: str) -> JobRecord | None:
+        path = self._path(job_id)
+        if not path.is_file():
+            return None
+        try:
+            return JobRecord.from_json(json.loads(path.read_text(encoding="utf-8")))
+        except (OSError, ValueError, TypeError) as exc:
+            raise ToolFailure(f"{path} を読めない: {exc}") from exc
+
+    def save(self, record: JobRecord) -> None:
+        write_json(self._path(record.job_id), record.to_json())
+
+    def all(self) -> list[JobRecord]:
+        folder = self.root / "jobs"
+        if not folder.is_dir():
+            return []
+        found: list[JobRecord] = []
+        for path in sorted(folder.glob("*.json")):
+            record = self.load(path.stem)
+            if record is not None:
+                found.append(record)
+        return found
+
+    def of_card(self, card_id: str) -> list[JobRecord]:
+        return [record for record in self.all() if record.card_id == card_id]
+
+
+# --- 台数と月の費用（D37 §4.6 の 2・3、仮置き 29） -----------------------------------------------
+
+
+def _hourly(prices: Prices, disk_gib: int) -> float:
+    return (
+        prices.instance_hour
+        + prices.public_ip_hour
+        + disk_gib * prices.disk_gb_month / (_HOURS_PER_MONTH)
+    )
+
+
+def job_cost(record: JobRecord, now: datetime, prices: Prices) -> tuple[float, float]:
+    """仕事 1 つの（使った分、走っているなら枠の終わりまでの残りの予約）のドル。"""
+    if record.launched_at is None:
+        return 0.0, 0.0
+    start = parse_time(record.launched_at)
+    end = parse_time(record.ended_at) if record.ended_at else now
+    hourly = _hourly(prices, record.disk_gib)
+    used = max(0.0, (end - start).total_seconds()) / 3600 * hourly
+    reserved = 0.0
+    if record.ended_at is None and record.deadline_at is not None:
+        left = (parse_time(record.deadline_at) - now).total_seconds()
+        reserved = max(0.0, left) / 3600 * hourly
+    return used, reserved
+
+
+@dataclass(frozen=True, slots=True)
+class LaunchPlan:
+    allowed: bool
+    #: 断る理由（`machines`・`reviews`・`budget`）。
+    blocked_by: str | None = None
+    #: 今月の数え（使った分 ＋ 残りの予約 ＋ 起こす仕事の見込み ＋ 置き場の見込み。ドル）。
+    month_total: float = 0.0
+
+
+def plan_launch(
+    records: Iterable[JobRecord],
+    *,
+    kind: str,
+    disk_gib: int,
+    time_limit_seconds: int,
+    now: datetime,
+    settings: AwsSettings,
+) -> LaunchPlan:
+    """起こしてよいか（台数 → 審査の本数 → 月の費用の順。D37 §4.6 の 2・3、仮置き 45）。"""
+    items = list(records)
+    active = [record for record in items if record.active]
+    if len(active) >= settings.max_machines:
+        return LaunchPlan(False, "machines")
+    if kind == "review" and sum(1 for r in active if r.kind == "review") >= settings.max_reviews:
+        return LaunchPlan(False, "reviews")
+    month = month_of(now)
+    total = settings.prices.storage_month
+    for record in items:
+        if record.launched_at is None or month_of(parse_time(record.launched_at)) != month:
+            continue
+        used, reserved = job_cost(record, now, settings.prices)
+        total += used + reserved
+    total += window_seconds(time_limit_seconds) / 3600 * _hourly(settings.prices, disk_gib)
+    if total > settings.monthly_budget_usd:
+        return LaunchPlan(False, "budget", total)
+    return LaunchPlan(True, None, total)
+
+
+# --- S3・EC2 に届かない間の時計（D37 §5.3.5、仮置き 19） ----------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class UnreachableClock:
+    """カードごとの「届かなくなった時刻」（`runs/runner/state/cloud/unreachable.json`）。"""
+
+    root: Path
+
+    @property
+    def path(self) -> Path:
+        return self.root / "unreachable.json"
+
+    def _load(self) -> dict[str, str]:
+        if not self.path.is_file():
+            return {}
+        try:
+            data = json.loads(self.path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        return {str(k): str(v) for k, v in data.items()} if isinstance(data, dict) else {}
+
+    def note(self, key: str, now: datetime) -> timedelta:
+        """届かないことを記録し、届かなくなってからの長さを返す。"""
+        data = self._load()
+        since = data.setdefault(key, format_time(now))
+        write_json(self.path, data)
+        return now - parse_time(since)
+
+    def clear(self, key: str) -> None:
+        data = self._load()
+        if data.pop(key, None) is not None:
+            write_json(self.path, data)

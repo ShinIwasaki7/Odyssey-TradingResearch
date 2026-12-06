@@ -503,6 +503,10 @@ class GateInputs:
     executions: Mapping[str, Mapping[str, object]] = field(default_factory=dict)
     #: 元の実験の再現の結果（`MATCH`・`MISMATCH`・`None`）。
     repro: str | None = None
+    #: 項目 3（レポートの作り直し）を外の計算機で済ませた終了コード（版 → 終了コード。AWS の
+    #: カードだけ。D37 の仮置き 25）。`None` なら関門の道具が手元でコマンドを走らせる
+    #: （いまの動き）。
+    report_codes: Mapping[str, int] | None = None
 
 
 class GateCheck(Protocol):

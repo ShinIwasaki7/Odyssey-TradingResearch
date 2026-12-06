@@ -407,6 +407,36 @@ _ROWS: Final = (
         (_KEEP_INVESTIGATE, _END_CARD),
     ),
     Reason(
+        "RUN_ARTIFACT_CONFLICT",
+        Scope.CARD,
+        Recovery.STOP,
+        "研究の置き場に同じ run の識別子の完成済みの run の詳細があり、結果のダイジェストが違う"
+        "（同じ入力で結果が違う＝決定論の崩れの疑い。置き場の run の詳細は変えていない。D37 §5.6）",
+        (_KEEP_INVESTIGATE, _END_CARD),
+    ),
+    Reason(
+        "CLOUD_BUDGET",
+        Scope.GLOBAL,
+        Recovery.STOP,
+        "今月の AWS の費用の数え（使った分 ＋ 走っている仕事の残りの予約 ＋ 起こす仕事の見込み）が"
+        "上限を超える、または計算機を起こす権限が外されたので、計算機を起こさずに止めた"
+        "（走っている仕事は止めていない。D37 §4.6・§5.6）",
+        (
+            Option(
+                "止めたまま（推奨）",
+                "走っている仕事は最後まで走る。翌月の 1 日（UTC）に自動で外れる",
+                Action.KEEP,
+            ),
+            Option(
+                "上限を上げた後に続ける（設定の PR の merge の後）",
+                "configs/runner/compute.yaml の上限を上げる PR か、予算の動作の決まりを外した後に"
+                "選ぶ。まだ超えていれば次の起動の前にまた止まる",
+                Action.RESUME,
+            ),
+        ),
+        auto=True,
+    ),
+    Reason(
         "TOOL_FAILURE",
         Scope.CARD,
         Recovery.RETRY_ONCE,
