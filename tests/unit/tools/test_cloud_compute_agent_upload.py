@@ -89,6 +89,19 @@ def test_case_c_different_content_is_a_conflict_and_not_copied(tmp_path: Path) -
     assert store.objects[f"runs/{RUN}/tables/trades.csv"].data == original
 
 
+def test_evaluation_of_a_conflicting_body_is_not_published(tmp_path: Path) -> None:
+    """本体が食い違った run の新しい評価は写さない（PR #324 の Codex の 3 巡目の指摘）。"""
+    store = FakeObjectStore()
+    _write_run(tmp_path / "first")
+    _upload(store, tmp_path / "first")
+    run2 = _write_run(tmp_path / "second", trades=b"t2")
+    _write_eval(run2, "e2", "d2")
+    result = _upload(store, tmp_path / "second")
+    assert [c["path"] for c in result.conflicts] == [f"runs/{RUN}/"]
+    assert not any(key.startswith(f"runs/{RUN}/eval/") for key in store.objects)
+    assert result.objects == 0
+
+
 def test_marker_without_digest_is_a_conflict(tmp_path: Path) -> None:
     store = FakeObjectStore()
     store.seed(f"runs/{RUN}/manifest.json", b"{}")  # 移す道具が上げた run（付記なし）

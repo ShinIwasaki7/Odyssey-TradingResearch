@@ -121,6 +121,8 @@ SHUTDOWN_MARGIN_SECONDS: Final = 600
 TERMINATE_GRACE_SECONDS: Final = 30
 #: コマンドの終わりを見る間隔（秒）。
 POLL_SECONDS: Final = 5.0
+#: 時間の上限の猶予の間に、プロセスグループが消えたかを見る間隔（秒）。
+TERMINATE_POLL_SECONDS: Final = 1.0
 #: 上げ込みのやり直しの間隔（秒。最後の値を繰り返す）。
 RETRY_DELAYS: Final = (30, 60, 120, 300)
 
@@ -213,6 +215,25 @@ def _git_head(repo: Path) -> str | None:
     except OSError:
         return None
     return completed.stdout.strip() if completed.returncode == 0 else None
+
+
+def _signal_group(group: int, sig: signal.Signals) -> None:
+    """プロセスグループに信号を送る（もう誰もいなければ何もしない）。"""
+    try:
+        os.killpg(group, sig)
+    except ProcessLookupError:
+        pass
+
+
+def _group_alive(group: int) -> bool:
+    """プロセスグループにまだ誰かいるか（信号 0 で確かめる）。"""
+    try:
+        os.killpg(group, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
 
 
 def _sha_or_none(path: Path) -> str | None:
@@ -495,16 +516,24 @@ class Agent:
         return code, False
 
     def _terminate(self, process: subprocess.Popen[bytes]) -> None:
-        for sig, wait in ((signal.SIGTERM, TERMINATE_GRACE_SECONDS), (signal.SIGKILL, None)):
-            try:
-                os.killpg(process.pid, sig)
-            except ProcessLookupError:
-                pass
-            try:
-                process.wait(timeout=wait)
-                return
-            except subprocess.TimeoutExpired:
-                continue
+        """プロセスグループに `SIGTERM`、猶予の後もグループに残る物があれば `SIGKILL`（D37 §5.5）。
+
+        先頭のプロセスの終わりではなく、グループ全体が消えたかで猶予を打ち切る。先頭が `SIGTERM` で
+        先に終わっても、`SIGTERM` を無視する子が残っていれば猶予の後にグループごと強制終了してから
+        反映へ進む（PR #324 の Codex の 3 巡目の指摘）。
+        """
+        group = process.pid
+        _signal_group(group, signal.SIGTERM)
+        deadline = self.system.monotonic() + TERMINATE_GRACE_SECONDS
+        while True:
+            process.poll()  # 先頭を刈り取る（刈り取るまではグループに残って見える）
+            if not _group_alive(group):
+                break
+            if self.system.monotonic() >= deadline:
+                _signal_group(group, signal.SIGKILL)
+                break
+            self.system.sleep(TERMINATE_POLL_SECONDS)
+        process.wait()
 
     # --- 手順 7・8 ----------------------------------------------------------------------------
 

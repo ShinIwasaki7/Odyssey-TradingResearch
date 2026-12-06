@@ -8,10 +8,14 @@
 from __future__ import annotations
 
 import json
+import os
+import signal
 import subprocess
 import sys
+import time
 from pathlib import Path
-from typing import Any
+from types import SimpleNamespace
+from typing import Any, cast
 
 import botocore.credentials
 import botocore.session
@@ -233,6 +237,63 @@ def test_time_limit_terminates_and_reflects_version_dir_only(tmp_path: Path) -> 
     assert s.store.text(VD + "exit_code.txt") == "124\n"
     assert VD + "time.log" in s.store.objects
     assert s.charts_calls == []
+
+
+_CHILD_IGNORING_SIGTERM = r"""
+import os, signal, sys, time
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+with open(sys.argv[1] + ".tmp", "w") as handle:
+    handle.write(str(os.getpid()))
+os.replace(sys.argv[1] + ".tmp", sys.argv[1])
+time.sleep(120)
+"""
+
+_LEADER = r"""
+import subprocess, sys, time
+subprocess.Popen([sys.executable, "-c", sys.argv[1], sys.argv[2]])
+time.sleep(120)
+"""
+
+
+def _wait_real(condition: Any, seconds: float = 20.0) -> bool:
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if condition():
+            return True
+        time.sleep(0.05)
+    return False
+
+
+def _alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+def test_time_limit_kills_group_members_that_outlive_the_leader(tmp_path: Path) -> None:
+    """先頭が SIGTERM で先に終わっても、残った子を猶予の後に強制終了する。
+
+    PR #324 の Codex の 3 巡目の指摘（D37 §5.5）。
+    """
+    ready = tmp_path / "child.pid"
+    process = subprocess.Popen(
+        [sys.executable, "-c", _LEADER, _CHILD_IGNORING_SIGTERM, str(ready)], process_group=0
+    )
+    try:
+        assert _wait_real(ready.exists)
+        child = int(ready.read_text(encoding="utf-8"))
+        system = FakeSystem()
+        agents.Agent._terminate(cast(agents.Agent, SimpleNamespace(system=system)), process)
+        assert process.returncode == -signal.SIGTERM  # 先頭は SIGTERM で終わった
+        assert system.clock >= agents.TERMINATE_GRACE_SECONDS  # 子が残るので猶予を待った
+        assert _wait_real(lambda: not _alive(child))  # 猶予の後に SIGKILL で消えた
+    finally:
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
 
 
 @pytest.mark.parametrize(

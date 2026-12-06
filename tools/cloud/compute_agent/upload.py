@@ -11,6 +11,9 @@
 
 評価の成果物は run 本体と分けて、`eval/<run_evaluation_id>/` ごとに同じ 3 つの場合を当てる（完成の
 印は `evaluation.json`）。run 本体が (b) でも、新しい評価の識別子の成果物は (a) で写す。
+run 本体が (c) なら、その run の評価の成果物は 1 つも写さない（置き先の本体は前の結果のままなので、
+拒んだ結果から計算した評価を同じ `runs/<run_id>/eval/` に完成済みとして出さない。PR #324 の
+Codex の 3 巡目の指摘）。
 
 **結果のダイジェスト**（本 PR の仮置き。run の manifest には結果のダイジェストの項目が無い）:
 
@@ -229,16 +232,17 @@ def upload_runs(
             result.incomplete.append(relative)
             continue
         if not _unchanged(relative, body, inputs):
-            result.add(
-                _upload_unit(
-                    store,
-                    files=body,
-                    marker=RUN_MANIFEST,
-                    digest=run_body_digest(run_dir),
-                    remote_prefix=output_prefix + relative,
-                    staging_prefix=staging_prefix + relative,
-                )
+            body_result = _upload_unit(
+                store,
+                files=body,
+                marker=RUN_MANIFEST,
+                digest=run_body_digest(run_dir),
+                remote_prefix=output_prefix + relative,
+                staging_prefix=staging_prefix + relative,
             )
+            result.add(body_result)
+            if body_result.conflicts:
+                continue  # (c) 本体が食い違った run の評価は公開しない
         eval_root = run_dir / EVALUATION_DIRECTORY
         if not eval_root.is_dir():
             continue
