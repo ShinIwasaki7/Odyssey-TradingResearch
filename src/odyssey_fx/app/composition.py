@@ -2860,12 +2860,15 @@ def _run_search_locked(
     if isinstance(result, ExperimentOutcome):
         try:
             registry = search_registry(repo_root, manifest)
+            # 台帳は、この実行が台帳を書いたのと同じ置き場から読む（宣言が手元のファイルなら
+            # `None` でいまどおり。D37 §5.4.1、人間の決定 2026-12-06）。
             write_search_report(
                 store.directory,
                 artifacts_root,
                 repo_root=repo_root,
                 registry=registry,
                 calendar=loaded.environment.calendar,
+                trial_ledger=store.trial_ledger,
             )
             report = store.directory / REPORT_FILE
         except (ConfigError, KernelValueError, OSError, ValueError) as exc:
