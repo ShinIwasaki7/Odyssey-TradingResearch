@@ -808,3 +808,104 @@ def test_the_report_text_keys_match_the_analyst_definition() -> None:
     for key in ("schema_version", "card", "prediction", "change_reasons", "change_contents"):
         assert f"{key}:" in body
     assert "memo_sha256" in body and "この行は書かない" in body
+
+
+# --- 置き場の口（D37 §5.3.4、実装 PR 5）: AWS のカードの読む束と分析役の出力 -----------------
+
+
+def _remote_world(tmp_path: Path, local: World) -> tuple[World, Any]:
+    """同じ版のディレクトリを研究の置き場（偽物の S3）にだけ置いた世界（AWS のカード）。"""
+    from tests.fixtures.research_store import MemoryS3, memory_store, upload_tree
+    from tools.ops.research_runner.store import LocalStore, VersionStores
+
+    # S3 には空のディレクトリが無い（探索の実験の `search/` には、いつも束縛の記録などがある）。
+    search = local.repo / "runs" / "experiments" / EXPERIMENT / "v1" / "search"
+    (search / "ledger_execution.json").write_bytes(b"{}")
+    client = MemoryS3(page_size=2)
+    upload_tree(client, local.repo)
+    repo = tmp_path / "remote-repo"
+    repo.mkdir()
+    procs, clock = _Procs(), _Clock()
+    view = DictView(_files())
+    stores = VersionStores(
+        local=LocalStore(repo),
+        remote=memory_store(client),
+        is_remote=lambda card_id: card_id == CARD_ID,
+        workcopy_root=tmp_path / "workcopy",
+    )
+    workers = ClaudeWorkers(
+        repo=repo,
+        view=lambda: view,
+        procs=procs,
+        clock=clock,
+        policy_path=lambda _view: POLICY,
+        stores=stores,
+    )
+    return World(repo, procs, clock, workers), client
+
+
+def _tree(root: Path) -> dict[str, bytes]:
+    return {
+        path.relative_to(root).as_posix(): path.read_bytes()
+        for path in sorted(root.rglob("*"))
+        if path.is_file()
+    }
+
+
+@pytest.mark.parametrize("role", ["analyst_change", "analyst_report", "verifier"])
+def test_an_aws_card_bundle_has_the_same_contents_as_a_mac_card_bundle(
+    world: World, tmp_path: Path, role: str
+) -> None:
+    """読む束は S3 の版のディレクトリから同じ中身で作られる（D37 §10 の 2）。束の中身・読める
+    範囲・確かめは変えない。"""
+    remote, _ = _remote_world(tmp_path, world)
+    _, local_bundle = _launch(world, role)
+    _, remote_bundle = _launch(remote, role)
+    assert _tree(remote_bundle) == _tree(local_bundle)
+    assert not (remote.repo / "runs" / "experiments").exists()
+
+
+def test_the_analyst_memo_of_an_aws_card_is_reflected_to_the_research_store(
+    world: World, tmp_path: Path
+) -> None:
+    remote, client = _remote_world(tmp_path, world)
+    request, bundle = _launch(remote, "analyst_change")
+    (bundle / "out" / "analysis_memo.md").write_bytes(MEMO)
+    (bundle / "out" / "change.yaml").write_bytes(_change())
+    _finish(remote, request)
+    poll = remote.workers.poll(request)
+    assert poll.status is WorkerStatus.DONE, poll.reason
+    output = poll.output
+    assert isinstance(output, ChangeOutput)
+    key = f"runs/experiments/{EXPERIMENT}/v1/analysis/analysis_memo.md"
+    assert output.memo_path == key
+    assert client.objects[key][0] == MEMO
+    assert not (remote.repo / key).exists()
+    # 反映の計画は反映し終えたら消える（実行器の状態の置き場の外の物を残さない）。
+    assert not list((remote.repo / "runs" / "runner" / "state" / "cloud" / "reflect").glob("*"))
+
+
+def test_a_foreign_change_to_the_analysis_place_stops_with_a_conflict(
+    world: World, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """反映の直前の一覧の後に、ほかの書き手が同じ物を書いた（書き手が 1 者の規則の崩れ）: 書かずに
+    `VersionDirConflict`（実行器が `VERSION_DIR_CONFLICT` で止める）。"""
+    from tools.ops.research_runner import reflect
+    from tools.ops.research_runner.reflect import VersionDirConflict
+
+    remote, client = _remote_world(tmp_path, world)
+    request, bundle = _launch(remote, "analyst_change")
+    (bundle / "out" / "analysis_memo.md").write_bytes(MEMO)
+    (bundle / "out" / "change.yaml").write_bytes(_change())
+    _finish(remote, request)
+    key = f"runs/experiments/{EXPERIMENT}/v1/analysis/analysis_memo.md"
+    original = reflect.apply_plan
+
+    def interfere(target: Any, plan: Any, source: Any) -> Any:
+        client.objects[key] = (b"someone else", {})
+        return original(target, plan, source)
+
+    monkeypatch.setattr(reflect, "apply_plan", interfere)
+    with pytest.raises(VersionDirConflict):
+        remote.workers.poll(request)
+    assert client.objects[key][0] == b"someone else"
