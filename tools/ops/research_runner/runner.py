@@ -1963,7 +1963,9 @@ class Runner:
         }
         self._request_exec(ctx, card, "run")
 
-    def _run_failed(self, ctx: _Context, card: CardState, detail: str) -> None:
+    def _run_failed(
+        self, ctx: _Context, card: CardState, detail: str, appendix: Sequence[str] = ()
+    ) -> None:
         run = card.run or {}
         run["finished"] = True
         self.events.add(ctx.now, "run_failed", card=card.card_id, version=card.version)
@@ -1975,7 +1977,7 @@ class Runner:
                 card.reasons.remove(item)
         card.return_phase = CardPhase.C3.name
         card.phase = CardPhase.C13.name
-        self._stop_card(ctx, card, "RUN_FAILED", detail)
+        self._stop_card(ctx, card, "RUN_FAILED", detail, appendix=appendix)
         self._count_failure(ctx, FAIL_RUN)
         # 途中で止まった実行の台帳の行（開始の行など）も実行記録の PR でコミットする
         # （D25 §6.1 の 2。残すと起動の前の確かめの 2 で他のカードも起動できない）。
@@ -4523,12 +4525,14 @@ class Runner:
         if conflict is not None:
             self._cloud_stop_finished(ctx, card, conflict, f"外の仕事 {record.job_id}")
         elif record.timed_out:
-            self._run_failed(
-                ctx,
-                card,
+            # 問いの背景に「時間の上限で消した」と上限の値を書く（D37 §5.5。走らせ直しの上限は
+            # 前の上限 ＋ 見積り 1 倍。仮置き 37）。
+            text = (
                 f"時間の上限で消した（上限 {record.time_limit_seconds} 秒。外の仕事 "
-                f"{record.job_id}。走らせ直しの上限は前の上限 ＋ 見積り 1 倍）",
+                f"{record.job_id}）。同じ版の走らせ直しの上限は "
+                f"{record.time_limit_seconds + record.estimate_seconds} 秒"
             )
+            self._run_failed(ctx, card, text, appendix=(text,))
         else:
             self._run_finished(ctx, card, 1 if record.exit_code is None else record.exit_code)
         self._apply_job(ctx, record, JobEvent.E8)

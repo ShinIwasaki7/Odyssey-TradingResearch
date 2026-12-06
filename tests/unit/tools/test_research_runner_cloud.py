@@ -1,7 +1,8 @@
 """外の仕事の口と AWS の口（D37 §5.1・§5.8・§4.6、実装 PR 6）の部品の試験。AWS を呼ばない。
 
 - 外の仕事の状態×出来事表（D37 §5.8。必須表）の全マス（「—」の組と終端の J5 を含む）。
-- AWS の口が呼ぶ操作の一覧の固定（仮置き 61）と、起こす要求の中身（botocore の Stubber。仮置き 59）。
+- AWS の口が呼ぶ操作の一覧の固定（仮置き 61）と、起こす要求の中身（botocore の Stubber。
+  仮置き 59）。
 - 台数（3 台）・審査（1 本）・月の費用（50 ドル。走っている仕事の残りの予約つき。仮置き 29）。
 """
 
@@ -67,16 +68,18 @@ def _client(service: str) -> Any:
         aws_access_key_id="testing",
         aws_secret_access_key="testing",
     )
+
+
 J = JobState
 E = JobEvent
 X = Effect
-_ = None  # 「—」（起きない組）
+NA: None = None  # 「—」（起きない組）
 
 #: D37 §5.8 の表を、そのまま写した期待値（行 = 出来事、列 = J0〜J4。(次の状態, すること)）。
-#: 次の状態の `None` は「変化なし」。`_` は「—」。
+#: 次の状態の `None` は「変化なし」。`NA` は「—」。
 EXPECTED: dict[JobEvent, tuple[Any, ...]] = {
-    E.E1: ((J.J1, X.ADOPT), _, _, _, _),
-    E.E2: ((None, X.RETRY_LAUNCH), _, _, _, _),
+    E.E1: ((J.J1, X.ADOPT), NA, NA, NA, NA),
+    E.E2: ((None, X.RETRY_LAUNCH), NA, NA, NA, NA),
     E.E3: (
         (None, X.RECONCILE),
         (None, X.NONE),
@@ -84,12 +87,12 @@ EXPECTED: dict[JobEvent, tuple[Any, ...]] = {
         (None, X.NONE),
         (None, X.NONE),
     ),
-    E.E4: (_, (J.J2, X.NONE), _, _, _),
-    E.E5: (_, (J.J3, X.RESULT), (J.J3, X.RESULT), _, _),
-    E.E6: (_, (J.J3, X.TIMED_OUT), (J.J3, X.TIMED_OUT), _, _),
-    E.E7: (_, (J.J4, X.LOST), (J.J4, X.LOST), (None, X.NONE), _),
-    E.E8: (_, _, _, (J.J5, X.END), _),
-    E.E9: (_, _, _, _, (J.J5, X.LOST_DECIDE)),
+    E.E4: (NA, (J.J2, X.NONE), NA, NA, NA),
+    E.E5: (NA, (J.J3, X.RESULT), (J.J3, X.RESULT), NA, NA),
+    E.E6: (NA, (J.J3, X.TIMED_OUT), (J.J3, X.TIMED_OUT), NA, NA),
+    E.E7: (NA, (J.J4, X.LOST), (J.J4, X.LOST), (None, X.NONE), NA),
+    E.E8: (NA, NA, NA, (J.J5, X.END), NA),
+    E.E9: (NA, NA, NA, NA, (J.J5, X.LOST_DECIDE)),
     E.E10: (
         (J.J5, X.END),
         (J.J5, X.TERMINATE),
@@ -105,7 +108,7 @@ EXPECTED: dict[JobEvent, tuple[Any, ...]] = {
         (None, X.WAIT_UNREACHABLE),
     ),
     E.E12: ((None, X.NONE),) * 5,
-    E.E13: (_, (J.J4, X.TERMINATE), _, _, _),
+    E.E13: (NA, (J.J4, X.TERMINATE), NA, NA, NA),
 }
 COLUMNS = (J.J0, J.J1, J.J2, J.J3, J.J4)
 
@@ -258,7 +261,9 @@ def test_find_reads_all_pages_and_terminate_sends_the_ids() -> None:
 
 def test_the_ledger_source_reads_head_and_body() -> None:
     client = _client("s3")
-    source = S3LedgerSource(bucket="ledger", key="trial_ledger.jsonl", client_factory=lambda: client)
+    source = S3LedgerSource(
+        bucket="ledger", key="trial_ledger.jsonl", client_factory=lambda: client
+    )
     stub = Stubber(client)
     stub.add_response("head_object", {"ETag": '"e1"'}, {"Bucket": "ledger", "Key": ANY})
     stub.add_response(

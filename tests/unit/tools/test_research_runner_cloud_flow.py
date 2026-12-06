@@ -1,0 +1,628 @@
+"""実行器の外の仕事（D37 §5.1・§5.5〜§5.8、実装 PR 6）を、偽物の AWS の口と置き場の口で端から端まで
+試す。AWS を呼ばない。
+
+- `place: mac`（この PR の既定）では、カードの場所は Mac に固定され、AWS の口に触れない。
+- `place: aws` のカードは、起動の印 → `launch.json` と仕事の書式 → 計算機を起こす → 印を拾う →
+  いまの終わりの拾い方、の順に進む。S3 の台帳は実行用の作業木に写り、いまの段 4 の流れで
+  コミットされる。
+- 時間の上限で消えた版・計算機が消えた版・準備ができないまま 70 分・届かない 6 時間・費用の上限・
+  台数の上限・カードを終える・食い違いの印。
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Iterable
+from dataclasses import dataclass, field, replace
+from pathlib import Path
+
+from tests.fixtures.research_runner import (
+    CARD_ID,
+    EXPERIMENT,
+    QUEUE,
+    RAW,
+    TRIAL,
+    Rig,
+    _inject,
+    make_rig,
+)
+from tests.fixtures.research_store import BUCKET, MemoryS3, memory_store
+from tests.fixtures.runner_ci import review_ledger, trial_ledger
+from tools.ops.hypothesis_cards.generate import experiment_path
+from tools.ops.research_runner.bundle import REVIEW_LEDGER
+from tools.ops.research_runner.cloud import (
+    CloudUnavailable,
+    JobRecord,
+    JobStore,
+    LaunchRefused,
+    LaunchRequest,
+    Machine,
+)
+from tools.ops.research_runner.compute import (
+    COMPUTE_PATH,
+    PLACE_AWS,
+    PlaceStore,
+    parse_compute,
+)
+from tools.ops.research_runner.runner import CloudPorts
+from tools.ops.research_runner.store import LocalStore, VersionStores
+
+VERSION_DIR = f"runs/experiments/{EXPERIMENT}/v1"
+JOB = f"{CARD_ID}-run-v1-a1"
+MAC_COMPUTE = Path(__file__).resolve().parents[3].joinpath(COMPUTE_PATH).read_bytes()
+
+
+def _aws_yaml(**changes: object) -> bytes:
+    import yaml
+
+    data = yaml.safe_load(MAC_COMPUTE)
+    data["place"] = "aws"
+    data["aws"]["research_bucket"] = BUCKET
+    data["aws"]["workcopy_root"] = "/unused"
+    data["aws"].update(changes)
+    return yaml.safe_dump(data).encode("utf-8")
+
+
+@dataclass
+class FakeMachines:
+    """計算機の口の偽物（起こした要求・消した識別子を残す。状態は手で進める）。"""
+
+    by_job: dict[str, list[Machine]] = field(default_factory=dict)
+    launched: list[LaunchRequest] = field(default_factory=list)
+    terminated: list[str] = field(default_factory=list)
+    refuse: LaunchRefused | None = None
+    unreachable: bool = False
+
+    def launch(self, request: LaunchRequest) -> str:
+        if self.unreachable:
+            raise CloudUnavailable("偽物: 届かない")
+        if self.refuse is not None:
+            raise self.refuse
+        self.launched.append(request)
+        found = self.by_job.get(request.job_id)
+        if found:
+            return found[0].instance_id
+        instance = f"i-{len(self.launched):017x}"
+        self.by_job[request.job_id] = [Machine(instance, "running")]
+        return instance
+
+    def find(self, job_id: str) -> tuple[Machine, ...]:
+        if self.unreachable:
+            raise CloudUnavailable("偽物: 届かない")
+        return tuple(self.by_job.get(job_id, []))
+
+    def terminate(self, instance_ids: Iterable[str]) -> None:
+        if self.unreachable:
+            raise CloudUnavailable("偽物: 届かない")
+        for instance in instance_ids:
+            self.terminated.append(instance)
+            for job, machines in self.by_job.items():
+                self.by_job[job] = [
+                    Machine(m.instance_id, "terminated") if m.instance_id == instance else m
+                    for m in machines
+                ]
+
+    def gone(self, job_id: str) -> None:
+        self.by_job[job_id] = [Machine(m.instance_id, "terminated") for m in self.by_job[job_id]]
+
+
+@dataclass
+class FakeLedger:
+    """試行台帳の置き場（S3）の偽物。"""
+
+    data: bytes | None = b""
+    unreachable: bool = False
+    reads: int = 0
+
+    def etag(self) -> str | None:
+        if self.unreachable:
+            raise CloudUnavailable("偽物: 台帳に届かない")
+        return None if self.data is None else f'"{len(self.data)}-{hash(self.data)}"'
+
+    def read(self) -> tuple[bytes, str] | None:
+        if self.unreachable:
+            raise CloudUnavailable("偽物: 台帳に届かない")
+        self.reads += 1
+        etag = self.etag()
+        return None if self.data is None or etag is None else (self.data, etag)
+
+
+@dataclass
+class AwsWorld:
+    rig: Rig
+    client: MemoryS3
+    machines: FakeMachines
+    ledger: FakeLedger
+
+    def phase(self) -> str:
+        return str(self.rig.card(CARD_ID)["phase"])
+
+    def reasons(self) -> list[str]:
+        return [item["reason"] for item in self.rig.card(CARD_ID)["reasons"]]
+
+    def global_reasons(self) -> list[str]:
+        return [item["reason"] for item in self.rig.state()["reasons"]]
+
+    def job(self, job_id: str = JOB) -> dict[str, object]:
+        record = JobStore(self.rig.paths.cloud_dir).load(job_id)
+        assert record is not None
+        return record.to_json()
+
+    def put(self, key: str, data: bytes) -> None:
+        memory_store(self.client).write(key, data)
+
+    def finish(
+        self,
+        job_id: str = JOB,
+        *,
+        exit_code: int = 0,
+        timed_out: bool = False,
+        conflicts: Iterable[str] = (),
+        rows: int = 2,
+        version_dir: str = VERSION_DIR,
+    ) -> None:
+        """計算機の係の手順 1〜8 の結果を置く（`started.json` → 版のディレクトリ →
+        `done.json`）。"""
+        self.put(f"jobs/{job_id}/started.json", b"{}")
+        files = {
+            "started_at_utc.txt": b"2026-12-06T00:00:00Z\n",
+            "exit_code.txt": f"{exit_code}\n".encode(),
+            "finished_at_utc.txt": b"2026-12-06T01:00:00Z\n",
+            "time.log": b"  1  maximum resident set size\n",
+            "search/ledger_execution.json": b'{"execution": 1}',
+        }
+        for name, data in files.items():
+            self.put(f"{version_dir}/{name}", data)
+        if rows:
+            self.ledger.data = trial_ledger(rows)
+        done = {
+            "job_id": job_id,
+            "exit_code": exit_code,
+            "timed_out": timed_out,
+            "conflicts": [{"kind": kind, "path": ""} for kind in conflicts],
+        }
+        self.put(f"jobs/{job_id}/done.json", json.dumps(done).encode())
+        self.machines.gone(job_id)
+
+
+def _aws_world(tmp_path: Path, **changes: object) -> AwsWorld:
+    rig = make_rig(tmp_path)
+    compute = _aws_yaml(**changes)
+    rig.world.put_on_main({QUEUE: RAW, COMPUTE_PATH: compute})
+    client = MemoryS3(page_size=50)
+    places = PlaceStore(rig.paths.cloud_dir)
+    import yaml
+
+    settings = parse_compute(yaml.safe_load(compute))
+    assert settings.aws is not None
+    rig.stores = VersionStores(
+        local=LocalStore(rig.world.repo),
+        remote=memory_store(client),
+        is_remote=lambda card_id: places.place_of(card_id) == PLACE_AWS,
+        workcopy_root=tmp_path / "workcopy",
+    )
+    machines = FakeMachines()
+    rig.cloud = CloudPorts(settings=settings.aws, machines=machines)
+    ledger = FakeLedger()
+    rig.ledger = ledger
+    return AwsWorld(rig, client, machines, ledger)
+
+
+def _to_c4(world: AwsWorld) -> None:
+    for _ in range(4):
+        world.rig.step()
+        if world.phase() == "C4":
+            return
+    raise AssertionError(f"C4 に入らない: {world.phase()} {world.reasons()}")
+
+
+# --- place: mac（この PR の既定） -----------------------------------------------------------
+
+
+def test_the_shipped_setting_keeps_every_card_on_the_mac(tmp_path: Path) -> None:
+    import yaml
+
+    shipped = parse_compute(yaml.safe_load(MAC_COMPUTE))
+    assert shipped.place == "mac" and shipped.research_bucket is None
+    assert shipped.aws is not None
+    assert (shipped.aws.max_machines, shipped.aws.max_reviews) == (3, 1)
+    assert shipped.aws.monthly_budget_usd == 50
+    rig = make_rig(tmp_path)
+    rig.world.put_on_main({QUEUE: RAW})
+    rig.step()
+    rig.step()
+    assert rig.card(CARD_ID)["phase"] == "C4"
+    assert PlaceStore(rig.paths.cloud_dir).place_of(CARD_ID) == "mac"
+    assert rig.wrapper.launched  # いまの包みで起動した
+    assert not (rig.paths.cloud_dir / "jobs").exists()
+
+
+def test_an_aws_setting_without_the_cloud_ports_does_not_take_cards(tmp_path: Path) -> None:
+    rig = make_rig(tmp_path)
+    rig.world.put_on_main({QUEUE: RAW, COMPUTE_PATH: _aws_yaml()})
+    notes = rig.step()
+    assert any("AWS の口" in note for note in notes)
+    assert rig.state()["cards"] == []
+
+
+# --- place: aws の探索の run ------------------------------------------------------------------
+
+
+def test_an_aws_run_launches_one_machine_and_comes_back_through_the_ledger(
+    tmp_path: Path,
+) -> None:
+    world = _aws_world(tmp_path)
+    _to_c4(world)
+    assert PlaceStore(world.rig.paths.cloud_dir).place_of(CARD_ID) == "aws"
+    assert not world.rig.wrapper.launched  # Mac の包みは呼ばない
+    [request] = world.machines.launched
+    assert request.job_id == JOB and request.research_bucket == BUCKET
+    assert request.disk_gib == 30 + 4 * int(world.rig.card(CARD_ID)["trial_counts"]["1"])
+    spec = json.loads(world.client.objects[f"jobs/{JOB}/job.json"][0])
+    assert spec["kind"] == "run" and spec["output_prefix"] == ""
+    assert spec["argv"][:2] == ["experiment", "run"]
+    assert spec["argv"][-2:] == ["--variant-mode", "parallel"]
+    assert spec["inputs"]["experiment_bindings"] is True and spec["charts"] is True
+    assert spec["time_limit_seconds"] == world.rig.card(CARD_ID)["run"]["limit_seconds"]
+    launch = json.loads(world.client.objects[f"{VERSION_DIR}/launch.json"][0])
+    assert launch["job_id"] == JOB
+    assert world.job()["state"] == "J1"
+    # 計算機の印が届く: J2 → 終わり（done.json）→ いまの拾い方（C6・実行記録）
+    world.put(f"jobs/{JOB}/started.json", b"{}")
+    world.rig.step()
+    assert world.job()["state"] == "J2" and world.phase() == "C4"
+    world.finish()
+    world.rig.step()
+    assert world.job()["state"] == "J5"
+    assert world.phase() in {"C6", "C7"}
+    assert world.rig.card(CARD_ID)["executions"]["1"]["execution"] == 1
+    # S3 の台帳の新しい行が実行用の作業木に写った（D37 §5.4.3）
+    assert (world.rig.world.exec_dir / TRIAL).read_bytes() == trial_ledger(2)
+
+
+def test_mac_slots_and_memory_do_not_hold_back_an_aws_run(tmp_path: Path) -> None:
+    world = _aws_world(tmp_path)
+    world.rig.system.memory = 0
+    world.rig.system.disk = 0
+    _to_c4(world)
+    assert world.machines.launched
+
+
+def test_a_timed_out_run_fails_and_the_rerun_gets_a_longer_limit(tmp_path: Path) -> None:
+    world = _aws_world(tmp_path)
+    _to_c4(world)
+    first_limit = int(world.rig.card(CARD_ID)["run"]["limit_seconds"])
+    estimate = int(world.rig.card(CARD_ID)["run"]["estimate_seconds"])
+    world.finish(exit_code=124, timed_out=True, rows=1)
+    world.rig.step()
+    assert world.phase() == "C13" and "RUN_FAILED" in world.reasons()
+    issue = world.rig.world.issue_for("RUN_FAILED")
+    assert "時間の上限で消した" in issue.body
+    world.rig.world.answer(issue.number, "1")
+    for _ in range(3):
+        world.rig.step()
+    second = f"{CARD_ID}-run-v1-a2"
+    assert world.job(second)["time_limit_seconds"] == first_limit + estimate  # 仮置き 37
+    # 走らせ直しの前に包みのファイルを退避した（D25 §4.7）
+    assert f"{VERSION_DIR}/runner_attempts/1/launch.json" in world.client.objects
+
+
+def test_a_lost_machine_without_a_start_row_is_relaunched_once(tmp_path: Path) -> None:
+    world = _aws_world(tmp_path)
+    _to_c4(world)
+    world.machines.gone(JOB)
+    world.rig.step()
+    assert world.job()["state"] == "J5"
+    assert world.phase() in {"C3", "C4"}
+    assert world.reasons() == []
+    world.rig.step()
+    assert world.machines.launched[-1].job_id == f"{CARD_ID}-run-v1-a2"
+
+
+def test_a_lost_machine_after_the_start_row_is_a_run_failure(tmp_path: Path) -> None:
+    world = _aws_world(tmp_path)
+    _to_c4(world)
+    world.ledger.data = (
+        json.dumps(
+            {
+                "digest": "x",
+                "entry": {
+                    "event": "STARTED",
+                    "experiment_name": EXPERIMENT,
+                    "experiment_version": 1,
+                },
+                "prev": None,
+            }
+        ).encode()
+        + b"\n"
+    )
+    world.machines.gone(JOB)
+    world.rig.step()
+    assert "RUN_FAILED" in world.reasons()
+
+
+def test_a_machine_never_ready_is_terminated_after_seventy_minutes(tmp_path: Path) -> None:
+    world = _aws_world(tmp_path)
+    _to_c4(world)
+    world.rig.step(minutes=71)
+    assert world.machines.terminated  # e13: 実行器が消した
+    assert world.job()["state"] == "J5"
+
+
+def test_six_hours_unreachable_stops_the_card(tmp_path: Path) -> None:
+    world = _aws_world(tmp_path)
+    _to_c4(world)
+    world.machines.unreachable = True
+    notes = world.rig.step()
+    assert any("6 時間まで変化なし" in note for note in notes)
+    assert world.reasons() == [] and world.phase() == "C4"
+    world.rig.step(minutes=60 * 5)
+    assert world.reasons() == []
+    world.rig.step(minutes=61)
+    assert world.reasons() == ["TOOL_FAILURE"]
+
+
+def test_three_machines_at_most_across_cards(tmp_path: Path) -> None:
+    world = _aws_world(tmp_path)
+    jobs = JobStore(world.rig.paths.cloud_dir)
+    for index in range(3):
+        jobs.save(
+            JobRecord(
+                job_id=f"other-{index}",
+                card_id="other",
+                kind="run",
+                version=1,
+                attempt=1,
+                state="J2",
+                launched_at="2026-11-20T00:00:00Z",
+                disk_gib=30,
+            )
+        )
+    for _ in range(3):
+        world.rig.step()
+    assert world.phase() == "C3" and not world.machines.launched
+
+
+def test_the_monthly_budget_stops_launching_and_lifts_next_month(tmp_path: Path) -> None:
+    world = _aws_world(tmp_path, monthly_budget_usd=1)
+    for _ in range(3):
+        world.rig.step()
+    assert "CLOUD_BUDGET" in world.global_reasons()
+    assert not world.machines.launched and world.phase() == "C3"
+    issue = world.rig.world.issue_for("CLOUD_BUDGET")
+    world.rig.step(minutes=60)
+    assert "CLOUD_BUDGET" in world.global_reasons()  # 同じ月の間は外れない
+    # 翌月の 1 日（UTC）に自動で外れる（D37 §5.6）。上限の数え（設定）は人間の PR で上がった想定。
+    assert world.rig.cloud is not None
+    world.rig.cloud = replace(
+        world.rig.cloud, settings=replace(world.rig.cloud.settings, monthly_budget_usd=50)
+    )
+    world.rig.clock.advance(days=40)
+    world.rig.step()
+    assert "CLOUD_BUDGET" not in world.global_reasons()
+    assert world.rig.world.issues[issue.number].closed
+    assert world.machines.launched
+
+
+def test_a_denied_launch_is_a_budget_stop(tmp_path: Path) -> None:
+    world = _aws_world(tmp_path)
+    world.machines.refuse = LaunchRefused("UnauthorizedOperation", denied=True)
+    for _ in range(3):
+        world.rig.step()
+    assert "CLOUD_BUDGET" in world.global_reasons()
+
+
+def test_launch_failures_for_an_hour_stop_the_card(tmp_path: Path) -> None:
+    world = _aws_world(tmp_path)
+    world.machines.refuse = LaunchRefused("InsufficientInstanceCapacity", denied=False)
+    for _ in range(3):
+        world.rig.step()
+    assert world.reasons() == [] and world.phase() == "C3"
+    world.rig.step(minutes=61)
+    assert world.reasons() == ["TOOL_FAILURE"]
+
+
+def test_ending_the_card_terminates_its_machine(tmp_path: Path) -> None:
+    world = _aws_world(tmp_path)
+    _to_c4(world)
+    world.finish(exit_code=3, rows=1)
+    world.rig.step()
+    assert "RUN_FAILED" in world.reasons()
+    world.machines.by_job[JOB] = [Machine("i-left", "running")]  # まだ消えていない計算機
+    record = JobStore(world.rig.paths.cloud_dir).load(JOB)
+    assert record is not None
+    JobStore(world.rig.paths.cloud_dir).save(replace(record, state="J2", exit_code=None))
+    issue = world.rig.world.issue_for("RUN_FAILED")
+    world.rig.world.answer(issue.number, "2")
+    for _ in range(2):
+        world.rig.step()
+    assert "i-left" in world.machines.terminated
+    assert world.job()["state"] == "J5"
+
+
+def test_a_run_artifact_conflict_keeps_the_card_stopped(tmp_path: Path) -> None:
+    world = _aws_world(tmp_path)
+    _to_c4(world)
+    world.finish(conflicts=("RUN_ARTIFACT_CONFLICT",))
+    world.rig.step()
+    assert world.phase() == "C13"
+    assert world.reasons() == ["RUN_ARTIFACT_CONFLICT"]
+    world.rig.step(minutes=60)
+    assert world.reasons() == ["RUN_ARTIFACT_CONFLICT"]  # 自動では外れない
+
+
+# --- 試行台帳の写し（D37 §5.4.3、仮置き 20・21・50） ------------------------------------------
+
+
+def test_the_ledger_copy_refuses_a_different_head(tmp_path: Path) -> None:
+    world = _aws_world(tmp_path)
+    (world.rig.world.exec_dir / TRIAL).write_bytes(trial_ledger(1, name="z"))
+    world.ledger.data = trial_ledger(2)
+    world.rig.step()
+    assert "LEDGER_CHECK_FAILED" in world.global_reasons()
+    assert (world.rig.world.exec_dir / TRIAL).read_bytes() == trial_ledger(1, name="z")
+    world.rig.step()
+    assert "LEDGER_CHECK_FAILED" in world.global_reasons()  # 直るまで外れない
+
+
+def test_the_ledger_is_read_only_when_its_etag_changes(tmp_path: Path) -> None:
+    world = _aws_world(tmp_path)
+    _to_c4(world)
+    world.ledger.data = trial_ledger(2)
+    world.rig.step()
+    reads = world.ledger.reads
+    world.rig.step()
+    assert world.ledger.reads == reads  # 仮置き 50
+    world.ledger.data = trial_ledger(4)
+    world.rig.step()
+    assert world.ledger.reads == reads + 1
+
+
+def test_without_an_s3_ledger_an_aws_run_does_not_launch(tmp_path: Path) -> None:
+    world = _aws_world(tmp_path)
+    world.rig.ledger = None
+    for _ in range(4):
+        world.rig.step()
+    assert not world.machines.launched
+    assert world.reasons() == ["TOOL_FAILURE"]
+
+
+def test_moving_time_does_not_hold_back_the_machine_record(tmp_path: Path) -> None:
+    """記録の時刻は計算機を起こした時刻（費用の数えの始まり）。"""
+    world = _aws_world(tmp_path)
+    _to_c4(world)
+    record = world.job()
+    assert record["launched_at"] and record["deadline_at"]
+    assert str(record["deadline_at"]) > str(record["launched_at"])
+
+
+# --- 審査・再現・関門のレポート・最終検証（AWS のカード） ----------------------------------------
+
+
+EXPERIMENT_CONFIG = (
+    b'snapshots:\n  standard: "' + b"1" * 64 + b'"\n  candidate: "' + b"2" * 64 + b'"\n'
+    b'swap_table:\n  version_id: "' + b"3" * 64 + b'"\n'
+)
+
+
+def _aws_card(tmp_path: Path, phase: str, **fields: object) -> AwsWorld:
+    world = _aws_world(tmp_path)
+    _inject(world.rig, phase, **fields)
+    world.rig.world.put_on_main(
+        {experiment_path(EXPERIMENT, version): EXPERIMENT_CONFIG for version in (1, 2)}
+    )
+    PlaceStore(world.rig.paths.cloud_dir).fix(CARD_ID, "aws", "2026-12-06T00:00:00Z")
+    return world
+
+
+def _launched_jobs(world: AwsWorld) -> list[str]:
+    return [request.job_id for request in world.machines.launched]
+
+
+def _done(world: AwsWorld, job: str, exit_code: int = 0) -> None:
+    world.put(
+        f"jobs/{job}/done.json",
+        json.dumps({"exit_code": exit_code, "timed_out": False, "conflicts": []}).encode(),
+    )
+    world.machines.gone(job)
+
+
+def test_gate_item_three_runs_as_one_report_job_per_version(tmp_path: Path) -> None:
+    world = _aws_card(tmp_path, "C9")
+    world.rig.step()
+    jobs = _launched_jobs(world)
+    assert jobs == [f"{CARD_ID}-report-v1-a1", f"{CARD_ID}-report-v2-a1"]
+    spec = json.loads(world.client.objects[f"jobs/{jobs[1]}/job.json"][0])
+    assert spec["kind"] == "report" and spec["charts"] is False
+    assert spec["inputs"]["snapshots"] == ["1" * 64, "2" * 64]
+    assert spec["inputs"]["swap_tables"] == ["3" * 64]
+    assert spec["version_dir"]["version"] == 2
+    assert world.rig.gate.calls == 0  # 終わるまで関門を当てない
+    for job in jobs:
+        world.put(f"jobs/{job}/started.json", b"{}")
+        _done(world, job)
+    world.rig.step()
+    assert world.rig.gate.seen[0].report_codes == {"1": 0, "2": 0}
+    assert not any(name.startswith("report-v") for name in world.rig.card(CARD_ID)["procs"])
+
+
+def test_a_review_job_copies_back_only_an_appended_review_ledger(tmp_path: Path) -> None:
+    world = _aws_card(tmp_path, "C10", reservations=["review"], checks={"gate_passed": True})
+    world.rig.step()
+    job = f"{CARD_ID}-review-v2-a1"
+    assert _launched_jobs(world) == [job]
+    proc = world.rig.card(CARD_ID)["procs"]["review"]
+    assert proc["job_id"] == job and proc["slots"] == 0
+    world.put(f"jobs/{job}/adoption_reviews.jsonl", review_ledger(1))
+    _done(world, job)
+    world.rig.step()
+    assert (world.rig.world.exec_dir / REVIEW_LEDGER).read_bytes() == review_ledger(1)
+    assert world.job(job)["state"] == "J5"
+
+
+def test_a_review_copy_that_rewrites_the_ledger_stops_the_card(tmp_path: Path) -> None:
+    world = _aws_card(tmp_path, "C10", reservations=["review"], checks={"gate_passed": True})
+    world.rig.step()
+    job = f"{CARD_ID}-review-v2-a1"
+    (world.rig.world.exec_dir / REVIEW_LEDGER).write_bytes(review_ledger(2))
+    world.put(f"jobs/{job}/adoption_reviews.jsonl", review_ledger(1))
+    _done(world, job)
+    world.rig.step()
+    assert "LEDGER_CHECK_FAILED" in world.reasons()
+    assert (world.rig.world.exec_dir / REVIEW_LEDGER).read_bytes() == review_ledger(2)
+
+
+def test_one_review_at_a_time_on_aws(tmp_path: Path) -> None:
+    world = _aws_card(tmp_path, "C10", reservations=["review"], checks={"gate_passed": True})
+    JobStore(world.rig.paths.cloud_dir).save(
+        JobRecord(
+            job_id="other-review",
+            card_id="other",
+            kind="review",
+            version=1,
+            attempt=1,
+            state="J2",
+            launched_at="2026-11-20T00:00:00Z",
+            disk_gib=30,
+        )
+    )
+    world.rig.step()
+    assert not world.machines.launched
+    assert "review" in world.rig.card(CARD_ID)["reservations"]
+
+
+def test_a_reproduction_runs_on_aws_and_its_exit_code_is_read_as_before(tmp_path: Path) -> None:
+    world = _aws_card(tmp_path, "C7", checks={"repro_wanted": True}, repro=None)
+    world.rig.step()
+    job = f"{CARD_ID}-reproduce-v1-a1"
+    assert job in _launched_jobs(world)
+    spec = json.loads(world.client.objects[f"jobs/{job}/job.json"][0])
+    assert spec["argv"][:2] == ["experiment", "reproduce"] and "--variant-mode" in spec["argv"]
+    _done(world, job)
+    world.rig.step()
+    assert world.rig.card(CARD_ID)["repro"] == "MATCH"
+
+
+def test_a_lost_reproduction_is_retried_once(tmp_path: Path) -> None:
+    world = _aws_card(tmp_path, "C7", checks={"repro_wanted": True}, repro=None)
+    world.rig.step()
+    world.machines.gone(f"{CARD_ID}-reproduce-v1-a1")
+    world.rig.step()
+    world.rig.step()
+    assert f"{CARD_ID}-reproduce-v1-a2" in _launched_jobs(world)
+
+
+def test_the_final_validation_of_an_aws_card_waits_for_pr_eight(tmp_path: Path) -> None:
+    world = _aws_card(tmp_path, "C12")
+    world.rig.step()
+    assert world.reasons() == ["TOOL_FAILURE"]
+    assert not world.machines.launched
+
+
+def test_a_card_keeps_its_place_when_the_setting_changes(tmp_path: Path) -> None:
+    world = _aws_world(tmp_path)
+    world.rig.step()
+    assert PlaceStore(world.rig.paths.cloud_dir).place_of(CARD_ID) == "aws"
+    world.rig.world.put_on_main({COMPUTE_PATH: MAC_COMPUTE})
+    _to_c4(world)
+    assert world.machines.launched and not world.rig.wrapper.launched
