@@ -4247,6 +4247,8 @@ class Runner:
                 time_limit_seconds=limit,
                 estimate_seconds=estimate,
                 disk_gib=disk,
+                argv=list(argv),
+                runs=list(runs),
                 start_rows_before=rows,
             )
             self.jobs.save(record)  # 起動の印を先に（e3 の照合の材料）
@@ -4804,9 +4806,27 @@ class Runner:
                 continue
             if record.state == JobState.J0.name:
                 if self._remote().read(job_key(record.job_id, JOB_FILE)) is None:
-                    record.note = "仕事の書式を置く前に止まった"
-                    self._apply_job(ctx, record, JobEvent.E10)  # 起こさずに終わる
-                    continue
+                    if not record.argv:
+                        record.note = "仕事の書式を置く前に止まった（書式の材料が無い）"
+                        self._apply_job(ctx, record, JobEvent.E10)  # 起こさずに終わる
+                        continue
+                    # 書式を置く前に届かなくなった: 記録の材料で置き直す（届かなければ 6 時間の
+                    # 待ち。失われた仕事のやり直しの回数は使わない。Codex 3 巡目の指摘）。
+                    record = self._cloud_prepare(
+                        ctx,
+                        card,
+                        job_id=record.job_id,
+                        kind=record.kind,
+                        version=record.version,
+                        attempt=record.attempt,
+                        limit=record.time_limit_seconds,
+                        estimate=record.estimate_seconds,
+                        disk=record.disk_gib,
+                        argv=record.argv,
+                        version_dir=self._cloud_version_dir(card, record.version),
+                        runs=record.runs,
+                        launch_mark=False,
+                    )
                 self._cloud_fire(ctx, card, record)
                 continue
             record = self._cloud_observe(ctx, record)

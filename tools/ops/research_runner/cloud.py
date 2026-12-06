@@ -540,6 +540,10 @@ class JobRecord:
     time_limit_seconds: int = 0
     estimate_seconds: int = 0
     disk_gib: int = 0
+    #: 仕事の書式の引数と取ってくる run の識別子（書式を置く前に止まったとき、同じ書式を
+    #: 置き直すため。Codex 3 巡目の指摘）。
+    argv: list[str] = field(default_factory=list)
+    runs: list[str] = field(default_factory=list)
     #: 起こす前の S3 の台帳の、この実験の名前と版の開始の行の数（e9 の判定）。
     start_rows_before: int | None = None
     #: カードを終える（e10）の途中（計算機を消すまで）。

@@ -704,3 +704,20 @@ def test_a_stopped_card_does_not_relaunch_a_waiting_job(tmp_path: Path) -> None:
     for _ in range(3):
         world.rig.step()
     assert not world.machines.launched
+
+
+def test_a_job_spec_not_yet_written_is_written_again_without_a_retry(tmp_path: Path) -> None:
+    """書式を置く前に届かなくなった仕事は、置き直して起こす（失われた仕事のやり直しの回数を
+    使わない。Codex 3 巡目）。"""
+    world = _aws_card(tmp_path, "C7", checks={"repro_wanted": True}, repro=None)
+    world.client.fail("put_object", times=1)
+    notes = world.rig.step()
+    assert any("届かない" in note for note in notes)
+    job = f"{CARD_ID}-reproduce-v1-a1"
+    assert f"jobs/{job}/job.json" not in world.client.objects
+    world.rig.step()
+    assert f"jobs/{job}/job.json" in world.client.objects
+    assert _launched_jobs(world) == [job]
+    retries = world.rig.card(CARD_ID)["retries"]
+    assert "reproduce_lost" not in retries and not any(k.startswith("cloud_lost") for k in retries)
+    assert world.reasons() == []
