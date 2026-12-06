@@ -75,11 +75,17 @@ def run_quietly(command: Sequence[str], cwd: Path) -> int:
 
 
 def _read(version_dir: VersionDir, name: str) -> bytes | None:
-    """普通のファイルの中身（無い・リンク・読めないは `None`。項目の不合格の側）。"""
+    """普通のファイルの中身（無い・リンク・読めないは `None`。項目の不合格の側）。
+
+    S3 などの置き場に届かないときは不合格にせず `StoreUnavailable` を上げる（届かないのは項目の
+    中身の不合格ではない。実行器は道具の失敗として次の 1 歩でやり直す。D37 §5.3.5）。
+    """
     try:
         return version_dir.read(name)
     except StoreUnavailable:
-        return None
+        if version_dir.local_path() is not None:
+            return None
+        raise
 
 
 @dataclass

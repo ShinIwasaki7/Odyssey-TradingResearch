@@ -37,7 +37,7 @@ from typing import Final, overload
 from tools.ops.research_runner.ports import WrapperContract
 from tools.ops.research_runner.reflect import reflect_moves
 from tools.ops.research_runner.resources import PARALLEL, SERIAL
-from tools.ops.research_runner.store import LocalStore, StoreUnavailable, VersionDir
+from tools.ops.research_runner.store import LocalStore, VersionDir
 
 __all__ = [
     "EXIT_RUN_LOCKED",
@@ -48,6 +48,7 @@ __all__ = [
     "WRAPPER_FILES",
     "WrapperProcess",
     "move_attempt",
+    "read_file",
     "probe_contract",
     "read_run",
 ]
@@ -138,15 +139,21 @@ def _version_dir(where: Path | VersionDir) -> VersionDir:
     return where if isinstance(where, VersionDir) else VersionDir(LocalStore(where), "")
 
 
-def _read(where: VersionDir, name: str) -> bytes | None:
-    try:
+def read_file(where: VersionDir, name: str) -> bytes | None:
+    """物の中身（無ければ `None`）。手元のディレクトリはいまの読み方のまま（リンクを辿る・読めない
+    ファイルは無いのと同じ。仮置き 54）。S3 などの置き場に届かないときは `StoreUnavailable` を
+    そのまま上げる（「終了コードが無い」と取り違えない。D37 §5.3.5）。"""
+    local = where.local_path()
+    if local is None:
         return where.read(name)
-    except StoreUnavailable:
+    try:
+        return (local / name).read_bytes() if (local / name).is_file() else None
+    except OSError:
         return None
 
 
 def _int_file(where: VersionDir, name: str) -> int | None:
-    data = _read(where, name)
+    data = read_file(where, name)
     if data is None:
         return None
     try:
@@ -156,11 +163,19 @@ def _int_file(where: VersionDir, name: str) -> int | None:
 
 
 def read_run(where: Path | VersionDir) -> RunFiles:
-    """包みのファイルを置き場の口で読む（D37 §5.3.4 の「終了の拾い方」。手元のパスも渡せる）。"""
+    """包みのファイルを置き場の口で読む（D37 §5.3.4 の「終了の拾い方」。手元のパスも渡せる）。
+
+    手元のパス（Mac のカード）はいまと同じ読み方。S3 などの置き場に届かなければ
+    `StoreUnavailable`（道具の失敗。実行器は次の 1 歩でやり直す）。
+    """
     version_dir = _version_dir(where)
-    launched = version_dir.exists("launch.json")
+    local = version_dir.local_path()
+    if local is not None:
+        launched = (local / "launch.json").is_file()
+    else:
+        launched = version_dir.exists("launch.json")
     run_pid = launcher_pid = None
-    raw = _read(version_dir, "launch.json") if launched else None
+    raw = read_file(version_dir, "launch.json") if launched else None
     if raw is not None:
         try:
             data = json.loads(raw.decode("utf-8"))

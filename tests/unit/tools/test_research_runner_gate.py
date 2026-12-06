@@ -196,8 +196,13 @@ def test_items_1_and_5_read_the_same_from_the_research_store(world: _World, tmp_
     assert dict(gate.check(_inputs()).items)[5] is False
 
 
-def test_an_unreachable_research_store_fails_items_1_and_5(world: _World, tmp_path: Path) -> None:
+def test_an_unreachable_research_store_is_a_tool_failure_not_a_failed_item(
+    world: _World, tmp_path: Path
+) -> None:
+    """届かないのは項目の不合格ではない（D37 §5.3.5）: 道具の失敗として上げる。"""
+    from tools.ops.research_runner.store import StoreUnavailable
+
     gate, client = _remote_gate(world, tmp_path)
     client.fail("get_object", times=10)
-    items = dict(gate.check(_inputs()).items)
-    assert items[1] is False and items[5] is False
+    with pytest.raises(StoreUnavailable):
+        gate.check(_inputs())

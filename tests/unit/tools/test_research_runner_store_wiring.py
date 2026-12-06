@@ -21,7 +21,13 @@ from tools.ops.research_runner.ports import WorkerPoll, WorkerRequest
 from tools.ops.research_runner.reasons import REASONS, Action, Scope
 from tools.ops.research_runner.reflect import VersionDirConflict
 from tools.ops.research_runner.runs import WRAPPER_FILES, move_attempt, read_run
-from tools.ops.research_runner.store import LocalStore, VersionDir, VersionStores, version_prefix
+from tools.ops.research_runner.store import (
+    LocalStore,
+    StoreUnavailable,
+    VersionDir,
+    VersionStores,
+    version_prefix,
+)
 from tools.ops.research_runner.workcopy import WORKCOPY_MANIFEST
 
 WRAPPER = {
@@ -53,14 +59,25 @@ def test_read_run_means_the_same_on_a_path_and_on_s3(tmp_path: Path) -> None:
     assert read_run(empty) == read_run(tmp_path / "absent")
 
 
-def test_an_unreachable_store_reads_as_no_exit_code(tmp_path: Path) -> None:
+def test_an_unreachable_store_is_not_read_as_no_exit_code(tmp_path: Path) -> None:
+    """届かないのを「終了コードが無い」と取り違えない（道具の失敗として上げる。D37 §5.3.5）。"""
     _local_version(tmp_path / "local")
     client = MemoryS3()
     upload_tree(client, tmp_path / "local")
     remote = VersionDir(memory_store(client), version_prefix("e", 1))
     client.fail("get_object", times=2)
-    files = read_run(remote)
-    assert files.exit_code is None and files.run_pid is None
+    with pytest.raises(StoreUnavailable):
+        read_run(remote)
+
+
+def test_a_local_link_is_read_as_before(tmp_path: Path) -> None:
+    """手元のパスはいまと同じ読み方（リンクの先のファイルも読む。仮置き 54）。"""
+    version = _local_version(tmp_path / "local")
+    target = tmp_path / "exit.txt"
+    target.write_bytes(b"3\n")
+    (version / "exit_code.txt").unlink()
+    (version / "exit_code.txt").symlink_to(target)
+    assert read_run(version).exit_code == 3
 
 
 def test_moving_an_attempt_gives_the_same_layout_on_a_path_and_on_s3(tmp_path: Path) -> None:

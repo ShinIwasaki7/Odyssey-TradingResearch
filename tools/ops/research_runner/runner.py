@@ -155,7 +155,7 @@ from tools.ops.research_runner.resources import (
     estimate_seconds,
     plan_slots,
 )
-from tools.ops.research_runner.runs import MODE_ARGUMENT, move_attempt, read_run
+from tools.ops.research_runner.runs import MODE_ARGUMENT, move_attempt, read_file, read_run
 from tools.ops.research_runner.state import (
     FAIL_CI,
     FAIL_LEDGER,
@@ -3449,7 +3449,7 @@ class Runner:
             return None
 
         def read(name: str) -> str | None:
-            data = version_dir.read(name)
+            data = read_file(version_dir, name)
             return None if data is None else data.decode("utf-8").strip()
 
         started, finished, code = (
@@ -3465,7 +3465,7 @@ class Runner:
             rss = int(matched.group(1))
         artifacts = []
         for name in ("experiment_manifest.json", "search/ledger_execution.json"):
-            data = version_dir.read(name)
+            data = read_file(version_dir, name)
             if data is not None:
                 artifacts.append({"path": version_dir.key(name), "sha256": _sha(data)})
         return dump_document(
