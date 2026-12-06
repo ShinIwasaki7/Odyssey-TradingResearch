@@ -56,6 +56,7 @@ from odyssey_fx.evaluation.adapters.fs_store import (
     EXPERIMENT_OUTCOME_FILE,
     TRIAL_LEDGER_PATH,
     FileSystemResultRepository,
+    TrialLedgerPlace,
     evaluation_directory,
     read_experiment_manifest,
     read_experiment_outcome,
@@ -519,10 +520,11 @@ def _ledger_view(
     manifest: ExperimentManifest,
     outcome: ExperimentOutcome | None,
     has_starts: bool,
-    ledger_path: Path,
+    read_ledger: Callable[[], TrialLedgerContents | TrialLedgerReadFailure],
 ) -> _LedgerView:
     """束縛の記録と台帳を照合する（D09 §10.12.3 の4。上から順に最初に当たったもの）。
 
+    台帳は照合が台帳に進んだときだけ `read_ledger` で 1 回読む（R1・R3 では読まない）。
     R2・R4（同じ世代の記録が食い違う）は `SearchReportReadError`。
     """
     if outcome is not None and outcome.status is ExperimentStatus.REJECTED_BY_POLICY:
@@ -560,7 +562,7 @@ def _ledger_view(
             f"束縛の記録の実行番号 {binding.execution} が結末記録の search.ledger_execution"
             f" {search.ledger_execution} と違う（D09 §10.12.3 の R4）"
         )
-    contents = read_trial_ledger_file(ledger_path)
+    contents = read_ledger()
     if isinstance(contents, TrialLedgerReadFailure):
         line = "なし" if contents.line_number is None else str(contents.line_number)
         return _LedgerView(
@@ -2947,18 +2949,23 @@ def build_search_report(
     repo_root: Path,
     registry: Sequence[RegistryEntry],
     calendar: TradingCalendar | None = None,
+    trial_ledger: TrialLedgerPlace | None = None,
 ) -> str:
     """探索の実験の版のディレクトリの保存済みの成果物からレポートの本文を作る（D09 §11.5）。
 
     `artifacts_root` は run と評価の成果物の根、`repo_root` は試行台帳を置くリポジトリの根、
     `registry` は合成が読んで記録票の版参照と照合した研究ポリシーの版の登録簿の要素、`calendar` は
     記録票の取引カレンダー（診断の年率化と日替わりの数え方に使う。無ければその表示を「数えられ
-    ない」にする）。記録票・結末記録・探索の記録が読めない・食い違うときは `KernelValueError`
-    （R2・R4 は `SearchReportReadError`）。
+    ない」にする）。`trial_ledger` は試行台帳の手元のファイルでない置き場（S3 の台帳の置き場。
+    `experiment run` の最後のレポートが、計算が台帳を書いたのと同じ置き場から読むために渡す。
+    D37 §5.4.1、人間の決定 2026-12-06）。省くと `<repo_root>/research/trial_ledger.jsonl` を読む
+    （いまどおり）。読めないときの扱いは置き場によらず同じ（照合の R5）。記録票・結末記録・探索の
+    記録が読めない・食い違うときは `KernelValueError`（R2・R4 は `SearchReportReadError`）。
     """
     directory = Path(experiment_dir)
     root = Path(artifacts_root)
     roots = (root, Path(repo_root))
+    ledger_path = Path(repo_root) / TRIAL_LEDGER_PATH
     manifest = read_experiment_manifest(directory)
     outcome = read_experiment_outcome(directory)
     if outcome is not None and outcome.experiment_id != manifest.experiment_id:
@@ -2977,7 +2984,9 @@ def build_search_report(
         manifest,
         outcome,
         any(bool(starts) for starts, _ in records.values()),
-        Path(repo_root) / TRIAL_LEDGER_PATH,
+        (lambda: read_trial_ledger_file(ledger_path))
+        if trial_ledger is None
+        else trial_ledger.read,
     )
     standing = policy_standing(manifest.research_policy_ref, standard.purpose, registry)
 
@@ -3048,11 +3057,20 @@ def write_search_report(
     repo_root: Path,
     registry: Sequence[RegistryEntry],
     calendar: TradingCalendar | None = None,
+    trial_ledger: TrialLedgerPlace | None = None,
 ) -> ReportWrite:
-    """探索の実験のレポートを書く（D07 §22.1 の書き込み規則。D09 §10.7 の終端の書き込みの (4)）。"""
+    """探索の実験のレポートを書く（D07 §22.1 の書き込み規則。D09 §10.7 の終端の書き込みの (4)）。
+
+    `trial_ledger` は `build_search_report` と同じ（省くと手元の台帳のファイル）。
+    """
     directory = Path(experiment_dir)
     text = build_search_report(
-        directory, artifacts_root, repo_root=repo_root, registry=registry, calendar=calendar
+        directory,
+        artifacts_root,
+        repo_root=repo_root,
+        registry=registry,
+        calendar=calendar,
+        trial_ledger=trial_ledger,
     )
     return write_report_text(directory, text)
 
