@@ -16,7 +16,7 @@
 | [0010](0010-uv.md) | パッケージ管理は uv とする | B-2 |
 | [0011](0011-frozen-dataclass-domain.md) | domain は frozen dataclass、設定境界だけ Pydantic v2 | B-3 |
 | [0012](0012-decimal-float-boundary.md) | 台帳系は Decimal、Feature は float | B-4 |
-| [0013](0013-data-layout-and-gitignore.md) | データは data/raw/market へ移し実体を git 管理外にする | C-1 |
+| [0013](0013-data-layout-and-gitignore.md) | データは data/raw/market へ移し実体を git 管理外にする（AWS の置き場の行を ADR-0050 で足す（提案）） | C-1 |
 | [0014](0014-period-access-classification.md) | 期間はアクセス状態で三分類する（廃止。ADR-0038 で置き換え） | C-2 |
 | [0015](0015-initial-vertical-slice-scope.md) | 初版の縦断実行範囲は USDJPY・JPY 口座・判断 1h・執行 15m | C-3 |
 | [0016](0016-implementation-start-conditions.md) | 実装開始は最小縦断の契約確定を条件とする | D-2 |
@@ -40,7 +40,7 @@
 | [0034](0034-review-rules-in-agents-md.md) | レビュー観点は AGENTS.md を正本とし両レーンで共有する | PR レビュー方針 §5 |
 | [0035](0035-quality-check-access-vs-strategy-selection-access.md) | 2024 年以降のデータの閲覧は品質確認と戦略選定に分け、品質確認の閲覧は必ず記録する | D11 §6 の 6-7a、D15 §2.2 の S1 |
 | [0036](0036-quality-check-permit-in-holdout-gate.md) | 2024 年以降のデータの品質確認の読み取りは、読み取りの関所の品質確認専用の許可を通す | D11 §6 の 6-7c、D15 §2.2 の S1 |
-| [0037](0037-revised-constraint-on-data-from-2024.md) | 2024-01-01 以降のデータは OANDA MT5 の 1 分足の取得と関所の下での封印の取り込みだけを許し、閲覧は引き続き禁止する（制約の改定文。第3項の 3〜5 は ADR-0045 で撤回（提案）。第1項の 2 に 2024 年以降の取引条件の値を ADR-0046 で足す（提案）。第1項の 3 の 3 の読む経路に照合の専用のコマンドを ADR-0048 で足す（提案）） | D15 §2.2 の S2a（D15-2） |
+| [0037](0037-revised-constraint-on-data-from-2024.md) | 2024-01-01 以降のデータは OANDA MT5 の 1 分足の取得と関所の下での封印の取り込みだけを許し、閲覧は引き続き禁止する（制約の改定文。第3項の 3〜5 は ADR-0045 で撤回（提案）。第1項の 2 に 2024 年以降の取引条件の値を ADR-0046 で足す（提案）。第1項の 3 の 3 の読む経路に照合の専用のコマンドを ADR-0048 で足す（提案）。AWS の封印の場所へ写すことと最終検証の前に取ってくることの読み方は ADR-0050 第2項（提案）） | D15 §2.2 の S2a（D15-2） |
 | [0038](0038-sealed-classes-from-2024-replacing-adr-0014.md) | ADR-0014 を置き換える。新たに取得する OANDA MT5 の 1 分足の 2024-01-01 以降は封印の区分として取り込み、封印で始める（第5項の 5・第8項の 1 の読む経路に照合の専用のコマンドを ADR-0048 で足す（提案）） | D15 §2.2 の S2a |
 | [0039](0039-mt5-route-replaces-d11-expansion-prerequisites.md) | OANDA MT5 の経路では、他の通貨へ広げる前提（D11 §9 の順 14）を、USDJPY と同じ最小の規則で置き換える（提案） | D17 §2.4 の A1（D17-2） |
 | [0040](0040-quality-check-permit-extended-to-research-raw-files.md) | 品質確認の許可の定義が覆ってよい範囲を、研究期間の原ファイルの確認の読み取りへ広げる（ADR-0036 第4項の追補。提案） | D17 §2.4 の A1（D17-12・D17-15） |
@@ -53,3 +53,4 @@
 | [0047](0047-swap-accrual-revising-adr-0029.md) | スワップを、研究ポリシー第 6 版から、基準の取引の場の公開の値で計上する（ADR-0029 の改訂。提案。番号は merge の時点で確定） | D29（PR #224）の D29-1〜D29-13、D28-3 |
 | [0048](0048-execution-reconciliation-as-cost-measurement-channel.md) | 実際の約定との照合は、デモ口座で検証戦略 A・B だけを動かす費用の測定の専用の口とし、道具は研究のエンジンの外に置く。要約を読むのは人間と設計の役だけ、照合の専用のコマンドで封印の価格を読み使用済みにしない（提案。番号は merge の時点で確定） | D28（PR #223）の D28-6・D28-7・仮置き 13、決定記録の PR #226 の要決定への回答 |
 | [0049](0049-swing-components-remember-with-warmup-rebuild.md) | スイングの山と谷を使う 3 つの部品に限り、足をまたいで山と谷を覚えさせ、run の最初の評価で履歴窓から作り直す（D05 §4.5 の例外。提案。番号は merge の時点で確定） | D36（PR #303）の D36-6 |
+| [0050](0050-heavy-compute-and-stores-on-aws.md) | 重い計算と研究の置き場と試行台帳の正本を AWS に置く。計算の環境は固定し、変えるのはカードの切れ目（ADR-0013 の置き場に AWS の行を足す。ADR-0037 に注記を足す。提案。番号は merge の時点で確定） | D37（PR #317）の D37-12（第0.1節の 19）・第13節、決定記録の PR #320 の要決定への回答 |
