@@ -4680,7 +4680,10 @@ class Runner:
             return
         # その版の台帳の行が origin/main に入っていて（D37 の仮置き 46）、実行用の作業木の審査台帳が
         # origin/main と同じ（計算機の写しの末尾に足した行だけを戻すため。仮置き 45）ときに起こす。
-        if card.exec_requests or REVIEW_LEDGER in self.ports.git.exec_dirty_paths():
+        # 実行用の作業木は、いまの起動の前の確かめと同じ安全な早送り（未コミットの台帳の行・送信の
+        # 途中・Mac の走っている run の差分を守る）で origin/main に合わせる（実行器の外で審査台帳の
+        # 行が main に入っても待ち続けない。Codex 5 巡目の指摘）。
+        if card.exec_requests or not self._exec_ready(ctx):
             return
         if self._view(ctx).read(REVIEW_LEDGER) != self._exec_file(REVIEW_LEDGER):
             return

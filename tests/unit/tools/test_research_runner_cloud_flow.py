@@ -737,3 +737,13 @@ def test_conversion_snapshots_are_fetched_too(tmp_path: Path) -> None:
     world.rig.step()
     spec = json.loads(world.client.objects[f"jobs/{CARD_ID}-report-v1-a1/job.json"][0])
     assert spec["inputs"]["snapshots"] == ["1" * 64, "2" * 64, "4" * 64]
+
+
+def test_review_rows_added_outside_the_runner_do_not_block_an_aws_review(tmp_path: Path) -> None:
+    """実行器の外で審査台帳の行が main に入っても、安全な早送りの後に審査を起こす
+    （Codex 5 巡目）。"""
+    world = _aws_card(tmp_path, "C10", reservations=["review"], checks={"gate_passed": True})
+    world.rig.world.put_on_main({REVIEW_LEDGER: review_ledger(1)})
+    world.rig.step()
+    assert (world.rig.world.exec_dir / REVIEW_LEDGER).read_bytes() == review_ledger(1)
+    assert _launched_jobs(world) == [f"{CARD_ID}-review-v2-a1"]
