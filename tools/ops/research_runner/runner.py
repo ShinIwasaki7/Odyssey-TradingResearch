@@ -3690,8 +3690,14 @@ class Runner:
                 return
             if self._aws(card):
                 # AWS のカード: 計算機の台数・審査の本数・月の費用で起こす（D37 §4.6・§5.1）。Mac の
-                # 枠・メモリ・ディスクの確かめは当てない。
-                self._launch_cloud(ctx, card, kind)
+                # 枠・メモリ・ディスクの確かめは当てない。失敗はそのカードの道具の失敗（届かない
+                # ときは 6 時間まで待つ）にし、ほかのカードの起動を止めない。
+                try:
+                    self._launch_cloud(ctx, card, kind)
+                except (StoreUnavailable, CloudUnavailable) as exc:
+                    self._cloud_unreachable(ctx, card, str(exc))
+                except ToolFailure as exc:
+                    self._tool_failure(ctx, card, str(exc))
                 continue
             if mac_blocked:
                 continue
@@ -4564,9 +4570,11 @@ class Runner:
         argv: Sequence[str],
         runs: Sequence[str],
         marks: Mapping[str, Any] | None = None,
+        reservation: str | None = None,
     ) -> bool:
         """審査・再現・関門のレポートを外の仕事にする（`_spawn` の代わり）。起動の印を書いたら
-        `True`。台数・費用で起こせなければ何も書かずに `False`。"""
+        `True`（予約 `reservation` はその印と同じ保存で外す）。台数・費用で起こせなければ何も
+        書かずに `False`。"""
         attempt = int(card.retries.get(f"spawn:{name}", 0)) + 1
         job_id = job_id_for(card.card_id, kind, version, attempt)
         disk = _cloud_disk(trials)
@@ -4586,6 +4594,8 @@ class Runner:
             "job_id": job_id,
             **dict(marks or {}),
         }
+        if reservation is not None and reservation in card.reservations:
+            card.reservations.remove(reservation)
         self.store.save_card(card)
         record = self._cloud_prepare(
             ctx,
@@ -4648,7 +4658,7 @@ class Runner:
         # 審査の時間の上限は順番の 1 試行の見積りの 2 倍（審査は選んだ 1 つの試行を検証の区間
         # ごとに走らせ直す。本 PR の仮置き）。
         estimate = estimate_seconds(1, mode=SERIAL)
-        if self._cloud_spawn(
+        self._cloud_spawn(
             ctx,
             card,
             "review",
@@ -4675,8 +4685,8 @@ class Runner:
             ),
             runs=self._cloud_runs(card, card.version),
             marks={"prior_rows": review_row_count(self._exec_file(REVIEW_LEDGER), eid, execution)},
-        ):
-            card.reservations.remove("review")
+            reservation="review",
+        )
 
     def _cloud_launch_reproduce(self, ctx: _Context, card: CardState) -> None:
         retry_after = card.checks.get("repro_retry_after")
@@ -4708,8 +4718,8 @@ class Runner:
                 PARALLEL,
             ),
             runs=self._cloud_runs(card, 1),
+            reservation="reproduce",
         ):
-            card.reservations.remove("reproduce")
             card.checks.pop("repro_retry_after", None)
 
     def _cloud_reports(self, ctx: _Context, card: CardState) -> dict[str, int] | None:
@@ -4822,7 +4832,9 @@ class Runner:
         cloud = self._cloud()
         now = self.ports.clock.now()
         for record in records:
-            if record.state in {JobState.J1.name, JobState.J2.name}:
+            launching = record.state == JobState.J0.name and record.note == _LAUNCHING
+            if record.state in {JobState.J1.name, JobState.J2.name} or launching:
+                # 起こす呼び出しの途中で止まった J0 も、目印の計算機があれば消す（e3 と同じ照合）。
                 record.ending = True
                 self.jobs.save(record)
                 live = [m.instance_id for m in cloud.machines.find(record.job_id) if m.live]
@@ -4884,6 +4896,13 @@ class Runner:
         if len(data) > len(local):
             _write_bytes(self.paths.exec_worktree / TRIAL_LEDGER, data)
             ctx.notes.append("S3 の台帳の新しい行を実行用の作業木に写した")
+            # 開始の行も早く git に入れる（D37 の仮置き 20）: 走っている run があり、実行記録の
+            # 流れが空いていれば、いまの起動の前の確かめと同じく「台帳の行だけ」の実行記録を頼む
+            # （D25 §4.4 の (ii)〜(iv)）。
+            running = [card for card in self._ordered(ctx) if _phase(card) is CardPhase.C4]
+            state = ctx.state
+            if running and state.exec_pr is None and not state.exec_queue:
+                self._request_exec(ctx, running[0], "ledger")
         write_json(self._mirror_path, {"etag": etag, "broken": False})
 
     # --- ディスクの片づけ（決定 147、D32 の決定 1〜6・10〜19、仮置き 2〜4・17〜23） -------------

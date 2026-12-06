@@ -626,3 +626,24 @@ def test_a_card_keeps_its_place_when_the_setting_changes(tmp_path: Path) -> None
     world.rig.world.put_on_main({COMPUTE_PATH: MAC_COMPUTE})
     _to_c4(world)
     assert world.machines.launched and not world.rig.wrapper.launched
+
+
+def test_start_rows_go_to_git_while_the_run_is_running(tmp_path: Path) -> None:
+    """開始の行も早く git に入る（D37 の仮置き 20）: 写した後に「台帳の行だけ」の実行記録を頼む。"""
+    world = _aws_world(tmp_path)
+    _to_c4(world)
+    world.ledger.data = trial_ledger(1)
+    world.rig.step()
+    assert (world.rig.world.exec_dir / TRIAL).read_bytes() == trial_ledger(1)
+    state = world.rig.state()
+    requests = world.rig.card(CARD_ID)["exec_requests"]
+    assert state["exec_pr"] is not None or any(item["purpose"] == "ledger" for item in requests)
+
+
+def test_a_foreign_launch_mark_is_the_cards_tool_failure(tmp_path: Path) -> None:
+    world = _aws_world(tmp_path)
+    world.put(f"{VERSION_DIR}/launch.json", b'{"job_id": "someone-else"}')
+    for _ in range(3):
+        world.rig.step()
+    assert not world.machines.launched
+    assert world.reasons() == ["TOOL_FAILURE"]
