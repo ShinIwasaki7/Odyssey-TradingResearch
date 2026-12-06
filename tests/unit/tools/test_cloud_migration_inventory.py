@@ -185,3 +185,40 @@ def test_sources_behind_an_ancestor_symlink_are_refused(tmp_path: Path) -> None:
     inventory = _build(tmp_path, ["data/snapshots"])
     assert name in {item.path for item in inventory.skipped}
     assert not any(entry.path.startswith(name + "/") for entry in inventory.entries)
+
+
+def test_unreadable_directory_stops_the_inventory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Codex（main 向けの 1 巡目）: 走査できないディレクトリを黙って飛ばすと、中の評価の物が
+    # 一覧から消えたまま完成の印だけが上がる。一覧を作らずに止める
+    artificial_tree(tmp_path)
+    unreadable = tmp_path / "runs" / "run-1" / "eval"
+    real_scandir = os.scandir
+
+    def scandir(path: object) -> object:
+        if Path(os.fsdecode(path)) == unreadable:  # type: ignore[arg-type]
+            raise PermissionError(13, "Permission denied", os.fspath(unreadable))
+        return real_scandir(path)  # type: ignore[call-overload]
+
+    monkeypatch.setattr(os, "scandir", scandir)
+    with pytest.raises(InventoryError, match="走査できない"):
+        _build(tmp_path, ["runs"])
+
+
+def test_unreadable_file_stops_the_inventory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    artificial_tree(tmp_path)
+    import tools.cloud.migration.inventory as inventory_module
+
+    real = inventory_module.file_sha256
+
+    def file_sha256(path: Path) -> tuple[int, str]:
+        if path.name == "evaluation.json":
+            raise PermissionError(13, "Permission denied", str(path))
+        return real(path)
+
+    monkeypatch.setattr(inventory_module, "file_sha256", file_sha256)
+    with pytest.raises(InventoryError, match="数えられない"):
+        _build(tmp_path, ["runs"])

@@ -201,13 +201,25 @@ def _normalize_source(root: Path, source: str) -> str:
     return name
 
 
+def _walk_failed(error: OSError) -> None:
+    """走査できないディレクトリがあれば一覧を作らない（黙って飛ばすと中のファイルが一覧から消える）。"""
+    where = error.filename if error.filename is not None else "?"
+    raise InventoryError(
+        f"ディレクトリを走査できない（一覧を作らない）: {where}: {error.strerror or error}"
+    ) from error
+
+
 def _walk(root: Path, name: str) -> Iterable[tuple[str, bool]]:
-    """`name` の下のファイルを名前の順に（相対の名前, シンボリックリンクか）で出す。"""
+    """`name` の下のファイルを名前の順に（相対の名前, シンボリックリンクか）で出す。
+
+    走査できないディレクトリ（権限・I/O の誤り）があれば `InventoryError` で止める。
+    `os.walk` は既定でその誤りを無視するので、`onerror` で必ず止める。
+    """
     path = local_file(root, name)
     if path.is_file():
         yield name, False
         return
-    for current, dirs, files in os.walk(path, followlinks=False):
+    for current, dirs, files in os.walk(path, onerror=_walk_failed, followlinks=False):
         base = Path(current)
         relative_base = base.relative_to(root).as_posix()
         kept_dirs: list[str] = []
@@ -261,7 +273,12 @@ def build_inventory(
             if isinstance(routes, Skip):
                 skipped.append(Skipped(rel, routes.rule, routes.reason))
                 continue
-            digests[rel] = file_sha256(local_file(root, rel))
+            try:
+                digests[rel] = file_sha256(local_file(root, rel))
+            except OSError as exc:
+                raise InventoryError(
+                    f"ファイルを数えられない（一覧を作らない）: {rel}: {exc.strerror or exc}"
+                ) from exc
             for route in routes:
                 pending.append((rel, route.key, route.area, route.rule))
     keep = {
