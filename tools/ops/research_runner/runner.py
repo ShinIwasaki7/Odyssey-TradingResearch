@@ -2120,7 +2120,15 @@ class Runner:
             version=card.version if card is not None else None,
             extra=dict(proc.get("extra") or {}),
         )
-        poll = self.ports.workers.poll(request)
+        try:
+            poll = self.ports.workers.poll(request)
+        except VersionDirConflict as exc:
+            if card is None:
+                raise
+            # 作業役は終わっていて、出力の反映の前に版のディレクトリの正本が変わっていた: 起動の
+            # 印を外し（同じ反映を繰り返さない。ほかの作業役を待たせない）、正本を変えずに止める。
+            self._worker_conflict(ctx, card, key, exc)
+            return None
         if poll.status is WorkerStatus.RUNNING:
             return None
         if card is not None:
@@ -2142,6 +2150,19 @@ class Runner:
             self._stop_boundary(ctx, card, role, poll.reason or "")
             return None
         return poll
+
+    def _worker_conflict(
+        self, ctx: _Context, card: CardState, key: str, exc: VersionDirConflict
+    ) -> None:
+        """終わった作業役の出力を正本に反映できない（`VERSION_DIR_CONFLICT`。D37 §5.3.3・§5.6）。
+
+        起動の印を外して結果を捨てる（印を残すと、終わりを見るたびに同じ反映を繰り返して止まり、
+        ほかのカードの作業役と発想役が待ち続け、「このカードを終える」も印が外れるのを待つ）。
+        正本は変えない。カードは停止に残し、答えの後に段がもう一度当たれば作業役を起動し直す。
+        """
+        card.procs.pop(key, None)
+        ctx.notes.append(f"{card.card_id}: 作業役の出力を反映できない（結果を捨てた）")
+        self._stop_card(ctx, card, "VERSION_DIR_CONFLICT", str(exc))
 
     def _worker_request(self, card: CardState, proc: Mapping[str, Any]) -> WorkerRequest:
         return WorkerRequest(
@@ -2178,7 +2199,7 @@ class Runner:
             try:
                 poll = self.ports.workers.poll(self._worker_request(card, proc))
             except VersionDirConflict as exc:
-                self._stop_card(ctx, card, "VERSION_DIR_CONFLICT", str(exc))
+                self._worker_conflict(ctx, card, "worker", exc)
                 self.store.save_card(card)
                 continue
             except ToolFailure as exc:

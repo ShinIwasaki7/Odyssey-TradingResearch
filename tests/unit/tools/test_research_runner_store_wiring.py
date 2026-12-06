@@ -216,6 +216,19 @@ def test_an_unreachable_research_store_waits_for_the_next_step(tmp_path: Path, r
     assert rig.state()["reasons"] == []
 
 
+def _conflicting_worker(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> list[WorkerRequest]:
+    """終わった作業役の出力の反映が食い違う作業役の口（呼ばれた要求を返す）。"""
+    calls: list[WorkerRequest] = []
+
+    def conflict(request: WorkerRequest) -> WorkerPoll:
+        calls.append(request)
+        raise VersionDirConflict(("analysis/comparison.md",))
+
+    rig.workers.add("analyst_report")
+    monkeypatch.setattr(rig.workers, "poll", conflict)
+    return calls
+
+
 def test_a_version_dir_conflict_stops_the_card_and_keeps_it_stopped(
     rig: Rig, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -224,21 +237,36 @@ def test_a_version_dir_conflict_stops_the_card_and_keeps_it_stopped(
     assert "D37 §5.3.3" in row.question
     assert [option.action for option in row.options] == [Action.KEEP, Action.END_CARD]
     _inject(rig, "C8")
-
-    def conflict(request: WorkerRequest) -> WorkerPoll:
-        raise VersionDirConflict(("analysis/comparison.md",))
-
-    rig.workers.add("analyst_report")
-    monkeypatch.setattr(rig.workers, "poll", conflict)
+    calls = _conflicting_worker(rig, monkeypatch)
     rig.step()
     rig.step()
     assert _phase(rig) == "C13"
     reasons = [item["reason"] for item in rig.card(CARD_ID)["reasons"]]
     assert reasons == ["VERSION_DIR_CONFLICT"]
+    # 終わった作業役の印は外れ、同じ反映を繰り返さない（ほかの作業役を待たせない）。
+    assert "worker" not in rig.card(CARD_ID)["procs"]
+    assert len(calls) == 1
     issue = rig.world.issue_for("VERSION_DIR_CONFLICT")
     rig.world.answer(issue.number, "1")
     rig.step()
+    rig.step()
     assert _phase(rig) == "C13"
+    assert len(calls) == 1
+
+
+def test_a_card_stopped_by_a_version_dir_conflict_can_be_ended(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _inject(rig, "C8")
+    _conflicting_worker(rig, monkeypatch)
+    rig.step()
+    rig.step()
+    issue = rig.world.issue_for("VERSION_DIR_CONFLICT")
+    rig.world.answer(issue.number, "2")
+    for _ in range(3):
+        rig.step()
+    assert _phase(rig) == "C14"
+    assert rig.card(CARD_ID)["outcome"] == "VERSION_DIR_CONFLICT"
 
 
 @pytest.mark.parametrize("remote_card", [False, True], ids=["mac-card", "aws-card"])
