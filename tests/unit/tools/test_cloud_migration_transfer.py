@@ -205,7 +205,7 @@ def test_verify_ok_and_deletable_excludes_kept_files(tmp_path: Path) -> None:
     upload(inventory, tmp_path, store, out=io.StringIO())
     fake.calls.clear()
     before = _local(tmp_path)
-    result = verify(inventory, store, out=io.StringIO())
+    result = verify(inventory, tmp_path, store, out=io.StringIO())
     assert result.complete
     assert fake.calls.count("get_object") == len(inventory.entries)
     assert "put_object" not in fake.calls
@@ -237,7 +237,7 @@ def test_verify_finds_each_kind_of_mismatch(tmp_path: Path) -> None:
     fake.objects[metadata].metadata[SHA256_METADATA] = "f" * 64
     original = fake.objects[content].data
     fake.objects[content].data = bytes([original[0] ^ 1]) + original[1:]
-    result = verify(inventory, store, out=io.StringIO())
+    result = verify(inventory, tmp_path, store, out=io.StringIO())
     assert result.statuses[missing] == "missing"
     assert result.statuses[size] == "size_mismatch"
     assert result.statuses[metadata] == "metadata_mismatch"
@@ -483,3 +483,40 @@ def test_profile_wins_over_environment_keys(
     client = store_module.s3_client(session)
     assert session.get_credentials().access_key == "AKIDFROMPROFILE"
     assert client.meta.region_name == "ap-northeast-1"
+
+
+def test_verify_keeps_locally_changed_files_out_of_deletable(tmp_path: Path) -> None:
+    # Codex 1 巡目: 置き場は一覧と合っても、手元が後から変わったファイルを消してよい一覧に入れない
+    artificial_tree(tmp_path)
+    inventory = _inventory(tmp_path)
+    fake = FakeS3()
+    store = MigrationStore(bucket=fake.bucket, client=fake)
+    upload(inventory, tmp_path, store, out=io.StringIO())
+    write_file(tmp_path, "runs/run-1/trades.parquet", b"run-1-TRADES")  # 同じ大きさ・違う中身
+    (tmp_path / "data" / "raw" / "oldcsv" / "XXXYYY" / "old_2019.csv").unlink()
+    result = verify(inventory, tmp_path, store, out=io.StringIO())
+    assert result.complete
+    assert "runs/run-1/trades.parquet" not in result.deletable
+    assert "data/raw/oldcsv/XXXYYY/old_2019.csv" not in result.deletable
+    assert result.local_changed == [
+        "data/raw/oldcsv/XXXYYY/old_2019.csv",
+        "runs/run-1/trades.parquet",
+    ]
+    report = verify_report(inventory, result, now=NOW)
+    assert report["local_changed_paths"] == result.local_changed
+
+
+def test_upload_refuses_files_behind_an_ancestor_symlink(tmp_path: Path) -> None:
+    # 一覧を作った後に祖先のディレクトリがリンクに替わっても、リンクの先を上げない
+    artificial_tree(tmp_path)
+    inventory = _inventory(tmp_path)
+    run_dir = tmp_path / "runs" / "run-1"
+    moved = tmp_path / "moved-run"
+    run_dir.rename(moved)
+    run_dir.symlink_to(moved, target_is_directory=True)
+    fake = FakeS3()
+    result = upload(
+        inventory, tmp_path, MigrationStore(bucket=fake.bucket, client=fake), out=io.StringIO()
+    )
+    assert result.statuses["runs/run-1/trades.parquet"] == "changed"
+    assert not any(key.startswith("runs/run-1/") for key in fake.objects)

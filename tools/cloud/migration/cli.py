@@ -213,7 +213,7 @@ def _cmd_verify(args: argparse.Namespace, out: TextIO, client_factory: ClientFac
         out.write("照らすには同じ引数に --go を足す\n")
         return 0
     store = _store(args, client_factory)
-    result = verify(inventory, store, out=out)
+    result = verify(inventory, Path(args.root).resolve(), store, out=out)
     now = datetime.now(UTC)
     report = verify_report(inventory, result, now=now)
     data = report_bytes(report)
@@ -227,8 +227,13 @@ def _cmd_verify(args: argparse.Namespace, out: TextIO, client_factory: ClientFac
     out.write("結果: " + "、".join(f"{name} {count}" for name, count in counts.items()) + "\n")
     out.write(f"報告: {report_path}（置き場の写し {key}）\n")
     out.write(f"消してよい手元のファイル: {len(result.deletable)} 件（{deletable_path}）\n")
+    if result.local_changed:
+        out.write(
+            f"手元が一覧と違うため消してよい一覧に入れなかった: {len(result.local_changed)} 件"
+            "（一覧を作り直して上げ直す）\n"
+        )
     out.write("道具は何も消していない。消すのは一覧を見た人間が名前で行う\n")
-    return 0 if result.complete else 1
+    return 0 if result.complete and not result.local_changed else 1
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -272,6 +277,9 @@ def _parser() -> argparse.ArgumentParser:
     check = sub.add_parser("verify", help="置き場と一覧を照らす（読み直して SHA-256 を数える）")
     aws_args(check)
     check.add_argument("--inventory", required=True, help="plan が書いた一覧")
+    check.add_argument(
+        "--root", required=True, help="リポジトリの根（手元が一覧と同じかを数え直す）"
+    )
     check.add_argument("--report", required=True, help="照合の報告を書くファイル（上書きしない）")
     return parser
 

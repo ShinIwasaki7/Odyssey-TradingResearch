@@ -166,3 +166,22 @@ def test_load_refuses_broken_or_reordered_inventory(tmp_path: Path) -> None:
             load_inventory(path)
     with pytest.raises(InventoryError):
         load_inventory(tmp_path / "absent.json")
+
+
+def test_sources_behind_an_ancestor_symlink_are_refused(tmp_path: Path) -> None:
+    # Codex 1 巡目: 研究の区分の名前をリンクにして封印のファイルを指しても、研究として扱わない
+    artificial_tree(tmp_path)
+    series = tmp_path / "data" / "snapshots" / SNAPSHOT_ID / "XXXYYY_1h_bid"
+    research = series / "RESEARCH_HISTORY"
+    for child in research.iterdir():
+        child.unlink()
+    research.rmdir()
+    research.symlink_to(series / "LEGACY_HOLDOUT", target_is_directory=True)
+    name = f"data/snapshots/{SNAPSHOT_ID}/XXXYYY_1h_bid/RESEARCH_HISTORY"
+    for source in (name, f"{name}/bars.parquet"):
+        with pytest.raises(InventoryError):
+            _build(tmp_path, [source])
+    # 上の段から指定したときは、リンクをたどらずに「移さない」に出す
+    inventory = _build(tmp_path, ["data/snapshots"])
+    assert name in {item.path for item in inventory.skipped}
+    assert not any(entry.path.startswith(name + "/") for entry in inventory.entries)

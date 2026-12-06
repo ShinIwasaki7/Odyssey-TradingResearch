@@ -32,8 +32,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Final, TextIO
 
-from tools.cloud.migration.classify import local_file
-from tools.cloud.migration.inventory import Entry, Inventory, group_of, marker_rank
+from tools.cloud.migration.classify import has_symlink, local_file
+from tools.cloud.migration.inventory import Entry, Inventory, file_sha256, group_of, marker_rank
 from tools.cloud.migration.store import (
     PART_SIZE,
     LocalChanged,
@@ -165,7 +165,7 @@ def _upload_one(
         return _compare_existing(entry, store, out)
     path = local_file(root, entry.path)
     try:
-        if path.is_symlink() or not path.is_file() or path.stat().st_size != entry.size:
+        if has_symlink(root, entry.path) or not path.is_file() or path.stat().st_size != entry.size:
             raise LocalChanged(entry.key)
         with path.open("rb") as handle:
 
@@ -199,6 +199,8 @@ class VerifyResult:
 
     statuses: dict[str, str] = field(default_factory=dict)
     deletable: list[str] = field(default_factory=list)
+    #: 置き場とは合ったが、手元のファイルがいま一覧と違う（無い・リンク・大きさか SHA-256 が違う）。
+    local_changed: list[str] = field(default_factory=list)
 
     def counts(self) -> dict[str, int]:
         return {
@@ -210,8 +212,13 @@ class VerifyResult:
         return all(status == "ok" for status in self.statuses.values())
 
 
-def verify(inventory: Inventory, store: MigrationStore, *, out: TextIO) -> VerifyResult:
-    """一覧の各行を研究の置き場と照らす。何も書かない・消さない。"""
+def verify(inventory: Inventory, root: Path, store: MigrationStore, *, out: TextIO) -> VerifyResult:
+    """一覧の各行を研究の置き場と照らす。何も書かない・消さない。
+
+    消してよい一覧には、置き場の全部の行が `ok` で、手元に残すものでなく、**手元のファイルが
+    いまも一覧と同じ**（大きさと SHA-256 を数え直す）ものだけを入れる。一覧を作った後に手元が
+    変わったファイルを消すと、置き場に無い新しい中身を失うため。
+    """
     result = VerifyResult()
     existing = store.list_many(list_prefixes([entry.key for entry in inventory.entries]))
     for entry in inventory.entries:
@@ -221,12 +228,25 @@ def verify(inventory: Inventory, store: MigrationStore, *, out: TextIO) -> Verif
     paths: dict[str, list[Entry]] = {}
     for entry in inventory.entries:
         paths.setdefault(entry.path, []).append(entry)
-    result.deletable = sorted(
-        path
-        for path, rows in paths.items()
-        if all(result.statuses[row.key] == "ok" and not row.keep_on_mac for row in rows)
-    )
+    for path, rows in sorted(paths.items()):
+        if not all(result.statuses[row.key] == "ok" and not row.keep_on_mac for row in rows):
+            continue
+        if _local_matches(root, rows[0]):
+            result.deletable.append(path)
+        else:
+            result.local_changed.append(path)
+            out.write(f"local_changed\t{path}\t手元が一覧と違う（消してよい一覧に入れない）\n")
     return result
+
+
+def _local_matches(root: Path, entry: Entry) -> bool:
+    path = local_file(root, entry.path)
+    if has_symlink(root, entry.path) or not path.is_file():
+        return False
+    try:
+        return file_sha256(path) == (entry.size, entry.sha256)
+    except OSError:
+        return False
 
 
 def _verify_one(entry: Entry, store: MigrationStore, existing: dict[str, int]) -> str:
@@ -257,6 +277,7 @@ def verify_report(inventory: Inventory, result: VerifyResult, *, now: datetime) 
             for entry in inventory.entries
         ],
         "deletable_paths": list(result.deletable),
+        "local_changed_paths": list(result.local_changed),
     }
 
 

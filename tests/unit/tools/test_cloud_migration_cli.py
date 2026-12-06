@@ -100,6 +100,8 @@ def test_previews_do_not_call_aws(repo: Path, tmp_path: Path) -> None:
             str(inventory),
             "--report",
             str(tmp_path / "r.json"),
+            "--root",
+            str(repo),
         ],
     ):
         code, text = _run(argv)
@@ -143,7 +145,18 @@ def test_go_end_to_end_with_fake_store(repo: Path, tmp_path: Path) -> None:
     assert code == 0, text
     report = tmp_path / "check" / "verify.json"
     code, text = _run(
-        ["verify", "--bucket", "b", "--inventory", str(inventory), "--report", str(report), "--go"],
+        [
+            "verify",
+            "--bucket",
+            "b",
+            "--inventory",
+            str(inventory),
+            "--report",
+            str(report),
+            "--root",
+            str(repo),
+            "--go",
+        ],
         client_factory=factory,
     )
     assert code == 0, text
@@ -158,7 +171,17 @@ def test_go_end_to_end_with_fake_store(repo: Path, tmp_path: Path) -> None:
     assert _local(repo) == before
     # 報告は上書きしない
     code, _ = _run(
-        ["verify", "--bucket", "b", "--inventory", str(inventory), "--report", str(report)]
+        [
+            "verify",
+            "--bucket",
+            "b",
+            "--inventory",
+            str(inventory),
+            "--report",
+            str(report),
+            "--root",
+            str(repo),
+        ]
     )
     assert code == 2
 
@@ -238,7 +261,17 @@ def test_bad_inventory_is_an_input_error(tmp_path: Path) -> None:
     bad = tmp_path / "bad.json"
     bad.write_text("{}", encoding="utf-8")
     code, text = _run(
-        ["verify", "--bucket", "b", "--inventory", str(bad), "--report", str(tmp_path / "r.json")]
+        [
+            "verify",
+            "--bucket",
+            "b",
+            "--inventory",
+            str(bad),
+            "--report",
+            str(tmp_path / "r.json"),
+            "--root",
+            str(tmp_path),
+        ]
     )
     assert code == 2
     assert "誤り" in text

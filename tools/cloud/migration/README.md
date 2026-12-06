@@ -98,7 +98,7 @@
     を足して上げる（待ち時間は上の表）。画面の行は `uploaded`（上げた）・`present`（同じ中身が既に
     あった）。最後に `全部が置き場にある` と出れば済み。**途中で切れたら、同じコマンドをもう一度
     実行する**（上げ済みの物は飛ばして続きから）
-12. 照合: `uv run --frozen python -m tools.cloud.migration verify --bucket <研究の置き場> --inventory <手順 8 の一覧> --report ~/odyssey_migration/<今日の日付>-1/verify.json --go`
+12. 照合: `uv run --frozen python -m tools.cloud.migration verify --bucket <研究の置き場> --inventory <手順 8 の一覧> --report ~/odyssey_migration/<今日の日付>-1/verify.json --root "$(pwd)" --go`
     （上げた量を受け取る時間）。`結果:` の行で `ok` のほかが 0 件なら合格
 
 ### D. 残りのまとまり（設計書 第6.2節の 4）
@@ -139,3 +139,7 @@
 - `runs/<run_id>/`・snapshot・スワップの値の版は、まとまりの完成の印（`manifest.json`・
   `evaluation.json`）を最後に上げる。まとまりの中で上げられない物があれば、印を上げない（`held`）。
 - 試験は `tests/unit/tools/test_cloud_migration_*.py`（偽物の S3 と botocore の Stubber。AWS を呼ばない）。
+- 照合は、消してよい一覧に入れる前に手元のファイルの大きさと SHA-256 を数え直す。一覧を作った後に
+  手元が変わった・消えた・途中にシンボリックリンクがあるファイルは入れず、`local_changed` と出す
+  （一覧を作り直して上げ直す）。
+- 指定した名前の途中（祖先のディレクトリ）か末尾にシンボリックリンクがあれば、一覧に入れない。

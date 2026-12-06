@@ -34,6 +34,7 @@ from tools.cloud.migration.classify import (
     Skip,
     SwapTableReader,
     classify,
+    has_symlink,
     local_file,
     validate_relative,
 )
@@ -190,10 +191,12 @@ def _normalize_source(root: Path, source: str) -> str:
     if name.split("/")[0] not in ("data", "runs"):
         raise InventoryError(f"data/ か runs/ の下だけを指定できる: {source!r}")
     path = local_file(root, name)
-    if not path.exists() and not path.is_symlink():
+    if has_symlink(root, name):
+        raise InventoryError(f"途中か末尾にシンボリックリンクがあるものは指定できない: {name}")
+    if not path.exists():
         raise InventoryError(f"手元に無い: {name}")
     real_root = Path(root).resolve()
-    if path.is_symlink() or not path.resolve().is_relative_to(real_root):
+    if not path.resolve().is_relative_to(real_root):
         raise InventoryError(f"リポジトリの外を指すもの・シンボリックリンクは指定できない: {name}")
     return name
 

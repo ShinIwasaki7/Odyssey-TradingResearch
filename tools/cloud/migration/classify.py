@@ -51,6 +51,7 @@ __all__ = [
     "Route",
     "Skip",
     "classify",
+    "has_symlink",
     "local_file",
     "swap_table_reader",
     "validate_relative",
@@ -130,6 +131,20 @@ def validate_relative(name: str) -> tuple[str, ...]:
 def local_file(root: Path, name: str) -> Path:
     """相対の名前を `root` の下の手元のパスにする。"""
     return Path(root).joinpath(*validate_relative(name))
+
+
+def has_symlink(root: Path, name: str) -> bool:
+    """`root` から `name` までの途中（祖先のディレクトリを含む）か末尾にシンボリックリンクがあるか。
+
+    振り分けは名前と場所で決めるので、名前と実体がずれる経路（祖先のリンクで研究の区分の名前の下に
+    封印のファイルが見えるなど）は通さない。
+    """
+    current = Path(root)
+    for part in validate_relative(name):
+        current = current / part
+        if current.is_symlink():
+            return True
+    return False
 
 
 def swap_table_reader(root: Path) -> SwapTableReader:
