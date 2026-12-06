@@ -617,13 +617,6 @@ def test_a_lost_reproduction_is_retried_once(tmp_path: Path) -> None:
     assert f"{CARD_ID}-reproduce-v1-a2" in _launched_jobs(world)
 
 
-def test_the_final_validation_of_an_aws_card_waits_for_pr_eight(tmp_path: Path) -> None:
-    world = _aws_card(tmp_path, "C12")
-    world.rig.step()
-    assert world.reasons() == ["TOOL_FAILURE"]
-    assert not world.machines.launched
-
-
 def test_a_card_keeps_its_place_when_the_setting_changes(tmp_path: Path) -> None:
     world = _aws_world(tmp_path)
     world.rig.step()
