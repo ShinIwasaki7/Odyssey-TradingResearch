@@ -101,6 +101,23 @@ AI の作業役は AWS を呼ばない（`aws` コマンドも boto3 も実行�
 
 結果（合格か、控えた行）を司令塔に伝える。鍵や ARN は伝えない。
 
+### F. 手で 1 本出して、Mac の 1 本と比べる（設計書 第8.2節。人間の go の後。約 1 時間 30 分、費用 約 0.3 ドル）
+
+道具は `tools/cloud/one_job.py`（実行器を通さない）。成果物は研究の置き場の `jobs/<仕事の識別子>/out/` にだけ置かれ、正本（`runs/`）には触れない。
+
+前提: A〜E が済んでいる。boto3 と台帳の置き場の PR と、この道具の PR が main に入っている。比べる実験が読む snapshot が研究の置き場の `data/snapshots/<snapshot の識別子>/` にある（移す道具。設計書 第6節）。
+
+25. Mac で `git fetch origin && git rev-parse origin/main` を実行し、40 桁のコミットを控える（1 分）
+26. そのコミットの作業木で、基準の 1 本を Mac で走らせる: `uv run --frozen odyssey-fx experiment run --experiment configs/experiments/strategy_a_usdjpy_mt5_standard.yaml --snapshots <data/snapshots の場所> --out ~/odyssey_d37_check/mac/`（25〜32 分。D35 §5.3 と同じ形）
+27. 下見: `uv run --frozen python -m tools.cloud.one_job submit --bucket <研究の置き場> --job-id d37-check-<今日の日付> --commit <手順 25 の値> --experiment configs/experiments/strategy_a_usdjpy_mt5_standard.yaml --snapshot <snapshot の識別子> --time-limit-hours 2`。仕事の書式と起こし方が出るだけで、AWS は呼ばない（1 分）
+28. 同じコマンドの最後に `--go` を足して出す（1 分。**ここから費用が始まる**）
+29. 30〜45 分後から 10 分おきに `uv run --frozen python -m tools.cloud.one_job status --bucket <研究の置き場> --job-id <同じ識別子>` を実行し、`"done"` に `exit_code` が出るまで待つ（`prepare_failed` に理由が出たら、それを控えて止める）（約 45 分）
+30. `uv run --frozen python -m tools.cloud.one_job fetch --bucket <研究の置き場> --job-id <同じ識別子> --dest ~/odyssey_d37_check/aws/` で取ってくる（5 分）
+31. `uv run --frozen python -m tools.ops.regression_digest --before ~/odyssey_d37_check/mac/runs/<run_id>/ --after ~/odyssey_d37_check/aws/runs/<run_id>/` で比べる（2 分。出るのは一致・不一致だけ）
+32. 手順 29 の `status` で計算機の状態が `terminated` であることを確かめる。残っていれば `terminate ... --go` で消す（1 分）
+
+結果（一致か不一致か、`done` の `exit_code`・`local_trial_ledger_changed`）を司令塔に伝える。
+
 ## 起動の手順（計算機の上で動くもの）
 
 起動の型板の user-data（型板の `ComputeLaunchTemplate`）は、次の順に動く（設計書 第5.2節の手順 0）。
@@ -109,7 +126,7 @@ AI の作業役は AWS を呼ばない（`aws` コマンドも boto3 も実行�
 2. 目印のタグ（`OdysseyJobId`・`OdysseyJobKind`・`OdysseyCommit`）を IMDSv2 で読み、形を確かめる
 3. 公開のリポジトリからそのコミットだけを取り出し、`HEAD` が同じで作業木が clean であることを確かめる（鍵は置かない）
 4. 固定の版の `uv` を入れ、固定の版の Python と `uv sync --frozen` で依存を入れる
-5. `selfcheck` なら人工のデータの固定値の試験（設計書 第8.1節の 93 件）を走らせ、結果の 1 行をシステムログに出して 20 分後に消える。`job` なら計算機の係（`tools.cloud.compute_agent`。実装 PR 3 で足す）を起動し、終わったら電源を切る
+5. `selfcheck` なら人工のデータの固定値の試験（設計書 第8.1節の 93 件）を走らせ、結果の 1 行をシステムログに出して 20 分後に消える。`job` なら計算機の係（`tools.cloud.compute_agent`。実装 PR 3）を起動し、終わったら電源を切る。計算機の係は研究の置き場の名前を目印のタグ `OdysseyResearchBucket` から読む（起こす側が付ける。手順 F の道具は自動で付ける）
 
 途中で失敗したら `odyssey-boot: failed: <理由>` をシステムログに出して直ちに電源を切る（印は上げない）。
 
