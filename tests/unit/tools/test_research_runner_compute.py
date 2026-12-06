@@ -10,7 +10,7 @@ import pytest
 import yaml
 
 from tools.ops.hypothesis_cards.repo import DirView, ToolFailure
-from tools.ops.research_runner.cli import cloud_ports, ledger_source
+from tools.ops.research_runner.cli import cloud_ports, ledger_source, origin_settings
 from tools.ops.research_runner.compute import (
     COMPUTE_PATH,
     MAC_ONLY,
@@ -110,3 +110,28 @@ def test_the_cloud_ports_are_built_only_with_a_research_bucket(tmp_path: Path) -
     PlaceStore(paths.cloud_dir).fix("h-a", "aws", "2026-12-06T00:00:00Z")
     assert stores.is_remote("h-a") and not stores.is_remote("h-b")
     assert ledger_source(REPO) is None  # 台帳の宣言は手元のファイル（いまの main）
+
+
+def test_the_settings_follow_origin_main_not_the_exec_worktree(tmp_path: Path) -> None:
+    """設定の PR を merge しただけで切り替わる（実行用の作業木が古くても。Codex 7 巡目）。"""
+    origin = tmp_path / "origin"
+    (origin / COMPUTE_PATH).parent.mkdir(parents=True)
+    (origin / COMPUTE_PATH).write_text(
+        yaml.safe_dump(_with(place="aws", research_bucket="odyssey-research")), encoding="utf-8"
+    )
+    ledger = origin / "configs" / "ledger" / "trial_ledger_store.yaml"
+    ledger.parent.mkdir(parents=True)
+    ledger.write_text(
+        "schema_version: 1\nstore: s3\ns3:\n  bucket: odyssey-ledger\n  profile: odyssey-runner\n",
+        encoding="utf-8",
+    )
+    stale = tmp_path / "exec"  # 実行用の作業木（設定の PR の前のまま。ファイルが無い）
+    settings, source = origin_settings(lambda: DirView(origin), stale)
+    assert settings.place == "aws" and settings.research_bucket == "odyssey-research"
+    assert source is not None
+
+    def broken() -> DirView:
+        raise ToolFailure("origin/main を読めない")
+
+    settings, source = origin_settings(broken, REPO)
+    assert settings.place == "mac" and source is None  # 読めなければ実行用の作業木から
