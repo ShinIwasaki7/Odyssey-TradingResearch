@@ -100,6 +100,55 @@ def test_the_plan_writes_marks_last_and_never_reflects_the_console_log(tmp_path:
     assert ReflectPlan.from_bytes(plan.to_bytes()) == plan
 
 
+def _retired_search(tmp_path: Path, target: VersionDir) -> tuple[Path, ReflectPlan]:
+    """走らせ直しの退避で `search/` を `search.1/` へ移し、新しい束縛の記録を作る前に終わった姿。"""
+    for name, data in {
+        "search/ledger_execution.json": b"old binding",
+        "search/units.parquet": b"old units",
+        "search/exit_code.txt": b"0\n",
+    }.items():
+        target.write(name, data)
+    working = tmp_path / "work"
+    baseline = fetch_version_dir(target, working)
+    (working / "search").rename(working / "search.1")
+    return working, plan_from_working_copy(PREFIX, baseline, working)
+
+
+def test_a_retired_mark_is_deleted_only_after_its_new_name_is_written(tmp_path: Path) -> None:
+    target = _seed(LocalStore(tmp_path / "store"))
+    _, plan = _retired_search(tmp_path, target)
+    order = [(step.op, step.key) for step in plan.steps]
+    for name in ("ledger_execution.json", "exit_code.txt"):
+        assert order.index(("put", f"search.1/{name}")) < order.index(("delete", f"search/{name}"))
+    assert order[-2:] == [
+        ("delete", "search/exit_code.txt"),
+        ("delete", "search/ledger_execution.json"),
+    ]
+
+
+@IMPLEMENTATIONS
+def test_a_reflection_cut_before_the_retired_mark_is_written_keeps_the_original(
+    make: Maker, tmp_path: Path
+) -> None:
+    store, _ = make(tmp_path)
+    target = _seed(store)
+    working, plan = _retired_search(tmp_path, target)
+
+    def cut(key: str) -> bytes:
+        if key == "search.1/ledger_execution.json":
+            raise RuntimeError("計算機が消えた")
+        return (working / key).read_bytes()
+
+    with pytest.raises(RuntimeError, match="計算機が消えた"):
+        apply_plan(target, plan, cut)
+    assert target.read("search/ledger_execution.json") == b"old binding"
+    assert plan_progress(target, plan) is PlanProgress.PARTIAL
+    apply_plan(target, plan, _source(working))
+    assert target.read("search.1/ledger_execution.json") == b"old binding"
+    assert target.read("search/ledger_execution.json") is None
+    assert plan_progress(target, plan) is PlanProgress.COMPLETE
+
+
 def test_a_plan_with_an_unknown_operation_is_refused() -> None:
     raw = (
         b'{"schema_version": 1, "prefix": "p", "baseline": {},'

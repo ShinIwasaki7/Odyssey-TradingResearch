@@ -180,7 +180,13 @@ def _completion_rank(key: str) -> int | None:
 
 
 def _ordered(puts: Mapping[str, str], deletes: Iterable[str]) -> tuple[Step, ...]:
-    """書く（完成の印でないもの）→ 消す → 完成の印（決まった順）。"""
+    """書く（完成の印でないもの）→ 消す（完成の印でないもの）→ 完成の印を書く（決まった順）
+    → 完成の印を消す（逆の順）。
+
+    完成の印を消すのは、すべての書く操作の後に置く。走らせ直しの退避で `search/` が
+    `search.1/` へ移るとき、退避先の束縛の記録などを書いてから元の印を消すため（D37 §5.3.3 の
+    「新しい名前に写してから古い名前を消す」。途中で止まっても元の記録を失わない）。
+    """
     plain = [
         Step("put", key, digest)
         for key, digest in sorted(puts.items())
@@ -189,8 +195,18 @@ def _ordered(puts: Mapping[str, str], deletes: Iterable[str]) -> tuple[Step, ...
     marks = sorted(
         ((rank, key) for key in puts if (rank := _completion_rank(key)) is not None),
     )
-    removed = [Step("delete", key) for key in sorted(deletes)]
-    return (*plain, *removed, *(Step("put", key, puts[key]) for _, key in marks))
+    removed = sorted(deletes)
+    plain_removed = [Step("delete", key) for key in removed if _completion_rank(key) is None]
+    marks_removed = sorted(
+        ((rank, key) for key in removed if (rank := _completion_rank(key)) is not None),
+        key=lambda item: (-item[0], item[1]),
+    )
+    return (
+        *plain,
+        *plain_removed,
+        *(Step("put", key, puts[key]) for _, key in marks),
+        *(Step("delete", key) for _, key in marks_removed),
+    )
 
 
 def _reflected(key: str) -> bool:
