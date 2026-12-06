@@ -504,7 +504,7 @@ def open_copy(
         record.baseline = fetch_version_dir(version_dir, experiment_dir)
         record.save(record_path)
         run_objects: list[ObjectInfo] = []
-        for run_id in run_ids_of(experiment_dir):
+        for run_id in dict.fromkeys(run_ids_of(experiment_dir)):
             prefix = check_key(f"runs/{run_id}")
             found = runs.list(prefix)
             if not any(info.key == f"{prefix}/manifest.json" for info in found):
@@ -614,7 +614,7 @@ def close_copy(
     if record.ready and record.baseline is not None and not record.reflected:
         target = VersionDir(store, record.version_prefix)
         working = record.work_root / record.version_prefix
-        plan = _resumable_plan(plan_path, record.version_prefix)
+        plan = _resumable_plan(plan_path, record.version_prefix, record.baseline)
         if plan is None:
             plan = plan_from_working_copy(
                 record.version_prefix, record.baseline, working, exclude=_final_only
@@ -632,10 +632,13 @@ def close_copy(
     return result
 
 
-def _resumable_plan(plan_path: Path, prefix: str) -> ReflectPlan | None:
-    """前の試みの計画（届かなくて途中で止まったもの）。同じ版のディレクトリの計画なら続ける。"""
+def _resumable_plan(plan_path: Path, prefix: str, baseline: Baseline) -> ReflectPlan | None:
+    """前の試みの計画（届かなくて途中で止まったもの）。同じ版のディレクトリで、同じ写し（控えの
+    一覧が同じ）の計画なら続ける。前の最終検証の写しの計画（食い違いで残ったものなど）は使わない。"""
     try:
         plan = ReflectPlan.from_bytes(plan_path.read_bytes())
     except (OSError, ValueError, KeyError, TypeError):
         return None
-    return plan if plan.prefix == prefix else None
+    if plan.prefix != prefix or dict(plan.baseline.objects) != dict(baseline.objects):
+        return None
+    return plan

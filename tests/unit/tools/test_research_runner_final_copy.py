@@ -46,6 +46,7 @@ from tools.ops.research_runner.final_copy import (
     StoreDownloader,
     assume_final_reader,
     close_copy,
+    discard_copy,
     open_copy,
     remove_sealed,
     sealed_places,
@@ -357,6 +358,26 @@ def test_a_changed_master_is_a_conflict_and_keeps_the_working_copy(tmp_path: Pat
     assert setup.work_root.exists() and setup.record.exists()
 
 
+def test_a_stale_plan_from_an_earlier_copy_is_not_reused(tmp_path: Path) -> None:
+    setup = _Setup(tmp_path)
+    experiment_dir = setup.open()
+    (experiment_dir / "final" / "1").mkdir(parents=True)
+    (experiment_dir / "final" / "1" / "permit.json").write_bytes(b"{}")
+    memory_store(setup.research).write(f"{PREFIX}/analysis.md", b"someone else wrote")
+    with pytest.raises(VersionDirConflict):
+        setup.close()
+    assert setup.plan.exists()
+    # 人間が調べて写しを片づけた後、もう一度取ってきて最終検証をやり直した。
+    discard_copy(setup.record, setup.work_parent)
+    experiment_dir = setup.open()
+    (experiment_dir / "final" / "2").mkdir(parents=True)
+    (experiment_dir / "final" / "2" / "permit.json").write_bytes(b"{}")
+    result = setup.close()
+    assert result is not None and result.written == 1
+    assert f"{PREFIX}/final/2/permit.json" in setup.research.objects
+    assert f"{PREFIX}/final/1/permit.json" not in setup.research.objects
+
+
 class _FailSecond:
     """2 つ目の取り寄せで切れる口（封印のファイルを 1 つ置いた後に失敗する）。"""
 
@@ -444,7 +465,7 @@ def _final_world(tmp_path: Path) -> tuple[AwsWorld, MemoryS3, list[str]]:
     rig.cloud = CloudPorts(
         settings=rig.cloud.settings, machines=rig.cloud.machines, final_reader=reader
     )
-    rig.evaluation.run_ids = lambda path: (RUN,)  # type: ignore[method-assign]
+    rig.evaluation.run_ids = lambda path: (RUN,)  # type: ignore[method-assign,assignment]
     return world, sealed, sessions
 
 
@@ -577,3 +598,22 @@ def test_a_mac_card_final_validation_is_unchanged(tmp_path: Path) -> None:
 def test_the_compute_setting_still_ships_with_mac() -> None:
     data = yaml.safe_load((ROOT / "configs" / "runner" / "compute.yaml").read_text("utf-8"))
     assert data["place"] == "mac"
+
+
+def test_the_cli_builds_the_final_copy_ports_without_calling_aws(tmp_path: Path) -> None:
+    from tools.ops.research_runner.cli import cloud_ports
+    from tools.ops.research_runner.compute import parse_compute
+    from tools.ops.research_runner.runner import Paths
+
+    data = yaml.safe_load((ROOT / "configs" / "runner" / "compute.yaml").read_text("utf-8"))
+    data["place"] = "aws"
+    data["aws"]["research_bucket"] = "odyssey-research"
+    paths = Paths(repo=tmp_path, exec_worktree=tmp_path / "exec", snapshots=tmp_path / "s")
+    _, cloud = cloud_ports(parse_compute(data), paths)
+    assert cloud is not None and cloud.final_reader is not None
+    assert isinstance(cloud.research_reader, S3Downloader)
+    assert cloud.research_reader.bucket == "odyssey-research"
+    reader = cloud.final_reader(session_name(CARD_ID))
+    assert isinstance(reader, S3Downloader) and reader.bucket == "odyssey-research"
+    # 作るだけでは client を作らない（名乗りも AWS の呼び出しもしない）。
+    assert cloud.research_reader._client is None and reader._client is None  # noqa: SLF001
