@@ -721,3 +721,19 @@ def test_a_job_spec_not_yet_written_is_written_again_without_a_retry(tmp_path: P
     retries = world.rig.card(CARD_ID)["retries"]
     assert "reproduce_lost" not in retries and not any(k.startswith("cloud_lost") for k in retries)
     assert world.reasons() == []
+
+
+def test_conversion_snapshots_are_fetched_too(tmp_path: Path) -> None:
+    """換算の snapshot も計算機が取ってくる（重複なし。Codex 4 巡目）。"""
+    world = _aws_card(tmp_path, "C9")
+    config = EXPERIMENT_CONFIG + (
+        b'conversion_snapshots:\n  standard: "'
+        + b"4" * 64
+        + b'"\n  candidate: "'
+        + b"1" * 64
+        + b'"\n'
+    )
+    world.rig.world.put_on_main({experiment_path(EXPERIMENT, 1): config})
+    world.rig.step()
+    spec = json.loads(world.client.objects[f"jobs/{CARD_ID}-report-v1-a1/job.json"][0])
+    assert spec["inputs"]["snapshots"] == ["1" * 64, "2" * 64, "4" * 64]

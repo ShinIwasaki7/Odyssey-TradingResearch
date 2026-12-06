@@ -4145,12 +4145,15 @@ class Runner:
             raise ToolFailure(f"{path} を読めない: {exc}") from exc
         if not isinstance(data, dict):
             raise ToolFailure(f"{path} が origin/main に無いか対応表でない")
-        snapshots = data.get("snapshots")
-        found: list[str] = []
-        if isinstance(snapshots, dict):
-            found = sorted({str(value) for value in snapshots.values() if isinstance(value, str)})
-        elif isinstance(snapshots, str):
-            found = [snapshots]
+        # 評価のコマンドが開く snapshot の項目すべて（両組の `snapshots`・換算の
+        # `conversion_snapshots`、単一の実行の `snapshot`・`conversion_snapshot`。Codex 4 巡目）。
+        found = sorted(
+            {value for key in _SNAPSHOT_KEYS for value in _snapshot_values(data.get(key))}
+        )
+        if not _snapshot_values(data.get("snapshots")) and not _snapshot_values(
+            data.get("snapshot")
+        ):
+            found = []
         swap = data.get("swap_table")
         swaps: tuple[str, ...] = ()
         if isinstance(swap, dict) and isinstance(swap.get("version_id"), str):
@@ -5945,6 +5948,19 @@ _CONFLICT_KINDS: Final = ("RUN_ARTIFACT_CONFLICT", "VERSION_DIR_CONFLICT")
 def _conflict_of(record: JobRecord) -> str | None:
     """外の仕事の `done.json` の食い違いの種類（run の詳細・版のディレクトリ。D37 §5.6）。"""
     return next((kind for kind in _CONFLICT_KINDS if kind in record.conflicts), None)
+
+
+#: 実験設定の中で、評価のコマンドが snapshot の識別子として開く項目（`app/config/experiment*.py`）。
+_SNAPSHOT_KEYS: Final = ("snapshots", "conversion_snapshots", "snapshot", "conversion_snapshot")
+
+
+def _snapshot_values(value: object) -> list[str]:
+    """項目の値の snapshot の識別子（組ごとの対応表か、単一の文字列）。"""
+    if isinstance(value, dict):
+        return [str(item) for item in value.values() if isinstance(item, str)]
+    if isinstance(value, str):
+        return [value]
+    return []
 
 
 def _cloud_disk(trials: int) -> int:
