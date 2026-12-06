@@ -1,0 +1,398 @@
+"""計算機の係の手順 1〜8 を端から端まで（D37 §5.2・§10 の 4）。AWS を呼ばない。
+
+置き場と計算機の操作は偽物（`tests/fixtures/cloud_compute.py`）、リポジトリは一時の git の
+リポジトリ、走らせるコマンドは `odyssey-fx experiment …` の代わりの小さな Python のスクリプト
+（引数の `--out` の下に run の詳細と版のディレクトリの物を書く）。
+"""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+import botocore.credentials
+import botocore.session
+import pytest
+
+from tests.fixtures.cloud_compute import BUCKET, FakeObjectStore, FakeSystem
+from tools.cloud import compute_agent
+from tools.cloud.compute_agent import agent as agents
+from tools.cloud.compute_agent.job import (
+    JobSpec,
+    VersionDirSpec,
+    job_payload,
+    listing_digest,
+    out_prefix,
+)
+from tools.cloud.compute_agent.store import file_sha256
+from tools.ops.run_experiment import EXIT_TIMED_OUT, Plan
+
+JOB = "card-run-v1-a1"
+SNAP = "5" * 64
+RUN = "7" * 64
+VD = "runs/experiments/exp_a/v1/"
+
+FAKE_COMMAND = r"""
+import json, os, sys, time
+from pathlib import Path
+
+args = sys.argv[1:]
+out = Path(args[args.index("--out") + 1])
+mode = os.environ.get("FAKE_MODE", "ok")
+Path(os.environ["FAKE_ENV_DUMP"]).write_text(json.dumps(
+    {k: v for k, v in os.environ.items() if k.startswith("AWS_")}
+))
+print("console output that must not be uploaded")
+run = out / "runs" / "7777777777777777777777777777777777777777777777777777777777777777"
+(run / "tables").mkdir(parents=True, exist_ok=True)
+(run / "tables" / "trades.csv").write_text("t")
+vd = out / "runs" / "experiments" / "exp_a" / "v1"
+vd.mkdir(parents=True, exist_ok=True)
+(vd / "search").mkdir(exist_ok=True)
+(vd / "search" / "ledger_execution.json").write_text("{}")
+if mode == "ledger":
+    Path("research").mkdir(exist_ok=True)
+    with open("research/trial_ledger.jsonl", "a") as handle:
+        handle.write("{}\n")
+if mode == "sleep":
+    time.sleep(120)
+(run / "manifest.json").write_text(json.dumps({"run_id": "x", "git_commit": "c"}))
+(vd / "experiment_outcome.json").write_text("{}")
+sys.exit(3 if mode == "fail" else 0)
+"""
+
+
+def _git(repo: Path, *args: str) -> str:
+    completed = subprocess.run(
+        ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return completed.stdout.strip()
+
+
+class Setup:
+    def __init__(self, tmp_path: Path, *, kind: str = "run", ledger_profile: str | None = None):
+        self.tmp = tmp_path
+        self.repo = tmp_path / "repo"
+        (self.repo / "configs" / "ledger").mkdir(parents=True)
+        if ledger_profile is not None:
+            (self.repo / "configs" / "ledger" / "trial_ledger_store.yaml").write_text(
+                "schema_version: 1\nstore: s3\ns3:\n"
+                f"  bucket: odyssey-ledger-test\n  profile: {ledger_profile}\n",
+                encoding="utf-8",
+            )
+        else:
+            (self.repo / "configs" / "ledger" / "trial_ledger_store.yaml").write_text(
+                "schema_version: 1\nstore: local\ns3: null\n", encoding="utf-8"
+            )
+        (self.repo / "research").mkdir()
+        (self.repo / "research" / "trial_ledger.jsonl").write_text("", encoding="utf-8")
+        _git(self.repo, "init", "-q")
+        _git(self.repo, "add", "-A")
+        _git(self.repo, "commit", "-q", "-m", "init")
+        self.commit = _git(self.repo, "rev-parse", "HEAD")
+        self.script = tmp_path / "fake_odyssey.py"
+        self.script.write_text(FAKE_COMMAND, encoding="utf-8")
+        self.env_dump = tmp_path / "env.json"
+        self.store = FakeObjectStore()
+        self.system = FakeSystem()
+        self.store.seed(f"data/snapshots/{SNAP}/manifest.json", b"{}")
+        self.store.seed(f"data/snapshots/{SNAP}/USDJPY/part.parquet", b"bars")
+        self.store.seed(VD + "launch.json", b'{"job": 1}')
+        self.kind = kind
+        self.charts_calls: list[tuple[Plan, int]] = []
+        self.on_charts: Any = None
+
+    def spec(self, **changes: Any) -> JobSpec:
+        sha = file_sha256_bytes(b'{"job": 1}')
+        values: dict[str, Any] = {
+            "job_id": JOB,
+            "kind": self.kind,
+            "commit": self.commit,
+            "argv": (
+                "experiment",
+                self.kind,
+                "--out",
+                "{out}",
+                "--snapshots",
+                "{snapshots}",
+                "--repo-root",
+                "{repo}",
+            ),
+            "output_prefix": "",
+            "version_dir": VersionDirSpec("exp_a", 1, listing_digest({"launch.json": sha})),
+            "snapshots": (SNAP,),
+            "swap_tables": (),
+            "runs": (),
+            "experiment_bindings": False,
+            "time_limit_seconds": 3600,
+            "charts": self.kind == "run",
+            "disk_gib": 60,
+        }
+        values.update(changes)
+        return JobSpec(**values)
+
+    def put_job(self, spec: JobSpec) -> None:
+        self.store.seed(f"jobs/{JOB}/job.json", json.dumps(job_payload(spec)).encode())
+
+    def agent(self, *, mode: str = "ok", environ: dict[str, str] | None = None) -> agents.Agent:
+        def charts(plan: Plan, code: int) -> int | None:
+            self.charts_calls.append((plan, code))
+            if self.on_charts is not None:
+                self.on_charts()
+            return 0
+
+        env = {
+            "PATH": "/usr/bin:/bin",
+            "FAKE_MODE": mode,
+            "FAKE_ENV_DUMP": str(self.env_dump),
+            "AWS_ACCESS_KEY_ID": "must-not-pass",
+            "AWS_PROFILE": "must-not-pass",
+            **(environ or {}),
+        }
+        return agents.Agent(
+            job_id=JOB,
+            store=self.store,
+            system=self.system,
+            paths=agents.AgentPaths(repo=self.repo, work=self.tmp / "work"),
+            odyssey=(sys.executable, str(self.script)),
+            environ=env,
+            rss=lambda: 123456,
+            charts=charts,
+        )
+
+    def done(self) -> dict[str, Any]:
+        payload: dict[str, Any] = json.loads(self.store.text(f"jobs/{JOB}/done.json"))
+        return payload
+
+
+def file_sha256_bytes(data: bytes) -> str:
+    import hashlib
+
+    return hashlib.sha256(data).hexdigest()
+
+
+def test_success_markers_order_and_reflection(tmp_path: Path) -> None:
+    s = Setup(tmp_path)
+    s.put_job(s.spec())
+    assert s.agent().run() == agents.EXIT_DONE
+    written = s.store.written()
+    assert written[0] == f"jobs/{JOB}/started.json"
+    done_at = written.index(f"jobs/{JOB}/done.json")
+    assert all(key.startswith(f"jobs/{JOB}/staging/") for key in written[done_at + 1 :]), (
+        "done.json の後は staging の片付けだけ"
+    )
+    assert s.store.keys(f"jobs/{JOB}/staging/") == []
+    # run の詳細（manifest.json を最後に）と版のディレクトリ
+    runs = [key for key in written[:done_at] if key.startswith(f"runs/{RUN}/")]
+    assert runs[-1] == f"runs/{RUN}/manifest.json"
+    assert s.store.text(VD + "exit_code.txt") == "0\n"
+    assert "123456 maximum resident set size" in s.store.text(VD + "time.log")
+    assert VD + "started_at_utc.txt" in s.store.objects
+    assert VD + "search/ledger_execution.json" in s.store.objects
+    vd_writes = [key for key in written if key.startswith(VD)]
+    assert vd_writes[-2:] == [VD + "experiment_outcome.json", VD + "exit_code.txt"]
+    assert not any(key.endswith("console.log") for key in s.store.objects)
+    done = s.done()
+    assert done["exit_code"] == 0 and done["timed_out"] is False
+    assert done["conflicts"] == [] and done["charts_exit_code"] == 0
+    assert done["local_trial_ledger_changed"] is False
+    started = json.loads(s.store.text(f"jobs/{JOB}/started.json"))
+    assert started["instance_type"] == "m7i.xlarge" and len(started["distributions_sha256"]) == 64
+    # 電源を切る予約の置き直し（上限 1 時間 ＋ 図の段 30 分 ＋ 上げ込み 1 時間 ＋ 10 分）
+    assert s.system.shutdowns == [agents.shutdown_minutes(3600)] == [160]
+    # 図の段は作業用の写しの版のディレクトリで
+    (plan, code) = s.charts_calls[0]
+    assert code == 0
+    assert plan.version_dir == tmp_path / "work" / "out" / "runs" / "experiments" / "exp_a" / "v1"
+    assert plan.repo == tmp_path / "work" / "out" and plan.worktree == s.repo
+
+
+def test_command_failure_is_reflected_without_charts(tmp_path: Path) -> None:
+    s = Setup(tmp_path)
+    s.put_job(s.spec())
+    assert s.agent(mode="fail").run() == agents.EXIT_DONE
+    assert s.done()["exit_code"] == 3
+    assert s.store.text(VD + "exit_code.txt") == "3\n"
+    assert s.charts_calls == []
+
+
+def test_time_limit_terminates_and_reflects_version_dir_only(tmp_path: Path) -> None:
+    s = Setup(tmp_path)
+    s.put_job(s.spec(time_limit_seconds=60))
+    assert s.agent(mode="sleep").run() == agents.EXIT_DONE
+    done = s.done()
+    assert done["timed_out"] is True and done["exit_code"] == EXIT_TIMED_OUT == 124
+    assert s.store.keys("runs/" + RUN) == []  # run の詳細は上げない（仮置き 47）
+    assert s.store.text(VD + "exit_code.txt") == "124\n"
+    assert VD + "time.log" in s.store.objects
+    assert s.charts_calls == []
+
+
+@pytest.mark.parametrize(
+    ("change", "reason"),
+    [
+        ("commit", "コミット"),
+        ("digest", "一覧のダイジェスト"),
+        ("snapshot", "snapshot"),
+        ("deadline", "準備の枠"),
+        ("no_job", "仕事の書式"),
+        ("bad_job", "仕事の書式が成り立たない"),
+    ],
+)
+def test_prepare_failures(tmp_path: Path, change: str, reason: str) -> None:
+    s = Setup(tmp_path)
+    spec = s.spec()
+    if change == "commit":
+        spec = s.spec(commit="0" * 40)
+    elif change == "digest":
+        spec = s.spec(version_dir=VersionDirSpec("exp_a", 1, "0" * 64))
+    elif change == "snapshot":
+        spec = s.spec(snapshots=("6" * 64,))
+    if change == "bad_job":
+        s.store.seed(f"jobs/{JOB}/job.json", b"{}")
+    elif change != "no_job":
+        s.put_job(spec)
+    if change == "deadline":
+        s.system.clock = agents.PREPARE_SECONDS + 1
+    assert s.agent().run() == agents.EXIT_PREPARE_FAILED
+    failed = json.loads(s.store.text(f"jobs/{JOB}/prepare_failed.json"))
+    assert reason in failed["reason"]
+    assert f"jobs/{JOB}/started.json" in s.store.objects
+    assert f"jobs/{JOB}/done.json" not in s.store.objects
+    assert s.system.shutdowns == []
+
+
+def test_no_started_marker_when_store_unreachable(tmp_path: Path) -> None:
+    s = Setup(tmp_path)
+    s.put_job(s.spec())
+    s.store.fail["put"] = 1
+    assert s.agent().run() == agents.EXIT_NO_MARKER
+    assert f"jobs/{JOB}/started.json" not in s.store.objects
+
+
+def test_reflection_retries_then_succeeds(tmp_path: Path) -> None:
+    s = Setup(tmp_path)
+    s.put_job(s.spec())
+    s.store.fail["copy"] = 2
+    assert s.agent().run() == agents.EXIT_DONE
+    assert f"runs/{RUN}/manifest.json" in s.store.objects
+    assert s.done()["conflicts"] == []
+
+
+def test_reflection_gives_up_after_one_hour(tmp_path: Path) -> None:
+    s = Setup(tmp_path)
+    s.put_job(s.spec())
+    s.store.fail["copy"] = 10**6
+    start = s.system.clock
+    assert s.agent().run() == agents.EXIT_REFLECT_GAVE_UP
+    assert f"jobs/{JOB}/done.json" not in s.store.objects
+    assert s.system.clock - start <= agents.UPLOAD_SECONDS + 10
+
+
+def test_version_dir_conflict_keeps_canonical_and_parks_working_copy(tmp_path: Path) -> None:
+    s = Setup(tmp_path)
+    s.put_job(s.spec())
+    s.on_charts = lambda: s.store.seed(VD + "launch.json", b'{"someone": "else"}')
+    assert s.agent().run() == agents.EXIT_DONE
+    done = s.done()
+    assert [c["kind"] for c in done["conflicts"]] == ["VERSION_DIR_CONFLICT"]
+    assert VD + "exit_code.txt" not in s.store.objects
+    assert f"jobs/{JOB}/version_dir/exit_code.txt" in s.store.objects
+    assert f"jobs/{JOB}/version_dir/console.log" not in s.store.objects
+
+
+def test_report_job_reflects_nothing_and_keeps_records(tmp_path: Path) -> None:
+    s = Setup(tmp_path, kind="report")
+    s.put_job(s.spec())
+    assert s.agent().run() == agents.EXIT_DONE
+    assert s.store.keys("runs/") == [VD + "launch.json"]
+    assert s.store.text(f"jobs/{JOB}/records/exit_code.txt") == "0\n"
+    assert f"jobs/{JOB}/records/console.log" not in s.store.objects
+
+
+def test_out_prefix_job_never_touches_canonical_places(tmp_path: Path) -> None:
+    s = Setup(tmp_path)
+    prefix = out_prefix(JOB)
+    s.store.objects.pop(VD + "launch.json")
+    s.put_job(
+        s.spec(output_prefix=prefix, version_dir=VersionDirSpec("exp_a", 1, listing_digest({})))
+    )
+    assert s.agent().run() == agents.EXIT_DONE
+    assert [key for key in s.store.keys() if key.startswith("runs/")] == []
+    assert f"{prefix}runs/{RUN}/manifest.json" in s.store.objects
+    assert f"{prefix}{VD}exit_code.txt" in s.store.objects
+
+
+def test_local_ledger_change_is_copied_and_flagged(tmp_path: Path) -> None:
+    s = Setup(tmp_path)
+    s.put_job(s.spec())
+    assert s.agent(mode="ledger").run() == agents.EXIT_DONE
+    assert s.done()["local_trial_ledger_changed"] is True
+    assert s.store.text(f"jobs/{JOB}/local_trial_ledger.jsonl") == "{}\n"
+
+
+def test_command_gets_no_keys_and_a_keyless_ledger_profile(tmp_path: Path) -> None:
+    s = Setup(tmp_path, ledger_profile="odyssey-runner")
+    s.put_job(s.spec())
+    assert s.agent().run() == agents.EXIT_DONE
+    env = json.loads(s.env_dump.read_text())
+    assert "AWS_ACCESS_KEY_ID" not in env and "AWS_PROFILE" not in env
+    config = Path(env["AWS_CONFIG_FILE"])
+    assert config.read_text() == "[profile odyssey-runner]\nregion = ap-northeast-1\n"
+    assert Path(env["AWS_SHARED_CREDENTIALS_FILE"]).read_text() == ""
+    # botocore はこのプロファイルを見つけ、鍵が無いので計算機の役割（IMDS）まで順に探す。
+    session = botocore.session.Session(profile="odyssey-runner")
+    session.set_config_variable("config_file", str(config))
+    session.set_config_variable("credentials_file", env["AWS_SHARED_CREDENTIALS_FILE"])
+    assert session.get_scoped_config() == {"region": "ap-northeast-1"}
+    resolver = botocore.credentials.create_credential_resolver(session)
+    methods = [provider.METHOD for provider in resolver.providers]
+    assert "iam-role" in methods and "env" not in methods
+
+
+def test_shutdown_minutes_formula() -> None:
+    assert agents.shutdown_minutes(0) == 100  # 図の段 30 分 ＋ 上げ込み 60 分 ＋ 10 分
+    assert agents.shutdown_minutes(61) == 102  # 秒は分に切り上げ
+
+
+def test_main_refuses_bad_job_id_without_touching_the_machine() -> None:
+    assert compute_agent.main(["--job-id", "bad id"]) == agents.EXIT_NO_MARKER
+
+
+@pytest.mark.parametrize("tags", [{}, {agents.BUCKET_TAG: "Bad_Bucket"}])
+def test_main_needs_the_bucket_tag(monkeypatch: pytest.MonkeyPatch, tags: dict[str, str]) -> None:
+    from tools.cloud.compute_agent import system
+
+    monkeypatch.setattr(system, "LinuxSystem", lambda: FakeSystem(tags=tags))
+    assert compute_agent.main(["--job-id", JOB]) == agents.EXIT_NO_MARKER
+
+
+def test_main_builds_the_agent_from_tags(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from tools.cloud.compute_agent import store, system
+
+    built: dict[str, Any] = {}
+    monkeypatch.setattr(system, "LinuxSystem", lambda: FakeSystem(tags={agents.BUCKET_TAG: BUCKET}))
+    monkeypatch.setattr(store, "aws_session", lambda profile: built.setdefault("profile", profile))
+    monkeypatch.setattr(store, "s3_client", lambda session: "client")
+
+    def fake_run(self: agents.Agent) -> int:
+        built["bucket"] = self.store.bucket  # type: ignore[attr-defined]
+        built["paths"] = self.paths
+        return 0
+
+    monkeypatch.setattr(agents.Agent, "run", fake_run)
+    assert compute_agent.main(["--job-id", JOB, "--repo", str(tmp_path), "--work", "w"]) == 0
+    assert built["profile"] is None and built["bucket"] == BUCKET
+    assert built["paths"].repo == tmp_path.resolve()
+
+
+def test_file_sha256_helper_matches(tmp_path: Path) -> None:
+    path = tmp_path / "x"
+    path.write_bytes(b'{"job": 1}')
+    assert file_sha256(path) == file_sha256_bytes(b'{"job": 1}')
