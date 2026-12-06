@@ -531,6 +531,8 @@ class JobRecord:
     commit: str = ""
     #: 起こす呼び出しが初めて断られた・届かなかった時刻（e2。1 時間で止める）。
     launch_failing_since: str | None = None
+    #: 最後に起こす呼び出しをした時刻（再起動の照合 e3 で引き取る計算機の起動時刻。Codex 6 巡目）。
+    launch_requested_at: str | None = None
     instance_id: str | None = None
     launched_at: str | None = None
     #: 枠の終わり（電源を切る予約の最も遅い時刻。費用の予約の終わり）。

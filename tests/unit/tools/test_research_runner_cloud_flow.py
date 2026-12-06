@@ -72,6 +72,8 @@ class FakeMachines:
     terminated: list[str] = field(default_factory=list)
     refuse: LaunchRefused | None = None
     unreachable: bool = False
+    #: 次の起こす呼び出しで、計算機は起きたが応答が失われる（実行器には届かない）。
+    lose_response: bool = False
 
     def launch(self, request: LaunchRequest) -> str:
         if self.unreachable:
@@ -84,6 +86,9 @@ class FakeMachines:
             return found[0].instance_id
         instance = f"i-{len(self.launched):017x}"
         self.by_job[request.job_id] = [Machine(instance, "running")]
+        if self.lose_response:
+            self.lose_response = False
+            raise CloudUnavailable("偽物: 応答が失われた")
         return instance
 
     def find(self, job_id: str) -> tuple[Machine, ...]:
@@ -747,3 +752,24 @@ def test_review_rows_added_outside_the_runner_do_not_block_an_aws_review(tmp_pat
     world.rig.step()
     assert (world.rig.world.exec_dir / REVIEW_LEDGER).read_bytes() == review_ledger(1)
     assert _launched_jobs(world) == [f"{CARD_ID}-review-v2-a1"]
+
+
+def test_an_adopted_machine_uses_the_time_of_the_launch_request(tmp_path: Path) -> None:
+    """応答が失われた起動を次の 1 歩で引き取るとき、起動時刻は起こす呼び出しの時刻（記録を
+    作った時刻ではない）。準備中の計算機を 70 分の守りで誤って消さない（Codex 6 巡目）。"""
+    world = _aws_world(tmp_path)
+    world.rig.step()
+    world.machines.lose_response = True
+    for _ in range(3):
+        world.rig.step()
+        if world.machines.launched:
+            break
+    store = JobStore(world.rig.paths.cloud_dir)
+    record = store.load(JOB)
+    assert record is not None and record.state == "J0" and record.launch_requested_at
+    store.save(replace(record, created_at="2026-01-01T00:00:00Z"))  # 記録はずっと前に作った
+    _to_c4(world)
+    adopted = world.job()
+    assert adopted["launched_at"] == record.launch_requested_at
+    world.rig.step(minutes=30)
+    assert not world.machines.terminated

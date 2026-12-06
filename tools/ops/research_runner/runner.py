@@ -4327,12 +4327,16 @@ class Runner:
             self._apply_job(ctx, record, JobEvent.E3)
             found = cloud.machines.find(record.job_id)
             if found:
-                self._cloud_adopt(ctx, record, found[0].instance_id, parse_time(record.created_at))
+                # 起動時刻は最後に起こす呼び出しをした時刻（記録を作った時刻ではない。準備の
+                # 70 分の守り e13 と費用の数えの始まり。Codex 6 巡目の指摘）。
+                requested = record.launch_requested_at or record.created_at
+                self._cloud_adopt(ctx, record, found[0].instance_id, parse_time(requested))
                 return True
         settings = cloud.settings
         if settings.research_bucket is None:
             raise ToolFailure("研究の置き場の名前が無い（configs/runner/compute.yaml）")
         record.note = _LAUNCHING
+        record.launch_requested_at = format_time(ctx.now)
         self.jobs.save(record)
         request = LaunchRequest(
             job_id=record.job_id,
