@@ -46,6 +46,7 @@ __all__ = [
     "plan_from_working_copy",
     "plan_progress",
     "reflect_files",
+    "reflect_moves",
 ]
 
 #: 完成の印になる記録（物の名前の最後の部分）。計画の最後に、この順で書く（読み手は印が見えたら
@@ -353,16 +354,100 @@ def apply_plan(
 def reflect_files(target: VersionDir, files: Mapping[str, bytes], plan_path: Path) -> ReflectResult:
     """決まった物を正本に書く（Mac の実行器の書き込み。控え → 計画をファイルへ → 反映）。
 
-    控えは書く直前の正本の一覧（書く物は付記の SHA-256 まで読む）。計画は `plan_path` に残す
-    （やり直しのときに同じ計画で続けられる）。
+    控えは書く直前の正本の一覧（書く物は付記の SHA-256 まで読む）。計画は `plan_path` に残し、
+    反映し終えたら消す。前の試みの計画が残っていて、同じ版のディレクトリに同じ物（名前と
+    SHA-256）を書くものなら、その計画（とその控え）で続ける（通信の途切れの後のやり直しで、自分の
+    途中までの反映を食い違いと取り違えない。D37 §5.3.3）。
     """
-    infos = []
-    for info in target.list():
-        if info.key in files and info.sha256 is None:
-            found = target.info(info.key)
-            infos.append(found if found is not None else info)
-        else:
-            infos.append(info)
-    plan = plan_files(target.prefix, baseline_of(infos), files)
-    plan.write(plan_path)
-    return apply_plan(target, plan, lambda key: bytes(files[key]))
+    wanted = {check_key(key): sha256_hex(data) for key, data in files.items() if _reflected(key)}
+    plan = _resumable(plan_path, target.prefix, wanted)
+    if plan is None:
+        infos = []
+        for info in target.list():
+            if info.key in files and info.sha256 is None:
+                found = target.info(info.key)
+                infos.append(found if found is not None else info)
+            else:
+                infos.append(info)
+        plan = plan_files(target.prefix, baseline_of(infos), files)
+        plan.write(plan_path)
+    result = apply_plan(target, plan, lambda key: bytes(files[key]))
+    plan_path.unlink(missing_ok=True)
+    return result
+
+
+def _resumable(plan_path: Path, prefix: str, wanted: Mapping[str, str]) -> ReflectPlan | None:
+    """残っている計画が同じ物を書くものなら返す（読めない・違うなら `None`）。"""
+    try:
+        plan = ReflectPlan.from_bytes(plan_path.read_bytes())
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    if plan.prefix != prefix or any(step.op != "put" for step in plan.steps):
+        return None
+    planned = {step.key: step.sha256 for step in plan.steps}
+    unchanged = {
+        key: digest for key, digest in wanted.items() if plan.baseline.sha256(key) == digest
+    }
+    return plan if planned == {k: v for k, v in wanted.items() if k not in unchanged} else None
+
+
+def reflect_moves(target: VersionDir, moves: Mapping[str, str], plan_path: Path) -> ReflectResult:
+    """物を別の名前へ移す（退避の世代の付け替え。D37 §5.3.3「新しい名前に写して古い名前を消す」）。
+
+    `moves` は元の名前 → 新しい名前（版のディレクトリからの相対）。元が無い物は飛ばす。計画は
+    すべての「書く」の後にすべての「消す」を置く（途中で止まっても、元を消すのは写し終えた後だけ）。
+    計画は `plan_path` に残し、反映し終えたら消す。前の試みの計画が残っていて同じ付け替えなら、その
+    計画で続ける（書く物の中身は、まだ残っている元から読む）。
+    """
+    for old_name, new_name in moves.items():
+        check_key(old_name)
+        check_key(new_name)
+    origin = {new_name: old_name for old_name, new_name in moves.items()}
+    plan = _resumable_moves(plan_path, target.prefix, moves)
+    if plan is None:
+        infos = []
+        contents: dict[str, str] = {}
+        for info in target.list():
+            if info.key in moves:
+                found = target.info(info.key)
+                if found is None or found.sha256 is None:
+                    data = target.read(info.key)
+                    if data is None:
+                        continue
+                    digest = sha256_hex(data)
+                else:
+                    digest = found.sha256
+                contents[info.key] = digest
+                infos.append(found if found is not None else info)
+            else:
+                infos.append(info)
+        baseline = baseline_of(infos)
+        puts = [Step("put", moves[key], digest) for key, digest in sorted(contents.items())]
+        deletes = [Step("delete", key) for key in sorted(contents)]
+        plan = ReflectPlan(prefix=target.prefix, baseline=baseline, steps=(*puts, *deletes))
+        plan.write(plan_path)
+
+    def source(key: str) -> bytes:
+        data = target.read(origin[key])
+        if data is None:
+            raise VersionDirConflict((origin[key],), "（移す元が書く前に無くなった）")
+        return data
+
+    result = apply_plan(target, plan, source)
+    plan_path.unlink(missing_ok=True)
+    return result
+
+
+def _resumable_moves(plan_path: Path, prefix: str, moves: Mapping[str, str]) -> ReflectPlan | None:
+    """残っている計画が同じ付け替えなら返す（読めない・違うなら `None`）。"""
+    try:
+        plan = ReflectPlan.from_bytes(plan_path.read_bytes())
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    if plan.prefix != prefix:
+        return None
+    deleted = {step.key for step in plan.steps if step.op == "delete"}
+    written = {step.key for step in plan.steps if step.op == "put"}
+    if not deleted <= set(moves) or written != {moves[key] for key in deleted}:
+        return None
+    return plan

@@ -19,9 +19,10 @@
 相対の名前。どちらでも版のディレクトリは `runs/experiments/<実験>/v<版>/` で同じ名前になる
 （D37 §4.3）。
 
-**中身の識別**: 物ごとに ETag（中身が変われば変わる値）と SHA-256 を持つ。手元の実装は ETag も
-SHA-256 にする。S3 の実装は、この口が書いた物に SHA-256 を物の付記（メタデータ `sha256`）として
-持たせる（D37 §5.3.3）。一覧の操作は付記を返さないので、要るときは `info` で 1 つずつ読む。
+**中身の識別**: 物ごとに ETag（中身が変われば変わる値）と SHA-256 を持つ。手元の実装の ETag は
+大きさと変更の時刻（一覧で中身を読まないため）。S3 の実装は、この口が書いた物に SHA-256 を物の
+付記（メタデータ `sha256`）として持たせる（D37 §5.3.3）。一覧の操作は付記を返さないので、
+要るときは `info` で 1 つずつ読む。
 """
 
 from __future__ import annotations
@@ -31,7 +32,7 @@ import os
 import stat
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from typing import Any, Final, Protocol
 
 from tools.ops.hypothesis_cards.repo import ToolFailure
@@ -87,8 +88,8 @@ def check_key(key: str) -> str:
     """物の名前の形を確かめる（空・絶対・`..`・空の区切りを断る）。"""
     if not key or key.startswith("/") or key.endswith("/"):
         raise ValueError(f"物の名前の形が違う: {key!r}")
-    parts = PurePosixPath(key).parts
-    if any(part in {"", ".", ".."} for part in parts) or "\\" in key or "//" in key:
+    parts = key.split("/")
+    if any(part in {"", ".", ".."} for part in parts) or "\\" in key:
         raise ValueError(f"物の名前の形が違う: {key!r}")
     return key
 
@@ -110,7 +111,7 @@ def version_prefix(experiment: str, version: int) -> str:
 class ObjectInfo:
     """物 1 つの名前・大きさ・中身の識別（成績は読まない）。
 
-    `sha256` は分かるときだけ（手元の実装はいつも、S3 の実装は `info` で付記を読んだときだけ）。
+    `sha256` は分かるときだけ（`info` と `write` の結果。一覧は持たない）。
     """
 
     key: str
@@ -159,6 +160,15 @@ class ObjectStore(Protocol):
 # --- 手元のディレクトリの実装 -------------------------------------------------------------
 
 
+def _local_etag(entry: os.stat_result) -> str:
+    """手元のファイルの中身の識別（大きさと変更の時刻。中身が変われば変わる）。
+
+    一覧のたびにすべての中身を読まないため、SHA-256 ではなくこの値を ETag にする（SHA-256 は
+    `info` で 1 つずつ読む。S3 の実装と同じ使い方）。
+    """
+    return f"{entry.st_size:x}-{entry.st_mtime_ns:x}"
+
+
 @dataclass(frozen=True, slots=True)
 class LocalStore:
     """手元のディレクトリ（Mac のカード。いまと同じ動き。D37 仮置き 54）。
@@ -188,12 +198,26 @@ class LocalStore:
         except OSError as exc:
             raise StoreUnavailable(f"{key}: {type(exc).__name__}") from exc
 
+    def _stat(self, key: str) -> os.stat_result | None:
+        """普通のファイルの `lstat`（無い・普通のファイルでない: `None`。リンク: 読めない）。"""
+        try:
+            found = os.lstat(self._path(key))
+        except FileNotFoundError:
+            return None
+        except OSError as exc:
+            raise StoreUnavailable(f"{key}: {type(exc).__name__}") from exc
+        if stat.S_ISLNK(found.st_mode):
+            raise StoreUnavailable(f"{key}: リンク")
+        return found if stat.S_ISREG(found.st_mode) else None
+
     def info(self, key: str) -> ObjectInfo | None:
+        found = self._stat(key)
+        if found is None:
+            return None
         data = self.read(key)
         if data is None:
             return None
-        digest = sha256_hex(data)
-        return ObjectInfo(key=key, size=len(data), etag=digest, sha256=digest)
+        return ObjectInfo(key=key, size=len(data), etag=_local_etag(found), sha256=sha256_hex(data))
 
     def list(self, prefix: str = "") -> tuple[ObjectInfo, ...]:
         base_key = _check_prefix(prefix)
@@ -210,12 +234,14 @@ class LocalStore:
             dirs[:] = sorted(name for name in dirs if not os.path.islink(Path(current) / name))
             for name in sorted(files):
                 path = Path(current) / name
-                if os.path.islink(path) or not path.is_file():
+                try:
+                    entry = os.lstat(path)
+                except OSError:
                     continue
+                if not stat.S_ISREG(entry.st_mode):
+                    continue  # リンク・ファイルでないものは飛ばす
                 key = path.relative_to(self.root).as_posix()
-                info = self.info(key)
-                if info is not None:
-                    found.append(info)
+                found.append(ObjectInfo(key=key, size=entry.st_size, etag=_local_etag(entry)))
         return tuple(sorted(found, key=lambda item: item.key))
 
     def create(self, key: str, data: bytes) -> bool:
@@ -245,10 +271,12 @@ class LocalStore:
             path.parent.mkdir(parents=True, exist_ok=True)
             tmp.write_bytes(data)
             os.replace(tmp, path)
+            written = os.lstat(path)
         except OSError as exc:
             raise StoreUnavailable(f"{key}: {type(exc).__name__}") from exc
-        digest = sha256_hex(data)
-        return ObjectInfo(key=key, size=len(data), etag=digest, sha256=digest)
+        return ObjectInfo(
+            key=key, size=len(data), etag=_local_etag(written), sha256=sha256_hex(data)
+        )
 
     def delete(self, key: str) -> None:
         try:
@@ -511,7 +539,9 @@ class VersionDir:
         return self.store.info(self.key(name)) is not None
 
     def info(self, name: str) -> ObjectInfo | None:
-        return self.store.info(self.key(name))
+        """物の識別（名前は版のディレクトリからの相対。`list` と同じ）。"""
+        found = self.store.info(self.key(name))
+        return None if found is None else ObjectInfo(name, found.size, found.etag, found.sha256)
 
     def list(self, sub: str = "") -> tuple[ObjectInfo, ...]:
         """版のディレクトリ（か、その下の `sub`）の物。名前は版のディレクトリからの相対。"""

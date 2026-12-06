@@ -50,6 +50,7 @@ __all__ = [
     "fetch_version_dir",
     "fetched_at",
     "is_binding_record",
+    "local_binding_keys",
     "mirror_bindings",
     "sync_tree",
 ]
@@ -59,14 +60,26 @@ EXPERIMENTS_PREFIX: Final = "runs/experiments"
 #: 作業用の写しの根に置く控え（取ってきた時刻と、物ごとの ETag）。
 WORKCOPY_MANIFEST: Final = ".workcopy.json"
 #: 束縛の記録（版のディレクトリの `search/` と、退避した世代の `search.<n>/`。D01 §10.3・
-#: D09 §11.3）。
+#: D09 §11.3）。版と世代の番号の形は評価のコマンドの読み方（`fs_store` の L11）と同じ。実験の名前は
+#: 字種で絞らない（L11 は名前を問わずにすべての実験を読むため）。
 BINDING_RECORD: Final = re.compile(
-    r"runs/experiments/[A-Za-z0-9_][A-Za-z0-9_-]*/v[0-9]+/search(\.[0-9]+)?/ledger_execution\.json"
+    r"runs/experiments/[^/]+/v[1-9][0-9]*/search(\.[1-9][0-9]*)?/ledger_execution\.json"
 )
 
 
 def is_binding_record(key: str) -> bool:
     return BINDING_RECORD.fullmatch(key) is not None
+
+
+def local_binding_keys(local: LocalStore) -> tuple[str, ...]:
+    """手元の全部の版の束縛の記録の名前（決まった深さだけを見る。探索の記録の木は辿らない）。"""
+    base = local.root / EXPERIMENTS_PREFIX
+    found = [
+        path.relative_to(local.root).as_posix()
+        for path in base.glob("*/v*/search*/ledger_execution.json")
+        if not path.is_symlink() and path.is_file()
+    ]
+    return tuple(sorted(key for key in found if is_binding_record(key)))
 
 
 def _version_of(key: str) -> str:
@@ -140,17 +153,25 @@ def sync_tree(
     """`store` の `prefix` の下を `dest` に写す（ETag が変わった物だけ取ってくる。仮置き 53）。
 
     `dest` の下の物の名前は置き場と同じ（`dest/<物の名前>`）。前に写して、いま置き場に無い物は
-    写しから消す（写しが自分で置いた物だけ。控えに無いファイルには触れない）。一覧か読みが
-    失敗したら、写しと控えを変えずに `StoreUnavailable`。
+    写しから消す（写しが自分で置いた物のうち、`prefix` の下で `select` に合う物だけ。控えに無い
+    ファイルと、ほかの接頭辞で写した物には触れない。同じ `dest` に版のディレクトリ 1 つと全体を
+    交互に写しても、互いの物を消さない）。一覧か読みが失敗したら、写しと控えを変えずに
+    `StoreUnavailable`。
     """
     previous = _load_manifest(dest)
     known: dict[str, str] = {
         str(key): str(etag) for key, etag in (previous.get("objects") or {}).items()
     }
+    base = prefix.strip("/")
+
+    def managed(key: str) -> bool:
+        inside = not base or key == base or key.startswith(f"{base}/")
+        return inside and (select is None or select(key))
+
     listing = [
         info
         for info in store.list(prefix)
-        if Path(info.key).name not in NEVER_REFLECTED and (select is None or select(info.key))
+        if Path(info.key).name not in NEVER_REFLECTED and managed(info.key)
     ]
     wanted = {info.key: info.etag for info in listing}
     fetched: dict[str, bytes] = {}
@@ -165,16 +186,20 @@ def sync_tree(
     for key, data in fetched.items():
         _write(_place(dest, key), data)
     removed = 0
-    for key in sorted(set(known) - set(wanted)):
+    for key in sorted(key for key in set(known) - set(wanted) if managed(key)):
         path = dest / check_key(key)
         if path.is_file() and not path.is_symlink():
             path.unlink()
             removed += 1
     stamp = now().strftime("%Y-%m-%dT%H:%M:%SZ")
     dest.mkdir(parents=True, exist_ok=True)
+    objects = {key: etag for key, etag in known.items() if not managed(key)} | wanted
     _write(
         dest / WORKCOPY_MANIFEST,
-        (json.dumps({"fetched_at": stamp, "objects": wanted}, indent=1) + "\n").encode("utf-8"),
+        (
+            json.dumps({"fetched_at": stamp, "objects": dict(sorted(objects.items()))}, indent=1)
+            + "\n"
+        ).encode("utf-8"),
     )
     return SyncResult(
         fetched=len(fetched),
@@ -189,7 +214,9 @@ def binding_tree(local: LocalStore, remote: ObjectStore | None, cache: Path, des
 
     研究の置き場が無ければ（すべて Mac のカード）手元の根をそのまま返す（いまと同じ。写さない）。
     ある場合は、S3 の束縛の記録を `cache` に写し（ETag が変わった物だけ）、`dest` を空から作り、
-    S3 の分 → 手元の分の順に置く（同じ名前は手元が勝つ。Mac のカードの正本は手元。仮置き 54）。
+    S3 の分 → 手元の分の順に置く。手元に版のディレクトリがある版は、S3 の分を使わず手元の分だけを
+    置く（Mac のカードの正本は手元。仮置き 54。S3 に置いた写しが退避の前の古い世代のままでも、
+    「最も新しい世代」の選び方（L11）を手元と同じにするため）。
     """
     if remote is None:
         return local.root
@@ -199,13 +226,13 @@ def binding_tree(local: LocalStore, remote: ObjectStore | None, cache: Path, des
     dest.mkdir(parents=True)
     for path in sorted((cache / EXPERIMENTS_PREFIX).rglob("ledger_execution.json")):
         key = path.relative_to(cache).as_posix()
-        if is_binding_record(key):
-            _write(_place(dest, key), path.read_bytes())
-    for info in local.list(EXPERIMENTS_PREFIX):
-        if is_binding_record(info.key):
-            data = local.read(info.key)
-            if data is not None:
-                _write(_place(dest, info.key), data)
+        if not is_binding_record(key) or os.path.lexists(local.root / _version_of(key)):
+            continue
+        _write(_place(dest, key), path.read_bytes())
+    for key in local_binding_keys(local):
+        data = local.read(key)
+        if data is not None:
+            _write(_place(dest, key), data)
     return dest
 
 
@@ -223,11 +250,10 @@ def mirror_bindings(local: LocalStore, remote: ObjectStore, manifest: Path) -> t
     if not isinstance(known, dict):
         known = {}
     current: dict[str, bytes] = {}
-    for info in local.list(EXPERIMENTS_PREFIX):
-        if is_binding_record(info.key):
-            data = local.read(info.key)
-            if data is not None:
-                current[info.key] = data
+    for key in local_binding_keys(local):
+        data = local.read(key)
+        if data is not None:
+            current[key] = data
     remote_keys = {
         info.key for info in remote.list(EXPERIMENTS_PREFIX) if is_binding_record(info.key)
     }

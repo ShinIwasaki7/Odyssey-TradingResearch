@@ -170,7 +170,12 @@ from tools.ops.research_runner.state import (
     parse_time,
     write_json,
 )
-from tools.ops.research_runner.store import LocalStore, VersionDir, VersionStores
+from tools.ops.research_runner.store import (
+    LocalStore,
+    StoreUnavailable,
+    VersionDir,
+    VersionStores,
+)
 from tools.ops.research_runner.texts import (
     CLOCK_END,
     CLOCK_WAIT,
@@ -200,6 +205,7 @@ from tools.ops.research_runner.texts import (
 from tools.ops.research_runner.workcopy import (
     EXPERIMENTS_PREFIX,
     binding_tree,
+    fetch_version_dir,
     mirror_bindings,
     sync_tree,
 )
@@ -1914,6 +1920,23 @@ class Runner:
         sync_tree(version_dir.store, version_dir.prefix, root, now=self.ports.clock.now)
         return root / version_dir.prefix
 
+    def _private_copy(self, card: CardState, purpose: str, version_dir: VersionDir) -> Path:
+        """切り離して走らせるコマンドに渡す版のディレクトリのパス（D37 §5.3.4）。
+
+        手元のディレクトリは正本のパスのまま（いまと同じ）。S3 などの置き場は、その起動だけの
+        作業用の写しを新しく取ってくる（1 歩ごとに新しくする共有の写しは、走っている間に変わり
+        うるので渡さない）。写しは使い捨てで、次の同じ起動のときに作り直す。
+        """
+        local = version_dir.local_path()
+        if local is not None:
+            return local
+        base = self._workcopy_root() / "private" / f"{card.card_id}--{purpose}"
+        if base.exists():
+            shutil.rmtree(base)
+        dest = base / version_dir.prefix
+        fetch_version_dir(version_dir, dest)
+        return dest
+
     def _workcopy_root(self) -> Path:
         root = self.stores.workcopy_root
         if root is None:
@@ -1944,19 +1967,28 @@ class Runner:
         remote = self.stores.remote
         if remote is None:
             return
-        written, removed = mirror_bindings(
-            self.stores.local, remote, self.paths.cloud_dir / "mirrored_bindings.json"
-        )
-        if written or removed:
-            ctx.notes.append(
-                f"束縛の記録の写しを S3 に置いた（書いた {written}・消した {removed}）"
+        try:
+            written, removed = mirror_bindings(
+                self.stores.local, remote, self.paths.cloud_dir / "mirrored_bindings.json"
             )
-        sync_tree(remote, EXPERIMENTS_PREFIX, self._workcopy_root(), now=self.ports.clock.now)
+            if written or removed:
+                ctx.notes.append(
+                    f"束縛の記録の写しを S3 に置いた（書いた {written}・消した {removed}）"
+                )
+            sync_tree(remote, EXPERIMENTS_PREFIX, self._workcopy_root(), now=self.ports.clock.now)
+        except StoreUnavailable as exc:
+            # 届かない: 写しは最後に取ってきたまま（画面は取ってきた時刻を出す）。次の 1 歩で
+            # やり直す。6 時間を超えたときの止め方は外の仕事と一緒に実装 PR 6（D37 §5.3.5）。
+            ctx.notes.append(f"研究の置き場に届かない（次の 1 歩でやり直す）: {exc}")
 
     def _move_attempt(self, card: CardState) -> None:
         run = card.run or {}
         attempt = int(run.get("attempt", 1))
-        move_attempt(self._run_dir(card), attempt)
+        move_attempt(
+            self._run_dir(card),
+            attempt,
+            self.paths.cloud_dir / "reflect" / f"{card.card_id}--attempt-{attempt}.json",
+        )
         run.update(
             {
                 "attempt": attempt + 1,
@@ -2520,10 +2552,13 @@ class Runner:
         if proc is None:
             if self._stopped(ctx):
                 return
-            # 固定は版のディレクトリに書かない: AWS のカードは作業用の写し（審査の数値の記録
-            # `review/<nonce>/` を含む）を渡す。Mac のカードは正本のパスのまま（D37 §5.3.4）。
-            version_dir = self._working_dir(
-                self.stores.version_dir(card.card_id, card.experiment, card.version)
+            # 固定は版のディレクトリに書かない: AWS のカードは、この起動だけの作業用の写し（審査の
+            # 数値の記録 `review/<nonce>/` を含む）を渡す。Mac のカードは正本のパスのまま（D37
+            # §5.3.4）。
+            version_dir = self._private_copy(
+                card,
+                "fix",
+                self.stores.version_dir(card.card_id, card.experiment, card.version),
             )
             command = [
                 *self.ports.odyssey,

@@ -35,6 +35,7 @@ from types import ModuleType
 from typing import Final, overload
 
 from tools.ops.research_runner.ports import WrapperContract
+from tools.ops.research_runner.reflect import reflect_moves
 from tools.ops.research_runner.resources import PARALLEL, SERIAL
 from tools.ops.research_runner.store import LocalStore, StoreUnavailable, VersionDir
 
@@ -179,19 +180,21 @@ def read_run(where: Path | VersionDir) -> RunFiles:
 
 
 @overload
-def move_attempt(where: Path, attempt: int) -> Path: ...
+def move_attempt(where: Path, attempt: int, plan_path: Path | None = None) -> Path: ...
 
 
 @overload
-def move_attempt(where: VersionDir, attempt: int) -> Path | None: ...
+def move_attempt(where: VersionDir, attempt: int, plan_path: Path | None = None) -> Path | None: ...
 
 
-def move_attempt(where: Path | VersionDir, attempt: int) -> Path | None:
+def move_attempt(
+    where: Path | VersionDir, attempt: int, plan_path: Path | None = None
+) -> Path | None:
     """包みが書いたファイルを `runner_attempts/<attempt>/` に移す（消さない。中身は読まない）。
 
-    手元のディレクトリは名前の付け替え（いまと同じ）。S3 などの置き場は、置き場の口で写してから
-    元を消す（D37 §5.3.4 の「走らせ直しの退避」）。移し先に既に物があれば `FileExistsError`。
-    手元なら移し先のパス、それ以外は `None` を返す。
+    手元のディレクトリは名前の付け替え（いまと同じ）。S3 などの置き場は、反映の規則で「新しい名前に
+    写してから古い名前を消す」（計画は `plan_path`。D37 §5.3.3・§5.3.4 の「走らせ直しの退避」）。
+    移し先に既に物があれば `FileExistsError`。手元なら移し先のパス、それ以外は `None` を返す。
     """
     version_dir = _version_dir(where)
     local = version_dir.local_path()
@@ -203,9 +206,10 @@ def move_attempt(where: Path | VersionDir, attempt: int) -> Path | None:
             if source.exists():
                 source.replace(target / name)
         return target
+    if plan_path is None:
+        raise ValueError("置き場の退避には反映の計画の置き場が要る")
     base = f"runner_attempts/{attempt}"
-    if version_dir.list(base):
+    if not plan_path.exists() and version_dir.list(base):
         raise FileExistsError(f"{version_dir.key(base)} に既に物がある")
-    for name in WRAPPER_FILES:
-        version_dir.move(name, f"{base}/{name}")
+    reflect_moves(version_dir, {name: f"{base}/{name}" for name in WRAPPER_FILES}, plan_path)
     return None
