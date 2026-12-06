@@ -103,7 +103,7 @@ def test_a_broken_config_is_a_tool_failure_not_no_limit(text: bytes) -> None:
 
 
 def test_the_repository_config_has_the_values_decided_on_2026_12_06() -> None:
-    """リポジトリの設定は人間の決定（2026-12-06。一時的に絞る）の値（人間 1 枚・AI 1 枚）で読める。"""
+    """リポジトリの設定は人間の決定（2026-12-06。一時的）の値（人間 1 枚・AI 1 枚）で読める。"""
     raw = (REPO_ROOT / INTAKE_PATH).read_bytes()
     assert mouth_limits(DictView({INTAKE_PATH: raw})) == MouthLimits({"human": 1, "ai": 1})
 
