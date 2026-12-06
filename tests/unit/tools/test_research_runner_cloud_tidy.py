@@ -542,6 +542,13 @@ def test_an_interrupted_place_resumes_without_reading_half_a_run(tmp_path: Path)
     assert world.checks()["deleted_places"] == ["run:v1", "repro:v1"]
     paths = [row["path"] for row in world.listed()]
     assert len(paths) > len(set(paths))  # やり直しで同じ物が 2 回載る（読む側は名前で重ねを除く）
+    # 途中で届かなくなった歩で消せた物も出来事に残り、合計は消した物の数と大きさに合う
+    # （Codex 1 巡目の指摘）。
+    events = _events(world, "s3_deleted")
+    assert [event["complete"] for event in events] == [False, True]
+    assert sum(event["files"] for event in events) == len(set(paths)) == 10
+    sizes = {row["path"]: row["size"] for row in world.listed()}
+    assert sum(event["bytes"] for event in events) == sum(sizes.values())
 
 
 # --- 経路 (3): 再現の一致の直後 -----------------------------------------------------------------

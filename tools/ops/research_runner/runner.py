@@ -5521,20 +5521,27 @@ class Runner:
                     f"{card.card_id} {place} の消す一覧を書けない: {type(exc).__name__}"
                 ) from exc
             # 手順 2: 完成の印から消す（届かなければ `StoreUnavailable`。次の 1 歩で残りを続ける）。
-            for info in ordered:
-                remote.delete(info.key)
+            # 途中で届かなくなっても、それまでに消せた物の数と大きさは出来事に残す（やり直しの
+            # 歩では消えた物は一覧に出ないので、ここで残さないと週の要約の数えから漏れる）。
+            removed: list[ObjectInfo] = []
+            try:
+                for info in ordered:
+                    remote.delete(info.key)
+                    removed.append(info)
+            finally:
+                if removed:
+                    self.events.add(
+                        ctx.now,
+                        "s3_deleted",
+                        files=len(removed),
+                        bytes=sum(info.size for info in removed),
+                        card=card.card_id,
+                        place=place,
+                        complete=len(removed) == len(ordered),
+                    )
         # 手順 3: 置き場をカードの記録に足し、その場で保存する。
         mark_deleted(card.checks, place)
         self.store.save_card(card)
-        if ordered:
-            self.events.add(
-                ctx.now,
-                "s3_deleted",
-                files=len(ordered),
-                bytes=sum(info.size for info in ordered),
-                card=card.card_id,
-                place=place,
-            )
         return "work" if ordered else "free"
 
     def _cannot_enter_review(self, card: CardState) -> bool:
