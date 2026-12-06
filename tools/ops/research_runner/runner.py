@@ -4934,6 +4934,10 @@ class Runner:
         結果がまだ出ていないカード・関門を通らずに終わったカードは空（決定 10・17・18）。"""
         if not _EXPERIMENT_NAME.fullmatch(card.experiment or "") or card.version < 1:
             return []
+        if self._aws(card):
+            # AWS のカードの run の詳細は研究の置き場（S3）にあり、手元の片付けの対象ではない。
+            # D32 の規則を S3 に当てるのは D37 の実装 PR 7（それまで片付けたと記録しない）。
+            return []
         if self._finished_not_candidate(card):
             return list(range(1, card.version + 1))
         if low_disk and card.checks.get("gate_passed") and card.review == "NOT_ADVANCE":
@@ -5134,13 +5138,14 @@ class Runner:
                 and card.phase != CardPhase.C14.name
                 and _EXPERIMENT_NAME.fullmatch(card.experiment or "")
                 and not place_done(card.checks, place)
+                and not self._aws(card)  # S3 の片付けは D37 の実装 PR 7
             ):
                 self._clear_place(ctx, card, place, listing, released=set(), allowed=True)
         allowance = 1  # 経路 (1) は 1 歩に 1 つの置き場まで（仮置き 18）
         released: set[tuple[str, int]] | None = None
         for card in self._ordered(ctx):
-            if not self._finished_not_candidate(card):
-                continue
+            if not self._finished_not_candidate(card) or self._aws(card):
+                continue  # AWS のカードの S3 の片付けは D37 の実装 PR 7
             if not _EXPERIMENT_NAME.fullmatch(card.experiment or ""):
                 ctx.notes.append(
                     f"{card.card_id}: 実験名が置き場の名前でないので自動の削除をしない"
