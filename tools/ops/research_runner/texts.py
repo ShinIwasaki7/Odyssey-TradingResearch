@@ -26,6 +26,7 @@ __all__ = [
     "CLOCK_WAIT",
     "NOTICE_LABEL",
     "NOTICE_TITLE",
+    "STRAY_TITLE",
     "PR_KIND_NAMES",
     "PullText",
     "STOP_LABEL",
@@ -38,6 +39,8 @@ __all__ = [
     "fix_pull",
     "notice_body",
     "notice_line",
+    "stray_body",
+    "stray_line",
     "parse_answer",
     "prereg_pull",
     "question_body",
@@ -54,6 +57,9 @@ WEEKLY_TITLE: Final = "[runner] 週の要約"
 #: 答えを求めない知らせの issue（D33 の決定 11・仮置き 15）。止まりの issue とは別のラベル。
 NOTICE_LABEL: Final = "runner-notice"
 NOTICE_TITLE: Final = "[runner] 知らせ: 迂回か確かめられなかった merge"
+#: 実行器の記録に無い目印の AWS の計算機の知らせ（D37 §5.6・仮置き 28。答えを求めない。ラベルは
+#: `NOTICE_LABEL`）。
+STRAY_TITLE: Final = "[runner] 知らせ: 実行器の記録に無い AWS の計算機"
 
 
 @dataclass(frozen=True, slots=True)
@@ -350,6 +356,26 @@ def notice_line(*, pr: int, commit: str, at: str, why: str) -> str:
     return f"- PR #{pr}・merge のコミット {commit[:7]}・{at}・{why}"
 
 
+def stray_line(*, instance: str, state: str, job: str | None, at: str) -> str:
+    """取り残しの知らせの 1 行（計算機の識別子・状態・仕事の識別子のタグ・見つけた時刻）。"""
+    return f"- 計算機 {instance}・状態 {state}・仕事の識別子のタグ {job or '（無い）'}・{at}"
+
+
+def stray_body(lines: Sequence[str]) -> str:
+    """取り残しの知らせの issue の本文（答えを求めない。D37 §5.6・仮置き 28）。"""
+    return (
+        "目印（Project=odyssey-compute）のある AWS の計算機のうち、実行器の外の仕事の記録"
+        "（runs/runner/state/cloud/jobs/）に無いものの知らせ（D37 §5.6・§7、仮置き 28）。"
+        "実行器は消さず、止まらずに進んでいる。人間が手で出した仕事（手で 1 本出す道具）や AWS の"
+        "上の確かめなら、そのままでよい。心当たりが無ければ、AWS の画面で確かめて人間が消す。"
+        "どの計算機も自分の電源を切る予約で消える（D37 の仮置き 27）。答えは要らない（実行器は"
+        "この issue のコメントを読まない）。開いている間は同じ issue に追記し、閉じた後に新しく"
+        "見つけたら新しい issue を作る。成績の数値・判定の値は書かない。\n\n"
+        + "\n".join(lines)
+        + "\n"
+    )
+
+
 def notice_body(line: str) -> str:
     """知らせの issue の本文（答えを求めない。D33 の決定 11・仮置き 15）。"""
     return (
@@ -418,6 +444,16 @@ class WeeklyCounts:
     #: merge の後の確かめ（D33 の決定 6・11、仮置き 6）: 迂回だった・確かめられなかった件数。
     merges_bypassed: int = 0
     merges_unverified: int = 0
+    #: AWS の月の費用の数え（D37 §12 の順 7。実行器に AWS の口があるときだけ。ドル）。`None` なら
+    #: 行を出さない（いまの動き）。
+    cloud_month: str | None = None
+    cloud_used_usd: float = 0.0
+    cloud_reserved_usd: float = 0.0
+    cloud_storage_usd: float = 0.0
+    cloud_budget_usd: float = 0.0
+    #: その週に研究の置き場（S3）で自動で消した物の数と大きさ（D37 の仮置き 33）。
+    s3_deleted_files: int = 0
+    s3_deleted_gb: float = 0.0
 
 
 def weekly_body(*, start: str, end: str, counts: WeeklyCounts) -> str:
@@ -440,6 +476,15 @@ def weekly_body(*, start: str, end: str, counts: WeeklyCounts) -> str:
         f"ディスク: 空き {counts.disk_free_gb:.1f} GB、自動で消した {counts.deleted_files}・"
         f"{counts.deleted_gb:.1f} GB",
     ]
+    if counts.cloud_month is not None:
+        total = counts.cloud_used_usd + counts.cloud_reserved_usd + counts.cloud_storage_usd
+        lines.append(
+            f"AWS: 月の費用の数え（{counts.cloud_month}。UTC。実行器の数え）{total:.2f} ドル"
+            f"／上限 {counts.cloud_budget_usd:g} ドル（使った分 {counts.cloud_used_usd:.2f}・"
+            f"走っている仕事の残りの予約 {counts.cloud_reserved_usd:.2f}・"
+            f"置き場の見込み {counts.cloud_storage_usd:.2f}）、"
+            f"S3 で自動で消した {counts.s3_deleted_files}・{counts.s3_deleted_gb:.1f} GB"
+        )
     if counts.needs_declaration:
         lines.append(f"申告の撤去を待つ審査: {counts.needs_declaration}")
     if counts.merges_bypassed or counts.merges_unverified:
