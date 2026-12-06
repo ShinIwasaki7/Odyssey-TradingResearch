@@ -180,6 +180,7 @@ def write_file(root: Path, name: str, data: bytes) -> Path:
 
 SNAPSHOT_ID = "a" * 64
 SWAP_ID = "b" * 64
+SEALED_SWAP_ID = "e" * 64
 
 
 def artificial_tree(root: Path) -> dict[str, bytes]:
@@ -193,10 +194,18 @@ def artificial_tree(root: Path) -> dict[str, bytes]:
             b"forward-1"
         ),
         f"data/swap_tables/{SWAP_ID}/manifest.json": (
-            b'{"table": {"file": "table.csv", "last_date": "2023-12-31"}}'
+            b'{"table": {"file": "table.csv", "last_date": "2023-12-31"},'
+            b' "sealed_part": {"status": "NOT_INGESTED"}}'
         ),
         f"data/swap_tables/{SWAP_ID}/table.csv": b"artificial,table\n",
-        f"data/swap_tables/{SWAP_ID}/sealed/XXXYYY/HOLDOUT_SINCE_2024/20240101.csv": b"sealed-swap",
+        f"data/swap_tables/{SEALED_SWAP_ID}/manifest.json": (
+            b'{"table": {"file": "table.csv", "last_date": "2023-12-31"},'
+            b' "sealed_part": {"status": "INGESTED"}}'
+        ),
+        f"data/swap_tables/{SEALED_SWAP_ID}/table.csv": b"artificial,table\n",
+        f"data/swap_tables/{SEALED_SWAP_ID}/sealed/XXXYYY/HOLDOUT_SINCE_2024/20240101.csv": (
+            b"sealed-swap"
+        ),
         "data/raw/oldcsv/XXXYYY/old_2019.csv": b"old-csv",
         "runs/run-1/manifest.json": b'{"artificial": "run manifest"}',
         "runs/run-1/trades.parquet": b"run-1-trades",

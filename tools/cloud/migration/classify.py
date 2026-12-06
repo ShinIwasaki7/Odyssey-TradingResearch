@@ -11,20 +11,25 @@
 - `snapshot-meta`: `data/snapshots/<64 桁>/` の直下の manifest・検査の報告・閲覧の記録
   → 研究の場所と、`sealed/` の同じ名前の写し。
 - `snapshot-research`: `data/snapshots/<64 桁>/<系列>/RESEARCH_HISTORY/` の下 → 研究の場所。
-- `swap-meta`: `data/swap_tables/<64 桁>/` の直下の `manifest.json`・`check_report.json`
-  → 研究の場所と `sealed/` の写し。
-- `swap-table-research`: 同じ版の `table.csv` で、版の manifest の表の最後の日が
-  2023-12-31 以前 → 研究の場所。
+- `swap-research`: 研究期間だけの値の版 `data/swap_tables/<64 桁>/` の直下のファイル
+  → 研究の場所。
 - `raw-mt5-research`: 研究期間の取得 `data/raw/oanda_mt5/2026-10-16/` の月のファイル
   （名前の年が 2023 以前）と、その取得の `manifest.json` → 研究の場所。
 - `default-sealed`: `data/` の下のほかすべて（snapshot のほかの区分・暫定の snapshot・
-  スワップの版の `sealed/`・旧データの CSV・封印の取得・知らない名前）→ `sealed/`。
+  2024 年以降を含む値の版のまるごと・旧データの CSV・封印の取得・知らない名前）→ `sealed/`。
 
 `data/` と `runs/` の外は扱わない（`ClassifyError`）。
 
-スワップの版の `table.csv` だけは、版の manifest（版管理の中にあり、値を含まない）の
-`table.last_date` と `table.file` を見て決める（D37 §6.3 の「版の manifest」。manifest が無い・
-読めない・形が違う・日付が 2024 年以降なら `sealed/`）。価格や値のファイルは開かない。
+スワップの値の版は、版の単位で決める（D37 §6.3「2024 年以降を含む版は `sealed/`、ほかは
+`data/`。判定は版の manifest（値を含まない）」）。研究期間だけの版と読むのは、次のすべてが
+成り立つときだけ（どれかが確かめられなければ、版のまるごとを `sealed/` へ）:
+
+1. 版の `manifest.json`（版管理の中にあり、値を含まない）が読め、表 `table.file` が `table.csv`、
+   表の最後の日 `table.last_date` が 2023-12-31 以前。
+2. 封印の部分 `sealed_part.status` が `NOT_INGESTED`（封印の部分を取り込んでいない）。
+3. 版のディレクトリに封印の部分のディレクトリ `sealed/` が無い（名前を見るだけ）。
+
+価格や値のファイルは開かない。
 """
 
 from __future__ import annotations
@@ -69,10 +74,12 @@ SNAPSHOT_META_FILES: Final = frozenset(
         "access_log.jsonl",
     }
 )
-#: スワップの版の直下で研究の場所へ写す物（版管理されている。値を含まない。`.gitignore`）。
-SWAP_META_FILES: Final = frozenset({"manifest.json", "check_report.json"})
 #: スワップの版の研究期間の表（研究の run が読むのはこれだけ。`swap_table_store.py`）。
 SWAP_TABLE_FILE: Final = "table.csv"
+#: 封印の部分を取り込んでいない版の印（`swap_table.py` の封印の部分の状態）。
+SWAP_SEALED_NOT_INGESTED: Final = "NOT_INGESTED"
+#: 版のディレクトリの中の封印の部分のディレクトリの名前（`swap_table.SEALED_DIRECTORY`）。
+SWAP_SEALED_DIRECTORY: Final = "sealed"
 #: 研究期間の最後の日（`swap_table.RESEARCH_PART_END` と同じ値）。
 RESEARCH_LAST_DATE: Final = date(2023, 12, 31)
 #: 研究期間の最後の年。
@@ -108,7 +115,7 @@ class Skip:
     reason: str
 
 
-#: スワップの版の識別子を受け取り、その版の `table.csv` が研究期間だけと manifest で確かめられるか。
+#: スワップの値の版の識別子を受け取り、その版が研究期間だけと確かめられるか。
 SwapTableReader = Callable[[str], bool]
 
 
@@ -126,10 +133,14 @@ def local_file(root: Path, name: str) -> Path:
 
 
 def swap_table_reader(root: Path) -> SwapTableReader:
-    """手元の `data/swap_tables/<版>/manifest.json`（値を含まない）を読む判定の関数。"""
+    """手元の値の版の `manifest.json`（値を含まない）と `sealed/` の有無で決める判定の関数。"""
 
     def research_only(version: str) -> bool:
-        manifest = local_file(root, f"data/swap_tables/{version}/manifest.json")
+        directory = local_file(root, f"data/swap_tables/{version}")
+        sealed = directory / SWAP_SEALED_DIRECTORY
+        if sealed.exists() or sealed.is_symlink():
+            return False
+        manifest = directory / "manifest.json"
         try:
             payload = json.loads(manifest.read_text(encoding="utf-8"))
         except (OSError, UnicodeDecodeError, json.JSONDecodeError):
@@ -144,6 +155,9 @@ def _swap_manifest_research_only(payload: object) -> bool:
         return False
     table = payload.get("table")
     if not isinstance(table, dict) or table.get("file") != SWAP_TABLE_FILE:
+        return False
+    sealed_part = payload.get("sealed_part")
+    if not isinstance(sealed_part, dict) or sealed_part.get("status") != SWAP_SEALED_NOT_INGESTED:
         return False
     last = table.get("last_date")
     if not isinstance(last, str):
@@ -197,13 +211,9 @@ def _snapshot(name: str, parts: tuple[str, ...]) -> tuple[Route, ...]:
 
 
 def _swap(name: str, parts: tuple[str, ...], swap_table: SwapTableReader) -> tuple[Route, ...]:
-    # data/swap_tables/<id>/<file>。<id>/sealed/... とほかの名前は sealed/。
-    if len(parts) != 4 or not _HEX64.fullmatch(parts[2]):
-        return _sealed(name)
-    if parts[3] in SWAP_META_FILES:
-        return _both(name, "swap-meta")
-    if parts[3] == SWAP_TABLE_FILE and swap_table(parts[2]):
-        return (Route(RESEARCH, name, "swap-table-research"),)
+    # data/swap_tables/<id>/<file>。研究期間だけの版の直下のファイルだけを研究の場所へ。
+    if len(parts) == 4 and _HEX64.fullmatch(parts[2]) and swap_table(parts[2]):
+        return (Route(RESEARCH, name, "swap-research"),)
     return _sealed(name)
 
 

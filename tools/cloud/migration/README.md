@@ -30,9 +30,8 @@
 | snapshot の `manifest.json`・検査の報告・閲覧の記録 | 研究の場所と `sealed/` の写し | `snapshot-meta` |
 | snapshot の `RESEARCH_HISTORY` の区分のディレクトリ | 研究の場所 | `snapshot-research` |
 | snapshot のほかの区分（2024 年以降）・暫定の snapshot（`_pending/`） | `sealed/` | `default-sealed` |
-| スワップの値の版の `manifest.json`・`check_report.json` | 研究の場所と `sealed/` の写し | `swap-meta` |
-| スワップの値の版の `table.csv`（版の manifest の表の最後の日が 2023-12-31 以前のとき） | 研究の場所 | `swap-table-research` |
-| スワップの値の版の `sealed/`・ほかのファイル | `sealed/` | `default-sealed` |
+| スワップの値の版のうち研究期間だけの版（版の manifest の表の最後の日が 2023-12-31 以前・封印の部分を取り込んでいない・版の中に `sealed/` が無い）の直下のファイル | 研究の場所 | `swap-research` |
+| スワップの値の版のうち 2024 年以降を含む版（上の 3 つのどれかが確かめられない版）のまるごと | `sealed/` | `default-sealed` |
 | 研究期間の取得 `data/raw/oanda_mt5/2026-10-16/` の月のファイル（名前の年が 2023 以前）と取得の `manifest.json` | 研究の場所 | `raw-mt5-research` |
 | 封印の取得 `data/raw/oanda_mt5_sealed/`・旧データの CSV（`oanda`・`histdata`・`market` など）・そのほかの `data/` の下すべて | `sealed/` | `default-sealed` |
 | `runs/` の下（`runs/runner/` を除く） | 研究の場所 | `runs` |

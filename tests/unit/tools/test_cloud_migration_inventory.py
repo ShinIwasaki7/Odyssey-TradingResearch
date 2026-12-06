@@ -10,7 +10,13 @@ from pathlib import Path
 
 import pytest
 
-from tests.fixtures.cloud_migration import SNAPSHOT_ID, SWAP_ID, artificial_tree, write_file
+from tests.fixtures.cloud_migration import (
+    SEALED_SWAP_ID,
+    SNAPSHOT_ID,
+    SWAP_ID,
+    artificial_tree,
+    write_file,
+)
 from tools.cloud.migration.classify import RESEARCH, SEALED, swap_table_reader
 from tools.cloud.migration.inventory import (
     Inventory,
@@ -49,7 +55,12 @@ def test_inventory_routes_sizes_and_digests(tmp_path: Path) -> None:
     assert by_key[f"sealed/{snap}/XXXYYY_1h_bid/LEGACY_HOLDOUT/bars.parquet"].area == SEALED
     assert by_key[f"sealed/{snap}/manifest.json"].area == SEALED
     assert by_key[f"{snap}/manifest.json"].area == RESEARCH
-    assert by_key[f"data/swap_tables/{SWAP_ID}/table.csv"].rule == "swap-table-research"
+    assert by_key[f"data/swap_tables/{SWAP_ID}/table.csv"].rule == "swap-research"
+    assert by_key[f"data/swap_tables/{SWAP_ID}/manifest.json"].area == RESEARCH
+    # 2024 年以降を含む値の版はまるごと sealed/ へ（研究の場所に何も置かない）
+    sealed_swap = sorted(key for key in by_key if SEALED_SWAP_ID in key)
+    assert len(sealed_swap) == 3
+    assert all(key.startswith("sealed/data/swap_tables/") for key in sealed_swap)
     assert "sealed/data/raw/oldcsv/XXXYYY/old_2019.csv" in by_key
     assert [item.path for item in inventory.skipped] == ["runs/runner/state/global.json"]
     assert inventory.stamp == "20261206T010203Z"

@@ -73,27 +73,20 @@ def test_other_snapshot_names_go_to_sealed(name: str) -> None:
     assert _routes(name) == (Route(SEALED, "sealed/" + name, "default-sealed"),)
 
 
-def test_swap_meta_goes_to_both() -> None:
-    for file in ("manifest.json", "check_report.json"):
+def test_swap_version_goes_whole_by_the_version_judgement() -> None:
+    for file in ("manifest.json", "check_report.json", "check_report.html", "table.csv"):
         name = f"data/swap_tables/{SWAP}/{file}"
-        assert _routes(name) == (
-            Route(RESEARCH, name, "swap-meta"),
-            Route(SEALED, "sealed/" + name, "swap-meta"),
-        )
-
-
-def test_swap_table_follows_manifest_judgement() -> None:
-    name = f"data/swap_tables/{SWAP}/table.csv"
-    assert _routes(name, swap_ok=True) == (Route(RESEARCH, name, "swap-table-research"),)
-    assert _routes(name, swap_ok=False) == (Route(SEALED, "sealed/" + name, "default-sealed"),)
+        assert _routes(name, swap_ok=True) == (Route(RESEARCH, name, "swap-research"),)
+        assert _routes(name, swap_ok=False) == (Route(SEALED, "sealed/" + name, "default-sealed"),)
 
 
 @pytest.mark.parametrize(
     "name",
     [
         f"data/swap_tables/{SWAP}/sealed/XXXYYY/HOLDOUT_SINCE_2024/20240101.csv",
-        f"data/swap_tables/{SWAP}/check_report.html",
+        f"data/swap_tables/{SWAP}/sub/table.csv",
         "data/swap_tables/not-an-id/table.csv",
+        "data/swap_tables/README",
     ],
 )
 def test_other_swap_names_go_to_sealed_without_reading_manifest(name: str) -> None:
@@ -164,24 +157,75 @@ def _write_manifest(root: Path, payload: object) -> None:
     path.write_text(json.dumps(payload), encoding="utf-8")
 
 
+_NOT_INGESTED = {"status": "NOT_INGESTED"}
+
+
 @pytest.mark.parametrize(
     ("payload", "expected"),
     [
-        ({"table": {"file": "table.csv", "last_date": "2023-12-31"}}, True),
-        ({"table": {"file": "table.csv", "last_date": "2019-06-30"}}, True),
-        ({"table": {"file": "table.csv", "last_date": "2024-01-01"}}, False),
-        ({"table": {"file": "other.csv", "last_date": "2023-12-31"}}, False),
-        ({"table": {"file": "table.csv"}}, False),
-        ({"table": {"file": "table.csv", "last_date": "not a date"}}, False),
-        ({"table": "x"}, False),
+        (
+            {
+                "table": {"file": "table.csv", "last_date": "2023-12-31"},
+                "sealed_part": _NOT_INGESTED,
+            },
+            True,
+        ),
+        (
+            {
+                "table": {"file": "table.csv", "last_date": "2019-06-30"},
+                "sealed_part": _NOT_INGESTED,
+            },
+            True,
+        ),
+        (
+            {
+                "table": {"file": "table.csv", "last_date": "2023-12-31"},
+                "sealed_part": {"status": "INGESTED"},
+            },
+            False,
+        ),
+        ({"table": {"file": "table.csv", "last_date": "2023-12-31"}}, False),
+        (
+            {
+                "table": {"file": "table.csv", "last_date": "2024-01-01"},
+                "sealed_part": _NOT_INGESTED,
+            },
+            False,
+        ),
+        (
+            {
+                "table": {"file": "other.csv", "last_date": "2023-12-31"},
+                "sealed_part": _NOT_INGESTED,
+            },
+            False,
+        ),
+        ({"table": {"file": "table.csv"}, "sealed_part": _NOT_INGESTED}, False),
+        (
+            {
+                "table": {"file": "table.csv", "last_date": "not a date"},
+                "sealed_part": _NOT_INGESTED,
+            },
+            False,
+        ),
+        ({"table": "x", "sealed_part": _NOT_INGESTED}, False),
         (["not", "a", "dict"], False),
     ],
 )
-def test_swap_table_reader_uses_manifest_dates(
+def test_swap_table_reader_uses_manifest_dates_and_status(
     tmp_path: Path, payload: object, expected: bool
 ) -> None:
     _write_manifest(tmp_path, payload)
     assert swap_table_reader(tmp_path)(SWAP) is expected
+
+
+def test_swap_version_with_sealed_directory_is_not_research(tmp_path: Path) -> None:
+    _write_manifest(
+        tmp_path,
+        {"table": {"file": "table.csv", "last_date": "2023-12-31"}, "sealed_part": _NOT_INGESTED},
+    )
+    assert swap_table_reader(tmp_path)(SWAP) is True
+    (tmp_path / "data" / "swap_tables" / SWAP / "sealed").mkdir()
+    assert swap_table_reader(tmp_path)(SWAP) is False
 
 
 def test_swap_table_reader_without_manifest_is_false(tmp_path: Path) -> None:
