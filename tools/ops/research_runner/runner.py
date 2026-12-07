@@ -101,6 +101,7 @@ from tools.ops.research_runner.cloud import (
     UnreachableClock,
     job_id_for,
     month_of,
+    parse_done,
     plan_launch,
     transition,
     window_seconds,
@@ -3201,7 +3202,11 @@ class Runner:
             card.repro = "MATCH"
         else:
             card.repro = "MISMATCH"
-            self._stop_card(ctx, card, "REPRO_MISMATCH", f"終了コード {code}")
+            # 計算機の係が失敗として終わった再現は、その文を問いの背景にも書く（D37 §5.2.1 の 16）。
+            record = self.jobs.load(str(proc["job_id"])) if proc.get("job_id") else None
+            failed = record is not None and record.failed and not record.timed_out
+            appendix = (_cloud_failed_text(record),) if failed and record is not None else ()
+            self._stop_card(ctx, card, "REPRO_MISMATCH", f"終了コード {code}", appendix=appendix)
 
     # --- 切り離した処理 -------------------------------------------------------------------
 
@@ -4565,22 +4570,14 @@ class Runner:
         if started and record.state == JobState.J1.name:
             self._apply_job(ctx, record, JobEvent.E4)
         if done is not None:
-            try:
-                payload = json.loads(done.decode("utf-8"))
-            except (UnicodeDecodeError, ValueError) as exc:
-                raise ToolFailure(f"jobs/{record.job_id}/{DONE_FILE} を読めない: {exc}") from exc
-            if not isinstance(payload, dict):
-                raise ToolFailure(f"jobs/{record.job_id}/{DONE_FILE} が対応表でない")
-            code = payload.get("exit_code")
-            record.exit_code = code if isinstance(code, int) and not isinstance(code, bool) else 1
-            record.timed_out = payload.get("timed_out") is True
-            record.conflicts = sorted(
-                {
-                    str(item.get("kind"))
-                    for item in payload.get("conflicts") or []
-                    if isinstance(item, dict) and item.get("kind")
-                }
-            )
+            # 読む項目は `status`・`failures[].kind`・`exit_code`・`timed_out`・`conflicts[].kind`
+            # だけ（D37 §5.2.1 の表）。`status` が `failed` なら終了コードが 0 でも失敗。
+            marks = parse_done(done, record.job_id)
+            record.status = marks.status
+            record.failures = list(marks.failures)
+            record.exit_code = marks.exit_code
+            record.timed_out = marks.timed_out
+            record.conflicts = list(marks.conflicts)
             record.ended_at = format_time(ctx.now)
             self._apply_job(ctx, record, JobEvent.E6 if record.timed_out else JobEvent.E5)
             return record
@@ -4727,6 +4724,11 @@ class Runner:
                 f"{record.job_id}）。同じ版の走らせ直しの上限は "
                 f"{record.time_limit_seconds + record.estimate_seconds} 秒"
             )
+            self._run_failed(ctx, card, text, appendix=(text,))
+        elif record.failed:
+            # 計算機の係が結果を上げきれずに失敗として終わった（`done.json` の `status` が
+            # `failed`）: 終了コードが 0 でも run の失敗（D37 §5.2.1 の 16）。
+            text = _cloud_failed_text(record)
             self._run_failed(ctx, card, text, appendix=(text,))
         else:
             self._run_finished(ctx, card, 1 if record.exit_code is None else record.exit_code)
@@ -5011,6 +5013,11 @@ class Runner:
                 code = 1 if record.exit_code is None else record.exit_code
                 if record.timed_out:
                     code = EXIT_TIMED_OUT
+                elif record.failed:
+                    # 計算機の係が失敗として終わった: 終了コードが 0（審査なら 7・8 も）でも失敗の
+                    # 終了コードを書く（いまの「失敗した処理」の読み方へ流す。D37 §5.2.1 の 16）。
+                    code = EXIT_CLOUD_FAILED
+                    ctx.notes.append(f"{card.card_id}: {_cloud_failed_text(record)}（{name}）")
                 (Path(str(proc["state_dir"])) / "exit_code.txt").write_text(
                     f"{code}\n", encoding="utf-8"
                 )
@@ -6106,9 +6113,22 @@ REPORT_LIMIT_SECONDS: Final = 2 * 3600
 REVIEW_COPY: Final = "adoption_reviews.jsonl"
 #: 外の仕事の時間の上限で消した終了コード（`detached.py` の `EXIT_TIMED_OUT` と同じ。D37 §5.5）。
 EXIT_TIMED_OUT: Final = 124
+#: 計算機の係が失敗として終わった外の仕事（`done.json` の `status` が `failed`）の処理の状態の
+#: ディレクトリに書く終了コード（計算機の係の終了コード 6 と同じ値。審査の 0・7・8 と重ならない）。
+EXIT_CLOUD_FAILED: Final = 6
 #: 起こす呼び出しの途中の印（外の仕事の記録の `note`。次の 1 歩の照合 e3 の材料）。
 _LAUNCHING: Final = "launching"
 _CONFLICT_KINDS: Final = ("RUN_ARTIFACT_CONFLICT", "VERSION_DIR_CONFLICT")
+
+
+def _cloud_failed_text(record: JobRecord) -> str:
+    """計算機の係が失敗として終わった仕事の問いの文（上げきれなかった物の種類だけ。場所・説明・
+    成績は書かない。D37 §5.2.1 の 16）。"""
+    kinds = "・".join(record.failures) or "種類なし"
+    return (
+        f"計算機の係が結果を上げきれずに失敗として終わった（done.json の status が failed。"
+        f"上げきれなかった物の種類: {kinds}。上げきれた物は反映済み。外の仕事 {record.job_id}）"
+    )
 
 
 def _conflict_of(record: JobRecord) -> str | None:

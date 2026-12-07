@@ -385,3 +385,66 @@ def test_the_unreachable_clock_counts_from_the_first_failure(tmp_path: Path) -> 
     assert clock.note("h-1", NOW + timedelta(hours=2)) == timedelta(hours=2)
     clock.clear("h-1")
     assert clock.note("h-1", NOW + timedelta(hours=3)) == timedelta(0)
+
+
+# --- done.json の読み方（D37 §5.2.1 の「実行器が読む項目」の表） ---------------------------------
+
+
+def _done_json(**fields: object) -> bytes:
+    import json
+
+    return json.dumps(fields).encode()
+
+
+def test_parse_done_reads_only_the_listed_items() -> None:
+    from tools.cloud.compute_agent.agent import STATUS_FAILED, STATUS_OK
+
+    raw = _done_json(
+        status=STATUS_FAILED,
+        failures=[
+            {"kind": "incomplete_run", "path": "runs/a", "detail": "x"},
+            {"kind": "incomplete_run", "path": "runs/b", "detail": "x"},
+            {"kind": "surprise", "path": "", "detail": "x"},
+            "not a dict",
+        ],
+        exit_code=0,
+        timed_out=False,
+        conflicts=[{"kind": "VERSION_DIR_CONFLICT", "path": "v1"}],
+        s3_trial_ledger={"state": "changed", "detail": "x"},
+        incomplete_runs=["runs/a"],
+    )
+    marks = cloud.parse_done(raw, "job-1")
+    assert marks == cloud.DoneMarks(
+        status=STATUS_FAILED,
+        failures=("incomplete_run", "other"),
+        exit_code=0,
+        timed_out=False,
+        conflicts=("VERSION_DIR_CONFLICT",),
+    )
+    ok = cloud.parse_done(_done_json(status=STATUS_OK, exit_code=True, timed_out="yes"), "j")
+    assert (ok.status, ok.exit_code, ok.timed_out, ok.failures) == (STATUS_OK, 1, False, ())
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        b"not json",
+        b"[]",
+        _done_json(exit_code=0, timed_out=False),  # status の無い書式
+        _done_json(status="partial", exit_code=0),
+        _done_json(status=None, exit_code=0),
+    ],
+)
+def test_parse_done_refuses_an_unreadable_mark(raw: bytes) -> None:
+    from tools.ops.hypothesis_cards.repo import ToolFailure
+
+    with pytest.raises(ToolFailure):
+        cloud.parse_done(raw, "job-1")
+
+
+def test_a_job_record_is_failed_only_on_the_failed_status() -> None:
+    record = JobRecord(job_id="j", card_id="c", kind="run", version=1, attempt=1)
+    assert not record.failed
+    assert not dataclasses.replace(record, status="ok").failed
+    assert dataclasses.replace(record, status="failed").failed
+    assert JobRecord.from_json({**record.to_json(), "status": "failed"}).failed
