@@ -528,3 +528,9 @@ def test_an_ended_card_still_counts_toward_the_mouth_cap(
     for _ in range(3):
         rig.step()
     assert rig.state()["cards"] == [A]  # 人間の口は 1 枚のまま数えるので、B は取り出さない
+    # 対照: 人間がその口の上限を 1 つ上げると、次の 1 歩で B を取り出す（止めていたのは上限）。
+    rig.world.put_on_main(
+        {INTAKE_PATH: b"schema_version: 1\nmax_cards_per_mouth:\n  human: 2\n  ai: 1\n"}
+    )
+    rig.step()
+    assert rig.state()["cards"] == [A, B]
