@@ -52,6 +52,11 @@ EVENT_KINDS: Final = frozenset(
         # 週の要約の月の費用の行は実装 PR 7）。
         "cloud_launched",
         "cloud_invalid",
+        # 研究の置き場（S3）の run の詳細・再現の出力を消した（物の数と大きさ。D37 の仮置き 33）、
+        # 取り残しの計算機を消した・知らせた（D37 の仮置き 28）。D37 の実装 PR 7。
+        "s3_deleted",
+        "cloud_stray_terminated",
+        "cloud_stray_noticed",
     }
 )
 
