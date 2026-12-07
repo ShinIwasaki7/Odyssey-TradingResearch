@@ -31,7 +31,9 @@ from tools.ops.research_runner.reasons import (
     options_for,
 )
 from tools.ops.research_runner.reflect import Baseline, ReflectPlan, Step, VersionDirConflict
+from tools.ops.research_runner.runner import Runner
 from tools.ops.research_runner.runs import WRAPPER_FILES, move_attempt, read_run
+from tools.ops.research_runner.state import StateStore
 from tools.ops.research_runner.store import (
     LocalStore,
     StoreUnavailable,
@@ -40,6 +42,7 @@ from tools.ops.research_runner.store import (
     sha256_hex,
     version_prefix,
 )
+from tools.ops.research_runner.texts import WEEKLY_LABEL, WEEKLY_TITLE
 from tools.ops.research_runner.workcopy import WORKCOPY_MANIFEST
 
 WRAPPER = {
@@ -614,3 +617,86 @@ def test_a_locked_rerun_move_cut_after_the_last_delete_resumes_without_a_run_fai
     assert card["run"]["attempt"] == 2 and card["run"]["retry_after"]
     assert remote.read("runner_attempts/1/exit_code.txt") == b"10\n"
     assert not (rig.paths.cloud_dir / "reflect" / f"{CARD_ID}--attempt-1.json").exists()
+
+
+# 起動待ちのカードを人間が終える仕組み（D38。週の要約の issue の「止めて <カード>」）との
+# かみ合わせ。
+
+
+def _weekly_issue(rig: Rig) -> int:
+    """週の要約の issue（まだ無ければ、実行器と同じ題で作って状態に入れる。場面を作るためだけ）。"""
+    store = StateStore(rig.paths.state_dir)
+    state = store.load_global()
+    assert state is not None
+    if state.weekly_issue is None:
+        state.weekly_issue = rig.github.create_issue(
+            title=WEEKLY_TITLE, body="週の要約", label=WEEKLY_LABEL
+        )
+        store.save_global(state)
+    return int(state.weekly_issue)
+
+
+def test_a_card_stop_is_taken_during_the_binding_mirror_stop_and_the_stop_still_lifts(
+    tmp_path: Path, rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """B の全体の停止の間も、起動待ちのカードを人間が終えられる（D38 の仮置き 7）。終えても全体の
+    停止は残り、起動はしない。S3 の物が直れば、いまどおり次の 1 歩で自動で外れる。"""
+    with monkeypatch.context() as patch:
+        patch.setattr(Runner, "_schedule", lambda self, ctx: None)
+        for _ in range(4):
+            rig.step()
+            if _phase(rig) == "C3":
+                break
+    assert _phase(rig) == "C3" and rig.wrapper.launched == []
+    client = _with_store(rig, tmp_path)
+    key = "runs/experiments/other/v1/search/ledger_execution.json"
+    local = rig.world.repo / key
+    local.parent.mkdir(parents=True)
+    local.write_bytes(b"mac")
+    memory_store(client).write(key, b"moved by the migration tool")
+    rig.step()
+    assert [item["reason"] for item in rig.state()["reasons"]] == ["BINDING_MIRROR_CONFLICT"]
+    assert _phase(rig) == "C3" and rig.wrapper.launched == []
+    rig.world.answer(_weekly_issue(rig), f"止めて {CARD_ID}")
+    rig.step()
+    assert _phase(rig) == "C13"
+    rig.world.answer(rig.world.issue_for("HUMAN_CARD_STOP").number, "1")
+    rig.step()
+    assert _phase(rig) == "C14"
+    assert [item["reason"] for item in rig.state()["reasons"]] == ["BINDING_MIRROR_CONFLICT"]
+    assert rig.wrapper.launched == []
+    del client.objects[key]  # 人間が S3 の物を片づけた
+    rig.step()
+    assert rig.state()["reasons"] == []
+    assert client.objects[key][0] == b"mac"
+
+
+def test_a_card_with_a_kept_output_is_not_stopped_again_and_can_be_ended_with_answer_two(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """出力を残して止めたカードに「止めて <カード>」を書くと、止まりを足さずに、その問いに
+    「このカードを終える」の番号で答えるよう返す（D38 の仮置き 3）。その番号は出力を残さない止まり
+    と同じ 2 で（仮置き 13）、答えると作業役を起動せず、残した出力も反映せずにカードを終える。"""
+    _inject(rig, "C8")
+    _conflict_then(rig, monkeypatch, conflicts=1)
+    rig.step()
+    rig.step()
+    assert _phase(rig) == "C13"
+    issue = rig.world.issue_for("VERSION_DIR_CONFLICT")
+    assert "2. このカードを終える" in issue.body
+    weekly = _weekly_issue(rig)
+    rig.world.answer(weekly, f"止めて {CARD_ID}")
+    rig.step()
+    replies = [comment.body for comment in rig.world.issues[weekly].comments]
+    assert (
+        f"{CARD_ID} は既に止まっている。その止まりの問い #{issue.number} に"
+        "「このカードを終える」の番号で答える"
+    ) in replies
+    assert [item["reason"] for item in rig.card(CARD_ID)["reasons"]] == ["VERSION_DIR_CONFLICT"]
+    rig.world.answer(issue.number, "2")
+    for _ in range(3):
+        rig.step()
+    assert _phase(rig) == "C14"
+    assert rig.card(CARD_ID)["outcome"] == "VERSION_DIR_CONFLICT"
+    assert _launches(rig, "analyst_report") == 1
+    assert rig.workers.discarded == []
