@@ -388,7 +388,7 @@ def test_unreadable_directory_stops_the_final_scan(
         final_run_ids(tmp_path)
 
 
-def test_final_run_reader_scans_once_and_only_when_asked(tmp_path: Path) -> None:
+def test_final_run_reader_scans_once_for_planning_and_only_when_asked(tmp_path: Path) -> None:
     write_file(tmp_path, "runs/experiments/exp-x/v1/final/1/permit.json", b"{not json")
     facts = local_facts(tmp_path)  # 作るだけでは読まない
     data = "data/raw/oldcsv/x.csv"
@@ -400,7 +400,19 @@ def test_final_run_reader_scans_once_and_only_when_asked(tmp_path: Path) -> None
     reader = final_run_reader(tmp_path)
     assert reader(FINAL_A) is True
     (tmp_path / "runs" / "experiments" / "exp-x" / "v1" / "final" / "1" / "permit.json").unlink()
-    assert reader(FINAL_A) is True  # 1 回だけ走査して覚えている
+    assert reader(FINAL_A) is True  # 下見の段は 1 回だけ走査して覚えている
+
+
+def test_reread_final_runs_scans_again(tmp_path: Path) -> None:
+    # 上げる直前の判定し直し（D37 §6.4 の A）は、覚えた走査を使わず読み直す
+    facts = local_facts(tmp_path)
+    run = f"runs/{FINAL_A}/manifest.json"
+    assert classify(run, facts=facts) == (Route(RESEARCH, run, "runs"),)
+    write_final_execution(tmp_path, permit_ids={"standard": FINAL_A})
+    assert classify(run, facts=facts) == (Route(RESEARCH, run, "runs"),)  # 覚えている
+    assert isinstance(classify(run, facts=facts.reread_final_runs()), Skip)
+    # 注入した事実（覚えない）は、そのまま使う
+    assert _RUNS.reread_final_runs() is _RUNS
 
 
 def test_final_layout_names_match_the_final_validation_code() -> None:

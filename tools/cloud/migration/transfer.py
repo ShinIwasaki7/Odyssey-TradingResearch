@@ -11,8 +11,10 @@
 2. 一覧そのものを `migration/<日時>/inventory.json` に置く（既に同じ物があれば飛ばす。違う物が
    あれば止まる）。
 3. 一覧の順に、ファイルを「無ければ作る」で上げる。**上げる直前に、その行の置き先を振り分けの規則で
-   判定し直し**、食い違えば上げずに止まる（`RouteMismatch`。A）。既に在る物は、付記の SHA-256 が
-   同じなら飛ばす（`present`。やり直しで続きから進む）、違えば上書きせずに `conflict`。
+   判定し直し**、食い違えば上げずに止まる（`RouteMismatch`。A）。最終検証の run の見分けは
+   `runs/<run_id>/` のまとまりに入るごとに読み直す（最終検証の run になっていた物は上げずに
+   止まる）。既に在る物は、付記の SHA-256 が同じなら飛ばす（`present`。やり直しで続きから
+   進む）、違えば上書きせずに `conflict`。
 4. 手元のファイルが一覧を作った後に変わっていたら上げない（`changed`。一覧を作り直す）。
 5. まとまり（`runs/<run_id>/`・snapshot・スワップの版）の中で上げられなかった物があれば、その
    まとまりの完成の印（`manifest.json`・`evaluation.json`）を上げない（`held`）。
@@ -156,10 +158,17 @@ def upload(
         store, inventory.migration_prefix + INVENTORY_NAME, inventory.to_bytes(), existing
     )
     broken_groups: set[str] = set()
+    current = facts
+    current_group: str | None = None
     try:
         for entry in inventory.entries:
             group = group_of(entry.path)
-            status = _upload_one(entry, root, store, facts, existing, group in broken_groups, out)
+            if group != current_group and group is not None and group.startswith("runs/"):
+                # run のまとまりに入るごとに、最終検証の run の見分けを読み直す（そのまとまりで
+                # 最初に判定する物の直前に走査する。D37 §6.4 の A）
+                current = facts.reread_final_runs()
+            current_group = group
+            status = _upload_one(entry, root, store, current, existing, group in broken_groups, out)
             result.statuses[entry.key] = status
             if status == "uploaded":
                 result.uploaded_bytes += entry.size

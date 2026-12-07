@@ -22,6 +22,7 @@ from tests.fixtures.cloud_migration import (
     artificial_tree,
     client_error,
     write_file,
+    write_final_execution,
 )
 from tools.cloud.migration import store as store_module
 from tools.cloud.migration.classify import RouteFacts, local_facts
@@ -616,6 +617,44 @@ def test_route_is_judged_again_right_before_each_put(tmp_path: Path) -> None:
     assert f"data/swap_tables/{SWAP_ID}/manifest.json" not in fake.objects
     assert "stopped\t" in out.getvalue()
     # 止まる前の物（snapshot）は上がっている（走らせ直しで続きから）
+    assert f"data/snapshots/{SNAPSHOT_ID}/manifest.json" in fake.objects
+
+
+class _FinalAppearsOnFirstPut(FakeS3):
+    """最初の書き込み（一覧の記録）の後に、人工の最終検証の控え（run の識別子だけ）が現れる。"""
+
+    def __init__(self, root: Path, run_id: str) -> None:
+        super().__init__()
+        self._root = root
+        self._run_id = run_id
+
+    def put_object(self, **request: Any) -> dict[str, Any]:
+        response = super().put_object(**request)
+        write_final_execution(self._root, permit_ids={"standard": self._run_id})
+        return response
+
+
+def test_final_run_is_judged_again_right_before_its_group_is_put(tmp_path: Path) -> None:
+    # 上げ込みの途中で最終検証の控えが現れたら、その run の詳細は上げずに止まる（D37 §6.4 の A・C）
+    artificial_tree(tmp_path)
+    run_id = "f" * 64
+    write_file(tmp_path, f"runs/{run_id}/manifest.json", b'{"artificial": "run manifest"}')
+    write_file(tmp_path, f"runs/{run_id}/trades.parquet", b"final-trades")
+    inventory = _inventory(tmp_path)
+    assert any(entry.path.startswith(f"runs/{run_id}/") for entry in inventory.entries)
+    fake = _FinalAppearsOnFirstPut(tmp_path, run_id)
+    out = io.StringIO()
+    with pytest.raises(RouteMismatch):
+        upload(
+            inventory,
+            tmp_path,
+            MigrationStore(bucket=fake.bucket, client=fake),
+            facts=local_facts(tmp_path),
+            out=out,
+        )
+    assert not any(key.startswith(f"runs/{run_id}/") for key in fake.objects)
+    assert "stopped\t" in out.getvalue()
+    # 止まる前の物（snapshot）は上がっている（一覧を作り直すと、その run は移さない側に入る）
     assert f"data/snapshots/{SNAPSHOT_ID}/manifest.json" in fake.objects
 
 

@@ -159,10 +159,19 @@ FinalRunReader = Callable[[str], bool]
 
 @dataclass(frozen=True, slots=True)
 class RouteFacts:
-    """振り分けに使う手元の事実（スワップの版の判定と、最終検証の run の判定）。"""
+    """振り分けに使う手元の事実（スワップの版の判定と、最終検証の run の判定）。
+
+    `reread` は、最終検証の run の見分けを手元から読み直した事実を返す関数（見分けを 1 回の走査で
+    覚える `local_facts` が持つ）。`None` は、問われるたびにいまの状態で答える事実（試験の注入）。
+    """
 
     swap_table: SwapTableReader
     final_run: FinalRunReader
+    reread: Callable[[], RouteFacts] | None = None
+
+    def reread_final_runs(self) -> RouteFacts:
+        """最終検証の run の見分けを読み直した事実（上げる直前の判定し直し。D37 §6.4 の A）。"""
+        return self if self.reread is None else self.reread()
 
 
 def validate_relative(name: str) -> tuple[str, ...]:
@@ -316,7 +325,11 @@ def _run_ids_of(path: Path, field: str, where: str) -> set[str]:
 
 
 def final_run_reader(root: Path) -> FinalRunReader:
-    """最終検証の run かを答える関数（最初に問われたときに 1 回だけ走査して覚える）。"""
+    """最終検証の run かを答える関数（最初に問われたときに 1 回だけ走査して覚える）。
+
+    下見と一覧を読む段の速さのため。上げる直前の判定し直しは `RouteFacts.reread_final_runs` で
+    新しい関数を作り、読み直す。
+    """
     cache: list[frozenset[str]] = []
 
     def is_final(run_id: str) -> bool:
@@ -329,7 +342,11 @@ def final_run_reader(root: Path) -> FinalRunReader:
 
 def local_facts(root: Path) -> RouteFacts:
     """手元の作業木から振り分けの事実を読む関数の組（読むのは必要になったときだけ）。"""
-    return RouteFacts(swap_table=swap_table_reader(root), final_run=final_run_reader(root))
+    return RouteFacts(
+        swap_table=swap_table_reader(root),
+        final_run=final_run_reader(root),
+        reread=lambda: local_facts(root),
+    )
 
 
 def _sealed(name: str, rule: str = "default-sealed") -> tuple[Route, ...]:
