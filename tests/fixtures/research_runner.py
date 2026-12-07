@@ -32,6 +32,7 @@ from tools.ops.hypothesis_cards.generate import PreregChecks
 from tools.ops.hypothesis_cards.repo import DirView, OverlayView, RepoView, ToolFailure
 from tools.ops.hypothesis_cards.screening import Verification
 from tools.ops.research_runner.adapters import REQUIRED_CHECKS
+from tools.ops.research_runner.cloud import LedgerSource
 from tools.ops.research_runner.intake import INTAKE_PATH
 from tools.ops.research_runner.ports import (
     Binding,
@@ -51,7 +52,7 @@ from tools.ops.research_runner.ports import (
     WorkerUnavailable,
     WrapperContract,
 )
-from tools.ops.research_runner.runner import Paths, Ports, Runner
+from tools.ops.research_runner.runner import CloudPorts, Paths, Ports, Runner
 from tools.ops.research_runner.state import CardState, GlobalState, StateStore, format_time
 from tools.ops.research_runner.store import VersionStores
 from tools.ops.runner_ci.cli import run_checks
@@ -755,6 +756,9 @@ class Rig:
     github: FakeGitHub
     #: 版のディレクトリの置き場の選び方（`None` は手元だけ。D37 §5.3、実装 PR 5）。
     stores: VersionStores | None = None
+    #: AWS の計算機の口と試行台帳の置き場の口（`None` はいまの動き。D37 §5.1・§5.4.3、実装 PR 6）。
+    cloud: CloudPorts | None = None
+    ledger: LedgerSource | None = None
 
     @property
     def paths(self) -> Paths:
@@ -776,6 +780,8 @@ class Rig:
             workers=self.workers,
             gate=self.gate,
             stores=self.stores,
+            cloud=self.cloud,
+            ledger=self.ledger,
         )
         return Runner(self.paths, ports)
 

@@ -120,10 +120,17 @@ class LocalGate:
             if unlisted is not None:
                 raise CommandNotAllowed(unlisted)
         ledger = self.view().read(TRIAL_LEDGER)
+        codes = inputs.report_codes
+        if codes is not None:
+            # AWS のカード: 外の計算機の仕事の終了コードで決める（D37 の仮置き 25。手元では走らせ
+            # ない）。無い版は不合格（安全側）。
+            item3 = bool(versions) and all(codes.get(str(v)) == 0 for v in versions)
+        else:
+            item3 = bool(versions) and all(self.run(c, self.exec_worktree) == 0 for c in commands)
         items = (
             (1, bool(versions) and all(self._item1(inputs, v) for v in versions)),
             (2, bool(versions) and self._item2(inputs, ledger)),
-            (3, bool(versions) and all(self.run(c, self.exec_worktree) == 0 for c in commands)),
+            (3, item3),
             (4, inputs.repro == "MATCH"),
             (5, all(self._item5(inputs, v) for v in versions if v >= 2)),
         )

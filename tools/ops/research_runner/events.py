@@ -48,6 +48,10 @@ EVENT_KINDS: Final = frozenset(
         "merge_verified",
         "merge_bypassed",
         "merge_unverified",
+        # AWS の計算機を起こした・外の仕事の状態×出来事表の起きない組に当たった（D37 §5.8。
+        # 週の要約の月の費用の行は実装 PR 7）。
+        "cloud_launched",
+        "cloud_invalid",
     }
 )
 
