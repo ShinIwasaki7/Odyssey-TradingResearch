@@ -19,6 +19,12 @@
 相対の名前。どちらでも版のディレクトリは `runs/experiments/<実験>/v<版>/` で同じ名前になる
 （D37 §4.3）。
 
+**無い物と 403**: 研究の置き場の一覧の権限には名前の頭の条件が付いている
+（`odyssey_foundation.yaml` の `RunnerPolicy`）。そのため無い物を読む・頭を読む・写すと、404 で
+なく 403 が返りうる。S3 の実装は、403 のときに一覧でその名前を確かめ、一覧に無ければ「無い」、
+あれば（または一覧も届かなければ）「届かない」（`StoreUnavailable`）と読む。「無い」の判定は
+いつも一覧か 404 による（D37 §5.3.6）。
+
 **中身の識別**: 物ごとに ETag（中身が変われば変わる値）と SHA-256 を持つ。手元の実装の ETag は
 大きさと変更の時刻（一覧で中身を読まないため）。S3 の実装は、この口が書いた物に SHA-256 を物の
 付記（メタデータ `sha256`）として持たせる（D37 §5.3.3）。一覧の操作は付記を返さないので、
@@ -66,6 +72,10 @@ S3_OPERATIONS: Final = frozenset(
 
 #: 物が無いことを表す S3 の応答。
 _MISSING_CODES: Final = frozenset({"NoSuchKey", "404", "NotFound"})
+#: 読む権限の拒否を表す S3 の応答（403）。一覧の権限に名前の頭の条件が付いていると、無い物を
+#: 読んだときも 404 でなく 403 が返る。403 は一覧で在るかを確かめ、一覧に無ければ「無い」、あれば
+#: 「届かない」と読む（D37 §5.3.6）。
+_DENIED_CODES: Final = frozenset({"AccessDenied", "403", "Forbidden"})
 #: 「無ければ作る」が、既にあって断られたことを表す S3 の応答（412。同時の条件つきの書き込みの
 #: 衝突 409 も、何も書かれていないので同じ扱い）。
 _EXISTS_CODES: Final = frozenset({"PreconditionFailed", "ConditionalRequestConflict"})
@@ -354,6 +364,11 @@ def _missing(error: BaseException) -> bool:
     return code in _MISSING_CODES or status == 404
 
 
+def _denied(error: BaseException) -> bool:
+    code, status = _error_code(error)
+    return code in _DENIED_CODES or status == 403
+
+
 def _unavailable(what: str, error: BaseException) -> StoreUnavailable:
     code, status = _error_code(error)
     detail = f"{code} {status}" if code or status else type(error).__name__
@@ -384,6 +399,22 @@ class S3Store:
     def _key(self, key: str) -> str:
         return f"{self.prefix}{check_key(key)}"
 
+    def _listed(self, key: str) -> bool:
+        """その名前の物が一覧にあるか（読みが 403 だったときの確かめ。一覧も届かなければ
+        `StoreUnavailable`）。名前の頭が同じほかの物より、その名前の物が先に並ぶ。"""
+        from botocore.exceptions import BotoCoreError, ClientError
+
+        full = self._key(key)
+        try:
+            response = self.client.list_objects_v2(Bucket=self.bucket, Prefix=full, MaxKeys=1)
+        except (ClientError, BotoCoreError) as exc:
+            raise _unavailable(key, exc) from exc
+        return any(str(item.get("Key")) == full for item in response.get("Contents", []) or [])
+
+    def _absent(self, key: str, error: BaseException) -> bool:
+        """読みの失敗が「物が無い」か（404。403 は一覧に無いときだけ。D37 §5.3.6）。"""
+        return _missing(error) or (_denied(error) and not self._listed(key))
+
     def _relative(self, key: str) -> str:
         return key[len(self.prefix) :] if self.prefix and key.startswith(self.prefix) else key
 
@@ -394,7 +425,7 @@ class S3Store:
             response = self.client.get_object(Bucket=self.bucket, Key=self._key(key))
             return bytes(response["Body"].read())
         except ClientError as exc:
-            if _missing(exc):
+            if self._absent(key, exc):
                 return None
             raise _unavailable(key, exc) from exc
         except BotoCoreError as exc:
@@ -406,7 +437,7 @@ class S3Store:
         try:
             response = self.client.head_object(Bucket=self.bucket, Key=self._key(key))
         except ClientError as exc:
-            if _missing(exc):
+            if self._absent(key, exc):
                 return None
             raise _unavailable(key, exc) from exc
         except BotoCoreError as exc:
@@ -504,7 +535,7 @@ class S3Store:
                 MetadataDirective="COPY",
             )
         except ClientError as exc:
-            if _missing(exc):
+            if self._absent(source, exc):
                 return False
             raise _unavailable(f"{source} → {target}", exc) from exc
         except BotoCoreError as exc:

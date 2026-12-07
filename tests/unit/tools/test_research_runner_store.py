@@ -236,6 +236,41 @@ def test_s3_store_reports_unreachable_and_server_errors_as_unavailable() -> None
     assert client.objects["a/b.txt"][0] == b"1"
 
 
+@pytest.mark.parametrize("prefix", ["", "lane/"], ids=["root", "prefixed"])
+def test_a_403_for_a_missing_object_is_read_as_missing_after_the_listing(prefix: str) -> None:
+    """一覧の権限に名前の頭の条件が付くと、無い物の読みが 404 でなく 403 になる（`RunnerPolicy`。
+    D37 §5.3.6）。「無い」は一覧で確かめ、届かないと取り違えない。"""
+    client = MemoryS3(deny_missing=True)
+    store = memory_store(client, prefix=prefix)
+    store.write("runs/e/v1/launch.json", b"{}")
+    store.write("runs/e/v1/exit_code.txt.bak", b"not the same name")
+    version = VersionDir(store, "runs/e/v1")
+    assert store.read("runs/e/v1/exit_code.txt") is None
+    assert store.info("runs/e/v1/exit_code.txt") is None
+    assert not version.exists("exit_code.txt")
+    assert store.move("runs/e/v1/absent.txt", "runs/e/v1/moved.txt") is False
+    assert version.exists("launch.json")
+    lists = [kwargs for name, kwargs in client.calls if name == "list_objects_v2"]
+    assert lists and all(
+        kwargs["Prefix"] in {f"{prefix}runs/e/v1/exit_code.txt", f"{prefix}runs/e/v1/absent.txt"}
+        for kwargs in lists
+    )
+    assert client.operations() <= S3_OPERATIONS
+
+
+def test_a_403_for_a_listed_object_or_an_unlistable_name_is_unavailable() -> None:
+    """一覧にある物の 403（読む権限が無い）と、一覧も拒まれる名前は「届かない」のまま。"""
+    client = MemoryS3(deny_missing=True)
+    store = memory_store(client)
+    store.write("runs/e/v1/launch.json", b"{}")
+    client.fail("get_object", client_error("AccessDenied", 403, "GetObject"))
+    with pytest.raises(StoreUnavailable, match="AccessDenied 403"):
+        store.read("runs/e/v1/launch.json")
+    client.fail("list_objects_v2", client_error("AccessDenied", 403, "ListObjectsV2"))
+    with pytest.raises(StoreUnavailable):
+        store.read("sealed/absent.bin")
+
+
 def test_s3_store_skips_directory_markers_in_listings() -> None:
     client = MemoryS3()
     client.objects["a/"] = (b"", {})

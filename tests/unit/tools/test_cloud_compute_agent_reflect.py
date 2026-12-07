@@ -146,7 +146,10 @@ def test_symlink_in_working_copy_is_refused(tmp_path: Path) -> None:
     outcome = reflect_version_dir(
         store, local_dir=local, remote_prefix=PREFIX, baseline=baseline, plan_key=PLAN
     )
-    assert outcome.conflict is not None and "リンク" in outcome.conflict
+    # 正本との食い違い（VERSION_DIR_CONFLICT）ではなく、上げきれない物として返す（P2 の直し）
+    assert outcome.conflict is None
+    assert outcome.unsupported is not None and "リンク" in outcome.unsupported
+    assert "VERSION_DIR_CONFLICT" not in outcome.unsupported
     assert store.written() == []
 
 

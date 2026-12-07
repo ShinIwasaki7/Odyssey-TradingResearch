@@ -20,7 +20,8 @@
 - 呼ぶ AWS の操作は `ALLOWED_EC2_OPERATIONS` と、置き場の口の `ALLOWED_S3_OPERATIONS` だけ
   （試験で固定する）。名乗りは実行器専用の利用者のプロファイル（既定 `odyssey-runner`。D37 §4.4。
   環境変数の鍵は使わない）。
-- 成績を出さない（`done.json` の終了コード・反映の数・食い違いの印だけを出す）。
+- 成績を出さない（`done.json` の結末・終了コード・反映の数・食い違いと失敗の種類・台帳の前後の
+  比べの状態だけを出す）。
 
 研究の置き場の名前は、計算機の目印のタグ `OdysseyResearchBucket` で計算機の係に渡す（起動の型板は
 置き場の名前を渡さないため。本 PR の仮置き）。
@@ -350,6 +351,7 @@ def _read_json(store: ObjectStore, key: str) -> dict[str, Any] | None:
 
 #: `status` が出す `done.json` の項目（成績を含まない）。
 _DONE_SHOWN: Final = (
+    "status",
     "exit_code",
     "timed_out",
     "time_limit_seconds",
@@ -374,12 +376,15 @@ def status(job_id: str, *, store: ObjectStore, ec2: Any, out: TextIO) -> dict[st
     }
     if done is not None:
         shown = {key: done.get(key) for key in _DONE_SHOWN}
-        conflicts = done.get("conflicts") or []
-        shown["conflicts"] = [
-            {"kind": item.get("kind"), "path": item.get("path")}
-            for item in conflicts
-            if isinstance(item, dict)
-        ]
+        for name in ("conflicts", "failures"):
+            items = done.get(name) or []
+            shown[name] = [
+                {"kind": item.get("kind"), "path": item.get("path")}
+                for item in items
+                if isinstance(item, dict)
+            ]
+        ledger = done.get("s3_trial_ledger")
+        shown["s3_trial_ledger"] = ledger.get("state") if isinstance(ledger, dict) else None
         summary["done"] = shown
     print(json.dumps(summary, ensure_ascii=False, indent=2), file=out)
     return summary

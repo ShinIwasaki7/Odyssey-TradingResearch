@@ -35,7 +35,7 @@ from types import ModuleType
 from typing import Final, overload
 
 from tools.ops.research_runner.ports import WrapperContract
-from tools.ops.research_runner.reflect import reflect_moves
+from tools.ops.research_runner.reflect import reflect_moves, resumable_moves
 from tools.ops.research_runner.resources import PARALLEL, SERIAL
 from tools.ops.research_runner.store import LocalStore, VersionDir
 
@@ -209,7 +209,10 @@ def move_attempt(
 
     手元のディレクトリは名前の付け替え（いまと同じ）。S3 などの置き場は、反映の規則で「新しい名前に
     写してから古い名前を消す」（計画は `plan_path`。D37 §5.3.3・§5.3.4 の「走らせ直しの退避」）。
-    移し先に既に物があれば `FileExistsError`。手元なら移し先のパス、それ以外は `None` を返す。
+    移し先に既に物があれば `FileExistsError`。置き場の退避で移し先の確かめを飛ばすのは、残った計画が
+    今回の移しとして続けられる形（`reflect.resumable_moves`）のときだけ（続けられない計画が残って
+    いても、移し先の既存の物を上書きしない。D37 §5.3.6 の C）。手元なら移し先のパス、それ以外は
+    `None` を返す。
     """
     version_dir = _version_dir(where)
     local = version_dir.local_path()
@@ -224,7 +227,9 @@ def move_attempt(
     if plan_path is None:
         raise ValueError("置き場の退避には反映の計画の置き場が要る")
     base = f"runner_attempts/{attempt}"
-    if not plan_path.exists() and version_dir.list(base):
+    moves = {name: f"{base}/{name}" for name in WRAPPER_FILES}
+    resuming = resumable_moves(plan_path, version_dir.prefix, moves) is not None
+    if not resuming and version_dir.list(base):
         raise FileExistsError(f"{version_dir.key(base)} に既に物がある")
-    reflect_moves(version_dir, {name: f"{base}/{name}" for name in WRAPPER_FILES}, plan_path)
+    reflect_moves(version_dir, moves, plan_path)
     return None

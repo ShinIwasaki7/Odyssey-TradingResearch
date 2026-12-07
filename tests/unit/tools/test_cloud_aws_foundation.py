@@ -26,6 +26,7 @@ README_PATH = AWS_DIR / "README.md"
 ADMIN = {"Ref": "AdminPrincipalArn"}
 FINAL_READER = {"Fn::GetAtt": ["FinalReaderRole", "Arn"]}
 MIGRATOR = {"Fn::GetAtt": ["MigratorRole", "Arn"]}
+MIGRATOR_USER = {"Fn::GetAtt": ["MigratorUser", "Arn"]}
 
 RESEARCH = "arn:aws:s3:::${ResearchBucketName}"
 LEDGER = "arn:aws:s3:::${LedgerBucketName}"
@@ -169,6 +170,7 @@ def test_resources_are_exactly_the_foundation(template: dict[str, Any]) -> None:
             "AWS::S3::Bucket",
             "AWS::S3::BucketPolicy",
             "AWS::IAM::Role",
+            "AWS::IAM::User",
             "AWS::IAM::InstanceProfile",
             "AWS::IAM::ManagedPolicy",
             "AWS::Budgets::Budget",
@@ -178,10 +180,13 @@ def test_resources_are_exactly_the_foundation(template: dict[str, Any]) -> None:
             "AWS::EC2::LaunchTemplate",
         }
     )
-    # 利用者と鍵は人間が作る（決定 18）。NAT・受け入れの規則・鍵ペア・計算機そのものは作らない。
+    # 利用者は移す係専用の 1 つだけ（D37 §6.4 の 2「案 1」）。実行器の利用者（決定 18）と、すべての
+    # 鍵は人間が作る。NAT・受け入れの規則・鍵ペア・計算機そのものは作らない。
+    assert [name for name, kind in types.items() if kind == "AWS::IAM::User"] == ["MigratorUser"]
     for forbidden in (
-        "AWS::IAM::User",
         "AWS::IAM::AccessKey",
+        "AWS::IAM::UserToGroupAddition",
+        "AWS::IAM::Group",
         "AWS::EC2::NatGateway",
         "AWS::EC2::SecurityGroupIngress",
         "AWS::EC2::KeyPair",
@@ -318,7 +323,13 @@ def test_ledger_bucket_denies_delete_and_config_changes_except_admin(
 
 # --- 権限 ---------------------------------------------------------------------------------------
 
-IDENTITY = ["RunnerPolicy", "ComputeRole", "FinalReaderRole", "MigratorRole"]
+IDENTITY = [
+    "RunnerPolicy",
+    "ComputeRole",
+    "FinalReaderRole",
+    "MigratorRole",
+    "MigratorUserAssumeOnlyPolicy",
+]
 BUCKET_CONFIG_ACTIONS = re.compile(
     r"^s3:(Put|Delete)Bucket|^s3:PutLifecycle|^s3:PutBucketVersioning|^s3:\*$|^s3:PutAccessPoint"
 )
@@ -397,8 +408,40 @@ def test_migrator_writes_and_reads_back_but_never_deletes(template: dict[str, An
         f"{RESEARCH}/runs/*",
         f"{RESEARCH}/migration/*",
     ]
+    # 名乗れるのは人間の管理者と移す係専用の利用者だけ（D37 §6.4 の 2「案 1」）
     trust = _props(template, "MigratorRole")["AssumeRolePolicyDocument"]["Statement"]
-    assert trust == [{"Effect": "Allow", "Principal": {"AWS": ADMIN}, "Action": "sts:AssumeRole"}]
+    assert trust == [
+        {
+            "Effect": "Allow",
+            "Principal": {"AWS": [ADMIN, MIGRATOR_USER]},
+            "Action": "sts:AssumeRole",
+        }
+    ]
+
+
+def test_migrator_user_can_only_assume_the_migrator_role(template: dict[str, Any]) -> None:
+    # D37 §6.4 の 2「案 1」: 鍵が漏れても、できるのは移す係の役割を名乗ることだけ
+    user = _props(template, "MigratorUser")
+    assert user["UserName"] == "odyssey-migrator-user"
+    assert set(user) <= {"UserName", "Tags"}  # 直接の権限・画面のパスワード・グループなし
+    attached = [
+        name
+        for name, resource in _resources(template).items()
+        if resource["Type"] in ("AWS::IAM::ManagedPolicy", "AWS::IAM::Policy")
+        and {"Ref": "MigratorUser"} in resource["Properties"].get("Users", [])
+    ]
+    assert attached == ["MigratorUserAssumeOnlyPolicy"]
+    (stmt,) = _identity_statements(template, "MigratorUserAssumeOnlyPolicy")
+    assert stmt["Effect"] == "Allow"
+    assert stmt["Action"] == "sts:AssumeRole"
+    assert stmt["Resource"] == MIGRATOR
+    assert "Condition" not in stmt
+    # 封印の場所の拒否の例外は役割のまま（利用者を足さない）。役割の権限は広げない（上の試験）
+    stmts = _statements(_props(template, "ResearchBucketPolicy")["PolicyDocument"])
+    for sid in ("DenySealedObjectsExceptThree", "DenySealedListingExceptThree"):
+        exempt = _by_sid(stmts, sid)["Condition"]["ArnNotEquals"]["aws:PrincipalArn"]
+        assert MIGRATOR_USER not in exempt
+    assert template["Outputs"]["OutMigratorUserName"]["Value"] == {"Ref": "MigratorUser"}
 
 
 def test_runner_policy_is_attached_to_the_human_made_user(template: dict[str, Any]) -> None:
@@ -622,3 +665,7 @@ def test_readme_says_only_humans_deploy_and_numbers_steps() -> None:
     assert "odyssey-runner" in text
     steps = re.findall(r"^(\d+)\. ", text, flags=re.MULTILINE)
     assert len(steps) >= 10
+    # 移す係専用の利用者: 配備の更新・鍵を作る・プロファイル・終わったら無効にして消す
+    section = text[text.index("### F.") :]
+    for phrase in ("odyssey-migrator-user", "スタックの更新", "アクセスキーを作成", "無効", "削除"):
+        assert phrase in section, phrase

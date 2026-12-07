@@ -404,7 +404,8 @@ Resources:
           Value: odyssey
 
   # ---------------------------------------------------------------------------------------------
-  # 移す係の役割（D37 第4.4節・第6節）。人間の管理者が移す道具を走らせるときに名乗る。
+  # 移す係の役割（D37 第4.4節・第6節）。移す道具が名乗る。名乗れるのは、移す係専用の利用者と
+  # 人間の管理者だけ（D37 第6.4節の 2「案 1」）。
   # sealed/・data/・runs/・migration/ に書く・照合のために読み直す。消すは無い。
   # ---------------------------------------------------------------------------------------------
   MigratorRole:
@@ -418,7 +419,8 @@ Resources:
           - Effect: Allow
             Principal:
               AWS:
-                Ref: AdminPrincipalArn
+                - Ref: AdminPrincipalArn
+                - Fn::GetAtt: [MigratorUser, Arn]
             Action: sts:AssumeRole
       Policies:
         - PolicyName: odyssey-migrator-s3
@@ -451,6 +453,36 @@ Resources:
       Tags:
         - Key: Project
           Value: odyssey
+
+  # ---------------------------------------------------------------------------------------------
+  # 移す係専用の利用者（D37 第4.4節・第6.4節の 2「案 1」）。データの移行の間だけ Mac に鍵を置く。
+  # できるのは移す係の役割を名乗ること（sts:AssumeRole）だけ。S3 への直接の権限は持たない。
+  # 鍵（アクセスキー）は型板で作らない（秘密が出力に出るため）。人間が画面で作り、移行が
+  # 終わったら無効にして消す（手順は同じディレクトリの README.md の F）。
+  # ---------------------------------------------------------------------------------------------
+  MigratorUser:
+    Type: AWS::IAM::User
+    Properties:
+      UserName: odyssey-migrator-user
+      Tags:
+        - Key: Project
+          Value: odyssey
+
+  MigratorUserAssumeOnlyPolicy:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      ManagedPolicyName: odyssey-migrator-user-assume-only
+      Description: The migrator-only user may only assume the migrator role (D37 section 6.4, item 2).
+      Users:
+        - Ref: MigratorUser
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: AssumeMigratorRoleOnly
+            Effect: Allow
+            Action: sts:AssumeRole
+            Resource:
+              Fn::GetAtt: [MigratorRole, Arn]
 
   # ---------------------------------------------------------------------------------------------
   # 実行器専用の利用者の権限（D37 第4.4節、決定 18）。利用者そのものは人間が配備の前に作る。
@@ -850,6 +882,9 @@ Outputs:
   OutMigratorRoleArn:
     Value:
       Fn::GetAtt: [MigratorRole, Arn]
+  OutMigratorUserName:
+    Value:
+      Ref: MigratorUser
   OutRunnerPolicyArn:
     Value:
       Ref: RunnerPolicy
