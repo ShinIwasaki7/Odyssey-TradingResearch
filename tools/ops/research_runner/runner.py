@@ -1229,14 +1229,20 @@ class Runner:
             card.resume_to = None
 
     def _retry_or_stop(
-        self, ctx: _Context, card: CardState, identifier: str, key: str | None = None
+        self,
+        ctx: _Context,
+        card: CardState,
+        identifier: str,
+        key: str | None = None,
+        *,
+        detail: str = "",
     ) -> bool:
         """再試行 1 回の型（D25 §4.6.1、仮置き 32）。再試行するなら `True`。"""
         slot = key or identifier
         if card.retries.get(slot, 0) == 0:
             card.retries[slot] = 1
             return True
-        self._stop_card(ctx, card, identifier)
+        self._stop_card(ctx, card, identifier, detail)
         return False
 
     def _count_failure(self, ctx: _Context, kind: str) -> None:
@@ -3202,11 +3208,7 @@ class Runner:
             card.repro = "MATCH"
         else:
             card.repro = "MISMATCH"
-            # 計算機の係が失敗として終わった再現は、その文を問いの背景にも書く（D37 §5.2.1 の 16）。
-            record = self.jobs.load(str(proc["job_id"])) if proc.get("job_id") else None
-            failed = record is not None and record.failed and not record.timed_out
-            appendix = (_cloud_failed_text(record),) if failed and record is not None else ()
-            self._stop_card(ctx, card, "REPRO_MISMATCH", f"終了コード {code}", appendix=appendix)
+            self._stop_card(ctx, card, "REPRO_MISMATCH", f"終了コード {code}")
 
     # --- 切り離した処理 -------------------------------------------------------------------
 
@@ -4967,7 +4969,9 @@ class Runner:
     def _cloud_poll_procs(self, ctx: _Context, card: CardState) -> None:
         """AWS のカードの外の仕事（審査・再現・レポート）の印を読む（D37 §5.8）。終わった仕事は
         終了コード（時間の上限なら 124）を処理の状態のディレクトリに書く。失われた仕事は書かない
-        （いまの「プロセスが消えた」の扱いになる）。"""
+        （いまの「プロセスが消えた」の扱いになる）。失敗で終わった審査は止めて問い、計算機の係が
+        失敗として終わった再現・レポートは道具の失敗にする（どちらも終了コードを書かない。
+        D37 §5.8.1）。"""
         for name, proc in list(card.procs.items()):
             job_id = proc.get("job_id")
             if not job_id or self._proc_exit(ctx, proc) is not None:
@@ -5007,17 +5011,21 @@ class Runner:
                     self._stop_card(ctx, card, conflict, f"外の仕事 {record.job_id}（{name}）")
                     self._apply_job(ctx, record, JobEvent.E8)
                     continue
-                if record.kind == "review" and not self._cloud_review_ledger(ctx, card, record):
+                if record.kind == "review":
+                    added = self._cloud_review_ledger(ctx, card, record)
+                    if added is None or self._cloud_review_failed(ctx, card, name, record, added):
+                        self._apply_job(ctx, record, JobEvent.E8)
+                        continue
+                elif record.failed and not record.timed_out:
+                    # 再現・関門のレポートの計算機の係が失敗として終わった: 道具の失敗（1 回やり
+                    # 直し、だめなら止めて問う）。再現の不一致・関門の不合格とは分ける（人間の
+                    # 決定 2026-12-07。D37 §5.8.1 の 26）。
+                    self._cloud_job_failed(ctx, card, name, record)
                     self._apply_job(ctx, record, JobEvent.E8)
                     continue
                 code = 1 if record.exit_code is None else record.exit_code
                 if record.timed_out:
                     code = EXIT_TIMED_OUT
-                elif record.failed:
-                    # 計算機の係が失敗として終わった: 終了コードが 0（審査なら 7・8 も）でも失敗の
-                    # 終了コードを書く（いまの「失敗した処理」の読み方へ流す。D37 §5.2.1 の 16）。
-                    code = EXIT_CLOUD_FAILED
-                    ctx.notes.append(f"{card.card_id}: {_cloud_failed_text(record)}（{name}）")
                 (Path(str(proc["state_dir"])) / "exit_code.txt").write_text(
                     f"{code}\n", encoding="utf-8"
                 )
@@ -5025,11 +5033,13 @@ class Runner:
             elif record.state == JobState.J4.name:
                 self._apply_job(ctx, record, JobEvent.E9)
 
-    def _cloud_review_ledger(self, ctx: _Context, card: CardState, record: JobRecord) -> bool:
-        """審査台帳の写しを、末尾に足しただけと確かめて実行用の作業木に戻す（D37 の仮置き 45）。"""
+    def _cloud_review_ledger(self, ctx: _Context, card: CardState, record: JobRecord) -> int | None:
+        """審査台帳の写しを、末尾に足しただけと確かめて実行用の作業木に戻す（D37 の仮置き 45）。
+        戻した行の数を返す（写しが無い・足した行が無ければ 0）。末尾に足しただけでなければ
+        `LEDGER_CHECK_FAILED` で止めて `None`。"""
         copied = self._remote().read(job_key(record.job_id, REVIEW_COPY))
         if copied is None:
-            return True  # 行を書かなかった（`_c10_review` が台帳で結果の有無を見る）
+            return 0  # 行を書かなかった（`_c10_review` が台帳で結果の有無を見る）
         local = self._exec_file(REVIEW_LEDGER) or b""
         if not copied.startswith(local) or (copied and not copied.endswith(b"\n")):
             self._stop_card(
@@ -5038,10 +5048,57 @@ class Runner:
                 "LEDGER_CHECK_FAILED",
                 f"審査台帳の写しが末尾に足しただけでない（外の仕事 {record.job_id}）",
             )
-            return False
+            return None
         if len(copied) > len(local):
             _write_bytes(self.paths.exec_worktree / REVIEW_LEDGER, copied)
+        return len(copied.splitlines()) - len(local.splitlines())
+
+    def _cloud_review_failed(
+        self, ctx: _Context, card: CardState, name: str, record: JobRecord, added: int
+    ) -> bool:
+        """審査の仕事が失敗で終わったか（時間の上限・計算機の係の `status` が `failed`・結果の
+        0・7・8 以外の終了コード）。失敗なら、戻した審査台帳の行を実行記録の PR でコミットさせ
+        （行は消さない）、自動のやり直しをせずに `REVIEW_FAILED` で止めて問い、`True` を返す
+        （人間の決定 2026-12-07。D37 §5.8.1 の「審査の仕事が失敗で終わったとき」）。"""
+        code = 1 if record.exit_code is None else record.exit_code
+        if record.timed_out:
+            text = (
+                f"時間の上限で消した（上限 {record.time_limit_seconds} 秒。"
+                f"外の仕事 {record.job_id}）"
+            )
+        elif record.failed:
+            text = _cloud_failed_text(record)
+        elif code not in _REVIEW_CODES:
+            text = f"審査のコマンドの終了コード {code}（外の仕事 {record.job_id}）"
+        else:
+            return False
+        lines = [text]
+        if added:
+            # 計算機が書き足した審査台帳の行は、いまの実行記録の流れ（台帳の確かめ → コミット →
+            # 定型 PR）で main に入れる（新しい待ち方は作らない）。
+            self._request_exec(ctx, card, "ledger")
+            lines.append(
+                f"計算機が審査台帳に書き足した {added} 行は手元に戻し、実行記録の PR でコミットする"
+                "（行は消さない。審査をやり直すのは、その PR が入った後）"
+            )
+        card.procs.pop(name, None)
+        self._stop_card(ctx, card, "REVIEW_FAILED", f"{name}: {text}", appendix=tuple(lines))
         return True
+
+    def _cloud_job_failed(
+        self, ctx: _Context, card: CardState, name: str, record: JobRecord
+    ) -> None:
+        """再現・関門のレポートの計算機の係が失敗として終わった（`status` が `failed`）: 道具の
+        失敗の型（1 回目は同じ仕事を新しい試みで起こし直し、2 回目は `TOOL_FAILURE` で止めて
+        問う）。やり直しの回数は、失われた仕事と同じ数え（再現は `reproduce_lost`、レポートは
+        `cloud_lost:<処理>`）。"""
+        text = _cloud_failed_text(record)
+        ctx.notes.append(f"{card.card_id}: {text}（{name}）")
+        card.procs.pop(name, None)
+        key = "reproduce_lost" if name == "reproduce" else f"cloud_lost:{name}"
+        if self._retry_or_stop(ctx, card, "TOOL_FAILURE", key=key, detail=f"{name}: {text}"):
+            if name == "reproduce" and "reproduce" not in card.reservations:
+                card.reservations.append("reproduce")
 
     def _cloud_end(self, card: CardState) -> bool:
         """e10: そのカードの外の仕事を終える（起こす前は起こさない、走っていれば計算機を消す）。
@@ -6113,9 +6170,8 @@ REPORT_LIMIT_SECONDS: Final = 2 * 3600
 REVIEW_COPY: Final = "adoption_reviews.jsonl"
 #: 外の仕事の時間の上限で消した終了コード（`detached.py` の `EXIT_TIMED_OUT` と同じ。D37 §5.5）。
 EXIT_TIMED_OUT: Final = 124
-#: 計算機の係が失敗として終わった外の仕事（`done.json` の `status` が `failed`）の処理の状態の
-#: ディレクトリに書く終了コード（計算機の係の終了コード 6 と同じ値。審査の 0・7・8 と重ならない）。
-EXIT_CLOUD_FAILED: Final = 6
+#: 審査のコマンドの結果の終了コード（0 = 進める・7 = 進めない・8 = 延期。`_c10_review`）。
+_REVIEW_CODES: Final = frozenset({0, 7, 8})
 #: 起こす呼び出しの途中の印（外の仕事の記録の `note`。次の 1 歩の照合 e3 の材料）。
 _LAUNCHING: Final = "launching"
 _CONFLICT_KINDS: Final = ("RUN_ARTIFACT_CONFLICT", "VERSION_DIR_CONFLICT")

@@ -851,16 +851,26 @@ def test_an_unknown_status_is_a_tool_failure(tmp_path: Path) -> None:
     assert "1" not in world.rig.card(CARD_ID)["executions"]
 
 
-def test_a_failed_reproduction_with_exit_code_zero_is_not_a_match(tmp_path: Path) -> None:
+def test_a_failed_reproduction_is_a_tool_failure_not_a_mismatch(tmp_path: Path) -> None:
+    """計算機の係が失敗として終わった再現は、道具の失敗（1 回やり直し → 止めて問う）。再現の不一致
+    （`REPRO_MISMATCH`）とは分ける（人間の決定 2026-12-07。D37 §5.8.1 の 26）。"""
     world = _aws_card(tmp_path, "C7", checks={"repro_wanted": True}, repro=None)
     world.rig.step()
-    job = f"{CARD_ID}-reproduce-v1-a1"
-    _done(world, job, status="failed", failures=("incomplete_run",))
+    first = f"{CARD_ID}-reproduce-v1-a1"
+    _done(world, first, status="failed", failures=("incomplete_run",))
     world.rig.step()
-    assert world.rig.card(CARD_ID)["repro"] == "MISMATCH"
-    assert "REPRO_MISMATCH" in world.reasons()
-    body = world.rig.world.issue_for("REPRO_MISMATCH").body
-    assert "status が failed" in body and "incomplete_run" in body
+    card = world.rig.card(CARD_ID)
+    assert card["repro"] is None and world.reasons() == []
+    second = f"{CARD_ID}-reproduce-v1-a2"
+    assert second in _launched_jobs(world)  # 1 回目: 同じ仕事を新しい試みで起こし直した
+    _done(world, second, status="failed", failures=("unsupported_file",))
+    world.rig.step()
+    card = world.rig.card(CARD_ID)
+    assert card["repro"] is None and world.reasons() == ["TOOL_FAILURE"]
+    assert "REPRO_MISMATCH" not in world.reasons()
+    reason = card["reasons"][0]
+    assert "status が failed" in reason["detail"] and "unsupported_file" in reason["detail"]
+    assert "runs/0" not in reason["detail"] and "偽物" not in reason["detail"]
 
 
 def test_a_timed_out_reproduction_is_not_a_match(tmp_path: Path) -> None:
@@ -872,25 +882,89 @@ def test_a_timed_out_reproduction_is_not_a_match(tmp_path: Path) -> None:
     assert "REPRO_MISMATCH" in world.reasons()
 
 
-def test_failed_or_timed_out_report_jobs_fail_gate_item_three(tmp_path: Path) -> None:
-    """関門の項目 3: 失敗として終わった・時間の上限で消えたレポートの仕事は 0 にならない。"""
+def test_a_failed_report_job_is_retried_and_a_timed_out_one_fails_item_three(
+    tmp_path: Path,
+) -> None:
+    """関門のレポート: 計算機の係が失敗として終わった仕事は道具の失敗（1 回やり直し。関門の
+    不合格にしない）。時間の上限で消えた仕事は項目 3 の終了コード 124（不合格）。"""
     world = _aws_card(tmp_path, "C9")
     world.rig.step()
     _done(world, f"{CARD_ID}-report-v1-a1", status="failed", failures=("unsupported_file",))
     _done(world, f"{CARD_ID}-report-v2-a1", 124, timed_out=True)
     world.rig.step()
-    assert world.rig.gate.seen[0].report_codes == {"1": 6, "2": 124}
+    assert world.rig.gate.calls == 0 and world.reasons() == []
+    retry = f"{CARD_ID}-report-v1-a2"
+    assert retry in _launched_jobs(world)
+    _done(world, retry)
+    world.rig.step()
+    assert world.rig.gate.seen[0].report_codes == {"1": 0, "2": 124}
 
 
-def test_a_timed_out_review_is_a_review_failure(tmp_path: Path) -> None:
-    """時間の上限で消えた審査は、結果（進める・進めない・延期）として読まない。"""
+def test_a_report_job_failing_twice_stops_as_a_tool_failure(tmp_path: Path) -> None:
+    world = _aws_card(tmp_path, "C9")
+    world.rig.step()
+    _done(world, f"{CARD_ID}-report-v2-a1")
+    for attempt in (1, 2):
+        _done(world, f"{CARD_ID}-report-v1-a{attempt}", status="failed")
+        world.rig.step()
+    assert world.reasons() == ["TOOL_FAILURE"]
+    assert world.rig.gate.calls == 0  # 関門の不合格（棄却）にしない
+    assert world.phase() == "C13"
+
+
+def _review_world(tmp_path: Path) -> tuple[AwsWorld, str]:
     world = _aws_card(tmp_path, "C10", reservations=["review"], checks={"gate_passed": True})
     world.rig.step()
     job = f"{CARD_ID}-review-v2-a1"
+    assert _launched_jobs(world) == [job]
+    return world, job
+
+
+def test_a_timed_out_review_stops_without_an_automatic_retry(tmp_path: Path) -> None:
+    """時間の上限で消えた審査は、結果として読まず、自動でやり直さずに `REVIEW_FAILED` で止めて
+    問う（人間の決定 2026-12-07）。"""
+    world, job = _review_world(tmp_path)
     _done(world, job, 0, timed_out=True)
     world.rig.step()
     card = world.rig.card(CARD_ID)
-    assert card["review"] is None and card["retries"].get("REVIEW_FAILED") == 1
+    assert card["review"] is None and world.reasons() == ["REVIEW_FAILED"]
+    assert "review" not in card["procs"] and _launched_jobs(world) == [job]
     assert world.job(job)["state"] == "J5"
-    # 審査の失敗の 1 回目のやり直し（D25 §4.6.1）: 同じ 1 歩で次の試みの仕事を起こした。
-    assert card["procs"]["review"]["job_id"] == f"{CARD_ID}-review-v2-a2"
+
+
+def test_a_review_with_an_unknown_exit_code_stops_without_an_automatic_retry(
+    tmp_path: Path,
+) -> None:
+    world, job = _review_world(tmp_path)
+    _done(world, job, 1)
+    world.rig.step()
+    assert world.reasons() == ["REVIEW_FAILED"] and _launched_jobs(world) == [job]
+
+
+def test_a_failed_review_keeps_its_ledger_rows_and_asks(tmp_path: Path) -> None:
+    """計算機の係が失敗として終わった審査（終了コード 0 でも）: 書き足された審査台帳の行は手元に
+    戻して実行記録の PR でコミットし、自動でやり直さずに止めて問う。答え「審査をやり直す」と PR
+    の merge の後に、審査を起こし直す（問いも出さずに止まり続けない）。"""
+    world, job = _review_world(tmp_path)
+    world.put(f"jobs/{job}/adoption_reviews.jsonl", review_ledger(1))
+    _done(world, job, 0, status="failed", failures=("unsupported_file",))
+    world.rig.step()
+    card = world.rig.card(CARD_ID)
+    assert card["review"] is None and world.reasons() == ["REVIEW_FAILED"]
+    assert (world.rig.world.exec_dir / REVIEW_LEDGER).read_bytes() == review_ledger(1)
+    body = world.rig.world.issue_for("REVIEW_FAILED").body
+    assert "status が failed" in body and "1 行は手元に戻し" in body
+    state = world.rig.state()
+    sent = state["exec_pr"] or state["exec_sending"]
+    assert any(item["purpose"] == "ledger" for item in card["exec_requests"]) or sent
+    world.rig.world.answer(world.rig.world.issue_for("REVIEW_FAILED").number, "2")
+    for _ in range(6):
+        for pr in world.rig.world.routine():
+            if pr.state.name == "OPEN" and pr.branch == "runner/exec":
+                world.rig.world.merge(pr.number)
+        world.rig.step()
+        if len(_launched_jobs(world)) == 2:
+            break
+    assert world.rig.world.files(world.rig.world.main)[REVIEW_LEDGER] == review_ledger(1)
+    assert _launched_jobs(world) == [job, f"{CARD_ID}-review-v2-a2"]
+    assert world.reasons() == []
