@@ -698,6 +698,8 @@ class FakeWorkers:
     script: dict[str, list[WorkerPoll]] = field(default_factory=dict)
     launched: list[WorkerRequest] = field(default_factory=list)
     hold: set[str] = field(default_factory=set)
+    #: 反映の計画を捨てた要求（残した出力で反映し直す。D37 §5.3.6 の A）。
+    discarded: list[WorkerRequest] = field(default_factory=list)
 
     def add(self, role: str, output: WorkerOutput | None = None, **kw: Any) -> None:
         status = kw.pop("status", WorkerStatus.DONE)
@@ -721,6 +723,9 @@ class FakeWorkers:
         if not queue:
             return WorkerPoll(WorkerStatus.RUNNING)
         return queue.pop(0)
+
+    def discard_reflect_plan(self, request: WorkerRequest) -> None:
+        self.discarded.append(request)
 
 
 @dataclass

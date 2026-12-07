@@ -47,6 +47,7 @@ __all__ = [
     "plan_progress",
     "reflect_files",
     "reflect_moves",
+    "resumable_moves",
 ]
 
 #: 完成の印になる記録（物の名前の最後の部分）。計画の最後に、この順で書く（読み手は印が見えたら
@@ -59,6 +60,11 @@ COMPLETION_NAMES: Final = (
 )
 #: 正本に反映しない物（`console.log` は判定が出うるので上げない。D37 §5.2 の手順 7）。
 NEVER_REFLECTED: Final = frozenset({"console.log"})
+#: 物を別の名前へ移すとき（走らせ直しの退避）に、元を最後に消す物の順。起動の印 → 完成の印
+#: （決まった順。終了コードが最後）。途中で止まっても、元の場所に終了コードが残る間は「同じ終了
+#: コードで終わった run」と読まれ、同じ判断（走らせ直しの退避）がもう一度当たって計画の続きを行う
+#: （読み手が「起動したが終了コードが無い = プロセスが消えた」と取り違えない。D37 §5.3.6）。
+MOVE_LAST: Final = ("launch.json", *COMPLETION_NAMES)
 #: 計画の書式の版。
 PLAN_SCHEMA: Final = 1
 
@@ -410,16 +416,15 @@ def _resumable(plan_path: Path, prefix: str, wanted: Mapping[str, str]) -> Refle
 def reflect_moves(target: VersionDir, moves: Mapping[str, str], plan_path: Path) -> ReflectResult:
     """物を別の名前へ移す（退避の世代の付け替え。D37 §5.3.3「新しい名前に写して古い名前を消す」）。
 
-    `moves` は元の名前 → 新しい名前（版のディレクトリからの相対）。元が無い物は飛ばす。計画は
-    すべての「書く」の後にすべての「消す」を置く（途中で止まっても、元を消すのは写し終えた後だけ）。
-    計画は `plan_path` に残し、反映し終えたら消す。前の試みの計画が残っていて同じ付け替えなら、その
-    計画で続ける（書く物の中身は、まだ残っている元から読む）。
+    `moves` は元の名前 → 新しい名前（版のディレクトリからの相対）。元が無い物と、正本に反映しない物
+    （`console.log`。正本に無い）は飛ばす。計画はすべての「書く」の後にすべての「消す」を置く（途中で
+    止まっても、元を消すのは写し終えた後だけ）。元を消す順は `MOVE_LAST` の物を最後に（終了コードが
+    最後）。計画は `plan_path` に残し、反映し終えたら消す。前の試みの計画が残っていて同じ付け替え
+    （`resumable_moves`）なら、その計画で続ける（書く物の中身は、まだ残っている元から読む）。
     """
-    for old_name, new_name in moves.items():
-        check_key(old_name)
-        check_key(new_name)
+    moves = _movable(moves)
     origin = {new_name: old_name for old_name, new_name in moves.items()}
-    plan = _resumable_moves(plan_path, target.prefix, moves)
+    plan = resumable_moves(plan_path, target.prefix, moves)
     if plan is None:
         infos = []
         contents: dict[str, str] = {}
@@ -439,7 +444,7 @@ def reflect_moves(target: VersionDir, moves: Mapping[str, str], plan_path: Path)
                 infos.append(info)
         baseline = baseline_of(infos)
         puts = [Step("put", moves[key], digest) for key, digest in sorted(contents.items())]
-        deletes = [Step("delete", key) for key in sorted(contents)]
+        deletes = [Step("delete", key) for key in sorted(contents, key=_delete_rank)]
         plan = ReflectPlan(prefix=target.prefix, baseline=baseline, steps=(*puts, *deletes))
         plan.write(plan_path)
 
@@ -454,16 +459,46 @@ def reflect_moves(target: VersionDir, moves: Mapping[str, str], plan_path: Path)
     return result
 
 
-def _resumable_moves(plan_path: Path, prefix: str, moves: Mapping[str, str]) -> ReflectPlan | None:
-    """残っている計画が同じ付け替えなら返す（読めない・違うなら `None`）。"""
+def _movable(moves: Mapping[str, str]) -> dict[str, str]:
+    """移す物の対応（名前の形を確かめ、正本に反映しない物を除く）。"""
+    for old_name, new_name in moves.items():
+        check_key(old_name)
+        check_key(new_name)
+    return {
+        old_name: new_name
+        for old_name, new_name in moves.items()
+        if _reflected(old_name) and _reflected(new_name)
+    }
+
+
+def _delete_rank(key: str) -> tuple[int, str]:
+    name = PurePosixPath(key).name
+    return (MOVE_LAST.index(name) if name in MOVE_LAST else -1, key)
+
+
+def resumable_moves(plan_path: Path, prefix: str, moves: Mapping[str, str]) -> ReflectPlan | None:
+    """残っている計画が、今回の付け替えとして続けられる形なら返す（D37 §5.3.6 の C）。
+
+    続けられる形: 読める・同じ版のディレクトリ・すべての「書く」がすべての「消す」の前にあり、
+    消す物は今回の移す元の一部で、書く物はちょうどその移し先（SHA-256 つき）。計画が無い・
+    読めない・別の物なら `None`（呼び手は移し先を確かめ、既にある物を上書きしない）。
+    """
+    moves = _movable(moves)
     try:
         plan = ReflectPlan.from_bytes(plan_path.read_bytes())
     except (OSError, ValueError, KeyError, TypeError):
         return None
     if plan.prefix != prefix:
         return None
-    deleted = {step.key for step in plan.steps if step.op == "delete"}
-    written = {step.key for step in plan.steps if step.op == "put"}
-    if not deleted <= set(moves) or written != {moves[key] for key in deleted}:
+    ops = [step.op for step in plan.steps]
+    if "delete" in ops and "put" in ops[ops.index("delete") :]:
+        return None
+    if any(step.op == "put" and step.sha256 is None for step in plan.steps):
+        return None
+    deleted = [step.key for step in plan.steps if step.op == "delete"]
+    written = [step.key for step in plan.steps if step.op == "put"]
+    if len(set(deleted)) != len(deleted) or len(set(written)) != len(written):
+        return None
+    if not set(deleted) <= set(moves) or set(written) != {moves[key] for key in deleted}:
         return None
     return plan

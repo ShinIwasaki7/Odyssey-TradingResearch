@@ -6,6 +6,10 @@
   53）、段 4 の台帳の確かめには全部の版の束縛の記録の木を渡す（D37 §5.3.4）。
 - 置き場に届かない 1 歩は、写しを変えずに次の 1 歩でやり直す（D37 §5.3.5。6 時間の扱いは PR 6）。
 - 版のディレクトリの食い違いはカードを `VERSION_DIR_CONFLICT` で止め、停止に残す（D37 §5.6）。
+- 人間の決定 2026-12-07（D37 §5.3.6）: 作業役の出力を残して止め、残した出力で反映し直せる（A）。
+  束縛の記録の写しは自分が写した物だけを書く（B）。退避の移し先の確かめは、続けられる計画のとき
+  だけ飛ばす（C）。台帳の確かめの木で同じ名前の中身が手元と S3 で違えば止める（8）。無い物の 403 を
+  「届かない」と取り違えない。退避で元を消す順は終了コードが最後。
 """
 
 from __future__ import annotations
@@ -16,16 +20,23 @@ from pathlib import Path
 import pytest
 
 from tests.fixtures.research_runner import CARD_ID, EXPERIMENT, QUEUE, RAW, Rig, _inject, make_rig
-from tests.fixtures.research_store import MemoryS3, memory_store, upload_tree
-from tools.ops.research_runner.ports import WorkerPoll, WorkerRequest
-from tools.ops.research_runner.reasons import REASONS, Action, Scope
-from tools.ops.research_runner.reflect import VersionDirConflict
+from tests.fixtures.research_store import MemoryS3, memory_store, unreachable, upload_tree
+from tools.ops.research_runner.ports import ReportOutput, WorkerPoll, WorkerRequest
+from tools.ops.research_runner.reasons import (
+    HELD_OUTPUT,
+    REASONS,
+    Action,
+    Scope,
+    options_for,
+)
+from tools.ops.research_runner.reflect import Baseline, ReflectPlan, Step, VersionDirConflict
 from tools.ops.research_runner.runs import WRAPPER_FILES, move_attempt, read_run
 from tools.ops.research_runner.store import (
     LocalStore,
     StoreUnavailable,
     VersionDir,
     VersionStores,
+    sha256_hex,
     version_prefix,
 )
 from tools.ops.research_runner.workcopy import WORKCOPY_MANIFEST
@@ -298,3 +309,246 @@ def test_the_fix_command_gets_its_own_work_copy_for_an_aws_card(
     assert given == tmp_path / "workcopy" / "private" / f"{CARD_ID}--fix" / prefix
     assert (given / "review" / ("c" * 32) / "review_record.json").read_bytes() == b"{}"
     assert not (rig.world.repo / prefix).exists()
+
+
+# --- 人間の決定 2026-12-07（D37 §5.3.6） ----------------------------------------------------
+
+
+def test_a_403_for_a_missing_exit_code_is_read_as_no_exit_code() -> None:
+    """一覧の権限に名前の頭の条件が付くと無い物の読みが 403 になる。終了コードが「まだ無い」run を
+    「届かない」と取り違えない（「無い」は一覧で確かめる）。"""
+    client = MemoryS3(deny_missing=True)
+    remote = VersionDir(memory_store(client), version_prefix("e", 1))
+    remote.write("launch.json", WRAPPER["launch.json"])
+    files = read_run(remote)
+    assert files.launched and files.exit_code is None and files.run_pid == 41
+    assert not read_run(VersionDir(memory_store(client), version_prefix("e", 2))).launched
+
+
+def _uploaded(tmp_path: Path, name: str) -> tuple[MemoryS3, VersionDir]:
+    _local_version(tmp_path / name)
+    client = MemoryS3()
+    upload_tree(client, tmp_path / name)
+    return client, VersionDir(memory_store(client), version_prefix("e", 1))
+
+
+def _cut_at(monkeypatch: pytest.MonkeyPatch, client: MemoryS3, cut: int) -> None:
+    """`cut` 回目の消す操作で届かなくなる（退避が途中で止まる）。"""
+    original = client.delete_object
+    count = 0
+
+    def delete(**kwargs: object) -> object:
+        nonlocal count
+        count += 1
+        if count == cut:
+            raise unreachable()
+        return original(**kwargs)
+
+    monkeypatch.setattr(client, "delete_object", delete)
+
+
+def test_an_s3_attempt_move_deletes_the_exit_code_last_and_a_cut_reads_the_same(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """退避で元を消す順は起動の印 → 完成の印（終了コードが最後）。どこで止まっても、元の場所は
+    「同じ終了コードで終わった run」と読まれ（プロセスが消えたと取り違えない）、同じ計画で続く。"""
+    reference, whole = _uploaded(tmp_path, "whole")
+    move_attempt(whole, 1, tmp_path / "whole-plan.json")
+    deletes = [
+        str(kwargs["Key"]).rsplit("/", 1)[-1]
+        for name, kwargs in reference.calls
+        if name == "delete_object"
+    ]
+    assert deletes[-2:] == ["finished_at_utc.txt", "exit_code.txt"]
+    assert deletes[-3] == "launch.json"
+    for cut in range(1, len(deletes) + 1):
+        client, remote = _uploaded(tmp_path, f"cut-{cut}")
+        plan = tmp_path / f"plan-{cut}.json"
+        with monkeypatch.context() as patch:
+            _cut_at(patch, client, cut)
+            with pytest.raises(StoreUnavailable):
+                move_attempt(remote, 1, plan)
+        assert read_run(remote).exit_code == 0, cut
+        assert move_attempt(remote, 1, plan) is None  # 続けられる計画: 移し先の確かめを飛ばす
+        assert sorted(client.objects) == sorted(reference.objects), cut
+        assert not plan.exists()
+
+
+@pytest.mark.parametrize("leftover", ["unreadable", "another-version", "another-move"])
+def test_a_leftover_plan_that_cannot_continue_does_not_skip_the_target_check(
+    tmp_path: Path, leftover: str
+) -> None:
+    """C: 残った計画が今回の移しとして続けられない（読めない・別の物）なら移し先を確かめ、既にある
+    物を上書きせずに止まる。"""
+    client, remote = _uploaded(tmp_path, "local")
+    remote.write("runner_attempts/1/launch.json", b"an earlier attempt")
+    plan = tmp_path / "plan.json"
+    if leftover == "unreadable":
+        plan.write_bytes(b"not a plan")
+    elif leftover == "another-version":
+        ReflectPlan(version_prefix("e", 2), Baseline(), ()).write(plan)
+    else:
+        steps = (
+            Step("put", "runner_attempts/2/launch.json", "0" * 64),
+            Step("delete", "launch.json"),
+        )
+        ReflectPlan(remote.prefix, Baseline(), steps).write(plan)
+    before = dict(client.objects)
+    with pytest.raises(FileExistsError):
+        move_attempt(remote, 1, plan)
+    assert client.objects == before
+
+
+def test_the_console_log_is_not_part_of_an_s3_attempt_move(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`console.log` は正本に反映しない物（S3 に無い）。移す計画に入れない（入れると、途中で止まった
+    後の続きで、消した元を読みに行って食い違いになる）。"""
+    client, remote = _uploaded(tmp_path, "local")
+    client.objects[f"{remote.prefix}/console.log"] = (b"never on s3", {})
+    plan = tmp_path / "plan.json"
+    with monkeypatch.context() as patch:
+        _cut_at(patch, client, 1)
+        with pytest.raises(StoreUnavailable):
+            move_attempt(remote, 1, plan)
+    steps = json.loads(plan.read_text(encoding="utf-8"))["steps"]
+    assert steps and not any(step["key"].endswith("console.log") for step in steps)
+    assert move_attempt(remote, 1, plan) is None
+    assert remote.read("console.log") == b"never on s3"
+    assert remote.read("runner_attempts/1/console.log") is None
+
+
+# A: 作業役の出力を残して止め、残した出力で反映し直す。
+
+
+REPORT = ReportOutput("予想の文", ("理由の文",), ("中身の文",), "analysis/c.md", "ef" * 32)
+
+
+def _conflict_then(rig: Rig, monkeypatch: pytest.MonkeyPatch, conflicts: int) -> list[str]:
+    """最初の `conflicts` 回の終わりの読みで反映が食い違い、その後は出力を返す作業役の口。"""
+    seen: list[str] = []
+    rig.workers.add("analyst_report", REPORT)
+    original = rig.workers.poll
+
+    def poll(request: WorkerRequest) -> WorkerPoll:
+        seen.append(f"{request.role}:a{request.attempt}")
+        if len(seen) <= conflicts:
+            raise VersionDirConflict(("analysis/comparison.md",))
+        return original(request)
+
+    monkeypatch.setattr(rig.workers, "poll", poll)
+    return seen
+
+
+def _launches(rig: Rig, role: str) -> int:
+    return sum(1 for request in rig.workers.launched if request.role == role)
+
+
+def test_a_conflicting_worker_output_is_kept_and_asked_with_a_third_answer(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    labels = [option.label for option in options_for("VERSION_DIR_CONFLICT", variant=HELD_OUTPUT)]
+    assert labels[:2] == [option.label for option in REASONS["VERSION_DIR_CONFLICT"].options]
+    held = options_for("VERSION_DIR_CONFLICT", variant=HELD_OUTPUT)
+    assert [option.action for option in held][2] is Action.REFLECT_HELD
+    _inject(rig, "C8")
+    seen = _conflict_then(rig, monkeypatch, conflicts=1)
+    rig.step()
+    rig.step()
+    assert _phase(rig) == "C13"
+    card = rig.card(CARD_ID)
+    assert [item["reason"] for item in card["reasons"]] == ["VERSION_DIR_CONFLICT"]
+    assert card["reasons"][0]["variant"] == HELD_OUTPUT
+    # 起動の印は外れ（ほかの作業役を待たせない）、出力は残した印として持つ。
+    assert "worker" not in card["procs"]
+    assert card["checks"]["held_worker"]["role"] == "analyst_report"
+    issue = rig.world.issue_for("VERSION_DIR_CONFLICT")
+    assert "3. 残した出力で反映し直す" in issue.body
+    assert "出力は捨てずに残してある" in issue.body
+    # 「止めたまま」なら何も起動せず、反映も繰り返さない。
+    rig.world.answer(issue.number, "1")
+    rig.step()
+    rig.step()
+    assert _phase(rig) == "C13" and len(seen) == 1
+    assert _launches(rig, "analyst_report") == 1
+
+
+def test_reflecting_the_kept_output_again_does_not_launch_the_worker_again(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _inject(rig, "C8")
+    seen = _conflict_then(rig, monkeypatch, conflicts=1)
+    rig.step()
+    rig.step()
+    issue = rig.world.issue_for("VERSION_DIR_CONFLICT")
+    rig.world.answer(issue.number, "3")
+    rig.step()
+    # 作業役は起動し直さず（使用量を二重に使わない）、計画を作り直して同じ起動の出力を反映した。
+    assert _launches(rig, "analyst_report") == 1
+    assert seen == ["analyst_report:a1", "analyst_report:a1"]
+    assert [request.role for request in rig.workers.discarded] == ["analyst_report"]
+    card = rig.card(CARD_ID)
+    assert card["reasons"] == [] and _phase(rig) == "C9"
+    assert "held_worker" not in card["checks"]
+    assert card["report"]["comparison"]["path"] == "analysis/c.md"
+
+
+def test_a_kept_output_that_conflicts_again_stops_again_without_a_launch(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _inject(rig, "C8")
+    seen = _conflict_then(rig, monkeypatch, conflicts=2)
+    rig.step()
+    rig.step()
+    rig.world.answer(rig.world.issue_for("VERSION_DIR_CONFLICT").number, "3")
+    rig.step()
+    assert _phase(rig) == "C13" and len(seen) == 2
+    assert _launches(rig, "analyst_report") == 1
+    assert rig.card(CARD_ID)["checks"]["held_worker"]["role"] == "analyst_report"
+    assert rig.world.issue_for("VERSION_DIR_CONFLICT")
+
+
+# B と 8: 束縛の記録の写しと台帳の確かめの木。
+
+
+def test_a_foreign_binding_record_on_s3_stops_everything_until_it_is_fixed(
+    tmp_path: Path, rig: Rig
+) -> None:
+    """B: S3 に自分が写していない別の中身の束縛の記録があれば、何も書かずに全体を止める。直れば
+    次の 1 歩で自動で外れて写す。"""
+    client = _with_store(rig, tmp_path)
+    key = "runs/experiments/other/v1/search/ledger_execution.json"
+    local = rig.world.repo / key
+    local.parent.mkdir(parents=True)
+    local.write_bytes(b"mac")
+    memory_store(client).write(key, b"moved by the migration tool")
+    rig.step()
+    assert [item["reason"] for item in rig.state()["reasons"]] == ["BINDING_MIRROR_CONFLICT"]
+    assert REASONS["BINDING_MIRROR_CONFLICT"].scope is Scope.GLOBAL
+    assert client.objects[key][0] == b"moved by the migration tool"
+    issue = rig.world.issue_for("BINDING_MIRROR_CONFLICT")
+    del client.objects[key]  # 人間が S3 の物を片づけた
+    rig.step()
+    assert rig.state()["reasons"] == []
+    assert rig.world.issues[issue.number].closed
+    assert client.objects[key][0] == b"mac"
+
+
+def test_a_binding_record_that_differs_on_s3_stops_the_ledger_check(
+    tmp_path: Path, rig: Rig
+) -> None:
+    """8: 台帳の確かめに渡す木で、同じ名前の物の中身が手元と S3 で違えば、確かめに渡さずに止めて
+    問う（台帳の確かめに通らない `LEDGER_CHECK_FAILED`）。"""
+    client = _with_store(rig, tmp_path)
+    key = f"runs/experiments/{EXPERIMENT}/v1/search/ledger_execution.json"
+    manifest = rig.paths.cloud_dir / "mirrored_bindings.json"
+    manifest.parent.mkdir(parents=True, exist_ok=True)
+    manifest.write_text(json.dumps({key: sha256_hex(b'{"execution": 1}')}), encoding="utf-8")
+    memory_store(client).write(key, b'{"execution": 2}')
+    _launch_and_finish(rig)
+    rig.step()
+    reasons = rig.card(CARD_ID)["reasons"]
+    assert [item["reason"] for item in reasons] == ["LEDGER_CHECK_FAILED"]
+    assert "束縛の記録の中身が手元と S3 で違う" in reasons[0]["detail"]
+    assert rig.evaluation.ledger_outs == []
+    assert client.objects[key][0] == b'{"execution": 2}'

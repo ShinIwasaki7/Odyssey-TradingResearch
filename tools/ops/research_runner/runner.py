@@ -137,6 +137,8 @@ from tools.ops.research_runner.ports import (
 )
 from tools.ops.research_runner.reasons import (
     BOUNDARY_QUESTION,
+    HELD_OUTPUT,
+    HELD_OUTPUT_QUESTION,
     STALL_CLOSE_CARDS,
     STALL_END_CARD,
     STALL_REDO_DONE,
@@ -204,6 +206,7 @@ from tools.ops.research_runner.texts import (
 )
 from tools.ops.research_runner.workcopy import (
     EXPERIMENTS_PREFIX,
+    BindingConflict,
     binding_tree,
     fetch_version_dir,
     mirror_bindings,
@@ -1347,6 +1350,13 @@ class Runner:
             return True
         if action is Action.RERUN_SAME_VERSION:
             return self._rerun_same_version(ctx, card, identifier)
+        if action is Action.REFLECT_HELD:
+            # 残した作業役の出力で反映し直す（D37 §5.3.6 の A）。段に戻ると `_restore_held` が
+            # 計画を作り直し、作業役を起動せずに出力を反映する。
+            if not isinstance(card.checks.get("held_worker"), dict):
+                return False
+            self._release_card(ctx, card, identifier)
+            return True
         if action is Action.REDO_STAGE:
             card.retries.pop(identifier, None)
             card.retries.pop("reproduce_lost", None)
@@ -1960,7 +1970,8 @@ class Runner:
     def _store_upkeep(self, ctx: _Context) -> None:
         """研究の置き場があるときの 1 歩ごとの手入れ（無ければ何もしない。いまと同じ）。
 
-        1. Mac のカードの束縛の記録の写しを S3 に置き続ける（仮置き 43）。
+        1. Mac のカードの束縛の記録の写しを S3 に置き続ける（仮置き 43）。S3 に自分が写していない
+           別の中身の物があれば何も書かずに全体の停止 `BINDING_MIRROR_CONFLICT`（D37 §5.3.6 の B）。
         2. 研究の画面・読み戻しの作業用の写しを新しくする（ETag が変わった物だけ。仮置き 53）。
            届かなければ写しは最後に取ってきたまま（画面は取ってきた時刻を出す）。
         """
@@ -1968,13 +1979,21 @@ class Runner:
         if remote is None:
             return
         try:
-            written, removed = mirror_bindings(
-                self.stores.local, remote, self.paths.cloud_dir / "mirrored_bindings.json"
-            )
-            if written or removed:
-                ctx.notes.append(
-                    f"束縛の記録の写しを S3 に置いた（書いた {written}・消した {removed}）"
+            try:
+                written, removed = mirror_bindings(
+                    self.stores.local, remote, self.paths.cloud_dir / "mirrored_bindings.json"
                 )
+            except BindingConflict as exc:
+                # S3 に自分が写していない別の中身の物がある: 何も書かずに全体を止める。食い違いが
+                # 無くなれば次の写しで自動で外れる（人間の決定 2026-12-07。D37 §5.3.6 の B）。
+                self._stop_global(ctx, "BINDING_MIRROR_CONFLICT", str(exc))
+            else:
+                if ctx.state.find_reason("BINDING_MIRROR_CONFLICT") is not None:
+                    self._release_global(ctx, "BINDING_MIRROR_CONFLICT")
+                if written or removed:
+                    ctx.notes.append(
+                        f"束縛の記録の写しを S3 に置いた（書いた {written}・消した {removed}）"
+                    )
             sync_tree(remote, EXPERIMENTS_PREFIX, self._workcopy_root(), now=self.ports.clock.now)
         except StoreUnavailable as exc:
             # 届かない: 写しは最後に取ってきたまま（画面は取ってきた時刻を出す）。次の 1 歩で
@@ -2043,6 +2062,8 @@ class Runner:
             # 前の段の作業役・答えで捨てた作業役の印が残っている: 終わるまで待つ（終われば
             # `_sweep_workers` が外す）。同じカードで 2 つ目を起動しない（D25 §4.4・仮置き 15）。
             return None
+        if card is not None and not isinstance(proc, dict):
+            proc = self._restore_held(ctx, card, role)
         if not isinstance(proc, dict) or proc.get("role") != role:
             if self._stopped(ctx) or self._worker_busy(ctx, card):
                 # 作業役のセッションは同時に 1 つまで（D25 §4.4・仮置き 15）。待つ側は何も使わずに
@@ -2126,8 +2147,9 @@ class Runner:
             if card is None:
                 raise
             # 作業役は終わっていて、出力の反映の前に版のディレクトリの正本が変わっていた: 起動の
-            # 印を外し（同じ反映を繰り返さない。ほかの作業役を待たせない）、正本を変えずに止める。
-            self._worker_conflict(ctx, card, key, exc)
+            # 印を外し（同じ反映を繰り返さない。ほかの作業役を待たせない）、出力を残して、正本を
+            # 変えずに止める（D37 §5.3.6 の A）。
+            self._worker_conflict(ctx, card, key, exc, hold=True)
             return None
         if poll.status is WorkerStatus.RUNNING:
             return None
@@ -2152,17 +2174,64 @@ class Runner:
         return poll
 
     def _worker_conflict(
-        self, ctx: _Context, card: CardState, key: str, exc: VersionDirConflict
+        self,
+        ctx: _Context,
+        card: CardState,
+        key: str,
+        exc: VersionDirConflict,
+        *,
+        hold: bool = False,
     ) -> None:
         """終わった作業役の出力を正本に反映できない（`VERSION_DIR_CONFLICT`。D37 §5.3.3・§5.6）。
 
-        起動の印を外して結果を捨てる（印を残すと、終わりを見るたびに同じ反映を繰り返して止まり、
-        ほかのカードの作業役と発想役が待ち続け、「このカードを終える」も印が外れるのを待つ）。
-        正本は変えない。カードは停止に残し、答えの後に段がもう一度当たれば作業役を起動し直す。
+        起動の印を外す（印を残すと、終わりを見るたびに同じ反映を繰り返して止まり、ほかのカードの
+        作業役と発想役が待ち続け、「このカードを終える」も印が外れるのを待つ）。正本は変えない。
+
+        `hold`（役の段が自分で終わりを見たとき）: 出力を捨てずに残す（人間の決定 2026-12-07。D37
+        §5.3.6 の A）。起動の印をカードの `checks["held_worker"]` に移し（作業役の束と状態の置き場は
+        そのまま残る）、答えに「残した出力で反映し直す」を足して問う。止めが外れて段がもう一度
+        当たったときは、作業役を起動し直さず、計画を作り直して残した出力を反映する
+        （`_restore_held`）。段の外で終わりを見た作業役（結果を使わないもの）は、いまどおり捨てる。
         """
-        card.procs.pop(key, None)
+        proc = card.procs.pop(key, None)
+        if hold and isinstance(proc, dict):
+            card.checks["held_worker"] = proc
+            ctx.notes.append(f"{card.card_id}: 作業役の出力を反映できない（出力は残した）")
+            self._stop_card(
+                ctx,
+                card,
+                "VERSION_DIR_CONFLICT",
+                str(exc),
+                question=HELD_OUTPUT_QUESTION,
+                variant=HELD_OUTPUT,
+            )
+            return
         ctx.notes.append(f"{card.card_id}: 作業役の出力を反映できない（結果を捨てた）")
         self._stop_card(ctx, card, "VERSION_DIR_CONFLICT", str(exc))
+
+    def _restore_held(self, ctx: _Context, card: CardState, role: str) -> dict[str, Any] | None:
+        """残した作業役の出力（`_worker_conflict` の `hold`）を、起動の印に戻す（D37 §5.3.6 の A）。
+
+        同じ役なら、前の試みの反映の計画を捨て（いまの正本を控えにして計画を作り直すため。残すと
+        古い控えで同じ食い違いになる）、印を戻して返す（呼び手は作業役を起動せず、終わりを見て
+        反映する。使用量を二重に使わない）。別の役の段に移っていれば、残した出力は使わずに外す。
+        """
+        held = card.checks.get("held_worker")
+        if not isinstance(held, dict):
+            return None
+        if held.get("role") != role:
+            card.checks.pop("held_worker", None)
+            ctx.notes.append(
+                f"{card.card_id}: 残した作業役 {held.get('role')} の出力は使わない（段が移った）"
+            )
+            return None
+        # 計画を捨てられなければ（道具の失敗）印を残したまま次の 1 歩でやり直す。
+        self.ports.workers.discard_reflect_plan(self._worker_request(card, held))
+        card.checks.pop("held_worker", None)
+        card.procs["worker"] = held
+        self.store.save_card(card)
+        ctx.notes.append(f"{card.card_id}: 残した作業役 {role} の出力を、計画を作り直して反映する")
+        return held
 
     def _worker_request(self, card: CardState, proc: Mapping[str, Any]) -> WorkerRequest:
         return WorkerRequest(
@@ -3333,7 +3402,11 @@ class Runner:
         dirty = [path for path in self.ports.git.exec_dirty_paths() if path in _LEDGER_FILES]
         if card is None or not dirty:
             return
-        if self.ports.evaluation.ledger_check(self.paths.exec_worktree, self._ledger_out()) != 0:
+        try:
+            out = self._ledger_out()
+        except BindingConflict:
+            return  # 束縛の記録が手元と S3 で違う: 全体の停止のまま、次の 1 歩で確かめ直す
+        if self.ports.evaluation.ledger_check(self.paths.exec_worktree, out) != 0:
             return  # まだ通らない: 全体の停止のまま、次の 1 歩で確かめ直す
         self._request_exec(ctx, card, "ledger")
         request = ctx.state.exec_queue[0]
@@ -3347,7 +3420,15 @@ class Runner:
         待つなら `None`（D25 §6.1 の 2・3）。"""
         git = self.ports.git
         root = self.paths.exec_worktree
-        code = self.ports.evaluation.ledger_check(root, self._ledger_out())
+        try:
+            out = self._ledger_out()
+        except BindingConflict as exc:
+            # 台帳の確かめに渡す束縛の記録の木で、同じ名前の物の中身が手元と S3 で違う: どちらも
+            # 使わずに止めて問う（人間の決定 2026-12-07。D37 §5.3.6 の 8）。答え「確かめから
+            # やり直す」で同じ要求を出し直す。
+            self._exec_failed(ctx, card, request, str(exc))
+            return None
+        code = self.ports.evaluation.ledger_check(root, out)
         if code != 0:
             self._count_failure(ctx, FAIL_LEDGER)
             self._exec_failed(ctx, card, request, f"台帳の確かめの終了コード {code}")

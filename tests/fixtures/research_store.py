@@ -4,6 +4,9 @@ AWS を呼ばない。研究の置き場（版の保持なし）の物の読み�
 （`IfNoneMatch="*"` で既にあれば 412）・消す・写す（付記を写す）を真似る。ETag は中身の MD5（1 回で
 上げた物の S3 の形）。呼ばれた操作を `calls` に残し、決まった操作に失敗を差し込める。要求の中身の
 形は `botocore` の Stubber の試験で別に確かめる。
+
+`deny_missing=True` は、一覧の権限に名前の頭の条件が付いた実行器の利用者（`RunnerPolicy`）の見え方を
+真似る: 無い物を読む・頭を読む・写すと 404 でなく 403（`AccessDenied`）が返る（D37 §5.3.6）。
 """
 
 from __future__ import annotations
@@ -39,9 +42,10 @@ def _etag(data: bytes) -> str:
 class MemoryS3:
     """S3 の client の偽物（`store.S3Client` の形）。物は `objects`（名前 → (中身, 付記)）。"""
 
-    def __init__(self, *, page_size: int = 1000) -> None:
+    def __init__(self, *, page_size: int = 1000, deny_missing: bool = False) -> None:
         self.objects: dict[str, tuple[bytes, dict[str, str]]] = {}
         self.page_size = page_size
+        self.deny_missing = deny_missing
         self.calls: list[tuple[str, dict[str, Any]]] = []
         #: 操作の名前 → 次に投げる失敗の列（順に 1 つずつ使う）。
         self.faults: dict[str, list[BaseException]] = {}
@@ -63,6 +67,8 @@ class MemoryS3:
         self._enter("get_object", kwargs)
         found = self.objects.get(kwargs["Key"])
         if found is None:
+            if self.deny_missing:
+                raise client_error("AccessDenied", 403, "GetObject")
             raise client_error("NoSuchKey", 404, "GetObject")
         return {"Body": io.BytesIO(found[0]), "ETag": _etag(found[0])}
 
@@ -70,6 +76,8 @@ class MemoryS3:
         self._enter("head_object", kwargs)
         found = self.objects.get(kwargs["Key"])
         if found is None:
+            if self.deny_missing:
+                raise client_error("403", 403, "HeadObject")
             raise client_error("404", 404, "HeadObject")
         return {"ContentLength": len(found[0]), "ETag": _etag(found[0]), "Metadata": found[1]}
 
@@ -112,6 +120,8 @@ class MemoryS3:
         assert source["Bucket"] == BUCKET, source
         found = self.objects.get(source["Key"])
         if found is None:
+            if self.deny_missing:
+                raise client_error("AccessDenied", 403, "CopyObject")
             raise client_error("NoSuchKey", 404, "CopyObject")
         self.objects[kwargs["Key"]] = (found[0], dict(found[1]))
         return {"CopyObjectResult": {"ETag": _etag(found[0])}}
