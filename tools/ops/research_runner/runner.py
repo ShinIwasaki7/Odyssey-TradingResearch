@@ -153,6 +153,7 @@ from tools.ops.research_runner.events import EventLog
 from tools.ops.research_runner.final_copy import (
     Downloader,
     NotEnoughSpace,
+    SealedFailure,
     StoreDownloader,
     WorkcopyOnOtherDisk,
     close_copy,
@@ -473,6 +474,9 @@ class _Context:
     #: だけ作る。作れなかった（S3 に届かない）なら `s3_index_failed`（D37 の実装 PR 7）。
     s3_run_index: dict[tuple[str, int], tuple[str, ...] | None] | None = None
     s3_index_failed: bool = False
+    #: この 1 歩で「封印の写しを消せない」を数えたカード（1 歩で 2 回数えない。D37 第0.1節
+    #: 31 の E）。
+    sealed_left: set[str] = field(default_factory=set)
 
 
 class Runner:
@@ -3227,6 +3231,10 @@ class Runner:
         except VersionDirConflict as exc:
             self._stop_card(ctx, card, "VERSION_DIR_CONFLICT", f"最終検証の記録の反映: {exc}")
             return False
+        except SealedFailure as exc:
+            self._note_diagnosis(ctx, card, exc)
+            self._sealed_left(ctx, card, exc)
+            return False
         except ToolFailure as exc:
             self._note_diagnosis(ctx, card, exc)
             self._tool_failure(ctx, card, f"最終検証の作業用の写しの後始末: {exc}")
@@ -3244,8 +3252,23 @@ class Runner:
 
         封印の写しは、処理が終わっていれば（印が残っていても）すぐ消す（手元だけ）。処理の印が無い
         写しは、`final/` の反映と作業用の写しの削除まで行う。走っている処理の写しには触れない。
+
+        封印の写しを消せなければ、写しの持ち主のカードを「1 回やり直し → 止めて問う」（D37 第0.1節
+        31 の E）。処理の印があって C12 の段にいるカードは、C12 の段の後始末が同じ扱いをする（同じ
+        1 歩で 2 回数えない）。持ち主のカードが無い写しは、1 歩の控えに書き、人間が片づけるまで
+        待つ（その間はどの最終検証も起動しない。第5.3.7節の 14）。
         """
-        for path in self._remove_finished_sealed(ctx):
+        idle, failed = self._remove_finished_sealed(ctx)
+        for path, exc in failed:
+            card = ctx.cards.get(path.stem)
+            if card is None:
+                ctx.notes.append(
+                    f"{path.stem}: カードの無い最終検証の封印の写しを消せない（人間が片づけるまで"
+                    "待つ）"
+                )
+            elif card.procs.get("final") is None or _phase(card) is not CardPhase.C12:
+                self._sealed_left(ctx, card, exc)
+        for path in idle:
             card = ctx.cards.get(path.stem)
             if card is None:
                 ctx.notes.append(f"{path.stem}: カードの無い最終検証の写しの控えが残っている")
@@ -3254,13 +3277,37 @@ class Runner:
                 self._final_copy_closed(ctx, card)
             # 処理の印が残っていれば、反映は C12 の段が行う
 
-    def _remove_finished_sealed(self, ctx: _Context) -> list[Path]:
+    def _sealed_left(self, ctx: _Context, card: CardState, exc: ToolFailure) -> None:
+        """封印の写しを消せない: 1 回目は次の 1 歩でやり直し、2 回目でカードを道具の失敗で止めて
+        問う（D37 第0.1節 31 の E）。問いには、封印の写しが Mac に残っていることと、件数と失敗の
+        種類だけを出す（名前・パス・大きさは Mac の中の 1 歩の控えだけ。B）。止まっている間も、
+        答えの後も、1 歩ごとに消すのを試し、消せるまで最終検証の先へ進まない。"""
+        if card.card_id in ctx.sealed_left:
+            return  # この 1 歩では数え済み（片づけと起動の前の後始末の両方で失敗した）
+        ctx.sealed_left.add(card.card_id)
+        if card.retries.get("TOOL_FAILURE", 0) == 0:
+            card.retries["TOOL_FAILURE"] = 1
+            ctx.notes.append(f"{card.card_id}: 封印の写しを消せない（次の 1 歩でやり直す）: {exc}")
+            return
+        self._stop_card(
+            ctx,
+            card,
+            "TOOL_FAILURE",
+            f"封印の写しを消せない: {exc}",
+            appendix=(f"最終検証のために取ってきた封印のデータの写しが Mac に残っている: {exc}",),
+        )
+
+    def _remove_finished_sealed(
+        self, ctx: _Context
+    ) -> tuple[list[Path], list[tuple[Path, ToolFailure]]]:
         """走っていない最終検証の封印の写しを消す（手元の操作だけ。通信の前にも呼ぶ。Codex
-        1 巡目）。走っていない写しの控えのパスを返す。"""
+        1 巡目）。消せた（または無かった）写しの控えのパスと、消せなかった写しの控えのパスと
+        失敗を返す。"""
         folder = self.paths.cloud_dir / "final_copy"
         if not folder.is_dir():
-            return []
+            return [], []
         idle: list[Path] = []
+        failed: list[tuple[Path, ToolFailure]] = []
         for path in sorted(folder.glob("*.json")):
             card = ctx.cards.get(path.stem)
             proc = None if card is None else card.procs.get("final")
@@ -3276,11 +3323,12 @@ class Runner:
                 ctx.notes.append(f"{path.stem}: 封印の写しを消せない（次の 1 歩）: {exc}")
                 if diagnosis_of(exc):
                     ctx.notes.append(f"{path.stem}: 診断（Mac の中だけ）: {diagnosis_of(exc)}")
+                failed.append((path, exc))
                 continue
             if removed:
                 ctx.notes.append(f"{path.stem}: 最終検証の封印の写しを消した（{removed} 件）")
             idle.append(path)
-        return idle
+        return idle, failed
 
     def _remove_sealed_offline(self, state: GlobalState, now: datetime) -> tuple[str, ...]:
         """1 歩の最初（取得などの通信の前）に、終わった最終検証の封印の写しを消す。通信が

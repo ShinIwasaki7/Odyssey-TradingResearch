@@ -1207,3 +1207,83 @@ def test_a_failure_to_remove_the_working_copy_keeps_the_record(
     assert setup.record.exists()  # 次の 1 歩が続きから消す
     for path in setup.sealed_paths():
         assert not path.exists()  # 封印の写しは先に消えている
+
+
+# --- 封印の写しを消せないときは、どの写しも「1 回やり直し → 止めて問う」（D37 第0.1節 31 の E）
+
+
+def _left_copy(world: AwsWorld) -> Path:
+    """処理の印が無い写し（起動の前に実行器が止まった）を作り、封印の写しの 1 つの置き場を返す。"""
+    rig = world.rig
+    runner = rig.runner()
+    from tools.ops.research_runner.runner import _Context
+    from tools.ops.research_runner.state import GlobalState, StateStore
+
+    card = StateStore(rig.paths.state_dir).load_card(CARD_ID)
+    ctx = _Context(state=GlobalState(), cards={CARD_ID: card}, now=rig.clock.now(), origin="")
+    assert runner._open_final_copy(ctx, card) is not None  # noqa: SLF001
+    rig.world.main_clean = False  # 起動しない（主の作業木が直るまで待つ）
+    return sorted(rig.paths.snapshots.rglob("LEGACY_HOLDOUT"))[0]
+
+
+def test_an_unremovable_left_copy_stops_the_card_after_one_retry(tmp_path: Path) -> None:
+    world, _, _ = _final_world(tmp_path)
+    rig = world.rig
+    unlock = _lock_dir(_left_copy(world))
+    try:
+        first = rig.step()  # 1 回目: 次の 1 歩でやり直す（問いはまだ）
+        assert world.reasons() == []
+        assert any("次の 1 歩でやり直す" in note for note in first)
+        second = rig.step()  # 2 回目: カードを止めて問う（1 歩は落ちない）
+        assert world.reasons() == ["TOOL_FAILURE"]
+        rig.step()
+        assert len(rig.world.issues) == 1  # 止まっている間は問いを重ねない
+    finally:
+        unlock()
+    body = rig.world.issue_for("TOOL_FAILURE").body
+    assert "封印のデータの写しが Mac に残っている" in body
+    assert "封印の写し 3 件のうち" in body and "EACCES" in body
+    assert _shows_no_sealed_name(body) and str(tmp_path) not in body
+    texts = _issue_texts(world)
+    assert all(_shows_no_sealed_name(text) and str(tmp_path) not in text for text in texts)
+    assert all(_shows_no_sealed_name(note) for note in second if "Mac の中だけ" not in note)
+
+
+def test_after_the_answer_a_removable_copy_lets_the_card_go_on(tmp_path: Path) -> None:
+    world, _, _ = _final_world(tmp_path)
+    rig = world.rig
+    unlock = _lock_dir(_left_copy(world))
+    try:
+        rig.step()
+        rig.step()
+        assert world.reasons() == ["TOOL_FAILURE"]
+    finally:
+        unlock()
+    assert _sealed_on_mac(world)  # 止まっている間も写しは残っている（問いで知らせた）
+    rig.world.main_clean = True
+    rig.world.answer(rig.world.issue_for("TOOL_FAILURE").number, "1")  # 止まった段をやり直す
+    for _ in range(3):
+        rig.step()
+    assert world.reasons() == []
+    # 消せたので先へ進む: 写しを片づけて、取り直して最終検証を起動した。
+    assert rig.procs.by_kind("final-validate")
+    record = CopyRecord.load(rig.paths.cloud_dir / "final_copy" / f"{CARD_ID}.json")
+    assert record is not None and record.ready
+
+
+def test_after_the_answer_an_unremovable_copy_stops_again(tmp_path: Path) -> None:
+    world, _, _ = _final_world(tmp_path)
+    rig = world.rig
+    unlock = _lock_dir(_left_copy(world))
+    try:
+        rig.step()
+        rig.step()
+        rig.world.main_clean = True
+        rig.world.answer(rig.world.issue_for("TOOL_FAILURE").number, "1")
+        for _ in range(3):
+            rig.step()
+        assert world.reasons() == ["TOOL_FAILURE"]  # まだ消せない: また止まる
+        assert not rig.procs.spawned  # 封印の写しを残したまま先へ進まない
+    finally:
+        unlock()
+    assert _sealed_on_mac(world)  # 消せなかった写しは残っている
