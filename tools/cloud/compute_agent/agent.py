@@ -16,20 +16,28 @@
    くる。前の版の run の詳細は取ってこない（仮置き 13）。起動から 1 時間（準備の枠）を超えたら
    `prepare_failed`。
 5. 電源を切る予約を「コマンドの起動 ＋ 上限 ＋ 図の段 30 分 ＋ 上げ込み 1 時間 ＋ 10 分」に
-   置き直し、コマンドを新しいプロセスグループで起動する。上限は計算機の時計で数え、超えたら
+   置き直す。置き直せなければコマンドを走らせず `prepare_failed` で終わる（起動の手順の最初の
+   予約は起動から 70 分なので、長い仕事は結果ごと失われる。人間の決定 2026-12-07。D37 §5.2.1 の
+   19）。置き直せたら、コマンドを新しいプロセスグループで起動する。上限は計算機の時計で数え、超えたら
    プロセスグループを終わらせる（`SIGTERM`、30 秒後に `SIGKILL`。終了コード 124。D37 §5.5）。
 6. `exit_code.txt`・`finished_at_utc.txt`・`time.log` を書く。探索の実行が成功なら図の段
    （30 分まで）。
 7. 結果を研究の置き場に反映する: run の詳細（`upload.upload_runs`）、ほかの成果物、版の
    ディレクトリ（`reflect.reflect_version_dir`。関門のレポートの仕事は反映しない。仮置き 64）、
    審査なら審査台帳の写し。時間の上限で終わったときは版のディレクトリだけ（仮置き 47）。最後に
-   `done.json`。
+   `done.json`。上げきれない物（書き終わっていない run の詳細・ふつうのファイルでない物）があれば、
+   完成した物は反映したうえで `done.json` の `status` を `failed` にし、終了コード 6 で終わる
+   （人間の決定 2026-12-07。D37 §5.2.1 の 16）。
 8. 反映できなければ間隔を空けて、手順 7 の始まりから 1 時間までやり直す。
 
 印を置く場所（本 PR の仮置き）: 探索の実行（`run`）の `started_at_utc.txt`・`exit_code.txt`・
 `finished_at_utc.txt`・`time.log`・`console.log` は作業用の写しの版のディレクトリ（いまの包みと
 同じ。`console.log` は上げない）。ほかの処理の種類では、版のディレクトリの正本の印を上書きしない
 よう、仕事の記録の置き場 `jobs/<id>/records/` に置く。
+
+試行台帳を汚していないことの記録（D37 §5.2.1 の 12）: コマンドの前後で、計算機の上の台帳
+ファイルに加えて、宣言が S3 なら台帳の置き場の台帳の物の ETag も比べ、`done.json` の
+`s3_trial_ledger` に書く（記録だけ。失敗にはしない。読めなければ「確かめられなかった」と書く）。
 
 試行台帳の名乗り（本 PR の仮置き）: 台帳の置き場の宣言（`configs/ledger/trial_ledger_store.yaml`）は
 Mac の実行器のプロファイルの名前を書く。計算機には鍵が無いので、宣言の名前の節を「地域だけで鍵の
@@ -55,7 +63,12 @@ from pathlib import Path
 from typing import Any, Final
 
 from odyssey_fx.app.config.loader import ConfigError
-from odyssey_fx.app.config.trial_ledger_store import TrialLedgerStoreKind, load_trial_ledger_store
+from odyssey_fx.app.config.trial_ledger_store import (
+    TrialLedgerStoreDeclaration,
+    TrialLedgerStoreKind,
+    load_trial_ledger_store,
+)
+from odyssey_fx.evaluation.adapters.s3_trial_ledger import TRIAL_LEDGER_OBJECT_KEY
 from tools.cloud.compute_agent.job import (
     DONE_FILE,
     JOB_FILE,
@@ -79,7 +92,6 @@ from tools.cloud.compute_agent.store import (
 )
 from tools.cloud.compute_agent.system import System, SystemError_
 from tools.cloud.compute_agent.upload import (
-    CONFLICT,
     RUN_MANIFEST,
     UploadResult,
     upload_other_outputs,
@@ -96,6 +108,7 @@ from tools.ops.run_experiment import (
 __all__ = [
     "BUCKET_TAG",
     "EXIT_DONE",
+    "EXIT_FAILED",
     "EXIT_PREPARE_FAILED",
     "EXIT_REFLECT_GAVE_UP",
     "EXIT_NO_MARKER",
@@ -103,6 +116,8 @@ __all__ = [
     "UPLOAD_SECONDS",
     "Agent",
     "AgentPaths",
+    "LedgerStoreFactory",
+    "ledger_check",
     "shutdown_minutes",
 ]
 
@@ -112,6 +127,22 @@ EXIT_PREPARE_FAILED: Final = 3
 EXIT_REFLECT_GAVE_UP: Final = 4
 #: 準備ができた印（`started.json`）も上げられなかった（実行器は e13 と電源の予約で知る）。
 EXIT_NO_MARKER: Final = 5
+#: 反映はしたが、上げきれない物があった（`done.json` の `status` が `failed`。D37 §5.2.1 の 16）。
+EXIT_FAILED: Final = 6
+
+#: `done.json` の `status`（計算機の係の結末。実行器はこれで成功と失敗を分ける）。
+STATUS_OK: Final = "ok"
+STATUS_FAILED: Final = "failed"
+#: `done.json` の `failures` の種類（実行器の止まる理由の識別子ではない。実行器は `status` が
+#: `failed` なら run の失敗として扱う）。
+FAILURE_INCOMPLETE_RUN: Final = "incomplete_run"
+FAILURE_UNSUPPORTED_FILE: Final = "unsupported_file"
+
+#: `done.json` の `s3_trial_ledger` の `state`（D37 §5.2.1 の 12。記録だけで、失敗にはしない）。
+LEDGER_LOCAL_STORE: Final = "local_store"
+LEDGER_UNCHANGED: Final = "unchanged"
+LEDGER_CHANGED: Final = "changed"
+LEDGER_UNVERIFIED: Final = "unverified"
 
 #: 時間の枠（D37 の仮置き 27）。図の段はいまの包みと同じ 30 分。
 PREPARE_SECONDS: Final = 3600
@@ -141,8 +172,12 @@ _STAGING: Final = "staging/"
 _PREPARE_OVER: Final = "準備の枠（起動から 1 時間）を超えた（D37 §5.2 の手順 4）"
 
 
+#: 台帳の置き場のバケットの名前から、その置き場を読む口を作る（計算機の上では計算機の役割）。
+LedgerStoreFactory = Callable[[str], ObjectStore]
+
+
 class PrepareFailed(Exception):
-    """準備（手順 1〜4）が成り立たない（`prepare_failed.json` を上げて終わる）。"""
+    """準備（手順 1〜4 と手順 5 の予約の置き直し）が成り立たない（`prepare_failed.json`）。"""
 
 
 @dataclass(frozen=True, slots=True)
@@ -251,6 +286,40 @@ class _Fetched:
     baseline: dict[str, Baseline] = field(default_factory=dict)
 
 
+@dataclass(frozen=True, slots=True)
+class LedgerRead:
+    """S3 の台帳の物の 1 回の読み（`etag` は物が無ければ空。読めなければ `error`）。"""
+
+    etag: str = ""
+    error: str | None = None
+
+
+def ledger_check(
+    declaration: TrialLedgerStoreDeclaration,
+    before: LedgerRead | None,
+    after: LedgerRead | None,
+) -> dict[str, str]:
+    """S3 の台帳の前後の比べ（`done.json` の `s3_trial_ledger`。D37 §5.2.1 の 12）。
+
+    `None` は読む口が無いこと。読めなかったときは「確かめられなかった」（`unverified`）にし、
+    「変化なし」と同じにしない。記録だけで、失敗にはしない。
+    """
+    if declaration.kind is not TrialLedgerStoreKind.S3:
+        return {"state": LEDGER_LOCAL_STORE, "detail": "台帳の置き場の宣言が手元のファイル"}
+    reads: list[tuple[str, LedgerRead]] = []
+    for moment, read in (("前", before), ("後", after)):
+        if read is None or read.error is not None:
+            reason = "台帳の置き場を読む口が無い" if read is None else read.error
+            return {
+                "state": LEDGER_UNVERIFIED,
+                "detail": f"コマンドの{moment}に S3 の台帳を読めなかった: {reason}",
+            }
+        reads.append((moment, read))
+    if reads[0][1].etag == reads[1][1].etag:
+        return {"state": LEDGER_UNCHANGED, "detail": ""}
+    return {"state": LEDGER_CHANGED, "detail": "S3 の台帳の物の ETag が変わった"}
+
+
 @dataclass(slots=True)
 class _Ran:
     exit_code: int
@@ -272,6 +341,7 @@ class Agent:
         environ: Mapping[str, str] | None = None,
         rss: Callable[[], int] = max_rss_bytes,
         charts: Callable[[Plan, int], int | None] = refresh_charts,
+        ledger_store: LedgerStoreFactory | None = None,
     ) -> None:
         self.job_id = job_id
         self.store = store
@@ -281,6 +351,7 @@ class Agent:
         self.environ = dict(os.environ if environ is None else environ)
         self.rss = rss
         self.charts = charts
+        self.ledger_store = ledger_store
 
     # --- 印 ---------------------------------------------------------------------------------
 
@@ -320,12 +391,16 @@ class Agent:
         try:
             job = self._read_job()
             fetched = self._fetch(job, deadline=boot + timedelta(seconds=PREPARE_SECONDS))
-            environ = self._command_environ()
+            declaration = self._ledger_declaration()
+            environ = self._command_environ(declaration)
+            self._reschedule_shutdown(job)
         except PrepareFailed as exc:
             return self._prepare_failed(str(exc))
         ledger_before = _sha_or_none(self.paths.repo / _LOCAL_LEDGER)
+        s3_before = self._read_s3_ledger(declaration)
         ran = self._execute(job, environ)
-        return self._reflect_with_retries(job, fetched, ran, ledger_before)
+        s3_ledger = ledger_check(declaration, s3_before, self._read_s3_ledger(declaration))
+        return self._reflect_with_retries(job, fetched, ran, ledger_before, s3_ledger)
 
     def _read_job(self) -> JobSpec:
         try:
@@ -427,13 +502,30 @@ class Agent:
             raise PrepareFailed(f"入力を取ってこられない: {exc}") from exc
         return fetched
 
-    def _command_environ(self) -> dict[str, str]:
-        """コマンドに渡す環境変数（試行台帳の名乗り。上の説明）。"""
-        environ = environ_without_aws_credentials(self.environ)
+    def _ledger_declaration(self) -> TrialLedgerStoreDeclaration:
         try:
-            declaration = load_trial_ledger_store(self.paths.repo)
+            return load_trial_ledger_store(self.paths.repo)
         except ConfigError as exc:
             raise PrepareFailed(f"台帳の置き場の宣言を読めない: {exc}") from exc
+
+    def _read_s3_ledger(self, declaration: TrialLedgerStoreDeclaration) -> LedgerRead | None:
+        """S3 の台帳の物の ETag を読む（宣言が手元のファイルなら読まない。上の説明）。
+
+        読む口が無ければ `None`、読めなければ `error` つき（どちらも「確かめられなかった」）。
+        """
+        if declaration.kind is not TrialLedgerStoreKind.S3 or declaration.s3 is None:
+            return LedgerRead()
+        if self.ledger_store is None:
+            return None
+        try:
+            head = self.ledger_store(declaration.s3.bucket).head(TRIAL_LEDGER_OBJECT_KEY)
+        except StoreError as exc:
+            return LedgerRead(error=str(exc))
+        return LedgerRead(etag="" if head is None else head.etag)
+
+    def _command_environ(self, declaration: TrialLedgerStoreDeclaration) -> dict[str, str]:
+        """コマンドに渡す環境変数（試行台帳の名乗り。上の説明）。"""
+        environ = environ_without_aws_credentials(self.environ)
         self.paths.aws.mkdir(parents=True, exist_ok=True)
         config = self.paths.aws / "config"
         credentials = self.paths.aws / "credentials"
@@ -453,17 +545,25 @@ class Agent:
             return self.paths.out / str(job.version_dir.relative)
         return self.paths.records
 
+    def _reschedule_shutdown(self, job: JobSpec) -> None:
+        """手順 5 の電源を切る予約の置き直し。できなければ準備の失敗（D37 §5.2.1 の 19）。
+
+        置き直せないまま走らせると、起動の手順の最初の予約（起動から 70 分）で、長い仕事は
+        上げ込みの前に計算機ごと消える（結果も `done.json` も残らない）。
+        """
+        try:
+            self.system.schedule_shutdown(shutdown_minutes(job.time_limit_seconds))
+        except SystemError_ as exc:
+            raise PrepareFailed(
+                f"電源を切る予約を置き直せない（D37 §5.2 の手順 5）。コマンドを走らせない: {exc}"
+            ) from exc
+
     def _execute(self, job: JobSpec, environ: Mapping[str, str]) -> _Ran:
-        """手順 5・6（コマンドの起動・時間の上限・終了の記録・図の段）。"""
+        """手順 5・6（コマンドの起動・時間の上限・終了の記録・図の段）。予約は置き直し済み。"""
         markers = self._markers_dir(job)
         markers.mkdir(parents=True, exist_ok=True)
         self.paths.records.mkdir(parents=True, exist_ok=True)
         (markers / "started_at_utc.txt").write_text(_iso(self.system.now()) + "\n", "utf-8")
-        try:
-            self.system.schedule_shutdown(shutdown_minutes(job.time_limit_seconds))
-        except SystemError_ as exc:
-            # 起動の手順の最初の予約（準備 1 時間 ＋ 10 分）は残っている。記録に残して進む。
-            print(f"電源を切る予約を置き直せない: {exc}", file=sys.stderr, flush=True)
         args = job.command_args(
             repo=str(self.paths.repo), out=str(self.paths.out), snapshots=str(self.paths.snapshots)
         )
@@ -538,13 +638,18 @@ class Agent:
     # --- 手順 7・8 ----------------------------------------------------------------------------
 
     def _reflect_with_retries(
-        self, job: JobSpec, fetched: _Fetched, ran: _Ran, ledger_before: str | None
+        self,
+        job: JobSpec,
+        fetched: _Fetched,
+        ran: _Ran,
+        ledger_before: str | None,
+        s3_ledger: Mapping[str, str],
     ) -> int:
         deadline = self.system.monotonic() + UPLOAD_SECONDS
         attempt = 0
         while True:
             try:
-                self._reflect(job, fetched, ran, ledger_before)
+                status = self._reflect(job, fetched, ran, ledger_before, s3_ledger)
             except (StoreError, OSError) as exc:
                 delay = RETRY_DELAYS[min(attempt, len(RETRY_DELAYS) - 1)]
                 attempt += 1
@@ -556,13 +661,24 @@ class Agent:
                 continue
             break
         self._cleanup_staging()
-        return EXIT_DONE
+        return EXIT_FAILED if status == STATUS_FAILED else EXIT_DONE
 
     def _reflect(
-        self, job: JobSpec, fetched: _Fetched, ran: _Ran, ledger_before: str | None
-    ) -> None:
+        self,
+        job: JobSpec,
+        fetched: _Fetched,
+        ran: _Ran,
+        ledger_before: str | None,
+        s3_ledger: Mapping[str, str],
+    ) -> str:
+        """手順 7（反映と `done.json`）。`done.json` の `status` を返す。
+
+        上げきれない物があれば `failures` に書き、`status` を `failed` にする（D37 §5.2.1 の
+        16）。完成した物の反映は、コマンドが失敗したときと同じく行う。
+        """
         total = UploadResult()
         conflicts: list[dict[str, str]] = []
+        failures: list[dict[str, str]] = []
         version_dir = job.version_dir
         relative = str(version_dir.relative)
         local_vd = self.paths.out / relative
@@ -590,7 +706,10 @@ class Agent:
                         )
                     )
                 except ValueError as exc:
-                    conflicts.append({"kind": CONFLICT, "path": "", "detail": str(exc)})
+                    # ふつうのファイルでない物（リンクなど）。置き場の正本との食い違いではない。
+                    failures.append(
+                        {"kind": FAILURE_UNSUPPORTED_FILE, "path": "", "detail": str(exc)}
+                    )
             outcome = reflect_version_dir(
                 self.store,
                 local_dir=local_vd,
@@ -602,14 +721,34 @@ class Agent:
                 conflicts.append(
                     {"kind": "VERSION_DIR_CONFLICT", "path": relative, "detail": outcome.conflict}
                 )
+            if outcome.unsupported is not None:
+                failures.append(
+                    {
+                        "kind": FAILURE_UNSUPPORTED_FILE,
+                        "path": relative,
+                        "detail": outcome.unsupported,
+                    }
+                )
+            if outcome.conflict is not None or outcome.unsupported is not None:
                 self._put_tree(local_vd, self._key("version_dir/"))
             total.objects += outcome.objects
             total.size += outcome.size
+        failures.extend(
+            {
+                "kind": FAILURE_INCOMPLETE_RUN,
+                "path": path,
+                "detail": "書き終わりの印がそろわないので上げていない（D37 §5.2.1 の 16）",
+            }
+            for path in total.incomplete
+        )
         self._put_tree(self.paths.records, self._key("records/"))
         extra = self._extra_copies(job, ledger_before)
+        status = STATUS_FAILED if failures else STATUS_OK
         payload = {
             "job_id": job.job_id,
             "kind": job.kind,
+            "status": status,
+            "failures": failures,
             "exit_code": ran.exit_code,
             "timed_out": ran.timed_out,
             "time_limit_seconds": job.time_limit_seconds,
@@ -618,9 +757,11 @@ class Agent:
             "conflicts": [*total.conflicts, *conflicts],
             "incomplete_runs": total.incomplete,
             **extra,
+            "s3_trial_ledger": dict(s3_ledger),
             "finished_at_utc": _iso(self.system.now()),
         }
         self.store.put_bytes(self._key(DONE_FILE), _json_bytes(payload))
+        return status
 
     def _put_tree(self, directory: Path, prefix: str) -> None:
         """ディレクトリの中身を仕事の置き場に上げる（`console.log` は上げない）。"""

@@ -70,11 +70,14 @@ def main(argv: list[str] | None = None) -> int:
     if not BUCKET_NAME.fullmatch(bucket):
         print(f"タグ {BUCKET_TAG} の値がバケットの名前でない: {bucket!r}", file=sys.stderr)
         return EXIT_NO_MARKER
-    store = S3ObjectStore(bucket=bucket, client=s3_client(aws_session(profile=None)))
+    client = s3_client(aws_session(profile=None))
+    store = S3ObjectStore(bucket=bucket, client=client)
     agent = Agent(
         job_id=args.job_id,
         store=store,
         system=system,
         paths=AgentPaths(repo=args.repo.resolve(), work=args.work.resolve()),
+        # 台帳の置き場の台帳の物を前後で読む（D37 §5.2.1 の 12。計算機の役割の読む権限）。
+        ledger_store=lambda name: S3ObjectStore(bucket=name, client=client),
     )
     return agent.run()

@@ -3,7 +3,8 @@
 - `FakeObjectStore`: 研究の置き場の偽物（手元の辞書）。物ごとに中身・ETag（書くたびに変わる）・
   付記を持ち、「無ければ作る」・一覧（名前の順）・写す・消すを真似る。指定の回数だけ操作を
   `StoreError` で失敗させられる（上げ込みのやり直しの試験）。呼んだ操作の名前を順に記録する。
-- `FakeSystem`: 計算機の上の操作の偽物。時計は `sleep` で進み、電源を切る予約を記録する。
+- `FakeSystem`: 計算機の上の操作の偽物。時計は `sleep` で進み、電源を切る予約を記録する
+  （`fail_shutdown` で予約の置き直しを失敗させられる）。
 """
 
 from __future__ import annotations
@@ -162,6 +163,7 @@ class FakeSystem:
         self.shutdowns: list[int] = []
         self.tags = dict(tags or {})
         self.fail_boot = False
+        self.fail_shutdown = False
 
     def now(self) -> datetime:
         return BOOT + timedelta(seconds=self.clock)
@@ -181,6 +183,10 @@ class FakeSystem:
         return BOOT
 
     def schedule_shutdown(self, minutes: int) -> None:
+        if self.fail_shutdown:
+            from tools.cloud.compute_agent.system import SystemError_
+
+            raise SystemError_("偽物の失敗（shutdown）")
         self.shutdowns.append(minutes)
 
     def instance_facts(self) -> dict[str, str]:

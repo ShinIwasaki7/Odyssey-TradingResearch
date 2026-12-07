@@ -116,7 +116,7 @@ AI の作業役は AWS を呼ばない（`aws` コマンドも boto3 も実行�
 31. `uv run --frozen python -m tools.ops.regression_digest --before ~/odyssey_d37_check/mac/runs/<run_id>/ --after ~/odyssey_d37_check/aws/runs/<run_id>/` で比べる（2 分。出るのは一致・不一致だけ）
 32. 手順 29 の `status` で計算機の状態が `terminated` であることを確かめる。残っていれば `terminate ... --go` で消す（1 分）
 
-結果（一致か不一致か、`done` の `exit_code`・`local_trial_ledger_changed`）を司令塔に伝える。
+結果（一致か不一致か、`done` の `status`・`exit_code`・`local_trial_ledger_changed`・`s3_trial_ledger`）を司令塔に伝える。`s3_trial_ledger` が `unverified` なら「S3 の台帳を確かめられなかった」であり、「変化なし」ではない（設計書 第5.2.1節の 12）。
 
 ## 起動の手順（計算機の上で動くもの）
 

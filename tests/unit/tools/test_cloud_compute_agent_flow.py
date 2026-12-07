@@ -63,8 +63,13 @@ if mode == "ledger":
         handle.write("{}\n")
 if mode == "sleep":
     time.sleep(120)
+if mode == "link_vd":
+    (vd / "link.json").symlink_to(vd / "search" / "ledger_execution.json")
+if mode == "link_run":
+    (run / "tables" / "link.csv").symlink_to(run / "tables" / "trades.csv")
 (run / "manifest.json").write_text(json.dumps({"run_id": "x", "git_commit": "c"}))
-(run / "result.json").write_text(json.dumps({"status": "completed"}))
+if mode != "incomplete":
+    (run / "result.json").write_text(json.dumps({"status": "completed"}))
 (vd / "experiment_outcome.json").write_text("{}")
 sys.exit(3 if mode == "fail" else 0)
 """
@@ -145,7 +150,13 @@ class Setup:
     def put_job(self, spec: JobSpec) -> None:
         self.store.seed(f"jobs/{JOB}/job.json", json.dumps(job_payload(spec)).encode())
 
-    def agent(self, *, mode: str = "ok", environ: dict[str, str] | None = None) -> agents.Agent:
+    def agent(
+        self,
+        *,
+        mode: str = "ok",
+        environ: dict[str, str] | None = None,
+        ledger_store: agents.LedgerStoreFactory | None = None,
+    ) -> agents.Agent:
         def charts(plan: Plan, code: int) -> int | None:
             self.charts_calls.append((plan, code))
             if self.on_charts is not None:
@@ -169,6 +180,7 @@ class Setup:
             environ=env,
             rss=lambda: 123456,
             charts=charts,
+            ledger_store=ledger_store,
         )
 
     def done(self) -> dict[str, Any]:
@@ -207,6 +219,8 @@ def test_success_markers_order_and_reflection(tmp_path: Path) -> None:
     assert done["exit_code"] == 0 and done["timed_out"] is False
     assert done["conflicts"] == [] and done["charts_exit_code"] == 0
     assert done["local_trial_ledger_changed"] is False
+    assert done["status"] == "ok" and done["failures"] == [] and done["incomplete_runs"] == []
+    assert done["s3_trial_ledger"]["state"] == agents.LEDGER_LOCAL_STORE
     started = json.loads(s.store.text(f"jobs/{JOB}/started.json"))
     assert started["instance_type"] == "m7i.xlarge" and len(started["distributions_sha256"]) == 64
     # 電源を切る予約の置き直し（上限 1 時間 ＋ 図の段 30 分 ＋ 上げ込み 1 時間 ＋ 10 分）
@@ -418,6 +432,125 @@ def test_command_gets_no_keys_and_a_keyless_ledger_profile(tmp_path: Path) -> No
     assert "iam-role" in methods and "env" not in methods
 
 
+# --- 人間の決定 2026-12-07（D37 §5.2.1 の 12・16・19 と、識別子の分け方） ---------------------
+
+
+def test_shutdown_reschedule_failure_is_a_prepare_failure(tmp_path: Path) -> None:
+    """予約を置き直せなければ、コマンドを走らせずに準備の失敗で終わる（D37 §5.2.1 の 19）。"""
+    s = Setup(tmp_path)
+    s.put_job(s.spec())
+    s.system.fail_shutdown = True
+    assert s.agent().run() == agents.EXIT_PREPARE_FAILED
+    failed = json.loads(s.store.text(f"jobs/{JOB}/prepare_failed.json"))
+    assert "電源を切る予約" in failed["reason"]
+    assert not s.env_dump.exists()  # コマンドは走っていない
+    assert f"jobs/{JOB}/done.json" not in s.store.objects
+    assert [key for key in s.store.keys("runs/") if key != VD + "launch.json"] == []
+
+
+def test_incomplete_run_marks_done_as_failed(tmp_path: Path) -> None:
+    """書き終わっていない run があれば、反映した上で失敗として終わる（D37 §5.2.1 の 16）。"""
+    s = Setup(tmp_path)
+    s.put_job(s.spec())
+    assert s.agent(mode="incomplete").run() == agents.EXIT_FAILED
+    done = s.done()
+    assert done["status"] == "failed" and done["exit_code"] == 0
+    assert done["incomplete_runs"] == [f"runs/{RUN}/"]
+    assert [(f["kind"], f["path"]) for f in done["failures"]] == [
+        (agents.FAILURE_INCOMPLETE_RUN, f"runs/{RUN}/")
+    ]
+    assert done["conflicts"] == []
+    assert s.store.keys(f"runs/{RUN}/") == []  # 書きかけの run は上げない
+    # 完成した物（版のディレクトリ）は、コマンドが失敗したときと同じく反映する
+    assert s.store.text(VD + "exit_code.txt") == "0\n"
+    assert s.store.keys(f"jobs/{JOB}/staging/") == []
+
+
+@pytest.mark.parametrize(
+    ("mode", "path"), [("link_vd", "runs/experiments/exp_a/v1"), ("link_run", "")]
+)
+def test_links_are_failures_not_conflicts(tmp_path: Path, mode: str, path: str) -> None:
+    """リンクなどは正本との食い違いの識別子にせず、上げきれない物（失敗）として書く。"""
+    s = Setup(tmp_path)
+    s.put_job(s.spec())
+    assert s.agent(mode=mode).run() == agents.EXIT_FAILED
+    done = s.done()
+    assert done["status"] == "failed" and done["conflicts"] == []
+    failures = done["failures"]
+    assert [(f["kind"], f["path"]) for f in failures] == [(agents.FAILURE_UNSUPPORTED_FILE, path)]
+    assert "リンク" in failures[0]["detail"] or "ふつうのファイル" in failures[0]["detail"]
+    if mode == "link_vd":
+        assert VD + "exit_code.txt" not in s.store.objects  # 正本は変えない
+        assert f"jobs/{JOB}/version_dir/exit_code.txt" in s.store.objects
+
+
+LEDGER_BUCKET = "odyssey-ledger-test"
+LEDGER_KEY = "trial_ledger.jsonl"
+
+
+def _ledger_factory(ledger: FakeObjectStore, seen: list[str]) -> agents.LedgerStoreFactory:
+    def factory(bucket: str) -> FakeObjectStore:
+        seen.append(bucket)
+        return ledger
+
+    return factory
+
+
+@pytest.mark.parametrize("present", [True, False])
+def test_s3_ledger_unchanged_is_recorded(tmp_path: Path, present: bool) -> None:
+    """宣言が S3 のとき、台帳の物の前後を比べて記録する（D37 §5.2.1 の 12）。"""
+    s = Setup(tmp_path, ledger_profile="odyssey-runner")
+    s.put_job(s.spec())
+    ledger, seen = FakeObjectStore(), list[str]()
+    if present:
+        ledger.seed(LEDGER_KEY, b"line\n")
+    assert s.agent(ledger_store=_ledger_factory(ledger, seen)).run() == agents.EXIT_DONE
+    assert s.done()["s3_trial_ledger"]["state"] == agents.LEDGER_UNCHANGED
+    assert seen == [LEDGER_BUCKET, LEDGER_BUCKET]
+    assert [op for op, key in ledger.calls] == ["head", "head"]  # 読むだけ
+
+
+def test_s3_ledger_change_is_recorded_but_not_a_failure(tmp_path: Path) -> None:
+    s = Setup(tmp_path, ledger_profile="odyssey-runner")
+    s.put_job(s.spec())
+    ledger: FakeObjectStore = FakeObjectStore()
+    ledger.seed(LEDGER_KEY, b"line\n")
+    s.on_charts = lambda: ledger.seed(LEDGER_KEY, b"line\nline\n")  # コマンドの間に書かれた
+    assert s.agent(ledger_store=_ledger_factory(ledger, [])).run() == agents.EXIT_DONE
+    done = s.done()
+    assert done["s3_trial_ledger"]["state"] == agents.LEDGER_CHANGED
+    assert done["status"] == "ok"
+
+
+@pytest.mark.parametrize("when", ["before", "after", "no_reader"])
+def test_s3_ledger_unreadable_is_unverified_not_unchanged(tmp_path: Path, when: str) -> None:
+    """読めなかったときは「確かめられなかった」と書き、「変化なし」にしない。失敗にもしない。"""
+    s = Setup(tmp_path, ledger_profile="odyssey-runner")
+    s.put_job(s.spec())
+    ledger: FakeObjectStore = FakeObjectStore()
+    ledger.seed(LEDGER_KEY, b"line\n")
+    factory = None if when == "no_reader" else _ledger_factory(ledger, [])
+    if when == "before":
+        ledger.fail["head"] = 1
+    elif when == "after":
+        s.on_charts = lambda: ledger.fail.update({"head": 1})
+    assert s.agent(ledger_store=factory).run() == agents.EXIT_DONE
+    done = s.done()
+    assert done["s3_trial_ledger"]["state"] == agents.LEDGER_UNVERIFIED
+    assert ("前" if when != "after" else "後") in done["s3_trial_ledger"]["detail"]
+    assert done["status"] == "ok"
+
+
+def test_local_ledger_declaration_never_reads_s3(tmp_path: Path) -> None:
+    """台帳がまだ手元のファイルの間は S3 を読まず、壊れない（D37 §5.2.1 の 12）。"""
+    s = Setup(tmp_path)
+    s.put_job(s.spec())
+    ledger, seen = FakeObjectStore(), list[str]()
+    assert s.agent(ledger_store=_ledger_factory(ledger, seen)).run() == agents.EXIT_DONE
+    assert s.done()["s3_trial_ledger"]["state"] == agents.LEDGER_LOCAL_STORE
+    assert seen == [] and ledger.calls == []
+
+
 def test_shutdown_minutes_formula() -> None:
     assert agents.shutdown_minutes(0) == 100  # 図の段 30 分 ＋ 上げ込み 60 分 ＋ 10 分
     assert agents.shutdown_minutes(61) == 102  # 秒は分に切り上げ
@@ -446,12 +579,15 @@ def test_main_builds_the_agent_from_tags(monkeypatch: pytest.MonkeyPatch, tmp_pa
     def fake_run(self: agents.Agent) -> int:
         built["bucket"] = self.store.bucket  # type: ignore[attr-defined]
         built["paths"] = self.paths
+        assert self.ledger_store is not None
+        built["ledger"] = self.ledger_store("odyssey-ledger-x").bucket  # type: ignore[attr-defined]
         return 0
 
     monkeypatch.setattr(agents.Agent, "run", fake_run)
     assert compute_agent.main(["--job-id", JOB, "--repo", str(tmp_path), "--work", "w"]) == 0
     assert built["profile"] is None and built["bucket"] == BUCKET
     assert built["paths"].repo == tmp_path.resolve()
+    assert built["ledger"] == "odyssey-ledger-x"  # 台帳の置き場も同じ名乗りで読む（12）
 
 
 def test_file_sha256_helper_matches(tmp_path: Path) -> None:
