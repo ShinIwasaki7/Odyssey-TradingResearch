@@ -1,19 +1,32 @@
-"""移す道具の振り分け（D37 §6.3、仮置き 32）。名前・場所・版の manifest だけで決まること。"""
+"""移す道具の振り分け（D37 §6.3・§6.4、仮置き 32）。名前・場所・版の manifest だけで決まること。
+
+最終検証の計算の詳細（D37 §6.4 の C）は、控えと記録の run の識別子だけを読んで見分ける。人工の
+控え・記録（識別子だけ。値を含まない）で試す。
+"""
 
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 import pytest
 
+from odyssey_fx.app import final_pending, final_validation_records
+from tests.fixtures.cloud_migration import write_file, write_final_execution
+from tools.cloud.migration import classify as classify_module
 from tools.cloud.migration.classify import (
+    FINAL_RUN_RULE,
     RESEARCH,
     SEALED,
     ClassifyError,
     Route,
+    RouteFacts,
     Skip,
     classify,
+    final_run_ids,
+    final_run_reader,
+    local_facts,
     swap_table_reader,
 )
 
@@ -21,12 +34,25 @@ SNAP = "c" * 64
 SWAP = "d" * 64
 
 
+FINAL_A = "1" * 64
+FINAL_B = "2" * 64
+OTHER = "3" * 64
+
+
 def _never(_version: str) -> bool:
     raise AssertionError("スワップの表でないものに manifest を読みに行った")
 
 
+def _no_final(_run_id: str) -> bool:
+    raise AssertionError("run の置き場でないものに最終検証の判定を問うた")
+
+
+_DATA_ONLY = RouteFacts(swap_table=_never, final_run=_no_final)
+_RUNS = RouteFacts(swap_table=_never, final_run=lambda run_id: run_id in {FINAL_A, FINAL_B})
+
+
 def _routes(name: str, *, swap_ok: bool = False) -> tuple[Route, ...]:
-    result = classify(name, swap_table=lambda _v: swap_ok)
+    result = classify(name, facts=RouteFacts(swap_table=lambda _v: swap_ok, final_run=_no_final))
     assert not isinstance(result, Skip)
     return result
 
@@ -90,7 +116,7 @@ def test_swap_version_goes_whole_by_the_version_judgement() -> None:
     ],
 )
 def test_other_swap_names_go_to_sealed_without_reading_manifest(name: str) -> None:
-    assert classify(name, swap_table=_never) == (Route(SEALED, "sealed/" + name, "default-sealed"),)
+    assert classify(name, facts=_DATA_ONLY) == (Route(SEALED, "sealed/" + name, "default-sealed"),)
 
 
 @pytest.mark.parametrize(
@@ -102,7 +128,7 @@ def test_other_swap_names_go_to_sealed_without_reading_manifest(name: str) -> No
     ],
 )
 def test_research_mt5_fetch_goes_to_research(name: str) -> None:
-    assert classify(name, swap_table=_never) == (Route(RESEARCH, name, "raw-mt5-research"),)
+    assert classify(name, facts=_DATA_ONLY) == (Route(RESEARCH, name, "raw-mt5-research"),)
 
 
 @pytest.mark.parametrize(
@@ -127,7 +153,7 @@ def test_research_mt5_fetch_goes_to_research(name: str) -> None:
     ],
 )
 def test_everything_else_under_data_goes_to_sealed(name: str) -> None:
-    assert classify(name, swap_table=_never) == (Route(SEALED, "sealed/" + name, "default-sealed"),)
+    assert classify(name, facts=_DATA_ONLY) == (Route(SEALED, "sealed/" + name, "default-sealed"),)
 
 
 def test_runs_go_to_research_and_runner_state_is_skipped() -> None:
@@ -136,8 +162,8 @@ def test_runs_go_to_research_and_runner_state_is_skipped() -> None:
         "runs/experiments/exp/v1/launch.json",
         "runs/reproductions/exp/v1/report.json",
     ):
-        assert classify(name, swap_table=_never) == (Route(RESEARCH, name, "runs"),)
-    skipped = classify("runs/runner/state/global.json", swap_table=_never)
+        assert classify(name, facts=_RUNS) == (Route(RESEARCH, name, "runs"),)
+    skipped = classify("runs/runner/state/global.json", facts=_DATA_ONLY)
     assert isinstance(skipped, Skip)
     assert skipped.rule == "runner-state"
 
@@ -148,7 +174,7 @@ def test_runs_go_to_research_and_runner_state_is_skipped() -> None:
 )
 def test_names_outside_data_and_runs_are_refused(name: str) -> None:
     with pytest.raises(ClassifyError):
-        classify(name, swap_table=_never)
+        classify(name, facts=_DATA_ONLY)
 
 
 def _write_manifest(root: Path, payload: object) -> None:
@@ -234,3 +260,151 @@ def test_swap_table_reader_without_manifest_is_false(tmp_path: Path) -> None:
     broken.parent.mkdir(parents=True)
     broken.write_text("{not json", encoding="utf-8")
     assert swap_table_reader(tmp_path)(SWAP) is False
+
+
+# --- 最終検証の計算の詳細（D37 §6.4 の C） ---
+
+
+def test_final_run_details_stay_on_mac_and_final_records_move() -> None:
+    version = "runs/experiments/exp-x/v1"
+    for name in (
+        f"runs/{FINAL_A}/manifest.json",
+        f"runs/{FINAL_B}/eval/{OTHER}/evaluation.json",
+        f"{version}/final/1/attempts/1/runs/{OTHER}/trades.parquet",
+        f"{version}/runner_attempts/2/final/3/attempts/1/runs/{OTHER}/manifest.json",
+    ):
+        skipped = classify(name, facts=_RUNS)
+        assert isinstance(skipped, Skip), name
+        assert skipped.rule == FINAL_RUN_RULE
+    # 結果の記録（final/ のほかのファイル）と、最終検証でない run は移す
+    for name in (
+        f"runs/{OTHER}/manifest.json",
+        f"{version}/final/1/permit.json",
+        f"{version}/final/1/final_evaluation.json",
+        f"{version}/final/1/attempts.jsonl",
+        f"{version}/final/1/report.md",
+        f"runs/reproductions/exp-x/v1/{FINAL_A}/x.json",
+    ):
+        assert classify(name, facts=_RUNS) == (Route(RESEARCH, name, "runs"),), name
+
+
+def test_final_run_ids_reads_only_the_run_identifiers(tmp_path: Path) -> None:
+    assert final_run_ids(tmp_path) == frozenset()
+    write_final_execution(
+        tmp_path, permit_ids={"standard": FINAL_A, "candidate": FINAL_B}, evaluation_ids=None
+    )
+    write_final_execution(
+        tmp_path,
+        version_dir="runs/experiments/exp-y/v3",
+        execution="2",
+        permit_ids={"standard": OTHER},
+        evaluation_ids={"standard": OTHER, "candidate": FINAL_A},
+    )
+    # 控えも記録も無い実行（段 4 の直後に止まった）は run を持たない
+    (tmp_path / "runs" / "experiments" / "exp-z" / "v1" / "final" / "4").mkdir(parents=True)
+    assert final_run_ids(tmp_path) == frozenset({FINAL_A, FINAL_B, OTHER})
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "not-json",
+        "no-predicted",
+        "empty-predicted",
+        "short-run-id",
+        "run-id-not-string",
+        "evaluation-without-variants",
+        "execution-not-a-number",
+        "permit-is-symlink",
+        "permit-is-directory",
+        "final-is-symlink",
+        "execution-is-symlink",
+        "attempts-without-records",
+        "experiments-is-symlink",
+    ],
+)
+def test_final_run_ids_stops_on_unexpected_shapes(tmp_path: Path, case: str) -> None:
+    version = tmp_path / "runs" / "experiments" / "exp-x" / "v1"
+    execution = version / "final" / "1"
+    if case == "not-json":
+        write_file(tmp_path, "runs/experiments/exp-x/v1/final/1/permit.json", b"{not json")
+    elif case == "no-predicted":
+        write_file(tmp_path, "runs/experiments/exp-x/v1/final/1/permit.json", b'{"other": 1}')
+    elif case == "empty-predicted":
+        write_file(tmp_path, "runs/experiments/exp-x/v1/final/1/permit.json", b'{"predicted": {}}')
+    elif case == "short-run-id":
+        write_final_execution(tmp_path, permit_ids={"standard": "abc"})
+    elif case == "run-id-not-string":
+        payload = json.dumps({"predicted": {"standard": {"run_id": 7}}}).encode()
+        write_file(tmp_path, "runs/experiments/exp-x/v1/final/1/permit.json", payload)
+    elif case == "evaluation-without-variants":
+        write_final_execution(tmp_path, permit_ids={"standard": FINAL_A})
+        write_file(
+            tmp_path, "runs/experiments/exp-x/v1/final/1/final_evaluation.json", b'{"x": {}}'
+        )
+    elif case == "execution-not-a-number":
+        write_final_execution(tmp_path, execution="first", permit_ids={"standard": FINAL_A})
+    elif case == "permit-is-symlink":
+        target = write_file(tmp_path, "elsewhere/permit.json", b'{"predicted": {}}')
+        execution.mkdir(parents=True)
+        (execution / "permit.json").symlink_to(target)
+    elif case == "permit-is-directory":
+        (execution / "permit.json").mkdir(parents=True)
+    elif case == "final-is-symlink":
+        elsewhere = tmp_path / "elsewhere" / "final"
+        elsewhere.mkdir(parents=True)
+        version.mkdir(parents=True)
+        (version / "final").symlink_to(elsewhere, target_is_directory=True)
+    elif case == "execution-is-symlink":
+        elsewhere = tmp_path / "elsewhere" / "1"
+        elsewhere.mkdir(parents=True)
+        (version / "final").mkdir(parents=True)
+        (version / "final" / "1").symlink_to(elsewhere, target_is_directory=True)
+    elif case == "attempts-without-records":
+        (execution / "attempts" / "1" / "runs").mkdir(parents=True)
+    elif case == "experiments-is-symlink":
+        elsewhere = tmp_path / "elsewhere"
+        elsewhere.mkdir()
+        (tmp_path / "runs").mkdir()
+        (tmp_path / "runs" / "experiments").symlink_to(elsewhere, target_is_directory=True)
+    with pytest.raises(ClassifyError):
+        final_run_ids(tmp_path)
+
+
+def test_unreadable_directory_stops_the_final_scan(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write_final_execution(tmp_path, permit_ids={"standard": FINAL_A})
+    unreadable = tmp_path / "runs" / "experiments" / "exp-x"
+    real_scandir = os.scandir
+
+    def scandir(path: object) -> object:
+        if Path(os.fsdecode(path)) == unreadable:  # type: ignore[arg-type]
+            raise PermissionError(13, "Permission denied", os.fspath(unreadable))
+        return real_scandir(path)  # type: ignore[call-overload]
+
+    monkeypatch.setattr(os, "scandir", scandir)
+    with pytest.raises(ClassifyError):
+        final_run_ids(tmp_path)
+
+
+def test_final_run_reader_scans_once_and_only_when_asked(tmp_path: Path) -> None:
+    write_file(tmp_path, "runs/experiments/exp-x/v1/final/1/permit.json", b"{not json")
+    facts = local_facts(tmp_path)  # 作るだけでは読まない
+    data = "data/raw/oldcsv/x.csv"
+    assert classify(data, facts=facts) == (Route(SEALED, "sealed/" + data, "default-sealed"),)
+    with pytest.raises(ClassifyError):
+        classify(f"runs/{OTHER}/manifest.json", facts=facts)
+
+    write_final_execution(tmp_path, execution="1", permit_ids={"standard": FINAL_A})
+    reader = final_run_reader(tmp_path)
+    assert reader(FINAL_A) is True
+    (tmp_path / "runs" / "experiments" / "exp-x" / "v1" / "final" / "1" / "permit.json").unlink()
+    assert reader(FINAL_A) is True  # 1 回だけ走査して覚えている
+
+
+def test_final_layout_names_match_the_final_validation_code() -> None:
+    assert classify_module.FINAL_DIRECTORY == final_pending.FINAL_DIRECTORY
+    assert classify_module.PERMIT_FILE == final_pending.PERMIT_FILE
+    assert classify_module.FINAL_EVALUATION_FILE == final_pending.FINAL_EVALUATION_FILE
+    assert classify_module.ATTEMPTS_DIRECTORY == final_validation_records.ATTEMPTS_DIRECTORY

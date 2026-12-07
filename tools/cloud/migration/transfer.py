@@ -5,11 +5,14 @@
 
 上げ込み（`upload`）:
 
+0. 置き場を呼ぶ前に、一覧の置き先を振り分けの規則で判定し直し（D37 §6.4 の A）、まとまりの手元の
+   ファイルの集まりが一覧と同じかを確かめる（7・B）。違えば何も上げずに止まる。
 1. 一覧の物の名前の接頭辞ごとに、研究の置き場の一覧を読む（在る物を知る）。
 2. 一覧そのものを `migration/<日時>/inventory.json` に置く（既に同じ物があれば飛ばす。違う物が
    あれば止まる）。
-3. 一覧の順に、ファイルを「無ければ作る」で上げる。既に在る物は、付記の SHA-256 が同じなら
-   飛ばす（`present`。やり直しで続きから進む）、違えば上書きせずに `conflict`。
+3. 一覧の順に、ファイルを「無ければ作る」で上げる。**上げる直前に、その行の置き先を振り分けの規則で
+   判定し直し**、食い違えば上げずに止まる（`RouteMismatch`。A）。既に在る物は、付記の SHA-256 が
+   同じなら飛ばす（`present`。やり直しで続きから進む）、違えば上書きせずに `conflict`。
 4. 手元のファイルが一覧を作った後に変わっていたら上げない（`changed`。一覧を作り直す）。
 5. まとまり（`runs/<run_id>/`・snapshot・スワップの版）の中で上げられなかった物があれば、その
    まとまりの完成の印（`manifest.json`・`evaluation.json`）を上げない（`held`）。
@@ -32,8 +35,18 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Final, TextIO
 
-from tools.cloud.migration.classify import has_symlink, local_file
-from tools.cloud.migration.inventory import Entry, Inventory, file_sha256, group_of, marker_rank
+from tools.cloud.migration.classify import RouteFacts, has_symlink, local_file
+from tools.cloud.migration.inventory import (
+    Entry,
+    Inventory,
+    RouteMismatch,
+    check_local,
+    check_routes,
+    entry_route_matches,
+    file_sha256,
+    group_of,
+    marker_rank,
+)
 from tools.cloud.migration.store import (
     PART_SIZE,
     LocalChanged,
@@ -123,10 +136,17 @@ def upload(
     root: Path,
     store: MigrationStore,
     *,
+    facts: RouteFacts,
     out: TextIO,
     clock: Clock = time.monotonic,
 ) -> UploadResult:
-    """一覧の順に上げる。何も消さない。置き場に届かなければ `StoreError` で止まる。"""
+    """一覧の順に上げる。何も消さない。置き場に届かなければ `StoreError` で止まる。
+
+    置き先が振り分けの規則と食い違えば `RouteMismatch`、まとまりの手元が一覧と違えば
+    `InventoryError` で止まる（置き場を呼ぶ前と、各行を上げる直前に確かめる）。
+    """
+    check_routes(inventory, facts)
+    check_local(inventory, root)
     started = clock()
     result = UploadResult()
     existing = store.list_many(
@@ -139,7 +159,7 @@ def upload(
     try:
         for entry in inventory.entries:
             group = group_of(entry.path)
-            status = _upload_one(entry, root, store, existing, group in broken_groups, out)
+            status = _upload_one(entry, root, store, facts, existing, group in broken_groups, out)
             result.statuses[entry.key] = status
             if status == "uploaded":
                 result.uploaded_bytes += entry.size
@@ -154,6 +174,7 @@ def _upload_one(
     entry: Entry,
     root: Path,
     store: MigrationStore,
+    facts: RouteFacts,
     existing: dict[str, int],
     group_broken: bool,
     out: TextIO,
@@ -163,6 +184,11 @@ def _upload_one(
         return "held"
     if entry.key in existing:
         return _compare_existing(entry, store, out)
+    if not entry_route_matches(entry, facts):
+        _line(out, "stopped", entry, "置き先が振り分けの規則と違う（上げずに止まる）")
+        raise RouteMismatch(
+            f"上げる直前の判定で置き先が一覧と違った（ここで止めた。一覧を作り直す）: {entry.path}"
+        )
     path = local_file(root, entry.path)
     try:
         if has_symlink(root, entry.path) or not path.is_file() or path.stat().st_size != entry.size:

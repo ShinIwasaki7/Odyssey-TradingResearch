@@ -9,7 +9,14 @@ from typing import Any
 
 import pytest
 
-from tests.fixtures.cloud_migration import SNAPSHOT_ID, FakeS3, artificial_tree
+from tests.fixtures.cloud_migration import (
+    SNAPSHOT_ID,
+    FakeS3,
+    artificial_tree,
+    write_file,
+    write_final_execution,
+)
+from tools.cloud.migration.classify import local_facts
 from tools.cloud.migration.cli import main
 from tools.cloud.migration.inventory import load_inventory
 
@@ -51,7 +58,7 @@ def _plan(repo: Path, tmp_path: Path) -> Path:
 def test_plan_writes_inventory_without_aws(repo: Path, tmp_path: Path) -> None:
     before = _local(repo)
     inventory_path = _plan(repo, tmp_path)
-    inventory = load_inventory(inventory_path)
+    inventory = load_inventory(inventory_path, facts=local_facts(repo))
     assert inventory.entries
     assert _local(repo) == before
 
@@ -72,7 +79,11 @@ def test_plan_marks_git_tracked_files_as_kept(repo: Path, tmp_path: Path) -> Non
         tracked_reader=lambda _root: frozenset({"runs/run-1/trades.parquet"}),
     )
     assert code == 0
-    kept = {entry.path for entry in load_inventory(out).entries if entry.keep_on_mac}
+    kept = {
+        entry.path
+        for entry in load_inventory(out, facts=local_facts(repo)).entries
+        if entry.keep_on_mac
+    }
     assert kept == {"runs/run-1/trades.parquet"}
 
 
@@ -275,3 +286,71 @@ def test_bad_inventory_is_an_input_error(tmp_path: Path) -> None:
     )
     assert code == 2
     assert "誤り" in text
+
+
+# --- D37 §6.4 の A・7・B・C ---
+
+
+def test_plan_prints_the_count_of_final_run_details_kept_on_mac(repo: Path, tmp_path: Path) -> None:
+    final_run = "f" * 64
+    write_file(repo, f"runs/{final_run}/manifest.json", b'{"artificial": "run"}')
+    write_file(repo, f"runs/{final_run}/trades.parquet", b"artificial")
+    write_final_execution(repo, permit_ids={"standard": final_run})
+    out = tmp_path / "inv.json"
+    code, text = _run(["plan", "--root", str(repo), "--out", str(out), "runs"])
+    assert code == 0, text
+    assert "最終検証の計算の詳細として Mac に残した（移さない）: 2 件" in text
+    assert final_run not in text  # 数だけを出す
+
+
+def test_plan_stops_on_unreadable_final_identifiers_and_partial_groups(
+    repo: Path, tmp_path: Path
+) -> None:
+    write_file(repo, "runs/experiments/exp-x/v1/final/1/permit.json", b"{not json")
+    code, text = _run(["plan", "--root", str(repo), "--out", str(tmp_path / "a.json"), "runs"])
+    assert code == 2
+    assert "最終検証" in text
+    assert not (tmp_path / "a.json").exists()
+    code, text = _run(
+        ["plan", "--root", str(repo), "--out", str(tmp_path / "b.json"), "data/snapshots/x"]
+    )
+    assert code == 2
+    code, text = _run(
+        ["plan", "--root", str(repo), "--out", str(tmp_path / "c.json"), "runs/run-1/eval"]
+    )
+    assert code == 2
+    assert "まとまりの一部" in text
+
+
+def test_upload_preview_stops_when_routes_or_groups_changed(repo: Path, tmp_path: Path) -> None:
+    inventory = _plan(repo, tmp_path)
+    argv = ["upload", "--bucket", "b", "--inventory", str(inventory), "--root", str(repo)]
+    write_file(repo, "runs/run-1/late.json", b"late")
+    code, text = _run(argv)
+    assert code == 2
+    assert "一覧と違う" in text
+    (repo / "runs" / "run-1" / "late.json").unlink()
+    payload = json.loads(inventory.read_text(encoding="utf-8"))
+    holdout = f"data/snapshots/{SNAPSHOT_ID}/XXXYYY_1h_bid/LEGACY_HOLDOUT/bars.parquet"
+    for row in payload["entries"]:
+        if row["path"] == holdout:
+            row["area"], row["key"] = "research", holdout
+    tampered = tmp_path / "tampered.json"
+    tampered.write_text(json.dumps(payload), encoding="utf-8")
+    for command in (
+        ["upload", "--bucket", "b", "--inventory", str(tampered), "--root", str(repo)],
+        [
+            "verify",
+            "--bucket",
+            "b",
+            "--inventory",
+            str(tampered),
+            "--report",
+            str(tmp_path / "r.json"),
+            "--root",
+            str(repo),
+        ],
+    ):
+        code, text = _run(command)
+        assert code == 2, command
+        assert "振り分けの規則と違う" in text

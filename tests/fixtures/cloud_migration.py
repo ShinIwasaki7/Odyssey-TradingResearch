@@ -16,6 +16,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import io
+import json
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -216,3 +217,42 @@ def artificial_tree(root: Path) -> dict[str, bytes]:
     for name, data in files.items():
         write_file(root, name, data)
     return files
+
+
+FINAL_VERSION_DIR = "runs/experiments/exp-x/v1"
+
+
+def write_final_execution(
+    root: Path,
+    *,
+    version_dir: str = FINAL_VERSION_DIR,
+    execution: str = "1",
+    permit_ids: Mapping[str, str] | None = None,
+    evaluation_ids: Mapping[str, str] | None = None,
+) -> Path:
+    """人工の最終検証の控えと記録（run の識別子だけ。値を含まない）を書き、実行の場所を返す。
+
+    形は `odyssey_fx.app.final_validation` の控え（`predicted.<組>.run_id`）と記録
+    （`variants.<組>.run_id`）に合わせる。ほかの項目は人工の印だけ。
+    """
+    execution_dir = root.joinpath(*version_dir.split("/"), "final", execution)
+    execution_dir.mkdir(parents=True, exist_ok=True)
+    if permit_ids is not None:
+        permit = {
+            "permit_id": "artificial-permit",
+            "predicted": {
+                variant: {"config_digest": "artificial", "run_id": run_id}
+                for variant, run_id in permit_ids.items()
+            },
+        }
+        (execution_dir / "permit.json").write_text(json.dumps(permit), encoding="utf-8")
+    if evaluation_ids is not None:
+        record = {
+            "permit_id": "artificial-permit",
+            "variants": {
+                variant: {"run_id": run_id, "verdict": "ARTIFICIAL"}
+                for variant, run_id in evaluation_ids.items()
+            },
+        }
+        (execution_dir / "final_evaluation.json").write_text(json.dumps(record), encoding="utf-8")
+    return execution_dir

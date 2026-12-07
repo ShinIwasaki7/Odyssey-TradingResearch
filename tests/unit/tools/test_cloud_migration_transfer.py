@@ -5,7 +5,8 @@ from __future__ import annotations
 import base64
 import hashlib
 import io
-from datetime import UTC, datetime
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -15,6 +16,7 @@ from botocore.stub import ANY, Stubber
 
 from tests.fixtures.cloud_migration import (
     SNAPSHOT_ID,
+    SWAP_ID,
     FakeS3,
     StoredObject,
     artificial_tree,
@@ -22,8 +24,13 @@ from tests.fixtures.cloud_migration import (
     write_file,
 )
 from tools.cloud.migration import store as store_module
-from tools.cloud.migration.classify import swap_table_reader
-from tools.cloud.migration.inventory import Inventory, build_inventory
+from tools.cloud.migration.classify import RouteFacts, local_facts
+from tools.cloud.migration.inventory import (
+    Inventory,
+    InventoryError,
+    RouteMismatch,
+    build_inventory,
+)
 from tools.cloud.migration.store import (
     ALLOWED_S3_OPERATIONS,
     SHA256_METADATA,
@@ -49,7 +56,7 @@ def _inventory(root: Path) -> Inventory:
         root,
         ["data", "runs"],
         tracked=frozenset(),
-        swap_table=swap_table_reader(root),
+        facts=local_facts(root),
         now=NOW,
     )
 
@@ -70,7 +77,13 @@ def test_upload_puts_every_entry_and_deletes_nothing(tmp_path: Path) -> None:
     inventory = _inventory(tmp_path)
     fake = FakeS3()
     out = io.StringIO()
-    result = upload(inventory, tmp_path, MigrationStore(bucket=fake.bucket, client=fake), out=out)
+    result = upload(
+        inventory,
+        tmp_path,
+        MigrationStore(bucket=fake.bucket, client=fake),
+        facts=local_facts(tmp_path),
+        out=out,
+    )
     assert result.complete
     assert result.counts()["uploaded"] == len(inventory.entries)
     for entry in inventory.entries:
@@ -90,7 +103,13 @@ def test_upload_order_puts_markers_last(tmp_path: Path) -> None:
     artificial_tree(tmp_path)
     inventory = _inventory(tmp_path)
     fake = FakeS3()
-    upload(inventory, tmp_path, MigrationStore(bucket=fake.bucket, client=fake), out=io.StringIO())
+    upload(
+        inventory,
+        tmp_path,
+        MigrationStore(bucket=fake.bucket, client=fake),
+        facts=local_facts(tmp_path),
+        out=io.StringIO(),
+    )
     order = list(fake.objects)
     run_keys = [key for key in order if key.startswith("runs/run-1/")]
     assert run_keys[-1] == "runs/run-1/manifest.json"
@@ -101,9 +120,9 @@ def test_upload_again_skips_present_objects(tmp_path: Path) -> None:
     inventory = _inventory(tmp_path)
     fake = FakeS3()
     store = MigrationStore(bucket=fake.bucket, client=fake)
-    upload(inventory, tmp_path, store, out=io.StringIO())
+    upload(inventory, tmp_path, store, facts=local_facts(tmp_path), out=io.StringIO())
     fake.calls.clear()
-    again = upload(inventory, tmp_path, store, out=io.StringIO())
+    again = upload(inventory, tmp_path, store, facts=local_facts(tmp_path), out=io.StringIO())
     assert again.complete
     assert again.counts()["present"] == len(inventory.entries)
     assert "put_object" not in fake.calls
@@ -116,7 +135,13 @@ def test_conflict_is_not_overwritten_and_holds_the_group_marker(tmp_path: Path) 
     fake = FakeS3()
     fake.objects["runs/run-1/trades.parquet"] = StoredObject(b"other", {SHA256_METADATA: "0" * 64})
     out = io.StringIO()
-    result = upload(inventory, tmp_path, MigrationStore(bucket=fake.bucket, client=fake), out=out)
+    result = upload(
+        inventory,
+        tmp_path,
+        MigrationStore(bucket=fake.bucket, client=fake),
+        facts=local_facts(tmp_path),
+        out=out,
+    )
     assert not result.complete
     assert result.statuses["runs/run-1/trades.parquet"] == "conflict"
     assert result.statuses["runs/run-1/manifest.json"] == "held"
@@ -137,7 +162,11 @@ def test_race_on_create_compares_instead_of_overwriting(tmp_path: Path) -> None:
     )
     fake.put_race["runs/run-1/eval/e-1/metrics.json"] = StoredObject(b"x", {})
     result = upload(
-        inventory, tmp_path, MigrationStore(bucket=fake.bucket, client=fake), out=io.StringIO()
+        inventory,
+        tmp_path,
+        MigrationStore(bucket=fake.bucket, client=fake),
+        facts=local_facts(tmp_path),
+        out=io.StringIO(),
     )
     assert result.statuses["runs/run-1/trades.parquet"] == "present"
     assert result.statuses["runs/run-1/eval/e-1/metrics.json"] == "conflict"
@@ -151,7 +180,11 @@ def test_changed_local_file_is_not_uploaded(tmp_path: Path, small_parts: int) ->
     write_file(tmp_path, "runs/run-1/eval/e-1/metrics.json", b"short")  # 大きさが違う
     fake = FakeS3()
     result = upload(
-        inventory, tmp_path, MigrationStore(bucket=fake.bucket, client=fake), out=io.StringIO()
+        inventory,
+        tmp_path,
+        MigrationStore(bucket=fake.bucket, client=fake),
+        facts=local_facts(tmp_path),
+        out=io.StringIO(),
     )
     assert result.statuses["runs/run-1/trades.parquet"] == "changed"
     assert result.statuses["runs/run-1/eval/e-1/metrics.json"] == "changed"
@@ -165,7 +198,13 @@ def test_multipart_upload_reassembles_bytes(tmp_path: Path, small_parts: int) ->
     inventory = _inventory(tmp_path)
     fake = FakeS3()
     lines = io.StringIO()
-    result = upload(inventory, tmp_path, MigrationStore(bucket=fake.bucket, client=fake), out=lines)
+    result = upload(
+        inventory,
+        tmp_path,
+        MigrationStore(bucket=fake.bucket, client=fake),
+        facts=local_facts(tmp_path),
+        out=lines,
+    )
     assert result.complete
     assert "complete_multipart_upload" in fake.calls
     for entry in inventory.entries:
@@ -180,7 +219,11 @@ def test_store_error_stops_the_upload(tmp_path: Path) -> None:
     fake.fail_on["list_objects_v2"] = client_error("SlowDown", 503, "ListObjectsV2")
     with pytest.raises(StoreError):
         upload(
-            inventory, tmp_path, MigrationStore(bucket=fake.bucket, client=fake), out=io.StringIO()
+            inventory,
+            tmp_path,
+            MigrationStore(bucket=fake.bucket, client=fake),
+            facts=local_facts(tmp_path),
+            out=io.StringIO(),
         )
     assert "put_object" not in fake.calls
 
@@ -192,7 +235,11 @@ def test_existing_different_inventory_record_stops(tmp_path: Path) -> None:
     fake.objects[inventory.migration_prefix + INVENTORY_NAME] = StoredObject(b"other", {})
     with pytest.raises(StoreError):
         upload(
-            inventory, tmp_path, MigrationStore(bucket=fake.bucket, client=fake), out=io.StringIO()
+            inventory,
+            tmp_path,
+            MigrationStore(bucket=fake.bucket, client=fake),
+            facts=local_facts(tmp_path),
+            out=io.StringIO(),
         )
     assert "put_object" not in fake.calls
 
@@ -202,7 +249,7 @@ def test_verify_ok_and_deletable_excludes_kept_files(tmp_path: Path) -> None:
     inventory = _inventory(tmp_path)
     fake = FakeS3()
     store = MigrationStore(bucket=fake.bucket, client=fake)
-    upload(inventory, tmp_path, store, out=io.StringIO())
+    upload(inventory, tmp_path, store, facts=local_facts(tmp_path), out=io.StringIO())
     fake.calls.clear()
     before = _local(tmp_path)
     result = verify(inventory, tmp_path, store, out=io.StringIO())
@@ -229,7 +276,7 @@ def test_verify_finds_each_kind_of_mismatch(tmp_path: Path) -> None:
     inventory = _inventory(tmp_path)
     fake = FakeS3()
     store = MigrationStore(bucket=fake.bucket, client=fake)
-    upload(inventory, tmp_path, store, out=io.StringIO())
+    upload(inventory, tmp_path, store, facts=local_facts(tmp_path), out=io.StringIO())
     keys = [entry.key for entry in inventory.entries]
     missing, size, metadata, content = keys[0], keys[1], keys[2], keys[3]
     del fake.objects[missing]
@@ -491,7 +538,7 @@ def test_verify_keeps_locally_changed_files_out_of_deletable(tmp_path: Path) -> 
     inventory = _inventory(tmp_path)
     fake = FakeS3()
     store = MigrationStore(bucket=fake.bucket, client=fake)
-    upload(inventory, tmp_path, store, out=io.StringIO())
+    upload(inventory, tmp_path, store, facts=local_facts(tmp_path), out=io.StringIO())
     write_file(tmp_path, "runs/run-1/trades.parquet", b"run-1-TRADES")  # 同じ大きさ・違う中身
     (tmp_path / "data" / "raw" / "oldcsv" / "XXXYYY" / "old_2019.csv").unlink()
     result = verify(inventory, tmp_path, store, out=io.StringIO())
@@ -515,8 +562,147 @@ def test_upload_refuses_files_behind_an_ancestor_symlink(tmp_path: Path) -> None
     run_dir.rename(moved)
     run_dir.symlink_to(moved, target_is_directory=True)
     fake = FakeS3()
-    result = upload(
-        inventory, tmp_path, MigrationStore(bucket=fake.bucket, client=fake), out=io.StringIO()
-    )
-    assert result.statuses["runs/run-1/trades.parquet"] == "changed"
+    # まとまりの手元の確かめ（D37 §6.4 の 7・B）で、置き場を呼ぶ前に止まる
+    with pytest.raises(InventoryError):
+        upload(
+            inventory,
+            tmp_path,
+            MigrationStore(bucket=fake.bucket, client=fake),
+            facts=local_facts(tmp_path),
+            out=io.StringIO(),
+        )
+    assert fake.calls == []
     assert not any(key.startswith("runs/run-1/") for key in fake.objects)
+
+
+# --- 上げる直前の判定し直し（D37 §6.4 の A） ---
+
+
+class _FlipOnFirstPut(FakeS3):
+    """最初の書き込み（一覧の記録）の後に、スワップの版の判定を「研究期間だけでない」に変える。"""
+
+    def __init__(self, state: dict[str, bool]) -> None:
+        super().__init__()
+        self._state = state
+
+    def put_object(self, **request: Any) -> dict[str, Any]:
+        response = super().put_object(**request)
+        self._state["research"] = False
+        return response
+
+
+def test_route_is_judged_again_right_before_each_put(tmp_path: Path) -> None:
+    artificial_tree(tmp_path)
+    inventory = _inventory(tmp_path)
+    real = local_facts(tmp_path)
+    state = {"research": True}
+
+    def swap_table(version: str) -> bool:
+        return state["research"] and real.swap_table(version)
+
+    facts = RouteFacts(swap_table=swap_table, final_run=real.final_run)
+    fake = _FlipOnFirstPut(state)
+    out = io.StringIO()
+    with pytest.raises(RouteMismatch):
+        upload(
+            inventory,
+            tmp_path,
+            MigrationStore(bucket=fake.bucket, client=fake),
+            facts=facts,
+            out=out,
+        )
+    # 置き場を呼ぶ前の判定は通り、上げる直前の判定で止まった（研究の場所に上げていない）
+    assert f"data/swap_tables/{SWAP_ID}/table.csv" not in fake.objects
+    assert f"data/swap_tables/{SWAP_ID}/manifest.json" not in fake.objects
+    assert "stopped\t" in out.getvalue()
+    # 止まる前の物（snapshot）は上がっている（走らせ直しで続きから）
+    assert f"data/snapshots/{SNAPSHOT_ID}/manifest.json" in fake.objects
+
+
+def test_upload_refuses_a_tampered_inventory_before_calling_s3(tmp_path: Path) -> None:
+    artificial_tree(tmp_path)
+    inventory = _inventory(tmp_path)
+    holdout = f"data/snapshots/{SNAPSHOT_ID}/XXXYYY_1h_bid/LEGACY_HOLDOUT/bars.parquet"
+    entries = tuple(
+        replace(entry, area="research", key=holdout) if entry.path == holdout else entry
+        for entry in inventory.entries
+    )
+    fake = FakeS3()
+    with pytest.raises(RouteMismatch):
+        upload(
+            replace(inventory, entries=entries),
+            tmp_path,
+            MigrationStore(bucket=fake.bucket, client=fake),
+            facts=local_facts(tmp_path),
+            out=io.StringIO(),
+        )
+    assert fake.calls == []
+
+
+# --- 在るかは一覧で（403 を「無い」と読まない） ---
+
+
+def test_existence_comes_from_listing_and_403_is_never_read_as_absent(tmp_path: Path) -> None:
+    # 移す係は s3:prefix の条件つきの一覧の権限しか無く、無い物の頭は 404 でなく 403 になる。
+    # 道具は一覧に無い物の頭を読まない（偽物は無い物の頭に 403 を返すので、読めば StoreError）。
+    artificial_tree(tmp_path)
+    inventory = _inventory(tmp_path)
+    fake = FakeS3()
+    store = MigrationStore(bucket=fake.bucket, client=fake)
+    upload(inventory, tmp_path, store, facts=local_facts(tmp_path), out=io.StringIO())
+    assert "head_object" not in fake.calls
+    gone = inventory.entries[0].key
+    del fake.objects[gone]
+    result = verify(inventory, tmp_path, store, out=io.StringIO())
+    assert result.statuses[gone] == "missing"
+
+
+# --- 移す係専用の利用者のプロファイルと、役割の名乗りの取り直し（D37 §6.4 の 2） ---
+
+
+def test_role_profile_reassumes_when_the_session_nears_expiry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import botocore.credentials as credentials_module
+
+    config = tmp_path / "config"
+    config.write_text(
+        "[profile odyssey-migrator-user]\n"
+        "aws_access_key_id = AKIDMIGRATORUSER\n"
+        "aws_secret_access_key = secret-of-the-migrator-user\n"
+        "[profile odyssey-migrator]\n"
+        "role_arn = arn:aws:iam::111122223333:role/odyssey-migrator\n"
+        "source_profile = odyssey-migrator-user\n"
+        "duration_seconds = 43200\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("AWS_CONFIG_FILE", str(config))
+    monkeypatch.setenv("AWS_SHARED_CREDENTIALS_FILE", str(tmp_path / "absent"))
+    monkeypatch.setenv("AWS_EC2_METADATA_DISABLED", "true")
+    for name in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_PROFILE"):
+        monkeypatch.delenv(name, raising=False)
+    calls: list[int] = []
+
+    def fetch_credentials(self: object) -> dict[str, str]:
+        # AWS を呼ばない名乗りの偽物。1 回目は期限まで 5 分（取り直しの窓の中）、2 回目は 12 時間
+        calls.append(1)
+        minutes = 5 if len(calls) == 1 else 12 * 60
+        expiry = datetime.now(UTC) + timedelta(minutes=minutes)
+        return {
+            "access_key": f"ASIAROLE{len(calls)}",
+            "secret_key": "secret",
+            "token": "token",
+            "expiry_time": expiry.isoformat(),
+        }
+
+    monkeypatch.setattr(
+        credentials_module.AssumeRoleCredentialFetcher, "fetch_credentials", fetch_credentials
+    )
+    session = store_module.aws_session(profile=store_module.DEFAULT_PROFILE)
+    store_module.s3_client(session)
+    creds = session.get_credentials()
+    assert creds.method == "assume-role"
+    assert creds.get_frozen_credentials().access_key == "ASIAROLE1"
+    # 期限が近づいた名乗りは、次に使うときに役割を名乗り直す（長い上げ込みの途中で切れない）
+    assert creds.get_frozen_credentials().access_key == "ASIAROLE2"
+    assert len(calls) == 2

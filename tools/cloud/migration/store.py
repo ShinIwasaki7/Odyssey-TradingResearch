@@ -1,9 +1,13 @@
 """移す道具が研究の置き場（S3）を呼ぶ口（D37 §6.2）。
 
-名乗りは移す係の役割 `odyssey-migrator`（型板 `MigratorRole`。D37 §4.4）。この役割は `sealed/`・
-`data/`・`runs/`・`migration/` に書くと読み直し（照合）と、途中で切れた分割の上げ込みの取り消し
-だけができ、**消せない**。この口も消す操作を持たない。呼ぶ S3 の操作は `ALLOWED_S3_OPERATIONS` の
-8 つだけで、試験（botocore の Stubber）で固定する（D37 の仮置き 59・61 と同じ考え方）。
+名乗りは移す係の役割 `odyssey-migrator`（型板 `MigratorRole`。D37 §4.4）。名乗りの元の鍵は、
+この役割を名乗ることだけができる移す係専用の利用者 `odyssey-migrator-user`（型板 `MigratorUser`。
+D37 §6.4 の 2「案 1」）のもので、管理者の鍵を使わない。役割の名乗りは最長 12 時間で、期限が
+近づくと boto3 がプロファイルの設定（`role_arn`・`source_profile`）でその利用者の鍵から自動で
+名乗り直す。この役割は `sealed/`・`data/`・`runs/`・`migration/` に書くと読み直し（照合）と、
+途中で切れた分割の上げ込みの取り消しだけができ、**消せない**。この口も消す操作を持たない。
+呼ぶ S3 の操作は `ALLOWED_S3_OPERATIONS` の 8 つだけで、試験（botocore の Stubber）で固定する
+（D37 の仮置き 59・61 と同じ考え方）。
 
 - 書く物には、中身の SHA-256 を物の付記（`x-amz-meta-sha256`）として持たせ、S3 にも SHA-256 の
   照合（`ChecksumSHA256`・`ChecksumAlgorithm=SHA256`）をさせる。
@@ -45,7 +49,8 @@ __all__ = [
 
 #: 東京リージョン（D37 の決定 1）。
 REGION: Final = "ap-northeast-1"
-#: 移す係の役割を名乗るプロファイルの名前（人間が `~/.aws/config` に作る。README）。
+#: 移す係の役割を名乗るプロファイルの名前（人間が `~/.aws/config` に作る。名乗りの元は
+#: `source_profile = odyssey-migrator-user`。README）。
 DEFAULT_PROFILE: Final = "odyssey-migrator"
 #: 物の付記の名前（中身の SHA-256。16 進 64 文字）。
 SHA256_METADATA: Final = "sha256"

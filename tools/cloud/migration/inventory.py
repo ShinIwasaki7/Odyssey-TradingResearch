@@ -9,7 +9,16 @@
 
 - `runs/<run_id>/` のまとまり: `eval/<評価の識別子>/evaluation.json` を、その後に
   `runs/<run_id>/manifest.json` を最後に。
-- `data/snapshots/<id>/`・`data/swap_tables/<id>/` のまとまり: 直下の `manifest.json` を最後に。
+- `data/snapshots/<id>/`・`data/swap_tables/<id>/` のまとまり（`<id>` は 16 進 64 文字）: 直下の
+  `manifest.json` を最後に。
+
+まとまりは丸ごと移す（D37 §6.4 の 7・B）: 下見（plan）で、まとまりの一部だけの指定と、移さない物
+（シンボリックリンクなど）を含むまとまりは、一覧を作らずに止める。上げる前にも、まとまりの手元の
+ファイルの集まりが一覧と同じかを確かめる（`check_local`）。
+
+置き先の整合（D37 §6.4 の A）: 一覧を読むとき（`load_inventory` に事実を渡したとき）と上げる前に、
+各ファイルの置き先を振り分けの規則（`classify.classify` の 1 か所）で判定し直し、一覧と食い違えば
+止める（`RouteMismatch`）。
 
 手元に残すもの（`keep_on_mac`）: 版管理のファイル（消すと作業木が変わる）と、研究期間の snapshot・
 スワップの版の研究の場所への物（決定 16・仮置き 31。Mac の段 2・固定のコマンドが読む）。照合の
@@ -29,10 +38,11 @@ from typing import Any, Final
 
 from tools.cloud.migration.classify import (
     RESEARCH,
+    RUN_SIDE_DIRS,
     SEALED,
     ClassifyError,
+    RouteFacts,
     Skip,
-    SwapTableReader,
     classify,
     has_symlink,
     local_file,
@@ -44,8 +54,12 @@ __all__ = [
     "Entry",
     "Inventory",
     "InventoryError",
+    "RouteMismatch",
     "Skipped",
     "build_inventory",
+    "check_local",
+    "check_routes",
+    "entry_route_matches",
     "file_sha256",
     "group_of",
     "load_inventory",
@@ -57,11 +71,16 @@ __all__ = [
 SCHEMA: Final = "odyssey.d37.migration.inventory.v1"
 _CHUNK: Final = 8 * 1024 * 1024
 _KEEP_RESEARCH_PREFIXES: Final = ("data/snapshots/", "data/swap_tables/")
-_RUN_SIDE_DIRS: Final = frozenset({"experiments", "reproductions", "runner"})
+_HEX64_LENGTH: Final = 64
+_HEX: Final = frozenset("0123456789abcdef")
 
 
 class InventoryError(Exception):
     """一覧を作れない・読めない（何も上げない）。"""
+
+
+class RouteMismatch(InventoryError):
+    """一覧の置き先が、振り分けの規則で判定し直した置き先と違う（上げずに止まる）。"""
 
 
 @dataclass(frozen=True, slots=True)
@@ -147,12 +166,21 @@ def file_sha256(path: Path) -> tuple[int, str]:
     return size, digest.hexdigest()
 
 
+def _is_hex64(text: str) -> bool:
+    return len(text) == _HEX64_LENGTH and set(text) <= _HEX
+
+
 def group_of(path: str) -> str | None:
     """完成の印を最後に置くまとまり（`runs/<run_id>/`・snapshot・スワップの版）か `None`。"""
     parts = path.split("/")
-    if len(parts) >= 3 and parts[0] == "runs" and parts[1] not in _RUN_SIDE_DIRS:
+    if len(parts) >= 3 and parts[0] == "runs" and parts[1] not in RUN_SIDE_DIRS:
         return f"runs/{parts[1]}/"
-    if len(parts) >= 4 and parts[0] == "data" and parts[1] in ("snapshots", "swap_tables"):
+    if (
+        len(parts) >= 4
+        and parts[0] == "data"
+        and parts[1] in ("snapshots", "swap_tables")
+        and _is_hex64(parts[2])
+    ):
         return f"data/{parts[1]}/{parts[2]}/"
     return None
 
@@ -190,6 +218,11 @@ def _normalize_source(root: Path, source: str) -> str:
         raise InventoryError(str(exc)) from exc
     if name.split("/")[0] not in ("data", "runs"):
         raise InventoryError(f"data/ か runs/ の下だけを指定できる: {source!r}")
+    group = group_of(name)
+    if group is not None and name + "/" != group:
+        raise InventoryError(
+            f"まとまりの一部だけは指定できない（まとまり {group} ごと指定する）: {name}"
+        )
     path = local_file(root, name)
     if has_symlink(root, name):
         raise InventoryError(f"途中か末尾にシンボリックリンクがあるものは指定できない: {name}")
@@ -245,10 +278,13 @@ def build_inventory(
     sources: Sequence[str],
     *,
     tracked: frozenset[str],
-    swap_table: SwapTableReader,
+    facts: RouteFacts,
     now: datetime,
 ) -> Inventory:
-    """`sources`（`data/`・`runs/` の下の相対の名前）の下のファイルの一覧を作る。何も消さない。"""
+    """`sources`（`data/`・`runs/` の下の相対の名前）の下のファイルの一覧を作る。何も消さない。
+
+    まとまりの一部だけの指定と、移さない物を含むまとまりは `InventoryError`（D37 §6.4 の 7・B）。
+    """
     if not sources:
         raise InventoryError("移すものを 1 つ以上指定する")
     names = sorted({_normalize_source(root, source) for source in sources})
@@ -267,7 +303,7 @@ def build_inventory(
                 )
                 continue
             try:
-                routes = classify(rel, swap_table=swap_table)
+                routes = classify(rel, facts=facts)
             except ClassifyError as exc:
                 raise InventoryError(str(exc)) from exc
             if isinstance(routes, Skip):
@@ -301,6 +337,7 @@ def build_inventory(
     keys = [entry.key for entry in entries]
     if len(set(keys)) != len(keys):
         raise InventoryError("同じ物の名前に 2 つのファイルが当たった（指定を見直す）")
+    _refuse_incomplete_groups({path for path, _k, _a, _r in pending}, skipped)
     created = now.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     return Inventory(
         created_at_utc=created,
@@ -308,6 +345,80 @@ def build_inventory(
         entries=tuple(sorted(entries, key=_order)),
         skipped=tuple(sorted(skipped, key=lambda item: item.path)),
     )
+
+
+def _refuse_incomplete_groups(paths: set[str], skipped: Sequence[Skipped]) -> None:
+    """移す物と移さない物が同じまとまりに混じれば止める（完成の印を付けない。7・B）。"""
+    groups = {group for group in map(group_of, paths) if group is not None}
+    mixed = sorted(item.path for item in skipped if group_of(item.path) in groups)
+    if mixed:
+        raise InventoryError(
+            f"移さない物（{len(mixed)} 件。例: {mixed[0]}）を含むまとまりがある（完成の印を"
+            "付けられないので一覧を作らない。リンクなどを除いてから作り直す）"
+        )
+
+
+def entry_route_matches(entry: Entry, facts: RouteFacts) -> bool:
+    """1 行の置き先が、振り分けの規則でいま判定し直した置き先の 1 つと同じか。"""
+    try:
+        routes = classify(entry.path, facts=facts)
+    except ClassifyError:
+        return False
+    if isinstance(routes, Skip):
+        return False
+    return any(
+        (route.area, route.key, route.rule) == (entry.area, entry.key, entry.rule)
+        for route in routes
+    )
+
+
+def check_routes(inventory: Inventory, facts: RouteFacts) -> None:
+    """各ファイルの置き先の集まりが、振り分けの規則で判定し直したものと同じか（A）。
+
+    違えば `RouteMismatch`。最終検証の run の識別子が読めないなどの判定の誤りは `InventoryError`。
+    """
+    rows: dict[str, set[tuple[str, str, str]]] = {}
+    for entry in inventory.entries:
+        rows.setdefault(entry.path, set()).add((entry.area, entry.key, entry.rule))
+    for path, listed in rows.items():
+        try:
+            routes = classify(path, facts=facts)
+        except ClassifyError as exc:
+            raise InventoryError(f"置き先を判定し直せない（上げない）: {path}: {exc}") from exc
+        expected = (
+            set()
+            if isinstance(routes, Skip)
+            else {(route.area, route.key, route.rule) for route in routes}
+        )
+        if listed != expected:
+            raise RouteMismatch(
+                f"一覧の置き先が振り分けの規則と違う（上げない。一覧を作り直す）: {path}"
+            )
+
+
+def check_local(inventory: Inventory, root: Path) -> None:
+    """まとまりごとに、手元のファイルの集まりが一覧と同じか（上げる前。7・B）。
+
+    一覧に無いファイル・一覧にあって手元に無いファイル・リンクがあれば `InventoryError`。
+    """
+    listed: dict[str, set[str]] = {}
+    for entry in inventory.entries:
+        group = group_of(entry.path)
+        if group is not None:
+            listed.setdefault(group, set()).add(entry.path)
+    for group, paths in sorted(listed.items()):
+        name = group.rstrip("/")
+        if has_symlink(root, name) or not local_file(root, name).is_dir():
+            raise InventoryError(f"まとまりが手元に無いかリンク（上げない）: {group}")
+        local: set[str] = set()
+        for rel, is_link in _walk(root, name):
+            if is_link:
+                raise InventoryError(f"まとまりの中に移さない物がある（上げない）: {rel}")
+            local.add(rel)
+        if local != paths:
+            raise InventoryError(
+                f"まとまりの手元のファイルが一覧と違う（上げない。一覧を作り直す）: {group}"
+            )
 
 
 def save_inventory(inventory: Inventory, out: Path) -> None:
@@ -327,8 +438,13 @@ def _require(mapping: Mapping[str, Any], name: str, kind: type) -> Any:
     return value
 
 
-def load_inventory(path: Path) -> Inventory:
-    """一覧のファイルを読み、形を確かめる。"""
+def load_inventory(path: Path, *, facts: RouteFacts | None) -> Inventory:
+    """一覧のファイルを読み、形を確かめる。
+
+    `facts` を渡すと、各ファイルの置き先を振り分けの規則で判定し直して整合を確かめる（A）。
+    `None` は形だけを確かめる（送り出しの速さの見積りの量を読むときだけ。上げ込み・照合には
+    必ず事実を渡す）。
+    """
     try:
         payload = json.loads(Path(path).read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
@@ -382,4 +498,6 @@ def load_inventory(path: Path) -> Inventory:
         raise InventoryError("一覧の並びが違う（作り直す）")
     if len({entry.key for entry in inventory.entries}) != len(inventory.entries):
         raise InventoryError("一覧に同じ物の名前が 2 回ある")
+    if facts is not None:
+        check_routes(inventory, facts)
     return inventory

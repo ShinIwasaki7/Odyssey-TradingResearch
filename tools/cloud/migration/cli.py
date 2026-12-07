@@ -2,16 +2,21 @@
 
 部分命令:
 
-- ``plan``: 移すものの一覧を作る（手元だけ。AWS を呼ばない）。振り分けの数と大きさを出す。
+- ``plan``: 移すものの一覧を作る（手元だけ。AWS を呼ばない）。振り分けの数と大きさ、最終検証の
+  計算の詳細として Mac に残した件数を出す。まとまりの一部だけの指定・移さない物を含むまとまり・
+  最終検証の run の識別子が読めない場合は、一覧を作らずに止まる（D37 §6.4 の 7・B と C）。
 - ``speedtest``: 送り出しの速さを測る。``--go`` が無ければ下見だけ。
-- ``upload``: 一覧のとおりに上げる。``--go`` が無ければ下見だけ。``--go`` には
+- ``upload``: 一覧のとおりに上げる。下見でも、一覧の置き先を振り分けの規則で判定し直し、まとまりの
+  手元が一覧と同じかを確かめる（違えば止まる。D37 §6.4 の A・7・B）。``--go`` が無ければ下見だけ。
+  ``--go`` には
   ``--provider-terms-confirmed``（データの提供元の保存の条件を人間が読んで「よい」と確かめた印。
   D37 §6.1 の 1）が要る。
 - ``verify``: 研究の置き場と一覧を照らし、消してよい手元のファイルの一覧を書く。``--go`` が
   無ければ下見だけ。
 
 終了コード: 0 = すべて済んだ（下見を含む）、1 = 上げられない・合わない物がある・置き場に届かない、
-2 = 引数・一覧・前提の誤り（何も呼ばない）。
+2 = 引数・一覧・前提の誤り（ふつうは何も呼ばない。上げる直前の置き先の判定し直しで止まったときは、
+それより前の物は上がっている。一覧を作り直して走らせ直す）。
 
 **手元のファイルを消さない。** AWS を呼ぶのは ``--go`` のときだけ。
 """
@@ -27,11 +32,18 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Final, TextIO
 
-from tools.cloud.migration.classify import RESEARCH, SEALED, local_file, swap_table_reader
+from tools.cloud.migration.classify import (
+    FINAL_RUN_RULE,
+    RESEARCH,
+    SEALED,
+    local_facts,
+    local_file,
+)
 from tools.cloud.migration.inventory import (
     Inventory,
     InventoryError,
     build_inventory,
+    check_local,
     load_inventory,
     save_inventory,
 )
@@ -100,10 +112,13 @@ def _summary(inventory: Inventory, out: TextIO) -> None:
         out.write(f"  規則 {rule}: {count} 件\n")
     keep = len({entry.path for entry in inventory.entries if entry.keep_on_mac})
     out.write(f"手元に残すファイル（消してよい一覧に入れない）: {keep} 件\n")
-    if inventory.skipped:
-        reasons = Counter(item.rule for item in inventory.skipped)
-        for rule, count in sorted(reasons.items()):
-            out.write(f"移さない（{rule}）: {count} 件\n")
+    reasons = Counter(item.rule for item in inventory.skipped)
+    out.write(
+        "最終検証の計算の詳細として Mac に残した（移さない）: "
+        f"{reasons.pop(FINAL_RUN_RULE, 0)} 件\n"
+    )
+    for rule, count in sorted(reasons.items()):
+        out.write(f"移さない（{rule}）: {count} 件\n")
 
 
 def _cmd_plan(args: argparse.Namespace, out: TextIO, tracked_reader: TrackedReader) -> int:
@@ -121,7 +136,7 @@ def _cmd_plan(args: argparse.Namespace, out: TextIO, tracked_reader: TrackedRead
         root,
         args.sources,
         tracked=tracked,
-        swap_table=swap_table_reader(root),
+        facts=local_facts(root),
         now=datetime.now(UTC),
     )
     save_inventory(inventory, out_path)
@@ -138,7 +153,10 @@ def _cmd_speedtest(args: argparse.Namespace, out: TextIO, client_factory: Client
     size = int(args.megabytes) * _MIB
     if size <= 0:
         raise InventoryError("--megabytes は 1 以上")
-    total = load_inventory(Path(args.inventory)).total_bytes() if args.inventory else None
+    # 量の見積りだけに使う（上げない）ので、置き先の判定し直しはしない。
+    total = (
+        load_inventory(Path(args.inventory), facts=None).total_bytes() if args.inventory else None
+    )
     now = datetime.now(UTC)
     key = speedtest_key(now)
     if not args.go:
@@ -167,8 +185,9 @@ def _check_local(inventory: Inventory, root: Path) -> list[str]:
 
 
 def _cmd_upload(args: argparse.Namespace, out: TextIO, client_factory: ClientFactory) -> int:
-    inventory = load_inventory(Path(args.inventory))
     root = Path(args.root).resolve()
+    facts = local_facts(root)
+    inventory = load_inventory(Path(args.inventory), facts=facts)
     missing = _check_local(inventory, root)
     _summary(inventory, out)
     if missing:
@@ -176,6 +195,7 @@ def _cmd_upload(args: argparse.Namespace, out: TextIO, client_factory: ClientFac
             f"手元に無いファイルが {len(missing)} 件ある（一覧を作り直す）: {missing[0]} ほか\n"
         )
         return 2
+    check_local(inventory, root)
     if not args.go:
         out.write(f"下見: s3://{args.bucket}/ に上の物を上げる（既に在る物は上書きしない）\n")
         out.write("上げるには、提供元の条件を読んだうえで --go --provider-terms-confirmed を足す\n")
@@ -186,7 +206,7 @@ def _cmd_upload(args: argparse.Namespace, out: TextIO, client_factory: ClientFac
             "「よい」と確かめてから。D37 §6.1）\n"
         )
         return 2
-    result = upload(inventory, root, _store(args, client_factory), out=out)
+    result = upload(inventory, root, _store(args, client_factory), facts=facts, out=out)
     counts = result.counts()
     out.write("結果: " + "、".join(f"{name} {count}" for name, count in counts.items()) + "\n")
     out.write(f"上げた量: {_size(result.uploaded_bytes)}（{result.seconds / 60:.1f} 分）\n")
@@ -198,7 +218,8 @@ def _cmd_upload(args: argparse.Namespace, out: TextIO, client_factory: ClientFac
 
 
 def _cmd_verify(args: argparse.Namespace, out: TextIO, client_factory: ClientFactory) -> int:
-    inventory = load_inventory(Path(args.inventory))
+    root = Path(args.root).resolve()
+    inventory = load_inventory(Path(args.inventory), facts=local_facts(root))
     report_path = Path(args.report).resolve()
     deletable_path = report_path.with_name(report_path.stem + "_deletable.txt")
     for target in (report_path, deletable_path):
@@ -213,7 +234,7 @@ def _cmd_verify(args: argparse.Namespace, out: TextIO, client_factory: ClientFac
         out.write("照らすには同じ引数に --go を足す\n")
         return 0
     store = _store(args, client_factory)
-    result = verify(inventory, Path(args.root).resolve(), store, out=out)
+    result = verify(inventory, root, store, out=out)
     now = datetime.now(UTC)
     report = verify_report(inventory, result, now=now)
     data = report_bytes(report)
