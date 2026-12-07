@@ -705,8 +705,7 @@ class Agent:
                             exclude_names=frozenset({_CONSOLE_LOG}),
                         )
                     )
-                except ValueError as exc:
-                    # ふつうのファイルでない物（リンクなど）。置き場の正本との食い違いではない。
+                except ValueError as exc:  # pragma: no cover - 単位ごとに unsupported に残る
                     failures.append(
                         {"kind": FAILURE_UNSUPPORTED_FILE, "path": "", "detail": str(exc)}
                     )
@@ -733,6 +732,12 @@ class Agent:
                 self._put_tree(local_vd, self._key("version_dir/"))
             total.objects += outcome.objects
             total.size += outcome.size
+        # ふつうのファイルでない物（リンクなど）は、その単位だけ上げずに残っている（ほかは上げた）。
+        # 置き場の正本との食い違いではないので、食い違いの識別子にしない（D37 §5.2.1 の 16）。
+        failures.extend(
+            {"kind": FAILURE_UNSUPPORTED_FILE, "path": item["path"], "detail": item["detail"]}
+            for item in total.unsupported
+        )
         failures.extend(
             {
                 "kind": FAILURE_INCOMPLETE_RUN,

@@ -237,3 +237,61 @@ def test_later_complete_rerun_is_uploaded_after_an_unfinished_one(tmp_path: Path
     _write_run(tmp_path / "second")
     result = _upload(store, tmp_path / "second")
     assert result.conflicts == [] and f"runs/{RUN}/manifest.json" in store.objects
+
+
+def test_link_in_one_run_does_not_stop_the_others(tmp_path: Path) -> None:
+    """リンクのある run だけを上げずに残し、後の完成した run とほかの成果物は上げる。
+
+    PR #324 の Codex の 4 巡目の指摘（D37 §5.2.1 の 16）。
+    """
+    store = FakeObjectStore()
+    first = tmp_path / "runs" / ("0" * 64)
+    (first / "tables").mkdir(parents=True)
+    (first / "tables" / "trades.csv").write_bytes(b"t0")
+    (first / "tables" / "link.csv").symlink_to(first / "tables" / "trades.csv")
+    (first / "manifest.json").write_text(json.dumps({"run_id": "0"}), encoding="utf-8")
+    (first / "result.json").write_text(json.dumps({"status": "completed"}), encoding="utf-8")
+    _write_run(tmp_path)  # 名前の順で後の run（"1" * 64）
+    result = _upload(store, tmp_path)
+    assert [item["path"] for item in result.unsupported] == [f"runs/{'0' * 64}/"]
+    assert result.conflicts == []
+    assert f"runs/{RUN}/manifest.json" in store.objects
+    assert store.keys(f"runs/{'0' * 64}/") == []
+
+
+@pytest.mark.parametrize("where", ["eval_dir", "eval_root"])
+def test_link_in_evaluation_is_refused_alone(tmp_path: Path, where: str) -> None:
+    store = FakeObjectStore()
+    run = _write_run(tmp_path)
+    if where == "eval_dir":
+        _write_eval(run, "e1", "d1")
+        (run / "eval" / "e2").symlink_to(run / "eval" / "e1")
+        expected = f"runs/{RUN}/eval/e2/"
+    else:
+        target = tmp_path / "elsewhere"
+        target.mkdir()
+        (run / "eval").symlink_to(target)
+        expected = f"runs/{RUN}/eval/"
+    result = _upload(store, tmp_path)
+    assert [item["path"] for item in result.unsupported] == [expected]
+    assert f"runs/{RUN}/manifest.json" in store.objects  # 本体は上げた
+    if where == "eval_dir":
+        assert f"runs/{RUN}/eval/e1/evaluation.json" in store.objects
+
+
+def test_other_outputs_skip_links_and_keep_going(tmp_path: Path) -> None:
+    store = FakeObjectStore()
+    (tmp_path / "repro").mkdir()
+    (tmp_path / "repro" / "a.txt").write_bytes(b"a")
+    (tmp_path / "repro" / "b.txt").symlink_to(tmp_path / "repro" / "a.txt")
+    (tmp_path / "linked_dir").symlink_to(tmp_path / "repro")
+    result = upload_other_outputs(
+        store,
+        out_root=tmp_path,
+        output_prefix="",
+        inputs={},
+        skip_prefixes=(),
+        exclude_names=frozenset(),
+    )
+    assert sorted(item["path"] for item in result.unsupported) == ["linked_dir", "repro/b.txt"]
+    assert store.keys() == ["repro/a.txt"]

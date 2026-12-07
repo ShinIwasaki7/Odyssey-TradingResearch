@@ -467,7 +467,7 @@ def test_incomplete_run_marks_done_as_failed(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    ("mode", "path"), [("link_vd", "runs/experiments/exp_a/v1"), ("link_run", "")]
+    ("mode", "path"), [("link_vd", "runs/experiments/exp_a/v1"), ("link_run", f"runs/{RUN}/")]
 )
 def test_links_are_failures_not_conflicts(tmp_path: Path, mode: str, path: str) -> None:
     """リンクなどは正本との食い違いの識別子にせず、上げきれない物（失敗）として書く。"""
