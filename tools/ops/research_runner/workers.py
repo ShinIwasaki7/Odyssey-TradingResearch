@@ -516,6 +516,18 @@ class ClaudeWorkers:
     def state_dir(self, request: WorkerRequest) -> Path:
         return self.runs / "runner" / "workers" / self._launch_id(request)
 
+    def _plan_path(self, request: WorkerRequest) -> Path:
+        """出力を研究の置き場に反映する計画の置き場（`runs/runner/state/cloud/reflect/`）。"""
+        reflect = self.runs / "runner" / "state" / "cloud" / "reflect"
+        return reflect / f"{self._launch_id(request)}.json"
+
+    def discard_reflect_plan(self, request: WorkerRequest) -> None:
+        """反映の計画を捨てる（D37 §5.3.6 の A。束と出力は残す）。"""
+        try:
+            self._plan_path(request).unlink(missing_ok=True)
+        except OSError as exc:
+            raise ToolFailure(f"反映の計画を捨てられない: {exc}") from exc
+
     def _scope(self, view: RepoView, request: WorkerRequest) -> BundleScope:
         if request.role == "ideator":
             return BundleScope(role="ideator")
@@ -756,15 +768,7 @@ class ClaudeWorkers:
         if remote is not None:
             stored = VersionDir(remote, version_prefix(experiment, version))
             named = {f"{ANALYSIS_DIR}/{name}": data for name, data in files.items()}
-            plan_path = (
-                self.runs
-                / "runner"
-                / "state"
-                / "cloud"
-                / "reflect"
-                / f"{self._launch_id(request)}.json"
-            )
-            reflect_files(stored, named, plan_path)
+            reflect_files(stored, named, self._plan_path(request))
             return {name: stored.key(f"{ANALYSIS_DIR}/{name}") for name in files}
         base = self._analysis_dir(experiment, version)
         placed: dict[str, str] = {}

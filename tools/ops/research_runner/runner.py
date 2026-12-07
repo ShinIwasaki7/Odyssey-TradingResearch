@@ -101,6 +101,7 @@ from tools.ops.research_runner.cloud import (
     UnreachableClock,
     job_id_for,
     month_of,
+    parse_done,
     plan_launch,
     transition,
     window_seconds,
@@ -187,6 +188,8 @@ from tools.ops.research_runner.ports import (
 )
 from tools.ops.research_runner.reasons import (
     BOUNDARY_QUESTION,
+    HELD_OUTPUT,
+    HELD_OUTPUT_QUESTION,
     STALL_CLOSE_CARDS,
     STALL_END_CARD,
     STALL_REDO_DONE,
@@ -257,6 +260,7 @@ from tools.ops.research_runner.texts import (
 )
 from tools.ops.research_runner.workcopy import (
     EXPERIMENTS_PREFIX,
+    BindingConflict,
     binding_tree,
     fetch_version_dir,
     mirror_bindings,
@@ -1245,14 +1249,20 @@ class Runner:
             card.resume_to = None
 
     def _retry_or_stop(
-        self, ctx: _Context, card: CardState, identifier: str, key: str | None = None
+        self,
+        ctx: _Context,
+        card: CardState,
+        identifier: str,
+        key: str | None = None,
+        *,
+        detail: str = "",
     ) -> bool:
         """再試行 1 回の型（D25 §4.6.1、仮置き 32）。再試行するなら `True`。"""
         slot = key or identifier
         if card.retries.get(slot, 0) == 0:
             card.retries[slot] = 1
             return True
-        self._stop_card(ctx, card, identifier)
+        self._stop_card(ctx, card, identifier, detail)
         return False
 
     def _count_failure(self, ctx: _Context, kind: str) -> None:
@@ -1432,6 +1442,13 @@ class Runner:
             return True
         if action is Action.RERUN_SAME_VERSION:
             return self._rerun_same_version(ctx, card, identifier)
+        if action is Action.REFLECT_HELD:
+            # 残した作業役の出力で反映し直す（D37 §5.3.6 の A）。段に戻ると `_restore_held` が
+            # 計画を作り直し、作業役を起動せずに出力を反映する。
+            if not isinstance(card.checks.get("held_worker"), dict):
+                return False
+            self._release_card(ctx, card, identifier)
+            return True
         if action is Action.REDO_STAGE:
             card.retries.pop(identifier, None)
             card.retries.pop("reproduce_lost", None)
@@ -1493,6 +1510,12 @@ class Runner:
             if "final" not in card.reservations:
                 card.reservations.append("final")
             self._release_card(ctx, card, identifier, to=CardPhase.C12.name)
+            return True
+        if action is Action.RESUME_WAITING:
+            # 人間が止めた起動待ちのカードの「続ける」（D38 の仮置き 4）: この理由だけを外し、集合が
+            # 空なら止まる前の段（C3）へ戻す（T39）。「止まった段を最初からやり直す」と違い、再現の
+            # 再試行の印などは消さない。
+            self._release_card(ctx, card, identifier)
             return True
         return False
 
@@ -1602,7 +1625,9 @@ class Runner:
     # --- 人間の割り込み（g4） ---------------------------------------------------------------
 
     def _pause_request(self, ctx: _Context) -> None:
-        """週の要約の issue に「止めて」だけのコメントがあれば `HUMAN_PAUSE`（本 PR の仮置き）。"""
+        """週の要約の issue に「止めて」だけのコメントがあれば `HUMAN_PAUSE`（本 PR の仮置き）。
+        「止めて <カードの識別子>」だけのコメントは、そのカード 1 枚の止まり（`_card_stop_request`。
+        D38）。どちらも書かれた順に当てる。"""
         state = ctx.state
         if state.weekly_issue is None:
             return
@@ -1621,6 +1646,65 @@ class Runner:
             if comment.body.strip() == "止めて":
                 state.last_human_answer_at = comment.created_at
                 self._stop_global(ctx, "HUMAN_PAUSE")
+            else:
+                self._card_stop_request(ctx, comment.body, comment.created_at)
+
+    def _card_stop_request(self, ctx: _Context, body: str, at: str) -> None:
+        """本文が「止めて」・空白・カードの識別子 1 つだけのコメント（D38 の決定 1・仮置き 2）。
+        起動待ち（C3）で、そのカードの再現が走っておらず run の起動の途中の印も無ければ、その
+        カードだけを止めて問う（T42 → C13。理由 `HUMAN_CARD_STOP`。D38 の決定 2）。全体の停止の
+        間も受け付ける（D38 の仮置き 7）。受け付けないときは状態を変えず、週の要約の issue に理由を
+        1 行返す（D38 の仮置き 3。読んだ印は呼び出し側が進めたので、同じコメントには 1 回だけ）。
+        ほかの形のコメントは読まない。"""
+        words = body.split()
+        if len(words) != 2 or words[0] != "止めて":
+            return
+        card_id = words[1]
+        ctx.state.last_human_answer_at = at
+        card = ctx.cards.get(card_id)
+        if card is None:
+            reply = (
+                f"{card_id} は実行器の状態に無い"
+                "（取り出し前のカードは普通の PR で待ち行列から外す）"
+            )
+        elif card.ending is not None:
+            reply = f"{card_id} は既に終える途中"
+        elif _phase(card) is CardPhase.C3:
+            run = card.run or {}
+            if card.procs.get("reproduce") is not None:
+                reply = f"{card_id} は再現の途中。終わってからもう一度書く"
+            elif run.get("launching_at") and run.get("version") == card.version:
+                reply = f"{card_id} は run の起動の途中。終わってからもう一度書く"
+            else:
+                self._stop_card(ctx, card, "HUMAN_CARD_STOP", "週の要約の issue の「止めて」")
+                return
+        elif _phase(card) in {CardPhase.C4, CardPhase.C5}:
+            reply = (
+                f"{card_id} は run が走っている。止めるなら全体の停止か、"
+                "見積りの 2 倍の一時停止の問いで"
+            )
+        elif _phase(card) is CardPhase.C13:
+            own = card.find_reason("HUMAN_CARD_STOP")
+            if own is not None:
+                reply = f"{card_id} は既に受け付けた。問い #{own.issue} に答える"
+            else:
+                asked = "、".join(f"#{item.issue}" for item in card.reasons if item.issue)
+                reply = f"{card_id} は既に止まっている" + (
+                    f"。その止まりの問い {asked} に「このカードを終える」の番号で答える"
+                    if asked
+                    else ""
+                )
+        elif _phase(card) is CardPhase.C14:
+            reply = f"{card_id} は既に終わっている"
+        else:
+            reply = f"{card_id} は今の段（{CardPhase[card.phase].value}）では受け付けない"
+        ctx.notes.append(f"「止めて {card_id}」を受け付けない: {reply}")
+        if ctx.state.weekly_issue is None:
+            return
+        try:
+            self.ports.github.comment(ctx.state.weekly_issue, reply)
+        except ToolFailure as exc:
+            ctx.notes.append(f"週の要約の issue に返せない: {exc}")
 
     # --- カードの段 -----------------------------------------------------------------------
 
@@ -1938,6 +2022,12 @@ class Runner:
         if self._aws(card):
             self._cloud_run_poll(ctx, card)
             return
+        if self._attempt_plan(card).exists():
+            # ロックの拒否の走らせ直しの退避（置き場の反映の計画）が途中で止まった: 包みのファイルを
+            # 読む前に同じ計画の続きを行う。元の場所の印がすべて消えた後に止まると「起動の印も終了
+            # コードも無い」と読まれ、プロセスが消えた run の失敗と取り違えるため（D37 §5.3.6）。
+            self._wait_locked(ctx, card)
+            return
         files, alive = self._run_alive(ctx, card)
         if files.exit_code is not None:
             self._run_finished(ctx, card, files.exit_code)
@@ -1962,10 +2052,7 @@ class Runner:
         if locked is not None and code == locked:
             # 同じ版の実行中の印のロックが取れない拒否: run の失敗に数えず、待って
             # 走らせ直す（仮置き 36）。
-            self._move_attempt(card)
-            run = card.run or {}
-            run["retry_after"] = format_time(ctx.now + LOCKED_WAIT)
-            card.phase = CardPhase.C3.name
+            self._wait_locked(ctx, card)
             return
         if code != 0:
             self._run_failed(ctx, card, f"終了コード {code}")
@@ -2072,7 +2159,8 @@ class Runner:
     def _store_upkeep(self, ctx: _Context) -> None:
         """研究の置き場があるときの 1 歩ごとの手入れ（無ければ何もしない。いまと同じ）。
 
-        1. Mac のカードの束縛の記録の写しを S3 に置き続ける（仮置き 43）。
+        1. Mac のカードの束縛の記録の写しを S3 に置き続ける（仮置き 43）。S3 に自分が写していない
+           別の中身の物があれば何も書かずに全体の停止 `BINDING_MIRROR_CONFLICT`（D37 §5.3.6 の B）。
         2. 研究の画面・読み戻しの作業用の写しを新しくする（ETag が変わった物だけ。仮置き 53）。
            届かなければ写しは最後に取ってきたまま（画面は取ってきた時刻を出す）。
         """
@@ -2080,13 +2168,21 @@ class Runner:
         if remote is None:
             return
         try:
-            written, removed = mirror_bindings(
-                self.stores.local, remote, self.paths.cloud_dir / "mirrored_bindings.json"
-            )
-            if written or removed:
-                ctx.notes.append(
-                    f"束縛の記録の写しを S3 に置いた（書いた {written}・消した {removed}）"
+            try:
+                written, removed = mirror_bindings(
+                    self.stores.local, remote, self.paths.cloud_dir / "mirrored_bindings.json"
                 )
+            except BindingConflict as exc:
+                # S3 に自分が写していない別の中身の物がある: 何も書かずに全体を止める。食い違いが
+                # 無くなれば次の写しで自動で外れる（人間の決定 2026-12-07。D37 §5.3.6 の B）。
+                self._stop_global(ctx, "BINDING_MIRROR_CONFLICT", str(exc))
+            else:
+                if ctx.state.find_reason("BINDING_MIRROR_CONFLICT") is not None:
+                    self._release_global(ctx, "BINDING_MIRROR_CONFLICT")
+                if written or removed:
+                    ctx.notes.append(
+                        f"束縛の記録の写しを S3 に置いた（書いた {written}・消した {removed}）"
+                    )
             sync_tree(remote, EXPERIMENTS_PREFIX, self._workcopy_root(), now=self.ports.clock.now)
             ctx.cloud_ok = True
         except StoreUnavailable as exc:
@@ -2094,14 +2190,22 @@ class Runner:
             # やり直す。6 時間を超えたときの止め方は外の仕事と一緒に実装 PR 6（D37 §5.3.5）。
             ctx.notes.append(f"研究の置き場に届かない（次の 1 歩でやり直す）: {exc}")
 
+    def _wait_locked(self, ctx: _Context, card: CardState) -> None:
+        """ロックの拒否の run を退避し、待ってから走らせ直す（仮置き 36）。"""
+        self._move_attempt(card)
+        run = card.run or {}
+        run["retry_after"] = format_time(ctx.now + LOCKED_WAIT)
+        card.phase = CardPhase.C3.name
+
+    def _attempt_plan(self, card: CardState) -> Path:
+        """走らせ直しの退避の反映の計画（置き場の退避だけが書く。反映し終えたら消える）。"""
+        attempt = int((card.run or {}).get("attempt", 1))
+        return self.paths.cloud_dir / "reflect" / f"{card.card_id}--attempt-{attempt}.json"
+
     def _move_attempt(self, card: CardState) -> None:
         run = card.run or {}
         attempt = int(run.get("attempt", 1))
-        move_attempt(
-            self._run_dir(card),
-            attempt,
-            self.paths.cloud_dir / "reflect" / f"{card.card_id}--attempt-{attempt}.json",
-        )
+        move_attempt(self._run_dir(card), attempt, self._attempt_plan(card))
         run.update(
             {
                 "attempt": attempt + 1,
@@ -2161,6 +2265,8 @@ class Runner:
             # 前の段の作業役・答えで捨てた作業役の印が残っている: 終わるまで待つ（終われば
             # `_sweep_workers` が外す）。同じカードで 2 つ目を起動しない（D25 §4.4・仮置き 15）。
             return None
+        if card is not None and not isinstance(proc, dict):
+            proc = self._restore_held(ctx, card, role)
         if not isinstance(proc, dict) or proc.get("role") != role:
             if self._stopped(ctx) or self._worker_busy(ctx, card):
                 # 作業役のセッションは同時に 1 つまで（D25 §4.4・仮置き 15）。待つ側は何も使わずに
@@ -2244,8 +2350,9 @@ class Runner:
             if card is None:
                 raise
             # 作業役は終わっていて、出力の反映の前に版のディレクトリの正本が変わっていた: 起動の
-            # 印を外し（同じ反映を繰り返さない。ほかの作業役を待たせない）、正本を変えずに止める。
-            self._worker_conflict(ctx, card, key, exc)
+            # 印を外し（同じ反映を繰り返さない。ほかの作業役を待たせない）、出力を残して、正本を
+            # 変えずに止める（D37 §5.3.6 の A）。
+            self._worker_conflict(ctx, card, key, exc, hold=True)
             return None
         if poll.status is WorkerStatus.RUNNING:
             return None
@@ -2270,17 +2377,64 @@ class Runner:
         return poll
 
     def _worker_conflict(
-        self, ctx: _Context, card: CardState, key: str, exc: VersionDirConflict
+        self,
+        ctx: _Context,
+        card: CardState,
+        key: str,
+        exc: VersionDirConflict,
+        *,
+        hold: bool = False,
     ) -> None:
         """終わった作業役の出力を正本に反映できない（`VERSION_DIR_CONFLICT`。D37 §5.3.3・§5.6）。
 
-        起動の印を外して結果を捨てる（印を残すと、終わりを見るたびに同じ反映を繰り返して止まり、
-        ほかのカードの作業役と発想役が待ち続け、「このカードを終える」も印が外れるのを待つ）。
-        正本は変えない。カードは停止に残し、答えの後に段がもう一度当たれば作業役を起動し直す。
+        起動の印を外す（印を残すと、終わりを見るたびに同じ反映を繰り返して止まり、ほかのカードの
+        作業役と発想役が待ち続け、「このカードを終える」も印が外れるのを待つ）。正本は変えない。
+
+        `hold`（役の段が自分で終わりを見たとき）: 出力を捨てずに残す（人間の決定 2026-12-07。D37
+        §5.3.6 の A）。起動の印をカードの `checks["held_worker"]` に移し（作業役の束と状態の置き場は
+        そのまま残る）、答えに「残した出力で反映し直す」を足して問う。止めが外れて段がもう一度
+        当たったときは、作業役を起動し直さず、計画を作り直して残した出力を反映する
+        （`_restore_held`）。段の外で終わりを見た作業役（結果を使わないもの）は、いまどおり捨てる。
         """
-        card.procs.pop(key, None)
+        proc = card.procs.pop(key, None)
+        if hold and isinstance(proc, dict):
+            card.checks["held_worker"] = proc
+            ctx.notes.append(f"{card.card_id}: 作業役の出力を反映できない（出力は残した）")
+            self._stop_card(
+                ctx,
+                card,
+                "VERSION_DIR_CONFLICT",
+                str(exc),
+                question=HELD_OUTPUT_QUESTION,
+                variant=HELD_OUTPUT,
+            )
+            return
         ctx.notes.append(f"{card.card_id}: 作業役の出力を反映できない（結果を捨てた）")
         self._stop_card(ctx, card, "VERSION_DIR_CONFLICT", str(exc))
+
+    def _restore_held(self, ctx: _Context, card: CardState, role: str) -> dict[str, Any] | None:
+        """残した作業役の出力（`_worker_conflict` の `hold`）を、起動の印に戻す（D37 §5.3.6 の A）。
+
+        同じ役なら、前の試みの反映の計画を捨て（いまの正本を控えにして計画を作り直すため。残すと
+        古い控えで同じ食い違いになる）、印を戻して返す（呼び手は作業役を起動せず、終わりを見て
+        反映する。使用量を二重に使わない）。別の役の段に移っていれば、残した出力は使わずに外す。
+        """
+        held = card.checks.get("held_worker")
+        if not isinstance(held, dict):
+            return None
+        if held.get("role") != role:
+            card.checks.pop("held_worker", None)
+            ctx.notes.append(
+                f"{card.card_id}: 残した作業役 {held.get('role')} の出力は使わない（段が移った）"
+            )
+            return None
+        # 計画を捨てられなければ（道具の失敗）印を残したまま次の 1 歩でやり直す。
+        self.ports.workers.discard_reflect_plan(self._worker_request(card, held))
+        card.checks.pop("held_worker", None)
+        card.procs["worker"] = held
+        self.store.save_card(card)
+        ctx.notes.append(f"{card.card_id}: 残した作業役 {role} の出力を、計画を作り直して反映する")
+        return held
 
     def _worker_request(self, card: CardState, proc: Mapping[str, Any]) -> WorkerRequest:
         return WorkerRequest(
@@ -3657,7 +3811,11 @@ class Runner:
         dirty = [path for path in self.ports.git.exec_dirty_paths() if path in _LEDGER_FILES]
         if card is None or not dirty:
             return
-        if self.ports.evaluation.ledger_check(self.paths.exec_worktree, self._ledger_out()) != 0:
+        try:
+            out = self._ledger_out()
+        except BindingConflict:
+            return  # 束縛の記録が手元と S3 で違う: 全体の停止のまま、次の 1 歩で確かめ直す
+        if self.ports.evaluation.ledger_check(self.paths.exec_worktree, out) != 0:
             return  # まだ通らない: 全体の停止のまま、次の 1 歩で確かめ直す
         self._request_exec(ctx, card, "ledger")
         request = ctx.state.exec_queue[0]
@@ -3671,7 +3829,15 @@ class Runner:
         待つなら `None`（D25 §6.1 の 2・3）。"""
         git = self.ports.git
         root = self.paths.exec_worktree
-        code = self.ports.evaluation.ledger_check(root, self._ledger_out())
+        try:
+            out = self._ledger_out()
+        except BindingConflict as exc:
+            # 台帳の確かめに渡す束縛の記録の木で、同じ名前の物の中身が手元と S3 で違う: どちらも
+            # 使わずに止めて問う（人間の決定 2026-12-07。D37 §5.3.6 の 8）。答え「確かめから
+            # やり直す」で同じ要求を出し直す。
+            self._exec_failed(ctx, card, request, str(exc))
+            return None
+        code = self.ports.evaluation.ledger_check(root, out)
         if code != 0:
             self._count_failure(ctx, FAIL_LEDGER)
             self._exec_failed(ctx, card, request, f"台帳の確かめの終了コード {code}")
@@ -4628,22 +4794,14 @@ class Runner:
         if started and record.state == JobState.J1.name:
             self._apply_job(ctx, record, JobEvent.E4)
         if done is not None:
-            try:
-                payload = json.loads(done.decode("utf-8"))
-            except (UnicodeDecodeError, ValueError) as exc:
-                raise ToolFailure(f"jobs/{record.job_id}/{DONE_FILE} を読めない: {exc}") from exc
-            if not isinstance(payload, dict):
-                raise ToolFailure(f"jobs/{record.job_id}/{DONE_FILE} が対応表でない")
-            code = payload.get("exit_code")
-            record.exit_code = code if isinstance(code, int) and not isinstance(code, bool) else 1
-            record.timed_out = payload.get("timed_out") is True
-            record.conflicts = sorted(
-                {
-                    str(item.get("kind"))
-                    for item in payload.get("conflicts") or []
-                    if isinstance(item, dict) and item.get("kind")
-                }
-            )
+            # 読む項目は `status`・`failures[].kind`・`exit_code`・`timed_out`・`conflicts[].kind`
+            # だけ（D37 §5.2.1 の表）。`status` が `failed` なら終了コードが 0 でも失敗。
+            marks = parse_done(done, record.job_id)
+            record.status = marks.status
+            record.failures = list(marks.failures)
+            record.exit_code = marks.exit_code
+            record.timed_out = marks.timed_out
+            record.conflicts = list(marks.conflicts)
             record.ended_at = format_time(ctx.now)
             self._apply_job(ctx, record, JobEvent.E6 if record.timed_out else JobEvent.E5)
             return record
@@ -4790,6 +4948,11 @@ class Runner:
                 f"{record.job_id}）。同じ版の走らせ直しの上限は "
                 f"{record.time_limit_seconds + record.estimate_seconds} 秒"
             )
+            self._run_failed(ctx, card, text, appendix=(text,))
+        elif record.failed:
+            # 計算機の係が結果を上げきれずに失敗として終わった（`done.json` の `status` が
+            # `failed`）: 終了コードが 0 でも run の失敗（D37 §5.2.1 の 16）。
+            text = _cloud_failed_text(record)
             self._run_failed(ctx, card, text, appendix=(text,))
         else:
             self._run_finished(ctx, card, 1 if record.exit_code is None else record.exit_code)
@@ -5022,7 +5185,9 @@ class Runner:
     def _cloud_poll_procs(self, ctx: _Context, card: CardState) -> None:
         """AWS のカードの外の仕事（審査・再現・レポート）の印を読む（D37 §5.8）。終わった仕事は
         終了コード（時間の上限なら 124）を処理の状態のディレクトリに書く。失われた仕事は書かない
-        （いまの「プロセスが消えた」の扱いになる）。"""
+        （いまの「プロセスが消えた」の扱いになる）。失敗で終わった審査は止めて問い、計算機の係が
+        失敗として終わった再現・レポートは道具の失敗にする（どちらも終了コードを書かない。
+        D37 §5.8.1）。"""
         for name, proc in list(card.procs.items()):
             job_id = proc.get("job_id")
             if not job_id or self._proc_exit(ctx, proc) is not None:
@@ -5062,7 +5227,16 @@ class Runner:
                     self._stop_card(ctx, card, conflict, f"外の仕事 {record.job_id}（{name}）")
                     self._apply_job(ctx, record, JobEvent.E8)
                     continue
-                if record.kind == "review" and not self._cloud_review_ledger(ctx, card, record):
+                if record.kind == "review":
+                    added = self._cloud_review_ledger(ctx, card, record)
+                    if added is None or self._cloud_review_failed(ctx, card, name, record, added):
+                        self._apply_job(ctx, record, JobEvent.E8)
+                        continue
+                elif record.failed and not record.timed_out:
+                    # 再現・関門のレポートの計算機の係が失敗として終わった: 道具の失敗（1 回やり
+                    # 直し、だめなら止めて問う）。再現の不一致・関門の不合格とは分ける（人間の
+                    # 決定 2026-12-07。D37 §5.8.1 の 26）。
+                    self._cloud_job_failed(ctx, card, name, record)
                     self._apply_job(ctx, record, JobEvent.E8)
                     continue
                 code = 1 if record.exit_code is None else record.exit_code
@@ -5075,11 +5249,13 @@ class Runner:
             elif record.state == JobState.J4.name:
                 self._apply_job(ctx, record, JobEvent.E9)
 
-    def _cloud_review_ledger(self, ctx: _Context, card: CardState, record: JobRecord) -> bool:
-        """審査台帳の写しを、末尾に足しただけと確かめて実行用の作業木に戻す（D37 の仮置き 45）。"""
+    def _cloud_review_ledger(self, ctx: _Context, card: CardState, record: JobRecord) -> int | None:
+        """審査台帳の写しを、末尾に足しただけと確かめて実行用の作業木に戻す（D37 の仮置き 45）。
+        戻した行の数を返す（写しが無い・足した行が無ければ 0）。末尾に足しただけでなければ
+        `LEDGER_CHECK_FAILED` で止めて `None`。"""
         copied = self._remote().read(job_key(record.job_id, REVIEW_COPY))
         if copied is None:
-            return True  # 行を書かなかった（`_c10_review` が台帳で結果の有無を見る）
+            return 0  # 行を書かなかった（`_c10_review` が台帳で結果の有無を見る）
         local = self._exec_file(REVIEW_LEDGER) or b""
         if not copied.startswith(local) or (copied and not copied.endswith(b"\n")):
             self._stop_card(
@@ -5088,10 +5264,57 @@ class Runner:
                 "LEDGER_CHECK_FAILED",
                 f"審査台帳の写しが末尾に足しただけでない（外の仕事 {record.job_id}）",
             )
-            return False
+            return None
         if len(copied) > len(local):
             _write_bytes(self.paths.exec_worktree / REVIEW_LEDGER, copied)
+        return len(copied.splitlines()) - len(local.splitlines())
+
+    def _cloud_review_failed(
+        self, ctx: _Context, card: CardState, name: str, record: JobRecord, added: int
+    ) -> bool:
+        """審査の仕事が失敗で終わったか（時間の上限・計算機の係の `status` が `failed`・結果の
+        0・7・8 以外の終了コード）。失敗なら、戻した審査台帳の行を実行記録の PR でコミットさせ
+        （行は消さない）、自動のやり直しをせずに `REVIEW_FAILED` で止めて問い、`True` を返す
+        （人間の決定 2026-12-07。D37 §5.8.1 の「審査の仕事が失敗で終わったとき」）。"""
+        code = 1 if record.exit_code is None else record.exit_code
+        if record.timed_out:
+            text = (
+                f"時間の上限で消した（上限 {record.time_limit_seconds} 秒。"
+                f"外の仕事 {record.job_id}）"
+            )
+        elif record.failed:
+            text = _cloud_failed_text(record)
+        elif code not in _REVIEW_CODES:
+            text = f"審査のコマンドの終了コード {code}（外の仕事 {record.job_id}）"
+        else:
+            return False
+        lines = [text]
+        if added:
+            # 計算機が書き足した審査台帳の行は、いまの実行記録の流れ（台帳の確かめ → コミット →
+            # 定型 PR）で main に入れる（新しい待ち方は作らない）。
+            self._request_exec(ctx, card, "ledger")
+            lines.append(
+                f"計算機が審査台帳に書き足した {added} 行は手元に戻し、実行記録の PR でコミットする"
+                "（行は消さない。審査をやり直すのは、その PR が入った後）"
+            )
+        card.procs.pop(name, None)
+        self._stop_card(ctx, card, "REVIEW_FAILED", f"{name}: {text}", appendix=tuple(lines))
         return True
+
+    def _cloud_job_failed(
+        self, ctx: _Context, card: CardState, name: str, record: JobRecord
+    ) -> None:
+        """再現・関門のレポートの計算機の係が失敗として終わった（`status` が `failed`）: 道具の
+        失敗の型（1 回目は同じ仕事を新しい試みで起こし直し、2 回目は `TOOL_FAILURE` で止めて
+        問う）。やり直しの回数は、失われた仕事と同じ数え（再現は `reproduce_lost`、レポートは
+        `cloud_lost:<処理>`）。"""
+        text = _cloud_failed_text(record)
+        ctx.notes.append(f"{card.card_id}: {text}（{name}）")
+        card.procs.pop(name, None)
+        key = "reproduce_lost" if name == "reproduce" else f"cloud_lost:{name}"
+        if self._retry_or_stop(ctx, card, "TOOL_FAILURE", key=key, detail=f"{name}: {text}"):
+            if name == "reproduce" and "reproduce" not in card.reservations:
+                card.reservations.append("reproduce")
 
     def _cloud_end(self, card: CardState) -> bool:
         """e10: そのカードの外の仕事を終える（起こす前は起こさない、走っていれば計算機を消す）。
@@ -6163,9 +6386,21 @@ REPORT_LIMIT_SECONDS: Final = 2 * 3600
 REVIEW_COPY: Final = "adoption_reviews.jsonl"
 #: 外の仕事の時間の上限で消した終了コード（`detached.py` の `EXIT_TIMED_OUT` と同じ。D37 §5.5）。
 EXIT_TIMED_OUT: Final = 124
+#: 審査のコマンドの結果の終了コード（0 = 進める・7 = 進めない・8 = 延期。`_c10_review`）。
+_REVIEW_CODES: Final = frozenset({0, 7, 8})
 #: 起こす呼び出しの途中の印（外の仕事の記録の `note`。次の 1 歩の照合 e3 の材料）。
 _LAUNCHING: Final = "launching"
 _CONFLICT_KINDS: Final = ("RUN_ARTIFACT_CONFLICT", "VERSION_DIR_CONFLICT")
+
+
+def _cloud_failed_text(record: JobRecord) -> str:
+    """計算機の係が失敗として終わった仕事の問いの文（上げきれなかった物の種類だけ。場所・説明・
+    成績は書かない。D37 §5.2.1 の 16）。"""
+    kinds = "・".join(record.failures) or "種類なし"
+    return (
+        f"計算機の係が結果を上げきれずに失敗として終わった（done.json の status が failed。"
+        f"上げきれなかった物の種類: {kinds}。上げきれた物は反映済み。外の仕事 {record.job_id}）"
+    )
 
 
 def _conflict_of(record: JobRecord) -> str | None:

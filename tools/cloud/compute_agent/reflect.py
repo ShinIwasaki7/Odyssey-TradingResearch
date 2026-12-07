@@ -14,6 +14,9 @@
    「計画の操作を済ませた後の姿」のどちらかなら続ける（済んだ操作は飛ばし、残りを計画の順に行う）。
    どちらでもない物が 1 つでもあれば反映せず、食い違い（`VERSION_DIR_CONFLICT`）を返す。
 4. `console.log` は反映しない（読まない・上げない。D37 §5.2 の手順 5）。
+5. 作業用の写しにふつうのファイルでない物（リンクなど）があれば、正本へ写す形が決まらないので
+   反映せず、`unsupported` を返す。これは正本との食い違い（`VERSION_DIR_CONFLICT`）ではなく、
+   計算機の係が上げきれなかったこと（`done.json` の `failures`。D37 §5.2.1 の 16）として扱う。
 
 「控えのまま」は ETag が控えと同じこと、「計画の後の姿」は、書く物なら付記の SHA-256 が計画と同じ
 こと、消す物なら無いこと。計画に無い物は「控えのまま」だけを認める。
@@ -69,11 +72,16 @@ class ReflectOp:
 
 @dataclass(frozen=True, slots=True)
 class ReflectOutcome:
-    """反映の結果。`conflict` が `None` でなければ反映していない（正本は変えていない）。"""
+    """反映の結果。`conflict` か `unsupported` が `None` でなければ反映していない（正本は不変）。
+
+    `conflict` は正本が控えとも計画の後の姿とも違うこと（`VERSION_DIR_CONFLICT`）、`unsupported` は
+    作業用の写しにふつうのファイルでない物があること（上の説明の 5）。
+    """
 
     conflict: str | None
     objects: int = 0
     size: int = 0
+    unsupported: str | None = None
 
 
 def local_listing(directory: Path) -> dict[str, str]:
@@ -144,7 +152,7 @@ def reflect_version_dir(
     try:
         local = local_listing(local_dir)
     except ValueError as exc:
-        return ReflectOutcome(conflict=str(exc))
+        return ReflectOutcome(conflict=None, unsupported=str(exc))
     ops = plan_ops(local, baseline)
     if ops:
         store.put_bytes(plan_key, _plan_payload(remote_prefix, baseline, ops))

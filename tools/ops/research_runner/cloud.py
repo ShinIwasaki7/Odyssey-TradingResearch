@@ -32,8 +32,12 @@ from typing import Any, Final, Protocol
 
 from tools.cloud.compute_agent.agent import (
     BUCKET_TAG,
+    FAILURE_INCOMPLETE_RUN,
+    FAILURE_UNSUPPORTED_FILE,
     PREPARE_SECONDS,
     SHUTDOWN_MARGIN_SECONDS,
+    STATUS_FAILED,
+    STATUS_OK,
     UPLOAD_SECONDS,
 )
 from tools.cloud.compute_agent.job import JOB_ID
@@ -44,6 +48,7 @@ from tools.ops.research_runner.state import format_time, parse_time, write_json
 from tools.ops.run_experiment import CHARTS_TIMEOUT_SECONDS
 
 __all__ = [
+    "DONE_STATUS_FAILED",
     "EC2_OPERATIONS",
     "LEDGER_OPERATIONS",
     "LOST_GRACE",
@@ -51,6 +56,7 @@ __all__ = [
     "TRANSITIONS",
     "UNREACHABLE_LIMIT",
     "CloudUnavailable",
+    "DoneMarks",
     "Ec2Machines",
     "Effect",
     "GuardedClient",
@@ -70,6 +76,7 @@ __all__ = [
     "job_cost",
     "job_id_for",
     "month_of",
+    "parse_done",
     "plan_launch",
     "run_instances_request",
     "transition",
@@ -97,6 +104,14 @@ _LIVE_STATES: Final = frozenset({"pending", "running", "stopping", "stopped"})
 _DENIED_CODES: Final = frozenset({"UnauthorizedOperation", "AccessDenied", "AccessDeniedException"})
 #: 届かない・AWS の側の一時の失敗。
 _TRANSIENT_STATUS: Final = frozenset({500, 502, 503, 504})
+#: `done.json` の `status`（計算機の係の結末。D37 §5.2.1 の 16）。計算機の係（PR #324）は必ず
+#: どちらかを書く。
+DONE_STATUS_FAILED: Final = STATUS_FAILED
+_DONE_STATUSES: Final = frozenset({STATUS_OK, STATUS_FAILED})
+#: `done.json` の `failures[].kind` のうち、実行器が名前のまま問いの文に出す種類。ほかの値は
+#: `other` と書く（場所と説明は読まない。成績を含まない形に保つ）。
+_FAILURE_KINDS: Final = frozenset({FAILURE_INCOMPLETE_RUN, FAILURE_UNSUPPORTED_FILE})
+_FAILURE_OTHER: Final = "other"
 
 
 class CloudUnavailable(ToolFailure):
@@ -554,6 +569,16 @@ class JobRecord:
     exit_code: int | None = None
     timed_out: bool = False
     conflicts: list[str] = field(default_factory=list)
+    #: 計算機の係の結末（`done.json` の `status`。`ok`・`failed`）と、上げきれなかった物の種類
+    #: （`failures[].kind` の重なりなしの並び。場所と説明は持たない。D37 §5.2.1 の 16）。
+    status: str | None = None
+    failures: list[str] = field(default_factory=list)
+
+    @property
+    def failed(self) -> bool:
+        """計算機の係が失敗として終わった（`status` が `failed`。終了コードが 0 でも失敗）。"""
+        return self.status == DONE_STATUS_FAILED
+
     #: 失われた・止めた理由の短い文。
     note: str = ""
 
@@ -572,6 +597,65 @@ class JobRecord:
     @classmethod
     def from_json(cls, data: Mapping[str, Any]) -> JobRecord:
         return cls(**{item.name: data[item.name] for item in fields(cls) if item.name in data})
+
+
+@dataclass(frozen=True, slots=True)
+class DoneMarks:
+    """`done.json` のうち実行器が読む項目（D37 §5.2.1 の「実行器が読む項目」の表）。
+
+    読むのは `status`・`failures[].kind`・`exit_code`・`timed_out`・`conflicts[].kind` だけ。
+    `s3_trial_ledger`（台帳の前後の比べ。記録だけ）・`incomplete_runs`・`charts_exit_code`・
+    `reflected` などは読まない。成績は入っていない。
+    """
+
+    status: str
+    failures: tuple[str, ...]
+    exit_code: int
+    timed_out: bool
+    conflicts: tuple[str, ...]
+
+
+def parse_done(raw: bytes, job_id: str) -> DoneMarks:
+    """`done.json` の中身を読む。読めない・対応表でない・`status` が無いか知らない値なら
+    `ToolFailure`（読めない印は道具の失敗。その版の失敗と取り違えない。D37 §5.2.1）。
+
+    計算機の係（PR #324）は `status` を必ず書くので、`status` の無い古い書式は受け付けない。
+    `exit_code` が整数でなければ 1 とみなす。`failures` の種類は名前の分かる 2 つ
+    （`incomplete_run`・`unsupported_file`）のほかは `other` にまとめる（場所と説明は読まない）。
+    """
+    name = f"jobs/{job_id}/done.json"
+    try:
+        payload = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError) as exc:
+        raise ToolFailure(f"{name} を読めない: {exc}") from exc
+    if not isinstance(payload, dict):
+        raise ToolFailure(f"{name} が対応表でない")
+    status = payload.get("status")
+    if status not in _DONE_STATUSES:
+        raise ToolFailure(f"{name} の status が無いか知らない値（ok・failed のどちらでもない）")
+    code = payload.get("exit_code")
+    items = payload.get("failures")
+    failures = sorted(
+        {
+            (str(item["kind"]) if item.get("kind") in _FAILURE_KINDS else _FAILURE_OTHER)
+            for item in (items if isinstance(items, list) else [])
+            if isinstance(item, dict)
+        }
+    )
+    conflicts = sorted(
+        {
+            str(item.get("kind"))
+            for item in payload.get("conflicts") or []
+            if isinstance(item, dict) and item.get("kind")
+        }
+    )
+    return DoneMarks(
+        status=str(status),
+        failures=tuple(failures),
+        exit_code=code if isinstance(code, int) and not isinstance(code, bool) else 1,
+        timed_out=payload.get("timed_out") is True,
+        conflicts=tuple(conflicts),
+    )
 
 
 @dataclass(frozen=True, slots=True)

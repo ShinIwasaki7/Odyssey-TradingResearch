@@ -11,9 +11,11 @@
   読み戻し・束縛の記録）。取ってきた時刻を写しの根の `.workcopy.json` に残す（画面に出す。
   仮置き 53）。届かなければ写しを変えずに `StoreUnavailable`（呼び手は最後の写しで続けられる）。
 - `binding_tree`: 段 4 の台帳の確かめ（L11）に渡す、全部の版の束縛の記録だけの木（手元のカードは
-  手元から、AWS のカードは S3 から）。
+  手元から、AWS のカードは S3 から）。同じ名前の物の中身が手元と S3 で違えば、木を作らずに
+  `BindingConflict`（D37 §5.3.6 の 8）。
 - `mirror_bindings`: Mac のカードの束縛の記録の写しを S3 の `runs/experiments/` に置き続ける
-  （計算機の上の探索の開始の前の照合のため。仮置き 43）。
+  （計算機の上の探索の開始の前の照合のため。仮置き 43）。書く・消すのは自分が写した物だけ。S3 に
+  自分が写していない別の中身の物があれば、何も書かずに `BindingConflict`（D37 §5.3.6 の B）。
 
 どれも実行器の状態に依存せず、macOS の前提を入れない（計算機の係からも呼べる。D37 §11 の 1）。
 中身は写すだけで、開いて解釈しない（成績を読まない）。
@@ -25,7 +27,7 @@ import json
 import os
 import re
 import shutil
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -43,6 +45,7 @@ from tools.ops.research_runner.store import (
 
 __all__ = [
     "BINDING_RECORD",
+    "BindingConflict",
     "EXPERIMENTS_PREFIX",
     "WORKCOPY_MANIFEST",
     "SyncResult",
@@ -65,6 +68,22 @@ WORKCOPY_MANIFEST: Final = ".workcopy.json"
 BINDING_RECORD: Final = re.compile(
     r"runs/experiments/[^/]+/v[1-9][0-9]*/search(\.[1-9][0-9]*)?/ledger_execution\.json"
 )
+
+
+class BindingConflict(Exception):
+    """束縛の記録の同じ名前の物の中身が、手元と S3 で違う（`keys` は物の名前。中身は含まない）。
+
+    - `mirror_bindings`: S3 に、自分が写していない（控えに無い）別の中身の物がある（何も書いて
+      いない。実行器は全体を `BINDING_MIRROR_CONFLICT` で止める）。
+    - `binding_tree`: 手元に版のディレクトリがある版で、同じ名前の物の中身が手元と S3 で違う（木を
+      作っていない。実行器は台帳の確かめに通らないものとしてカードを `LEDGER_CHECK_FAILED` で
+      止める）。
+    """
+
+    def __init__(self, keys: Iterable[str], detail: str) -> None:
+        self.keys = tuple(sorted(keys))
+        shown = ", ".join(self.keys[:5]) + (" ほか" if len(self.keys) > 5 else "")
+        super().__init__(f"{detail}（{shown}）")
 
 
 def is_binding_record(key: str) -> bool:
@@ -103,7 +122,9 @@ def fetch_version_dir(source: VersionDir, dest: Path) -> Baseline:
     """版のディレクトリを `dest` に新しく取ってくる（`dest` は空か無いこと）。控えを返す。
 
     控えは一覧の ETag と、取ってきた中身の SHA-256（`console.log` は取ってこない）。取ってくる
-    途中で物が変わったら（一覧の後に書かれた）、次の反映の前の確かめで食い違いとして見つかる。
+    途中で物が書き換えられたら（一覧の後に書かれた）、次の反映の前の確かめで食い違いとして見つかる。
+    一覧にあった物が読む前に消えていたら、控えから落とすと反映の前の確かめで消えたことを見つけられ
+    ないので、取ってくるのをやめ、写しを消して `StoreUnavailable`（呼び手は次の 1 歩で取り直す）。
     """
     if dest.exists() and any(dest.iterdir()):
         raise ValueError(f"作業用の写しの置き場が空でない: {dest}")
@@ -114,7 +135,8 @@ def fetch_version_dir(source: VersionDir, dest: Path) -> Baseline:
             continue
         data = source.read(info.key)
         if data is None:
-            continue  # 一覧の後に消えた: 控えにも入れない（反映の前の確かめで見つかる）
+            shutil.rmtree(dest)
+            raise StoreUnavailable(f"{info.key}: 一覧の後に消えた（次の 1 歩で取り直す）")
         _write(_place(dest, info.key), data)
         objects[info.key] = (info.etag, sha256_hex(data))
     return Baseline(objects)
@@ -217,23 +239,52 @@ def binding_tree(local: LocalStore, remote: ObjectStore | None, cache: Path, des
     S3 の分 → 手元の分の順に置く。手元に版のディレクトリがある版は、S3 の分を使わず手元の分だけを
     置く（Mac のカードの正本は手元。仮置き 54。S3 に置いた写しが退避の前の古い世代のままでも、
     「最も新しい世代」の選び方（L11）を手元と同じにするため）。
+
+    ただし、手元に版のディレクトリがある版で、**同じ名前の物が手元と S3 の両方にあり中身が違えば**、
+    どちらが正しいかを機械で決めず、木を作らずに `BindingConflict`（人間の決定 2026-12-07。D37
+    §5.3.6 の 8）。中身が同じなら止めない。片方にしか無い物・片方にしか無い版はいまのまま。
     """
     if remote is None:
         return local.root
     sync_tree(remote, EXPERIMENTS_PREFIX, cache, select=is_binding_record)
-    if dest.exists():
-        shutil.rmtree(dest)
-    dest.mkdir(parents=True)
-    for path in sorted((cache / EXPERIMENTS_PREFIX).rglob("ledger_execution.json")):
-        key = path.relative_to(cache).as_posix()
-        if not is_binding_record(key) or os.path.lexists(local.root / _version_of(key)):
-            continue
-        _write(_place(dest, key), path.read_bytes())
+    local_records: dict[str, bytes] = {}
     for key in local_binding_keys(local):
         data = local.read(key)
         if data is not None:
-            _write(_place(dest, key), data)
+            local_records[key] = data
+    remote_records: dict[str, bytes] = {}
+    differ: list[str] = []
+    for path in sorted((cache / EXPERIMENTS_PREFIX).rglob("ledger_execution.json")):
+        key = path.relative_to(cache).as_posix()
+        if not is_binding_record(key):
+            continue
+        data = path.read_bytes()
+        if os.path.lexists(local.root / _version_of(key)):
+            if key in local_records and local_records[key] != data:
+                differ.append(key)
+            continue
+        remote_records[key] = data
+    if differ:
+        raise BindingConflict(differ, "束縛の記録の中身が手元と S3 で違う")
+    if dest.exists():
+        shutil.rmtree(dest)
+    dest.mkdir(parents=True)
+    for key, data in sorted(remote_records.items()):
+        _write(_place(dest, key), data)
+    for key, data in sorted(local_records.items()):
+        _write(_place(dest, key), data)
     return dest
+
+
+def _remote_sha256(remote: ObjectStore, key: str) -> str | None:
+    """S3 の物の中身の SHA-256（付記、無ければ中身を読んで数える。無ければ `None`）。"""
+    info = remote.info(key)
+    if info is None:
+        return None
+    if info.sha256 is not None:
+        return info.sha256
+    data = remote.read(key)
+    return None if data is None else sha256_hex(data)
 
 
 def mirror_bindings(local: LocalStore, remote: ObjectStore, manifest: Path) -> tuple[int, int]:
@@ -242,6 +293,10 @@ def mirror_bindings(local: LocalStore, remote: ObjectStore, manifest: Path) -> t
     `manifest` は前に写した物（名前 → SHA-256）の控え（実行器の状態の置き場。リポジトリの外の
     `runs/runner/state/cloud/` の中）。中身が変わった物・S3 に無い物を書き、手元から無くなった物
     （退避で `search/` が `search.<n>/` へ移ったときなど）は、前に自分が写した物だけを S3 から消す。
+
+    書く側も「自分が写した物だけ」（人間の決定 2026-12-07。D37 §5.3.6 の B）: S3 に同じ名前の物が
+    あって控えに無いときは、中身（付記の SHA-256、無ければ中身を読んで数える）を手元と比べる。同じ
+    なら書かずに控えに入れる。違えば、どの物も書かず・消さず・控えも変えずに `BindingConflict`。
     """
     try:
         known = json.loads(manifest.read_text(encoding="utf-8"))
@@ -257,11 +312,22 @@ def mirror_bindings(local: LocalStore, remote: ObjectStore, manifest: Path) -> t
     remote_keys = {
         info.key for info in remote.list(EXPERIMENTS_PREFIX) if is_binding_record(info.key)
     }
+    adopted: set[str] = set()
+    foreign: list[str] = []
+    for key, data in sorted(current.items()):
+        if key not in remote_keys or key in known:
+            continue
+        if _remote_sha256(remote, key) == sha256_hex(data):
+            adopted.add(key)  # 同じ中身: 書かずに自分の写しとして控える
+        else:
+            foreign.append(key)
+    if foreign:
+        raise BindingConflict(foreign, "S3 に、自分が写していない別の中身の束縛の記録がある")
     written = removed = 0
     mirrored: dict[str, str] = {}
     for key, data in sorted(current.items()):
         digest = sha256_hex(data)
-        if key not in remote_keys or known.get(key) != digest:
+        if key not in adopted and (key not in remote_keys or known.get(key) != digest):
             remote.write(key, data)
             written += 1
         mirrored[key] = digest

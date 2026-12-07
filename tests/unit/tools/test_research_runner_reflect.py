@@ -13,6 +13,7 @@ import pytest
 from tests.fixtures.research_store import MemoryS3, memory_store
 from tools.ops.research_runner.reflect import (
     COMPLETION_NAMES,
+    Baseline,
     PlanProgress,
     ReflectPlan,
     Step,
@@ -98,6 +99,55 @@ def test_the_plan_writes_marks_last_and_never_reflects_the_console_log(tmp_path:
     marks = [step.key.rsplit("/", 1)[-1] for step in plan.steps[-3:]]
     assert marks == [name for name in COMPLETION_NAMES if name in marks]
     assert ReflectPlan.from_bytes(plan.to_bytes()) == plan
+
+
+def _retired_search(tmp_path: Path, target: VersionDir) -> tuple[Path, ReflectPlan]:
+    """走らせ直しの退避で `search/` を `search.1/` へ移し、新しい束縛の記録を作る前に終わった姿。"""
+    for name, data in {
+        "search/ledger_execution.json": b"old binding",
+        "search/units.parquet": b"old units",
+        "search/exit_code.txt": b"0\n",
+    }.items():
+        target.write(name, data)
+    working = tmp_path / "work"
+    baseline = fetch_version_dir(target, working)
+    (working / "search").rename(working / "search.1")
+    return working, plan_from_working_copy(PREFIX, baseline, working)
+
+
+def test_a_retired_mark_is_deleted_only_after_its_new_name_is_written(tmp_path: Path) -> None:
+    target = _seed(LocalStore(tmp_path / "store"))
+    _, plan = _retired_search(tmp_path, target)
+    order = [(step.op, step.key) for step in plan.steps]
+    for name in ("ledger_execution.json", "exit_code.txt"):
+        assert order.index(("put", f"search.1/{name}")) < order.index(("delete", f"search/{name}"))
+    assert order[-2:] == [
+        ("delete", "search/exit_code.txt"),
+        ("delete", "search/ledger_execution.json"),
+    ]
+
+
+@IMPLEMENTATIONS
+def test_a_reflection_cut_before_the_retired_mark_is_written_keeps_the_original(
+    make: Maker, tmp_path: Path
+) -> None:
+    store, _ = make(tmp_path)
+    target = _seed(store)
+    working, plan = _retired_search(tmp_path, target)
+
+    def cut(key: str) -> bytes:
+        if key == "search.1/ledger_execution.json":
+            raise RuntimeError("計算機が消えた")
+        return (working / key).read_bytes()
+
+    with pytest.raises(RuntimeError, match="計算機が消えた"):
+        apply_plan(target, plan, cut)
+    assert target.read("search/ledger_execution.json") == b"old binding"
+    assert plan_progress(target, plan) is PlanProgress.PARTIAL
+    apply_plan(target, plan, _source(working))
+    assert target.read("search.1/ledger_execution.json") == b"old binding"
+    assert target.read("search/ledger_execution.json") is None
+    assert plan_progress(target, plan) is PlanProgress.COMPLETE
 
 
 def test_a_plan_with_an_unknown_operation_is_refused() -> None:
@@ -292,3 +342,18 @@ def test_reflect_moves_onto_a_foreign_object_is_a_conflict(make: Maker, tmp_path
     target.write("runner_attempts/1/launch.json", b"someone else")
     with pytest.raises(VersionDirConflict):
         apply_plan(target, plan, lambda key: b"")
+
+
+def test_the_baseline_does_not_follow_later_changes_of_the_given_mapping() -> None:
+    """控えは作るときに複製して読み取り専用にする（計画の後に呼び手の辞書が変わっても、比べる基準が
+    変わらない。Codex の取り込み後 3 巡目の指摘）。"""
+    given: dict[str, tuple[str, str | None]] = {"a.txt": ('"e1"', "1" * 64)}
+    baseline = Baseline(given)
+    plan = ReflectPlan(PREFIX, baseline, ())
+    given["a.txt"] = ('"e2"', "2" * 64)
+    given["b.txt"] = ('"e3"', None)
+    assert plan.baseline.etag("a.txt") == '"e1"'
+    assert plan.baseline.etag("b.txt") is None
+    with pytest.raises(TypeError):
+        baseline.objects["c.txt"] = ('"e4"', None)  # type: ignore[index]
+    assert Baseline.from_json(baseline.to_json()) == baseline
