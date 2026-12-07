@@ -15,6 +15,11 @@
   状態のファイルと全体の状態のファイルには項目を足さない。
 - **状態×出来事表**（D37 §5.8。必須表）: `TRANSITIONS`。表の「—」の組は `Effect.INVALID`
   （道具の失敗として記録し、状態は変えない）。
+- **取り残しの確かめ**（D37 §5.6・§7、仮置き 28。実装 PR 7）: `find_strays` が目印の計算機の一覧と
+  仕事の記録を突き合わせる（記録にあり終わった・捨てた仕事の計算機は消す、記録に無いものは知らせ
+  だけ）。
+- **月の費用の数え**（仮置き 29）: `month_spend`。月の上限の判定（`plan_launch`）と週の要約の
+  月の費用の行（実装 PR 7）が同じ数えを使う。
 
 成績を読まない（読むのは終了コード・時間の上限で消したか・食い違いの種類・印の有無だけ）。
 macOS の前提を入れない（D37 §11 の 1）。
@@ -70,12 +75,16 @@ __all__ = [
     "LedgerSource",
     "Machine",
     "Machines",
+    "MonthSpend",
     "S3LedgerSource",
+    "Strays",
     "Transition",
     "UnreachableClock",
+    "find_strays",
     "job_cost",
     "job_id_for",
     "month_of",
+    "month_spend",
     "parse_done",
     "plan_launch",
     "run_instances_request",
@@ -153,6 +162,8 @@ class GuardedClient:
 class Machine:
     instance_id: str
     state: str
+    #: 目印の仕事の識別子（タグ `OdysseyJobId`。無ければ `None`。取り残しの確かめが使う）。
+    job_id: str | None = None
 
     @property
     def alive(self) -> bool:
@@ -188,6 +199,11 @@ class Machines(Protocol):
 
     def terminate(self, instance_ids: Iterable[str]) -> None:
         """消す（目印の計算機だけ。権限が目印で限る）。届かなければ `CloudUnavailable`。"""
+        ...
+
+    def tagged(self) -> tuple[Machine, ...]:
+        """目印（`Project`）のある、終わっていない計算機すべて（仕事の識別子のタグつき。取り残しの
+        確かめ。D37 の仮置き 28）。届かなければ `CloudUnavailable`。"""
         ...
 
 
@@ -288,17 +304,28 @@ class Ec2Machines:
         return str(instances[0]["InstanceId"])
 
     def find(self, job_id: str) -> tuple[Machine, ...]:
+        return self._describe(
+            [
+                {"Name": f"tag:{PROJECT_TAG[0]}", "Values": [PROJECT_TAG[1]]},
+                {"Name": "tag:OdysseyJobId", "Values": [job_id]},
+            ]
+        )
+
+    def tagged(self) -> tuple[Machine, ...]:
+        return self._describe(
+            [
+                {"Name": f"tag:{PROJECT_TAG[0]}", "Values": [PROJECT_TAG[1]]},
+                {"Name": "instance-state-name", "Values": sorted(_LIVE_STATES)},
+            ]
+        )
+
+    def _describe(self, filters: list[dict[str, Any]]) -> tuple[Machine, ...]:
         from botocore.exceptions import BotoCoreError, ClientError
 
         found: list[Machine] = []
         token: str | None = None
         while True:
-            request: dict[str, Any] = {
-                "Filters": [
-                    {"Name": f"tag:{PROJECT_TAG[0]}", "Values": [PROJECT_TAG[1]]},
-                    {"Name": "tag:OdysseyJobId", "Values": [job_id]},
-                ]
-            }
+            request: dict[str, Any] = {"Filters": filters}
             if token is not None:
                 request["NextToken"] = token
             try:
@@ -307,10 +334,15 @@ class Ec2Machines:
                 raise CloudUnavailable(f"describe_instances: {_code(exc)[0]}") from exc
             for reservation in response.get("Reservations", []) or []:
                 for instance in reservation.get("Instances", []) or []:
+                    tags = {
+                        str(tag.get("Key")): str(tag.get("Value"))
+                        for tag in instance.get("Tags", []) or []
+                    }
                     found.append(
                         Machine(
                             instance_id=str(instance["InstanceId"]),
                             state=str((instance.get("State") or {}).get("Name", "")),
+                            job_id=tags.get("OdysseyJobId"),
                         )
                     )
             token = response.get("NextToken")
@@ -721,6 +753,69 @@ def job_cost(record: JobRecord, now: datetime, prices: Prices) -> tuple[float, f
 
 
 @dataclass(frozen=True, slots=True)
+class MonthSpend:
+    """1 か月の費用の数え（ドル。仮置き 29）。合計は `total`（起こす仕事の見込みは含まない）。"""
+
+    month: str
+    #: 終わった仕事と走っている仕事のいままでの分。
+    used: float
+    #: 走っている仕事の、枠の終わりまでの残りの予約。
+    reserved: float
+    #: 研究の置き場の保管などの月の見込み（設定の `storage_month`）。
+    storage: float
+
+    @property
+    def total(self) -> float:
+        return self.used + self.reserved + self.storage
+
+
+def month_spend(
+    records: Iterable[JobRecord], *, month: str, now: datetime, prices: Prices
+) -> MonthSpend:
+    """その月（UTC。起こした月に数える）の費用の数え（D37 §4.6 の 3、仮置き 29。月の上限の判定と
+    週の要約の月の費用の行が同じ数えを使う）。"""
+    used = reserved = 0.0
+    for record in records:
+        if record.launched_at is None or month_of(parse_time(record.launched_at)) != month:
+            continue
+        spent, left = job_cost(record, now, prices)
+        used += spent
+        reserved += left
+    return MonthSpend(month=month, used=used, reserved=reserved, storage=prices.storage_month)
+
+
+#: 取り残しの確かめで、記録にあれば消す仕事の状態（終わった・捨てた。D37 の仮置き 28）。
+_FINISHED_JOB_STATES: Final = frozenset({JobState.J3.name, JobState.J4.name, JobState.J5.name})
+
+
+@dataclass(frozen=True, slots=True)
+class Strays:
+    """取り残しの確かめの結果（D37 §5.6・§7、仮置き 28）。"""
+
+    #: 実行器の記録にあり、仕事が終わったか捨てた（J3〜J5）のに、まだ終わっていない計算機。消す。
+    finished: tuple[Machine, ...] = ()
+    #: 実行器の記録に無い目印の計算機（仕事の識別子のタグが無い・記録に無い）。消さずに知らせる。
+    unknown: tuple[Machine, ...] = ()
+
+
+def find_strays(machines: Iterable[Machine], records: Iterable[JobRecord]) -> Strays:
+    """目印の計算機の一覧と仕事の記録を突き合わせる。記録にあって起こす前〜走っている（J0〜J2）の
+    計算機は、いまの拾い方（`_cloud_observe`・e3）に任せて何もしない。"""
+    states = {record.job_id: record.state for record in records}
+    finished: list[Machine] = []
+    unknown: list[Machine] = []
+    for machine in machines:
+        if not machine.live:
+            continue
+        state = states.get(machine.job_id) if machine.job_id is not None else None
+        if state is None:
+            unknown.append(machine)
+        elif state in _FINISHED_JOB_STATES:
+            finished.append(machine)
+    return Strays(finished=tuple(finished), unknown=tuple(unknown))
+
+
+@dataclass(frozen=True, slots=True)
 class LaunchPlan:
     allowed: bool
     #: 断る理由（`machines`・`reviews`・`budget`）。
@@ -745,13 +840,7 @@ def plan_launch(
         return LaunchPlan(False, "machines")
     if kind == "review" and sum(1 for r in active if r.kind == "review") >= settings.max_reviews:
         return LaunchPlan(False, "reviews")
-    month = month_of(now)
-    total = settings.prices.storage_month
-    for record in items:
-        if record.launched_at is None or month_of(parse_time(record.launched_at)) != month:
-            continue
-        used, reserved = job_cost(record, now, settings.prices)
-        total += used + reserved
+    total = month_spend(items, month=month_of(now), now=now, prices=settings.prices).total
     total += window_seconds(time_limit_seconds) / 3600 * _hourly(settings.prices, disk_gib)
     if total > settings.monthly_budget_usd:
         return LaunchPlan(False, "budget", total)

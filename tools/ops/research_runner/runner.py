@@ -99,12 +99,24 @@ from tools.ops.research_runner.cloud import (
     LedgerSource,
     Machines,
     UnreachableClock,
+    find_strays,
     job_id_for,
     month_of,
+    month_spend,
     parse_done,
     plan_launch,
     transition,
     window_seconds,
+)
+from tools.ops.research_runner.cloud_tidy import (
+    INDEX_DIR,
+    StrayLog,
+    deletion_order,
+    index_dirs,
+    is_trial_units_record,
+    listing_line,
+    repro_runs_prefix,
+    run_prefix,
 )
 from tools.ops.research_runner.commands import unlisted_command
 from tools.ops.research_runner.compute import (
@@ -215,6 +227,7 @@ from tools.ops.research_runner.state import (
 )
 from tools.ops.research_runner.store import (
     LocalStore,
+    ObjectInfo,
     ObjectStore,
     StoreUnavailable,
     VersionDir,
@@ -228,6 +241,7 @@ from tools.ops.research_runner.texts import (
     NOTICE_TITLE,
     PR_KIND_NAMES,
     STOP_LABEL,
+    STRAY_TITLE,
     WEEKLY_LABEL,
     WEEKLY_TITLE,
     PullText,
@@ -245,6 +259,8 @@ from tools.ops.research_runner.texts import (
     report_pull,
     stall_lines,
     stall_question,
+    stray_body,
+    stray_line,
     weekly_body,
 )
 from tools.ops.research_runner.workcopy import (
@@ -433,6 +449,10 @@ class _Context:
     cloud_failed: set[str] = field(default_factory=set)
     #: この 1 歩で S3・EC2 に届いた（読み書き・起こす・状態を読むのどれかが成功した）。
     cloud_ok: bool = False
+    #: 研究の置き場（S3）の版のディレクトリ → run の識別子（読めなければ `None`）。1 歩の中で 1 回
+    #: だけ作る。作れなかった（S3 に届かない）なら `s3_index_failed`（D37 の実装 PR 7）。
+    s3_run_index: dict[tuple[str, int], tuple[str, ...] | None] | None = None
+    s3_index_failed: bool = False
 
 
 class Runner:
@@ -503,6 +523,7 @@ class Runner:
             self._merge_checks,
             self._tidy,
             self._schedule,
+            self._cloud_strays,
             self._intake,
             self._ideator,
             self._weekly,
@@ -533,6 +554,9 @@ class Runner:
             found.add(ctx.state.weekly_issue)
         if ctx.state.notice_issue is not None:
             found.add(ctx.state.notice_issue)
+        stray = StrayLog(self.paths.cloud_dir).issue
+        if stray is not None:
+            found.add(stray)
         return found
 
     def _close_orphan_issues(self, ctx: _Context) -> None:
@@ -5126,6 +5150,70 @@ class Runner:
             self.jobs.save(record)
         return True
 
+    # --- 取り残しの計算機の確かめ（D37 §5.6・§7、仮置き 28。D37 の実装 PR 7） -------------------
+
+    def _cloud_strays(self, ctx: _Context) -> None:
+        """1 歩ごとに、目印の計算機の一覧と外の仕事の記録を突き合わせる（AWS の口があるときだけ）。
+
+        記録にあり、仕事が終わったか捨てた（J3〜J5）のにまだ終わっていない計算機は消す。記録に
+        無い目印の計算機は消さず、答えを求めない知らせの issue に 1 回だけ書く（止まらない）。
+        記録にあって起こす前〜走っている（J0〜J2）計算機は、いまの拾い方に任せる。届かなければ
+        知らせだけ残して次の 1 歩でやり直す（カードの段ではないので 6 時間の時計を進めない）。
+        """
+        cloud = self.ports.cloud
+        if cloud is None:
+            return
+        try:
+            machines = cloud.machines.tagged()
+        except CloudUnavailable as exc:
+            ctx.notes.append(f"取り残しの計算機を確かめられない（次の 1 歩でやり直す）: {exc}")
+            return
+        strays = find_strays(machines, self.jobs.all())
+        if strays.finished:
+            ids = [machine.instance_id for machine in strays.finished]
+            try:
+                cloud.machines.terminate(ids)
+            except CloudUnavailable as exc:
+                ctx.notes.append(f"取り残しの計算機を消せない（次の 1 歩でやり直す）: {exc}")
+            else:
+                self.events.add(ctx.now, "cloud_stray_terminated", machines=ids)
+                ctx.notes.append(f"終わった仕事の計算機が残っていたので消した: {', '.join(ids)}")
+        log = StrayLog(self.paths.cloud_dir)
+        known = log.notified
+        live = {machine.instance_id for machine in machines if machine.live}
+        new = [machine for machine in strays.unknown if machine.instance_id not in known]
+        if not new:
+            if known - live:
+                log.save(issue=log.issue, notified=known & live)  # 消えた計算機は控えから外す
+            return
+        lines = [
+            stray_line(
+                instance=machine.instance_id,
+                state=machine.state,
+                job=machine.job_id,
+                at=format_time(ctx.now),
+            )
+            for machine in new
+        ]
+        issue = log.issue
+        if issue is not None and issue in self.ports.github.open_issues(STRAY_TITLE):
+            self.ports.github.comment(issue, "\n".join(lines))
+        else:
+            issue = self._create_issue(
+                title=STRAY_TITLE, body=stray_body(lines), label=NOTICE_LABEL
+            )
+        log.save(
+            issue=issue,
+            notified=(known & live) | {machine.instance_id for machine in new},
+        )
+        self.events.add(
+            ctx.now, "cloud_stray_noticed", machines=[machine.instance_id for machine in new]
+        )
+        ctx.notes.append(
+            f"実行器の記録に無い AWS の計算機を知らせた（消さない）: {len(new)} 台"
+            f"（issue #{issue}）"
+        )
+
     # --- 試行台帳の S3 の正本を git に写す（D37 §5.4.3、仮置き 20・21・50） ----------------------
 
     @property
@@ -5214,8 +5302,12 @@ class Runner:
         if not _EXPERIMENT_NAME.fullmatch(card.experiment or "") or card.version < 1:
             return []
         if self._aws(card):
-            # AWS のカードの run の詳細は研究の置き場（S3）にあり、手元の片付けの対象ではない。
-            # D32 の規則を S3 に当てるのは D37 の実装 PR 7（それまで片付けたと記録しない）。
+            # AWS のカードの run の詳細は研究の置き場（S3）にある。経路 (1) だけを同じ条件で S3 に
+            # 当てる（D37 の仮置き 33。実装 PR 7）。経路 (2) は Mac の空きのための削除なので当てない
+            # （S3 を消しても Mac の空きは増えない。D37 §4.3「Mac の空きの確かめは Mac で走らせる
+            # 仕事にだけ」）。
+            if not low_disk and self._finished_not_candidate(card):
+                return list(range(1, card.version + 1))
             return []
         if self._finished_not_candidate(card):
             return list(range(1, card.version + 1))
@@ -5417,14 +5509,17 @@ class Runner:
                 and card.phase != CardPhase.C14.name
                 and _EXPERIMENT_NAME.fullmatch(card.experiment or "")
                 and not place_done(card.checks, place)
-                and not self._aws(card)  # S3 の片付けは D37 の実装 PR 7
             ):
-                self._clear_place(ctx, card, place, listing, released=set(), allowed=True)
-        allowance = 1  # 経路 (1) は 1 歩に 1 つの置き場まで（仮置き 18）
+                if self._aws(card):
+                    # AWS のカードの再現の出力は研究の置き場（S3）にある（D37 の仮置き 33）。
+                    self._clear_s3_guarded(ctx, card, place, listing, released=set(), allowed=True)
+                else:
+                    self._clear_place(ctx, card, place, listing, released=set(), allowed=True)
+        allowance = 1  # 経路 (1) は 1 歩に 1 つの置き場まで（仮置き 18。手元と S3 で共にする）
         released: set[tuple[str, int]] | None = None
         for card in self._ordered(ctx):
-            if not self._finished_not_candidate(card) or self._aws(card):
-                continue  # AWS のカードの S3 の片付けは D37 の実装 PR 7
+            if not self._finished_not_candidate(card):
+                continue
             if not _EXPERIMENT_NAME.fullmatch(card.experiment or ""):
                 ctx.notes.append(
                     f"{card.card_id}: 実験名が置き場の名前でないので自動の削除をしない"
@@ -5435,9 +5530,16 @@ class Runner:
                     continue
                 if released is None:
                     released = self._released(ctx, low_disk=False)
-                result = self._clear_place(
-                    ctx, card, place, listing, released=released, allowed=allowance > 0
-                )
+                if self._aws(card):
+                    result = self._clear_s3_guarded(
+                        ctx, card, place, listing, released=released, allowed=allowance > 0
+                    )
+                    if result is None:
+                        break  # 研究の置き場に届かない: このカードは次の 1 歩で続ける
+                else:
+                    result = self._clear_place(
+                        ctx, card, place, listing, released=released, allowed=allowance > 0
+                    )
                 if result == "work":
                     allowance -= 1
 
@@ -5463,6 +5565,207 @@ class Runner:
                     self._clear_place(ctx, card, place, listing, released=released, allowed=True)
                     if self._free_disk() >= need:
                         return
+
+    # --- 研究の置き場（S3）の片づけ（D37 §4.3・§5.3.4、仮置き 33。D37 の実装 PR 7） -------------
+    #
+    # AWS のカードの run の詳細と再現の出力は研究の置き場（S3）にある。D32 の経路 (1)（候補でない
+    # 終わりのカードの全版）と経路 (3)（再現の一致の直後の `runs/`）を、手元と同じ条件・同じ記録
+    # （`checks.deleted_places`・`kept_places`）・同じ 1 歩の枠で S3 に当てる（規則を 2 つに
+    # しない）。
+    # 経路 (2) は Mac の空きのための削除なので当てない（`_cleanable`）。版のディレクトリ・封印の場所
+    # `sealed/`・台帳の置き場・`data/`・`jobs/` には触れない（消す接頭辞は `runs/<run_id>/` と
+    # `runs/reproductions/<実験>/v<版>/runs/` だけ）。
+
+    def _clear_s3_guarded(
+        self,
+        ctx: _Context,
+        card: CardState,
+        place: str,
+        listing: Path,
+        *,
+        released: set[tuple[str, int]],
+        allowed: bool,
+    ) -> str | None:
+        """`_clear_s3_place` を呼び、研究の置き場に届かない・道具の失敗なら知らせだけ残して `None`
+        （片づけはカードの段ではないので止めない。次の 1 歩でやり直す）。"""
+        try:
+            return self._clear_s3_place(
+                ctx, card, place, listing, released=released, allowed=allowed
+            )
+        except ToolFailure as exc:
+            ctx.notes.append(
+                f"{card.card_id}: 研究の置き場の {place} を片づけられない（次の 1 歩でやり直す）: "
+                f"{exc}"
+            )
+            return None
+
+    def _cloud_running(self) -> bool:
+        """計算機が起きているかもしれない外の仕事があるか（J1・J2 と、起こす呼び出しの途中の J0）。
+
+        走っている探索の計算機は、上げ込みのときに研究の置き場の既にある run の詳細を見て「同じ
+        中身があれば写さない」（D37 §5.2 の手順 7 の (b)）ので、その間に消すと版の run の詳細を
+        失いうる（D32 の決定 20 と同じ理由。実装 PR 7 の仮置き）。"""
+        return any(
+            record.state in {JobState.J1.name, JobState.J2.name}
+            or (record.state == JobState.J0.name and record.note == _LAUNCHING)
+            for record in self.jobs.all()
+        )
+
+    def _s3_run_index(self, ctx: _Context) -> dict[tuple[str, int], tuple[str, ...] | None] | None:
+        """研究の置き場の全部の版のディレクトリ（と AWS のカードの版）の run の識別子（読めない版は
+        `None`）。探索の記録の表だけを作業用の写しに取ってきて、手元と同じ口で読む。S3 に届かな
+        ければ `None`（1 歩の中で 1 回だけ作る）。"""
+        if ctx.s3_run_index is not None or ctx.s3_index_failed:
+            return ctx.s3_run_index
+        cache = self._workcopy_root() / INDEX_DIR
+        try:
+            sync_tree(
+                self._remote(),
+                EXPERIMENTS_PREFIX,
+                cache,
+                select=is_trial_units_record,
+                now=self.ports.clock.now,
+            )
+        except StoreUnavailable as exc:
+            ctx.s3_index_failed = True
+            ctx.notes.append(f"研究の置き場の探索の記録を読めない（次の 1 歩でやり直す）: {exc}")
+            return None
+        dirs = index_dirs(cache)
+        for card in ctx.cards.values():
+            if self._aws(card) and _EXPERIMENT_NAME.fullmatch(card.experiment or ""):
+                for version in range(1, card.version + 1):
+                    dirs.setdefault(
+                        (card.experiment, version),
+                        cache / version_prefix(card.experiment, version),
+                    )
+        index: dict[tuple[str, int], tuple[str, ...] | None] = {}
+        for key, path in dirs.items():
+            try:
+                index[key] = tuple(
+                    item for item in self.ports.evaluation.run_ids(path) if is_run_id(item)
+                )
+            except RunIdsUnreadable:
+                index[key] = None
+        ctx.s3_run_index = index
+        return index
+
+    def _s3_protected_ids(self, ctx: _Context, released: set[tuple[str, int]]) -> set[str] | None:
+        """残す版（`released` でない版。研究の置き場と手元の両方）が使う run の識別子（D32 の
+        仮置き 21・§3.14 の 1）。どれか 1 つでも読めなければ `None`（共有を確かめられないので
+        消さない）。"""
+        local = self._protected_ids(ctx, released)
+        index = self._s3_run_index(ctx)
+        if local is None or index is None:
+            return None
+        protected = set(local)
+        for key, ids in index.items():
+            if key in released:
+                continue
+            if ids is None:
+                return None
+            protected |= set(ids)
+        return protected
+
+    def _clear_s3_place(
+        self,
+        ctx: _Context,
+        card: CardState,
+        place: str,
+        listing: Path,
+        *,
+        released: set[tuple[str, int]],
+        allowed: bool,
+    ) -> str:
+        """研究の置き場（S3）の 1 つの置き場を片づける（D32 §3.11 の手順 1〜3 を S3 に当てたもの。
+        D37 の仮置き 33）。返す値は `_clear_place` と同じ（`"work"`・`"free"`・`"wait"`）。
+
+        手順 1: 消す物の一覧（物の名前・大きさ・ETag）を `runs/runner/deleted/<時刻>.jsonl` に書き
+        足して fsync。手順 2: 完成の印（`manifest.json`・`evaluation.json`）から消す。手順 3:
+        置き場をカードの記録に足し、その場で保存する。途中で止まったら、次の 1 歩が残りの物を
+        一覧からやり直す（消えた物は一覧に出ない）。
+        """
+        parsed = parse_place(place)
+        if parsed is None or not _EXPERIMENT_NAME.fullmatch(card.experiment or ""):
+            return "wait"
+        kind, version = parsed
+        remote = self._remote()
+        objects: list[ObjectInfo] = []
+        if kind == PLACE_REPRO:
+            # 照合の報告 `reproduction.json` と基点のほかのものは消さない（D32 の仮置き 22）。
+            objects = list(remote.list(repro_runs_prefix(card.experiment, version)))
+        else:
+            index = self._s3_run_index(ctx)
+            if index is None:
+                return "wait"
+            ids = index.get((card.experiment, version), ())
+            if ids is None:
+                # run の識別子を読めない: 「無い」と分けて、守りで残す（D32 の仮置き 20）。
+                mark_kept(
+                    card.checks,
+                    place,
+                    KEPT_UNREADABLE,
+                    [f"s3:{version_prefix(card.experiment, version)}"],
+                )
+                self.store.save_card(card)
+                return "free"
+            found = {item: remote.list(run_prefix(item)) for item in ids}
+            present = [item for item in ids if found[item]]
+            if present and self._cloud_running():
+                ctx.notes.append(
+                    f"{card.card_id}: AWS の計算機が走っている間は研究の置き場の {place} の run の"
+                    "詳細を消さない（終わった後の 1 歩で続ける）"
+                )
+                return "wait"
+            if present:
+                protected = self._s3_protected_ids(ctx, released)
+                if protected is None:
+                    ctx.notes.append(
+                        f"{card.card_id}: 残す版の探索の記録を読めないので、研究の置き場の"
+                        f" {place} の run の詳細の共有を確かめられない（消さずに待つ）"
+                    )
+                    return "wait"
+                objects = [
+                    info for item in present if item not in protected for info in found[item]
+                ]
+        if objects and not allowed:
+            return "wait"
+        ordered = deletion_order(objects)
+        if ordered:
+            # 手順 1: 消す前に一覧を書き足して fsync（消した後に止まっても一覧を失わない）。
+            try:
+                listing.parent.mkdir(parents=True, exist_ok=True)
+                with listing.open("a", encoding="utf-8") as handle:
+                    for info in ordered:
+                        handle.write(_json_line(listing_line(info)))
+                    handle.flush()
+                    os.fsync(handle.fileno())
+            except OSError as exc:
+                raise ToolFailure(
+                    f"{card.card_id} {place} の消す一覧を書けない: {type(exc).__name__}"
+                ) from exc
+            # 手順 2: 完成の印から消す（届かなければ `StoreUnavailable`。次の 1 歩で残りを続ける）。
+            # 途中で届かなくなっても、それまでに消せた物の数と大きさは出来事に残す（やり直しの
+            # 歩では消えた物は一覧に出ないので、ここで残さないと週の要約の数えから漏れる）。
+            removed: list[ObjectInfo] = []
+            try:
+                for info in ordered:
+                    remote.delete(info.key)
+                    removed.append(info)
+            finally:
+                if removed:
+                    self.events.add(
+                        ctx.now,
+                        "s3_deleted",
+                        files=len(removed),
+                        bytes=sum(info.size for info in removed),
+                        card=card.card_id,
+                        place=place,
+                        complete=len(removed) == len(ordered),
+                    )
+        # 手順 3: 置き場をカードの記録に足し、その場で保存する。
+        mark_deleted(card.checks, place)
+        self.store.save_card(card)
+        return "work" if ordered else "free"
 
     def _cannot_enter_review(self, card: CardState) -> bool:
         """最後の版が審査の入口を通りえないか（D25 §4.5 の 2「台帳の結末の行の判定が『満たす』で
@@ -6102,6 +6405,7 @@ class Runner:
         stops: dict[str, int] = {}
         hours = 0.0
         deleted_files = deleted_bytes = 0
+        s3_files = s3_bytes = 0
         written = discarded = 0
         taken = {"human": 0, "ai": 0}
         for item in self.events.between(start, end):
@@ -6114,6 +6418,9 @@ class Runner:
             elif kind == "deleted":
                 deleted_files += int(item.get("files", 0))
                 deleted_bytes += int(item.get("bytes", 0))
+            elif kind == "s3_deleted":
+                s3_files += int(item.get("files", 0))
+                s3_bytes += int(item.get("bytes", 0))
             elif kind == "cards_written":
                 written += int(item.get("count", 0))
             elif kind == "cards_discarded":
@@ -6127,6 +6434,24 @@ class Runner:
         needs = sum(
             1 for card in ctx.cards.values() if card.find_reason("REVIEW_NEEDS_DECLARATION")
         )
+        cloud: dict[str, Any] = {}
+        if self.ports.cloud is not None:
+            # 月の費用の 1 行（D37 §12 の順 7）: 要約する週の終わりの月（UTC。起こした月に数える）
+            # を、月の上限の判定と同じ数え（`month_spend`）で書く。
+            settings = self.ports.cloud.settings
+            spend = month_spend(
+                self.jobs.all(),
+                month=month_of(end - timedelta(seconds=1)),
+                now=ctx.now,
+                prices=settings.prices,
+            )
+            cloud = {
+                "cloud_month": spend.month,
+                "cloud_used_usd": spend.used,
+                "cloud_reserved_usd": spend.reserved,
+                "cloud_storage_usd": spend.storage,
+                "cloud_budget_usd": settings.monthly_budget_usd,
+            }
         return WeeklyCounts(
             taken_human=taken.get("human", 0),
             taken_ai=taken.get("ai", 0),
@@ -6157,6 +6482,9 @@ class Runner:
             needs_declaration=needs,
             merges_bypassed=tally.get("merge_bypassed", 0),
             merges_unverified=tally.get("merge_unverified", 0),
+            s3_deleted_files=s3_files,
+            s3_deleted_gb=s3_bytes / 1000**3,
+            **cloud,
         )
 
 

@@ -96,6 +96,17 @@ class FakeMachines:
             raise CloudUnavailable("偽物: 届かない")
         return tuple(self.by_job.get(job_id, []))
 
+    def tagged(self) -> tuple[Machine, ...]:
+        """目印の計算機すべて（終わっていないもの。取り残しの確かめ。実装 PR 7）。"""
+        if self.unreachable:
+            raise CloudUnavailable("偽物: 届かない")
+        return tuple(
+            replace(machine, job_id=job)
+            for job, machines in self.by_job.items()
+            for machine in machines
+            if machine.live
+        )
+
     def terminate(self, instance_ids: Iterable[str]) -> None:
         if self.unreachable:
             raise CloudUnavailable("偽物: 届かない")
