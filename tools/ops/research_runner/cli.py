@@ -56,6 +56,7 @@ from tools.ops.research_runner.compute import (
     compute_from_view,
     load_compute,
 )
+from tools.ops.research_runner.final_copy import S3Downloader, final_reader
 from tools.ops.research_runner.gate import LocalGate
 from tools.ops.research_runner.runner import CloudPorts, Paths, Ports, Runner
 from tools.ops.research_runner.runs import WrapperProcess
@@ -103,8 +104,9 @@ def cloud_ports(
         return None, None
     places = PlaceStore(paths.cloud_dir)
     profile = aws.profile
+    bucket = aws.research_bucket
     remote = S3Store(
-        bucket=aws.research_bucket,
+        bucket=bucket,
         client_factory=lambda: research_store_client(profile=profile),
     )
     stores = VersionStores(
@@ -113,7 +115,17 @@ def cloud_ports(
         is_remote=lambda card_id: places.place_of(card_id) == PLACE_AWS,
         workcopy_root=aws.workcopy_root,
     )
-    return stores, CloudPorts(settings=aws, machines=Ec2Machines.for_profile(profile))
+    return stores, CloudPorts(
+        settings=aws,
+        machines=Ec2Machines.for_profile(profile),
+        # 最終検証の作業用の写し（D37 §5.3.4、実装 PR 8）: run の詳細は実行器専用の利用者の
+        # 名乗りで、封印のデータは最終検証の読み手の役割の一時の名乗りで取ってくる（どちらも
+        # 作るだけでは AWS を呼ばない）。
+        research_reader=S3Downloader(
+            bucket=bucket, client_factory=lambda: research_store_client(profile=profile)
+        ),
+        final_reader=lambda name: final_reader(bucket, profile, name),
+    )
 
 
 def ledger_source(root: Path) -> LedgerSource | None:

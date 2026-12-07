@@ -81,6 +81,7 @@ from tools.ops.hypothesis_cards.queue import (
 )
 from tools.ops.hypothesis_cards.repo import LOOPS_DIR, RepoView, ToolFailure
 from tools.ops.hypothesis_cards.screening import CARD_PREREG_REJECTED, check_change, screen_card
+from tools.ops.research_runner import final_copy
 from tools.ops.research_runner.boot import is_new_boot
 from tools.ops.research_runner.bundle import REVIEW_LEDGER as REVIEW_LEDGER
 from tools.ops.research_runner.bundle import TRIAL_LEDGER as TRIAL_LEDGER
@@ -149,6 +150,20 @@ from tools.ops.research_runner.disk import (
     tree_size,
 )
 from tools.ops.research_runner.events import EventLog
+from tools.ops.research_runner.final_copy import (
+    Downloader,
+    NotEnoughSpace,
+    SealedFailure,
+    StoreDownloader,
+    WorkcopyOnOtherDisk,
+    close_copy,
+    diagnosis_of,
+    discard_copy,
+    open_copy,
+    remove_sealed,
+    sealed_places,
+    session_name,
+)
 from tools.ops.research_runner.intake import full_mouths, mouth_limits, mouth_of_card
 from tools.ops.research_runner.ledger_rows import (
     finished_verdict,
@@ -393,6 +408,12 @@ class CloudPorts:
 
     settings: AwsSettings
     machines: Machines
+    #: 最終検証の作業用の写し（D37 §5.3.4、実装 PR 8）。研究の置き場から候補の run の詳細を取って
+    #: くる口（`None` なら置き場の口 `Ports.stores.remote` で読む）と、最終検証の読み手の役割の
+    #: 一時の名乗りで封印のデータを取ってくる口を作る関数（名乗りの名前 → 口。`None` なら AWS の
+    #: カードの最終検証は道具の失敗）。
+    research_reader: Downloader | None = None
+    final_reader: Callable[[str], Downloader] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -453,6 +474,9 @@ class _Context:
     #: だけ作る。作れなかった（S3 に届かない）なら `s3_index_failed`（D37 の実装 PR 7）。
     s3_run_index: dict[tuple[str, int], tuple[str, ...] | None] | None = None
     s3_index_failed: bool = False
+    #: この 1 歩で「封印の写しを消せない」を数えたカード（1 歩で 2 回数えない。D37 第0.1節
+    #: 31 の E）。
+    sealed_left: set[str] = field(default_factory=set)
 
 
 class Runner:
@@ -496,6 +520,7 @@ class Runner:
         restarted = is_new_boot(state.boot_id, boot)
         if boot:
             state.boot_id = boot
+        early = self._remove_sealed_offline(state, now)
         ports.git.fetch()
         ports.git.ensure_exec_worktree()
         ctx = _Context(
@@ -504,6 +529,7 @@ class Runner:
             now=now,
             origin=ports.git.origin_main(),
         )
+        ctx.notes.extend(early)
         if restarted:
             ctx.notes.append("起動し直した（G2 → 各カードに e17 を当てる）")
         self._close_orphan_issues(ctx)
@@ -512,6 +538,7 @@ class Runner:
         self._answers(ctx)
         self._auto_checks(ctx)
         self._sweep_workers(ctx)
+        self._sweep_final_copies(ctx)
         for card in self._active(ctx):
             self._advance(ctx, card)
         for stage in (
@@ -3008,9 +3035,13 @@ class Runner:
         if proc is None:
             return  # 空きと主の作業木の確かめを待つ（`_schedule`）
         code = self._proc_exit(ctx, proc)
+        if code is None and self._proc_alive(ctx, proc):
+            return
+        if not self._final_copy_closed(ctx, card):
+            # AWS のカード: 封印の写しは消した。`final/` の正本への反映を待つ（届かない・
+            # 食い違い）。
+            return
         if code is None:
-            if self._proc_alive(ctx, proc):
-                return
             if has_candidate_row(self._main_final_ledger(), eid, execution):
                 code = 0
             else:
@@ -3049,6 +3080,279 @@ class Runner:
         )
         self._queue_pr(ctx, card, files, text, record={"kind": "final", "version": card.version})
         card.checks.pop("final_recovered", None)
+
+    # AWS のカードの最終検証の作業用の写し（D37 §5.3.4・§12 の順 8、決定 14、実装 PR 8）
+
+    def _final_copy_record(self, card_id: str) -> Path:
+        """取ってきた写しの控え（カードの状態のファイルとは別の置き場。D37 の仮置き 62）。"""
+        return self.paths.cloud_dir / "final_copy" / f"{card_id}.json"
+
+    def _final_work_parent(self) -> Path:
+        """作業用の写しの置き場（リポジトリの外。起動ごとの写しと同じ `private/` の下）。"""
+        return self._workcopy_root() / "private"
+
+    def _final_copy_in_use(self, ctx: _Context, card: CardState) -> bool:
+        """最終検証を起動すると封印の写しを共有しうるか（同時に 1 本。決定済み（D37 第0.1節 31））。
+
+        ほかのカードの写しの控えがある、または（このカードが AWS のカードなら）ほかのカードの
+        最終検証が走っている。
+        """
+        folder = self.paths.cloud_dir / "final_copy"
+        if folder.is_dir() and any(path.stem != card.card_id for path in folder.glob("*.json")):
+            return True
+        if not self._aws(card):
+            return False
+        return any(
+            other.card_id != card.card_id and other.procs.get("final") is not None
+            for other in ctx.cards.values()
+        )
+
+    def _final_plan_path(self, card_id: str) -> Path:
+        return self.paths.cloud_dir / "reflect" / f"{card_id}--final.json"
+
+    def _open_final_copy(self, ctx: _Context, card: CardState) -> Path | None:
+        """候補の版のディレクトリ・run の詳細・封印のデータを取ってきて、最終検証のコマンドに渡す
+        版のディレクトリのパスを返す。取ってこられなければ、写しを残さずに `None`。
+
+        - 届かない: 6 時間まで変化なしで待つ（D37 の仮置き 19）。
+        - 空きが足りない: 走っている重い処理があれば待つ。無ければカードの道具の失敗で止めて問う
+          （決定済み（D37 第0.1節 31））。
+        - 権限・設定の誤り・候補の run の詳細が無い: 道具の失敗（1 回やり直し → 止めて問う）。
+
+        失敗の文（カードの理由・止まりの問いに渡す）は封印の物の件数だけ。名前・大きさは診断として
+        Mac の中の 1 歩の控えにだけ書く（D37 第0.1節 31 の B）。
+
+        いちばん先に、作業用の写しの置き場が主の作業木と同じディスクかを確かめる。違えば何も
+        動かさずに、設定の誤りとしてカードを止めて問う（やり直しても直らないので、1 回やり直しは
+        しない。問いの文に直し方を載せる。D37 第0.1節 31 の D）。
+        """
+        try:
+            final_copy.check_same_disk(self._final_work_parent(), self.paths.repo)
+        except WorkcopyOnOtherDisk as exc:
+            self._note_diagnosis(ctx, card, exc)
+            self._stop_card(ctx, card, "TOOL_FAILURE", str(exc), appendix=(str(exc),))
+            return None
+        except ToolFailure as exc:
+            self._tool_failure(ctx, card, f"最終検証の作業用の写し: {exc}")
+            return None
+        except OSError as exc:
+            self._tool_failure(ctx, card, f"作業用の写しの置き場のディスクを確かめられない: {exc}")
+            return None
+        record = self._final_copy_record(card.card_id)
+        if record.exists() and not self._final_copy_closed(ctx, card):
+            return None  # 前の写しの後始末が済むまで起動しない
+        try:
+            cloud = self._cloud()
+            remote = self._remote()
+        except ToolFailure as exc:
+            self._tool_failure(ctx, card, f"最終検証の作業用の写し: {exc}")
+            return None
+        reader = cloud.final_reader
+        if reader is None:
+            self._tool_failure(ctx, card, "最終検証の読み手の口が無い（AWS の口の組み立て）")
+            return None
+        name = session_name(card.card_id)
+
+        def space_ok(total: int) -> bool:
+            free = self._free_disk()
+            return free >= self._disk_need(ctx, card, "final", free) + total
+
+        def run_ids(path: Path) -> tuple[str, ...]:
+            try:
+                return self.ports.evaluation.run_ids(path)
+            except RunIdsUnreadable as exc:
+                raise ToolFailure(f"候補の版の run の識別子を読めない: {exc}") from exc
+
+        try:
+            opened = open_copy(
+                record,
+                card_id=card.card_id,
+                version_dir=VersionDir(remote, version_prefix(card.experiment, card.version)),
+                work_root=self._final_work_parent() / f"{card.card_id}--final",
+                run_ids_of=run_ids,
+                runs=cloud.research_reader or StoreDownloader(remote),
+                sealed=lambda: reader(name),
+                places=sealed_places(self.paths.snapshots, self.paths.repo),
+                space_ok=space_ok,
+            )
+        except ToolFailure as exc:
+            self._note_diagnosis(ctx, card, exc)
+            self._final_copy_failed(ctx, card, exc)
+            return None
+        ctx.cloud_ok = True
+        ctx.notes.append(f"{card.card_id}: 最終検証の作業用の写しを取ってきた")
+        return opened
+
+    def _note_diagnosis(self, ctx: _Context, card: CardState, exc: BaseException) -> None:
+        """封印の物の名前・大きさを含む診断を、Mac の中の 1 歩の控えにだけ書く（カードの理由・
+        止まりの問いには写さない。D37 第0.1節 31 の B）。"""
+        found = diagnosis_of(exc)
+        if found:
+            ctx.notes.append(
+                f"{card.card_id}: 最終検証の作業用の写しの診断（Mac の中だけ）: {found}"
+            )
+
+    def _final_copy_failed(self, ctx: _Context, card: CardState, exc: ToolFailure) -> None:
+        """作業用の写しを取ってこられなかったときの扱い（文は `str(exc)`。件数だけ）。"""
+        if isinstance(exc, NotEnoughSpace):
+            if self._used(ctx)[1]:
+                ctx.notes.append(f"{card.card_id}: {exc}（走っている処理を待つ）")
+            else:
+                self._stop_card(ctx, card, "TOOL_FAILURE", str(exc))
+        elif isinstance(exc, StoreUnavailable | CloudUnavailable):
+            self._cloud_unreachable(ctx, card, f"最終検証の作業用の写し: {exc}")
+        else:
+            self._tool_failure(ctx, card, f"最終検証の作業用の写し: {exc}")
+
+    def _final_copy_closed(self, ctx: _Context, card: CardState) -> bool:
+        """最終検証が終わった後の後始末（控えが無ければ `True`。Mac のカードは控えを作らない）。
+
+        封印の写しを消す（手元だけ。必ず先）→ 前の試みの run の詳細を主の作業木へ移して残す（手元
+        だけ。D37 第0.1節 31 の A）→ `final/` を正本に反映する（前の試みの run の詳細は除く）→
+        作業用の写しを消す。届かなければ 6 時間まで待ち、食い違いは `VERSION_DIR_CONFLICT`（正本は
+        変えず、作業用の写しは残す。D37 §5.6）。どちらも `False`（最終検証の処理の印を残し、
+        次の 1 歩でやり直す）。
+        """
+        record = self._final_copy_record(card.card_id)
+        if not record.exists():
+            return True
+        if card.card_id in ctx.sealed_left:
+            return False  # この 1 歩の片づけで封印の写しを消せなかった（数え済み。E）
+        try:
+            result = close_copy(
+                record,
+                store=self._remote(),
+                plan_path=self._final_plan_path(card.card_id),
+                work_parent=self._final_work_parent(),
+                # 前の試みの run の詳細は主の作業木に残す（D37 第0.1節 31 の A）
+                keep_root=self.paths.repo,
+            )
+        except (StoreUnavailable, CloudUnavailable) as exc:
+            self._cloud_unreachable(ctx, card, f"最終検証の記録の反映: {exc}")
+            return False
+        except VersionDirConflict as exc:
+            self._stop_card(ctx, card, "VERSION_DIR_CONFLICT", f"最終検証の記録の反映: {exc}")
+            return False
+        except SealedFailure as exc:
+            self._note_diagnosis(ctx, card, exc)
+            self._sealed_left(ctx, card, exc)
+            return False
+        except ToolFailure as exc:
+            self._note_diagnosis(ctx, card, exc)
+            self._tool_failure(ctx, card, f"最終検証の作業用の写しの後始末: {exc}")
+            return False
+        ctx.cloud_ok = True
+        written = 0 if result is None else result.written
+        ctx.notes.append(
+            f"{card.card_id}: 最終検証の作業用の写しを消した（final/ の反映 {written} 件）"
+        )
+        return True
+
+    def _sweep_final_copies(self, ctx: _Context) -> None:
+        """最終検証の処理が走っていない写しを片づける（実行器が途中で止まった・処理の印が答えで
+        外れた・起動の前に止まった）。
+
+        封印の写しは、処理が終わっていれば（印が残っていても）すぐ消す（手元だけ）。処理の印が無い
+        写しは、`final/` の反映と作業用の写しの削除まで行う。走っている処理の写しには触れない。
+
+        封印の写しを消せなければ、写しの持ち主のカードを「1 回やり直し → 止めて問う」（D37 第0.1節
+        31 の E）。処理の印があって C12 の段にいるカードは、C12 の段の後始末が同じ扱いをする（同じ
+        1 歩で 2 回数えない）。持ち主のカードが無い写しは、1 歩の控えに書き、人間が片づけるまで
+        待つ（その間はどの最終検証も起動しない。第5.3.7節の 14）。
+        """
+        idle, failed = self._remove_finished_sealed(ctx)
+        for path, exc in failed:
+            card = ctx.cards.get(path.stem)
+            if card is None:
+                ctx.notes.append(
+                    f"{path.stem}: カードの無い最終検証の封印の写しを消せない（人間が片づけるまで"
+                    "待つ）"
+                )
+            elif card.procs.get("final") is None or _phase(card) is not CardPhase.C12:
+                self._sealed_left(ctx, card, exc)
+        for path in idle:
+            card = ctx.cards.get(path.stem)
+            if card is None:
+                ctx.notes.append(f"{path.stem}: カードの無い最終検証の写しの控えが残っている")
+                continue
+            if card.procs.get("final") is None:
+                self._final_copy_closed(ctx, card)
+            # 処理の印が残っていれば、反映は C12 の段が行う
+
+    def _sealed_left(self, ctx: _Context, card: CardState, exc: ToolFailure) -> None:
+        """封印の写しを消せない: 1 回目は次の 1 歩でやり直し、2 回目でカードを道具の失敗で止めて
+        問う（D37 第0.1節 31 の E）。問いには、封印の写しが Mac に残っていることと、件数と失敗の
+        種類だけを出す（名前・パス・大きさは Mac の中の 1 歩の控えだけ。B）。止まっている間も、
+        答えの後も、1 歩ごとに消すのを試し、消せるまで最終検証の先へ進まない。"""
+        if card.card_id in ctx.sealed_left:
+            return  # この 1 歩では数え済み（片づけと起動の前の後始末の両方で失敗した）
+        ctx.sealed_left.add(card.card_id)
+        if isinstance(exc, SealedFailure):
+            text = str(exc)  # 件数と失敗の種類だけ（`final_copy` が作る文）
+        else:
+            # 控えが読めない・書けないなど: 文にパスが入りうるので、問いには固定の文だけを出す。
+            text = (
+                f"封印の写しの控えを扱えない（{type(exc).__name__}。詳細は Mac の 1 歩の控えに"
+                "だけ書いた）"
+            )
+            ctx.notes.append(f"{card.card_id}: 封印の写しの診断（Mac の中だけ）: {exc}")
+        if card.retries.get("TOOL_FAILURE", 0) == 0:
+            card.retries["TOOL_FAILURE"] = 1
+            ctx.notes.append(f"{card.card_id}: 封印の写しを消せない（次の 1 歩でやり直す）: {text}")
+            return
+        self._stop_card(
+            ctx,
+            card,
+            "TOOL_FAILURE",
+            f"封印の写しを消せない: {text}",
+            appendix=(f"最終検証のために取ってきた封印のデータの写しが Mac に残っている: {text}",),
+        )
+
+    def _remove_finished_sealed(
+        self, ctx: _Context
+    ) -> tuple[list[Path], list[tuple[Path, ToolFailure]]]:
+        """走っていない最終検証の封印の写しを消す（手元の操作だけ。通信の前にも呼ぶ。Codex
+        1 巡目）。消せた（または無かった）写しの控えのパスと、消せなかった写しの控えのパスと
+        失敗を返す。"""
+        folder = self.paths.cloud_dir / "final_copy"
+        if not folder.is_dir():
+            return [], []
+        idle: list[Path] = []
+        failed: list[tuple[Path, ToolFailure]] = []
+        for path in sorted(folder.glob("*.json")):
+            card = ctx.cards.get(path.stem)
+            proc = None if card is None else card.procs.get("final")
+            if (
+                proc is not None
+                and self._proc_exit(ctx, proc) is None
+                and self._proc_alive(ctx, proc)
+            ):
+                continue
+            try:
+                removed = remove_sealed(path)
+            except ToolFailure as exc:
+                ctx.notes.append(f"{path.stem}: 封印の写しを消せない（次の 1 歩）: {exc}")
+                if diagnosis_of(exc):
+                    ctx.notes.append(f"{path.stem}: 診断（Mac の中だけ）: {diagnosis_of(exc)}")
+                failed.append((path, exc))
+                continue
+            if removed:
+                ctx.notes.append(f"{path.stem}: 最終検証の封印の写しを消した（{removed} 件）")
+            idle.append(path)
+        return idle, failed
+
+    def _remove_sealed_offline(self, state: GlobalState, now: datetime) -> tuple[str, ...]:
+        """1 歩の最初（取得などの通信の前）に、終わった最終検証の封印の写しを消す。通信が
+        失敗して 1 歩が途中で終わっても、封印の写しは手元に残らない（Codex 1 巡目）。"""
+        if not (self.paths.cloud_dir / "final_copy").is_dir():
+            return ()
+        try:
+            cards = {card_id: self.store.load_card(card_id) for card_id in state.cards}
+            ctx = _Context(state=state, cards=cards, now=now, origin="")
+            self._remove_finished_sealed(ctx)
+        except Exception as exc:  # noqa: BLE001 - 1 歩の残りで同じ片づけをもう一度行う
+            return (f"封印の写しの先の片づけに失敗（1 歩の中でやり直す）: {exc}",)
+        return tuple(ctx.notes)
 
     # C14 終わり
 
@@ -3843,14 +4147,15 @@ class Runner:
         """使っている枠の数と、走っている重い処理の数。"""
         used = heavy = 0
         for card in ctx.cards.values():
-            if self._aws(card):
-                continue  # AWS のカードの仕事は計算機の台数で数える（D37 §4.6。Mac の枠とは別）
             run = card.run or {}
-            if _phase(card) in {CardPhase.C4, CardPhase.C5} or (
-                run.get("launched_at") and not run.get("finished") and card.ending is not None
+            if not self._aws(card) and (
+                _phase(card) in {CardPhase.C4, CardPhase.C5}
+                or (run.get("launched_at") and not run.get("finished") and card.ending is not None)
             ):
                 used += int(run.get("slots", 1))
                 heavy += 1
+            # AWS のカードの外の仕事は計算機の台数で数える（D37 §4.6。Mac の枠とは別。枠の数 0）。
+            # Mac で走らせる最終検証（決定 14）だけが Mac の枠を使う。
             for proc in card.procs.values():
                 slots = int(proc.get("slots", 0) or 0)
                 if slots:
@@ -3881,10 +4186,11 @@ class Runner:
         for card, kind in self._launch_queue(ctx):
             if self._stopped(ctx):
                 return
-            if self._aws(card):
+            if self._aws(card) and kind != "final":
                 # AWS のカード: 計算機の台数・審査の本数・月の費用で起こす（D37 §4.6・§5.1）。Mac の
                 # 枠・メモリ・ディスクの確かめは当てない。失敗はそのカードの道具の失敗（届かない
-                # ときは 6 時間まで待つ）にし、ほかのカードの起動を止めない。
+                # ときは 6 時間まで待つ）にし、ほかのカードの起動を止めない。最終検証は Mac で
+                # 走らせる（決定 14）ので、Mac の枠・ディスクの確かめを当てる（下の Mac の道）。
                 try:
                     self._launch_cloud(ctx, card, kind)
                 except (StoreUnavailable, CloudUnavailable) as exc:
@@ -4159,6 +4465,12 @@ class Runner:
         )
 
     def _launch_final(self, ctx: _Context, card: CardState) -> None:
+        if self._final_copy_in_use(ctx, card):
+            # 封印の写しは置き場が 1 つ（主の作業木の snapshot の根）なので、AWS のカードの写しが
+            # ある間は、ほかのカードの最終検証を起動しない（後から起動したカードが先のカードの
+            # 写しを「元からあるファイル」と読み、先のカードの後始末で消されるため。Codex 1 巡目）。
+            ctx.notes.append(f"{card.card_id}: ほかのカードの最終検証の写しが片づくのを待つ")
+            return
         git = self.ports.git
         checkout = git.main_checkout()
         ready = checkout.clean and checkout.branch == "main"
@@ -4179,12 +4491,20 @@ class Runner:
             self._stop_card(ctx, card, "REVIEW_NEEDS_DECLARATION", "最終検証も申告を求める")
             return
         _, execution = self._execution(card)
+        experiment_dir = self.paths.version_dir(card.experiment, card.version)
+        if self._aws(card):
+            # AWS のカード: 候補の版のディレクトリ・run の詳細・封印のデータの作業用の写しを
+            # そのときだけ取ってくる（D37 §5.3.4、実装 PR 8）。取ってこられなければ起動しない。
+            opened = self._open_final_copy(ctx, card)
+            if opened is None:
+                return
+            experiment_dir = opened
         command = [
             *self.ports.odyssey,
             "experiment",
             "final-validate",
             "--experiment-dir",
-            str(self.paths.version_dir(card.experiment, card.version)),
+            str(experiment_dir),
             "--execution",
             str(execution),
             "--repo-root",
@@ -4206,6 +4526,16 @@ class Runner:
             cwd=self.paths.repo,
             marks=self._disk_marks(card, "final"),
         )
+        if self._aws(card) and "final" not in card.procs:
+            # 起動しなかった（許可の一覧の外。`COST_RISK`）: 取ってきた写しをすぐ消す。
+            # 消せなければ控えを残し、次の 1 歩の片づけ（`_sweep_final_copies`）がやり直す。
+            try:
+                discard_copy(self._final_copy_record(card.card_id), self._final_work_parent())
+            except ToolFailure as exc:
+                self._note_diagnosis(ctx, card, exc)
+                ctx.notes.append(
+                    f"{card.card_id}: 起動しなかった最終検証の写しを消せない（次の 1 歩）: {exc}"
+                )
 
     def _launch_reproduce(self, ctx: _Context, card: CardState, slots: int, mode: str) -> None:
         """元の実験の再現。探索の run と同じく、空きが 2 つなら並列、1 つなら順番を要求する
@@ -4854,15 +5184,9 @@ class Runner:
         elif kind == "reproduce":
             self._cloud_launch_reproduce(ctx, card)
         else:
-            # 最終検証は Mac で走らせる（決定 14）。AWS のカードの作業用の写し（封印データ・候補の
-            # run の詳細）は実装 PR 8 で足す。それまでは止めて問う（本 PR の仮置き）。
-            card.reservations.remove(kind)
-            self._stop_card(
-                ctx,
-                card,
-                "TOOL_FAILURE",
-                "AWS のカードの最終検証の作業用の写しは D37 の実装 PR 8 で足す（まだ走らせない）",
-            )
+            # 最終検証は外の仕事にしない（Mac で走らせる。決定 14。`_schedule` が Mac の道で
+            # `_launch_final` を呼ぶ）。
+            raise ValueError(f"外の仕事にしない処理: {kind}")
 
     def _cloud_launch_review(self, ctx: _Context, card: CardState) -> None:
         if self.ports.evaluation.declaration_required():
