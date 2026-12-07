@@ -1838,6 +1838,12 @@ class Runner:
         if run is None:
             self._tool_failure(ctx, card, "実行中の run の記録が無い")
             return
+        if self._attempt_plan(card).exists():
+            # ロックの拒否の走らせ直しの退避（置き場の反映の計画）が途中で止まった: 包みのファイルを
+            # 読む前に同じ計画の続きを行う。元の場所の印がすべて消えた後に止まると「起動の印も終了
+            # コードも無い」と読まれ、プロセスが消えた run の失敗と取り違えるため（D37 §5.3.6）。
+            self._wait_locked(ctx, card)
+            return
         files, alive = self._run_alive(ctx, card)
         if files.exit_code is not None:
             self._run_finished(ctx, card, files.exit_code)
@@ -1862,10 +1868,7 @@ class Runner:
         if locked is not None and code == locked:
             # 同じ版の実行中の印のロックが取れない拒否: run の失敗に数えず、待って
             # 走らせ直す（仮置き 36）。
-            self._move_attempt(card)
-            run = card.run or {}
-            run["retry_after"] = format_time(ctx.now + LOCKED_WAIT)
-            card.phase = CardPhase.C3.name
+            self._wait_locked(ctx, card)
             return
         if code != 0:
             self._run_failed(ctx, card, f"終了コード {code}")
@@ -2000,14 +2003,22 @@ class Runner:
             # やり直す。6 時間を超えたときの止め方は外の仕事と一緒に実装 PR 6（D37 §5.3.5）。
             ctx.notes.append(f"研究の置き場に届かない（次の 1 歩でやり直す）: {exc}")
 
+    def _wait_locked(self, ctx: _Context, card: CardState) -> None:
+        """ロックの拒否の run を退避し、待ってから走らせ直す（仮置き 36）。"""
+        self._move_attempt(card)
+        run = card.run or {}
+        run["retry_after"] = format_time(ctx.now + LOCKED_WAIT)
+        card.phase = CardPhase.C3.name
+
+    def _attempt_plan(self, card: CardState) -> Path:
+        """走らせ直しの退避の反映の計画（置き場の退避だけが書く。反映し終えたら消える）。"""
+        attempt = int((card.run or {}).get("attempt", 1))
+        return self.paths.cloud_dir / "reflect" / f"{card.card_id}--attempt-{attempt}.json"
+
     def _move_attempt(self, card: CardState) -> None:
         run = card.run or {}
         attempt = int(run.get("attempt", 1))
-        move_attempt(
-            self._run_dir(card),
-            attempt,
-            self.paths.cloud_dir / "reflect" / f"{card.card_id}--attempt-{attempt}.json",
-        )
+        move_attempt(self._run_dir(card), attempt, self._attempt_plan(card))
         run.update(
             {
                 "attempt": attempt + 1,

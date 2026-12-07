@@ -13,6 +13,7 @@ import pytest
 from tests.fixtures.research_store import MemoryS3, memory_store
 from tools.ops.research_runner.reflect import (
     COMPLETION_NAMES,
+    Baseline,
     PlanProgress,
     ReflectPlan,
     Step,
@@ -341,3 +342,18 @@ def test_reflect_moves_onto_a_foreign_object_is_a_conflict(make: Maker, tmp_path
     target.write("runner_attempts/1/launch.json", b"someone else")
     with pytest.raises(VersionDirConflict):
         apply_plan(target, plan, lambda key: b"")
+
+
+def test_the_baseline_does_not_follow_later_changes_of_the_given_mapping() -> None:
+    """控えは作るときに複製して読み取り専用にする（計画の後に呼び手の辞書が変わっても、比べる基準が
+    変わらない。Codex の取り込み後 3 巡目の指摘）。"""
+    given: dict[str, tuple[str, str | None]] = {"a.txt": ('"e1"', "1" * 64)}
+    baseline = Baseline(given)
+    plan = ReflectPlan(PREFIX, baseline, ())
+    given["a.txt"] = ('"e2"', "2" * 64)
+    given["b.txt"] = ('"e3"', None)
+    assert plan.baseline.etag("a.txt") == '"e1"'
+    assert plan.baseline.etag("b.txt") is None
+    with pytest.raises(TypeError):
+        baseline.objects["c.txt"] = ('"e4"', None)  # type: ignore[index]
+    assert Baseline.from_json(baseline.to_json()) == baseline

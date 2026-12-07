@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import json
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
@@ -552,3 +553,64 @@ def test_a_binding_record_that_differs_on_s3_stops_the_ledger_check(
     assert "束縛の記録の中身が手元と S3 で違う" in reasons[0]["detail"]
     assert rig.evaluation.ledger_outs == []
     assert client.objects[key][0] == b'{"execution": 2}'
+
+
+def test_a_locked_rerun_move_cut_after_the_last_delete_resumes_without_a_run_failure(
+    tmp_path: Path, rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """ロックの拒否（終了コード 10）の退避で、最後の消す操作の応答だけが失われると、元の場所には
+    起動の印も終了コードも残らない。次の 1 歩は退避の計画の続きを行い、run の失敗と取り違えない
+    （Codex の取り込み後 3 巡目の指摘）。"""
+    client = _with_store(rig, tmp_path)
+    assert rig.stores is not None
+    rig.stores = VersionStores(
+        local=rig.stores.local,
+        remote=rig.stores.remote,
+        is_remote=lambda card_id: card_id == CARD_ID,
+        workcopy_root=rig.stores.workcopy_root,
+    )
+    prefix = version_prefix(EXPERIMENT, 2)
+    remote = VersionDir(memory_store(client), prefix)
+    for name, data in WRAPPER.items():
+        remote.write(name, b"10\n" if name == "exit_code.txt" else data)
+    now = rig.clock.now()
+    _inject(
+        rig,
+        "C4",
+        run={
+            "version": 2,
+            "attempt": 1,
+            "version_dir": str(rig.world.repo / prefix),
+            "launched_at": (now - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "launching_at": None,
+            "paused_since": None,
+            "paused_seconds": 0,
+            "estimate_seconds": 36000,
+            "limit_seconds": 72000,
+            "run_pid": None,
+            "finished": False,
+        },
+    )
+    original = client.delete_object
+    total = len(WRAPPER)
+    count = 0
+
+    def delete(**kwargs: object) -> object:
+        nonlocal count
+        count += 1
+        result = original(**kwargs)
+        if count == total:
+            raise unreachable()  # 消えたが、応答が届かない
+        return result
+
+    with monkeypatch.context() as patch:
+        patch.setattr(client, "delete_object", delete)
+        rig.step()
+    assert not read_run(remote).launched and read_run(remote).exit_code is None
+    assert rig.card(CARD_ID)["run"]["attempt"] == 1
+    rig.step()
+    card = rig.card(CARD_ID)
+    assert "RUN_FAILED" not in [item["reason"] for item in card["reasons"]]
+    assert card["run"]["attempt"] == 2 and card["run"]["retry_after"]
+    assert remote.read("runner_attempts/1/exit_code.txt") == b"10\n"
+    assert not (rig.paths.cloud_dir / "reflect" / f"{CARD_ID}--attempt-1.json").exists()

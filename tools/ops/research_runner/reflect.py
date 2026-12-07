@@ -26,6 +26,7 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path, PurePosixPath
+from types import MappingProxyType
 from typing import Any, Final
 
 from tools.ops.research_runner.store import ObjectInfo, VersionDir, check_key, sha256_hex
@@ -83,9 +84,16 @@ class VersionDirConflict(Exception):
 
 @dataclass(frozen=True, slots=True)
 class Baseline:
-    """控え: 取ってきた時点の正本の一覧（名前 → (ETag, SHA-256)）。"""
+    """控え: 取ってきた時点の正本の一覧（名前 → (ETag, SHA-256)）。
+
+    渡された辞書は作るときに複製して読み取り専用にする（計画を作った後に呼び手の辞書が変わっても、
+    比べる基準が変わらない）。
+    """
 
     objects: Mapping[str, tuple[str, str | None]] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "objects", MappingProxyType(dict(self.objects)))
 
     def etag(self, key: str) -> str | None:
         found = self.objects.get(key)
