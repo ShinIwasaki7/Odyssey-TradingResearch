@@ -137,6 +137,8 @@ from tools.ops.research_runner.ports import (
 )
 from tools.ops.research_runner.reasons import (
     BOUNDARY_QUESTION,
+    HELD_OUTPUT,
+    HELD_OUTPUT_QUESTION,
     STALL_CLOSE_CARDS,
     STALL_END_CARD,
     STALL_REDO_DONE,
@@ -147,6 +149,7 @@ from tools.ops.research_runner.reasons import (
     reason,
     stall_variant,
 )
+from tools.ops.research_runner.reflect import VersionDirConflict
 from tools.ops.research_runner.resources import (
     DISK_FLOOR_BYTES,
     MAX_SLOTS,
@@ -154,7 +157,7 @@ from tools.ops.research_runner.resources import (
     estimate_seconds,
     plan_slots,
 )
-from tools.ops.research_runner.runs import MODE_ARGUMENT, move_attempt, read_run
+from tools.ops.research_runner.runs import MODE_ARGUMENT, move_attempt, read_file, read_run
 from tools.ops.research_runner.state import (
     FAIL_CI,
     FAIL_LEDGER,
@@ -168,6 +171,12 @@ from tools.ops.research_runner.state import (
     format_time,
     parse_time,
     write_json,
+)
+from tools.ops.research_runner.store import (
+    LocalStore,
+    StoreUnavailable,
+    VersionDir,
+    VersionStores,
 )
 from tools.ops.research_runner.texts import (
     CLOCK_END,
@@ -194,6 +203,14 @@ from tools.ops.research_runner.texts import (
     stall_lines,
     stall_question,
     weekly_body,
+)
+from tools.ops.research_runner.workcopy import (
+    EXPERIMENTS_PREFIX,
+    BindingConflict,
+    binding_tree,
+    fetch_version_dir,
+    mirror_bindings,
+    sync_tree,
 )
 
 # バイト列のハッシュの補助は `tools/ops/runner_ci/model.py` の `sha256_hex` に寄せた
@@ -300,6 +317,12 @@ class Paths:
     def version_dir(self, experiment: str, version: int) -> Path:
         return self.repo / "runs" / "experiments" / experiment / f"v{version}"
 
+    @property
+    def cloud_dir(self) -> Path:
+        """外の置き場の控え（反映の計画・束縛の記録の写しの控え）。カードの状態のファイルとは
+        別の置き場（D37 仮置き 62）。"""
+        return self.state_dir / "cloud"
+
     def repro_out(self, experiment: str, version: int) -> Path:
         """再現の出力の基点（自動の削除の対象。`runs/runner/` の外。本 PR の仮置き）。"""
         return self.repo / "runs" / "reproductions" / experiment / f"v{version}"
@@ -318,6 +341,9 @@ class Ports:
     gate: GateCheck
     #: `odyssey-fx` を走らせるコマンドの頭（既定 `uv run --frozen odyssey-fx`）。
     odyssey: tuple[str, ...] = ("uv", "run", "--frozen", "odyssey-fx")
+    #: 版のディレクトリの置き場の選び方（置き場の口。D37 §5.3、実装 PR 5）。`None` は手元の
+    #: ディレクトリだけ（リポジトリの根。いまと同じ）。
+    stores: VersionStores | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -357,6 +383,8 @@ class Runner:
         self.ports = ports
         self.store = StateStore(paths.state_dir)
         self.events = EventLog(paths.events_path)
+        #: 版のディレクトリの置き場（D37 §5.3.1）。研究の置き場（S3）が無ければすべて手元。
+        self.stores = ports.stores or VersionStores(local=LocalStore(paths.repo))
         #: 研究ポリシーの現行の版の下限（仮置き 10。試験だけが変える）。
         self.policy_floor = POLICY_FLOOR
 
@@ -404,6 +432,7 @@ class Runner:
             self._advance(ctx, card)
         for stage in (
             self._watch_ledger_lock,
+            self._store_upkeep,
             self._exec_flow,
             self._cards_pr,
             self._merge_checks,
@@ -1321,6 +1350,13 @@ class Runner:
             return True
         if action is Action.RERUN_SAME_VERSION:
             return self._rerun_same_version(ctx, card, identifier)
+        if action is Action.REFLECT_HELD:
+            # 残した作業役の出力で反映し直す（D37 §5.3.6 の A）。段に戻ると `_restore_held` が
+            # 計画を作り直し、作業役を起動せずに出力を反映する。
+            if not isinstance(card.checks.get("held_worker"), dict):
+                return False
+            self._release_card(ctx, card, identifier)
+            return True
         if action is Action.REDO_STAGE:
             card.retries.pop(identifier, None)
             card.retries.pop("reproduce_lost", None)
@@ -1608,6 +1644,10 @@ class Runner:
                 self._settle(ctx, card)
                 if card.phase == before:
                     break
+        except VersionDirConflict as exc:
+            # 版のディレクトリの正本が控えのままでも計画を済ませた姿でもない（書き手が 1 者の規則が
+            # 崩れた疑い）: 正本を変えずに止め、停止に残す（D37 §5.3.3・§5.6）。
+            self._stop_card(ctx, card, "VERSION_DIR_CONFLICT", str(exc))
         except ToolFailure as exc:
             # git・gh・コマンドの一時の失敗: このカードの道具の失敗として数える（T4・D25 §4.6.1）。
             self._tool_failure(ctx, card, str(exc))
@@ -1836,7 +1876,7 @@ class Runner:
         run = card.run or {}
         if not run.get("launching_at") or run.get("version") != card.version:
             return
-        if read_run(Path(run["version_dir"])).launched:
+        if read_run(self._run_dir(card)).launched:
             self._adopt_run(card)
 
     # C4 実行中（T8・T9・T10）
@@ -1851,7 +1891,7 @@ class Runner:
 
     def _run_alive(self, ctx: _Context, card: CardState) -> tuple[Any, bool]:
         run = card.run or {}
-        files = read_run(Path(run["version_dir"]))
+        files = read_run(self._run_dir(card))
         if files.run_pid is not None:
             run["run_pid"] = files.run_pid
         pids = [pid for pid in (files.run_pid, files.launcher_pid) if pid is not None]
@@ -1864,6 +1904,12 @@ class Runner:
         run = card.run
         if run is None:
             self._tool_failure(ctx, card, "実行中の run の記録が無い")
+            return
+        if self._attempt_plan(card).exists():
+            # ロックの拒否の走らせ直しの退避（置き場の反映の計画）が途中で止まった: 包みのファイルを
+            # 読む前に同じ計画の続きを行う。元の場所の印がすべて消えた後に止まると「起動の印も終了
+            # コードも無い」と読まれ、プロセスが消えた run の失敗と取り違えるため（D37 §5.3.6）。
+            self._wait_locked(ctx, card)
             return
         files, alive = self._run_alive(ctx, card)
         if files.exit_code is not None:
@@ -1889,16 +1935,12 @@ class Runner:
         if locked is not None and code == locked:
             # 同じ版の実行中の印のロックが取れない拒否: run の失敗に数えず、待って
             # 走らせ直す（仮置き 36）。
-            self._move_attempt(card)
-            run = card.run or {}
-            run["retry_after"] = format_time(ctx.now + LOCKED_WAIT)
-            card.phase = CardPhase.C3.name
+            self._wait_locked(ctx, card)
             return
         if code != 0:
             self._run_failed(ctx, card, f"終了コード {code}")
             return
-        version_dir = Path(run["version_dir"])
-        binding = self.ports.evaluation.binding(version_dir)
+        binding = self.ports.evaluation.binding(self._working_dir(self._run_dir(card)))
         hours = max(0, self._active_seconds(card, ctx.now)) / 3600
         run["finished"] = True
         self.events.add(ctx.now, "run_done", card=card.card_id, version=card.version, hours=hours)
@@ -1931,10 +1973,119 @@ class Runner:
         # （D25 §6.1 の 2。残すと起動の前の確かめの 2 で他のカードも起動できない）。
         self._request_exec(ctx, card, "ledger")
 
+    # --- 置き場の口（D37 §5.3、実装 PR 5） ----------------------------------------------
+
+    def _run_dir(self, card: CardState) -> VersionDir:
+        """走っている（走った）run の版のディレクトリ（状態に残したパスから、カードの置き場で）。"""
+        run = card.run or {}
+        return self.stores.at_path(card.card_id, Path(str(run["version_dir"])))
+
+    def _version_store_dir(self, card: CardState, version: int) -> VersionDir:
+        """版の版のディレクトリ（状態に run のパスがあればそれ。いまの読み方と同じ）。"""
+        run = card.run or {}
+        path = Path(str(run.get("version_dir") or self.paths.version_dir(card.experiment, version)))
+        return self.stores.at_path(card.card_id, path)
+
+    def _working_dir(self, version_dir: VersionDir) -> Path:
+        """評価のコマンドに渡す版のディレクトリのパス（D37 §5.3.4）。
+
+        手元のディレクトリ（Mac のカード）は正本のパスをそのまま返す（いまと同じ）。S3 などの
+        置き場は、作業用の写し（研究の置き場の写しの根の下。ETag が変わった物だけ取ってくる）を
+        新しくして、その中のパスを返す。
+        """
+        local = version_dir.local_path()
+        if local is not None:
+            return local
+        root = self._workcopy_root()
+        sync_tree(version_dir.store, version_dir.prefix, root, now=self.ports.clock.now)
+        return root / version_dir.prefix
+
+    def _private_copy(self, card: CardState, purpose: str, version_dir: VersionDir) -> Path:
+        """切り離して走らせるコマンドに渡す版のディレクトリのパス（D37 §5.3.4）。
+
+        手元のディレクトリは正本のパスのまま（いまと同じ）。S3 などの置き場は、その起動だけの
+        作業用の写しを新しく取ってくる（1 歩ごとに新しくする共有の写しは、走っている間に変わり
+        うるので渡さない）。写しは使い捨てで、次の同じ起動のときに作り直す。
+        """
+        local = version_dir.local_path()
+        if local is not None:
+            return local
+        base = self._workcopy_root() / "private" / f"{card.card_id}--{purpose}"
+        if base.exists():
+            shutil.rmtree(base)
+        dest = base / version_dir.prefix
+        fetch_version_dir(version_dir, dest)
+        return dest
+
+    def _workcopy_root(self) -> Path:
+        root = self.stores.workcopy_root
+        if root is None:
+            raise ToolFailure("研究の置き場の作業用の写しの根が決まっていない")
+        return root
+
+    def _ledger_out(self) -> Path:
+        """段 4 の台帳の確かめ（`experiment ledger`）の `--out`。研究の置き場が無ければ主の作業木
+        （いまと同じ）。あれば全部の版の束縛の記録だけの木（D37 §5.3.4、仮置き 43）。"""
+        remote = self.stores.remote
+        if remote is None:
+            return self.paths.repo
+        root = self._workcopy_root()
+        return binding_tree(
+            self.stores.local,
+            remote,
+            root / "bindings-cache",
+            root / "bindings",
+        )
+
+    def _store_upkeep(self, ctx: _Context) -> None:
+        """研究の置き場があるときの 1 歩ごとの手入れ（無ければ何もしない。いまと同じ）。
+
+        1. Mac のカードの束縛の記録の写しを S3 に置き続ける（仮置き 43）。S3 に自分が写していない
+           別の中身の物があれば何も書かずに全体の停止 `BINDING_MIRROR_CONFLICT`（D37 §5.3.6 の B）。
+        2. 研究の画面・読み戻しの作業用の写しを新しくする（ETag が変わった物だけ。仮置き 53）。
+           届かなければ写しは最後に取ってきたまま（画面は取ってきた時刻を出す）。
+        """
+        remote = self.stores.remote
+        if remote is None:
+            return
+        try:
+            try:
+                written, removed = mirror_bindings(
+                    self.stores.local, remote, self.paths.cloud_dir / "mirrored_bindings.json"
+                )
+            except BindingConflict as exc:
+                # S3 に自分が写していない別の中身の物がある: 何も書かずに全体を止める。食い違いが
+                # 無くなれば次の写しで自動で外れる（人間の決定 2026-12-07。D37 §5.3.6 の B）。
+                self._stop_global(ctx, "BINDING_MIRROR_CONFLICT", str(exc))
+            else:
+                if ctx.state.find_reason("BINDING_MIRROR_CONFLICT") is not None:
+                    self._release_global(ctx, "BINDING_MIRROR_CONFLICT")
+                if written or removed:
+                    ctx.notes.append(
+                        f"束縛の記録の写しを S3 に置いた（書いた {written}・消した {removed}）"
+                    )
+            sync_tree(remote, EXPERIMENTS_PREFIX, self._workcopy_root(), now=self.ports.clock.now)
+        except StoreUnavailable as exc:
+            # 届かない: 写しは最後に取ってきたまま（画面は取ってきた時刻を出す）。次の 1 歩で
+            # やり直す。6 時間を超えたときの止め方は外の仕事と一緒に実装 PR 6（D37 §5.3.5）。
+            ctx.notes.append(f"研究の置き場に届かない（次の 1 歩でやり直す）: {exc}")
+
+    def _wait_locked(self, ctx: _Context, card: CardState) -> None:
+        """ロックの拒否の run を退避し、待ってから走らせ直す（仮置き 36）。"""
+        self._move_attempt(card)
+        run = card.run or {}
+        run["retry_after"] = format_time(ctx.now + LOCKED_WAIT)
+        card.phase = CardPhase.C3.name
+
+    def _attempt_plan(self, card: CardState) -> Path:
+        """走らせ直しの退避の反映の計画（置き場の退避だけが書く。反映し終えたら消える）。"""
+        attempt = int((card.run or {}).get("attempt", 1))
+        return self.paths.cloud_dir / "reflect" / f"{card.card_id}--attempt-{attempt}.json"
+
     def _move_attempt(self, card: CardState) -> None:
         run = card.run or {}
         attempt = int(run.get("attempt", 1))
-        move_attempt(Path(run["version_dir"]), attempt)
+        move_attempt(self._run_dir(card), attempt, self._attempt_plan(card))
         run.update(
             {
                 "attempt": attempt + 1,
@@ -1951,7 +2102,7 @@ class Runner:
         """同じ版の走らせ直し（D25 §4.7。`RUN_FAILED` の 1）。"""
         run = card.run or {}
         if run.get("version_dir"):
-            files = read_run(Path(run["version_dir"]))
+            files = read_run(self._run_dir(card))
             pids = [pid for pid in (files.run_pid, files.launcher_pid) if pid is not None]
             if any(self.ports.procs.alive(pid) for pid in pids):
                 return False
@@ -1989,6 +2140,8 @@ class Runner:
             # 前の段の作業役・答えで捨てた作業役の印が残っている: 終わるまで待つ（終われば
             # `_sweep_workers` が外す）。同じカードで 2 つ目を起動しない（D25 §4.4・仮置き 15）。
             return None
+        if card is not None and not isinstance(proc, dict):
+            proc = self._restore_held(ctx, card, role)
         if not isinstance(proc, dict) or proc.get("role") != role:
             if self._stopped(ctx) or self._worker_busy(ctx, card):
                 # 作業役のセッションは同時に 1 つまで（D25 §4.4・仮置き 15）。待つ側は何も使わずに
@@ -2066,7 +2219,16 @@ class Runner:
             version=card.version if card is not None else None,
             extra=dict(proc.get("extra") or {}),
         )
-        poll = self.ports.workers.poll(request)
+        try:
+            poll = self.ports.workers.poll(request)
+        except VersionDirConflict as exc:
+            if card is None:
+                raise
+            # 作業役は終わっていて、出力の反映の前に版のディレクトリの正本が変わっていた: 起動の
+            # 印を外し（同じ反映を繰り返さない。ほかの作業役を待たせない）、出力を残して、正本を
+            # 変えずに止める（D37 §5.3.6 の A）。
+            self._worker_conflict(ctx, card, key, exc, hold=True)
+            return None
         if poll.status is WorkerStatus.RUNNING:
             return None
         if card is not None:
@@ -2088,6 +2250,66 @@ class Runner:
             self._stop_boundary(ctx, card, role, poll.reason or "")
             return None
         return poll
+
+    def _worker_conflict(
+        self,
+        ctx: _Context,
+        card: CardState,
+        key: str,
+        exc: VersionDirConflict,
+        *,
+        hold: bool = False,
+    ) -> None:
+        """終わった作業役の出力を正本に反映できない（`VERSION_DIR_CONFLICT`。D37 §5.3.3・§5.6）。
+
+        起動の印を外す（印を残すと、終わりを見るたびに同じ反映を繰り返して止まり、ほかのカードの
+        作業役と発想役が待ち続け、「このカードを終える」も印が外れるのを待つ）。正本は変えない。
+
+        `hold`（役の段が自分で終わりを見たとき）: 出力を捨てずに残す（人間の決定 2026-12-07。D37
+        §5.3.6 の A）。起動の印をカードの `checks["held_worker"]` に移し（作業役の束と状態の置き場は
+        そのまま残る）、答えに「残した出力で反映し直す」を足して問う。止めが外れて段がもう一度
+        当たったときは、作業役を起動し直さず、計画を作り直して残した出力を反映する
+        （`_restore_held`）。段の外で終わりを見た作業役（結果を使わないもの）は、いまどおり捨てる。
+        """
+        proc = card.procs.pop(key, None)
+        if hold and isinstance(proc, dict):
+            card.checks["held_worker"] = proc
+            ctx.notes.append(f"{card.card_id}: 作業役の出力を反映できない（出力は残した）")
+            self._stop_card(
+                ctx,
+                card,
+                "VERSION_DIR_CONFLICT",
+                str(exc),
+                question=HELD_OUTPUT_QUESTION,
+                variant=HELD_OUTPUT,
+            )
+            return
+        ctx.notes.append(f"{card.card_id}: 作業役の出力を反映できない（結果を捨てた）")
+        self._stop_card(ctx, card, "VERSION_DIR_CONFLICT", str(exc))
+
+    def _restore_held(self, ctx: _Context, card: CardState, role: str) -> dict[str, Any] | None:
+        """残した作業役の出力（`_worker_conflict` の `hold`）を、起動の印に戻す（D37 §5.3.6 の A）。
+
+        同じ役なら、前の試みの反映の計画を捨て（いまの正本を控えにして計画を作り直すため。残すと
+        古い控えで同じ食い違いになる）、印を戻して返す（呼び手は作業役を起動せず、終わりを見て
+        反映する。使用量を二重に使わない）。別の役の段に移っていれば、残した出力は使わずに外す。
+        """
+        held = card.checks.get("held_worker")
+        if not isinstance(held, dict):
+            return None
+        if held.get("role") != role:
+            card.checks.pop("held_worker", None)
+            ctx.notes.append(
+                f"{card.card_id}: 残した作業役 {held.get('role')} の出力は使わない（段が移った）"
+            )
+            return None
+        # 計画を捨てられなければ（道具の失敗）印を残したまま次の 1 歩でやり直す。
+        self.ports.workers.discard_reflect_plan(self._worker_request(card, held))
+        card.checks.pop("held_worker", None)
+        card.procs["worker"] = held
+        self.store.save_card(card)
+        ctx.notes.append(f"{card.card_id}: 残した作業役 {role} の出力を、計画を作り直して反映する")
+        return held
 
     def _worker_request(self, card: CardState, proc: Mapping[str, Any]) -> WorkerRequest:
         return WorkerRequest(
@@ -2123,6 +2345,10 @@ class Runner:
                 continue  # 役の段が自分で終わりを見る
             try:
                 poll = self.ports.workers.poll(self._worker_request(card, proc))
+            except VersionDirConflict as exc:
+                self._worker_conflict(ctx, card, "worker", exc)
+                self.store.save_card(card)
+                continue
             except ToolFailure as exc:
                 ctx.notes.append(f"{card.card_id}: 作業役の様子を読めない（次の 1 歩）: {exc}")
                 continue  # 読めなければ印を残す（走っているとみなす）
@@ -2490,11 +2716,18 @@ class Runner:
             return
         info = card.executions.get(str(card.version), {})
         execution = int(info.get("execution", 0))
-        version_dir = self.paths.version_dir(card.experiment, card.version)
         proc = card.procs.get("fix")
         if proc is None:
             if self._stopped(ctx):
                 return
+            # 固定は版のディレクトリに書かない: AWS のカードは、この起動だけの作業用の写し（審査の
+            # 数値の記録 `review/<nonce>/` を含む）を渡す。Mac のカードは正本のパスのまま（D37
+            # §5.3.4）。
+            version_dir = self._private_copy(
+                card,
+                "fix",
+                self.stores.version_dir(card.card_id, card.experiment, card.version),
+            )
             command = [
                 *self.ports.odyssey,
                 "experiment",
@@ -2737,7 +2970,7 @@ class Runner:
         groups: list[int] = []
         run = card.run or {}
         if run.get("version_dir"):
-            files = read_run(Path(run["version_dir"]))
+            files = read_run(self._run_dir(card))
             if files.run_pid is not None:
                 groups.append(files.run_pid)
         for proc in card.procs.values():
@@ -3111,7 +3344,7 @@ class Runner:
         for card in ctx.cards.values():
             run = card.run or {}
             if run.get("version_dir") and run.get("launched_at") and not run.get("finished"):
-                files = read_run(Path(run["version_dir"]))
+                files = read_run(self._run_dir(card))
                 pids = [pid for pid in (files.run_pid, files.launcher_pid) if pid is not None]
                 if any(self.ports.procs.alive(pid) for pid in pids):
                     return True
@@ -3247,7 +3480,11 @@ class Runner:
         dirty = [path for path in self.ports.git.exec_dirty_paths() if path in _LEDGER_FILES]
         if card is None or not dirty:
             return
-        if self.ports.evaluation.ledger_check(self.paths.exec_worktree, self.paths.repo) != 0:
+        try:
+            out = self._ledger_out()
+        except BindingConflict:
+            return  # 束縛の記録が手元と S3 で違う: 全体の停止のまま、次の 1 歩で確かめ直す
+        if self.ports.evaluation.ledger_check(self.paths.exec_worktree, out) != 0:
             return  # まだ通らない: 全体の停止のまま、次の 1 歩で確かめ直す
         self._request_exec(ctx, card, "ledger")
         request = ctx.state.exec_queue[0]
@@ -3261,7 +3498,15 @@ class Runner:
         待つなら `None`（D25 §6.1 の 2・3）。"""
         git = self.ports.git
         root = self.paths.exec_worktree
-        code = self.ports.evaluation.ledger_check(root, self.paths.repo)
+        try:
+            out = self._ledger_out()
+        except BindingConflict as exc:
+            # 台帳の確かめに渡す束縛の記録の木で、同じ名前の物の中身が手元と S3 で違う: どちらも
+            # 使わずに止めて問う（人間の決定 2026-12-07。D37 §5.3.6 の 8）。答え「確かめから
+            # やり直す」で同じ要求を出し直す。
+            self._exec_failed(ctx, card, request, str(exc))
+            return None
+        code = self.ports.evaluation.ledger_check(root, out)
         if code != 0:
             self._count_failure(ctx, FAIL_LEDGER)
             self._exec_failed(ctx, card, request, f"台帳の確かめの終了コード {code}")
@@ -3311,11 +3556,9 @@ class Runner:
         読めずに止まり、人間が直して「確かめからやり直す」と答えたとき。Codex 5 巡目の指摘 2）。"""
         if str(version) in card.executions:
             return
-        run = card.run or {}
-        version_dir = Path(
-            str(run.get("version_dir") or self.paths.version_dir(card.experiment, version))
+        binding = self.ports.evaluation.binding(
+            self._working_dir(self._version_store_dir(card, version))
         )
-        binding = self.ports.evaluation.binding(version_dir)
         if binding is not None:
             card.executions[str(version)] = {
                 "experiment_id": binding.experiment_id,
@@ -3380,17 +3623,14 @@ class Runner:
 
     def _run_record(self, card: CardState, version: int) -> bytes | None:
         """数値なしの実行記録 `run_v<版>.yaml`（D25 §2.3。PR 6 の検査 5 の形）。"""
-        run = card.run or {}
-        version_dir = Path(
-            str(run.get("version_dir") or self.paths.version_dir(card.experiment, version))
-        )
+        version_dir = self._version_store_dir(card, version)
         info = card.executions.get(str(version))
         if info is None:
             return None
 
         def read(name: str) -> str | None:
-            path = version_dir / name
-            return path.read_text(encoding="utf-8").strip() if path.is_file() else None
+            data = read_file(version_dir, name)
+            return None if data is None else data.decode("utf-8").strip()
 
         started, finished, code = (
             read("started_at_utc.txt"),
@@ -3405,14 +3645,9 @@ class Runner:
             rss = int(matched.group(1))
         artifacts = []
         for name in ("experiment_manifest.json", "search/ledger_execution.json"):
-            path = version_dir / name
-            if path.is_file():
-                artifacts.append(
-                    {
-                        "path": path.relative_to(self.paths.repo).as_posix(),
-                        "sha256": _sha(path.read_bytes()),
-                    }
-                )
+            data = read_file(version_dir, name)
+            if data is not None:
+                artifacts.append({"path": version_dir.key(name), "sha256": _sha(data)})
         return dump_document(
             {
                 "schema_version": 1,

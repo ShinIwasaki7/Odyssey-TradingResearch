@@ -502,11 +502,14 @@ def plan_bundle(
     runs: Path,
     policy_path: str,
     catalog: bytes | None = None,
+    more_runs: Sequence[Path] = (),
 ) -> BundlePlan:
     """役ごとの写す一覧（D25 §5.2 の表）。中身は開かない（README と設計書の節の切り出しを除く）。
 
     `view` は版管理のファイル（`origin/main` の時点）、`runs` は版管理の外の `runs/` の根、
-    `policy_path` は研究ポリシーの現行の版のファイル（登録簿で選んだもの）。カードの束で実験名が
+    `policy_path` は研究ポリシーの現行の版のファイル（登録簿で選んだもの）。`more_runs` は発想役の
+    束で足す `runs/` の根（研究の置き場の作業用の写し。D37 §5.3.4）で、`runs` に無い実験だけを
+    そこから写す（同じ実験は先の根が正。写す名前・確かめは同じ）。カードの束で実験名が
     字種に合わないときは、`runs/` の外に届きうるので `BundleOutOfScope`（写す前）。
     """
     if scope.role not in AGENT_OF_ROLE:
@@ -529,6 +532,14 @@ def plan_bundle(
     versions = None if scope.role == "ideator" else frozenset(scope.versions)
     found_runs, skipped = _runs_entries(runs, experiments, places, versions)
     entries.extend(found_runs)
+    if scope.role == "ideator":
+        seen = set(experiments)
+        for extra in more_runs:
+            others = [name for name in _experiments(extra) if name not in seen]
+            seen.update(others)
+            more, more_skipped = _runs_entries(extra, others, places, versions)
+            entries.extend(more)
+            skipped.extend(more_skipped)
     if scope.role == "verifier" and scope.versions:
         last = max(scope.versions)
         relative = f"experiments/{scope.experiment}/v{last}/{ANALYSIS_DIR}/{REPORT_TEXT}"

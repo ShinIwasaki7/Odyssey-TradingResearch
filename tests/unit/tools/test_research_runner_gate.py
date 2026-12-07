@@ -161,3 +161,48 @@ def test_the_note_is_the_report_text() -> None:
     from odyssey_fx.evaluation.adapters import search_report
 
     assert NOT_INDEPENDENT_NOTE == search_report._NOT_INDEPENDENT_NOTE
+
+
+# --- 置き場の口（D37 §5.3.4 の「関門の項目 1・5」。実装 PR 5） ------------------------------
+
+
+def _remote_gate(world: _World, tmp_path: Path) -> tuple[LocalGate, Any]:
+    """同じ記録票とレポートを研究の置き場（偽物の S3）にだけ置いた AWS のカードの関門。"""
+    import shutil
+
+    from tests.fixtures.research_store import MemoryS3, memory_store, upload_tree
+    from tools.ops.research_runner.store import LocalStore, VersionStores
+
+    client = MemoryS3()
+    upload_tree(client, world.repo)
+    shutil.rmtree(world.repo / "runs")
+    stores = VersionStores(
+        local=LocalStore(world.repo),
+        remote=memory_store(client),
+        is_remote=lambda card_id: card_id == "h-20261120-dual-ema",
+    )
+    return world.gate(stores=stores), client
+
+
+def test_items_1_and_5_read_the_same_from_the_research_store(world: _World, tmp_path: Path) -> None:
+    local = dict(world.gate().check(_inputs()).items)
+    world.commands.clear()
+    gate, client = _remote_gate(world, tmp_path)
+    assert dict(gate.check(_inputs()).items) == local
+    assert local[1] and local[5]
+    key = f"runs/experiments/{EXPERIMENT}/v2/report.md"
+    client.objects[key] = (b"# report without the note\n", {})
+    world.commands.clear()
+    assert dict(gate.check(_inputs()).items)[5] is False
+
+
+def test_an_unreachable_research_store_is_a_tool_failure_not_a_failed_item(
+    world: _World, tmp_path: Path
+) -> None:
+    """届かないのは項目の不合格ではない（D37 §5.3.5）: 道具の失敗として上げる。"""
+    from tools.ops.research_runner.store import StoreUnavailable
+
+    gate, client = _remote_gate(world, tmp_path)
+    client.fail("get_object", times=10)
+    with pytest.raises(StoreUnavailable):
+        gate.check(_inputs())

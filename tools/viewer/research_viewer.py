@@ -97,6 +97,7 @@ from typing import Any
 import yaml
 
 from tools.ops.hypothesis_cards.card import CARD_ID_PATTERN, SYMBOLS, experiment_id_of
+from tools.ops.research_runner.workcopy import fetched_at
 from tools.viewer.markdown_html import Document, convert
 
 # --- 語彙の表示 ---------------------------------------------------------------------
@@ -1290,6 +1291,11 @@ def main(argv: list[str] | None = None) -> int:
     out = args.out or args.runs_root / "runs" / "viewer" / "index.html"
     out.parent.mkdir(parents=True, exist_ok=True)
     generated_at = datetime.now(UTC).astimezone().strftime("%Y-%m-%d %H:%M")
+    fetched = fetched_at(args.runs_root)
+    if fetched is not None:
+        # 研究の置き場（S3）の作業用の写しから作った画面は、取ってきた時刻を出す（D37 仮置き 53。
+        # 置き場に届かないときは最後に取ってきた写しで作るため）。
+        generated_at += f"（研究の置き場から取ってきた時刻 {fetched.replace('T', ' ')}）"
     out.write_text(render_page(experiments, generated_at, out.parent), encoding="utf-8")
     count = sum(len(exp.versions) for exp in experiments)
     # 成績の数値は出さない（置き場と件数だけ）。

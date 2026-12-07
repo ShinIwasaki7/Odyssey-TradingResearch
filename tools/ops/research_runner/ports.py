@@ -478,6 +478,11 @@ class Workers(Protocol):
 
     def poll(self, request: WorkerRequest) -> WorkerPoll: ...
 
+    def discard_reflect_plan(self, request: WorkerRequest) -> None:
+        """その起動の出力の反映の計画（残っていれば）を捨てる。次の `poll` は、いまの正本を控えに
+        して計画を作り直す（残した出力で反映し直すとき。D37 §5.3.6 の A）。束と出力は消さない。"""
+        ...
+
 
 @dataclass(frozen=True, slots=True)
 class GateResult:

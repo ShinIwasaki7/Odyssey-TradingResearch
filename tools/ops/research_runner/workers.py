@@ -95,7 +95,10 @@ from tools.ops.research_runner.ports import (
     WorkerStatus,
     WorkerUnavailable,
 )
+from tools.ops.research_runner.reflect import reflect_files
 from tools.ops.research_runner.state import format_time, parse_time
+from tools.ops.research_runner.store import ObjectStore, VersionDir, VersionStores, version_prefix
+from tools.ops.research_runner.workcopy import EXPERIMENTS_PREFIX, sync_tree
 
 # バイト列のハッシュの補助は `tools/ops/runner_ci/model.py` の `sha256_hex` に寄せた
 # （D35 の PR 3-4）。元の名前を別名で残す。
@@ -463,10 +466,43 @@ class ClaudeWorkers:
     program: str = "claude"
     #: 研究ポリシーの現行の版のファイル（登録簿の用途 `STANDARD` の最大の版。仮置き 10）。
     policy_path: Callable[[RepoView], str] = field(default=lambda view: select_policy(view).path)
+    #: 版のディレクトリの置き場の選び方（`None` は `repo` の手元のディレクトリだけ。D37 §5.3）。
+    stores: VersionStores | None = None
 
     @property
     def runs(self) -> Path:
         return self.repo / "runs"
+
+    def _remote(self, card_id: str | None) -> ObjectStore | None:
+        """カードの版のディレクトリの置き場が手元でなければ、その置き場（D37 §5.3.1）。"""
+        if self.stores is None or self.stores.remote is None:
+            return None
+        store = self.stores.for_card(card_id)
+        return None if store.local_root() is not None else store
+
+    def _workcopy_runs(self, prefix: str) -> Path:
+        """研究の置き場の作業用の写しを新しくして、その `runs/` の根を返す（D37 §5.3.4）。"""
+        remote = None if self.stores is None else self.stores.remote
+        root = None if self.stores is None else self.stores.workcopy_root
+        if remote is None or root is None:
+            raise ToolFailure("研究の置き場の作業用の写しの根が決まっていない")
+        sync_tree(remote, prefix, root, now=self.clock.now)
+        return root / "runs"
+
+    def _bundle_runs(self, request: WorkerRequest, experiment: str | None) -> tuple[Path, ...]:
+        """読む束の `runs/` の根（先頭が正）。手元だけならいまと同じ 1 つ。
+
+        AWS のカードは、そのカードの版のディレクトリの作業用の写し。発想役（全部の実験）は、手元
+        の根と研究の置き場の写しの根の 2 つ（同じ実験は先の根が正。読む束の中身・読める範囲・確かめ
+        は変えない。D37 §5.3.4）。
+        """
+        if request.role == "ideator":
+            if self.stores is None or self.stores.remote is None:
+                return (self.runs,)
+            return (self.runs, self._workcopy_runs(EXPERIMENTS_PREFIX))
+        if self._remote(request.card_id) is None or not experiment:
+            return (self.runs,)
+        return (self._workcopy_runs(f"{EXPERIMENTS_PREFIX}/{experiment}"),)
 
     def _launch_id(self, request: WorkerRequest) -> str:
         return (
@@ -479,6 +515,18 @@ class ClaudeWorkers:
 
     def state_dir(self, request: WorkerRequest) -> Path:
         return self.runs / "runner" / "workers" / self._launch_id(request)
+
+    def _plan_path(self, request: WorkerRequest) -> Path:
+        """出力を研究の置き場に反映する計画の置き場（`runs/runner/state/cloud/reflect/`）。"""
+        reflect = self.runs / "runner" / "state" / "cloud" / "reflect"
+        return reflect / f"{self._launch_id(request)}.json"
+
+    def discard_reflect_plan(self, request: WorkerRequest) -> None:
+        """反映の計画を捨てる（D37 §5.3.6 の A。束と出力は残す）。"""
+        try:
+            self._plan_path(request).unlink(missing_ok=True)
+        except OSError as exc:
+            raise ToolFailure(f"反映の計画を捨てられない: {exc}") from exc
 
     def _scope(self, view: RepoView, request: WorkerRequest) -> BundleScope:
         if request.role == "ideator":
@@ -515,7 +563,10 @@ class ClaudeWorkers:
                 raise WorkerUnavailable(f"定義 .claude/agents/{agent}.md が origin/main に無い")
             scope = self._scope(view, request)
             policy = self.policy_path(view)
-            plan = plan_bundle(scope, view=view, runs=self.runs, policy_path=policy)
+            roots = self._bundle_runs(request, scope.experiment)
+            plan = plan_bundle(
+                scope, view=view, runs=roots[0], policy_path=policy, more_runs=roots[1:]
+            )
         except (ToolFailure, ValueError) as exc:
             raise WorkerUnavailable(f"束を作れない: {exc}") from exc
         check_plan(plan)  # 一覧の外が要れば、写す前に `BundleOutOfScope`
@@ -704,8 +755,21 @@ class ClaudeWorkers:
         base.mkdir(parents=True, exist_ok=True)
         return base
 
-    def _keep(self, experiment: str, version: int, files: Mapping[str, bytes]) -> dict[str, str]:
-        """分析役の出力を版のディレクトリの `analysis/` に写し、リポジトリの根からのパスを返す。"""
+    def _keep(
+        self, request: WorkerRequest, experiment: str, version: int, files: Mapping[str, bytes]
+    ) -> dict[str, str]:
+        """分析役の出力を版のディレクトリの `analysis/` に写し、リポジトリの根からのパスを返す。
+
+        AWS のカードは、置き場の口で研究の置き場の正本に反映の規則で書く（控え → 計画 → 反映。
+        計画は `runs/runner/state/cloud/reflect/` に残す。D37 §5.3.3・§5.3.4）。食い違いは
+        `reflect.VersionDirConflict`（実行器が `VERSION_DIR_CONFLICT` で止める）。
+        """
+        remote = self._remote(request.card_id)
+        if remote is not None:
+            stored = VersionDir(remote, version_prefix(experiment, version))
+            named = {f"{ANALYSIS_DIR}/{name}": data for name, data in files.items()}
+            reflect_files(stored, named, self._plan_path(request))
+            return {name: stored.key(f"{ANALYSIS_DIR}/{name}") for name in files}
         base = self._analysis_dir(experiment, version)
         placed: dict[str, str] = {}
         for name, data in files.items():
@@ -745,7 +809,10 @@ class ClaudeWorkers:
             if any(has_digit(text) for text in texts):
                 return WorkerPoll(WorkerStatus.REJECTED, reason="CHANGE_OUT_OF_RULES")
             placed = self._keep(
-                experiment, version, {"comparison.md": comparison, REPORT_TEXT: files[REPORT_TEXT]}
+                request,
+                experiment,
+                version,
+                {"comparison.md": comparison, REPORT_TEXT: files[REPORT_TEXT]},
             )
             output = ReportOutput(
                 prediction=report.prediction,
@@ -768,7 +835,7 @@ class ClaudeWorkers:
             change = parse_change(raw, card_id=card_id, expected_from_version=version)
         except ChangeRejected as exc:
             return WorkerPoll(WorkerStatus.REJECTED, reason=exc.reason)
-        placed = self._keep(experiment, version, {"analysis_memo.md": memo})
+        placed = self._keep(request, experiment, version, {"analysis_memo.md": memo})
         output = ChangeOutput(
             decision=change.decision,
             raw=raw,

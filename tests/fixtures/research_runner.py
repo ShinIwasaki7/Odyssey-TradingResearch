@@ -53,6 +53,7 @@ from tools.ops.research_runner.ports import (
 )
 from tools.ops.research_runner.runner import Paths, Ports, Runner
 from tools.ops.research_runner.state import CardState, GlobalState, StateStore, format_time
+from tools.ops.research_runner.store import VersionStores
 from tools.ops.runner_ci.cli import run_checks
 from tools.ops.runner_ci.model import Change, ChangeStatus, CheckInput, PullRequest, Status
 from tools.ops.runner_ci.regen import REGENERATOR
@@ -665,8 +666,11 @@ class FakeEvaluation:
     declaration: bool = False
     bindings: dict[str, Binding] = field(default_factory=dict)
     prepare_calls: int = 0
+    #: 台帳の確かめに渡した `--out`（置き場の口の試験が見る。D37 §5.3.4）。
+    ledger_outs: list[Path] = field(default_factory=list)
 
     def ledger_check(self, worktree: Path, out: Path) -> int:
+        self.ledger_outs.append(out)
         return self.ledger_code
 
     def prepare(self, worktree: Path, verification: Verification) -> PreregChecks:
@@ -694,6 +698,8 @@ class FakeWorkers:
     script: dict[str, list[WorkerPoll]] = field(default_factory=dict)
     launched: list[WorkerRequest] = field(default_factory=list)
     hold: set[str] = field(default_factory=set)
+    #: 反映の計画を捨てた要求（残した出力で反映し直す。D37 §5.3.6 の A）。
+    discarded: list[WorkerRequest] = field(default_factory=list)
 
     def add(self, role: str, output: WorkerOutput | None = None, **kw: Any) -> None:
         status = kw.pop("status", WorkerStatus.DONE)
@@ -717,6 +723,9 @@ class FakeWorkers:
         if not queue:
             return WorkerPoll(WorkerStatus.RUNNING)
         return queue.pop(0)
+
+    def discard_reflect_plan(self, request: WorkerRequest) -> None:
+        self.discarded.append(request)
 
 
 @dataclass
@@ -744,6 +753,8 @@ class Rig:
     workers: FakeWorkers
     gate: FakeGate
     github: FakeGitHub
+    #: 版のディレクトリの置き場の選び方（`None` は手元だけ。D37 §5.3、実装 PR 5）。
+    stores: VersionStores | None = None
 
     @property
     def paths(self) -> Paths:
@@ -764,6 +775,7 @@ class Rig:
             evaluation=self.evaluation,
             workers=self.workers,
             gate=self.gate,
+            stores=self.stores,
         )
         return Runner(self.paths, ports)
 

@@ -22,6 +22,8 @@ from typing import Final
 
 __all__ = [
     "BOUNDARY_QUESTION",
+    "HELD_OUTPUT",
+    "HELD_OUTPUT_QUESTION",
     "Action",
     "Option",
     "Reason",
@@ -85,6 +87,7 @@ class Action(Enum):
     RETRY_MERGE = "確かめ直して merge を頼み直す（時計を 0 から）"
     CLOSE_CARDS_PR = "発想役のカードの PR を閉じて手放す（失敗の数えに足さない）"
     RESUME_WAITING = "その理由を外して起動待ちに戻す（T39 → C3。D38）"
+    REFLECT_HELD = "残した作業役の出力を、計画を作り直して反映し直す（作業役は起動しない）"
 
 
 @dataclass(frozen=True, slots=True)
@@ -184,6 +187,23 @@ _OTHER_CHANGE_FIRST: Final = Option(
     "範囲を変えずに別の変更を選ぶ（推奨）",
     "分析役を前の提案と理由の識別子つきでもう一度起動する（版は増えない）",
     Action.OTHER_CHANGE,
+)
+
+# --- 置き場の口（D37 §5.3.6、実装 PR 5。人間の決定 2026-12-07）の問い ---------------------------
+#: `VERSION_DIR_CONFLICT` の答えの組の印: 作業役の出力を捨てずに残して止めた（決定 A）。答えに
+#: 「残した出力で反映し直す」を 3 つ目に足す（1・2 の番号は印の無い組と同じ）。
+HELD_OUTPUT: Final = "held_output"
+#: 作業役の出力を残して止めたときの問いの文。
+HELD_OUTPUT_QUESTION: Final = (
+    "作業役の出力を版のディレクトリの正本に反映する前に、正本が控えから変わっていた"
+    "（作業役の出力は捨てずに残してある。正本は変えていない。D37 §5.3.3・§5.3.6）。"
+    "止めたまま原因を調べるか"
+)
+_REFLECT_HELD: Final = Option(
+    "残した出力で反映し直す",
+    "原因を調べて正本を直した後に選ぶ。反映の計画を作り直し（いまの正本を控えにする）、残した"
+    "出力を反映する（作業役は起動しない。使用量は増えない）。また食い違えば、また止まる",
+    Action.REFLECT_HELD,
 )
 
 _ROWS: Final = (
@@ -425,6 +445,37 @@ _ROWS: Final = (
         ),
     ),
     Reason(
+        "VERSION_DIR_CONFLICT",
+        Scope.CARD,
+        Recovery.STOP,
+        "版のディレクトリを正本に反映する前に、正本が取ってきた時点から変わっていた"
+        "（書き手が 1 者の規則が崩れた疑い。正本は変えていない。D37 §5.3.3・§5.6）",
+        (_KEEP_INVESTIGATE, _END_CARD),
+    ),
+    Reason(
+        # Mac のカードの束縛の記録の写し（D37 仮置き 43）の書く側（D37 §5.3.6 の B）。食い違いが
+        # 無くなれば（人間が S3 の物か控えを直せば）次の 1 歩の写しで自動で外れる。
+        "BINDING_MIRROR_CONFLICT",
+        Scope.GLOBAL,
+        Recovery.STOP,
+        "Mac のカードの束縛の記録の写しを S3 に置こうとしたら、自分が写していない別の中身の物が"
+        "S3 にあった（何も書いていない。D37 §5.3.6）。止めたまま原因を調べるか",
+        (
+            Option(
+                "止めたまま（推奨）",
+                "人間が S3 の物と手元の記録を見比べて直す"
+                "（食い違いが無くなれば自動で外れて続ける）",
+                Action.KEEP,
+            ),
+            Option(
+                "続ける（直した後）",
+                "この理由を外す。次の 1 歩でもう一度写し、まだ食い違えば新しく止まる",
+                Action.RESUME,
+            ),
+        ),
+        auto=True,
+    ),
+    Reason(
         "TOOL_FAILURE",
         Scope.CARD,
         Recovery.RETRY_ONCE,
@@ -642,10 +693,14 @@ def options_for(
     """問いに出す選択肢（推奨を先頭）。
 
     `CONVERSION_STALE` は版 3 なら「別の変更を選ぶ」を出さない（再評価は最大 2 回。決定 103）。
+    `VERSION_DIR_CONFLICT` は作業役の出力を残して止めた組（`HELD_OUTPUT`）なら 3 つ目に「残した
+    出力で反映し直す」を足す（D37 §5.3.6 の A）。
     `MERGE_STALLED` は答えの組（`variant`）で 3 つ目を決める（D33 の決定 9: 最終検証の台帳・
     実行記録の PR だけなら 2 つ）。組の後ろの印（`:hand`・`:mixed`）は答え 2 の文だけを変える
     （答えの数と動きは変えない。`stall_variant`）。
     """
+    if identifier == "VERSION_DIR_CONFLICT" and variant == HELD_OUTPUT:
+        return (*reason(identifier).options, _REFLECT_HELD)
     if identifier == "MERGE_STALLED" and variant is not None:
         base, _, mark = variant.partition(":")
         retry = _STALL_RETRY_BY_MARK.get(mark, _STALL_RETRY)

@@ -13,6 +13,10 @@ D22 の関門 X1〜X3・X5 の形のうち、見た成績の範囲の項目を�
 4. 元の実験の再現が一致する（決定 107）。実行器の状態の再現の結果。
 5. 改善の版のレポートに「独立した確認ではない」の注記が出ている（決まった注記の文の有無だけ）。
 
+項目 1・5 の記録票とレポートは、版のディレクトリの置き場の口（`store.VersionDir`）で読む（D37
+§5.3.4。Mac のカードは手元のディレクトリで、いまと同じ。項目 3 は AWS のカードでは外の計算機の
+仕事になる。実装 PR 6）。
+
 出力は合否（`GateResult`）だけ。読めない・無いものはその項目の不合格にする（安全側）。項目 3 の
 コマンドは、起動の前に許可の一覧（`commands.unlisted_command`）に当て、無ければ起動せずに
 `CommandNotAllowed`（`COST_RISK`）。
@@ -21,8 +25,6 @@ D22 の関門 X1〜X3・X5 の形のうち、見た成績の範囲の項目を�
 from __future__ import annotations
 
 import json
-import os
-import stat
 import subprocess
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
@@ -34,6 +36,13 @@ from tools.ops.research_runner.bundle import TRIAL_LEDGER as TRIAL_LEDGER
 from tools.ops.research_runner.commands import unlisted_command
 from tools.ops.research_runner.ledger_rows import lineage_of_execution
 from tools.ops.research_runner.ports import CommandNotAllowed, GateInputs, GateResult
+from tools.ops.research_runner.store import (
+    LocalStore,
+    StoreUnavailable,
+    VersionDir,
+    VersionStores,
+    version_prefix,
+)
 
 __all__ = ["NOT_INDEPENDENT_NOTE", "REPORT_TIMEOUT_SECONDS", "LocalGate", "run_quietly"]
 
@@ -65,11 +74,18 @@ def run_quietly(command: Sequence[str], cwd: Path) -> int:
     return completed.returncode
 
 
-def _plain_file(path: Path) -> bool:
+def _read(version_dir: VersionDir, name: str) -> bytes | None:
+    """普通のファイルの中身（無い・リンク・読めないは `None`。項目の不合格の側）。
+
+    S3 などの置き場に届かないときは不合格にせず `StoreUnavailable` を上げる（届かないのは項目の
+    中身の不合格ではない。実行器は道具の失敗として次の 1 歩でやり直す。D37 §5.3.5）。
+    """
     try:
-        return stat.S_ISREG(os.lstat(path).st_mode)
-    except OSError:
-        return False
+        return version_dir.read(name)
+    except StoreUnavailable:
+        if version_dir.local_path() is not None:
+            return None
+        raise
 
 
 @dataclass
@@ -85,9 +101,16 @@ class LocalGate:
     run: Callable[[Sequence[str], Path], int] = run_quietly
     #: 許可の一覧の `odyssey-fx` の頭（実行器の `Ports.odyssey` と同じ。確かめはこちらに当てる）。
     listed_odyssey: tuple[str, ...] = ODYSSEY
+    #: 版のディレクトリの置き場の選び方（`None` は `repo` の手元のディレクトリだけ。D37 §5.3）。
+    stores: VersionStores | None = None
 
     def _version_dir(self, experiment: str, version: int) -> Path:
         return self.repo / "runs" / "experiments" / experiment / f"v{version}"
+
+    def _stored(self, card_id: str, experiment: str, version: int) -> VersionDir:
+        if self.stores is not None:
+            return self.stores.version_dir(card_id, experiment, version)
+        return VersionDir(LocalStore(self.repo), version_prefix(experiment, version))
 
     def check(self, inputs: GateInputs) -> GateResult:
         versions = tuple(inputs.versions)
@@ -102,7 +125,7 @@ class LocalGate:
             (2, bool(versions) and self._item2(inputs, ledger)),
             (3, bool(versions) and all(self.run(c, self.exec_worktree) == 0 for c in commands)),
             (4, inputs.repro == "MATCH"),
-            (5, all(self._item5(inputs.experiment, v) for v in versions if v >= 2)),
+            (5, all(self._item5(inputs, v) for v in versions if v >= 2)),
         )
         return GateResult(items)
 
@@ -119,12 +142,16 @@ class LocalGate:
 
     def _item1(self, inputs: GateInputs, version: int) -> bool:
         prereg = inputs.prereg_commits.get(str(version))
-        manifest = self._version_dir(inputs.experiment, version) / "experiment_manifest.json"
-        if not prereg or not _plain_file(manifest):
+        if not prereg:
+            return False
+        manifest = _read(
+            self._stored(inputs.card_id, inputs.experiment, version), "experiment_manifest.json"
+        )
+        if manifest is None:
             return False
         try:
-            data = json.loads(manifest.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+            data = json.loads(manifest.decode("utf-8"))
+        except ValueError:
             return False
         if not isinstance(data, dict):
             return False
@@ -154,11 +181,11 @@ class LocalGate:
             previous = (record, execution)
         return True
 
-    def _item5(self, experiment: str, version: int) -> bool:
-        report = self._version_dir(experiment, version) / "report.md"
-        if not _plain_file(report):
+    def _item5(self, inputs: GateInputs, version: int) -> bool:
+        report = _read(self._stored(inputs.card_id, inputs.experiment, version), "report.md")
+        if report is None:
             return False
         try:
-            return NOT_INDEPENDENT_NOTE in report.read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError):
+            return NOT_INDEPENDENT_NOTE in report.decode("utf-8")
+        except UnicodeDecodeError:
             return False

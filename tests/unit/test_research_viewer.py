@@ -329,6 +329,20 @@ def test_change_html_shows_lineage_and_changed_axis(tmp_path: Path) -> None:
     assert rv.change_html(first, None) == ""
 
 
+def test_main_shows_when_the_work_copy_was_fetched(tmp_path: Path) -> None:
+    """研究の置き場の作業用の写しから作った画面は、取ってきた時刻を出す（D37 仮置き 53）。
+    写しの控えが無い（手元の `runs/`）ときは、いまと同じ見出し。"""
+    make_fixture(tmp_path)
+    out = tmp_path / "runs" / "viewer" / "index.html"
+    assert rv.main(["--runs-root", str(tmp_path), "--repo-root", str(tmp_path)]) == 0
+    assert "取ってきた時刻" not in out.read_text(encoding="utf-8")
+    (tmp_path / ".workcopy.json").write_text(
+        json.dumps({"fetched_at": "2026-12-06T01:02:03Z", "objects": {}}), encoding="utf-8"
+    )
+    assert rv.main(["--runs-root", str(tmp_path), "--repo-root", str(tmp_path)]) == 0
+    assert "研究の置き場から取ってきた時刻 2026-12-06 01:02:03Z" in out.read_text(encoding="utf-8")
+
+
 def test_main_writes_page_without_printing_numbers(tmp_path: Path, capsys: object) -> None:
     make_fixture(tmp_path)
     assert rv.main(["--runs-root", str(tmp_path), "--repo-root", str(tmp_path)]) == 0
