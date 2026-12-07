@@ -1383,6 +1383,12 @@ class Runner:
                 card.reservations.append("final")
             self._release_card(ctx, card, identifier, to=CardPhase.C12.name)
             return True
+        if action is Action.RESUME_WAITING:
+            # 人間が止めた起動待ちのカードの「続ける」（D38 の仮置き 4）: この理由だけを外し、集合が
+            # 空なら止まる前の段（C3）へ戻す（T39）。「止まった段を最初からやり直す」と違い、再現の
+            # 再試行の印などは消さない。
+            self._release_card(ctx, card, identifier)
+            return True
         return False
 
     # --- 自動で解ける理由（D25 §4.7 の「自動」） ------------------------------------------
@@ -1486,7 +1492,9 @@ class Runner:
     # --- 人間の割り込み（g4） ---------------------------------------------------------------
 
     def _pause_request(self, ctx: _Context) -> None:
-        """週の要約の issue に「止めて」だけのコメントがあれば `HUMAN_PAUSE`（本 PR の仮置き）。"""
+        """週の要約の issue に「止めて」だけのコメントがあれば `HUMAN_PAUSE`（本 PR の仮置き）。
+        「止めて <カードの識別子>」だけのコメントは、そのカード 1 枚の止まり（`_card_stop_request`。
+        D38）。どちらも書かれた順に当てる。"""
         state = ctx.state
         if state.weekly_issue is None:
             return
@@ -1505,6 +1513,65 @@ class Runner:
             if comment.body.strip() == "止めて":
                 state.last_human_answer_at = comment.created_at
                 self._stop_global(ctx, "HUMAN_PAUSE")
+            else:
+                self._card_stop_request(ctx, comment.body, comment.created_at)
+
+    def _card_stop_request(self, ctx: _Context, body: str, at: str) -> None:
+        """本文が「止めて」・空白・カードの識別子 1 つだけのコメント（D38 の決定 1・仮置き 2）。
+        起動待ち（C3）で、そのカードの再現が走っておらず run の起動の途中の印も無ければ、その
+        カードだけを止めて問う（T42 → C13。理由 `HUMAN_CARD_STOP`。D38 の決定 2）。全体の停止の
+        間も受け付ける（D38 の仮置き 7）。受け付けないときは状態を変えず、週の要約の issue に理由を
+        1 行返す（D38 の仮置き 3。読んだ印は呼び出し側が進めたので、同じコメントには 1 回だけ）。
+        ほかの形のコメントは読まない。"""
+        words = body.split()
+        if len(words) != 2 or words[0] != "止めて":
+            return
+        card_id = words[1]
+        ctx.state.last_human_answer_at = at
+        card = ctx.cards.get(card_id)
+        if card is None:
+            reply = (
+                f"{card_id} は実行器の状態に無い"
+                "（取り出し前のカードは普通の PR で待ち行列から外す）"
+            )
+        elif card.ending is not None:
+            reply = f"{card_id} は既に終える途中"
+        elif _phase(card) is CardPhase.C3:
+            run = card.run or {}
+            if card.procs.get("reproduce") is not None:
+                reply = f"{card_id} は再現の途中。終わってからもう一度書く"
+            elif run.get("launching_at") and run.get("version") == card.version:
+                reply = f"{card_id} は run の起動の途中。終わってからもう一度書く"
+            else:
+                self._stop_card(ctx, card, "HUMAN_CARD_STOP", "週の要約の issue の「止めて」")
+                return
+        elif _phase(card) in {CardPhase.C4, CardPhase.C5}:
+            reply = (
+                f"{card_id} は run が走っている。止めるなら全体の停止か、"
+                "見積りの 2 倍の一時停止の問いで"
+            )
+        elif _phase(card) is CardPhase.C13:
+            own = card.find_reason("HUMAN_CARD_STOP")
+            if own is not None:
+                reply = f"{card_id} は既に受け付けた。問い #{own.issue} に答える"
+            else:
+                asked = "、".join(f"#{item.issue}" for item in card.reasons if item.issue)
+                reply = f"{card_id} は既に止まっている" + (
+                    f"。その止まりの問い {asked} に「このカードを終える」の番号で答える"
+                    if asked
+                    else ""
+                )
+        elif _phase(card) is CardPhase.C14:
+            reply = f"{card_id} は既に終わっている"
+        else:
+            reply = f"{card_id} は今の段（{CardPhase[card.phase].value}）では受け付けない"
+        ctx.notes.append(f"「止めて {card_id}」を受け付けない: {reply}")
+        if ctx.state.weekly_issue is None:
+            return
+        try:
+            self.ports.github.comment(ctx.state.weekly_issue, reply)
+        except ToolFailure as exc:
+            ctx.notes.append(f"週の要約の issue に返せない: {exc}")
 
     # --- カードの段 -----------------------------------------------------------------------
 

@@ -84,6 +84,7 @@ class Action(Enum):
     FINAL_RESTART = "状態 A なので最終検証を起動し直す"
     RETRY_MERGE = "確かめ直して merge を頼み直す（時計を 0 から）"
     CLOSE_CARDS_PR = "発想役のカードの PR を閉じて手放す（失敗の数えに足さない）"
+    RESUME_WAITING = "その理由を外して起動待ちに戻す（T39 → C3。D38）"
 
 
 @dataclass(frozen=True, slots=True)
@@ -304,6 +305,31 @@ _ROWS: Final = (
         (
             Option("止めたまま（推奨）", "このまま止まる", Action.KEEP),
             Option("続ける", "新しい起動を再開する", Action.RESUME),
+        ),
+    ),
+    Reason(
+        # D38 の決定 1・2（週の要約の issue の「止めて <カードの識別子>」。起動待ちのカードだけ）と
+        # 仮置き 4。答え 1 は T41、3 は止める前の段（C3）へ戻す。自動では外れない。
+        "HUMAN_CARD_STOP",
+        Scope.CARD,
+        Recovery.STOP,
+        "人間がこのカードを止めた（週の要約の issue の「止めて <カード>」）。このカードを終えるか",
+        (
+            Option(
+                "このカードを終える（推奨）",
+                "カードを done/ に移す（事前登録の記録と台帳は残る）",
+                Action.END_CARD,
+            ),
+            Option(
+                "止めたまま",
+                "このカードだけ止めておく（後で番号を書けば、その答えに従う）",
+                Action.KEEP,
+            ),
+            Option(
+                "続ける（起動待ちに戻す）",
+                "止める前の段（C3）に戻し、空きができたら起動する",
+                Action.RESUME_WAITING,
+            ),
         ),
     ),
     Reason(
