@@ -12,7 +12,7 @@
    AI は提供元のページを開かない。**「よい」と確かめられなければ、ここで止める。** 上げ込み
    （手順 11）は、この確かめの印 `--provider-terms-confirmed` が無いと動かない。
 2. AWS の土台の配備（`tools/cloud/aws/README.md` の A〜D）と、移す係専用の利用者の入った型板への配備の
-   更新（同じ手順書の F-1）が済んでいる。
+   更新（同じ手順書の G-1）が済んでいる。
 3. boto3 と台帳の置き場の PR（#323）と、この道具の PR が main に入っている。
 
 ## 道具がすること・しないこと
@@ -63,10 +63,10 @@
 名乗りの元の鍵は、管理者の鍵ではなく、**移す係の役割を名乗ることだけができる専用の利用者
 `odyssey-migrator-user` の鍵**を使う（設計書 第6.4節の 2「案 1」）。
 
-1. `tools/cloud/aws/README.md` の F-1（配備の更新。約 15 分。1 回だけ）が済んでいることを確かめる
-2. 同じ手順書の F-2 の手順 29〜30 で、`odyssey-migrator-user` の鍵を作って Mac に入れる（5 分。鍵は
+1. `tools/cloud/aws/README.md` の G-1（配備の更新。約 15 分。1 回だけ）が済んでいることを確かめる
+2. 同じ手順書の G-2 の手順 37〜38 で、`odyssey-migrator-user` の鍵を作って Mac に入れる（5 分。鍵は
    チャット・PR・ファイルに貼らない。移行が終わったら手順 18 で無効にして消す）
-3. 同じ手順書の手順 31〜32 で、`~/.aws/config` に `[profile odyssey-migrator]`（`source_profile =
+3. 同じ手順書の手順 39〜40 で、`~/.aws/config` に `[profile odyssey-migrator]`（`source_profile =
    odyssey-migrator-user`）を足す（3 分）
 4. `aws sts get-caller-identity --profile odyssey-migrator` の `Arn` に `assumed-role/odyssey-migrator/` が
    入っていることを確かめる（1 分）。名乗りは最長 12 時間で、切れる前に道具が自動で名乗り直す
@@ -124,7 +124,7 @@
 17. 速さの測りの物（`migration/<日時>/speedtest.bin`）は移す係では消せない。消すなら S3 の画面で管理者が
     消す（残しても月 1 円未満）
 18. 移行がすべて終わったら、手順 2 で作った `odyssey-migrator-user` の鍵を無効にして消す（`tools/cloud/aws/README.md`
-    の F-3 の手順 34〜35。5 分）
+    の G-3 の手順 42〜43。5 分）
 
 結果（手順 6 の速さ、手順 12 の `結果:` の行、消した件数）を司令塔に伝える。鍵・ARN・アカウント番号は
 伝えない。

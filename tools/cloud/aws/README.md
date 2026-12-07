@@ -26,7 +26,7 @@ AI の作業役は AWS を呼ばない（`aws` コマンドも boto3 も実行�
 | 計算機の役割 | `odyssey-compute-role`（名乗る口 `odyssey-compute`） | 第4.4節 |
 | 最終検証の読み手の役割 | `odyssey-final-reader` | 第4.4節。`sealed/` と `runs/` を読むだけ。実行器の利用者が最終検証のときだけ名乗る |
 | 移す係の役割 | `odyssey-migrator` | 第4.4節。移す道具が名乗る。名乗れるのは下の移す係専用の利用者と人間の管理者だけ。書くと読み直しだけ（消せない） |
-| 移す係専用の利用者 | `odyssey-migrator-user`（権限 `odyssey-migrator-user-assume-only`） | 第4.4節・第6.4節の 2。できるのは移す係の役割を名乗ることだけ（S3 を直接は触れない）。鍵は型板で作らず、人間が移行の間だけ作る（下の F） |
+| 移す係専用の利用者 | `odyssey-migrator-user`（権限 `odyssey-migrator-user-assume-only`） | 第4.4節・第6.4節の 2。できるのは移す係の役割を名乗ることだけ（S3 を直接は触れない）。鍵は型板で作らず、人間が移行の間だけ作る（下の G） |
 | 実行器の利用者の権限 | `odyssey-runner-policy` | 第4.4節。人間が作った利用者 `odyssey-runner` に付ける |
 | 計算機を起こさせない決まり | `odyssey-runner-deny-launch` | 第4.6節の 4。予算の動作が 70 ドルで実行器の利用者に付ける。外すのは人間 |
 | 月の予算と動作 | `odyssey-monthly` | 第4.6節の 4。40 ドルでメール、70 ドルで上の決まりを付ける |
@@ -102,38 +102,55 @@ AI の作業役は AWS を呼ばない（`aws` コマンドも boto3 も実行�
 
 結果（合格か、控えた行）を司令塔に伝える。鍵や ARN は伝えない。
 
-### F. 移す係専用の利用者の鍵（データの移行の間だけ。設計書 第6.4節の 2「案 1」。約 25 分）
+### F. 手で 1 本出して、Mac の 1 本と比べる（設計書 第8.2節。人間の go の後。約 1 時間 30 分、費用 約 0.3 ドル）
+
+道具は `tools/cloud/one_job.py`（実行器を通さない）。成果物は研究の置き場の `jobs/<仕事の識別子>/out/` にだけ置かれ、正本（`runs/`）には触れない。
+
+前提: A〜E が済んでいる。boto3 と台帳の置き場の PR と、この道具の PR が main に入っている。比べる実験が読む snapshot が研究の置き場の `data/snapshots/<snapshot の識別子>/` にある（移す道具。設計書 第6節）。
+
+25. Mac で `git fetch origin && git rev-parse origin/main` を実行し、40 桁のコミットを控える（1 分）
+26. そのコミットの作業木で、基準の 1 本を Mac で走らせる: `uv run --frozen odyssey-fx experiment run --experiment configs/experiments/strategy_a_usdjpy_mt5_standard.yaml --snapshots <data/snapshots の場所> --out ~/odyssey_d37_check/mac/`（25〜32 分。D35 §5.3 と同じ形）
+27. 下見: `uv run --frozen python -m tools.cloud.one_job submit --bucket <研究の置き場> --job-id d37-check-<今日の日付> --commit <手順 25 の値> --experiment configs/experiments/strategy_a_usdjpy_mt5_standard.yaml --snapshot <snapshot の識別子> --time-limit-hours 2`。仕事の書式と起こし方が出るだけで、AWS は呼ばない（1 分）
+28. 同じコマンドの最後に `--go` を足して出す（1 分。**ここから費用が始まる**）
+29. 30〜45 分後から 10 分おきに `uv run --frozen python -m tools.cloud.one_job status --bucket <研究の置き場> --job-id <同じ識別子>` を実行し、`"done"` に `exit_code` が出るまで待つ（`prepare_failed` に理由が出たら、それを控えて止める）（約 45 分）
+30. `uv run --frozen python -m tools.cloud.one_job fetch --bucket <研究の置き場> --job-id <同じ識別子> --dest ~/odyssey_d37_check/aws/` で取ってくる（5 分）
+31. `uv run --frozen python -m tools.ops.regression_digest --before ~/odyssey_d37_check/mac/runs/<run_id>/ --after ~/odyssey_d37_check/aws/runs/<run_id>/` で比べる（2 分。出るのは一致・不一致だけ）
+32. 手順 29 の `status` で計算機の状態が `terminated` であることを確かめる。残っていれば `terminate ... --go` で消す（1 分）
+
+結果（一致か不一致か、`done` の `status`・`exit_code`・`local_trial_ledger_changed`・`s3_trial_ledger`）を司令塔に伝える。`s3_trial_ledger` が `unverified` なら「S3 の台帳を確かめられなかった」であり、「変化なし」ではない（設計書 第5.2.1節の 12）。
+
+### G. 移す係専用の利用者の鍵（データの移行の間だけ。設計書 第6.4節の 2「案 1」。約 25 分）
 
 データを移す道具（`tools/cloud/migration/`）は、移す係の役割 `odyssey-migrator` を名乗って S3 に書く。名乗りの元の鍵は、何でもできる管理者の鍵ではなく、**移す係の役割を名乗ることだけができる専用の利用者 `odyssey-migrator-user` の鍵**を使う。鍵が漏れても、できるのは移す係の権限（研究の置き場の決まった場所に書く・読み直す。消せない）だけ。
 
-**F-1. 配備の更新（この利用者が入った型板を、既に配備したスタックに反映する。約 15 分。1 回だけ）**
+**G-1. 配備の更新（この利用者が入った型板を、既に配備したスタックに反映する。約 15 分。1 回だけ）**
 
-25. この利用者を足した型板の PR が main に入ったことを確かめ、Mac で `git fetch origin` の後に main の `tools/cloud/aws/odyssey_foundation.yaml` を用意する（2 分）
-26. AWS のコンソールに `AdminPrincipalArn` の者でサインインし、リージョンを東京にする。CloudFormation → スタック `odyssey-foundation` →「更新」→「既存テンプレートを置き換える」→「テンプレートファイルのアップロード」で手順 25 のファイルを選ぶ（3 分）
-27. パラメータはすべて「既存の値を使う」のまま進め、最後の画面で「カスタム名のついた IAM リソース」の承認に印を付ける。「変更セットのプレビュー」に**追加が 2 つ（`MigratorUser`・`MigratorUserAssumeOnlyPolicy`）と変更が 1 つ（`MigratorRole`）だけ**あることを確かめて「送信」を押す（5 分。ほかの資源の「置換」が出ていたら送信せずに止める）
-28. 状態が `UPDATE_COMPLETE` になるまで待つ（5 分。`UPDATE_ROLLBACK` になったら「イベント」の最初の失敗の行を控えて止める）
+33. この利用者を足した型板の PR が main に入ったことを確かめ、Mac で `git fetch origin` の後に main の `tools/cloud/aws/odyssey_foundation.yaml` を用意する（2 分）
+34. AWS のコンソールに `AdminPrincipalArn` の者でサインインし、リージョンを東京にする。CloudFormation → スタック `odyssey-foundation` →「更新」→「既存テンプレートを置き換える」→「テンプレートファイルのアップロード」で手順 33 のファイルを選ぶ（3 分）
+35. パラメータはすべて「既存の値を使う」のまま進め、最後の画面で「カスタム名のついた IAM リソース」の承認に印を付ける。「変更セットのプレビュー」に**追加が 2 つ（`MigratorUser`・`MigratorUserAssumeOnlyPolicy`）と変更が 1 つ（`MigratorRole`）だけ**あることを確かめて「送信」を押す（5 分。ほかの資源の「置換」が出ていたら送信せずに止める）
+36. 状態が `UPDATE_COMPLETE` になるまで待つ（5 分。`UPDATE_ROLLBACK` になったら「イベント」の最初の失敗の行を控えて止める）
 
-**F-2. 鍵を作り、Mac にプロファイルを作る（約 10 分。移行を始める前）**
+**G-2. 鍵を作り、Mac にプロファイルを作る（約 10 分。移行を始める前）**
 
-29. IAM → ユーザー → `odyssey-migrator-user` →「セキュリティ認証情報」→「アクセスキーを作成」、用途は「AWS の外で実行されるアプリケーション」（2 分。鍵は画面からだけ写し、チャット・PR・ファイルに貼らない）
-30. Mac のターミナルで `aws configure --profile odyssey-migrator-user` を実行し、鍵の 2 つと、リージョン `ap-northeast-1` を入れる（2 分）
-31. CloudFormation → スタック `odyssey-foundation` →「出力」の `OutMigratorRoleArn` の値を控える（1 分）
-32. Mac の `~/.aws/config` の末尾に、移す係の役割を名乗るプロファイルを足す（3 分。`<…>` は手順 31 の値）:
+37. IAM → ユーザー → `odyssey-migrator-user` →「セキュリティ認証情報」→「アクセスキーを作成」、用途は「AWS の外で実行されるアプリケーション」（2 分。鍵は画面からだけ写し、チャット・PR・ファイルに貼らない）
+38. Mac のターミナルで `aws configure --profile odyssey-migrator-user` を実行し、鍵の 2 つと、リージョン `ap-northeast-1` を入れる（2 分）
+39. CloudFormation → スタック `odyssey-foundation` →「出力」の `OutMigratorRoleArn` の値を控える（1 分）
+40. Mac の `~/.aws/config` の末尾に、移す係の役割を名乗るプロファイルを足す（3 分。`<…>` は手順 39 の値）:
 
     ```
     [profile odyssey-migrator]
-    role_arn = <手順 31 の値>
+    role_arn = <手順 39 の値>
     source_profile = odyssey-migrator-user
     region = ap-northeast-1
     duration_seconds = 43200
     ```
 
-33. `aws sts get-caller-identity --profile odyssey-migrator` の `Arn` に `assumed-role/odyssey-migrator/` が入っていることを確かめる（1 分）。名乗りは最長 12 時間で、切れる前に道具（boto3）がこの利用者の鍵で自動で名乗り直す（何日かかる移行でも貼り直しは要らない）
+41. `aws sts get-caller-identity --profile odyssey-migrator` の `Arn` に `assumed-role/odyssey-migrator/` が入っていることを確かめる（1 分）。名乗りは最長 12 時間で、切れる前に道具（boto3）がこの利用者の鍵で自動で名乗り直す（何日かかる移行でも貼り直しは要らない）
 
-**F-3. 移行が終わったら、鍵を無効にして消す（約 5 分）**
+**G-3. 移行が終わったら、鍵を無効にして消す（約 5 分）**
 
-34. 移す道具の照合（`tools/cloud/migration/README.md` の手順 12）がすべて済んだら、IAM → ユーザー → `odyssey-migrator-user` →「セキュリティ認証情報」→ 手順 29 の鍵の「アクション」→「無効化」を押す（2 分）
-35. 続けて同じ鍵の「削除」を押す（1 分）。Mac の `~/.aws/credentials` の `[odyssey-migrator-user]` の 3 行と、`~/.aws/config` の `[profile odyssey-migrator]`・`[profile odyssey-migrator-user]` の行を消す（2 分）。利用者そのものは鍵が無ければ何もできないので残してよい（次に移すときは F-2 から）
+42. 移す道具の照合（`tools/cloud/migration/README.md` の手順 12）がすべて済んだら、IAM → ユーザー → `odyssey-migrator-user` →「セキュリティ認証情報」→ 手順 37 の鍵の「アクション」→「無効化」を押す（2 分）
+43. 続けて同じ鍵の「削除」を押す（1 分）。Mac の `~/.aws/credentials` の `[odyssey-migrator-user]` の 3 行と、`~/.aws/config` の `[profile odyssey-migrator]`・`[profile odyssey-migrator-user]` の行を消す（2 分）。利用者そのものは鍵が無ければ何もできないので残してよい（次に移すときは G-2 から）
 
 ## 起動の手順（計算機の上で動くもの）
 
@@ -143,13 +160,13 @@ AI の作業役は AWS を呼ばない（`aws` コマンドも boto3 も実行�
 2. 目印のタグ（`OdysseyJobId`・`OdysseyJobKind`・`OdysseyCommit`）を IMDSv2 で読み、形を確かめる
 3. 公開のリポジトリからそのコミットだけを取り出し、`HEAD` が同じで作業木が clean であることを確かめる（鍵は置かない）
 4. 固定の版の `uv` を入れ、固定の版の Python と `uv sync --frozen` で依存を入れる
-5. `selfcheck` なら人工のデータの固定値の試験（設計書 第8.1節の 93 件）を走らせ、結果の 1 行をシステムログに出して 20 分後に消える。`job` なら計算機の係（`tools.cloud.compute_agent`。実装 PR 3 で足す）を起動し、終わったら電源を切る
+5. `selfcheck` なら人工のデータの固定値の試験（設計書 第8.1節の 93 件）を走らせ、結果の 1 行をシステムログに出して 20 分後に消える。`job` なら計算機の係（`tools.cloud.compute_agent`。実装 PR 3）を起動し、終わったら電源を切る。計算機の係は研究の置き場の名前を目印のタグ `OdysseyResearchBucket` から読む（起こす側が付ける。手順 F の道具は自動で付ける）
 
 途中で失敗したら `odyssey-boot: failed: <理由>` をシステムログに出して直ちに電源を切る（印は上げない）。
 
 ## 型板を変えるとき
 
-- 型板の変更は PR で行い、merge の後に人間が「スタックの更新」で反映する（手順は F-1 の 25〜28 と同じ）。必ず `AdminPrincipalArn` の者で行う。
+- 型板の変更は PR で行い、merge の後に人間が「スタックの更新」で反映する（手順は G-1 の 33〜36 と同じ）。必ず `AdminPrincipalArn` の者で行う。
 - 計算の環境（`ComputeImageId`・`UvVersion`・`PythonVersion`・型）を変えるのはカードの切れ目で、変えた後に E の手順 21〜24 で固定値の試験を当て直す（設計書 仮置き 4、第8.2節の「以後」）。
 
 ## 予算の動作で計算機を起こせなくなったとき
