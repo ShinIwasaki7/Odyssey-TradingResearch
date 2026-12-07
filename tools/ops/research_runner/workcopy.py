@@ -122,7 +122,9 @@ def fetch_version_dir(source: VersionDir, dest: Path) -> Baseline:
     """版のディレクトリを `dest` に新しく取ってくる（`dest` は空か無いこと）。控えを返す。
 
     控えは一覧の ETag と、取ってきた中身の SHA-256（`console.log` は取ってこない）。取ってくる
-    途中で物が変わったら（一覧の後に書かれた）、次の反映の前の確かめで食い違いとして見つかる。
+    途中で物が書き換えられたら（一覧の後に書かれた）、次の反映の前の確かめで食い違いとして見つかる。
+    一覧にあった物が読む前に消えていたら、控えから落とすと反映の前の確かめで消えたことを見つけられ
+    ないので、取ってくるのをやめ、写しを消して `StoreUnavailable`（呼び手は次の 1 歩で取り直す）。
     """
     if dest.exists() and any(dest.iterdir()):
         raise ValueError(f"作業用の写しの置き場が空でない: {dest}")
@@ -133,7 +135,8 @@ def fetch_version_dir(source: VersionDir, dest: Path) -> Baseline:
             continue
         data = source.read(info.key)
         if data is None:
-            continue  # 一覧の後に消えた: 控えにも入れない（反映の前の確かめで見つかる）
+            shutil.rmtree(dest)
+            raise StoreUnavailable(f"{info.key}: 一覧の後に消えた（次の 1 歩で取り直す）")
         _write(_place(dest, info.key), data)
         objects[info.key] = (info.etag, sha256_hex(data))
     return Baseline(objects)

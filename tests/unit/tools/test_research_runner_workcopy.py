@@ -125,6 +125,26 @@ def test_fetching_a_version_dir_returns_the_baseline(tmp_path: Path) -> None:
         fetch_version_dir(source, tmp_path / "w")
 
 
+def test_an_object_gone_between_listing_and_reading_stops_the_fetch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """一覧にあった物が読む前に消えたら、控えから落とさずに取ってくるのをやめる（落とすと、反映の
+    前の確かめで消えたことを見つけられない。Codex の取り込み後 4 巡目の指摘）。"""
+    client = _seeded()
+    source = VersionDir(memory_store(client), V1)
+    original = client.get_object
+
+    def get_object(**kwargs: object) -> object:
+        if str(kwargs["Key"]).endswith("report.md"):
+            client.objects.pop(str(kwargs["Key"]), None)  # ほかの書き手が消した
+        return original(**kwargs)
+
+    monkeypatch.setattr(client, "get_object", get_object)
+    with pytest.raises(StoreUnavailable, match="一覧の後に消えた"):
+        fetch_version_dir(source, tmp_path / "w")
+    assert not (tmp_path / "w").exists()
+
+
 @pytest.mark.parametrize(
     ("key", "expected"),
     [
