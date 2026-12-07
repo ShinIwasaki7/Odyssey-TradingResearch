@@ -46,7 +46,8 @@ import os
 import re
 import shutil
 import stat
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Final, Protocol
@@ -84,6 +85,7 @@ __all__ = [
     "VERSIONED_NAMES",
     "CopyRecord",
     "Downloader",
+    "LocalFailure",
     "NotEnoughSpace",
     "S3Downloader",
     "SealedFailure",
@@ -158,13 +160,38 @@ _ACCOUNT: Final = re.compile(r"[0-9]{12}")
 _SESSION_CHARS: Final = re.compile(r"[^A-Za-z0-9+=,.@_-]")
 
 
-class SealedFailure(ToolFailure):
-    """封印のデータに関わる道具の失敗。文は件数だけ（封印の物の名前・大きさを出さない。D37 第0.1節
-    31 の B）。名前・大きさを含む元の文は `diagnosis`（Mac の中の 1 歩の控えにだけ書く）。"""
+class LocalFailure(ToolFailure):
+    """手元のファイルの操作（書く・消す・移す）の失敗（道具の失敗）。文はパスを含まない。元の
+    `OSError` の文（パスを含む）は `diagnosis`（Mac の中の 1 歩の控えにだけ書く）。"""
 
     def __init__(self, message: str, diagnosis: str = "") -> None:
         self.diagnosis = diagnosis
         super().__init__(message)
+
+
+class SealedFailure(LocalFailure):
+    """封印のデータに関わる道具の失敗。文は件数だけ（封印の物の名前・大きさを出さない。D37 第0.1節
+    31 の B）。名前・大きさを含む元の文は `diagnosis`（Mac の中の 1 歩の控えにだけ書く）。"""
+
+
+def _os_text(error: OSError) -> str:
+    """問いに出してよい、手元の失敗の種類（パスを含まない）。"""
+    return type(error).__name__ if error.errno is None else errno.errorcode.get(error.errno, "?")
+
+
+@contextmanager
+def _local(what: str, *, sealed: bool = False) -> Iterator[None]:
+    """手元のファイルの操作の `OSError` を道具の失敗にする（1 歩を落とさず、カードの道具の失敗の
+    道に乗せる。設計適合レビューで見つかった取りこぼしの直し）。"""
+    try:
+        yield
+    except OSError as exc:
+        kind = SealedFailure if sealed else LocalFailure
+        raise kind(
+            f"{what}: 手元のファイルの操作に失敗（{_os_text(exc)}。詳細は Mac の 1 歩の控えにだけ"
+            "書いた）",
+            str(exc),
+        ) from exc
 
 
 class SealedUnavailable(StoreUnavailable):
@@ -234,11 +261,13 @@ def diagnosis_of(error: BaseException) -> str:
     return found if isinstance(found, str) else ""
 
 
-def _hide_sealed(error: ToolFailure, what: str) -> ToolFailure:
+def _hide_sealed(error: ToolFailure | OSError, what: str) -> ToolFailure:
     """封印のデータに関わる失敗の文から、物の名前・大きさを外す（種類は保つ。D37 第0.1節 31 の
-    B）。"""
+    B）。手元に書けない（`OSError`）は道具の失敗。"""
     if isinstance(error, SealedFailure | SealedUnavailable | NotEnoughSpace):
         return error
+    if isinstance(error, OSError):
+        return SealedFailure(f"{what}: 手元に書けない（{_os_text(error)}）", str(error))
     if isinstance(error, StoreUnavailable):
         return SealedUnavailable(f"{what}: 届かない", str(error))
     return SealedFailure(f"{what}: 権限・設定の誤りか、物が無い", str(error))
@@ -614,53 +643,81 @@ def open_copy(
         work_root=work_root,
         roots=roots,
     )
-    record.save(record_path)
+    with _local("最終検証の作業用の写しの控えを書く"):
+        record.save(record_path)
     try:
-        if work_root.exists():
-            shutil.rmtree(work_root)
-        experiment_dir = work_root / version_dir.prefix
-        record.baseline = fetch_version_dir(version_dir, experiment_dir)
-        record.save(record_path)
-        run_objects: list[ObjectInfo] = []
-        for run_id in dict.fromkeys(run_ids_of(experiment_dir)):
-            prefix = check_key(f"runs/{run_id}")
-            found = runs.list(prefix)
-            if not any(info.key == f"{prefix}/manifest.json" for info in found):
-                raise ToolFailure(f"候補の run の詳細 {prefix}/ が研究の置き場に無い")
-            run_objects.extend(found)
-        try:
-            planned, dirs = _plan_sealed(sealed(), places)
-        except ToolFailure as exc:
-            raise _hide_sealed(exc, "封印のデータの一覧") from exc
-        except ValueError as exc:
-            raise SealedFailure(
-                "封印のデータの一覧: 物の名前が置き場の規則に合わない", str(exc)
-            ) from exc
-        total = sum(info.size for info in run_objects) + sum(size for _, _, size in planned)
-        if not space_ok(total):
-            raise NotEnoughSpace(total, runs=len(run_objects), sealed=len(planned))
-        record.sealed = {str(path): size for _, path, size in planned}
-        record.sealed_dirs = [str(path) for path in dirs]
-        record.save(record_path)  # 封印のファイルを書く前に、消す物を控える
-        for info in run_objects:
-            _fetch_checked(runs, info.key, work_root / check_key(info.key), info.size)
-        reader = sealed()  # 一時の名乗りの長さを取り寄せに使い切れるよう、名乗り直す
-        for number, (key, path, size) in enumerate(planned, 1):
-            try:
-                _fetch_checked(reader, key, path, size)
-            except ToolFailure as exc:
-                raise _hide_sealed(
-                    exc, f"封印の物 {len(planned)} 件のうち {number} 件目の取り寄せ"
-                ) from exc
-        record.ready = True
-        record.save(record_path)
-        return experiment_dir
+        with _local("最終検証の作業用の写しを取ってくる"):
+            return _fill_copy(
+                record_path,
+                record,
+                version_dir=version_dir,
+                work_root=work_root,
+                run_ids_of=run_ids_of,
+                runs=runs,
+                sealed=sealed,
+                places=places,
+                space_ok=space_ok,
+            )
     except BaseException:
         try:
             discard_copy(record_path)
         except Exception:  # noqa: BLE001 - 元の失敗を返す（控えが残れば次の 1 歩が消す）
             pass
         raise
+
+
+def _fill_copy(
+    record_path: Path,
+    record: CopyRecord,
+    *,
+    version_dir: VersionDir,
+    work_root: Path,
+    run_ids_of: Callable[[Path], Sequence[str]],
+    runs: Downloader,
+    sealed: Callable[[], Downloader],
+    places: Sequence[SealedPlace],
+    space_ok: Callable[[int], bool],
+) -> Path:
+    """`open_copy` の中身（控えを書いた後の順。失敗の後始末は呼び手）。"""
+    if work_root.exists():
+        shutil.rmtree(work_root)
+    experiment_dir = work_root / version_dir.prefix
+    record.baseline = fetch_version_dir(version_dir, experiment_dir)
+    record.save(record_path)
+    run_objects: list[ObjectInfo] = []
+    for run_id in dict.fromkeys(run_ids_of(experiment_dir)):
+        prefix = check_key(f"runs/{run_id}")
+        found = runs.list(prefix)
+        if not any(info.key == f"{prefix}/manifest.json" for info in found):
+            raise ToolFailure(f"候補の run の詳細 {prefix}/ が研究の置き場に無い")
+        run_objects.extend(found)
+    try:
+        planned, dirs = _plan_sealed(sealed(), places)
+    except ToolFailure as exc:
+        raise _hide_sealed(exc, "封印のデータの一覧") from exc
+    except ValueError as exc:
+        raise SealedFailure(
+            "封印のデータの一覧: 物の名前が置き場の規則に合わない", str(exc)
+        ) from exc
+    total = sum(info.size for info in run_objects) + sum(size for _, _, size in planned)
+    if not space_ok(total):
+        raise NotEnoughSpace(total, runs=len(run_objects), sealed=len(planned))
+    record.sealed = {str(path): size for _, path, size in planned}
+    record.sealed_dirs = [str(path) for path in dirs]
+    record.save(record_path)  # 封印のファイルを書く前に、消す物を控える
+    for info in run_objects:
+        _fetch_checked(runs, info.key, work_root / check_key(info.key), info.size)
+    reader = sealed()  # 一時の名乗りの長さを取り寄せに使い切れるよう、名乗り直す
+    for number, (key, path, size) in enumerate(planned, 1):
+        try:
+            _fetch_checked(reader, key, path, size)
+        except (ToolFailure, OSError) as exc:
+            raise _hide_sealed(
+                exc, f"封印の物 {len(planned)} 件のうち {number} 件目の取り寄せ"
+            ) from exc
+    record.ready = True
+    record.save(record_path)
+    return experiment_dir
 
 
 # --- 消す・反映する ---------------------------------------------------------------------------
@@ -682,16 +739,18 @@ def remove_sealed(record_path: Path) -> int:
             f"置き場の外を指す控えの封印のファイル: {', '.join(outside)}",
         )
     removed = 0
-    for name in sorted(record.sealed):
+    names = sorted(record.sealed)
+    for number, name in enumerate(names, 1):
         path = Path(name)
-        Path(path.parent / f".{path.name}{_TMP_SUFFIX}").unlink(missing_ok=True)
-        try:
-            found = os.lstat(path)
-        except FileNotFoundError:
-            continue
-        if stat.S_ISREG(found.st_mode):
-            path.unlink()
-            removed += 1
+        with _local(f"封印の写し {len(names)} 件のうち {number} 件目を消す", sealed=True):
+            Path(path.parent / f".{path.name}{_TMP_SUFFIX}").unlink(missing_ok=True)
+            try:
+                found = os.lstat(path)
+            except FileNotFoundError:
+                continue
+            if stat.S_ISREG(found.st_mode):
+                path.unlink()
+                removed += 1
     for name in record.sealed_dirs:
         path = Path(name)
         if not record.inside_roots(path) and path not in record.roots:
@@ -701,15 +760,17 @@ def remove_sealed(record_path: Path) -> int:
         except OSError:
             pass
     record.sealed_removed = True
-    record.save(record_path)
+    with _local("封印の写しを消したことを控えに書く", sealed=True):
+        record.save(record_path)
     return removed
 
 
 def _remove_work_root(record: CopyRecord, work_parent: Path) -> None:
     if record.work_root.parent != work_parent:
         raise ToolFailure(f"控えの作業用の写しの置き場が違う: {record.work_root}")
-    if record.work_root.exists():
-        shutil.rmtree(record.work_root)
+    with _local("最終検証の作業用の写しを消す"):
+        if record.work_root.exists():
+            shutil.rmtree(record.work_root)
 
 
 def discard_copy(record_path: Path, work_parent: Path | None = None) -> None:
@@ -719,7 +780,8 @@ def discard_copy(record_path: Path, work_parent: Path | None = None) -> None:
         return
     remove_sealed(record_path)
     _remove_work_root(record, work_parent or record.work_root.parent)
-    record_path.unlink(missing_ok=True)
+    with _local("最終検証の作業用の写しの控えを消す"):
+        record_path.unlink(missing_ok=True)
 
 
 def _attempt_detail(key: str) -> bool:
@@ -763,6 +825,11 @@ def _move_kept(source: Path, target: Path) -> None:
     付け替える → 元を消す。本来の名前は付け替えでしか現れないので、あれば写し終えている（途中で
     止まった後の 1 歩は、元が残っていれば元を消すだけ）。元を消すのは写し終えた後だけ。
     """
+    with _local(f"前の試みの run の詳細 {source.name} を主の作業木へ移す"):
+        _move_kept_once(source, target)
+
+
+def _move_kept_once(source: Path, target: Path) -> None:
     if os.path.lexists(target):
         if os.path.lexists(source):
             _remove_tree(source)
@@ -778,15 +845,12 @@ def _move_kept(source: Path, target: Path) -> None:
         return
     except OSError as exc:
         if exc.errno != errno.EXDEV:
-            raise ToolFailure(f"前の試みの run の詳細を移せない: {exc}") from exc
-    try:
-        if source.is_dir() and not source.is_symlink():
-            shutil.copytree(source, temporary, symlinks=True)
-        else:
-            shutil.copy2(source, temporary, follow_symlinks=False)
-        os.rename(temporary, target)
-    except OSError as exc:
-        raise ToolFailure(f"前の試みの run の詳細を写せない: {exc}") from exc
+            raise
+    if source.is_dir() and not source.is_symlink():
+        shutil.copytree(source, temporary, symlinks=True)
+    else:
+        shutil.copy2(source, temporary, follow_symlinks=False)
+    os.rename(temporary, target)
     _remove_tree(source)
 
 
@@ -843,6 +907,19 @@ def close_copy(
         return None
     remove_sealed(record_path)
     record = CopyRecord.load(record_path) or record
+    with _local("最終検証の作業用の写しの後始末"):
+        return _close_rest(record_path, record, store, plan_path, work_parent, keep_root)
+
+
+def _close_rest(
+    record_path: Path,
+    record: CopyRecord,
+    store: ObjectStore,
+    plan_path: Path,
+    work_parent: Path,
+    keep_root: Path,
+) -> ReflectResult | None:
+    """`close_copy` の封印の写しを消した後の順（前の試みを移す → 反映 → 作業用の写しを消す）。"""
     _keep_attempts(record_path, record, keep_root)
     result: ReflectResult | None = None
     if record.ready and record.baseline is not None and not record.reflected:

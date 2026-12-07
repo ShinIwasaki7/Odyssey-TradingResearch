@@ -4469,7 +4469,14 @@ class Runner:
         )
         if self._aws(card) and "final" not in card.procs:
             # 起動しなかった（許可の一覧の外。`COST_RISK`）: 取ってきた写しをすぐ消す。
-            discard_copy(self._final_copy_record(card.card_id), self._final_work_parent())
+            # 消せなければ控えを残し、次の 1 歩の片づけ（`_sweep_final_copies`）がやり直す。
+            try:
+                discard_copy(self._final_copy_record(card.card_id), self._final_work_parent())
+            except ToolFailure as exc:
+                self._note_diagnosis(ctx, card, exc)
+                ctx.notes.append(
+                    f"{card.card_id}: 起動しなかった最終検証の写しを消せない（次の 1 歩）: {exc}"
+                )
 
     def _launch_reproduce(self, ctx: _Context, card: CardState, slots: int, mode: str) -> None:
         """元の実験の再現。探索の run と同じく、空きが 2 つなら並列、1 つなら順番を要求する

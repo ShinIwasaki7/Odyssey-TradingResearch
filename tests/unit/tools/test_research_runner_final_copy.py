@@ -22,6 +22,7 @@ from __future__ import annotations
 import errno
 import json
 import os
+import shutil
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -1061,3 +1062,148 @@ def test_a_mac_card_does_not_check_the_disk(
     _inject(rig, "C12", reservations=["final"])
     rig.step()
     assert rig.procs.by_kind("final-validate")
+
+
+# --- 手元のファイルの操作の失敗は道具の失敗（1 歩を落とさない。設計適合レビューの直し） -----------
+
+
+def _no_space_for_sealed(monkeypatch: pytest.MonkeyPatch, snapshots: Path) -> None:
+    """封印の写しを書くとき（snapshot の根の下）だけ、ディスクが埋まった失敗にする。"""
+    real = final_copy._replace_into  # noqa: SLF001
+
+    def replace_into(path: Path, chunks: Any) -> int:
+        if path.is_relative_to(snapshots):
+            raise OSError(errno.ENOSPC, "No space left on device", str(path))
+        return real(path, chunks)
+
+    monkeypatch.setattr(final_copy, "_replace_into", replace_into)
+
+
+def test_a_write_failure_while_fetching_sealed_is_a_tool_failure_without_names(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    setup = _Setup(tmp_path)
+    _no_space_for_sealed(monkeypatch, setup.snapshots)
+    with pytest.raises(final_copy.SealedFailure) as caught:
+        setup.open()
+    text = str(caught.value)
+    assert _shows_no_sealed_name(text) and str(tmp_path) not in text
+    assert "封印の物 3 件のうち 1 件目の取り寄せ" in text and "ENOSPC" in text
+    assert str(setup.snapshots) in diagnosis_of(caught.value)
+    for path in setup.sealed_paths():
+        assert not path.exists()
+    assert not setup.work_root.exists() and not setup.record.exists()
+
+
+def test_an_aws_card_write_failure_stops_the_card_without_breaking_the_step(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world, _, _ = _final_world(tmp_path)
+    _no_space_for_sealed(monkeypatch, world.rig.paths.snapshots)
+    notes = [*world.rig.step(), *world.rig.step()]  # 1 回やり直し → 止めて問う（落ちない）
+    assert world.reasons() == ["TOOL_FAILURE"]
+    assert not world.rig.procs.spawned
+    assert _sealed_on_mac(world) == []
+    assert not (tmp_path / "workcopy" / "private" / f"{CARD_ID}--final").exists()
+    texts = _issue_texts(world)
+    assert texts and all(_shows_no_sealed_name(text) for text in texts)
+    assert all(str(tmp_path) not in text for text in texts)
+    assert any("Mac の中だけ" in note and "No space left" in note for note in notes)
+
+
+def _lock_dir(path: Path) -> Callable[[], None]:
+    """ディレクトリの中を消せなくする（終わったら戻す関数を返す）。"""
+    path.chmod(0o500)
+    return lambda: path.chmod(0o700)
+
+
+def test_an_unlink_failure_of_the_sealed_copy_is_a_tool_failure_without_names(
+    tmp_path: Path,
+) -> None:
+    setup = _Setup(tmp_path)
+    setup.open()
+    unlock = _lock_dir(setup.sealed_paths()[0].parent)
+    try:
+        with pytest.raises(final_copy.SealedFailure) as caught:
+            remove_sealed(setup.record)
+    finally:
+        unlock()
+    text = str(caught.value)
+    assert _shows_no_sealed_name(text) and str(tmp_path) not in text
+    assert "封印の写し 3 件のうち" in text
+    assert "LEGACY_HOLDOUT" in diagnosis_of(caught.value)
+    record = CopyRecord.load(setup.record)
+    assert record is not None and not record.sealed_removed  # 次の 1 歩でやり直す
+    assert remove_sealed(setup.record) >= 1  # 戻れば消える
+    for path in setup.sealed_paths():
+        assert not path.exists()
+
+
+def test_an_aws_card_unlink_failure_after_the_final_does_not_break_the_step(
+    tmp_path: Path,
+) -> None:
+    world, _, _ = _final_world(tmp_path)
+    rig = world.rig
+    rig.step()
+    locked = sorted(rig.paths.snapshots.rglob("LEGACY_HOLDOUT"))[0]
+    rig.procs.finish("final-validate", 8)
+    unlock = _lock_dir(locked)
+    try:
+        notes = [*rig.step(), *rig.step()]  # 落ちない
+    finally:
+        unlock()
+    # 処理の印のあるカード: 後始末の道具の失敗（1 回やり直し → 止めて問う）。
+    assert world.reasons() == ["TOOL_FAILURE"]
+    texts = _issue_texts(world)
+    assert texts and all(_shows_no_sealed_name(text) for text in texts)
+    assert all(str(tmp_path) not in text for text in texts)
+    assert all(_shows_no_sealed_name(note) for note in notes if "Mac の中だけ" not in note)
+    assert any("封印の写し" in note and "消せない" in note for note in notes)
+    rig.step()
+    assert _sealed_on_mac(world) == []  # 戻れば次の 1 歩が消す
+
+
+def test_a_failure_to_move_an_attempt_keeps_everything_and_reflects_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    setup = _Setup(tmp_path)
+    experiment_dir = setup.open()
+    files = _write_attempt(experiment_dir, 1, RUN_A)
+    real = os.rename
+
+    def refuse(source: Any, target: Any) -> None:
+        if f"/{ATTEMPTS_DIRECTORY}/" in str(source):
+            raise PermissionError(errno.EACCES, "Permission denied", str(target))
+        real(source, target)
+
+    monkeypatch.setattr(os, "rename", refuse)
+    with pytest.raises(final_copy.LocalFailure) as caught:
+        setup.close()
+    assert str(tmp_path) not in str(caught.value) and "EACCES" in str(caught.value)
+    assert str(tmp_path) in diagnosis_of(caught.value)
+    for name, data in files.items():
+        assert (experiment_dir / name).read_bytes() == data  # 元は残る
+    assert f"{PREFIX}/final/1/permit.json" not in setup.research.objects  # 反映の前に止まる
+    assert _no_attempts_in_s3(setup) and setup.record.exists()
+    monkeypatch.setattr(os, "rename", real)
+    setup.close()  # 次の 1 歩でやり直せる
+    for name, data in files.items():
+        assert (setup.repo / PREFIX / name).read_bytes() == data
+
+
+def test_a_failure_to_remove_the_working_copy_keeps_the_record(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    setup = _Setup(tmp_path)
+    setup.open()
+
+    def refuse(path: Any, *args: Any, **kwargs: Any) -> None:
+        raise PermissionError(errno.EACCES, "Permission denied", str(path))
+
+    monkeypatch.setattr(shutil, "rmtree", refuse)
+    with pytest.raises(final_copy.LocalFailure) as caught:
+        setup.close()
+    assert str(tmp_path) not in str(caught.value)
+    assert setup.record.exists()  # 次の 1 歩が続きから消す
+    for path in setup.sealed_paths():
+        assert not path.exists()  # 封印の写しは先に消えている
