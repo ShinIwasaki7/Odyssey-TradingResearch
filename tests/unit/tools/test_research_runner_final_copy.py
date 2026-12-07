@@ -971,3 +971,93 @@ def test_a_sealed_fetch_unreachable_for_six_hours_stops_without_sealed_names(
     assert texts and all(_shows_no_sealed_name(text) for text in texts)
     assert all(_shows_no_sealed_name(note) for note in notes if "Mac の中だけ" not in note)
     assert any("Mac の中だけ" in note and "sealed/" in note for note in notes)
+
+
+# --- 作業用の写しの置き場は主の作業木と同じディスク（D37 第0.1節 31 の D） ------------------------
+
+
+def _other_disk(monkeypatch: pytest.MonkeyPatch, other: Path) -> None:
+    """`other` の下だけを別のディスクとして扱う（ディスクの番号の比べを差し替える）。"""
+    real = final_copy.device_of
+
+    def device(path: Path) -> int:
+        return -1 if path.expanduser().absolute().is_relative_to(other) else real(path)
+
+    monkeypatch.setattr(final_copy, "device_of", device)
+
+
+def test_same_disk_check_passes_on_one_disk_and_reads_only(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    work = tmp_path / "workcopy" / "private"
+    final_copy.check_same_disk(work, repo)  # まだ無い置き場は、いちばん近いある親で比べる
+    assert not work.exists()  # 何も作らない
+
+
+def test_another_disk_is_a_plain_failure_without_paths(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    work = tmp_path / "workcopy" / "private"
+    _other_disk(monkeypatch, tmp_path / "workcopy")
+    with pytest.raises(final_copy.WorkcopyOnOtherDisk) as caught:
+        final_copy.check_same_disk(work, tmp_path)
+    assert "aws.workcopy_root" in str(caught.value) and "同じディスク" in str(caught.value)
+    assert str(tmp_path) not in str(caught.value)
+    assert str(work) in diagnosis_of(caught.value)
+
+
+def test_an_aws_card_on_another_disk_stops_before_moving_anything(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world, sealed, sessions = _final_world(tmp_path)
+    _other_disk(monkeypatch, tmp_path / "workcopy")
+    world.client.calls.clear()
+    notes = world.rig.step()
+    assert world.reasons() == ["TOOL_FAILURE"]  # 1 回やり直しをせずに止めて問う
+    assert not world.rig.procs.spawned
+    assert sessions == [] and sealed.calls == []  # 封印の名乗りも一覧もしない
+    # 候補の run の詳細を S3 から読まない（ほかの 1 歩の読み（研究の画面の写しなど）は変わらない）。
+    assert not any(
+        str(kwargs.get("Key", kwargs.get("Prefix", ""))).startswith(f"runs/{RUN}")
+        for _, kwargs in world.client.calls
+    )
+    assert _sealed_on_mac(world) == []
+    assert not (tmp_path / "workcopy" / "private" / f"{CARD_ID}--final").exists()
+    assert not (world.rig.paths.cloud_dir / "final_copy" / f"{CARD_ID}.json").exists()
+    bodies = [issue.body for issue in world.rig.world.issues.values()]
+    assert any("aws.workcopy_root" in body for body in bodies)  # 人間が読んで直し方が分かる
+    assert all(str(tmp_path) not in body for body in bodies)
+    assert any("Mac の中だけ" in note and "workcopy" in note for note in notes)
+
+
+def test_an_aws_card_on_the_same_disk_goes_ahead(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world, _, _ = _final_world(tmp_path)
+    checked: list[Path] = []
+    real = final_copy.check_same_disk
+
+    def spy(work: Path, repo: Path) -> None:
+        checked.append(work)
+        real(work, repo)
+
+    monkeypatch.setattr(final_copy, "check_same_disk", spy)
+    world.rig.step()
+    assert checked == [tmp_path / "workcopy" / "private"]
+    assert world.rig.procs.by_kind("final-validate")
+    assert world.reasons() == []
+
+
+def test_a_mac_card_does_not_check_the_disk(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refuse(path: Path) -> int:
+        raise AssertionError("Mac のカードはディスクを比べない")
+
+    monkeypatch.setattr(final_copy, "device_of", refuse)
+    rig = make_rig(tmp_path)
+    from tests.fixtures.research_runner import _inject
+
+    _inject(rig, "C12", reservations=["final"])
+    rig.step()
+    assert rig.procs.by_kind("final-validate")

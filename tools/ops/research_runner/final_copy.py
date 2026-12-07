@@ -31,6 +31,9 @@ ADR-0050 第2項の 3）。
 - **問いに出る文に封印の物の名前と大きさを出さない**（D37 第0.1節 31 の B）: 封印のデータに関わる
   失敗の文は件数だけにする。名前と大きさは失敗の `diagnosis`（`diagnosis_of`）にだけ持たせ、実行器は
   それを Mac の中の 1 歩の控えにだけ書く（止まりの問いの issue・カードの理由には写さない）。
+- **作業用の写しの置き場はリポジトリと同じディスク**（D37 第0.1節 31 の D）: 最終検証のコマンドは
+  やり直しのとき、主の作業木の run の詳細を作業用の写しへ名前の付け替えで退ける（別のディスクでは
+  失敗する）。設定が別のディスクを指していれば、何かを取ってくる前に止める（`check_same_disk`）。
 
 この部品は実行器の状態に依存せず、macOS の前提を入れない（D37 §11 の 1。司令機にも載せられる）。
 """
@@ -86,10 +89,13 @@ __all__ = [
     "SealedFailure",
     "SealedPlace",
     "SealedUnavailable",
+    "WorkcopyOnOtherDisk",
     "StoreDownloader",
     "assume_final_reader",
+    "check_same_disk",
     "close_copy",
     "diagnosis_of",
+    "device_of",
     "discard_copy",
     "final_reader",
     "open_copy",
@@ -186,6 +192,37 @@ class NotEnoughSpace(ToolFailure):
             f"最終検証の作業用の写し（候補の run の詳細 {runs} 件と封印の物 {sealed} 件）を置く"
             "空きが足りない（大きさは Mac の 1 歩の控えにだけ書いた）"
         )
+
+
+class WorkcopyOnOtherDisk(ToolFailure):
+    """作業用の写しの置き場（`aws.workcopy_root`）が主の作業木と別のディスクにある（設定の誤り。
+    最終検証を始める前に止める。D37 第0.1節 31 の D）。文はパスを含まない（問いに載せる）。パスは
+    `diagnosis`（Mac の中の 1 歩の控えにだけ書く）。"""
+
+    def __init__(self, work_root: Path, repo: Path) -> None:
+        self.diagnosis = f"作業用の写しの置き場 {work_root}、主の作業木 {repo}"
+        super().__init__(
+            "作業用の写しの置き場（configs/runner/compute.yaml の aws.workcopy_root）が、"
+            "主の作業木と別のディスクを指している。最終検証のやり直しで、最終検証のコマンドが"
+            "主の作業木の run の詳細を作業用の写しへ名前の付け替えで退けるので、別のディスクでは"
+            "失敗する。最終検証は始めていない（何も取ってきていない）。aws.workcopy_root を主の"
+            "作業木と同じディスクの場所に直す PR を merge してから答える"
+        )
+
+
+def device_of(path: Path) -> int:
+    """パスのディスクの番号（まだ無いパスは、いちばん近いある親の番号。リンクはたどる）。"""
+    current = path.expanduser().absolute()
+    while not current.exists() and current.parent != current:
+        current = current.parent
+    return os.stat(current).st_dev
+
+
+def check_same_disk(work_root: Path, repo: Path) -> None:
+    """作業用の写しの置き場が主の作業木と同じディスクか（違えば `WorkcopyOnOtherDisk`。手元の
+    読みだけ。何も作らない）。"""
+    if device_of(work_root) != device_of(repo):
+        raise WorkcopyOnOtherDisk(work_root, repo)
 
 
 def diagnosis_of(error: BaseException) -> str:

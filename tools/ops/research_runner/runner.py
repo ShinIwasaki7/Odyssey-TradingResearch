@@ -81,6 +81,7 @@ from tools.ops.hypothesis_cards.queue import (
 )
 from tools.ops.hypothesis_cards.repo import LOOPS_DIR, RepoView, ToolFailure
 from tools.ops.hypothesis_cards.screening import CARD_PREREG_REJECTED, check_change, screen_card
+from tools.ops.research_runner import final_copy
 from tools.ops.research_runner.boot import is_new_boot
 from tools.ops.research_runner.bundle import REVIEW_LEDGER as REVIEW_LEDGER
 from tools.ops.research_runner.bundle import TRIAL_LEDGER as TRIAL_LEDGER
@@ -141,6 +142,7 @@ from tools.ops.research_runner.final_copy import (
     Downloader,
     NotEnoughSpace,
     StoreDownloader,
+    WorkcopyOnOtherDisk,
     close_copy,
     diagnosis_of,
     discard_copy,
@@ -3091,7 +3093,23 @@ class Runner:
 
         失敗の文（カードの理由・止まりの問いに渡す）は封印の物の件数だけ。名前・大きさは診断として
         Mac の中の 1 歩の控えにだけ書く（D37 第0.1節 31 の B）。
+
+        いちばん先に、作業用の写しの置き場が主の作業木と同じディスクかを確かめる。違えば何も
+        動かさずに、設定の誤りとしてカードを止めて問う（やり直しても直らないので、1 回やり直しは
+        しない。問いの文に直し方を載せる。D37 第0.1節 31 の D）。
         """
+        try:
+            final_copy.check_same_disk(self._final_work_parent(), self.paths.repo)
+        except WorkcopyOnOtherDisk as exc:
+            self._note_diagnosis(ctx, card, exc)
+            self._stop_card(ctx, card, "TOOL_FAILURE", str(exc), appendix=(str(exc),))
+            return None
+        except ToolFailure as exc:
+            self._tool_failure(ctx, card, f"最終検証の作業用の写し: {exc}")
+            return None
+        except OSError as exc:
+            self._tool_failure(ctx, card, f"作業用の写しの置き場のディスクを確かめられない: {exc}")
+            return None
         record = self._final_copy_record(card.card_id)
         if record.exists() and not self._final_copy_closed(ctx, card):
             return None  # 前の写しの後始末が済むまで起動しない
