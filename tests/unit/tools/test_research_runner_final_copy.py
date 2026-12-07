@@ -12,11 +12,16 @@ AWS を呼ばない。偽物の S3（`MemoryS3`）と偽物の STS と、人工�
 - 途中で失敗したら、取ってきた物をすべて消す。実行器が途中で止まった写しは、次の 1 歩が消す。
 - 実行器の流れ（`place: aws` のカードの C12）: Mac の枠で最終検証を起動し、終わったら後始末してから
   いまの記録の PR へ進む。Mac のカードの最終検証は変わらない。
+- 前の試みの run の詳細（`final/<実行>/attempts/`）は正本に戻さず、主の作業木に移して残す。別の
+  ディスクでも、途中で止まっても、S3 に上がらず・二重に消えない（D37 第0.1節 31 の A）。
+- 止まりの問い・カードの理由に、封印の物の名前と大きさが出ない（件数だけ。D37 第0.1節 31 の B）。
 """
 
 from __future__ import annotations
 
+import errno
 import json
+import os
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -34,7 +39,9 @@ from tests.fixtures.research_store import (
 from tests.fixtures.runner_ci import final_ledger
 from tests.unit.tools.test_research_runner_cloud_flow import AwsWorld, _aws_card
 from tools.ops.hypothesis_cards.repo import ToolFailure
+from tools.ops.research_runner import final_copy
 from tools.ops.research_runner.final_copy import (
+    ATTEMPTS_DIRECTORY,
     FINAL_READER_ROLE,
     READ_OPERATIONS,
     READER_SESSION_SECONDS,
@@ -46,6 +53,7 @@ from tools.ops.research_runner.final_copy import (
     StoreDownloader,
     assume_final_reader,
     close_copy,
+    diagnosis_of,
     discard_copy,
     open_copy,
     remove_sealed,
@@ -144,6 +152,7 @@ class _Setup:
             store=memory_store(self.research),
             plan_path=self.plan,
             work_parent=self.work_parent,
+            keep_root=self.repo,
         )
 
     def sealed_paths(self) -> list[Path]:
@@ -666,3 +675,299 @@ def test_a_running_final_validation_keeps_its_sealed_copy(tmp_path: Path) -> Non
     for _ in range(4):
         rig.step()
     assert len(_sealed_on_mac(world)) == 3  # 走っている間は消さない
+
+
+# --- 前の試みの run の詳細は Mac に残す（D37 第0.1節 31 の A） ----------------------------------
+
+RUN_A = "8" * 64
+RUN_B = "9" * 64
+
+
+def _write_attempt(experiment_dir: Path, attempt: int, run_id: str) -> dict[str, bytes]:
+    """最終検証のコマンドの代わり: やり直しで前の試みの途中の run を `attempts/<n>/runs/` へ退け、
+    `final/1/` に控えと試みの記録を書く（人工のバイト列）。版のディレクトリからの相対の名前を
+    返す。"""
+    files = {
+        f"final/1/{ATTEMPTS_DIRECTORY}/{attempt}/runs/{run_id}/config.json": b'{"partial": 1}\n',
+        f"final/1/{ATTEMPTS_DIRECTORY}/{attempt}/runs/{run_id}/trace/part-0.parquet": ART * 5,
+    }
+    for name, data in files.items():
+        (experiment_dir / name).parent.mkdir(parents=True, exist_ok=True)
+        (experiment_dir / name).write_bytes(data)
+    (experiment_dir / "final" / "1" / "permit.json").write_bytes(b"{}")
+    with (experiment_dir / "final" / "1" / "attempts.jsonl").open("ab") as handle:
+        handle.write(b'{"event": "STARTED", "attempt": %d}\n' % (attempt + 1))
+    return files
+
+
+def _no_attempts_in_s3(setup: _Setup) -> bool:
+    return not any(f"/{ATTEMPTS_DIRECTORY}/" in key for key in setup.research.objects)
+
+
+def test_the_attempts_directory_matches_the_final_command() -> None:
+    from odyssey_fx.app.final_validation_records import ATTEMPTS_DIRECTORY as used_by_final
+
+    assert used_by_final == ATTEMPTS_DIRECTORY
+
+
+def test_attempt_run_details_stay_on_the_mac_and_are_not_reflected(tmp_path: Path) -> None:
+    setup = _Setup(tmp_path)
+    experiment_dir = setup.open()
+    files = _write_attempt(experiment_dir, 1, RUN_A)
+    result = setup.close()
+    # S3 には final/ の記録だけ。前の試みの run の詳細は上げない。
+    assert result is not None and result.written == 2
+    assert f"{PREFIX}/final/1/permit.json" in setup.research.objects
+    assert f"{PREFIX}/final/1/attempts.jsonl" in setup.research.objects
+    assert _no_attempts_in_s3(setup)
+    assert not any(
+        op == "put_object" and "attempts/" in str(kw.get("Key")) for op, kw in setup.research.calls
+    )
+    # Mac の主の作業木の同じ場所（Mac のカードと同じ形）に残る。作業用の写しは消える。
+    for name, data in files.items():
+        assert (setup.repo / PREFIX / name).read_bytes() == data
+    assert not setup.work_root.exists() and not setup.record.exists()
+
+
+def test_a_second_retry_keeps_both_attempts_on_the_mac(tmp_path: Path) -> None:
+    setup = _Setup(tmp_path)
+    first = _write_attempt(setup.open(), 1, RUN_A)
+    setup.close()
+    # 2 回目のやり直し: 正本の final/ を取ってきた写しに、試み 2 の途中の run が退けられる。
+    experiment_dir = setup.open()
+    assert not (experiment_dir / "final" / "1" / ATTEMPTS_DIRECTORY).exists()  # S3 に無い
+    second = _write_attempt(experiment_dir, 2, RUN_B)
+    setup.close()
+    assert _no_attempts_in_s3(setup)
+    for name, data in {**first, **second}.items():
+        assert (setup.repo / PREFIX / name).read_bytes() == data
+    assert not setup.work_root.exists() and not setup.record.exists()
+
+
+def _cross_device(monkeypatch: pytest.MonkeyPatch, work_root: Path) -> None:
+    """作業用の写しから外への名前の付け替えを、別のディスクとして断る。"""
+    real = os.rename
+
+    def rename(source: Any, target: Any) -> None:
+        if Path(source).is_relative_to(work_root) and not Path(target).is_relative_to(work_root):
+            raise OSError(errno.EXDEV, "Invalid cross-device link")
+        real(source, target)
+
+    monkeypatch.setattr(os, "rename", rename)
+
+
+def test_attempts_are_kept_across_disks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    setup = _Setup(tmp_path)
+    files = _write_attempt(setup.open(), 1, RUN_A)
+    _cross_device(monkeypatch, setup.work_root)
+    setup.close()
+    for name, data in files.items():
+        assert (setup.repo / PREFIX / name).read_bytes() == data
+    kept = setup.repo / PREFIX / "final" / "1" / ATTEMPTS_DIRECTORY
+    assert not [path for path in kept.iterdir() if path.name.startswith(".")]  # 一時名を残さない
+    assert _no_attempts_in_s3(setup)
+    assert not setup.work_root.exists()
+
+
+def test_a_stop_after_copying_removes_the_source_once_and_keeps_the_copy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """写し終えて元を消す前に止まった: 次の 1 歩は元を消すだけ（残す先は消さない・写し
+    直さない）。"""
+    setup = _Setup(tmp_path)
+    files = _write_attempt(setup.open(), 1, RUN_A)
+    _cross_device(monkeypatch, setup.work_root)
+    real = final_copy._remove_tree  # noqa: SLF001
+    stopped: list[Path] = []
+
+    def stop_once(path: Path) -> None:
+        if path.is_relative_to(setup.work_root) and not stopped:
+            stopped.append(path)
+            raise KeyboardInterrupt  # 実行器が止まった
+        real(path)
+
+    monkeypatch.setattr(final_copy, "_remove_tree", stop_once)
+    with pytest.raises(KeyboardInterrupt):
+        setup.close()
+    record = CopyRecord.load(setup.record)
+    assert record is not None and record.kept == [f"final/1/{ATTEMPTS_DIRECTORY}/1"]
+    assert _no_attempts_in_s3(setup)
+    assert setup.work_root.exists()
+    setup.close()
+    for name, data in files.items():
+        assert (setup.repo / PREFIX / name).read_bytes() == data
+    assert _no_attempts_in_s3(setup)
+    assert not setup.work_root.exists() and not setup.record.exists()
+
+
+def test_a_half_copy_from_a_stopped_step_is_redone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """写しかけ（一時名）で止まった: 次の 1 歩は一時名を消して写し直す（元はそのまま）。"""
+    setup = _Setup(tmp_path)
+    files = _write_attempt(setup.open(), 1, RUN_A)
+    _cross_device(monkeypatch, setup.work_root)
+    target = setup.repo / PREFIX / "final" / "1" / ATTEMPTS_DIRECTORY / "1"
+    half = target.parent / ".1.final-keep-tmp"
+    half.mkdir(parents=True)
+    (half / "broken").write_bytes(b"half")
+    setup.close()
+    for name, data in files.items():
+        assert (setup.repo / PREFIX / name).read_bytes() == data
+    assert not half.exists() and not (target / "broken").exists()
+
+
+def test_an_existing_attempt_at_the_keep_place_stops_without_moving_or_deleting(
+    tmp_path: Path,
+) -> None:
+    setup = _Setup(tmp_path)
+    experiment_dir = setup.open()
+    files = _write_attempt(experiment_dir, 1, RUN_A)
+    existing = setup.repo / PREFIX / "final" / "1" / ATTEMPTS_DIRECTORY / "1" / "mine.txt"
+    existing.parent.mkdir(parents=True)
+    existing.write_bytes(b"already on the mac")
+    with pytest.raises(ToolFailure, match="既にある"):
+        setup.close()
+    assert existing.read_bytes() == b"already on the mac"
+    for name, data in files.items():
+        assert (experiment_dir / name).read_bytes() == data  # 写しも残す
+    assert f"{PREFIX}/final/1/permit.json" not in setup.research.objects  # 反映の前に止まる
+    for path in setup.sealed_paths():
+        assert not path.exists()  # 封印の写しは先に消えている
+
+
+def test_unreachable_reflection_keeps_attempts_on_the_mac_first(tmp_path: Path) -> None:
+    setup = _Setup(tmp_path)
+    files = _write_attempt(setup.open(), 1, RUN_A)
+    setup.research.fail("put_object")
+    with pytest.raises(StoreUnavailable):
+        setup.close()
+    for name, data in files.items():
+        assert (setup.repo / PREFIX / name).read_bytes() == data  # 通信の前に移した
+    setup.close()
+    assert f"{PREFIX}/final/1/permit.json" in setup.research.objects
+    assert _no_attempts_in_s3(setup)
+    for name, data in files.items():
+        assert (setup.repo / PREFIX / name).read_bytes() == data
+    assert not setup.work_root.exists() and not setup.record.exists()
+
+
+def test_an_aws_card_retry_keeps_the_attempt_in_the_main_worktree(tmp_path: Path) -> None:
+    """実行器の流れ: やり直しの最終検証が退けた前の試みの run の詳細は、主の作業木に残る。"""
+    world, _, _ = _final_world(tmp_path)
+    rig = world.rig
+    rig.step()
+    command = rig.procs.by_kind("final-validate")["command"]
+    experiment_dir = Path(command[command.index("--experiment-dir") + 1])
+    files = _write_attempt(experiment_dir, 1, RUN_A)
+    rig.procs.finish("final-validate", 8)
+    rig.step()
+    for name, data in files.items():
+        assert (rig.world.repo / PREFIX / name).read_bytes() == data
+    assert not any(f"/{ATTEMPTS_DIRECTORY}/" in key for key in world.client.objects)
+    assert f"{PREFIX}/final/1/permit.json" in world.client.objects
+
+
+# --- 止まりの問いに封印の物の名前と大きさを出さない（D37 第0.1節 31 の B） ------------------------
+
+#: 封印の物の名前に入る文字（snapshot・スワップの版の識別子、区分・ファイルの名前）。
+_SEALED_WORDS = (
+    "sealed/",
+    SNAPSHOT,
+    SWAP,
+    "LEGACY_HOLDOUT",
+    "FORWARD_HOLDOUT",
+    "table.csv",
+    "part-0.parquet",
+)
+
+
+def _shows_no_sealed_name(text: str) -> bool:
+    return not any(word in text for word in _SEALED_WORDS)
+
+
+class _FailWithName:
+    """取り寄せで、物の名前と大きさを含む文で失敗する口。"""
+
+    def __init__(self, inner: StoreDownloader, error: type[ToolFailure]) -> None:
+        self.inner = inner
+        self.error = error
+
+    def list(self, prefix: str) -> Any:
+        return self.inner.list(prefix)
+
+    def download(self, key: str, path: Path) -> int:
+        raise self.error(f"{key}: 大きさ 987654 の取り寄せに失敗")
+
+
+@pytest.mark.parametrize("error", [StoreUnavailable, ToolFailure])
+def test_sealed_fetch_failures_show_counts_only(tmp_path: Path, error: type[ToolFailure]) -> None:
+    setup = _Setup(tmp_path)
+    setup.reader = lambda: _FailWithName(StoreDownloader(memory_store(setup.sealed)), error)  # type: ignore[method-assign,assignment,return-value]
+    with pytest.raises(ToolFailure) as caught:
+        setup.open()
+    text = str(caught.value)
+    assert _shows_no_sealed_name(text) and "987654" not in text
+    assert "封印の物 3 件のうち 1 件目" in text
+    # 種類は保つ（届かないは待つ、ほかは道具の失敗）。名前と大きさは診断にだけ残る。
+    assert isinstance(caught.value, StoreUnavailable) == (error is StoreUnavailable)
+    assert SEALED_PART in diagnosis_of(caught.value) or "sealed/" in diagnosis_of(caught.value)
+    assert "987654" in diagnosis_of(caught.value)
+
+
+def test_not_enough_space_shows_counts_only(tmp_path: Path) -> None:
+    setup = _Setup(tmp_path)
+    with pytest.raises(NotEnoughSpace) as caught:
+        setup.open(space=lambda total: False)
+    total = sum(len(RUN_FILES[key]) for key in RUN_FILES) + len(ART) * (1 + 2 + 3)
+    assert str(total) not in str(caught.value)
+    assert "候補の run の詳細 2 件と封印の物 3 件" in str(caught.value)
+    assert str(total) in diagnosis_of(caught.value)
+
+
+def test_a_tampered_record_names_no_sealed_file_in_the_failure(tmp_path: Path) -> None:
+    setup = _Setup(tmp_path)
+    setup.open()
+    data = json.loads(setup.record.read_text(encoding="utf-8"))
+    data["sealed"][str(tmp_path / SNAPSHOT / "LEGACY_HOLDOUT" / "part-0.parquet")] = 4
+    setup.record.write_text(json.dumps(data), encoding="utf-8")
+    with pytest.raises(ToolFailure) as caught:
+        remove_sealed(setup.record)
+    assert _shows_no_sealed_name(str(caught.value))
+    assert "LEGACY_HOLDOUT" in diagnosis_of(caught.value)
+    for path in setup.sealed_paths():
+        assert path.exists()  # 何も消していない
+
+
+def _issue_texts(world: AwsWorld) -> list[str]:
+    issues = [f"{issue.title}\n{issue.body}" for issue in world.rig.world.issues.values()]
+    details = [str(item.get("detail", "")) for item in world.rig.card(CARD_ID)["reasons"]]
+    return issues + details
+
+
+def test_a_stop_for_too_little_disk_asks_without_sealed_names_or_sizes(tmp_path: Path) -> None:
+    world, _, _ = _final_world(tmp_path)
+    world.rig.system.disk = 25 * 1000**3 + 4 * 1000**3
+    notes = world.rig.step()
+    assert world.reasons() == ["TOOL_FAILURE"]
+    texts = _issue_texts(world)
+    assert texts and all(_shows_no_sealed_name(text) for text in texts)
+    total = sum(len(RUN_FILES[key]) for key in RUN_FILES) + len(ART) * (1 + 2 + 3)
+    assert all(str(total) not in text for text in texts)
+    assert any("封印の物 3 件" in text for text in texts)
+    # 大きさの診断は Mac の中の 1 歩の控え（実行器の出力）にだけ書く。
+    assert any("Mac の中だけ" in note and str(total) in note for note in notes)
+
+
+def test_a_sealed_fetch_unreachable_for_six_hours_stops_without_sealed_names(
+    tmp_path: Path,
+) -> None:
+    world, sealed, _ = _final_world(tmp_path)
+    sealed.fail("get_object", times=10)
+    notes = [*world.rig.step(), *world.rig.step(minutes=6 * 60 + 5)]
+    assert world.reasons() == ["TOOL_FAILURE"]
+    assert _sealed_on_mac(world) == []
+    texts = _issue_texts(world)
+    assert texts and all(_shows_no_sealed_name(text) for text in texts)
+    assert all(_shows_no_sealed_name(note) for note in notes if "Mac の中だけ" not in note)
+    assert any("Mac の中だけ" in note and "sealed/" in note for note in notes)

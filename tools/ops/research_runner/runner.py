@@ -142,6 +142,7 @@ from tools.ops.research_runner.final_copy import (
     NotEnoughSpace,
     StoreDownloader,
     close_copy,
+    diagnosis_of,
     discard_copy,
     open_copy,
     remove_sealed,
@@ -3061,7 +3062,7 @@ class Runner:
         return self._workcopy_root() / "private"
 
     def _final_copy_in_use(self, ctx: _Context, card: CardState) -> bool:
-        """最終検証を起動すると封印の写しを共有しうるか（同時に 1 本。本 PR の仮置き）。
+        """最終検証を起動すると封印の写しを共有しうるか（同時に 1 本。決定済み（D37 第0.1節 31））。
 
         ほかのカードの写しの控えがある、または（このカードが AWS のカードなら）ほかのカードの
         最終検証が走っている。
@@ -3085,8 +3086,11 @@ class Runner:
 
         - 届かない: 6 時間まで変化なしで待つ（D37 の仮置き 19）。
         - 空きが足りない: 走っている重い処理があれば待つ。無ければカードの道具の失敗で止めて問う
-          （本 PR の仮置き）。
+          （決定済み（D37 第0.1節 31））。
         - 権限・設定の誤り・候補の run の詳細が無い: 道具の失敗（1 回やり直し → 止めて問う）。
+
+        失敗の文（カードの理由・止まりの問いに渡す）は封印の物の件数だけ。名前・大きさは診断として
+        Mac の中の 1 歩の控えにだけ書く（D37 第0.1節 31 の B）。
         """
         record = self._final_copy_record(card.card_id)
         if record.exists() and not self._final_copy_closed(ctx, card):
@@ -3125,28 +3129,43 @@ class Runner:
                 places=sealed_places(self.paths.snapshots, self.paths.repo),
                 space_ok=space_ok,
             )
-        except NotEnoughSpace as exc:
-            if self._used(ctx)[1]:
-                ctx.notes.append(f"{card.card_id}: {exc}（走っている処理を待つ）")
-            else:
-                self._stop_card(ctx, card, "TOOL_FAILURE", str(exc))
-            return None
-        except (StoreUnavailable, CloudUnavailable) as exc:
-            self._cloud_unreachable(ctx, card, f"最終検証の作業用の写し: {exc}")
-            return None
         except ToolFailure as exc:
-            self._tool_failure(ctx, card, f"最終検証の作業用の写し: {exc}")
+            self._note_diagnosis(ctx, card, exc)
+            self._final_copy_failed(ctx, card, exc)
             return None
         ctx.cloud_ok = True
         ctx.notes.append(f"{card.card_id}: 最終検証の作業用の写しを取ってきた")
         return opened
 
+    def _note_diagnosis(self, ctx: _Context, card: CardState, exc: BaseException) -> None:
+        """封印の物の名前・大きさを含む診断を、Mac の中の 1 歩の控えにだけ書く（カードの理由・
+        止まりの問いには写さない。D37 第0.1節 31 の B）。"""
+        found = diagnosis_of(exc)
+        if found:
+            ctx.notes.append(
+                f"{card.card_id}: 最終検証の作業用の写しの診断（Mac の中だけ）: {found}"
+            )
+
+    def _final_copy_failed(self, ctx: _Context, card: CardState, exc: ToolFailure) -> None:
+        """作業用の写しを取ってこられなかったときの扱い（文は `str(exc)`。件数だけ）。"""
+        if isinstance(exc, NotEnoughSpace):
+            if self._used(ctx)[1]:
+                ctx.notes.append(f"{card.card_id}: {exc}（走っている処理を待つ）")
+            else:
+                self._stop_card(ctx, card, "TOOL_FAILURE", str(exc))
+        elif isinstance(exc, StoreUnavailable | CloudUnavailable):
+            self._cloud_unreachable(ctx, card, f"最終検証の作業用の写し: {exc}")
+        else:
+            self._tool_failure(ctx, card, f"最終検証の作業用の写し: {exc}")
+
     def _final_copy_closed(self, ctx: _Context, card: CardState) -> bool:
         """最終検証が終わった後の後始末（控えが無ければ `True`。Mac のカードは控えを作らない）。
 
-        封印の写しを消す（手元だけ。必ず先）→ `final/` を正本に反映する → 作業用の写しを消す。
-        届かなければ 6 時間まで待ち、食い違いは `VERSION_DIR_CONFLICT`（正本は変えず、作業用の
-        写しは残す。D37 §5.6）。どちらも `False`（最終検証の処理の印を残し、次の 1 歩でやり直す）。
+        封印の写しを消す（手元だけ。必ず先）→ 前の試みの run の詳細を主の作業木へ移して残す（手元
+        だけ。D37 第0.1節 31 の A）→ `final/` を正本に反映する（前の試みの run の詳細は除く）→
+        作業用の写しを消す。届かなければ 6 時間まで待ち、食い違いは `VERSION_DIR_CONFLICT`（正本は
+        変えず、作業用の写しは残す。D37 §5.6）。どちらも `False`（最終検証の処理の印を残し、
+        次の 1 歩でやり直す）。
         """
         record = self._final_copy_record(card.card_id)
         if not record.exists():
@@ -3157,6 +3176,8 @@ class Runner:
                 store=self._remote(),
                 plan_path=self._final_plan_path(card.card_id),
                 work_parent=self._final_work_parent(),
+                # 前の試みの run の詳細は主の作業木に残す（D37 第0.1節 31 の A）
+                keep_root=self.paths.repo,
             )
         except (StoreUnavailable, CloudUnavailable) as exc:
             self._cloud_unreachable(ctx, card, f"最終検証の記録の反映: {exc}")
@@ -3165,6 +3186,7 @@ class Runner:
             self._stop_card(ctx, card, "VERSION_DIR_CONFLICT", f"最終検証の記録の反映: {exc}")
             return False
         except ToolFailure as exc:
+            self._note_diagnosis(ctx, card, exc)
             self._tool_failure(ctx, card, f"最終検証の作業用の写しの後始末: {exc}")
             return False
         ctx.cloud_ok = True
@@ -3210,6 +3232,8 @@ class Runner:
                 removed = remove_sealed(path)
             except ToolFailure as exc:
                 ctx.notes.append(f"{path.stem}: 封印の写しを消せない（次の 1 歩）: {exc}")
+                if diagnosis_of(exc):
+                    ctx.notes.append(f"{path.stem}: 診断（Mac の中だけ）: {diagnosis_of(exc)}")
                 continue
             if removed:
                 ctx.notes.append(f"{path.stem}: 最終検証の封印の写しを消した（{removed} 件）")
