@@ -3216,6 +3216,8 @@ class Runner:
         record = self._final_copy_record(card.card_id)
         if not record.exists():
             return True
+        if card.card_id in ctx.sealed_left:
+            return False  # この 1 歩の片づけで封印の写しを消せなかった（数え済み。E）
         try:
             result = close_copy(
                 record,
@@ -3285,16 +3287,25 @@ class Runner:
         if card.card_id in ctx.sealed_left:
             return  # この 1 歩では数え済み（片づけと起動の前の後始末の両方で失敗した）
         ctx.sealed_left.add(card.card_id)
+        if isinstance(exc, SealedFailure):
+            text = str(exc)  # 件数と失敗の種類だけ（`final_copy` が作る文）
+        else:
+            # 控えが読めない・書けないなど: 文にパスが入りうるので、問いには固定の文だけを出す。
+            text = (
+                f"封印の写しの控えを扱えない（{type(exc).__name__}。詳細は Mac の 1 歩の控えに"
+                "だけ書いた）"
+            )
+            ctx.notes.append(f"{card.card_id}: 封印の写しの診断（Mac の中だけ）: {exc}")
         if card.retries.get("TOOL_FAILURE", 0) == 0:
             card.retries["TOOL_FAILURE"] = 1
-            ctx.notes.append(f"{card.card_id}: 封印の写しを消せない（次の 1 歩でやり直す）: {exc}")
+            ctx.notes.append(f"{card.card_id}: 封印の写しを消せない（次の 1 歩でやり直す）: {text}")
             return
         self._stop_card(
             ctx,
             card,
             "TOOL_FAILURE",
-            f"封印の写しを消せない: {exc}",
-            appendix=(f"最終検証のために取ってきた封印のデータの写しが Mac に残っている: {exc}",),
+            f"封印の写しを消せない: {text}",
+            appendix=(f"最終検証のために取ってきた封印のデータの写しが Mac に残っている: {text}",),
         )
 
     def _remove_finished_sealed(

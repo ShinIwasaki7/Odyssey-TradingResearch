@@ -1287,3 +1287,19 @@ def test_after_the_answer_an_unremovable_copy_stops_again(tmp_path: Path) -> Non
     finally:
         unlock()
     assert _sealed_on_mac(world)  # 消せなかった写しは残っている
+
+
+def test_an_unreadable_record_asks_without_its_path(tmp_path: Path) -> None:
+    """控えが読めない: 問いは出るが、文に Mac のパスが無い（パスは 1 歩の控えの診断だけ）。"""
+    world, _, _ = _final_world(tmp_path)
+    rig = world.rig
+    _left_copy(world)
+    record = rig.paths.cloud_dir / "final_copy" / f"{CARD_ID}.json"
+    record.write_text("{broken", encoding="utf-8")
+    notes = [*rig.step(), *rig.step()]
+    assert world.reasons() == ["TOOL_FAILURE"]
+    body = rig.world.issue_for("TOOL_FAILURE").body
+    assert "封印のデータの写しが Mac に残っている" in body and "控えを扱えない" in body
+    texts = _issue_texts(world)
+    assert all(str(tmp_path) not in text and str(record) not in text for text in texts)
+    assert any("Mac の中だけ" in note and str(record) in note for note in notes)
