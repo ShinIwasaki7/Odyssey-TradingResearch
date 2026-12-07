@@ -11,6 +11,9 @@
 
 評価の成果物は run 本体と分けて、`eval/<run_evaluation_id>/` ごとに同じ 3 つの場合を当てる（完成の
 印は `evaluation.json`）。run 本体が (b) でも、新しい評価の識別子の成果物は (a) で写す。
+run 本体が (c) なら、その run の評価の成果物は 1 つも写さない（置き先の本体は前の結果のままなので、
+拒んだ結果から計算した評価を同じ `runs/<run_id>/eval/` に完成済みとして出さない。PR #324 の
+Codex の 3 巡目の指摘）。
 
 **結果のダイジェスト**（本 PR の仮置き。run の manifest には結果のダイジェストの項目が無い）:
 
@@ -35,6 +38,11 @@
 ほかの成果物（run の詳細でも版のディレクトリでもない、新しく書かれたファイル。再現の出力など）は、
 物ごとに「無ければ作る」（`If-None-Match`）で上げる。既にあって SHA-256 が同じなら上げない、違えば
 食い違いの印（本 PR の仮置き）。
+
+**ふつうのファイルでない物（リンクなど）は、その単位だけを上げずに `unsupported` に残し、ほかの
+単位の上げ込みは続ける**（D37 §5.2.1 の 16。正本との食い違いではないので `RUN_ARTIFACT_CONFLICT`
+にしない）。単位は、run 本体（その run の評価の成果物も上げない）・評価の成果物 1 つ・ほかの成果物の
+ファイル 1 つ。
 """
 
 from __future__ import annotations
@@ -76,18 +84,24 @@ CONFLICT: Final = "RUN_ARTIFACT_CONFLICT"
 
 @dataclass(slots=True)
 class UploadResult:
-    """上げた物の数と大きさ、食い違いの印、上げなかった不完全な run。"""
+    """上げた物の数と大きさ、食い違いの印、上げなかった不完全な run と非対応の物。"""
 
     objects: int = 0
     size: int = 0
     conflicts: list[dict[str, str]] = field(default_factory=list)
     incomplete: list[str] = field(default_factory=list)
+    #: ふつうのファイルでない物があって上げなかった単位（場所と説明）。
+    unsupported: list[dict[str, str]] = field(default_factory=list)
 
     def add(self, other: UploadResult) -> None:
         self.objects += other.objects
         self.size += other.size
         self.conflicts.extend(other.conflicts)
         self.incomplete.extend(other.incomplete)
+        self.unsupported.extend(other.unsupported)
+
+    def refuse(self, path: str, exc: Exception) -> None:
+        self.unsupported.append({"path": path, "detail": str(exc)})
 
 
 def _files(directory: Path, *, exclude_dir: str | None = None) -> dict[str, Path]:
@@ -221,32 +235,52 @@ def upload_runs(
     if not runs_root.is_dir():
         return result
     for run_dir in sorted(runs_root.iterdir()):
-        if not run_dir.is_dir() or not RUN_ID.fullmatch(run_dir.name):
+        if not RUN_ID.fullmatch(run_dir.name):
             continue
         relative = f"runs/{run_dir.name}/"
-        body = _files(run_dir, exclude_dir=EVALUATION_DIRECTORY)
+        if run_dir.is_symlink():
+            result.refuse(relative, ValueError(f"run の詳細がリンク: {run_dir}"))
+            continue
+        if not run_dir.is_dir():
+            continue
+        try:
+            body = _files(run_dir, exclude_dir=EVALUATION_DIRECTORY)
+        except ValueError as exc:
+            result.refuse(relative, exc)  # 本体を上げないので、その評価の成果物も上げない
+            continue
         if not _run_body_complete(body):
             result.incomplete.append(relative)
             continue
         if not _unchanged(relative, body, inputs):
-            result.add(
-                _upload_unit(
-                    store,
-                    files=body,
-                    marker=RUN_MANIFEST,
-                    digest=run_body_digest(run_dir),
-                    remote_prefix=output_prefix + relative,
-                    staging_prefix=staging_prefix + relative,
-                )
+            body_result = _upload_unit(
+                store,
+                files=body,
+                marker=RUN_MANIFEST,
+                digest=run_body_digest(run_dir),
+                remote_prefix=output_prefix + relative,
+                staging_prefix=staging_prefix + relative,
             )
+            result.add(body_result)
+            if body_result.conflicts:
+                continue  # (c) 本体が食い違った run の評価は公開しない
         eval_root = run_dir / EVALUATION_DIRECTORY
+        if eval_root.is_symlink():
+            result.refuse(relative + EVALUATION_DIRECTORY + "/", ValueError(f"リンク: {eval_root}"))
+            continue
         if not eval_root.is_dir():
             continue
         for eval_dir in sorted(eval_root.iterdir()):
+            eval_relative = f"{relative}{EVALUATION_DIRECTORY}/{eval_dir.name}/"
+            if eval_dir.is_symlink():
+                result.refuse(eval_relative, ValueError(f"評価の成果物がリンク: {eval_dir}"))
+                continue
             if not eval_dir.is_dir():
                 continue
-            eval_relative = f"{relative}{EVALUATION_DIRECTORY}/{eval_dir.name}/"
-            files = _files(eval_dir)
+            try:
+                files = _files(eval_dir)
+            except ValueError as exc:
+                result.refuse(eval_relative, exc)
+                continue
             digest = _evaluation_digest_or_none(files)
             if digest is None:
                 result.incomplete.append(eval_relative)
@@ -285,7 +319,7 @@ def upload_other_outputs(
     if not root.is_dir():
         return result
     for path in sorted(root.rglob("*")):
-        if path.is_dir():
+        if path.is_dir() and not path.is_symlink():
             continue
         name = path.relative_to(root).as_posix()
         if path.name in exclude_names or any(name.startswith(p) for p in skip_prefixes):
@@ -294,7 +328,8 @@ def upload_other_outputs(
         if len(parts) >= 2 and parts[0] == "runs" and RUN_ID.fullmatch(parts[1]):
             continue
         if path.is_symlink() or not path.is_file():
-            raise ValueError(f"成果物にふつうのファイルでない物がある: {path}")
+            result.refuse(name, ValueError(f"成果物にふつうのファイルでない物がある: {path}"))
+            continue
         sha = file_sha256(path)
         if inputs.get(name) == sha:
             continue

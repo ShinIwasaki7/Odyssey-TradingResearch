@@ -103,6 +103,9 @@ class _NoWorkers:
     def poll(self, request: WorkerRequest) -> WorkerPoll:
         return WorkerPoll(WorkerStatus.LOST)
 
+    def discard_reflect_plan(self, request: WorkerRequest) -> None:
+        return None
+
 
 class _NoGate:
     def check(self, inputs: GateInputs) -> GateResult:

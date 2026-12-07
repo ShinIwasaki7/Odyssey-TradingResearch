@@ -211,7 +211,10 @@ def test_status_shows_markers_and_no_grades() -> None:
             {
                 "exit_code": 0,
                 "timed_out": False,
+                "status": "failed",
                 "conflicts": [{"kind": "RUN_ARTIFACT_CONFLICT", "path": "p", "detail": "d"}],
+                "failures": [{"kind": "incomplete_run", "path": "r", "detail": "d"}],
+                "s3_trial_ledger": {"state": "unverified", "detail": "d"},
                 "metrics": {"sharpe": 9.9},
             }
         ).encode(),
@@ -224,6 +227,10 @@ def test_status_shows_markers_and_no_grades() -> None:
     assert summary["started"] is True and summary["prepare_failed"] is None
     assert summary["done"]["exit_code"] == 0
     assert summary["done"]["conflicts"] == [{"kind": "RUN_ARTIFACT_CONFLICT", "path": "p"}]
+    # 失敗の結末と台帳の前後の比べの状態も出す（D37 §5.2.1 の 12・16）
+    assert summary["done"]["status"] == "failed"
+    assert summary["done"]["failures"] == [{"kind": "incomplete_run", "path": "r"}]
+    assert summary["done"]["s3_trial_ledger"] == "unverified"
     assert "sharpe" not in out.getvalue() and "detail" not in out.getvalue()
     assert summary["instances"] == [{"instance_id": "i-0", "state": "terminated"}]
 

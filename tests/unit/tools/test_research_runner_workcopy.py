@@ -14,6 +14,7 @@ from tests.fixtures.research_store import MemoryS3, memory_store
 from tools.ops.research_runner.store import LocalStore, StoreUnavailable, VersionDir
 from tools.ops.research_runner.workcopy import (
     WORKCOPY_MANIFEST,
+    BindingConflict,
     binding_tree,
     fetch_version_dir,
     fetched_at,
@@ -124,6 +125,26 @@ def test_fetching_a_version_dir_returns_the_baseline(tmp_path: Path) -> None:
         fetch_version_dir(source, tmp_path / "w")
 
 
+def test_an_object_gone_between_listing_and_reading_stops_the_fetch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """一覧にあった物が読む前に消えたら、控えから落とさずに取ってくるのをやめる（落とすと、反映の
+    前の確かめで消えたことを見つけられない。Codex の取り込み後 4 巡目の指摘）。"""
+    client = _seeded()
+    source = VersionDir(memory_store(client), V1)
+    original = client.get_object
+
+    def get_object(**kwargs: object) -> object:
+        if str(kwargs["Key"]).endswith("report.md"):
+            client.objects.pop(str(kwargs["Key"]), None)  # ほかの書き手が消した
+        return original(**kwargs)
+
+    monkeypatch.setattr(client, "get_object", get_object)
+    with pytest.raises(StoreUnavailable, match="一覧の後に消えた"):
+        fetch_version_dir(source, tmp_path / "w")
+    assert not (tmp_path / "w").exists()
+
+
 @pytest.mark.parametrize(
     ("key", "expected"),
     [
@@ -215,3 +236,86 @@ def test_mirroring_mac_bindings_to_the_research_store(tmp_path: Path) -> None:
     remote.write("runs/experiments/aws/v1/search/ledger_execution.json", b"aws")
     mirror_bindings(local, remote, manifest)
     assert remote.read("runs/experiments/aws/v1/search/ledger_execution.json") == b"aws"
+
+
+# --- 人間の決定 2026-12-07（D37 §5.3.6 の B と 8） --------------------------------------------
+
+
+def _puts(client: MemoryS3) -> int:
+    return sum(1 for name, _ in client.calls if name == "put_object")
+
+
+@pytest.mark.parametrize("sha256_tag", [True, False], ids=["tagged", "untagged"])
+def test_mirroring_does_not_overwrite_a_binding_record_it_did_not_copy(
+    tmp_path: Path, sha256_tag: bool
+) -> None:
+    """B: S3 に自分が写していない（控えに無い）別の中身の物があれば、何も書かずに止める。"""
+    repo = tmp_path / "repo"
+    _local_binding(repo, V1, data=b"local")
+    _local_binding(repo, V2, data=b"two")
+    client = MemoryS3()
+    key = f"{V1}/search/ledger_execution.json"
+    if sha256_tag:
+        memory_store(client).write(key, b"moved by the migration tool")
+    else:
+        client.objects[key] = (b"moved by the migration tool", {})
+    manifest = tmp_path / "state" / "cloud" / "mirrored_bindings.json"
+    with pytest.raises(BindingConflict) as caught:
+        mirror_bindings(LocalStore(repo), memory_store(client), manifest)
+    assert caught.value.keys == (key,)
+    assert client.objects[key][0] == b"moved by the migration tool"
+    assert memory_store(client).read(f"{V2}/search/ledger_execution.json") is None
+    assert not manifest.exists()
+
+
+def test_mirroring_adopts_an_identical_binding_record_without_writing(tmp_path: Path) -> None:
+    """B: 控えが失われても、S3 の物が同じ中身なら止めずに書かず、自分の写しとして控える。"""
+    repo = tmp_path / "repo"
+    _local_binding(repo, V1, data=b"same")
+    client = MemoryS3()
+    client.objects[f"{V1}/search/ledger_execution.json"] = (b"same", {})
+    manifest = tmp_path / "state" / "cloud" / "mirrored_bindings.json"
+    assert mirror_bindings(LocalStore(repo), memory_store(client), manifest) == (0, 0)
+    assert _puts(client) == 0
+    assert set(json.loads(manifest.read_text(encoding="utf-8"))) == {
+        f"{V1}/search/ledger_execution.json"
+    }
+    # 以後は自分の写し: 手元が変われば書く。
+    _local_binding(repo, V1, data=b"changed")
+    assert mirror_bindings(LocalStore(repo), memory_store(client), manifest) == (1, 0)
+
+
+def test_the_binding_tree_stops_when_the_same_record_differs(tmp_path: Path) -> None:
+    """8: 手元に版がある版で、同じ名前の物の中身が手元と S3 で違えば、木を作らずに止める。"""
+    repo = tmp_path / "repo"
+    _local_binding(repo, V1, data=b"local")
+    remote = memory_store(MemoryS3())
+    remote.write(f"{V1}/search/ledger_execution.json", b"remote")
+    remote.write("runs/experiments/aws/v1/search/ledger_execution.json", b"aws")
+    tree = tmp_path / "tree"
+    with pytest.raises(BindingConflict) as caught:
+        binding_tree(LocalStore(repo), remote, tmp_path / "cache", tree)
+    assert caught.value.keys == (f"{V1}/search/ledger_execution.json",)
+    assert not tree.exists()
+
+
+def test_the_binding_tree_does_not_stop_on_identical_or_one_sided_records(tmp_path: Path) -> None:
+    """8: 中身が同じなら止めない。片方にしか無い物・版はいまのまま（手元の版は手元の分だけ）。"""
+    repo = tmp_path / "repo"
+    _local_binding(repo, V1, data=b"same")
+    _local_binding(repo, V1, "search.1", data=b"older")
+    remote = memory_store(MemoryS3())
+    remote.write(f"{V1}/search/ledger_execution.json", b"same")
+    remote.write(f"{V1}/search.2/ledger_execution.json", b"only on s3")
+    remote.write("runs/experiments/aws/v1/search/ledger_execution.json", b"aws")
+    tree = binding_tree(LocalStore(repo), remote, tmp_path / "cache", tmp_path / "tree")
+    found = {
+        path.relative_to(tree).as_posix(): path.read_bytes()
+        for path in tree.rglob("*")
+        if path.is_file()
+    }
+    assert found == {
+        f"{V1}/search/ledger_execution.json": b"same",
+        f"{V1}/search.1/ledger_execution.json": b"older",
+        "runs/experiments/aws/v1/search/ledger_execution.json": b"aws",
+    }

@@ -49,6 +49,7 @@ import pytest
 from odyssey_fx.app import composition
 from odyssey_fx.app.cli.main import main
 from odyssey_fx.app.config import ConfigError
+from odyssey_fx.app.config.trial_ledger_store import TRIAL_LEDGER_STORE_PATH
 from odyssey_fx.common.canonical import digest
 from odyssey_fx.evaluation.adapters.fs_store import (
     TRIAL_LEDGER_LOCK_PATH,
@@ -80,6 +81,7 @@ from tests.fixtures.acceptance.t02_workspace import (
     build_workspace,
     install_candidate,
 )
+from tests.fixtures.evaluation import fake_s3
 from tests.fixtures.evaluation.research_policies import (
     TEST_BASIS_V4,
     append_registry_entry,
@@ -943,6 +945,104 @@ def test_reproduce_refuses_a_search_experiment_without_an_outcome(
     assert code == 2, stdout + stderr
     assert "結末記録が無い" in stderr
     assert not (target / "reproduction.json").exists()
+
+
+# --- 試行台帳の置き場が S3 のとき（D37 §5.4.1、人間の決定 2026-12-06 の控え §49）---------------
+
+
+@pytest.fixture
+def s3_declared(workspace: T02Workspace) -> Iterator[Path]:
+    """作業場の台帳の置き場の宣言を S3 にする（試験の後に消して手元のファイルへ戻す）。"""
+    path = workspace.repo / TRIAL_LEDGER_STORE_PATH
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        f"schema_version: 1\nstore: s3\ns3:\n  bucket: {fake_s3.BUCKET}\n  profile: ledger-test\n",
+        encoding="utf-8",
+    )
+    yield path
+    path.unlink(missing_ok=True)
+
+
+def _fake_s3(monkeypatch: pytest.MonkeyPatch) -> fake_s3.FakeS3Client:
+    """合成が作る S3 の client を偽物に差し替える（AWS を呼ばない。D37 の仮置き 59）。"""
+    client = fake_s3.FakeS3Client(fake_s3.FakeLedgerObject(b""))
+    monkeypatch.setattr(composition, "s3_client", lambda *, profile: client)
+    return client
+
+
+def test_with_an_s3_ledger_the_run_end_report_counts_and_marks_from_the_s3_ledger(
+    workspace: T02Workspace,
+    base: _Base,
+    tmp_path: Path,
+    empty_ledger: Path,
+    s3_declared: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """宣言が S3 の間、`experiment run` の最後のレポートは、計算が台帳を書いたのと同じ S3 の台帳
+    の物から台帳を読む。手元の台帳のファイル（空のまま）は読まないので、試行の数え方 (a)(b) と
+    「独立した確認ではない」の注記が出る（人間の決定 2026-12-06、D37 §5.4.1）。同じ台帳のバイトを
+    手元のファイルに置いて `experiment report` で作り直したものと、バイトまで同じ。"""
+    client = _fake_s3(monkeypatch)
+    out = _seeded(base, tmp_path)
+    code, output = _run(workspace, out, "s3origin")
+    assert code == 0, output
+    origin = read_experiment_manifest(_version(out, "s3origin")).experiment_id.hex
+    code, output = _run_derived(workspace, out, "s3derived", origin, 1)
+    assert code == 0, output
+    assert empty_ledger.read_bytes() == b""
+    report_path = _version(out, "s3derived") / "report.md"
+    text = report_path.read_text(encoding="utf-8")
+    assert "1 件、試行の累計 4" in _section(text, 8)
+    assert "| s3origin | 1 | 1 |" in _section(text, 8)
+    assert "| research_policy_ref |" in _section(text, 7)
+    assert _NOT_INDEPENDENT in _section(text, 1).splitlines()
+    assert "照合できない" not in text
+
+    ledger = client.target.data
+    assert ledger is not None
+    empty_ledger.write_bytes(ledger)
+    s3_declared.unlink()
+    report_path.unlink()
+    code, output = _report(_version(out, "s3derived"), workspace.repo)
+    assert code == 0, output
+    assert report_path.read_text(encoding="utf-8") == text
+
+
+def test_with_an_s3_ledger_unreachable_at_the_end_the_report_says_it_cannot_read_it(
+    workspace: T02Workspace,
+    base: _Base,
+    tmp_path: Path,
+    empty_ledger: Path,
+    s3_declared: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """結末の行を書いた後に S3 の台帳が読めなくなったら、手元のファイルへ逃げずに、手元の台帳が
+    読めないときと同じ扱い（D09 §10.12.3 の R5）: 「8. 試行台帳」に読めない理由を書き、数え方
+    (a)(b) と比較の前提を出さず、判定の欄に「示せない」の 1 行を出す（黙って欄を落とさない）。
+    結末記録と台帳の行はそのまま。"""
+    client = _fake_s3(monkeypatch)
+    puts: list[str] = []
+
+    def gate(step: str) -> None:
+        if step.endswith(".put_object"):
+            puts.append(step)
+        elif len(puts) >= 2:
+            raise fake_s3.client_error("AccessDenied", 403, "GetObject")
+
+    client.gate = gate
+    out = _seeded(base, tmp_path)
+    code, output = _run(workspace, out, "s3late")
+    assert code == 0, output
+    assert len(puts) == 2
+    assert empty_ledger.read_bytes() == b""
+    directory = _version(out, "s3late")
+    assert read_experiment_outcome(directory) is not None
+    text = (directory / "report.md").read_text(encoding="utf-8")
+    assert "台帳が読めない" in _section(text, 8) and "FILE_UNREADABLE" in _section(text, 8)
+    assert f"s3://{fake_s3.BUCKET}/{fake_s3.KEY}" in _section(text, 8)
+    assert "- (a)" not in _section(text, 8) and "- (b)" not in _section(text, 8)
+    assert "照合できないので出せない" in _section(text, 7)
+    assert "既に見たかを示せない" in _section(text, 1)
 
 
 # --- 研究ポリシーの版 5 以上の判定と表示（D24 §3・§4・§9。実装 PR 4-2）-------------------------
