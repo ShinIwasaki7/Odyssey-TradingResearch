@@ -11,6 +11,7 @@ import yaml
 
 from tools.ops.hypothesis_cards.repo import DirView, ToolFailure
 from tools.ops.research_runner.cli import cloud_ports, ledger_source, origin_settings
+from tools.ops.research_runner.cloud import S3LedgerSource
 from tools.ops.research_runner.compute import (
     COMPUTE_PATH,
     MAC_ONLY,
@@ -109,7 +110,10 @@ def test_the_cloud_ports_are_built_only_with_a_research_bucket(tmp_path: Path) -
     assert stores is not None and stores.remote is not None and cloud is not None
     PlaceStore(paths.cloud_dir).fix("h-a", "aws", "2026-12-06T00:00:00Z")
     assert stores.is_remote("h-a") and not stores.is_remote("h-b")
-    assert ledger_source(REPO) is None  # 台帳の宣言は手元のファイル（いまの main）
+    # 台帳の宣言は S3（D37 §5.4.5 の手順 4）。読む口を作るだけでは AWS を呼ばない。
+    source = ledger_source(REPO)
+    assert isinstance(source, S3LedgerSource)
+    assert source.bucket == "odyssey-ledger-bucket" and source._client is None
 
 
 def test_the_settings_follow_origin_main_not_the_exec_worktree(tmp_path: Path) -> None:
@@ -134,4 +138,6 @@ def test_the_settings_follow_origin_main_not_the_exec_worktree(tmp_path: Path) -
         raise ToolFailure("origin/main を読めない")
 
     settings, source = origin_settings(broken, REPO)
-    assert settings.place == "mac" and source is None  # 読めなければ実行用の作業木から
+    # 読めなければ実行用の作業木から（実の宣言は S3。D37 §5.4.5 の手順 4）
+    assert settings.place == "mac"
+    assert isinstance(source, S3LedgerSource) and source.bucket == "odyssey-ledger-bucket"

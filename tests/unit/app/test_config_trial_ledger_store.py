@@ -27,12 +27,28 @@ def _declare(root: Path, text: str) -> Path:
     return root
 
 
-def test_the_real_declaration_is_the_local_file() -> None:
-    """この PR の merge では動きを変えない: 宣言は手元のファイルのまま（D37 §12 の順 4）。"""
+def test_the_real_declaration_is_the_s3_ledger_place(monkeypatch: pytest.MonkeyPatch) -> None:
+    """実の宣言は台帳の置き場（S3）を指す（D37 §5.4.5 の手順 4、§5.4.5.1 の L1・L2）。
+
+    置き場の口を作るだけでは AWS を呼ばない（client は最初に使うときに作る）ことも確かめる。
+    """
     declaration = load_trial_ledger_store(REPO_ROOT)
-    assert declaration.kind is TrialLedgerStoreKind.LOCAL
-    assert declaration.s3 is None
-    assert composition.trial_ledger_place(REPO_ROOT) is None
+    assert declaration == TrialLedgerStoreDeclaration(
+        kind=TrialLedgerStoreKind.S3,
+        s3=S3TrialLedgerDeclaration(bucket="odyssey-ledger-bucket", profile="odyssey-runner"),
+    )
+
+    made: list[str | None] = []
+
+    def no_aws_client(*, profile: str | None) -> object:
+        made.append(profile)
+        raise AssertionError("置き場の口を作るだけで AWS の client を作った")
+
+    monkeypatch.setattr(composition, "s3_client", no_aws_client)
+    place = composition.trial_ledger_place(REPO_ROOT)
+    assert isinstance(place, S3TrialLedger)
+    assert place.location == "s3://odyssey-ledger-bucket/trial_ledger.jsonl"
+    assert made == []
 
 
 def test_a_missing_declaration_is_the_local_file(tmp_path: Path) -> None:
