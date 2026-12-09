@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 import yaml
 
+from odyssey_fx.evaluation.adapters import s3_trial_ledger
 from tools.ops.hypothesis_cards.repo import DirView, ToolFailure
 from tools.ops.research_runner.cli import cloud_ports, ledger_source, origin_settings
 from tools.ops.research_runner.cloud import S3LedgerSource
@@ -100,7 +101,9 @@ def test_the_place_is_fixed_once_and_unknown_cards_are_on_the_mac(tmp_path: Path
         places.place_of("h-bad")
 
 
-def test_the_cloud_ports_are_built_only_with_a_research_bucket(tmp_path: Path) -> None:
+def test_the_cloud_ports_are_built_only_with_a_research_bucket(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """研究の置き場の名前が空なら口を作らない（いまの動き）。作っても AWS は呼ばない。"""
     paths = Paths(repo=tmp_path, exec_worktree=tmp_path / "exec", snapshots=tmp_path / "s")
     assert cloud_ports(parse_compute(SHIPPED), paths) == (None, None)
@@ -110,10 +113,22 @@ def test_the_cloud_ports_are_built_only_with_a_research_bucket(tmp_path: Path) -
     assert stores is not None and stores.remote is not None and cloud is not None
     PlaceStore(paths.cloud_dir).fix("h-a", "aws", "2026-12-06T00:00:00Z")
     assert stores.is_remote("h-a") and not stores.is_remote("h-b")
-    # 台帳の宣言は S3（D37 §5.4.5 の手順 4）。読む口を作るだけでは AWS を呼ばない。
+    # 台帳の宣言は S3（D37 §5.4.5 の手順 4）。読む口を作るだけでは AWS の client を作らない
+    # （client を作る関数を「呼ばれたら失敗する偽物」に差し替えて確かめる）。
+    made: list[str | None] = []
+
+    def no_aws_client(*, profile: str | None) -> object:
+        made.append(profile)
+        raise AssertionError("台帳を読む口を作るだけで AWS の client を作った")
+
+    monkeypatch.setattr(s3_trial_ledger, "s3_client", no_aws_client)
     source = ledger_source(REPO)
     assert isinstance(source, S3LedgerSource)
-    assert source.bucket == "odyssey-ledger-bucket" and source._client is None
+    assert source.bucket == "odyssey-ledger-bucket" and made == []
+    # 最初に使うときに、宣言のプロファイルで作る。
+    with pytest.raises(AssertionError):
+        source.client_factory()
+    assert made == ["odyssey-runner"]
 
 
 def test_the_settings_follow_origin_main_not_the_exec_worktree(tmp_path: Path) -> None:
