@@ -22,6 +22,7 @@ from __future__ import annotations
 import errno
 import json
 import os
+import re
 import shutil
 from collections.abc import Callable
 from pathlib import Path
@@ -605,9 +606,13 @@ def test_a_mac_card_final_validation_is_unchanged(tmp_path: Path) -> None:
     assert not (rig.paths.cloud_dir / "final_copy").exists()
 
 
-def test_the_compute_setting_still_ships_with_mac() -> None:
+def test_the_compute_setting_ships_with_aws_and_a_research_bucket() -> None:
+    """出荷ファイルは `place: aws` で、研究の置き場の名前がある（D37 §5.7 の切り替えの手順 3）。"""
     data = yaml.safe_load((ROOT / "configs" / "runner" / "compute.yaml").read_text("utf-8"))
-    assert data["place"] == "mac"
+    assert data["place"] == "aws"
+    bucket = data["aws"]["research_bucket"]
+    assert isinstance(bucket, str)
+    assert re.fullmatch(r"[a-z0-9][a-z0-9-]{1,61}[a-z0-9]", bucket)
 
 
 def test_the_cli_builds_the_final_copy_ports_without_calling_aws(tmp_path: Path) -> None:
