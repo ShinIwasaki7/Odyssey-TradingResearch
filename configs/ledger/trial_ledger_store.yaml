@@ -1,14 +1,22 @@
 # 試行台帳の置き場の宣言（D37 §5.4、仮置き 41・42・63）。人間が PR の merge で変える。
 #
-# store: local  手元のファイル research/trial_ledger.jsonl に書く（いまどおり）。s3 は null。
+# いまの宣言: store: s3（台帳の置き場の 1 つの物 trial_ledger.jsonl に書く）。
+#   バケットとプロファイルの名前は D37 §5.4.5.1 の L1・L2。
+#
+# store: local  手元のファイル research/trial_ledger.jsonl に書く。s3 は null。
 # store: s3     台帳の置き場（S3。版の保持あり）の 1 つの物 trial_ledger.jsonl に書く。
 #               この間、experiment run は手元のファイルを読みも書きもしない（仮置き 41）。
 #               s3:
 #                 bucket: <台帳の置き場のバケットの名前>
 #                 profile: <名乗りのプロファイルの名前>   # null なら既定の名乗りの順
 #
-# local から s3 への切り替えは D37 §5.4.5 の手順で行う（探索の実行が Mac にも AWS にも 0 本の
-# ときに、main の台帳と同じバイトを S3 に置いて照合してから、この宣言を s3 に変える PR を merge）。
+# local から s3 への切り替えは D37 §5.4.5 の手順で行う。この宣言を s3 にする PR の merge は、
+# 探索の実行が Mac にも AWS にも 0 本で実行器が止まっているときに、main の台帳と同じバイトを
+# 台帳の置き場に置いて照合した後（D37 §5.4.5 の手順 3 の後）だけ。先に merge すると、
+# 台帳の置き場に物が無いため探索の追記が失敗する（READ_FAILED）。
+# s3 から local へ戻す手順は無い（鎖が 2 本に分かれる危険。D37 §5.4.5.1 の L6・§15）。
 schema_version: 1
-store: local
-s3: null
+store: s3
+s3:
+  bucket: odyssey-ledger-bucket
+  profile: odyssey-runner
