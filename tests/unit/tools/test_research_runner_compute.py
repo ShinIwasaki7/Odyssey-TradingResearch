@@ -28,6 +28,10 @@ REPO = Path(__file__).resolve().parents[3]
 SHIPPED: dict[str, Any] = yaml.safe_load((REPO / COMPUTE_PATH).read_text(encoding="utf-8"))
 #: S3 のバケットの名前の形（3〜63 字の小文字・数字・`-`。`compute.py` の検査と同じ形）。
 BUCKET_NAME = re.compile(r"[a-z0-9][a-z0-9-]{1,61}[a-z0-9]")
+#: 出荷ファイルの研究の置き場の名前（D37 §5.7.1 の S1。2026-12-10 に人間が決定）。
+SHIPPED_BUCKET = "odyssey-research-bucket"
+#: 出荷ファイルの作業用の写しの根 `~/.cache/odyssey-research-store` を展開した道（仮置き 53）。
+SHIPPED_WORKCOPY_ROOT = Path.home() / ".cache" / "odyssey-research-store"
 
 
 def _mac() -> dict[str, Any]:
@@ -43,15 +47,15 @@ MAC: dict[str, Any] = _mac()
 
 
 def test_the_shipped_file_moves_to_aws_and_keeps_the_human_numbers() -> None:
-    """出荷ファイルは `place: aws`（D37 §5.7 の切り替えの手順 3）で、研究の置き場の名前は形に合う。
+    """出荷ファイルは `place: aws`（D37 §5.7 の切り替えの手順 3）で、研究の置き場の名前は
+    人間の決めた値（D37 §5.7.1 の S1）で形にも合う。作業用の写しの根は展開した道。
     台数 3・審査 1・月 50 ドルは人間の決定（決定 11・12）、単価は D37 §9（仮置き 29）のまま。"""
     settings = load_compute(REPO / COMPUTE_PATH)
     assert settings.place == "aws"
-    assert settings.research_bucket is not None
+    assert settings.research_bucket == SHIPPED_BUCKET
     assert BUCKET_NAME.fullmatch(settings.research_bucket)
     assert settings.aws is not None
-    assert settings.aws.workcopy_root is not None
-    assert "~" not in str(settings.aws.workcopy_root)
+    assert settings.aws.workcopy_root == SHIPPED_WORKCOPY_ROOT
     assert settings.aws.max_machines == 3
     assert settings.aws.max_reviews == 1
     assert settings.aws.monthly_budget_usd == 50
@@ -81,8 +85,8 @@ def test_aws_needs_a_research_bucket_and_a_work_copy_root() -> None:
         parse_compute(_with(place="aws", research_bucket="odyssey-research", workcopy_root=""))
     settings = parse_compute(_with(place="aws", research_bucket="odyssey-research"))
     assert settings.place == "aws" and settings.research_bucket == "odyssey-research"
-    assert settings.aws is not None and settings.aws.workcopy_root is not None
-    assert "~" not in str(settings.aws.workcopy_root)
+    assert settings.aws is not None
+    assert settings.aws.workcopy_root == SHIPPED_WORKCOPY_ROOT
 
 
 @pytest.mark.parametrize(
