@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import re
 from pathlib import Path
 from typing import Any
 
@@ -25,23 +26,46 @@ from tools.ops.research_runner.runner import Paths
 
 REPO = Path(__file__).resolve().parents[3]
 SHIPPED: dict[str, Any] = yaml.safe_load((REPO / COMPUTE_PATH).read_text(encoding="utf-8"))
+#: S3 のバケットの名前の形（3〜63 字の小文字・数字・`-`。`compute.py` の検査と同じ形）。
+BUCKET_NAME = re.compile(r"[a-z0-9][a-z0-9-]{1,61}[a-z0-9]")
 
 
-def test_the_shipped_file_keeps_the_mac_and_the_human_numbers() -> None:
-    """この PR は `place: mac` で入れる。台数 3・審査 1・月 50 ドルは人間の決定（決定 11・12）。"""
+def _mac() -> dict[str, Any]:
+    """出荷ファイルの写しを、切り替えの前の形（`place: mac`・研究の置き場なし）に置き換えた設定。"""
+    data = copy.deepcopy(SHIPPED)
+    data["place"] = "mac"
+    data["aws"]["research_bucket"] = ""
+    return data
+
+
+#: 試験の中の Mac の設定（下の試験の土台。出荷ファイルの place・研究の置き場に依らない）。
+MAC: dict[str, Any] = _mac()
+
+
+def test_the_shipped_file_moves_to_aws_and_keeps_the_human_numbers() -> None:
+    """出荷ファイルは `place: aws`（D37 §5.7 の切り替えの手順 3）で、研究の置き場の名前は形に合う。
+    台数 3・審査 1・月 50 ドルは人間の決定（決定 11・12）、単価は D37 §9（仮置き 29）のまま。"""
     settings = load_compute(REPO / COMPUTE_PATH)
-    assert settings.place == "mac"
-    assert settings.research_bucket is None
+    assert settings.place == "aws"
+    assert settings.research_bucket is not None
+    assert BUCKET_NAME.fullmatch(settings.research_bucket)
     assert settings.aws is not None
+    assert settings.aws.workcopy_root is not None
+    assert "~" not in str(settings.aws.workcopy_root)
     assert settings.aws.max_machines == 3
     assert settings.aws.max_reviews == 1
     assert settings.aws.monthly_budget_usd == 50
     assert settings.aws.profile == "odyssey-runner"
     assert settings.aws.launch_template == "odyssey-compute"
+    prices = settings.aws.prices
+    assert prices.instance_hour == 0.2604
+    assert prices.disk_gb_month == 0.096
+    assert prices.public_ip_hour == 0.005
+    assert prices.storage_month == 5
 
 
 def _with(**changes: Any) -> dict[str, Any]:
-    data = copy.deepcopy(SHIPPED)
+    data = copy.deepcopy(MAC)
     for key, value in changes.items():
         if key in data["aws"]:
             data["aws"][key] = value
@@ -106,7 +130,7 @@ def test_the_cloud_ports_are_built_only_with_a_research_bucket(
 ) -> None:
     """研究の置き場の名前が空なら口を作らない（いまの動き）。作っても AWS は呼ばない。"""
     paths = Paths(repo=tmp_path, exec_worktree=tmp_path / "exec", snapshots=tmp_path / "s")
-    assert cloud_ports(parse_compute(SHIPPED), paths) == (None, None)
+    assert cloud_ports(parse_compute(MAC), paths) == (None, None)
     stores, cloud = cloud_ports(
         parse_compute(_with(place="aws", research_bucket="odyssey-research")), paths
     )
@@ -153,6 +177,6 @@ def test_the_settings_follow_origin_main_not_the_exec_worktree(tmp_path: Path) -
         raise ToolFailure("origin/main を読めない")
 
     settings, source = origin_settings(broken, REPO)
-    # 読めなければ実行用の作業木から（実の宣言は S3。D37 §5.4.5 の手順 4）
-    assert settings.place == "mac"
+    # 読めなければ実行用の作業木（ここではリポジトリ）から（実の宣言は S3。D37 §5.4.5 の手順 4）
+    assert settings == load_compute(REPO / COMPUTE_PATH)
     assert isinstance(source, S3LedgerSource) and source.bucket == "odyssey-ledger-bucket"

@@ -1,27 +1,30 @@
 # カードごとの実行の場所と、AWS の計算機の設定（D37 §5.7・§4.6、決定 11・12・17、仮置き 29・34）。
 #
-# place: mac  新しく取り出すカードを Mac で走らせる（いまの動き）。
+# place: mac  新しく取り出すカードを Mac で走らせる。
 # place: aws  新しく取り出すカードを AWS の計算機で走らせる（重い処理・関門のレポートの作り直し）。
 #
 # 実行器は 1 歩ごとに origin/main のこのファイルを読み、カードを取り出したとき（段 1）の place を
 # runs/runner/state/cloud/places/<カード>.json に固定する。走っているカードの場所は途中で変わらない
-# （カードの状態のファイルには足さない。D37 の仮置き 62）。この PR の前に取り出したカードは Mac。
+# （カードの状態のファイルには足さない。D37 の仮置き 62）。場所の記録の無いカード（place を aws に
+# 変える PR の前に取り出したカード）は Mac で最後まで走る（仮置き 54）。
 #
-# aws: の値は、place が mac の間は使わない（研究の置き場の名前が空なら、実行器は研究の置き場を
-# 持たず、いまと同じ手元の runs/ だけを読み書きする）。AWS に切り替える手順は D37 §5.7:
-#   (0) boto3 の PR の merge (1) 台帳の切り替え (2) 本物のデータの 1 本の確かめが一致
-#   (3) 人間が research_bucket を書き place: aws にする PR を merge (4) その後に取り出すカードから AWS
-# 戻すときは place: mac に戻す PR（AWS で走っているカードは AWS で最後まで。research_bucket は消さない）。
+# いまは place: aws（D37 §5.7 の切り替えの手順 (3) の PR。手順 (0) boto3 の PR の merge・(1) 台帳の
+# 切り替え・(2) 本物のデータの 1 本の確かめの一致の後）。この PR の後に取り出すカードから AWS（手順 (4)）。
+# 研究の置き場の名前が空なら、実行器は研究の置き場を持たず、手元の runs/ だけを読み書きする
+# （place: aws は名前が必須。形が違えば取り出さない。Mac に倒さない）。
+# 戻すときは place: mac に戻す PR（AWS で走っているカードは AWS で最後まで。research_bucket は消さない。
+# 消すと AWS で走っているカードを読む口が作られなくなる）。
 #
 # 台数・審査の本数・月の上限は人間の決定（D37 の決定 11・12、仮置き 45）。単価は 2026-12-05 の
 # 東京の公開の料金（D37 §9）。改定は人間の PR（仮置き 29）。
 schema_version: 1
 
-place: mac
+place: aws
 
 aws:
-  # 研究の置き場（S3）のバケットの名前。AWS に切り替える PR で人間が書く（空 = 研究の置き場なし）。
-  research_bucket: ""
+  # 研究の置き場（S3）のバケットの名前（空 = 研究の置き場なし）。試行台帳の置き場
+  # （configs/ledger/trial_ledger_store.yaml の odyssey-ledger-bucket）とは別のバケット（決定 22）。
+  research_bucket: odyssey-research-bucket
   # 実行器専用の利用者のプロファイルの名前（D37 §4.4、決定 18）。
   profile: odyssey-runner
   # 計算機の起動の型板の名前（tools/cloud/aws/odyssey_foundation.yaml の ComputeLaunchTemplate）。

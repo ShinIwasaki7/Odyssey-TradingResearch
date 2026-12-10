@@ -49,13 +49,27 @@ from tools.ops.research_runner.store import LocalStore, VersionStores
 
 VERSION_DIR = f"runs/experiments/{EXPERIMENT}/v1"
 JOB = f"{CARD_ID}-run-v1-a1"
-MAC_COMPUTE = Path(__file__).resolve().parents[3].joinpath(COMPUTE_PATH).read_bytes()
+SHIPPED_COMPUTE = Path(__file__).resolve().parents[3].joinpath(COMPUTE_PATH).read_bytes()
+
+
+def _mac_yaml() -> bytes:
+    """出荷ファイルの写しを、切り替えの前の形（`place: mac`・研究の置き場なし）に置き換えた設定。"""
+    import yaml
+
+    data = yaml.safe_load(SHIPPED_COMPUTE)
+    data["place"] = "mac"
+    data["aws"]["research_bucket"] = ""
+    return yaml.safe_dump(data).encode("utf-8")
+
+
+#: 試験の中の Mac の設定（出荷ファイルの place・研究の置き場に依らない）。
+MAC_COMPUTE = _mac_yaml()
 
 
 def _aws_yaml(**changes: object) -> bytes:
     import yaml
 
-    data = yaml.safe_load(MAC_COMPUTE)
+    data = yaml.safe_load(SHIPPED_COMPUTE)
     data["place"] = "aws"
     data["aws"]["research_bucket"] = BUCKET
     data["aws"]["workcopy_root"] = "/unused"
@@ -256,19 +270,19 @@ def _to_c4(world: AwsWorld) -> None:
     raise AssertionError(f"C4 に入らない: {world.phase()} {world.reasons()}")
 
 
-# --- place: mac（この PR の既定） -----------------------------------------------------------
+# --- place: mac（切り替えの前の形。試験の中の Mac の設定） ------------------------------------
 
 
-def test_the_shipped_setting_keeps_every_card_on_the_mac(tmp_path: Path) -> None:
+def test_the_mac_setting_keeps_every_card_on_the_mac(tmp_path: Path) -> None:
     import yaml
 
-    shipped = parse_compute(yaml.safe_load(MAC_COMPUTE))
-    assert shipped.place == "mac" and shipped.research_bucket is None
-    assert shipped.aws is not None
-    assert (shipped.aws.max_machines, shipped.aws.max_reviews) == (3, 1)
-    assert shipped.aws.monthly_budget_usd == 50
+    mac = parse_compute(yaml.safe_load(MAC_COMPUTE))
+    assert mac.place == "mac" and mac.research_bucket is None
+    assert mac.aws is not None
+    assert (mac.aws.max_machines, mac.aws.max_reviews) == (3, 1)
+    assert mac.aws.monthly_budget_usd == 50
     rig = make_rig(tmp_path)
-    rig.world.put_on_main({QUEUE: RAW})
+    rig.world.put_on_main({QUEUE: RAW, COMPUTE_PATH: MAC_COMPUTE})
     rig.step()
     rig.step()
     assert rig.card(CARD_ID)["phase"] == "C4"

@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
 
 from tests.fixtures.hypothesis_cards import card_bytes, card_data, install_policy_v5, workspace
 from tests.fixtures.runner_ci import trial_ledger
@@ -33,6 +34,7 @@ from tools.ops.hypothesis_cards.repo import DirView, OverlayView, RepoView, Tool
 from tools.ops.hypothesis_cards.screening import Verification
 from tools.ops.research_runner.adapters import REQUIRED_CHECKS
 from tools.ops.research_runner.cloud import LedgerSource
+from tools.ops.research_runner.compute import COMPUTE_PATH
 from tools.ops.research_runner.intake import INTAKE_PATH
 from tools.ops.research_runner.ports import (
     Binding,
@@ -135,6 +137,15 @@ def _changes(base: Mapping[str, bytes], head: Mapping[str, bytes]) -> tuple[Chan
     return tuple(found)
 
 
+def _put_mac_compute(root: Path) -> None:
+    """`root` の計算の場所の設定を `place: mac`・研究の置き場なしにする（ほかの値はそのまま）。"""
+    path = root / COMPUTE_PATH
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    data["place"] = "mac"
+    data["aws"]["research_bucket"] = ""
+    path.write_text(yaml.safe_dump(data, allow_unicode=True), encoding="utf-8")
+
+
 class World:
     """偽の origin・GitHub・主の作業木・実行用の作業木。"""
 
@@ -145,6 +156,10 @@ class World:
         # 口ごとの上限の設定（決定 256）は、リポジトリの通しの値を写さず「設定なし」（上限なし。
         # いまの動き）から始める。上限を確かめる試験は `put_on_main` で main に置く。
         (self.workspace / INTAKE_PATH).unlink(missing_ok=True)
+        # 計算の場所の設定（D37 §5.7）は、リポジトリの値（place: aws）を写さず、切り替えの前の
+        # Mac の形（写しの place を mac・研究の置き場なしに置き換えたもの）から始める。AWS の
+        # カードを確かめる試験は `put_on_main` で main に AWS の設定を置く。
+        _put_mac_compute(self.workspace)
         self.base = DirView(self.workspace)
         self.repo = root / "repo"
         self.exec_dir = root / "repo" / ".claude" / "worktrees" / "runner-exec"
