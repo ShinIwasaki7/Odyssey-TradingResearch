@@ -187,7 +187,8 @@ def build_runner(repo: Path, exec_worktree: Path, snapshots: Path) -> Runner:
         system=LocalSystem(),
         wrapper=WrapperProcess(),
         evaluation=LocalEvaluation(snapshots),
-        workers=ClaudeWorkers(repo=repo, view=view, procs=procs, clock=clock),
+        # 作業役の読む束と分析役の出力も、AWS のカードは置き場の口で読み書きする（D37 §5.3.4）。
+        workers=ClaudeWorkers(repo=repo, view=view, procs=procs, clock=clock, stores=stores),
         gate=LocalGate(
             repo=repo,
             exec_worktree=exec_worktree,
