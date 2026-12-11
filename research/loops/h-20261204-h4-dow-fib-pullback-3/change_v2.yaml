@@ -1,0 +1,16 @@
+schema_version: 1
+card: "h-20261204-h4-dow-fib-pullback-3"
+from_version: 1
+decision: "CHANGE"
+change_kind: "PARAMETERS"
+operations:
+  - op: "remove_axis"
+    instance: "h1_wave"
+    parameter: "strength"
+  - op: "add_axis"
+    instance: "trail_level"
+    parameter: "multiplier"
+    values: [1.0, 2.0, 3.0]
+reason: "両組とも証拠は足りるが収益性で落ちた。勝率が低いのに平均利益と平均損失の釣り合いが損益の分かれ目に届かず、利益の集中度が低く保有も短いので、中間の時間足の小さな谷への損切りの引き上げが速すぎて上昇の続きを取る前に刈られていると見る。狙いの上昇の局面でも負けている。中間の時間足の波の左右の本数は選ばれる値が区間ごとに揃わず近傍もどれも弱いので軸から外して宣言の値に固定し、その分を損切りの引き上げの幅の倍率の軸に回す。"
+prediction: "引き上げの幅を広げた試行では勝ちの保有が長くなり、平均利益と平均損失の比が前の版より大きくなる。勝率は同じか少し下がり、取引件数はやや減り、利益の集中度は上がる。上昇の局面の損益が良くなれば出口の釣り合いが原因という見立てを支え、良くならなければ入場の場所そのものに優位が無い見込みが強まる。"
+memo_sha256: "2775878c2545b17adbb1b801bfb58965967776ebcfee068de34d73a7d0e610cc"
