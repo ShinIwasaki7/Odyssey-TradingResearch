@@ -1,0 +1,18 @@
+schema_version: 1
+card: "h-20261204-h4-dow-fib-pullback-3"
+version: 2
+experiment_id: "c_h20261204_h4_dow_fib_pullback_3_gbpjpy"
+card_sha256: "28ae79445356691fea0086fc4509af58b5dbb818233c4b85f01a7551b186f12e"
+change_sha256: "ba3b8277ede60e12fda9ae022b67200701df9f877f4ce684cd66edf471f04900"
+generator_digest: "31a2566f0c84d76e42aff603e476b219864e32aad6edb6059ffcdff13db0fb66"
+generated:
+  - path: "configs/experiments/c_h20261204_h4_dow_fib_pullback_3_gbpjpy_v2.yaml"
+    sha256: "77c8ae04a41bf7e296a043a04d31cb5d2f33fa2f2fe54613de8d4794cfa8fb7c"
+checks:
+  load: "PASS"
+  compile: "PASS"
+  prepare: "PASS"
+  trial_count: 6
+  rejected_count: 0
+  seconds: 101
+  max_rss_bytes: 5289209856
