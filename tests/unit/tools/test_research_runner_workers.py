@@ -909,3 +909,115 @@ def test_a_foreign_change_to_the_analysis_place_stops_with_a_conflict(
     with pytest.raises(VersionDirConflict):
         remote.workers.poll(request)
     assert client.objects[key][0] == b"someone else"
+
+
+# --- 組み立て（`cli.build_runner`）の配線: 作業役の口に置き場の口を渡す（D37 §5.3.4） ---------
+#
+# 上の試験は `ClaudeWorkers` に置き場の口を手で渡していて、実行器の組み立てが渡しているかは
+# 確かめていなかった（最初の AWS のカードの分析役の束に報告が無かった原因）。下の試験は実物の
+# 組み立てを通す。git・AWS・claude は呼ばない（設定は `origin/main` の代わりに渡し、研究の置き場の
+# client は偽物の S3、起動は偽の `Processes`）。
+
+
+def _compute(place: str, bucket: str, workcopy: Path) -> dict[str, Any]:
+    """`configs/runner/compute.yaml` の形の人工の設定（数値は試験の中だけの値）。"""
+    return {
+        "schema_version": 1,
+        "place": place,
+        "aws": {
+            "research_bucket": bucket,
+            "profile": "odyssey-test",
+            "launch_template": "odyssey-test",
+            "max_machines": 1,
+            "max_reviews": 1,
+            "monthly_budget_usd": 1,
+            "prices_usd": {
+                "instance_hour": 0.1,
+                "disk_gb_month": 0.1,
+                "public_ip_hour": 0.1,
+                "storage_month": 1,
+            },
+            "workcopy_root": str(workcopy),
+        },
+    }
+
+
+def _assembled(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, client: Any, *, place: str = "aws"
+) -> Runner:
+    """実物の組み立て `cli.build_runner` で作った実行器（`place: mac` は研究の置き場なし）。"""
+    from tests.fixtures.research_store import BUCKET
+    from tools.ops.research_runner import cli
+    from tools.ops.research_runner.compute import parse_compute
+
+    bucket = BUCKET if place == "aws" else ""
+    settings = parse_compute(_compute(place, bucket, tmp_path / "workcopy"))
+    monkeypatch.setattr(cli, "origin_settings", lambda view, exec_worktree: (settings, None))
+    monkeypatch.setattr(cli, "research_store_client", lambda *, profile: client)
+    repo = tmp_path / "main-checkout"
+    repo.mkdir()
+    return cli.build_runner(repo, tmp_path / "exec", tmp_path / "snapshots")
+
+
+def test_the_assembled_runner_hands_the_store_to_the_workers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`place: aws` の組み立ては、関門と同じ置き場の口を作業役の口にも渡す（配線の抜けの
+    再発防止）。"""
+    from tests.fixtures.research_store import MemoryS3
+    from tools.ops.research_runner.gate import LocalGate
+
+    runner = _assembled(tmp_path, monkeypatch, MemoryS3())
+    stores = runner.ports.stores
+    assert stores is not None and stores.remote is not None
+    workers = runner.ports.workers
+    assert isinstance(workers, ClaudeWorkers)
+    assert workers.stores is stores
+    gate = runner.ports.gate
+    assert isinstance(gate, LocalGate) and gate.stores is stores
+
+
+def test_the_assembled_mac_runner_keeps_the_workers_on_the_local_runs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """研究の置き場の無い Mac の設定では、いまと同じに手元の `runs/` だけ（置き場の口なし）。"""
+    from tests.fixtures.research_store import MemoryS3
+
+    runner = _assembled(tmp_path, monkeypatch, MemoryS3(), place="mac")
+    assert runner.ports.stores is None
+    workers = runner.ports.workers
+    assert isinstance(workers, ClaudeWorkers)
+    assert workers.stores is None
+
+
+@pytest.mark.parametrize("role", ["analyst_change", "analyst_report", "verifier", "ideator"])
+def test_an_aws_card_bundle_from_the_assembled_runner_has_the_reports(
+    world: World, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, role: str
+) -> None:
+    """報告が研究の置き場（偽物の S3）にだけあり主の作業木の `runs/` に無い AWS のカードでも、
+    組み立てた実行器の作業役の束は Mac のカードの束と同じ中身（報告を含む。D37 §5.3.4）。"""
+    from tests.fixtures.research_store import MemoryS3, upload_tree
+
+    search = world.repo / "runs" / "experiments" / EXPERIMENT / "v1" / "search"
+    (search / "ledger_execution.json").write_bytes(b"{}")
+    client = MemoryS3(page_size=2)
+    upload_tree(client, world.repo)
+    runner = _assembled(tmp_path, monkeypatch, client)
+    runner.places.fix(CARD_ID, "aws", "2026-12-11T00:00:00Z")
+    workers = runner.ports.workers
+    assert isinstance(workers, ClaudeWorkers)
+    # 束の元（`origin/main` の時点）と起動だけを試験の偽物に替える（置き場の口は組み立てのまま）。
+    view = DictView(_files())
+    workers.view = lambda: view
+    workers.procs = _Procs()
+    workers.clock = world.clock
+    workers.policy_path = lambda _view: POLICY
+    request = _request(role)
+    workers.launch(request)
+    _, mac_bundle = _launch(world, role)
+    bundle = workers.bundle_dir(request)
+    assert _tree(bundle) == _tree(mac_bundle)
+    if "reports" in ROLE_PLACES[role]:
+        report = bundle / "reports" / EXPERIMENT / "v1" / "report.md"
+        assert report.read_text(encoding="utf-8") == "# report\n"
+    assert not (runner.paths.repo / "runs" / "experiments").exists()
