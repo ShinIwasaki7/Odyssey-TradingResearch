@@ -2,7 +2,8 @@
 
 - D40 §3.1.3 の判定の表の全行（1〜11）を、表の形で当てる。行 9（設定の形が違う）は設定を読む所の
   道具の失敗として同じ表の中で当てる。
-- 実装 PR 1 では実行器は判定を呼ばず、`place: auto` を読むと取り出さずに道具の失敗にする。
+- 実行器が `place: auto` で判定を呼ぶ流れは `test_research_runner_intake_placement.py`（実装
+  PR 3）。ここには、AWS の口の無い実行器と壊れた `auto` の設定で取り出さないことだけを残す。
 """
 
 from __future__ import annotations
@@ -198,12 +199,12 @@ def test_impossible_inputs_are_refused(changes: dict[str, Any]) -> None:
         replace(BASE, **changes)
 
 
-# --- 実行器（実装 PR 1 では判定を呼ばない） ---------------------------------------------------
+# --- 実行器（AWS の口が無い・設定が壊れているときは取り出さない） ------------------------------
 
 
-def test_the_runner_does_not_take_cards_under_auto_yet(tmp_path: Path) -> None:
-    """`place: auto` を読んだら取り出さずに道具の失敗（D40 §8.2 の PR 1。Mac に倒さない）。
-    カードの場所の記録も書かない。"""
+def test_the_runner_without_cloud_ports_does_not_take_cards_under_auto(tmp_path: Path) -> None:
+    """`place: auto` で AWS の口か研究の置き場が無い実行器は、取り出さずに道具の失敗（Mac に
+    倒さない。D37 §5.8.1 の 1 への D40 の注記）。カードの場所の記録も書かない。"""
     rig = make_rig(tmp_path)
     rig.world.put_on_main(
         {QUEUE: RAW, COMPUTE_PATH: yaml.safe_dump(_setting("auto")).encode("utf-8")}
