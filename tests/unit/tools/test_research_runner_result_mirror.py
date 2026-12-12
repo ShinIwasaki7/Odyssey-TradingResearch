@@ -1037,6 +1037,94 @@ def test_the_list_is_not_written_without_a_switch(
     assert not off.places.results_on_s3(MAC) and not _deletable(off, MAC).exists()
 
 
+def test_a_vanished_version_dir_of_a_copying_card_stops_and_notices(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """人間の決定 Q4 a（D40 §8.7 の PR4-11）: 写している（M1）カードの版のディレクトリが丸ごと手元
+    から無くなったら、S3 の写しは残し、そのカードの写しを止めて知らせる。"""
+    world = _world(tmp_path, monkeypatch)
+    _save(world, _card(world, MAC, EXP, phase="C13"))
+    world.files(EXP, 1, RUNNING)
+    world.step()
+    assert world.s3(f"{V1}/report.md") == b"report"
+    shutil.rmtree(world.repo / V1)
+    world.step()  # 消さず、控えから外す
+    assert world.s3(f"{V1}/report.md") == b"report"
+    world.step()  # 自分が写した覚えの無い物になり、写しを止めて知らせる
+    assert world.mx(MAC)
+    assert world.s3(f"{V1}/report.md") == b"report"
+    issues = world.mirror_issues()
+    assert len(issues) == 1 and MAC in issues[0].body
+    assert world.global_reasons() == []
+
+
+def test_layer_one_results_are_applied_when_layer_two_becomes_unreachable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """D40 §4.2.1: 層 2 の途中で研究の置き場に届かなくなっても、その 1 歩の層 1 の結果（全体の停止
+    `BINDING_MIRROR_CONFLICT` の立て・外し）は当てる。"""
+    from tests.fixtures.research_store import unreachable
+
+    world = _world(tmp_path, monkeypatch)
+    _save(world, _card(world, MAC, EXP, phase="C13"))
+    world.files(EXP, 1, {"report.md": b"report"})
+    key = "runs/experiments/f/v1/search/ledger_execution.json"
+    world.files("f", 1, {"search/ledger_execution.json": b"mac"})
+    memory_store(world.client).write(key, b"moved")
+    original = world.client.list_objects_v2
+
+    def layer_two_unreachable(**kwargs: Any) -> Any:
+        if str(kwargs.get("Prefix", "")).startswith(f"{V1}/"):
+            raise unreachable()
+        return original(**kwargs)
+
+    monkeypatch.setattr(world.client, "list_objects_v2", layer_two_unreachable)
+    notes = world.step()
+    assert world.global_reasons() == ["BINDING_MIRROR_CONFLICT"]
+    assert any("研究の置き場に届かない" in note for note in notes)
+    del world.client.objects[key]  # 人間が直した
+    notes = world.step()
+    assert world.global_reasons() == []
+    assert any("束縛の記録の写しを S3 に置いた" in note for note in notes)
+    assert world.s3(f"{V1}/report.md") is None  # 層 2 は届かないまま
+
+
+def test_the_disk_list_does_not_fail_on_an_unreadable_place_record(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """ディスク不足の止まりの一覧は、場所の記録を読めないカードがあっても失敗しない（止まりを
+    立てる呼び出しの中なので）。その版は「共有を確かめられない」として出す。残す run を決める
+    守りは消さない側（`None`）に倒れる。"""
+    from tools.ops.research_runner.runner import _Context
+
+    world = _world(tmp_path, monkeypatch)
+    switched, _ = _shared_run(world)
+    world.places.switch_results(MAC, "2026-12-12T00:00:00Z")
+    broken = _card(world, OTHER, EXP2, phase="C13", mark=False)
+    (world.rig.paths.cloud_dir / "places" / f"{OTHER}.json").write_text("{", encoding="utf-8")
+    shutil.rmtree(world.repo / "runs" / "experiments" / EXP2)
+    _save(world, switched, broken)
+    memory_store(world.client).write(f"{V1}/search/trial_units.parquet", f"{RUN_A}\n".encode())
+    runner = world.rig.runner()
+    store = StateStore(world.rig.paths.state_dir)
+    state = store.load_global()
+    assert state is not None
+    ctx = _Context(
+        state=state,
+        cards={card_id: store.load_card(card_id) for card_id in (MAC, OTHER)},
+        now=world.rig.clock.now(),
+        origin=world.rig.world.main,
+    )
+    lines = runner._disk_candidates(ctx, free=1, need=2)
+    assert any("場所の記録" in line and "確かめられない" in line for line in lines)
+    written = sorted((world.rig.paths.runner_dir / "disk").glob("*.json"))[-1]
+    data = json.loads(written.read_text(encoding="utf-8"))
+    assert f"runs/experiments/{EXP2}/v1" in data["unreadable_records"]
+    states = {item["name"]: item["state"] for item in data["entries"] if item["category"] == "ii"}
+    assert states[f"runs/{RUN_B}"] == "共有を確かめられない（場所の記録を読めない）"
+    assert runner._protected_ids(ctx, set()) is None
+
+
 # 行 8「人間が食い違いを直した後の 1 歩」
 
 
