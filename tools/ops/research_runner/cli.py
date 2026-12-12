@@ -280,14 +280,16 @@ def _status(repo: Path) -> int:
         print("実行器の状態はまだ無い")
         return 0
     reasons = ", ".join(sorted({item.reason for item in state.stop_reasons()})) or "なし"
-    print(f"全体: {state.phase.value}（未解除の理由: {reasons}）")
+    line = f"全体: {state.phase.value}（未解除の理由: {reasons}）"
     aws_launch = sorted({item.reason for item in state.aws_launch_reasons()})
     if aws_launch:
-        # 範囲「AWS の起動」の理由は全体の停止に数えないので、分けて出す（D40 §3.3.3・§3.5）。
-        print(
-            f"AWS の起動だけ止まっている（未解除の理由: {', '.join(aws_launch)}。"
+        # 範囲「AWS の起動」の理由は全体の停止に数えないので、「全体」の行の中に分けて書く
+        # （D40 §3.5・仮置き 6）。
+        line += (
+            f"／AWS の起動だけ止まっている（未解除の理由: {', '.join(aws_launch)}。"
             "Mac のカード・作業役・発想役は続く）"
         )
+    print(line)
     streaks = "、".join(f"{kind} {state.failure_streaks.get(kind, 0)}" for kind in FAILURE_KINDS)
     failed = ", ".join(f"#{number}" for number in state.ci_failed_cards_prs) or "なし"
     print(f"失敗の連続の数: {streaks}（落ちたと数えた発想役のカードの PR: {failed}）")

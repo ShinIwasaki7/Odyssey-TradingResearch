@@ -29,12 +29,14 @@ from tests.fixtures.research_runner import (
     EXPERIMENT,
     QUEUE,
     RAW,
+    TRIAL,
     FakeGit,
     Rig,
     _inject,
     make_rig,
     open_global_reasons,
 )
+from tests.fixtures.runner_ci import trial_ledger
 from tests.unit.tools.test_research_runner_cloud_flow import (
     EXPERIMENT_CONFIG,
     JOB,
@@ -130,17 +132,48 @@ def test_the_global_stop_ignores_only_aws_launch_reasons(
 # --- 何が止まり、何が続くか（D40 §3.3.1 の表の全行） ------------------------------------------
 
 
-@pytest.mark.parametrize(("stops", "goes_on"), STOPS)
+def _aws_world_for(tmp_path: Path, kind: str) -> AwsWorld:
+    """仕事の種類ごとに、AWS の計算機を新しく起こす直前の AWS のカードの世界（人工）。"""
+    if kind == "run":
+        world = _aws_world(tmp_path)
+        world.rig.step()  # 取り出し → 事前登録の PR（C2）。次の 1 歩で C3 → 起動
+        assert world.phase() == "C2"
+        return world
+    if kind == "reproduce":
+        return _aws_card(tmp_path, "C7", checks={"repro_wanted": True}, repro=None)
+    if kind == "review":
+        return _aws_card(tmp_path, "C10", reservations=["review"], checks={"gate_passed": True})
+    assert kind == "report"
+    return _aws_card(tmp_path, "C9")
+
+
+#: 仕事の種類 → 止まりが無ければ起きる仕事の識別子（`test_research_runner_cloud_flow.py` と同じ）。
+JOBS = {
+    "run": [JOB],
+    "reproduce": [f"{CARD_ID}-reproduce-v1-a1"],
+    "review": [f"{CARD_ID}-review-v2-a1"],
+    "report": [f"{CARD_ID}-report-v1-a1", f"{CARD_ID}-report-v2-a1"],
+}
+
+
+@pytest.mark.parametrize("kind", sorted(JOBS))
+@pytest.mark.parametrize(("stops", "goes_on"), [*STOPS, pytest.param((), None, id="no-stop")])
 def test_row_new_aws_machines_never_start(
-    tmp_path: Path, stops: tuple[str, ...], goes_on: bool
+    tmp_path: Path, kind: str, stops: tuple[str, ...], goes_on: bool | None
 ) -> None:
-    """行 1: AWS の計算機を新しく起こす（ここは審査）は、どの止まりでも止まる。予約は残る。"""
-    world = _aws_card(tmp_path, "C10", reservations=["review"], checks={"gate_passed": True})
+    """行 1: AWS の計算機を新しく起こす（探索・再現・審査・関門のレポート）は、どの止まりでも
+    止まる（止まりが無ければ起きることも当てて、試験の世界が正しいことを確かめる）。"""
+    world = _aws_world_for(tmp_path, kind)
     open_global_reasons(world.rig, *stops)
     world.rig.step()
-    assert not world.machines.launched
-    assert "review" in world.rig.card(CARD_ID)["reservations"]
+    launched = [request.job_id for request in world.machines.launched]
+    if goes_on is None:
+        assert sorted(launched) == sorted(JOBS[kind])
+        return
+    assert launched == []
     assert _global(world.rig).phase is (GlobalPhase.G0 if goes_on else GlobalPhase.G1)
+    if kind == "review":
+        assert "review" in world.rig.card(CARD_ID)["reservations"]
 
 
 @pytest.mark.parametrize(("stops", "goes_on"), STOPS)
@@ -202,6 +235,33 @@ def test_row_mac_cards_launch_unless_the_whole_runner_stops(
     open_global_reasons(world.rig, *stops)
     world.rig.step()
     launched = any(key.startswith("review:") for key in world.rig.procs.spawned)
+    assert launched is goes_on
+    assert not world.machines.launched
+
+
+@pytest.mark.parametrize(("stops", "goes_on"), STOPS)
+def test_row_mac_reproductions_launch_unless_the_whole_runner_stops(
+    tmp_path: Path, stops: tuple[str, ...], goes_on: bool
+) -> None:
+    """行 3: Mac のカードの元の実験の再現も、予算の止まりだけなら起動する。"""
+    world = _mac_card(tmp_path, "C7", checks={"repro_wanted": True}, repro=None)
+    open_global_reasons(world.rig, *stops)
+    world.rig.step()
+    launched = any(key.startswith("reproduce:") for key in world.rig.procs.spawned)
+    assert launched is goes_on
+    assert not world.machines.launched
+
+
+@pytest.mark.parametrize(("stops", "goes_on"), STOPS)
+def test_row_mac_final_validations_launch_unless_the_whole_runner_stops(
+    tmp_path: Path, stops: tuple[str, ...], goes_on: bool
+) -> None:
+    """行 3: Mac のカードの最終検証も、予算の止まりだけなら起動する（探索の run は
+    `test_row_intake_with_place_mac_goes_on_under_the_budget_stop` が当てる）。"""
+    world = _mac_card(tmp_path, "C12", reservations=["final"])
+    open_global_reasons(world.rig, *stops)
+    world.rig.step()
+    launched = any(key.startswith("final-validate:") for key in world.rig.procs.spawned)
     assert launched is goes_on
     assert not world.machines.launched
 
@@ -283,6 +343,16 @@ def test_row_card_watching_and_routine_prs_go_on(
 
 
 @pytest.mark.parametrize(("stops", "goes_on"), STOPS)
+def test_row_the_ledger_copy_goes_on(tmp_path: Path, stops: tuple[str, ...], goes_on: bool) -> None:
+    """行 7: 試行台帳の写し（S3 の台帳の新しい行を実行用の作業木へ）は、どの止まりでも続く。"""
+    world = _aws_world(tmp_path)
+    open_global_reasons(world.rig, *stops)
+    world.ledger.data = trial_ledger(2)
+    world.rig.step()
+    assert (world.rig.world.exec_dir / TRIAL).read_bytes() == trial_ledger(2)
+
+
+@pytest.mark.parametrize(("stops", "goes_on"), STOPS)
 def test_row_the_final_validation_of_an_aws_card_runs_on_the_mac(
     tmp_path: Path, stops: tuple[str, ...], goes_on: bool
 ) -> None:
@@ -293,6 +363,87 @@ def test_row_the_final_validation_of_an_aws_card_runs_on_the_mac(
     started = any(key.startswith("final-validate:") for key in world.rig.procs.spawned)
     assert started is goes_on
     assert not world.machines.launched
+
+
+# --- 範囲「カードと全体」「PR に合わせる」の理由は、予算の止まりと一緒でも全体の停止 ----------
+
+HOLDER = "h-20261120-ledger-holder"
+
+
+def _hold(rig: Rig, kind: str) -> None:
+    """自動の確かめで外れない形で、全体の並びに `LEDGER_CHECK_FAILED`（カードと全体）か
+    `MERGE_STALLED`（PR に合わせる）を足し、予算の止まりも足す（人工）。"""
+    store = StateStore(rig.paths.state_dir)
+    state = store.load_global() or GlobalState(boot_id="boot-1", weekly_last_week="2026-11-16")
+    now = format_time(rig.clock.now())
+    if kind == "LEDGER_CHECK_FAILED":
+        # カードの側に同じ理由が残っている間は、全体の側も自動では外れない。
+        store.save_card(
+            CardState(
+                card_id=HOLDER,
+                mouth="human",
+                phase="C13",
+                return_phase="C6",
+                taken_at=now,
+                reasons=[OpenReason("LEDGER_CHECK_FAILED", None, "試験", now)],
+            )
+        )
+        state.cards.append(HOLDER)
+        state.reasons.append(OpenReason("LEDGER_CHECK_FAILED", None, "試験", now, card=HOLDER))
+    else:
+        assert kind == "MERGE_STALLED"
+        # 原因の PR（開いたまま）が並びに残っている間は外れない。
+        rig.world.branches["test/stalled"] = rig.world.main
+        number = rig.world.open_pr("test/stalled", "人工の PR", "")
+        state.merge_stalled_prs = [number]
+        state.reasons.append(OpenReason("MERGE_STALLED", None, "試験", now, variant="two"))
+    state.reasons.append(OpenReason("CLOUD_BUDGET", None, "試験", now))
+    store.save_global(state)
+
+
+SCOPED = ["LEDGER_CHECK_FAILED", "MERGE_STALLED"]
+
+
+@pytest.mark.parametrize("kind", SCOPED)
+def test_a_scoped_global_reason_with_the_budget_stop_stops_mac_launches_and_workers(
+    tmp_path: Path, kind: str
+) -> None:
+    """Mac のカードの起動（審査）も発想役も起動せず、全体の状態は G1（D40 §8.2 の行 2）。"""
+    world = _mac_card(tmp_path, "C10", reservations=["review"], checks={"gate_passed": True})
+    _hold(world.rig, kind)
+    world.rig.workers.add("ideator", IdeatorOutput((), ()))
+    world.rig.step()
+    assert kind in world.global_reasons() and "CLOUD_BUDGET" in world.global_reasons()
+    assert _global(world.rig).phase is GlobalPhase.G1
+    assert not any(key.startswith("review:") for key in world.rig.procs.spawned)
+    assert world.rig.workers.launched == []
+    assert not world.machines.launched
+
+
+@pytest.mark.parametrize("kind", SCOPED)
+def test_a_scoped_global_reason_with_the_budget_stop_stops_the_analyst(
+    tmp_path: Path, kind: str
+) -> None:
+    rig = make_rig(tmp_path)
+    _inject(rig, "C7")
+    _hold(rig, kind)
+    rig.step()
+    assert kind in {item["reason"] for item in rig.state()["reasons"]}
+    assert rig.workers.launched == []
+
+
+@pytest.mark.parametrize("kind", SCOPED)
+def test_a_scoped_global_reason_with_the_budget_stop_stops_intake_to_the_mac(
+    tmp_path: Path, kind: str
+) -> None:
+    world = _aws_world(tmp_path)
+    world.rig.world.put_on_main({COMPUTE_PATH: _place_mac_yaml()})
+    _hold(world.rig, kind)
+    world.rig.step()
+    world.rig.step()
+    assert kind in world.global_reasons()
+    assert CARD_ID not in world.rig.state()["cards"]
+    assert not world.rig.wrapper.launched
 
 
 # --- 予算の止まりの問い・自動の解除・分けた表示 ------------------------------------------------
@@ -338,6 +489,34 @@ def test_the_budget_stop_lifts_on_the_first_of_the_next_month(tmp_path: Path) ->
     assert world.global_reasons() == []
 
 
+def test_answer_two_lifts_the_budget_stop_and_aws_launches_resume(tmp_path: Path) -> None:
+    """答え 2「上限を上げた後に続ける」: 止まりが外れ、次の起動で AWS の計算機が起きる。"""
+    world = _aws_world(tmp_path, monthly_budget_usd=1)
+    for _ in range(3):
+        world.rig.step()
+    assert world.global_reasons() == ["CLOUD_BUDGET"] and not world.machines.launched
+    issue = world.rig.world.issue_for("CLOUD_BUDGET")
+    assert world.rig.cloud is not None  # 上限は人間の設定の PR で上がった想定
+    world.rig.cloud = replace(
+        world.rig.cloud, settings=replace(world.rig.cloud.settings, monthly_budget_usd=50)
+    )
+    world.rig.world.answer(issue.number, "2")
+    world.rig.step()
+    assert world.global_reasons() == []
+    assert world.rig.world.issues[issue.number].closed
+    assert [request.job_id for request in world.machines.launched] == [JOB]
+
+
+def test_answer_one_keeps_the_budget_stop(tmp_path: Path) -> None:
+    world = _aws_world(tmp_path, monthly_budget_usd=1)
+    for _ in range(3):
+        world.rig.step()
+    world.rig.world.answer(world.rig.world.issue_for("CLOUD_BUDGET").number, "1")
+    world.rig.step()
+    assert world.global_reasons() == ["CLOUD_BUDGET"] and not world.machines.launched
+    assert _global(world.rig).phase is GlobalPhase.G0
+
+
 def test_status_shows_the_aws_launch_stop_apart_from_the_global_state(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -345,13 +524,20 @@ def test_status_shows_the_aws_launch_stop_apart_from_the_global_state(
     open_global_reasons(rig, "CLOUD_BUDGET")
     assert cli._status(rig.world.repo) == 0
     lines = capsys.readouterr().out.splitlines()
-    assert lines[0] == "全体: G0 稼働（未解除の理由: なし）"
-    assert lines[1].startswith("AWS の起動だけ止まっている（未解除の理由: CLOUD_BUDGET。")
+    # 「全体」の行の中に分けて書く（D40 §3.5・仮置き 6）。全体の状態は行の頭にいまどおり残る。
+    assert lines[0] == (
+        "全体: G0 稼働（未解除の理由: なし）／AWS の起動だけ止まっている（未解除の理由: "
+        "CLOUD_BUDGET。Mac のカード・作業役・発想役は続く）"
+    )
+    assert lines[1].startswith("失敗の連続の数")
     open_global_reasons(rig, "HUMAN_PAUSE")
     assert cli._status(rig.world.repo) == 0
     lines = capsys.readouterr().out.splitlines()
-    assert lines[0] == "全体: G1 全体の停止中（未解除の理由: HUMAN_PAUSE）"
-    assert lines[1].startswith("AWS の起動だけ止まっている（未解除の理由: CLOUD_BUDGET。")
+    assert lines[0].startswith(
+        "全体: G1 全体の停止中（未解除の理由: HUMAN_PAUSE）／AWS の起動だけ止まっている"
+        "（未解除の理由: CLOUD_BUDGET。"
+    )
+    assert lines[1].startswith("失敗の連続の数")
 
 
 def test_status_without_an_aws_launch_stop_is_unchanged(
