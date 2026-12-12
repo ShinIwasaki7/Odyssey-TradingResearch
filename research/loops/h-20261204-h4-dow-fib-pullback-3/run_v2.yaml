@@ -1,0 +1,16 @@
+schema_version: 1
+card: "h-20261204-h4-dow-fib-pullback-3"
+version: 2
+experiment_id: "c_h20261204_h4_dow_fib_pullback_3_gbpjpy"
+execution: 1
+started_at: "2026-12-11T17:38:35Z"
+finished_at: "2026-12-11T23:34:40Z"
+exit_code: 0
+max_rss_bytes: 5292392448
+record_id: "336080db36d23cf49047f832d9f53620cb6bebb9f396dcb83aaea82af1feff5d"
+artifacts:
+  - path: "runs/experiments/c_h20261204_h4_dow_fib_pullback_3_gbpjpy/v2/experiment_manifest.json"
+    sha256: "6c8d1ad91d99e536f37986ae1112b47bcaad4954dba8f25cb4003e5f1794359a"
+  - path: "runs/experiments/c_h20261204_h4_dow_fib_pullback_3_gbpjpy/v2/search/ledger_execution.json"
+    sha256: "6921ae5596d93c54f254f74c37e551f6889feb6b9693ec53df4f67aaef7e5475"
+memo: null
