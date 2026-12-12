@@ -507,6 +507,29 @@ def test_answer_two_lifts_the_budget_stop_and_aws_launches_resume(tmp_path: Path
     assert [request.job_id for request in world.machines.launched] == [JOB]
 
 
+def test_answer_two_lifts_only_the_budget_stop_when_the_runner_is_also_stopped(
+    tmp_path: Path,
+) -> None:
+    """ほかの全体の理由（`HUMAN_PAUSE`）と重なるとき、予算の問いへの答え 2 で予算の止まりだけが
+    外れ、全体の停止（G1）は残る。AWS の計算機も起きない。"""
+    world = _aws_world(tmp_path, monthly_budget_usd=1)
+    for _ in range(3):
+        world.rig.step()
+    assert world.global_reasons() == ["CLOUD_BUDGET"]
+    issue = world.rig.world.issue_for("CLOUD_BUDGET")
+    open_global_reasons(world.rig, "HUMAN_PAUSE")
+    assert world.rig.cloud is not None  # 上限は人間の設定の PR で上がった想定
+    world.rig.cloud = replace(
+        world.rig.cloud, settings=replace(world.rig.cloud.settings, monthly_budget_usd=50)
+    )
+    world.rig.world.answer(issue.number, "2")
+    world.rig.step()
+    assert world.global_reasons() == ["HUMAN_PAUSE"]
+    assert world.rig.world.issues[issue.number].closed
+    assert _global(world.rig).phase is GlobalPhase.G1
+    assert not world.machines.launched and world.phase() == "C3"
+
+
 def test_answer_one_keeps_the_budget_stop(tmp_path: Path) -> None:
     world = _aws_world(tmp_path, monthly_budget_usd=1)
     for _ in range(3):
