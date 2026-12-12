@@ -13,9 +13,21 @@
 - `binding_tree`: 段 4 の台帳の確かめ（L11）に渡す、全部の版の束縛の記録だけの木（手元のカードは
   手元から、AWS のカードは S3 から）。同じ名前の物の中身が手元と S3 で違えば、木を作らずに
   `BindingConflict`（D37 §5.3.6 の 8）。
-- `mirror_bindings`: Mac のカードの束縛の記録の写しを S3 の `runs/experiments/` に置き続ける
-  （計算機の上の探索の開始の前の照合のため。仮置き 43）。書く・消すのは自分が写した物だけ。S3 に
-  自分が写していない別の中身の物があれば、何も書かずに `BindingConflict`（D37 §5.3.6 の B）。
+- `mirror_mac_results`: Mac の結果の写しの 1 つの仕組み（D40 §4.2.1、H15 (b)。実装 PR 4）。1 歩の
+  中で次の 2 つの層をこの順に行う（D40 の仮置き 16）。
+  - **層 1**（`mirror_bindings`。いつも）: Mac のカードの束縛の記録の写しを S3 の
+    `runs/experiments/` に置き続ける（計算機の上の探索の開始の前の照合のため。D37 の仮置き 43）。
+    写す物・書く・消す・控え（`mirrored_bindings.json`。D40 の仮置き 15）・止まりは、この PR の前の
+    `mirror_bindings` と同じ。書く・消すのは自分が写した物だけ。S3 に自分が写していない別の中身の
+    物があれば、何も書かずに `BindingConflict`（D37 §5.3.6 の B。仕組みはそれを報告に入れて層 2 へ
+    進む）。写しの項目・写しの対象の印・層 2 の状態に依らない。
+  - **層 2**（`mirror_results`。写しの項目が真で、写しの対象の印のあるカードだけ）: 版の
+    ディレクトリのほかの物（束縛の記録・`console.log`・`final/<実行>/attempts/` を除く。D40
+    §4.1）を写す。控えは
+    カードごとに `mirrored_results/<カード>.json`。食い違いはそのカードの写しだけを止める（D40 の
+    H9 (a)。`CardMirror.conflict`）。
+- `compare_results`: 正本の切り替えの前の、手元と S3 の名前と SHA-256 の突き合わせ（D40 §4.2。
+  束縛の記録も含む）。
 
 どれも実行器の状態に依存せず、macOS の前提を入れない（計算機の係からも呼べる。D37 §11 の 1）。
 中身は写すだけで、開いて解釈しない（成績を読まない）。
@@ -27,7 +39,7 @@ import json
 import os
 import re
 import shutil
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -44,17 +56,30 @@ from tools.ops.research_runner.store import (
 )
 
 __all__ = [
+    "BINDING_MANIFEST",
     "BINDING_RECORD",
+    "RESULT_MANIFEST_DIR",
     "BindingConflict",
+    "CardMirror",
     "EXPERIMENTS_PREFIX",
+    "MirrorCard",
+    "MirrorReport",
+    "ResultMismatch",
     "WORKCOPY_MANIFEST",
     "SyncResult",
     "binding_tree",
+    "compare_results",
     "fetch_version_dir",
     "fetched_at",
+    "forget_results",
     "is_binding_record",
+    "is_result_object",
     "local_binding_keys",
     "mirror_bindings",
+    "mirror_mac_results",
+    "mirror_results",
+    "result_conflict",
+    "result_manifest",
     "sync_tree",
 ]
 
@@ -68,6 +93,15 @@ WORKCOPY_MANIFEST: Final = ".workcopy.json"
 BINDING_RECORD: Final = re.compile(
     r"runs/experiments/[^/]+/v[1-9][0-9]*/search(\.[1-9][0-9]*)?/ledger_execution\.json"
 )
+#: 層 1 の控え（実行器の状態の置き場 `runs/runner/state/cloud/` の中。D40 の仮置き 15 で、この PR の
+#: 前と同じ名前・同じ形のまま使い続ける）。
+BINDING_MANIFEST: Final = "mirrored_bindings.json"
+#: 層 2 の控えのディレクトリ（カードごとに `<カード>.json`。D40 §4.2.1「層 2 の控えは別に持つ」）。
+RESULT_MANIFEST_DIR: Final = "mirrored_results"
+#: 版のディレクトリの下の物（`runs/experiments/<実験>/v<版>/<名前>`）。
+_VERSION_OBJECT: Final = re.compile(r"runs/experiments/[^/]+/v[1-9][0-9]*/.+")
+#: 最終検証の前の試みの退避（Mac に残す。写さない。D37 第0.1節 31 の A、D40 §4.1）。
+_FINAL_ATTEMPTS: Final = re.compile(r"runs/experiments/[^/]+/v[1-9][0-9]*/final/[^/]+/attempts/.+")
 
 
 class BindingConflict(Exception):
@@ -343,3 +377,245 @@ def mirror_bindings(local: LocalStore, remote: ObjectStore, manifest: Path) -> t
     manifest.parent.mkdir(parents=True, exist_ok=True)
     _write(manifest, (json.dumps(mirrored, indent=1, sort_keys=True) + "\n").encode("utf-8"))
     return written, removed
+
+
+# --- Mac の結果の写し（D40 §4、H8 (a)・H9 (a)・H15 (b)。実装 PR 4） ------------------------------
+
+
+def is_result_object(key: str) -> bool:
+    """層 2 が写す物か（版のディレクトリの下の物のうち、束縛の記録（層 1）・`console.log`・最終
+    検証の前の試みの退避 `final/<実行>/attempts/` を除く。D40 §4.1・§4.2.1）。"""
+    return (
+        _VERSION_OBJECT.fullmatch(key) is not None
+        and not is_binding_record(key)
+        and Path(key).name not in NEVER_REFLECTED
+        and _FINAL_ATTEMPTS.fullmatch(key) is None
+    )
+
+
+def _mirrored(key: str) -> bool:
+    """1 つの写しの仕組みが写す物（層 1 か層 2）。正本の切り替えの突き合わせで使う。"""
+    return is_binding_record(key) or is_result_object(key)
+
+
+@dataclass(frozen=True, slots=True)
+class MirrorCard:
+    """層 2 で写すカード 1 枚（`prefixes` はそのカードの全版の版のディレクトリの名前）。"""
+
+    card_id: str
+    prefixes: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class CardMirror:
+    """層 2 のカード 1 枚の結果。`conflict` が空でなければ、そのカードの写しを止めた（MX）。"""
+
+    card_id: str
+    written: int
+    removed: int
+    conflict: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class MirrorReport:
+    """1 歩の写しの結果。`cards` が `None` なら層 2 はこの 1 歩で動いていない（項目が偽など）。"""
+
+    binding_written: int
+    binding_removed: int
+    binding_conflict: BindingConflict | None
+    cards: tuple[CardMirror, ...] | None
+
+
+@dataclass(frozen=True, slots=True)
+class ResultMismatch:
+    """正本の切り替えの前の突き合わせ（手元にあり S3 に無い・中身が違う・S3 にだけある）。"""
+
+    missing: tuple[str, ...] = ()
+    differ: tuple[str, ...] = ()
+    extra: tuple[str, ...] = ()
+
+    @property
+    def matched(self) -> bool:
+        return not (self.missing or self.differ or self.extra)
+
+
+def result_manifest(state_dir: Path, card_id: str) -> Path:
+    """層 2 のカードの控えのパス（`<状態の置き場>/mirrored_results/<カード>.json`）。"""
+    return state_dir / RESULT_MANIFEST_DIR / f"{card_id}.json"
+
+
+def _load_result(manifest: Path) -> tuple[dict[str, str], dict[str, str], tuple[str, ...]]:
+    """層 2 の控え（写した物・書く途中の物・食い違い）。無い・読めなければ空。"""
+    try:
+        data = json.loads(manifest.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        data = {}
+    if not isinstance(data, dict):
+        data = {}
+
+    def table(name: str) -> dict[str, str]:
+        value = data.get(name)
+        if not isinstance(value, dict):
+            return {}
+        return {str(key): str(digest) for key, digest in value.items()}
+
+    conflict = data.get("conflict")
+    keys = tuple(str(key) for key in conflict) if isinstance(conflict, list) else ()
+    return table("objects"), table("pending"), keys
+
+
+def _save_result(
+    manifest: Path,
+    objects: dict[str, str],
+    pending: dict[str, str],
+    conflict: Iterable[str] = (),
+) -> None:
+    manifest.parent.mkdir(parents=True, exist_ok=True)
+    body = {
+        "objects": dict(sorted(objects.items())),
+        "pending": dict(sorted(pending.items())),
+        "conflict": sorted(conflict),
+    }
+    _write(manifest, (json.dumps(body, indent=1) + "\n").encode("utf-8"))
+
+
+def result_conflict(state_dir: Path, card_id: str) -> tuple[str, ...]:
+    """そのカードの層 2 の食い違いの物の名前（空なら MX でない）。"""
+    return _load_result(result_manifest(state_dir, card_id))[2]
+
+
+def _local_objects(
+    local: LocalStore, prefixes: Iterable[str], select: Callable[[str], bool]
+) -> dict[str, bytes]:
+    found: dict[str, bytes] = {}
+    for prefix in prefixes:
+        for info in local.list(prefix):
+            if not select(info.key):
+                continue
+            data = local.read(info.key)
+            if data is not None:
+                found[info.key] = data
+    return found
+
+
+def _remote_keys(
+    remote: ObjectStore, prefixes: Iterable[str], select: Callable[[str], bool]
+) -> set[str]:
+    return {info.key for prefix in prefixes for info in remote.list(prefix) if select(info.key)}
+
+
+def mirror_results(
+    local: LocalStore, remote: ObjectStore, card: MirrorCard, manifest: Path
+) -> CardMirror:
+    """層 2: カード 1 枚の版のディレクトリのほかの物を S3 に写す（D40 §4.2・§4.2.1・§4.6）。
+
+    - 書く・消すのは自分が写した物だけ（層 1 と同じ決まり）。控えに無い同じ名前の物が S3 にあれば
+      中身（SHA-256）を比べ、同じなら書かずに控えに入れる。違う物・S3 にだけある控えに無い物が 1 つ
+      でもあれば、何も書かず・消さず、控えに食い違いを書いて `conflict` を返す（MX。H9 (a)）。
+      食い違いが無くなれば、次の呼び出しで食い違いを外して写す（MX → M1）。
+    - **書く途中の控え**（D40 §8.2 の PR 4 の「実装の注意」(1)）: S3 に書く前に、書く物の名前と
+      SHA-256 を控えの `pending` に書き残す。書いた後・控えを書き終える前に止まり、その間に手元が
+      変わっても、次の呼び出しは `pending` の物を自分の写しと読み、食い違いと見ない（書き直す）。
+    - 手元から消えた物は、前に自分が写した物（`objects` と `pending`）だけを S3 から消す。版の
+      ディレクトリごと手元から無くなった版の物は消さない（層 1 の D37 §5.3.6 の 9 と同じ）。
+    - 届かなければ `StoreUnavailable`（控えは書く途中の印のまま。次の 1 歩でやり直す）。
+    """
+    objects, pending, _ = _load_result(manifest)
+    current = _local_objects(local, card.prefixes, is_result_object)
+    listed = _remote_keys(remote, card.prefixes, is_result_object)
+    ours = set(objects) | set(pending)
+    adopted: set[str] = set()
+    foreign: list[str] = []
+    for key in sorted(listed - ours):
+        data = current.get(key)
+        if data is not None and _remote_sha256(remote, key) == sha256_hex(data):
+            adopted.add(key)  # 同じ中身: 書かずに自分の写しとして控える
+        else:
+            foreign.append(key)
+    if foreign:
+        _save_result(manifest, objects, pending, foreign)
+        return CardMirror(card.card_id, 0, 0, tuple(sorted(foreign)))
+    digests = {key: sha256_hex(data) for key, data in current.items()}
+    writes = sorted(
+        key
+        for key in current
+        if key not in adopted and (key not in listed or objects.get(key) != digests[key])
+    )
+    if writes:
+        _save_result(manifest, objects, {**pending, **{key: digests[key] for key in writes}})
+    for key in writes:
+        remote.write(key, current[key])
+    removed = 0
+    for key in sorted(ours - set(current)):
+        if not (local.root / _version_of(key)).is_dir():
+            continue  # 版のディレクトリごと手元から無くなった: S3 の物は消さない（控えから外す）
+        if key in listed:
+            remote.delete(key)
+            removed += 1
+    _save_result(manifest, digests, {})
+    return CardMirror(card.card_id, len(writes), removed)
+
+
+def compare_results(
+    local: LocalStore, remote: ObjectStore, prefixes: Iterable[str]
+) -> ResultMismatch:
+    """手元と S3 の、写す物すべて（束縛の記録を含む）の名前と SHA-256 の突き合わせ（D40 §4.2）。"""
+    names = tuple(prefixes)
+    current = _local_objects(local, names, _mirrored)
+    listed = _remote_keys(remote, names, _mirrored)
+    differ = [
+        key
+        for key in sorted(set(current) & listed)
+        if _remote_sha256(remote, key) != sha256_hex(current[key])
+    ]
+    return ResultMismatch(
+        missing=tuple(sorted(set(current) - listed)),
+        differ=tuple(differ),
+        extra=tuple(sorted(listed - set(current))),
+    )
+
+
+def forget_results(manifest: Path, keys: Iterable[str], conflict: Iterable[str] = ()) -> None:
+    """層 2 の控えから `keys` を外す（自分の写しと読まない）。`conflict` があれば MX にする。
+
+    切り替えの前の突き合わせで、自分が写したはずの物が S3 で無い・違うと分かったときに使う。無い物は
+    次の呼び出しが書き直し、違う物は次の呼び出しが「自分が写していない別の中身の物」と見て MX の
+    ままにする（人間が直すまで）。
+    """
+    objects, pending, _ = _load_result(manifest)
+    drop = set(keys)
+    _save_result(
+        manifest,
+        {key: digest for key, digest in objects.items() if key not in drop},
+        {key: digest for key, digest in pending.items() if key not in drop},
+        conflict,
+    )
+
+
+def mirror_mac_results(
+    local: LocalStore,
+    remote: ObjectStore,
+    state_dir: Path,
+    cards: Callable[[], Sequence[MirrorCard] | None],
+) -> MirrorReport:
+    """Mac の結果の写しの 1 つの仕組み（D40 §4.2.1、H15 (b)）。層 1 → 層 2 の順（仮置き 16）。
+
+    層 1 は `cards` を呼ぶ前に終わる（写しの項目・印・層 2 の状態に依らない）。層 1 の食い違いは
+    報告に入れて層 2 へ進む（全体の停止の間も層 2 は続ける）。`cards` は層 2 の入口で 1 回だけ
+    呼び、`None` なら層 2 はこの 1 歩で何もしない。届かなければ `StoreUnavailable`（次の 1 歩で
+    やり直す）。
+    """
+    binding_conflict: BindingConflict | None = None
+    try:
+        written, removed = mirror_bindings(local, remote, state_dir / BINDING_MANIFEST)
+    except BindingConflict as exc:
+        written = removed = 0
+        binding_conflict = exc
+    targets = cards()
+    results: tuple[CardMirror, ...] | None = None
+    if targets is not None:
+        results = tuple(
+            mirror_results(local, remote, card, result_manifest(state_dir, card.card_id))
+            for card in targets
+        )
+    return MirrorReport(written, removed, binding_conflict, results)

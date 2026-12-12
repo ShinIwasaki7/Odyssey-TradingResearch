@@ -1,0 +1,1222 @@
+"""Mac の結果の写し（D40 §4、実装 PR 4）の試験。AWS を呼ばない（置き場は偽物の S3 `MemoryS3`）。
+
+- 設定: 写しの項目 `aws.mirror_mac_results` は無くてもよい（いまの形の設定を同じに読む）。
+- 1 つの写しの仕組み（H15 (b)、D40 §4.2.1）: 層 1（束縛の記録）は、写しの項目が偽のとき、この
+  PR の前の `mirror_bindings` と同じ物を写し・消し・控え・止まる（試験 (i)）。印の無い・MX・M2 の
+  カードがあっても同じ集合（(ii)）。いまの控えが残った状態から続く（(iii)）。層 1 と層 2 の
+  食い違いの分かれ方（(iv)）。設定が読めない 1 歩でも層 1 は写す（(v)）。
+- 層 2 の書く途中の控え（D40 §8.2 の PR 4 の「実装の注意」(1)）。
+- D40 §4.5 の状態×出来事表の全マス（「—」の組を含む）。
+- 正本の切り替え（片づけの対象のカードは片づけの後、対象外のカードは待たずに。§4.2）と、切り替えた
+  後の片づけの共有の守り（手元と S3 の両方から読む。仮置き 17）・消してよい候補の一覧。
+- 組み立ての配線（`cli.cloud_ports`・`cli.build_runner`）を通した流れ (5)・(6)・(7)（D40 §8.3）。
+
+中身はすべて人工の値（成績・判定の値・市場の値は使わない）。
+"""
+
+from __future__ import annotations
+
+import json
+import shutil
+from collections.abc import Iterable
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import pytest
+import yaml
+
+from tests.fixtures.research_runner import Rig, make_rig
+from tests.fixtures.research_store import BUCKET, MemoryS3, memory_store
+from tools.ops.hypothesis_cards.repo import ToolFailure
+from tools.ops.research_runner import cli
+from tools.ops.research_runner.cloud import LaunchRequest, Machine
+from tools.ops.research_runner.compute import (
+    COMPUTE_PATH,
+    MIRROR_MARK,
+    RESULTS_STORE,
+    PlaceStore,
+    parse_compute,
+)
+from tools.ops.research_runner.ports import RunIdsUnreadable
+from tools.ops.research_runner.state import (
+    CardState,
+    GlobalState,
+    OpenReason,
+    StateStore,
+    format_time,
+)
+from tools.ops.research_runner.store import LocalStore, VersionStores
+from tools.ops.research_runner.texts import MIRROR_TITLE
+from tools.ops.research_runner.workcopy import (
+    BINDING_MANIFEST,
+    BindingConflict,
+    MirrorCard,
+    compare_results,
+    is_result_object,
+    mirror_bindings,
+    mirror_mac_results,
+    mirror_results,
+    result_conflict,
+    result_manifest,
+)
+
+SHIPPED_COMPUTE = Path(__file__).resolve().parents[3].joinpath(COMPUTE_PATH).read_bytes()
+#: 試験の中だけのカードと実験の名前（人工）。
+MAC = "h-20261212-mirror-mac"
+OTHER = "h-20261212-mirror-other"
+EXP = "c_h20261212_mirror_mac_usdjpy"
+EXP2 = "c_h20261212_mirror_other_usdjpy"
+V1 = f"runs/experiments/{EXP}/v1"
+RUN_A = "a" * 64
+RUN_B = "b" * 64
+
+
+# --- 設定と場所の記録 -------------------------------------------------------------------------
+
+
+def _compute(*, mirror: bool | None, place: str = "mac", workcopy: str = "/unused") -> bytes:
+    """出荷の設定の写しを、研究の置き場ありの形にした人工の設定（`mirror` が None は項目なし）。"""
+    data = yaml.safe_load(SHIPPED_COMPUTE)
+    data["place"] = place
+    data["aws"]["research_bucket"] = BUCKET
+    data["aws"]["workcopy_root"] = workcopy
+    data["aws"].pop("mirror_mac_results", None)
+    if mirror is not None:
+        data["aws"]["mirror_mac_results"] = mirror
+    return yaml.safe_dump(data).encode("utf-8")
+
+
+def test_the_shipped_setting_reads_as_before_without_the_new_item() -> None:
+    """いまの形の `compute.yaml`（新しい項目なし）を読める。写しの項目は偽（D40 §8.2）。"""
+    shipped = yaml.safe_load(SHIPPED_COMPUTE)
+    assert "mirror_mac_results" not in shipped["aws"]
+    settings = parse_compute(shipped)
+    assert settings.aws is not None and settings.aws.mirror_mac_results is False
+    assert settings.mirror_mac_results is False
+    assert parse_compute(yaml.safe_load(_compute(mirror=None))).mirror_mac_results is False
+
+
+def test_the_mirror_item_is_read_only_as_true_or_false() -> None:
+    assert parse_compute(yaml.safe_load(_compute(mirror=True))).mirror_mac_results is True
+    assert parse_compute(yaml.safe_load(_compute(mirror=False))).mirror_mac_results is False
+    data = yaml.safe_load(_compute(mirror=True))
+    data["aws"]["mirror_mac_results"] = "yes"
+    with pytest.raises(ToolFailure, match="mirror_mac_results"):
+        parse_compute(data)
+    data["aws"]["mirror_mac_results"] = True
+    data["aws"]["unknown"] = 1
+    with pytest.raises(ToolFailure, match="aws の項目"):
+        parse_compute(data)
+    # 写しの項目は `aws` の中だけ（最上位の知らない項目は断る。いまと同じ）。
+    top = yaml.safe_load(_compute(mirror=None))
+    top["mirror_mac_results"] = True
+    with pytest.raises(ToolFailure):
+        parse_compute(top)
+
+
+def test_the_place_record_carries_the_mark_and_the_switch(tmp_path: Path) -> None:
+    places = PlaceStore(tmp_path)
+    places.fix("plain", "mac", "2026-12-12T00:00:00Z")
+    record = json.loads((tmp_path / "places" / "plain.json").read_text(encoding="utf-8"))
+    assert record == {"card_id": "plain", "place": "mac", "fixed_at": "2026-12-12T00:00:00Z"}
+    assert not places.mirror_target("plain") and not places.results_on_s3("plain")
+    places.fix("marked", "mac", "2026-12-12T00:00:00Z", mirror=True)
+    assert places.mirror_target("marked") and places.place_of("marked") == "mac"
+    with pytest.raises(ValueError):
+        places.fix("aws-card", "aws", "2026-12-12T00:00:00Z", mirror=True)
+    with pytest.raises(ValueError):
+        places.switch_results("plain", "2026-12-12T01:00:00Z")
+    places.switch_results("marked", "2026-12-12T01:00:00Z")
+    assert places.results_on_s3("marked") and places.place_of("marked") == "mac"
+    data = json.loads((tmp_path / "places" / "marked.json").read_text(encoding="utf-8"))
+    assert data[MIRROR_MARK] is True and data[RESULTS_STORE] == "s3"
+    # 記録の無い古いカードは Mac・印なし（M0）。
+    assert not places.mirror_target("old") and places.place_of("old") == "mac"
+
+
+def test_the_version_stores_return_s3_for_a_switched_card(tmp_path: Path) -> None:
+    places = PlaceStore(tmp_path / "cloud")
+    places.fix("switched", "mac", "t", mirror=True)
+    places.switch_results("switched", "t")
+    places.fix("running", "mac", "t", mirror=True)
+    remote = memory_store(MemoryS3())
+    stores = VersionStores(
+        local=LocalStore(tmp_path / "repo"),
+        remote=remote,
+        is_remote=lambda card_id: places.place_of(card_id) == "aws",
+        results_remote=places.results_on_s3,
+    )
+    assert stores.for_card("switched") is remote
+    assert stores.for_card("running") is stores.local
+    assert stores.for_card(None) is stores.local
+    # 研究の置き場が無ければ、切り替えたカードも手元（D40 §8.6 の 4 (b)）。
+    bare = VersionStores(local=LocalStore(tmp_path / "repo"), results_remote=places.results_on_s3)
+    assert bare.for_card("switched") is bare.local
+
+
+# --- 層 1: いまの `mirror_bindings` と同じ（試験 (i)〜(iii)） ---------------------------------
+
+
+def _binding(repo: Path, version: str, folder: str = "search", data: bytes = b"{}") -> None:
+    path = repo / version / folder / "ledger_execution.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data)
+
+
+def _old(local: LocalStore, client: MemoryS3, state: Path) -> tuple[int, int]:
+    return mirror_bindings(local, memory_store(client), state / BINDING_MANIFEST)
+
+
+def _new(local: LocalStore, client: MemoryS3, state: Path) -> tuple[int, int]:
+    report = mirror_mac_results(local, memory_store(client), state, lambda: None)
+    assert report.cards is None
+    if report.binding_conflict is not None:
+        raise report.binding_conflict
+    return report.binding_written, report.binding_removed
+
+
+def _scenario(root: Path, mirror: Any, extra: Any = None) -> list[Any]:
+    """いまの `mirror_bindings` の試験の場面を順に当て、各場面の結果・S3・控えを並べて返す。"""
+    repo = root / "repo"
+    state = root / "state" / "cloud"
+    client = MemoryS3(page_size=2)
+    local = LocalStore(repo)
+    seen: list[Any] = []
+
+    def look(result: Any) -> None:
+        manifest = state / BINDING_MANIFEST
+        seen.append(
+            (
+                result,
+                {key: value[0] for key, value in client.objects.items() if "ledger" in key},
+                manifest.read_bytes() if manifest.exists() else None,
+            )
+        )
+
+    _binding(repo, "runs/experiments/e/v1", data=b"one")
+    _binding(repo, "runs/experiments/e/v2", data=b"two")
+    if extra is not None:
+        extra(repo, client)
+    look(mirror(local, client, state))
+    look(mirror(local, client, state))
+    (repo / "runs/experiments/e/v1/search").rename(repo / "runs/experiments/e/v1/search.1")
+    look(mirror(local, client, state))
+    shutil.rmtree(repo / "runs/experiments/e/v2")
+    look(mirror(local, client, state))
+    memory_store(client).write("runs/experiments/aws/v1/search/ledger_execution.json", b"aws")
+    look(mirror(local, client, state))
+    # 自分が写していない別の中身の物: 何も書かずに止まる（D37 §5.3.6 の B）。
+    _binding(repo, "runs/experiments/f/v1", data=b"mac")
+    memory_store(client).write("runs/experiments/f/v1/search/ledger_execution.json", b"moved")
+    try:
+        mirror(local, client, state)
+    except BindingConflict as exc:
+        look(("conflict", exc.keys))
+    # 直れば写す。
+    del client.objects["runs/experiments/f/v1/search/ledger_execution.json"]
+    look(mirror(local, client, state))
+    return seen
+
+
+def test_layer_one_with_the_item_false_matches_the_old_binding_mirror(tmp_path: Path) -> None:
+    """(i): 写しの項目が偽のとき、層 1 が S3 に置く物・消す物・控え・止まる場面が、この PR の前の
+    `mirror_bindings` と 1 バイトも違わない。"""
+    old = _scenario(tmp_path / "old", _old)
+    new = _scenario(tmp_path / "new", _new)
+    assert new == old
+    assert old[0][0] == (2, 0) and old[2][0] == (1, 1)
+    assert old[5][0] == ("conflict", ("runs/experiments/f/v1/search/ledger_execution.json",))
+
+
+def test_layer_one_copies_the_same_set_with_marked_switched_and_stopped_cards(
+    tmp_path: Path,
+) -> None:
+    """(ii): 写しの項目が真で、印のあるカード・MX のカード・M2 のカード（層 2 に渡さない）が
+    あっても、層 1 が写す束縛の記録の集合と控えは (i) と同じ。層 2 は束縛の記録を書きも消しも
+    しない。"""
+
+    def layer_two(repo: Path, client: MemoryS3) -> None:
+        for name in ("m1", "mx", "m2"):
+            path = repo / f"runs/experiments/{name}/v1/report.md"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(name.encode())
+            _binding(repo, f"runs/experiments/{name}/v1", data=name.encode())
+        memory_store(client).write("runs/experiments/mx/v1/report.md", b"foreign")
+
+    def with_cards(local: LocalStore, client: MemoryS3, state: Path) -> tuple[int, int]:
+        cards = [
+            MirrorCard("m1", ("runs/experiments/m1/v1",)),
+            MirrorCard("mx", ("runs/experiments/mx/v1",)),
+        ]
+        report = mirror_mac_results(local, memory_store(client), state, lambda: cards)
+        assert report.cards is not None
+        assert [bool(item.conflict) for item in report.cards] == [False, True]
+        if report.binding_conflict is not None:
+            raise report.binding_conflict
+        return report.binding_written, report.binding_removed
+
+    old = _scenario(tmp_path / "old", _old, layer_two)
+    new = _scenario(tmp_path / "new", with_cards, layer_two)
+    assert [item[1] for item in new] == [item[1] for item in old]
+    assert [item[2] for item in new] == [item[2] for item in old]
+    assert [item[0] for item in new] == [item[0] for item in old]
+
+
+def test_the_first_step_after_the_switch_keeps_the_old_manifest(tmp_path: Path) -> None:
+    """(iii): この PR の前の控え（`mirrored_bindings.json`）が残った状態の最初の 1 歩で、消すべき
+    古い世代を消し、前の写しを「自分が写していない別の中身の物」と見て止まらない（仮置き 15）。"""
+    repo = tmp_path / "repo"
+    state = tmp_path / "state" / "cloud"
+    client = MemoryS3()
+    _binding(repo, "runs/experiments/e/v1", data=b"one")
+    assert _old(LocalStore(repo), client, state) == (1, 0)
+    (repo / "runs/experiments/e/v1/search").rename(repo / "runs/experiments/e/v1/search.1")
+    _binding(repo, "runs/experiments/e/v1", data=b"rerun")
+    assert _new(LocalStore(repo), client, state) == (2, 0)
+    assert client.objects["runs/experiments/e/v1/search.1/ledger_execution.json"][0] == b"one"
+    (repo / "runs/experiments/e/v1/search").rename(repo / "runs/experiments/e/v1/search.2")
+    assert _new(LocalStore(repo), client, state) == (1, 1)
+    assert "runs/experiments/e/v1/search/ledger_execution.json" not in client.objects
+
+
+def test_a_binding_conflict_still_lets_layer_two_copy(tmp_path: Path) -> None:
+    """(iv) と仮置き 16: 層 1 の食い違いは報告に入る（全体の停止は実行器）。層 2 はその間も写す。
+    層 2 の食い違いはそのカードだけ（層 1 は写す）。"""
+    repo = tmp_path / "repo"
+    state = tmp_path / "state" / "cloud"
+    client = MemoryS3()
+    _binding(repo, "runs/experiments/f/v1", data=b"mac")
+    memory_store(client).write("runs/experiments/f/v1/search/ledger_execution.json", b"moved")
+    (repo / V1).mkdir(parents=True)
+    (repo / V1 / "report.md").write_bytes(b"report")
+    report = mirror_mac_results(
+        LocalStore(repo), memory_store(client), state, lambda: [MirrorCard(MAC, (V1,))]
+    )
+    assert report.binding_conflict is not None
+    assert report.cards is not None and report.cards[0].written == 1
+    assert client.objects[f"{V1}/report.md"][0] == b"report"
+    # 層 2 の食い違い: 層 1 はほかの束縛の記録を写す。
+    del client.objects["runs/experiments/f/v1/search/ledger_execution.json"]
+    _binding(repo, V1, data=b"binding")
+    memory_store(client).write(f"{V1}/extra.md", b"someone else")
+    report = mirror_mac_results(
+        LocalStore(repo), memory_store(client), state, lambda: [MirrorCard(MAC, (V1,))]
+    )
+    assert report.binding_conflict is None
+    assert report.cards is not None and report.cards[0].conflict == (f"{V1}/extra.md",)
+    assert client.objects[f"{V1}/search/ledger_execution.json"][0] == b"binding"
+
+
+# --- 層 2 の部品 -----------------------------------------------------------------------------
+
+
+def test_layer_two_copies_the_version_dir_except_the_excluded_names(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    files = {
+        "report.md": b"report",
+        "console.log": b"never",
+        "search/ledger_execution.json": b"layer one",
+        "search/trial_units.parquet": b"units",
+        "final/1/attempts/1/x.json": b"kept on the mac",
+        "final/1/result.json": b"final",
+        "runner_attempts/1/exit_code.txt": b"10\n",
+        "review/n1/review.json": b"review",
+    }
+    for name, data in files.items():
+        path = repo / V1 / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+    (repo / V1 / "linked.md").symlink_to(repo / V1 / "report.md")
+    client = MemoryS3()
+    manifest = tmp_path / "m.json"
+    result = mirror_results(
+        LocalStore(repo), memory_store(client), MirrorCard(MAC, (V1,)), manifest
+    )
+    assert result.conflict == () and result.written == 5
+    assert sorted(client.objects) == sorted(
+        f"{V1}/{name}"
+        for name in (
+            "report.md",
+            "search/trial_units.parquet",
+            "final/1/result.json",
+            "runner_attempts/1/exit_code.txt",
+            "review/n1/review.json",
+        )
+    )
+    assert not is_result_object(f"{V1}/search.2/ledger_execution.json")
+    assert is_result_object(f"{V1}/search/sub/ledger_execution.json")
+    # 変わった物だけを書き、手元から消えた自分の写しを消す。
+    puts = sum(1 for name, _ in client.calls if name == "put_object")
+    same = mirror_results(LocalStore(repo), memory_store(client), MirrorCard(MAC, (V1,)), manifest)
+    assert (same.written, same.removed, same.conflict) == (0, 0, ())
+    assert sum(1 for name, _ in client.calls if name == "put_object") == puts
+    (repo / V1 / "report.md").write_bytes(b"report 2")
+    (repo / V1 / "review/n1/review.json").unlink()
+    again = mirror_results(LocalStore(repo), memory_store(client), MirrorCard(MAC, (V1,)), manifest)
+    assert (again.written, again.removed) == (1, 1)
+    assert client.objects[f"{V1}/report.md"][0] == b"report 2"
+    assert f"{V1}/review/n1/review.json" not in client.objects
+    # 版のディレクトリごと手元から無くなった版の物は消さない。
+    shutil.rmtree(repo / V1)
+    gone = mirror_results(LocalStore(repo), memory_store(client), MirrorCard(MAC, (V1,)), manifest)
+    assert (gone.written, gone.removed) == (0, 0)
+    assert f"{V1}/report.md" in client.objects
+
+
+def test_layer_two_adopts_an_identical_object_and_stops_on_a_different_one(
+    tmp_path: Path,
+) -> None:
+    repo = tmp_path / "repo"
+    (repo / V1).mkdir(parents=True)
+    (repo / V1 / "same.md").write_bytes(b"same")
+    (repo / V1 / "differ.md").write_bytes(b"mac")
+    client = MemoryS3()
+    client.objects[f"{V1}/same.md"] = (b"same", {})
+    memory_store(client).write(f"{V1}/differ.md", b"migration tool")
+    manifest = tmp_path / "m.json"
+    card = MirrorCard(MAC, (V1,))
+    client.calls.clear()
+    result = mirror_results(LocalStore(repo), memory_store(client), card, manifest)
+    assert result.conflict == (f"{V1}/differ.md",)
+    assert not [name for name, _ in client.calls if name in {"put_object", "delete_object"}]
+    assert result_conflict(tmp_path, MAC) == ()  # 別の置き場の控えは読まない
+    assert json.loads(manifest.read_text(encoding="utf-8"))["conflict"] == [f"{V1}/differ.md"]
+    # 直れば（人間が S3 の物を消せば）食い違いを外して写し、同じ中身の物は書かずに控える。
+    del client.objects[f"{V1}/differ.md"]
+    result = mirror_results(LocalStore(repo), memory_store(client), card, manifest)
+    assert result.conflict == () and result.written == 1
+    assert client.objects[f"{V1}/same.md"] == (b"same", {})
+    assert set(json.loads(manifest.read_text(encoding="utf-8"))["objects"]) == {
+        f"{V1}/same.md",
+        f"{V1}/differ.md",
+    }
+
+
+def test_an_object_written_before_a_stop_is_not_read_as_foreign(tmp_path: Path) -> None:
+    """D40 §8.2 の PR 4 の「実装の注意」(1): S3 に書いた後・控えを書く前に止まり、その間に手元が
+    変わっても、次の 1 歩で自分が書いた物を食い違いと見ない（書き直す）。"""
+    repo = tmp_path / "repo"
+    (repo / V1).mkdir(parents=True)
+    (repo / V1 / "time.log").write_bytes(b"1")
+    (repo / V1 / "report.md").write_bytes(b"r")
+    client = MemoryS3()
+    store = memory_store(client)
+    manifest = tmp_path / "m.json"
+    card = MirrorCard(MAC, (V1,))
+    original = client.put_object
+    calls = 0
+
+    def stop_after_first(**kwargs: Any) -> Any:
+        nonlocal calls
+        calls += 1
+        result = original(**kwargs)
+        if calls == 1:
+            raise KeyboardInterrupt  # 実行器が止まった（控えを書き終える前）
+        return result
+
+    client.put_object = stop_after_first  # type: ignore[method-assign]
+    with pytest.raises(KeyboardInterrupt):
+        mirror_results(LocalStore(repo), store, card, manifest)
+    client.put_object = original  # type: ignore[method-assign]
+    pending = json.loads(manifest.read_text(encoding="utf-8"))["pending"]
+    assert set(pending) == {f"{V1}/report.md", f"{V1}/time.log"}
+    (repo / V1 / "report.md").write_bytes(b"changed while stopped")
+    result = mirror_results(LocalStore(repo), store, card, manifest)
+    assert result.conflict == ()
+    assert client.objects[f"{V1}/report.md"][0] == b"changed while stopped"
+    assert json.loads(manifest.read_text(encoding="utf-8"))["pending"] == {}
+
+
+def test_the_comparison_includes_the_binding_record(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    (repo / V1).mkdir(parents=True)
+    (repo / V1 / "report.md").write_bytes(b"r")
+    _binding(repo, V1, data=b"b")
+    client = MemoryS3()
+    store = memory_store(client)
+    store.write(f"{V1}/report.md", b"r")
+    mismatch = compare_results(LocalStore(repo), store, (V1,))
+    assert mismatch.missing == (f"{V1}/search/ledger_execution.json",)
+    store.write(f"{V1}/search/ledger_execution.json", b"b")
+    store.write(f"{V1}/console.log", b"not compared")
+    assert compare_results(LocalStore(repo), store, (V1,)).matched
+
+
+# --- 実行器の 1 歩（組み立ての配線 `cli.cloud_ports` を通す） ----------------------------------
+
+
+class NoMachines:
+    """計算機の口の偽物（Mac のカードだけの試験なので、目印の計算機は無い）。"""
+
+    def launch(self, request: LaunchRequest) -> str:
+        raise AssertionError("Mac のカードの試験で計算機を起こさない")
+
+    def find(self, job_id: str) -> tuple[Machine, ...]:
+        return ()
+
+    def terminate(self, instance_ids: Iterable[str]) -> None:
+        raise AssertionError("消す計算機は無い")
+
+    def tagged(self) -> tuple[Machine, ...]:
+        return ()
+
+
+class _FakeEc2:
+    @classmethod
+    def for_profile(cls, profile: str | None) -> NoMachines:
+        return NoMachines()
+
+
+@dataclass
+class World:
+    rig: Rig
+    client: MemoryS3
+    tmp: Path
+
+    @property
+    def places(self) -> PlaceStore:
+        return PlaceStore(self.rig.paths.cloud_dir)
+
+    @property
+    def repo(self) -> Path:
+        return self.rig.world.repo
+
+    def step(self) -> tuple[str, ...]:
+        return self.rig.step()
+
+    def setting(self, mirror: bool | None, *, broken: bool = False) -> None:
+        raw = b"place: [broken" if broken else _compute(mirror=mirror)
+        self.rig.world.put_on_main({COMPUTE_PATH: raw})
+
+    def files(self, experiment: str, version: int, files: dict[str, bytes]) -> Path:
+        base = self.repo / "runs" / "experiments" / experiment / f"v{version}"
+        for name, data in files.items():
+            path = base / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+        return base
+
+    def s3(self, key: str) -> bytes | None:
+        found = self.client.objects.get(key)
+        return None if found is None else found[0]
+
+    def manifest(self, card_id: str) -> dict[str, Any]:
+        path = result_manifest(self.rig.paths.cloud_dir, card_id)
+        data: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
+        return data
+
+    def mx(self, card_id: str) -> bool:
+        return bool(result_conflict(self.rig.paths.cloud_dir, card_id))
+
+    def mirror_issues(self) -> list[Any]:
+        return [issue for issue in self.rig.world.issues.values() if issue.title == MIRROR_TITLE]
+
+    def global_reasons(self) -> list[str]:
+        return [item["reason"] for item in self.rig.state()["reasons"]]
+
+
+def _world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, mirror: bool | None = True) -> World:
+    rig = make_rig(tmp_path / "world")
+    client = MemoryS3(page_size=50)
+    monkeypatch.setattr(cli, "research_store_client", lambda *, profile: client)
+    monkeypatch.setattr(cli, "Ec2Machines", _FakeEc2)
+    workcopy = tmp_path / "workcopy"
+    settings = parse_compute(yaml.safe_load(_compute(mirror=mirror, workcopy=str(workcopy))))
+    rig.stores, rig.cloud = cli.cloud_ports(settings, rig.paths)
+    world = World(rig, client, tmp_path)
+    world.setting(mirror)
+
+    def run_ids(path: Path) -> tuple[str, ...]:
+        units = path / "search" / "trial_units.parquet"
+        if not units.is_file():
+            return ()
+        text = units.read_text(encoding="utf-8")
+        if text == "broken":
+            raise RunIdsUnreadable(str(units))
+        return tuple(line for line in text.splitlines() if line)
+
+    monkeypatch.setattr(rig.evaluation, "run_ids", run_ids)
+    return world
+
+
+def _card(
+    world: World,
+    card_id: str,
+    experiment: str,
+    *,
+    phase: str,
+    version: int = 1,
+    mark: bool = True,
+    **fields: Any,
+) -> CardState:
+    world.places.fix(card_id, "mac", "2026-12-12T00:00:00Z", mirror=mark)
+    card = CardState(
+        card_id=card_id,
+        mouth="human",
+        phase=phase,
+        taken_at=format_time(world.rig.clock.now()),
+        symbol="USDJPY",
+        experiment=experiment,
+        version=version,
+    )
+    for key, value in fields.items():
+        setattr(card, key, value)
+    if phase == "C13":
+        issue = world.rig.github.create_issue(title="試験の止まり", body="", label="runner-stop")
+        card.reasons.append(OpenReason("TOOL_FAILURE", issue, "試験", "2026-12-12T00:00:00Z"))
+        card.return_phase = "C7"
+    return card
+
+
+def _save(world: World, *cards: CardState) -> None:
+    store = StateStore(world.rig.paths.state_dir)
+    for card in cards:
+        store.save_card(card)
+    store.save_global(
+        GlobalState(
+            boot_id="boot-1",
+            cards=[card.card_id for card in cards],
+            weekly_last_week="2026-11-16",
+        )
+    )
+
+
+def _target(**fields: Any) -> dict[str, Any]:
+    """片づけの対象のカード（C14・関門を通った・審査が「進めない」）の項目。"""
+    return {"review": "NOT_ADVANCE", "checks": {"gate_passed": True}, **fields}
+
+
+RUNNING = {"report.md": b"report", "search/ledger_execution.json": b"binding"}
+
+
+# D40 §4.5 の表の行 1「1 歩（届く・食い違いなし）」
+
+
+def test_row1_m0_unmarked_card_copies_only_the_binding_record(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world = _world(tmp_path, monkeypatch)
+    _save(world, _card(world, MAC, EXP, phase="C13", mark=False))
+    world.files(EXP, 1, RUNNING)
+    world.step()
+    assert world.s3(f"{V1}/search/ledger_execution.json") == b"binding"
+    assert world.s3(f"{V1}/report.md") is None
+    assert not result_manifest(world.rig.paths.cloud_dir, MAC).exists()
+
+
+def test_row1_m0_marked_card_starts_copying_m1(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world = _world(tmp_path, monkeypatch)
+    _save(world, _card(world, MAC, EXP, phase="C13"))
+    world.files(EXP, 1, RUNNING)
+    notes = world.step()
+    assert world.s3(f"{V1}/report.md") == b"report"
+    assert world.s3(f"{V1}/search/ledger_execution.json") == b"binding"
+    assert any("Mac の結果の写しを S3 に置いた（書いた 1・消した 0）" in note for note in notes)
+    assert not world.mx(MAC) and not world.places.results_on_s3(MAC)
+
+
+def test_row1_m1_writes_changes_and_removes_gone_objects(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world = _world(tmp_path, monkeypatch)
+    _save(world, _card(world, MAC, EXP, phase="C13", version=2))
+    base = world.files(EXP, 1, {**RUNNING, "old.md": b"old"})
+    world.step()
+    (base / "report.md").write_bytes(b"report 2")
+    (base / "old.md").unlink()
+    world.files(EXP, 2, {"report.md": b"v2"})
+    world.step()
+    assert world.s3(f"{V1}/report.md") == b"report 2"
+    assert world.s3(f"{V1}/old.md") is None
+    assert world.s3(f"runs/experiments/{EXP}/v2/report.md") == b"v2"
+
+
+def test_row1_m2_and_mx_copy_only_the_binding_record(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world = _world(tmp_path, monkeypatch)
+    m2 = _card(world, MAC, EXP, phase="C14", review="ADVANCE")
+    mx = _card(world, OTHER, EXP2, phase="C13")
+    _save(world, m2, mx)
+    world.files(EXP, 1, RUNNING)
+    world.files(EXP2, 1, {"report.md": b"mac"})
+    memory_store(world.client).write(f"runs/experiments/{EXP2}/v1/report.md", b"foreign")
+    world.step()  # M2 へ切り替え（対象外のカード）、MX に入る
+    assert world.places.results_on_s3(MAC) and world.mx(OTHER)
+    world.files(
+        EXP, 1, {"report.md": b"changed after the switch", "search.1/ledger_execution.json": b"x"}
+    )
+    world.files(EXP2, 1, {"search/ledger_execution.json": b"mx binding", "more.md": b"m"})
+    world.step()
+    assert world.s3(f"{V1}/report.md") == b"report"  # M2: 層 2 は何もしない
+    assert world.s3(f"{V1}/search.1/ledger_execution.json") == b"x"  # 層 1 は写す
+    assert world.s3(f"runs/experiments/{EXP2}/v1/search/ledger_execution.json") == b"mx binding"
+    assert world.s3(f"runs/experiments/{EXP2}/v1/more.md") is None  # MX: 層 2 は何もしない
+
+
+# 行 2「1 歩（届かない）」
+
+
+@pytest.mark.parametrize("state", ["M0", "M1", "M2", "MX"])
+def test_row2_an_unreachable_step_changes_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, state: str
+) -> None:
+    world = _world(tmp_path, monkeypatch)
+    if state == "M2":
+        card = _card(world, MAC, EXP, phase="C14", review="ADVANCE")
+    else:
+        card = _card(world, MAC, EXP, phase="C13", mark=state != "M0")
+    _save(world, card)
+    world.files(EXP, 1, RUNNING)
+    if state == "MX":
+        memory_store(world.client).write(f"{V1}/report.md", b"foreign")
+    world.step()
+    before = (
+        dict(world.client.objects),
+        world.places.results_on_s3(MAC),
+        world.mx(MAC),
+        sorted(p.name for p in world.rig.paths.cloud_dir.rglob("*.json")),
+    )
+    world.files(EXP, 1, {"report.md": b"changed", "new.md": b"n"})
+    world.client.fail("list_objects_v2")
+    notes = world.step()
+    world.client.faults.clear()
+    assert any("研究の置き場に届かない" in note for note in notes)
+    after = (
+        dict(world.client.objects),
+        world.places.results_on_s3(MAC),
+        world.mx(MAC),
+        sorted(p.name for p in world.rig.paths.cloud_dir.rglob("*.json")),
+    )
+    assert after == before
+    world.step()  # 次の 1 歩でやり直す
+    if state == "M1":
+        assert world.s3(f"{V1}/new.md") == b"n"
+
+
+# 行 3「S3 に自分が写していない別の中身の物（束縛の記録以外）」
+
+
+def test_row3_m1_stops_only_this_card_and_notices_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world = _world(tmp_path, monkeypatch)
+    _save(world, _card(world, MAC, EXP, phase="C13"), _card(world, OTHER, EXP2, phase="C13"))
+    world.files(EXP, 1, RUNNING)
+    world.files(EXP2, 1, {"report.md": b"other"})
+    world.step()
+    memory_store(world.client).write(f"{V1}/extra.md", b"someone else")
+    world.files(EXP, 1, {"report.md": b"report 2"})
+    world.files(EXP2, 1, {"report.md": b"other 2"})
+    world.step()
+    assert world.mx(MAC) and not world.mx(OTHER)
+    assert world.s3(f"{V1}/report.md") == b"report"  # 何も書かない
+    assert world.s3(f"runs/experiments/{EXP2}/v1/report.md") == b"other 2"  # ほかのカードは写す
+    assert world.global_reasons() == []  # 全体は止めない
+    issues = world.mirror_issues()
+    assert len(issues) == 1 and MAC in issues[0].body and issues[0].label == "runner-notice"
+    assert "someone else" not in issues[0].body
+    world.step()  # MX のまま: 知らせは 1 回
+    assert len(world.mirror_issues()) == 1 and not issues[0].comments
+
+
+def test_row3_m0_and_m2_do_not_look_at_foreign_objects(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world = _world(tmp_path, monkeypatch)
+    m0 = _card(world, MAC, EXP, phase="C13", mark=False)
+    m2 = _card(world, OTHER, EXP2, phase="C14", review="ADVANCE")
+    _save(world, m0, m2)
+    world.files(EXP, 1, RUNNING)
+    world.files(EXP2, 1, {"report.md": b"other"})
+    world.step()
+    assert world.places.results_on_s3(OTHER)
+    memory_store(world.client).write(f"{V1}/extra.md", b"someone else")
+    memory_store(world.client).write(f"runs/experiments/{EXP2}/v1/extra.md", b"someone else")
+    world.step()
+    assert not world.mx(MAC) and not world.mx(OTHER) and world.mirror_issues() == []
+    assert world.places.results_on_s3(OTHER)
+
+
+# 行 4「同（束縛の記録）」
+
+
+@pytest.mark.parametrize("state", ["M0", "M1", "M2", "MX"])
+def test_row4_a_foreign_binding_record_stops_everything_and_keeps_layer_two(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, state: str
+) -> None:
+    world = _world(tmp_path, monkeypatch)
+    if state == "M2":
+        card = _card(world, MAC, EXP, phase="C14", review="ADVANCE")
+    else:
+        card = _card(world, MAC, EXP, phase="C13", mark=state != "M0")
+    _save(world, card)
+    world.files(EXP, 1, {"report.md": b"report"})
+    if state == "MX":
+        memory_store(world.client).write(f"{V1}/report.md", b"foreign")
+    world.step()
+    key = "runs/experiments/f/v1/search/ledger_execution.json"
+    world.files("f", 1, {"search/ledger_execution.json": b"mac"})
+    memory_store(world.client).write(key, b"moved")
+    world.files(EXP, 1, {"later.md": b"later"})
+    world.step()
+    assert world.global_reasons() == ["BINDING_MIRROR_CONFLICT"]
+    assert world.places.results_on_s3(MAC) is (state == "M2")
+    assert world.mx(MAC) is (state == "MX")
+    # M1 の層 2 は全体の停止の間も続く（仮置き 16）。
+    assert (world.s3(f"{V1}/later.md") == b"later") is (state == "M1")
+    del world.client.objects[key]
+    world.step()
+    assert world.global_reasons() == []
+
+
+# 行 5〜7: 正本の切り替え
+
+
+def test_row5_a_target_card_switches_after_its_cleanup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world = _world(tmp_path, monkeypatch)
+    _save(world, _card(world, MAC, EXP, phase="C14", **_target()))
+    world.files(EXP, 1, RUNNING)
+    world.step()  # 写しは一致したが、片づけの記録がまだ（同じ 1 歩の後の片づけで記録がそろう）
+    assert not world.places.results_on_s3(MAC)
+    card = world.rig.card(MAC)
+    assert set(card["checks"]["deleted_places"]) == {"run:v1", "repro:v1"}
+    world.step()
+    assert world.places.results_on_s3(MAC)
+    assert (world.repo / V1 / "report.md").is_file()  # 手元の写しは消さない（仮置き 10）
+    assert any(
+        json.loads(line)["kind"] == "results_switched"
+        for line in world.rig.paths.events_path.read_text(encoding="utf-8").splitlines()
+    )
+
+
+def test_row6_a_target_card_with_an_open_report_pr_waits_for_the_cleanup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world = _world(tmp_path, monkeypatch)
+    rig = world.rig
+    branch_head = rig.world.derive(rig.world.main, {"docs/x.md": b"x"})
+    rig.world.branches["runner/report"] = branch_head
+    number = rig.world.open_pr("runner/report", "report", "")
+    rig.world.prs[number].merge_refusal = "試験: まだ merge しない"
+    card = _card(world, MAC, EXP, phase="C14", **_target(pr={"number": number, "kind": "report"}))
+    _save(world, card)
+    world.files(EXP, 1, RUNNING)
+    for _ in range(3):
+        world.step()
+    assert compare_results(
+        LocalStore(world.repo), memory_store(world.client), (V1,)
+    ).matched  # 一致している
+    assert not world.places.results_on_s3(MAC)  # 片づけがまだなので切り替えない
+    rig.world.prs[number].merge_refusal = None
+    world.step()  # 報告の PR が merge され、片づけの記録がそろう
+    world.step()
+    assert world.places.results_on_s3(MAC)
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"review": "ADVANCE", "checks": {"gate_passed": True}, "outcome": "FINAL_DONE"},
+        {"review": "ADVANCE", "checks": {"gate_passed": True}, "outcome": "HUMAN_DECLINED"},
+        {"review": "DEFERRED", "checks": {"gate_passed": True}, "outcome": "HUMAN_END"},
+        {"review": None, "checks": {"gate_passed": True}},
+        {"review": None, "checks": {}},
+    ],
+    ids=["advance-final", "advance-declined", "deferred-ended", "no-review", "gate-not-passed"],
+)
+def test_row7_a_card_outside_the_cleanup_switches_without_waiting(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fields: dict[str, Any]
+) -> None:
+    world = _world(tmp_path, monkeypatch)
+    _save(world, _card(world, MAC, EXP, phase="C14", **fields))
+    world.files(EXP, 1, RUNNING)
+    world.step()
+    assert world.places.results_on_s3(MAC)
+    assert "deleted_places" not in world.rig.card(MAC)["checks"]
+
+
+def test_rows5_to_7_mx_and_unmarked_cards_never_switch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world = _world(tmp_path, monkeypatch)
+    mx = _card(world, MAC, EXP, phase="C14", review="ADVANCE")
+    m0 = _card(world, OTHER, EXP2, phase="C14", review="ADVANCE", mark=False)
+    _save(world, mx, m0)
+    world.files(EXP, 1, {"report.md": b"mac"})
+    world.files(EXP2, 1, {"report.md": b"mac"})
+    memory_store(world.client).write(f"{V1}/report.md", b"foreign")
+    world.step()
+    world.step()
+    assert world.mx(MAC) and not world.places.results_on_s3(MAC)
+    assert not world.places.results_on_s3(OTHER)
+
+
+def test_a_switch_finds_a_changed_copy_and_stops_instead(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """切り替えの前の突き合わせで、自分が写した物が S3 で書き換えられていたら切り替えずに MX。
+    S3 から消えていたら次の 1 歩で書き直して切り替える。"""
+    world = _world(tmp_path, monkeypatch)
+    _save(world, _card(world, MAC, EXP, phase="C13"))
+    world.files(EXP, 1, {**RUNNING, "gone.md": b"g"})
+    world.step()
+    memory_store(world.client).write(f"{V1}/report.md", b"rewritten on s3")
+    del world.client.objects[f"{V1}/gone.md"]
+    store = StateStore(world.rig.paths.state_dir)
+    card = store.load_card(MAC)
+    card.phase, card.reasons, card.review = "C14", [], "ADVANCE"
+    store.save_card(card)
+    world.step()
+    assert world.mx(MAC) and not world.places.results_on_s3(MAC)
+    assert len(world.mirror_issues()) == 1
+    memory_store(world.client).delete(f"{V1}/report.md")  # 人間が直した
+    world.step()
+    assert not world.mx(MAC)
+    assert world.s3(f"{V1}/report.md") == b"report" and world.s3(f"{V1}/gone.md") == b"g"
+    world.step()
+    assert world.places.results_on_s3(MAC)
+
+
+# 行 8「人間が食い違いを直した後の 1 歩」
+
+
+def test_row8_mx_returns_to_m1_after_the_fix(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world = _world(tmp_path, monkeypatch)
+    _save(world, _card(world, MAC, EXP, phase="C13"))
+    world.files(EXP, 1, RUNNING)
+    memory_store(world.client).write(f"{V1}/report.md", b"foreign")
+    world.step()
+    assert world.mx(MAC)
+    world.client.objects[f"{V1}/report.md"] = (b"report", {})  # 手元と同じ中身にした
+    world.step()
+    assert not world.mx(MAC)
+    world.files(EXP, 1, {"report.md": b"report 2"})
+    world.step()
+    assert world.s3(f"{V1}/report.md") == b"report 2"
+    # 知らせの控えから外れ、また止まれば新しく知らせる。
+    memory_store(world.client).write(f"{V1}/extra.md", b"foreign again")
+    world.step()
+    assert world.mx(MAC)
+    issue = world.mirror_issues()[0]
+    assert len(issue.comments) == 1
+
+
+# 行 9「写しの項目を偽に戻す PR」
+
+
+def test_row9_turning_the_item_off_stops_layer_two_but_not_layer_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world = _world(tmp_path, monkeypatch)
+    m1 = _card(world, MAC, EXP, phase="C13")
+    m2 = _card(world, OTHER, EXP2, phase="C14", review="ADVANCE")
+    _save(world, m1, m2)
+    world.files(EXP, 1, RUNNING)
+    world.files(EXP2, 1, {"report.md": b"other"})
+    world.step()
+    assert world.places.results_on_s3(OTHER)
+    world.setting(False)
+    world.files(EXP, 1, {"report.md": b"report 2", "search.1/ledger_execution.json": b"x"})
+    store = StateStore(world.rig.paths.state_dir)
+    card = store.load_card(MAC)
+    card.phase, card.reasons, card.review = "C14", [], "ADVANCE"
+    store.save_card(card)
+    world.step()
+    world.step()
+    assert world.s3(f"{V1}/report.md") == b"report"  # 層 2 は止まる（S3 の写しは残る）
+    assert world.s3(f"{V1}/search.1/ledger_execution.json") == b"x"  # 層 1 は続く
+    assert not world.places.results_on_s3(MAC)  # 偽の間は切り替えない
+    assert world.places.results_on_s3(OTHER)  # M2 のまま
+    assert world.rig.stores is not None
+    assert world.rig.stores.for_card(OTHER) is world.rig.stores.remote
+    # 真に戻すと、控えの続きで写して切り替える（本 PR の仮置き）。
+    world.setting(True)
+    world.step()
+    assert world.s3(f"{V1}/report.md") == b"report 2"
+    assert world.places.results_on_s3(MAC)
+
+
+def test_row9_mx_stays_mx_while_the_item_is_off(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world = _world(tmp_path, monkeypatch)
+    _save(world, _card(world, MAC, EXP, phase="C13"))
+    world.files(EXP, 1, RUNNING)
+    memory_store(world.client).write(f"{V1}/report.md", b"foreign")
+    world.step()
+    world.setting(False)
+    del world.client.objects[f"{V1}/report.md"]
+    world.step()
+    assert world.mx(MAC)  # 層 2 が動かないので MX のまま
+    assert world.s3(f"{V1}/search/ledger_execution.json") == b"binding"
+
+
+def test_v_a_broken_setting_keeps_layer_one_and_skips_layer_two(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """(v): `origin/main` の設定が壊れた 1 歩でも層 1 は写し、層 2 はその 1 歩だけ何もしない。"""
+    world = _world(tmp_path, monkeypatch)
+    _save(world, _card(world, MAC, EXP, phase="C13"))
+    world.files(EXP, 1, RUNNING)
+    world.setting(None, broken=True)
+    notes = world.step()
+    assert world.s3(f"{V1}/search/ledger_execution.json") == b"binding"
+    assert world.s3(f"{V1}/report.md") is None
+    assert any("計算の場所の設定を読めない" in note for note in notes)
+    world.setting(True)
+    world.step()
+    assert world.s3(f"{V1}/report.md") == b"report"
+
+
+# 行 10「人間が手元の版のディレクトリを一覧の名前どおり消した後の 1 歩」と、片づけの共有の守り
+
+
+def _shared_run(world: World) -> tuple[CardState, CardState]:
+    """切り替えた対象外のカード（MAC。手元の写しを消す）と、同じ run を使う片づけの対象のカード。"""
+    switched = _card(world, MAC, EXP, phase="C14", review="ADVANCE", checks={"gate_passed": True})
+    target = _card(world, OTHER, EXP2, phase="C14", mark=False, **_target())
+    world.files(EXP, 1, {**RUNNING, "search/trial_units.parquet": f"{RUN_A}\n".encode()})
+    world.files(EXP2, 1, {"search/trial_units.parquet": f"{RUN_A}\n{RUN_B}\n".encode()})
+    for run in (RUN_A, RUN_B):
+        (world.repo / "runs" / run).mkdir(parents=True)
+        (world.repo / "runs" / run / "manifest.json").write_bytes(b"{}")
+    return switched, target
+
+
+def test_row10_the_cleanup_keeps_a_run_used_by_a_switched_card_after_its_copy_is_gone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """(7) と仮置き 17: 切り替えた後に手元の版のディレクトリを消しても、同じ run を使うほかの
+    カードの片づけはその run の詳細を消さない（S3 の探索の記録から守る）。S3 の写しも消さない
+    （層 1）。"""
+    world = _world(tmp_path, monkeypatch)
+    switched, target = _shared_run(world)
+    target.checks["deleted_places"] = []
+    _save(world, switched, target)
+    holder = {"pause": True}
+    original = world.rig.runner
+
+    def no_tidy_first() -> Any:
+        runner = original()
+        if holder["pause"]:
+            monkeypatch.setattr(runner, "_tidy", lambda ctx: None)
+        return runner
+
+    monkeypatch.setattr(world.rig, "runner", no_tidy_first)
+    world.step()
+    assert world.places.results_on_s3(MAC)
+    shutil.rmtree(world.repo / V1)  # 人間が一覧の名前どおり版のディレクトリごと消した
+    holder["pause"] = False
+    world.step()
+    world.step()
+    assert world.places.results_on_s3(MAC)
+    assert world.s3(f"{V1}/search/ledger_execution.json") == b"binding"  # 層 1 は消さない
+    assert (world.repo / "runs" / RUN_A).is_dir()  # 切り替えたカードが使う run は残る
+    assert not (world.repo / "runs" / RUN_B).exists()  # 共有でない run は消える
+    assert set(world.rig.card(OTHER)["checks"]["deleted_places"]) == {"run:v1", "repro:v1"}
+
+
+def test_row10_without_s3_the_cleanup_waits_instead_of_deleting(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world = _world(tmp_path, monkeypatch)
+    switched, target = _shared_run(world)
+    world.places.switch_results(MAC, "2026-12-12T00:00:00Z")
+    _save(world, switched, target)
+    shutil.rmtree(world.repo / V1)
+    world.client.fail("list_objects_v2", times=20)
+    notes = world.step()
+    assert (world.repo / "runs" / RUN_A).is_dir() and (world.repo / "runs" / RUN_B).is_dir()
+    assert "run:v1" not in world.rig.card(OTHER)["checks"].get("deleted_places", [])
+    assert any("共有を確かめられない" in note for note in notes)
+
+
+def test_the_disk_list_marks_runs_as_unconfirmed_while_s3_is_unreachable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """D40 §4.4（v0.10）: 切り替えたカードがあり S3 に届かない 1 歩の消してよい候補の一覧は出し、
+    run の詳細を「どの実験の版の探索の記録にも無い」とは書かない。届けば共有の守りを読む。"""
+    world = _world(tmp_path, monkeypatch)
+    switched, _ = _shared_run(world)
+    world.places.switch_results(MAC, "2026-12-12T00:00:00Z")
+    _save(world, switched)
+    # 正本（S3）にだけ探索の記録が残り、手元の版のディレクトリは人間が消した。ほかの実験は無い。
+    memory_store(world.client).write(f"{V1}/search/trial_units.parquet", f"{RUN_A}\n".encode())
+    shutil.rmtree(world.repo / V1)
+    shutil.rmtree(world.repo / "runs" / "experiments" / EXP2)
+    from tools.ops.research_runner.runner import _Context
+
+    def candidates(fail: bool) -> tuple[list[str], dict[str, Any]]:
+        runner = world.rig.runner()
+        store = StateStore(world.rig.paths.state_dir)
+        state = store.load_global()
+        assert state is not None
+        ctx = _Context(
+            state=state,
+            cards={MAC: store.load_card(MAC)},
+            now=world.rig.clock.now(),
+            origin=world.rig.world.main,
+        )
+        if fail:
+            world.client.fail("list_objects_v2", times=5)
+        lines = runner._disk_candidates(ctx, free=1, need=2)
+        world.client.faults.clear()
+        written = sorted((world.rig.paths.runner_dir / "disk").glob("*.json"))[-1]
+        data: dict[str, Any] = json.loads(written.read_text(encoding="utf-8"))
+        written.unlink()
+        return lines, data
+
+    lines, data = candidates(fail=True)
+    states = {item["name"]: item["state"] for item in data["entries"] if item["category"] == "ii"}
+    assert states[f"runs/{RUN_A}"] == "共有を確かめられない（S3 に届かない）"
+    assert V1 in data["unreadable_records"]
+    assert any("S3 に届かない" in line for line in lines)
+    lines, data = candidates(fail=False)
+    assert data["unreadable_records"] == []
+    card_entries = [item for item in data["entries"] if item["category"] == "i"]
+    assert card_entries and card_entries[0]["paths"] == [f"runs/{RUN_A}"]
+    states = {item["name"]: item["state"] for item in data["entries"] if item["category"] == "ii"}
+    assert states[f"runs/{RUN_B}"] == "どの実験の版の探索の記録にも無い"
+
+
+def test_without_switched_cards_the_cleanup_does_not_read_s3(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world = _world(tmp_path, monkeypatch)
+    _, target = _shared_run(world)
+    _save(world, target)
+    world.step()
+    assert not (tmp_path / "workcopy" / "tidy-index").exists()
+    assert set(world.rig.card(OTHER)["checks"]["deleted_places"]) == {"run:v1", "repro:v1"}
+
+
+def test_an_unreadable_local_record_of_a_switched_card_keeps_waiting(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """§8.6 の 3: 手元の探索の記録が壊れて読めず S3 は読めるときも、いまどおり消さずに待つ。"""
+    world = _world(tmp_path, monkeypatch)
+    switched, target = _shared_run(world)
+    world.places.switch_results(MAC, "2026-12-12T00:00:00Z")
+    _save(world, switched, target)
+    world.files(EXP, 1, {"search/trial_units.parquet": b"broken"})
+    memory_store(world.client).write(f"{V1}/search/trial_units.parquet", f"{RUN_A}\n".encode())
+    world.step()
+    assert (world.repo / "runs" / RUN_B).is_dir()
+    assert "run:v1" not in world.rig.card(OTHER)["checks"].get("deleted_places", [])
+
+
+# --- 取り出しの印（D40 §4.5 の注。`_intake` の 1 か所） -----------------------------------------
+
+
+@pytest.mark.parametrize("mirror", [True, False, None])
+def test_intake_marks_a_mac_card_only_while_the_item_is_true(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mirror: bool | None
+) -> None:
+    from tests.fixtures.research_runner import CARD_ID, QUEUE, RAW
+
+    world = _world(tmp_path, monkeypatch, mirror=mirror)
+    world.rig.world.put_on_main({QUEUE: RAW})
+    world.step()
+    record = json.loads(
+        (world.rig.paths.cloud_dir / "places" / f"{CARD_ID}.json").read_text(encoding="utf-8")
+    )
+    assert record["place"] == "mac"
+    if mirror:
+        assert record[MIRROR_MARK] is True
+    else:
+        assert set(record) == {"card_id", "place", "fixed_at"}  # いまと同じ中身
+
+
+# --- 組み立てを通した流れ（D40 §8.3 の (5)・(6)・(7)） -----------------------------------------
+
+
+def test_flow5_a_mac_card_is_mirrored_and_switches_after_it_ends(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """(5): 写しの項目が真のとき、取り出した Mac のカードの版のディレクトリが偽の S3 に写り、C14 の
+    後に正本が切り替わる（片づけの対象のカードは片づけの後）。"""
+    from tests.fixtures.research_runner import CARD_ID, EXPERIMENT, QUEUE, RAW
+
+    world = _world(tmp_path, monkeypatch)
+    world.rig.world.put_on_main({QUEUE: RAW})
+    world.step()
+    world.step()
+    assert world.rig.card(CARD_ID)["phase"] == "C4"
+    version_dir: Path = world.rig.wrapper.launched[0]["dir"]
+    (version_dir / "search").mkdir(parents=True, exist_ok=True)
+    (version_dir / "search" / "ledger_execution.json").write_bytes(b'{"execution": 1}')
+    world.rig.wrapper.finish(0, 0, lines=2)
+    world.step()
+    key = f"runs/experiments/{EXPERIMENT}/v1"
+    local = sorted(
+        path.relative_to(world.repo).as_posix()
+        for path in version_dir.rglob("*")
+        if path.is_file() and path.name != "console.log"
+    )
+    assert local and all(world.s3(name) is not None for name in local)
+    assert all(name.startswith(key) for name in local)
+    store = StateStore(world.rig.paths.state_dir)
+    card = store.load_card(CARD_ID)
+    card.phase, card.review, card.reasons = "C14", "NOT_ADVANCE", []
+    card.checks["gate_passed"] = True
+    card.run, card.procs, card.pr, card.sending = None, {}, None, None
+    store.save_card(card)
+    world.step()
+    world.step()
+    assert world.places.results_on_s3(CARD_ID)
+    assert world.rig.stores is not None
+    assert world.rig.stores.for_card(CARD_ID) is world.rig.stores.remote
+
+
+def test_flow6_layer_one_keeps_copying_with_the_item_false_or_unmarked_or_mx(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """(6): 写しの項目が偽のときと、項目が真で印の無い・MX の Mac のカードがあるときも、束縛の記録が
+    偽の S3 に写り続ける（H15 (b) の層 1）。"""
+    for mirror in (False, True):
+        world = _world(tmp_path / f"m{mirror}", monkeypatch, mirror=mirror)
+        unmarked = _card(world, MAC, EXP, phase="C13", mark=False)
+        mx = _card(world, OTHER, EXP2, phase="C13")
+        _save(world, unmarked, mx)
+        world.files(EXP, 1, {"search/ledger_execution.json": b"unmarked"})
+        world.files(EXP2, 1, {"search/ledger_execution.json": b"mx", "report.md": b"r"})
+        memory_store(world.client).write(f"runs/experiments/{EXP2}/v1/report.md", b"foreign")
+        world.step()
+        assert world.mx(OTHER) is mirror
+        world.files(EXP, 1, {"search.1/ledger_execution.json": b"unmarked 1"})
+        world.files(EXP2, 1, {"search.1/ledger_execution.json": b"mx 1"})
+        world.step()
+        assert world.s3(f"{V1}/search.1/ledger_execution.json") == b"unmarked 1"
+        assert world.s3(f"runs/experiments/{EXP2}/v1/search.1/ledger_execution.json") == b"mx 1"
+        assert world.global_reasons() == []
+
+
+def test_flow7_the_assembled_runner_reads_a_switched_card_from_s3(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """(7) の配線: 実物の組み立て `cli.build_runner` の置き場の口は、正本を切り替えたカードに S3 を
+    返す（片づけの共有の守りの読み方は上の行 10 の試験）。"""
+    client = MemoryS3()
+    settings = parse_compute(
+        yaml.safe_load(_compute(mirror=True, workcopy=str(tmp_path / "workcopy")))
+    )
+    monkeypatch.setattr(cli, "origin_settings", lambda view, exec_worktree: (settings, None))
+    monkeypatch.setattr(cli, "research_store_client", lambda *, profile: client)
+    monkeypatch.setattr(cli, "Ec2Machines", _FakeEc2)
+    repo = tmp_path / "main-checkout"
+    repo.mkdir()
+    runner = cli.build_runner(repo, tmp_path / "exec", tmp_path / "snapshots")
+    stores = runner.ports.stores
+    assert stores is not None and stores.remote is not None
+    runner.places.fix(MAC, "mac", "2026-12-12T00:00:00Z", mirror=True)
+    assert stores.for_card(MAC) is stores.local
+    runner.places.switch_results(MAC, "2026-12-12T01:00:00Z")
+    assert stores.for_card(MAC) is stores.remote
