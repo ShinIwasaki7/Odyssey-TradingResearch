@@ -426,6 +426,8 @@ class MirrorReport:
     binding_removed: int
     binding_conflict: BindingConflict | None
     cards: tuple[CardMirror, ...] | None
+    #: 層 2 の途中で研究の置き場に届かなくなった（`cards` は届かなくなる前に終えたカードだけ）。
+    unreachable: StoreUnavailable | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -658,8 +660,9 @@ def mirror_mac_results(
 
     層 1 は `cards` を呼ぶ前に終わる（写しの項目・印・層 2 の状態に依らない）。層 1 の食い違いは
     報告に入れて層 2 へ進む（全体の停止の間も層 2 は続ける）。`cards` は層 2 の入口で 1 回だけ
-    呼び、`None` なら層 2 はこの 1 歩で何もしない。届かなければ `StoreUnavailable`（次の 1 歩で
-    やり直す）。
+    呼び、`None` なら層 2 はこの 1 歩で何もしない。層 1 で届かなければ `StoreUnavailable`（次の
+    1 歩でやり直す）。層 2 の途中で届かなくなったときは、層 1 の結果と終えたカードの結果を持った
+    報告を返し、届かなかったことを `unreachable` に入れる（呼び手が層 1 の結果を先に当てる）。
     """
     binding_conflict: BindingConflict | None = None
     try:
@@ -668,10 +671,15 @@ def mirror_mac_results(
         written = removed = 0
         binding_conflict = exc
     targets = cards()
-    results: tuple[CardMirror, ...] | None = None
-    if targets is not None:
-        results = tuple(
-            mirror_results(local, remote, card, result_manifest(state_dir, card.card_id))
-            for card in targets
-        )
-    return MirrorReport(written, removed, binding_conflict, results)
+    if targets is None:
+        return MirrorReport(written, removed, binding_conflict, None)
+    done: list[CardMirror] = []
+    try:
+        for card in targets:
+            done.append(
+                mirror_results(local, remote, card, result_manifest(state_dir, card.card_id))
+            )
+    except StoreUnavailable as exc:
+        # 層 2 の途中で届かなくなっても、層 1 の結果は報告に残す（層 1 は層 2 に左右されない）。
+        return MirrorReport(written, removed, binding_conflict, tuple(done), exc)
+    return MirrorReport(written, removed, binding_conflict, tuple(done))

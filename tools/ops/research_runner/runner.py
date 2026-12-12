@@ -2247,6 +2247,9 @@ class Runner:
                         f"束縛の記録の写しを S3 に置いた（書いた {written}・消した {removed}）"
                     )
             self._after_mirror(ctx, report, remote)
+            if report.unreachable is not None:
+                # 層 1 の結果（全体の停止の立て・外し・知らせの行）を当てた後で、届かない扱い。
+                raise report.unreachable
             sync_tree(remote, EXPERIMENTS_PREFIX, self._workcopy_root(), now=self.ports.clock.now)
             ctx.cloud_ok = True
         except StoreUnavailable as exc:
@@ -2348,7 +2351,14 @@ class Runner:
         if mismatch.matched:
             # 一覧を切り替えの記録より先に書く（書いた後に止まっても、次の 1 歩の切り替えで
             # 書き直す。切り替えた後に一覧が無いままにならない）。
-            self._write_deletable(ctx, card, prefixes)
+            try:
+                self._write_deletable(ctx, card, prefixes)
+            except OSError as exc:
+                ctx.notes.append(
+                    f"{card.card_id}: 消してよいものの一覧を書けないので、まだ正本を切り替えない"
+                    f"（次の 1 歩でやり直す）: {type(exc).__name__}"
+                )
+                return ()
             self.places.switch_results(card.card_id, format_time(ctx.now))
             self.events.add(ctx.now, "results_switched", card=card.card_id)
             ctx.notes.append(
@@ -2388,7 +2398,8 @@ class Runner:
         """正本を S3 に切り替えるときの「消してよいものの一覧」を書く（D40 §4.4・仮置き 10。人間の
         決定 2026-12-13 の Q1 (a)）。版のディレクトリごとの名前・大きさ・SHA-256（S3 と一致を
         確かめた物）だけで、成績の値は書かない。消すのは人間（実行器は消さない）。切り替えのときに
-        1 回だけ書く（その後に手元が変わっても書き直さない）。"""
+        書く（書いた後・切り替えの記録の前に止まったときは、次の 1 歩の切り替えでもう 1 回書く）。
+        切り替えた後は書き直さない（その後に手元が変わっても）。置き場と形は人間の確認待ち。"""
         rows = deletable_dirs(self.stores.local, prefixes)
         write_json(
             self._deletable_path(card.card_id),
@@ -5974,7 +5985,10 @@ class Runner:
             protected |= set(ids)
         # 正本を S3 に切り替えた Mac のカードの版は、研究の置き場の探索の記録からも読む（人間が
         # 手元の写しを消しても守りが外れない。D40 §4.4、仮置き 17）。読めなければ消さない。
-        switched = self._switched_keys(ctx) - released
+        switched, unknown = self._switched_keys(ctx)
+        if unknown - released:
+            return None  # 場所の記録を読めない版がある: 切り替えたかを確かめられないので消さない
+        switched -= released
         if switched:
             shared = self._switched_ids(ctx, switched)
             if shared is None:
@@ -5986,15 +6000,22 @@ class Runner:
                 protected |= set(ids)
         return protected
 
-    def _switched_keys(self, ctx: _Context) -> set[tuple[str, int]]:
-        """正本を S3 に切り替えた Mac のカード（D40 §4.2 の M2）の全版（実験・版）。"""
+    def _switched_keys(self, ctx: _Context) -> tuple[set[tuple[str, int]], set[tuple[str, int]]]:
+        """正本を S3 に切り替えた Mac のカード（D40 §4.2 の M2）の全版（実験・版）と、場所の記録を
+        読めないカードの全版（切り替えたかを確かめられない）。読めない記録で失敗しない（片づけと
+        ディスク不足の止まりの一覧を、この読みのために失敗させない）。"""
         found: set[tuple[str, int]] = set()
+        unknown: set[tuple[str, int]] = set()
         for card in ctx.cards.values():
             if not _EXPERIMENT_NAME.fullmatch(card.experiment or ""):
                 continue
-            if self.places.results_on_s3(card.card_id):
-                found |= {(card.experiment, version) for version in range(1, card.version + 1)}
-        return found
+            versions = {(card.experiment, version) for version in range(1, card.version + 1)}
+            try:
+                if self.places.results_on_s3(card.card_id):
+                    found |= versions
+            except ToolFailure:
+                unknown |= versions
+        return found, unknown
 
     def _switched_ids(
         self, ctx: _Context, keys: Iterable[tuple[str, int]]
@@ -6261,7 +6282,12 @@ class Runner:
         for card in ctx.cards.values():
             # AWS のカードと、正本を S3 に切り替えた Mac のカード（D40 §4.4）の版は、S3 に探索の
             # 記録が無くても「使う run が無い」と読む（いまの AWS のカードと同じ）。
-            on_s3 = self._aws(card) or self.places.results_on_s3(card.card_id)
+            # 場所の記録を読めないカードは足さない（足すのは「探索の記録が無ければ使う run が無い」
+            # の空の行だけで、S3 にある探索の記録は上の `index_dirs` が読むので守りは減らない）。
+            try:
+                on_s3 = self._aws(card) or self.places.results_on_s3(card.card_id)
+            except ToolFailure:
+                continue
             if on_s3 and _EXPERIMENT_NAME.fullmatch(card.experiment or ""):
                 for version in range(1, card.version + 1):
                     dirs.setdefault(
@@ -6454,8 +6480,11 @@ class Runner:
         # §4.4、仮置き 17）。S3 を読めない 1 歩も一覧は出し、その版は「共有を確かめられない（S3 に
         # 届かない）」として `unreadable_records` と issue の 1 行に出す（D40 §4.4 の v0.10 の
         # 決まり）。
+        # 場所の記録を読めないカードの版も、切り替えたかを確かめられないので同じ形で出す（この
+        # 一覧はディスク不足の止まり（`DISK_LOW`）を立てる呼び出しの中なので、失敗させない）。
         s3_unknown: list[str] = []
-        switched = self._switched_keys(ctx)
+        switched, unknown = self._switched_keys(ctx)
+        record_unknown = sorted(version_prefix(*key) for key in unknown)
         if switched:
             shared = self._switched_ids(ctx, switched)
             for key in sorted(switched):
@@ -6582,10 +6611,13 @@ class Runner:
                 if index.get(key, ()) is None and path.is_relative_to(self.paths.repo)
             }
             | set(s3_unknown)
+            | set(record_unknown)
         )
         unreferenced = (
             "共有を確かめられない（S3 に届かない）"
             if s3_unknown
+            else "共有を確かめられない（場所の記録を読めない）"
+            if record_unknown
             else "どの実験の版の探索の記録にも無い"
         )
         try:
@@ -6665,6 +6697,12 @@ class Runner:
                 f"- 正本を S3 に切り替えたカードの版 {len(s3_unknown)} 個の探索の記録を研究の置き場"
                 "から読めない（S3 に届かない）。(ii) の run の詳細は共有を確かめられない"
                 "（全件のファイルの `unreadable_records`）"
+            )
+        if record_unknown:
+            lines.append(
+                f"- 場所の記録（runs/runner/state/cloud/places/）を読めないカードの版 "
+                f"{len(record_unknown)} 個は、正本を S3 に切り替えたかを確かめられない。(ii) の "
+                "run の詳細は共有を確かめられない（全件のファイルの `unreadable_records`）"
             )
         lines.append("大きい順の上位 10 件:")
         lines += [
