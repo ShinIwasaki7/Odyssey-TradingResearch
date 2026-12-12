@@ -4729,9 +4729,9 @@ class Runner:
         あるカード）だけ。`place: mac` で固定したカードと場所の記録の無い古いカードには当てない
         （いまの動き）。その版の実験設定の snapshot とスワップの値の版（AWS のカードと同じ読み方
         `_experiment_inputs`）が、評価のコマンドが読む手元の置き場（`--snapshots` と、その親の下の
-        `swap_tables`）に `manifest.json` ごとあるかを名前だけで見る（中身は開かない）。無ければ
-        そのカードの道具の失敗（「Mac にデータが無い」。1 回目は次の 1 歩でやり直し、続けば
-        止めて問う）で、起動しない。
+        `swap_tables`）にあるかを、名前だけで見る（`_local_data_missing`。中身・値は開かない）。
+        無ければそのカードの道具の失敗（「Mac にデータが無い」。1 回目は次の 1 歩でやり直し、
+        続けば止めて問う）で、起動しない。
         """
         if self._aws(card) or self.places.rule_of(card.card_id) is None:
             return True
@@ -4742,17 +4742,12 @@ class Runner:
         except ToolFailure as exc:
             detail = f"Mac にデータがあるかを確かめられない: {exc}"
         else:
-            tables = default_swap_tables_root(self.paths.snapshots)
-            missing = [
-                f"snapshot {name}"
-                for name in snapshots
-                if not (self.paths.snapshots / name / "manifest.json").is_file()
-            ]
-            missing += [
-                f"スワップの値の版 {name}"
-                for name in swaps
-                if not (tables / name / "manifest.json").is_file()
-            ]
+            missing = _local_data_missing(
+                self.paths.snapshots,
+                default_swap_tables_root(self.paths.snapshots),
+                snapshots,
+                swaps,
+            )
             if not missing:
                 return True
             detail = f"Mac にデータが無い（版 {version}: {'、'.join(missing)}）"
@@ -7068,6 +7063,45 @@ def _snapshot_values(value: object) -> list[str]:
 def _cloud_disk(trials: int) -> int:
     """計算機のディスク（GiB。30 GB ＋ 4 GB × 試行の数、上限 200 GB。D37 の仮置き 6）。"""
     return min(200, 30 + 4 * max(1, int(trials)))
+
+
+#: スワップの値の版の研究期間の表（研究の run が読む口が開くファイル。`swap_table_store.py`）。
+_SWAP_TABLE_FILE: Final = "table.csv"
+
+
+def _local_data_missing(
+    snapshots_root: Path,
+    swap_tables_root: Path,
+    snapshots: Sequence[str],
+    swaps: Sequence[str],
+) -> list[str]:
+    """手元に無い研究期間のデータ（D40 §5.1 の 1・2、§3.6、仮置き 5）。名前だけで見る（中身・
+    値は開かない）。
+
+    - snapshot: `<snapshot>/manifest.json` があり、`<snapshot>` の下の系列のディレクトリが 1 つ
+      以上あり、どの系列のディレクトリにも研究期間の区分のディレクトリ `RESEARCH_HISTORY/` が
+      あること（D40 §5.1 の 1。1 つでも欠ければ無いと数える。止めて問う側）。
+    - スワップの値の版: `<値の版>/` に `manifest.json` と研究期間の表 `table.csv` があること
+      （D40 §5.1 の 2）。
+    """
+    from odyssey_fx.marketdata.domain.access import AccessClass
+
+    research = AccessClass.RESEARCH_HISTORY.value
+    missing: list[str] = []
+    for name in snapshots:
+        folder = snapshots_root / name
+        series = [item for item in folder.iterdir() if item.is_dir()] if folder.is_dir() else []
+        if (
+            not (folder / "manifest.json").is_file()
+            or not series
+            or not all((item / research).is_dir() for item in series)
+        ):
+            missing.append(f"snapshot {name}（研究期間の区分 {research} を含む）")
+    for name in swaps:
+        folder = swap_tables_root / name
+        if not (folder / "manifest.json").is_file() or not (folder / _SWAP_TABLE_FILE).is_file():
+            missing.append(f"スワップの値の版 {name}")
+    return missing
 
 
 def _first_run_limit(trials: int) -> int:

@@ -27,12 +27,15 @@ import yaml
 from tests.fixtures.hypothesis_cards import card_bytes, card_data
 from tests.fixtures.research_runner import (
     CARD_ID,
+    EXPERIMENT,
     FakeGit,
     Rig,
+    _inject,
     make_rig,
     open_global_reasons,
 )
 from tests.unit.tools.test_research_runner_cloud_flow import (
+    EXPERIMENT_CONFIG,
     AwsWorld,
     _aws_world,
     _aws_yaml,
@@ -216,9 +219,26 @@ def _mac_card_for_review(rig: Rig, card_id: str) -> None:
     )
 
 
+def _place_local_data(
+    snapshots_root: Path, snapshots: set[str], swaps: set[str], *, series: tuple[str, ...]
+) -> None:
+    """手元の置き場に人工の snapshot（`manifest.json` と系列ごとの研究期間の区分のディレクトリ）と
+    スワップの値の版（`manifest.json` と `table.csv`）を名前だけ置く（中身は読まれない）。"""
+    for name in snapshots:
+        folder = snapshots_root / name
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "manifest.json").write_text("{}", encoding="utf-8")
+        for item in series:
+            (folder / item / "RESEARCH_HISTORY").mkdir(parents=True, exist_ok=True)
+    for name in swaps:
+        folder = snapshots_root.parent / "swap_tables" / name
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "manifest.json").write_text("{}", encoding="utf-8")
+        (folder / "table.csv").write_text("", encoding="utf-8")
+
+
 def _snapshots_for(rig: Rig, card_id: str, version: int) -> None:
-    """カードのその版の実験設定が読む snapshot とスワップの値の版を、手元の置き場に名前だけ置く
-    （人工の `manifest.json`。中身は読まれない）。"""
+    """カードのその版の実験設定が読む snapshot とスワップの値の版を、手元の置き場に名前だけ置く。"""
     experiment = str(rig.card(card_id)["experiment"])
     raw = rig.world.files(rig.world.main)[experiment_path(experiment, version)]
     data = yaml.safe_load(raw)
@@ -230,15 +250,11 @@ def _snapshots_for(rig: Rig, card_id: str, version: int) -> None:
     for key in ("snapshot", "conversion_snapshot"):
         if isinstance(data.get(key), str):
             names.add(str(data[key]))
-    for name in names:
-        target = rig.paths.snapshots / name / "manifest.json"
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text("{}", encoding="utf-8")
     swap = data.get("swap_table")
-    if isinstance(swap, dict) and swap.get("version_id"):
-        target = rig.paths.snapshots.parent / "swap_tables" / str(swap["version_id"])
-        target.mkdir(parents=True, exist_ok=True)
-        (target / "manifest.json").write_text("{}", encoding="utf-8")
+    swaps = (
+        {str(swap["version_id"])} if isinstance(swap, dict) and swap.get("version_id") else set()
+    )
+    _place_local_data(rig.paths.snapshots, names, swaps, series=("GBPUSD_1h_bid",))
 
 
 # --- 組み立てた実行器を通す流れ（D40 §8.3 の流れ (1)〜(4)） -------------------------------------
@@ -620,6 +636,86 @@ def test_a_place_mac_card_is_not_checked_for_local_data(
     world, _, notes = _mac_card_launching(tmp_path, monkeypatch, _place_yaml("mac"))
     assert world.phase() == "C4" and world.rig.wrapper.launched
     assert not any("Mac にデータ" in note for note in notes)
+
+
+def _auto_mac_card(tmp_path: Path, phase: str, **fields: Any) -> AwsWorld:
+    """`auto` の振り分けで Mac に固定したカード（場所の記録に決まりの名前がある）を `phase` に
+    置く（実験設定は人工の `EXPERIMENT_CONFIG`。版 1・2 とも同じ snapshot とスワップの値の版）。"""
+    world = _aws_world(tmp_path)
+    _inject(world.rig, phase, **fields)
+    world.rig.world.put_on_main(
+        {experiment_path(EXPERIMENT, version): EXPERIMENT_CONFIG for version in (1, 2)}
+    )
+    PlaceStore(world.rig.paths.cloud_dir).fix(
+        CARD_ID, "mac", "2026-11-20T00:00:00Z", {"rule": RULE_AWS_FIRST, "reason": "machines"}
+    )
+    return world
+
+
+#: `EXPERIMENT_CONFIG` が指す snapshot とスワップの値の版（人工の識別子）。
+CONFIG_SNAPSHOTS = {"1" * 64, "2" * 64}
+CONFIG_SWAPS = {"3" * 64}
+
+
+@pytest.mark.parametrize(
+    ("phase", "fields", "kind"),
+    [
+        ("C7", {"checks": {"repro_wanted": True}, "repro": None}, "reproduce"),
+        ("C10", {"reservations": ["review"], "checks": {"gate_passed": True}}, "review"),
+    ],
+    ids=["reproduce", "review"],
+)
+@pytest.mark.parametrize("with_data", [False, True], ids=["no-data", "data"])
+def test_reproductions_and_reviews_of_an_auto_mac_card_check_the_local_data(
+    tmp_path: Path, phase: str, fields: dict[str, Any], kind: str, with_data: bool
+) -> None:
+    """元の実験の再現（版 1）と審査（いまの版）の Mac の起動の前にも、同じ確かめを当てる。"""
+    world = _auto_mac_card(tmp_path, phase, **fields)
+    if with_data:
+        _place_local_data(
+            world.rig.paths.snapshots, CONFIG_SNAPSHOTS, CONFIG_SWAPS, series=("GBPUSD_1h_bid",)
+        )
+    notes = world.rig.step()
+    launched = any(key.startswith(f"{kind}:") for key in world.rig.procs.spawned)
+    assert launched is with_data
+    assert any("Mac にデータが無い" in note for note in notes) is not with_data
+    assert not world.machines.launched
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["ok", "no-manifest", "no-series", "series-without-research", "no-table", "no-swap"],
+)
+def test_the_local_data_check_looks_at_names_only(tmp_path: Path, case: str) -> None:
+    """D40 §5.1 の 1・2: snapshot は `manifest.json` と、どの系列にも研究期間の区分のディレクトリ。
+    スワップの値の版は `manifest.json` と研究期間の表。名前だけで見る（人工のディレクトリ）。"""
+    snapshots = tmp_path / "data" / "snapshots"
+    tables = tmp_path / "data" / "swap_tables"
+    _place_local_data(snapshots, {"a" * 64}, {"b" * 64}, series=("GBPUSD_1h_bid", "USDJPY_1h_bid"))
+    snapshot = snapshots / ("a" * 64)
+    if case == "no-manifest":
+        (snapshot / "manifest.json").unlink()
+    elif case == "no-series":
+        for item in snapshot.iterdir():
+            if item.is_dir():
+                (item / "RESEARCH_HISTORY").rmdir()
+                item.rmdir()
+    elif case == "series-without-research":
+        (snapshot / "USDJPY_1h_bid" / "RESEARCH_HISTORY").rmdir()
+        (snapshot / "USDJPY_1h_bid" / "LEGACY_HOLDOUT").mkdir()
+    elif case == "no-table":
+        (tables / ("b" * 64) / "table.csv").unlink()
+    elif case == "no-swap":
+        for item in (tables / ("b" * 64)).iterdir():
+            item.unlink()
+        (tables / ("b" * 64)).rmdir()
+    missing = runner_module._local_data_missing(snapshots, tables, ["a" * 64], ["b" * 64])
+    if case == "ok":
+        assert missing == []
+    elif case in {"no-table", "no-swap"}:
+        assert missing == [f"スワップの値の版 {'b' * 64}"]
+    else:
+        assert missing == [f"snapshot {'a' * 64}（研究期間の区分 RESEARCH_HISTORY を含む）"]
 
 
 # --- 表示（D40 §3.5、仮置き 6） --------------------------------------------------------------
