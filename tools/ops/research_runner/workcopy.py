@@ -40,7 +40,7 @@ import os
 import re
 import shutil
 from collections.abc import Callable, Iterable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Final
@@ -78,6 +78,7 @@ __all__ = [
     "mirror_bindings",
     "mirror_mac_results",
     "mirror_results",
+    "own_copies",
     "result_conflict",
     "result_manifest",
     "sync_tree",
@@ -433,6 +434,8 @@ class ResultMismatch:
     missing: tuple[str, ...] = ()
     differ: tuple[str, ...] = ()
     extra: tuple[str, ...] = ()
+    #: `differ`・`extra` の物の S3 の中身の SHA-256（読めなければ `None`）。
+    remote: dict[str, str | None] = field(default_factory=dict)
 
     @property
     def matched(self) -> bool:
@@ -536,10 +539,13 @@ def mirror_results(
         _save_result(manifest, objects, pending, foreign)
         return CardMirror(card.card_id, 0, 0, tuple(sorted(foreign)))
     digests = {key: sha256_hex(data) for key, data in current.items()}
+    # 書く途中の印（`pending`）のある物は、控えの中身と同じでも書き直す（書いた後に止まり、手元が
+    # 前の中身に戻っても、S3 を手元にそろえる）。
     writes = sorted(
         key
         for key in current
-        if key not in adopted and (key not in listed or objects.get(key) != digests[key])
+        if key not in adopted
+        and (key not in listed or key in pending or objects.get(key) != digests[key])
     )
     if writes:
         _save_result(manifest, objects, {**pending, **{key: digests[key] for key in writes}})
@@ -563,16 +569,32 @@ def compare_results(
     names = tuple(prefixes)
     current = _local_objects(local, names, _mirrored)
     listed = _remote_keys(remote, names, _mirrored)
-    differ = [
-        key
-        for key in sorted(set(current) & listed)
-        if _remote_sha256(remote, key) != sha256_hex(current[key])
-    ]
+    digests: dict[str, str | None] = {}
+    differ: list[str] = []
+    for key in sorted(set(current) & listed):
+        found = _remote_sha256(remote, key)
+        if found != sha256_hex(current[key]):
+            differ.append(key)
+            digests[key] = found
+    extra = sorted(listed - set(current))
+    for key in extra:
+        digests[key] = _remote_sha256(remote, key)
     return ResultMismatch(
         missing=tuple(sorted(set(current) - listed)),
         differ=tuple(differ),
-        extra=tuple(sorted(listed - set(current))),
+        extra=tuple(extra),
+        remote=digests,
     )
+
+
+def own_copies(manifest: Path) -> dict[str, set[str]]:
+    """層 2 の控えにある、自分が S3 に書いた（書く途中だった物を含む）物の名前 → SHA-256 の組。"""
+    objects, pending, _ = _load_result(manifest)
+    found: dict[str, set[str]] = {}
+    for table in (objects, pending):
+        for key, digest in table.items():
+            found.setdefault(key, set()).add(digest)
+    return found
 
 
 def forget_results(manifest: Path, keys: Iterable[str], conflict: Iterable[str] = ()) -> None:
