@@ -39,7 +39,7 @@ import shutil
 import signal
 import stat
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Final
@@ -80,7 +80,12 @@ from tools.ops.hypothesis_cards.queue import (
     queued_cards,
 )
 from tools.ops.hypothesis_cards.repo import LOOPS_DIR, RepoView, ToolFailure
-from tools.ops.hypothesis_cards.screening import CARD_PREREG_REJECTED, check_change, screen_card
+from tools.ops.hypothesis_cards.screening import (
+    CARD_PREREG_REJECTED,
+    GRID_TRIALS,
+    check_change,
+    screen_card,
+)
 from tools.ops.research_runner import final_copy
 from tools.ops.research_runner.boot import is_new_boot
 from tools.ops.research_runner.bundle import REVIEW_LEDGER as REVIEW_LEDGER
@@ -107,6 +112,7 @@ from tools.ops.research_runner.cloud import (
     parse_done,
     plan_launch,
     transition,
+    window_cost,
     window_seconds,
 )
 from tools.ops.research_runner.cloud_tidy import (
@@ -174,6 +180,7 @@ from tools.ops.research_runner.ledger_rows import (
     review_row_count,
     start_row_count,
 )
+from tools.ops.research_runner.placement import REASON_FIXED, PlacementInputs, decide_place
 from tools.ops.research_runner.ports import (
     BundleOutOfScope,
     ChangeOutput,
@@ -269,6 +276,7 @@ from tools.ops.research_runner.texts import (
     notice_body,
     notice_line,
     parse_answer,
+    place_label,
     prereg_pull,
     question_body,
     question_title,
@@ -471,6 +479,9 @@ class _Context:
     cloud_failed: set[str] = field(default_factory=set)
     #: この 1 歩で S3・EC2 に届いた（読み書き・起こす・状態を読むのどれかが成功した）。
     cloud_ok: bool = False
+    #: この 1 歩で研究の置き場の手入れ（`_store_upkeep`）が届いた。`place: auto` の取り出しの
+    #: 「届くか」の印（D40 §3.1.2 の g・H5 (a)）。`cloud_ok` はほかの段でも立つので使わない。
+    store_ok: bool = False
     #: 研究の置き場（S3）の版のディレクトリ → run の識別子（読めなければ `None`）。1 歩の中で 1 回
     #: だけ作る。作れなかった（S3 に届かない）なら `s3_index_failed`（D37 の実装 PR 7）。
     s3_run_index: dict[tuple[str, int], tuple[str, ...] | None] | None = None
@@ -1163,6 +1174,7 @@ class Runner:
                 identifier, version=card.version if card is not None else None, variant=variant
             ),
             appendix=appendix,
+            place=self._place_label(card.card_id) if card is not None else None,
         )
         if new_stop:
             self.events.add(ctx.now, "stop_new", reason=identifier)
@@ -1171,6 +1183,13 @@ class Runner:
             body=body,
             label=STOP_LABEL,
         )
+
+    def _place_label(self, card_id: str) -> str:
+        """カードの場所の表示（D40 §3.5、仮置き 6）。読めない記録で問いを止めない。"""
+        try:
+            return place_label(self.places.place_of(card_id))
+        except ToolFailure:
+            return place_label(None)
 
     def _stop_global(
         self,
@@ -1295,13 +1314,15 @@ class Runner:
         key: str | None = None,
         *,
         detail: str = "",
+        appendix: Sequence[str] = (),
     ) -> bool:
-        """再試行 1 回の型（D25 §4.6.1、仮置き 32）。再試行するなら `True`。"""
+        """再試行 1 回の型（D25 §4.6.1、仮置き 32）。再試行するなら `True`。`appendix` は止めて
+        問うときに問いの背景の後に足す行。"""
         slot = key or identifier
         if card.retries.get(slot, 0) == 0:
             card.retries[slot] = 1
             return True
-        self._stop_card(ctx, card, identifier, detail)
+        self._stop_card(ctx, card, identifier, detail, appendix=appendix)
         return False
 
     def _count_failure(self, ctx: _Context, kind: str) -> None:
@@ -2224,6 +2245,7 @@ class Runner:
                     )
             sync_tree(remote, EXPERIMENTS_PREFIX, self._workcopy_root(), now=self.ports.clock.now)
             ctx.cloud_ok = True
+            ctx.store_ok = True
         except StoreUnavailable as exc:
             # 届かない: 写しは最後に取ってきたまま（画面は取ってきた時刻を出す）。次の 1 歩で
             # やり直す。6 時間を超えたときの止め方は外の仕事と一緒に実装 PR 6（D37 §5.3.5）。
@@ -4387,6 +4409,8 @@ class Runner:
         head = self.ports.git.exec_head()
         if prereg and not self.ports.git.is_ancestor(prereg, head):
             return
+        if not self._mac_data_ready(ctx, card, card.version):
+            return
         version_dir = self.paths.version_dir(card.experiment, card.version)
         trials = int(card.trial_counts.get(str(card.version), 1))
         # 見積りは起動の時に要求する方式で決める（並列は順番の半分。D25 の仮置き 17 の
@@ -4443,6 +4467,8 @@ class Runner:
             self._stop_card(ctx, card, "REVIEW_NEEDS_DECLARATION")
             return
         if not self._exec_ready(ctx):
+            return
+        if not self._mac_data_ready(ctx, card, card.version):
             return
         eid, execution = self._execution(card)
         command = [
@@ -4557,6 +4583,8 @@ class Runner:
         if retry_after and ctx.now < parse_time(str(retry_after)):
             return
         if not self._exec_ready(ctx):
+            return
+        if not self._mac_data_ready(ctx, card, 1):
             return
         out = self.paths.repro_out(card.experiment, 1)
         out.mkdir(parents=True, exist_ok=True)
@@ -4693,6 +4721,45 @@ class Runner:
         if not found:
             raise ToolFailure(f"{path} に snapshots が無い")
         return tuple(found), swaps
+
+    def _mac_data_ready(self, ctx: _Context, card: CardState, version: int) -> bool:
+        """Mac のカードの起動の前のデータの確かめ（D40 §3.6、仮置き 5）。
+
+        当てるのは `place: auto` の振り分けで Mac に固定したカード（場所の記録に決まりの名前が
+        あるカード）だけ。`place: mac` で固定したカードと場所の記録の無い古いカードには当てない
+        （いまの動き）。その版の実験設定の snapshot とスワップの値の版（AWS のカードと同じ読み方
+        `_experiment_inputs`）が、評価のコマンドが読む手元の置き場（`--snapshots` と、その親の下の
+        `swap_tables`）に `manifest.json` ごとあるかを名前だけで見る（中身は開かない）。無ければ
+        そのカードの道具の失敗（「Mac にデータが無い」。1 回目は次の 1 歩でやり直し、続けば
+        止めて問う）で、起動しない。
+        """
+        if self._aws(card) or self.places.rule_of(card.card_id) is None:
+            return True
+        from odyssey_fx.app.composition import default_swap_tables_root
+
+        try:
+            snapshots, swaps = self._experiment_inputs(ctx, card, version)
+        except ToolFailure as exc:
+            detail = f"Mac にデータがあるかを確かめられない: {exc}"
+        else:
+            tables = default_swap_tables_root(self.paths.snapshots)
+            missing = [
+                f"snapshot {name}"
+                for name in snapshots
+                if not (self.paths.snapshots / name / "manifest.json").is_file()
+            ]
+            missing += [
+                f"スワップの値の版 {name}"
+                for name in swaps
+                if not (tables / name / "manifest.json").is_file()
+            ]
+            if not missing:
+                return True
+            detail = f"Mac にデータが無い（版 {version}: {'、'.join(missing)}）"
+        # 止めて問うときは、原因の分かる文（識別子だけ。成績は無い）を問いの背景の後に足す。
+        if self._retry_or_stop(ctx, card, "TOOL_FAILURE", detail=detail, appendix=[detail]):
+            ctx.notes.append(f"{card.card_id}: 道具の失敗（やり直す）: {detail}")
+        return False
 
     @staticmethod
     def _listing_digest(version_dir: VersionDir) -> str:
@@ -5015,7 +5082,7 @@ class Runner:
             # 収まる。本 PR の仮置き）。上限は見積りの 2 倍、上限で消えた版の走らせ直しは「前の
             # 上限 ＋ 見積り 1 倍」（D37 の仮置き 36・37）。
             estimate = estimate_seconds(trials, mode=PARALLEL)
-            limit = 2 * estimate
+            limit = _first_run_limit(trials)
             previous = (
                 self.jobs.load(job_id_for(card.card_id, "run", card.version, attempt - 1))
                 if attempt > 1
@@ -6383,20 +6450,29 @@ class Runner:
             for card in ctx.cards.values()
             if _phase(card) in {CardPhase.C1, CardPhase.C2, CardPhase.C3}
         ]
-        if waiting:
+        if waiting and not self._auto_intake(ctx):
+            # 起動待ちまでの段にカードがあれば取り出さない（場所を問わず 1 枚ずつ。いまのまま）。
+            # `place: auto` だけは場所ごとに数える（下の振り分けの入力 d・e。H13 (a)）。
             return
         view = self._view(ctx)
         # 取り出すカードの実行の場所（D37 §5.7、仮置き 34）。Mac のカードは Mac の枠の空きを待つ。
         # AWS のカードは AWS の口が無ければ取り出さない（形が違う設定も取り出さない）。
-        place = compute_from_view(view).place
+        settings = compute_from_view(view)
+        place = settings.place
         if place == PLACE_AUTO:
-            # 振り分け（D40 §3.1）を取り出しから呼ぶのは D40 の実装 PR 3。それまでは取り出さない
-            # （Mac に倒さない。D37 §5.8.1 の 1）。
-            raise ToolFailure(
-                "configs/runner/compute.yaml が place: auto だが、この実行器はまだ自動の振り分けを"
-                "使えない（D40 の実装 PR 3 の前。place を mac か aws に戻すまで取り出さない）"
-            )
-        if place == PLACE_AWS:
+            # 自動の振り分け（D40 §3.1。判定の順の (1) 設定の形は読めた時点で満たす）。AWS を選び
+            # うるので、AWS の口と研究の置き場が無ければ取り出さない（Mac に倒さない。D37 §5.8.1
+            # の 1 への D40 の注記）。
+            if self.ports.cloud is None or self.stores.remote is None:
+                raise ToolFailure(
+                    "configs/runner/compute.yaml が place: auto だが、実行器に AWS の口か研究の"
+                    "置き場が無い（実行用の作業木の設定を読み直すまで取り出さない。Mac に倒さない）"
+                )
+            if not ctx.store_ok:
+                # (2) この 1 歩で研究の置き場に届かなかった: 取り出さない（次の 1 歩でまた判定
+                # する。H5 (a)・H16 (a)。D40 §3.1.3 の行 8）。
+                return
+        elif place == PLACE_AWS:
             if self.ports.cloud is None or self.stores.remote is None:
                 raise ToolFailure(
                     "configs/runner/compute.yaml が place: aws だが、実行器に AWS の口か研究の"
@@ -6424,9 +6500,19 @@ class Runner:
         if not ordered:
             return
         chosen = ordered[0]
+        details: dict[str, Any] = {}
+        if place == PLACE_AUTO:
+            # (4) 場所の判定（D40 §3.1.3。入力は実行器の状態と設定だけ。成績を読まない）。
+            inputs = self._placement_inputs(ctx)
+            decided = decide_place(place, settings.rule, inputs)
+            if decided.place is None:
+                return
+            place = decided.place
+            # 監査の記録（D40 §3.1.4、仮置き 4）: 決まりの名前・理由・入力の値。
+            details = {"rule": decided.rule, "reason": decided.reason, "inputs": asdict(inputs)}
         # 場所の固定をカードの状態より先に書く（書いた後に止まっても、記録の無いカードは Mac の
         # 扱いにならず、取り出し直したときに同じ記録が残る）。
-        self.places.fix(chosen.card_id, place, format_time(ctx.now))
+        self.places.fix(chosen.card_id, place, format_time(ctx.now), details)
         card = CardState(
             card_id=chosen.card_id,
             mouth=chosen.mouth,
@@ -6436,8 +6522,73 @@ class Runner:
         ctx.cards[card.card_id] = card
         ctx.state.cards.append(card.card_id)
         ctx.state.ideator.pop("queue_empty_used", None)
-        self.events.add(ctx.now, "card_taken", card=card.card_id, mouth=card.mouth)
+        # 出来事に場所と理由を書く（D40 §3.1.4・§3.5）。既に記録があったとき（取り出し直し）は、
+        # 固定済みの記録の値（固定した後は変えない）。
+        record = self.places.record(card.card_id) or {}
+        self.events.add(
+            ctx.now,
+            "card_taken",
+            card=card.card_id,
+            mouth=card.mouth,
+            place=str(record.get("place", place)),
+            reason=str(record.get("reason", REASON_FIXED)),
+        )
         self._advance(ctx, card)
+
+    def _auto_intake(self, ctx: _Context) -> bool:
+        """`origin/main` の設定が `place: auto` か（起動待ちのカードがあるときだけ読む）。
+
+        読めない・形の違う設定は偽（いまどおり、起動待ちのカードがある間は黙って取り出さない。
+        取り出さない側に倒す。形の違いの道具の失敗は、起動待ちが無くなった 1 歩で出る）。
+        """
+        try:
+            return compute_from_view(self._view(ctx)).place == PLACE_AUTO
+        except ToolFailure:
+            return False
+
+    def _placement_inputs(self, ctx: _Context) -> PlacementInputs:
+        """振り分けの判定の入力（D40 §3.1.2 の a〜g）を、実行器の状態と設定から既存の式で作る
+        （D40 §8.7 の PR1-5）。カードの戦略の中身・成績・通貨の組は読まない。
+
+        - a: 予算の止まり（範囲「AWS の起動」の理由。いまは `CLOUD_BUDGET` だけ）が開いているか。
+        - b: 今月の数え（起こす前の確かめと同じ `month_spend` の合計）と、探索 1 本（試行の数は
+          カードの機械の検査の格子の上限。決定 99）の枠の見込み（起こすときと同じ上限・ディスク・
+          `window_cost`）。上限・単価は起こす前の確かめ（`_cloud_plan`）と同じ AWS の口の設定。
+        - c・d・e: 状態のカードを場所の記録で分けて数える（AWS で進行中 = C14 でない。入口 =
+          C1〜C3）。
+        - f: Mac の使っている枠（いまの Mac への取り出しと同じ `_used`）。
+        - g: この 1 歩で研究の置き場の手入れが届いたか。
+        """
+        settings = self._cloud().settings
+        trials = max(GRID_TRIALS)
+        estimate = window_cost(_first_run_limit(trials), _cloud_disk(trials), settings.prices)
+        spend = month_spend(
+            self.jobs.all(), month=month_of(ctx.now), now=ctx.now, prices=settings.prices
+        )
+        aws_cards = 0
+        aws_lane = mac_lane = False
+        for card in ctx.cards.values():
+            phase = _phase(card)
+            entrance = phase in {CardPhase.C1, CardPhase.C2, CardPhase.C3}
+            if self._aws(card):
+                if phase is not CardPhase.C14:
+                    aws_cards += 1
+                aws_lane = aws_lane or entrance
+            else:
+                mac_lane = mac_lane or entrance
+        return PlacementInputs(
+            budget_stop=bool(ctx.state.aws_launch_reasons()),
+            month_spend_usd=spend.total,
+            estimate_usd=estimate,
+            monthly_budget_usd=settings.monthly_budget_usd,
+            aws_cards=aws_cards,
+            max_machines=settings.max_machines,
+            aws_lane_busy=aws_lane,
+            mac_lane_busy=mac_lane,
+            mac_used_slots=self._used(ctx)[0],
+            mac_max_slots=MAX_SLOTS,
+            reachable=ctx.store_ok,
+        )
 
     def _full_mouths(self, ctx: _Context, view: RepoView) -> frozenset[str]:
         """上限に達した口（D27 の仮置き 21: 状態に取り出されたカードすべてを口ごとに数える）。"""
@@ -6781,6 +6932,7 @@ class Runner:
         s3_files = s3_bytes = 0
         written = discarded = 0
         taken = {"human": 0, "ai": 0}
+        taken_places: dict[str, int] = {}
         for item in self.events.between(start, end):
             kind = str(item["kind"])
             tally[kind] = tally.get(kind, 0) + 1
@@ -6801,6 +6953,9 @@ class Runner:
             elif kind == "card_taken":
                 mouth = str(item.get("mouth"))
                 taken[mouth] = taken.get(mouth, 0) + 1
+                if item.get("place") is not None:
+                    place = str(item["place"])
+                    taken_places[place] = taken_places.get(place, 0) + 1
         view = self._view(ctx)
         queue = [card_id for card_id in queued_cards(view) if card_id not in ctx.state.cards]
         waiting = len(ctx.state.reasons) + sum(len(card.reasons) for card in ctx.cards.values())
@@ -6830,6 +6985,7 @@ class Runner:
         return WeeklyCounts(
             taken_human=taken.get("human", 0),
             taken_ai=taken.get("ai", 0),
+            taken_places=taken_places,
             finished=tally.get("card_finished", 0),
             rejected=tally.get("card_rejected", 0),
             queue_human=sum(1 for card_id in queue if card_id.startswith("h-")),
@@ -6912,6 +7068,13 @@ def _snapshot_values(value: object) -> list[str]:
 def _cloud_disk(trials: int) -> int:
     """計算機のディスク（GiB。30 GB ＋ 4 GB × 試行の数、上限 200 GB。D37 の仮置き 6）。"""
     return min(200, 30 + 4 * max(1, int(trials)))
+
+
+def _first_run_limit(trials: int) -> int:
+    """AWS の探索の run の最初の試みの時間の上限（秒。1 台の中の並列の見積りの 2 倍。D37 の
+    仮置き 36）。起こすとき（`_launch_cloud`）と取り出しの予算の空きの見込み（D40 §3.1.2 の b）が
+    同じ値を使う。"""
+    return 2 * estimate_seconds(trials, mode=PARALLEL)
 
 
 def _write_bytes(path: Path, data: bytes) -> None:

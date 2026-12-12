@@ -8,8 +8,8 @@
     uv run python -m tools.ops.research_runner reset-streaks --repo <主の作業木> --kind ci
 
 - `step`: 「1 歩進める」。別の「1 歩」が走っていれば何もせずに終わる。
-- `status`: 全体とカードの状態（段・版・未解除の理由の識別子）と、失敗の種類ごとの連続の数・落ちたと
-  数えた発想役のカードの PR の番号を表示する（成績の数値は持たない）。
+- `status`: 全体とカードの状態（段・版・実行の場所・未解除の理由の識別子）と、失敗の種類ごとの
+  連続の数・落ちたと数えた発想役のカードの PR の番号を表示する（成績の数値は持たない）。
 - `launchd-plist`: launchd の利用者のエージェントの定義の例を標準出力に書く（登録はしない。
   登録は人間が `launchctl bootstrap` で行う）。launchd の既定の検索の道筋（PATH）には `uv`・`gh`・
   `claude` が無いので、定義は `EnvironmentVariables` の `PATH` を持つ。値は、システムの場所
@@ -68,6 +68,7 @@ from tools.ops.research_runner.store import (
     research_store_client,
 )
 from tools.ops.research_runner.streaks import reset_streaks
+from tools.ops.research_runner.texts import place_label
 from tools.ops.research_runner.workers import ClaudeWorkers
 
 __all__ = [
@@ -293,9 +294,19 @@ def _status(repo: Path) -> int:
     streaks = "、".join(f"{kind} {state.failure_streaks.get(kind, 0)}" for kind in FAILURE_KINDS)
     failed = ", ".join(f"#{number}" for number in state.ci_failed_cards_prs) or "なし"
     print(f"失敗の連続の数: {streaks}（落ちたと数えた発想役のカードの PR: {failed}）")
+    places = PlaceStore(store.root / "cloud")  # `Paths.cloud_dir` と同じ場所
     for card in store.cards(state):
         open_reasons = ", ".join(sorted(card.reason_ids())) or "なし"
-        print(f"- {card.card_id}: {card.phase} 版 {card.version}（未解除の理由: {open_reasons}）")
+        # カードの実行の場所（D40 §3.5、仮置き 6。記録の無い古いカードは Mac。読めない記録は
+        # 「不明」で、表示を止めない）。
+        try:
+            place = place_label(places.place_of(card.card_id))
+        except ToolFailure:
+            place = place_label(None)
+        print(
+            f"- {card.card_id}: {card.phase} 版 {card.version} 場所 {place}"
+            f"（未解除の理由: {open_reasons}）"
+        )
     return 0
 
 
