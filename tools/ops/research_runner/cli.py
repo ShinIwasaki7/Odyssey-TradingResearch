@@ -114,6 +114,8 @@ def cloud_ports(
         remote=remote,
         is_remote=lambda card_id: places.place_of(card_id) == PLACE_AWS,
         workcopy_root=aws.workcopy_root,
+        # 正本を S3 に切り替えた Mac のカード（D40 §4.2、実装 PR 4）も研究の置き場から読む。
+        results_remote=places.results_on_s3,
     )
     return stores, CloudPorts(
         settings=aws,

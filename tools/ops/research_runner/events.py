@@ -57,6 +57,10 @@ EVENT_KINDS: Final = frozenset(
         "s3_deleted",
         "cloud_stray_terminated",
         "cloud_stray_noticed",
+        # Mac の結果の写し（D40 §4、実装 PR 4）: カードの写しを食い違いで止めて知らせた（H9 (a)）・
+        # 版のディレクトリの正本を S3 に切り替えた（§4.2）。カードの識別子と物の数だけ。
+        "results_mirror_stopped",
+        "results_switched",
     }
 )
 
