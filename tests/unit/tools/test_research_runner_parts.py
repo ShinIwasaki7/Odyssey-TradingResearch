@@ -74,6 +74,9 @@ def test_every_designed_reason_has_a_question_with_the_recommendation_first() ->
     assert REASONS["LEDGER_CHECK_FAILED"].scope is Scope.BOTH
     assert REASONS["HUMAN_PAUSE"].scope is Scope.GLOBAL
     assert REASONS["RUN_FAILED"].scope is Scope.CARD
+    # 予算の止まりは「AWS の起動」だけを止める（D40 §3.3、実装 PR 2 で「全体」から変えた）。
+    assert REASONS["CLOUD_BUDGET"].scope is Scope.AWS_LAUNCH
+    assert {row.scope for row in REASONS.values()} == set(Scope)
 
 
 def test_version_three_hides_another_change_for_conversion_stale() -> None:

@@ -1112,7 +1112,14 @@ class Runner:
         return True
 
     def _stopped(self, ctx: _Context) -> bool:
-        return bool(ctx.state.reasons)
+        """全体の停止か（並びから範囲「AWS の起動」の理由を除いた残りが 1 つでもある。D40
+        §3.3.1 の作り方 3）。"""
+        return bool(ctx.state.stop_reasons())
+
+    def _aws_launch_stopped(self, ctx: _Context) -> bool:
+        """AWS の計算機を新しく起こしてはいけないか（全体の停止か、範囲「AWS の起動」の理由が
+        ある。D40 §3.3.1 の作り方 4）。"""
+        return self._stopped(ctx) or bool(ctx.state.aws_launch_reasons())
 
     # --- 前提 ------------------------------------------------------------------------
 
@@ -4192,6 +4199,10 @@ class Runner:
                 # 枠・メモリ・ディスクの確かめは当てない。失敗はそのカードの道具の失敗（届かない
                 # ときは 6 時間まで待つ）にし、ほかのカードの起動を止めない。最終検証は Mac で
                 # 走らせる（決定 14）ので、Mac の枠・ディスクの確かめを当てる（下の Mac の道）。
+                if self._aws_launch_stopped(ctx):
+                    # 予算の止まり（範囲「AWS の起動」）の間は、AWS のカードはいまの段のまま待つ
+                    # （起動の準備にも進まない。Mac のカードの起動は続ける。D40 §3.3.1・§3.3.2）。
+                    continue
                 try:
                     self._launch_cloud(ctx, card, kind)
                 except (StoreUnavailable, CloudUnavailable) as exc:
@@ -4710,8 +4721,9 @@ class Runner:
     def _cloud_plan(
         self, ctx: _Context, card: CardState, *, job_id: str, kind: str, disk: int, limit: int
     ) -> bool:
-        """起こしてよいか（台数・審査の本数・月の費用。D37 §4.6）。費用の上限なら全体の停止。"""
-        if self._stopped(ctx):
+        """起こしてよいか（台数・審査の本数・月の費用。D37 §4.6）。費用の上限なら AWS の起動だけの
+        止まり（`CLOUD_BUDGET`。D40 §3.3）。全体の停止の間も、その止まりの間も起こさない。"""
+        if self._aws_launch_stopped(ctx):
             return False
         cloud = self._cloud()
         others = [record for record in self.jobs.all() if record.job_id != job_id]
@@ -4730,8 +4742,28 @@ class Runner:
                 f"今月の数え（使った分 ＋ 残りの予約 ＋ 起こす仕事の見込み ＋ 置き場の見込み）"
                 f"{plan.month_total:.2f} ドル > 上限 {cloud.settings.monthly_budget_usd:g} ドル",
                 card=card.card_id,
+                appendix=self._budget_waiting(ctx, card),
             )
         return plan.allowed
+
+    def _budget_waiting(self, ctx: _Context, trigger: CardState) -> list[str]:
+        """予算の止まりの問いに足す、起こせずに待っている AWS のカードの一覧（識別子と段だけ。
+        D40 の仮置き 7）。この問いを作った時点で、止まりを起こしたカード・起動の順（起動待ち・
+        審査・再現の予約）にいる AWS のカード・起こす前の仕事の記録（J0）を持つ AWS のカード。"""
+        waiting = {trigger.card_id}
+        waiting |= {
+            card.card_id
+            for card, kind in self._launch_queue(ctx)
+            if kind != "final" and self._aws(card)
+        }
+        waiting |= {
+            record.card_id for record in self.jobs.all() if record.state == JobState.J0.name
+        }
+        lines = ["起こせずに待っている AWS のカード（この問いを作った時点。識別子と段だけ）:"]
+        for card in self._ordered(ctx):
+            if card.card_id in waiting and self._aws(card) and _phase(card) is not CardPhase.C14:
+                lines.append(f"- {card.card_id}（{CardPhase[card.phase].value}）")
+        return lines
 
     def _cloud_prepare(
         self,
@@ -4873,8 +4905,13 @@ class Runner:
             if exc.denied:
                 # AWS の予算の動作で起こす権限が外された（D37 §5.6 の 2 行目）。
                 self.jobs.save(record)
+                # 範囲は「AWS の起動」（D40 §3.3.1 の末尾）。
                 self._stop_global(
-                    ctx, "CLOUD_BUDGET", f"計算機を起こす権限が外された: {exc}", card=card.card_id
+                    ctx,
+                    "CLOUD_BUDGET",
+                    f"計算機を起こす権限が外された: {exc}",
+                    card=card.card_id,
+                    appendix=self._budget_waiting(ctx, card),
                 )
                 return False
             self._cloud_launch_failed(ctx, card, record, str(exc))
@@ -6365,6 +6402,10 @@ class Runner:
                     "configs/runner/compute.yaml が place: aws だが、実行器に AWS の口か研究の"
                     "置き場が無い（実行用の作業木の設定を読み直すまで取り出さない）"
                 )
+            if ctx.state.aws_launch_reasons():
+                # 予算の止まり（範囲「AWS の起動」）の間は取り出さない（取り出したカードは AWS で
+                # 待つだけ。D40 §3.1.3 の行 11）。
+                return
         elif MAX_SLOTS - self._used(ctx)[0] < 1:
             return
         # 口ごとの上限（決定 256、D27 §4.6）: 上限に達した口のカードは取り出さない。設定が壊れて
@@ -6763,6 +6804,8 @@ class Runner:
         view = self._view(ctx)
         queue = [card_id for card_id in queued_cards(view) if card_id not in ctx.state.cards]
         waiting = len(ctx.state.reasons) + sum(len(card.reasons) for card in ctx.cards.values())
+        # 答え待ちのうち、AWS の起動だけを止めている理由（全体の停止ではない。D40 §3.3.1）。
+        aws_launch = len(ctx.state.aws_launch_reasons())
         needs = sum(
             1 for card in ctx.cards.values() if card.find_reason("REVIEW_NEEDS_DECLARATION")
         )
@@ -6804,6 +6847,7 @@ class Runner:
             review_deferred=tally.get("review_deferred", 0),
             stops_new=stops,
             stops_waiting=waiting,
+            stops_waiting_aws_launch=aws_launch,
             ideator_runs=tally.get("ideator_run", 0),
             cards_written=written,
             cards_discarded=discarded,

@@ -433,6 +433,9 @@ class WeeklyCounts:
     review_deferred: int = 0
     stops_new: Mapping[str, int] | None = None
     stops_waiting: int = 0
+    #: 答え待ちのうち、AWS の起動だけを止めている理由の数（`CLOUD_BUDGET`。全体の停止ではない。
+    #: D40 §3.3.1）。0 なら行の文はいまのまま。
+    stops_waiting_aws_launch: int = 0
     ideator_runs: int = 0
     cards_written: int = 0
     cards_discarded: int = 0
@@ -460,6 +463,12 @@ def weekly_body(*, start: str, end: str, counts: WeeklyCounts) -> str:
     """週の要約のコメント（型どおり。件数・時間・合否だけ）。"""
     stops = counts.stops_new or {}
     stop_items = "、".join(f"{key} {value}" for key, value in sorted(stops.items())) or "なし"
+    waiting = f"答え待ち {counts.stops_waiting}"
+    if counts.stops_waiting_aws_launch:
+        waiting += (
+            f"（うち AWS の起動だけの止まり {counts.stops_waiting_aws_launch}。"
+            "全体の停止ではなく、Mac のカード・作業役・発想役は続く）"
+        )
     lines = [
         f"週: {start}〜{end}",
         f"カード: 取り出した {counts.taken_human + counts.taken_ai}（人間 {counts.taken_human}・"
@@ -470,7 +479,7 @@ def weekly_body(*, start: str, end: str, counts: WeeklyCounts) -> str:
         f"関門（段 8）: 合格 {counts.gate_pass}、不合格 {counts.gate_fail}",
         f"審査の入口: 通った {counts.entrance_pass}、通らない {counts.entrance_fail}／審査: 進める "
         f"{counts.review_advance}、進めない {counts.review_not}、保留 {counts.review_deferred}",
-        f"止まり: 新しく {sum(stops.values())}（{stop_items}）、答え待ち {counts.stops_waiting}",
+        f"止まり: 新しく {sum(stops.values())}（{stop_items}）、{waiting}",
         f"発想役: 起動 {counts.ideator_runs}、書いたカード {counts.cards_written}、"
         f"捨てたカード {counts.cards_discarded}",
         f"ディスク: 空き {counts.disk_free_gb:.1f} GB、自動で消した {counts.deleted_files}・"

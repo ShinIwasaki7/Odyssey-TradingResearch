@@ -865,6 +865,21 @@ def _kill(monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[[], None]]:
     monkeypatch.undo()
 
 
+def open_global_reasons(rig: Rig, *identifiers: str) -> None:
+    """全体の理由の並びに、問いの issue の無い理由を足す（範囲の試験。D40 §3.3、実装 PR 2）。
+
+    issue が無いので答えは読まれない。`CLOUD_BUDGET` は開いた月の間、`HUMAN_PAUSE` は答えが
+    来るまで、自動では外れない。
+    """
+    from tools.ops.research_runner.state import OpenReason
+
+    store = StateStore(rig.paths.state_dir)
+    state = store.load_global() or GlobalState(boot_id="boot-1", weekly_last_week="2026-11-16")
+    for identifier in identifiers:
+        state.reasons.append(OpenReason(identifier, None, "試験", format_time(rig.clock.now())))
+    store.save_global(state)
+
+
 def _inject(rig: Rig, phase: str, **fields: Any) -> None:
     """カードを done/ に置いた main と、`phase` の状態のファイルを作る（版 2・再現は一致）。"""
     rig.world.put_on_main({f"research/hypotheses/done/{CARD_ID}.yaml": RAW, QUEUE: None})
