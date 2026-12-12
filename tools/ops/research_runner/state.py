@@ -3,7 +3,8 @@
 
 - **カードの状態**（表 2-1 の行）: C0 待ち 〜 C14 終わり。`return_phase` は停止（C13）の前の状態、
   `reasons` は未解除の理由の集合（理由の識別子と issue の番号の組。D25 §4.3）。
-- **全体の状態**（表 2-2 の行）: G0 稼働（理由の集合が空）・G1 全体の停止中（空でない）・
+- **全体の状態**（表 2-2 の行）: G0 稼働（理由の集合が空。範囲「AWS の起動」の理由だけなら G0。
+  D40 §3.3.1）・G1 全体の停止中（それ以外の理由がある）・
   G2 動いていない（前回の「1 歩」の後に再起動した。最初の「1 歩」で G0 か G1 へ戻し、各カードに
   e17 を当てる）。
 - **置き場**（仮置き 23）: `runs/runner/state/global.json` と
@@ -23,6 +24,8 @@ from datetime import UTC, datetime
 from enum import Enum
 from pathlib import Path
 from typing import Any, Final
+
+from tools.ops.research_runner.reasons import REASONS, Scope
 
 __all__ = [
     "FAILURE_KINDS",
@@ -272,10 +275,22 @@ class GlobalState:
 
     @property
     def phase(self) -> GlobalPhase:
-        return GlobalPhase.G1 if self.reasons else GlobalPhase.G0
+        """G1 は全体の停止に数える理由が 1 つでもある状態、G0 は無い状態（D25 §4.3 と、その
+        D40 の注記: 範囲「AWS の起動」の理由だけがある間は G0 のまま）。"""
+        return GlobalPhase.G1 if self.stop_reasons() else GlobalPhase.G0
 
     def reason_ids(self) -> set[str]:
         return {item.reason for item in self.reasons}
+
+    def stop_reasons(self) -> list[OpenReason]:
+        """全体の停止に数える理由: 並びから範囲「AWS の起動」の理由を除いた残り（D40 §3.3.1 の
+        作り方 3）。範囲「全体」だけでなく「カードと全体」「PR に合わせる」の全体の側の理由も
+        残す。理由の表に無い識別子も残す（止める側に倒す）。"""
+        return [item for item in self.reasons if not _aws_launch_only(item.reason)]
+
+    def aws_launch_reasons(self) -> list[OpenReason]:
+        """範囲「AWS の起動」の理由（いまは `CLOUD_BUDGET` だけ。D40 §3.3.1）。"""
+        return [item for item in self.reasons if _aws_launch_only(item.reason)]
 
     def find_reason(self, identifier: str) -> OpenReason | None:
         return next((item for item in self.reasons if item.reason == identifier), None)
@@ -306,6 +321,13 @@ class GlobalState:
         values = {item.name: data[item.name] for item in fields(cls) if item.name in data}
         values["reasons"] = [OpenReason.from_json(item) for item in data.get("reasons", [])]
         return cls(**values)
+
+
+def _aws_launch_only(identifier: str) -> bool:
+    """理由の表の範囲が「AWS の起動」か（範囲は表で 1 つに決まるので状態に項目を足さない。
+    D40 §3.3.1 の作り方 1）。"""
+    row = REASONS.get(identifier)
+    return row is not None and row.scope is Scope.AWS_LAUNCH
 
 
 def write_json(path: Path, data: dict[str, Any]) -> None:
