@@ -1,0 +1,74 @@
+"""組み立てた実行器（`cli.build_runner`）を通す流れの試験の補助（D40 §8.3）。
+
+`cli.build_runner` の配線（研究の置き場の口・AWS の口・台帳の口と、作業役の口・関門の口に渡す
+置き場の口）をそのまま使い、git・GitHub・起動・作業役・関門などの口だけを試験の偽物（`Rig`）に
+替えて 1 歩を進める。偽物に替える前に、組み立てが作業役の口（`ClaudeWorkers`）と関門の口
+（`LocalGate`）に実行器と同じ置き場の口を渡していることを確かめる（PR #354 の配線の抜けの型を
+流れの試験で見つけるため）。AWS は呼ばない（置き場の client・計算機の口・台帳の口は偽物を渡す）。
+
+D40 の実装 PR 2 の `tests/unit/tools/test_research_runner_budget_scope.py` の `_assembled` と同じ
+やり方を、ほかの流れの試験からも使えるようにしたもの。
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import replace
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from tests.fixtures.research_runner import FakeGit, Rig
+from tools.ops.research_runner import cli
+from tools.ops.research_runner.cloud import LedgerSource, Machines
+from tools.ops.research_runner.compute import ComputeSettings
+from tools.ops.research_runner.gate import LocalGate
+from tools.ops.research_runner.runner import Runner
+from tools.ops.research_runner.workers import ClaudeWorkers
+
+__all__ = ["assembled_steps"]
+
+
+def assembled_steps(
+    rig: Rig,
+    monkeypatch: pytest.MonkeyPatch,
+    settings: Callable[[], ComputeSettings],
+    *,
+    client: Any,
+    machines: Machines,
+    ledger: LedgerSource | None = None,
+) -> Callable[..., tuple[str, ...]]:
+    """1 歩ごとに `cli.build_runner` で実行器を組み立てて 1 歩進める関数を返す。
+
+    `settings` は `origin/main` の設定の代わり（1 歩ごとに呼ぶ）。`client` は研究の置き場の S3 の
+    client の偽物、`machines` は計算機の口の偽物、`ledger` は試行台帳の置き場の口の偽物。
+    """
+    monkeypatch.setattr(cli, "origin_settings", lambda view, exec_worktree: (settings(), ledger))
+    monkeypatch.setattr(cli, "research_store_client", lambda *, profile: client)
+    monkeypatch.setattr(cli, "Ec2Machines", SimpleNamespace(for_profile=lambda profile: machines))
+
+    def step(minutes: float = 5) -> tuple[str, ...]:
+        rig.clock.advance(minutes=minutes)
+        built = cli.build_runner(rig.world.repo, rig.world.exec_dir, rig.paths.snapshots)
+        stores = built.ports.stores
+        assert stores is not None and built.ports.cloud is not None
+        assert built.ports.cloud.machines is machines
+        workers, gate = built.ports.workers, built.ports.gate
+        assert isinstance(workers, ClaudeWorkers) and workers.stores is stores
+        assert isinstance(gate, LocalGate) and gate.stores is stores
+        ports = replace(
+            built.ports,
+            clock=rig.clock,
+            git=FakeGit(rig.world),
+            github=rig.github,
+            procs=rig.procs,
+            system=rig.system,
+            wrapper=rig.wrapper,
+            evaluation=rig.evaluation,
+            workers=rig.workers,
+            gate=rig.gate,
+        )
+        return Runner(built.paths, ports).step().notes
+
+    return step
