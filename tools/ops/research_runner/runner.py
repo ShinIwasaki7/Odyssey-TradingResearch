@@ -294,6 +294,7 @@ from tools.ops.research_runner.workcopy import (
     forget_results,
     is_binding_record,
     mirror_mac_results,
+    own_copies,
     result_manifest,
     sync_tree,
 )
@@ -2333,9 +2334,11 @@ class Runner:
         """写しが手元とすべて一致すれば正本を S3 に切り替える（D40 §4.2）。食い違いの物を返す。
 
         一致は、写す物すべて（束縛の記録を含む）の名前と SHA-256 で見る。自分が写したはずの物が
-        S3 に無ければ控えから外して次の 1 歩で書き直し、中身が違う・S3 にだけある物（束縛の記録の
-        ほか）は MX にする（H9 (a)）。束縛の記録が一致しない間は切り替えない（層 1 の決まりの
-        まま）。
+        S3 に無ければ控えから外して次の 1 歩で書き直す。S3 の中身が自分が書いた中身（控えの
+        `objects` か書く途中の `pending`）のままで、手元が写した後に変わっただけなら、写しを止めず
+        次の 1 歩で書き直す・消す（D40 §8.2 の「実装の注意」(1)）。それ以外で中身が違う・S3 に
+        だけある物（束縛の記録のほか）は MX にする（H9 (a)）。束縛の記録が一致しない間は切り替えず、
+        1 歩ごとの知らせの行だけで待つ（層 1 の決まりのまま）。
         """
         prefixes = tuple(
             version_prefix(card.experiment, version) for version in range(1, card.version + 1)
@@ -2350,17 +2353,26 @@ class Runner:
             )
             return ()
         manifest = result_manifest(self.paths.cloud_dir, card.card_id)
-        others = [key for key in (*mismatch.differ, *mismatch.extra) if not is_binding_record(key)]
+        own = own_copies(manifest)
+        changed = [key for key in (*mismatch.differ, *mismatch.extra) if not is_binding_record(key)]
+        # 自分が書いた中身のまま: 手元の読み直しとの差だけ（自分の写しを食い違いと見ない）。
+        reread = [key for key in changed if mismatch.remote.get(key) in own.get(key, set())]
+        others = [key for key in changed if key not in reread]
         absent = [key for key in mismatch.missing if not is_binding_record(key)]
         if others:
             forget_results(manifest, (*others, *absent), conflict=others)
             return tuple(sorted(others))
         if absent:
             forget_results(manifest, absent)
+        bindings = [
+            key
+            for key in (*mismatch.missing, *mismatch.differ, *mismatch.extra)
+            if is_binding_record(key)
+        ]
         ctx.notes.append(
             f"{card.card_id}: 手元と研究の置き場が一致しないので、まだ正本を切り替えない（S3 に"
-            f"無い物 {len(mismatch.missing)}・束縛の記録の違い "
-            f"{len(mismatch.differ) + len(mismatch.extra)}。次の 1 歩で続ける）"
+            f"無い物 {len(absent)}・写した後に手元が変わった物 {len(reread)}・束縛の記録の違い "
+            f"{len(bindings)}。次の 1 歩で続ける）"
         )
         return ()
 

@@ -428,6 +428,36 @@ def test_an_object_written_before_a_stop_is_not_read_as_foreign(tmp_path: Path) 
     assert json.loads(manifest.read_text(encoding="utf-8"))["pending"] == {}
 
 
+def test_a_pending_object_is_rewritten_even_if_the_local_copy_went_back(tmp_path: Path) -> None:
+    """書く途中の印のある物は、手元が控えの中身（前に写した中身）に戻っても書き直す（S3 が書く
+    途中の新しい中身のまま残らない）。"""
+    repo = tmp_path / "repo"
+    (repo / V1).mkdir(parents=True)
+    (repo / V1 / "report.md").write_bytes(b"d1")
+    client = MemoryS3()
+    store = memory_store(client)
+    manifest = tmp_path / "m.json"
+    card = MirrorCard(MAC, (V1,))
+    mirror_results(LocalStore(repo), store, card, manifest)
+    (repo / V1 / "report.md").write_bytes(b"d2")
+    original = client.put_object
+
+    def stop_after_write(**kwargs: Any) -> Any:
+        original(**kwargs)
+        raise KeyboardInterrupt  # S3 に書いた後、控えを書き終える前に止まった
+
+    client.put_object = stop_after_write  # type: ignore[method-assign]
+    with pytest.raises(KeyboardInterrupt):
+        mirror_results(LocalStore(repo), store, card, manifest)
+    client.put_object = original  # type: ignore[method-assign]
+    assert client.objects[f"{V1}/report.md"][0] == b"d2"
+    (repo / V1 / "report.md").write_bytes(b"d1")  # 手元が前の中身に戻った
+    result = mirror_results(LocalStore(repo), store, card, manifest)
+    assert (result.written, result.conflict) == (1, ())
+    assert client.objects[f"{V1}/report.md"][0] == b"d1"
+    assert compare_results(LocalStore(repo), store, (V1,)).differ == ()
+
+
 def test_the_comparison_includes_the_binding_record(tmp_path: Path) -> None:
     repo = tmp_path / "repo"
     (repo / V1).mkdir(parents=True)
@@ -883,6 +913,68 @@ def test_a_switch_finds_a_changed_copy_and_stops_instead(
     assert world.places.results_on_s3(MAC)
 
 
+def test_a_local_change_after_this_steps_copy_does_not_stop_the_mirror(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """D40 §8.2 の「実装の注意」(1): 同じ 1 歩の中で、層 2 が写した後・切り替えの突き合わせの前に
+    手元が変わっても、S3 の中身が自分の書いた物のままなら写しを止めず（MX にせず）、次の 1 歩で
+    書き直してから切り替える。"""
+    from tools.ops.research_runner import runner as runner_module
+
+    world = _world(tmp_path, monkeypatch)
+    _save(world, _card(world, MAC, EXP, phase="C14", review="ADVANCE"))
+    base = world.files(EXP, 1, {**RUNNING, "gone.md": b"g"})
+    original = compare_results  # 実行器が呼ぶのと同じ関数
+
+    def change_then_compare(*args: Any, **kwargs: Any) -> Any:
+        (base / "report.md").write_bytes(b"changed after the copy")
+        (base / "gone.md").unlink(missing_ok=True)
+        return original(*args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(runner_module, "compare_results", change_then_compare)
+        notes = world.step()
+    assert not world.mx(MAC) and not world.places.results_on_s3(MAC)
+    assert world.mirror_issues() == []
+    assert any("写した後に手元が変わった物 2" in note for note in notes)
+    world.step()
+    assert world.s3(f"{V1}/report.md") == b"changed after the copy"
+    assert world.s3(f"{V1}/gone.md") is None
+    assert world.places.results_on_s3(MAC) and not world.mx(MAC)
+
+
+def test_rows5_and_6_a_target_card_in_mx_never_switches(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """行 5・6 の MX のマス: 片づけの対象のカードが MX なら、片づけの前も後も切り替えない。"""
+    world = _world(tmp_path, monkeypatch)
+    _save(world, _card(world, MAC, EXP, phase="C14", **_target()))
+    world.files(EXP, 1, RUNNING)
+    memory_store(world.client).write(f"{V1}/report.md", b"foreign")
+    world.step()  # MX に入る。同じ 1 歩の片づけで記録がそろう
+    assert world.mx(MAC) and not world.places.results_on_s3(MAC)
+    assert set(world.rig.card(MAC)["checks"]["deleted_places"]) == {"run:v1", "repro:v1"}
+    world.step()
+    world.step()
+    assert world.mx(MAC) and not world.places.results_on_s3(MAC)
+
+
+def test_row9_m0_stays_m0_and_keeps_layer_one_while_the_item_is_off(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """行 9 の M0 のマス: 項目が偽の間、印の無い終わったカードは写さず切り替えず、層 1 は続く。"""
+    world = _world(tmp_path, monkeypatch, mirror=False)
+    _save(world, _card(world, MAC, EXP, phase="C14", mark=False, review="ADVANCE"))
+    world.files(EXP, 1, RUNNING)
+    world.step()
+    world.files(EXP, 1, {"search.1/ledger_execution.json": b"x"})
+    world.step()
+    assert world.s3(f"{V1}/search.1/ledger_execution.json") == b"x"
+    assert world.s3(f"{V1}/report.md") is None
+    assert not world.places.results_on_s3(MAC)
+    assert not result_manifest(world.rig.paths.cloud_dir, MAC).exists()
+
+
 # 行 8「人間が食い違いを直した後の 1 歩」
 
 
@@ -1096,6 +1188,36 @@ def test_without_switched_cards_the_cleanup_does_not_read_s3(
     world.step()
     assert not (tmp_path / "workcopy" / "tidy-index").exists()
     assert set(world.rig.card(OTHER)["checks"]["deleted_places"]) == {"run:v1", "repro:v1"}
+
+
+def test_with_a_switched_card_a_cleanup_without_candidates_does_not_read_s3(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """§8.6 の 1: 切り替えたカードがあっても、消す候補の run の詳細が手元に無い 1 歩の片づけは S3 の
+    一覧を呼ばない（共有の確かめが要る 1 歩だけ読む）。"""
+    from tools.ops.research_runner.runner import _Context
+
+    world = _world(tmp_path, monkeypatch)
+    switched, target = _shared_run(world)
+    world.places.switch_results(MAC, "2026-12-12T00:00:00Z")
+    for run in (RUN_A, RUN_B):
+        shutil.rmtree(world.repo / "runs" / run)  # 消す候補が無い
+    _save(world, switched, target)
+    runner = world.rig.runner()
+    store = StateStore(world.rig.paths.state_dir)
+    state = store.load_global()
+    assert state is not None
+    ctx = _Context(
+        state=state,
+        cards={card_id: store.load_card(card_id) for card_id in (MAC, OTHER)},
+        now=world.rig.clock.now(),
+        origin=world.rig.world.main,
+    )
+    world.client.calls.clear()
+    runner._tidy(ctx)
+    assert [name for name, _ in world.client.calls if name == "list_objects_v2"] == []
+    assert not (tmp_path / "workcopy" / "tidy-index").exists()
+    assert set(ctx.cards[OTHER].checks["deleted_places"]) == {"run:v1", "repro:v1"}
 
 
 def test_an_unreadable_local_record_of_a_switched_card_keeps_waiting(
