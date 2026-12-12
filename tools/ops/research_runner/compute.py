@@ -17,6 +17,12 @@
   `runs/runner/state/cloud/places/<カード>.json` に書く（カードの状態のファイルには足さない。
   仮置き 62）。記録の無いカード（この PR の前に取り出したもの）は Mac（仮置き 54）。そのカードの
   全版・再現・審査・関門のレポートは同じ場所で走る。
+- **Mac の結果の写し**（D40 §4、実装 PR 4）: 項目 `aws.mirror_mac_results`（既定は偽。項目が無い
+  いまの形の設定は偽と読む。D40 §8.2「新しい項目は無くてもよい形」）。真の間に取り出して Mac に
+  固定したカードの場所の記録に「写しの対象」の印（`mirror_results`）を書く（`place` の値に
+  依らない。D40 §4.5 の注）。カードが終わって正本を S3 に切り替えたら、同じ記録に「結果の
+  置き場: S3」（`results_store: s3`）を書く（D40 §4.2）。`place_of` は `place` だけを読むので、
+  いまの読み手は変わらない。
 
 macOS の前提を入れない（D37 §11 の 1）。パスは設定と引数から受け取る。
 """
@@ -37,10 +43,13 @@ from tools.ops.research_runner.state import write_json
 __all__ = [
     "COMPUTE_PATH",
     "MAC_ONLY",
+    "MIRROR_MARK",
     "PLACE_AUTO",
     "PLACE_AWS",
     "PLACE_MAC",
     "PLACES",
+    "RESULTS_S3",
+    "RESULTS_STORE",
     "SETTING_PLACES",
     "AwsSettings",
     "ComputeSettings",
@@ -65,6 +74,12 @@ _PROFILE: Final = re.compile(r"[A-Za-z0-9._-]{1,64}")
 _TEMPLATE: Final = re.compile(r"[A-Za-z0-9()./_-]{3,128}")
 _TOP_KEYS: Final = frozenset({"schema_version", "place", "aws", "auto"})
 _AUTO_KEYS: Final = frozenset({"rule"})
+#: `aws` の中の、無くてもよい項目（D40 §8.2「新しい項目は無くてもよい形」）。
+_AWS_OPTIONAL_KEYS: Final = frozenset({"mirror_mac_results"})
+#: 場所の記録の「写しの対象」の印と「結果の置き場」の項目（D40 §4.2・§4.5、実装 PR 4）。
+MIRROR_MARK: Final = "mirror_results"
+RESULTS_STORE: Final = "results_store"
+RESULTS_S3: Final = "s3"
 _AWS_KEYS: Final = frozenset(
     {
         "research_bucket",
@@ -105,6 +120,8 @@ class AwsSettings:
     monthly_budget_usd: float
     prices: Prices
     workcopy_root: Path | None
+    #: Mac の結果の写し（D40 §4、実装 PR 4）。項目が無ければ偽（いまの動き: 束縛の記録だけ写す）。
+    mirror_mac_results: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -118,6 +135,11 @@ class ComputeSettings:
     @property
     def research_bucket(self) -> str | None:
         return None if self.aws is None else self.aws.research_bucket
+
+    @property
+    def mirror_mac_results(self) -> bool:
+        """Mac の結果の写しの項目（`aws` が無い・項目が無いときは偽）。"""
+        return self.aws is not None and self.aws.mirror_mac_results
 
 
 #: ファイルが無いとき（いまの動き: Mac だけ・研究の置き場なし）。
@@ -144,8 +166,14 @@ def _count(value: object, where: str, name: str) -> int:
 
 
 def _aws(data: object, where: str) -> AwsSettings:
-    if not isinstance(data, dict) or set(data) != _AWS_KEYS:
-        raise _fail(where, f"aws の項目は {sorted(_AWS_KEYS)}")
+    if not isinstance(data, dict) or not _AWS_KEYS <= set(data) <= _AWS_KEYS | _AWS_OPTIONAL_KEYS:
+        raise _fail(
+            where,
+            f"aws の項目は {sorted(_AWS_KEYS)}（無くてもよい項目: {sorted(_AWS_OPTIONAL_KEYS)}）",
+        )
+    mirror = data.get("mirror_mac_results", False)
+    if not isinstance(mirror, bool):
+        raise _fail(where, "aws.mirror_mac_results は true か false")
     bucket = data["research_bucket"]
     if bucket in ("", None):
         bucket = None
@@ -177,6 +205,7 @@ def _aws(data: object, where: str) -> AwsSettings:
             storage_month=_number(prices["storage_month"], where, "storage_month", positive=False),
         ),
         workcopy_root=Path(root).expanduser() if isinstance(root, str) and root else None,
+        mirror_mac_results=mirror,
     )
 
 
@@ -253,19 +282,28 @@ class PlaceStore:
     def _path(self, card_id: str) -> Path:
         return self.root / "places" / f"{card_id}.json"
 
-    def fix(self, card_id: str, place: str, at: str) -> None:
-        """取り出したときの場所を書く（既にあれば変えない）。"""
+    def fix(self, card_id: str, place: str, at: str, *, mirror: bool = False) -> None:
+        """取り出したときの場所を書く（既にあれば変えない）。
+
+        `mirror` が真なら「写しの対象」の印も同じ書き込みで書く（D40 §4.5。Mac に固定するとき
+        だけ）。偽なら記録はいまと同じ中身。
+        """
         if place not in PLACES:
             raise ValueError(f"place は {PLACES} のどれか: {place!r}")
+        if mirror and place != PLACE_MAC:
+            raise ValueError("写しの対象の印は Mac に固定するカードだけ")
         if self._path(card_id).is_file():
             return
-        write_json(self._path(card_id), {"card_id": card_id, "place": place, "fixed_at": at})
+        record: dict[str, Any] = {"card_id": card_id, "place": place, "fixed_at": at}
+        if mirror:
+            record[MIRROR_MARK] = True
+        write_json(self._path(card_id), record)
 
-    def place_of(self, card_id: str) -> str:
-        """固定した場所（記録が無いカードは Mac。仮置き 54）。読めない記録は `ToolFailure`。"""
+    def _record(self, card_id: str) -> dict[str, Any] | None:
+        """場所の記録（無ければ `None`。読めない・形が違えば `ToolFailure`）。"""
         path = self._path(card_id)
         if not path.is_file():
-            return PLACE_MAC
+            return None
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError) as exc:
@@ -273,4 +311,38 @@ class PlaceStore:
         place = data.get("place") if isinstance(data, dict) else None
         if place not in PLACES:
             raise ToolFailure(f"{path} の place が違う: {place!r}")
-        return str(place)
+        return dict(data)
+
+    def place_of(self, card_id: str) -> str:
+        """固定した場所（記録が無いカードは Mac。仮置き 54）。読めない記録は `ToolFailure`。"""
+        record = self._record(card_id)
+        return PLACE_MAC if record is None else str(record["place"])
+
+    def mirror_target(self, card_id: str) -> bool:
+        """「写しの対象」の印のある Mac のカードか（D40 §4.5。記録の無い古いカードは偽）。"""
+        record = self._record(card_id)
+        return (
+            record is not None and record["place"] == PLACE_MAC and record.get(MIRROR_MARK) is True
+        )
+
+    def results_on_s3(self, card_id: str) -> bool:
+        """版のディレクトリの正本を S3 に切り替えた Mac のカードか（D40 §4.2・§4.5 の M2）。"""
+        record = self._record(card_id)
+        return (
+            record is not None
+            and record["place"] == PLACE_MAC
+            and record.get(MIRROR_MARK) is True
+            and record.get(RESULTS_STORE) == RESULTS_S3
+        )
+
+    def switch_results(self, card_id: str, at: str) -> None:
+        """「結果の置き場: S3」を書く（D40 §4.2 の正本の切り替え）。印のあるカードだけ。既に
+        書いてあれば変えない。ほかの項目はそのまま残す。"""
+        record = self._record(card_id)
+        if record is None or not self.mirror_target(card_id):
+            raise ValueError(f"写しの対象の印の無いカードは切り替えない: {card_id}")
+        if record.get(RESULTS_STORE) == RESULTS_S3:
+            return
+        record[RESULTS_STORE] = RESULTS_S3
+        record["results_switched_at"] = at
+        write_json(self._path(card_id), record)
