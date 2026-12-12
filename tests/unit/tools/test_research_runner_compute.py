@@ -184,3 +184,100 @@ def test_the_settings_follow_origin_main_not_the_exec_worktree(tmp_path: Path) -
     # 読めなければ実行用の作業木（ここではリポジトリ）から（実の宣言は S3。D37 §5.4.5 の手順 4）
     assert settings == load_compute(REPO / COMPUTE_PATH)
     assert isinstance(source, S3LedgerSource) and source.bucket == "odyssey-ledger-bucket"
+
+
+# --- place: auto（D40 §3.2、D40 の仮置き 3。実装 PR 1） -------------------------------------
+
+
+def _auto(**changes: Any) -> dict[str, Any]:
+    """`place: auto` の設定（研究の置き場あり・決まり `aws_first`）。"""
+    base: dict[str, Any] = {
+        "place": "auto",
+        "research_bucket": "odyssey-research",
+        "auto": {"rule": "aws_first"},
+    }
+    return _with(**{**base, **changes})
+
+
+def test_the_current_shape_without_new_items_reads_as_before() -> None:
+    """項目 `auto` の無い、いまの形の設定は、いまと同じに読む（D40 §8.2「新しい項目は無くても
+    よい形」）。出荷ファイル（`place: aws`）・切り替えの前の形（`place: mac`）のどちらも。"""
+    assert "auto" not in SHIPPED  # この PR は出荷ファイルを変えない（変えるのは実装 PR 5）
+    shipped = load_compute(REPO / COMPUTE_PATH)
+    assert shipped.place == "aws" and shipped.rule is None
+    assert shipped == parse_compute(copy.deepcopy(SHIPPED))
+    mac = parse_compute(MAC)
+    assert mac.place == "mac" and mac.rule is None and mac.research_bucket is None
+
+
+def test_auto_reads_the_rule_and_needs_a_research_bucket() -> None:
+    settings = parse_compute(_auto())
+    assert settings.place == "auto" and settings.rule == "aws_first"
+    assert settings.research_bucket == "odyssey-research"
+    with pytest.raises(ToolFailure, match="auto.rule"):
+        parse_compute(_with(place="auto", research_bucket="odyssey-research"))
+    with pytest.raises(ToolFailure, match="research_bucket"):
+        parse_compute(_with(place="auto", auto={"rule": "aws_first"}))
+    no_aws = _auto()
+    no_aws["aws"] = None
+    with pytest.raises(ToolFailure, match="research_bucket"):
+        parse_compute(no_aws)
+
+
+@pytest.mark.parametrize(
+    "auto",
+    [
+        {"rule": "spare_first"},
+        {"rule": None},
+        {},
+        {"rule": "aws_first", "extra": 1},
+        "aws_first",
+        ["aws_first"],
+    ],
+)
+def test_a_broken_auto_item_under_auto_is_a_tool_failure_and_never_the_mac(auto: object) -> None:
+    """`place: auto` で項目 `auto` の形が違えば道具の失敗（D37 §5.8.1 の 1。`mac` に倒さない）。"""
+    with pytest.raises(ToolFailure, match="auto"):
+        parse_compute(_with(place="auto", research_bucket="odyssey-research", auto=auto))
+
+
+@pytest.mark.parametrize(
+    "auto",
+    [{"rule": "aws_first"}, {"rule": "spare_first"}, {}, "aws_first", ["aws_first"]],
+)
+def test_the_auto_item_is_not_read_while_the_place_is_fixed(auto: object) -> None:
+    """項目 `auto` を読むのは `place: auto` のときだけ（D40 §3.2、仮置き 3）。`mac`・`aws` では
+    項目があっても（壊れていても）読まず、項目の無いときといまと同じに読む（機能を切るだけの
+    戻し方で残せる。D40 §8.2 の「戻し方」の 1）。"""
+    for place in ("mac", "aws"):
+        without = _with(place=place, research_bucket="odyssey-research")
+        settings = parse_compute(_with(place=place, research_bucket="odyssey-research", auto=auto))
+        assert settings == parse_compute(without)
+        assert settings.place == place and settings.rule is None
+
+
+def test_auto_is_never_a_fixed_place_of_a_card(tmp_path: Path) -> None:
+    """カードの場所の記録に書けるのは `mac`・`aws` だけ（`auto` は取り出しのときにどちらかに
+    決める）。"""
+    with pytest.raises(ValueError):
+        PlaceStore(tmp_path).fix("h-auto", "auto", "2026-12-12T00:00:00Z")
+    (tmp_path / "places").mkdir()
+    (tmp_path / "places" / "h-auto.json").write_text(
+        '{"card_id": "h-auto", "place": "auto", "fixed_at": "2026-12-12T00:00:00Z"}',
+        encoding="utf-8",
+    )
+    with pytest.raises(ToolFailure):
+        PlaceStore(tmp_path).place_of("h-auto")
+
+
+def test_the_auto_setting_from_origin_main_builds_the_cloud_ports(tmp_path: Path) -> None:
+    """`place: auto` は研究の置き場の名前が必須なので、口の組み立ては `aws` と同じ
+    （作るだけで AWS は呼ばない）。"""
+    origin = tmp_path / "origin"
+    (origin / COMPUTE_PATH).parent.mkdir(parents=True)
+    (origin / COMPUTE_PATH).write_text(yaml.safe_dump(_auto()), encoding="utf-8")
+    settings, _ = origin_settings(lambda: DirView(origin), tmp_path / "exec")
+    assert settings.place == "auto" and settings.rule == "aws_first"
+    paths = Paths(repo=tmp_path, exec_worktree=tmp_path / "exec", snapshots=tmp_path / "s")
+    stores, cloud = cloud_ports(settings, paths)
+    assert stores is not None and stores.remote is not None and cloud is not None

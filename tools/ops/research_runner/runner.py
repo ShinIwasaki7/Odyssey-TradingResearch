@@ -121,6 +121,7 @@ from tools.ops.research_runner.cloud_tidy import (
 )
 from tools.ops.research_runner.commands import unlisted_command
 from tools.ops.research_runner.compute import (
+    PLACE_AUTO,
     PLACE_AWS,
     AwsSettings,
     PlaceStore,
@@ -6351,6 +6352,13 @@ class Runner:
         # 取り出すカードの実行の場所（D37 §5.7、仮置き 34）。Mac のカードは Mac の枠の空きを待つ。
         # AWS のカードは AWS の口が無ければ取り出さない（形が違う設定も取り出さない）。
         place = compute_from_view(view).place
+        if place == PLACE_AUTO:
+            # 振り分け（D40 §3.1）を取り出しから呼ぶのは D40 の実装 PR 3。それまでは取り出さない
+            # （Mac に倒さない。D37 §5.8.1 の 1）。
+            raise ToolFailure(
+                "configs/runner/compute.yaml が place: auto だが、この実行器はまだ自動の振り分けを"
+                "使えない（D40 の実装 PR 3 の前。place を mac か aws に戻すまで取り出さない）"
+            )
         if place == PLACE_AWS:
             if self.ports.cloud is None or self.stores.remote is None:
                 raise ToolFailure(
