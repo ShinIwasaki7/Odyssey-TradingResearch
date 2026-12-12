@@ -573,6 +573,78 @@ def test_the_fixed_places_add_no_held_note(
     assert not (world.rig.paths.cloud_dir / "intake_hold.json").exists()
 
 
+def test_an_unreachable_step_with_an_empty_queue_writes_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """取り出せるカードが無い 1 歩は、届かなくても知らせを書かず、控えも残さない（PR3-8）。"""
+    world, step = _row_world(tmp_path, monkeypatch, _auto_yaml())
+    world.rig.world.put_on_main({QUEUE: None})
+    world.client.fail("list_objects_v2", times=100)
+    assert _held(step()) == [] and _held(step()) == []
+    assert not (world.rig.paths.cloud_dir / "intake_hold.json").exists()
+    # カードが来れば、届かない 1 歩に 1 行書く。
+    world.rig.world.put_on_main({QUEUE: RAW})
+    assert ["理由 unreachable" in note for note in _held(step())] == [True]
+
+
+def test_a_broken_hold_file_is_read_as_no_previous_reason(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world, step = _row_world(tmp_path, monkeypatch, _auto_yaml())
+    _set_row(7, world.rig, world)
+    hold = world.rig.paths.cloud_dir / "intake_hold.json"
+    hold.parent.mkdir(parents=True, exist_ok=True)
+    hold.write_text("not json", encoding="utf-8")
+    assert ["理由 mac_lane_busy" in note for note in _held(step())] == [True]
+    assert json.loads(hold.read_text(encoding="utf-8"))["reason"] == "mac_lane_busy"
+    assert _held(step()) == []
+
+
+def test_a_hold_file_that_cannot_be_written_never_stops_the_intake(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """控えを書けない（同じ名前のディレクトリがある）: 知らせを出して続ける。取り出しの段を
+    落とさず、全体も止めず、Mac にも倒さない。待つ理由が無くなれば、いつもどおり取り出す。"""
+    world, step = _row_world(tmp_path, monkeypatch, _auto_yaml())
+    rig = world.rig
+    _set_row(7, rig, world)
+    hold = rig.paths.cloud_dir / "intake_hold.json"
+    hold.mkdir(parents=True)
+    notes = step()
+    assert ["理由 mac_lane_busy" in note for note in _held(notes)] == [True]
+    assert any(note.startswith("控え（intake_hold.json。") for note in notes)
+    assert not any("道具の失敗" in note for note in notes)
+    assert CARD_ID not in rig.state()["cards"] and world.global_reasons() == []
+    # 待つ理由が無くなった（Mac の入口のカードを外し、AWS に空きを戻した）: 取り出す。
+    store = StateStore(rig.paths.state_dir)
+    state = store.load_global()
+    assert state is not None
+    state.cards = []
+    store.save_global(state)
+    step()
+    assert _record(rig, CARD_ID)["place"] == "aws"
+    assert hold.is_dir()  # ディレクトリは消さない（ファイルだけを消す）
+
+
+@pytest.mark.parametrize("place", ["mac", "aws"])
+def test_the_fixed_places_never_touch_the_hold_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, place: str
+) -> None:
+    """`place: mac`・`aws` では控えの読み・書き・消しを一切しない（取り出せた 1 歩・待つカードが
+    無い 1 歩でも）。この PR だけを merge したときに、新しいファイル操作をしない。"""
+
+    def refuse(self: Runner, ctx: Any, reason: str | None) -> None:
+        raise AssertionError("控えに触った")
+
+    monkeypatch.setattr(Runner, "_intake_held", refuse)
+    world, step = _row_world(tmp_path, monkeypatch, _place_yaml(place))
+    step()  # 取り出せた 1 歩
+    assert CARD_ID in world.rig.state()["cards"]
+    world.rig.world.put_on_main({QUEUE: None})
+    step()  # 待つカードが無い 1 歩
+    assert not (world.rig.paths.cloud_dir / "intake_hold.json").exists()
+
+
 # --- place: mac・aws は判定を呼ばない（D40 §3.1.3 の行 10・11、仮置き 13） ----------------------
 
 

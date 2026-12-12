@@ -6473,8 +6473,16 @@ class Runner:
                 )
             if not ctx.store_ok:
                 # (2) この 1 歩で研究の置き場に届かなかった: 取り出さない（次の 1 歩でまた判定
-                # する。H5 (a)・H16 (a)。D40 §3.1.3 の行 8）。
-                self._intake_held(ctx, REASON_UNREACHABLE)
+                # する。H5 (a)・H16 (a)。D40 §3.1.3 の行 8）。取り出せるカードがあるときだけ、
+                # 理由が変わった 1 歩に知らせる（無ければ前の理由を消す。D40 §8.7 の PR3-8）。
+                # 候補を見るのは `origin/main` の待ち行列と口ごとの上限だけ（AWS・研究の置き場を
+                # 呼ばない）。読めなければ、この 1 歩は控えに触らずにやめる（新しい失敗の道を
+                # 作らない）。
+                try:
+                    held = bool(self._intake_candidates(ctx, view))
+                except ToolFailure:
+                    return
+                self._intake_held(ctx, REASON_UNREACHABLE if held else None)
                 return
         elif place == PLACE_AWS:
             if self.ports.cloud is None or self.stores.remote is None:
@@ -6488,22 +6496,16 @@ class Runner:
                 return
         elif MAX_SLOTS - self._used(ctx)[0] < 1:
             return
-        # 口ごとの上限（決定 256、D27 §4.6）: 上限に達した口のカードは取り出さない。設定が壊れて
-        # いれば `ToolFailure`（この 1 歩では取り出さない。上限なしに倒さない）。
-        full = self._full_mouths(ctx, view)
-        known = set(ctx.state.cards)
-        candidates = [
-            card_id
-            for card_id in queued_cards(view)
-            if card_id not in known and mouth_of_card(card_id) not in full
-        ]
+        candidates = self._intake_candidates(ctx, view)
         if not candidates:
-            self._intake_held(ctx, None)
+            if place == PLACE_AUTO:
+                self._intake_held(ctx, None)
             return
         times = self.ports.git.first_seen_times(ctx.origin, candidates)
         ordered = order_cards(queue_from(times))
         if not ordered:
-            self._intake_held(ctx, None)
+            if place == PLACE_AUTO:
+                self._intake_held(ctx, None)
             return
         chosen = ordered[0]
         details: dict[str, Any] = {}
@@ -6531,7 +6533,8 @@ class Runner:
         ctx.state.ideator.pop("queue_empty_used", None)
         # 出来事に場所と理由を書く（D40 §3.1.4・§3.5）。既に記録があったとき（取り出し直し）は、
         # 固定済みの記録の値（固定した後は変えない）。
-        self._intake_held(ctx, None)
+        if settings.place == PLACE_AUTO:
+            self._intake_held(ctx, None)
         record = self.places.record(card.card_id) or {}
         self.events.add(
             ctx.now,
@@ -6549,21 +6552,32 @@ class Runner:
         続く間は書かない。`reason` が `None`（取り出せた・待つカードが無い）なら前の理由を消す。
 
         前の理由は `runs/runner/state/cloud/intake_hold.json` に覚える（実行器の状態のファイルには
-        項目を足さない。無い・読めない控えは「前の理由なし」と読む）。
+        項目を足さない。無い・読めない控えは「前の理由なし」と読む）。呼ぶのは `place: auto` の
+        ときだけ（`mac`・`aws` ではファイルに触らない）。
+
+        控えは知らせの覚え書きにすぎないので、読み・書き・消しの失敗で取り出しの 1 歩を落とさない
+        （Mac に倒さない・全体を止めない）。失敗したら知らせの行を出して続ける。
         """
         path = self.paths.cloud_dir / _INTAKE_HOLD_FILE
-        if reason is None:
-            path.unlink(missing_ok=True)
-            return
         try:
-            previous = json.loads(path.read_text(encoding="utf-8")).get("reason")
-        except (OSError, ValueError, AttributeError):
-            previous = None
-        if previous == reason:
-            return
-        write_json(path, {"reason": reason, "since": format_time(ctx.now)})
-        text = _INTAKE_HOLD_TEXTS.get(reason, "取り出せない")
-        ctx.notes.append(f"取り出しを待つ（自動の振り分け。理由 {reason}）: {text}")
+            if reason is None:
+                if path.is_file() or path.is_symlink():
+                    path.unlink()
+                return
+            try:
+                previous = json.loads(path.read_text(encoding="utf-8")).get("reason")
+            except (OSError, ValueError, AttributeError):
+                previous = None
+            if previous == reason:
+                return
+            text = _INTAKE_HOLD_TEXTS.get(reason, "取り出せない")
+            ctx.notes.append(f"取り出しを待つ（自動の振り分け。理由 {reason}）: {text}")
+            write_json(path, {"reason": reason, "since": format_time(ctx.now)})
+        except OSError as exc:
+            ctx.notes.append(
+                f"控え（{path.name}。取り出しを待つ理由の覚え書き）を読み書きできない（取り出しは"
+                f"続ける。同じ理由の知らせがまた出ることがある）: {exc}"
+            )
 
     def _auto_intake(self, ctx: _Context) -> bool:
         """`origin/main` の設定が `place: auto` か（起動待ちのカードがあるときだけ読む）。
@@ -6619,6 +6633,19 @@ class Runner:
             mac_max_slots=MAX_SLOTS,
             reachable=ctx.store_ok,
         )
+
+    def _intake_candidates(self, ctx: _Context, view: RepoView) -> list[str]:
+        """取り出せる候補のカード（`origin/main` の待ち行列のうち、状態に無く、口ごとの上限に
+        達していない口のもの。決定 256、D27 §4.6）。読むのは `origin/main` の版管理のファイル
+        だけで、AWS・研究の置き場を呼ばない。上限の設定が壊れていれば `ToolFailure`（この 1 歩
+        では取り出さない。上限なしに倒さない）。"""
+        full = self._full_mouths(ctx, view)
+        known = set(ctx.state.cards)
+        return [
+            card_id
+            for card_id in queued_cards(view)
+            if card_id not in known and mouth_of_card(card_id) not in full
+        ]
 
     def _full_mouths(self, ctx: _Context, view: RepoView) -> frozenset[str]:
         """上限に達した口（D27 の仮置き 21: 状態に取り出されたカードすべてを口ごとに数える）。"""
