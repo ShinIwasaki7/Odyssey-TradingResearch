@@ -212,3 +212,27 @@ def test_the_runner_does_not_take_cards_under_auto_yet(tmp_path: Path) -> None:
     assert any("place: auto" in note and "道具の失敗" in note for note in notes)
     assert rig.state()["cards"] == []
     assert not (rig.paths.cloud_dir / "places").exists()
+
+
+@pytest.mark.parametrize(
+    "auto",
+    [{"rule": "spare_first"}, {}, None],
+    ids=["unknown-rule", "no-rule", "no-item"],
+)
+def test_the_runner_does_not_take_cards_under_a_broken_auto_setting(
+    tmp_path: Path, auto: object
+) -> None:
+    """判定の表の行 9: `place: auto` で項目 `auto` が壊れている・無いときも、実行器は取り出さず
+    道具の失敗（Mac に倒さない。D37 §5.8.1 の 1）。カードの場所の記録も書かない。"""
+    setting = _setting("auto")
+    if auto is None:
+        del setting["auto"]
+    else:
+        setting["auto"] = auto
+    rig = make_rig(tmp_path)
+    rig.world.put_on_main({QUEUE: RAW, COMPUTE_PATH: yaml.safe_dump(setting).encode("utf-8")})
+    notes = rig.step()
+    assert any("道具の失敗" in note and "auto" in note for note in notes)
+    assert rig.state()["cards"] == []
+    assert not (rig.paths.cloud_dir / "places").exists()
+    assert not rig.wrapper.launched  # Mac の包みも呼ばない

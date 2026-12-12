@@ -7,7 +7,8 @@
   （いまの動き）。形が違えば `ToolFailure`（その 1 歩では取り出さない。`mac` に倒さない）。
 - **`place: auto`**（D40 §3.2、D40 の仮置き 3）: 取り出しのときに振り分けの決まり（D40 §3.1、
   `placement.py`）で場所を選ぶ 3 つ目の値。項目 `auto: {rule: aws_first}` と研究の置き場の名前が
-  必須（名前は `aws` と同じ）。`mac`・`aws` の意味は変えない。項目 `auto` の無い、いまの形の設定は
+  必須（名前は `aws` と同じ）。`mac`・`aws` の意味は変えない。項目 `auto` を読むのは `place: auto`
+  のときだけで、`mac`・`aws` のときはあっても読まない。項目 `auto` の無い、いまの形の設定は
   いまと同じに読む（D40 §8.2「新しい項目は無くてもよい形」）。`auto` で Mac を選ぶのは判定の
   ときだけで、形が違うときは Mac に倒さない（D37 §5.8.1 の 1 への D40 の注記）。実行器が `auto` を
   使うのは D40 の実装 PR 3 から（それまでは取り出さずに道具の失敗）。
@@ -110,8 +111,8 @@ class AwsSettings:
 class ComputeSettings:
     place: str
     aws: AwsSettings | None
-    #: 振り分けの決まりの名前（項目 `auto.rule`。項目が無ければ `None`）。使うのは
-    #: `place: auto` のときだけ。
+    #: 振り分けの決まりの名前（項目 `auto.rule`）。読むのは `place: auto` のときだけで、
+    #: `mac`・`aws` のときはいつも `None`。
     rule: str | None = None
 
     @property
@@ -197,9 +198,12 @@ def parse_compute(data: dict[str, Any], where: str = COMPUTE_PATH) -> ComputeSet
     if place not in SETTING_PLACES:
         raise _fail(where, f"place は {' か '.join(SETTING_PLACES)}（{place!r} が与えられた）")
     aws = _aws(data["aws"], where) if data.get("aws") is not None else None
-    # 項目 `auto` は `place` が `mac`・`aws` のときも書いてよい（機能を切るだけの戻し方で残せる。
-    # D40 §8.2 の「戻し方」の 1）。書いてあれば形を確かめる（壊れた項目を黙って残さない）。
-    rule = _rule(data["auto"], where) if data.get("auto") is not None else None
+    # 振り分けの決まりの項目 `auto` は `place: auto` のときだけ読む（D40 §3.2、D40 の仮置き 3）。
+    # `mac`・`aws` のときは、あってもよいが読まない（形も確かめない。機能を切るだけの戻し方で
+    # 残せる。D40 §8.2 の「戻し方」の 1）。
+    rule = (
+        _rule(data["auto"], where) if place == PLACE_AUTO and data.get("auto") is not None else None
+    )
     if place in (PLACE_AWS, PLACE_AUTO) and (aws is None or aws.research_bucket is None):
         raise _fail(where, f"place が {place} のときは aws.research_bucket を書く")
     if place == PLACE_AUTO and rule is None:

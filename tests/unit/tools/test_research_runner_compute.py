@@ -235,19 +235,25 @@ def test_auto_reads_the_rule_and_needs_a_research_bucket() -> None:
         ["aws_first"],
     ],
 )
-def test_a_broken_auto_item_is_a_tool_failure_and_never_the_mac(auto: object) -> None:
-    """形が違えば道具の失敗（D37 §5.8.1 の 1。`mac` に倒さない）。`place` の値に依らない。"""
-    for place in ("auto", "mac", "aws"):
-        with pytest.raises(ToolFailure, match="auto"):
-            parse_compute(_with(place=place, research_bucket="odyssey-research", auto=auto))
+def test_a_broken_auto_item_under_auto_is_a_tool_failure_and_never_the_mac(auto: object) -> None:
+    """`place: auto` で項目 `auto` の形が違えば道具の失敗（D37 §5.8.1 の 1。`mac` に倒さない）。"""
+    with pytest.raises(ToolFailure, match="auto"):
+        parse_compute(_with(place="auto", research_bucket="odyssey-research", auto=auto))
 
 
-def test_the_auto_item_may_stay_while_the_place_is_fixed() -> None:
-    """機能を切るだけの戻し方（D40 §8.2 の「戻し方」の 1）: `place` を `mac`・`aws` に戻し、
-    項目 `auto` を残してもよい。`place` の意味は変わらない。"""
+@pytest.mark.parametrize(
+    "auto",
+    [{"rule": "aws_first"}, {"rule": "spare_first"}, {}, "aws_first", ["aws_first"]],
+)
+def test_the_auto_item_is_not_read_while_the_place_is_fixed(auto: object) -> None:
+    """項目 `auto` を読むのは `place: auto` のときだけ（D40 §3.2、仮置き 3）。`mac`・`aws` では
+    項目があっても（壊れていても）読まず、項目の無いときといまと同じに読む（機能を切るだけの
+    戻し方で残せる。D40 §8.2 の「戻し方」の 1）。"""
     for place in ("mac", "aws"):
-        settings = parse_compute(_auto(place=place))
-        assert settings.place == place and settings.rule == "aws_first"
+        without = _with(place=place, research_bucket="odyssey-research")
+        settings = parse_compute(_with(place=place, research_bucket="odyssey-research", auto=auto))
+        assert settings == parse_compute(without)
+        assert settings.place == place and settings.rule is None
 
 
 def test_auto_is_never_a_fixed_place_of_a_card(tmp_path: Path) -> None:
