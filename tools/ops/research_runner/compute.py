@@ -1,10 +1,17 @@
 """カードごとの実行の場所の設定と固定（D37 §5.7、決定 17、仮置き 34・62）。
 
-- **設定**: 版管理の `configs/runner/compute.yaml`（人間の PR の merge）。`place: mac | aws` と、
-  AWS の計算機の設定（研究の置き場の名前・名乗りのプロファイル・起動の型板・台数・審査の本数・
+- **設定**: 版管理の `configs/runner/compute.yaml`（人間の PR の merge）。`place: mac | aws | auto`
+  と、AWS の計算機の設定（研究の置き場の名前・名乗りのプロファイル・起動の型板・台数・審査の本数・
   月の上限・単価・作業用の写しの根）。実行器は 1 歩ごとに `origin/main` のこのファイルを読む
   （`configs/runner/intake.yaml` と同じ扱い）。ファイルが無ければ `place: mac` で研究の置き場なし
   （いまの動き）。形が違えば `ToolFailure`（その 1 歩では取り出さない。`mac` に倒さない）。
+- **`place: auto`**（D40 §3.2、D40 の仮置き 3）: 取り出しのときに振り分けの決まり（D40 §3.1、
+  `placement.py`）で場所を選ぶ 3 つ目の値。項目 `auto: {rule: aws_first}` と研究の置き場の名前が
+  必須（名前は `aws` と同じ）。`mac`・`aws` の意味は変えない。項目 `auto` の無い、いまの形の設定は
+  いまと同じに読む（D40 §8.2「新しい項目は無くてもよい形」）。`auto` で Mac を選ぶのは判定の
+  ときだけで、形が違うときは Mac に倒さない（D37 §5.8.1 の 1 への D40 の注記）。実行器が `auto` を
+  使うのは D40 の実装 PR 3 から（それまでは取り出さずに道具の失敗）。
+- **固定する場所**は `mac` か `aws` だけ（`PLACES`）。`auto` はカードの場所の記録に書かない。
 - **固定**: カードを取り出したとき（段 1）の `place` を
   `runs/runner/state/cloud/places/<カード>.json` に書く（カードの状態のファイルには足さない。
   仮置き 62）。記録の無いカード（この PR の前に取り出したもの）は Mac（仮置き 54）。そのカードの
@@ -23,14 +30,17 @@ from typing import Any, Final
 
 from odyssey_fx.app.config.loader import ConfigError, load_yaml_mapping
 from tools.ops.hypothesis_cards.repo import RepoView, ToolFailure
+from tools.ops.research_runner.placement import RULES
 from tools.ops.research_runner.state import write_json
 
 __all__ = [
     "COMPUTE_PATH",
     "MAC_ONLY",
+    "PLACE_AUTO",
     "PLACE_AWS",
     "PLACE_MAC",
     "PLACES",
+    "SETTING_PLACES",
     "AwsSettings",
     "ComputeSettings",
     "PlaceStore",
@@ -43,12 +53,17 @@ __all__ = [
 COMPUTE_PATH: Final = "configs/runner/compute.yaml"
 PLACE_MAC: Final = "mac"
 PLACE_AWS: Final = "aws"
+PLACE_AUTO: Final = "auto"
+#: カードに固定する場所（場所の記録に書く値）。
 PLACES: Final = (PLACE_MAC, PLACE_AWS)
+#: 設定の `place` に書ける値（D40 §3.2。`auto` は取り出しのときに `PLACES` のどちらかに決める）。
+SETTING_PLACES: Final = (PLACE_MAC, PLACE_AWS, PLACE_AUTO)
 #: S3 のバケットの名前の形（3〜63 字の小文字・数字・`-`）。
 _BUCKET: Final = re.compile(r"[a-z0-9][a-z0-9-]{1,61}[a-z0-9]")
 _PROFILE: Final = re.compile(r"[A-Za-z0-9._-]{1,64}")
 _TEMPLATE: Final = re.compile(r"[A-Za-z0-9()./_-]{3,128}")
-_TOP_KEYS: Final = frozenset({"schema_version", "place", "aws"})
+_TOP_KEYS: Final = frozenset({"schema_version", "place", "aws", "auto"})
+_AUTO_KEYS: Final = frozenset({"rule"})
 _AWS_KEYS: Final = frozenset(
     {
         "research_bucket",
@@ -95,6 +110,9 @@ class AwsSettings:
 class ComputeSettings:
     place: str
     aws: AwsSettings | None
+    #: 振り分けの決まりの名前（項目 `auto.rule`。項目が無ければ `None`）。使うのは
+    #: `place: auto` のときだけ。
+    rule: str | None = None
 
     @property
     def research_bucket(self) -> str | None:
@@ -161,19 +179,34 @@ def _aws(data: object, where: str) -> AwsSettings:
     )
 
 
+def _rule(data: object, where: str) -> str:
+    """項目 `auto`（振り分けの決まり。D40 §3.2）。"""
+    if not isinstance(data, dict) or set(data) != _AUTO_KEYS:
+        raise _fail(where, f"auto の項目は {sorted(_AUTO_KEYS)}")
+    rule = data["rule"]
+    if rule not in RULES:
+        raise _fail(where, f"auto.rule は {' か '.join(RULES)}（{rule!r} が与えられた）")
+    return str(rule)
+
+
 def parse_compute(data: dict[str, Any], where: str = COMPUTE_PATH) -> ComputeSettings:
     """設定の対応表を読む（形が違えば `ToolFailure`）。"""
     if not set(data) <= _TOP_KEYS or data.get("schema_version") != 1 or "place" not in data:
         raise _fail(where, f"項目は {sorted(_TOP_KEYS)}（schema_version は 1、place は必須）")
     place = data["place"]
-    if place not in PLACES:
-        raise _fail(where, f"place は {' か '.join(PLACES)}（{place!r} が与えられた）")
+    if place not in SETTING_PLACES:
+        raise _fail(where, f"place は {' か '.join(SETTING_PLACES)}（{place!r} が与えられた）")
     aws = _aws(data["aws"], where) if data.get("aws") is not None else None
-    if place == PLACE_AWS and (aws is None or aws.research_bucket is None):
-        raise _fail(where, "place が aws のときは aws.research_bucket を書く")
+    # 項目 `auto` は `place` が `mac`・`aws` のときも書いてよい（機能を切るだけの戻し方で残せる。
+    # D40 §8.2 の「戻し方」の 1）。書いてあれば形を確かめる（壊れた項目を黙って残さない）。
+    rule = _rule(data["auto"], where) if data.get("auto") is not None else None
+    if place in (PLACE_AWS, PLACE_AUTO) and (aws is None or aws.research_bucket is None):
+        raise _fail(where, f"place が {place} のときは aws.research_bucket を書く")
+    if place == PLACE_AUTO and rule is None:
+        raise _fail(where, "place が auto のときは auto.rule を書く（D40 §3.2）")
     if aws is not None and aws.research_bucket is not None and aws.workcopy_root is None:
         raise _fail(where, "研究の置き場を書くときは aws.workcopy_root も書く（D37 の仮置き 53）")
-    return ComputeSettings(place=str(place), aws=aws)
+    return ComputeSettings(place=str(place), aws=aws, rule=rule)
 
 
 def _from_text(text: str, where: str) -> ComputeSettings:
