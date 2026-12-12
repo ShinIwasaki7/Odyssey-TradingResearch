@@ -28,6 +28,8 @@ from tests.fixtures.hypothesis_cards import card_bytes, card_data
 from tests.fixtures.research_runner import (
     CARD_ID,
     EXPERIMENT,
+    QUEUE,
+    RAW,
     FakeGit,
     Rig,
     _inject,
@@ -500,6 +502,75 @@ def test_a_waiting_card_still_holds_back_the_fixed_places(
     _waiting_c3(world.rig, "h-20261102-mac-lane", None)
     step()
     assert CARD_ID not in world.rig.state()["cards"]
+
+
+# --- 取り出さなかった 1 歩の理由の知らせ（人間の決定 2026-12-13。D40 §3.1.3 の行 5〜8） ----------
+
+
+def _held(notes: tuple[str, ...]) -> list[str]:
+    return [note for note in notes if note.startswith("取り出しを待つ")]
+
+
+@pytest.mark.parametrize(
+    ("row", "reason"),
+    [(5, "aws_lane_busy"), (6, "mac_full"), (7, "mac_lane_busy"), (8, "unreachable")],
+)
+def test_a_held_intake_is_noted_once_until_its_reason_changes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, row: int, reason: str
+) -> None:
+    world, step = _row_world(tmp_path, monkeypatch, _auto_yaml())
+    _set_row(row, world.rig, world)
+    first = _held(step())
+    assert len(first) == 1 and f"理由 {reason}" in first[0], first
+    assert _held(step()) == []  # 同じ理由が続く間は書かない
+    assert CARD_ID not in world.rig.state()["cards"]
+
+
+def test_the_held_note_follows_changes_and_clears_when_the_queue_empties(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world, step = _row_world(tmp_path, monkeypatch, _auto_yaml())
+    rig = world.rig
+    _set_row(7, rig, world)  # Mac の入口に起動待ちのカード
+    assert ["理由 mac_lane_busy" in note for note in _held(step())] == [True]
+    world.client.fail("list_objects_v2", times=1)  # 1 歩だけ届かない
+    assert ["理由 unreachable" in note for note in _held(step())] == [True]
+    assert ["理由 mac_lane_busy" in note for note in _held(step())] == [True]  # 変わった
+    hold = rig.paths.cloud_dir / "intake_hold.json"
+    assert hold.is_file()
+    # 待つカードが無くなった 1 歩で前の理由を消す。
+    rig.world.put_on_main({QUEUE: None})
+    assert _held(step()) == [] and not hold.exists()
+    # また待つカードが来れば、同じ理由でももう一度 1 行書く。
+    rig.world.put_on_main({QUEUE: RAW})
+    assert ["理由 mac_lane_busy" in note for note in _held(step())] == [True]
+
+
+def test_the_held_note_clears_when_a_card_is_taken(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world, step = _row_world(tmp_path, monkeypatch, _auto_yaml())
+    world.client.fail("list_objects_v2", times=1)
+    assert len(_held(step())) == 1
+    hold = world.rig.paths.cloud_dir / "intake_hold.json"
+    assert hold.is_file()
+    assert _held(step()) == []
+    assert CARD_ID in world.rig.state()["cards"] and not hold.exists()
+
+
+@pytest.mark.parametrize("place", ["mac", "aws"])
+def test_the_fixed_places_add_no_held_note(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, place: str
+) -> None:
+    """`place: mac`・`aws` では知らせを足さない（いまの動きのまま）。"""
+    world, step = _row_world(tmp_path, monkeypatch, _place_yaml(place))
+    _three_aws_cards(world.rig)
+    _mac_card_for_review(world.rig, "h-20261104-mac-a")
+    _mac_card_for_review(world.rig, "h-20261105-mac-b")
+    open_global_reasons(world.rig, "CLOUD_BUDGET")
+    world.client.fail("list_objects_v2", times=100)
+    assert _held(step()) == [] and _held(step()) == []
+    assert not (world.rig.paths.cloud_dir / "intake_hold.json").exists()
 
 
 # --- place: mac・aws は判定を呼ばない（D40 §3.1.3 の行 10・11、仮置き 13） ----------------------

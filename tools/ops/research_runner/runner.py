@@ -180,7 +180,15 @@ from tools.ops.research_runner.ledger_rows import (
     review_row_count,
     start_row_count,
 )
-from tools.ops.research_runner.placement import REASON_FIXED, PlacementInputs, decide_place
+from tools.ops.research_runner.placement import (
+    REASON_AWS_LANE_BUSY,
+    REASON_FIXED,
+    REASON_MAC_FULL,
+    REASON_MAC_LANE_BUSY,
+    REASON_UNREACHABLE,
+    PlacementInputs,
+    decide_place,
+)
 from tools.ops.research_runner.ports import (
     BundleOutOfScope,
     ChangeOutput,
@@ -6466,6 +6474,7 @@ class Runner:
             if not ctx.store_ok:
                 # (2) この 1 歩で研究の置き場に届かなかった: 取り出さない（次の 1 歩でまた判定
                 # する。H5 (a)・H16 (a)。D40 §3.1.3 の行 8）。
+                self._intake_held(ctx, REASON_UNREACHABLE)
                 return
         elif place == PLACE_AWS:
             if self.ports.cloud is None or self.stores.remote is None:
@@ -6489,10 +6498,12 @@ class Runner:
             if card_id not in known and mouth_of_card(card_id) not in full
         ]
         if not candidates:
+            self._intake_held(ctx, None)
             return
         times = self.ports.git.first_seen_times(ctx.origin, candidates)
         ordered = order_cards(queue_from(times))
         if not ordered:
+            self._intake_held(ctx, None)
             return
         chosen = ordered[0]
         details: dict[str, Any] = {}
@@ -6501,6 +6512,7 @@ class Runner:
             inputs = self._placement_inputs(ctx)
             decided = decide_place(place, settings.rule, inputs)
             if decided.place is None:
+                self._intake_held(ctx, decided.reason)
                 return
             place = decided.place
             # 監査の記録（D40 §3.1.4、仮置き 4）: 決まりの名前・理由・入力の値。
@@ -6519,6 +6531,7 @@ class Runner:
         ctx.state.ideator.pop("queue_empty_used", None)
         # 出来事に場所と理由を書く（D40 §3.1.4・§3.5）。既に記録があったとき（取り出し直し）は、
         # 固定済みの記録の値（固定した後は変えない）。
+        self._intake_held(ctx, None)
         record = self.places.record(card.card_id) or {}
         self.events.add(
             ctx.now,
@@ -6529,6 +6542,28 @@ class Runner:
             reason=str(record.get("reason", REASON_FIXED)),
         )
         self._advance(ctx, card)
+
+    def _intake_held(self, ctx: _Context, reason: str | None) -> None:
+        """`place: auto` で取り出さなかった 1 歩の理由を、前の 1 歩と変わったときだけ知らせの行に
+        書く（D40 §3.1.3 の行 5〜8。人間の決定 2026-12-13「理由が変わった 1 歩だけ」）。同じ理由が
+        続く間は書かない。`reason` が `None`（取り出せた・待つカードが無い）なら前の理由を消す。
+
+        前の理由は `runs/runner/state/cloud/intake_hold.json` に覚える（実行器の状態のファイルには
+        項目を足さない。無い・読めない控えは「前の理由なし」と読む）。
+        """
+        path = self.paths.cloud_dir / _INTAKE_HOLD_FILE
+        if reason is None:
+            path.unlink(missing_ok=True)
+            return
+        try:
+            previous = json.loads(path.read_text(encoding="utf-8")).get("reason")
+        except (OSError, ValueError, AttributeError):
+            previous = None
+        if previous == reason:
+            return
+        write_json(path, {"reason": reason, "since": format_time(ctx.now)})
+        text = _INTAKE_HOLD_TEXTS.get(reason, "取り出せない")
+        ctx.notes.append(f"取り出しを待つ（自動の振り分け。理由 {reason}）: {text}")
 
     def _auto_intake(self, ctx: _Context) -> bool:
         """`origin/main` の設定が `place: auto` か（起動待ちのカードがあるときだけ読む）。
@@ -7064,6 +7099,19 @@ def _cloud_disk(trials: int) -> int:
     """計算機のディスク（GiB。30 GB ＋ 4 GB × 試行の数、上限 200 GB。D37 の仮置き 6）。"""
     return min(200, 30 + 4 * max(1, int(trials)))
 
+
+#: `place: auto` で取り出さなかった 1 歩の理由の控え（`runs/runner/state/cloud/` の下）。
+_INTAKE_HOLD_FILE: Final = "intake_hold.json"
+#: 取り出さなかった理由の平易な文（D40 §3.1.3 の行 5〜8）。
+_INTAKE_HOLD_TEXTS: Final = {
+    REASON_AWS_LANE_BUSY: (
+        "AWS に空きはあるが、AWS のカードが起動待ちまでの段にいる。その段を出るまで次のカードを"
+        "取り出さない（Mac には回さない）"
+    ),
+    REASON_MAC_FULL: "AWS に空きが無く、Mac の重い処理の枠も空いていない",
+    REASON_MAC_LANE_BUSY: "AWS に空きが無く、Mac のカードが起動待ちまでの段にいる",
+    REASON_UNREACHABLE: "この 1 歩で研究の置き場（S3）に届かなかった。次の 1 歩でまた判定する",
+}
 
 #: スワップの値の版の研究期間の表（研究の run が読む口が開くファイル。`swap_table_store.py`）。
 _SWAP_TABLE_FILE: Final = "table.csv"
