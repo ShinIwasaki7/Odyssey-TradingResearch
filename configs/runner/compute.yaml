@@ -2,6 +2,8 @@
 #
 # place: mac  新しく取り出すカードを Mac で走らせる。
 # place: aws  新しく取り出すカードを AWS の計算機で走らせる（重い処理・関門のレポートの作り直し）。
+# place: auto 新しく取り出すカードごとに、振り分けの決まり（項目 auto.rule）で Mac か AWS を選ぶ
+#             （D40 §3.1・§3.2）。選んだ場所は mac・aws と同じく取り出したときに固定する。
 #
 # 実行器は 1 歩ごとに origin/main のこのファイルを読み、カードを取り出したとき（段 1）の place を
 # runs/runner/state/cloud/places/<カード>.json に固定する。走っているカードの場所は途中で変わらない
@@ -15,11 +17,27 @@
 # 戻すときは place: mac に戻す PR（AWS で走っているカードは AWS で最後まで。research_bucket は消さない。
 # 消すと AWS で走っているカードを読む口が作られなくなる）。
 #
+# D40 の実装 PR 5 で place: auto にした（上の「いまは place: aws」の段落は、その前の記録）。
+# この PR の後に取り出すカードから、決まり aws_first（AWS を先に。予算か台数に空きが無ければ Mac。
+# D40 の H1 (a)）で場所を選ぶ。place: auto も研究の置き場の名前が必須で、形が違えば取り出さない
+# （Mac に倒さない。Mac を選ぶのは決まりの判定のときだけ。D37 §5.8.1 の 1 への D40 の注記）。
+# 同じ PR で aws.mirror_mac_results を true にした: この後に Mac に固定したカードの版のディレクトリを
+# 実行器が研究の置き場に写し、カードが終わって一致したら S3 を正本にする（D40 §4.2。H7 (a)）。
+# 機能を切るだけなら place: aws（か mac）に戻し、mirror_mac_results を false にする PR（項目は残してよい）。
+# 古いコードへ戻すときは、先に auto と mirror_mac_results をキーごと消す PR を merge する（D40 §8.2 の
+# 「戻し方」の 2。古いコードは知らない項目を断る）。正本を S3 に切り替えたカードがある間は
+# research_bucket と aws の項目を消さない（D40 §8.6 の 4 (b)）。
+#
 # 台数・審査の本数・月の上限は人間の決定（D37 の決定 11・12、仮置き 45）。単価は 2026-12-05 の
 # 東京の公開の料金（D37 §9）。改定は人間の PR（仮置き 29）。
 schema_version: 1
 
-place: aws
+place: auto
+
+# 振り分けの決まり（place: auto のときだけ読む。D40 §3.2、D40 §8.7 の PR1-1）。
+# aws_first = AWS を先に。予算か台数に空きが無ければ Mac に回す（D40 の H1 (a)、§3.1.3 の表）。
+auto:
+  rule: aws_first
 
 aws:
   # 研究の置き場（S3）のバケットの名前（空 = 研究の置き場なし）。試行台帳の置き場
@@ -43,3 +61,7 @@ aws:
     storage_month: 5
   # 研究の置き場の作業用の写しの根（リポジトリの外。D37 の仮置き 53。~ は利用者のホーム）。
   workcopy_root: "~/.cache/odyssey-research-store"
+  # Mac の結果の写し（D40 §4。無ければ false）。true の間に取り出して Mac に固定したカードの
+  # 版のディレクトリ（console.log と final/<実行>/attempts/ を除く）を研究の置き場に写す。
+  # 束縛の記録の写しはこの値に依らず続く（D40 §4.2.1 の層 1）。
+  mirror_mac_results: true
