@@ -69,6 +69,7 @@ __all__ = [
     "SyncResult",
     "binding_tree",
     "compare_results",
+    "deletable_dirs",
     "fetch_version_dir",
     "fetched_at",
     "forget_results",
@@ -585,6 +586,39 @@ def compare_results(
         extra=tuple(extra),
         remote=digests,
     )
+
+
+def deletable_dirs(local: LocalStore, prefixes: Iterable[str]) -> list[dict[str, Any]]:
+    """正本を S3 に切り替えたときの「消してよいものの一覧」の版のディレクトリごとの行（D40 §4.4・
+    仮置き 10。人間の決定 2026-12-13 の Q1 (a)）。
+
+    手元にある版のディレクトリごとに、写して S3 と一致を確かめた物（名前・大きさ・SHA-256）と、
+    写さない決まりの物（`console.log`・`final/<実行>/attempts/` など。S3 に無いので、版の
+    ディレクトリごと消すと失われる）を分けて並べる。中身は SHA-256 を数えるだけで開かない
+    （成績を読まない）。手元に無い版は並べない。
+    """
+    rows: list[dict[str, Any]] = []
+    for prefix in prefixes:
+        matched: list[dict[str, Any]] = []
+        kept: list[dict[str, Any]] = []
+        for info in local.list(prefix):
+            data = local.read(info.key)
+            if data is None:
+                continue
+            item = {"path": info.key, "size": len(data), "sha256": sha256_hex(data)}
+            (matched if _mirrored(info.key) else kept).append(item)
+        if not matched and not kept:
+            continue
+        rows.append(
+            {
+                "name": prefix,
+                "files": len(matched),
+                "bytes": sum(int(item["size"]) for item in matched),
+                "matched_on_s3": matched,
+                "not_on_s3": kept,
+            }
+        )
+    return rows
 
 
 def own_copies(manifest: Path) -> dict[str, set[str]]:

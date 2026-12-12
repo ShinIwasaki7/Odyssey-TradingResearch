@@ -290,6 +290,7 @@ from tools.ops.research_runner.workcopy import (
     MirrorReport,
     binding_tree,
     compare_results,
+    deletable_dirs,
     fetch_version_dir,
     forget_results,
     is_binding_record,
@@ -2345,6 +2346,9 @@ class Runner:
         )
         mismatch = compare_results(self.stores.local, remote, prefixes)
         if mismatch.matched:
+            # 一覧を切り替えの記録より先に書く（書いた後に止まっても、次の 1 歩の切り替えで
+            # 書き直す。切り替えた後に一覧が無いままにならない）。
+            self._write_deletable(ctx, card, prefixes)
             self.places.switch_results(card.card_id, format_time(ctx.now))
             self.events.add(ctx.now, "results_switched", card=card.card_id)
             ctx.notes.append(
@@ -2375,6 +2379,37 @@ class Runner:
             f"{len(bindings)}。次の 1 歩で続ける）"
         )
         return ()
+
+    def _deletable_path(self, card_id: str) -> Path:
+        """切り替えたカードの「消してよいものの一覧」（`runs/runner/switched/<カード>.json`）。"""
+        return self.paths.runner_dir / "switched" / f"{card_id}.json"
+
+    def _write_deletable(self, ctx: _Context, card: CardState, prefixes: Sequence[str]) -> None:
+        """正本を S3 に切り替えるときの「消してよいものの一覧」を書く（D40 §4.4・仮置き 10。人間の
+        決定 2026-12-13 の Q1 (a)）。版のディレクトリごとの名前・大きさ・SHA-256（S3 と一致を
+        確かめた物）だけで、成績の値は書かない。消すのは人間（実行器は消さない）。切り替えのときに
+        1 回だけ書く（その後に手元が変わっても書き直さない）。"""
+        rows = deletable_dirs(self.stores.local, prefixes)
+        write_json(
+            self._deletable_path(card.card_id),
+            {
+                "card_id": card.card_id,
+                "switched_at": format_time(ctx.now),
+                "note": (
+                    "正本を研究の置き場（S3）に切り替えた Mac のカードの、手元の版のディレクトリの"
+                    "一覧（D40 §4.4）。matched_on_s3 の物は、切り替えの時点で S3 と名前と"
+                    "SHA-256 が一致した。消すのは人間で、実行器は消さない。消すときは版の"
+                    "ディレクトリごと（name の単位で）消す。束縛の記録（"
+                    "search/ledger_execution.json・search.<n>/ledger_execution.json）だけを"
+                    "消してはいけない（S3 の写しも消え、ただ 1 つの写しが失われる。D40 §4.3・"
+                    "§9.1）。一部のファイルだけを消さない。"
+                    "not_on_s3 の物（console.log・final/<実行>/attempts/ など）は S3 に写さない"
+                    "決まりの物で、版のディレクトリごと消すと失われる。この一覧は切り替えの時点の"
+                    "もので、その後に手元が変わっても書き直さない"
+                ),
+                "version_dirs": rows,
+            },
+        )
 
     def _after_mirror(self, ctx: _Context, report: MirrorReport, remote: ObjectStore) -> None:
         """層 2 の結果の後始末: 知らせの行、終わったカードの正本の切り替え、MX の知らせの issue。"""
