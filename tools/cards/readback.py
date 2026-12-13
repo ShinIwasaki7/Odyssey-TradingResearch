@@ -72,6 +72,7 @@ from tools.ops.hypothesis_cards.card import (
     strategy_values,
 )
 from tools.ops.hypothesis_cards.repo import CARD_PLACES, HYPOTHESES_DIR
+from tools.viewer.style import NavLink, nav_row
 
 __all__ = [
     "CARDS_DIR",
@@ -96,6 +97,8 @@ _MOUTH_NAMES: Final[Mapping[str, str]] = {"human": "人間", "ai": "AI"}
 INDEX_FILE: Final = "index.html"
 #: 研究の画面（既定の置き場 `runs/viewer/index.html`。このページの 1 つ上のフォルダ）。仮置き 38。
 VIEWER_PAGE: Final = "../index.html"
+#: 進行状況の画面（研究の画面と同じフォルダ。`tools.viewer.progress_page` が書く。D41 の仮置き 9）。
+PROGRESS_PAGE: Final = "progress.html"
 _TO_INDEX: Final = f"<a href='{INDEX_FILE}'>← カードの一覧へ戻る</a>"
 
 
@@ -412,10 +415,22 @@ class IndexRow:
     reason: str | None = None
 
 
-def index_page(rows: Sequence[IndexRow]) -> str:
-    """一覧のページ（置き場ごと。D30 §4.5、仮置き 9）。"""
+def index_page(rows: Sequence[IndexRow], *, progress_href: str | None = None) -> str:
+    """一覧のページ（置き場ごと。D30 §4.5、仮置き 9）。
+
+    上に進行状況・研究の画面・カードの一覧の行き来の行を置く（D41 の仮置き 9）。`progress_href`
+    は進行状況の画面へのリンク（まだ無ければ `None`）。
+    """
     back = f"<nav class='back'>{_to_viewer(VIEWER_PAGE)}</nav>"
+    screens = nav_row(
+        [
+            NavLink("進行状況", progress_href),
+            NavLink("研究の画面", VIEWER_PAGE),
+            NavLink("カードの一覧", None, current=True),
+        ]
+    )
     out = [
+        screens,
         back,
         "<header><h1>カードの読み戻しの一覧</h1><p class='note'>カードと部品の説明から機械が"
         "作った。成績は含まない。</p></header>",
@@ -534,7 +549,11 @@ def _all(args: argparse.Namespace) -> int:
                 continue
             _write(out_dir / f"{readback.card.card_id}.html", readback.html)
             rows.append(IndexRow(place, path.name, readback))
-    _write(out_dir / INDEX_FILE, index_page(rows))
+    progress = out_dir.parent / PROGRESS_PAGE
+    _write(
+        out_dir / INDEX_FILE,
+        index_page(rows, progress_href=f"../{PROGRESS_PAGE}" if progress.is_file() else None),
+    )
     written = sum(1 for row in rows if row.readback is not None)
     unreadable = sum(1 for row in rows if row.readback is None)
     missing = sum(1 for row in rows if row.readback is not None and row.readback.problems)
@@ -619,6 +638,11 @@ header, section { background: var(--panel); border: 1px solid var(--line); borde
 .problems { background: var(--bad-soft); color: var(--bad); border-radius: 8px;
   padding: 8px 12px; margin-top: 10px; }
 .missing { color: var(--bad); }
+nav.screens { display: flex; flex-wrap: wrap; gap: 4px 18px; margin: 0 0 6px; }
+nav.screens a, nav.screens span { color: var(--muted); text-decoration: none; padding-block: 6px; }
+nav.screens [aria-current] { color: var(--text); font-weight: 700;
+  box-shadow: inset 0 -2px var(--text); }
+nav.screens span.off { opacity: .6; }
 nav.back { margin: 0 0 12px; display: flex; gap: 16px; flex-wrap: wrap; }
 nav.back:last-child { margin: 12px 0 0; }
 .badge { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 12px;

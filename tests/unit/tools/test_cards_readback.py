@@ -542,8 +542,15 @@ def test_u5_the_card_page_and_the_index_link_back_to_the_research_viewer(tmp_pat
         "<nav class='back'><a href='../index.html' target='_top' data-back>"
         "← 研究の画面へ戻る</a></nav>"
     )
+    screens = (
+        "<nav class='screens' aria-label='画面の行き来'>"
+        "<span class='off'>進行状況（まだ無い）</span>"
+        "<a href='../index.html'>研究の画面</a>"
+        "<span aria-current='page'>カードの一覧</span></nav>"
+    )
     body = index.split("<body>", 1)[1].split("</body>", 1)[0].strip()
-    assert body.startswith(nav) and body.endswith(nav)
+    # 上に行き来の行（D41 の仮置き 9）、その下と最後に研究の画面へ戻るリンク。
+    assert body.startswith(screens + nav) and body.endswith(nav)
     # 相対の行き先は研究の画面の既定の置き場（runs/viewer/index.html）に届く。
     assert (out / readback.VIEWER_PAGE).resolve() == (tmp_path / "runs/viewer/index.html").resolve()
     page = (out / "h-20261120-dual-ema.html").read_text(encoding="utf-8")
@@ -553,6 +560,19 @@ def test_u5_the_card_page_and_the_index_link_back_to_the_research_viewer(tmp_pat
         assert "window.close()" in text and "a[data-back]" in text
         assert re.search(r"(?:src|href|action)=['\"]?(?:https?:)?//", text) is None
         assert "fetch(" not in text and "XMLHttpRequest" not in text
+
+
+def test_index_links_to_the_progress_page_when_it_exists(tmp_path: Path) -> None:
+    """進行状況の画面があれば、一覧の行き来の行からリンクする（D41 の仮置き 9）。"""
+    places = tmp_path / "research/hypotheses/queue"
+    places.mkdir(parents=True)
+    (places / "h-20261120-dual-ema.yaml").write_bytes(card_bytes(card_data(title="dual-ema")))
+    progress = tmp_path / "runs/viewer/progress.html"
+    progress.parent.mkdir(parents=True)
+    progress.write_text("progress", encoding="utf-8")
+    assert main(["--all", "--repo-root", str(tmp_path), "--runs-root", str(tmp_path)]) == 0
+    index = (tmp_path / "runs/viewer/cards/index.html").read_text(encoding="utf-8")
+    assert "<a href='../progress.html'>進行状況</a>" in index
 
 
 def test_input_errors_end_with_exit_code_2(tmp_path: Path) -> None:

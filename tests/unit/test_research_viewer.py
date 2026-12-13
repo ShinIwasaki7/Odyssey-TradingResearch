@@ -981,3 +981,18 @@ def test_d30_15_odd_shapes_do_not_break_the_page(report: str) -> None:
     if document.sections:
         assert "最終検証" not in document.sections[0].html
     assert ("最終検証" in document.preamble) is report.startswith("- ")
+
+
+def test_screens_row_links_only_to_pages_that_exist(tmp_path: Path) -> None:
+    """進行状況・研究の画面・カードの一覧の行き来の行（D41 の仮置き 9）。ほかのページは
+    あるかどうかだけを見る。"""
+    page = rv.render_page([], "2026-12-13 10:25", tmp_path)
+    assert "<span class='off'>進行状況（まだ無い）</span>" in page
+    assert "<span aria-current='page'>研究の画面</span>" in page
+    assert "<span class='off'>カードの一覧（まだ無い）</span>" in page
+    (tmp_path / "progress.html").write_text("x", encoding="utf-8")
+    (tmp_path / "cards").mkdir()
+    (tmp_path / "cards" / "index.html").write_text("x", encoding="utf-8")
+    page = rv.render_page([], "2026-12-13 10:25", tmp_path)
+    assert "<a href='progress.html'>進行状況</a>" in page
+    assert "<a href='cards/index.html'>カードの一覧</a>" in page

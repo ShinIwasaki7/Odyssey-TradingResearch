@@ -1,0 +1,553 @@
+"""進行状況の画面の材料（D41 §3.3・§3.5・§3.6）。
+
+- **読むもの**: 実行器の状態（`runs/runner/state/`。全体・カード・場所の記録）・出来事の記録の
+  `card_finished` の時刻とカード・待ち行列のカードの名前と通貨・枠と上限の設定。状態の読み口
+  （`StateStore`・`PlaceStore`）を import して使い、状態のファイルには書かない（読むだけ）。
+- **読まないもの**: 版のディレクトリ・run の詳細・台帳・作業用の写しの中身（D41 §8）。出来事の
+  記録の `outcome`（終わり方）も画面に出さない。
+- **段の記録**（`runs/viewer/progress_seen.json`。仮置き 7、表 2-1）: カードごとに「見た（版, 段）の
+  組」と「初めて見た時刻」を持ち、この段に入ってからの経過を数える。
+- **入力の指紋**（仮置き 14・23、表 2-3）: 研究の画面と読み戻しを作り直すかを決める。
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+from collections.abc import Callable, Iterator, Mapping
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Any, Final
+
+from odyssey_fx.app.config.loader import ConfigError, load_yaml_mapping
+from tools.cards.readback import is_card_file_name
+from tools.ops.hypothesis_cards.card import MOUTHS
+from tools.ops.hypothesis_cards.repo import DirView, ToolFailure
+from tools.ops.research_runner.compute import PLACE_AWS, PlaceStore, load_compute
+from tools.ops.research_runner.intake import mouth_limits, mouth_of_card
+from tools.ops.research_runner.resources import MAX_SLOTS
+from tools.ops.research_runner.state import (
+    CardPhase,
+    CardState,
+    GlobalPhase,
+    StateStore,
+    format_time,
+    parse_time,
+    write_json,
+)
+
+__all__ = [
+    "BANDS",
+    "STALE_AFTER",
+    "CardRow",
+    "FingerprintError",
+    "Finished",
+    "Paths",
+    "Queued",
+    "RunnerSummary",
+    "Seen",
+    "SeenBook",
+    "Snapshot",
+    "band_of",
+    "collect",
+    "fingerprint_local",
+    "load_seen",
+    "update_seen",
+]
+
+#: 5 つの大きな段（仮置き 6）。C0 は待ち行列の欄、C13 は「止まっているカード」の表に出す。
+BANDS: Final = ("準備", "実行", "記録・分析", "審査", "終わり")
+_BAND_OF: Final[Mapping[CardPhase, int]] = {
+    CardPhase.C1: 0,
+    CardPhase.C2: 0,
+    CardPhase.C3: 0,
+    CardPhase.C4: 1,
+    CardPhase.C5: 1,
+    CardPhase.C6: 2,
+    CardPhase.C7: 2,
+    CardPhase.C8: 2,
+    CardPhase.C9: 2,
+    CardPhase.C10: 3,
+    CardPhase.C11: 3,
+    CardPhase.C12: 3,
+    CardPhase.C14: 4,
+}
+#: 実行器の 1 歩が来ていないと見なす長さ（1 歩は 5 分ごと。3 回分。仮置き 8）。道具が止まって
+#: いた間の経過を「目安」とする長さにも使う。
+STALE_AFTER: Final = timedelta(minutes=15)
+#: 最近終わったカードの件数（D41 §3.2 の 6）。
+RECENT_FINISHED: Final = 5
+_MOUTH_LABELS: Final = {"human": "人間の口", "ai": "AI の口"}
+
+
+def band_of(phase: CardPhase) -> int | None:
+    """大きな段の番号（C0・C13 は `None`）。"""
+    return _BAND_OF.get(phase)
+
+
+@dataclass(frozen=True, slots=True)
+class Paths:
+    """主の作業木の中の置き場（D41 §3.3・§3.4。どれも git 管理外の `runs/` の下か版管理の中）。"""
+
+    repo: Path
+
+    @property
+    def state(self) -> Path:
+        return self.repo / "runs" / "runner" / "state"
+
+    @property
+    def events(self) -> Path:
+        return self.repo / "runs" / "runner" / "log" / "events.jsonl"
+
+    @property
+    def viewer(self) -> Path:
+        return self.repo / "runs" / "viewer"
+
+    @property
+    def page(self) -> Path:
+        return self.viewer / "progress.html"
+
+    @property
+    def seen(self) -> Path:
+        return self.viewer / "progress_seen.json"
+
+    @property
+    def fingerprint_local(self) -> Path:
+        return self.viewer / "progress_fingerprint_local.json"
+
+    @property
+    def log(self) -> Path:
+        return self.viewer / "progress.log"
+
+    @property
+    def queue(self) -> Path:
+        return self.repo / "research" / "hypotheses" / "queue"
+
+
+# --- 段の記録（表 2-1） --------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class Seen:
+    """1 枚のカードの「見た（版, 段）の組」と、初めて見た時刻。`rough` は経過が目安であること。"""
+
+    version: int
+    phase: str
+    since: str
+    rough: bool
+
+
+@dataclass(frozen=True, slots=True)
+class SeenBook:
+    updated_at: str | None
+    cards: Mapping[str, Seen]
+
+
+def load_seen(path: Path) -> SeenBook | None:
+    """段の記録（無い・読めない・壊れているときは `None`。表 2-1 の「記録が無い」として扱う）。"""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        cards = {
+            str(card_id): Seen(
+                version=int(item["version"]),
+                phase=str(item["phase"]),
+                since=format_time(parse_time(str(item["since"]))),
+                rough=bool(item["rough"]),
+            )
+            for card_id, item in data["cards"].items()
+        }
+        updated = data.get("updated_at")
+        updated_at = None if updated is None else format_time(parse_time(str(updated)))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+    return SeenBook(updated_at=updated_at, cards=cards)
+
+
+def save_seen(path: Path, book: SeenBook) -> None:
+    write_json(
+        path,
+        {
+            "updated_at": book.updated_at,
+            "cards": {
+                card_id: {
+                    "version": seen.version,
+                    "phase": seen.phase,
+                    "since": seen.since,
+                    "rough": seen.rough,
+                }
+                for card_id, seen in sorted(book.cards.items())
+            },
+        },
+    )
+
+
+def update_seen(
+    book: SeenBook | None,
+    observed: Mapping[str, tuple[int, str] | None],
+    now: datetime,
+) -> SeenBook:
+    """表 2-1 の遷移。`observed` はカード → 読んだ（版, 段）（状態を読めないカードは `None`）。
+
+    - 前回と同じ組: 記録を残す。違う組・初めてのカード: 今の時刻で記録し直す。
+    - 状態を読めないカード: 前回の記録を残す（無ければ記録しない）。
+    - `observed` に無いカード（実行器の状態から消えた）: 記録を消す。
+    - 記録が無い・前回の記録から `STALE_AFTER` より長く空いた（道具が止まっていた）とき、
+      今回新しく記録する組は経過が目安（`rough`）。
+    """
+    previous = {} if book is None else dict(book.cards)
+    gap = book is None or book.updated_at is None or now - parse_time(book.updated_at) > STALE_AFTER
+    cards: dict[str, Seen] = {}
+    for card_id, pair in observed.items():
+        old = previous.get(card_id)
+        if pair is None:
+            if old is not None:
+                cards[card_id] = old
+            continue
+        version, phase = pair
+        if old is not None and (old.version, old.phase) == (version, phase):
+            cards[card_id] = old
+        else:
+            cards[card_id] = Seen(version, phase, format_time(now), rough=gap)
+    return SeenBook(updated_at=format_time(now), cards=cards)
+
+
+# --- 画面の材料 ---------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class CardRow:
+    """動いているカード・止まっているカードの 1 行。`phase` が `None` なら状態を読めない。"""
+
+    card_id: str
+    symbol: str
+    version: int
+    place: str | None
+    phase: CardPhase | None
+    elapsed: timedelta | None
+    rough: bool
+    estimate_seconds: int | None
+    reasons: tuple[str, ...]
+    issues: tuple[int, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class Queued:
+    card_id: str
+    symbol: str
+
+
+@dataclass(frozen=True, slots=True)
+class Finished:
+    card_id: str
+    at: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class Intake:
+    """取り出しの上限の 1 つの口（`cap` が `None` なら上限なし）。"""
+
+    label: str
+    used: int
+    cap: int | None
+
+    @property
+    def full(self) -> bool:
+        return self.cap is not None and self.used >= self.cap
+
+
+@dataclass(frozen=True, slots=True)
+class RunnerSummary:
+    last_step: datetime
+    phase: GlobalPhase
+    stop_reasons: tuple[str, ...]
+    aws_launch_reasons: tuple[str, ...]
+    mac_slots_used: int
+    mac_slots_max: int
+    aws_machines: int
+    aws_machines_max: int | None
+    intake: tuple[Intake, ...]
+    #: 枠と上限の設定を読めなかったときの 1 文（読めれば `None`）。
+    settings_problem: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class Snapshot:
+    """進行状況の画面の 1 回分の材料。`runner` が `None` なら実行器の状態がまだ無い。"""
+
+    now: datetime
+    runner: RunnerSummary | None
+    #: 全体の状態のファイルはあるが読めない。
+    runner_unreadable: bool
+    running: tuple[CardRow, ...]
+    stopped: tuple[CardRow, ...]
+    queue: tuple[Queued, ...]
+    finished: tuple[Finished, ...]
+
+    @property
+    def stale(self) -> bool:
+        return self.runner is not None and self.now - self.runner.last_step > STALE_AFTER
+
+
+def _symbol_of(path: Path) -> str:
+    try:
+        value = load_yaml_mapping(path).get("symbol")
+    except (ConfigError, OSError, UnicodeDecodeError):
+        return ""
+    return value if isinstance(value, str) else ""
+
+
+def _queue(paths: Paths) -> list[Queued]:
+    if not paths.queue.is_dir():
+        return []
+    return [
+        Queued(path.name[: -len(".yaml")], _symbol_of(path))
+        for path in sorted(paths.queue.iterdir())
+        if is_card_file_name(path.name) and path.is_file() and not path.is_symlink()
+    ]
+
+
+def _finished(paths: Paths) -> list[Finished]:
+    """出来事の記録の `card_finished` の直近（新しい順）。読めない行は飛ばす。
+
+    `outcome`（終わり方）は読まない。
+    """
+    if not paths.events.is_file():
+        return []
+    found: list[Finished] = []
+    for line in paths.events.read_text(encoding="utf-8").splitlines():
+        try:
+            item = json.loads(line)
+            if item.get("kind") != "card_finished":
+                continue
+            found.append(Finished(str(item["card"]), parse_time(str(item["at"]))))
+        except (ValueError, KeyError, TypeError, AttributeError):
+            continue
+    found.sort(key=lambda item: item.at, reverse=True)
+    return found[:RECENT_FINISHED]
+
+
+def _aws_running(card: CardState, place: str | None) -> bool:
+    return place == PLACE_AWS and card.phase_enum in {CardPhase.C4, CardPhase.C5}
+
+
+def _mac_slots(card: CardState, place: str | None) -> int:
+    """実行器の `_used` と同じ数え方の、カード 1 枚の Mac の枠の数。"""
+    used = 0
+    run = card.run or {}
+    if place != PLACE_AWS and (
+        card.phase_enum in {CardPhase.C4, CardPhase.C5}
+        or (run.get("launched_at") and not run.get("finished") and card.ending is not None)
+    ):
+        used += int(run.get("slots", 1))
+    for proc in card.procs.values():
+        used += int(proc.get("slots", 0) or 0)
+    return used
+
+
+def _place(places: PlaceStore, card_id: str) -> str | None:
+    try:
+        return places.place_of(card_id)
+    except ToolFailure:
+        return None
+
+
+def _elapsed(card: CardState, seen: Seen | None, now: datetime) -> tuple[timedelta | None, bool]:
+    """この段に入ってからの経過と、目安かどうか（C4 は `run.launched_at` を使う。仮置き 7）。"""
+    run = card.run or {}
+    launched = run.get("launched_at")
+    if card.phase_enum is CardPhase.C4 and isinstance(launched, str):
+        try:
+            return now - parse_time(launched), False
+        except ValueError:
+            pass
+    if seen is None:
+        return None, True
+    return now - parse_time(seen.since), seen.rough
+
+
+def _row(card: CardState, place: str | None, seen: Seen | None, now: datetime) -> CardRow:
+    elapsed, rough = _elapsed(card, seen, now)
+    run = card.run or {}
+    estimate = run.get("estimate_seconds") if card.phase_enum is CardPhase.C4 else None
+    return CardRow(
+        card_id=card.card_id,
+        symbol=card.symbol,
+        version=card.version,
+        place=place,
+        phase=card.phase_enum,
+        elapsed=elapsed,
+        rough=rough,
+        estimate_seconds=int(estimate) if isinstance(estimate, int | float) else None,
+        reasons=tuple(sorted(card.reason_ids())),
+        issues=tuple(sorted({item.issue for item in card.reasons if item.issue is not None})),
+    )
+
+
+def _unreadable_row(card_id: str, place: str | None) -> CardRow:
+    return CardRow(card_id, "", 0, place, None, None, False, None, (), ())
+
+
+def _settings(paths: Paths, mouths: list[str]) -> tuple[tuple[Intake, ...], int | None, str | None]:
+    """取り出しの上限（口ごと）と AWS の計算機の上限。読めない設定は空にして 1 文を返す
+    （片方が読めなくても、もう片方は出す）。"""
+    problems: list[str] = []
+    intake: tuple[Intake, ...] = ()
+    machines: int | None = None
+    try:
+        limits = mouth_limits(DirView(paths.repo))
+    except ToolFailure as exc:
+        problems.append(f"取り出しの上限の設定を読めない: {exc}")
+    else:
+        intake = tuple(
+            Intake(_MOUTH_LABELS[mouth], mouths.count(mouth), limits.cap(mouth))
+            for mouth in MOUTHS
+            if limits.cap(mouth) is not None
+        )
+    try:
+        compute = load_compute(paths.repo / "configs" / "runner" / "compute.yaml")
+    except ToolFailure as exc:
+        problems.append(f"計算機の設定を読めない: {exc}")
+    else:
+        machines = None if compute.aws is None else compute.aws.max_machines
+    return intake, machines, "。".join(problems) or None
+
+
+def collect(paths: Paths, now: datetime, book: SeenBook | None) -> tuple[Snapshot, SeenBook | None]:
+    """画面の材料と、次に書く段の記録（書かないときは `None`: 全体の状態が読めないとき）。"""
+    store = StateStore(paths.state)
+    queue = _queue(paths)
+    finished = _finished(paths)
+    try:
+        state = store.load_global()
+    except (OSError, ValueError, KeyError, TypeError):
+        empty = Snapshot(now, None, True, (), (), tuple(queue), tuple(finished))
+        return empty, None
+    if state is None:
+        # 実行器の状態がまだ無い（作り直された）: 全カードの記録を消す（表 2-1）。
+        empty = Snapshot(now, None, False, (), (), tuple(queue), tuple(finished))
+        return empty, SeenBook(updated_at=format_time(now), cards={})
+    places = PlaceStore(paths.state / "cloud")
+    loaded: list[tuple[str, CardState | None, str | None]] = []
+    for card_id in state.cards:
+        place = _place(places, card_id)
+        try:
+            read = store.load_card(card_id)
+            read.phase_enum  # noqa: B018  知らない段の名前は読めない状態として扱う
+            loaded.append((card_id, read, place))
+        except (OSError, ValueError, KeyError, TypeError):
+            loaded.append((card_id, None, place))
+    observed: dict[str, tuple[int, str] | None] = {
+        card_id: None if card is None else (card.version, card.phase) for card_id, card, _ in loaded
+    }
+    new_book = update_seen(book, observed, now)
+    running: list[CardRow] = []
+    stopped: list[CardRow] = []
+    waiting: list[Queued] = []
+    slots = machines = 0
+    mouths: list[str] = []
+    for card_id, card, place in loaded:
+        mouth = mouth_of_card(card_id)
+        if mouth is not None:
+            mouths.append(mouth)
+        if card is None:
+            running.append(_unreadable_row(card_id, place))
+            continue
+        slots += _mac_slots(card, place)
+        machines += int(_aws_running(card, place))
+        phase = card.phase_enum
+        if phase is CardPhase.C0:
+            waiting.append(Queued(card_id, card.symbol))
+        elif phase is CardPhase.C13:
+            stopped.append(_row(card, place, new_book.cards.get(card_id), now))
+        elif phase is not CardPhase.C14:
+            running.append(_row(card, place, new_book.cards.get(card_id), now))
+    intake, machines_max, problem = _settings(paths, mouths)
+    summary = RunnerSummary(
+        last_step=datetime.fromtimestamp(store.global_path.stat().st_mtime, tz=now.tzinfo),
+        phase=state.phase,
+        stop_reasons=tuple(sorted({item.reason for item in state.stop_reasons()})),
+        aws_launch_reasons=tuple(sorted({item.reason for item in state.aws_launch_reasons()})),
+        mac_slots_used=slots,
+        mac_slots_max=MAX_SLOTS,
+        aws_machines=machines,
+        aws_machines_max=machines_max,
+        intake=intake,
+        settings_problem=problem,
+    )
+    known = {item.card_id for item in waiting}
+    queue_rows = tuple(waiting + [item for item in queue if item.card_id not in known])
+    snapshot = Snapshot(
+        now, summary, False, tuple(running), tuple(stopped), queue_rows, tuple(finished)
+    )
+    return snapshot, new_book
+
+
+# --- 入力の指紋（表 2-3） -------------------------------------------------------
+
+
+class FingerprintError(Exception):
+    """入力の一部を読めず、指紋を計算できない。"""
+
+
+def _files(root: Path) -> Iterator[Path]:
+    if not root.is_dir():
+        return
+    for directory, names, files in os.walk(root):
+        names.sort()
+        for name in sorted(files):
+            yield Path(directory) / name
+
+
+def _sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def fingerprint_local(repo: Path, head: Callable[[Path], str]) -> str:
+    """手元の画面の入力の指紋（仮置き 14 の (1)・(3)・(4)。(2) の写しの取ってきた時刻は写しの画面
+    だけのもので、写しの画面は実装 PR 5 で足す）。
+
+    (1) `runs/experiments/` の下のファイルの名前と更新時刻、(3) `research/hypotheses/` と
+    `runs/runner/figures/` の下のファイルの名前と SHA-256、(4) 主の作業木の HEAD のコミット。
+    加えて、進行状況の画面（`runs/viewer/progress.html`）があるかどうか（研究の画面とカードの
+    一覧の行き来の行は、あるときだけリンクにする。最初の 1 回は進行状況の画面より先に作り直す
+    ので、次の回で作り直してリンクを入れる）。読めない入力があれば `FingerprintError`。
+    """
+    parts: list[Any] = []
+    try:
+        experiments = repo / "runs" / "experiments"
+        parts.append(
+            [
+                [path.relative_to(experiments).as_posix(), path.stat().st_mtime_ns]
+                for path in _files(experiments)
+            ]
+        )
+        for relative in ("research/hypotheses", "runs/runner/figures"):
+            base = repo / relative
+            parts.append(
+                [[path.relative_to(base).as_posix(), _sha256(path)] for path in _files(base)]
+            )
+        parts.append(head(repo))
+        parts.append((repo / "runs" / "viewer" / "progress.html").is_file())
+    except (OSError, ToolFailure) as exc:
+        raise FingerprintError(str(exc)) from exc
+    text = json.dumps(parts, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def load_fingerprint(path: Path) -> str | None:
+    """記録した指紋（無い・読めない・壊れているときは `None`: 表 2-3 の「記録が無い」）。"""
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))["fingerprint"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    return value if isinstance(value, str) else None
+
+
+def save_fingerprint(path: Path, value: str, now: datetime) -> None:
+    write_json(path, {"fingerprint": value, "at": format_time(now)})
