@@ -233,7 +233,9 @@ class _Panel:
     def text(
         self, x: float, y: float, text: str, *, color: str = _C_TEXT, anchor: str = "start"
     ) -> None:
-        width = sum(7.0 if ord(character) < 0x2E80 else 12.0 for character in text)
+        # 文字の幅は大きめに見積もる（どの文字も全角の幅 12。W・M・× などの幅の広い文字でも
+        # 図の外に出ない。半角の名前は少し余分に内側へ寄る）。
+        width = 12.0 * len(text)
         left = x if anchor == "start" else x - width if anchor == "end" else x - width / 2
         # 図の左右の外に出るなら、文字の幅だけ内側へ寄せる（名前はいつも全部見える）。
         shift = max(2.0 - left, 0.0) + min(WIDTH - 2.0 - (left + width), 0.0)

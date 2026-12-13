@@ -168,13 +168,15 @@ _TIMEFRAME_UNITS: Final[Mapping[str, tuple[str, str]]] = {
 _KANJI_DIGIT: Final = re.compile(
     r"[〇零一二三四五六七八九十廿卅百千万億兆壱壹弐貳参參肆伍陸漆捌玖拾佰陌仟阡萬]+"
 )
-#: 対応しない数の表記（小数点で始まる「.20」・符号つきの「-1.5」「+2」・範囲の「20-50」・
-#: 分数の「1/3」（分数の斜線・割り算の斜線を含む）・指数の「3e1」）。
-#: 範囲は「20〜50」、並びは「50 / 100」と書かせる。
+#: 対応しない数の表記（小数点で始まる「.20」・符号つきの「-1.5」「+2」・指数の「3e1」）。
 #: 数の一部だけを読んでカードの別の値と取り違えないよう、照らし合わせの前に落とす（Codex 3 巡目）。
-_ODD_NUMBER: Final = re.compile(
-    r"(?<![0-9])\.[0-9]|[+\-−‐‑–—][0-9]|[0-9][/⁄∕][0-9]|[0-9][eE][+\-]?[0-9]"
-)
+_ODD_NUMBER: Final = re.compile(r"(?<![0-9])\.[0-9]|[+\-−‐‑–—][0-9]|[0-9][eE][+\-]?[0-9]")
+#: 数字と数字の間の、文字（漢字・かな・英字）を含まない区切り（「1/3」の「/」、「20-50」の「-」）。
+_DIGIT_GAP: Final = re.compile(r"(?<=[0-9])([^\w]+?)(?=[0-9])")
+#: 数字と数字の間に置いてよい記号（許すものだけを決める。Codex 6 巡目の後の人間の決定）。
+#: ほかに、小数点 1 つ（「1.5」）・空白だけ・空白で囲んだ「/」（並びの「50 / 100」）を許す。
+#: 範囲は「20〜50」、並びは「50 / 100」か「50、100」と書かせる。
+_GAP_SYMBOLS: Final = frozenset("〜~、・()（）「」")
 #: 漢数字を含むが数でない言葉（規則の説明に出る言葉に限る。足りなければ書き手が言い換える）。
 _KANJI_WORDS: Final = (
     "同一",
@@ -790,6 +792,19 @@ def _figure_texts(figure: Figure) -> list[tuple[str, str]]:
     return out
 
 
+def _odd_gap(text: str) -> str | None:
+    """数字と数字の間の、許していない区切り（無ければ `None`）。"""
+    for found in _DIGIT_GAP.finditer(text):
+        gap = found.group(1)
+        stripped = gap.strip()
+        if gap == "." or not stripped or set(stripped) <= _GAP_SYMBOLS:
+            continue
+        if stripped == "/" and gap[0].isspace() and gap[-1].isspace():
+            continue
+        return gap
+    return None
+
+
 def _check_numbers(
     script: Script, allowed: frozenset[Decimal], timeframes: set[str]
 ) -> list[Failure]:
@@ -804,11 +819,12 @@ def _check_numbers(
             plain = normal
             for word in _KANJI_WORDS:
                 plain = plain.replace(word, "")
-            if _ODD_NUMBER.search(normal):
+            if _ODD_NUMBER.search(normal) or _odd_gap(normal) is not None:
                 out.append(
                     Failure(
                         "numbers",
-                        f"{where}: 対応しない数の表記（.20・-1.5・20-50・1/3 など）",
+                        f"{where}: 対応しない数の表記（.20・-1.5・20-50・1/3・1,000 など。"
+                        "範囲は 20〜50、並びは 50 / 100 か 50、100）",
                     )
                 )
             kanji = _KANJI_DIGIT.findall(plain)
@@ -906,6 +922,9 @@ def check(
 ) -> CheckResult:
     """台本の機械の検査（D41 §4.4）。1 つでも落ちたら `ok` が偽。
 
+    例外で止まらない: カード・台本の読み込みと検査の途中の想定外の誤り（YAML の値の組み立ての
+    誤りを含む）は、すべて不合格の 1 件として返す（実行器の受け取りが止まらないように）。
+
     `fill_sha=True`（図の書き手の `./bin/check`・実行器の受け取り）は、カードから計算した
     SHA-256 を台本に入れてから検査する（書き手が書いた値は捨てる）。`fill_sha=False`（読み戻し）
     は台本の値と今のカードを比べる。台本のファイルは書き換えない。
@@ -914,18 +933,26 @@ def check(
         card = parse_card(card_raw)
     except CardFormatError as exc:
         return CheckResult((Failure("card", f"カードを読めない（{exc}）"),), None)
-    script, failures = _read_script(script_raw, fill_sha=fill_sha)
+    except Exception as exc:  # noqa: BLE001 - 想定外の誤りも検査の結果として返す
+        return CheckResult((Failure("card", f"カードを読めない（{type(exc).__name__}）"),), None)
+    try:
+        script, failures = _read_script(script_raw, fill_sha=fill_sha)
+    except Exception as exc:  # noqa: BLE001 - YAML の値の組み立ての誤り（日付など）を含む
+        return CheckResult((Failure("form", f"台本を読めない（{type(exc).__name__}）"),), None)
     if script is None:
         return CheckResult(tuple(failures), None)
     if fill_sha:
         script = replace(script, card_sha256=card_sha256(card_raw))
-    parts = _figure_parts(card)
-    found = [
-        *_check_card(script, card, card_raw),
-        *_check_presence(script, parts),
-        *_check_coverage(script, card, parts),
-        *_check_numbering(script),
-        *_check_numbers(script, card_numbers(card, catalog=catalog), _timeframes(card)),
-        *_check_scale(script, _timeframes(card)),
-    ]
+    try:
+        parts = _figure_parts(card)
+        found = [
+            *_check_card(script, card, card_raw),
+            *_check_presence(script, parts),
+            *_check_coverage(script, card, parts),
+            *_check_numbering(script),
+            *_check_numbers(script, card_numbers(card, catalog=catalog), _timeframes(card)),
+            *_check_scale(script, _timeframes(card)),
+        ]
+    except Exception as exc:  # noqa: BLE001 - 検査の途中の想定外の誤りは不合格（例外で止めない）
+        return CheckResult((Failure("form", f"台本を検査できない（{type(exc).__name__}）"),), None)
     return CheckResult(tuple(found), script)

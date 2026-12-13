@@ -16,7 +16,7 @@ import pytest
 import yaml
 
 from tests.fixtures.hypothesis_cards import card_bytes, card_data
-from tools.cards import figures
+from tools.cards import figure_script, figures
 from tools.cards.figure_script import (
     FIGURE_KEYS,
     MAX_BARS,
@@ -399,6 +399,10 @@ def test_kanji_counts_must_be_written_in_digits() -> None:
         "1同一.5 倍",
         "1⁄3 の位置",
         "1∕3 の位置",
+        "1÷3 の位置",
+        "1⧸3 の位置",
+        "1,000 本",
+        "2×3 本",
     ],
 )
 def test_numbers_with_a_leading_point_or_a_sign_fail(text: str) -> None:
@@ -414,10 +418,38 @@ def test_rare_kanji_numerals_fail(numeral: str) -> None:
     assert any(f"漢数字 {numeral}" in t for t in _failures(script))
 
 
-def test_lists_separated_by_spaces_still_pass() -> None:
+@pytest.mark.parametrize(
+    "text",
+    [
+        "長い EMA の期間は 50 / 100、短い EMA は 20",
+        "長い EMA の期間は 50、100（探索する値）",
+        "期間 50〜100 の EMA と 20 の EMA",
+        "期間（20）の EMA と（50）の EMA",
+    ],
+)
+def test_allowed_separators_between_numbers_pass(text: str) -> None:
     script = _script()
-    script["figures"]["entry"]["steps"][0]["text"] = "長い EMA の期間は 50 / 100、短い EMA は 20"
+    script["figures"]["entry"]["steps"][0]["text"] = text
     assert _failures(script) == []
+
+
+def test_a_yaml_value_that_cannot_be_built_is_a_form_failure() -> None:
+    raw = _dump(_script()).replace(b"timeframe: 1h", b"timeframe: 2026-13-01", 1)
+    result = check(raw, _card(), fill_sha=True)
+    assert [failure.item for failure in result.failures] == ["form"]
+
+
+def test_an_unexpected_error_inside_the_check_is_a_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def broken(*_args: Any, **_kwargs: Any) -> Any:
+        raise RuntimeError("想定外")
+
+    monkeypatch.setattr(figure_script, "_check_scale", broken)
+    result = check(_dump(_script()), _card(), fill_sha=True)
+    assert [str(failure) for failure in result.failures] == [
+        "台本の形: 台本を検査できない（RuntimeError）"
+    ]
 
 
 @pytest.mark.parametrize("place", ["below", "above"])
@@ -442,14 +474,14 @@ def test_number_circles_and_labels_stay_inside_the_figure(place: str) -> None:
 
 
 def _text_spans(svg: str) -> list[tuple[float, float]]:
-    """SVG の名前の左右の端（描く道具と同じ文字の幅の見積もり: 半角 7・全角 12）。"""
+    """SVG の名前の左右の端（描く道具と同じ文字の幅の見積もり: どの文字も 12）。"""
     spans: list[tuple[float, float]] = []
     pattern = (
         r"<text x='([^']+)' y='[^']+' text-anchor='([a-z]+)' font-size='12'[^>]*>([^<]*)</text>"
     )
     for x_text, anchor, body in re.findall(pattern, svg):
         text = html.unescape(body)
-        width = sum(7.0 if ord(character) < 0x2E80 else 12.0 for character in text)
+        width = 12.0 * len(text)
         x = float(x_text)
         left = x if anchor == "start" else x - width if anchor == "end" else x - width / 2
         spans.append((left, left + width))
@@ -459,6 +491,7 @@ def _text_spans(svg: str) -> list[tuple[float, float]]:
 def test_labels_stay_inside_the_figure_sideways() -> None:
     script = _script()
     long_label = "最後の足に置いた長い名前の横線のラベル"
+    wide_label = "W" * 24
     script["figures"]["exit"].update(
         path=[[0, 40], [15, 60], [30, 50]],
         marks=[
@@ -471,7 +504,7 @@ def test_labels_stay_inside_the_figure_sideways() -> None:
                 "label_side": "left",
             },
             {"kind": "level", "value": 55, "start": 0, "end": 30, "label": long_label},
-            {"kind": "average", "period": 20, "method": "EMA", "label": long_label},
+            {"kind": "average", "period": 20, "method": "EMA", "label": wide_label},
             {"kind": "number", "n": 1, "at": 0, "value": 45},
             {"kind": "number", "n": 2, "at": 30, "value": 55},
         ],
