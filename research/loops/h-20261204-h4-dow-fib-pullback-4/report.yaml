@@ -1,0 +1,25 @@
+schema_version: 1
+card: "h-20261204-h4-dow-fib-pullback-4"
+final_version: 2
+text:
+  prediction: "カードは、上位足の上昇の中で一時間足の押しが黄金比の帯に収まり、十五分足の戻り高値を上抜けた所で買えば、押し目の終わりに乗れて、谷の切り上がりに沿った損切りの引き上げで上昇の伸びを取れると予想した。結果は両組とも証拠は足りたうえで収益性とドローダウンで落ち、すべての fold で負けて、予想は支持されなかった。結果の差の中身は比較表に置く。"
+  change_reasons: ["元の版は勝率が低く保有も短いので、入った直後に最初の損切りに掛かる取引が多いと読んだ。一時間足の波の山と谷の強さの軸は選ばれる値が fold ごとに揃わず、試行どうしの相関も高くて探索の幅として効いていなかった。変えた後も勝率と負けの形はほぼ変わらず、損切りの距離も選ばれる倍率は狭い側に寄ったので、入場そのものに優位が無いと読み、ここで終えた。"]
+  change_contents: ["パラメータの変更。一時間足の波の山と谷の強さの軸を外して宣言の値に戻し、最初の損切りの距離の倍率を軸に足した。四時間足の山と谷の強さの軸は残し、試行の数は変えていない。"]
+comparison:
+  path: "runs/experiments/c_h20261204_h4_dow_fib_pullback_4_audusd/v2/analysis/comparison.md"
+  sha256: "af474fcbd4e749d4191fa26fe92955a8b89c4649f933ccd63ca6e272bd3c7704"
+gate:
+  items:
+    - item: 1
+      result: "PASS"
+    - item: 2
+      result: "PASS"
+    - item: 3
+      result: "PASS"
+    - item: 4
+      result: "PASS"
+    - item: 5
+      result: "PASS"
+  verifier:
+    result: "PASS"
+    reasons: []
