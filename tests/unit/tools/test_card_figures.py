@@ -243,6 +243,37 @@ def test_form_failures(change: Any, expected: str) -> None:
     assert all(text.startswith("form: ") for text in texts)
 
 
+@pytest.mark.parametrize(
+    ("change", "expected"),
+    [
+        (lambda s: s["figures"]["entry"]["path"].append([50, float("nan")]), "path"),
+        (lambda s: s["figures"]["exit"]["marks"][1].update(value=float("nan")), "数でない"),
+        (lambda s: s["figures"]["exit"]["marks"][1].update(value=10**400), "数でない"),
+        (lambda s: s["figures"]["entry"]["path"].append([50, 10**400]), "path"),
+        (lambda s: s["figures"]["exit"]["marks"][1].update(style=["stop"]), "のどれでもない"),
+        (lambda s: s["figures"]["exit"]["marks"][1].update(style={"a": 1}), "のどれでもない"),
+        (lambda s: s.update(schema_version=True), "schema_version"),
+        (
+            lambda s: s["figures"]["exit"]["steps"][0].update(text="直近 2​0 本の安値"),
+            "書式の文字",
+        ),
+    ],
+)
+def test_odd_values_fail_without_raising(change: Any, expected: str) -> None:
+    script = _script()
+    change(script)
+    texts = _failures(script)
+    assert texts and all(text.startswith("form: ") for text in texts), texts
+    assert any(expected in text for text in texts), texts
+
+
+def test_a_writers_odd_card_sha256_is_discarded_when_filling() -> None:
+    script = _script()
+    script["card_sha256"] = 123
+    assert _failures(script) == []
+    assert any("card_sha256" in text for text in _stored(script))
+
+
 def test_yaml_on_is_not_a_placement() -> None:
     raw = _dump(_script()).replace(b"place: center", b"place: on")
     result = check(raw, _card(), fill_sha=True)
@@ -325,10 +356,25 @@ def test_numbers_in_titles_and_mark_labels_are_checked() -> None:
     assert any("記号 4（span）の名前: カードに無い数 7" in text for text in texts)
 
 
-def test_timeframe_words_and_swing_name_digits_are_not_checked() -> None:
+def test_the_cards_timeframe_words_and_swing_name_digits_are_not_checked() -> None:
     script = _script()
-    script["figures"]["entry"]["steps"][0]["text"] = "15 分足と 4時間足で短い EMA（期間 20）"
+    script["figures"]["entry"]["steps"][0]["text"] = "1時間足と 1 時間足の短い EMA（期間 20）"
     script["figures"]["entry"]["marks"][2]["label"] = "谷7"
+    assert _failures(script) == []
+
+
+def test_timeframe_words_the_card_does_not_read_are_checked() -> None:
+    script = _script()
+    script["figures"]["entry"]["steps"][0]["text"] = "15 分足と 37時間足の短い EMA（期間 20）"
+    texts = _failures(script)
+    assert texts == ["numbers: 入る合図の図の文 1: カードに無い数 15, 37"]
+
+
+def test_kanji_counts_must_be_written_in_digits() -> None:
+    script = _script()
+    script["figures"]["exit"]["steps"][1]["text"] = "損切りの幅の三倍に利確を置く"
+    assert any("漢数字 三" in text for text in _failures(script))
+    script["figures"]["exit"]["steps"][1]["text"] = "同一の足で 1.5 倍か 3.0 倍に利確を置く"
     assert _failures(script) == []
 
 

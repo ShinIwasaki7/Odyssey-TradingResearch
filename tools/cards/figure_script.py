@@ -35,6 +35,7 @@
 from __future__ import annotations
 
 import hashlib
+import math
 import re
 import unicodedata
 from collections.abc import Iterable, Mapping, Sequence
@@ -151,8 +152,21 @@ _FIGURE_KEYS_PRESENT: Final = frozenset({"title", "timeframe", "path", "marks", 
 _STEP_KEYS: Final = frozenset({"text", "components"})
 _SHA256: Final = re.compile(r"^[0-9a-f]{64}$")
 _NUMBER: Final = re.compile(r"[0-9]+(?:\.[0-9]+)?")
-#: 足の名前の数（「15 分足」「4 時間足」の 15・4）。数の照らし合わせから除く（仮置き 19）。
-_TIMEFRAME_WORD: Final = re.compile(r"[0-9]+\s*(?:分|時間)足")
+#: 系列の時間足の名前 → 文の中の足の名前の数と単位（「15 分足」の 15 と 分）。数の照らし合わせ
+#: から除くのは、カードの部品が読む時間足の名前だけ（仮置き 19。ほかの「37 時間足」などは数える）。
+_TIMEFRAME_UNITS: Final[Mapping[str, tuple[str, str]]] = {
+    "1m": ("1", "分"),
+    "5m": ("5", "分"),
+    "15m": ("15", "分"),
+    "30m": ("30", "分"),
+    "1h": ("1", "時間"),
+    "4h_ny17": ("4", "時間"),
+}
+#: 漢数字のすぐ後に数の単位が続く書き方（「三倍」「二本」「一つ」）。算用数字で書かせる
+#: （漢数字は数の照らし合わせに当たらないため。PR 本文の仮置き）。
+_KANJI_COUNT: Final = re.compile(
+    r"[〇一二三四五六七八九十百千万壱弐参]+(?=倍|本|つ|回|件|割|分|時間|日|週|か月|ヶ月|年|点|個|段|波)"
+)
 #: 山・谷の名前の末尾の番号（「谷1」「山2」）。名前の一部なので照らし合わせから除く
 #: （PR 本文の仮置き）。
 _SWING_NAME: Final = re.compile(r"^(?P<name>[^0-9]+?)\s*[1-9]?$")
@@ -254,7 +268,13 @@ def card_sha256(card_raw: bytes) -> str:
 
 
 def _is_number(value: object) -> bool:
-    return isinstance(value, int | float) and not isinstance(value, bool)
+    """有限の数（真偽値・NaN・無限大・float にできない巨大な整数は数でない）。"""
+    if not isinstance(value, int | float) or isinstance(value, bool):
+        return False
+    try:
+        return math.isfinite(float(value))
+    except OverflowError:
+        return False
 
 
 def _is_bar(value: object) -> bool:
@@ -272,8 +292,8 @@ def _text_problem(value: object, limit: int) -> str | None:
         return "空でない文字列でない"
     if len(value) > limit:
         return f"{limit} 字を超える"
-    if any(unicodedata.category(character) in {"Cc", "Zl", "Zp"} for character in value):
-        return "改行・制御文字を含む"
+    if any(unicodedata.category(character) in {"Cc", "Cf", "Zl", "Zp"} for character in value):
+        return "改行・制御文字・幅の無い書式の文字を含む"
     return None
 
 
@@ -323,7 +343,7 @@ class _Form:
 
     def _field(self, kind: str, name: str, value: object, where: str) -> None:
         if name in _CHOICES:
-            if value not in _CHOICES[name]:
+            if not isinstance(value, str) or value not in _CHOICES[name]:
                 self.fail(f"{where}: {sorted(_CHOICES[name])} のどれでもない")
         elif name == "label":
             self.text(value, where, MAX_LABEL)
@@ -416,15 +436,16 @@ class _Form:
         steps = self.steps(data.get("steps"), f"{where}.steps")
         return Figure(key, None, title, timeframe, path, tuple(marks), steps)
 
-    def script(self, data: Mapping[str, Any]) -> Script | None:
+    def script(self, data: Mapping[str, Any], *, fill_sha: bool) -> Script | None:
         self.keys(data, _TOP_KEYS, "台本")
-        if data.get("schema_version") != SCHEMA_VERSION:
+        version = data.get("schema_version")
+        if type(version) is not int or version != SCHEMA_VERSION:
             self.fail(f"schema_version: {SCHEMA_VERSION} でない")
         card = data.get("card")
         if not isinstance(card, str) or not card:
             self.fail("card: カードの識別子でない")
             card = ""
-        sha = data.get("card_sha256", "")
+        sha = "" if fill_sha else data.get("card_sha256", "")
         if not isinstance(sha, str):
             self.fail("card_sha256: 文字列でない")
             sha = ""
@@ -446,7 +467,7 @@ class _Form:
         return Script(card, sha, tuple(out))
 
 
-def _read_script(script_raw: bytes) -> tuple[Script | None, list[Failure]]:
+def _read_script(script_raw: bytes, *, fill_sha: bool) -> tuple[Script | None, list[Failure]]:
     try:
         text = script_raw.decode("utf-8")
     except UnicodeDecodeError:
@@ -460,7 +481,7 @@ def _read_script(script_raw: bytes) -> tuple[Script | None, list[Failure]]:
             return None, [Failure("form", "schema_version が無い")]
         return None, [Failure("form", f"YAML として読めない{where}")]
     form = _Form()
-    script = form.script(data)
+    script = form.script(data, fill_sha=fill_sha)
     return script, form.failures
 
 
@@ -572,9 +593,22 @@ def card_sentences(card: Card, *, catalog: ComponentRegistry = INITIAL_CATALOG) 
     return tuple(dict.fromkeys(out))
 
 
-def _numbers(text: str) -> set[Decimal]:
-    """文の中の数（足の名前の数を除く。NFKC で全角も半角に揃える）。"""
-    plain = _TIMEFRAME_WORD.sub("", unicodedata.normalize("NFKC", text))
+def _timeframe_words(timeframes: Iterable[str]) -> re.Pattern[str] | None:
+    """カードの時間足の名前（「15 分足」など）に当たる正規表現（無ければ `None`）。"""
+    words = [
+        rf"(?<![0-9.]){number}\s*{unit}足"
+        for name in sorted(timeframes)
+        if name in _TIMEFRAME_UNITS
+        for number, unit in [_TIMEFRAME_UNITS[name]]
+    ]
+    return re.compile("|".join(words)) if words else None
+
+
+def _numbers(text: str, timeframes: re.Pattern[str] | None) -> set[Decimal]:
+    """文の中の数（カードの時間足の名前の数を除く。NFKC で全角も半角に揃える）。"""
+    plain = unicodedata.normalize("NFKC", text)
+    if timeframes is not None:
+        plain = timeframes.sub("", plain)
     return {Decimal(token).normalize() for token in _NUMBER.findall(plain)}
 
 
@@ -590,8 +624,9 @@ def card_numbers(card: Card, *, catalog: ComponentRegistry = INITIAL_CATALOG) ->
                 found |= strategy_values(spec.get("value"))
     for axis in card.axes:
         found |= strategy_values(list(axis.values))
+    words = _timeframe_words(_timeframes(card))
     for sentence in card_sentences(card, catalog=catalog):
-        found |= _numbers(sentence)
+        found |= _numbers(sentence, words)
     return frozenset(number.normalize() for number in found)
 
 
@@ -697,14 +732,21 @@ def _figure_texts(figure: Figure) -> list[tuple[str, str]]:
     return out
 
 
-def _check_numbers(script: Script, allowed: frozenset[Decimal]) -> list[Failure]:
+def _check_numbers(
+    script: Script, allowed: frozenset[Decimal], timeframes: set[str]
+) -> list[Failure]:
     out: list[Failure] = []
+    words = _timeframe_words(timeframes)
     for figure in script.figures:
         for where, text in _figure_texts(figure):
             odd = unreadable_digits(text)
             if odd:
                 out.append(Failure("numbers", f"{where}: 読めない数字 {''.join(odd)}"))
-            outside = sorted(_numbers(text) - allowed)
+            kanji = _KANJI_COUNT.findall(unicodedata.normalize("NFKC", text))
+            if kanji:
+                listed = ", ".join(kanji)
+                out.append(Failure("numbers", f"{where}: 漢数字 {listed}（算用数字で書く）"))
+            outside = sorted(_numbers(text, words) - allowed)
             if outside:
                 listed = ", ".join(format(number, "f") for number in outside)
                 out.append(Failure("numbers", f"{where}: カードに無い数 {listed}"))
@@ -803,7 +845,7 @@ def check(
         card = parse_card(card_raw)
     except CardFormatError as exc:
         return CheckResult((Failure("card", f"カードを読めない（{exc}）"),), None)
-    script, failures = _read_script(script_raw)
+    script, failures = _read_script(script_raw, fill_sha=fill_sha)
     if script is None:
         return CheckResult(tuple(failures), None)
     if fill_sha:
@@ -814,7 +856,7 @@ def check(
         *_check_presence(script, parts),
         *_check_coverage(script, card, parts),
         *_check_numbering(script),
-        *_check_numbers(script, card_numbers(card, catalog=catalog)),
+        *_check_numbers(script, card_numbers(card, catalog=catalog), _timeframes(card)),
         *_check_scale(script, _timeframes(card)),
     ]
     return CheckResult(tuple(found), script)
