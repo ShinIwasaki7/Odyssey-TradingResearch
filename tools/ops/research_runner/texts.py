@@ -26,6 +26,7 @@ __all__ = [
     "CLOCK_WAIT",
     "NOTICE_LABEL",
     "NOTICE_TITLE",
+    "MIRROR_TITLE",
     "STRAY_TITLE",
     "PR_KIND_NAMES",
     "PullText",
@@ -37,6 +38,8 @@ __all__ = [
     "exec_pull",
     "final_pull",
     "fix_pull",
+    "mirror_body",
+    "mirror_line",
     "notice_body",
     "notice_line",
     "stray_body",
@@ -61,6 +64,9 @@ NOTICE_TITLE: Final = "[runner] 知らせ: 迂回か確かめられなかった 
 #: 実行器の記録に無い目印の AWS の計算機の知らせ（D37 §5.6・仮置き 28。答えを求めない。ラベルは
 #: `NOTICE_LABEL`）。
 STRAY_TITLE: Final = "[runner] 知らせ: 実行器の記録に無い AWS の計算機"
+#: Mac の結果の写しの食い違いの知らせ（D40 §4.6、H9 (a)。答えを求めない。ラベルは
+#: `NOTICE_LABEL`）。
+MIRROR_TITLE: Final = "[runner] 知らせ: Mac の結果の写しを止めたカード"
 
 
 #: カードの実行の場所の表示（D40 §3.5、仮置き 6）。値はカードの場所の記録の `place`。
@@ -372,6 +378,27 @@ def notice_line(*, pr: int, commit: str, at: str, why: str) -> str:
 def stray_line(*, instance: str, state: str, job: str | None, at: str) -> str:
     """取り残しの知らせの 1 行（計算機の識別子・状態・仕事の識別子のタグ・見つけた時刻）。"""
     return f"- 計算機 {instance}・状態 {state}・仕事の識別子のタグ {job or '（無い）'}・{at}"
+
+
+def mirror_line(*, card: str, count: int, at: str) -> str:
+    """写しの食い違いの知らせの 1 行（カードの名前・食い違った物の数・時刻だけ。人間の確認 5 の
+    1。物の名前は実行器の状態の下の層 2 の控え `mirrored_results/<カード>.json` の `conflict`）。"""
+    return f"- カード {card}・食い違った物 {count} 個・{at}"
+
+
+def mirror_body(lines: Sequence[str]) -> str:
+    """写しの食い違いの知らせの issue の本文（答えを求めない。D40 §4.6、H9 (a)）。"""
+    return (
+        "Mac のカードの結果のファイル（版のディレクトリ）を研究の置き場（S3）に写す途中で、"
+        "実行器が自分で写していない別の中身の物が S3 にあったので、そのカードの写しだけを止めた"
+        "知らせ（設計書 D40 の第4.6節）。カードは進み、結果は手元に残る（手元が正本のまま。S3 を"
+        "正本に切り替えない）。試行と台帳の行を結ぶ記録（束縛の記録）の写しは止めていない。"
+        "実行器は S3 の物を書き換えも消しもしない。人間が S3 の物と手元を、名前と中身の指紋"
+        "（SHA-256。中身から計算する値で、同じ中身なら同じ値）で見比べ、S3 の物を消すか手元と"
+        "同じ中身にすれば、次の 1 歩で写しが続く。答えは要らない（実行器はこの issue の"
+        "コメントを読まない）。開いている間は同じ issue に追記し、閉じた後に新しく止めたら"
+        "新しい issue を作る。成績の数値・判定の値は書かない。\n\n" + "\n".join(lines) + "\n"
+    )
 
 
 def stray_body(lines: Sequence[str]) -> str:

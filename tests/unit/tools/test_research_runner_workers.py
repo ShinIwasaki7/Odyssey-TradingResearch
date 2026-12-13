@@ -1021,3 +1021,40 @@ def test_an_aws_card_bundle_from_the_assembled_runner_has_the_reports(
         report = bundle / "reports" / EXPERIMENT / "v1" / "report.md"
         assert report.read_text(encoding="utf-8") == "# report\n"
     assert not (runner.paths.repo / "runs" / "experiments").exists()
+
+
+@pytest.mark.parametrize("role", ["analyst_change", "analyst_report", "verifier", "ideator"])
+def test_a_mirrored_mac_card_bundle_from_the_work_copy_matches_the_local_bundle(
+    world: World, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, role: str
+) -> None:
+    """D40 §8.2 の PR 4 の行・§4.3: Mac の結果の写し（1 つの写しの仕組みの層 1・層 2）で S3 に写した
+    版のディレクトリを、正本を切り替えた後に作業用の写しから読む束は、手元から作る束と同じ中身。"""
+    from tests.fixtures.research_store import MemoryS3, memory_store
+    from tools.ops.research_runner.store import LocalStore, version_prefix
+    from tools.ops.research_runner.workcopy import MirrorCard, mirror_mac_results
+
+    search = world.repo / "runs" / "experiments" / EXPERIMENT / "v1" / "search"
+    (search / "ledger_execution.json").write_bytes(b"{}")
+    (world.repo / "runs" / "experiments" / EXPERIMENT / "v1" / "console.log").write_bytes(b"x")
+    client = MemoryS3(page_size=2)
+    card = MirrorCard(CARD_ID, (version_prefix(EXPERIMENT, 1),))
+    report = mirror_mac_results(
+        LocalStore(world.repo), memory_store(client), tmp_path / "mirror-state", lambda: [card]
+    )
+    assert report.binding_conflict is None
+    assert report.cards is not None and report.cards[0].conflict == ()
+    runner = _assembled(tmp_path, monkeypatch, client)
+    runner.places.fix(CARD_ID, "mac", "2026-12-12T00:00:00Z", mirror=True)
+    runner.places.switch_results(CARD_ID, "2026-12-12T01:00:00Z")
+    workers = runner.ports.workers
+    assert isinstance(workers, ClaudeWorkers)
+    view = DictView(_files())
+    workers.view = lambda: view
+    workers.procs = _Procs()
+    workers.clock = world.clock
+    workers.policy_path = lambda _view: POLICY
+    request = _request(role)
+    workers.launch(request)
+    _, mac_bundle = _launch(world, role)
+    assert _tree(workers.bundle_dir(request)) == _tree(mac_bundle)
+    assert not (runner.paths.repo / "runs" / "experiments").exists()

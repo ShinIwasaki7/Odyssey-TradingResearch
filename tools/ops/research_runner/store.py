@@ -613,15 +613,23 @@ class VersionStores:
       （`configs/runner/compute.yaml` と `runs/runner/state/cloud/`。D37 §5.7、仮置き 34・62）は
       実装 PR 6 で足す。それまではすべて手元（本 PR の仮置き）。
     - `workcopy_root`: 研究の置き場の作業用の写しの根（リポジトリの外。D37 仮置き 53）。
+    - `results_remote`: カードの識別子 → 版のディレクトリの正本を S3 に切り替えた Mac のカードか
+      （D40 §4.2 の正本の切り替え。実装 PR 4）。切り替えたカードも S3 を返す。研究の置き場が
+      無ければ（`remote` が `None`）切り替えたカードも手元（D40 §8.6 の 4 (b)）。
     """
 
     local: LocalStore
     remote: ObjectStore | None = None
     is_remote: Callable[[str], bool] = field(default=lambda card_id: False)
     workcopy_root: Path | None = None
+    results_remote: Callable[[str], bool] = field(default=lambda card_id: False)
 
     def for_card(self, card_id: str | None) -> ObjectStore:
-        if self.remote is not None and card_id is not None and self.is_remote(card_id):
+        if (
+            self.remote is not None
+            and card_id is not None
+            and (self.is_remote(card_id) or self.results_remote(card_id))
+        ):
             return self.remote
         return self.local
 

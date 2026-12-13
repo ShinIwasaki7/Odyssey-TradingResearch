@@ -38,7 +38,7 @@ import re
 import shutil
 import signal
 import stat
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -129,6 +129,7 @@ from tools.ops.research_runner.commands import unlisted_command
 from tools.ops.research_runner.compute import (
     PLACE_AUTO,
     PLACE_AWS,
+    PLACE_MAC,
     AwsSettings,
     PlaceStore,
     compute_from_view,
@@ -268,6 +269,7 @@ from tools.ops.research_runner.store import (
 from tools.ops.research_runner.texts import (
     CLOCK_END,
     CLOCK_WAIT,
+    MIRROR_TITLE,
     NOTICE_LABEL,
     NOTICE_TITLE,
     PR_KIND_NAMES,
@@ -281,6 +283,8 @@ from tools.ops.research_runner.texts import (
     exec_pull,
     final_pull,
     fix_pull,
+    mirror_body,
+    mirror_line,
     notice_body,
     notice_line,
     parse_answer,
@@ -298,9 +302,17 @@ from tools.ops.research_runner.texts import (
 from tools.ops.research_runner.workcopy import (
     EXPERIMENTS_PREFIX,
     BindingConflict,
+    MirrorCard,
+    MirrorReport,
     binding_tree,
+    compare_results,
+    deletable_dirs,
     fetch_version_dir,
-    mirror_bindings,
+    forget_results,
+    is_binding_record,
+    mirror_mac_results,
+    own_copies,
+    result_manifest,
     sync_tree,
 )
 
@@ -604,6 +616,9 @@ class Runner:
         stray = StrayLog(self.paths.cloud_dir).issue
         if stray is not None:
             found.add(stray)
+        mirror = self._mirror_notices()[0]
+        if mirror is not None:
+            found.add(mirror)
         return found
 
     def _close_orphan_issues(self, ctx: _Context) -> None:
@@ -2227,8 +2242,14 @@ class Runner:
     def _store_upkeep(self, ctx: _Context) -> None:
         """研究の置き場があるときの 1 歩ごとの手入れ（無ければ何もしない。いまと同じ）。
 
-        1. Mac のカードの束縛の記録の写しを S3 に置き続ける（仮置き 43）。S3 に自分が写していない
-           別の中身の物があれば何も書かずに全体の停止 `BINDING_MIRROR_CONFLICT`（D37 §5.3.6 の B）。
+        1. Mac の結果の写しの 1 つの仕組み（D40 §4.2.1、H15 (b)。`mirror_mac_results`）:
+           - 層 1: Mac のカードの束縛の記録の写しを S3 に置き続ける（仮置き 43。写しの項目・印に
+             依らない）。S3 に自分が写していない別の中身の物があれば何も書かずに全体の停止
+             `BINDING_MIRROR_CONFLICT`（D37 §5.3.6 の B）。
+           - 層 2: 写しの項目 `aws.mirror_mac_results` が真で、写しの対象の印のあるカードの版の
+             ディレクトリのほかの物を写す（D40 §4）。食い違いはそのカードの写しだけを止めて知らせる
+             （H9 (a)）。終わったカードは正本を S3 に切り替える（§4.2）。層 1 が全体を止めていても
+             続ける（D40 の仮置き 16）。
         2. 研究の画面・読み戻しの作業用の写しを新しくする（ETag が変わった物だけ。仮置き 53）。
            届かなければ写しは最後に取ってきたまま（画面は取ってきた時刻を出す）。
         """
@@ -2236,21 +2257,28 @@ class Runner:
         if remote is None:
             return
         try:
-            try:
-                written, removed = mirror_bindings(
-                    self.stores.local, remote, self.paths.cloud_dir / "mirrored_bindings.json"
-                )
-            except BindingConflict as exc:
+            report = mirror_mac_results(
+                self.stores.local,
+                remote,
+                self.paths.cloud_dir,
+                lambda: self._mirror_cards(ctx),
+            )
+            if report.binding_conflict is not None:
                 # S3 に自分が写していない別の中身の物がある: 何も書かずに全体を止める。食い違いが
                 # 無くなれば次の写しで自動で外れる（人間の決定 2026-12-07。D37 §5.3.6 の B）。
-                self._stop_global(ctx, "BINDING_MIRROR_CONFLICT", str(exc))
+                self._stop_global(ctx, "BINDING_MIRROR_CONFLICT", str(report.binding_conflict))
             else:
                 if ctx.state.find_reason("BINDING_MIRROR_CONFLICT") is not None:
                     self._release_global(ctx, "BINDING_MIRROR_CONFLICT")
+                written, removed = report.binding_written, report.binding_removed
                 if written or removed:
                     ctx.notes.append(
                         f"束縛の記録の写しを S3 に置いた（書いた {written}・消した {removed}）"
                     )
+            self._after_mirror(ctx, report, remote)
+            if report.unreachable is not None:
+                # 層 1 の結果（全体の停止の立て・外し・知らせの行）を当てた後で、届かない扱い。
+                raise report.unreachable
             sync_tree(remote, EXPERIMENTS_PREFIX, self._workcopy_root(), now=self.ports.clock.now)
             ctx.cloud_ok = True
             ctx.store_ok = True
@@ -2258,6 +2286,261 @@ class Runner:
             # 届かない: 写しは最後に取ってきたまま（画面は取ってきた時刻を出す）。次の 1 歩で
             # やり直す。6 時間を超えたときの止め方は外の仕事と一緒に実装 PR 6（D37 §5.3.5）。
             ctx.notes.append(f"研究の置き場に届かない（次の 1 歩でやり直す）: {exc}")
+
+    # --- Mac の結果の写しの層 2 と正本の切り替え（D40 §4、実装 PR 4） --------------------------
+    #
+    # 層 2 の状態（D40 §4.5）の持ち方: M0 = 写しの対象の印が無い（または項目が偽）、M1 = 印があり
+    # 層 2 の控え（`mirrored_results/<カード>.json`）に食い違いが無い、MX = 控えに食い違いがある、
+    # M2 = 場所の記録に「結果の置き場: S3」。項目を偽にした間は層 2 が動かず（状態はそのまま）、
+    # 真に戻した次の 1 歩から控えの続きで写す（MX は MX のまま。本 PR の仮置き）。
+
+    @property
+    def _mirror_notices_path(self) -> Path:
+        return self.paths.cloud_dir / "result_mirror_notices.json"
+
+    def _mirror_notices(self) -> tuple[int | None, set[str]]:
+        issue, noticed, _ = self._mirror_notices_full()
+        return issue, noticed
+
+    def _mirror_notices_full(self) -> tuple[int | None, set[str], set[str]]:
+        """知らせの控え（issue の番号・知らせ済みの MX のカード・再現を待つと知らせたカード）。"""
+        try:
+            data = json.loads(self._mirror_notices_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            data = {}
+        if not isinstance(data, dict):
+            data = {}
+        issue = data.get("issue")
+        noticed = data.get("noticed")
+        waits = data.get("reproduce_waits")
+        return (
+            issue if isinstance(issue, int) and not isinstance(issue, bool) else None,
+            {str(item) for item in noticed} if isinstance(noticed, list) else set(),
+            {str(item) for item in waits} if isinstance(waits, list) else set(),
+        )
+
+    def _mirror_cards(self, ctx: _Context) -> list[MirrorCard] | None:
+        """層 2 の入口: 写しの項目を `origin/main` の設定から読み、写すカードを返す（偽は `None`）。
+
+        設定を読めない 1 歩は、層 2 だけをその 1 歩「項目が偽」と同じに扱う（知らせの行。層 1 は
+        先に終わっている。D40 §4.2.1）。写すのは、写しの対象の印があり、まだ正本を切り替えて
+        いない（M2 でない）カードの全版（D40 §4.5）。写す候補のカードが 1 枚も無い 1 歩は、設定を
+        読まない（層 2 にすることが無い。設定が壊れた 1 歩の知らせの行も出さない）。
+        """
+        cards: list[MirrorCard] = []
+        broken: list[str] = []
+        for card in self._ordered(ctx):
+            if not _EXPERIMENT_NAME.fullmatch(card.experiment or "") or card.version < 1:
+                continue
+            try:
+                if not self.places.mirror_target(card.card_id):
+                    continue
+                if self.places.results_on_s3(card.card_id):
+                    continue
+            except ToolFailure as exc:
+                broken.append(f"{card.card_id}: 場所の記録を読めないので写さない: {exc}")
+                continue
+            prefixes = tuple(
+                version_prefix(card.experiment, version) for version in range(1, card.version + 1)
+            )
+            cards.append(MirrorCard(card.card_id, prefixes))
+        if not cards and not broken:
+            return None
+        try:
+            enabled = compute_from_view(self._view(ctx)).mirror_mac_results
+        except ToolFailure as exc:
+            ctx.notes.append(
+                "計算の場所の設定を読めないので、この 1 歩は Mac の結果の写し（束縛の記録の"
+                f"ほか）をしない（束縛の記録は写した）: {exc}"
+            )
+            return None
+        if not enabled:
+            return None
+        ctx.notes.extend(broken)
+        return cards
+
+    def _switch_ready(self, card: CardState) -> bool:
+        """正本を S3 に切り替えてよい段か（D40 §4.2、仮置き 9）。
+
+        終わりの段（C14）に入っていること。片づけの対象のカード（関門を通り、審査が「進めない」。
+        カードが C14 に入った後は変わらない条件だけで見る）は、全版の 2 種類の置き場の片づけ済みの
+        記録がそろうまで待つ。対象外のカード（それ以外の C14 のカードすべて）は片づけが起きない
+        ので待たない。`_finished_not_candidate` は一時的な条件も含むので使わない。
+        """
+        if card.phase != CardPhase.C14.name:
+            return False
+        if self._reproduce_pending(card):
+            return False
+        if card.checks.get("gate_passed") and card.review == "NOT_ADVANCE":
+            return all(place_done(card.checks, place) for place in places_of(card.version))
+        return True
+
+    @staticmethod
+    def _reproduce_pending(card: CardState) -> bool:
+        """再現の起動の予約があるか、再現が走っている（終わりを拾っていない）か（人間の決定
+        D4 a: そのカードは正本を S3 に切り替えずに待つ。再現は手元のパスの版のディレクトリを読む
+        ため）。"""
+        return "reproduce" in card.reservations or "reproduce" in card.procs
+
+    def _switch_results(
+        self, ctx: _Context, card: CardState, remote: ObjectStore
+    ) -> tuple[str, ...]:
+        """写しが手元とすべて一致すれば正本を S3 に切り替える（D40 §4.2）。食い違いの物を返す。
+
+        一致は、写す物すべて（束縛の記録を含む）の名前と SHA-256 で見る。自分が写したはずの物が
+        S3 に無ければ控えから外して次の 1 歩で書き直す。S3 の中身が自分が書いた中身（控えの
+        `objects` か書く途中の `pending`）のままで、手元が写した後に変わっただけなら、写しを止めず
+        次の 1 歩で書き直す・消す（D40 §8.2 の「実装の注意」(1)）。それ以外で中身が違う・S3 に
+        だけある物（束縛の記録のほか）は MX にする（H9 (a)、人間の決定 Q3 a）。束縛の記録が手元と
+        合わないとき（S3 にだけある・中身が違う・S3 に無い）も、切り替えず、そのカードの写し
+        （層 2）を止めて知らせる（人間の決定 D1 a）。束縛の記録そのものは層 1 が写し続け、層 1 の
+        全体の停止 `BINDING_MIRROR_CONFLICT` の条件は変えない。合うようになれば層 2 は続く。
+        """
+        prefixes = tuple(
+            version_prefix(card.experiment, version) for version in range(1, card.version + 1)
+        )
+        mismatch = compare_results(self.stores.local, remote, prefixes)
+        if mismatch.matched:
+            # 一覧を切り替えの記録より先に書く（書いた後に止まっても、次の 1 歩の切り替えで
+            # 書き直す。切り替えた後に一覧が無いままにならない）。
+            try:
+                self._write_deletable(ctx, card, prefixes)
+            except OSError as exc:
+                ctx.notes.append(
+                    f"{card.card_id}: 消してよいものの一覧を書けないので、まだ正本を切り替えない"
+                    f"（次の 1 歩でやり直す）: {type(exc).__name__}"
+                )
+                return ()
+            self.places.switch_results(card.card_id, format_time(ctx.now))
+            self.events.add(ctx.now, "results_switched", card=card.card_id)
+            ctx.notes.append(
+                f"{card.card_id}: 版のディレクトリの正本を研究の置き場（S3）に切り替えた"
+                "（手元の写しは消さない）"
+            )
+            return ()
+        manifest = result_manifest(self.paths.cloud_dir, card.card_id)
+        own = own_copies(manifest)
+        changed = [key for key in (*mismatch.differ, *mismatch.extra) if not is_binding_record(key)]
+        # 自分が書いた中身のまま: 手元の読み直しとの差だけ（自分の写しを食い違いと見ない）。
+        reread = [key for key in changed if mismatch.remote.get(key) in own.get(key, set())]
+        others = [key for key in changed if key not in reread]
+        absent = [key for key in mismatch.missing if not is_binding_record(key)]
+        if others:
+            forget_results(manifest, (*others, *absent), conflict=others)
+            return tuple(sorted(others))
+        if absent:
+            forget_results(manifest, absent)
+        bindings = sorted(
+            key
+            for key in (*mismatch.missing, *mismatch.differ, *mismatch.extra)
+            if is_binding_record(key)
+        )
+        if bindings:
+            # 人間の決定 D1 a: 束縛の記録だけが合わないときも、すぐそのカードの写しを止める。
+            forget_results(manifest, (), conflict=bindings)
+            return tuple(bindings)
+        ctx.notes.append(
+            f"{card.card_id}: 手元と研究の置き場が一致しないので、まだ正本を切り替えない（S3 に"
+            f"無い物 {len(absent)}・写した後に手元が変わった物 {len(reread)}。次の 1 歩で続ける）"
+        )
+        return ()
+
+    def _deletable_path(self, card_id: str) -> Path:
+        """切り替えたカードの「消してよいものの一覧」（`runs/runner/switched/<カード>.json`）。"""
+        return self.paths.runner_dir / "switched" / f"{card_id}.json"
+
+    def _write_deletable(self, ctx: _Context, card: CardState, prefixes: Sequence[str]) -> None:
+        """正本を S3 に切り替えるときの「消してよいものの一覧」を書く（D40 §4.4・仮置き 10。人間の
+        決定 2026-12-13 の Q1 (a)）。版のディレクトリごとの名前・大きさ・SHA-256（S3 と一致を
+        確かめた物）だけで、成績の値は書かない。消すのは人間（実行器は消さない）。切り替えのときに
+        書く（書いた後・切り替えの記録の前に止まったときは、次の 1 歩の切り替えでもう 1 回書く）。
+        切り替えた後は書き直さない（その後に手元が変わっても）。置き場と形は人間の確認待ち。"""
+        rows = deletable_dirs(self.stores.local, prefixes)
+        keep = [row for row in rows if int(row["final_attempts"])]
+        write_json(
+            self._deletable_path(card.card_id),
+            {
+                "card_id": card.card_id,
+                "switched_at": format_time(ctx.now),
+                "note": (
+                    "正本を研究の置き場（S3）に切り替えた Mac のカードの、手元の版のディレクトリの"
+                    "一覧（D40 §4.4）。matched_on_s3 の物は、切り替えの時点で S3 と名前と"
+                    "SHA-256 が一致した。消すのは人間で、実行器は消さない。消すときは版の"
+                    "ディレクトリごと（name の単位で）消す。束縛の記録（"
+                    "search/ledger_execution.json・search.<n>/ledger_execution.json）だけを"
+                    "消してはいけない（S3 の写しも消え、ただ 1 つの写しが失われる。D40 §4.3・"
+                    "§9.1）。一部のファイルだけを消さない。"
+                    "not_on_s3 の物（console.log など）は S3 に写さない決まりの物で、版の"
+                    "ディレクトリごと消すと失われる。keep_version_dirs の版は消さない: 最終検証の"
+                    "前の試みの記録（final/<実行>/attempts/）があり、これは S3 に写さない決まり"
+                    "（D40 §4.1「Mac に残す」）なので、消すと最終検証を何回試したかの記録が"
+                    "失われる（人間の決定 D3 a）。この一覧は切り替えの時点のもので、その後に手元が"
+                    "変わっても書き直さない"
+                ),
+                "version_dirs": [row for row in rows if row not in keep],
+                "keep_version_dirs": keep,
+            },
+        )
+
+    def _after_mirror(self, ctx: _Context, report: MirrorReport, remote: ObjectStore) -> None:
+        """層 2 の結果の後始末: 知らせの行、終わったカードの正本の切り替え、MX の知らせの issue。"""
+        if report.cards is None:
+            return
+        stopped: dict[str, tuple[str, ...]] = {}
+        reproduce_waits: set[str] = set()
+        for result in report.cards:
+            if result.conflict:
+                stopped[result.card_id] = result.conflict
+                continue
+            if result.written or result.removed:
+                ctx.notes.append(
+                    f"{result.card_id}: Mac の結果の写しを S3 に置いた（書いた {result.written}・"
+                    f"消した {result.removed}）"
+                )
+            card = ctx.cards.get(result.card_id)
+            if card is None:
+                continue
+            waiting = card.phase == CardPhase.C14.name and self._reproduce_pending(card)
+            if waiting:
+                reproduce_waits.add(card.card_id)
+            elif self._switch_ready(card):
+                conflict = self._switch_results(ctx, card, remote)
+                if conflict:
+                    stopped[result.card_id] = conflict
+        issue, noticed, waits = self._mirror_notices_full()
+        for card_id in sorted(reproduce_waits - waits):
+            ctx.notes.append(
+                f"{card_id}: 再現の計算の予約か走っている再現があるので、終わるまで版の"
+                "ディレクトリの正本を S3 に切り替えない（写しは続ける。人間の決定 D4 a）"
+            )
+        seen = {result.card_id for result in report.cards}
+        new = {card_id: keys for card_id, keys in stopped.items() if card_id not in noticed}
+        for card_id in sorted(stopped):
+            ctx.notes.append(
+                f"{card_id}: S3 の物が手元と合わない（自分が写していない別の中身の物か、束縛の"
+                "記録の違い）ので、このカードの写しを止めている（束縛の記録の写しは続ける。"
+                "カードは進む）"
+            )
+        remaining = (noticed - seen) | set(stopped)
+        if new:
+            lines = [
+                mirror_line(card=card_id, count=len(keys), at=format_time(ctx.now))
+                for card_id, keys in sorted(new.items())
+            ]
+            if issue is not None and issue in self.ports.github.open_issues(MIRROR_TITLE):
+                self.ports.github.comment(issue, "\n".join(lines))
+            else:
+                issue = self._create_issue(
+                    title=MIRROR_TITLE, body=mirror_body(lines), label=NOTICE_LABEL
+                )
+            for card_id, keys in sorted(new.items()):
+                self.events.add(ctx.now, "results_mirror_stopped", card=card_id, objects=len(keys))
+        still = (waits - seen) | reproduce_waits
+        if new or remaining != noticed or still != waits:
+            write_json(
+                self._mirror_notices_path,
+                {"issue": issue, "noticed": sorted(remaining), "reproduce_waits": sorted(still)},
+            )
 
     def _wait_locked(self, ctx: _Context, card: CardState) -> None:
         """ロックの拒否の run を退避し、待ってから走らせ直す（仮置き 36）。"""
@@ -5816,7 +6099,56 @@ class Runner:
             if ids is None:
                 return None
             protected |= set(ids)
+        # 正本を S3 に切り替えた Mac のカードの版は、研究の置き場の探索の記録からも読む（人間が
+        # 手元の写しを消しても守りが外れない。D40 §4.4、仮置き 17）。読めなければ消さない。
+        switched, unknown = self._switched_keys(ctx)
+        if unknown - released:
+            return None  # 場所の記録を読めない版がある: 切り替えたかを確かめられないので消さない
+        switched -= released
+        if switched:
+            shared = self._switched_ids(ctx, switched)
+            if shared is None:
+                return None
+            for key in sorted(switched):
+                ids = shared.get(key, ())
+                if ids is None:
+                    return None
+                protected |= set(ids)
         return protected
+
+    def _switched_keys(self, ctx: _Context) -> tuple[set[tuple[str, int]], set[tuple[str, int]]]:
+        """正本を S3 に切り替えた Mac のカード（D40 §4.2 の M2）の全版（実験・版）と、場所の記録を
+        読めないカードの全版（切り替えたかを確かめられない）。読めない記録で失敗しない（片づけと
+        ディスク不足の止まりの一覧を、この読みのために失敗させない）。"""
+        found: set[tuple[str, int]] = set()
+        unknown: set[tuple[str, int]] = set()
+        for card in ctx.cards.values():
+            if not _EXPERIMENT_NAME.fullmatch(card.experiment or ""):
+                continue
+            versions = {(card.experiment, version) for version in range(1, card.version + 1)}
+            try:
+                if self.places.results_on_s3(card.card_id):
+                    found |= versions
+            except ToolFailure:
+                unknown |= versions
+        return found, unknown
+
+    def _switched_ids(
+        self, ctx: _Context, keys: Iterable[tuple[str, int]]
+    ) -> dict[tuple[str, int], tuple[str, ...] | None] | None:
+        """切り替えたカードの版の、研究の置き場の探索の記録にある run の識別子（読めない版は
+        `None`）。S3 に届かない・研究の置き場の口が無ければ `None`（共有を確かめられない）。
+        S3 の読み方は AWS のカードの片づけと同じ `_s3_run_index`（1 歩の中で 1 回だけ作る）。"""
+        try:
+            index = self._s3_run_index(ctx)
+        except ToolFailure as exc:
+            ctx.notes.append(
+                f"正本を S3 に切り替えたカードの探索の記録を研究の置き場から読めない: {exc}"
+            )
+            return None
+        if index is None:
+            return None
+        return {key: index.get(key, ()) for key in keys}
 
     def _clear_place(
         self,
@@ -6064,7 +6396,15 @@ class Runner:
             return None
         dirs = index_dirs(cache)
         for card in ctx.cards.values():
-            if self._aws(card) and _EXPERIMENT_NAME.fullmatch(card.experiment or ""):
+            # AWS のカードと、正本を S3 に切り替えた Mac のカード（D40 §4.4）の版は、S3 に探索の
+            # 記録が無くても「使う run が無い」と読む（いまの AWS のカードと同じ）。
+            # 場所の記録を読めないカードは足さない（足すのは「探索の記録が無ければ使う run が無い」
+            # の空の行だけで、S3 にある探索の記録は上の `index_dirs` が読むので守りは減らない）。
+            try:
+                on_s3 = self._aws(card) or self.places.results_on_s3(card.card_id)
+            except ToolFailure:
+                continue
+            if on_s3 and _EXPERIMENT_NAME.fullmatch(card.experiment or ""):
                 for version in range(1, card.version + 1):
                     dirs.setdefault(
                         (card.experiment, version),
@@ -6251,7 +6591,29 @@ class Runner:
         （消してはいけない区分。名前と大きさだけ）。消すのは人間（決定 5）。
         """
         runs = self.paths.repo / "runs"
-        index = self._run_index(ctx) or {}
+        index = dict(self._run_index(ctx) or {})
+        # 正本を S3 に切り替えた Mac のカードの版は、研究の置き場の探索の記録も合わせて読む（D40
+        # §4.4、仮置き 17）。S3 を読めない 1 歩も一覧は出し、その版は「共有を確かめられない（S3 に
+        # 届かない）」として `unreadable_records` と issue の 1 行に出す（D40 §4.4 の v0.10 の
+        # 決まり）。
+        # 場所の記録を読めないカードの版も、切り替えたかを確かめられないので同じ形で出す（この
+        # 一覧はディスク不足の止まり（`DISK_LOW`）を立てる呼び出しの中なので、失敗させない）。
+        s3_unknown: list[str] = []
+        switched, unknown = self._switched_keys(ctx)
+        record_unknown = sorted(version_prefix(*key) for key in unknown)
+        if switched:
+            shared = self._switched_ids(ctx, switched)
+            for key in sorted(switched):
+                local_ids = index.get(key, ())
+                if shared is None:
+                    s3_unknown.append(version_prefix(*key))
+                    continue
+                remote_ids = shared.get(key, ())
+                if local_ids is None:
+                    continue  # 手元の探索の記録が読めない: いまどおり「読めない版」（§8.6 の 3）
+                index[key] = (
+                    None if remote_ids is None else tuple(dict.fromkeys((*local_ids, *remote_ids)))
+                )
         entries: list[dict[str, Any]] = []
         assigned: set[str] = set()
         inside: dict[str, int] = {}
@@ -6359,9 +6721,20 @@ class Runner:
                     )
         referenced = {item for ids in index.values() if ids for item in ids}
         unreadable = sorted(
-            relative(path)
-            for key, path in ctx.version_dirs.items()
-            if index.get(key, ()) is None and path.is_relative_to(self.paths.repo)
+            {
+                relative(path)
+                for key, path in ctx.version_dirs.items()
+                if index.get(key, ()) is None and path.is_relative_to(self.paths.repo)
+            }
+            | set(s3_unknown)
+            | set(record_unknown)
+        )
+        unreferenced = (
+            "共有を確かめられない（S3 に届かない）"
+            if s3_unknown
+            else "共有を確かめられない（場所の記録を読めない）"
+            if record_unknown
+            else "どの実験の版の探索の記録にも無い"
         )
         try:
             children = sorted(runs.iterdir()) if runs.is_dir() else []
@@ -6379,7 +6752,7 @@ class Runner:
                         "bytes": tree_size(child),
                         "state": "実行器のカードでない実験の版の探索の記録にある"
                         if child.name in referenced
-                        else "どの実験の版の探索の記録にも無い",
+                        else unreferenced,
                         "paths": [f"runs/{child.name}"],
                     }
                 )
@@ -6434,6 +6807,18 @@ class Runner:
             lines.append(
                 f"- 探索の記録を読めない版のディレクトリが {len(unreadable)} 個ある"
                 "（(ii) の見分けは確かでない。全件のファイルの `unreadable_records`）"
+            )
+        if s3_unknown:
+            lines.append(
+                f"- 正本を S3 に切り替えたカードの版 {len(s3_unknown)} 個の探索の記録を研究の置き場"
+                "から読めない（S3 に届かない）。(ii) の run の詳細は共有を確かめられない"
+                "（全件のファイルの `unreadable_records`）"
+            )
+        if record_unknown:
+            lines.append(
+                f"- 場所の記録（runs/runner/state/cloud/places/）を読めないカードの版 "
+                f"{len(record_unknown)} 個は、正本を S3 に切り替えたかを確かめられない。(ii) の "
+                "run の詳細は共有を確かめられない（全件のファイルの `unreadable_records`）"
             )
         lines.append("大きい順の上位 10 件:")
         lines += [
@@ -6520,8 +6905,16 @@ class Runner:
             # 監査の記録（D40 §3.1.4、仮置き 4）: 決まりの名前・理由・入力の値。
             details = {"rule": decided.rule, "reason": decided.reason, "inputs": asdict(inputs)}
         # 場所の固定をカードの状態より先に書く（書いた後に止まっても、記録の無いカードは Mac の
-        # 扱いにならず、取り出し直したときに同じ記録が残る）。
-        self.places.fix(chosen.card_id, place, format_time(ctx.now), details)
+        # 扱いにならず、取り出し直したときに同じ記録が残る）。写しの項目が真の間に Mac に固定する
+        # カード（`place: mac` でも `place: auto` の振り分けでも）には、同じ書き込みで「写しの対象」
+        # の印を書く（D40 §4.5。`place` の設定の値に依らない。D40 の実装 PR 4）。
+        self.places.fix(
+            chosen.card_id,
+            place,
+            format_time(ctx.now),
+            details,
+            mirror=place == PLACE_MAC and settings.mirror_mac_results,
+        )
         card = CardState(
             card_id=chosen.card_id,
             mouth=chosen.mouth,
