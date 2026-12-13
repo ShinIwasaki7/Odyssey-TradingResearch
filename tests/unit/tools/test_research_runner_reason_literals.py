@@ -90,6 +90,15 @@ NON_REASON_LITERALS = frozenset(
         "RUN_IDS_UNREADABLE",
         # 定数の名前の文字列。
         "VARIANT_MODES",
+        # 図の作成の記録の結果の識別子（D41 の仮置き 27。止まり理由ではない。図の作成の失敗は
+        # 止まる理由にしない（仮置き 26））。
+        "FIGURE_DONE",
+        "FIGURE_CHECK_FAILED",
+        "FIGURE_QUESTION",
+        "FIGURE_WORKER_FAILED",
+        "FIGURE_WORKER_LOST",
+        "FIGURE_BOUNDARY_BROKEN",
+        "FIGURE_LAUNCH_FAILED",
     }
 )
 

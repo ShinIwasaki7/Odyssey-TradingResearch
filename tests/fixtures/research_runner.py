@@ -734,6 +734,14 @@ class FakeWorkers:
             # 台本の無い発想役は「定義が無い」（起動の印を残さない）。作業役は同時に 1 つまで
             # （D25 §4.4）なので、走り続ける発想役がカードの作業役を待たせないようにする。
             raise WorkerUnavailable("試験: 発想役の台本が無い")
+        if (
+            request.role == "figure_writer"
+            and not self.script.get("figure_writer")
+            and "figure_writer" not in self.hold
+        ):
+            # 台本の無い図の書き手も「定義が無い」（D41 §4.8。起動の印を残さず、図の作成の
+            # 失敗として数えられる）。走り続ける図の書き手がほかの作業役を待たせないようにする。
+            raise WorkerUnavailable("試験: 図の書き手の台本が無い")
         self.launched.append(request)
 
     def poll(self, request: WorkerRequest) -> WorkerPoll:

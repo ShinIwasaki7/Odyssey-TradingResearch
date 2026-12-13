@@ -45,6 +45,17 @@
 
 分析メモ・比較表・報告の文は、`runs/experiments/<実験>/v<版>/analysis/` に写す（D25 §2.3。版管理の
 外）。実行器は中身を読まない（形と数字の有無だけ）。成績の数値を状態・issue・PR 本文に写さない。
+
+**図の書き手**（D41 §4.5・§4.5.1。役 `figure_writer`、定義 `figure-writer`）: 束は
+`bundle.plan_figure_bundle`。道具は上の 4 つに Bash を足し、確認なしで許す規則に束の中の検査の
+起動口 `Bash(./bin/check)` の 1 つだけを足す（D41-6。ほかのコマンド・引数つき・つないだコマンドは
+人の確認なしの動きなので拒まれる）。出力は `out/figure.yaml`（台本）か `out/question.md`（問い）。
+受け取りは、束の境目の確かめ（いまのまま）→ 束の `card.yaml` から計算した `card_sha256` を入れて
+（書き手の値は捨てる）機械の検査（`tools.cards.figure_script.check(..., fill_sha=True)`）→ 通れば
+`card_sha256` を入れた台本を返す。検査に落ちた・問いを返したときは `REJECTED`（落ちた項目は
+`FigureOutput.failures`）。検査が想定外の誤りを不合格の 1 件にまとめたときは、誤りの詳細
+（traceback）を作業役の状態の置き場の `check_error.txt` にだけ残す（人に見せる文に入れない）。
+台本と図の作成の記録を置くのは実行器（`runner.Runner`・`figure_store`）。
 """
 
 from __future__ import annotations
@@ -69,14 +80,20 @@ from tools.ops.hypothesis_cards.repo import RepoView, ToolFailure
 from tools.ops.research_runner.bundle import (
     AGENT_OF_ROLE,
     ANALYSIS_DIR,
+    FIGURE_CARD,
+    FIGURE_CHECK,
+    FIGURE_PREVIOUS,
+    FIGURE_ROLE,
     MANIFEST,
     OUT_DIR,
     REPORT_TEXT,
+    BundlePlan,
     BundleScope,
     bundle_listing,
     check_plan,
     listing_problem,
     plan_bundle,
+    plan_figure_bundle,
     write_bundle,
 )
 from tools.ops.research_runner.commands import unlisted_command
@@ -85,6 +102,7 @@ from tools.ops.research_runner.ports import (
     ChangeOutput,
     Clock,
     CommandNotAllowed,
+    FigureOutput,
     IdeatorOutput,
     Processes,
     ReportOutput,
@@ -107,11 +125,17 @@ from tools.ops.runner_ci.model import sha256_hex as _sha
 __all__ = [
     "ALLOWED_TOOLS",
     "AVAILABLE_TOOLS",
+    "CHECK_ERROR_FILE",
+    "FIGURE_ALLOWED_TOOLS",
+    "FIGURE_OUTPUT",
+    "FIGURE_QUESTION",
+    "FIGURE_TOOLS",
     "ClaudeWorkers",
     "LIMITS_PATH",
     "MAX_FILE_BYTES",
     "MAX_OUT_BYTES",
     "MAX_TURNS_SUBTYPE",
+    "OPTIONAL_OUTPUTS",
     "REQUIRED_OUTPUTS",
     "VERDICT_CHECKS",
     "WORKER_ENV",
@@ -127,12 +151,28 @@ AVAILABLE_TOOLS: Final = "Read,Glob,Grep,Write"
 #: 確認なしで許す道具の規則（束の中の読み取りと `out/` への書き込みだけ。#200 の仮置き 8）。
 #: Read の規則は Glob・Grep にも当たり、Edit の規則は Write にも当たる（Claude Code の権限の規則）。
 ALLOWED_TOOLS: Final = ("Read(./**)", f"Edit(./{OUT_DIR}/**)")
-#: 役ごとの `out/` の決まったファイル（D25 §5.1 の表。発想役は `cards/` の下の 0〜3 枚）。
+#: 図の書き手に見せる道具（D41-6: 上の 4 つと、検査の起動口だけを許した Bash）。
+FIGURE_TOOLS: Final = f"{AVAILABLE_TOOLS},Bash"
+#: 図の書き手に確認なしで許す規則（上の 2 つと、束の中の検査の起動口を引数なしで走らせる 1 つ。
+#: D41 §4.5.1 の 2）。
+FIGURE_ALLOWED_TOOLS: Final = (*ALLOWED_TOOLS, f"Bash(./{FIGURE_CHECK})")
+#: 図の書き手の出力（台本・問い。D41 §4.2・§4.5）。
+FIGURE_OUTPUT: Final = "figure.yaml"
+FIGURE_QUESTION: Final = "question.md"
+#: 検査が想定外の誤りを不合格の 1 件にまとめたときの誤りの詳細（作業役の状態の置き場。束の外）。
+CHECK_ERROR_FILE: Final = "check_error.txt"
+#: 役ごとの `out/` の決まったファイル（D25 §5.1 の表。発想役は `cards/` の下の 0〜3 枚。図の書き手は
+#: 台本か問いのどちらか（`OPTIONAL_OUTPUTS`）で、`_output` が確かめる）。
 REQUIRED_OUTPUTS: Final[Mapping[str, tuple[str, ...]]] = {
     "ideator": (),
     "analyst_change": ("analysis_memo.md", "change.yaml"),
     "analyst_report": ("comparison.md", REPORT_TEXT),
     "verifier": ("verdict.yaml",),
+    FIGURE_ROLE: (),
+}
+#: 役ごとの、あれば受け取る `out/` のファイル（無くても検査の段では落とさない）。
+OPTIONAL_OUTPUTS: Final[Mapping[str, tuple[str, ...]]] = {
+    FIGURE_ROLE: (FIGURE_OUTPUT, FIGURE_QUESTION),
 }
 #: 大きさの上限（本 PR の仮置き G3）: 1 つのファイル・`out/` の合計・ファイルの数。
 MAX_FILE_BYTES: Final = 1024 * 1024
@@ -221,12 +261,19 @@ def ended_by_max_turns(envelope: object) -> bool:
 
 
 def worker_command(
-    program: str, agent: str, prompt: str, *, max_turns: int = DEFAULT_MAX_TURNS
+    program: str,
+    agent: str,
+    prompt: str,
+    *,
+    max_turns: int = DEFAULT_MAX_TURNS,
+    tools: str = AVAILABLE_TOOLS,
+    allowed: tuple[str, ...] = ALLOWED_TOOLS,
 ) -> list[str]:
     """作業役の起動のコマンド（D25 §5.1 の形。`tools/ops/claude_review.py` の前例）。
 
     `--max-turns` は公式の文書（cli-reference）の「Limit the number of agentic turns (print mode
     only)」。`claude --help` の一覧には出ないが、実行ファイルに `--max-turns <turns>` がある。
+    `tools`・`allowed` を変えるのは図の書き手だけ（`FIGURE_TOOLS`・`FIGURE_ALLOWED_TOOLS`。D41-6）。
     """
     return [
         program,
@@ -245,9 +292,9 @@ def worker_command(
         "project",
         "--strict-mcp-config",
         "--tools",
-        AVAILABLE_TOOLS,
+        tools,
         "--allowedTools",
-        ",".join(ALLOWED_TOOLS),
+        ",".join(allowed),
         "--max-turns",
         str(int(max_turns)),
     ]
@@ -265,6 +312,19 @@ def worker_prompt(request: WorkerRequest, *, now: str) -> str:
         )
     card = request.card_id or ""
     version = request.version or 0
+    if request.role == FIGURE_ROLE:
+        text = (
+            f"図の書き手として、束の {FIGURE_CARD} のカード {card} の規則の模式図の台本を "
+            f"out/{FIGURE_OUTPUT} に 1 つ書く（書き方は rules/figure_script_guide.md）。"
+            f"書いたら ./{FIGURE_CHECK} で検査し、落ちた項目を直してから終える（card_sha256 は"
+            "書かない）。"
+        )
+        if extra.get("previous"):
+            text += f"これは 2 回目の試み。1 回目の失敗の中身は {FIGURE_PREVIOUS} にある。"
+        return text + (
+            f"規則の読み方が割れるときは台本を書かずに out/{FIGURE_QUESTION} に問いを書く。"
+            "終わったら最後のメッセージを DONE か QUESTION の 1 語にする。"
+        )
     if request.role == "analyst_change":
         text = (
             f"段: analyst_change（段 5）。カード: {card}。結果を読んだ版: {version}。"
@@ -340,10 +400,15 @@ def inspect_out(bundle: Path, role: str) -> Inspection:
     if total > MAX_OUT_BYTES or len(found) > MAX_OUT_FILES:
         return Inspection({}, problem="out/ の合計が上限を超える")
     wanted = set(REQUIRED_OUTPUTS[role])
+    optional = set(OPTIONAL_OUTPUTS.get(role, ()))
     kept: dict[str, bytes] = {}
     discarded: list[str] = []
     for relative, full in sorted(found.items()):
-        if relative in wanted or (role == "ideator" and _CARD_FILE.fullmatch(relative)):
+        if (
+            relative in wanted
+            or relative in optional
+            or (role == "ideator" and _CARD_FILE.fullmatch(relative))
+        ):
             kept[relative] = full.read_bytes()
         else:
             discarded.append(relative)
@@ -379,6 +444,28 @@ def with_memo_sha256(raw_change: bytes, memo: bytes) -> bytes | None:
     data["memo_sha256"] = _sha(memo)
     try:
         return dump_document(data)
+    except ToolFailure:
+        return None
+
+
+#: 台本の最上位の項目の並び（書き直した台本で `card_sha256` を `card` の次に置く）。
+_SCRIPT_ORDER: Final = ("schema_version", "card", "card_sha256", "figures")
+
+
+def with_card_sha256(raw_script: bytes, sha: str) -> bytes | None:
+    """台本に、実行器がカードから計算した `card_sha256` を入れる（D41 §4.2・§4.5）。
+
+    図の書き手が書いた `card_sha256` は捨てる（分析メモの `memo_sha256` と同じ扱い）。読めない・
+    mapping でない・書き直せないなら `None`。
+    """
+    data = _yaml(raw_script, FIGURE_OUTPUT)
+    if data is None:
+        return None
+    data["card_sha256"] = sha
+    ordered: dict[str, Any] = {key: data[key] for key in _SCRIPT_ORDER if key in data}
+    ordered.update({key: value for key, value in data.items() if key not in ordered})
+    try:
+        return dump_document(ordered)
     except ToolFailure:
         return None
 
@@ -531,6 +618,11 @@ class ClaudeWorkers:
     def _scope(self, view: RepoView, request: WorkerRequest) -> BundleScope:
         if request.role == "ideator":
             return BundleScope(role="ideator")
+        if request.role == FIGURE_ROLE:
+            # 図の書き手は版を持たない（カード 1 枚の台本。D41 §4.2）。
+            if request.card_id is None:
+                raise WorkerUnavailable("図の書き手にカードが無い")
+            return BundleScope(role=FIGURE_ROLE, card_id=request.card_id)
         card_id = request.card_id
         if card_id is None or request.version is None or request.version < 1:
             raise WorkerUnavailable(f"作業役 {request.role} にカードと版が無い")
@@ -552,6 +644,15 @@ class ClaudeWorkers:
             versions=tuple(range(1, request.version + 1)),
         )
 
+    def _plan(self, view: RepoView, request: WorkerRequest, scope: BundleScope) -> BundlePlan:
+        """役ごとの読む束の計画（図の書き手は `plan_figure_bundle`。D41 仮置き 22）。"""
+        if request.role == FIGURE_ROLE:
+            previous = dict(request.extra).get("previous") or None
+            return plan_figure_bundle(scope, view=view, previous=previous)
+        policy = self.policy_path(view)
+        roots = self._bundle_runs(request, scope.experiment)
+        return plan_bundle(scope, view=view, runs=roots[0], policy_path=policy, more_runs=roots[1:])
+
     def launch(self, request: WorkerRequest) -> None:
         agent = AGENT_OF_ROLE.get(request.role)
         if agent is None:
@@ -562,11 +663,7 @@ class ClaudeWorkers:
             if definition is None:
                 raise WorkerUnavailable(f"定義 .claude/agents/{agent}.md が origin/main に無い")
             scope = self._scope(view, request)
-            policy = self.policy_path(view)
-            roots = self._bundle_runs(request, scope.experiment)
-            plan = plan_bundle(
-                scope, view=view, runs=roots[0], policy_path=policy, more_runs=roots[1:]
-            )
+            plan = self._plan(view, request, scope)
         except (ToolFailure, ValueError) as exc:
             raise WorkerUnavailable(f"束を作れない: {exc}") from exc
         check_plan(plan)  # 一覧の外が要れば、写す前に `BundleOutOfScope`
@@ -575,8 +672,14 @@ class ClaudeWorkers:
         except ToolFailure as exc:
             raise WorkerUnavailable(f"作業役の上限を読めない: {exc}") from exc
         now = format_time(self.clock.now())
+        figure = request.role == FIGURE_ROLE
         command = worker_command(
-            self.program, agent, worker_prompt(request, now=now), max_turns=limits.max_turns
+            self.program,
+            agent,
+            worker_prompt(request, now=now),
+            max_turns=limits.max_turns,
+            tools=FIGURE_TOOLS if figure else AVAILABLE_TOOLS,
+            allowed=FIGURE_ALLOWED_TOOLS if figure else ALLOWED_TOOLS,
         )
         unlisted = unlisted_command(command, self.odyssey)
         if unlisted is not None:
@@ -782,11 +885,61 @@ class ClaudeWorkers:
             placed[name] = target.relative_to(self.repo).as_posix()
         return placed
 
+    def _figure_output(self, request: WorkerRequest, files: Mapping[str, bytes]) -> WorkerPoll:
+        """図の書き手の出力の受け取り（D41 §4.5 の実行器の受け取り・§4.4 の (2)）。
+
+        カードは束の `card.yaml`（束の外の控えと同じことを `poll` が確かめた後）。検査は
+        `fill_sha=True` で、書き手の `card_sha256` を捨ててカードから計算した値を入れてから当てる。
+        """
+        from tools.cards.figure_script import card_sha256, check
+
+        try:
+            card_raw = (self.bundle_dir(request) / FIGURE_CARD).read_bytes()
+        except OSError:
+            return WorkerPoll(WorkerStatus.FAILED, reason="束のカードを読めない")
+        sha = card_sha256(card_raw)
+        if FIGURE_QUESTION in files:
+            # 規則の読み方が割れて問いを返した（台本も書いていても使わない）: 失敗として数える。
+            return WorkerPoll(
+                WorkerStatus.REJECTED, FigureOutput(sha, question=True), reason="問いを返した"
+            )
+        script_raw = files.get(FIGURE_OUTPUT)
+        if script_raw is None:
+            return WorkerPoll(
+                WorkerStatus.FAILED, reason=f"決まったファイルが無い: {FIGURE_OUTPUT}"
+            )
+        result = check(script_raw, card_raw, fill_sha=True)
+        if result.error is not None:
+            self._keep_check_error(request, result.error)
+        stored = None
+        if result.ok:
+            stored = with_card_sha256(script_raw, sha)
+            # 書き直した台本を、読み戻しと同じ比べ方（`fill_sha=False`）で確かめ直す。
+            if stored is None or not check(stored, card_raw, fill_sha=False).ok:
+                return WorkerPoll(WorkerStatus.FAILED, reason="台本に card_sha256 を入れられない")
+        if stored is None:
+            failures = tuple((failure.item, str(failure)) for failure in result.failures)
+            return WorkerPoll(
+                WorkerStatus.REJECTED,
+                FigureOutput(sha, failures=failures),
+                reason="検査に落ちた",
+            )
+        return WorkerPoll(WorkerStatus.DONE, FigureOutput(sha, script=stored))
+
+    def _keep_check_error(self, request: WorkerRequest, error: str) -> None:
+        """検査の想定外の誤りの詳細を、作業役の状態の置き場（束の外）にだけ残す。"""
+        try:
+            (self.state_dir(request) / CHECK_ERROR_FILE).write_text(error, encoding="utf-8")
+        except OSError:
+            return
+
     def _output(
         self, request: WorkerRequest, meta: Mapping[str, Any], inspection: Inspection
     ) -> WorkerPoll:
         files = inspection.files
         card_id = request.card_id or ""
+        if request.role == FIGURE_ROLE:
+            return self._figure_output(request, files)
         experiment = str(meta.get("experiment") or "")
         version = int(request.version or 0)
         output: WorkerOutput

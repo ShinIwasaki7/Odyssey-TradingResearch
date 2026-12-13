@@ -37,6 +37,7 @@ from __future__ import annotations
 import hashlib
 import math
 import re
+import traceback
 import unicodedata
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
@@ -291,10 +292,16 @@ class Script:
 
 @dataclass(frozen=True, slots=True)
 class CheckResult:
-    """検査の結果。`script` は形が読めたときの台本（`fill_sha` なら SHA-256 を入れた後のもの）。"""
+    """検査の結果。`script` は形が読めたときの台本（`fill_sha` なら SHA-256 を入れた後のもの）。
+
+    `error` は、想定外の誤りを不合格の 1 件にまとめたとき（「台本を検査できない（TypeError）」
+    など）の誤りの詳細（traceback の文）。実行器の記録にだけ残し、人に見せる文（読み戻し・
+    進行状況の画面・図の書き手への 2 回目の材料）には使わない（D41 実装 PR 3 の仮置き）。
+    """
 
     failures: tuple[Failure, ...]
     script: Script | None
+    error: str | None = None
 
     @property
     def ok(self) -> bool:
@@ -934,11 +941,15 @@ def check(
     except CardFormatError as exc:
         return CheckResult((Failure("card", f"カードを読めない（{exc}）"),), None)
     except Exception as exc:  # noqa: BLE001 - 想定外の誤りも検査の結果として返す
-        return CheckResult((Failure("card", f"カードを読めない（{type(exc).__name__}）"),), None)
+        return CheckResult(
+            (Failure("card", f"カードを読めない（{type(exc).__name__}）"),), None, _trace(exc)
+        )
     try:
         script, failures = _read_script(script_raw, fill_sha=fill_sha)
     except Exception as exc:  # noqa: BLE001 - YAML の値の組み立ての誤り（日付など）を含む
-        return CheckResult((Failure("form", f"台本を読めない（{type(exc).__name__}）"),), None)
+        return CheckResult(
+            (Failure("form", f"台本を読めない（{type(exc).__name__}）"),), None, _trace(exc)
+        )
     if script is None:
         return CheckResult(tuple(failures), None)
     if fill_sha:
@@ -954,5 +965,12 @@ def check(
             *_check_scale(script, _timeframes(card)),
         ]
     except Exception as exc:  # noqa: BLE001 - 検査の途中の想定外の誤りは不合格（例外で止めない）
-        return CheckResult((Failure("form", f"台本を検査できない（{type(exc).__name__}）"),), None)
+        return CheckResult(
+            (Failure("form", f"台本を検査できない（{type(exc).__name__}）"),), None, _trace(exc)
+        )
     return CheckResult(tuple(found), script)
+
+
+def _trace(exc: BaseException) -> str:
+    """想定外の誤りの詳細（traceback の文。`CheckResult.error`。実行器の記録にだけ残す）。"""
+    return "".join(traceback.format_exception(exc))

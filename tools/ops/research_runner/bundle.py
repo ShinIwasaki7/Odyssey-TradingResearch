@@ -23,6 +23,14 @@
 中身を読むのは、README の研究期間の節の切り出し（見出しだけで判定。D25 の仮置き 34）と、設計書の
 第3.1節・第3.9節の切り出しだけである。成績の数値の入ったファイル（レポート・分析メモ・台帳）は
 バイト列のまま写し、実行器は中身を読まない。
+
+**図の書き手の束**（D41 §4.5・§4.5.1、仮置き 22。`plan_figure_bundle`）は、ほかの役と形が違う。
+写すのは決まった名前のファイルだけ（`FIGURE_FILES`）: カード 1 枚 `card.yaml`、そのカードから
+作る機械の文 `sentences.md`（`tools.cards.figure_script.card_sentences`）、部品のカタログの一覧
+`catalog/components.json`（発想役の束と同じもの）、台本の書き方 `rules/figure_script_guide.md`、
+検査の起動口 `bin/check`、2 回目の試みだけ 1 回目の失敗の中身 `previous_check.md`。`runs/` の下は
+何も写さない（成績・読み戻しのページを含まない）。起動口は束の `out/` の外にあるので、作業役が
+書き換えれば束の外の控えとの比べで境目の破れになる。
 """
 
 from __future__ import annotations
@@ -30,8 +38,10 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import shutil
 import stat
+import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, fields, is_dataclass
 from enum import Enum
@@ -59,23 +69,58 @@ __all__ = [
     "BundlePlan",
     "BundleScope",
     "Entry",
+    "FIGURE_CARD",
+    "FIGURE_CHECK",
+    "FIGURE_FILES",
+    "FIGURE_GUIDE",
+    "FIGURE_PREVIOUS",
+    "FIGURE_ROLE",
+    "FIGURE_SENTENCES",
     "MANIFEST",
     "OUT_DIR",
     "PLACES",
     "REPORT_TEXT",
+    "card_sentences_document",
+    "check_launcher",
     "check_plan",
     "forbidden_reason",
     "plan_bundle",
+    "plan_figure_bundle",
     "write_bundle",
 ]
 
-#: 実行器の役（`WorkerRequest.role`）→ 定義の名前（D25 §5.1。分析役は段 5・段 7 の 2 つの役）。
+#: 図の書き手の役（`WorkerRequest.role`。D41 §4.5）。
+FIGURE_ROLE: Final = "figure_writer"
+#: 実行器の役（`WorkerRequest.role`）→ 定義の名前（D25 §5.1。分析役は段 5・段 7 の 2 つの役。
+#: 図の書き手は D41 §4.5）。
 AGENT_OF_ROLE: Final[Mapping[str, str]] = {
     "ideator": "ideator",
     "analyst_change": "analyst",
     "analyst_report": "analyst",
     "verifier": "verifier",
+    FIGURE_ROLE: "figure-writer",
 }
+#: 図の書き手の束の中の決まった名前（D41 §4.5.1 の 1、仮置き 22）。
+FIGURE_CARD: Final = "card.yaml"
+FIGURE_SENTENCES: Final = "sentences.md"
+FIGURE_CATALOG: Final = "catalog/components.json"
+FIGURE_GUIDE_DEST: Final = "rules/figure_script_guide.md"
+FIGURE_CHECK: Final = "bin/check"
+FIGURE_PREVIOUS: Final = "previous_check.md"
+#: 台本の書き方（版管理の文書。`origin/main` の時点から写す。実装 PR 3 の仮置き）。
+FIGURE_GUIDE: Final = "tools/cards/figure_script_guide.md"
+#: 図の書き手の束に写してよい名前と出どころ（`origin` の種類・名前）の組。カードの出どころは
+#: 置き場（queue・taken・done）ごとに `_allowed_figure` が確かめる。
+FIGURE_FILES: Final[Mapping[str, str]] = {
+    FIGURE_CARD: "repo:card",
+    FIGURE_SENTENCES: "made:sentences",
+    FIGURE_CATALOG: "made:catalog",
+    FIGURE_GUIDE_DEST: f"repo:{FIGURE_GUIDE}",
+    FIGURE_CHECK: "made:check",
+    FIGURE_PREVIOUS: "made:previous_check",
+}
+#: 実行器のコードの根（`tools/` の親。検査の起動口が同じコードの検査の関数を呼ぶ）。
+CODE_ROOT: Final = Path(__file__).resolve().parents[3]
 OUT_DIR: Final = "out"
 MANIFEST: Final = "manifest.json"
 #: 束の中の置き場（D25 §5.2 の表の行）。
@@ -132,6 +177,8 @@ class Entry:
     source: Path | None = None
     #: `runs/` の根（`runs:` の出どころだけ）。写すときに根から 1 段ずつリンクを辿らずに開く。
     root: Path | None = None
+    #: 実行できるファイルとして写すか（図の書き手の検査の起動口 `bin/check` だけ）。
+    executable: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -184,6 +231,10 @@ def _allowed(scope: BundleScope, entry: Entry) -> str | None:
     dest = PurePosixPath(entry.dest)
     if entry.dest.startswith("/") or ".." in dest.parts or not dest.parts:
         return "束の中の置き場が束の外に届く"
+    if scope.role == FIGURE_ROLE:
+        return _allowed_figure(scope, entry)
+    if entry.executable:
+        return "実行できるファイルは図の書き手の検査の起動口だけ"
     place = dest.parts[0]
     if place not in ROLE_PLACES.get(scope.role, frozenset()):
         return f"この役に写さない置き場 {place}/"
@@ -229,6 +280,24 @@ def _allowed(scope: BundleScope, entry: Entry) -> str | None:
         if kind == "repo" and path.startswith("configs/policies/research/")
         else ("研究ポリシー・設計書の節でない")
     )
+
+
+def _allowed_figure(scope: BundleScope, entry: Entry) -> str | None:
+    """図の書き手の束の許可の一覧（D41 §4.5.1、仮置き 22）。決まった名前と出どころの組だけ。"""
+    expected = FIGURE_FILES.get(entry.dest)
+    if expected is None:
+        return "図の書き手の束に写さない名前"
+    if entry.executable != (entry.dest == FIGURE_CHECK):
+        return "実行できるファイルは検査の起動口だけ"
+    if entry.dest == FIGURE_CARD:
+        card = scope.card_id
+        allowed = {
+            f"repo:{HYPOTHESES_DIR}/{place}/{card}.yaml" for place in ("queue", "taken", "done")
+        }
+        return (
+            None if card is not None and entry.origin in allowed else "このカードのファイルでない"
+        )
+    return None if entry.origin == expected else "図の書き手の束の出どころが違う"
 
 
 def _allowed_record(scope: BundleScope, kind: str, path: str) -> str | None:
@@ -512,7 +581,8 @@ def plan_bundle(
     そこから写す（同じ実験は先の根が正。写す名前・確かめは同じ）。カードの束で実験名が
     字種に合わないときは、`runs/` の外に届きうるので `BundleOutOfScope`（写す前）。
     """
-    if scope.role not in AGENT_OF_ROLE:
+    if scope.role not in ROLE_PLACES:
+        # 図の書き手の束は形が違う（`plan_figure_bundle`）。役の表に無い役も写さない。
         raise BundleOutOfScope(f"役 {scope.role} の許可の一覧が無い")
     places = ROLE_PLACES[scope.role]
     entries: list[Entry] = []
@@ -623,6 +693,110 @@ def _rule_entries(view: RepoView, policy_path: str) -> list[Entry]:
     return entries
 
 
+# --- 図の書き手の束（D41 §4.5・§4.5.1、仮置き 22） -------------------------------------------
+
+
+def check_launcher(python: str = sys.executable, code_root: Path = CODE_ROOT) -> bytes:
+    """検査の起動口 `bin/check` の中身（D41 §4.5.1 の 1。実装 PR 3 の仮置き）。
+
+    引数を受け取らず（渡されても使わない）、束の直下に移ってから、実行器が動いている Python で
+    描く道具の `check`（カードから SHA-256 を入れてから検査する。`fill_sha=True`）を、束の中の
+    `card.yaml` と `out/figure.yaml` に当てる。`-P` で束の直下を import の道筋に入れない
+    （束の中のファイルを道具のコードとして読まない）。`out/figure.yaml` は書き換えない。
+    """
+    command = " ".join(
+        shlex.quote(part)
+        for part in (
+            "env",
+            f"PYTHONPATH={code_root}",
+            "PYTHONUTF8=1",
+            python,
+            "-P",
+            "-m",
+            "tools.cards.figures",
+            "check",
+            f"{OUT_DIR}/figure.yaml",
+            "--card",
+            FIGURE_CARD,
+        )
+    )
+    text = (
+        "#!/bin/sh\n"
+        "# 図の書き手の検査の起動口（D41 §4.5.1）。引数は使わない。実行器が束を作るときに書く。\n"
+        f'cd -- "$(dirname -- "$0")/.." || exit 2\nexec {command}\n'
+    )
+    return text.encode("utf-8")
+
+
+def _figure_card(view: RepoView, card_id: str) -> tuple[str, bytes]:
+    """カードの置き場とバイト列（taken → done → queue の順。作業役の束と同じ）。"""
+    for place in ("taken", "done", "queue"):
+        path = f"{HYPOTHESES_DIR}/{place}/{card_id}.yaml"
+        raw = view.read(path)
+        if raw is not None:
+            return path, raw
+    raise ToolFailure(f"カード {card_id} が origin/main に無い")
+
+
+def card_sentences_document(raw: bytes) -> bytes:
+    """カード 1 枚から作る機械の文（`sentences.md`。仮置き 22）。成績を含まない。
+
+    読み戻しの章 1〜3 と数の照らし合わせが使う関数（`card_sentences`）の文を 1 行ずつ並べる。
+    カードを読めない・文を作れなければ `ToolFailure`。
+    """
+    from tools.cards.figure_script import card_sentences
+    from tools.ops.hypothesis_cards.card import parse_card
+
+    try:
+        sentences = card_sentences(parse_card(raw))
+    except Exception as exc:  # noqa: BLE001 - カードの中身の想定外も束を作れないとして返す
+        raise ToolFailure(f"カードから機械の文を作れない（{type(exc).__name__}）") from exc
+    lines = [
+        "# カードの機械の文",
+        "",
+        "読み戻しのページと同じ関数で、このカード 1 枚から作った規則の文（正確な全文）。",
+        "台本の説明の文と図の中の文字に書いてよい数は、カードの部品のパラメータの値（格子の値を",
+        "含む）と、ここに出る数だけ。",
+        "",
+        *(f"- {sentence}" for sentence in sentences),
+    ]
+    return ("\n".join(lines) + "\n").encode("utf-8")
+
+
+def plan_figure_bundle(
+    scope: BundleScope,
+    *,
+    view: RepoView,
+    previous: str | None = None,
+    catalog: bytes | None = None,
+    python: str = sys.executable,
+    code_root: Path = CODE_ROOT,
+) -> BundlePlan:
+    """図の書き手の束の計画（D41 仮置き 22）。`previous` は 2 回目の試みの 1 回目の失敗の中身。
+
+    `view` は `origin/main` の時点。カード・台本の書き方が無ければ `ToolFailure`（起動しない）。
+    カードの識別子が置き場の名前でなければ `BundleOutOfScope`（写す前）。
+    """
+    if scope.role != FIGURE_ROLE:
+        raise BundleOutOfScope(f"役 {scope.role} は図の書き手でない")
+    if scope.card_id is None or not _CARD_ID.fullmatch(scope.card_id):
+        raise BundleOutOfScope("カードの識別子が置き場の名前でない")
+    path, raw = _figure_card(view, scope.card_id)
+    guide = view.read(FIGURE_GUIDE)
+    if guide is None:
+        raise ToolFailure(f"{FIGURE_GUIDE} が無い")
+    entries = [
+        Entry(FIGURE_CARD, f"repo:{path}", raw),
+        Entry(FIGURE_SENTENCES, "made:sentences", card_sentences_document(raw)),
+        Entry(FIGURE_CATALOG, "made:catalog", catalog or catalog_document()),
+        Entry(FIGURE_GUIDE_DEST, f"repo:{FIGURE_GUIDE}", guide),
+        Entry(FIGURE_CHECK, "made:check", check_launcher(python, code_root), executable=True),
+    ]
+    if previous:
+        entries.append(Entry(FIGURE_PREVIOUS, "made:previous_check", previous.encode("utf-8")))
+    return BundlePlan(scope=scope, entries=tuple(entries))
+
+
 # --- 写す ---------------------------------------------------------------------------------
 
 
@@ -663,6 +837,9 @@ def write_bundle(
         destination.parent.mkdir(parents=True, exist_ok=True)
         with destination.open("xb") as handle:  # 新しいファイルとして書く（リンクを辿らない）
             handle.write(data)
+        if entry.executable:
+            # 検査の起動口（D41 §4.5.1 の 1）。書き換えられないよう、書く権限は持たせない。
+            destination.chmod(0o555)
         files.append({"path": entry.dest, "sha256": _sha(data)})
     agents = target / ".claude" / "agents"
     agents.mkdir(parents=True)
