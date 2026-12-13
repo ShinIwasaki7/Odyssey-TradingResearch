@@ -517,6 +517,8 @@ class _Context:
     #: この 1 歩で「封印の写しを消せない」を数えたカード（1 歩で 2 回数えない。D37 第0.1節
     #: 31 の E）。
     sealed_left: set[str] = field(default_factory=set)
+    #: この 1 歩で場所の記録を読めなかったカード（知らせの行は 1 歩に 1 回。D40 §8.7 の D2 a）。
+    place_unread: set[str] = field(default_factory=set)
 
 
 class Runner:
@@ -1889,7 +1891,9 @@ class Runner:
         except (StoreUnavailable, CloudUnavailable) as exc:
             # S3・EC2 に届かない: AWS のカードは 6 時間まで「変化なし」で待ち、超えたら道具の失敗
             # （D37 §5.3.5・§5.8 の e11、仮置き 19）。Mac のカードはいまの道具の失敗のまま。
-            if self._aws(card):
+            # 場所の記録を読めないカードは、いまの Mac のカードと同じ道具の失敗にする（この受け手の
+            # 中で失敗して 1 歩を落とさない。D40 §8.7 の D2 a）。
+            if self._place(ctx, card) == PLACE_AWS:
                 self._cloud_unreachable(ctx, card, str(exc))
             else:
                 self._tool_failure(ctx, card, str(exc))
@@ -2628,7 +2632,16 @@ class Runner:
     def _rerun_same_version(self, ctx: _Context, card: CardState, identifier: str) -> bool:
         """同じ版の走らせ直し（D25 §4.7。`RUN_FAILED` の 1）。"""
         run = card.run or {}
-        if run.get("version_dir") and self._aws(card):
+        place = self._place(ctx, card)
+        if place is None:
+            # 場所の記録を読めない: 前の試みを動かす置き場を決められないので、走らせ直しを当てない
+            # （答えは読んだものとし、issue は開いたまま。D40 §8.7 の D2 a）。
+            ctx.notes.append(
+                f"{card.card_id}: 場所の記録を読めないので、答え（同じ版の走らせ直し）を当てない"
+                "（場所の記録を直してから、もう一度答える）"
+            )
+            return False
+        if run.get("version_dir") and place == PLACE_AWS:
             if self._cloud_busy(card):
                 return False  # 計算機が残っている（消えるのを待つ）
             if run.get("launched_at") or run.get("launching_at"):
@@ -3773,6 +3786,14 @@ class Runner:
             # 最終検証が走っている間と、消費の後に記録が main に入るまでは選べない（消費の記録を
             # 失わない。答えは読んだものとし、issue は開いたまま）。
             return False
+        if self._place(ctx, card) is None:
+            # 場所の記録を読めない: 止めるプロセス・計算機の場所を決められないので、終わりを
+            # 当てない（上と同じく、答えは読んだものとし、issue は開いたまま。D40 §8.7 の D2 a）。
+            ctx.notes.append(
+                f"{card.card_id}: 場所の記録を読めないので、答え（終える）を当てない（場所の記録を"
+                "直してから、もう一度答える）"
+            )
+            return False
         for item in list(card.reasons):
             if item.issue is not None:
                 self.ports.github.close_issue(item.issue)
@@ -4256,6 +4277,10 @@ class Runner:
         for card in ctx.cards.values():
             run = card.run or {}
             if run.get("version_dir") and run.get("launched_at") and not run.get("finished"):
+                if self._place(ctx, card) is None:
+                    # 場所の記録を読めない: どの置き場の run の印を読むか決められないので、書きうる
+                    # 処理が生きていると数える（使っている側。D40 §8.7 の D2 a）。
+                    return True
                 files = read_run(self._run_dir(card))
                 pids = [pid for pid in (files.run_pid, files.launcher_pid) if pid is not None]
                 if any(self.ports.procs.alive(pid) for pid in pids):
@@ -4600,16 +4625,23 @@ class Runner:
     # --- 空き（スロット）と起動（D25 §4.4・§4.5） ---------------------------------------------
 
     def _used(self, ctx: _Context) -> tuple[int, int]:
-        """使っている枠の数と、走っている重い処理の数。"""
+        """使っている枠の数と、走っている重い処理の数。
+
+        場所の記録を読めないカードは Mac の枠を使っていると数える（D40 §8.7 の D2 a）: run が
+        走っていれば Mac のカードと同じに数え、走っていなくても終わり（C14）でなければ枠 1 つ。
+        """
         used = heavy = 0
         for card in ctx.cards.values():
             run = card.run or {}
-            if not self._aws(card) and (
+            place = self._place(ctx, card)
+            if place != PLACE_AWS and (
                 _phase(card) in {CardPhase.C4, CardPhase.C5}
                 or (run.get("launched_at") and not run.get("finished") and card.ending is not None)
             ):
                 used += int(run.get("slots", 1))
                 heavy += 1
+            elif place is None and _phase(card) is not CardPhase.C14:
+                used += 1
             # AWS のカードの外の仕事は計算機の台数で数える（D37 §4.6。Mac の枠とは別。枠の数 0）。
             # Mac で走らせる最終検証（決定 14）だけが Mac の枠を使う。
             for proc in card.procs.values():
@@ -4642,7 +4674,12 @@ class Runner:
         for card, kind in self._launch_queue(ctx):
             if self._stopped(ctx):
                 return
-            if self._aws(card) and kind != "final":
+            place = self._place(ctx, card)
+            if place is None:
+                # 場所の記録を読めない: Mac にも AWS にも倒さず起動しない（知らせの行は `_place`）。
+                # ほかのカードの起動は続ける（D40 §8.7 の D2 a）。
+                continue
+            if place == PLACE_AWS and kind != "final":
                 # AWS のカード: 計算機の台数・審査の本数・月の費用で起こす（D37 §4.6・§5.1）。Mac の
                 # 枠・メモリ・ディスクの確かめは当てない。失敗はそのカードの道具の失敗（届かない
                 # ときは 6 時間まで待つ）にし、ほかのカードの起動を止めない。最終検証は Mac で
@@ -4714,8 +4751,9 @@ class Runner:
         if not git.is_ancestor(head, ctx.origin):
             return False
         # 走っている run があるときの差分の確かめ（D25 §4.4 の 4）は Mac のカードにだけ当てる
-        # （AWS の計算機はそれぞれ自分の写しで走る。D37 の仮置き 46）。
-        mac_running = [card for card in running if not self._aws(card)]
+        # （AWS の計算機はそれぞれ自分の写しで走る。D37 の仮置き 46）。場所の記録を読めないカードは
+        # Mac の側に数える（確かめを当てる側。D40 §8.7 の D2 a）。
+        mac_running = [card for card in running if self._place(ctx, card) != PLACE_AWS]
         if mac_running:
             launch_commits = [
                 str((card.run or {}).get("launch_commit") or head) for card in mac_running
@@ -4751,14 +4789,15 @@ class Runner:
 
     def _running_remaining(self, ctx: _Context, free_now: int) -> int:
         """走っている重い処理の残りの見込みの合計（D32 の仮置き 7）。印に見込みが無い（この PR の
-        前に起動した）処理は見込みの全量で数える（安全側）。"""
+        前に起動した）処理は見込みの全量で数える（安全側）。場所の記録を読めないカードは Mac の
+        カードと同じに数える（多めに数える側。D40 §8.7 の D2 a）。"""
 
         def number(value: Any) -> int | None:
             return value if isinstance(value, int) and not isinstance(value, bool) else None
 
         total = 0
         for card in ctx.cards.values():
-            if self._aws(card):
+            if self._place(ctx, card) == PLACE_AWS:
                 continue  # Mac の空きの確かめは Mac のカードにだけ（D37 §4.3）
             run = card.run or {}
             if _phase(card) in {CardPhase.C4, CardPhase.C5} or (
@@ -5050,8 +5089,30 @@ class Runner:
     # 識別子だけを書く。
 
     def _aws(self, card: CardState) -> bool:
-        """カードの実行の場所が AWS か（取り出したときに固定した値。D37 §5.7）。"""
+        """カードの実行の場所が AWS か（取り出したときに固定した値。D37 §5.7）。読めない記録は
+        `ToolFailure`（そのカード自身の段では、いまどおりそのカードの道具の失敗）。"""
         return self.places.place_of(card.card_id) == PLACE_AWS
+
+    def _place(self, ctx: _Context | None, card: CardState) -> str | None:
+        """カードの実行の場所（`mac`・`aws`）。場所の記録を読めなければ `None`（失敗しない）。
+
+        ほかのカードも数える読み（Mac の枠・AWS の台数・片づけ・起動の順）はこれを使い、1 枚の
+        読めない記録で 1 歩の段を道具の失敗にしない（D40 §8.7 の D2 a。人間の決定 2026-12-13
+        「問い 1 は a 両方」）。読めないカードは「場所を使っている」と多めに数える（Mac の枠にも
+        AWS の台数にも 1 つ）。片づけでは消さず、起動もしない。`ctx` があれば、カードごとに 1 歩に
+        1 回だけ知らせの行を出す（D40 §8.7 の PR4-10 の知らせの行と同じ形）。
+        """
+        try:
+            return self.places.place_of(card.card_id)
+        except ToolFailure as exc:
+            if ctx is not None and card.card_id not in ctx.place_unread:
+                ctx.place_unread.add(card.card_id)
+                ctx.notes.append(
+                    f"{card.card_id}: 場所の記録を読めないので、Mac の枠と AWS の台数の両方で使って"
+                    "いると数え、このカードを起動せず、片づけでも消さない（次の 1 歩で読み直す）: "
+                    f"{exc}"
+                )
+            return None
 
     def _cloud(self) -> CloudPorts:
         if self.ports.cloud is None or self.stores.remote is None:
@@ -5238,19 +5299,27 @@ class Runner:
         """予算の止まりの問いに足す、起こせずに待っている AWS のカードの一覧（識別子と段だけ。
         D40 の仮置き 7）。この問いを作った時点で、止まりを起こしたカード・起動の順（起動待ち・
         審査・再現の予約）にいる AWS のカード・起こす前の仕事の記録（J0）を持つ AWS のカード。"""
+        # 場所の記録を読めないカードは AWS の側に数え、行に「場所の記録を読めない」と添える
+        # （この一覧を作るために止まりの問いを失敗させない。D40 §8.7 の D2 a）。
         waiting = {trigger.card_id}
         waiting |= {
             card.card_id
             for card, kind in self._launch_queue(ctx)
-            if kind != "final" and self._aws(card)
+            if kind != "final" and self._place(ctx, card) != PLACE_MAC
         }
         waiting |= {
             record.card_id for record in self.jobs.all() if record.state == JobState.J0.name
         }
         lines = ["起こせずに待っている AWS のカード（この問いを作った時点。識別子と段だけ）:"]
         for card in self._ordered(ctx):
-            if card.card_id in waiting and self._aws(card) and _phase(card) is not CardPhase.C14:
-                lines.append(f"- {card.card_id}（{CardPhase[card.phase].value}）")
+            if card.card_id not in waiting or _phase(card) is CardPhase.C14:
+                continue
+            place = self._place(ctx, card)
+            stage = CardPhase[card.phase].value
+            if place == PLACE_AWS:
+                lines.append(f"- {card.card_id}（{stage}）")
+            elif place is None:
+                lines.append(f"- {card.card_id}（{stage}・場所の記録を読めない）")
         return lines
 
     def _cloud_prepare(
@@ -6144,14 +6213,20 @@ class Runner:
             and card.ending is None
         )
 
-    def _cleanable(self, card: CardState, *, low_disk: bool) -> list[int]:
+    def _cleanable(
+        self, card: CardState, *, low_disk: bool, ctx: _Context | None = None
+    ) -> list[int]:
         """そのカードで片づけてよい版。経路 (1) の条件がそろえば全版（決定 1・2）。下限の手前
         （`low_disk`）では、関門を通り審査が「進めない」と分かったカードの最後でない版と、判定が
         「満たす」でない最後の版も（経路 (2)。D25 §4.5 の 2、決定 17・18）。候補のカード・審査の
-        結果がまだ出ていないカード・関門を通らずに終わったカードは空（決定 10・17・18）。"""
+        結果がまだ出ていないカード・関門を通らずに終わったカードは空（決定 10・17・18）。場所の
+        記録を読めないカードも空（消さない側。D40 §8.7 の D2 a）。"""
         if not _EXPERIMENT_NAME.fullmatch(card.experiment or "") or card.version < 1:
             return []
-        if self._aws(card):
+        place = self._place(ctx, card)
+        if place is None:
+            return []
+        if place == PLACE_AWS:
             # AWS のカードの run の詳細は研究の置き場（S3）にある。経路 (1) だけを同じ条件で S3 に
             # 当てる（D37 の仮置き 33。実装 PR 7）。経路 (2) は Mac の空きのための削除なので当てない
             # （S3 を消しても Mac の空きは増えない。D37 §4.3「Mac の空きの確かめは Mac で走らせる
@@ -6211,7 +6286,7 @@ class Runner:
         for card in ctx.cards.values():
             if not _EXPERIMENT_NAME.fullmatch(card.experiment or ""):
                 continue
-            cleanable = set(self._cleanable(card, low_disk=low_disk))
+            cleanable = set(self._cleanable(card, low_disk=low_disk, ctx=ctx))
             for version in range(1, card.version + 1):
                 free = version in cleanable or place_done(
                     card.checks, place_name(PLACE_RUN, version)
@@ -6409,7 +6484,10 @@ class Runner:
                 and _EXPERIMENT_NAME.fullmatch(card.experiment or "")
                 and not place_done(card.checks, place)
             ):
-                if self._aws(card):
+                where = self._place(ctx, card)
+                if where is None:
+                    continue  # 場所の記録を読めない: 消さない（D40 §8.7 の D2 a）
+                if where == PLACE_AWS:
                     # AWS のカードの再現の出力は研究の置き場（S3）にある（D37 の仮置き 33）。
                     self._clear_s3_guarded(ctx, card, place, listing, released=set(), allowed=True)
                 else:
@@ -6424,12 +6502,15 @@ class Runner:
                     f"{card.card_id}: 実験名が置き場の名前でないので自動の削除をしない"
                 )
                 continue
+            where = self._place(ctx, card)
+            if where is None:
+                continue  # 場所の記録を読めない: 消さない（D40 §8.7 の D2 a）
             for place in places_of(card.version):
                 if place_done(card.checks, place):
                     continue
                 if released is None:
                     released = self._released(ctx, low_disk=False)
-                if self._aws(card):
+                if where == PLACE_AWS:
                     result = self._clear_s3_guarded(
                         ctx, card, place, listing, released=released, allowed=allowance > 0
                     )
@@ -6456,7 +6537,7 @@ class Runner:
                     f"{card.card_id}: 実験名が置き場の名前でないので自動の削除をしない"
                 )
                 continue
-            for version in self._cleanable(card, low_disk=True):
+            for version in self._cleanable(card, low_disk=True, ctx=ctx):
                 for kind in (PLACE_RUN, PLACE_REPRO):
                     place = place_name(kind, version)
                     if place_done(card.checks, place):
@@ -7142,7 +7223,14 @@ class Runner:
         for card in ctx.cards.values():
             phase = _phase(card)
             entrance = phase in {CardPhase.C1, CardPhase.C2, CardPhase.C3}
-            if self._aws(card):
+            place = self._place(ctx, card)
+            if place is None:
+                # 場所の記録を読めない: AWS の進行中にも 1 枚と数える（Mac の枠は `_used` が 1 つ
+                # 数える）。入口はどちらにも数えない（D40 §8.7 の D2 a）。
+                if phase is not CardPhase.C14:
+                    aws_cards += 1
+                continue
+            if place == PLACE_AWS:
                 if phase is not CardPhase.C14:
                     aws_cards += 1
                 aws_lane = aws_lane or entrance
