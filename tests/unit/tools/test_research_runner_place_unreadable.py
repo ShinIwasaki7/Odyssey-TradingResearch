@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -513,3 +514,91 @@ def test_a_record_that_breaks_again_after_a_fix_is_noticed_again(tmp_path: Path)
     _break(rig)
     rig.step()
     assert len(_place_lines(rig)) == 2 and len(_place_issues(rig)) == 1
+
+
+def _notice_keys(rig: Rig) -> list[str]:
+    """知らせの控え（`runs/runner/state/notices/place_unreadable.json`）の書き終えた鍵。"""
+    path = rig.paths.notices_dir / "place_unreadable.json"
+    if not path.is_file():
+        return []
+    return list(json.loads(path.read_text(encoding="utf-8")).get("written", []))
+
+
+def test_a_comment_that_cannot_be_written_is_retried_next_step(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """題の issue が開いていて追記（コメント）に失敗する 1 歩: 1 歩は落ちず、控えは進まず、次の
+    1 歩でやり直して 1 行だけ書く。"""
+    rig = make_rig(tmp_path)
+    second = _card("h-20261125-broken-2", "c_h20261125_broken_2_usdjpy", 1, phase="C14")
+    _save(rig, _broken("C13"))
+    _break(rig)
+    rig.step()  # 1 枚目で issue を作る
+    store = StateStore(rig.paths.state_dir)
+    store.save_card(second)
+    whole = store.load_global()
+    assert whole is not None
+    whole.cards = [*whole.cards, second.card_id]
+    store.save_global(whole)
+    _break(rig, second.card_id)
+    original = rig.github.comment
+
+    def refuse(number: int, body: str) -> None:
+        raise ToolFailure("試験: GitHub に届かない")
+
+    monkeypatch.setattr(rig.github, "comment", refuse)
+    notes = rig.step()
+    assert any("知らせの issue に書けない" in note for note in _unread_notes(notes, second.card_id))
+    assert _notice_keys(rig) == [BROKEN]
+    assert len(_place_lines(rig)) == 1
+    monkeypatch.setattr(rig.github, "comment", original)
+    rig.step()
+    assert sorted(_notice_keys(rig)) == sorted([BROKEN, second.card_id])
+    assert len(_place_lines(rig)) == 2 and len(_place_issues(rig)) == 1
+
+
+def test_each_unreadable_card_gets_its_own_line(tmp_path: Path) -> None:
+    """読めないカードが複数ある 1 歩: カードごとに 1 行（同じ issue に）。"""
+    rig = make_rig(tmp_path)
+    second = _card("h-20261125-broken-2", "c_h20261125_broken_2_usdjpy", 1, phase="C13")
+    _save(rig, _broken("C13"), second, _waiting_review())
+    _break(rig)
+    _break(rig, second.card_id)
+    rig.step()
+    at = rig.state()["last_step_at"]
+    assert sorted(_place_lines(rig)) == sorted(
+        [
+            f"- カード {BROKEN}・場所の記録を読めない・{at}",
+            f"- カード {second.card_id}・場所の記録を読めない・{at}",
+        ]
+    )
+    assert len(_place_issues(rig)) == 1
+
+
+def test_a_closed_notice_issue_is_replaced_by_a_new_one(tmp_path: Path) -> None:
+    """人間が知らせの issue を閉じた後に、新しく読めないカードが出たら、新しい issue を作る。"""
+    rig = make_rig(tmp_path)
+    second = _card("h-20261125-broken-2", "c_h20261125_broken_2_usdjpy", 1, phase="C13")
+    _save(rig, _broken("C13"), second)
+    _break(rig)
+    rig.step()
+    (first,) = _place_issues(rig)
+    rig.github.close_issue(first.number)
+    _break(rig, second.card_id)
+    rig.step()
+    issues = _place_issues(rig)
+    assert len(issues) == 2
+    reopened = [issue for issue in issues if not issue.closed]
+    assert len(reopened) == 1 and second.card_id in reopened[0].body
+
+
+def test_da4p1_a_finished_card_with_an_unreadable_record_is_noticed(tmp_path: Path) -> None:
+    """仮置き DA4P1（人間の確認待ち。いまの実装 = 選択肢 1）: 終わったカード（C14）の場所の記録が
+    読めなくても、1 歩の終わりに読み直して知らせる（その 1 歩の段でそのカードを読んだかに
+    依らない）。DA4P1 の答えが 2（その 1 歩の段で読めなかったカードだけ）になれば直す試験。"""
+    rig = make_rig(tmp_path)
+    _save(rig, _broken("C14"))
+    _break(rig)
+    rig.step()
+    at = rig.state()["last_step_at"]
+    assert _place_lines(rig) == [f"- カード {BROKEN}・場所の記録を読めない・{at}"]

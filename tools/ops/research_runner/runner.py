@@ -5158,7 +5158,12 @@ class Runner:
                     key=card_id,
                     line=place_notice_line(card=card_id, at=format_time(ctx.now)),
                 )
-            except (ToolFailure, OSError) as exc:
+            except ToolFailure as exc:
+                # GitHub に書けない: 控えは進んでいない。次の 1 歩でやり直す。控え（手元の
+                # ファイル）を書けない `OSError` は握らない（PR #379 の知らせと同じ。握ると、
+                # 新しく作った issue が控えに入らないまま 1 歩が終わって作った題の控えが消え、
+                # 次の 1 歩でまた新しく作る。握らなければ 1 歩が落ち、次の 1 歩の初めに、控えに
+                # 入らなかった issue を閉じてからやり直す）。
                 ctx.notes.append(
                     f"{card_id}: 場所の記録を読めないことを知らせの issue に書けない"
                     f"（次の 1 歩でやり直す）: {exc}"
