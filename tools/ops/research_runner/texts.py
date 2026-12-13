@@ -380,10 +380,10 @@ def stray_line(*, instance: str, state: str, job: str | None, at: str) -> str:
     return f"- 計算機 {instance}・状態 {state}・仕事の識別子のタグ {job or '（無い）'}・{at}"
 
 
-def mirror_line(*, card: str, keys: Sequence[str], at: str) -> str:
-    """写しの食い違いの知らせの 1 行（カード・食い違った物の名前（5 つまで）と数・時刻）。"""
-    shown = "、".join(keys[:5]) + (f" ほか {len(keys) - 5} 個" if len(keys) > 5 else "")
-    return f"- カード {card}・食い違った物 {len(keys)} 個（{shown}）・{at}"
+def mirror_line(*, card: str, count: int, at: str) -> str:
+    """写しの食い違いの知らせの 1 行（カードの名前・食い違った物の数・時刻だけ。人間の確認 5 の
+    1。物の名前は実行器の状態の下の層 2 の控え `mirrored_results/<カード>.json` の `conflict`）。"""
+    return f"- カード {card}・食い違った物 {count} 個・{at}"
 
 
 def mirror_body(lines: Sequence[str]) -> str:

@@ -2524,7 +2524,7 @@ class Runner:
         remaining = (noticed - seen) | set(stopped)
         if new:
             lines = [
-                mirror_line(card=card_id, keys=list(keys), at=format_time(ctx.now))
+                mirror_line(card=card_id, count=len(keys), at=format_time(ctx.now))
                 for card_id, keys in sorted(new.items())
             ]
             if issue is not None and issue in self.ports.github.open_issues(MIRROR_TITLE):

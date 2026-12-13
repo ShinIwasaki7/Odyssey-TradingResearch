@@ -750,6 +750,17 @@ def test_row3_m1_stops_only_this_card_and_notices_once(
     issues = world.mirror_issues()
     assert len(issues) == 1 and MAC in issues[0].body and issues[0].label == "runner-notice"
     assert "someone else" not in issues[0].body
+    # 確認 5 の 1: 知らせの行と出来事はカードの名前と物の数だけ（物の名前は層 2 の控えに残る）。
+    assert f"- カード {MAC}・食い違った物 1 個・" in issues[0].body
+    assert "extra.md" not in issues[0].body
+    assert world.manifest(MAC)["conflict"] == [f"{V1}/extra.md"]
+    events = [
+        json.loads(line)
+        for line in world.rig.paths.events_path.read_text(encoding="utf-8").splitlines()
+    ]
+    stopped = [item for item in events if item["kind"] == "results_mirror_stopped"]
+    assert [set(item) for item in stopped] == [{"at", "kind", "card", "objects"}]
+    assert (stopped[0]["card"], stopped[0]["objects"]) == (MAC, 1)
     world.step()  # MX のまま: 知らせは 1 回
     assert len(world.mirror_issues()) == 1 and not issues[0].comments
 
