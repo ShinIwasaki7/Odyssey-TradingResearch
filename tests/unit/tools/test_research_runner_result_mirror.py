@@ -88,14 +88,19 @@ def _compute(*, mirror: bool | None, place: str = "mac", workcopy: str = "/unuse
     return yaml.safe_dump(data).encode("utf-8")
 
 
-def test_the_shipped_setting_reads_as_before_without_the_new_item() -> None:
-    """いまの形の `compute.yaml`（新しい項目なし）を読める。写しの項目は偽（D40 §8.2）。"""
+def test_the_shipped_setting_turns_the_mirror_on_and_reads_without_the_new_item() -> None:
+    """出荷の `compute.yaml` は写しの項目が真（D40 §8.2 の実装 PR 5）。項目の無い、いまの形の
+    設定も読め、写しの項目は偽（D40 §8.2「新しい項目は無くてもよい形」）。"""
     shipped = yaml.safe_load(SHIPPED_COMPUTE)
-    assert "mirror_mac_results" not in shipped["aws"]
+    assert shipped["aws"]["mirror_mac_results"] is True
     settings = parse_compute(shipped)
+    assert settings.aws is not None and settings.aws.mirror_mac_results is True
+    assert settings.mirror_mac_results is True
+    without = yaml.safe_load(_compute(mirror=None))
+    assert "mirror_mac_results" not in without["aws"]
+    settings = parse_compute(without)
     assert settings.aws is not None and settings.aws.mirror_mac_results is False
     assert settings.mirror_mac_results is False
-    assert parse_compute(yaml.safe_load(_compute(mirror=None))).mirror_mac_results is False
 
 
 def test_the_mirror_item_is_read_only_as_true_or_false() -> None:

@@ -15,6 +15,7 @@ import json
 from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+from typing import Any
 
 from tests.fixtures.research_runner import (
     CARD_ID,
@@ -52,11 +53,26 @@ JOB = f"{CARD_ID}-run-v1-a1"
 SHIPPED_COMPUTE = Path(__file__).resolve().parents[3].joinpath(COMPUTE_PATH).read_bytes()
 
 
-def _mac_yaml() -> bytes:
-    """出荷ファイルの写しを、切り替えの前の形（`place: mac`・研究の置き場なし）に置き換えた設定。"""
+def _shipped_without_new_items() -> dict[str, Any]:
+    """出荷ファイルの写しから、D40 で足した 2 つの項目（振り分けの決まり `auto`・写しの項目
+    `aws.mirror_mac_results`。実装 PR 5 で出荷ファイルに入った）をキーごと消した設定。
+    下の土台は、この試験群が書かれたときの形（写しは偽）のまま。写しが真の場面は
+    Mac の結果の写しの試験で当てる。"""
     import yaml
 
     data = yaml.safe_load(SHIPPED_COMPUTE)
+    assert isinstance(data, dict)
+    data.pop("auto", None)
+    data["aws"].pop("mirror_mac_results", None)
+    return data
+
+
+def _mac_yaml() -> bytes:
+    """出荷ファイルの写しを、切り替えの前の形（`place: mac`・研究の置き場なし・
+    D40 の新しい項目なし）に置き換えた設定。"""
+    import yaml
+
+    data = _shipped_without_new_items()
     data["place"] = "mac"
     data["aws"]["research_bucket"] = ""
     return yaml.safe_dump(data).encode("utf-8")
@@ -69,7 +85,7 @@ MAC_COMPUTE = _mac_yaml()
 def _aws_yaml(**changes: object) -> bytes:
     import yaml
 
-    data = yaml.safe_load(SHIPPED_COMPUTE)
+    data = _shipped_without_new_items()
     data["place"] = "aws"
     data["aws"]["research_bucket"] = BUCKET
     data["aws"]["workcopy_root"] = "/unused"
