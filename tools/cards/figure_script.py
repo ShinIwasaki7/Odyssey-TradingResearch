@@ -162,10 +162,25 @@ _TIMEFRAME_UNITS: Final[Mapping[str, tuple[str, str]]] = {
     "1h": ("1", "時間"),
     "4h_ny17": ("4", "時間"),
 }
-#: 漢数字のすぐ後に数の単位が続く書き方（「三倍」「二本」「一つ」）。算用数字で書かせる
-#: （漢数字は数の照らし合わせに当たらないため。PR 本文の仮置き）。
-_KANJI_COUNT: Final = re.compile(
-    r"[〇一二三四五六七八九十百千万壱弐参]+(?=倍|本|つ|回|件|割|分|時間|日|週|か月|ヶ月|年|点|個|段|波)"
+#: 漢数字（数の照らし合わせに当たらないので、どこにも書かせない。算用数字で書かせる。
+#: PR 本文の仮置き 8）。数の意味でない決まった言葉（`_KANJI_WORDS`）だけは除いてから探す。
+_KANJI_DIGIT: Final = re.compile(r"[〇一二三四五六七八九十百千万億兆壱弐参拾]+")
+#: 漢数字を含むが数でない言葉（規則の説明に出る言葉に限る。足りなければ書き手が言い換える）。
+_KANJI_WORDS: Final = (
+    "同一",
+    "唯一",
+    "単一",
+    "統一",
+    "均一",
+    "一致",
+    "一定",
+    "一部",
+    "一方",
+    "一般",
+    "一旦",
+    "一連",
+    "一覧",
+    "万一",
 )
 #: 山・谷の名前の末尾の番号（「谷1」「山2」）。名前の一部なので照らし合わせから除く
 #: （PR 本文の仮置き）。
@@ -287,13 +302,28 @@ def _is_point(value: object) -> bool:
     )
 
 
+#: 分類からは拾えない、既定で無視される文字（ハングルの埋め字）。
+_IGNORABLE: Final = frozenset({"\u115f", "\u1160", "\u3164", "\uffa0"})
+
+
+def _invisible(character: str) -> bool:
+    """目に見えない文字（数を見た目と違う形に割れる文字）。
+
+    改行・制御文字（Cc）・行と段落の区切り（Zl・Zp）・幅の無い書式の文字（Cf。幅ゼロの空白など）・
+    結合の文字（Mn・Me。結合書記素結合子・異体字セレクタなど）・ハングルの埋め字。日本語の文は
+    NFC の合成済みの文字で書く前提で、結合の濁点（U+3099）も書けない。
+    """
+    category = unicodedata.category(character)
+    return category in {"Cc", "Cf", "Zl", "Zp", "Mn", "Me"} or character in _IGNORABLE
+
+
 def _text_problem(value: object, limit: int) -> str | None:
     if not isinstance(value, str) or not value.strip():
         return "空でない文字列でない"
     if len(value) > limit:
         return f"{limit} 字を超える"
-    if any(unicodedata.category(character) in {"Cc", "Cf", "Zl", "Zp"} for character in value):
-        return "改行・制御文字・幅の無い書式の文字を含む"
+    if any(_invisible(character) for character in value):
+        return "改行・制御文字・目に見えない文字（幅の無い書式の文字・結合の文字）を含む"
     return None
 
 
@@ -742,7 +772,10 @@ def _check_numbers(
             odd = unreadable_digits(text)
             if odd:
                 out.append(Failure("numbers", f"{where}: 読めない数字 {''.join(odd)}"))
-            kanji = _KANJI_COUNT.findall(unicodedata.normalize("NFKC", text))
+            plain = unicodedata.normalize("NFKC", text)
+            for word in _KANJI_WORDS:
+                plain = plain.replace(word, "")
+            kanji = _KANJI_DIGIT.findall(plain)
             if kanji:
                 listed = ", ".join(kanji)
                 out.append(Failure("numbers", f"{where}: 漢数字 {listed}（算用数字で書く）"))

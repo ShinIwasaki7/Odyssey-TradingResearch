@@ -372,10 +372,24 @@ def test_timeframe_words_the_card_does_not_read_are_checked() -> None:
 
 def test_kanji_counts_must_be_written_in_digits() -> None:
     script = _script()
-    script["figures"]["exit"]["steps"][1]["text"] = "損切りの幅の三倍に利確を置く"
-    assert any("漢数字 三" in text for text in _failures(script))
-    script["figures"]["exit"]["steps"][1]["text"] = "同一の足で 1.5 倍か 3.0 倍に利確を置く"
+    for text, found in (
+        ("損切りの幅の三倍に利確を置く", "三"),
+        ("損切りの幅の三 倍に利確を置く", "三"),
+        ("三として利確を置く", "三"),
+        ("直近二十の安値", "二十"),
+    ):
+        script["figures"]["exit"]["steps"][1]["text"] = text
+        assert any(f"漢数字 {found}" in t for t in _failures(script)), text
+    script["figures"]["exit"]["steps"][1]["text"] = "同一の足で一致したら 1.5 倍か 3.0 倍に利確"
     assert _failures(script) == []
+
+
+def test_invisible_characters_cannot_split_a_number() -> None:
+    for mark in ("͏", "️", "​", "ㅤ"):
+        script = _script()
+        script["figures"]["exit"]["steps"][1]["text"] = f"損切りの幅の 1{mark}1.5 倍"
+        texts = _failures(script)
+        assert texts and all("目に見えない文字" in t for t in texts), (mark, texts)
 
 
 def test_parameter_values_grid_values_and_sentence_numbers_are_allowed() -> None:
