@@ -1,0 +1,165 @@
+# generated-by: research_runner card=a-20261125-downtrend-break-trail card_sha256=b4ad21519dfdeec8a561cd868519a29369720ea3dc0a6c95c6d13fe47ec35026 generator=31a2566f0c84d76e42aff603e476b219864e32aad6edb6059ffcdff13db0fb66
+# 順 11 の実行器が仮説カード a-20261125-downtrend-break-trail から生成した戦略の宣言（D25 §3.8）。
+# 手で直さない（CI がカードから作り直してバイト単位で一致を確かめる。D25 §3.4）。
+# 成績の数値を書かない。
+
+schema_version: 1
+strategy_id: "c_a20261125_downtrend_break_trail_audusd"
+version: 1
+entry_policy:
+  kind: "IMMEDIATE"
+opportunity_validity:
+  bindings: []
+components:
+  - instance_id: "mid_ema"
+    component: "ema"
+    component_version: 1
+    inputs:
+      prices: ["market:AUDUSD/1h/bid:CLOSE"]
+    parameters:
+      period:
+        type: "INT"
+        value: 50
+      window_bars:
+        type: "INT"
+        value: 150
+    triggers:
+      - name: "h1"
+        when: "bar_close"
+        series: "AUDUSD/1h/bid"
+  - instance_id: "slow_ema"
+    component: "ema"
+    component_version: 1
+    inputs:
+      prices: ["market:AUDUSD/1h/bid:CLOSE"]
+    parameters:
+      period:
+        type: "INT"
+        value: 100
+      window_bars:
+        type: "INT"
+        value: 300
+    triggers:
+      - name: "h1"
+        when: "bar_close"
+        series: "AUDUSD/1h/bid"
+  - instance_id: "downtrend"
+    component: "price_compare"
+    component_version: 1
+    inputs:
+      left: ["output:mid_ema.value"]
+      right: ["output:slow_ema.value"]
+    parameters:
+      operator:
+        type: "STR"
+        value: "LT"
+    triggers:
+      - name: "h1"
+        when: "bar_close"
+        series: "AUDUSD/1h/bid"
+  - instance_id: "no_long"
+    component: "constant_condition"
+    component_version: 1
+    parameters:
+      value:
+        type: "BOOL"
+        value: false
+    triggers:
+      - name: "h1"
+        when: "bar_close"
+        series: "AUDUSD/1h/bid"
+  - instance_id: "market_state"
+    component: "permission_from_condition"
+    component_version: 1
+    inputs:
+      long_allowed: ["output:no_long.condition"]
+      short_allowed: ["output:downtrend.condition"]
+    triggers:
+      - name: "h1"
+        when: "bar_close"
+        series: "AUDUSD/1h/bid"
+  - instance_id: "breakout_level"
+    component: "extreme_price"
+    component_version: 1
+    inputs:
+      prices: ["market:AUDUSD/1h/bid:LOW"]
+    parameters:
+      lookback:
+        type: "INT"
+        value: 60
+      mode:
+        type: "STR"
+        value: "MIN"
+    triggers:
+      - name: "h1"
+        when: "bar_close"
+        series: "AUDUSD/1h/bid"
+  - instance_id: "stop_level"
+    component: "extreme_price"
+    component_version: 1
+    inputs:
+      prices: ["market:AUDUSD/1h/bid:HIGH"]
+    parameters:
+      lookback:
+        type: "INT"
+        value: 48
+      mode:
+        type: "STR"
+        value: "MAX"
+    triggers:
+      - name: "h1"
+        when: "bar_close"
+        series: "AUDUSD/1h/bid"
+  - instance_id: "entry_trigger"
+    component: "breakout_trigger"
+    component_version: 1
+    inputs:
+      price: ["market:AUDUSD/1h/bid:CLOSE"]
+      level: ["output:breakout_level.level"]
+    parameters:
+      direction:
+        type: "STR"
+        value: "SHORT"
+    triggers:
+      - name: "h1"
+        when: "bar_close"
+        series: "AUDUSD/1h/bid"
+  - instance_id: "entry_order"
+    component: "market_order_intent"
+    component_version: 1
+    inputs:
+      opportunity: ["output:entry_trigger.opportunity"]
+    triggers:
+      - name: "opp"
+        when: "input_event"
+        input_name: "opportunity"
+  - instance_id: "initial_stop"
+    component: "level_stop_loss"
+    component_version: 1
+    inputs:
+      opportunity: ["output:entry_trigger.opportunity"]
+      level: ["output:stop_level.level"]
+    triggers:
+      - name: "opp"
+        when: "input_event"
+        input_name: "opportunity"
+  - instance_id: "trailing"
+    component: "trailing_stop"
+    component_version: 1
+    inputs:
+      position: ["runtime:POSITION"]
+      level: ["output:stop_level.level"]
+    triggers:
+      - name: "h1"
+        when: "bar_close"
+        series: "AUDUSD/1h/bid"
+roles:
+  market_state: "market_state.permission"
+  trigger: "entry_trigger.opportunity"
+  order: "entry_order.intent"
+  protection: "initial_stop.protection"
+  exit: "trailing.action"
+opportunity_concurrency:
+  max_active: 1
+  on_new_trigger: "KEEP_EXISTING"
+  on_order_accepted: "KEEP_OTHERS"
