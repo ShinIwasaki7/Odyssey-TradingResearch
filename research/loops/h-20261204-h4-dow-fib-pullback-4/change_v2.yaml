@@ -1,0 +1,16 @@
+schema_version: 1
+card: "h-20261204-h4-dow-fib-pullback-4"
+from_version: 1
+decision: "CHANGE"
+change_kind: "PARAMETERS"
+operations:
+  - op: "remove_axis"
+    instance: "h1_wave"
+    parameter: "strength"
+  - op: "add_axis"
+    instance: "initial_stop_level"
+    parameter: "multiplier"
+    values: [1.0, 1.5, 2.0]
+reason: "両組とも証拠は足りたうえで収益性とドローダウンで落ち、すべての fold とすべての局面で負けていた。勝率が低く保有も短いので、入った直後に最初の損切りに掛かる取引が多いと読んだ。一時間足の波の山と谷の強さの軸は選ばれる値が fold ごとに揃わず、試行どうしの相関も高くて探索の幅として効いていないので外し、代わりに最初の損切りの距離の倍率を軸にする。"
+prediction: "最初の損切りを遠くした試行ほど勝率が上がり、選ばれる倍率は大きい側に揃うと予想する。一敗あたりの損失は試行あたりのリスク率で決まるので大きくは変わらず、勝ちの件数が増えてプロフィットファクターが版一より上がり、fold ごとの負けの幅も縮む。取引の件数はほぼ変わらず、保有期間は長くなる。"
+memo_sha256: "3176df8c853e20410ad80e82b146c3ef71ddefc4ab19f05467dfc8c36e9aef07"

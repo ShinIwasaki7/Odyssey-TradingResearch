@@ -1,0 +1,18 @@
+schema_version: 1
+card: "h-20261204-h4-dow-fib-pullback-4"
+version: 2
+experiment_id: "c_h20261204_h4_dow_fib_pullback_4_audusd"
+card_sha256: "c2666cd48421786ea78f7e42b6116df047268eff5312d0886f0eea0342331399"
+change_sha256: "a9f8828d4528c6b8ea196b32138b5c1f30a1a901e1eb43846c838bbadd71c21c"
+generator_digest: "31a2566f0c84d76e42aff603e476b219864e32aad6edb6059ffcdff13db0fb66"
+generated:
+  - path: "configs/experiments/c_h20261204_h4_dow_fib_pullback_4_audusd_v2.yaml"
+    sha256: "9ae4f7155537d46d1f1b7653a9dbd9e40509bcfe3a32ab233144fb9906aabae1"
+checks:
+  load: "PASS"
+  compile: "PASS"
+  prepare: "PASS"
+  trial_count: 6
+  rejected_count: 0
+  seconds: 207
+  max_rss_bytes: 7471362048
