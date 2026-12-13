@@ -1,0 +1,20 @@
+schema_version: 1
+card: "a-20261125-downtrend-break-trail"
+version: 1
+experiment_id: "c_a20261125_downtrend_break_trail_audusd"
+card_sha256: "b4ad21519dfdeec8a561cd868519a29369720ea3dc0a6c95c6d13fe47ec35026"
+change_sha256: null
+generator_digest: "31a2566f0c84d76e42aff603e476b219864e32aad6edb6059ffcdff13db0fb66"
+generated:
+  - path: "configs/experiments/c_a20261125_downtrend_break_trail_audusd.yaml"
+    sha256: "fd3dcdcb08484058117cc42bc1a51ccbb1ea0cfd4d457fde7fcf4318ac38aad6"
+  - path: "configs/strategies/c_a20261125_downtrend_break_trail_audusd_v1.yaml"
+    sha256: "0b85bea7ed093f130c20aeb9c31a753971ab0b65995ab2bcd551e908cd75171b"
+checks:
+  load: "PASS"
+  compile: "PASS"
+  prepare: "PASS"
+  trial_count: 4
+  rejected_count: 0
+  seconds: 273
+  max_rss_bytes: 7524712448
