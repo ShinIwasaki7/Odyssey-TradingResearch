@@ -384,8 +384,32 @@ def test_kanji_counts_must_be_written_in_digits() -> None:
     assert _failures(script) == []
 
 
+@pytest.mark.parametrize("text", ["損切りの幅の .20 倍", "-1.5 倍", "+20 本", "直近 −20 本"])
+def test_numbers_with_a_leading_point_or_a_sign_fail(text: str) -> None:
+    script = _script()
+    script["figures"]["exit"]["steps"][1]["text"] = text
+    assert any("対応しない数の表記" in t for t in _failures(script)), text
+
+
+@pytest.mark.parametrize("numeral", ["零", "廿", "伍", "萬", "壹", "參", "陸", "佰", "仟"])
+def test_rare_kanji_numerals_fail(numeral: str) -> None:
+    script = _script()
+    script["figures"]["exit"]["steps"][1]["text"] = f"直近{numeral}本の安値"
+    assert any(f"漢数字 {numeral}" in t for t in _failures(script))
+
+
+def test_checked_marks_cannot_be_changed_afterwards() -> None:
+    figure = _checked().figure("exit")
+    stairs = next(mark for mark in figure.marks if mark.kind == "stairs")
+    assert stairs.get("points") == ((6, 28), (20, 40))
+    with pytest.raises(TypeError):
+        stairs.fields["points"] = ()
+    with pytest.raises(AttributeError):
+        stairs.get("points").clear()
+
+
 def test_invisible_characters_cannot_split_a_number() -> None:
-    for mark in ("͏", "️", "​", "ㅤ"):
+    for mark in ("͏", "️", "​", "ㅤ", "\U000e0080", "", " "):
         script = _script()
         script["figures"]["exit"]["steps"][1]["text"] = f"損切りの幅の 1{mark}1.5 倍"
         texts = _failures(script)

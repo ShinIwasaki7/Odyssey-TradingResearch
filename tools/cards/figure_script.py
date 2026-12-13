@@ -42,6 +42,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from decimal import Decimal
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any, Final
 
 from odyssey_fx.app.config.loader import ConfigError, load_yaml_mapping
@@ -164,7 +165,12 @@ _TIMEFRAME_UNITS: Final[Mapping[str, tuple[str, str]]] = {
 }
 #: 漢数字（数の照らし合わせに当たらないので、どこにも書かせない。算用数字で書かせる。
 #: PR 本文の仮置き 8）。数の意味でない決まった言葉（`_KANJI_WORDS`）だけは除いてから探す。
-_KANJI_DIGIT: Final = re.compile(r"[〇一二三四五六七八九十百千万億兆壱弐参拾]+")
+_KANJI_DIGIT: Final = re.compile(
+    r"[〇零一二三四五六七八九十廿卅百千万億兆壱壹弐貳参參肆伍陸漆捌玖拾佰陌仟阡萬]+"
+)
+#: 対応しない数の表記（小数点で始まる「.20」・符号つきの「-1.5」「+2」）。数の一部だけを読んで
+#: カードの別の値と取り違えないよう、照らし合わせの前に落とす（Codex 3 巡目）。
+_ODD_NUMBER: Final = re.compile(r"(?<![0-9])\.[0-9]|[+\-−‐‑–—][0-9]")
 #: 漢数字を含むが数でない言葉（規則の説明に出る言葉に限る。足りなければ書き手が言い換える）。
 _KANJI_WORDS: Final = (
     "同一",
@@ -206,12 +212,27 @@ class Failure:
         return f"{self.label}: {self.detail}"
 
 
+def _frozen(value: object) -> object:
+    """並びを入れ子まで tuple にする（記号の項目を外から書き換えられないように）。"""
+    if isinstance(value, list | tuple):
+        return tuple(_frozen(item) for item in value)
+    return value
+
+
 @dataclass(frozen=True, slots=True)
 class Mark:
-    """記号 1 つ。`fields` は台本に書いた項目（種類ごとに `MARK_FIELDS` の項目だけ）。"""
+    """記号 1 つ。`fields` は台本に書いた項目（種類ごとに `MARK_FIELDS` の項目だけ）。
+
+    `fields` は読み取り専用の mapping で、点の並びは入れ子まで tuple（Codex 3 巡目。凍結した
+    データクラスの中に可変の dict・list を出さない）。
+    """
 
     kind: str
     fields: Mapping[str, Any]
+
+    def __post_init__(self) -> None:
+        frozen = {str(name): _frozen(value) for name, value in self.fields.items()}
+        object.__setattr__(self, "fields", MappingProxyType(frozen))
 
     def get(self, name: str, default: Any = None) -> Any:
         return self.fields.get(name, default)
@@ -310,11 +331,14 @@ def _invisible(character: str) -> bool:
     """目に見えない文字（数を見た目と違う形に割れる文字）。
 
     改行・制御文字（Cc）・行と段落の区切り（Zl・Zp）・幅の無い書式の文字（Cf。幅ゼロの空白など）・
-    結合の文字（Mn・Me。結合書記素結合子・異体字セレクタなど）・ハングルの埋め字。日本語の文は
+    結合の文字（Mn・Me。結合書記素結合子・異体字セレクタなど）・割り当ての無い文字（Cn）・
+    私用の文字（Co）・半角と全角のほかの空白（Zs）・ハングルの埋め字。日本語の文は
     NFC の合成済みの文字で書く前提で、結合の濁点（U+3099）も書けない。
     """
     category = unicodedata.category(character)
-    return category in {"Cc", "Cf", "Zl", "Zp", "Mn", "Me"} or character in _IGNORABLE
+    if category == "Zs":  # 空白は半角と全角の 2 つだけ（細い空白などで数を割れないように）
+        return character not in {" ", "\u3000"}
+    return category in {"Cc", "Cf", "Cn", "Co", "Zl", "Zp", "Mn", "Me"} or character in _IGNORABLE
 
 
 def _text_problem(value: object, limit: int) -> str | None:
@@ -775,6 +799,13 @@ def _check_numbers(
             plain = unicodedata.normalize("NFKC", text)
             for word in _KANJI_WORDS:
                 plain = plain.replace(word, "")
+            if _ODD_NUMBER.search(plain):
+                out.append(
+                    Failure(
+                        "numbers",
+                        f"{where}: 対応しない数の表記（.20・-1.5 など。0.20 のように書く）",
+                    )
+                )
             kanji = _KANJI_DIGIT.findall(plain)
             if kanji:
                 listed = ", ".join(kanji)
