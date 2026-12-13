@@ -27,6 +27,8 @@ __all__ = [
     "NOTICE_LABEL",
     "NOTICE_TITLE",
     "MIRROR_TITLE",
+    "REPRO_NOTICE_INTRO",
+    "REPRO_NOTICE_TITLE",
     "STRAY_TITLE",
     "PR_KIND_NAMES",
     "PullText",
@@ -46,6 +48,7 @@ __all__ = [
     "stray_line",
     "parse_answer",
     "place_label",
+    "repro_notice_line",
     "prereg_pull",
     "question_body",
     "question_title",
@@ -67,6 +70,20 @@ STRAY_TITLE: Final = "[runner] 知らせ: 実行器の記録に無い AWS の計
 #: Mac の結果の写しの食い違いの知らせ（D40 §4.6、H9 (a)。答えを求めない。ラベルは
 #: `NOTICE_LABEL`）。
 MIRROR_TITLE: Final = "[runner] 知らせ: Mac の結果の写しを止めたカード"
+#: 終わったカードの再現が失敗で終わった知らせ（D40 §0.5.12 の人間の決定「仮置き 2 は a」。答えを
+#: 求めない。ラベルは `NOTICE_LABEL`）。
+REPRO_NOTICE_TITLE: Final = "[runner] 知らせ: 終わったカードの再現が失敗で終わった"
+#: その知らせの issue の本文の書き出し（行の前に置く）。
+REPRO_NOTICE_INTRO: Final = (
+    "終わったカード（棄却などで終わりの段に入ったカード）に残っていた元の実験の再現が、カードが"
+    "終わった後に起動し、失敗で終わった知らせ（設計書 D40 の第0.5.12節・第8.7節）。結果が一致しない"
+    "（終了コードが 0 でない）ときは再現の結果を「不一致」と記録し、途中で消えた（終了コードを"
+    "書かずに処理が無くなった）ときは記録せず（未記録のまま）、どちらも「走っている」の印を消した。"
+    "カードの段・判定・台帳は動かさず、やり直さない。印が消えたので、Mac の結果の置き場の正本を"
+    "研究の置き場（S3）に切り替える待ちは外れる。答えは要らない（実行器はこの issue のコメントを"
+    "読まない）。開いている間は同じ issue に追記し、閉じた後に新しく起きたら新しい issue を作る。"
+    "成績の数値・判定の値は書かない。"
+)
 
 
 #: カードの実行の場所の表示（D40 §3.5、仮置き 6）。値はカードの場所の記録の `place`。
@@ -384,6 +401,13 @@ def mirror_line(*, card: str, count: int, at: str) -> str:
     """写しの食い違いの知らせの 1 行（カードの名前・食い違った物の数・時刻だけ。人間の確認 5 の
     1。物の名前は実行器の状態の下の層 2 の控え `mirrored_results/<カード>.json` の `conflict`）。"""
     return f"- カード {card}・食い違った物 {count} 個・{at}"
+
+
+def repro_notice_line(*, card: str, vanished: bool, at: str) -> str:
+    """終わったカードの再現の失敗の知らせの 1 行（カードの名前・不一致か途中で消えたか・時刻だけ。
+    形は写しの食い違いの知らせの行 `mirror_line` にそろえる。終了コードの値は書かない）。"""
+    what = "途中で消えた（未記録のまま）" if vanished else "結果が一致しない（「不一致」と記録）"
+    return f"- カード {card}・{what}・{at}"
 
 
 def mirror_body(lines: Sequence[str]) -> str:
