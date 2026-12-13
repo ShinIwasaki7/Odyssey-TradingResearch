@@ -1,0 +1,13 @@
+schema_version: 1
+card: "a-20261125-downtrend-break-trail"
+from_version: 1
+decision: "CHANGE"
+change_kind: "PARAMETERS"
+operations:
+  - op: "set_axis_values"
+    instance: "stop_level"
+    parameter: "lookback"
+    values: [96, 192]
+reason: "両組とも証拠は足り、ドローダウンの床も満たしたが、収益性で落ちた。損失の最大の源が下降・値動き小の局面で、そこでの勝率が低い。利確を置かず追従の損切りだけで出る形なのに平均利益と平均損失の比が伸びていない。候補の組では損切りの窓の長い方が多く選ばれ、格子の端に偏った。損切りの窓が短く、下げの流れの中の戻りで追従の損切りにかかって早く出ていると読み、損切りの窓の格子を長い方へ動かす。"
+prediction: "取引件数はほぼ同じか少し減り、証拠は足りたまま。保有期間が伸び、下降の局面での勝率が上がり、平均利益と平均損失の比も上がる。下降・値動き小の局面の負けが縮む。上昇・値動き大の局面の負けは入場の向きの条件が原因なので残る。"
+memo_sha256: "3b75c12068791d232b54c20c977bb1ac01dded5063d22bf133eadbc8ad1ed02b"
