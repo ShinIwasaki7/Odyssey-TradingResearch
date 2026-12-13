@@ -571,8 +571,10 @@ class Runner:
         self._auto_checks(ctx)
         self._sweep_workers(ctx)
         self._sweep_final_copies(ctx)
-        for card in self._active(ctx):
+        active = self._active(ctx)
+        for card in active:
             self._advance(ctx, card)
+        self._poll_finished_repro(ctx, {card.card_id for card in active})
         for stage in (
             self._watch_ledger_lock,
             self._store_upkeep,
@@ -3845,19 +3847,62 @@ class Runner:
                     card.reservations.append("reproduce")
             return
         card.procs.pop("reproduce", None)
-        locked = self.ports.wrapper.contract().locked_exit_code
-        if locked is not None and code == locked:
-            # 元の版の実行中の印のロックが取れない拒否: 不一致に数えず、待って起動し直す
-            # （探索の run の仮置き 36 と同じ扱い）。
-            card.checks["repro_retry_after"] = format_time(ctx.now + LOCKED_WAIT)
-            if "reproduce" not in card.reservations:
-                card.reservations.append("reproduce")
+        if self._repro_locked(ctx, card, code):
             return
         if code == 0:
             card.repro = "MATCH"
         else:
             card.repro = "MISMATCH"
             self._stop_card(ctx, card, "REPRO_MISMATCH", f"終了コード {code}")
+
+    def _repro_locked(self, ctx: _Context, card: CardState, code: int) -> bool:
+        """元の版の実行中の印のロックが取れない拒否か。そうなら不一致に数えず、待って起動し直す
+        （探索の run の仮置き 36 と同じ扱い）。"""
+        locked = self.ports.wrapper.contract().locked_exit_code
+        if locked is None or code != locked:
+            return False
+        card.checks["repro_retry_after"] = format_time(ctx.now + LOCKED_WAIT)
+        if "reproduce" not in card.reservations:
+            card.reservations.append("reproduce")
+        return True
+
+    def _poll_finished_repro(self, ctx: _Context, advanced: set[str]) -> None:
+        """終わったカード（C14）の再現の終わりを拾う（D40 §8.7 の PR4-27、人間の決定 E1 a）。
+
+        終わったカードは 1 歩のカードの段（`_advance`）に入らない（`_active`）ので、終わった後に
+        起動した再現の終わりを `_poll_repro` が拾わず、「走っている」の印が残って、正本を S3 に
+        切り替えない待ち（PR4-20、人間の決定 D4 a）が外れなかった。ここでは、この 1 歩で
+        `_advance` を通らなかった C14 のカードのうち、Mac で走らせた再現（外の仕事の識別子の
+        無い処理）だけを見る。AWS のカードの外の仕事は見ない（AWS の動きは変えない）。
+
+        - 終了コード 0（一致）: 印を消し、結果を「一致」と記録する（進行中のカードと同じ）。
+        - 元の版のロックの拒否: 印を消して予約に戻し、待って起動し直す（進行中のカードと同じ）。
+        - それ以外（不一致の終了コード、終了コードを書かずに消えた）: 進行中のカードと同じ扱い
+          （止めて問う・道具の失敗）にすると終わったカードの段を止まり（C13）に動かすので、
+          ここでは扱わず、いまのまま印を残す（正本を切り替えない側）。扱いは人間の決定待ち。
+
+        カードの段・判定（`outcome`）・台帳は変えない。
+        """
+        for card in self._ordered(ctx):
+            if card.card_id in advanced or card.phase != CardPhase.C14.name:
+                continue
+            proc = card.procs.get("reproduce")
+            if proc is None or proc.get("job_id"):
+                continue
+            code = self._proc_exit(ctx, proc)
+            if code is None:
+                continue
+            try:
+                if self._repro_locked(ctx, card, code):
+                    card.procs.pop("reproduce", None)
+                    continue
+            except ToolFailure as exc:
+                ctx.notes.append(f"{card.card_id}: 終わったカードの再現の終わりを読めない: {exc}")
+                continue
+            if code == 0:
+                card.procs.pop("reproduce", None)
+                card.repro = "MATCH"
+                ctx.notes.append(f"{card.card_id}: 終わったカードの再現の終わりを拾った（一致）")
 
     # --- 切り離した処理 -------------------------------------------------------------------
 

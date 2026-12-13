@@ -1032,6 +1032,115 @@ def test_a_card_with_a_pending_reproduction_does_not_switch(
     assert world.places.results_on_s3(MAC)
 
 
+def _finished_with_reproduction(world: World) -> None:
+    """棄却で終わったカード（C14）に再現の予約が残り、終わった後に再現が起動した形。"""
+    rejected = _card(
+        world,
+        MAC,
+        EXP,
+        phase="C14",
+        outcome="GATE_FAILED",
+        reservations=["reproduce"],
+        checks={"repro_wanted": True},
+    )
+    _save(world, rejected)
+    world.files(EXP, 1, RUNNING)
+    world.step()
+    card = world.rig.card(MAC)
+    assert "reproduce" in card["procs"] and not card["reservations"]  # 終わった後に起動した
+    assert not world.places.results_on_s3(MAC)
+
+
+def test_a_finished_cards_reproduction_end_is_picked_up_and_the_switch_follows(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """人間の決定 E1 a（D40 §8.7 の PR4-27）: 終わったカードの再現の終わり（一致）を拾い、
+    「走っている」の印を消す。D4 a の待ちが外れて正本を S3 に切り替えられる。段・判定は変えない。"""
+    world = _world(tmp_path, monkeypatch)
+    _finished_with_reproduction(world)
+    prs = len(world.rig.world.routine())
+    issues = len(world.rig.world.issues)
+    world.rig.procs.finish("reproduce", 0)
+    notes = world.step()
+    assert any("終わったカードの再現の終わりを拾った（一致）" in note for note in notes)
+    card = world.rig.card(MAC)
+    assert "reproduce" not in card["procs"] and "reproduce" not in card["reservations"]
+    assert card["repro"] == "MATCH"
+    assert card["phase"] == "C14" and card["outcome"] == "GATE_FAILED"
+    assert not card["reasons"]
+    assert len(world.rig.world.routine()) == prs  # 記録の PR（台帳）を作らない
+    assert len(world.rig.world.issues) == issues  # 問いも知らせも作らない
+    world.step()
+    assert world.places.results_on_s3(MAC)
+    assert world.rig.card(MAC)["phase"] == "C14"
+
+
+def test_a_finished_cards_reproduction_refused_by_the_lock_is_relaunched(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """終わったカードの再現がロックの拒否で終わった: 進行中のカードと同じく、不一致に数えず予約に
+    戻して待つ（切り替えの待ちは続く）。"""
+    world = _world(tmp_path, monkeypatch)
+    _finished_with_reproduction(world)
+    world.rig.procs.finish("reproduce", world.rig.wrapper.locked_code)
+    world.step()
+    card = world.rig.card(MAC)
+    assert "reproduce" not in card["procs"] and "reproduce" in card["reservations"]
+    assert card["checks"]["repro_retry_after"]
+    assert card["repro"] is None
+    assert card["phase"] == "C14" and not card["reasons"]
+    assert not world.places.results_on_s3(MAC)
+
+
+@pytest.mark.parametrize("vanish", [False, True])
+def test_a_finished_cards_failed_reproduction_keeps_the_mark_as_before(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, vanish: bool
+) -> None:
+    """終わったカードの再現が不一致の終了コードで終わったか、終了コードを書かずに消えた: 進行中の
+    カードと同じ扱いは段を止まり（C13）に動かすので、扱いが決まるまでいまのまま印を残す
+    （切り替えない側。段・問いは変えない）。"""
+    world = _world(tmp_path, monkeypatch)
+    _finished_with_reproduction(world)
+    if vanish:
+        world.rig.procs.alive_pids.discard(int(world.rig.procs.by_kind("reproduce")["pid"]))
+    else:
+        world.rig.procs.finish("reproduce", 6)
+    issues = len(world.rig.world.issues)
+    world.step()
+    world.step()
+    card = world.rig.card(MAC)
+    assert "reproduce" in card["procs"]
+    assert card["repro"] is None
+    assert card["phase"] == "C14" and not card["reasons"]
+    assert len(world.rig.world.issues) == issues
+    assert not world.places.results_on_s3(MAC)
+
+
+def test_a_finished_card_with_an_open_ending_pr_keeps_the_existing_reading(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """終わりの PR が開いている終わったカードは、この PR の前から 1 歩のカードの段で再現の終わりを
+    拾う（進行中のカードと同じ扱い。不一致なら止めて問う）。この PR はその道を変えない。"""
+    world = _world(tmp_path, monkeypatch)
+    _finished_with_reproduction(world)
+    rig = world.rig
+    branch = f"runner/done-{MAC}"
+    rig.world.branches[branch] = rig.world.derive(rig.world.main, {"done.txt": b"done"})
+    number = rig.world.open_pr(branch, f"[runner] {branch}", "本文")
+    store = StateStore(rig.paths.state_dir)
+    card = store.load_card(MAC)
+    card.pr = {"kind": "done", "version": 1, "number": number}
+    store.save_card(card)
+    rig.procs.finish("reproduce", 6)
+    notes = world.step()
+    assert not any("終わったカードの再現の終わりを拾った" in note for note in notes)
+    card = store.load_card(MAC)
+    assert "reproduce" not in card.procs
+    assert card.repro == "MISMATCH"
+    assert card.phase == "C13" and card.return_phase == "C14"
+    assert card.find_reason("REPRO_MISMATCH") is not None
+
+
 def test_rows5_and_6_a_target_card_in_mx_never_switches(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
