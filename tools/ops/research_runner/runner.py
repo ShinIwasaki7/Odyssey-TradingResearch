@@ -3115,7 +3115,11 @@ class Runner:
 
     def _launch_figure(self, ctx: _Context, card_id: str, before: FigureRecord | None) -> None:
         """図の書き手を起動する。起動の前に「作成中」の印を保存する（D25 §2.4 の照合の (0)）。"""
-        retrying = before is not None and before.state == NEEDED and before.attempts >= 1
+        previous = None
+        if before is not None and before.state == NEEDED and before.attempts >= 1:
+            # 利用上限で戻した試みは、前に渡した 1 回目の失敗の中身（`previous`）をそのまま使う
+            # （戻した記録の結果は空なので、作り直さない）。
+            previous = before.previous or before.previous_text()
         attempt = before.attempts + 1 if before is not None and before.state == NEEDED else 1
         record = FigureRecord(
             card=card_id,
@@ -3123,7 +3127,7 @@ class Runner:
             attempts=attempt,
             result=None,
             card_sha256=before.card_sha256 if before is not None else None,
-            previous=before.previous_text() if retrying and before is not None else None,
+            previous=previous,
             started_at=format_time(ctx.now),
             updated_at=format_time(ctx.now),
         )
@@ -3141,7 +3145,10 @@ class Runner:
             self._stop_global(ctx, identifier, f"{FIGURE_ROLE}（カード {card_id}）: {exc}")
             return
         except WorkerUnavailable as exc:
-            self._figure_failed(ctx, record, RESULT_LAUNCH_FAILED, str(exc))
+            # 誤りの詳細（パス・誤りの番号など）は実行器の出力の行にだけ出し、記録と 2 回目の束に
+            # 入る説明は決まった短い文にする。
+            ctx.notes.append(f"{card_id}: 図の書き手を起動できない: {exc}")
+            self._figure_failed(ctx, record, RESULT_LAUNCH_FAILED)
             return
         self.events.add(ctx.now, "figure_run", card=card_id, attempt=attempt)
         ctx.notes.append(f"{card_id}: 図の書き手を起動した（試み {attempt}）")

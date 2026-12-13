@@ -245,6 +245,9 @@ def test_the_bundle_holds_only_the_listed_files(workers: tuple[ClaudeWorkers, _P
     sentences = (bundle / "sentences.md").read_text(encoding="utf-8")
     for sentence in figure_script.card_sentences(parse_card(RAW_CARD)):
         assert f"- {sentence}" in sentences
+    # 役割ごとの機械の文（D41 の仮置き 22）: 見出しで分ける。
+    assert "## Entry の条件" in sentences and "## Exit の条件" in sentences
+    assert "## 役割: 入る合図（取引機会）" in sentences
     assert (bundle / "rules" / "figure_script_guide.md").read_bytes() == GUIDE
     mode = (bundle / FIGURE_CHECK).stat().st_mode
     assert mode & stat.S_IXUSR and not mode & stat.S_IWUSR
@@ -596,6 +599,48 @@ def test_a_usage_limit_is_not_counted_and_stops_everything(rig: Rig) -> None:
     record = _record(rig)
     assert (record["state"], record["attempts"]) == (NEEDED, 0)
     assert [item["reason"] for item in rig.state()["reasons"]] == ["USAGE_LIMIT"]
+
+
+def test_a_usage_limit_on_the_second_attempt_keeps_the_first_failure(rig: Rig) -> None:
+    """2 回目が利用上限で戻っても、起動し直す 2 回目の束に 1 回目の失敗の中身が入る。"""
+    failures = (("numbers", "数の照らし合わせ: 入る合図の図の文 1: カードに無い数 7"),)
+    rig.workers.add(
+        FIGURE_ROLE,
+        FigureOutput(card_sha256(RAW_CARD), failures=failures),
+        status=WorkerStatus.REJECTED,
+    )
+    rig.workers.add(FIGURE_ROLE, status=WorkerStatus.USAGE_LIMIT)
+    rig.step()
+    rig.step()
+    rig.step()
+    record = _record(rig)
+    assert (record["state"], record["attempts"]) == (NEEDED, 1)
+    # 人間が回復の後に「続ける」と答えた形（止まりの理由を外す）。
+    store = StateStore(rig.paths.state_dir)
+    state = store.load_global()
+    assert state is not None
+    state.reasons = []
+    store.save_global(state)
+    rig.workers.hold.add(FIGURE_ROLE)
+    rig.step()
+    again = _figure_launches(rig)[-1]
+    assert again.attempt == 2
+    assert "数の照らし合わせ" in again.extra["previous"]
+    assert "機械の検査に落ちた" in again.extra["previous"]
+
+
+def test_a_launch_failure_keeps_error_details_out_of_the_record(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refuse(request: WorkerRequest) -> None:
+        raise WorkerUnavailable("束を写せない: [Errno 13] /秘密の/場所")
+
+    monkeypatch.setattr(rig.workers, "launch", refuse)
+    notes = rig.step()
+    record = _record(rig)
+    assert record["result"] == RESULT_LAUNCH_FAILED and record["detail"] is None
+    assert "秘密" not in json.dumps(record, ensure_ascii=False)
+    assert any("秘密" in note for note in notes)
 
 
 def test_a_bundle_outside_the_list_stops_without_counting(

@@ -741,14 +741,15 @@ def _figure_card(view: RepoView, card_id: str) -> tuple[str, bytes]:
 def card_sentences_document(raw: bytes) -> bytes:
     """カード 1 枚から作る機械の文（`sentences.md`。仮置き 22）。成績を含まない。
 
-    読み戻しの章 1〜3 と数の照らし合わせが使う関数（`card_sentences`）の文を 1 行ずつ並べる。
-    カードを読めない・文を作れなければ `ToolFailure`。
+    読み戻しの章 1〜3 と数の照らし合わせが使う関数の文を、見出し（Entry と Exit の条件・待ち方・
+    役割ごと・役割に届かない部品）ごとに 1 行ずつ並べる（`card_sentence_sections`。文の集まりは
+    `card_sentences` と同じ）。カードを読めない・文を作れなければ `ToolFailure`。
     """
-    from tools.cards.figure_script import card_sentences
+    from tools.cards.figure_script import card_sentence_sections
     from tools.ops.hypothesis_cards.card import parse_card
 
     try:
-        sentences = card_sentences(parse_card(raw))
+        sections = card_sentence_sections(parse_card(raw))
     except Exception as exc:  # noqa: BLE001 - カードの中身の想定外も束を作れないとして返す
         raise ToolFailure(f"カードから機械の文を作れない（{type(exc).__name__}）") from exc
     lines = [
@@ -757,9 +758,9 @@ def card_sentences_document(raw: bytes) -> bytes:
         "読み戻しのページと同じ関数で、このカード 1 枚から作った規則の文（正確な全文）。",
         "台本の説明の文と図の中の文字に書いてよい数は、カードの部品のパラメータの値（格子の値を",
         "含む）と、ここに出る数だけ。",
-        "",
-        *(f"- {sentence}" for sentence in sentences),
     ]
+    for heading, sentences in sections:
+        lines.extend(["", f"## {heading}", "", *(f"- {sentence}" for sentence in sentences)])
     return ("\n".join(lines) + "\n").encode("utf-8")
 
 

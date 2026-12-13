@@ -49,7 +49,7 @@ from typing import Any, Final
 from odyssey_fx.app.config.loader import ConfigError, load_yaml_mapping
 from odyssey_fx.strategy.catalog.initial import INITIAL_CATALOG
 from odyssey_fx.strategy.catalog.registry import ComponentRegistry
-from tools.cards.sentences import describe_strategy
+from tools.cards.sentences import ComponentText, Line, describe_strategy
 from tools.ops.hypothesis_cards.card import (
     Card,
     CardFormatError,
@@ -647,17 +647,33 @@ def card_sentences(card: Card, *, catalog: ComponentRegistry = INITIAL_CATALOG) 
     カタログのパラメータの説明の文は入れない（カタログの説明の数が照らし合わせを緩めないように。
     PR 本文の仮置き）。
     """
-    text = describe_strategy(card.strategy, axes=_axes(card), catalog=catalog)
-    out: list[str] = []
-    for line in (*text.conditions.entry, *text.conditions.exit, *text.waiting):
-        out.extend((line.text, *line.alternatives))
-    for line, chain in text.roles:
-        out.extend((line.text, *line.alternatives))
-        for item in chain:
-            out.extend((item.text, *item.alternatives))
-    for item in text.unreached:
-        out.extend((item.text, *item.alternatives))
+    out = [
+        sentence for _, lines in card_sentence_sections(card, catalog=catalog) for sentence in lines
+    ]
     return tuple(dict.fromkeys(out))
+
+
+def card_sentence_sections(
+    card: Card, *, catalog: ComponentRegistry = INITIAL_CATALOG
+) -> tuple[tuple[str, tuple[str, ...]], ...]:
+    """`card_sentences` と同じ文を、見出しごと（Entry と Exit の条件・待ち方・役割ごと・役割に
+    届かない部品）に分けたもの。図の書き手の束の `sentences.md`（役割ごとの機械の文。D41 の
+    仮置き 22）が使う。文の集まりは `card_sentences` と同じ。"""
+    text = describe_strategy(card.strategy, axes=_axes(card), catalog=catalog)
+
+    def lines(*items: Line | ComponentText) -> tuple[str, ...]:
+        return tuple(sentence for item in items for sentence in (item.text, *item.alternatives))
+
+    sections: list[tuple[str, tuple[str, ...]]] = [
+        ("Entry の条件", lines(*text.conditions.entry)),
+        ("Exit の条件", lines(*text.conditions.exit)),
+        ("待ち方と期限・取引機会を有効に保つ条件・同時の数", lines(*text.waiting)),
+    ]
+    for line, chain in text.roles:
+        sections.append((f"役割: {line.label}", lines(line, *chain)))
+    if text.unreached:
+        sections.append(("役割に届かない部品", lines(*text.unreached)))
+    return tuple((heading, body) for heading, body in sections if body)
 
 
 def _timeframe_words(timeframes: Iterable[str]) -> re.Pattern[str] | None:
