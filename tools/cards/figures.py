@@ -24,7 +24,7 @@
   標準出力は合否と、落ちた項目の名前と理由だけ。
 - `render`: 検査に通った台本から見本の HTML を書く（実装と試験で使う。架空のデータだけ）。
 - 終了コード: 0 = 合格（`render` は書けた）、1 = 検査に落ちた、2 = 入力の誤り（ファイルが無い・
-  読めない）。
+  読めない・`render` の出力先が既にある。既にあるファイルは上書きしない）。
 """
 
 from __future__ import annotations
@@ -525,7 +525,12 @@ def main(argv: list[str] | None = None) -> int:
         _report(result)
         return 1
     args.out.parent.mkdir(parents=True, exist_ok=True)
-    args.out.write_text(sample_page(result.script), encoding="utf-8")
+    try:  # 既にあるファイルは上書きしない（入力のカードや台本を指したときも消さない）
+        with args.out.open("x", encoding="utf-8") as handle:
+            handle.write(sample_page(result.script))
+    except FileExistsError:
+        print(f"既にある（上書きしない）: {args.out}", file=sys.stderr)
+        return 2
     print(args.out)
     return 0
 

@@ -514,6 +514,11 @@ def test_the_render_command_writes_only_a_checked_script(tmp_path: Path) -> None
     out = tmp_path / "out" / "sample.html"
     assert figures.main(["render", str(good), "--card", str(card), "--out", str(out)]) == 0
     page = out.read_text(encoding="utf-8")
+    # 既にあるファイル（見本・入力の台本）は上書きしない。
+    assert figures.main(["render", str(good), "--card", str(card), "--out", str(out)]) == 2
+    assert out.read_text(encoding="utf-8") == page
+    assert figures.main(["render", str(good), "--card", str(card), "--out", str(good)]) == 2
+    assert good.read_bytes() == _dump(_script())
     assert page.startswith("<!DOCTYPE html>") and "規則の図（見本）" in page
     bad_script = _script()
     bad_script["figures"]["exit"]["steps"][1]["text"] = "2.5 倍"
