@@ -99,6 +99,7 @@ import yaml
 from tools.ops.hypothesis_cards.card import CARD_ID_PATTERN, SYMBOLS, experiment_id_of
 from tools.ops.research_runner.workcopy import fetched_at
 from tools.viewer.markdown_html import Document, convert
+from tools.viewer.style import NavLink, nav_row
 
 # --- 語彙の表示 ---------------------------------------------------------------------
 
@@ -161,6 +162,10 @@ _MARKET_REF = re.compile(
 READBACK_DIR = "runs/viewer/cards"
 #: 読み戻しの一覧のページ（`READBACK_DIR` の中。`tools.cards.readback.INDEX_FILE` と同じ）。
 READBACK_INDEX = "index.html"
+#: 行き来の行の行き先（研究の画面の出力のフォルダからの相対。D41 の仮置き 9）。進行状況の画面は
+#: `tools.viewer.progress_page` が同じフォルダに書く。
+PROGRESS_PAGE = "progress.html"
+CARDS_INDEX = "cards/index.html"
 #: トレードの図のページ（版のフォルダからの相対。`tools.viewer.trade_charts` の既定の出力）。
 CHARTS_FILE = Path("charts") / "index.html"
 #: 縮小の図（版のフォルダからの相対。図のページの場面の id と同じ名前。D30 の仮置き 41）と見出し。
@@ -1256,11 +1261,30 @@ def page_data(experiments: Sequence[ExperimentView], out_dir: Path | None = None
     return {"experiments": payload, "openSections": OPEN_REPORT_SECTIONS}
 
 
+def screens_row(out_dir: Path | None) -> str:
+    """進行状況・研究の画面・カードの一覧の行き来の行（D41 の仮置き 9）。ほかのページは
+    **あるかどうかだけ**を見る（中身は読まない）。"""
+    progress = out_dir is not None and (out_dir / PROGRESS_PAGE).is_file()
+    cards = out_dir is not None and (out_dir / CARDS_INDEX).is_file()
+    return nav_row(
+        [
+            NavLink("進行状況", PROGRESS_PAGE if progress else None),
+            NavLink("研究の画面", None, current=True),
+            NavLink("カードの一覧", CARDS_INDEX if cards else None),
+        ],
+        tag="div",
+    )
+
+
 def render_page(
     experiments: Sequence[ExperimentView], generated_at: str, out_dir: Path | None = None
 ) -> str:
     data = json.dumps(page_data(experiments, out_dir), ensure_ascii=False).replace("</", "<\\/")
-    return _PAGE.replace("__GENERATED_AT__", _esc(generated_at)).replace("__DATA__", data)
+    return (
+        _PAGE.replace("__SCREENS__", screens_row(out_dir))
+        .replace("__GENERATED_AT__", _esc(generated_at))
+        .replace("__DATA__", data)
+    )
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -1340,6 +1364,13 @@ code { background: var(--code); padding: 1px 4px; border-radius: 4px; }
 nav { background: var(--panel); border-right: 1px solid var(--line); padding: 16px 0;
   position: sticky; top: 0; height: 100vh; overflow-y: auto; }
 nav h1 { font-size: 15px; margin: 0 16px 4px; }
+nav .screens { display: flex; flex-wrap: wrap; gap: 2px 14px; margin: 0 16px 12px;
+  font-size: 13px; }
+nav .screens a, nav .screens span { color: var(--muted); text-decoration: none;
+  padding-block: 4px; }
+nav .screens [aria-current] { color: var(--text); font-weight: 700;
+  box-shadow: inset 0 -2px var(--text); }
+nav .screens span.off { opacity: .6; }
 nav .generated { color: var(--muted); font-size: 12px; margin: 0 16px 16px; }
 nav .exp { margin-bottom: 12px; }
 nav .exp-name { font-weight: 600; font-size: 13px; padding: 4px 16px; word-break: break-all; }
@@ -1435,7 +1466,7 @@ details.more > summary .muted { font-weight: 400; font-size: 12.5px; }
 </style>
 </head>
 <body>
-<nav id="nav"><h1>研究の画面</h1><p class="generated">作成 __GENERATED_AT__</p></nav>
+<nav id="nav">__SCREENS__<h1>研究の画面</h1><p class="generated">作成 __GENERATED_AT__</p></nav>
 <main id="main"></main>
 <script id="data" type="application/json">__DATA__</script>
 <script>

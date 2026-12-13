@@ -1,0 +1,609 @@
+"""進行状況の画面と 5 分ごとの処理（D41 §3、実装 PR 1）。
+
+「いま、どのカードのどの版が、どこ（Mac / AWS）で、どこまで進んでいるか。止まっているカードは
+あるか。実行器は動いているか」に答える 1 枚の HTML を書く（1 画面 1 問い。D30 §13.2）。
+
+使い方（launchd が 5 分ごとに呼ぶ。仮置き 5）::
+
+    uv run python -m tools.viewer.progress_page --repo <主の作業木>
+    uv run python -m tools.viewer.progress_page launchd-plist --repo <主の作業木>
+
+1 回の処理（D41 §3.4）:
+
+1. 手元の画面の入力の指紋（仮置き 14・23）を計算する。前回の記録と違えば、読み戻し
+   （`tools.cards.readback --all`）→ 研究の画面（`tools.viewer.research_viewer`）の順で作り直す。
+   作り直しが全部成功したときだけ指紋を書く（表 2-3）。写しの画面は実装 PR 5 で足す。
+2. 実行器の状態を読み、段の記録（`runs/viewer/progress_seen.json`。表 2-1）を進め、進行状況の
+   画面 `runs/viewer/progress.html` を書く（仮置き 9）。
+
+- 失敗は実行器に何も起こさない。失敗は `runs/viewer/progress.log` に残し、次の 5 分でやり直す。
+  画面は書きかけの名前に書いてから置き換える（前回の画面を壊さない）。
+- 画面には成績・判定の値が入らない（材料のどれにも無い。D41 §8）。標準出力にも出さない。
+- 画面は 5 分ごとに自分で読み直す（`<meta http-equiv="refresh" content="300">`）。
+- `launchd-plist`: launchd の利用者のエージェントの定義の例を標準出力に書く（登録はしない。
+  登録は人間が `launchctl bootstrap` で行う）。`PATH` はシステムの場所の後に `uv` の
+  ディレクトリを置く。`uv` が見つからなければ定義を出さずに終了コード 2。
+"""
+
+from __future__ import annotations
+
+import argparse
+import html
+import os
+import re
+import shutil
+import subprocess
+import sys
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Final
+from xml.sax.saxutils import escape
+
+from tools.ops.hypothesis_cards.repo import ToolFailure
+from tools.ops.research_runner.state import CardPhase, GlobalPhase
+from tools.ops.research_runner.texts import place_label
+from tools.viewer.progress_data import (
+    BANDS,
+    STALE_AFTER,
+    CardRow,
+    FingerprintError,
+    Paths,
+    Snapshot,
+    band_of,
+    collect,
+    fingerprint_local,
+    load_fingerprint,
+    load_seen,
+    save_fingerprint,
+    save_seen,
+)
+from tools.viewer.style import BASE_CSS, NAV_CSS, TOKENS_CSS, NavLink, nav_row
+
+__all__ = ["LABEL", "Git", "main", "plist_text", "render", "tick"]
+
+LABEL: Final = "local.odyssey.research-progress"
+#: 5 分ごと（仮置き 5。実行器の `StartInterval` と同じ値）。
+INTERVAL_SECONDS: Final = 300
+#: 作り直しの道具 1 つの時間の上限（次の 5 分の回より前に終える）。
+REBUILD_TIMEOUT_SECONDS: Final = 240
+SYSTEM_PATH: Final = ("/usr/bin", "/bin", "/usr/sbin", "/sbin")
+_GITHUB: Final = re.compile(r"github\.com[:/](?P<slug>[^/\s]+/[^/\s]+?)(?:\.git)?/?$")
+
+
+# --- 外の口（試験では偽物に替える） ---------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class Git:
+    """主の作業木の HEAD と、issue のリンクの根（GitHub の `owner/repo`）。"""
+
+    run: Callable[[Sequence[str]], subprocess.CompletedProcess[str]]
+
+    def head(self, repo: Path) -> str:
+        done = self.run(["git", "-C", str(repo), "rev-parse", "HEAD"])
+        if done.returncode != 0:
+            raise ToolFailure(f"主の作業木の HEAD を読めない: {done.stderr.strip()}")
+        return done.stdout.strip()
+
+    def issue_base(self, repo: Path) -> str | None:
+        done = self.run(["git", "-C", str(repo), "remote", "get-url", "origin"])
+        matched = _GITHUB.search(done.stdout.strip()) if done.returncode == 0 else None
+        return None if matched is None else f"https://github.com/{matched['slug']}/issues/"
+
+
+def _run(command: Sequence[str]) -> subprocess.CompletedProcess[str]:
+    try:
+        return subprocess.run(  # noqa: S603  決まったコマンドだけを呼ぶ
+            list(command), capture_output=True, text=True, check=False, timeout=60
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return subprocess.CompletedProcess(list(command), 124, "", str(exc))
+
+
+#: 作り直しの道具を 1 つ走らせる口（コマンド → 終了コードと出力）。
+Rebuilder = Callable[[Sequence[str], Path], tuple[int, str]]
+
+
+def _rebuild_run(command: Sequence[str], cwd: Path) -> tuple[int, str]:
+    try:
+        done = subprocess.run(  # noqa: S603  決まったコマンドだけを呼ぶ
+            list(command),
+            cwd=cwd,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=REBUILD_TIMEOUT_SECONDS,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return 124, str(exc)
+    return done.returncode, (done.stdout + done.stderr).strip()
+
+
+# --- 作り直し（表 2-3） ----------------------------------------------------------
+
+
+def rebuild_commands(repo: Path, out_next: Path) -> list[list[str]]:
+    """手元の画面の作り直しのコマンド（読み戻し → 研究の画面。D41 §3.4）。"""
+    return [
+        [
+            sys.executable,
+            "-m",
+            "tools.cards.readback",
+            "--all",
+            "--runs-root",
+            str(repo),
+            "--repo-root",
+            str(repo),
+        ],
+        [
+            sys.executable,
+            "-m",
+            "tools.viewer.research_viewer",
+            "--runs-root",
+            str(repo),
+            "--repo-root",
+            str(repo),
+            "--out",
+            str(out_next),
+        ],
+    ]
+
+
+#: 読み戻しの終了コードのうち、ページを書き終えたもの（1 = 説明が無い部品のあるカードがある、
+#: 2 = 読めないカードがある。どちらも一覧のページに理由を出して書き終える）。
+_READBACK_WROTE: Final = frozenset({0, 1, 2})
+
+
+def rebuild_local(paths: Paths, rebuild: Rebuilder, log: Callable[[str], None]) -> bool:
+    """読み戻し → 研究の画面を作り直す。全部成功したら真。研究の画面は書きかけの名前に書いてから
+    置き換える。"""
+    out = paths.viewer / "index.html"
+    out_next = paths.viewer / "index.next.html"
+    readback, viewer = rebuild_commands(paths.repo, out_next)
+    code, output = rebuild(readback, paths.repo)
+    if code not in _READBACK_WROTE:
+        log(f"読み戻しの作り直しに失敗した（終了コード {code}）: {output[-500:]}")
+        return False
+    code, output = rebuild(viewer, paths.repo)
+    if code != 0 or not out_next.is_file():
+        log(f"研究の画面の作り直しに失敗した（終了コード {code}）: {output[-500:]}")
+        out_next.unlink(missing_ok=True)
+        return False
+    os.replace(out_next, out)
+    return True
+
+
+# --- 画面 -----------------------------------------------------------------------
+
+
+def _e(value: object) -> str:
+    return html.escape(str(value), quote=True)
+
+
+def _clock(moment: datetime, now: datetime) -> str:
+    local, today = moment.astimezone(), now.astimezone()
+    if local.date() == today.date():
+        return local.strftime("%H:%M")
+    return f"{local.month}/{local.day} {local:%H:%M}"
+
+
+def _span(delta: timedelta) -> str:
+    minutes = max(int(delta.total_seconds() // 60), 0)
+    if minutes < 1:
+        return "1 分未満"
+    days, rest = divmod(minutes, 24 * 60)
+    hours, mins = divmod(rest, 60)
+    if days:
+        return f"{days} 日 {hours} 時間"
+    if hours:
+        return f"{hours} 時間 {mins} 分"
+    return f"{mins} 分"
+
+
+def _phase_name(phase: CardPhase) -> str:
+    """段の表示の名前（`C4 実行中` → `実行中`）。"""
+    return phase.value.split(" ", 1)[1]
+
+
+def _chip(place: str | None) -> str:
+    cls = place if place in {"mac", "aws"} else "unknown"
+    return f"<span class='chip {cls}'>{_e(place_label(place))}</span>"
+
+
+def _who(row: CardRow, note: str = "") -> str:
+    symbol = f"<span class='pair'>{_e(row.symbol)}</span>" if row.symbol else ""
+    version = f"<span class='ver'>版 {row.version}</span>" if row.phase is not None else ""
+    extra = f"<span class='note'>{_e(note)}</span>" if note else ""
+    return (
+        f"<div class='who'>{symbol}{_chip(row.place)}{version}"
+        f"<span class='id'>{_e(row.card_id)}</span>{extra}</div>"
+    )
+
+
+def _elapsed_text(row: CardRow) -> str:
+    if row.elapsed is None:
+        return "経過は次の更新から"
+    return _span(row.elapsed) + ("（目安）" if row.rough else "")
+
+
+def _line(row: CardRow) -> str:
+    assert row.phase is not None  # noqa: S101  呼ぶ側が読めた行だけを渡す
+    now_band = band_of(row.phase)
+    cells = []
+    for index, name in enumerate(BANDS):
+        if now_band is None or index > now_band:
+            cls = "next"
+        elif index < now_band:
+            cls = "past"
+        else:
+            cls = "now"
+        at = ""
+        if cls == "now":
+            at = (
+                f"<span class='at'>{_e(_phase_name(row.phase))}<br>"
+                f"<b>{_e(_elapsed_text(row))}</b></span>"
+            )
+        cells.append(f"<li class='{cls}'><span class='st'>{_e(name)}</span>{at}</li>")
+    place = row.place if row.place in {"mac", "aws"} else "unknown"
+    label = f"段の進み: {BANDS[now_band]}" if now_band is not None else "段の進み"
+    return f"<ol class='line {place}' aria-label='{_e(label)}'>{''.join(cells)}</ol>"
+
+
+def _running(row: CardRow) -> str:
+    if row.phase is None:
+        return (
+            f"<article class='run'>{_who(row)}<div class='why'><b>状態を読めない</b>"
+            "<span>次の 5 分で読み直す</span></div></article>"
+        )
+    note = ""
+    if row.estimate_seconds:
+        note = f"見積もり {_span(timedelta(seconds=row.estimate_seconds))}"
+    return f"<article class='run'>{_who(row, note)}{_line(row)}</article>"
+
+
+def _stopped(row: CardRow, issue_base: str | None) -> str:
+    reasons = "、".join(row.reasons) or "理由の記録なし"
+    issues = []
+    for number in row.issues:
+        if issue_base is None:
+            issues.append(f"#{number}")
+        else:
+            issues.append(f"<a href='{_e(issue_base)}{number}'>#{number}</a>")
+    issue_text = f"<span>問いの issue {' '.join(issues)}</span>" if issues else ""
+    return (
+        f"<article class='run stop'>{_who(row)}<div class='why'><b>{_e(reasons)}</b>"
+        f"{issue_text}<span>止まってから {_e(_elapsed_text(row))}</span></div></article>"
+    )
+
+
+def _header(snapshot: Snapshot, notes: Sequence[str]) -> str:
+    now = snapshot.now
+    runner = snapshot.runner
+    facts: list[tuple[str, str, bool]] = []
+    alarm = True
+    if snapshot.runner_unreadable:
+        title = "実行器の状態を読めません"
+    elif runner is None:
+        title, alarm = "実行器の状態はまだありません", False
+    elif snapshot.stale:
+        minutes = int(STALE_AFTER.total_seconds() // 60)
+        title = f"実行器の 1 歩が {minutes} 分来ていません"
+    elif runner.phase is GlobalPhase.G1:
+        title = "実行器は全体の停止中です"
+    else:
+        title, alarm = "実行器は動いています", False
+    if runner is not None:
+        facts.append(("実行器の最後の 1 歩", _clock(runner.last_step, now), False))
+    facts.append(("この画面の更新", f"{_clock(now, now)}（5 分ごと）", False))
+    if runner is not None:
+        if runner.stop_reasons:
+            facts.append(("未解除の理由", "、".join(runner.stop_reasons), True))
+        if runner.aws_launch_reasons:
+            text = f"止まっている（{'、'.join(runner.aws_launch_reasons)}）。Mac のカードは続く"
+            facts.append(("AWS の起動", text, True))
+        facts.append(
+            ("Mac の重い処理の枠", f"{runner.mac_slots_used} / {runner.mac_slots_max}", False)
+        )
+        if runner.aws_machines_max is not None:
+            facts.append(
+                ("AWS の計算機", f"{runner.aws_machines} / {runner.aws_machines_max} 台", False)
+            )
+        for mouth in runner.intake:
+            text = f"{mouth.used} / {mouth.cap}"
+            if mouth.full:
+                text += " 満杯。新しいカードは取り出されない"
+            facts.append((f"取り出しの上限（{mouth.label}）", text, mouth.full))
+        if runner.settings_problem:
+            facts.append(("設定", runner.settings_problem, True))
+    for note in notes:
+        facts.append(("注意", note, True))
+    items = "".join(
+        f"<div><dt>{_e(name)}</dt><dd{' class=warn' if warn else ''}>{_e(value)}</dd></div>"
+        for name, value, warn in facts
+    )
+    cls = "state alarm" if alarm else "state"
+    return f"<header class='{cls}'><h1>{_e(title)}</h1><dl class='facts'>{items}</dl></header>"
+
+
+def render(
+    snapshot: Snapshot,
+    *,
+    research_href: str | None,
+    cards_href: str | None,
+    issue_base: str | None,
+    notes: Sequence[str] = (),
+) -> str:
+    """進行状況の画面の HTML（成績・判定の値を持たない材料だけから作る）。"""
+    nav = nav_row(
+        [
+            NavLink("進行状況", None, current=True),
+            NavLink("研究の画面", research_href),
+            NavLink("カードの一覧", cards_href),
+        ]
+    )
+    sections = [_header(snapshot, notes)]
+    if snapshot.runner is not None or snapshot.running:
+        body = "".join(_running(row) for row in snapshot.running) or (
+            "<p class='empty'>いま動いているカードはありません。</p>"
+        )
+        sections.append(
+            f"<section><h2>いま動いているカード<span class='n'>{len(snapshot.running)}</span>"
+            f"</h2>{body}</section>"
+        )
+    if snapshot.stopped:
+        body = "".join(_stopped(row, issue_base) for row in snapshot.stopped)
+        sections.append(
+            f"<section><h2>止まっているカード<span class='n'>{len(snapshot.stopped)}</span>"
+            f"</h2>{body}</section>"
+        )
+    queue = (
+        "".join(
+            f"<li><span class='pair sm'>{_e(item.symbol)}</span>"
+            f"<span class='id'>{_e(item.card_id)}</span></li>"
+            for item in snapshot.queue
+        )
+        or "<li class='empty'>待っているカードはありません。</li>"
+    )
+    finished = (
+        "".join(
+            f"<li><span class='id'>{_e(item.card_id)}</span>"
+            f"<span class='when'>{_e(_clock(item.at, snapshot.now))} に終わり</span></li>"
+            for item in snapshot.finished
+        )
+        or "<li class='empty'>まだありません。</li>"
+    )
+    sections.append(
+        "<div class='lower'>"
+        f"<section><h2>待ち行列<span class='n'>{len(snapshot.queue)}</span></h2>"
+        f"<ul>{queue}</ul></section>"
+        f"<section><h2>最近終わったカード</h2><ul>{finished}</ul></section></div>"
+    )
+    return (
+        _PAGE.replace("__CSS__", TOKENS_CSS + BASE_CSS + NAV_CSS + _CSS)
+        .replace("__NAV__", nav)
+        .replace("__BODY__", "".join(sections))
+    )
+
+
+_CSS: Final = """
+.w { max-width: 1240px; margin: 0 auto; padding-inline: max(4vw, 16px); }
+header.state { padding-block: 22px 26px; border-block: 1px solid var(--rail); }
+header.state h1 { font-size: clamp(28px, 4.4vw, 44px); line-height: 1.08; margin: 0 0 10px;
+  font-weight: 800; }
+.facts { display: flex; flex-wrap: wrap; gap: 8px 28px; margin: 0; font-size: 15px; }
+.facts div { display: flex; flex-wrap: wrap; gap: 0 8px; align-items: baseline; }
+.facts dt { color: var(--sub); } .facts dd { margin: 0; font-weight: 700; }
+.facts dd.warn { color: var(--red); }
+header.state.alarm { background: var(--red); color: #fff; border: 0; padding-inline: 18px; }
+header.state.alarm .facts dt { color: #ffe3e0; } header.state.alarm .facts dd.warn { color: #fff; }
+h2 { font-size: 20px; margin: 34px 0 4px; font-weight: 800; }
+h2 .n { color: var(--sub); font-weight: 600; margin-inline-start: 8px; }
+.run { display: grid; grid-template-columns: minmax(0, 17em) minmax(0, 1fr); gap: 8px 28px;
+  padding-block: 20px; border-bottom: 1px solid var(--rail); align-items: start; }
+.who { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; }
+.pair { font-size: 24px; font-weight: 800; line-height: 1.1; } .pair.sm { font-size: 17px; }
+.chip { font-size: 13px; font-weight: 700; color: #fff; padding: 2px 9px; border-radius: 3px;
+  background: var(--sub); }
+.chip.mac { background: var(--mac); } .chip.aws { background: var(--aws); color: var(--aws-ink); }
+.ver { font-weight: 700; font-size: 15px; }
+.id { flex-basis: 100%; font-size: 13px; color: var(--sub); overflow-wrap: anywhere; }
+.note { flex-basis: 100%; font-size: 14px; color: var(--sub); }
+ol.line { list-style: none; margin: 6px 0 0; padding: 0; display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr)); --c: var(--sub); }
+ol.line.mac { --c: var(--mac); } ol.line.aws { --c: var(--aws); }
+ol.line li { position: relative; padding-top: 30px; font-size: 14px; color: var(--sub); }
+ol.line li::before { content: ""; position: absolute; top: 8px; left: 0; right: 0; height: 6px;
+  background: var(--rail); }
+ol.line li:first-child::before { left: 9px; }
+ol.line li:last-child::before { right: auto; width: 9px; }
+ol.line li::after { content: ""; position: absolute; top: 2px; left: 0; width: 18px;
+  height: 18px; border-radius: 50%; background: var(--bg); border: 4px solid var(--rail); }
+ol.line li.past::before, ol.line li.now::before { background: var(--c); }
+ol.line li.now::before { right: calc(100% - 9px); }
+ol.line li:first-child.now::before { display: none; }
+ol.line li.past::after { border-color: var(--c); background: var(--c); }
+ol.line li.now::after { width: 26px; height: 26px; top: -2px; left: -4px;
+  border: 7px solid var(--c); }
+ol.line li.now { color: var(--ink); }
+.st { display: block; padding-inline-end: 6px; } ol.line li.now .st { font-weight: 800; }
+.at { display: block; margin-top: 2px; font-size: 14px; color: var(--ink); }
+.at b { font-size: 17px; }
+.run.stop { background: var(--red-soft); padding-inline: 14px; border-bottom: 0; margin-top: 10px;
+  border-inline-start: 6px solid var(--red); }
+.why { display: flex; flex-wrap: wrap; gap: 4px 22px; align-items: baseline; }
+.why b { color: var(--red); font-size: 18px; flex-basis: 100%; } .why a { color: var(--ink); }
+.lower { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
+  gap: 8px 40px; margin-top: 8px; }
+.lower ul { list-style: none; margin: 8px 0 0; padding: 0; }
+.lower li { display: flex; flex-wrap: wrap; gap: 2px 10px; align-items: baseline;
+  padding-block: 10px; border-bottom: 1px solid var(--rail); }
+.when { flex-basis: 100%; font-size: 14px; color: var(--sub); }
+.empty { color: var(--sub); }
+footer { padding-block: 34px 48px; font-size: 14px; color: var(--sub); }
+@media (max-width: 720px) { .run { grid-template-columns: minmax(0, 1fr); } }
+"""
+
+_PAGE: Final = """<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="refresh" content="300">
+<title>進行状況</title>
+<style>__CSS__</style>
+</head>
+<body><div class="w">
+__NAV__
+__BODY__
+<footer>成績と判定の値はこの画面に出ません。開いたままにすると 5 分ごとに読み直します。</footer>
+</div></body>
+</html>
+"""
+
+
+# --- 1 回の処理 ------------------------------------------------------------------
+
+
+def _write_page(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(text, encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def _logger(paths: Paths, now: datetime) -> Callable[[str], None]:
+    def log(message: str) -> None:
+        paths.log.parent.mkdir(parents=True, exist_ok=True)
+        with paths.log.open("a", encoding="utf-8") as handle:
+            handle.write(f"{now.astimezone(UTC):%Y-%m-%dT%H:%M:%SZ} {message}\n")
+
+    return log
+
+
+def tick(
+    repo: Path,
+    *,
+    now: datetime,
+    git: Git,
+    rebuild: Rebuilder,
+) -> int:
+    """5 分ごとの 1 回。進行状況の画面を書けたら 0。"""
+    paths = Paths(repo)
+    log = _logger(paths, now)
+    notes: list[str] = []
+    try:
+        current = fingerprint_local(repo, git.head)
+    except FingerprintError as exc:
+        log(f"入力の指紋を計算できない（作り直さない）: {exc}")
+        notes.append("研究の画面を作り直せない（入力を読めない）")
+    else:
+        if load_fingerprint(paths.fingerprint_local) != current:
+            if rebuild_local(paths, rebuild, log):
+                save_fingerprint(paths.fingerprint_local, current, now)
+                log("研究の画面と読み戻しを作り直した")
+            else:
+                notes.append("研究の画面の作り直しに失敗した（次の 5 分でやり直す）")
+    snapshot, book = collect(paths, now, load_seen(paths.seen))
+    if book is not None:
+        save_seen(paths.seen, book)
+    research = paths.viewer / "index.html"
+    cards = paths.viewer / "cards" / "index.html"
+    page = render(
+        snapshot,
+        research_href="index.html" if research.is_file() else None,
+        cards_href="cards/index.html" if cards.is_file() else None,
+        issue_base=git.issue_base(repo),
+        notes=notes,
+    )
+    _write_page(paths.page, page)
+    return 0
+
+
+# --- launchd の定義 --------------------------------------------------------------
+
+
+def plist_text(repo: Path, *, path: str, interval: int = INTERVAL_SECONDS) -> str:
+    """5 分ごとに進行状況の画面を書く利用者のエージェントの定義の例（仮置き 5）。"""
+    log = repo / "runs" / "viewer"
+    arguments = "".join(
+        f"\n    <string>{escape(part)}</string>"
+        for part in (
+            "/usr/bin/env",
+            "uv",
+            "run",
+            "--frozen",
+            "python",
+            "-m",
+            "tools.viewer.progress_page",
+            "--repo",
+            str(repo),
+        )
+    )
+    return f"""<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>{LABEL}</string>
+  <key>ProgramArguments</key>
+  <array>{arguments}
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>{escape(path)}</string>
+  </dict>
+  <key>WorkingDirectory</key>
+  <string>{escape(str(repo))}</string>
+  <key>StartInterval</key>
+  <integer>{interval}</integer>
+  <key>StandardOutPath</key>
+  <string>{escape(str(log / "progress.launchd.out.log"))}</string>
+  <key>StandardErrorPath</key>
+  <string>{escape(str(log / "progress.launchd.err.log"))}</string>
+</dict>
+</plist>
+"""
+
+
+def launchd_path(which: Callable[[str], str | None] | None = None) -> str | None:
+    """定義の `PATH`（システムの場所の後に `uv` のディレクトリ）。`uv` が無ければ `None`。"""
+    found = (which or shutil.which)("uv")
+    if found is None or not os.path.isabs(found):
+        return None
+    parts = list(SYSTEM_PATH)
+    directory = os.path.dirname(found)
+    if directory not in parts:
+        parts.append(directory)
+    return ":".join(parts)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="python -m tools.viewer.progress_page",
+        description="進行状況の画面を書く（D41 §3）。launchd-plist は定義の例を出す",
+    )
+    parser.add_argument("command", nargs="?", choices=["launchd-plist"], default=None)
+    parser.add_argument("--repo", type=Path, default=Path("."), help="人間の主の作業木の根")
+    args = parser.parse_args(argv)
+    repo = args.repo.resolve()
+    if args.command == "launchd-plist":
+        path = launchd_path()
+        if path is None:
+            print("uv が絶対の場所で見つからないので定義を出さない", file=sys.stderr)
+            return 2
+        print(plist_text(repo, path=path), end="")
+        return 0
+    now = datetime.now(UTC)
+    try:
+        return tick(repo, now=now, git=Git(_run), rebuild=_rebuild_run)
+    except Exception as exc:  # noqa: BLE001  失敗は記録に残して次の 5 分でやり直す（実行器に効かせない）
+        _logger(Paths(repo), now)(f"進行状況の画面を書けなかった: {type(exc).__name__}: {exc}")
+        print(f"進行状況の画面を書けなかった: {type(exc).__name__}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
