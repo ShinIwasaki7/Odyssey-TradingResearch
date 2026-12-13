@@ -34,9 +34,20 @@ SHIPPED_BUCKET = "odyssey-research-bucket"
 SHIPPED_WORKCOPY_ROOT = Path.home() / ".cache" / "odyssey-research-store"
 
 
+def _without_new_items(data: dict[str, Any]) -> dict[str, Any]:
+    """D40 で足した 2 つの項目（振り分けの決まり `auto`・写しの項目 `aws.mirror_mac_results`）
+    をキーごと消した写し（D40 §8.2「新しい項目は無くてもよい形」。実装 PR 5 で出荷ファイルに
+    入った）。"""
+    data = copy.deepcopy(data)
+    data.pop("auto", None)
+    data["aws"].pop("mirror_mac_results", None)
+    return data
+
+
 def _mac() -> dict[str, Any]:
-    """出荷ファイルの写しを、切り替えの前の形（`place: mac`・研究の置き場なし）に置き換えた設定。"""
-    data = copy.deepcopy(SHIPPED)
+    """出荷ファイルの写しを、切り替えの前の形（`place: mac`・研究の置き場なし・
+    D40 の新しい項目なし）に置き換えた設定。"""
+    data = _without_new_items(SHIPPED)
     data["place"] = "mac"
     data["aws"]["research_bucket"] = ""
     return data
@@ -46,12 +57,15 @@ def _mac() -> dict[str, Any]:
 MAC: dict[str, Any] = _mac()
 
 
-def test_the_shipped_file_moves_to_aws_and_keeps_the_human_numbers() -> None:
-    """出荷ファイルは `place: aws`（D37 §5.7 の切り替えの手順 3）で、研究の置き場の名前は
-    人間の決めた値（D37 §5.7.1 の S1）で形にも合う。作業用の写しの根は展開した道。
-    台数 3・審査 1・月 50 ドルは人間の決定（決定 11・12）、単価は D37 §9（仮置き 29）のまま。"""
+def test_the_shipped_file_is_auto_with_the_mirror_and_keeps_the_human_numbers() -> None:
+    """出荷ファイルは `place: auto`・振り分けの決まり `aws_first`・Mac の結果の写しが真（D40 §8.2 の
+    実装 PR 5。D40 §3.2・§8.7 の PR1-1・§4）で、研究の置き場の名前は人間の決めた値（D37 §5.7.1 の
+    S1）で形にも合う。作業用の写しの根は展開した道。台数 3・審査 1・月 50 ドルは人間の決定
+    （決定 11・12）、単価は D37 §9（仮置き 29）のまま。"""
     settings = load_compute(REPO / COMPUTE_PATH)
-    assert settings.place == "aws"
+    assert settings.place == "auto"
+    assert settings.rule == "aws_first"
+    assert settings.mirror_mac_results is True
     assert settings.research_bucket == SHIPPED_BUCKET
     assert BUCKET_NAME.fullmatch(settings.research_bucket)
     assert settings.aws is not None
@@ -201,10 +215,16 @@ def _auto(**changes: Any) -> dict[str, Any]:
 
 def test_the_current_shape_without_new_items_reads_as_before() -> None:
     """項目 `auto` の無い、いまの形の設定は、いまと同じに読む（D40 §8.2「新しい項目は無くても
-    よい形」）。出荷ファイル（`place: aws`）・切り替えの前の形（`place: mac`）のどちらも。"""
-    assert "auto" not in SHIPPED  # この PR は出荷ファイルを変えない（変えるのは実装 PR 5）
+    よい形」）。実装 PR 5 の前の出荷ファイルの形（`place: aws`・新しい項目なし）・切り替えの前の形
+    （`place: mac`）のどちらも。出荷ファイルそのものはファイルからも対応表からも同じに読む。"""
+    before = _without_new_items(SHIPPED)
+    before["place"] = "aws"
+    assert "auto" not in before and "mirror_mac_results" not in before["aws"]
+    current = parse_compute(before)
+    assert current.place == "aws" and current.rule is None
+    assert current.mirror_mac_results is False
+    assert current.research_bucket == SHIPPED_BUCKET
     shipped = load_compute(REPO / COMPUTE_PATH)
-    assert shipped.place == "aws" and shipped.rule is None
     assert shipped == parse_compute(copy.deepcopy(SHIPPED))
     mac = parse_compute(MAC)
     assert mac.place == "mac" and mac.rule is None and mac.research_bucket is None

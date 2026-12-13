@@ -606,10 +606,12 @@ def test_a_mac_card_final_validation_is_unchanged(tmp_path: Path) -> None:
     assert not (rig.paths.cloud_dir / "final_copy").exists()
 
 
-def test_the_compute_setting_ships_with_aws_and_a_research_bucket() -> None:
-    """出荷ファイルは `place: aws` で、研究の置き場の名前がある（D37 §5.7 の切り替えの手順 3）。"""
+def test_the_compute_setting_ships_with_auto_and_a_research_bucket() -> None:
+    """出荷ファイルは `place: auto`（D40 §8.2 の実装 PR 5。AWS に回ったカードの最終検証の写しは
+    いまどおり研究の置き場から読む）で、研究の置き場の名前がある（D37 §5.7 の切り替えの手順 3）。"""
     data = yaml.safe_load((ROOT / "configs" / "runner" / "compute.yaml").read_text("utf-8"))
-    assert data["place"] == "aws"
+    assert data["place"] == "auto"
+    assert data["auto"] == {"rule": "aws_first"}
     bucket = data["aws"]["research_bucket"]
     assert isinstance(bucket, str)
     assert re.fullmatch(r"[a-z0-9][a-z0-9-]{1,61}[a-z0-9]", bucket)

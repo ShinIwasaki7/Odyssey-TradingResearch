@@ -138,11 +138,15 @@ def _changes(base: Mapping[str, bytes], head: Mapping[str, bytes]) -> tuple[Chan
 
 
 def _put_mac_compute(root: Path) -> None:
-    """`root` の計算の場所の設定を `place: mac`・研究の置き場なしにする（ほかの値はそのまま）。"""
+    """`root` の計算の場所の設定を `place: mac`・研究の置き場なしにし、D40 で足した 2 つの項目
+    （振り分けの決まり `auto`・写しの項目 `aws.mirror_mac_results`。実装 PR 5 で出荷ファイルに
+    入った）をキーごと消す（ほかの値はそのまま）。試験が書かれたときの形（写しは偽）から始める。"""
     path = root / COMPUTE_PATH
     data = yaml.safe_load(path.read_text(encoding="utf-8"))
     data["place"] = "mac"
     data["aws"]["research_bucket"] = ""
+    data.pop("auto", None)
+    data["aws"].pop("mirror_mac_results", None)
     path.write_text(yaml.safe_dump(data, allow_unicode=True), encoding="utf-8")
 
 
