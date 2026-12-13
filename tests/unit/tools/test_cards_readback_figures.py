@@ -141,6 +141,15 @@ def test_a_script_for_another_card_or_without_the_sha_fails_the_card_item() -> N
     assert "検査に落ちた:" in section and "カードとの一致" in section
 
 
+def test_a_sha256_with_a_trailing_newline_is_not_a_mismatch() -> None:
+    """形の正しい SHA-256 だけを不一致に数える（末尾の改行つきは「カードとの一致」の不合格）。"""
+    data = _script()
+    data["card_sha256"] = card_sha256(_card() + b"# changed\n") + "\n"
+    section = _section(build(_card(), figure=FigureInput(script=_dump(data))).html)
+    assert "検査に落ちた:" in section and "カードとの一致" in section
+    assert MISMATCH not in section
+
+
 def test_text_that_is_not_a_script_is_a_form_failure() -> None:
     section = _section(build(_card(), figure=FigureInput(script=b"- not\n- a script\n")).html)
     assert "検査に落ちた: 台本の形" in section

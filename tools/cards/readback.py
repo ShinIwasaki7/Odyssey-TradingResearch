@@ -131,7 +131,7 @@ FIGURE_SUFFIX: Final = ".figure.yaml"
 FIGURE_WAITING: Final = "図はまだ無い（作成を待っている）"
 FIGURE_MISMATCH: Final = "カードが台本の後に変わった。作り直しを待っている"
 FIGURE_FAILED: Final = "検査に落ちた: {items}"
-_SHA256_FORM: Final = re.compile(r"^[0-9a-f]{64}$")
+_SHA256_FORM: Final = re.compile(r"[0-9a-f]{64}")
 
 
 def _to_viewer(href: str) -> str:
@@ -436,7 +436,7 @@ def figures_section(
         if (
             script is not None
             and script.card == card_id
-            and _SHA256_FORM.match(script.card_sha256)
+            and _SHA256_FORM.fullmatch(script.card_sha256)
             and script.card_sha256 != card_sha256(card_raw)
         ):
             body = _figure_reason(FIGURE_MISMATCH)
