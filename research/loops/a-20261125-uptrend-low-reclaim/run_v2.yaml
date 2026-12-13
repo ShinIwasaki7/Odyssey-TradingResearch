@@ -1,0 +1,16 @@
+schema_version: 1
+card: "a-20261125-uptrend-low-reclaim"
+version: 2
+experiment_id: "c_a20261125_uptrend_low_reclaim_eurjpy"
+execution: 1
+started_at: "2026-12-13T10:29:31Z"
+finished_at: "2026-12-13T12:11:42Z"
+exit_code: 0
+max_rss_bytes: 5275922432
+record_id: "e19ca2069bfbdf6ff0eba35ecf6cf29372eb2aeda5197714c606b0a0bd67d9f2"
+artifacts:
+  - path: "runs/experiments/c_a20261125_uptrend_low_reclaim_eurjpy/v2/experiment_manifest.json"
+    sha256: "9104e41c687f9fe0da9fe5564f3617bcb70bca28411cb97ac8210f299b018489"
+  - path: "runs/experiments/c_a20261125_uptrend_low_reclaim_eurjpy/v2/search/ledger_execution.json"
+    sha256: "7a2f7b81094ec3e1423c1a9fe65e72b248f08c89e8082f69fe527a7a2f4b8443"
+memo: null
