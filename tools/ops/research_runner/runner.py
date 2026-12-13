@@ -3877,11 +3877,13 @@ class Runner:
 
         - 終了コード 0（一致）: 印を消し、結果を「一致」と記録する（進行中のカードと同じ）。
         - 元の版のロックの拒否: 印を消して予約に戻し、待って起動し直す（進行中のカードと同じ）。
-        - それ以外（不一致の終了コード、終了コードを書かずに消えた）: 進行中のカードと同じ扱い
-          （止めて問う・道具の失敗）にすると終わったカードの段を止まり（C13）に動かすので、
-          ここでは扱わず、いまのまま印を残す（正本を切り替えない側）。扱いは人間の決定待ち。
+        - 失敗（それ以外の終了コード、終了コードを書かずに消えた）: 印を消し、結果を「不一致」と
+          記録し、知らせの行を 1 つ出す（D40 §0.5.12 の人間の決定「問い 2 は 1」）。止めて問わず、
+          やり直さない。消えたときも同じ「不一致」の言葉で記録する（仮置き 1）。知らせは 1 歩の
+          知らせの行だけ（仮置き 2）。
 
-        カードの段・判定（`outcome`）・台帳は変えない。
+        カードの段・判定（`outcome`）・台帳・問いは変えない。印が消えると、正本を S3 に切り替える
+        待ちが外れる。
         """
         for card in self._ordered(ctx):
             if card.card_id in advanced or card.phase != CardPhase.C14.name:
@@ -3891,18 +3893,33 @@ class Runner:
                 continue
             code = self._proc_exit(ctx, proc)
             if code is None:
-                continue
-            try:
-                if self._repro_locked(ctx, card, code):
-                    card.procs.pop("reproduce", None)
+                if self._proc_alive(ctx, proc):
                     continue
-            except ToolFailure as exc:
-                ctx.notes.append(f"{card.card_id}: 終わったカードの再現の終わりを読めない: {exc}")
-                continue
-            if code == 0:
-                card.procs.pop("reproduce", None)
-                card.repro = "MATCH"
-                ctx.notes.append(f"{card.card_id}: 終わったカードの再現の終わりを拾った（一致）")
+                failure = "終了コードを書かずに消えた"
+            else:
+                try:
+                    if self._repro_locked(ctx, card, code):
+                        card.procs.pop("reproduce", None)
+                        continue
+                except ToolFailure as exc:
+                    ctx.notes.append(
+                        f"{card.card_id}: 終わったカードの再現の終わりを読めない: {exc}"
+                    )
+                    continue
+                if code == 0:
+                    card.procs.pop("reproduce", None)
+                    card.repro = "MATCH"
+                    ctx.notes.append(
+                        f"{card.card_id}: 終わったカードの再現の終わりを拾った（一致）"
+                    )
+                    continue
+                failure = f"終了コード {code}"
+            card.procs.pop("reproduce", None)
+            card.repro = "MISMATCH"
+            ctx.notes.append(
+                f"{card.card_id}: 終わったカードの再現が失敗で終わった（{failure}）。"
+                "「不一致」と記録した（カードの段は動かさず、問わない）"
+            )
 
     # --- 切り離した処理 -------------------------------------------------------------------
 

@@ -1082,6 +1082,7 @@ def test_a_finished_cards_reproduction_refused_by_the_lock_is_relaunched(
     戻して待つ（切り替えの待ちは続く）。"""
     world = _world(tmp_path, monkeypatch)
     _finished_with_reproduction(world)
+    first = world.rig.procs.by_kind("reproduce")
     world.rig.procs.finish("reproduce", world.rig.wrapper.locked_code)
     world.step()
     card = world.rig.card(MAC)
@@ -1090,29 +1091,82 @@ def test_a_finished_cards_reproduction_refused_by_the_lock_is_relaunched(
     assert card["repro"] is None
     assert card["phase"] == "C14" and not card["reasons"]
     assert not world.places.results_on_s3(MAC)
+    assert world.rig.procs.by_kind("reproduce") is first  # 15 分は待つ
+    world.rig.step(20)  # 待ちが過ぎた: 実際に起動し直す
+    again = world.rig.procs.by_kind("reproduce")
+    assert again is not first
+    card = world.rig.card(MAC)
+    assert "reproduce" in card["procs"] and "reproduce" not in card["reservations"]
+    assert "repro_retry_after" not in card["checks"]
+    assert card["phase"] == "C14"
+    assert not world.places.results_on_s3(MAC)
+    world.rig.procs.finish("reproduce", 0)
+    world.step()
+    world.step()
+    assert world.rig.card(MAC)["repro"] == "MATCH"
+    assert world.places.results_on_s3(MAC)
 
 
 @pytest.mark.parametrize("vanish", [False, True])
-def test_a_finished_cards_failed_reproduction_keeps_the_mark_as_before(
+def test_a_finished_cards_failed_reproduction_is_recorded_as_a_mismatch(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, vanish: bool
 ) -> None:
-    """終わったカードの再現が不一致の終了コードで終わったか、終了コードを書かずに消えた: 進行中の
-    カードと同じ扱いは段を止まり（C13）に動かすので、扱いが決まるまでいまのまま印を残す
-    （切り替えない側。段・問いは変えない）。"""
+    """人間の決定「問い 2 は 1」（D40 §0.5.12）: 終わったカードの再現が不一致の終了コードで
+    終わったか、終了コードを書かずに消えた: 「不一致」と記録して印を消し、知らせの行を 1 つ出す。
+    段・判定・台帳は動かさず、問わず、やり直さない。正本を S3 に切り替える待ちが外れる。"""
     world = _world(tmp_path, monkeypatch)
     _finished_with_reproduction(world)
     if vanish:
         world.rig.procs.alive_pids.discard(int(world.rig.procs.by_kind("reproduce")["pid"]))
     else:
         world.rig.procs.finish("reproduce", 6)
+    prs = len(world.rig.world.routine())
     issues = len(world.rig.world.issues)
-    world.step()
-    world.step()
+    spawned = len(world.rig.procs.spawned)
+    notes = world.step()
+    reason = "終了コードを書かずに消えた" if vanish else "終了コード 6"
+    lines = [note for note in notes if "終わったカードの再現が失敗で終わった" in note]
+    assert len(lines) == 1 and reason in lines[0] and "「不一致」と記録した" in lines[0]
     card = world.rig.card(MAC)
-    assert "reproduce" in card["procs"]
-    assert card["repro"] is None
-    assert card["phase"] == "C14" and not card["reasons"]
-    assert len(world.rig.world.issues) == issues
+    assert "reproduce" not in card["procs"] and "reproduce" not in card["reservations"]
+    assert card["repro"] == "MISMATCH"
+    assert card["phase"] == "C14" and card["outcome"] == "GATE_FAILED"
+    assert not card["reasons"] and card["return_phase"] is None
+    assert len(world.rig.world.routine()) == prs  # 記録の PR（台帳）を作らない
+    assert len(world.rig.world.issues) == issues  # 問いも知らせの issue も作らない
+    notes = world.step()
+    assert not any("終わったカードの再現が失敗で終わった" in note for note in notes)  # 1 回だけ
+    assert len(world.rig.procs.spawned) == spawned  # やり直さない
+    assert world.places.results_on_s3(MAC)
+    card = world.rig.card(MAC)
+    assert card["phase"] == "C14" and card["repro"] == "MISMATCH"
+
+
+def test_an_outside_job_of_a_finished_card_is_not_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """外の仕事の識別子（`job_id`）が付いた印（AWS の計算機の仕事）は、終わったカードでも読まない
+    （AWS の動きは変えない）。終了コードがあっても印は残り、記録も変えない。"""
+    world = _world(tmp_path, monkeypatch)
+    state_dir = tmp_path / "outside-job"
+    state_dir.mkdir()
+    (state_dir / "exit_code.txt").write_text("6\n", encoding="utf-8")
+    proc = {
+        "attempt": 1,
+        "started_at": "2026-12-12T00:00:00Z",
+        "slots": 0,
+        "state_dir": str(state_dir),
+        "pid": None,
+        "job_id": "job-outside-1",
+    }
+    card = _card(world, MAC, EXP, phase="C14", outcome="GATE_FAILED", procs={"reproduce": proc})
+    _save(world, card)
+    world.files(EXP, 1, RUNNING)
+    notes = world.step()
+    assert not any("終わったカードの再現" in note for note in notes)
+    saved = world.rig.card(MAC)
+    assert saved["procs"]["reproduce"]["job_id"] == "job-outside-1"
+    assert saved["repro"] is None and saved["phase"] == "C14"
     assert not world.places.results_on_s3(MAC)
 
 
