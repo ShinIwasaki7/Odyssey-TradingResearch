@@ -89,6 +89,7 @@ __all__ = [
     "plan_launch",
     "run_instances_request",
     "transition",
+    "window_cost",
     "window_seconds",
 ]
 
@@ -737,6 +738,15 @@ def _hourly(prices: Prices, disk_gib: int) -> float:
     )
 
 
+def window_cost(time_limit_seconds: int, disk_gib: int, prices: Prices) -> float:
+    """起こす仕事 1 つの枠の見込み（ドル。枠の長さ × 1 時間の単価）。
+
+    起こす前の月の費用の確かめ（`plan_launch`）と、取り出しの振り分けの予算の空きの見込み（D40
+    §3.1.2 の b）が同じ式を使う。
+    """
+    return window_seconds(time_limit_seconds) / 3600 * _hourly(prices, disk_gib)
+
+
 def job_cost(record: JobRecord, now: datetime, prices: Prices) -> tuple[float, float]:
     """仕事 1 つの（使った分、走っているなら枠の終わりまでの残りの予約）のドル。"""
     if record.launched_at is None:
@@ -841,7 +851,7 @@ def plan_launch(
     if kind == "review" and sum(1 for r in active if r.kind == "review") >= settings.max_reviews:
         return LaunchPlan(False, "reviews")
     total = month_spend(items, month=month_of(now), now=now, prices=settings.prices).total
-    total += window_seconds(time_limit_seconds) / 3600 * _hourly(settings.prices, disk_gib)
+    total += window_cost(time_limit_seconds, disk_gib, settings.prices)
     if total > settings.monthly_budget_usd:
         return LaunchPlan(False, "budget", total)
     return LaunchPlan(True, None, total)

@@ -11,8 +11,10 @@
   のときだけで、`mac`・`aws` のときはあっても読まない。項目 `auto` の無い、いまの形の設定は
   いまと同じに読む（D40 §8.2「新しい項目は無くてもよい形」）。`auto` で Mac を選ぶのは判定の
   ときだけで、形が違うときは Mac に倒さない（D37 §5.8.1 の 1 への D40 の注記）。実行器が `auto` を
-  使うのは D40 の実装 PR 3 から（それまでは取り出さずに道具の失敗）。
+  使うのは D40 の実装 PR 3 から（取り出しの段で判定を呼ぶ。`runner.py` の `_intake`）。
 - **固定する場所**は `mac` か `aws` だけ（`PLACES`）。`auto` はカードの場所の記録に書かない。
+  `auto` で固定したカードの記録には、監査の項目（決まりの名前・理由・入力の値）を足す（D40
+  §3.1.4）。
 - **固定**: カードを取り出したとき（段 1）の `place` を
   `runs/runner/state/cloud/places/<カード>.json` に書く（カードの状態のファイルには足さない。
   仮置き 62）。記録の無いカード（この PR の前に取り出したもの）は Mac（仮置き 54）。そのカードの
@@ -25,6 +27,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final
@@ -244,33 +247,72 @@ def load_compute(path: Path) -> ComputeSettings:
     return _from_text(text, str(path))
 
 
+#: 場所の記録の土台の項目（`fix` の `details` では上書きできない）。
+_RECORD_KEYS: Final = frozenset({"card_id", "place", "fixed_at"})
+
+
 @dataclass(frozen=True, slots=True)
 class PlaceStore:
-    """カードの実行の場所の固定（`runs/runner/state/cloud/places/<カード>.json`）。"""
+    """カードの実行の場所の固定（`runs/runner/state/cloud/places/<カード>.json`）。
+
+    記録の土台は `card_id`・`place`・`fixed_at`。`place: auto` の振り分けで固定したカードには、
+    監査の項目（決まりの名前 `rule`・理由 `reason`・入力の値 `inputs`。D40 §3.1.4、仮置き 4）を
+    足す。読み手は知らない項目を読み飛ばすので、項目を足しても（D40 の実装 PR 4 の写しの印など）
+    いまの読み手は変わらない。項目の無い、いまの形の記録もいまと同じに読む。
+    """
 
     root: Path
 
     def _path(self, card_id: str) -> Path:
         return self.root / "places" / f"{card_id}.json"
 
-    def fix(self, card_id: str, place: str, at: str) -> None:
-        """取り出したときの場所を書く（既にあれば変えない）。"""
+    def fix(
+        self, card_id: str, place: str, at: str, details: Mapping[str, Any] | None = None
+    ) -> None:
+        """取り出したときの場所を書く（既にあれば変えない。固定した後は項目も変えない）。
+
+        `details` は土台の後に足す項目（監査の項目など）。土台の項目の名前は使えない。
+        """
         if place not in PLACES:
             raise ValueError(f"place は {PLACES} のどれか: {place!r}")
+        extra = dict(details or {})
+        if _RECORD_KEYS & set(extra):
+            raise ValueError(f"土台の項目は足す項目にできない: {sorted(_RECORD_KEYS & set(extra))}")
         if self._path(card_id).is_file():
             return
-        write_json(self._path(card_id), {"card_id": card_id, "place": place, "fixed_at": at})
+        write_json(
+            self._path(card_id), {"card_id": card_id, "place": place, "fixed_at": at, **extra}
+        )
 
-    def place_of(self, card_id: str) -> str:
-        """固定した場所（記録が無いカードは Mac。仮置き 54）。読めない記録は `ToolFailure`。"""
+    def record(self, card_id: str) -> dict[str, Any] | None:
+        """場所の記録の全部（無ければ `None`）。読めない・対応表でない記録は `ToolFailure`。"""
         path = self._path(card_id)
         if not path.is_file():
-            return PLACE_MAC
+            return None
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError) as exc:
             raise ToolFailure(f"{path} を読めない: {exc}") from exc
-        place = data.get("place") if isinstance(data, dict) else None
+        if not isinstance(data, dict):
+            raise ToolFailure(f"{path} が対応表でない")
+        return data
+
+    def place_of(self, card_id: str) -> str:
+        """固定した場所（記録が無いカードは Mac。仮置き 54）。読めない記録は `ToolFailure`。
+
+        読むのは `place` だけ（足した項目は見ない）。
+        """
+        data = self.record(card_id)
+        if data is None:
+            return PLACE_MAC
+        place = data.get("place")
         if place not in PLACES:
-            raise ToolFailure(f"{path} の place が違う: {place!r}")
+            raise ToolFailure(f"{self._path(card_id)} の place が違う: {place!r}")
         return str(place)
+
+    def rule_of(self, card_id: str) -> str | None:
+        """`place: auto` の振り分けで固定したときの決まりの名前（それ以外の固定・記録の無い
+        カードは `None`）。読めない記録は `ToolFailure`。"""
+        data = self.record(card_id)
+        rule = None if data is None else data.get("rule")
+        return rule if isinstance(rule, str) and rule else None

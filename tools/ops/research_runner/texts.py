@@ -42,6 +42,7 @@ __all__ = [
     "stray_body",
     "stray_line",
     "parse_answer",
+    "place_label",
     "prereg_pull",
     "question_body",
     "question_title",
@@ -60,6 +61,15 @@ NOTICE_TITLE: Final = "[runner] 知らせ: 迂回か確かめられなかった 
 #: 実行器の記録に無い目印の AWS の計算機の知らせ（D37 §5.6・仮置き 28。答えを求めない。ラベルは
 #: `NOTICE_LABEL`）。
 STRAY_TITLE: Final = "[runner] 知らせ: 実行器の記録に無い AWS の計算機"
+
+
+#: カードの実行の場所の表示（D40 §3.5、仮置き 6）。値はカードの場所の記録の `place`。
+_PLACE_LABELS: Final = {"mac": "Mac", "aws": "AWS"}
+
+
+def place_label(place: str | None) -> str:
+    """場所の表示の名前（`None`・知らない値は「不明」。場所の記録を読めないとき）。"""
+    return _PLACE_LABELS.get(place or "", "不明")
 
 
 @dataclass(frozen=True, slots=True)
@@ -246,14 +256,17 @@ def question_body(
     at: str,
     options: Sequence[Option],
     appendix: Sequence[str] = (),
+    place: str | None = None,
 ) -> str:
-    """無人運転の取り決め §2 の様式の問い（背景はカード・段・版・時刻・理由の識別子だけ）。
+    """無人運転の取り決め §2 の様式の問い（背景はカード・場所・段・版・時刻・理由の識別子だけ）。
 
     `appendix` は背景の後に足す行（ディスク不足の問いの消してよい候補の一覧。名前・大きさ・件数
-    だけ。D32 の決定 5）。
+    だけ。D32 の決定 5）。`place` はカードの実行の場所の表示（`place_label`。D40 §3.5、仮置き 6。
+    `None` なら書かない）。
     """
     background = [
         f"カード {card}" if card is not None else "全体",
+        *([f"場所 {place}"] if place is not None else []),
         stage,
         *([f"版 {version}"] if version else []),
         at,
@@ -416,6 +429,9 @@ def parse_answer(body: str, *, choices: int) -> int | None:
 class WeeklyCounts:
     taken_human: int = 0
     taken_ai: int = 0
+    #: 取り出したカードの場所ごとの数（出来事 `card_taken` の `place`。D40 §3.5、仮置き 6）。
+    #: 場所を書いていない古い出来事は数えない。`None`・空なら行の文はいまのまま。
+    taken_places: Mapping[str, int] | None = None
     finished: int = 0
     rejected: int = 0
     queue_human: int = 0
@@ -469,10 +485,21 @@ def weekly_body(*, start: str, end: str, counts: WeeklyCounts) -> str:
             f"（うち AWS の起動だけの止まり {counts.stops_waiting_aws_launch}。"
             "全体の停止ではなく、Mac のカード・作業役・発想役は続く）"
         )
+    taken = counts.taken_human + counts.taken_ai
+    places = ""
+    if counts.taken_places:
+        # 場所ごとの数（D40 §3.5）。場所を書いていない古い出来事の分は「記録なし」に出す。
+        parts = [
+            f"{label} {counts.taken_places.get(place, 0)}" for place, label in _PLACE_LABELS.items()
+        ]
+        unknown = taken - sum(counts.taken_places.values())
+        if unknown > 0:
+            parts.append(f"記録なし {unknown}")
+        places = f"／場所 {'・'.join(parts)}"
     lines = [
         f"週: {start}〜{end}",
-        f"カード: 取り出した {counts.taken_human + counts.taken_ai}（人間 {counts.taken_human}・"
-        f"AI {counts.taken_ai}）、終えた {counts.finished}、棄却 {counts.rejected}、"
+        f"カード: 取り出した {taken}（人間 {counts.taken_human}・"
+        f"AI {counts.taken_ai}{places}）、終えた {counts.finished}、棄却 {counts.rejected}、"
         f"待ち行列 人間 {counts.queue_human}・AI {counts.queue_ai}",
         f"実験: 完了 {counts.runs_done}、失敗 {counts.runs_failed}、一時停止 {counts.runs_paused}、"
         f"計算時間 合計 {counts.run_hours:.1f} 時間",

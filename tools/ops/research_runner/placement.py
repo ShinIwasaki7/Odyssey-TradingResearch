@@ -13,8 +13,9 @@ Mac」）。
   場所を問わず 1 枚ずつで、呼び手（`runner.py` の `_intake`）が先に確かめる。場所ごとに数える入口
   （D40 §3.1.2 の d・e）を使うのは `auto` のときだけ（H13 (a)）。
 
-実装 PR 1 では、実行器はまだこの判定を呼ばない（`place: auto` を読むと取り出さずに道具の失敗。
-取り出しから呼ぶのは実装 PR 3。D40 §8.2）。
+実行器は `place: auto` のときだけ、取り出し（`runner.py` の `_intake`）からこの判定を呼ぶ（D40 の
+実装 PR 3）。入力は `_placement_inputs` が既存の式で作る。`mac`・`aws` のときは呼ばない（いまの
+動きのまま。D40 §3.1.3 の行 10・11）。
 """
 
 from __future__ import annotations
