@@ -235,6 +235,9 @@ class _Panel:
     ) -> None:
         width = sum(7.0 if ord(character) < 0x2E80 else 12.0 for character in text)
         left = x if anchor == "start" else x - width if anchor == "end" else x - width / 2
+        # 図の左右の外に出るなら、文字の幅だけ内側へ寄せる（名前はいつも全部見える）。
+        shift = max(2.0 - left, 0.0) + min(WIDTH - 2.0 - (left + width), 0.0)
+        left, x = left + shift, x + shift
         y = self.label_y(left, width, y)
         self.boxes.append((left, left + width, y - 11, y + 2))
         # 白い縁取り（足や線の上でも読める）。

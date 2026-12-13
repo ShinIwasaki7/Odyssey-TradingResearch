@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import copy
+import html
 import re
 from pathlib import Path
 from typing import Any
@@ -396,6 +397,8 @@ def test_kanji_counts_must_be_written_in_digits() -> None:
         "1/3 の位置",
         "3e1 本",
         "1同一.5 倍",
+        "1⁄3 の位置",
+        "1∕3 の位置",
     ],
 )
 def test_numbers_with_a_leading_point_or_a_sign_fail(text: str) -> None:
@@ -436,6 +439,46 @@ def test_number_circles_and_labels_stay_inside_the_figure(place: str) -> None:
     assert all(11 <= y <= 300 - 11 for y in circles), circles
     baselines = [float(y) for y in re.findall(r"<text x='[^']+' y='([^']+)'", svg)]
     assert all(0 < y <= 300 for y in baselines), baselines
+
+
+def _text_spans(svg: str) -> list[tuple[float, float]]:
+    """SVG の名前の左右の端（描く道具と同じ文字の幅の見積もり: 半角 7・全角 12）。"""
+    spans: list[tuple[float, float]] = []
+    pattern = (
+        r"<text x='([^']+)' y='[^']+' text-anchor='([a-z]+)' font-size='12'[^>]*>([^<]*)</text>"
+    )
+    for x_text, anchor, body in re.findall(pattern, svg):
+        text = html.unescape(body)
+        width = sum(7.0 if ord(character) < 0x2E80 else 12.0 for character in text)
+        x = float(x_text)
+        left = x if anchor == "start" else x - width if anchor == "end" else x - width / 2
+        spans.append((left, left + width))
+    return spans
+
+
+def test_labels_stay_inside_the_figure_sideways() -> None:
+    script = _script()
+    long_label = "最後の足に置いた長い名前の横線のラベル"
+    script["figures"]["exit"].update(
+        path=[[0, 40], [15, 60], [30, 50]],
+        marks=[
+            {
+                "kind": "level",
+                "value": 45,
+                "start": 0,
+                "end": 30,
+                "label": "損切り",
+                "label_side": "left",
+            },
+            {"kind": "level", "value": 55, "start": 0, "end": 30, "label": long_label},
+            {"kind": "average", "period": 20, "method": "EMA", "label": long_label},
+            {"kind": "number", "n": 1, "at": 0, "value": 45},
+            {"kind": "number", "n": 2, "at": 30, "value": 55},
+        ],
+    )
+    spans = _text_spans(figure_svg(_checked(script).figure("exit")))
+    assert len(spans) >= 4
+    assert all(0 <= left and right <= 820 for left, right in spans), spans
 
 
 def test_checked_marks_cannot_be_changed_afterwards() -> None:
