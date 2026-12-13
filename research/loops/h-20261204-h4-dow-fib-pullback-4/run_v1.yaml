@@ -1,0 +1,16 @@
+schema_version: 1
+card: "h-20261204-h4-dow-fib-pullback-4"
+version: 1
+experiment_id: "c_h20261204_h4_dow_fib_pullback_4_audusd"
+execution: 1
+started_at: "2026-12-13T04:52:58Z"
+finished_at: "2026-12-13T10:27:33Z"
+exit_code: 0
+max_rss_bytes: 7494311936
+record_id: "b3465aef6ecc70f3bac829802de8b2685794f757084720682d08fb408bfb44bd"
+artifacts:
+  - path: "runs/experiments/c_h20261204_h4_dow_fib_pullback_4_audusd/v1/experiment_manifest.json"
+    sha256: "9bdf277bfdbb359b2487f79941af7a73d9ea6eafb3f2cd9ff82604ee30eb3a25"
+  - path: "runs/experiments/c_h20261204_h4_dow_fib_pullback_4_audusd/v1/search/ledger_execution.json"
+    sha256: "aeb43fef0747f298d1e805a162c54921dc1a66103765b34049752643e8f41c6c"
+memo: null
