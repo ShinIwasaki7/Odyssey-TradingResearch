@@ -273,6 +273,8 @@ from tools.ops.research_runner.texts import (
     NOTICE_LABEL,
     NOTICE_TITLE,
     PR_KIND_NAMES,
+    REPRO_NOTICE_INTRO,
+    REPRO_NOTICE_TITLE,
     STOP_LABEL,
     STRAY_TITLE,
     WEEKLY_LABEL,
@@ -293,6 +295,7 @@ from tools.ops.research_runner.texts import (
     question_body,
     question_title,
     report_pull,
+    repro_notice_line,
     stall_lines,
     stall_question,
     stray_body,
@@ -409,6 +412,11 @@ class Paths:
         """issue を作る直前に題を書き残す控え（作った後、状態を保存する前に止まった issue を
         次の 1 歩が見つけて閉じる）。"""
         return self.state_dir / "asking.json"
+
+    @property
+    def notices_dir(self) -> Path:
+        """答えを求めない知らせの issue の控え（知らせの種類ごとに 1 つ。`_notice_once`）。"""
+        return self.state_dir / "notices"
 
     @property
     def deleted_dir(self) -> Path:
@@ -621,6 +629,10 @@ class Runner:
         mirror = self._mirror_notices()[0]
         if mirror is not None:
             found.add(mirror)
+        for path in sorted(self.paths.notices_dir.glob("*.json")):
+            issue = self._notice_record(path)[0]
+            if issue is not None:
+                found.add(issue)
         return found
 
     def _close_orphan_issues(self, ctx: _Context) -> None:
@@ -655,6 +667,47 @@ class Runner:
         tmp.write_text(json.dumps(titles, ensure_ascii=False), encoding="utf-8")
         os.replace(tmp, path)
         return self.ports.github.create_issue(title=title, body=body, label=label)
+
+    @staticmethod
+    def _notice_record(path: Path) -> tuple[int | None, set[str]]:
+        """知らせの控え（issue の番号・書き終えた出来事の鍵）。読めなければ空として扱う。"""
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            data = {}
+        if not isinstance(data, dict):
+            data = {}
+        issue = data.get("issue")
+        written = data.get("written")
+        return (
+            issue if isinstance(issue, int) and not isinstance(issue, bool) else None,
+            {str(item) for item in written} if isinstance(written, list) else set(),
+        )
+
+    def _notice_once(self, *, name: str, title: str, intro: str, key: str, line: str) -> None:
+        """答えを求めない知らせの issue（ラベル `NOTICE_LABEL`）に 1 行書く共通の口（D40 §8.7 の
+        E1N5。Mac の結果の写しの知らせ `_after_mirror` と同じ形）。
+
+        - `name`: 控えのファイルの名前（`runs/runner/state/notices/<name>.json`）。知らせの種類
+          ごとに 1 つ。控えには issue の番号と、書き終えた出来事の鍵（`key`）だけを持つ。
+        - `title`・`intro`: issue の題と本文の書き出し（新しく作るとき、本文は書き出しの後に
+          空行と `line`）。
+        - `key`: 同じ出来事を二度書かないための鍵。控えにあれば何もしない。
+        - `line`: 書く 1 行（成績の値を入れない）。
+
+        題の issue が開いていれば追記し、無ければ（人間が閉じた後を含む）新しく作る。GitHub に
+        書けなければ `ToolFailure` をそのまま上げ、控えを変えない（呼び出し側が次の 1 歩で
+        やり直す）。
+        """
+        path = self.paths.notices_dir / f"{name}.json"
+        issue, written = self._notice_record(path)
+        if key in written:
+            return
+        if issue is not None and issue in self.ports.github.open_issues(title):
+            self.ports.github.comment(issue, line)
+        else:
+            issue = self._create_issue(title=title, body=f"{intro}\n\n{line}\n", label=NOTICE_LABEL)
+        write_json(path, {"issue": issue, "written": sorted(written | {key})})
 
     def _active(self, ctx: _Context) -> list[CardState]:
         return [
@@ -3877,10 +3930,11 @@ class Runner:
 
         - 終了コード 0（一致）: 印を消し、結果を「一致」と記録する（進行中のカードと同じ）。
         - 元の版のロックの拒否: 印を消して予約に戻し、待って起動し直す（進行中のカードと同じ）。
-        - 失敗（それ以外の終了コード、終了コードを書かずに消えた）: 印を消し、結果を「不一致」と
-          記録し、知らせの行を 1 つ出す（D40 §0.5.12 の人間の決定「問い 2 は 1」）。止めて問わず、
-          やり直さない。消えたときも同じ「不一致」の言葉で記録する（仮置き 1）。知らせは 1 歩の
-          知らせの行だけ（仮置き 2）。
+        - 失敗（D40 §0.5.12 の人間の決定「問い 2 は 1」「仮置き 1 は a」「仮置き 2 は a」）:
+          それ以外の終了コードなら結果を「不一致」と記録し、終了コードを書かずに消えたなら記録
+          しない（未記録のまま）。どちらも、答えを求めない知らせの issue に 1 行書き
+          （`_notice_once`）、1 歩の知らせの行も出し、印を消す。止めて問わず、やり直さない。
+          issue に書けなければ、カードを変えずに次の 1 歩でやり直す（印は残る）。
 
         カードの段・判定（`outcome`）・台帳・問いは変えない。印が消えると、正本を S3 に切り替える
         待ちが外れる。
@@ -3892,6 +3946,7 @@ class Runner:
             if proc is None or proc.get("job_id"):
                 continue
             code = self._proc_exit(ctx, proc)
+            vanished = code is None
             if code is None:
                 if self._proc_alive(ctx, proc):
                     continue
@@ -3914,11 +3969,29 @@ class Runner:
                     )
                     continue
                 failure = f"終了コード {code}"
+            try:
+                self._notice_once(
+                    name="finished_repro",
+                    title=REPRO_NOTICE_TITLE,
+                    intro=REPRO_NOTICE_INTRO,
+                    key=f"{card.card_id}:{proc.get('attempt')}",
+                    line=repro_notice_line(
+                        card=card.card_id, vanished=vanished, at=format_time(ctx.now)
+                    ),
+                )
+            except ToolFailure as exc:
+                ctx.notes.append(
+                    f"{card.card_id}: 終わったカードの再現の失敗を知らせの issue に書けない"
+                    f"（次の 1 歩でやり直す）: {exc}"
+                )
+                continue
             card.procs.pop("reproduce", None)
-            card.repro = "MISMATCH"
+            if not vanished:
+                card.repro = "MISMATCH"
+            recorded = "記録しなかった（未記録のまま）" if vanished else "「不一致」と記録した"
             ctx.notes.append(
                 f"{card.card_id}: 終わったカードの再現が失敗で終わった（{failure}）。"
-                "「不一致」と記録した（カードの段は動かさず、問わない）"
+                f"{recorded}（カードの段は動かさず、問わない。知らせの issue に 1 行書いた）"
             )
 
     # --- 切り離した処理 -------------------------------------------------------------------
