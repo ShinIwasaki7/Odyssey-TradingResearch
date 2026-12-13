@@ -1,0 +1,18 @@
+schema_version: 1
+card: "a-20261125-uptrend-low-reclaim"
+version: 2
+experiment_id: "c_a20261125_uptrend_low_reclaim_eurjpy"
+card_sha256: "554bed6d97667b47c7a6ae275a9de3835e0a6acaefebe79998256053179a6b84"
+change_sha256: "9b01c41cf34f2f7c545278e1350d5b6727953ec344a0b736e70e73ea5a74e102"
+generator_digest: "31a2566f0c84d76e42aff603e476b219864e32aad6edb6059ffcdff13db0fb66"
+generated:
+  - path: "configs/experiments/c_a20261125_uptrend_low_reclaim_eurjpy_v2.yaml"
+    sha256: "a4d62a9f5681c4fd8d836027efebcd70df1375b89fe9ee961115497f8a60ed90"
+checks:
+  load: "PASS"
+  compile: "PASS"
+  prepare: "PASS"
+  trial_count: 4
+  rejected_count: 0
+  seconds: 92
+  max_rss_bytes: 5310316544
