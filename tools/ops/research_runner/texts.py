@@ -27,6 +27,8 @@ __all__ = [
     "NOTICE_LABEL",
     "NOTICE_TITLE",
     "MIRROR_TITLE",
+    "PLACE_NOTICE_INTRO",
+    "PLACE_NOTICE_TITLE",
     "REPRO_NOTICE_INTRO",
     "REPRO_NOTICE_TITLE",
     "STRAY_TITLE",
@@ -48,6 +50,7 @@ __all__ = [
     "stray_line",
     "parse_answer",
     "place_label",
+    "place_notice_line",
     "repro_notice_line",
     "prereg_pull",
     "question_body",
@@ -83,6 +86,20 @@ REPRO_NOTICE_INTRO: Final = (
     "研究の置き場（S3）に切り替える待ちは外れる。答えは要らない（実行器はこの issue のコメントを"
     "読まない）。開いている間は同じ issue に追記し、閉じた後に新しく起きたら新しい issue を作る。"
     "成績の数値・判定の値は書かない。"
+)
+#: 場所の記録を読めないカードの知らせ（D40 §8.7 の DA4。人間の決定 2026-12-13「確認 4 は 1」。
+#: 答えを求めない。ラベルは `NOTICE_LABEL`）。
+PLACE_NOTICE_TITLE: Final = "[runner] 知らせ: 場所の記録を読めないカード"
+#: その知らせの issue の本文の書き出し（行の前に置く）。
+PLACE_NOTICE_INTRO: Final = (
+    "カードの場所の記録（runs/runner/state/cloud/places/<カード>.json。Mac か AWS かを固定した"
+    "ファイル）を読めないカードの知らせ（設計書 D40 の第0.5.13節・第8.7節の DA0〜DA9）。読めない"
+    "間、実行器はそのカードを Mac の枠にも AWS の台数にも 1 つ使っていると数え、起動せず、片づけ"
+    "でも消さない（1 歩は止めない）。そのカードの実行記録が送りの待ち行列の先頭にあると、送りが"
+    "詰まり、Mac のカードの新しい起動も待つ。場所の記録を直すと、次の 1 歩から元の扱いに戻る。"
+    "答えは要らない（実行器はこの issue のコメントを読まない）。同じカードは、読める記録に直った"
+    "後にまた読めなくなるまで書き足さない。開いている間は同じ issue に追記し、閉じた後に新しく"
+    "起きたら新しい issue を作る。成績の数値・判定の値は書かない。"
 )
 
 
@@ -408,6 +425,12 @@ def repro_notice_line(*, card: str, vanished: bool, at: str) -> str:
     形は写しの食い違いの知らせの行 `mirror_line` にそろえる。終了コードの値は書かない）。"""
     what = "途中で消えた（未記録のまま）" if vanished else "結果が一致しない（「不一致」と記録）"
     return f"- カード {card}・{what}・{at}"
+
+
+def place_notice_line(*, card: str, at: str) -> str:
+    """場所の記録を読めないカードの知らせの 1 行（カードの名前・読めないこと・時刻だけ。形は写しの
+    食い違いの知らせの行 `mirror_line` にそろえる）。"""
+    return f"- カード {card}・場所の記録を読めない・{at}"
 
 
 def mirror_body(lines: Sequence[str]) -> str:

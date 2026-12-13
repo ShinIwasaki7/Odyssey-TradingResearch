@@ -16,7 +16,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.fixtures.research_runner import CARD_ID, START, Rig, make_rig
+from tests.fixtures.research_runner import CARD_ID, START, FakeIssue, Rig, make_rig
 from tests.fixtures.research_store import MemoryS3, memory_store
 from tests.unit.tools.test_research_runner_cloud_flow import _aws_world
 from tests.unit.tools.test_research_runner_disk import GB, _card, _hex, _runs_of, _save
@@ -28,10 +28,12 @@ from tests.unit.tools.test_research_runner_intake_placement import (
     _put_card,
     _record,
 )
+from tools.ops.hypothesis_cards.repo import ToolFailure
 from tools.ops.research_runner.compute import PlaceStore
 from tools.ops.research_runner.runner import Runner, _Context
 from tools.ops.research_runner.state import CardState, OpenReason, StateStore, format_time
 from tools.ops.research_runner.store import LocalStore, StoreUnavailable, VersionStores
+from tools.ops.research_runner.texts import NOTICE_LABEL, PLACE_NOTICE_INTRO, PLACE_NOTICE_TITLE
 
 BROKEN = "h-20261125-broken"
 EXP_BROKEN = "c_h20261125_broken_usdjpy"
@@ -427,3 +429,87 @@ def test_a_stuck_record_of_an_unreadable_card_holds_mac_launches_but_disk_low_st
     assert bool(stuck_notes) is stuck
     if stuck:
         assert rig.state()["exec_queue"][0]["card"] == BROKEN
+
+
+# --- 確認 4（DA4）: 知らせの issue にも 1 行出す ------------------------------------------------
+
+
+def _place_issues(rig: Rig) -> list[FakeIssue]:
+    return [issue for issue in rig.world.issues.values() if issue.title == PLACE_NOTICE_TITLE]
+
+
+def _place_lines(rig: Rig) -> list[str]:
+    """知らせの issue の行（本文の行とコメント）のうち、カードの行だけ。"""
+    found: list[str] = []
+    for issue in _place_issues(rig):
+        found += [line for line in issue.body.splitlines() if line.startswith("- カード ")]
+        found += [comment.body for comment in issue.comments]
+    return found
+
+
+def test_an_unreadable_record_is_noticed_once_in_the_notice_issue(tmp_path: Path) -> None:
+    """読めない記録を見つけた 1 歩で、知らせの issue（答えを求めない）に 1 行（カードの名前・
+    読めないこと・時刻だけ）。次の 1 歩では書き足さない。1 歩の知らせの行はいまのまま出る。"""
+    rig = make_rig(tmp_path)
+    _save(rig, _broken("C13"))
+    _break(rig)
+    notes = rig.step()
+    assert _unread_notes(notes)
+    (issue,) = _place_issues(rig)
+    assert issue.label == NOTICE_LABEL and not issue.closed
+    assert issue.body.startswith(PLACE_NOTICE_INTRO)
+    at = rig.state()["last_step_at"]
+    assert _place_lines(rig) == [f"- カード {BROKEN}・場所の記録を読めない・{at}"]
+    rig.step()
+    assert len(_place_lines(rig)) == 1 and len(_place_issues(rig)) == 1
+
+
+def test_a_readable_record_writes_no_notice(tmp_path: Path) -> None:
+    """読める記録（AWS・記録なし）のカードでは、知らせの issue を作らない。"""
+    rig = make_rig(tmp_path)
+    _save(rig, _broken("C13"), _waiting_review())
+    PlaceStore(rig.paths.cloud_dir).fix(BROKEN, "aws", format_time(START))
+    rig.step()
+    assert _place_issues(rig) == []
+
+
+def test_a_notice_that_cannot_be_written_never_fails_the_step(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """GitHub に届かず知らせの issue に書けない 1 歩は失敗させず、知らせの行を出して次の 1 歩で
+    やり直す。読めないカードの扱い（ディスク不足の止まりが立つ）は変えない。"""
+    rig = make_rig(tmp_path)
+    _disk_world(rig, "C13")
+    rig.system.disk = 10 * GB
+    original = rig.github.create_issue
+
+    def refuse(*, title: str, body: str, label: str) -> int:
+        if title == PLACE_NOTICE_TITLE:
+            raise ToolFailure("試験: GitHub に届かない")
+        return original(title=title, body=body, label=label)
+
+    monkeypatch.setattr(rig.github, "create_issue", refuse)
+    notes = rig.step()
+    assert any("知らせの issue に書けない" in note for note in _unread_notes(notes))
+    assert rig.world.issue_for("DISK_LOW")
+    assert _place_issues(rig) == []
+    monkeypatch.setattr(rig.github, "create_issue", original)
+    rig.step()
+    assert len(_place_lines(rig)) == 1
+
+
+def test_a_record_that_breaks_again_after_a_fix_is_noticed_again(tmp_path: Path) -> None:
+    """読める記録に直ったカードは控えから外れ、また読めなくなったら新しく 1 行書く（開いている
+    issue に追記）。"""
+    rig = make_rig(tmp_path)
+    _save(rig, _broken("C13"))
+    _break(rig)
+    rig.step()
+    record = rig.paths.cloud_dir / "places" / f"{BROKEN}.json"
+    record.unlink()
+    PlaceStore(rig.paths.cloud_dir).fix(BROKEN, "mac", format_time(START))
+    rig.step()
+    assert len(_place_lines(rig)) == 1
+    _break(rig)
+    rig.step()
+    assert len(_place_lines(rig)) == 2 and len(_place_issues(rig)) == 1

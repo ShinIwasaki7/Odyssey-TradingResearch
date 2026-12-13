@@ -272,6 +272,8 @@ from tools.ops.research_runner.texts import (
     MIRROR_TITLE,
     NOTICE_LABEL,
     NOTICE_TITLE,
+    PLACE_NOTICE_INTRO,
+    PLACE_NOTICE_TITLE,
     PR_KIND_NAMES,
     REPRO_NOTICE_INTRO,
     REPRO_NOTICE_TITLE,
@@ -291,6 +293,7 @@ from tools.ops.research_runner.texts import (
     notice_line,
     parse_answer,
     place_label,
+    place_notice_line,
     prereg_pull,
     question_body,
     question_title,
@@ -607,6 +610,7 @@ class Runner:
                 for card in ctx.cards.values():
                     self.store.save_card(card)
                 self.store.save_global(ctx.state)
+        self._place_notices(ctx)
         self._settle_unreachable(ctx)
         state.last_step_at = format_time(now)
         self._prune_closed_seen(ctx)
@@ -5114,6 +5118,53 @@ class Runner:
                 )
             return None
 
+    def _place_notices(self, ctx: _Context) -> None:
+        """場所の記録を読めないカードを、答えを求めない知らせの issue に 1 行ずつ書く（D40 §8.7 の
+        DA4。人間の決定 2026-12-13「確認 4 は 1」= 知らせの issue にも 1 行出す）。
+
+        1 歩の終わりに状態のカードの場所の記録を読み直し、読めないカードごとに `_notice_once`
+        で 1 行（カードの名前・読めないこと・時刻だけ）。同じカードは二度書かない。読める記録に
+        直ったカードは控えから外し、また読めなくなったら新しく 1 行書く（写しの知らせの「直った
+        カードがまた止まれば、新しく 1 行」と同じ。D40 §8.7 の PR4-25）。GitHub に書けない 1 歩は
+        失敗させず、知らせの行を出して次の 1 歩でやり直す。1 歩の知らせの行（`_place`）と読めない
+        カードの扱いは変えない。
+        """
+        unread: list[str] = []
+        readable: set[str] = set()
+        for card in self._ordered(ctx):
+            try:
+                self.places.place_of(card.card_id)
+            except ToolFailure:
+                unread.append(card.card_id)
+            else:
+                readable.add(card.card_id)
+        path = self.paths.notices_dir / f"{_PLACE_NOTICE}.json"
+        issue, written = self._notice_record(path)
+        fixed = written & readable
+        if fixed:
+            try:
+                write_json(path, {"issue": issue, "written": sorted(written - fixed)})
+            except OSError as exc:
+                ctx.notes.append(
+                    f"場所の記録の知らせの控えを書けない（次の 1 歩でやり直す）: {exc}"
+                )
+                return
+        for card_id in unread:
+            try:
+                self._notice_once(
+                    name=_PLACE_NOTICE,
+                    title=PLACE_NOTICE_TITLE,
+                    intro=PLACE_NOTICE_INTRO,
+                    key=card_id,
+                    line=place_notice_line(card=card_id, at=format_time(ctx.now)),
+                )
+            except (ToolFailure, OSError) as exc:
+                ctx.notes.append(
+                    f"{card_id}: 場所の記録を読めないことを知らせの issue に書けない"
+                    f"（次の 1 歩でやり直す）: {exc}"
+                )
+                return
+
     def _cloud(self) -> CloudPorts:
         if self.ports.cloud is None or self.stores.remote is None:
             raise ToolFailure(
@@ -7745,6 +7796,9 @@ def _cloud_disk(trials: int) -> int:
 
 #: `place: auto` で取り出さなかった 1 歩の理由の控え（`runs/runner/state/cloud/` の下）。
 _INTAKE_HOLD_FILE: Final = "intake_hold.json"
+#: 場所の記録を読めないカードの知らせの控えの名前（`runs/runner/state/notices/<名前>.json`。
+#: D40 §8.7 の DA4）。
+_PLACE_NOTICE: Final = "place_unreadable"
 #: 取り出さなかった理由の平易な文（D40 §3.1.3 の行 5〜8）。
 _INTAKE_HOLD_TEXTS: Final = {
     REASON_AWS_LANE_BUSY: (
