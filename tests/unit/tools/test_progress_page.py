@@ -337,6 +337,24 @@ def test_fingerprint_follows_each_input(tmp_path: Path) -> None:
     assert fingerprint_local(tmp_path, _git(head="b" * 40).head) != after_record
 
 
+def test_fingerprint_follows_progress_page_existence(tmp_path: Path) -> None:
+    """最初の作り直しは進行状況の画面より先なので、画面ができた次の回に作り直してリンクを入れる。"""
+    before = fingerprint_local(tmp_path, _git().head)
+    page = tmp_path / "runs" / "viewer" / "progress.html"
+    page.parent.mkdir(parents=True)
+    page.write_text("x")
+    assert fingerprint_local(tmp_path, _git().head) != before
+
+
+def test_tick_second_run_rebuilds_once_to_link_progress_page(tmp_path: Path) -> None:
+    _write_state(tmp_path, [])
+    rebuild = _FakeRebuild()
+    tick(tmp_path, now=NOW, git=_git(), rebuild=rebuild)
+    tick(tmp_path, now=NOW + timedelta(minutes=5), git=_git(), rebuild=rebuild)
+    tick(tmp_path, now=NOW + timedelta(minutes=10), git=_git(), rebuild=rebuild)
+    assert rebuild.calls.count("tools.viewer.research_viewer") == 2
+
+
 def test_fingerprint_fails_when_head_unreadable(tmp_path: Path) -> None:
     with pytest.raises(FingerprintError):
         fingerprint_local(tmp_path, _broken_git().head)
@@ -373,10 +391,13 @@ def test_tick_rebuilds_only_when_fingerprint_changes(tmp_path: Path) -> None:
     assert "<a href='index.html'>研究の画面</a>" in paths.page.read_text()
 
     tick(tmp_path, now=NOW + timedelta(minutes=5), git=_git(), rebuild=rebuild)
-    assert len(rebuild.calls) == 2  # 指紋が同じ: 作り直さない
+    assert len(rebuild.calls) == 4  # 進行状況の画面ができた: 行き来の行のリンクのために 1 回
 
-    tick(tmp_path, now=NOW + timedelta(minutes=10), git=_git(head="c" * 40), rebuild=rebuild)
-    assert len(rebuild.calls) == 4
+    tick(tmp_path, now=NOW + timedelta(minutes=10), git=_git(), rebuild=rebuild)
+    assert len(rebuild.calls) == 4  # 指紋が同じ: 作り直さない
+
+    tick(tmp_path, now=NOW + timedelta(minutes=15), git=_git(head="c" * 40), rebuild=rebuild)
+    assert len(rebuild.calls) == 6
 
 
 def test_tick_failed_rebuild_keeps_old_page_and_retries(tmp_path: Path) -> None:

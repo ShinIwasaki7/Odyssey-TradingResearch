@@ -514,7 +514,9 @@ def fingerprint_local(repo: Path, head: Callable[[Path], str]) -> str:
 
     (1) `runs/experiments/` の下のファイルの名前と更新時刻、(3) `research/hypotheses/` と
     `runs/runner/figures/` の下のファイルの名前と SHA-256、(4) 主の作業木の HEAD のコミット。
-    読めない入力があれば `FingerprintError`。
+    加えて、進行状況の画面（`runs/viewer/progress.html`）があるかどうか（研究の画面とカードの
+    一覧の行き来の行は、あるときだけリンクにする。最初の 1 回は進行状況の画面より先に作り直す
+    ので、次の回で作り直してリンクを入れる）。読めない入力があれば `FingerprintError`。
     """
     parts: list[Any] = []
     try:
@@ -531,6 +533,7 @@ def fingerprint_local(repo: Path, head: Callable[[Path], str]) -> str:
                 [[path.relative_to(base).as_posix(), _sha256(path)] for path in _files(base)]
             )
         parts.append(head(repo))
+        parts.append((repo / "runs" / "viewer" / "progress.html").is_file())
     except (OSError, ToolFailure) as exc:
         raise FingerprintError(str(exc)) from exc
     text = json.dumps(parts, ensure_ascii=False, separators=(",", ":"))
