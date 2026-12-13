@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import copy
+import re
 from pathlib import Path
 from typing import Any
 
@@ -384,7 +385,19 @@ def test_kanji_counts_must_be_written_in_digits() -> None:
     assert _failures(script) == []
 
 
-@pytest.mark.parametrize("text", ["損切りの幅の .20 倍", "-1.5 倍", "+20 本", "直近 −20 本"])
+@pytest.mark.parametrize(
+    "text",
+    [
+        "損切りの幅の .20 倍",
+        "-1.5 倍",
+        "+20 本",
+        "直近 −20 本",
+        "20-50 本",
+        "1/3 の位置",
+        "3e1 本",
+        "1同一.5 倍",
+    ],
+)
 def test_numbers_with_a_leading_point_or_a_sign_fail(text: str) -> None:
     script = _script()
     script["figures"]["exit"]["steps"][1]["text"] = text
@@ -396,6 +409,33 @@ def test_rare_kanji_numerals_fail(numeral: str) -> None:
     script = _script()
     script["figures"]["exit"]["steps"][1]["text"] = f"直近{numeral}本の安値"
     assert any(f"漢数字 {numeral}" in t for t in _failures(script))
+
+
+def test_lists_separated_by_spaces_still_pass() -> None:
+    script = _script()
+    script["figures"]["entry"]["steps"][0]["text"] = "長い EMA の期間は 50 / 100、短い EMA は 20"
+    assert _failures(script) == []
+
+
+@pytest.mark.parametrize("place", ["below", "above"])
+def test_number_circles_and_labels_stay_inside_the_figure(place: str) -> None:
+    script = _script()
+    low = place == "below"
+    script["figures"]["exit"].update(
+        path=[[0, 80], [5, 20], [10, 80]] if low else [[0, 20], [5, 80], [10, 20]],
+        marks=[
+            {"kind": "trough" if low else "peak", "at": 5, "label": "直近 20 本の安値"},
+            {"kind": "level", "value": 20 if low else 80, "start": 0, "end": 10, "label": "損切り"},
+            {"kind": "number", "n": 1, "at": 5, "value": 20 if low else 80, "place": place},
+            {"kind": "number", "n": 2, "at": 5, "value": 20 if low else 80, "place": place},
+        ],
+    )
+    svg = figure_svg(_checked(script).figure("exit"))
+    circles = [float(y) for y in re.findall(r"<circle cx='[^']+' cy='([^']+)' r='9'", svg)]
+    assert len(circles) == 2
+    assert all(11 <= y <= 300 - 11 for y in circles), circles
+    baselines = [float(y) for y in re.findall(r"<text x='[^']+' y='([^']+)'", svg)]
+    assert all(0 < y <= 300 for y in baselines), baselines
 
 
 def test_checked_marks_cannot_be_changed_afterwards() -> None:

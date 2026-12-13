@@ -235,10 +235,7 @@ class _Panel:
     ) -> None:
         width = sum(7.0 if ord(character) < 0x2E80 else 12.0 for character in text)
         left = x if anchor == "start" else x - width if anchor == "end" else x - width / 2
-        for _ in range(8):  # 前に置いた名前と重なれば 13 ずつ下へ（上限 8 回）
-            if not self.overlaps((left, left + width, y - 11, y + 2)):
-                break
-            y += 13
+        y = self.label_y(left, width, y)
         self.boxes.append((left, left + width, y - 11, y + 2))
         # 白い縁取り（足や線の上でも読める）。
         self.parts.append(
@@ -246,6 +243,19 @@ class _Panel:
             f"fill='{color}' stroke='#fff' stroke-width='3' paint-order='stroke' "
             f"stroke-linejoin='round'>{_esc(text)}</text>"
         )
+
+    def label_y(self, left: float, width: float, y: float) -> float:
+        """名前の基準の高さ。前に置いた名前と重なれば 13 ずつ下へ、図の下に出るなら上へずらす
+        （上限 8 回ずつ）。どちらでも空かなければ、元の高さを図の中に寄せる。"""
+        for step in (13, -13):
+            candidate = y
+            for _ in range(8):
+                if not 12 <= candidate <= HEIGHT - 3:
+                    break
+                if not self.overlaps((left, left + width, candidate - 11, candidate + 2)):
+                    return candidate
+                candidate += step
+        return min(max(y, 12.0), HEIGHT - 3.0)
 
     def overlaps(self, box: tuple[float, float, float, float]) -> bool:
         return any(
@@ -374,15 +384,25 @@ class _Panel:
             d = f"M{_f(x - 7)},{_f(y - 16)} L{_f(x + 7)},{_f(y - 16)} L{_f(x)},{_f(y - 4)} Z"
         self.parts.append(f"<path d='{d}' fill='{color}'/>")
 
+    def circle_y(self, x: float, y: float, side: int) -> float:
+        """番号の丸の中心の高さ。点から `side` の向き（-1 = 上、1 = 下）に 26 離し、名前と重なれば
+        12 ずつ遠ざける。図の中（上下 11 の余白）に収まらなければ反対の向きで同じことをし、
+        それでも収まらなければ、最初の位置を図の中に寄せる（番号はいつも見える）。
+        """
+        for direction in (side, -side):
+            cy = y + 26 * direction
+            for _ in range(6):
+                if not 11 <= cy <= HEIGHT - 11:
+                    break
+                if not self.overlaps((x - 10, x + 10, cy - 10, cy + 10)):
+                    return cy
+                cy += 12 * direction
+        return min(max(y + 26 * side, 11.0), HEIGHT - 11.0)
+
     def number(self, mark: Mark) -> None:
         x, y = self.x(mark.get("at")), self.y(mark.get("value"))
         place = mark.get("place", "above")
-        cy = y - 26 if place == "above" else y + 26 if place == "below" else y
-        step = -12 if place == "above" else 12
-        for _ in range(6):  # 名前と重なれば点から遠ざける（重ねる丸は動かさない）
-            if place == "center" or not self.overlaps((x - 10, x + 10, cy - 10, cy + 10)):
-                break
-            cy += step
+        cy = y if place == "center" else self.circle_y(x, y, -1 if place == "above" else 1)
         self.boxes.append((x - 10, x + 10, cy - 10, cy + 10))
         if place != "center":
             self.parts.append(

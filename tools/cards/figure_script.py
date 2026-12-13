@@ -168,9 +168,12 @@ _TIMEFRAME_UNITS: Final[Mapping[str, tuple[str, str]]] = {
 _KANJI_DIGIT: Final = re.compile(
     r"[〇零一二三四五六七八九十廿卅百千万億兆壱壹弐貳参參肆伍陸漆捌玖拾佰陌仟阡萬]+"
 )
-#: 対応しない数の表記（小数点で始まる「.20」・符号つきの「-1.5」「+2」）。数の一部だけを読んで
-#: カードの別の値と取り違えないよう、照らし合わせの前に落とす（Codex 3 巡目）。
-_ODD_NUMBER: Final = re.compile(r"(?<![0-9])\.[0-9]|[+\-−‐‑–—][0-9]")
+#: 対応しない数の表記（小数点で始まる「.20」・符号つきの「-1.5」「+2」・範囲の「20-50」・
+#: 分数の「1/3」・指数の「3e1」）。範囲は「20〜50」、並びは「50 / 100」と書かせる。
+#: 数の一部だけを読んでカードの別の値と取り違えないよう、照らし合わせの前に落とす（Codex 3 巡目）。
+_ODD_NUMBER: Final = re.compile(
+    r"(?<![0-9])\.[0-9]|[+\-−‐‑–—][0-9]|[0-9]/[0-9]|[0-9][eE][+\-]?[0-9]"
+)
 #: 漢数字を含むが数でない言葉（規則の説明に出る言葉に限る。足りなければ書き手が言い換える）。
 _KANJI_WORDS: Final = (
     "同一",
@@ -796,14 +799,15 @@ def _check_numbers(
             odd = unreadable_digits(text)
             if odd:
                 out.append(Failure("numbers", f"{where}: 読めない数字 {''.join(odd)}"))
-            plain = unicodedata.normalize("NFKC", text)
+            normal = unicodedata.normalize("NFKC", text)
+            plain = normal
             for word in _KANJI_WORDS:
                 plain = plain.replace(word, "")
-            if _ODD_NUMBER.search(plain):
+            if _ODD_NUMBER.search(normal):
                 out.append(
                     Failure(
                         "numbers",
-                        f"{where}: 対応しない数の表記（.20・-1.5 など。0.20 のように書く）",
+                        f"{where}: 対応しない数の表記（.20・-1.5・20-50・1/3 など）",
                     )
                 )
             kanji = _KANJI_DIGIT.findall(plain)
