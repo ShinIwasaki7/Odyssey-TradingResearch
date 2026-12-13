@@ -17,6 +17,7 @@ from pathlib import Path
 import pytest
 
 from tests.fixtures.research_runner import CARD_ID, START, Rig, make_rig
+from tests.fixtures.research_store import MemoryS3, memory_store
 from tests.unit.tools.test_research_runner_cloud_flow import _aws_world
 from tests.unit.tools.test_research_runner_disk import GB, _card, _hex, _runs_of, _save
 from tests.unit.tools.test_research_runner_intake_placement import (
@@ -28,8 +29,9 @@ from tests.unit.tools.test_research_runner_intake_placement import (
     _record,
 )
 from tools.ops.research_runner.compute import PlaceStore
-from tools.ops.research_runner.runner import _Context
+from tools.ops.research_runner.runner import Runner, _Context
 from tools.ops.research_runner.state import CardState, OpenReason, StateStore, format_time
+from tools.ops.research_runner.store import LocalStore, StoreUnavailable, VersionStores
 
 BROKEN = "h-20261125-broken"
 EXP_BROKEN = "c_h20261125_broken_usdjpy"
@@ -307,3 +309,121 @@ def test_an_answer_on_an_unreadable_card_does_not_fail_the_step(
     assert card["phase"] == "C13" and card["ending"] is None
     assert [item["reason"] for item in card["reasons"]] == ["RUN_FAILED"]
     assert not rig.world.issues[issue].closed
+
+
+# --- 残りの読み（DA7）を直接通す --------------------------------------------------------------
+
+
+def _running_broken(rig: Rig) -> None:
+    """起動済みで終わっていない run を持つカード（C4。場所の記録は試験が決める。人工）。"""
+    run = {
+        "version": 1,
+        "version_dir": str(rig.paths.version_dir(EXP_BROKEN, 1)),
+        "launched_at": format_time(START),
+        "launch_commit": rig.world.main,
+        "slots": 1,
+    }
+    _save(rig, _card(BROKEN, EXP_BROKEN, 1, phase="C4", run=run))
+
+
+def test_the_ledger_lock_watch_counts_an_unreadable_run_as_alive(tmp_path: Path) -> None:
+    """台帳のロックの見張り（`_writer_alive`）: 読めない記録の走っている run は「書きうる処理が
+    生きている」と数える（失敗しない）。読める Mac の記録なら、いまどおり印のプロセスを見る。"""
+    rig = make_rig(tmp_path)
+    _running_broken(rig)
+    runner = rig.runner()
+    assert runner._writer_alive(_ctx(rig)) is False  # 記録なし = Mac。印のプロセスは居ない
+    _break(rig)
+    ctx = _ctx(rig)
+    assert runner._writer_alive(ctx) is True
+    assert len(_unread_notes(tuple(ctx.notes))) == 1
+
+
+def test_the_launch_check_applies_the_mac_diff_check_to_an_unreadable_run(tmp_path: Path) -> None:
+    """起動の前の確かめ 4（`_exec_ready`）: 走っている run を持つ読めない記録のカードは Mac の側に
+    数え、`origin/main` に事前登録以外の変更があれば起動しない（止める側）。読める AWS の記録なら
+    いまどおり確かめを当てない。"""
+    rig = make_rig(tmp_path)
+    _running_broken(rig)
+    rig.world.put_on_main({"docs/changed.md": b"x"})
+    runner = rig.runner()
+    _break(rig)
+    assert runner._exec_ready(_ctx(rig)) is False
+    (rig.paths.cloud_dir / "places" / f"{BROKEN}.json").unlink()
+    PlaceStore(rig.paths.cloud_dir).fix(BROKEN, "aws", format_time(START))
+    assert runner._exec_ready(_ctx(rig)) is True
+
+
+def test_an_unreachable_error_on_an_unreadable_card_is_a_mac_tool_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """S3・EC2 に届かない例外の受け手（`_advance`）: 読めない記録のカードは、いまの Mac のカード
+    と同じ道具の失敗にする（受け手の中で失敗しない。AWS の 6 時間の待ちにしない）。"""
+    rig = make_rig(tmp_path)
+    _save(rig, _card(BROKEN, EXP_BROKEN, 1, phase="C3", review=None, gate=False, repro=None))
+    _break(rig)
+    runner = rig.runner()
+    calls: list[str] = []
+
+    def unreachable(self: Runner, ctx: _Context, card: CardState) -> None:
+        raise StoreUnavailable("試験: 届かない")
+
+    def tool(self: Runner, ctx: _Context, card: CardState, detail: str) -> None:
+        calls.append("tool")
+
+    def cloud(self: Runner, ctx: _Context, card: CardState, detail: str) -> None:
+        calls.append("cloud")
+
+    monkeypatch.setattr(Runner, "_cloud_poll_procs", unreachable)
+    monkeypatch.setattr(Runner, "_tool_failure", tool)
+    monkeypatch.setattr(Runner, "_cloud_unreachable", cloud)
+    ctx = _ctx(rig)
+    runner._advance(ctx, ctx.cards[BROKEN])
+    assert calls == ["tool"]
+
+
+# --- 確認 9（DA9）: 実行記録の送りが詰まる場面（この PR の前からある動きを事実として固定） ---
+
+
+@pytest.mark.parametrize(
+    ("stuck", "low_disk"),
+    [(False, False), (True, False), (True, True)],
+    ids=["no-record-waiting", "stuck", "stuck-low-disk"],
+)
+def test_a_stuck_record_of_an_unreadable_card_holds_mac_launches_but_disk_low_still_rises(
+    tmp_path: Path, stuck: bool, low_disk: bool
+) -> None:
+    """読めない記録のカードの実行記録が送りの待ち行列の先頭にあると、送り（`_exec_flow` →
+    `_commit_exec`）は版のディレクトリの置き場を選べずに段の道具の失敗になり続け、台帳の行は
+    未コミットのまま残る。その間、起動の前の確かめ（`_exec_ready`）が偽なので、Mac のカードの
+    新しい起動（ここでは審査）も待つ。ディスク不足の止まりは立つ（人間の決定 2026-12-13 の
+    確認 9「このまま認め、設計書と PR に正しく書く」。実行記録の順は変えない）。"""
+    rig = make_rig(tmp_path)
+    # 研究の置き場のある実行器と同じく、版のディレクトリの置き場を場所の記録で選ぶ（置き場は
+    # 偽物。試行台帳は手元のまま）。
+    places = PlaceStore(rig.paths.cloud_dir)
+    rig.stores = VersionStores(
+        local=LocalStore(rig.world.repo),
+        remote=memory_store(MemoryS3()),
+        is_remote=lambda card_id: places.place_of(card_id) == "aws",
+        workcopy_root=tmp_path / "workcopy",
+    )
+    step = rig.step
+    _mac_card_for_review(rig, "h-20261102-mac-review")
+    run = {"version": 1, "version_dir": str(rig.paths.version_dir(EXP_BROKEN, 1))}
+    requests = [{"version": 1, "purpose": "run"}] if stuck else []
+    _put_card(rig, BROKEN, "C13", None, run=run, exec_requests=requests)
+    _break(rig)
+    if stuck:
+        rig.wrapper.append_lines(1)  # 読めないカードの run が書いた、未コミットの人工の台帳の行
+    rig.system.disk = 10 * GB if low_disk else rig.system.disk
+    notes = step()
+    launched = "review" in rig.card("h-20261102-mac-review")["procs"]
+    if low_disk:
+        assert rig.world.issue_for("DISK_LOW") and not launched
+        return
+    assert launched is (not stuck)  # 詰まりが無ければ起動する。詰まると起動も待つ
+    stuck_notes = [note for note in notes if note.startswith("道具の失敗") and "読めない" in note]
+    assert bool(stuck_notes) is stuck
+    if stuck:
+        assert rig.state()["exec_queue"][0]["card"] == BROKEN
