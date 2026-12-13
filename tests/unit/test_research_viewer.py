@@ -437,12 +437,25 @@ def test_u1_the_link_row_opens_the_readback_in_a_new_window_without_embedding_it
         "<a class='btn' href='cards/index.html' target='_blank' rel='noopener'"
         " title='カードの読み戻しの一覧を別窓で開く'>カードの一覧 ↗</a>"
     )
+    # 規則の図（D41 §4.6・仮置き 24）: 読み戻しのページの `#figures` を別窓で開く。
+    figures = (
+        f"<a class='btn' href='cards/{CARD_ID}.html#figures' target='_blank' rel='noopener'"
+        f" title='カード {CARD_ID} の規則の図（読み戻しのページ）を別窓で開く'>規則の図 ↗</a>"
+    )
     assert first.startswith("<section class='card links'")
-    assert readback in first and index in first
+    assert readback in first and index in first and figures in first
+    assert first.index(readback) < first.index(figures) < first.index(index)
     assert "<iframe" not in page  # 研究の画面は何も埋め込まない
+    assert "<svg" not in page  # 規則の図は研究の画面に載せない（D41-3 (b)）
     assert "作り方" not in first  # 2 つともあるときは作り方を出さない
-    assert "版 1 のカードの説明" not in first
+    assert "版 1 のカードの説明" not in first and "版 1 のカードの図" not in first
     assert "<span class='muted'>版 1 のカードの説明</span>" in second
+    # 版 2 以降の規則の図の添え書き（D41-4 (a)）。
+    assert (
+        "<span class='muted'>版 1 のカードの図。この版の変更は「前の版からの変更の要点」を見る"
+        "</span>"
+    ) in second
+    assert figures in second
     # 相対パスは、研究の画面の既定の置き場（runs/viewer/）から読み戻しのページに当たる。
     viewer_dir = tmp_path / "runs" / "viewer"
     assert (viewer_dir / "cards" / f"{CARD_ID}.html").is_file()
@@ -460,6 +473,7 @@ def test_u1_missing_files_are_grey_with_a_closed_command(tmp_path: Path) -> None
     )
     missing = rv.readback_html(card_view)
     assert "<span class='btn off'>読み戻し（まだ無い）</span>" in missing
+    assert "<span class='btn off'>規則の図（まだ無い）</span>" in missing
     assert "<span class='btn off'>カードの一覧（まだ無い）</span>" in missing
     assert "<details class='raw how'><summary>作り方</summary>" in missing
     assert "python -m tools.cards.readback --all" in missing
@@ -469,6 +483,7 @@ def test_u1_missing_files_are_grey_with_a_closed_command(tmp_path: Path) -> None
     view = rv.collect(tmp_path, tmp_path)[0].versions[0]
     partial = rv.readback_html(view)
     assert "読み戻し ↗" in partial and "カードの一覧（まだ無い）" in partial
+    assert "規則の図 ↗" in partial and "規則の図（まだ無い）" not in partial
     # カードから作った名前でない実験にはリンク行を出さない。
     other = rv.strategy_html(by_name["synthetic_cross"].versions[0])
     assert rv.readback_html(by_name["synthetic_cross"].versions[0]) == ""
@@ -483,9 +498,11 @@ def test_u1_the_link_paths_follow_the_output_folder(tmp_path: Path) -> None:
     run_viewer(tmp_path, "--out", str(out))
     text = out.read_text(encoding="utf-8")
     assert f"href='../runs/viewer/cards/{CARD_ID}.html'" in text
+    assert f"href='../runs/viewer/cards/{CARD_ID}.html#figures'" in text
     assert "href='../runs/viewer/cards/index.html'" in text
     view = rv.collect(tmp_path, tmp_path)[0].versions[0]
     assert f"href='cards/{CARD_ID}.html'" in rv.readback_html(view)  # 既定の置き場から
+    assert f"href='cards/{CARD_ID}.html#figures'" in rv.readback_html(view)
 
 
 # --- 「戦略」と「結果」の粒度と順（D30-12 (a)・D30-13 (a)。受入テスト U2・U3） -------------------
@@ -558,12 +575,11 @@ def test_u2_u3_the_page_script_opens_results_first_with_the_verdict_on_top(
     assert 'const tabs = [["results", "結果"], ["strategy", "戦略"], ["compare", "版の比較"]];' in (
         page
     )
-    # 判定の要点（開く）→ 図 → ほかの節（閉じる）。
-    assert (
-        "${sectionsHtml(head, 0, true)}${ver.charts}${sectionsHtml(rest, head.length, false)}"
-    ) in page
-    assert "const hasResults = (ver) => ver.sections.length > 0 || ver.hasCharts;" in page
-    assert "if (!ver.sections.length) return ver.charts;" in page
+    # 判定の要点（開く）→ ほかの節（閉じる）。トレードの図は出さない（D41 §5 の 1）。
+    assert "${sectionsHtml(head, 0, true)}${sectionsHtml(rest, head.length, false)}" in page
+    assert "const hasResults = (ver) => ver.sections.length > 0;" in page
+    assert 'if (!ver.sections.length) return "";' in page
+    assert "ver.charts" not in page and "hasCharts" not in page
     # 「版の比較」では戦略宣言の差分を開く（このタブは変えない）。
     assert 'pane.querySelectorAll("details.strategy-diff")) d.open = true;' in page
     assert "<iframe" not in page
@@ -583,15 +599,13 @@ def test_u3_the_viewer_script_parses(tmp_path: Path) -> None:
     assert result.returncode == 0, result.stderr
 
 
-# --- トレードの図の章（D30-11 (a)、仮置き 41。受入テスト V1・U4） ---------------------------
-
-#: 研究の画面の既定の置き場（runs/viewer/）から見た、版 1 の図のページ。
-CHARTS_HREF = "../experiments/synthetic_cross/v1/charts/index.html"
+# --- トレードの図はやめた（D41 §5 の 1、D41 の仮置き 2） ----------------------------------------
 
 
 def write_charts(
     root: Path, version: int = 1, text: str = "x", thumbs: tuple[str, ...] = ()
 ) -> Path:
+    """前に作った図のフォルダ（D41 の前の run が残したもの）。研究の画面はもう見ない。"""
     path = root / "runs" / "experiments" / "synthetic_cross" / f"v{version}" / "charts"
     path.mkdir(parents=True)
     (path / "index.html").write_text(text, encoding="utf-8")
@@ -600,105 +614,42 @@ def write_charts(
     return path / "index.html"
 
 
-def test_v1_u4_the_charts_chapter_shows_the_thumbnails_and_the_link_without_reading_them(
+def test_d41_the_results_have_no_trade_chart_chapter_even_when_old_charts_exist(
     tmp_path: Path,
 ) -> None:
     make_fixture(tmp_path)
-    chart = write_charts(tmp_path, text="図の中身の印 CHARTS-NOT-READ", thumbs=("win", "loss"))
+    write_charts(tmp_path, text="図の中身の印 CHARTS-NOT-READ", thumbs=("win", "loss"))
     run_viewer(tmp_path)
     page = page_text(tmp_path)
     for marker in ("CHARTS-NOT-READ", "WIN-NOT-READ", "LOSS-NOT-READ", "<iframe"):
         assert marker not in page
-    run, registered = page_versions(tmp_path)
-    charts = str(run["charts"])
-    assert run["hasCharts"] is True
-    assert "<h3>トレードの図</h3>" in charts
-    assert (
-        f"<a class='btn' href='{CHARTS_HREF}' target='_blank' rel='noopener'"
-        " title='トレードの図のページを別窓で開く'>トレードの図 ↗</a>"
-    ) in charts
-    win = "../experiments/synthetic_cross/v1/charts/win.svg"
-    assert (
-        f"<a class='thumb' href='{CHARTS_HREF}#win' target='_blank' rel='noopener'"
-        " title='図のページの勝ちの場面を別窓で開く'><span class='cap'>勝ちの場面</span>"
-        f"<img src='{win}' alt='勝ちの場面の縮小の図' loading='lazy'></a>"
-    ) in charts
-    assert charts.index("#win'") < charts.index("#loss'")  # 勝ち → 負けの順
-    assert "図はまだ無い" not in charts
-    # 相対パスは、研究の画面の置き場から図のページと縮小の図そのものに当たる。
-    viewer_dir = tmp_path / "runs" / "viewer"
-    assert (viewer_dir / CHARTS_HREF).resolve() == chart.resolve()
-    assert (viewer_dir / win).resolve() == (chart.parent / "win.svg").resolve()
-    # 事前登録だけの版には章を出さない。
-    assert registered["charts"] == "" and registered["hasCharts"] is False
+    assert "トレードの図" not in page
+    assert "charts/" not in page and "class='thumbs'" not in page
+    for version in page_versions(tmp_path):
+        assert "charts" not in version and "hasCharts" not in version
+    assert not hasattr(rv, "charts_html")
+    # 既にある図のフォルダは消さない（画面から外すだけ）。
+    assert (tmp_path / "runs/experiments/synthetic_cross/v1/charts/index.html").is_file()
 
 
-def test_u4_only_existing_thumbnails_are_shown_and_none_leaves_only_the_link(
-    tmp_path: Path,
-) -> None:
-    make_fixture(tmp_path)
-    write_charts(tmp_path, thumbs=("loss",))
-    view = rv.collect(tmp_path, tmp_path)[0].versions[0]
-    assert [kind for kind, _ in view.chart_thumbs] == ["loss"]
-    only_loss = rv.charts_html(view)
-    assert "#loss'" in only_loss and "#win'" not in only_loss
-    (view.directory / "charts" / "loss.svg").unlink()  # type: ignore[operator]
-    view = rv.collect(tmp_path, tmp_path)[0].versions[0]
-    assert view.chart_thumbs == ()
-    link_only = rv.charts_html(view)
-    assert "トレードの図 ↗" in link_only
-    assert "<img" not in link_only and "class='thumbs'" not in link_only
-
-
-def test_u4_thumbnails_without_the_chart_page_are_ignored(tmp_path: Path) -> None:
-    """図のページが無ければ縮小の図も見ない（「図はまだ無い」と作り方）。"""
-    make_fixture(tmp_path)
-    charts = tmp_path / "runs" / "experiments" / "synthetic_cross" / "v1" / "charts"
-    charts.mkdir(parents=True)
-    (charts / "win.svg").write_text("<svg/>", encoding="utf-8")
-    view = rv.collect(tmp_path, tmp_path)[0].versions[0]
-    assert view.charts_file is None and view.chart_thumbs == ()
-    missing = rv.charts_html(view)
-    assert "<p class='muted'>図はまだ無い。</p>" in missing
-    assert "<details class='raw how'><summary>作り方</summary>" in missing
-    assert (
-        "uv run python -m tools.viewer.trade_charts --runs-root &lt;置き場&gt;"
-        " --experiment synthetic_cross --version 1"
-    ) in missing
-    assert "<img" not in missing and "<a " not in missing
-
-
-def test_v1_the_charts_paths_follow_the_output_folder(tmp_path: Path) -> None:
-    make_fixture(tmp_path)
-    write_charts(tmp_path, thumbs=("win",))
-    out = tmp_path / "elsewhere" / "page.html"
-    run_viewer(tmp_path, "--out", str(out))
-    text = out.read_text(encoding="utf-8")
-    assert "href='../runs/experiments/synthetic_cross/v1/charts/index.html'" in text
-    assert "src='../runs/experiments/synthetic_cross/v1/charts/win.svg'" in text
-    view = rv.collect(tmp_path, tmp_path)[0].versions[0]
-    assert f"href='{CHARTS_HREF}'" in rv.charts_html(view)  # 既定の置き場（runs/viewer/）から
-
-
-def test_v1_charts_open_the_results_tab_even_without_a_report(tmp_path: Path) -> None:
-    """報告が無い版でも、図があれば「結果」の欄に図の章が出る（画面のスクリプトの条件）。"""
+def test_d41_old_charts_do_not_open_the_results_tab_without_a_report(tmp_path: Path) -> None:
+    """報告が無い版は、図のフォルダがあっても「結果」を開けない（「戦略」を最初に開く）。"""
     directory = write_run(tmp_path, 1, [20, 50])
     (directory / "report.md").unlink()
     write_charts(tmp_path)
     run_viewer(tmp_path)
     (version,) = page_versions(tmp_path)
-    assert version["sections"] == [] and version["hasCharts"] is True
+    assert version["sections"] == [] and "hasCharts" not in version
     page = page_text(tmp_path)
-    assert "const hasResults = (ver) => ver.sections.length > 0 || ver.hasCharts;" in page
-    assert "if (!ver.sections.length) return ver.charts;" in page
+    assert "const hasResults = (ver) => ver.sections.length > 0;" in page
 
 
 def test_v1_the_viewer_opens_no_parquet_run_folder_or_chart_page(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Parquet・run のフォルダ・図のページ・縮小の図を開こうとすると落ちる形で確かめる。
+    """Parquet・run のフォルダ・前に作った図のページ・縮小の図を開こうとすると落ちる形で確かめる。
 
-    受入テスト V1・U4。
+    受入テスト V1（D41 で図の章を消した後も、図のファイルを開かない）。
     """
     make_fixture(tmp_path)
     chart = write_charts(tmp_path, thumbs=("win", "loss"))
@@ -751,8 +702,7 @@ def test_v1_the_viewer_opens_no_parquet_run_folder_or_chart_page(
     run_viewer(tmp_path)
     monkeypatch.undo()
     run, _ = page_versions(tmp_path)
-    assert run["hasCharts"] is True
-    assert "#win'" in str(run["charts"]) and "#loss'" in str(run["charts"])
+    assert "charts" not in run and "hasCharts" not in run
 
 
 # --- 実験設定の `search_plan` の取りうる形（本物の書き手で書いた記録票） ---------------------

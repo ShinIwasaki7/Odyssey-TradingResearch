@@ -87,7 +87,6 @@ from odyssey_fx.strategy.records.records import Observation, OutputRecord
 from tests.fixtures.hypothesis_cards import card_bytes, card_data
 from tools.cards import readback
 from tools.ops.hypothesis_cards.generate import header_line
-from tools.viewer import research_viewer as rv
 from tools.viewer import trade_charts as tc
 
 NAME = "synthetic_cross"
@@ -2014,30 +2013,6 @@ def test_u4_partial_page_name_gives_partial_thumbnail_names(tmp_path: Path) -> N
     assert (charts / "loss.svg").read_text(encoding="utf-8") == "前の負け"
     assert tc.thumbnail_path(partial, "WIN") == charts / "win.svg.tmp"
     assert tc.thumbnail_path(ws.chart, "LOSS") == charts / "loss.svg"
-
-
-def test_u4_the_viewer_shows_the_thumbnails_the_tool_wrote(tmp_path: Path) -> None:
-    """図の道具が書いたファイルを、研究の画面がそのままの名前で見つけ、ページの場面へつなぐ。"""
-    ws = workspace(tmp_path, experiment_text=f"schema_version: 2\nid: {NAME}\nversion: {VERSION}\n")
-    ws.write_records()
-    ws.write_trades(DEFAULT_TRADES)
-    _, page = build(ws)
-    view = next(
-        version
-        for experiment in rv.collect(ws.root, ws.root)
-        for version in experiment.versions
-        if version.name == NAME
-    )
-    assert view.charts_file == ws.chart
-    assert list(view.chart_thumbs) == [
-        ("win", thumbnail(ws, "win")),
-        ("loss", thumbnail(ws, "loss")),
-    ]
-    chapter = rv.charts_html(view)
-    for kind in ("win", "loss"):
-        assert f"index.html#{kind}'" in chapter and f"charts/{kind}.svg'" in chapter
-        assert f"<section class='scene' id='{kind}'>" in page  # 押した先の場面がある
-    assert [kind for kind, _ in rv.CHART_SCENES] == list(tc.SCENE_FILES.values())
 
 
 # --- 図のページの順（受入テスト U6。D30 の仮置き 40。D30 実装 PR 9） --------------------------

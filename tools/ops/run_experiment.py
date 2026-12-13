@@ -18,20 +18,17 @@
    がそのグループの番号になる）、包み自身はそのグループに入らない（実行器がグループ全体に一時
    停止・終了の合図を送っても、包みが 5〜7 を行えるように。D26 §3.8 の 2、D14 §2.3.1）。
 5. ``exit_code.txt`` と ``finished_at_utc.txt``（開始と同じ ISO 8601 の形。仮置き 20）を書く。
-6. run の終了コードが 0 なら、その版のトレードの図を作る（D30 §5.5、D30-7 (a)。D30 実装 PR 7）。
-   図の道具（``tools.viewer.trade_charts``）を別のプロセスで呼び、書くのは版のディレクトリの
-   ``charts/`` の下だけ（``index.html`` と縮小の図 ``win.svg``・``loss.svg``（D30 実装 PR 9）、
-   段の記録 ``charts_exit_code.txt``・``charts.log``）。
-   図の段の失敗・時間切れは記録に残すだけで、run の終了コードと ``exit_code.txt`` を変えない。
-   run の終了コードが 0 でなければ図の段を呼ばない（``charts/`` も作らない）。
+6. （消した。D41 §5 の 2。人間の指示 2026-12-13「今の実際のトレードの図はやめてください」）
+   もとは run の直後にトレードの図を作る段（D30 実装 PR 7）。包みは図を作らない。版の
+   ディレクトリに既にある ``charts/`` は消さない。番号は D14 §2.3.1 と実行器の説明との照合の
+   ために詰めない。
 7. run の終了コードによらず研究の画面を作り直してブラウザで開き、結果を
    ``viewer_exit_code.txt`` と ``viewer.log`` に残す（仮置き 21）。画面の道具が失敗しても run の
    扱いは変えない。
 
-図の段は 5 の後に走るので、実行器（``tools/ops/research_runner``）は ``exit_code.txt`` を見て
-次の段へ進み、図の段の終わりを待たない。実行器が run の詳細を消す（D32）のは、そのカードが関門を
-通り審査が「進めない」になった後だけで、図の段はそれより前に終わる（図の段には時間の上限
-``CHARTS_TIMEOUT_SECONDS`` がある）。
+図の段の関数 ``refresh_charts`` と ``build_charts_command`` は、AWS の計算機の側
+（``tools.cloud.compute_agent.agent``）がまだ呼ぶので残す（包みからは呼ばない）。計算機の側の
+図の段を止めて、これらを消すのは D41 の実装 PR 5（D41 §5 の 3・4、仮置き 20）。
 
 しないこと: 成績・``console.log``・レポート・画面の HTML を読むこと、台帳のコミットと push（人間が
 行う。D14-11 (a)）、snapshot の事前確認、再現の実行（仮置き 18）、止まった run の再実行。
@@ -75,7 +72,8 @@ EXIT_NOT_STARTED = 127
 #: の 1）。
 VARIANT_MODES = ("parallel", "serial")
 DEFAULT_VARIANT_MODE = "parallel"
-#: 図の段（手順 6）の置き場（版のディレクトリの下。D30 §5.5）と、そこに書くファイルの名前。
+#: 図の段の置き場（版のディレクトリの下。D30 §5.5）と、そこに書くファイルの名前。包みからは
+#: 呼ばない（D41 §5 の 2）。AWS の計算機の側の図の段だけが使う（D41 の実装 PR 5 で消す）。
 CHARTS_DIR = "charts"
 CHARTS_PAGE = "index.html"
 #: 書きかけの名前の印。図の道具は、ページを書きかけの名前で渡されると縮小の図も書きかけの
@@ -84,13 +82,13 @@ PARTIAL_SUFFIX = ".tmp"
 #: 図の道具の書きかけ。終了コード 0 で書き終えたときだけ `index.html` に置き換える（途中で
 #: 止まった書きかけが、前に作った図を壊さないように）。
 CHARTS_PARTIAL = CHARTS_PAGE + PARTIAL_SUFFIX
-#: 縮小の図（D30-11 (a)、D30 の仮置き 41。研究の画面が画像として載せる）。図のページと同じく
-#: 書きかけ（`win.svg.tmp`）から置き換える。
+#: 縮小の図（D30-11 (a)、D30 の仮置き 41。研究の画面は D41 で載せなくなった）。図のページと
+#: 同じく書きかけ（`win.svg.tmp`）から置き換える。
 CHARTS_THUMBNAILS = ("win.svg", "loss.svg")
 CHARTS_EXIT_CODE = "charts_exit_code.txt"
 CHARTS_LOG = "charts.log"
-#: 図の段の時間の上限（秒）。止まった図の道具が研究の画面の作り直し（手順 7）を待たせ続けない
-#: ように。図は run 1 つ・場面 2 つだけを読む。
+#: 図の段の時間の上限（秒）。止まった図の道具が後の段を待たせ続けないように。図は run 1 つ・
+#: 場面 2 つだけを読む。
 CHARTS_TIMEOUT_SECONDS = 30 * 60
 #: 図の段が時間の上限で止められたときに書く終了コード（GNU `timeout` と同じ値）。
 EXIT_TIMED_OUT = 124
@@ -317,9 +315,10 @@ def prepare(plan: Plan, *, mode: str) -> None:
 
 
 def execute(plan: Plan) -> int:
-    """手順 4〜7: run を走らせ、終了を記録し、図を作り、研究の画面を作り直す。
+    """手順 4・5・7: run を走らせ、終了を記録し、研究の画面を作り直す。
 
-    run の終了コードを返す（図の段と画面の段の結果はこの値を変えない）。
+    手順 6（トレードの図）は D41 で消した（図を作らない）。run の終了コードを返す（画面の段の
+    結果はこの値を変えない）。
     """
     _update_launch(plan, launcher_pid=os.getpid())
     with (plan.version_dir / "console.log").open("wb") as console:
@@ -342,7 +341,6 @@ def execute(plan: Plan) -> int:
             code = process.wait()
     (plan.version_dir / "exit_code.txt").write_text(f"{code}\n", encoding="utf-8")
     (plan.version_dir / "finished_at_utc.txt").write_text(_now() + "\n", encoding="utf-8")
-    refresh_charts(plan, code)
     refresh_viewer(plan)
     return code
 
@@ -378,8 +376,10 @@ def _run_charts_tool(plan: Plan, out: Path) -> tuple[int, str, str]:
 
 
 def refresh_charts(plan: Plan, run_code: int) -> int | None:
-    """手順 6: その版のトレードの図を作る（D30 §5.5、D30-7 (a)）。例外にしない（run の扱いを
-    変えない）。
+    """その版のトレードの図を作る（D30 §5.5、D30-7 (a)）。例外にしない（run の扱いを変えない）。
+
+    包み（`execute`）からは呼ばない（D41 §5 の 2）。AWS の計算機の側の図の段
+    （`tools.cloud.compute_agent.agent`）だけが呼び、D41 の実装 PR 5 で止めて消す。
 
     書くのは `<版のディレクトリ>/charts/` の下だけ。図の道具の書きかけ（`index.html.tmp` と、
     縮小の図の `win.svg.tmp`・`loss.svg.tmp`）は、終了コード 0 でページを書き終えたときだけ
@@ -479,7 +479,7 @@ def child_command(plan: Plan) -> list[str]:
 
 
 def spawn_child(plan: Plan) -> int:
-    """手順 3: 端末から切り離した子のプロセスで手順 4〜7 を行う。子の PID を返す。"""
+    """手順 3: 端末から切り離した子のプロセスで手順 4・5・7 を行う。子の PID を返す。"""
     with (plan.version_dir / "launcher.log").open("ab") as log:
         process = subprocess.Popen(
             child_command(plan),
