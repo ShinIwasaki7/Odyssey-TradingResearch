@@ -510,6 +510,13 @@ def _remote_keys(
     return {info.key for prefix in prefixes for info in remote.list(prefix) if select(info.key)}
 
 
+def _binding_differs(local: LocalStore, remote: ObjectStore, key: str) -> bool:
+    """束縛の記録 1 つが手元と S3 で違うか（片方にだけある、または中身が違う）。"""
+    data = local.read(key)
+    found = _remote_sha256(remote, key)
+    return (None if data is None else sha256_hex(data)) != found
+
+
 def mirror_results(
     local: LocalStore, remote: ObjectStore, card: MirrorCard, manifest: Path
 ) -> CardMirror:
@@ -526,7 +533,14 @@ def mirror_results(
       ディレクトリごと手元から無くなった版の物は消さない（層 1 の D37 §5.3.6 の 9 と同じ）。
     - 届かなければ `StoreUnavailable`（控えは書く途中の印のまま。次の 1 歩でやり直す）。
     """
-    objects, pending, _ = _load_result(manifest)
+    objects, pending, conflict = _load_result(manifest)
+    # 切り替えの前の突き合わせで束縛の記録が S3 と合わずに止めた（人間の決定 D1 a）: 束縛の記録は
+    # 層 1 が写し続けるので、手元と S3 が合うまで層 2 は止めたまま（何も書かない）。
+    held = [
+        key for key in conflict if is_binding_record(key) and _binding_differs(local, remote, key)
+    ]
+    if held:
+        return CardMirror(card.card_id, 0, 0, tuple(sorted(held)))
     current = _local_objects(local, card.prefixes, is_result_object)
     listed = _remote_keys(remote, card.prefixes, is_result_object)
     ours = set(objects) | set(pending)
@@ -596,8 +610,10 @@ def deletable_dirs(local: LocalStore, prefixes: Iterable[str]) -> list[dict[str,
 
     手元にある版のディレクトリごとに、写して S3 と一致を確かめた物（名前・大きさ・SHA-256）と、
     写さない決まりの物（`console.log`・`final/<実行>/attempts/` など。S3 に無いので、版の
-    ディレクトリごと消すと失われる）を分けて並べる。中身は SHA-256 を数えるだけで開かない
-    （成績を読まない）。手元に無い版は並べない。
+    ディレクトリごと消すと失われる）を分けて並べる。最終検証の前の試みの退避
+    `final/<実行>/attempts/` のある版は `final_attempts` に数を入れる（呼び手が「消さない」の区分に
+    分ける。人間の決定 D3 a）。中身は SHA-256 を数えるだけで開かない（成績を読まない）。手元に
+    無い版は並べない。
     """
     rows: list[dict[str, Any]] = []
     for prefix in prefixes:
@@ -616,6 +632,9 @@ def deletable_dirs(local: LocalStore, prefixes: Iterable[str]) -> list[dict[str,
                 "name": prefix,
                 "files": len(matched),
                 "bytes": sum(int(item["size"]) for item in matched),
+                "final_attempts": sum(
+                    1 for item in kept if _FINAL_ATTEMPTS.fullmatch(str(item["path"]))
+                ),
                 "matched_on_s3": matched,
                 "not_on_s3": kept,
             }

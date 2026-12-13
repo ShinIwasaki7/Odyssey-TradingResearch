@@ -944,6 +944,78 @@ def test_a_local_change_after_this_steps_copy_does_not_stop_the_mirror(
     assert world.places.results_on_s3(MAC) and not world.mx(MAC)
 
 
+def test_a_binding_record_mismatch_before_the_switch_stops_this_card(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """人間の決定 D1 a: 切り替えの直前に束縛の記録だけが S3 と合わない（S3 にだけある束縛の記録。
+    層 1 の全体の停止にならない型）ときも、切り替えず、そのカードの写しを止めて知らせる。束縛の
+    記録は層 1 が写し続け、合うようになれば写しが続いて切り替わる。"""
+    world = _world(tmp_path, monkeypatch)
+    _save(world, _card(world, MAC, EXP, phase="C13"))
+    world.files(EXP, 1, RUNNING)
+    world.step()
+    extra = f"{V1}/search.3/ledger_execution.json"
+    memory_store(world.client).write(extra, b"only on s3")
+    store = StateStore(world.rig.paths.state_dir)
+    card = store.load_card(MAC)
+    card.phase, card.reasons, card.review = "C14", [], "ADVANCE"
+    store.save_card(card)
+    world.step()
+    assert world.mx(MAC) and not world.places.results_on_s3(MAC)
+    assert world.global_reasons() == []  # 層 1 の全体の停止の条件は変えない
+    issues = world.mirror_issues()
+    assert len(issues) == 1 and MAC in issues[0].body
+    # 止めている間: 層 2 は書かず、束縛の記録は層 1 が写し続ける。
+    world.files(EXP, 1, {"report.md": b"later", "search.1/ledger_execution.json": b"x"})
+    world.step()
+    assert world.mx(MAC)
+    assert world.s3(f"{V1}/report.md") == b"report"
+    assert world.s3(f"{V1}/search.1/ledger_execution.json") == b"x"
+    assert len(world.mirror_issues()) == 1 and not issues[0].comments
+    del world.client.objects[extra]  # 人間が直した
+    world.step()
+    assert not world.mx(MAC)
+    assert world.s3(f"{V1}/report.md") == b"later"
+    world.step()
+    assert world.places.results_on_s3(MAC)
+
+
+def test_a_card_with_a_pending_reproduction_does_not_switch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """人間の決定 D4 a: 棄却で終わったカードに再現の予約か走っている再現があれば、正本を S3 に
+    切り替えない（写しは続ける）。待つ理由の知らせの行は理由が出た 1 歩だけ。"""
+    world = _world(tmp_path, monkeypatch)
+    rejected = _card(
+        world,
+        MAC,
+        EXP,
+        phase="C14",
+        outcome="GATE_FAILED",
+        reservations=["reproduce"],
+        checks={"repro_wanted": True},
+    )
+    _save(world, rejected)
+    world.files(EXP, 1, RUNNING)
+    notes = world.step()
+    assert not world.places.results_on_s3(MAC)
+    assert world.s3(f"{V1}/report.md") == b"report"  # 写しは続く
+    assert sum("再現の計算の予約か走っている再現" in note for note in notes) == 1
+    world.files(EXP, 1, {"report.md": b"later"})
+    notes = world.step()
+    assert not world.places.results_on_s3(MAC)
+    assert world.s3(f"{V1}/report.md") == b"later"
+    assert not any("再現の計算の予約か走っている再現" in note for note in notes)
+    store = StateStore(world.rig.paths.state_dir)
+    card = store.load_card(MAC)
+    assert "reproduce" in card.reservations or "reproduce" in card.procs
+    card.reservations = [item for item in card.reservations if item != "reproduce"]
+    card.procs.pop("reproduce", None)
+    store.save_card(card)  # 再現が終わって拾われた後の形
+    world.step()
+    assert world.places.results_on_s3(MAC)
+
+
 def test_rows5_and_6_a_target_card_in_mx_never_switches(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -987,27 +1059,32 @@ def test_the_switch_writes_the_list_of_local_version_dirs_matched_on_s3(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     world = _world(tmp_path, monkeypatch)
-    _save(world, _card(world, MAC, EXP, phase="C14", review="ADVANCE", version=2))
-    world.files(EXP, 1, {**RUNNING, "console.log": b"log", "final/1/attempts/1/a.json": b"a"})
+    _save(world, _card(world, MAC, EXP, phase="C14", review="ADVANCE", version=3))
+    world.files(EXP, 1, {**RUNNING, "console.log": b"log"})
+    world.files(EXP, 2, {"report.md": b"v2", "final/1/attempts/1/a.json": b"a"})
     world.step()
     assert world.places.results_on_s3(MAC)
     data = json.loads(_deletable(world, MAC).read_text(encoding="utf-8"))
     assert data["card_id"] == MAC
     assert "束縛の記録" in data["note"] and "だけを消してはいけない" in data["note"]
-    assert [row["name"] for row in data["version_dirs"]] == [V1]  # 手元に無い v2 は並べない
+    assert "最終検証" in data["note"] and "keep_version_dirs" in data["note"]
+    # 手元に無い v3 は並べない。最終検証の前の試みの記録がある v2 は「消さない」の区分（D3 a）。
+    assert [row["name"] for row in data["version_dirs"]] == [V1]
+    v2 = f"runs/experiments/{EXP}/v2"
+    assert [row["name"] for row in data["keep_version_dirs"]] == [v2]
+    assert data["keep_version_dirs"][0]["final_attempts"] == 1
     row = data["version_dirs"][0]
+    assert row["final_attempts"] == 0
     matched = {item["path"]: item for item in row["matched_on_s3"]}
     assert set(matched) == {f"{V1}/report.md", f"{V1}/search/ledger_execution.json"}
     assert matched[f"{V1}/report.md"]["sha256"] == sha256_hex(b"report")
     assert matched[f"{V1}/report.md"]["size"] == len(b"report")
     assert (row["files"], row["bytes"]) == (2, len(b"report") + len(b"binding"))
     # S3 に写さない決まりの物は一致した物に入れず、別に並べる（消すと失われる）。
-    assert {item["path"] for item in row["not_on_s3"]} == {
-        f"{V1}/console.log",
-        f"{V1}/final/1/attempts/1/a.json",
-    }
+    assert {item["path"] for item in row["not_on_s3"]} == {f"{V1}/console.log"}
     assert world.s3(f"{V1}/console.log") is None
-    # 切り替えのときの 1 回だけ。その後に手元が変わっても書き直さない。
+    assert world.s3(f"{v2}/final/1/attempts/1/a.json") is None
+    # 切り替えた後は書き直さない（その後に手元が変わっても）。
     before = _deletable(world, MAC).read_bytes()
     world.files(EXP, 1, {"report.md": b"changed later"})
     world.step()
@@ -1386,6 +1463,29 @@ def test_an_unreadable_local_record_of_a_switched_card_keeps_waiting(
 
 
 # --- 取り出しの印（D40 §4.5 の注。`_intake` の 1 か所） -----------------------------------------
+
+
+@pytest.mark.parametrize(("row", "place"), [(4, "mac"), (1, "aws")])
+def test_auto_placement_marks_a_card_fixed_to_the_mac(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, row: int, place: str
+) -> None:
+    """D40 §4.5 の注: `place: auto` の振り分けで Mac に固定したカードにも、写しの項目が真なら
+    「写しの対象」の印を書く（`place` の設定の値に依らない）。AWS に固定したカードには書かない。
+    振り分けの監査の項目（実装 PR 3）は同じ記録に残る。"""
+    from tests.fixtures.research_runner import CARD_ID
+    from tests.unit.tools.test_research_runner_intake_placement import (
+        _auto_yaml,
+        _record,
+        _row_world,
+        _set_row,
+    )
+
+    world, step = _row_world(tmp_path, monkeypatch, _auto_yaml(mirror_mac_results=True))
+    _set_row(row, world.rig, world)
+    step()
+    record = _record(world.rig, CARD_ID)
+    assert record["place"] == place and record["rule"]
+    assert (record.get(MIRROR_MARK) is True) is (place == "mac")
 
 
 @pytest.mark.parametrize("mirror", [True, False, None])

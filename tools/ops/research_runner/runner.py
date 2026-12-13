@@ -2299,7 +2299,11 @@ class Runner:
         return self.paths.cloud_dir / "result_mirror_notices.json"
 
     def _mirror_notices(self) -> tuple[int | None, set[str]]:
-        """写しの食い違いの知らせの控え（issue の番号と、知らせ済みの MX のカード）。"""
+        issue, noticed, _ = self._mirror_notices_full()
+        return issue, noticed
+
+    def _mirror_notices_full(self) -> tuple[int | None, set[str], set[str]]:
+        """知らせの控え（issue の番号・知らせ済みの MX のカード・再現を待つと知らせたカード）。"""
         try:
             data = json.loads(self._mirror_notices_path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
@@ -2308,9 +2312,11 @@ class Runner:
             data = {}
         issue = data.get("issue")
         noticed = data.get("noticed")
+        waits = data.get("reproduce_waits")
         return (
             issue if isinstance(issue, int) and not isinstance(issue, bool) else None,
             {str(item) for item in noticed} if isinstance(noticed, list) else set(),
+            {str(item) for item in waits} if isinstance(waits, list) else set(),
         )
 
     def _mirror_cards(self, ctx: _Context) -> list[MirrorCard] | None:
@@ -2318,8 +2324,28 @@ class Runner:
 
         設定を読めない 1 歩は、層 2 だけをその 1 歩「項目が偽」と同じに扱う（知らせの行。層 1 は
         先に終わっている。D40 §4.2.1）。写すのは、写しの対象の印があり、まだ正本を切り替えて
-        いない（M2 でない）カードの全版（D40 §4.5）。
+        いない（M2 でない）カードの全版（D40 §4.5）。写す候補のカードが 1 枚も無い 1 歩は、設定を
+        読まない（層 2 にすることが無い。設定が壊れた 1 歩の知らせの行も出さない）。
         """
+        cards: list[MirrorCard] = []
+        broken: list[str] = []
+        for card in self._ordered(ctx):
+            if not _EXPERIMENT_NAME.fullmatch(card.experiment or "") or card.version < 1:
+                continue
+            try:
+                if not self.places.mirror_target(card.card_id):
+                    continue
+                if self.places.results_on_s3(card.card_id):
+                    continue
+            except ToolFailure as exc:
+                broken.append(f"{card.card_id}: 場所の記録を読めないので写さない: {exc}")
+                continue
+            prefixes = tuple(
+                version_prefix(card.experiment, version) for version in range(1, card.version + 1)
+            )
+            cards.append(MirrorCard(card.card_id, prefixes))
+        if not cards and not broken:
+            return None
         try:
             enabled = compute_from_view(self._view(ctx)).mirror_mac_results
         except ToolFailure as exc:
@@ -2330,22 +2356,7 @@ class Runner:
             return None
         if not enabled:
             return None
-        cards: list[MirrorCard] = []
-        for card in self._ordered(ctx):
-            if not _EXPERIMENT_NAME.fullmatch(card.experiment or "") or card.version < 1:
-                continue
-            try:
-                if not self.places.mirror_target(card.card_id):
-                    continue
-                if self.places.results_on_s3(card.card_id):
-                    continue
-            except ToolFailure as exc:
-                ctx.notes.append(f"{card.card_id}: 場所の記録を読めないので写さない: {exc}")
-                continue
-            prefixes = tuple(
-                version_prefix(card.experiment, version) for version in range(1, card.version + 1)
-            )
-            cards.append(MirrorCard(card.card_id, prefixes))
+        ctx.notes.extend(broken)
         return cards
 
     def _switch_ready(self, card: CardState) -> bool:
@@ -2358,9 +2369,18 @@ class Runner:
         """
         if card.phase != CardPhase.C14.name:
             return False
+        if self._reproduce_pending(card):
+            return False
         if card.checks.get("gate_passed") and card.review == "NOT_ADVANCE":
             return all(place_done(card.checks, place) for place in places_of(card.version))
         return True
+
+    @staticmethod
+    def _reproduce_pending(card: CardState) -> bool:
+        """再現の起動の予約があるか、再現が走っている（終わりを拾っていない）か（人間の決定
+        D4 a: そのカードは正本を S3 に切り替えずに待つ。再現は手元のパスの版のディレクトリを読む
+        ため）。"""
+        return "reproduce" in card.reservations or "reproduce" in card.procs
 
     def _switch_results(
         self, ctx: _Context, card: CardState, remote: ObjectStore
@@ -2371,8 +2391,10 @@ class Runner:
         S3 に無ければ控えから外して次の 1 歩で書き直す。S3 の中身が自分が書いた中身（控えの
         `objects` か書く途中の `pending`）のままで、手元が写した後に変わっただけなら、写しを止めず
         次の 1 歩で書き直す・消す（D40 §8.2 の「実装の注意」(1)）。それ以外で中身が違う・S3 に
-        だけある物（束縛の記録のほか）は MX にする（H9 (a)）。束縛の記録が一致しない間は切り替えず、
-        1 歩ごとの知らせの行だけで待つ（層 1 の決まりのまま）。
+        だけある物（束縛の記録のほか）は MX にする（H9 (a)、人間の決定 Q3 a）。束縛の記録が手元と
+        合わないとき（S3 にだけある・中身が違う・S3 に無い）も、切り替えず、そのカードの写し
+        （層 2）を止めて知らせる（人間の決定 D1 a）。束縛の記録そのものは層 1 が写し続け、層 1 の
+        全体の停止 `BINDING_MIRROR_CONFLICT` の条件は変えない。合うようになれば層 2 は続く。
         """
         prefixes = tuple(
             version_prefix(card.experiment, version) for version in range(1, card.version + 1)
@@ -2408,15 +2430,18 @@ class Runner:
             return tuple(sorted(others))
         if absent:
             forget_results(manifest, absent)
-        bindings = [
+        bindings = sorted(
             key
             for key in (*mismatch.missing, *mismatch.differ, *mismatch.extra)
             if is_binding_record(key)
-        ]
+        )
+        if bindings:
+            # 人間の決定 D1 a: 束縛の記録だけが合わないときも、すぐそのカードの写しを止める。
+            forget_results(manifest, (), conflict=bindings)
+            return tuple(bindings)
         ctx.notes.append(
             f"{card.card_id}: 手元と研究の置き場が一致しないので、まだ正本を切り替えない（S3 に"
-            f"無い物 {len(absent)}・写した後に手元が変わった物 {len(reread)}・束縛の記録の違い "
-            f"{len(bindings)}。次の 1 歩で続ける）"
+            f"無い物 {len(absent)}・写した後に手元が変わった物 {len(reread)}。次の 1 歩で続ける）"
         )
         return ()
 
@@ -2431,6 +2456,7 @@ class Runner:
         書く（書いた後・切り替えの記録の前に止まったときは、次の 1 歩の切り替えでもう 1 回書く）。
         切り替えた後は書き直さない（その後に手元が変わっても）。置き場と形は人間の確認待ち。"""
         rows = deletable_dirs(self.stores.local, prefixes)
+        keep = [row for row in rows if int(row["final_attempts"])]
         write_json(
             self._deletable_path(card.card_id),
             {
@@ -2444,11 +2470,15 @@ class Runner:
                     "search/ledger_execution.json・search.<n>/ledger_execution.json）だけを"
                     "消してはいけない（S3 の写しも消え、ただ 1 つの写しが失われる。D40 §4.3・"
                     "§9.1）。一部のファイルだけを消さない。"
-                    "not_on_s3 の物（console.log・final/<実行>/attempts/ など）は S3 に写さない"
-                    "決まりの物で、版のディレクトリごと消すと失われる。この一覧は切り替えの時点の"
-                    "もので、その後に手元が変わっても書き直さない"
+                    "not_on_s3 の物（console.log など）は S3 に写さない決まりの物で、版の"
+                    "ディレクトリごと消すと失われる。keep_version_dirs の版は消さない: 最終検証の"
+                    "前の試みの記録（final/<実行>/attempts/）があり、これは S3 に写さない決まり"
+                    "（D40 §4.1「Mac に残す」）なので、消すと最終検証を何回試したかの記録が"
+                    "失われる（人間の決定 D3 a）。この一覧は切り替えの時点のもので、その後に手元が"
+                    "変わっても書き直さない"
                 ),
-                "version_dirs": rows,
+                "version_dirs": [row for row in rows if row not in keep],
+                "keep_version_dirs": keep,
             },
         )
 
@@ -2457,6 +2487,7 @@ class Runner:
         if report.cards is None:
             return
         stopped: dict[str, tuple[str, ...]] = {}
+        reproduce_waits: set[str] = set()
         for result in report.cards:
             if result.conflict:
                 stopped[result.card_id] = result.conflict
@@ -2467,17 +2498,28 @@ class Runner:
                     f"消した {result.removed}）"
                 )
             card = ctx.cards.get(result.card_id)
-            if card is not None and self._switch_ready(card):
+            if card is None:
+                continue
+            waiting = card.phase == CardPhase.C14.name and self._reproduce_pending(card)
+            if waiting:
+                reproduce_waits.add(card.card_id)
+            elif self._switch_ready(card):
                 conflict = self._switch_results(ctx, card, remote)
                 if conflict:
                     stopped[result.card_id] = conflict
-        issue, noticed = self._mirror_notices()
+        issue, noticed, waits = self._mirror_notices_full()
+        for card_id in sorted(reproduce_waits - waits):
+            ctx.notes.append(
+                f"{card_id}: 再現の計算の予約か走っている再現があるので、終わるまで版の"
+                "ディレクトリの正本を S3 に切り替えない（写しは続ける。人間の決定 D4 a）"
+            )
         seen = {result.card_id for result in report.cards}
         new = {card_id: keys for card_id, keys in stopped.items() if card_id not in noticed}
         for card_id in sorted(stopped):
             ctx.notes.append(
-                f"{card_id}: S3 に自分が写していない別の中身の物があるので、このカードの写しを"
-                "止めている（束縛の記録の写しは続ける。カードは進む）"
+                f"{card_id}: S3 の物が手元と合わない（自分が写していない別の中身の物か、束縛の"
+                "記録の違い）ので、このカードの写しを止めている（束縛の記録の写しは続ける。"
+                "カードは進む）"
             )
         remaining = (noticed - seen) | set(stopped)
         if new:
@@ -2493,8 +2535,12 @@ class Runner:
                 )
             for card_id, keys in sorted(new.items()):
                 self.events.add(ctx.now, "results_mirror_stopped", card=card_id, objects=len(keys))
-        if new or remaining != noticed:
-            write_json(self._mirror_notices_path, {"issue": issue, "noticed": sorted(remaining)})
+        still = (waits - seen) | reproduce_waits
+        if new or remaining != noticed or still != waits:
+            write_json(
+                self._mirror_notices_path,
+                {"issue": issue, "noticed": sorted(remaining), "reproduce_waits": sorted(still)},
+            )
 
     def _wait_locked(self, ctx: _Context, card: CardState) -> None:
         """ロックの拒否の run を退避し、待ってから走らせ直す（仮置き 36）。"""
