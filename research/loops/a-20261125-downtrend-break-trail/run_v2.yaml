@@ -1,0 +1,16 @@
+schema_version: 1
+card: "a-20261125-downtrend-break-trail"
+version: 2
+experiment_id: "c_a20261125_downtrend_break_trail_audusd"
+execution: 1
+started_at: "2026-12-13T09:25:02Z"
+finished_at: "2026-12-13T11:25:32Z"
+exit_code: 0
+max_rss_bytes: 7498407936
+record_id: "5b06fd5f7c5d80c7194c568a14b4d7dd8dc8d0425fe3ba9f6413c09aaf3226f6"
+artifacts:
+  - path: "runs/experiments/c_a20261125_downtrend_break_trail_audusd/v2/experiment_manifest.json"
+    sha256: "b0076abd44ffd222a08e7101c0b25e5ff548ba09c8c5abe08224fb0c61ce5178"
+  - path: "runs/experiments/c_a20261125_downtrend_break_trail_audusd/v2/search/ledger_execution.json"
+    sha256: "f5f6437592ef61e756ee82b6811c43bd9ba196e03ecfeaed32213e8f70f70168"
+memo: null
