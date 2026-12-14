@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import copy
+import json
 import re
 from pathlib import Path
 from typing import Any
@@ -20,9 +21,25 @@ from tools.cards import readback
 from tools.cards.figure_script import card_sha256
 from tools.cards.figures import FIGURES_CSS
 from tools.cards.readback import FigureInput, build, main
+from tools.ops.research_runner.figure_store import (
+    DONE,
+    GAVE_UP,
+    NEEDED,
+    RESULT_BOUNDARY,
+    RESULT_CHECK_FAILED,
+    RESULT_LOST,
+    RUNNING,
+    FigureRecord,
+    FigureStore,
+)
 
 WAITING = "<p class='figure-reason'>図はまだ無い（作成を待っている）</p>"
 MISMATCH = "<p class='figure-reason'>カードが台本の後に変わった。作り直しを待っている</p>"
+MAKING = "<p class='figure-reason'>図を作っている</p>"
+
+
+def _gave_up(result: str) -> str:
+    return f"<p class='figure-reason'>作るのを諦めた: {result}。作り直しは figures-reset</p>"
 
 
 def _card() -> bytes:
@@ -172,8 +189,8 @@ def test_a_script_place_that_is_not_a_plain_file_is_a_form_failure(tmp_path: Pat
 def test_the_status_hook_is_used_only_when_there_is_no_script(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """図の作成の記録の理由（実装 PR 3 の後に足す差し込み口）は、台本が無いときだけ出る。"""
-    assert readback.figure_status_reason(tmp_path, CARD_ID) is None  # PR 3 の前は常に無い
+    """図の作成の記録の理由（`figure_status_reason`）は、台本が無いときだけ出る。"""
+    assert readback.figure_status_reason(tmp_path, CARD_ID) is None  # 記録が無い
     monkeypatch.setattr(readback, "figure_status_reason", lambda _dir, _card: "人工の理由")
     figure = readback.load_figure(tmp_path, CARD_ID)
     assert figure == FigureInput(status_reason="人工の理由")
@@ -183,6 +200,172 @@ def test_the_status_hook_is_used_only_when_there_is_no_script(
     figure = readback.load_figure(tmp_path, CARD_ID)
     assert figure.status_reason is None
     assert "<div class='rule-figs'>" in _section(build(_card(), figure=figure).html)
+
+
+# --- 図の作成の記録（実装 PR 3 の `figure_store`）による理由（D41 §4.6・表 2-2・表 2-4） ----------
+
+
+def _record(figures: Path, state: str, *, attempts: int = 1, result: str | None = None) -> None:
+    """実行器と同じ書き手（`FigureStore.save`）で人工の図の作成の記録を置く。"""
+    FigureStore(figures).save(
+        FigureRecord(
+            card=CARD_ID,
+            state=state,
+            attempts=attempts,
+            result=result,
+            updated_at="2026-12-14T00:00:00Z",
+        )
+    )
+
+
+def _status(figures: Path) -> Path:
+    return figures / f"{CARD_ID}.status.json"
+
+
+def _shown(figures: Path, card: bytes | None = None) -> str:
+    figure = readback.load_figure(figures, CARD_ID)
+    return _section(build(card if card is not None else _card(), figure=figure).html)
+
+
+def test_a_running_record_without_a_script_says_the_figure_is_being_made(tmp_path: Path) -> None:
+    _record(tmp_path, RUNNING)
+    assert readback.figure_status_reason(tmp_path, CARD_ID) == "図を作っている"
+    assert _shown(tmp_path) == f"<h2>規則の図</h2>{MAKING}"
+
+
+@pytest.mark.parametrize("result", [RESULT_CHECK_FAILED, RESULT_LOST, RESULT_BOUNDARY])
+def test_a_gave_up_record_without_a_script_names_the_result_and_the_reset(
+    tmp_path: Path, result: str
+) -> None:
+    _record(tmp_path, GAVE_UP, attempts=2, result=result)
+    assert _shown(tmp_path) == f"<h2>規則の図</h2>{_gave_up(result)}"
+
+
+@pytest.mark.parametrize("result", [None, "SOMETHING_ELSE", "<b>x</b>"])
+def test_a_gave_up_record_with_an_unknown_result_says_unknown(
+    tmp_path: Path, result: str | None
+) -> None:
+    _record(tmp_path, GAVE_UP, attempts=2, result=result)
+    assert _shown(tmp_path) == f"<h2>規則の図</h2>{_gave_up('不明')}"
+
+
+def test_a_gave_up_record_whose_result_is_not_a_string_says_unknown(tmp_path: Path) -> None:
+    _record(tmp_path, GAVE_UP, attempts=2, result=RESULT_CHECK_FAILED)
+    data = json.loads(_status(tmp_path).read_text(encoding="utf-8"))
+    data["result"] = ["FIGURE_CHECK_FAILED"]  # ハッシュできない値でも止まらない
+    _status(tmp_path).write_text(json.dumps(data), encoding="utf-8")
+    assert _shown(tmp_path) == f"<h2>規則の図</h2>{_gave_up('不明')}"
+
+
+@pytest.mark.parametrize(("state", "attempts"), [(NEEDED, 0), (NEEDED, 1), (DONE, 1)])
+def test_other_records_without_a_script_say_the_figure_is_waiting(
+    tmp_path: Path, state: str, attempts: int
+) -> None:
+    """やり直しを待つ（要る・試み 0 と 1）と、できたのに台本が無い（実行器は「要る」とみなす）。"""
+    _record(tmp_path, state, attempts=attempts)
+    assert readback.figure_status_reason(tmp_path, CARD_ID) is None
+    assert _shown(tmp_path) == f"<h2>規則の図</h2>{WAITING}"
+
+
+@pytest.mark.parametrize(
+    "broken",
+    [
+        b"{not json",
+        b"[]",
+        b'{"schema_version": 2, "card": "h-20261120-dual-ema", "state": "running"}',
+        b'{"schema_version": 1, "card": "h-20261120-dual-ema", "state": "making"}',
+        b'{"schema_version": 1, "card": "h-20261120-dual-ema", "state": ["running"]}',
+        b'{"schema_version": 1, "card": "h-20261120-other-card", "state": "running"}',
+        b'{"schema_version": 1, "card": "h-20261120-dual-ema", "state": "running", "attempts": 3}',
+        b"\xff\xfe",
+        b"[" * 100_000 + b"]" * 100_000,
+    ],
+)
+def test_a_broken_record_says_the_figure_is_waiting(tmp_path: Path, broken: bytes) -> None:
+    """読めない・形の違う記録で読み戻しを止めない（「まだ無い」を出す）。"""
+    _status(tmp_path).write_bytes(broken)
+    assert readback.figure_status_reason(tmp_path, CARD_ID) is None
+    assert _shown(tmp_path) == f"<h2>規則の図</h2>{WAITING}"
+
+
+def test_a_record_place_that_is_not_a_plain_file_says_the_figure_is_waiting(
+    tmp_path: Path,
+) -> None:
+    source = tmp_path / "source"
+    _record(source, RUNNING)
+    linked = tmp_path / "linked"
+    linked.mkdir()
+    _status(linked).symlink_to(_status(source))  # リンクの記録は読まない
+    assert _shown(linked) == f"<h2>規則の図</h2>{WAITING}"
+    directory = tmp_path / "directory"
+    _status(directory).mkdir(parents=True)
+    assert _shown(directory) == f"<h2>規則の図</h2>{WAITING}"
+
+
+def test_a_figures_place_that_is_not_a_plain_directory_has_no_status_reason(
+    tmp_path: Path,
+) -> None:
+    real = tmp_path / "real"
+    _record(real, RUNNING)
+    linked = tmp_path / "linked"
+    linked.symlink_to(real, target_is_directory=True)
+    assert readback.figure_status_reason(linked, CARD_ID) is None
+    a_file = tmp_path / "a-file"
+    a_file.write_bytes(b"not a directory")
+    assert readback.figure_status_reason(a_file, CARD_ID) is None
+    assert readback.figure_status_reason(tmp_path / "missing", CARD_ID) is None
+
+
+def test_a_card_id_that_is_not_a_place_name_has_no_status_reason(tmp_path: Path) -> None:
+    for card_id in ("H-20261120-Upper", "../escape", ""):
+        assert readback.figure_status_reason(tmp_path, card_id) is None
+
+
+@pytest.mark.parametrize("state", [RUNNING, GAVE_UP])
+def test_a_script_that_passes_wins_over_the_record(tmp_path: Path, state: str) -> None:
+    """表 2-2: 台本があれば記録を見ない。検査に通る台本は記録によらず図を出す。"""
+    _record(tmp_path, state, attempts=2, result=RESULT_CHECK_FAILED)
+    (tmp_path / f"{CARD_ID}.figure.yaml").write_bytes(_stored())
+    section = _shown(tmp_path)
+    assert "<div class='rule-figs'>" in section
+    assert "figure-reason" not in section
+
+
+@pytest.mark.parametrize("state", [RUNNING, GAVE_UP])
+def test_a_mismatched_script_says_mismatch_whatever_the_record(tmp_path: Path, state: str) -> None:
+    """表 2-4 の最後の行: 前の台本は新しい台本を置くまで残り、読み戻しは「不一致」を出す。
+
+    諦めた後も、表 2-2 の「不一致」の行どおり不一致の 1 文を出す（PR の仮置き）。
+    """
+    _record(tmp_path, state, attempts=2, result=RESULT_CHECK_FAILED)
+    (tmp_path / f"{CARD_ID}.figure.yaml").write_bytes(_stored())
+    changed = _card() + b"# changed after the script\n"
+    assert _shown(tmp_path, changed) == f"<h2>規則の図</h2>{MISMATCH}"
+
+
+def test_a_failing_script_says_the_failed_items_whatever_the_record(tmp_path: Path) -> None:
+    _record(tmp_path, GAVE_UP, attempts=2, result=RESULT_CHECK_FAILED)
+    script = _script()
+    script["figures"]["entry"]["path"].append([50, 101])
+    (tmp_path / f"{CARD_ID}.figure.yaml").write_bytes(_stored(script))
+    section = _shown(tmp_path)
+    assert section == "<h2>規則の図</h2><p class='figure-reason'>検査に落ちた: 目盛り</p>"
+
+
+def test_the_command_reads_the_record_next_to_the_scripts(tmp_path: Path) -> None:
+    """`--figures-dir` の記録を読み、記録は書き換えない。同じ入力から同じバイト列（R1）。"""
+    figures = tmp_path / "figures"
+    _record(figures, GAVE_UP, attempts=2, result=RESULT_LOST)
+    before = _status(figures).read_bytes()
+    card = tmp_path / f"{CARD_ID}.yaml"
+    card.write_bytes(_card())
+    first, second = tmp_path / "a.html", tmp_path / "b.html"
+    for out in (first, second):
+        assert main([str(card), "--figures-dir", str(figures), "--out", str(out)]) == 0
+    assert first.read_bytes() == second.read_bytes()
+    assert _gave_up(RESULT_LOST) in first.read_text(encoding="utf-8")
+    assert _status(figures).read_bytes() == before
+    assert sorted(path.name for path in figures.iterdir()) == [_status(figures).name]
 
 
 def test_all_reads_scripts_from_the_default_place_under_the_repo_root(tmp_path: Path) -> None:

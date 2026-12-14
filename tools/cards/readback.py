@@ -12,9 +12,12 @@
    比べる）に通し、通ったものだけを決まった描く道具（`tools.cards.figures`）で SVG にする。描けない
    ときは理由の 1 文を出す（D41 表 2-2）: 台本が無い → 「図はまだ無い（作成を待っている）」、
    台本の後にカードが変わった → 「カードが台本の後に変わった。作り直しを待っている」、検査に
-   落ちた → 「検査に落ちた: <落ちた項目の名前>」。図の作成の記録（実行器が書く
-   `<カード>.status.json`。D41 の仮置き 27）による理由（作っている・諦めた）は、記録の形が決まる
-   実装 PR 3 の後に `figure_status_reason` へ足す（今は台本が無ければ常に「まだ無い」）。
+   落ちた → 「検査に落ちた: <落ちた項目の名前>」。台本が無いときは、図の作成の記録（実行器が
+   書く `<カード>.status.json`。D41 の仮置き 27。読み方は実装 PR 3 の
+   `tools.ops.research_runner.figure_store`）に応じて、作成中 → 「図を作っている」、諦めた →
+   「作るのを諦めた: <理由の識別子>。作り直しは figures-reset」、それ以外（記録が無い・やり直しを
+   待つ・読めない記録）→ 「図はまだ無い（作成を待っている）」（D41 §4.6・表 2-2 の「台本が無い」の
+   行・表 2-4）。台本があるときは記録を見ず、台本の状態（一致・不一致・検査に落ちた）だけで決める。
 1. ひとことで: 部品の短い名前の並び・通貨・向き・時間足と、「Entry の条件」「Exit の条件」。
 2. 役割ごとの文: 役割の部品から配線を遡り、部品ごとの文とパラメータの説明。交差を見る部品は
    決まった言い換えを並べる（仮置き 12）。
@@ -89,7 +92,8 @@ from tools.ops.hypothesis_cards.card import (
     parse_card,
     strategy_values,
 )
-from tools.ops.hypothesis_cards.repo import CARD_PLACES, HYPOTHESES_DIR
+from tools.ops.hypothesis_cards.repo import CARD_PLACES, HYPOTHESES_DIR, ToolFailure
+from tools.ops.research_runner.figure_store import GAVE_UP, RESULTS, RUNNING, FigureStore
 from tools.viewer import style
 from tools.viewer.style import NavLink, nav_row
 
@@ -97,7 +101,9 @@ __all__ = [
     "CARDS_DIR",
     "FIGURES_DIR",
     "FIGURE_FAILED",
+    "FIGURE_GAVE_UP",
     "FIGURE_MISMATCH",
+    "FIGURE_RUNNING",
     "FIGURE_SUFFIX",
     "FIGURE_WAITING",
     "INDEX_FILE",
@@ -134,6 +140,11 @@ FIGURE_SUFFIX: Final = ".figure.yaml"
 FIGURE_WAITING: Final = "図はまだ無い（作成を待っている）"
 FIGURE_MISMATCH: Final = "カードが台本の後に変わった。作り直しを待っている"
 FIGURE_FAILED: Final = "検査に落ちた: {items}"
+#: 台本が無いときに、図の作成の記録（`<カード>.status.json`）に応じて出す理由の 1 文（D41 §4.6）。
+FIGURE_RUNNING: Final = "図を作っている"
+FIGURE_GAVE_UP: Final = "作るのを諦めた: {result}。作り直しは figures-reset"
+#: 諦めた記録の結果の識別子が `figure_store.RESULTS` に無いときに出す語。
+_UNKNOWN_RESULT: Final = "不明"
 _SHA256_FORM: Final = re.compile(r"[0-9a-f]{64}")
 
 
@@ -614,14 +625,27 @@ def _screen_checker(repo_root: Path) -> Checker:
 
 
 def figure_status_reason(figures_dir: Path, card_id: str) -> str | None:
-    """図の作成の記録から、台本が無いときの理由の 1 文を作る差し込み口（D41 §4.6・表 2-4）。
+    """図の作成の記録から、台本が無いときの理由の 1 文を作る（D41 §4.6・表 2-2・表 2-4）。
 
-    記録（実行器が書く `<figures-dir>/<カード>.status.json`。D41 の仮置き 27）の形は実装 PR 3 が
-    決める。PR 3 が main に入るまでは常に `None` を返す（読み戻しは「図はまだ無い（作成を待って
-    いる）」を出す）。PR 3 の後に、ここで「図を作っている」と「作るのを諦めた: <理由の識別子>。
-    作り直しは `figures-reset`」を返すようにする（PR 3 の記録の読み方を使い、ここで形を作らない）。
+    記録（実行器が書く `<figures-dir>/<カード>.status.json`。D41 の仮置き 27）は実装 PR 3 の
+    `FigureStore.load` で読む（ここで別の形を作らない）。作成中（`running`）→ 「図を作っている」、
+    諦めた（`gave_up`）→ 「作るのを諦めた: <最後の試みの結果の識別子>。作り直しは figures-reset」
+    （識別子が `RESULTS` に無ければ「不明」）。それ以外（記録が無い・やり直しを待つ `needed`・
+    できた `done` なのに台本が無い）と、読めない・形の違う記録・置き場がディレクトリでない・
+    カードの識別子が置き場の名前でないときは `None`（読み戻しは「図はまだ無い（作成を待って
+    いる）」を出す）。読み戻しを止めない（例外を外へ出さない）。
     """
-    del figures_dir, card_id
+    try:
+        record = FigureStore(figures_dir).load(card_id)
+    except (ToolFailure, OSError, RecursionError):
+        return None
+    if record is None:
+        return None
+    if record.state == RUNNING:
+        return FIGURE_RUNNING
+    if record.state == GAVE_UP:
+        known = isinstance(record.result, str) and record.result in RESULTS
+        return FIGURE_GAVE_UP.format(result=record.result if known else _UNKNOWN_RESULT)
     return None
 
 
