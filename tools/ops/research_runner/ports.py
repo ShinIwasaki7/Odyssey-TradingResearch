@@ -27,6 +27,7 @@ __all__ = [
     "Clock",
     "CommandNotAllowed",
     "Comment",
+    "FigureOutput",
     "Evaluation",
     "GateCheck",
     "GateInputs",
@@ -392,7 +393,8 @@ class BundleOutOfScope(Exception):
 
 @dataclass(frozen=True, slots=True)
 class WorkerRequest:
-    """作業役 1 回の起動（`role` は `ideator`・`analyst_change`・`analyst_report`・`verifier`）。"""
+    """作業役 1 回の起動（`role` は `ideator`・`analyst_change`・`analyst_report`・`verifier`・
+    `figure_writer`。図の書き手は版を持たない。D41 §4.5）。"""
 
     role: str
     attempt: int
@@ -452,7 +454,22 @@ class VerdictOutput:
     reasons: tuple[str, ...] = ()
 
 
-WorkerOutput = IdeatorOutput | ChangeOutput | ReportOutput | VerdictOutput
+@dataclass(frozen=True, slots=True)
+class FigureOutput:
+    """図の書き手の出力（D41 §4.5）。
+
+    `script` は機械の検査に通った台本（実行器がカードから計算した `card_sha256` を入れたもの）。
+    検査に落ちた・問いを返したときは `None`。`failures` は落ちた項目の鍵と、その文
+    （「台本の形: …」。成績・実在の値を含まない）。`question` は台本を書かずに問いを返したか。
+    """
+
+    card_sha256: str
+    script: bytes | None = None
+    failures: tuple[tuple[str, str], ...] = ()
+    question: bool = False
+
+
+WorkerOutput = IdeatorOutput | ChangeOutput | ReportOutput | VerdictOutput | FigureOutput
 
 
 @dataclass(frozen=True, slots=True)
@@ -473,7 +490,8 @@ class Workers(Protocol):
     def launch(self, request: WorkerRequest) -> None:
         """起動する。束を作れない（定義が無い）なら `WorkerUnavailable`、束に許可の一覧の外の
         ファイルが要るなら写さずに `BundleOutOfScope`（`SEALED_NEEDED`）、起動のコマンドが許可の
-        一覧に無ければ起動せずに `CommandNotAllowed`（`COST_RISK`）。"""
+        一覧に無ければ起動せずに `CommandNotAllowed`（`COST_RISK`）。図の書き手の束の置き場が
+        git の作業木の中なら、何も写さずに `ToolFailure`（道具の失敗。人間の決定 2026-12-14）。"""
         ...
 
     def poll(self, request: WorkerRequest) -> WorkerPoll: ...

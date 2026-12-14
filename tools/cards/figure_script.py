@@ -37,6 +37,7 @@ from __future__ import annotations
 import hashlib
 import math
 import re
+import traceback
 import unicodedata
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
@@ -48,7 +49,7 @@ from typing import Any, Final
 from odyssey_fx.app.config.loader import ConfigError, load_yaml_mapping
 from odyssey_fx.strategy.catalog.initial import INITIAL_CATALOG
 from odyssey_fx.strategy.catalog.registry import ComponentRegistry
-from tools.cards.sentences import describe_strategy
+from tools.cards.sentences import ComponentText, Line, describe_strategy
 from tools.ops.hypothesis_cards.card import (
     Card,
     CardFormatError,
@@ -291,10 +292,16 @@ class Script:
 
 @dataclass(frozen=True, slots=True)
 class CheckResult:
-    """検査の結果。`script` は形が読めたときの台本（`fill_sha` なら SHA-256 を入れた後のもの）。"""
+    """検査の結果。`script` は形が読めたときの台本（`fill_sha` なら SHA-256 を入れた後のもの）。
+
+    `error` は、想定外の誤りを不合格の 1 件にまとめたとき（「台本を検査できない（TypeError）」
+    など）の誤りの詳細（traceback の文）。実行器の記録にだけ残し、人に見せる文（読み戻し・
+    進行状況の画面・図の書き手への 2 回目の材料）には使わない（D41 実装 PR 3 の仮置き）。
+    """
 
     failures: tuple[Failure, ...]
     script: Script | None
+    error: str | None = None
 
     @property
     def ok(self) -> bool:
@@ -640,17 +647,33 @@ def card_sentences(card: Card, *, catalog: ComponentRegistry = INITIAL_CATALOG) 
     カタログのパラメータの説明の文は入れない（カタログの説明の数が照らし合わせを緩めないように。
     PR 本文の仮置き）。
     """
-    text = describe_strategy(card.strategy, axes=_axes(card), catalog=catalog)
-    out: list[str] = []
-    for line in (*text.conditions.entry, *text.conditions.exit, *text.waiting):
-        out.extend((line.text, *line.alternatives))
-    for line, chain in text.roles:
-        out.extend((line.text, *line.alternatives))
-        for item in chain:
-            out.extend((item.text, *item.alternatives))
-    for item in text.unreached:
-        out.extend((item.text, *item.alternatives))
+    out = [
+        sentence for _, lines in card_sentence_sections(card, catalog=catalog) for sentence in lines
+    ]
     return tuple(dict.fromkeys(out))
+
+
+def card_sentence_sections(
+    card: Card, *, catalog: ComponentRegistry = INITIAL_CATALOG
+) -> tuple[tuple[str, tuple[str, ...]], ...]:
+    """`card_sentences` と同じ文を、見出しごと（Entry と Exit の条件・待ち方・役割ごと・役割に
+    届かない部品）に分けたもの。図の書き手の束の `sentences.md`（役割ごとの機械の文。D41 の
+    仮置き 22）が使う。文の集まりは `card_sentences` と同じ。"""
+    text = describe_strategy(card.strategy, axes=_axes(card), catalog=catalog)
+
+    def lines(*items: Line | ComponentText) -> tuple[str, ...]:
+        return tuple(sentence for item in items for sentence in (item.text, *item.alternatives))
+
+    sections: list[tuple[str, tuple[str, ...]]] = [
+        ("Entry の条件", lines(*text.conditions.entry)),
+        ("Exit の条件", lines(*text.conditions.exit)),
+        ("待ち方と期限・取引機会を有効に保つ条件・同時の数", lines(*text.waiting)),
+    ]
+    for line, chain in text.roles:
+        sections.append((f"役割: {line.label}", lines(line, *chain)))
+    if text.unreached:
+        sections.append(("役割に届かない部品", lines(*text.unreached)))
+    return tuple((heading, body) for heading, body in sections if body)
 
 
 def _timeframe_words(timeframes: Iterable[str]) -> re.Pattern[str] | None:
@@ -934,11 +957,15 @@ def check(
     except CardFormatError as exc:
         return CheckResult((Failure("card", f"カードを読めない（{exc}）"),), None)
     except Exception as exc:  # noqa: BLE001 - 想定外の誤りも検査の結果として返す
-        return CheckResult((Failure("card", f"カードを読めない（{type(exc).__name__}）"),), None)
+        return CheckResult(
+            (Failure("card", f"カードを読めない（{type(exc).__name__}）"),), None, _trace(exc)
+        )
     try:
         script, failures = _read_script(script_raw, fill_sha=fill_sha)
     except Exception as exc:  # noqa: BLE001 - YAML の値の組み立ての誤り（日付など）を含む
-        return CheckResult((Failure("form", f"台本を読めない（{type(exc).__name__}）"),), None)
+        return CheckResult(
+            (Failure("form", f"台本を読めない（{type(exc).__name__}）"),), None, _trace(exc)
+        )
     if script is None:
         return CheckResult(tuple(failures), None)
     if fill_sha:
@@ -954,5 +981,12 @@ def check(
             *_check_scale(script, _timeframes(card)),
         ]
     except Exception as exc:  # noqa: BLE001 - 検査の途中の想定外の誤りは不合格（例外で止めない）
-        return CheckResult((Failure("form", f"台本を検査できない（{type(exc).__name__}）"),), None)
+        return CheckResult(
+            (Failure("form", f"台本を検査できない（{type(exc).__name__}）"),), None, _trace(exc)
+        )
     return CheckResult(tuple(found), script)
+
+
+def _trace(exc: BaseException) -> str:
+    """想定外の誤りの詳細（traceback の文。`CheckResult.error`。実行器の記録にだけ残す）。"""
+    return "".join(traceback.format_exception(exc))

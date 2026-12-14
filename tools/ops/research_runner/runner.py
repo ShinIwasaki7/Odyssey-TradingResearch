@@ -21,6 +21,10 @@
    （起動の前の確かめ。D25 §4.4・§4.5）。
 7. 取り出し（D25 §3.6）、発想役（§3.7）、週の要約（§7）。取り出しと発想役の起動は、口ごとの
    上限（`configs/runner/intake.yaml`。人間の決定 256、D27 §4.6。`intake`）に従う。
+8. 図の書き手（D41 §4.5・§4.8、仮置き 25〜27）: 作成中の図の書き手の終わりは、カードの段より
+   先に見る（`_poll_figures`。ほかの作業役を余計に待たせない）。起動は発想役の後（`_figures`）で、
+   作業役が誰も動いていないときだけ、台本の要るカードを 1 枚選ぶ。図の作成の失敗は止まる理由に
+   しない（束の境目の破れだけは今の決まりどおり全体を止める）。
 
 全体の停止（G1）の間は、走っている処理の見張り・PR の状態・答えの読込と自動の確かめだけを行い、
 新しい起動（run・審査・最終検証・再現・作業役・取り出し）をしない（表 2-2）。
@@ -79,7 +83,7 @@ from tools.ops.hypothesis_cards.queue import (
     queue_from,
     queued_cards,
 )
-from tools.ops.hypothesis_cards.repo import LOOPS_DIR, RepoView, ToolFailure
+from tools.ops.hypothesis_cards.repo import HYPOTHESES_DIR, LOOPS_DIR, RepoView, ToolFailure
 from tools.ops.hypothesis_cards.screening import (
     CARD_PREREG_REJECTED,
     GRID_TRIALS,
@@ -88,6 +92,7 @@ from tools.ops.hypothesis_cards.screening import (
 )
 from tools.ops.research_runner import final_copy
 from tools.ops.research_runner.boot import is_new_boot
+from tools.ops.research_runner.bundle import FIGURE_ROLE
 from tools.ops.research_runner.bundle import REVIEW_LEDGER as REVIEW_LEDGER
 from tools.ops.research_runner.bundle import TRIAL_LEDGER as TRIAL_LEDGER
 from tools.ops.research_runner.cloud import (
@@ -158,6 +163,24 @@ from tools.ops.research_runner.disk import (
     tree_size,
 )
 from tools.ops.research_runner.events import EventLog
+from tools.ops.research_runner.figure_store import (
+    DONE,
+    GAVE_UP,
+    MAX_ATTEMPTS,
+    NEEDED,
+    RESULT_BOUNDARY,
+    RESULT_CHECK_FAILED,
+    RESULT_DONE,
+    RESULT_LAUNCH_FAILED,
+    RESULT_LOST,
+    RESULT_QUESTION,
+    RESULT_WORKER_FAILED,
+    RUNNING,
+    FigureRecord,
+    FigureStore,
+    order_candidates,
+    valid_card_id,
+)
 from tools.ops.research_runner.final_copy import (
     Downloader,
     NotEnoughSpace,
@@ -197,6 +220,7 @@ from tools.ops.research_runner.ports import (
     Clock,
     CommandNotAllowed,
     Evaluation,
+    FigureOutput,
     GateCheck,
     GateInputs,
     Git,
@@ -425,6 +449,11 @@ class Paths:
     def deleted_dir(self) -> Path:
         return self.runner_dir / "deleted"
 
+    @property
+    def figures_dir(self) -> Path:
+        """図の台本と図の作成の記録（D41 仮置き 10・27）。"""
+        return self.runner_dir / "figures"
+
     def proc_dir(self, card: str, name: str, attempt: int) -> Path:
         return self.state_dir / "procs" / card / name / str(attempt)
 
@@ -538,6 +567,8 @@ class Runner:
         self.places = PlaceStore(paths.cloud_dir)
         self.jobs = JobStore(paths.cloud_dir)
         self.unreachable = UnreachableClock(paths.cloud_dir)
+        #: 図の作成の記録と台本の置き場（D41 仮置き 10・27）。
+        self.figures = FigureStore(paths.figures_dir)
         #: 研究ポリシーの現行の版の下限（仮置き 10。試験だけが変える）。
         self.policy_floor = POLICY_FLOOR
 
@@ -583,6 +614,10 @@ class Runner:
         self._answers(ctx)
         self._auto_checks(ctx)
         self._sweep_workers(ctx)
+        try:
+            self._poll_figures(ctx)
+        except ToolFailure as exc:
+            ctx.notes.append(f"図の書き手の様子を読めない（次の 1 歩でやり直す）: {exc}")
         self._sweep_final_copies(ctx)
         active = self._active(ctx)
         for card in active:
@@ -600,6 +635,7 @@ class Runner:
             self._cloud_strays,
             self._intake,
             self._ideator,
+            self._figures,
             self._weekly,
         ):
             try:
@@ -2916,7 +2952,9 @@ class Runner:
                 self._stop_boundary(ctx, card, str(proc.get("role")), poll.reason or "")
 
     def _worker_busy(self, ctx: _Context, card: CardState | None) -> bool:
-        """ほかに起動の印のある作業役（発想役・ほかのカードの作業役）があるか。"""
+        """ほかに起動の印のある作業役（発想役・ほかのカードの作業役・図の書き手）があるか。"""
+        if self._figure_running():
+            return True  # 図の書き手も同時に 1 つまでに数える（D41 仮置き 25、D25 §4.4）
         if card is not None and isinstance(ctx.state.ideator.get("running"), dict):
             return True
         return any(
@@ -2929,6 +2967,217 @@ class Runner:
         """出力なし・異常終了: 同じ段を 1 回だけやり直し、2 回目で停止（T20、D25 §5.6）。"""
         if self._retry_or_stop(ctx, card, "WORKER_FAILED", key=f"worker:{role}"):
             ctx.notes.append(f"{card.card_id}: 作業役 {role} をやり直す")
+
+    # --- 図の書き手（D41 §4.5・§4.8 の表 2-4、仮置き 25〜27） -------------------------------
+
+    def _figure_running(self) -> bool:
+        """作成中の図の書き手があるか（読めない記録は数えない。`_poll_figures` が知らせる）。"""
+        return bool(self.figures.running())
+
+    def _any_worker(self, ctx: _Context) -> bool:
+        """作業役（発想役・カードの作業役・図の書き手）の起動の印が 1 つでもあるか。"""
+        if self._figure_running() or isinstance(ctx.state.ideator.get("running"), dict):
+            return True
+        return any(isinstance(card.procs.get("worker"), dict) for card in ctx.cards.values())
+
+    @staticmethod
+    def _figure_request(record: FigureRecord) -> WorkerRequest:
+        """記録から起動の要求を作り直す（利用上限の後も同じ要求で起動し直す。`Workers` の約束）。"""
+        extra = {"previous": record.previous} if record.previous else {}
+        return WorkerRequest(
+            role=FIGURE_ROLE, attempt=record.attempts, card_id=record.card, extra=extra
+        )
+
+    def _poll_figures(self, ctx: _Context) -> None:
+        """作成中の図の書き手の終わりを見る（表 2-4 の「作成中」の行）。全体の停止中も見る。"""
+        for card_id in self.figures.unreadable():
+            ctx.notes.append(f"{card_id}: 図の作成の記録を読めない（figures-reset で消せる）")
+        for record in self.figures.running():
+            poll = self.ports.workers.poll(self._figure_request(record))
+            if poll.status is WorkerStatus.RUNNING:
+                continue
+            if poll.status is WorkerStatus.USAGE_LIMIT:
+                # 利用上限は図の作成の失敗に数えない（試みを戻す）。最初の上限の応答で全体を止める
+                # 今の決まり（D25 §4.6）のまま。回復の後、同じ試みの番号で起動し直す。
+                record.state = NEEDED
+                record.attempts = max(record.attempts - 1, 0)
+                record.started_at = None
+                record.updated_at = format_time(ctx.now)
+                self.figures.save(record)
+                self._stop_global(ctx, "USAGE_LIMIT")
+                continue
+            if poll.status is WorkerStatus.BOUNDARY_BROKEN:
+                # 束の境目の破れ: 出力を使わず、今の決まり（人間の決定 245）どおり全体を止める。
+                # この試みも失敗として数える（表 2-4）。カードの一巡には効かないので、止まりに
+                # カードを添えない（答え「このカードを終える」で研究のカードを終えないように）。
+                self._figure_failed(ctx, record, RESULT_BOUNDARY, poll.reason)
+                self._stop_boundary(
+                    ctx, None, FIGURE_ROLE, f"カード {record.card}: {poll.reason or ''}"
+                )
+                continue
+            output = poll.output
+            if poll.status is WorkerStatus.DONE and isinstance(output, FigureOutput):
+                if output.script is not None:
+                    self._figure_done(ctx, record, output)
+                    continue
+            if poll.status is WorkerStatus.LOST:
+                self._figure_failed(ctx, record, RESULT_LOST)
+            elif isinstance(output, FigureOutput) and output.question:
+                self._figure_failed(ctx, record, RESULT_QUESTION)
+            elif isinstance(output, FigureOutput) and output.failures:
+                self._figure_failed(ctx, record, RESULT_CHECK_FAILED, failures=output.failures)
+            else:
+                self._figure_failed(ctx, record, RESULT_WORKER_FAILED, poll.reason)
+
+    def _figure_done(self, ctx: _Context, record: FigureRecord, output: FigureOutput) -> None:
+        """出力が検査に通った: 台本を置き、記録を「できた」にする（表 2-4）。"""
+        assert output.script is not None  # noqa: S101 - 呼び手が確かめた
+        self.figures.place_script(record.card, output.script)
+        record.state = DONE
+        record.result = RESULT_DONE
+        record.card_sha256 = output.card_sha256
+        record.failed_items = []
+        record.failures = []
+        record.detail = None
+        record.previous = None
+        record.started_at = None
+        record.updated_at = format_time(ctx.now)
+        self.figures.save(record)
+        self.events.add(ctx.now, "figure_done", card=record.card, attempt=record.attempts)
+        ctx.notes.append(f"{record.card}: 規則の図の台本を置いた（試み {record.attempts}）")
+
+    def _figure_failed(
+        self,
+        ctx: _Context,
+        record: FigureRecord,
+        result: str,
+        detail: str | None = None,
+        *,
+        failures: Sequence[tuple[str, str]] = (),
+    ) -> None:
+        """図の書き手の失敗（表 2-4）: 試み 1 なら「要る」、試み 2 なら「諦めた」。止まる理由は
+        立てず、issue も作らない（仮置き 26）。"""
+        record.state = GAVE_UP if record.attempts >= MAX_ATTEMPTS else NEEDED
+        record.result = result
+        record.failed_items = list(dict.fromkeys(item for item, _ in failures))
+        record.failures = [line for _, line in failures]
+        record.detail = detail or None
+        record.previous = None
+        record.started_at = None
+        record.updated_at = format_time(ctx.now)
+        self.figures.save(record)
+        self.events.add(
+            ctx.now, "figure_failed", card=record.card, attempt=record.attempts, result=result
+        )
+        word = "諦めた" if record.state == GAVE_UP else "次の空きでやり直す"
+        ctx.notes.append(f"{record.card}: 図の作成に失敗した（{result}。{word}）")
+
+    def _figures(self, ctx: _Context) -> None:
+        """図の書き手を起動する（表 2-4 の「実行器の 1 歩」の列。仮置き 25）。
+
+        全体の停止中（G1）と、作業役（発想役・カードの作業役・図の書き手）が 1 つでも動いている
+        ときは起動しない（段を進める作業役を先にする。作業役は同時に 1 つまで）。
+        """
+        if self._stopped(ctx) or self._any_worker(ctx):
+            return
+        found = self._figure_candidate(ctx)
+        if found is None:
+            return
+        card_id, record = found
+        self._launch_figure(ctx, card_id, record)
+
+    def _figure_card(self, view: RepoView, card_id: str) -> bytes | None:
+        """`origin/main` のカードのバイト列（taken → done → queue。読み戻しと束と同じ）。"""
+        for place in ("taken", "done", "queue"):
+            raw = view.read(f"{HYPOTHESES_DIR}/{place}/{card_id}.yaml")
+            if raw is not None:
+                return raw
+        return None
+
+    def _figure_candidate(self, ctx: _Context) -> tuple[str, FigureRecord | None] | None:
+        """台本の要るカードを選ぶ順の先頭（仮置き 25）と、その記録（無ければ `None`）。
+
+        台本が要る = 記録が無い、前の試みが失敗した（「要る」）、または「できた」のに台本が無いか
+        台本を作ったカードの SHA-256 が今のカードと違う（表 2-4 の最後の行）。作成中・諦めた・
+        読めない記録のカードは選ばない。
+        """
+        view = self._view(ctx)
+        done_prefix = f"{HYPOTHESES_DIR}/done/"
+        done = [
+            path[len(done_prefix) : -len(".yaml")]
+            for path in view.list(done_prefix)
+            if path.endswith(".yaml") and not path.endswith(".outcome.yaml")
+        ]
+        for card_id in order_candidates(list(ctx.state.cards), done):
+            if not valid_card_id(card_id):
+                continue
+            try:
+                record = self.figures.load(card_id)
+            except ToolFailure:
+                continue  # `_poll_figures` が名前を知らせる
+            if record is not None and record.state in {RUNNING, GAVE_UP}:
+                continue
+            raw = self._figure_card(view, card_id)
+            if raw is None:
+                continue
+            if (
+                record is not None
+                and record.state == DONE
+                and record.card_sha256 == _sha(raw)
+                and self.figures.has_script(card_id)
+            ):
+                continue
+            return card_id, record
+        return None
+
+    def _launch_figure(self, ctx: _Context, card_id: str, before: FigureRecord | None) -> None:
+        """図の書き手を起動する。起動の前に「作成中」の印を保存する（D25 §2.4 の照合の (0)）。"""
+        previous = None
+        if before is not None and before.state == NEEDED and before.attempts >= 1:
+            # 利用上限で戻した試みは、前に渡した 1 回目の失敗の中身（`previous`）をそのまま使う
+            # （戻した記録の結果は空なので、作り直さない）。
+            previous = before.previous or before.previous_text()
+        attempt = before.attempts + 1 if before is not None and before.state == NEEDED else 1
+        record = FigureRecord(
+            card=card_id,
+            state=RUNNING,
+            attempts=attempt,
+            result=None,
+            card_sha256=before.card_sha256 if before is not None else None,
+            previous=previous,
+            started_at=format_time(ctx.now),
+            updated_at=format_time(ctx.now),
+        )
+        self.figures.save(record)
+        try:
+            self.ports.workers.launch(self._figure_request(record))
+        except ToolFailure:
+            # 道具の失敗（束の置き場が git の作業木の中にあるなど。人間の決定 2026-12-14）:
+            # 起動せず、図の作成の失敗にも数えない（記録を起動の前に戻す）。段の外の道具の失敗
+            # として実行器の出力の行に残り、次の 1 歩でやり直す。
+            if before is None:
+                self.figures.remove_status(card_id)
+            else:
+                self.figures.save(before)
+            raise
+        except (BundleOutOfScope, CommandNotAllowed) as exc:
+            # 束に許可の一覧の外が要る・起動のコマンドが一覧に無い: 今の作業役と同じく起動せずに
+            # 全体を止める（安全の守り。図の作成の失敗には数えない。カードは添えない）。
+            if before is None:
+                self.figures.remove_status(card_id)
+            else:
+                self.figures.save(before)
+            identifier = "SEALED_NEEDED" if isinstance(exc, BundleOutOfScope) else "COST_RISK"
+            self._stop_global(ctx, identifier, f"{FIGURE_ROLE}（カード {card_id}）: {exc}")
+            return
+        except WorkerUnavailable as exc:
+            # 誤りの詳細（パス・誤りの番号など）は実行器の出力の行にだけ出し、記録と 2 回目の束に
+            # 入る説明は決まった短い文にする。
+            ctx.notes.append(f"{card_id}: 図の書き手を起動できない: {exc}")
+            self._figure_failed(ctx, record, RESULT_LAUNCH_FAILED)
+            return
+        self.events.add(ctx.now, "figure_run", card=card_id, attempt=attempt)
+        ctx.notes.append(f"{card_id}: 図の書き手を起動した（試み {attempt}）")
 
     def _c7_analysis(self, ctx: _Context, card: CardState) -> None:
         pending = card.checks.get("pending_change")

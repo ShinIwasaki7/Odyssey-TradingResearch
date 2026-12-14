@@ -6,6 +6,7 @@
     uv run python -m tools.ops.research_runner status --repo <主の作業木>
     uv run python -m tools.ops.research_runner launchd-plist --repo <主の作業木>
     uv run python -m tools.ops.research_runner reset-streaks --repo <主の作業木> --kind ci
+    uv run python -m tools.ops.research_runner figures-reset <カード> --repo <主の作業木>
 
 - `step`: 「1 歩進める」。別の「1 歩」が走っていれば何もせずに終わる。
 - `status`: 全体とカードの状態（段・版・実行の場所・未解除の理由の識別子）と、失敗の種類ごとの
@@ -21,9 +22,14 @@
 - `reset-streaks`: 人間（または人間の go を受けた司令塔）だけが呼ぶ。失敗の連続の数を 0 に戻す
   （`--kind <種類>` を 1 つ以上か `--all`。D32 の決定 9、`streaks.py`）。1 歩のロックが取れなければ
   何もせずに終わる。実行器の 1 歩はこのコマンドを呼ばない。
+- `figures-reset`: 人間か司令塔が呼ぶ。1 枚のカードの規則の図の台本と図の作成の記録
+  （`runs/runner/figures/<カード>.figure.yaml`・`.status.json`）を消し、次の空きで図の書き手に
+  作り直させる（D41 仮置き 28）。図の書き手がそのカードを作成中なら何もしない。1 歩のロックが
+  取れなければ何もせずに終わる。実行器の 1 歩はこのコマンドを呼ばない。
 
-終了コード: 0 = 進めた・走っていた・表示した・戻した、1 = `reset-streaks` が 1 歩の走っている間に
-呼ばれて何もしなかった、2 = 入力・道具の誤り。
+終了コード: 0 = 進めた・走っていた・表示した・戻した・消した（消すものが無かったときも）、
+1 = `reset-streaks`・`figures-reset` が 1 歩の走っている間に呼ばれて何もしなかった・
+`figures-reset` のカードが作成中だった、2 = 入力・道具の誤り。
 """
 
 from __future__ import annotations
@@ -56,6 +62,7 @@ from tools.ops.research_runner.compute import (
     compute_from_view,
     load_compute,
 )
+from tools.ops.research_runner.figure_store import FigureStore, reset_figure
 from tools.ops.research_runner.final_copy import S3Downloader, final_reader
 from tools.ops.research_runner.gate import LocalGate
 from tools.ops.research_runner.runner import CloudPorts, Paths, Ports, Runner
@@ -334,12 +341,47 @@ def _reset_streaks(repo: Path, kinds: Sequence[str] | None) -> int:
     return 0
 
 
+def _figures_reset(repo: Path, card_id: str) -> int:
+    paths = Paths(
+        repo=repo, exec_worktree=repo / EXEC_WORKTREE, snapshots=repo / "data" / "snapshots"
+    )
+    try:
+        outcome = reset_figure(
+            FigureStore(paths.figures_dir),
+            card_id,
+            lock_path=paths.lock_path,
+            events_path=paths.events_path,
+            now=SystemClock().now,
+            alive=LocalProcesses().alive,
+        )
+    except ToolFailure as exc:
+        print(f"入力の誤り: {exc}", file=sys.stderr)
+        return 2
+    if outcome.busy:
+        print(
+            "別の「1 歩」が走っているので何もしなかった（少し待ってからもう一度呼ぶ）",
+            file=sys.stderr,
+        )
+        return 1
+    if outcome.running:
+        print(f"{card_id} の図は作成中なので消さなかった（作成が終わった後にもう一度呼ぶ）")
+        return 1
+    if not outcome.removed:
+        print(f"{card_id} の台本も図の作成の記録も無い（消すものが無い）")
+        return 0
+    removed = ", ".join(outcome.removed)
+    print(f"{card_id} の台本と図の作成の記録を消した（次の空きで作り直す）: {removed}")
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m tools.ops.research_runner")
     sub = parser.add_subparsers(dest="command", required=True)
-    for name in ("step", "status", "launchd-plist", "reset-streaks"):
+    for name in ("step", "status", "launchd-plist", "reset-streaks", "figures-reset"):
         command = sub.add_parser(name)
         command.add_argument("--repo", type=Path, default=Path("."), help="人間の主の作業木の根")
+        if name == "figures-reset":
+            command.add_argument("card", help="台本と記録を消すカードの識別子（1 枚）")
         if name == "step":
             command.add_argument("--exec-worktree", type=Path, default=None)
             command.add_argument("--snapshots", type=Path, default=None)
@@ -358,6 +400,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _status(repo)
     if args.command == "reset-streaks":
         return _reset_streaks(repo, None if args.all else args.kind)
+    if args.command == "figures-reset":
+        return _figures_reset(repo, args.card)
     if args.command == "launchd-plist":
         path, missing = launchd_path(shutil.which)
         if missing:

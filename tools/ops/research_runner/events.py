@@ -61,6 +61,12 @@ EVENT_KINDS: Final = frozenset(
         # 版のディレクトリの正本を S3 に切り替えた（§4.2）。カードの識別子と物の数だけ。
         "results_mirror_stopped",
         "results_switched",
+        # 図の書き手（D41 §4.8 の表 2-4）: 起動した・台本を置いた・失敗した（結果の識別子と試みの
+        # 番号）。人間のコマンド `figures-reset` が台本と記録を消した（仮置き 28。1 歩は書かない）。
+        "figure_run",
+        "figure_done",
+        "figure_failed",
+        "figures_reset",
     }
 )
 

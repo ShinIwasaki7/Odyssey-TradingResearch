@@ -143,4 +143,5 @@ def test_model_routing_lists_the_workers_with_the_same_models() -> None:
         row = next((line for line in text.splitlines() if f"| `{name}` |" in line), None)
         assert row is not None, f"model-routing §1.1 に {name} の行が無い"
         assert f"| {label[model]}" in row
-    assert "司令塔はこの 3 つを起動しない" in text
+    # 図の書き手（D41 §4.5）を足して 4 つ（行の確かめは test_research_runner_figures）。
+    assert "司令塔はこの 4 つを起動しない" in text

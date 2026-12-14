@@ -26,6 +26,8 @@ from tools.ops.hypothesis_cards.repo import DictView
 from tools.ops.research_runner import workers as workers_module
 from tools.ops.research_runner.bundle import (
     AGENT_OF_ROLE,
+    FIGURE_FILES,
+    FIGURE_ROLE,
     ROLE_PLACES,
     BundlePlan,
     Entry,
@@ -49,7 +51,9 @@ from tools.ops.research_runner.runner import Ports, Runner
 from tools.ops.research_runner.state import CardState, GlobalState, StateStore, format_time
 from tools.ops.research_runner.workers import (
     AVAILABLE_TOOLS,
+    FIGURE_TOOLS,
     MAX_FILE_BYTES,
+    OPTIONAL_OUTPUTS,
     REQUIRED_OUTPUTS,
     VERDICT_CHECKS,
     ClaudeWorkers,
@@ -786,13 +790,17 @@ def test_the_launch_matches_the_definition_on_main(role: str) -> None:
     agent = AGENT_OF_ROLE[role]
     front, body = _definition(agent)
     assert front["name"] == agent
-    assert {item.strip() for item in str(front["tools"]).split(",")} == set(
-        AVAILABLE_TOOLS.split(",")
-    )
-    for name in REQUIRED_OUTPUTS[role]:
+    tools = FIGURE_TOOLS if role == FIGURE_ROLE else AVAILABLE_TOOLS
+    assert {item.strip() for item in str(front["tools"]).split(",")} == set(tools.split(","))
+    for name in (*REQUIRED_OUTPUTS[role], *OPTIONAL_OUTPUTS.get(role, ())):
         assert f"out/{name}" in body, (agent, name)
     if role == "ideator":
         assert "out/cards/" in body
+    if role == FIGURE_ROLE:
+        # 図の書き手の束は決まった名前のファイルだけ（D41 の仮置き 22）。
+        for name in FIGURE_FILES:
+            assert f"`{name}`" in body or f"`{name.split('/')[0]}/" in body, (agent, name)
+        return
     for place in ROLE_PLACES[role]:
         assert f"`{place}/" in body, (agent, place)
 
