@@ -411,8 +411,8 @@ def test_tick_failed_rebuild_keeps_old_page_and_retries(tmp_path: Path) -> None:
     tick(tmp_path, now=NOW, git=_git(), rebuild=failing)
     assert (paths.viewer / "index.html").read_text() == "old page"
     assert not paths.fingerprint_local.exists()
-    assert "研究の画面の作り直しに失敗した" in paths.page.read_text()
-    assert "研究の画面の作り直しに失敗した" in paths.log.read_text()
+    assert "研究の画面（手元）の作り直しに失敗した" in paths.page.read_text()
+    assert "研究の画面（手元）の作り直しに失敗した" in paths.log.read_text()
 
     tick(tmp_path, now=NOW + timedelta(minutes=5), git=_git(), rebuild=failing)
     assert failing.calls.count("tools.viewer.research_viewer") == 2  # 次の 5 分でやり直す
@@ -432,7 +432,7 @@ def test_tick_without_fingerprint_still_writes_progress(tmp_path: Path) -> None:
     tick(tmp_path, now=NOW, git=_broken_git(), rebuild=rebuild)
     assert rebuild.calls == []
     page = Paths(tmp_path).page.read_text()
-    assert "研究の画面を作り直せない（入力を読めない）" in page
+    assert "研究の画面（手元）を作り直せない（入力を読めない）" in page
 
 
 def test_issue_base_from_origin() -> None:
@@ -576,8 +576,10 @@ def test_fingerprint_store_follows_fetch_time_cards_head_and_pages(tmp_path: Pat
     page.write_text("x")
     after_page = fingerprint_store(tmp_path, root, _git().head)
     assert after_page != after_card
+    # 写しの画面の行き来の行は手元の画面を指さない（D41 §6、実装 PR 6）: 手元の画面の有無は
+    # 効かない。
     (page.parent / "index.html").write_text("x")
-    assert fingerprint_store(tmp_path, root, _git().head) != after_page
+    assert fingerprint_store(tmp_path, root, _git().head) == after_page
 
     # 写しの中のほかのファイルは指紋に入れない（開かない）。
     other = root / "runs" / "experiments" / "e" / "v1" / "x.json"
@@ -588,12 +590,18 @@ def test_fingerprint_store_follows_fetch_time_cards_head_and_pages(tmp_path: Pat
     )
 
 
-def test_fingerprint_local_follows_store_screen_existence(tmp_path: Path) -> None:
+def test_fingerprint_local_follows_store_screen_and_card_list_existence(tmp_path: Path) -> None:
+    """手元の画面の行き来の行は、写しの画面とそのカードの一覧を指す（D41 §6、実装 PR 6）ので、
+    どちらができても手元の画面を作り直す。"""
     before = fingerprint_local(tmp_path, _git().head)
     store_page = Paths(tmp_path).store_viewer / "index.html"
     store_page.parent.mkdir(parents=True)
     store_page.write_text("x")
-    assert fingerprint_local(tmp_path, _git().head) != before
+    after_screen = fingerprint_local(tmp_path, _git().head)
+    assert after_screen != before
+    (store_page.parent / "cards").mkdir()
+    (store_page.parent / "cards" / "index.html").write_text("x")
+    assert fingerprint_local(tmp_path, _git().head) != after_screen
 
 
 def test_tick_builds_the_store_screen_with_the_store_arguments(tmp_path: Path) -> None:
@@ -627,10 +635,20 @@ def test_tick_builds_the_store_screen_with_the_store_arguments(tmp_path: Path) -
     assert paths.fingerprint_store.is_file() and paths.fingerprint_local.is_file()
     # 写しの中には何も書かない（控えのほかに無い）。
     assert [item.name for item in root.iterdir()] == [".workcopy.json"]
-    # 進行状況の画面の行き来の行は、研究の画面を手元と研究の置き場の 2 つに分ける（D41 §6）。
+    # 進行状況の画面の行き来の行は、1 つの研究の画面（写しの画面）を指し、手元の画面を出さない
+    # （D41 §6、実装 PR 6）。写しの画面のカードの一覧はまだ無い（偽物の作り直しは作らない）。
     page = paths.page.read_text()
-    assert "<a href='index.html'>研究の画面（手元）</a>" in page
-    assert "<a href='../viewer_store/runs/viewer/index.html'>研究の画面（研究の置き場）</a>" in page
+    row = page.split("class='screens'", 1)[1].split("</nav>", 1)[0]
+    assert "<a href='../viewer_store/runs/viewer/index.html'>研究の画面</a>" in row
+    assert "<span class='off'>カードの一覧（まだ無い）</span>" in row
+    assert "href='index.html'" not in row and "手元" not in row
+    (paths.store_viewer / "cards").mkdir()
+    (paths.store_viewer / "cards" / "index.html").write_text("store cards")
+    (paths.viewer / "cards").mkdir()
+    (paths.viewer / "cards" / "index.html").write_text("local cards")
+    tick(tmp_path, now=NOW + timedelta(minutes=5), git=_git(), rebuild=rebuild)
+    row = paths.page.read_text().split("class='screens'", 1)[1].split("</nav>", 1)[0]
+    assert "<a href='../viewer_store/runs/viewer/cards/index.html'>カードの一覧</a>" in row
 
 
 def test_tick_judges_the_two_screens_separately(tmp_path: Path) -> None:
@@ -690,7 +708,7 @@ def test_local_failure_does_not_rebuild_the_store_screen(tmp_path: Path) -> None
     rebuild = _SidedRebuild(local=1)
     tick(tmp_path, now=NOW, git=_git(), rebuild=rebuild)
     assert paths.fingerprint_store.is_file() and not paths.fingerprint_local.exists()
-    assert "研究の画面の作り直しに失敗した" in paths.page.read_text()
+    assert "研究の画面（手元）の作り直しに失敗した" in paths.page.read_text()
     store_calls = rebuild.count("store")
 
     tick(tmp_path, now=NOW + timedelta(minutes=5), git=_git(), rebuild=rebuild)
@@ -719,3 +737,8 @@ def test_without_store_settings_nothing_of_the_store_is_touched(tmp_path: Path) 
     assert not paths.fingerprint_store.exists() and not paths.store_out.exists()
     page = paths.page.read_text()
     assert "<a href='index.html'>研究の画面</a>" in page and "研究の置き場" not in page
+    # 写しの画面が無いときは、手元の画面とそのカードの一覧が 1 つの研究の画面（今と同じ）。
+    (paths.viewer / "cards").mkdir()
+    (paths.viewer / "cards" / "index.html").write_text("local cards")
+    tick(tmp_path, now=NOW + timedelta(minutes=5), git=_git(), rebuild=rebuild)
+    assert "<a href='cards/index.html'>カードの一覧</a>" in paths.page.read_text()

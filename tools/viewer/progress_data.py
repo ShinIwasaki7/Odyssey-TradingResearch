@@ -44,7 +44,7 @@ from tools.ops.research_runner.state import (
     write_json,
 )
 from tools.ops.research_runner.workcopy import fetched_at
-from tools.viewer.style import PROGRESS_PAGE, SCREEN_PAGE, STORE_ROOT, VIEWER_DIR
+from tools.viewer.style import CARDS_PAGE, PROGRESS_PAGE, SCREEN_PAGE, STORE_ROOT, VIEWER_DIR
 
 __all__ = [
     "BANDS",
@@ -555,9 +555,9 @@ def fingerprint_local(repo: Path, head: Callable[[Path], str]) -> str:
     `runs/runner/figures/` の下のファイルの名前と SHA-256、(4) 主の作業木の HEAD のコミット。
     加えて、行き来の行のリンクの行き先のページがあるかどうか: 進行状況の画面
     （`runs/viewer/progress.html`。最初の 1 回は進行状況の画面より先に作り直すので、次の回で
-    作り直してリンクを入れる）と、写しの画面（`runs/viewer_store/runs/viewer/index.html`。できたら
-    手元の画面と一覧の行き来の行を 2 つの研究の画面に分ける。D41 §6）。読めない入力があれば
-    `FingerprintError`。
+    作り直してリンクを入れる）と、写しの画面とそのカードの一覧（`runs/viewer_store/runs/viewer/`
+    の `index.html` と `cards/index.html`。写しの画面ができたら、手元の画面と一覧の行き来の行は
+    写しの画面とその一覧を指す。D41 §6、実装 PR 6）。読めない入力があれば `FingerprintError`。
     """
     paths = Paths(repo)
     parts: list[Any] = []
@@ -572,6 +572,7 @@ def fingerprint_local(repo: Path, head: Callable[[Path], str]) -> str:
         parts.extend(_shared_parts(repo, head))
         parts.append(paths.page.is_file())
         parts.append((paths.store_viewer / SCREEN_PAGE).is_file())
+        parts.append((paths.store_viewer / CARDS_PAGE).is_file())
     except (OSError, ToolFailure) as exc:
         raise FingerprintError(str(exc)) from exc
     return _digest(parts)
@@ -594,8 +595,9 @@ def fingerprint_store(repo: Path, root: Path, head: Callable[[Path], str]) -> st
     """写しの画面の入力の指紋（仮置き 14 の (2)・(3)・(4)、仮置き 23）。
 
     (2) 作業用の写しを取ってきた時刻（写しの根の控え。写しの中身は開かない）、(3)・(4) は手元の
-    画面と同じ。加えて、写しの根の場所と、行き来の行のリンクの行き先のページ（進行状況の画面と
-    手元の研究の画面）があるかどうか。取ってきた時刻が無い（まだ取ってきていない・控えが読めない）
+    画面と同じ。加えて、写しの根の場所と、行き来の行のリンクの行き先のページ（進行状況の画面）が
+    あるかどうか。写しの画面の行き来の行は手元の画面を指さない（D41 §6、実装 PR 6）ので、手元の
+    研究の画面があるかどうかは入れない。取ってきた時刻が無い（まだ取ってきていない・控えが読めない）
     ときや、読めない入力があれば `FingerprintError`。
     """
     paths = Paths(repo)
@@ -606,7 +608,6 @@ def fingerprint_store(repo: Path, root: Path, head: Callable[[Path], str]) -> st
     try:
         parts.extend(_shared_parts(repo, head))
         parts.append(paths.page.is_file())
-        parts.append((paths.viewer / SCREEN_PAGE).is_file())
     except (OSError, ToolFailure) as exc:
         raise FingerprintError(str(exc)) from exc
     return _digest(parts)
