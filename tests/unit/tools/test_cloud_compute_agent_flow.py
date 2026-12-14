@@ -71,6 +71,13 @@ if mode == "link_run":
 if mode != "incomplete":
     (run / "result.json").write_text(json.dumps({"status": "completed"}))
 (vd / "experiment_outcome.json").write_text("{}")
+if args[1] == "reproduce":
+    # 再現のコマンドは、版のディレクトリの外の `runs/reproductions/<実験>/v1/` に照合の報告を書き、
+    # 版のディレクトリには空の実行中の印を足しうる（D37 §5.3.8 (2) の 4）。
+    (vd / "execution.lock").write_text("")
+    reproduction = out / "runs" / "reproductions" / "exp_a" / "v1"
+    reproduction.mkdir(parents=True, exist_ok=True)
+    (reproduction / "reproduction.json").write_text(json.dumps({"matched": True}))
 sys.exit(3 if mode == "fail" else 0)
 """
 
@@ -117,6 +124,8 @@ class Setup:
         self.kind = kind
         self.charts_calls: list[tuple[Plan, int]] = []
         self.on_charts: Any = None
+        #: コマンドが終わった直後（反映の前）に呼ぶ（どの処理の種類でも。図の段は run だけ）。
+        self.on_command_done: Any = None
 
     def spec(self, **changes: Any) -> JobSpec:
         sha = file_sha256_bytes(b'{"job": 1}')
@@ -163,6 +172,12 @@ class Setup:
                 self.on_charts()
             return 0
 
+        def rss() -> int:
+            # 計算機の係はコマンドの終わりの直後に最大の常駐メモリを読む（`_execute`）。
+            if self.on_command_done is not None:
+                self.on_command_done()
+            return 123456
+
         env = {
             "PATH": "/usr/bin:/bin",
             "FAKE_MODE": mode,
@@ -178,7 +193,7 @@ class Setup:
             paths=agents.AgentPaths(repo=self.repo, work=self.tmp / "work"),
             odyssey=(sys.executable, str(self.script)),
             environ=env,
-            rss=lambda: 123456,
+            rss=rss,
             charts=charts,
             ledger_store=ledger_store,
         )
@@ -390,6 +405,67 @@ def test_report_job_reflects_nothing_and_keeps_records(tmp_path: Path) -> None:
     assert s.store.keys("runs/") == [VD + "launch.json"]
     assert s.store.text(f"jobs/{JOB}/records/exit_code.txt") == "0\n"
     assert f"jobs/{JOB}/records/console.log" not in s.store.objects
+
+
+#: 実行器が正本の版のディレクトリに書く分析メモ（D37 §5.3.8。仕事の途中に足される）。
+MEMO = VD + "analysis/analysis_memo.md"
+
+
+def test_reproduce_job_skips_version_dir_reflection_but_uploads_outputs(tmp_path: Path) -> None:
+    """再現の仕事は版のディレクトリを反映しない（控えとの比べもしない）。
+
+    仕事の途中に正本へ分析メモが足されても食い違いにならず、正本は変えない。run の詳細と再現の
+    出力（照合の報告）は今までどおり上げる（人間の決定 2026-12-14。D37 §5.3.8 の決定 1。
+    issue #386 の止まり）。
+    """
+    s = Setup(tmp_path, kind="reproduce")
+    s.put_job(s.spec())
+    s.on_command_done = lambda: s.store.seed(MEMO, b"memo")
+    assert s.agent().run() == agents.EXIT_DONE
+    done = s.done()
+    assert done["kind"] == "reproduce" and done["status"] == "ok"
+    assert done["conflicts"] == [] and done["failures"] == []
+    # 正本の版のディレクトリは、取ってきた時点の物と、途中で足された分析メモだけ
+    assert s.store.keys(VD) == sorted([VD + "launch.json", MEMO])
+    assert s.store.text(MEMO) == "memo"
+    assert not any(key.startswith(VD) for key in s.store.written())
+    assert f"jobs/{JOB}/reflect_plan.json" not in s.store.objects
+    assert s.store.keys(f"jobs/{JOB}/version_dir/") == []
+    # run の詳細と再現の出力は上げる
+    assert f"runs/{RUN}/manifest.json" in s.store.objects
+    assert json.loads(s.store.text("runs/reproductions/exp_a/v1/reproduction.json")) == {
+        "matched": True
+    }
+    assert done["reflected"]["objects"] > 0
+    # 印は仕事の記録の置き場（今までどおり）
+    assert s.store.text(f"jobs/{JOB}/records/exit_code.txt") == "0\n"
+
+
+@pytest.mark.parametrize("kind", ["run", "review"])
+def test_run_and_review_jobs_still_stop_on_version_dir_change(tmp_path: Path, kind: str) -> None:
+    """計算と審査の仕事は、今までどおり版のディレクトリを反映し、正本が途中で変われば食い違う。"""
+    s = Setup(tmp_path, kind=kind)
+    s.put_job(s.spec())
+    s.on_command_done = lambda: s.store.seed(MEMO, b"memo")
+    assert s.agent().run() == agents.EXIT_DONE
+    done = s.done()
+    assert [c["kind"] for c in done["conflicts"]] == ["VERSION_DIR_CONFLICT"]
+    assert s.store.keys(VD) == sorted([VD + "launch.json", MEMO])  # 正本は変えない
+    assert f"jobs/{JOB}/version_dir/experiment_outcome.json" in s.store.objects
+    assert f"runs/{RUN}/manifest.json" in s.store.objects
+
+
+def test_report_job_still_reflects_nothing_when_version_dir_changes(tmp_path: Path) -> None:
+    """関門のレポートの仕事は今のまま（何も反映せず、食い違いにもならない。仮置き 64）。"""
+    s = Setup(tmp_path, kind="report")
+    s.put_job(s.spec())
+    s.on_command_done = lambda: s.store.seed(MEMO, b"memo")
+    assert s.agent().run() == agents.EXIT_DONE
+    done = s.done()
+    assert done["conflicts"] == [] and done["status"] == "ok"
+    assert done["reflected"] == {"objects": 0, "bytes": 0}
+    assert s.store.keys("runs/") == sorted([VD + "launch.json", MEMO])
+    assert not any(key.startswith("runs/") for key in s.store.written())
 
 
 def test_out_prefix_job_never_touches_canonical_places(tmp_path: Path) -> None:

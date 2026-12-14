@@ -22,12 +22,16 @@
    プロセスグループを終わらせる（`SIGTERM`、30 秒後に `SIGKILL`。終了コード 124。D37 §5.5）。
 6. `exit_code.txt`・`finished_at_utc.txt`・`time.log` を書く。探索の実行が成功なら図の段
    （30 分まで）。
-7. 結果を研究の置き場に反映する: run の詳細（`upload.upload_runs`）、ほかの成果物、版の
-   ディレクトリ（`reflect.reflect_version_dir`。関門のレポートの仕事は反映しない。仮置き 64）、
-   審査なら審査台帳の写し。時間の上限で終わったときは版のディレクトリだけ（仮置き 47）。最後に
-   `done.json`。上げきれない物（書き終わっていない run の詳細・ふつうのファイルでない物）があれば、
-   完成した物は反映したうえで `done.json` の `status` を `failed` にし、終了コード 6 で終わる
-   （人間の決定 2026-12-07。D37 §5.2.1 の 16）。
+7. 結果を研究の置き場に反映する: run の詳細（`upload.upload_runs`）、ほかの成果物（再現の出力
+   など）、版のディレクトリ（`reflect.reflect_version_dir`。関門のレポートの仕事は何も反映しない。
+   仮置き 64）、審査なら審査台帳の写し。**元の実験の再現の仕事は、版のディレクトリの反映（と
+   控えとの比べ）だけを飛ばす**。run の詳細とほかの成果物は今までどおり上げる（人間の決定
+   2026-12-14。D37 §5.3.8 の決定 1。再現の間に実行器が同じ版へ分析メモを書いても、食い違いの
+   止まり `VERSION_DIR_CONFLICT` にしない）。時間の上限で終わったときは版のディレクトリだけ
+   （仮置き 47。再現の仕事なら何も反映しない）。最後に `done.json`。上げきれない物（書き終わって
+   いない run の詳細・ふつうのファイルでない物）があれば、完成した物は反映したうえで
+   `done.json` の `status` を `failed` にし、終了コード 6 で終わる（人間の決定 2026-12-07。
+   D37 §5.2.1 の 16）。
 8. 反映できなければ間隔を空けて、手順 7 の始まりから 1 時間までやり直す。
 
 印を置く場所（本 PR の仮置き）: 探索の実行（`run`）の `started_at_utc.txt`・`exit_code.txt`・
@@ -169,6 +173,10 @@ _CONSOLE_LOG: Final = "console.log"
 _LOCAL_LEDGER: Final = Path("research") / "trial_ledger.jsonl"
 _REVIEW_LEDGER: Final = Path("research") / "adoption_reviews.jsonl"
 _STAGING: Final = "staging/"
+#: run の詳細とほかの成果物は上げ、版のディレクトリだけを正本に反映しない処理の種類（元の実験の
+#: 再現の仕事。人間の決定 2026-12-14。D37 §5.3.8 の決定 1）。関門のレポートの仕事は、これとは別に
+#: 何も反映しない（仮置き 64）。
+_NO_VERSION_DIR_REFLECTION: Final = frozenset({"reproduce"})
 _PREPARE_OVER: Final = "準備の枠（起動から 1 時間）を超えた（D37 §5.2 の手順 4）"
 
 
@@ -709,29 +717,36 @@ class Agent:
                     failures.append(
                         {"kind": FAILURE_UNSUPPORTED_FILE, "path": "", "detail": str(exc)}
                     )
-            outcome = reflect_version_dir(
-                self.store,
-                local_dir=local_vd,
-                remote_prefix=version_dir.remote_prefix(job.output_prefix),
-                baseline=fetched.baseline,
-                plan_key=self._key(REFLECT_PLAN_FILE),
-            )
-            if outcome.conflict is not None:
-                conflicts.append(
-                    {"kind": "VERSION_DIR_CONFLICT", "path": relative, "detail": outcome.conflict}
+            # 元の実験の再現の仕事は、版のディレクトリの反映（と控えとの比べ）だけを飛ばす。
+            # 上の run の詳細とほかの成果物（再現の出力）は上げた（D37 §5.3.8 の決定 1）。
+            if job.kind not in _NO_VERSION_DIR_REFLECTION:
+                outcome = reflect_version_dir(
+                    self.store,
+                    local_dir=local_vd,
+                    remote_prefix=version_dir.remote_prefix(job.output_prefix),
+                    baseline=fetched.baseline,
+                    plan_key=self._key(REFLECT_PLAN_FILE),
                 )
-            if outcome.unsupported is not None:
-                failures.append(
-                    {
-                        "kind": FAILURE_UNSUPPORTED_FILE,
-                        "path": relative,
-                        "detail": outcome.unsupported,
-                    }
-                )
-            if outcome.conflict is not None or outcome.unsupported is not None:
-                self._put_tree(local_vd, self._key("version_dir/"))
-            total.objects += outcome.objects
-            total.size += outcome.size
+                if outcome.conflict is not None:
+                    conflicts.append(
+                        {
+                            "kind": "VERSION_DIR_CONFLICT",
+                            "path": relative,
+                            "detail": outcome.conflict,
+                        }
+                    )
+                if outcome.unsupported is not None:
+                    failures.append(
+                        {
+                            "kind": FAILURE_UNSUPPORTED_FILE,
+                            "path": relative,
+                            "detail": outcome.unsupported,
+                        }
+                    )
+                if outcome.conflict is not None or outcome.unsupported is not None:
+                    self._put_tree(local_vd, self._key("version_dir/"))
+                total.objects += outcome.objects
+                total.size += outcome.size
         # ふつうのファイルでない物（リンクなど）は、その単位だけ上げずに残っている（ほかは上げた）。
         # 置き場の正本との食い違いではないので、食い違いの識別子にしない（D37 §5.2.1 の 16）。
         failures.extend(
