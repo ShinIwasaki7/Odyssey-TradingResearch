@@ -540,6 +540,43 @@ def test_reproduce_job_endings_keep_done_marks_and_never_touch_version_dir(
         assert not any(key.startswith("runs/") for key in s.store.written())
 
 
+@pytest.mark.parametrize("kind", ["reproduce", "run"])
+def test_timed_out_job_with_changed_version_dir(tmp_path: Path, kind: str) -> None:
+    """版のディレクトリが途中で変わり、かつ時間の上限で終わったとき。
+
+    再現の仕事は食い違いの欄が空のまま時間切れとして終わる（人間の決定 2026-12-14。PR #405 の
+    仮置き 1）。計算の仕事は今までどおり版のディレクトリを反映しようとして食い違う（仮置き 47）。
+    """
+    s = Setup(tmp_path, kind=kind)
+    s.put_job(s.spec(time_limit_seconds=60))
+    s.after_command = lambda: s.store.seed(MEMO, b"memo")
+    assert s.agent(mode="sleep").run() == agents.EXIT_DONE
+    done = s.done()
+    assert done["timed_out"] is True and done["exit_code"] == EXIT_TIMED_OUT
+    assert done["status"] == "ok"
+    assert s.store.keys(VD) == sorted([VD + "launch.json", MEMO])  # どちらも正本は変えない
+    if kind == "reproduce":
+        assert done["conflicts"] == [] and done[agents.VERSION_DIR_SKIPPED] is True
+    else:
+        assert [c["kind"] for c in done["conflicts"]] == ["VERSION_DIR_CONFLICT"]
+        assert tuple(done) == DONE_KEYS
+
+
+def test_reproduce_job_does_not_report_links_in_version_dir(tmp_path: Path) -> None:
+    """再現の仕事は版のディレクトリを反映しないので、その中のリンクなどは `failures` に載らない
+    （人間の決定 2026-12-14。PR #405 の仮置き 2）。計算の仕事では失敗になる（上の試験）。
+    """
+    s = Setup(tmp_path, kind="reproduce")
+    s.put_job(s.spec())
+    assert s.agent(mode="link_vd").run() == agents.EXIT_DONE
+    done = s.done()
+    assert done["status"] == "ok" and done["failures"] == [] and done["conflicts"] == []
+    assert done[agents.VERSION_DIR_SKIPPED] is True
+    assert s.store.keys(VD) == [VD + "launch.json"]
+    assert s.store.keys(f"jobs/{JOB}/version_dir/") == []
+    assert "runs/reproductions/exp_a/v1/reproduction.json" in s.store.objects
+
+
 def test_out_prefix_job_never_touches_canonical_places(tmp_path: Path) -> None:
     s = Setup(tmp_path)
     prefix = out_prefix(JOB)
