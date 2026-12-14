@@ -71,8 +71,11 @@ from tools.ops.research_runner.state import GlobalState, StateStore
 from tools.ops.research_runner.workers import (
     CHECK_ERROR_FILE,
     FIGURE_ALLOWED_TOOLS,
+    FIGURE_BUNDLES,
+    FIGURE_DISALLOWED_TOOLS,
     FIGURE_TOOLS,
     ClaudeWorkers,
+    inside_git_worktree,
 )
 
 REPO_ROOT: Final = Path(__file__).resolve().parents[3]
@@ -155,8 +158,17 @@ def _files(**extra: bytes) -> dict[str, bytes]:
 def workers(tmp_path: Path) -> tuple[ClaudeWorkers, _Procs]:
     procs = _Procs()
     view = DictView(_files())
+    bundles = tmp_path / "outside" / "bundles"
+    # 試験の一時ディレクトリは git の作業木の外（束の置き場の確かめが通る前提を確かめる）。
+    assert inside_git_worktree(bundles) is None
     return (
-        ClaudeWorkers(repo=tmp_path / "repo", view=lambda: view, procs=procs, clock=_Clock()),
+        ClaudeWorkers(
+            repo=tmp_path / "repo",
+            view=lambda: view,
+            procs=procs,
+            clock=_Clock(),
+            figure_bundles=bundles,
+        ),
         procs,
     )
 
@@ -219,6 +231,84 @@ def test_the_launch_allows_only_the_check_launcher_as_a_command(
     # 起動の文に、カードと出力と検査の起動口を書く（成績を書かない）。
     prompt = command[command.index("-p") + 1]
     assert CARD_ID in prompt and "out/figure.yaml" in prompt and "./bin/check" in prompt
+    # git と gh を拒む（人間の決定 2026-12-14）。
+    denied = command[command.index("--disallowedTools") + 1].split(",")
+    assert denied == list(FIGURE_DISALLOWED_TOOLS)
+    for rule in ("Bash(git:*)", "Bash(git)", "Bash(gh:*)", "Bash(gh)", "Bash(/usr/bin/git:*)"):
+        assert rule in denied, rule
+
+
+def test_the_deny_rules_do_not_block_the_check_launcher() -> None:
+    """拒む規則（`Bash(<頭>)`・`Bash(<頭>:*)`）のどれも `./bin/check` に当たらない。"""
+    allowed_command = "./bin/check"
+    for rule in FIGURE_DISALLOWED_TOOLS:
+        matched = re.fullmatch(r"Bash\((?P<head>[^:)]+)(?P<prefix>:\*)?\)", rule)
+        assert matched is not None, rule
+        head = matched["head"]
+        if matched["prefix"]:
+            hit = allowed_command == head or allowed_command.startswith(f"{head} ")
+        else:
+            hit = allowed_command == head
+        assert not hit, rule
+        assert not head.startswith(("./", "bin/")), rule
+
+
+def test_the_figure_bundle_lives_outside_any_repository(
+    workers: tuple[ClaudeWorkers, _Procs],
+) -> None:
+    runner_workers, _ = workers
+    request = _request()
+    bundle = runner_workers.bundle_dir(request)
+    assert bundle.parent == runner_workers.figure_bundles
+    assert runner_workers.runs not in bundle.parents
+    runner_workers.launch(request)
+    assert inside_git_worktree(bundle) is None
+    # 作業役の状態（終了コード・控え）は今のまま `runs/runner/workers/` の下。
+    assert runner_workers.state_dir(request).parent == runner_workers.runs / "runner" / "workers"
+    # 既定の置き場はリポジトリの外（研究の置き場の作業用の写しとも別）。
+    assert REPO_ROOT not in FIGURE_BUNDLES.parents
+    assert FIGURE_BUNDLES.name == "odyssey-runner-bundles"
+    # ほかの役の束は今のまま `runs/` の下。
+    other = WorkerRequest(role="verifier", attempt=1, card_id=CARD_ID, version=1)
+    assert runner_workers.runs in runner_workers.bundle_dir(other).parents
+
+
+def test_a_bundle_place_inside_a_repository_is_refused(
+    workers: tuple[ClaudeWorkers, _Procs], tmp_path: Path
+) -> None:
+    runner_workers, procs = workers
+    repo = tmp_path / "some-repo"
+    (repo / ".git").mkdir(parents=True)
+    runner_workers.figure_bundles = repo / "deep" / "bundles"
+    request = _request()
+    with pytest.raises(ToolFailure, match="git の作業木の中"):
+        runner_workers.launch(request)
+    assert procs.spawned == []
+    assert not runner_workers.bundle_dir(request).exists()
+    # `.git` がファイル（git worktree の印）でも、リンクで中を指しても同じ。
+    other = tmp_path / "linked-worktree"
+    other.mkdir()
+    (other / ".git").write_text("gitdir: /x\n", encoding="utf-8")
+    assert inside_git_worktree(other / "a" / "b") == other.resolve()
+    link = tmp_path / "link"
+    link.symlink_to(repo)
+    assert inside_git_worktree(link / "bundles") == repo.resolve()
+
+
+def test_the_runner_treats_a_bundle_in_a_repository_as_a_tool_failure(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refuse(request: WorkerRequest) -> None:
+        if request.role != FIGURE_ROLE:
+            raise WorkerUnavailable("試験: 発想役の台本が無い")
+        raise ToolFailure("図の書き手の束の置き場が git の作業木の中にある: /x")
+
+    monkeypatch.setattr(rig.workers, "launch", refuse)
+    notes = rig.step()
+    assert any("git の作業木の中" in note for note in notes)
+    # カードの図の作成の失敗に数えない（記録は起動の前に戻す）。止まる理由も立てない。
+    assert not (rig.paths.figures_dir / f"{CARD_ID}.status.json").exists()
+    assert rig.state()["reasons"] == []
 
 
 def test_other_workers_still_have_no_bash() -> None:
@@ -226,6 +316,7 @@ def test_other_workers_still_have_no_bash() -> None:
 
     command = worker_command("claude", "analyst", "x")
     assert not [part for part in command if "Bash" in part]
+    assert "--disallowedTools" not in command
 
 
 def test_the_bundle_holds_only_the_listed_files(workers: tuple[ClaudeWorkers, _Procs]) -> None:

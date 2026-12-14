@@ -490,7 +490,8 @@ class Workers(Protocol):
     def launch(self, request: WorkerRequest) -> None:
         """起動する。束を作れない（定義が無い）なら `WorkerUnavailable`、束に許可の一覧の外の
         ファイルが要るなら写さずに `BundleOutOfScope`（`SEALED_NEEDED`）、起動のコマンドが許可の
-        一覧に無ければ起動せずに `CommandNotAllowed`（`COST_RISK`）。"""
+        一覧に無ければ起動せずに `CommandNotAllowed`（`COST_RISK`）。図の書き手の束の置き場が
+        git の作業木の中なら、何も写さずに `ToolFailure`（道具の失敗。人間の決定 2026-12-14）。"""
         ...
 
     def poll(self, request: WorkerRequest) -> WorkerPoll: ...

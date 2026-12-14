@@ -3134,6 +3134,15 @@ class Runner:
         self.figures.save(record)
         try:
             self.ports.workers.launch(self._figure_request(record))
+        except ToolFailure:
+            # 道具の失敗（束の置き場が git の作業木の中にあるなど。人間の決定 2026-12-14）:
+            # 起動せず、図の作成の失敗にも数えない（記録を起動の前に戻す）。段の外の道具の失敗
+            # として実行器の出力の行に残り、次の 1 歩でやり直す。
+            if before is None:
+                self.figures.remove_status(card_id)
+            else:
+                self.figures.save(before)
+            raise
         except (BundleOutOfScope, CommandNotAllowed) as exc:
             # 束に許可の一覧の外が要る・起動のコマンドが一覧に無い: 今の作業役と同じく起動せずに
             # 全体を止める（安全の守り。図の作成の失敗には数えない。カードは添えない）。

@@ -127,6 +127,8 @@ __all__ = [
     "AVAILABLE_TOOLS",
     "CHECK_ERROR_FILE",
     "FIGURE_ALLOWED_TOOLS",
+    "FIGURE_BUNDLES",
+    "FIGURE_DISALLOWED_TOOLS",
     "FIGURE_OUTPUT",
     "FIGURE_QUESTION",
     "FIGURE_TOOLS",
@@ -141,6 +143,7 @@ __all__ = [
     "WORKER_ENV",
     "WorkerLimits",
     "ended_by_max_turns",
+    "inside_git_worktree",
     "inspect_out",
     "worker_command",
     "worker_limits",
@@ -156,6 +159,52 @@ FIGURE_TOOLS: Final = f"{AVAILABLE_TOOLS},Bash"
 #: 図の書き手に確認なしで許す規則（上の 2 つと、束の中の検査の起動口を引数なしで走らせる 1 つ。
 #: D41 §4.5.1 の 2）。
 FIGURE_ALLOWED_TOOLS: Final = (*ALLOWED_TOOLS, f"Bash(./{FIGURE_CHECK})")
+#: 図の書き手に拒む Bash の規則（人間の決定 2026-12-14「束をリポジトリの外に＋git・gh を拒む」）。
+#: 実機の確かめで、人の確認なしの動きでも読むだけの git（`git show HEAD:<パス>` など）が通り、
+#: リポジトリの追跡のファイルを読めた。束をリポジトリの外に置いた上で、git と gh を名前でも
+#: よくある絶対の場所でも拒み、ほかのプログラムを間に挟む形（`env`・`command`・`xcrun`・
+#: シェル）も拒む。拒む規則は許す規則より先に当たる。どれも `./bin/check` の頭に当たらない。
+FIGURE_DISALLOWED_TOOLS: Final = tuple(
+    f"Bash({name})"
+    for program in (
+        "git",
+        "gh",
+        "/usr/bin/git",
+        "/usr/local/bin/git",
+        "/opt/homebrew/bin/git",
+        "/usr/local/bin/gh",
+        "/opt/homebrew/bin/gh",
+        "env",
+        "command",
+        "exec",
+        "xcrun",
+        "sh",
+        "bash",
+        "zsh",
+    )
+    for name in (program, f"{program}:*")
+)
+#: 図の書き手の束の置き場の根（リポジトリの外。人間の決定 2026-12-14。実装 PR 3 の仮置き）。
+#: 研究の置き場の作業用の写し（`~/.cache/odyssey-research-store`）とは別の場所。
+FIGURE_BUNDLES: Final = Path.home() / ".cache" / "odyssey-runner-bundles"
+
+
+def inside_git_worktree(path: Path) -> Path | None:
+    """`path`（無ければ、ある所まで遡った場所）から上へ、`.git` を持つディレクトリがあればそれ。
+
+    git は作業ディレクトリから上へ `.git` を探してリポジトリを見つけるので、束がその下にあれば、
+    読むだけの git がリポジトリの追跡のファイルを読める。リンクも辿った場所で確かめる。
+    """
+    current = path.expanduser().absolute()
+    while not current.exists() and current != current.parent:
+        current = current.parent
+    current = current.resolve()
+    for place in (current, *current.parents):
+        if os.path.lexists(place / ".git"):
+            return place
+    return None
+
+
 #: 図の書き手の出力（台本・問い。D41 §4.2・§4.5）。
 FIGURE_OUTPUT: Final = "figure.yaml"
 FIGURE_QUESTION: Final = "question.md"
@@ -268,13 +317,17 @@ def worker_command(
     max_turns: int = DEFAULT_MAX_TURNS,
     tools: str = AVAILABLE_TOOLS,
     allowed: tuple[str, ...] = ALLOWED_TOOLS,
+    disallowed: tuple[str, ...] = (),
 ) -> list[str]:
     """作業役の起動のコマンド（D25 §5.1 の形。`tools/ops/claude_review.py` の前例）。
 
     `--max-turns` は公式の文書（cli-reference）の「Limit the number of agentic turns (print mode
     only)」。`claude --help` の一覧には出ないが、実行ファイルに `--max-turns <turns>` がある。
-    `tools`・`allowed` を変えるのは図の書き手だけ（`FIGURE_TOOLS`・`FIGURE_ALLOWED_TOOLS`。D41-6）。
+    `tools`・`allowed`・`disallowed` を変えるのは図の書き手だけ（`FIGURE_TOOLS`・
+    `FIGURE_ALLOWED_TOOLS`・`FIGURE_DISALLOWED_TOOLS`。D41-6、人間の決定 2026-12-14）。ほかの役の
+    コマンドは変えない（`--disallowedTools` を付けない）。
     """
+    deny = ["--disallowedTools", ",".join(disallowed)] if disallowed else []
     return [
         program,
         "-p",
@@ -295,6 +348,7 @@ def worker_command(
         tools,
         "--allowedTools",
         ",".join(allowed),
+        *deny,
         "--max-turns",
         str(int(max_turns)),
     ]
@@ -543,6 +597,12 @@ class ClaudeWorkers:
 
     束は `runs/runner/bundles/<起動の識別子>/`、包みの状態（PID・終了コード・結果の JSON）は束の
     外の `runs/runner/workers/<起動の識別子>/` に置く（作業役から見えない）。
+
+    図の書き手の束だけは、リポジトリの外の `figure_bundles/<起動の識別子>/`（既定
+    `~/.cache/odyssey-runner-bundles/`）に置く（人間の決定 2026-12-14。図の書き手は Bash を使え、
+    束がリポジトリの中にあると読むだけの git で追跡のファイルを読めるため）。起動の前に、その
+    場所が git の作業木の中でないことを確かめ、中なら起動しない（道具の失敗 `ToolFailure`）。
+    ほかの役（Bash を持たない）の束は今のまま `runs/` の下に置く（実装 PR 3 の仮置き）。
     """
 
     repo: Path
@@ -555,6 +615,8 @@ class ClaudeWorkers:
     policy_path: Callable[[RepoView], str] = field(default=lambda view: select_policy(view).path)
     #: 版のディレクトリの置き場の選び方（`None` は `repo` の手元のディレクトリだけ。D37 §5.3）。
     stores: VersionStores | None = None
+    #: 図の書き手の束の置き場の根（リポジトリの外。試験だけが変える）。
+    figure_bundles: Path = FIGURE_BUNDLES
 
     @property
     def runs(self) -> Path:
@@ -598,7 +660,16 @@ class ClaudeWorkers:
         )
 
     def bundle_dir(self, request: WorkerRequest) -> Path:
+        """束の置き場（起動・様子・境目の確かめ・受け取りのすべてがここを使う）。"""
+        if request.role == FIGURE_ROLE:
+            return self.figure_bundles / self._launch_id(request)
         return self.runs / "runner" / "bundles" / self._launch_id(request)
+
+    def _check_outside_repo(self, bundle: Path) -> None:
+        """図の書き手の束が git の作業木の外にあることを確かめる（中なら `ToolFailure`）。"""
+        found = inside_git_worktree(bundle)
+        if found is not None:
+            raise ToolFailure(f"図の書き手の束の置き場が git の作業木の中にある: {found}")
 
     def state_dir(self, request: WorkerRequest) -> Path:
         return self.runs / "runner" / "workers" / self._launch_id(request)
@@ -680,12 +751,16 @@ class ClaudeWorkers:
             max_turns=limits.max_turns,
             tools=FIGURE_TOOLS if figure else AVAILABLE_TOOLS,
             allowed=FIGURE_ALLOWED_TOOLS if figure else ALLOWED_TOOLS,
+            disallowed=FIGURE_DISALLOWED_TOOLS if figure else (),
         )
         unlisted = unlisted_command(command, self.odyssey)
         if unlisted is not None:
             raise CommandNotAllowed(unlisted)
         bundle = self.bundle_dir(request)
         state = self.state_dir(request)
+        if figure:
+            # 何も写す前に確かめる（中なら道具の失敗。カードの図の作成の失敗には数えない）。
+            self._check_outside_repo(bundle)
         try:
             write_bundle(plan, target=bundle, agent=agent, definition=definition)
             if os.path.lexists(state):
