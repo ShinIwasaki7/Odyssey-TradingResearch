@@ -50,6 +50,8 @@ Path(os.environ["FAKE_ENV_DUMP"]).write_text(json.dumps(
     {k: v for k, v in os.environ.items() if k.startswith("AWS_")}
 ))
 print("console output that must not be uploaded")
+if mode == "locked":
+    sys.exit(10)  # 元の版のロックの拒否（`odyssey-fx` の終了コード 10）。何も書かずに終わる
 run = out / "runs" / "7777777777777777777777777777777777777777777777777777777777777777"
 (run / "tables").mkdir(parents=True, exist_ok=True)
 (run / "tables" / "trades.csv").write_text("t")
@@ -71,6 +73,13 @@ if mode == "link_run":
 if mode != "incomplete":
     (run / "result.json").write_text(json.dumps({"status": "completed"}))
 (vd / "experiment_outcome.json").write_text("{}")
+if args[1] == "reproduce":
+    # 再現のコマンドは、版のディレクトリの外の `runs/reproductions/<実験>/v1/` に照合の報告を書き、
+    # 版のディレクトリには空の実行中の印を足しうる（D37 §5.3.8 (2) の 4）。
+    (vd / "execution.lock").write_text("")
+    reproduction = out / "runs" / "reproductions" / "exp_a" / "v1"
+    reproduction.mkdir(parents=True, exist_ok=True)
+    (reproduction / "reproduction.json").write_text(json.dumps({"matched": True}))
 sys.exit(3 if mode == "fail" else 0)
 """
 
@@ -400,6 +409,172 @@ def test_report_job_reflects_nothing_and_keeps_records(tmp_path: Path) -> None:
     assert s.store.keys("runs/") == [VD + "launch.json"]
     assert s.store.text(f"jobs/{JOB}/records/exit_code.txt") == "0\n"
     assert f"jobs/{JOB}/records/console.log" not in s.store.objects
+
+
+#: 実行器が正本の版のディレクトリに書く分析メモ（D37 §5.3.8。仕事の途中に足される）。
+MEMO = VD + "analysis/analysis_memo.md"
+#: 再現の仕事の前からある `done.json` の項目と並び（計算・審査・レポートの仕事は今もこのまま）。
+DONE_KEYS: tuple[str, ...] = (
+    "job_id",
+    "kind",
+    "status",
+    "failures",
+    "exit_code",
+    "timed_out",
+    "time_limit_seconds",
+    "charts_exit_code",
+    "reflected",
+    "conflicts",
+    "incomplete_runs",
+    "local_trial_ledger_changed",
+    "s3_trial_ledger",
+    "finished_at_utc",
+)
+#: 再現の仕事の `done.json` の並び（「版のディレクトリへの反映を飛ばした」印が 1 つ増える）。
+REPRODUCE_DONE_KEYS: tuple[str, ...] = (
+    *DONE_KEYS[: DONE_KEYS.index("reflected") + 1],
+    agents.VERSION_DIR_SKIPPED,
+    *DONE_KEYS[DONE_KEYS.index("reflected") + 1 :],
+)
+
+
+def test_reproduce_job_skips_version_dir_reflection_but_uploads_outputs(tmp_path: Path) -> None:
+    """再現の仕事は版のディレクトリを反映しない（控えとの比べもしない）。
+
+    仕事の途中に正本へ分析メモが足されても食い違いにならず、正本は変えない。run の詳細と再現の
+    出力（照合の報告）は今までどおり上げる（人間の決定 2026-12-14。D37 §5.3.8 の決定 1。
+    issue #386 の止まり）。
+    """
+    s = Setup(tmp_path, kind="reproduce")
+    s.put_job(s.spec())
+    s.after_command = lambda: s.store.seed(MEMO, b"memo")
+    assert s.agent().run() == agents.EXIT_DONE
+    done = s.done()
+    assert done["kind"] == "reproduce" and done["status"] == "ok"
+    assert done["conflicts"] == [] and done["failures"] == []
+    assert done["exit_code"] == 0 and done["timed_out"] is False
+    # 「版のディレクトリへの反映を飛ばした」印（人間の決定 2026-12-14。D37 §5.3.8 (8) の点 6）
+    assert tuple(done) == REPRODUCE_DONE_KEYS and done[agents.VERSION_DIR_SKIPPED] is True
+    # 正本の版のディレクトリは、取ってきた時点の物と、途中で足された分析メモだけ
+    assert s.store.keys(VD) == sorted([VD + "launch.json", MEMO])
+    assert s.store.text(MEMO) == "memo"
+    assert not any(key.startswith(VD) for key in s.store.written())
+    assert f"jobs/{JOB}/reflect_plan.json" not in s.store.objects
+    assert s.store.keys(f"jobs/{JOB}/version_dir/") == []
+    # run の詳細と再現の出力は上げる
+    assert f"runs/{RUN}/manifest.json" in s.store.objects
+    assert json.loads(s.store.text("runs/reproductions/exp_a/v1/reproduction.json")) == {
+        "matched": True
+    }
+    assert done["reflected"]["objects"] > 0
+    # 印は仕事の記録の置き場（今までどおり）
+    assert s.store.text(f"jobs/{JOB}/records/exit_code.txt") == "0\n"
+
+
+@pytest.mark.parametrize("kind", ["run", "review"])
+def test_run_and_review_jobs_still_stop_on_version_dir_change(tmp_path: Path, kind: str) -> None:
+    """計算と審査の仕事は、今までどおり版のディレクトリを反映し、正本が途中で変われば食い違う。"""
+    s = Setup(tmp_path, kind=kind)
+    s.put_job(s.spec())
+    s.after_command = lambda: s.store.seed(MEMO, b"memo")
+    assert s.agent().run() == agents.EXIT_DONE
+    done = s.done()
+    assert [c["kind"] for c in done["conflicts"]] == ["VERSION_DIR_CONFLICT"]
+    assert tuple(done) == DONE_KEYS  # 飛ばした印は無い（`done.json` の項目は今のまま）
+    assert s.store.keys(VD) == sorted([VD + "launch.json", MEMO])  # 正本は変えない
+    assert f"jobs/{JOB}/version_dir/experiment_outcome.json" in s.store.objects
+    assert f"runs/{RUN}/manifest.json" in s.store.objects
+
+
+def test_report_job_still_reflects_nothing_when_version_dir_changes(tmp_path: Path) -> None:
+    """関門のレポートの仕事は今のまま（何も反映せず、食い違いにもならない。仮置き 64）。"""
+    s = Setup(tmp_path, kind="report")
+    s.put_job(s.spec())
+    s.after_command = lambda: s.store.seed(MEMO, b"memo")
+    assert s.agent().run() == agents.EXIT_DONE
+    done = s.done()
+    assert done["conflicts"] == [] and done["status"] == "ok"
+    assert tuple(done) == DONE_KEYS  # 飛ばした印は無い（`done.json` の項目は今のまま）
+    assert done["reflected"] == {"objects": 0, "bytes": 0}
+    assert s.store.keys("runs/") == sorted([VD + "launch.json", MEMO])
+    assert not any(key.startswith("runs/") for key in s.store.written())
+
+
+@pytest.mark.parametrize(
+    ("mode", "time_limit", "exit_code", "timed_out"),
+    [
+        ("fail", 3600, 3, False),  # 再現のコマンドの失敗（不一致など）
+        ("locked", 3600, 10, False),  # 元の版のロックの拒否
+        ("sleep", 60, EXIT_TIMED_OUT, True),  # 時間の上限
+    ],
+)
+def test_reproduce_job_endings_keep_done_marks_and_never_touch_version_dir(
+    tmp_path: Path, mode: str, time_limit: int, exit_code: int, timed_out: bool
+) -> None:
+    """再現の仕事の終わり方ごとに、`done.json` の終了コード・時間切れ・結末・食い違いの出方は
+    今までどおりで、版のディレクトリには何も書かない（時間の上限でも。人間の決定 2026-12-14）。
+    """
+    s = Setup(tmp_path, kind="reproduce")
+    s.put_job(s.spec(time_limit_seconds=time_limit))
+    s.after_command = lambda: s.store.seed(MEMO, b"memo")
+    assert s.agent(mode=mode).run() == agents.EXIT_DONE
+    done = s.done()
+    assert tuple(done) == REPRODUCE_DONE_KEYS and done[agents.VERSION_DIR_SKIPPED] is True
+    assert done["exit_code"] == exit_code and done["timed_out"] is timed_out
+    assert done["status"] == "ok" and done["failures"] == [] and done["conflicts"] == []
+    assert s.store.keys(VD) == sorted([VD + "launch.json", MEMO])
+    assert not any(key.startswith(VD) for key in s.store.written())
+    assert f"jobs/{JOB}/reflect_plan.json" not in s.store.objects
+    assert s.store.keys(f"jobs/{JOB}/version_dir/") == []
+    assert s.store.text(f"jobs/{JOB}/records/exit_code.txt") == f"{exit_code}\n"
+    if timed_out:
+        # 時間の上限のときは run の詳細もほかの成果物も上げない（仮置き 47 のまま）
+        assert done["reflected"] == {"objects": 0, "bytes": 0}
+        assert not any(key.startswith("runs/") for key in s.store.written())
+    elif mode == "fail":
+        # コマンドが失敗しても、書き終わった run の詳細と再現の出力は今までどおり上げる
+        assert f"runs/{RUN}/manifest.json" in s.store.objects
+        assert "runs/reproductions/exp_a/v1/reproduction.json" in s.store.objects
+    else:
+        # ロックの拒否では何も作られないので、上げる物も無い
+        assert not any(key.startswith("runs/") for key in s.store.written())
+
+
+@pytest.mark.parametrize("kind", ["reproduce", "run"])
+def test_timed_out_job_with_changed_version_dir(tmp_path: Path, kind: str) -> None:
+    """版のディレクトリが途中で変わり、かつ時間の上限で終わったとき。
+
+    再現の仕事は食い違いの欄が空のまま時間切れとして終わる（人間の決定 2026-12-14。PR #405 の
+    仮置き 1）。計算の仕事は今までどおり版のディレクトリを反映しようとして食い違う（仮置き 47）。
+    """
+    s = Setup(tmp_path, kind=kind)
+    s.put_job(s.spec(time_limit_seconds=60))
+    s.after_command = lambda: s.store.seed(MEMO, b"memo")
+    assert s.agent(mode="sleep").run() == agents.EXIT_DONE
+    done = s.done()
+    assert done["timed_out"] is True and done["exit_code"] == EXIT_TIMED_OUT
+    assert done["status"] == "ok"
+    assert s.store.keys(VD) == sorted([VD + "launch.json", MEMO])  # どちらも正本は変えない
+    if kind == "reproduce":
+        assert done["conflicts"] == [] and done[agents.VERSION_DIR_SKIPPED] is True
+    else:
+        assert [c["kind"] for c in done["conflicts"]] == ["VERSION_DIR_CONFLICT"]
+        assert tuple(done) == DONE_KEYS
+
+
+def test_reproduce_job_does_not_report_links_in_version_dir(tmp_path: Path) -> None:
+    """再現の仕事は版のディレクトリを反映しないので、その中のリンクなどは `failures` に載らない
+    （人間の決定 2026-12-14。PR #405 の仮置き 2）。計算の仕事では失敗になる（上の試験）。
+    """
+    s = Setup(tmp_path, kind="reproduce")
+    s.put_job(s.spec())
+    assert s.agent(mode="link_vd").run() == agents.EXIT_DONE
+    done = s.done()
+    assert done["status"] == "ok" and done["failures"] == [] and done["conflicts"] == []
+    assert done[agents.VERSION_DIR_SKIPPED] is True
+    assert s.store.keys(VD) == [VD + "launch.json"]
+    assert s.store.keys(f"jobs/{JOB}/version_dir/") == []
+    assert "runs/reproductions/exp_a/v1/reproduction.json" in s.store.objects
 
 
 def test_out_prefix_job_never_touches_canonical_places(tmp_path: Path) -> None:
