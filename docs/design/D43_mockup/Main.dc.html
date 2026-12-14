@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>進行状況</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0;background:#fff;color:#14181f;font:16px/1.55 "Hiragino Sans","Hiragino Kaku Gothic ProN","Noto Sans JP",system-ui,sans-serif;font-variant-numeric:tabular-nums}
+a{color:#5c6370;text-decoration:none}a:hover{color:#14181f}
+.t{width:100%;border-collapse:separate;border-spacing:0;overflow:clip;font-size:15px}
+.t th,.t td{padding:12px 14px;text-align:left;border-bottom:1px solid #d5d9e0}
+.t tbody tr:last-child td,.t tbody tr:last-child th{border-bottom:0}
+</style>
+</helmet>
+<div style="min-height: 100vh">
+<nav aria-label="画面の行き来" style="display: flex; flex-wrap: wrap; align-items: center; gap: 4px 28px; padding: 0 32px; min-height: 56px; border-bottom: 1px solid #d5d9e0; font-size: 15px">
+<span aria-current="page" style="padding: 16px 0; font-weight: 700; color: #14181f; box-shadow: inset 0 -3px #14181f">進行状況</span>
+<a href="Results.dc.html" style="padding: 16px 0">戦略と結果</a>
+<span style="margin-left: auto; color: #5c6370; font-size: 13px">更新 20:34（5 分ごと）</span>
+</nav>
+<div style="max-width: 1240px; margin: 0 auto; padding: 0 32px 56px">
+<header style="padding: 26px 0 26px; border-bottom: 1px solid #d5d9e0">
+<h1 style="font-size: 40px; line-height: 1.1; margin: 0 0 12px; font-weight: 800">研究の実行基盤は動いています</h1>
+<div style="display: flex; flex-wrap: wrap; gap: 8px 32px; font-size: 15px">
+<div style="display: flex; gap: 8px"><span style="color: #5c6370">最後に動いた時刻</span><b>20:33</b></div>
+<div style="display: flex; gap: 8px"><span style="color: #5c6370">Mac で計算中</span><b>0 / 2</b></div>
+<div style="display: flex; gap: 8px"><span style="color: #5c6370">AWS で稼働中の計算機</span><b>1 / 3 台</b></div>
+</div>
+</header>
+
+<section>
+<h2 style="font-size: 20px; margin: 34px 0 12px; font-weight: 800">今月（12 月）の AWS の費用</h2>
+<div style="display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px">
+<div style="background: #f2f4f7; border-radius: 6px; padding: 18px 20px">
+<div style="color: #5c6370; font-size: 14px">実際の請求（12/13 まで）</div>
+<div style="font-size: 32px; font-weight: 800; line-height: 1.3">$11.82</div>
+<div style="color: #5c6370; font-size: 13px">AWS の請求データ。1 日 1 回取得</div>
+</div>
+<div style="background: #f2f4f7; border-radius: 6px; padding: 18px 20px">
+<div style="color: #5c6370; font-size: 14px">月末の請求見込み</div>
+<div style="font-size: 32px; font-weight: 800; line-height: 1.3">$19.50</div>
+<div style="color: #5c6370; font-size: 13px">AWS が出す月末の予測</div>
+</div>
+<div style="background: #f2f4f7; border-radius: 6px; padding: 18px 20px">
+<div style="color: #5c6370; font-size: 14px">実行基盤の計算（いま）</div>
+<div style="font-size: 32px; font-weight: 800; line-height: 1.3">$13.60 <span style="font-size: 15px; font-weight: 600; color: #5c6370">/ 上限 $50</span></div>
+<div style="height: 6px; background: #d5d9e0; border-radius: 3px; margin-top: 6px"><div style="width: 27%; height: 6px; background: #14181f; border-radius: 3px"></div></div>
+<div style="color: #5c6370; font-size: 13px; margin-top: 6px">稼働時間 × 単価。5 分ごとに更新</div>
+</div>
+</div>
+<p style="color: #5c6370; font-size: 13px; margin: 10px 0 0">金額はすべて見本用の架空の数字です。</p>
+</section>
+
+<section>
+<h2 style="font-size: 20px; margin: 34px 0 4px; font-weight: 800">いま動いているカード<span style="color: #5c6370; font-weight: 600; margin-left: 8px">1</span></h2>
+<article style="display: flex; flex-wrap: wrap; gap: 12px 28px; padding: 20px 0; border-bottom: 1px solid #d5d9e0; align-items: flex-start">
+<div style="flex: 1 1 300px; display: flex; flex-direction: column; gap: 6px">
+<div style="font-size: 21px; font-weight: 800; line-height: 1.2">channel_atr_trail（USDJPY）</div>
+<div style="display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; font-size: 14px; color: #5c6370">
+<span style="font-size: 13px; font-weight: 700; color: #1d1300; background: #e89a1c; padding: 2px 9px; border-radius: 3px">AWS</span>
+<span>版 1</span><span>立案者 AI</span><span>計算費用 $1.20（見込み）</span>
+</div>
+</div>
+<ol aria-label="段の進み: 実行" style="flex: 999 1 560px; list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 0">
+<li style="border-top: 5px solid #c77700; padding-top: 8px; font-size: 14px; color: #5c6370">準備</li>
+<li style="border-top: 5px solid #c77700; padding-top: 8px; font-size: 14px; font-weight: 800">実行<div style="font-weight: 400; color: #5c6370">実行中</div><div>1 時間 12 分</div></li>
+<li style="border-top: 5px solid #d5d9e0; padding-top: 8px; font-size: 14px; color: #5c6370">記録・分析</li>
+<li style="border-top: 5px solid #d5d9e0; padding-top: 8px; font-size: 14px; color: #5c6370">審査</li>
+<li style="border-top: 5px solid #d5d9e0; padding-top: 8px; font-size: 14px; color: #5c6370">終わり</li>
+</ol>
+</article>
+</section>
+
+<section>
+<h2 style="font-size: 20px; margin: 34px 0 8px; font-weight: 800">待っているカード<span style="color: #5c6370; font-weight: 600; margin-left: 8px">0</span></h2>
+<p style="color: #5c6370; margin: 0">待っているカードはありません。新しいカードは置かれしだい自動で始まります。</p>
+</section>
+
+<section>
+<h2 style="font-size: 20px; margin: 34px 0 8px; font-weight: 800">最近終わったカード</h2>
+<div style="overflow-x: auto">
+<table class="t" style="min-width: 720px">
+<thead><tr>
+<th scope="col" style="width: 40%; color: #5c6370; font-weight: 600; font-size: 13px">戦略</th>
+<th scope="col" style="width: 12%; color: #5c6370; font-weight: 600; font-size: 13px">立案者</th>
+<th scope="col" style="width: 12%; color: #5c6370; font-weight: 600; font-size: 13px">計算の場所</th>
+<th scope="col" style="width: 18%; color: #5c6370; font-weight: 600; font-size: 13px">終わった時刻</th>
+<th scope="col" style="width: 18%; color: #5c6370; font-weight: 600; font-size: 13px; text-align: right">計算費用（見込み）</th>
+</tr></thead>
+<tbody>
+<tr><th scope="row" style="font-weight: 700">downtrend_break_trail（AUDUSD）</th><td>AI</td><td>AWS</td><td>19:27</td><td style="text-align: right">$3.10</td></tr>
+<tr><th scope="row" style="font-weight: 700">h4_dow_fib_pullback_4（AUDUSD）</th><td>岩﨑</td><td>AWS</td><td>06:04</td><td style="text-align: right">$4.25</td></tr>
+<tr><th scope="row" style="font-weight: 700">uptrend_low_reclaim（EURJPY）</th><td>AI</td><td>AWS</td><td>05:29</td><td style="text-align: right">$2.80</td></tr>
+<tr><th scope="row" style="font-weight: 700">h4_dow_fib_pullback_3（GBPJPY）</th><td>岩﨑</td><td>AWS</td><td>12/12 20:11</td><td style="text-align: right">$2.25</td></tr>
+<tr><th scope="row" style="font-weight: 700">h4_dow_fib_pullback（USDJPY）</th><td>岩﨑</td><td>Mac</td><td>12/8 08:43</td><td style="text-align: right">$0（Mac）</td></tr>
+</tbody>
+</table>
+</div>
+</section>
+<p style="color: #5c6370; font-size: 13px; margin: 28px 0 0">成績と判定の値はこの画面に出ません。開いたままにすると 5 分ごとに読み直します。</p>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":1180}}'>
+class Component extends DCLogic {
+renderVals() {
+return {};
+}
+}
+</script>
+</body>
+</html>

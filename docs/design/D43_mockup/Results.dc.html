@@ -1,0 +1,166 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>戦略と結果（一覧）</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0;background:#fff;color:#14181f;font:16px/1.55 "Hiragino Sans","Hiragino Kaku Gothic ProN","Noto Sans JP",system-ui,sans-serif;font-variant-numeric:tabular-nums}
+a{color:#5c6370;text-decoration:none}a:hover{color:#14181f}
+.d{display:inline-block;width:10px;height:10px;border-radius:50%;flex:none;box-sizing:border-box}
+.t{width:100%;border-collapse:separate;border-spacing:0;overflow:clip;font-size:15px}
+.t th,.t td{padding:12px 14px;text-align:left;border-bottom:1px solid #d5d9e0}
+.t tbody tr:last-child td,.t tbody tr:last-child th{border-bottom:0}
+.t tbody tr:hover td,.t tbody tr:hover th{background:#f2f4f7}
+.t tbody th a{color:#1f5fd1;font-weight:700}
+input,select,button{font:inherit;color:inherit}
+button{cursor:pointer}button:disabled{opacity:.4;cursor:default}
+</style>
+</helmet>
+<div style="min-height: 100vh">
+<nav aria-label="画面の行き来" style="display: flex; flex-wrap: wrap; align-items: center; gap: 4px 28px; padding: 0 32px; min-height: 56px; border-bottom: 1px solid #d5d9e0; font-size: 15px">
+<a href="Main.dc.html" style="padding: 16px 0">進行状況</a>
+<span aria-current="page" style="padding: 16px 0; font-weight: 700; color: #14181f; box-shadow: inset 0 -3px #14181f">戦略と結果</span>
+<span style="margin-left: auto; color: #5c6370; font-size: 13px">作成 20:35</span>
+</nav>
+<div style="max-width: 1240px; margin: 0 auto; padding: 0 32px 56px">
+<header style="padding: 26px 0 18px">
+<h1 style="font-size: 30px; line-height: 1.2; margin: 0 0 6px; font-weight: 800">戦略と結果</h1>
+<p style="margin: 0; color: #5c6370; font-size: 14px">戦略の名前を押すと、その戦略のページ（戦略・結果・版の比較）を開きます。待ち・進行中のカードもここに並びます。</p>
+</header>
+
+<div style="display: flex; flex-wrap: wrap; gap: 12px 16px; align-items: flex-end; padding: 16px; background: #f2f4f7; border-radius: 6px">
+<label style="flex: 2 1 280px; display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: #5c6370">検索（戦略名・通貨ペア）
+<input type="search" value="{{ q }}" onChange="{{ onQ }}" placeholder="例: pullback、GBPJPY" style="min-height: 44px; padding: 0 12px; border: 1px solid #b9bfca; border-radius: 6px; background: #fff; font-size: 15px; color: #14181f">
+</label>
+<label style="flex: 1 1 140px; display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: #5c6370">通貨ペア
+<select value="{{ pair }}" onChange="{{ onPair }}" style="min-height: 44px; padding: 0 10px; border: 1px solid #b9bfca; border-radius: 6px; background: #fff; font-size: 15px; color: #14181f">
+<option value="">すべて</option><option value="AUDUSD">AUDUSD</option><option value="EURJPY">EURJPY</option><option value="EURUSD">EURUSD</option><option value="GBPJPY">GBPJPY</option><option value="USDJPY">USDJPY</option>
+</select>
+</label>
+<label style="flex: 1 1 140px; display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: #5c6370">立案者
+<select value="{{ who }}" onChange="{{ onWho }}" style="min-height: 44px; padding: 0 10px; border: 1px solid #b9bfca; border-radius: 6px; background: #fff; font-size: 15px; color: #14181f">
+<option value="">すべて</option><option value="AI">AI</option><option value="岩﨑">岩﨑</option>
+</select>
+</label>
+<label style="flex: 1 1 160px; display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: #5c6370">並び順
+<select value="{{ sort }}" onChange="{{ onSort }}" style="min-height: 44px; padding: 0 10px; border: 1px solid #b9bfca; border-radius: 6px; background: #fff; font-size: 15px; color: #14181f">
+<option value="new">終わった日が新しい順</option><option value="name">戦略名の順</option>
+</select>
+</label>
+<div style="flex: 1 1 100%; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; font-size: 13px">
+<span style="color: #5c6370">状態・判定（押して絞り込み。色の凡例を兼ねる）</span>
+<sc-for list="{{ chips }}" as="c" hint-placeholder-count="5">
+<button aria-pressed="{{ c.on }}" onClick="{{ c.toggle }}" style="display: inline-flex; gap: 6px; align-items: center; min-height: 36px; padding: 0 12px; border-radius: 999px; font-size: 13px; border: 1px solid {{c.line}}; background: {{c.bg}}; color: {{c.ink}}; font-weight: {{c.weight}}"><span class="d" style="background: {{c.fill}}; border: 2px solid {{c.ring}}"></span>{{ c.label }}</button>
+</sc-for>
+<button onClick="{{ clear }}" style="margin-left: auto; min-height: 36px; padding: 0 12px; border: 0; background: none; color: #1f5fd1; font-size: 13px; font-weight: 700">条件をクリア</button>
+</div>
+</div>
+
+<div style="display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; margin: 18px 0 6px; font-size: 14px">
+<b>{{ rangeText }}</b>
+<span style="color: #5c6370">見本は 5 件ずつ。本番は 20 件ずつ。判定・版の数・日付は見本用の架空の値</span>
+</div>
+
+<sc-if value="{{ hasRows }}" hint-placeholder-val="{{ true }}">
+<div style="overflow-x: auto">
+<table class="t" style="min-width: 860px">
+<thead><tr>
+<th scope="col" style="width: 36%; color: #5c6370; font-weight: 600; font-size: 13px">戦略</th>
+<th scope="col" style="width: 11%; color: #5c6370; font-weight: 600; font-size: 13px">通貨ペア</th>
+<th scope="col" style="width: 10%; color: #5c6370; font-weight: 600; font-size: 13px">立案者</th>
+<th scope="col" style="width: 8%; color: #5c6370; font-weight: 600; font-size: 13px">版の数</th>
+<th scope="col" style="width: 22%; color: #5c6370; font-weight: 600; font-size: 13px">状態・最新の版の判定</th>
+<th scope="col" style="width: 13%; color: #5c6370; font-weight: 600; font-size: 13px">終わった日</th>
+</tr></thead>
+<tbody>
+<sc-for list="{{ rows }}" as="r" hint-placeholder-count="5">
+<tr><th scope="row"><a href="Strategy.dc.html">{{ r.title }}</a></th><td>{{ r.pair }}</td><td>{{ r.who }}</td><td>{{ r.ver }}</td><td><span style="display: inline-flex; gap: 8px; align-items: center"><span class="d" style="background: {{r.fill}}; border: 2px solid {{r.ring}}"></span>{{ r.verdict }}</span></td><td>{{ r.day }}</td></tr>
+</sc-for>
+</tbody>
+</table>
+</div>
+</sc-if>
+<sc-if value="{{ noRows }}" hint-placeholder-val="{{ false }}">
+<p style="margin: 24px 0; padding: 28px; text-align: center; color: #5c6370; background: #f2f4f7; border-radius: 6px">条件に合う戦略がありません。「条件をクリア」で全件に戻せます。</p>
+</sc-if>
+
+<div style="display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: flex-end; margin-top: 16px; font-size: 14px">
+<button onClick="{{ prev }}" disabled="{{ noPrev }}" style="min-height: 44px; padding: 0 16px; border: 1px solid #b9bfca; border-radius: 6px; background: #fff">‹ 前へ</button>
+<span>{{ pageText }}</span>
+<button onClick="{{ next }}" disabled="{{ noNext }}" style="min-height: 44px; padding: 0 16px; border: 1px solid #b9bfca; border-radius: 6px; background: #fff">次へ ›</button>
+</div>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":1180}}'>
+class Component extends DCLogic {
+renderVals() {
+const st = this.state || {};
+const q = st.q || '', pair = st.pair || '', who = st.who || '', sort = st.sort || 'new';
+const picked = st.picked || {}, page = st.page || 0, SIZE = 5;
+const V = {
+ok: { label: '共通基準を満たす', fill: '#1f7a4d', ring: '#1f7a4d' },
+ng: { label: '共通基準を満たさない', fill: '#b42318', ring: '#b42318' },
+warn: { label: '証拠不足・判定できない', fill: '#c77700', ring: '#c77700' },
+run: { label: '進行中', fill: '#ffffff', ring: '#14181f' },
+wait: { label: '待ち', fill: '#ffffff', ring: '#8a919e' }
+};
+const all = [
+{ name: 'channel_atr_trail', pair: 'USDJPY', who: 'AI', ver: 1, v: 'run', day: '–', n: 11 },
+{ name: 'downtrend_break_trail', pair: 'AUDUSD', who: 'AI', ver: 2, v: 'ng', day: '12/14', n: 10 },
+{ name: 'h4_dow_fib_pullback_4', pair: 'AUDUSD', who: '岩﨑', ver: 2, v: 'warn', day: '12/14', n: 9 },
+{ name: 'uptrend_low_reclaim', pair: 'EURJPY', who: 'AI', ver: 2, v: 'ok', day: '12/14', n: 8 },
+{ name: 'h4_dow_fib_pullback_3', pair: 'GBPJPY', who: '岩﨑', ver: 3, v: 'ng', day: '12/12', n: 7 },
+{ name: 'channel_trail_long', pair: 'GBPJPY', who: 'AI', ver: 3, v: 'ng', day: '12/11', n: 6 },
+{ name: 'h4_dow_fib_pullback', pair: 'USDJPY', who: '岩﨑', ver: 2, v: 'warn', day: '12/8', n: 5 },
+{ name: 'daily_up_dip_turn', pair: 'USDJPY', who: '岩﨑', ver: 2, v: 'ng', day: '12/2', n: 4 },
+{ name: 'h1_dual_ema_cross', pair: 'EURUSD', who: '岩﨑', ver: 2, v: 'ok', day: '11/13', n: 3 },
+{ name: 'h1_breakout_m15_ema_confirm', pair: 'EURUSD', who: '岩﨑', ver: 2, v: 'ng', day: '11/8', n: 2 },
+{ name: 'daily_uptrend_h1_ema_cross', pair: 'USDJPY', who: '岩﨑', ver: 2, v: 'warn', day: '11/4', n: 1 }
+];
+const any = Object.keys(picked).some((k) => picked[k]);
+const needle = q.trim().toLowerCase();
+const hit = all.filter((r) => (!needle || (r.name + ' ' + r.pair).toLowerCase().includes(needle))
+&& (!pair || r.pair === pair) && (!who || r.who === who) && (!any || picked[r.v]));
+hit.sort((a, b) => sort === 'name' ? a.name.localeCompare(b.name) : b.n - a.n);
+const pages = Math.max(1, Math.ceil(hit.length / SIZE));
+const p = Math.min(page, pages - 1);
+const rows = hit.slice(p * SIZE, p * SIZE + SIZE).map((r) => ({
+title: r.name + '（' + r.pair + '）', pair: r.pair, who: r.who, ver: r.ver, day: r.day,
+verdict: V[r.v].label, fill: V[r.v].fill, ring: V[r.v].ring
+}));
+const set = (patch) => this.setState(Object.assign({ page: 0 }, patch));
+const chips = Object.keys(V).map((k) => {
+const on = !!picked[k];
+return {
+label: V[k].label, fill: V[k].fill, ring: V[k].ring, on: on,
+line: on ? '#14181f' : '#b9bfca', bg: on ? '#14181f' : '#ffffff', ink: on ? '#ffffff' : '#14181f',
+weight: on ? 700 : 400,
+toggle: () => set({ picked: Object.assign({}, picked, { [k]: !on }) })
+};
+});
+const from = hit.length ? p * SIZE + 1 : 0;
+return {
+q: q, pair: pair, who: who, sort: sort, chips: chips, rows: rows,
+hasRows: rows.length > 0, noRows: rows.length === 0,
+rangeText: hit.length ? from + '–' + (from + rows.length - 1) + ' 件 / 全 ' + hit.length + ' 件' : '0 件',
+pageText: (p + 1) + ' / ' + pages + ' ページ',
+noPrev: p === 0, noNext: p >= pages - 1,
+onQ: (e) => set({ q: e.target.value }),
+onPair: (e) => set({ pair: e.target.value }),
+onWho: (e) => set({ who: e.target.value }),
+onSort: (e) => set({ sort: e.target.value }),
+clear: () => this.setState({ q: '', pair: '', who: '', picked: {}, page: 0 }),
+prev: () => this.setState({ page: Math.max(0, p - 1) }),
+next: () => this.setState({ page: Math.min(pages - 1, p + 1) })
+};
+}
+}
+</script>
+</body>
+</html>
