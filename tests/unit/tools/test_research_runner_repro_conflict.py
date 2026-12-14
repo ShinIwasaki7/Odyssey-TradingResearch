@@ -27,13 +27,15 @@ from tests.unit.tools.test_research_runner_cloud_flow import (
     _to_c4,
 )
 from tools.ops.research_runner.cloud import JobRecord, JobStore
+from tools.ops.research_runner.ports import Comment
 from tools.ops.research_runner.reasons import (
     HELD_OUTPUT,
     REPRO_CONFLICT,
     Action,
     options_for,
 )
-from tools.ops.research_runner.state import StateStore
+from tools.ops.research_runner.runner import REPRO_SKIP_KEY, _before_repro_mark
+from tools.ops.research_runner.state import OpenReason, StateStore
 
 FIRST = f"{CARD_ID}-reproduce-v1-a1"
 SECOND = f"{CARD_ID}-reproduce-v1-a2"
@@ -693,3 +695,107 @@ def test_without_a_lock_exit_code(tmp_path: Path, exit_code: int | None, taken: 
     else:
         _assert_untouched(world)
         assert "終了の値が無い" in _runner_comments(world)[0]
+
+
+# --- PR #404 の設計との突き合わせで持ち越した試験（2026-12-14。コードは変えていない） -------------
+
+
+def test_an_old_stop_is_not_marked_while_the_comments_cannot_be_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """答え 3 の文を書き足す直前に issue の書き込みの一覧を読めなければ、その 1 歩では書き足さず、
+    印も控えも付けず、次の 1 歩でやり直す（D37 §5.3.8 (9) の仮置き 13 の実装の注記 2）。やり直した
+    1 歩で、書き足しより前の「3」は控えに入り、答えとして読まない。"""
+    from tests.fixtures.research_runner import FakeGitHub
+    from tools.ops.hypothesis_cards.repo import ToolFailure
+
+    world = _conflict_stop(tmp_path)
+    _strip_mark(world)
+    _answer(world, "3")  # 書き足しより前の「3」
+    issue = world.rig.world.issue_for("VERSION_DIR_CONFLICT")
+    early = issue.comments[-1].identifier
+    real = FakeGitHub.comments
+    refused: list[int] = []
+
+    def refuse_once(self: FakeGitHub, number: int) -> tuple[Comment, ...]:
+        # 止まりの issue の最初の読み（書き足す直前の読み）だけを断る。同じ 1 歩の答えの読みは通す。
+        if number == issue.number and not refused:
+            refused.append(number)
+            raise ToolFailure("偽物: 読めない")
+        return real(self, number)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(FakeGitHub, "comments", refuse_once)
+        notes = world.rig.step()
+    assert refused == [issue.number]
+    card = world.rig.card(CARD_ID)
+    assert card["reasons"][0]["variant"] is None  # 印を付けない
+    assert REPRO_SKIP_KEY not in card["checks"]  # 控えも取らない
+    assert _runner_comments(world) == []  # 書き足さない
+    assert any(f"止まりの issue #{issue.number} を読めない（次の 1 歩）" in n for n in notes)
+    _assert_untouched(world)
+
+    world.rig.step()  # 次の 1 歩でやり直す
+    card = world.rig.card(CARD_ID)
+    assert card["reasons"][0]["variant"] == REPRO_CONFLICT
+    assert card["checks"][REPRO_SKIP_KEY] == {"issue": issue.number, "comments": [early]}
+    assert len(_runner_comments(world)) == 1
+    _assert_untouched(world)  # 書き足しより前の「3」は当てない
+    _answer(world, "3")
+    world.rig.step()
+    assert world.rig.card(CARD_ID)["repro"] == "MATCH" and world.reasons() == []
+
+
+def test_the_skip_list_left_after_answer_two_skips_no_other_answer(tmp_path: Path) -> None:
+    """答え 2（このカードを終える）で終えると、読まない「3」の控えは消えずに残る（消すのは答え 3 を
+    当てたときだけ。仮置き 13 の実装の注記 3）。残った控えは issue の番号と書き込みの識別子つき
+    なので、その issue の書き足しより前の「3」のほかは読み飛ばさない。"""
+    world = _conflict_stop(tmp_path)
+    _strip_mark(world)
+    _answer(world, "3")  # 書き足しより前の「3」（控えに入る）
+    issue = world.rig.world.issue_for("VERSION_DIR_CONFLICT")
+    early = issue.comments[-1].identifier
+    world.rig.step()  # 印を付けて書き足す
+    _answer(world, "2")  # 控えがあっても「2」は読む
+    for _ in range(3):
+        world.rig.step()
+    assert world.job(SECOND)["state"] == "J5"
+    assert _launched_jobs(world) == [FIRST]
+    assert world.rig.card(CARD_ID)["repro"] is None
+    card = StateStore(world.rig.paths.state_dir).load_card(CARD_ID)
+    assert card.checks[REPRO_SKIP_KEY] == {"issue": issue.number, "comments": [early]}  # 残る
+
+    def skipped(number: int, comment: str, *, issue_number: int, variant: str | None) -> bool:
+        item = OpenReason("VERSION_DIR_CONFLICT", issue_number, variant=variant)
+        return _before_repro_mark(card, item, comment, number)
+
+    here = issue.number
+    assert skipped(3, early, issue_number=here, variant=REPRO_CONFLICT)  # 控えにある「3」だけ
+    assert not skipped(3, "c-later", issue_number=here, variant=REPRO_CONFLICT)  # 書き足しの後
+    assert not skipped(1, early, issue_number=here, variant=REPRO_CONFLICT)
+    assert not skipped(2, early, issue_number=here, variant=REPRO_CONFLICT)
+    assert not skipped(3, early, issue_number=here + 100, variant=REPRO_CONFLICT)  # 別の issue
+    assert not skipped(3, early, issue_number=here, variant=None)  # 印の無い止まり
+    assert not skipped(3, early, issue_number=here, variant=HELD_OUTPUT)  # 別の答えの組
+
+
+@pytest.mark.parametrize(
+    "order", [("3", "1"), ("1", "3")], ids=["three_then_one", "one_then_three"]
+)
+def test_a_three_and_a_one_both_written_before_the_mark(
+    tmp_path: Path, order: tuple[str, str]
+) -> None:
+    """書き足しより前に「3」と「1」の両方が書かれていたとき、「3」は読まず、「1」は今までどおり
+    答えとして読む（止めたまま）。書き足しの後の「3」は当たる。"""
+    world = _conflict_stop(tmp_path)
+    _strip_mark(world)
+    for body in order:
+        _answer(world, body)
+    world.rig.step()
+    reason = world.rig.card(CARD_ID)["reasons"][0]
+    assert reason["variant"] == REPRO_CONFLICT and reason["answer"] == 1
+    _assert_untouched(world)
+    assert len(_runner_comments(world)) == 1  # 書き足しだけ（当てなかった理由は書かない）
+    _answer(world, "3")
+    world.rig.step()
+    assert world.rig.card(CARD_ID)["repro"] == "MATCH" and world.reasons() == []
