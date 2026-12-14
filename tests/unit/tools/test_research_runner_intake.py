@@ -102,11 +102,11 @@ def test_a_broken_config_is_a_tool_failure_not_no_limit(text: bytes) -> None:
         mouth_limits(DictView({INTAKE_PATH: text}))
 
 
-def test_the_repository_config_has_the_values_decided_on_2026_12_13() -> None:
-    """リポジトリの設定は人間の決定（2026-12-13 の答え「b」。D37 §5.7.1 の T1 の「その後の値」）の
-    値（人間 5 枚・AI 3 枚。人間の merge で承認）で読める。"""
+def test_the_repository_config_has_the_values_decided_on_2026_12_14() -> None:
+    """リポジトリの設定は人間の決定（2026-12-14 の答え「両方とも上限なし」。D43 §8）の
+    値（人間・AI とも上限なし。人間の merge で承認）で読める。"""
     raw = (REPO_ROOT / INTAKE_PATH).read_bytes()
-    assert mouth_limits(DictView({INTAKE_PATH: raw})) == MouthLimits({"human": 5, "ai": 3})
+    assert mouth_limits(DictView({INTAKE_PATH: raw})) == MouthLimits({})
 
 
 def test_the_limits_do_not_follow_the_given_mapping() -> None:
