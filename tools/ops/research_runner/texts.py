@@ -52,6 +52,8 @@ __all__ = [
     "place_label",
     "place_notice_line",
     "repro_notice_line",
+    "repro_take_added",
+    "repro_take_refused",
     "prereg_pull",
     "question_body",
     "question_title",
@@ -321,6 +323,29 @@ def question_body(
         "止まったまま司令塔・設計役の作業になる）。"
     )
     return "\n".join(lines) + "\n"
+
+
+def repro_take_added(*, job: str, options: Sequence[Option]) -> str:
+    """再現の仕事の食い違いの止まり（印の無いまま立った止まり）に、答え 3「1 回目の再現の結果を
+    採って続ける」を足したと書く追記（D37 §5.3.8 の確認 4。1 回だけ書く）。"""
+    lines = [
+        "追記: この止まりは元の実験の再現の仕事（外の仕事 "
+        f"{job}）の版のフォルダの食い違いなので、答えを 1 つ足す（D37 §5.3.8）。"
+        "答えの番号を次のとおりに改める（1・2 は変えない）:",
+        *(f"{index}. {option.label} — {option.impact}" for index, option in enumerate(options, 1)),
+        "3 を選ぶ前に、食い違った物の名前（done.json の食い違いの欄）が分析メモだけかを確かめる"
+        "（実行器は名前を読まない）。",
+    ]
+    return "\n".join(lines)
+
+
+def repro_take_refused(*, job: str, problems: Sequence[str]) -> str:
+    """答え 3「1 回目の再現の結果を採って続ける」を当てなかった理由（D37 §5.3.8 の確認 5。答え
+    1 つにつき 1 回書く）。"""
+    return (
+        f"答え 3（1 回目の再現の結果を採って続ける）は当てなかった。止まりは残る。"
+        f"1 回目の再現の仕事 {job} の記録: {'；'.join(problems)}"
+    )
 
 
 #: 「合格なのに merge されない」の時計（D33 の仮置き 4・14）: 終わりの時計（決定 3）と待ちの時計

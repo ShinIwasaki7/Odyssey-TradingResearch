@@ -1,0 +1,375 @@
+"""再現の仕事の版のフォルダの食い違いの止まりへの答え 3「1 回目の再現の結果を採って続ける」
+（D37 §5.3.8 の決定 2・4 と確認 2〜6。issue #386 の止まり）を、偽物の AWS の口と置き場の口で試す。
+AWS を呼ばない。データは人工のものだけ。
+
+- 答え 3 は再現の仕事の食い違いにだけ出る（計算・審査の仕事の食い違いには出ない。確認 3）。
+- 印の無いまま立った止まり（#386 の形）には、1 歩目に印を付けて issue に 1 回だけ書き足す
+  （確認 4）。
+- 採る前の機械の確かめ 4 つ（確認 5）。合わなければ当てず、理由を issue に 1 回書く。
+- 結果の記録と後片づけ（確認 6）。答え 1・2 の動きは変わらない。
+"""
+
+from __future__ import annotations
+
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+
+from tests.fixtures.research_runner import CARD_ID
+from tests.unit.tools.test_research_runner_cloud_flow import (
+    AwsWorld,
+    _aws_card,
+    _aws_world,
+    _done_bytes,
+    _launched_jobs,
+    _review_world,
+    _to_c4,
+)
+from tools.ops.research_runner.cloud import JobRecord, JobStore
+from tools.ops.research_runner.reasons import (
+    HELD_OUTPUT,
+    REPRO_CONFLICT,
+    Action,
+    options_for,
+)
+from tools.ops.research_runner.state import StateStore
+
+FIRST = f"{CARD_ID}-reproduce-v1-a1"
+SECOND = f"{CARD_ID}-reproduce-v1-a2"
+#: 人間に示した答え 3 の文（D37 §5.3.8 の確認 2）。
+ANSWER_THREE = (
+    "3. 1 回目の再現の結果を採って続ける"
+    "（食い違った物の名前を確かめた後に選ぶ。計算機は起こさない）"
+)
+
+
+def _conflict_stop(tmp_path: Path, *, exit_code: int = 0) -> AwsWorld:
+    """版 1 の再現の仕事 a1 が版のフォルダの食い違いで終わって止まり、2 回目 a2 は仕事の書式
+    だけが置かれた（起こす前。J0）、という #386 の形を作る。"""
+    world = _aws_card(tmp_path, "C7", checks={"repro_wanted": True}, repro=None)
+    world.rig.step()
+    assert _launched_jobs(world) == [FIRST]
+    world.put(f"jobs/{FIRST}/started.json", b"{}")
+    world.put(
+        f"jobs/{FIRST}/done.json",
+        _done_bytes(FIRST, exit_code, False, ("VERSION_DIR_CONFLICT",)),
+    )
+    world.machines.gone(FIRST)
+    world.rig.step()
+    assert world.reasons() == ["VERSION_DIR_CONFLICT"]
+    # 2 回目の仕事の書式だけが置かれた（#386 では版 2 の計算中に置かれた。止まりのある間は
+    # 計算機を起こさない）。
+    jobs = JobStore(world.rig.paths.cloud_dir)
+    jobs.save(
+        JobRecord(
+            job_id=SECOND,
+            card_id=CARD_ID,
+            kind="reproduce",
+            version=1,
+            attempt=2,
+            state="J0",
+            created_at="2026-11-24T01:15:00Z",
+            disk_gib=34,
+            argv=["experiment", "reproduce"],
+        )
+    )
+    world.put(f"jobs/{SECOND}/job.json", b"{}")
+    store = StateStore(world.rig.paths.state_dir)
+    card = store.load_card(CARD_ID)
+    state_dir = world.rig.paths.proc_dir(CARD_ID, "reproduce", 2)
+    state_dir.mkdir(parents=True)
+    card.procs["reproduce"] = {
+        "attempt": 2,
+        "started_at": "2026-11-24T01:15:00Z",
+        "slots": 0,
+        "state_dir": str(state_dir),
+        "pid": None,
+        "job_id": SECOND,
+    }
+    card.reservations = [name for name in card.reservations if name != "reproduce"]
+    card.retries["spawn:reproduce"] = 2
+    store.save_card(card)
+    return world
+
+
+def _strip_mark(world: AwsWorld) -> None:
+    """止まりの印を消す（この直しの前に立った止まり。#386 の形）。"""
+    store = StateStore(world.rig.paths.state_dir)
+    card = store.load_card(CARD_ID)
+    for item in card.reasons:
+        item.variant = None
+    store.save_card(card)
+
+
+def _issue_comments(world: AwsWorld) -> list[str]:
+    issue = world.rig.world.issue_for("VERSION_DIR_CONFLICT")
+    return [comment.body for comment in issue.comments]
+
+
+def _runner_comments(world: AwsWorld) -> list[str]:
+    """実行器が止まりの issue に書いた文（人間の答えの番号を除く）。"""
+    return [body for body in _issue_comments(world) if not body.strip().isdigit()]
+
+
+def _answer(world: AwsWorld, body: str) -> None:
+    world.rig.world.answer(world.rig.world.issue_for("VERSION_DIR_CONFLICT").number, body)
+
+
+# --- 答え 3 を出す止まりの範囲（確認 2・3） ------------------------------------------------
+
+
+def test_answer_three_is_added_only_to_the_reproduction_variant() -> None:
+    plain = options_for("VERSION_DIR_CONFLICT")
+    marked = options_for("VERSION_DIR_CONFLICT", variant=REPRO_CONFLICT)
+    held = options_for("VERSION_DIR_CONFLICT", variant=HELD_OUTPUT)
+    assert marked[:2] == plain and len(plain) == 2  # 1・2 は変えない（推奨は 1 のまま）
+    assert marked[2].action is Action.TAKE_FIRST_REPRO
+    assert held[2].action is Action.REFLECT_HELD  # 作業役の出力を残した組とは別の組
+    assert Action.TAKE_FIRST_REPRO not in {option.action for option in held}
+    for other in ("RUN_ARTIFACT_CONFLICT", "REPRO_MISMATCH"):
+        actions = {option.action for option in options_for(other, variant=REPRO_CONFLICT)}
+        assert Action.TAKE_FIRST_REPRO not in actions
+
+
+def test_a_reproduction_conflict_asks_with_answer_three(tmp_path: Path) -> None:
+    world = _conflict_stop(tmp_path)
+    reason = world.rig.card(CARD_ID)["reasons"][0]
+    assert reason["variant"] == REPRO_CONFLICT
+    body = world.rig.world.issue_for("VERSION_DIR_CONFLICT").body
+    assert ANSWER_THREE in body
+    world.rig.step()
+    assert _runner_comments(world) == []  # 印のある止まりには書き足さない
+    assert _launched_jobs(world) == [FIRST]  # 止まりのある間は 2 回目を起こさない
+
+
+def test_a_run_conflict_does_not_get_answer_three(tmp_path: Path) -> None:
+    world = _aws_world(tmp_path)
+    _to_c4(world)
+    world.finish(conflicts=("VERSION_DIR_CONFLICT",))
+    world.rig.step()
+    assert world.reasons() == ["VERSION_DIR_CONFLICT"]
+    assert world.rig.card(CARD_ID)["reasons"][0]["variant"] is None
+    world.rig.step()
+    assert "\n3. " not in world.rig.world.issue_for("VERSION_DIR_CONFLICT").body
+    assert _runner_comments(world) == []  # 計算の仕事の止まりには書き足さない
+
+
+def test_a_review_conflict_does_not_get_answer_three(tmp_path: Path) -> None:
+    world, job = _review_world(tmp_path)
+    world.put(f"jobs/{job}/done.json", _done_bytes(job, 0, False, ("VERSION_DIR_CONFLICT",)))
+    world.machines.gone(job)
+    world.rig.step()
+    assert "VERSION_DIR_CONFLICT" in world.reasons()
+    reason = next(
+        item
+        for item in world.rig.card(CARD_ID)["reasons"]
+        if item["reason"] == "VERSION_DIR_CONFLICT"
+    )
+    assert reason["variant"] is None
+    world.rig.step()
+    assert "\n3. " not in world.rig.world.issue_for("VERSION_DIR_CONFLICT").body
+    assert _runner_comments(world) == []
+
+
+# --- 印の無いまま立った止まり（#386 の形。確認 4） -------------------------------------------
+
+
+def test_an_old_reproduction_stop_is_marked_and_told_once(tmp_path: Path) -> None:
+    world = _conflict_stop(tmp_path)
+    _strip_mark(world)
+    world.rig.step()
+    assert world.rig.card(CARD_ID)["reasons"][0]["variant"] == REPRO_CONFLICT
+    written = _runner_comments(world)
+    assert len(written) == 1
+    assert ANSWER_THREE in written[0] and FIRST in written[0]
+    assert "1. 止めたまま（推奨）" in written[0]
+    world.rig.step()
+    world.rig.step()
+    assert len(_runner_comments(world)) == 1  # 2 歩目以降に重ねて書かない
+
+
+def test_an_old_stop_is_marked_only_after_the_issue_was_written(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """issue に書けなければ印を付けず、次の 1 歩でやり直す。"""
+    from tests.fixtures.research_runner import FakeGitHub
+    from tools.ops.hypothesis_cards.repo import ToolFailure
+
+    world = _conflict_stop(tmp_path)
+    _strip_mark(world)
+
+    def refuse(self: FakeGitHub, number: int, body: str) -> None:
+        raise ToolFailure("偽物: 書けない")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(FakeGitHub, "comment", refuse)
+        world.rig.step()
+    assert world.rig.card(CARD_ID)["reasons"][0]["variant"] is None
+    world.rig.step()
+    assert world.rig.card(CARD_ID)["reasons"][0]["variant"] == REPRO_CONFLICT
+    assert len(_runner_comments(world)) == 1
+
+
+def test_an_old_stop_of_another_job_is_not_marked(tmp_path: Path) -> None:
+    world = _aws_world(tmp_path)
+    _to_c4(world)
+    world.finish(conflicts=("VERSION_DIR_CONFLICT",))
+    world.rig.step()
+    _strip_mark(world)
+    world.rig.step()
+    assert world.rig.card(CARD_ID)["reasons"][0]["variant"] is None
+    assert _runner_comments(world) == []
+
+
+def test_answer_three_written_after_the_mark_is_read(tmp_path: Path) -> None:
+    world = _conflict_stop(tmp_path)
+    _strip_mark(world)
+    world.rig.step()
+    _answer(world, "3")
+    world.rig.step()
+    assert world.rig.card(CARD_ID)["repro"] == "MATCH"
+    assert world.reasons() == []
+
+
+# --- 結果を採る（確認 6） ---------------------------------------------------------------
+
+
+def test_answer_three_takes_a_matching_first_result(tmp_path: Path) -> None:
+    world = _conflict_stop(tmp_path, exit_code=0)
+    issue = world.rig.world.issue_for("VERSION_DIR_CONFLICT")
+    _answer(world, "3")
+    world.rig.step()
+    card = world.rig.card(CARD_ID)
+    assert card["repro"] == "MATCH"
+    assert world.reasons() == [] and card["phase"] == "C7"  # 止まる前の段へ戻る
+    assert issue.closed
+    assert world.job(SECOND)["state"] == "J5"  # 2 回目は起こさずに終えた
+    assert "reproduce" not in card["procs"] and "reproduce" not in card["reservations"]
+    assert "repro_wanted" not in card["checks"]
+    assert card["retries"]["reproduce_lost"] == 1  # 数えは戻さない
+    for _ in range(3):
+        world.rig.step()
+    assert _launched_jobs(world) == [FIRST]  # 計算機は起こさない
+    assert world.rig.card(CARD_ID)["reservations"].count("reproduce") == 0
+
+
+def test_answer_three_records_a_mismatch_and_stops_as_before(tmp_path: Path) -> None:
+    world = _conflict_stop(tmp_path, exit_code=3)
+    _answer(world, "3")
+    world.rig.step()
+    card = world.rig.card(CARD_ID)
+    assert card["repro"] == "MISMATCH"
+    assert world.reasons() == ["REPRO_MISMATCH"] and card["phase"] == "C13"
+    assert card["return_phase"] == "C7"
+    assert "終了コード 3" in card["reasons"][0]["detail"]
+    assert world.job(SECOND)["state"] == "J5"
+    assert "reproduce" not in card["procs"] and "reproduce" not in card["reservations"]
+    assert card["retries"]["reproduce_lost"] == 1
+    assert _launched_jobs(world) == [FIRST]
+
+
+def test_answer_three_ends_a_second_job_that_was_not_yet_written(tmp_path: Path) -> None:
+    """2 回目の仕事の記録がまだ無く、予約だけが残る形でも、予約を消して結果を採る。"""
+    world = _aws_card(tmp_path, "C7", checks={"repro_wanted": True}, repro=None)
+    world.rig.step()
+    world.put(f"jobs/{FIRST}/started.json", b"{}")
+    world.put(f"jobs/{FIRST}/done.json", _done_bytes(FIRST, 0, False, ("VERSION_DIR_CONFLICT",)))
+    world.machines.gone(FIRST)
+    world.rig.step()
+    assert "reproduce" in world.rig.card(CARD_ID)["reservations"]
+    _answer(world, "3")
+    world.rig.step()
+    card = world.rig.card(CARD_ID)
+    assert card["repro"] == "MATCH" and world.reasons() == []
+    assert "reproduce" not in card["reservations"]
+    assert _launched_jobs(world) == [FIRST]
+
+
+# --- 採る前の機械の確かめ（確認 5） ---------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("change", "said"),
+    [
+        ({"status": "failed"}, "正常に終わっていない"),
+        ({"timed_out": True}, "時間の上限で消した"),
+        (
+            {"conflicts": ["RUN_ARTIFACT_CONFLICT", "VERSION_DIR_CONFLICT"]},
+            "食い違いの種類が版のフォルダの食い違いだけでない",
+        ),
+        ({"exit_code": 10}, "元の版のロックの拒否"),  # 偽物の包みのロックの拒否の値は 10
+    ],
+)
+def test_answer_three_is_not_applied_when_a_check_fails(
+    tmp_path: Path, change: dict[str, object], said: str
+) -> None:
+    world = _conflict_stop(tmp_path)
+    jobs = JobStore(world.rig.paths.cloud_dir)
+    record = jobs.load(FIRST)
+    assert record is not None
+    jobs.save(replace(record, **change))  # type: ignore[arg-type]
+    _answer(world, "3")
+    notes = world.rig.step()
+    card = world.rig.card(CARD_ID)
+    assert world.reasons() == ["VERSION_DIR_CONFLICT"] and card["phase"] == "C13"
+    assert card["repro"] is None
+    assert world.job(SECOND)["state"] == "J0" and card["procs"]["reproduce"]["job_id"] == SECOND
+    written = _runner_comments(world)
+    assert len(written) == 1 and said in written[0] and FIRST in written[0]
+    assert "当てなかった" in written[0]
+    assert any(said in note for note in notes)  # 実行器のログにも出す
+    for _ in range(2):
+        world.rig.step()
+    assert len(_runner_comments(world)) == 1  # 同じ答えで重ねて書かない
+    assert world.reasons() == ["VERSION_DIR_CONFLICT"]
+
+
+def test_answer_three_is_not_applied_without_the_first_jobs_record(tmp_path: Path) -> None:
+    world = _conflict_stop(tmp_path)
+    (world.rig.paths.cloud_dir / "jobs" / f"{FIRST}.json").unlink()
+    assert JobStore(world.rig.paths.cloud_dir).load(FIRST) is None
+    _answer(world, "3")
+    world.rig.step()
+    assert world.reasons() == ["VERSION_DIR_CONFLICT"]
+    written = _runner_comments(world)
+    assert len(written) == 1 and "仕事の記録が無い" in written[0]
+
+
+def test_answer_three_is_not_applied_when_the_second_job_is_running(tmp_path: Path) -> None:
+    """2 回目の仕事の計算機が起こされている（起きない見込みの組）なら、消さずに当てない。"""
+    world = _conflict_stop(tmp_path)
+    jobs = JobStore(world.rig.paths.cloud_dir)
+    record = jobs.load(SECOND)
+    assert record is not None
+    jobs.save(replace(record, state="J2", launched_at="2026-11-24T01:20:00Z"))
+    _answer(world, "3")
+    world.rig.step()
+    assert world.reasons() == ["VERSION_DIR_CONFLICT"]
+    assert world.job(SECOND)["state"] == "J2" and not world.machines.terminated
+    written = _runner_comments(world)
+    assert len(written) == 1 and "2 回目の再現の仕事の計算機が起こされている" in written[0]
+
+
+# --- 答え 1・2 は今のまま ---------------------------------------------------------------
+
+
+def test_answer_one_keeps_the_reproduction_stop(tmp_path: Path) -> None:
+    world = _conflict_stop(tmp_path)
+    _answer(world, "1")
+    for _ in range(2):
+        world.rig.step()
+    card = world.rig.card(CARD_ID)
+    assert world.reasons() == ["VERSION_DIR_CONFLICT"] and card["phase"] == "C13"
+    assert card["repro"] is None and world.job(SECOND)["state"] == "J0"
+    assert _runner_comments(world) == [] and _launched_jobs(world) == [FIRST]
+
+
+def test_answer_two_ends_the_card_without_launching_the_second_job(tmp_path: Path) -> None:
+    world = _conflict_stop(tmp_path)
+    _answer(world, "2")
+    for _ in range(3):
+        world.rig.step()
+    assert world.job(SECOND)["state"] == "J5"
+    assert _launched_jobs(world) == [FIRST]
+    assert world.rig.card(CARD_ID)["repro"] is None

@@ -54,6 +54,7 @@ from tools.ops.run_experiment import CHARTS_TIMEOUT_SECONDS
 
 __all__ = [
     "DONE_STATUS_FAILED",
+    "DONE_STATUS_OK",
     "EC2_OPERATIONS",
     "LEDGER_OPERATIONS",
     "LOST_GRACE",
@@ -117,6 +118,7 @@ _TRANSIENT_STATUS: Final = frozenset({500, 502, 503, 504})
 #: `done.json` の `status`（計算機の係の結末。D37 §5.2.1 の 16）。計算機の係（PR #324）は必ず
 #: どちらかを書く。
 DONE_STATUS_FAILED: Final = STATUS_FAILED
+DONE_STATUS_OK: Final = STATUS_OK
 _DONE_STATUSES: Final = frozenset({STATUS_OK, STATUS_FAILED})
 #: `done.json` の `failures[].kind` のうち、実行器が名前のまま問いの文に出す種類。ほかの値は
 #: `other` と書く（場所と説明は読まない。成績を含まない形に保つ）。

@@ -28,6 +28,7 @@ __all__ = [
     "HELD_OUTPUT_QUESTION",
     "Action",
     "Option",
+    "REPRO_CONFLICT",
     "Reason",
     "REASONS",
     "Recovery",
@@ -94,6 +95,7 @@ class Action(Enum):
     CLOSE_CARDS_PR = "発想役のカードの PR を閉じて手放す（失敗の数えに足さない）"
     RESUME_WAITING = "その理由を外して起動待ちに戻す（T39 → C3。D38）"
     REFLECT_HELD = "残した作業役の出力を、計画を作り直して反映し直す（作業役は起動しない）"
+    TAKE_FIRST_REPRO = "反映を断った 1 回目の再現の結果を採って続ける（計算機は起こさない）"
 
 
 @dataclass(frozen=True, slots=True)
@@ -210,6 +212,22 @@ _REFLECT_HELD: Final = Option(
     "原因を調べて正本を直した後に選ぶ。反映の計画を作り直し（いまの正本を控えにする）、残した"
     "出力を反映する（作業役は起動しない。使用量は増えない）。また食い違えば、また止まる",
     Action.REFLECT_HELD,
+)
+
+# --- 再現の仕事と分析メモの書き込みの競争（D37 §5.3.8、issue #386。人間の決定 2026-12-14）------
+#: `VERSION_DIR_CONFLICT` の答えの組の印: 元の実験の再現の仕事（AWS の外の仕事）の食い違いで
+#: 止めた（D37 §5.3.8 の確認 3。計算・審査・レポートの仕事の食い違いには付けない）。答えに
+#: 「1 回目の再現の結果を採って続ける」を 3 つ目に足す（1・2 の番号は印の無い組と同じ。
+#: 確認 2）。作業役の出力を残した組（`HELD_OUTPUT`）とは別の組。
+REPRO_CONFLICT: Final = "repro_conflict"
+_TAKE_FIRST_REPRO: Final = Option(
+    # 文は人間に示した文のまま（D37 §5.3.8 の確認 2）。
+    "1 回目の再現の結果を採って続ける（食い違った物の名前を確かめた後に選ぶ。計算機は起こさない）",
+    "1 回目の再現の仕事の記録を確かめ（正常に終わった・時間切れでない・食い違いが版の"
+    "フォルダだけ・終了の値が元の版のロックの拒否でない）、終了の値で一致・不一致を記録する"
+    "（不一致なら再現の不一致の止まりになる）。待っている 2 回目の再現は起こさずに終える。"
+    "確かめに合わなければ当てず、理由をこの issue に書く",
+    Action.TAKE_FIRST_REPRO,
 )
 
 _ROWS: Final = (
@@ -734,13 +752,16 @@ def options_for(
 
     `CONVERSION_STALE` は版 3 なら「別の変更を選ぶ」を出さない（再評価は最大 2 回。決定 103）。
     `VERSION_DIR_CONFLICT` は作業役の出力を残して止めた組（`HELD_OUTPUT`）なら 3 つ目に「残した
-    出力で反映し直す」を足す（D37 §5.3.6 の A）。
+    出力で反映し直す」を足す（D37 §5.3.6 の A）。元の実験の再現の仕事の食い違いで止めた組
+    （`REPRO_CONFLICT`）なら 3 つ目に「1 回目の再現の結果を採って続ける」を足す（D37 §5.3.8）。
     `MERGE_STALLED` は答えの組（`variant`）で 3 つ目を決める（D33 の決定 9: 最終検証の台帳・
     実行記録の PR だけなら 2 つ）。組の後ろの印（`:hand`・`:mixed`）は答え 2 の文だけを変える
     （答えの数と動きは変えない。`stall_variant`）。
     """
     if identifier == "VERSION_DIR_CONFLICT" and variant == HELD_OUTPUT:
         return (*reason(identifier).options, _REFLECT_HELD)
+    if identifier == "VERSION_DIR_CONFLICT" and variant == REPRO_CONFLICT:
+        return (*reason(identifier).options, _TAKE_FIRST_REPRO)
     if identifier == "MERGE_STALLED" and variant is not None:
         base, _, mark = variant.partition(":")
         retry = _STALL_RETRY_BY_MARK.get(mark, _STALL_RETRY)
