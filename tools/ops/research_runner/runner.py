@@ -96,6 +96,7 @@ from tools.ops.research_runner.bundle import FIGURE_ROLE
 from tools.ops.research_runner.bundle import REVIEW_LEDGER as REVIEW_LEDGER
 from tools.ops.research_runner.bundle import TRIAL_LEDGER as TRIAL_LEDGER
 from tools.ops.research_runner.cloud import (
+    DONE_STATUS_OK,
     LAUNCH_RETRY_LIMIT,
     LOST_GRACE,
     UNREACHABLE_LIMIT,
@@ -247,6 +248,7 @@ from tools.ops.research_runner.reasons import (
     BOUNDARY_QUESTION,
     HELD_OUTPUT,
     HELD_OUTPUT_QUESTION,
+    REPRO_CONFLICT,
     STALL_CLOSE_CARDS,
     STALL_END_CARD,
     STALL_REDO_DONE,
@@ -323,6 +325,8 @@ from tools.ops.research_runner.texts import (
     question_title,
     report_pull,
     repro_notice_line,
+    repro_take_added,
+    repro_take_refused,
     stall_lines,
     stall_question,
     stray_body,
@@ -611,6 +615,7 @@ class Runner:
         self._close_orphan_issues(ctx)
         self._preconditions(ctx)
         self._pause_request(ctx)
+        self._mark_repro_conflicts(ctx)
         self._answers(ctx)
         self._auto_checks(ctx)
         self._sweep_workers(ctx)
@@ -1538,7 +1543,9 @@ class Runner:
         for card in ctx.cards.values():
             for item in list(card.reasons):
                 options = options_for(item.reason, version=card.version, variant=item.variant)
-                for _, number, at in self._new_answers(ctx, item, len(options), card):
+                for comment, number, at in self._new_answers(ctx, item, len(options), card):
+                    if _before_repro_mark(card, item, comment, number):
+                        continue  # 書き足しより前の「3」は答えとして読まない（仮置き 12）
                     ctx.state.last_human_answer_at = at
                     item.answer = number
                     if self._apply_card(ctx, card, item, options[number - 1].action):
@@ -1629,6 +1636,8 @@ class Runner:
                 return False
             self._release_card(ctx, card, identifier)
             return True
+        if action is Action.TAKE_FIRST_REPRO:
+            return self._take_first_repro(ctx, card, item)
         if action is Action.REDO_STAGE:
             card.retries.pop(identifier, None)
             card.retries.pop("reproduce_lost", None)
@@ -4193,6 +4202,106 @@ class Runner:
             card.reservations.append("reproduce")
         return True
 
+    def _mark_repro_conflicts(self, ctx: _Context) -> None:
+        """印の無いまま立っている再現の仕事の食い違いの止まり（この直しの前に立った止まり。
+        issue #386 の形）に印を付け、問いの issue に答え 3 を足したと書く（D37 §5.3.8 の確認 4）。
+
+        見分けは止まりの細部の文「外の仕事 <カード>-reproduce-v1-a<n>（reproduce）」だけ。issue に
+        書けたときだけ印を付ける（書けなければ印を付けず、次の 1 歩でやり直す）。印の付いた止まりは
+        対象にならないので、2 歩目に重ねて書かない。
+
+        書き足しより前に issue にあった「3」だけの書き込みは、答えとして読まない（D37 §5.3.8 (9) の
+        仮置き 12 の人間の決定。書き足しの後の「3」は読む）。書き足す直前の書き込みの一覧から
+        「3」だけの書き込みの識別子を控え（`card.checks` の `REPRO_SKIP_KEY`）、`_answers` が読み
+        飛ばす。「1」「2」の書き込みは控えないので、今までどおり読む。一覧を読めなければ、この 1 歩
+        では書き足さない。
+        """
+        for card in ctx.cards.values():
+            for item in card.reasons:
+                if item.reason != "VERSION_DIR_CONFLICT" or item.variant is not None:
+                    continue
+                job = _repro_conflict_job(card.card_id, item.detail)
+                if job is None:
+                    continue
+                if item.issue is None:
+                    continue
+                try:
+                    listed = self.ports.github.comments(item.issue)
+                except ToolFailure as exc:
+                    ctx.notes.append(f"止まりの issue #{item.issue} を読めない（次の 1 歩）: {exc}")
+                    continue
+                threes = [
+                    comment.identifier
+                    for comment in listed
+                    if parse_answer(comment.body, choices=3) == 3
+                ]
+                options = options_for(item.reason, version=card.version, variant=REPRO_CONFLICT)
+                if self._comment_stall(ctx, item, repro_take_added(job=job, options=options)):
+                    item.variant = REPRO_CONFLICT
+                    card.checks[REPRO_SKIP_KEY] = {"issue": item.issue, "comments": threes}
+                    ctx.notes.append(
+                        f"{card.card_id}: 再現の仕事の食い違いの止まり（issue #{item.issue}）に"
+                        "答え 3「1 回目の再現の結果を採って続ける」を足した"
+                    )
+
+    def _take_first_repro(self, ctx: _Context, card: CardState, item: OpenReason) -> bool:
+        """答え 3「1 回目の再現の結果を採って続ける」（D37 §5.3.8 の決定 2・4、確認 5・6）。
+
+        止まりの細部の文の仕事の識別子で 1 回目の再現の仕事の記録を読み、確かめに合うときだけ
+        結果を採る。合わなければ当てず（止まりは残す）、理由を 1 歩の知らせと止まりの issue に書く
+        （この答え 1 つにつき 1 回）。食い違った物の名前は読まない（決定 4。人間が確かめる）。
+
+        採るとき: 止まりを外し、待っている 2 回目の再現の仕事を計算機を起こさずに終え（e10）、
+        再現の印・予約・`repro_wanted` を消す。結果は `_poll_repro` と同じ決まり（終了の値 0 は
+        一致、ほかは不一致で `REPRO_MISMATCH`）。`reproduce_lost` は戻さない。
+        """
+        job = _repro_conflict_job(card.card_id, item.detail)
+        record = self.jobs.load(job) if job is not None else None
+        problems = _first_repro_problems(
+            record, card.card_id, self.ports.wrapper.contract().locked_exit_code
+        )
+        others = [
+            other
+            for other in self.jobs.of_card(card.card_id)
+            if other.kind == "reproduce" and other.job_id != job and other.state != JobState.J5.name
+        ]
+        if any(
+            other.state in {JobState.J1.name, JobState.J2.name}
+            or (other.state == JobState.J0.name and other.note == _LAUNCHING)
+            for other in others
+        ):
+            # 止まりのある間は計算機を起こさない（`_cloud_fire`）ので起きない見込みの組。計算機を
+            # 消すことになるので当てない（D37 §5.3.8 (9) の仮置き 7 の人間の決定）。
+            problems.append("2 回目の再現の仕事の計算機が起こされている（起こさずに終えられない）")
+        if record is None or problems:
+            text = repro_take_refused(job=job or item.detail, problems=problems)
+            ctx.notes.append(f"{card.card_id}: {text}")
+            self._comment_stall(ctx, item, text)
+            return False
+        code = record.exit_code
+        if code is None:  # `_first_repro_problems` が当てない（仮置き 6 の人間の決定）
+            return False
+        # 止まりの issue を先に閉じる（閉じられなければ何も変えない。`_release_card`）。
+        self._release_card(ctx, card, item.reason)
+        for other in others:
+            other.note = "1 回目の再現の結果を採ったので起こさずに終えた"
+            self._apply_job(ctx, other, JobEvent.E10)
+        card.procs.pop("reproduce", None)
+        card.reservations[:] = [name for name in card.reservations if name != "reproduce"]
+        card.checks.pop("repro_wanted", None)
+        card.checks.pop("repro_retry_after", None)
+        card.checks.pop(REPRO_SKIP_KEY, None)
+        ctx.notes.append(
+            f"{card.card_id}: 1 回目の再現の仕事 {record.job_id} の結果を採った"
+            f"（終了コード {code}。2 回目の仕事 {len(others)} 件は起こさずに終えた）"
+        )
+        if code == 0:
+            card.repro = "MATCH"
+        else:
+            card.repro = "MISMATCH"
+            self._stop_card(ctx, card, "REPRO_MISMATCH", f"終了コード {code}")
+        return True
+
     def _poll_finished_repro(self, ctx: _Context, advanced: set[str]) -> None:
         """終わったカード（C14）の再現の終わりを拾う（D40 §8.7 の PR4-27、人間の決定 E1 a）。
 
@@ -6258,7 +6367,16 @@ class Runner:
             if record.state == JobState.J3.name:
                 conflict = _conflict_of(record)
                 if conflict is not None:
-                    self._stop_card(ctx, card, conflict, f"外の仕事 {record.job_id}（{name}）")
+                    # 再現の仕事の版のフォルダの食い違いだけに印を付け、答え 3「1 回目の再現の結果を
+                    # 採って続ける」を出す（D37 §5.3.8 の確認 3）。
+                    repro = record.kind == "reproduce" and conflict == "VERSION_DIR_CONFLICT"
+                    self._stop_card(
+                        ctx,
+                        card,
+                        conflict,
+                        f"外の仕事 {record.job_id}（{name}）",
+                        variant=REPRO_CONFLICT if repro else None,
+                    )
                     self._apply_job(ctx, record, JobEvent.E8)
                     continue
                 if record.kind == "review":
@@ -8030,6 +8148,53 @@ def _cloud_failed_text(record: JobRecord) -> str:
 def _conflict_of(record: JobRecord) -> str | None:
     """外の仕事の `done.json` の食い違いの種類（run の詳細・版のディレクトリ。D37 §5.6）。"""
     return next((kind for kind in _CONFLICT_KINDS if kind in record.conflicts), None)
+
+
+#: 印の無い止まりに答え 3 を書き足したとき、それより前に issue にあった「3」だけの書き込みの控え
+#: （`{"issue": 番号, "comments": [識別子…]}`。D37 §5.3.8 (9) の仮置き 12・13）。
+REPRO_SKIP_KEY: Final = "repro_skip_answers"
+
+
+def _before_repro_mark(card: CardState, item: OpenReason, comment: str, number: int) -> bool:
+    """答え 3 の書き足しより前に書かれた「3」か（答えとして読まない。仮置き 12）。"""
+    if number != 3 or item.variant != REPRO_CONFLICT:
+        return False
+    skip = card.checks.get(REPRO_SKIP_KEY)
+    if not isinstance(skip, dict) or skip.get("issue") != item.issue:
+        return False
+    return comment in (skip.get("comments") or [])
+
+
+def _repro_conflict_job(card_id: str, detail: str) -> str | None:
+    """再現の仕事の食い違いの止まりの細部の文「外の仕事 <カード>-reproduce-v1-a<n>（reproduce）」
+    （`_cloud_poll_procs` が書く形）から、その仕事の識別子を取る。違う形なら `None`
+    （D37 §5.3.8 の確認 4）。"""
+    found = re.fullmatch(rf"外の仕事 ({re.escape(card_id)}-reproduce-v1-a\d+)（reproduce）", detail)
+    return found.group(1) if found is not None else None
+
+
+def _first_repro_problems(record: JobRecord | None, card_id: str, locked: int | None) -> list[str]:
+    """1 回目の再現の結果を採る前の機械の確かめ（D37 §5.3.8 の確認 5）。合わない点の文の並び
+    （空なら採ってよい）。食い違った物の名前は読まない（決定 4）。"""
+    if record is None:
+        return ["仕事の記録が無い"]
+    if record.card_id != card_id or record.kind != "reproduce":
+        return ["このカードの再現の仕事の記録でない"]
+    problems: list[str] = []
+    if record.status != DONE_STATUS_OK:
+        problems.append(f"正常に終わっていない（status が {record.status or '無い'}）")
+    if record.timed_out:
+        problems.append("時間の上限で消した")
+    if set(record.conflicts) != {"VERSION_DIR_CONFLICT"}:
+        kinds = "・".join(sorted(set(record.conflicts))) or "無い"
+        problems.append(f"食い違いの種類が版のフォルダの食い違いだけでない（{kinds}）")
+    if record.exit_code is None:
+        # 値が無いのは不一致の証拠でなく「確かめられない」ので当てない（仮置き 6 の人間の決定
+        # 2026-12-14。ふつうの再現の終わりの読み方 `_cloud_poll_procs` は変えない）。
+        problems.append("終了の値が無い（一致か不一致かを確かめられない）")
+    elif locked is not None and record.exit_code == locked:
+        problems.append(f"終了の値が元の版のロックの拒否（{record.exit_code}）")
+    return problems
 
 
 #: 実験設定の中で、評価のコマンドが snapshot の識別子として開く項目（`app/config/experiment*.py`）。
