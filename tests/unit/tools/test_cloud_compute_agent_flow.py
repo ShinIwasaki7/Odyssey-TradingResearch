@@ -562,6 +562,25 @@ def test_timed_out_job_with_changed_version_dir(tmp_path: Path, kind: str) -> No
         assert tuple(done) == DONE_KEYS
 
 
+@pytest.mark.parametrize("changed", [False, True], ids=["same_version_dir", "changed_version_dir"])
+@pytest.mark.parametrize("kind", ["run", "review"])
+def test_timed_out_run_and_review_jobs_have_no_skip_mark(
+    tmp_path: Path, kind: str, changed: bool
+) -> None:
+    """時間の上限で終わった計算・審査の仕事の `done.json` に「版のディレクトリへの反映を飛ばした」
+    印は無く、項目と並びは前のまま（印を書くのは再現の仕事だけ。PR #405 の持ち越し 2）。"""
+    s = Setup(tmp_path, kind=kind)
+    s.put_job(s.spec(time_limit_seconds=60))
+    if changed:
+        s.after_command = lambda: s.store.seed(MEMO, b"memo")
+    assert s.agent(mode="sleep").run() == agents.EXIT_DONE
+    done = s.done()
+    assert done["kind"] == kind
+    assert done["timed_out"] is True and done["exit_code"] == EXIT_TIMED_OUT
+    assert agents.VERSION_DIR_SKIPPED not in done
+    assert tuple(done) == DONE_KEYS
+
+
 def test_reproduce_job_does_not_report_links_in_version_dir(tmp_path: Path) -> None:
     """再現の仕事は版のディレクトリを反映しないので、その中のリンクなどは `failures` に載らない
     （人間の決定 2026-12-14。PR #405 の仮置き 2）。計算の仕事では失敗になる（上の試験）。
