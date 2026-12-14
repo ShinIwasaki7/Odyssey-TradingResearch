@@ -43,7 +43,11 @@
   このページを `--out` で別の場所に書いたときは届かない。別窓で開いた（タブの履歴が 1 つ）ときは
   タブを閉じて元の研究の画面に戻し、閉じられないとき・同じタブ・埋め込みの中では研究の画面へ移る
   （`target="_top"`。小さなスクリプト 1 つで、外部へ通信しない）。同じカードから同じバイト列（R1）は
-  保つ。
+  保つ。作業用の写しの画面の分（`--runs-root runs/viewer_store`。D41 の仮置き 16）も同じ相対の
+  パスで、写しの画面（`runs/viewer_store/runs/viewer/index.html`）に戻る。
+- 一覧のページの行き来の行（D41 の仮置き 9・§6）: 写しの画面があるとき（と写しの画面の分の一覧）は、
+  研究の画面を手元と研究の置き場の 2 つに分け、進行状況の画面は手元の画面の隣を指す
+  （`tools.viewer.style.research_screen_links`。ページは**あるかどうかだけ**を見る）。
 - 終了コード: 0 = 作れた、1 = 説明が無い部品（カタログに無い部品を含む）がある（推測の文は
   書かない。仮置き 11）、2 = 入力の誤り（カードが無い・書式に合わない）。
 - 標準出力は置き場と件数だけ。カードと部品の説明だけを読み、成績を読まない（ADR-0041 第2項。
@@ -86,6 +90,7 @@ from tools.ops.hypothesis_cards.card import (
     strategy_values,
 )
 from tools.ops.hypothesis_cards.repo import CARD_PLACES, HYPOTHESES_DIR
+from tools.viewer import style
 from tools.viewer.style import NavLink, nav_row
 
 __all__ = [
@@ -120,8 +125,6 @@ _MOUTH_NAMES: Final[Mapping[str, str]] = {"human": "人間", "ai": "AI"}
 INDEX_FILE: Final = "index.html"
 #: 研究の画面（既定の置き場 `runs/viewer/index.html`。このページの 1 つ上のフォルダ）。仮置き 38。
 VIEWER_PAGE: Final = "../index.html"
-#: 進行状況の画面（研究の画面と同じフォルダ。`tools.viewer.progress_page` が書く。D41 の仮置き 9）。
-PROGRESS_PAGE: Final = "progress.html"
 _TO_INDEX: Final = f"<a href='{INDEX_FILE}'>← カードの一覧へ戻る</a>"
 #: 規則の模式図の台本の置き場（`<repo-root>` からの相対。実行器が置く。D41 の仮置き 10）と、
 #: 台本のファイル名の末尾（`<カード>.figure.yaml`）。
@@ -530,17 +533,23 @@ class IndexRow:
     reason: str | None = None
 
 
-def index_page(rows: Sequence[IndexRow], *, progress_href: str | None = None) -> str:
+def index_page(
+    rows: Sequence[IndexRow],
+    *,
+    progress_href: str | None = None,
+    research: Sequence[NavLink] | None = None,
+) -> str:
     """一覧のページ（置き場ごと。D30 §4.5、仮置き 9）。
 
     上に進行状況・研究の画面・カードの一覧の行き来の行を置く（D41 の仮置き 9）。`progress_href`
-    は進行状況の画面へのリンク（まだ無ければ `None`）。
+    は進行状況の画面へのリンク（まだ無ければ `None`）。`research` は研究の画面の項目（既定は
+    「研究の画面」の 1 つ。2 つの研究の画面は D41 §6）。
     """
     back = f"<nav class='back'>{_to_viewer(VIEWER_PAGE)}</nav>"
     screens = nav_row(
         [
             NavLink("進行状況", progress_href),
-            NavLink("研究の画面", VIEWER_PAGE),
+            *(research if research is not None else [NavLink("研究の画面", VIEWER_PAGE)]),
             NavLink("カードの一覧", None, current=True),
         ]
     )
@@ -706,10 +715,16 @@ def _all(args: argparse.Namespace) -> int:
                 continue
             _write(out_dir / f"{readback.card.card_id}.html", readback.html)
             rows.append(IndexRow(place, path.name, readback))
-    progress = out_dir.parent / PROGRESS_PAGE
+    viewer_dir = out_dir.parent
     _write(
         out_dir / INDEX_FILE,
-        index_page(rows, progress_href=f"../{PROGRESS_PAGE}" if progress.is_file() else None),
+        index_page(
+            rows,
+            progress_href=style.progress_href(viewer_dir, out_dir),
+            research=style.research_screen_links(
+                viewer_dir, out_dir, current=False, own_href=VIEWER_PAGE
+            ),
+        ),
     )
     written = sum(1 for row in rows if row.readback is not None)
     unreadable = sum(1 for row in rows if row.readback is None)

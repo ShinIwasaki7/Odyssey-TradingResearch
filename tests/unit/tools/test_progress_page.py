@@ -30,8 +30,10 @@ from tools.viewer.progress_data import (
     SeenBook,
     collect,
     fingerprint_local,
+    fingerprint_store,
     load_seen,
     save_seen,
+    store_root,
     update_seen,
 )
 from tools.viewer.progress_page import Git, launchd_path, plist_text, render, tick
@@ -479,3 +481,241 @@ def test_broken_compute_settings_keep_intake_caps(tmp_path: Path) -> None:
     assert [item.label for item in snapshot.runner.intake] == ["人間の口"]
     assert snapshot.runner.settings_problem is not None
     assert "計算機の設定を読めない" in snapshot.runner.settings_problem
+
+
+# --- 写しの画面（D41 §3.4・§6、仮置き 14 の (2)・16・23。実装 PR 5） --------------------------
+#
+# 作業用の写しは tmp_path の中の偽物（取ってきた時刻の控えだけ）。本物の写しは開かない（D41 §8）。
+
+FETCHED = "2026-12-14T01:00:00Z"
+
+
+def _store_settings(repo: Path, root: Path | None, *, bucket: str | None = "test-research") -> None:
+    """計算機の設定（`configs/runner/compute.yaml`）に研究の置き場と写しの根を書く（人工の値）。"""
+    configs = repo / "configs" / "runner"
+    configs.mkdir(parents=True, exist_ok=True)
+    workcopy = "null" if root is None else f'"{root}"'
+    (configs / "compute.yaml").write_text(
+        "schema_version: 1\nplace: mac\naws:\n"
+        f"  research_bucket: {bucket or 'null'}\n  profile: null\n"
+        "  launch_template: test-template\n  max_machines: 1\n  max_reviews: 1\n"
+        "  monthly_budget_usd: 1\n  prices_usd:\n    instance_hour: 0.1\n"
+        "    disk_gb_month: 0.1\n    public_ip_hour: 0.1\n    storage_month: 0\n"
+        f"  workcopy_root: {workcopy}\n",
+        encoding="utf-8",
+    )
+
+
+def _fetched(root: Path, at: str = FETCHED) -> None:
+    root.mkdir(parents=True, exist_ok=True)
+    (root / ".workcopy.json").write_text(
+        f'{{"fetched_at": "{at}", "objects": {{}}}}', encoding="utf-8"
+    )
+
+
+class _SidedRebuild:
+    """作り直しの偽物。手元の画面か写しの画面か（`--runs-root` が `runs/viewer_store` の読み戻し、
+    `--readback-root` のある研究の画面が写しの側）を見分けて、側ごとに終了コードを返す。"""
+
+    def __init__(self, local: int = 0, store: int = 0) -> None:
+        self.codes = {"local": local, "store": store}
+        self.calls: list[tuple[str, list[str]]] = []
+
+    def side(self, command: Sequence[str]) -> str:
+        runs_root = command[command.index("--runs-root") + 1]
+        store = "--readback-root" in command or runs_root.endswith("viewer_store")
+        return "store" if store else "local"
+
+    def __call__(self, command: Sequence[str], cwd: Path) -> tuple[int, str]:
+        side = self.side(command)
+        self.calls.append((side, list(command)))
+        code = self.codes[side]
+        if command[2] == "tools.viewer.research_viewer" and code == 0:
+            out = Path(command[command.index("--out") + 1])
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_text(f"new {side} page", encoding="utf-8")
+        return code, ""
+
+    def count(self, side: str) -> int:
+        return sum(1 for item, _ in self.calls if item == side)
+
+
+def test_store_root_follows_the_settings(tmp_path: Path) -> None:
+    assert store_root(tmp_path) is None  # 設定のファイルが無い（Mac だけ）
+    root = tmp_path / "copy"
+    _store_settings(tmp_path, root)
+    assert store_root(tmp_path) == root
+    _store_settings(tmp_path, None, bucket=None)
+    assert store_root(tmp_path) is None  # 研究の置き場が無い: 写しの画面は作らない
+    (tmp_path / "configs" / "runner" / "compute.yaml").write_text("schema_version: 1\n")
+    with pytest.raises(FingerprintError):
+        store_root(tmp_path)
+
+
+def test_fingerprint_store_follows_fetch_time_cards_head_and_pages(tmp_path: Path) -> None:
+    root = tmp_path / "copy"
+    with pytest.raises(FingerprintError):  # まだ取ってきていない（控えが無い）
+        fingerprint_store(tmp_path, root, _git().head)
+    _fetched(root)
+    base = fingerprint_store(tmp_path, root, _git().head)
+    assert fingerprint_store(tmp_path, root, _git().head) == base
+
+    _fetched(root, "2026-12-14T01:05:00Z")
+    after_fetch = fingerprint_store(tmp_path, root, _git().head)
+    assert after_fetch != base
+
+    card = tmp_path / "research" / "hypotheses" / "queue" / "h-20261201-aaa.yaml"
+    card.parent.mkdir(parents=True)
+    card.write_text("a")
+    after_card = fingerprint_store(tmp_path, root, _git().head)
+    assert after_card != after_fetch
+    assert fingerprint_store(tmp_path, root, _git(head="b" * 40).head) != after_card
+
+    page = Paths(tmp_path).page
+    page.parent.mkdir(parents=True)
+    page.write_text("x")
+    after_page = fingerprint_store(tmp_path, root, _git().head)
+    assert after_page != after_card
+    (page.parent / "index.html").write_text("x")
+    assert fingerprint_store(tmp_path, root, _git().head) != after_page
+
+    # 写しの中のほかのファイルは指紋に入れない（開かない）。
+    other = root / "runs" / "experiments" / "e" / "v1" / "x.json"
+    other.parent.mkdir(parents=True)
+    other.write_text("{}")
+    assert fingerprint_store(tmp_path, root, _git().head) == fingerprint_store(
+        tmp_path, root, _git().head
+    )
+
+
+def test_fingerprint_local_follows_store_screen_existence(tmp_path: Path) -> None:
+    before = fingerprint_local(tmp_path, _git().head)
+    store_page = Paths(tmp_path).store_viewer / "index.html"
+    store_page.parent.mkdir(parents=True)
+    store_page.write_text("x")
+    assert fingerprint_local(tmp_path, _git().head) != before
+
+
+def test_tick_builds_the_store_screen_with_the_store_arguments(tmp_path: Path) -> None:
+    _write_state(tmp_path, [])
+    root = tmp_path / "copy"
+    _store_settings(tmp_path, root)
+    _fetched(root)
+    rebuild = _SidedRebuild()
+    assert tick(tmp_path, now=NOW, git=_git(), rebuild=rebuild) == 0
+    paths = Paths(tmp_path)
+    store = [command for side, command in rebuild.calls if side == "store"]
+    out_root = str(tmp_path / "runs" / "viewer_store")
+    readback, viewer = store
+    assert readback[2:] == ["tools.cards.readback", "--all", "--runs-root", out_root] + [
+        "--repo-root",
+        str(tmp_path),
+    ]
+    assert viewer[2:] == [
+        "tools.viewer.research_viewer",
+        "--runs-root",
+        str(root),
+        "--readback-root",
+        out_root,
+        "--repo-root",
+        str(tmp_path),
+        "--out",
+        str(paths.store_viewer / "index.next.html"),
+    ]
+    assert (paths.store_viewer / "index.html").read_text() == "new store page"
+    assert not (paths.store_viewer / "index.next.html").exists()
+    assert paths.fingerprint_store.is_file() and paths.fingerprint_local.is_file()
+    # 写しの中には何も書かない（控えのほかに無い）。
+    assert [item.name for item in root.iterdir()] == [".workcopy.json"]
+    # 進行状況の画面の行き来の行は、研究の画面を手元と研究の置き場の 2 つに分ける（D41 §6）。
+    page = paths.page.read_text()
+    assert "<a href='index.html'>研究の画面（手元）</a>" in page
+    assert "<a href='../viewer_store/runs/viewer/index.html'>研究の画面（研究の置き場）</a>" in page
+
+
+def test_tick_judges_the_two_screens_separately(tmp_path: Path) -> None:
+    _write_state(tmp_path, [])
+    root = tmp_path / "copy"
+    _store_settings(tmp_path, root)
+    _fetched(root)
+    rebuild = _SidedRebuild()
+    tick(tmp_path, now=NOW, git=_git(), rebuild=rebuild)
+    # 次の回: 行き来の行の行き先（進行状況の画面・もう片方の画面）ができたので両方 1 回ずつ。
+    tick(tmp_path, now=NOW + timedelta(minutes=5), git=_git(), rebuild=rebuild)
+    assert (rebuild.count("local"), rebuild.count("store")) == (4, 4)
+    tick(tmp_path, now=NOW + timedelta(minutes=10), git=_git(), rebuild=rebuild)
+    assert (rebuild.count("local"), rebuild.count("store")) == (4, 4)  # どちらも同じ: 作らない
+
+    _fetched(root, "2026-12-14T01:10:00Z")  # 実行器が写しを取ってきた: 写しの画面だけ
+    tick(tmp_path, now=NOW + timedelta(minutes=15), git=_git(), rebuild=rebuild)
+    assert (rebuild.count("local"), rebuild.count("store")) == (4, 6)
+
+    record = tmp_path / "runs" / "experiments" / "e" / "v1" / "x.json"  # 手元の版: 手元の画面だけ
+    record.parent.mkdir(parents=True)
+    record.write_text("{}")
+    tick(tmp_path, now=NOW + timedelta(minutes=20), git=_git(), rebuild=rebuild)
+    assert (rebuild.count("local"), rebuild.count("store")) == (6, 6)
+
+
+def _ready(tmp_path: Path) -> Path:
+    """進行状況の画面が既にある主の作業木（行き来の行の作り直しを試験から外す）。"""
+    _write_state(tmp_path, [])
+    root = tmp_path / "copy"
+    _store_settings(tmp_path, root)
+    _fetched(root)
+    Paths(tmp_path).page.parent.mkdir(parents=True)
+    Paths(tmp_path).page.write_text("old progress", encoding="utf-8")
+    return root
+
+
+def test_store_failure_does_not_rebuild_the_local_screen(tmp_path: Path) -> None:
+    _ready(tmp_path)
+    paths = Paths(tmp_path)
+    rebuild = _SidedRebuild(store=1)
+    tick(tmp_path, now=NOW, git=_git(), rebuild=rebuild)
+    assert (rebuild.count("local"), rebuild.count("store")) == (2, 2)
+    assert paths.fingerprint_local.is_file() and not paths.fingerprint_store.exists()
+    assert "研究の画面（研究の置き場）の作り直しに失敗した" in paths.page.read_text()
+    assert "研究の画面（研究の置き場）の作り直しに失敗した" in paths.log.read_text()
+    assert not (paths.store_viewer / "index.html").exists()
+
+    tick(tmp_path, now=NOW + timedelta(minutes=5), git=_git(), rebuild=rebuild)
+    # 写しの画面だけを次の 5 分でやり直す（手元の画面は作り直さない）。
+    assert (rebuild.count("local"), rebuild.count("store")) == (2, 4)
+
+
+def test_local_failure_does_not_rebuild_the_store_screen(tmp_path: Path) -> None:
+    _ready(tmp_path)
+    paths = Paths(tmp_path)
+    rebuild = _SidedRebuild(local=1)
+    tick(tmp_path, now=NOW, git=_git(), rebuild=rebuild)
+    assert paths.fingerprint_store.is_file() and not paths.fingerprint_local.exists()
+    assert "研究の画面の作り直しに失敗した" in paths.page.read_text()
+    store_calls = rebuild.count("store")
+
+    tick(tmp_path, now=NOW + timedelta(minutes=5), git=_git(), rebuild=rebuild)
+    assert rebuild.count("store") == store_calls  # 写しの画面は同じ指紋のまま
+    assert rebuild.count("local") == 4  # 手元の画面だけをやり直す
+
+
+def test_unreadable_fetch_time_skips_only_the_store_screen(tmp_path: Path) -> None:
+    root = _ready(tmp_path)
+    (root / ".workcopy.json").unlink()
+    paths = Paths(tmp_path)
+    rebuild = _SidedRebuild()
+    tick(tmp_path, now=NOW, git=_git(), rebuild=rebuild)
+    assert (rebuild.count("local"), rebuild.count("store")) == (2, 0)
+    assert "研究の画面（研究の置き場）を作り直せない（入力を読めない）" in paths.page.read_text()
+    assert paths.fingerprint_local.is_file() and not paths.fingerprint_store.exists()
+
+
+def test_without_store_settings_nothing_of_the_store_is_touched(tmp_path: Path) -> None:
+    _write_state(tmp_path, [])
+    _store_settings(tmp_path, None, bucket=None)
+    rebuild = _SidedRebuild()
+    tick(tmp_path, now=NOW, git=_git(), rebuild=rebuild)
+    paths = Paths(tmp_path)
+    assert rebuild.count("store") == 0
+    assert not paths.fingerprint_store.exists() and not paths.store_out.exists()
+    page = paths.page.read_text()
+    assert "<a href='index.html'>研究の画面</a>" in page and "研究の置き場" not in page

@@ -12,9 +12,16 @@
 
 1. 手元の画面の入力の指紋（仮置き 14・23）を計算する。前回の記録と違えば、読み戻し
    （`tools.cards.readback --all`）→ 研究の画面（`tools.viewer.research_viewer`）の順で作り直す。
-   作り直しが全部成功したときだけ指紋を書く（表 2-3）。写しの画面は実装 PR 5 で足す。
-2. 実行器の状態を読み、段の記録（`runs/viewer/progress_seen.json`。表 2-1）を進め、進行状況の
-   画面 `runs/viewer/progress.html` を書く（仮置き 9）。
+   作り直しが全部成功したときだけ指紋を書く（表 2-3）。
+2. 写しの画面（D41 の仮置き 16・23、実装 PR 5）: 写しの根が設定に無ければ何もしない。あれば写しの
+   画面の入力の指紋（取ってきた時刻を含む）を計算し、前回の記録と違えば、読み戻し
+   （`--runs-root runs/viewer_store`）→ 研究の画面（`--runs-root <写しの根> --readback-root
+   runs/viewer_store --out runs/viewer_store/runs/viewer/index.html`）の順で作り直す。指紋の記録は
+   `runs/viewer/progress_fingerprint_store.json`。手元の画面と写しの画面は別々に判断し、片方の
+   失敗はもう片方を作り直させない。
+3. 実行器の状態を読み、段の記録（`runs/viewer/progress_seen.json`。表 2-1）を進め、進行状況の
+   画面 `runs/viewer/progress.html` を書く（仮置き 9）。写しの画面があれば、行き来の行の研究の
+   画面を手元と研究の置き場の 2 つに分ける（D41 §6。実装 PR 6 で 1 つにまとめる）。
 
 - 失敗は実行器に何も起こさない。失敗は `runs/viewer/progress.log` に残し、次の 5 分でやり直す。
   画面は書きかけの名前に書いてから置き換える（前回の画面を壊さない）。
@@ -54,12 +61,23 @@ from tools.viewer.progress_data import (
     band_of,
     collect,
     fingerprint_local,
+    fingerprint_store,
     load_fingerprint,
     load_seen,
     save_fingerprint,
     save_seen,
+    store_root,
 )
-from tools.viewer.style import BASE_CSS, NAV_CSS, TOKENS_CSS, NavLink, nav_row
+from tools.viewer.style import (
+    BASE_CSS,
+    LOCAL_SCREEN_LABEL,
+    NAV_CSS,
+    SCREEN_PAGE,
+    STORE_SCREEN_LABEL,
+    TOKENS_CSS,
+    NavLink,
+    nav_row,
+)
 
 __all__ = ["LABEL", "Git", "main", "plist_text", "render", "tick"]
 
@@ -151,28 +169,95 @@ def rebuild_commands(repo: Path, out_next: Path) -> list[list[str]]:
     ]
 
 
+def store_rebuild_commands(repo: Path, root: Path, out_next: Path) -> list[list[str]]:
+    """写しの画面の作り直しのコマンド（読み戻し → 研究の画面。D41 §3.4、仮置き 16）。
+
+    読み戻しは `runs/viewer_store` の下に書き（写しの中には書かない）、研究の画面は写しの根の
+    版のディレクトリを読み、読み戻しの有無を `runs/viewer_store` の下で見る。カードと台本は主の
+    作業木のもの（仮置き 21）。
+    """
+    out = Paths(repo).store_out
+    return [
+        [
+            sys.executable,
+            "-m",
+            "tools.cards.readback",
+            "--all",
+            "--runs-root",
+            str(out),
+            "--repo-root",
+            str(repo),
+        ],
+        [
+            sys.executable,
+            "-m",
+            "tools.viewer.research_viewer",
+            "--runs-root",
+            str(root),
+            "--readback-root",
+            str(out),
+            "--repo-root",
+            str(repo),
+            "--out",
+            str(out_next),
+        ],
+    ]
+
+
 #: 読み戻しの終了コードのうち、ページを書き終えたもの（1 = 説明が無い部品のあるカードがある、
 #: 2 = 読めないカードがある。どちらも一覧のページに理由を出して書き終える）。
 _READBACK_WROTE: Final = frozenset({0, 1, 2})
 
 
-def rebuild_local(paths: Paths, rebuild: Rebuilder, log: Callable[[str], None]) -> bool:
-    """読み戻し → 研究の画面を作り直す。全部成功したら真。研究の画面は書きかけの名前に書いてから
-    置き換える。"""
-    out = paths.viewer / "index.html"
-    out_next = paths.viewer / "index.next.html"
-    readback, viewer = rebuild_commands(paths.repo, out_next)
+def _rebuild(
+    paths: Paths,
+    directory: Path,
+    commands: Callable[[Path], list[list[str]]],
+    rebuild: Rebuilder,
+    log: Callable[[str], None],
+    name: str,
+) -> bool:
+    """読み戻し → 研究の画面（`directory/index.html`）を作り直す。全部成功したら真。研究の画面は
+    書きかけの名前に書いてから置き換える。"""
+    out = directory / SCREEN_PAGE
+    out_next = directory / "index.next.html"
+    directory.mkdir(parents=True, exist_ok=True)
+    readback, viewer = commands(out_next)
     code, output = rebuild(readback, paths.repo)
     if code not in _READBACK_WROTE:
-        log(f"読み戻しの作り直しに失敗した（終了コード {code}）: {output[-500:]}")
+        log(f"{name}の読み戻しの作り直しに失敗した（終了コード {code}）: {output[-500:]}")
         return False
     code, output = rebuild(viewer, paths.repo)
     if code != 0 or not out_next.is_file():
-        log(f"研究の画面の作り直しに失敗した（終了コード {code}）: {output[-500:]}")
+        log(f"{name}の作り直しに失敗した（終了コード {code}）: {output[-500:]}")
         out_next.unlink(missing_ok=True)
         return False
     os.replace(out_next, out)
     return True
+
+
+def rebuild_local(paths: Paths, rebuild: Rebuilder, log: Callable[[str], None]) -> bool:
+    """手元の画面の読み戻し → 研究の画面を作り直す。全部成功したら真。"""
+    return _rebuild(
+        paths,
+        paths.viewer,
+        lambda out_next: rebuild_commands(paths.repo, out_next),
+        rebuild,
+        log,
+        "研究の画面",
+    )
+
+
+def rebuild_store(paths: Paths, root: Path, rebuild: Rebuilder, log: Callable[[str], None]) -> bool:
+    """写しの画面の読み戻し → 研究の画面を作り直す（D41 の仮置き 16）。全部成功したら真。"""
+    return _rebuild(
+        paths,
+        paths.store_viewer,
+        lambda out_next: store_rebuild_commands(paths.repo, root, out_next),
+        rebuild,
+        log,
+        "研究の画面（研究の置き場）",
+    )
 
 
 # --- 画面 -----------------------------------------------------------------------
@@ -334,12 +419,24 @@ def render(
     cards_href: str | None,
     issue_base: str | None,
     notes: Sequence[str] = (),
+    store_href: str | None = None,
 ) -> str:
-    """進行状況の画面の HTML（成績・判定の値を持たない材料だけから作る）。"""
+    """進行状況の画面の HTML（成績・判定の値を持たない材料だけから作る）。
+
+    `store_href` は写しの画面へのリンク（無ければ `None`）。あれば、行き来の行の研究の画面を
+    手元と研究の置き場の 2 つに分ける（D41 §6）。
+    """
+    if store_href is None:
+        research = [NavLink("研究の画面", research_href)]
+    else:
+        research = [
+            NavLink(LOCAL_SCREEN_LABEL, research_href),
+            NavLink(STORE_SCREEN_LABEL, store_href),
+        ]
     nav = nav_row(
         [
             NavLink("進行状況", None, current=True),
-            NavLink("研究の画面", research_href),
+            *research,
             NavLink("カードの一覧", cards_href),
         ]
     )
@@ -489,7 +586,11 @@ def tick(
     git: Git,
     rebuild: Rebuilder,
 ) -> int:
-    """5 分ごとの 1 回。進行状況の画面を書けたら 0。"""
+    """5 分ごとの 1 回。進行状況の画面を書けたら 0。
+
+    手元の画面と写しの画面は、指紋の計算・作り直し・記録を別々に行う（仮置き 23）。片方が読めない・
+    失敗しても、もう片方の判断に効かない。
+    """
     paths = Paths(repo)
     log = _logger(paths, now)
     notes: list[str] = []
@@ -505,20 +606,47 @@ def tick(
                 log("研究の画面と読み戻しを作り直した")
             else:
                 notes.append("研究の画面の作り直しに失敗した（次の 5 分でやり直す）")
+    notes.extend(_tick_store(paths, now, git, rebuild, log))
     snapshot, book = collect(paths, now, load_seen(paths.seen))
     if book is not None:
         save_seen(paths.seen, book)
-    research = paths.viewer / "index.html"
+    research = paths.viewer / SCREEN_PAGE
     cards = paths.viewer / "cards" / "index.html"
+    store = paths.store_viewer / SCREEN_PAGE
     page = render(
         snapshot,
-        research_href="index.html" if research.is_file() else None,
+        research_href=SCREEN_PAGE if research.is_file() else None,
         cards_href="cards/index.html" if cards.is_file() else None,
         issue_base=git.issue_base(repo),
         notes=notes,
+        store_href=os.path.relpath(store, paths.viewer) if store.is_file() else None,
     )
     _write_page(paths.page, page)
     return 0
+
+
+def _tick_store(
+    paths: Paths, now: datetime, git: Git, rebuild: Rebuilder, log: Callable[[str], None]
+) -> list[str]:
+    """写しの画面の 1 回分（表 2-3。写しの画面の指紋）。進行状況の画面に出す注意の文を返す。
+
+    写しの根が設定に無ければ何もしない（記録にも触れない）。
+    """
+    try:
+        root = store_root(paths.repo)
+        if root is None:
+            return []
+        current = fingerprint_store(paths.repo, root, git.head)
+    except FingerprintError as exc:
+        log(f"写しの画面の入力の指紋を計算できない（作り直さない）: {exc}")
+        return ["研究の画面（研究の置き場）を作り直せない（入力を読めない）"]
+    if load_fingerprint(paths.fingerprint_store) == current:
+        return []
+    if not rebuild_store(paths, root, rebuild, log):
+        return ["研究の画面（研究の置き場）の作り直しに失敗した（次の 5 分でやり直す）"]
+    save_fingerprint(paths.fingerprint_store, current, now)
+    log("研究の画面（研究の置き場）と読み戻しを作り直した")
+    return []
 
 
 # --- launchd の定義 --------------------------------------------------------------
