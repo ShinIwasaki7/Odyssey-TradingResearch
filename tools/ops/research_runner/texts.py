@@ -341,10 +341,11 @@ def repro_take_added(*, job: str, options: Sequence[Option]) -> str:
 
 def repro_take_refused(*, job: str, problems: Sequence[str]) -> str:
     """答え 3「1 回目の再現の結果を採って続ける」を当てなかった理由（D37 §5.3.8 の確認 5。答え
-    1 つにつき 1 回書く）。"""
+    1 つにつき 1 回書く。文末の次に取れる答えは仮置き 5 の人間の決定 2026-12-14）。"""
     return (
         f"答え 3（1 回目の再現の結果を採って続ける）は当てなかった。止まりは残る。"
-        f"1 回目の再現の仕事 {job} の記録: {'；'.join(problems)}"
+        f"1 回目の再現の仕事 {job} の記録: {'；'.join(problems)}。"
+        "答え 1・2 は今のまま使える。もう一度 3 と書けば確かめ直す"
     )
 
 

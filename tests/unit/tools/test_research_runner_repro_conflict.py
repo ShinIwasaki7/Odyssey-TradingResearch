@@ -373,3 +373,247 @@ def test_answer_two_ends_the_card_without_launching_the_second_job(tmp_path: Pat
     assert world.job(SECOND)["state"] == "J5"
     assert _launched_jobs(world) == [FIRST]
     assert world.rig.card(CARD_ID)["repro"] is None
+
+
+# --- 人間の決定（2026-12-14、仮置き 1〜11）の後に足した試験 ------------------------------------
+
+#: 当てなかった理由の文の末尾（仮置き 5 の人間の決定）。
+NEXT_STEP = "答え 1・2 は今のまま使える。もう一度 3 と書けば確かめ直す"
+
+
+def _edit_first(world: AwsWorld, **change: object) -> None:
+    jobs = JobStore(world.rig.paths.cloud_dir)
+    record = jobs.load(FIRST)
+    assert record is not None
+    jobs.save(replace(record, **change))  # type: ignore[arg-type]
+
+
+def _edit_second(world: AwsWorld, **change: object) -> None:
+    jobs = JobStore(world.rig.paths.cloud_dir)
+    record = jobs.load(SECOND)
+    assert record is not None
+    jobs.save(replace(record, **change))  # type: ignore[arg-type]
+
+
+def _assert_untouched(world: AwsWorld) -> None:
+    """答え 3 を当てていない（止まり・2 回目・印はそのまま）。"""
+    card = world.rig.card(CARD_ID)
+    assert world.reasons() == ["VERSION_DIR_CONFLICT"] and card["phase"] == "C13"
+    assert card["repro"] is None and card["checks"].get("repro_wanted") is True
+    assert world.job(SECOND)["state"] == "J0" and card["procs"]["reproduce"]["job_id"] == SECOND
+
+
+def test_a_refusal_tells_the_next_answers(tmp_path: Path) -> None:
+    world = _conflict_stop(tmp_path)
+    _edit_first(world, status="failed")
+    _answer(world, "3")
+    world.rig.step()
+    written = _runner_comments(world)
+    assert len(written) == 1 and written[0].endswith(NEXT_STEP)
+
+
+def test_a_missing_exit_code_is_not_taken(tmp_path: Path) -> None:
+    """終了の値の無い記録は「確かめられない」ので当てない（仮置き 6 の人間の決定）。"""
+    world = _conflict_stop(tmp_path)
+    _edit_first(world, exit_code=None)
+    _answer(world, "3")
+    notes = world.rig.step()
+    _assert_untouched(world)
+    written = _runner_comments(world)
+    assert len(written) == 1 and "終了の値が無い" in written[0]
+    assert any("終了の値が無い" in note for note in notes)
+    assert "REPRO_MISMATCH" not in world.reasons()
+
+
+@pytest.mark.parametrize(
+    "change", [{"card_id": "another-card"}, {"kind": "review"}], ids=["other_card", "other_kind"]
+)
+def test_a_record_of_another_job_is_not_taken(tmp_path: Path, change: dict[str, object]) -> None:
+    world = _conflict_stop(tmp_path)
+    _edit_first(world, **change)
+    _answer(world, "3")
+    world.rig.step()
+    _assert_untouched(world)
+    written = _runner_comments(world)
+    assert len(written) == 1 and "このカードの再現の仕事の記録でない" in written[0]
+
+
+def test_a_record_without_conflict_kinds_is_not_taken(tmp_path: Path) -> None:
+    world = _conflict_stop(tmp_path)
+    _edit_first(world, conflicts=[])
+    _answer(world, "3")
+    world.rig.step()
+    _assert_untouched(world)
+    written = _runner_comments(world)
+    assert len(written) == 1 and "版のフォルダの食い違いだけでない（無い）" in written[0]
+
+
+def test_writing_three_again_checks_again(tmp_path: Path) -> None:
+    """答え 1 つにつき 1 回書く。もう一度 3 と書けば確かめ直し、合わなければもう 1 回書く。
+    記録が合うようになっていれば当てる。"""
+    world = _conflict_stop(tmp_path)
+    _edit_first(world, status="failed")
+    _answer(world, "3")
+    world.rig.step()
+    _answer(world, "3")
+    world.rig.step()
+    assert len(_runner_comments(world)) == 2
+    _assert_untouched(world)
+    issue = world.rig.world.issue_for("VERSION_DIR_CONFLICT")
+    _edit_first(world, status="ok")
+    _answer(world, "3")
+    world.rig.step()
+    assert sum(not item.body.strip().isdigit() for item in issue.comments) == 2
+    assert world.rig.card(CARD_ID)["repro"] == "MATCH" and world.reasons() == []
+
+
+def test_a_refusal_that_cannot_be_written_is_only_logged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tests.fixtures.research_runner import FakeGitHub
+    from tools.ops.hypothesis_cards.repo import ToolFailure
+
+    world = _conflict_stop(tmp_path)
+    _edit_first(world, timed_out=True)
+    _answer(world, "3")
+
+    def refuse(self: FakeGitHub, number: int, body: str) -> None:
+        raise ToolFailure("偽物: 書けない")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(FakeGitHub, "comment", refuse)
+        notes = world.rig.step()
+    assert any("時間の上限で消した" in note for note in notes)
+    for _ in range(2):
+        world.rig.step()
+    assert _runner_comments(world) == []  # 書き直さない
+    _assert_untouched(world)
+
+
+def test_taking_the_result_clears_the_lock_wait(tmp_path: Path) -> None:
+    world = _conflict_stop(tmp_path)
+    store = StateStore(world.rig.paths.state_dir)
+    card = store.load_card(CARD_ID)
+    card.checks["repro_retry_after"] = "2026-11-24T02:00:00Z"
+    store.save_card(card)
+    _answer(world, "3")
+    world.rig.step()
+    assert "repro_retry_after" not in world.rig.card(CARD_ID)["checks"]
+
+
+@pytest.mark.parametrize("state", ["J3", "J4"])
+def test_a_finished_second_job_is_ended_too(tmp_path: Path, state: str) -> None:
+    world = _conflict_stop(tmp_path)
+    _edit_second(world, state=state)
+    _answer(world, "3")
+    world.rig.step()
+    assert world.job(SECOND)["state"] == "J5"
+    assert world.rig.card(CARD_ID)["repro"] == "MATCH"
+    assert not world.machines.terminated and _launched_jobs(world) == [FIRST]
+
+
+def test_another_open_reason_keeps_the_card_stopped(tmp_path: Path) -> None:
+    from tools.ops.research_runner.state import OpenReason
+
+    world = _conflict_stop(tmp_path)
+    store = StateStore(world.rig.paths.state_dir)
+    card = store.load_card(CARD_ID)
+    card.reasons.append(OpenReason("TOOL_FAILURE", None, "試験", "2026-11-24T01:20:00Z"))
+    store.save_card(card)
+    _answer(world, "3")
+    world.rig.step()
+    card_json = world.rig.card(CARD_ID)
+    assert card_json["repro"] == "MATCH"
+    assert world.reasons() == ["TOOL_FAILURE"] and card_json["phase"] == "C13"
+
+
+def test_a_failed_close_changes_nothing_and_the_next_step_takes_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tests.fixtures.research_runner import FakeGitHub
+    from tools.ops.hypothesis_cards.repo import ToolFailure
+
+    world = _conflict_stop(tmp_path)
+    _answer(world, "3")
+
+    def refuse(self: FakeGitHub, number: int) -> None:
+        raise ToolFailure("偽物: 閉じられない")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(FakeGitHub, "close_issue", refuse)
+        with pytest.raises(ToolFailure):
+            world.rig.step()
+    _assert_untouched(world)
+    world.rig.step()
+    card = world.rig.card(CARD_ID)
+    assert card["repro"] == "MATCH" and world.reasons() == []
+    assert world.job(SECOND)["state"] == "J5"
+
+
+def test_a_failure_after_the_close_is_recovered_in_the_next_step(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """issue を閉じた後（不一致の問いを作る所）で 1 歩が止まっても、次の 1 歩で答えを読み直して
+    残りを進める（2 回目は終わったまま、止まりは二重にならない）。"""
+    from tests.fixtures.research_runner import FakeGitHub
+    from tools.ops.hypothesis_cards.repo import ToolFailure
+
+    world = _conflict_stop(tmp_path, exit_code=3)
+    issue = world.rig.world.issue_for("VERSION_DIR_CONFLICT")
+    _answer(world, "3")
+
+    def refuse(self: FakeGitHub, *, title: str, body: str, label: str) -> int:
+        raise ToolFailure("偽物: 作れない")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(FakeGitHub, "create_issue", refuse)
+        with pytest.raises(ToolFailure):
+            world.rig.step()
+    assert issue.closed and world.job(SECOND)["state"] == "J5"
+    assert world.reasons() == ["VERSION_DIR_CONFLICT"]  # 状態は保存されていない
+    world.rig.step()
+    card = world.rig.card(CARD_ID)
+    assert card["repro"] == "MISMATCH" and world.reasons() == ["REPRO_MISMATCH"]
+    assert "reproduce" not in card["procs"] and "reproduce" not in card["reservations"]
+
+
+def test_a_second_job_in_the_middle_of_launching_is_not_ended(tmp_path: Path) -> None:
+    """仮置き 7 の守り: 起こす呼び出しの途中の 2 回目（記録は起こす前のまま）も当てない。"""
+    from tools.ops.research_runner.runner import _LAUNCHING
+
+    world = _conflict_stop(tmp_path)
+    _edit_second(world, note=_LAUNCHING)
+    _answer(world, "3")
+    world.rig.step()
+    assert world.reasons() == ["VERSION_DIR_CONFLICT"]
+    assert world.job(SECOND)["state"] == "J0"
+    written = _runner_comments(world)
+    assert len(written) == 1 and "2 回目の再現の仕事の計算機が起こされている" in written[0]
+
+
+def test_a_three_already_read_before_the_mark_is_not_applied(tmp_path: Path) -> None:
+    """直しの前の実行器が読み過ぎた「3」（答えの数が 2 の間に書かれた）は、印を付けた後も答えと
+    して読まない。"""
+    world = _conflict_stop(tmp_path)
+    _strip_mark(world)
+    _answer(world, "3")
+    issue = world.rig.world.issue_for("VERSION_DIR_CONFLICT")
+    store = StateStore(world.rig.paths.state_dir)
+    card = store.load_card(CARD_ID)
+    card.reasons[0].seen_comment = issue.comments[-1].identifier  # 直しの前の 1 歩が読んだ
+    store.save_card(card)
+    for _ in range(2):
+        world.rig.step()
+    assert world.rig.card(CARD_ID)["reasons"][0]["variant"] == REPRO_CONFLICT
+    _assert_untouched(world)
+    assert len(_runner_comments(world)) == 1  # 書き足しだけ（当てなかった理由は無い）
+
+
+def test_an_unread_three_written_before_the_mark_is_read_with_the_mark(tmp_path: Path) -> None:
+    """まだ読まれていない「3」は、印を付けた 1 歩で答え 3 として読む（4 つの確かめは当たる。
+    新しい仮置き 12）。"""
+    world = _conflict_stop(tmp_path)
+    _strip_mark(world)
+    _answer(world, "3")
+    world.rig.step()
+    assert world.rig.card(CARD_ID)["repro"] == "MATCH" and world.reasons() == []

@@ -4250,14 +4250,16 @@ class Runner:
             for other in others
         ):
             # 止まりのある間は計算機を起こさない（`_cloud_fire`）ので起きない見込みの組。計算機を
-            # 消すことになるので当てない（仮置き）。
+            # 消すことになるので当てない（D37 §5.3.8 (9) の仮置き 7 の人間の決定）。
             problems.append("2 回目の再現の仕事の計算機が起こされている（起こさずに終えられない）")
         if record is None or problems:
             text = repro_take_refused(job=job or item.detail, problems=problems)
             ctx.notes.append(f"{card.card_id}: {text}")
             self._comment_stall(ctx, item, text)
             return False
-        code = 1 if record.exit_code is None else record.exit_code
+        code = record.exit_code
+        if code is None:  # `_first_repro_problems` が当てない（仮置き 6 の人間の決定）
+            return False
         # 止まりの issue を先に閉じる（閉じられなければ何も変えない。`_release_card`）。
         self._release_card(ctx, card, item.reason)
         for other in others:
@@ -8147,9 +8149,12 @@ def _first_repro_problems(record: JobRecord | None, card_id: str, locked: int | 
     if set(record.conflicts) != {"VERSION_DIR_CONFLICT"}:
         kinds = "・".join(sorted(set(record.conflicts))) or "無い"
         problems.append(f"食い違いの種類が版のフォルダの食い違いだけでない（{kinds}）")
-    code = 1 if record.exit_code is None else record.exit_code
-    if locked is not None and code == locked:
-        problems.append(f"終了の値が元の版のロックの拒否（{code}）")
+    if record.exit_code is None:
+        # 値が無いのは不一致の証拠でなく「確かめられない」ので当てない（仮置き 6 の人間の決定
+        # 2026-12-14。ふつうの再現の終わりの読み方 `_cloud_poll_procs` は変えない）。
+        problems.append("終了の値が無い（一致か不一致かを確かめられない）")
+    elif locked is not None and record.exit_code == locked:
+        problems.append(f"終了の値が元の版のロックの拒否（{record.exit_code}）")
     return problems
 
 
