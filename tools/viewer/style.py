@@ -11,16 +11,54 @@
 明るい画面と暗い画面の両方を持つ（`prefers-color-scheme`。`data-theme` で固定もできる）。
 研究の画面と模式図への当てはめは後の PR で行う（D41 §10.2）。本 PR は進行状況の画面と、
 3 つの画面の行き来のリンクの行（仮置き 9）で使う。
+
+**2 つの研究の画面**（D41 §6、仮置き 16。実装 PR 5）: 実装 PR 6 で 1 つにまとめるまで、研究の画面は
+手元の画面（`runs/viewer/index.html`）と、作業用の写しから作る写しの画面
+（`runs/viewer_store/runs/viewer/index.html`）の 2 つ。写しの画面があるときだけ、行き来の行の
+「研究の画面」を「研究の画面（手元）」「研究の画面（研究の置き場）」の 2 つに分ける（無ければ
+いまと同じ 1 つ）。どちらのページも**あるかどうかだけ**を見る（中身は読まない）。置き場の形は
+ページのフォルダの名前から決める（`screen_dirs`。形が違えば、いまと同じ 1 つの画面として扱う）。
 """
 
 from __future__ import annotations
 
 import html
+import os
 from collections.abc import Sequence
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Final
 
-__all__ = ["BASE_CSS", "NAV_CSS", "TOKENS_CSS", "NavLink", "nav_row"]
+__all__ = [
+    "BASE_CSS",
+    "LOCAL_SCREEN_LABEL",
+    "NAV_CSS",
+    "PROGRESS_PAGE",
+    "SCREEN_PAGE",
+    "STORE_ROOT",
+    "STORE_SCREEN_LABEL",
+    "TOKENS_CSS",
+    "VIEWER_DIR",
+    "NavLink",
+    "ScreenDirs",
+    "nav_row",
+    "progress_href",
+    "research_screen_links",
+    "screen_dirs",
+]
+
+#: 研究の画面のフォルダ（置き場の根からの相対。進行状況の画面も同じフォルダ。D41 の仮置き 9）。
+VIEWER_DIR: Final = Path("runs") / "viewer"
+#: 作業用の写しから作る画面の置き場の根（主の作業木からの相対。D41 の仮置き 16）。その下を
+#: 手元と同じ形にする（研究の画面は `runs/viewer_store/runs/viewer/index.html`）。
+STORE_ROOT: Final = Path("runs") / "viewer_store"
+#: 研究の画面のファイルの名前と、進行状況の画面のファイルの名前（研究の画面の隣）。
+SCREEN_PAGE: Final = "index.html"
+PROGRESS_PAGE: Final = "progress.html"
+#: 2 つの研究の画面の行き来の行の名前（D41 §6。実装 PR 5 の仮置き）。
+LOCAL_SCREEN_LABEL: Final = "研究の画面（手元）"
+STORE_SCREEN_LABEL: Final = "研究の画面（研究の置き場）"
+_ONE_SCREEN_LABEL: Final = "研究の画面"
 
 #: 色の決まり。`--mac`・`--aws` は場所、`--red` は異常だけに使う。
 TOKENS_CSS: Final = """
@@ -87,3 +125,73 @@ def nav_row(links: Sequence[NavLink], *, tag: str = "nav") -> str:
         else:
             parts.append(f"<a href='{html.escape(link.href, quote=True)}'>{label}</a>")
     return f"<{tag} class='screens' aria-label='画面の行き来'>{''.join(parts)}</{tag}>"
+
+
+# --- 2 つの研究の画面（D41 §6、仮置き 16。実装 PR 6 で 1 つにまとめる） ------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class ScreenDirs:
+    """手元の画面と写しの画面のフォルダ。`is_store` は与えたフォルダが写しの画面のものか。"""
+
+    local: Path
+    store: Path
+    is_store: bool
+
+
+def screen_dirs(viewer_dir: Path) -> ScreenDirs | None:
+    """研究の画面のフォルダから、2 つの研究の画面のフォルダを決める（名前の形だけで決める）。
+
+    `<根>/runs/viewer_store/runs/viewer` なら写しの画面、`<根>/runs/viewer` なら手元の画面。
+    どちらの形でもなければ `None`（いまと同じ 1 つの画面として扱う）。
+    """
+    parts = viewer_dir.parts
+    store = (*STORE_ROOT.parts, *VIEWER_DIR.parts)
+    if len(parts) >= len(store) and parts[-len(store) :] == store:
+        root = Path(*parts[: -len(store)])
+        return ScreenDirs(local=root / VIEWER_DIR, store=viewer_dir, is_store=True)
+    local = VIEWER_DIR.parts
+    if len(parts) >= len(local) and parts[-len(local) :] == local:
+        root = Path(*parts[: -len(local)])
+        return ScreenDirs(local=viewer_dir, store=root / STORE_ROOT / VIEWER_DIR, is_store=False)
+    return None
+
+
+def _href(target: Path, here: Path) -> str:
+    return Path(os.path.relpath(target, here)).as_posix()
+
+
+def progress_href(viewer_dir: Path, here: Path) -> str | None:
+    """進行状況の画面（手元の画面の隣）へのリンク。無ければ `None`。
+
+    `viewer_dir` はページの属する研究の画面のフォルダ、`here` はページを書くフォルダ。置き場の形が
+    分からなければ `viewer_dir` の隣を見る（いまと同じ）。
+    """
+    dirs = screen_dirs(viewer_dir)
+    page = (viewer_dir if dirs is None else dirs.local) / PROGRESS_PAGE
+    return _href(page, here) if page.is_file() else None
+
+
+def research_screen_links(
+    viewer_dir: Path, here: Path, *, current: bool, own_href: str | None
+) -> list[NavLink]:
+    """行き来の行の研究の画面の項目（1 つか 2 つ）。
+
+    `own_href` はページの属する研究の画面へのリンク（`current` のときは使わない）。写しの画面が
+    無く、ページも写しの側でなければ、いまと同じ「研究の画面」の 1 つ。ほかは手元・研究の置き場の
+    順の 2 つで、もう片方の画面はあるときだけリンクにする。
+    """
+    dirs = screen_dirs(viewer_dir)
+    if dirs is None or (not dirs.is_store and not (dirs.store / SCREEN_PAGE).is_file()):
+        return [NavLink(_ONE_SCREEN_LABEL, own_href, current=current)]
+    other_page = (dirs.local if dirs.is_store else dirs.store) / SCREEN_PAGE
+    other_href = _href(other_page, here) if other_page.is_file() else None
+    if dirs.is_store:
+        return [
+            NavLink(LOCAL_SCREEN_LABEL, other_href),
+            NavLink(STORE_SCREEN_LABEL, own_href, current=current),
+        ]
+    return [
+        NavLink(LOCAL_SCREEN_LABEL, own_href, current=current),
+        NavLink(STORE_SCREEN_LABEL, other_href),
+    ]

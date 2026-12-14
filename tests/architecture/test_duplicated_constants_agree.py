@@ -7,7 +7,8 @@ D35 の段階 3（定数を 1 か所に。PR 3-1）で寄せる前の守りで�
 固定する。
 
 定数の名前が同じでも値か型が違うもの（`run_experiment.EXIT_REFUSED` = 2、`cli/main.py` の
-`_EXIT_REFUSED` = 5、`tools/viewer/trade_charts.py` の `SEALED_FROM` の `datetime` 型、
+`_EXIT_REFUSED` = 5、もとの `tools/viewer/trade_charts.py` の `SEALED_FROM` の `datetime` 型
+（D41 の実装 PR 5 で道具ごと消した）、
 `app/parallel_search.py` の列挙型の `PARALLEL`・`SERIAL`）は組に入れない（D35 の仮置き 11 と
 §4.3 の表）。1 回限りの道具の定数も入れない（D35 §4.3 の PR 1-1 の「やらないこと」）。
 """

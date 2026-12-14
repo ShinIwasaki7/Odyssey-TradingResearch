@@ -12,8 +12,9 @@
    （値動き A）から受け入れ・承認した MT5 経路の snapshot に対して、書式 v2 の単一実行の実験設定で
    `odyssey-fx experiment run` に通す（設定の読込 → コンパイル → 実行 → 記録）。記録の表
    （ファイル）に、入りと、4 時間足の終値が押し安値を割った確定での手仕舞いが残る。
-3. **図と読み戻し**: 図の線の名前（D36 §4.11）と、読み戻しが同じ部品の別の出力（新しい買いを止める
-   上昇の判定と、手仕舞いに使う押し安値を割っていないか）を読み分けること。
+3. **読み戻し**: 読み戻しが同じ部品の別の出力（新しい買いを止める上昇の判定と、手仕舞いに使う
+   押し安値を割っていないか）を読み分けること。図の線の名前の確かめは、トレードの図の道具と一緒に
+   消した（D41 §5 の 4、D41-5 (a)）。
 
 生成物の探索の実験設定（研究ポリシー・格子・fold）そのものは走らせない（PR 4a の仮置き 2 と同じ）。
 値はすべて人工で、成績の値は確かめない（時刻・識別子・線の名前だけを見る）。
@@ -54,7 +55,6 @@ from tools.ops.hypothesis_cards.screening import (
     known_rule_digests,
     screen_card,
 )
-from tools.viewer import trade_charts as tc
 
 CALENDAR = market.calendar()
 STARTS = pp.hour_starts(CALENDAR)
@@ -253,38 +253,7 @@ def test_the_records_hold_the_new_parts_outputs(ran: _Ran) -> None:
         assert expected in names, expected
 
 
-# --- 3. 図と読み戻し（D36 §4.11、§6 の 8） -----------------------------------------------------
-
-
-def test_the_chart_names_the_lines_of_the_new_parts() -> None:
-    """図の線の名前（D36 §4.11 の例）。ATR バッファの線の名前は、配線（最初のストップロスか追従か）
-    から決める。図の時間足（15 分足）より長い時間足の線は段の線。
-    """
-    strategy = pp.card_data()["strategy"]
-    indicators = tc.indicator_lines(strategy, "15m", {})
-    labels = {(line.instance_id, line.output_name): line for line in indicators.lines}
-    expected = {
-        ("h4_trend", "key_level"): "守っている押し安値（4時間足）",
-        ("h1_wave", "shallow_level"): "フィボナッチ 38.2% の線（1時間足）",
-        ("h1_wave", "deep_level"): "フィボナッチ 61.8% の線（1時間足）",
-        ("h1_wave", "pullback_extreme"): "押しの最安値（1時間足）",
-        ("m15_swing", "last_high"): "直近の山（15分足・左右 2 本）",
-        ("h1_swing", "last_low"): "直近の谷（1時間足・左右 2 本）",
-        ("initial_stop_level", "level"): "最初のストップロスの水準（ATR バッファ・1時間足）",
-        ("trail_level", "level"): "引き上げる損切りの水準（ATR バッファ・1時間足）",
-    }
-    assert {key: labels[key].label for key in expected} == expected
-    assert labels[("h4_trend", "key_level")].stepped
-    assert not labels[("m15_swing", "last_high")].stepped
-    assert indicators.not_drawn == ()
-    # 格子の試行の値は名前にも出る（4 時間足の N は条件の線を作らないので名前に出ない）。
-    sweep = tc.indicator_lines(strategy, "15m", {("m15_swing", "strength"): 3})
-    (line,) = [
-        item
-        for item in sweep.lines
-        if item.instance_id == "m15_swing" and item.output_name == "last_high"
-    ]
-    assert line.label == "直近の山（15分足・左右 3 本）"
+# --- 3. 読み戻し（D36 §4.11、§6 の 8） -----------------------------------------------------
 
 
 def test_the_readback_tells_which_output_of_the_trend_each_role_reads() -> None:

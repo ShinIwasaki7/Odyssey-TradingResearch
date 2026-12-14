@@ -332,7 +332,8 @@ def test_an_aws_run_launches_one_machine_and_comes_back_through_the_ledger(
     assert spec["kind"] == "run" and spec["output_prefix"] == ""
     assert spec["argv"][:2] == ["experiment", "run"]
     assert spec["argv"][-2:] == ["--variant-mode", "parallel"]
-    assert spec["inputs"]["experiment_bindings"] is True and spec["charts"] is True
+    # 図の段は止めた（D41 §5 の 3、仮置き 20）: 項目は残し、偽だけを書く。
+    assert spec["inputs"]["experiment_bindings"] is True and spec["charts"] is False
     assert spec["time_limit_seconds"] == world.rig.card(CARD_ID)["run"]["limit_seconds"]
     launch = json.loads(world.client.objects[f"{VERSION_DIR}/launch.json"][0])
     assert launch["job_id"] == JOB

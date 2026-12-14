@@ -37,6 +37,7 @@ from typing import Any, Final, Protocol
 
 from tools.cloud.compute_agent.agent import (
     BUCKET_TAG,
+    CHARTS_WINDOW_SECONDS,
     FAILURE_INCOMPLETE_RUN,
     FAILURE_UNSUPPORTED_FILE,
     PREPARE_SECONDS,
@@ -50,7 +51,6 @@ from tools.cloud.one_job import PROJECT_TAG, ROOT_DEVICE, client_token
 from tools.ops.hypothesis_cards.repo import ToolFailure
 from tools.ops.research_runner.compute import AwsSettings, Prices
 from tools.ops.research_runner.state import format_time, parse_time, write_json
-from tools.ops.run_experiment import CHARTS_TIMEOUT_SECONDS
 
 __all__ = [
     "DONE_STATUS_FAILED",
@@ -548,11 +548,12 @@ def job_id_for(card_id: str, kind: str, version: int, attempt: int) -> str:
 
 def window_seconds(time_limit_seconds: int) -> int:
     """計算機の枠の長さ（準備 1 時間 ＋ コマンドの上限 ＋ 図の段 30 分 ＋ 上げ込み 1 時間 ＋
-    10 分。D37 の仮置き 27。電源を切る予約の最も遅い時刻までの長さ）。"""
+    10 分。D37 の仮置き 27。電源を切る予約の最も遅い時刻までの長さ）。図の段は止めたが、枠の
+    長さの 30 分は変えない（D41 の仮置き 20）。"""
     return (
         PREPARE_SECONDS
         + time_limit_seconds
-        + CHARTS_TIMEOUT_SECONDS
+        + CHARTS_WINDOW_SECONDS
         + UPLOAD_SECONDS
         + SHUTDOWN_MARGIN_SECONDS
     )
