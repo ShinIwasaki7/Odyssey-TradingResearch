@@ -145,7 +145,8 @@ class ScreenDirs:
 
 
 def screen_dirs(viewer_dir: Path) -> ScreenDirs | None:
-    """研究の画面のフォルダから、2 つの研究の画面のフォルダを決める（名前の形だけで決める）。
+    """研究の画面のフォルダから、手元と写しの 2 つの研究の画面のファイルのフォルダを決める（名前の
+    形だけで決める）。
 
     `<根>/runs/viewer_store/runs/viewer` なら写しの画面、`<根>/runs/viewer` なら手元の画面。
     どちらの形でもなければ `None`（そのページのフォルダを 1 つの研究の画面として扱う）。
