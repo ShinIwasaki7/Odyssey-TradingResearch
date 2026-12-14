@@ -38,25 +38,26 @@
 結果の欄に「保存済みの成果物だけから作った表示…」の前置きを出さない。
 
 **画面ごとの目的と粒度**（D30 §13・D30-10〜D30-14 (a)、実装 PR 8。PR #260 の作り直し）: 研究の
-画面は「満たしたか・なぜか・どんな場面か」と「何を走らせたか」に答える要約の画面で、詳細は別窓の
-ページ（読み戻し・カードの一覧・トレードの図）か、閉じた折りたたみに置く。ほかのページの中身は
-読まず、ファイルの**有無だけ**を見てリンクと画像を置く（D30 §5.6）。
+画面は「満たしたか・なぜか」と「何を走らせたか」に答える要約の画面で、詳細は別窓のページ
+（読み戻し・カードの一覧）か、閉じた折りたたみに置く。ほかのページの中身は読まず、ファイルの
+**有無だけ**を見てリンクを置く（D30 §5.6）。
 
-- **最初に開くタブ**（D30-13 (a)）: 報告か図のある版は「結果」、事前登録だけの版（と報告も図も
-  無い版）は「戦略」。URL の `#<実験>/<版>/<タブ>` でタブを指したときはそれを開く。タブの並びは
+- **最初に開くタブ**（D30-13 (a)）: 報告のある版は「結果」、事前登録だけの版（と報告の無い版）は
+  「戦略」。URL の `#<実験>/<版>/<タブ>` でタブを指したときはそれを開く。タブの並びは
   「結果」「戦略」「版の比較」。
 - **「結果」**（D30-12 (a)・D30-13 (a)）: 報告の最初の 2 節（今の報告では「1. 判定」「2. 判定の
-  理由」。見出しの字句では決めない。D30 の仮置き 44）を開き、その下に「トレードの図」、その下に
-  3 節目からを閉じた折りたたみで並べる。「すべて開く／閉じる」は残す。
-- **「トレードの図」の章**（D30-11 (a)、D30 の仮置き 41）: 版のフォルダの `charts/index.html`
-  （図示の道具 `tools.viewer.trade_charts` の出力）が**あるかどうかだけ**を見る。あれば
-  「トレードの図 ↗」（別窓）と、縮小の図 `charts/win.svg`・`charts/loss.svg` のうちある方を画像で
-  載せ（2 枚を横に並べる）、押すと図のページのその場面（`#win`・`#loss`）を別窓で開く。縮小の図の
-  ファイルが無い（それを書く図の道具の変更より前に作った図）ときは別窓のリンクだけ。図のページが
-  無ければ「図はまだ無い」と、閉じた「作り方」にコマンド。図のページ・縮小の図の中身は読まず、
-  Parquet・run のフォルダ・足も開かない。図があれば報告（`report.md`）が無い版でも「結果」を
-  開ける。事前登録だけの版には章を出さない。図のページの上と下には、研究の画面のその版の「結果」へ
-  戻るリンクがある（図示の道具が書く）。
+  理由」。見出しの字句では決めない。D30 の仮置き 44）を開き、その下に 3 節目からを閉じた
+  折りたたみで並べる。「すべて開く／閉じる」は残す。図は出さない（D41 §4.6）。
+- **トレードの図はやめた**（D41 §5 の 1、D41 の仮置き 2。人間の指示 2026-12-13）: 「結果」の
+  「トレードの図」の章（縮小の図・別窓のリンク・作り方）を消した。版のフォルダに既にある
+  `charts/` は消さず、画面から外すだけ（研究の画面は見ない）。
+- **「規則の図 ↗」**（D41-3 (b)・D41-4 (a)、D41 の仮置き 24）: 規則の模式図（市場の状態・入る
+  合図・出口）は読み戻しのページの最初の章の前（`#figures`）にだけ出し、研究の画面には載せない。
+  「戦略」のリンク行に「規則の図 ↗」（読み戻しのページの `#figures` を別窓で開く）を足す。
+  読み戻しのファイルの**有無だけ**を見る今の仕組みのまま（D30-10 (a)・D30 §13.2 の 5）で、
+  図があるか・描けたかは見ない（描けないときの理由は読み戻しのページが出す）。読み戻しが
+  無ければ灰色の「規則の図（まだ無い）」。版 2 以降には「版 1 のカードの図。この版の変更は
+  『前の版からの変更の要点』を見る」と添える（図はカード（版 1 の戦略）に 1 つ）。
 - **「戦略」**（D30-10 (a)・D30-12 (a)）: 上から リンク行 → 仮説 → （版 2 以降）前の版からの変更の
   要点（種類・変更元・理由・軸の表。戦略宣言の差分と実験設定の差分は閉じる）→ 探索する軸
   （前の版が無い版だけ。ある版は変更の要点の軸の表が兼ねる）→ 閉じた「詳しい中身」（戦略の
@@ -65,9 +66,9 @@
   通貨から実験の名前を作る `experiment_id_of` の逆。作り直して名前が一致するときだけ）、
   `runs/viewer/cards/<カード>.html`（読み戻しの道具 `tools.cards.readback` の出力）と一覧の
   ページ `runs/viewer/cards/index.html` が**あるかどうかだけ**を見る。あれば「読み戻し ↗」
-  「カードの一覧 ↗」（別窓）、無ければ灰色の「読み戻し（まだ無い）」などと、閉じた「作り方」に
-  コマンド。埋め込みはしない。改善の版（版 2 以降）には「版 1 のカードの説明」と添える。カードから
-  作った名前でない実験にはリンク行を出さない。
+  「規則の図 ↗」「カードの一覧 ↗」（別窓）、無ければ灰色の「読み戻し（まだ無い）」などと、閉じた
+  「作り方」にコマンド。埋め込みはしない。改善の版（版 2 以降）には「版 1 のカードの説明」と
+  添える。カードから作った名前でない実験にはリンク行を出さない。
 - **「版の比較」**は変えない（D30 の仮置き 42）。前の版からの変更の要点は「戦略」と同じ HTML を
   使い、このタブでは戦略宣言の差分を開いて出す。
 - **判定の節で出さない注記**（D30-15、D30 §13.3。2026-12-02 夜の人間の指示）: 報告の最初の節
@@ -166,10 +167,9 @@ READBACK_INDEX = "index.html"
 #: `tools.viewer.progress_page` が同じフォルダに書く。
 PROGRESS_PAGE = "progress.html"
 CARDS_INDEX = "cards/index.html"
-#: トレードの図のページ（版のフォルダからの相対。`tools.viewer.trade_charts` の既定の出力）。
-CHARTS_FILE = Path("charts") / "index.html"
-#: 縮小の図（版のフォルダからの相対。図のページの場面の id と同じ名前。D30 の仮置き 41）と見出し。
-CHART_SCENES: tuple[tuple[str, str], ...] = (("win", "勝ちの場面"), ("loss", "負けの場面"))
+#: 読み戻しのページの中の規則の模式図の場所（`tools.cards.readback` の `#figures`。D41 の
+#: 仮置き 24）。
+READBACK_FIGURES_ANCHOR = "figures"
 #: 「結果」で開いて出す報告の節の数（報告の最初の 2 節。D30 の仮置き 44）。
 OPEN_REPORT_SECTIONS = 2
 #: カードから作った実験の名前（`experiment_id_of` の形）。
@@ -215,11 +215,8 @@ class VersionView:
     readback_file: Path | None = None
     #: 読み戻しの一覧のページ（`cards/index.html`。あるときだけ。中身は読まない）。
     readback_index: Path | None = None
-    #: 版のフォルダ（走らせた版だけ）と、トレードの図のページ（あるときだけ。中身は読まない）。
+    #: 版のフォルダ（走らせた版だけ）。
     directory: Path | None = None
-    charts_file: Path | None = None
-    #: 縮小の図（場面の種類, ファイル）。図のページがあり、ファイルがある場面だけ。中身は読まない。
-    chart_thumbs: tuple[tuple[str, Path], ...] = ()
 
 
 @dataclass(slots=True)
@@ -358,12 +355,6 @@ def _run_version(directory: Path) -> VersionView:
         exit_code=exit_code,
         max_memory_bytes=_max_memory(_read_text(directory / "time.log")),
     )
-    # 図のページと縮小の図は**あるかどうかだけ**を見る（中身は読まない。D30 §5.6・仮置き 41）。
-    charts = directory / CHARTS_FILE
-    thumbs: tuple[tuple[str, Path], ...] = ()
-    if charts.is_file():
-        candidates = ((kind, charts.parent / f"{kind}.svg") for kind, _ in CHART_SCENES)
-        thumbs = tuple((kind, path) for kind, path in candidates if path.is_file())
     return VersionView(
         name=str(manifest.get("experiment_name") or experiment.get("id")),
         version=int(manifest.get("experiment_version") or experiment.get("version") or 0),
@@ -379,8 +370,6 @@ def _run_version(directory: Path) -> VersionView:
         verdict_split=combined.get("split"),
         report=_report(report_text) if report_text else None,
         directory=directory,
-        charts_file=charts if charts.is_file() else None,
-        chart_thumbs=thumbs,
     )
 
 
@@ -977,66 +966,36 @@ def readback_html(view: VersionView, out_dir: Path | None = None) -> str:
     links: list[str] = []
     if view.readback_file is None:
         links.append("<span class='btn off'>読み戻し（まだ無い）</span>")
+        links.append("<span class='btn off'>規則の図（まだ無い）</span>")
     else:
         href = _relative_href(view.readback_file, out_dir, Path("cards") / f"{card}.html")
         links.append(_open_link(href, "読み戻し ↗", f"カード {card} の読み戻しを別窓で開く"))
+        links.append(
+            _open_link(
+                f"{href}#{READBACK_FIGURES_ANCHOR}",
+                "規則の図 ↗",
+                f"カード {card} の規則の図（読み戻しのページ）を別窓で開く",
+            )
+        )
     if view.readback_index is None:
         links.append("<span class='btn off'>カードの一覧（まだ無い）</span>")
     else:
         href = _relative_href(view.readback_index, out_dir, Path("cards") / READBACK_INDEX)
         links.append(_open_link(href, "カードの一覧 ↗", "カードの読み戻しの一覧を別窓で開く"))
     if view.version > 1:
-        # 読み戻しはカード（版 1 の戦略）から作り、改善の変更を反映していない。
+        # 読み戻しと規則の図はカード（版 1 の戦略）から作り、改善の変更を反映していない
+        # （D41-4 (a)）。
         links.append("<span class='muted'>版 1 のカードの説明</span>")
+        links.append(
+            "<span class='muted'>版 1 のカードの図。"
+            "この版の変更は「前の版からの変更の要点」を見る</span>"
+        )
     missing = view.readback_file is None or view.readback_index is None
     return (
         f"<section class='card links' data-card='{_esc(card)}'><div class='linkrow'>"
         + "".join(links)
         + "</div>"
         + (_how_to(READBACK_COMMAND) if missing else "")
-        + "</section>"
-    )
-
-
-CHARTS_COMMAND = (
-    "uv run python -m tools.viewer.trade_charts --runs-root <置き場>"
-    " --experiment {name} --version {version}"
-)
-
-
-def charts_html(view: VersionView, out_dir: Path | None = None) -> str:
-    """「トレードの図」の章（D30-11 (a)、仮置き 41）。図のページと縮小の図の有無だけで決める。
-
-    事前登録だけの版（版のフォルダが無い）は空。`out_dir` は研究の画面の HTML を書くフォルダ
-    （リンクと画像の相対パスの起点。既定は `runs/viewer/` に書いたときの
-    `../experiments/<実験>/v<版>/charts/...`）。
-    """
-    if view.directory is None:
-        return ""
-    if view.charts_file is None:
-        command = CHARTS_COMMAND.format(name=view.name, version=view.version)
-        return (
-            "<section class='card charts'><h3>トレードの図</h3>"
-            f"<p class='muted'>図はまだ無い。</p>{_how_to(command)}</section>"
-        )
-    directory = view.directory
-    default = Path("..", "experiments", directory.parent.name, directory.name)
-    href = _relative_href(view.charts_file, out_dir, default / CHARTS_FILE)
-    titles = dict(CHART_SCENES)
-    pictures = (
-        (kind, _relative_href(path, out_dir, default / CHARTS_FILE.parent / path.name))
-        for kind, path in view.chart_thumbs
-    )
-    thumbs = "".join(
-        f"<a class='thumb' href='{_esc(href)}#{kind}' target='_blank' rel='noopener'"
-        f" title='図のページの{titles[kind]}を別窓で開く'><span class='cap'>{titles[kind]}</span>"
-        f"<img src='{_esc(src)}' alt='{titles[kind]}の縮小の図' loading='lazy'></a>"
-        for kind, src in pictures
-    )
-    return (
-        "<section class='card charts'><div class='linkrow'><h3>トレードの図</h3>"
-        f"{_open_link(href, 'トレードの図 ↗', 'トレードの図のページを別窓で開く')}</div>"
-        + (f"<div class='thumbs'>{thumbs}</div>" if thumbs else "")
         + "</section>"
     )
 
@@ -1237,8 +1196,6 @@ def _version_payload(
         "previous": previous.version if previous else None,
         "strategy": strategy_html(view, out_dir, previous),
         "change": change_html(view, previous),
-        "charts": charts_html(view, out_dir),
-        "hasCharts": view.charts_file is not None,
         "reportPreamble": report.preamble if report else "",
         "sections": [{"title": s.title, "html": s.html} for s in report.sections] if report else [],
     }
@@ -1448,20 +1405,12 @@ pre.diff .del { background: var(--del); } pre.diff .hunk { color: var(--muted); 
 .btn.off { border-color: var(--line); color: var(--muted); font-weight: 400; }
 details.how { margin-top: 8px; }
 details.how summary { color: var(--muted); }
-.thumbs { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 10px;
-  margin-top: 10px; }
-.thumbs a.thumb { display: block; border: 1px solid var(--line); border-radius: 8px;
-  padding: 4px 6px; color: var(--text); text-decoration: none; background: var(--panel); }
-.thumbs a.thumb:hover { border-color: var(--accent); }
-.thumbs .cap { display: block; font-size: 12.5px; font-weight: 600; }
-.thumbs img { display: block; width: 100%; height: auto; }
 details.more > summary .muted { font-weight: 400; font-size: 12.5px; }
 @media (max-width: 800px) {
   body { grid-template-columns: 1fr; }
   nav { position: static; height: auto; }
   main { padding: 16px; }
   .compare { grid-template-columns: 1fr; }
-  .thumbs { grid-template-columns: 1fr; }
 }
 </style>
 </head>
@@ -1493,8 +1442,8 @@ details.more > summary .muted { font-weight: 400; font-size: 12.5px; }
     nav.appendChild(box);
   }
 
-  // 図のページがあれば、報告が無い版でも「結果」を開ける（D30 §5.6）。
-  const hasResults = (ver) => ver.sections.length > 0 || ver.hasCharts;
+  // 報告のある版だけ「結果」を開ける（D41 §5 の 1）。
+  const hasResults = (ver) => ver.sections.length > 0;
 
   function route() {
     const [rawName, rawVer, rawTab] = location.hash.slice(1).split("/");
@@ -1503,7 +1452,7 @@ details.more > summary .muted { font-weight: 400; font-size: 12.5px; }
     if (!exp) { main.innerHTML = '<p class="empty">表示できる実験がない。</p>'; return; }
     const ver = exp.versions.find((v) => String(v.version) === rawVer) || exp.versions.at(-1);
     const canCompare = exp.versions.length > 1;
-    // 走らせた版（報告か図がある）は「結果」、ほかは「戦略」を最初に開く（D30-13 (a)）。
+    // 走らせた版（報告がある）は「結果」、ほかは「戦略」を最初に開く（D30-13 (a)）。
     // URL でタブを指したときはそれを開く。開けないタブは「戦略」に替える。
     let tab = ["strategy", "results", "compare"].includes(rawTab) ? rawTab
       : (hasResults(ver) ? "results" : "strategy");
@@ -1565,15 +1514,15 @@ details.more > summary .muted { font-weight: 400; font-size: 12.5px; }
         all.forEach((d) => { d.open = open; });
       });
     });
-    // 判定の要点（報告の最初の節。開く）→ トレードの図 → ほかの節（閉じる）（D30-13 (a)・
-    // D30-12 (a)、仮置き 44）。図の章は縮小の図とリンクだけで、図の中身は読まない。
-    if (!ver.sections.length) return ver.charts;
+    // 判定の要点（報告の最初の節。開く）→ ほかの節（閉じる）（D30-13 (a)・D30-12 (a)、
+    // 仮置き 44）。図は出さない（D41 §4.6）。
+    if (!ver.sections.length) return "";
     const head = ver.sections.slice(0, data.openSections);
     const rest = ver.sections.slice(data.openSections);
     return `<div class="toolbar"><div class="toc">${toc}</div>
         <button id="toggle-all">すべて開く／閉じる</button></div>
       ${ver.reportPreamble ? `<div class="card">${ver.reportPreamble}</div>` : ""}
-      ${sectionsHtml(head, 0, true)}${ver.charts}${sectionsHtml(rest, head.length, false)}`;
+      ${sectionsHtml(head, 0, true)}${sectionsHtml(rest, head.length, false)}`;
   }
 
   function renderCompare(pane, exp, ver) {

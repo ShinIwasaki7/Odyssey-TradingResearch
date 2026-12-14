@@ -5,6 +5,16 @@
 
 章立て（D30 §4.3。上から読む順）:
 
+0. 規則の図（D41 §4.6、仮置き 24。D41 実装 PR 4）: 最初の章の前（`#figures`）に、規則の模式図
+   3 つ（市場の状態・入る合図・出口）と番号つきの説明を出す。図の中身（台本）は AI の作業役（図の
+   書き手）が書き、実行器が `<figures-dir>/<カード>.figure.yaml` に置く。ここでは台本を描く前に
+   機械の検査（`tools.cards.figure_script.check`。台本の `card_sha256` は書き換えず、今のカードと
+   比べる）に通し、通ったものだけを決まった描く道具（`tools.cards.figures`）で SVG にする。描けない
+   ときは理由の 1 文を出す（D41 表 2-2）: 台本が無い → 「図はまだ無い（作成を待っている）」、
+   台本の後にカードが変わった → 「カードが台本の後に変わった。作り直しを待っている」、検査に
+   落ちた → 「検査に落ちた: <落ちた項目の名前>」。図の作成の記録（実行器が書く
+   `<カード>.status.json`。D41 の仮置き 27）による理由（作っている・諦めた）は、記録の形が決まる
+   実装 PR 3 の後に `figure_status_reason` へ足す（今は台本が無ければ常に「まだ無い」）。
 1. ひとことで: 部品の短い名前の並び・通貨・向き・時間足と、「Entry の条件」「Exit の条件」。
 2. 役割ごとの文: 役割の部品から配線を遡り、部品ごとの文とパラメータの説明。交差を見る部品は
    決まった言い換えを並べる（仮置き 12）。
@@ -20,6 +30,8 @@
     uv run python -m tools.cards.readback research/hypotheses/queue/<カード>.yaml
     uv run python -m tools.cards.readback --all --runs-root <置き場>
 
+- 台本の置き場: `--figures-dir`（既定は `<repo-root>/runs/runner/figures`。D41 の仮置き 10・24）。
+  台本は読むだけで書き換えない。同じカードと同じ台本からは同じバイト列（R1）。
 - 出力: 既定は `<runs-root>/runs/viewer/cards/<カード>.html`（git 管理外。仮置き 10）。
   `--all` は `<repo-root>/research/hypotheses/` の `queue/`・`taken/`・`done/` の全カードと、
   一覧のページ `cards/index.html`（仮置き 9）を書く。カードのページの上と下に、一覧へ戻る
@@ -55,6 +67,8 @@ from urllib.parse import quote
 
 from odyssey_fx.strategy.catalog.initial import INITIAL_CATALOG
 from odyssey_fx.strategy.catalog.registry import ComponentRegistry
+from tools.cards.figure_script import ITEM_LABELS, card_sha256, check
+from tools.cards.figures import FIGURES_CSS, figures_html
 from tools.cards.sentences import (
     ComponentText,
     ConditionTexts,
@@ -76,13 +90,22 @@ from tools.viewer.style import NavLink, nav_row
 
 __all__ = [
     "CARDS_DIR",
+    "FIGURES_DIR",
+    "FIGURE_FAILED",
+    "FIGURE_MISMATCH",
+    "FIGURE_SUFFIX",
+    "FIGURE_WAITING",
     "INDEX_FILE",
     "VIEWER_PAGE",
+    "FigureInput",
     "Readback",
     "build",
     "card_conditions",
     "card_page",
+    "figure_status_reason",
+    "figures_section",
     "index_page",
+    "load_figure",
     "main",
     "rule_numbers",
     "viewer_href",
@@ -100,6 +123,15 @@ VIEWER_PAGE: Final = "../index.html"
 #: 進行状況の画面（研究の画面と同じフォルダ。`tools.viewer.progress_page` が書く。D41 の仮置き 9）。
 PROGRESS_PAGE: Final = "progress.html"
 _TO_INDEX: Final = f"<a href='{INDEX_FILE}'>← カードの一覧へ戻る</a>"
+#: 規則の模式図の台本の置き場（`<repo-root>` からの相対。実行器が置く。D41 の仮置き 10）と、
+#: 台本のファイル名の末尾（`<カード>.figure.yaml`）。
+FIGURES_DIR: Final = "runs/runner/figures"
+FIGURE_SUFFIX: Final = ".figure.yaml"
+#: 図を描けないときに図の場所に出す理由の 1 文（D41 §4.6・表 2-2）。
+FIGURE_WAITING: Final = "図はまだ無い（作成を待っている）"
+FIGURE_MISMATCH: Final = "カードが台本の後に変わった。作り直しを待っている"
+FIGURE_FAILED: Final = "検査に落ちた: {items}"
+_SHA256_FORM: Final = re.compile(r"[0-9a-f]{64}")
 
 
 def _to_viewer(href: str) -> str:
@@ -119,6 +151,21 @@ _CHECK_NOT_RUN: Final = (
 
 #: 機械の検査を当てる関数（カードのバイト列とリポジトリの中のパス → 合否の文の並び）。
 Checker = Callable[[bytes, str | None], tuple[str, ...]]
+
+
+@dataclass(frozen=True, slots=True)
+class FigureInput:
+    """カード 1 枚の規則の模式図の材料（D41 の仮置き 24）。
+
+    `script` は台本のバイト列（無ければ `None`）。`unreadable` は台本の場所に何かがあるのに
+    ふつうのファイルとして読めない（ディレクトリ・シンボリックリンク・読み込みの誤り）印で、
+    「検査に落ちた: 台本の形」として出す。`status_reason` は図の作成の記録から作った理由の 1 文
+    （`figure_status_reason`。台本が無いときだけ使う）。
+    """
+
+    script: bytes | None = None
+    unreadable: bool = False
+    status_reason: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -351,14 +398,73 @@ def _numbers_html(card: Card, check: tuple[str, ...] | None) -> str:
     )
 
 
+# --- 章の前: 規則の模式図（D41 §4.6、仮置き 24） -----------------------------------------
+
+
+def _figure_reason(text: str) -> str:
+    return f"<p class='figure-reason'>{_esc(text)}</p>"
+
+
+def _failed_items(labels: Sequence[str]) -> str:
+    """落ちた項目の名前を、検査の項目の順に重ねずに並べる（「台本の形・番号の対応」）。"""
+    order = list(ITEM_LABELS.values())
+    unique = sorted(set(labels), key=lambda label: order.index(label) if label in order else 99)
+    return "・".join(unique)
+
+
+def figures_section(
+    card_raw: bytes,
+    figure: FigureInput,
+    *,
+    card_id: str,
+    catalog: ComponentRegistry = INITIAL_CATALOG,
+) -> str:
+    """規則の図の章（`#figures`。D41 §4.6・表 2-2）。同じカードと同じ台本から同じ文字列。
+
+    台本は描く前に機械の検査（`fill_sha=False`: 台本の `card_sha256` を今のカードと比べる。
+    D41 §4.4 の (3)）に通す。台本の `card_sha256` が形の正しい別の値なら「不一致」（カードが
+    台本の後に変わった）を、ほかの不合格より先に出す（カードが変わると網羅や数の照らし合わせも
+    落ちうるため、理由を 1 つに絞る）。
+    """
+    if figure.unreadable:
+        body = _figure_reason(FIGURE_FAILED.format(items=ITEM_LABELS["form"]))
+    elif figure.script is None:
+        body = _figure_reason(figure.status_reason or FIGURE_WAITING)
+    else:
+        result = check(figure.script, card_raw, fill_sha=False, catalog=catalog)
+        script = result.script
+        if (
+            script is not None
+            and script.card == card_id
+            and _SHA256_FORM.fullmatch(script.card_sha256)
+            and script.card_sha256 != card_sha256(card_raw)
+        ):
+            body = _figure_reason(FIGURE_MISMATCH)
+        elif not result.ok or script is None:
+            items = _failed_items([failure.label for failure in result.failures])
+            body = _figure_reason(FIGURE_FAILED.format(items=items or ITEM_LABELS["form"]))
+        else:
+            body = (
+                "<p class='note'>この章の図と説明の文は、AI の作業役（図の書き手）が書いた台本を、"
+                "機械の検査に通してから決まった道具が描いた。値動きはすべて架空（足の番号と "
+                "0〜100 の目盛り）で、実在の値を使っていない。</p>"
+                f"{figures_html(script)}"
+            )
+    return f"<section id='figures'><h2>規則の図</h2>{body}</section>"
+
+
 def card_page(
     card: Card,
     text: StrategyText,
     *,
     catalog: ComponentRegistry = INITIAL_CATALOG,
     check: tuple[str, ...] | None = None,
+    figures: str = "",
 ) -> str:
-    """カード 1 枚の読み戻しの HTML（同じ入力から同じバイト列）。"""
+    """カード 1 枚の読み戻しの HTML（同じ入力から同じバイト列）。
+
+    `figures` は最初の章の前に置く規則の図の章（`figures_section` の出力）。
+    """
     problems = (
         "<div class='problems'><strong>説明を出せない部品がある（推測の文は書かない）</strong><ul>"
         + "".join(f"<li>{_esc(item)}</li>" for item in text.problems)
@@ -375,8 +481,10 @@ def card_page(
             f"書式の版 {card.schema_version}・実験の名前 "
             f"<code>{_esc(card.experiment_id)}</code></p>"
             "<p class='note'>この画面の 1〜5 の文と図は、カードと部品の説明から機械が作った"
-            "（AI は書いていない）。同じカードからは同じ文が出る。</p>"
+            "（AI は書いていない）。同じカードからは同じ文が出る。章の前の「規則の図」だけは、"
+            "AI の作業役が書いた台本を機械の検査に通してから描いた。</p>"
             f"{problems}</header>",
+            figures,
             _summary_html(card, text),
             _roles_html(text),
             "<section id='waiting'><h2>3. 待ち・期限・同時の数</h2>"
@@ -398,11 +506,18 @@ def build(
     path: str | None = None,
     catalog: ComponentRegistry = INITIAL_CATALOG,
     check: tuple[str, ...] | None = None,
+    figure: FigureInput | None = None,
 ) -> Readback:
-    """カードのバイト列から読み戻しを作る（書式に合わなければ `CardFormatError`）。"""
+    """カードのバイト列から読み戻しを作る（書式に合わなければ `CardFormatError`）。
+
+    `figure` は規則の模式図の材料（`load_figure`）。`None` は台本が無いのと同じ。
+    """
     card = parse_card(raw, path=path)
     text = describe_strategy(card.strategy, axes=_axes(card), catalog=catalog)
-    return Readback(card, text, card_page(card, text, catalog=catalog, check=check))
+    figures = figures_section(raw, figure or FigureInput(), card_id=card.card_id, catalog=catalog)
+    return Readback(
+        card, text, card_page(card, text, catalog=catalog, check=check, figures=figures)
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -489,6 +604,45 @@ def _screen_checker(repo_root: Path) -> Checker:
     return checker
 
 
+def figure_status_reason(figures_dir: Path, card_id: str) -> str | None:
+    """図の作成の記録から、台本が無いときの理由の 1 文を作る差し込み口（D41 §4.6・表 2-4）。
+
+    記録（実行器が書く `<figures-dir>/<カード>.status.json`。D41 の仮置き 27）の形は実装 PR 3 が
+    決める。PR 3 が main に入るまでは常に `None` を返す（読み戻しは「図はまだ無い（作成を待って
+    いる）」を出す）。PR 3 の後に、ここで「図を作っている」と「作るのを諦めた: <理由の識別子>。
+    作り直しは `figures-reset`」を返すようにする（PR 3 の記録の読み方を使い、ここで形を作らない）。
+    """
+    del figures_dir, card_id
+    return None
+
+
+def load_figure(figures_dir: Path, card_id: str) -> FigureInput:
+    """台本 `<figures-dir>/<カード>.figure.yaml` を読む（書き換えない）。
+
+    無ければ図の作成の記録の理由（`figure_status_reason`）を添える。シンボリックリンクや
+    ディレクトリは読まず「読めない」とする（カードの読み込みと同じく、ふつうのファイルだけを読む）。
+    """
+    path = figures_dir / f"{card_id}{FIGURE_SUFFIX}"
+    if not path.exists() and not path.is_symlink():
+        return FigureInput(status_reason=figure_status_reason(figures_dir, card_id))
+    if path.is_symlink() or not path.is_file():
+        return FigureInput(unreadable=True)
+    try:
+        return FigureInput(script=path.read_bytes())
+    except OSError:
+        return FigureInput(unreadable=True)
+
+
+def _card_id_of_file(path: Path) -> str:
+    """カードのファイル名（`<カードの識別子>.yaml`）の識別子の部分（名前は読み込みが確かめる）。"""
+    return path.name[: -len(".yaml")] if path.name.endswith(".yaml") else path.stem
+
+
+def _figures_dir(args: argparse.Namespace) -> Path:
+    figures_dir: Path | None = args.figures_dir
+    return figures_dir if figures_dir is not None else args.repo_root / FIGURES_DIR
+
+
 def _relative(path: Path, root: Path) -> str | None:
     try:
         return path.resolve().relative_to(root.resolve()).as_posix()
@@ -508,8 +662,9 @@ def _one(card_path: Path, out: Path | None, args: argparse.Namespace) -> int:
     raw = card_path.read_bytes()
     relative = _relative(card_path, args.repo_root)
     check = _screen_checker(args.repo_root)(raw, relative) if args.check else None
+    figure = load_figure(_figures_dir(args), _card_id_of_file(card_path))
     try:
-        readback = build(raw, path=card_path.name, check=check)
+        readback = build(raw, path=card_path.name, check=check, figure=figure)
     except CardFormatError as exc:
         print(f"カードが書式に合わない（CARD_FORMAT）: {card_path}", file=sys.stderr)
         for problem in exc.problems:
@@ -530,6 +685,7 @@ def _all(args: argparse.Namespace) -> int:
     rows: list[IndexRow] = []
     checker = _screen_checker(args.repo_root) if args.check else None
     out_dir = args.runs_root / CARDS_DIR
+    figures_dir = _figures_dir(args)
     for place in CARD_PLACES:
         directory = args.repo_root / HYPOTHESES_DIR / place
         for path in sorted(directory.glob("*.yaml")):
@@ -542,8 +698,9 @@ def _all(args: argparse.Namespace) -> int:
             raw = path.read_bytes()
             relative = f"{HYPOTHESES_DIR}/{place}/{path.name}"
             check = checker(raw, relative) if checker is not None else None
+            figure = load_figure(figures_dir, _card_id_of_file(path))
             try:
-                readback = build(raw, path=path.name, check=check)
+                readback = build(raw, path=path.name, check=check, figure=figure)
             except CardFormatError as exc:
                 rows.append(IndexRow(place, path.name, None, "; ".join(exc.problems)))
                 continue
@@ -583,6 +740,12 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "--repo-root", type=Path, default=Path("."), help="カードの置き場を持つリポジトリの根"
+    )
+    parser.add_argument(
+        "--figures-dir",
+        type=Path,
+        default=None,
+        help="規則の模式図の台本の置き場（既定: <repo-root>/runs/runner/figures。D41 の仮置き 24）",
     )
     parser.add_argument(
         "--check", action="store_true", help="機械の検査（check と同じ）を当てて章 7 に出す"
@@ -668,7 +831,11 @@ svg.wiring line { stroke: var(--muted); stroke-width: 1.2; }
 svg.wiring .role-wire line { stroke: var(--accent); stroke-dasharray: 4 3; }
 svg.wiring .arrowhead { fill: var(--muted); }
 svg.wiring .edge-label { fill: var(--muted); font-size: 10.5px; }
-</style>
+#figures { --sub: var(--muted); --rail: var(--line); }
+#figures .figure-reason { margin: 0; color: var(--warn); background: var(--warn-soft);
+  border-radius: 8px; padding: 8px 12px; }
+#figures .note { margin: 0 0 12px; color: var(--muted); }
+__FIGURES_CSS__</style>
 <script>
 // 研究の画面へ戻る（D30 の仮置き 37）: 別窓で開いた（タブの履歴が 1 つ）ときはタブを閉じて元の
 // 研究の画面に戻す。閉じられないとき・同じタブで開いたとき・埋め込みの中では研究の画面へ移る。
@@ -685,7 +852,7 @@ document.addEventListener("click", (event) => {
 __BODY__
 </body>
 </html>
-"""
+""".replace("__FIGURES_CSS__", FIGURES_CSS.lstrip("\n"))
 
 
 if __name__ == "__main__":

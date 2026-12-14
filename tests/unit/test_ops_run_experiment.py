@@ -57,20 +57,23 @@ def _fake(
         "build_run_command",
         lambda plan: _py(f"import sys; print('run output'); sys.exit({run_exit})"),
     )
-    # 図の段（D30 §5.5）は本物の道具を呼ばない（図の段の試験は下の節）。
-    monkeypatch.setattr(
-        re_mod, "build_charts_command", lambda plan, out: _py("print('charts out')")
-    )
+    # 包みは図の段を呼ばない（D41 §5 の 2）。呼べば試験が落ちる形にする。
+    monkeypatch.setattr(re_mod, "build_charts_command", _charts_must_not_run)
+    # 画面の道具は、走った時点で `charts/` があったか（図の段が走ったか）を印に書く。
     monkeypatch.setattr(
         re_mod,
         "build_viewer_command",
         lambda plan: _py(
             f"import os, sys; open({str(marker)!r}, 'w').write("
-            f"str(os.path.exists({str(plan.version_dir / 'charts' / 'charts_exit_code.txt')!r})));"
+            f"str(os.path.exists({str(plan.version_dir / 'charts')!r})));"
             f" print('viewer out'); print('viewer err', file=sys.stderr); sys.exit({viewer_exit})"
         ),
     )
     return marker
+
+
+def _charts_must_not_run(plan: re_mod.Plan, out: Path) -> list[str]:
+    raise AssertionError(f"包みが図の段を呼んだ: {plan.version_dir} {out}")
 
 
 def test_foreground_writes_every_file_and_returns_run_exit_code(
@@ -87,7 +90,8 @@ def test_foreground_writes_every_file_and_returns_run_exit_code(
     assert (out / "exit_code.txt").read_text() == "0\n"
     assert (out / "console.log").read_text() == "run output\n"
     assert (out / "viewer_exit_code.txt").read_text() == "0\n"
-    assert marker.exists()
+    assert marker.read_text() == "False"  # 図の段は走らない（D41 §5 の 2）
+    assert not (out / "charts").exists()
     launch = json.loads((out / "launch.json").read_text())
     assert launch["experiment"] == EXPERIMENT
     assert launch["experiment_version"] == 3
@@ -343,8 +347,11 @@ def test_the_run_leads_its_own_process_group_outside_the_launcher(
     assert group != os.getpgrp()
 
 
-# --- run の直後のトレードの図（D30 §5.5、D30-7 (a)。D30 実装 PR 7）---------------------------
+# --- トレードの図の段（D30 §5.5、D30-7 (a)。D30 実装 PR 7）---------------------------------
 #
+# D41 §5 の 2 により、Mac の包みはこの段を呼ばない（下の最初の試験）。段の関数 `refresh_charts` は
+# AWS の計算機の側（`tools.cloud.compute_agent.agent`）がまだ呼ぶので、D41 の実装 PR 5 で消すまで
+# 関数を直接呼んで試す。
 # 材料は図の道具の試験と同じ人工の実験の版（`test_trade_charts.Workspace`。実データ・本物の成績に
 # 触れない。D30 の仮置き 15）。図の道具は本物を別のプロセスで呼び、足（snapshot）だけを人工の足に
 # 差し替える。
@@ -419,15 +426,14 @@ def test_charts_command_names_the_version_and_absolute_places(dirs: tuple[Path, 
     }
 
 
-def test_charts_are_built_right_after_a_successful_run_and_before_the_viewer(
+def test_the_wrapper_no_longer_builds_charts_after_a_successful_run(
     chart_plan: tuple[re_mod.Plan, tct.Workspace],
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
+    """D41 §5 の 2: 図を作れる版でも、包みは run の後に図を作らず、研究の画面だけを作り直す。"""
     plan, ws = chart_plan
-    charts_command = re_mod.build_charts_command
     marker = _fake(monkeypatch, tmp_path, run_exit=0, viewer_exit=0)
-    monkeypatch.setattr(re_mod, "build_charts_command", charts_command)
 
     code = re_mod.main(
         ["--experiment", CHART_EXPERIMENT, "--repo", str(plan.repo)]
@@ -435,6 +441,21 @@ def test_charts_are_built_right_after_a_successful_run_and_before_the_viewer(
     )
 
     assert code == 0
+    assert not (plan.version_dir / "charts").exists() and not ws.chart.exists()
+    assert marker.read_text() == "False"
+    assert (plan.version_dir / "viewer_exit_code.txt").read_text() == "0\n"
+    assert (plan.version_dir / "exit_code.txt").read_text() == "0\n"
+
+
+def test_the_chart_step_builds_the_chart_and_the_thumbnails(
+    chart_plan: tuple[re_mod.Plan, tct.Workspace],
+) -> None:
+    """AWS の計算機の側が呼ぶ図の段（D41 の実装 PR 5 まで）: 図と縮小の図を書きかけから置く。"""
+    plan, ws = chart_plan
+    plan.version_dir.mkdir(parents=True, exist_ok=True)
+
+    assert re_mod.refresh_charts(plan, 0) == 0
+
     charts = plan.version_dir / "charts"
     assert ws.chart == charts / "index.html"
     page = ws.chart.read_text(encoding="utf-8")
@@ -454,9 +475,6 @@ def test_charts_are_built_right_after_a_successful_run_and_before_the_viewer(
     # 成績の数値（人工の損益）は図にも記録にも出ない（D30 の仮置き 4・13）。
     for secret in tct.SECRET_PROFITS:
         assert secret not in page and secret not in log
-    # 図の段は研究の画面の作り直しの直前（D30 §5.5）: 画面の道具が走った時点で記録がある。
-    assert marker.read_text() == "True"
-    assert (plan.version_dir / "exit_code.txt").read_text() == "0\n"
 
 
 def test_chart_step_writes_only_under_the_charts_folder(
@@ -499,12 +517,26 @@ def test_chart_step_removes_the_thumbnail_of_a_scene_the_new_chart_lacks(
     assert not any(path.name.endswith(".tmp") for path in charts.iterdir())
 
 
+def _plan(repo: Path, worktree: Path) -> re_mod.Plan:
+    """図の段を直接呼ぶための計画（版のディレクトリは run の後と同じくある）。"""
+    plan = re_mod.plan_from_args(re_mod._parser().parse_args(_args(repo, worktree)))
+    plan.version_dir.mkdir(parents=True, exist_ok=True)
+    return plan
+
+
+def test_chart_step_is_skipped_when_the_run_failed(dirs: tuple[Path, Path]) -> None:
+    plan = _plan(*dirs)
+
+    assert re_mod.refresh_charts(plan, 1) is None
+
+    assert not (plan.version_dir / "charts").exists()
+
+
 @pytest.mark.parametrize("case", ["tool_fails", "cannot_start", "timed_out"])
-def test_chart_step_failure_keeps_the_run_result_and_is_recorded(
+def test_chart_step_failure_is_recorded(
     dirs: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch, tmp_path: Path, case: str
 ) -> None:
-    repo, worktree = dirs
-    marker = _fake(monkeypatch, tmp_path, run_exit=0, viewer_exit=0)
+    plan = _plan(*dirs)
     commands = {
         "tool_fails": _py("import sys; print('図の材料を読めない', file=sys.stderr); sys.exit(1)"),
         "cannot_start": [str(tmp_path / "missing-python")],
@@ -512,25 +544,21 @@ def test_chart_step_failure_keeps_the_run_result_and_is_recorded(
     }
     monkeypatch.setattr(re_mod, "build_charts_command", lambda plan, out: commands[case])
     monkeypatch.setattr(re_mod, "CHARTS_TIMEOUT_SECONDS", 1)
-
-    assert re_mod.main(_args(repo, worktree, "--foreground")) == 0
-
-    out = _version_dir(repo)
-    assert (out / "exit_code.txt").read_text() == "0\n"
     expected = {"tool_fails": 1, "cannot_start": 127, "timed_out": 124}[case]
+
+    assert re_mod.refresh_charts(plan, 0) == expected
+
+    out = plan.version_dir
     assert (out / "charts" / "charts_exit_code.txt").read_text() == f"{expected}\n"
     assert (out / "charts" / "charts.log").read_text(encoding="utf-8").startswith("[stdout]\n")
     assert not (out / "charts" / "index.html").exists()
-    # 研究の画面は図の段の失敗によらず作り直される。
-    assert marker.read_text() == "True"
 
 
 def test_unfinished_chart_never_replaces_the_existing_chart(
-    dirs: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    dirs: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    repo, worktree = dirs
-    _fake(monkeypatch, tmp_path, run_exit=0, viewer_exit=0)
-    charts = _version_dir(repo) / "charts"
+    plan = _plan(*dirs)
+    charts = plan.version_dir / "charts"
     charts.mkdir(parents=True)
     (charts / "index.html").write_text("old chart")
     (charts / "win.svg").write_text("old win")
@@ -546,7 +574,7 @@ def test_unfinished_chart_never_replaces_the_existing_chart(
         ),
     )
 
-    assert re_mod.main(_args(repo, worktree, "--foreground")) == 0
+    assert re_mod.refresh_charts(plan, 0) == 1
 
     assert (charts / "index.html").read_text() == "old chart"
     assert (charts / "win.svg").read_text() == "old win"
@@ -575,12 +603,11 @@ def test_failure_while_placing_leaves_no_partial_files(
 
 
 def test_leftover_partial_thumbnails_are_not_placed(
-    dirs: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    dirs: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """前に止められた段の書きかけ（`loss.svg.tmp`）を、次の図の縮小の図として置かない。"""
-    repo, worktree = dirs
-    _fake(monkeypatch, tmp_path, run_exit=0, viewer_exit=0)
-    charts = _version_dir(repo) / "charts"
+    plan = _plan(*dirs)
+    charts = plan.version_dir / "charts"
     charts.mkdir(parents=True)
     (charts / "loss.svg").write_text("old loss")
     (charts / "loss.svg.tmp").write_text("stale half")
@@ -590,7 +617,7 @@ def test_leftover_partial_thumbnails_are_not_placed(
         lambda plan, out: _py(f"open({str(out)!r}, 'w').write('new chart')"),
     )
 
-    assert re_mod.main(_args(repo, worktree, "--foreground")) == 0
+    assert re_mod.refresh_charts(plan, 0) == 0
 
     assert (charts / "index.html").read_text() == "new chart"
     # 新しい図に負けの場面が無い（道具が書きかけを書かなかった）ので、古い負けの図も消える。
@@ -599,17 +626,17 @@ def test_leftover_partial_thumbnails_are_not_placed(
 
 
 def test_tool_writing_nothing_keeps_the_existing_chart(
-    dirs: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    dirs: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """run のフォルダが消された版など、道具が 0 で終わって何も書かないときは前の図のまま。"""
-    repo, worktree = dirs
-    _fake(monkeypatch, tmp_path, run_exit=0, viewer_exit=0)
-    charts = _version_dir(repo) / "charts"
+    plan = _plan(*dirs)
+    charts = plan.version_dir / "charts"
     charts.mkdir(parents=True)
     (charts / "index.html").write_text("old chart")
     (charts / "win.svg").write_text("old win")
+    monkeypatch.setattr(re_mod, "build_charts_command", lambda plan, out: _py("print('none')"))
 
-    assert re_mod.main(_args(repo, worktree, "--foreground")) == 0
+    assert re_mod.refresh_charts(plan, 0) == 0
 
     assert (charts / "index.html").read_text() == "old chart"
     assert (charts / "win.svg").read_text() == "old win"  # 縮小の図もそのまま
