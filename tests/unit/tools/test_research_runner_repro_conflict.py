@@ -609,11 +609,87 @@ def test_a_three_already_read_before_the_mark_is_not_applied(tmp_path: Path) -> 
     assert len(_runner_comments(world)) == 1  # 書き足しだけ（当てなかった理由は無い）
 
 
-def test_an_unread_three_written_before_the_mark_is_read_with_the_mark(tmp_path: Path) -> None:
-    """まだ読まれていない「3」は、印を付けた 1 歩で答え 3 として読む（4 つの確かめは当たる。
-    新しい仮置き 12）。"""
+def test_an_unread_three_written_before_the_mark_is_not_applied(tmp_path: Path) -> None:
+    """書き足しより前に書かれた「3」は、まだ読まれていなくても答えとして読まない（仮置き 12 の
+    人間の決定）。書き足しの後にもう一度「3」と書けば当たる。"""
     world = _conflict_stop(tmp_path)
     _strip_mark(world)
     _answer(world, "3")
+    for _ in range(2):
+        world.rig.step()
+    _assert_untouched(world)
+    assert len(_runner_comments(world)) == 1  # 書き足しだけ（当てなかった理由も書かない）
+    _answer(world, "3")
     world.rig.step()
     assert world.rig.card(CARD_ID)["repro"] == "MATCH" and world.reasons() == []
+    assert "repro_skip_answers" not in world.rig.card(CARD_ID)["checks"]
+
+
+def test_an_unread_one_written_before_the_mark_is_still_read(tmp_path: Path) -> None:
+    """書き足しより前の未読の「1」は今までどおり答えとして読む（止めたまま）。"""
+    world = _conflict_stop(tmp_path)
+    _strip_mark(world)
+    _answer(world, "1")
+    world.rig.step()
+    reason = world.rig.card(CARD_ID)["reasons"][0]
+    assert reason["answer"] == 1 and reason["variant"] == REPRO_CONFLICT
+    _assert_untouched(world)
+
+
+def test_an_unread_two_written_before_the_mark_is_still_read(tmp_path: Path) -> None:
+    """書き足しより前の未読の「2」は今までどおり答えとして読む（このカードを終える）。"""
+    world = _conflict_stop(tmp_path)
+    _strip_mark(world)
+    _answer(world, "2")
+    for _ in range(3):
+        world.rig.step()
+    assert world.job(SECOND)["state"] == "J5"
+    assert _launched_jobs(world) == [FIRST]
+    assert world.rig.card(CARD_ID)["repro"] is None
+
+
+def test_an_old_stop_without_an_issue_is_not_marked(tmp_path: Path) -> None:
+    """問いの issue の番号が無い止まりには、書き足せないので印を付けない。"""
+    world = _conflict_stop(tmp_path)
+    store = StateStore(world.rig.paths.state_dir)
+    card = store.load_card(CARD_ID)
+    card.reasons[0].variant = None
+    card.reasons[0].issue = None
+    store.save_card(card)
+    for _ in range(2):
+        world.rig.step()
+    reason = world.rig.card(CARD_ID)["reasons"][0]
+    assert reason["variant"] is None and reason["issue"] is None
+    assert world.reasons() == ["VERSION_DIR_CONFLICT"]
+
+
+def test_a_detail_without_the_job_is_not_taken(tmp_path: Path) -> None:
+    """止まりの細部の文から仕事の識別子を取れなければ当てない（記録が無いのと同じ扱い）。"""
+    world = _conflict_stop(tmp_path)
+    store = StateStore(world.rig.paths.state_dir)
+    card = store.load_card(CARD_ID)
+    card.reasons[0].detail = "外の仕事 別の形の文"
+    store.save_card(card)
+    _answer(world, "3")
+    world.rig.step()
+    _assert_untouched(world)
+    written = _runner_comments(world)
+    assert len(written) == 1 and "仕事の記録が無い" in written[0]
+    assert "外の仕事 別の形の文" in written[0]
+
+
+@pytest.mark.parametrize(("exit_code", "taken"), [(10, True), (None, False)])
+def test_without_a_lock_exit_code(tmp_path: Path, exit_code: int | None, taken: bool) -> None:
+    """包みにロックの拒否の値が無いとき: 値のある記録は今の決まりで記録し（10 は不一致）、値の
+    無い記録は当てない。"""
+    world = _conflict_stop(tmp_path)
+    world.rig.wrapper.locked_code = None  # type: ignore[assignment]
+    _edit_first(world, exit_code=exit_code)
+    _answer(world, "3")
+    world.rig.step()
+    if taken:
+        assert world.rig.card(CARD_ID)["repro"] == "MISMATCH"
+        assert world.reasons() == ["REPRO_MISMATCH"]
+    else:
+        _assert_untouched(world)
+        assert "終了の値が無い" in _runner_comments(world)[0]

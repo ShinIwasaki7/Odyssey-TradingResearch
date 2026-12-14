@@ -1543,7 +1543,9 @@ class Runner:
         for card in ctx.cards.values():
             for item in list(card.reasons):
                 options = options_for(item.reason, version=card.version, variant=item.variant)
-                for _, number, at in self._new_answers(ctx, item, len(options), card):
+                for comment, number, at in self._new_answers(ctx, item, len(options), card):
+                    if _before_repro_mark(card, item, comment, number):
+                        continue  # 書き足しより前の「3」は答えとして読まない（仮置き 12）
                     ctx.state.last_human_answer_at = at
                     item.answer = number
                     if self._apply_card(ctx, card, item, options[number - 1].action):
@@ -4207,6 +4209,12 @@ class Runner:
         見分けは止まりの細部の文「外の仕事 <カード>-reproduce-v1-a<n>（reproduce）」だけ。issue に
         書けたときだけ印を付ける（書けなければ印を付けず、次の 1 歩でやり直す）。印の付いた止まりは
         対象にならないので、2 歩目に重ねて書かない。
+
+        書き足しより前に issue にあった「3」だけの書き込みは、答えとして読まない（D37 §5.3.8 (9) の
+        仮置き 12 の人間の決定。書き足しの後の「3」は読む）。書き足す直前の書き込みの一覧から
+        「3」だけの書き込みの識別子を控え（`card.checks` の `REPRO_SKIP_KEY`）、`_answers` が読み
+        飛ばす。「1」「2」の書き込みは控えないので、今までどおり読む。一覧を読めなければ、この 1 歩
+        では書き足さない。
         """
         for card in ctx.cards.values():
             for item in card.reasons:
@@ -4215,9 +4223,22 @@ class Runner:
                 job = _repro_conflict_job(card.card_id, item.detail)
                 if job is None:
                     continue
+                if item.issue is None:
+                    continue
+                try:
+                    listed = self.ports.github.comments(item.issue)
+                except ToolFailure as exc:
+                    ctx.notes.append(f"止まりの issue #{item.issue} を読めない（次の 1 歩）: {exc}")
+                    continue
+                threes = [
+                    comment.identifier
+                    for comment in listed
+                    if parse_answer(comment.body, choices=3) == 3
+                ]
                 options = options_for(item.reason, version=card.version, variant=REPRO_CONFLICT)
                 if self._comment_stall(ctx, item, repro_take_added(job=job, options=options)):
                     item.variant = REPRO_CONFLICT
+                    card.checks[REPRO_SKIP_KEY] = {"issue": item.issue, "comments": threes}
                     ctx.notes.append(
                         f"{card.card_id}: 再現の仕事の食い違いの止まり（issue #{item.issue}）に"
                         "答え 3「1 回目の再現の結果を採って続ける」を足した"
@@ -4269,6 +4290,7 @@ class Runner:
         card.reservations[:] = [name for name in card.reservations if name != "reproduce"]
         card.checks.pop("repro_wanted", None)
         card.checks.pop("repro_retry_after", None)
+        card.checks.pop(REPRO_SKIP_KEY, None)
         ctx.notes.append(
             f"{card.card_id}: 1 回目の再現の仕事 {record.job_id} の結果を採った"
             f"（終了コード {code}。2 回目の仕事 {len(others)} 件は起こさずに終えた）"
@@ -8124,6 +8146,21 @@ def _cloud_failed_text(record: JobRecord) -> str:
 def _conflict_of(record: JobRecord) -> str | None:
     """外の仕事の `done.json` の食い違いの種類（run の詳細・版のディレクトリ。D37 §5.6）。"""
     return next((kind for kind in _CONFLICT_KINDS if kind in record.conflicts), None)
+
+
+#: 印の無い止まりに答え 3 を書き足したとき、それより前に issue にあった「3」だけの書き込みの控え
+#: （`{"issue": 番号, "comments": [識別子…]}`。D37 §5.3.8 (9) の仮置き 12・13）。
+REPRO_SKIP_KEY: Final = "repro_skip_answers"
+
+
+def _before_repro_mark(card: CardState, item: OpenReason, comment: str, number: int) -> bool:
+    """答え 3 の書き足しより前に書かれた「3」か（答えとして読まない。仮置き 12）。"""
+    if number != 3 or item.variant != REPRO_CONFLICT:
+        return False
+    skip = card.checks.get(REPRO_SKIP_KEY)
+    if not isinstance(skip, dict) or skip.get("issue") != item.issue:
+        return False
+    return comment in (skip.get("comments") or [])
 
 
 def _repro_conflict_job(card_id: str, detail: str) -> str | None:
