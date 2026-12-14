@@ -35,7 +35,7 @@ from odyssey_fx.strategy.catalog.registry import ComponentRegistry, ContractKey
 from odyssey_fx.strategy.declarations.contract import ComponentContract
 from odyssey_fx.strategy.declarations.description import ComponentDescription
 from odyssey_fx.strategy.declarations.specs import StrValue
-from tools.viewer.research_viewer import describe_ref, timeframe_name
+from tools.viewer.names import describe_ref, timeframe_name
 
 __all__ = [
     "ENTRY_ROLES",

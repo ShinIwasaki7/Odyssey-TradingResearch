@@ -235,7 +235,7 @@ def test_collect_reads_intake_caps_and_marks_full(tmp_path: Path) -> None:
     snapshot, _ = collect(Paths(tmp_path), NOW, None)
     assert snapshot.runner is not None
     intake = {item.label: (item.used, item.cap, item.full) for item in snapshot.runner.intake}
-    assert intake == {"人間の口": (0, 4, False), "AI の口": (1, 1, True)}
+    assert intake == {"岩﨑": (0, 4, False), "AI": (1, 1, True)}
 
 
 def test_collect_marks_stale_runner(tmp_path: Path) -> None:
@@ -261,7 +261,7 @@ def test_finished_cards_ignore_outcome_and_keep_latest_five(tmp_path: Path) -> N
     assert [item.card_id for item in snapshot.finished] == [
         f"h-2026120{day}-c" for day in range(7, 2, -1)
     ]
-    page = render(snapshot, research_href=None, cards_href=None, issue_base=None)
+    page = render(snapshot, results_href=None, issue_base=None)
     assert "SECRET_OUTCOME" not in page
 
 
@@ -277,14 +277,13 @@ def test_render_running_page(tmp_path: Path) -> None:
     snapshot, _ = collect(Paths(tmp_path), NOW, None)
     page = render(
         snapshot,
-        research_href="index.html",
-        cards_href=None,
+        results_href="index.html",
         issue_base="https://github.com/owner/repo/issues/",
     )
     assert '<meta http-equiv="refresh" content="300">' in page
-    assert "実行器は動いています" in page and "state alarm" not in page
-    assert "<a href='index.html'>研究の画面</a>" in page
-    assert "カードの一覧（まだ無い）" in page
+    assert "研究の実行基盤は動いています" in page and "state alarm" not in page
+    assert "<a class='tab' href='index.html'>戦略と結果</a>" in page
+    assert "カードの一覧" not in page
     assert "class='line mac'" in page and "実行中" in page
     assert "href='https://github.com/owner/repo/issues/12'" in page
     assert "fonts.googleapis" not in page and "http://" not in page.split("<style>")[0]
@@ -293,20 +292,21 @@ def test_render_running_page(tmp_path: Path) -> None:
 def test_render_alarms(tmp_path: Path) -> None:
     _write_state(tmp_path, [], step_at=NOW - timedelta(minutes=20))
     snapshot, _ = collect(Paths(tmp_path), NOW, None)
-    page = render(snapshot, research_href=None, cards_href=None, issue_base=None)
-    assert "state alarm" in page and "15 分来ていません" in page
+    page = render(snapshot, results_href=None, issue_base=None)
+    assert "state alarm" in page and "研究の実行基盤が 15 分動いていません" in page
 
     _write_state(tmp_path, [], reasons=[OpenReason(reason="SOME_STOP")])
     snapshot, _ = collect(Paths(tmp_path), NOW, None)
-    page = render(snapshot, research_href=None, cards_href=None, issue_base=None)
-    assert "全体の停止中" in page and "SOME_STOP" in page
+    page = render(snapshot, results_href=None, issue_base=None)
+    assert "研究の実行基盤は全体の停止中です" in page and "SOME_STOP" in page
 
 
 def test_render_escapes_values(tmp_path: Path) -> None:
     _write_state(tmp_path, [_card("h-20261201-run", "C7", symbol="<b>X</b>")])
     snapshot, _ = collect(Paths(tmp_path), NOW, None)
-    page = render(snapshot, research_href=None, cards_href=None, issue_base=None)
-    assert "<b>X</b>" not in page and "&lt;b&gt;X&lt;/b&gt;" in page
+    page = render(snapshot, results_href=None, issue_base=None)
+    # 表示名の通貨は大文字にする（D43 §4.1）。値はエスケープして出す。
+    assert "<b>X</b>".upper() not in page and "&lt;B&gt;X&lt;/B&gt;" in page
 
 
 # --- 入力の指紋（表 2-3） -----------------------------------------------------------
@@ -390,10 +390,10 @@ def test_tick_rebuilds_only_when_fingerprint_changes(tmp_path: Path) -> None:
     assert (paths.viewer / "index.html").read_text() == "new research page"
     assert not (paths.viewer / "index.next.html").exists()
     assert paths.page.is_file() and paths.fingerprint_local.is_file() and paths.seen.is_file()
-    assert "<a href='index.html'>研究の画面</a>" in paths.page.read_text()
+    assert "<a class='tab' href='index.html'>戦略と結果</a>" in paths.page.read_text()
 
     tick(tmp_path, now=NOW + timedelta(minutes=5), git=_git(), rebuild=rebuild)
-    assert len(rebuild.calls) == 4  # 進行状況の画面ができた: 行き来の行のリンクのために 1 回
+    assert len(rebuild.calls) == 4  # 進行状況の画面ができた: 上の帯のリンクのために 1 回
 
     tick(tmp_path, now=NOW + timedelta(minutes=10), git=_git(), rebuild=rebuild)
     assert len(rebuild.calls) == 4  # 指紋が同じ: 作り直さない
@@ -411,8 +411,8 @@ def test_tick_failed_rebuild_keeps_old_page_and_retries(tmp_path: Path) -> None:
     tick(tmp_path, now=NOW, git=_git(), rebuild=failing)
     assert (paths.viewer / "index.html").read_text() == "old page"
     assert not paths.fingerprint_local.exists()
-    assert "研究の画面（手元）の作り直しに失敗した" in paths.page.read_text()
-    assert "研究の画面（手元）の作り直しに失敗した" in paths.log.read_text()
+    assert "戦略と結果（手元）の作り直しに失敗した" in paths.page.read_text()
+    assert "研究の画面（手元）の作り直しに失敗した" in paths.log.read_text()  # ログの言葉は変えない
 
     tick(tmp_path, now=NOW + timedelta(minutes=5), git=_git(), rebuild=failing)
     assert failing.calls.count("tools.viewer.research_viewer") == 2  # 次の 5 分でやり直す
@@ -432,7 +432,7 @@ def test_tick_without_fingerprint_still_writes_progress(tmp_path: Path) -> None:
     tick(tmp_path, now=NOW, git=_broken_git(), rebuild=rebuild)
     assert rebuild.calls == []
     page = Paths(tmp_path).page.read_text()
-    assert "研究の画面（手元）を作り直せない（入力を読めない）" in page
+    assert "戦略と結果（手元）を作り直せない（入力を読めない）" in page
 
 
 def test_issue_base_from_origin() -> None:
@@ -478,7 +478,7 @@ def test_broken_compute_settings_keep_intake_caps(tmp_path: Path) -> None:
     (configs / "compute.yaml").write_text("schema_version: 1\nplace: nowhere\n")
     snapshot, _ = collect(Paths(tmp_path), NOW, None)
     assert snapshot.runner is not None
-    assert [item.label for item in snapshot.runner.intake] == ["人間の口"]
+    assert [item.label for item in snapshot.runner.intake] == ["岩﨑"]
     assert snapshot.runner.settings_problem is not None
     assert "計算機の設定を読めない" in snapshot.runner.settings_problem
 
@@ -590,9 +590,10 @@ def test_fingerprint_store_follows_fetch_time_cards_head_and_pages(tmp_path: Pat
     )
 
 
-def test_fingerprint_local_follows_store_screen_and_card_list_existence(tmp_path: Path) -> None:
-    """手元の画面の行き来の行は、写しの画面とそのカードの一覧を指す（D41 §6、実装 PR 6）ので、
-    どちらができても手元の画面を作り直す。"""
+def test_fingerprint_local_follows_store_screen_existence(tmp_path: Path) -> None:
+    """手元の画面と詳しい説明のページの上の帯は写しの画面を指す（D41 §6、D43 §3.1）ので、写しの
+    画面ができたら手元の画面を作り直す。カードの一覧のページはやめた（D43 §6.2）ので、その有無は
+    効かない。"""
     before = fingerprint_local(tmp_path, _git().head)
     store_page = Paths(tmp_path).store_viewer / "index.html"
     store_page.parent.mkdir(parents=True)
@@ -601,7 +602,7 @@ def test_fingerprint_local_follows_store_screen_and_card_list_existence(tmp_path
     assert after_screen != before
     (store_page.parent / "cards").mkdir()
     (store_page.parent / "cards" / "index.html").write_text("x")
-    assert fingerprint_local(tmp_path, _git().head) != after_screen
+    assert fingerprint_local(tmp_path, _git().head) == after_screen
 
 
 def test_tick_builds_the_store_screen_with_the_store_arguments(tmp_path: Path) -> None:
@@ -635,20 +636,13 @@ def test_tick_builds_the_store_screen_with_the_store_arguments(tmp_path: Path) -
     assert paths.fingerprint_store.is_file() and paths.fingerprint_local.is_file()
     # 写しの中には何も書かない（控えのほかに無い）。
     assert [item.name for item in root.iterdir()] == [".workcopy.json"]
-    # 進行状況の画面の行き来の行は、1 つの研究の画面（写しの画面）を指し、手元の画面を出さない
-    # （D41 §6、実装 PR 6）。写しの画面のカードの一覧はまだ無い（偽物の作り直しは作らない）。
+    # 進行状況の画面の上の帯は、1 つの研究の画面（写しの画面）を指し、手元の画面を出さない
+    # （D41 §6、D43 §3.1）。カードの一覧のタブは無い（D43 §6.2）。
     page = paths.page.read_text()
-    row = page.split("class='screens'", 1)[1].split("</nav>", 1)[0]
-    assert "<a href='../viewer_store/runs/viewer/index.html'>研究の画面</a>" in row
-    assert "<span class='off'>カードの一覧（まだ無い）</span>" in row
+    row = page.split("class='topbar'", 1)[1].split("</nav>", 1)[0]
+    assert "<a class='tab' href='../viewer_store/runs/viewer/index.html'>戦略と結果</a>" in row
+    assert "カードの一覧" not in row
     assert "href='index.html'" not in row and "手元" not in row
-    (paths.store_viewer / "cards").mkdir()
-    (paths.store_viewer / "cards" / "index.html").write_text("store cards")
-    (paths.viewer / "cards").mkdir()
-    (paths.viewer / "cards" / "index.html").write_text("local cards")
-    tick(tmp_path, now=NOW + timedelta(minutes=5), git=_git(), rebuild=rebuild)
-    row = paths.page.read_text().split("class='screens'", 1)[1].split("</nav>", 1)[0]
-    assert "<a href='../viewer_store/runs/viewer/cards/index.html'>カードの一覧</a>" in row
 
 
 def test_tick_judges_the_two_screens_separately(tmp_path: Path) -> None:
@@ -693,7 +687,7 @@ def test_store_failure_does_not_rebuild_the_local_screen(tmp_path: Path) -> None
     tick(tmp_path, now=NOW, git=_git(), rebuild=rebuild)
     assert (rebuild.count("local"), rebuild.count("store")) == (2, 2)
     assert paths.fingerprint_local.is_file() and not paths.fingerprint_store.exists()
-    assert "研究の画面（研究の置き場）の作り直しに失敗した" in paths.page.read_text()
+    assert "戦略と結果（研究の置き場の写し）の作り直しに失敗した" in paths.page.read_text()
     assert "研究の画面（研究の置き場）の作り直しに失敗した" in paths.log.read_text()
     assert not (paths.store_viewer / "index.html").exists()
 
@@ -708,7 +702,7 @@ def test_local_failure_does_not_rebuild_the_store_screen(tmp_path: Path) -> None
     rebuild = _SidedRebuild(local=1)
     tick(tmp_path, now=NOW, git=_git(), rebuild=rebuild)
     assert paths.fingerprint_store.is_file() and not paths.fingerprint_local.exists()
-    assert "研究の画面（手元）の作り直しに失敗した" in paths.page.read_text()
+    assert "戦略と結果（手元）の作り直しに失敗した" in paths.page.read_text()
     store_calls = rebuild.count("store")
 
     tick(tmp_path, now=NOW + timedelta(minutes=5), git=_git(), rebuild=rebuild)
@@ -723,7 +717,8 @@ def test_unreadable_fetch_time_skips_only_the_store_screen(tmp_path: Path) -> No
     rebuild = _SidedRebuild()
     tick(tmp_path, now=NOW, git=_git(), rebuild=rebuild)
     assert (rebuild.count("local"), rebuild.count("store")) == (2, 0)
-    assert "研究の画面（研究の置き場）を作り直せない（入力を読めない）" in paths.page.read_text()
+    note = "戦略と結果（研究の置き場の写し）を作り直せない（入力を読めない）"
+    assert note in paths.page.read_text()
     assert paths.fingerprint_local.is_file() and not paths.fingerprint_store.exists()
 
 
@@ -736,9 +731,5 @@ def test_without_store_settings_nothing_of_the_store_is_touched(tmp_path: Path) 
     assert rebuild.count("store") == 0
     assert not paths.fingerprint_store.exists() and not paths.store_out.exists()
     page = paths.page.read_text()
-    assert "<a href='index.html'>研究の画面</a>" in page and "研究の置き場" not in page
-    # 写しの画面が無いときは、手元の画面とそのカードの一覧が 1 つの研究の画面（今と同じ）。
-    (paths.viewer / "cards").mkdir()
-    (paths.viewer / "cards" / "index.html").write_text("local cards")
-    tick(tmp_path, now=NOW + timedelta(minutes=5), git=_git(), rebuild=rebuild)
-    assert "<a href='cards/index.html'>カードの一覧</a>" in paths.page.read_text()
+    # 写しの画面が無いときは、手元の画面が 1 つの研究の画面（今と同じ）。
+    assert "<a class='tab' href='index.html'>戦略と結果</a>" in page and "研究の置き場" not in page

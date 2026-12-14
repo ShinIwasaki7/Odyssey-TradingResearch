@@ -467,7 +467,8 @@ def test_the_same_card_gives_the_same_bytes(tmp_path: Path) -> None:
     assert first.read_bytes() == second.read_bytes()
 
 
-def test_all_writes_every_place_and_an_index(tmp_path: Path, capsys: Any) -> None:
+def test_all_writes_every_place_without_a_card_list(tmp_path: Path, capsys: Any) -> None:
+    """`--all` は全カードの詳しい説明を書き、カードの一覧のページは書かない（D43 §6.2）。"""
     places = tmp_path / "research/hypotheses"
     (places / "queue").mkdir(parents=True)
     (places / "done").mkdir(parents=True)
@@ -486,93 +487,84 @@ def test_all_writes_every_place_and_an_index(tmp_path: Path, capsys: Any) -> Non
     assert sorted(path.name for path in out.iterdir()) == [
         "a-20261120-old-cross.html",
         "h-20261120-dual-ema.html",
-        "index.html",
     ]
-    index = (out / "index.html").read_text(encoding="utf-8")
-    assert "<a href='h-20261120-dual-ema.html'>" in index
-    # 口の列は「AI」「人間」（人間の画面の感想 2026-12-01）。カードの値 `mouth` は変えない。
-    assert "<td>AI</td>" in index
-    assert "<td>人間</td>" in index
-    assert "の口" not in index
-    assert "ブレイクアウト → 成行注文 → ストップロス → リスクリワード比による利確" in index
     printed = capsys.readouterr().out
     assert "カード 2 枚・読めない 0 枚" in printed
 
     (places / "queue/h-20261121-broken.yaml").write_bytes(b"schema_version: 9\n")
     assert main(["--all", "--repo-root", str(tmp_path), "--runs-root", str(tmp_path)]) == 2
-    assert "読めない:" in (out / "index.html").read_text(encoding="utf-8")
+    captured = capsys.readouterr()
+    assert "読めない 1 枚" in captured.out
+    assert "h-20261121-broken.yaml" in captured.err
 
 
-def test_each_card_page_links_back_to_the_index_at_top_and_bottom(tmp_path: Path) -> None:
-    """一覧 → カード → 一覧と行き来できる（人間の画面の感想 2026-12-01）。"""
+def test_d3_all_removes_the_old_card_list_page(tmp_path: Path) -> None:
+    """前に書いたカードの一覧のページ（`cards/index.html`）を消す（D43 §6.2、照合表 D3）。"""
     places = tmp_path / "research/hypotheses/queue"
     places.mkdir(parents=True)
     (places / "h-20261120-dual-ema.yaml").write_bytes(card_bytes(card_data(title="dual-ema")))
-    assert main(["--all", "--repo-root", str(tmp_path), "--runs-root", str(tmp_path)]) == 0
     out = tmp_path / "runs/viewer/cards"
-    page = (out / "h-20261120-dual-ema.html").read_text(encoding="utf-8")
-    back = "<a href='index.html'>← カードの一覧へ戻る</a>"
-    assert page.count(back) == 2
-    experiment = build(card_bytes(card_data(title="dual-ema"))).card.experiment_id
-    viewer = (
-        f"<a href='../index.html#{experiment}/1/strategy' target='_top' data-back>"
-        "← 研究の画面へ戻る</a>"
-    )
-    nav = f"<nav class='back'>{back}{viewer}</nav>"
-    body = page.split("<body>", 1)[1]
-    assert body.lstrip().startswith(nav)
-    assert body.split("</body>", 1)[0].rstrip().endswith(nav)
-    assert "口: 人間・" in page
-    # 相対パスの行き先が実在する（同じフォルダの一覧と、一覧からのカード）。
-    assert (out / "index.html").is_file()
-    index = (out / "index.html").read_text(encoding="utf-8")
-    assert "<a href='h-20261120-dual-ema.html'>" in index
+    out.mkdir(parents=True)
+    (out / "index.html").write_text("old card list", encoding="utf-8")
+    assert main(["--all", "--repo-root", str(tmp_path), "--runs-root", str(tmp_path)]) == 0
+    assert not (out / "index.html").exists()
     assert (out / "h-20261120-dual-ema.html").is_file()
 
 
-def test_u5_the_card_page_and_the_index_link_back_to_the_research_viewer(tmp_path: Path) -> None:
-    """読み戻しのページと一覧の上と下に研究の画面へ戻るリンク（D30 §9 の U5、仮置き 37・38）。"""
+def test_d1_d2_the_card_page_has_the_top_bar_and_no_back_links(tmp_path: Path) -> None:
+    """上の帯（今いるタブ「戦略と結果」）だけで、戻る用のリンクとタブを閉じるスクリプトが無い。
+    見出しは「詳しい説明 — 表示名」、立案者は「岩﨑」「AI」（D43 §6.1、照合表 D1・D2）。"""
     places = tmp_path / "research/hypotheses/queue"
     places.mkdir(parents=True)
     (places / "h-20261120-dual-ema.yaml").write_bytes(card_bytes(card_data(title="dual-ema")))
+    ai = card_data(mouth="ai", title="old-cross", symbol="EURJPY")
+    (places / "a-20261120-old-cross.yaml").write_bytes(card_bytes(ai))
     assert main(["--all", "--repo-root", str(tmp_path), "--runs-root", str(tmp_path)]) == 0
     out = tmp_path / "runs/viewer/cards"
-    index = (out / "index.html").read_text(encoding="utf-8")
-    nav = (
-        "<nav class='back'><a href='../index.html' target='_top' data-back>"
-        "← 研究の画面へ戻る</a></nav>"
-    )
-    screens = (
-        "<nav class='screens' aria-label='画面の行き来'>"
-        "<span class='off'>進行状況（まだ無い）</span>"
-        "<a href='../index.html'>研究の画面</a>"
-        "<span aria-current='page'>カードの一覧</span></nav>"
-    )
-    body = index.split("<body>", 1)[1].split("</body>", 1)[0].strip()
-    # 上に行き来の行（D41 の仮置き 9）、その下と最後に研究の画面へ戻るリンク。
-    assert body.startswith(screens + nav) and body.endswith(nav)
-    # 相対の行き先は研究の画面の既定の置き場（runs/viewer/index.html）に届く。
-    assert (out / readback.VIEWER_PAGE).resolve() == (tmp_path / "runs/viewer/index.html").resolve()
     page = (out / "h-20261120-dual-ema.html").read_text(encoding="utf-8")
-    assert page.count("← 研究の画面へ戻る</a>") == 2
-    for text in (index, page):
-        # 別窓のときにタブを閉じるスクリプトがあり、外部へ通信しない。
-        assert "window.close()" in text and "a[data-back]" in text
+    body = page.split("<body>", 1)[1].split("</body>", 1)[0].strip()
+    bar = (
+        "<nav class='topbar' aria-label='画面の行き来'>"
+        "<span class='tab off'>進行状況（まだ無い）</span>"
+        "<a class='tab' href='../index.html' aria-current='page'>戦略と結果</a>"
+        "<span class='right'></span></nav>"
+    )
+    assert body.startswith(bar)
+    assert "<h1>詳しい説明 — dual_ema（GBPUSD）</h1>" in page
+    assert "<title>詳しい説明 dual_ema（GBPUSD）</title>" in page
+    assert "<code>h-20261120-dual-ema</code>" in page
+    assert "<code>c_h20261120_dual_ema_gbpusd</code>" in page
+    assert "立案者: 岩﨑・" in page and "口:" not in page
+    other = (out / "a-20261120-old-cross.html").read_text(encoding="utf-8")
+    assert "<h1>詳しい説明 — old_cross（EURJPY）</h1>" in other and "立案者: AI・" in other
+    for text in (page, other):
+        assert "戻る" not in text and "カードの一覧" not in text
+        assert "window.close()" not in text and "data-back" not in text
+        # 章 1 の見出し「ひとことで」は詳しい説明のページに残す（D43 の仮置き 32）。
+        assert "<h2>1. ひとことで</h2>" in text
         assert re.search(r"(?:src|href|action)=['\"]?(?:https?:)?//", text) is None
         assert "fetch(" not in text and "XMLHttpRequest" not in text
+    # 相対の行き先は研究の画面の既定の置き場（runs/viewer/index.html）に届く。
+    assert (out / "../index.html").resolve() == (tmp_path / "runs/viewer/index.html").resolve()
 
 
-def test_index_links_to_the_progress_page_when_it_exists(tmp_path: Path) -> None:
-    """進行状況の画面があれば、一覧の行き来の行からリンクする（D41 の仮置き 9）。"""
+def test_card_page_links_to_the_progress_page_and_the_store_screen(tmp_path: Path) -> None:
+    """進行状況の画面があればリンクする。写しの画面があれば、手元の分のページの「戦略と結果」は
+    写しの画面を指す（1 つの研究の画面。D41 §6、D43 §3.1）。"""
     places = tmp_path / "research/hypotheses/queue"
     places.mkdir(parents=True)
     (places / "h-20261120-dual-ema.yaml").write_bytes(card_bytes(card_data(title="dual-ema")))
     progress = tmp_path / "runs/viewer/progress.html"
     progress.parent.mkdir(parents=True)
     progress.write_text("progress", encoding="utf-8")
+    store = tmp_path / "runs/viewer_store/runs/viewer/index.html"
+    store.parent.mkdir(parents=True)
+    store.write_text("store", encoding="utf-8")
     assert main(["--all", "--repo-root", str(tmp_path), "--runs-root", str(tmp_path)]) == 0
-    index = (tmp_path / "runs/viewer/cards/index.html").read_text(encoding="utf-8")
-    assert "<a href='../progress.html'>進行状況</a>" in index
+    page = (tmp_path / "runs/viewer/cards/h-20261120-dual-ema.html").read_text(encoding="utf-8")
+    assert "<a class='tab' href='../progress.html'>進行状況</a>" in page
+    target = "../../viewer_store/runs/viewer/index.html"
+    assert f"<a class='tab' href='{target}' aria-current='page'>戦略と結果</a>" in page
 
 
 def test_input_errors_end_with_exit_code_2(tmp_path: Path) -> None:
