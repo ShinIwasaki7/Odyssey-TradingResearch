@@ -32,7 +32,7 @@ from tools.cloud.compute_agent.job import (
     out_prefix,
 )
 from tools.cloud.compute_agent.store import file_sha256
-from tools.ops.run_experiment import EXIT_TIMED_OUT, Plan
+from tools.ops.run_experiment import EXIT_TIMED_OUT
 
 JOB = "card-run-v1-a1"
 SNAP = "5" * 64
@@ -115,8 +115,8 @@ class Setup:
         self.store.seed(f"data/snapshots/{SNAP}/USDJPY/part.parquet", b"bars")
         self.store.seed(VD + "launch.json", b'{"job": 1}')
         self.kind = kind
-        self.charts_calls: list[tuple[Plan, int]] = []
-        self.on_charts: Any = None
+        #: コマンドが終わった後・反映の前に呼ぶ口（試験の割り込み。時間の記録を書くときに呼ぶ）。
+        self.after_command: Any = None
 
     def spec(self, **changes: Any) -> JobSpec:
         sha = file_sha256_bytes(b'{"job": 1}')
@@ -141,7 +141,7 @@ class Setup:
             "runs": (),
             "experiment_bindings": False,
             "time_limit_seconds": 3600,
-            "charts": self.kind == "run",
+            "charts": False,
             "disk_gib": 60,
         }
         values.update(changes)
@@ -157,11 +157,10 @@ class Setup:
         environ: dict[str, str] | None = None,
         ledger_store: agents.LedgerStoreFactory | None = None,
     ) -> agents.Agent:
-        def charts(plan: Plan, code: int) -> int | None:
-            self.charts_calls.append((plan, code))
-            if self.on_charts is not None:
-                self.on_charts()
-            return 0
+        def rss() -> int:
+            if self.after_command is not None:
+                self.after_command()
+            return 123456
 
         env = {
             "PATH": "/usr/bin:/bin",
@@ -178,8 +177,7 @@ class Setup:
             paths=agents.AgentPaths(repo=self.repo, work=self.tmp / "work"),
             odyssey=(sys.executable, str(self.script)),
             environ=env,
-            rss=lambda: 123456,
-            charts=charts,
+            rss=rss,
             ledger_store=ledger_store,
         )
 
@@ -217,28 +215,41 @@ def test_success_markers_order_and_reflection(tmp_path: Path) -> None:
     assert not any(key.endswith("console.log") for key in s.store.objects)
     done = s.done()
     assert done["exit_code"] == 0 and done["timed_out"] is False
-    assert done["conflicts"] == [] and done["charts_exit_code"] == 0
+    assert done["conflicts"] == [] and done["charts_exit_code"] is None
     assert done["local_trial_ledger_changed"] is False
     assert done["status"] == "ok" and done["failures"] == [] and done["incomplete_runs"] == []
     assert done["s3_trial_ledger"]["state"] == agents.LEDGER_LOCAL_STORE
     started = json.loads(s.store.text(f"jobs/{JOB}/started.json"))
     assert started["instance_type"] == "m7i.xlarge" and len(started["distributions_sha256"]) == 64
-    # 電源を切る予約の置き直し（上限 1 時間 ＋ 図の段 30 分 ＋ 上げ込み 1 時間 ＋ 10 分）
+    # 電源を切る予約の置き直し（上限 1 時間 ＋ 図の段の枠 30 分 ＋ 上げ込み 1 時間 ＋ 10 分）。
+    # 図の段は止めたが、枠の長さは変えない（D41 の仮置き 20）。
     assert s.system.shutdowns == [agents.shutdown_minutes(3600)] == [160]
-    # 図の段は作業用の写しの版のディレクトリで
-    (plan, code) = s.charts_calls[0]
-    assert code == 0
-    assert plan.version_dir == tmp_path / "work" / "out" / "runs" / "experiments" / "exp_a" / "v1"
-    assert plan.repo == tmp_path / "work" / "out" and plan.worktree == s.repo
+    assert agents.CHARTS_WINDOW_SECONDS == 30 * 60
+    # 図の段は走らない（D41 §5 の 3・4）: 版のディレクトリに図を置かない。
+    assert not any("/charts/" in key for key in s.store.objects)
 
 
-def test_command_failure_is_reflected_without_charts(tmp_path: Path) -> None:
+@pytest.mark.parametrize("charts", [False, True])
+def test_the_chart_field_is_accepted_but_no_chart_is_made(tmp_path: Path, charts: bool) -> None:
+    """仕事の書式の `charts` は互換のために受け取る。真（前に書いた仕事の書式）でも図を作らない
+    （D41 §5 の 4、D41-5 (a)）。"""
+    s = Setup(tmp_path)
+    s.put_job(s.spec(charts=charts))
+    assert s.agent().run() == agents.EXIT_DONE
+    done = s.done()
+    assert done["status"] == "ok" and done["charts_exit_code"] is None
+    assert not any("/charts/" in key for key in s.store.objects)
+    assert not (
+        tmp_path / "work" / "out" / "runs" / "experiments" / "exp_a" / "v1" / "charts"
+    ).exists()
+
+
+def test_command_failure_is_reflected(tmp_path: Path) -> None:
     s = Setup(tmp_path)
     s.put_job(s.spec())
     assert s.agent(mode="fail").run() == agents.EXIT_DONE
     assert s.done()["exit_code"] == 3
     assert s.store.text(VD + "exit_code.txt") == "3\n"
-    assert s.charts_calls == []
 
 
 def test_time_limit_terminates_and_reflects_version_dir_only(tmp_path: Path) -> None:
@@ -250,7 +261,6 @@ def test_time_limit_terminates_and_reflects_version_dir_only(tmp_path: Path) -> 
     assert s.store.keys("runs/" + RUN) == []  # run の詳細は上げない（仮置き 47）
     assert s.store.text(VD + "exit_code.txt") == "124\n"
     assert VD + "time.log" in s.store.objects
-    assert s.charts_calls == []
 
 
 _CHILD_IGNORING_SIGTERM = r"""
@@ -374,7 +384,7 @@ def test_reflection_gives_up_after_one_hour(tmp_path: Path) -> None:
 def test_version_dir_conflict_keeps_canonical_and_parks_working_copy(tmp_path: Path) -> None:
     s = Setup(tmp_path)
     s.put_job(s.spec())
-    s.on_charts = lambda: s.store.seed(VD + "launch.json", b'{"someone": "else"}')
+    s.after_command = lambda: s.store.seed(VD + "launch.json", b'{"someone": "else"}')
     assert s.agent().run() == agents.EXIT_DONE
     done = s.done()
     assert [c["kind"] for c in done["conflicts"]] == ["VERSION_DIR_CONFLICT"]
@@ -515,7 +525,7 @@ def test_s3_ledger_change_is_recorded_but_not_a_failure(tmp_path: Path) -> None:
     s.put_job(s.spec())
     ledger: FakeObjectStore = FakeObjectStore()
     ledger.seed(LEDGER_KEY, b"line\n")
-    s.on_charts = lambda: ledger.seed(LEDGER_KEY, b"line\nline\n")  # コマンドの間に書かれた
+    s.after_command = lambda: ledger.seed(LEDGER_KEY, b"line\nline\n")  # コマンドの間に書かれた
     assert s.agent(ledger_store=_ledger_factory(ledger, [])).run() == agents.EXIT_DONE
     done = s.done()
     assert done["s3_trial_ledger"]["state"] == agents.LEDGER_CHANGED
@@ -533,7 +543,7 @@ def test_s3_ledger_unreadable_is_unverified_not_unchanged(tmp_path: Path, when: 
     if when == "before":
         ledger.fail["head"] = 1
     elif when == "after":
-        s.on_charts = lambda: ledger.fail.update({"head": 1})
+        s.after_command = lambda: ledger.fail.update({"head": 1})
     assert s.agent(ledger_store=factory).run() == agents.EXIT_DONE
     done = s.done()
     assert done["s3_trial_ledger"]["state"] == agents.LEDGER_UNVERIFIED

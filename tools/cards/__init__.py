@@ -1,8 +1,6 @@
 """仮説カードを人間が確かめるための道具（D30 §4。カードの読み戻し）。
 
 - `sentences`: カードの戦略と部品の説明から、機械的に日本語の文を組み立てる（AI を呼ばない）。
-  トレードの図（`tools/viewer/trade_charts.py`）も「Entry の条件」「Exit の条件」の文を
-  ここから取る。
 - `wiring`: 配線の図（SVG）。
 - `readback`: 読み戻しの HTML とコマンド（`python -m tools.cards.readback`）。
 - `figure_script`: 規則の模式図の台本の形と機械の検査（D41 §4.2・§4.4。AI を呼ばない）。

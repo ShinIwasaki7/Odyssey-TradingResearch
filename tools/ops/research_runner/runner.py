@@ -5706,7 +5706,9 @@ class Runner:
                 runs=tuple(runs),
                 experiment_bindings=kind == "run",
                 time_limit_seconds=limit,
-                charts=kind == "run",
+                # 図の段は止めた（D41 §5 の 3、仮置き 20）。項目は計算機の側の読み手との
+                # 互換のために残し、偽だけを書く。
+                charts=False,
                 disk_gib=disk,
             )
         )

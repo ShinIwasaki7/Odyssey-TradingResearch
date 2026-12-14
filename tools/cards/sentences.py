@@ -17,8 +17,8 @@
 - 部品がカタログに無い・説明が無いときは、推測の文を書かずに「〔説明が無い部品 …〕」と出し、
   `problems` に理由を残す（D30 の仮置き 11）。
 
-トレードの図（`tools/viewer/trade_charts.py`。D30 §5.4 の 7・試験 R7）は `entry_exit_conditions`
-の「Entry の条件」「Exit の条件」をそのまま使う。
+`entry_exit_conditions` の「Entry の条件」「Exit の条件」は読み戻しが使う。トレードの図の道具
+（もとはこの文を使っていた。D30 §5.4 の 7）は D41 の実装 PR 5 で消した（D41 §5 の 4、D41-5 (a)）。
 """
 
 from __future__ import annotations
