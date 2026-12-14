@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>戦略のページ</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0;background:#fff;color:#14181f;font:16px/1.55 "Hiragino Sans","Hiragino Kaku Gothic ProN","Noto Sans JP",system-ui,sans-serif;font-variant-numeric:tabular-nums}
+a{color:#5c6370;text-decoration:none}a:hover{color:#14181f}
+.d{display:inline-block;width:10px;height:10px;border-radius:50%;flex:none}
+.v{display:flex;gap:8px;align-items:center;padding:5px 16px 5px 26px;font-size:13px;color:#14181f}
+.n{font-weight:700;font-size:13.5px;padding:10px 16px 2px;word-break:break-all}
+button{font:inherit;cursor:pointer}
+</style>
+</helmet>
+<div style="min-height: 100vh">
+<nav aria-label="画面の行き来" style="display: flex; flex-wrap: wrap; align-items: center; gap: 4px 28px; padding: 0 32px; min-height: 56px; border-bottom: 1px solid #d5d9e0; font-size: 15px">
+<a href="Main.dc.html" style="padding: 16px 0">進行状況</a>
+<a href="Results.dc.html" aria-current="page" style="padding: 16px 0; font-weight: 700; color: #14181f; box-shadow: inset 0 -3px #14181f">戦略と結果</a>
+<span style="margin-left: auto; color: #5c6370; font-size: 13px">作成 20:35</span>
+</nav>
+<div style="display: flex; flex-wrap: wrap">
+<main style="flex: 999 1 560px; min-width: 0; max-width: 1240px; margin: 0 auto; padding: 26px 32px 56px">
+<h1 style="margin: 0; font-size: 26px; line-height: 1.25; font-weight: 800">channel_trail_long（GBPJPY）<span style="font-size: 17px; font-weight: 600; color: #5c6370; margin-left: 10px">版 3</span></h1>
+<div style="display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; margin: 8px 0 18px; font-size: 13px; color: #5c6370">
+<span style="background: #fde8e6; color: #b42318; font-weight: 700; padding: 2px 10px; border-radius: 999px">共通基準を満たさない</span>
+<span>立案者 AI</span>
+<span>正式な識別子 c_a20261125_channel_trail_long_gbpjpy</span>
+<span>終わった日 12/11</span>
+<span>判定・日付は見本用の架空の値</span>
+</div>
+<div style="display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 0 0 18px; font-size: 14px">
+<span style="color: #5c6370">版</span>
+<a href="#" style="display: inline-flex; gap: 6px; align-items: center; padding: 8px 14px; border: 1px solid #d5d9e0; border-radius: 999px; color: #14181f"><span class="d" style="background: #b42318"></span>版 1</a>
+<a href="#" style="display: inline-flex; gap: 6px; align-items: center; padding: 8px 14px; border: 1px solid #d5d9e0; border-radius: 999px; color: #14181f"><span class="d" style="background: #b42318"></span>版 2</a>
+<span aria-current="true" style="display: inline-flex; gap: 6px; align-items: center; padding: 8px 14px; border: 1px solid #14181f; border-radius: 999px; background: #14181f; color: #fff; font-weight: 700"><span class="d" style="background: #ff8a80"></span>版 3</span>
+</div>
+<div role="tablist" style="display: flex; gap: 4px; border-bottom: 1px solid #d5d9e0; margin-bottom: 22px">
+<button role="tab" onClick="{{ pickStrategy }}" style="border: 0; background: none; padding: 10px 18px; font-size: 15px; font-weight: 700; min-height: 44px; color: {{cStrategy}}; box-shadow: {{sStrategy}}">戦略</button>
+<button role="tab" onClick="{{ pickResults }}" style="border: 0; background: none; padding: 10px 18px; font-size: 15px; font-weight: 700; min-height: 44px; color: {{cResults}}; box-shadow: {{sResults}}">結果</button>
+<button role="tab" onClick="{{ pickCompare }}" style="border: 0; background: none; padding: 10px 18px; font-size: 15px; font-weight: 700; min-height: 44px; color: {{cCompare}}; box-shadow: {{sCompare}}">版の比較</button>
+</div>
+<sc-if value="{{ isStrategy }}" hint-placeholder-val="{{ true }}">
+<div style="display: flex; flex-direction: column; gap: 26px">
+<section>
+<h2 style="font-size: 16px; margin: 0 0 6px; font-weight: 800">ルール</h2>
+<p style="margin: 0; max-width: 46em">一時間足の終値が、直近 N 本（120 か 240）の一時間足の高値の最大を上抜けたら成行で買う。損切りは直近 M 本（60 か 120）の一時間足の安値の最小に置き、保有中は一時間足の確定ごとに同じ水準へ損切りを引き上げる。利確は置かず、追従する損切りだけで出る。買いだけ。</p>
+</section>
+<section>
+<h2 style="font-size: 16px; margin: 0 0 10px; font-weight: 800">規則の図</h2>
+<div style="display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px">
+<div style="border: 1px solid #d5d9e0; border-radius: 6px; padding: 14px; display: flex; flex-direction: column; gap: 8px">
+<div style="font-weight: 700; font-size: 14px">市場の状態</div>
+<div style="height: 120px; display: flex; align-items: center; justify-content: center; background: #f2f4f7; border-radius: 4px; color: #5c6370; font-size: 14px">条件なし</div>
+<div style="font-size: 13px; color: #5c6370">この戦略は相場の状態で取引を絞らない。</div>
+</div>
+<div style="border: 1px solid #d5d9e0; border-radius: 6px; padding: 14px; display: flex; flex-direction: column; gap: 8px">
+<div style="font-weight: 700; font-size: 14px">入る合図</div>
+<svg viewBox="0 0 240 120" role="img" aria-label="終値が直近の高値の最大を上抜けて買う図" style="width: 100%; height: 120px; background: #f2f4f7; border-radius: 4px">
+<line x1="10" y1="48" x2="230" y2="48" stroke="#5c6370" stroke-width="1.5" stroke-dasharray="5 4"></line>
+<polyline points="10,92 34,70 56,84 80,58 104,78 128,62 152,72 176,54 198,34 226,26" fill="none" stroke="#14181f" stroke-width="2"></polyline>
+<circle cx="198" cy="34" r="9" fill="#1f5fd1"></circle>
+<text x="198" y="38" text-anchor="middle" font-size="11" font-weight="700" fill="#fff">1</text>
+<text x="12" y="42" font-size="10" fill="#5c6370">直近 N 本の高値の最大</text>
+</svg>
+<div style="font-size: 13px; color: #5c6370">1. 一時間足の終値が点線を上抜けたら成行で買う。</div>
+</div>
+<div style="border: 1px solid #d5d9e0; border-radius: 6px; padding: 14px; display: flex; flex-direction: column; gap: 8px">
+<div style="font-weight: 700; font-size: 14px">出口</div>
+<svg viewBox="0 0 240 120" role="img" aria-label="損切りを引き上げ、価格が触れたら出る図" style="width: 100%; height: 120px; background: #f2f4f7; border-radius: 4px">
+<polyline points="10,100 70,100 70,82 130,82 130,62 226,62" fill="none" stroke="#b42318" stroke-width="1.5" stroke-dasharray="5 4"></polyline>
+<polyline points="10,84 36,70 60,76 88,54 112,60 140,36 164,44 186,30 206,48 222,62" fill="none" stroke="#14181f" stroke-width="2"></polyline>
+<circle cx="130" cy="72" r="9" fill="#1f5fd1"></circle>
+<text x="130" y="76" text-anchor="middle" font-size="11" font-weight="700" fill="#fff">2</text>
+<circle cx="222" cy="62" r="9" fill="#1f5fd1"></circle>
+<text x="222" y="66" text-anchor="middle" font-size="11" font-weight="700" fill="#fff">3</text>
+<text x="12" y="114" font-size="10" fill="#b42318">損切り＝直近 M 本の安値の最小</text>
+</svg>
+<div style="font-size: 13px; color: #5c6370">2. 足の確定ごとに損切りを引き上げる。3. 価格が損切りに触れたら出る。利確は置かない。</div>
+</div>
+</div>
+<p style="font-size: 13px; color: #5c6370; margin: 8px 0 0">図は架空の値動きの上の模式図。版 1 のカードの図で、この版の変更は下の「前の版からの変更の要点」を見る。</p>
+</section>
+<div><a href="#" style="display: inline-block; padding: 9px 16px; border: 1px solid #1f5fd1; border-radius: 6px; color: #1f5fd1; font-weight: 700; font-size: 14px">詳しい説明 ↗</a><span style="margin-left: 12px; font-size: 13px; color: #5c6370">条件の全文・部品・数値の対応。このタブから外へのリンクはこの 1 つだけ。</span></div>
+<section style="display: flex; flex-direction: column; gap: 8px">
+<div style="border: 1px solid #d5d9e0; border-radius: 6px; padding: 12px 16px; font-weight: 700; font-size: 14px">▸ 仮説<span style="font-weight: 400; color: #5c6370; margin-left: 10px">いまの中身のまま</span></div>
+<div style="border: 1px solid #d5d9e0; border-radius: 6px; padding: 12px 16px; font-weight: 700; font-size: 14px">▸ 前の版からの変更の要点<span style="font-weight: 400; color: #5c6370; margin-left: 10px">いまの中身のまま</span></div>
+<div style="border: 1px solid #d5d9e0; border-radius: 6px; padding: 12px 16px; font-weight: 700; font-size: 14px">▸ 詳しい中身（部品・役割・実験設定）<span style="font-weight: 400; color: #5c6370; margin-left: 10px">いまの中身のまま</span></div>
+</section>
+</div>
+</sc-if>
+<sc-if value="{{ isOther }}" hint-placeholder-val="{{ false }}">
+<p style="color: #5c6370; margin: 0">「結果」と「版の比較」のタブの中身は、いまの画面から変えません。変わるのは、最初に開くタブが「戦略」になることだけです。</p>
+</sc-if>
+</main>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":1180}}'>
+class Component extends DCLogic {
+renderVals() {
+const tab = (this.state && this.state.tab) || 'strategy';
+const c = (k) => tab === k ? '#1f5fd1' : '#5c6370';
+const sh = (k) => tab === k ? 'inset 0 -3px #1f5fd1' : 'none';
+return {
+isStrategy: tab === 'strategy',
+isOther: tab !== 'strategy',
+cStrategy: c('strategy'), sStrategy: sh('strategy'),
+cResults: c('results'), sResults: sh('results'),
+cCompare: c('compare'), sCompare: sh('compare'),
+pickStrategy: () => this.setState({ tab: 'strategy' }),
+pickResults: () => this.setState({ tab: 'results' }),
+pickCompare: () => this.setState({ tab: 'compare' })
+};
+}
+}
+</script>
+</body>
+</html>
