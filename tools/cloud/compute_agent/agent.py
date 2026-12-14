@@ -27,8 +27,10 @@
    仮置き 64）、審査なら審査台帳の写し。**元の実験の再現の仕事は、版のディレクトリの反映（と
    控えとの比べ）だけを飛ばす**。run の詳細とほかの成果物は今までどおり上げる（人間の決定
    2026-12-14。D37 §5.3.8 の決定 1。再現の間に実行器が同じ版へ分析メモを書いても、食い違いの
-   止まり `VERSION_DIR_CONFLICT` にしない）。時間の上限で終わったときは版のディレクトリだけ
-   （仮置き 47。再現の仕事なら何も反映しない）。最後に `done.json`。上げきれない物（書き終わって
+   止まり `VERSION_DIR_CONFLICT` にしない。作業用の写しは `jobs/<id>/version_dir/` にも上げず、
+   `done.json` にだけ印 `version_dir_skipped` を書く）。時間の上限で終わったときは版の
+   ディレクトリだけ（仮置き 47。再現の仕事なら何も反映しない。人間の決定 2026-12-14）。最後に
+   `done.json`。上げきれない物（書き終わって
    いない run の詳細・ふつうのファイルでない物）があれば、完成した物は反映したうえで
    `done.json` の `status` を `failed` にし、終了コード 6 で終わる（人間の決定 2026-12-07。
    D37 §5.2.1 の 16）。
@@ -118,6 +120,7 @@ __all__ = [
     "EXIT_NO_MARKER",
     "PREPARE_SECONDS",
     "UPLOAD_SECONDS",
+    "VERSION_DIR_SKIPPED",
     "Agent",
     "AgentPaths",
     "LedgerStoreFactory",
@@ -177,6 +180,10 @@ _STAGING: Final = "staging/"
 #: 再現の仕事。人間の決定 2026-12-14。D37 §5.3.8 の決定 1）。関門のレポートの仕事は、これとは別に
 #: 何も反映しない（仮置き 64）。
 _NO_VERSION_DIR_REFLECTION: Final = frozenset({"reproduce"})
+#: 上の処理の種類の `done.json` にだけ足す印（版のディレクトリへの反映を飛ばした。値は常に真。
+#: 人間の決定 2026-12-14。D37 §5.3.8 (8) の点 6）。ほかの処理の種類の `done.json` には書かない。
+#: 実行器（`parse_done`）は読まない。
+VERSION_DIR_SKIPPED: Final = "version_dir_skipped"
 _PREPARE_OVER: Final = "準備の枠（起動から 1 時間）を超えた（D37 §5.2 の手順 4）"
 
 
@@ -774,6 +781,7 @@ class Agent:
             "time_limit_seconds": job.time_limit_seconds,
             "charts_exit_code": ran.charts_exit_code,
             "reflected": {"objects": total.objects, "bytes": total.size},
+            **({VERSION_DIR_SKIPPED: True} if job.kind in _NO_VERSION_DIR_REFLECTION else {}),
             "conflicts": [*total.conflicts, *conflicts],
             "incomplete_runs": total.incomplete,
             **extra,
