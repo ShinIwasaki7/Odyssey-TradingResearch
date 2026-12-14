@@ -26,9 +26,9 @@
    ``viewer_exit_code.txt`` と ``viewer.log`` に残す（仮置き 21）。画面の道具が失敗しても run の
    扱いは変えない。
 
-図の段の関数 ``refresh_charts`` と ``build_charts_command`` は、AWS の計算機の側
-（``tools.cloud.compute_agent.agent``）がまだ呼ぶので残す（包みからは呼ばない）。計算機の側の
-図の段を止めて、これらを消すのは D41 の実装 PR 5（D41 §5 の 3・4、仮置き 20）。
+図の段の関数（``refresh_charts`` と ``build_charts_command``）と図の道具
+（``tools.viewer.trade_charts``）は、AWS の計算機の側の図の段と一緒に D41 の実装 PR 5 で消した
+（D41 §5 の 3・4、D41-5 (a)）。戻すときは git の履歴から戻す。
 
 しないこと: 成績・``console.log``・レポート・画面の HTML を読むこと、台帳のコミットと push（人間が
 行う。D14-11 (a)）、snapshot の事前確認、再現の実行（仮置き 18）、止まった run の再実行。
@@ -72,25 +72,8 @@ EXIT_NOT_STARTED = 127
 #: の 1）。
 VARIANT_MODES = ("parallel", "serial")
 DEFAULT_VARIANT_MODE = "parallel"
-#: 図の段の置き場（版のディレクトリの下。D30 §5.5）と、そこに書くファイルの名前。包みからは
-#: 呼ばない（D41 §5 の 2）。AWS の計算機の側の図の段だけが使う（D41 の実装 PR 5 で消す）。
-CHARTS_DIR = "charts"
-CHARTS_PAGE = "index.html"
-#: 書きかけの名前の印。図の道具は、ページを書きかけの名前で渡されると縮小の図も書きかけの
-#: 名前で書く（`tools.viewer.trade_charts` の `thumbnail_path`）。
-PARTIAL_SUFFIX = ".tmp"
-#: 図の道具の書きかけ。終了コード 0 で書き終えたときだけ `index.html` に置き換える（途中で
-#: 止まった書きかけが、前に作った図を壊さないように）。
-CHARTS_PARTIAL = CHARTS_PAGE + PARTIAL_SUFFIX
-#: 縮小の図（D30-11 (a)、D30 の仮置き 41。研究の画面は D41 で載せなくなった）。図のページと
-#: 同じく書きかけ（`win.svg.tmp`）から置き換える。
-CHARTS_THUMBNAILS = ("win.svg", "loss.svg")
-CHARTS_EXIT_CODE = "charts_exit_code.txt"
-CHARTS_LOG = "charts.log"
-#: 図の段の時間の上限（秒）。止まった図の道具が後の段を待たせ続けないように。図は run 1 つ・
-#: 場面 2 つだけを読む。
-CHARTS_TIMEOUT_SECONDS = 30 * 60
-#: 図の段が時間の上限で止められたときに書く終了コード（GNU `timeout` と同じ値）。
+#: 時間の上限で止められたときに書く終了コード（GNU `timeout` と同じ値）。包みは使わない。AWS の
+#: 計算機の係（`tools.cloud.compute_agent.agent`）が同じ値を使う。
 EXIT_TIMED_OUT = 124
 
 
@@ -196,31 +179,6 @@ def build_viewer_command(plan: Plan) -> list[str]:
         "--repo-root",
         str(plan.worktree),
         "--open",
-    ]
-
-
-def build_charts_command(plan: Plan, out: Path) -> list[str]:
-    """その版のトレードの図を作るコマンド（D30 §5.5。道具の使い方は `trade_charts` の説明）。
-
-    置き場はすべて絶対パスで渡す。run と同じ snapshot の基点（`--snapshots`）を読み、カードは
-    研究の画面と同じく worktree の `research/hypotheses/` から引く。出力は `out`（書きかけ）。
-    """
-    return [
-        sys.executable,
-        "-m",
-        "tools.viewer.trade_charts",
-        "--runs-root",
-        str(plan.repo),
-        "--experiment",
-        plan.experiment_id,
-        "--version",
-        str(plan.experiment_version),
-        "--snapshots",
-        str(plan.snapshots),
-        "--repo-root",
-        str(plan.worktree),
-        "--out",
-        str(out),
     ]
 
 
@@ -342,97 +300,6 @@ def execute(plan: Plan) -> int:
     (plan.version_dir / "exit_code.txt").write_text(f"{code}\n", encoding="utf-8")
     (plan.version_dir / "finished_at_utc.txt").write_text(_now() + "\n", encoding="utf-8")
     refresh_viewer(plan)
-    return code
-
-
-def _text(value: str | bytes | None) -> str:
-    if value is None:
-        return ""
-    return value.decode("utf-8", "replace") if isinstance(value, bytes) else value
-
-
-def _run_charts_tool(plan: Plan, out: Path) -> tuple[int, str, str]:
-    """図の道具を別のプロセスで走らせる（終了コード・標準出力・標準エラー）。例外にしない。"""
-    try:
-        completed = subprocess.run(
-            build_charts_command(plan, out),
-            cwd=plan.worktree,
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=CHARTS_TIMEOUT_SECONDS,
-        )
-    except OSError as exc:
-        return EXIT_NOT_STARTED, "", f"図の道具を起動できない: {exc}\n"
-    except subprocess.TimeoutExpired as exc:
-        return (
-            EXIT_TIMED_OUT,
-            _text(exc.stdout),
-            _text(exc.stderr)
-            + f"図の道具が {CHARTS_TIMEOUT_SECONDS} 秒で終わらないので止めた（図は置かない）\n",
-        )
-    return completed.returncode, completed.stdout, completed.stderr
-
-
-def refresh_charts(plan: Plan, run_code: int) -> int | None:
-    """その版のトレードの図を作る（D30 §5.5、D30-7 (a)）。例外にしない（run の扱いを変えない）。
-
-    包み（`execute`）からは呼ばない（D41 §5 の 2）。AWS の計算機の側の図の段
-    （`tools.cloud.compute_agent.agent`）だけが呼び、D41 の実装 PR 5 で止めて消す。
-
-    書くのは `<版のディレクトリ>/charts/` の下だけ。図の道具の書きかけ（`index.html.tmp` と、
-    縮小の図の `win.svg.tmp`・`loss.svg.tmp`）は、終了コード 0 でページを書き終えたときだけ
-    置き換え、それ以外では消す（前に作った図を壊さない）。置き換えるときは縮小の図を先にし、
-    書きかけの無い場面の縮小の図は消す（新しい図にその場面が無い。古い場面を研究の画面に
-    残さない）。道具が 0 で終わってページを書かなかった（run のフォルダが無い）ときは、前の
-    図も縮小の図もそのまま。終了コードと標準出力・標準エラー（道具は置き場と場面の件数・誤りの
-    種類だけを出す）を `charts_exit_code.txt`・`charts.log` に残す。
-
-    run の終了コードが 0 でなければ呼ばない（`None` を返す。`charts/` も作らない）: 途中で
-    止まった run・同じ版の別の実行が走っている拒否（終了コード 10）の版から図を作らないため。
-    """
-    if run_code != 0:
-        print(f"run の終了コードが {run_code} なので、トレードの図を作らない", flush=True)
-        return None
-    directory = plan.version_dir / CHARTS_DIR
-    partial = directory / CHARTS_PARTIAL
-    partials = [directory / (name + PARTIAL_SUFFIX) for name in CHARTS_THUMBNAILS] + [partial]
-    try:
-        directory.mkdir(exist_ok=True)
-        for path in partials:
-            path.unlink(missing_ok=True)
-        code, stdout, stderr = _run_charts_tool(plan, partial)
-        placed = ""
-        if code == 0 and partial.is_file():
-            steps: list[str] = []
-            for name in CHARTS_THUMBNAILS:
-                thumb = directory / (name + PARTIAL_SUFFIX)
-                if thumb.is_file():
-                    thumb.replace(directory / name)
-                    steps.append(f"{name}{PARTIAL_SUFFIX} を {name} に置いた")
-                elif (directory / name).exists():
-                    (directory / name).unlink()
-                    steps.append(f"{name} を消した（新しい図にその場面が無い）")
-            partial.replace(directory / CHARTS_PAGE)
-            steps.append(f"{CHARTS_PARTIAL} を {CHARTS_PAGE} に置いた")
-            placed = "[wrapper]\n" + "".join(f"{step}\n" for step in steps)
-        for path in partials:
-            path.unlink(missing_ok=True)
-        (directory / CHARTS_LOG).write_text(
-            f"[stdout]\n{stdout}[stderr]\n{stderr}{placed}", encoding="utf-8"
-        )
-        (directory / CHARTS_EXIT_CODE).write_text(f"{code}\n", encoding="utf-8")
-    except OSError as exc:
-        # 記録も書けない（ディスクの不足など）: 包みの出力（launcher.log）にだけ残して先へ進む。
-        # 置き換えの途中で止まっても、書きかけは残さない（次の段の書きかけと混ざらないように）。
-        for path in partials:
-            try:
-                path.unlink(missing_ok=True)
-            except OSError:
-                pass
-        print(f"トレードの図の段を記録できない: {type(exc).__name__}", flush=True)
-        return EXIT_NOT_STARTED
     return code
 
 

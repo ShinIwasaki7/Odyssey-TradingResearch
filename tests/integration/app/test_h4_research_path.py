@@ -10,10 +10,9 @@
    書式 v2 の単一実行の実験設定で `odyssey-fx experiment run` に通す（設定の読込 → コンパイル →
    実行 → 記録）。run の記録の表（ファイル）に 4 時間足の部品の出力が NY の区切りの時刻で残り、
    4 時間足の確定で手仕舞った取引が残る。
-3. **図と読み戻し**（D36 §6 の 8）: トレードの図の道具の関数が、記録の表と snapshot の 15 分足から、
-   4 時間足の EMA を 15 分足の図に段の線（4 時間足の確定から次の確定まで同じ値）で出す。名前は
-   「4時間足」。カードの読み戻しは「4 時間足」と出す（読み戻しの既存の書き方。数字と「時間足」の間に
-   空白を置く）。
+3. **読み戻し**（D36 §6 の 8）: カードの読み戻しは「4 時間足」と出す（読み戻しの既存の書き方。
+   数字と「時間足」の間に空白を置く）。トレードの図の道具とその確かめは消した（D41 §5 の 4、
+   D41-5 (a)）。
 
 生成物の探索の実験設定（研究ポリシー第 6 版・格子・fold）そのものは走らせない（スワップの値の版・
 比較の前提の snapshot が要り、4 時間足の確かめと関係が無い。PR 4a の仮置き）。値はすべて人工で、
@@ -56,7 +55,6 @@ from tools.ops.hypothesis_cards.screening import (
     Screening,
     screen_card,
 )
-from tools.viewer import trade_charts as tc
 
 NEW_YORK = ZoneInfo("America/New_York")
 NY_ANCHOR_HOURS = frozenset({17, 21, 1, 5, 9, 13})
@@ -169,15 +167,19 @@ def _output_rows(ran: _Ran) -> list[dict[str, str | None]]:
     )
 
 
-def _chart_bars(ran: _Ran, series: str) -> list[tc.ChartBar]:
-    """snapshot の研究履歴の partition の足を、図の道具の足の形で読む。
+@dataclass(frozen=True)
+class _Bar:
+    """足の始まりと終わり（この試験が見るのは時刻だけ）。"""
 
-    図の道具の読み口（`SnapshotBars`）は閲覧の守り（D30 §6）で 2024-01-01 以降の足を捨てるので、
-    2026 年の人工データでは使えない。同じ partition を同じ店（`ParquetSnapshotStore`）から読む。
-    """
+    start: datetime
+    end: datetime
+
+
+def _bars(ran: _Ran, series: str) -> list[_Bar]:
+    """snapshot の研究履歴の partition の足の時刻を読む（人工の 2026 年の足）。"""
     store = ParquetSnapshotStore(root=ran.workspace.snapshots)
     readable = store.open_readable(ran.workspace.snapshot_id)
-    found: dict[datetime, tc.ChartBar] = {}
+    found: dict[datetime, _Bar] = {}
     for record in readable.manifest.partitions:
         partition = record.partition_id
         if partition.access_class is not AccessClass.RESEARCH_HISTORY:
@@ -185,20 +187,15 @@ def _chart_bars(ran: _Ran, series: str) -> list[tc.ChartBar]:
         if str(partition.series) != series:
             continue
         for bar in store.read_partition(ran.workspace.snapshot_id, partition):
-            found[bar.interval.start.value] = tc.ChartBar(
-                start=bar.interval.start.value,
-                end=bar.interval.end.value,
-                open=bar.open.value,
-                high=bar.high.value,
-                low=bar.low.value,
-                close=bar.close.value,
+            found[bar.interval.start.value] = _Bar(
+                start=bar.interval.start.value, end=bar.interval.end.value
             )
     return [found[key] for key in sorted(found)]
 
 
 def test_the_experiment_run_completes_on_the_snapshot_with_the_4h_series(ran: _Ran) -> None:
     assert ran.exit_code == 0
-    h4 = _chart_bars(ran, hp.H4)
+    h4 = _bars(ran, hp.H4)
     assert h4, "snapshot に 4 時間足が無い"
     assert all(bar.end - bar.start == timedelta(hours=4) for bar in h4)
     assert all(bar.end.astimezone(NEW_YORK).hour in NY_ANCHOR_HOURS for bar in h4)
@@ -234,50 +231,7 @@ def test_the_records_hold_the_exit_at_the_4h_close(ran: _Ran) -> None:
     assert positions == [{"status": "CLOSED"}]
 
 
-# --- 3. 図と読み戻し（D36 §6 の 8） -------------------------------------------------------
-
-
-def test_the_chart_draws_the_4h_ema_as_steps_on_the_15m_chart(ran: _Ran) -> None:
-    """図の時間足は入る合図の 15 分足。4 時間足の EMA は段の線（確定から次の確定まで同じ値）。"""
-    chart_series = tc.signal_series(ran.strategy)
-    assert chart_series == hp.M15
-    indicators = tc.indicator_lines(ran.strategy, "15m", {})
-    (line,) = [item for item in indicators.lines if item.instance_id == "h4_ema"]
-    assert line.stepped
-    assert line.timeframe == "4h_ny17"
-    assert line.label == "移動平均線 EMA（4時間足・期間 3）"
-
-    rows = _rows(
-        ran,
-        TraceTable.OUTPUTS,
-        ["producer_instance_id", "producer_output_name", "decision_time", "payload"],
-    )
-    data = tc.line_points(rows, indicators.lines)
-    points = data.points[("h4_ema", "value")]
-    assert points and not data.unreadable
-    closes = [point.at for point in points]
-    bars = [
-        bar
-        for bar in _chart_bars(ran, chart_series)
-        if hp.RUN.start.value <= bar.start and bar.end <= hp.RUN.end.value
-    ]
-    drawn = 0
-    for bar in bars:
-        value = tc.line_value(line, points, bar)
-        previous = [point for point in points if point.at <= bar.start]
-        if not previous:
-            assert value is None, bar.start  # 最初の確定より前の足には描かない
-            continue
-        assert value == previous[-1].value, bar.start
-        drawn += 1
-    assert drawn > 100
-    # 4 時間足の確定の直前の 15 分足は 1 本前の値、確定の時刻に始まる足から新しい値になる。
-    close = closes[3]
-    by_start = {bar.start: bar for bar in bars}
-    before = by_start[close - timedelta(minutes=15)]
-    after = by_start[close]
-    assert tc.line_value(line, points, before) == points[2].value
-    assert tc.line_value(line, points, after) == points[3].value
+# --- 3. 読み戻し（D36 §6 の 8） -------------------------------------------------------
 
 
 def test_the_readback_names_the_4h_timeframe() -> None:

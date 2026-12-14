@@ -11,6 +11,13 @@
   開かない（Parquet を開くのは `report.py` と `fs_store` だけ。D01 §5・ADR-0025）。
 - **出力**: `<runs-root>/runs/viewer/index.html`（git 管理外）。CSS と JS は埋め込み、外部へ通信
   しない。標準出力には置き場と件数だけを出し、成績の数値を出さない。
+- **読み戻しを探す根**（`--readback-root`。D41 の仮置き 16、実装 PR 5）: 読み戻しのファイルの有無は
+  `<readback-root>/runs/viewer/cards/` で見る。既定は `--runs-root` と同じ（いまの動き）。作業用の
+  写しから作る写しの画面は、5 分ごとの処理（`tools.viewer.progress_page`）が
+  `--runs-root <写しの根> --readback-root runs/viewer_store --out
+  runs/viewer_store/runs/viewer/index.html` で作る（写しの中には書かない）。リンクは出力のフォルダ
+  からの相対で作るので、読み戻しの「研究の画面へ戻る」（`../index.html`）は写しの画面を指し、版の
+  ディレクトリへのリンクは写しの中を指す。
 
 使い方（run の後に実行役が走らせる。D14 §2.3 の 5）::
 
@@ -100,7 +107,7 @@ import yaml
 from tools.ops.hypothesis_cards.card import CARD_ID_PATTERN, SYMBOLS, experiment_id_of
 from tools.ops.research_runner.workcopy import fetched_at
 from tools.viewer.markdown_html import Document, convert
-from tools.viewer.style import NavLink, nav_row
+from tools.viewer.style import NavLink, nav_row, progress_href, research_screen_links
 
 # --- 語彙の表示 ---------------------------------------------------------------------
 
@@ -159,13 +166,13 @@ _MARKET_REF = re.compile(
     r"^market:(?P<symbol>[A-Z]+)/(?P<tf>[^/]+)/(?P<side>[a-z]+):(?P<field>\w+)$"
 )
 
-#: 読み戻しの置き場（`<runs-root>` からの相対。`tools.cards.readback.CARDS_DIR` と同じ）。
+#: 読み戻しの置き場（`<readback-root>`（既定は `<runs-root>`）からの相対。
+#: `tools.cards.readback.CARDS_DIR` と同じ）。
 READBACK_DIR = "runs/viewer/cards"
 #: 読み戻しの一覧のページ（`READBACK_DIR` の中。`tools.cards.readback.INDEX_FILE` と同じ）。
 READBACK_INDEX = "index.html"
-#: 行き来の行の行き先（研究の画面の出力のフォルダからの相対。D41 の仮置き 9）。進行状況の画面は
-#: `tools.viewer.progress_page` が同じフォルダに書く。
-PROGRESS_PAGE = "progress.html"
+#: 行き来の行のカードの一覧（研究の画面の出力のフォルダからの相対。D41 の仮置き 9）。進行状況の
+#: 画面と 2 つの研究の画面の行き先は `tools.viewer.style` が決める（D41 §6）。
 CARDS_INDEX = "cards/index.html"
 #: 読み戻しのページの中の規則の模式図の場所（`tools.cards.readback` の `#figures`。D41 の
 #: 仮置き 24）。
@@ -438,8 +445,11 @@ def _with_readback(view: VersionView, runs_root: Path) -> VersionView:
     )
 
 
-def collect(runs_root: Path, repo_root: Path) -> list[ExperimentView]:
-    """実験の一覧を、名前の順・版の順に集める。"""
+def collect(
+    runs_root: Path, repo_root: Path, readback_root: Path | None = None
+) -> list[ExperimentView]:
+    """実験の一覧を、名前の順・版の順に集める。読み戻しの有無は `readback_root`（既定は
+    `runs_root`。D41 の仮置き 16）の下で見る。"""
     experiments: dict[str, ExperimentView] = {}
     base = runs_root / "runs" / "experiments"
     for directory in sorted(base.glob("*/v*")):
@@ -451,7 +461,7 @@ def collect(runs_root: Path, repo_root: Path) -> list[ExperimentView]:
     for view in _registered_versions(repo_root, set(experiments), seen):
         experiments[view.name].versions.append(view)
     for exp in experiments.values():
-        exp.versions = [_with_readback(view, runs_root) for view in exp.versions]
+        exp.versions = [_with_readback(view, readback_root or runs_root) for view in exp.versions]
         exp.versions.sort(key=lambda item: item.version)
     return [experiments[name] for name in sorted(experiments)]
 
@@ -1220,13 +1230,22 @@ def page_data(experiments: Sequence[ExperimentView], out_dir: Path | None = None
 
 def screens_row(out_dir: Path | None) -> str:
     """進行状況・研究の画面・カードの一覧の行き来の行（D41 の仮置き 9）。ほかのページは
-    **あるかどうかだけ**を見る（中身は読まない）。"""
-    progress = out_dir is not None and (out_dir / PROGRESS_PAGE).is_file()
+    **あるかどうかだけ**を見る（中身は読まない）。
+
+    写しの画面があるとき（と写しの画面そのもの）は、研究の画面を手元と研究の置き場の 2 つに分け、
+    進行状況の画面は手元の画面の隣を指す（D41 §6。`style.research_screen_links`）。
+    """
+    if out_dir is None:
+        screens = [NavLink("研究の画面", None, current=True)]
+        progress = None
+    else:
+        screens = research_screen_links(out_dir, out_dir, current=True, own_href=None)
+        progress = progress_href(out_dir, out_dir)
     cards = out_dir is not None and (out_dir / CARDS_INDEX).is_file()
     return nav_row(
         [
-            NavLink("進行状況", PROGRESS_PAGE if progress else None),
-            NavLink("研究の画面", None, current=True),
+            NavLink("進行状況", progress),
+            *screens,
             NavLink("カードの一覧", CARDS_INDEX if cards else None),
         ],
         tag="div",
@@ -1259,13 +1278,19 @@ def main(argv: list[str] | None = None) -> int:
         help="未実行の版の実験設定を探すリポジトリ（configs/experiments/ を読む）",
     )
     parser.add_argument(
+        "--readback-root",
+        type=Path,
+        default=None,
+        help="読み戻しを探す根（その下の runs/viewer/cards/ を見る。既定: --runs-root と同じ）",
+    )
+    parser.add_argument(
         "--out", type=Path, help="出力の HTML（既定: <runs-root>/runs/viewer/index.html）"
     )
     parser.add_argument("--open", action="store_true", help="書き出した後にブラウザで開く（macOS）")
     args = parser.parse_args(argv)
 
     try:
-        experiments = collect(args.runs_root, args.repo_root)
+        experiments = collect(args.runs_root, args.repo_root, args.readback_root)
     except ViewerInputError as exc:
         print(f"画面の材料を読めない: {exc}", file=sys.stderr)
         return 1

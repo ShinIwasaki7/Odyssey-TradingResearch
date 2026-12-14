@@ -15,13 +15,15 @@
    書式と同じことを確かめる）・元の run の詳細・（探索なら）全部の実験の版の束縛の記録を取って
    くる。前の版の run の詳細は取ってこない（仮置き 13）。起動から 1 時間（準備の枠）を超えたら
    `prepare_failed`。
-5. 電源を切る予約を「コマンドの起動 ＋ 上限 ＋ 図の段 30 分 ＋ 上げ込み 1 時間 ＋ 10 分」に
+5. 電源を切る予約を「コマンドの起動 ＋ 上限 ＋ 図の段の枠 30 分 ＋ 上げ込み 1 時間 ＋ 10 分」に
    置き直す。置き直せなければコマンドを走らせず `prepare_failed` で終わる（起動の手順の最初の
    予約は起動から 70 分なので、長い仕事は結果ごと失われる。人間の決定 2026-12-07。D37 §5.2.1 の
    19）。置き直せたら、コマンドを新しいプロセスグループで起動する。上限は計算機の時計で数え、超えたら
    プロセスグループを終わらせる（`SIGTERM`、30 秒後に `SIGKILL`。終了コード 124。D37 §5.5）。
-6. `exit_code.txt`・`finished_at_utc.txt`・`time.log` を書く。探索の実行が成功なら図の段
-   （30 分まで）。
+6. `exit_code.txt`・`finished_at_utc.txt`・`time.log` を書く。図の段（トレードの図）は止めた
+   （D41 §5 の 3・4、D41-5 (a)。人間の指示 2026-12-13）。仕事の書式の `charts` は互換のために
+   受け取るが、真でも図を作らない（実行器は偽だけを書く）。枠の長さの図の段の 30 分は残す
+   （D41 の仮置き 20。`CHARTS_WINDOW_SECONDS`）。`done.json` の `charts_exit_code` はいつも `null`。
 7. 結果を研究の置き場に反映する: run の詳細（`upload.upload_runs`）、ほかの成果物、版の
    ディレクトリ（`reflect.reflect_version_dir`。関門のレポートの仕事は反映しない。仮置き 64）、
    審査なら審査台帳の写し。時間の上限で終わったときは版のディレクトリだけ（仮置き 47）。最後に
@@ -97,16 +99,11 @@ from tools.cloud.compute_agent.upload import (
     upload_other_outputs,
     upload_runs,
 )
-from tools.ops.run_experiment import (
-    CHARTS_TIMEOUT_SECONDS,
-    EXIT_NOT_STARTED,
-    EXIT_TIMED_OUT,
-    Plan,
-    refresh_charts,
-)
+from tools.ops.run_experiment import EXIT_NOT_STARTED, EXIT_TIMED_OUT
 
 __all__ = [
     "BUCKET_TAG",
+    "CHARTS_WINDOW_SECONDS",
     "EXIT_DONE",
     "EXIT_FAILED",
     "EXIT_PREPARE_FAILED",
@@ -144,8 +141,12 @@ LEDGER_UNCHANGED: Final = "unchanged"
 LEDGER_CHANGED: Final = "changed"
 LEDGER_UNVERIFIED: Final = "unverified"
 
-#: 時間の枠（D37 の仮置き 27）。図の段はいまの包みと同じ 30 分。
+#: 時間の枠（D37 の仮置き 27）。
 PREPARE_SECONDS: Final = 3600
+#: 図の段の枠（30 分。もとは包みの図の段の時間の上限と同じ値）。図の段は止めた（D41 §5 の 3・4）
+#: が、枠の長さは変えない（D41 の仮置き 20: 枠の長さは上限の時刻で、短くしなくても動きは
+#: 変わらない）。
+CHARTS_WINDOW_SECONDS: Final = 30 * 60
 UPLOAD_SECONDS: Final = 3600
 SHUTDOWN_MARGIN_SECONDS: Final = 600
 #: 時間の上限の `SIGTERM` から `SIGKILL` までの秒数（`detached.py` と同じ。D37 §5.5）。
@@ -213,7 +214,7 @@ class AgentPaths:
 
 def shutdown_minutes(time_limit_seconds: int) -> int:
     """コマンドを起動した時点から電源を切る予約までの分（D37 §5.2 の手順 5）。"""
-    total = time_limit_seconds + CHARTS_TIMEOUT_SECONDS + UPLOAD_SECONDS + SHUTDOWN_MARGIN_SECONDS
+    total = time_limit_seconds + CHARTS_WINDOW_SECONDS + UPLOAD_SECONDS + SHUTDOWN_MARGIN_SECONDS
     return math.ceil(total / 60)
 
 
@@ -324,7 +325,6 @@ def ledger_check(
 class _Ran:
     exit_code: int
     timed_out: bool
-    charts_exit_code: int | None = None
 
 
 class Agent:
@@ -340,7 +340,6 @@ class Agent:
         odyssey: Sequence[str] = ("uv", "run", "--frozen", "odyssey-fx"),
         environ: Mapping[str, str] | None = None,
         rss: Callable[[], int] = max_rss_bytes,
-        charts: Callable[[Plan, int], int | None] = refresh_charts,
         ledger_store: LedgerStoreFactory | None = None,
     ) -> None:
         self.job_id = job_id
@@ -350,7 +349,6 @@ class Agent:
         self.odyssey = tuple(odyssey)
         self.environ = dict(os.environ if environ is None else environ)
         self.rss = rss
-        self.charts = charts
         self.ledger_store = ledger_store
 
     # --- 印 ---------------------------------------------------------------------------------
@@ -559,7 +557,10 @@ class Agent:
             ) from exc
 
     def _execute(self, job: JobSpec, environ: Mapping[str, str]) -> _Ran:
-        """手順 5・6（コマンドの起動・時間の上限・終了の記録・図の段）。予約は置き直し済み。"""
+        """手順 5・6（コマンドの起動・時間の上限・終了の記録）。予約は置き直し済み。
+
+        図の段は走らせない（D41 §5 の 3・4）。`job.charts` が真でも読まない。
+        """
         markers = self._markers_dir(job)
         markers.mkdir(parents=True, exist_ok=True)
         self.paths.records.mkdir(parents=True, exist_ok=True)
@@ -591,20 +592,7 @@ class Agent:
         )
         (markers / "exit_code.txt").write_text(f"{code}\n", encoding="utf-8")
         (markers / "finished_at_utc.txt").write_text(_iso(self.system.now()) + "\n", "utf-8")
-        ran = _Ran(exit_code=code, timed_out=timed_out)
-        if job.charts and code == 0 and not timed_out:
-            version_dir = job.version_dir
-            plan = Plan(
-                experiment=f"(job {job.job_id})",
-                experiment_id=version_dir.experiment,
-                experiment_version=version_dir.version,
-                repo=self.paths.out,
-                worktree=self.paths.repo,
-                snapshots=self.paths.snapshots,
-                version_dir=self.paths.out / str(version_dir.relative),
-            )
-            ran.charts_exit_code = self.charts(plan, code)
-        return ran
+        return _Ran(exit_code=code, timed_out=timed_out)
 
     def _wait(self, process: subprocess.Popen[bytes], start: float, limit: int) -> tuple[int, bool]:
         """終わるのを待つ。上限を超えたらプロセスグループを終わらせる（D37 §5.5）。"""
@@ -757,7 +745,8 @@ class Agent:
             "exit_code": ran.exit_code,
             "timed_out": ran.timed_out,
             "time_limit_seconds": job.time_limit_seconds,
-            "charts_exit_code": ran.charts_exit_code,
+            # 図の段は止めた（D41 §5 の 3・4）。項目は `done.json` の形の互換のために残す。
+            "charts_exit_code": None,
             "reflected": {"objects": total.objects, "bytes": total.size},
             "conflicts": [*total.conflicts, *conflicts],
             "incomplete_runs": total.incomplete,
