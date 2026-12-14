@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -30,9 +31,16 @@ from tests.unit.tools.test_research_runner_intake_placement import (
     _record,
 )
 from tools.ops.hypothesis_cards.repo import ToolFailure
+from tools.ops.research_runner import runner as runner_module
 from tools.ops.research_runner.compute import PlaceStore
 from tools.ops.research_runner.runner import Runner, _Context
-from tools.ops.research_runner.state import CardState, OpenReason, StateStore, format_time
+from tools.ops.research_runner.state import (
+    CardState,
+    OpenReason,
+    StateStore,
+    format_time,
+    write_json,
+)
 from tools.ops.research_runner.store import LocalStore, StoreUnavailable, VersionStores
 from tools.ops.research_runner.texts import NOTICE_LABEL, PLACE_NOTICE_INTRO, PLACE_NOTICE_TITLE
 
@@ -592,13 +600,47 @@ def test_a_closed_notice_issue_is_replaced_by_a_new_one(tmp_path: Path) -> None:
     assert len(reopened) == 1 and second.card_id in reopened[0].body
 
 
-def test_da4p1_a_finished_card_with_an_unreadable_record_is_noticed(tmp_path: Path) -> None:
-    """仮置き DA4P1（人間の確認待ち。いまの実装 = 選択肢 1）: 終わったカード（C14）の場所の記録が
-    読めなくても、1 歩の終わりに読み直して知らせる（その 1 歩の段でそのカードを読んだかに
-    依らない）。DA4P1 の答えが 2（その 1 歩の段で読めなかったカードだけ）になれば直す試験。"""
+def test_da4p1_decision_1_a_finished_card_with_an_unreadable_record_is_noticed(
+    tmp_path: Path,
+) -> None:
+    """DA4P1 の決定 1（人間の決定 2026-12-14「追加の確認は 1」= すべてのカードを知らせる）を守る
+    試験: 終わったカード（C14）の場所の記録が読めなくても、1 歩の終わりに読み直して知らせる
+    （その 1 歩の段でそのカードを読んだかに依らない）。"""
     rig = make_rig(tmp_path)
     _save(rig, _broken("C14"))
     _break(rig)
     rig.step()
     at = rig.state()["last_step_at"]
     assert _place_lines(rig) == [f"- カード {BROKEN}・場所の記録を読めない・{at}"]
+
+
+def test_a_notice_record_that_cannot_be_saved_fails_the_step_and_is_retried(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """実装の注（人間に示していない）: 新しく作った知らせの issue を控えに書けない 1 歩
+    （`OSError`）は失敗で終わる。同じ 1 歩の段で立てたディスク不足の止まりは、段ごとの保存で
+    残る。次の 1 歩の初めに、控えに入らなかった知らせの issue を閉じ、新しく作り直す（開いた
+    知らせの issue は 1 つ）。"""
+    rig = make_rig(tmp_path)
+    _disk_world(rig, "C13")
+    rig.system.disk = 10 * GB
+    original = write_json  # 実行器が使う関数と同じもの
+
+    def refuse(path: Path, data: Any) -> None:
+        if Path(path).name == "place_unreadable.json":
+            raise OSError("試験: 控えを書けない")
+        original(path, data)
+
+    monkeypatch.setattr(runner_module, "write_json", refuse)
+    with pytest.raises(OSError):
+        rig.step()
+    assert [item["reason"] for item in rig.state()["reasons"]] == ["DISK_LOW"]
+    assert rig.world.issue_for("DISK_LOW")
+    assert len(_place_issues(rig)) == 1 and _notice_keys(rig) == []
+    monkeypatch.setattr(runner_module, "write_json", original)
+    rig.step()
+    assert [item["reason"] for item in rig.state()["reasons"]] == ["DISK_LOW"]
+    assert rig.world.issue_for("DISK_LOW")
+    open_place = [issue for issue in _place_issues(rig) if not issue.closed]
+    assert len(open_place) == 1 and len(_place_issues(rig)) == 2
+    assert _notice_keys(rig) == [BROKEN]
