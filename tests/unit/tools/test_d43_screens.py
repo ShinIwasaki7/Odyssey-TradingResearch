@@ -223,3 +223,25 @@ def test_p8_caps_use_plain_words_and_disappear_when_null(demo: Path) -> None:
     assert "自動で始まります" not in capped
     page = _read(demo / "progress.html")  # 上限が null（設定が無い）: 上限の行が無い
     assert "始めたカード" not in page and "上限" not in page
+
+
+def test_the_auto_start_sentence_only_when_no_cap_is_known(tmp_path: Path) -> None:
+    """待っているカードが無いときの後ろの文「新しいカードは置かれしだい自動で始まります。」は、
+    上限が無いと分かるときだけ出す（D43 §9）。状態が無いときは上限の有無が分からないので
+    出さない。"""
+    from tools.ops.research_runner.state import GlobalState, StateStore
+    from tools.viewer.progress_data import Paths, collect
+    from tools.viewer.progress_page import render
+
+    sentence = "新しいカードは置かれしだい自動で始まります。"
+    snapshot, _ = collect(Paths(tmp_path), NOW, None)  # 状態がまだ無い
+    page = render(snapshot, results_href=None, issue_base=None)
+    assert "待っているカードはありません。" in page and sentence not in page
+    StateStore(tmp_path / "runs" / "runner" / "state").save_global(GlobalState())
+    snapshot, _ = collect(Paths(tmp_path), NOW, None)  # 状態がある・上限の設定が無い
+    assert sentence in render(snapshot, results_href=None, issue_base=None)
+    config = tmp_path / "configs" / "runner" / "intake.yaml"
+    config.parent.mkdir(parents=True)
+    config.write_text("schema_version: 1\nmax_cards_per_mouth:\n  human: 4\n", encoding="utf-8")
+    snapshot, _ = collect(Paths(tmp_path), NOW, None)  # 上限がある
+    assert sentence not in render(snapshot, results_href=None, issue_base=None)

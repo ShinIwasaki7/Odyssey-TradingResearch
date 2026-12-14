@@ -455,7 +455,10 @@ def _queue_html(snapshot: Snapshot) -> str:
     count = f"<span class='n'>{len(snapshot.queue)}</span>"
     if not snapshot.queue:
         text = "待っているカードはありません。"
-        if not intake:
+        # 上限が無いと分かるとき（状態と設定が読めて、値のある口が無い）だけ後ろの文を出す
+        # （D43 §9。状態が無い・読めない・設定が読めないときは上限の有無が分からない）。
+        runner = snapshot.runner
+        if runner is not None and not intake and runner.settings_problem is None:
             text += "新しいカードは置かれしだい自動で始まります。"
         return f"<section><h2>待っているカード{count}</h2><p class='empty'>{_e(text)}</p></section>"
     rows = []
