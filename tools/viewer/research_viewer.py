@@ -107,7 +107,14 @@ import yaml
 from tools.ops.hypothesis_cards.card import CARD_ID_PATTERN, SYMBOLS, experiment_id_of
 from tools.ops.research_runner.workcopy import fetched_at
 from tools.viewer.markdown_html import Document, convert
-from tools.viewer.style import NavLink, nav_row, progress_href, research_screen_links
+from tools.viewer.style import (
+    CARDS_LABEL,
+    SCREEN_LABEL,
+    NavLink,
+    nav_row,
+    progress_href,
+    screen_links,
+)
 
 # --- 語彙の表示 ---------------------------------------------------------------------
 
@@ -171,9 +178,6 @@ _MARKET_REF = re.compile(
 READBACK_DIR = "runs/viewer/cards"
 #: 読み戻しの一覧のページ（`READBACK_DIR` の中。`tools.cards.readback.INDEX_FILE` と同じ）。
 READBACK_INDEX = "index.html"
-#: 行き来の行のカードの一覧（研究の画面の出力のフォルダからの相対。D41 の仮置き 9）。進行状況の
-#: 画面と 2 つの研究の画面の行き先は `tools.viewer.style` が決める（D41 §6）。
-CARDS_INDEX = "cards/index.html"
 #: 読み戻しのページの中の規則の模式図の場所（`tools.cards.readback` の `#figures`。D41 の
 #: 仮置き 24）。
 READBACK_FIGURES_ANCHOR = "figures"
@@ -1232,24 +1236,17 @@ def screens_row(out_dir: Path | None) -> str:
     """進行状況・研究の画面・カードの一覧の行き来の行（D41 の仮置き 9）。ほかのページは
     **あるかどうかだけ**を見る（中身は読まない）。
 
-    写しの画面があるとき（と写しの画面そのもの）は、研究の画面を手元と研究の置き場の 2 つに分け、
-    進行状況の画面は手元の画面の隣を指す（D41 §6。`style.research_screen_links`）。
+    研究の画面とカードの一覧は 1 つの研究の画面の分を指す（D41 §6、実装 PR 6。
+    `style.screen_links`）: 写しの画面があれば、手元の画面からも写しの画面とその一覧を指し、手元の
+    画面は行き来の行に出さない（今の画面の印も付かない）。進行状況の画面は手元の画面の隣を指す。
     """
     if out_dir is None:
-        screens = [NavLink("研究の画面", None, current=True)]
         progress = None
+        screens = [NavLink(SCREEN_LABEL, None, current=True), NavLink(CARDS_LABEL, None)]
     else:
-        screens = research_screen_links(out_dir, out_dir, current=True, own_href=None)
         progress = progress_href(out_dir, out_dir)
-    cards = out_dir is not None and (out_dir / CARDS_INDEX).is_file()
-    return nav_row(
-        [
-            NavLink("進行状況", progress),
-            *screens,
-            NavLink("カードの一覧", CARDS_INDEX if cards else None),
-        ],
-        tag="div",
-    )
+        screens = screen_links(out_dir, out_dir, page="screen")
+    return nav_row([NavLink("進行状況", progress), *screens], tag="div")
 
 
 def render_page(

@@ -48,9 +48,11 @@
   （`target="_top"`。小さなスクリプト 1 つで、外部へ通信しない）。同じカードから同じバイト列（R1）は
   保つ。作業用の写しの画面の分（`--runs-root runs/viewer_store`。D41 の仮置き 16）も同じ相対の
   パスで、写しの画面（`runs/viewer_store/runs/viewer/index.html`）に戻る。
-- 一覧のページの行き来の行（D41 の仮置き 9・§6）: 写しの画面があるとき（と写しの画面の分の一覧）は、
-  研究の画面を手元と研究の置き場の 2 つに分け、進行状況の画面は手元の画面の隣を指す
-  （`tools.viewer.style.research_screen_links`。ページは**あるかどうかだけ**を見る）。
+- 一覧のページの行き来の行（D41 の仮置き 9・§6、実装 PR 6）: 研究の画面とカードの一覧は 1 つの
+  研究の画面の分を指す。写しの画面があれば、手元の分の一覧からも写しの画面とその一覧を指す（手元の
+  画面は行き来の行に出さない）。進行状況の画面は手元の画面の隣を指す
+  （`tools.viewer.style.screen_links`。ページは**あるかどうかだけ**を見る）。上の「← 研究の画面へ
+  戻る」は行き来の行ではないので変えない（その一覧の置き場の研究の画面に戻る）。
 - 終了コード: 0 = 作れた、1 = 説明が無い部品（カタログに無い部品を含む）がある（推測の文は
   書かない。仮置き 11）、2 = 入力の誤り（カードが無い・書式に合わない）。
 - 標準出力は置き場と件数だけ。カードと部品の説明だけを読み、成績を読まない（ADR-0041 第2項。
@@ -548,24 +550,25 @@ def index_page(
     rows: Sequence[IndexRow],
     *,
     progress_href: str | None = None,
-    research: Sequence[NavLink] | None = None,
+    screens: Sequence[NavLink] | None = None,
 ) -> str:
     """一覧のページ（置き場ごと。D30 §4.5、仮置き 9）。
 
     上に進行状況・研究の画面・カードの一覧の行き来の行を置く（D41 の仮置き 9）。`progress_href`
-    は進行状況の画面へのリンク（まだ無ければ `None`）。`research` は研究の画面の項目（既定は
-    「研究の画面」の 1 つ。2 つの研究の画面は D41 §6）。
+    は進行状況の画面へのリンク（まだ無ければ `None`）。`screens` は研究の画面とカードの一覧の
+    項目（既定は同じ置き場の研究の画面と、今の画面の印の付いたこの一覧。1 つの研究の画面は
+    D41 §6、`tools.viewer.style.screen_links`）。
     """
     back = f"<nav class='back'>{_to_viewer(VIEWER_PAGE)}</nav>"
-    screens = nav_row(
-        [
-            NavLink("進行状況", progress_href),
-            *(research if research is not None else [NavLink("研究の画面", VIEWER_PAGE)]),
-            NavLink("カードの一覧", None, current=True),
-        ]
+    default = [
+        NavLink(style.SCREEN_LABEL, VIEWER_PAGE),
+        NavLink(style.CARDS_LABEL, None, current=True),
+    ]
+    nav = nav_row(
+        [NavLink("進行状況", progress_href), *(screens if screens is not None else default)]
     )
     out = [
-        screens,
+        nav,
         back,
         "<header><h1>カードの読み戻しの一覧</h1><p class='note'>カードと部品の説明から機械が"
         "作った。成績は含まない。</p></header>",
@@ -745,9 +748,7 @@ def _all(args: argparse.Namespace) -> int:
         index_page(
             rows,
             progress_href=style.progress_href(viewer_dir, out_dir),
-            research=style.research_screen_links(
-                viewer_dir, out_dir, current=False, own_href=VIEWER_PAGE
-            ),
+            screens=style.screen_links(viewer_dir, out_dir, page="cards"),
         ),
     )
     written = sum(1 for row in rows if row.readback is not None)

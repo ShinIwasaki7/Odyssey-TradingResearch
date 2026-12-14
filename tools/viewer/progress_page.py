@@ -20,8 +20,9 @@
    `runs/viewer/progress_fingerprint_store.json`。手元の画面と写しの画面は別々に判断し、片方の
    失敗はもう片方を作り直させない。
 3. 実行器の状態を読み、段の記録（`runs/viewer/progress_seen.json`。表 2-1）を進め、進行状況の
-   画面 `runs/viewer/progress.html` を書く（仮置き 9）。写しの画面があれば、行き来の行の研究の
-   画面を手元と研究の置き場の 2 つに分ける（D41 §6。実装 PR 6 で 1 つにまとめる）。
+   画面 `runs/viewer/progress.html` を書く（仮置き 9）。行き来の行の研究の画面とカードの一覧は
+   1 つの研究の画面の分を指す（写しの画面があれば写しの画面とその一覧、無ければ手元の画面と
+   その一覧。手元の画面は行き来の行に出さない。D41 §6、実装 PR 6）。
 
 - 失敗は実行器に何も起こさない。失敗は `runs/viewer/progress.log` に残し、次の 5 分でやり直す。
   画面は書きかけの名前に書いてから置き換える（前回の画面を壊さない）。
@@ -70,13 +71,14 @@ from tools.viewer.progress_data import (
 )
 from tools.viewer.style import (
     BASE_CSS,
-    LOCAL_SCREEN_LABEL,
+    CARDS_LABEL,
     NAV_CSS,
+    SCREEN_LABEL,
     SCREEN_PAGE,
-    STORE_SCREEN_LABEL,
     TOKENS_CSS,
     NavLink,
     nav_row,
+    screen_links,
 )
 
 __all__ = ["LABEL", "Git", "main", "plist_text", "render", "tick"]
@@ -244,7 +246,7 @@ def rebuild_local(paths: Paths, rebuild: Rebuilder, log: Callable[[str], None]) 
         lambda out_next: rebuild_commands(paths.repo, out_next),
         rebuild,
         log,
-        "研究の画面",
+        "研究の画面（手元）",
     )
 
 
@@ -419,25 +421,17 @@ def render(
     cards_href: str | None,
     issue_base: str | None,
     notes: Sequence[str] = (),
-    store_href: str | None = None,
 ) -> str:
     """進行状況の画面の HTML（成績・判定の値を持たない材料だけから作る）。
 
-    `store_href` は写しの画面へのリンク（無ければ `None`）。あれば、行き来の行の研究の画面を
-    手元と研究の置き場の 2 つに分ける（D41 §6）。
+    `research_href`・`cards_href` は 1 つの研究の画面とそのカードの一覧へのリンク（無ければ
+    `None`。D41 §6、実装 PR 6。`tick` が `style.screen_links` で決める）。
     """
-    if store_href is None:
-        research = [NavLink("研究の画面", research_href)]
-    else:
-        research = [
-            NavLink(LOCAL_SCREEN_LABEL, research_href),
-            NavLink(STORE_SCREEN_LABEL, store_href),
-        ]
     nav = nav_row(
         [
             NavLink("進行状況", None, current=True),
-            *research,
-            NavLink("カードの一覧", cards_href),
+            NavLink(SCREEN_LABEL, research_href),
+            NavLink(CARDS_LABEL, cards_href),
         ]
     )
     sections = [_header(snapshot, notes)]
@@ -598,28 +592,25 @@ def tick(
         current = fingerprint_local(repo, git.head)
     except FingerprintError as exc:
         log(f"入力の指紋を計算できない（作り直さない）: {exc}")
-        notes.append("研究の画面を作り直せない（入力を読めない）")
+        notes.append("研究の画面（手元）を作り直せない（入力を読めない）")
     else:
         if load_fingerprint(paths.fingerprint_local) != current:
             if rebuild_local(paths, rebuild, log):
                 save_fingerprint(paths.fingerprint_local, current, now)
-                log("研究の画面と読み戻しを作り直した")
+                log("研究の画面（手元）と読み戻しを作り直した")
             else:
-                notes.append("研究の画面の作り直しに失敗した（次の 5 分でやり直す）")
+                notes.append("研究の画面（手元）の作り直しに失敗した（次の 5 分でやり直す）")
     notes.extend(_tick_store(paths, now, git, rebuild, log))
     snapshot, book = collect(paths, now, load_seen(paths.seen))
     if book is not None:
         save_seen(paths.seen, book)
-    research = paths.viewer / SCREEN_PAGE
-    cards = paths.viewer / "cards" / "index.html"
-    store = paths.store_viewer / SCREEN_PAGE
+    research, cards = screen_links(paths.viewer, paths.viewer, page=None)
     page = render(
         snapshot,
-        research_href=SCREEN_PAGE if research.is_file() else None,
-        cards_href="cards/index.html" if cards.is_file() else None,
+        research_href=research.href,
+        cards_href=cards.href,
         issue_base=git.issue_base(repo),
         notes=notes,
-        store_href=os.path.relpath(store, paths.viewer) if store.is_file() else None,
     )
     _write_page(paths.page, page)
     return 0

@@ -12,12 +12,14 @@
 研究の画面と模式図への当てはめは後の PR で行う（D41 §10.2）。本 PR は進行状況の画面と、
 3 つの画面の行き来のリンクの行（仮置き 9）で使う。
 
-**2 つの研究の画面**（D41 §6、仮置き 16。実装 PR 5）: 実装 PR 6 で 1 つにまとめるまで、研究の画面は
-手元の画面（`runs/viewer/index.html`）と、作業用の写しから作る写しの画面
-（`runs/viewer_store/runs/viewer/index.html`）の 2 つ。写しの画面があるときだけ、行き来の行の
-「研究の画面」を「研究の画面（手元）」「研究の画面（研究の置き場）」の 2 つに分ける（無ければ
-いまと同じ 1 つ）。どちらのページも**あるかどうかだけ**を見る（中身は読まない）。置き場の形は
-ページのフォルダの名前から決める（`screen_dirs`。形が違えば、いまと同じ 1 つの画面として扱う）。
+**1 つの研究の画面**（D41 §6、仮置き 15・16。実装 PR 6）: 研究の画面のファイルは 2 つある。手元の
+画面（`runs/viewer/index.html`。実行の包みと 5 分ごとの処理が作り続ける）と、作業用の写しから
+作る写しの画面（`runs/viewer_store/runs/viewer/index.html`）。行き来の行の「研究の画面」と
+「カードの一覧」は、どのページからも **1 つの研究の画面**（写しの画面があれば写しの画面とその
+カードの一覧。無ければ手元の画面とそのカードの一覧）を指し、手元の画面は行き来の行に出さない
+（`one_screen_dir`・`screen_links`）。どのページも**あるかどうかだけ**を見る（中身は読まない）。
+置き場の形はページのフォルダの名前から決める（`screen_dirs`。形が違えば、そのページのフォルダを
+1 つの研究の画面として扱う）。
 """
 
 from __future__ import annotations
@@ -27,24 +29,26 @@ import os
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Final
+from typing import Final, Literal
 
 __all__ = [
     "BASE_CSS",
-    "LOCAL_SCREEN_LABEL",
+    "CARDS_LABEL",
+    "CARDS_PAGE",
     "NAV_CSS",
     "PROGRESS_PAGE",
+    "SCREEN_LABEL",
     "SCREEN_PAGE",
     "STORE_ROOT",
-    "STORE_SCREEN_LABEL",
     "TOKENS_CSS",
     "VIEWER_DIR",
     "NavLink",
     "ScreenDirs",
     "nav_row",
+    "one_screen_dir",
     "progress_href",
-    "research_screen_links",
     "screen_dirs",
+    "screen_links",
 ]
 
 #: 研究の画面のフォルダ（置き場の根からの相対。進行状況の画面も同じフォルダ。D41 の仮置き 9）。
@@ -55,10 +59,11 @@ STORE_ROOT: Final = Path("runs") / "viewer_store"
 #: 研究の画面のファイルの名前と、進行状況の画面のファイルの名前（研究の画面の隣）。
 SCREEN_PAGE: Final = "index.html"
 PROGRESS_PAGE: Final = "progress.html"
-#: 2 つの研究の画面の行き来の行の名前（D41 §6。実装 PR 5 の仮置き）。
-LOCAL_SCREEN_LABEL: Final = "研究の画面（手元）"
-STORE_SCREEN_LABEL: Final = "研究の画面（研究の置き場）"
-_ONE_SCREEN_LABEL: Final = "研究の画面"
+#: 研究の画面のカードの一覧（研究の画面のフォルダからの相対。読み戻しの一覧のページ）。
+CARDS_PAGE: Final = Path("cards") / "index.html"
+#: 行き来の行の名前（D41 の仮置き 9。研究の画面は 1 つ。D41 §6、実装 PR 6）。
+SCREEN_LABEL: Final = "研究の画面"
+CARDS_LABEL: Final = "カードの一覧"
 
 #: 色の決まり。`--mac`・`--aws` は場所、`--red` は異常だけに使う。
 TOKENS_CSS: Final = """
@@ -127,7 +132,7 @@ def nav_row(links: Sequence[NavLink], *, tag: str = "nav") -> str:
     return f"<{tag} class='screens' aria-label='画面の行き来'>{''.join(parts)}</{tag}>"
 
 
-# --- 2 つの研究の画面（D41 §6、仮置き 16。実装 PR 6 で 1 つにまとめる） ------------------------
+# --- 研究の画面の置き場（D41 §6、仮置き 16。行き来の行は 1 つの研究の画面。実装 PR 6） ----
 
 
 @dataclass(frozen=True, slots=True)
@@ -140,10 +145,11 @@ class ScreenDirs:
 
 
 def screen_dirs(viewer_dir: Path) -> ScreenDirs | None:
-    """研究の画面のフォルダから、2 つの研究の画面のフォルダを決める（名前の形だけで決める）。
+    """研究の画面のフォルダから、手元と写しの 2 つの研究の画面のファイルのフォルダを決める（名前の
+    形だけで決める）。
 
     `<根>/runs/viewer_store/runs/viewer` なら写しの画面、`<根>/runs/viewer` なら手元の画面。
-    どちらの形でもなければ `None`（いまと同じ 1 つの画面として扱う）。
+    どちらの形でもなければ `None`（そのページのフォルダを 1 つの研究の画面として扱う）。
     """
     parts = viewer_dir.parts
     store = (*STORE_ROOT.parts, *VIEWER_DIR.parts)
@@ -172,26 +178,46 @@ def progress_href(viewer_dir: Path, here: Path) -> str | None:
     return _href(page, here) if page.is_file() else None
 
 
-def research_screen_links(
-    viewer_dir: Path, here: Path, *, current: bool, own_href: str | None
-) -> list[NavLink]:
-    """行き来の行の研究の画面の項目（1 つか 2 つ）。
+def one_screen_dir(viewer_dir: Path) -> Path:
+    """行き来の行が指す 1 つの研究の画面のフォルダ（D41 §6、実装 PR 6）。
 
-    `own_href` はページの属する研究の画面へのリンク（`current` のときは使わない）。写しの画面が
-    無く、ページも写しの側でなければ、いまと同じ「研究の画面」の 1 つ。ほかは手元・研究の置き場の
-    順の 2 つで、もう片方の画面はあるときだけリンクにする。
+    写しの側のページなら写しの画面（その画面を今作っていて、まだファイルが無くても）。手元の側の
+    ページなら、写しの画面があれば写しの画面、無ければ手元の画面。置き場の形が分からなければ
+    `viewer_dir` そのもの。
     """
     dirs = screen_dirs(viewer_dir)
-    if dirs is None or (not dirs.is_store and not (dirs.store / SCREEN_PAGE).is_file()):
-        return [NavLink(_ONE_SCREEN_LABEL, own_href, current=current)]
-    other_page = (dirs.local if dirs.is_store else dirs.store) / SCREEN_PAGE
-    other_href = _href(other_page, here) if other_page.is_file() else None
-    if dirs.is_store:
-        return [
-            NavLink(LOCAL_SCREEN_LABEL, other_href),
-            NavLink(STORE_SCREEN_LABEL, own_href, current=current),
-        ]
-    return [
-        NavLink(LOCAL_SCREEN_LABEL, own_href, current=current),
-        NavLink(STORE_SCREEN_LABEL, other_href),
-    ]
+    if dirs is None:
+        return viewer_dir
+    if dirs.is_store or (dirs.store / SCREEN_PAGE).is_file():
+        return dirs.store
+    return dirs.local
+
+
+def screen_links(
+    viewer_dir: Path, here: Path, *, page: Literal["screen", "cards"] | None
+) -> list[NavLink]:
+    """行き来の行の「研究の画面」と「カードの一覧」（1 つの研究の画面の分。D41 §6、実装 PR 6）。
+
+    `viewer_dir` はページの属する研究の画面のフォルダ（進行状況の画面は手元の画面のフォルダ）、
+    `here` はページを書くフォルダ。`page` はページが研究の画面のどのページか（`"screen"` = 研究の
+    画面、`"cards"` = カードの一覧、`None` = どちらでもない: 進行状況の画面）。ページが 1 つの
+    研究の画面に属さない（写しの画面があるときの手元の画面とその一覧）なら、どちらの項目も今の
+    画面の印を持たず、写しの画面の分を指す。
+
+    今の画面の印の付かない項目は、ページがあるときだけリンクにする。ただしカードの一覧から同じ
+    研究の画面へのリンクは、いまと同じく常に張る（一覧は研究の画面より先に作るため）。
+    """
+    one = one_screen_dir(viewer_dir)
+    own = page is not None and one == viewer_dir
+    screen, cards = one / SCREEN_PAGE, one / CARDS_PAGE
+    if own and page == "screen":
+        screen_link = NavLink(SCREEN_LABEL, None, current=True)
+    elif own or screen.is_file():
+        screen_link = NavLink(SCREEN_LABEL, _href(screen, here))
+    else:
+        screen_link = NavLink(SCREEN_LABEL, None)
+    if own and page == "cards":
+        cards_link = NavLink(CARDS_LABEL, None, current=True)
+    else:
+        cards_link = NavLink(CARDS_LABEL, _href(cards, here) if cards.is_file() else None)
+    return [screen_link, cards_link]
