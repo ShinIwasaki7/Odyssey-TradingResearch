@@ -1,0 +1,18 @@
+schema_version: 1
+card: "a-20261215-channel-band-trail"
+version: 2
+experiment_id: "c_a20261215_channel_band_trail_gbpusd"
+card_sha256: "dd5680676dec0603434252546d7072b464347b0a14a1bae58901b2db80c65a45"
+change_sha256: "0eeb7591d270b2d4c7d64d232c7cc3cd494105d9aec9a663fdc5a2ca74da4a1e"
+generator_digest: "31a2566f0c84d76e42aff603e476b219864e32aad6edb6059ffcdff13db0fb66"
+generated:
+  - path: "configs/experiments/c_a20261215_channel_band_trail_gbpusd_v2.yaml"
+    sha256: "16d28c40a0560db07a2a7b5a0b1b2265909ae5c365712705c00a5241bb69ba3a"
+checks:
+  load: "PASS"
+  compile: "PASS"
+  prepare: "PASS"
+  trial_count: 4
+  rejected_count: 0
+  seconds: 221
+  max_rss_bytes: 7058288640
