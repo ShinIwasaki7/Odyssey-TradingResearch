@@ -1,0 +1,20 @@
+schema_version: 1
+card: "a-20261215-h4-dow-swing-break"
+version: 1
+experiment_id: "c_a20261215_h4_dow_swing_break_eurusd"
+card_sha256: "cf9ad234ae12908fb63f08dffe21b32a6bfa6c21bc96364a7ca6d0101752adb5"
+change_sha256: null
+generator_digest: "31a2566f0c84d76e42aff603e476b219864e32aad6edb6059ffcdff13db0fb66"
+generated:
+  - path: "configs/experiments/c_a20261215_h4_dow_swing_break_eurusd.yaml"
+    sha256: "3210db7c4d2f8a36830a2056cfb63348ff8c808f0254c5fc6ab96ec508c5c8d0"
+  - path: "configs/strategies/c_a20261215_h4_dow_swing_break_eurusd_v1.yaml"
+    sha256: "2b55d999145cb8a8c99979cc7d30e353ea7fbdea5efaf1a1cf0df4a0ba5d8d11"
+checks:
+  load: "PASS"
+  compile: "PASS"
+  prepare: "PASS"
+  trial_count: 4
+  rejected_count: 0
+  seconds: 235
+  max_rss_bytes: 6684598272
