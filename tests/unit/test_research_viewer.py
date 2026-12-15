@@ -15,6 +15,7 @@ import re
 import shutil
 import subprocess
 from dataclasses import replace
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
@@ -331,36 +332,41 @@ def test_change_html_shows_lineage_and_changed_axis(tmp_path: Path) -> None:
 
 
 def test_main_shows_when_the_work_copy_was_fetched(tmp_path: Path) -> None:
-    """研究の置き場の作業用の写しから作った画面は、取ってきた時刻を出す（D37 仮置き 53）。
-    写しの控えが無い（手元の `runs/`）ときは、いまと同じ見出し。"""
+    """研究の置き場の作業用の写しから作った画面は、取ってきた時刻を上の帯の右端に埋め込む（D37
+    仮置き 53、D43 の仮置き 10）。写しの控えが無い（手元の `runs/`）ときは埋め込まない。"""
     make_fixture(tmp_path)
     out = tmp_path / "runs" / "viewer" / "index.html"
+    strategy = tmp_path / "runs" / "viewer" / "strategies" / "synthetic_cross.html"
     assert rv.main(["--runs-root", str(tmp_path), "--repo-root", str(tmp_path)]) == 0
-    assert "取ってきた時刻" not in out.read_text(encoding="utf-8")
+    for page in (out, strategy):
+        assert "data-fetched" not in page.read_text(encoding="utf-8")
     (tmp_path / ".workcopy.json").write_text(
         json.dumps({"fetched_at": "2026-12-06T01:02:03Z", "objects": {}}), encoding="utf-8"
     )
     assert rv.main(["--runs-root", str(tmp_path), "--repo-root", str(tmp_path)]) == 0
-    assert "研究の置き場から取ってきた時刻 2026-12-06 01:02:03Z" in out.read_text(encoding="utf-8")
+    for page in (out, strategy):
+        text = page.read_text(encoding="utf-8")
+        assert "data-fetched='2026-12-06T01:02:03Z'" in text
+        assert re.search(r"<noscript><span class='right stale'>データは 12/6 \d\d:\d\d 時点", text)
+        assert "研究の置き場から取ってきた時刻" in _bar(text)  # マウスを重ねたときの文
 
 
 def test_main_writes_page_without_printing_numbers(tmp_path: Path, capsys: object) -> None:
     make_fixture(tmp_path)
     assert rv.main(["--runs-root", str(tmp_path), "--repo-root", str(tmp_path)]) == 0
-    out = tmp_path / "runs" / "viewer" / "index.html"
-    page = out.read_text(encoding="utf-8")
+    page = strategy_page_text(tmp_path, "synthetic_cross")
     payload = page.split('<script id="data" type="application/json">', 1)[1].split("</script>")[0]
     assert "</" not in payload.replace("<\\/", "")
     data = json.loads(payload)
-    versions = data["experiments"][0]["versions"]
+    versions = data["versions"]
     assert [v["version"] for v in versions] == [1, 2]
     assert [s["title"] for s in versions[0]["sections"]] == ["1. 判定", "3. fold ごとの成績"]
     printed = capsys.readouterr().out  # type: ignore[attr-defined]
-    assert "実験 1 件・版 2 件" in printed
+    assert "戦略 1 件・版 2 件・戦略のページ 1 枚" in printed
     assert "0.012345" not in printed
 
 
-# --- 「戦略」のリンク行（D30-10 (a)、仮置き 36。受入テスト U1） ----------------------------------
+# --- 「戦略」の「詳しい説明 ↗」（D43 §5.4.1 の 6-4、仮置き 11。D30-10 (a) を置き換え） --------
 
 CARD_EXPERIMENT = "c_h20261120_dual_ema_gbpusd"
 CARD_ID = "h-20261120-dual-ema"
@@ -395,13 +401,20 @@ def write_card_index(root: Path, text: str = "x") -> None:
 
 
 def page_text(root: Path) -> str:
+    """一覧のページ。"""
     return (root / "runs" / "viewer" / "index.html").read_text(encoding="utf-8")
 
 
-def page_versions(root: Path, experiment: int = 0) -> list[dict[str, object]]:
-    payload = page_text(root).split('<script id="data" type="application/json">', 1)[1]
-    data = json.loads(payload.split("</script>")[0])
-    versions: list[dict[str, object]] = data["experiments"][experiment]["versions"]
+def strategy_page_text(root: Path, name: str = CARD_EXPERIMENT) -> str:
+    """戦略のページ（`strategies/<実験の名前>.html`）。"""
+    path = root / "runs" / "viewer" / "strategies" / f"{name}.html"
+    return path.read_text(encoding="utf-8")
+
+
+def page_versions(root: Path, name: str = CARD_EXPERIMENT) -> list[dict[str, object]]:
+    payload = strategy_page_text(root, name).split('<script id="data" type="application/json">')
+    data = json.loads(payload[1].split("</script>")[0])
+    versions: list[dict[str, object]] = data["versions"]
     return versions
 
 
@@ -419,70 +432,60 @@ def test_card_ids_are_found_from_experiment_names_only_when_they_round_trip() ->
     assert rv.card_id_of_experiment("c_h20261120_x_gbpusd") is None  # 題が短すぎる
 
 
-def test_u1_the_link_row_opens_the_readback_in_a_new_window_without_embedding_it(
+DETAILS_LINK = (
+    "<a class='btn' href='../cards/{card}.html' target='_blank' rel='noopener'"
+    " title='カード {card} の詳しい説明を別窓で開く'>詳しい説明 ↗</a>"
+)
+
+
+def test_u1_the_strategy_tab_links_the_details_page_once_without_reading_it(
     tmp_path: Path,
 ) -> None:
+    """「詳しい説明 ↗」は別窓。ファイルの有無だけを見て、中身（とやめたカードの一覧）は読まない。
+    外へのリンクはこの 1 つだけ（D43 §5.4.1 の 6-4、照合表 S8）。"""
     write_card_run(tmp_path, 1)
     write_card_run(tmp_path, 2)
     write_readback(tmp_path, "中身の印 MARKER-NOT-READ")
     write_card_index(tmp_path, "一覧の中身の印 INDEX-NOT-READ")
     run_viewer(tmp_path)
-    page = page_text(tmp_path)
+    page = strategy_page_text(tmp_path)
     assert "MARKER-NOT-READ" not in page and "INDEX-NOT-READ" not in page
     first, second = (str(v["strategy"]) for v in page_versions(tmp_path))
-    readback = (
-        f"<a class='btn' href='cards/{CARD_ID}.html' target='_blank' rel='noopener'"
-        f" title='カード {CARD_ID} の読み戻しを別窓で開く'>読み戻し ↗</a>"
-    )
-    # 規則の図（D41 §4.6・仮置き 24）: 読み戻しのページの `#figures` を別窓で開く。
-    figures = (
-        f"<a class='btn' href='cards/{CARD_ID}.html#figures' target='_blank' rel='noopener'"
-        f" title='カード {CARD_ID} の規則の図（読み戻しのページ）を別窓で開く'>規則の図 ↗</a>"
-    )
-    assert first.startswith("<section class='card links'")
-    assert readback in first and figures in first
-    assert first.index(readback) < first.index(figures)
-    # カードの一覧のページはやめた（D43 §6.2）: 一覧のファイルがあってもリンクを出さない。
-    assert "カードの一覧" not in first and "cards/index.html" not in first
-    assert "<iframe" not in page  # 研究の画面は何も埋め込まない
-    assert "<svg" not in page  # 規則の図は研究の画面に載せない（D41-3 (b)）
-    assert "作り方" not in first  # 2 つともあるときは作り方を出さない
-    assert "版 1 のカードの説明" not in first and "版 1 のカードの図" not in first
-    assert "<span class='muted'>版 1 のカードの説明</span>" in second
-    # 版 2 以降の規則の図の添え書き（D41-4 (a)）。
-    assert (
-        "<span class='muted'>版 1 のカードの図。この版の変更は「前の版からの変更の要点」を見る"
-        "</span>"
-    ) in second
-    assert figures in second
-    # 相対パスは、研究の画面の既定の置き場（runs/viewer/）から読み戻しのページに当たる。
-    viewer_dir = tmp_path / "runs" / "viewer"
-    assert (viewer_dir / "cards" / f"{CARD_ID}.html").is_file()
+    link = DETAILS_LINK.format(card=CARD_ID)
+    for strategy in (first, second):
+        assert link in strategy
+        assert strategy.count("<a ") == 1  # このタブから外へのリンクはこの 1 つだけ
+        assert "読み戻し" not in strategy and "規則の図 ↗" not in strategy
+        assert "カードの一覧" not in strategy and "cards/index.html" not in strategy
+        assert "作り方" not in strategy  # あるときは作り方を出さない
+    assert "<iframe" not in page
+    # 相対パスは戦略のページの置き場（runs/viewer/strategies/）から詳しい説明のページに当たる。
+    strategies = tmp_path / "runs" / "viewer" / "strategies"
+    assert (strategies / f"../cards/{CARD_ID}.html").resolve().is_file()
 
 
-def test_u1_missing_files_are_grey_with_a_closed_command(tmp_path: Path) -> None:
+def test_u1_a_missing_details_page_is_grey_with_a_closed_command(tmp_path: Path) -> None:
     write_card_run(tmp_path, 1)
     make_fixture(tmp_path)
     by_name = {exp.name: exp for exp in rv.collect(tmp_path, tmp_path)}
     card_view = by_name[CARD_EXPERIMENT].versions[0]
     assert (card_view.card_id, card_view.readback_file) == (CARD_ID, None)
-    missing = rv.readback_html(card_view)
-    assert "<span class='btn off'>読み戻し（まだ無い）</span>" in missing
-    assert "<span class='btn off'>規則の図（まだ無い）</span>" in missing
-    assert "カードの一覧" not in missing
+    missing = rv.readback_link(card_view.card_id, card_view.readback_file, None)
+    assert "<span class='btn off'>詳しい説明（まだ無い）</span>" in missing
     assert "<details class='raw how'><summary>作り方</summary>" in missing
     assert "python -m tools.cards.readback --all" in missing
     assert "<a " not in missing and "<iframe" not in missing
-    # 読み戻しがあれば、作り方を出さずにリンクにする（一覧の有無は見ない。D43 §6.2）。
     write_readback(tmp_path)
     view = rv.collect(tmp_path, tmp_path)[0].versions[0]
-    present = rv.readback_html(view)
-    assert "読み戻し ↗" in present and "作り方" not in present
-    assert "規則の図 ↗" in present and "規則の図（まだ無い）" not in present
-    # カードから作った名前でない実験にはリンク行を出さない。
+    present = rv.readback_link(view.card_id, view.readback_file, None)
+    assert "詳しい説明 ↗" in present and "作り方" not in present
+    assert f"href='cards/{CARD_ID}.html'" in present  # 既定の置き場（runs/viewer/）から
+    # カードから作った名前でない実験には「詳しい説明 ↗」を出さず、ルールと図の代わりに 1 文
+    # （D43 の仮置き 21、照合表 S10）。
     other = rv.strategy_html(by_name["synthetic_cross"].versions[0])
-    assert rv.readback_html(by_name["synthetic_cross"].versions[0]) == ""
-    assert "読み戻し" not in other and "class='card links'" not in other
+    assert rv.readback_link(None, None, None) == ""
+    assert "詳しい説明" not in other and "<a " not in other
+    assert rv.NO_CARD_TEXT in other
 
 
 def test_u1_the_link_paths_follow_the_output_folder(tmp_path: Path) -> None:
@@ -491,19 +494,19 @@ def test_u1_the_link_paths_follow_the_output_folder(tmp_path: Path) -> None:
     write_card_index(tmp_path)
     out = tmp_path / "elsewhere" / "page.html"
     run_viewer(tmp_path, "--out", str(out))
-    text = out.read_text(encoding="utf-8")
-    assert f"href='../runs/viewer/cards/{CARD_ID}.html'" in text
-    assert f"href='../runs/viewer/cards/{CARD_ID}.html#figures'" in text
-    assert "href='../runs/viewer/cards/index.html'" not in text
-    view = rv.collect(tmp_path, tmp_path)[0].versions[0]
-    assert f"href='cards/{CARD_ID}.html'" in rv.readback_html(view)  # 既定の置き場から
-    assert f"href='cards/{CARD_ID}.html#figures'" in rv.readback_html(view)
+    text = (out.parent / "strategies" / f"{CARD_EXPERIMENT}.html").read_text(encoding="utf-8")
+    assert f"href='../../runs/viewer/cards/{CARD_ID}.html'" in text
+    assert "cards/index.html" not in text
+    assert f"href='strategies/{CARD_EXPERIMENT}.html'" not in out.read_text(encoding="utf-8")
+    assert f'"file":"strategies/{CARD_EXPERIMENT}.html"' in out.read_text(encoding="utf-8")
 
 
-# --- 「戦略」と「結果」の粒度と順（D30-12 (a)・D30-13 (a)。受入テスト U2・U3） -------------------
+# --- 「戦略」と「結果」の粒度と順（D43 §5.4、D30-12 (a)。受入テスト U2・U3） -------------------
 
 
-def test_u2_the_strategy_tab_keeps_the_details_in_one_closed_fold(tmp_path: Path) -> None:
+def test_u2_the_strategy_tab_shows_the_rule_part_the_link_and_three_closed_folds(
+    tmp_path: Path,
+) -> None:
     make_fixture(tmp_path)
     write_card_run(tmp_path, 1)
     write_readback(tmp_path)
@@ -511,13 +514,14 @@ def test_u2_the_strategy_tab_keeps_the_details_in_one_closed_fold(tmp_path: Path
     view = by_name[CARD_EXPERIMENT].versions[0]
     page = rv.strategy_html(view)
     order = [
-        page.index("class='card links'"),
-        page.index("<h3>仮説</h3>"),
-        page.index("<h3>探索する軸</h3>"),
+        page.index(rv.CARD_NOT_HERE_TEXT),  # カードのファイルを渡していない（仮置き 38）
+        page.index("詳しい説明 ↗"),
+        page.index("<summary>仮説</summary>"),
+        page.index("<summary>探索する軸</summary>"),
         page.index("<details class='sec more'>"),
     ]
     assert order == sorted(order)
-    assert "<details class='sec more' open" not in page
+    assert " open" not in page.split("<section class='folds'>", 1)[1]  # すべて閉じる
     details = page.split("<details class='sec more'>", 1)[1]
     titles = [
         "<h3>戦略の説明",
@@ -537,16 +541,17 @@ def test_u2_the_strategy_tab_keeps_the_details_in_one_closed_fold(tmp_path: Path
     assert "<th>状態</th>" in details
 
 
-def test_u2_later_versions_show_the_change_summary_instead_of_the_axes_card(
+def test_u2_later_versions_show_the_change_summary_instead_of_the_axes_fold(
     tmp_path: Path,
 ) -> None:
     make_fixture(tmp_path)
     first, second = rv.collect(tmp_path, tmp_path)[0].versions
     page = rv.strategy_html(second, previous=first)
+    assert "<summary>前の版からの変更の要点</summary>" in page
     assert "<h3>版 1 からの変更</h3>" in page
-    assert "<section class='card'><h3>探索する軸</h3>" not in page  # 同じ表を 2 回出さない
+    assert "<summary>探索する軸</summary>" not in page  # 同じ表を 2 回出さない
     assert "版 2: 格子（GRID）・試行数の上限 4" in page
-    assert page.index("<h3>仮説</h3>") < page.index("<h3>版 1 からの変更</h3>")
+    assert page.index("<summary>仮説</summary>") < page.index("<h3>版 1 からの変更</h3>")
     assert page.index("<h3>版 1 からの変更</h3>") < page.index("<details class='sec more'>")
     # 戦略宣言の差分は閉じた折りたたみに入れる。同じなら 1 行だけ。
     assert "戦略宣言は変わっていない（注記の行を除いて同じ）。" in page
@@ -556,18 +561,15 @@ def test_u2_later_versions_show_the_change_summary_instead_of_the_axes_card(
     assert "<details class='raw strategy-diff' open" not in change
 
 
-def test_u2_u3_the_page_script_opens_results_first_with_the_verdict_on_top(
-    tmp_path: Path,
-) -> None:
+def test_u2_u3_the_strategy_page_opens_the_strategy_tab_first(tmp_path: Path) -> None:
+    """最初に開くタブは「戦略」（D43 の決定 4。D30-13 (a) を置き換え）。「結果」は今のまま。"""
     make_fixture(tmp_path)
     run_viewer(tmp_path)
-    page = page_text(tmp_path)
+    page = strategy_page_text(tmp_path, "synthetic_cross")
     payload = page.split('<script id="data" type="application/json">', 1)[1].split("</script>")[0]
     assert json.loads(payload)["openSections"] == rv.OPEN_REPORT_SECTIONS == 2
-    # 左の一覧はタブを書かない（版の既定のタブを route が決める）。
-    assert 'href="#${encodeURIComponent(exp.name)}/${v.version}"' in page
-    assert ': (hasResults(ver) ? "results" : "strategy");' in page
-    assert 'const tabs = [["results", "結果"], ["strategy", "戦略"], ["compare", "版の比較"]];' in (
+    assert ': "strategy";' in page and 'hasResults(ver) ? "results"' not in page
+    assert 'const TABS = [["strategy", "戦略"], ["results", "結果"], ["compare", "版の比較"]];' in (
         page
     )
     # 判定の要点（開く）→ ほかの節（閉じる）。トレードの図は出さない（D41 §5 の 1）。
@@ -580,18 +582,21 @@ def test_u2_u3_the_page_script_opens_results_first_with_the_verdict_on_top(
     assert "<iframe" not in page
 
 
-def test_u3_the_viewer_script_parses(tmp_path: Path) -> None:
-    """画面のスクリプトの文法（node があるときだけ）。"""
+def test_u3_the_viewer_scripts_parse(tmp_path: Path) -> None:
+    """一覧のページと戦略のページのスクリプトの文法（node があるときだけ）。"""
     node = shutil.which("node")
     if node is None:
         pytest.skip("node が無い")
     make_fixture(tmp_path)
     run_viewer(tmp_path)
-    script = page_text(tmp_path).rsplit("<script>", 1)[1].split("</script>", 1)[0]
-    path = tmp_path / "viewer.js"
-    path.write_text(script, encoding="utf-8")
-    result = subprocess.run([node, "--check", str(path)], capture_output=True, text=True)
-    assert result.returncode == 0, result.stderr
+    for index, text in enumerate(
+        (page_text(tmp_path), strategy_page_text(tmp_path, "synthetic_cross"))
+    ):
+        script = text.split("<script>", 1)[1].split("</script>", 1)[0]
+        path = tmp_path / f"viewer{index}.js"
+        path.write_text(script, encoding="utf-8")
+        result = subprocess.run([node, "--check", str(path)], capture_output=True, text=True)
+        assert result.returncode == 0, result.stderr
 
 
 # --- トレードの図はやめた（D41 §5 の 1、D41 の仮置き 2） ----------------------------------------
@@ -615,12 +620,12 @@ def test_d41_the_results_have_no_trade_chart_chapter_even_when_old_charts_exist(
     make_fixture(tmp_path)
     write_charts(tmp_path, text="図の中身の印 CHARTS-NOT-READ", thumbs=("win", "loss"))
     run_viewer(tmp_path)
-    page = page_text(tmp_path)
+    page = strategy_page_text(tmp_path, "synthetic_cross")
     for marker in ("CHARTS-NOT-READ", "WIN-NOT-READ", "LOSS-NOT-READ", "<iframe"):
         assert marker not in page
     assert "トレードの図" not in page
     assert "charts/" not in page and "class='thumbs'" not in page
-    for version in page_versions(tmp_path):
+    for version in page_versions(tmp_path, "synthetic_cross"):
         assert "charts" not in version and "hasCharts" not in version
     assert not hasattr(rv, "charts_html")
     # 既にある図のフォルダは消さない（画面から外すだけ）。
@@ -633,9 +638,9 @@ def test_d41_old_charts_do_not_open_the_results_tab_without_a_report(tmp_path: P
     (directory / "report.md").unlink()
     write_charts(tmp_path)
     run_viewer(tmp_path)
-    (version,) = page_versions(tmp_path)
+    (version,) = page_versions(tmp_path, "synthetic_cross")
     assert version["sections"] == [] and "hasCharts" not in version
-    page = page_text(tmp_path)
+    page = strategy_page_text(tmp_path, "synthetic_cross")
     assert "const hasResults = (ver) => ver.sections.length > 0;" in page
 
 
@@ -696,7 +701,7 @@ def test_v1_the_viewer_opens_no_parquet_run_folder_or_chart_page(
         chart.read_text(encoding="utf-8")  # 守りが効いていること
     run_viewer(tmp_path)
     monkeypatch.undo()
-    run, _ = page_versions(tmp_path)
+    run, _ = page_versions(tmp_path, "synthetic_cross")
     assert "charts" not in run and "hasCharts" not in run
 
 
@@ -732,11 +737,22 @@ def write_real_manifest(
 
 
 def strategy_texts(root: Path, name: str) -> list[str]:
+    """版ごとの「戦略」の欄。画面の道具を通して（落ちないこと）から、同じ関数で作る（動作確認の
+    実験は画面に出ないため。D43 §4.4）。"""
     run_viewer_at(root)
-    page = (root / "runs" / "viewer" / "index.html").read_text(encoding="utf-8")
-    payload = page.split('<script id="data" type="application/json">', 1)[1].split("</script>")[0]
-    (exp,) = (e for e in json.loads(payload)["experiments"] if e["name"] == name)
-    return [str(v["strategy"]) for v in exp["versions"]]
+    (exp,) = (e for e in rv.collect(root, root / "empty_repo") if e.name == name)
+    return [
+        rv.strategy_html(view, previous=exp.versions[index - 1] if index else None)
+        for index, view in enumerate(exp.versions)
+    ]
+
+
+def listed(root: Path, name: str) -> bool:
+    """一覧の索引と戦略のページに出たか（照合表 R8）。"""
+    index = page_text(root)
+    page = root / "runs" / "viewer" / "strategies" / f"{name}.html"
+    assert (f'"id":"{name}"' in index) is page.is_file()
+    return page.is_file()
 
 
 def run_viewer_at(root: Path) -> None:
@@ -758,6 +774,7 @@ def test_a_single_run_experiment_with_search_plan_none_does_not_break_the_page(
     assert "探索の軸はない。" in first
     assert "<h3>版 1 からの変更</h3>" in second
     assert "<p class='muted'>版 2: 探索しない（単一実行）</p>" in second
+    assert not listed(tmp_path, "strategy_a_t01")  # 動作確認の実験は出さない（D43 §4.4）
 
 
 def test_a_schema_v1_experiment_without_search_plan_shows_no_grid_line(tmp_path: Path) -> None:
@@ -769,6 +786,7 @@ def test_a_schema_v1_experiment_without_search_plan_shows_no_grid_line(tmp_path:
     first, second = strategy_texts(tmp_path, "strategy_a_t01")
     assert "探索の軸はない。" in first
     assert "<h3>版 1 からの変更</h3>" in second and "版 2: " not in second
+    assert not listed(tmp_path, "strategy_a_t01")  # 書式 v1 で項目の無い実験も出さない
 
 
 def test_a_card_experiment_written_by_the_generator_shows_the_grid_line(tmp_path: Path) -> None:
@@ -781,6 +799,7 @@ def test_a_card_experiment_written_by_the_generator_shows_the_grid_line(tmp_path
     for version in (1, 2):
         write_real_manifest(runs, name, version, experiment, strategy)
     first, second = strategy_texts(runs, name)
+    assert listed(runs, name)  # 格子の探索の実験は出す
     assert re.search(r"<p>格子（GRID）・試行数の上限 \d+</p>", first)
     assert re.search(r"<p class='muted'>版 2: 格子（GRID）・試行数の上限 \d+</p>", second)
 
@@ -930,18 +949,23 @@ def test_d30_15_odd_shapes_do_not_break_the_page(report: str) -> None:
 
 def test_screens_row_links_only_to_pages_that_exist(tmp_path: Path) -> None:
     """上の帯（D43 §3）。ほかのページはあるかどうかだけを見る。カードの一覧のタブは無い。"""
-    page = rv.render_page([], "2026-12-13 10:25", tmp_path)
+    page = list_page([], tmp_path)
     assert "<span class='tab off'>進行状況（まだ無い）</span>" in page
     assert "<span class='tab' aria-current='page'>戦略と結果</span>" in page
     assert "<span class='right' title='作成 2026-12-13 10:25'>作成 10:25</span>" in page
     assert "カードの一覧" not in page and "研究の画面" not in page
     (tmp_path / "progress.html").write_text("x", encoding="utf-8")
-    page = rv.render_page([], "2026-12-13 10:25", tmp_path)
+    page = list_page([], tmp_path)
     assert "<a class='tab' href='progress.html'>進行状況</a>" in page
-    # 上の帯は本体（左の欄と右の欄）の外、`<body>` の直下・最上部（D43 の仮置き 9）。
+    # 上の帯は本体の外、`<body>` の直下・最上部（D43 の仮置き 9）。
     body = page.split("<body>", 1)[1].lstrip()
     assert body.startswith("<nav class='topbar'")
-    assert body.index("</nav>") < body.index('<div class="layout">')
+    assert body.index("</nav>") < body.index('<div class="wrap">')
+
+
+def list_page(strategies: list[rv.Strategy], out_dir: Path) -> str:
+    now = datetime(2026, 12, 13, 1, 25, tzinfo=UTC)
+    return rv.render_list_page(strategies, "2026-12-13 10:25", out_dir, now=now)
 
 
 # --- 写しの画面と `--readback-root`（D41 §6、仮置き 16。実装 PR 5） ------------------------------
@@ -992,24 +1016,24 @@ def _build_store_screen(repo: Path, store: Path, out_root: Path) -> Path:
 
 
 def test_d41_store_screen_links_reach_its_readback_and_versions(tmp_path: Path) -> None:
-    """写しの画面から読み戻し・規則の図へのリンクが張れ、版は写しから読む。上の帯は進行状況の画面へ
-    届き、手元の画面を出さない（1 つの研究の画面。D41 §6、D43 §3.1）。"""
+    """写しの画面の戦略のページから詳しい説明へのリンクが張れ、版は写しから読む。上の帯は進行
+    状況の画面へ届き、手元の画面を出さない（1 つの研究の画面。D41 §6、D43 §3.1）。戦略のページの
+    「戦略と結果」は一覧へのリンクに今いる印を付ける（見本どおり）。"""
     repo, store, out_root = _store_world(tmp_path)
     out = _build_store_screen(repo, store, out_root)
     cards = out_root / "runs" / "viewer" / "cards"
     page = out.read_text(encoding="utf-8")
+    strategies = out.parent / "strategies"
 
     # 版のディレクトリは写しから読む（主の作業木には `runs/experiments/` が無い）。
     versions = page_versions(out_root)
     assert [v["version"] for v in versions] == [1, 2]
-    assert "研究の置き場から取ってきた時刻 2026-12-14 01:02:03Z" in page
-    # 「戦略」のリンク行: 読み戻し・規則の図は写しの画面の分（runs/viewer_store）。
+    assert "data-fetched='2026-12-14T01:02:03Z'" in page
+    # 「詳しい説明 ↗」は写しの画面の分（runs/viewer_store）。
     links = _hrefs(str(versions[0]["strategy"]))
     card_page = (cards / f"{CARD_ID}.html").resolve()
-    assert (out.parent / links["読み戻し ↗"]).resolve() == card_page
-    page_part, anchor = links["規則の図 ↗"].split("#")
-    assert anchor == "figures" and (out.parent / page_part).resolve() == card_page
-    assert "カードの一覧 ↗" not in links
+    assert (strategies / links["詳しい説明 ↗"]).resolve() == card_page
+    assert sorted(links) == ["詳しい説明 ↗"]
     # 上の帯: 進行状況の画面は主の作業木の runs/viewer/、戦略と結果は今の画面（写しの画面）。
     row = _bar(page)
     nav = _hrefs(row)
@@ -1017,7 +1041,12 @@ def test_d41_store_screen_links_reach_its_readback_and_versions(tmp_path: Path) 
     assert (out.parent / nav["進行状況"]).resolve() == (viewer / "progress.html").resolve()
     assert "<span class='tab' aria-current='page'>戦略と結果</span>" in row
     assert sorted(nav) == ["進行状況"]
-    assert "手元" not in row and "研究の置き場" not in row
+    assert "手元" not in row
+    strategy_row = _bar(strategy_page_text(out_root))
+    nav = _hrefs(strategy_row)
+    assert (strategies / nav["進行状況"]).resolve() == (viewer / "progress.html").resolve()
+    assert (strategies / nav["戦略と結果"]).resolve() == out.resolve()
+    assert "aria-current='page'>戦略と結果</a>" in strategy_row
     # 写しの中には何も書かない。
     assert sorted(p.name for p in store.iterdir()) == [".workcopy.json", "runs"]
     assert not (store / "runs" / "viewer").exists()
@@ -1086,13 +1115,15 @@ def test_d41_without_readback_root_the_screen_is_unchanged(tmp_path: Path) -> No
     write_card_run(tmp_path, 1)
     write_readback(tmp_path)
     write_card_index(tmp_path)
-    out_dir = tmp_path / "runs" / "viewer"
-    default = rv.render_page(rv.collect(tmp_path, tmp_path), "T", out_dir)
-    same = rv.render_page(rv.collect(tmp_path, tmp_path, tmp_path), "T", out_dir)
+    default = rv.collect_screen(tmp_path, tmp_path)
+    same = rv.collect_screen(tmp_path, tmp_path, tmp_path)
     assert default == same
-    assert f"href='cards/{CARD_ID}.html'" in default
+    (item,) = default.strategies
+    assert item.readback_file == tmp_path / "runs" / "viewer" / "cards" / f"{CARD_ID}.html"
     # 別の根を渡したときだけ、そちらで探す（手元の読み戻しは見ない）。
     other = rv.collect(tmp_path, tmp_path, tmp_path / "elsewhere")
     assert other[0].versions[0].readback_file is None
+    (elsewhere,) = rv.collect_screen(tmp_path, tmp_path, tmp_path / "elsewhere").strategies
+    assert elsewhere.readback_file is None
     run_viewer(tmp_path)
-    assert f"href='cards/{CARD_ID}.html'" in page_text(tmp_path)
+    assert f"href='../cards/{CARD_ID}.html'" in strategy_page_text(tmp_path)

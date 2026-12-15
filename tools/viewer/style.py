@@ -17,7 +17,9 @@
 説明のページ）も、`<body>` の直下・最上部に、ページ本体の容器の外で、同じ HTML と同じ CSS の帯
 （`top_bar`・`TOP_BAR_CSS`）を置く。タブは「進行状況」「戦略と結果」の 2 つで、行き来は上の帯
 だけ（戻る用のリンクを置かない。D43 の決定 10）。帯の色と書体は帯の中で決め、ページの CSS に
-左右されない（タブの文字の位置がページごとにずれない。D43 §3.2）。
+左右されない（タブの文字の位置がページごとにずれない。D43 §3.2）。作業用の写しから作った一覧と
+戦略のページは、右端に取ってきた時刻を埋め込み、見ている時刻より 1 時間以上古ければ右端を橙の
+「データは M/D HH:MM 時点」にする（`STALE_SCRIPT`。D43 の仮置き 10、実装 PR 2）。
 
 **1 つの研究の画面**（D41 §6、仮置き 15・16。実装 PR 6）: 研究の画面（戦略と結果）のファイルは
 2 つある。手元の画面（`runs/viewer/index.html`。実行の包みと 5 分ごとの処理が作り続ける）と、
@@ -42,6 +44,9 @@ __all__ = [
     "PROGRESS_PAGE",
     "RESULTS_LABEL",
     "SCREEN_PAGE",
+    "STALE_AFTER_MS",
+    "STALE_CHECK_MS",
+    "STALE_SCRIPT",
     "STORE_ROOT",
     "TOKENS_CSS",
     "TOP_BAR_CSS",
@@ -122,8 +127,42 @@ nav.topbar [aria-current] { color: var(--tb-ink); font-weight: 700;
   box-shadow: inset 0 -3px var(--tb-ink); }
 nav.topbar span.off { opacity: .55; }
 nav.topbar .right { margin-left: auto; color: var(--tb-sub); font-size: 13px; }
+nav.topbar .right.stale { color: var(--tb-stale); font-weight: 700; }
 nav.topbar a:focus-visible { outline: 2px solid var(--tb-ink); outline-offset: 2px; }
+nav.topbar { --tb-stale: #c77700; }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) nav.topbar { --tb-stale: #ffb84d; }
+}
+:root[data-theme="dark"] nav.topbar { --tb-stale: #ffb84d; }
 """
+
+#: 写しの古さの表示（D43 の仮置き 10、照合表 R15）。上の帯の右端に取ってきた時刻
+#: （`data-fetched`。UTC の ISO 8601）があるページだけで動く。ページを開いたときと、開いている間
+#: 5 分ごとに、ブラウザの今の時刻と比べ、1 時間以上古ければ右端を橙の「データは M/D HH:MM 時点」に
+#: 替える（古さは作った時刻ではなく見ている時刻で決める。作り直しに頼らない）。
+STALE_AFTER_MS: Final = 3_600_000
+STALE_CHECK_MS: Final = 300_000
+STALE_SCRIPT: Final = """<script>
+(() => {
+  const right = document.querySelector("nav.topbar .right[data-fetched]");
+  if (!right) return;
+  const fetched = new Date(right.getAttribute("data-fetched"));
+  if (Number.isNaN(fetched.getTime())) return;
+  const base = right.textContent;
+  const two = (n) => String(n).padStart(2, "0");
+  const label = `データは ${fetched.getMonth() + 1}/${fetched.getDate()} ` +
+    `${two(fetched.getHours())}:${two(fetched.getMinutes())} 時点`;
+  const check = () => {
+    const old = Date.now() - fetched.getTime() >= __STALE_AFTER__;
+    right.textContent = old ? label : base;
+    right.classList.toggle("stale", old);
+  };
+  check();
+  setInterval(check, __STALE_CHECK__);
+})();
+</script>""".replace("__STALE_AFTER__", str(STALE_AFTER_MS)).replace(
+    "__STALE_CHECK__", str(STALE_CHECK_MS)
+)
 
 #: 上の帯の今いるタブ（`None` はどちらでもない: 写しの画面があるときの手元の研究の画面）。
 TopBarTab = Literal["progress", "results"]
@@ -146,6 +185,8 @@ def top_bar(
     results: str | None,
     right: str = "",
     right_title: str | None = None,
+    fetched: str | None = None,
+    fetched_text: str = "",
 ) -> str:
     """上の帯の HTML（D43 §3.1）。全ページがこの関数で作る（タブの位置がそろう。§3.2）。
 
@@ -154,13 +195,24 @@ def top_bar(
     （戦略のページ・詳しい説明のページの「戦略と結果」。見本どおり）。`right` は右端の文
     （進行状況の画面は「更新 HH:MM（5 分ごと）」、戦略と結果は「作成 HH:MM」、詳しい説明の
     ページは空。仮置き 10）、`right_title` はマウスを重ねたときの文。
+
+    `fetched` は作業用の写しを取ってきた時刻（UTC の ISO 8601。写しから作った一覧と戦略の
+    ページだけ。D43 の仮置き 10）。渡すと右端に `data-fetched` を付け（`STALE_SCRIPT` が古さを
+    見る）、スクリプトが動かないときのために `<noscript>` で右端に橙の `fetched_text`
+    （「データは M/D HH:MM 時点」）を常に出す。
     """
     title = "" if right_title is None else f" title='{html.escape(right_title, quote=True)}'"
+    data = "" if fetched is None else f" data-fetched='{html.escape(fetched, quote=True)}'"
+    fallback = (
+        ""
+        if fetched is None
+        else f"<noscript><span class='right stale'>{html.escape(fetched_text)}</span></noscript>"
+    )
     return (
         "<nav class='topbar' aria-label='画面の行き来'>"
         + _tab(PROGRESS_LABEL, progress, current=current == "progress")
         + _tab(RESULTS_LABEL, results, current=current == "results")
-        + f"<span class='right'{title}>{html.escape(right)}</span></nav>"
+        + f"<span class='right'{title}{data}>{html.escape(right)}</span>{fallback}</nav>"
     )
 
 

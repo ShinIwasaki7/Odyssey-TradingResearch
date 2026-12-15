@@ -1,22 +1,31 @@
-"""研究の画面: 実験ごと・版ごとに「戦略の内容」と「run の結果」を 1 枚の HTML で見せる。
+"""研究の画面（戦略と結果）: 一覧のページと、戦略ごとの戦略のページ（戦略・結果・版の比較）を書く。
 
 2026-10-27 の人間の指示（設計書は作らず、画面を見ながら直す）による表示の道具で、成果物から
 作る表示であり正本ではない。正本は実験の版のディレクトリの記録票・結末記録・`report.md`。
+2026-12-14 の人間の決定で、一覧のページ → 戦略のページの形にした（D43 §5、実装 PR 2）。
 
 - **読むもの**: `<runs-root>/runs/experiments/<名前>/v<版>/` の記録票（`experiment_manifest.json`。
   実行のときの実験設定と戦略宣言の全文を持つ）・結末記録（`experiment_outcome.json`）・レポート
   （`report.md`）・実行の包みが書く時刻と終了コードのファイル。まだ走らせていない版は
-  `<repo-root>/configs/experiments/` の実験設定（書式 v2）から、戦略の内容だけを出す。
+  `<repo-root>/configs/experiments/` の実験設定（書式 v2）から、戦略の内容だけを出す。加えて
+  （D43 §10）、`<repo-root>` のカード（`research/hypotheses/` の `queue/`・`taken/`・`done/`）・
+  規則の図の台本と図の作成の記録（`runs/runner/figures/`）・研究の実行基盤の状態の段の名前と通貨
+  （`runs/runner/state/`。読むだけ。`tools.viewer.card_states`）。終わり方の記録
+  （`*.outcome.yaml`）・台帳・詳しい説明のページの HTML は開かない。
 - **計算し直さない**: 成績の数値は `report.md` を変換して出すだけで、成果物の表（Parquet）は
   開かない（Parquet を開くのは `report.py` と `fs_store` だけ。D01 §5・ADR-0025）。
-- **出力**: `<runs-root>/runs/viewer/index.html`（git 管理外）。CSS と JS は埋め込み、外部へ通信
-  しない。標準出力には置き場と件数だけを出し、成績の数値を出さない。
-- **読み戻しを探す根**（`--readback-root`。D41 の仮置き 16、実装 PR 5）: 読み戻しのファイルの有無は
-  `<readback-root>/runs/viewer/cards/` で見る。既定は `--runs-root` と同じ（いまの動き）。作業用の
-  写しから作る写しの画面は、5 分ごとの処理（`tools.viewer.progress_page`）が
+- **出力**（D43 §5.1、仮置き 12・24）: 一覧のページ `<runs-root>/runs/viewer/index.html`
+  （`--out`）と、その隣の `strategies/<実験の名前>.html`（戦略ごとに 1 枚。git 管理外）。戦略の
+  ページはまず `strategies.next/` に全部書いてから `strategies/` と置き換える（消えた戦略の
+  ファイルを残さない）。5 分ごとの処理は `--strategies-next` で書きかけのフォルダを渡し、
+  一覧のページと一緒に自分で置き換える。CSS と JS は埋め込み、外部へ通信しない。標準出力には
+  置き場と件数だけを出し、成績の数値を出さない。
+- **読み戻しを探す根**（`--readback-root`。D41 の仮置き 16、実装 PR 5）: 詳しい説明（読み戻し）の
+  ファイルの有無は `<readback-root>/runs/viewer/cards/` で見る。既定は `--runs-root` と同じ。
+  作業用の写しから作る写しの画面は、5 分ごとの処理（`tools.viewer.progress_page`）が
   `--runs-root <写しの根> --readback-root runs/viewer_store --out
-  runs/viewer_store/runs/viewer/index.html` で作る（写しの中には書かない）。リンクは出力のフォルダ
-  からの相対で作るので、版のディレクトリへのリンクは写しの中を指す。
+  runs/viewer_store/runs/viewer/index.next.html` で作る（写しの中には書かない）。リンクはページの
+  フォルダからの相対で作る。
 
 使い方（run の後に実行役が走らせる。D14 §2.3 の 5）::
 
@@ -28,57 +37,59 @@
 
 1. 記録先: この説明文と PR #102 の本文。run の手順だけを D14 §2.3 に置く。
 2. 一覧に出す未実行の版: 既に実行のある実験名の、未実行の版だけ（新しい仮説の事前登録だけの実験は、
-   最初の run まで出ない）。
+   最初の run まで出ない）。**D43 により（2026-12-14）**: カード（待ち・進行中・終わった）の実験の
+   名前の事前登録の版も出す。待ち・進行中のカードは版が無くても一覧の行と戦略のページになる
+   （D43 §5.3、仮置き 23）。カードからでも走らせた版からでもない事前登録だけの実験は今のまま出ない。
 3. 判定の印: 組の判定（結末記録の `search.combined.verdict`）だけ。両組で割れたら「両組で判定が
-   割れた」を足す。色は満たす=緑、満たさない=赤、証拠不足・判定できない=橙。
+   割れた」を足す（一覧では判定の文の後ろに「（両組で割れた）」。D43 の仮置き 16）。色は満たす=緑、
+   満たさない=赤、証拠不足・判定できない=橙。
 4. 部品の入力・動くときの訳語: `describe_ref`・`_trigger_text` の訳（元の文字はマウスを重ねると
    出る）。
 5. pip の大きさ: 執行の系列の銘柄が円の組なら 0.01、それ以外は 0.0001（銘柄仕様ファイルは
    読まない）。
 6. 版の比較の章の対応付け: 章の見出しの文字が同じものを並べる。
 7. 差分の取り方: 注記の行（`#`）と行末の注記を除いて比べる。
-8. 出力の上書き: `runs/viewer/index.html` 1 つを毎回上書きする。
+8. 出力の上書き: `runs/viewer/index.html` 1 つを毎回上書きする。**D43 により（2026-12-14）**:
+   一覧のページ `index.html` を上書きし、戦略のページは `strategies/` をまるごと置き換える。
 
 人間の指示で決めた表示（2026-10-27）: 選定区間・検証区間・実行区間の列は日付だけ
 （`markdown_html.DATE_ONLY_COLUMNS`）、実験の条件の項目名（口座名・初期残高・1取引のリスク上限ほか）、
 結果の欄に「保存済みの成果物だけから作った表示…」の前置きを出さない。
 
-**画面ごとの目的と粒度**（D30 §13・D30-10〜D30-14 (a)、実装 PR 8。PR #260 の作り直し）: 研究の
-画面は「満たしたか・なぜか」と「何を走らせたか」に答える要約の画面で、詳細は別窓のページ
-（読み戻し）か、閉じた折りたたみに置く。ほかのページの中身は読まず、ファイルの
-**有無だけ**を見てリンクを置く（D30 §5.6）。
+**一覧のページ**（D43 §5.2・§5.3、仮置き 12〜17）: 戦略を 1 行ずつ（表示名・通貨ペア・立案者・
+版の数・状態と最新の版の判定・終わった日）並べる索引だけを埋め込んだ JSON で持ち、検索（表示名・
+通貨・正式な識別子の部分一致）・絞り込み（通貨・立案者・状態と判定）・並び順・20 件ごとのページ送り
+をページの中のスクリプトで行う。条件は URL の `#` と `sessionStorage` に残す。動作確認の実験
+（`search_plan` が格子の探索でない実験。`names.is_research_experiment`）は出さない（D43 §4.4）。
+行の状態は、実行基盤の状態の段（C1〜C13 → 進行中、C0 → 待ち）・カードの置き場（`queue/` → 待ち）・
+最新の判定の順で決め、状態が読めなければカードの置き場から決めて件数の行に注記を出す。
 
-- **最初に開くタブ**（D30-13 (a)）: 報告のある版は「結果」、事前登録だけの版（と報告の無い版）は
-  「戦略」。URL の `#<実験>/<版>/<タブ>` でタブを指したときはそれを開く。タブの並びは
-  「結果」「戦略」「版の比較」。
+画面ごとの目的と粒度（D30 §13・D30-10〜D30-14 (a)、実装 PR 8。PR #260 の作り直し）は保つ: 詳細は
+別窓のページ（詳しい説明）か閉じた折りたたみに置き、ほかのページの中身は読まずにファイルの
+**有無だけ**を見てリンクを置く（D30 §5.6）。D43 により（人間の決定 2026-12-14）次を変えた。
+
+- **最初に開くタブ**（D43 の決定 4。D30-13 (a) を置き換え）: どの版も「戦略」。URL の
+  `#v<版>/<タブ>` でタブを指したときはそれを開く（D43 の仮置き 25。古い形
+  `index.html#<実験>/<版>/<タブ>` は一覧のページが戦略のページへ移す）。タブの並びは「戦略」「結果」
+  「版の比較」。待ちのカード・結果の無い版では「結果」「版の比較」を押せない。
+- **「戦略」**（D43 §5.4.1 の 6、仮置き 19〜22。D30-10 (a)・D41-3 (b) を置き換え）: 上から ルール
+  （カードの `rule`）→ 規則の図（詳しい説明の道具と同じ `readback.figures_section`。3 つを横に並べ、
+  幅が 1,100px 未満なら縦に積む）と注記（版 2 以降は「ルールと図は版 1 のカードのもの」）→
+  「詳しい説明 ↗」（別窓。このタブから外へのリンクはこれ 1 つ。無ければ灰色と閉じた作り方）→ 閉じた
+  折りたたみ「仮説」「前の版からの変更の要点」（版 1 は「探索する軸」）「詳しい中身」（戦略の説明・
+  部品の組み合わせと役割・実験の条件と 2 つの全文・実行の記録を今の順で。D30 の仮置き 39）。
+  カードの無い実験は「ルール」と「規則の図」の代わりに 1 文（仮置き 21）、カードがまだ主の作業木に
+  無いときも 1 文（仮置き 38）。
 - **「結果」**（D30-12 (a)・D30-13 (a)）: 報告の最初の 2 節（今の報告では「1. 判定」「2. 判定の
   理由」。見出しの字句では決めない。D30 の仮置き 44）を開き、その下に 3 節目からを閉じた
   折りたたみで並べる。「すべて開く／閉じる」は残す。図は出さない（D41 §4.6）。
 - **トレードの図はやめた**（D41 §5 の 1、D41 の仮置き 2。人間の指示 2026-12-13）: 「結果」の
   「トレードの図」の章（縮小の図・別窓のリンク・作り方）を消した。版のフォルダに既にある
   `charts/` は消さず、画面から外すだけ（研究の画面は見ない）。
-- **「規則の図 ↗」**（D41-3 (b)・D41-4 (a)、D41 の仮置き 24）: 規則の模式図（市場の状態・入る
-  合図・出口）は読み戻しのページの最初の章の前（`#figures`）にだけ出し、研究の画面には載せない。
-  「戦略」のリンク行に「規則の図 ↗」（読み戻しのページの `#figures` を別窓で開く）を足す。
-  読み戻しのファイルの**有無だけ**を見る今の仕組みのまま（D30-10 (a)・D30 §13.2 の 5）で、
-  図があるか・描けたかは見ない（描けないときの理由は読み戻しのページが出す）。読み戻しが
-  無ければ灰色の「規則の図（まだ無い）」。版 2 以降には「版 1 のカードの図。この版の変更は
-  『前の版からの変更の要点』を見る」と添える（図はカード（版 1 の戦略）に 1 つ）。
-- **「戦略」**（D30-10 (a)・D30-12 (a)）: 上から リンク行 → 仮説 → （版 2 以降）前の版からの変更の
-  要点（種類・変更元・理由・軸の表。戦略宣言の差分と実験設定の差分は閉じる）→ 探索する軸
-  （前の版が無い版だけ。ある版は変更の要点の軸の表が兼ねる）→ 閉じた「詳しい中身」（戦略の
-  説明・部品の組み合わせと役割・実験の条件と 2 つの全文・実行の記録を今の順で。D30 の仮置き 39）。
-- **リンク行**（D30-10 (a)、D30 の仮置き 36）: 実験の名前からカードの識別子を引き（カードの識別子と
-  通貨から実験の名前を作る `experiment_id_of` の逆。作り直して名前が一致するときだけ）、
-  `runs/viewer/cards/<カード>.html`（読み戻しの道具 `tools.cards.readback` の出力）が
-  **あるかどうかだけ**を見る。あれば「読み戻し ↗」「規則の図 ↗」（別窓）、無ければ灰色の
-  「読み戻し（まだ無い）」などと、閉じた「作り方」にコマンド。埋め込みはしない。改善の版（版 2
-  以降）には「版 1 のカードの説明」と添える。カードから作った名前でない実験にはリンク行を出さない。
-  カードの一覧のページはやめたので「カードの一覧 ↗」は出さない（D43 §6.2、実装 PR 1。リンク行を
-  「詳しい説明 ↗」1 つにするのは実装 PR 2）。
-- **上の帯**（D43 §3、実装 PR 1）: ページの最上部（左の欄の外）に全ページ共通の上の帯
-  （`style.top_bar`。「進行状況」「戦略と結果」）を置き、右端に「作成 HH:MM」を出す。画面の名前は
-  「戦略と結果」。作業用の写しから作った画面は、取ってきた時刻を左の欄に出す（D37 の仮置き 53）。
+- **上の帯**（D43 §3、仮置き 9・10）: どのページも最上部に全ページ共通の上の帯（`style.top_bar`。
+  「進行状況」「戦略と結果」）を置き、右端に「作成 HH:MM」を出す。戦略のページの「戦略と結果」は
+  一覧へのリンク。作業用の写しから作った画面は取ってきた時刻を右端に埋め込み、見ている時刻より
+  1 時間以上古ければ右端を橙の「データは M/D HH:MM 時点」にする（`style.STALE_SCRIPT`）。
 - **「版の比較」**は変えない（D30 の仮置き 42）。前の版からの変更の要点は「戦略」と同じ HTML を
   使い、このタブでは戦略宣言の差分を開いて出す。
 - **判定の節で出さない注記**（D30-15、D30 §13.3。2026-12-02 夜の人間の指示）: 報告の最初の節
@@ -96,9 +107,12 @@ import html
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
-from collections.abc import Callable, Mapping, Sequence
+import tempfile
+from collections import Counter
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
@@ -107,14 +121,34 @@ from typing import Any
 
 import yaml
 
+from tools.cards import readback
+from tools.cards.figures import FIGURES_CSS
+from tools.ops.hypothesis_cards.card import (
+    CARD_ID_PATTERN,
+    SYMBOLS,
+    CardFormatError,
+    experiment_id_of,
+    parse_card,
+)
+from tools.ops.hypothesis_cards.repo import CARD_PLACES, HYPOTHESES_DIR
 from tools.ops.research_runner.workcopy import fetched_at
+from tools.viewer.card_states import RUNNING, UNREADABLE, WAITING, RunnerCard, runner_cards
 from tools.viewer.markdown_html import Document, convert
+from tools.viewer.names import (
+    AI_PLANNER_LABEL,
+    HUMAN_PLANNER_LABEL,
+    StrategyName,
+    experiment_strategy_name,
+    is_research_experiment,
+)
 
 # 研究の画面の名前で呼ぶ道具と試験のために、names の関数をそのまま公開する（D43 §5.4.2）。
 from tools.viewer.names import card_id_of_experiment as card_id_of_experiment
 from tools.viewer.names import describe_ref as describe_ref
 from tools.viewer.names import timeframe_name as timeframe_name
 from tools.viewer.style import (
+    SCREEN_PAGE,
+    STALE_SCRIPT,
     TOP_BAR_CSS,
     one_screen_dir,
     progress_href,
@@ -163,9 +197,6 @@ ROLE_NAMES: Mapping[str, str] = {
 #: 読み戻しの置き場（`<readback-root>`（既定は `<runs-root>`）からの相対。
 #: `tools.cards.readback.CARDS_DIR` と同じ）。
 READBACK_DIR = "runs/viewer/cards"
-#: 読み戻しのページの中の規則の模式図の場所（`tools.cards.readback` の `#figures`。D41 の
-#: 仮置き 24）。
-READBACK_FIGURES_ANCHOR = "figures"
 #: 「結果」で開いて出す報告の節の数（報告の最初の 2 節。D30 の仮置き 44）。
 OPEN_REPORT_SECTIONS = 2
 
@@ -366,7 +397,8 @@ def _run_version(directory: Path) -> VersionView:
 def _registered_versions(
     repo_root: Path, names: set[str], seen: set[tuple[str, int]]
 ) -> list[VersionView]:
-    """まだ走らせていない版（実験設定だけがある版）を集める。対象は既に実行のある実験名だけ。"""
+    """まだ走らせていない版（実験設定だけがある版）を集める。対象は `names` の実験だけ（既に実行の
+    ある実験名と、カードの実験の名前）。"""
     found: list[VersionView] = []
     for path in sorted((repo_root / "configs" / "experiments").glob("*.yaml")):
         text = path.read_text(encoding="utf-8")
@@ -397,20 +429,35 @@ def _registered_versions(
     return found
 
 
-def _with_readback(view: VersionView, runs_root: Path) -> VersionView:
-    """読み戻しの HTML が**あるかどうかだけ**を見る（中身は読まない。D30 §5.6）。"""
+def readback_file_of(cards_dir: Path, card_id: str) -> Path | None:
+    """詳しい説明（読み戻し）の HTML が**あるかどうかだけ**を見る（中身は読まない。D30 §5.6）。"""
+    path = cards_dir / f"{card_id}.html"
+    return path if path.is_file() else None
+
+
+def _with_readback(view: VersionView, cards_dir: Path) -> VersionView:
     card_id = card_id_of_experiment(view.name)
     if card_id is None:
         return view
-    path = runs_root / READBACK_DIR / f"{card_id}.html"
-    return replace(view, card_id=card_id, readback_file=path if path.is_file() else None)
+    return replace(view, card_id=card_id, readback_file=readback_file_of(cards_dir, card_id))
 
 
 def collect(
-    runs_root: Path, repo_root: Path, readback_root: Path | None = None
+    runs_root: Path,
+    repo_root: Path,
+    readback_root: Path | None = None,
+    *,
+    also: Collection[str] = (),
+    cards_dir: Path | None = None,
 ) -> list[ExperimentView]:
     """実験の一覧を、名前の順・版の順に集める。読み戻しの有無は `readback_root`（既定は
-    `runs_root`。D41 の仮置き 16）の下で見る。"""
+    `runs_root`。D41 の仮置き 16）の下の `runs/viewer/cards/` で見る（`cards_dir` を渡せばそこ。
+    見本を作るコマンドが使う）。
+
+    事前登録だけの版は、走らせた版のある実験と、`also` の名前の実験（待ち・進行中・終わったカードの
+    実験の名前。D43 §5.3 の (b)・(c)）の分を集める。
+    """
+    where = cards_dir or (readback_root or runs_root) / READBACK_DIR
     experiments: dict[str, ExperimentView] = {}
     base = runs_root / "runs" / "experiments"
     for directory in sorted(base.glob("*/v*")):
@@ -419,10 +466,10 @@ def collect(
         view = _run_version(directory)
         experiments.setdefault(view.name, ExperimentView(view.name)).versions.append(view)
     seen = {(view.name, view.version) for exp in experiments.values() for view in exp.versions}
-    for view in _registered_versions(repo_root, set(experiments), seen):
-        experiments[view.name].versions.append(view)
+    for view in _registered_versions(repo_root, set(experiments) | set(also), seen):
+        experiments.setdefault(view.name, ExperimentView(view.name)).versions.append(view)
     for exp in experiments.values():
-        exp.versions = [_with_readback(view, readback_root or runs_root) for view in exp.versions]
+        exp.versions = [_with_readback(view, where) for view in exp.versions]
         exp.versions.sort(key=lambda item: item.version)
     return [experiments[name] for name in sorted(experiments)]
 
@@ -879,11 +926,21 @@ READBACK_COMMAND = (
     "uv run python -m tools.cards.readback --all --repo-root <リポジトリ> --runs-root <置き場>"
 )
 
+#: 戦略タブの決まった文（D43 §5.4.1・§5.4.2、仮置き 19・21・38）。
+NO_CARD_TEXT = "この戦略はカードより前の実験で、ルールの文と規則の図はない"
+CARD_NOT_HERE_TEXT = "カードがまだ手元に無い（主の作業木を main に進めると出る）"
+CARD_UNREADABLE_TEXT = "カードを読めない（書式に合わない）。ルールの文と規則の図を出せない"
+FIGURE_NOTE = "図は架空の値動きの上の模式図。"
+LATER_VERSION_NOTE = (
+    "ルールと図は版 1 のカードのもの。この版の変更は下の「前の版からの変更の要点」を見る。"
+)
+LINK_NOTE = "条件の全文・部品・数値の対応。このタブから外へのリンクはこの 1 つだけ。"
+
 
 def _relative_href(path: Path, out_dir: Path | None, default: Path) -> str:
-    """研究の画面の HTML から `path` への相対のリンク。
+    """ページの HTML から `path` への相対のリンク。
 
-    `out_dir` は研究の画面の HTML を書くフォルダ。`None` なら既定の置き場（`runs/viewer/`）から
+    `out_dir` はページを書くフォルダ。`None` なら研究の画面の既定の置き場（`runs/viewer/`）から
     見た `default` を使う（ファイルの有無だけを見た後に、パスの文字だけで作る）。
     """
     if out_dir is None:
@@ -891,58 +948,82 @@ def _relative_href(path: Path, out_dir: Path | None, default: Path) -> str:
     return Path(os.path.relpath(path, out_dir)).as_posix()
 
 
-def _open_link(href: str, label: str, title: str) -> str:
-    """別窓で開くリンク（ボタンの見た目）。"""
-    return (
-        f"<a class='btn' href='{_esc(href)}' target='_blank' rel='noopener'"
-        f" title='{_esc(title)}'>{_esc(label)}</a>"
-    )
-
-
 def _how_to(command: str) -> str:
     """作り方のコマンド（閉じた折りたたみ）。"""
     return f"<details class='raw how'><summary>作り方</summary><pre>{_esc(command)}</pre></details>"
 
 
-def readback_html(view: VersionView, out_dir: Path | None = None) -> str:
-    """「戦略」の先頭のリンク行（D30-10 (a)、仮置き 36）。
+@dataclass(frozen=True, slots=True)
+class CardInfo:
+    """主の作業木のカード 1 枚（`research/hypotheses/` の 3 つの置き場。D43 §5.4.2）。
 
-    読み戻しのファイルの有無だけで決める（カードの一覧のページはやめた。D43 §6.2）。
-    埋め込みはしない。カードから作った名前でない実験は空。`out_dir` は研究の画面の HTML を書く
-    フォルダ（リンクの相対パスの起点。既定は `runs/viewer/` に書いたときの `cards/<カード>.html`）。
+    `raw`・`rule` は書式に合わないカードでは `None`（通貨はゆるく読んだ値。読めなければ空）。
     """
-    if view.card_id is None:
+
+    card_id: str
+    symbol: str
+    place: str
+    raw: bytes | None
+    rule: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class RuleFigures:
+    """戦略タブの「ルール」と「規則の図」の HTML。`from_card` はカードから作ったか（図の下の注記を
+    付けるか）。"""
+
+    html: str
+    from_card: bool
+
+
+def _sentence(text: str) -> RuleFigures:
+    return RuleFigures(f"<section class='rule'><p class='muted'>{_esc(text)}</p></section>", False)
+
+
+def rule_figures(card_id: str | None, card: CardInfo | None, figures_dir: Path) -> RuleFigures:
+    """戦略タブの「ルール」（カードの `rule`）と「規則の図」（D43 §5.4、仮置き 19〜21・26・38）。
+
+    図は詳しい説明の道具と同じ関数（`readback.figures_section`・`load_figure`）で、カードの
+    バイト列と台本と図の作成の記録から作る。詳しい説明のページの HTML は読まない。
+    """
+    if card_id is None:
+        return _sentence(NO_CARD_TEXT)
+    if card is None:
+        return _sentence(CARD_NOT_HERE_TEXT)
+    if card.raw is None or card.rule is None:
+        return _sentence(CARD_UNREADABLE_TEXT)
+    figure = readback.load_figure(figures_dir, card_id)
+    figures = readback.figures_section(card.raw, figure, card_id=card_id)
+    return RuleFigures(
+        f"<section class='rule'><h2>ルール</h2><p class='rule-text'>{_esc(card.rule)}</p>"
+        f"</section><div class='strategy-figs'>{figures}</div>",
+        True,
+    )
+
+
+def default_rule_figures(view: VersionView) -> RuleFigures:
+    """カードの材料を渡さないときの「ルール」と「規則の図」の場所の 1 文（カードの無い実験は
+    仮置き 21、カードから作った実験は仮置き 38）。"""
+    return _sentence(NO_CARD_TEXT if view.card_id is None else CARD_NOT_HERE_TEXT)
+
+
+def readback_link(card_id: str | None, readback_file: Path | None, out_dir: Path | None) -> str:
+    """「詳しい説明 ↗」（別窓。D43 §5.4.1 の 6-4、仮置き 11）。ファイルの**有無だけ**を見る。
+
+    無ければ灰色の「詳しい説明（まだ無い）」と閉じた作り方。カードの無い実験は空（仮置き 21）。
+    """
+    if card_id is None:
         return ""
-    card = view.card_id
-    links: list[str] = []
-    if view.readback_file is None:
-        links.append("<span class='btn off'>読み戻し（まだ無い）</span>")
-        links.append("<span class='btn off'>規則の図（まだ無い）</span>")
-    else:
-        href = _relative_href(view.readback_file, out_dir, Path("cards") / f"{card}.html")
-        links.append(_open_link(href, "読み戻し ↗", f"カード {card} の読み戻しを別窓で開く"))
-        links.append(
-            _open_link(
-                f"{href}#{READBACK_FIGURES_ANCHOR}",
-                "規則の図 ↗",
-                f"カード {card} の規則の図（読み戻しのページ）を別窓で開く",
-            )
+    if readback_file is None:
+        return (
+            "<div class='more-link'><span class='btn off'>詳しい説明（まだ無い）</span>"
+            f"{_how_to(READBACK_COMMAND)}</div>"
         )
-    if view.version > 1:
-        # 読み戻しと規則の図はカード（版 1 の戦略）から作り、改善の変更を反映していない
-        # （D41-4 (a)）。
-        links.append("<span class='muted'>版 1 のカードの説明</span>")
-        links.append(
-            "<span class='muted'>版 1 のカードの図。"
-            "この版の変更は「前の版からの変更の要点」を見る</span>"
-        )
-    missing = view.readback_file is None
+    href = _relative_href(readback_file, out_dir, Path("cards") / f"{card_id}.html")
     return (
-        f"<section class='card links' data-card='{_esc(card)}'><div class='linkrow'>"
-        + "".join(links)
-        + "</div>"
-        + (_how_to(READBACK_COMMAND) if missing else "")
-        + "</section>"
+        f"<div class='more-link'><a class='btn' href='{_esc(href)}' target='_blank'"
+        f" rel='noopener' title='カード {_esc(card_id)} の詳しい説明を別窓で開く'>"
+        f"詳しい説明 ↗</a><span class='muted'>{_esc(LINK_NOTE)}</span></div>"
     )
 
 
@@ -977,27 +1058,58 @@ def _details_html(view: VersionView) -> str:
     return "".join(out)
 
 
-def strategy_html(
-    view: VersionView, out_dir: Path | None = None, previous: VersionView | None = None
-) -> str:
-    """「戦略」の欄（D30 §13.3・§13.5）。
+def _fold(title: str, body: str) -> str:
+    return (
+        f"<details class='sec fold'><summary>{_esc(title)}</summary>"
+        f"<div class='body'>{body}</div></details>"
+    )
 
-    リンク行 → 仮説 → （版 2 以降）前の版からの変更の要点 → 探索する軸（前の版が無いときだけ。
-    ある版は変更の要点の軸の表が兼ねる）→ 閉じた「詳しい中身」。
+
+def _rule_part(rule: RuleFigures, version: int) -> str:
+    """ルール・規則の図と、図の下の注記（版 2 以降は「版 1 のカードのもの」。仮置き 19）。"""
+    if not rule.from_card:
+        return rule.html
+    note = FIGURE_NOTE + (LATER_VERSION_NOTE if version > 1 else "")
+    return f"{rule.html}<p class='fig-note muted'>{_esc(note)}</p>"
+
+
+def strategy_html(
+    view: VersionView,
+    out_dir: Path | None = None,
+    previous: VersionView | None = None,
+    *,
+    rule: RuleFigures | None = None,
+) -> str:
+    """「戦略」の欄（D43 §5.4.1 の 6。見本 `Strategy.dc.html`）。
+
+    ルール → 規則の図（と注記）→ 「詳しい説明 ↗」1 つ → 閉じた折りたたみ「仮説」「前の版からの
+    変更の要点」（版 1 は「探索する軸」）「詳しい中身」（仮置き 19〜22）。折りたたみの中身は今までの
+    「戦略」の中身のまま。`rule` は `rule_figures` の出力（無ければ 1 文。`default_rule_figures`）。
     """
-    out = [
-        readback_html(view, out_dir),
-        "<section class='card'><h3>仮説</h3>"
-        f"<p class='hypothesis'>{_esc(view.experiment.get('hypothesis', ''))}</p></section>",
+    shown = rule if rule is not None else default_rule_figures(view)
+    folds = [
+        _fold("仮説", f"<p class='hypothesis'>{_esc(view.experiment.get('hypothesis', ''))}</p>")
     ]
     if previous is None:
-        out.append(
-            f"<section class='card'><h3>探索する軸</h3>{_axes_table(view.experiment)}</section>"
-        )
+        folds.append(_fold("探索する軸", _axes_table(view.experiment)))
     else:
-        out.append(change_html(view, previous))
-    out.append(_details_html(view))
-    return "".join(out)
+        folds.append(_fold("前の版からの変更の要点", change_html(view, previous)))
+    folds.append(_details_html(view))
+    return (
+        _rule_part(shown, view.version)
+        + readback_link(view.card_id, view.readback_file, out_dir)
+        + "<section class='folds'>"
+        + "".join(folds)
+        + "</section>"
+    )
+
+
+def pending_strategy_html(
+    card_id: str, readback_file: Path | None, out_dir: Path | None, rule: RuleFigures
+) -> str:
+    """版の無い待ち・進行中のカードの「戦略」（ルール・規則の図・詳しい説明のリンクだけ。
+    D43 の仮置き 23）。"""
+    return _rule_part(rule, 1) + readback_link(card_id, readback_file, out_dir)
 
 
 # --- 版の違い -------------------------------------------------------------------------
@@ -1126,11 +1238,388 @@ def verdict_badge(view: VersionView) -> str:
     return f"<span class='badge {tone}'>{_esc(label)}</span>{split}"
 
 
-# --- 画面 -----------------------------------------------------------------------------
+# --- 戦略と結果: 一覧の行（D43 §5.3、仮置き 14〜17） --------------------------------------------
+
+#: 戦略のページの置き場（一覧のページの隣）と、作り直しの書きかけの名前（D43 §5.1、仮置き 24）。
+STRATEGIES_DIR = "strategies"
+STRATEGIES_NEXT = "strategies.next"
+#: 一覧の 1 ページの行数（D43 §5.2.1 の 8。limit = 20、offset = (p − 1) × 20）。
+PAGE_SIZE = 20
+
+#: 行の状態の鍵（一覧の索引の `st`・URL の `st=`・色の印の名前）。
+STATE_RUNNING = "run"
+STATE_WAITING = "wait"
+STATE_NONE = "none"
+#: 判定 → 行の状態の鍵（証拠不足と判定できないは 1 つのボタン。仮置き 15）。知らない判定は `warn`。
+VERDICT_STATES: Mapping[str, str] = {
+    "MEETS_STANDARD": "ok",
+    "BELOW_STANDARD": "ng",
+    "INSUFFICIENT_EVIDENCE": "warn",
+    "INCOMPLETE": "warn",
+    "MET_IN_MECHANISM_CHECK": "mech",
+}
+#: 状態・判定のボタン（凡例を兼ねる）の並びと言葉（D43 §4.3・仮置き 15）。
+STATE_LABELS: Mapping[str, str] = {
+    "ok": "共通基準を満たす",
+    "ng": "共通基準を満たさない",
+    "warn": "証拠不足・判定できない",
+    STATE_RUNNING: "進行中",
+    STATE_WAITING: "待ち",
+    STATE_NONE: "結果なし",
+    "mech": "条件をすべて満たした（機構の確認）",
+}
+#: いつも出すボタン（見本の 5 つ）。「結果なし」「機構の確認」はその行があるときだけ（仮置き 15）。
+ALWAYS_STATES = ("ok", "ng", "warn", STATE_RUNNING, STATE_WAITING)
+#: 両組で判定が割れた版の判定の文の後ろの添え書き（仮置き 16）。
+SPLIT_NOTE = "（両組で割れた）"
+#: 実行基盤の状態が読めず、カードの置き場から決めたときの件数の行の後ろの注記（D43 §5.3）。
+FALLBACK_NOTE = "進行中かどうかはカードの置き場から決めた"
+#: 版の数・終わった日が無いときの印。
+DASH = "–"
+
+
+@dataclass(frozen=True, slots=True)
+class Strategy:
+    """一覧の 1 行と戦略のページ 1 枚（実験の名前ごと）。`versions` は走らせた版と事前登録だけの
+    版。"""
+
+    experiment: str
+    name: StrategyName
+    versions: tuple[VersionView, ...]
+    card_id: str | None
+    card: CardInfo | None
+    state: str
+    state_text: str
+    finished: datetime | None
+    readback_file: Path | None
+    dup: bool = False
+
+    @property
+    def file(self) -> str:
+        """一覧のページから見た戦略のページ（`strategies/<実験の名前>.html`）。"""
+        return f"{STRATEGIES_DIR}/{self.experiment}.html"
+
+
+def _loose_symbol(raw: bytes) -> str:
+    """書式に合わないカードの通貨（読めなければ空）。"""
+    try:
+        data = yaml.safe_load(raw)
+    except yaml.YAMLError:
+        return ""
+    value = data.get("symbol") if isinstance(data, dict) else None
+    return value if isinstance(value, str) else ""
+
+
+def read_cards(repo_root: Path) -> dict[str, CardInfo]:
+    """主の作業木の `research/hypotheses/` の 3 つの置き場のカード（D43 §5.3 の (b)・§5.4.2）。
+
+    ふつうのファイルの `<カードの識別子>.yaml` だけを読む（終わり方の記録 `*.outcome.yaml` は
+    読まない。D43 §10）。同じカードが 2 か所にあれば後の置き場（`taken/` → `done/`）を使う。
+    """
+    found: dict[str, CardInfo] = {}
+    for place in CARD_PLACES:
+        directory = repo_root / HYPOTHESES_DIR / place
+        if not directory.is_dir():
+            continue
+        for path in sorted(directory.iterdir()):
+            if not readback.is_card_file_name(path.name) or path.is_symlink() or not path.is_file():
+                continue
+            card_id = path.name[: -len(".yaml")]
+            try:
+                raw = path.read_bytes()
+            except OSError:
+                continue
+            try:
+                card = parse_card(raw, path=path.name)
+            except CardFormatError:
+                found[card_id] = CardInfo(card_id, _loose_symbol(raw), place, None, None)
+                continue
+            found[card_id] = CardInfo(card_id, card.symbol, place, raw, card.rule)
+    return found
+
+
+def card_experiments(
+    cards: Mapping[str, CardInfo], runner: Mapping[str, RunnerCard] | None
+) -> dict[str, str]:
+    """カードの実験の名前 → カードの識別子（カードの置き場と実行基盤の状態の両方から。通貨が
+    分からないカードは名前を作れないので入れない）。"""
+    found: dict[str, str] = {}
+    symbols: dict[str, str] = {card_id: card.symbol for card_id, card in cards.items()}
+    for card_id, item in (runner or {}).items():
+        if symbols.get(card_id, "") not in SYMBOLS and item.symbol:
+            symbols[card_id] = item.symbol
+    for card_id, symbol in symbols.items():
+        if symbol in SYMBOLS and CARD_ID_PATTERN.fullmatch(card_id) is not None:
+            found[experiment_id_of(card_id, symbol)] = card_id
+    return found
+
+
+def _moment(text: str | None) -> datetime | None:
+    if not text:
+        return None
+    try:
+        moment = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    return moment if moment.tzinfo is not None else moment.replace(tzinfo=UTC)
+
+
+def day_text(moment: datetime | None, now: datetime) -> str:
+    """終わった日（Mac の時刻帯。今年なら `M/D`、去年以前は `YYYY/M/D`。無ければ「–」。
+    仮置き 17）。"""
+    if moment is None:
+        return DASH
+    local, today = moment.astimezone(), now.astimezone()
+    if local.year == today.year:
+        return f"{local.month}/{local.day}"
+    return f"{local.year}/{local.month}/{local.day}"
+
+
+def _shown(exp: ExperimentView) -> bool:
+    """動作確認の実験を外す決まり（D43 §4.4、仮置き 7）: 格子の探索の版が 1 つでもあれば出す。"""
+    return any(is_research_experiment(view.experiment) for view in exp.versions)
+
+
+def _series_pair(versions: Sequence[VersionView]) -> str | None:
+    """「そのほか」の実験の通貨（最新の版の `execution_series` の先頭。仮置き 5）。"""
+    for view in reversed(versions):
+        pair = str(view.experiment.get("execution_series", "")).split("/")[0]
+        if len(pair) == 6 and pair.isalpha():
+            return pair.upper()
+    return None
+
+
+def _latest_verdict(versions: Sequence[VersionView]) -> VersionView | None:
+    """走らせた版のうち番号が最も大きく、判定のある版（仮置き 14）。"""
+    judged = [view for view in versions if view.verdict is not None]
+    return max(judged, key=lambda view: view.version) if judged else None
+
+
+def _verdict_state(view: VersionView) -> tuple[str, str]:
+    verdict = str(view.verdict)
+    text = VERDICT_NAMES.get(verdict, verdict) + (SPLIT_NOTE if view.verdict_split else "")
+    return VERDICT_STATES.get(verdict, "warn"), text
+
+
+def build_strategies(
+    experiments: Sequence[ExperimentView],
+    cards: Mapping[str, CardInfo],
+    runner: Mapping[str, RunnerCard] | None,
+    cards_dir: Path,
+) -> tuple[list[Strategy], bool]:
+    """一覧の行と戦略のページの材料（D43 §5.3 の表）。2 つ目は、カードの置き場から進行中かどうかを
+    決めた行があるか（実行基盤の状態が読めないとき。件数の行の注記）。
+
+    行の状態は上から: 進行中（実行基盤の状態の段が C1〜C13）→ 待ち（`queue/` にあり状態に無い、
+    または C0）→ 最新の判定 → 結果なし。状態が読めなければ `taken/` → 進行中、`queue/` → 待ち。
+    """
+    by_name = {exp.name: exp for exp in experiments}
+    from_cards = card_experiments(cards, runner)
+    names = {exp.name for exp in experiments if _shown(exp)} | set(from_cards)
+    fallback = False
+    found: list[Strategy] = []
+    for name in sorted(names):
+        versions = tuple(by_name[name].versions) if name in by_name else ()
+        card_id = card_id_of_experiment(name)
+        card = cards.get(card_id) if card_id is not None else None
+        state: str | None = None
+        text = ""
+        if card_id is not None:
+            item = None if runner is None else runner.get(card_id)
+            place = None if card is None else card.place
+            if runner is None or (item is not None and item.kind == UNREADABLE):
+                fallback = fallback or place in {"taken", "queue"}
+                state = {"taken": STATE_RUNNING, "queue": STATE_WAITING}.get(place or "")
+            elif item is not None and item.kind == RUNNING:
+                state = STATE_RUNNING
+            elif (item is not None and item.kind == WAITING) or (item is None and place == "queue"):
+                state = STATE_WAITING
+        judged = _latest_verdict(versions)
+        finished: datetime | None = None
+        if state is not None:
+            text = STATE_LABELS[state]
+        elif judged is not None:
+            state, text = _verdict_state(judged)
+            finished = _moment(judged.facts.finished_at)
+        else:
+            state, text = STATE_NONE, STATE_LABELS[STATE_NONE]
+        label = experiment_strategy_name(name, series_pair=_series_pair(versions))
+        readback_file = None if card_id is None else readback_file_of(cards_dir, card_id)
+        found.append(
+            Strategy(name, label, versions, card_id, card, state, text, finished, readback_file)
+        )
+    # 表示名が重なった戦略には、表示名の後ろに小さく正式な識別子を添える（仮置き 6）。
+    labels = Counter(item.name.label for item in found)
+    return [replace(item, dup=labels[item.name.label] > 1) for item in found], fallback
+
+
+# --- 戦略と結果: 一覧のページ（D43 §5.2） --------------------------------------------------------
+
+
+def _row_payload(item: Strategy, now: datetime) -> dict[str, Any]:
+    mouth = {HUMAN_PLANNER_LABEL: "human", AI_PLANNER_LABEL: "ai"}.get(item.name.planner, "")
+    count = len(item.versions)
+    return {
+        "id": item.experiment,
+        "label": item.name.label,
+        "pair": item.name.pair or "",
+        "who": mouth,
+        "whoLabel": item.name.planner,
+        "n": count if count and item.state != STATE_WAITING else None,
+        "st": item.state,
+        "text": item.state_text,
+        "day": day_text(item.finished, now),
+        "date": "" if item.finished is None else item.finished.astimezone().date().isoformat(),
+        "file": item.file,
+        "dup": item.dup,
+    }
+
+
+def _new_order(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """既定の並び: 進行中 → 待ち → 終わった日の新しい順（同じ日なら表示名の順）。日の無い行は
+    同じ区分の最後（仮置き 17）。安定な並べ替えを 3 回重ねる。"""
+    ordered = sorted(rows, key=lambda row: (row["label"], row["id"]))
+    ordered.sort(key=lambda row: str(row["date"]), reverse=True)
+    ordered.sort(key=lambda row: {STATE_RUNNING: 0, STATE_WAITING: 1}.get(str(row["st"]), 2))
+    return ordered
+
+
+def index_payload(strategies: Sequence[Strategy], now: datetime) -> dict[str, Any]:
+    """一覧のページに埋め込む索引（1 戦略 1 件。D43 の仮置き 12）。行は既定の並び順で持ち、
+    戦略名の順は位置の並び（`byName`）で持つ。"""
+    rows = _new_order([_row_payload(item, now) for item in strategies])
+    by_name = sorted(range(len(rows)), key=lambda i: (rows[i]["label"], rows[i]["id"]))
+    present = {str(row["st"]) for row in rows}
+    states = [key for key in STATE_LABELS if key in ALWAYS_STATES or key in present]
+    pairs = sorted({str(row["pair"]) for row in rows if row["pair"]})
+    return {"size": PAGE_SIZE, "states": states, "pairs": pairs, "rows": rows, "byName": by_name}
+
+
+def _json(data: object) -> str:
+    return json.dumps(data, ensure_ascii=False, separators=(",", ":")).replace("</", "<\\/")
+
+
+def _fetched_parts(fetched: str | None) -> tuple[str | None, str]:
+    """作業用の写しの取ってきた時刻（UTC の ISO 8601）と、Mac の時刻帯の「データは M/D HH:MM
+    時点」。"""
+    moment = _moment(fetched)
+    if fetched is None or moment is None:
+        return None, ""
+    local = moment.astimezone()
+    return fetched, f"データは {local.month}/{local.day} {local:%H:%M} 時点"
+
+
+def screens_row(
+    out_dir: Path | None,
+    generated_at: str = "",
+    *,
+    fetched: str | None = None,
+    here: Path | None = None,
+) -> str:
+    """上の帯（D43 §3。全ページ共通の `style.top_bar`）。ほかのページは**あるかどうかだけ**を見る
+    （中身は読まない）。
+
+    `out_dir` は一覧のページのフォルダ（研究の画面のフォルダ）、`here` はページを書くフォルダ
+    （戦略のページは `strategies/`。既定は `out_dir`）。「戦略と結果」は 1 つの研究の画面を指す
+    （D41 §6）: この画面がそれなら、一覧のページでは今いる印だけ（リンクにしない）、戦略のページでは
+    一覧へのリンクに今いる印を付ける。写しの画面があるときの手元の画面なら、写しの画面へのリンクに
+    して今いる印を付けない。右端は「作成 HH:MM」（マウスを重ねると日付つきの作成の時刻と、写しの
+    取ってきた時刻。D43 の仮置き 10）。
+    """
+    clock = generated_at.rsplit(" ", 1)[-1]
+    right = f"作成 {clock}" if generated_at else ""
+    iso, stale_text = _fetched_parts(fetched)
+    title = f"作成 {generated_at}" if generated_at else None
+    if title is not None and iso is not None:
+        title += f"。{stale_text}（研究の置き場から取ってきた時刻）"
+    extra: dict[str, Any] = {"right": right, "right_title": title}
+    if iso is not None:
+        extra |= {"fetched": iso, "fetched_text": stale_text}
+    if out_dir is None:
+        return top_bar(current="results", progress=None, results=None, **extra)
+    place = here or out_dir
+    if one_screen_dir(out_dir) == out_dir:
+        own = None if place == out_dir else _relative_href(out_dir / SCREEN_PAGE, place, Path())
+        return top_bar(
+            current="results", progress=progress_href(out_dir, place), results=own, **extra
+        )
+    return top_bar(
+        current=None,
+        progress=progress_href(out_dir, place),
+        results=results_href(out_dir, place),
+        **extra,
+    )
+
+
+#: 立案者の絞り込みの選択肢（値は URL の `who=ai`・`who=human`。言葉は `tools.viewer.names`）。
+_WHO_OPTIONS = (
+    "<option value=''>すべて</option>"
+    f"<option value='ai'>{html.escape(AI_PLANNER_LABEL)}</option>"
+    f"<option value='human'>{html.escape(HUMAN_PLANNER_LABEL)}</option>"
+)
+
+
+def _chips(states: Sequence[str]) -> str:
+    return "".join(
+        f"<button type='button' class='chip' id='st-{key}' data-st='{key}' aria-pressed='false'>"
+        f"<span class='dot {key}'></span>{_esc(STATE_LABELS[key])}</button>"
+        for key in states
+    )
+
+
+def render_list_page(
+    strategies: Sequence[Strategy],
+    generated_at: str,
+    out_dir: Path | None = None,
+    *,
+    now: datetime,
+    fetched: str | None = None,
+    fallback: bool = False,
+) -> str:
+    """一覧のページ（`index.html`。D43 §5.2、見本 `Results.dc.html`）。索引は埋め込んだ JSON で
+    持ち、検索・絞り込み・並び順・ページ送りはページの中のスクリプトで行う（`fetch` を
+    使わない）。"""
+    data = index_payload(strategies, now)
+    pairs = "".join(f"<option value='{_esc(pair)}'>{_esc(pair)}</option>" for pair in data["pairs"])
+    note = f"<span class='muted'>{_esc(FALLBACK_NOTE)}</span>" if fallback else ""
+    return (
+        _LIST_PAGE.replace("__CSS__", _COMMON_CSS + TOP_BAR_CSS + _LIST_CSS)
+        .replace("__TOP_BAR__", screens_row(out_dir, generated_at, fetched=fetched))
+        .replace("__PAIRS__", pairs)
+        .replace("__WHO__", _WHO_OPTIONS)
+        .replace("__CHIPS__", _chips(data["states"]))
+        .replace("__FALLBACK__", note)
+        .replace("__INDEX__", _json(data))
+        .replace("__SCRIPT__", _LIST_SCRIPT)
+        .replace("__STALE__", STALE_SCRIPT if fetched is not None else "")
+    )
+
+
+# --- 戦略と結果: 戦略のページ（D43 §5.4） --------------------------------------------------------
+
+
+def _tone(view: VersionView) -> str:
+    """版のボタンの丸の色（判定の色。判定の無い版は「結果なし」の白い丸）。"""
+    return VERDICT_STATES.get(str(view.verdict), "warn") if view.verdict else STATE_NONE
+
+
+def _head(item: Strategy, badge: str, finished: datetime | None, now: datetime) -> str:
+    """見出しの下の行（判定の印・立案者・正式な識別子・終わった日。D43 §5.4.1 の 3）。"""
+    parts = [
+        badge,
+        f"<span>立案者 {_esc(item.name.planner)}</span>",
+        f"<span>正式な識別子 <code>{_esc(item.experiment)}</code></span>",
+    ]
+    if finished is not None:
+        parts.append(f"<span>終わった日 {_esc(day_text(finished, now))}</span>")
+    return "".join(parts)
 
 
 def _version_payload(
-    view: VersionView, previous: VersionView | None, out_dir: Path | None = None
+    view: VersionView,
+    previous: VersionView | None,
+    out_dir: Path | None,
+    rule: RuleFigures | None,
 ) -> dict[str, Any]:
     report = view.report
     return {
@@ -1138,82 +1627,174 @@ def _version_payload(
         "status": view.status,
         "statusLabel": view.status_label,
         "badge": verdict_badge(view),
+        "tone": _tone(view),
         "verdict": VERDICT_NAMES.get(view.verdict, view.verdict) if view.verdict else None,
         "previous": previous.version if previous else None,
-        "strategy": strategy_html(view, out_dir, previous),
+        "strategy": strategy_html(view, out_dir, previous, rule=rule),
         "change": change_html(view, previous),
         "reportPreamble": report.preamble if report else "",
         "sections": [{"title": s.title, "html": s.html} for s in report.sections] if report else [],
     }
 
 
-def page_data(experiments: Sequence[ExperimentView], out_dir: Path | None = None) -> dict[str, Any]:
-    payload = []
-    for exp in experiments:
-        versions = []
-        for index, view in enumerate(exp.versions):
-            previous = exp.versions[index - 1] if index > 0 else None
-            versions.append(_version_payload(view, previous, out_dir))
-        payload.append(
-            {
-                "name": exp.name,
-                "hypothesis": str(exp.versions[-1].experiment.get("hypothesis", "")),
-                "versions": versions,
-            }
-        )
-    return {"experiments": payload, "openSections": OPEN_REPORT_SECTIONS}
+def strategy_payload(
+    item: Strategy, out_dir: Path | None, figures_dir: Path, now: datetime
+) -> dict[str, Any]:
+    """戦略のページに埋め込む材料（全部の版）。`out_dir` は戦略のページを書くフォルダ。"""
+    rule = rule_figures(item.card_id, item.card, figures_dir)
+    versions: list[dict[str, Any]] = []
+    for index, view in enumerate(item.versions):
+        previous = item.versions[index - 1] if index > 0 else None
+        payload = _version_payload(view, previous, out_dir, rule)
+        payload["head"] = _head(item, payload["badge"], _moment(view.facts.finished_at), now)
+        versions.append(payload)
+    pending = None
+    if not versions and item.card_id is not None:
+        badge = f"<span class='badge {item.state}'>{_esc(item.state_text)}</span>"
+        pending = {
+            "head": _head(item, badge, None, now),
+            "strategy": pending_strategy_html(item.card_id, item.readback_file, out_dir, rule),
+        }
+    return {
+        "id": item.experiment,
+        "label": item.name.label,
+        "dup": item.dup,
+        "versions": versions,
+        "pending": pending,
+        "openSections": OPEN_REPORT_SECTIONS,
+    }
 
 
-def screens_row(out_dir: Path | None, generated_at: str = "") -> str:
-    """上の帯（D43 §3。全ページ共通の `style.top_bar`）。ほかのページは**あるかどうかだけ**を見る
-    （中身は読まない）。
-
-    「戦略と結果」は 1 つの研究の画面を指す（D41 §6、実装 PR 6）: この画面がそれなら今いる印だけ
-    （リンクにしない）、写しの画面があるときの手元の画面なら、写しの画面へのリンクにして今いる印を
-    付けない。「進行状況」は手元の画面の隣を指す。右端は「作成 HH:MM」（マウスを重ねると日付つきの
-    作成の時刻。D43 の仮置き 10）。
-    """
-    clock = generated_at.rsplit(" ", 1)[-1]
-    right = f"作成 {clock}" if generated_at else ""
-    title = f"作成 {generated_at}" if generated_at else None
-    if out_dir is None or one_screen_dir(out_dir) == out_dir:
-        progress = None if out_dir is None else progress_href(out_dir, out_dir)
-        return top_bar(
-            current="results", progress=progress, results=None, right=right, right_title=title
-        )
-    return top_bar(
-        current=None,
-        progress=progress_href(out_dir, out_dir),
-        results=results_href(out_dir, out_dir),
-        right=right,
-        right_title=title,
-    )
-
-
-def render_page(
-    experiments: Sequence[ExperimentView],
+def render_strategy_page(
+    item: Strategy,
     generated_at: str,
-    out_dir: Path | None = None,
+    out_dir: Path | None,
     *,
+    figures_dir: Path,
+    now: datetime,
     fetched: str | None = None,
 ) -> str:
-    """研究の画面（戦略と結果）の HTML。`generated_at` は作成の時刻（`YYYY-MM-DD HH:MM`）、
-    `fetched` は作業用の写しを取ってきた時刻（写しから作った画面だけ。左の欄に出す。D37 の
-    仮置き 53）。
-    """
-    data = json.dumps(page_data(experiments, out_dir), ensure_ascii=False).replace("</", "<\\/")
-    fetched_line = (
-        ""
-        if fetched is None
-        else f"<p class='generated'>研究の置き場から取ってきた時刻 "
-        f"{_esc(fetched.replace('T', ' '))}</p>"
-    )
+    """戦略のページ（`strategies/<実験の名前>.html`。D43 §5.4、見本 `Strategy.dc.html`）。
+    `out_dir` は一覧のページのフォルダ（研究の画面のフォルダ）。"""
+    here = None if out_dir is None else out_dir / STRATEGIES_DIR
+    data = strategy_payload(item, here, figures_dir, now)
+    bar = screens_row(out_dir, generated_at, fetched=fetched, here=here)
+    if out_dir is None:
+        bar = top_bar(current="results", progress=None, results=f"../{SCREEN_PAGE}", right="")
     return (
-        _PAGE.replace("__TOP_BAR_CSS__", TOP_BAR_CSS)
-        .replace("__SCREENS__", screens_row(out_dir, generated_at))
-        .replace("__FETCHED__", fetched_line)
-        .replace("__DATA__", data)
+        _STRATEGY_PAGE.replace("__TITLE__", _esc(item.name.label))
+        .replace("__CSS__", _COMMON_CSS + TOP_BAR_CSS + FIGURES_CSS + _STRATEGY_CSS)
+        .replace("__FIGURE_MARK__", FIGURE_MARK_COLOR)
+        .replace("__TOP_BAR__", bar)
+        .replace("__DATA__", _json(data))
+        .replace("__SCRIPT__", _STRATEGY_SCRIPT)
+        .replace("__STALE__", STALE_SCRIPT if fetched is not None else "")
     )
+
+
+# --- 書き出し ----------------------------------------------------------------------------------
+
+
+def replace_dir(new: Path, final: Path) -> None:
+    """書き終えた `new` のフォルダで `final` を置き換える（消えた戦略のファイルを残さない。D43 の
+    仮置き 24）。前の `final` はこの処理だけの一時の名前に退けてから消す。実行の包みと 5 分ごとの
+    処理が同時に置き換えて、退けた後に相手の `final` が先に入ったときは、それも退けてやり直す
+    （後に書き終えたほうが残る）。"""
+    old = final.with_name(f"{final.name}.old.{os.getpid()}")
+    for _ in range(3):
+        if final.exists():
+            os.replace(final, old)
+        try:
+            os.replace(new, final)
+        except OSError:
+            if not final.exists():
+                raise
+            shutil.rmtree(old, ignore_errors=True)
+            continue
+        break
+    else:
+        raise OSError(f"{final} を置き換えられない（ほかの処理と重なり続けた）")
+    shutil.rmtree(old, ignore_errors=True)
+
+
+@dataclass(frozen=True, slots=True)
+class Screen:
+    """戦略と結果の材料（一覧の行と、カードの置き場から決めた行があるか）。"""
+
+    strategies: list[Strategy]
+    fallback: bool
+
+
+def collect_screen(
+    runs_root: Path,
+    repo_root: Path,
+    readback_root: Path | None = None,
+    *,
+    cards_dir: Path | None = None,
+) -> Screen:
+    """版のディレクトリ・事前登録の実験設定・カード・実行基盤の状態から、戦略と結果の材料を集める
+    （D43 §5.3、§10 の「開くもの」）。詳しい説明の有無は `<readback-root>/runs/viewer/cards/`
+    （`cards_dir` を渡せばそこ）で見る。"""
+    cards = read_cards(repo_root)
+    runner = runner_cards(repo_root / "runs" / "runner" / "state")
+    names = card_experiments(cards, runner)
+    where = cards_dir or (readback_root or runs_root) / READBACK_DIR
+    experiments = collect(runs_root, repo_root, also=set(names), cards_dir=where)
+    strategies, fallback = build_strategies(experiments, cards, runner, where)
+    return Screen(strategies, fallback)
+
+
+def write_screen(
+    screen: Screen,
+    out: Path,
+    *,
+    figures_dir: Path,
+    generated_at: str,
+    now: datetime,
+    fetched: str | None = None,
+    strategies_next: Path | None = None,
+) -> int:
+    """一覧のページを `out` に、戦略のページを `<out のフォルダ>/strategies/` に書く。書いた戦略の
+    ページの数を返す。
+
+    戦略のページは、まず書きかけのフォルダ（既定は
+    `<out のフォルダ>/strategies.next.<一時の名前>/`。
+    5 分ごとの処理の `strategies.next/` と重ならない）に全部書く。
+    `strategies_next` を渡さないときは書き終えた後に `strategies/` と置き換える。渡したとき
+    （5 分ごとの処理）は置き換えない（呼ぶ側が一覧のページと一緒に置き換える）。リンクはどちらでも
+    最後の置き場（`strategies/`）から見た相対で作る。
+    """
+    screen_dir = out.parent
+    if strategies_next is None:
+        # 実行の包みと 5 分ごとの処理（`strategies.next/`）が同時に書いても重ならない名前。
+        staging = Path(tempfile.mkdtemp(prefix=f"{STRATEGIES_NEXT}.", dir=screen_dir))
+    else:
+        staging = strategies_next
+        if staging.exists():
+            shutil.rmtree(staging)
+        staging.mkdir(parents=True)
+    try:
+        for item in screen.strategies:
+            page = render_strategy_page(
+                item, generated_at, screen_dir, figures_dir=figures_dir, now=now, fetched=fetched
+            )
+            (staging / f"{item.experiment}.html").write_text(page, encoding="utf-8")
+        index = render_list_page(
+            screen.strategies,
+            generated_at,
+            screen_dir,
+            now=now,
+            fetched=fetched,
+            fallback=screen.fallback,
+        )
+        if strategies_next is None:
+            replace_dir(staging, screen_dir / STRATEGIES_DIR)
+    except BaseException:
+        if strategies_next is None:
+            shutil.rmtree(staging, ignore_errors=True)  # 書きかけを残さない（前の画面は残る）
+        raise
+    out.write_text(index, encoding="utf-8")
+    return len(screen.strategies)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -1228,7 +1809,7 @@ def main(argv: list[str] | None = None) -> int:
         "--repo-root",
         type=Path,
         default=Path("."),
-        help="未実行の版の実験設定を探すリポジトリ（configs/experiments/ を読む）",
+        help="未実行の版の実験設定・カード・台本・実行基盤の状態を読むリポジトリ（主の作業木）",
     )
     parser.add_argument(
         "--readback-root",
@@ -1237,101 +1818,407 @@ def main(argv: list[str] | None = None) -> int:
         help="読み戻しを探す根（その下の runs/viewer/cards/ を見る。既定: --runs-root と同じ）",
     )
     parser.add_argument(
-        "--out", type=Path, help="出力の HTML（既定: <runs-root>/runs/viewer/index.html）"
+        "--out", type=Path, help="一覧のページの HTML（既定: <runs-root>/runs/viewer/index.html）"
+    )
+    parser.add_argument(
+        "--strategies-next",
+        type=Path,
+        default=None,
+        help="戦略のページの書きかけのフォルダ（渡すと置き換えない。5 分ごとの処理が使う）",
     )
     parser.add_argument("--open", action="store_true", help="書き出した後にブラウザで開く（macOS）")
     args = parser.parse_args(argv)
 
     try:
-        experiments = collect(args.runs_root, args.repo_root, args.readback_root)
+        screen = collect_screen(args.runs_root, args.repo_root, args.readback_root)
     except ViewerInputError as exc:
         print(f"画面の材料を読めない: {exc}", file=sys.stderr)
         return 1
     out = args.out or args.runs_root / "runs" / "viewer" / "index.html"
     out.parent.mkdir(parents=True, exist_ok=True)
-    generated_at = datetime.now(UTC).astimezone().strftime("%Y-%m-%d %H:%M")
-    # 研究の置き場（S3）の作業用の写しから作った画面は、取ってきた時刻を出す（D37 仮置き 53。
-    # 置き場に届かないときは最後に取ってきた写しで作るため）。
+    now = datetime.now(UTC)
+    generated_at = now.astimezone().strftime("%Y-%m-%d %H:%M")
+    # 研究の置き場（S3）の作業用の写しから作った画面は、取ってきた時刻を上の帯に埋め込む（D37 の
+    # 仮置き 53、D43 の仮置き 10。置き場に届かないときは最後に取ってきた写しで作るため）。
     fetched = fetched_at(args.runs_root)
-    page = render_page(experiments, generated_at, out.parent, fetched=fetched)
-    out.write_text(page, encoding="utf-8")
-    count = sum(len(exp.versions) for exp in experiments)
+    pages = write_screen(
+        screen,
+        out,
+        figures_dir=args.repo_root / readback.FIGURES_DIR,
+        generated_at=generated_at,
+        now=now,
+        fetched=fetched,
+        strategies_next=args.strategies_next,
+    )
+    count = sum(len(item.versions) for item in screen.strategies)
     # 成績の数値は出さない（置き場と件数だけ）。
-    print(f"研究の画面を書き出した: {out.resolve()}（実験 {len(experiments)} 件・版 {count} 件）")
+    print(
+        f"研究の画面を書き出した: {out.resolve()}（戦略 {len(screen.strategies)} 件・"
+        f"版 {count} 件・"
+        f"戦略のページ {pages} 枚）"
+    )
     if args.open and sys.platform == "darwin":
         subprocess.run(["open", str(out)], check=False)
     return 0
 
 
-_PAGE = """<!doctype html>
-<html lang="ja">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>戦略と結果</title>
-<style>
+#: 一覧のページと戦略のページに共通の色・書体・印（見本の色。判定の色は戦略と結果のページの中だけ、
+#: 青はリンクと選んだタブ・版のボタンの印。D43 §4.3、仮置き 37）。
+_COMMON_CSS = """
 :root {
-  --bg: #f6f7f9; --panel: #ffffff; --text: #1d2330; --muted: #677085; --line: #dfe3ea;
-  --accent: #2f6fdb; --accent-soft: #e8f0fd; --code: #f0f2f5;
+  --bg: #ffffff; --panel: #ffffff; --text: #14181f; --muted: #5c6370; --line: #d5d9e0;
+  --soft: #f2f4f7; --code: #f2f4f7; --accent: #1f5fd1; --accent-soft: #e8f0fd;
   --good: #1f7a4d; --good-soft: #e3f4ea; --bad: #b42318; --bad-soft: #fde8e6;
-  --warn: #9a5b00; --warn-soft: #fdf1dc; --none-soft: #eceff3;
-  --add: #e3f4ea; --del: #fde8e6; --changed: #fff6d6;
+  --warn: #9a5b00; --warn-dot: #c77700; --warn-soft: #fdf1dc; --none-soft: #eceff3;
+  --hollow: #ffffff; --ring-run: #14181f; --ring-wait: #8a919e; --ring-none: #b9bfca;
+  --add: #e3f4ea; --del: #fde8e6; --changed: #fff6d6; --sub: var(--muted); --rail: var(--line);
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
-    --bg: #14171d; --panel: #1c2028; --text: #e4e7ee; --muted: #9aa3b5; --line: #2e3442;
-    --accent: #7aa7ff; --accent-soft: #22304a; --code: #262b35;
+    --bg: #10141b; --panel: #171c25; --text: #e7eaf0; --muted: #a3abb9; --line: #323a48;
+    --soft: #171c25; --code: #262b35; --accent: #79a4ff; --accent-soft: #22304a;
     --good: #6fd29b; --good-soft: #17352a; --bad: #ff8a80; --bad-soft: #3d1d1b;
-    --warn: #f0b860; --warn-soft: #3a2d14; --none-soft: #2a2f3a;
+    --warn: #f0b860; --warn-dot: #ffb84d; --warn-soft: #3a2d14; --none-soft: #2a2f3a;
+    --hollow: #10141b; --ring-run: #e7eaf0; --ring-wait: #8a919e; --ring-none: #5c6370;
     --add: #17352a; --del: #3d1d1b; --changed: #3a3214;
   }
 }
 * { box-sizing: border-box; }
 html, body { margin: 0; background: var(--bg); color: var(--text); }
 body {
-  font: 14px/1.6 -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Hiragino Kaku Gothic ProN",
-    "Noto Sans JP", sans-serif;
+  font: 16px/1.55 "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Noto Sans JP", system-ui,
+    sans-serif;
+  font-variant-numeric: tabular-nums;
 }
-.layout { display: grid; grid-template-columns: 280px minmax(0, 1fr); min-height: 100vh; }
 code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; }
 code { background: var(--code); padding: 1px 4px; border-radius: 4px; }
-#nav { background: var(--panel); border-right: 1px solid var(--line); padding: 16px 0;
-  position: sticky; top: 0; height: 100vh; overflow-y: auto; }
-#nav h1 { font-size: 15px; margin: 0 16px 4px; }
-#nav .generated { color: var(--muted); font-size: 12px; margin: 0 16px 16px; }
-#nav .exp { margin-bottom: 12px; }
-#nav .exp-name { font-weight: 600; font-size: 13px; padding: 4px 16px; word-break: break-all; }
-#nav a.ver { display: flex; gap: 8px; align-items: center; padding: 6px 16px 6px 24px;
-  color: var(--text); text-decoration: none; font-size: 13px; }
-#nav a.ver:hover { background: var(--accent-soft); }
-#nav a.ver.active { background: var(--accent-soft); color: var(--accent); font-weight: 600;
-  box-shadow: inset 3px 0 0 var(--accent); }
-.dot { width: 9px; height: 9px; border-radius: 50%; flex: none; background: var(--muted); }
-.dot.good { background: var(--good); } .dot.bad { background: var(--bad); }
-.dot.warn { background: var(--warn); } .dot.registered { background: transparent;
-  border: 2px solid var(--muted); }
-main { padding: 24px 32px 64px; min-width: 0; }
-header.top h2 { margin: 0 0 4px; font-size: 20px; }
-header.top .sub { color: var(--muted); margin: 0 0 12px; }
-.badges { display: flex; gap: 8px; flex-wrap: wrap; margin: 8px 0 16px; }
+.muted { color: var(--muted); }
+[hidden] { display: none !important; }
+.dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; flex: none;
+  box-sizing: border-box; background: var(--muted); }
+.dot.ok, .dot.mech { background: var(--good); }
+.dot.ng { background: var(--bad); }
+.dot.warn { background: var(--warn-dot); }
+.dot.run { background: var(--hollow); border: 2px solid var(--ring-run); }
+.dot.wait { background: var(--hollow); border: 2px solid var(--ring-wait); }
+.dot.none { background: var(--hollow); border: 2px solid var(--ring-none); }
+"""
+
+_LIST_CSS = """
+.wrap { max-width: 1240px; margin: 0 auto; padding: 0 32px 56px; }
+.head { padding: 26px 0 18px; }
+.head h1 { font-size: 30px; line-height: 1.2; margin: 0 0 6px; font-weight: 800; }
+.lead { margin: 0; color: var(--muted); font-size: 14px; }
+.filters { display: flex; flex-wrap: wrap; gap: 12px 16px; align-items: flex-end; padding: 16px;
+  background: var(--soft); border-radius: 6px; }
+.filters label { flex: 1 1 140px; display: flex; flex-direction: column; gap: 4px; font-size: 13px;
+  color: var(--muted); }
+.filters label.f-q { flex: 2 1 280px; }
+.filters input, .filters select { min-height: 44px; padding: 0 12px; border: 1px solid
+  var(--ring-none); border-radius: 6px; background: var(--panel); color: var(--text);
+  font: inherit; font-size: 15px; }
+.chips { flex: 1 1 100%; display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
+  font-size: 13px; }
+.chip { display: inline-flex; gap: 6px; align-items: center; min-height: 36px; padding: 0 12px;
+  border-radius: 999px; font: inherit; font-size: 13px; border: 1px solid var(--ring-none);
+  background: var(--panel); color: var(--text); cursor: pointer; }
+.chip[aria-pressed="true"] { border-color: var(--text); background: var(--text); color: var(--bg);
+  font-weight: 700; }
+.clear { margin-left: auto; min-height: 36px; padding: 0 12px; border: 0; background: none;
+  color: var(--accent); font: inherit; font-size: 13px; font-weight: 700; cursor: pointer; }
+.count { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; margin: 18px 0 6px;
+  font-size: 14px; }
+.count .muted { font-size: 13px; }
+.list { overflow-x: auto; }
+table.t { width: 100%; min-width: 860px; border-collapse: separate; border-spacing: 0;
+  font-size: 15px; }
+.t th, .t td { padding: 12px 14px; text-align: left; border-bottom: 1px solid var(--line); }
+.t thead th { color: var(--muted); font-weight: 600; font-size: 13px; }
+.t thead th:nth-child(1) { width: 36%; } .t thead th:nth-child(2) { width: 11%; }
+.t thead th:nth-child(3) { width: 10%; } .t thead th:nth-child(4) { width: 8%; }
+.t thead th:nth-child(5) { width: 22%; } .t thead th:nth-child(6) { width: 13%; }
+.t tbody tr:last-child td, .t tbody tr:last-child th { border-bottom: 0; }
+.t tbody tr:hover td, .t tbody tr:hover th { background: var(--soft); }
+.t tbody th a { color: var(--accent); font-weight: 700; text-decoration: none; }
+.t tbody th a:hover { text-decoration: underline; }
+.t .id { color: var(--muted); font-weight: 400; font-size: 12px; margin-left: 6px; }
+.st { display: inline-flex; gap: 8px; align-items: center; }
+.empty { margin: 24px 0; padding: 28px; text-align: center; color: var(--muted);
+  background: var(--soft); border-radius: 6px; }
+.pager { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: flex-end;
+  margin-top: 16px; font-size: 14px; }
+.pager button { min-height: 44px; padding: 0 16px; border: 1px solid var(--ring-none);
+  border-radius: 6px; background: var(--panel); color: var(--text); font: inherit;
+  cursor: pointer; }
+.pager button:disabled { opacity: .4; cursor: default; }
+@media (max-width: 800px) { .wrap { padding: 0 16px 40px; } }
+"""
+
+_LIST_PAGE = """<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>戦略と結果</title>
+<style>
+__CSS__</style>
+</head>
+<body>
+__TOP_BAR__
+<div class="wrap">
+<header class="head"><h1>戦略と結果</h1>
+<p class="lead">戦略の名前を押すと、その戦略のページ（戦略・結果・版の比較）を開きます。\
+待ち・進行中のカードもここに並びます。</p></header>
+<div class="filters">
+<label class="f-q">検索（戦略名・通貨ペア）<input type="search" id="q" \
+placeholder="例: pullback、GBPJPY" autocomplete="off"></label>
+<label>通貨ペア<select id="pair"><option value="">すべて</option>__PAIRS__</select></label>
+<label>立案者<select id="who">__WHO__</select></label>
+<label>並び順<select id="sort"><option value="new">終わった日が新しい順</option>\
+<option value="name">戦略名の順</option></select></label>
+<div class="chips"><span class="muted">状態・判定（押して絞り込み。色の凡例を兼ねる）</span>\
+__CHIPS__<button type="button" id="clear" class="clear">条件をクリア</button></div>
+</div>
+<div class="count"><b id="range"></b>__FALLBACK__</div>
+<div id="list" class="list"><table class="t"><thead><tr><th scope="col">戦略</th>\
+<th scope="col">通貨ペア</th><th scope="col">立案者</th><th scope="col">版の数</th>\
+<th scope="col">状態・最新の版の判定</th><th scope="col">終わった日</th></tr></thead>\
+<tbody id="rows"></tbody></table></div>
+<p id="empty" class="empty" hidden>条件に合う戦略がありません。\
+「条件をクリア」で全件に戻せます。</p>
+<div class="pager"><button type="button" id="prev">‹ 前へ</button><span id="pagetext"></span>\
+<button type="button" id="next">次へ ›</button></div>
+<noscript><p class="empty">この一覧はページの中のスクリプトで出します。ブラウザのスクリプトを\
+有効にしてください。</p></noscript>
+</div>
+<script id="index" type="application/json">__INDEX__</script>
+<script>
+__SCRIPT__</script>
+__STALE__
+</body>
+</html>
+"""
+
+#: 一覧のページのスクリプト（D43 §5.2.2 の表 2-1、仮置き 12・13・25）。条件は URL の `#` に残し
+#: （`#q=…&pair=…&who=…&st=…&sort=…&p=…`）、ブラウザのタブごとの記録（`sessionStorage`）にも
+#: 書く。`#` の無い URL で開いたときだけ記録から戻す。古い形 `#<実験>/<版>/<タブ>` は戦略の
+#: ページへ移す。
+_LIST_SCRIPT = """(() => {
+  const INDEX = JSON.parse(document.getElementById("index").textContent);
+  const ROWS = INDEX.rows;
+  const SIZE = INDEX.size;
+  const STATES = INDEX.states;
+  const PAIRS = INDEX.pairs;
+  const STORE = "odyssey-results-conditions";
+  const $ = (id) => document.getElementById(id);
+  const esc = (s) => String(s).replace(/[&<>"']/g, (c) =>
+    ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
+  for (const row of ROWS) row.find = `${row.label} ${row.pair} ${row.id}`.toLowerCase();
+  const blank = () => ({q: "", pair: "", who: "", st: [], sort: "new", p: 1});
+
+  // `#` の条件を読む。知らない値は捨てる。条件が 1 つも無ければ null。
+  function parse(text) {
+    const c = blank();
+    let any = false;
+    for (const part of text.split("&")) {
+      const at = part.indexOf("=");
+      if (at < 0) continue;
+      const key = part.slice(0, at);
+      let value;
+      try { value = decodeURIComponent(part.slice(at + 1).replace(/[+]/g, " ")); }
+      catch (e) { continue; }
+      if (key === "q" && value.trim()) { c.q = value; any = true; }
+      else if (key === "pair" && PAIRS.includes(value)) { c.pair = value; any = true; }
+      else if (key === "who" && (value === "ai" || value === "human")) {
+        c.who = value; any = true;
+      }
+      else if (key === "st") {
+        const picked = value.split(",");
+        c.st = STATES.filter((s) => picked.includes(s));
+        any = any || c.st.length > 0;
+      }
+      else if (key === "sort" && value === "name") { c.sort = value; any = true; }
+      else if (key === "p" && /^[1-9][0-9]{0,5}$/.test(value)) { c.p = Number(value); any = true; }
+    }
+    return any ? c : null;
+  }
+
+  function encode(c) {
+    const out = [];
+    if (c.q) out.push("q=" + encodeURIComponent(c.q));
+    if (c.pair) out.push("pair=" + c.pair);
+    if (c.who) out.push("who=" + c.who);
+    if (c.st.length) out.push("st=" + c.st.join(","));
+    if (c.sort !== "new") out.push("sort=" + c.sort);
+    if (c.p !== 1) out.push("p=" + c.p);
+    return out.join("&");
+  }
+
+  function pick(c) {
+    const order = c.sort === "name" ? INDEX.byName.map((i) => ROWS[i]) : ROWS;
+    const needle = c.q.trim().toLowerCase();
+    return order.filter((r) => (!needle || r.find.includes(needle)) &&
+      (!c.pair || r.pair === c.pair) && (!c.who || r.who === c.who) &&
+      (!c.st.length || c.st.includes(r.st)));
+  }
+
+  const rowHtml = (r) => `<tr><th scope="row"><a href="${esc(r.file)}">${esc(r.label)}</a>` +
+    (r.dup ? `<small class="id">${esc(r.id)}</small>` : "") +
+    `</th><td>${esc(r.pair || "–")}</td><td>${esc(r.whoLabel)}</td>` +
+    `<td>${r.n === null ? "–" : r.n}</td><td><span class="st"><span class="dot ${esc(r.st)}">` +
+    `</span>${esc(r.text)}</span></td><td>${esc(r.day)}</td></tr>`;
+
+  let current = blank();
+
+  function show(c) {
+    const hit = pick(c);
+    const pages = Math.max(1, Math.ceil(hit.length / SIZE));
+    c.p = Math.min(Math.max(1, c.p), pages);
+    current = c;
+    const start = (c.p - 1) * SIZE;
+    const page = hit.slice(start, start + SIZE);
+    if ($("q").value !== c.q) $("q").value = c.q;
+    $("pair").value = c.pair;
+    $("who").value = c.who;
+    $("sort").value = c.sort;
+    for (const key of STATES) {
+      $("st-" + key).setAttribute("aria-pressed", String(c.st.includes(key)));
+    }
+    $("range").textContent = hit.length
+      ? `${start + 1}–${start + page.length} 件 / 全 ${hit.length} 件` : "0 件";
+    $("rows").innerHTML = page.map(rowHtml).join("");
+    $("list").hidden = page.length === 0;
+    $("empty").hidden = page.length > 0;
+    $("prev").disabled = c.p <= 1;
+    $("next").disabled = c.p >= pages;
+    $("pagetext").textContent = `${c.p} / ${pages} ページ`;
+  }
+
+  // 条件を表示し、URL の `#` と記録に書く。`push` が真ならブラウザの履歴に積む（「戻る」で戻る）。
+  function go(c, push) {
+    show(c);
+    const text = encode(current);
+    const url = text ? "#" + text : location.pathname + location.search;
+    if ("#" + text !== location.hash || !text) {
+      if (push) history.pushState(null, "", url); else history.replaceState(null, "", url);
+    }
+    try {
+      if (text) sessionStorage.setItem(STORE, text); else sessionStorage.removeItem(STORE);
+    } catch (e) { /* 記録できなくても表示は続ける */ }
+  }
+
+  // 古い形のリンク `#<実験>/<版>/<タブ>` は、その実験の戦略のページへ移す（仮置き 25）。
+  function oldLink(raw) {
+    const parts = raw.split("/");
+    let name;
+    try { name = decodeURIComponent(parts[0]); } catch (e) { return false; }
+    const row = ROWS.find((r) => r.id === name);
+    if (!row) return false;
+    let target = row.file;
+    if (/^[0-9]+$/.test(parts[1] || "")) {
+      target += `#v${parts[1]}` + (/^[a-z]+$/.test(parts[2] || "") ? `/${parts[2]}` : "");
+    }
+    location.replace(target);
+    return true;
+  }
+
+  function fromLocation(opening) {
+    const raw = location.hash.slice(1);
+    if (raw && !raw.includes("=") && oldLink(raw)) return;
+    let c = raw.includes("=") ? parse(raw) : null;
+    if (!raw && opening) {
+      try {
+        const saved = sessionStorage.getItem(STORE);
+        if (saved) c = parse(saved);
+      } catch (e) { c = null; }
+    }
+    go(c || blank(), false);
+  }
+
+  const change = (patch) => go(Object.assign({}, current, patch, {p: 1}), true);
+  $("q").addEventListener("input", () =>
+    go(Object.assign({}, current, {q: $("q").value, p: 1}), false));
+  $("pair").addEventListener("change", () => change({pair: $("pair").value}));
+  $("who").addEventListener("change", () => change({who: $("who").value}));
+  $("sort").addEventListener("change", () => change({sort: $("sort").value}));
+  for (const key of STATES) {
+    $("st-" + key).addEventListener("click", () => {
+      const on = current.st.includes(key);
+      change({st: STATES.filter((s) => (s === key ? !on : current.st.includes(s)))});
+    });
+  }
+  $("clear").addEventListener("click", () => {
+    if (encode(current)) go(blank(), true);
+  });
+  $("prev").addEventListener("click", () =>
+    go(Object.assign({}, current, {p: current.p - 1}), true));
+  $("next").addEventListener("click", () =>
+    go(Object.assign({}, current, {p: current.p + 1}), true));
+  window.addEventListener("popstate", () => fromLocation(false));
+  window.addEventListener("hashchange", () => fromLocation(false));
+  fromLocation(true);
+})();
+"""
+
+#: 規則の図の番号の丸の色（`tools.cards.figures` の紺。D41 §4.1）。戦略のページの中だけ、CSS で
+#: 見本の青（`--accent`）に替える（D43 の仮置き 37。詳しい説明のページの図は変えない）。
+FIGURE_MARK_COLOR = "#1d3557"
+
+_STRATEGY_CSS = """
+main { max-width: 1240px; margin: 0 auto; padding: 26px 32px 56px; min-width: 0; }
+main h1 { margin: 0; font-size: 26px; line-height: 1.25; font-weight: 800;
+  word-break: break-all; }
+main h1 .ver { font-size: 17px; font-weight: 600; color: var(--muted); margin-left: 10px; }
+main h1 .id { font-size: 13px; font-weight: 400; color: var(--muted); margin-left: 10px; }
+.meta { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; margin: 8px 0 18px;
+  font-size: 13px; color: var(--muted); }
+.vers { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 0 0 18px;
+  font-size: 14px; }
+.vbtn { display: inline-flex; gap: 6px; align-items: center; padding: 8px 14px;
+  border: 1px solid var(--line); border-radius: 999px; color: var(--text); text-decoration: none; }
+.vbtn:hover { border-color: var(--accent); }
+.vbtn.on { border-color: var(--text); background: var(--text); color: var(--bg);
+  font-weight: 700; }
+.tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--line); margin-bottom: 22px; }
+.tabs button { border: 0; background: none; color: var(--muted); font: inherit; font-size: 15px;
+  font-weight: 700; padding: 10px 18px; min-height: 44px; cursor: pointer; }
+.tabs button.active { color: var(--accent); box-shadow: inset 0 -3px var(--accent); }
+.tabs button:disabled { opacity: .4; cursor: default; }
 .badge { display: inline-block; padding: 2px 10px; border-radius: 999px; font-size: 12.5px;
-  font-weight: 600; }
+  font-weight: 700; }
 .badge.good { background: var(--good-soft); color: var(--good); }
 .badge.bad { background: var(--bad-soft); color: var(--bad); }
 .badge.warn { background: var(--warn-soft); color: var(--warn); }
-.badge.none { background: var(--none-soft); color: var(--muted); }
-.tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--line); margin-bottom: 20px; }
-.tabs button { border: 0; background: none; color: var(--muted); font: inherit; font-weight: 600;
-  padding: 8px 14px; cursor: pointer; border-bottom: 2px solid transparent; }
-.tabs button.active { color: var(--accent); border-bottom-color: var(--accent); }
-.tabs button:disabled { opacity: .4; cursor: default; }
+.badge.none, .badge.run, .badge.wait { background: var(--none-soft); color: var(--muted); }
+.badge.run { color: var(--text); }
+.rule h2, .strategy-figs h2 { font-size: 16px; margin: 0 0 8px; font-weight: 800; }
+.rule-text { margin: 0; max-width: 46em; }
+.strategy-figs { margin-top: 26px; }
+.strategy-figs .note { font-size: 13px; color: var(--muted); margin: 0 0 10px; }
+.strategy-figs .rule-figs { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
+.strategy-figs .rule-fig { border: 1px solid var(--line); border-radius: 6px; padding: 14px; }
+.strategy-figs .rule-fig figcaption { font-size: 14px; }
+.strategy-figs .rule-fig-body { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+.strategy-figs .rule-steps { font-size: 13px; color: var(--muted); }
+.strategy-figs .figure-reason { color: var(--muted); }
+.strategy-figs .rule-steps li::before { background: var(--accent); }
+.strategy-figs svg circle[fill="__FIGURE_MARK__"] { fill: var(--accent); }
+@media (max-width: 1099px) { .strategy-figs .rule-figs { grid-template-columns: minmax(0, 1fr); } }
+.fig-note { font-size: 13px; margin: 8px 0 0; }
+.more-link { margin: 26px 0; display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center;
+  font-size: 13px; }
+.btn { display: inline-block; padding: 9px 16px; border: 1px solid var(--accent);
+  border-radius: 6px; color: var(--accent); text-decoration: none; font-weight: 700;
+  font-size: 14px; background: var(--panel); }
+.btn:hover { background: var(--accent-soft); }
+.btn.off { border-color: var(--line); color: var(--muted); font-weight: 400; }
+.folds { display: flex; flex-direction: column; gap: 8px; }
 .card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
   padding: 16px 20px; margin-bottom: 16px; }
 .card h3 { margin: 0 0 10px; font-size: 15px; }
 .card h4 { margin: 16px 0 8px; font-size: 13.5px; }
 .card.change { border-color: var(--accent); }
 .hypothesis { font-size: 15px; margin: 0; }
-.muted { color: var(--muted); }
 .axis { background: var(--changed); padding: 0 6px; border-radius: 4px; font-weight: 600; }
 .table-wrap { overflow-x: auto; margin: 8px 0; }
 table { border-collapse: collapse; font-size: 13px; min-width: 50%; }
@@ -1343,15 +2230,18 @@ table.kv th { background: var(--code); white-space: nowrap; width: 1%; }
 table.conditions th.group { background: var(--code); white-space: nowrap; }
 table.conditions td:nth-child(2), table.conditions td:first-child { white-space: nowrap; }
 tr.changed td { background: var(--changed) !important; font-weight: 600; }
-details.sec { background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
+details.sec { background: var(--panel); border: 1px solid var(--line); border-radius: 6px;
   margin-bottom: 12px; }
-details.sec > summary { cursor: pointer; padding: 12px 20px; font-weight: 700; font-size: 15px; }
-details.sec > .body { padding: 0 20px 16px; }
+.folds details.sec { margin-bottom: 0; }
+details.sec > summary { cursor: pointer; padding: 12px 16px; font-weight: 700; font-size: 14px; }
+details.sec > .body { padding: 0 16px 16px; }
 details.sec h3 { font-size: 14.5px; margin: 18px 0 6px; padding-top: 10px;
   border-top: 1px dashed var(--line); }
 details.sec h4, details.sec h5 { font-size: 13.5px; margin: 14px 0 6px; }
 details.raw { margin-top: 12px; }
 details.raw summary { cursor: pointer; color: var(--accent); }
+details.how summary { color: var(--muted); }
+details.more > summary .muted { font-weight: 400; font-size: 12.5px; }
 pre { background: var(--code); padding: 12px; border-radius: 8px; overflow-x: auto; }
 pre.diff span { display: block; } pre.diff .add { background: var(--add); }
 pre.diff .del { background: var(--del); } pre.diff .hunk { color: var(--muted); }
@@ -1366,99 +2256,97 @@ pre.diff .del { background: var(--del); } pre.diff .hunk { color: var(--muted); 
 .compare > div { min-width: 0; }
 .compare .colhead { font-weight: 700; margin-bottom: 4px; }
 .empty { color: var(--muted); padding: 24px; text-align: center; }
-.linkrow { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
-.linkrow h3 { margin: 0; }
-.btn { display: inline-block; padding: 4px 12px; border: 1px solid var(--accent);
-  border-radius: 8px; color: var(--accent); text-decoration: none; font-weight: 600;
-  font-size: 13px; background: var(--panel); }
-.btn:hover { background: var(--accent-soft); }
-.btn.off { border-color: var(--line); color: var(--muted); font-weight: 400; }
-details.how { margin-top: 8px; }
-details.how summary { color: var(--muted); }
-details.more > summary .muted { font-weight: 400; font-size: 12.5px; }
-__TOP_BAR_CSS__@media (max-width: 800px) {
-  .layout { grid-template-columns: 1fr; }
-  #nav { position: static; height: auto; }
+@media (max-width: 800px) {
   main { padding: 16px; }
   .compare { grid-template-columns: 1fr; }
 }
-</style>
+"""
+
+_STRATEGY_PAGE = """<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>__TITLE__ — 戦略と結果</title>
+<style>
+__CSS__</style>
 </head>
 <body>
-__SCREENS__
-<div class="layout">
-<nav id="nav" aria-label="戦略と版"><h1>戦略と結果</h1>__FETCHED__</nav>
-<main id="main"></main>
-</div>
+__TOP_BAR__
+<main id="main"><noscript><p class="empty">このページはページの中のスクリプトで出します。\
+ブラウザのスクリプトを有効にしてください。</p></noscript></main>
 <script id="data" type="application/json">__DATA__</script>
 <script>
-(() => {
+__SCRIPT__</script>
+__STALE__
+</body>
+</html>
+"""
+
+#: 戦略のページのスクリプト（D43 §5.4、仮置き 25）。版とタブは URL の `#v<版>/<タブ>` で指す
+#: （既定は最新の版の「戦略」。最初に開くタブは「戦略」。D30-13 (a) を置き換え）。「結果」と
+#: 「版の比較」の中身は今までの研究の画面のまま（D30 §13.3）。
+_STRATEGY_SCRIPT = """(() => {
   const data = JSON.parse(document.getElementById("data").textContent);
-  const nav = document.getElementById("nav");
   const main = document.getElementById("main");
-  const tone = (v) => {
-    const m = v.badge.match(/badge (good|bad|warn)/);
-    return v.status === "registered" ? "registered" : (m ? m[1] : "");
-  };
   const esc = (s) => String(s).replace(/[&<>"']/g, (c) =>
     ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
-
-  for (const exp of data.experiments) {
-    const box = document.createElement("div");
-    box.className = "exp";
-    // 版の既定のタブは route が決める（URL にタブを書かない。D30-13 (a)）。
-    box.innerHTML = `<div class="exp-name">${esc(exp.name)}</div>` + exp.versions.map((v) =>
-      `<a class="ver" href="#${encodeURIComponent(exp.name)}/${v.version}"
-         data-key="${esc(exp.name)}/${v.version}"><span class="dot ${tone(v)}"></span>
-         版 ${v.version}<span class="muted">${esc(v.verdict || v.statusLabel)}</span></a>`
-    ).join("");
-    nav.appendChild(box);
-  }
-
+  const TABS = [["strategy", "戦略"], ["results", "結果"], ["compare", "版の比較"]];
+  const title = esc(data.label) + (data.dup ? `<small class="id">${esc(data.id)}</small>` : "");
   // 報告のある版だけ「結果」を開ける（D41 §5 の 1）。
   const hasResults = (ver) => ver.sections.length > 0;
 
-  function route() {
-    const [rawName, rawVer, rawTab] = location.hash.slice(1).split("/");
-    let exp = data.experiments.find((e) => e.name === decodeURIComponent(rawName || ""));
-    exp = exp || data.experiments[0];
-    if (!exp) { main.innerHTML = '<p class="empty">表示できる実験がない。</p>'; return; }
-    const ver = exp.versions.find((v) => String(v.version) === rawVer) || exp.versions.at(-1);
-    const canCompare = exp.versions.length > 1;
-    // 走らせた版（報告がある）は「結果」、ほかは「戦略」を最初に開く（D30-13 (a)）。
-    // URL でタブを指したときはそれを開く。開けないタブは「戦略」に替える。
-    let tab = ["strategy", "results", "compare"].includes(rawTab) ? rawTab
-      : (hasResults(ver) ? "results" : "strategy");
-    if ((tab === "results" && !hasResults(ver)) || (tab === "compare" && !canCompare)) {
+  // URL の `#v<版>/<タブ>` から版とタブを決める。開けないタブは「戦略」に替える。
+  function pick(hash) {
+    const matched = /^#v([0-9]+)(?:[/]([a-z]+))?$/.exec(hash || "");
+    const versions = data.versions;
+    const ver = (matched && versions.find((v) => String(v.version) === matched[1])) ||
+      versions[versions.length - 1];
+    let tab = matched && TABS.some(([key]) => key === matched[2]) ? matched[2] : "strategy";
+    if ((tab === "results" && !hasResults(ver)) || (tab === "compare" && versions.length < 2)) {
       tab = "strategy";
     }
-    for (const a of nav.querySelectorAll("a.ver")) {
-      a.classList.toggle("active", a.dataset.key === `${exp.name}/${ver.version}`);
-    }
-    render(exp, ver, tab);
+    return {ver, tab};
   }
 
-  function link(exp, ver, tab) { return `#${encodeURIComponent(exp.name)}/${ver.version}/${tab}`; }
+  const tabsHtml = (tab, enabled) => `<div class="tabs" role="tablist">${TABS.map(([key, label]) =>
+    `<button type="button" role="tab" data-tab="${key}" class="${key === tab ? "active" : ""}"
+      aria-selected="${key === tab}" ${enabled(key) ? "" : "disabled"}>${label}</button>`
+  ).join("")}</div>`;
 
-  function render(exp, ver, tab) {
-    const canCompare = exp.versions.length > 1;
-    const tabs = [["results", "結果"], ["strategy", "戦略"], ["compare", "版の比較"]];
-    main.innerHTML = `
-      <header class="top"><h2>${esc(exp.name)} — 版 ${ver.version}</h2>
-        <div class="badges">${ver.badge}</div></header>
-      <div class="tabs">${tabs.map(([key, label]) => {
-        const disabled = (key === "results" && !hasResults(ver)) ||
-          (key === "compare" && !canCompare);
-        return `<button data-tab="${key}" class="${key === tab ? "active" : ""}"
-          ${disabled ? "disabled" : ""}>${label}</button>`;
-      }).join("")}</div>
-      <div id="pane"></div>`;
+  function route() {
+    if (!data.versions.length) { renderPending(); return; }
+    const {ver, tab} = pick(location.hash);
+    render(ver, tab);
+  }
+
+  // 版の無い待ち・進行中のカード: ルールと図だけ。「結果」「版の比較」は押せない（仮置き 23）。
+  function renderPending() {
+    const pending = data.pending || {head: "", strategy: ""};
+    main.innerHTML = `<h1>${title}</h1><div class="meta">${pending.head}</div>` +
+      tabsHtml("strategy", (key) => key === "strategy") +
+      `<div id="pane">${pending.strategy}</div>`;
+  }
+
+  function render(ver, tab) {
+    const canCompare = data.versions.length > 1;
+    const buttons = data.versions.map((v) => v.version === ver.version
+      ? `<span class="vbtn on" aria-current="true"><span class="dot ${esc(v.tone)}"></span>` +
+        `版 ${v.version}</span>`
+      : `<a class="vbtn" href="#v${v.version}/${tab}"><span class="dot ${esc(v.tone)}"></span>` +
+        `版 ${v.version}</a>`).join("");
+    main.innerHTML = `<h1>${title}<span class="ver">版 ${ver.version}</span></h1>` +
+      `<div class="meta">${ver.head}</div>` +
+      `<div class="vers"><span class="muted">版</span>${buttons}</div>` +
+      tabsHtml(tab, (key) => key === "strategy" || (key === "results" && hasResults(ver)) ||
+        (key === "compare" && canCompare)) +
+      `<div id="pane"></div>`;
     for (const b of main.querySelectorAll(".tabs button")) {
-      b.addEventListener("click", () => { location.hash = link(exp, ver, b.dataset.tab); });
+      b.addEventListener("click", () => { location.hash = `#v${ver.version}/${b.dataset.tab}`; });
     }
     const pane = document.getElementById("pane");
     if (tab === "results") pane.innerHTML = resultsHtml(ver);
-    else if (tab === "compare") renderCompare(pane, exp, ver);
+    else if (tab === "compare") renderCompare(pane, ver);
     else pane.innerHTML = ver.strategy;
     window.scrollTo(0, 0);
   }
@@ -1488,7 +2376,7 @@ __SCREENS__
       });
     });
     // 判定の要点（報告の最初の節。開く）→ ほかの節（閉じる）（D30-13 (a)・D30-12 (a)、
-    // 仮置き 44）。図は出さない（D41 §4.6）。
+    // D30 の仮置き 44）。図は出さない（D41 §4.6）。
     if (!ver.sections.length) return "";
     const head = ver.sections.slice(0, data.openSections);
     const rest = ver.sections.slice(data.openSections);
@@ -1498,33 +2386,34 @@ __SCREENS__
       ${sectionsHtml(head, 0, true)}${sectionsHtml(rest, head.length, false)}`;
   }
 
-  function renderCompare(pane, exp, ver) {
-    const options = (selected) => exp.versions.map((v) =>
+  function renderCompare(pane, ver) {
+    const versions = data.versions;
+    const options = (selected) => versions.map((v) =>
       `<option value="${v.version}" ${v.version === selected ? "selected" : ""}>版 ${v.version}
        （${esc(v.verdict || v.statusLabel)}）</option>`).join("");
     const right = ver;
-    const left = exp.versions.find((v) => v.version === ver.previous) ||
-      exp.versions.find((v) => v.version !== ver.version);
+    const left = versions.find((v) => v.version === ver.previous) ||
+      versions.find((v) => v.version !== ver.version);
     pane.innerHTML = `<div class="toolbar">
       左 <select id="cmp-left">${options(left.version)}</select>
       右 <select id="cmp-right">${options(right.version)}</select></div>
       <div id="cmp-body"></div>`;
-    const pick = (id) => {
+    const choose = (id) => {
       const value = pane.querySelector(id).value;
-      return exp.versions.find((v) => String(v.version) === value);
+      return versions.find((v) => String(v.version) === value);
     };
     const draw = () => {
-      const a = pick("#cmp-left");
-      const b = pick("#cmp-right");
+      const a = choose("#cmp-left");
+      const b = choose("#cmp-right");
       const titles = [...new Set([...a.sections, ...b.sections].map((s) => s.title))];
-      const cell = (v, title) => {
-        const s = v.sections.find((x) => x.title === title);
+      const cell = (v, t) => {
+        const s = v.sections.find((x) => x.title === t);
         if (s) return s.html;
         return `<p class="muted">${v.sections.length ? "この節は無い" : esc(v.statusLabel)}</p>`;
       };
-      const pair = (left, right) => `<div class="body compare">
-          <div><div class="colhead">版 ${a.version}</div>${left}</div>
-          <div><div class="colhead">版 ${b.version}</div>${right}</div></div>`;
+      const pair = (one, two) => `<div class="body compare">
+          <div><div class="colhead">版 ${a.version}</div>${one}</div>
+          <div><div class="colhead">版 ${b.version}</div>${two}</div></div>`;
       let change = "";
       if (b.previous === a.version) change = b.change;
       else if (a.previous === b.version) change = a.change;
@@ -1532,7 +2421,7 @@ __SCREENS__
         `<details class="sec" open><summary>判定</summary>${pair(a.badge, b.badge)}</details>` +
         titles.map((t) => `<details class="sec" open><summary>${esc(t)}</summary>
           ${pair(cell(a, t), cell(b, t))}</details>`).join("");
-      // 「版の比較」は変えない（仮置き 42）: 「戦略」で閉じた戦略宣言の差分を、ここでは開く。
+      // 「版の比較」は変えない（D30 の仮置き 42）: 「戦略」で閉じた戦略宣言の差分を、ここでは開く。
       for (const d of pane.querySelectorAll("details.strategy-diff")) d.open = true;
     };
     pane.querySelector("#cmp-left").addEventListener("change", draw);
@@ -1543,9 +2432,6 @@ __SCREENS__
   window.addEventListener("hashchange", route);
   route();
 })();
-</script>
-</body>
-</html>
 """
 
 
