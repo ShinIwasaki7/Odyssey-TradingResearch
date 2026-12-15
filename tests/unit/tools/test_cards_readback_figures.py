@@ -385,8 +385,8 @@ def test_all_reads_scripts_from_the_default_place_under_the_repo_root(tmp_path: 
     waiting = (cards / "h-20261120-other-card.html").read_text(encoding="utf-8")
     assert "<div class='rule-figs'>" in drawn
     assert WAITING in waiting
-    # 一覧のページには図を出さない（図はカードのページだけ）。
-    assert "<div class='rule-figs'>" not in (cards / "index.html").read_text(encoding="utf-8")
+    # カードの一覧のページはやめた（D43 §6.2）。
+    assert not (cards / "index.html").exists()
 
 
 def test_figures_dir_overrides_the_default(tmp_path: Path) -> None:

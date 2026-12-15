@@ -16,8 +16,7 @@
   写しから作る写しの画面は、5 分ごとの処理（`tools.viewer.progress_page`）が
   `--runs-root <写しの根> --readback-root runs/viewer_store --out
   runs/viewer_store/runs/viewer/index.html` で作る（写しの中には書かない）。リンクは出力のフォルダ
-  からの相対で作るので、読み戻しの「研究の画面へ戻る」（`../index.html`）は写しの画面を指し、版の
-  ディレクトリへのリンクは写しの中を指す。
+  からの相対で作るので、版のディレクトリへのリンクは写しの中を指す。
 
 使い方（run の後に実行役が走らせる。D14 §2.3 の 5）::
 
@@ -46,7 +45,7 @@
 
 **画面ごとの目的と粒度**（D30 §13・D30-10〜D30-14 (a)、実装 PR 8。PR #260 の作り直し）: 研究の
 画面は「満たしたか・なぜか」と「何を走らせたか」に答える要約の画面で、詳細は別窓のページ
-（読み戻し・カードの一覧）か、閉じた折りたたみに置く。ほかのページの中身は読まず、ファイルの
+（読み戻し）か、閉じた折りたたみに置く。ほかのページの中身は読まず、ファイルの
 **有無だけ**を見てリンクを置く（D30 §5.6）。
 
 - **最初に開くタブ**（D30-13 (a)）: 報告のある版は「結果」、事前登録だけの版（と報告の無い版）は
@@ -71,11 +70,15 @@
   説明・部品の組み合わせと役割・実験の条件と 2 つの全文・実行の記録を今の順で。D30 の仮置き 39）。
 - **リンク行**（D30-10 (a)、D30 の仮置き 36）: 実験の名前からカードの識別子を引き（カードの識別子と
   通貨から実験の名前を作る `experiment_id_of` の逆。作り直して名前が一致するときだけ）、
-  `runs/viewer/cards/<カード>.html`（読み戻しの道具 `tools.cards.readback` の出力）と一覧の
-  ページ `runs/viewer/cards/index.html` が**あるかどうかだけ**を見る。あれば「読み戻し ↗」
-  「規則の図 ↗」「カードの一覧 ↗」（別窓）、無ければ灰色の「読み戻し（まだ無い）」などと、閉じた
-  「作り方」にコマンド。埋め込みはしない。改善の版（版 2 以降）には「版 1 のカードの説明」と
-  添える。カードから作った名前でない実験にはリンク行を出さない。
+  `runs/viewer/cards/<カード>.html`（読み戻しの道具 `tools.cards.readback` の出力）が
+  **あるかどうかだけ**を見る。あれば「読み戻し ↗」「規則の図 ↗」（別窓）、無ければ灰色の
+  「読み戻し（まだ無い）」などと、閉じた「作り方」にコマンド。埋め込みはしない。改善の版（版 2
+  以降）には「版 1 のカードの説明」と添える。カードから作った名前でない実験にはリンク行を出さない。
+  カードの一覧のページはやめたので「カードの一覧 ↗」は出さない（D43 §6.2、実装 PR 1。リンク行を
+  「詳しい説明 ↗」1 つにするのは実装 PR 2）。
+- **上の帯**（D43 §3、実装 PR 1）: ページの最上部（左の欄の外）に全ページ共通の上の帯
+  （`style.top_bar`。「進行状況」「戦略と結果」）を置き、右端に「作成 HH:MM」を出す。画面の名前は
+  「戦略と結果」。作業用の写しから作った画面は、取ってきた時刻を左の欄に出す（D37 の仮置き 53）。
 - **「版の比較」**は変えない（D30 の仮置き 42）。前の版からの変更の要点は「戦略」と同じ HTML を
   使い、このタブでは戦略宣言の差分を開いて出す。
 - **判定の節で出さない注記**（D30-15、D30 §13.3。2026-12-02 夜の人間の指示）: 報告の最初の節
@@ -104,16 +107,19 @@ from typing import Any
 
 import yaml
 
-from tools.ops.hypothesis_cards.card import CARD_ID_PATTERN, SYMBOLS, experiment_id_of
 from tools.ops.research_runner.workcopy import fetched_at
 from tools.viewer.markdown_html import Document, convert
+
+# 研究の画面の名前で呼ぶ道具と試験のために、names の関数をそのまま公開する（D43 §5.4.2）。
+from tools.viewer.names import card_id_of_experiment as card_id_of_experiment
+from tools.viewer.names import describe_ref as describe_ref
+from tools.viewer.names import timeframe_name as timeframe_name
 from tools.viewer.style import (
-    CARDS_LABEL,
-    SCREEN_LABEL,
-    NavLink,
-    nav_row,
+    TOP_BAR_CSS,
+    one_screen_dir,
     progress_href,
-    screen_links,
+    results_href,
+    top_bar,
 )
 
 # --- 語彙の表示 ---------------------------------------------------------------------
@@ -154,39 +160,14 @@ ROLE_NAMES: Mapping[str, str] = {
     "exit": "出口（利確など）",
 }
 
-_FIELD_NAMES: Mapping[str, str] = {
-    "OPEN": "始値",
-    "HIGH": "高値",
-    "LOW": "安値",
-    "CLOSE": "終値",
-}
-
-_TIMEFRAME_NAMES: Mapping[str, str] = {
-    "1m": "1 分足",
-    "15m": "15 分足",
-    "1h": "1 時間足",
-    "4h_ny17": "4 時間足",
-    "1d_ny17": "日足",
-}
-
-_MARKET_REF = re.compile(
-    r"^market:(?P<symbol>[A-Z]+)/(?P<tf>[^/]+)/(?P<side>[a-z]+):(?P<field>\w+)$"
-)
-
 #: 読み戻しの置き場（`<readback-root>`（既定は `<runs-root>`）からの相対。
 #: `tools.cards.readback.CARDS_DIR` と同じ）。
 READBACK_DIR = "runs/viewer/cards"
-#: 読み戻しの一覧のページ（`READBACK_DIR` の中。`tools.cards.readback.INDEX_FILE` と同じ）。
-READBACK_INDEX = "index.html"
 #: 読み戻しのページの中の規則の模式図の場所（`tools.cards.readback` の `#figures`。D41 の
 #: 仮置き 24）。
 READBACK_FIGURES_ANCHOR = "figures"
 #: 「結果」で開いて出す報告の節の数（報告の最初の 2 節。D30 の仮置き 44）。
 OPEN_REPORT_SECTIONS = 2
-#: カードから作った実験の名前（`experiment_id_of` の形）。
-_CARD_EXPERIMENT = re.compile(
-    r"^c_(?P<mouth>[ha])(?P<date>[0-9]{8})_(?P<title>[a-z0-9_]+)_(?P<symbol>[a-z]{6})$"
-)
 
 
 # --- 集めた内容 -----------------------------------------------------------------------
@@ -224,8 +205,6 @@ class VersionView:
     #: カードの識別子（カードから作った名前の実験だけ）と、読み戻しの HTML（あるときだけ）。
     card_id: str | None = None
     readback_file: Path | None = None
-    #: 読み戻しの一覧のページ（`cards/index.html`。あるときだけ。中身は読まない）。
-    readback_index: Path | None = None
     #: 版のフォルダ（走らせた版だけ）。
     directory: Path | None = None
 
@@ -418,35 +397,13 @@ def _registered_versions(
     return found
 
 
-def card_id_of_experiment(name: str) -> str | None:
-    """カードから作った実験の名前なら、そのカードの識別子（`experiment_id_of` の逆）。
-
-    名前を分け、カードの識別子の形と通貨を確かめ、`experiment_id_of` で作り直して同じ名前に
-    なるときだけ返す。ファイルは読まない。
-    """
-    matched = _CARD_EXPERIMENT.fullmatch(name)
-    if matched is None:
-        return None
-    symbol = matched["symbol"].upper()
-    card_id = f"{matched['mouth']}-{matched['date']}-{matched['title'].replace('_', '-')}"
-    if symbol not in SYMBOLS or CARD_ID_PATTERN.fullmatch(card_id) is None:
-        return None
-    return card_id if experiment_id_of(card_id, symbol) == name else None
-
-
 def _with_readback(view: VersionView, runs_root: Path) -> VersionView:
     """読み戻しの HTML が**あるかどうかだけ**を見る（中身は読まない。D30 §5.6）。"""
     card_id = card_id_of_experiment(view.name)
     if card_id is None:
         return view
     path = runs_root / READBACK_DIR / f"{card_id}.html"
-    index = runs_root / READBACK_DIR / READBACK_INDEX
-    return replace(
-        view,
-        card_id=card_id,
-        readback_file=path if path.is_file() else None,
-        readback_index=index if index.is_file() else None,
-    )
+    return replace(view, card_id=card_id, readback_file=path if path.is_file() else None)
 
 
 def collect(
@@ -544,32 +501,12 @@ def _comment_html(text: str) -> str:
     return "".join(out)
 
 
-def timeframe_name(timeframe: str) -> str:
-    """系列の時間足の名前（例: `1h` → 1 時間足）。知らない名前はそのまま返す。"""
-    return _TIMEFRAME_NAMES.get(timeframe, timeframe)
-
-
-def describe_ref(ref: str) -> str:
-    """入力の参照を読める形にする（例: `market:USDJPY/1h/bid:CLOSE` → 1 時間足の終値）。"""
-    market = _MARKET_REF.match(ref)
-    if market:
-        timeframe = timeframe_name(market["tf"])
-        field_name = _FIELD_NAMES.get(market["field"], market["field"])
-        return f"{timeframe}の{field_name}（{market['symbol']} {market['side']}）"
-    if ref.startswith("output:"):
-        instance, _, port = ref[len("output:") :].partition(".")
-        return f"部品 {instance} の出力 {port}"
-    if ref == "runtime:POSITION":
-        return "保有中のポジション"
-    return ref
-
-
 def _trigger_text(trigger: Mapping[str, Any]) -> str:
     when = trigger.get("when")
     if when == "bar_close":
         series = str(trigger.get("series", ""))
         parts = series.split("/")
-        timeframe = _TIMEFRAME_NAMES.get(parts[1], parts[1]) if len(parts) > 1 else series
+        timeframe = timeframe_name(parts[1]) if len(parts) > 1 else series
         return f"{timeframe}が確定するたび"
     if when == "input_event":
         return f"入力 {trigger.get('input_name')} が届いたとき"
@@ -755,7 +692,7 @@ class _Market:
 def _market(experiment: Mapping[str, Any]) -> _Market:
     parts = str(experiment.get("execution_series", "")).split("/")
     symbol = parts[0] if parts else ""
-    timeframe = _TIMEFRAME_NAMES.get(parts[1], parts[1]) if len(parts) > 1 else "執行足"
+    timeframe = timeframe_name(parts[1]) if len(parts) > 1 else "執行足"
     quote = symbol[3:] if len(symbol) == 6 else ""
     # pip の大きさは円の組で 0.01、それ以外で 0.0001（銘柄仕様の `pip_size` と同じ慣行）。
     pip = Decimal("0.01") if quote == "JPY" else Decimal("0.0001") if quote else None
@@ -970,7 +907,7 @@ def _how_to(command: str) -> str:
 def readback_html(view: VersionView, out_dir: Path | None = None) -> str:
     """「戦略」の先頭のリンク行（D30-10 (a)、仮置き 36）。
 
-    読み戻しと一覧のファイルの有無だけで決める。
+    読み戻しのファイルの有無だけで決める（カードの一覧のページはやめた。D43 §6.2）。
     埋め込みはしない。カードから作った名前でない実験は空。`out_dir` は研究の画面の HTML を書く
     フォルダ（リンクの相対パスの起点。既定は `runs/viewer/` に書いたときの `cards/<カード>.html`）。
     """
@@ -991,11 +928,6 @@ def readback_html(view: VersionView, out_dir: Path | None = None) -> str:
                 f"カード {card} の規則の図（読み戻しのページ）を別窓で開く",
             )
         )
-    if view.readback_index is None:
-        links.append("<span class='btn off'>カードの一覧（まだ無い）</span>")
-    else:
-        href = _relative_href(view.readback_index, out_dir, Path("cards") / READBACK_INDEX)
-        links.append(_open_link(href, "カードの一覧 ↗", "カードの読み戻しの一覧を別窓で開く"))
     if view.version > 1:
         # 読み戻しと規則の図はカード（版 1 の戦略）から作り、改善の変更を反映していない
         # （D41-4 (a)）。
@@ -1004,7 +936,7 @@ def readback_html(view: VersionView, out_dir: Path | None = None) -> str:
             "<span class='muted'>版 1 のカードの図。"
             "この版の変更は「前の版からの変更の要点」を見る</span>"
         )
-    missing = view.readback_file is None or view.readback_index is None
+    missing = view.readback_file is None
     return (
         f"<section class='card links' data-card='{_esc(card)}'><div class='linkrow'>"
         + "".join(links)
@@ -1232,30 +1164,54 @@ def page_data(experiments: Sequence[ExperimentView], out_dir: Path | None = None
     return {"experiments": payload, "openSections": OPEN_REPORT_SECTIONS}
 
 
-def screens_row(out_dir: Path | None) -> str:
-    """進行状況・研究の画面・カードの一覧の行き来の行（D41 の仮置き 9）。ほかのページは
-    **あるかどうかだけ**を見る（中身は読まない）。
+def screens_row(out_dir: Path | None, generated_at: str = "") -> str:
+    """上の帯（D43 §3。全ページ共通の `style.top_bar`）。ほかのページは**あるかどうかだけ**を見る
+    （中身は読まない）。
 
-    研究の画面とカードの一覧は 1 つの研究の画面の分を指す（D41 §6、実装 PR 6。
-    `style.screen_links`）: 写しの画面があれば、手元の画面からも写しの画面とその一覧を指し、手元の
-    画面は行き来の行に出さない（今の画面の印も付かない）。進行状況の画面は手元の画面の隣を指す。
+    「戦略と結果」は 1 つの研究の画面を指す（D41 §6、実装 PR 6）: この画面がそれなら今いる印だけ
+    （リンクにしない）、写しの画面があるときの手元の画面なら、写しの画面へのリンクにして今いる印を
+    付けない。「進行状況」は手元の画面の隣を指す。右端は「作成 HH:MM」（マウスを重ねると日付つきの
+    作成の時刻。D43 の仮置き 10）。
     """
-    if out_dir is None:
-        progress = None
-        screens = [NavLink(SCREEN_LABEL, None, current=True), NavLink(CARDS_LABEL, None)]
-    else:
-        progress = progress_href(out_dir, out_dir)
-        screens = screen_links(out_dir, out_dir, page="screen")
-    return nav_row([NavLink("進行状況", progress), *screens], tag="div")
+    clock = generated_at.rsplit(" ", 1)[-1]
+    right = f"作成 {clock}" if generated_at else ""
+    title = f"作成 {generated_at}" if generated_at else None
+    if out_dir is None or one_screen_dir(out_dir) == out_dir:
+        progress = None if out_dir is None else progress_href(out_dir, out_dir)
+        return top_bar(
+            current="results", progress=progress, results=None, right=right, right_title=title
+        )
+    return top_bar(
+        current=None,
+        progress=progress_href(out_dir, out_dir),
+        results=results_href(out_dir, out_dir),
+        right=right,
+        right_title=title,
+    )
 
 
 def render_page(
-    experiments: Sequence[ExperimentView], generated_at: str, out_dir: Path | None = None
+    experiments: Sequence[ExperimentView],
+    generated_at: str,
+    out_dir: Path | None = None,
+    *,
+    fetched: str | None = None,
 ) -> str:
+    """研究の画面（戦略と結果）の HTML。`generated_at` は作成の時刻（`YYYY-MM-DD HH:MM`）、
+    `fetched` は作業用の写しを取ってきた時刻（写しから作った画面だけ。左の欄に出す。D37 の
+    仮置き 53）。
+    """
     data = json.dumps(page_data(experiments, out_dir), ensure_ascii=False).replace("</", "<\\/")
+    fetched_line = (
+        ""
+        if fetched is None
+        else f"<p class='generated'>研究の置き場から取ってきた時刻 "
+        f"{_esc(fetched.replace('T', ' '))}</p>"
+    )
     return (
-        _PAGE.replace("__SCREENS__", screens_row(out_dir))
-        .replace("__GENERATED_AT__", _esc(generated_at))
+        _PAGE.replace("__TOP_BAR_CSS__", TOP_BAR_CSS)
+        .replace("__SCREENS__", screens_row(out_dir, generated_at))
+        .replace("__FETCHED__", fetched_line)
         .replace("__DATA__", data)
     )
 
@@ -1294,12 +1250,11 @@ def main(argv: list[str] | None = None) -> int:
     out = args.out or args.runs_root / "runs" / "viewer" / "index.html"
     out.parent.mkdir(parents=True, exist_ok=True)
     generated_at = datetime.now(UTC).astimezone().strftime("%Y-%m-%d %H:%M")
+    # 研究の置き場（S3）の作業用の写しから作った画面は、取ってきた時刻を出す（D37 仮置き 53。
+    # 置き場に届かないときは最後に取ってきた写しで作るため）。
     fetched = fetched_at(args.runs_root)
-    if fetched is not None:
-        # 研究の置き場（S3）の作業用の写しから作った画面は、取ってきた時刻を出す（D37 仮置き 53。
-        # 置き場に届かないときは最後に取ってきた写しで作るため）。
-        generated_at += f"（研究の置き場から取ってきた時刻 {fetched.replace('T', ' ')}）"
-    out.write_text(render_page(experiments, generated_at, out.parent), encoding="utf-8")
+    page = render_page(experiments, generated_at, out.parent, fetched=fetched)
+    out.write_text(page, encoding="utf-8")
     count = sum(len(exp.versions) for exp in experiments)
     # 成績の数値は出さない（置き場と件数だけ）。
     print(f"研究の画面を書き出した: {out.resolve()}（実験 {len(experiments)} 件・版 {count} 件）")
@@ -1313,7 +1268,7 @@ _PAGE = """<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>研究の画面</title>
+<title>戦略と結果</title>
 <style>
 :root {
   --bg: #f6f7f9; --panel: #ffffff; --text: #1d2330; --muted: #677085; --line: #dfe3ea;
@@ -1336,27 +1291,20 @@ html, body { margin: 0; background: var(--bg); color: var(--text); }
 body {
   font: 14px/1.6 -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Hiragino Kaku Gothic ProN",
     "Noto Sans JP", sans-serif;
-  display: grid; grid-template-columns: 280px minmax(0, 1fr); min-height: 100vh;
 }
+.layout { display: grid; grid-template-columns: 280px minmax(0, 1fr); min-height: 100vh; }
 code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; }
 code { background: var(--code); padding: 1px 4px; border-radius: 4px; }
-nav { background: var(--panel); border-right: 1px solid var(--line); padding: 16px 0;
+#nav { background: var(--panel); border-right: 1px solid var(--line); padding: 16px 0;
   position: sticky; top: 0; height: 100vh; overflow-y: auto; }
-nav h1 { font-size: 15px; margin: 0 16px 4px; }
-nav .screens { display: flex; flex-wrap: wrap; gap: 2px 14px; margin: 0 16px 12px;
-  font-size: 13px; }
-nav .screens a, nav .screens span { color: var(--muted); text-decoration: none;
-  padding-block: 4px; }
-nav .screens [aria-current] { color: var(--text); font-weight: 700;
-  box-shadow: inset 0 -2px var(--text); }
-nav .screens span.off { opacity: .6; }
-nav .generated { color: var(--muted); font-size: 12px; margin: 0 16px 16px; }
-nav .exp { margin-bottom: 12px; }
-nav .exp-name { font-weight: 600; font-size: 13px; padding: 4px 16px; word-break: break-all; }
-nav a.ver { display: flex; gap: 8px; align-items: center; padding: 6px 16px 6px 24px;
+#nav h1 { font-size: 15px; margin: 0 16px 4px; }
+#nav .generated { color: var(--muted); font-size: 12px; margin: 0 16px 16px; }
+#nav .exp { margin-bottom: 12px; }
+#nav .exp-name { font-weight: 600; font-size: 13px; padding: 4px 16px; word-break: break-all; }
+#nav a.ver { display: flex; gap: 8px; align-items: center; padding: 6px 16px 6px 24px;
   color: var(--text); text-decoration: none; font-size: 13px; }
-nav a.ver:hover { background: var(--accent-soft); }
-nav a.ver.active { background: var(--accent-soft); color: var(--accent); font-weight: 600;
+#nav a.ver:hover { background: var(--accent-soft); }
+#nav a.ver.active { background: var(--accent-soft); color: var(--accent); font-weight: 600;
   box-shadow: inset 3px 0 0 var(--accent); }
 .dot { width: 9px; height: 9px; border-radius: 50%; flex: none; background: var(--muted); }
 .dot.good { background: var(--good); } .dot.bad { background: var(--bad); }
@@ -1428,17 +1376,20 @@ pre.diff .del { background: var(--del); } pre.diff .hunk { color: var(--muted); 
 details.how { margin-top: 8px; }
 details.how summary { color: var(--muted); }
 details.more > summary .muted { font-weight: 400; font-size: 12.5px; }
-@media (max-width: 800px) {
-  body { grid-template-columns: 1fr; }
-  nav { position: static; height: auto; }
+__TOP_BAR_CSS__@media (max-width: 800px) {
+  .layout { grid-template-columns: 1fr; }
+  #nav { position: static; height: auto; }
   main { padding: 16px; }
   .compare { grid-template-columns: 1fr; }
 }
 </style>
 </head>
 <body>
-<nav id="nav">__SCREENS__<h1>研究の画面</h1><p class="generated">作成 __GENERATED_AT__</p></nav>
+__SCREENS__
+<div class="layout">
+<nav id="nav" aria-label="戦略と版"><h1>戦略と結果</h1>__FETCHED__</nav>
 <main id="main"></main>
+</div>
 <script id="data" type="application/json">__DATA__</script>
 <script>
 (() => {

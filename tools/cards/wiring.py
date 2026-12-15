@@ -19,7 +19,7 @@ from odyssey_fx.common.errors import KernelValueError
 from odyssey_fx.strategy.catalog.initial import INITIAL_CATALOG
 from odyssey_fx.strategy.catalog.registry import ComponentRegistry, ContractKey
 from tools.cards.sentences import ROLE_LABELS, ROLE_ORDER
-from tools.viewer.research_viewer import describe_ref
+from tools.viewer.names import describe_ref
 
 __all__ = ["MAX_COMPONENTS", "wiring_svg"]
 
