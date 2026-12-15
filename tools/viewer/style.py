@@ -198,15 +198,16 @@ def top_bar(
 
     `fetched` は作業用の写しを取ってきた時刻（UTC の ISO 8601。写しから作った一覧と戦略の
     ページだけ。D43 の仮置き 10）。渡すと右端に `data-fetched` を付け（`STALE_SCRIPT` が古さを
-    見る）、スクリプトが動かないときのために `<noscript>` で右端に橙の `fetched_text`
-    （「データは M/D HH:MM 時点」）を常に出す。
+    見る）、スクリプトが動かないときのために `<noscript>` で右端の「作成」を隠し、橙の
+    `fetched_text`（「データは M/D HH:MM 時点」）を常に出す。
     """
     title = "" if right_title is None else f" title='{html.escape(right_title, quote=True)}'"
     data = "" if fetched is None else f" data-fetched='{html.escape(fetched, quote=True)}'"
     fallback = (
         ""
         if fetched is None
-        else f"<noscript><span class='right stale'>{html.escape(fetched_text)}</span></noscript>"
+        else "<noscript><style>nav.topbar .right[data-fetched] { display: none; }</style>"
+        f"<span class='right stale'>{html.escape(fetched_text)}</span></noscript>"
     )
     return (
         "<nav class='topbar' aria-label='画面の行き来'>"

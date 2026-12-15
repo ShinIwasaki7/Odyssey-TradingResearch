@@ -510,7 +510,11 @@ def test_r15_the_stale_mark_uses_the_viewing_time(
             item["text"].startswith("データは ") if item["stale"] else item["text"] == "作成 20:35"
         )
     # スクリプトが動かないときは常に出す（noscript）。
-    assert re.search(r"<noscript><span class='right stale'>データは \d+/\d+ \d\d:\d\d 時点", page)
+    # 右端の「作成」は隠し、橙の文だけを出す（右端に 2 つ並べない）。
+    hidden = "<noscript><style>nav.topbar .right[data-fetched] { display: none; }</style>"
+    assert re.search(
+        re.escape(hidden) + r"<span class='right stale'>データは \d+/\d+ \d\d:\d\d 時点", page
+    )
     assert "data-fetched" not in _read(demo / "index.html")  # 手元の画面には無い
 
 
@@ -690,6 +694,8 @@ def test_s5_s6_s7_s8_s9_the_strategy_tab_of_a_finished_card(demo: Path) -> None:
     assert f"r='9' fill='{figures._C_MARK}'" in first  # 図の番号の丸（CSS で替える対象）
     assert f'.strategy-figs svg circle[fill="{figures._C_MARK}"] {{ fill: var(--accent); }}' in page
     assert ".strategy-figs .rule-steps li::before { background: var(--accent); }" in page
+    # 部品の無い図は見本どおり「条件なし」の枠と理由の 1 文（D43 §5.4.1 の 6-2）。
+    assert '.strategy-figs .rule-fig.absent p::before { content: "条件なし";' in page
 
 
 def test_s10_s11_strategies_without_a_card(demo: Path) -> None:

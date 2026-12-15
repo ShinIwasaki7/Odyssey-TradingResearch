@@ -2201,6 +2201,10 @@ main h1 .id { font-size: 13px; font-weight: 400; color: var(--muted); margin-lef
 .strategy-figs .rule-fig-body { grid-template-columns: minmax(0, 1fr); gap: 8px; }
 .strategy-figs .rule-steps { font-size: 13px; color: var(--muted); }
 .strategy-figs .figure-reason { color: var(--muted); }
+.strategy-figs .rule-fig.absent p::before { content: "条件なし"; display: flex; height: 120px;
+  align-items: center; justify-content: center; margin-bottom: 8px; background: var(--soft);
+  border-radius: 4px; font-size: 14px; }
+.strategy-figs .rule-fig.absent p { font-size: 13px; }
 .strategy-figs .rule-steps li::before { background: var(--accent); }
 .strategy-figs svg circle[fill="__FIGURE_MARK__"] { fill: var(--accent); }
 @media (max-width: 1099px) { .strategy-figs .rule-figs { grid-template-columns: minmax(0, 1fr); } }

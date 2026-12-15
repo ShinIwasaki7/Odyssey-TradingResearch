@@ -347,7 +347,10 @@ def test_main_shows_when_the_work_copy_was_fetched(tmp_path: Path) -> None:
     for page in (out, strategy):
         text = page.read_text(encoding="utf-8")
         assert "data-fetched='2026-12-06T01:02:03Z'" in text
-        assert re.search(r"<noscript><span class='right stale'>データは 12/6 \d\d:\d\d 時点", text)
+        assert re.search(
+            r"<noscript><style>[^<]*</style><span class='right stale'>データは 12/6 \d\d:\d\d 時点",
+            text,
+        )
         assert "研究の置き場から取ってきた時刻" in _bar(text)  # マウスを重ねたときの文
 
 
