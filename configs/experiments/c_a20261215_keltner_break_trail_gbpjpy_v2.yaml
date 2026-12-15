@@ -1,0 +1,73 @@
+# generated-by: research_runner card=a-20261215-keltner-break-trail card_sha256=1c852c7ffb6c8cf005a71988283e4d7fc6988931c5a73f20512d41b44ad6fb7f generator=31a2566f0c84d76e42aff603e476b219864e32aad6edb6059ffcdff13db0fb66
+# 順 11 の実行器が仮説カード a-20261215-keltner-break-trail から生成した実験設定（D25 §3.8）。
+# 手で直さない（CI がカードから作り直してバイト単位で一致を確かめる。D25 §3.4）。
+# 成績の数値を書かない。
+
+schema_version: 2
+id: "c_a20261215_keltner_break_trail_gbpjpy"
+version: 2
+lineage:
+  derived_from:
+    experiment_id: "7b298fabd04b887e8bef6b08698e6a647d68d6ac2502aa6e2263454a78c7637e"
+    execution: 1
+  change_kinds: ["PARAMETERS"]
+  note: "両組とも証拠は足りるが、試行数で割り引いた確率が届かず、候補の組では利益と損失の釣り合いも届かなかった。損切りの範囲の軸は両組でほぼ全ての fold で格子の長い側の端が選ばれ、さらに長い範囲を格子が測れていない。短い範囲の安値に置いた損切りが入場の直後の押しで触れられ、大きな勝ち以外の取引の合計を負にしていると読み、損切りの範囲の格子を長い側へ動かす。帯の倍率の軸は fold ごとに割れて端に偏らないので変えない。"
+hypothesis: "一時間足の EMA（期間 50、直近 150 本）に、一時間足の ATR（期間 14、直近 56 本）の K 倍（2.0 か 3.0）を足した上側の帯を作り、一時間足の終値がその帯を上抜けたら成行で買う。損切りは直近 M 本（30 か 60）の一時間足の安値の最小に置き、保有中は一時間足の確定ごとに同じ水準へ損切りを有利な向きにだけ引き上げる。利確は置かず、追従する損切りだけで出る。安値の最小は評価の時点の最新の足を除いて数える。買いだけ。は、費用を引いた後も、両組で共通基準を満たす"
+research_policy:
+  id: "research_policy"
+  version: 6
+strategy: "configs/strategies/c_a20261215_keltner_break_trail_gbpjpy_v1.yaml"
+environment:
+  calendar: "configs/calendars/fx_ny17_oanda_v1.yaml"
+  timeframes: "configs/calendars/timeframes_v2.yaml"
+  symbols: "configs/symbols"
+snapshots:
+  standard: "455d1d38f924f2711aea51eebea7d5d8d24708505e64c7085c7b099333fa5188"
+  candidate: "3141cedcd378652b1f66493b23b3e52be09efee0568d6929281704938ef6377b"
+swap_table:
+  version_id: "4bcdcbb185fbbcf0ebeedd773e4b664c4e266473cfa8976b50a0c1181c2fbad8"
+  research_part_digest: "568b2679cee1cb5dde66459fd793d5fbb2d8f92a70780ae9c74892e868d503fd"
+execution_series: "GBPJPY/15m/bid"
+resolution_hierarchy: ["GBPJPY/15m/bid", "GBPJPY/1m/bid"]
+seed: 0
+account:
+  account_id: "ACC1"
+  currency: "JPY"
+  initial_balance: "1000000"
+risk_policy:
+  trial_risk_rate: "0.02"
+  account_risk_cap: "0.20"
+execution_policy:
+  entry_delay_bars: 0
+  entry_valid_for: "PT20M"
+  close_valid_for: "PT20M"
+  adverse_fill_limits:
+    GBPJPY: "0.05"
+  reference_quote_source: "EXECUTION_SERIES_LAST_CLOSE"
+cost_model:
+  commission_per_unit: "0"
+  entry_slippage: "0.01"
+  close_slippage: "0.01"
+  spread_offset: "0.02"
+conversion_policy:
+  pivot_currency: "USD"
+  max_observation_skew: "PT30M"
+evaluation:
+  metric_set_version: 4
+search_plan:
+  kind: "GRID"
+  max_trials: 4
+  axes:
+    - instance: "upper_band"
+      parameter: "multiplier"
+      values: [2.0, 3.0]
+    - instance: "stop_level"
+      parameter: "lookback"
+      values: [60, 120]
+split: "STANDARD"
+final_holdout:
+  interval:
+    start: "2024-01-01T00:00:00Z"
+    end: "2100-01-01T00:00:00Z"
+  purpose: "順 11 の実行器のカード a-20261215-keltner-break-trail の研究候補の最終検証（D09 §9.10）"
+favored_regimes: ["FLAT_HIGH", "UP_LOW"]
