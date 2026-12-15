@@ -23,6 +23,7 @@ from tools.viewer import demo_screens
 from tools.viewer.progress_data import (
     COSTS_UNREADABLE_RECORDS,
     COSTS_UNREADABLE_SETTINGS,
+    Costs,
     Paths,
     collect,
 )
@@ -331,3 +332,17 @@ def test_costs_are_shown_even_when_the_runner_state_is_missing(tmp_path: Path) -
     snapshot, _ = collect(Paths(tmp_path), NOW, None)
     assert snapshot.runner_unreadable
     assert "<div class='v'>$3.00 " in _box(render(snapshot, results_href=None, issue_base=None))
+
+
+def test_card_costs_cannot_be_changed_after_collect(tmp_path: Path) -> None:
+    """`Costs` は frozen。カードごとの対応表も読むだけ（渡した辞書を後で変えても効かない）。"""
+    _settings(tmp_path)
+    _jobs(tmp_path, _job("a-20261210-x-y", "run", 1, NOW - timedelta(hours=1), ended=NOW))
+    snapshot, _ = collect(Paths(tmp_path), NOW, None)
+    assert snapshot.costs is not None and snapshot.costs.by_card is not None
+    with pytest.raises(TypeError):
+        snapshot.costs.by_card["a-20261210-x-y"] = 0.0  # type: ignore[index]
+    source = {"a-20261210-x-y": 1.0}
+    costs = Costs(True, "2026-12", None, None, None, source)
+    source.clear()
+    assert dict(costs.by_card or {}) == {"a-20261210-x-y": 1.0}

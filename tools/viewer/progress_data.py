@@ -31,6 +31,7 @@ from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any, Final
 
 from odyssey_fx.app.config.loader import ConfigError, load_yaml_mapping
@@ -341,6 +342,11 @@ class Costs:
     budget: float | None
     problem: str | None
     by_card: Mapping[str, float] | None
+
+    def __post_init__(self) -> None:
+        # 渡された対応表の写しを読むだけの形で持つ（frozen の中身を外から変えられないように）。
+        if self.by_card is not None:
+            object.__setattr__(self, "by_card", MappingProxyType(dict(self.by_card)))
 
 
 @dataclass(frozen=True, slots=True)
