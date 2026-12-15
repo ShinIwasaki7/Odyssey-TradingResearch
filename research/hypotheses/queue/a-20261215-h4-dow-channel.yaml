@@ -1,0 +1,141 @@
+schema_version: 1
+id: "a-20261215-h4-dow-channel"
+mouth: ai
+created_at: "2026-12-15T00:55:15Z"
+title: "h4-dow-channel"
+symbol: EURJPY
+rule: "四時間足の左右 S 本（3 か 2）の山と谷（直近 180 本から作る）でダウ理論の上昇のときだけ買いを許す。そのうえで、一時間足の終値が直近 240 本の一時間足の高値の最大を上抜けたら成行で買う。損切りは直近 M 本（30 か 60）の一時間足の安値の最小に置き、保有中は一時間足の確定ごとに同じ水準へ損切りを有利な向きにだけ引き上げる。利確は置かず、追従する損切りだけで出る。高値の最大と安値の最小は評価の時点の最新の足を除いて数える。買いだけ。"
+strategy:
+  entry_policy: {kind: "IMMEDIATE"}
+  opportunity_validity: {bindings: []}
+  components:
+    - instance_id: "h4_trend"
+      component: "dow_trend"
+      component_version: 1
+      inputs:
+        highs:
+          - "market:EURJPY/4h_ny17/bid:HIGH"
+        lows:
+          - "market:EURJPY/4h_ny17/bid:LOW"
+        closes:
+          - "market:EURJPY/4h_ny17/bid:CLOSE"
+      parameters:
+        direction: {type: "STR", value: "UP"}
+        strength: {type: "INT", value: 3}
+        window_bars: {type: "INT", value: 180}
+      triggers:
+        - {name: "h4", when: "bar_close", series: "EURJPY/4h_ny17/bid"}
+    - instance_id: "no_short"
+      component: "constant_condition"
+      component_version: 1
+      parameters:
+        value: {type: "BOOL", value: false}
+      triggers:
+        - {name: "h1", when: "bar_close", series: "EURJPY/1h/bid"}
+    - instance_id: "market_state"
+      component: "permission_from_condition"
+      component_version: 1
+      inputs:
+        long_allowed:
+          - "output:h4_trend.condition"
+        short_allowed:
+          - "output:no_short.condition"
+      triggers:
+        - {name: "h1", when: "bar_close", series: "EURJPY/1h/bid"}
+    - instance_id: "breakout_level"
+      component: "extreme_price"
+      component_version: 1
+      inputs:
+        prices:
+          - "market:EURJPY/1h/bid:HIGH"
+      parameters:
+        lookback: {type: "INT", value: 240}
+        mode: {type: "STR", value: "MAX"}
+      triggers:
+        - {name: "h1", when: "bar_close", series: "EURJPY/1h/bid"}
+    - instance_id: "stop_level"
+      component: "extreme_price"
+      component_version: 1
+      inputs:
+        prices:
+          - "market:EURJPY/1h/bid:LOW"
+      parameters:
+        lookback: {type: "INT", value: 30}
+        mode: {type: "STR", value: "MIN"}
+      triggers:
+        - {name: "h1", when: "bar_close", series: "EURJPY/1h/bid"}
+    - instance_id: "entry_trigger"
+      component: "breakout_trigger"
+      component_version: 1
+      inputs:
+        price:
+          - "market:EURJPY/1h/bid:CLOSE"
+        level:
+          - "output:breakout_level.level"
+      parameters:
+        direction: {type: "STR", value: "LONG"}
+      triggers:
+        - {name: "h1", when: "bar_close", series: "EURJPY/1h/bid"}
+    - instance_id: "entry_order"
+      component: "market_order_intent"
+      component_version: 1
+      inputs:
+        opportunity:
+          - "output:entry_trigger.opportunity"
+      triggers:
+        - {name: "opp", when: "input_event", input_name: "opportunity"}
+    - instance_id: "initial_stop"
+      component: "level_stop_loss"
+      component_version: 1
+      inputs:
+        opportunity:
+          - "output:entry_trigger.opportunity"
+        level:
+          - "output:stop_level.level"
+      triggers:
+        - {name: "opp", when: "input_event", input_name: "opportunity"}
+    - instance_id: "trailing"
+      component: "trailing_stop"
+      component_version: 1
+      inputs:
+        position:
+          - "runtime:POSITION"
+        level:
+          - "output:stop_level.level"
+      triggers:
+        - {name: "h1", when: "bar_close", series: "EURJPY/1h/bid"}
+  roles:
+    market_state: "market_state.permission"
+    trigger: "entry_trigger.opportunity"
+    order: "entry_order.intent"
+    protection: "initial_stop.protection"
+    exit: "trailing.action"
+  opportunity_concurrency:
+    max_active: 1
+    on_new_trigger: "KEEP_EXISTING"
+    on_order_accepted: "KEEP_OTHERS"
+grid:
+  axes:
+    - {instance: "h4_trend", parameter: "strength", values: [3, 2]}
+    - {instance: "stop_level", parameter: "lookback", values: [30, 60]}
+prediction: "四時間足が上昇でない間の上抜けを入れないので、条件の無い上抜けの形より取引が減り、値動きの小さい横ばいと下降の局面での小さな負けが減る。値動きの大きい横ばいから上に抜ける初めの上抜けも一部を逃すので、勝ちの合計も削られる。山と谷の左右の本数が少ない側では上昇と判定される期間が長くなり、取引が増える。"
+inspiration: "過去のカードの比較表と分析メモで、長い範囲の上抜けを追従する損切りで伸ばす形の負けが値動きの小さい横ばいと下降の局面に残り、局面の条件で外す変更は版の途中では結果に合わせた絞り込みになるので最初から宣言した別のカードで確かめるのが筋という読みと、部品のカタログから。上の時間足のダウ理論の上昇を市場の状態として、高値の最大の上抜けと安値の最小の追従につなぐ接続は既存の宣言に無い。"
+evidence_estimate: {frequency_band: LOW, reaches_floor: LIKELY}
+favored_regimes: ["UP_LOW", "UP_HIGH"]
+read_scope:
+  - "rules/d25_3_1.md"
+  - "rules/d25_3_9.md"
+  - "rules/research_policy_v6.yaml"
+  - "catalog/components.json"
+  - "records/research/hypotheses/queue/a-20261213-channel-atr-trail.yaml"
+  - "records/research/hypotheses/done/a-20261125-channel-trail-long.yaml"
+  - "records/research/hypotheses/done/a-20261125-downtrend-break-trail.yaml"
+  - "records/research/hypotheses/done/a-20261125-uptrend-low-reclaim.yaml"
+  - "records/research/hypotheses/done/h-20261117-daily-up-dip-turn.yaml"
+  - "records/research/hypotheses/done/h-20261204-h4-dow-fib-pullback.yaml"
+  - "records/research/hypotheses/done/h-20261204-h4-dow-fib-pullback-4.yaml"
+  - "analysis/c_a20261125_channel_trail_long_gbpjpy/v2/analysis_memo.md"
+  - "analysis/c_a20261125_channel_trail_long_gbpjpy/v3/comparison.md"
+  - "analysis/c_a20261125_downtrend_break_trail_audusd/v2/comparison.md"
+  - "analysis/c_a20261125_uptrend_low_reclaim_eurjpy/v2/comparison.md"
+  - "analysis/c_h20261204_h4_dow_fib_pullback_usdjpy/v2/comparison.md"
