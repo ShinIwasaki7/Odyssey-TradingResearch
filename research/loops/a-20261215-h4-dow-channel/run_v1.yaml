@@ -1,0 +1,16 @@
+schema_version: 1
+card: "a-20261215-h4-dow-channel"
+version: 1
+experiment_id: "c_a20261215_h4_dow_channel_eurjpy"
+execution: 1
+started_at: "2026-12-15T02:22:27Z"
+finished_at: "2026-12-15T03:54:52Z"
+exit_code: 0
+max_rss_bytes: 5270315008
+record_id: "9ef639d940c59379fc08bc6c72e74c80115313bc2d6104257ea3e19257907417"
+artifacts:
+  - path: "runs/experiments/c_a20261215_h4_dow_channel_eurjpy/v1/experiment_manifest.json"
+    sha256: "d2c6c3c3ad0fb68422506c91d7acb5de3a149bfdd389d4e31a064793e8621581"
+  - path: "runs/experiments/c_a20261215_h4_dow_channel_eurjpy/v1/search/ledger_execution.json"
+    sha256: "a9f8ddc357f35b78b22ea2846402f25d8db7785b1d00ebd20983e6f25a4a2ca6"
+memo: null
