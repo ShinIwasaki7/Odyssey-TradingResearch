@@ -748,6 +748,32 @@ def test_the_strategy_folder_is_replaced_whole(tmp_path: Path) -> None:
     ]
 
 
+def test_the_main_worktree_gives_cards_state_and_figures(tmp_path: Path) -> None:
+    """実行の包みは実験の worktree を `--repo-root` に渡す。カード・実行基盤の状態・台本は
+    `--main-root`（主の作業木）から読む（Codex 2 巡目の P1）。"""
+    main, worktree = tmp_path / "main", tmp_path / "worktree"
+    worktree.mkdir()
+    card_id, symbol = "a-20261210-ema-pullback", "USDJPY"
+    raw = demo_screens._card(card_id, "ai", symbol)
+    card = main / "research" / "hypotheses" / "taken" / f"{card_id}.yaml"
+    card.parent.mkdir(parents=True)
+    card.write_bytes(raw)
+    figures_dir = main / "runs" / "runner" / "figures"
+    figures_dir.mkdir(parents=True)
+    (figures_dir / f"{card_id}.figure.yaml").write_bytes(demo_screens._demo_script(card_id, raw))
+    store = StateStore(main / "runs" / "runner" / "state")
+    store.save_global(GlobalState(cards=[card_id]))
+    store.save_card(CardState(card_id=card_id, mouth="ai", phase="C4", symbol=symbol))
+    args = ["--runs-root", str(main), "--repo-root", str(worktree), "--main-root", str(main)]
+    assert research_viewer.main(args) == 0
+    index = _read(main / "runs" / "viewer" / "index.html")
+    (row,) = _json_block(index, "index")["rows"]
+    assert (row["st"], row["label"]) == ("run", "ema_pullback（USDJPY）")
+    assert research_viewer.FALLBACK_NOTE not in index  # 状態が読めている
+    page = _read(main / "runs" / "viewer" / "strategies" / "c_a20261210_ema_pullback_usdjpy.html")
+    assert "<svg viewBox='0 0 820 300'" in page.replace("\\u003c", "<")  # 主の作業木の台本の図
+
+
 def test_replace_dir_waits_for_a_concurrent_replacement(tmp_path: Path) -> None:
     """実行の包みと 5 分ごとの処理が同時に置き換えるとき、退ける・入れるは錠の中で 1 つずつ行う
     （Codex 1 巡目の P1: 両方が `final` があると見た後に片方が退けると、もう片方が落ちた）。"""

@@ -8,7 +8,9 @@
   実行のときの実験設定と戦略宣言の全文を持つ）・結末記録（`experiment_outcome.json`）・レポート
   （`report.md`）・実行の包みが書く時刻と終了コードのファイル。まだ走らせていない版は
   `<repo-root>/configs/experiments/` の実験設定（書式 v2）から、戦略の内容だけを出す。加えて
-  （D43 §10）、`<repo-root>` のカード（`research/hypotheses/` の `queue/`・`taken/`・`done/`）・
+  （D43 §10）、主の作業木 `<main-root>`（`--main-root`。既定は `--repo-root`。実行の包みは実験の
+  worktree を `--repo-root` に渡すので主の作業木を別に渡す）のカード（`research/hypotheses/` の
+  `queue/`・`taken/`・`done/`）・
   規則の図の台本と図の作成の記録（`runs/runner/figures/`）・研究の実行基盤の状態の段の名前と通貨
   （`runs/runner/state/`。読むだけ。`tools.viewer.card_states`）。終わり方の記録
   （`*.outcome.yaml`）・台帳・詳しい説明のページの HTML は開かない。
@@ -1733,12 +1735,16 @@ def collect_screen(
     readback_root: Path | None = None,
     *,
     cards_dir: Path | None = None,
+    main_root: Path | None = None,
 ) -> Screen:
     """版のディレクトリ・事前登録の実験設定・カード・実行基盤の状態から、戦略と結果の材料を集める
     （D43 §5.3、§10 の「開くもの」）。詳しい説明の有無は `<readback-root>/runs/viewer/cards/`
-    （`cards_dir` を渡せばそこ）で見る。"""
-    cards = read_cards(repo_root)
-    runner = runner_cards(repo_root / "runs" / "runner" / "state")
+    （`cards_dir` を渡せばそこ）で見る。カードと実行基盤の状態は主の作業木 `main_root`（既定は
+    `repo_root`。実行の包みは実験の worktree を `repo_root` に渡すので、主の作業木を別に渡す）
+    から読む。"""
+    main = main_root or repo_root
+    cards = read_cards(main)
+    runner = runner_cards(main / "runs" / "runner" / "state")
     names = card_experiments(cards, runner)
     where = cards_dir or (readback_root or runs_root) / READBACK_DIR
     experiments = collect(runs_root, repo_root, also=set(names), cards_dir=where)
@@ -1814,7 +1820,13 @@ def main(argv: list[str] | None = None) -> int:
         "--repo-root",
         type=Path,
         default=Path("."),
-        help="未実行の版の実験設定・カード・台本・実行基盤の状態を読むリポジトリ（主の作業木）",
+        help="未実行の版の実験設定（configs/experiments/）を読むリポジトリ",
+    )
+    parser.add_argument(
+        "--main-root",
+        type=Path,
+        default=None,
+        help="カード・規則の図の台本・研究の実行基盤の状態を読む主の作業木（既定: --repo-root）",
     )
     parser.add_argument(
         "--readback-root",
@@ -1835,7 +1847,9 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     try:
-        screen = collect_screen(args.runs_root, args.repo_root, args.readback_root)
+        screen = collect_screen(
+            args.runs_root, args.repo_root, args.readback_root, main_root=args.main_root
+        )
     except ViewerInputError as exc:
         print(f"画面の材料を読めない: {exc}", file=sys.stderr)
         return 1
@@ -1849,7 +1863,7 @@ def main(argv: list[str] | None = None) -> int:
     pages = write_screen(
         screen,
         out,
-        figures_dir=args.repo_root / readback.FIGURES_DIR,
+        figures_dir=(args.main_root or args.repo_root) / readback.FIGURES_DIR,
         generated_at=generated_at,
         now=now,
         fetched=fetched,
