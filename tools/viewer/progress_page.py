@@ -20,9 +20,16 @@
    `runs/viewer/progress_fingerprint_store.json`。手元の画面と写しの画面は別々に判断し、片方の
    失敗はもう片方を作り直させない。
 3. 実行器の状態を読み、段の記録（`runs/viewer/progress_seen.json`。表 2-1）を進め、進行状況の
-   画面 `runs/viewer/progress.html` を書く（仮置き 9）。行き来の行の研究の画面とカードの一覧は
-   1 つの研究の画面の分を指す（写しの画面があれば写しの画面とその一覧、無ければ手元の画面と
-   その一覧。手元の画面は行き来の行に出さない。D41 §6、実装 PR 6）。
+   画面 `runs/viewer/progress.html` を書く（仮置き 9）。上の帯（D43 §3）の「戦略と結果」は
+   1 つの研究の画面を指す（写しの画面があれば写しの画面、無ければ手元の画面。手元の画面は上の帯に
+   出さない。D41 §6、実装 PR 6）。
+
+画面の言葉（D43 §9、実装 PR 1）: 「実行器」→「研究の実行基盤」、「実行器の最後の 1 歩」→「最後に
+動いた時刻」、「Mac の重い処理の枠」→「Mac で計算中」、「AWS の計算機」→「AWS で稼働中の計算機」、
+「待ち行列」→「待っているカード」、口 → 立案者（「岩﨑」「AI」）。カードは表示名
+（`英字の名前（通貨ペア）`。`tools.viewer.names`）で出し、正式な識別子はマウスを重ねたときの文
+（`title`）にだけ出す（D43 の仮置き 27）。取り出しの上限は値のある口だけ「始めたカード（岩﨑） 5 /
+上限 5 枚」と出す（仮置き 30）。言葉の直しは画面だけ（ログ・issue は変えない。仮置き 18）。
 
 - 失敗は実行器に何も起こさない。失敗は `runs/viewer/progress.log` に残し、次の 5 分でやり直す。
   画面は書きかけの名前に書いてから置き換える（前回の画面を壊さない）。
@@ -50,13 +57,16 @@ from typing import Final
 from xml.sax.saxutils import escape
 
 from tools.ops.hypothesis_cards.repo import ToolFailure
+from tools.ops.research_runner.intake import mouth_of_card
 from tools.ops.research_runner.state import CardPhase, GlobalPhase
 from tools.ops.research_runner.texts import place_label
+from tools.viewer.names import StrategyName, card_strategy_name
 from tools.viewer.progress_data import (
     BANDS,
     STALE_AFTER,
     CardRow,
     FingerprintError,
+    Intake,
     Paths,
     Snapshot,
     band_of,
@@ -71,14 +81,11 @@ from tools.viewer.progress_data import (
 )
 from tools.viewer.style import (
     BASE_CSS,
-    CARDS_LABEL,
-    NAV_CSS,
-    SCREEN_LABEL,
     SCREEN_PAGE,
     TOKENS_CSS,
-    NavLink,
-    nav_row,
-    screen_links,
+    TOP_BAR_CSS,
+    results_href,
+    top_bar,
 )
 
 __all__ = ["LABEL", "Git", "main", "plist_text", "render", "tick"]
@@ -89,6 +96,12 @@ INTERVAL_SECONDS: Final = 300
 #: 作り直しの道具 1 つの時間の上限（次の 5 分の回より前に終える）。
 REBUILD_TIMEOUT_SECONDS: Final = 240
 SYSTEM_PATH: Final = ("/usr/bin", "/bin", "/usr/sbin", "/sbin")
+#: 研究の実行基盤の画面の言葉（D43 §9。コード・設計書・issue の言葉は「実行器」のまま。仮置き 18）。
+RUNNER_NAME: Final = "研究の実行基盤"
+#: 作り直しに失敗したときの注意の文の、2 つの研究の画面の名前（D43 §9 の「戦略と結果」。ログの
+#: 言葉は変えない。仮置き 18）。
+_LOCAL_SCREEN: Final = "戦略と結果（手元）"
+_STORE_SCREEN: Final = "戦略と結果（研究の置き場の写し）"
 _GITHUB: Final = re.compile(r"github\.com[:/](?P<slug>[^/\s]+/[^/\s]+?)(?:\.git)?/?$")
 
 
@@ -299,13 +312,20 @@ def _chip(place: str | None) -> str:
     return f"<span class='chip {cls}'>{_e(place_label(place))}</span>"
 
 
+def _name(card_id: str, symbol: str | None) -> StrategyName:
+    return card_strategy_name(card_id, symbol or None)
+
+
 def _who(row: CardRow, note: str = "") -> str:
-    symbol = f"<span class='pair'>{_e(row.symbol)}</span>" if row.symbol else ""
+    """カードの行の左の欄: 表示名（正式な識別子はマウスを重ねたときだけ。D43 の仮置き 27）と、
+    場所の印・版・立案者。"""
+    name = _name(row.card_id, row.symbol)
     version = f"<span class='ver'>版 {row.version}</span>" if row.phase is not None else ""
     extra = f"<span class='note'>{_e(note)}</span>" if note else ""
     return (
-        f"<div class='who'>{symbol}{_chip(row.place)}{version}"
-        f"<span class='id'>{_e(row.card_id)}</span>{extra}</div>"
+        f"<div class='who'><div class='name' title='{_e(row.card_id)}'>{_e(name.label)}</div>"
+        f"<div class='meta'>{_chip(row.place)}{version}"
+        f"<span>立案者 {_e(name.planner)}</span>{extra}</div></div>"
     )
 
 
@@ -365,43 +385,57 @@ def _stopped(row: CardRow, issue_base: str | None) -> str:
     )
 
 
+def _intake_facts(intake: Sequence[Intake]) -> list[tuple[str, str, bool]]:
+    """上限のある口ごとの「始めたカード（岩﨑） 5 / 上限 5 枚」（D43 §8.3、仮置き 30）。
+
+    上限に達した口は赤で理由の文を添える。「満杯」「取り出し」の言葉は使わない。上限の無い口
+    （値が null）は行を作らない（`progress_data._settings`）。
+    """
+    facts = []
+    for mouth in intake:
+        text = f"{mouth.used} / 上限 {mouth.cap} 枚"
+        if mouth.full:
+            # 英字の名前（「AI」）の後には空白を入れる（「AI のカード」）。
+            who = f"{mouth.label} " if mouth.label.isascii() else mouth.label
+            text += f"。上限に達したため、{who}のカードは新しく始まりません（上限を上げると始まる）"
+        facts.append((f"始めたカード（{mouth.label}）", text, mouth.full))
+    return facts
+
+
 def _header(snapshot: Snapshot, notes: Sequence[str]) -> str:
+    """見出しと事実の欄（D43 §9 の言葉。画面の更新の時刻は上の帯の右端へ移した）。"""
     now = snapshot.now
     runner = snapshot.runner
     facts: list[tuple[str, str, bool]] = []
     alarm = True
     if snapshot.runner_unreadable:
-        title = "実行器の状態を読めません"
+        title = f"{RUNNER_NAME}の状態を読めません"
     elif runner is None:
-        title, alarm = "実行器の状態はまだありません", False
+        title, alarm = f"{RUNNER_NAME}の状態はまだありません", False
     elif snapshot.stale:
         minutes = int(STALE_AFTER.total_seconds() // 60)
-        title = f"実行器の 1 歩が {minutes} 分来ていません"
+        title = f"{RUNNER_NAME}が {minutes} 分動いていません"
     elif runner.phase is GlobalPhase.G1:
-        title = "実行器は全体の停止中です"
+        title = f"{RUNNER_NAME}は全体の停止中です"
     else:
-        title, alarm = "実行器は動いています", False
+        title, alarm = f"{RUNNER_NAME}は動いています", False
     if runner is not None:
-        facts.append(("実行器の最後の 1 歩", _clock(runner.last_step, now), False))
-    facts.append(("この画面の更新", f"{_clock(now, now)}（5 分ごと）", False))
-    if runner is not None:
+        facts.append(("最後に動いた時刻", _clock(runner.last_step, now), False))
         if runner.stop_reasons:
             facts.append(("未解除の理由", "、".join(runner.stop_reasons), True))
         if runner.aws_launch_reasons:
             text = f"止まっている（{'、'.join(runner.aws_launch_reasons)}）。Mac のカードは続く"
             facts.append(("AWS の起動", text, True))
-        facts.append(
-            ("Mac の重い処理の枠", f"{runner.mac_slots_used} / {runner.mac_slots_max}", False)
-        )
+        facts.append(("Mac で計算中", f"{runner.mac_slots_used} / {runner.mac_slots_max}", False))
         if runner.aws_machines_max is not None:
             facts.append(
-                ("AWS の計算機", f"{runner.aws_machines} / {runner.aws_machines_max} 台", False)
+                (
+                    "AWS で稼働中の計算機",
+                    f"{runner.aws_machines} / {runner.aws_machines_max} 台",
+                    False,
+                )
             )
-        for mouth in runner.intake:
-            text = f"{mouth.used} / {mouth.cap}"
-            if mouth.full:
-                text += " 満杯。新しいカードは取り出されない"
-            facts.append((f"取り出しの上限（{mouth.label}）", text, mouth.full))
+        facts.extend(_intake_facts(runner.intake))
         if runner.settings_problem:
             facts.append(("設定", runner.settings_problem, True))
     for note in notes:
@@ -414,25 +448,77 @@ def _header(snapshot: Snapshot, notes: Sequence[str]) -> str:
     return f"<header class='{cls}'><h1>{_e(title)}</h1><dl class='facts'>{items}</dl></header>"
 
 
+def _queue_html(snapshot: Snapshot) -> str:
+    """待っているカード（D43 §9・仮置き 27・30）。上限に達した口のカードに「上限で待っている」。"""
+    intake = snapshot.runner.intake if snapshot.runner is not None else ()
+    full = {mouth.mouth for mouth in intake if mouth.full}
+    count = f"<span class='n'>{len(snapshot.queue)}</span>"
+    if not snapshot.queue:
+        text = "待っているカードはありません。"
+        # 上限が無いと分かるとき（状態と設定が読めて、値のある口が無い）だけ後ろの文を出す
+        # （D43 §9。状態が無い・読めない・設定が読めないときは上限の有無が分からない）。
+        runner = snapshot.runner
+        if runner is not None and not intake and runner.settings_problem is None:
+            text += "新しいカードは置かれしだい自動で始まります。"
+        return f"<section><h2>待っているカード{count}</h2><p class='empty'>{_e(text)}</p></section>"
+    rows = []
+    for item in snapshot.queue:
+        name = _name(item.card_id, item.symbol)
+        capped = (
+            "<span class='capped'>上限で待っている</span>"
+            if mouth_of_card(item.card_id) in full
+            else ""
+        )
+        rows.append(
+            f"<li><span class='name' title='{_e(item.card_id)}'>{_e(name.label)}</span>"
+            f"<span class='meta'>立案者 {_e(name.planner)}</span>{capped}</li>"
+        )
+    return (
+        f"<section><h2>待っているカード{count}</h2><ul class='queue'>{''.join(rows)}</ul></section>"
+    )
+
+
+def _finished_html(snapshot: Snapshot) -> str:
+    """最近終わったカードの表（D43 §11.2 の P6。計算費用の列は実装 PR 3）。"""
+    if not snapshot.finished:
+        body = "<p class='empty'>まだありません。</p>"
+    else:
+        rows = []
+        for item in snapshot.finished:
+            name = _name(item.card_id, item.symbol)
+            rows.append(
+                f"<tr><th scope='row' title='{_e(item.card_id)}'>{_e(name.label)}</th>"
+                f"<td>{_e(name.planner)}</td><td>{_e(place_label(item.place))}</td>"
+                f"<td>{_e(_clock(item.at, snapshot.now))}</td></tr>"
+            )
+        body = (
+            "<div class='table-wrap'><table class='t'><thead><tr>"
+            "<th scope='col'>戦略</th><th scope='col'>立案者</th><th scope='col'>計算の場所</th>"
+            "<th scope='col'>終わった時刻</th></tr></thead>"
+            f"<tbody>{''.join(rows)}</tbody></table></div>"
+        )
+    return f"<section><h2>最近終わったカード</h2>{body}</section>"
+
+
 def render(
     snapshot: Snapshot,
     *,
-    research_href: str | None,
-    cards_href: str | None,
+    results_href: str | None,
     issue_base: str | None,
     notes: Sequence[str] = (),
 ) -> str:
     """進行状況の画面の HTML（成績・判定の値を持たない材料だけから作る）。
 
-    `research_href`・`cards_href` は 1 つの研究の画面とそのカードの一覧へのリンク（無ければ
-    `None`。D41 §6、実装 PR 6。`tick` が `style.screen_links` で決める）。
+    上の帯（D43 §3）の「戦略と結果」は `results_href`（1 つの研究の画面。無ければ `None`。`tick`
+    が `style.results_href` で決める）。右端は「更新 HH:MM（5 分ごと）」。並びは見本
+    （`docs/design/D43_mockup/Main.dc.html`）の順: 見出し → いま動いているカード → 止まっている
+    カード → 待っているカード → 最近終わったカード（費用の欄は実装 PR 3・4）。
     """
-    nav = nav_row(
-        [
-            NavLink("進行状況", None, current=True),
-            NavLink(SCREEN_LABEL, research_href),
-            NavLink(CARDS_LABEL, cards_href),
-        ]
+    bar = top_bar(
+        current="progress",
+        progress=None,
+        results=results_href,
+        right=f"更新 {_clock(snapshot.now, snapshot.now)}（5 分ごと）",
     )
     sections = [_header(snapshot, notes)]
     if snapshot.runner is not None or snapshot.running:
@@ -449,59 +535,40 @@ def render(
             f"<section><h2>止まっているカード<span class='n'>{len(snapshot.stopped)}</span>"
             f"</h2>{body}</section>"
         )
-    queue = (
-        "".join(
-            f"<li><span class='pair sm'>{_e(item.symbol)}</span>"
-            f"<span class='id'>{_e(item.card_id)}</span></li>"
-            for item in snapshot.queue
-        )
-        or "<li class='empty'>待っているカードはありません。</li>"
-    )
-    finished = (
-        "".join(
-            f"<li><span class='id'>{_e(item.card_id)}</span>"
-            f"<span class='when'>{_e(_clock(item.at, snapshot.now))} に終わり</span></li>"
-            for item in snapshot.finished
-        )
-        or "<li class='empty'>まだありません。</li>"
-    )
-    sections.append(
-        "<div class='lower'>"
-        f"<section><h2>待ち行列<span class='n'>{len(snapshot.queue)}</span></h2>"
-        f"<ul>{queue}</ul></section>"
-        f"<section><h2>最近終わったカード</h2><ul>{finished}</ul></section></div>"
-    )
+    sections.append(_queue_html(snapshot))
+    sections.append(_finished_html(snapshot))
     return (
-        _PAGE.replace("__CSS__", TOKENS_CSS + BASE_CSS + NAV_CSS + _CSS)
-        .replace("__NAV__", nav)
+        _PAGE.replace("__CSS__", TOKENS_CSS + BASE_CSS + TOP_BAR_CSS + _CSS)
+        .replace("__NAV__", bar)
         .replace("__BODY__", "".join(sections))
     )
 
 
 _CSS: Final = """
-.w { max-width: 1240px; margin: 0 auto; padding-inline: max(4vw, 16px); }
-header.state { padding-block: 22px 26px; border-block: 1px solid var(--rail); }
-header.state h1 { font-size: clamp(28px, 4.4vw, 44px); line-height: 1.08; margin: 0 0 10px;
+.w { max-width: 1240px; margin: 0 auto; padding: 0 32px 56px; }
+header.state { padding-block: 26px; border-bottom: 1px solid var(--rail); }
+header.state h1 { font-size: clamp(28px, 4.4vw, 40px); line-height: 1.1; margin: 0 0 12px;
   font-weight: 800; }
-.facts { display: flex; flex-wrap: wrap; gap: 8px 28px; margin: 0; font-size: 15px; }
+.facts { display: flex; flex-wrap: wrap; gap: 8px 32px; margin: 0; font-size: 15px; }
 .facts div { display: flex; flex-wrap: wrap; gap: 0 8px; align-items: baseline; }
 .facts dt { color: var(--sub); } .facts dd { margin: 0; font-weight: 700; }
 .facts dd.warn { color: var(--red); }
-header.state.alarm { background: var(--red); color: #fff; border: 0; padding-inline: 18px; }
+header.state.alarm { background: var(--red); color: #fff; border: 0; padding-inline: 18px;
+  margin-top: 16px; }
 header.state.alarm .facts dt { color: #ffe3e0; } header.state.alarm .facts dd.warn { color: #fff; }
-h2 { font-size: 20px; margin: 34px 0 4px; font-weight: 800; }
+h2 { font-size: 20px; margin: 34px 0 8px; font-weight: 800; }
 h2 .n { color: var(--sub); font-weight: 600; margin-inline-start: 8px; }
-.run { display: grid; grid-template-columns: minmax(0, 17em) minmax(0, 1fr); gap: 8px 28px;
-  padding-block: 20px; border-bottom: 1px solid var(--rail); align-items: start; }
-.who { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; }
-.pair { font-size: 24px; font-weight: 800; line-height: 1.1; } .pair.sm { font-size: 17px; }
+.run { display: flex; flex-wrap: wrap; gap: 12px 28px; padding-block: 20px;
+  border-bottom: 1px solid var(--rail); align-items: flex-start; }
+.who { flex: 1 1 300px; display: flex; flex-direction: column; gap: 6px; }
+.who .name { font-size: 21px; font-weight: 800; line-height: 1.2; overflow-wrap: anywhere; }
+.meta { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; font-size: 14px;
+  color: var(--sub); }
 .chip { font-size: 13px; font-weight: 700; color: #fff; padding: 2px 9px; border-radius: 3px;
   background: var(--sub); }
 .chip.mac { background: var(--mac); } .chip.aws { background: var(--aws); color: var(--aws-ink); }
-.ver { font-weight: 700; font-size: 15px; }
-.id { flex-basis: 100%; font-size: 13px; color: var(--sub); overflow-wrap: anywhere; }
-.note { flex-basis: 100%; font-size: 14px; color: var(--sub); }
-ol.line { list-style: none; margin: 6px 0 0; padding: 0; display: grid;
+.note { font-size: 14px; color: var(--sub); }
+ol.line { flex: 999 1 560px; list-style: none; margin: 6px 0 0; padding: 0; display: grid;
   grid-template-columns: repeat(5, minmax(0, 1fr)); --c: var(--sub); }
 ol.line.mac { --c: var(--mac); } ol.line.aws { --c: var(--aws); }
 ol.line li { position: relative; padding-top: 30px; font-size: 14px; color: var(--sub); }
@@ -523,17 +590,22 @@ ol.line li.now { color: var(--ink); }
 .at b { font-size: 17px; }
 .run.stop { background: var(--red-soft); padding-inline: 14px; border-bottom: 0; margin-top: 10px;
   border-inline-start: 6px solid var(--red); }
-.why { display: flex; flex-wrap: wrap; gap: 4px 22px; align-items: baseline; }
+.why { flex: 999 1 560px; display: flex; flex-wrap: wrap; gap: 4px 22px; align-items: baseline; }
 .why b { color: var(--red); font-size: 18px; flex-basis: 100%; } .why a { color: var(--ink); }
-.lower { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
-  gap: 8px 40px; margin-top: 8px; }
-.lower ul { list-style: none; margin: 8px 0 0; padding: 0; }
-.lower li { display: flex; flex-wrap: wrap; gap: 2px 10px; align-items: baseline;
+ul.queue { list-style: none; margin: 0; padding: 0; }
+ul.queue li { display: flex; flex-wrap: wrap; gap: 2px 12px; align-items: baseline;
   padding-block: 10px; border-bottom: 1px solid var(--rail); }
-.when { flex-basis: 100%; font-size: 14px; color: var(--sub); }
-.empty { color: var(--sub); }
-footer { padding-block: 34px 48px; font-size: 14px; color: var(--sub); }
-@media (max-width: 720px) { .run { grid-template-columns: minmax(0, 1fr); } }
+ul.queue .name { font-weight: 700; overflow-wrap: anywhere; }
+.capped { color: var(--red); font-size: 14px; font-weight: 700; }
+.table-wrap { overflow-x: auto; }
+table.t { width: 100%; min-width: 600px; border-collapse: collapse; font-size: 15px; }
+table.t th, table.t td { padding: 12px 14px; text-align: left;
+  border-bottom: 1px solid var(--rail); }
+table.t thead th { color: var(--sub); font-weight: 600; font-size: 13px; }
+table.t tbody th { font-weight: 700; overflow-wrap: anywhere; }
+table.t tbody tr:last-child th, table.t tbody tr:last-child td { border-bottom: 0; }
+.empty { color: var(--sub); margin: 0; }
+footer { padding-block: 28px 0; font-size: 13px; color: var(--sub); }
 """
 
 _PAGE: Final = """<!doctype html>
@@ -545,8 +617,9 @@ _PAGE: Final = """<!doctype html>
 <title>進行状況</title>
 <style>__CSS__</style>
 </head>
-<body><div class="w">
+<body>
 __NAV__
+<div class="w">
 __BODY__
 <footer>成績と判定の値はこの画面に出ません。開いたままにすると 5 分ごとに読み直します。</footer>
 </div></body>
@@ -592,23 +665,21 @@ def tick(
         current = fingerprint_local(repo, git.head)
     except FingerprintError as exc:
         log(f"入力の指紋を計算できない（作り直さない）: {exc}")
-        notes.append("研究の画面（手元）を作り直せない（入力を読めない）")
+        notes.append(f"{_LOCAL_SCREEN}を作り直せない（入力を読めない）")
     else:
         if load_fingerprint(paths.fingerprint_local) != current:
             if rebuild_local(paths, rebuild, log):
                 save_fingerprint(paths.fingerprint_local, current, now)
                 log("研究の画面（手元）と読み戻しを作り直した")
             else:
-                notes.append("研究の画面（手元）の作り直しに失敗した（次の 5 分でやり直す）")
+                notes.append(f"{_LOCAL_SCREEN}の作り直しに失敗した（次の 5 分でやり直す）")
     notes.extend(_tick_store(paths, now, git, rebuild, log))
     snapshot, book = collect(paths, now, load_seen(paths.seen))
     if book is not None:
         save_seen(paths.seen, book)
-    research, cards = screen_links(paths.viewer, paths.viewer, page=None)
     page = render(
         snapshot,
-        research_href=research.href,
-        cards_href=cards.href,
+        results_href=results_href(paths.viewer, paths.viewer),
         issue_base=git.issue_base(repo),
         notes=notes,
     )
@@ -630,11 +701,11 @@ def _tick_store(
         current = fingerprint_store(paths.repo, root, git.head)
     except FingerprintError as exc:
         log(f"写しの画面の入力の指紋を計算できない（作り直さない）: {exc}")
-        return ["研究の画面（研究の置き場）を作り直せない（入力を読めない）"]
+        return [f"{_STORE_SCREEN}を作り直せない（入力を読めない）"]
     if load_fingerprint(paths.fingerprint_store) == current:
         return []
     if not rebuild_store(paths, root, rebuild, log):
-        return ["研究の画面（研究の置き場）の作り直しに失敗した（次の 5 分でやり直す）"]
+        return [f"{_STORE_SCREEN}の作り直しに失敗した（次の 5 分でやり直す）"]
     save_fingerprint(paths.fingerprint_store, current, now)
     log("研究の画面（研究の置き場）と読み戻しを作り直した")
     return []

@@ -434,18 +434,16 @@ def test_u1_the_link_row_opens_the_readback_in_a_new_window_without_embedding_it
         f"<a class='btn' href='cards/{CARD_ID}.html' target='_blank' rel='noopener'"
         f" title='カード {CARD_ID} の読み戻しを別窓で開く'>読み戻し ↗</a>"
     )
-    index = (
-        "<a class='btn' href='cards/index.html' target='_blank' rel='noopener'"
-        " title='カードの読み戻しの一覧を別窓で開く'>カードの一覧 ↗</a>"
-    )
     # 規則の図（D41 §4.6・仮置き 24）: 読み戻しのページの `#figures` を別窓で開く。
     figures = (
         f"<a class='btn' href='cards/{CARD_ID}.html#figures' target='_blank' rel='noopener'"
         f" title='カード {CARD_ID} の規則の図（読み戻しのページ）を別窓で開く'>規則の図 ↗</a>"
     )
     assert first.startswith("<section class='card links'")
-    assert readback in first and index in first and figures in first
-    assert first.index(readback) < first.index(figures) < first.index(index)
+    assert readback in first and figures in first
+    assert first.index(readback) < first.index(figures)
+    # カードの一覧のページはやめた（D43 §6.2）: 一覧のファイルがあってもリンクを出さない。
+    assert "カードの一覧" not in first and "cards/index.html" not in first
     assert "<iframe" not in page  # 研究の画面は何も埋め込まない
     assert "<svg" not in page  # 規則の図は研究の画面に載せない（D41-3 (b)）
     assert "作り方" not in first  # 2 つともあるときは作り方を出さない
@@ -467,24 +465,20 @@ def test_u1_missing_files_are_grey_with_a_closed_command(tmp_path: Path) -> None
     make_fixture(tmp_path)
     by_name = {exp.name: exp for exp in rv.collect(tmp_path, tmp_path)}
     card_view = by_name[CARD_EXPERIMENT].versions[0]
-    assert (card_view.card_id, card_view.readback_file, card_view.readback_index) == (
-        CARD_ID,
-        None,
-        None,
-    )
+    assert (card_view.card_id, card_view.readback_file) == (CARD_ID, None)
     missing = rv.readback_html(card_view)
     assert "<span class='btn off'>読み戻し（まだ無い）</span>" in missing
     assert "<span class='btn off'>規則の図（まだ無い）</span>" in missing
-    assert "<span class='btn off'>カードの一覧（まだ無い）</span>" in missing
+    assert "カードの一覧" not in missing
     assert "<details class='raw how'><summary>作り方</summary>" in missing
     assert "python -m tools.cards.readback --all" in missing
     assert "<a " not in missing and "<iframe" not in missing
-    # 読み戻しだけがあり一覧が無いときは、ある方をリンクにし、無い方を灰色にする。
+    # 読み戻しがあれば、作り方を出さずにリンクにする（一覧の有無は見ない。D43 §6.2）。
     write_readback(tmp_path)
     view = rv.collect(tmp_path, tmp_path)[0].versions[0]
-    partial = rv.readback_html(view)
-    assert "読み戻し ↗" in partial and "カードの一覧（まだ無い）" in partial
-    assert "規則の図 ↗" in partial and "規則の図（まだ無い）" not in partial
+    present = rv.readback_html(view)
+    assert "読み戻し ↗" in present and "作り方" not in present
+    assert "規則の図 ↗" in present and "規則の図（まだ無い）" not in present
     # カードから作った名前でない実験にはリンク行を出さない。
     other = rv.strategy_html(by_name["synthetic_cross"].versions[0])
     assert rv.readback_html(by_name["synthetic_cross"].versions[0]) == ""
@@ -500,7 +494,7 @@ def test_u1_the_link_paths_follow_the_output_folder(tmp_path: Path) -> None:
     text = out.read_text(encoding="utf-8")
     assert f"href='../runs/viewer/cards/{CARD_ID}.html'" in text
     assert f"href='../runs/viewer/cards/{CARD_ID}.html#figures'" in text
-    assert "href='../runs/viewer/cards/index.html'" in text
+    assert "href='../runs/viewer/cards/index.html'" not in text
     view = rv.collect(tmp_path, tmp_path)[0].versions[0]
     assert f"href='cards/{CARD_ID}.html'" in rv.readback_html(view)  # 既定の置き場から
     assert f"href='cards/{CARD_ID}.html#figures'" in rv.readback_html(view)
@@ -935,18 +929,19 @@ def test_d30_15_odd_shapes_do_not_break_the_page(report: str) -> None:
 
 
 def test_screens_row_links_only_to_pages_that_exist(tmp_path: Path) -> None:
-    """進行状況・研究の画面・カードの一覧の行き来の行（D41 の仮置き 9）。ほかのページは
-    あるかどうかだけを見る。"""
+    """上の帯（D43 §3）。ほかのページはあるかどうかだけを見る。カードの一覧のタブは無い。"""
     page = rv.render_page([], "2026-12-13 10:25", tmp_path)
-    assert "<span class='off'>進行状況（まだ無い）</span>" in page
-    assert "<span aria-current='page'>研究の画面</span>" in page
-    assert "<span class='off'>カードの一覧（まだ無い）</span>" in page
+    assert "<span class='tab off'>進行状況（まだ無い）</span>" in page
+    assert "<span class='tab' aria-current='page'>戦略と結果</span>" in page
+    assert "<span class='right' title='作成 2026-12-13 10:25'>作成 10:25</span>" in page
+    assert "カードの一覧" not in page and "研究の画面" not in page
     (tmp_path / "progress.html").write_text("x", encoding="utf-8")
-    (tmp_path / "cards").mkdir()
-    (tmp_path / "cards" / "index.html").write_text("x", encoding="utf-8")
     page = rv.render_page([], "2026-12-13 10:25", tmp_path)
-    assert "<a href='progress.html'>進行状況</a>" in page
-    assert "<a href='cards/index.html'>カードの一覧</a>" in page
+    assert "<a class='tab' href='progress.html'>進行状況</a>" in page
+    # 上の帯は本体（左の欄と右の欄）の外、`<body>` の直下・最上部（D43 の仮置き 9）。
+    body = page.split("<body>", 1)[1].lstrip()
+    assert body.startswith("<nav class='topbar'")
+    assert body.index("</nav>") < body.index('<div class="layout">')
 
 
 # --- 写しの画面と `--readback-root`（D41 §6、仮置き 16。実装 PR 5） ------------------------------
@@ -956,15 +951,15 @@ def test_screens_row_links_only_to_pages_that_exist(tmp_path: Path) -> None:
 
 
 def _hrefs(html_text: str) -> dict[str, str]:
-    """`<a href='…'>名前</a>` の名前 → 行き先（行き来の行と「戦略」のリンク行）。"""
+    """`<a href='…'>名前</a>` の名前 → 行き先（上の帯と「戦略」のリンク行）。"""
     found: dict[str, str] = {}
     for href, label in re.findall(r"<a [^>]*href='([^']+)'[^>]*>([^<]+)</a>", html_text):
         found.setdefault(label, href)
     return found
 
 
-def _screens(html_text: str, end: str) -> str:
-    return html_text.split("class='screens'", 1)[1].split(end, 1)[0]
+def _bar(html_text: str) -> str:
+    return html_text.split("class='topbar'", 1)[1].split("</nav>", 1)[0]
 
 
 def _store_world(tmp_path: Path) -> tuple[Path, Path, Path]:
@@ -996,9 +991,9 @@ def _build_store_screen(repo: Path, store: Path, out_root: Path) -> Path:
     return out
 
 
-def test_d41_store_screen_links_reach_its_readback_cards_and_versions(tmp_path: Path) -> None:
-    """写しの画面から読み戻し・規則の図・カードの一覧へのリンクが張れ、版は写しから読む。行き来の
-    行は進行状況の画面へ届き、手元の画面を出さない（1 つの研究の画面。D41 §6、実装 PR 6）。"""
+def test_d41_store_screen_links_reach_its_readback_and_versions(tmp_path: Path) -> None:
+    """写しの画面から読み戻し・規則の図へのリンクが張れ、版は写しから読む。上の帯は進行状況の画面へ
+    届き、手元の画面を出さない（1 つの研究の画面。D41 §6、D43 §3.1）。"""
     repo, store, out_root = _store_world(tmp_path)
     out = _build_store_screen(repo, store, out_root)
     cards = out_root / "runs" / "viewer" / "cards"
@@ -1008,108 +1003,81 @@ def test_d41_store_screen_links_reach_its_readback_cards_and_versions(tmp_path: 
     versions = page_versions(out_root)
     assert [v["version"] for v in versions] == [1, 2]
     assert "研究の置き場から取ってきた時刻 2026-12-14 01:02:03Z" in page
-    # 「戦略」のリンク行: 読み戻し・規則の図・カードの一覧は写しの画面の分（runs/viewer_store）。
+    # 「戦略」のリンク行: 読み戻し・規則の図は写しの画面の分（runs/viewer_store）。
     links = _hrefs(str(versions[0]["strategy"]))
     card_page = (cards / f"{CARD_ID}.html").resolve()
     assert (out.parent / links["読み戻し ↗"]).resolve() == card_page
     page_part, anchor = links["規則の図 ↗"].split("#")
     assert anchor == "figures" and (out.parent / page_part).resolve() == card_page
-    assert (out.parent / links["カードの一覧 ↗"]).resolve() == (cards / "index.html").resolve()
-    # 行き来の行: 進行状況の画面は主の作業木の runs/viewer/、研究の画面は今の画面（写しの画面）。
-    row = _screens(page, "</div>")
+    assert "カードの一覧 ↗" not in links
+    # 上の帯: 進行状況の画面は主の作業木の runs/viewer/、戦略と結果は今の画面（写しの画面）。
+    row = _bar(page)
     nav = _hrefs(row)
     viewer = repo / "runs" / "viewer"
     assert (out.parent / nav["進行状況"]).resolve() == (viewer / "progress.html").resolve()
-    assert (out.parent / nav["カードの一覧"]).resolve() == (cards / "index.html").resolve()
-    assert "<span aria-current='page'>研究の画面</span>" in row
-    assert sorted(nav) == ["カードの一覧", "進行状況"]
+    assert "<span class='tab' aria-current='page'>戦略と結果</span>" in row
+    assert sorted(nav) == ["進行状況"]
     assert "手元" not in row and "研究の置き場" not in row
     # 写しの中には何も書かない。
     assert sorted(p.name for p in store.iterdir()) == [".workcopy.json", "runs"]
     assert not (store / "runs" / "viewer").exists()
 
 
-def test_d41_store_readback_links_back_to_the_store_screen(tmp_path: Path) -> None:
-    """写しの画面の分の読み戻しの「研究の画面へ戻る」は写しの画面を指し、一覧の行き来の行は
-    進行状況の画面と写しの画面に届く（手元の画面は出さない。D41 §6、実装 PR 6）。"""
+def test_d41_store_readback_points_its_top_bar_at_the_store_screen(tmp_path: Path) -> None:
+    """写しの画面の分の詳しい説明のページの上の帯は、進行状況の画面と写しの画面に届く（手元の画面は
+    出さない。D41 §6、D43 §3.1・§6.1）。戻る用のリンクとカードの一覧のページは無い。"""
     repo, store, out_root = _store_world(tmp_path)
     out = _build_store_screen(repo, store, out_root)
     cards = out_root / "runs" / "viewer" / "cards"
     card_page = (cards / f"{CARD_ID}.html").read_text(encoding="utf-8")
-    index = (cards / "index.html").read_text(encoding="utf-8")
-    backs = re.findall(r"<a href='([^']+)' target='_top' data-back>", card_page)
-    assert backs and all((cards / href.split("#")[0]).resolve() == out.resolve() for href in backs)
-    assert f"{CARD_EXPERIMENT}/1/strategy" in backs[0]
-    assert (cards / readback.VIEWER_PAGE).resolve() == out.resolve()
-    row = _screens(index, "</nav>")
+    assert "data-back" not in card_page and not (cards / "index.html").exists()
+    row = _bar(card_page)
     nav = _hrefs(row)
     viewer = repo / "runs" / "viewer"
     assert (cards / nav["進行状況"]).resolve() == (viewer / "progress.html").resolve()
-    assert (cards / nav["研究の画面"]).resolve() == out.resolve()
-    assert sorted(nav) == ["研究の画面", "進行状況"]
-    assert "<span aria-current='page'>カードの一覧</span>" in row
+    assert (cards / nav["戦略と結果"]).resolve() == out.resolve()
+    assert sorted(nav) == ["戦略と結果", "進行状況"]
+    assert "aria-current='page'>戦略と結果</a>" in row
 
 
-def test_d41_the_local_screen_points_its_row_at_the_store_screen_once_it_exists(
+def test_d41_the_local_screen_points_its_bar_at_the_store_screen_once_it_exists(
     tmp_path: Path,
 ) -> None:
-    """手元の画面の行き来の行は、写しの画面が無ければ今と同じ（手元の画面が今の画面）。写しの画面が
-    できたら、研究の画面とカードの一覧は写しの画面の分を指し、手元の画面は行き来の行から外れる
-    （今の画面の印も付かない。D41 §6、実装 PR 6）。"""
+    """手元の画面の上の帯は、写しの画面が無ければ今と同じ（手元の画面が今の画面）。写しの画面が
+    できたら、「戦略と結果」は写しの画面を指し、手元の画面は今の画面の印を持たない（D41 §6、
+    D43 §3.1）。"""
     write_card_run(tmp_path, 1)
-    write_card_index(tmp_path)
     run_viewer(tmp_path)
-    before = _screens(page_text(tmp_path), "</div>")
-    assert "<span aria-current='page'>研究の画面</span>" in before
-    assert _hrefs(before)["カードの一覧"] == "cards/index.html"
+    before = _bar(page_text(tmp_path))
+    assert "<span class='tab' aria-current='page'>戦略と結果</span>" in before
     store_dir = tmp_path / "runs" / "viewer_store" / "runs" / "viewer"
     store_page = store_dir / "index.html"
     store_page.parent.mkdir(parents=True)
     store_page.write_text("store screen", encoding="utf-8")
     run_viewer(tmp_path)
-    after = _screens(page_text(tmp_path), "</div>")
+    after = _bar(page_text(tmp_path))
     nav = _hrefs(after)
     out_dir = tmp_path / "runs" / "viewer"
     assert "aria-current" not in after and "手元" not in after
-    assert (out_dir / nav["研究の画面"]).resolve() == store_page.resolve()
-    # 写しの画面のカードの一覧がまだ無ければ灰色（手元の一覧には戻らない）。
-    assert "<span class='off'>カードの一覧（まだ無い）</span>" in after
-    (store_dir / "cards").mkdir()
-    (store_dir / "cards" / "index.html").write_text("store cards", encoding="utf-8")
-    run_viewer(tmp_path)
-    nav = _hrefs(_screens(page_text(tmp_path), "</div>"))
-    assert (out_dir / nav["カードの一覧"]).resolve() == (
-        store_dir / "cards" / "index.html"
-    ).resolve()
+    assert (out_dir / nav["戦略と結果"]).resolve() == store_page.resolve()
 
 
-def test_d41_the_local_card_list_points_its_row_at_the_store_screen(tmp_path: Path) -> None:
-    """手元の分のカードの一覧の行き来の行も、写しの画面があれば写しの画面とその一覧を指す（手元の
-    一覧は今の画面の印を持たない）。上の「← 研究の画面へ戻る」は行き来の行ではないので、手元の
-    画面に戻るまま。写しの画面が無ければ今と同じ。"""
+def test_d41_the_local_card_page_points_its_bar_at_the_store_screen(tmp_path: Path) -> None:
+    """手元の分の詳しい説明のページの上の帯も、写しの画面があれば写しの画面を指す。写しの画面が
+    無ければ手元の画面（まだファイルが無くても張る。研究の画面はこのページの後に作るため）。"""
     repo, store, out_root = _store_world(tmp_path)
     local_cards = repo / "runs" / "viewer" / "cards"
 
-    def local_row() -> str:
+    def local_bar() -> str:
         assert readback.main(["--all", "--runs-root", str(repo), "--repo-root", str(repo)]) == 0
-        return _screens((local_cards / "index.html").read_text(encoding="utf-8"), "</nav>")
+        return _bar((local_cards / f"{CARD_ID}.html").read_text(encoding="utf-8"))
 
-    before = local_row()
-    assert "<span aria-current='page'>カードの一覧</span>" in before
-    assert _hrefs(before)["研究の画面"] == readback.VIEWER_PAGE
+    before = local_bar()
+    assert _hrefs(before)["戦略と結果"] == "../index.html"
     out = _build_store_screen(repo, store, out_root)
-    after = local_row()
+    after = local_bar()
     nav = _hrefs(after)
-    store_cards = out_root / "runs" / "viewer" / "cards"
-    assert "aria-current" not in after
-    assert (local_cards / nav["研究の画面"]).resolve() == out.resolve()
-    assert (local_cards / nav["カードの一覧"]).resolve() == (store_cards / "index.html").resolve()
-    index = (local_cards / "index.html").read_text(encoding="utf-8")
-    backs = re.findall(r"<a href='([^']+)' target='_top' data-back>", index)
-    assert backs and all(
-        (local_cards / href.split("#")[0]).resolve() == (repo / "runs/viewer/index.html").resolve()
-        for href in backs
-    )
+    assert (local_cards / nav["戦略と結果"]).resolve() == out.resolve()
 
 
 def test_d41_without_readback_root_the_screen_is_unchanged(tmp_path: Path) -> None:

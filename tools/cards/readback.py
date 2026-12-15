@@ -36,23 +36,20 @@
 - 台本の置き場: `--figures-dir`（既定は `<repo-root>/runs/runner/figures`。D41 の仮置き 10・24）。
   台本は読むだけで書き換えない。同じカードと同じ台本からは同じバイト列（R1）。
 - 出力: 既定は `<runs-root>/runs/viewer/cards/<カード>.html`（git 管理外。仮置き 10）。
-  `--all` は `<repo-root>/research/hypotheses/` の `queue/`・`taken/`・`done/` の全カードと、
-  一覧のページ `cards/index.html`（仮置き 9）を書く。カードのページの上と下に、一覧へ戻る
-  リンク（同じフォルダの `index.html`）を置く。
-- 研究の画面へ戻るリンク（D30 §13.3、仮置き 37・38。実装 PR 8）: カードのページの上と下に
-  「← 研究の画面へ戻る」（行き先は研究の画面のそのカードの実験の版 1 の「戦略」）、一覧のページの
-  上と下にも「← 研究の画面へ戻る」（研究の画面の先頭）。行き先は研究の画面の既定の置き場
-  （`runs/viewer/index.html`。このページの 1 つ上のフォルダ）を前提にした相対のパスで、研究の画面や
-  このページを `--out` で別の場所に書いたときは届かない。別窓で開いた（タブの履歴が 1 つ）ときは
-  タブを閉じて元の研究の画面に戻し、閉じられないとき・同じタブ・埋め込みの中では研究の画面へ移る
-  （`target="_top"`。小さなスクリプト 1 つで、外部へ通信しない）。同じカードから同じバイト列（R1）は
-  保つ。作業用の写しの画面の分（`--runs-root runs/viewer_store`。D41 の仮置き 16）も同じ相対の
-  パスで、写しの画面（`runs/viewer_store/runs/viewer/index.html`）に戻る。
-- 一覧のページの行き来の行（D41 の仮置き 9・§6、実装 PR 6）: 研究の画面とカードの一覧は 1 つの
-  研究の画面の分を指す。写しの画面があれば、手元の分の一覧からも写しの画面とその一覧を指す（手元の
-  画面は行き来の行に出さない）。進行状況の画面は手元の画面の隣を指す
-  （`tools.viewer.style.screen_links`。ページは**あるかどうかだけ**を見る）。上の「← 研究の画面へ
-  戻る」は行き来の行ではないので変えない（その一覧の置き場の研究の画面に戻る）。
+  `--all` は `<repo-root>/research/hypotheses/` の `queue/`・`taken/`・`done/` の全カードを書く。
+- **画面の呼び名は「詳しい説明」**（D43 §6.1、実装 PR 1）: 見出しは「詳しい説明 — <表示名>」
+  （表示名は `英字の名前（通貨ペア）`。`tools.viewer.names`）で、その下に小さくカードの識別子と
+  実験の名前を出す。口は「立案者: 岩﨑 / AI」と出す（カードの値 `mouth` は変えない）。章の中身は
+  変えない（章 1 の見出し「ひとことで」も残す。D43 の仮置き 32）。
+- **上の帯**（D43 §3・§6.1、実装 PR 1）: ページの最上部に全ページ共通の上の帯
+  （`tools.viewer.style.top_bar`。今いるタブは「戦略と結果」）を置く。「戦略と結果」は 1 つの研究の
+  画面（写しの画面があれば写しの画面。D41 §6）を、「進行状況」は手元の画面の隣を指し、ページは
+  **あるかどうかだけ**を見る。右端は空（同じカードから同じバイト列を作る決まり R1 を保つため。
+  D43 の仮置き 10）。戻る用のリンク（「← カードの一覧へ戻る」「← 研究の画面へ戻る」とタブを閉じる
+  スクリプト）は置かない（D43 の決定 10）。
+- **カードの一覧のページはやめた**（D43 §6.2、仮置き 31）: `--all` は一覧のページ
+  （`cards/index.html`）を書かず、前に書いたそのファイルがあれば消す（道具が自分で書いた出力だけを
+  消す）。標準出力（置き場と件数）は今のまま。
 - 終了コード: 0 = 作れた、1 = 説明が無い部品（カタログに無い部品を含む）がある（推測の文は
   書かない。仮置き 11）、2 = 入力の誤り（カードが無い・書式に合わない）。
 - 標準出力は置き場と件数だけ。カードと部品の説明だけを読み、成績を読まない（ADR-0041 第2項。
@@ -72,7 +69,6 @@ from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Final
-from urllib.parse import quote
 
 from odyssey_fx.strategy.catalog.initial import INITIAL_CATALOG
 from odyssey_fx.strategy.catalog.registry import ComponentRegistry
@@ -97,7 +93,7 @@ from tools.ops.hypothesis_cards.card import (
 from tools.ops.hypothesis_cards.repo import CARD_PLACES, HYPOTHESES_DIR, ToolFailure
 from tools.ops.research_runner.figure_store import GAVE_UP, RESULTS, RUNNING, FigureStore
 from tools.viewer import style
-from tools.viewer.style import NavLink, nav_row
+from tools.viewer.names import card_strategy_name
 
 __all__ = [
     "CARDS_DIR",
@@ -108,8 +104,7 @@ __all__ = [
     "FIGURE_RUNNING",
     "FIGURE_SUFFIX",
     "FIGURE_WAITING",
-    "INDEX_FILE",
-    "VIEWER_PAGE",
+    "OLD_INDEX_FILE",
     "FigureInput",
     "Readback",
     "build",
@@ -117,23 +112,17 @@ __all__ = [
     "card_page",
     "figure_status_reason",
     "figures_section",
-    "index_page",
     "load_figure",
     "main",
+    "page_bar",
     "rule_numbers",
-    "viewer_href",
 ]
 
 #: 読み戻しの置き場（`<runs-root>` からの相対。研究の画面 `runs/viewer/index.html` の隣）。
 CARDS_DIR: Final = "runs/viewer/cards"
 _NUMBER: Final = re.compile(r"[0-9]+(?:\.[0-9]+)?")
-#: 口の表示（人間の画面の感想 2026-12-01 で「AI の口」→「AI」。カードの値 `mouth` は変えない）。
-_MOUTH_NAMES: Final[Mapping[str, str]] = {"human": "人間", "ai": "AI"}
-#: カードのページから一覧へ戻るリンク（一覧 `index.html` は同じフォルダ。`--all` が書く）。
-INDEX_FILE: Final = "index.html"
-#: 研究の画面（既定の置き場 `runs/viewer/index.html`。このページの 1 つ上のフォルダ）。仮置き 38。
-VIEWER_PAGE: Final = "../index.html"
-_TO_INDEX: Final = f"<a href='{INDEX_FILE}'>← カードの一覧へ戻る</a>"
+#: やめたカードの一覧のページ（`--all` が前に書いたもの。今は書かず、あれば消す。D43 §6.2）。
+OLD_INDEX_FILE: Final = "index.html"
 #: 規則の模式図の台本の置き場（`<repo-root>` からの相対。実行器が置く。D41 の仮置き 10）と、
 #: 台本のファイル名の末尾（`<カード>.figure.yaml`）。
 FIGURES_DIR: Final = "runs/runner/figures"
@@ -148,16 +137,6 @@ FIGURE_GAVE_UP: Final = "作るのを諦めた: {result}。作り直しは figur
 #: 諦めた記録の結果の識別子が `figure_store.RESULTS` に無いときに出す語。
 _UNKNOWN_RESULT: Final = "不明"
 _SHA256_FORM: Final = re.compile(r"[0-9a-f]{64}")
-
-
-def _to_viewer(href: str) -> str:
-    """研究の画面へ戻るリンク。`data-back` は別窓のときにタブを閉じる印（仮置き 37）。"""
-    return f"<a href='{_esc(href)}' target='_top' data-back>← 研究の画面へ戻る</a>"
-
-
-def viewer_href(experiment_id: str) -> str:
-    """カードのページから、研究の画面のそのカードの実験の版 1 の「戦略」への相対のリンク。"""
-    return f"{VIEWER_PAGE}#{quote(experiment_id, safe='')}/1/strategy"
 
 
 _CHECK_NOT_RUN: Final = (
@@ -469,6 +448,22 @@ def figures_section(
     return f"<section id='figures'><h2>規則の図</h2>{body}</section>"
 
 
+def page_bar(progress: str | None = None, results: str | None = None) -> str:
+    """詳しい説明のページの上の帯（今いるタブは「戦略と結果」、右端は空。D43 §6.1）。"""
+    return style.top_bar(current="results", progress=progress, results=results)
+
+
+def _bar_for(out_dir: Path) -> str:
+    """`out_dir`（`<研究の画面のフォルダ>/cards`）に書くページの上の帯。行き先はあるかどうか
+    だけを見る（D43 §3.1）。「戦略と結果」は、その画面が 1 つの研究の画面なら、まだファイルが
+    無くても張る（研究の画面はこのページの後に作るため。D41 §6 の今の動きと同じ）。"""
+    viewer_dir = out_dir.parent
+    return page_bar(
+        style.progress_href(viewer_dir, out_dir),
+        style.results_href(viewer_dir, out_dir, own_always=True),
+    )
+
+
 def card_page(
     card: Card,
     text: StrategyText,
@@ -476,10 +471,12 @@ def card_page(
     catalog: ComponentRegistry = INITIAL_CATALOG,
     check: tuple[str, ...] | None = None,
     figures: str = "",
+    bar: str | None = None,
 ) -> str:
-    """カード 1 枚の読み戻しの HTML（同じ入力から同じバイト列）。
+    """カード 1 枚の詳しい説明の HTML（同じ入力から同じバイト列）。
 
-    `figures` は最初の章の前に置く規則の図の章（`figures_section` の出力）。
+    `figures` は最初の章の前に置く規則の図の章（`figures_section` の出力）。`bar` は上の帯
+    （`page_bar`。既定は行き先の無い帯）。
     """
     problems = (
         "<div class='problems'><strong>説明を出せない部品がある（推測の文は書かない）</strong><ul>"
@@ -488,14 +485,14 @@ def card_page(
         if text.problems
         else ""
     )
-    back = f"<nav class='back'>{_TO_INDEX}{_to_viewer(viewer_href(card.experiment_id))}</nav>"
+    name = card_strategy_name(card.card_id, card.symbol)
     body = "".join(
         [
-            back,
-            f"<header><h1>読み戻し <code>{_esc(card.card_id)}</code></h1>"
-            f"<p class='muted'>口: {_esc(_MOUTH_NAMES.get(card.mouth, card.mouth))}・"
-            f"書式の版 {card.schema_version}・実験の名前 "
+            f"<header><h1>詳しい説明 — {_esc(name.label)}</h1>"
+            f"<p class='muted ids'>カードの識別子 <code>{_esc(card.card_id)}</code>・実験の名前 "
             f"<code>{_esc(card.experiment_id)}</code></p>"
+            f"<p class='muted'>立案者: {_esc(name.planner)}・"
+            f"書式の版 {card.schema_version}</p>"
             "<p class='note'>この画面の 1〜5 の文と図は、カードと部品の説明から機械が作った"
             "（AI は書いていない）。同じカードからは同じ文が出る。章の前の「規則の図」だけは、"
             "AI の作業役が書いた台本を機械の検査に通してから描いた。</p>"
@@ -510,10 +507,13 @@ def card_page(
             f"{wiring_svg(card.strategy, catalog=catalog)}</div></section>",
             _texts_html(card),
             _numbers_html(card, check),
-            back,
         ]
     )
-    return _PAGE.replace("__TITLE__", _esc(f"読み戻し {card.card_id}")).replace("__BODY__", body)
+    return (
+        _PAGE.replace("__TITLE__", _esc(f"詳しい説明 {name.label}"))
+        .replace("__BAR__", page_bar() if bar is None else bar)
+        .replace("__BODY__", body)
+    )
 
 
 def build(
@@ -523,88 +523,18 @@ def build(
     catalog: ComponentRegistry = INITIAL_CATALOG,
     check: tuple[str, ...] | None = None,
     figure: FigureInput | None = None,
+    bar: str | None = None,
 ) -> Readback:
-    """カードのバイト列から読み戻しを作る（書式に合わなければ `CardFormatError`）。
+    """カードのバイト列から詳しい説明を作る（書式に合わなければ `CardFormatError`）。
 
-    `figure` は規則の模式図の材料（`load_figure`）。`None` は台本が無いのと同じ。
+    `figure` は規則の模式図の材料（`load_figure`）。`None` は台本が無いのと同じ。`bar` は上の帯
+    （`page_bar`。`None` は行き先の無い帯）。
     """
     card = parse_card(raw, path=path)
     text = describe_strategy(card.strategy, axes=_axes(card), catalog=catalog)
     figures = figures_section(raw, figure or FigureInput(), card_id=card.card_id, catalog=catalog)
-    return Readback(
-        card, text, card_page(card, text, catalog=catalog, check=check, figures=figures)
-    )
-
-
-@dataclass(frozen=True, slots=True)
-class IndexRow:
-    """一覧のページの 1 行。読めなかったカードは `readback` が `None` で `reason` を持つ。"""
-
-    place: str
-    name: str
-    readback: Readback | None
-    reason: str | None = None
-
-
-def index_page(
-    rows: Sequence[IndexRow],
-    *,
-    progress_href: str | None = None,
-    screens: Sequence[NavLink] | None = None,
-) -> str:
-    """一覧のページ（置き場ごと。D30 §4.5、仮置き 9）。
-
-    上に進行状況・研究の画面・カードの一覧の行き来の行を置く（D41 の仮置き 9）。`progress_href`
-    は進行状況の画面へのリンク（まだ無ければ `None`）。`screens` は研究の画面とカードの一覧の
-    項目（既定は同じ置き場の研究の画面と、今の画面の印の付いたこの一覧。1 つの研究の画面は
-    D41 §6、`tools.viewer.style.screen_links`）。
-    """
-    back = f"<nav class='back'>{_to_viewer(VIEWER_PAGE)}</nav>"
-    default = [
-        NavLink(style.SCREEN_LABEL, VIEWER_PAGE),
-        NavLink(style.CARDS_LABEL, None, current=True),
-    ]
-    nav = nav_row(
-        [NavLink("進行状況", progress_href), *(screens if screens is not None else default)]
-    )
-    out = [
-        nav,
-        back,
-        "<header><h1>カードの読み戻しの一覧</h1><p class='note'>カードと部品の説明から機械が"
-        "作った。成績は含まない。</p></header>",
-    ]
-    for place in CARD_PLACES:
-        items = [row for row in rows if row.place == place]
-        out.append(f"<section><h2>{_esc(place)}/</h2>")
-        if not items:
-            out.append("<p class='muted'>カードが無い。</p></section>")
-            continue
-        body = []
-        for row in items:
-            if row.readback is None:
-                body.append(
-                    f"<tr><td><code>{_esc(row.name)}</code></td><td colspan='3'>"
-                    f"<span class='missing'>読めない: {_esc(row.reason)}</span></td></tr>"
-                )
-                continue
-            card = row.readback.card
-            warn = (
-                " <span class='badge warn'>説明が無い部品がある</span>"
-                if row.readback.problems
-                else ""
-            )
-            body.append(
-                f"<tr><td><a href='{_esc(card.card_id)}.html'><code>{_esc(card.card_id)}</code>"
-                f"</a></td><td>{_esc(_MOUTH_NAMES.get(card.mouth, card.mouth))}</td>"
-                f"<td>{_esc(card.symbol)}</td>"
-                f"<td>{_esc(row.readback.text.headline)}{warn}</td></tr>"
-            )
-        out.append(
-            "<table><thead><tr><th>カード</th><th>口</th><th>通貨</th><th>ひとことで</th></tr>"
-            f"</thead><tbody>{''.join(body)}</tbody></table></section>"
-        )
-    out.append(back)
-    return _PAGE.replace("__TITLE__", "カードの読み戻しの一覧").replace("__BODY__", "".join(out))
+    page = card_page(card, text, catalog=catalog, check=check, figures=figures, bar=bar)
+    return Readback(card, text, page)
 
 
 # --- コマンド ----------------------------------------------------------------------------------
@@ -699,8 +629,11 @@ def _one(card_path: Path, out: Path | None, args: argparse.Namespace) -> int:
     relative = _relative(card_path, args.repo_root)
     check = _screen_checker(args.repo_root)(raw, relative) if args.check else None
     figure = load_figure(_figures_dir(args), _card_id_of_file(card_path))
+    out_dir = (out.parent if out is not None else args.runs_root / CARDS_DIR).resolve()
     try:
-        readback = build(raw, path=card_path.name, check=check, figure=figure)
+        readback = build(
+            raw, path=card_path.name, check=check, figure=figure, bar=_bar_for(out_dir)
+        )
     except CardFormatError as exc:
         print(f"カードが書式に合わない（CARD_FORMAT）: {card_path}", file=sys.stderr)
         for problem in exc.problems:
@@ -718,9 +651,10 @@ def is_card_file_name(name: str) -> bool:
 
 
 def _all(args: argparse.Namespace) -> int:
-    rows: list[IndexRow] = []
+    written = unreadable = missing = 0
     checker = _screen_checker(args.repo_root) if args.check else None
     out_dir = args.runs_root / CARDS_DIR
+    bar = _bar_for(out_dir.resolve())
     figures_dir = _figures_dir(args)
     for place in CARD_PLACES:
         directory = args.repo_root / HYPOTHESES_DIR / place
@@ -736,24 +670,23 @@ def _all(args: argparse.Namespace) -> int:
             check = checker(raw, relative) if checker is not None else None
             figure = load_figure(figures_dir, _card_id_of_file(path))
             try:
-                readback = build(raw, path=path.name, check=check, figure=figure)
+                readback = build(raw, path=path.name, check=check, figure=figure, bar=bar)
             except CardFormatError as exc:
-                rows.append(IndexRow(place, path.name, None, "; ".join(exc.problems)))
+                unreadable += 1
+                print(
+                    f"カードが書式に合わない（CARD_FORMAT）: {relative}: "
+                    + "; ".join(exc.problems),
+                    file=sys.stderr,
+                )
                 continue
             _write(out_dir / f"{readback.card.card_id}.html", readback.html)
-            rows.append(IndexRow(place, path.name, readback))
-    viewer_dir = out_dir.parent
-    _write(
-        out_dir / INDEX_FILE,
-        index_page(
-            rows,
-            progress_href=style.progress_href(viewer_dir, out_dir),
-            screens=style.screen_links(viewer_dir, out_dir, page="cards"),
-        ),
-    )
-    written = sum(1 for row in rows if row.readback is not None)
-    unreadable = sum(1 for row in rows if row.readback is None)
-    missing = sum(1 for row in rows if row.readback is not None and row.readback.problems)
+            written += 1
+            missing += int(bool(readback.problems))
+    # やめたカードの一覧のページ（D43 §6.2、仮置き 31）: 前に書いたものがあれば消す（ふつうの
+    # ファイルだけ。古いページからの行き来を残さない）。
+    old_index = out_dir / OLD_INDEX_FILE
+    if old_index.is_file() and not old_index.is_symlink():
+        old_index.unlink()
     print(
         f"読み戻しを書き出した: {out_dir.resolve()}（カード {written} 枚・"
         f"読めない {unreadable} 枚・"
@@ -770,7 +703,7 @@ def main(argv: list[str] | None = None) -> int:
         description="仮説カードの読み戻し（機械の文と配線の図。D30 §4）",
     )
     parser.add_argument("card", type=Path, nargs="?", help="カードの YAML")
-    parser.add_argument("--all", action="store_true", help="置き場の全カードと一覧を作る")
+    parser.add_argument("--all", action="store_true", help="置き場の全カードの詳しい説明を作る")
     parser.add_argument("--out", type=Path, help="出力の HTML（カード 1 枚のときだけ）")
     parser.add_argument(
         "--runs-root",
@@ -824,8 +757,8 @@ _PAGE: Final = """<!doctype html>
 * { box-sizing: border-box; }
 html, body { margin: 0; background: var(--bg); color: var(--text); }
 body { font: 14px/1.7 -apple-system, BlinkMacSystemFont, "Hiragino Sans",
-  "Hiragino Kaku Gothic ProN", "Noto Sans JP", sans-serif; padding: 16px; max-width: 1100px;
-  margin: 0 auto; }
+  "Hiragino Kaku Gothic ProN", "Noto Sans JP", sans-serif; }
+.page { padding: 16px; max-width: 1100px; margin: 0 auto; }
 code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; }
 code { background: var(--code); padding: 1px 4px; border-radius: 4px; }
 h1 { font-size: 19px; margin: 4px 0; } h2 { font-size: 16px; margin: 0 0 10px; }
@@ -841,13 +774,6 @@ header, section { background: var(--panel); border: 1px solid var(--line); borde
 .problems { background: var(--bad-soft); color: var(--bad); border-radius: 8px;
   padding: 8px 12px; margin-top: 10px; }
 .missing { color: var(--bad); }
-nav.screens { display: flex; flex-wrap: wrap; gap: 4px 18px; margin: 0 0 6px; }
-nav.screens a, nav.screens span { color: var(--muted); text-decoration: none; padding-block: 6px; }
-nav.screens [aria-current] { color: var(--text); font-weight: 700;
-  box-shadow: inset 0 -2px var(--text); }
-nav.screens span.off { opacity: .6; }
-nav.back { margin: 0 0 12px; display: flex; gap: 16px; flex-wrap: wrap; }
-nav.back:last-child { margin: 12px 0 0; }
 .badge { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 12px;
   font-weight: 600; }
 .badge.warn { background: var(--warn-soft); color: var(--warn); }
@@ -875,24 +801,18 @@ svg.wiring .edge-label { fill: var(--muted); font-size: 10.5px; }
 #figures .figure-reason { margin: 0; color: var(--warn); background: var(--warn-soft);
   border-radius: 8px; padding: 8px 12px; }
 #figures .note { margin: 0 0 12px; color: var(--muted); }
-__FIGURES_CSS__</style>
-<script>
-// 研究の画面へ戻る（D30 の仮置き 37）: 別窓で開いた（タブの履歴が 1 つ）ときはタブを閉じて元の
-// 研究の画面に戻す。閉じられないとき・同じタブで開いたとき・埋め込みの中では研究の画面へ移る。
-document.addEventListener("click", (event) => {
-  const link = event.target instanceof Element ? event.target.closest("a[data-back]") : null;
-  if (!link || window.top !== window.self || window.history.length > 1) return;
-  event.preventDefault();
-  window.close();
-  setTimeout(() => { window.location.href = link.href; }, 200);
-});
-</script>
+__FIGURES_CSS____TOP_BAR_CSS__</style>
 </head>
 <body>
+__BAR__
+<div class="page">
 __BODY__
+</div>
 </body>
 </html>
-""".replace("__FIGURES_CSS__", FIGURES_CSS.lstrip("\n"))
+""".replace("__FIGURES_CSS__", FIGURES_CSS.lstrip("\n")).replace(
+    "__TOP_BAR_CSS__", style.TOP_BAR_CSS.lstrip("\n")
+)
 
 
 if __name__ == "__main__":

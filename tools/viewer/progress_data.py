@@ -1,7 +1,8 @@
 """進行状況の画面の材料（D41 §3.3・§3.5・§3.6）。
 
 - **読むもの**: 実行器の状態（`runs/runner/state/`。全体・カード・場所の記録）・出来事の記録の
-  `card_finished` の時刻とカード・待ち行列のカードの名前と通貨・枠と上限の設定。状態の読み口
+  `card_finished` の時刻とカード・待ち行列のカードの名前と通貨・最近終わったカードの通貨（状態に
+  無いときだけ `done/` のカードの `symbol`。D43 §11.2 の P6）・枠と上限の設定。状態の読み口
   （`StateStore`・`PlaceStore`）を import して使い、状態のファイルには書かない（読むだけ）。
 - **読まないもの**: 版のディレクトリ・run の詳細・台帳・作業用の写しの中身（D41 §8）。出来事の
   記録の `outcome`（終わり方）も画面に出さない。
@@ -44,7 +45,8 @@ from tools.ops.research_runner.state import (
     write_json,
 )
 from tools.ops.research_runner.workcopy import fetched_at
-from tools.viewer.style import CARDS_PAGE, PROGRESS_PAGE, SCREEN_PAGE, STORE_ROOT, VIEWER_DIR
+from tools.viewer.names import planner_label
+from tools.viewer.style import PROGRESS_PAGE, SCREEN_PAGE, STORE_ROOT, VIEWER_DIR
 
 __all__ = [
     "BANDS",
@@ -89,7 +91,6 @@ _BAND_OF: Final[Mapping[CardPhase, int]] = {
 STALE_AFTER: Final = timedelta(minutes=15)
 #: 最近終わったカードの件数（D41 §3.2 の 6）。
 RECENT_FINISHED: Final = 5
-_MOUTH_LABELS: Final = {"human": "人間の口", "ai": "AI の口"}
 
 
 def band_of(phase: CardPhase) -> int | None:
@@ -148,6 +149,10 @@ class Paths:
     @property
     def queue(self) -> Path:
         return self.repo / "research" / "hypotheses" / "queue"
+
+    @property
+    def done(self) -> Path:
+        return self.repo / "research" / "hypotheses" / "done"
 
 
 # --- 段の記録（表 2-1） --------------------------------------------------------
@@ -264,17 +269,26 @@ class Queued:
 
 @dataclass(frozen=True, slots=True)
 class Finished:
+    """最近終わったカード（D43 §11.2 の P6）。`symbol` は実行器の状態か `done/` のカードから
+    （読めなければ空）、`place` は場所の記録から（読めなければ `None`）。"""
+
     card_id: str
     at: datetime
+    symbol: str = ""
+    place: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
 class Intake:
-    """取り出しの上限の 1 つの口（`cap` が `None` なら上限なし）。"""
+    """始めたカードの枚数の上限の 1 つの口（`cap` が `None` なら上限なし）。
+
+    `label` は立案者の画面の言葉（「岩﨑」「AI」。D43 の決定 9）、`mouth` はカードの口の値。
+    """
 
     label: str
     used: int
     cap: int | None
+    mouth: str = ""
 
     @property
     def full(self) -> bool:
@@ -352,6 +366,27 @@ def _finished(paths: Paths) -> list[Finished]:
     return found[:RECENT_FINISHED]
 
 
+def _finished_detail(
+    paths: Paths,
+    item: Finished,
+    known: Mapping[str, tuple[str, str | None]],
+    places: PlaceStore,
+) -> Finished:
+    """最近終わったカードに通貨と計算の場所を添える（表示名と「計算の場所」の列。D43 §11.2 の P6）。
+
+    通貨は実行器の状態のカード、無ければ `done/` のカードのファイルの `symbol` だけを読む（終わり
+    方の記録 `*.outcome.yaml` は読まない）。場所は場所の記録（読めなければ `None`）。
+    """
+    symbol, place = known.get(item.card_id, ("", None))
+    if not symbol:
+        path = paths.done / f"{item.card_id}.yaml"
+        if is_card_file_name(path.name) and path.is_file() and not path.is_symlink():
+            symbol = _symbol_of(path)
+    if place is None:
+        place = _place(places, item.card_id)
+    return Finished(item.card_id, item.at, symbol, place)
+
+
 def _aws_running(card: CardState, place: str | None) -> bool:
     return place == PLACE_AWS and card.phase_enum in {CardPhase.C4, CardPhase.C5}
 
@@ -422,10 +457,10 @@ def _settings(paths: Paths, mouths: list[str]) -> tuple[tuple[Intake, ...], int 
     try:
         limits = mouth_limits(DirView(paths.repo))
     except ToolFailure as exc:
-        problems.append(f"取り出しの上限の設定を読めない: {exc}")
+        problems.append(f"始めるカードの枚数の上限の設定を読めない: {exc}")
     else:
         intake = tuple(
-            Intake(_MOUTH_LABELS[mouth], mouths.count(mouth), limits.cap(mouth))
+            Intake(planner_label(mouth), mouths.count(mouth), limits.cap(mouth), mouth)
             for mouth in MOUTHS
             if limits.cap(mouth) is not None
         )
@@ -443,16 +478,18 @@ def collect(paths: Paths, now: datetime, book: SeenBook | None) -> tuple[Snapsho
     store = StateStore(paths.state)
     queue = _queue(paths)
     finished = _finished(paths)
+    places = PlaceStore(paths.state / "cloud")
     try:
         state = store.load_global()
     except (OSError, ValueError, KeyError, TypeError):
-        empty = Snapshot(now, None, True, (), (), tuple(queue), tuple(finished))
+        alone = tuple(_finished_detail(paths, item, {}, places) for item in finished)
+        empty = Snapshot(now, None, True, (), (), tuple(queue), alone)
         return empty, None
     if state is None:
         # 実行器の状態がまだ無い（作り直された）: 全カードの記録を消す（表 2-1）。
-        empty = Snapshot(now, None, False, (), (), tuple(queue), tuple(finished))
+        alone = tuple(_finished_detail(paths, item, {}, places) for item in finished)
+        empty = Snapshot(now, None, False, (), (), tuple(queue), alone)
         return empty, SeenBook(updated_at=format_time(now), cards={})
-    places = PlaceStore(paths.state / "cloud")
     loaded: list[tuple[str, CardState | None, str | None]] = []
     for card_id in state.cards:
         place = _place(places, card_id)
@@ -471,7 +508,9 @@ def collect(paths: Paths, now: datetime, book: SeenBook | None) -> tuple[Snapsho
     waiting: list[Queued] = []
     slots = machines = 0
     mouths: list[str] = []
+    known_cards: dict[str, tuple[str, str | None]] = {}
     for card_id, card, place in loaded:
+        known_cards[card_id] = ("" if card is None else card.symbol, place)
         mouth = mouth_of_card(card_id)
         if mouth is not None:
             mouths.append(mouth)
@@ -502,8 +541,9 @@ def collect(paths: Paths, now: datetime, book: SeenBook | None) -> tuple[Snapsho
     )
     known = {item.card_id for item in waiting}
     queue_rows = tuple(waiting + [item for item in queue if item.card_id not in known])
+    finished_rows = tuple(_finished_detail(paths, item, known_cards, places) for item in finished)
     snapshot = Snapshot(
-        now, summary, False, tuple(running), tuple(stopped), queue_rows, tuple(finished)
+        now, summary, False, tuple(running), tuple(stopped), queue_rows, finished_rows
     )
     return snapshot, new_book
 
@@ -553,11 +593,11 @@ def fingerprint_local(repo: Path, head: Callable[[Path], str]) -> str:
 
     (1) `runs/experiments/` の下のファイルの名前と更新時刻、(3) `research/hypotheses/` と
     `runs/runner/figures/` の下のファイルの名前と SHA-256、(4) 主の作業木の HEAD のコミット。
-    加えて、行き来の行のリンクの行き先のページがあるかどうか: 進行状況の画面
+    加えて、上の帯のリンクの行き先のページがあるかどうか: 進行状況の画面
     （`runs/viewer/progress.html`。最初の 1 回は進行状況の画面より先に作り直すので、次の回で
-    作り直してリンクを入れる）と、写しの画面とそのカードの一覧（`runs/viewer_store/runs/viewer/`
-    の `index.html` と `cards/index.html`。写しの画面ができたら、手元の画面と一覧の行き来の行は
-    写しの画面とその一覧を指す。D41 §6、実装 PR 6）。読めない入力があれば `FingerprintError`。
+    作り直してリンクを入れる）と、写しの画面（`runs/viewer_store/runs/viewer/index.html`。写しの
+    画面ができたら、手元の画面と詳しい説明のページの上の帯の「戦略と結果」は写しの画面を指す。
+    D41 §6、D43 §3.1）。読めない入力があれば `FingerprintError`。
     """
     paths = Paths(repo)
     parts: list[Any] = []
@@ -572,7 +612,6 @@ def fingerprint_local(repo: Path, head: Callable[[Path], str]) -> str:
         parts.extend(_shared_parts(repo, head))
         parts.append(paths.page.is_file())
         parts.append((paths.store_viewer / SCREEN_PAGE).is_file())
-        parts.append((paths.store_viewer / CARDS_PAGE).is_file())
     except (OSError, ToolFailure) as exc:
         raise FingerprintError(str(exc)) from exc
     return _digest(parts)
@@ -595,8 +634,8 @@ def fingerprint_store(repo: Path, root: Path, head: Callable[[Path], str]) -> st
     """写しの画面の入力の指紋（仮置き 14 の (2)・(3)・(4)、仮置き 23）。
 
     (2) 作業用の写しを取ってきた時刻（写しの根の控え。写しの中身は開かない）、(3)・(4) は手元の
-    画面と同じ。加えて、写しの根の場所と、行き来の行のリンクの行き先のページ（進行状況の画面）が
-    あるかどうか。写しの画面の行き来の行は手元の画面を指さない（D41 §6、実装 PR 6）ので、手元の
+    画面と同じ。加えて、写しの根の場所と、上の帯のリンクの行き先のページ（進行状況の画面）が
+    あるかどうか。写しの画面の上の帯は手元の画面を指さない（D41 §6、実装 PR 6）ので、手元の
     研究の画面があるかどうかは入れない。取ってきた時刻が無い（まだ取ってきていない・控えが読めない）
     ときや、読めない入力があれば `FingerprintError`。
     """

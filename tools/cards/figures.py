@@ -49,7 +49,7 @@ from tools.cards.figure_script import (
     Script,
     check,
 )
-from tools.viewer.research_viewer import timeframe_name
+from tools.viewer.names import timeframe_name
 from tools.viewer.style import BASE_CSS, TOKENS_CSS
 
 __all__ = [
