@@ -1,0 +1,13 @@
+schema_version: 1
+card: "a-20261215-vol-expand-channel"
+from_version: 1
+decision: "CHANGE"
+change_kind: "PARAMETERS"
+operations:
+  - op: "set_axis_values"
+    instance: "slow_band"
+    parameter: "multiplier"
+    values: [0.9, 1.0]
+reason: "両組とも収益性の軸で落ち、証拠は足りていた。長い側の倍率の大きい側が選ばれた二つの fold では値動きの広がりの条件が厳しすぎて検証区間にほとんど取引が出ず、二年の空白で建玉のない日が増えて割り引いた確率が下がった。倍率の大きい側は選定区間でも取引が出ず値なしになる fold があり、格子の端の値として偏っているので、倍率の範囲を下に動かす。"
+prediction: "値動きの広がりを許す時間が長くなり、どの fold でも取引が出て無取引の年が無くなるか減る。取引は全体で増え、建玉のない日が減る。増える取引は広がりの初期の上抜けで、値動きの小さい局面の小さな負けも増えるので、勝率と利益と損失の比は同程度か少し下がる。"
+memo_sha256: "c56e5c3f267271fe35b428050a7cb3c48a3d526d3244c677855ac5e5c549a8c4"
