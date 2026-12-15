@@ -1,0 +1,20 @@
+schema_version: 1
+card: "a-20261213-channel-atr-trail"
+version: 1
+experiment_id: "c_a20261213_channel_atr_trail_usdjpy"
+card_sha256: "6db768e2303a24e85be1971c1a6efa07f383884a0a1aaabd9cc9d5af04ec4748"
+change_sha256: null
+generator_digest: "31a2566f0c84d76e42aff603e476b219864e32aad6edb6059ffcdff13db0fb66"
+generated:
+  - path: "configs/experiments/c_a20261213_channel_atr_trail_usdjpy.yaml"
+    sha256: "d42d2a5ed66ba859c421da04ebbbf8a8083f192b6844f56f455f70d3e4531798"
+  - path: "configs/strategies/c_a20261213_channel_atr_trail_usdjpy_v1.yaml"
+    sha256: "3fbb910d8de68abda73f96a1c7df6695aed3ee5e1bd435b4045c2c102c8ab438"
+checks:
+  load: "PASS"
+  compile: "PASS"
+  prepare: "PASS"
+  trial_count: 4
+  rejected_count: 0
+  seconds: 152
+  max_rss_bytes: 5278957568
