@@ -352,6 +352,14 @@ def test_explorer_does_not_create_the_client_until_asked() -> None:
     assert real._client is None
 
 
+def test_client_does_not_retry_and_has_short_timeouts() -> None:
+    """やり直しは初回を含めて 1 回だけ（`total_max_attempts`）。2 つの問い合わせで 30 秒以内。"""
+    config = aws_bill.client_config()
+    assert config.retries == {"mode": "standard", "total_max_attempts": 1}
+    assert (config.connect_timeout, config.read_timeout) == (5, 10)
+    assert 2 * (config.connect_timeout + config.read_timeout) <= 30
+
+
 @pytest.mark.parametrize(
     ("error", "reason"),
     [

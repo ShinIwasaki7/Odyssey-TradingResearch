@@ -50,6 +50,7 @@ __all__ = [
     "CostExplorer",
     "CostSource",
     "bill_view",
+    "client_config",
     "due",
     "fetch",
     "load_record",
@@ -67,7 +68,8 @@ CE_REGION: Final = "us-east-1"
 RETRY_AFTER: Final = timedelta(hours=1)
 #: 最後の成功がこれより前なら「取得が止まっている」（仮置き 34）。
 STOPPED_AFTER: Final = timedelta(days=2)
-#: 1 回の呼び出しの時間の上限（つなぐ 5 秒・読む 10 秒・やり直しなし。2 つで 30 秒。仮置き 33）。
+#: 1 回の呼び出しの時間の上限（つなぐ 5 秒・読む 10 秒・やり直しなし。2 つで 30 秒。仮置き 33。
+#: `client_config`）。
 CONNECT_TIMEOUT: Final = 5
 READ_TIMEOUT: Final = 10
 #: 取得の失敗の理由の識別子（D43 §7.3.1）。
@@ -326,6 +328,22 @@ def _error_code(error: BaseException) -> str:
     return str(response.get("Error", {}).get("Code", ""))
 
 
+def client_config() -> Any:
+    """Cost Explorer の client の設定（仮置き 33 の 30 秒）。
+
+    やり直しをしない: botocore の `retries` の `max_attempts` は初回を除くやり直しの回数なので、
+    初回を含む回数 `total_max_attempts` を 1 にする。つなぐ 5 秒・読む 10 秒で、2 つの問い合わせ
+    でも 30 秒に収まる（失敗は 1 時間後にやり直す）。
+    """
+    from botocore.config import Config
+
+    return Config(
+        retries={"mode": "standard", "total_max_attempts": 1},
+        connect_timeout=CONNECT_TIMEOUT,
+        read_timeout=READ_TIMEOUT,
+    )
+
+
 @dataclass
 class CostExplorer:
     """Cost Explorer の実物（boto3。名乗りは研究の実行基盤の利用者のプロファイル。D43-1 (a)）。
@@ -341,18 +359,9 @@ class CostExplorer:
     def for_profile(cls, profile: str | None) -> CostExplorer:
         def factory() -> Any:
             import boto3
-            from botocore.config import Config
 
             session = boto3.session.Session(profile_name=profile, region_name=CE_REGION)
-            return session.client(
-                "ce",
-                region_name=CE_REGION,
-                config=Config(
-                    retries={"mode": "standard", "max_attempts": 1},
-                    connect_timeout=CONNECT_TIMEOUT,
-                    read_timeout=READ_TIMEOUT,
-                ),
-            )
+            return session.client("ce", region_name=CE_REGION, config=client_config())
 
         return cls(client_factory=factory)
 
