@@ -10,7 +10,6 @@
 
 from __future__ import annotations
 
-import fcntl
 import json
 import re
 import shutil
@@ -774,37 +773,39 @@ def test_the_main_worktree_gives_cards_state_and_figures(tmp_path: Path) -> None
     assert "<svg viewBox='0 0 820 300'" in page.replace("\\u003c", "<")  # 主の作業木の台本の図
 
 
-def test_replace_dir_waits_for_a_concurrent_replacement(tmp_path: Path) -> None:
-    """実行の包みと 5 分ごとの処理が同時に置き換えるとき、退ける・入れるは錠の中で 1 つずつ行う
-    （Codex 1 巡目の P1: 両方が `final` があると見た後に片方が退けると、もう片方が落ちた）。"""
-    final = tmp_path / "strategies"
-    final.mkdir()
-    (final / "old.html").write_text("old", encoding="utf-8")
-    first, second = tmp_path / "first.next", tmp_path / "second.next"
-    for folder in (first, second):
-        folder.mkdir()
-        (folder / f"{folder.stem}.html").write_text(folder.stem, encoding="utf-8")
+def test_publishing_waits_for_a_concurrent_publisher(tmp_path: Path) -> None:
+    """実行の包みと 5 分ごとの処理が同時に画面を作り直すとき、戦略のページのフォルダと一覧の
+    ページは 1 組で錠の中で置き換える（Codex 1・3 巡目の P1: 片方の一覧と他方のフォルダが混ざると
+    一覧のリンク先が欠ける）。錠を持たれている間は待ち、後に錠を取ったほうの組がそろって残る。"""
+    card = tmp_path / "research" / "hypotheses" / "queue" / "h-20261212-range-breakout.yaml"
+    card.parent.mkdir(parents=True)
+    card.write_bytes(demo_screens._card("h-20261212-range-breakout", "human", "GBPJPY"))
+    viewer = tmp_path / "runs" / "viewer"
     errors: list[BaseException] = []
 
-    def replace(new: Path) -> None:
+    def run() -> None:
         try:
-            research_viewer.replace_dir(new, final)
+            assert (
+                research_viewer.main(["--runs-root", str(tmp_path), "--repo-root", str(tmp_path)])
+                == 0
+            )
         except BaseException as exc:  # noqa: BLE001  別のスレッドの失敗を試験に返す
             errors.append(exc)
 
-    with research_viewer.lock_path(final).open("a") as handle:
-        fcntl.flock(handle, fcntl.LOCK_EX)  # 相手の置き換えが錠を持っている間
-        threads = [threading.Thread(target=replace, args=(new,)) for new in (first, second)]
-        for thread in threads:
-            thread.start()
-        time.sleep(0.2)
-        assert sorted(p.name for p in final.iterdir()) == ["old.html"]  # 待っている
-    for thread in threads:
-        thread.join(timeout=10)
+    with research_viewer.publish_lock(viewer):  # 5 分ごとの処理が公開している間
+        thread = threading.Thread(target=run)
+        thread.start()
+        time.sleep(1.0)
+        assert not (viewer / "index.html").exists()  # 一覧もフォルダも出さずに待っている
+        assert not (viewer / "strategies").exists()
+    thread.join(timeout=30)
     assert errors == []
-    names = sorted(p.name for p in final.iterdir())
-    assert names in (["first.html"], ["second.html"])  # 後に錠を取ったほうが残る
-    assert sorted(p.name for p in tmp_path.iterdir()) == [".strategies.lock", "strategies"]
+    names = {p.name for p in viewer.iterdir()}
+    assert names == {".strategies.lock", "index.html", "strategies"}
+    index = _json_block(_read(viewer / "index.html"), "index")
+    assert {row["file"] for row in index["rows"]} == {
+        f"strategies/{p.name}" for p in (viewer / "strategies").iterdir()
+    }
 
 
 def test_the_runner_classes_enter_the_fingerprint(tmp_path: Path) -> None:
@@ -853,4 +854,5 @@ def test_the_tick_swaps_the_strategy_folder_with_the_list_page(tmp_path: Path) -
     assert (viewer / "index.html").read_text(encoding="utf-8") == "new list"
     assert sorted(p.name for p in (viewer / "strategies").iterdir()) == ["new.html"]
     assert not (viewer / "strategies.next").exists()
+    assert (viewer / research_viewer.PUBLISH_LOCK).is_file()  # 実行の包みと同じ錠で公開した
     assert calls[1][-2:] == ["--strategies-next", str(viewer / "strategies.next")]

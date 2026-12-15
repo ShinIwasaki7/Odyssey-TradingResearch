@@ -115,7 +115,8 @@ import subprocess
 import sys
 import tempfile
 from collections import Counter
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
@@ -1698,26 +1699,31 @@ def render_strategy_page(
 # --- 書き出し ----------------------------------------------------------------------------------
 
 
-def lock_path(final: Path) -> Path:
-    """`final` の置き換えの排他の印のファイル（`.<final の名前>.lock`。同じフォルダに置き、
-    消さない）。"""
-    return final.with_name(f".{final.name}.lock")
+#: 画面の公開（戦略のページのフォルダと一覧のページの置き換え）の排他の印のファイルの名前。研究の
+#: 画面のフォルダに置き、消さない。
+PUBLISH_LOCK = ".strategies.lock"
+
+
+@contextmanager
+def publish_lock(screen_dir: Path) -> Iterator[None]:
+    """研究の画面のフォルダの公開の錠（`fcntl.flock`）。実行の包みと 5 分ごとの処理が同じ画面を
+    同時に作り直しうるので、戦略のページのフォルダと一覧のページの置き換えを 1 組としてこの錠の中で
+    行う（後に錠を取ったほうの組がそろって残る。一覧のリンク先が欠けない）。錠は処理が終われば
+    （落ちても）外れる。"""
+    screen_dir.mkdir(parents=True, exist_ok=True)
+    with (screen_dir / PUBLISH_LOCK).open("a") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        yield
 
 
 def replace_dir(new: Path, final: Path) -> None:
     """書き終えた `new` のフォルダで `final` を置き換える（消えた戦略のファイルを残さない。D43 の
-    仮置き 24）。前の `final` はこの処理だけの一時の名前に退けてから消す。
-
-    実行の包みと 5 分ごとの処理が同じ画面を同時に置き換えうるので、退ける・入れるの 2 つの手順を
-    排他の印のファイルの錠（`fcntl.flock`）の中で行う（後に錠を取ったほうが残る）。錠は処理が
-    終われば（落ちても）外れる。
-    """
+    仮置き 24）。前の `final` はこの処理だけの一時の名前に退けてから消す。呼ぶ側が
+    `publish_lock` の中で呼ぶ。"""
     old = final.with_name(f"{final.name}.old.{os.getpid()}")
-    with lock_path(final).open("a") as handle:
-        fcntl.flock(handle, fcntl.LOCK_EX)
-        if final.exists():
-            os.replace(final, old)
-        os.replace(new, final)
+    if final.exists():
+        os.replace(final, old)
+    os.replace(new, final)
     shutil.rmtree(old, ignore_errors=True)
 
 
@@ -1795,16 +1801,22 @@ def write_screen(
             fetched=fetched,
             fallback=screen.fallback,
         )
-        if strategies_next is None:
+        if strategies_next is not None:
+            # 5 分ごとの処理: 一覧のページ（`index.next.html`）を書くだけ。置き換えは呼ぶ側が
+            # 錠の中で行う。
+            out.write_text(index, encoding="utf-8")
+            return len(screen.strategies)
+        # 一覧のページも一時の名前に書き、戦略のページのフォルダと 1 組で錠の中で置き換える。
+        temp = out.with_name(f".{out.name}.{os.getpid()}.tmp")
+        temp.write_text(index, encoding="utf-8")
+        with publish_lock(screen_dir):
             replace_dir(staging, screen_dir / STRATEGIES_DIR)
+            os.replace(temp, out)
     except BaseException:
         if strategies_next is None:
             shutil.rmtree(staging, ignore_errors=True)  # 書きかけを残さない（前の画面は残る）
+            out.with_name(f".{out.name}.{os.getpid()}.tmp").unlink(missing_ok=True)
         raise
-    # 一覧のページも一時の名前に書いてから置き換える（同時に書くほかの処理と混ざらない）。
-    temp = out.with_name(f".{out.name}.{os.getpid()}.tmp")
-    temp.write_text(index, encoding="utf-8")
-    os.replace(temp, out)
     return len(screen.strategies)
 
 

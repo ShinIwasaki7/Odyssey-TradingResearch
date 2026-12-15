@@ -82,7 +82,12 @@ from tools.viewer.progress_data import (
     save_seen,
     store_root,
 )
-from tools.viewer.research_viewer import STRATEGIES_DIR, STRATEGIES_NEXT, replace_dir
+from tools.viewer.research_viewer import (
+    STRATEGIES_DIR,
+    STRATEGIES_NEXT,
+    publish_lock,
+    replace_dir,
+)
 from tools.viewer.style import (
     BASE_CSS,
     SCREEN_PAGE,
@@ -260,9 +265,11 @@ def _rebuild(
         out_next.unlink(missing_ok=True)
         shutil.rmtree(strategies_next, ignore_errors=True)
         return False
-    if strategies_next.is_dir():
-        replace_dir(strategies_next, directory / STRATEGIES_DIR)
-    os.replace(out_next, out)
+    # 戦略のページのフォルダと一覧のページを 1 組で、実行の包みと同じ錠の中で置き換える。
+    with publish_lock(directory):
+        if strategies_next.is_dir():
+            replace_dir(strategies_next, directory / STRATEGIES_DIR)
+        os.replace(out_next, out)
     return True
 
 
