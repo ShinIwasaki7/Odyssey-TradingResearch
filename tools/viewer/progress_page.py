@@ -815,7 +815,10 @@ def tick(
                 notes.append(f"{_LOCAL_SCREEN}の作り直しに失敗した（次の 5 分でやり直す）")
     notes.extend(_tick_store(paths, now, git, rebuild, log))
     if bill is not None:
-        _tick_bill(paths, now, bill, log)
+        try:
+            _tick_bill(paths, now, bill, log)
+        except Exception as exc:  # noqa: BLE001  請求の失敗は進行状況の画面のほかの欄に効かせない
+            log(f"AWS の請求の 1 回分が失敗した: {type(exc).__name__}: {exc}")
     snapshot, book = collect(paths, now, load_seen(paths.seen))
     if book is not None:
         save_seen(paths.seen, book)

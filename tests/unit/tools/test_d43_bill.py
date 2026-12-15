@@ -690,3 +690,19 @@ def test_tick_uses_the_runner_profile(tmp_path: Path) -> None:
     factory = Factory()
     _tick(world, factory)
     assert factory.profiles == ["odyssey-runner"]
+
+
+def test_tick_writes_the_page_even_if_the_bill_step_breaks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """請求の 1 回分の思わぬ誤りは、進行状況の画面のほかの欄に効かない（D43 §7.3.1）。"""
+    world = _aws_world(tmp_path / "w")
+
+    def broken(path: Path) -> BillRecord | None:
+        raise RuntimeError("思わぬ誤り")
+
+    monkeypatch.setattr(aws_bill, "load_record", broken)
+    page = _tick(world, Factory())
+    assert "いま動いているカード" in page and "$8.10" in page
+    log = (Paths(world).viewer / "progress.log").read_text(encoding="utf-8")
+    assert "AWS の請求の 1 回分が失敗した: RuntimeError" in log
