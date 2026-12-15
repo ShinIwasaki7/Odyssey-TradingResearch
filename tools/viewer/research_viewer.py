@@ -103,6 +103,7 @@ from __future__ import annotations
 
 import argparse
 import difflib
+import fcntl
 import html
 import json
 import os
@@ -1695,25 +1696,26 @@ def render_strategy_page(
 # --- 書き出し ----------------------------------------------------------------------------------
 
 
+def lock_path(final: Path) -> Path:
+    """`final` の置き換えの排他の印のファイル（`.<final の名前>.lock`。同じフォルダに置き、
+    消さない）。"""
+    return final.with_name(f".{final.name}.lock")
+
+
 def replace_dir(new: Path, final: Path) -> None:
     """書き終えた `new` のフォルダで `final` を置き換える（消えた戦略のファイルを残さない。D43 の
-    仮置き 24）。前の `final` はこの処理だけの一時の名前に退けてから消す。実行の包みと 5 分ごとの
-    処理が同時に置き換えて、退けた後に相手の `final` が先に入ったときは、それも退けてやり直す
-    （後に書き終えたほうが残る）。"""
+    仮置き 24）。前の `final` はこの処理だけの一時の名前に退けてから消す。
+
+    実行の包みと 5 分ごとの処理が同じ画面を同時に置き換えうるので、退ける・入れるの 2 つの手順を
+    排他の印のファイルの錠（`fcntl.flock`）の中で行う（後に錠を取ったほうが残る）。錠は処理が
+    終われば（落ちても）外れる。
+    """
     old = final.with_name(f"{final.name}.old.{os.getpid()}")
-    for _ in range(3):
+    with lock_path(final).open("a") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
         if final.exists():
             os.replace(final, old)
-        try:
-            os.replace(new, final)
-        except OSError:
-            if not final.exists():
-                raise
-            shutil.rmtree(old, ignore_errors=True)
-            continue
-        break
-    else:
-        raise OSError(f"{final} を置き換えられない（ほかの処理と重なり続けた）")
+        os.replace(new, final)
     shutil.rmtree(old, ignore_errors=True)
 
 

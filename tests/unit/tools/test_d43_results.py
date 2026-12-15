@@ -10,11 +10,12 @@
 
 from __future__ import annotations
 
+import fcntl
 import json
-import os
 import re
 import shutil
 import subprocess
+import threading
 import time
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
@@ -739,36 +740,45 @@ def test_the_strategy_folder_is_replaced_whole(tmp_path: Path) -> None:
     assert sorted(p.name for p in (viewer / "strategies").iterdir()) == [
         "c_h20261212_range_breakout_gbpjpy.html"
     ]
-    # 書きかけ・退けたフォルダは残らない。
-    assert sorted(p.name for p in viewer.iterdir()) == ["index.html", "strategies"]
+    # 書きかけ・退けたフォルダは残らない（残るのは排他の印のファイルだけ）。
+    assert sorted(p.name for p in viewer.iterdir()) == [
+        ".strategies.lock",
+        "index.html",
+        "strategies",
+    ]
 
 
-def test_replace_dir_survives_a_concurrent_replacement(tmp_path: Path) -> None:
-    """実行の包みと 5 分ごとの処理が同時に置き換えたとき、退けた後に相手の `strategies/` が先に
-    入っても、それも退けて置き換える（後に書き終えたほうが残る）。"""
+def test_replace_dir_waits_for_a_concurrent_replacement(tmp_path: Path) -> None:
+    """実行の包みと 5 分ごとの処理が同時に置き換えるとき、退ける・入れるは錠の中で 1 つずつ行う
+    （Codex 1 巡目の P1: 両方が `final` があると見た後に片方が退けると、もう片方が落ちた）。"""
     final = tmp_path / "strategies"
     final.mkdir()
     (final / "old.html").write_text("old", encoding="utf-8")
-    new = tmp_path / "strategies.next"
-    new.mkdir()
-    (new / "new.html").write_text("new", encoding="utf-8")
-    real = os.replace
-    raced: list[bool] = []
+    first, second = tmp_path / "first.next", tmp_path / "second.next"
+    for folder in (first, second):
+        folder.mkdir()
+        (folder / f"{folder.stem}.html").write_text(folder.stem, encoding="utf-8")
+    errors: list[BaseException] = []
 
-    def racing(src: Any, dst: Any) -> None:
-        if Path(dst) == final and not raced:  # 相手の置き換えが割り込む
-            raced.append(True)
-            other = tmp_path / "other"
-            other.mkdir()
-            (other / "other.html").write_text("other", encoding="utf-8")
-            real(other, final)
-        real(src, dst)
+    def replace(new: Path) -> None:
+        try:
+            research_viewer.replace_dir(new, final)
+        except BaseException as exc:  # noqa: BLE001  別のスレッドの失敗を試験に返す
+            errors.append(exc)
 
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(os, "replace", racing)
-        research_viewer.replace_dir(new, final)
-    assert sorted(p.name for p in final.iterdir()) == ["new.html"]
-    assert sorted(p.name for p in tmp_path.iterdir()) == ["strategies"]
+    with research_viewer.lock_path(final).open("a") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)  # 相手の置き換えが錠を持っている間
+        threads = [threading.Thread(target=replace, args=(new,)) for new in (first, second)]
+        for thread in threads:
+            thread.start()
+        time.sleep(0.2)
+        assert sorted(p.name for p in final.iterdir()) == ["old.html"]  # 待っている
+    for thread in threads:
+        thread.join(timeout=10)
+    assert errors == []
+    names = sorted(p.name for p in final.iterdir())
+    assert names in (["first.html"], ["second.html"])  # 後に錠を取ったほうが残る
+    assert sorted(p.name for p in tmp_path.iterdir()) == [".strategies.lock", "strategies"]
 
 
 def test_the_runner_classes_enter_the_fingerprint(tmp_path: Path) -> None:
