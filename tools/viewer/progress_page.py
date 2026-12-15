@@ -31,6 +31,13 @@
 （`title`）にだけ出す（D43 の仮置き 27）。取り出しの上限は値のある口だけ「始めたカード（岩﨑） 5 /
 上限 5 枚」と出す（仮置き 30）。言葉の直しは画面だけ（ログ・issue は変えない。仮置き 18）。
 
+計算の見込み（D43 §7.1・§7.2、仮置き 28・29、実装 PR 3）: 見出しの下に「今月（M 月）の AWS の
+費用」の欄を置き、箱「実行基盤の計算（いま）」に今月（UTC）の数え（`month_spend` の合計。月の
+上限の判定と同じ数え）と「/ 上限 $<月の上限>」と棒、内訳（使った分・走っている仕事の残り・
+置き場）を出す。研究の置き場が設定に無いときは欄を出さない。動いているカードの行と最近終わった
+カードの表に、カードごとの計算費用（外の仕事の記録の使った分の合計。Mac で記録が無ければ
+「$0（Mac）」）を出す。実際の請求の 2 つの箱は実装 PR 4。
+
 - 失敗は実行器に何も起こさない。失敗は `runs/viewer/progress.log` に残し、次の 5 分でやり直す。
   画面は書きかけの名前に書いてから置き換える（前回の画面を壊さない）。
 - 画面には成績・判定の値が入らない（材料のどれにも無い。D41 §8）。標準出力にも出さない。
@@ -57,6 +64,7 @@ from typing import Final
 from xml.sax.saxutils import escape
 
 from tools.ops.hypothesis_cards.repo import ToolFailure
+from tools.ops.research_runner.compute import PLACE_MAC
 from tools.ops.research_runner.intake import mouth_of_card
 from tools.ops.research_runner.state import CardPhase, GlobalPhase
 from tools.ops.research_runner.texts import place_label
@@ -65,6 +73,7 @@ from tools.viewer.progress_data import (
     BANDS,
     STALE_AFTER,
     CardRow,
+    Costs,
     FingerprintError,
     Intake,
     Paths,
@@ -316,16 +325,93 @@ def _name(card_id: str, symbol: str | None) -> StrategyName:
     return card_strategy_name(card_id, symbol or None)
 
 
-def _who(row: CardRow, note: str = "") -> str:
+def _who(row: CardRow, note: str = "", cost: str | None = None) -> str:
     """カードの行の左の欄: 表示名（正式な識別子はマウスを重ねたときだけ。D43 の仮置き 27）と、
-    場所の印・版・立案者。"""
+    場所の印・版・立案者・計算費用（`cost`。D43 §7.2。`None` なら出さない）。"""
     name = _name(row.card_id, row.symbol)
     version = f"<span class='ver'>版 {row.version}</span>" if row.phase is not None else ""
+    spent = f"<span class='cost'>計算費用 {_e(cost)}</span>" if cost is not None else ""
     extra = f"<span class='note'>{_e(note)}</span>" if note else ""
     return (
         f"<div class='who'><div class='name' title='{_e(row.card_id)}'>{_e(name.label)}</div>"
         f"<div class='meta'>{_chip(row.place)}{version}"
-        f"<span>立案者 {_e(name.planner)}</span>{extra}</div></div>"
+        f"<span>立案者 {_e(name.planner)}</span>{spent}{extra}</div></div>"
+    )
+
+
+# --- 計算の見込み（D43 §7.1 の 3 つ目の箱・§7.2、実装 PR 3） ----------------------------------
+
+
+def _dollars(value: float) -> str:
+    """ドルの額（小数 2 桁。`$1,234.50`）。"""
+    return f"${value:,.2f}"
+
+
+def _budget(value: float) -> str:
+    """月の上限（整数なら小数を付けない。見本の「上限 $50」）。"""
+    return f"${value:,.0f}" if value == int(value) else _dollars(value)
+
+
+def _card_cost(
+    costs: Costs | None, card_id: str, place: str | None, *, suffix: str = ""
+) -> str | None:
+    """カードごとの計算費用の文（仮置き 29）。
+
+    外の仕事の記録の使った分の合計を「$x.xx」で出す（`suffix` はドルの額の後ろに添える文。
+    動いているカードの行の「（見込み）」）。記録が 1 つも無く場所が Mac のカードは「$0（Mac）」。
+    数えられないときは「—」。材料が無い（`costs` が `None`）ときは出さない。
+    """
+    if costs is None:
+        return None
+    if costs.by_card is None:
+        return "—"
+    if card_id in costs.by_card:
+        return _dollars(costs.by_card[card_id]) + suffix
+    if place == PLACE_MAC:
+        return "$0（Mac）"
+    return _dollars(0.0) + suffix
+
+
+def _costs_html(costs: Costs | None) -> str:
+    """「今月（M 月）の AWS の費用」の欄（D43 §7.1）。
+
+    実装 PR 3 は 3 つ目の箱「実行基盤の計算（いま）」だけを出す（実際の請求の 2 つの箱は実装
+    PR 4 で、この箱の前に足す）。研究の置き場が設定に無いとき（AWS を使わない設定）は欄ごと
+    出さない（§7.2）。月は UTC の月（仮置き 28）。
+    """
+    if costs is None or not costs.shown:
+        return ""
+    month = int(costs.month[5:7])
+    cap = (
+        f" <span class='cap'>/ 上限 {_e(_budget(costs.budget))}</span>"
+        if costs.budget is not None
+        else ""
+    )
+    if costs.spend is None:
+        reason = costs.problem or "記録を読めない"
+        body = (
+            f"<div class='v'>—{cap}</div><div class='s warn'>数えられません（{_e(reason)}）</div>"
+        )
+    else:
+        spend = costs.spend
+        bar = ""
+        if costs.budget is not None:
+            share = min(100, max(0, round(spend.total / costs.budget * 100)))
+            bar = (
+                f"<div class='bar' role='img' aria-label='上限の {share}%'>"
+                f"<span style='width: {share}%'></span></div>"
+            )
+        body = (
+            f"<div class='v'>{_e(_dollars(spend.total))}{cap}</div>{bar}"
+            "<div class='s'>稼働時間 × 単価。5 分ごとに更新</div>"
+            f"<div class='s parts'>使った分 {_e(_dollars(spend.used))}・"
+            f"走っている仕事の残り {_e(_dollars(spend.reserved))}・"
+            f"置き場 {_e(_dollars(spend.storage))}</div>"
+        )
+    box = f"<div class='box'><div class='k'>実行基盤の計算（いま）</div>{body}</div>"
+    return (
+        f"<section class='costs'><h2>今月（{month} 月）の AWS の費用</h2>"
+        f"<div class='boxes'>{box}</div></section>"
     )
 
 
@@ -358,16 +444,17 @@ def _line(row: CardRow) -> str:
     return f"<ol class='line {place}' aria-label='{_e(label)}'>{''.join(cells)}</ol>"
 
 
-def _running(row: CardRow) -> str:
+def _running(row: CardRow, costs: Costs | None) -> str:
+    cost = _card_cost(costs, row.card_id, row.place, suffix="（見込み）")
     if row.phase is None:
         return (
-            f"<article class='run'>{_who(row)}<div class='why'><b>状態を読めない</b>"
+            f"<article class='run'>{_who(row, cost=cost)}<div class='why'><b>状態を読めない</b>"
             "<span>次の 5 分で読み直す</span></div></article>"
         )
     note = ""
     if row.estimate_seconds:
         note = f"見積もり {_span(timedelta(seconds=row.estimate_seconds))}"
-    return f"<article class='run'>{_who(row, note)}{_line(row)}</article>"
+    return f"<article class='run'>{_who(row, note, cost)}{_line(row)}</article>"
 
 
 def _stopped(row: CardRow, issue_base: str | None) -> str:
@@ -479,22 +566,27 @@ def _queue_html(snapshot: Snapshot) -> str:
 
 
 def _finished_html(snapshot: Snapshot) -> str:
-    """最近終わったカードの表（D43 §11.2 の P6。計算費用の列は実装 PR 3）。"""
+    """最近終わったカードの表（D43 §11.2 の P6）。計算費用（見込み）の列は計算の見込みの材料が
+    あるときだけ（D43 §7.2、仮置き 29。実装 PR 3）。"""
+    costs = snapshot.costs
     if not snapshot.finished:
         body = "<p class='empty'>まだありません。</p>"
     else:
         rows = []
         for item in snapshot.finished:
             name = _name(item.card_id, item.symbol)
+            cost = _card_cost(costs, item.card_id, item.place)
+            cell = f"<td class='num'>{_e(cost)}</td>" if cost is not None else ""
             rows.append(
                 f"<tr><th scope='row' title='{_e(item.card_id)}'>{_e(name.label)}</th>"
                 f"<td>{_e(name.planner)}</td><td>{_e(place_label(item.place))}</td>"
-                f"<td>{_e(_clock(item.at, snapshot.now))}</td></tr>"
+                f"<td>{_e(_clock(item.at, snapshot.now))}</td>{cell}</tr>"
             )
+        head = "<th scope='col' class='num'>計算費用（見込み）</th>" if costs is not None else ""
         body = (
             "<div class='table-wrap'><table class='t'><thead><tr>"
             "<th scope='col'>戦略</th><th scope='col'>立案者</th><th scope='col'>計算の場所</th>"
-            "<th scope='col'>終わった時刻</th></tr></thead>"
+            f"<th scope='col'>終わった時刻</th>{head}</tr></thead>"
             f"<tbody>{''.join(rows)}</tbody></table></div>"
         )
     return f"<section><h2>最近終わったカード</h2>{body}</section>"
@@ -511,8 +603,9 @@ def render(
 
     上の帯（D43 §3）の「戦略と結果」は `results_href`（1 つの研究の画面。無ければ `None`。`tick`
     が `style.results_href` で決める）。右端は「更新 HH:MM（5 分ごと）」。並びは見本
-    （`docs/design/D43_mockup/Main.dc.html`）の順: 見出し → いま動いているカード → 止まっている
-    カード → 待っているカード → 最近終わったカード（費用の欄は実装 PR 3・4）。
+    （`docs/design/D43_mockup/Main.dc.html`）の順: 見出し → 今月の AWS の費用（D43 §7.1。実装
+    PR 3 は計算の見込みの箱だけ。実際の請求の 2 つの箱は実装 PR 4）→ いま動いているカード →
+    止まっているカード → 待っているカード → 最近終わったカード。
     """
     bar = top_bar(
         current="progress",
@@ -520,9 +613,9 @@ def render(
         results=results_href,
         right=f"更新 {_clock(snapshot.now, snapshot.now)}（5 分ごと）",
     )
-    sections = [_header(snapshot, notes)]
+    sections = [_header(snapshot, notes), _costs_html(snapshot.costs)]
     if snapshot.runner is not None or snapshot.running:
-        body = "".join(_running(row) for row in snapshot.running) or (
+        body = "".join(_running(row, snapshot.costs) for row in snapshot.running) or (
             "<p class='empty'>いま動いているカードはありません。</p>"
         )
         sections.append(
@@ -604,6 +697,20 @@ table.t th, table.t td { padding: 12px 14px; text-align: left;
 table.t thead th { color: var(--sub); font-weight: 600; font-size: 13px; }
 table.t tbody th { font-weight: 700; overflow-wrap: anywhere; }
 table.t tbody tr:last-child th, table.t tbody tr:last-child td { border-bottom: 0; }
+table.t th.num, table.t td.num { text-align: right; font-variant-numeric: tabular-nums; }
+section.costs h2 { margin-bottom: 12px; }
+.boxes { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
+@media (max-width: 760px) { .boxes { grid-template-columns: minmax(0, 1fr); } }
+.box { background: var(--soft); border-radius: 6px; padding: 18px 20px; }
+.box .k { color: var(--sub); font-size: 14px; }
+.box .v { font-size: 32px; font-weight: 800; line-height: 1.3;
+  font-variant-numeric: tabular-nums; }
+.box .cap { font-size: 15px; font-weight: 600; color: var(--sub); }
+.box .bar { height: 6px; background: var(--rail); border-radius: 3px; margin-top: 6px; }
+.box .bar span { display: block; height: 6px; background: var(--ink); border-radius: 3px; }
+.box .s { color: var(--sub); font-size: 13px; margin-top: 6px; }
+.box .s.parts { margin-top: 2px; }
+.box .s.warn { color: var(--red); font-weight: 700; }
 .empty { color: var(--sub); margin: 0; }
 footer { padding-block: 28px 0; font-size: 13px; color: var(--sub); }
 """

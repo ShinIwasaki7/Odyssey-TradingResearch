@@ -4,6 +4,11 @@
   `card_finished` の時刻とカード・待ち行列のカードの名前と通貨・最近終わったカードの通貨（状態に
   無いときだけ `done/` のカードの `symbol`。D43 §11.2 の P6）・枠と上限の設定。状態の読み口
   （`StateStore`・`PlaceStore`）を import して使い、状態のファイルには書かない（読むだけ）。
+- **計算の見込み**（D43 §7.2、仮置き 28・29、実装 PR 3）: 外の仕事の記録
+  （`runs/runner/state/cloud/jobs/`。`JobStore`。成績を持たない）と計算機の設定
+  （`configs/runner/compute.yaml` の単価と月の上限）を読み、今月（UTC）の数え（`month_spend`。
+  月の上限の判定と同じ数え）とカードごとの使った分（`job_cost` の 1 つ目の合計）を出す。数えの
+  式は実行器の `cloud.py` のものをそのまま使う（ここでは数え直さない）。記録には書かない。
 - **読まないもの**: 版のディレクトリ・run の詳細・台帳・作業用の写しの中身（D41 §8）。出来事の
   記録の `outcome`（終わり方）も画面に出さない。
 - **段の記録**（`runs/viewer/progress_seen.json`。仮置き 7、表 2-1）: カードごとに「見た（版, 段）の
@@ -32,7 +37,13 @@ from odyssey_fx.app.config.loader import ConfigError, load_yaml_mapping
 from tools.cards.readback import is_card_file_name
 from tools.ops.hypothesis_cards.card import MOUTHS
 from tools.ops.hypothesis_cards.repo import DirView, ToolFailure
-from tools.ops.research_runner.compute import PLACE_AWS, PlaceStore, load_compute
+from tools.ops.research_runner.cloud import JobStore, MonthSpend, job_cost, month_of, month_spend
+from tools.ops.research_runner.compute import (
+    PLACE_AWS,
+    ComputeSettings,
+    PlaceStore,
+    load_compute,
+)
 from tools.ops.research_runner.intake import mouth_limits, mouth_of_card
 from tools.ops.research_runner.resources import MAX_SLOTS
 from tools.ops.research_runner.state import (
@@ -52,6 +63,7 @@ __all__ = [
     "BANDS",
     "STALE_AFTER",
     "CardRow",
+    "Costs",
     "FingerprintError",
     "Finished",
     "Paths",
@@ -141,6 +153,15 @@ class Paths:
     @property
     def fingerprint_store(self) -> Path:
         return self.viewer / "progress_fingerprint_store.json"
+
+    @property
+    def cloud(self) -> Path:
+        """外の仕事の記録と場所の記録の置き場（実行器の `Paths.cloud_dir` と同じ場所）。"""
+        return self.state / "cloud"
+
+    @property
+    def compute(self) -> Path:
+        return self.repo / "configs" / "runner" / "compute.yaml"
 
     @property
     def log(self) -> Path:
@@ -295,6 +316,33 @@ class Intake:
         return self.cap is not None and self.used >= self.cap
 
 
+#: 計算の見込みを数えられないときの理由（D43 §7.2 の「数えられません（記録を読めない）」）。
+COSTS_UNREADABLE_RECORDS: Final = "記録を読めない"
+COSTS_UNREADABLE_SETTINGS: Final = "設定を読めない"
+
+
+@dataclass(frozen=True, slots=True)
+class Costs:
+    """計算の見込み（D43 §7.2、仮置き 28・29。成績を持たない）。
+
+    - `shown`: 「実行基盤の計算（いま）」の箱を出すか。研究の置き場が設定にあるとき真。設定を
+      読めないときは AWS を使うかどうかが分からないので、箱を出して理由を書く（真）。
+    - `month`: 数える月（UTC の `YYYY-MM`。`month_of`。AWS の請求の月と同じ）。
+    - `spend`: 今月の数え（`month_spend`。数えられないときは `None`）。
+    - `budget`: 月の上限（`aws.monthly_budget_usd`。設定に無い・読めないときは `None`）。
+    - `problem`: 数えられない理由（`COSTS_UNREADABLE_*`。数えられれば `None`）。
+    - `by_card`: カード → 使った分のドル（全部の版・全部の種類・全部の月。外の仕事の記録がある
+      カードだけ）。数えられないときは `None`。
+    """
+
+    shown: bool
+    month: str
+    spend: MonthSpend | None
+    budget: float | None
+    problem: str | None
+    by_card: Mapping[str, float] | None
+
+
 @dataclass(frozen=True, slots=True)
 class RunnerSummary:
     last_step: datetime
@@ -322,6 +370,8 @@ class Snapshot:
     stopped: tuple[CardRow, ...]
     queue: tuple[Queued, ...]
     finished: tuple[Finished, ...]
+    #: 計算の見込み（D43 §7.2。実装 PR 3）。`None` は数えていない（試験で材料を手で作るとき）。
+    costs: Costs | None = None
 
     @property
     def stale(self) -> bool:
@@ -448,7 +498,17 @@ def _unreadable_row(card_id: str, place: str | None) -> CardRow:
     return CardRow(card_id, "", 0, place, None, None, False, None, (), ())
 
 
-def _settings(paths: Paths, mouths: list[str]) -> tuple[tuple[Intake, ...], int | None, str | None]:
+def _compute(paths: Paths) -> tuple[ComputeSettings | None, str | None]:
+    """計算機の設定（読めなければ `None` と理由の 1 文）。"""
+    try:
+        return load_compute(paths.compute), None
+    except ToolFailure as exc:
+        return None, f"計算機の設定を読めない: {exc}"
+
+
+def _settings(
+    paths: Paths, mouths: list[str], compute: ComputeSettings | None, compute_problem: str | None
+) -> tuple[tuple[Intake, ...], int | None, str | None]:
     """取り出しの上限（口ごと）と AWS の計算機の上限。読めない設定は空にして 1 文を返す
     （片方が読めなくても、もう片方は出す）。"""
     problems: list[str] = []
@@ -464,13 +524,43 @@ def _settings(paths: Paths, mouths: list[str]) -> tuple[tuple[Intake, ...], int 
             for mouth in MOUTHS
             if limits.cap(mouth) is not None
         )
-    try:
-        compute = load_compute(paths.repo / "configs" / "runner" / "compute.yaml")
-    except ToolFailure as exc:
-        problems.append(f"計算機の設定を読めない: {exc}")
-    else:
-        machines = None if compute.aws is None else compute.aws.max_machines
+    if compute_problem is not None:
+        problems.append(compute_problem)
+    elif compute is not None and compute.aws is not None:
+        machines = compute.aws.max_machines
     return intake, machines, "。".join(problems) or None
+
+
+def _costs(paths: Paths, now: datetime, compute: ComputeSettings | None) -> Costs:
+    """計算の見込み（D43 §7.2、仮置き 28・29）。`compute` が `None` なら設定を読めない。
+
+    今月の数えは `month_spend(全部の外の仕事の記録, month=month_of(now), now, 単価)`（月の上限の
+    判定と同じ数え）。カードごとの計算費用は、そのカードの外の仕事の記録の `job_cost` の使った分の
+    合計（残りの予約は足さない。仮置き 29）。読めない記録が 1 つでもあれば、どちらも数えられない
+    （どのカードの記録かが分からないため）。
+    """
+    month = month_of(now)
+    if compute is None:
+        return Costs(True, month, None, None, COSTS_UNREADABLE_SETTINGS, None)
+    aws = compute.aws
+    shown = aws is not None and aws.research_bucket is not None
+    budget = None if aws is None else aws.monthly_budget_usd
+    try:
+        records = JobStore(paths.cloud).all()
+        if aws is None:
+            # AWS の設定（単価）が無い。外の仕事の記録が無ければ費用は 0、あれば数えられない。
+            if records:
+                return Costs(shown, month, None, None, COSTS_UNREADABLE_SETTINGS, None)
+            return Costs(shown, month, None, None, None, {})
+        spend = month_spend(records, month=month, now=now, prices=aws.prices)
+        by_card: dict[str, float] = {}
+        for record in records:
+            used, _ = job_cost(record, now, aws.prices)
+            by_card[record.card_id] = by_card.get(record.card_id, 0.0) + used
+    except (ToolFailure, ValueError, TypeError):
+        # 記録が読めない・時刻の形が違う（`parse_time` の `ValueError`）。
+        return Costs(shown, month, None, budget, COSTS_UNREADABLE_RECORDS, None)
+    return Costs(shown, month, spend, budget, None, by_card)
 
 
 def collect(paths: Paths, now: datetime, book: SeenBook | None) -> tuple[Snapshot, SeenBook | None]:
@@ -478,17 +568,19 @@ def collect(paths: Paths, now: datetime, book: SeenBook | None) -> tuple[Snapsho
     store = StateStore(paths.state)
     queue = _queue(paths)
     finished = _finished(paths)
-    places = PlaceStore(paths.state / "cloud")
+    places = PlaceStore(paths.cloud)
+    compute, compute_problem = _compute(paths)
+    costs = _costs(paths, now, compute)
     try:
         state = store.load_global()
     except (OSError, ValueError, KeyError, TypeError):
         alone = tuple(_finished_detail(paths, item, {}, places) for item in finished)
-        empty = Snapshot(now, None, True, (), (), tuple(queue), alone)
+        empty = Snapshot(now, None, True, (), (), tuple(queue), alone, costs)
         return empty, None
     if state is None:
         # 実行器の状態がまだ無い（作り直された）: 全カードの記録を消す（表 2-1）。
         alone = tuple(_finished_detail(paths, item, {}, places) for item in finished)
-        empty = Snapshot(now, None, False, (), (), tuple(queue), alone)
+        empty = Snapshot(now, None, False, (), (), tuple(queue), alone, costs)
         return empty, SeenBook(updated_at=format_time(now), cards={})
     loaded: list[tuple[str, CardState | None, str | None]] = []
     for card_id in state.cards:
@@ -526,7 +618,7 @@ def collect(paths: Paths, now: datetime, book: SeenBook | None) -> tuple[Snapsho
             stopped.append(_row(card, place, new_book.cards.get(card_id), now))
         elif phase is not CardPhase.C14:
             running.append(_row(card, place, new_book.cards.get(card_id), now))
-    intake, machines_max, problem = _settings(paths, mouths)
+    intake, machines_max, problem = _settings(paths, mouths, compute, compute_problem)
     summary = RunnerSummary(
         last_step=datetime.fromtimestamp(store.global_path.stat().st_mtime, tz=now.tzinfo),
         phase=state.phase,
@@ -543,7 +635,7 @@ def collect(paths: Paths, now: datetime, book: SeenBook | None) -> tuple[Snapsho
     queue_rows = tuple(waiting + [item for item in queue if item.card_id not in known])
     finished_rows = tuple(_finished_detail(paths, item, known_cards, places) for item in finished)
     snapshot = Snapshot(
-        now, summary, False, tuple(running), tuple(stopped), queue_rows, finished_rows
+        now, summary, False, tuple(running), tuple(stopped), queue_rows, finished_rows, costs
     )
     return snapshot, new_book
 

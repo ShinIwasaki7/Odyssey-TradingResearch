@@ -1,9 +1,10 @@
 """人工のデータの見本の画面を作るコマンド（D43 §11.3、実装 PR 1。PR 2〜4 で足す）。
 
 人間が見本（ゴール。`docs/design/D43_mockup/`）と実物を見比べる（D43 §11.2 の照合表）ために、
-**すべて架空の材料**（カード 3 枚・研究の実行基盤の状態・場所の記録・出来事の記録・計算機の設定）
-を一時のフォルダに作り、そこから本物の道具の関数で画面を書く。本物の `runs/`・作業用の写し・
-`research/` は開かない（D43 §10）。カードの名前・通貨・時刻はすべて架空（成績・判定の値は無い）。
+**すべて架空の材料**（カード 3 枚・研究の実行基盤の状態・場所の記録・出来事の記録・外の仕事の
+記録・計算機の設定）を一時のフォルダに作り、そこから本物の道具の関数で画面を書く。本物の
+`runs/`・作業用の写し・`research/` は開かない（D43 §10）。カードの名前・通貨・時刻・金額は
+すべて架空（成績・判定の値は無い）。
 
 使い方::
 
@@ -11,12 +12,13 @@
 
 書くもの（`--out` の下。上の帯の行き先は同じフォルダの中で届く）:
 
-- `progress.html`: 進行状況の画面（照合表の P1・P2・P5〜P7。費用の欄は実装 PR 3・4）。
+- `progress.html`: 進行状況の画面（照合表の P1・P2・P5〜P7 と、P4 の 3 つ目の箱「実行基盤の
+  計算（いま）」。実際の請求の 2 つの箱は実装 PR 4）。
 - `index.html`: 戦略と結果（いまの研究の画面。上の帯だけを確かめる。一覧のページと戦略のページは
   実装 PR 2）。
 - `cards/<カード>.html`: 詳しい説明のページ（照合表の D1・D2）。
 - `variants/*.html`: 進行状況の画面の見出しの 4 つの場合（P3）と、始めたカードの枚数の上限を
-  置いたとき（P8）。
+  置いたとき（P8）と、外の仕事の記録が読めないとき（P4 の 3 つ目の箱の「数えられません」）。
 
 `--out` のフォルダにある同じ名前のファイルは上書きする。ほかのファイルには触れない。
 """
@@ -35,6 +37,7 @@ from typing import Any, Final
 
 from tools.cards import readback
 from tools.ops.hypothesis_cards.emit import dump_document
+from tools.ops.research_runner.cloud import JobRecord, JobStore, job_id_for
 from tools.ops.research_runner.compute import PlaceStore
 from tools.ops.research_runner.state import (
     CardState,
@@ -59,21 +62,24 @@ _ONLY_FINISHED: Final = (("h-20261201-dow-fib-sample", "human", "AUDUSD", "done"
 #: 上限を置いた場合（P8）だけに足す、上限で待っている架空の AI のカード。
 _CAPPED_AI_CARD: Final = "a-20261213-session-break"
 
+#: 架空の計算機の設定（D43 §7.2 の箱を出すため、架空の研究の置き場を書く）。単価は 1 時間
+#: ちょうど 1 ドルになる架空の値（計算機 0.95 ＋ 公開の IP 0.05。ディスクは 0 GiB）で、置き場の
+#: 月の見込みは 2 ドル。写しの根は一時のフォルダの中の、作らない場所（見本は写しを読まない）。
 _COMPUTE: Final = """schema_version: 1
 place: mac
 aws:
-  research_bucket: null
+  research_bucket: odyssey-demo-bucket
   profile: null
   launch_template: demo-template
   max_machines: 3
   max_reviews: 1
   monthly_budget_usd: 50
   prices_usd:
-    instance_hour: 0.1
-    disk_gb_month: 0.1
-    public_ip_hour: 0.1
-    storage_month: 0
-  workcopy_root: null
+    instance_hour: 0.95
+    disk_gb_month: 0.08
+    public_ip_hour: 0.05
+    storage_month: 2
+  workcopy_root: __WORKCOPY__
 """
 
 
@@ -203,6 +209,56 @@ def _write_cards(repo: Path) -> None:
         path.write_bytes(_card(card_id, mouth, symbol))
 
 
+def _job(
+    card_id: str,
+    kind: str,
+    version: int,
+    launched: datetime,
+    *,
+    ended: datetime | None = None,
+    deadline: datetime | None = None,
+) -> JobRecord:
+    return JobRecord(
+        job_id=job_id_for(card_id, kind, version, 1),
+        card_id=card_id,
+        kind=kind,
+        version=version,
+        attempt=1,
+        state="J2" if ended is None else "J5",
+        launched_at=format_time(launched),
+        ended_at=None if ended is None else format_time(ended),
+        deadline_at=None if deadline is None else format_time(deadline),
+    )
+
+
+def _write_jobs(jobs: JobStore, now: datetime) -> None:
+    """架空の外の仕事の記録（D43 §7.2 の材料。単価は 1 時間 1 ドル）。
+
+    - 動いている AWS のカード: 1 時間 12 分走っている run（使った分 1.20、残りの予約 1.80）。
+    - 終わった AWS のカード: 版 2 の run 2 時間 30 分（2.50）と審査 36 分（0.60）、先月（UTC）の
+      版 1 の run 1 時間（1.00。今月の数えには入らず、カードの計算費用には入る）。
+    - Mac のカード（`h-20261201-dow-fib-sample`）: 記録なし（「$0（Mac）」）。
+    """
+    running = "a-20261210-ema-pullback"
+    done = "a-20261205-trend-reclaim"
+    start = now - timedelta(hours=1, minutes=12)
+    first = now.astimezone(UTC).replace(day=1, hour=10, minute=0, second=0, microsecond=0)
+    last_month = first - timedelta(days=1)
+    for record in (
+        _job(running, "run", 1, start, deadline=start + timedelta(hours=3)),
+        _job(done, "run", 1, last_month, ended=last_month + timedelta(hours=1)),
+        _job(done, "run", 2, now - timedelta(hours=4), ended=now - timedelta(hours=1, minutes=30)),
+        _job(
+            done,
+            "review",
+            2,
+            now - timedelta(hours=1, minutes=30),
+            ended=now - timedelta(minutes=54),
+        ),
+    ):
+        jobs.save(record)
+
+
 def _write_state(
     repo: Path,
     now: datetime,
@@ -235,6 +291,7 @@ def _write_state(
     places.fix("a-20261210-ema-pullback", "aws", format_time(now))
     places.fix("a-20261205-trend-reclaim", "aws", format_time(now))
     places.fix("h-20261201-dow-fib-sample", "mac", format_time(now))
+    _write_jobs(JobStore(store.root / "cloud"), now)
     stamp = (now - step_ago).timestamp()
     os.utime(store.global_path, (stamp, stamp))
     events = repo / "runs" / "runner" / "log" / "events.jsonl"
@@ -252,7 +309,10 @@ def _world(root: Path, now: datetime, **state: Any) -> Path:
     """架空の主の作業木を `root` に作る（設定・カード・状態）。"""
     configs = root / "configs" / "runner"
     configs.mkdir(parents=True, exist_ok=True)
-    (configs / "compute.yaml").write_text(_COMPUTE, encoding="utf-8")
+    workcopy = json.dumps(str(root / "workcopy-not-used"))  # YAML の文字列として書く
+    (configs / "compute.yaml").write_text(
+        _COMPUTE.replace("__WORKCOPY__", workcopy), encoding="utf-8"
+    )
     _write_cards(root)
     _write_state(root, now, **state)
     return root
@@ -320,6 +380,13 @@ def build(out: Path, *, now: datetime | None = None) -> list[Path]:
         )
         target = variants / "intake_capped.html"
         _progress(capped, moment, f"../{style.SCREEN_PAGE}", target)
+        written.append(target)
+        # 5. 外の仕事の記録が読めないとき（D43 §7.2 の「数えられません（記録を読めない）」）。
+        unreadable = _world(Path(temp) / "cost_unreadable", moment)
+        jobs = unreadable / "runs" / "runner" / "state" / "cloud" / "jobs"
+        (jobs / "broken.json").write_text("{", encoding="utf-8")
+        target = variants / "cost_unreadable.html"
+        _progress(unreadable, moment, f"../{style.SCREEN_PAGE}", target)
         written.append(target)
     return written
 
