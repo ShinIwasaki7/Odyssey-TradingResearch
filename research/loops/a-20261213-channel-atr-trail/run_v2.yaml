@@ -1,0 +1,16 @@
+schema_version: 1
+card: "a-20261213-channel-atr-trail"
+version: 2
+experiment_id: "c_a20261213_channel_atr_trail_usdjpy"
+execution: 1
+started_at: "2026-12-15T05:34:23Z"
+finished_at: "2026-12-15T07:06:18Z"
+exit_code: 0
+max_rss_bytes: 5234855936
+record_id: "20dc8a6d57adab39292f757fe9ebeee8208d889d4ad902315f52ba74381ed02f"
+artifacts:
+  - path: "runs/experiments/c_a20261213_channel_atr_trail_usdjpy/v2/experiment_manifest.json"
+    sha256: "bd072b67cab1f402158a0c787894a9aa3397acb81d84877d00ef3f18edb13512"
+  - path: "runs/experiments/c_a20261213_channel_atr_trail_usdjpy/v2/search/ledger_execution.json"
+    sha256: "c02b60fb6a592402dab4736ce7325d22c60665466434d80390a2a9cc244b77ee"
+memo: null
