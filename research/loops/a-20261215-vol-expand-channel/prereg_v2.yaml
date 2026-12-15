@@ -1,0 +1,18 @@
+schema_version: 1
+card: "a-20261215-vol-expand-channel"
+version: 2
+experiment_id: "c_a20261215_vol_expand_channel_audjpy"
+card_sha256: "4cb84b21a50f6405af4fb799f8d960f685e2392ce2acb34dea6051e35b58b9be"
+change_sha256: "8eeaa378568ea6782141ed1527eb89d2c3b6f7709fbf8d0443897f428b6385b4"
+generator_digest: "31a2566f0c84d76e42aff603e476b219864e32aad6edb6059ffcdff13db0fb66"
+generated:
+  - path: "configs/experiments/c_a20261215_vol_expand_channel_audjpy_v2.yaml"
+    sha256: "428087b68216dfa68e0259106180df7067bb67539079b38b4810e3d62c158ef2"
+checks:
+  load: "PASS"
+  compile: "PASS"
+  prepare: "PASS"
+  trial_count: 4
+  rejected_count: 0
+  seconds: 115
+  max_rss_bytes: 4981981184

@@ -1,0 +1,73 @@
+# generated-by: research_runner card=a-20261215-vol-expand-channel card_sha256=4cb84b21a50f6405af4fb799f8d960f685e2392ce2acb34dea6051e35b58b9be generator=31a2566f0c84d76e42aff603e476b219864e32aad6edb6059ffcdff13db0fb66
+# 順 11 の実行器が仮説カード a-20261215-vol-expand-channel から生成した実験設定（D25 §3.8）。
+# 手で直さない（CI がカードから作り直してバイト単位で一致を確かめる。D25 §3.4）。
+# 成績の数値を書かない。
+
+schema_version: 2
+id: "c_a20261215_vol_expand_channel_audjpy"
+version: 2
+lineage:
+  derived_from:
+    experiment_id: "90c99f745752e6ec03b7f10c5cf8801e176d10efc216b4cbc7a91f91c888ef26"
+    execution: 1
+  change_kinds: ["PARAMETERS"]
+  note: "両組とも収益性の軸で落ち、証拠は足りていた。長い側の倍率の大きい側が選ばれた二つの fold では値動きの広がりの条件が厳しすぎて検証区間にほとんど取引が出ず、二年の空白で建玉のない日が増えて割り引いた確率が下がった。倍率の大きい側は選定区間でも取引が出ず値なしになる fold があり、格子の端の値として偏っているので、倍率の範囲を下に動かす。"
+hypothesis: "一時間足の短い ATR（期間 24、直近 96 本）と長い ATR（期間 120、直近 480 本）を比べ、どちらも一時間足の終値の上に足した水準（短い側は倍率 1.0、長い側は倍率 K。1.0 か 1.25）で、短い側の水準が長い側の水準を上回る（値動きが広がっている）ときだけ買いを許す。そのうえで、一時間足の終値が直近 240 本の一時間足の高値の最大を上抜けたら成行で買う。損切りは直近 M 本（30 か 60）の一時間足の安値の最小に置き、保有中は一時間足の確定ごとに同じ水準へ損切りを有利な向きにだけ引き上げる。利確は置かず、追従する損切りだけで出る。高値の最大と安値の最小は評価の時点の最新の足を除いて数える。買いだけ。は、費用を引いた後も、両組で共通基準を満たす"
+research_policy:
+  id: "research_policy"
+  version: 6
+strategy: "configs/strategies/c_a20261215_vol_expand_channel_audjpy_v1.yaml"
+environment:
+  calendar: "configs/calendars/fx_ny17_oanda_v1.yaml"
+  timeframes: "configs/calendars/timeframes_v2.yaml"
+  symbols: "configs/symbols"
+snapshots:
+  standard: "dc411b9ec1054b073d0c610d74bad27a6801d85c9b46f76ff0a0ac705dc36843"
+  candidate: "ce0aac848a58e2845b286bd839da421c213e918814a9911a52bbba6fa6825821"
+swap_table:
+  version_id: "4bcdcbb185fbbcf0ebeedd773e4b664c4e266473cfa8976b50a0c1181c2fbad8"
+  research_part_digest: "568b2679cee1cb5dde66459fd793d5fbb2d8f92a70780ae9c74892e868d503fd"
+execution_series: "AUDJPY/15m/bid"
+resolution_hierarchy: ["AUDJPY/15m/bid", "AUDJPY/1m/bid"]
+seed: 0
+account:
+  account_id: "ACC1"
+  currency: "JPY"
+  initial_balance: "1000000"
+risk_policy:
+  trial_risk_rate: "0.02"
+  account_risk_cap: "0.20"
+execution_policy:
+  entry_delay_bars: 0
+  entry_valid_for: "PT20M"
+  close_valid_for: "PT20M"
+  adverse_fill_limits:
+    AUDJPY: "0.05"
+  reference_quote_source: "EXECUTION_SERIES_LAST_CLOSE"
+cost_model:
+  commission_per_unit: "0"
+  entry_slippage: "0.01"
+  close_slippage: "0.01"
+  spread_offset: "0.02"
+conversion_policy:
+  pivot_currency: "USD"
+  max_observation_skew: "PT30M"
+evaluation:
+  metric_set_version: 4
+search_plan:
+  kind: "GRID"
+  max_trials: 4
+  axes:
+    - instance: "slow_band"
+      parameter: "multiplier"
+      values: [0.9, 1.0]
+    - instance: "stop_level"
+      parameter: "lookback"
+      values: [30, 60]
+split: "STANDARD"
+final_holdout:
+  interval:
+    start: "2024-01-01T00:00:00Z"
+    end: "2100-01-01T00:00:00Z"
+  purpose: "順 11 の実行器のカード a-20261215-vol-expand-channel の研究候補の最終検証（D09 §9.10）"
+favored_regimes: ["FLAT_HIGH", "UP_LOW"]
