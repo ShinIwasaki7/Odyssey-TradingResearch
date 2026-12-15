@@ -9,6 +9,9 @@
   （`configs/runner/compute.yaml` の単価と月の上限）を読み、今月（UTC）の数え（`month_spend`。
   月の上限の判定と同じ数え）とカードごとの使った分（`job_cost` の 1 つ目の合計）を出す。数えの
   式は実行器の `cloud.py` のものをそのまま使う（ここでは数え直さない）。記録には書かない。
+- **実際の請求**（D43 §7.1・§7.3、実装 PR 4）: 請求の記録（`runs/viewer/aws_bill.json`。
+  `tools.viewer.aws_bill` が 1 日 1 回書く）を読み、実際の請求と月末の請求見込みの 2 つの箱の形
+  （`aws_bill.bill_view`）にする。ここでは AWS を呼ばない（呼ぶのは `progress_page.tick`）。
 - **読まないもの**: 版のディレクトリ・run の詳細・台帳・作業用の写しの中身（D41 §8）。出来事の
   記録の `outcome`（終わり方）も画面に出さない。
 - **段の記録**（`runs/viewer/progress_seen.json`。仮置き 7、表 2-1）: カードごとに「見た（版, 段）の
@@ -57,6 +60,7 @@ from tools.ops.research_runner.state import (
     write_json,
 )
 from tools.ops.research_runner.workcopy import fetched_at
+from tools.viewer.aws_bill import BILL_FILE, BillView, bill_view, load_record
 from tools.viewer.names import planner_label
 from tools.viewer.style import PROGRESS_PAGE, SCREEN_PAGE, STORE_ROOT, VIEWER_DIR
 
@@ -159,6 +163,11 @@ class Paths:
     def cloud(self) -> Path:
         """外の仕事の記録と場所の記録の置き場（実行器の `Paths.cloud_dir` と同じ場所）。"""
         return self.state / "cloud"
+
+    @property
+    def bill(self) -> Path:
+        """請求の記録（D43 の仮置き 35。進行状況の画面の隣。git 管理外）。"""
+        return self.viewer / BILL_FILE
 
     @property
     def compute(self) -> Path:
@@ -378,6 +387,9 @@ class Snapshot:
     finished: tuple[Finished, ...]
     #: 計算の見込み（D43 §7.2。実装 PR 3）。`None` は数えていない（試験で材料を手で作るとき）。
     costs: Costs | None = None
+    #: 実際の請求の 2 つの箱（D43 §7.1。実装 PR 4）。`None` は読んでいない（試験で材料を手で
+    #: 作るとき。そのときは 3 つ目の箱だけを出す）。
+    bill: BillView | None = None
 
     @property
     def stale(self) -> bool:
@@ -577,16 +589,17 @@ def collect(paths: Paths, now: datetime, book: SeenBook | None) -> tuple[Snapsho
     places = PlaceStore(paths.cloud)
     compute, compute_problem = _compute(paths)
     costs = _costs(paths, now, compute)
+    bill = bill_view(load_record(paths.bill), now)
     try:
         state = store.load_global()
     except (OSError, ValueError, KeyError, TypeError):
         alone = tuple(_finished_detail(paths, item, {}, places) for item in finished)
-        empty = Snapshot(now, None, True, (), (), tuple(queue), alone, costs)
+        empty = Snapshot(now, None, True, (), (), tuple(queue), alone, costs, bill)
         return empty, None
     if state is None:
         # 実行器の状態がまだ無い（作り直された）: 全カードの記録を消す（表 2-1）。
         alone = tuple(_finished_detail(paths, item, {}, places) for item in finished)
-        empty = Snapshot(now, None, False, (), (), tuple(queue), alone, costs)
+        empty = Snapshot(now, None, False, (), (), tuple(queue), alone, costs, bill)
         return empty, SeenBook(updated_at=format_time(now), cards={})
     loaded: list[tuple[str, CardState | None, str | None]] = []
     for card_id in state.cards:
@@ -641,7 +654,15 @@ def collect(paths: Paths, now: datetime, book: SeenBook | None) -> tuple[Snapsho
     queue_rows = tuple(waiting + [item for item in queue if item.card_id not in known])
     finished_rows = tuple(_finished_detail(paths, item, known_cards, places) for item in finished)
     snapshot = Snapshot(
-        now, summary, False, tuple(running), tuple(stopped), queue_rows, finished_rows, costs
+        now,
+        summary,
+        False,
+        tuple(running),
+        tuple(stopped),
+        queue_rows,
+        finished_rows,
+        costs,
+        bill,
     )
     return snapshot, new_book
 

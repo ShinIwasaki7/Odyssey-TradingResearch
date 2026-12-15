@@ -519,6 +519,33 @@ def test_runner_terminates_only_tagged_and_passes_only_compute_role(
     }
 
 
+def test_runner_reads_only_cost_and_forecast_from_cost_explorer(
+    template: dict[str, Any],
+) -> None:
+    """請求を読む 2 つの操作だけ（D43-1 (a)【決定】、D43 §7.3.1）。書く・起こす操作は無い。"""
+    stmts = _identity_statements(template, "RunnerPolicy")
+    read = _by_sid(stmts, "ReadCostAndForecast")
+    assert read["Effect"] == "Allow"
+    assert _actions(read) == ["ce:GetCostAndUsage", "ce:GetCostForecast"]
+    assert read["Resource"] == "*" and "Condition" not in read
+    ce_actions = {a for s in stmts for a in _actions(s) if a.startswith("ce:")}
+    assert ce_actions == {"ce:GetCostAndUsage", "ce:GetCostForecast"}
+    # ほかの識別の権限は請求を読まない。
+    for name in IDENTITY:
+        if name != "RunnerPolicy":
+            for stmt in _identity_statements(template, name):
+                assert not any(a.startswith("ce:") for a in _actions(stmt)), name
+
+
+def test_cost_operations_match_the_viewer_guard() -> None:
+    """型板の 2 つの操作と、画面の道具が通す boto3 の操作の名前が同じ 2 つ（D43 §7.3.1）。"""
+    from tools.viewer.aws_bill import COST_OPERATIONS
+
+    snake = {re.sub(r"(?<!^)([A-Z])", r"_\1", a.split(":")[1]).lower()
+             for a in ("ce:GetCostAndUsage", "ce:GetCostForecast")}  # fmt: skip
+    assert snake == COST_OPERATIONS
+
+
 # --- 網と計算機 ---------------------------------------------------------------------------------
 
 
@@ -669,3 +696,10 @@ def test_readme_says_only_humans_deploy_and_numbers_steps() -> None:
     section = text[text.index("### F.") :]
     for phrase in ("odyssey-migrator-user", "スタックの更新", "アクセスキーを作成", "無効", "削除"):
         assert phrase in section, phrase
+    # 実際の請求（D43 §7.3.3）: Cost Explorer の有効化・型板の更新・次の日の確かめ。
+    bill = text[text.index("### H.") : text.index("## 起動の手順")]
+    for phrase in ("Launch Cost Explorer", "odyssey-runner-policy", "RunnerPolicy",
+                   "UPDATE_COMPLETE", "実際の請求", "月末の請求見込み"):  # fmt: skip
+        assert phrase in text if phrase == "odyssey-runner-policy" else phrase in bill, phrase
+    human = re.findall(r"^(\d+)\. ", text[: text.index("## 起動の手順")], flags=re.MULTILINE)
+    assert human == [str(n) for n in range(1, len(human) + 1)], "人間の手順の番号は 1 から続く"
