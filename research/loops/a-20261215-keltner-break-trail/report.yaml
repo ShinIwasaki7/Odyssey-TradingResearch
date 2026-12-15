@@ -1,0 +1,25 @@
+schema_version: 1
+card: "a-20261215-keltner-break-trail"
+final_version: 2
+text:
+  prediction: "カードは、値動きの大きい横ばいから上に放たれる場面で取引が起きて勝ちがそこに寄り、値動きの小さい横ばいでは小さな負けが続くと予想した。勝ちは値動きの大きい横ばいと値動きの大きい下降の局面に寄り、前半は当たったが、値動きの小さい横ばいでの負けの連続は見られなかった。両版・両組とも共通基準に届かず、標準の組は試行数で割り引いた確率だけが、候補の組はそれに加えて利益と損失の釣り合いが届かなかった。"
+  change_reasons: ["最初の版では両組とも証拠は足りたが、試行数で割り引いた確率が届かず、候補の組では利益と損失の釣り合いも届かなかった。損切りの範囲の軸はほぼ全ての fold で格子の長い側の端が選ばれ、短い範囲の安値に置いた損切りが入場の直後の押しで触れられて、大きな勝ち以外の取引の合計を負にしていると読んだ。帯の倍率の軸は fold ごとに割れて端に偏らなかった。"]
+  change_contents: ["損切りの範囲（stop_level の lookback）の格子を、長い側へ一段ずらした（前の版の長い側の値を残し、短い側の値を外してさらに長い値を加えた）。帯の倍率の軸と試行の数はそのまま。結果、長い側の新しい値はほとんど選ばれず、損切りの範囲は前の版の長い側の値が内側の山だと分かったため、次の変更は規則から一意に導けず、この版で一巡を終えた。"]
+comparison:
+  path: "runs/experiments/c_a20261215_keltner_break_trail_gbpjpy/v2/analysis/comparison.md"
+  sha256: "04740493ab01a39ca32ee8d00f7ac2ac6c7b734a0fce5c6f148e743955197a05"
+gate:
+  items:
+    - item: 1
+      result: "PASS"
+    - item: 2
+      result: "PASS"
+    - item: 3
+      result: "PASS"
+    - item: 4
+      result: "PASS"
+    - item: 5
+      result: "PASS"
+  verifier:
+    result: "PASS"
+    reasons: []
