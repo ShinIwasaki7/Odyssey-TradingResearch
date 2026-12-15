@@ -1,0 +1,127 @@
+schema_version: 1
+id: "a-20261215-swing-low-reclaim"
+mouth: ai
+created_at: "2026-12-15T12:32:54Z"
+title: "swing-low-reclaim"
+symbol: AUDUSD
+rule: "一時間足の左右 S 本（2 か 3）の確定した山と谷（直近 240 本から作る）のうち直近の確定した谷を、一時間足の終値が「上回っていない」から「上回る」に変わったら（谷を割った後に終値で取り戻したとき、または割った後に新しい谷が確定して終値がその上にあるとき）成行で買う。損切りは直近の山の後の安値の最小から、一時間足の ATR（期間 14、直近 56 本）の 0.5 倍だけ下に置き、保有中は動かさない。利確は損切りまでの値幅の R 倍（1.5 か 2.0）。買いだけ。"
+strategy:
+  entry_policy: {kind: "IMMEDIATE"}
+  opportunity_validity: {bindings: []}
+  components:
+    - instance_id: "h1_swing"
+      component: "swing_points"
+      component_version: 1
+      inputs:
+        highs:
+          - "market:AUDUSD/1h/bid:HIGH"
+        lows:
+          - "market:AUDUSD/1h/bid:LOW"
+      parameters:
+        strength: {type: "INT", value: 2}
+        window_bars: {type: "INT", value: 240}
+      triggers:
+        - {name: "h1", when: "bar_close", series: "AUDUSD/1h/bid"}
+    - instance_id: "h1_atr"
+      component: "atr"
+      component_version: 1
+      inputs:
+        highs:
+          - "market:AUDUSD/1h/bid:HIGH"
+        lows:
+          - "market:AUDUSD/1h/bid:LOW"
+        closes:
+          - "market:AUDUSD/1h/bid:CLOSE"
+      parameters:
+        period: {type: "INT", value: 14}
+        window_bars: {type: "INT", value: 56}
+      triggers:
+        - {name: "h1", when: "bar_close", series: "AUDUSD/1h/bid"}
+    - instance_id: "stop_level"
+      component: "buffered_level"
+      component_version: 1
+      inputs:
+        level:
+          - "output:h1_swing.low_since_high"
+        offset:
+          - "output:h1_atr.value"
+      parameters:
+        multiplier: {type: "FLOAT", value: 0.5}
+        side: {type: "STR", value: "BELOW"}
+      triggers:
+        - {name: "h1", when: "bar_close", series: "AUDUSD/1h/bid"}
+    - instance_id: "entry_trigger"
+      component: "breakout_trigger"
+      component_version: 1
+      inputs:
+        price:
+          - "market:AUDUSD/1h/bid:CLOSE"
+        level:
+          - "output:h1_swing.last_low"
+      parameters:
+        direction: {type: "STR", value: "LONG"}
+      triggers:
+        - {name: "h1", when: "bar_close", series: "AUDUSD/1h/bid"}
+    - instance_id: "entry_order"
+      component: "market_order_intent"
+      component_version: 1
+      inputs:
+        opportunity:
+          - "output:entry_trigger.opportunity"
+      triggers:
+        - {name: "opp", when: "input_event", input_name: "opportunity"}
+    - instance_id: "initial_stop"
+      component: "level_stop_loss"
+      component_version: 1
+      inputs:
+        opportunity:
+          - "output:entry_trigger.opportunity"
+        level:
+          - "output:stop_level.level"
+      triggers:
+        - {name: "opp", when: "input_event", input_name: "opportunity"}
+    - instance_id: "take_profit"
+      component: "fixed_rr_take_profit"
+      component_version: 1
+      inputs:
+        position:
+          - "runtime:POSITION"
+      parameters:
+        reward_risk: {type: "FLOAT", value: 1.5}
+      triggers:
+        - {name: "filled", when: "runtime_event", event: "POSITION_OPENED"}
+  roles:
+    trigger: "entry_trigger.opportunity"
+    order: "entry_order.intent"
+    protection: "initial_stop.protection"
+    exit: "take_profit.action"
+  opportunity_concurrency:
+    max_active: 1
+    on_new_trigger: "KEEP_EXISTING"
+    on_order_accepted: "KEEP_OTHERS"
+grid:
+  axes:
+    - {instance: "h1_swing", parameter: "strength", values: [2, 3]}
+    - {instance: "take_profit", parameter: "reward_risk", values: [1.5, 2.0]}
+prediction: "確定した谷を割った売りが続かずに終値で取り戻された所、つまり下抜けの失敗で買うので、上抜けを追う形の負けの元だった続かない動きを逆に取る形になる。値動きの大きい横ばいと値動きの大きい下降の後の反発の場面で勝ちが多い。値動きの小さい下降が続く局面では、谷を取り戻した後にまた割られて損切りに触れる負けが続く。損切りが割った後の安値のすぐ下にあるので一件あたりの負けは小さく、勝率は中ほどになる。山と谷の左右の本数が多い側では取引が減り、利確の倍率が大きい側では勝率が下がって一件あたりの勝ちが増える。"
+inspiration: "過去のカードの比較表と分析メモで、上抜けで買う形の利益が値動きの大きい横ばいと値動きの大きい下降の局面の反発に寄り、負けが上抜けそのものが続かないことによるという読み、安値の下抜けを売る形が下げの終わりに近い下抜けを売って負けたという読みと、部品のカタログから。確定した谷を価格の水準として終値の取り戻しで入り、山の後の安値の最小から値動きの大きさの倍数だけ下げた所に損切りを置き、倍率の利確で出る接続は既存の宣言に無い。下抜けの失敗を買いで確かめる形にした。"
+evidence_estimate: {frequency_band: MEDIUM, reaches_floor: LIKELY}
+favored_regimes: ["FLAT_HIGH", "DOWN_HIGH"]
+read_scope:
+  - "rules/d25_3_1.md"
+  - "rules/d25_3_9.md"
+  - "rules/research_policy_v6.yaml"
+  - "catalog/components.json"
+  - "records/research/hypotheses/queue/a-20261215-keltner-low-revert.yaml"
+  - "records/research/hypotheses/queue/a-20261215-h4-dow-swing-break.yaml"
+  - "records/research/hypotheses/taken/a-20261215-channel-ema-hold-exit.yaml"
+  - "records/research/hypotheses/taken/a-20261215-vol-expand-channel.yaml"
+  - "records/research/hypotheses/taken/a-20261215-channel-band-trail.yaml"
+  - "records/research/hypotheses/taken/a-20261213-channel-atr-trail.yaml"
+  - "records/research/hypotheses/done/a-20261215-keltner-break-trail.yaml"
+  - "records/research/hypotheses/done/a-20261215-h4-dow-channel.yaml"
+  - "records/research/hypotheses/done/a-20261125-uptrend-low-reclaim.yaml"
+  - "records/research/hypotheses/done/a-20261125-downtrend-break-trail.yaml"
+  - "records/research/hypotheses/done/h-20261204-h4-dow-fib-pullback.yaml"
+  - "analysis/c_a20261215_keltner_break_trail_gbpjpy/v2/analysis_memo.md"
+  - "analysis/c_a20261125_downtrend_break_trail_audusd/v2/analysis_memo.md"
