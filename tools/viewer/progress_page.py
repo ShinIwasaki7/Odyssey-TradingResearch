@@ -12,7 +12,10 @@
 
 1. 手元の画面の入力の指紋（仮置き 14・23）を計算する。前回の記録と違えば、読み戻し
    （`tools.cards.readback --all`）→ 研究の画面（`tools.viewer.research_viewer`）の順で作り直す。
-   作り直しが全部成功したときだけ指紋を書く（表 2-3）。
+   作り直しが全部成功したときだけ指紋を書く（表 2-3）。研究の画面は一覧のページを
+   `index.next.html` に、戦略のページを `strategies.next/` に書かせ、戦略のページ → 一覧のページの
+   順に置き換える（D43 §5.1、仮置き 24。実装 PR 2）。指紋には研究の実行基盤の状態のカードの区分
+   （進行中・待ち・それ以外）も入る（D43 §5.3）。
 2. 写しの画面（D41 の仮置き 16・23、実装 PR 5）: 写しの根が設定に無ければ何もしない。あれば写しの
    画面の入力の指紋（取ってきた時刻を含む）を計算し、前回の記録と違えば、読み戻し
    （`--runs-root runs/viewer_store`）→ 研究の画面（`--runs-root <写しの根> --readback-root
@@ -97,6 +100,12 @@ from tools.viewer.progress_data import (
     save_seen,
     store_root,
 )
+from tools.viewer.research_viewer import (
+    STRATEGIES_DIR,
+    STRATEGIES_NEXT,
+    publish_lock,
+    replace_dir,
+)
 from tools.viewer.style import (
     BASE_CSS,
     SCREEN_PAGE,
@@ -176,7 +185,8 @@ def _rebuild_run(command: Sequence[str], cwd: Path) -> tuple[int, str]:
 
 
 def rebuild_commands(repo: Path, out_next: Path) -> list[list[str]]:
-    """手元の画面の作り直しのコマンド（読み戻し → 研究の画面。D41 §3.4）。"""
+    """手元の画面の作り直しのコマンド（読み戻し → 研究の画面。D41 §3.4）。研究の画面の戦略の
+    ページは `strategies.next/` に書かせ、ここで置き換える（D43 の仮置き 24。`_rebuild`）。"""
     return [
         [
             sys.executable,
@@ -198,6 +208,8 @@ def rebuild_commands(repo: Path, out_next: Path) -> list[list[str]]:
             str(repo),
             "--out",
             str(out_next),
+            "--strategies-next",
+            str(out_next.parent / STRATEGIES_NEXT),
         ],
     ]
 
@@ -233,6 +245,8 @@ def store_rebuild_commands(repo: Path, root: Path, out_next: Path) -> list[list[
             str(repo),
             "--out",
             str(out_next),
+            "--strategies-next",
+            str(out_next.parent / STRATEGIES_NEXT),
         ],
     ]
 
@@ -250,10 +264,13 @@ def _rebuild(
     log: Callable[[str], None],
     name: str,
 ) -> bool:
-    """読み戻し → 研究の画面（`directory/index.html`）を作り直す。全部成功したら真。研究の画面は
-    書きかけの名前に書いてから置き換える。"""
+    """読み戻し → 研究の画面（`directory/index.html` と `directory/strategies/`）を作り直す。全部
+    成功したら真。一覧のページは書きかけの名前に、戦略のページは `strategies.next/` に書いてから、
+    戦略のページ → 一覧のページの順に置き換える（D43 の仮置き 24。消えた戦略のファイルを残さない）。
+    失敗したら書きかけを消し、前の画面を残す。"""
     out = directory / SCREEN_PAGE
     out_next = directory / "index.next.html"
+    strategies_next = directory / STRATEGIES_NEXT
     directory.mkdir(parents=True, exist_ok=True)
     readback, viewer = commands(out_next)
     code, output = rebuild(readback, paths.repo)
@@ -264,8 +281,13 @@ def _rebuild(
     if code != 0 or not out_next.is_file():
         log(f"{name}の作り直しに失敗した（終了コード {code}）: {output[-500:]}")
         out_next.unlink(missing_ok=True)
+        shutil.rmtree(strategies_next, ignore_errors=True)
         return False
-    os.replace(out_next, out)
+    # 戦略のページのフォルダと一覧のページを 1 組で、実行の包みと同じ錠の中で置き換える。
+    with publish_lock(directory):
+        if strategies_next.is_dir():
+            replace_dir(strategies_next, directory / STRATEGIES_DIR)
+        os.replace(out_next, out)
     return True
 
 

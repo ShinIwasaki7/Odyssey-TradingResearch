@@ -18,7 +18,8 @@
   組」と「初めて見た時刻」を持ち、この段に入ってからの経過を数える。
 - **入力の指紋**（仮置き 14・23、表 2-3）: 研究の画面と読み戻しを作り直すかを決める。手元の画面
   （`progress_fingerprint_local.json`）と写しの画面（`progress_fingerprint_store.json`。実装
-  PR 5）で別々に持つ。
+  PR 5）で別々に持つ。5 つ目の部分として研究の実行基盤の状態のカードの区分（進行中・待ち・
+  それ以外）を入れる（D43 §5.3、実装 PR 2。一覧の行の状態が変わったら作り直す）。
 - **写しの根**（D41 の仮置き 16）: 作業用の写しの根は実行器と同じ設定（`configs/runner/compute.yaml`
   の `aws.workcopy_root`。研究の置き場 `aws.research_bucket` があるときだけ。`cli.cloud_ports` と
   同じ条件）から引き、取ってきた時刻は写しの根の控え（`workcopy.fetched_at`）から読む。写しの中の
@@ -61,6 +62,7 @@ from tools.ops.research_runner.state import (
 )
 from tools.ops.research_runner.workcopy import fetched_at
 from tools.viewer.aws_bill import BILL_FILE, BillView, bill_view, load_record
+from tools.viewer.card_states import fingerprint_part as runner_card_classes
 from tools.viewer.names import planner_label
 from tools.viewer.style import PROGRESS_PAGE, SCREEN_PAGE, STORE_ROOT, VIEWER_DIR
 
@@ -692,12 +694,16 @@ def _sha256(path: Path) -> str:
 
 
 def _shared_parts(repo: Path, head: Callable[[Path], str]) -> list[Any]:
-    """両方の画面に共通の部分（仮置き 14 の (3)・(4)）。読めなければ `OSError`・`ToolFailure`。"""
+    """両方の画面に共通の部分（仮置き 14 の (3)・(4)）と、D43 §5.3 の 5 つ目の部分（研究の実行基盤の
+    状態のカードの識別子と「進行中・待ち・それ以外」の区分。一覧の行の状態が変わったら作り直す。
+    状態が読めないときは `"unreadable"` の印。`card_states.fingerprint_part`）。読めなければ
+    `OSError`・`ToolFailure`。"""
     parts: list[Any] = []
     for relative in ("research/hypotheses", "runs/runner/figures"):
         base = repo / relative
         parts.append([[path.relative_to(base).as_posix(), _sha256(path)] for path in _files(base)])
     parts.append(head(repo))
+    parts.append(runner_card_classes(Paths(repo).state))
     return parts
 
 
@@ -711,8 +717,9 @@ def fingerprint_local(repo: Path, head: Callable[[Path], str]) -> str:
     だけのもの。`fingerprint_store`）。
 
     (1) `runs/experiments/` の下のファイルの名前と更新時刻、(3) `research/hypotheses/` と
-    `runs/runner/figures/` の下のファイルの名前と SHA-256、(4) 主の作業木の HEAD のコミット。
-    加えて、上の帯のリンクの行き先のページがあるかどうか: 進行状況の画面
+    `runs/runner/figures/` の下のファイルの名前と SHA-256、(4) 主の作業木の HEAD のコミット、
+    (5) 研究の実行基盤の状態のカードの区分（D43 §5.3。`_shared_parts`）。加えて、上の帯の
+    リンクの行き先のページがあるかどうか: 進行状況の画面
     （`runs/viewer/progress.html`。最初の 1 回は進行状況の画面より先に作り直すので、次の回で
     作り直してリンクを入れる）と、写しの画面（`runs/viewer_store/runs/viewer/index.html`。写しの
     画面ができたら、手元の画面と詳しい説明のページの上の帯の「戦略と結果」は写しの画面を指す。
@@ -752,8 +759,8 @@ def store_root(repo: Path) -> Path | None:
 def fingerprint_store(repo: Path, root: Path, head: Callable[[Path], str]) -> str:
     """写しの画面の入力の指紋（仮置き 14 の (2)・(3)・(4)、仮置き 23）。
 
-    (2) 作業用の写しを取ってきた時刻（写しの根の控え。写しの中身は開かない）、(3)・(4) は手元の
-    画面と同じ。加えて、写しの根の場所と、上の帯のリンクの行き先のページ（進行状況の画面）が
+    (2) 作業用の写しを取ってきた時刻（写しの根の控え。写しの中身は開かない）、(3)・(4)・(5) は
+    手元の画面と同じ。加えて、写しの根の場所と、上の帯のリンクの行き先のページ（進行状況の画面）が
     あるかどうか。写しの画面の上の帯は手元の画面を指さない（D41 §6、実装 PR 6）ので、手元の
     研究の画面があるかどうかは入れない。取ってきた時刻が無い（まだ取ってきていない・控えが読めない）
     ときや、読めない入力があれば `FingerprintError`。

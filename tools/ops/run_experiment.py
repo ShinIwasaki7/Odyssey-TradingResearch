@@ -169,7 +169,8 @@ def build_run_command(plan: Plan) -> list[str]:
 
 
 def build_viewer_command(plan: Plan) -> list[str]:
-    """研究の画面を作り直して開くコマンド（D14 §2.3 の 5）。"""
+    """研究の画面を作り直して開くコマンド（D14 §2.3 の 5）。カード・規則の図の台本・研究の実行
+    基盤の状態は主の作業木から読む（`--main-root`。D43 §5.3・§5.4.2、実装 PR 2）。"""
     return [
         sys.executable,
         "-m",
@@ -178,6 +179,8 @@ def build_viewer_command(plan: Plan) -> list[str]:
         str(plan.repo),
         "--repo-root",
         str(plan.worktree),
+        "--main-root",
+        str(plan.repo),
         "--open",
     ]
 

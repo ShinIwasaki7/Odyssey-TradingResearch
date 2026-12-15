@@ -266,7 +266,11 @@ def test_run_command_matches_the_recorded_form(dirs: tuple[Path, Path]) -> None:
     ]
     assert command[6:12] == ["uv", "run", "--frozen", "odyssey-fx", "experiment", "run"]
     assert command[command.index("--snapshots") + 1] == str(repo.resolve() / "data" / "snapshots")
-    assert re_mod.build_viewer_command(plan)[-1] == "--open"
+    viewer = re_mod.build_viewer_command(plan)
+    assert viewer[-1] == "--open"
+    # カード・台本・研究の実行基盤の状態は主の作業木から読む（D43 実装 PR 2）。
+    assert viewer[viewer.index("--main-root") + 1] == str(plan.repo)
+    assert viewer[viewer.index("--repo-root") + 1] == str(plan.worktree)
 
 
 # --- 組の走らせ方とプロセスグループ（D26 §3.8 の 1・2、§7 の D14 §2.3.1 の行。PR-B）-----------

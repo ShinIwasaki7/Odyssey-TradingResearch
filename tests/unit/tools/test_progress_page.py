@@ -630,6 +630,8 @@ def test_tick_builds_the_store_screen_with_the_store_arguments(tmp_path: Path) -
         str(tmp_path),
         "--out",
         str(paths.store_viewer / "index.next.html"),
+        "--strategies-next",
+        str(paths.store_viewer / "strategies.next"),
     ]
     assert (paths.store_viewer / "index.html").read_text() == "new store page"
     assert not (paths.store_viewer / "index.next.html").exists()

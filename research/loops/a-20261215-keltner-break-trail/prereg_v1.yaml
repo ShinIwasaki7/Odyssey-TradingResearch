@@ -1,0 +1,20 @@
+schema_version: 1
+card: "a-20261215-keltner-break-trail"
+version: 1
+experiment_id: "c_a20261215_keltner_break_trail_gbpjpy"
+card_sha256: "1c852c7ffb6c8cf005a71988283e4d7fc6988931c5a73f20512d41b44ad6fb7f"
+change_sha256: null
+generator_digest: "31a2566f0c84d76e42aff603e476b219864e32aad6edb6059ffcdff13db0fb66"
+generated:
+  - path: "configs/experiments/c_a20261215_keltner_break_trail_gbpjpy.yaml"
+    sha256: "b694c74cb2079bec31fe0607c3fdb0a8f32f57dd179fb158e6a8ff1c642af68e"
+  - path: "configs/strategies/c_a20261215_keltner_break_trail_gbpjpy_v1.yaml"
+    sha256: "e78808307e6c07c42f1db6e2cc07ba5cfd5d14dd480c35f94e71c93af28b8ddc"
+checks:
+  load: "PASS"
+  compile: "PASS"
+  prepare: "PASS"
+  trial_count: 4
+  rejected_count: 0
+  seconds: 155
+  max_rss_bytes: 5223120896

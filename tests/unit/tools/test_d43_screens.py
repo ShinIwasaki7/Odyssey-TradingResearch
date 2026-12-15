@@ -128,13 +128,14 @@ def _bar_shape(bar: str) -> str:
 
 
 def test_the_demo_writes_every_kind_of_page(demo: Path) -> None:
-    written = sorted(path.relative_to(demo).as_posix() for path in demo.rglob("*.html"))
-    assert written == [
+    written = {path.relative_to(demo).as_posix() for path in demo.rglob("*.html")}
+    assert {
         "cards/a-20261205-trend-reclaim.html",
         "cards/a-20261210-ema-pullback.html",
         "cards/h-20261212-range-breakout.html",
         "index.html",
         "progress.html",
+        "strategies/c_a20261205_trend_reclaim_eurjpy.html",
         "variants/bill_denied.html",
         "variants/bill_missing.html",
         "variants/bill_new_month.html",
@@ -147,7 +148,12 @@ def test_the_demo_writes_every_kind_of_page(demo: Path) -> None:
         "variants/runner_paused.html",
         "variants/runner_stale.html",
         "variants/runner_unreadable.html",
-    ]
+        "variants/results_fallback/index.html",
+        "variants/results_stale/index.html",
+    } <= written
+    # 戦略と結果（D43 §5。実装 PR 2）: 一覧 1 枚と、架空の 45 戦略の戦略のページ。
+    assert len(list((demo / "strategies").glob("*.html"))) == 45
+    assert len(list((demo / "cards").glob("*.html"))) == 41  # 主の作業木のカードの数
 
 
 def test_p1_the_top_bar_is_the_same_on_every_page(demo: Path) -> None:
