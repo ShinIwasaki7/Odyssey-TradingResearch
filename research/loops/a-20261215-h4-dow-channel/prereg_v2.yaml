@@ -1,0 +1,18 @@
+schema_version: 1
+card: "a-20261215-h4-dow-channel"
+version: 2
+experiment_id: "c_a20261215_h4_dow_channel_eurjpy"
+card_sha256: "e1cec5b5bbdbf101f2b89ef56a76c74f75ae7b6762659555f42ad6629e8549c4"
+change_sha256: "1a9938c7dd309b1dc40b0912f5e3512f2b74b8ce0513ed1440d13ba803a4671b"
+generator_digest: "31a2566f0c84d76e42aff603e476b219864e32aad6edb6059ffcdff13db0fb66"
+generated:
+  - path: "configs/experiments/c_a20261215_h4_dow_channel_eurjpy_v2.yaml"
+    sha256: "4c47567c29b979acad20f5071ab2f30827a6bbe15a7ace79e16ff1ccb2303e42"
+checks:
+  load: "PASS"
+  compile: "PASS"
+  prepare: "PASS"
+  trial_count: 4
+  rejected_count: 0
+  seconds: 103
+  max_rss_bytes: 5302489088
