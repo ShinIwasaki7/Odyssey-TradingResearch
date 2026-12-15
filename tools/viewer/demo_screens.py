@@ -14,11 +14,16 @@
 
 - `progress.html`: 進行状況の画面（照合表の P1・P2・P5〜P7 と、P4 の 3 つ目の箱「実行基盤の
   計算（いま）」。実際の請求の 2 つの箱は実装 PR 4）。
-- `index.html`: 戦略と結果（いまの研究の画面。上の帯だけを確かめる。一覧のページと戦略のページは
-  実装 PR 2）。
+- `index.html`: 戦略と結果の一覧のページ（照合表の R1〜R12・R14。架空の 45 戦略: 終わった戦略
+  37 件（表示名の重なる 2 件・両組で割れた 1 件・結果なし 1 件・去年に終わった 1 件を含む）・
+  カードより前の実験 3 件・見本のカード 4 枚（進行中 1・待ち 1・終わった 2）・実行基盤の状態に
+  だけあるカード 1 枚。動作確認の実験 2 件は一覧に出ない）。
+- `strategies/<実験の名前>.html`: 戦略のページ（照合表の S1〜S11）。
 - `cards/<カード>.html`: 詳しい説明のページ（照合表の D1・D2）。
 - `variants/*.html`: 進行状況の画面の見出しの 4 つの場合（P3）と、始めたカードの枚数の上限を
   置いたとき（P8）と、外の仕事の記録が読めないとき（P4 の 3 つ目の箱の「数えられません」）。
+- `variants/results_fallback/`: 実行基盤の状態が読めないときの一覧（R13）。
+  `variants/results_stale/`: 作業用の写しを 2 時間前に取ってきた一覧（R15。開くと右端が橙）。
 
 `--out` のフォルダにある同じ名前のファイルは上書きする。ほかのファイルには触れない。
 """
@@ -31,11 +36,15 @@ import os
 import sys
 import tempfile
 from collections.abc import Sequence
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Final
 
+import yaml
+
 from tools.cards import readback
+from tools.cards.figure_script import card_sha256
+from tools.ops.hypothesis_cards.card import MOUTHS, SYMBOLS, experiment_id_of
 from tools.ops.hypothesis_cards.emit import dump_document
 from tools.ops.research_runner.cloud import JobRecord, JobStore, job_id_for
 from tools.ops.research_runner.compute import PlaceStore
@@ -305,6 +314,290 @@ def _write_state(
     events.write_text("".join(json.dumps(line) + "\n" for line in lines), encoding="utf-8")
 
 
+# --- 戦略と結果の架空の材料（D43 §11.3、実装 PR 2） --------------------------------------------
+
+#: 研究の実行基盤の状態にだけある架空のカード（カードのファイルがまだ主の作業木に無い。
+#: 照合表 S11）。
+_NOT_HERE_CARD: Final = ("a-20261214-gap-fade", "ai", "EURUSD")
+#: 架空の戦略の題（カードの `title` の形）。2 語を組み合わせて 36 個を作る。
+_TITLE_HEADS: Final = ("trend", "range", "swing", "pivot", "channel", "momentum")
+_TITLE_TAILS: Final = ("pullback", "reclaim", "fade", "trail", "retest", "break")
+#: 架空の判定の並び（版ごとに順に当てる。本物の判定ではない）。
+_DEMO_VERDICTS: Final = (
+    "BELOW_STANDARD",
+    "INSUFFICIENT_EVIDENCE",
+    "MEETS_STANDARD",
+    "INCOMPLETE",
+    "BELOW_STANDARD",
+    "MEETS_STANDARD",
+)
+#: カードより前の実験（`tools.viewer.names.LEGACY_EXPERIMENTS` の 3 件。照合表 S10）。
+_LEGACY_DEMO: Final = (
+    ("h2_daily_uptrend_h1_ema_cross", "USDJPY"),
+    ("h6_h1_breakout_m15_ema_confirm_eurusd", "EURUSD"),
+    ("h7_h1_dual_ema_cross_eurusd", "EURUSD"),
+)
+#: 動作確認の実験（格子の探索でない。一覧にも戦略のページにも出ない。照合表 R8）。
+_CHECK_DEMO: Final = (("strategy_a_t01", '"NONE"'), ("strategy_b_t01", None))
+
+_DEMO_STRATEGY: Final = """# 見本用の架空の戦略宣言（D43 §11.3）。値はすべて架空。
+schema_version: 1
+strategy_id: "{name}"
+version: 1
+components:
+  - instance_id: "slow_ema"
+    component: "ema"
+    component_version: 1
+    inputs:
+      prices: ["market:{symbol}/1h/bid:CLOSE"]
+    parameters:
+      period: {{type: "INT", value: 50}}
+      window_bars: {{type: "INT", value: 300}}
+    triggers:
+      - {{name: "h1", when: "bar_close", series: "{symbol}/1h/bid"}}
+  - instance_id: "take_profit"
+    component: "fixed_rr_take_profit"
+    component_version: 1
+    inputs:
+      position: ["runtime:POSITION"]
+    parameters:
+      reward_risk: {{type: "FLOAT", value: 1.5}}
+    triggers:
+      - {{name: "filled", when: "runtime_event", event: "POSITION_OPENED"}}
+roles:
+  trigger: "slow_ema.value"
+  exit: "take_profit.action"
+"""
+
+
+def _experiment_text(name: str, version: int, symbol: str, plan: str | None = "GRID") -> str:
+    """架空の実験設定の本文（`plan` が `GRID` なら格子の探索、文字列ならその値、`None` は
+    項目なし）。"""
+    if plan == "GRID":
+        search = (
+            "search_plan:\n  kind: GRID\n  max_trials: 4\n  axes:\n"
+            f"    - {{instance: slow_ema, parameter: period, values: [50, {50 + 50 * version}]}}\n"
+            "    - {instance: take_profit, parameter: reward_risk, values: [1.5, 3.0]}\n"
+        )
+    else:
+        search = "" if plan is None else f"search_plan: {plan}\n"
+    lineage = (
+        "lineage:\n"
+        '  derived_from: {experiment_id: "0123456789abcdef", execution: 1}\n'
+        "  change_kinds: [PARAMETERS]\n"
+        '  note: "見本用の架空の理由"\n'
+        if version > 1
+        else ""
+    )
+    return (
+        f"# 見本用の架空の実験設定（D43 §11.3）。値はすべて架空。\n"
+        f"schema_version: {1 if plan is None else 2}\n"
+        f"id: {name}\nversion: {version}\n{lineage}"
+        f'hypothesis: "見本用の架空の仮説（{name} 版 {version}）"\n'
+        "research_policy: {id: research_policy, version: 6}\n"
+        f'strategy: "configs/strategies/{name}_v1.yaml"\n'
+        f'execution_series: "{symbol}/1h/bid"\n'
+        'account: {currency: JPY, initial_balance: "1000000"}\n'
+        f"{search}split: STANDARD\nfinal_holdout: NONE\n"
+    )
+
+
+def _write_version(
+    repo: Path,
+    name: str,
+    version: int,
+    symbol: str,
+    *,
+    verdict: str | None,
+    finished: datetime | None,
+    split: bool = False,
+    plan: str | None = "GRID",
+) -> None:
+    """架空の版のディレクトリ（記録票・結末記録・報告・時刻）。`verdict` が `None` で `finished` が
+    あれば判定の出ないまま止まった版、どちらも `None` なら実行中の版。"""
+    directory = repo / "runs" / "experiments" / name / f"v{version}"
+    directory.mkdir(parents=True, exist_ok=True)
+    manifest = {
+        "experiment_id": f"{version:x}" * 64,
+        "experiment_name": name,
+        "experiment_version": version,
+        "git_commit": "0" * 40,
+        "resolved_files": [
+            {"role": "experiment", "text": _experiment_text(name, version, symbol, plan)},
+            {"role": "strategy", "text": _DEMO_STRATEGY.format(name=name, symbol=symbol)},
+        ],
+    }
+    (directory / "experiment_manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    if finished is None:
+        return
+    stamp = format_time(finished)
+    (directory / "started_at_utc.txt").write_text(stamp + "\n", encoding="utf-8")
+    (directory / "finished_at_utc.txt").write_text(stamp + "\n", encoding="utf-8")
+    if verdict is None:
+        (directory / "exit_code.txt").write_text("1\n", encoding="utf-8")
+        return
+    (directory / "exit_code.txt").write_text("0\n", encoding="utf-8")
+    outcome = {"status": "COMPLETED", "search": {"combined": {"verdict": verdict, "split": split}}}
+    (directory / "experiment_outcome.json").write_text(json.dumps(outcome), encoding="utf-8")
+    label = research_viewer.VERDICT_NAMES.get(verdict, verdict)
+    report = (
+        f"# 実験レポート: {name} 版 {version}\n\n## 1. 判定\n\n"
+        f"- 組の判定: {label}（見本用の架空の判定）\n\n## 2. 判定の理由\n\n"
+        "- 見本用の架空の理由の文\n\n## 3. fold ごとの成績\n\n見本では表を出さない。\n"
+    )
+    (directory / "report.md").write_text(report, encoding="utf-8")
+
+
+def _demo_script(card_id: str, raw: bytes) -> bytes:
+    """架空のカード（`_card` の部品の組み合わせ）に合う規則の図の台本（値動きは架空）。"""
+    script = {
+        "schema_version": 1,
+        "card": card_id,
+        "card_sha256": card_sha256(raw),
+        "figures": {
+            "market_state": {"absent": "この戦略には市場の状態の条件が無い"},
+            "entry": {
+                "title": "短い EMA が長い EMA を上に抜けたら買う",
+                "timeframe": "1h",
+                "path": [[0, 62], [10, 48], [18, 30], [26, 38], [34, 58], [44, 72]],
+                "marks": [
+                    {"kind": "average", "period": 20, "method": "EMA", "label": "短い EMA"},
+                    {"kind": "average", "period": 50, "method": "SMA"},
+                    {"kind": "trough", "at": 18, "label": "谷1"},
+                    {"kind": "entry", "at": 34, "value": 58},
+                    {"kind": "number", "n": 1, "at": 26, "value": 38, "place": "below"},
+                    {"kind": "number", "n": 2, "at": 34, "value": 58},
+                ],
+                "steps": [
+                    {
+                        "text": "1 時間足の短い EMA（期間 20）と長い EMA（期間 50 か 100）",
+                        "components": ["fast_ema", "slow_ema"],
+                    },
+                    {
+                        "text": "短い EMA が長い EMA を上に抜けたら成行で買う",
+                        "components": ["entry_trigger", "entry_order"],
+                    },
+                ],
+            },
+            "exit": {
+                "title": "直近の安値に損切り、R 倍に利確",
+                "timeframe": "1h",
+                "path": [[0, 40], [6, 28], [12, 44], [26, 66], [30, 62]],
+                "marks": [
+                    {"kind": "trough", "at": 6, "label": "安値"},
+                    {"kind": "level", "value": 28, "start": 6, "end": 30, "style": "stop"},
+                    {"kind": "level", "value": 68, "start": 12, "end": 30, "style": "target"},
+                    {"kind": "exit", "at": 26, "value": 66},
+                    {"kind": "number", "n": 1, "at": 6, "value": 28, "place": "center"},
+                    {"kind": "number", "n": 2, "at": 21, "value": 68, "place": "above"},
+                ],
+                "steps": [
+                    {
+                        "text": "直近 20 本の安値を損切りにする",
+                        "components": ["stop_level", "initial_stop"],
+                    },
+                    {
+                        "text": "損切りの幅の 1.5 倍か 3.0 倍に利確を置く",
+                        "components": ["take_profit"],
+                    },
+                ],
+            },
+        },
+    }
+    return yaml.safe_dump(script, allow_unicode=True, sort_keys=False).encode("utf-8")
+
+
+def _demo_titles() -> list[tuple[str, str, str]]:
+    """架空の終わった戦略 37 件（カードの識別子・口・通貨）。最後の 1 件は 1 件目と表示名が重なる
+    （同じ題・同じ通貨で日付だけが違う。照合表 R11）。"""
+    symbols = sorted(SYMBOLS)
+    found: list[tuple[str, str, str]] = []
+    for index in range(36):
+        head, tail = _TITLE_HEADS[index // 6], _TITLE_TAILS[index % 6]
+        day = date(2026, 10, 1) + timedelta(days=index * 2)
+        mouth = ("human", "ai")[index % 2]
+        card_id = f"{MOUTHS[mouth]}-{day:%Y%m%d}-{head}-{tail}"
+        found.append((card_id, mouth, symbols[index % len(symbols)]))
+    first_id, first_mouth, first_symbol = found[0]
+    found.append(
+        (f"{MOUTHS[first_mouth]}-20261130-{first_id.split('-', 2)[2]}", "human", first_symbol)
+    )
+    return found
+
+
+def _results_world(repo: Path, now: datetime) -> None:
+    """架空の戦略と結果（一覧の 45 件）を `repo` に足す: 終わった戦略 37 件・カードより前の実験
+    3 件・見本のカード 4 枚の版・状態にだけあるカード 1 枚・動作確認の実験 2 件（一覧に出ない）。"""
+    figures = repo / "runs" / "runner" / "figures"
+    figures.mkdir(parents=True, exist_ok=True)
+    for index, (card_id, mouth, symbol) in enumerate(_demo_titles()):
+        path = repo / "research" / "hypotheses" / "done" / f"{card_id}.yaml"
+        raw = _card(card_id, mouth, symbol)
+        path.write_bytes(raw)
+        (figures / f"{card_id}.figure.yaml").write_bytes(_demo_script(card_id, raw))
+        name = experiment_id_of(card_id, symbol)
+        for version in range(1, 2 + index % 3):
+            finished = now - timedelta(days=40 - index, hours=version)
+            if index == 0:
+                finished = datetime(2025, 12, 20, 3, tzinfo=UTC) + timedelta(hours=version)
+            stopped = index == 7  # 判定の出ないまま止まった（結果なし）
+            _write_version(
+                repo,
+                name,
+                version,
+                symbol,
+                verdict=None if stopped else _DEMO_VERDICTS[(index + version) % 6],
+                finished=finished,
+                split=index == 5,  # 両組で判定が割れた（照合表 R12）
+            )
+    for name, symbol in _LEGACY_DEMO:
+        for version in (1, 2):
+            verdict = _DEMO_VERDICTS[(len(name) + version) % 6]
+            moment = now - timedelta(days=50 + len(name) - version)
+            _write_version(repo, name, version, symbol, verdict=verdict, finished=moment)
+    for name, plan in _CHECK_DEMO:
+        _write_version(repo, name, 1, "USDJPY", verdict=None, finished=now, plan=plan)
+    # 見本のカード 4 枚の版（動いているカードは実行中の版 1、終わったカードは判定のある版）。
+    _write_version(
+        repo, "c_a20261210_ema_pullback_usdjpy", 1, "USDJPY", verdict=None, finished=None
+    )
+    for version in (1, 2):
+        moment = now - timedelta(hours=3 - version)
+        verdict = ("BELOW_STANDARD", "INSUFFICIENT_EVIDENCE")[version - 1]
+        _write_version(
+            repo,
+            "c_a20261205_trend_reclaim_eurjpy",
+            version,
+            "EURJPY",
+            verdict=verdict,
+            finished=moment,
+        )
+    moment = now - timedelta(days=2)
+    _write_version(
+        repo,
+        "c_h20261201_dow_fib_sample_audusd",
+        1,
+        "AUDUSD",
+        verdict="MEETS_STANDARD",
+        finished=moment,
+    )
+    for card_id, _, _, place in (*DEMO_CARDS, *_ONLY_FINISHED):
+        if place == "queue":
+            continue  # 待ちのカードの図はまだ無い（図の書き手は取り出しの後）
+        raw = (repo / "research" / "hypotheses" / place / f"{card_id}.yaml").read_bytes()
+        (figures / f"{card_id}.figure.yaml").write_bytes(_demo_script(card_id, raw))
+    # 状態にだけあるカード（カードのファイルがまだ主の作業木に無い。照合表 S11）。
+    store = StateStore(repo / "runs" / "runner" / "state")
+    state = store.load_global()
+    if state is not None:
+        stamp = store.global_path.stat().st_mtime  # 最後に動いた時刻（ファイルの更新時刻）を保つ
+        card_id, mouth, symbol = _NOT_HERE_CARD
+        store.save_card(CardState(card_id=card_id, mouth=mouth, phase="C2", symbol=symbol))
+        state.cards.append(card_id)
+        store.save_global(state)
+        os.utime(store.global_path, (stamp, stamp))
+
+
 def _world(root: Path, now: datetime, **state: Any) -> Path:
     """架空の主の作業木を `root` に作る（設定・カード・状態）。"""
     configs = root / "configs" / "runner"
@@ -325,6 +618,26 @@ def _progress(repo: Path, now: datetime, results: str | None, out: Path) -> None
     out.write_text(page, encoding="utf-8")
 
 
+def _results(
+    repo: Path, out: Path, now: datetime, cards: Path, *, fetched: str | None = None
+) -> list[Path]:
+    """戦略と結果（`out/index.html` と `out/strategies/`）を本物の道具の関数で書く。詳しい説明の
+    有無は `cards`（見本の `cards/`）で見る。"""
+    out.mkdir(parents=True, exist_ok=True)
+    screen = research_viewer.collect_screen(repo, repo, cards_dir=cards)
+    index = out / style.SCREEN_PAGE
+    research_viewer.write_screen(
+        screen,
+        index,
+        figures_dir=repo / readback.FIGURES_DIR,
+        generated_at=now.astimezone().strftime("%Y-%m-%d %H:%M"),
+        now=now,
+        fetched=fetched,
+    )
+    strategies = out / research_viewer.STRATEGIES_DIR
+    return [index, *sorted(strategies.glob("*.html"))]
+
+
 def build(out: Path, *, now: datetime | None = None) -> list[Path]:
     """見本の画面を `out` に書き、書いたファイルを返す。"""
     moment = now or datetime.now(UTC)
@@ -332,27 +645,31 @@ def build(out: Path, *, now: datetime | None = None) -> list[Path]:
     written: list[Path] = []
     with tempfile.TemporaryDirectory(prefix="odyssey-demo-") as temp:
         repo = _world(Path(temp) / "main", moment)
+        _results_world(repo, moment)
         # 1. 進行状況の画面（「戦略と結果」は同じフォルダの index.html。この後に書く）。
         page = out / style.PROGRESS_PAGE
         _progress(repo, moment, style.SCREEN_PAGE, page)
         written.append(page)
         # 2. 詳しい説明のページ（本物の道具と同じ引数。上の帯は書いた先のフォルダから決まる）。
         cards = out / "cards"
-        for card_id, _, _, place in DEMO_CARDS:
-            path = repo / "research" / "hypotheses" / place / f"{card_id}.yaml"
-            target = cards / f"{card_id}.html"
+        for path in sorted((repo / "research" / "hypotheses").glob("*/*.yaml")):
+            target = cards / path.name.replace(".yaml", ".html")
             code = readback.main([str(path), "--out", str(target), "--repo-root", str(repo)])
             if code != 0:
-                raise RuntimeError(f"詳しい説明を作れなかった: {card_id}（終了コード {code}）")
+                raise RuntimeError(f"詳しい説明を作れなかった: {path.name}（終了コード {code}）")
             written.append(target)
-        # 3. 戦略と結果（いまの研究の画面。架空の版は実装 PR 2 で足す）。
-        index = out / style.SCREEN_PAGE
-        experiments = research_viewer.collect(repo, repo)
-        generated = moment.astimezone().strftime("%Y-%m-%d %H:%M")
-        index.write_text(research_viewer.render_page(experiments, generated, out), encoding="utf-8")
-        written.append(index)
-        # 4. 見出しの 4 つの場合（P3）と、始めたカードの枚数の上限を置いたとき（P8）。
+        # 3. 戦略と結果（一覧のページと戦略のページ。D43 §5）。
+        written.extend(_results(repo, out, moment, cards))
+        # 3'. 一覧の 2 つの場合: 実行基盤の状態が読めない（照合表 R13）と、作業用の写しの取って
+        #     きた時刻が 2 時間前（照合表 R15。ページを開くと右端が橙になる）。
         variants = out / "variants"
+        fallback = _world(Path(temp) / "results_fallback", moment)
+        _results_world(fallback, moment)
+        (fallback / "runs" / "runner" / "state" / "global.json").write_text("{", encoding="utf-8")
+        written.extend(_results(fallback, variants / "results_fallback", moment, cards))
+        stale = format_time(moment - timedelta(hours=2))
+        written.extend(_results(repo, variants / "results_stale", moment, cards, fetched=stale))
+        # 4. 見出しの 4 つの場合（P3）と、始めたカードの枚数の上限を置いたとき（P8）。
         cases: dict[str, dict[str, Any]] = {
             "runner_paused": {"reasons": [OpenReason(reason="HUMAN_PAUSE")]},
             "runner_stale": {"step_ago": timedelta(minutes=20)},
