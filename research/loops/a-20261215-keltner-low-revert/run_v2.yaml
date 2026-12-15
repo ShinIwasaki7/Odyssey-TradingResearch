@@ -1,0 +1,16 @@
+schema_version: 1
+card: "a-20261215-keltner-low-revert"
+version: 2
+experiment_id: "c_a20261215_keltner_low_revert_eurusd"
+execution: 1
+started_at: "2026-12-15T20:03:14Z"
+finished_at: "2026-12-15T21:50:25Z"
+exit_code: 0
+max_rss_bytes: 7523868672
+record_id: "19cfd9bf3eb9021a4b6bf616443298cff725cd6c849ca7ac2049ebef04a147d6"
+artifacts:
+  - path: "runs/experiments/c_a20261215_keltner_low_revert_eurusd/v2/experiment_manifest.json"
+    sha256: "6273b42c7dd0127b467e814610b71479fb12c75fc03d651853d09759ad01a3e7"
+  - path: "runs/experiments/c_a20261215_keltner_low_revert_eurusd/v2/search/ledger_execution.json"
+    sha256: "0ddc86430624ceb8ddb042f27e208992b5d9fe25a220e1e650870c19e5556595"
+memo: null
