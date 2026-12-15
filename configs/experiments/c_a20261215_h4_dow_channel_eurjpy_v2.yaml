@@ -1,0 +1,73 @@
+# generated-by: research_runner card=a-20261215-h4-dow-channel card_sha256=e1cec5b5bbdbf101f2b89ef56a76c74f75ae7b6762659555f42ad6629e8549c4 generator=31a2566f0c84d76e42aff603e476b219864e32aad6edb6059ffcdff13db0fb66
+# 順 11 の実行器が仮説カード a-20261215-h4-dow-channel から生成した実験設定（D25 §3.8）。
+# 手で直さない（CI がカードから作り直してバイト単位で一致を確かめる。D25 §3.4）。
+# 成績の数値を書かない。
+
+schema_version: 2
+id: "c_a20261215_h4_dow_channel_eurjpy"
+version: 2
+lineage:
+  derived_from:
+    experiment_id: "9ef639d940c59379fc08bc6c72e74c80115313bc2d6104257ea3e19257907417"
+    execution: 1
+  change_kinds: ["PARAMETERS"]
+  note: "両組とも落ちたのは試行数で割り引いた下側偏差の比率の確率だけで、取引が少なく一件ごとの損益のばらつきが大きいことが材料の誤差を大きくしている。損切りの水準を作る安値の最小の本数の軸では、ほとんどの fold で格子の短い側の端が選ばれ、長い側は揃って大きく劣るので、最適の領域が格子の外の短い側にあると読み、この軸の値の範囲を短い側へ動かす。"
+hypothesis: "四時間足の左右 S 本（3 か 2）の山と谷（直近 180 本から作る）でダウ理論の上昇のときだけ買いを許す。そのうえで、一時間足の終値が直近 240 本の一時間足の高値の最大を上抜けたら成行で買う。損切りは直近 M 本（30 か 60）の一時間足の安値の最小に置き、保有中は一時間足の確定ごとに同じ水準へ損切りを有利な向きにだけ引き上げる。利確は置かず、追従する損切りだけで出る。高値の最大と安値の最小は評価の時点の最新の足を除いて数える。買いだけ。は、費用を引いた後も、両組で共通基準を満たす"
+research_policy:
+  id: "research_policy"
+  version: 6
+strategy: "configs/strategies/c_a20261215_h4_dow_channel_eurjpy_v1.yaml"
+environment:
+  calendar: "configs/calendars/fx_ny17_oanda_v1.yaml"
+  timeframes: "configs/calendars/timeframes_v2.yaml"
+  symbols: "configs/symbols"
+snapshots:
+  standard: "db6cf465bcfd40ff250bdd70c254fbde3dd3c1c42d538f4b731456f21fc0380d"
+  candidate: "50475022304808c7468b638bdc1536e2bef906e28b6a2618a03ed80bcd713545"
+swap_table:
+  version_id: "4bcdcbb185fbbcf0ebeedd773e4b664c4e266473cfa8976b50a0c1181c2fbad8"
+  research_part_digest: "568b2679cee1cb5dde66459fd793d5fbb2d8f92a70780ae9c74892e868d503fd"
+execution_series: "EURJPY/15m/bid"
+resolution_hierarchy: ["EURJPY/15m/bid", "EURJPY/1m/bid"]
+seed: 0
+account:
+  account_id: "ACC1"
+  currency: "JPY"
+  initial_balance: "1000000"
+risk_policy:
+  trial_risk_rate: "0.02"
+  account_risk_cap: "0.20"
+execution_policy:
+  entry_delay_bars: 0
+  entry_valid_for: "PT20M"
+  close_valid_for: "PT20M"
+  adverse_fill_limits:
+    EURJPY: "0.05"
+  reference_quote_source: "EXECUTION_SERIES_LAST_CLOSE"
+cost_model:
+  commission_per_unit: "0"
+  entry_slippage: "0.01"
+  close_slippage: "0.01"
+  spread_offset: "0.02"
+conversion_policy:
+  pivot_currency: "USD"
+  max_observation_skew: "PT30M"
+evaluation:
+  metric_set_version: 4
+search_plan:
+  kind: "GRID"
+  max_trials: 4
+  axes:
+    - instance: "h4_trend"
+      parameter: "strength"
+      values: [3, 2]
+    - instance: "stop_level"
+      parameter: "lookback"
+      values: [30, 20]
+split: "STANDARD"
+final_holdout:
+  interval:
+    start: "2024-01-01T00:00:00Z"
+    end: "2100-01-01T00:00:00Z"
+  purpose: "順 11 の実行器のカード a-20261215-h4-dow-channel の研究候補の最終検証（D09 §9.10）"
+favored_regimes: ["UP_LOW", "UP_HIGH"]
