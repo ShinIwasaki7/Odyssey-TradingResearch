@@ -1,0 +1,20 @@
+schema_version: 1
+card: "a-20261215-keltner-low-revert"
+version: 1
+experiment_id: "c_a20261215_keltner_low_revert_eurusd"
+card_sha256: "c7bb6fda6ae1db7feaf3ddfee63c6940eb96a80db10c37f269709791790e3c1a"
+change_sha256: null
+generator_digest: "31a2566f0c84d76e42aff603e476b219864e32aad6edb6059ffcdff13db0fb66"
+generated:
+  - path: "configs/experiments/c_a20261215_keltner_low_revert_eurusd.yaml"
+    sha256: "76d120f77bc912c43da6af10769efb00b35db39d1b0e725d0a35379e6bdc41e6"
+  - path: "configs/strategies/c_a20261215_keltner_low_revert_eurusd_v1.yaml"
+    sha256: "14b0fcc36afb430231f711671f65090462c443703d532bd511a5b7a5251a4ad0"
+checks:
+  load: "PASS"
+  compile: "PASS"
+  prepare: "PASS"
+  trial_count: 4
+  rejected_count: 0
+  seconds: 226
+  max_rss_bytes: 7058288640
