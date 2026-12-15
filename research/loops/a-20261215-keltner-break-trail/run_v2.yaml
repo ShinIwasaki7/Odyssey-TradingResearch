@@ -1,0 +1,16 @@
+schema_version: 1
+card: "a-20261215-keltner-break-trail"
+version: 2
+experiment_id: "c_a20261215_keltner_break_trail_gbpjpy"
+execution: 1
+started_at: "2026-12-15T07:17:11Z"
+finished_at: "2026-12-15T08:59:02Z"
+exit_code: 0
+max_rss_bytes: 5317849088
+record_id: "edfe5edd822ae60f5f9916f591e92982e3ef4bfb1e14fe51a01db5811320ebcd"
+artifacts:
+  - path: "runs/experiments/c_a20261215_keltner_break_trail_gbpjpy/v2/experiment_manifest.json"
+    sha256: "779742c84e56ba86b8aee6fcc0e929499a2079f6c6730fee3a94018c6525980a"
+  - path: "runs/experiments/c_a20261215_keltner_break_trail_gbpjpy/v2/search/ledger_execution.json"
+    sha256: "b99fded673d6a2b97bc62d856d99c6a85cb33a728f96bc0af528bf25bc43b88d"
+memo: null
