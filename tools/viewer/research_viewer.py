@@ -1795,7 +1795,10 @@ def write_screen(
         if strategies_next is None:
             shutil.rmtree(staging, ignore_errors=True)  # 書きかけを残さない（前の画面は残る）
         raise
-    out.write_text(index, encoding="utf-8")
+    # 一覧のページも一時の名前に書いてから置き換える（同時に書くほかの処理と混ざらない）。
+    temp = out.with_name(f".{out.name}.{os.getpid()}.tmp")
+    temp.write_text(index, encoding="utf-8")
+    os.replace(temp, out)
     return len(screen.strategies)
 
 
