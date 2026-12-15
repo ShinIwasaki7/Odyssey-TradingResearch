@@ -1,0 +1,147 @@
+schema_version: 1
+id: "a-20261215-channel-band-trail"
+mouth: ai
+created_at: "2026-12-15T02:24:50Z"
+title: "channel-band-trail"
+symbol: GBPUSD
+rule: "一時間足の終値が直近 240 本の一時間足の高値の最大を上抜けたら成行で買う。最初の損切りは直近 60 本の一時間足の安値の最小に置く。保有中は、一時間足の EMA（期間 P。50 か 100、直近 300 本）から一時間足の ATR（期間 14、直近 56 本）の K 倍（1.0 か 2.0）だけ下に置いた下側の帯へ、一時間足の確定ごとに損切りを有利な向きにだけ引き上げる。利確は置かず、追従する損切りだけで出る。高値の最大と安値の最小は評価の時点の最新の足を除いて数える。買いだけ。"
+strategy:
+  entry_policy: {kind: "IMMEDIATE"}
+  opportunity_validity: {bindings: []}
+  components:
+    - instance_id: "breakout_level"
+      component: "extreme_price"
+      component_version: 1
+      inputs:
+        prices:
+          - "market:GBPUSD/1h/bid:HIGH"
+      parameters:
+        lookback: {type: "INT", value: 240}
+        mode: {type: "STR", value: "MAX"}
+      triggers:
+        - {name: "h1", when: "bar_close", series: "GBPUSD/1h/bid"}
+    - instance_id: "stop_level"
+      component: "extreme_price"
+      component_version: 1
+      inputs:
+        prices:
+          - "market:GBPUSD/1h/bid:LOW"
+      parameters:
+        lookback: {type: "INT", value: 60}
+        mode: {type: "STR", value: "MIN"}
+      triggers:
+        - {name: "h1", when: "bar_close", series: "GBPUSD/1h/bid"}
+    - instance_id: "trail_ema"
+      component: "ema"
+      component_version: 1
+      inputs:
+        prices:
+          - "market:GBPUSD/1h/bid:CLOSE"
+      parameters:
+        period: {type: "INT", value: 50}
+        window_bars: {type: "INT", value: 300}
+      triggers:
+        - {name: "h1", when: "bar_close", series: "GBPUSD/1h/bid"}
+    - instance_id: "h1_atr"
+      component: "atr"
+      component_version: 1
+      inputs:
+        highs:
+          - "market:GBPUSD/1h/bid:HIGH"
+        lows:
+          - "market:GBPUSD/1h/bid:LOW"
+        closes:
+          - "market:GBPUSD/1h/bid:CLOSE"
+      parameters:
+        period: {type: "INT", value: 14}
+        window_bars: {type: "INT", value: 56}
+      triggers:
+        - {name: "h1", when: "bar_close", series: "GBPUSD/1h/bid"}
+    - instance_id: "trail_level"
+      component: "buffered_level"
+      component_version: 1
+      inputs:
+        level:
+          - "output:trail_ema.value"
+        offset:
+          - "output:h1_atr.value"
+      parameters:
+        multiplier: {type: "FLOAT", value: 1.0}
+        side: {type: "STR", value: "BELOW"}
+      triggers:
+        - {name: "h1", when: "bar_close", series: "GBPUSD/1h/bid"}
+    - instance_id: "entry_trigger"
+      component: "breakout_trigger"
+      component_version: 1
+      inputs:
+        price:
+          - "market:GBPUSD/1h/bid:CLOSE"
+        level:
+          - "output:breakout_level.level"
+      parameters:
+        direction: {type: "STR", value: "LONG"}
+      triggers:
+        - {name: "h1", when: "bar_close", series: "GBPUSD/1h/bid"}
+    - instance_id: "entry_order"
+      component: "market_order_intent"
+      component_version: 1
+      inputs:
+        opportunity:
+          - "output:entry_trigger.opportunity"
+      triggers:
+        - {name: "opp", when: "input_event", input_name: "opportunity"}
+    - instance_id: "initial_stop"
+      component: "level_stop_loss"
+      component_version: 1
+      inputs:
+        opportunity:
+          - "output:entry_trigger.opportunity"
+        level:
+          - "output:stop_level.level"
+      triggers:
+        - {name: "opp", when: "input_event", input_name: "opportunity"}
+    - instance_id: "trailing"
+      component: "trailing_stop"
+      component_version: 1
+      inputs:
+        position:
+          - "runtime:POSITION"
+        level:
+          - "output:trail_level.level"
+      triggers:
+        - {name: "h1", when: "bar_close", series: "GBPUSD/1h/bid"}
+  roles:
+    trigger: "entry_trigger.opportunity"
+    order: "entry_order.intent"
+    protection: "initial_stop.protection"
+    exit: "trailing.action"
+  opportunity_concurrency:
+    max_active: 1
+    on_new_trigger: "KEEP_EXISTING"
+    on_order_accepted: "KEEP_OTHERS"
+grid:
+  axes:
+    - {instance: "trail_ema", parameter: "period", values: [50, 100]}
+    - {instance: "trail_level", parameter: "multiplier", values: [1.0, 2.0]}
+prediction: "上抜けの直後は安値の最小の損切りで守り、流れが続く間は移動平均の下の帯が値動きに合わせて追うので、安値の最小だけで追う形より、値動きの大きい局面で押しに止められる取引が減り保有が長くなる。値動きの小さい横ばいでは帯が近づいて早く止められ、小さな負けが続く形は残る。倍率の小さい側では保有が短く勝率が下がり、一件あたりの勝ちは大きい側の方が大きい。"
+inspiration: "過去のカードの比較表と分析メモで、長い範囲の上抜けを追従する損切りで伸ばす形が釣り合いの条件まで届いた一方、利益の寄り方と損切りの範囲の選ばれ方が端に偏ったという読み、損切りの距離だけを動かしても勝率と値幅が打ち消し合ったという読みと、部品のカタログから。最初の損切りと追従の水準を別の部品に分け、追従を移動平均から値動きの大きさの倍数だけ下げた帯に置く接続は既存の宣言に無く、まだ使われていない通貨で確かめる形にした。"
+evidence_estimate: {frequency_band: MEDIUM, reaches_floor: LIKELY}
+favored_regimes: ["UP_LOW", "FLAT_HIGH"]
+read_scope:
+  - "rules/d25_3_1.md"
+  - "rules/d25_3_9.md"
+  - "rules/research_policy_v6.yaml"
+  - "catalog/components.json"
+  - "records/research/hypotheses/queue/a-20261215-keltner-break-trail.yaml"
+  - "records/research/hypotheses/taken/a-20261213-channel-atr-trail.yaml"
+  - "records/research/hypotheses/taken/a-20261215-h4-dow-channel.yaml"
+  - "records/research/hypotheses/done/a-20261125-channel-trail-long.yaml"
+  - "records/research/hypotheses/done/a-20261125-downtrend-break-trail.yaml"
+  - "records/research/hypotheses/done/a-20261125-uptrend-low-reclaim.yaml"
+  - "records/research/hypotheses/done/h-20261117-daily-up-dip-turn.yaml"
+  - "records/research/hypotheses/done/h-20261204-h4-dow-fib-pullback.yaml"
+  - "analysis/c_a20261125_channel_trail_long_gbpjpy/v3/comparison.md"
+  - "analysis/c_a20261125_downtrend_break_trail_audusd/v2/comparison.md"
+  - "analysis/c_a20261125_uptrend_low_reclaim_eurjpy/v2/comparison.md"
+  - "analysis/c_h20261204_h4_dow_fib_pullback_usdjpy/v2/comparison.md"
+  - "analysis/c_h20261204_h4_dow_fib_pullback_4_audusd/v2/comparison.md"
