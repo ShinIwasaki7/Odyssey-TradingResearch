@@ -1,0 +1,72 @@
+# generated-by: research_runner card=a-20261213-channel-atr-trail card_sha256=6db768e2303a24e85be1971c1a6efa07f383884a0a1aaabd9cc9d5af04ec4748 generator=31a2566f0c84d76e42aff603e476b219864e32aad6edb6059ffcdff13db0fb66
+# 順 11 の実行器が仮説カード a-20261213-channel-atr-trail から生成した実験設定（D25 §3.8）。
+# 手で直さない（CI がカードから作り直してバイト単位で一致を確かめる。D25 §3.4）。
+# 成績の数値を書かない。
+
+schema_version: 2
+id: "c_a20261213_channel_atr_trail_usdjpy"
+version: 2
+lineage:
+  derived_from:
+    experiment_id: "fdab740ec1e9f53f0f4e1b5860731c6f3060e3e38a8488f91c737d281ce42879"
+    execution: 1
+  change_kinds: ["PARAMETERS"]
+  note: "両組とも証拠は足りており、届かなかったのは試行数で割り引いた確率だけで、経路の比率の水準そのものが低い。負けは値動きの小さい局面に集まり、勝率が低く小さな負けが多い。値動きの小さい局面では値動きの大きさに比例する余裕が小さすぎ、上抜けの後の押しで止められていると読む。後半の fold では倍率の格子の広い側の端が選ばれ、最も狭い組み合わせは続けて悪いので、倍率の格子を広い側へ動かす。"
+hypothesis: "一時間足の終値が、直近 240 本の一時間足の高値の最大を上抜けたら成行で買う。損切りは、直近 M 本（30 か 60）の一時間足の安値の最小から、一時間足の ATR（期間 14、直近 56 本）の K 倍（0.5 か 1.0）だけ下に置き、保有中は一時間足の確定ごとに同じ水準へ損切りを有利な向きにだけ引き上げる。利確は置かず、追従する損切りだけで出る。高値の最大と安値の最小は評価の時点の最新の足を除いて数える。買いだけ。は、費用を引いた後も、両組で共通基準を満たす"
+research_policy:
+  id: "research_policy"
+  version: 6
+strategy: "configs/strategies/c_a20261213_channel_atr_trail_usdjpy_v1.yaml"
+environment:
+  calendar: "configs/calendars/fx_ny17_oanda_v1.yaml"
+  timeframes: "configs/calendars/timeframes_v2.yaml"
+  symbols: "configs/symbols"
+snapshots:
+  standard: "ecaaf53fcdedbc1977184b390c36e2714c658829341eed3ec5d71588d3bfc622"
+  candidate: "f5214ed8b5e4bc0ca669b1fdd770b8522cc3e924cb96e60f22b08e238c7f25ca"
+swap_table:
+  version_id: "4bcdcbb185fbbcf0ebeedd773e4b664c4e266473cfa8976b50a0c1181c2fbad8"
+  research_part_digest: "568b2679cee1cb5dde66459fd793d5fbb2d8f92a70780ae9c74892e868d503fd"
+execution_series: "USDJPY/15m/bid"
+resolution_hierarchy: ["USDJPY/15m/bid", "USDJPY/1m/bid"]
+seed: 0
+account:
+  account_id: "ACC1"
+  currency: "JPY"
+  initial_balance: "1000000"
+risk_policy:
+  trial_risk_rate: "0.02"
+  account_risk_cap: "0.20"
+execution_policy:
+  entry_delay_bars: 0
+  entry_valid_for: "PT20M"
+  close_valid_for: "PT20M"
+  adverse_fill_limits:
+    USDJPY: "0.05"
+  reference_quote_source: "EXECUTION_SERIES_LAST_CLOSE"
+cost_model:
+  commission_per_unit: "0"
+  entry_slippage: "0.01"
+  close_slippage: "0.01"
+  spread_offset: "0.02"
+conversion_policy:
+  pivot_currency: "USD"
+  max_observation_skew: "PT30M"
+evaluation:
+  metric_set_version: 4
+search_plan:
+  kind: "GRID"
+  max_trials: 4
+  axes:
+    - instance: "stop_base"
+      parameter: "lookback"
+      values: [30, 60]
+    - instance: "stop_level"
+      parameter: "multiplier"
+      values: [1.0, 2.0]
+split: "STANDARD"
+final_holdout:
+  interval:
+    start: "2024-01-01T00:00:00Z"
+    end: "2100-01-01T00:00:00Z"
+  purpose: "順 11 の実行器のカード a-20261213-channel-atr-trail の研究候補の最終検証（D09 §9.10）"
