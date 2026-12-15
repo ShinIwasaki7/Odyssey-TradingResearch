@@ -1,0 +1,17 @@
+schema_version: 1
+card: "a-20261215-h4-dow-swing-break"
+from_version: 1
+decision: "CHANGE"
+change_kind: "PARAMETERS"
+operations:
+  - op: "set_axis_values"
+    instance: "h1_swing"
+    parameter: "strength"
+    values: [3, 4]
+  - op: "set_axis_values"
+    instance: "stop_level"
+    parameter: "multiplier"
+    values: [1.0, 1.5]
+reason: "証拠は足りており、収益性で落ちた。勝率が低く、平均利益と平均損失の比が損益の分岐に届いていない。多くの fold で山と谷の左右の本数と損切りの倍率がどちらも格子の大きい側の端で選ばれ、その近傍の試行は近傍の床を割った。損切りが確定した谷に近すぎて小さな押しで切られていると見て、両方の軸の値の範囲を大きい側へずらす。"
+prediction: "山と谷の構造が大きくなり損切りが谷から遠くなるので、取引は減り、勝率は上がり、保有は長くなる。平均利益と平均損失の比が損益の分岐に近づき、経路の損は縮む。入場の条件は変えないので、日足が下降の局面での損は残り、共通基準に届くまでには至らないと予想する。"
+memo_sha256: "3f409a2cc3d9fb1d8f834e0c5c57f7f8f618f0e936d46c4cdaa3863b907f7d05"

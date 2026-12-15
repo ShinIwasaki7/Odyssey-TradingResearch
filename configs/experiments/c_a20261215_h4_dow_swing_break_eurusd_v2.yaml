@@ -1,0 +1,76 @@
+# generated-by: research_runner card=a-20261215-h4-dow-swing-break card_sha256=cf9ad234ae12908fb63f08dffe21b32a6bfa6c21bc96364a7ca6d0101752adb5 generator=31a2566f0c84d76e42aff603e476b219864e32aad6edb6059ffcdff13db0fb66
+# 順 11 の実行器が仮説カード a-20261215-h4-dow-swing-break から生成した実験設定（D25 §3.8）。
+# 手で直さない（CI がカードから作り直してバイト単位で一致を確かめる。D25 §3.4）。
+# 成績の数値を書かない。
+
+schema_version: 2
+id: "c_a20261215_h4_dow_swing_break_eurusd"
+version: 2
+lineage:
+  derived_from:
+    experiment_id: "85662d663c2e4e9b74be4ec6f451d930e606ddccb5bba92781c98c45c9a4f64f"
+    execution: 1
+  change_kinds: ["PARAMETERS"]
+  note: "証拠は足りており、収益性で落ちた。勝率が低く、平均利益と平均損失の比が損益の分岐に届いていない。多くの fold で山と谷の左右の本数と損切りの倍率がどちらも格子の大きい側の端で選ばれ、その近傍の試行は近傍の床を割った。損切りが確定した谷に近すぎて小さな押しで切られていると見て、両方の軸の値の範囲を大きい側へずらす。"
+hypothesis: "四時間足の左右 3 本の山と谷（直近 180 本から作る）でダウ理論の上昇のときだけ買いを許す。そのうえで、一時間足の左右 S 本（2 か 3）の確定した山と谷（直近 240 本から作る）のうち直近の山を、一時間足の終値が上抜けたら成行で買う。損切りは一時間足の直近の確定した谷から、一時間足の ATR（期間 14、直近 56 本）の K 倍（0.5 か 1.0）だけ下に置き、保有中は一時間足の確定ごとに同じ水準へ損切りを有利な向きにだけ引き上げる。利確は置かず、追従する損切りだけで出る。買いだけ。は、費用を引いた後も、両組で共通基準を満たす"
+research_policy:
+  id: "research_policy"
+  version: 6
+strategy: "configs/strategies/c_a20261215_h4_dow_swing_break_eurusd_v1.yaml"
+environment:
+  calendar: "configs/calendars/fx_ny17_oanda_v1.yaml"
+  timeframes: "configs/calendars/timeframes_v2.yaml"
+  symbols: "configs/symbols"
+snapshots:
+  standard: "4e6eb8d40df023685b6b0739bd202d132c97997de68e8d55f0b4114c89bb917b"
+  candidate: "9c03bc1283e5c7474dc1602104d943fe7985b11c745dae3135813fc7ddee1b19"
+conversion_snapshots:
+  standard: "ecaaf53fcdedbc1977184b390c36e2714c658829341eed3ec5d71588d3bfc622"
+  candidate: "f5214ed8b5e4bc0ca669b1fdd770b8522cc3e924cb96e60f22b08e238c7f25ca"
+swap_table:
+  version_id: "4bcdcbb185fbbcf0ebeedd773e4b664c4e266473cfa8976b50a0c1181c2fbad8"
+  research_part_digest: "568b2679cee1cb5dde66459fd793d5fbb2d8f92a70780ae9c74892e868d503fd"
+execution_series: "EURUSD/15m/bid"
+resolution_hierarchy: ["EURUSD/15m/bid", "EURUSD/1m/bid"]
+seed: 0
+account:
+  account_id: "ACC1"
+  currency: "JPY"
+  initial_balance: "1000000"
+risk_policy:
+  trial_risk_rate: "0.02"
+  account_risk_cap: "0.20"
+execution_policy:
+  entry_delay_bars: 0
+  entry_valid_for: "PT20M"
+  close_valid_for: "PT20M"
+  adverse_fill_limits:
+    EURUSD: "0.0005"
+  reference_quote_source: "EXECUTION_SERIES_LAST_CLOSE"
+cost_model:
+  commission_per_unit: "0"
+  entry_slippage: "0.0001"
+  close_slippage: "0.0001"
+  spread_offset: "0.0002"
+conversion_policy:
+  pivot_currency: "USD"
+  max_observation_skew: "PT30M"
+evaluation:
+  metric_set_version: 4
+search_plan:
+  kind: "GRID"
+  max_trials: 4
+  axes:
+    - instance: "h1_swing"
+      parameter: "strength"
+      values: [3, 4]
+    - instance: "stop_level"
+      parameter: "multiplier"
+      values: [1.0, 1.5]
+split: "STANDARD"
+final_holdout:
+  interval:
+    start: "2024-01-01T00:00:00Z"
+    end: "2100-01-01T00:00:00Z"
+  purpose: "順 11 の実行器のカード a-20261215-h4-dow-swing-break の研究候補の最終検証（D09 §9.10）"
+favored_regimes: ["UP_LOW", "UP_HIGH"]
