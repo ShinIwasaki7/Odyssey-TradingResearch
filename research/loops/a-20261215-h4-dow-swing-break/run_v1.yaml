@@ -1,0 +1,16 @@
+schema_version: 1
+card: "a-20261215-h4-dow-swing-break"
+version: 1
+experiment_id: "c_a20261215_h4_dow_swing_break_eurusd"
+execution: 1
+started_at: "2026-12-15T13:32:05Z"
+finished_at: "2026-12-15T15:31:01Z"
+exit_code: 0
+max_rss_bytes: 7518031872
+record_id: "85662d663c2e4e9b74be4ec6f451d930e606ddccb5bba92781c98c45c9a4f64f"
+artifacts:
+  - path: "runs/experiments/c_a20261215_h4_dow_swing_break_eurusd/v1/experiment_manifest.json"
+    sha256: "2f55171f541f03a62066f4b16e2b230e848384a8ed1da767067b1a98a2841bd5"
+  - path: "runs/experiments/c_a20261215_h4_dow_swing_break_eurusd/v1/search/ledger_execution.json"
+    sha256: "8e7144e8ba25da6b91a776ec0de49f4c7ba38dcebb13dcb6eb4d32a4ee32c9bc"
+memo: null
