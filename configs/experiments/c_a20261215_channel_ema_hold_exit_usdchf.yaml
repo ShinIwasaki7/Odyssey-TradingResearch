@@ -1,0 +1,70 @@
+# generated-by: research_runner card=a-20261215-channel-ema-hold-exit card_sha256=3b1352cb98b8bbcbe617fc19eb7a217831a3cdf9b59a483463a34b09bd074bb0 generator=31a2566f0c84d76e42aff603e476b219864e32aad6edb6059ffcdff13db0fb66
+# 順 11 の実行器が仮説カード a-20261215-channel-ema-hold-exit から生成した実験設定（D25 §3.8）。
+# 手で直さない（CI がカードから作り直してバイト単位で一致を確かめる。D25 §3.4）。
+# 成績の数値を書かない。
+
+schema_version: 2
+id: "c_a20261215_channel_ema_hold_exit_usdchf"
+version: 1
+hypothesis: "一時間足の終値が直近 240 本の一時間足の高値の最大を上抜けたら成行で買う。損切りは直近 M 本（30 か 60）の一時間足の安値の最小に置き、保有中は一時間足の確定ごとに同じ水準へ損切りを有利な向きにだけ引き上げる。あわせて、一時間足の終値が一時間足の EMA（期間 P。50 か 100、直近 300 本）を上回っている間だけ保有を続け、一時間足の確定で終値が EMA を上回らなくなったら成行で決済する。利確は置かない。高値の最大と安値の最小は評価の時点の最新の足を除いて数える。買いだけ。は、費用を引いた後も、両組で共通基準を満たす"
+research_policy:
+  id: "research_policy"
+  version: 6
+strategy: "configs/strategies/c_a20261215_channel_ema_hold_exit_usdchf_v1.yaml"
+environment:
+  calendar: "configs/calendars/fx_ny17_oanda_v1.yaml"
+  timeframes: "configs/calendars/timeframes_v2.yaml"
+  symbols: "configs/symbols"
+snapshots:
+  standard: "1139abd01c3d1f1d4c564e5f123e4a979b42b8ed8ae1fc8b15b0d27752472298"
+  candidate: "3d5e44b84807ddf1e46251e9b430a6bcf0c62323062ceb07dfda1df83fcc6c62"
+conversion_snapshots:
+  standard: "ecaaf53fcdedbc1977184b390c36e2714c658829341eed3ec5d71588d3bfc622"
+  candidate: "f5214ed8b5e4bc0ca669b1fdd770b8522cc3e924cb96e60f22b08e238c7f25ca"
+swap_table:
+  version_id: "4bcdcbb185fbbcf0ebeedd773e4b664c4e266473cfa8976b50a0c1181c2fbad8"
+  research_part_digest: "568b2679cee1cb5dde66459fd793d5fbb2d8f92a70780ae9c74892e868d503fd"
+execution_series: "USDCHF/15m/bid"
+resolution_hierarchy: ["USDCHF/15m/bid", "USDCHF/1m/bid"]
+seed: 0
+account:
+  account_id: "ACC1"
+  currency: "JPY"
+  initial_balance: "1000000"
+risk_policy:
+  trial_risk_rate: "0.02"
+  account_risk_cap: "0.20"
+execution_policy:
+  entry_delay_bars: 0
+  entry_valid_for: "PT20M"
+  close_valid_for: "PT20M"
+  adverse_fill_limits:
+    USDCHF: "0.0005"
+  reference_quote_source: "EXECUTION_SERIES_LAST_CLOSE"
+cost_model:
+  commission_per_unit: "0"
+  entry_slippage: "0.0001"
+  close_slippage: "0.0001"
+  spread_offset: "0.0002"
+conversion_policy:
+  pivot_currency: "USD"
+  max_observation_skew: "PT30M"
+evaluation:
+  metric_set_version: 4
+search_plan:
+  kind: "GRID"
+  max_trials: 4
+  axes:
+    - instance: "hold_ema"
+      parameter: "period"
+      values: [50, 100]
+    - instance: "stop_level"
+      parameter: "lookback"
+      values: [30, 60]
+split: "STANDARD"
+final_holdout:
+  interval:
+    start: "2024-01-01T00:00:00Z"
+    end: "2100-01-01T00:00:00Z"
+  purpose: "順 11 の実行器のカード a-20261215-channel-ema-hold-exit の研究候補の最終検証（D09 §9.10）"
+favored_regimes: ["UP_LOW", "FLAT_HIGH"]

@@ -1,0 +1,20 @@
+schema_version: 1
+card: "a-20261215-channel-ema-hold-exit"
+version: 1
+experiment_id: "c_a20261215_channel_ema_hold_exit_usdchf"
+card_sha256: "3b1352cb98b8bbcbe617fc19eb7a217831a3cdf9b59a483463a34b09bd074bb0"
+change_sha256: null
+generator_digest: "31a2566f0c84d76e42aff603e476b219864e32aad6edb6059ffcdff13db0fb66"
+generated:
+  - path: "configs/experiments/c_a20261215_channel_ema_hold_exit_usdchf.yaml"
+    sha256: "7375dcc64fa2831091d63fcca2bf0a0ae6534a4e9f5b42cc96d8dd43c82bc725"
+  - path: "configs/strategies/c_a20261215_channel_ema_hold_exit_usdchf_v1.yaml"
+    sha256: "bd7a13d036c44408cca4f40c825c60f06938fc6c1c7aa3d514d15034291fe465"
+checks:
+  load: "PASS"
+  compile: "PASS"
+  prepare: "PASS"
+  trial_count: 4
+  rejected_count: 0
+  seconds: 205
+  max_rss_bytes: 7498727424
