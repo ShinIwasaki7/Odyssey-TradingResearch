@@ -1,0 +1,135 @@
+schema_version: 1
+id: "a-20261215-channel-ema-hold-exit"
+mouth: ai
+created_at: "2026-12-15T09:53:15Z"
+title: "channel-ema-hold-exit"
+symbol: USDCHF
+rule: "一時間足の終値が直近 240 本の一時間足の高値の最大を上抜けたら成行で買う。損切りは直近 M 本（30 か 60）の一時間足の安値の最小に置き、保有中は一時間足の確定ごとに同じ水準へ損切りを有利な向きにだけ引き上げる。あわせて、一時間足の終値が一時間足の EMA（期間 P。50 か 100、直近 300 本）を上回っている間だけ保有を続け、一時間足の確定で終値が EMA を上回らなくなったら成行で決済する。利確は置かない。高値の最大と安値の最小は評価の時点の最新の足を除いて数える。買いだけ。"
+strategy:
+  entry_policy: {kind: "IMMEDIATE"}
+  opportunity_validity: {bindings: []}
+  components:
+    - instance_id: "breakout_level"
+      component: "extreme_price"
+      component_version: 1
+      inputs:
+        prices:
+          - "market:USDCHF/1h/bid:HIGH"
+      parameters:
+        lookback: {type: "INT", value: 240}
+        mode: {type: "STR", value: "MAX"}
+      triggers:
+        - {name: "h1", when: "bar_close", series: "USDCHF/1h/bid"}
+    - instance_id: "stop_level"
+      component: "extreme_price"
+      component_version: 1
+      inputs:
+        prices:
+          - "market:USDCHF/1h/bid:LOW"
+      parameters:
+        lookback: {type: "INT", value: 30}
+        mode: {type: "STR", value: "MIN"}
+      triggers:
+        - {name: "h1", when: "bar_close", series: "USDCHF/1h/bid"}
+    - instance_id: "hold_ema"
+      component: "ema"
+      component_version: 1
+      inputs:
+        prices:
+          - "market:USDCHF/1h/bid:CLOSE"
+      parameters:
+        period: {type: "INT", value: 50}
+        window_bars: {type: "INT", value: 300}
+      triggers:
+        - {name: "h1", when: "bar_close", series: "USDCHF/1h/bid"}
+    - instance_id: "above_ema"
+      component: "price_compare"
+      component_version: 1
+      inputs:
+        left:
+          - "market:USDCHF/1h/bid:CLOSE"
+        right:
+          - "output:hold_ema.value"
+      parameters:
+        operator: {type: "STR", value: "GT"}
+      triggers:
+        - {name: "h1", when: "bar_close", series: "USDCHF/1h/bid"}
+    - instance_id: "entry_trigger"
+      component: "breakout_trigger"
+      component_version: 1
+      inputs:
+        price:
+          - "market:USDCHF/1h/bid:CLOSE"
+        level:
+          - "output:breakout_level.level"
+      parameters:
+        direction: {type: "STR", value: "LONG"}
+      triggers:
+        - {name: "h1", when: "bar_close", series: "USDCHF/1h/bid"}
+    - instance_id: "entry_order"
+      component: "market_order_intent"
+      component_version: 1
+      inputs:
+        opportunity:
+          - "output:entry_trigger.opportunity"
+      triggers:
+        - {name: "opp", when: "input_event", input_name: "opportunity"}
+    - instance_id: "initial_stop"
+      component: "level_stop_loss"
+      component_version: 1
+      inputs:
+        opportunity:
+          - "output:entry_trigger.opportunity"
+        level:
+          - "output:stop_level.level"
+      triggers:
+        - {name: "opp", when: "input_event", input_name: "opportunity"}
+    - instance_id: "exit"
+      component: "trailing_stop_with_exit"
+      component_version: 1
+      inputs:
+        position:
+          - "runtime:POSITION"
+        level:
+          - "output:stop_level.level"
+        hold:
+          - "output:above_ema.condition"
+      triggers:
+        - {name: "h1", when: "bar_close", series: "USDCHF/1h/bid"}
+  roles:
+    trigger: "entry_trigger.opportunity"
+    order: "entry_order.intent"
+    protection: "initial_stop.protection"
+    exit: "exit.action"
+  opportunity_concurrency:
+    max_active: 1
+    on_new_trigger: "KEEP_EXISTING"
+    on_order_accepted: "KEEP_OTHERS"
+grid:
+  axes:
+    - {instance: "hold_ema", parameter: "period", values: [50, 100]}
+    - {instance: "stop_level", parameter: "lookback", values: [30, 60]}
+prediction: "上抜けの後に勢いが止まって移動平均の下に戻る取引を、安値の最小の損切りに触れる前に出すので、追従する損切りだけで出る形より一件あたりの負けが小さくなり、保有が短くなる。値動きの小さい横ばいでは上抜けの直後に移動平均の下へ戻って小さく出る取引が多く、勝率は下がる。流れの続く局面では移動平均の上に留まって大きな勝ちは残る。移動平均の期間が短い側では保有がさらに短く、取引が増える。"
+inspiration: "過去のカードの比較表と分析メモで、長い範囲の上抜けを追従する損切りで伸ばす形が試行数で割り引いた確率だけで落ち、値動きの小さい局面の負けは損切りの余裕を広げても減らず上抜けそのものが続かないことによるという読み、損切りの範囲の軸を動かしても勝率と値幅が打ち消し合ったという読みと、部品のカタログから。出口に保有の条件を持つ追従の部品を使い、終値と移動平均の比較を保有の条件として上抜けにつなぐ接続は既存の宣言に無く、まだ使われていない通貨で確かめる形にした。"
+evidence_estimate: {frequency_band: MEDIUM, reaches_floor: LIKELY}
+favored_regimes: ["UP_LOW", "FLAT_HIGH"]
+read_scope:
+  - "rules/d25_3_1.md"
+  - "rules/d25_3_9.md"
+  - "rules/research_policy_v6.yaml"
+  - "catalog/components.json"
+  - "records/research/hypotheses/queue/a-20261215-vol-expand-channel.yaml"
+  - "records/research/hypotheses/taken/a-20261213-channel-atr-trail.yaml"
+  - "records/research/hypotheses/taken/a-20261215-channel-band-trail.yaml"
+  - "records/research/hypotheses/taken/a-20261215-h4-dow-channel.yaml"
+  - "records/research/hypotheses/taken/a-20261215-keltner-break-trail.yaml"
+  - "records/research/hypotheses/done/a-20261125-channel-trail-long.yaml"
+  - "records/research/hypotheses/done/a-20261125-downtrend-break-trail.yaml"
+  - "records/research/hypotheses/done/a-20261125-uptrend-low-reclaim.yaml"
+  - "records/research/hypotheses/done/h-20261117-daily-up-dip-turn.yaml"
+  - "records/research/hypotheses/done/h-20261204-h4-dow-fib-pullback.yaml"
+  - "analysis/c_a20261125_channel_trail_long_gbpjpy/v3/comparison.md"
+  - "analysis/c_a20261125_downtrend_break_trail_audusd/v2/comparison.md"
+  - "analysis/c_a20261213_channel_atr_trail_usdjpy/v2/analysis_memo.md"
+  - "analysis/c_a20261215_h4_dow_channel_eurjpy/v2/analysis_memo.md"
+  - "analysis/c_a20261215_keltner_break_trail_gbpjpy/v1/analysis_memo.md"
