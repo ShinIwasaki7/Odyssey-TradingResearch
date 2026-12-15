@@ -136,6 +136,7 @@ def test_the_demo_writes_every_kind_of_page(demo: Path) -> None:
         "index.html",
         "progress.html",
         "strategies/c_a20261205_trend_reclaim_eurjpy.html",
+        "variants/cost_unreadable.html",
         "variants/intake_capped.html",
         "variants/runner_missing.html",
         "variants/runner_paused.html",
@@ -228,7 +229,9 @@ def test_p8_caps_use_plain_words_and_disappear_when_null(demo: Path) -> None:
     # 上限があるときは「自動で始まります」の文を出さない（待っているカードが無いときの文）。
     assert "自動で始まります" not in capped
     page = _read(demo / "progress.html")  # 上限が null（設定が無い）: 上限の行が無い
-    assert "始めたカード" not in page and "上限" not in page
+    # （「上限」の字は計算の見込みの箱の「/ 上限 $50」にあるので、上限の行の文で確かめる。）
+    assert "始めたカード" not in page and "上限に達した" not in page
+    assert "上限で待っている" not in page and "上限 $50" in page
 
 
 def test_the_auto_start_sentence_only_when_no_cap_is_known(tmp_path: Path) -> None:

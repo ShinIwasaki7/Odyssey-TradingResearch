@@ -1,0 +1,135 @@
+schema_version: 1
+id: "a-20261215-keltner-break-trail"
+mouth: ai
+created_at: "2026-12-15T00:55:15Z"
+title: "keltner-break-trail"
+symbol: GBPJPY
+rule: "一時間足の EMA（期間 50、直近 150 本）に、一時間足の ATR（期間 14、直近 56 本）の K 倍（2.0 か 3.0）を足した上側の帯を作り、一時間足の終値がその帯を上抜けたら成行で買う。損切りは直近 M 本（30 か 60）の一時間足の安値の最小に置き、保有中は一時間足の確定ごとに同じ水準へ損切りを有利な向きにだけ引き上げる。利確は置かず、追従する損切りだけで出る。安値の最小は評価の時点の最新の足を除いて数える。買いだけ。"
+strategy:
+  entry_policy: {kind: "IMMEDIATE"}
+  opportunity_validity: {bindings: []}
+  components:
+    - instance_id: "mid_ema"
+      component: "ema"
+      component_version: 1
+      inputs:
+        prices:
+          - "market:GBPJPY/1h/bid:CLOSE"
+      parameters:
+        period: {type: "INT", value: 50}
+        window_bars: {type: "INT", value: 150}
+      triggers:
+        - {name: "h1", when: "bar_close", series: "GBPJPY/1h/bid"}
+    - instance_id: "h1_atr"
+      component: "atr"
+      component_version: 1
+      inputs:
+        highs:
+          - "market:GBPJPY/1h/bid:HIGH"
+        lows:
+          - "market:GBPJPY/1h/bid:LOW"
+        closes:
+          - "market:GBPJPY/1h/bid:CLOSE"
+      parameters:
+        period: {type: "INT", value: 14}
+        window_bars: {type: "INT", value: 56}
+      triggers:
+        - {name: "h1", when: "bar_close", series: "GBPJPY/1h/bid"}
+    - instance_id: "upper_band"
+      component: "buffered_level"
+      component_version: 1
+      inputs:
+        level:
+          - "output:mid_ema.value"
+        offset:
+          - "output:h1_atr.value"
+      parameters:
+        multiplier: {type: "FLOAT", value: 2.0}
+        side: {type: "STR", value: "ABOVE"}
+      triggers:
+        - {name: "h1", when: "bar_close", series: "GBPJPY/1h/bid"}
+    - instance_id: "stop_level"
+      component: "extreme_price"
+      component_version: 1
+      inputs:
+        prices:
+          - "market:GBPJPY/1h/bid:LOW"
+      parameters:
+        lookback: {type: "INT", value: 30}
+        mode: {type: "STR", value: "MIN"}
+      triggers:
+        - {name: "h1", when: "bar_close", series: "GBPJPY/1h/bid"}
+    - instance_id: "entry_trigger"
+      component: "breakout_trigger"
+      component_version: 1
+      inputs:
+        price:
+          - "market:GBPJPY/1h/bid:CLOSE"
+        level:
+          - "output:upper_band.level"
+      parameters:
+        direction: {type: "STR", value: "LONG"}
+      triggers:
+        - {name: "h1", when: "bar_close", series: "GBPJPY/1h/bid"}
+    - instance_id: "entry_order"
+      component: "market_order_intent"
+      component_version: 1
+      inputs:
+        opportunity:
+          - "output:entry_trigger.opportunity"
+      triggers:
+        - {name: "opp", when: "input_event", input_name: "opportunity"}
+    - instance_id: "initial_stop"
+      component: "level_stop_loss"
+      component_version: 1
+      inputs:
+        opportunity:
+          - "output:entry_trigger.opportunity"
+        level:
+          - "output:stop_level.level"
+      triggers:
+        - {name: "opp", when: "input_event", input_name: "opportunity"}
+    - instance_id: "trailing"
+      component: "trailing_stop"
+      component_version: 1
+      inputs:
+        position:
+          - "runtime:POSITION"
+        level:
+          - "output:stop_level.level"
+      triggers:
+        - {name: "h1", when: "bar_close", series: "GBPJPY/1h/bid"}
+  roles:
+    trigger: "entry_trigger.opportunity"
+    order: "entry_order.intent"
+    protection: "initial_stop.protection"
+    exit: "trailing.action"
+  opportunity_concurrency:
+    max_active: 1
+    on_new_trigger: "KEEP_EXISTING"
+    on_order_accepted: "KEEP_OTHERS"
+grid:
+  axes:
+    - {instance: "upper_band", parameter: "multiplier", values: [2.0, 3.0]}
+    - {instance: "stop_level", parameter: "lookback", values: [30, 60]}
+prediction: "値動きの大きい横ばいから上に放たれる場面で取引が起き、勝ちはそこに寄る。帯の幅が値動きに合わせて広がるので、値動きの大きい時期の弱い上抜けで入ることが、高値の最大を使う上抜けより減る。値動きの小さい横ばいでは帯が狭まって入りやすくなり、小さな負けが続く形は残る。倍率の大きい側では取引が減り、勝率が上がる。"
+inspiration: "過去のカードの比較表と分析メモで、長い範囲の上抜けを追従する損切りで伸ばす形が釣り合いの条件まで届き、利益が値動きの大きい横ばいの局面に寄り、損切りの範囲の選ばれ方が短い側に偏ったという読みと、部品のカタログから。入場の水準を高値の最大ではなく、移動平均から値動きの大きさの倍数だけ上に置いた帯に替える接続は既存の宣言に無い。"
+evidence_estimate: {frequency_band: MEDIUM, reaches_floor: LIKELY}
+favored_regimes: ["FLAT_HIGH", "UP_LOW"]
+read_scope:
+  - "rules/d25_3_1.md"
+  - "rules/d25_3_9.md"
+  - "rules/research_policy_v6.yaml"
+  - "catalog/components.json"
+  - "records/research/hypotheses/queue/a-20261213-channel-atr-trail.yaml"
+  - "records/research/hypotheses/done/a-20261125-channel-trail-long.yaml"
+  - "records/research/hypotheses/done/a-20261125-downtrend-break-trail.yaml"
+  - "records/research/hypotheses/done/a-20261125-uptrend-low-reclaim.yaml"
+  - "records/research/hypotheses/done/h-20261117-daily-up-dip-turn.yaml"
+  - "records/research/hypotheses/done/h-20261204-h4-dow-fib-pullback.yaml"
+  - "records/research/hypotheses/done/h-20261204-h4-dow-fib-pullback-4.yaml"
+  - "analysis/c_a20261125_channel_trail_long_gbpjpy/v2/analysis_memo.md"
+  - "analysis/c_a20261125_channel_trail_long_gbpjpy/v3/comparison.md"
+  - "analysis/c_a20261125_downtrend_break_trail_audusd/v2/comparison.md"
+  - "analysis/c_a20261125_uptrend_low_reclaim_eurjpy/v2/comparison.md"
+  - "analysis/c_h20261204_h4_dow_fib_pullback_usdjpy/v2/comparison.md"
