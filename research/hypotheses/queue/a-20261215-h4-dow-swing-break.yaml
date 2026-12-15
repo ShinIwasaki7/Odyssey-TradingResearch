@@ -1,0 +1,163 @@
+schema_version: 1
+id: "a-20261215-h4-dow-swing-break"
+mouth: ai
+created_at: "2026-12-15T09:53:15Z"
+title: "h4-dow-swing-break"
+symbol: EURUSD
+rule: "四時間足の左右 3 本の山と谷（直近 180 本から作る）でダウ理論の上昇のときだけ買いを許す。そのうえで、一時間足の左右 S 本（2 か 3）の確定した山と谷（直近 240 本から作る）のうち直近の山を、一時間足の終値が上抜けたら成行で買う。損切りは一時間足の直近の確定した谷から、一時間足の ATR（期間 14、直近 56 本）の K 倍（0.5 か 1.0）だけ下に置き、保有中は一時間足の確定ごとに同じ水準へ損切りを有利な向きにだけ引き上げる。利確は置かず、追従する損切りだけで出る。買いだけ。"
+strategy:
+  entry_policy: {kind: "IMMEDIATE"}
+  opportunity_validity: {bindings: []}
+  components:
+    - instance_id: "h4_trend"
+      component: "dow_trend"
+      component_version: 1
+      inputs:
+        highs:
+          - "market:EURUSD/4h_ny17/bid:HIGH"
+        lows:
+          - "market:EURUSD/4h_ny17/bid:LOW"
+        closes:
+          - "market:EURUSD/4h_ny17/bid:CLOSE"
+      parameters:
+        direction: {type: "STR", value: "UP"}
+        strength: {type: "INT", value: 3}
+        window_bars: {type: "INT", value: 180}
+      triggers:
+        - {name: "h4", when: "bar_close", series: "EURUSD/4h_ny17/bid"}
+    - instance_id: "no_short"
+      component: "constant_condition"
+      component_version: 1
+      parameters:
+        value: {type: "BOOL", value: false}
+      triggers:
+        - {name: "h1", when: "bar_close", series: "EURUSD/1h/bid"}
+    - instance_id: "market_state"
+      component: "permission_from_condition"
+      component_version: 1
+      inputs:
+        long_allowed:
+          - "output:h4_trend.condition"
+        short_allowed:
+          - "output:no_short.condition"
+      triggers:
+        - {name: "h1", when: "bar_close", series: "EURUSD/1h/bid"}
+    - instance_id: "h1_swing"
+      component: "swing_points"
+      component_version: 1
+      inputs:
+        highs:
+          - "market:EURUSD/1h/bid:HIGH"
+        lows:
+          - "market:EURUSD/1h/bid:LOW"
+      parameters:
+        strength: {type: "INT", value: 2}
+        window_bars: {type: "INT", value: 240}
+      triggers:
+        - {name: "h1", when: "bar_close", series: "EURUSD/1h/bid"}
+    - instance_id: "h1_atr"
+      component: "atr"
+      component_version: 1
+      inputs:
+        highs:
+          - "market:EURUSD/1h/bid:HIGH"
+        lows:
+          - "market:EURUSD/1h/bid:LOW"
+        closes:
+          - "market:EURUSD/1h/bid:CLOSE"
+      parameters:
+        period: {type: "INT", value: 14}
+        window_bars: {type: "INT", value: 56}
+      triggers:
+        - {name: "h1", when: "bar_close", series: "EURUSD/1h/bid"}
+    - instance_id: "stop_level"
+      component: "buffered_level"
+      component_version: 1
+      inputs:
+        level:
+          - "output:h1_swing.last_low"
+        offset:
+          - "output:h1_atr.value"
+      parameters:
+        multiplier: {type: "FLOAT", value: 0.5}
+        side: {type: "STR", value: "BELOW"}
+      triggers:
+        - {name: "h1", when: "bar_close", series: "EURUSD/1h/bid"}
+    - instance_id: "entry_trigger"
+      component: "breakout_trigger"
+      component_version: 1
+      inputs:
+        price:
+          - "market:EURUSD/1h/bid:CLOSE"
+        level:
+          - "output:h1_swing.last_high"
+      parameters:
+        direction: {type: "STR", value: "LONG"}
+      triggers:
+        - {name: "h1", when: "bar_close", series: "EURUSD/1h/bid"}
+    - instance_id: "entry_order"
+      component: "market_order_intent"
+      component_version: 1
+      inputs:
+        opportunity:
+          - "output:entry_trigger.opportunity"
+      triggers:
+        - {name: "opp", when: "input_event", input_name: "opportunity"}
+    - instance_id: "initial_stop"
+      component: "level_stop_loss"
+      component_version: 1
+      inputs:
+        opportunity:
+          - "output:entry_trigger.opportunity"
+        level:
+          - "output:stop_level.level"
+      triggers:
+        - {name: "opp", when: "input_event", input_name: "opportunity"}
+    - instance_id: "trailing"
+      component: "trailing_stop"
+      component_version: 1
+      inputs:
+        position:
+          - "runtime:POSITION"
+        level:
+          - "output:stop_level.level"
+      triggers:
+        - {name: "h1", when: "bar_close", series: "EURUSD/1h/bid"}
+  roles:
+    market_state: "market_state.permission"
+    trigger: "entry_trigger.opportunity"
+    order: "entry_order.intent"
+    protection: "initial_stop.protection"
+    exit: "trailing.action"
+  opportunity_concurrency:
+    max_active: 1
+    on_new_trigger: "KEEP_EXISTING"
+    on_order_accepted: "KEEP_OTHERS"
+grid:
+  axes:
+    - {instance: "h1_swing", parameter: "strength", values: [2, 3]}
+    - {instance: "stop_level", parameter: "multiplier", values: [0.5, 1.0]}
+prediction: "四時間足が上昇の間に、一時間足の押しの後の戻り高値を上抜けた所で入るので、長い範囲の高値の最大を待つ形より入場が早く、取引が多い。損切りが直近の谷に近いので一件あたりの負けは小さく、勝率は低めになる。上昇の続く局面では谷の切り上げに合わせて損切りが上がり、勝ちが伸びる。四時間足が上昇でない局面では入らない。山と谷の左右の本数が多い側では取引が減り、倍率の大きい側では勝率が上がって保有が長くなる。"
+inspiration: "過去のカードの比較表と分析メモで、長い範囲の上抜けに上の時間足のダウ理論の条件を付けた形が取引の少なさから確率の材料のばらつきが大きく、割り引いた確率で落ちたという読み、長い範囲の上抜けが値動きの小さい局面で続かないという読みと、人間のカードの山と谷の扱い、部品のカタログから。上の時間足の上昇を市場の状態にし、一時間足の確定した山の上抜けで入り、確定した谷から値動きの大きさの倍数だけ下げた水準で追う接続は既存の宣言に無く、まだ使われていない構成を別の通貨で確かめる形にした。"
+evidence_estimate: {frequency_band: MEDIUM, reaches_floor: LIKELY}
+favored_regimes: ["UP_LOW", "UP_HIGH"]
+read_scope:
+  - "rules/d25_3_1.md"
+  - "rules/d25_3_9.md"
+  - "rules/research_policy_v6.yaml"
+  - "catalog/components.json"
+  - "records/research/hypotheses/queue/a-20261215-vol-expand-channel.yaml"
+  - "records/research/hypotheses/taken/a-20261213-channel-atr-trail.yaml"
+  - "records/research/hypotheses/taken/a-20261215-channel-band-trail.yaml"
+  - "records/research/hypotheses/taken/a-20261215-h4-dow-channel.yaml"
+  - "records/research/hypotheses/taken/a-20261215-keltner-break-trail.yaml"
+  - "records/research/hypotheses/done/a-20261125-channel-trail-long.yaml"
+  - "records/research/hypotheses/done/a-20261125-downtrend-break-trail.yaml"
+  - "records/research/hypotheses/done/a-20261125-uptrend-low-reclaim.yaml"
+  - "records/research/hypotheses/done/h-20261117-daily-up-dip-turn.yaml"
+  - "records/research/hypotheses/done/h-20261204-h4-dow-fib-pullback.yaml"
+  - "analysis/c_a20261125_channel_trail_long_gbpjpy/v3/comparison.md"
+  - "analysis/c_a20261125_downtrend_break_trail_audusd/v2/comparison.md"
+  - "analysis/c_a20261213_channel_atr_trail_usdjpy/v2/analysis_memo.md"
+  - "analysis/c_a20261215_h4_dow_channel_eurjpy/v2/analysis_memo.md"
+  - "analysis/c_a20261215_keltner_break_trail_gbpjpy/v1/analysis_memo.md"
