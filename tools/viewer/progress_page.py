@@ -39,7 +39,14 @@
 上限の判定と同じ数え）と「/ 上限 $<月の上限>」と棒、内訳（使った分・走っている仕事の残り・
 置き場）を出す。研究の置き場が設定に無いときは欄を出さない。動いているカードの行と最近終わった
 カードの表に、カードごとの計算費用（外の仕事の記録の使った分の合計。Mac で記録が無ければ
-「$0（Mac）」）を出す。実際の請求の 2 つの箱は実装 PR 4。
+「$0（Mac）」）を出す。
+
+実際の請求（D43 §7.1・§7.3、仮置き 33〜36、実装 PR 4）: 費用の欄の 3 つ目の箱の前に「実際の
+請求（M/D まで）」「月末の請求見込み」の 2 つの箱を置く。材料は請求の記録
+（`runs/viewer/aws_bill.json`）。
+1 回の処理の中で、進行状況の画面を書く前に `tools.viewer.aws_bill` が 1 日 1 回だけ AWS の Cost
+Explorer に問い合わせて記録を書き直す（研究の置き場が設定にあるときだけ。鍵は `compute.yaml` の
+`aws.profile`）。取得の失敗は記録とログに残すだけで、ほかの欄と研究の実行基盤には何も起こさない。
 
 - 失敗は実行器に何も起こさない。失敗は `runs/viewer/progress.log` に残し、次の 5 分でやり直す。
   画面は書きかけの名前に書いてから置き換える（前回の画面を壊さない）。
@@ -67,10 +74,12 @@ from typing import Final
 from xml.sax.saxutils import escape
 
 from tools.ops.hypothesis_cards.repo import ToolFailure
-from tools.ops.research_runner.compute import PLACE_MAC
+from tools.ops.research_runner.compute import PLACE_MAC, load_compute
 from tools.ops.research_runner.intake import mouth_of_card
 from tools.ops.research_runner.state import CardPhase, GlobalPhase
 from tools.ops.research_runner.texts import place_label
+from tools.viewer import aws_bill
+from tools.viewer.aws_bill import BillBox, CostSource
 from tools.viewer.names import StrategyName, card_strategy_name
 from tools.viewer.progress_data import (
     BANDS,
@@ -394,12 +403,28 @@ def _card_cost(
     return _dollars(0.0) + suffix
 
 
-def _costs_html(costs: Costs | None) -> str:
+_TONE_CLASS: Final = {
+    aws_bill.TONE_PLAIN: "s",
+    aws_bill.TONE_RED: "s warn",
+    aws_bill.TONE_ORANGE: "s stale",
+}
+
+
+def _bill_box(box: BillBox) -> str:
+    """実際の請求の箱 1 つ（D43 §7.1 の表）。値が無ければ大きな数は「—」。"""
+    value = "—" if box.value is None else _dollars(box.value)
+    return (
+        f"<div class='box'><div class='k'>{_e(box.label)}</div><div class='v'>{_e(value)}</div>"
+        f"<div class='{_TONE_CLASS[box.tone]}'>{_e(box.note)}</div></div>"
+    )
+
+
+def _costs_html(costs: Costs | None, bill: aws_bill.BillView | None = None) -> str:
     """「今月（M 月）の AWS の費用」の欄（D43 §7.1）。
 
-    実装 PR 3 は 3 つ目の箱「実行基盤の計算（いま）」だけを出す（実際の請求の 2 つの箱は実装
-    PR 4 で、この箱の前に足す）。研究の置き場が設定に無いとき（AWS を使わない設定）は欄ごと
-    出さない（§7.2）。月は UTC の月（仮置き 28）。
+    箱の並びは見本どおり「実際の請求（M/D まで）」→「月末の請求見込み」→「実行基盤の計算
+    （いま）」。`bill` が `None`（材料を手で作ったとき）は 3 つ目の箱だけを出す。研究の置き場が
+    設定に無いとき（AWS を使わない設定）は欄ごと出さない（§7.2）。月は UTC の月（仮置き 28）。
     """
     if costs is None or not costs.shown:
         return ""
@@ -431,9 +456,10 @@ def _costs_html(costs: Costs | None) -> str:
             f"置き場 {_e(_dollars(spend.storage))}</div>"
         )
     box = f"<div class='box'><div class='k'>実行基盤の計算（いま）</div>{body}</div>"
+    billed = "" if bill is None else _bill_box(bill.actual) + _bill_box(bill.forecast)
     return (
         f"<section class='costs'><h2>今月（{month} 月）の AWS の費用</h2>"
-        f"<div class='boxes'>{box}</div></section>"
+        f"<div class='boxes'>{billed}{box}</div></section>"
     )
 
 
@@ -625,8 +651,8 @@ def render(
 
     上の帯（D43 §3）の「戦略と結果」は `results_href`（1 つの研究の画面。無ければ `None`。`tick`
     が `style.results_href` で決める）。右端は「更新 HH:MM（5 分ごと）」。並びは見本
-    （`docs/design/D43_mockup/Main.dc.html`）の順: 見出し → 今月の AWS の費用（D43 §7.1。実装
-    PR 3 は計算の見込みの箱だけ。実際の請求の 2 つの箱は実装 PR 4）→ いま動いているカード →
+    （`docs/design/D43_mockup/Main.dc.html`）の順: 見出し → 今月の AWS の費用（D43 §7.1。実際の
+    請求・月末の請求見込み・実行基盤の計算の 3 つの箱）→ いま動いているカード →
     止まっているカード → 待っているカード → 最近終わったカード。
     """
     bar = top_bar(
@@ -635,7 +661,7 @@ def render(
         results=results_href,
         right=f"更新 {_clock(snapshot.now, snapshot.now)}（5 分ごと）",
     )
-    sections = [_header(snapshot, notes), _costs_html(snapshot.costs)]
+    sections = [_header(snapshot, notes), _costs_html(snapshot.costs, snapshot.bill)]
     if snapshot.runner is not None or snapshot.running:
         body = "".join(_running(row, snapshot.costs) for row in snapshot.running) or (
             "<p class='empty'>いま動いているカードはありません。</p>"
@@ -733,6 +759,7 @@ section.costs h2 { margin-bottom: 12px; }
 .box .s { color: var(--sub); font-size: 13px; margin-top: 6px; }
 .box .s.parts { margin-top: 2px; }
 .box .s.warn { color: var(--red); font-weight: 700; }
+.box .s.stale { color: var(--aws); font-weight: 700; }
 .empty { color: var(--sub); margin: 0; }
 footer { padding-block: 28px 0; font-size: 13px; color: var(--sub); }
 """
@@ -775,17 +802,23 @@ def _logger(paths: Paths, now: datetime) -> Callable[[str], None]:
     return log
 
 
+#: 請求の口を作る関数（プロファイルの名前 → 口。試験では偽物に替える。D43 §7.3.1）。
+BillSourceFactory = Callable[[str | None], CostSource]
+
+
 def tick(
     repo: Path,
     *,
     now: datetime,
     git: Git,
     rebuild: Rebuilder,
+    bill: BillSourceFactory | None = None,
 ) -> int:
     """5 分ごとの 1 回。進行状況の画面を書けたら 0。
 
     手元の画面と写しの画面は、指紋の計算・作り直し・記録を別々に行う（仮置き 23）。片方が読めない・
-    失敗しても、もう片方の判断に効かない。
+    失敗しても、もう片方の判断に効かない。`bill` が `None` なら AWS の請求を取ってこない（記録に
+    あるものだけを出す。試験の既定）。
     """
     paths = Paths(repo)
     log = _logger(paths, now)
@@ -803,6 +836,11 @@ def tick(
             else:
                 notes.append(f"{_LOCAL_SCREEN}の作り直しに失敗した（次の 5 分でやり直す）")
     notes.extend(_tick_store(paths, now, git, rebuild, log))
+    if bill is not None:
+        try:
+            _tick_bill(paths, now, bill, log)
+        except Exception as exc:  # noqa: BLE001  請求の失敗は進行状況の画面のほかの欄に効かせない
+            log(f"AWS の請求の 1 回分が失敗した: {type(exc).__name__}: {exc}")
     snapshot, book = collect(paths, now, load_seen(paths.seen))
     if book is not None:
         save_seen(paths.seen, book)
@@ -838,6 +876,49 @@ def _tick_store(
     save_fingerprint(paths.fingerprint_store, current, now)
     log("研究の画面（研究の置き場）と読み戻しを作り直した")
     return []
+
+
+def _tick_bill(
+    paths: Paths, now: datetime, source: BillSourceFactory, log: Callable[[str], None]
+) -> None:
+    """実際の請求の 1 回分（D43 §7.3.1、表 2-3）。呼ぶ時機に当たったときだけ問い合わせる。
+
+    研究の置き場が設定に無い（AWS を使わない）・設定が読めないときは問い合わせない（費用の欄も
+    出ない・鍵が分からない）。失敗は記録とログに残し、ほかの欄に効かせない。
+    """
+    try:
+        settings = load_compute(paths.compute)
+    except ToolFailure:
+        return
+    if settings.aws is None or settings.aws.research_bucket is None:
+        return
+    record = aws_bill.load_record(paths.bill)
+    if not aws_bill.due(record, now):
+        return
+    try:
+        new = aws_bill.fetch(record, source(settings.aws.profile), now)
+    except Exception as exc:  # noqa: BLE001  口を作れない誤りも「そのほか」として記録する
+        log(f"AWS の請求の口を作れない: {type(exc).__name__}")
+        new = aws_bill.fetch(record, _Broken(), now)
+    try:
+        aws_bill.save_record(paths.bill, new)
+    except OSError as exc:
+        log(f"AWS の請求の記録を書けない: {exc}")
+        return
+    if new.last_error is None:
+        log("AWS の請求を取ってきた")
+    else:
+        log(f"AWS の請求を取ってこられなかった（{new.last_error}。1 時間後にやり直す）")
+
+
+class _Broken:
+    """作れなかった口の代わり（どの問い合わせも「そのほか」の誤り）。"""
+
+    def actual(self, start: object, end: object) -> float:
+        raise aws_bill.BillFailure(aws_bill.ERROR_OTHER, "口を作れない")
+
+    def forecast(self, start: object, end: object) -> float | None:
+        raise aws_bill.BillFailure(aws_bill.ERROR_OTHER, "口を作れない")
 
 
 # --- launchd の定義 --------------------------------------------------------------
@@ -917,7 +998,13 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     now = datetime.now(UTC)
     try:
-        return tick(repo, now=now, git=Git(_run), rebuild=_rebuild_run)
+        return tick(
+            repo,
+            now=now,
+            git=Git(_run),
+            rebuild=_rebuild_run,
+            bill=aws_bill.CostExplorer.for_profile,
+        )
     except Exception as exc:  # noqa: BLE001  失敗は記録に残して次の 5 分でやり直す（実行器に効かせない）
         _logger(Paths(repo), now)(f"進行状況の画面を書けなかった: {type(exc).__name__}: {exc}")
         print(f"進行状況の画面を書けなかった: {type(exc).__name__}", file=sys.stderr)

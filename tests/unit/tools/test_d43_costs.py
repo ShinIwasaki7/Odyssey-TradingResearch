@@ -132,8 +132,8 @@ def test_p4_the_compute_box_matches_the_records(demo: Path) -> None:
     assert "aria-label='上限の 16%'><span style='width: 16%'></span>" in box
     assert "<div class='s'>稼働時間 × 単価。5 分ごとに更新</div>" in box
     assert "使った分 $4.30・走っている仕事の残り $1.80・置き場 $2.00" in box
-    # 実際の請求の 2 つの箱は実装 PR 4（この PR では出さない）。
-    assert "実際の請求" not in box and "月末の請求見込み" not in box
+    # 実際の請求の 2 つの箱（実装 PR 4）は、この箱の前に並ぶ（試験は test_d43_bill.py）。
+    assert box.index("実際の請求") < box.index("月末の請求見込み") < box.index("実行基盤の計算")
 
 
 def test_p4_box_is_the_same_count_as_the_monthly_budget_check(tmp_path: Path) -> None:

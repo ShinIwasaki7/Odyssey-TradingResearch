@@ -2,7 +2,7 @@
 
 人間が見本（ゴール。`docs/design/D43_mockup/`）と実物を見比べる（D43 §11.2 の照合表）ために、
 **すべて架空の材料**（カード 3 枚・研究の実行基盤の状態・場所の記録・出来事の記録・外の仕事の
-記録・計算機の設定）を一時のフォルダに作り、そこから本物の道具の関数で画面を書く。本物の
+記録・計算機の設定・請求の記録）を一時のフォルダに作り、そこから本物の道具の関数で画面を書く。本物の
 `runs/`・作業用の写し・`research/` は開かない（D43 §10）。カードの名前・通貨・時刻・金額は
 すべて架空（成績・判定の値は無い）。
 
@@ -12,8 +12,9 @@
 
 書くもの（`--out` の下。上の帯の行き先は同じフォルダの中で届く）:
 
-- `progress.html`: 進行状況の画面（照合表の P1・P2・P5〜P7 と、P4 の 3 つ目の箱「実行基盤の
-  計算（いま）」。実際の請求の 2 つの箱は実装 PR 4）。
+- `progress.html`: 進行状況の画面（照合表の P1・P2・P4〜P7。P4 は 3 つの箱「実際の請求（M/D
+  まで）」「月末の請求見込み」「実行基盤の計算（いま）」。請求は架空の記録から読み、AWS は
+  呼ばない）。
 - `index.html`: 戦略と結果の一覧のページ（照合表の R1〜R12・R14。架空の 45 戦略: 終わった戦略
   37 件（表示名の重なる 2 件・両組で割れた 1 件・結果なし 1 件・去年に終わった 1 件を含む）・
   カードより前の実験 3 件・見本のカード 4 枚（進行中 1・待ち 1・終わった 2）・実行基盤の状態に
@@ -21,7 +22,8 @@
 - `strategies/<実験の名前>.html`: 戦略のページ（照合表の S1〜S11）。
 - `cards/<カード>.html`: 詳しい説明のページ（照合表の D1・D2）。
 - `variants/*.html`: 進行状況の画面の見出しの 4 つの場合（P3）と、始めたカードの枚数の上限を
-  置いたとき（P8）と、外の仕事の記録が読めないとき（P4 の 3 つ目の箱の「数えられません」）。
+  置いたとき（P8）と、外の仕事の記録が読めないとき（P4 の 3 つ目の箱の「数えられません」）と、
+  実際の請求が取れないときの 6 つの表示（P4。`bill_*.html`。D43 §7.1 の表の行の順）。
 - `variants/results_fallback/`: 実行基盤の状態が読めないときの一覧（R13）。
   `variants/results_stale/`: 作業用の写しを 2 時間前に取ってきた一覧（R15。開くと右端が橙）。
 
@@ -56,6 +58,13 @@ from tools.ops.research_runner.state import (
     format_time,
 )
 from tools.viewer import progress_page, research_viewer, style
+from tools.viewer.aws_bill import (
+    ERROR_DENIED,
+    ERROR_UNREACHABLE,
+    FORECAST_UNAVAILABLE,
+    BillRecord,
+    save_record,
+)
 from tools.viewer.progress_data import Paths, collect
 
 __all__ = ["DEMO_CARDS", "build", "main"]
@@ -312,6 +321,58 @@ def _write_state(
          "card": "h-20261201-dow-fib-sample"},
     ]  # fmt: skip
     events.write_text("".join(json.dumps(line) + "\n" for line in lines), encoding="utf-8")
+
+
+def _bill(now: datetime, *, fetched: datetime | None = None) -> BillRecord:
+    """架空の請求の記録（D43 §7.3.1 の項目。金額は架空で、見本と同じ $11.82 ＋ 予測 $7.68 =
+    月末の見込み $19.50）。値の月は `now` の月（UTC）、実際の分は取ってきた日（UTC）の前の日
+    まで。"""
+    moment = fetched or now - timedelta(hours=1)
+    return BillRecord(
+        month=format_time(now)[:7],
+        actual_usd=11.82,
+        actual_through=(moment.astimezone(UTC).date() - timedelta(days=1)).isoformat(),
+        forecast_usd=7.68,
+        fetched_at=format_time(moment),
+        last_attempt_at=format_time(moment),
+    )
+
+
+def _bill_cases(now: datetime) -> dict[str, BillRecord | None]:
+    """実際の請求が取れないときの 6 つの表示（D43 §7.1 の表の行の順。架空の記録）。"""
+    normal = _bill(now)
+    attempt = format_time(now - timedelta(minutes=20))
+    last_month = now.astimezone(UTC).replace(day=1) - timedelta(days=1)
+    return {
+        # 1. まだ取得していない（記録が無い）。
+        "bill_missing": None,
+        # 2. 最後の取得が失敗（権限が無い）。成功が一度も無い（人間の作業の前の形）。
+        "bill_denied": BillRecord(last_attempt_at=attempt, last_error=ERROR_DENIED),
+        # 3. 最後の取得が失敗（届かない）。今月の前回の値を出す。
+        "bill_unreachable": BillRecord(
+            month=normal.month,
+            actual_usd=normal.actual_usd,
+            actual_through=normal.actual_through,
+            forecast_usd=normal.forecast_usd,
+            fetched_at=normal.fetched_at,
+            last_attempt_at=attempt,
+            last_error=ERROR_UNREACHABLE,
+        ),
+        # 4. 予測だけ出ない（AWS の履歴が足りない）。
+        "bill_no_forecast": BillRecord(
+            month=normal.month,
+            actual_usd=normal.actual_usd,
+            actual_through=normal.actual_through,
+            forecast_usd=None,
+            forecast_problem=FORECAST_UNAVAILABLE,
+            fetched_at=normal.fetched_at,
+            last_attempt_at=normal.last_attempt_at,
+        ),
+        # 5. 月が替わり今月の取得がまだ（先月の値は出さない）。
+        "bill_new_month": _bill(last_month, fetched=last_month),
+        # 6. 最後に成功した取得が 2 日より前（取得が止まっている）。
+        "bill_stopped": _bill(now, fetched=now - timedelta(days=3)),
+    }
 
 
 # --- 戦略と結果の架空の材料（D43 §11.3、実装 PR 2） --------------------------------------------
@@ -608,6 +669,7 @@ def _world(root: Path, now: datetime, **state: Any) -> Path:
     )
     _write_cards(root)
     _write_state(root, now, **state)
+    save_record(root / style.VIEWER_DIR / "aws_bill.json", _bill(now))
     return root
 
 
@@ -705,6 +767,17 @@ def build(out: Path, *, now: datetime | None = None) -> list[Path]:
         target = variants / "cost_unreadable.html"
         _progress(unreadable, moment, f"../{style.SCREEN_PAGE}", target)
         written.append(target)
+        # 6. 実際の請求が取れないときの 6 つの表示（D43 §7.1。架空の記録）。
+        for name, record in _bill_cases(moment).items():
+            world = _world(Path(temp) / name, moment)
+            bill = world / style.VIEWER_DIR / "aws_bill.json"
+            if record is None:
+                bill.unlink()
+            else:
+                save_record(bill, record)
+            target = variants / f"{name}.html"
+            _progress(world, moment, f"../{style.SCREEN_PAGE}", target)
+            written.append(target)
     return written
 
 
