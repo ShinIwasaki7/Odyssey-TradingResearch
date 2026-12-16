@@ -76,7 +76,7 @@ td.few{color:var(--muted);text-align:center;font-size:13px;background:#fafbfc}
 <div class="fact"><b>5 件</b><span>決済の分足が 1 本に決まらない取引（決済の足の区間の前までで測る）</span></div>
 <div class="fact"><b>診断の版 1</b><span>刻み・窓・件数の下限・近似の倍率の版</span></div>
 </div>
-<div class="box warn"><strong>件数の守り</strong>: 件数が 30 件未満の区分は、平均・割合・合計を出さず「件数が少ない」とだけ書く（要決定 4 の推奨）。この組では区分を合わせて 23 個並べている。区分が多いほど、偶然の偏りが 1 つ以上見つかりやすい。</div>
+<div class="box warn"><strong>件数の守り</strong>: 件数が 30 件未満の区分は、平均・割合・合計を出さず「件数が少ない」とだけ書く（人間の決定 D44-4）。この組では区分を合わせて 23 個並べている。区分が多いほど、偶然の偏りが 1 つ以上見つかりやすい。</div>
 
 <h4>1. 費用の前と後の損益</h4>
 <table>
@@ -160,6 +160,7 @@ td.few{color:var(--muted);text-align:center;font-size:13px;background:#fafbfc}
 
 <h4>10. ストップロス・利確の幅の近似（再実行ではない）</h4>
 <div class="box warn"><strong>近似の限界</strong>: 記録の中の値動き（入場から実際の決済まで）だけで決めた。実際の決済のときの水準より遠い水準は近似できない。後の取引との重なり・複利・戦略の出口の動きの変化を入れていない。<strong>値を選ぶためではなく、どちらの向きに動かすと良さそうかの材料</strong>。値は格子（4〜6 試行）で試す。</div>
+<p class="note">近似の条件の倍率と細かい計算の定義は、実装 PR 4 の本文で決める（D44 第9.1節）。下の行の倍率は出発点の案で、見本のための仮の並び。</p>
 <table>
 <tr><th>近似の条件</th><th>件数</th><th>合計（R）</th><th>平均（R）</th></tr>
 <tr><td>今のまま（実際の取引）</td><td>412</td><td>+4.1</td><td>+0.010</td></tr>
@@ -184,7 +185,7 @@ td.few{color:var(--muted);text-align:center;font-size:13px;background:#fafbfc}
 <tr><td>一度は利益が出るが最終的に負ける（表 2・3 の「1 R 以上に届いたのに負け」）</td><td>利確・追従決済の改善</td><td style="text-align:left">表 10 は向きの材料。値は格子で試す</td></tr>
 <tr><td>費用の前は利益、後は損失（表 1）</td><td>取引の頻度・時間足の見直し</td><td style="text-align:left">費用は固定値</td></tr>
 <tr><td>少数の大勝ちが利益の大部分（既にある利益の集中度）</td><td>トレンド追随の特性か、偶然か</td><td style="text-align:left">研究期間の中では決められない</td></tr>
-<tr><td>1 つの時間帯・曜日・向きだけが良い・悪い（表 5・7・9）</td><td>その区分に頼っている（偶然の可能性が高い）</td><td style="text-align:left">区分で絞る変更は人間へ（要決定 5 の推奨）</td></tr>
+<tr><td>1 つの時間帯・曜日・向きだけが良い・悪い（表 5・7・9）</td><td>その区分に頼っている（偶然の可能性が高い）</td><td style="text-align:left">区分で絞る変更も、ほかの変更と同じに次の版として走らせる（人間の決定 D44-5）。区分が多いほど偶然の偏りが見つかり、偶然かどうかは封印した期間の最終検証で初めて分かる</td></tr>
 </table>
 <p class="note">この見本はリンク・スクリプト・外部の読み込みを持たない 1 枚の HTML。数値はすべて人工。</p>
 </section>
