@@ -1,0 +1,192 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>D44 見本: 取引の診断（人工の値）</title>
+<style>
+:root{--ink:#14181f;--muted:#5c6370;--line:#d5d9e0;--soft:#f2f4f7;--accent:#1f5fd1;--bad:#b42318;--badbg:#fde8e6;--warnbg:#fff4e0;--warn:#8a5300}
+*{box-sizing:border-box}
+body{margin:0;background:#fff;color:var(--ink);font:15px/1.6 "Hiragino Sans","Hiragino Kaku Gothic ProN","Noto Sans JP",system-ui,sans-serif;font-variant-numeric:tabular-nums}
+.banner{background:var(--warnbg);color:var(--warn);border-bottom:1px solid #f0d9b5;padding:10px 32px;font-weight:700;font-size:14px}
+nav{display:flex;flex-wrap:wrap;align-items:center;gap:4px 28px;padding:0 32px;min-height:52px;border-bottom:1px solid var(--line);font-size:15px}
+nav span{padding:14px 0;color:var(--muted)}
+nav .cur{font-weight:700;color:var(--ink);box-shadow:inset 0 -3px var(--ink)}
+nav .right{margin-left:auto;font-size:13px}
+main{max-width:1120px;margin:0 auto;padding:22px 32px 64px}
+h1{margin:0;font-size:24px;line-height:1.3;font-weight:800}
+h1 small{font-size:16px;font-weight:600;color:var(--muted);margin-left:10px}
+.meta{display:flex;flex-wrap:wrap;gap:6px 14px;margin:6px 0 16px;font-size:13px;color:var(--muted)}
+.tabs{display:flex;gap:22px;border-bottom:1px solid var(--line);margin-bottom:18px;font-size:15px}
+.tabs span{padding:8px 0;color:var(--muted)}
+.tabs .cur{color:var(--ink);font-weight:700;box-shadow:inset 0 -2px var(--ink)}
+details.sec{border:1px solid var(--line);border-radius:8px;margin:0 0 12px}
+details.sec>summary{cursor:pointer;padding:10px 16px;font-weight:700;background:var(--soft);border-radius:8px}
+details.sec[open]>summary{border-bottom:1px solid var(--line);border-radius:8px 8px 0 0}
+.body{padding:6px 18px 18px}
+h3{font-size:17px;margin:22px 0 6px}
+h4{font-size:15px;margin:18px 0 4px}
+p{margin:6px 0}
+.note{color:var(--muted);font-size:13px}
+.judge{display:inline-block;background:var(--soft);border:1px solid var(--line);border-radius:999px;padding:1px 10px;font-size:12px;color:var(--muted);margin-left:6px;font-weight:600}
+table{border-collapse:collapse;margin:8px 0 6px;font-size:14px;min-width:60%}
+th,td{border:1px solid var(--line);padding:5px 10px;text-align:right;vertical-align:top}
+th{background:var(--soft);font-weight:700;text-align:center}
+td:first-child,th:first-child{text-align:left}
+td.few{color:var(--muted);text-align:center;font-size:13px;background:#fafbfc}
+.neg{color:var(--bad)}
+.facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:8px;margin:8px 0 4px}
+.fact{border:1px solid var(--line);border-radius:8px;padding:8px 12px}
+.fact b{display:block;font-size:18px}
+.fact span{font-size:12.5px;color:var(--muted)}
+.box{border-left:4px solid var(--accent);background:#f3f7fe;padding:8px 14px;margin:10px 0;font-size:14px}
+.box.warn{border-left-color:#c98200;background:var(--warnbg)}
+.side{margin-top:34px;border-top:2px solid var(--ink);padding-top:12px}
+.side h2{font-size:18px;margin:0 0 6px}
+</style>
+</head>
+<body>
+
+<div class="banner">見本（D44 の設計の案）: このページの戦略名・件数・金額・倍率・割合は<strong>すべて人工の値</strong>です。本物の結果ではありません。形（どの表が、どの順で、どう出るか）だけを確かめるためのものです。</div>
+
+<nav aria-label="画面の行き来">
+<span>進行状況</span>
+<span class="cur">戦略と結果</span>
+<span class="right">作成 00:00（見本）</span>
+</nav>
+
+<main>
+<h1>sample_breakout_long（USDJPY）<small>版 2</small></h1>
+<div class="meta"><span>立案者 AI</span><span>正式な識別子 c_a20990101_sample_breakout_long_usdjpy</span><span>名前・識別子は見本用の架空のもの</span></div>
+<div class="tabs"><span>戦略</span><span class="cur">結果</span><span>版の比較</span></div>
+
+<details class="sec"><summary>1. 判定 〜 8. 試行台帳（今のまま。見本では省略）</summary><div class="body"><p class="note">いまの画面と同じ。本書（D44）は変えない。</p></div></details>
+
+<details class="sec" open>
+<summary>9. 診断（判定に使わない）</summary>
+<div class="body">
+<p class="note">いまの小見出し（fold 間のばらつき・選んだ試行の近傍・年ごとの件数と純損益・利益の集中度・保有期間・統計・局面ほか）はそのまま。下の「取引の診断」を局面の小見出しの前に足す。</p>
+
+<h3>取引の診断（判定に使わない）<span class="judge">表示だけ</span></h3>
+<p>組: <strong>標準</strong>（候補の組も同じ形で下に続く。見本では省略）。対象: 各 fold の選ばれた試行の、検証区間の run の完了取引。単位: R = その取引の入場のときの、入場価格から最初のストップロスまでの損失の見込みの額。</p>
+<div class="facts">
+<div class="fact"><b>412 件</b><span>対象の取引（人工）</span></div>
+<div class="fact"><b>0 件</b><span>R が決まらない取引（R の列から外す）</span></div>
+<div class="fact"><b>3 件</b><span>保有中に記録の無い 1 分足がある取引</span></div>
+<div class="fact"><b>診断の版 1</b><span>刻み・窓・件数の下限・近似の倍率の版</span></div>
+</div>
+<div class="box warn"><strong>件数の守り</strong>: 件数が 30 件未満の区分は、平均・割合・合計を出さず「件数が少ない」とだけ書く（要決定 4 の推奨）。この組では区分を合わせて 23 個並べている。区分が多いほど、偶然の偏りが 1 つ以上見つかりやすい。</div>
+
+<h4>1. 費用の前と後の損益</h4>
+<table>
+<tr><th>列</th><th>合計（円）</th><th>1 件あたり平均（R）</th></tr>
+<tr><td>費用の前（参照の価格どうしの差）</td><td>+184,000</td><td>+0.09</td></tr>
+<tr><td>手数料</td><td>0</td><td>0.00</td></tr>
+<tr><td>スプレッド</td><td class="neg">−126,000</td><td class="neg">−0.06</td></tr>
+<tr><td>スリッページ</td><td class="neg">−38,000</td><td class="neg">−0.02</td></tr>
+<tr><td>スワップ</td><td class="neg">−4,000</td><td class="neg">−0.00</td></tr>
+<tr><td><strong>費用の後（取引損益）</strong></td><td><strong>+16,000</strong></td><td><strong>+0.01</strong></td></tr>
+</table>
+<p>費用の前は勝ちで、費用の後は負けになった取引: <strong>37 件</strong>。費用（手数料＋スプレッド＋スリッページ）の 1 件あたりの中央値: <strong>0.08 R</strong>。費用の列の記録が無い取引: 0 件。</p>
+<p class="note">費用はペアごとの固定値（時間帯で変わる費用は未実装）。</p>
+
+<h4>2・3. 最大含み益（MFE）と最大含み損（MAE）</h4>
+<p class="note">決済する側の価格（買いは bid）で、入場の分足から決済の分足の 1 つ前までと決済の価格で測る。</p>
+<table>
+<tr><th>区分</th><th>件数</th><th>MFE の中央値（R）</th><th>MFE ≥ 0.5 R</th><th>MFE ≥ 1 R</th><th>MFE ≥ 2 R</th><th>MAE の中央値（R）</th><th>MAE ≥ 0.25 R</th><th>MAE ≥ 0.5 R</th><th>MAE ≥ 0.75 R</th></tr>
+<tr><td>勝ち</td><td>161</td><td>1.62</td><td>98%</td><td>81%</td><td>34%</td><td>0.31</td><td>58%</td><td>27%</td><td>9%</td></tr>
+<tr><td>負け</td><td>251</td><td>0.38</td><td>41%</td><td>23%</td><td>4%</td><td>1.00</td><td>100%</td><td>96%</td><td>88%</td></tr>
+</table>
+<p>MFE が 1 R 以上に届いたのに負けた取引: <strong>58 件（負けの 23%）</strong>。</p>
+
+<h4>4. 入場の後の値動き（取引の向きに符号をそろえた値）</h4>
+<p class="note">決済の後も測る（出口と切り離して入場だけを見る）。時点が run の区間の終わりを越える取引は「測れない」。</p>
+<table>
+<tr><th>時点</th><th>件数</th><th>測れない</th><th>平均（R）</th><th>中央値（R）</th><th>有利な向きに動いた割合</th></tr>
+<tr><td>15 分</td><td>412</td><td>0</td><td class="neg">−0.04</td><td class="neg">−0.03</td><td>46%</td></tr>
+<tr><td>1 時間</td><td>412</td><td>0</td><td class="neg">−0.02</td><td class="neg">−0.05</td><td>47%</td></tr>
+<tr><td>4 時間</td><td>410</td><td>2</td><td>+0.06</td><td>+0.01</td><td>51%</td></tr>
+<tr><td>24 時間</td><td>398</td><td>14</td><td>+0.21</td><td>+0.08</td><td>54%</td></tr>
+</table>
+
+<h4>5. 時間帯ごとの損益（入場の時刻。各市場の現地時刻の窓）</h4>
+<table>
+<tr><th>時間帯</th><th>件数</th><th>合計（円）</th><th>平均（R）</th><th>勝率</th></tr>
+<tr><td>東京（9:00〜15:00 東京時刻）</td><td>52</td><td class="neg">−22,000</td><td class="neg">−0.11</td><td>33%</td></tr>
+<tr><td>ロンドン（8:00〜16:30 ロンドン時刻。重なりを除く）</td><td>141</td><td>+31,000</td><td>+0.05</td><td>41%</td></tr>
+<tr><td>ロンドン・ニューヨークの重なり</td><td>118</td><td>+12,000</td><td>+0.03</td><td>40%</td></tr>
+<tr><td>ニューヨーク（8:00〜17:00 ニューヨーク時刻。重なりを除く）</td><td>77</td><td class="neg">−9,000</td><td class="neg">−0.03</td><td>38%</td></tr>
+<tr><td>どれにも入らない</td><td>24</td><td class="few" colspan="3">件数が少ない（30 件未満）</td></tr>
+</table>
+
+<h4>6. 決済の理由ごとの損益</h4>
+<table>
+<tr><th>決済の理由</th><th>件数</th><th>合計（円）</th><th>平均（R）</th><th>保有の中央値</th></tr>
+<tr><td>ストップロス</td><td>236</td><td class="neg">−420,000</td><td class="neg">−1.02</td><td>5 時間 10 分</td></tr>
+<tr><td>利確</td><td>98</td><td>+356,000</td><td>+2.01</td><td>1 日 3 時間</td></tr>
+<tr><td>戦略の出口</td><td>71</td><td>+79,000</td><td>+0.62</td><td>2 日 1 時間</td></tr>
+<tr><td>緊急</td><td>0</td><td class="few" colspan="3">件数が少ない（30 件未満）</td></tr>
+<tr><td>原因の記録なし</td><td>7</td><td class="few" colspan="3">件数が少ない（30 件未満）</td></tr>
+</table>
+
+<h4>7. 売買の向きごとの損益</h4>
+<table>
+<tr><th>向き</th><th>件数</th><th>合計（円）</th><th>平均（R）</th><th>勝率</th></tr>
+<tr><td>買い</td><td>268</td><td>+38,000</td><td>+0.03</td><td>40%</td></tr>
+<tr><td>売り</td><td>144</td><td class="neg">−22,000</td><td class="neg">−0.03</td><td>37%</td></tr>
+</table>
+
+<h4>8. 取引機会から約定までの通過件数（組の検証区間の run の和）</h4>
+<table>
+<tr><th>段</th><th>件数</th><th>次の段へ進まなかった件数と理由</th></tr>
+<tr><td>評価された回数</td><td>186,400</td><td style="text-align:left">（取引機会を作らなかった評価）</td></tr>
+<tr><td>取引機会ができた</td><td>2,310</td><td style="text-align:left">期限切れ 1,204・追い越し 380・市場の状態で無効 241・同時の上限 52・注文の試みの拒否 2・run の終わり 0</td></tr>
+<tr><td>注文が受け付けられた</td><td>431</td><td style="text-align:left">受付の前の拒否 0（リスク 0・候補なし 0・ほか 0）</td></tr>
+<tr><td>約定した</td><td>431</td><td style="text-align:left">区間の終わりで未決済 19</td></tr>
+<tr><td>完了取引</td><td>412</td><td style="text-align:left"></td></tr>
+</table>
+<p class="note">部品の条件ごとの「満たした回数」（例: トレンドの判定を満たした評価の割合）は、記録から数え直せるかを実装 PR 3 で確かめる（仮置き 14）。数えられれば、この表の上に行が増える。</p>
+
+<h4>9. 曜日ごとの損益（入場の取引日。ニューヨーク 17 時の区切り）</h4>
+<table>
+<tr><th>曜日</th><th>件数</th><th>合計（円）</th><th>平均（R）</th></tr>
+<tr><td>月</td><td>78</td><td>+5,000</td><td>+0.01</td></tr>
+<tr><td>火</td><td>85</td><td class="neg">−12,000</td><td class="neg">−0.03</td></tr>
+<tr><td>水</td><td>90</td><td>+20,000</td><td>+0.05</td></tr>
+<tr><td>木</td><td>83</td><td>+9,000</td><td>+0.02</td></tr>
+<tr><td>金</td><td>76</td><td class="neg">−6,000</td><td class="neg">−0.02</td></tr>
+</table>
+
+<h4>10. ストップロス・利確の幅の近似（再実行ではない）</h4>
+<div class="box warn"><strong>近似の限界</strong>: 記録の中の値動き（入場から実際の決済まで）だけで決めた。実際の決済のときの水準より遠い水準は近似できない。後の取引との重なり・複利・戦略の出口の動きの変化を入れていない。<strong>値を選ぶためではなく、どちらの向きに動かすと良さそうかの材料</strong>。値は格子（4〜6 試行）で試す。</div>
+<table>
+<tr><th>近似の条件</th><th>件数</th><th>合計（R）</th><th>平均（R）</th></tr>
+<tr><td>今のまま（実際の取引）</td><td>412</td><td>+4.1</td><td>+0.010</td></tr>
+<tr><td>ストップロスを 0.75 倍の距離に狭める</td><td>412</td><td class="neg">−12.6</td><td class="neg">−0.031</td></tr>
+<tr><td>ストップロスを 0.5 倍の距離に狭める</td><td>412</td><td class="neg">−40.8</td><td class="neg">−0.099</td></tr>
+<tr><td>利確を入場から 1 R に置く</td><td>412</td><td>+9.7</td><td>+0.024</td></tr>
+<tr><td>利確を入場から 1.5 R に置く</td><td>412</td><td>+14.2</td><td>+0.034</td></tr>
+<tr><td>利確を入場から 2 R に置く</td><td>412</td><td>+6.0</td><td>+0.015</td></tr>
+<tr><td>利確を入場から 3 R に置く</td><td>412</td><td class="few" colspan="2">近似できない取引がある（実際の 2 R の利確より遠い: 98 件）ので出さない</td></tr>
+</table>
+</div>
+</details>
+
+<details class="sec"><summary>局面（判定に使わない）（今のまま。見本では省略）</summary><div class="body"><p class="note">いまの画面と同じ。</p></div></details>
+
+<section class="side">
+<h2>読み方（分析役の指示文に足す表の見本。D44 第4.1節）</h2>
+<p class="note">上の人工の値を例に読むと: 15 分・1 時間の平均が負で、有利な向きの割合が半分を下回る → 行 1「入場の後すぐ逆行」。負けの 23% が一度 1 R 以上の含み益 → 行 2「利益を逃している」。どちらも<strong>次の版で確かめる仮説</strong>で、結論ではない。</p>
+<table>
+<tr><th>観測された現象</th><th>次に検証する仮説</th><th>注意</th></tr>
+<tr><td>エントリー直後から逆行する（表 4 の 15 分・1 時間）</td><td>エントリー条件の改善</td><td style="text-align:left">出口を直しても効かない</td></tr>
+<tr><td>一度は利益が出るが最終的に負ける（表 2・3 の「1 R 以上に届いたのに負け」）</td><td>利確・追従決済の改善</td><td style="text-align:left">表 10 は向きの材料。値は格子で試す</td></tr>
+<tr><td>費用の前は利益、後は損失（表 1）</td><td>取引の頻度・時間足の見直し</td><td style="text-align:left">費用は固定値</td></tr>
+<tr><td>少数の大勝ちが利益の大部分（既にある利益の集中度）</td><td>トレンド追随の特性か、偶然か</td><td style="text-align:left">研究期間の中では決められない</td></tr>
+<tr><td>1 つの時間帯・曜日・向きだけが良い・悪い（表 5・7・9）</td><td>その区分に頼っている（偶然の可能性が高い）</td><td style="text-align:left">区分で絞る変更は人間へ（要決定 5 の推奨）</td></tr>
+</table>
+<p class="note">この見本はリンク・スクリプト・外部の読み込みを持たない 1 枚の HTML。数値はすべて人工。</p>
+</section>
+</main>
+</body>
+</html>
