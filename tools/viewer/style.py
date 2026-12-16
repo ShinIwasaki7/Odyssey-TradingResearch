@@ -102,9 +102,9 @@ a:focus-visible { outline: 2px solid var(--mac); outline-offset: 2px; }
 """
 
 #: 上の帯（D43 §3.1、仮置き 9）。色と書体は帯の中で決める（ページの CSS の変数に頼らない）。
-#: 今いるタブの太字は、リンク（`<a>`）でも文字だけ（`<span class='tab'>`）でも同じにする
-#: （`nav.topbar .tab[aria-current]` は `nav.topbar span.tab` の普通の太さより強い。2026-12-16 の
-#: 人間の決定で 3 画面の太さをそろえた。D43 §9）。
+#: 今いるタブの墨色の太字は、リンク（`<a>`）でも文字だけ（`<span class='tab'>`）でも同じにする
+#: （`nav.topbar .tab[aria-current]` は `nav.topbar span.tab` の灰色・普通の太さより強い。
+#: 2026-12-16 の人間の決定で 4 種類のページの太さと色をそろえた。D43 §3.1・§9）。
 TOP_BAR_CSS: Final = """
 nav.topbar {
   --tb-ink: #14181f; --tb-sub: #5c6370; --tb-rail: #d5d9e0; --tb-bg: #ffffff;
@@ -128,7 +128,7 @@ nav.topbar a, nav.topbar span.tab { padding: 16px 0; color: var(--tb-sub); text-
 nav.topbar a:hover { color: var(--tb-ink); }
 nav.topbar [aria-current] { color: var(--tb-ink); font-weight: 700;
   box-shadow: inset 0 -3px var(--tb-ink); }
-nav.topbar .tab[aria-current] { font-weight: 700; }
+nav.topbar .tab[aria-current] { color: var(--tb-ink); font-weight: 700; }
 nav.topbar span.off { opacity: .55; }
 nav.topbar .right { margin-left: auto; color: var(--tb-sub); font-size: 13px; }
 nav.topbar .right.stale { color: var(--tb-stale); font-weight: 700; }

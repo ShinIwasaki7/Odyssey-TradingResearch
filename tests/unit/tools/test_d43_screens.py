@@ -231,7 +231,7 @@ def test_p3_the_human_pause_reason_is_shown_in_words(demo: Path) -> None:
     assert "HUMAN_PAUSE" not in page
 
 
-# --- 上の帯の今いるタブの太さ（D43 §3.1・§9。2026-12-16 の人間の決定） ---------------------
+# --- 上の帯の今いるタブの太さと色（D43 §3.1・§9。2026-12-16 の人間の決定） ---------------
 
 
 def _specificity(compound: str) -> tuple[int, int, int]:
@@ -243,7 +243,7 @@ def _specificity(compound: str) -> tuple[int, int, int]:
 
 
 def _matches(compound: str, tag: str, classes: set[str], attrs: set[str]) -> bool:
-    if ":" in compound:  # :hover・:focus-visible は押したとき・重ねたときだけ（常の太さでない）
+    if ":" in compound:  # :hover・:focus-visible は押したとき・重ねたときだけ（常の見た目でない）
         return False
     head = re.match(r"[a-z]+", compound)
     if head and head.group(0) != tag:
@@ -253,13 +253,15 @@ def _matches(compound: str, tag: str, classes: set[str], attrs: set[str]) -> boo
     return wanted <= classes and needed <= attrs
 
 
-def _top_bar_weight(tag: str, classes: set[str], attrs: set[str]) -> str:
-    """上の帯の CSS だけで決まる、その要素の太さ（詳細度が高い方、同じなら後の規則が勝つ）。"""
+def _top_bar_value(prop: str, tag: str, classes: set[str], attrs: set[str]) -> str:
+    """上の帯の CSS だけで決まる、その要素の `prop` の値（詳細度が高い方、同じなら後の規則が
+    勝つ）。"""
     best: tuple[tuple[int, int, int], int, str] | None = None
+    declared = re.compile(rf"(?<![\w-]){re.escape(prop)}:\s*([^;]+?)\s*(?:;|$)")
     rules = re.findall(r"([^{}]+)\{([^{}]*)\}", style.TOP_BAR_CSS)
     for order, (selectors, body) in enumerate(rules):
-        weight = re.search(r"font-weight:\s*(\d+)", body)
-        if weight is None:
+        value = declared.search(body.strip())
+        if value is None:
             continue
         for selector in selectors.split(","):
             parts = selector.split()
@@ -267,21 +269,25 @@ def _top_bar_weight(tag: str, classes: set[str], attrs: set[str]) -> str:
                 continue
             if not _matches(parts[1], tag, classes, attrs):
                 continue
-            key = (_specificity(parts[1]), order, weight.group(1))
+            key = (_specificity(parts[1]), order, value.group(1))
             if best is None or key[:2] > best[:2]:
                 best = key
     assert best is not None
     return best[2]
 
 
-def test_the_current_tab_is_bold_on_every_page(demo: Path) -> None:
+def test_the_current_tab_is_bold_and_ink_on_every_page(demo: Path) -> None:
     """今いるタブは、文字だけ（進行状況の画面・一覧のページの `<span>`）でもリンク（戦略のページ・
-    詳しい説明のページの `<a>`）でも太字（700）。今いないタブは普通（400）。"""
+    詳しい説明のページの `<a>`）でも墨色の太字（700・`--tb-ink`）。今いないタブは灰色の普通の
+    太さ（400・`--tb-sub`）。"""
     current = {"aria-current"}
-    assert _top_bar_weight("span", {"tab"}, current) == "700"
-    assert _top_bar_weight("a", {"tab"}, current) == "700"
-    assert _top_bar_weight("a", {"tab"}, set()) == "400"
-    assert _top_bar_weight("span", {"tab", "off"}, set()) == "400"
+    for tag in ("span", "a"):
+        assert _top_bar_value("font-weight", tag, {"tab"}, current) == "700", tag
+        assert _top_bar_value("color", tag, {"tab"}, current) == "var(--tb-ink)", tag
+    assert _top_bar_value("font-weight", "a", {"tab"}, set()) == "400"
+    assert _top_bar_value("font-weight", "span", {"tab", "off"}, set()) == "400"
+    assert _top_bar_value("color", "a", {"tab"}, set()) == "var(--tb-sub)"
+    assert _top_bar_value("color", "span", {"tab", "off"}, set()) == "var(--tb-sub)"
     # 4 種類のページは、この 2 つの形のどちらかで今いるタブを出す（上の CSS が全ページに入る）。
     progress = _bar(_read(demo / "progress.html"))
     index = _bar(_read(demo / "index.html"))
