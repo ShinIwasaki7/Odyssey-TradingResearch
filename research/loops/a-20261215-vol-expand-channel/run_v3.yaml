@@ -1,0 +1,16 @@
+schema_version: 1
+card: "a-20261215-vol-expand-channel"
+version: 3
+experiment_id: "c_a20261215_vol_expand_channel_audjpy"
+execution: 1
+started_at: "2026-12-15T21:49:43Z"
+finished_at: "2026-12-16T00:36:19Z"
+exit_code: 0
+max_rss_bytes: 5271265280
+record_id: "d819625fbd1984f96eec837cda49c515180d69a85bfce33eead8a45b12773a48"
+artifacts:
+  - path: "runs/experiments/c_a20261215_vol_expand_channel_audjpy/v3/experiment_manifest.json"
+    sha256: "ba2b6199cfdf89bfaaa13d89a76c15d34bee94b3fd6e47b990c3439d5909ec0c"
+  - path: "runs/experiments/c_a20261215_vol_expand_channel_audjpy/v3/search/ledger_execution.json"
+    sha256: "00efbaa5837ee0dee510cebc106edd584e36bf318ce3237fe5e06a57ebd91388"
+memo: null
