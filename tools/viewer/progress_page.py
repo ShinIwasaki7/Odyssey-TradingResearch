@@ -144,7 +144,8 @@ _REASON_WORDS: Final = {
     "QUEUE_EMPTY": "待っているカードが無く、AI も新しいカードを書けませんでした",
     "HUMAN_PAUSE": "人間が止めています",
     "TOOL_FAILURE_GLOBAL": (
-        "前提の道具がそろっていないか、AI の作業役が読むだけのはずの材料を変えました"
+        "前提の道具がそろっていないか、AI の作業役の後に読むだけのはずの材料の写しが"
+        "変わっていました"
     ),
     "MERGE_BYPASSED": "研究の実行基盤が頼んだ PR の merge が、main の守りの規則を迂回しました",
     "BINDING_MIRROR_CONFLICT": (
@@ -154,7 +155,7 @@ _REASON_WORDS: Final = {
     "LEDGER_CHECK_FAILED": "試行の台帳か実行記録の、コミットの前の確かめに通りません",
     "MERGE_STALLED": "研究の実行基盤の PR が、時間内に merge されていません",
     # 範囲「AWS の起動」（「AWS の起動」の欄に出る）。
-    "CLOUD_BUDGET": "今月の AWS の費用が上限を超えるか、計算機を起こす権限が外されました",
+    "CLOUD_BUDGET": "今月の AWS の費用の見込みが上限を超えるか、計算機を起こす権限が外されました",
     # 範囲「カード」（止まっているカードの行に出る）。
     "RUN_OVER_ESTIMATE": "バックテストが見積もりの 2 倍の時間を超えたので、一時停止しています",
     "HUMAN_CARD_STOP": "人間がこのカードを止めています",

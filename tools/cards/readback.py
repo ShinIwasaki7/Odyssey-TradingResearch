@@ -152,7 +152,7 @@ _GAVE_UP_WORDS: Final = {
         "AI の図の書き手が台本を出さずに終わった（時間切れ・回数の上限・出力の形など）"
     ),
     "FIGURE_WORKER_LOST": "AI の図の書き手が結果を残さずに消えた（研究の実行基盤の再起動など）",
-    "FIGURE_BOUNDARY_BROKEN": "AI の図の書き手が、読むだけのはずの材料の写しを変えた",
+    "FIGURE_BOUNDARY_BROKEN": "AI の図の書き手の後に、読むだけのはずの材料の写しが変わっていた",
     "FIGURE_LAUNCH_FAILED": "AI の図の書き手を起動できなかった",
 }
 #: 諦めた記録の結果の識別子が `figure_store.RESULTS` に無いときに出す語。

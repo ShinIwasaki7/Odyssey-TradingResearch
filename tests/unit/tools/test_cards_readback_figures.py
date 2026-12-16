@@ -43,7 +43,7 @@ MAKING = "<p class='figure-reason'>図を作っている</p>"
 GAVE_UP_WORDS = {
     RESULT_CHECK_FAILED: "台本が機械の検査に落ちた",
     RESULT_LOST: "AI の図の書き手が結果を残さずに消えた（研究の実行基盤の再起動など）",
-    RESULT_BOUNDARY: "AI の図の書き手が、読むだけのはずの材料の写しを変えた",
+    RESULT_BOUNDARY: "AI の図の書き手の後に、読むだけのはずの材料の写しが変わっていた",
 }
 
 
