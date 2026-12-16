@@ -2551,6 +2551,15 @@ def _load_work(payload: bytes) -> _VariantWork:
     return work
 
 
+def _stage_notice(text: str) -> None:
+    """取引の診断の段の時間と成果物の大きさの 1 行を標準エラーに出す（D44 §7.3）。
+
+    実行器はこの行を実行の記録（`output.log`）から読む（成績の値は含まない）。
+    """
+    sys.stderr.write(text + "\n")
+    sys.stderr.flush()
+
+
 def _child_use_case(work: _VariantWork, runner: _SearchRunner) -> RunExperiment:
     task = work.task
     manifest = work.prepared.manifest
@@ -2565,6 +2574,7 @@ def _child_use_case(work: _VariantWork, runner: _SearchRunner) -> RunExperiment:
         runner=runner,
         repository=FileSystemResultRepository(root=task.artifacts_root),
         evaluator=EvaluateRun(evaluation_code_digest=work.prepared.code_digest),
+        notice=_stage_notice,
     )
 
 
@@ -2843,6 +2853,7 @@ def _run_search_locked(
         runner=runner,
         repository=FileSystemResultRepository(root=artifacts_root),
         evaluator=EvaluateRun(evaluation_code_digest=prepared.code_digest),
+        notice=_stage_notice,
     )
     result = use_case.execute_search(
         prepared,

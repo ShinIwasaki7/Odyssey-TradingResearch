@@ -39,6 +39,7 @@ from odyssey_fx.evaluation.domain.search import (
     TrialUnitKey,
 )
 from odyssey_fx.evaluation.domain.status import EvaluationStatus
+from odyssey_fx.evaluation.domain.trade_diagnostics import TradeDiagnosticsReport
 from odyssey_fx.evaluation.domain.variant import Variant
 from odyssey_fx.marketdata.domain.access import AccessClass
 from odyssey_fx.marketdata.domain.bar import Bar
@@ -495,6 +496,14 @@ class ExperimentStore(Protocol):
 
         正規化エンコード（D02 §9.3）の JSON で書く。結末記録にはその値のダイジェストだけを入れる。
         既にあれば何も書かずに失敗する（R4）。研究ポリシーの版 5 以上を指す探索の実験だけが呼ぶ。
+        """
+        ...
+
+    def write_trade_diagnostics(self, report: TradeDiagnosticsReport) -> int:
+        """組の取引の診断の成果物 `search/trade_diagnostics_<組>.json` を書く（D44 §6.1）。
+
+        正規化エンコード（D02 §9.3）の JSON で書く。結末記録にはその値のダイジェストだけを入れる。
+        既にあれば何も書かずに失敗する（R4）。書いたファイルのバイト数を返す（D44 §7.3 の計測）。
         """
         ...
 

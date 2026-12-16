@@ -148,8 +148,11 @@ __all__ = [
     "equity_points",
     "equity_series",
     "input_tables_for",
+    "DiagnosticTradeFacts",
     "OpenPositionEntry",
     "SegmentTradeFacts",
+    "TradeRiskFacts",
+    "diagnostic_trade_facts",
     "segment_trade_facts",
 ]
 
@@ -2621,3 +2624,102 @@ def segment_trade_facts(repository: ResultRepository, run_id: RunId) -> SegmentT
     except (KernelValueError, KeyError, ValueError, TypeError) as exc:
         return f"the trades of {run_id} cannot be interpreted: {type(exc).__name__}: {exc}"
     return SegmentTradeFacts(closed_trades=trades, open_entries=tuple(entries))
+
+
+# --- 取引の診断の材料（D44 §3.1・§13。実装 PR 1）----------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class TradeRiskFacts:
+    """完了取引 1 件の 1 R の材料（D44 §3.1、仮置き 3。値の伝播は D44 §13 の表 3）。
+
+    `risk` は建玉の表の入場約定の実リスク（`risk_measurement` の測った額。口座の通貨。記録が無ければ
+    `None`）、`initial_stop` は入場の注文の受付の記録（表7 の `AcceptedEntryTerms.initial_stop`）の
+    最初のストップロス（受付の行が無ければ `None`）。建玉の表のストップロスは run の終わりの値
+    （追従ストップで動いた後）なので使わない（D44 §2 の事実 7）。
+    """
+
+    position_id: PositionId
+    risk: Money | None
+    initial_stop: Price | None
+
+
+@dataclass(frozen=True, slots=True)
+class DiagnosticTradeFacts:
+    """run の完了取引と、取引ごとの 1 R の材料（D44 §3.1）。
+
+    完了取引は評価の取引表と同じ組み立て（スワップを計上した run はスワップの 3 項目も）。
+    `risks` は `closed_trades` と同じ順。
+    """
+
+    closed_trades: tuple[TradeRecord, ...]
+    risks: tuple[TradeRiskFacts, ...]
+
+
+#: 取引の診断で、完了取引の組み立ての列に足して読む列（D44 §13 の 1 R と最初のストップロス）。
+#: 複合表・区分タグ付き union の列は値が無くても列としてある（D06 §9.1 の規則 2・3）。
+_DIAGNOSTIC_EXTRA_COLUMNS: Final[dict[TraceTable, tuple[tuple[str, ColumnValueKind], ...]]] = {
+    TraceTable.POSITIONS: (
+        ("risk_measurement_measured_amount", _DECIMAL),
+        ("risk_measurement_measured_currency", _STRING),
+    ),
+    TraceTable.ORDERS: (("terms_initial_stop", _DECIMAL),),
+}
+
+
+def _diagnostic_specs(table: TraceTable) -> tuple[TraceColumnSpec, ...]:
+    return (
+        *COLUMN_SPECS[table],
+        *(
+            TraceColumnSpec(table=table, column=name, value_kind=kind, required=True)
+            for name, kind in _DIAGNOSTIC_EXTRA_COLUMNS.get(table, ())
+        ),
+    )
+
+
+def diagnostic_trade_facts(
+    repository: ResultRepository, run_id: RunId
+) -> DiagnosticTradeFacts | str:
+    """run の完了取引と、取引ごとの 1 R の材料を読む（取引の診断。D44 §3.1・§13）。
+
+    完了取引は評価の取引表と同じ関数で組み立てる（同じ量を 2 通りに作らない）。スワップを計上した
+    run（run manifest の `swap_modeled`）は表23 も読み、取引のスワップの 3 項目を評価の取引表と
+    同じに埋める。run manifest か表が読めない・解釈できないときは理由の文字列を返す（呼び出し側が
+    診断の成果物に「出せない（理由）」を書く。D44 §6.2 の E3）。
+    """
+    read = repository.read_manifest(run_id)
+    if not isinstance(read, RunManifest):
+        return f"the run manifest of {run_id} cannot be read"
+    tables = (*_TRADE_TABLES, *(SWAP_INPUT_TABLES if read.swap_modeled else ()))
+    reads: dict[TraceTable, _Rows] = {}
+    for table in tables:
+        specs = _diagnostic_specs(table)
+        rows = _Rows(repository.read_table(run_id, table, specs), specs)
+        if not rows.usable:
+            return f"the {table.value} table of {run_id} cannot be read"
+        reads[table] = rows
+    phases = {phase.name: phase for phase in read.phases.ordered()}
+    try:
+        trades = _build_trades(reads, phases)
+        positions = _by_key(reads[TraceTable.POSITIONS].records, "position_id")
+        fills = _by_key(reads[TraceTable.FILLS].records, "fill_id")
+        orders = _by_key(reads[TraceTable.ORDERS].records, "order_id")
+        risks: list[TradeRiskFacts] = []
+        for trade in trades:
+            position = positions[str(trade.position_id)]
+            amount = _optional_decimal(position, "risk_measurement_measured_amount")
+            currency = position.get("risk_measurement_measured_currency")
+            order = orders.get(_text(fills[str(trade.entry_fill_id)], "order_id"))
+            stop = None if order is None else _optional_decimal(order, "terms_initial_stop")
+            risks.append(
+                TradeRiskFacts(
+                    position_id=trade.position_id,
+                    risk=None
+                    if amount is None or currency is None
+                    else Money(amount, CurrencyCode(currency)),
+                    initial_stop=None if stop is None else Price(stop),
+                )
+            )
+    except (KernelValueError, KeyError, ValueError, TypeError) as exc:
+        return f"the trades of {run_id} cannot be interpreted: {type(exc).__name__}: {exc}"
+    return DiagnosticTradeFacts(closed_trades=trades, risks=tuple(risks))
