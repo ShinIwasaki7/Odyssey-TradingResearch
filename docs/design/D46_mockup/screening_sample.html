@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>D46 見本: 前さばきの結果の表（人工の値）</title>
+<style>
+:root{--ink:#14181f;--muted:#5c6370;--line:#d5d9e0;--soft:#f2f4f7;--accent:#1f5fd1;--warnbg:#fff4e0;--warn:#8a5300;--up:#1d6b3a}
+*{box-sizing:border-box}
+body{margin:0;background:#fff;color:var(--ink);font:15px/1.6 "Hiragino Sans","Hiragino Kaku Gothic ProN","Noto Sans JP",system-ui,sans-serif;font-variant-numeric:tabular-nums}
+.banner{background:var(--warnbg);color:var(--warn);border-bottom:1px solid #f0d9b5;padding:10px 32px;font-weight:700;font-size:14px}
+nav{display:flex;flex-wrap:wrap;align-items:center;gap:4px 28px;padding:0 32px;min-height:52px;border-bottom:1px solid var(--line)}
+nav span{padding:14px 0;color:var(--muted)}
+nav .cur{font-weight:700;color:var(--ink);box-shadow:inset 0 -3px var(--ink)}
+nav .right{margin-left:auto;font-size:13px}
+main{max-width:1120px;margin:0 auto;padding:22px 32px 64px}
+h1{margin:0;font-size:24px;line-height:1.3;font-weight:800}
+h1 small{font-size:16px;font-weight:600;color:var(--muted);margin-left:10px}
+.meta{display:flex;flex-wrap:wrap;gap:6px 14px;margin:6px 0 16px;font-size:13px;color:var(--muted)}
+.tabs{display:flex;gap:22px;border-bottom:1px solid var(--line);margin-bottom:18px}
+.tabs span{padding:8px 0;color:var(--muted)}
+.tabs .cur{color:var(--ink);font-weight:700;box-shadow:inset 0 -2px var(--ink)}
+details.sec{border:1px solid var(--line);border-radius:8px;margin:0 0 12px}
+details.sec>summary{cursor:pointer;padding:10px 16px;font-weight:700;background:var(--soft);border-radius:8px}
+details.sec[open]>summary{border-bottom:1px solid var(--line);border-radius:8px 8px 0 0}
+.body{padding:6px 18px 18px}
+h3{font-size:17px;margin:22px 0 6px}
+h4{font-size:15px;margin:18px 0 4px}
+p{margin:6px 0}
+.note{color:var(--muted);font-size:13px}
+.tag{display:inline-block;background:var(--soft);border:1px solid var(--line);border-radius:999px;padding:1px 10px;font-size:12px;color:var(--muted);margin-left:6px;font-weight:600}
+table{border-collapse:collapse;margin:8px 0 6px;font-size:14px;min-width:60%}
+th,td{border:1px solid var(--line);padding:5px 10px;text-align:right;vertical-align:top}
+th{background:var(--soft);font-weight:700;text-align:center}
+td:first-child,th:first-child{text-align:left}
+td.few{color:var(--muted);text-align:center;font-size:13px;background:#fafbfc}
+td.up{color:var(--up);font-weight:700}
+.facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:8px;margin:8px 0 4px}
+.fact{border:1px solid var(--line);border-radius:8px;padding:8px 12px}
+.fact b{display:block;font-size:18px}
+.fact span{font-size:12.5px;color:var(--muted)}
+.box{border-left:4px solid var(--accent);background:#f3f7fe;padding:8px 14px;margin:10px 0;font-size:14px}
+.box.warn{border-left-color:#c98200;background:var(--warnbg)}
+.side{margin-top:34px;border-top:2px solid var(--ink);padding-top:12px}
+.side h2{font-size:18px;margin:0 0 6px}
+ul{margin:4px 0 4px 20px;padding:0}
+</style>
+</head>
+<body>
+
+<div class="banner">見本（D46 の設計の案）: このページの戦略名・件数・倍率・割合・順位は<strong>すべて人工の値</strong>です。本物の結果ではありません。形（どの表が、どの順で、どう出るか）だけを確かめるためのものです。</div>
+
+<nav aria-label="画面の行き来">
+<span>進行状況</span>
+<span class="cur">戦略と結果</span>
+<span class="right">作成 00:00（見本）</span>
+</nav>
+
+<main>
+<h1>sample_channel_break_long（EURUSD）<small>版 1</small></h1>
+<div class="meta"><span>立案者 AI</span><span>正式な識別子 c_a20990101_sample_channel_break_long_eurusd</span><span>名前・識別子は見本用の架空のもの</span></div>
+<div class="tabs"><span>戦略</span><span class="cur">結果</span><span>版の比較</span></div>
+
+<details class="sec"><summary>1. 判定 〜 8. 試行台帳（今のまま。見本では省略）</summary><div class="body"><p class="note">いまの画面と同じ。本書（D46）は変えない。</p></div></details>
+
+<details class="sec" open>
+<summary>9. 診断（判定に使わない）</summary>
+<div class="body">
+<p class="note">いまの小見出しと D44 の取引の診断はそのまま。下の「前さばき」を足す（通ったカードの版 1 だけ）。</p>
+
+<h3>前さばき（判定に使わない）<span class="tag">表示だけ</span></h3>
+<p>エントリーの合図（注文の要求まで進んだ取引機会）の後の値動きを、<strong>同じ時間帯・同じ変動の大きさの段・同じ向き</strong>のランダムな時刻の後の値動きと比べた。出口（ストップロス・利確・トレーリングストップ）の良し悪しは見ていない。</p>
+<div class="facts">
+<div class="fact"><b>2017-03-25〜2019-03-23</b><span>期間（最初の選定区間。どの検証区間にも入らない）</span></div>
+<div class="fact"><b>標準の組</b><span>候補の組は使わない</span></div>
+<div class="fact"><b>試行 4</b><span>格子の全試行</span></div>
+<div class="fact"><b>1,000 回</b><span>ランダムな並びを作った回数</span></div>
+<div class="fact"><b>種 7f3a…（見本）</b><span>乱数の種（同じ種なら同じ結果）</span></div>
+<div class="fact"><b>前さばきの版 1</b><span>扱いの形: 表示だけ（線はまだ無い）</span></div>
+</div>
+
+<div class="box"><strong>単位</strong>: R = 合図の起点の価格から最初のストップロスまでの距離。ランダムな時刻は、引いた元の合図の R を引き継ぐ。<strong>順位</strong> = 合図の平均が、ランダムの平均を 1,000 回作った並びの中で、下から何 % の位置にあるか（50% ならランダムとほぼ同じ）。確率としては読まない。</div>
+
+<h4>試行ごと・時点ごとの比べ（人工の値）</h4>
+<table>
+<thead>
+<tr><th>試行（窓の本数）</th><th>時点</th><th>合図（測れた件数）</th><th>合図の平均（R）</th><th>ランダムの平均の中央値（R）</th><th>順位</th><th>有利な向き 合図 / ランダム</th></tr>
+</thead>
+<tbody>
+<tr><td rowspan="4">試行 1（20 本）</td><td>15 分</td><td>214（214）</td><td>0.02</td><td>0.01</td><td>61%</td><td>51% / 50%</td></tr>
+<tr><td>1 時間</td><td>214（214）</td><td>0.05</td><td>0.01</td><td>78%</td><td>53% / 50%</td></tr>
+<tr><td>4 時間</td><td>214（213）</td><td>0.11</td><td>0.02</td><td class="up">91%</td><td>55% / 50%</td></tr>
+<tr><td>24 時間</td><td>214（211）</td><td>0.19</td><td>0.03</td><td class="up">93%</td><td>56% / 51%</td></tr>
+<tr><td rowspan="4">試行 2（30 本）</td><td>15 分</td><td>148（148）</td><td>0.00</td><td>0.01</td><td>44%</td><td>49% / 50%</td></tr>
+<tr><td>1 時間</td><td>148（148）</td><td>0.01</td><td>0.01</td><td>52%</td><td>50% / 50%</td></tr>
+<tr><td>4 時間</td><td>148（147）</td><td>0.04</td><td>0.02</td><td>63%</td><td>51% / 50%</td></tr>
+<tr><td>24 時間</td><td>148（146）</td><td>0.06</td><td>0.03</td><td>64%</td><td>52% / 51%</td></tr>
+<tr><td rowspan="4">試行 3（40 本）</td><td>15 分</td><td>97（97）</td><td>−0.01</td><td>0.01</td><td>29%</td><td>48% / 50%</td></tr>
+<tr><td>1 時間</td><td>97（97）</td><td>−0.02</td><td>0.01</td><td>24%</td><td>47% / 50%</td></tr>
+<tr><td>4 時間</td><td>97（96）</td><td>0.00</td><td>0.02</td><td>36%</td><td>49% / 50%</td></tr>
+<tr><td>24 時間</td><td>97（95）</td><td>0.01</td><td>0.03</td><td>39%</td><td>50% / 51%</td></tr>
+<tr><td rowspan="4">試行 4（55 本）</td><td>15 分</td><td>21（21）</td><td class="few" colspan="4">件数が少ない（30 件未満）。比べの値を出さない</td></tr>
+<tr><td>1 時間</td><td>21（21）</td><td class="few" colspan="4">件数が少ない（30 件未満）</td></tr>
+<tr><td>4 時間</td><td>21（21）</td><td class="few" colspan="4">件数が少ない（30 件未満）</td></tr>
+<tr><td>24 時間</td><td>21（20）</td><td class="few" colspan="4">件数が少ない（30 件未満）</td></tr>
+</tbody>
+</table>
+<p class="note">「測れた件数」は、時点が期間の終わり（2019-03-23）を越えない合図の数。価格の R が決まらない合図: 0 件（人工）。参考: 1 往復の費用（スプレッド）は合図 1 件あたり平均 0.04 R（人工）。この表の値動きには、スリッページと手数料は入っていない（合図とランダムに同じ）。</p>
+
+<h4>試行ごとのまとめ（人工の値）</h4>
+<table>
+<thead><tr><th>試行</th><th>合図の件数</th><th>前さばきの分類</th><th>参考: エッジ比（24 時間まで） 合図 / ランダム</th></tr></thead>
+<tbody>
+<tr><td>試行 1</td><td>214</td><td>表示だけ</td><td>1.21 / 1.01</td></tr>
+<tr><td>試行 2</td><td>148</td><td>表示だけ</td><td>1.06 / 1.00</td></tr>
+<tr><td>試行 3</td><td>97</td><td>表示だけ</td><td>0.97 / 1.01</td></tr>
+<tr><td>試行 4</td><td>21</td><td>判定できない（件数が少ない）</td><td class="few">件数が少ない</td></tr>
+</tbody>
+</table>
+<p class="note">エッジ比 = 24 時間までの最大含み益の平均 ÷ 最大含み損の平均（Faith の形）。参考の列で、分類にも線にも使わない。</p>
+
+<div class="box warn"><strong>読み方の注意</strong>
+<ul>
+<li><strong>判定に使わない</strong>。カードの判定は、今のまま全期間の探索の実験だけで決まる。</li>
+<li>前さばきは<strong>入場の予測の力だけ</strong>を見る。出口で利益を伸ばす戦略は、合図がランダムと同じでも全期間で勝ちうる。</li>
+<li>期間は 2017〜2019 年の約 2 年だけ。1 つの相場の局面に寄りうる。</li>
+<li>この表は 試行 4 × 時点 4 = 16 個の比べを並べている。比べが多いほど、偶然ランダムより上に見える比べが 1 つ以上出やすい。</li>
+<li>扱いの形は「表示だけ」。線（落とす境目）はまだ無い。線は、人工のデータでの誤りの割合と本物のカードの突き合わせの後に、人間が決める（D46 第5節）。</li>
+</ul>
+</div>
+</div>
+</details>
+
+<div class="side">
+<h2>参考: 線を入れた後に落ちたカードの見え方（形だけ。人工）</h2>
+<p class="note">線を入れる前は、この形は出ない。どのカードも版 1 を走らせる。</p>
+<h4>進行状況の「最近終わったカード」の 1 行</h4>
+<table>
+<thead><tr><th>カード</th><th>終わり方</th><th>終わった時刻</th></tr></thead>
+<tbody><tr><td>sample_range_fade_short（GBPUSD）</td><td>前さばきで終えた（全試行・全時点で、合図がランダムとほぼ同じか下だった）</td><td>00:00（見本）</td></tr></tbody>
+</table>
+<p class="note">このカードは全期間の探索の実験を走らせていない。戦略のページの「結果」には、上と同じ形の前さばきの表（screening.md）だけが出る。発想役の読む束にも、同じ表が入る。</p>
+</div>
+
+</main>
+</body>
+</html>
