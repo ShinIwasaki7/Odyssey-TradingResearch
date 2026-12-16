@@ -32,7 +32,9 @@
 「待ち行列」→「待っているカード」、口 → 立案者（「岩﨑」「AI」）。カードは表示名
 （`英字の名前（通貨ペア）`。`tools.viewer.names`）で出し、正式な識別子はマウスを重ねたときの文
 （`title`）にだけ出す（D43 の仮置き 27）。取り出しの上限は値のある口だけ「始めたカード（岩﨑） 5 /
-上限 5 枚」と出す（仮置き 30）。言葉の直しは画面だけ（ログ・issue は変えない。仮置き 18）。
+上限 5 枚」と出す（仮置き 30）。止まりの理由は、言葉を決めた理由だけを言葉で出す（全体の停止の
+`HUMAN_PAUSE` →「人間が止めています」。2026-12-16 の人間の決定。ほかは識別子のまま）。言葉の
+直しは画面だけ（ログ・issue は変えない。仮置き 18）。
 
 計算の見込み（D43 §7.1・§7.2、仮置き 28・29、実装 PR 3）: 見出しの下に「今月（M 月）の AWS の
 費用」の欄を置き、箱「実行基盤の計算（いま）」に今月（UTC）の数え（`month_spend` の合計。月の
@@ -125,6 +127,10 @@ REBUILD_TIMEOUT_SECONDS: Final = 240
 SYSTEM_PATH: Final = ("/usr/bin", "/bin", "/usr/sbin", "/sbin")
 #: 研究の実行基盤の画面の言葉（D43 §9。コード・設計書・issue の言葉は「実行器」のまま。仮置き 18）。
 RUNNER_NAME: Final = "研究の実行基盤"
+#: 止まりの理由の識別子を画面に出す言葉（D43 §9。2026-12-16 の人間の決定）。表に無い理由は識別子
+#: のまま出す（言葉を決めていない理由を推し量って言い換えない）。issue・ログの言葉は変えない（仮置き
+#: 18）。
+_REASON_WORDS: Final = {"HUMAN_PAUSE": "人間が止めています"}
 #: 作り直しに失敗したときの注意の文の、2 つの研究の画面の名前（D43 §9 の「戦略と結果」。ログの
 #: 言葉は変えない。仮置き 18）。
 _LOCAL_SCREEN: Final = "戦略と結果（手元）"
@@ -505,8 +511,13 @@ def _running(row: CardRow, costs: Costs | None) -> str:
     return f"<article class='run'>{_who(row, note, cost)}{_line(row)}</article>"
 
 
+def _reasons_text(reasons: Sequence[str]) -> str:
+    """止まりの理由の並びを画面の言葉にする（`_REASON_WORDS` に無い理由は識別子のまま）。"""
+    return "、".join(_REASON_WORDS.get(reason, reason) for reason in reasons)
+
+
 def _stopped(row: CardRow, issue_base: str | None) -> str:
-    reasons = "、".join(row.reasons) or "理由の記録なし"
+    reasons = _reasons_text(row.reasons) or "理由の記録なし"
     issues = []
     for number in row.issues:
         if issue_base is None:
@@ -557,9 +568,10 @@ def _header(snapshot: Snapshot, notes: Sequence[str]) -> str:
     if runner is not None:
         facts.append(("最後に動いた時刻", _clock(runner.last_step, now), False))
         if runner.stop_reasons:
-            facts.append(("未解除の理由", "、".join(runner.stop_reasons), True))
+            facts.append(("未解除の理由", _reasons_text(runner.stop_reasons), True))
         if runner.aws_launch_reasons:
-            text = f"止まっている（{'、'.join(runner.aws_launch_reasons)}）。Mac のカードは続く"
+            launch = _reasons_text(runner.aws_launch_reasons)
+            text = f"止まっている（{launch}）。Mac のカードは続く"
             facts.append(("AWS の起動", text, True))
         facts.append(("Mac で計算中", f"{runner.mac_slots_used} / {runner.mac_slots_max}", False))
         if runner.aws_machines_max is not None:
