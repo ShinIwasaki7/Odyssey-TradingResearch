@@ -62,6 +62,7 @@ from odyssey_fx.evaluation.application.ports import (
     ExperimentStore,
     ManifestReadFailure,
     ManifestSaveResult,
+    MinuteBarSource,
     ResultReadFailure,
     ResultRepository,
     SegmentPlanner,
@@ -143,6 +144,7 @@ from odyssey_fx.evaluation.domain.search import (
 )
 from odyssey_fx.evaluation.domain.splits import SplitSpec
 from odyssey_fx.evaluation.domain.status import EvaluationStatus
+from odyssey_fx.evaluation.domain.trade_diagnostics import trade_diagnostics_digest
 from odyssey_fx.evaluation.domain.variant import VARIANTS, Paired, Variant
 from odyssey_fx.marketdata.domain.calendar import TradingCalendar
 from odyssey_fx.strategy.compiler.compiled import CompiledStrategy
@@ -668,6 +670,7 @@ class RunExperiment:
         lineage: LineageRequest | None = None,
         daily_bars: DailyBarSource | None = None,
         variants: SearchVariants | None = None,
+        minute_bars: MinuteBarSource | None = None,
     ) -> ExperimentOutcome | ExperimentRefusal:
         """探索の実験の1回の実行を進める（D09 §10.7 の状態×出来事表。2026-10-21 改訂）。
 
@@ -683,6 +686,9 @@ class RunExperiment:
         - `variants`: 両組を並列に走らせる口（D26 §3.2。`None` なら今の順番）。渡すときは
           `segments` と `daily_bars` を使わない（組の単位・経路・局面の成果物は口の先の書き手が
           `execute_variant` で進める）。
+        - `minute_bars`: 取引の診断に使う 1 分足の読み出し（D44 §6.2）。`None` なら取引の診断の
+          項目 2・3・4 は「出せない（理由）」になる（判定は変わらない）。並列のときは使わない
+          （組の子が自分の読み出しを渡す）。
 
         1 回の実行で標準 → 候補の両組を評価し、組ごとに全 fold の後にその組の経路の区間を
         区間 0 から順に走らせる（改訂 PR の仮置き 35 (a)）。両組の全 fold と経路が終端した後に、
@@ -755,7 +761,12 @@ class RunExperiment:
             cache: dict[RunId, _Evaluated] = {}
             for variant in VARIANTS:
                 runs[variant] = self.execute_variant(
-                    prepared, variant, segments=planner, daily_bars=daily_bars, cache=cache
+                    prepared,
+                    variant,
+                    segments=planner,
+                    daily_bars=daily_bars,
+                    cache=cache,
+                    minute_bars=minute_bars,
                 )
         else:
             returned = variants.run_variants(prepared)
@@ -843,6 +854,7 @@ class RunExperiment:
         daily_bars: DailyBarSource | None = None,
         cache: dict[RunId, _Evaluated] | None = None,
         boundary: Callable[[], None] = _no_boundary,
+        minute_bars: MinuteBarSource | None = None,
     ) -> VariantRun:
         """組 1 つの全 fold → その組の経路の区間 → 局面の成果物（版 5 以上）→ 取引の診断の成果物
         （D44 §6.2）を進める。
@@ -869,11 +881,11 @@ class RunExperiment:
             regimes = self._write_regimes(prepared, standard, variant, path, daily_bars)
         # 取引の診断の成果物は局面の成果物の後、結末記録より前に書く（D44 §6.2・§11、仮置き 9）。
         # 判定の関数には渡さない（D44 §5.1）。
-        diagnostics = self._write_trade_diagnostics(variant, folds)
+        diagnostics = self._write_trade_diagnostics(variant, folds, minute_bars)
         return VariantRun(folds=folds, path=path, regimes=regimes, trade_diagnostics=diagnostics)
 
     def _write_trade_diagnostics(
-        self, variant: Variant, folds: _FoldsRun
+        self, variant: Variant, folds: _FoldsRun, minute_bars: MinuteBarSource | None
     ) -> TradeDiagnosticsDigest:
         """組の取引の診断の成果物を書き、そのダイジェストを返す（D44 §6.1・§6.2・§7.3）。
 
@@ -888,6 +900,7 @@ class RunExperiment:
             selections=folds.selections,
             records=folds.records,
             repository=self._repository,
+            minute_bars=minute_bars,
         )
         size = self._store.write_trade_diagnostics(report)
         if timing is not None and started is not None:
@@ -896,7 +909,7 @@ class RunExperiment:
                 f"取引の診断の段（{variant.value} の組）: {elapsed:.3f} 秒、成果物 {size} バイト"
                 "（D44 §7.3）"
             )
-        return TradeDiagnosticsDigest(variant=variant, digest=digest(report))
+        return TradeDiagnosticsDigest(variant=variant, digest=trade_diagnostics_digest(report))
 
     def _write_regimes(
         self,

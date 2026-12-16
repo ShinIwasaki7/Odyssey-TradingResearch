@@ -27,7 +27,7 @@ import sys
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from importlib import metadata
 from pathlib import Path
 from types import MappingProxyType
@@ -127,6 +127,8 @@ from odyssey_fx.evaluation.application.manifest import METRIC_SET_VERSION
 from odyssey_fx.evaluation.application.ports import (
     BacktestRunner,
     DailyBarsUnavailable,
+    MinuteBars,
+    MinuteBarsUnavailable,
     ResultReadFailure,
     SegmentRunPlan,
     TrialLedgerContents,
@@ -187,6 +189,7 @@ from odyssey_fx.evaluation.domain.search import (
     trial_units,
     unmatched_binding,
 )
+from odyssey_fx.evaluation.domain.trade_excursions import require_minute_window
 from odyssey_fx.evaluation.domain.variant import Paired, Variant
 from odyssey_fx.marketdata.adapters.csv_source import CsvRawBarSource
 from odyssey_fx.marketdata.adapters.dukascopy_source import DukascopyTickSource
@@ -2411,6 +2414,174 @@ class _SearchDailyBars:
         return found
 
 
+#: 取引の診断の 1 分足の時間足の識別（D44 §3.1。MT5 経路の snapshot の 1 分足の系列）。
+_DIAGNOSTIC_MINUTE_TIMEFRAME: Final = "1m"
+_ONE_MINUTE: Final = timedelta(minutes=1)
+
+
+@dataclass(frozen=True, slots=True)
+class _MinuteSeries:
+    """組の 1 分足の系列（読み口の中で 1 回だけ組み立てて使い回す）。
+
+    `gaps` は、次の足の始まりがその足の終わりと離れている足の番号（昇順）。区間ごとの記録の無い分は
+    この隙間だけを取引カレンダーで調べる（全部の分を 1 つずつ調べない）。
+    """
+
+    series: SeriesId
+    calendar: TradingCalendar
+    bars: tuple[Bar, ...]
+    starts: tuple[UtcTime, ...]
+    gaps: tuple[int, ...]
+    view: AsOfView
+
+
+def _minute_start(moment: UtcTime) -> UtcTime:
+    return UtcTime(moment.value.replace(second=0, microsecond=0))
+
+
+def _open_minutes(calendar: TradingCalendar, gap: Interval, window_end: UtcTime) -> list[UtcTime]:
+    """隙間 `gap` の中で、取引カレンダーでは開いている分の始まり（区間の終わりまでに収まる分）。"""
+    found: list[UtcTime] = []
+    for part in calendar.sessions(gap):
+        minute = _minute_start(part.start)
+        while minute < part.end:
+            if minute + _ONE_MINUTE <= window_end:
+                found.append(minute)
+            minute = minute + _ONE_MINUTE
+    return found
+
+
+def _unrecorded_minutes(
+    loaded: _MinuteSeries, low: int, high: int, window: Interval
+) -> tuple[UtcTime, ...]:
+    """区間の中で、取引カレンダーでは開いているのに 1 分足の無い分の始まり（D44 §3.1）。
+
+    `bars[low:high]` が区間に収まる足。区間の頭・足と足の隙間・区間の尻だけを調べる。
+    """
+    bars = loaded.bars
+    gaps: list[Interval] = []
+    if low >= high:
+        gaps.append(window)
+    else:
+        if window.start < bars[low].bar_start:
+            gaps.append(Interval(window.start, bars[low].bar_start))
+        first = bisect.bisect_left(loaded.gaps, low)
+        last = bisect.bisect_left(loaded.gaps, high - 1)
+        gaps.extend(
+            Interval(bars[index].bar_end, bars[index + 1].bar_start)
+            for index in loaded.gaps[first:last]
+        )
+        if bars[high - 1].bar_end < window.end:
+            gaps.append(Interval(bars[high - 1].bar_end, window.end))
+    found = [minute for gap in gaps for minute in _open_minutes(loaded.calendar, gap, window.end)]
+    return tuple(sorted(set(found)))
+
+
+@dataclass(slots=True)
+class _SearchMinuteBars:
+    """取引の診断に使う 1 分足の読み出し（`MinuteBarSource`。D44 §6.2、決定 D44-1）。
+
+    組の snapshot の、執行系列の通貨の bid の 1 分足を、組の単位の run と同じ読める partition
+    （研究履歴だけ）から読む。足の公開時刻は、run と同じ公開記録（遅延シナリオ）の as-of ビューの
+    公開時刻（`AsOfView.publication_time`）を返す関数として渡す（入場の後の値動きの足を選ぶときだけ
+    呼ばれる。足を作り直さない）。提示価格の幅のモデルは組の実験の費用のモデル、pip の大きさは
+    銘柄仕様の値（run と同じ）。
+
+    **読みの制限**（D44 §6.4）: 足を読む前に、(1) 読む区間が取引の run の区間の中・研究期間の中に
+    あること（`require_minute_window`。外れれば `MinuteWindowViolation`）、(2) 読む区間に重なる
+    1 分足の系列の partition に許可集合の外（封印・隔離）のものが無いこと（あれば
+    `HoldoutAccessViolation`）を確かめる。どちらも足を 1 本も読まずに止める。
+    """
+
+    loaded: ExperimentV2
+    parts: _SearchParts
+    publication_logs: _PerVariant[PublicationLog]
+    timeframe_id: str = _DIAGNOSTIC_MINUTE_TIMEFRAME
+    _series: dict[Variant, _MinuteSeries | MinuteBarsUnavailable] = field(default_factory=dict)
+
+    def minute_bars(
+        self, variant: Variant, bounds: Interval, window: Interval
+    ) -> MinuteBars | MinuteBarsUnavailable:
+        require_minute_window(bounds, window)
+        inputs = self.parts.inputs.of(variant)
+        body = self.loaded.body_of(variant)
+        series = next(
+            (
+                item
+                for item in inputs.schedules
+                if item.symbol == body.execution_series.symbol
+                and item.basis is PriceBasis.BID
+                and item.timeframe.id == self.timeframe_id
+            ),
+            None,
+        )
+        if series is None:
+            return MinuteBarsUnavailable(
+                f"the snapshot has no {body.execution_series.symbol}/{self.timeframe_id}/bid"
+                " series (D44 §6.2)"
+            )
+        outside = sorted(
+            str(record.partition_id)
+            for record in inputs.snapshot.manifest.partitions
+            if record.partition_id.series == series
+            and record.partition_id not in inputs.allowed_partitions
+            and record.interval.start < window.end
+            and window.start < record.interval.end
+        )
+        if outside:
+            raise HoldoutAccessViolation(
+                f"the minute bars [{window.start}, {window.end}) would read the partitions"
+                f" {outside} outside the research history; nothing was read (D44 §6.4, D03 §6.1)"
+            )
+        loaded = self._loaded(variant, series)
+        if isinstance(loaded, MinuteBarsUnavailable):
+            return loaded
+        low = bisect.bisect_left(loaded.starts, window.start)
+        high = bisect.bisect_left(loaded.starts, window.end)
+        while high > low and loaded.bars[high - 1].bar_end > window.end:
+            high -= 1
+        return MinuteBars(
+            bars=loaded.bars[low:high],
+            unrecorded=_unrecorded_minutes(loaded, low, high, window),
+            published_at=loaded.view.publication_time,
+            spread_model=body.cost_model.spread_model,
+            pip_size=self.parts.spec.pip_size,
+        )
+
+    def _loaded(self, variant: Variant, series: SeriesId) -> _MinuteSeries | MinuteBarsUnavailable:
+        """組の 1 分足の系列（最初の要求で 1 回だけ組み立てる）。"""
+        cached = self._series.get(variant)
+        if cached is not None:
+            return cached
+        inputs = self.parts.inputs.of(variant)
+        verified = inputs.verified_bars("MinuteBarSource")
+        bars = readable_surface(verified, inputs.allowed_partitions).bars_or_empty(series)
+        made: _MinuteSeries | MinuteBarsUnavailable
+        if not bars:
+            made = MinuteBarsUnavailable(f"the snapshot has no {series} bar (D44 §6.2)")
+        else:
+            made = _MinuteSeries(
+                series=series,
+                calendar=inputs.schedules[series].calendar,
+                bars=bars,
+                starts=tuple(bar.bar_start for bar in bars),
+                gaps=tuple(
+                    index
+                    for index in range(len(bars) - 1)
+                    if bars[index].bar_end != bars[index + 1].bar_start
+                ),
+                view=AsOfView(
+                    snapshot=inputs.snapshot,
+                    allowed_partitions=inputs.allowed_partitions,
+                    schedules=inputs.schedules,
+                    partition_bars=verified,
+                    publication_log=self.publication_logs.of(variant),
+                ),
+            )
+        self._series[variant] = made
+        return made
+
+
 def _search_wiring(
     loaded: ExperimentV2,
     parts: _SearchParts,
@@ -2467,6 +2638,13 @@ def _daily_bars_of(
         publication_logs=runner.publication_logs,
         timeframe_id=_REGIME_TIMEFRAME_IDS[standard.regimes.timeframe],
     )
+
+
+def _minute_bars_of(
+    loaded: ExperimentV2, parts: _SearchParts, runner: _SearchRunner
+) -> _SearchMinuteBars:
+    """取引の診断に使う 1 分足の読み出し（研究ポリシーの版によらず。D44 §6.2）。"""
+    return _SearchMinuteBars(loaded=loaded, parts=parts, publication_logs=runner.publication_logs)
 
 
 # --- 組ごとの並列の実行（D26 §3。改善 2）------------------------------------------------------
@@ -2601,6 +2779,7 @@ def search_variant_work(payload: bytes, boundary: Callable[[], None]) -> Variant
         segments=planner,
         daily_bars=_daily_bars_of(work.task.loaded, parts, runner),
         boundary=boundary,
+        minute_bars=_minute_bars_of(work.task.loaded, parts, runner),
     )
 
 
@@ -2830,10 +3009,12 @@ def _run_search_locked(
     runner: BacktestRunner
     planner: _SegmentPlanner | None = None
     daily_bars: _SearchDailyBars | None = None
+    minute_bars: _SearchMinuteBars | None = None
     variants: _ParallelSearch | None = None
     if parallel is None:
         runner, planner = _search_wiring(loaded, parts, artifacts_root, swap_tables_root)
         daily_bars = _daily_bars_of(loaded, parts, runner)
+        minute_bars = _minute_bars_of(loaded, parts, runner)
     else:
         lock, notify = parallel
         # 親は単位を走らせない（組の単位・経路は子が走らせる。D26 §3.2）。読んだ両組の足は束縛の
@@ -2871,6 +3052,7 @@ def _run_search_locked(
         lineage=lineage,
         daily_bars=daily_bars,
         variants=variants,
+        minute_bars=minute_bars,
     )
     report: Path | None = None
     report_error: str | None = None

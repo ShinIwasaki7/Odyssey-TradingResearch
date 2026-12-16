@@ -48,6 +48,7 @@ from odyssey_fx.evaluation.domain.trade_diagnostics import (
     diagnostic_row,
     unavailable_trade_diagnostics,
 )
+from odyssey_fx.evaluation.domain.trade_excursions import unavailable_excursions
 from odyssey_fx.evaluation.domain.variant import Variant
 
 _JPY: Final = CurrencyCode("JPY")
@@ -311,7 +312,12 @@ def test_the_median_of_an_even_count_is_the_mean_of_the_middle_two() -> None:
 
 def _report(count: int = 30) -> TradeDiagnosticsReport:
     rows = [_row(_trade(seq), fold=seq % 2) for seq in range(1, count + 1)]
-    return build_trade_diagnostics(variant=Variant.STANDARD, folds=(0, 1), trades=rows)
+    return build_trade_diagnostics(
+        variant=Variant.STANDARD,
+        folds=(0, 1),
+        trades=rows,
+        excursions=unavailable_excursions("試験: 1 分足を読まない"),
+    )
 
 
 def test_the_report_orders_the_trades_and_holds_the_table_built_from_them() -> None:

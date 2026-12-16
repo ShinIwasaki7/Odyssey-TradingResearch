@@ -1,4 +1,4 @@
-"""取引の診断の成果物と表示の結合テスト（人工データ。D44 §6・§9 の実装 PR 1）。
+"""取引の診断の成果物と表示の結合テスト（人工データ。D44 §6・§9 の実装 PR 1・2）。
 
 T02 の人工データの作業場（足の 4 本値は、取引が起きる人工の価格表 `trending_bars` に差し替える。
 `test_search_artifact_identity_trending.py` と同じ）に候補の組の snapshot を足し、試験用の研究
@@ -15,6 +15,12 @@ T02 の人工データの作業場（足の 4 本値は、取引が起きる人�
   出ない。人工データの取引は 30 件未満なので、値は出さず件数だけになる（決定 D44-4）。
 - 成果物を壊しても・診断が出せなくても、判定の値と判定の節は変わらない（D44 §5.1・§6.2）。
 - 成果物とダイジェストの無い版（実装より前の版）は「取引の診断が無い」と出す（決定 D44-7）。
+- 実装 PR 2: 最大含み益・最大含み損・入場の後の値動きを、判断履歴の約定の時刻と 1 分足から測る。
+  T02 の snapshot には 1 分足の系列が無いので、主の実行では 1 分足の読み出しを「15 分足を読んで
+  1 分ごとに同じ 4 本値の足に分けたもの」に差し替える（人工。読みの制限は本物の読み口を通る）。
+  先読みを持ち込まないことの確かめの 1（診断を作る実行と作らない実行で選定・判定・run の識別子・
+  結果のダイジェストが同じ）と 2（1 分足の読み口に run の区間の外・研究期間の外・封印の partition を
+  要求すると、足を読む前に構造エラー）。
 
 人工データだけを使う（実価格・成績の値は確かめない。件数・識別子・構造だけを見る）。
 """
@@ -23,7 +29,8 @@ from __future__ import annotations
 
 import json
 import shutil
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from datetime import timedelta
 from pathlib import Path
 from typing import Final
 
@@ -31,8 +38,11 @@ import polars as pl
 import pytest
 
 from odyssey_fx.app import composition
+from odyssey_fx.app.config.experiment_v2 import ExperimentV2, load_experiment_v2
 from odyssey_fx.common.canonical import digest
+from odyssey_fx.common.time import Interval, UtcTime
 from odyssey_fx.evaluation.adapters.fs_store import (
+    FileSystemResultRepository,
     evaluation_directory,
     read_experiment_manifest,
     read_experiment_outcome,
@@ -42,11 +52,24 @@ from odyssey_fx.evaluation.adapters.fs_store import (
 )
 from odyssey_fx.evaluation.adapters.search_report import build_search_report
 from odyssey_fx.evaluation.application import trade_diagnostics as diagnostics_stage
+from odyssey_fx.evaluation.application.evaluate_run import (
+    DiagnosticTradeFacts,
+    diagnostic_trade_facts,
+)
 from odyssey_fx.evaluation.application.manifest import EvaluationTable, RunEvaluationId
+from odyssey_fx.evaluation.application.ports import MinuteBars, MinuteBarsUnavailable
+from odyssey_fx.evaluation.domain.metrics import METRIC_SET_VERSIONS
 from odyssey_fx.evaluation.domain.search import TrialPhase, TrialUnitKey
 from odyssey_fx.evaluation.domain.status import EvaluationStatus
 from odyssey_fx.evaluation.domain.trade_diagnostics import TradeDiagnosticsStatus
+from odyssey_fx.evaluation.domain.trade_excursions import (
+    ExcursionStatus,
+    MinuteWindowViolation,
+)
 from odyssey_fx.evaluation.domain.variant import VARIANTS, Variant
+from odyssey_fx.marketdata.domain.bar import Bar
+from odyssey_fx.marketdata.domain.errors import HoldoutAccessViolation
+from odyssey_fx.strategy.catalog.initial import INITIAL_CATALOG
 from tests.fixtures.acceptance import t02_workspace
 from tests.fixtures.acceptance.t02_run import raw_bars
 from tests.fixtures.acceptance.t02_workspace import T02Workspace, accept_candidate, build_workspace
@@ -63,6 +86,43 @@ ONE_TRIAL: Final = (
     "    - {instance: stop_level, parameter: lookback, values: [10]}"
 )
 _NAME: Final = "trade_diagnostics"
+
+
+_ONE_MINUTE: Final = timedelta(minutes=1)
+_REAL_MINUTE_BARS: Final = composition._SearchMinuteBars.minute_bars
+
+
+def _split(bar: Bar, published: UtcTime) -> tuple[Bar, ...]:
+    """15 分足を、同じ 4 本値の 1 分足 15 本に分ける（人工。公開の遅れは元の足と同じ）。"""
+    delay = published - bar.bar_end
+    count = (bar.bar_end - bar.bar_start) // _ONE_MINUTE
+    made: list[Bar] = []
+    for index in range(count):
+        start = bar.bar_start + _ONE_MINUTE * index
+        interval = Interval(start, start + _ONE_MINUTE)
+        made.append(replace(bar, interval=interval, available_at=interval.end + delay))
+    return tuple(made)
+
+
+def _split_minute_bars(
+    self: composition._SearchMinuteBars, variant: Variant, bounds: Interval, window: Interval
+) -> MinuteBars | MinuteBarsUnavailable:
+    """本物の読み口で 15 分足を読み（読みの制限も本物）、1 分足に分けて返す。
+
+    T02 の snapshot には 1 分足の系列が無いため（人工の差し替え）。
+    """
+    self.timeframe_id = "15m"
+    read = _REAL_MINUTE_BARS(self, variant, bounds, window)
+    if not isinstance(read, MinuteBars):
+        return read
+    minutes = tuple(minute for bar in read.bars for minute in _split(bar, read.published_at(bar)))
+    published = {minute.bar_start: minute.available_at for minute in minutes}
+    return replace(
+        read,
+        bars=minutes,
+        unrecorded=(),
+        published_at=lambda bar: published[bar.bar_start],
+    )
 
 
 @dataclass(frozen=True)
@@ -98,7 +158,9 @@ def setup(tmp_path_factory: pytest.TempPathFactory) -> _Setup:
         candidate_snapshot=candidate,
     )
     out = root / "out"
-    code, output = _run(workspace, experiment, out)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(composition._SearchMinuteBars, "minute_bars", _split_minute_bars)
+        code, output = _run(workspace, experiment, out)
     return _Setup(workspace=workspace, experiment=experiment, out=out, code=code, output=output)
 
 
@@ -265,3 +327,177 @@ def test_unavailable_diagnostics_do_not_change_the_judgement(
     assert "試験のために読めなくした" in (report.reason or "")
     text = (_directory(out) / "report.md").read_text(encoding="utf-8")
     assert "取引の診断を出せない: fold" in text
+
+
+# --- 実装 PR 2: 最大含み益・最大含み損・入場の後の値動き -------------------------------------
+
+
+def test_the_excursions_are_measured_for_every_target_trade(setup: _Setup) -> None:
+    directory = _directory(setup.out)
+    for variant in VARIANTS:
+        report = read_trade_diagnostics(directory, variant)
+        assert report is not None and report.excursions is not None
+        excursions = report.excursions
+        assert excursions.status is ExcursionStatus.AVAILABLE, excursions.reason
+        assert [row.key for row in excursions.trades] == [
+            (row.fold_index, row.trade_seq) for row in report.trades
+        ]
+        assert excursions.tables is not None
+        assert excursions.tables.trade_count == len(report.trades)
+        # 15 分の執行足のストップロス・利確は足の区間の決済（決済の分足が 1 本に決まらない）。
+        assert excursions.tables.exit_undetermined_count > 0
+
+
+def test_the_fill_times_are_read_from_the_fills_table(setup: _Setup) -> None:
+    """入場は始値の約定（時刻）、ストップロスと利確は足の区間（判断履歴の約定の表 9）。"""
+    directory = _directory(setup.out)
+    outcome = read_experiment_outcome(directory)
+    assert outcome is not None and outcome.search is not None
+    _, runs = read_unit_records(directory, Variant.STANDARD)
+    repository = FileSystemResultRepository(root=setup.out)
+    seen = 0
+    for record in runs.values():
+        if record.unit.phase is not TrialPhase.VALIDATION:
+            continue
+        facts = diagnostic_trade_facts(repository, record.run_id)
+        assert isinstance(facts, DiagnosticTradeFacts), facts
+        for trade, timing in zip(facts.closed_trades, facts.timings, strict=True):
+            assert isinstance(timing.entry, UtcTime)
+            assert timing.entry <= trade.entry_at.time
+            assert timing.exit_end <= trade.exit_at.time
+            seen += 1
+        assert facts.run_interval.start <= min(
+            (timing.entry_time for timing in facts.timings), default=facts.run_interval.start
+        )
+    assert seen > 0
+
+
+def test_the_report_shows_items_2_to_4_in_the_diagnosis(setup: _Setup) -> None:
+    text = (_directory(setup.out) / "report.md").read_text(encoding="utf-8")
+    judged, diagnosis = text.split("## 9. 診断（判定に使わない）")
+    assert "最大含み益" not in judged
+    assert diagnosis.count("##### 2・3. 最大含み益（MFE）と最大含み損（MAE）") == 2
+    assert diagnosis.count("##### 4. 入場の後の値動き（取引の向きに符号をそろえた値）") == 2
+    assert "MFE が 1 R 以上に届いたのに負けた取引:" in diagnosis
+
+
+def test_no_lookahead_1_the_judgement_is_the_same_with_and_without_the_excursions(
+    setup: _Setup, tmp_path: Path
+) -> None:
+    """先読みを持ち込まないことの確かめの 1（D44 §9）。
+
+    主の実行（項目 2・3・4 を測った）と、1 分足を読まない実行（T02 に 1 分足が無いので「出せない」）
+    で、選定・判定・単位の run の識別子・結果のダイジェストが同じ。
+    """
+    original = read_experiment_outcome(_directory(setup.out))
+    assert original is not None and original.search is not None
+    copied = tmp_path / "workspace"
+    shutil.copytree(setup.workspace.repo, copied)
+    (copied / "research/trial_ledger.jsonl").write_bytes(b"")
+    workspace = T02Workspace(repo=copied, snapshot_id=setup.workspace.snapshot_id)
+    out = tmp_path / "out"
+    code, output = _run(workspace, copied / f"configs/experiments/{_NAME}.yaml", out)
+    assert code == 0, output
+    rerun = read_experiment_outcome(_directory(out))
+    assert rerun is not None and rerun.search is not None
+    assert rerun.search.variants == original.search.variants
+    assert rerun.search.combined == original.search.combined
+    for variant in VARIANTS:
+        before = read_unit_records(_directory(setup.out), variant)[1]
+        after = read_unit_records(_directory(out), variant)[1]
+        assert {key: record.run_id for key, record in after.items()} == {
+            key: record.run_id for key, record in before.items()
+        }
+        assert {key: record.result_digest for key, record in after.items()} == {
+            key: record.result_digest for key, record in before.items()
+        }
+        made = read_trade_diagnostics(_directory(setup.out), variant)
+        missing = read_trade_diagnostics(_directory(out), variant)
+        assert made is not None and made.excursions is not None
+        assert made.excursions.status is ExcursionStatus.AVAILABLE
+        assert missing is not None and missing.excursions is not None
+        assert missing.excursions.status is ExcursionStatus.UNAVAILABLE
+        assert "1m/bid series" in (missing.excursions.reason or "")
+        # 項目 1 は 1 分足によらず同じ。
+        assert missing.costs == made.costs
+
+
+def _loaded(setup: _Setup) -> ExperimentV2:
+    return load_experiment_v2(
+        setup.experiment,
+        repo_root=setup.workspace.repo,
+        registry=INITIAL_CATALOG,
+        metric_set_versions=METRIC_SET_VERSIONS,
+    )
+
+
+def _minute_source(setup: _Setup, timeframe_id: str) -> composition._SearchMinuteBars:
+    loaded = _loaded(setup)
+    parts = composition._prepare_search(
+        loaded=loaded,
+        snapshots_root=setup.workspace.repo / "data/snapshots",
+        repo_root=setup.workspace.repo,
+        registry=INITIAL_CATALOG,
+    )
+    runner, _ = composition._search_wiring(
+        loaded, parts, setup.out, setup.workspace.repo / "data/swap_tables"
+    )
+    return composition._SearchMinuteBars(
+        loaded=loaded,
+        parts=parts,
+        publication_logs=runner.publication_logs,
+        timeframe_id=timeframe_id,
+    )
+
+
+def test_no_lookahead_2_the_minute_port_stops_before_reading_outside_its_limits(
+    setup: _Setup, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """先読みを持ち込まないことの確かめの 2（D44 §9）。T02 の 15 分足で読み口の守りを試す。
+
+    候補の組の snapshot は `2015-01-18T22:00Z` から封印期間。run の区間の外・研究期間の外
+    （2024-01-01 以降）・封印の partition への要求は、足を 1 本も読まずに構造エラーで止まる。
+    """
+    t = UtcTime.parse
+    source = _minute_source(setup, "15m")
+    bounds = Interval(t("2015-01-12T00:00:00Z"), t("2015-01-25T00:00:00Z"))
+    inside = source.minute_bars(
+        Variant.CANDIDATE, bounds, Interval(t("2015-01-14T00:00:00Z"), t("2015-01-15T00:00:00Z"))
+    )
+    assert isinstance(inside, MinuteBars) and inside.bars
+    assert all(inside.published_at(bar) >= bar.bar_end for bar in inside.bars)
+    assert all(
+        t("2015-01-14T00:00:00Z") <= bar.bar_start and bar.bar_end <= t("2015-01-15T00:00:00Z")
+        for bar in inside.bars
+    )
+    # 1 分足の系列が無い snapshot（T02）は「読めない（理由）」で、構造エラーではない。
+    plain = _minute_source(setup, "1m").minute_bars(
+        Variant.CANDIDATE, bounds, Interval(t("2015-01-14T00:00:00Z"), t("2015-01-15T00:00:00Z"))
+    )
+    assert isinstance(plain, MinuteBarsUnavailable)
+
+    fresh = _minute_source(setup, "15m")
+
+    def no_read(*args: object, **kwargs: object) -> object:
+        raise AssertionError("the minute bars were read before the access check")
+
+    monkeypatch.setattr(composition, "readable_surface", no_read)
+    monkeypatch.setattr(composition.SnapshotInputs, "verified_bars", no_read)
+    with pytest.raises(MinuteWindowViolation, match="outside the run interval"):
+        fresh.minute_bars(
+            Variant.CANDIDATE,
+            bounds,
+            Interval(t("2015-01-11T00:00:00Z"), t("2015-01-13T00:00:00Z")),
+        )
+    with pytest.raises(MinuteWindowViolation, match="outside the research period"):
+        fresh.minute_bars(
+            Variant.CANDIDATE,
+            Interval(t("2023-12-30T00:00:00Z"), t("2024-01-02T00:00:00Z")),
+            Interval(t("2023-12-31T00:00:00Z"), t("2024-01-01T00:01:00Z")),
+        )
+    with pytest.raises(HoldoutAccessViolation, match="outside the research history"):
+        fresh.minute_bars(
+            Variant.CANDIDATE,
+            bounds,
+            Interval(t("2015-01-16T22:00:00Z"), t("2015-01-21T22:00:00Z")),
+        )

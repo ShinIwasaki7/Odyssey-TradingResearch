@@ -20,7 +20,12 @@ from typing import Any, Final
 
 from odyssey_fx.evaluation.application import run_experiment
 from odyssey_fx.evaluation.application import trade_diagnostics as diagnostics_stage
-from odyssey_fx.evaluation.domain import research_policy, search, trade_diagnostics
+from odyssey_fx.evaluation.domain import (
+    research_policy,
+    search,
+    trade_diagnostics,
+    trade_excursions,
+)
 from odyssey_fx.evaluation.domain.experiment import TradeDiagnosticsDigest
 
 #: 取引の診断の型（判定の関数が受け取ってはならないもの）の名前。
@@ -35,6 +40,17 @@ DIAGNOSTIC_TYPES: Final[frozenset[str]] = frozenset(
         trade_diagnostics.TradeDiagnosticsReport,
         trade_diagnostics.TradeDiagnosticsStatus,
         TradeDiagnosticsDigest,
+        # 実装 PR 2: 最大含み益・最大含み損・入場の後の値動き。
+        trade_excursions.ExcursionDiagnostics,
+        trade_excursions.ExcursionGroup,
+        trade_excursions.ExcursionSegment,
+        trade_excursions.ExcursionStatus,
+        trade_excursions.ExcursionTables,
+        trade_excursions.FillTiming,
+        trade_excursions.PostEntryMove,
+        trade_excursions.PostEntrySegment,
+        trade_excursions.PostEntryStatus,
+        trade_excursions.TradeExcursionRow,
     )
 )
 
@@ -97,7 +113,8 @@ def _imports(module: Any) -> set[str]:
 
 def test_the_judgement_and_policy_modules_never_import_the_trade_diagnoses() -> None:
     for module in (search, research_policy):
-        assert trade_diagnostics.__name__ not in _imports(module), module.__name__
+        for diagnosis in (trade_diagnostics, trade_excursions):
+            assert diagnosis.__name__ not in _imports(module), module.__name__
         assert "TradeDiagnosticsDigest" not in inspect.getsource(module), module.__name__
 
 
@@ -105,3 +122,14 @@ def test_the_diagnostics_stage_reads_no_real_clock() -> None:
     """診断の段の時間は合成が渡した時計で測る（application は実時計を読まない。D01 §2.2）。"""
     for module in (run_experiment, diagnostics_stage, trade_diagnostics):
         assert not ({"time", "datetime"} & _imports(module)), module.__name__
+
+
+def test_the_excursions_read_no_real_clock() -> None:
+    """最大含み益などの計算は経過時間の定数（`timedelta`）だけを使い、実時計を読まない。
+
+    実装 PR 2。
+    """
+    assert "time" not in _imports(trade_excursions)
+    source = inspect.getsource(trade_excursions)
+    for call in (".now(", ".utcnow(", ".today(", "perf_counter", "monotonic"):
+        assert call not in source, call
