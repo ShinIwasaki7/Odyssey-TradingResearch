@@ -553,6 +553,14 @@ def run_variant_jobs(
     context = multiprocessing.get_context("spawn")
     parent = _Parent(stop=context.Event(), notify=shown)
     lock_fd = None if lock is None else lock.fd
+    # 子の起動の間に受けた中断の合図（受けた順。下の起動の繰り返しで使う）。
+    deferred: list[int] = []
+
+    def _record(signum: int, frame: FrameType | None) -> None:
+        del frame
+        deferred.append(signum)
+
+    previous_sigint = signal.getsignal(signal.SIGINT)
     previous = signal.signal(signal.SIGTERM, _raise_interrupted)
     try:
         try:
@@ -560,8 +568,20 @@ def run_variant_jobs(
                 parent.poll_started()
                 if parent.failures:
                     break
-                # 子の起動から管理表への登録までは中断の合図を保留する（起動した子を必ず止めて
-                # 待てるように。D26 §3.4 の S1a + E6）。保留した合図は登録の後に届く。
+                # 子の起動から管理表への登録までは中断の合図を後回しにする（起動した子を必ず
+                # 止めて待てるように。D26 §3.4 の S1a + E6）。保留（`pthread_sigmask`）はこの
+                # スレッドにしか効かず、親に別のスレッドがあると OS は合図をそちらへ届け、Python は
+                # 登録の前に中断を出してしまう。そこで受け手も「受けたことを記録するだけ」に
+                # 差し替え、登録の後で同じ合図を出し直す（2026-12-16 の人間の決定）。保留は残す
+                # （起動する子が、自分の入口で外すまで合図を保留したまま始まるように）。
+                # Python の外で決めた受け手（`getsignal` が None）は戻せないので差し替えない。
+                previous_handlers = {
+                    signum: handler
+                    for signum in _INTERRUPTS
+                    if (handler := signal.getsignal(signum)) is not None
+                }
+                for signum in previous_handlers:
+                    signal.signal(signum, _record)
                 previous_mask = signal.pthread_sigmask(signal.SIG_BLOCK, _INTERRUPTS)
                 try:
                     try:
@@ -571,7 +591,13 @@ def run_variant_jobs(
                         break
                     parent.children[variant] = _Child(variant=variant, process=process, conn=conn)
                 finally:
+                    # 保留を外す（保留していた合図はここで記録される）→ 受け手を戻す → 記録した
+                    # 合図を出し直す（戻した受け手が、今までと同じ中断として扱う）。
                     signal.pthread_sigmask(signal.SIG_SETMASK, previous_mask)
+                    for signum, handler in previous_handlers.items():
+                        signal.signal(signum, handler)
+                    if deferred:
+                        signal.raise_signal(deferred[0])
             parent.wait()
         except (_Interrupted, KeyboardInterrupt) as stopped:
             _end_on_interrupt(parent, stopped)
@@ -588,6 +614,9 @@ def run_variant_jobs(
             raise
     finally:
         signal.signal(signal.SIGTERM, previous)
+        # 起動の後の受け手の戻しが、重ねて届いた中断で途中になっても、呼ぶ前の受け手で終わる。
+        if previous_sigint is not None:
+            signal.signal(signal.SIGINT, previous_sigint)
     if parent.failures:
         raise ParallelVariantsFailed(
             "the parallel execution stopped: "
