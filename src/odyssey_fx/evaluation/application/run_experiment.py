@@ -34,7 +34,6 @@ fold ごとに選定区間の単位 → 選定記録 → 検証区間の単位 �
 
 from __future__ import annotations
 
-import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from decimal import Decimal
@@ -162,6 +161,7 @@ __all__ = [
     "ReproductionReport",
     "ReproductionVerdict",
     "RunExperiment",
+    "StageTiming",
     "SearchVariants",
     "TrialLedgerStop",
     "VariantRun",
@@ -527,13 +527,26 @@ def segment_failure(end: PathSegmentEnd) -> str:
     return "the segment run has no final summaries (D06 §10.3)"
 
 
+@dataclass(frozen=True, slots=True)
+class StageTiming:
+    """取引の診断の段の時間の計測（D44 §7.3）。合成（`app`）が結線する。
+
+    `clock` は経過時間を測る時計（秒。合成が `time.perf_counter` を渡す。application は実時計を
+    直接読まない。D01 §2.2 規則 2）、`notice` は段の時間（秒）と成果物の大きさ（バイト）の 1 行を
+    渡す先（合成が標準エラーを結線する。成績の値は渡さない）。
+    """
+
+    clock: Callable[[], float]
+    notice: Callable[[str], None]
+
+
 class RunExperiment:
     """`execute(prepared) -> ExperimentOutcome | ExperimentRefusal`（D07 §3・§19.4）。
 
     **具体クラス**である（`EvaluateRun` と同じ扱い。差し替える側が居ない）。
     """
 
-    __slots__ = ("_evaluator", "_notice", "_repository", "_runner", "_store")
+    __slots__ = ("_evaluator", "_repository", "_runner", "_stage_timing", "_store")
 
     def __init__(
         self,
@@ -542,17 +555,16 @@ class RunExperiment:
         runner: BacktestRunner,
         repository: ResultRepository,
         evaluator: EvaluateRun,
-        notice: Callable[[str], None] | None = None,
+        stage_timing: StageTiming | None = None,
     ) -> None:
-        """`notice` は取引の診断の段の時間と成果物の大きさの 1 行を渡す先（D44 §7.3。合成が標準
-        エラーを結線する。成績の値は渡さない）。省くと何も出さない。"""
+        """`stage_timing` は取引の診断の段の時間の計測（D44 §7.3）。省くと測らず、何も出さない。"""
         if not isinstance(evaluator, EvaluateRun):
             raise KernelValueError("RunExperiment requires an EvaluateRun")
         self._store = store
         self._runner = runner
         self._repository = repository
         self._evaluator = evaluator
-        self._notice = notice
+        self._stage_timing = stage_timing
 
     def execute(self, prepared: PreparedExperiment) -> ExperimentOutcome | ExperimentRefusal:
         """1つの実験を進める（D07 §19.4 の状態×出来事表）。"""
@@ -866,9 +878,11 @@ class RunExperiment:
         """組の取引の診断の成果物を書き、そのダイジェストを返す（D44 §6.1・§6.2・§7.3）。
 
         診断の失敗は判定を変えず、成果物に「出せない（理由）」を書く（D44 §6.2 の E3）。診断の段の
-        時間（秒）と成果物の大きさ（バイト）だけを `notice` に渡す（D44 §7.3。成績の値は渡さない）。
+        時間（秒）と成果物の大きさ（バイト）だけを、結線された計測の先に渡す（D44 §7.3。成績の値は
+        渡さない）。時計は合成が渡したものだけを使う（D01 §2.2 規則 2）。
         """
-        started = time.perf_counter()
+        timing = self._stage_timing
+        started = None if timing is None else timing.clock()
         report = variant_trade_diagnostics(
             variant=variant,
             selections=folds.selections,
@@ -876,9 +890,9 @@ class RunExperiment:
             repository=self._repository,
         )
         size = self._store.write_trade_diagnostics(report)
-        elapsed = time.perf_counter() - started
-        if self._notice is not None:
-            self._notice(
+        if timing is not None and started is not None:
+            elapsed = timing.clock() - started
+            timing.notice(
                 f"取引の診断の段（{variant.value} の組）: {elapsed:.3f} 秒、成果物 {size} バイト"
                 "（D44 §7.3）"
             )

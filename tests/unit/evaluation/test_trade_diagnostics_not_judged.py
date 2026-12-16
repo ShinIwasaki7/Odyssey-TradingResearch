@@ -18,6 +18,8 @@ import re
 from dataclasses import fields, is_dataclass
 from typing import Any, Final
 
+from odyssey_fx.evaluation.application import run_experiment
+from odyssey_fx.evaluation.application import trade_diagnostics as diagnostics_stage
 from odyssey_fx.evaluation.domain import research_policy, search, trade_diagnostics
 from odyssey_fx.evaluation.domain.experiment import TradeDiagnosticsDigest
 
@@ -97,3 +99,9 @@ def test_the_judgement_and_policy_modules_never_import_the_trade_diagnoses() -> 
     for module in (search, research_policy):
         assert trade_diagnostics.__name__ not in _imports(module), module.__name__
         assert "TradeDiagnosticsDigest" not in inspect.getsource(module), module.__name__
+
+
+def test_the_diagnostics_stage_reads_no_real_clock() -> None:
+    """診断の段の時間は合成が渡した時計で測る（application は実時計を読まない。D01 §2.2）。"""
+    for module in (run_experiment, diagnostics_stage, trade_diagnostics):
+        assert not ({"time", "datetime"} & _imports(module)), module.__name__
