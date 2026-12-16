@@ -41,7 +41,7 @@ from tools.viewer.progress_page import Git, render, tick
 
 #: 見本の世界と同じ時刻（UTC 12 月 14 日）。
 NOW = datetime(2026, 12, 14, 11, 34, tzinfo=UTC)
-_NOTE_DENIED = "請求を読めません（権限が無い）。D43 第7.3.3節の人間の作業を確かめる"
+_NOTE_DENIED = "AWS 側で、請求を読む権限の設定が要ります（手順: tools/cloud/aws/README.md の H）"
 
 
 # --- 偽物の口 ---------------------------------------------------------------------------------
@@ -431,6 +431,17 @@ def test_row2_denied_keeps_this_months_value_in_red() -> None:
     assert view.forecast.tone == "red" and view.forecast.value == pytest.approx(19.50)
     never = bill_view(BillRecord(last_attempt_at=_t(NOW), last_error=ERROR_DENIED), NOW)
     assert (never.actual.value, never.forecast.value, never.actual.tone) == (None, None, "red")
+
+
+def test_denied_note_points_to_the_readme_section_without_design_numbers() -> None:
+    """権限が無いときの文は設計書の番号を出さず、手順書の H を指す（D43 §9。2026-12-16 の人間の
+    決定）。指した見出しが手順書にあること・手順書の確かめの段が同じ文を引くことも見る。"""
+    view = bill_view(BillRecord(last_attempt_at=_t(NOW), last_error=ERROR_DENIED), NOW)
+    assert view.actual.note == _NOTE_DENIED
+    assert "D43" not in _NOTE_DENIED and "第" not in _NOTE_DENIED and "節" not in _NOTE_DENIED
+    readme = (Path(__file__).parents[3] / "tools/cloud/aws/README.md").read_text(encoding="utf-8")
+    assert re.search(r"^### H\. AWS の実際の請求を進行状況の画面に出す", readme, re.MULTILINE)
+    assert f"赤い「{_NOTE_DENIED}」" in readme
 
 
 @pytest.mark.parametrize("reason", [ERROR_UNREACHABLE, ERROR_THROTTLED, ERROR_OTHER])

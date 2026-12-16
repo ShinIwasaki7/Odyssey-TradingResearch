@@ -424,7 +424,12 @@ _NOTE_FORECAST: Final = "AWS が出す月末の予測"
 _NOTE_FIRST_DAY: Final = "今月の請求はまだ無い（月の 1 日）"
 _NOTE_NONE: Final = "まだ取得していません（1 日 1 回）"
 _NOTE_NEW_MONTH: Final = "今月はまだ取得していません"
-_NOTE_DENIED: Final = "請求を読めません（権限が無い）。D43 第7.3.3節の人間の作業を確かめる"
+#: 権限が無いときの文（D43 §9 の 2026-12-16 の人間の決定）。設計書の番号を画面に出さず、人間が次に
+#: することを手順書の見出し（`tools/cloud/aws/README.md` の「H. AWS の実際の請求を進行状況の画面に
+#: 出す」）で示す。
+_NOTE_DENIED: Final = (
+    "AWS 側で、請求を読む権限の設定が要ります（手順: tools/cloud/aws/README.md の H）"
+)
 _NOTE_NO_FORECAST: Final = "AWS の予測はまだ出ません"
 
 

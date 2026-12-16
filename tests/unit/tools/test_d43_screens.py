@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from tools.viewer import demo_screens, names, research_viewer
+from tools.viewer import demo_screens, names, research_viewer, style
 from tools.viewer.names import (
     StrategyName,
     card_id_of_experiment,
@@ -221,6 +221,74 @@ def test_p3_the_four_headlines(demo: Path) -> None:
         page = _read(demo / "variants" / f"{name}.html")
         assert f"<h1>{headline}</h1>" in page
         assert "実行器" not in page and "口" not in page
+
+
+def test_p3_the_human_pause_reason_is_shown_in_words(demo: Path) -> None:
+    """全体の停止の理由 `HUMAN_PAUSE` は「人間が止めています」と出す（D43 §9。2026-12-16 の人間の
+    決定）。英字の識別子を画面に出さない。"""
+    page = _read(demo / "variants" / "runner_paused.html")
+    assert "<dt>未解除の理由</dt><dd class=warn>人間が止めています</dd>" in page
+    assert "HUMAN_PAUSE" not in page
+
+
+# --- 上の帯の今いるタブの太さ（D43 §3.1・§9。2026-12-16 の人間の決定） ---------------------
+
+
+def _specificity(compound: str) -> tuple[int, int, int]:
+    """`nav.topbar <compound>` の詳細度（id・class と属性と擬似クラス・要素）。"""
+    ids = compound.count("#")
+    classes = len(re.findall(r"\.[\w-]+", compound)) + compound.count("[") + compound.count(":")
+    tags = 1 if re.match(r"[a-z]", compound) else 0
+    return (ids, classes + 1, tags + 1)  # `nav.topbar` の分（class 1・要素 1）を足す
+
+
+def _matches(compound: str, tag: str, classes: set[str], attrs: set[str]) -> bool:
+    if ":" in compound:  # :hover・:focus-visible は押したとき・重ねたときだけ（常の太さでない）
+        return False
+    head = re.match(r"[a-z]+", compound)
+    if head and head.group(0) != tag:
+        return False
+    wanted = set(re.findall(r"\.([\w-]+)", compound))
+    needed = set(re.findall(r"\[([\w-]+)", compound))
+    return wanted <= classes and needed <= attrs
+
+
+def _top_bar_weight(tag: str, classes: set[str], attrs: set[str]) -> str:
+    """上の帯の CSS だけで決まる、その要素の太さ（詳細度が高い方、同じなら後の規則が勝つ）。"""
+    best: tuple[tuple[int, int, int], int, str] | None = None
+    rules = re.findall(r"([^{}]+)\{([^{}]*)\}", style.TOP_BAR_CSS)
+    for order, (selectors, body) in enumerate(rules):
+        weight = re.search(r"font-weight:\s*(\d+)", body)
+        if weight is None:
+            continue
+        for selector in selectors.split(","):
+            parts = selector.split()
+            if len(parts) != 2 or parts[0] != "nav.topbar":
+                continue
+            if not _matches(parts[1], tag, classes, attrs):
+                continue
+            key = (_specificity(parts[1]), order, weight.group(1))
+            if best is None or key[:2] > best[:2]:
+                best = key
+    assert best is not None
+    return best[2]
+
+
+def test_the_current_tab_is_bold_on_every_page(demo: Path) -> None:
+    """今いるタブは、文字だけ（進行状況の画面・一覧のページの `<span>`）でもリンク（戦略のページ・
+    詳しい説明のページの `<a>`）でも太字（700）。今いないタブは普通（400）。"""
+    current = {"aria-current"}
+    assert _top_bar_weight("span", {"tab"}, current) == "700"
+    assert _top_bar_weight("a", {"tab"}, current) == "700"
+    assert _top_bar_weight("a", {"tab"}, set()) == "400"
+    assert _top_bar_weight("span", {"tab", "off"}, set()) == "400"
+    # 4 種類のページは、この 2 つの形のどちらかで今いるタブを出す（上の CSS が全ページに入る）。
+    progress = _bar(_read(demo / "progress.html"))
+    index = _bar(_read(demo / "index.html"))
+    strategy = _bar(_read(next((demo / "strategies").glob("*.html"))))
+    assert "<span class='tab' aria-current='page'>" in progress
+    assert "<span class='tab' aria-current='page'>" in index
+    assert "<a class='tab' href='../index.html' aria-current='page'>" in strategy
 
 
 def test_p8_caps_use_plain_words_and_disappear_when_null(demo: Path) -> None:
