@@ -12,6 +12,7 @@ import os
 import signal
 import subprocess
 import sys
+import threading
 import time
 from collections.abc import Callable, Mapping
 from multiprocessing.connection import Connection
@@ -277,6 +278,59 @@ def test_an_interrupt_right_after_a_launch_still_stops_that_child(tmp_path: Path
     (process,) = launched
     assert process.exitcode is not None
     assert not process.is_alive()
+
+
+def test_an_interrupt_taken_by_another_thread_during_a_launch_still_stops_that_child(
+    tmp_path: Path,
+) -> None:
+    """S1a + E6: 起動中の中断の合図を親の別のスレッドが受けても、起こした子を止めて待つ。
+
+    中断の保留（`pthread_sigmask`）は呼んだスレッドにしか効かない。親に別のスレッドがあると、OS は
+    合図をそちらへ届け、Python は主スレッドの次の確かめの時点で中断を出す。ここでは別のスレッドに
+    合図を直接届け、起動の関数の中（管理表に載せる前）でその確かめの時点を必ず通らせる。
+    """
+    launched: list[SpawnProcess] = []
+    trigger = threading.Event()
+    delivered = threading.Event()
+
+    def other_thread() -> None:
+        trigger.wait()
+        # 自分のスレッドへの合図は、この呼び出しから戻る前に届く（受け手の記録が済んでいる）。
+        signal.pthread_kill(threading.get_ident(), signal.SIGINT)
+        delivered.set()
+
+    helper = threading.Thread(target=other_thread, daemon=True)
+    helper.start()
+
+    def starter(
+        context: SpawnContext, job: VariantJob, stop: Event, lock_fd: int | None
+    ) -> tuple[SpawnProcess, Connection]:
+        process, conn = start_child(context, job, stop, lock_fd)
+        launched.append(process)
+        trigger.set()
+        assert delivered.wait(timeout=30)
+        for _ in range(1000):  # 主スレッドが中断を確かめる時点を、管理表に載せる前に通る
+            pass
+        return process, conn
+
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            run_variant_jobs(
+                _jobs(tmp_path, parallel_jobs.wait_for_stop, parallel_jobs.wait_for_stop),
+                lock=None,
+                notify=lambda text: None,
+                starter=starter,
+            )
+        (process,) = launched
+        assert process.exitcode is not None
+        assert not process.is_alive()
+    finally:
+        trigger.set()
+        helper.join(timeout=30)
+        for leftover in launched:  # 直す前のコードで落ちたときに子を残さない（確かめの後の片付け）
+            if leftover.is_alive():
+                leftover.kill()
+                leftover.join()
 
 
 # --- 親が合図を受ける・強制終了される（E6、子の表の F3）-------------------------------------
