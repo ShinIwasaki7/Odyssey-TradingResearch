@@ -1,0 +1,16 @@
+schema_version: 1
+card: "a-20261215-channel-band-trail"
+version: 2
+experiment_id: "c_a20261215_channel_band_trail_gbpusd"
+execution: 1
+started_at: "2026-12-15T19:05:33Z"
+finished_at: "2026-12-15T22:49:49Z"
+exit_code: 0
+max_rss_bytes: 7452778496
+record_id: "6cab1a130a59890c10774ede579349d525ab209a711ce0718fb94ef6cc2a644b"
+artifacts:
+  - path: "runs/experiments/c_a20261215_channel_band_trail_gbpusd/v2/experiment_manifest.json"
+    sha256: "449474d3446f77f497a6da8ac9ab9f71b1230c058199d7c9b78de39f4d44fd10"
+  - path: "runs/experiments/c_a20261215_channel_band_trail_gbpusd/v2/search/ledger_execution.json"
+    sha256: "a555289ffad6c38efd1cd528ccb38397b1b7ad712b8987cd43a7cec9918aeaa8"
+memo: null
