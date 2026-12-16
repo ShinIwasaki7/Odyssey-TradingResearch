@@ -23,7 +23,11 @@
 - `cards/<カード>.html`: 詳しい説明のページ（照合表の D1・D2）。
 - `variants/*.html`: 進行状況の画面の見出しの 4 つの場合（P3）と、始めたカードの枚数の上限を
   置いたとき（P8）と、外の仕事の記録が読めないとき（P4 の 3 つ目の箱の「数えられません」）と、
-  実際の請求が取れないときの 6 つの表示（P4。`bill_*.html`。D43 §7.1 の表の行の順）。
+  実際の請求が取れないときの 6 つの表示（P4。`bill_*.html`。D43 §7.1 の表の行の順）と、
+  止まりの理由の言葉（`runner_reasons.html`。全体の理由 2 つ・AWS の起動の理由・止まっている
+  カードの理由。D43 §9 の決定 16 の案）。
+- `variants/figure_gave_up/<カード>.html`: 図の書き手が図を作るのを諦めたときの詳しい説明の
+  ページ（規則の図の場所の文。D43 §9 の決定 16 の案）。
 - `variants/results_fallback/`: 実行基盤の状態が読めないときの一覧（R13）。
   `variants/results_stale/`: 作業用の写しを 2 時間前に取ってきた一覧（R15。開くと右端が橙）。
 
@@ -50,6 +54,13 @@ from tools.ops.hypothesis_cards.card import MOUTHS, SYMBOLS, experiment_id_of
 from tools.ops.hypothesis_cards.emit import dump_document
 from tools.ops.research_runner.cloud import JobRecord, JobStore, job_id_for
 from tools.ops.research_runner.compute import PlaceStore
+from tools.ops.research_runner.figure_store import (
+    GAVE_UP,
+    MAX_ATTEMPTS,
+    RESULT_CHECK_FAILED,
+    FigureRecord,
+    FigureStore,
+)
 from tools.ops.research_runner.state import (
     CardState,
     GlobalState,
@@ -79,6 +90,12 @@ DEMO_CARDS: Final = (
 _ONLY_FINISHED: Final = (("h-20261201-dow-fib-sample", "human", "AUDUSD", "done"),)
 #: 上限を置いた場合（P8）だけに足す、上限で待っている架空の AI のカード。
 _CAPPED_AI_CARD: Final = "a-20261213-session-break"
+#: 止まりの理由の言葉を見る場合（`variants/runner_reasons.html`）だけに足す、止まっている架空の
+#: カード（D43 §9 の決定 16 の案）。
+_STOPPED_CARD: Final = ("a-20261211-swing-retest", "ai", "GBPUSD")
+#: その場合の全体の止まりの理由と、カードの止まりの理由（どれも架空の状態。言葉を見るため）。
+_DEMO_GLOBAL_REASONS: Final = ("SAME_FAILURE_TWICE", "USAGE_LIMIT", "CLOUD_BUDGET")
+_DEMO_CARD_REASONS: Final = ("HUMAN_CARD_STOP",)
 
 #: 架空の計算機の設定（D43 §7.2 の箱を出すため、架空の研究の置き場を書く）。単価は 1 時間
 #: ちょうど 1 ドルになる架空の値（計算機 0.95 ＋ 公開の IP 0.05。ディスクは 0 GiB）で、置き場の
@@ -283,8 +300,13 @@ def _write_state(
     *,
     reasons: Sequence[OpenReason] = (),
     step_ago: timedelta = timedelta(minutes=1),
+    stopped_reasons: Sequence[str] = (),
 ) -> None:
-    """架空の研究の実行基盤の状態（動いているカード 1 枚・終わったカード 1 枚）と場所の記録。"""
+    """架空の研究の実行基盤の状態（動いているカード 1 枚・終わったカード 1 枚）と場所の記録。
+
+    `stopped_reasons` があれば、その理由で止まっている架空のカード（`_STOPPED_CARD`）を 1 枚足す
+    （止まりの理由の言葉を見る場合。D43 §9 の決定 16 の案）。
+    """
     store = StateStore(repo / "runs" / "runner" / "state")
     running = CardState(
         card_id="a-20261210-ema-pullback",
@@ -302,6 +324,18 @@ def _write_state(
         card_id="a-20261205-trend-reclaim", mouth="ai", phase="C14", symbol="EURJPY", version=2
     )
     cards = [running, finished]
+    if stopped_reasons:
+        card_id, mouth, symbol = _STOPPED_CARD
+        cards.append(
+            CardState(
+                card_id=card_id,
+                mouth=mouth,
+                phase="C13",
+                symbol=symbol,
+                version=1,
+                reasons=[OpenReason(reason=item) for item in stopped_reasons],
+            )
+        )
     store.save_global(GlobalState(cards=[card.card_id for card in cards], reasons=list(reasons)))
     for card in cards:
         store.save_card(card)
@@ -700,6 +734,32 @@ def _results(
     return [index, *sorted(strategies.glob("*.html"))]
 
 
+#: 図を作るのを諦めた場合に使う待ちのカード（台本が無い）と、架空の最後の試みの結果。
+_GAVE_UP_CARD: Final = "h-20261212-range-breakout"
+
+
+def _gave_up_page(repo: Path, out: Path, temp: Path) -> Path:
+    """待ちのカードの詳しい説明のページを、架空の「諦めた」の記録（図の作成の記録を書く本物の
+    書き手 `FigureStore.save`）だけを置いた台本の置き場から書く。"""
+    figures = temp / "figures_gave_up"
+    FigureStore(figures).save(
+        FigureRecord(
+            card=_GAVE_UP_CARD,
+            state=GAVE_UP,
+            attempts=MAX_ATTEMPTS,
+            result=RESULT_CHECK_FAILED,
+            updated_at="2026-12-14T00:00:00Z",
+        )
+    )
+    card = repo / "research" / "hypotheses" / "queue" / f"{_GAVE_UP_CARD}.yaml"
+    target = out / f"{_GAVE_UP_CARD}.html"
+    arguments = [str(card), "--out", str(target), "--repo-root", str(repo)]
+    code = readback.main([*arguments, "--figures-dir", str(figures)])
+    if code != 0:
+        raise RuntimeError(f"詳しい説明を作れなかった: {_GAVE_UP_CARD}（終了コード {code}）")
+    return target
+
+
 def build(out: Path, *, now: datetime | None = None) -> list[Path]:
     """見本の画面を `out` に書き、書いたファイルを返す。"""
     moment = now or datetime.now(UTC)
@@ -720,6 +780,9 @@ def build(out: Path, *, now: datetime | None = None) -> list[Path]:
             if code != 0:
                 raise RuntimeError(f"詳しい説明を作れなかった: {path.name}（終了コード {code}）")
             written.append(target)
+        # 2'. 図の書き手が図を作るのを諦めたときの詳しい説明のページ（D43 §9 の決定 16 の案）。
+        #     待ちのカードに、架空の「諦めた」の記録だけを置く（台本は置かない）。
+        written.append(_gave_up_page(repo, out / "variants" / "figure_gave_up", Path(temp)))
         # 3. 戦略と結果（一覧のページと戦略のページ。D43 §5）。
         written.extend(_results(repo, out, moment, cards))
         # 3'. 一覧の 2 つの場合: 実行基盤の状態が読めない（照合表 R13）と、作業用の写しの取って
@@ -735,6 +798,11 @@ def build(out: Path, *, now: datetime | None = None) -> list[Path]:
         cases: dict[str, dict[str, Any]] = {
             "runner_paused": {"reasons": [OpenReason(reason="HUMAN_PAUSE")]},
             "runner_stale": {"step_ago": timedelta(minutes=20)},
+            # 止まりの理由の言葉（D43 §9 の決定 16 の案）: 全体・AWS の起動・カードの 3 か所。
+            "runner_reasons": {
+                "reasons": [OpenReason(reason=item) for item in _DEMO_GLOBAL_REASONS],
+                "stopped_reasons": _DEMO_CARD_REASONS,
+            },
         }
         for name, state in cases.items():
             other = _world(Path(temp) / name, moment, **state)

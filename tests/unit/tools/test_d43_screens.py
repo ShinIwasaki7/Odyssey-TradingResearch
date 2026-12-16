@@ -13,7 +13,8 @@ from pathlib import Path
 
 import pytest
 
-from tools.viewer import demo_screens, names, research_viewer, style
+from tools.ops.research_runner.reasons import REASONS
+from tools.viewer import demo_screens, names, progress_page, research_viewer, style
 from tools.viewer.names import (
     StrategyName,
     card_id_of_experiment,
@@ -146,7 +147,9 @@ def test_the_demo_writes_every_kind_of_page(demo: Path) -> None:
         "variants/intake_capped.html",
         "variants/runner_missing.html",
         "variants/runner_paused.html",
+        "variants/runner_reasons.html",
         "variants/runner_stale.html",
+        "variants/figure_gave_up/h-20261212-range-breakout.html",
         "variants/runner_unreadable.html",
         "variants/results_fallback/index.html",
         "variants/results_stale/index.html",
@@ -229,6 +232,61 @@ def test_p3_the_human_pause_reason_is_shown_in_words(demo: Path) -> None:
     page = _read(demo / "variants" / "runner_paused.html")
     assert "<dt>未解除の理由</dt><dd class=warn>人間が止めています</dd>" in page
     assert "HUMAN_PAUSE" not in page
+
+
+#: 止まりの理由の識別子・設計書の番号・「実行器」の字（画面に出さない。D43 §9・仮置き 18）。
+_IDENTIFIER_LIKE = re.compile(r"[A-Z]{2,}_[A-Z_]+|\bD\d\d|§|実行器")
+
+
+def test_every_runner_reason_has_screen_words_without_identifiers() -> None:
+    """研究の実行基盤の理由の表のすべての識別子が画面の言葉を持つ（D43 §9 の決定 16 の案）。
+
+    実行基盤に理由が足されたら、ここが落ちて言葉の足し忘れに気づく。言葉には英字の識別子・
+    設計書の番号・「実行器」を入れない。`HUMAN_PAUSE` は人間の決定 14 の言葉のまま。
+    """
+    words = progress_page._REASON_WORDS
+    assert set(words) == set(REASONS)
+    assert words["HUMAN_PAUSE"] == "人間が止めています"
+    for identifier, word in words.items():
+        assert word and not _IDENTIFIER_LIKE.search(word), (identifier, word)
+        assert not word.endswith("。") and "／" not in word, (
+            identifier
+        )  # 並べるときは「／」で区切る
+    assert len(set(words.values())) == len(words)  # 理由ごとに違う言葉
+
+
+def test_a_reason_without_words_is_shown_as_its_identifier() -> None:
+    """表に無い理由は今までどおり識別子のまま出す（言い換えを推し量らない）。"""
+    assert progress_page._reasons_text(("SOMETHING_NEW", "HUMAN_PAUSE")) == (
+        "SOMETHING_NEW／人間が止めています"
+    )
+
+
+def test_p3_stop_reasons_are_shown_in_words_in_all_three_places(demo: Path) -> None:
+    """未解除の理由・AWS の起動・止まっているカードの行の 3 か所で、識別子でなく言葉を出す
+    （D43 §9 の決定 16 の案）。"""
+    page = _read(demo / "variants" / "runner_reasons.html")
+    words = progress_page._REASON_WORDS
+    stop = "／".join(words[item] for item in ("SAME_FAILURE_TWICE", "USAGE_LIMIT"))
+    assert f"<dt>未解除の理由</dt><dd class=warn>{stop}</dd>" in page
+    launch = f"止まっている（{words['CLOUD_BUDGET']}）。Mac のカードは続く"
+    assert f"<dt>AWS の起動</dt><dd class=warn>{launch}</dd>" in page
+    assert f"<div class='why'><b>{words['HUMAN_CARD_STOP']}</b>" in page
+    for identifier in (*REASONS, "TOOL_FAILURE"):
+        assert identifier not in page, identifier
+
+
+def test_d_the_gave_up_figure_says_what_happened_and_what_to_type(demo: Path) -> None:
+    """図を作るのを諦めたときは、理由の言葉と、人間が打つコマンド（カードの識別子入り）を出す
+    （D43 §9 の決定 16 の案）。結果の識別子は出さない。"""
+    card = "h-20261212-range-breakout"
+    page = _read(demo / "variants" / "figure_gave_up" / f"{card}.html")
+    assert (
+        "<p class='figure-reason'>図を作るのを諦めた（理由: 台本が機械の検査に落ちた）。"
+        "作り直すには、主の作業木で次のコマンドを打つ: "
+        f"uv run python -m tools.ops.research_runner figures-reset {card}</p>"
+    ) in page
+    assert "FIGURE_CHECK_FAILED" not in page
 
 
 # --- 上の帯の今いるタブの太さと色（D43 §3.1・§9。2026-12-16 の人間の決定） ---------------

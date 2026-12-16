@@ -592,3 +592,17 @@ def test_the_machine_check_is_not_run_unless_asked(
     checked = (tmp_path / "checked.html").read_text(encoding="utf-8")
     assert "<li>不合格: CARD_DUPLICATE_RULE</li>" in checked
     assert "未実行" not in checked
+
+
+def test_chapter_7_names_the_chapters_to_compare_without_a_design_number() -> None:
+    """章 7 の説明の文は、見比べる 2 つの章を見出しの名前で示し、設計書の番号（D30-4）を画面に
+    出さない（D43 §9 の決定 16 の案）。"""
+    page = build(card_bytes(card_data())).html
+    chapter = page.split("<section id='numbers'>", 1)[1].split("</section>", 1)[0]
+    assert (
+        "<p class='muted'>意味が合っているかは機械では判定しない。章 2「役割ごとの文」と章 6"
+        "「人間の原文と、カードに書かれた文」を並べて、人が見比べる。</p>"
+    ) in chapter
+    assert "<h2>2. 役割ごとの文</h2>" in page
+    assert "<h2>6. 人間の原文と、カードに書かれた文</h2>" in page
+    assert not re.search(r"\bD\d\d", chapter)
