@@ -66,7 +66,7 @@ from odyssey_fx.common.money import (
 )
 from odyssey_fx.common.refs import CodeDigest, ContentDigest
 from odyssey_fx.common.symbol import Symbol
-from odyssey_fx.common.time import PhaseRank, ProcessingPoint, UtcTime
+from odyssey_fx.common.time import Interval, PhaseRank, ProcessingPoint, UtcTime
 from odyssey_fx.evaluation.application.manifest import (
     CalendarRef,
     EvaluationManifest,
@@ -136,6 +136,7 @@ from odyssey_fx.evaluation.domain.status import (
     ConsistencyCheckResult,
     EvaluationStatus,
 )
+from odyssey_fx.evaluation.domain.trade_excursions import FillTiming
 from odyssey_fx.marketdata.domain.calendar import TradingCalendar
 
 __all__ = [
@@ -148,8 +149,11 @@ __all__ = [
     "equity_points",
     "equity_series",
     "input_tables_for",
+    "DiagnosticTradeFacts",
     "OpenPositionEntry",
     "SegmentTradeFacts",
+    "TradeRiskFacts",
+    "diagnostic_trade_facts",
     "segment_trade_facts",
 ]
 
@@ -2621,3 +2625,146 @@ def segment_trade_facts(repository: ResultRepository, run_id: RunId) -> SegmentT
     except (KernelValueError, KeyError, ValueError, TypeError) as exc:
         return f"the trades of {run_id} cannot be interpreted: {type(exc).__name__}: {exc}"
     return SegmentTradeFacts(closed_trades=trades, open_entries=tuple(entries))
+
+
+# --- 取引の診断の材料（D44 §3.1・§13。実装 PR 1）----------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class TradeRiskFacts:
+    """完了取引 1 件の 1 R の材料（D44 §3.1、仮置き 3。値の伝播は D44 §13 の表 3）。
+
+    `risk` は建玉の表の入場約定の実リスク（`risk_measurement` の測った額。口座の通貨。記録が無ければ
+    `None`）、`initial_stop` は入場の注文の受付の記録（表7 の `AcceptedEntryTerms.initial_stop`）の
+    最初のストップロス（受付の行が無ければ `None`）。建玉の表のストップロスは run の終わりの値
+    （追従ストップで動いた後）なので使わない（D44 §2 の事実 7）。
+    """
+
+    position_id: PositionId
+    risk: Money | None
+    initial_stop: Price | None
+
+
+@dataclass(frozen=True, slots=True)
+class DiagnosticTradeFacts:
+    """run の完了取引と、取引ごとの 1 R の材料と約定の時刻（D44 §3.1）。
+
+    完了取引は評価の取引表と同じ組み立て（スワップを計上した run はスワップの 3 項目も）。
+    `risks` と `timings` は `closed_trades` と同じ順。`timings` は入場と決済の約定の時刻（約定の表の
+    `execution_time`。実装 PR 2）、`run_interval` は run の区間（run manifest の設定。1 分足を読む
+    区間の上限。D44 §6.2）。`position_count` は建玉の表の行の数（入場の約定でできた建玉の数。決済
+    されていない建玉を含む。通過件数の「約定した数」。D44 §3.3 の 8、実装 PR 3）。
+    """
+
+    closed_trades: tuple[TradeRecord, ...]
+    risks: tuple[TradeRiskFacts, ...]
+    timings: tuple[FillTiming, ...]
+    run_interval: Interval
+    position_count: int
+
+
+#: 取引の診断で、完了取引の組み立ての列に足して読む列（D44 §13 の 1 R と最初のストップロス）。
+#: 複合表・区分タグ付き union の列は値が無くても列としてある（D06 §9.1 の規則 2・3）。
+_DIAGNOSTIC_EXTRA_COLUMNS: Final[dict[TraceTable, tuple[tuple[str, ColumnValueKind], ...]]] = {
+    TraceTable.POSITIONS: (
+        ("risk_measurement_measured_amount", _DECIMAL),
+        ("risk_measurement_measured_currency", _STRING),
+    ),
+    TraceTable.ORDERS: (("terms_initial_stop", _DECIMAL),),
+    # 約定の時刻（`FillRecord.execution_time` の区分タグ付き union。D06 §7.3）。取引の表の時刻は
+    # 約定を処理した時点なので、保有中の値動きの範囲はこちらで決める（D44 §3.1。実装 PR 2）。
+    TraceTable.FILLS: (
+        ("execution_time_kind", _STRING),
+        ("execution_time_time", _TIME),
+        ("execution_time_interval_start", _TIME),
+        ("execution_time_interval_end", _TIME),
+    ),
+}
+
+#: 約定の時刻の区分（`ExactExecutionTime.kind` / `BarExecutionInterval.kind`）。
+_EXACT_EXECUTION: Final = "EXACT"
+_BAR_EXECUTION: Final = "BAR_INTERVAL"
+
+
+def _execution_time(fill: Mapping[str, str | None]) -> UtcTime | Interval:
+    """約定の行の約定の時刻（時刻が決まれば時刻、足の中なら足の区間。D06 §7.3）。"""
+    kind = _text(fill, "execution_time_kind")
+    if kind == _EXACT_EXECUTION:
+        return _time(fill, "execution_time_time")
+    if kind == _BAR_EXECUTION:
+        return Interval(
+            _time(fill, "execution_time_interval_start"),
+            _time(fill, "execution_time_interval_end"),
+        )
+    raise KernelValueError(f"{kind!r} is not an execution time kind (D06 §7.3)")
+
+
+def _diagnostic_specs(table: TraceTable) -> tuple[TraceColumnSpec, ...]:
+    return (
+        *COLUMN_SPECS[table],
+        *(
+            TraceColumnSpec(table=table, column=name, value_kind=kind, required=True)
+            for name, kind in _DIAGNOSTIC_EXTRA_COLUMNS.get(table, ())
+        ),
+    )
+
+
+def diagnostic_trade_facts(
+    repository: ResultRepository, run_id: RunId
+) -> DiagnosticTradeFacts | str:
+    """run の完了取引と、取引ごとの 1 R の材料を読む（取引の診断。D44 §3.1・§13）。
+
+    完了取引は評価の取引表と同じ関数で組み立てる（同じ量を 2 通りに作らない）。スワップを計上した
+    run（run manifest の `swap_modeled`）は表23 も読み、取引のスワップの 3 項目を評価の取引表と
+    同じに埋める。run manifest か表が読めない・解釈できないときは理由の文字列を返す（呼び出し側が
+    診断の成果物に「出せない（理由）」を書く。D44 §6.2 の E3）。
+    """
+    read = repository.read_manifest(run_id)
+    if not isinstance(read, RunManifest):
+        return f"the run manifest of {run_id} cannot be read"
+    tables = (*_TRADE_TABLES, *(SWAP_INPUT_TABLES if read.swap_modeled else ()))
+    reads: dict[TraceTable, _Rows] = {}
+    for table in tables:
+        specs = _diagnostic_specs(table)
+        rows = _Rows(repository.read_table(run_id, table, specs), specs)
+        if not rows.usable:
+            return f"the {table.value} table of {run_id} cannot be read"
+        reads[table] = rows
+    phases = {phase.name: phase for phase in read.phases.ordered()}
+    try:
+        trades = _build_trades(reads, phases)
+        positions = _by_key(reads[TraceTable.POSITIONS].records, "position_id")
+        fills = _by_key(reads[TraceTable.FILLS].records, "fill_id")
+        orders = _by_key(reads[TraceTable.ORDERS].records, "order_id")
+        risks: list[TradeRiskFacts] = []
+        timings: list[FillTiming] = []
+        for trade in trades:
+            position = positions[str(trade.position_id)]
+            amount = _optional_decimal(position, "risk_measurement_measured_amount")
+            currency = position.get("risk_measurement_measured_currency")
+            order = orders.get(_text(fills[str(trade.entry_fill_id)], "order_id"))
+            stop = None if order is None else _optional_decimal(order, "terms_initial_stop")
+            risks.append(
+                TradeRiskFacts(
+                    position_id=trade.position_id,
+                    risk=None
+                    if amount is None or currency is None
+                    else Money(amount, CurrencyCode(currency)),
+                    initial_stop=None if stop is None else Price(stop),
+                )
+            )
+            timings.append(
+                FillTiming(
+                    entry=_execution_time(fills[str(trade.entry_fill_id)]),
+                    exit=_execution_time(fills[str(trade.close_fill_id)]),
+                )
+            )
+    except (KernelValueError, KeyError, ValueError, TypeError) as exc:
+        return f"the trades of {run_id} cannot be interpreted: {type(exc).__name__}: {exc}"
+    return DiagnosticTradeFacts(
+        closed_trades=trades,
+        risks=tuple(risks),
+        timings=tuple(timings),
+        run_interval=read.config.run_interval,
+        position_count=len(reads[TraceTable.POSITIONS].records),
+    )

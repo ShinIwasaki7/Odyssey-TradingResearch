@@ -35,11 +35,12 @@ from typing import Final
 import polars as pl
 
 from odyssey_fx.backtest.domain.account import AccountSpec
+from odyssey_fx.backtest.domain.orders import CloseCause, OrderSide
 from odyssey_fx.backtest.trace.result import RunStatus
 from odyssey_fx.common.canonical import digest
 from odyssey_fx.common.errors import KernelValueError
 from odyssey_fx.common.ids import RunId
-from odyssey_fx.common.money import decimal_from_str, kernel_context
+from odyssey_fx.common.money import Money, decimal_from_str, kernel_context
 from odyssey_fx.common.refs import (
     CodeDigest,
     ContentDigest,
@@ -64,6 +65,7 @@ from odyssey_fx.evaluation.adapters.fs_store import (
     read_path_records,
     read_regime_report,
     read_selections,
+    read_trade_diagnostics,
     read_trial_ledger_file,
     read_trial_metrics,
     read_unit_records,
@@ -175,6 +177,42 @@ from odyssey_fx.evaluation.domain.search import (
 )
 from odyssey_fx.evaluation.domain.splits import Fold, SplitSpec, check_full_coverage
 from odyssey_fx.evaluation.domain.status import CheckOutcome, EvaluationStatus
+from odyssey_fx.evaluation.domain.trade_diagnostics import (
+    MIN_SEGMENT_TRADES,
+    CostRowKind,
+    RUnavailableReason,
+    TradeDiagnosticsReport,
+    TradeDiagnosticsStatus,
+    trade_diagnostics_digest,
+)
+from odyssey_fx.evaluation.domain.trade_excursions import (
+    MAE_THRESHOLDS_R,
+    MFE_LOSS_THRESHOLD_R,
+    MFE_THRESHOLDS_R,
+    ExcursionDiagnostics,
+    ExcursionGroup,
+    ExcursionSegment,
+    ExcursionStatus,
+    PostEntrySegment,
+)
+from odyssey_fx.evaluation.domain.trade_funnel import (
+    ACCEPTED_KEY,
+    EVALUATED_KEY,
+    REJECTED_ATTEMPT_KEY,
+    ConditionCounts,
+    FunnelDiagnostics,
+    FunnelStatus,
+    KeyCount,
+)
+from odyssey_fx.evaluation.domain.trade_segments import (
+    NOT_RECORDED_CAUSE,
+    SegmentKind,
+    SegmentRow,
+    SegmentStatus,
+    SegmentTable,
+    TradingSession,
+    TradingWeekday,
+)
 from odyssey_fx.evaluation.domain.variant import VARIANTS, Paired, Variant
 from odyssey_fx.marketdata.domain.calendar import TradingCalendar
 from odyssey_fx.marketdata.domain.integrity import CheckKind
@@ -626,6 +664,8 @@ class _Inputs:
     #: 局面の成果物（研究ポリシーの版 5 以上を指す実験だけ。結末記録のダイジェストと照合済み。
     #: 表示できなければ理由。版 4 以下は `None` で、局面の小見出しを出さない。D24 §5.4）。
     regimes: RegimeReport | str | None = None
+    #: 取引の診断の成果物（結末記録のダイジェストと照合済み。表示できなければ理由。D44 §6.1）。
+    trade_diagnostics: TradeDiagnosticsReport | str | None = None
 
     @property
     def purpose(self) -> StandardPurpose:
@@ -2649,10 +2689,659 @@ def _diagnosis_lines(inputs: _Inputs) -> list[str]:
     lines.extend(["", "### fold ごとの選定", ""])
     lines.extend(_selection_rows(inputs))
     lines.extend(["", _INDEPENDENT_RUN_NOTE])
+    # 取引の診断は局面の小見出しの前に置く（D44 §6.1、見本 `D44_mockup/diagnostics_sample.html`）。
+    lines.extend(["", "### 取引の診断（判定に使わない）", ""])
+    lines.extend(_trade_diagnostics_lines(inputs))
     if inputs.regimes is not None and not inputs.stopped:
         lines.extend(["", "### 局面（判定に使わない）", ""])
         lines.extend(_regime_lines(inputs.regimes))
     return lines
+
+
+# --- 順9 診断の小見出し「取引の診断」（D44 §3・§5.3・§6.1。実装 PR 1）--------------------------
+
+#: 取引の診断の小見出しの定型の注記（D44 §5.1・§5.3、決定 D44-4）。
+_TRADE_DIAGNOSTICS_NOTE: Final = (
+    "取引の診断は、負けた原因を切り分けて次の仮説を作る材料で、判定には使わない。表と決まりの値"
+    "（件数の下限など）は結果を見る前に決めたもので、結果を見て変えない（D44 §5.1）"
+)
+_FEW_TRADES: Final = f"件数が少ない（{MIN_SEGMENT_TRADES} 件未満）"
+
+_COST_ROW_NAMES: Final[Mapping[CostRowKind, str]] = {
+    CostRowKind.GROSS: "費用の前（参照の価格どうしの差）",
+    CostRowKind.COMMISSION: "手数料",
+    CostRowKind.SPREAD: "スプレッド",
+    CostRowKind.SLIPPAGE: "スリッページ",
+    CostRowKind.SWAP: "スワップ",
+    CostRowKind.NET: "費用の後（取引損益）",
+}
+
+_R_UNAVAILABLE_NAMES: Final[Mapping[RUnavailableReason, str]] = {
+    RUnavailableReason.NO_RISK_MEASUREMENT: "入場のときの実リスクの記録が無い",
+    RUnavailableReason.NO_INITIAL_STOP: "最初のストップロスの記録が無い",
+    RUnavailableReason.NON_POSITIVE_RISK: "最初のストップロスが入場価格と同じか不利な側に無い",
+}
+
+
+def _trade_diagnostics_absent(inputs: _Inputs) -> str | None:
+    """取引の診断を出さない理由（D44 §6.2 の E10・E6、決定 D44-7）。出すなら `None`。"""
+    if inputs.stopped:
+        return (
+            "この版には取引の診断が無い（実行が途中で止まった。結末記録の無い成果物は表示しない。"
+            "D44 §6.2）"
+        )
+    if inputs.trade_diagnostics is None:
+        return (
+            "この版の run には取引の診断が無い（取引の診断の実装より前に走った版。過去の版は"
+            "作り直さない。D44 §8.1、決定 D44-7）"
+        )
+    return None
+
+
+def _r_reasons(report: TradeDiagnosticsReport) -> str:
+    counts = Counter(row.r_unavailable for row in report.trades if row.r_unavailable is not None)
+    if not counts:
+        return ""
+    return (
+        "（"
+        + "、".join(
+            f"{_R_UNAVAILABLE_NAMES[reason]} {counts[reason]} 件"
+            for reason in RUnavailableReason
+            if counts[reason]
+        )
+        + "）"
+    )
+
+
+def _trade_diagnostics_lines(inputs: _Inputs) -> list[str]:
+    """順9 の小見出し「取引の診断（判定に使わない）」の本文（D44 §3.3 の 1・§5.3・§6.1）。
+
+    保存済みの成果物を写すだけで、計算し直さない（D44 §6.1）。
+    """
+    lines = [_TRADE_DIAGNOSTICS_NOTE + "。", ""]
+    absent = _trade_diagnostics_absent(inputs)
+    if absent is not None:
+        lines.append(absent)
+        return lines
+    report = inputs.trade_diagnostics
+    if isinstance(report, str):
+        lines.append(f"取引の診断の成果物を表示できない: {report}")
+        return lines
+    if report is None:  # pragma: no cover - 上の `_trade_diagnostics_absent` で返した
+        return lines
+    if report.status is TradeDiagnosticsStatus.UNAVAILABLE:
+        lines.append(f"- 取引の診断を出せない: {report.reason}（判定は変わらない。D44 §6.2）")
+        return lines
+    costs = report.costs
+    if costs is None:  # pragma: no cover - AVAILABLE の成果物は項目 1 の表を持つ
+        return lines
+    folds = "、".join(str(fold) for fold in report.folds) if report.folds else "なし"
+    lines.extend(
+        [
+            f"- 対象: fold {folds} の選ばれた試行の、検証区間の run の完了取引"
+            f" {costs.trade_count} 件（選ばれた試行が無い fold と、評価が完了していない run は"
+            "数えない）",
+            "- 単位: R = その取引の入場のときの、入場価格から最初のストップロスまでの損失の見込みの"
+            "額（円）。損益を「最初に取ったリスクの何倍か」でそろえる",
+            f"- R が決まらない取引: {costs.trade_count - costs.r_count} 件{_r_reasons(report)}。"
+            "R の列から外す（0 や平均で埋めない）",
+            f"- 診断の版: {report.diagnostics_version}（件数の下限などの決まりの値の版）",
+            f"- 件数の守り: 件数が {MIN_SEGMENT_TRADES} 件未満の区分は、平均・割合・合計・中央値を"
+            f"出さず「{_FEW_TRADES}」とだけ書く（決定 D44-4）",
+            "",
+            "##### 1. 費用の前と後の損益",
+            "",
+        ]
+    )
+
+    def total_text(row_total: Money | None) -> str:
+        if not costs.totals_shown:
+            return _FEW_TRADES
+        return "値なし" if row_total is None else _money_text(row_total.amount)
+
+    def mean_text(value: Decimal | None) -> str:
+        if not costs.r_values_shown:
+            return _FEW_TRADES
+        return "値なし" if value is None else _fixed(value)
+
+    lines.extend(
+        _table(
+            ["列", "合計（円）", "1 件あたり平均（R）"],
+            [
+                [_COST_ROW_NAMES[row.kind], total_text(row.total), mean_text(row.mean_r)]
+                for row in costs.rows
+            ],
+        )
+    )
+    lines.append("")
+    lines.append(f"- 費用の前は勝ちで、費用の後は負けになった取引: {costs.flipped_count} 件")
+    lines.append(
+        "- 費用（手数料＋スプレッド＋スリッページ）の 1 件あたりの中央値: "
+        + (
+            f"{_fixed(costs.cost_median_r)} R"
+            if costs.r_values_shown and costs.cost_median_r is not None
+            else _FEW_TRADES
+        )
+    )
+    lines.append(
+        f"- 費用の列の記録が無い取引: {costs.cost_missing_count} 件（記録の無い列は 0 として"
+        "足した）"
+    )
+    if costs.swap_unmodeled_count:
+        lines.append(
+            f"- スワップを計上しない run の取引: {costs.swap_unmodeled_count} 件（スワップの行には"
+            " 0 として足した）"
+        )
+    lines.append(
+        "- 各行は損益への寄与（費用は負、受け取ったスワップは正）で、上の 5 行の和が費用の後の"
+        "損益。費用はペアごとの固定値で、時間帯で変わる費用は入っていない"
+    )
+    lines.extend(_excursion_lines(report.excursions))
+    lines.extend(_segment_and_funnel_lines(report))
+    return lines
+
+
+# --- 項目 2・3・4（最大含み益・最大含み損・入場の後の値動き。D44 §3.3 の 2・3・4。実装 PR 2）---
+
+_GROUP_NAMES: Final[Mapping[ExcursionGroup, str]] = {
+    ExcursionGroup.ALL: "全取引",
+    ExcursionGroup.WIN: "勝ち",
+    ExcursionGroup.LOSS: "負け",
+}
+
+_PERCENT_QUANTUM: Final = decimal_from_str("0.1")
+
+
+def _percent(value: Decimal) -> str:
+    """割合（0〜1）を百分率の文字列にする（表示の丸め。小数第 1 位、保存値は変えない）。"""
+    with localcontext(kernel_context()):
+        shown = (value * 100).quantize(_PERCENT_QUANTUM, rounding=ROUND_HALF_EVEN)
+    return f"{format(shown, 'f')}%"
+
+
+def _horizon_name(minutes: int) -> str:
+    if minutes % 60:
+        return f"{minutes} 分"
+    return f"{minutes // 60} 時間"
+
+
+def _guarded(shown: bool, value: Decimal | None, render: Callable[[Decimal], str] = _fixed) -> str:
+    if not shown:
+        return _FEW_TRADES
+    return "値なし" if value is None else render(value)
+
+
+def _segment_cells(segment: ExcursionSegment) -> list[object]:
+    shown = segment.r_values_shown
+    mfe = segment.mfe_shares or ()
+    mae = segment.mae_shares or ()
+    return [
+        _GROUP_NAMES[segment.group],
+        segment.trade_count,
+        _guarded(shown, segment.mfe_median_r),
+        *(
+            _guarded(shown, mfe[index] if index < len(mfe) else None, _percent)
+            for index in range(len(MFE_THRESHOLDS_R))
+        ),
+        _guarded(shown, segment.mae_median_r),
+        *(
+            _guarded(shown, mae[index] if index < len(mae) else None, _percent)
+            for index in range(len(MAE_THRESHOLDS_R))
+        ),
+        _guarded(segment.pips_shown, segment.mfe_median_pips),
+        _guarded(segment.pips_shown, segment.mae_median_pips),
+    ]
+
+
+def _post_entry_cells(row: PostEntrySegment) -> list[object]:
+    return [
+        _horizon_name(row.horizon_minutes),
+        _GROUP_NAMES[row.group],
+        row.measured_count,
+        row.past_run_end_count,
+        row.no_record_count,
+        _guarded(row.r_values_shown, row.mean_r),
+        _guarded(row.r_values_shown, row.median_r),
+        _guarded(row.counts_shown, row.median_pips),
+        _guarded(row.counts_shown, row.favorable_share, _percent),
+    ]
+
+
+def _excursion_lines(excursions: ExcursionDiagnostics | None) -> list[str]:
+    """項目 2・3・4 の表（D44 §3.3 の 2・3・4、見本 `D44_mockup/diagnostics_sample.html`）。
+
+    保存済みの成果物を写すだけで、計算し直さない（D44 §6.1）。形式の版 1 の成果物（実装 PR 2 より
+    前の版）は「無い」と出す。
+    """
+    lines = ["", "##### 2・3. 最大含み益（MFE）と最大含み損（MAE）", ""]
+    if excursions is None:
+        lines.append(
+            "- この版の取引の診断には、最大含み益・最大含み損・入場の後の値動きが無い（取引の診断の"
+            "実装 PR 2 より前に走った版。過去の版は作り直さない。決定 D44-7）"
+        )
+        return lines
+    tables = excursions.tables
+    if excursions.status is ExcursionStatus.UNAVAILABLE or tables is None:
+        lines.append(
+            f"- 最大含み益・最大含み損・入場の後の値動きを出せない: {excursions.reason}（判定は"
+            "変わらない。D44 §6.2）"
+        )
+        return lines
+    lines.extend(
+        [
+            "決済する側の価格（買いは bid、売りは bid に提示価格の幅を足した ask）で、入場の分足"
+            "から決済の分足の 1 つ前までと、決済の約定の価格で測る。MFE は保有中に一番有利だった"
+            "値、MAE は一番不利だった値（不利な向きを正）と入場価格の差を、その取引の価格の R（入場"
+            "価格と最初のストップロスの差）の倍数にしたもの。",
+            "",
+            f"- R が決まる取引: {tables.r_count} 件（R の列は R が決まる取引だけで数える。pips の"
+            "列は区分の全取引で数える）",
+            f"- 保有中に記録の無い 1 分足がある取引: {tables.unrecorded_trade_count} 件（記録の無い"
+            "分は飛ばした。足を作らない）",
+            f"- 決済の分足が 1 本に決まらない取引: {tables.exit_undetermined_count} 件（決済の足の"
+            "区間の前までと決済の価格で測った）",
+        ]
+    )
+    if tables.break_even_count:
+        lines.append(
+            f"- 取引損益が 0 の取引: {tables.break_even_count} 件（勝ち・負けの行に入れない）"
+        )
+    lines.append("")
+    lines.extend(
+        _table(
+            [
+                "区分",
+                "件数",
+                "MFE の中央値（R）",
+                *(f"MFE ≥ {_fixed(item)} R" for item in MFE_THRESHOLDS_R),
+                "MAE の中央値（R）",
+                *(f"MAE ≥ {_fixed(item)} R" for item in MAE_THRESHOLDS_R),
+                "MFE の中央値（pips）",
+                "MAE の中央値（pips）",
+            ],
+            [_segment_cells(segment) for segment in tables.segments],
+        )
+    )
+    lines.append("")
+    share = (
+        f"負けの {_percent(tables.mfe_reached_loss_share)}"
+        if tables.mfe_reached_loss_share is not None
+        else f"負けに対する割合は{_FEW_TRADES}ので出さない"
+    )
+    lines.append(
+        f"- MFE が {_fixed(MFE_LOSS_THRESHOLD_R)} R 以上に届いたのに負けた取引:"
+        f" {tables.mfe_reached_loss_count} 件（{share}。R が決まる負けの取引から数える）"
+    )
+    lines.extend(
+        [
+            "",
+            "##### 4. 入場の後の値動き（取引の向きに符号をそろえた値）",
+            "",
+            "入場の約定の時刻から各時点までに公開済みの最後の 1 分足の終値（決済する側の価格）と"
+            "入場価格の差。正が有利な向き。決済の後も測る（出口と切り離して入場だけを見る）。",
+            "時点が run の区間の終わりを越える取引は「測れない（区間の終わり）」、その時点までに"
+            "入場の後の 1 分足が公開されていない取引は「測れない（記録が無い）」として件数だけ"
+            "数える。",
+            "",
+        ]
+    )
+    lines.extend(
+        _table(
+            [
+                "時点",
+                "区分",
+                "測れた件数",
+                "測れない（区間の終わり）",
+                "測れない（記録が無い）",
+                "平均（R）",
+                "中央値（R）",
+                "中央値（pips）",
+                "有利な向きに動いた割合",
+            ],
+            [_post_entry_cells(row) for row in tables.post_entry],
+        )
+    )
+    return lines
+
+
+# --- 項目 5〜9（区分ごとの損益と通過件数。D44 §3.3 の 5〜9・§5.3。実装 PR 3）--------------------
+
+_SESSION_NAMES: Final[Mapping[str, str]] = {
+    TradingSession.TOKYO.value: "東京（9:00〜15:00 東京時刻）",
+    TradingSession.LONDON.value: "ロンドン（8:00〜16:30 ロンドン時刻。重なりを除く）",
+    TradingSession.LONDON_NEW_YORK.value: "ロンドン・ニューヨークの重なり",
+    TradingSession.NEW_YORK.value: "ニューヨーク（8:00〜17:00 ニューヨーク時刻。重なりを除く）",
+    TradingSession.OTHER.value: "どれにも入らない",
+}
+
+_CLOSE_CAUSE_NAMES: Final[Mapping[str, str]] = {
+    CloseCause.STOP_LOSS.value: "ストップロス",
+    CloseCause.TAKE_PROFIT.value: "利確",
+    CloseCause.STRATEGY_EXIT.value: "戦略の出口",
+    CloseCause.EMERGENCY.value: "緊急",
+    NOT_RECORDED_CAUSE: "原因の記録なし",
+}
+
+_SIDE_NAMES: Final[Mapping[str, str]] = {
+    OrderSide.BUY.value: "買い",
+    OrderSide.SELL.value: "売り",
+}
+
+_WEEKDAY_NAMES: Final[Mapping[str, str]] = {
+    TradingWeekday.MONDAY.value: "月",
+    TradingWeekday.TUESDAY.value: "火",
+    TradingWeekday.WEDNESDAY.value: "水",
+    TradingWeekday.THURSDAY.value: "木",
+    TradingWeekday.FRIDAY.value: "金",
+    TradingWeekday.SATURDAY.value: "土",
+    TradingWeekday.SUNDAY.value: "日",
+}
+
+#: 0 件なら行を出さない区分（どの戦略にもある区分ではないもの。表には 0 件の行として持つ）。
+_HIDDEN_WHEN_EMPTY: Final[frozenset[str]] = frozenset(
+    {NOT_RECORDED_CAUSE, TradingWeekday.SATURDAY.value, TradingWeekday.SUNDAY.value}
+)
+
+#: 切り口ごとの見出し・列の名前・区分の表示名。
+_SEGMENT_HEADINGS: Final[Mapping[SegmentKind, tuple[str, str, Mapping[str, str]]]] = {
+    SegmentKind.SESSION: (
+        "5. 時間帯ごとの損益（入場の時刻。各市場の現地時刻の窓。夏時間に従う）",
+        "時間帯",
+        _SESSION_NAMES,
+    ),
+    SegmentKind.CLOSE_CAUSE: ("6. 決済の理由ごとの損益", "決済の理由", _CLOSE_CAUSE_NAMES),
+    SegmentKind.SIDE: ("7. 売買の向きごとの損益", "向き", _SIDE_NAMES),
+    SegmentKind.WEEKDAY: (
+        "9. 曜日ごとの損益（入場の取引日。取引日はニューヨーク 17 時で区切り、終わりの日の曜日で"
+        "呼ぶ）",
+        "曜日",
+        _WEEKDAY_NAMES,
+    ),
+}
+
+_TERMINAL_NAMES: Final[Mapping[str, str]] = {
+    "RUN_END": "run の終わり",
+    "EXPIRED": "期限切れ",
+    "MARKET_STATE_INVALIDATED": "市場の状態で無効",
+    "SUPERSEDED": "新しい機会に置き換えられた",
+    "CLOSED_BY_ORDER_ACCEPTANCE": "ほかの機会の注文の受付で閉じた",
+    "CONCURRENCY_LIMIT_REACHED": "同時に持てる機会の上限",
+    "ORDER_ATTEMPT_REJECTED": "注文が受付の前に拒否された",
+    ACCEPTED_KEY: "注文が受け付けられた",
+}
+
+_ADMISSION_NAMES: Final[Mapping[str, str]] = {
+    "RISK": "リスク",
+    "NO_CANDIDATE": "候補なし",
+    "RUN_END": "run の終わり",
+    "DATA_ERROR": "データの誤り",
+    "CARRY_NOT_ALLOWED": "週末の持ち越しの禁止",
+    "PROTECTION_INVALID": "保護（ストップロス）の不正",
+}
+
+_REQUEST_NAMES: Final[Mapping[str, str]] = {
+    EVALUATED_KEY: "評価した",
+    "SKIPPED": "見送り（入力の不足）",
+    "FAILED": "失敗",
+    "WAITING": "待機のまま",
+    "SUPERSEDED": "追い越し",
+}
+
+
+def _named(names: Mapping[str, str], key: str) -> str:
+    return names.get(key, key)
+
+
+def _holding_text(seconds: Decimal) -> str:
+    """保有の中央値（秒）を日・時間・分の表記にする（表示だけの変換。保存値は変えない）。"""
+    with localcontext(kernel_context()):
+        micro = int((seconds * 1_000_000).to_integral_value(rounding=ROUND_HALF_EVEN))
+    return _days(timedelta(microseconds=micro))
+
+
+def _segmented_cells(row: SegmentRow, names: Mapping[str, str]) -> list[object]:
+    """区分の表の 1 行（4 つの表で同じ列。D44 §3.3 の共通の列、D44 §0.7 の 5）。"""
+    return [
+        _named(names, row.key),
+        row.trade_count,
+        _guarded(
+            row.counts_shown,
+            None if row.total is None else row.total.amount,
+            _money_text,
+        ),
+        _guarded(row.r_values_shown, row.mean_r),
+        _guarded(row.counts_shown, row.win_rate, _percent),
+        _guarded(row.counts_shown, row.median_holding_seconds, _holding_text),
+    ]
+
+
+def _segment_header(label: str) -> list[str]:
+    return [label, "件数", "合計（円）", "平均（R）", "勝率", "保有時間の中央値"]
+
+
+def _segment_table_lines(table: SegmentTable) -> tuple[list[str], int]:
+    """1 つの切り口の表の行と、並べた区分の数。"""
+    heading, label, names = _SEGMENT_HEADINGS[table.kind]
+    shown = [row for row in table.rows if row.trade_count or row.key not in _HIDDEN_WHEN_EMPTY]
+    lines = ["", f"##### {heading}", ""]
+    lines.extend(
+        _table(
+            _segment_header(label),
+            [_segmented_cells(row, names) for row in shown],
+        )
+    )
+    return lines, len(shown)
+
+
+def _segment_missing(report: TradeDiagnosticsReport) -> str | None:
+    segments = report.segments
+    if segments is None:
+        return (
+            "- この版の取引の診断には、区分ごとの損益と通過件数の表が無い（取引の診断の実装 PR 3"
+            " より前に走った版。過去の版は作り直さない。決定 D44-7）"
+        )
+    if segments.status is SegmentStatus.UNAVAILABLE or segments.tables is None:
+        return f"- 区分ごとの損益を出せない: {segments.reason}（判定は変わらない。D44 §6.2）"
+    return None
+
+
+def _segment_and_funnel_lines(report: TradeDiagnosticsReport) -> list[str]:
+    """項目 5・6・7・8・9 の表（D44 §3.3 の 5〜9・§5.3。見本は `D44_mockup/`）。
+
+    保存済みの成果物を写すだけで、計算し直さない（D44 §6.1）。区分の表の下に、並べた区分の数を
+    書く（D44 §5.3）。
+    """
+    missing = _segment_missing(report)
+    tables = (
+        {}
+        if missing is not None or report.segments is None
+        else {table.kind: table for table in report.segments.tables or ()}
+    )
+    lines: list[str] = []
+    counted: dict[SegmentKind, int] = {}
+    for kind in (SegmentKind.SESSION, SegmentKind.CLOSE_CAUSE, SegmentKind.SIDE):
+        if missing is not None:
+            lines.extend(["", f"##### {_SEGMENT_HEADINGS[kind][0]}", "", missing])
+            continue
+        if kind is SegmentKind.SESSION:
+            lines.extend(
+                [
+                    "",
+                    "区分ごとの表は、取引の表の入場の時刻・決済の理由・向きで取引を分ける。平均"
+                    "（R）は区分の R が決まる取引で、合計（円）・勝率・保有時間の中央値は区分の"
+                    "全取引で数える。勝率の分母には損益 0 の取引も入る。保有時間は入場から決済"
+                    "まで。",
+                ]
+            )
+        found, count = _segment_table_lines(tables[kind])
+        lines.extend(found)
+        counted[kind] = count
+    lines.extend(_funnel_lines(report.funnel, missing_old=report.segments is None))
+    if missing is not None:
+        lines.extend(["", f"##### {_SEGMENT_HEADINGS[SegmentKind.WEEKDAY][0]}", "", missing])
+        return lines
+    found, count = _segment_table_lines(tables[SegmentKind.WEEKDAY])
+    lines.extend(found)
+    counted[SegmentKind.WEEKDAY] = count
+    total = sum(counted.values())
+    lines.extend(
+        [
+            "",
+            f"- この組の表 5・6・7・9 に並べた区分は計 {total} 個（時間帯"
+            f" {counted[SegmentKind.SESSION]}・決済の理由 {counted[SegmentKind.CLOSE_CAUSE]}・向き"
+            f" {counted[SegmentKind.SIDE]}・曜日 {counted[SegmentKind.WEEKDAY]}）。もう 1 つの組"
+            "にも同じ表がある。区分が多いほど、たまたま良い・悪い区分が 1 つ以上見つかりやすい。"
+            "偶然かどうかは研究期間の中では決められず、封印した期間の最終検証で初めて分かる（D44"
+            " §5.3・§5.4）",
+        ]
+    )
+    return lines
+
+
+def _key_list(values: Sequence[KeyCount], names: Mapping[str, str], skip: str = "") -> str:
+    return "・".join(
+        f"{_named(names, item.key)} {item.count}" for item in values if item.key != skip
+    )
+
+
+def _difference(upper: int, lower: int) -> str:
+    if upper < lower:
+        return f"{upper - lower}（前の段より多い。数え方の違い）"
+    return str(upper - lower)
+
+
+def _funnel_lines(funnel: FunnelDiagnostics | None, *, missing_old: bool) -> list[str]:
+    """項目 8 の表（D44 §3.3 の 8、仮置き 14）。"""
+    lines = ["", "##### 8. 取引機会から約定までの通過件数（組の検証区間の run の和）", ""]
+    if funnel is None:
+        lines.append(
+            "- この版の取引の診断には、通過件数の表が無い（取引の診断の実装 PR 3 より前に走った版。"
+            "過去の版は作り直さない。決定 D44-7）"
+            if missing_old
+            else "- 通過件数が無い"
+        )
+        return lines
+    if funnel.status is FunnelStatus.UNAVAILABLE:
+        lines.append(f"- 通過件数を出せない: {funnel.reason}（判定は変わらない。D44 §6.2）")
+        return lines
+    rejected = _count_of(funnel.opportunity_terminals, REJECTED_ATTEMPT_KEY)
+    lines.extend(
+        [
+            f"足し合わせた run: {funnel.run_count} 本（項目 1 と同じ run）。件数だけの表で、件数の"
+            "守りは当てない。",
+            "",
+        ]
+    )
+    lines.extend(
+        _table(
+            ["段", "件数", "次の段へ進まなかった件数と理由"],
+            [
+                [
+                    "評価された回数",
+                    funnel.evaluated,
+                    "（1 回の評価が作る取引機会の数は決まっていないので、差は出さない）",
+                ],
+                [
+                    "取引機会ができた",
+                    funnel.opportunities,
+                    _key_list(funnel.opportunity_terminals, _TERMINAL_NAMES, skip=ACCEPTED_KEY),
+                ],
+                [
+                    "注文が受け付けられた",
+                    funnel.accepted,
+                    "受け付けられたが約定しなかった（期限切れ・run の終わりなど） "
+                    + _difference(funnel.accepted, funnel.filled_entries),
+                ],
+                [
+                    "約定した",
+                    funnel.filled_entries,
+                    "完了取引にならなかった（run の終わりで未決済の建玉など） "
+                    + _difference(funnel.filled_entries, funnel.closed_trades),
+                ],
+                ["完了取引", funnel.closed_trades, ""],
+            ],
+        )
+    )
+    lines.extend(
+        [
+            "",
+            "- 評価の要求ごとの最後の結果: " + _key_list(funnel.request_outcomes, _REQUEST_NAMES),
+            f"- 注文が受付の前に拒否された機会（{rejected} 件）の、入場の注文の受付の前の拒否の理由"
+            "（注文の試みごとに数える）: " + _key_list(funnel.entry_rejections, _ADMISSION_NAMES),
+        ]
+    )
+    lines.extend(_condition_lines(funnel.conditions))
+    return lines
+
+
+def _count_of(values: Sequence[KeyCount], key: str) -> int:
+    return sum(item.count for item in values if item.key == key)
+
+
+def _condition_lines(conditions: ConditionCounts | None) -> list[str]:
+    """部品の条件ごとの「満たした回数」（仮置き 14）。"""
+    lines = [
+        "",
+        "部品の条件ごとの「満たした回数」（判断履歴の部品の出力のうち、条件の成否の出力を数え直した"
+        "もの。評価の回数は、その条件が評価された回数）:",
+        "",
+    ]
+    if conditions is None or conditions.status is FunnelStatus.UNAVAILABLE:
+        reason = "記録が無い" if conditions is None else conditions.reason
+        lines.append(f"- 条件ごとの回数を出せない: {reason}")
+        return lines
+    if not conditions.rows:
+        lines.append("- 条件の成否を出力する部品が無い")
+        return lines
+    lines.extend(
+        _table(
+            ["条件（部品の使用箇所.出力の名前）", "評価の回数", "満たした回数", "満たした割合"],
+            [
+                [
+                    _code(row.condition),
+                    row.evaluated,
+                    row.satisfied,
+                    _guarded(row.satisfied_share is not None, row.satisfied_share, _percent)
+                    if row.evaluated >= MIN_SEGMENT_TRADES
+                    else _FEW_TRADES,
+                ]
+                for row in conditions.rows
+            ],
+        )
+    )
+    return lines
+
+
+def _trade_diagnostics_of(
+    directory: Path,
+    outcome: ExperimentOutcome | None,
+    variant: Variant,
+    roots: tuple[Path, ...],
+) -> TradeDiagnosticsReport | str | None:
+    """組の取引の診断の成果物を読み、結末記録のダイジェストと照合する（D44 §6.1・§6.2）。
+
+    結末記録にダイジェストが無く成果物も無ければ `None`（取引の診断の実装より前の版。決定 D44-7）。
+    読めない・ダイジェストが無い・一致しないときは理由（局面の成果物と同じ扱い。判定の節は結末記録
+    から作るので変わらない）。結末記録が無い（途中で止まった）版の成果物は信じない（D44 §6.2 の
+    S1 × E6。呼び出し側は表示しない）。
+    """
+    recorded = (
+        {} if outcome is None else {item.variant: item.digest for item in outcome.trade_diagnostics}
+    )
+    expected = recorded.get(variant)
+    try:
+        report = read_trade_diagnostics(directory, variant)
+    except KernelValueError as exc:
+        return f"取引の診断の成果物を読めない（{_scrub(str(exc), roots)}）"
+    if report is None:
+        return None if expected is None else "取引の診断の成果物が無い"
+    if outcome is None:
+        return None
+    if expected is None:
+        return "結末記録に取引の診断の成果物のダイジェストが無い"
+    if trade_diagnostics_digest(report) != expected:
+        return "取引の診断の成果物が結末記録のダイジェストと一致しない（成果物が書き換わった）"
+    return report
 
 
 # --- 順9 診断の小見出し「局面」（研究ポリシー第 5 版。D24 §5.4、決定 141・165）----------------
@@ -3039,6 +3728,7 @@ def build_search_report(
             segment_ends=segment_ends,
             calendar=calendar,
             regimes=_regimes_of(directory, outcome, variant, standard, roots),
+            trade_diagnostics=_trade_diagnostics_of(directory, outcome, variant, roots),
         )
 
     report = _Report(variants=Paired.build(inputs_of))

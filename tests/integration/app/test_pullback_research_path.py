@@ -36,6 +36,7 @@ from odyssey_fx.backtest.trace.recorder import TraceTable
 from odyssey_fx.common.ids import RunId
 from odyssey_fx.common.refs import ContentDigest
 from odyssey_fx.evaluation.adapters.fs_store import FileSystemResultRepository
+from odyssey_fx.evaluation.application import trade_diagnostics as diagnostics_stage
 from odyssey_fx.evaluation.application.ports import ColumnValueKind, TraceColumnSpec
 from odyssey_fx.evaluation.domain.research_policy import ComplexityMeasures, measure_complexity
 from odyssey_fx.strategy.catalog.initial import INITIAL_CATALOG
@@ -251,6 +252,31 @@ def test_the_records_hold_the_new_parts_outputs(ran: _Ran) -> None:
         ("exit", "action"),
     ):
         assert expected in names, expected
+
+
+def test_the_condition_outputs_can_be_recounted_for_the_trade_diagnostics(ran: _Ran) -> None:
+    """取引の診断の通過件数の「部品の条件ごとの満たした回数」（D44 §3.3 の 8、仮置き 14）。
+
+    エンジンが書いた記録の出力の表から、条件の成否の出力を部品の使用箇所と出力の名前ごとに数え
+    直せる（実装 PR 3 の確かめ）。条件でない出力（水準・押し安値など）は数えない。件数と構造だけを
+    見る（人工データ）。
+    """
+    found = diagnostics_stage.condition_tallies(
+        FileSystemResultRepository(root=ran.artifacts), ran.run_id
+    )
+    assert not isinstance(found, str), found
+    names = {tally.condition for tally in found}
+    assert {"h4_trend.condition", "h4_trend.key_level_intact", "h1_wave.valid"} <= names
+    assert not names & {"h4_trend.key_level", "initial_stop_level.level", "exit.action"}
+    assert all(0 <= tally.satisfied <= tally.evaluated and tally.evaluated > 0 for tally in found)
+    rows = _rows(ran, TraceTable.OUTPUTS, ["producer_instance_id", "producer_output_name"])
+    for tally in found:
+        instance, output = tally.condition.split(".")
+        assert tally.evaluated == sum(
+            1
+            for row in rows
+            if row["producer_instance_id"] == instance and row["producer_output_name"] == output
+        )
 
 
 # --- 3. 読み戻し（D36 §4.11、§6 の 8） -----------------------------------------------------
