@@ -607,11 +607,23 @@ def esc(text: object) -> str:
 CODE_SPAN: Final = re.compile(r"`([^`]+)`")
 
 
+LINK: Final = re.compile(r"\[([^\]]+)\]\((https://[^)\s]+)\)")
+
+
+def _bold(text: str) -> str:
+    return re.sub(r"\*\*([^*]+)\*\*", r"<b>\1</b>", esc(text))
+
+
 def _marks(text: str) -> str:
-    out = esc(text)
-    out = re.sub(r"\*\*([^*]+)\*\*", r"<b>\1</b>", out)
-    out = re.sub(r"\[([^\]]+)\]\((https://[^)\s]+)\)", r'<a href="\2">\1</a>', out)
-    return out
+    """コードの外の文の印を読む。リンクを先に切り出し、URL の中を太字と読まない。"""
+    parts: list[str] = []
+    last = 0
+    for match in LINK.finditer(text):
+        parts.append(_bold(text[last : match.start()]))
+        parts.append(f'<a href="{esc(match.group(2))}">{_bold(match.group(1))}</a>')
+        last = match.end()
+    parts.append(_bold(text[last:]))
+    return "".join(parts)
 
 
 def inline(text: object) -> str:
@@ -1042,6 +1054,9 @@ def _load(path: Path) -> tuple[object, str | None]:
         return json.loads(text), None
     except json.JSONDecodeError as exc:
         return None, f"JSON として読めない（{exc.lineno} 行目 {exc.colno} 字目: {exc.msg}）"
+    except (ValueError, RecursionError) as exc:
+        # 桁の多すぎる整数（ValueError）や深すぎる入れ子（RecursionError）。
+        return None, f"JSON として読めない（{type(exc).__name__}: {str(exc)[:120]}）"
 
 
 def main(argv: Sequence[str] | None = None) -> int:

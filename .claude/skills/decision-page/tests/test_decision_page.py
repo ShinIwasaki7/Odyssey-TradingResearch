@@ -585,6 +585,28 @@ def test_page_config_carries_name_and_short_names(name: str) -> None:
     assert "<" not in script
 
 
+def test_link_url_is_not_read_as_bold() -> None:
+    data = minimal()
+    data["conclusion"] = ["[資料](https://example.com/a**b**c) と **[太字の](https://x.example)**"]
+    page = _render(data)
+    assert '<a href="https://example.com/a**b**c">資料</a>' in page
+    assert '**<a href="https://x.example">太字の</a>**' in page
+
+
+@pytest.mark.parametrize(
+    "text",
+    ['{"n": ' + "9" * 5000 + "}", "[" * 100_000 + "]" * 100_000],
+    ids=["huge-int", "deep-nesting"],
+)
+def test_main_reports_unloadable_json(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], text: str
+) -> None:
+    source = tmp_path / "data.json"
+    source.write_text(text, encoding="utf-8")
+    assert decision_page.main(["--check", str(source)]) == 1
+    assert "JSON として読めない" in capsys.readouterr().out
+
+
 def test_code_span_is_not_read_as_marks() -> None:
     data = minimal()
     data["conclusion"] = ["`tests/**` と `src/**` を対象にする。`**x**` と **太字**"]
