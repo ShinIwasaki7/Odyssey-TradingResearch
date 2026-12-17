@@ -15,7 +15,8 @@
    落ちた → 「検査に落ちた: <落ちた項目の名前>」。台本が無いときは、図の作成の記録（実行器が
    書く `<カード>.status.json`。D41 の仮置き 27。読み方は実装 PR 3 の
    `tools.ops.research_runner.figure_store`）に応じて、作成中 → 「図を作っている」、諦めた →
-   「作るのを諦めた: <理由の識別子>。作り直しは figures-reset」、それ以外（記録が無い・やり直しを
+   「図を作るのを諦めた（理由: <理由の言葉>）。作り直すには、主の作業木で次のコマンドを打つ: …
+   figures-reset <カード>」（D43 §9 の決定 16・17）、それ以外（記録が無い・やり直しを
    待つ・読めない記録）→ 「図はまだ無い（作成を待っている）」（D41 §4.6・表 2-2 の「台本が無い」の
    行・表 2-4）。台本があるときは記録を見ず、台本の状態（一致・不一致・検査に落ちた）だけで決める。
 1. ひとことで: 部品の短い名前の並び・通貨・向き・時間足と、「Entry の条件」「Exit の条件」。
@@ -133,7 +134,27 @@ FIGURE_MISMATCH: Final = "カードが台本の後に変わった。作り直し
 FIGURE_FAILED: Final = "検査に落ちた: {items}"
 #: 台本が無いときに、図の作成の記録（`<カード>.status.json`）に応じて出す理由の 1 文（D41 §4.6）。
 FIGURE_RUNNING: Final = "図を作っている"
-FIGURE_GAVE_UP: Final = "作るのを諦めた: {result}。作り直しは figures-reset"
+#: 諦めたときの文（D43 §9 の決定 16・17）。結果の識別子と作り直しのコマンドの名前だけを出さず、
+#: 何が起きたか（理由の言葉）と、人間が次に打つコマンド（そのカードの識別子入り。手順は
+#: `tools/ops/research_runner/cli.py` の `figures-reset`。D41 の仮置き 28）を書く。
+FIGURE_GAVE_UP: Final = (
+    "図を作るのを諦めた（理由: {reason}）。作り直すには、主の作業木で次のコマンドを打つ: "
+    "uv run python -m tools.ops.research_runner figures-reset {card}"
+)
+#: 諦めた記録の結果の識別子（`figure_store.RESULTS` の鍵）を画面に出す言葉。言葉は
+#: `figure_store.RESULTS` の説明に合わせ、画面の言葉（「実行器」→「研究の実行基盤」、作業役 →
+#: 「AI の図の書き手」。D43 §9・仮置き 18）にした。鍵は `RESULTS` と同じ（試験で確かめる）。
+_GAVE_UP_WORDS: Final = {
+    "FIGURE_DONE": "できた",
+    "FIGURE_CHECK_FAILED": "台本が機械の検査に落ちた",
+    "FIGURE_QUESTION": "規則の読み方が割れて、AI の図の書き手が台本を書かずに問いを返した",
+    "FIGURE_WORKER_FAILED": (
+        "AI の図の書き手が台本を出さずに終わった（時間切れ・回数の上限・出力の形など）"
+    ),
+    "FIGURE_WORKER_LOST": "AI の図の書き手が結果を残さずに消えた（研究の実行基盤の再起動など）",
+    "FIGURE_BOUNDARY_BROKEN": "AI の図の書き手の後に、読むだけのはずの材料の写しが変わっていた",
+    "FIGURE_LAUNCH_FAILED": "AI の図の書き手を起動できなかった",
+}
 #: 諦めた記録の結果の識別子が `figure_store.RESULTS` に無いときに出す語。
 _UNKNOWN_RESULT: Final = "不明"
 _SHA256_FORM: Final = re.compile(r"[0-9a-f]{64}")
@@ -387,8 +408,8 @@ def _numbers_html(card: Card, check: tuple[str, ...] | None) -> str:
     )
     return (
         "<section id='numbers'><h2>7. 数の対応と機械の検査</h2>"
-        "<p class='muted'>意味が合っているかは機械では判定しない。章 2 と章 6 を並べて見る"
-        "（D30-4）。</p>"
+        "<p class='muted'>意味が合っているかは機械では判定しない。章 2「役割ごとの文」と章 6"
+        "「人間の原文と、カードに書かれた文」を並べて、人が見比べる。</p>"
         f"{table}<h3>機械の検査の結果</h3>{checked}</section>"
     )
 
@@ -562,11 +583,12 @@ def figure_status_reason(figures_dir: Path, card_id: str) -> str | None:
 
     記録（実行器が書く `<figures-dir>/<カード>.status.json`。D41 の仮置き 27）は実装 PR 3 の
     `FigureStore.load` で読む（ここで別の形を作らない）。作成中（`running`）→ 「図を作っている」、
-    諦めた（`gave_up`）→ 「作るのを諦めた: <最後の試みの結果の識別子>。作り直しは figures-reset」
-    （識別子が `RESULTS` に無ければ「不明」）。それ以外（記録が無い・やり直しを待つ `needed`・
-    できた `done` なのに台本が無い）と、読めない・形の違う記録・置き場がディレクトリでない・
-    カードの識別子が置き場の名前でないときは `None`（読み戻しは「図はまだ無い（作成を待って
-    いる）」を出す）。読み戻しを止めない（例外を外へ出さない）。
+    諦めた（`gave_up`）→ 「図を作るのを諦めた（理由: <最後の試みの結果の言葉>）。作り直すには、
+    主の作業木で次のコマンドを打つ: uv run python -m tools.ops.research_runner figures-reset
+    <カード>」（言葉は `_GAVE_UP_WORDS`。識別子が `RESULTS` に無ければ「不明」）。それ以外
+    （記録が無い・やり直しを待つ `needed`・できた `done` なのに台本が無い）と、読めない・形の
+    違う記録・置き場がディレクトリでない・カードの識別子が置き場の名前でないときは `None`（読み
+    戻しは「図はまだ無い（作成を待っている）」を出す）。読み戻しを止めない（例外を外へ出さない）。
     """
     try:
         record = FigureStore(figures_dir).load(card_id)
@@ -577,8 +599,11 @@ def figure_status_reason(figures_dir: Path, card_id: str) -> str | None:
     if record.state == RUNNING:
         return FIGURE_RUNNING
     if record.state == GAVE_UP:
-        known = isinstance(record.result, str) and record.result in RESULTS
-        return FIGURE_GAVE_UP.format(result=record.result if known else _UNKNOWN_RESULT)
+        result = record.result
+        reason = _UNKNOWN_RESULT
+        if isinstance(result, str) and result in RESULTS:
+            reason = _GAVE_UP_WORDS.get(result, _UNKNOWN_RESULT)
+        return FIGURE_GAVE_UP.format(reason=reason, card=card_id)
     return None
 
 
