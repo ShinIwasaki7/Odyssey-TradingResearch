@@ -320,6 +320,15 @@ from odyssey_fx.evaluation.domain.trade_segments import (
     TradingSession,
     TradingWeekday,
 )
+from odyssey_fx.evaluation.domain.trade_widths import (
+    TradeWidthResult,
+    TradeWidthRow,
+    WidthCondition,
+    WidthDiagnostics,
+    WidthOutcome,
+    WidthRow,
+    WidthStatus,
+)
 from odyssey_fx.evaluation.domain.variant import VARIANTS, Paired, Variant
 from odyssey_fx.marketdata.domain.access import AccessClass
 from odyssey_fx.marketdata.domain.bar import BarKey
@@ -5346,8 +5355,9 @@ def _cost_comparison_of(payload: object) -> CostComparison:
 def _trade_diagnostics_of(payload: object) -> TradeDiagnosticsReport:
     """取引の診断の成果物の正規化形を型へ戻す（D44 §6.1）。
 
-    形式の版 1（実装 PR 1 の形）は `excursions`・`segments`・`funnel` の項目を、版 2（実装 PR 2 の
-    形）は `segments`・`funnel` の項目を持たない。版 3 はすべて持つ。
+    形式の版 1（実装 PR 1 の形）は `excursions`・`segments`・`funnel`・`widths` の項目を、版 2
+    （実装 PR 2 の形）は `segments`・`funnel`・`widths` の項目を、版 3（実装 PR 3 の形）は
+    `widths` の項目を持たない。版 4 はすべて持つ。
     """
     label = "trade diagnostics report"
     if not isinstance(payload, Mapping):
@@ -5367,6 +5377,7 @@ def _trade_diagnostics_of(payload: object) -> TradeDiagnosticsReport:
     excursions = item.get("excursions")
     segments = item.get("segments")
     funnel = item.get("funnel")
+    widths = item.get("widths")
     return TradeDiagnosticsReport(
         schema_version=_int_of(item["schema_version"], f"{label}.schema_version"),
         diagnostics_version=_int_of(item["diagnostics_version"], f"{label}.diagnostics_version"),
@@ -5383,6 +5394,7 @@ def _trade_diagnostics_of(payload: object) -> TradeDiagnosticsReport:
         excursions=None if excursions is None else _excursion_diagnostics_of(excursions),
         segments=None if segments is None else _segment_diagnostics_of(segments),
         funnel=None if funnel is None else _funnel_diagnostics_of(funnel),
+        widths=None if widths is None else _width_diagnostics_of(widths),
     )
 
 
@@ -5709,4 +5721,74 @@ def _funnel_diagnostics_of(payload: object) -> FunnelDiagnostics:
         filled_entries=_int_of(item["filled_entries"], f"{label}.filled_entries"),
         closed_trades=_int_of(item["closed_trades"], f"{label}.closed_trades"),
         conditions=None if conditions is None else _condition_counts_of(conditions),
+    )
+
+
+# --- 項目 10（ストップロスと利確の幅の近似。D44 §6.1。実装 PR 4）----------------------------------
+
+
+def _trade_width_row_of(payload: object) -> TradeWidthRow:
+    label = "trade width row"
+    item = _keys(payload, ("fold_index", "trade_seq", "actual_r", "results"), label)
+    results: list[TradeWidthResult] = []
+    for entry in _list_of(item["results"], f"{label}.results"):
+        result = _keys(entry, ("condition", "outcome", "value_r"), f"{label}.results")
+        results.append(
+            TradeWidthResult(
+                condition=WidthCondition(_str_of(result["condition"], f"{label}.condition")),
+                outcome=WidthOutcome(_str_of(result["outcome"], f"{label}.outcome")),
+                value_r=_optional_decimal_c(result["value_r"], f"{label}.value_r"),
+            )
+        )
+    return TradeWidthRow(
+        fold_index=_int_of(item["fold_index"], f"{label}.fold_index"),
+        trade_seq=_int_of(item["trade_seq"], f"{label}.trade_seq"),
+        actual_r=_optional_decimal_c(item["actual_r"], f"{label}.actual_r"),
+        results=tuple(results),
+    )
+
+
+def _width_row_of(payload: object) -> WidthRow:
+    label = "width row"
+    item = _keys(
+        payload,
+        (
+            "condition",
+            "trade_count",
+            "r_count",
+            "touched_count",
+            "unapproximable_count",
+            "total_r",
+            "mean_r",
+        ),
+        label,
+    )
+    condition = item["condition"]
+    return WidthRow(
+        condition=None
+        if condition is None
+        else WidthCondition(_str_of(condition, f"{label}.condition")),
+        trade_count=_int_of(item["trade_count"], f"{label}.trade_count"),
+        r_count=_int_of(item["r_count"], f"{label}.r_count"),
+        touched_count=_int_of(item["touched_count"], f"{label}.touched_count"),
+        unapproximable_count=_int_of(item["unapproximable_count"], f"{label}.unapproximable_count"),
+        total_r=_optional_decimal_c(item["total_r"], f"{label}.total_r"),
+        mean_r=_optional_decimal_c(item["mean_r"], f"{label}.mean_r"),
+    )
+
+
+def _width_diagnostics_of(payload: object) -> WidthDiagnostics:
+    label = "width diagnostics"
+    item = _keys(payload, ("status", "reason", "trades", "rows"), label)
+    reason = item["reason"]
+    rows = item["rows"]
+    return WidthDiagnostics(
+        status=WidthStatus(_str_of(item["status"], f"{label}.status")),
+        reason=None if reason is None else _str_of(reason, f"{label}.reason"),
+        trades=tuple(
+            _trade_width_row_of(entry) for entry in _list_of(item["trades"], f"{label}.trades")
+        ),
+        rows=None
+        if rows is None
+        else tuple(_width_row_of(entry) for entry in _list_of(rows, f"{label}.rows")),
     )
