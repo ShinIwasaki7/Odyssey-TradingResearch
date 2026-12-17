@@ -4,18 +4,21 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>D48 見本: 戦略のページの「診断」のタブ（人工の値）</title>
-<meta name="claude:search" content="研究の画面の戦略のページに足す「診断」のタブの見本（人間の決定 4 件を入れた形）。選んだ版について、費用で負けたか・含み益を逃したか・エントリーの後に有利に動いたか・ストップロスの幅の 4 つの問いと値を並べ、その下に一番良い・悪い区分と偶然の偏りの注意、細かい表の折りたたみを置く。診断の状態を切り替えて表示の違いを見られる。値はすべて人工。">
+<meta name="claude:search" content="研究の画面の戦略のページに足す「診断」のタブの見本（人間の決定 4 件と前提の決定 24 件を入れた形。負の値だけ赤い文字、明るい・暗い表示の切り替えつき）。選んだ版について、費用で負けたか・含み益を逃したか・エントリーの後に有利に動いたか・ストップロスの幅の 4 つの問いと値を並べ、その下に一番良い・悪い区分と偶然の偏りの注意、細かい表の折りたたみを置く。診断の状態を切り替えて表示の違いを見られる。値はすべて人工。">
 <style>
-:root{--ink:#14181f;--muted:#5c6370;--line:#d5d9e0;--soft:#f2f4f7;--accent:#1f5fd1;--accentbg:#eef3fd;--bad:#b42318;--badbg:#fde8e6;--warnbg:#fff4e0;--warn:#8a5300}
+:root{--bg:#fff;--panel2:#fcfcfd;--ink:#14181f;--muted:#5c6370;--line:#d5d9e0;--soft:#f2f4f7;--accent:#1f5fd1;--accentbg:#eef3fd;--bad:#b42318;--badbg:#fde8e6;--warnbg:#fff4e0;--warn:#8a5300;--boxbg:#f3f7fe;--dash:#b9bfca}
+/* 暗い表示: 研究の画面の今の暗い配色（research_viewer.py の _COMMON_CSS）にそろえる。 */
+html[data-theme="dark"]{--bg:#10141b;--panel2:#171c25;--ink:#e7eaf0;--muted:#a3abb9;--line:#323a48;--soft:#171c25;--accent:#79a4ff;--accentbg:#22304a;--bad:#ff8a80;--badbg:#3d1d1b;--warnbg:#3a2d14;--warn:#f0b860;--boxbg:#1b2333;--dash:#5c6370}
+.neg{color:var(--bad)}
 *{box-sizing:border-box}
-body{margin:0;background:#fff;color:var(--ink);font:15px/1.6 "Hiragino Sans","Hiragino Kaku Gothic ProN","Noto Sans JP",system-ui,sans-serif;font-variant-numeric:tabular-nums}
-.banner{background:var(--warnbg);color:var(--warn);border-bottom:1px solid #f0d9b5;padding:10px 32px;font-weight:700;font-size:14px}
-.ctl{max-width:1240px;margin:14px auto 0;padding:10px 16px;border:1px dashed #b9bfca;border-radius:8px;background:#fafbfc;font-size:13px}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.6 "Hiragino Sans","Hiragino Kaku Gothic ProN","Noto Sans JP",system-ui,sans-serif;font-variant-numeric:tabular-nums}
+.banner{background:var(--warnbg);color:var(--warn);border-bottom:1px solid var(--line);padding:10px 32px;font-weight:700;font-size:14px}
+.ctl{max-width:1240px;margin:14px auto 0;padding:10px 16px;border:1px dashed var(--dash);border-radius:8px;background:var(--panel2);font-size:13px}
 .ctl .t{font-weight:700;color:var(--muted);margin:0 0 4px}
 .ctl .r{display:flex;flex-wrap:wrap;gap:6px 8px;align-items:center;margin:4px 0}
 .ctl .r b{min-width:15em;font-weight:600}
-.ctl button{font:inherit;font-size:12.5px;padding:3px 10px;border:1px solid var(--line);border-radius:999px;background:#fff;color:var(--ink);cursor:pointer}
-.ctl button[aria-pressed="true"]{background:var(--ink);color:#fff;border-color:var(--ink)}
+.ctl button{font:inherit;font-size:12.5px;padding:3px 10px;border:1px solid var(--line);border-radius:999px;background:var(--bg);color:var(--ink);cursor:pointer}
+.ctl button[aria-pressed="true"]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
 nav{display:flex;flex-wrap:wrap;align-items:center;gap:4px 28px;padding:0 32px;min-height:56px;border-bottom:1px solid var(--line);font-size:15px;margin-top:14px}
 nav span{padding:16px 0;color:var(--muted)}
 nav .cur{font-weight:700;color:var(--ink);box-shadow:inset 0 -3px var(--ink)}
@@ -26,8 +29,8 @@ h1 .ver{font-size:17px;font-weight:600;color:var(--muted);margin-left:10px}
 .meta{display:flex;flex-wrap:wrap;gap:6px 14px;align-items:center;margin:8px 0 18px;font-size:13px;color:var(--muted)}
 .badge{display:inline-block;padding:2px 10px;border-radius:999px;font-size:12.5px;font-weight:700;background:var(--badbg);color:var(--bad)}
 .vers{display:flex;gap:8px;align-items:center;margin:0 0 18px;font-size:14px}
-.vbtn{display:inline-flex;gap:6px;align-items:center;padding:8px 14px;border:1px solid var(--line);border-radius:999px;color:var(--ink);background:#fff;cursor:pointer;font:inherit;font-size:14px}
-.vbtn.on{border-color:var(--ink);background:var(--ink);color:#fff;font-weight:700}
+.vbtn{display:inline-flex;gap:6px;align-items:center;padding:8px 14px;border:1px solid var(--line);border-radius:999px;color:var(--ink);background:var(--bg);cursor:pointer;font:inherit;font-size:14px}
+.vbtn.on{border-color:var(--ink);background:var(--ink);color:var(--bg);font-weight:700}
 .dot{display:inline-block;width:10px;height:10px;border-radius:50%;background:var(--bad)}
 .tabs{display:flex;gap:4px;border-bottom:1px solid var(--line);margin-bottom:22px}
 .tabs button{border:0;background:none;color:var(--muted);font:inherit;font-size:15px;font-weight:700;padding:10px 18px;min-height:44px;cursor:pointer}
@@ -42,32 +45,24 @@ table{border-collapse:collapse;font-size:14px;width:100%}
 th,td{border:1px solid var(--line);padding:6px 10px;vertical-align:top;text-align:left}
 thead th{background:var(--soft);font-weight:700;white-space:nowrap}
 td.v{text-align:right;white-space:nowrap}
-td.q{width:27%;background:#fcfcfd}
+td.q{width:27%;background:var(--panel2)}
 td.q b{display:block;font-size:15px}
 td.q .s{display:block;font-size:13px;margin-top:2px}
 td.q .n{display:block;font-size:12.5px;color:var(--muted);margin-top:6px}
 td.few,span.few{color:var(--muted);font-size:13px}
 td.link{white-space:nowrap;font-size:13px}
 a,.a{color:var(--accent);text-decoration:none;cursor:pointer}
-.tag{display:inline-block;border-radius:4px;padding:0 7px;font-size:12px;font-weight:700;margin-left:4px}
-.tag.hit{background:var(--ink);color:#fff}
-.tag.miss{background:var(--soft);color:var(--ink);border:1px solid var(--line)}
-.tag.none{background:#fff;color:var(--muted);border:1px dashed #b9bfca}
-.line{display:block;font-size:12px;color:var(--muted)}
 .note{font-size:13px;color:var(--muted);margin:10px 0}
-.box{border-left:4px solid var(--accent);background:#f3f7fe;padding:10px 14px;margin:12px 0;font-size:14px}
+.box{border-left:4px solid var(--accent);background:var(--boxbg);padding:10px 14px;margin:12px 0;font-size:14px}
 .box.warn{border-left-color:#c98200;background:var(--warnbg)}
-.box.ai{border-left-color:#6b3fa0;background:#f6f1fb}
 .box ul{margin:6px 0 0;padding-left:20px;font-size:13px;color:var(--muted)}
-details.sec{border:1px solid var(--line);border-radius:6px;margin:0 0 10px;background:#fff}
+details.sec{border:1px solid var(--line);border-radius:6px;margin:0 0 10px;background:var(--bg)}
 details.sec>summary{cursor:pointer;padding:12px 16px;font-weight:700;font-size:14px}
 details.sec>.body{padding:0 16px 16px}
 details.sec h4{font-size:14px;margin:16px 0 6px}
 .small table{width:auto;min-width:50%;font-size:13px}
-.segs{display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:10px;margin:8px 0}
-.segs table{font-size:12.5px}
 .placeholder{color:var(--muted);padding:26px;border:1px dashed var(--line);border-radius:8px;text-align:center}
-.ext{border:1px solid var(--line);border-radius:8px;padding:12px 16px;margin:16px 0 0;background:#fcfcfd}
+.ext{border:1px solid var(--line);border-radius:8px;padding:12px 16px;margin:16px 0 0;background:var(--panel2)}
 .ext h3{font-size:15px;margin:0 0 4px}
 .ext table{margin-top:8px}
 .ext .cav{font-size:13px;color:var(--muted);margin:8px 0 0}
@@ -77,7 +72,7 @@ details.sec h4{font-size:14px;margin:16px 0 6px}
 <div class="banner">見本です。戦略名・件数・損益・割合・倍率はすべて人工の値で、実際の研究の結果ではありません（設計 D48 の説明のための架空の値）。</div>
 
 <section class="ctl" aria-label="見本だけの切り替え">
-<p class="t">見本だけの切り替え（実物の画面には出ません）。この版の診断の状態を切り替えて、表示の違いを見られます。要点の形・区分・版の並べ方・細かい表の開き方は、人間が決めた形（2026-12-17）で描いています。「一番良い・悪い区分」の枠の選び方は、仮置き 17〜24 の設計役の推薦の形です。</p>
+<p class="t">見本だけの切り替え（実物の画面には出ません）。この版の診断の状態を切り替えて、表示の違いを見られます。要点の形・区分・版の並べ方・細かい表の開き方は、人間が決めた形（2026-12-17）で描いています。仮置き 24 件も人間が決めた形です（負の値だけ赤い文字。範囲は要点と一番良い・悪い区分の枠だけで、細かい表は「結果」と同じ見た目）。</p>
 <div id="controls"></div>
 </section>
 
@@ -93,7 +88,7 @@ details.sec h4{font-size:14px;margin:16px 0 6px}
 
 <script>
 (() => {
-  const S = {state: "ok", tab: "diag", v: 2};
+  const S = {state: "ok", tab: "diag", v: 2, theme: new URLSearchParams(location.search).get("theme") === "dark" ? "dark" : "light"};
   const STATES = [["ok", "診断あり"], ["few", "候補の組の件数が少ない"], ["part", "一部だけ出せない"],
     ["mixed", "候補の組だけ読めない"], ["unav", "候補の組だけ出せなかった"], ["old", "実装の前の版"],
     ["stop", "途中で止まった"], ["bad", "両方の組が読めない"]];
@@ -142,6 +137,8 @@ details.sec h4{font-size:14px;margin:16px 0 6px}
 
   const $ = (id) => document.getElementById(id);
   const few = (t) => `<span class="few">${t}</span>`;
+  // 負の値（「−」で始まる数。単位 R・円を含む）の文字だけを赤にする。符号は残す（前提の決定 7）。要点と枠だけに使う。
+  const neg = (t) => String(t).replace(/−[0-9][0-9,.]*(?: R| 円)?/g, (m) => `<span class="neg">${m}</span>`);
 
   // 組の状態（第7.1節。状態は組ごとに決める）。
   function groupState(group) {
@@ -181,7 +178,7 @@ details.sec h4{font-size:14px;margin:16px 0 6px}
       const qcell = i ? "" : `<td class="q" rowspan="${q.rows.length}"><b>${q.id}. ${q.title}</b><span class="s">${q.sub}</span>` +
         `<span class="n">当てはまるときに次に確かめること: ${q.next}</span></td>`;
       const link = i ? "" : `<td class="link" rowspan="${q.rows.length}"><span class="a" data-open="${q.id}">${q.table}を開く</span></td>`;
-      return `<tr>${qcell}<td>${r[0]}</td>${["std", "cand"].map((g) => `<td class="v">${value(g, r[1])}</td>`).join("")}${link}</tr>`;
+      return `<tr>${qcell}<td>${r[0]}</td>${["std", "cand"].map((g) => `<td class="v">${neg(value(g, r[1]))}</td>`).join("")}${link}</tr>`;
     }).join("")).join("");
     return `<div class="scroll"><table><thead>${head}</thead><tbody>${body}</tbody></table></div>`;
   }
@@ -193,7 +190,7 @@ details.sec h4{font-size:14px;margin:16px 0 6px}
     if (st === "few") return few("選べる区分が足りない（件数 30 以上の区分が 0 個）");
     const d = V[S.v][group];
     const [name, val, n] = d[which];
-    return `${name}<br>${val}（${n}）`;
+    return `${name}<br>${neg(val)}（${n}）`;
   }
 
   function segCount(group) {
@@ -263,8 +260,10 @@ details.sec h4{font-size:14px;margin:16px 0 6px}
   }
 
   function render() {
+    document.documentElement.setAttribute("data-theme", S.theme);
     $("controls").innerHTML = `<div class="r"><b>この版の診断の状態（第7.1節）</b>${
-      STATES.map(([v, t]) => `<button type="button" data-k="state" data-v="${v}" aria-pressed="${S.state === v}">${t}</button>`).join("")}</div>`;
+      STATES.map(([v, t]) => `<button type="button" data-k="state" data-v="${v}" aria-pressed="${S.state === v}">${t}</button>`).join("")}</div>` +
+      `<div class="r"><b>表示（見本だけ）</b>${[["light", "明るい表示"], ["dark", "暗い表示"]].map(([v, t]) => `<button type="button" data-k="theme" data-v="${v}" aria-pressed="${S.theme === v}">${t}</button>`).join("")}</div>`;
     $("vertitle").textContent = `版 ${S.v}`;
     $("vers").innerHTML = `<span style="color:var(--muted)">版</span>` + [1, 2].map((n) =>
       `<button type="button" class="vbtn ${S.v === n ? "on" : ""}" data-ver="${n}"><span class="dot"></span>版 ${n}</button>`).join("");
