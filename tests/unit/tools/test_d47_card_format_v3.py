@@ -310,3 +310,82 @@ def test_a_version_that_is_not_a_known_number_is_a_format_error(written: object)
     data = with_rationale(card_data())
     data["schema_version"] = written
     assert any("`schema_version`" in item for item in _problems(data))
+
+
+# --- 人間の決定（D47 §11.2）を直接確かめる試験 ---------------------------------------------
+
+
+@pytest.mark.parametrize("short", ["対", "対価"])
+def test_a_one_or_two_character_sentence_passes(short: str) -> None:
+    """PR1-3（字数の下限を置かない）: 1〜2 字の文も、空でなければ検査を通る。"""
+    rationale = {**RATIONALE, "persistence": short}
+    card = parse_card(card_bytes(with_rationale(card_data(), rationale=rationale)), new_card=True)
+    assert card.rationale is not None and card.rationale.persistence == short
+
+
+def test_sentences_differing_only_in_full_and_half_width_are_the_same() -> None:
+    """PR1-4（全角と半角をそろえて比べる）: 全角と半角だけが違う同じ文は「同じ文」として止まる。"""
+    rationale = {
+        **RATIONALE,
+        "counterparty": "ＥＵＲ を売る参加者が不利な値段を受け入れる",
+        "persistence": "EUR を売る参加者が不利な値段を受け入れる",
+    }
+    problems = _problems(with_rationale(card_data(), rationale=rationale))
+    assert "`rationale.counterparty` と `rationale.persistence` が同じ文（D47 §3.3）" in problems
+
+
+def _gate_1_rig(tmp_path: Path, taken: bytes) -> Any:
+    """C11（関所 1 待ち）のカードを置いた実行器の試験台（`taken/` のカードの中身は `taken`）。"""
+    from tests.fixtures.research_runner import make_rig
+    from tools.ops.research_runner.state import CardState, GlobalState, StateStore, format_time
+
+    card_id = "h-20261120-dual-ema"
+    rig = make_rig(tmp_path)
+    rig.world.put_on_main({f"research/hypotheses/taken/{card_id}.yaml": taken})
+    store = StateStore(rig.paths.state_dir)
+    store.save_card(
+        CardState(
+            card_id=card_id,
+            mouth="human",
+            phase="C11",
+            taken_at=format_time(rig.clock.now()),
+            symbol="GBPUSD",
+            experiment="c_h20261120_dual_ema_gbpusd",
+            version=2,
+            executions={"2": {"experiment_id": "a" * 64, "execution": 1}},
+            repro="MATCH",
+        )
+    )
+    store.save_global(GlobalState(boot_id="boot-1", cards=[card_id], weekly_last_week="2026-11-16"))
+    rig.step()  # 固定の前の確かめを起動する
+    record = rig.world.exec_dir / "research/candidate_fixes" / ("a" * 64) / "1" / "1.yaml"
+    record.parent.mkdir(parents=True)
+    record.write_text("schema_version: 1\n", encoding="utf-8")
+    rig.procs.finish("fix", 0)
+    rig.step()  # 関所 1 の PR を作る
+    return rig
+
+
+def _gate_1_body(rig: Any) -> str:
+    fixes = [pr for pr in rig.world.prs.values() if pr.branch.startswith("candidate-fix/")]
+    assert len(fixes) == 1, "関所 1 の PR が作られていない"
+    return str(fixes[0].body)
+
+
+def test_the_gate_1_pr_is_made_even_when_the_taken_card_is_unreadable(tmp_path: Path) -> None:
+    """PR1-8: 取り出したカードが読めなくても関所 1 の PR は止めずに作り、本文に「読めなかった」の
+    1 行を出す（実行器の側の経路）。"""
+    rig = _gate_1_rig(tmp_path, b"schema_version: [\n")
+    body = _gate_1_body(rig)
+    assert f"{REASON_HEADING}\n- カードが読めなかった（理由の欄を写せない）\n" in body
+    assert rig.card("h-20261120-dual-ema")["phase"] == "C11"
+    assert not rig.card("h-20261120-dual-ema")["reasons"]
+
+
+def test_the_gate_1_pr_carries_the_rationale_of_the_taken_card(tmp_path: Path) -> None:
+    """PR1-8: 版 3 のカードなら、関所 1 の PR の本文に種類の札と 3 つの文が出る（実行器の側）。"""
+    raw = card_bytes(with_rationale(card_data(), kind="CARRY"))
+    body = _gate_1_body(_gate_1_rig(tmp_path, raw))
+    assert "- 案の種類: キャリー" in body
+    assert all(text in body for text in RATIONALE.values())
+    assert body.index(REASON_HEADING) < body.index("固定の前の確かめの出力:")
