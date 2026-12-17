@@ -41,6 +41,7 @@ from tests.unit.tools.d48_diagnostics_fixture import (
 )
 from tools.viewer import diagnostics_data
 from tools.viewer.diagnostics_data import (
+    REASON_BAD_RECORD,
     REASON_FILE_MISSING,
     REASON_MISMATCH,
     REASON_NO_DIGEST,
@@ -287,9 +288,31 @@ def test_a_file_that_says_unavailable_shows_its_reason(tmp_path: Path) -> None:
     )
 
 
-def test_a_malformed_digest_field_of_the_outcome_is_unreadable(tmp_path: Path) -> None:
-    found = _read(tmp_path, {"trade_diagnostics": "broken"})
+@pytest.mark.parametrize(
+    "field",
+    [
+        "broken",
+        ["standard"],
+        [{"variant": "standard"}],
+        [{"variant": "standard", "digest": "AB" * 32}],  # 大文字は SHA-256 の 16 進でない
+        [{"variant": "other", "digest": "ab" * 32}],
+        [{"variant": "standard", "digest": "ab" * 32, "extra": 1}],
+        # 同じ組が 2 回（後勝ちにしない）
+        [
+            {"variant": "standard", "digest": "ab" * 32},
+            {"variant": "standard", "digest": "cd" * 32},
+        ],
+    ],
+)
+def test_a_malformed_digest_field_of_the_outcome_is_unreadable(
+    tmp_path: Path, field: object
+) -> None:
+    digest = write_report(tmp_path, build_report(_losing_book()))
+    if isinstance(field, list) and len(field) == 2:
+        field[1]["digest"] = digest  # 後ろの値だけがファイルと合っても読めない
+    found = _read(tmp_path, {"trade_diagnostics": field})
     assert {item.state for item in found.variants} == {DiagnosticsState.UNREADABLE}
+    assert {item.reason for item in found.variants} == {REASON_BAD_RECORD}
 
 
 # --- 一番良い・悪い区分（決定 D48-2、前提の決定 17〜23）----------------------------------------
@@ -481,6 +504,21 @@ def test_a_broken_cache_is_ignored(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     assert _read(version, outcome, again) == expected and again.misses == 1
 
 
+def test_a_cache_that_cannot_be_written_does_not_stop_the_screen(tmp_path: Path) -> None:
+    """控えの置き場に書けない（フォルダの代わりにファイルがある）: 控えを書かずに続ける。"""
+    version = tmp_path / "v1"
+    outcome = _write(version, build_report(_losing_book()))
+    (tmp_path / "viewer").write_text("a file, not a folder", encoding="utf-8")
+    ticks = iter(range(0, 6000, 60))
+    cache = DiagnosticsCache(
+        cache_path(tmp_path / "viewer"), clock=lambda: float(next(ticks))
+    )  # 途中の書き出しも試す
+    found = _read(version, outcome, cache)
+    cache.save()
+    assert found.of(STANDARD).state is DiagnosticsState.AVAILABLE
+    assert (tmp_path / "viewer").is_file()
+
+
 def test_the_cache_key_carries_the_evaluation_side_versions(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -550,6 +588,7 @@ def test_a_long_rebuild_writes_the_cache_on_the_way_and_keeps_old_entries(
 #: 画面の道具が評価の側から import してよい名前（読み口・型・照合・定数だけ）。
 _ALLOWED = {
     "KernelValueError",
+    "ContentDigest",
     "read_trade_diagnostics",
     "search_directory",
     "trade_diagnostics_name",

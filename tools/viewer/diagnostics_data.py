@@ -49,6 +49,7 @@ from pathlib import Path
 from typing import Any, Final
 
 from odyssey_fx.common.errors import KernelValueError
+from odyssey_fx.common.refs import ContentDigest
 from odyssey_fx.evaluation.adapters.fs_store import (
     read_trade_diagnostics,
     search_directory,
@@ -799,45 +800,62 @@ class DiagnosticsCache:
         self._write(self._used)
 
     def _write(self, entries: Mapping[str, Any]) -> None:
-        """一時の名前に書いてから置き換える。"""
+        """一時の名前に書いてから置き換える。
+
+        書けない（フォルダに書く権限が無い・ディスクが一杯など）ときは控えを書かずに続ける。控えは
+        読む時間を抑えるためだけのもので、書けなくても画面は作れる（次の回は読み直すだけ。D48 §7.2
+        の E7 と同じ扱い）。
+        """
         if self.path is None:
             return
-        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._last_write = self._clock()
         text = json.dumps(
             {"cache_format": CACHE_FORMAT_VERSION, "entries": dict(entries)},
             ensure_ascii=False,
             sort_keys=True,
         )
-        handle, temp = tempfile.mkstemp(prefix=f".{CACHE_FILE}.", dir=self.path.parent)
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            handle, temp = tempfile.mkstemp(prefix=f".{CACHE_FILE}.", dir=self.path.parent)
+        except OSError:
+            return
         try:
             with os.fdopen(handle, "w", encoding="utf-8") as stream:
                 stream.write(text)
             os.replace(temp, self.path)
-        except BaseException:
+        except BaseException as exc:
             Path(temp).unlink(missing_ok=True)
-            raise
-        self._last_write = self._clock()
+            if not isinstance(exc, OSError):
+                raise
 
 
 # --- 読む（D48 §7.1・§8.1）---------------------------------------------------------------------
 
 
 def _recorded_digests(outcome: Mapping[str, Any]) -> dict[str, str] | None:
-    """結末記録の組ごとの診断のダイジェスト（16 進）。欄が無ければ空、形が違えば `None`。"""
+    """結末記録の組ごとの診断のダイジェスト（16 進）。欄が無ければ空、形が違えば `None`。
+
+    評価の側の結末記録の読み口と同じ決まりで受け付ける: 項目は組とダイジェストの 2 つだけ、組は
+    知っている組、ダイジェストは SHA-256 の 16 進 64 文字（`ContentDigest` の検査）、同じ組は
+    1 回だけ（重複を後勝ちにしない）。どれかに外れれば欄全体を読めない（両方の組を「読めない」）。
+    """
     entries = outcome.get("trade_diagnostics")
     if entries is None:
         return {}
     if not isinstance(entries, list):
         return None
+    known = {variant.value for variant in VARIANTS}
     found: dict[str, str] = {}
     for entry in entries:
-        if (
-            not isinstance(entry, dict)
-            or not isinstance(entry.get("variant"), str)
-            or not isinstance(entry.get("digest"), str)
-        ):
+        if not isinstance(entry, dict) or set(entry) != {"variant", "digest"}:
             return None
-        found[entry["variant"]] = entry["digest"]
+        variant, value = entry["variant"], entry["digest"]
+        if not isinstance(variant, str) or variant not in known or variant in found:
+            return None
+        try:
+            found[variant] = ContentDigest.sha256(value).hex
+        except KernelValueError:
+            return None
     return found
 
 
