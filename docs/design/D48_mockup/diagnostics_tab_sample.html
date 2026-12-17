@@ -72,7 +72,7 @@ details.sec h4{font-size:14px;margin:16px 0 6px}
 <div class="banner">見本です。戦略名・件数・損益・割合・倍率はすべて人工の値で、実際の研究の結果ではありません（設計 D48 の説明のための架空の値）。</div>
 
 <section class="ctl" aria-label="見本だけの切り替え">
-<p class="t">見本だけの切り替え（実物の画面には出ません）。この版の診断の状態を切り替えて、表示の違いを見られます。要点の形・区分・版の並べ方・細かい表の開き方は、人間が決めた形（2026-12-17）で描いています。仮置き 24 件も人間が決めた形です（負の値だけ赤い文字。範囲は要点と一番良い・悪い区分の枠だけで、細かい表は「結果」と同じ見た目）。</p>
+<p class="t">見本だけの切り替え（実物の画面には出ません）。この版の診断の状態を切り替えて、表示の違いを見られます。要点の形・区分・版の並べ方・細かい表の開き方は、人間が決めた形（2026-12-17）で描いています。前提の決定 24 件も人間が決めた形です（負の値だけ赤い文字。範囲は要点と一番良い・悪い区分の枠だけで、細かい表は「結果」と同じ見た目）。</p>
 <div id="controls"></div>
 </section>
 
@@ -183,7 +183,7 @@ details.sec h4{font-size:14px;margin:16px 0 6px}
     return `<div class="scroll"><table><thead>${head}</thead><tbody>${body}</tbody></table></div>`;
   }
 
-  // 一番良い・悪い区分（決定 D48-2。選び方は仮置き 17〜24 の推薦の形）。
+  // 一番良い・悪い区分（決定 D48-2。選び方は前提の決定 17〜24）。
   function segCell(group, which) {
     const st = groupState(group);
     if (GROUP_TEXT[st]) return few("―（この組は上の理由で出せない）");
@@ -200,8 +200,18 @@ details.sec h4{font-size:14px;margin:16px 0 6px}
     return `${d.m} 個（全 ${d.all} 個）`;
   }
 
+  // 添える文（前提の決定 23）。M と N は組ごとに数え、組ごとに 1 文（同じなら 1 文にまとめる）。選べない組の文は出さない。
+  function cavs() {
+    const text = (m, all) => `件数 30 以上の ${m} 個の区分（全 ${all} 個。決済の理由は除く）から、1 件あたり平均（R）がいちばん大きい区分と小さい区分を選んだ値です。区分が多いほど、偶然の偏りが 1 つ以上見つかりやすくなります。判定には使いません。`;
+    const ok = ["std", "cand"].filter((g) => groupState(g) === "ok" || groupState(g) === "part");
+    const label = {std: "標準の組", cand: "候補の組"};
+    if (!ok.length) return "";
+    const same = ok.length === 2 && V[S.v].std.m === V[S.v].cand.m && V[S.v].std.all === V[S.v].cand.all;
+    if (ok.length === 2 && same) return `<p class="cav">${text(V[S.v].std.m, V[S.v].std.all)}</p>`;
+    return ok.map((g) => `<p class="cav">${label[g]}: ${text(V[S.v][g].m, V[S.v][g].all)}</p>`).join("");
+  }
+
   function segBlock() {
-    const d = V[S.v].std;
     return `<div class="ext"><h3>一番良い区分・一番悪い区分<span class="chip">判定に使わない表示</span></h3>
       <div class="scroll"><table><thead><tr><th>区分（時間帯・向き・曜日）</th><th>標準の組</th><th>候補の組</th><th>細かい表</th></tr></thead><tbody>
       <tr><td>1 件あたり平均（R）がいちばん大きい区分</td><td class="v">${segCell("std", "best")}</td><td class="v">${segCell("cand", "best")}</td>
@@ -209,8 +219,8 @@ details.sec h4{font-size:14px;margin:16px 0 6px}
       <tr><td>1 件あたり平均（R）がいちばん小さい区分</td><td class="v">${segCell("std", "worst")}</td><td class="v">${segCell("cand", "worst")}</td></tr>
       <tr><td>選ぶ対象にした区分（件数 30 以上）</td><td class="v">${segCount("std")}</td><td class="v">${segCount("cand")}</td></tr>
       </tbody></table></div>
-      <p class="cav">件数 30 以上の ${d.m} 個の区分（全 ${d.all} 個。決済の理由は除く）から、1 件あたり平均（R）がいちばん大きい区分と小さい区分を選んだ値です。区分が多いほど、偶然の偏りが 1 つ以上見つかりやすくなります。判定には使いません。</p>
-      <p class="cav">当てはまるときに次に確かめること: その区分に頼っていないか（偶然の可能性が高い。偶然かどうかは封印した期間の最終検証で初めて分かる）。</p></div>`;
+      ${cavs()}
+      <p class="cav">次に確かめること: その区分に頼っていないか（偶然の可能性が高い。偶然かどうかは封印した期間の最終検証で初めて分かる）。</p></div>`;
   }
 
   function detailPart() {
