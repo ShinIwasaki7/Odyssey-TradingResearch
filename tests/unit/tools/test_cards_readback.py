@@ -582,16 +582,86 @@ def test_the_machine_check_is_not_run_unless_asked(
     path = tmp_path / "h-20261120-dual-ema.yaml"
     path.write_bytes(card_bytes(card_data()))
     assert main([str(path), "--out", str(tmp_path / "plain.html")]) == 0
-    assert "未実行" in (tmp_path / "plain.html").read_text(encoding="utf-8")
+    plain = (tmp_path / "plain.html").read_text(encoding="utf-8")
+    # 検査を当てずに作ったときの文（D43 §9.2 の決定 19）。コマンドの名前と「理由の識別子」は
+    # 出さない。
+    chapter = plain.split("<h3>機械の検査の結果</h3>", 1)[1].split("</section>", 1)[0]
+    assert chapter == (
+        "<p class='muted'>未実行（このページは、ふだんは機械の検査を当てずに作ります。"
+        "カードを取り出すときに、研究の実行基盤が同じ検査を当てます）</p>"
+    )
+    assert "--check" not in plain and "check" not in chapter and "理由の識別子" not in plain
+
+    words = readback._CHECK_REASON_WORDS["CARD_DUPLICATE_RULE"]
 
     def fake(_root: Path) -> readback.Checker:
-        return lambda _raw, _relative: ("不合格: CARD_DUPLICATE_RULE", "人工の食い違い")
+        return lambda _raw, _relative: (f"不合格: {words}", "人工の食い違い")
 
     monkeypatch.setattr(readback, "_screen_checker", fake)
     assert main([str(path), "--check", "--out", str(tmp_path / "checked.html")]) == 0
     checked = (tmp_path / "checked.html").read_text(encoding="utf-8")
-    assert "<li>不合格: CARD_DUPLICATE_RULE</li>" in checked
+    assert f"<li>不合格: {words}</li><li>人工の食い違い</li>" in checked
     assert "未実行" not in checked
+
+
+#: 理由の識別子・設計書の番号・「実行器」の字（言葉に入れない。D43 §9.1・§9.2）。
+_IDENTIFIER_LIKE = re.compile(r"[A-Z]{2,}_[A-Z_]+|\bD\d\d|§|実行器")
+
+
+def test_every_card_check_reason_has_screen_words_without_identifiers() -> None:
+    """カードの機械の検査のすべての不合格の理由が 7 章の言葉を持つ（D43 §9.2 の決定 18・19）。
+
+    検査に理由が足されたら、ここが落ちて言葉の足し忘れに気づく。言葉は決定 17 の決まり
+    （識別子・設計書の番号を入れない、「です・ます」で文末の「。」なし）にそろえる。言葉の中の
+    数（日足 60 本・試行 4〜6）は検査の道具の値と同じ。
+    """
+    from tools.ops.hypothesis_cards import screening
+    from tools.ops.hypothesis_cards.history import HISTORY_LIMIT_DAILY_BARS
+
+    reasons = {getattr(screening, name) for name in screening.__all__ if name.startswith("CARD_")}
+    words = readback._CHECK_REASON_WORDS
+    assert set(words) == reasons
+    for identifier, word in {**words, "TOOL_FAILURE": readback._CHECK_TOOL_FAILURE}.items():
+        assert word and not _IDENTIFIER_LIKE.search(word), (identifier, word)
+        assert not word.endswith("。") and "／" not in word, identifier
+    assert len(set(words.values())) == len(words)  # 理由ごとに違う言葉
+    assert f"日足に直して {HISTORY_LIMIT_DAILY_BARS} 本" in words["CARD_HISTORY_TOO_LONG"]
+    grid = screening.GRID_TRIALS
+    assert f"{grid.start}〜{grid.stop - 1} でない" in words["CARD_GRID_SIZE"]
+
+
+def test_the_machine_check_shows_reasons_in_words(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`--check` の検査の結果は、不合格の理由を識別子でなく言葉で出し、検査の道具の細かい説明は
+    今のまま後ろに並べる。表に無い理由は識別子のまま。検査を呼べなかったときも `TOOL_FAILURE` の
+    字を出さない（D43 §9.2 の決定 18・19）。合格の文は変えない。"""
+    from tools.ops.hypothesis_cards import screening
+    from tools.ops.hypothesis_cards.repo import ToolFailure
+
+    answers: dict[str, screening.Screening | Exception] = {}
+
+    def fake_screen(_view: object, _raw: bytes, *, path: str | None = None) -> object:
+        answer = answers["now"]
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(screening, "screen_card", fake_screen)
+    checker = readback._screen_checker(tmp_path)
+    words = readback._CHECK_REASON_WORDS
+    for reason, word in words.items():
+        answers["now"] = screening.Screening(reason, ("人工の説明 1", "人工の説明 2"))
+        assert checker(b"", None) == (f"不合格: {word}", "人工の説明 1", "人工の説明 2")
+    answers["now"] = screening.Screening("CARD_SOMETHING_NEW", ("人工の説明",))
+    assert checker(b"", None) == ("不合格: CARD_SOMETHING_NEW", "人工の説明")
+    answers["now"] = screening.Screening(None)
+    assert checker(b"", None) == ("合格",)
+    answers["now"] = ToolFailure("人工の道具の文")
+    assert checker(b"", None) == (
+        "検査を呼べなかった（検査の道具か環境の失敗で、カードの中身の不合格ではありません: "
+        "人工の道具の文）",
+    )
 
 
 def test_chapter_7_names_the_chapters_to_compare_without_a_design_number() -> None:
