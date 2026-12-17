@@ -77,6 +77,11 @@ _START_SPAN_MINUTES: Final = min(SCREENING_HORIZON_MINUTES)
 #: 最大含み益・最大含み損を測る長さ（24 時間。決定 D46-I6）。
 _EXCURSION_SPAN: Final = timedelta(minutes=max(SCREENING_HORIZON_MINUTES))
 
+#: 起点の足から、最も遠い時点（24 時間）より前に始まりうる 1 分足の本数の上限。1 分足は始まりが
+#: 重ならないので、起点の足（判断時刻以後の最初の足）からこの本数だけを渡せば、時点の値動きと
+#: 24 時間の含み益・含み損に使う足は全部入る（足の並び全体を毎回二分探索しないための切り出し）。
+_HORIZON_SPAN_BARS: Final = max(SCREENING_HORIZON_MINUTES)
+
 
 # --- 前さばきの期間（決定 D46-3）--------------------------------------------------------------
 
@@ -169,17 +174,19 @@ class MinuteTape:
             pip_size=pip_size,
         )
 
-    def _start(self, side: OrderSide, decision_time: UtcTime) -> tuple[int, Price] | None:
+    def _start(
+        self, side: OrderSide, decision_time: UtcTime, span: int = _START_SPAN_MINUTES
+    ) -> tuple[int, Price] | None:
         """起点の 1 分足の位置と起点の価格（`screening.start_price` と同じ足。決定 D46-I2）。
 
-        判断時刻以後に始まる最初の足から `_START_SPAN_MINUTES` 本だけを渡す（1 分足は始まりが
-        重ならないので、判断時刻から 15 分より前に始まる足はこの中に必ず入る）。
+        判断時刻以後に始まる最初の足から `span` 本だけを渡す（1 分足は始まりが重ならないので、
+        判断時刻から 15 分より前に始まる足は最初の 15 本の中に必ず入る。起点の足は最初の 1 本）。
         """
         index = bisect_left(self.starts, decision_time)
         price = start_price(
             side=side,
             decision_time=decision_time,
-            bars=self.bars[index : index + _START_SPAN_MINUTES],
+            bars=self.bars[index : index + span],
             spread_model=self.spread_model,
         )
         return None if price is None else (index, price)
@@ -192,13 +199,14 @@ class MinuteTape:
         start: Price,
         price_r: Decimal | None,
     ) -> tuple[PostEntryMove, ...]:
+        end = first + _HORIZON_SPAN_BARS
         return post_entry_moves(
             side=side,
             entry_time=decision_time,
             entry_price=start,
-            first=first,
-            starts=self.starts,
-            bars=self.bars,
+            first=0,
+            starts=self.starts[first:end],
+            bars=self.bars[first:end],
             published_at=self.published_at,
             run_end=self.period.end,
             spread_model=self.spread_model,
@@ -218,7 +226,7 @@ class MinuteTape:
         end = decision_time + _EXCURSION_SPAN
         if end > self.period.end:
             return None
-        last = bisect_left(self.starts, end)
+        last = first + bisect_left(self.starts[first : first + _HORIZON_SPAN_BARS], end)
         if last <= first:
             return None
         high = max(self.highs[first:last])
@@ -329,7 +337,8 @@ def measure_candidate(
             f"the candidate {moment} is outside the screening period or its last horizon passes"
             " the period end; nothing was computed (D46 §3.8, 決定 D46-P6)"
         )
-    found = tape._start(side, moment)
+    # 候補は 1 分足の始まりの時刻なので、起点の足は候補の時刻の足そのもの（最初の 1 本だけを渡す）。
+    found = tape._start(side, moment, span=1)
     if found is None or tape.starts[found[0]] != moment:
         raise KernelValueError(
             f"the candidate {moment} is not the start of a 1-minute bar of the screening period"
@@ -444,8 +453,12 @@ def screening_candidates(tape: MinuteTape, atr: HourlyAtr) -> tuple[tuple[UtcTim
     if not isinstance(tape, MinuteTape) or not isinstance(atr, HourlyAtr):
         raise KernelValueError("screening_candidates requires a MinuteTape and an HourlyAtr")
     found: list[tuple[UtcTime, Decimal]] = []
+    # `is_candidate_start` と同じ条件（期間の中で、24 時間後が期間の終わり以前）を、時刻の値で
+    # 1 回だけ作った境と比べる（候補 約 75 万個で毎回時刻を足さないため）。
+    first = tape.period.start.value
+    last = (tape.period.end - _EXCURSION_SPAN).value
     for start in tape.starts:
-        if not is_candidate_start(start, tape.period):
+        if not first <= start.value <= last:
             continue
         value = atr.at(start)
         if value is not None and value > 0:
