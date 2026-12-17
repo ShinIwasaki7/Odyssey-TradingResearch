@@ -136,6 +136,7 @@ from odyssey_fx.evaluation.domain.experiment import (
 from odyssey_fx.evaluation.domain.metrics import (
     AmountValue,
     CategoryCount,
+    CategoryKind,
     CountValue,
     DurationValue,
     FillDiagnostic,
@@ -288,6 +289,7 @@ from odyssey_fx.evaluation.domain.trade_diagnostics import (
     TradeDiagnosticRow,
     TradeDiagnosticsReport,
     TradeDiagnosticsStatus,
+    fields_absent_in_schema,
     trade_diagnostics_digest,
 )
 from odyssey_fx.evaluation.domain.trade_excursions import (
@@ -300,6 +302,23 @@ from odyssey_fx.evaluation.domain.trade_excursions import (
     PostEntrySegment,
     PostEntryStatus,
     TradeExcursionRow,
+)
+from odyssey_fx.evaluation.domain.trade_funnel import (
+    ConditionCount,
+    ConditionCounts,
+    FunnelDiagnostics,
+    FunnelStatus,
+    KeyCount,
+)
+from odyssey_fx.evaluation.domain.trade_segments import (
+    SegmentDiagnostics,
+    SegmentKind,
+    SegmentRow,
+    SegmentStatus,
+    SegmentTable,
+    TradeSegmentRow,
+    TradingSession,
+    TradingWeekday,
 )
 from odyssey_fx.evaluation.domain.variant import VARIANTS, Paired, Variant
 from odyssey_fx.marketdata.domain.access import AccessClass
@@ -1636,8 +1655,56 @@ class FileSystemResultRepository:
         保存先か表が無い・読めない・`MetricRecord` の形で読めない・同じ保存先の評価 manifest の
         識別子が引数と合わないときは `EvaluationReadFailure` を返す。**評価をやり直して補わない**。
         """
+
+        def records_of(frame: pl.DataFrame) -> tuple[MetricRecord, ...]:
+            records = tuple(_metric_record_of(row) for row in frame.iter_rows(named=True))
+            order = [_METRIC_ORDER[record.metric_id.value] for record in records]
+            if order != sorted(set(order)):
+                raise KernelValueError(
+                    "the metric rows are not in the MetricId declaration order without repeats"
+                )
+            return records
+
+        return self._read_evaluation_table(
+            run_id, run_evaluation_id, EvaluationTable.METRICS, MetricRecord, records_of
+        )
+
+    def read_evaluation_categories(
+        self, run_id: RunId, run_evaluation_id: RunEvaluationId
+    ) -> tuple[CategoryCount, ...] | EvaluationReadFailure:
+        """保存済みの評価の `CATEGORY_COUNTS` 表を読む（取引の診断の通過件数。D44 §3.3 の 8）。
+
+        行を保存された順の `CategoryCount` として返す。0行の表は空の組。保存先か表が無い・読めない・
+        `CategoryCount` の形で読めない・同じ保存先の評価 manifest の識別子が引数と合わないときは
+        `EvaluationReadFailure` を返す（`read_evaluation_metrics` と同じ扱い）。**評価をやり直して
+        補わない**。
+        """
+
+        def records_of(frame: pl.DataFrame) -> tuple[CategoryCount, ...]:
+            return tuple(
+                CategoryCount(
+                    category=CategoryKind(_str_of(row["category"], "category")),
+                    key=_str_of(row["key"], "key"),
+                    count=_int_of(row["count"], "count"),
+                )
+                for row in frame.iter_rows(named=True)
+            )
+
+        return self._read_evaluation_table(
+            run_id, run_evaluation_id, EvaluationTable.CATEGORY_COUNTS, CategoryCount, records_of
+        )
+
+    def _read_evaluation_table[T](
+        self,
+        run_id: RunId,
+        run_evaluation_id: RunEvaluationId,
+        table: EvaluationTable,
+        row_type: type,
+        records_of: Callable[[pl.DataFrame], tuple[T, ...]],
+    ) -> tuple[T, ...] | EvaluationReadFailure:
+        """保存済みの評価の 1 表を読む（評価 manifest の識別子を確かめ、列の並びを照合する）。"""
         directory = evaluation_directory(self.root, run_id, run_evaluation_id)
-        path = directory / f"{EvaluationTable.METRICS.value}.parquet"
+        path = directory / f"{table.value}.parquet"
         try:
             if directory.is_symlink() or not directory.is_dir():
                 raise KernelValueError(
@@ -1655,19 +1722,13 @@ class FileSystemResultRepository:
             if path.is_symlink() or not path.is_file():
                 raise KernelValueError(f"{path.name} is missing or not a plain file")
             frame = pl.read_parquet(path)
-            expected = column_names(MetricRecord)
+            expected = column_names(row_type)
             if tuple(frame.columns) != expected:
                 raise KernelValueError(
-                    f"the columns {list(frame.columns)} are not the METRICS columns"
+                    f"the columns {list(frame.columns)} are not the {table.value} columns"
                     f" {list(expected)}"
                 )
-            records = tuple(_metric_record_of(row) for row in frame.iter_rows(named=True))
-            order = [_METRIC_ORDER[record.metric_id.value] for record in records]
-            if order != sorted(set(order)):
-                raise KernelValueError(
-                    "the metric rows are not in the MetricId declaration order without repeats"
-                )
-            return records
+            return records_of(frame)
         except OSError as exc:
             return EvaluationReadFailure(
                 run_id=run_id, detail=f"{type(exc).__name__}: {exc.strerror} ({path})"
@@ -5282,35 +5343,30 @@ def _cost_comparison_of(payload: object) -> CostComparison:
     )
 
 
-#: 取引の診断の成果物の項目（形式の版 1。実装 PR 1 の形）。
-_TRADE_DIAGNOSTICS_KEYS_V1: Final = (
-    "schema_version",
-    "diagnostics_version",
-    "variant",
-    "status",
-    "reason",
-    "folds",
-    "trades",
-    "costs",
-)
-
-
 def _trade_diagnostics_of(payload: object) -> TradeDiagnosticsReport:
     """取引の診断の成果物の正規化形を型へ戻す（D44 §6.1）。
 
-    形式の版 1（実装 PR 1 の形）は `excursions` の項目を持たず、版 2 は持つ。
+    形式の版 1（実装 PR 1 の形）は `excursions`・`segments`・`funnel` の項目を、版 2（実装 PR 2 の
+    形）は `segments`・`funnel` の項目を持たない。版 3 はすべて持つ。
     """
     label = "trade diagnostics report"
     if not isinstance(payload, Mapping):
         raise KernelValueError(f"{label} must be an object")
     version = payload.get("schema_version")
-    names = (
-        _TRADE_DIAGNOSTICS_KEYS_V1 if version == 1 else (*_TRADE_DIAGNOSTICS_KEYS_V1, "excursions")
+    absent = (
+        fields_absent_in_schema(version)
+        if isinstance(version, int) and not isinstance(version, bool)
+        else frozenset()
+    )
+    names = tuple(
+        name for name in TradeDiagnosticsReport.__dataclass_fields__ if name not in absent
     )
     item = _keys(payload, names, label)
     reason = item["reason"]
     costs = item["costs"]
     excursions = item.get("excursions")
+    segments = item.get("segments")
+    funnel = item.get("funnel")
     return TradeDiagnosticsReport(
         schema_version=_int_of(item["schema_version"], f"{label}.schema_version"),
         diagnostics_version=_int_of(item["diagnostics_version"], f"{label}.diagnostics_version"),
@@ -5325,6 +5381,8 @@ def _trade_diagnostics_of(payload: object) -> TradeDiagnosticsReport:
         ),
         costs=None if costs is None else _cost_comparison_of(costs),
         excursions=None if excursions is None else _excursion_diagnostics_of(excursions),
+        segments=None if segments is None else _segment_diagnostics_of(segments),
+        funnel=None if funnel is None else _funnel_diagnostics_of(funnel),
     )
 
 
@@ -5512,4 +5570,143 @@ def _excursion_diagnostics_of(payload: object) -> ExcursionDiagnostics:
             _trade_excursion_row_of(entry) for entry in _list_of(item["trades"], f"{label}.trades")
         ),
         tables=None if tables is None else _excursion_tables_of(tables),
+    )
+
+
+# --- 項目 5〜9（区分ごとの損益と通過件数。D44 §6.1。実装 PR 3）--------------------------------
+
+
+def _trade_segment_row_of(payload: object) -> TradeSegmentRow:
+    label = "trade segment row"
+    item = _keys(payload, ("fold_index", "trade_seq", "session", "weekday"), label)
+    return TradeSegmentRow(
+        fold_index=_int_of(item["fold_index"], f"{label}.fold_index"),
+        trade_seq=_int_of(item["trade_seq"], f"{label}.trade_seq"),
+        session=TradingSession(_str_of(item["session"], f"{label}.session")),
+        weekday=TradingWeekday(_str_of(item["weekday"], f"{label}.weekday")),
+    )
+
+
+def _segment_row_of(payload: object) -> SegmentRow:
+    label = "segment row"
+    item = _keys(
+        payload,
+        (
+            "key",
+            "trade_count",
+            "r_count",
+            "total",
+            "mean_r",
+            "win_rate",
+            "median_holding_seconds",
+        ),
+        label,
+    )
+    return SegmentRow(
+        key=_str_of(item["key"], f"{label}.key"),
+        trade_count=_int_of(item["trade_count"], f"{label}.trade_count"),
+        r_count=_int_of(item["r_count"], f"{label}.r_count"),
+        total=_optional_money_c(item["total"], f"{label}.total"),
+        mean_r=_optional_decimal_c(item["mean_r"], f"{label}.mean_r"),
+        win_rate=_optional_decimal_c(item["win_rate"], f"{label}.win_rate"),
+        median_holding_seconds=_optional_decimal_c(
+            item["median_holding_seconds"], f"{label}.median_holding_seconds"
+        ),
+    )
+
+
+def _segment_table_of(payload: object) -> SegmentTable:
+    label = "segment table"
+    item = _keys(payload, ("kind", "rows"), label)
+    return SegmentTable(
+        kind=SegmentKind(_str_of(item["kind"], f"{label}.kind")),
+        rows=tuple(_segment_row_of(entry) for entry in _list_of(item["rows"], f"{label}.rows")),
+    )
+
+
+def _segment_diagnostics_of(payload: object) -> SegmentDiagnostics:
+    label = "segment diagnostics"
+    item = _keys(payload, ("status", "reason", "trades", "tables"), label)
+    reason = item["reason"]
+    tables = item["tables"]
+    return SegmentDiagnostics(
+        status=SegmentStatus(_str_of(item["status"], f"{label}.status")),
+        reason=None if reason is None else _str_of(reason, f"{label}.reason"),
+        trades=tuple(
+            _trade_segment_row_of(entry) for entry in _list_of(item["trades"], f"{label}.trades")
+        ),
+        tables=None
+        if tables is None
+        else tuple(_segment_table_of(entry) for entry in _list_of(tables, f"{label}.tables")),
+    )
+
+
+def _key_counts_of(payload: object, label: str) -> tuple[KeyCount, ...]:
+    found: list[KeyCount] = []
+    for entry in _list_of(payload, label):
+        item = _keys(entry, ("key", "count"), label)
+        found.append(
+            KeyCount(
+                key=_str_of(item["key"], f"{label}.key"),
+                count=_int_of(item["count"], f"{label}.count"),
+            )
+        )
+    return tuple(found)
+
+
+def _condition_counts_of(payload: object) -> ConditionCounts:
+    label = "condition counts"
+    item = _keys(payload, ("status", "reason", "rows"), label)
+    reason = item["reason"]
+    rows: list[ConditionCount] = []
+    for entry in _list_of(item["rows"], f"{label}.rows"):
+        row = _keys(entry, ("condition", "evaluated", "satisfied", "satisfied_share"), label)
+        rows.append(
+            ConditionCount(
+                condition=_str_of(row["condition"], f"{label}.condition"),
+                evaluated=_int_of(row["evaluated"], f"{label}.evaluated"),
+                satisfied=_int_of(row["satisfied"], f"{label}.satisfied"),
+                satisfied_share=_optional_decimal_c(
+                    row["satisfied_share"], f"{label}.satisfied_share"
+                ),
+            )
+        )
+    return ConditionCounts(
+        status=FunnelStatus(_str_of(item["status"], f"{label}.status")),
+        reason=None if reason is None else _str_of(reason, f"{label}.reason"),
+        rows=tuple(rows),
+    )
+
+
+def _funnel_diagnostics_of(payload: object) -> FunnelDiagnostics:
+    label = "funnel diagnostics"
+    item = _keys(
+        payload,
+        (
+            "status",
+            "reason",
+            "run_count",
+            "request_outcomes",
+            "opportunity_terminals",
+            "entry_rejections",
+            "filled_entries",
+            "closed_trades",
+            "conditions",
+        ),
+        label,
+    )
+    reason = item["reason"]
+    conditions = item["conditions"]
+    return FunnelDiagnostics(
+        status=FunnelStatus(_str_of(item["status"], f"{label}.status")),
+        reason=None if reason is None else _str_of(reason, f"{label}.reason"),
+        run_count=_int_of(item["run_count"], f"{label}.run_count"),
+        request_outcomes=_key_counts_of(item["request_outcomes"], f"{label}.request_outcomes"),
+        opportunity_terminals=_key_counts_of(
+            item["opportunity_terminals"], f"{label}.opportunity_terminals"
+        ),
+        entry_rejections=_key_counts_of(item["entry_rejections"], f"{label}.entry_rejections"),
+        filled_entries=_int_of(item["filled_entries"], f"{label}.filled_entries"),
+        closed_trades=_int_of(item["closed_trades"], f"{label}.closed_trades"),
+        conditions=None if conditions is None else _condition_counts_of(conditions),
     )

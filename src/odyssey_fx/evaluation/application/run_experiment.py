@@ -881,17 +881,22 @@ class RunExperiment:
             regimes = self._write_regimes(prepared, standard, variant, path, daily_bars)
         # 取引の診断の成果物は局面の成果物の後、結末記録より前に書く（D44 §6.2・§11、仮置き 9）。
         # 判定の関数には渡さない（D44 §5.1）。
-        diagnostics = self._write_trade_diagnostics(variant, folds, minute_bars)
+        diagnostics = self._write_trade_diagnostics(variant, folds, minute_bars, prepared.calendar)
         return VariantRun(folds=folds, path=path, regimes=regimes, trade_diagnostics=diagnostics)
 
     def _write_trade_diagnostics(
-        self, variant: Variant, folds: _FoldsRun, minute_bars: MinuteBarSource | None
+        self,
+        variant: Variant,
+        folds: _FoldsRun,
+        minute_bars: MinuteBarSource | None,
+        calendar: TradingCalendar,
     ) -> TradeDiagnosticsDigest:
         """組の取引の診断の成果物を書き、そのダイジェストを返す（D44 §6.1・§6.2・§7.3）。
 
         診断の失敗は判定を変えず、成果物に「出せない（理由）」を書く（D44 §6.2 の E3）。診断の段の
         時間（秒）と成果物の大きさ（バイト）だけを、結線された計測の先に渡す（D44 §7.3。成績の値は
-        渡さない）。時計は合成が渡したものだけを使う（D01 §2.2 規則 2）。
+        渡さない）。時計は合成が渡したものだけを使う（D01 §2.2 規則 2）。`calendar` は記録票の
+        取引カレンダー（項目 9 の取引日。D44 §3.3 の 9）。
         """
         timing = self._stage_timing
         started = None if timing is None else timing.clock()
@@ -900,6 +905,7 @@ class RunExperiment:
             selections=folds.selections,
             records=folds.records,
             repository=self._repository,
+            calendar=calendar,
             minute_bars=minute_bars,
         )
         size = self._store.write_trade_diagnostics(report)

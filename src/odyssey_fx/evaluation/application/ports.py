@@ -27,7 +27,7 @@ from odyssey_fx.common.refs import ConfigDigest, ContentDigest, SnapshotRef
 from odyssey_fx.common.time import Interval, UtcTime
 from odyssey_fx.evaluation.application.manifest import EvaluationTable, RunEvaluationId
 from odyssey_fx.evaluation.domain.experiment import ExperimentManifest, ExperimentOutcome
-from odyssey_fx.evaluation.domain.metrics import MetricRecord
+from odyssey_fx.evaluation.domain.metrics import CategoryCount, MetricRecord
 from odyssey_fx.evaluation.domain.path import PathSegmentEnd, PathSegmentStart
 from odyssey_fx.evaluation.domain.regimes import RegimeReport
 from odyssey_fx.evaluation.domain.search import (
@@ -326,6 +326,18 @@ class ResultRepository(Protocol):
         行を `MetricId` の宣言順の `MetricRecord` として返す（0行の表は空の組）。保存先か表が
         無い・読めない・`MetricRecord` の形で読めない・評価 manifest の識別子が引数と合わない
         ときは `EvaluationReadFailure` を返す。**評価をやり直して補わない**。
+        """
+        ...
+
+    def read_evaluation_categories(
+        self, run_id: RunId, run_evaluation_id: RunEvaluationId
+    ) -> tuple[CategoryCount, ...] | EvaluationReadFailure:
+        """保存済みの評価の `CATEGORY_COUNTS` 表を読む（取引の診断の通過件数。D44 §3.3 の 8）。
+
+        行を保存された順の `CategoryCount` として返す（0行の表は空の組）。保存先か表が無い・
+        読めない・`CategoryCount` の形で読めない・評価 manifest の識別子が引数と合わないときは
+        `EvaluationReadFailure` を返す（`read_evaluation_metrics` と同じ扱い）。**評価をやり直して
+        補わない**。
         """
         ...
 

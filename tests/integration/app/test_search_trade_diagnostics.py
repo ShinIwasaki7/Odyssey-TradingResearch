@@ -1,4 +1,4 @@
-"""取引の診断の成果物と表示の結合テスト（人工データ。D44 §6・§9 の実装 PR 1・2）。
+"""取引の診断の成果物と表示の結合テスト（人工データ。D44 §6・§9 の実装 PR 1〜3）。
 
 T02 の人工データの作業場（足の 4 本値は、取引が起きる人工の価格表 `trending_bars` に差し替える。
 `test_search_artifact_identity_trending.py` と同じ）に候補の組の snapshot を足し、試験用の研究
@@ -21,6 +21,9 @@ T02 の人工データの作業場（足の 4 本値は、取引が起きる人�
   先読みを持ち込まないことの確かめの 1（診断を作る実行と作らない実行で選定・判定・run の識別子・
   結果のダイジェストが同じ）と 2（1 分足の読み口に run の区間の外・研究期間の外・封印の partition を
   要求すると、足を読む前に構造エラー）。
+- 実装 PR 3: 区分ごとの損益（項目 5・6・7・9）と通過件数（項目 8）が項目 1 と同じ取引・同じ run を
+  覆い、通過件数は保存済みの評価の集計を直に足した値と一致する。区分と通過件数を出せない実行でも
+  判定が同じ（先読みを持ち込まないことの確かめの 1 を実装 PR 3 の型に当てる）。
 
 人工データだけを使う（実価格・成績の値は確かめない。件数・識別子・構造だけを見る）。
 """
@@ -40,6 +43,7 @@ import pytest
 from odyssey_fx.app import composition
 from odyssey_fx.app.config.experiment_v2 import ExperimentV2, load_experiment_v2
 from odyssey_fx.common.canonical import digest
+from odyssey_fx.common.errors import KernelValueError
 from odyssey_fx.common.time import Interval, UtcTime
 from odyssey_fx.evaluation.adapters.fs_store import (
     FileSystemResultRepository,
@@ -57,7 +61,11 @@ from odyssey_fx.evaluation.application.evaluate_run import (
     diagnostic_trade_facts,
 )
 from odyssey_fx.evaluation.application.manifest import EvaluationTable, RunEvaluationId
-from odyssey_fx.evaluation.application.ports import MinuteBars, MinuteBarsUnavailable
+from odyssey_fx.evaluation.application.ports import (
+    EvaluationReadFailure,
+    MinuteBars,
+    MinuteBarsUnavailable,
+)
 from odyssey_fx.evaluation.domain.metrics import METRIC_SET_VERSIONS
 from odyssey_fx.evaluation.domain.search import TrialPhase, TrialUnitKey
 from odyssey_fx.evaluation.domain.status import EvaluationStatus
@@ -66,6 +74,8 @@ from odyssey_fx.evaluation.domain.trade_excursions import (
     ExcursionStatus,
     MinuteWindowViolation,
 )
+from odyssey_fx.evaluation.domain.trade_funnel import FunnelStatus
+from odyssey_fx.evaluation.domain.trade_segments import SegmentStatus
 from odyssey_fx.evaluation.domain.variant import VARIANTS, Variant
 from odyssey_fx.marketdata.domain.bar import Bar
 from odyssey_fx.marketdata.domain.errors import HoldoutAccessViolation
@@ -501,3 +511,165 @@ def test_no_lookahead_2_the_minute_port_stops_before_reading_outside_its_limits(
             bounds,
             Interval(t("2015-01-16T22:00:00Z"), t("2015-01-21T22:00:00Z")),
         )
+
+
+# --- 実装 PR 3: 区分ごとの損益と通過件数 -------------------------------------------------------
+
+
+def _saved_categories(setup: _Setup, variant: Variant) -> dict[tuple[str, str], int]:
+    """各 fold の選ばれた試行の検証区間の run の保存済みの集計の和（人工データ。件数だけ）。"""
+    directory = _directory(setup.out)
+    outcome = read_experiment_outcome(directory)
+    assert outcome is not None and outcome.search is not None
+    _, runs = read_unit_records(directory, variant)
+    totals: dict[tuple[str, str], int] = {}
+    for selection in outcome.search.variants.of(variant).selections:
+        if selection.selected_trial_index is None:
+            continue
+        record = runs[
+            TrialUnitKey(
+                variant=variant,
+                fold_index=selection.fold_index,
+                phase=TrialPhase.VALIDATION,
+                trial_index=selection.selected_trial_index,
+            )
+        ]
+        path = evaluation_directory(
+            setup.out, record.run_id, RunEvaluationId(record.run_evaluation_id)
+        ) / (f"{EvaluationTable.CATEGORY_COUNTS.value}.parquet")
+        for row in pl.read_parquet(path).iter_rows(named=True):
+            key = (str(row["category"]), str(row["key"]))
+            totals[key] = totals.get(key, 0) + int(row["count"])
+    return totals
+
+
+def test_the_segments_and_the_funnel_cover_the_same_trades_as_item_1(setup: _Setup) -> None:
+    directory = _directory(setup.out)
+    for variant in VARIANTS:
+        report = read_trade_diagnostics(directory, variant)
+        assert report is not None and report.segments is not None and report.funnel is not None
+        segments = report.segments
+        assert segments.status is SegmentStatus.AVAILABLE, segments.reason
+        assert [row.key for row in segments.trades] == [
+            (row.fold_index, row.trade_seq) for row in report.trades
+        ]
+        assert segments.tables is not None
+        for table in segments.tables:
+            assert sum(row.trade_count for row in table.rows) == len(report.trades), table.kind
+        funnel = report.funnel
+        assert funnel.status is FunnelStatus.AVAILABLE, funnel.reason
+        assert funnel.run_count == len(report.folds)
+        assert funnel.closed_trades == len(report.trades)
+        assert funnel.opportunities >= funnel.accepted >= funnel.filled_entries
+        assert funnel.filled_entries >= funnel.closed_trades
+        # 保存済みの評価の集計（`CATEGORY_COUNTS` の表）を直に足した値と一致する。
+        saved = _saved_categories(setup, variant)
+        assert funnel.evaluated == saved[("EVALUATION_REQUEST_FINAL_OUTCOME", "EVALUATED")]
+        assert (
+            funnel.accepted
+            == saved[("OPPORTUNITY_TERMINAL_REASON", "FULFILLED_BY_ORDER_ACCEPTANCE")]
+        )
+        assert funnel.opportunities == sum(
+            count
+            for (category, _), count in saved.items()
+            if category == "OPPORTUNITY_TERMINAL_REASON"
+        )
+        # 検証戦略 B は条件の成否を出力する部品を持たないので、条件の行は無い（数え直しは読めた）。
+        assert funnel.conditions is not None
+        assert funnel.conditions.status is FunnelStatus.AVAILABLE, funnel.conditions.reason
+
+
+def test_the_saved_category_counts_are_read_only_from_a_matching_evaluation(
+    setup: _Setup, tmp_path: Path
+) -> None:
+    """保存済みの評価の集計の読み出し（`read_evaluation_categories`）は、評価の指標の読み出しと
+    同じく、評価 manifest の識別子が合わない・表が無いときは読まずに理由を返す。"""
+    copied = tmp_path / "copied"
+    shutil.copytree(setup.out, copied)
+    _, runs = read_unit_records(_directory(copied), Variant.STANDARD)
+    record = next(
+        item
+        for item in runs.values()
+        if item.unit.phase is TrialPhase.VALIDATION
+        and item.evaluation_status is EvaluationStatus.COMPLETED
+    )
+    evaluation_id = RunEvaluationId(record.run_evaluation_id)
+    repository = FileSystemResultRepository(root=copied)
+    read = repository.read_evaluation_categories(record.run_id, evaluation_id)
+    assert isinstance(read, tuple)
+    path = evaluation_directory(copied, record.run_id, evaluation_id) / (
+        f"{EvaluationTable.CATEGORY_COUNTS.value}.parquet"
+    )
+    assert [(item.category.value, item.key, item.count) for item in read] == [
+        (row["category"], row["key"], row["count"])
+        for row in pl.read_parquet(path).iter_rows(named=True)
+    ]
+    manifest = path.parent / "evaluation.json"
+    original = manifest.read_text(encoding="utf-8")
+    payload = json.loads(original)
+    payload["run_evaluation_id"] = "0" * 64
+    manifest.write_text(json.dumps(payload), encoding="utf-8")
+    assert isinstance(
+        repository.read_evaluation_categories(record.run_id, evaluation_id), EvaluationReadFailure
+    )
+    manifest.write_text(original, encoding="utf-8")
+    path.unlink()
+    missing = repository.read_evaluation_categories(record.run_id, evaluation_id)
+    assert isinstance(missing, EvaluationReadFailure)
+    assert "CATEGORY_COUNTS.parquet" in missing.detail
+
+
+def test_the_report_shows_items_5_to_9_only_in_the_diagnosis(setup: _Setup) -> None:
+    text = (_directory(setup.out) / "report.md").read_text(encoding="utf-8")
+    judged, diagnosis = text.split("## 9. 診断（判定に使わない）")
+    assert "時間帯ごとの損益" not in judged and "通過件数" not in judged
+    for heading in (
+        "##### 5. 時間帯ごとの損益",
+        "##### 6. 決済の理由ごとの損益",
+        "##### 7. 売買の向きごとの損益",
+        "##### 8. 取引機会から約定までの通過件数",
+        "##### 9. 曜日ごとの損益",
+    ):
+        assert diagnosis.count(heading) == 2, heading
+    assert diagnosis.count("この組の表 5・6・7・9 に並べた区分は計") == 2
+
+
+def test_no_lookahead_1_the_judgement_is_the_same_without_the_segments_and_the_funnel(
+    setup: _Setup, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """先読みを持ち込まないことの確かめの 1（D44 §9）を実装 PR 3 の型にも当てる。
+
+    区分と通過件数を出せない実行（区分と通過件数の組み立てを失敗させた）でも、選定・判定・単位の
+    run の識別子・結果のダイジェストが主の実行と同じ。
+    """
+    original = read_experiment_outcome(_directory(setup.out))
+    assert original is not None and original.search is not None
+    copied = tmp_path / "workspace"
+    shutil.copytree(setup.workspace.repo, copied)
+    (copied / "research/trial_ledger.jsonl").write_bytes(b"")
+
+    def refuse(*args: object, **kwargs: object) -> object:
+        raise KernelValueError("試験のために区分と通過件数を作らない")
+
+    monkeypatch.setattr(diagnostics_stage, "trading_session", refuse)
+    monkeypatch.setattr(diagnostics_stage, "build_funnel", refuse)
+    workspace = T02Workspace(repo=copied, snapshot_id=setup.workspace.snapshot_id)
+    out = tmp_path / "out"
+    code, output = _run(workspace, copied / f"configs/experiments/{_NAME}.yaml", out)
+    assert code == 0, output
+    rerun = read_experiment_outcome(_directory(out))
+    assert rerun is not None and rerun.search is not None
+    assert rerun.search.variants == original.search.variants
+    assert rerun.search.combined == original.search.combined
+    for variant in VARIANTS:
+        before = read_unit_records(_directory(setup.out), variant)[1]
+        after = read_unit_records(_directory(out), variant)[1]
+        assert {key: (record.run_id, record.result_digest) for key, record in after.items()} == {
+            key: (record.run_id, record.result_digest) for key, record in before.items()
+        }
+        missing = read_trade_diagnostics(_directory(out), variant)
+        assert missing is not None and missing.segments is not None and missing.funnel is not None
+        assert missing.segments.status is SegmentStatus.UNAVAILABLE
+        assert missing.funnel.status is FunnelStatus.UNAVAILABLE
+        made = read_trade_diagnostics(_directory(setup.out), variant)
+        assert made is not None and missing.costs == made.costs

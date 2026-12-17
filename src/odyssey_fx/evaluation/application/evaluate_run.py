@@ -2652,13 +2652,15 @@ class DiagnosticTradeFacts:
     完了取引は評価の取引表と同じ組み立て（スワップを計上した run はスワップの 3 項目も）。
     `risks` と `timings` は `closed_trades` と同じ順。`timings` は入場と決済の約定の時刻（約定の表の
     `execution_time`。実装 PR 2）、`run_interval` は run の区間（run manifest の設定。1 分足を読む
-    区間の上限。D44 §6.2）。
+    区間の上限。D44 §6.2）。`position_count` は建玉の表の行の数（入場の約定でできた建玉の数。決済
+    されていない建玉を含む。通過件数の「約定した数」。D44 §3.3 の 8、実装 PR 3）。
     """
 
     closed_trades: tuple[TradeRecord, ...]
     risks: tuple[TradeRiskFacts, ...]
     timings: tuple[FillTiming, ...]
     run_interval: Interval
+    position_count: int
 
 
 #: 取引の診断で、完了取引の組み立ての列に足して読む列（D44 §13 の 1 R と最初のストップロス）。
@@ -2764,4 +2766,5 @@ def diagnostic_trade_facts(
         risks=tuple(risks),
         timings=tuple(timings),
         run_interval=read.config.run_interval,
+        position_count=len(reads[TraceTable.POSITIONS].records),
     )
