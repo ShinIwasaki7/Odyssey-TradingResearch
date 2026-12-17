@@ -6,6 +6,8 @@
     uv run python .claude/skills/decision-page/scripts/decision_page.py <データ.json> <出力.html>
 
 - 検査に 1 件でも落ちたらページを作らず、落ちた点をすべて並べて終了コード 1 で終わる。
+  型の違う値（配列・物・数など）が入っていても例外で止まらず、検査に落ちた点として並べる。
+- 出力先に既にファイルがあれば上書きせず、終了コード 1 で終わる。
 - 標準ライブラリだけを使う。`odyssey_fx` を import しない（D51 第6.2節）。
 - 見た目は `assets/page.css`、動きは `assets/page.js`・`assets/hot.js` を読み込んで HTML に
   埋め込む。出力は外のファイルを読み込まない 1 つの HTML。
@@ -269,7 +271,8 @@ class _Checker:
             if isinstance(n, bool) or not isinstance(n, int) or n < 1:
                 self.add(f"{where}: n は 1 以上の整数（今は {n!r}）")
         for key in ("tone", "stripe"):
-            if key in block and block[key] not in TONES:
+            # 型を先に見る。配列や物を辞書の所属の検査に渡すと TypeError で止まる。
+            if key in block and not (isinstance(block[key], str) and block[key] in TONES):
                 self.add(f"{where}: {key} は {' / '.join(TONES)} のどれか（今は {block[key]!r}）")
         for key in ("frame", "stripe"):
             if key in block and kind != "card":
@@ -1024,7 +1027,17 @@ def main(argv: Sequence[str] | None = None) -> int:
         print("検査に通りました。")
         return 0
     assert isinstance(data, dict)  # noqa: S101 — check() が物であることを確かめた後
-    args.output.write_text(render(data), encoding="utf-8")
+    page = render(data)
+    # 既にあるファイルは上書きしない（公開した回のページと、データそのものを守る）。
+    try:
+        with args.output.open("x", encoding="utf-8") as handle:
+            handle.write(page)
+    except FileExistsError:
+        print(f"{args.output} は既にあります。上書きしません。ページは作っていません。")
+        return 1
+    except OSError as exc:
+        print(f"{args.output} に書けません: {exc}。ページは作っていません。")
+        return 1
     print(f"検査に通り、{args.output} を作りました。")
     return 0
 

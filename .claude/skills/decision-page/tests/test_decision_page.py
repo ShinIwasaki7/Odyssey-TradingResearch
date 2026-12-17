@@ -691,3 +691,66 @@ def test_reference_example_passes() -> None:
     match = re.search(r"```json\n(.*?)\n```", text, flags=re.S)
     assert match is not None
     assert decision_page.check(json.loads(match.group(1))) == []
+
+
+# ---------- 型の違う値でも例外で止まらない ----------
+
+WRONG_VALUES: Final[tuple[object, ...]] = ([], {}, None, True, 7, 1.5, "文", [[]], [{}])
+
+
+def _full() -> Data:
+    data = minimal()
+    _add_full_context(data)
+    _add_pair_and_next(data)
+    _heavy_item(data)["figure"] = _mini({"t": "card", "tone": "write", "stripe": "fixed"})
+    return data
+
+
+def _paths(value: object, prefix: tuple[str | int, ...] = ()) -> list[tuple[str | int, ...]]:
+    found: list[tuple[str | int, ...]] = [prefix] if prefix else []
+    if isinstance(value, dict):
+        for key, child in value.items():
+            found += _paths(child, (*prefix, key))
+    elif isinstance(value, list):
+        for index, child in enumerate(value):
+            found += _paths(child, (*prefix, index))
+    return found
+
+
+def test_full_data_passes_and_renders() -> None:
+    assert _render(_full()).startswith("<!DOCTYPE html>")
+
+
+def test_wrong_types_never_raise() -> None:
+    """どの欄にどの型の値を入れても、検査は例外ではなく落ちた点の並びを返す（D51 第6節）。"""
+    base = _full()
+    checked = 0
+    for path in _paths(base):
+        for wrong in WRONG_VALUES:
+            data = copy.deepcopy(base)
+            _set(path, copy.deepcopy(wrong))(data)
+            errors = decision_page.check(data)
+            assert isinstance(errors, list), path
+            if errors == []:
+                # 検査に通ったなら、組み立ても例外で止まらない。
+                decision_page.render(data)
+            checked += 1
+    assert checked > 500
+
+
+def test_main_refuses_to_overwrite(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    source = tmp_path / "data.json"
+    source.write_text(json.dumps(minimal(), ensure_ascii=False), encoding="utf-8")
+    output = tmp_path / "page.html"
+    output.write_text("前の回", encoding="utf-8")
+    assert decision_page.main([str(source), str(output)]) == 1
+    assert output.read_text(encoding="utf-8") == "前の回"
+    assert "上書きしません" in capsys.readouterr().out
+
+
+def test_main_does_not_replace_its_own_data(tmp_path: Path) -> None:
+    source = tmp_path / "data.json"
+    text = json.dumps(minimal(), ensure_ascii=False)
+    source.write_text(text, encoding="utf-8")
+    assert decision_page.main([str(source), str(source)]) == 1
+    assert source.read_text(encoding="utf-8") == text
