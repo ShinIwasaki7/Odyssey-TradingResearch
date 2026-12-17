@@ -1,0 +1,314 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>D48 見本: 戦略のページの「診断」のタブ（人工の値）</title>
+<meta name="claude:search" content="研究の画面の戦略のページに足す「診断」のタブの見本（人間の決定 4 件と前提の決定 24 件を入れた形。負の値だけ赤い文字、明るい・暗い表示の切り替えつき）。選んだ版について、費用で負けたか・含み益を逃したか・エントリーの後に有利に動いたか・ストップロスの幅の 4 つの問いと値を並べ、その下に一番良い・悪い区分と偶然の偏りの注意、細かい表の折りたたみを置く。診断の状態を切り替えて表示の違いを見られる。値はすべて人工。">
+<style>
+:root{--bg:#fff;--panel2:#fcfcfd;--ink:#14181f;--muted:#5c6370;--line:#d5d9e0;--soft:#f2f4f7;--accent:#1f5fd1;--accentbg:#eef3fd;--bad:#b42318;--badbg:#fde8e6;--warnbg:#fff4e0;--warn:#8a5300;--boxbg:#f3f7fe;--dash:#b9bfca}
+/* 暗い表示: 研究の画面の今の暗い配色（research_viewer.py の _COMMON_CSS）にそろえる。 */
+html[data-theme="dark"]{--bg:#10141b;--panel2:#171c25;--ink:#e7eaf0;--muted:#a3abb9;--line:#323a48;--soft:#171c25;--accent:#79a4ff;--accentbg:#22304a;--bad:#ff8a80;--badbg:#3d1d1b;--warnbg:#3a2d14;--warn:#f0b860;--boxbg:#1b2333;--dash:#5c6370}
+.neg{color:var(--bad)}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.6 "Hiragino Sans","Hiragino Kaku Gothic ProN","Noto Sans JP",system-ui,sans-serif;font-variant-numeric:tabular-nums}
+.banner{background:var(--warnbg);color:var(--warn);border-bottom:1px solid var(--line);padding:10px 32px;font-weight:700;font-size:14px}
+.ctl{max-width:1240px;margin:14px auto 0;padding:10px 16px;border:1px dashed var(--dash);border-radius:8px;background:var(--panel2);font-size:13px}
+.ctl .t{font-weight:700;color:var(--muted);margin:0 0 4px}
+.ctl .r{display:flex;flex-wrap:wrap;gap:6px 8px;align-items:center;margin:4px 0}
+.ctl .r b{min-width:15em;font-weight:600}
+.ctl button{font:inherit;font-size:12.5px;padding:3px 10px;border:1px solid var(--line);border-radius:999px;background:var(--bg);color:var(--ink);cursor:pointer}
+.ctl button[aria-pressed="true"]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+nav{display:flex;flex-wrap:wrap;align-items:center;gap:4px 28px;padding:0 32px;min-height:56px;border-bottom:1px solid var(--line);font-size:15px;margin-top:14px}
+nav span{padding:16px 0;color:var(--muted)}
+nav .cur{font-weight:700;color:var(--ink);box-shadow:inset 0 -3px var(--ink)}
+nav .right{margin-left:auto;font-size:13px}
+main{max-width:1240px;margin:0 auto;padding:26px 32px 56px}
+h1{margin:0;font-size:26px;line-height:1.25;font-weight:800}
+h1 .ver{font-size:17px;font-weight:600;color:var(--muted);margin-left:10px}
+.meta{display:flex;flex-wrap:wrap;gap:6px 14px;align-items:center;margin:8px 0 18px;font-size:13px;color:var(--muted)}
+.badge{display:inline-block;padding:2px 10px;border-radius:999px;font-size:12.5px;font-weight:700;background:var(--badbg);color:var(--bad)}
+.vers{display:flex;gap:8px;align-items:center;margin:0 0 18px;font-size:14px}
+.vbtn{display:inline-flex;gap:6px;align-items:center;padding:8px 14px;border:1px solid var(--line);border-radius:999px;color:var(--ink);background:var(--bg);cursor:pointer;font:inherit;font-size:14px}
+.vbtn.on{border-color:var(--ink);background:var(--ink);color:var(--bg);font-weight:700}
+.dot{display:inline-block;width:10px;height:10px;border-radius:50%;background:var(--bad)}
+.tabs{display:flex;gap:4px;border-bottom:1px solid var(--line);margin-bottom:22px}
+.tabs button{border:0;background:none;color:var(--muted);font:inherit;font-size:15px;font-weight:700;padding:10px 18px;min-height:44px;cursor:pointer}
+.tabs button.active{color:var(--accent);box-shadow:inset 0 -3px var(--accent)}
+.tabs .new{font-size:11px;font-weight:700;color:var(--accent);background:var(--accentbg);border-radius:4px;padding:0 5px;margin-left:6px;vertical-align:2px}
+h2{font-size:19px;margin:0 0 6px;font-weight:800}
+.chip{display:inline-block;background:var(--soft);border:1px solid var(--line);border-radius:999px;padding:1px 10px;font-size:12px;color:var(--muted);margin-left:8px;font-weight:600;vertical-align:3px}
+.lead{margin:4px 0 6px;max-width:60em}
+.basis{font-size:13px;color:var(--muted);margin:0 0 14px;max-width:70em}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;font-size:14px;width:100%}
+th,td{border:1px solid var(--line);padding:6px 10px;vertical-align:top;text-align:left}
+thead th{background:var(--soft);font-weight:700;white-space:nowrap}
+td.v{text-align:right;white-space:nowrap}
+td.q{width:27%;background:var(--panel2)}
+td.q b{display:block;font-size:15px}
+td.q .s{display:block;font-size:13px;margin-top:2px}
+td.q .n{display:block;font-size:12.5px;color:var(--muted);margin-top:6px}
+td.few,span.few{color:var(--muted);font-size:13px}
+td.link{white-space:nowrap;font-size:13px}
+a,.a{color:var(--accent);text-decoration:none;cursor:pointer}
+.note{font-size:13px;color:var(--muted);margin:10px 0}
+.box{border-left:4px solid var(--accent);background:var(--boxbg);padding:10px 14px;margin:12px 0;font-size:14px}
+.box.warn{border-left-color:#c98200;background:var(--warnbg)}
+.box ul{margin:6px 0 0;padding-left:20px;font-size:13px;color:var(--muted)}
+details.sec{border:1px solid var(--line);border-radius:6px;margin:0 0 10px;background:var(--bg)}
+details.sec>summary{cursor:pointer;padding:12px 16px;font-weight:700;font-size:14px}
+details.sec>.body{padding:0 16px 16px}
+details.sec h4{font-size:14px;margin:16px 0 6px}
+.small table{width:auto;min-width:50%;font-size:13px}
+.placeholder{color:var(--muted);padding:26px;border:1px dashed var(--line);border-radius:8px;text-align:center}
+.ext{border:1px solid var(--line);border-radius:8px;padding:12px 16px;margin:16px 0 0;background:var(--panel2)}
+.ext h3{font-size:15px;margin:0 0 4px}
+.ext table{margin-top:8px}
+.ext .cav{font-size:13px;color:var(--muted);margin:8px 0 0}
+</style>
+</head>
+<body>
+<div class="banner">見本です。戦略名・件数・損益・割合・倍率はすべて人工の値で、実際の研究の結果ではありません（設計 D48 の説明のための架空の値）。</div>
+
+<section class="ctl" aria-label="見本だけの切り替え">
+<p class="t">見本だけの切り替え（実物の画面には出ません）。この版の診断の状態を切り替えて、表示の違いを見られます。要点の形・区分・版の並べ方・細かい表の開き方は、人間が決めた形（2026-12-17）で描いています。前提の決定 24 件も人間が決めた形です（負の値だけ赤い文字。範囲は要点と一番良い・悪い区分の枠だけで、細かい表は「結果」と同じ見た目）。</p>
+<div id="controls"></div>
+</section>
+
+<nav aria-label="画面の行き来"><span>進行状況</span><span class="cur">戦略と結果</span><span class="right">作成 00:00（見本）</span></nav>
+
+<main>
+<h1>sample_pullback_long（USDJPY）<span class="ver" id="vertitle">版 2</span></h1>
+<div class="meta"><span class="badge">共通基準を満たさない</span><span>立案者 AI</span><span>正式な識別子 c_a20990101_sample_pullback_long_usdjpy</span><span>終わった日 1/1</span><span>名前・判定・日付は見本用の架空のもの</span></div>
+<div class="vers" id="vers"></div>
+<div class="tabs" role="tablist" id="tabs"></div>
+<div id="pane"></div>
+</main>
+
+<script>
+(() => {
+  const S = {state: "ok", tab: "diag", v: 2, theme: new URLSearchParams(location.search).get("theme") === "dark" ? "dark" : "light"};
+  const STATES = [["ok", "診断あり"], ["few", "候補の組の件数が少ない"], ["part", "一部だけ出せない"],
+    ["mixed", "候補の組だけ読めない"], ["unav", "候補の組だけ出せなかった"], ["old", "実装の前の版"],
+    ["stop", "途中で止まった"], ["bad", "両方の組が読めない"]];
+  const FEW = "件数が少ない（30 件未満）";
+
+  // 人工の値。版 1・版 2 × 標準の組・候補の組。
+  const V = {
+    2: {
+      std: {n: 412, nr: 0, gross: "+0.09 R（合計 +184,000 円）", net: "−0.05 R（合計 −96,000 円）", flip: "37 件 / 412 件",
+        lost: "58 件（R が決まる負けの 23.1%）", mfe: "勝ち 1.62 R / 負け 0.38 R",
+        h: ["平均 −0.02 R・有利な向き 47.3%", "平均 −0.04 R・有利な向き 45.9%", "平均 +0.01 R・有利な向き 50.6%", "平均 +0.03 R・有利な向き 51.2%"],
+        mae: "勝ち 0.31 R / 負け 1.00 R", mae75: "9.3%",
+        best: ["ロンドン・ニューヨークの重なり（時間帯）", "+0.21 R", "48 件"], worst: ["金曜（曜日）", "−0.18 R", "61 件"], m: 11, all: 12},
+      cand: {n: 405, nr: 0, gross: "+0.08 R（合計 +160,000 円）", net: "−0.06 R（合計 −110,000 円）", flip: "35 件 / 405 件",
+        lost: "55 件（R が決まる負けの 22.4%）", mfe: "勝ち 1.58 R / 負け 0.37 R",
+        h: ["平均 −0.02 R・有利な向き 47.8%", "平均 −0.03 R・有利な向き 46.4%", "平均 +0.01 R・有利な向き 50.2%", "平均 +0.02 R・有利な向き 50.9%"],
+        mae: "勝ち 0.30 R / 負け 1.00 R", mae75: "8.8%",
+        best: ["ロンドン・ニューヨークの重なり（時間帯）", "+0.19 R", "47 件"], worst: ["どれにも入らない（時間帯）", "−0.17 R", "54 件"], m: 11, all: 12},
+    },
+    1: {
+      std: {n: 377, nr: 2, gross: "+0.06 R（合計 +121,000 円）", net: "−0.09 R（合計 −158,000 円）", flip: "41 件 / 377 件",
+        lost: "71 件（R が決まる負けの 29.8%）", mfe: "勝ち 1.44 R / 負け 0.45 R",
+        h: ["平均 −0.03 R・有利な向き 46.1%", "平均 −0.05 R・有利な向き 44.8%", "平均 −0.01 R・有利な向き 49.1%", "平均 +0.02 R・有利な向き 50.4%"],
+        mae: "勝ち 0.36 R / 負け 1.00 R", mae75: "12.0%",
+        best: ["火曜（曜日）", "+0.05 R", "83 件"], worst: ["東京（時間帯）", "−0.21 R", "88 件"], m: 10, all: 12},
+      cand: {n: 370, nr: 2, gross: "+0.05 R（合計 +104,000 円）", net: "−0.10 R（合計 −171,000 円）", flip: "40 件 / 370 件",
+        lost: "69 件（R が決まる負けの 29.5%）", mfe: "勝ち 1.41 R / 負け 0.44 R",
+        h: ["平均 −0.03 R・有利な向き 46.5%", "平均 −0.05 R・有利な向き 45.1%", "平均 −0.01 R・有利な向き 49.4%", "平均 +0.01 R・有利な向き 50.1%"],
+        mae: "勝ち 0.35 R / 負け 1.00 R", mae75: "11.6%",
+        best: ["火曜（曜日）", "+0.04 R", "81 件"], worst: ["東京（時間帯）", "−0.20 R", "86 件"], m: 10, all: 12},
+    },
+  };
+  const HORIZONS = ["15 分", "1 時間", "4 時間", "24 時間"];
+
+  // 要点の 4 つの問い（D44 §4.1 の読み方の表から。決定 D48-1）。
+  const QUESTIONS = [
+    {id: 1, title: "費用で負けたか", sub: "費用を引く前は勝っていて、引いた後に負けていないか（D44 の目安: 費用の前の合計が正で、後が負か）。", next: "取引の頻度・時間足の見直し", table: "表 1",
+      rows: [["費用を引く前の 1 件あたり平均", "gross"], ["費用を引いた後の 1 件あたり平均", "net"], ["費用の前は勝ちで、後は負けになった取引", "flip"]]},
+    {id: 2, title: "含み益を逃したか", sub: "一度は利益が出たのに、最後に負けた取引が多くないか。", next: "利確・追従決済の見直し", table: "表 2・3",
+      rows: [["最大含み益が 1 R 以上に届いたのに負けた取引", "lost"], ["最大含み益の中央値", "mfe"]]},
+    {id: 3, title: "エントリーの後に有利に動いたか", sub: "エントリーの直後から逆行していないか（D44 の目安: 15 分・1 時間の平均が負で、有利な向きに動いた割合が半分を下回るか）。", next: "エントリー条件の見直し", table: "表 4",
+      rows: HORIZONS.map((h, i) => [`${h}後（全取引）`, "h" + i])},
+    {id: 4, title: "ストップロスの幅は合っているか", sub: "勝った取引がどこまで逆行したか（負けの多くがストップロスで終わるかは、細かい表の 6. 決済の理由で見る）。", next: "ストップロスの水準の見直し（狭める・広げる）", table: "表 2・3",
+      rows: [["最大含み損の中央値", "mae"], ["勝った取引のうち、最大含み損が 0.75 R 以上", "mae75"]]},
+  ];
+
+  const $ = (id) => document.getElementById(id);
+  const few = (t) => `<span class="few">${t}</span>`;
+  // 負の値（「−」で始まる数。単位 R・円を含む）の文字だけを赤にする。符号は残す（前提の決定 7）。要点と枠だけに使う。
+  const neg = (t) => String(t).replace(/−[0-9][0-9,.]*(?: R| 円)?/g, (m) => `<span class="neg">${m}</span>`);
+
+  // 組の状態（第7.1節。状態は組ごとに決める）。
+  function groupState(group) {
+    if (group !== "cand") return S.state === "part" ? "part" : "ok";
+    return {few: "few", mixed: "bad", unav: "unav"}[S.state] || "ok";
+  }
+  const GROUP_TEXT = {
+    bad: "この組の診断のファイルを読めません（記録の値と一致しない）。判定は変わりません。",
+    unav: "この組の取引の診断は出せませんでした（理由: 取引日が決まらない）。判定は変わりません。",
+  };
+
+  function value(group, key) {
+    const d = V[S.v][group];
+    const st = groupState(group);
+    if (GROUP_TEXT[st]) return key === "gross" ? few(GROUP_TEXT[st]) : "―";
+    if (st === "few") {
+      // 件数は必ず出し、平均・割合・合計・中央値だけを出さない（件数の守り）。
+      if (key === "flip") return "3 件 / 24 件";
+      if (key === "lost") return `4 件（割合は${few(FEW)}）`;
+      return few(FEW);
+    }
+    if (st === "part" && !["gross", "net", "flip"].includes(key)) return few("出せなかった（1 分足の記録が読めない）");
+    if (key[0] === "h" && key.length === 2) return d.h[Number(key[1])];
+    return d[key];
+  }
+
+  function count(group) {
+    const st = groupState(group);
+    if (st === "few") return "24 件";
+    if (GROUP_TEXT[st]) return "（読めない・出せなかった）";
+    return `${V[S.v][group].n} 件`;
+  }
+
+  function summaryTable() {
+    const head = "<tr><th>読み方の問い</th><th>見る値</th><th>標準の組</th><th>候補の組</th><th>細かい表</th></tr>";
+    const body = QUESTIONS.map((q) => q.rows.map((r, i) => {
+      const qcell = i ? "" : `<td class="q" rowspan="${q.rows.length}"><b>${q.id}. ${q.title}</b><span class="s">${q.sub}</span>` +
+        `<span class="n">当てはまるときに次に確かめること: ${q.next}</span></td>`;
+      const link = i ? "" : `<td class="link" rowspan="${q.rows.length}"><span class="a" data-open="${q.id}">${q.table}を開く</span></td>`;
+      return `<tr>${qcell}<td>${r[0]}</td>${["std", "cand"].map((g) => `<td class="v">${neg(value(g, r[1]))}</td>`).join("")}${link}</tr>`;
+    }).join("")).join("");
+    return `<div class="scroll"><table><thead>${head}</thead><tbody>${body}</tbody></table></div>`;
+  }
+
+  // 一番良い・悪い区分（決定 D48-2。選び方は前提の決定 17〜24）。
+  function segCell(group, which) {
+    const st = groupState(group);
+    if (GROUP_TEXT[st]) return few("―（この組は上の理由で出せない）");
+    if (st === "few") return few("選べる区分が足りない（件数 30 以上の区分が 0 個）");
+    const d = V[S.v][group];
+    const [name, val, n] = d[which];
+    return `${name}<br>${neg(val)}（${n}）`;
+  }
+
+  function segCount(group) {
+    const st = groupState(group);
+    if (GROUP_TEXT[st] || st === "few") return "―";
+    const d = V[S.v][group];
+    return `${d.m} 個（全 ${d.all} 個）`;
+  }
+
+  // 添える文（前提の決定 23）。M と N は組ごとに数え、組ごとに 1 文（同じなら 1 文にまとめる）。選べない組の文は出さない。
+  function cavs() {
+    const text = (m, all) => `件数 30 以上の ${m} 個の区分（全 ${all} 個。決済の理由は除く）から、1 件あたり平均（R）がいちばん大きい区分と小さい区分を選んだ値です。区分が多いほど、偶然の偏りが 1 つ以上見つかりやすくなります。判定には使いません。`;
+    const ok = ["std", "cand"].filter((g) => groupState(g) === "ok" || groupState(g) === "part");
+    const label = {std: "標準の組", cand: "候補の組"};
+    if (!ok.length) return "";
+    const same = ok.length === 2 && V[S.v].std.m === V[S.v].cand.m && V[S.v].std.all === V[S.v].cand.all;
+    if (ok.length === 2 && same) return `<p class="cav">${text(V[S.v].std.m, V[S.v].std.all)}</p>`;
+    return ok.map((g) => `<p class="cav">${label[g]}: ${text(V[S.v][g].m, V[S.v][g].all)}</p>`).join("");
+  }
+
+  function segBlock() {
+    return `<div class="ext"><h3>一番良い区分・一番悪い区分<span class="chip">判定に使わない表示</span></h3>
+      <div class="scroll"><table><thead><tr><th>区分（時間帯・向き・曜日）</th><th>標準の組</th><th>候補の組</th><th>細かい表</th></tr></thead><tbody>
+      <tr><td>1 件あたり平均（R）がいちばん大きい区分</td><td class="v">${segCell("std", "best")}</td><td class="v">${segCell("cand", "best")}</td>
+        <td class="link" rowspan="3"><span class="a" data-open="5">表 5・7・9 を開く</span></td></tr>
+      <tr><td>1 件あたり平均（R）がいちばん小さい区分</td><td class="v">${segCell("std", "worst")}</td><td class="v">${segCell("cand", "worst")}</td></tr>
+      <tr><td>選ぶ対象にした区分（件数 30 以上）</td><td class="v">${segCount("std")}</td><td class="v">${segCount("cand")}</td></tr>
+      </tbody></table></div>
+      ${cavs()}
+      <p class="cav">次に確かめること: その区分に頼っていないか（偶然の可能性が高い。偶然かどうかは封印した期間の最終検証で初めて分かる）。</p></div>`;
+  }
+
+  function detailPart() {
+    const fold = (group, label) => `<details class="sec" id="fold-${group}"><summary>${label}の細かい表（1〜9）</summary><div class="body small">
+      <p class="note">レポートの「9. 診断」の取引の診断と同じ表です（画面では作り直さない）。見本では表 1〜4 だけを載せ、5〜9 は省略しています。</p>
+      <h4 id="${group}-t1">1. 費用の前と後の損益</h4>
+      <table><thead><tr><th>列</th><th>合計（円）</th><th>1 件あたり平均（R）</th></tr></thead><tbody>
+      <tr><td>費用の前（参照の価格どうしの差）</td><td class="v">+184,000</td><td class="v">+0.09</td></tr>
+      <tr><td>手数料</td><td class="v">0</td><td class="v">0.00</td></tr>
+      <tr><td>スプレッド</td><td class="v">−226,000</td><td class="v">−0.11</td></tr>
+      <tr><td>スリッページ</td><td class="v">−50,000</td><td class="v">−0.02</td></tr>
+      <tr><td>スワップ</td><td class="v">−4,000</td><td class="v">−0.00</td></tr>
+      <tr><td>費用の後（取引損益）</td><td class="v">−96,000</td><td class="v">−0.05</td></tr></tbody></table>
+      <h4 id="${group}-t2">2・3. 最大含み益と最大含み損</h4>
+      <table><thead><tr><th>区分</th><th>件数</th><th>最大含み益の中央値（R）</th><th>1 R 以上</th><th>最大含み損の中央値（R）</th><th>0.75 R 以上</th></tr></thead><tbody>
+      <tr><td>勝ち</td><td class="v">161</td><td class="v">1.62</td><td class="v">81.0%</td><td class="v">0.31</td><td class="v">9.3%</td></tr>
+      <tr><td>負け</td><td class="v">251</td><td class="v">0.38</td><td class="v">23.1%</td><td class="v">1.00</td><td class="v">88.0%</td></tr></tbody></table>
+      <h4 id="${group}-t4">4. エントリーの後の値動き（全取引）</h4>
+      <table><thead><tr><th>時点</th><th>件数</th><th>平均（R）</th><th>中央値（R）</th><th>有利な向き</th></tr></thead><tbody>
+      <tr><td>15 分</td><td class="v">412</td><td class="v">−0.02</td><td class="v">−0.01</td><td class="v">47.3%</td></tr>
+      <tr><td>1 時間</td><td class="v">412</td><td class="v">−0.04</td><td class="v">−0.03</td><td class="v">45.9%</td></tr>
+      <tr><td>4 時間</td><td class="v">410</td><td class="v">+0.01</td><td class="v">0.00</td><td class="v">50.6%</td></tr>
+      <tr><td>24 時間</td><td class="v">404</td><td class="v">+0.03</td><td class="v">+0.01</td><td class="v">51.2%</td></tr></tbody></table>
+      <h4 id="${group}-t5">5. 時間帯・6. 決済の理由・7. 向き・8. 通過件数・9. 曜日</h4>
+      <p class="note">レポートの表のまま続きます（見本では省略）。</p>
+      </div></details>`;
+    return `<h3 style="font-size:16px;margin:22px 0 8px">細かい表</h3>${fold("std", "標準の組")}${fold("cand", "候補の組")}`;
+  }
+
+  function absent() {
+    const text = {
+      old: "この版は、取引の診断を作るようになる前に走った版です。過去の版の診断は作り直しません（人間の決定）。判定と「結果」は変わりません。",
+      stop: "この版は途中で止まったので、取引の診断はありません。",
+      bad: "どちらの組も、取引の診断のファイルを読めません（記録の値と一致しない）。判定は変わりません。",
+    }[S.state];
+    return text ? `<div class="box warn">${text}</div>` : null;
+  }
+
+  function diagPane() {
+    const head = `<h2>診断 — 版 ${S.v} の負け方の要点<span class="chip">判定に使わない表示</span></h2>`;
+    const miss = absent();
+    if (miss) return head + miss;
+    const lead = `<p class="lead">負けた原因の手がかりを、結果を見る前に決めた 4 つの問いで並べます。値はレポートの「9. 診断」の取引の診断と同じ値で、この画面は合否や印を付けません。</p>`;
+    const basis = `<p class="basis">対象: 各 fold で選ばれた試行の、検証区間の完了取引 — 標準の組 ${count("std")}・候補の組 ${count("cand")}。R が決まらない取引は R の値から外します（${V[S.v].std.nr} 件）。R = エントリーのときの、エントリー価格から最初のストップロスまでの損失の見込みの額。損益を「最初に取ったリスクの何倍か」でそろえた値です。2 つの組は、日足の区切りなど時刻の扱いの仮説だけが違う走らせ方です。</p>`;
+    const tail = `<p class="note">前の版と並べて見るときは「版の比較」を開きます（レポートの 9. 診断が左右に並びます）。</p>`;
+    return head + lead + basis + summaryTable() + segBlock() + detailPart() + tail;
+  }
+
+  function render() {
+    document.documentElement.setAttribute("data-theme", S.theme);
+    $("controls").innerHTML = `<div class="r"><b>この版の診断の状態（第7.1節）</b>${
+      STATES.map(([v, t]) => `<button type="button" data-k="state" data-v="${v}" aria-pressed="${S.state === v}">${t}</button>`).join("")}</div>` +
+      `<div class="r"><b>表示（見本だけ）</b>${[["light", "明るい表示"], ["dark", "暗い表示"]].map(([v, t]) => `<button type="button" data-k="theme" data-v="${v}" aria-pressed="${S.theme === v}">${t}</button>`).join("")}</div>`;
+    $("vertitle").textContent = `版 ${S.v}`;
+    $("vers").innerHTML = `<span style="color:var(--muted)">版</span>` + [1, 2].map((n) =>
+      `<button type="button" class="vbtn ${S.v === n ? "on" : ""}" data-ver="${n}"><span class="dot"></span>版 ${n}</button>`).join("");
+    const TABS = [["strategy", "戦略"], ["results", "結果"], ["diag", "診断"], ["compare", "版の比較"]];
+    $("tabs").innerHTML = TABS.map(([k, t]) => `<button type="button" role="tab" class="${S.tab === k ? "active" : ""}" data-tab="${k}">${t}${k === "diag" ? '<span class="new">足す</span>' : ""}</button>`).join("");
+    const other = {
+      strategy: "「戦略」のタブはいまのまま（ルール・規則の図・詳しい説明・閉じた折りたたみ）。見本では省略。",
+      results: "「結果」のタブはいまのまま。9. 診断（判定に使わない）の中に、組ごとの取引の診断の表がいまどおり出ます。見本では省略。",
+      compare: "「版の比較」のタブはいまのまま。9. 診断の節が左右に並ぶので、取引の診断も版どうしで並びます。見本では省略。",
+    };
+    $("pane").innerHTML = S.tab === "diag" ? diagPane() : `<div class="placeholder">${other[S.tab]}</div>`;
+  }
+
+  document.addEventListener("click", (e) => {
+    const t = e.target.closest("[data-k],[data-ver],[data-tab],[data-open]");
+    if (!t) return;
+    if (t.dataset.k) {
+      S[t.dataset.k] = t.dataset.v;
+    } else if (t.dataset.ver) {
+      S.v = Number(t.dataset.ver);
+    } else if (t.dataset.tab) {
+      S.tab = t.dataset.tab;
+    } else if (t.dataset.open) {
+      const fold = document.getElementById("fold-std");
+      if (fold) {
+        fold.open = true;
+        const id = {1: "std-t1", 2: "std-t2", 3: "std-t4", 4: "std-t2", 5: "std-t5"}[t.dataset.open];
+        document.getElementById(id).scrollIntoView({behavior: "smooth", block: "start"});
+      }
+      return;
+    }
+    render();
+  });
+  render();
+})();
+</script>
+</body>
+</html>

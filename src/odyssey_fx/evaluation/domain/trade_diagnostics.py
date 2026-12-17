@@ -15,7 +15,8 @@
   仮置き 8）。実装 PR 2 から、最大含み益・最大含み損・入場の後の値動き（項目 2・3・4。計算は
   `evaluation.domain.trade_excursions`）も持つ（形式の版 2）。実装 PR 3 から、時間帯・決済の理由・
   向き・曜日ごとの損益（項目 5・6・7・9。`evaluation.domain.trade_segments`）と、取引機会から約定
-  までの通過件数（項目 8。`evaluation.domain.trade_funnel`）も持つ（形式の版 3）。
+  までの通過件数（項目 8。`evaluation.domain.trade_funnel`）も持つ（形式の版 3）。実装 PR 4 から、
+  ストップロスと利確の幅の近似（項目 10。`evaluation.domain.trade_widths`）も持つ（形式の版 4）。
 
 **判定に使わない**（D44 §5.1）: 本モジュールの型は判定・選定の関数（`domain.search`）の引数にも、
 判定の結果の型の項目にも現れない（局面の RP5-16 と同じ守り。`tests/unit/evaluation/
@@ -55,6 +56,7 @@ from odyssey_fx.evaluation.domain.trade_segments import (
     TradeSegmentRow,
     segment_tables,
 )
+from odyssey_fx.evaluation.domain.trade_widths import WidthDiagnostics, WidthStatus
 from odyssey_fx.evaluation.domain.variant import Variant
 
 __all__ = [
@@ -80,19 +82,21 @@ __all__ = [
 
 #: 診断の成果物の形式の版（`search/trade_diagnostics_<組>.json`）。版 1 は実装 PR 1 の形（項目 1
 #: だけ。`excursions` の項目を持たない）、版 2 は実装 PR 2 の形（項目 2・3・4 の `excursions` を
-#: 足した）、版 3 は実装 PR 3 の形（項目 5・6・7・9 の `segments` と項目 8 の `funnel` を足した）。
-#: 新しく書く成果物はいつも版 3。版 1・2 の成果物も読めて表示できる（`trade_diagnostics_digest`）。
-TRADE_DIAGNOSTICS_SCHEMA_VERSION: Final = 3
+#: 足した）、版 3 は実装 PR 3 の形（項目 5・6・7・9 の `segments` と項目 8 の `funnel` を足した）、
+#: 版 4 は実装 PR 4 の形（項目 10 の `widths` を足した）。新しく書く成果物はいつも版 4。版 1〜3 の
+#: 成果物も読めて表示できる（`trade_diagnostics_digest`）。
+TRADE_DIAGNOSTICS_SCHEMA_VERSION: Final = 4
 
 #: 形式の版ごとに足した項目（その版より前の成果物は持たない。古い版のダイジェストは、その版より
 #: 後に足した項目を除いた形で計る）。
 _FIELDS_ADDED_IN_SCHEMA: Final[dict[int, frozenset[str]]] = {
     2: frozenset({"excursions"}),
     3: frozenset({"segments", "funnel"}),
+    4: frozenset({"widths"}),
 }
 
-#: 読める形式の版（版 1・2 は実装 PR 1・2 のコードで書かれた成果物）。
-_READABLE_SCHEMA_VERSIONS: Final = frozenset({1, 2, TRADE_DIAGNOSTICS_SCHEMA_VERSION})
+#: 読める形式の版（版 1〜3 は実装 PR 1〜3 のコードで書かれた成果物）。
+_READABLE_SCHEMA_VERSIONS: Final = frozenset({1, 2, 3, TRADE_DIAGNOSTICS_SCHEMA_VERSION})
 
 
 def fields_absent_in_schema(version: int) -> frozenset[str]:
@@ -106,8 +110,13 @@ def fields_absent_in_schema(version: int) -> frozenset[str]:
 
 
 #: 診断の版（D44 §3.1、仮置き 10）。件数の下限などの診断の決まりの値の版で、研究ポリシーの版とは
-#: 別に持つ。値を変えるときはこの版を上げる。
-DIAGNOSTICS_VERSION: Final = 1
+#: 別に持つ。値を変えるときはこの版を上げる。版 1 は実装 PR 1〜3 の値（時点の刻み・時間帯の窓・
+#: 件数の下限）、版 2 は実装 PR 4 で幅の近似の条件の値（ストップロス 0.75・0.5 倍、利確 1・1.5・2・
+#: 3 R）を足した版。新しく書く成果物はいつも版 2。
+DIAGNOSTICS_VERSION: Final = 2
+
+#: 形式の版ごとの診断の版（版 1〜3 の成果物は診断の版 1 で書かれた。読むときに照合する）。
+_DIAGNOSTICS_VERSION_OF_SCHEMA: Final[dict[int, int]] = {1: 1, 2: 1, 3: 1, 4: DIAGNOSTICS_VERSION}
 
 #: 件数の守りの下限（決定 D44-4）。件数がこれより少ない区分は、件数だけを出し、平均・割合・合計・
 #: 中央値を出さない（中央値は仮置き 21）。統計の検定の下限ではない（D44 §5.3）。
@@ -543,9 +552,12 @@ class TradeDiagnosticsReport:
     - 形式の版 3 は項目 5・6・7・9（`segments`。取引ごとの時間帯と曜日と 4 つの表）と項目 8
       （`funnel`。通過件数と条件の回数）も持つ（それぞれ出せなければ「出せない（理由）」）。区分の
       表は `trades` から組んだ値と一致し、通過件数の完了取引の数は `trades` の件数と一致する。
+    - 形式の版 4 は項目 10（`widths`。取引ごとの幅の近似と表）も持つ（出せなければ「出せない
+      （理由）」。最大含み益などが出せない組では出さない）。近似の取引は `trades` と同じ鍵で、実際の
+      損益の R は項目 1 の値と一致する。
     - `UNAVAILABLE`: 理由だけを持つ。
-    - 形式の版 1（実装 PR 1 の成果物）は `excursions` を、版 1・2 は `segments` と `funnel` を
-      持たない（`None`）。
+    - 形式の版 1（実装 PR 1 の成果物）は `excursions` を、版 1・2 は `segments` と `funnel` を、
+      版 1〜3 は `widths` を持たない（`None`）。
     """
 
     schema_version: int
@@ -559,6 +571,7 @@ class TradeDiagnosticsReport:
     excursions: ExcursionDiagnostics | None = None
     segments: SegmentDiagnostics | None = None
     funnel: FunnelDiagnostics | None = None
+    widths: WidthDiagnostics | None = None
 
     def __post_init__(self) -> None:
         if (
@@ -569,9 +582,14 @@ class TradeDiagnosticsReport:
                 "TradeDiagnosticsReport.schema_version must be one of"
                 f" {sorted(_READABLE_SCHEMA_VERSIONS)}"
             )
-        if self.diagnostics_version != DIAGNOSTICS_VERSION:
+        expected_version = _DIAGNOSTICS_VERSION_OF_SCHEMA[self.schema_version]
+        if (
+            isinstance(self.diagnostics_version, bool)
+            or self.diagnostics_version != expected_version
+        ):
             raise KernelValueError(
-                f"TradeDiagnosticsReport.diagnostics_version must be {DIAGNOSTICS_VERSION}"
+                "TradeDiagnosticsReport.diagnostics_version must be"
+                f" {expected_version} for the schema version {self.schema_version}"
             )
         if not isinstance(self.variant, Variant):
             raise KernelValueError("TradeDiagnosticsReport.variant must be a Variant")
@@ -599,6 +617,10 @@ class TradeDiagnosticsReport:
             raise KernelValueError(
                 "TradeDiagnosticsReport.funnel must be a FunnelDiagnostics or None"
             )
+        if self.widths is not None and not isinstance(self.widths, WidthDiagnostics):
+            raise KernelValueError(
+                "TradeDiagnosticsReport.widths must be a WidthDiagnostics or None"
+            )
         if self.status is TradeDiagnosticsStatus.UNAVAILABLE:
             if not isinstance(self.reason, str) or not self.reason:
                 raise KernelValueError("TradeDiagnosticsReport(UNAVAILABLE) carries a reason")
@@ -609,6 +631,7 @@ class TradeDiagnosticsReport:
                 or self.excursions is not None
                 or self.segments is not None
                 or self.funnel is not None
+                or self.widths is not None
             ):
                 raise KernelValueError("TradeDiagnosticsReport(UNAVAILABLE) carries only a reason")
             return
@@ -630,6 +653,43 @@ class TradeDiagnosticsReport:
             )
         self._check_excursions()
         self._check_segments_and_funnel()
+        self._check_widths()
+
+    def _check_widths(self) -> None:
+        """項目 10 が形式の版と項目 1 の取引に合うことを確かめる（D44 §6.1）。"""
+        if self.schema_version < 4:
+            if self.widths is not None:
+                raise KernelValueError(
+                    f"TradeDiagnosticsReport: the schema version {self.schema_version} has no"
+                    " widths"
+                )
+            return
+        widths = self.widths
+        if widths is None:
+            raise KernelValueError(
+                "TradeDiagnosticsReport(AVAILABLE) of the schema version 4 carries the widths"
+            )
+        if widths.status is WidthStatus.UNAVAILABLE:
+            return
+        excursions = self.excursions
+        if excursions is None or excursions.status is not ExcursionStatus.AVAILABLE:
+            # 1 分足が読めない・値動きを測れない取引があれば、項目 10 も出さない（人間の決定
+            # 追加 2）。
+            raise KernelValueError(
+                "TradeDiagnosticsReport: the widths are shown only with the excursions"
+            )
+        if [row.key for row in widths.trades] != [
+            (row.fold_index, row.trade_seq) for row in self.trades
+        ]:
+            raise KernelValueError(
+                "TradeDiagnosticsReport: the widths cover the same trades as item 1"
+            )
+        for row, approximated in zip(self.trades, widths.trades, strict=True):
+            if approximated.actual_r != row.in_r(row.trade_profit):
+                raise KernelValueError(
+                    f"TradeDiagnosticsReport: the actual R of trade {row.trade_seq} in fold"
+                    f" {row.fold_index} differs from item 1"
+                )
 
     def _check_segments_and_funnel(self) -> None:
         """項目 5〜9 が形式の版と項目 1 の取引に合うことを確かめる（D44 §6.1）。"""
@@ -712,11 +772,12 @@ def build_trade_diagnostics(
     excursions: ExcursionDiagnostics,
     segments: SegmentDiagnostics,
     funnel: FunnelDiagnostics,
+    widths: WidthDiagnostics,
 ) -> TradeDiagnosticsReport:
     """組の対象の取引から診断の成果物を組む（D44 §3・§6.1）。
 
     `folds` は対象にした fold の番号、`excursions` は項目 2・3・4、`segments` は項目 5・6・7・9、
-    `funnel` は項目 8（どれも出せなければ理由）。
+    `funnel` は項目 8、`widths` は項目 10（どれも出せなければ理由）。
     """
     ordered = tuple(sorted(trades, key=lambda row: (row.fold_index, row.trade_seq)))
     return TradeDiagnosticsReport(
@@ -731,6 +792,7 @@ def build_trade_diagnostics(
         excursions=excursions,
         segments=segments,
         funnel=funnel,
+        widths=widths,
     )
 
 
@@ -751,7 +813,7 @@ def unavailable_trade_diagnostics(*, variant: Variant, reason: str) -> TradeDiag
 def trade_diagnostics_digest(report: TradeDiagnosticsReport) -> ContentDigest:
     """成果物の保存した形の正規化エンコードのダイジェスト（結末記録に入れる値。D44 §6.1）。
 
-    今の形式の版（3）は値そのもののダイジェスト。それより前の版（実装 PR 1・2 の成果物）は、その版
+    今の形式の版（4）は値そのもののダイジェスト。それより前の版（実装 PR 1〜3 の成果物）は、その版
     より後に足した項目を除いた形（その版のコードが保存した形）のダイジェストにする。古い版のレポート
     を作り直すときにも、結末記録のダイジェストと照合できるようにするため（決定 D44-7: 過去の版は
     作り直さない）。
