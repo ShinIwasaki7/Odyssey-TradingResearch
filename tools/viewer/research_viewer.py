@@ -16,6 +16,11 @@
   （`*.outcome.yaml`）・台帳・詳しい説明のページの HTML は開かない。
 - **計算し直さない**: 成績の数値は `report.md` を変換して出すだけで、成果物の表（Parquet）は
   開かない（Parquet を開くのは `report.py` と `fs_store` だけ。D01 §5・ADR-0025）。
+- **診断の材料**（D48 §8。実装 PR 1 で材料の読み口だけを足した。タブと画面への組み込みは実装
+  PR 2）: 戦略のページの「診断」のタブの材料は `tools.viewer.diagnostics_data` が作る。版の
+  ディレクトリの診断のファイル（`search/trade_diagnostics_<組>.json`）を評価の読み口
+  （`fs_store.read_trade_diagnostics`）で読み、結末記録のダイジェストと照合する。読んだ材料の控え
+  は画面のフォルダの `diagnostics_cache.json`（git 管理外）に置く。
 - **出力**（D43 §5.1、仮置き 12・24）: 一覧のページ `<runs-root>/runs/viewer/index.html`
   （`--out`）と、その隣の `strategies/<実験の名前>.html`（戦略ごとに 1 枚。git 管理外）。戦略の
   ページはまず `strategies.next/` に全部書いてから `strategies/` と置き換える（消えた戦略の
