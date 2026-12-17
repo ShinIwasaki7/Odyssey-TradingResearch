@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>D45 見本: 段の比較と基準との比べ（人工の値）</title>
+<style>
+:root{--ink:#14181f;--muted:#5c6370;--line:#d5d9e0;--soft:#f2f4f7;--warnbg:#fff4e0;--warn:#8a5300;--mark:#6b3fa0;--markbg:#f1eafa}
+*{box-sizing:border-box}
+body{margin:0;background:#fff;color:var(--ink);font:15px/1.6 "Hiragino Sans","Hiragino Kaku Gothic ProN","Noto Sans JP",system-ui,sans-serif;font-variant-numeric:tabular-nums}
+.banner{background:var(--warnbg);color:var(--warn);border-bottom:1px solid #f0d9b5;padding:10px 32px;font-weight:700;font-size:14px}
+main{max-width:1120px;margin:0 auto;padding:22px 32px 64px}
+h1{margin:0 0 4px;font-size:24px;line-height:1.3;font-weight:800}
+.meta{font-size:13px;color:var(--muted);margin:0 0 18px}
+details.sec{border:1px solid var(--line);border-radius:8px;margin:0 0 14px}
+details.sec>summary{cursor:pointer;padding:10px 16px;font-weight:700;background:var(--soft);border-radius:8px}
+details.sec[open]>summary{border-bottom:1px solid var(--line);border-radius:8px 8px 0 0}
+.body{padding:6px 18px 18px}
+h3{font-size:17px;margin:20px 0 6px}
+p{margin:6px 0}
+.note{color:var(--muted);font-size:13px}
+.judge{display:inline-block;background:var(--soft);border:1px solid var(--line);border-radius:999px;padding:1px 10px;font-size:12px;color:var(--muted);margin-left:6px;font-weight:600}
+.form{display:inline-block;border:1px solid var(--line);border-radius:4px;padding:0 8px;font-size:12px;margin-left:6px}
+table{border-collapse:collapse;margin:8px 0 6px;font-size:14px;width:100%}
+th,td{border:1px solid var(--line);padding:5px 9px;text-align:right;vertical-align:top}
+th{background:var(--soft);font-weight:700;text-align:center}
+td.l,th.l{text-align:left}
+td.na{color:var(--muted);text-align:center;font-size:13px;background:#fafbfc}
+.tag{display:inline-block;background:var(--markbg);color:var(--mark);border-radius:4px;padding:0 6px;font-size:12px;font-weight:700}
+ul.cav{margin:8px 0 0;padding-left:20px;font-size:13px;color:var(--muted)}
+.scroll{overflow-x:auto}
+</style>
+</head>
+<body>
+<div class="banner">見本です。表の数値はすべて人工の値で、実際の研究の結果ではありません（設計 D45 の説明のための架空の値）。</div>
+<main>
+<h1>見本: 押し目買いのカード（架空）の版 1 のレポート、第 9 節の新しい小見出し</h1>
+<p class="meta">研究の画面の「戦略と結果」タブの「結果」の中に、レポートの第 9 節「診断（判定に使わない）」の小見出しとして出る想定。通貨ペア・期間・fold・費用・リスク量はカードと同じ（設計 D45 第3節）。</p>
+
+<details class="sec" open>
+<summary>段の比較（判定に使わない）<span class="judge">判定に使わない</span><span class="form">軽い形</span></summary>
+<div class="body">
+<p>カードの戦略から、入る条件の部品を 1 つずつ外した段を、同じ条件で走らせて並べた表です。取引の入口・注文・ストップロス・決済の部品は、すべての段でカードと同じです。</p>
+<p class="note">軽い形: 各段は、カードの版 1 が各 fold で選んだパラメータのまま、検証区間と経路だけを走らせています。パラメータはカードのために選ばれたものなので、段に不利な比べになりえます。</p>
+
+<h3>組: 標準</h3>
+<div class="scroll">
+<table>
+<thead>
+<tr><th class="l">段</th><th class="l">前の段から足した部品</th><th>取引件数</th><th>経路の純収益率</th><th>前の段との差</th><th>経路の最大ドローダウン率</th><th>前の段との差</th><th>年率化下側偏差比率</th><th>前の段との差</th></tr>
+</thead>
+<tbody>
+<tr><td class="l">段 0 単純な高値のブレイクアウト</td><td class="l">（なし。15 分足の戻り高値の上抜けだけ）</td><td>412</td><td>−3.1%</td><td class="na">―</td><td>18.4%</td><td class="na">―</td><td>−0.12</td><td class="na">―</td></tr>
+<tr><td class="l">段 1 トレンドの判定まで</td><td class="l">4 時間足のダウ理論のトレンド</td><td>186</td><td>2.4%</td><td>+5.5 点</td><td>11.2%</td><td>−7.2 点</td><td>0.21</td><td>+0.33</td></tr>
+<tr><td class="l">段 2 押し目まで</td><td class="l">1 時間足の波が有効（押しがある）</td><td>97</td><td>4.0%</td><td>+1.6 点</td><td>8.9%</td><td>−2.3 点</td><td>0.35</td><td>+0.14</td></tr>
+<tr><td class="l">カード（版 1）</td><td class="l">フィボナッチの帯の上下</td><td>58</td><td>3.7%</td><td>−0.3 点</td><td>8.1%</td><td>−0.8 点</td><td>0.33</td><td>−0.02</td></tr>
+</tbody>
+</table>
+</div>
+<p class="note">「点」は率の差（パーセントの差）。人工の値。</p>
+
+<h3>組: 標準 — 取引の診断の要約（D44 の表から）</h3>
+<div class="scroll">
+<table>
+<thead>
+<tr><th class="l">段</th><th>費用の前の平均（R）</th><th>費用の後の平均（R）</th><th>最大含み益の中央値（R）</th><th>負けの最大含み損の中央値（R）</th><th>入場の 1 時間後の平均（R）</th></tr>
+</thead>
+<tbody>
+<tr><td class="l">段 0</td><td>0.04</td><td>−0.02</td><td>0.61</td><td>0.88</td><td>0.01</td></tr>
+<tr><td class="l">段 1</td><td>0.12</td><td>0.06</td><td>0.83</td><td>0.79</td><td>0.05</td></tr>
+<tr><td class="l">段 2</td><td>0.19</td><td>0.13</td><td>0.97</td><td>0.74</td><td>0.07</td></tr>
+<tr><td class="l">カード（版 1）</td><td>0.21</td><td>0.15</td><td>1.02</td><td>0.71</td><td>0.08</td></tr>
+</tbody>
+</table>
+</div>
+<p class="note">D44 の取引の診断の実装（PR 1〜2）が入る前は、この表の値は「まだ無い」と出ます。件数の少ない段の扱いは実装 PR で決めます。人工の値。</p>
+
+<h3>組: 候補</h3>
+<p class="note">（標準と同じ形の表が並ぶ。見本では省略）</p>
+
+<ul class="cav">
+<li>並べた差の数: 段 3 つ × 組 2 × 項目 3 = 18 個。並べる数が多いほど、偶然の差が 1 つ以上大きく見えやすくなります。</li>
+<li>段もカードも同じ研究期間（2017〜2023）で走っています。ここで「効いていない」と見えた部品を外した版は、独立した確認になりません。</li>
+<li>段の一覧は、結果を見る前にカードと一緒に書かれたものです。</li>
+</ul>
+</div>
+</details>
+
+<details class="sec" open>
+<summary>基準との比べ（判定に使わない）<span class="judge">判定に使わない</span></summary>
+<div class="body">
+<p>同じ通貨・同じ期間・同じ費用で走らせた単純なブレイクアウトの戦略（基準）と、このカードの各版を並べた表です。基準: 1 時間足の高値・安値のブレイクアウト（買いと売りの両方）。基準の定義の版 1、研究ポリシー第 6 版。</p>
+<div class="scroll">
+<table>
+<thead>
+<tr><th class="l">版</th><th class="l">組</th><th>経路の純収益率の差（カード − 基準）</th><th>経路の最大ドローダウン率の差</th><th>年率化下側偏差比率の差</th><th>経路のプロフィットファクターの差</th><th>取引件数（カード / 基準）</th><th>日ごとの損益の相関</th><th>両方に建玉のある日の割合（重なりの割合）</th></tr>
+</thead>
+<tbody>
+<tr><td class="l">版 1</td><td class="l">標準</td><td>+2.9 点</td><td>−6.0 点</td><td>+0.24</td><td>+0.31</td><td>58 / 344</td><td>0.31</td><td>22%</td></tr>
+<tr><td class="l">版 1</td><td class="l">候補</td><td>+2.6 点</td><td>−5.7 点</td><td>+0.22</td><td>+0.27</td><td>57 / 339</td><td>0.29</td><td>21%</td></tr>
+<tr><td class="l">版 2</td><td class="l">標準</td><td>+0.4 点</td><td>−1.1 点</td><td>+0.03</td><td>+0.04</td><td>301 / 344</td><td>0.78</td><td>64%</td></tr>
+<tr><td class="l">版 2</td><td class="l">候補</td><td>+0.2 点</td><td>−0.9 点</td><td>+0.02</td><td>+0.02</td><td>298 / 339</td><td>0.76</td><td>63%</td></tr>
+</tbody>
+</table>
+</div>
+<p class="note">人工の値。fold ごとの差の表は省略。似すぎの印を付ける線は置かず、相関と重なりの割合の値だけを出す（設計 D45 の決定 D45-7）。相関と重なりの割合がともに高く、差の表で基準より良い点が無い版は、基準とほぼ同じ動きかもしれないものとして読む。</p>
+<ul class="cav">
+<li>取引の少ない案は、建玉の無い日が多いので相関が低く出やすく、相関が低いことは別の案である証拠になりません。両方に建玉のある日の割合と合わせて読みます。</li>
+<li>基準に勝ったことは、優位性がある証拠ではありません。基準は相場の流れに乗る戦略の 1 種類だけです。</li>
+<li>基準を作ったコードの版: 例 <code>abc1234</code>（人工）。研究ポリシーの版・基準の定義の版・snapshot が変わったときだけ作り直します。</li>
+</ul>
+</div>
+</details>
+
+<p class="note">見本の作り: 外部の読み込みなし、この 1 ファイルだけで開けます。値はすべて人工です。</p>
+</main>
+</body>
+</html>
