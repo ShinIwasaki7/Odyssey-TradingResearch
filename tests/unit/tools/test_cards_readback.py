@@ -582,7 +582,15 @@ def test_the_machine_check_is_not_run_unless_asked(
     path = tmp_path / "h-20261120-dual-ema.yaml"
     path.write_bytes(card_bytes(card_data()))
     assert main([str(path), "--out", str(tmp_path / "plain.html")]) == 0
-    assert "未実行" in (tmp_path / "plain.html").read_text(encoding="utf-8")
+    plain = (tmp_path / "plain.html").read_text(encoding="utf-8")
+    # 検査を当てずに作ったときの文（D43 §9.2 の決定 19）。コマンドの名前と「理由の識別子」は
+    # 出さない。
+    chapter = plain.split("<h3>機械の検査の結果</h3>", 1)[1].split("</section>", 1)[0]
+    assert chapter == (
+        "<p class='muted'>未実行（このページは、ふだんは機械の検査を当てずに作ります。"
+        "カードを取り出すときに、研究の実行基盤が同じ検査を当てます）</p>"
+    )
+    assert "--check" not in plain and "check" not in chapter and "理由の識別子" not in plain
 
     words = readback._CHECK_REASON_WORDS["CARD_DUPLICATE_RULE"]
 
@@ -601,7 +609,7 @@ _IDENTIFIER_LIKE = re.compile(r"[A-Z]{2,}_[A-Z_]+|\bD\d\d|§|実行器")
 
 
 def test_every_card_check_reason_has_screen_words_without_identifiers() -> None:
-    """カードの機械の検査のすべての不合格の理由が 7 章の言葉を持つ（D43 §9.2 の決定 18）。
+    """カードの機械の検査のすべての不合格の理由が 7 章の言葉を持つ（D43 §9.2 の決定 18・19）。
 
     検査に理由が足されたら、ここが落ちて言葉の足し忘れに気づく。言葉は決定 17 の決まり
     （識別子・設計書の番号を入れない、「です・ます」で文末の「。」なし）にそろえる。言葉の中の
@@ -627,7 +635,7 @@ def test_the_machine_check_shows_reasons_in_words(
 ) -> None:
     """`--check` の検査の結果は、不合格の理由を識別子でなく言葉で出し、検査の道具の細かい説明は
     今のまま後ろに並べる。表に無い理由は識別子のまま。検査を呼べなかったときも `TOOL_FAILURE` の
-    字を出さない（D43 §9.2 の決定 18）。合格の文は変えない。"""
+    字を出さない（D43 §9.2 の決定 18・19）。合格の文は変えない。"""
     from tools.ops.hypothesis_cards import screening
     from tools.ops.hypothesis_cards.repo import ToolFailure
 
