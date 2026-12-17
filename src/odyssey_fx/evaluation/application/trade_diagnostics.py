@@ -317,7 +317,14 @@ def condition_tallies(
     部品の使用箇所と出力の名前ごとに数える。表 1 が読めない・列が無い・中身が読めないときは理由の
     文字列を返す。
     """
-    read = repository.read_table(run_id, TraceTable.OUTPUTS, CONDITION_OUTPUT_COLUMNS)
+    try:
+        read = repository.read_table(run_id, TraceTable.OUTPUTS, CONDITION_OUTPUT_COLUMNS)
+    except Exception as exc:  # noqa: BLE001 - 読めない表は条件の回数だけを「出せない」にする
+        # 読み出しの口は、表が壊れている・読む権限が無いときに保存先の種類ごとの例外（ファイルの
+        # 誤り・表の形式の誤り）を送出する。診断の失敗は判定と実験の完了を変えない（D44 §6.2 の
+        # E3）ので、理由の文字列にする。表 1 は 1 分足の読み口と違い、読みの制限の構造エラーを
+        # 送出しない。
+        return f"{run_id} の部品の出力の表を読めない: {type(exc).__name__}: {exc}"
     if not read.table_present or read.missing_columns:
         missing = "、".join(read.missing_columns) if read.missing_columns else "表そのもの"
         return f"{run_id} の部品の出力の表を読めない（無いもの: {missing}）"

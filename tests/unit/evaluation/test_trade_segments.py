@@ -444,6 +444,32 @@ def test_the_condition_outputs_written_by_the_recorder_are_recounted() -> None:
     assert isinstance(unread, str) and "中身を読めない" in unread
 
 
+class _BrokenOutputs:
+    """表 1 のファイルが壊れている・読む権限が無い読み出し（保存先の例外を送出する）。"""
+
+    def __init__(self, error: Exception) -> None:
+        self.error = error
+
+    def read_table(self, run_id: RunId, table: TraceTable, columns: Any) -> TableReadResult:
+        raise self.error
+
+
+@pytest.mark.parametrize(
+    "error", [PermissionError(13, "Permission denied"), RuntimeError("壊れた Parquet（試験）")]
+)
+def test_an_unreadable_output_table_makes_only_the_conditions_unavailable(
+    error: Exception,
+) -> None:
+    """表 1 の読み出しが例外で失敗しても実験は止めず、条件の回数だけを「出せない」にする。"""
+    found = stage.condition_tallies(_BrokenOutputs(error), _RUN)  # type: ignore[arg-type]
+    assert isinstance(found, str) and type(error).__name__ in found
+    facts = _facts(evaluated=1, accepted=0, expired=0, rejected=0, filled=0, closed=0)
+    funnel = build_funnel([replace(facts, conditions=found)])
+    assert funnel.status is FunnelStatus.AVAILABLE
+    assert funnel.conditions is not None
+    assert funnel.conditions.status is FunnelStatus.UNAVAILABLE
+
+
 # --- 成果物と表示 ---------------------------------------------------------------------------
 
 
