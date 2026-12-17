@@ -53,6 +53,7 @@ from tools.viewer.names import timeframe_name
 from tools.viewer.style import BASE_CSS, TOKENS_CSS
 
 __all__ = [
+    "ABSENT_LABEL",
     "FIGURES_CSS",
     "HEIGHT",
     "WIDTH",
@@ -62,6 +63,10 @@ __all__ = [
     "sample_page",
     "synth_bars",
 ]
+
+#: 役割の部品が無い図の枠の文字（研究の画面の戦略のページだけが出す。`figures_html` の
+#: `absent_label`。D43 §5.4.1 の 6-2）。
+ABSENT_LABEL: Final = "条件なし"
 
 #: 図の大きさ（D41 §4.1「どの図も同じ高さ（見本 v2 で約 300 の目盛り）」）。
 WIDTH: Final = 820
@@ -462,16 +467,22 @@ def figure_svg(figure: Figure) -> str:
     )
 
 
-def figures_html(script: Script) -> str:
-    """3 つの図と番号つきの説明の HTML の断片（読み戻しの `#figures` に埋め込む。仮置き 24）。"""
+def figures_html(script: Script, *, absent_label: bool = False) -> str:
+    """3 つの図と番号つきの説明の HTML の断片（読み戻しの `#figures` に埋め込む。仮置き 24）。
+
+    `absent_label` が真なら、役割の部品が無い図の理由の 1 文の前に「条件なし」の枠の文字
+    （`ABSENT_LABEL`）を HTML の文として置く（研究の画面の戦略のページだけ。D43 §5.4.1 の 6-2・
+    v0.12）。詳しい説明のページは偽のまま（枠を出さない）。
+    """
     parts: list[str] = ["<div class='rule-figs'>"]
     for figure in script.figures:
         role = f"<span class='role'>{_esc(FIGURE_LABELS[figure.key])}</span>"
         anchor = f"figure-{figure.key.replace('_', '-')}"
         if figure.absent is not None:
+            label = f"<span class='absent-label'>{ABSENT_LABEL}</span>" if absent_label else ""
             parts.append(
                 f"<figure class='rule-fig absent' id='{anchor}'><figcaption>{role}</figcaption>"
-                f"<p>{_esc(figure.absent)}</p></figure>"
+                f"<p>{label}{_esc(figure.absent)}</p></figure>"
             )
             continue
         steps = "".join(f"<li>{_esc(step.text)}</li>" for step in figure.steps)

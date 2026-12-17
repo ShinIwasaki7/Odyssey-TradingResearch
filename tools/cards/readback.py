@@ -468,8 +468,12 @@ def figures_section(
     *,
     card_id: str,
     catalog: ComponentRegistry = INITIAL_CATALOG,
+    absent_label: bool = False,
 ) -> str:
     """規則の図の章（`#figures`。D41 §4.6・表 2-2）。同じカードと同じ台本から同じ文字列。
+
+    `absent_label` は `figures_html` に渡す（研究の画面の戦略のページだけが真。詳しい説明の
+    ページは偽のまま）。
 
     台本は描く前に機械の検査（`fill_sha=False`: 台本の `card_sha256` を今のカードと比べる。
     D41 §4.4 の (3)）に通す。台本の `card_sha256` が形の正しい別の値なら「不一致」（カードが
@@ -498,7 +502,7 @@ def figures_section(
                 "<p class='note'>この章の図と説明の文は、AI の作業役（図の書き手）が書いた台本を、"
                 "機械の検査に通してから決まった道具が描いた。値動きはすべて架空（足の番号と "
                 "0〜100 の目盛り）で、実在の値を使っていない。</p>"
-                f"{figures_html(script)}"
+                f"{figures_html(script, absent_label=absent_label)}"
             )
     return f"<section id='figures'><h2>規則の図</h2>{body}</section>"
 

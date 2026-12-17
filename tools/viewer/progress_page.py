@@ -107,6 +107,7 @@ from tools.viewer.research_viewer import (
     STRATEGIES_NEXT,
     publish_lock,
     replace_dir,
+    sweep_leftovers,
 )
 from tools.viewer.style import (
     BASE_CSS,
@@ -329,7 +330,8 @@ def _rebuild(
     """読み戻し → 研究の画面（`directory/index.html` と `directory/strategies/`）を作り直す。全部
     成功したら真。一覧のページは書きかけの名前に、戦略のページは `strategies.next/` に書いてから、
     戦略のページ → 一覧のページの順に置き換える（D43 の仮置き 24。消えた戦略のファイルを残さない）。
-    失敗したら書きかけを消し、前の画面を残す。"""
+    失敗したら書きかけを消し、前の画面を残す。置き換える前に、錠の中で、強制終了された研究の画面の
+    道具の書きかけを消す（`sweep_leftovers`。D43 §5.1 の v0.12 の注記）。"""
     out = directory / SCREEN_PAGE
     out_next = directory / "index.next.html"
     strategies_next = directory / STRATEGIES_NEXT
@@ -347,6 +349,7 @@ def _rebuild(
         return False
     # 戦略のページのフォルダと一覧のページを 1 組で、実行の包みと同じ錠の中で置き換える。
     with publish_lock(directory):
+        sweep_leftovers(directory)
         if strategies_next.is_dir():
             replace_dir(strategies_next, directory / STRATEGIES_DIR)
         os.replace(out_next, out)
