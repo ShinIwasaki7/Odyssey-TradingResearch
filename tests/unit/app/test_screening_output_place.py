@@ -1,4 +1,4 @@
-"""前さばきのコマンドが途中で止まったとき、空の置き場を残さない（D46 実装 PR 2）。
+"""前さばきのコマンドの入口の守り（D46 実装 PR 2）: 版 1 だけを受ける・空の置き場を残さない。
 
 前さばきが構造エラー（期間の外を読もうとした）やエンジンの例外で止まると、成果物を書く前に抜ける。
 このコマンドが作った置き場が空なら消し、前からあった置き場と中身のある置き場は消さない。
@@ -10,7 +10,8 @@ from pathlib import Path
 
 import pytest
 
-from odyssey_fx.app.screening import _output_place
+from odyssey_fx.app.config import ConfigError
+from odyssey_fx.app.screening import _output_place, require_first_version
 from odyssey_fx.evaluation.domain.trade_excursions import MinuteWindowViolation
 
 
@@ -32,3 +33,11 @@ def test_a_stop_midway_removes_only_an_empty_place_it_created(tmp_path: Path) ->
         (filled / "note.txt").write_text("x", encoding="utf-8")
         raise RuntimeError("engine failure")
     assert (filled / "note.txt").is_file()
+
+
+def test_only_the_first_version_is_screened() -> None:
+    """改善の版（版 2・3）は前さばきに当てない（決定 D46-P10）。snapshot を開く前に拒否する。"""
+    require_first_version(1)
+    for version in (2, 3):
+        with pytest.raises(ConfigError, match="版 1 の実験設定だけ"):
+            require_first_version(version)

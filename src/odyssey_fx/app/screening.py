@@ -80,7 +80,7 @@ from odyssey_fx.evaluation.domain.variant import Variant
 from odyssey_fx.strategy.catalog.initial import INITIAL_CATALOG
 from odyssey_fx.strategy.catalog.registry import ComponentRegistry
 
-__all__ = ["ScreeningOutcome", "run_screening"]
+__all__ = ["ScreeningOutcome", "require_first_version", "run_screening"]
 
 #: 前さばきで走らせる組（決定 D46-P11）。
 SCREENING_VARIANT: Final = Variant.STANDARD
@@ -114,6 +114,14 @@ def _assignment_text(assignment: ParameterAssignment) -> str:
         f"{instance}.{parameter}={json.dumps(value.value, ensure_ascii=False)}"
         for instance, parameter, value in assignment.values
     )
+
+
+def require_first_version(version: int) -> None:
+    """前さばきは版 1 だけに当てる（決定 D46-P10）。版 2 以上は、snapshot を開く前に拒否する。"""
+    if version != 1:
+        raise ConfigError(
+            f"前さばきは版 1 の実験設定だけを受ける（決定 D46-P10）。渡された版: {version}"
+        )
 
 
 def _peak_memory_bytes() -> int:
@@ -172,6 +180,7 @@ def run_screening(
         raise ConfigError(
             "前さばきは探索の実験（search_plan が NONE でない）だけを受ける（D46 §3.1）"
         )
+    require_first_version(loaded.body.version)
     for name in ("screening.json", "screening.md"):
         if (out_dir / name).exists():
             raise FileExistsError(f"{out_dir / name} already exists (D46 §8.2)")
