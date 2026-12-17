@@ -61,6 +61,7 @@ __all__ = [
     "PositionContext",
     "ProtectionLevels",
     "SetTakeProfit",
+    "SideConditionState",
     "SwingKind",
     "SwingMemory",
     "SwingPoint",
@@ -96,6 +97,23 @@ class ConditionState:
 
     def __post_init__(self) -> None:
         require_bool(self.satisfied, "ConditionState.satisfied")
+
+
+@dataclass(frozen=True, slots=True)
+class SideConditionState:
+    """買いの条件と売りの条件の成否を別々に持つもの（D45 §5.1.1、人間の決定 A1-2）。
+
+    両方の向きのブレイクアウト（`breakout_trigger` v3）の再武装（D04 §10.4 の `EDGE`）に使う。
+    `ConditionState` の真偽 1 つでは「前の回にどちらの側で成り立っていたか」を区別できず、1 本の
+    足で反対側へ抜けたときに合図を出せないため、向きごとに持つ。**状態にだけ使う**（D04 §5）。
+    """
+
+    long_satisfied: bool
+    short_satisfied: bool
+
+    def __post_init__(self) -> None:
+        require_bool(self.long_satisfied, "SideConditionState.long_satisfied")
+        require_bool(self.short_satisfied, "SideConditionState.short_satisfied")
 
 
 @dataclass(frozen=True, slots=True)
@@ -523,6 +541,7 @@ PAYLOAD_BINDINGS: Final[tuple[DataTypePayloadBinding, ...]] = (
     DataTypePayloadBinding(datatypes.PROTECTION_LEVELS_V1, ProtectionLevels),
     DataTypePayloadBinding(datatypes.MANAGEMENT_ACTION_V1, SetTakeProfit),
     DataTypePayloadBinding(datatypes.SWING_MEMORY_V1, SwingMemory),
+    DataTypePayloadBinding(datatypes.SIDE_CONDITION_STATE_V1, SideConditionState),
 )
 
 #: 部品が返す型が、配送される型と異なるデータ型（D05 §4.2）。確認結果は段階3 で足した。

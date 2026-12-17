@@ -391,7 +391,8 @@ def test_an_output_value_of_none_is_rejected() -> None:
 def test_the_registry_key_is_the_component_id_and_version() -> None:
     """D05 §4.1: レジストリの鍵は部品 ID と版の組。"""
     assert INITIAL_CATALOG.get(ContractKey("extreme_price", 1)) is extreme.REGISTRATION
-    assert INITIAL_CATALOG.get(ContractKey("extreme_price", 2)) is None
+    # 登録の無い版は引けない（v2 は D45 で足したので、登録の無い版の例は 99）。
+    assert INITIAL_CATALOG.get(ContractKey("extreme_price", 99)) is None
 
 
 def test_the_data_type_of_every_stage_2_output_has_a_runtime_type() -> None:

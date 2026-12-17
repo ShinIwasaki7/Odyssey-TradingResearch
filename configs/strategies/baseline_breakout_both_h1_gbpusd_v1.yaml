@@ -1,0 +1,131 @@
+# 基準の戦略（D45 §5.1・§5.1.1。基準の定義 `breakout_both_h1` の版 1）の GBPUSD の戦略の宣言。
+# 定義（格子・版・8 通貨の一覧）は configs/baselines/breakout_both_h1_v1.yaml。8 通貨の宣言は
+# 通貨の名前のほかはバイト単位で同じ（試験が確かめる）。値を変えるのは基準の定義の版を上げる PR だけで、
+# 成績を見て値を変えない（D45 §5.1）。既出の規則との重なりの検査の相手に入る（D45 §5.5、仮置き 5 の決定）。
+# 成績の数値を書かない。
+
+schema_version: 1
+strategy_id: "baseline_breakout_both_h1_gbpusd"
+version: 1
+entry_policy:
+  kind: "IMMEDIATE"
+opportunity_validity:
+  bindings: []
+components:
+  - instance_id: "channel"
+    component: "extreme_price"
+    component_version: 2
+    inputs:
+      highs: ["market:GBPUSD/1h/bid:HIGH"]
+      lows: ["market:GBPUSD/1h/bid:LOW"]
+    parameters:
+      lookback:
+        type: "INT"
+        value: 24
+    triggers:
+      - name: "h1"
+        when: "bar_close"
+        series: "GBPUSD/1h/bid"
+  - instance_id: "entry_trigger"
+    component: "breakout_trigger"
+    component_version: 3
+    inputs:
+      price: ["market:GBPUSD/1h/bid:CLOSE"]
+      upper: ["output:channel.upper"]
+      lower: ["output:channel.lower"]
+    triggers:
+      - name: "h1"
+        when: "bar_close"
+        series: "GBPUSD/1h/bid"
+  - instance_id: "h1_atr"
+    component: "atr"
+    component_version: 1
+    inputs:
+      highs: ["market:GBPUSD/1h/bid:HIGH"]
+      lows: ["market:GBPUSD/1h/bid:LOW"]
+      closes: ["market:GBPUSD/1h/bid:CLOSE"]
+    parameters:
+      period:
+        type: "INT"
+        value: 20
+      window_bars:
+        type: "INT"
+        value: 80
+    triggers:
+      - name: "h1"
+        when: "bar_close"
+        series: "GBPUSD/1h/bid"
+  - instance_id: "long_stop_level"
+    component: "buffered_level"
+    component_version: 1
+    inputs:
+      level: ["market:GBPUSD/1h/bid:CLOSE"]
+      offset: ["output:h1_atr.value"]
+    parameters:
+      multiplier:
+        type: "FLOAT"
+        value: 2.0
+      side:
+        type: "STR"
+        value: "BELOW"
+    triggers:
+      - name: "h1"
+        when: "bar_close"
+        series: "GBPUSD/1h/bid"
+  - instance_id: "short_stop_level"
+    component: "buffered_level"
+    component_version: 1
+    inputs:
+      level: ["market:GBPUSD/1h/bid:CLOSE"]
+      offset: ["output:h1_atr.value"]
+    parameters:
+      multiplier:
+        type: "FLOAT"
+        value: 2.0
+      side:
+        type: "STR"
+        value: "ABOVE"
+    triggers:
+      - name: "h1"
+        when: "bar_close"
+        series: "GBPUSD/1h/bid"
+  - instance_id: "entry_order"
+    component: "market_order_intent"
+    component_version: 1
+    inputs:
+      opportunity: ["output:entry_trigger.opportunity"]
+    triggers:
+      - name: "opp"
+        when: "input_event"
+        input_name: "opportunity"
+  - instance_id: "initial_stop"
+    component: "level_stop_loss"
+    component_version: 3
+    inputs:
+      opportunity: ["output:entry_trigger.opportunity"]
+      long_level: ["output:long_stop_level.level"]
+      short_level: ["output:short_stop_level.level"]
+    triggers:
+      - name: "opp"
+        when: "input_event"
+        input_name: "opportunity"
+  - instance_id: "trailing"
+    component: "trailing_stop"
+    component_version: 2
+    inputs:
+      position: ["runtime:POSITION"]
+      long_level: ["output:long_stop_level.level"]
+      short_level: ["output:short_stop_level.level"]
+    triggers:
+      - name: "h1"
+        when: "bar_close"
+        series: "GBPUSD/1h/bid"
+roles:
+  trigger: "entry_trigger.opportunity"
+  order: "entry_order.intent"
+  protection: "initial_stop.protection"
+  exit: "trailing.action"
+opportunity_concurrency:
+  max_active: 1
+  on_new_trigger: "KEEP_EXISTING"
+  on_order_accepted: "KEEP_OTHERS"

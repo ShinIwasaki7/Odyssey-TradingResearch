@@ -26,19 +26,19 @@ from odyssey_fx.common.ids import OpportunityId, OutputId, PositionId
 from odyssey_fx.common.money import Price, PriceOffset
 from odyssey_fx.common.time import Interval, UtcTime
 from odyssey_fx.strategy.catalog.conditions import compare, dow, logic, transition
-from odyssey_fx.strategy.catalog.exits import trailing_exit, trailing_stop
-from odyssey_fx.strategy.catalog.features import atr, buffered_level, ema, fib, swing
+from odyssey_fx.strategy.catalog.exits import trailing_exit, trailing_stop, trailing_stop_both
+from odyssey_fx.strategy.catalog.features import atr, buffered_level, ema, extreme_both, fib, swing
 from odyssey_fx.strategy.catalog.filters import condition_filter
 from odyssey_fx.strategy.catalog.initial import INITIAL_CATALOG
 from odyssey_fx.strategy.catalog.orders import market
 from odyssey_fx.strategy.catalog.permissions import from_condition
-from odyssey_fx.strategy.catalog.protection import level_stop
+from odyssey_fx.strategy.catalog.protection import level_stop, level_stop_both
 from odyssey_fx.strategy.catalog.registry import (
     ComponentRegistration,
     ParameterConstraint,
     StatelessImplementation,
 )
-from odyssey_fx.strategy.catalog.triggers import breakout
+from odyssey_fx.strategy.catalog.triggers import breakout, breakout_both
 from odyssey_fx.strategy.compiler.compiled import ResolvedMarketSource, ResolvedParameter
 from odyssey_fx.strategy.declarations.datatypes import (
     CONFIRMATION_RESULT_V1,
@@ -585,15 +585,27 @@ D36_REGISTRATIONS = (
     fib.REGISTRATION,
 )
 
+#: D45 で足した両方の向きの版（D45 §5.1.1。計算規則の試験は `test_both_sides_parts.py`）。
+D45_REGISTRATIONS = (
+    extreme_both.REGISTRATION_V2,
+    breakout_both.REGISTRATION_V3,
+    level_stop_both.REGISTRATION_V3,
+    trailing_stop_both.REGISTRATION_V2,
+)
+
 
 def test_the_catalog_holds_stage_2_and_stage_3_in_one_table() -> None:
-    """D05 §4.1: 同じ鍵が2度現れない。段階3 は新しい部品10件と v2 の契約6件。D36 の登録も同じ表。"""
+    """D05 §4.1: 同じ鍵が2度現れない。段階3 は新しい部品10件と v2 の契約6件。
+
+    D36・D45 の登録も同じ表。
+    """
     assert sorted(str(key) for key in INITIAL_CATALOG.registrations) == [
         "all_conditions@v1",
         "any_condition@v1",
         "atr@v1",
         "breakout_trigger@v1",
         "breakout_trigger@v2",
+        "breakout_trigger@v3",
         "buffered_level@v1",
         "condition_filter@v1",
         "condition_transition@v1",
@@ -602,10 +614,12 @@ def test_the_catalog_holds_stage_2_and_stage_3_in_one_table() -> None:
         "ema@v1",
         "ema@v2",
         "extreme_price@v1",
+        "extreme_price@v2",
         "fib_retracement@v1",
         "fixed_rr_take_profit@v1",
         "level_stop_loss@v1",
         "level_stop_loss@v2",
+        "level_stop_loss@v3",
         "market_order_intent@v1",
         "market_order_intent@v2",
         "permission_from_condition@v1",
@@ -614,17 +628,18 @@ def test_the_catalog_holds_stage_2_and_stage_3_in_one_table() -> None:
         "price_compare@v2",
         "swing_points@v1",
         "trailing_stop@v1",
+        "trailing_stop@v2",
         "trailing_stop_with_exit@v1",
     ]
 
 
 def test_every_stage_3_registration_is_in_the_catalog() -> None:
     """段階3 の登録は、コンパイラが新しい検査を備えた変更で部品テーブルに載せた（D05 §5.6）。"""
-    for registration in (*STAGE3_REGISTRATIONS, *D36_REGISTRATIONS):
+    for registration in (*STAGE3_REGISTRATIONS, *D36_REGISTRATIONS, *D45_REGISTRATIONS):
         assert INITIAL_CATALOG.get(registration.key) is registration
     assert len(INITIAL_CATALOG.registrations) == 5 + len(STAGE3_REGISTRATIONS) + len(
         D36_REGISTRATIONS
-    )
+    ) + len(D45_REGISTRATIONS)
 
 
 def test_a_parameter_constraint_must_read_declared_parameters() -> None:
