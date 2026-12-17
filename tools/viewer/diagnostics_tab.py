@@ -26,7 +26,7 @@ import html
 import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from decimal import ROUND_HALF_EVEN, Decimal
+from decimal import ROUND_HALF_EVEN, Context, Decimal
 from typing import Final
 
 from odyssey_fx.backtest.domain.orders import OrderSide
@@ -127,10 +127,20 @@ def _few(text: str) -> str:
     return f'<span class="diag-few">{_esc(text)}</span>'
 
 
+def _context(value: Decimal) -> Context:
+    """表示の計算（絶対値・百分率への変換・丸め）の明示の Decimal context。
+
+    呼び出し元の Decimal context（精度など）に依らず、同じ保存値はいつも同じ表示になる。精度は
+    値の桁と小数の桁が収まる大きさ（既定の 28 桁より小さくしない）。
+    """
+    return Context(prec=max(28, value.adjusted() + 12), rounding=ROUND_HALF_EVEN)
+
+
 def _number(value: Decimal, quantum: Decimal, *, plus: bool, grouped: bool = False) -> str:
     """符号の文字（「−」と、`plus` なら「+」）と丸めた数。符号はファイルの値で決める（丸めで
     0 になる負の値も「−」を残す。D48 §4.3）。"""
-    shown = abs(value).quantize(quantum, rounding=ROUND_HALF_EVEN)
+    context = _context(value)
+    shown = context.abs(value).quantize(quantum, rounding=ROUND_HALF_EVEN, context=context)
     text = f"{shown:,f}" if grouped else format(shown, "f")
     if value < 0:
         return _MINUS + text
@@ -155,7 +165,8 @@ def _median_r(value: Decimal) -> str:
 
 def _percent(value: Decimal) -> str:
     """割合（0〜1）を百分率（小数第 1 位。レポートと同じ丸め）にする。"""
-    return _colored(_number(value * 100, _PERCENT_QUANTUM, plus=False) + "%", value)
+    hundred = _context(value).multiply(value, Decimal(100))
+    return _colored(_number(hundred, _PERCENT_QUANTUM, plus=False) + "%", value)
 
 
 def _money(value: Decimal, currency: str | None) -> str:

@@ -16,7 +16,7 @@ import json
 import re
 import shutil
 import subprocess
-from decimal import Decimal
+from decimal import ROUND_DOWN, Decimal, localcontext
 from pathlib import Path
 from typing import Any
 
@@ -149,6 +149,24 @@ def test_a_negative_value_rounding_to_zero_keeps_its_sign_and_color() -> None:
     assert diagnostics_tab._money(Decimal("-184000.4"), "JPY") == (
         '<span class="diag-neg">−184,000 円</span>'
     )
+
+
+def test_the_numbers_do_not_depend_on_the_callers_decimal_context() -> None:
+    """表示は呼び出し元の Decimal context（精度など）に依らない（Codex 1 巡目）。"""
+    expected = (
+        diagnostics_tab._money(Decimal("184000.4"), "JPY"),
+        diagnostics_tab._mean_r(Decimal("-0.123456")),
+        diagnostics_tab._percent(Decimal("0.2312345")),
+    )
+    with localcontext() as context:
+        context.prec = 3
+        context.rounding = ROUND_DOWN
+        assert (
+            diagnostics_tab._money(Decimal("184000.4"), "JPY"),
+            diagnostics_tab._mean_r(Decimal("-0.123456")),
+            diagnostics_tab._percent(Decimal("0.2312345")),
+        ) == expected
+    assert expected == ("+184,000 円", '<span class="diag-neg">−0.12 R</span>', "23.1%")
 
 
 def test_percentages_use_the_same_rounding_as_the_report() -> None:
