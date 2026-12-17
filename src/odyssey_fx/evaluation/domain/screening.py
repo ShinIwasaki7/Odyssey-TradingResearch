@@ -24,7 +24,8 @@
   線に当たると「落とす」、どれかの試行が判定できて線に当たらないと「通す」、それ以外は
   「判定できない」。
 
-実装 PR で定める細部（D46 §11.1 の S-2〜S-6・S-15）は、D46 第0.5節の表に仮置きとして書いた。
+実装 PR で定める細部（D46 §11.1 の S-2〜S-6・S-15）は、D46 第0.5節の決定の表 3（決定
+D46-I1〜D46-I10。2026-12-17、人間）にある。
 
 **先読みの守り**（D46 §3.8）: 候補と合図は前さばきの期間の中だけで、期間が研究期間の外
 （2024-01-01 以降）に届くとき・期間の外の候補や合図を渡されたときは、何も計算せずに構造エラー
@@ -60,6 +61,7 @@ from odyssey_fx.evaluation.domain.trade_excursions import (
     MinuteWindowViolation,
     PostEntryMove,
     PostEntryStatus,
+    require_minute_bars,
     require_minute_window,
 )
 from odyssey_fx.evaluation.domain.trade_segments import TradingSession, trading_session
@@ -115,19 +117,18 @@ PERMUTATION_COUNT: Final = 1000
 #: 変動の大きさを測る 1 時間足の ATR の本数（決定 D46-P5。値は実装 PR 2 が測るときに使う）。
 ATR_PERIOD: Final = 14
 
-#: 同じ向きの合図を 1 つにまとめる間隔（D46 §3.2、§11.1 の S-2。D46 第0.5節の仮置き 1）。
+#: 同じ向きの合図を 1 つにまとめる間隔（D46 §3.2、§11.1 の S-2。決定 D46-I1）。
 CLOSE_SIGNAL_WINDOW: Final = timedelta(hours=24)
 
-#: 段の候補がこれより少ないと、その段の合図を比べから外して件数を出す（§11.1 の S-4。仮置き 4）。
+#: 段の候補がこれより少ないと、その段の合図を比べから外して件数を出す（§11.1 の S-4。決定 D46-I4）。
 MIN_STRATUM_CANDIDATES: Final = 30
 
-#: 起点の 1 分足を探す長さ（最初の時点。§11.1 の S-3。仮置き 2）。
+#: 起点の 1 分足を探す長さ（最初の時点。§11.1 の S-3。決定 D46-I2）。
 _START_SEARCH: Final = timedelta(minutes=min(SCREENING_HORIZON_MINUTES))
 
 #: 候補の時刻から最も遠い時点（決定 D46-P6）。
 _LONGEST_HORIZON: Final = timedelta(minutes=max(SCREENING_HORIZON_MINUTES))
 
-_MINUTE: Final = timedelta(minutes=1)
 _U64: Final = (1 << 64) - 1
 
 
@@ -210,7 +211,7 @@ class VolatilityTier(Enum):
 
 @dataclass(frozen=True, slots=True)
 class TierBounds:
-    """変動の大きさの段の境（3 等分の 2 つの値。§11.1 の S-4。仮置き 3）。
+    """変動の大きさの段の境（3 等分の 2 つの値。§11.1 の S-4。決定 D46-I3）。
 
     ATR が `lower` 以下なら低い段、`lower` より大きく `upper` 以下なら中の段、`upper` より大きければ
     高い段。合図とランダムな時刻に同じ境を使う。
@@ -235,7 +236,7 @@ def _require_atr(value: object, label: str) -> Decimal:
 
 
 def volatility_tier_bounds(values: Sequence[Decimal]) -> TierBounds:
-    """候補の時刻の ATR を 3 等分する 2 つの値（決定 D46-P5、§11.1 の S-4。仮置き 3）。
+    """候補の時刻の ATR を 3 等分する 2 つの値（決定 D46-P5、§11.1 の S-4。決定 D46-I3）。
 
     小さい順に並べ、n 個のうち `ceil(n / 3)` 番目と `ceil(2n / 3)` 番目（1 から数える）の値を境に
     する（最も近い順位の分位点。値の補間をしない）。3 個未満は段を作れないので `KernelValueError`。
@@ -248,7 +249,7 @@ def volatility_tier_bounds(values: Sequence[Decimal]) -> TierBounds:
 
 
 def volatility_tier(atr: Decimal, bounds: TierBounds) -> VolatilityTier:
-    """ATR の段（境の値ちょうどは低い側の段に入れる。仮置き 3）。"""
+    """ATR の段（境の値ちょうどは低い側の段に入れる。決定 D46-I3）。"""
     _require_atr(atr, "volatility_tier atr")
     if not isinstance(bounds, TierBounds):
         raise KernelValueError("volatility_tier requires TierBounds")
@@ -389,7 +390,7 @@ def candidate_pool(
 def start_price(
     *, side: OrderSide, decision_time: UtcTime, bars: Sequence[Bar], spread_model: SpreadModel
 ) -> Price | None:
-    """値動きの起点の価格（入る側の価格。決定 D46-P3、§11.1 の S-3。仮置き 2）。
+    """値動きの起点の価格（入る側の価格。決定 D46-P3、§11.1 の S-3。決定 D46-I2）。
 
     判断時刻の後の最初の 1 分足（始まりが判断時刻以後。判断時刻ちょうどに始まる足を含む）の始値から
     作る。買いは bid ＋ 固定の幅（`spread_model.ask_from_bid`）、売りは bid。記録の無い分は飛ばして
@@ -401,13 +402,9 @@ def start_price(
         raise KernelValueError("start_price requires an OrderSide and a UtcTime")
     if not isinstance(spread_model, SpreadModel):
         raise KernelValueError("start_price requires a SpreadModel")
-    starts: list[UtcTime] = []
-    for bar in bars:
-        if not isinstance(bar, Bar) or bar.bar_end - bar.bar_start != _MINUTE:
-            raise KernelValueError("start_price requires 1-minute Bar values")
-        if starts and bar.bar_start <= starts[-1]:
-            raise KernelValueError("start_price requires the bars in ascending start order")
-        starts.append(bar.bar_start)
+    # 1 分足であることと始まりの昇順は、D44 の同じ確かめ（`require_minute_bars`）をそのまま使う。
+    require_minute_bars(bars)
+    starts = [bar.bar_start for bar in bars]
     index = bisect_left(starts, decision_time)
     if index == len(bars) or bars[index].bar_start >= decision_time + _START_SEARCH:
         return None
@@ -429,7 +426,7 @@ class ExcursionPair:
     """24 時間までの最大含み益と最大含み損（価格の差。向きに符号をそろえ、不利を正。§11.1 の S-6）。
 
     エッジ比（参考の列）の材料。どちらも測った値のまま持ち、比を作るときに 0 未満を 0 にする
-    （仮置き 6）。
+    （決定 D46-I6）。
     """
 
     favorable: Decimal
@@ -494,7 +491,7 @@ class ScreeningSignal:
 def merge_close_signals(
     signals: Sequence[ScreeningSignal],
 ) -> tuple[tuple[ScreeningSignal, ...], int]:
-    """近い合図をまとめる（D46 §3.2、§11.1 の S-2。仮置き 1）。
+    """近い合図をまとめる（D46 §3.2、§11.1 の S-2。決定 D46-I1）。
 
     判断時刻の順に見て、同じ向きで、直前に**残した**合図から 24 時間以内（ちょうど 24 時間を含む）の
     合図を外す。向きが違う合図は互いにまとめない。返すのは残した合図（判断時刻の順。同じ時刻は
@@ -527,11 +524,11 @@ class CandidateMoves:
     - `moves` は 4 つの時点の値動き（向きに符号をそろえた価格の差。起点は合図と同じ作り方）。
     - `excursion` は 24 時間までの最大含み益・最大含み損。
 
-    **どれも欠けてはならない**（仮置き 5）。ランダムの平均は「合図と同じ数のランダムな時刻」で作る
-    （D46 §3.4 の 3）ので、引いた候補の一部が測れないまま平均を作ると、並びごとに標本の数が変わり、
-    順位の基準の分布が変わる。候補は 4 つの時点がすべて期間の中に入る時刻（決定 D46-P6）なので、
-    測れないのは 1 分足の記録の欠けなどの異常だけで、そのときは測る側（実装 PR 2）がこの型を作れずに
-    止まり、前さばきは「出せない（理由）」になる。
+    **どれも欠けてはならない**（決定 D46-I5）。ランダムの平均は「合図と同じ数のランダムな時刻」で
+    作る（D46 §3.4 の 3）ので、引いた候補の一部が測れないまま平均を作ると、並びごとに標本の数が
+    変わり、順位の基準の分布が変わる。候補は 4 つの時点がすべて期間の中に入る時刻（決定
+    D46-P6）なので、測れないのは 1 分足の記録の欠けなどの異常だけで、そのときは測る側（実装 PR 2）が
+    この型を作れずに止まり、前さばきは「出せない（理由）」になる。
     """
 
     atr: Decimal
@@ -563,7 +560,7 @@ class ScreeningTrialStatus(Enum):
 
     #: R の順位が 1 つ以上の時点で出た。
     DECIDABLE = "DECIDABLE"
-    #: どの時点も R の件数が下限に届かない（判定できない（件数が少ない））。
+    #: どの時点も R の件数が下限に届かない（判定できない（件数が少ない））。決定 D46-I7。
     FEW_SIGNALS = "FEW_SIGNALS"
 
 
@@ -655,7 +652,8 @@ class TrialScreening:
       §11.1 の S-6）。`edge_count` はその材料のある合図の件数で、下限以上のときだけ値を持つ。
     - `round_trip_cost_r` は 1 往復の費用（提示価格の幅）を R で表した値の平均（参考。決定
       D46-P3）。合図ごとに「幅 ÷ その合図の価格の R」を作ってから平均する（値動きの R と同じ
-      割り方で、R の平均で割る形ではない。仮置き 6）。R の決まる比べた合図が下限以上のときだけ持つ。
+      割り方で、R の平均で割る形ではない。決定 D46-I6）。R の決まる比べた合図が下限以上のときだけ
+      持つ。
     - `status` は判定に出せるか（決定 D46-P9）。
     - `seed` と `permutation_count` は、この試行の並びを作った乱数の種と並びの数（再現の材料）。
     """
@@ -750,7 +748,7 @@ def _median(values: list[Decimal]) -> Decimal:
 def _rank(value: Decimal, draws: list[Decimal]) -> Decimal:
     """`value` がランダムの平均の並び `draws` の中で下から何割の位置にあるか（§11.1 の S-5）。
 
-    (`value` より小さい数 ＋ 同じ値の数 ÷ 2) ÷ 並びの数（中間の順位。仮置き 5）。
+    (`value` より小さい数 ＋ 同じ値の数 ÷ 2) ÷ 並びの数（中間の順位。決定 D46-I5）。
     """
     below = sum(1 for draw in draws if draw < value)
     equal = sum(1 for draw in draws if draw == value)
@@ -1075,7 +1073,7 @@ class ScreeningVerdict(Enum):
 
 
 def trial_line_hit(trial: TrialScreening, line: ScreeningLine) -> bool | None:
-    """試行が線に当たるか（D46 §5.2。仮置き 7）。
+    """試行が線に当たるか（D46 §5.2。決定 D46-I8）。
 
     判定できない試行は `None`。判定できる試行は、R の順位が出た全時点で順位が線以下のとき当たる
     （どれか 1 つの時点で線より上なら当たらない）。
@@ -1122,7 +1120,8 @@ class ScreeningResult:
 
     前さばきの版・期間・段の境・並びの回数・扱いの形・線・試行ごとの結果（試行の番号の昇順で
     重ならない）・試行ごとの線に当たったか（表示だけなら全部 `None`）・分類を持つ。分類と線に
-    当たったかは、試行の結果から作り直したものと一致する。
+    当たったかは、試行の結果から作り直したものと一致する。合図ごとの値は持たない（件数と表だけ。
+    決定 D46-I10）。
     """
 
     screening_version: int
