@@ -25,6 +25,8 @@ from odyssey_fx.evaluation.domain import (
     search,
     trade_diagnostics,
     trade_excursions,
+    trade_funnel,
+    trade_segments,
 )
 from odyssey_fx.evaluation.domain.experiment import TradeDiagnosticsDigest
 
@@ -51,6 +53,24 @@ DIAGNOSTIC_TYPES: Final[frozenset[str]] = frozenset(
         trade_excursions.PostEntrySegment,
         trade_excursions.PostEntryStatus,
         trade_excursions.TradeExcursionRow,
+        # 実装 PR 3: 区分ごとの損益と通過件数。
+        trade_segments.SegmentDiagnostics,
+        trade_segments.SegmentKind,
+        trade_segments.SegmentRow,
+        trade_segments.SegmentStatus,
+        trade_segments.SegmentTable,
+        trade_segments.SegmentedTrade,
+        trade_segments.SessionWindow,
+        trade_segments.TradeSegmentRow,
+        trade_segments.TradingSession,
+        trade_segments.TradingWeekday,
+        trade_funnel.ConditionCount,
+        trade_funnel.ConditionCounts,
+        trade_funnel.ConditionTally,
+        trade_funnel.FunnelDiagnostics,
+        trade_funnel.FunnelStatus,
+        trade_funnel.KeyCount,
+        trade_funnel.RunFunnelFacts,
     )
 )
 
@@ -113,7 +133,7 @@ def _imports(module: Any) -> set[str]:
 
 def test_the_judgement_and_policy_modules_never_import_the_trade_diagnoses() -> None:
     for module in (search, research_policy):
-        for diagnosis in (trade_diagnostics, trade_excursions):
+        for diagnosis in (trade_diagnostics, trade_excursions, trade_segments, trade_funnel):
             assert diagnosis.__name__ not in _imports(module), module.__name__
         assert "TradeDiagnosticsDigest" not in inspect.getsource(module), module.__name__
 
@@ -133,3 +153,12 @@ def test_the_excursions_read_no_real_clock() -> None:
     source = inspect.getsource(trade_excursions)
     for call in (".now(", ".utcnow(", ".today(", "perf_counter", "monotonic"):
         assert call not in source, call
+
+
+def test_the_segments_and_the_funnel_read_no_real_clock() -> None:
+    """区分（時間帯・曜日）は入場の時刻と時刻帯の規則だけで決め、実時計を読まない（実装 PR 3）。"""
+    for module in (trade_segments, trade_funnel):
+        assert "time" not in _imports(module), module.__name__
+        source = inspect.getsource(module)
+        for call in (".now(", ".utcnow(", ".today(", "perf_counter", "monotonic"):
+            assert call not in source, (module.__name__, call)
