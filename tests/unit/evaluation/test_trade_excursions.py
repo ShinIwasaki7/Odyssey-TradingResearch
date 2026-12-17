@@ -48,6 +48,7 @@ from odyssey_fx.evaluation.adapters.fs_store import (
 )
 from odyssey_fx.evaluation.application import trade_diagnostics as stage
 from odyssey_fx.evaluation.application.evaluate_run import DiagnosticTradeFacts, TradeRiskFacts
+from odyssey_fx.evaluation.application.manifest import RunEvaluationId
 from odyssey_fx.evaluation.application.ports import (
     MinuteBars,
     MinuteBarSource,
@@ -84,6 +85,8 @@ from odyssey_fx.evaluation.domain.trade_excursions import (
     trade_excursion,
     unavailable_excursions,
 )
+from odyssey_fx.evaluation.domain.trade_funnel import unavailable_funnel
+from odyssey_fx.evaluation.domain.trade_segments import unavailable_segments
 from odyssey_fx.evaluation.domain.variant import Variant
 from odyssey_fx.marketdata.domain.bar import Bar, Provenance, ProvenanceKind
 from odyssey_fx.marketdata.domain.errors import HoldoutAccessViolation
@@ -467,12 +470,14 @@ def _report(count: int = 3) -> TradeDiagnosticsReport:
         folds=(0,),
         trades=[_diagnostic(trade) for trade in trades],
         excursions=available_excursions(measured),
+        segments=unavailable_segments("試験: 区分を決めない"),
+        funnel=unavailable_funnel("試験: 集計を読まない"),
     )
 
 
 def test_the_report_holds_the_excursions_of_the_same_trades() -> None:
     report = _report()
-    assert report.schema_version == 2
+    assert report.schema_version == 3
     assert report.excursions is not None
     assert report.excursions.status is ExcursionStatus.AVAILABLE
     assert [row.key for row in report.excursions.trades] == [(0, 1), (0, 2), (0, 3)]
@@ -487,7 +492,7 @@ def test_excursions_that_disagree_with_item_1_are_refused() -> None:
     wrong = [replace(row, outcome=TradeOutcome.WIN) for row in report.excursions.trades]
     with pytest.raises(KernelValueError, match="outcome"):
         replace(report, excursions=available_excursions(wrong))
-    with pytest.raises(KernelValueError, match="carries the excursions"):
+    with pytest.raises(KernelValueError, match="carries the\\s+excursions"):
         replace(report, excursions=None)
     with pytest.raises(KernelValueError, match="schema version 1 has no excursions"):
         replace(report, schema_version=1)
@@ -519,7 +524,8 @@ def test_a_schema_1_report_of_implementation_pr_1_is_still_read(tmp_path: Path) 
     ダイジェスト（版 1 の保存した形の値）と照合できる。"""
     store = _store(tmp_path)
     payload = json.loads(encode(_report()))
-    del payload["excursions"]
+    for name in ("excursions", "segments", "funnel"):
+        del payload[name]
     payload["schema_version"] = 1
     path = search_directory(store.directory) / "trade_diagnostics_standard.json"
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -570,7 +576,7 @@ def test_the_subsection_says_why_the_excursions_are_missing() -> None:
     assert "最大含み益・最大含み損・入場の後の値動きを出せない: 1 分足が無い（試験）" in _lines(
         gone
     )
-    old = replace(report, schema_version=1, excursions=None)
+    old = replace(report, schema_version=1, excursions=None, segments=None, funnel=None)
     assert "取引の診断の実装 PR 2 より前に走った版" in _lines(old)
 
 
@@ -607,12 +613,14 @@ def _fold(count: int = 2) -> Any:
         ),
         timings=tuple(FillTiming(entry=_ENTRY, exit=_at(3)) for _ in trades),
         run_interval=Interval(UtcTime.parse("2019-03-01T00:00:00Z"), _RUN_END),
+        position_count=len(trades),
     )
     return stage._FoldTrades(
         fold_index=0,
         run_id=_RUN,
         facts=facts,
         rows=tuple(_diagnostic(trade) for trade in trades),
+        run_evaluation_id=RunEvaluationId(ContentDigest.sha256("ef" * 32)),
     )
 
 
