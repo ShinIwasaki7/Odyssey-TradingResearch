@@ -66,7 +66,7 @@ def header_line(card: str, card_sha256: str, generator: str) -> str:
 
 
 def _check_baseline(given: CheckInput, baseline: str) -> CheckResult:
-    """基準の実験の事前登録の作り直しの一致（D45 実装 A-2 の仮置き A2-2・A2-6）。"""
+    """基準の実験の事前登録の作り直しの一致（D45 実装 A-2 の通知 A2-N2・A2-N4）。"""
     generated = {
         change.path
         for change in given.changes

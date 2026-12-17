@@ -431,7 +431,7 @@ _REBUILD_RUN: Final = "レポートの作り直し・審査のやり直し・ト
 _REBUILD_REPRO: Final = "走らせ直した run の詳細（照合の報告は残る。元の run の詳細の写し）"
 #: 比較の基準の試み（D45 実装 A-2）で、カードと同じ止まり（問いの issue と人間の答え）を残す理由:
 #: 台帳と結果の置き場の食い違い（ほかのカードの実行記録と起動にも関わるので、黙って捨てない）。
-#: ほかの理由は、試みの失敗・中断として数える（表 2-B の F3。仮置き A2-7）。
+#: ほかの理由は、試みの失敗・中断として数える（表 2-B の F3。仮置き A2-Q4）。
 _BASELINE_CARD_STOPS: Final = frozenset(
     {"LEDGER_CHECK_FAILED", "VERSION_DIR_CONFLICT", "RUN_ARTIFACT_CONFLICT"}
 )
@@ -1959,7 +1959,7 @@ class Runner:
         }
         if _is_baseline(card):
             # 比較の基準の試み（D45 実装 A-2）: 段 1 は基準の定義からの事前登録の生成。記録の PR の
-            # 後は終わり（分析・報告・審査・最終検証に進めない。仮置き A2-3）。
+            # 後は終わり（分析・報告・審査・最終検証に進めない。通知 A2-N3）。
             handlers = {
                 CardPhase.C1: self._baseline_prereg,
                 CardPhase.C2: self._c2_prereg_pr,
@@ -2137,7 +2137,7 @@ class Runner:
         card.prereg_commits[str(version)] = status.merge_commit or ctx.origin
         card.pr = None
         if _is_baseline(card):
-            # 基準の事前登録はカードの棄却・事前登録の失敗の数えに触れない（仮置き A2-7）。
+            # 基準の事前登録はカードの棄却・事前登録の失敗の数えに触れない（仮置き A2-Q4）。
             record = ctx.baselines.get(card.card_id)
             if record is not None:
                 record.prereg_commit = card.prereg_commits[str(version)]
@@ -2315,7 +2315,7 @@ class Runner:
         run["finished"] = True
         self.events.add(ctx.now, "run_done", card=card.card_id, version=card.version, hours=hours)
         if not _is_baseline(card):
-            # 基準の試みは全体の失敗の連続の数えに触れない（数えるのは基準の記録。仮置き A2-7）。
+            # 基準の試みは全体の失敗の連続の数えに触れない（数えるのは基準の記録。仮置き A2-Q4）。
             self._clear_failure(ctx, FAIL_RUN)
         card.phase = CardPhase.C6.name
         if binding is None:
@@ -2344,7 +2344,7 @@ class Runner:
         self._stop_card(ctx, card, "RUN_FAILED", detail, appendix=appendix)
         if not _is_baseline(card):
             # 基準の run の失敗は基準の記録で数える（全体の `SAME_FAILURE_TWICE` に入れない。基準が
-            # 作れないことでカードの一巡を止めない。仮置き 15 の決定、仮置き A2-7）。
+            # 作れないことでカードの一巡を止めない。仮置き 15 の決定、仮置き A2-Q4）。
             self._count_failure(ctx, FAIL_RUN)
         # 途中で止まった実行の台帳の行（開始の行など）も実行記録の PR でコミットする
         # （D25 §6.1 の 2。残すと起動の前の確かめの 2 で他のカードも起動できない）。
@@ -4906,7 +4906,7 @@ class Runner:
                 # 問う（答え「確かめからやり直す」が同じ要求を出し直す）。
                 self._exec_failed(ctx, card, request, "実行記録を作れない")
                 return None
-            # 基準の試みの実行記録は基準の記録の置き場に置く（仮置き A2-2）。
+            # 基準の試みの実行記録は基準の記録の置き場に置く（通知 A2-N2）。
             record_path = (
                 baseline_prereg.run_record_path(card.card_id)
                 if _is_baseline(card)
@@ -5076,7 +5076,7 @@ class Runner:
         purpose = request.get("purpose")
         if _is_baseline(card):
             # 基準の試み: run の記録の PR が入ったら終わり（表 2-B の F2 → B2。再現・分析・審査を
-            # しない。仮置き A2-3）。記録は `_baseline_upkeep` が書く。
+            # しない。通知 A2-N3）。記録は `_baseline_upkeep` が書く。
             if purpose == "run":
                 card.outcome = BASELINE_DONE
                 if _phase(card) is CardPhase.C6:
@@ -5142,7 +5142,7 @@ class Runner:
         """起動の順（D25 §4.4: 起動待ちの C3 の古い順、次に審査・最終検証・再現の予約）。
 
         D45 実装 A-2 で 2 つ足した: 先頭に前さばき（D46。いまは空。`_screening_queue`）、起動待ちの
-        カードの後に比較の基準の起動待ち（古い順。仮置き A2-8）。"""
+        カードの後に比較の基準の起動待ち（古い順。仮置き A2-Q6）。"""
         order = self._ordered(ctx)
         queue: list[tuple[CardState, str]] = list(self._screening_queue(ctx))
         queue += [(card, "run") for card in order if _phase(card) is CardPhase.C3]
@@ -7919,7 +7919,7 @@ class Runner:
             self._intake_held(ctx, None)
         experiment = key.experiment_id
         at = format_time(ctx.now)
-        # 場所の固定を先に書く（カードと同じ順。結果の写しの印は付けない。仮置き A2-9）。
+        # 場所の固定を先に書く（カードと同じ順。結果の写しの印は付けない。仮置き A2-Q7）。
         self.places.fix(experiment, place, at, details, mirror=False)
         record = BaselineRecord(
             experiment_id=experiment,
@@ -8158,7 +8158,7 @@ class Runner:
     def _baseline_count_failure(
         self, ctx: _Context, record: BaselineRecord, reason: str, detail: str
     ) -> None:
-        """失敗を数える（仮置き A2-7）: 1 回目は B3（次の取り出しの番で 1 回だけやり直す）、続けて
+        """失敗を数える（仮置き A2-Q4）: 1 回目は B3（次の取り出しの番で 1 回だけやり直す）、続けて
         2 回目は B4（問いの issue を出す。カードの取り出しは止めない）。"""
         record.failures.append(
             {

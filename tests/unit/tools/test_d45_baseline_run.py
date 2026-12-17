@@ -239,7 +239,7 @@ def _view_with(path: str, data: bytes) -> OverlayView:
 
 def test_the_key_changes_with_its_four_parts_but_not_with_the_code() -> None:
     """鍵の 4 つ（通貨・研究ポリシーの版・snapshot の組・定義の版）で識別子が変わり、道具の
-    ダイジェスト（コードの版）では変わらない（仮置き 8 の決定、仮置き A2-1）。"""
+    ダイジェスト（コードの版）では変わらない（仮置き 8 の決定、通知 A2-N1）。"""
     view = DirView(REPO_ROOT)
     key = prereg.key_for(view, "GBPUSD")
     assert key is not None
@@ -258,7 +258,7 @@ def test_the_key_changes_with_its_four_parts_but_not_with_the_code() -> None:
 
 
 def test_the_generated_experiment_is_a_research_period_search_without_final_holdout() -> None:
-    """研究期間の探索だけ（最終検証を予定しない。仮置き A2-3）。格子は定義のまま 4 試行。"""
+    """研究期間の探索だけ（最終検証を予定しない。通知 A2-N3）。格子は定義のまま 4 試行。"""
     view = DirView(REPO_ROOT)
     key = prereg.key_for(view, "EURUSD")
     assert key is not None
@@ -288,7 +288,7 @@ def test_a_definition_without_the_currency_or_no_definition_makes_no_key() -> No
 
 
 def test_baseline_rows_are_their_own_kind_in_the_display_and_not_in_the_card_discount() -> None:
-    """基準の行は「基準」の種類（行の形は変えず、実験の識別子の頭で決める。仮置き A2-5）。累計の
+    """基準の行は「基準」の種類（行の形は変えず、実験の識別子の頭で決める。仮置き A2-Q3）。累計の
     表示（重なる実行の数と試行の数）には入り、カードの系譜とカードの試行の数には入らない（決定
     D45-9）。"""
     card = replace(
@@ -445,7 +445,7 @@ def test_the_baseline_goes_where_a_card_would_go(
     assert record["place"] == place
     assert record["rule"] == "aws_first"
     assert _record(rig, experiment)["place"] == place
-    assert "mirror_results" not in record  # 結果の写しの印は付けない（仮置き A2-9）
+    assert "mirror_results" not in record  # 結果の写しの印は付けない（仮置き A2-Q7）
 
 
 def test_an_aws_baseline_is_counted_in_the_monthly_budget(
@@ -480,7 +480,7 @@ def test_an_aws_baseline_is_counted_in_the_monthly_budget(
 def test_slots_go_to_screening_then_waiting_cards_then_baselines(
     rig: Rig, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """前さばき（D46 の PR 4 が入れる。いまは空）→ 起動待ちのカード → 基準（仮置き A2-8 と人間の
+    """前さばき（D46 の PR 4 が入れる。いまは空）→ 起動待ちのカード → 基準（仮置き A2-Q6 と人間の
     決定「Mac の枠は前さばきを基準より先に渡す」）。"""
     runner = rig.runner()
     card = CardState(

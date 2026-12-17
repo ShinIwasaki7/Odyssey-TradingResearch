@@ -372,7 +372,7 @@ def question_body(
 def baseline_prereg_pull(
     *, baseline: str, at: str, trials: int, files: Mapping[str, bytes]
 ) -> PullText:
-    """比較の基準の実験の事前登録の定型 PR（枝 `runner/baseline-<基準の実験>`。仮置き A2-2）。
+    """比較の基準の実験の事前登録の定型 PR（枝 `runner/baseline-<基準の実験>`。通知 A2-N2）。
     本文の型はカードの事前登録と同じ（「カード」の項目に基準の実験の識別子を書く）。"""
     return PullText(
         branch=f"runner/baseline-{baseline}",
@@ -389,7 +389,7 @@ def baseline_prereg_pull(
     )
 
 
-#: 基準の試みが失敗・中断した理由の平易な言葉（B4 の問いと状態の表示に使う。仮置き A2-7）。
+#: 基準の試みが失敗・中断した理由の平易な言葉（B4 の問いと状態の表示に使う。仮置き A2-Q4）。
 BASELINE_FAILURE_WORDS: Final = {
     "RUN_FAILED": "バックテストが失敗した・途中で消えた",
     "RUN_OVER_ESTIMATE": "見積りの 2 倍の時間を超えたので止めた",
@@ -416,7 +416,7 @@ def baseline_question_title(baseline: str) -> str:
 def baseline_question_body(
     *, baseline: str, symbol: str, place: str | None, at: str, failures: Sequence[Mapping[str, str]]
 ) -> str:
-    """B4 の問い（D45 §5.2 の表 2-B。仮置き A2-7）。実行器は止まっていないことを先に書く。"""
+    """B4 の問い（D45 §5.2 の表 2-B。仮置き A2-Q4）。実行器は止まっていないことを先に書く。"""
     lines = [
         "【何を決めるか】比較の基準（同じ通貨のカードと並べて比べる単純なブレイクアウトの戦略の"
         f"バックテスト）を、{symbol} の分だけ 2 回続けて作れなかった。もう一度作るか、作らずに"

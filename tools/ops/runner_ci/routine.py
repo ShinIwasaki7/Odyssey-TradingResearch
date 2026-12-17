@@ -4,7 +4,7 @@ D25 §6.2 の表（定型 PR の種類・枝・足す・変えるファイル・
 枝が `runner/` で始まる PR を定型 PR として扱う。枝の形・題の形・本文の行の形は本 PR の仮置き
 （D25 §6.2 の字句を機械で読める形にしたもの）。
 
-比較の基準（D45 §5.2、実装 A-2 の仮置き A2-2）の定型 PR を 2 つ足した: 基準の実験の事前登録
+比較の基準（D45 §5.2、実装 A-2 の通知 A2-N2）の定型 PR を 2 つ足した: 基準の実験の事前登録
 （枝 `runner/baseline-<基準の実験>`、題 `[runner] 事前登録 <基準の実験> v1`。実験設定と注記
 `research/baselines/<基準の実験>/prereg.yaml` だけ）と、基準の実験の実行記録（枝 `runner/exec`、
 題 `[runner] 実行記録 <基準の実験> v1`。台帳の追記と `research/baselines/<基準の実験>/run.yaml`
@@ -71,7 +71,7 @@ class Form(Enum):
     EXEC = "runner/exec"
     FINAL = "runner/final-<実験>-<実行番号>"
     REPORT = "runner/report-<カード>"
-    #: 比較の基準の実験の事前登録（D45 §5.2、実装 A-2 の仮置き A2-2）。
+    #: 比較の基準の実験の事前登録（D45 §5.2、実装 A-2 の通知 A2-N2）。
     BASELINE = "runner/baseline-<基準の実験>"
 
 
@@ -252,7 +252,7 @@ def _experiment_id(given: CheckInput, card: str) -> str | None:
 
 
 def _baseline_paths(given: CheckInput, routine: Routine) -> list[str]:
-    """基準の定型 PR の許されたパス（D45 実装 A-2 の仮置き A2-2）。カードの移動・カードを
+    """基準の定型 PR の許されたパス（D45 実装 A-2 の通知 A2-N2）。カードの移動・カードを
     足すこと・戦略の宣言は許さない（基準の宣言は人間の PR で入れたもの）。"""
     baseline = routine.baseline
     assert baseline is not None  # noqa: S101 - 呼び出し側が確かめた
@@ -487,7 +487,7 @@ def _experiment_value(given: CheckInput, routine: Routine, value: str) -> list[s
     if routine.form is Form.FINAL and value != routine.final_experiment:
         return ["本文の「実験」が枝の実験と違う"]
     if routine.baseline is not None:
-        # 基準の実験は、識別子そのものが実験の識別子（仮置き A2-1）。
+        # 基準の実験は、識別子そのものが実験の識別子（通知 A2-N1）。
         return [] if value == routine.baseline else ["本文の「実験」が題の基準の実験と違う"]
     if routine.card is not None and routine.form is not Form.FINAL:
         expected = _experiment_id(given, routine.card)

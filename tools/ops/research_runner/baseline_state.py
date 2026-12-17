@@ -44,7 +44,8 @@ BASELINE_MOUTH: Final = "baseline"
 BASELINE_DONE: Final = "BASELINE_DONE"
 #: 生成した基準の実験設定が、読込・全試行のコンパイル・準備の確かめに通らない。
 BASELINE_PREREG_REJECTED: Final = "BASELINE_PREREG_REJECTED"
-#: 続けて失敗したら人間に問う回数（仮置き A2-7: 最初の失敗は B3 で 1 回だけやり直し、2 回目で B4）。
+#: 続けて失敗したら人間に問う回数（仮置き A2-Q4: 最初の失敗は B3 で 1 回だけやり直し、
+#: 2 回目で B4）。
 FAILURES_BEFORE_ASKING: Final = 2
 
 
@@ -67,7 +68,7 @@ class BaselineRecord:
     phase: str = BaselinePhase.B1.name
     #: 始めた試みの数（1 から）。
     attempts: int = 0
-    #: 続けて失敗した数（成功か人間の答え「もう一度作る」で戻す。仮置き A2-7）。
+    #: 続けて失敗した数（成功か人間の答え「もう一度作る」で戻す。仮置き A2-Q4）。
     streak: int = 0
     #: 失敗・中断した試み（`attempt`・`reason`（理由の識別子）・`detail`・`at`）。
     failures: list[dict[str, Any]] = field(default_factory=list)
