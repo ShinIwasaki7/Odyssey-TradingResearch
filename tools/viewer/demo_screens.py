@@ -28,6 +28,9 @@
   カードの理由。D43 §9 の決定 16・17）。
 - `variants/figure_gave_up/<カード>.html`: 図の書き手が図を作るのを諦めたときの詳しい説明の
   ページ（規則の図の場所の文。D43 §9 の決定 16・17）。
+- `variants/card_check_failed/<カード>.html`・`variants/card_check_unavailable/<カード>.html`:
+  機械の検査を当てた（`--check`）詳しい説明のページ。7 章の「機械の検査の結果」が、検査に落ちた
+  ときと、検査を呼べなかったときの文（D43 §9.2 の決定 18）。
 - `variants/results_fallback/`: 実行基盤の状態が読めないときの一覧（R13）。
   `variants/results_stale/`: 作業用の写しを 2 時間前に取ってきた一覧（R15。開くと右端が橙）。
 
@@ -760,6 +763,31 @@ def _gave_up_page(repo: Path, out: Path, temp: Path) -> Path:
     return target
 
 
+def _check_pages(variants: Path, temp: Path, now: datetime) -> list[Path]:
+    """`--check` を付けた待ちのカードの詳しい説明のページを、2 つの架空の世界から書く（7 章の
+    「機械の検査の結果」の言葉を見るため。D43 §9.2 の決定 18）。どちらも本物の検査を当てる。
+
+    - `card_check_failed/`: 同じ識別子のカードを `done/` にも置いた世界。検査 1（書式）で不合格。
+    - `card_check_unavailable/`: 見本の世界のまま（研究ポリシーの登録簿を置かない）。検査の道具が
+      失敗して、検査を呼べない。
+    """
+    written: list[Path] = []
+    relative = Path("research") / "hypotheses" / "queue" / f"{_GAVE_UP_CARD}.yaml"
+    for name in ("card_check_failed", "card_check_unavailable"):
+        repo = _world(temp / name, now)
+        card = repo / relative
+        if name == "card_check_failed":
+            twin = repo / "research" / "hypotheses" / "done" / card.name
+            twin.write_bytes(card.read_bytes())
+        target = variants / name / f"{_GAVE_UP_CARD}.html"
+        arguments = [str(card), "--check", "--out", str(target), "--repo-root", str(repo)]
+        code = readback.main(arguments)
+        if code != 0:
+            raise RuntimeError(f"詳しい説明を作れなかった: {_GAVE_UP_CARD}（終了コード {code}）")
+        written.append(target)
+    return written
+
+
 def build(out: Path, *, now: datetime | None = None) -> list[Path]:
     """見本の画面を `out` に書き、書いたファイルを返す。"""
     moment = now or datetime.now(UTC)
@@ -783,6 +811,8 @@ def build(out: Path, *, now: datetime | None = None) -> list[Path]:
         # 2'. 図の書き手が図を作るのを諦めたときの詳しい説明のページ（D43 §9 の決定 16・17）。
         #     待ちのカードに、架空の「諦めた」の記録だけを置く（台本は置かない）。
         written.append(_gave_up_page(repo, out / "variants" / "figure_gave_up", Path(temp)))
+        # 2''. `--check` を付けた詳しい説明のページ（7 章の機械の検査の結果。D43 §9.2 の決定 18）。
+        written.extend(_check_pages(out / "variants", Path(temp), moment))
         # 3. 戦略と結果（一覧のページと戦略のページ。D43 §5）。
         written.extend(_results(repo, out, moment, cards))
         # 3'. 一覧の 2 つの場合: 実行基盤の状態が読めない（照合表 R13）と、作業用の写しの取って

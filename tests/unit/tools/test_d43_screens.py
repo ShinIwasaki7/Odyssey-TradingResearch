@@ -289,6 +289,30 @@ def test_d_the_gave_up_figure_says_what_happened_and_what_to_type(demo: Path) ->
     assert "FIGURE_CHECK_FAILED" not in page
 
 
+def test_d_the_machine_check_result_is_shown_in_words(demo: Path) -> None:
+    """`--check` を付けた詳しい説明のページの 7 章は、検査に落ちた理由を識別子でなく言葉で出し、
+    検査の道具の細かい説明を後ろに今のまま並べる。検査を呼べなかったときも識別子を出さない
+    （D43 §9.2 の決定 18）。本物の検査を架空の世界に当てる。"""
+    from tools.cards import readback
+
+    card = "h-20261212-range-breakout"
+    failed = _read(demo / "variants" / "card_check_failed" / f"{card}.html")
+    chapter = failed.split("<h3>機械の検査の結果</h3>", 1)[1].split("</section>", 1)[0]
+    words = readback._CHECK_REASON_WORDS["CARD_FORMAT"]
+    assert chapter.startswith(
+        f"<ul><li>不合格: {words}</li><li>同じ識別子のカードが既にある（"
+        f"research/hypotheses/done/{card}.yaml）</li></ul>"
+    )
+    unavailable = _read(demo / "variants" / "card_check_unavailable" / f"{card}.html")
+    chapter = unavailable.split("<h3>機械の検査の結果</h3>", 1)[1].split("</section>", 1)[0]
+    assert chapter.startswith(
+        "<ul><li>検査を呼べなかった（検査の道具か環境の失敗で、カードの中身の不合格ではありません: "
+    )
+    for page in (failed, unavailable):
+        assert "TOOL_FAILURE" not in page
+        assert not re.search(r"CARD_[A-Z_]+", page)
+
+
 # --- 上の帯の今いるタブの太さと色（D43 §3.1・§9。2026-12-16 の人間の決定） ---------------
 
 
