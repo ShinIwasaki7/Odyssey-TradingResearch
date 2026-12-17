@@ -555,6 +555,8 @@ def test_version_2_cards_outside_the_format_fail_the_format_check(
         with_rationale(card_data(), rationale=_V3_SAME_AS_EACH_OTHER),
         with_rationale(card_data(), rationale=_V3_SAME_AS_RULE),
         with_rationale(card_data(), kind="OTHER") | {"rationale": {**RATIONALE, "x": "y"}},
+        with_rationale(card_data()) | {"schema_version": 3.0},
+        with_rationale(card_data()) | {"schema_version": 3.5},
     ],
     ids=[
         "v1",
@@ -571,6 +573,8 @@ def test_version_2_cards_outside_the_format_fail_the_format_check(
         "v3-same",
         "v3-same-as-rule",
         "v3-extra",
+        "v3-float",
+        "v3-half",
     ],
 )
 def test_the_ci_and_the_card_tool_judge_the_card_versions_alike(

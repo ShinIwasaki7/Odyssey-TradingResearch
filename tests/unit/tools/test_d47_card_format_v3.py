@@ -290,3 +290,23 @@ def test_the_readback_says_an_old_card_has_no_rationale(data: dict[str, Any]) ->
     chapter = _chapter_6(data)
     assert readback.REASON_HEADING in chapter and readback.NO_REASON_TEXT in chapter
     assert ("原文の項目が無い（書式の版 1 のカード）" in chapter) is (data["schema_version"] == 1)
+
+
+@pytest.mark.parametrize(("written", "expected"), [(3.0, 3), (1.0, 1)])
+def test_a_version_written_as_a_whole_float_is_read_as_that_version(
+    written: float, expected: int
+) -> None:
+    """`schema_version: 3.0` は版 3 と同じに受け、整数の版に直す（例外で止まらない。CI の判定と
+    同じ。Codex 1 巡目の指摘）。版 1 の `1.0` も今までどおり。"""
+    data = with_rationale(card_data()) if expected == 3 else card_data()
+    data["schema_version"] = written
+    card = parse_card(card_bytes(data), new_card=expected == 3)
+    assert card.schema_version == expected and type(card.schema_version) is int
+    assert screen_card(DirView(REPO_ROOT), card_bytes(data), new_card=expected == 3).passed
+
+
+@pytest.mark.parametrize("written", [3.5, "3", True])
+def test_a_version_that_is_not_a_known_number_is_a_format_error(written: object) -> None:
+    data = with_rationale(card_data())
+    data["schema_version"] = written
+    assert any("`schema_version`" in item for item in _problems(data))

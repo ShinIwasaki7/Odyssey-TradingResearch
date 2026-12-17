@@ -579,6 +579,11 @@ def parse_card(
     problems: list[str] = []
     version = data.get("schema_version")
     known_version = not isinstance(version, bool) and version in CARD_SCHEMA_VERSIONS
+    # `3.0` のような整数と等しい数も今までどおり受け、整数の版に直す（CI の `card_version` と同じ
+    # 判定。Codex 1 巡目の指摘）。
+    version_number = (
+        next(number for number in CARD_SCHEMA_VERSIONS if number == version) if known_version else 0
+    )
     with_rationale = known_version and version == RATIONALE_SCHEMA_VERSION
     stated_mouth = data.get("mouth")
     # 版 2 は人間の口だけ（AI の口は下で落とす）。版 3 は人間の口だけが `request` を持つ。
@@ -693,7 +698,6 @@ def parse_card(
         idea_id = _idea_id(data, problems) if mouth == "ai" else None
     if problems:
         raise CardFormatError(problems)
-    assert isinstance(version, int)  # noqa: S101 - 問題が無ければ版は `CARD_SCHEMA_VERSIONS` の 1 つ
     return Card(
         raw=raw,
         card_id=card_id,
@@ -711,7 +715,7 @@ def parse_card(
         favored_regimes=regimes,
         read_scope=scope,
         # 問題が無ければ版は 1〜3 のどれか（`CARD_SCHEMA_VERSIONS`）。
-        schema_version=version,
+        schema_version=version_number,
         request=request,
         rationale=rationale,
         idea_kind=idea_kind,
