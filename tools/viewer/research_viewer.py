@@ -81,7 +81,8 @@
   折りたたみ「仮説」「前の版からの変更の要点」（版 1 は「探索する軸」）「詳しい中身」（戦略の説明・
   部品の組み合わせと役割・実験の条件と 2 つの全文・実行の記録を今の順で。D30 の仮置き 39）。
   カードの無い実験は「ルール」と「規則の図」の代わりに 1 文（仮置き 21）、カードがまだ主の作業木に
-  無いときも 1 文（仮置き 38）。
+  無いときも 1 文（仮置き 38）。折りたたみ「仮説」の下には、カードの種類の札と理由の欄（なぜ儲かる
+  はずか）を出す（D47 §3.5、決定 D47-1。版 1・2 のカードは「理由の欄が無い」。判定には使わない）。
 - **「結果」**（D30-12 (a)・D30-13 (a)）: 報告の最初の 2 節（今の報告では「1. 判定」「2. 判定の
   理由」。見出しの字句では決めない。D30 の仮置き 44）を開き、その下に 3 節目からを閉じた
   折りたたみで並べる。「すべて開く／閉じる」は残す。図は出さない（D41 §4.6）。
@@ -129,6 +130,8 @@ from tools.cards import readback
 from tools.cards.figures import FIGURES_CSS
 from tools.ops.hypothesis_cards.card import (
     CARD_ID_PATTERN,
+    IDEA_KINDS,
+    RATIONALE_LABELS,
     SYMBOLS,
     CardFormatError,
     experiment_id_of,
@@ -1077,23 +1080,53 @@ def _rule_part(rule: RuleFigures, version: int) -> str:
     return f"{rule.html}<p class='fig-note muted'>{_esc(note)}</p>"
 
 
+#: 「仮説」の折りたたみの、カードの理由の欄の見出しと、無いときの 1 文（D47 §3.5・§10）。
+REASON_TITLE = "なぜ儲かるはずか（カードの理由の欄。結果を見る前に書いた文。判定には使わない）"
+NO_REASON_TEXT = "理由の欄が無い（書式の版 1・2 のカード）。"
+
+
+def reason_html(card: CardInfo | None) -> str:
+    """「仮説」の折りたたみに足すカードの種類の札と理由の欄（D47 §3.5、決定 D47-1・D47-P11）。
+
+    カードが無い・読めないときは空（ルールの場所に既に 1 文が出る）。版 1・2 のカードは
+    「理由の欄が無い」の 1 文。成績は含まない（カードの文だけ）。
+    """
+    if card is None or card.raw is None:
+        return ""
+    try:
+        parsed = parse_card(card.raw)
+    except CardFormatError:
+        return ""
+    if parsed.rationale is None or parsed.idea_kind is None:
+        return f"<p class='reason muted'>{_esc(NO_REASON_TEXT)}</p>"
+    rows = [("案の種類", IDEA_KINDS[parsed.idea_kind])] + [
+        (RATIONALE_LABELS[key], text) for key, text in parsed.rationale.items()
+    ]
+    body = "".join(f"<tr><th>{_esc(k)}</th><td>{_esc(v)}</td></tr>" for k, v in rows)
+    return (
+        f"<h4 class='reason'>{_esc(REASON_TITLE)}</h4>"
+        f"<table class='kv reason'><tbody>{body}</tbody></table>"
+    )
+
+
 def strategy_html(
     view: VersionView,
     out_dir: Path | None = None,
     previous: VersionView | None = None,
     *,
     rule: RuleFigures | None = None,
+    reason: str = "",
 ) -> str:
     """「戦略」の欄（D43 §5.4.1 の 6。見本 `Strategy.dc.html`）。
 
     ルール → 規則の図（と注記）→ 「詳しい説明 ↗」1 つ → 閉じた折りたたみ「仮説」「前の版からの
     変更の要点」（版 1 は「探索する軸」）「詳しい中身」（仮置き 19〜22）。折りたたみの中身は今までの
     「戦略」の中身のまま。`rule` は `rule_figures` の出力（無ければ 1 文。`default_rule_figures`）。
+    `reason` は「仮説」の下に足すカードの理由の欄（`reason_html`。D47 §3.5）。
     """
     shown = rule if rule is not None else default_rule_figures(view)
-    folds = [
-        _fold("仮説", f"<p class='hypothesis'>{_esc(view.experiment.get('hypothesis', ''))}</p>")
-    ]
+    hypothesis = f"<p class='hypothesis'>{_esc(view.experiment.get('hypothesis', ''))}</p>"
+    folds = [_fold("仮説", hypothesis + reason)]
     if previous is None:
         folds.append(_fold("探索する軸", _axes_table(view.experiment)))
     else:
@@ -1624,6 +1657,7 @@ def _version_payload(
     previous: VersionView | None,
     out_dir: Path | None,
     rule: RuleFigures | None,
+    reason: str = "",
 ) -> dict[str, Any]:
     report = view.report
     return {
@@ -1634,7 +1668,7 @@ def _version_payload(
         "tone": _tone(view),
         "verdict": VERDICT_NAMES.get(view.verdict, view.verdict) if view.verdict else None,
         "previous": previous.version if previous else None,
-        "strategy": strategy_html(view, out_dir, previous, rule=rule),
+        "strategy": strategy_html(view, out_dir, previous, rule=rule, reason=reason),
         "change": change_html(view, previous),
         "reportPreamble": report.preamble if report else "",
         "sections": [{"title": s.title, "html": s.html} for s in report.sections] if report else [],
@@ -1646,10 +1680,11 @@ def strategy_payload(
 ) -> dict[str, Any]:
     """戦略のページに埋め込む材料（全部の版）。`out_dir` は戦略のページを書くフォルダ。"""
     rule = rule_figures(item.card_id, item.card, figures_dir)
+    reason = reason_html(item.card) if item.card_id is not None else ""
     versions: list[dict[str, Any]] = []
     for index, view in enumerate(item.versions):
         previous = item.versions[index - 1] if index > 0 else None
-        payload = _version_payload(view, previous, out_dir, rule)
+        payload = _version_payload(view, previous, out_dir, rule, reason)
         payload["head"] = _head(item, payload["badge"], _moment(view.facts.finished_at), now)
         versions.append(payload)
     pending = None
@@ -2254,6 +2289,8 @@ main h1 .id { font-size: 13px; font-weight: 400; color: var(--muted); margin-lef
 .card h4 { margin: 16px 0 8px; font-size: 13.5px; }
 .card.change { border-color: var(--accent); }
 .hypothesis { font-size: 15px; margin: 0; }
+h4.reason { margin: 12px 0 4px; font-size: 13.5px; }
+p.reason { margin: 8px 0 0; }
 .axis { background: var(--changed); padding: 0 6px; border-radius: 4px; font-weight: 600; }
 .table-wrap { overflow-x: auto; margin: 8px 0; }
 table { border-collapse: collapse; font-size: 13px; min-width: 50%; }

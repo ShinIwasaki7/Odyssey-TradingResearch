@@ -21,6 +21,7 @@ from odyssey_fx.evaluation.adapters.review_store import review_line_bytes
 from odyssey_fx.evaluation.domain.final_validation import CandidateKey, FinalLedgerResult
 from tests.fixtures.evaluation.adoption_review import review_entry, review_lines
 from tests.fixtures.evaluation.trial_ledger import chain, experiment_id, finished, started
+from tests.fixtures.hypothesis_cards import RATIONALE
 from tools.ops.runner_ci.model import (
     Change,
     ChangeStatus,
@@ -140,6 +141,19 @@ def card(mouth: str = "ai", **override: Any) -> dict[str, Any]:
 
 def card_bytes(mouth: str = "ai", **override: Any) -> bytes:
     return dump(card(mouth, **override))
+
+
+def version_3(mouth: str = "ai") -> dict[str, Any]:
+    """`card` に渡すと書式の版 3 になる項目（理由の欄・種類の札。人間の口は `request` も。D47
+    §3.2）。新しく足すカードは版 3 でないと CI が落とす。文は人工の例（数字なし）。"""
+    fields: dict[str, Any] = {
+        "schema_version": 3,
+        "rationale": dict(RATIONALE),
+        "idea_kind": "TREND_FOLLOWING",
+    }
+    if mouth == "human":
+        fields["request"] = "ポンドドルで短い移動平均が長い移動平均を上に抜けたら買う"
+    return fields
 
 
 def run_record(card_id: str = CARD_ID, version: int = 1) -> bytes:
