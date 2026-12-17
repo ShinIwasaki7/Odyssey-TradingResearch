@@ -39,7 +39,7 @@ MISMATCH = "<p class='figure-reason'>カードが台本の後に変わった。�
 MAKING = "<p class='figure-reason'>図を作っている</p>"
 
 
-#: 諦めた記録の結果の識別子ごとの画面の言葉（D43 §9 の決定 16 の案）。
+#: 諦めた記録の結果の識別子ごとの画面の言葉（D43 §9 の決定 16・17）。
 GAVE_UP_WORDS = {
     RESULT_CHECK_FAILED: "台本が機械の検査に落ちた",
     RESULT_LOST: "AI の図の書き手が結果を残さずに消えた（研究の実行基盤の再起動など）",
@@ -59,7 +59,7 @@ def _gave_up(result: str) -> str:
 
 def test_the_gave_up_words_cover_every_result_and_show_no_identifier() -> None:
     """諦めた記録の結果の識別子は、すべて画面の言葉を持つ。言葉にも諦めたときの文にも、英字の
-    識別子・設計書の番号・「実行器」を出さない（D43 §9 の決定 16 の案。仮置き 18）。"""
+    識別子・設計書の番号・「実行器」を出さない（D43 §9 の決定 16・17。仮置き 18）。"""
     words = readback._GAVE_UP_WORDS
     assert set(words) == set(RESULTS)
     for result in RESULTS:

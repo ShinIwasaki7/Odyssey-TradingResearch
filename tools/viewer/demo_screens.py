@@ -25,9 +25,9 @@
   置いたとき（P8）と、外の仕事の記録が読めないとき（P4 の 3 つ目の箱の「数えられません」）と、
   実際の請求が取れないときの 6 つの表示（P4。`bill_*.html`。D43 §7.1 の表の行の順）と、
   止まりの理由の言葉（`runner_reasons.html`。全体の理由 2 つ・AWS の起動の理由・止まっている
-  カードの理由。D43 §9 の決定 16 の案）。
+  カードの理由。D43 §9 の決定 16・17）。
 - `variants/figure_gave_up/<カード>.html`: 図の書き手が図を作るのを諦めたときの詳しい説明の
-  ページ（規則の図の場所の文。D43 §9 の決定 16 の案）。
+  ページ（規則の図の場所の文。D43 §9 の決定 16・17）。
 - `variants/results_fallback/`: 実行基盤の状態が読めないときの一覧（R13）。
   `variants/results_stale/`: 作業用の写しを 2 時間前に取ってきた一覧（R15。開くと右端が橙）。
 
@@ -91,7 +91,7 @@ _ONLY_FINISHED: Final = (("h-20261201-dow-fib-sample", "human", "AUDUSD", "done"
 #: 上限を置いた場合（P8）だけに足す、上限で待っている架空の AI のカード。
 _CAPPED_AI_CARD: Final = "a-20261213-session-break"
 #: 止まりの理由の言葉を見る場合（`variants/runner_reasons.html`）だけに足す、止まっている架空の
-#: カード（D43 §9 の決定 16 の案）。
+#: カード（D43 §9 の決定 16・17）。
 _STOPPED_CARD: Final = ("a-20261211-swing-retest", "ai", "GBPUSD")
 #: その場合の全体の止まりの理由と、カードの止まりの理由（どれも架空の状態。言葉を見るため）。
 _DEMO_GLOBAL_REASONS: Final = ("SAME_FAILURE_TWICE", "USAGE_LIMIT", "CLOUD_BUDGET")
@@ -305,7 +305,7 @@ def _write_state(
     """架空の研究の実行基盤の状態（動いているカード 1 枚・終わったカード 1 枚）と場所の記録。
 
     `stopped_reasons` があれば、その理由で止まっている架空のカード（`_STOPPED_CARD`）を 1 枚足す
-    （止まりの理由の言葉を見る場合。D43 §9 の決定 16 の案）。
+    （止まりの理由の言葉を見る場合。D43 §9 の決定 16・17）。
     """
     store = StateStore(repo / "runs" / "runner" / "state")
     running = CardState(
@@ -780,7 +780,7 @@ def build(out: Path, *, now: datetime | None = None) -> list[Path]:
             if code != 0:
                 raise RuntimeError(f"詳しい説明を作れなかった: {path.name}（終了コード {code}）")
             written.append(target)
-        # 2'. 図の書き手が図を作るのを諦めたときの詳しい説明のページ（D43 §9 の決定 16 の案）。
+        # 2'. 図の書き手が図を作るのを諦めたときの詳しい説明のページ（D43 §9 の決定 16・17）。
         #     待ちのカードに、架空の「諦めた」の記録だけを置く（台本は置かない）。
         written.append(_gave_up_page(repo, out / "variants" / "figure_gave_up", Path(temp)))
         # 3. 戦略と結果（一覧のページと戦略のページ。D43 §5）。
@@ -798,7 +798,7 @@ def build(out: Path, *, now: datetime | None = None) -> list[Path]:
         cases: dict[str, dict[str, Any]] = {
             "runner_paused": {"reasons": [OpenReason(reason="HUMAN_PAUSE")]},
             "runner_stale": {"step_ago": timedelta(minutes=20)},
-            # 止まりの理由の言葉（D43 §9 の決定 16 の案）: 全体・AWS の起動・カードの 3 か所。
+            # 止まりの理由の言葉（D43 §9 の決定 16・17）: 全体・AWS の起動・カードの 3 か所。
             "runner_reasons": {
                 "reasons": [OpenReason(reason=item) for item in _DEMO_GLOBAL_REASONS],
                 "stopped_reasons": _DEMO_CARD_REASONS,

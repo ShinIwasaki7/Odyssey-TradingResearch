@@ -596,7 +596,7 @@ def test_the_machine_check_is_not_run_unless_asked(
 
 def test_chapter_7_names_the_chapters_to_compare_without_a_design_number() -> None:
     """章 7 の説明の文は、見比べる 2 つの章を見出しの名前で示し、設計書の番号（D30-4）を画面に
-    出さない（D43 §9 の決定 16 の案）。"""
+    出さない（D43 §9 の決定 16・17）。"""
     page = build(card_bytes(card_data())).html
     chapter = page.split("<section id='numbers'>", 1)[1].split("</section>", 1)[0]
     assert (

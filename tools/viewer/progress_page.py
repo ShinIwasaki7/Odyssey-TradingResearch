@@ -128,7 +128,7 @@ SYSTEM_PATH: Final = ("/usr/bin", "/bin", "/usr/sbin", "/sbin")
 #: 研究の実行基盤の画面の言葉（D43 §9。コード・設計書・issue の言葉は「実行器」のまま。仮置き 18）。
 RUNNER_NAME: Final = "研究の実行基盤"
 #: 止まりの理由の識別子を画面に出す言葉（D43 §9。`HUMAN_PAUSE` は 2026-12-16 の人間の決定 14、
-#: ほかは決定 16 の案）。研究の実行基盤の理由の表（`tools/ops/research_runner/reasons.py` の
+#: ほかは決定 16・17）。研究の実行基盤の理由の表（`tools/ops/research_runner/reasons.py` の
 #: `REASONS`）の全部の識別子を持ち、言葉は各行の問いの文（D25 §4.7）と「起きたこと」（D25 §4.6）に
 #: 合わせて、なぜ止まったかを 1 文で言う（識別子を添えない）。表に無い理由は識別子のまま出す
 #: （言葉を決めていない理由を推し量って言い換えない）。issue・ログの言葉は変えない（仮置き 18）。
@@ -571,7 +571,7 @@ def _reasons_text(reasons: Sequence[str]) -> str:
     """止まりの理由の並びを画面の言葉にする（`_REASON_WORDS` に無い理由は識別子のまま）。
 
     2 つ以上の理由は「／」で区切る（言葉の中に「、」があるので、「、」でつなぐと切れ目が読めない。
-    D43 §9.1 の決定 16 の案）。
+    D43 §9.1 の決定 16・17）。
     """
     return "／".join(_REASON_WORDS.get(reason, reason) for reason in reasons)
 

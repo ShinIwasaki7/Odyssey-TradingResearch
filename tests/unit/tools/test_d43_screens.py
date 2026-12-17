@@ -239,7 +239,7 @@ _IDENTIFIER_LIKE = re.compile(r"[A-Z]{2,}_[A-Z_]+|\bD\d\d|§|実行器")
 
 
 def test_every_runner_reason_has_screen_words_without_identifiers() -> None:
-    """研究の実行基盤の理由の表のすべての識別子が画面の言葉を持つ（D43 §9 の決定 16 の案）。
+    """研究の実行基盤の理由の表のすべての識別子が画面の言葉を持つ（D43 §9 の決定 16・17）。
 
     実行基盤に理由が足されたら、ここが落ちて言葉の足し忘れに気づく。言葉には英字の識別子・
     設計書の番号・「実行器」を入れない。`HUMAN_PAUSE` は人間の決定 14 の言葉のまま。
@@ -264,7 +264,7 @@ def test_a_reason_without_words_is_shown_as_its_identifier() -> None:
 
 def test_p3_stop_reasons_are_shown_in_words_in_all_three_places(demo: Path) -> None:
     """未解除の理由・AWS の起動・止まっているカードの行の 3 か所で、識別子でなく言葉を出す
-    （D43 §9 の決定 16 の案）。"""
+    （D43 §9 の決定 16・17）。"""
     page = _read(demo / "variants" / "runner_reasons.html")
     words = progress_page._REASON_WORDS
     stop = "／".join(words[item] for item in ("SAME_FAILURE_TWICE", "USAGE_LIMIT"))
@@ -278,7 +278,7 @@ def test_p3_stop_reasons_are_shown_in_words_in_all_three_places(demo: Path) -> N
 
 def test_d_the_gave_up_figure_says_what_happened_and_what_to_type(demo: Path) -> None:
     """図を作るのを諦めたときは、理由の言葉と、人間が打つコマンド（カードの識別子入り）を出す
-    （D43 §9 の決定 16 の案）。結果の識別子は出さない。"""
+    （D43 §9 の決定 16・17）。結果の識別子は出さない。"""
     card = "h-20261212-range-breakout"
     page = _read(demo / "variants" / "figure_gave_up" / f"{card}.html")
     assert (
