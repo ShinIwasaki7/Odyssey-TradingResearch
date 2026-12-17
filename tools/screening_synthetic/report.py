@@ -34,7 +34,13 @@ from tools.screening_synthetic.config import GroupKind, SignalGroup, SyntheticCo
 from tools.screening_synthetic.experiment import CardRow, ReplicateResult, TrialRow
 from tools.screening_synthetic.signals import signal_count
 
-__all__ = ["SUMMARY_SCHEMA", "build_summary", "render_markdown", "trial_document"]
+__all__ = [
+    "EXIT_REFERENCE_NOTE",
+    "SUMMARY_SCHEMA",
+    "build_summary",
+    "render_markdown",
+    "trial_document",
+]
 
 #: 要約の形の版。
 SUMMARY_SCHEMA: Final = 1
@@ -44,6 +50,12 @@ _PLACES: Final = Decimal("0.001")
 _Z95: Final = Decimal("1.959963984540054")
 
 _HORIZON_LABELS: Final = {15: "15 分", 60: "1 時間", 240: "4 時間", 1440: "24 時間"}
+
+#: 出口の参考の列の注記（2 つの列は値動きの作りが違うので、差には流れそのものが含まれる）。
+EXIT_REFERENCE_NOTE: Final = (
+    "注: 参考の 2 列は、流れのある人工の値動き（この組）と流れの無い人工の値動き（でたらめな組）を"
+    "並べている。平均 R の差には、出口の働きだけでなく、値動きの流れそのものの違いも含まれる。"
+)
 
 #: 時間帯の区分の、人が読む名前。
 _SESSION_LABELS: Final = {
@@ -354,6 +366,8 @@ def render_markdown(config: SyntheticConfig, summary: dict[str, Any], *, config_
         "トレーリングストップで閉じたときの平均（R。最初のストップロス 1 R、"
         f"{config.signal.trail_r} R の幅で寄せる、最長 {config.signal.max_hold_minutes} 分）で、"
         "前さばきの計算には入らない。",
+        "",
+        EXIT_REFERENCE_NOTE,
         "",
         f"| 合図の数 | カード | 判定できない試行 | {_line_headers(lines, '落とした割合')} |"
         " 参考: トレーリングストップの平均 R（この組） | 参考: 同（でたらめな組） |",

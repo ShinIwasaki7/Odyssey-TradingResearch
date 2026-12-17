@@ -48,7 +48,7 @@ from tools.screening_synthetic.config import (
 )
 from tools.screening_synthetic.experiment import run_replicate, run_replicates
 from tools.screening_synthetic.market import SyntheticMarket, generate_market, points_to_price
-from tools.screening_synthetic.report import build_summary, render_markdown
+from tools.screening_synthetic.report import EXIT_REFERENCE_NOTE, build_summary, render_markdown
 from tools.screening_synthetic.run import OutputLocationError, execute, main
 from tools.screening_synthetic.signals import signal_at, signal_count, trailing_r
 
@@ -476,6 +476,9 @@ def test_the_markdown_says_it_is_synthetic_and_does_not_pick_a_line(first_run: P
     text = (first_run / "summary.md").read_text(encoding="utf-8")
     assert "すべて人工の値" in text
     assert "この表は線を決めない" in text
+    # 出口の参考の列の差には、値動きの流れそのものの違いも含まれる、という注記。
+    assert EXIT_REFERENCE_NOTE in text
+    assert "値動きの流れそのもの" in EXIT_REFERENCE_NOTE
     for word in ("推奨", "おすすめ", "勧め"):
         assert word not in text
     # 人が読む表に内部の名前（組の識別子・時間帯の識別子）を出さない。
