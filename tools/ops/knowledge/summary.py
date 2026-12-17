@@ -287,6 +287,10 @@ def check_summary(name: str, text: str) -> list[str]:
     if matched is None:
         return [f"ファイル名が `k-<英小文字・数字・->.md` の形でない（{name!r}）"]
     problems: list[str] = []
+    if "sealed" in name:
+        # 実行器の束の守りは名前に `sealed` を含むものを封印データとして止める（D25 §5.2）。
+        # その名前の要約が main に入ると発想役の束を作れなくなるので、先に落とす。
+        problems.append("ファイル名に `sealed` を含む（束の守りが封印データの名前として止める）")
     split = _split(text)
     if split is None:
         problems.append("前付け（`---` の行で囲んだ YAML）が無い")

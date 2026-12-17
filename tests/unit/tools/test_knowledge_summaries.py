@@ -168,6 +168,17 @@ def test_a_file_name_outside_the_pattern_fails(name: str) -> None:
     assert any("ファイル名" in p for p in check_summary(name, _text()))
 
 
+def test_a_name_the_bundle_guard_treats_as_sealed_fails() -> None:
+    # 束の守り（`forbidden_reason`）は `sealed` を含む名前を写さずに止めるので、検査で先に落とす。
+    from tools.ops.research_runner.bundle import forbidden_reason
+
+    name = "k-sealed-bid.md"
+    assert forbidden_reason(f"repo:{KNOWLEDGE_DIR}/{name}") is not None
+    text = _text(_with(id="k-sealed-bid"))
+    assert any("`sealed`" in p for p in check_summary(name, text))
+    assert forbidden_reason(f"repo:{KNOWLEDGE_DIR}/{NAME}") is None
+
+
 def test_no_front_matter_or_broken_yaml_fails() -> None:
     assert any("前付け" in p for p in check_summary(NAME, _body()))
     assert any("YAML" in p for p in check_summary(NAME, f"---\nid: [\n---\n{_body()}"))
