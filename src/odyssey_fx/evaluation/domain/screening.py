@@ -45,6 +45,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 from decimal import Decimal, localcontext
 from enum import Enum
+from types import MappingProxyType
 from typing import Final
 
 from odyssey_fx.backtest.domain.orders import OrderSide
@@ -298,6 +299,12 @@ class CandidatePool:
 
     `strata` は段ごとの候補の時刻（昇順）。候補の無い段は持たない。`bounds` は候補の ATR から
     作った段の境で、合図の段にも同じ境を使う。
+
+    `strata` は構築のときに写しを取り、読み取り専用の対応表（`MappingProxyType`）として持つ
+    （呼び出し元の辞書を後で変えても、プールの候補と `candidate_count` は食い違わない）。期間が研究
+    期間の外に届くとき・候補になれない時刻（`is_candidate_start` が偽）や段の中で昇順でない時刻が
+    あるときは、直接構築しても `candidate_pool` と同じく拒む。段の割り当て（時間帯と ATR の段）は
+    `candidate_pool` が決める。
     """
 
     period: Interval
@@ -308,11 +315,26 @@ class CandidatePool:
     def __post_init__(self) -> None:
         if not isinstance(self.period, Interval) or not isinstance(self.bounds, TierBounds):
             raise KernelValueError("CandidatePool requires a period and TierBounds")
-        if not isinstance(self.strata, Mapping) or not all(
-            isinstance(stratum, Stratum) and isinstance(times, tuple) and times
-            for stratum, times in self.strata.items()
-        ):
-            raise KernelValueError("CandidatePool.strata maps a Stratum to non-empty times")
+        require_minute_window(self.period, self.period)
+        if not isinstance(self.strata, Mapping):
+            raise KernelValueError("CandidatePool.strata must be a Mapping")
+        copied = dict(self.strata)
+        for stratum, times in copied.items():
+            if not isinstance(stratum, Stratum) or not isinstance(times, tuple) or not times:
+                raise KernelValueError("CandidatePool.strata maps a Stratum to non-empty times")
+            previous: UtcTime | None = None
+            for start in times:
+                if not isinstance(start, UtcTime):
+                    raise KernelValueError("CandidatePool.strata holds UtcTime values")
+                if previous is not None and start <= previous:
+                    raise KernelValueError("CandidatePool.strata holds ascending times")
+                if not is_candidate_start(start, self.period):
+                    raise MinuteWindowViolation(
+                        f"the candidate {start} is outside the screening period {self.period} or"
+                        " its last horizon passes the period end (D46 §3.8, 決定 D46-P6)"
+                    )
+                previous = start
+        object.__setattr__(self, "strata", MappingProxyType(copied))
         _require_int(self.candidate_count, "CandidatePool.candidate_count", 0)
         if self.candidate_count != sum(len(times) for times in self.strata.values()):
             raise KernelValueError("CandidatePool.candidate_count must match the strata")

@@ -304,6 +304,40 @@ def test_the_pool_groups_the_candidates_by_stratum() -> None:
         candidate_pool(PERIOD, [(times[1], ATR), (times[0], ATR), (times[2], ATR)])
 
 
+def test_the_pool_keeps_its_own_read_only_copy_of_the_strata() -> None:
+    tokyo = Stratum(TradingSession.TOKYO, VolatilityTier.LOW)
+    times = tuple(moment for moment in _candidate_times() if 0 <= moment.value.hour < 6)[:30]
+    source = {tokyo: times}
+    pool = CandidatePool(
+        period=PERIOD, bounds=TierBounds(ATR, ATR), strata=source, candidate_count=30
+    )
+    source.clear()
+    assert pool.times(tokyo) == times and pool.candidate_count == 30
+    with pytest.raises(TypeError):
+        pool.strata[tokyo] = ()  # type: ignore[index]
+    assert not hasattr(pool.strata, "clear")
+
+
+def test_a_directly_built_pool_refuses_times_outside_the_period() -> None:
+    tokyo = Stratum(TradingSession.TOKYO, VolatilityTier.LOW)
+    late = PERIOD.end - timedelta(hours=23)
+    with pytest.raises(MinuteWindowViolation):
+        CandidatePool(
+            period=PERIOD, bounds=TierBounds(ATR, ATR), strata={tokyo: (late,)}, candidate_count=1
+        )
+    beyond = Interval(_t("2023-12-01T00:00:00Z"), _t("2024-01-05T00:00:00Z"))
+    with pytest.raises(MinuteWindowViolation):
+        CandidatePool(period=beyond, bounds=TierBounds(ATR, ATR), strata={}, candidate_count=0)
+    first = PERIOD.start
+    with pytest.raises(KernelValueError):
+        CandidatePool(
+            period=PERIOD,
+            bounds=TierBounds(ATR, ATR),
+            strata={tokyo: (first + timedelta(minutes=1), first)},
+            candidate_count=2,
+        )
+
+
 def _bar(start: str, open_bid: str) -> Bar:
     begin = _t(start)
     interval = Interval(start=begin, end=begin + timedelta(minutes=1))
