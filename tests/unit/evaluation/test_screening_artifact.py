@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import json
+from decimal import Inexact, localcontext
 from pathlib import Path
 
 import pytest
@@ -110,3 +111,13 @@ def test_both_files_are_written_new_and_never_overwritten(
     with pytest.raises(FileExistsError):
         write_screening(tmp_path / "attempt-1", other)
     assert json_path.read_bytes() == screening_json_bytes(card)
+
+
+def test_the_display_does_not_depend_on_the_callers_decimal_context(
+    card: ScreeningArtifact,
+) -> None:
+    expected = screening_markdown(card)
+    with localcontext() as context:
+        context.prec = 4
+        context.traps[Inexact] = True
+        assert screening_markdown(card) == expected

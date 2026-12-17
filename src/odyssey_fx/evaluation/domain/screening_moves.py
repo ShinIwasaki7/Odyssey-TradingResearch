@@ -369,12 +369,14 @@ def measure_candidate(
 class HourlyAtr:
     """その時刻に公開済みの 1 時間足の ATR（14 本。決定 D46-P5）。
 
-    `published` は 1 時間足ごとの「その足までの全部の足が公開済みになる時刻」（昇順）、`values` は
-    その足までで作った ATR（足が `ATR_PERIOD` ＋ 1 本そろうまでは `None`）。`build` で作る。
+    `starts` は 1 時間足の始まり（昇順）、`values` はその足までの直近 `ATR_PERIOD` ＋ 1 本で作った
+    ATR（足が `ATR_PERIOD` ＋ 1 本そろうまでは `None`）、`ready` はその ATR の計算に使う足が全部
+    公開済みになる時刻（使う足の公開時刻の最大。ATR が無い足はその足の公開時刻）。`build` で作る。
     """
 
-    published: tuple[UtcTime, ...]
+    starts: tuple[UtcTime, ...]
     values: tuple[Decimal | None, ...]
+    ready: tuple[UtcTime, ...]
 
     @classmethod
     def build(
@@ -406,14 +408,12 @@ class HourlyAtr:
                     f" [{period.start}, {period.end}); nothing was computed (D46 §3.8)"
                 )
             previous_start = bar.bar_start
-        # その足までの全部の足が公開済みになる時刻（公開時刻の累積の最大）。遅延シナリオで前の足の
-        # 公開が後の足より遅れても、まだ公開されていない足を含む ATR は使わない。
         published: list[UtcTime] = []
         for bar in items:
             moment = published_at(bar)
             if not isinstance(moment, UtcTime):
                 raise KernelValueError("HourlyAtr.build requires UtcTime publication times")
-            published.append(moment if not published else max(published[-1], moment))
+            published.append(moment)
         ranges: list[Decimal] = []
         values: list[Decimal | None] = []
         divisor = decimal_from_int(ATR_PERIOD)
@@ -433,11 +433,30 @@ class HourlyAtr:
                 for value in ranges[-ATR_PERIOD:]:
                     total = total + value
                 values.append(total / divisor)
-        return cls(published=tuple(published), values=tuple(values))
+        # ATR の計算に使う足（直近 `ATR_PERIOD` ＋ 1 本）が全部公開済みになる時刻。遅延シナリオで
+        # 前の足の公開が遅れても、まだ公開されていない足を含む ATR は使わず、計算に使わない足の
+        # 遅れは待たない。
+        ready = tuple(
+            published[index]
+            if values[index] is None
+            else max(published[index - ATR_PERIOD : index + 1])
+            for index in range(len(items))
+        )
+        return cls(
+            starts=tuple(bar.bar_start for bar in items),
+            values=tuple(values),
+            ready=ready,
+        )
 
     def at(self, moment: UtcTime) -> Decimal | None:
-        """`moment` に、それまでの全部の足が公開済みの最後の 1 時間足の ATR（無ければ `None`）。"""
-        index = bisect_right(self.published, moment) - 1
+        """`moment` に使える最後の ATR（使う足が全部公開済みの ATR のうち、一番新しい足のもの）。
+
+        `moment` より前に始まった足から新しい順に見て、計算に使う足が全部公開済みの最初の足の
+        ATR を返す（無ければ `None`）。
+        """
+        index = bisect_right(self.starts, moment) - 1
+        while index >= 0 and self.ready[index] > moment:
+            index -= 1
         return None if index < 0 else self.values[index]
 
 

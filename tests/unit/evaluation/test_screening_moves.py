@@ -402,7 +402,7 @@ def test_an_hourly_bar_outside_the_period_is_a_structural_error() -> None:
         HourlyAtr.build(period=PERIOD, bars=bars, published_at=_published)
 
 
-def test_an_atr_waits_until_every_bar_behind_it_is_published() -> None:
+def test_an_atr_waits_only_for_the_bars_it_uses() -> None:
     bars = _hours(PERIOD.start, ATR_PERIOD + 2)
     # 1 本目の公開が遅れ、16 本目の終わりの 1 時間後まで公開されない（人工の遅延）。
     late = bars[-1].bar_end + _HOUR
@@ -412,6 +412,8 @@ def test_an_atr_waits_until_every_bar_behind_it_is_published() -> None:
         return late if bar.bar_start == first else bar.available_at
 
     atr = HourlyAtr.build(period=PERIOD, bars=bars, published_at=published)
-    # 15 本目・16 本目の ATR は 1 本目の公開を待つ（まだ公開されていない足を含む ATR は使わない）。
-    assert atr.at(bars[-1].bar_end) is None
+    # 15 本目の ATR は 1 本目を使うので、1 本目の公開を待つ（まだ公開されていない足は使わない）。
+    assert atr.at(bars[ATR_PERIOD].bar_end) is None
+    # 16 本目の ATR は 2〜16 本目だけを使うので、1 本目の遅れを待たない。
+    assert atr.at(bars[-1].bar_end) == _d("0.1")
     assert atr.at(late) == _d("0.1")
