@@ -18,7 +18,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import replace
+from dataclasses import fields, replace
 from datetime import timedelta
 from decimal import Decimal
 from typing import Final
@@ -732,6 +732,61 @@ def test_the_mode_and_the_line_must_agree() -> None:
     for bad in ("0", "1", "-0.1"):
         with pytest.raises(KernelValueError):
             ScreeningLine(_d(bad))
+
+
+def test_the_artifact_holds_counts_and_tables_but_no_per_signal_values() -> None:
+    """成果物は件数と表だけ（決定 D46-I10）。合図ごとの値（時刻・向き・値動き）の欄を持たない。
+
+    欄の名前の集合を固定する。合図ごとの値を足すときは、決定を改めてからこの試験を直す。
+    """
+    assert {item.name for item in fields(ScreeningResult)} == {
+        "screening_version",
+        "period",
+        "tier_bounds",
+        "permutation_count",
+        "mode",
+        "line",
+        "trials",
+        "line_hits",
+        "verdict",
+    }
+    assert {item.name for item in fields(TrialScreening)} == {
+        "trial_index",
+        "seed",
+        "permutation_count",
+        "signal_count",
+        "merged_count",
+        "atr_undecided_count",
+        "thin_stratum_count",
+        "compared_count",
+        "horizons",
+        "edge_count",
+        "edge_ratio_signal",
+        "edge_ratio_random",
+        "round_trip_cost_r",
+        "status",
+    }
+    assert {item.name for item in fields(HorizonScreening)} == {
+        "horizon_minutes",
+        "measured_count",
+        "r_count",
+        "atr_count",
+        "past_period_end_count",
+        "no_record_count",
+        "signal_mean_r",
+        "random_median_r",
+        "rank_r",
+        "signal_mean_atr",
+        "random_median_atr",
+        "rank_atr",
+        "signal_favorable_share",
+        "random_favorable_share",
+    }
+    # 合図の材料の型・値動きの型・時刻の並びは、成果物のどの欄の型にも現れない。
+    per_signal = ("ScreeningSignal", "PostEntryMove", "CandidateMoves", "UtcTime", "OrderSide")
+    for kind in (ScreeningResult, TrialScreening, HorizonScreening):
+        for item in fields(kind):
+            assert not any(name in str(item.type) for name in per_signal), (kind, item.name)
 
 
 def test_the_result_carries_the_verdict_and_the_line_hits() -> None:
