@@ -48,7 +48,12 @@ from tools.screening_synthetic.config import (
 )
 from tools.screening_synthetic.experiment import run_replicate, run_replicates
 from tools.screening_synthetic.market import SyntheticMarket, generate_market, points_to_price
-from tools.screening_synthetic.report import EXIT_REFERENCE_NOTE, build_summary, render_markdown
+from tools.screening_synthetic.report import (
+    EXIT_REFERENCE_NOTE,
+    TRIAL_UNIT_LABEL,
+    build_summary,
+    render_markdown,
+)
 from tools.screening_synthetic.run import OutputLocationError, execute, main
 from tools.screening_synthetic.signals import signal_at, signal_count, trailing_r
 
@@ -484,6 +489,35 @@ def test_the_markdown_says_it_is_synthetic_and_does_not_pick_a_line(first_run: P
     # 人が読む表に内部の名前（組の識別子・時間帯の識別子）を出さない。
     for word in ("random", "entry_edge", "session_bias", "exit_edge", "LONDON"):
         assert word not in text
+
+
+def test_the_tables_show_the_card_unit_and_the_trial_unit_side_by_side(first_run: Path) -> None:
+    # 人間の決定（2026-12-18、仮置き 4・5）: 表にカードの単位と 1 試行の単位の割合を両方出し、
+    # 並べて読む。どちらにも 95% の幅を付ける（仮置き 6）。
+    text = (first_run / "summary.md").read_text(encoding="utf-8")
+    summary = json.loads((first_run / "summary.json").read_text(encoding="utf-8"))
+    for line in LINES:
+        assert f"線 {line}: {TRIAL_UNIT_LABEL}" in text
+    assert "（カードの単位）" in text
+    # 表 1〜4 のそれぞれに、線ごとの 1 試行の単位の列がある。
+    assert text.count(f"線 {LINES[0]}: {TRIAL_UNIT_LABEL}") == 4
+    # どの表も、見出しと各行の列の数がそろう。
+    tables: list[list[str]] = []
+    previous = False
+    for row in text.splitlines():
+        if row.startswith("|"):
+            if not previous:
+                tables.append([])
+            tables[-1].append(row)
+        previous = row.startswith("|")
+    for table in tables:
+        assert len({row.count("|") for row in table}) == 1, table[0]
+    # 1 試行の単位の値は、要約の数え上げと同じ値と幅。
+    random_row = summary["rows"][0]
+    for line in random_row["lines"]:
+        assert line["trials_total"] == random_row["trials"]
+        wilson = line["trial_hit_share_wilson95"]
+        assert f"{line['trial_hit_share']}（{wilson[0]}〜{wilson[1]}）" in text
 
 
 def test_a_strong_entry_edge_passes_and_the_core_classifies_the_card() -> None:

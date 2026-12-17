@@ -188,7 +188,9 @@ def _group_summary(
                 "drop_share": _fmt(_share(dropped, len(cards))),
                 "drop_share_wilson95": _wilson(dropped, len(cards)),
                 "trial_hits": trial_hits,
+                "trials_total": trial_total,
                 "trial_hit_share": _fmt(_share(trial_hits, trial_total)),
+                "trial_hit_share_wilson95": _wilson(trial_hits, trial_total),
             }
         )
     ranks: dict[str, str | None] = {}
@@ -279,6 +281,33 @@ def _line_headers(lines: Sequence[str], label: str) -> str:
     return " | ".join(f"線 {line}: {label}" for line in lines)
 
 
+#: 1 試行の単位の列の見出し（カードの単位の列と並べる。人間の決定 2026-12-18 の仮置き 4・5）。
+TRIAL_UNIT_LABEL: Final = "1 試行が線に当たった割合（試行の単位）"
+
+
+def _trial_cell(line: dict[str, Any]) -> str:
+    """1 試行の単位の割合と、その 95% の幅。"""
+    share = line["trial_hit_share"]
+    if share is None:
+        return "—"
+    wilson = line["trial_hit_share_wilson95"]
+    return f"{share}（{wilson[0]}〜{wilson[1]}）"
+
+
+def _paired_headers(lines: Sequence[str], card_label: str) -> str:
+    """候補の線ごとに、カードの単位の列と 1 試行の単位の列の見出しを並べる。"""
+    return " | ".join(
+        f"線 {line}: {card_label}（カードの単位） | 線 {line}: {TRIAL_UNIT_LABEL}" for line in lines
+    )
+
+
+def _paired_cells(row: dict[str, Any], *, complement: bool = False) -> str:
+    """候補の線ごとに、カードの単位の割合と 1 試行の単位の割合を並べる。"""
+    return " | ".join(
+        f"{_cell_share(line, complement=complement)} | {_trial_cell(line)}" for line in row["lines"]
+    )
+
+
 def _rows_of(summary: dict[str, Any], kind: GroupKind) -> list[dict[str, Any]]:
     return [row for row in summary["rows"] if row["kind"] == kind.value]
 
@@ -299,6 +328,9 @@ def render_markdown(config: SyntheticConfig, summary: dict[str, Any], *, config_
         "- 「落とした」= カードの全試行が線に当たった（R の順位が、出た全時点で線以下）。"
         "判定できない（件数が少ない）試行は線に当たらない側に数える（決定 D46-P9・D46-I8）。",
         "- 括弧の中は 95% の幅（ウィルソンの幅）。カードの数が少ないと幅は広い。",
+        "- 各線に 2 列ある。「カードの単位」は全試行が線に当たってカードを落とした割合、"
+        "「試行の単位」は 1 試行が線に当たった割合。人工のカードの試行は互いに独立に作って"
+        "いるので、カードの単位は試行の単位より小さく（落ちにくい側に）出る。2 列を並べて読む。",
         f"- 設定のハッシュ: `{config_digest[:16]}`。期間（ラベル）: {config.period.start}〜"
         f"{config.period.end}。組と段ごとのカード: {config.replicates} 枚。1 枚の試行:"
         f" {config.trials_per_card} 個。ランダムな並びの回数: {config.permutation_count} 回。",
@@ -308,11 +340,11 @@ def render_markdown(config: SyntheticConfig, summary: dict[str, Any], *, config_
         "合図の後の値動きに何も足していない。落とさなかった割合が「通す誤り」（通しても、今のまま"
         "全期間の検証を受けるので、困るのは計算の節約が減ることだけ。D46 §7.1）。",
         "",
-        f"| 合図の数 | カード | 判定できない試行 | {_line_headers(lines, '通す誤り')} |",
-        "|---|---|---|" + "---|" * len(lines),
+        f"| 合図の数 | カード | 判定できない試行 | {_paired_headers(lines, '通す誤り')} |",
+        "|---|---|---|" + "---|" * (2 * len(lines)),
     ]
     for row in _rows_of(summary, GroupKind.RANDOM):
-        cells = " | ".join(_cell_share(line, complement=True) for line in row["lines"])
+        cells = _paired_cells(row, complement=True)
         out.append(f"| {row['level_label']} | {row['cards']} | {_few(row)} | {cells} |")
     out += [
         "",
@@ -323,11 +355,11 @@ def render_markdown(config: SyntheticConfig, summary: dict[str, Any], *, config_
         "足した。落とした割合が「落とす誤り」（良い案を全期間の検証に送れない。D46 §7.1）。",
         "",
         "| 優位性の大きさ | 合図の数 | カード | 判定できない試行 |"
-        f" {_line_headers(lines, '落とす誤り')} |",
-        "|---|---|---|---|" + "---|" * len(lines),
+        f" {_paired_headers(lines, '落とす誤り')} |",
+        "|---|---|---|---|" + "---|" * (2 * len(lines)),
     ]
     for row in _rows_of(summary, GroupKind.ENTRY_EDGE):
-        cells = " | ".join(_cell_share(line) for line in row["lines"])
+        cells = _paired_cells(row)
         out.append(
             f"| {row['edge_r']} R | {row['level_label']} | {row['cards']} | {_few(row)} | {cells} |"
         )
@@ -341,12 +373,12 @@ def render_markdown(config: SyntheticConfig, summary: dict[str, Any], *, config_
         "その時間帯にだけその向きで合図を置いた（合図そのものには何も足していない）。でたらめな合図と同じくらい"
         "落ちれば、時間帯をそろえる比べがくせを「ランダムと同じ」と見ている。",
         "",
-        f"| 合図の数 | カード | 判定できない試行 | {_line_headers(lines, '落とした割合')} |"
-        f" {_line_headers(lines, 'でたらめな合図の落とした割合')} |",
-        "|---|---|---|" + "---|" * (2 * len(lines)),
+        f"| 合図の数 | カード | 判定できない試行 | {_paired_headers(lines, '落とした割合')} |"
+        f" {_line_headers(lines, 'でたらめな合図の落とした割合（カードの単位）')} |",
+        "|---|---|---|" + "---|" * (3 * len(lines)),
     ]
     for row in _rows_of(summary, GroupKind.SESSION_BIAS):
-        cells = " | ".join(_cell_share(line) for line in row["lines"])
+        cells = _paired_cells(row)
         base = random_rows.get(row["level"])
         base_cells = (
             " | ".join(_cell_share(line) for line in base["lines"])
@@ -369,12 +401,12 @@ def render_markdown(config: SyntheticConfig, summary: dict[str, Any], *, config_
         "",
         EXIT_REFERENCE_NOTE,
         "",
-        f"| 合図の数 | カード | 判定できない試行 | {_line_headers(lines, '落とした割合')} |"
+        f"| 合図の数 | カード | 判定できない試行 | {_paired_headers(lines, '落とした割合')} |"
         " 参考: トレーリングストップの平均 R（この組） | 参考: 同（でたらめな組） |",
-        "|---|---|---|" + "---|" * len(lines) + "---|---|",
+        "|---|---|---|" + "---|" * (2 * len(lines)) + "---|---|",
     ]
     for row in _rows_of(summary, GroupKind.EXIT_EDGE):
-        cells = " | ".join(_cell_share(line) for line in row["lines"])
+        cells = _paired_cells(row)
         base = random_rows.get(row["level"])
         base_trailing = (
             "—" if base is None or base["trailing_mean_r"] is None else base["trailing_mean_r"]
