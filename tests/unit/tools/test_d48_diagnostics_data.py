@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import ast
 import json
+from dataclasses import replace
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -17,6 +18,7 @@ import pytest
 
 from odyssey_fx.backtest.domain.orders import CloseCause, OrderSide
 from odyssey_fx.evaluation.adapters.fs_store import read_trade_diagnostics
+from odyssey_fx.evaluation.domain import trade_diagnostics
 from odyssey_fx.evaluation.domain.trade_diagnostics import (
     MIN_SEGMENT_TRADES,
     CostRowKind,
@@ -47,6 +49,7 @@ from tools.viewer.diagnostics_data import (
     REASON_NO_DIGEST,
     DiagnosticsCache,
     DiagnosticsState,
+    DiagnosticsSummary,
     ExcursionPoints,
     Guarded,
     Missing,
@@ -162,6 +165,40 @@ def test_a_missing_075_threshold_gives_no_value_instead_of_failing(
     summary = _read(tmp_path, outcome).of(STANDARD).summary
     assert summary is not None and isinstance(summary.excursions, ExcursionPoints)
     assert summary.excursions.win_mae_share == Guarded(True, None)
+
+
+def test_a_schema_4_file_with_width_tables_gives_the_same_summary(tmp_path: Path) -> None:
+    """形の版 4（D44 の実装 PR 4。幅の近似の表つき・診断の版 2）も読み、要点は版 3 と同じ値。
+
+    幅の近似の表は要点に入れない（D48 の前提の決定 15）。
+    """
+    found = {}
+    for schema in (3, 4):
+        directory = tmp_path / f"schema{schema}"
+        report = build_report(_losing_book(), schema=schema)
+        if schema == 4:
+            assert report.widths is not None and report.widths.rows
+        summary = _read(directory, _write(directory, report)).of(STANDARD).summary
+        assert summary is not None and summary.schema_version == schema
+        found[schema] = summary
+    assert found[4].diagnostics_version == 2
+    assert replace(found[4], schema_version=3, diagnostics_version=1) == found[3]
+    assert not any("width" in name for name in DiagnosticsSummary.__dataclass_fields__)
+
+
+def test_the_cache_key_takes_the_versions_from_the_evaluation_side(tmp_path: Path) -> None:
+    key = diagnostics_data._cache_key(tmp_path, STANDARD, "ab" * 32, "cd" * 32)
+    assert (key["schema_version"], key["diagnostics_version"], key["min_trades"]) == (
+        trade_diagnostics.TRADE_DIAGNOSTICS_SCHEMA_VERSION,
+        trade_diagnostics.DIAGNOSTICS_VERSION,
+        trade_diagnostics.MIN_SEGMENT_TRADES,
+    )
+    # 鍵の版と下限を数で直書きしていない（評価の側の定数の名前から取る）。
+    source = Path(diagnostics_data.__file__).read_text(encoding="utf-8")
+    body = source[source.index("def _cache_key(") : source.index("def _entry_name(")]
+    assert '"schema_version": TRADE_DIAGNOSTICS_SCHEMA_VERSION' in body
+    assert '"diagnostics_version": DIAGNOSTICS_VERSION' in body
+    assert '"min_trades": MIN_SEGMENT_TRADES' in body
 
 
 @pytest.mark.parametrize("schema", [1, 2])

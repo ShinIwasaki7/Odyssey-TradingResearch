@@ -4,9 +4,10 @@
 
 評価の側の試験の内部の補助関数（`tests/unit/evaluation/`）は借りない（D44 の実装 PR 4 が引数を
 変えるため）。評価の側の公開の型と、表を組む公開の関数（`available_excursions`・
-`available_segments` など）で作り、診断のファイルの形の版 1・2・3 の形で書く。診断の版は、形の版
-1〜3 のファイルを書いたコードの値（1）を使う（評価の側の今の版の定数ではない。PR 4 で上がっても
-版 1〜3 のファイルは診断の版 1 のまま読める）。
+`available_segments` など）で作り、診断のファイルの形の版 1〜4 の形で書く。診断の版は、その形の
+版のファイルを書いたコードの値を使う（形の版 1〜3 は診断の版 1、形の版 4 は D44 の実装 PR 4 の
+診断の版 2。評価の側の今の版の定数ではない。後で版が上がっても、古い形のファイルはその版のまま
+読める）。
 """
 
 from __future__ import annotations
@@ -54,6 +55,15 @@ from odyssey_fx.evaluation.domain.trade_segments import (
     available_segments,
     unavailable_segments,
 )
+from odyssey_fx.evaluation.domain.trade_widths import (
+    WIDTH_CONDITIONS,
+    TradeWidthResult,
+    TradeWidthRow,
+    WidthDiagnostics,
+    WidthOutcome,
+    available_widths,
+    unavailable_widths,
+)
 from odyssey_fx.evaluation.domain.variant import Variant
 
 JPY: Final = CurrencyCode("JPY")
@@ -63,6 +73,8 @@ _START: Final = UtcTime.parse("2019-03-04T01:00:00Z")
 _PRICE_R: Final = Decimal("0.5")
 #: 形の版 1〜3 のファイルを書いたコードの診断の版（D44 の実装 PR 1〜3）。
 OLD_DIAGNOSTICS_VERSION: Final = 1
+#: 形の版ごとの、そのファイルを書いたコードの診断の版（形の版 4 は D44 の実装 PR 4）。
+_DIAGNOSTICS_VERSION_OF: Final[dict[int, int]] = {1: 1, 2: 1, 3: 1, 4: 2}
 
 
 @dataclass(frozen=True, slots=True)
@@ -177,11 +189,19 @@ def build_report(
     excursions_reason: str | None = None,
     segments_reason: str | None = None,
 ) -> TradeDiagnosticsReport:
-    """人工の取引から、形の版 `schema`（1・2・3）の診断の値を作る。
+    """人工の取引から、形の版 `schema`（1〜4）の診断の値を作る。
 
-    `excursions_reason`・`segments_reason` を渡すと、その表を「出せない（理由）」にする。
+    `excursions_reason`・`segments_reason` を渡すと、その表を「出せない（理由）」にする。形の版 4
+    の幅の近似（項目 10）は、最大含み益などの表があるときだけ出す（評価の側の決まり）。
     """
     rows = diagnostic_rows(trades)
+    widths: WidthDiagnostics | None = None
+    if schema >= 4:
+        widths = (
+            _widths(rows)
+            if excursions_reason is None
+            else unavailable_widths("試験: 最大含み益などが無い")
+        )
     excursions: ExcursionDiagnostics | None = None
     if schema >= 2:
         excursions = (
@@ -198,7 +218,7 @@ def build_report(
         )
     return TradeDiagnosticsReport(
         schema_version=schema,
-        diagnostics_version=OLD_DIAGNOSTICS_VERSION,
+        diagnostics_version=_DIAGNOSTICS_VERSION_OF[schema],
         variant=variant,
         status=TradeDiagnosticsStatus.AVAILABLE,
         reason=None,
@@ -208,7 +228,32 @@ def build_report(
         excursions=excursions,
         segments=segments,
         funnel=None if schema < 3 else unavailable_funnel("試験: 通過件数は使わない"),
+        widths=widths,
     )
+
+
+def _widths(rows: Sequence[TradeDiagnosticRow]) -> WidthDiagnostics:
+    """幅の近似（項目 10）の人工の値: どの条件でも新しい水準に触れず、実際の決済のまま。"""
+    found: list[TradeWidthRow] = []
+    for row in rows:
+        actual = row.in_r(row.trade_profit)
+        results = (
+            ()
+            if actual is None
+            else tuple(
+                TradeWidthResult(condition=condition, outcome=WidthOutcome.ACTUAL, value_r=actual)
+                for condition in WIDTH_CONDITIONS
+            )
+        )
+        found.append(
+            TradeWidthRow(
+                fold_index=row.fold_index,
+                trade_seq=row.trade_seq,
+                actual_r=actual,
+                results=results,
+            )
+        )
+    return available_widths(found)
 
 
 def unavailable_report(
