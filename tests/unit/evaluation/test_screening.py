@@ -562,6 +562,18 @@ def test_the_edge_ratio_and_the_round_trip_cost_by_hand() -> None:
     assert result.edge_ratio_random == _d("0.5")
     # 1 往復の費用 = 幅 0.003 ÷ R 0.2。
     assert result.round_trip_cost_r == _d("0.015")
+    # R が合図ごとに違うときも、合図ごとに幅を R で割ってから平均する（値動きの R と同じ割り方）。
+    # 15 件が R 0.1（0.03R）、15 件が R 0.3（0.01R）なら 0.02R。R の平均 0.2 で割った
+    # 0.015R ではない。
+    mixed = [
+        replace(
+            signal,
+            price_r=_d("0.1") if index % 2 else _d("0.3"),
+            moves=_moves(price_r=_d("0.1") if index % 2 else _d("0.3")),
+        )
+        for index, signal in enumerate(signals)
+    ]
+    assert _screen(mixed, measure=measure).round_trip_cost_r == _d("0.02")
     # 不利が負（ずっと有利）なら 0 として数える。最大含み損の平均が 0 なら比は出さない。
     flat = _screen(
         _tokyo_signals(30, excursion=ExcursionPair(_d("0.3"), _d("-0.1"))), measure=measure
