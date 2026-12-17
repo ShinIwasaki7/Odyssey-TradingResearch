@@ -108,6 +108,66 @@ def test_the_grid_is_one_window_axis_whose_first_value_is_declared() -> None:
         assert (atr["period"]["value"], atr["window_bars"]["value"]) == (20, 80)
 
 
+# --- 1b. 決まった 3 つの値（PR #485 の merge の問いでの約束。D45 実装 A-2 の最初） ---
+
+
+#: 利確・決済の部品のうち、利益の側で建玉を閉じるもの（固定の利確。今のカタログの名前）。
+_TAKE_PROFIT_COMPONENTS: Final = frozenset({"fixed_take_profit", "take_profit"})
+
+
+@pytest.mark.parametrize("symbol", SYMBOLS)
+def test_the_stop_and_the_trailing_stop_are_two_atr_from_the_close(symbol: str) -> None:
+    """値 1: 初期のストップロスとトレーリングストップは、どちらも終値から ATR の 2.0 倍
+    （人間の決定 A1-7・A1-8）。買い用は下（`BELOW`）、売り用は上（`ABOVE`）の水準で、ストップロス
+    （`level_stop_loss` v3）とトレーリングストップ（`trailing_stop` v2）が同じ 2 つの水準を読む。"""
+    strategy = _strategy(symbol)
+    by_name = {item["instance_id"]: item for item in strategy["components"]}
+    upper = symbol.upper()
+    for name, side in (("long_stop_level", "BELOW"), ("short_stop_level", "ABOVE")):
+        level = by_name[name]
+        assert (level["component"], level["component_version"]) == ("buffered_level", 1)
+        assert level["inputs"] == {
+            "level": [f"market:{upper}/1h/bid:CLOSE"],
+            "offset": ["output:h1_atr.value"],
+        }
+        assert level["parameters"]["multiplier"] == {"type": "FLOAT", "value": 2.0}
+        assert level["parameters"]["side"] == {"type": "STR", "value": side}
+    levels = {
+        "long_level": ["output:long_stop_level.level"],
+        "short_level": ["output:short_stop_level.level"],
+    }
+    stop, trailing = by_name["initial_stop"], by_name["trailing"]
+    assert (stop["component"], stop["component_version"]) == ("level_stop_loss", 3)
+    assert (trailing["component"], trailing["component_version"]) == ("trailing_stop", 2)
+    assert {key: stop["inputs"][key] for key in levels} == levels
+    assert {key: trailing["inputs"][key] for key in levels} == levels
+    assert strategy["roles"]["protection"] == "initial_stop.protection"
+    assert strategy["roles"]["exit"] == "trailing.action"
+
+
+@pytest.mark.parametrize("symbol", SYMBOLS)
+def test_there_is_no_take_profit(symbol: str) -> None:
+    """値 2: 利確は置かない（人間の決定 A1-9）。決済はトレーリングストップだけで、利確の部品も、
+    利確の価格を持つ部品も無い。"""
+    strategy = _strategy(symbol)
+    components = {item["component"] for item in strategy["components"]}
+    assert not components & _TAKE_PROFIT_COMPONENTS
+    assert not any("take_profit" in str(item["component"]) for item in strategy["components"])
+    assert strategy["roles"]["exit"] == "trailing.action"
+    assert set(strategy["roles"]) == {"trigger", "order", "protection", "exit"}
+
+
+@pytest.mark.parametrize("symbol", SYMBOLS)
+def test_at_most_one_position_and_an_opposite_signal_is_skipped(symbol: str) -> None:
+    """値 3: 同時に持つ建玉は 1 つで、建玉がある間の新しい合図（反対向きを含む）は見送る
+    （人間の決定 A1-9）。"""
+    assert _strategy(symbol)["opportunity_concurrency"] == {
+        "max_active": 1,
+        "on_new_trigger": "KEEP_EXISTING",
+        "on_order_accepted": "KEEP_OTHERS",
+    }
+
+
 # --- 2. 同じ形のカードは重なりで落ちる ----------------------------------------------------
 
 
