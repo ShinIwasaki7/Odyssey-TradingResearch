@@ -27,6 +27,7 @@ from odyssey_fx.evaluation.domain import (
     trade_excursions,
     trade_funnel,
     trade_segments,
+    trade_widths,
 )
 from odyssey_fx.evaluation.domain.experiment import TradeDiagnosticsDigest
 
@@ -71,6 +72,17 @@ DIAGNOSTIC_TYPES: Final[frozenset[str]] = frozenset(
         trade_funnel.FunnelStatus,
         trade_funnel.KeyCount,
         trade_funnel.RunFunnelFacts,
+        # 実装 PR 4: ストップロスと利確の幅の近似。
+        trade_widths.LevelKind,
+        trade_widths.LevelTouch,
+        trade_widths.SwapAccrual,
+        trade_widths.TradeWidthResult,
+        trade_widths.TradeWidthRow,
+        trade_widths.WidthCondition,
+        trade_widths.WidthDiagnostics,
+        trade_widths.WidthOutcome,
+        trade_widths.WidthRow,
+        trade_widths.WidthStatus,
     )
 )
 
@@ -133,7 +145,13 @@ def _imports(module: Any) -> set[str]:
 
 def test_the_judgement_and_policy_modules_never_import_the_trade_diagnoses() -> None:
     for module in (search, research_policy):
-        for diagnosis in (trade_diagnostics, trade_excursions, trade_segments, trade_funnel):
+        for diagnosis in (
+            trade_diagnostics,
+            trade_excursions,
+            trade_segments,
+            trade_funnel,
+            trade_widths,
+        ):
             assert diagnosis.__name__ not in _imports(module), module.__name__
         assert "TradeDiagnosticsDigest" not in inspect.getsource(module), module.__name__
 
@@ -156,8 +174,11 @@ def test_the_excursions_read_no_real_clock() -> None:
 
 
 def test_the_segments_and_the_funnel_read_no_real_clock() -> None:
-    """区分（時間帯・曜日）は入場の時刻と時刻帯の規則だけで決め、実時計を読まない（実装 PR 3）。"""
-    for module in (trade_segments, trade_funnel):
+    """区分（時間帯・曜日）は入場の時刻と時刻帯の規則だけで決め、実時計を読まない（実装 PR 3）。
+
+    幅の近似（実装 PR 4）も、1 分足と取引の記録だけで決め、実時計を読まない。
+    """
+    for module in (trade_segments, trade_funnel, trade_widths):
         assert "time" not in _imports(module), module.__name__
         source = inspect.getsource(module)
         for call in (".now(", ".utcnow(", ".today(", "perf_counter", "monotonic"):

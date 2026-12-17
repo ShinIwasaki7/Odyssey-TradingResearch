@@ -51,6 +51,7 @@ from odyssey_fx.evaluation.domain.trade_diagnostics import (
 from odyssey_fx.evaluation.domain.trade_excursions import unavailable_excursions
 from odyssey_fx.evaluation.domain.trade_funnel import unavailable_funnel
 from odyssey_fx.evaluation.domain.trade_segments import unavailable_segments
+from odyssey_fx.evaluation.domain.trade_widths import unavailable_widths
 from odyssey_fx.evaluation.domain.variant import Variant
 
 _JPY: Final = CurrencyCode("JPY")
@@ -321,6 +322,7 @@ def _report(count: int = 30) -> TradeDiagnosticsReport:
         excursions=unavailable_excursions("試験: 1 分足を読まない"),
         segments=unavailable_segments("試験: 区分を決めない"),
         funnel=unavailable_funnel("試験: 集計を読まない"),
+        widths=unavailable_widths("試験: 1 分足を読まない"),
     )
 
 

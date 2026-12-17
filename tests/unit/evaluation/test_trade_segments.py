@@ -75,6 +75,7 @@ from odyssey_fx.evaluation.domain.trade_segments import (
     trading_session,
     unavailable_segments,
 )
+from odyssey_fx.evaluation.domain.trade_widths import unavailable_widths
 from odyssey_fx.evaluation.domain.variant import Variant
 from odyssey_fx.marketdata.domain.bar import BarKey
 from odyssey_fx.strategy.declarations.refs import OutputRef
@@ -499,12 +500,13 @@ def _report(count: int = 3, *, funnel_closed: int | None = None) -> TradeDiagnos
         excursions=unavailable_excursions("試験: 1 分足を読まない"),
         segments=stage._segments(rows, _CALENDAR),
         funnel=funnel,
+        widths=unavailable_widths("試験: 1 分足を読まない"),
     )
 
 
 def test_the_report_holds_segments_and_funnel_consistent_with_item_1() -> None:
     report = _report()
-    assert report.schema_version == 3
+    assert report.schema_version == 4
     assert report.segments is not None and report.segments.status is SegmentStatus.AVAILABLE
     other = stage._segments(list(report.trades[:-1]), _CALENDAR)
     with pytest.raises(KernelValueError, match="same trades"):
@@ -514,7 +516,7 @@ def test_the_report_holds_segments_and_funnel_consistent_with_item_1() -> None:
     with pytest.raises(KernelValueError, match="carries the segments"):
         replace(report, segments=None)
     with pytest.raises(KernelValueError, match="no segments nor funnel"):
-        replace(report, schema_version=2)
+        replace(report, schema_version=2, diagnostics_version=1, widths=None)
     assert trade_diagnostics_digest(report) == digest(report)
 
 
@@ -549,7 +551,9 @@ def test_a_schema_2_report_of_implementation_pr_2_is_still_read(tmp_path: Path) 
     payload = json.loads(encode(_report()))
     del payload["segments"]
     del payload["funnel"]
+    del payload["widths"]
     payload["schema_version"] = 2
+    payload["diagnostics_version"] = 1
     path = search_directory(store.directory) / "trade_diagnostics_standard.json"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(encode(payload))
@@ -614,5 +618,7 @@ def test_the_subsection_says_why_the_segments_are_missing() -> None:
     text = _lines(gone)
     assert text.count("区分ごとの損益を出せない: 取引日が決まらない（試験）") == 4
     assert "通過件数を出せない: 集計が読めない（試験）" in text
-    old = replace(report, schema_version=2, segments=None, funnel=None)
+    old = replace(
+        report, schema_version=2, diagnostics_version=1, segments=None, funnel=None, widths=None
+    )
     assert "取引の診断の実装 PR 3 より前に走った版" in _lines(old)
