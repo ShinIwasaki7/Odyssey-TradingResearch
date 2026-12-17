@@ -52,6 +52,7 @@ from tools.ops.research_runner.adapters import (
     LocalSystem,
     SystemClock,
 )
+from tools.ops.research_runner.baseline_state import BaselineStore
 from tools.ops.research_runner.cloud import Ec2Machines, LedgerSource, S3LedgerSource
 from tools.ops.research_runner.commands import ALLOWED_PROGRAMS
 from tools.ops.research_runner.compute import (
@@ -316,7 +317,38 @@ def _status(repo: Path) -> int:
             f"- {card.card_id}: {card.phase} 版 {card.version} 場所 {place}"
             f"（未解除の理由: {open_reasons}）"
         )
+    _status_baselines(store, places)
     return 0
+
+
+#: 比較の基準の状態の平易な言葉（D45 §5.2 の表 2-B。実装 A-2）。
+_BASELINE_PHASE_WORDS: Final = {
+    "B1": "作っている",
+    "B2": "ある",
+    "B3": "作れなかった（次にこの通貨のカードを取り出すときに 1 回だけ作り直す）",
+    "B4": "2 回続けて作れなかった（問いの issue で答えを待つ。カードは止めない）",
+}
+
+
+def _status_baselines(store: StateStore, places: PlaceStore) -> None:
+    """比較の基準の行（基準が 1 つも無ければ何も書かない）。成績の数値は書かない。"""
+    records = BaselineStore(store.root / "baselines").all()
+    if not records:
+        return
+    print("比較の基準（通貨ごとの単純なブレイクアウトのバックテスト。判定に使わない）:")
+    for record in records:
+        try:
+            place = place_label(places.place_of(record.experiment_id))
+        except ToolFailure:
+            place = place_label(None)
+        words = _BASELINE_PHASE_WORDS.get(record.phase, record.phase)
+        if record.phase == "B4" and record.declined:
+            words = "作らずに置く（人間の答え）"
+        line = f"- {record.symbol}: {words}（{record.experiment_id}、場所 {place}"
+        line += f"、試み {record.attempts} 回）"
+        if record.issue is not None:
+            line += f" 問い #{record.issue}"
+        print(line)
 
 
 def _reset_streaks(repo: Path, kinds: Sequence[str] | None) -> int:

@@ -62,9 +62,11 @@ from tools.cloud.compute_agent.job import (
     listing_digest,
     validate_spec,
 )
+from tools.ops.baselines import prereg as baseline_prereg
 from tools.ops.hypothesis_cards.card import Card, CardFormatError, parse_card
 from tools.ops.hypothesis_cards.emit import dump_document
 from tools.ops.hypothesis_cards.generate import (
+    PreregChecks,
     Preregistration,
     change_path,
     experiment_path,
@@ -89,8 +91,18 @@ from tools.ops.hypothesis_cards.screening import (
     GRID_TRIALS,
     check_change,
     screen_card,
+    verify_preregistration,
 )
 from tools.ops.research_runner import final_copy
+from tools.ops.research_runner.baseline_state import (
+    BASELINE_DONE,
+    BASELINE_MOUTH,
+    BASELINE_PREREG_REJECTED,
+    FAILURES_BEFORE_ASKING,
+    BaselinePhase,
+    BaselineRecord,
+    BaselineStore,
+)
 from tools.ops.research_runner.boot import is_new_boot
 from tools.ops.research_runner.bundle import FIGURE_ROLE
 from tools.ops.research_runner.bundle import REVIEW_LEDGER as REVIEW_LEDGER
@@ -309,6 +321,10 @@ from tools.ops.research_runner.texts import (
     WEEKLY_TITLE,
     PullText,
     WeeklyCounts,
+    baseline_failure_text,
+    baseline_prereg_pull,
+    baseline_question_body,
+    baseline_question_title,
     card_reason_lines,
     cards_pull,
     exec_pull,
@@ -413,6 +429,17 @@ _DISK_RECORDS: Final = ("deleted_places", "kept_places", "deleted_versions")
 #: 消すと作り直せなくなるもの（D32 §3.1 の表の列の名前。候補の一覧の短い区分）。
 _REBUILD_RUN: Final = "レポートの作り直し・審査のやり直し・トレードの図示（走らせ直しが要る）"
 _REBUILD_REPRO: Final = "走らせ直した run の詳細（照合の報告は残る。元の run の詳細の写し）"
+#: 比較の基準の試み（D45 実装 A-2）で、カードと同じ止まり（問いの issue と人間の答え）を残す理由:
+#: 台帳と結果の置き場の食い違い（ほかのカードの実行記録と起動にも関わるので、黙って捨てない）。
+#: ほかの理由は、試みの失敗・中断として数える（表 2-B の F3。仮置き A2-7）。
+_BASELINE_CARD_STOPS: Final = frozenset(
+    {"LEDGER_CHECK_FAILED", "VERSION_DIR_CONFLICT", "RUN_ARTIFACT_CONFLICT"}
+)
+
+
+def _is_baseline(card: CardState) -> bool:
+    """比較の基準の試みの状態か（口が `baseline`。D45 実装 A-2）。"""
+    return card.mouth == BASELINE_MOUTH
 
 
 @dataclass(frozen=True, slots=True)
@@ -556,6 +583,9 @@ class _Context:
     sealed_left: set[str] = field(default_factory=set)
     #: この 1 歩で場所の記録を読めなかったカード（知らせの行は 1 歩に 1 回。D40 §8.7 の D2 a）。
     place_unread: set[str] = field(default_factory=set)
+    #: 比較の基準の記録（基準の実験の識別子 → 記録。D45 §5.2 の表 2-B、実装 A-2）。B1 の記録の
+    #: 試みの状態（口 `baseline` の `CardState`）は `cards` に入れ、カードと同じ段の道を通す。
+    baselines: dict[str, BaselineRecord] = field(default_factory=dict)
 
 
 class Runner:
@@ -574,6 +604,8 @@ class Runner:
         self.unreachable = UnreachableClock(paths.cloud_dir)
         #: 図の作成の記録と台本の置き場（D41 仮置き 10・27）。
         self.figures = FigureStore(paths.figures_dir)
+        #: 比較の基準の記録（D45 §5.2 の表 2-B、実装 A-2）。
+        self.baselines = BaselineStore(paths.state_dir / "baselines")
         #: 研究ポリシーの現行の版の下限（仮置き 10。試験だけが変える）。
         self.policy_floor = POLICY_FLOOR
 
@@ -611,6 +643,7 @@ class Runner:
             origin=ports.git.origin_main(),
         )
         ctx.notes.extend(early)
+        self._load_baselines(ctx)
         if restarted:
             ctx.notes.append("起動し直した（G2 → 各カードに e17 を当てる）")
         self._close_orphan_issues(ctx)
@@ -639,6 +672,7 @@ class Runner:
             self._tidy,
             self._schedule,
             self._cloud_strays,
+            self._baseline_upkeep,
             self._intake,
             self._ideator,
             self._figures,
@@ -651,6 +685,7 @@ class Runner:
             finally:
                 for card in ctx.cards.values():
                     self.store.save_card(card)
+                self._save_baselines(ctx)
                 self.store.save_global(ctx.state)
         self._place_notices(ctx)
         self._settle_unreachable(ctx)
@@ -658,6 +693,7 @@ class Runner:
         self._prune_closed_seen(ctx)
         for card in ctx.cards.values():
             self.store.save_card(card)
+        self._save_baselines(ctx)
         self.store.save_global(state)
         # 作った issue の番号はすべて状態に入った: 控えを消す。
         self.paths.asking_path.unlink(missing_ok=True)
@@ -667,6 +703,7 @@ class Runner:
         found = {item.issue for item in ctx.state.reasons if item.issue is not None}
         for card in ctx.cards.values():
             found |= {item.issue for item in card.reasons if item.issue is not None}
+        found |= {record.issue for record in ctx.baselines.values() if record.issue is not None}
         if ctx.state.weekly_issue is not None:
             found.add(ctx.state.weekly_issue)
         if ctx.state.notice_issue is not None:
@@ -1379,7 +1416,14 @@ class Runner:
         appendix: Sequence[str] = (),
         variant: str | None = None,
     ) -> None:
-        """カードの停止（C13。C4・C5 では状態を変えずに理由の集合に足す。T16）。"""
+        """カードの停止（C13。C4・C5 では状態を変えずに理由の集合に足す。T16）。
+
+        比較の基準の試み（D45 実装 A-2）は、台帳と結果の置き場の食い違い（`_BASELINE_CARD_STOPS`）
+        のほかは止めて問わず、試みの失敗・中断として終わらせる（表 2-B の F3。`_baseline_failed`）。
+        """
+        if _is_baseline(card) and identifier not in _BASELINE_CARD_STOPS:
+            self._baseline_failed(ctx, card, identifier, detail)
+            return
         if card.find_reason(identifier) is None:
             issue = self._ask(
                 ctx, identifier, card, detail, question=question, appendix=appendix, variant=variant
@@ -1913,6 +1957,17 @@ class Runner:
             CardPhase.C12: self._c12_final,
             CardPhase.C14: self._c14_done,
         }
+        if _is_baseline(card):
+            # 比較の基準の試み（D45 実装 A-2）: 段 1 は基準の定義からの事前登録の生成。記録の PR の
+            # 後は終わり（分析・報告・審査・最終検証に進めない。仮置き A2-3）。
+            handlers = {
+                CardPhase.C1: self._baseline_prereg,
+                CardPhase.C2: self._c2_prereg_pr,
+                CardPhase.C3: self._c3_waiting,
+                CardPhase.C4: self._c4_running,
+                CardPhase.C5: self._c5_paused,
+                CardPhase.C14: self._c14_done,
+            }
         try:
             # AWS のカードの外の仕事（審査・再現・関門のレポート）の印を読み、終わった仕事の終了
             # コードを処理の状態のディレクトリに書く（D37 §5.8。以後はいまの読み方のまま）。
@@ -2081,8 +2136,14 @@ class Runner:
         version = int(card.pr["version"]) if card.pr is not None else card.version
         card.prereg_commits[str(version)] = status.merge_commit or ctx.origin
         card.pr = None
-        ctx.state.reject_streak = 0
-        self._clear_failure(ctx, FAIL_PREREG)
+        if _is_baseline(card):
+            # 基準の事前登録はカードの棄却・事前登録の失敗の数えに触れない（仮置き A2-7）。
+            record = ctx.baselines.get(card.card_id)
+            if record is not None:
+                record.prereg_commit = card.prereg_commits[str(version)]
+        else:
+            ctx.state.reject_streak = 0
+            self._clear_failure(ctx, FAIL_PREREG)
         card.phase = CardPhase.C3.name
 
     def _poll_pr(self, ctx: _Context, card: CardState) -> PullStatus | None:
@@ -2253,7 +2314,9 @@ class Runner:
         hours = max(0, self._active_seconds(card, ctx.now)) / 3600
         run["finished"] = True
         self.events.add(ctx.now, "run_done", card=card.card_id, version=card.version, hours=hours)
-        self._clear_failure(ctx, FAIL_RUN)
+        if not _is_baseline(card):
+            # 基準の試みは全体の失敗の連続の数えに触れない（数えるのは基準の記録。仮置き A2-7）。
+            self._clear_failure(ctx, FAIL_RUN)
         card.phase = CardPhase.C6.name
         if binding is None:
             self._stop_card(ctx, card, "LEDGER_CHECK_FAILED", "束縛の記録が読めない")
@@ -2279,7 +2342,10 @@ class Runner:
         card.return_phase = CardPhase.C3.name
         card.phase = CardPhase.C13.name
         self._stop_card(ctx, card, "RUN_FAILED", detail, appendix=appendix)
-        self._count_failure(ctx, FAIL_RUN)
+        if not _is_baseline(card):
+            # 基準の run の失敗は基準の記録で数える（全体の `SAME_FAILURE_TWICE` に入れない。基準が
+            # 作れないことでカードの一巡を止めない。仮置き 15 の決定、仮置き A2-7）。
+            self._count_failure(ctx, FAIL_RUN)
         # 途中で止まった実行の台帳の行（開始の行など）も実行記録の PR でコミットする
         # （D25 §6.1 の 2。残すと起動の前の確かめの 2 で他のカードも起動できない）。
         self._request_exec(ctx, card, "ledger")
@@ -4030,7 +4096,9 @@ class Runner:
         card.reservations = []
         if card.outcome is None:
             card.outcome = outcome
-        self.events.add(ctx.now, "card_finished", card=card.card_id, outcome=outcome)
+        # 基準の試みはカードの終わりに数えない（週の要約の件数を変えない。D45 実装 A-2）。
+        kind = "baseline_attempt_finished" if _is_baseline(card) else "card_finished"
+        self.events.add(ctx.now, kind, card=card.card_id, outcome=outcome)
 
     # 「このカードを終える」（T41・T12）
 
@@ -4145,7 +4213,10 @@ class Runner:
         card.ending = None
         card.outcome = outcome
         self._finish(ctx, card, outcome)
-        self._after_done(ctx)
+        if not _is_baseline(card):
+            # 基準の試みはカードの置き場を持たないので done/ に移らない（発想役のきっかけに
+            # しない）。
+            self._after_done(ctx)
 
     def _open_done_pr(
         self, ctx: _Context, card: CardState, identifier: str, *, source: str
@@ -4575,7 +4646,7 @@ class Runner:
             if item is not None
         ]
         wanted: list[dict[str, Any]] = []
-        for card_id in state.cards:
+        for card_id in [*state.cards, *self._baseline_ids(ctx)]:
             card = ctx.cards.get(card_id)
             if card is None:
                 continue
@@ -4835,10 +4906,16 @@ class Runner:
                 # 問う（答え「確かめからやり直す」が同じ要求を出し直す）。
                 self._exec_failed(ctx, card, request, "実行記録を作れない")
                 return None
-            target = root / run_record_path(card.card_id, version)
+            # 基準の試みの実行記録は基準の記録の置き場に置く（仮置き A2-2）。
+            record_path = (
+                baseline_prereg.run_record_path(card.card_id)
+                if _is_baseline(card)
+                else run_record_path(card.card_id, version)
+            )
+            target = root / record_path
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(record)
-            paths.append(run_record_path(card.card_id, version))
+            paths.append(record_path)
         if not paths:
             card.checks["ledger_committed"] = True
             return False
@@ -4962,6 +5039,18 @@ class Runner:
             data = read_file(version_dir, name)
             if data is not None:
                 artifacts.append({"path": version_dir.key(name), "sha256": _sha(data)})
+        if _is_baseline(card):
+            return baseline_prereg.run_record(
+                experiment_id=card.experiment,
+                execution=int(info["execution"]),
+                started_at=started,
+                finished_at=finished,
+                exit_code=int(code),
+                max_rss_bytes=rss,
+                record_id=str(info["experiment_id"]),
+                place=self.places.place_of(card.card_id) or PLACE_MAC,
+                artifacts=artifacts,
+            )
         return dump_document(
             {
                 "schema_version": 1,
@@ -4985,6 +5074,16 @@ class Runner:
         （要求が無いことで入ったと分かる）。"""
         self._drop_request(card, request)
         purpose = request.get("purpose")
+        if _is_baseline(card):
+            # 基準の試み: run の記録の PR が入ったら終わり（表 2-B の F2 → B2。再現・分析・審査を
+            # しない。仮置き A2-3）。記録は `_baseline_upkeep` が書く。
+            if purpose == "run":
+                card.outcome = BASELINE_DONE
+                if _phase(card) is CardPhase.C6:
+                    self._finish(ctx, card, BASELINE_DONE)
+                elif _phase(card) is CardPhase.C13:
+                    card.resume_to = CardPhase.C14.name
+            return
         if purpose == "run" and card.version == 1 and card.repro is None:
             # 元の実験の再現を待つ印（予約が外れても `_reconcile` が戻す）。
             card.checks["repro_wanted"] = True
@@ -5031,11 +5130,25 @@ class Runner:
     def _ordered(self, ctx: _Context) -> list[CardState]:
         return [ctx.cards[card_id] for card_id in ctx.state.cards if card_id in ctx.cards]
 
+    def _screening_queue(self, ctx: _Context) -> list[tuple[CardState, str]]:
+        """前さばき（D46）の起動待ち。D46 の実装 PR 4 が前さばきの待ちをここに入れる（いまは空）。
+
+        枠を渡す順は、前さばきを最初にする: 起動待ちのカード（C3）より先（D46 の決定 D46-P12）、
+        比較の基準のバックテストより先（人間の決定 2026-12-17「Mac の枠は前さばきを基準より先に
+        渡す」。D45 第15節の決定 A2-P1）。"""
+        return []
+
     def _launch_queue(self, ctx: _Context) -> list[tuple[CardState, str]]:
-        """起動の順（D25 §4.4: 起動待ちの C3 の古い順、次に審査・最終検証・再現の予約）。"""
+        """起動の順（D25 §4.4: 起動待ちの C3 の古い順、次に審査・最終検証・再現の予約）。
+
+        D45 実装 A-2 で 2 つ足した: 先頭に前さばき（D46。いまは空。`_screening_queue`）、起動待ちの
+        カードの後に比較の基準の起動待ち（古い順。仮置き A2-8）。"""
         order = self._ordered(ctx)
-        queue: list[tuple[CardState, str]] = []
+        queue: list[tuple[CardState, str]] = list(self._screening_queue(ctx))
         queue += [(card, "run") for card in order if _phase(card) is CardPhase.C3]
+        queue += [
+            (card, "run") for card in self._baseline_cards(ctx) if _phase(card) is CardPhase.C3
+        ]
         for kind in ("review", "final", "reproduce"):
             queue += [
                 (card, kind)
@@ -7549,6 +7662,10 @@ class Runner:
                 self._intake_held(ctx, None)
             return
         chosen = ordered[0]
+        if not self._baseline_gate(ctx, view, settings.place, settings.rule, chosen.card_id):
+            # その通貨の比較の基準を先に起動する（D45 §5.2 の表 2-B の F1。カードの取り出しは
+            # 基準の起動の後。仮置き 9 の決定）。
+            return
         details: dict[str, Any] = {}
         if place == PLACE_AUTO:
             # (4) 場所の判定（D40 §3.1.3。入力は実行器の状態と設定だけ。成績を読まない）。
@@ -7706,6 +7823,409 @@ class Runner:
     def _full_mouths(self, ctx: _Context, view: RepoView) -> frozenset[str]:
         """上限に達した口（D27 の仮置き 21: 状態に取り出されたカードすべてを口ごとに数える）。"""
         return full_mouths(mouth_limits(view), (card.mouth for card in ctx.cards.values()))
+
+    # --- 比較の基準（D45 §5.2 の表 2-B・§8.3、実装 A-2） -------------------------------------
+    #
+    # 基準の鍵ごとの記録（`BaselineRecord`）が表 2-B の行（B0〜B4）を持ち、試み 1 つの段（事前登録の
+    # 生成・登録 PR 待ち・起動待ち・実行中・記録 PR 待ち）は、口 `baseline` の `CardState` で持つ。
+    # 試みの状態は `ctx.cards` に入れ、カードと同じ段の道（定型 PR・空きの渡し方・Mac と AWS の
+    # 起動・実行記録の定型 PR・ディスクと台数と月の予算の数え・片づけの守り）をそのまま通す。
+    # 全体の状態のカードの並び（`state.cards`）には入れない（研究の画面・取り出しの数え・
+    # 週の要約・発想役・図の書き手はカードの並びだけを見る）。
+
+    def _load_baselines(self, ctx: _Context) -> None:
+        """記録を読み、B1 の記録の試みの状態を `ctx.cards` に入れる。"""
+        for record in self.baselines.all():
+            ctx.baselines[record.experiment_id] = record
+            if record.phase_enum is BaselinePhase.B1:
+                card = self._load_baseline_card(record.experiment_id)
+                if card is not None:
+                    ctx.cards[record.experiment_id] = card
+
+    def _load_baseline_card(self, experiment_id: str) -> CardState | None:
+        path = self.store.card_path(experiment_id)
+        return self.store.load_card(experiment_id) if path.is_file() else None
+
+    def _save_baselines(self, ctx: _Context) -> None:
+        for record in ctx.baselines.values():
+            self.baselines.save(record)
+
+    def _baseline_cards(self, ctx: _Context) -> list[CardState]:
+        """走っている基準の試み（始めた順）。"""
+        return sorted(
+            (card for card in ctx.cards.values() if _is_baseline(card)),
+            key=lambda card: (card.taken_at, card.card_id),
+        )
+
+    def _baseline_ids(self, ctx: _Context) -> list[str]:
+        return [card.card_id for card in self._baseline_cards(ctx)]
+
+    def _baseline_gate(
+        self, ctx: _Context, view: RepoView, place: str, rule: str | None, card_id: str
+    ) -> bool:
+        """取り出す番のカード（F1）の通貨の基準が、取り出してよい状態か（表 2-B の F1 の列）。
+
+        - B0 無い: 基準の実験を事前登録して走らせる（→ B1）。カードは取り出さない。
+        - B1 走っている: 起動の前（生成・登録 PR 待ち・起動待ち）ならカードは待つ。起動の後なら
+          取り出す（基準の終わりを待たない）。
+        - B2 ある・B4 止まった: 取り出す（B4 でもカードの取り出しは止めない）。
+        - B3 作れない: 1 回だけやり直しを起こす（→ B1）。カードは取り出さない。
+
+        基準の定義が無い・定義にその通貨が無い・カードが読めない（取り出しの後の検査で落ちる）
+        ときは、今の動きのまま取り出す。鍵を作れない（研究ポリシー・型板が読めない）ときは
+        `ToolFailure`（この 1 歩では取り出さない。カードの事前登録も同じ材料を読む）。
+        """
+        raw = view.read(card_path("queue", card_id))
+        if raw is None:
+            return True
+        try:
+            symbol = parse_card(raw).symbol
+        except CardFormatError:
+            return True
+        key = baseline_prereg.key_for(view, symbol)
+        if key is None:
+            return True
+        record = ctx.baselines.get(key.experiment_id)
+        if record is None:
+            self._baseline_start(ctx, key, place, rule)
+            return False
+        phase = record.phase_enum
+        if phase is BaselinePhase.B1:
+            card = ctx.cards.get(record.experiment_id)
+            return card is not None and _phase(card) not in {
+                CardPhase.C1,
+                CardPhase.C2,
+                CardPhase.C3,
+            }
+        if phase is BaselinePhase.B3:
+            self._baseline_retry(ctx, record)
+            return False
+        return True
+
+    def _baseline_start(
+        self, ctx: _Context, key: baseline_prereg.BaselineKey, place: str, rule: str | None
+    ) -> None:
+        """B0 → B1: 基準の実験の試みを始める（場所はカードと同じ決め方。人間の決定 2026-12-17
+        「カードと同じ自動」。D45 第15節の決定 A2-P2）。"""
+        details: dict[str, Any] = {}
+        if place == PLACE_AUTO:
+            inputs = self._placement_inputs(ctx)
+            decided = decide_place(place, rule, inputs)
+            if decided.place is None:
+                self._intake_held(ctx, decided.reason)
+                return
+            place = decided.place
+            details = {"rule": decided.rule, "reason": decided.reason, "inputs": asdict(inputs)}
+            self._intake_held(ctx, None)
+        experiment = key.experiment_id
+        at = format_time(ctx.now)
+        # 場所の固定を先に書く（カードと同じ順。結果の写しの印は付けない。仮置き A2-9）。
+        self.places.fix(experiment, place, at, details, mirror=False)
+        record = BaselineRecord(
+            experiment_id=experiment,
+            key=key.as_mapping(),
+            phase=BaselinePhase.B1.name,
+            attempts=1,
+            started_at=at,
+            place=self.places.place_of(experiment),
+        )
+        card = CardState(
+            card_id=experiment,
+            mouth=BASELINE_MOUTH,
+            phase=CardPhase.C1.name,
+            taken_at=at,
+            symbol=key.symbol,
+            experiment=experiment,
+        )
+        ctx.baselines[experiment] = record
+        ctx.cards[experiment] = card
+        self.baselines.save(record)
+        self.store.save_card(card)
+        self.events.add(
+            ctx.now,
+            "baseline_started",
+            baseline=experiment,
+            symbol=key.symbol,
+            place=record.place,
+            attempt=1,
+        )
+        ctx.notes.append(
+            f"比較の基準を作り始める: {experiment}（場所 {place_label(record.place)}）"
+        )
+        self._advance(ctx, card)
+
+    def _baseline_retry(self, ctx: _Context, record: BaselineRecord) -> None:
+        """B3 → B1: 前の試みを退避して、同じ鍵の基準を 1 回だけ作り直す（表 2-B の B3 × F1）。
+
+        前の試みの事前登録が main に入っていれば、同じ実験を新しい実行番号で走らせ直す（カードの
+        「同じ版の走らせ直し」と同じ退避。`_rerun_same_version`）。入っていなければ事前登録から。
+        前の試みのプロセス・計算機が残っていれば、消えるまで待つ（この 1 歩では何もしない）。
+        """
+        experiment = record.experiment_id
+        card = self._load_baseline_card(experiment)
+        if card is None:
+            card = CardState(
+                card_id=experiment,
+                mouth=BASELINE_MOUTH,
+                taken_at=format_time(ctx.now),
+                symbol=record.symbol,
+                experiment=experiment,
+            )
+        else:
+            run = card.run or {}
+            place = self._place(ctx, card)
+            if place is None:
+                return
+            if run.get("version_dir") and place == PLACE_AWS:
+                if self._cloud_busy(card):
+                    return
+                if run.get("launched_at") or run.get("launching_at"):
+                    self._move_attempt(card)
+            elif run.get("version_dir"):
+                files = read_run(self._run_dir(card))
+                pids = [pid for pid in (files.run_pid, files.launcher_pid) if pid is not None]
+                if any(self.ports.procs.alive(pid) for pid in pids):
+                    return
+                self._move_attempt(card)
+        card.phase = CardPhase.C1.name
+        card.ending = card.outcome = card.return_phase = card.resume_to = None
+        card.pr = card.sending = None
+        card.reasons, card.retries, card.checks = [], {}, {}
+        card.procs, card.reservations, card.exec_requests = {}, [], []
+        record.phase = BaselinePhase.B1.name
+        record.attempts += 1
+        ctx.cards[experiment] = card
+        self.baselines.save(record)
+        self.store.save_card(card)
+        self.events.add(ctx.now, "baseline_started", baseline=experiment, attempt=record.attempts)
+        ctx.notes.append(f"比較の基準を作り直す（{record.attempts} 回目）: {experiment}")
+        self._advance(ctx, card)
+
+    def _baseline_prereg(self, ctx: _Context, card: CardState) -> None:
+        """試みの段 1: 基準の定義から事前登録を生成し、確かめ、事前登録の定型 PR を作る（C1 → C2）。
+
+        前の試みの事前登録が main にあれば、それを使って起動待ちへ（C1 → C3）。生成物が読込・
+        コンパイル・準備の確かめに通らなければ試みの失敗（`BASELINE_PREREG_REJECTED`）。道具の
+        失敗は 1 回やり直し、2 回目で試みの失敗（カードの T4 と同じ回数）。
+        """
+        record = ctx.baselines.get(card.card_id)
+        if record is None:
+            self._tool_failure(ctx, card, "比較の基準の記録が無い")
+            return
+        view = self._view(ctx)
+        try:
+            key = baseline_prereg.key_from_note({"key": record.key})
+            prereg = baseline_prereg.generate_baseline(view, key)
+        except ToolFailure as exc:
+            self._tool_failure(ctx, card, str(exc))
+            return
+        card.version = 1
+        card.trial_counts["1"] = prereg.trial_count
+        if view.read(prereg.experiment_path) is not None:
+            # 前の試みの事前登録が main に入っている（やり直し）: 同じ実験を走らせ直す。
+            card.prereg_commits["1"] = record.prereg_commit or ctx.origin
+            card.retries.pop("TOOL_FAILURE", None)
+            card.phase = CardPhase.C3.name
+            return
+        registration = Preregistration(
+            card_id=prereg.experiment_id,
+            version=1,
+            experiment_id=prereg.experiment_id,
+            strategy_version=1,
+            strategy_path=prereg.strategy_path,
+            experiment_path=prereg.experiment_path,
+            files=prereg.files,
+            card_sha256=prereg.definition_sha256,
+            change_sha256=None,
+            generator_digest=prereg.generator_digest,
+            policy_version=key.policy_version,
+            trial_count=prereg.trial_count,
+        )
+        try:
+            verification = verify_preregistration(view, registration)
+        except ToolFailure as exc:
+            self._tool_failure(ctx, card, str(exc))
+            return
+        if not verification.passed:
+            self._stop_card(ctx, card, BASELINE_PREREG_REJECTED, "；".join(verification.problems))
+            return
+        try:
+            checks: PreregChecks = self.ports.evaluation.prepare(
+                self.paths.exec_worktree, verification
+            )
+        except PrepareFailed as exc:
+            self._stop_card(ctx, card, BASELINE_PREREG_REJECTED, f"準備の確かめに通らない: {exc}")
+            return
+        except ToolFailure as exc:
+            self._tool_failure(ctx, card, str(exc))
+            return
+        files: dict[str, bytes | None] = dict(prereg.files)
+        files[baseline_prereg.note_path(prereg.experiment_id)] = baseline_prereg.prereg_note(
+            prereg,
+            code_commit=ctx.origin,
+            trial_count=checks.trial_count,
+            rejected_count=checks.rejected_count,
+            seconds=checks.seconds,
+            max_rss_bytes=checks.max_rss_bytes,
+        )
+        self._queue_pr(
+            ctx,
+            card,
+            files,
+            baseline_prereg_pull(
+                baseline=prereg.experiment_id,
+                at=format_time(ctx.now),
+                trials=prereg.trial_count,
+                files={path: body for path, body in files.items() if body is not None},
+            ),
+            record={"kind": "prereg", "version": 1},
+        )
+        record.code_commit = ctx.origin
+        card.retries.pop("TOOL_FAILURE", None)
+        card.phase = CardPhase.C2.name
+
+    def _baseline_failed(
+        self, ctx: _Context, card: CardState, identifier: str, detail: str
+    ) -> None:
+        """試みの失敗・中断（表 2-B の F3）: 走っているプロセス・計算機を止め、開いた事前登録の
+        PR を閉じ、途中の台帳の行を実行記録の PR で送ってから終わる（カードの「終える」と同じ
+        `_finish_end`。カードの置き場が無いので done/ への PR は作らない）。数えるのは記録
+        （`_baseline_upkeep`）。止めて問わない（基準が作れないことでカードを止めない）。"""
+        if card.ending is not None:
+            return
+        card.checks["baseline_failure"] = {"reason": identifier, "detail": detail[:500]}
+        card.ending = identifier
+        card.reservations = []
+        if self._place(ctx, card) is not None:
+            self._terminate(card)
+        self.events.add(
+            ctx.now, "baseline_attempt_failed", baseline=card.card_id, reason=identifier
+        )
+        ctx.notes.append(
+            f"{card.card_id}: 比較の基準の試みを終える（{baseline_failure_text(identifier)}）"
+            + (f": {detail}" if detail else "")
+        )
+
+    @staticmethod
+    def _baseline_settled(card: CardState) -> bool:
+        """試みが終わり、送る PR・実行記録の要求が残っていない。"""
+        return (
+            _phase(card) is CardPhase.C14
+            and card.ending is None
+            and card.pr is None
+            and card.sending is None
+            and not card.exec_requests
+        )
+
+    def _baseline_upkeep(self, ctx: _Context) -> None:
+        """終わった試みを記録に書き（表 2-B の F2・F3）、B4 の問いの答えを読む。取り出しの前に
+        当てる（同じ 1 歩の取り出しが新しい記録を読む）。"""
+        for record in list(ctx.baselines.values()):
+            phase = record.phase_enum
+            if phase is BaselinePhase.B1:
+                card = ctx.cards.get(record.experiment_id)
+                if card is None:
+                    self._baseline_count_failure(
+                        ctx, record, "TOOL_FAILURE", "試みの状態のファイルが無い"
+                    )
+                elif self._baseline_settled(card):
+                    self._baseline_close(ctx, record, card)
+            elif phase is BaselinePhase.B4 and record.issue is not None:
+                self._baseline_answers(ctx, record)
+
+    def _baseline_close(self, ctx: _Context, record: BaselineRecord, card: CardState) -> None:
+        if card.outcome == BASELINE_DONE:
+            record.phase = BaselinePhase.B2.name
+            record.finished_at = format_time(ctx.now)
+            record.execution = dict(card.executions.get("1") or {}) or None
+            record.streak = 0
+            self.events.add(ctx.now, "baseline_done", baseline=record.experiment_id)
+            ctx.notes.append(f"比較の基準ができた: {record.experiment_id}")
+        else:
+            failure = card.checks.get("baseline_failure") or {}
+            self._baseline_count_failure(
+                ctx,
+                record,
+                str(failure.get("reason") or card.outcome or "TOOL_FAILURE"),
+                str(failure.get("detail") or ""),
+            )
+        self.store.save_card(card)
+        ctx.cards.pop(record.experiment_id, None)
+
+    def _baseline_count_failure(
+        self, ctx: _Context, record: BaselineRecord, reason: str, detail: str
+    ) -> None:
+        """失敗を数える（仮置き A2-7）: 1 回目は B3（次の取り出しの番で 1 回だけやり直す）、続けて
+        2 回目は B4（問いの issue を出す。カードの取り出しは止めない）。"""
+        record.failures.append(
+            {
+                "attempt": record.attempts,
+                "reason": reason,
+                "detail": detail,
+                "at": format_time(ctx.now),
+            }
+        )
+        record.streak += 1
+        if record.streak >= FAILURES_BEFORE_ASKING:
+            record.phase = BaselinePhase.B4.name
+            self._baseline_ask(ctx, record)
+        else:
+            record.phase = BaselinePhase.B3.name
+        self.events.add(ctx.now, "baseline_failed", baseline=record.experiment_id, reason=reason)
+
+    def _baseline_ask(self, ctx: _Context, record: BaselineRecord) -> None:
+        recent = record.failures[-FAILURES_BEFORE_ASKING:]
+        record.issue = self._create_issue(
+            title=baseline_question_title(record.experiment_id),
+            body=baseline_question_body(
+                baseline=record.experiment_id,
+                symbol=record.symbol,
+                place=record.place,
+                at=format_time(ctx.now),
+                failures=[
+                    {key: str(item.get(key, "")) for key in ("at", "reason")} for item in recent
+                ],
+            ),
+            label=STOP_LABEL,
+        )
+        record.seen_comment = None
+        record.answer = None
+        ctx.notes.append(f"比較の基準を 2 回続けて作れない: {record.experiment_id}（問いの issue）")
+
+    def _baseline_answers(self, ctx: _Context, record: BaselineRecord) -> None:
+        """B4 の問いの答え（1 = もう一度作る → B3、2 = 作らずに置く → B4 のまま問いを閉じる）。"""
+        issue = record.issue
+        if issue is None:
+            return
+        try:
+            listed = self.ports.github.comments(issue)
+        except IssueGone:
+            # 問いの issue が無い（消された・移された）: 同じ問いを新しい issue で出し直す。
+            self._baseline_ask(ctx, record)
+            return
+        passed = record.seen_comment is None
+        for comment in listed:
+            if not passed:
+                passed = comment.identifier == record.seen_comment
+                continue
+            record.seen_comment = comment.identifier
+            number = parse_answer(comment.body, choices=2)
+            if number is None:
+                continue
+            ctx.state.last_human_answer_at = comment.created_at
+            record.answer = number
+            self.ports.github.close_issue(issue)
+            record.issue = None
+            if number == 1:
+                record.phase = BaselinePhase.B3.name
+                record.streak = FAILURES_BEFORE_ASKING - 1
+                record.declined = False
+            else:
+                record.declined = True
+            self.events.add(
+                ctx.now, "baseline_answered", baseline=record.experiment_id, answer=number
+            )
+            return
 
     # --- 発想役（D25 §3.7・§5.3。決定 153） ----------------------------------------------------
 

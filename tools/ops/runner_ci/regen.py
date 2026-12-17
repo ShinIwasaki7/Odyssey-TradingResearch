@@ -12,6 +12,10 @@
 
 生成の道具は PR の時点の main の道具を使う（D25 §3.4 の 3）。定型 PR は `tools/`・`src/` を
 変えられない（検査 3）ので、CI が取り出した merge のコミットの道具は main の道具と同じである。
+
+比較の基準の事前登録（枝 `runner/baseline-<基準の実験>`。D45 実装 A-2）は、カードの代わりに注記の
+鍵と基準の定義から `tools.ops.baselines.prereg.regenerate_from_note` で作り直して比べる（注記の形・
+注記の SHA-256 の並び・先頭の生成の印も当てる）。
 """
 
 from __future__ import annotations
@@ -19,7 +23,9 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Final, Protocol
 
+from tools.ops.baselines import prereg as baselines
 from tools.ops.hypothesis_cards.generate import regenerate
+from tools.ops.hypothesis_cards.repo import ToolFailure
 from tools.ops.runner_ci.model import (
     ChangeStatus,
     CheckInput,
@@ -59,9 +65,62 @@ def header_line(card: str, card_sha256: str, generator: str) -> str:
     )
 
 
+def _check_baseline(given: CheckInput, baseline: str) -> CheckResult:
+    """基準の実験の事前登録の作り直しの一致（D45 実装 A-2 の仮置き A2-2・A2-6）。"""
+    generated = {
+        change.path
+        for change in given.changes
+        if change.status is not ChangeStatus.DELETED and change.path.startswith(GENERATED_PREFIXES)
+    }
+    path = baselines.note_path(baseline)
+    raw = given.head.read(path)
+    if raw is None:
+        return result(4, NAME, [f"{path}: 基準の事前登録の注記が無いので確かめられない"])
+    try:
+        note = baselines.read_note(raw, path)
+    except ToolFailure as exc:
+        return result(4, NAME, [str(exc)])
+    problems: list[str] = []
+    if note["experiment_id"] != baseline:
+        problems.append(f"{path}: `experiment_id` が枝の基準の実験と違う")
+    listed = note["generated"]
+    recorded = {
+        item.get("path"): item.get("sha256")
+        for item in (listed if isinstance(listed, list) else [])
+        if isinstance(item, dict)
+    }
+    if set(recorded) != generated:
+        problems.append(f"{path}: `generated` の並びが、この PR で足した生成物と一致しない")
+    definition = note["definition"]
+    definition_sha = definition.get("sha256") if isinstance(definition, dict) else None
+    for generated_path in sorted(generated):
+        data = given.head.read(generated_path) or b""
+        if recorded.get(generated_path) != sha256_hex(data):
+            problems.append(f"{generated_path}: 注記の SHA-256 と違う")
+        first = data.split(b"\n", 1)[0].decode("utf-8", errors="replace")
+        expected = "# " + baselines.header_line(
+            baseline, str(definition_sha), str(note["generator_digest"])
+        )
+        if first != expected:
+            problems.append(f"{generated_path}: 先頭の行が生成の印でない")
+    try:
+        produced = baselines.regenerate_from_note(note, given.head)
+    except ToolFailure as exc:
+        problems.append(f"基準の定義から作り直せない: {exc}")
+        return result(4, NAME, problems)
+    if set(produced) != generated:
+        problems.append("作り直した生成物のパスが、この PR の生成物と一致しない")
+    for generated_path in sorted(generated & set(produced)):
+        if produced[generated_path] != given.head.read(generated_path):
+            problems.append(f"{generated_path}: 作り直した生成物とバイト単位で一致しない")
+    return result(4, NAME, problems)
+
+
 def check_regeneration(
     given: CheckInput, routine: Routine | list[str] | None, regenerator: Regenerator | None
 ) -> CheckResult:
+    if isinstance(routine, Routine) and routine.form is Form.BASELINE and routine.baseline:
+        return _check_baseline(given, routine.baseline)
     if not isinstance(routine, Routine) or routine.form is not Form.PREREG:
         return CheckResult(4, NAME, Status.NOT_APPLICABLE, ("事前登録の定型 PR だけに当てる",))
     card, version = routine.card, routine.version

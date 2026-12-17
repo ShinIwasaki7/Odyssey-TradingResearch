@@ -3,6 +3,13 @@
 D25 §6.2 の表（定型 PR の種類・枝・足す・変えるファイル・本文の型）と §6.3 の 2・3・7・8。
 枝が `runner/` で始まる PR を定型 PR として扱う。枝の形・題の形・本文の行の形は本 PR の仮置き
 （D25 §6.2 の字句を機械で読める形にしたもの）。
+
+比較の基準（D45 §5.2、実装 A-2 の仮置き A2-2）の定型 PR を 2 つ足した: 基準の実験の事前登録
+（枝 `runner/baseline-<基準の実験>`、題 `[runner] 事前登録 <基準の実験> v1`。実験設定と注記
+`research/baselines/<基準の実験>/prereg.yaml` だけ）と、基準の実験の実行記録（枝 `runner/exec`、
+題 `[runner] 実行記録 <基準の実験> v1`。台帳の追記と `research/baselines/<基準の実験>/run.yaml`
+だけ）。
+基準の実験の識別子は `baseline_` で始まる（カードの識別子の形とは重ならない）。
 """
 
 from __future__ import annotations
@@ -13,6 +20,8 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Final
 
+from tools.ops.baselines.prereg import note_path as baseline_note_path
+from tools.ops.baselines.prereg import run_record_path as baseline_run_record_path
 from tools.ops.runner_ci.model import (
     ChangeStatus,
     CheckInput,
@@ -62,6 +71,8 @@ class Form(Enum):
     EXEC = "runner/exec"
     FINAL = "runner/final-<実験>-<実行番号>"
     REPORT = "runner/report-<カード>"
+    #: 比較の基準の実験の事前登録（D45 §5.2、実装 A-2 の仮置き A2-2）。
+    BASELINE = "runner/baseline-<基準の実験>"
 
 
 _KIND_OF: Final = {
@@ -70,7 +81,10 @@ _KIND_OF: Final = {
     Form.EXEC: Kind.EXEC,
     Form.FINAL: Kind.EXEC,
     Form.REPORT: Kind.REPORT,
+    Form.BASELINE: Kind.PREREG,
 }
+#: 基準の実験の識別子（`tools.ops.baselines.prereg` の `BaselineKey.experiment_id` の形）。
+BASELINE_ID: Final = r"baseline_[a-z0-9_]+"
 _STAMP: Final = r"[0-9]{8}T[0-9]{6}Z"
 _BRANCHES: Final = (
     (Form.PREREG, re.compile(rf"^runner/prereg-(?P<card>{CARD_ID})-v(?P<version>[1-9][0-9]*)$")),
@@ -83,12 +97,16 @@ _BRANCHES: Final = (
         ),
     ),
     (Form.REPORT, re.compile(rf"^runner/report-(?P<card>{CARD_ID})$")),
+    (Form.BASELINE, re.compile(rf"^runner/baseline-(?P<baseline>{BASELINE_ID})$")),
 )
 _TITLE: Final = re.compile(
     r"^\[runner\] (?P<kind>事前登録|実行記録|一巡の報告) "
     rf"(?P<card>{CARD_ID}) v(?P<version>0|[1-9][0-9]*)$"
 )
 _CARDS_TITLE: Final = re.compile(rf"^\[runner\] 事前登録 cards-(?P<stamp>{_STAMP})$")
+_BASELINE_TITLE: Final = re.compile(
+    rf"^\[runner\] (?P<kind>事前登録|実行記録) (?P<baseline>{BASELINE_ID}) v1$"
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -100,6 +118,8 @@ class Routine:
     card: str | None
     version: int | None
     final_experiment: str | None = None
+    #: 比較の基準の実験（基準の事前登録と、基準の実験の実行記録だけ。D45 実装 A-2）。
+    baseline: str | None = None
 
 
 def parse_routine(pr: PullRequest) -> Routine | list[str] | None:
@@ -117,6 +137,17 @@ def parse_routine(pr: PullRequest) -> Routine | list[str] | None:
     if found is None:
         return [f"枝 {pr.branch} は `runner/` で始まるが、定型 PR の枝の形（D25 §6.2）でない"]
     form, branch = found
+    baseline = _BASELINE_TITLE.fullmatch(pr.title)
+    if form is Form.BASELINE:
+        if baseline is None or baseline["kind"] != Kind.PREREG.value:
+            return [f"題が `[runner] 事前登録 {branch['baseline']} v1` でない"]
+        if baseline["baseline"] != branch["baseline"]:
+            return ["題の基準の実験が枝のものと違う"]
+        return Routine(form, Kind.PREREG, None, 1, baseline=baseline["baseline"])
+    if form is Form.EXEC and baseline is not None:
+        if baseline["kind"] != Kind.EXEC.value:
+            return ["題の種類が枝の種類「実行記録」と違う"]
+        return Routine(form, Kind.EXEC, None, 1, baseline=baseline["baseline"])
     if form is Form.CARDS:
         title = _CARDS_TITLE.fullmatch(pr.title)
         if title is None or title["stamp"] != branch["stamp"]:
@@ -220,7 +251,43 @@ def _experiment_id(given: CheckInput, card: str) -> str | None:
     return experiment_id_of(card, symbol) if isinstance(symbol, str) else None
 
 
+def _baseline_paths(given: CheckInput, routine: Routine) -> list[str]:
+    """基準の定型 PR の許されたパス（D45 実装 A-2 の仮置き A2-2）。カードの移動・カードを
+    足すこと・戦略の宣言は許さない（基準の宣言は人間の PR で入れたもの）。"""
+    baseline = routine.baseline
+    assert baseline is not None  # noqa: S101 - 呼び出し側が確かめた
+    required: list[str] = []
+    if routine.form is Form.BASELINE:
+        allowed = {f"configs/experiments/{baseline}.yaml", baseline_note_path(baseline)}
+        required = sorted(allowed)
+    else:
+        allowed = {*LEDGER_PATHS, baseline_run_record_path(baseline)}
+    problems: list[str] = []
+    changed = {change.path: change for change in given.changes}
+    for path, change in changed.items():
+        if path.startswith(CANDIDATE_FIXES):
+            problems.append(
+                f"{path}: 候補の固定の記録は定型 PR に入れない（人間が merge する関所 1）"
+            )
+        elif path.startswith(CI_GUARD):
+            problems.append(f"{path}: CI の設定と CI の道具は定型 PR に入れない")
+        elif path not in allowed:
+            problems.append(f"{path}: この種類の定型 PR（比較の基準）に許されたパスでない")
+        elif change.status is ChangeStatus.DELETED:
+            problems.append(f"{path}: 定型 PR がファイルを消している")
+        elif path in LEDGER_PATHS and change.status is not ChangeStatus.MODIFIED:
+            problems.append(f"{path}: 台帳は追記（変更）だけ")
+        elif path not in LEDGER_PATHS and change.status is not ChangeStatus.ADDED:
+            problems.append(f"{path}: 基準の記録と実験設定は足すだけ（書き換えない）")
+    for path in required:
+        if path not in changed or changed[path].status is ChangeStatus.DELETED:
+            problems.append(f"{path}: この種類の定型 PR に要るファイルが無い")
+    return problems
+
+
 def _routine_paths(given: CheckInput, routine: Routine) -> list[str]:
+    if routine.baseline is not None:
+        return _baseline_paths(given, routine)
     problems: list[str] = []
     moves = {move.card: move for move in card_moves(given)}
     card, version = routine.card, routine.version
@@ -390,7 +457,7 @@ def _body_values(
             problems.append(
                 "本文の「カード」が足したカードの識別子の並び（辞書順、`, ` 区切り）でない"
             )
-    elif "カード" in seen and seen["カード"] != routine.card:
+    elif "カード" in seen and seen["カード"] != (routine.baseline or routine.card):
         problems.append("本文の「カード」が題と違う")
     if "版" in seen and seen["版"] != str(routine.version):
         problems.append("本文の「版」が題と違う")
@@ -419,6 +486,9 @@ def _experiment_value(given: CheckInput, routine: Routine, value: str) -> list[s
         return ["本文の「実験」が実験の識別子の形でない"]
     if routine.form is Form.FINAL and value != routine.final_experiment:
         return ["本文の「実験」が枝の実験と違う"]
+    if routine.baseline is not None:
+        # 基準の実験は、識別子そのものが実験の識別子（仮置き A2-1）。
+        return [] if value == routine.baseline else ["本文の「実験」が題の基準の実験と違う"]
     if routine.card is not None and routine.form is not Form.FINAL:
         expected = _experiment_id(given, routine.card)
         if expected is not None and value != expected:
