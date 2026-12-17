@@ -2,8 +2,8 @@
   "files": {
     "execution.lock": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
     "experiment_manifest.json": "140a7e434a405fe967bf4a3d32ae3820f88e9775f0867ef33cc59feb040e3efc",
-    "experiment_outcome.json": "272535c4614b2608e937eb05526506bb3816dbdfc084a23747e63b359c313273",
-    "report.md": "fa9181fb3d5e605acb6ee62f01416068965ef8a691670ff30ced294decdff272",
+    "experiment_outcome.json": "d6d858faabbdb8ae24dc828c6f196db6b18f611dca5fbb0c0f69d6daaa373876",
+    "report.md": "5a8af55cf8afca764dabe925cd16030f5abf4a60c58a17fef31a58d85ffe8348",
     "search/candidate/path/s0.json": "96bf262b040a7464143463ce27bc971b8410529bba75957f59389a00e9f4bf75",
     "search/candidate/path/s0.start.json": "afbc8a4c7e7a29f560d60abfef54b5c925d5d51b036d8b849d2312359783aa40",
     "search/candidate/selection_f0.json": "6d162fff445e160c226bca26e23ebb73ee72c1363bfb45dfc92da596cb39f816",
@@ -40,7 +40,9 @@
     "search/standard/units/f1_TRAIN_t1.json": "726406653c39c93d23969f8f48a399dfa698a2816b3941ec6ee07f65b27d9dba",
     "search/standard/units/f1_TRAIN_t1.start.json": "895c2e3560778561b9abbf9b087fb856e37c42793b2448ea29f34434d3cb4ecb",
     "search/standard/units/f1_VALIDATION_t0.json": "194c6ab6b456fd8b9a75303e29e36649d10d1a22b97e1db813d8e6952182054c",
-    "search/standard/units/f1_VALIDATION_t0.start.json": "27fc616941557ad3cf7ccbd032652bc08441bea1f3a4f3f67c52ba5df7a97842"
+    "search/standard/units/f1_VALIDATION_t0.start.json": "27fc616941557ad3cf7ccbd032652bc08441bea1f3a4f3f67c52ba5df7a97842",
+    "search/trade_diagnostics_candidate.json": "5fb141b2591f1414d6908c6e9a0bd73bb0dc3b2dcfe36206430842852d12bb0c",
+    "search/trade_diagnostics_standard.json": "8ad853bff535bf11c00fd9848149e17cb67026ef926e9246af3816e44146d06d"
   },
   "trial_ledger": "3f8751b6d171f49ea84f42bf51c2ccd8eb4cb2e9a90cb919bba405fd51e202da"
 }

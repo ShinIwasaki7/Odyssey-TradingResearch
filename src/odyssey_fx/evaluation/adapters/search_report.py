@@ -39,7 +39,7 @@ from odyssey_fx.backtest.trace.result import RunStatus
 from odyssey_fx.common.canonical import digest
 from odyssey_fx.common.errors import KernelValueError
 from odyssey_fx.common.ids import RunId
-from odyssey_fx.common.money import decimal_from_str, kernel_context
+from odyssey_fx.common.money import Money, decimal_from_str, kernel_context
 from odyssey_fx.common.refs import (
     CodeDigest,
     ContentDigest,
@@ -64,6 +64,7 @@ from odyssey_fx.evaluation.adapters.fs_store import (
     read_path_records,
     read_regime_report,
     read_selections,
+    read_trade_diagnostics,
     read_trial_ledger_file,
     read_trial_metrics,
     read_unit_records,
@@ -175,6 +176,13 @@ from odyssey_fx.evaluation.domain.search import (
 )
 from odyssey_fx.evaluation.domain.splits import Fold, SplitSpec, check_full_coverage
 from odyssey_fx.evaluation.domain.status import CheckOutcome, EvaluationStatus
+from odyssey_fx.evaluation.domain.trade_diagnostics import (
+    MIN_SEGMENT_TRADES,
+    CostRowKind,
+    RUnavailableReason,
+    TradeDiagnosticsReport,
+    TradeDiagnosticsStatus,
+)
 from odyssey_fx.evaluation.domain.variant import VARIANTS, Paired, Variant
 from odyssey_fx.marketdata.domain.calendar import TradingCalendar
 from odyssey_fx.marketdata.domain.integrity import CheckKind
@@ -626,6 +634,8 @@ class _Inputs:
     #: 局面の成果物（研究ポリシーの版 5 以上を指す実験だけ。結末記録のダイジェストと照合済み。
     #: 表示できなければ理由。版 4 以下は `None` で、局面の小見出しを出さない。D24 §5.4）。
     regimes: RegimeReport | str | None = None
+    #: 取引の診断の成果物（結末記録のダイジェストと照合済み。表示できなければ理由。D44 §6.1）。
+    trade_diagnostics: TradeDiagnosticsReport | str | None = None
 
     @property
     def purpose(self) -> StandardPurpose:
@@ -2649,10 +2659,186 @@ def _diagnosis_lines(inputs: _Inputs) -> list[str]:
     lines.extend(["", "### fold ごとの選定", ""])
     lines.extend(_selection_rows(inputs))
     lines.extend(["", _INDEPENDENT_RUN_NOTE])
+    # 取引の診断は局面の小見出しの前に置く（D44 §6.1、見本 `D44_mockup/diagnostics_sample.html`）。
+    lines.extend(["", "### 取引の診断（判定に使わない）", ""])
+    lines.extend(_trade_diagnostics_lines(inputs))
     if inputs.regimes is not None and not inputs.stopped:
         lines.extend(["", "### 局面（判定に使わない）", ""])
         lines.extend(_regime_lines(inputs.regimes))
     return lines
+
+
+# --- 順9 診断の小見出し「取引の診断」（D44 §3・§5.3・§6.1。実装 PR 1）--------------------------
+
+#: 取引の診断の小見出しの定型の注記（D44 §5.1・§5.3、決定 D44-4）。
+_TRADE_DIAGNOSTICS_NOTE: Final = (
+    "取引の診断は、負けた原因を切り分けて次の仮説を作る材料で、判定には使わない。表と決まりの値"
+    "（件数の下限など）は結果を見る前に決めたもので、結果を見て変えない（D44 §5.1）"
+)
+_FEW_TRADES: Final = f"件数が少ない（{MIN_SEGMENT_TRADES} 件未満）"
+
+_COST_ROW_NAMES: Final[Mapping[CostRowKind, str]] = {
+    CostRowKind.GROSS: "費用の前（参照の価格どうしの差）",
+    CostRowKind.COMMISSION: "手数料",
+    CostRowKind.SPREAD: "スプレッド",
+    CostRowKind.SLIPPAGE: "スリッページ",
+    CostRowKind.SWAP: "スワップ",
+    CostRowKind.NET: "費用の後（取引損益）",
+}
+
+_R_UNAVAILABLE_NAMES: Final[Mapping[RUnavailableReason, str]] = {
+    RUnavailableReason.NO_RISK_MEASUREMENT: "入場のときの実リスクの記録が無い",
+    RUnavailableReason.NO_INITIAL_STOP: "最初のストップロスの記録が無い",
+    RUnavailableReason.NON_POSITIVE_RISK: "最初のストップロスが入場価格と同じか不利な側に無い",
+}
+
+
+def _trade_diagnostics_absent(inputs: _Inputs) -> str | None:
+    """取引の診断を出さない理由（D44 §6.2 の E10・E6、決定 D44-7）。出すなら `None`。"""
+    if inputs.stopped:
+        return (
+            "この版には取引の診断が無い（実行が途中で止まった。結末記録の無い成果物は表示しない。"
+            "D44 §6.2）"
+        )
+    if inputs.trade_diagnostics is None:
+        return (
+            "この版の run には取引の診断が無い（取引の診断の実装より前に走った版。過去の版は"
+            "作り直さない。D44 §8.1、決定 D44-7）"
+        )
+    return None
+
+
+def _r_reasons(report: TradeDiagnosticsReport) -> str:
+    counts = Counter(row.r_unavailable for row in report.trades if row.r_unavailable is not None)
+    if not counts:
+        return ""
+    return (
+        "（"
+        + "、".join(
+            f"{_R_UNAVAILABLE_NAMES[reason]} {counts[reason]} 件"
+            for reason in RUnavailableReason
+            if counts[reason]
+        )
+        + "）"
+    )
+
+
+def _trade_diagnostics_lines(inputs: _Inputs) -> list[str]:
+    """順9 の小見出し「取引の診断（判定に使わない）」の本文（D44 §3.3 の 1・§5.3・§6.1）。
+
+    保存済みの成果物を写すだけで、計算し直さない（D44 §6.1）。
+    """
+    lines = [_TRADE_DIAGNOSTICS_NOTE + "。", ""]
+    absent = _trade_diagnostics_absent(inputs)
+    if absent is not None:
+        lines.append(absent)
+        return lines
+    report = inputs.trade_diagnostics
+    if isinstance(report, str):
+        lines.append(f"取引の診断の成果物を表示できない: {report}")
+        return lines
+    if report is None:  # pragma: no cover - 上の `_trade_diagnostics_absent` で返した
+        return lines
+    if report.status is TradeDiagnosticsStatus.UNAVAILABLE:
+        lines.append(f"- 取引の診断を出せない: {report.reason}（判定は変わらない。D44 §6.2）")
+        return lines
+    costs = report.costs
+    if costs is None:  # pragma: no cover - AVAILABLE の成果物は項目 1 の表を持つ
+        return lines
+    folds = "、".join(str(fold) for fold in report.folds) if report.folds else "なし"
+    lines.extend(
+        [
+            f"- 対象: fold {folds} の選ばれた試行の、検証区間の run の完了取引"
+            f" {costs.trade_count} 件（選ばれた試行が無い fold と、評価が完了していない run は"
+            "数えない）",
+            "- 単位: R = その取引の入場のときの、入場価格から最初のストップロスまでの損失の見込みの"
+            "額（円）。損益を「最初に取ったリスクの何倍か」でそろえる",
+            f"- R が決まらない取引: {costs.trade_count - costs.r_count} 件{_r_reasons(report)}。"
+            "R の列から外す（0 や平均で埋めない）",
+            f"- 診断の版: {report.diagnostics_version}（件数の下限などの決まりの値の版）",
+            f"- 件数の守り: 件数が {MIN_SEGMENT_TRADES} 件未満の区分は、平均・割合・合計・中央値を"
+            f"出さず「{_FEW_TRADES}」とだけ書く（決定 D44-4）",
+            "",
+            "##### 1. 費用の前と後の損益",
+            "",
+        ]
+    )
+
+    def total_text(row_total: Money | None) -> str:
+        if not costs.totals_shown:
+            return _FEW_TRADES
+        return "値なし" if row_total is None else _money_text(row_total.amount)
+
+    def mean_text(value: Decimal | None) -> str:
+        if not costs.r_values_shown:
+            return _FEW_TRADES
+        return "値なし" if value is None else _fixed(value)
+
+    lines.extend(
+        _table(
+            ["列", "合計（円）", "1 件あたり平均（R）"],
+            [
+                [_COST_ROW_NAMES[row.kind], total_text(row.total), mean_text(row.mean_r)]
+                for row in costs.rows
+            ],
+        )
+    )
+    lines.append("")
+    lines.append(f"- 費用の前は勝ちで、費用の後は負けになった取引: {costs.flipped_count} 件")
+    lines.append(
+        "- 費用（手数料＋スプレッド＋スリッページ）の 1 件あたりの中央値: "
+        + (
+            f"{_fixed(costs.cost_median_r)} R"
+            if costs.r_values_shown and costs.cost_median_r is not None
+            else _FEW_TRADES
+        )
+    )
+    lines.append(
+        f"- 費用の列の記録が無い取引: {costs.cost_missing_count} 件（記録の無い列は 0 として"
+        "足した）"
+    )
+    if costs.swap_unmodeled_count:
+        lines.append(
+            f"- スワップを計上しない run の取引: {costs.swap_unmodeled_count} 件（スワップの行には"
+            " 0 として足した）"
+        )
+    lines.append(
+        "- 各行は損益への寄与（費用は負、受け取ったスワップは正）で、上の 5 行の和が費用の後の"
+        "損益。費用はペアごとの固定値で、時間帯で変わる費用は入っていない"
+    )
+    return lines
+
+
+def _trade_diagnostics_of(
+    directory: Path,
+    outcome: ExperimentOutcome | None,
+    variant: Variant,
+    roots: tuple[Path, ...],
+) -> TradeDiagnosticsReport | str | None:
+    """組の取引の診断の成果物を読み、結末記録のダイジェストと照合する（D44 §6.1・§6.2）。
+
+    結末記録にダイジェストが無く成果物も無ければ `None`（取引の診断の実装より前の版。決定 D44-7）。
+    読めない・ダイジェストが無い・一致しないときは理由（局面の成果物と同じ扱い。判定の節は結末記録
+    から作るので変わらない）。結末記録が無い（途中で止まった）版の成果物は信じない（D44 §6.2 の
+    S1 × E6。呼び出し側は表示しない）。
+    """
+    recorded = (
+        {} if outcome is None else {item.variant: item.digest for item in outcome.trade_diagnostics}
+    )
+    expected = recorded.get(variant)
+    try:
+        report = read_trade_diagnostics(directory, variant)
+    except KernelValueError as exc:
+        return f"取引の診断の成果物を読めない（{_scrub(str(exc), roots)}）"
+    if report is None:
+        return None if expected is None else "取引の診断の成果物が無い"
+    if outcome is None:
+        return None
+    if expected is None:
+        return "結末記録に取引の診断の成果物のダイジェストが無い"
+    if digest(report) != expected:
+        return "取引の診断の成果物が結末記録のダイジェストと一致しない（成果物が書き換わった）"
+    return report
 
 
 # --- 順9 診断の小見出し「局面」（研究ポリシー第 5 版。D24 §5.4、決定 141・165）----------------
@@ -3039,6 +3225,7 @@ def build_search_report(
             segment_ends=segment_ends,
             calendar=calendar,
             regimes=_regimes_of(directory, outcome, variant, standard, roots),
+            trade_diagnostics=_trade_diagnostics_of(directory, outcome, variant, roots),
         )
 
     report = _Report(variants=Paired.build(inputs_of))

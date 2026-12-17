@@ -24,6 +24,7 @@ import platform
 import secrets
 import subprocess
 import sys
+import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
@@ -143,6 +144,7 @@ from odyssey_fx.evaluation.application.run_experiment import (
     ReproductionRow,
     ReproductionVerdict,
     RunExperiment,
+    StageTiming,
     TrialLedgerStop,
     VariantRun,
     judge_reproduction,
@@ -2551,6 +2553,19 @@ def _load_work(payload: bytes) -> _VariantWork:
     return work
 
 
+def _stage_notice(text: str) -> None:
+    """取引の診断の段の時間と成果物の大きさの 1 行を標準エラーに出す（D44 §7.3）。
+
+    実行器はこの行を実行の記録（`output.log`）から読む（成績の値は含まない）。
+    """
+    sys.stderr.write(text + "\n")
+    sys.stderr.flush()
+
+
+#: 取引の診断の段の時間の計測（D44 §7.3）。時計は合成（`app`）だけが読む（D01 §2.2 規則 2）。
+_STAGE_TIMING: Final = StageTiming(clock=time.perf_counter, notice=_stage_notice)
+
+
 def _child_use_case(work: _VariantWork, runner: _SearchRunner) -> RunExperiment:
     task = work.task
     manifest = work.prepared.manifest
@@ -2565,6 +2580,7 @@ def _child_use_case(work: _VariantWork, runner: _SearchRunner) -> RunExperiment:
         runner=runner,
         repository=FileSystemResultRepository(root=task.artifacts_root),
         evaluator=EvaluateRun(evaluation_code_digest=work.prepared.code_digest),
+        stage_timing=_STAGE_TIMING,
     )
 
 
@@ -2843,6 +2859,7 @@ def _run_search_locked(
         runner=runner,
         repository=FileSystemResultRepository(root=artifacts_root),
         evaluator=EvaluateRun(evaluation_code_digest=prepared.code_digest),
+        stage_timing=_STAGE_TIMING,
     )
     result = use_case.execute_search(
         prepared,

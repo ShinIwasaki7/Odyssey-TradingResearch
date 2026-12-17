@@ -72,11 +72,13 @@ from odyssey_fx.evaluation.application.ports import (
     TrialLedgerReadFailure,
 )
 from odyssey_fx.evaluation.application.regimes import path_regime_report
+from odyssey_fx.evaluation.application.trade_diagnostics import variant_trade_diagnostics
 from odyssey_fx.evaluation.domain.experiment import (
     ExperimentManifest,
     ExperimentOutcome,
     ExperimentStatus,
     RegimeDigest,
+    TradeDiagnosticsDigest,
 )
 from odyssey_fx.evaluation.domain.metrics import MetricRecord
 from odyssey_fx.evaluation.domain.path import (
@@ -159,6 +161,7 @@ __all__ = [
     "ReproductionReport",
     "ReproductionVerdict",
     "RunExperiment",
+    "StageTiming",
     "SearchVariants",
     "TrialLedgerStop",
     "VariantRun",
@@ -466,6 +469,8 @@ class VariantRun:
     #: 組の局面の成果物のダイジェスト（研究ポリシーの版 5 以上を指す実験だけ。D24 §5.2・
     #: 仮置き 15、D26 §3.8 の 4）。それ以外は `None`。
     regimes: RegimeDigest | None = None
+    #: 組の取引の診断の成果物のダイジェスト（D44 §6.1・§6.2、仮置き 8・9。局面の成果物の後に書く）。
+    trade_diagnostics: TradeDiagnosticsDigest | None = None
 
     @property
     def checks(self) -> tuple[PolicyCheckResult, ...]:
@@ -522,13 +527,26 @@ def segment_failure(end: PathSegmentEnd) -> str:
     return "the segment run has no final summaries (D06 §10.3)"
 
 
+@dataclass(frozen=True, slots=True)
+class StageTiming:
+    """取引の診断の段の時間の計測（D44 §7.3）。合成（`app`）が結線する。
+
+    `clock` は経過時間を測る時計（秒。合成が `time.perf_counter` を渡す。application は実時計を
+    直接読まない。D01 §2.2 規則 2）、`notice` は段の時間（秒）と成果物の大きさ（バイト）の 1 行を
+    渡す先（合成が標準エラーを結線する。成績の値は渡さない）。
+    """
+
+    clock: Callable[[], float]
+    notice: Callable[[str], None]
+
+
 class RunExperiment:
     """`execute(prepared) -> ExperimentOutcome | ExperimentRefusal`（D07 §3・§19.4）。
 
     **具体クラス**である（`EvaluateRun` と同じ扱い。差し替える側が居ない）。
     """
 
-    __slots__ = ("_evaluator", "_repository", "_runner", "_store")
+    __slots__ = ("_evaluator", "_repository", "_runner", "_stage_timing", "_store")
 
     def __init__(
         self,
@@ -537,13 +555,16 @@ class RunExperiment:
         runner: BacktestRunner,
         repository: ResultRepository,
         evaluator: EvaluateRun,
+        stage_timing: StageTiming | None = None,
     ) -> None:
+        """`stage_timing` は取引の診断の段の時間の計測（D44 §7.3）。省くと測らず、何も出さない。"""
         if not isinstance(evaluator, EvaluateRun):
             raise KernelValueError("RunExperiment requires an EvaluateRun")
         self._store = store
         self._runner = runner
         self._repository = repository
         self._evaluator = evaluator
+        self._stage_timing = stage_timing
 
     def execute(self, prepared: PreparedExperiment) -> ExperimentOutcome | ExperimentRefusal:
         """1つの実験を進める（D07 §19.4 の状態×出来事表）。"""
@@ -761,6 +782,15 @@ class RunExperiment:
                         " (D24 §5.2, D26 §3.8 の 4)"
                     )
                 regimes.append(written)
+        diagnostics: list[TradeDiagnosticsDigest] = []
+        for variant in VARIANTS:
+            made = runs[variant].trade_diagnostics
+            if not isinstance(made, TradeDiagnosticsDigest) or made.variant is not variant:
+                raise KernelValueError(
+                    f"the {variant.value} variant run carries no trade diagnostics digest of its"
+                    " own (D44 §6.2)"
+                )
+            diagnostics.append(made)
 
         judged = {variant: self._judged_path(prepared, runs[variant]) for variant in VARIANTS}
         outcomes = Paired.build(
@@ -787,6 +817,7 @@ class RunExperiment:
             failed=failed,
             search=search,
             regimes=tuple(regimes),
+            trade_diagnostics=tuple(diagnostics),
         )
         self._store.write_outcome(outcome)
         self._finish_ledger(
@@ -813,7 +844,8 @@ class RunExperiment:
         cache: dict[RunId, _Evaluated] | None = None,
         boundary: Callable[[], None] = _no_boundary,
     ) -> VariantRun:
-        """組 1 つの全 fold → その組の経路の区間 → 局面の成果物（版 5 以上）を進める。
+        """組 1 つの全 fold → その組の経路の区間 → 局面の成果物（版 5 以上）→ 取引の診断の成果物
+        （D44 §6.2）を進める。
 
         順番の実行は `execute_search` が組ごとに呼ぶ。並列の実行は組の子が自分の組について呼ぶ
         （D26 §3.2 の 2）。束縛の記録の後にだけ呼ぶ（台帳・記録票・束縛の記録・集約表・結末記録は
@@ -835,7 +867,36 @@ class RunExperiment:
             # 局面の成果物は組の経路が終端した直後、結末記録より前に書く（D24 §5.2・仮置き 15、
             # D26 §3.8 の 4）。判定の関数には渡さない（決定 134。RP5-16）。
             regimes = self._write_regimes(prepared, standard, variant, path, daily_bars)
-        return VariantRun(folds=folds, path=path, regimes=regimes)
+        # 取引の診断の成果物は局面の成果物の後、結末記録より前に書く（D44 §6.2・§11、仮置き 9）。
+        # 判定の関数には渡さない（D44 §5.1）。
+        diagnostics = self._write_trade_diagnostics(variant, folds)
+        return VariantRun(folds=folds, path=path, regimes=regimes, trade_diagnostics=diagnostics)
+
+    def _write_trade_diagnostics(
+        self, variant: Variant, folds: _FoldsRun
+    ) -> TradeDiagnosticsDigest:
+        """組の取引の診断の成果物を書き、そのダイジェストを返す（D44 §6.1・§6.2・§7.3）。
+
+        診断の失敗は判定を変えず、成果物に「出せない（理由）」を書く（D44 §6.2 の E3）。診断の段の
+        時間（秒）と成果物の大きさ（バイト）だけを、結線された計測の先に渡す（D44 §7.3。成績の値は
+        渡さない）。時計は合成が渡したものだけを使う（D01 §2.2 規則 2）。
+        """
+        timing = self._stage_timing
+        started = None if timing is None else timing.clock()
+        report = variant_trade_diagnostics(
+            variant=variant,
+            selections=folds.selections,
+            records=folds.records,
+            repository=self._repository,
+        )
+        size = self._store.write_trade_diagnostics(report)
+        if timing is not None and started is not None:
+            elapsed = timing.clock() - started
+            timing.notice(
+                f"取引の診断の段（{variant.value} の組）: {elapsed:.3f} 秒、成果物 {size} バイト"
+                "（D44 §7.3）"
+            )
+        return TradeDiagnosticsDigest(variant=variant, digest=digest(report))
 
     def _write_regimes(
         self,
@@ -1828,10 +1889,13 @@ class RunExperiment:
         failed: tuple[PolicyCheck, ...],
         search: SearchOutcome | None,
         regimes: tuple[RegimeDigest, ...] = (),
+        trade_diagnostics: tuple[TradeDiagnosticsDigest, ...] = (),
     ) -> ExperimentOutcome:
         """探索の実験の結末記録（D09 §10.6 の表）。単数の run・評価の項目は `None`。
 
-        `regimes` は組ごとの局面の成果物のダイジェスト（版 5 以上を指す実験だけ。D24 §9.3）。
+        `regimes` は組ごとの局面の成果物のダイジェスト（版 5 以上を指す実験だけ。D24 §9.3）、
+        `trade_diagnostics` は組ごとの取引の診断の成果物のダイジェスト（D44 §6.1。棄却した実験は
+        空）。
         """
         return ExperimentOutcome(
             experiment_id=prepared.manifest.experiment_id,
@@ -1852,6 +1916,7 @@ class RunExperiment:
             failed_checks=() if status is ExperimentStatus.COMPLETED else failed,
             search=search,
             regimes=regimes,
+            trade_diagnostics=trade_diagnostics,
         )
 
     # --- 既存の成果物（D07 §19.6）---------------------------------------------
