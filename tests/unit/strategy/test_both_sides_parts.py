@@ -19,6 +19,7 @@ import pytest
 
 from odyssey_fx.common.errors import KernelValueError
 from odyssey_fx.common.ids import OpportunityId, OutputId, PositionId
+from odyssey_fx.common.reason import MissingInputReason
 from odyssey_fx.common.time import Interval, UtcTime
 from odyssey_fx.strategy.catalog.exits import trailing_stop, trailing_stop_both
 from odyssey_fx.strategy.catalog.features import extreme, extreme_both
@@ -28,13 +29,15 @@ from odyssey_fx.strategy.catalog.registry import ContractKey
 from odyssey_fx.strategy.catalog.triggers import breakout, breakout_both
 from odyssey_fx.strategy.compiler.compiled import ResolvedMarketSource, ResolvedParameter
 from odyssey_fx.strategy.compiler.validate import _check_edge_state
+from odyssey_fx.strategy.declarations.contract import ComponentContract
 from odyssey_fx.strategy.declarations.datatypes import (
     CONDITION_STATE_V1,
     MARKET_PERMISSION_V1,
     SIDE_CONDITION_STATE_V1,
     STATE_ONLY_DATA_TYPES,
 )
-from odyssey_fx.strategy.declarations.read_spec import HistoryWindow
+from odyssey_fx.strategy.declarations.missing import SkipEvaluation
+from odyssey_fx.strategy.declarations.read_spec import HistoryWindow, LatestAvailable
 from odyssey_fx.strategy.declarations.refs import MarketDataField
 from odyssey_fx.strategy.declarations.specs import BoolValue, IntValue, RetriggerMode
 from odyssey_fx.strategy.declarations.state_spec import LiteralInitialState, StateSpec
@@ -52,6 +55,11 @@ from odyssey_fx.strategy.runtime.requests import (
     ResolvedInputs,
     ValueSample,
     ValueWindow,
+)
+from odyssey_fx.strategy.runtime.waiting import (
+    PolicyStrength,
+    effective_strength,
+    strongest_policy,
 )
 from tests.fixtures.strategy.fakes import FakePositionContext
 from tests.fixtures.strategy.strategy_a import SIGNAL_SERIES
@@ -268,7 +276,7 @@ def test_staying_outside_does_not_fire_again(price: str, before: tuple[bool, boo
 
 
 def test_a_reversed_pair_of_levels_is_a_component_failure() -> None:
-    """上の水準が下の水準より低く、価格が両方を抜けた回は向きが決まらない（仮置き R2-1）。"""
+    """上の水準が下の水準より低く、価格が両方を抜けた回は向きが決まらない（人間の決定 R2-1）。"""
     with pytest.raises(KernelValueError, match="below the lower level"):
         _trigger("150.100", _state(False, False), upper="150.000", lower="150.240")
 
@@ -416,3 +424,36 @@ def test_the_trailing_stop_needs_an_effective_stop_loss() -> None:
             ),
             {},
         )
+
+
+# --- 片方の水準が読めない回は見送る（人間の決定 A1-4） -------------------------------------
+
+
+@pytest.mark.parametrize(
+    "contract",
+    [level_stop_both.CONTRACT_V3, trailing_stop_both.CONTRACT_V2],
+    ids=["level_stop_loss@v3", "trailing_stop@v2"],
+)
+@pytest.mark.parametrize("missing", ["long_level", "short_level"])
+@pytest.mark.parametrize(
+    "reason",
+    [MissingInputReason.LATEST_BAR_UNAVAILABLE, MissingInputReason.INPUT_MISSING_OR_INVALID],
+)
+def test_a_missing_level_on_either_side_skips_the_whole_evaluation(
+    contract: ComponentContract, missing: str, reason: MissingInputReason
+) -> None:
+    """買い用・売り用のどちらか 1 つだけが読めない回は、使う側が読めても評価ごと見送る。
+
+    どちらの水準も最新の値を読み、読めないときは見送る（`SkipEvaluation`）と契約に書いてある。
+    欠けた入力が 1 つでもあれば、その方針が評価全体に当たる（ランタイムの規則。D05 §6.3、
+    `waiting.strongest_policy`）。待機に入らず、損切りを置かない回（エントリーしない回）になる。
+    """
+    for name in ("long_level", "short_level"):
+        spec = contract.inputs[name].read_spec
+        assert isinstance(spec, LatestAvailable)
+        assert spec.on_missing == SkipEvaluation()
+    read_spec = contract.inputs[missing].read_spec
+    assert isinstance(read_spec, LatestAvailable)
+    policy = read_spec.on_missing
+    strength = strongest_policy([effective_strength(policy, [reason])])
+    assert strength is PolicyStrength.SKIP_EVALUATION
