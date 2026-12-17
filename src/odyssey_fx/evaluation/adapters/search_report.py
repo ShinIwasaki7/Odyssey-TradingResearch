@@ -2829,7 +2829,7 @@ _GROUP_NAMES: Final[Mapping[ExcursionGroup, str]] = {
     ExcursionGroup.LOSS: "負け",
 }
 
-_PERCENT_QUANTUM: Final = Decimal("0.1")
+_PERCENT_QUANTUM: Final = decimal_from_str("0.1")
 
 
 def _percent(value: Decimal) -> str:

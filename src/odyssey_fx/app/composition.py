@@ -261,6 +261,7 @@ from odyssey_fx.marketdata.domain.series import PriceBasis, SeriesId
 from odyssey_fx.marketdata.domain.snapshot import (
     ConversionRecord,
     PartitionId,
+    PartitionRecord,
     SnapshotManifest,
 )
 from odyssey_fx.marketdata.domain.swap_table import (
@@ -2421,22 +2422,26 @@ _ONE_MINUTE: Final = timedelta(minutes=1)
 
 @dataclass(frozen=True, slots=True)
 class _MinuteSeries:
-    """組の 1 分足の系列（読み口の中で 1 回だけ組み立てて使い回す）。
+    """組の 1 分足の系列の読み口の材料（最初の要求で 1 回だけ組み立てる。足は持たない）。
 
-    `gaps` は、次の足の始まりがその足の終わりと離れている足の番号（昇順）。区間ごとの記録の無い分は
-    この隙間だけを取引カレンダーで調べる（全部の分を 1 つずつ調べない）。
+    `partitions` は系列の許可された partition の記録（区間の始まりの昇順）。足は要求ごとに、読む
+    区間に重なる partition の足（snapshot の入力一式が持つ照合済みの写し）から、区間に収まる分だけを
+    取り出す（D44 §6.2。系列の全部の足を 1 本の列にまとめ直さない）。
     """
 
     series: SeriesId
     calendar: TradingCalendar
-    bars: tuple[Bar, ...]
-    starts: tuple[UtcTime, ...]
-    gaps: tuple[int, ...]
+    partitions: tuple[PartitionRecord, ...]
+    verified: VerifiedPartitionBars
     view: AsOfView
 
 
 def _minute_start(moment: UtcTime) -> UtcTime:
     return UtcTime(moment.value.replace(second=0, microsecond=0))
+
+
+def _bar_start(bar: Bar) -> UtcTime:
+    return bar.bar_start
 
 
 def _open_minutes(calendar: TradingCalendar, gap: Interval, window_end: UtcTime) -> list[UtcTime]:
@@ -2452,28 +2457,22 @@ def _open_minutes(calendar: TradingCalendar, gap: Interval, window_end: UtcTime)
 
 
 def _unrecorded_minutes(
-    loaded: _MinuteSeries, low: int, high: int, window: Interval
+    calendar: TradingCalendar, bars: Sequence[Bar], window: Interval
 ) -> tuple[UtcTime, ...]:
     """区間の中で、取引カレンダーでは開いているのに 1 分足の無い分の始まり（D44 §3.1）。
 
-    `bars[low:high]` が区間に収まる足。区間の頭・足と足の隙間・区間の尻だけを調べる。
+    `bars` は区間に収まる足（始まりの昇順）。区間の頭・足と足の隙間・区間の尻だけを調べる（全部の
+    分を 1 つずつ調べない）。
     """
-    bars = loaded.bars
     gaps: list[Interval] = []
-    if low >= high:
-        gaps.append(window)
-    else:
-        if window.start < bars[low].bar_start:
-            gaps.append(Interval(window.start, bars[low].bar_start))
-        first = bisect.bisect_left(loaded.gaps, low)
-        last = bisect.bisect_left(loaded.gaps, high - 1)
-        gaps.extend(
-            Interval(bars[index].bar_end, bars[index + 1].bar_start)
-            for index in loaded.gaps[first:last]
-        )
-        if bars[high - 1].bar_end < window.end:
-            gaps.append(Interval(bars[high - 1].bar_end, window.end))
-    found = [minute for gap in gaps for minute in _open_minutes(loaded.calendar, gap, window.end)]
+    cursor = window.start
+    for bar in bars:
+        if cursor < bar.bar_start:
+            gaps.append(Interval(cursor, bar.bar_start))
+        cursor = bar.bar_end
+    if cursor < window.end:
+        gaps.append(Interval(cursor, window.end))
+    found = [minute for gap in gaps for minute in _open_minutes(calendar, gap, window.end)]
     return tuple(sorted(set(found)))
 
 
@@ -2482,10 +2481,11 @@ class _SearchMinuteBars:
     """取引の診断に使う 1 分足の読み出し（`MinuteBarSource`。D44 §6.2、決定 D44-1）。
 
     組の snapshot の、執行系列の通貨の bid の 1 分足を、組の単位の run と同じ読める partition
-    （研究履歴だけ）から読む。足の公開時刻は、run と同じ公開記録（遅延シナリオ）の as-of ビューの
-    公開時刻（`AsOfView.publication_time`）を返す関数として渡す（入場の後の値動きの足を選ぶときだけ
-    呼ばれる。足を作り直さない）。提示価格の幅のモデルは組の実験の費用のモデル、pip の大きさは
-    銘柄仕様の値（run と同じ）。
+    （研究履歴だけ）から、**取引ごとに読む区間に収まる分だけ**読む（読む区間に重なる partition の
+    足だけを開き、区間の外の足は返さない。系列の全部の足をまとめ直さない。D44 §6.2）。足の公開時刻
+    は、run と同じ公開記録（遅延シナリオ）の as-of ビューの公開時刻（`AsOfView.publication_time`）を
+    返す関数として渡す（入場の後の値動きの足を選ぶときだけ呼ばれる。足を作り直さない）。提示価格の
+    幅のモデルは組の実験の費用のモデル、pip の大きさは銘柄仕様の値（run と同じ）。
 
     **読みの制限**（D44 §6.4）: 足を読む前に、(1) 読む区間が取引の run の区間の中・研究期間の中に
     あること（`require_minute_window`。外れれば `MinuteWindowViolation`）、(2) 読む区間に重なる
@@ -2536,40 +2536,51 @@ class _SearchMinuteBars:
         loaded = self._loaded(variant, series)
         if isinstance(loaded, MinuteBarsUnavailable):
             return loaded
-        low = bisect.bisect_left(loaded.starts, window.start)
-        high = bisect.bisect_left(loaded.starts, window.end)
-        while high > low and loaded.bars[high - 1].bar_end > window.end:
-            high -= 1
+        bars: list[Bar] = []
+        for record in loaded.partitions:
+            if not (record.interval.start < window.end and window.start < record.interval.end):
+                continue
+            stored = loaded.verified.get(record.partition_id, ())
+            low = bisect.bisect_left(stored, window.start, key=_bar_start)
+            high = bisect.bisect_left(stored, window.end, key=_bar_start)
+            bars.extend(bar for bar in stored[low:high] if bar.bar_end <= window.end)
         return MinuteBars(
-            bars=loaded.bars[low:high],
-            unrecorded=_unrecorded_minutes(loaded, low, high, window),
+            bars=tuple(bars),
+            unrecorded=_unrecorded_minutes(loaded.calendar, bars, window),
             published_at=loaded.view.publication_time,
             spread_model=body.cost_model.spread_model,
             pip_size=self.parts.spec.pip_size,
         )
 
     def _loaded(self, variant: Variant, series: SeriesId) -> _MinuteSeries | MinuteBarsUnavailable:
-        """組の 1 分足の系列（最初の要求で 1 回だけ組み立てる）。"""
+        """組の 1 分足の系列の読み口の材料（最初の要求で 1 回だけ組み立てる。足は持たない）。"""
         cached = self._series.get(variant)
         if cached is not None:
             return cached
         inputs = self.parts.inputs.of(variant)
-        verified = inputs.verified_bars("MinuteBarSource")
-        bars = readable_surface(verified, inputs.allowed_partitions).bars_or_empty(series)
+        partitions = tuple(
+            sorted(
+                (
+                    record
+                    for record in inputs.snapshot.manifest.partitions
+                    if record.partition_id.series == series
+                    and record.partition_id in inputs.allowed_partitions
+                ),
+                key=lambda record: record.interval.start.value,
+            )
+        )
         made: _MinuteSeries | MinuteBarsUnavailable
-        if not bars:
-            made = MinuteBarsUnavailable(f"the snapshot has no {series} bar (D44 §6.2)")
+        if not partitions:
+            made = MinuteBarsUnavailable(
+                f"the snapshot has no readable partition of {series} (D44 §6.2)"
+            )
         else:
+            verified = inputs.verified_bars("MinuteBarSource")
             made = _MinuteSeries(
                 series=series,
                 calendar=inputs.schedules[series].calendar,
-                bars=bars,
-                starts=tuple(bar.bar_start for bar in bars),
-                gaps=tuple(
-                    index
-                    for index in range(len(bars) - 1)
-                    if bars[index].bar_end != bars[index + 1].bar_start
-                ),
+                partitions=partitions,
+                verified=verified,
                 view=AsOfView(
                     snapshot=inputs.snapshot,
                     allowed_partitions=inputs.allowed_partitions,
