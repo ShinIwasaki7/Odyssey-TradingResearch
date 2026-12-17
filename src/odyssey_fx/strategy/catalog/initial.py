@@ -45,6 +45,16 @@ v1 は検証戦略 A のために残す。
 | `dow_trend` | v1 | 上昇（下降）と、守っている押し安値を終値で割っていないか（状態を持つ） |
 | `fib_retracement` | v1 | 覚えた直近の波を比率で戻した 2 本の線と押しの最安値（状態を持つ） |
 
+**D45 で足した登録**（D45 §5.1.1。2026-12-17 の人間の決定「部品に「両方の向き」の版を足す」。
+契約の正本は D45 §5.1.1）。買いと売りの両方の向きを 1 本の戦略の宣言で扱うための版で、今ある
+版（v1・v2）は変えない。どれも計算が今ある版と違うので、実装の識別子を分けた。
+
+| 部品 | 版 | 役割 |
+|---|---|---|
+| `breakout_trigger` | v3 | 窓の高値の最大を上抜けたら買い、安値の最小を下抜けたら売り |
+| `level_stop_loss` | v3 | 取引機会の向きで、買い用と売り用の水準の片方を初期の損切りにする |
+| `trailing_stop` | v2 | 建玉の向きで、買い用と売り用の候補の片方に損切りを追従させる |
+
 **いずれの部品も NumPy を使わない**（D05 §4.1・§4.5 の末尾）。
 """
 
@@ -53,18 +63,24 @@ from __future__ import annotations
 from typing import Final
 
 from odyssey_fx.strategy.catalog.conditions import compare, dow, logic, transition
-from odyssey_fx.strategy.catalog.exits import fixed_rr, trailing_exit, trailing_stop
+from odyssey_fx.strategy.catalog.exits import (
+    fixed_rr,
+    trailing_exit,
+    trailing_stop,
+    trailing_stop_both,
+)
 from odyssey_fx.strategy.catalog.features import atr, buffered_level, ema, extreme, fib, swing
 from odyssey_fx.strategy.catalog.filters import condition_filter
 from odyssey_fx.strategy.catalog.orders import market
 from odyssey_fx.strategy.catalog.permissions import from_condition
-from odyssey_fx.strategy.catalog.protection import level_stop
+from odyssey_fx.strategy.catalog.protection import level_stop, level_stop_both
 from odyssey_fx.strategy.catalog.registry import ComponentRegistry, build_registry
-from odyssey_fx.strategy.catalog.triggers import breakout
+from odyssey_fx.strategy.catalog.triggers import breakout, breakout_both
 
 __all__ = ["INITIAL_CATALOG"]
 
-#: 部品テーブル（段階2 の5部品 D05 §4.3、段階3 の登録 D05 §4.5〜§4.10・§9.2、D36 の部品 D36 §4）。
+#: 部品テーブル（段階2 の5部品 D05 §4.3、段階3 の登録 D05 §4.5〜§4.10・§9.2、D36 の部品 D36 §4、
+#: D45 の両方の向きの版 D45 §5.1.1）。
 INITIAL_CATALOG: Final[ComponentRegistry] = build_registry(
     (
         # 段階2 の5部品（D05 §4.3）
@@ -99,5 +115,9 @@ INITIAL_CATALOG: Final[ComponentRegistry] = build_registry(
         # D36 の部品（D36 §4.5・§4.6。実装 PR 2）
         dow.REGISTRATION,
         fib.REGISTRATION,
+        # D45 の両方の向きの版（D45 §5.1.1。実装 A-1）
+        breakout_both.REGISTRATION_V3,
+        level_stop_both.REGISTRATION_V3,
+        trailing_stop_both.REGISTRATION_V2,
     )
 )
