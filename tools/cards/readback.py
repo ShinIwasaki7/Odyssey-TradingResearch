@@ -28,6 +28,7 @@
 6. 人間の原文（`request`。版 1 なら「原文の項目が無い」）と、カードに書かれた文（機械の文では
    ない）。
 7. `rule` の数の対応（§4.4）と機械の検査の結果（`--check` のときだけ呼ぶ。既定は「未実行」）。
+   不合格の理由は識別子でなく言葉で出す（D43 §9.2 の決定 18・19。`_CHECK_REASON_WORDS`）。
 
 使い方（リポジトリの根で）::
 
@@ -160,10 +161,43 @@ _UNKNOWN_RESULT: Final = "不明"
 _SHA256_FORM: Final = re.compile(r"[0-9a-f]{64}")
 
 
+#: 検査を当てずに作ったとき（`--check` なし。ふだんの画面）の文（D43 §9.2 の決定 19）。コマンドの
+#: 名前と「理由の識別子」の語を出さない。後半は、研究の実行基盤がカードを取り出した直後に同じ
+#: 検査（`screen_card`。`research_runner/runner.py` の `_c1_screen`、D25 §3.5）を当てる事実。
 _CHECK_NOT_RUN: Final = (
-    "未実行（読み戻しは既定では機械の検査を呼ばない。`--check` を付けると、"
-    "`check` コマンドと同じ検査を当てて合否と理由の識別子を出す）"
+    "未実行（このページは、ふだんは機械の検査を当てずに作ります。カードを取り出すときに、"
+    "研究の実行基盤が同じ検査を当てます）"
 )
+
+#: カードの機械の検査（`tools.ops.hypothesis_cards.screening.screen_card`。D25 §3.5 の検査 1〜7）の
+#: 不合格の理由の識別子を、7 章の「不合格: …」に出す言葉（D43 §9.2 の決定 18・19）。言葉は
+#: D25 §3.5 の表の検査の文に合わせ、決定 17 の決まり（識別子を添えない・「です・ます」で文末の
+#: 「。」なし）にそろえた。鍵は `screening` の `CARD_*` と同じ（試験で確かめる。理由が足されたら
+#: 試験が落ちる）。
+#: 表に無い理由は識別子のまま出す。60 本と 4〜6 は `history.HISTORY_LIMIT_DAILY_BARS` と
+#: `screening.GRID_TRIALS` の値（試験で照らす）。
+_CHECK_REASON_WORDS: Final = {
+    "CARD_FORMAT": (
+        "カードの書き方が決まりに合わないか、同じ識別子のカード・実験・戦略が既にあります"
+    ),
+    "CARD_COMPONENT_UNKNOWN": "部品が部品のカタログに無いか、部品の版が合いません",
+    "CARD_HISTORY_TOO_LONG": (
+        "部品が見る過去の長さ（履歴窓）が、日足に直して 60 本を超えるか、日足に直せません"
+    ),
+    "CARD_GRID_SIZE": (
+        "探索する値の組み合わせ（試行）の数が 4〜6 でないか、研究ポリシーが決める試行の上限を"
+        "超えます"
+    ),
+    "CARD_EVIDENCE_UNLIKELY": "カード自身が、証拠の要件に届きそうにないと見込んでいます",
+    "CARD_DUPLICATE_RULE": "既にある戦略やカードと、規則（部品の組み合わせと接続）が同じです",
+    "CARD_PREREG_REJECTED": (
+        "カードから作った事前登録が、読み込み・照合・コンパイル・複雑さの上限の検査を通らないか、"
+        "戦略の部品の接続が成り立ちません"
+    ),
+}
+#: 検査の道具や環境が失敗して検査を呼べなかったとき（`ToolFailure`）の括弧の中の言葉（D43 §9.2 の
+#: 決定 18・19）。道具の文（例外の文）はこの後ろに今までどおり付ける。
+_CHECK_TOOL_FAILURE: Final = "検査の道具か環境の失敗で、カードの中身の不合格ではありません"
 
 #: 機械の検査を当てる関数（カードのバイト列とリポジトリの中のパス → 合否の文の並び）。
 Checker = Callable[[bytes, str | None], tuple[str, ...]]
@@ -562,7 +596,12 @@ def build(
 
 
 def _screen_checker(repo_root: Path) -> Checker:
-    """`check` コマンドと同じ検査（D25 §3.5 の検査 1〜7）を当てる関数。"""
+    """`check` コマンドと同じ検査（D25 §3.5 の検査 1〜7）を当てる関数。
+
+    不合格の理由は識別子でなく言葉（`_CHECK_REASON_WORDS`。表に無ければ識別子のまま）で出し、
+    検査の道具が返す細かい説明（`problems`）はその後ろに今のまま並べる。検査を呼べなかったときも
+    識別子（`TOOL_FAILURE`）を出さない（D43 §9.2 の決定 18・19）。検査そのものと合否は変えない。
+    """
     from tools.ops.hypothesis_cards.repo import DirView, ToolFailure
     from tools.ops.hypothesis_cards.screening import screen_card
 
@@ -570,10 +609,11 @@ def _screen_checker(repo_root: Path) -> Checker:
         try:
             result = screen_card(DirView(repo_root), raw, path=relative)
         except ToolFailure as exc:
-            return (f"検査を呼べなかった（TOOL_FAILURE: {exc}）",)
-        if result.passed:
+            return (f"検査を呼べなかった（{_CHECK_TOOL_FAILURE}: {exc}）",)
+        reason = result.reason
+        if reason is None:
             return ("合格",)
-        return (f"不合格: {result.reason}", *result.problems)
+        return (f"不合格: {_CHECK_REASON_WORDS.get(reason, reason)}", *result.problems)
 
     return checker
 

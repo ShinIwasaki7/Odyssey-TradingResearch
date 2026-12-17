@@ -137,6 +137,7 @@ from odyssey_fx.evaluation.domain.status import (
     EvaluationStatus,
 )
 from odyssey_fx.evaluation.domain.trade_excursions import FillTiming
+from odyssey_fx.evaluation.domain.trade_widths import SwapAccrual
 from odyssey_fx.marketdata.domain.calendar import TradingCalendar
 
 __all__ = [
@@ -2653,7 +2654,10 @@ class DiagnosticTradeFacts:
     `risks` と `timings` は `closed_trades` と同じ順。`timings` は入場と決済の約定の時刻（約定の表の
     `execution_time`。実装 PR 2）、`run_interval` は run の区間（run manifest の設定。1 分足を読む
     区間の上限。D44 §6.2）。`position_count` は建玉の表の行の数（入場の約定でできた建玉の数。決済
-    されていない建玉を含む。通過件数の「約定した数」。D44 §3.3 の 8、実装 PR 3）。
+    されていない建玉を含む。通過件数の「約定した数」。D44 §3.3 の 8、実装 PR 3）。`swaps` は
+    `closed_trades` と同じ順の、建玉ごとのスワップの付与（表23 の日替わりの時刻と口座の通貨の額。
+    日替わりの時刻の順）。スワップを計上しない run は `None`（幅の近似で新しい決済までの付与だけを
+    足すため。D44 §9.1 の追加 3、実装 PR 4）。
     """
 
     closed_trades: tuple[TradeRecord, ...]
@@ -2661,6 +2665,7 @@ class DiagnosticTradeFacts:
     timings: tuple[FillTiming, ...]
     run_interval: Interval
     position_count: int
+    swaps: tuple[tuple[SwapAccrual, ...], ...] | None
 
 
 #: 取引の診断で、完了取引の組み立ての列に足して読む列（D44 §13 の 1 R と最初のストップロス）。
@@ -2759,6 +2764,7 @@ def diagnostic_trade_facts(
                     exit=_execution_time(fills[str(trade.close_fill_id)]),
                 )
             )
+        swaps = _swap_accruals(reads, trades)
     except (KernelValueError, KeyError, ValueError, TypeError) as exc:
         return f"the trades of {run_id} cannot be interpreted: {type(exc).__name__}: {exc}"
     return DiagnosticTradeFacts(
@@ -2767,4 +2773,32 @@ def diagnostic_trade_facts(
         timings=tuple(timings),
         run_interval=read.config.run_interval,
         position_count=len(reads[TraceTable.POSITIONS].records),
+        swaps=swaps,
+    )
+
+
+def _swap_accruals(
+    reads: Mapping[TraceTable, _Rows], trades: Sequence[TradeRecord]
+) -> tuple[tuple[SwapAccrual, ...], ...] | None:
+    """完了取引ごとのスワップの付与（表23。日替わりの時刻の順）。表23 を読まない run は `None`。
+
+    幅の近似で、新しい決済の時刻より前の付与だけを足すために使う（D44 §9.1 の追加 3）。金額は
+    評価の取引表のスワップの合計と同じ列（口座通貨建て）。
+    """
+    if TraceTable.SWAP_ACCRUALS not in reads:
+        return None
+    found: dict[str, list[SwapAccrual]] = {}
+    for row in reads[TraceTable.SWAP_ACCRUALS].records:
+        found.setdefault(_text(row, "position_id"), []).append(
+            SwapAccrual(
+                rollover_at=_time(row, "rollover_at"),
+                amount=Money(
+                    _decimal(row, "amount_account_amount"),
+                    CurrencyCode(_text(row, "amount_account_currency")),
+                ),
+            )
+        )
+    return tuple(
+        tuple(sorted(found.get(str(trade.position_id), ()), key=lambda item: item.rollover_at))
+        for trade in trades
     )
