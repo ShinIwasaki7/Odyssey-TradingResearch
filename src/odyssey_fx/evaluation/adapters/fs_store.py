@@ -31,7 +31,7 @@ import polars as pl
 
 from odyssey_fx.backtest.domain.account import AccountSpec
 from odyssey_fx.backtest.domain.fills import CostKind
-from odyssey_fx.backtest.domain.orders import OrderSide
+from odyssey_fx.backtest.domain.orders import CloseCause, OrderSide
 from odyssey_fx.backtest.domain.policies import (
     HierarchyCheckResult,
     ResolutionHierarchy,
@@ -130,6 +130,7 @@ from odyssey_fx.evaluation.domain.experiment import (
     ExperimentStatus,
     RegimeDigest,
     ResolvedFile,
+    TradeDiagnosticsDigest,
     require_experiment_name,
 )
 from odyssey_fx.evaluation.domain.metrics import (
@@ -146,6 +147,7 @@ from odyssey_fx.evaluation.domain.metrics import (
     MetricValue,
     PriceOffsetValue,
     RatioValue,
+    TradeOutcome,
     TradeRecord,
     Unavailable,
 )
@@ -278,6 +280,27 @@ from odyssey_fx.evaluation.domain.status import (
     ConsistencyCheckResult,
     EvaluationStatus,
 )
+from odyssey_fx.evaluation.domain.trade_diagnostics import (
+    CostComparison,
+    CostRow,
+    CostRowKind,
+    RUnavailableReason,
+    TradeDiagnosticRow,
+    TradeDiagnosticsReport,
+    TradeDiagnosticsStatus,
+    trade_diagnostics_digest,
+)
+from odyssey_fx.evaluation.domain.trade_excursions import (
+    ExcursionDiagnostics,
+    ExcursionGroup,
+    ExcursionSegment,
+    ExcursionStatus,
+    ExcursionTables,
+    PostEntryMove,
+    PostEntrySegment,
+    PostEntryStatus,
+    TradeExcursionRow,
+)
 from odyssey_fx.evaluation.domain.variant import VARIANTS, Paired, Variant
 from odyssey_fx.marketdata.domain.access import AccessClass
 from odyssey_fx.marketdata.domain.bar import BarKey
@@ -305,6 +328,7 @@ __all__ = [
     "EXPERIMENT_OUTCOME_FILE",
     "LEDGER_BINDING_FILE",
     "REGIMES_FILE_PREFIX",
+    "TRADE_DIAGNOSTICS_FILE_PREFIX",
     "REPORT_FILE",
     "REPRODUCTION_FILE",
     "RETREAT_MARKER_FILE",
@@ -333,6 +357,8 @@ __all__ = [
     "keep_previous_report",
     "keep_previous_search_records",
     "read_regime_report",
+    "read_trade_diagnostics",
+    "trade_diagnostics_name",
     "regimes_name",
     "ledger_entry_of",
     "ledger_line_bytes",
@@ -2226,6 +2252,13 @@ def experiment_outcome_payload(outcome: ExperimentOutcome) -> dict[str, Any]:
         payload["regimes"] = [
             {"variant": item.variant.value, "digest": item.digest.hex} for item in outcome.regimes
         ]
+    # 取引の診断の成果物のダイジェストも、それを持つ結末記録だけ書く（D44 §6.1。実装より前の版の
+    # 結末記録の形を変えない）。
+    if outcome.trade_diagnostics:
+        payload["trade_diagnostics"] = [
+            {"variant": item.variant.value, "digest": item.digest.hex}
+            for item in outcome.trade_diagnostics
+        ]
     return payload
 
 
@@ -2270,6 +2303,15 @@ def experiment_outcome_from_payload(payload: Mapping[str, Any]) -> ExperimentOut
             for entry in _list_of(payload["regimes"], "regimes")
         )
         if "regimes" in payload
+        else (),
+        trade_diagnostics=tuple(
+            TradeDiagnosticsDigest(
+                variant=Variant(_str_of(entry["variant"], "trade_diagnostics.variant")),
+                digest=_digest_of(entry["digest"], "trade_diagnostics.digest"),
+            )
+            for entry in _list_of(payload["trade_diagnostics"], "trade_diagnostics")
+        )
+        if "trade_diagnostics" in payload
         else (),
     )
 
@@ -2510,6 +2552,20 @@ class FileSystemExperimentStore:
         path = self._search_path(regimes_name(report.variant))
         _write_new_json(path, _canonical_json(report), "a regime report")
 
+    def write_trade_diagnostics(self, report: TradeDiagnosticsReport) -> int:
+        """組の取引の診断の成果物 `search/trade_diagnostics_<組>.json` を書く（D44 §6.1。R4）。
+
+        局面の成果物と同じく、正規化エンコードの JSON を一時ファイル＋改名で書き、既にあれば何も
+        書かずに失敗する（D44 §6.2）。結末記録にはその値のダイジェストだけが入る
+        （`read_trade_diagnostics` で読み戻して照合できる）。書いたファイルのバイト数を返す（診断の
+        段の大きさの記録。D44 §7.3）。
+        """
+        if not isinstance(report, TradeDiagnosticsReport):
+            raise KernelValueError("write_trade_diagnostics requires a TradeDiagnosticsReport")
+        path = self._search_path(trade_diagnostics_name(report.variant))
+        _write_new_json(path, _canonical_json(report), "a trade diagnostics report")
+        return path.stat().st_size
+
     def write_ledger_binding(self, binding: TrialLedgerBinding) -> None:
         """束縛の記録を書く（D09 §10.12.3 の2。W2: 一時名から排他的に作成する）。"""
         path = self._search_path(LEDGER_BINDING_FILE)
@@ -2612,6 +2668,8 @@ PATH_DIRECTORY = "path"
 LEDGER_BINDING_FILE = "ledger_execution.json"
 #: 組の局面の成果物 `search/regimes_<組>.json` の名前の頭（D24 §5.4・§9.3、仮置き 15）。
 REGIMES_FILE_PREFIX = "regimes_"
+#: 組の取引の診断の成果物 `search/trade_diagnostics_<組>.json` の名前の頭（D44 §6.1、仮置き 8）。
+TRADE_DIAGNOSTICS_FILE_PREFIX = "trade_diagnostics_"
 TRIAL_UNITS_TABLE = "trial_units.parquet"
 TRIAL_METRICS_TABLE = "trial_metrics.parquet"
 #: 「退避中」の印（D09 §11.3 の Q13。退避の途中にだけある）。
@@ -5096,4 +5154,362 @@ def _regime_report_of(payload: object) -> RegimeReport:
             _regime_day_row_of(entry) for entry in _list_of(item["day_table"], "day_table")
         ),
         favored=None if favored is None else _favored_check_of(favored),
+    )
+
+
+# --- 取引の診断の成果物（D44 §6.1、仮置き 8。実装 PR 1）--------------------------------------
+
+
+def trade_diagnostics_name(variant: Variant) -> str:
+    """組の取引の診断の成果物のファイル名 `trade_diagnostics_<組>.json`（`search/` の直下）。"""
+    return f"{TRADE_DIAGNOSTICS_FILE_PREFIX}{variant.value}.json"
+
+
+def read_trade_diagnostics(directory: Path, variant: Variant) -> TradeDiagnosticsReport | None:
+    """組の取引の診断の成果物を読む。
+
+    無ければ `None`、読めない・正規化形でなければ `KernelValueError`。
+
+    正規化形の往復（`_exact`）を確かめるので、読めた値の正規化エンコードのダイジェストは保存した
+    値のダイジェストに等しい（結末記録のダイジェストと照合できる。局面の成果物と同じ扱い）。
+    """
+    path = search_directory(directory) / trade_diagnostics_name(variant)
+    if not (path.exists() or path.is_symlink()):
+        return None
+    raw = _read_json_value(path, "trade diagnostics report")
+    try:
+        report = _trade_diagnostics_of(raw)
+        # 正規化形の往復: 保存した形（形式の版 1 は版 2 で足した項目を持たない形）のダイジェストが、
+        # 読んだ値のダイジェストに等しい（`_exact` と同じ確かめ。形式の版 1 も照合できる）。
+        if trade_diagnostics_digest(report) != digest(raw):
+            raise KernelValueError(
+                "the trade diagnostics report is not in the canonical form it was saved in"
+            )
+        return report
+    except _READ_ERRORS as exc:
+        raise KernelValueError(
+            f"{path} is not a valid trade diagnostics report: {type(exc).__name__}: {exc}"
+        ) from exc
+
+
+def _trade_diagnostic_row_of(payload: object) -> TradeDiagnosticRow:
+    label = "trade diagnostic row"
+    item = _keys(
+        payload,
+        (
+            "fold_index",
+            "run_id",
+            "trade_seq",
+            "position_id",
+            "side",
+            "close_cause",
+            "entry_at",
+            "exit_at",
+            "trade_profit",
+            "gross_profit",
+            "commission",
+            "spread",
+            "slippage",
+            "swap",
+            "cost_missing",
+            "one_r",
+            "price_r",
+            "r_unavailable",
+        ),
+        label,
+    )
+    cause = item["close_cause"]
+    missing = item["cost_missing"]
+    if not isinstance(missing, bool):
+        raise KernelValueError(f"{label}.cost_missing must be a bool")
+    reason = item["r_unavailable"]
+    return TradeDiagnosticRow(
+        fold_index=_int_of(item["fold_index"], f"{label}.fold_index"),
+        run_id=RunId(_hex_id(item["run_id"], f"{label}.run_id")),
+        trade_seq=_int_of(item["trade_seq"], f"{label}.trade_seq"),
+        position_id=PositionId.parse(_str_of(item["position_id"], f"{label}.position_id")),
+        side=OrderSide(_str_of(item["side"], f"{label}.side")),
+        close_cause=None if cause is None else CloseCause(_str_of(cause, f"{label}.close_cause")),
+        entry_at=UtcTime.parse(_str_of(item["entry_at"], f"{label}.entry_at")),
+        exit_at=UtcTime.parse(_str_of(item["exit_at"], f"{label}.exit_at")),
+        trade_profit=_money_c(item["trade_profit"], f"{label}.trade_profit"),
+        gross_profit=_money_c(item["gross_profit"], f"{label}.gross_profit"),
+        commission=_money_c(item["commission"], f"{label}.commission"),
+        spread=_money_c(item["spread"], f"{label}.spread"),
+        slippage=_money_c(item["slippage"], f"{label}.slippage"),
+        swap=_optional_money_c(item["swap"], f"{label}.swap"),
+        cost_missing=missing,
+        one_r=_optional_money_c(item["one_r"], f"{label}.one_r"),
+        price_r=_optional_decimal_c(item["price_r"], f"{label}.price_r"),
+        r_unavailable=None
+        if reason is None
+        else RUnavailableReason(_str_of(reason, f"{label}.r_unavailable")),
+    )
+
+
+def _cost_row_of(payload: object) -> CostRow:
+    item = _keys(payload, ("kind", "total", "mean_r"), "cost row")
+    return CostRow(
+        kind=CostRowKind(_str_of(item["kind"], "cost row.kind")),
+        total=_optional_money_c(item["total"], "cost row.total"),
+        mean_r=_optional_decimal_c(item["mean_r"], "cost row.mean_r"),
+    )
+
+
+def _cost_comparison_of(payload: object) -> CostComparison:
+    label = "cost comparison"
+    item = _keys(
+        payload,
+        (
+            "trade_count",
+            "r_count",
+            "cost_missing_count",
+            "swap_unmodeled_count",
+            "flipped_count",
+            "rows",
+            "cost_median_r",
+        ),
+        label,
+    )
+    return CostComparison(
+        trade_count=_int_of(item["trade_count"], f"{label}.trade_count"),
+        r_count=_int_of(item["r_count"], f"{label}.r_count"),
+        cost_missing_count=_int_of(item["cost_missing_count"], f"{label}.cost_missing_count"),
+        swap_unmodeled_count=_int_of(item["swap_unmodeled_count"], f"{label}.swap_unmodeled_count"),
+        flipped_count=_int_of(item["flipped_count"], f"{label}.flipped_count"),
+        rows=tuple(_cost_row_of(entry) for entry in _list_of(item["rows"], f"{label}.rows")),
+        cost_median_r=_optional_decimal_c(item["cost_median_r"], f"{label}.cost_median_r"),
+    )
+
+
+#: 取引の診断の成果物の項目（形式の版 1。実装 PR 1 の形）。
+_TRADE_DIAGNOSTICS_KEYS_V1: Final = (
+    "schema_version",
+    "diagnostics_version",
+    "variant",
+    "status",
+    "reason",
+    "folds",
+    "trades",
+    "costs",
+)
+
+
+def _trade_diagnostics_of(payload: object) -> TradeDiagnosticsReport:
+    """取引の診断の成果物の正規化形を型へ戻す（D44 §6.1）。
+
+    形式の版 1（実装 PR 1 の形）は `excursions` の項目を持たず、版 2 は持つ。
+    """
+    label = "trade diagnostics report"
+    if not isinstance(payload, Mapping):
+        raise KernelValueError(f"{label} must be an object")
+    version = payload.get("schema_version")
+    names = (
+        _TRADE_DIAGNOSTICS_KEYS_V1 if version == 1 else (*_TRADE_DIAGNOSTICS_KEYS_V1, "excursions")
+    )
+    item = _keys(payload, names, label)
+    reason = item["reason"]
+    costs = item["costs"]
+    excursions = item.get("excursions")
+    return TradeDiagnosticsReport(
+        schema_version=_int_of(item["schema_version"], f"{label}.schema_version"),
+        diagnostics_version=_int_of(item["diagnostics_version"], f"{label}.diagnostics_version"),
+        variant=Variant(_str_of(item["variant"], f"{label}.variant")),
+        status=TradeDiagnosticsStatus(_str_of(item["status"], f"{label}.status")),
+        reason=None if reason is None else _str_of(reason, f"{label}.reason"),
+        folds=tuple(
+            _int_of(entry, f"{label}.folds") for entry in _list_of(item["folds"], f"{label}.folds")
+        ),
+        trades=tuple(
+            _trade_diagnostic_row_of(entry) for entry in _list_of(item["trades"], f"{label}.trades")
+        ),
+        costs=None if costs is None else _cost_comparison_of(costs),
+        excursions=None if excursions is None else _excursion_diagnostics_of(excursions),
+    )
+
+
+# --- 項目 2・3・4（最大含み益・最大含み損・入場の後の値動き。D44 §6.1。実装 PR 2）-------------
+
+
+def _bool_c(value: object, label: str) -> bool:
+    if not isinstance(value, bool):
+        raise KernelValueError(f"{label} must be a bool")
+    return value
+
+
+def _post_entry_move_of(payload: object) -> PostEntryMove:
+    label = "post entry move"
+    item = _keys(payload, ("horizon_minutes", "status", "move", "move_pips", "move_r"), label)
+    return PostEntryMove(
+        horizon_minutes=_int_of(item["horizon_minutes"], f"{label}.horizon_minutes"),
+        status=PostEntryStatus(_str_of(item["status"], f"{label}.status")),
+        move=_optional_decimal_c(item["move"], f"{label}.move"),
+        move_pips=_optional_decimal_c(item["move_pips"], f"{label}.move_pips"),
+        move_r=_optional_decimal_c(item["move_r"], f"{label}.move_r"),
+    )
+
+
+def _trade_excursion_row_of(payload: object) -> TradeExcursionRow:
+    label = "trade excursion row"
+    item = _keys(
+        payload,
+        (
+            "fold_index",
+            "trade_seq",
+            "outcome",
+            "exit_undetermined",
+            "unrecorded_minutes",
+            "mfe",
+            "mae",
+            "mfe_pips",
+            "mae_pips",
+            "mfe_r",
+            "mae_r",
+            "post_entry",
+        ),
+        label,
+    )
+    return TradeExcursionRow(
+        fold_index=_int_of(item["fold_index"], f"{label}.fold_index"),
+        trade_seq=_int_of(item["trade_seq"], f"{label}.trade_seq"),
+        outcome=TradeOutcome(_str_of(item["outcome"], f"{label}.outcome")),
+        exit_undetermined=_bool_c(item["exit_undetermined"], f"{label}.exit_undetermined"),
+        unrecorded_minutes=_int_of(item["unrecorded_minutes"], f"{label}.unrecorded_minutes"),
+        mfe=_decimal_of(item["mfe"], f"{label}.mfe"),
+        mae=_decimal_of(item["mae"], f"{label}.mae"),
+        mfe_pips=_decimal_of(item["mfe_pips"], f"{label}.mfe_pips"),
+        mae_pips=_decimal_of(item["mae_pips"], f"{label}.mae_pips"),
+        mfe_r=_optional_decimal_c(item["mfe_r"], f"{label}.mfe_r"),
+        mae_r=_optional_decimal_c(item["mae_r"], f"{label}.mae_r"),
+        post_entry=tuple(
+            _post_entry_move_of(entry)
+            for entry in _list_of(item["post_entry"], f"{label}.post_entry")
+        ),
+    )
+
+
+def _optional_shares_of(value: object, label: str) -> tuple[Decimal, ...] | None:
+    if value is None:
+        return None
+    return tuple(_decimal_of(entry, label) for entry in _list_of(value, label))
+
+
+def _excursion_segment_of(payload: object) -> ExcursionSegment:
+    label = "excursion segment"
+    item = _keys(
+        payload,
+        (
+            "group",
+            "trade_count",
+            "r_count",
+            "mfe_median_r",
+            "mfe_shares",
+            "mae_median_r",
+            "mae_shares",
+            "mfe_median_pips",
+            "mae_median_pips",
+        ),
+        label,
+    )
+    return ExcursionSegment(
+        group=ExcursionGroup(_str_of(item["group"], f"{label}.group")),
+        trade_count=_int_of(item["trade_count"], f"{label}.trade_count"),
+        r_count=_int_of(item["r_count"], f"{label}.r_count"),
+        mfe_median_r=_optional_decimal_c(item["mfe_median_r"], f"{label}.mfe_median_r"),
+        mfe_shares=_optional_shares_of(item["mfe_shares"], f"{label}.mfe_shares"),
+        mae_median_r=_optional_decimal_c(item["mae_median_r"], f"{label}.mae_median_r"),
+        mae_shares=_optional_shares_of(item["mae_shares"], f"{label}.mae_shares"),
+        mfe_median_pips=_optional_decimal_c(item["mfe_median_pips"], f"{label}.mfe_median_pips"),
+        mae_median_pips=_optional_decimal_c(item["mae_median_pips"], f"{label}.mae_median_pips"),
+    )
+
+
+def _post_entry_segment_of(payload: object) -> PostEntrySegment:
+    label = "post entry segment"
+    item = _keys(
+        payload,
+        (
+            "horizon_minutes",
+            "group",
+            "measured_count",
+            "r_count",
+            "past_run_end_count",
+            "no_record_count",
+            "mean_r",
+            "median_r",
+            "favorable_share",
+            "median_pips",
+        ),
+        label,
+    )
+    return PostEntrySegment(
+        horizon_minutes=_int_of(item["horizon_minutes"], f"{label}.horizon_minutes"),
+        group=ExcursionGroup(_str_of(item["group"], f"{label}.group")),
+        measured_count=_int_of(item["measured_count"], f"{label}.measured_count"),
+        r_count=_int_of(item["r_count"], f"{label}.r_count"),
+        past_run_end_count=_int_of(item["past_run_end_count"], f"{label}.past_run_end_count"),
+        no_record_count=_int_of(item["no_record_count"], f"{label}.no_record_count"),
+        mean_r=_optional_decimal_c(item["mean_r"], f"{label}.mean_r"),
+        median_r=_optional_decimal_c(item["median_r"], f"{label}.median_r"),
+        favorable_share=_optional_decimal_c(item["favorable_share"], f"{label}.favorable_share"),
+        median_pips=_optional_decimal_c(item["median_pips"], f"{label}.median_pips"),
+    )
+
+
+def _excursion_tables_of(payload: object) -> ExcursionTables:
+    label = "excursion tables"
+    item = _keys(
+        payload,
+        (
+            "trade_count",
+            "r_count",
+            "exit_undetermined_count",
+            "unrecorded_trade_count",
+            "break_even_count",
+            "segments",
+            "mfe_reached_loss_count",
+            "mfe_reached_loss_share",
+            "post_entry",
+        ),
+        label,
+    )
+    return ExcursionTables(
+        trade_count=_int_of(item["trade_count"], f"{label}.trade_count"),
+        r_count=_int_of(item["r_count"], f"{label}.r_count"),
+        exit_undetermined_count=_int_of(
+            item["exit_undetermined_count"], f"{label}.exit_undetermined_count"
+        ),
+        unrecorded_trade_count=_int_of(
+            item["unrecorded_trade_count"], f"{label}.unrecorded_trade_count"
+        ),
+        break_even_count=_int_of(item["break_even_count"], f"{label}.break_even_count"),
+        segments=tuple(
+            _excursion_segment_of(entry)
+            for entry in _list_of(item["segments"], f"{label}.segments")
+        ),
+        mfe_reached_loss_count=_int_of(
+            item["mfe_reached_loss_count"], f"{label}.mfe_reached_loss_count"
+        ),
+        mfe_reached_loss_share=_optional_decimal_c(
+            item["mfe_reached_loss_share"], f"{label}.mfe_reached_loss_share"
+        ),
+        post_entry=tuple(
+            _post_entry_segment_of(entry)
+            for entry in _list_of(item["post_entry"], f"{label}.post_entry")
+        ),
+    )
+
+
+def _excursion_diagnostics_of(payload: object) -> ExcursionDiagnostics:
+    label = "excursion diagnostics"
+    item = _keys(payload, ("status", "reason", "trades", "tables"), label)
+    reason = item["reason"]
+    tables = item["tables"]
+    return ExcursionDiagnostics(
+        status=ExcursionStatus(_str_of(item["status"], f"{label}.status")),
+        reason=None if reason is None else _str_of(reason, f"{label}.reason"),
+        trades=tuple(
+            _trade_excursion_row_of(entry) for entry in _list_of(item["trades"], f"{label}.trades")
+        ),
+        tables=None if tables is None else _excursion_tables_of(tables),
     )

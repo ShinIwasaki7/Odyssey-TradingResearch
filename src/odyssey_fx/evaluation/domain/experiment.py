@@ -76,6 +76,7 @@ __all__ = [
     "ExperimentOutcome",
     "ExperimentStatus",
     "RegimeDigest",
+    "TradeDiagnosticsDigest",
     "ResolvedFile",
     "experiment_id_of",
     "file_sha256",
@@ -601,6 +602,27 @@ class RegimeDigest:
 
 
 @dataclass(frozen=True, slots=True)
+class TradeDiagnosticsDigest:
+    """組 1 つの取引の診断の成果物（`search/trade_diagnostics_<組>.json`）のダイジェスト。
+
+    D44 §6.1。
+
+    `digest` は診断の成果物の値（`trade_diagnostics.TradeDiagnosticsReport`）の正規化エンコード
+    （D02 §9.3）の sha256。レポートは成果物を読み、このダイジェストと照合してから表示する（判定には
+    使わない。D44 §5.1）。局面の成果物のダイジェスト（`RegimeDigest`）と同じ形。
+    """
+
+    variant: Variant
+    digest: ContentDigest
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.variant, Variant):
+            raise KernelValueError("TradeDiagnosticsDigest.variant must be a Variant")
+        if not isinstance(self.digest, ContentDigest):
+            raise KernelValueError("TradeDiagnosticsDigest.digest must be a ContentDigest")
+
+
+@dataclass(frozen=True, slots=True)
 class ExperimentOutcome:
     """実験の結末記録（D07 §19.3 の表の項目すべて）。
 
@@ -638,6 +660,10 @@ class ExperimentOutcome:
     #: 表 3、仮置き 15）。局面の成果物の中身は結末記録に入れない。それ以外の結末記録では空（記録の
     #: 形に項目を持たない）。
     regimes: tuple[RegimeDigest, ...] = ()
+    #: 組ごとの取引の診断の成果物のダイジェスト（D44 §6.1、仮置き 8。取引の診断の実装の後に走った
+    #: 探索の実験だけ）。診断の中身は結末記録に入れない。それ以外の結末記録では空（記録の形に項目を
+    #: 持たない）。
+    trade_diagnostics: tuple[TradeDiagnosticsDigest, ...] = ()
 
     def __post_init__(self) -> None:
         if not isinstance(self.experiment_id, ExperimentId):
@@ -680,6 +706,20 @@ class ExperimentOutcome:
         ):
             raise KernelValueError(
                 "ExperimentOutcome.regimes は探索の実験の組ごとに 1 つ、組の順に並べる（D24 §9.3）"
+            )
+        if not isinstance(self.trade_diagnostics, tuple) or not all(
+            isinstance(item, TradeDiagnosticsDigest) for item in self.trade_diagnostics
+        ):
+            raise KernelValueError(
+                "ExperimentOutcome.trade_diagnostics must be a tuple of TradeDiagnosticsDigest"
+            )
+        variants = [item.variant for item in self.trade_diagnostics]
+        if variants and (
+            not self.is_search or variants != sorted(set(variants), key=VARIANTS.index)
+        ):
+            raise KernelValueError(
+                "ExperimentOutcome.trade_diagnostics は探索の実験の組ごとに 1 つ、組の順に並べる"
+                "（D44 §6.1）"
             )
         if self.is_search:
             self._check_search()
