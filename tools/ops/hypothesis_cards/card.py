@@ -16,6 +16,14 @@
   版 2 は落とす。版 1 に `request` を書いたら書式に無い項目として落とす。`request` は人間の文を
   そのまま残す項目なので、自由文の数字の検査・`rule` の数の検査・重なりの検査（正規化。戦略だけを
   見る）の外に置く。
+- 書式の版 3（D47 §3、決定 D47-P2・D47-P3・D47-P4。D47 の実装 PR 1）: 版 3 = 版 1 の全項目 ＋
+  理由の欄 `rationale`（3 つの文。両方の口で必須）＋ 種類の札 `idea_kind`（6 つの語彙の 1 つ。両方の
+  口で必須）＋ 発想の識別子 `idea_id`（AI の口だけ・任意。実行器が付ける。D47 §6）＋ `request`
+  （人間の口だけ必須。AI の口には書けない）。理由の欄の 3 つの文は、空でない・数字が無い・互いに同じ
+  文でない・`rule`・`prediction`・`inspiration` と同じ文でない、までを見る（文の質は人が読む）。
+  版 1・2 は過去のカードのために有効のまま。**新しく足すカード**（`new_card=True`。発想役のカードの
+  受け取りと、カードを置く前の `check`）には版 3 を求める。理由の欄・種類の札・発想の識別子は
+  生成の道具が写さず、重なりの検査（正規化。戦略だけを見る）の外。
 
 カードの YAML は設定ファイルと同じ安全な読込（重複キー・anchor・alias・merge key を拒む。
 `app.config.loader`）で読む。
@@ -38,24 +46,58 @@ from tools.ops.hypothesis_cards.frozen import freeze, plain_problems
 __all__ = [
     "CARD_ID_PATTERN",
     "CARD_SCHEMA_VERSIONS",
+    "IDEA_ID_PATTERN",
+    "IDEA_KINDS",
+    "LATEST_SCHEMA_VERSION",
     "MOUTHS",
+    "RATIONALE_KEYS",
+    "RATIONALE_LABELS",
+    "RATIONALE_SCHEMA_VERSION",
     "REQUEST_SCHEMA_VERSION",
     "STRATEGY_KEYS",
     "SYMBOLS",
     "Axis",
     "Card",
     "CardFormatError",
+    "Rationale",
     "experiment_id_of",
     "has_digit",
     "parse_card",
+    "rationale_overlaps",
     "rule_numbers_outside",
     "strategy_values",
 ]
 
-#: 受けるカードの書式の版（D30 §3.2、仮置き 21）。版 1 のカードは書き換えずにそのまま有効。
-CARD_SCHEMA_VERSIONS: Final = (1, 2)
+#: 受けるカードの書式の版（D30 §3.2、仮置き 21。D47 §3.2）。版 1・2 のカードは書き換えずにそのまま
+#: 有効（D47 の決定 D47-P11）。
+CARD_SCHEMA_VERSIONS: Final = (1, 2, 3)
 #: 人間の原文の項目 `request` を持つ版（版 1 ＋ `request`）。人間の口だけ（D30 の仮置き 23）。
 REQUEST_SCHEMA_VERSION: Final = 2
+#: 理由の欄・種類の札を持つ版（D47 §3.2、決定 D47-P3。版の番号はこの PR が先に取った。D45 の段の
+#: 一覧は次の版で足す）。人間の口は `request` も必須、AI の口は `request` を書けない。
+RATIONALE_SCHEMA_VERSION: Final = 3
+#: 新しく足すカードに求める版（D47 §3.2、決定 D47-P3）。
+LATEST_SCHEMA_VERSION: Final = RATIONALE_SCHEMA_VERSION
+#: 理由の欄の 3 つの文（D47 §3.1、決定 D47-P2）の項目の名前と、人に見せる名前。
+RATIONALE_KEYS: Final = ("counterparty", "persistence", "falsification")
+RATIONALE_LABELS: Final[Mapping[str, str]] = {
+    "counterparty": "誰が反対側で損をするか",
+    "persistence": "なぜ消えずに残るか",
+    "falsification": "何が起きたら仮説が誤りか",
+}
+#: 種類の札の語彙（D47 §5.1、決定 D47-P4）。英字の値 → 人に見せる名前。経済的な仕組みで付ける。
+IDEA_KINDS: Final[Mapping[str, str]] = {
+    "TREND_FOLLOWING": "順張り",
+    "MEAN_REVERSION": "逆張り",
+    "VOLATILITY_EXPANSION": "変動の拡大",
+    "SESSION": "時間帯",
+    "CARRY": "キャリー",
+    "OTHER": "その他",
+}
+#: 発想の識別子の形（D47 §6.2。AI の口だけ・任意で、実行器が付ける）。付け方と形の正本は D47 の
+#: 実装 PR 4（D47 §11.1 の 3）。この PR は英小文字・数字・`-` の 3〜64 字だけを見る
+#: （D47 §11.2 の PR1-7。2026-12-17 に人間が決定）。
+IDEA_ID_PATTERN: Final = re.compile(r"^[a-z0-9][a-z0-9-]{2,63}$")
 #: 口の値と識別子の 1 文字（D23 §5.1、仮置き 4）。
 MOUTHS: Final[Mapping[str, str]] = {"human": "h", "ai": "a"}
 #: カードの識別子（仮置き 4）: `<口の 1 文字>-<YYYYMMDD>-<短い名前>`。
@@ -93,8 +135,15 @@ _REQUIRED: Final = (
     "evidence_estimate",
 )
 _OPTIONAL: Final = ("favored_regimes", "read_scope")
-#: 版 2 だけの必須の項目（人間が書いた日本語の原文。D30 §3.2）。
+#: 版 2 と版 3 の人間の口の必須の項目（人間が書いた日本語の原文。D30 §3.2、D47 §3.2）。
 _REQUEST: Final = "request"
+#: 版 3 の項目（D47 §3.2）: 理由の欄と種類の札（必須）、発想の識別子（AI の口だけ・任意）。
+_RATIONALE: Final = "rationale"
+_IDEA_KIND: Final = "idea_kind"
+_IDEA_ID: Final = "idea_id"
+_VERSION_3_KEYS: Final = (_RATIONALE, _IDEA_KIND, _IDEA_ID)
+#: 理由の欄と比べるカードのほかの自由文（D47 §3.3、決定 D47-P2）。
+_COMPARED_TEXTS: Final = ("rule", "prediction", "inspiration")
 _FREQUENCY_BANDS: Final = ("LOW", "MEDIUM", "HIGH")
 _REACHES_FLOOR: Final = ("LIKELY", "UNSURE", "UNLIKELY")
 
@@ -120,10 +169,25 @@ class Axis:
 
 
 @dataclass(frozen=True, slots=True)
+class Rationale:
+    """理由の欄の 3 つの文（D47 §3.1、決定 D47-P2）。"""
+
+    counterparty: str
+    persistence: str
+    falsification: str
+
+    def items(self) -> tuple[tuple[str, str], ...]:
+        """`(項目の名前, 文)` の並び（`RATIONALE_KEYS` の順）。"""
+        return tuple((key, getattr(self, key)) for key in RATIONALE_KEYS)
+
+
+@dataclass(frozen=True, slots=True)
 class Card:
     """読んだカード（`raw` はファイルのバイト列。凍結の SHA-256 の対象。D25 §3.4）。
 
-    `request` は版 2 の人間の原文（版 1 では `None`）。生成の道具は写さない（生成物は版 1 と同じ）。
+    `request` は版 2 と版 3 の人間の口の人間の原文（ほかは `None`）。`rationale`・`idea_kind` は
+    版 3 の理由の欄と種類の札、`idea_id` は版 3 の AI の口の発想の識別子（無ければ `None`。D47
+    §3.2）。生成の道具はどれも写さない（生成物は同じ戦略と格子の版 1 のカードと同じ）。
     """
 
     raw: bytes
@@ -143,6 +207,9 @@ class Card:
     read_scope: tuple[str, ...] | None
     schema_version: int
     request: str | None
+    rationale: Rationale | None = None
+    idea_kind: str | None = None
+    idea_id: str | None = None
 
     @property
     def experiment_id(self) -> str:
@@ -398,6 +465,76 @@ def _read_scope(
     return scope
 
 
+def _same_text_key(text: str) -> str:
+    """「同じ文」の比べ方（D47 §3.3、§11.2 の PR1-4）: NFKC で全角と半角をそろえ、前後と途中の空白の
+    並びを 1 つにまとめて比べる。言い換え・句読点の違いは別の文として扱う。"""
+    return " ".join(unicodedata.normalize("NFKC", text).split())
+
+
+def rationale_overlaps(data: Mapping[str, Any]) -> list[str]:
+    """理由の欄の 3 つの文が、互いに同じ文か、`rule`・`prediction`・`inspiration` と同じ文か
+    （D47 §3.3、決定 D47-P2）。CI（`runner_ci/records.py`）も同じ関数を使う。
+
+    形の合わない値（文字列でない・空）は見ない（形の検査が別に落とす）。
+    """
+    rationale = data.get(_RATIONALE)
+    if not isinstance(rationale, Mapping):
+        return []
+    texts = {
+        key: _same_text_key(value)
+        for key in RATIONALE_KEYS
+        if isinstance(value := rationale.get(key), str) and value.strip()
+    }
+    problems: list[str] = []
+    keys = list(texts)
+    for index, key in enumerate(keys):
+        for other in keys[index + 1 :]:
+            if texts[key] == texts[other]:
+                problems.append(
+                    f"`{_RATIONALE}.{key}` と `{_RATIONALE}.{other}` が同じ文（D47 §3.3）"
+                )
+    for key, text in texts.items():
+        for field in _COMPARED_TEXTS:
+            value = data.get(field)
+            if isinstance(value, str) and _same_text_key(value) == text:
+                problems.append(f"`{_RATIONALE}.{key}` が `{field}` と同じ文（D47 §3.3）")
+    return problems
+
+
+def _rationale(data: Mapping[str, Any], problems: list[str]) -> Rationale | None:
+    """理由の欄（D47 §3.1・§3.3）: 3 つの文がそろい、空でなく、数字が無く、同じ文でない。"""
+    value = data.get(_RATIONALE)
+    if not isinstance(value, dict) or set(value) != set(RATIONALE_KEYS):
+        problems.append(
+            f"`{_RATIONALE}`: {'・'.join(f'`{key}`' for key in RATIONALE_KEYS)} の mapping でない"
+            "（D47 §3.1）"
+        )
+        return None
+    texts: dict[str, str] = {}
+    for key in RATIONALE_KEYS:
+        text = value[key]
+        if not isinstance(text, str) or not text.strip():
+            problems.append(f"`{_RATIONALE}.{key}`: 空でない文字列でない")
+            continue
+        if has_digit(text):
+            problems.append(f"自由文 `{_RATIONALE}.{key}` に数字がある（D47 §3.3）")
+        texts[key] = text
+    problems.extend(rationale_overlaps(data))
+    if len(texts) != len(RATIONALE_KEYS):
+        return None
+    return Rationale(**texts)
+
+
+def _idea_id(data: Mapping[str, Any], problems: list[str]) -> str | None:
+    if _IDEA_ID not in data:
+        return None
+    value = data[_IDEA_ID]
+    if not isinstance(value, str) or IDEA_ID_PATTERN.fullmatch(value) is None:
+        problems.append(f"`{_IDEA_ID}`: 英小文字・数字・`-` の 3〜64 字でない（D47 §6.2）")
+        return None
+    return value
+
+
 def _created_at(data: Mapping[str, Any], problems: list[str]) -> str:
     value = data.get("created_at")
     if not isinstance(value, str) or _UTC_TIME.fullmatch(value) is None:
@@ -416,12 +553,15 @@ def parse_card(
     *,
     path: str | None = None,
     allowed_read_paths: Collection[str] | None = None,
+    new_card: bool = False,
 ) -> Card:
     """カードのバイト列を読み、第3.5節の検査 1（書式）を当てる。
 
     `path` を渡すと、ファイル名（拡張子 `.yaml` を除く）がカードの識別子と同じことも確かめる。
     `allowed_read_paths` を渡すと、`read_scope` がその中のパスだけであることを確かめる（発想役の
-    読む束の一覧。第5.2節）。合わなければ `CardFormatError`。
+    読む束の一覧。第5.2節）。`new_card` は新しく足すカード（発想役のカードの受け取りと、カードを
+    置く前の `check`）で、版 3 を求める（D47 §3.2、決定 D47-P3）。段 1 の取り出しは版 1〜3 を
+    受ける（決定 D47-P11）。合わなければ `CardFormatError`。
     """
     try:
         text = raw.decode("utf-8")
@@ -439,35 +579,70 @@ def parse_card(
     problems: list[str] = []
     version = data.get("schema_version")
     known_version = not isinstance(version, bool) and version in CARD_SCHEMA_VERSIONS
-    with_request = known_version and version == REQUEST_SCHEMA_VERSION
-    required = (*_REQUIRED, _REQUEST) if with_request else _REQUIRED
+    # `3.0` のような整数と等しい数も今までどおり受け、整数の版に直す（CI の `card_version` と同じ
+    # 判定。Codex 1 巡目の指摘）。
+    version_number = (
+        next(number for number in CARD_SCHEMA_VERSIONS if number == version) if known_version else 0
+    )
+    with_rationale = known_version and version == RATIONALE_SCHEMA_VERSION
+    stated_mouth = data.get("mouth")
+    # 版 2 は人間の口だけ（AI の口は下で落とす）。版 3 は人間の口だけが `request` を持つ。
+    with_request = known_version and (
+        version == REQUEST_SCHEMA_VERSION or (with_rationale and stated_mouth == "human")
+    )
+    required = (
+        *_REQUIRED,
+        *((_REQUEST,) if with_request else ()),
+        *((_RATIONALE, _IDEA_KIND) if with_rationale else ()),
+    )
+    optional = (*_OPTIONAL, *((_IDEA_ID,) if with_rationale and stated_mouth == "ai" else ()))
     missing = [key for key in required if key not in data]
-    extra = [key for key in data if key not in required and key not in _OPTIONAL]
+    extra = [key for key in data if key not in required and key not in optional]
     misplaced_request = known_version and _REQUEST in extra
-    if misplaced_request:
-        extra.remove(_REQUEST)
+    misplaced_v3 = [key for key in _VERSION_3_KEYS if known_version and key in extra]
+    for key in (*((_REQUEST,) if misplaced_request else ()), *misplaced_v3):
+        extra.remove(key)
     if missing:
         problems.append(f"必須の項目が無い（{', '.join(missing)}）")
     if extra:
         problems.append(f"書式に無い項目（{', '.join(map(str, extra))}）")
     if not known_version:
         problems.append(
-            f"`schema_version`: {' か '.join(map(str, CARD_SCHEMA_VERSIONS))} でない（D30 §3.2）"
+            f"`schema_version`: {' か '.join(map(str, CARD_SCHEMA_VERSIONS))} でない"
+            "（D30 §3.2、D47 §3.2）"
         )
-    if misplaced_request:
+    elif new_card and version != LATEST_SCHEMA_VERSION:
+        problems.append(
+            f"`schema_version`: 新しく足すカードは版 {LATEST_SCHEMA_VERSION}（理由の欄と種類の札を"
+            "持つ版。D47 §3.2）"
+        )
+    if misplaced_request and with_rationale:
+        problems.append(
+            f"`{_REQUEST}`: 人間の口だけの項目（AI の口のカードには書けない。D47 §3.2）"
+        )
+    elif misplaced_request:
         problems.append(
             f"`{_REQUEST}`: 書式の版 {REQUEST_SCHEMA_VERSION} の項目（版 1 のカードには書けない。"
             "D30 §3.2）"
+        )
+    if with_rationale and _IDEA_ID in misplaced_v3:
+        misplaced_v3.remove(_IDEA_ID)
+        problems.append(f"`{_IDEA_ID}`: AI の口だけの項目（D47 §3.2）")
+    if misplaced_v3:
+        problems.append(
+            f"{'・'.join(f'`{key}`' for key in misplaced_v3)}: 書式の版 {RATIONALE_SCHEMA_VERSION}"
+            " の項目（版 1・2 のカードには書けない。D47 §3.2）"
         )
     card_id = data.get("id")
     if not isinstance(card_id, str) or CARD_ID_PATTERN.fullmatch(card_id) is None:
         problems.append("`id`: `<口の 1 文字>-<YYYYMMDD>-<短い名前>` の形でない（仮置き 4）")
         card_id = ""
     mouth = _one_of(data, "mouth", MOUTHS, problems)
-    if with_request and mouth == "ai":
+    if known_version and version == REQUEST_SCHEMA_VERSION and mouth == "ai":
         problems.append(
             f"`schema_version`: 版 {REQUEST_SCHEMA_VERSION}（人間の原文 `{_REQUEST}` を持つ）は"
-            "人間の口だけ。AI の口のカードは版 1（D30 の仮置き 23）"
+            f"人間の口だけ。AI の口のカードは版 1 か版 {RATIONALE_SCHEMA_VERSION}"
+            "（D30 の仮置き 23、D47 §3.2）"
         )
     # 人間の原文はそのまま残す項目なので、空でない文字列であることだけを見る。数字の検査
     # （自由文・`rule` の数）は当てない（D30 の仮置き 22）。
@@ -516,6 +691,11 @@ def parse_card(
     scope = _read_scope(data, mouth, allowed_read_paths, problems)
     if strategy and axes:
         _axis_first_values(strategy, axes, problems)
+    rationale = idea_kind = idea_id = None
+    if with_rationale:
+        rationale = _rationale(data, problems)
+        idea_kind = _one_of(data, _IDEA_KIND, IDEA_KINDS, problems) or None
+        idea_id = _idea_id(data, problems) if mouth == "ai" else None
     if problems:
         raise CardFormatError(problems)
     return Card(
@@ -534,7 +714,10 @@ def parse_card(
         reaches_floor=floor,
         favored_regimes=regimes,
         read_scope=scope,
-        # 問題が無ければ版は 1 か 2（`CARD_SCHEMA_VERSIONS`）。
-        schema_version=REQUEST_SCHEMA_VERSION if with_request else 1,
+        # 問題が無ければ版は 1〜3 のどれか（`CARD_SCHEMA_VERSIONS`）。
+        schema_version=version_number,
         request=request,
+        rationale=rationale,
+        idea_kind=idea_kind,
+        idea_id=idea_id,
     )

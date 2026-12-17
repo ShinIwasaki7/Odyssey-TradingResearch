@@ -23,7 +23,7 @@ from typing import Any, Final
 import yaml
 
 from tools.ops.hypothesis_cards import cli
-from tools.ops.hypothesis_cards.card import REQUEST_SCHEMA_VERSION
+from tools.ops.hypothesis_cards.card import LATEST_SCHEMA_VERSION
 
 REPO_ROOT: Final = Path(__file__).resolve().parents[3]
 DEFINITION: Final = REPO_ROOT / ".claude" / "agents" / "card-writer.md"
@@ -104,7 +104,10 @@ def test_the_definition_states_the_absolute_constraints() -> None:
 def test_the_definition_names_the_output_and_the_report() -> None:
     _, body = _definition()
     assert "research/hypotheses/queue/<カードの識別子>.yaml" in body
-    assert f"schema_version: {REQUEST_SCHEMA_VERSION}" in body
+    assert f"schema_version: {LATEST_SCHEMA_VERSION}" in body
+    # 理由の欄と種類の札を書き、人間の文に無い理由は補ったことに挙げる（D47 §3.4、決定 D47-2）。
+    assert "`rationale`" in body and "`idea_kind`" in body
+    assert "補ったことの一覧に必ず挙げる" in body
     assert "mouth: human" in body
     assert "h-<YYYYMMDD>-<title>" in body
     assert [label for label in REPORT_LABELS if label not in body] == []

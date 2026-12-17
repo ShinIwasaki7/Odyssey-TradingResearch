@@ -6,7 +6,8 @@
     uv run python -m tools.ops.hypothesis_cards order --ref origin/main
 
 - `check`: D25 §3.5 の検査 1〜7（準備の確かめを除く）を当て、合否・理由の識別子・食い違いを
-  表示する。合格なら版 1 の生成物のパスと SHA-256 も表示する（ファイルは書かない）。
+  表示する。カードを置く前の確かめなので、新しく足すカードとして書式の版 3 を求める
+  （D47 §3.2）。合格なら版 1 の生成物のパスと SHA-256 も表示する（ファイルは書かない）。
 - `order`: 待ち行列のカードを取り出す順に、口と識別子を表示する（決定 151、仮置き 5）。
 
 終了コード: 0 = 合格（`order` は表示できた）、1 = 不合格（棄却の型）、2 = 入力・道具の誤り。
@@ -33,7 +34,7 @@ def _check(repo: Path, card: Path) -> int:
         return 2
     relative = absolute.resolve().relative_to(repo.resolve()).as_posix()
     try:
-        result = screen_card(DirView(repo), absolute.read_bytes(), path=relative)
+        result = screen_card(DirView(repo), absolute.read_bytes(), path=relative, new_card=True)
     except ToolFailure as exc:
         print(f"TOOL_FAILURE: {exc}", file=sys.stderr)
         return 2

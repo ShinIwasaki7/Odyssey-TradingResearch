@@ -12,7 +12,13 @@ from typing import Any
 
 import pytest
 
-from tests.fixtures.hypothesis_cards import REQUEST_TEXT, card_data, with_request
+from tests.fixtures.hypothesis_cards import (
+    RATIONALE,
+    REQUEST_TEXT,
+    card_data,
+    with_rationale,
+    with_request,
+)
 from tests.fixtures.hypothesis_cards import card_bytes as hc_card_bytes
 from tests.fixtures.runner_ci import (
     CARD_ID,
@@ -29,6 +35,7 @@ from tests.fixtures.runner_ci import (
     report,
     run_record,
     trial_ledger,
+    version_3,
 )
 from tools.ops.hypothesis_cards.card import CardFormatError, parse_card
 from tools.ops.runner_ci.cli import run_checks
@@ -57,7 +64,7 @@ def base(tmp_path: Path) -> dict[str, bytes]:
 
 
 def _cards_pr(base: Mapping[str, bytes], **override: object) -> CheckInput:
-    head = dict(base, **{QUEUE: card_bytes()})
+    head = dict(base, **{QUEUE: card_bytes(**version_3())})
     options: dict[str, object] = {
         "branch": "runner/cards-20261120T030000Z",
         "title": "[runner] 事前登録 cards-20261120T030000Z",
@@ -249,9 +256,10 @@ def test_a_routine_pr_may_not_add_a_human_card(base: dict[str, bytes]) -> None:
 
 
 def test_a_non_routine_pr_may_add_a_human_card_but_not_an_ai_card(base: dict[str, bytes]) -> None:
-    human = dict(base, **{f"research/hypotheses/queue/{HUMAN_CARD_ID}.yaml": card_bytes("human")})
+    human_card = card_bytes("human", **version_3("human"))
+    human = dict(base, **{f"research/hypotheses/queue/{HUMAN_CARD_ID}.yaml": human_card})
     assert _failed(run_checks(make_input(base, human, branch="docs/card"))) == set()
-    ai = dict(base, **{QUEUE: card_bytes()})
+    ai = dict(base, **{QUEUE: card_bytes(**version_3())})
     results = _by_number(run_checks(make_input(base, ai, branch="docs/card")))
     assert results[3].status is Status.FAIL
     assert any("mouth: ai" in message for message in results[3].messages)
@@ -443,17 +451,73 @@ def _version_1_with_request() -> dict[str, Any]:
     return data
 
 
-def test_a_version_2_human_card_passes_and_digits_in_the_request_are_not_checked(
+def test_a_version_3_human_card_passes_and_digits_in_the_request_are_not_checked(
     base: dict[str, bytes],
 ) -> None:
-    results = _v2_checks(base, with_request(card_data()))
+    results = _v2_checks(base, with_rationale(card_data()))
     assert {n for n, check in results.items() if check.status is Status.FAIL} == set()
     assert results[5].status is Status.PASS and results[6].status is Status.PASS
 
 
-def test_a_version_1_human_card_still_passes(base: dict[str, bytes]) -> None:
-    results = _v2_checks(base, card_data())
-    assert {n for n, check in results.items() if check.status is Status.FAIL} == set()
+@pytest.mark.parametrize(
+    "data",
+    [card_data(), with_request(card_data()), card_data(mouth="ai")],
+    ids=["v1-human", "v2-human", "v1-ai"],
+)
+def test_a_new_card_of_version_1_or_2_fails_the_format_check(
+    base: dict[str, bytes], data: dict[str, Any]
+) -> None:
+    """D47 §3.2（決定 D47-P3）: 新しく足すカードには版 3 を求める。"""
+    results = _v2_checks(base, data)
+    assert results[5].status is Status.FAIL
+    assert any("新しく足すカードは書式の版 3" in message for message in results[5].messages)
+
+
+@pytest.mark.parametrize(
+    "data",
+    [card_data(), with_request(card_data())],
+    ids=["v1", "v2"],
+)
+def test_an_old_card_already_on_main_still_passes_when_unchanged_or_moved(
+    base: dict[str, bytes], data: dict[str, Any]
+) -> None:
+    """D47 の決定 D47-P11: 過去のカード（版 1・2）は書き換えず、待ち行列の古い書式のカードは
+    そのまま走る。基点にあるカードの移動は新しいカードではない。"""
+    raw = hc_card_bytes(data)
+    before = dict(base, **{_HUMAN_QUEUE: raw})
+    unchanged = dict(before, **{"docs/note.md": b"note\n"})
+    results = _by_number(run_checks(make_input(before, unchanged, branch="docs/note")))
+    assert results[5].status is not Status.FAIL
+    moved = dict(base, **{_HUMAN_QUEUE.replace("/queue/", "/done/"): raw})
+    results = _by_number(run_checks(make_input(before, moved, branch="docs/move")))
+    assert not any("新しく足すカード" in message for message in results[5].messages)
+
+
+_V3_DIGIT = {**RATIONALE, "persistence": "流れは ２ 本の足で続く"}
+_V3_SAME_AS_EACH_OTHER = {**RATIONALE, "persistence": RATIONALE["counterparty"]}
+_V3_SAME_AS_RULE = {**RATIONALE, "falsification": card_data()["rule"]}
+
+
+@pytest.mark.parametrize(
+    ("data", "check", "expected"),
+    [
+        (with_rationale(card_data(), rationale=_V3_DIGIT), 6, "rationale.persistence"),
+        (with_rationale(card_data(), rationale=_V3_SAME_AS_EACH_OTHER), 5, "同じ文"),
+        (with_rationale(card_data(), rationale=_V3_SAME_AS_RULE), 5, "`rule` と同じ文"),
+        (with_rationale(card_data(), kind="BREAKOUT"), 5, "idea_kind"),
+        (with_rationale(card_data(mouth="ai")) | {"request": "x"}, 5, "request"),
+        (with_rationale(card_data()) | {"idea_id": "g-one"}, 5, "idea_id"),
+        (with_rationale(card_data(), rationale={"counterparty": "x"}), 5, "rationale"),
+    ],
+    ids=["digit", "same", "same-as-rule", "kind", "ai-request", "human-idea", "missing"],
+)
+def test_version_3_cards_outside_the_format_fail(
+    base: dict[str, bytes], data: dict[str, Any], check: int, expected: str
+) -> None:
+    """D47 §3.3（決定 D47-P2・D47-P4）: 理由の欄と種類の札の検査。"""
+    results = _v2_checks(base, data)
+    assert results[check].status is Status.FAIL
+    assert any(expected in message for message in results[check].messages), results[check]
 
 
 @pytest.mark.parametrize(
@@ -484,16 +548,43 @@ def test_version_2_cards_outside_the_format_fail_the_format_check(
         _without_request(),
         _version_1_with_request(),
         with_request(card_data(), " "),
+        with_rationale(card_data()),
+        with_rationale(card_data(mouth="ai")),
+        with_rationale(card_data(mouth="ai")) | {"idea_id": "g-one"},
+        with_rationale(card_data(), rationale=_V3_DIGIT),
+        with_rationale(card_data(), rationale=_V3_SAME_AS_EACH_OTHER),
+        with_rationale(card_data(), rationale=_V3_SAME_AS_RULE),
+        with_rationale(card_data(), kind="OTHER") | {"rationale": {**RATIONALE, "x": "y"}},
+        with_rationale(card_data()) | {"schema_version": 3.0},
+        with_rationale(card_data()) | {"schema_version": 3.5},
     ],
-    ids=["v1", "v2", "v2-digits", "v2-ai", "v2-no-request", "v1-request", "v2-blank"],
+    ids=[
+        "v1",
+        "v2",
+        "v2-digits",
+        "v2-ai",
+        "v2-no-request",
+        "v1-request",
+        "v2-blank",
+        "v3",
+        "v3-ai",
+        "v3-ai-idea",
+        "v3-digit",
+        "v3-same",
+        "v3-same-as-rule",
+        "v3-extra",
+        "v3-float",
+        "v3-half",
+    ],
 )
 def test_the_ci_and_the_card_tool_judge_the_card_versions_alike(
     base: dict[str, bytes], data: dict[str, Any]
 ) -> None:
+    """新しく足すカードとして、CI と道具（`new_card=True`）の合否が同じ（D47 §3.3）。"""
     results = _v2_checks(base, data)
     ci_fails = results[5].status is Status.FAIL or results[6].status is Status.FAIL
     try:
-        parse_card(hc_card_bytes(data))
+        parse_card(hc_card_bytes(data), new_card=True)
     except CardFormatError:
         tool_fails = True
     else:
@@ -653,7 +744,7 @@ def test_a_title_with_a_trailing_newline_is_not_a_routine_title(base: dict[str, 
 def test_favored_regimes_must_be_regime_names(
     base: dict[str, bytes], favored: list[str], fails: bool
 ) -> None:
-    head = dict(base, **{QUEUE: card_bytes(favored_regimes=favored)})
+    head = dict(base, **{QUEUE: card_bytes(favored_regimes=favored, **version_3())})
     given = make_input(
         base,
         head,
