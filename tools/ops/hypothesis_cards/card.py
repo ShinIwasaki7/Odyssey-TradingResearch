@@ -96,7 +96,7 @@ IDEA_KINDS: Final[Mapping[str, str]] = {
 }
 #: 発想の識別子の形（D47 §6.2。AI の口だけ・任意で、実行器が付ける）。付け方と形の正本は D47 の
 #: 実装 PR 4（D47 §11.1 の 3）。この PR は英小文字・数字・`-` の 3〜64 字だけを見る
-#: （PR 1 の仮置き 7）。
+#: （D47 §11.2 の PR1-7。2026-12-17 に人間が決定）。
 IDEA_ID_PATTERN: Final = re.compile(r"^[a-z0-9][a-z0-9-]{2,63}$")
 #: 口の値と識別子の 1 文字（D23 §5.1、仮置き 4）。
 MOUTHS: Final[Mapping[str, str]] = {"human": "h", "ai": "a"}
@@ -466,7 +466,7 @@ def _read_scope(
 
 
 def _same_text_key(text: str) -> str:
-    """「同じ文」の比べ方（D47 §3.3。PR 1 の仮置き）: NFKC で全角と半角をそろえ、前後と途中の空白の
+    """「同じ文」の比べ方（D47 §3.3、§11.2 の PR1-4）: NFKC で全角と半角をそろえ、前後と途中の空白の
     並びを 1 つにまとめて比べる。言い換え・句読点の違いは別の文として扱う。"""
     return " ".join(unicodedata.normalize("NFKC", text).split())
 

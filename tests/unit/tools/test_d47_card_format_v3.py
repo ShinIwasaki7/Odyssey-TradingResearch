@@ -87,7 +87,7 @@ def test_an_ai_card_may_carry_an_idea_id_but_a_human_card_may_not() -> None:
             "`rationale.counterparty` と `rationale.persistence` が同じ文",
         ),
         (
-            # 前後の空白（全角の空白を含む）の違いは同じ文として扱う（PR 1 の仮置き）。
+            # 前後の空白（全角の空白を含む）の違いは同じ文として扱う（D47 §11.2 の PR1-4）。
             {"persistence": "  " + RATIONALE["counterparty"] + "\u3000"},
             "が同じ文",
         ),
