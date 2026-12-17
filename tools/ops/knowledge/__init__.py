@@ -1,7 +1,7 @@
 """外部知識の要約集の道具（D47 §4、実装 PR 2。決定 D47-3・D47-4・D47-P7・D47-P8）。
 
 人間が承認した外部知識の要約（1 本 1 ファイル。`research/knowledge/<識別子>.md`）の書式と量を
-機械で検査する。要約の書き手（`.claude/agents/summary-writer.md`）の検査のコマンドと、CI の試験
+機械で検査する。要約の書き手（`.claude/agents/knowledge-writer.md`）の検査のコマンドと、CI の試験
 （`tests/unit/tools/test_knowledge_summaries.py` の版管理の中の要約集の検査）が同じ関数を当てる。
 
 | モジュール | 中身 |
