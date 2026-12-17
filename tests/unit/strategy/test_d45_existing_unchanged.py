@@ -7,7 +7,7 @@
    同じ。全部が、新しい版を除いたカタログでも同じ結果にコンパイルされる（コンパイル済みの指紋が同じ）。
 3. 今ある戦略の宣言の読み戻しの機械の文が、新しい版を除いたカタログで作った文と同じ。どれも
    新しい版を使っていない。
-4. 実行器が発想役と図の書き手の束に入れる部品の一覧（`catalog/components.json`）には、新しい 3 つの
+4. 実行器が発想役と図の書き手の束に入れる部品の一覧（`catalog/components.json`）には、新しい 4 つの
    版が載り、今ある登録の行は足す前と同じ数だけある。
 
 値はすべて固定の指紋で、成績は読まない。
@@ -39,6 +39,7 @@ STRATEGIES: Final = REPO_ROOT / "configs/strategies"
 #: D45 で足した版（A-1）。
 NEW_KEYS: Final = frozenset(
     {
+        ContractKey("extreme_price", 2),
         ContractKey("breakout_trigger", 3),
         ContractKey("level_stop_loss", 3),
         ContractKey("trailing_stop", 2),
@@ -165,7 +166,7 @@ def _timeframes() -> dict[str, TimeframeDefinition]:
     return load_timeframes(REPO_ROOT / "configs/calendars/timeframes_v1.yaml")
 
 
-def test_the_catalog_is_the_old_table_plus_the_three_new_versions() -> None:
+def test_the_catalog_is_the_old_table_plus_the_four_new_versions() -> None:
     old = {ContractKey(name, version) for name, version in CONTRACT_DIGESTS_BEFORE_D45}
     assert set(INITIAL_CATALOG.registrations) == old | NEW_KEYS
     assert not old & NEW_KEYS
@@ -211,6 +212,6 @@ def test_every_existing_readback_text_is_unchanged(name: str) -> None:
 def test_the_bundle_catalog_lists_the_new_versions_next_to_the_old_rows() -> None:
     document = json.loads(catalog_document())
     rows = {(item["name"], item["version"]) for item in document["components"]}
-    assert len(document["components"]) == len(rows) == len(CONTRACT_DIGESTS_BEFORE_D45) + 3
+    assert len(document["components"]) == len(rows) == len(CONTRACT_DIGESTS_BEFORE_D45) + 4
     assert {(key.component_id, key.version) for key in NEW_KEYS} <= rows
     assert set(CONTRACT_DIGESTS_BEFORE_D45) <= rows

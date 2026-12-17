@@ -27,7 +27,7 @@ from odyssey_fx.common.money import Price, PriceOffset
 from odyssey_fx.common.time import Interval, UtcTime
 from odyssey_fx.strategy.catalog.conditions import compare, dow, logic, transition
 from odyssey_fx.strategy.catalog.exits import trailing_exit, trailing_stop, trailing_stop_both
-from odyssey_fx.strategy.catalog.features import atr, buffered_level, ema, fib, swing
+from odyssey_fx.strategy.catalog.features import atr, buffered_level, ema, extreme_both, fib, swing
 from odyssey_fx.strategy.catalog.filters import condition_filter
 from odyssey_fx.strategy.catalog.initial import INITIAL_CATALOG
 from odyssey_fx.strategy.catalog.orders import market
@@ -587,6 +587,7 @@ D36_REGISTRATIONS = (
 
 #: D45 で足した両方の向きの版（D45 §5.1.1。計算規則の試験は `test_both_sides_parts.py`）。
 D45_REGISTRATIONS = (
+    extreme_both.REGISTRATION_V2,
     breakout_both.REGISTRATION_V3,
     level_stop_both.REGISTRATION_V3,
     trailing_stop_both.REGISTRATION_V2,
@@ -613,6 +614,7 @@ def test_the_catalog_holds_stage_2_and_stage_3_in_one_table() -> None:
         "ema@v1",
         "ema@v2",
         "extreme_price@v1",
+        "extreme_price@v2",
         "fib_retracement@v1",
         "fixed_rr_take_profit@v1",
         "level_stop_loss@v1",

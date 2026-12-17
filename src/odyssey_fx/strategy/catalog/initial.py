@@ -47,11 +47,13 @@ v1 は検証戦略 A のために残す。
 
 **D45 で足した登録**（D45 §5.1.1。2026-12-17 の人間の決定「部品に「両方の向き」の版を足す」。
 契約の正本は D45 §5.1.1）。買いと売りの両方の向きを 1 本の戦略の宣言で扱うための版で、今ある
-版（v1・v2）は変えない。どれも計算が今ある版と違うので、実装の識別子を分けた。
+版（v1・v2）は変えない。どれも計算が今ある版と違うので、実装の識別子を分けた。高値の最大と
+安値の最小を同時に出す版は、窓の本数を 1 つにするために足した（人間の決定 A1-1）。
 
 | 部品 | 版 | 役割 |
 |---|---|---|
-| `breakout_trigger` | v3 | 窓の高値の最大を上抜けたら買い、安値の最小を下抜けたら売り |
+| `extreme_price` | v2 | 窓の高値の最大と安値の最小を同時に出す（窓の本数は 1 つ） |
+| `breakout_trigger` | v3 | 上の水準を上抜けたら買い、下の水準を下抜けたら売り（再武装は向きごと） |
 | `level_stop_loss` | v3 | 取引機会の向きで、買い用と売り用の水準の片方を初期の損切りにする |
 | `trailing_stop` | v2 | 建玉の向きで、買い用と売り用の候補の片方に損切りを追従させる |
 
@@ -69,7 +71,15 @@ from odyssey_fx.strategy.catalog.exits import (
     trailing_stop,
     trailing_stop_both,
 )
-from odyssey_fx.strategy.catalog.features import atr, buffered_level, ema, extreme, fib, swing
+from odyssey_fx.strategy.catalog.features import (
+    atr,
+    buffered_level,
+    ema,
+    extreme,
+    extreme_both,
+    fib,
+    swing,
+)
 from odyssey_fx.strategy.catalog.filters import condition_filter
 from odyssey_fx.strategy.catalog.orders import market
 from odyssey_fx.strategy.catalog.permissions import from_condition
@@ -116,6 +126,7 @@ INITIAL_CATALOG: Final[ComponentRegistry] = build_registry(
         dow.REGISTRATION,
         fib.REGISTRATION,
         # D45 の両方の向きの版（D45 §5.1.1。実装 A-1）
+        extreme_both.REGISTRATION_V2,
         breakout_both.REGISTRATION_V3,
         level_stop_both.REGISTRATION_V3,
         trailing_stop_both.REGISTRATION_V2,

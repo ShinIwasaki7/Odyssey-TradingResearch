@@ -40,6 +40,7 @@ from collections.abc import Mapping
 from dataclasses import MISSING
 from dataclasses import fields as dataclass_fields
 from decimal import Decimal
+from typing import Final
 
 from odyssey_fx.common.errors import KernelValueError
 from odyssey_fx.common.money import decimal_from_str
@@ -1122,6 +1123,12 @@ def _stage6_output_specs(
     return tuple(errors)
 
 
+#: `EDGE` の出力を持つ契約が状態に使えるデータ型（D04 §10.4・§12 #6b）。
+_EDGE_STATE_TYPES: Final = frozenset(
+    {datatypes.CONDITION_STATE_V1, datatypes.SIDE_CONDITION_STATE_V1}
+)
+
+
 def _check_edge_state(
     instance_id: str, field_path: str, contract: ComponentContract
 ) -> list[CompileError]:
@@ -1129,9 +1136,11 @@ def _check_edge_state(
 
     初期値の項目と型そのものの検査は `_check_state_initializer` が全契約に対して行う。
     ここで見るのは「`EDGE` には条件の成否を表す状態が要る」という追加の要求だけである。
+    条件の成否を表す型は、真偽 1 つの `condition_state@v1` と、買いと売りの成否を別々に持つ
+    `side_condition_state@v1`（D04 §10.4 v1.19、D45 §5.1.1）の 2 つ。
     """
     state_spec = contract.state_spec
-    if state_spec is None or state_spec.state_type != datatypes.CONDITION_STATE_V1:
+    if state_spec is None or state_spec.state_type not in _EDGE_STATE_TYPES:
         return [
             _error(
                 "#6b",
@@ -1139,7 +1148,8 @@ def _check_edge_state(
                 instance_id,
                 field_path,
                 "an EDGE opportunity output requires a state of type"
-                f" {datatypes.CONDITION_STATE_V1} to remember the previous evaluation"
+                f" {' or '.join(sorted(str(item) for item in _EDGE_STATE_TYPES))}"
+                " to remember the previous evaluation"
                 f" (got {state_spec.state_type if state_spec else 'no state'})",
             )
         ]

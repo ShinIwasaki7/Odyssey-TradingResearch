@@ -8,11 +8,21 @@
 **人工の値動き**（押し目の戦略の試験と同じ作り。1 時間足 1 本 = 15 分足 4 本の値の差、単位 0.001。
 `tests/fixtures/strategy/pullback_path.py` の `PricePath`）:
 
+値動き A（`PATH`）:
+
 1. 準備: 上げ 6 本・下げ 6 本の繰り返し（150.000〜150.240 の往復）。窓の外に出ない。
 2. 上げ続ける（`long_break`）: 終値が直近の高値の最大を上抜けた足で、買いの合図 → 成行で買う。
    損切りは終値 − ATR の 2 倍で、上げの間は追従して引き上がる。
 3. 下げ続ける: 引き上げた損切りで手仕舞い、さらに下げて直近の安値の最小を下抜けた足で、
    売りの合図 → 成行で売る。合図の足は、部品の規則を値動きから数え直して求める（`_first_break`）。
+
+値動き B（`JUMP_PATH`。人間の決定 A1-2 (b) と A1-9）:
+
+1. 準備: 上げ 1 本・下げ 1 本の繰り返し（150.000〜150.040 の往復）。
+2. 小さな上げの足（`long_break`）で窓の上を抜けて買う。損切りは窓の下より下にある。
+3. 次の 1 本（`jump`）で窓の下まで一気に下げる（損切りには届かない）。前の足で上に抜けていても、
+   売りの合図は出る（取引機会が記録される）。買いの建玉があるので、新しい売りの建玉は持たない
+   （A1-9: 同時に持つ建玉は 1 つ。新しい合図は見送る）。
 
 値はすべて人工（実データ・成績ではない。2024-01-01 以降の相場の値でもない）。成績の値は確かめず、
 注文の要求の種類・向き・時刻だけを見る。
@@ -51,7 +61,8 @@ _S = ColumnValueKind.STRING
 
 def _path() -> pp.PricePath:
     path = pp.PricePath()
-    for _ in range(6):
+    # ATR の計算の窓 80 本が run の前の足で満ちるよう、準備を 96 本にする。
+    for _ in range(8):
         path.add(UP, 6).add(DOWN, 6)
     # 上げ続ける: 1 本目の終値 150.040 は窓の最大 150.240 の内側。7 本目の終値 150.280 で上抜ける。
     path.add(UP, 7).mark("long_break")
@@ -63,6 +74,25 @@ def _path() -> pp.PricePath:
 
 
 PATH: Final = _path()
+#: 窓の上を少しだけ抜ける上げの足（+0.012。真の値幅が小さいので、損切りが窓の下より下に来る）。
+SMALL_UP: Final[pp.Hour] = (3, 3, 3, 3)
+#: 1 本で窓の全幅を下に抜ける足（−0.060。損切りの水準には届かない）。
+JUMP_DOWN: Final[pp.Hour] = (-15, -15, -15, -15)
+
+
+def _jump_path() -> pp.PricePath:
+    path = pp.PricePath()
+    for _ in range(50):
+        path.add(UP).add(DOWN)
+    path.add(UP).add(SMALL_UP).mark("long_break")
+    path.add(JUMP_DOWN).mark("jump")
+    path.add((0, 0, 0, 0), 6)
+    return path
+
+
+JUMP_PATH: Final = _jump_path()
+#: run の始まり（ATR の窓 80 本と窓 24 本が、run の前の足で満ちる）。
+RUN_START: Final = 84
 #: 宣言の窓の本数（格子の先頭の値）。
 LOOKBACK: Final = 24
 
@@ -95,16 +125,13 @@ class _Ran:
     workspace: Mt5Workspace
 
 
-@pytest.fixture(scope="module")
-def ran(tmp_path_factory: pytest.TempPathFactory) -> _Ran:
-    root = tmp_path_factory.mktemp("d45_baseline_both_sides")
-    # ATR の窓 56 本と窓 24 本が run の前の足で満ちるよう、1 時間足 60 本目から走らせる。
-    run = Interval(start=STARTS[60], end=STARTS[len(PATH.hours) - 2])
+def _run(root: Path, path: pp.PricePath) -> _Ran:
+    run = Interval(start=STARTS[RUN_START], end=STARTS[len(path.hours) - 2])
     workspace = build_mt5_workspace(
         root,
-        data=pp.data_for(PATH),
+        data=pp.data_for(path),
         run=run,
-        prices=pp.minute_prices(CALENDAR, PATH),
+        prices=pp.minute_prices(CALENDAR, path),
     )
     target = workspace.repo / STRATEGY
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -127,13 +154,23 @@ def ran(tmp_path_factory: pytest.TempPathFactory) -> _Ran:
     argv[argv.index("--experiment") + 1] = str(experiment)
     with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
         code = main(argv)
-    (run_dir,) = [path for path in (artifacts / "runs").iterdir() if path.name != "experiments"]
+    (run_dir,) = [item for item in (artifacts / "runs").iterdir() if item.name != "experiments"]
     return _Ran(
         artifacts=artifacts,
         exit_code=code,
         run_id=RunId(ContentDigest.sha256(run_dir.name)),
         workspace=workspace,
     )
+
+
+@pytest.fixture(scope="module")
+def ran(tmp_path_factory: pytest.TempPathFactory) -> _Ran:
+    return _run(tmp_path_factory.mktemp("d45_baseline_both_sides"), PATH)
+
+
+@pytest.fixture(scope="module")
+def jumped(tmp_path_factory: pytest.TempPathFactory) -> _Ran:
+    return _run(tmp_path_factory.mktemp("d45_baseline_jump"), JUMP_PATH)
 
 
 def _rows(ran: _Ran, table: TraceTable, columns: list[str]) -> list[dict[str, str | None]]:
@@ -150,7 +187,7 @@ def test_one_declaration_opens_a_long_and_then_a_short(ran: _Ran) -> None:
         ran, TraceTable.ORDER_REQUESTS, ["payload_kind", "payload_side", "created_at_time"]
     )
     entries = [row for row in requests if row["payload_kind"] == "ENTRY_REQUEST"]
-    long_break = _first_break(PATH, 60, above=True)
+    long_break = _first_break(PATH, RUN_START, above=True)
     assert long_break == PATH.marks["long_break"]
     short_break = _first_break(PATH, PATH.marks["top"], above=False)
     assert entries == [
@@ -174,3 +211,36 @@ def test_the_long_is_closed_before_the_short_opens(ran: _Ran) -> None:
     assert positions[0]["status"] == "CLOSED"
     # 買いの損切りは、上げの間にトレーリングストップで引き上がっている（版 1 が最初の損切り）。
     assert int(positions[0]["protection_version"] or 0) > 1
+
+
+def test_a_jump_through_the_whole_channel_still_signals_a_short(jumped: _Ran) -> None:
+    """前の足で上に抜けていても、次の 1 本で下に抜けた足で売りの合図が出る（決定 A1-2 (b)）。
+
+    買いの建玉があるので、売りの新規の注文の要求は受付の「同時に持つ建玉の数」の検査で断られ、
+    売りの建玉は持たない（決定 A1-9）。買いの建玉は損切りに届かず持ったまま。
+    """
+    assert jumped.exit_code == 0
+    assert _first_break(JUMP_PATH, RUN_START, above=True) == JUMP_PATH.marks["long_break"]
+    assert (
+        _first_break(JUMP_PATH, JUMP_PATH.marks["long_break"] + 1, above=False)
+        == (JUMP_PATH.marks["jump"])
+    )
+    requests = _rows(
+        jumped, TraceTable.ORDER_REQUESTS, ["payload_kind", "payload_side", "created_at_time"]
+    )
+    assert requests == [
+        {
+            "payload_kind": "ENTRY_REQUEST",
+            "payload_side": side,
+            "created_at_time": str(STARTS[JUMP_PATH.marks[mark]] + timedelta(hours=1)),
+        }
+        for side, mark in (("BUY", "long_break"), ("SELL", "jump"))
+    ]
+    decisions = _rows(
+        jumped, TraceTable.ATTEMPT_DECISIONS, ["kind", "reason_code", "reason_detail"]
+    )
+    assert [row["kind"] for row in decisions] == ["ACCEPTED", "REJECTED"]
+    assert decisions[1]["reason_code"] == "RISK"
+    assert '"check":"position_slot"' in (decisions[1]["reason_detail"] or "")
+    positions = _rows(jumped, TraceTable.POSITIONS, ["side", "status"])
+    assert positions == [{"side": "BUY", "status": "OPEN"}]

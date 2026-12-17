@@ -12,17 +12,27 @@ entry_policy:
 opportunity_validity:
   bindings: []
 components:
-  - instance_id: "entry_trigger"
-    component: "breakout_trigger"
-    component_version: 3
+  - instance_id: "channel"
+    component: "extreme_price"
+    component_version: 2
     inputs:
-      price: ["market:AUDUSD/1h/bid:CLOSE"]
       highs: ["market:AUDUSD/1h/bid:HIGH"]
       lows: ["market:AUDUSD/1h/bid:LOW"]
     parameters:
       lookback:
         type: "INT"
         value: 24
+    triggers:
+      - name: "h1"
+        when: "bar_close"
+        series: "AUDUSD/1h/bid"
+  - instance_id: "entry_trigger"
+    component: "breakout_trigger"
+    component_version: 3
+    inputs:
+      price: ["market:AUDUSD/1h/bid:CLOSE"]
+      upper: ["output:channel.upper"]
+      lower: ["output:channel.lower"]
     triggers:
       - name: "h1"
         when: "bar_close"
@@ -37,10 +47,10 @@ components:
     parameters:
       period:
         type: "INT"
-        value: 14
+        value: 20
       window_bars:
         type: "INT"
-        value: 56
+        value: 80
     triggers:
       - name: "h1"
         when: "bar_close"

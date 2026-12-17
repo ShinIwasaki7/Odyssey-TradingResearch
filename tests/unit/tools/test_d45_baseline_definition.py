@@ -9,7 +9,7 @@
    履歴窓が上限の内側）。
 3. 通貨が違えば別の規則（決定 173）: 8 つの宣言の規則のダイジェストはどれも違い、どれも既出の
    ほかの出どころと重ならない（基準を足したことで、今ある宣言やカードが重なりで落ちることは無い）。
-4. 読み戻しの機械の文は、向きを「買いと売り」と書き、説明の無い部品が無い（仮置き A1-12）。
+4. 読み戻しの機械の文は、向きを「買いと売り」と書き、説明の無い部品が無い（人間の決定 A1-12）。
 
 カードの値は書式を示すための人工の値で、成績を見て選んでいない。バックテストは走らせない。
 """
@@ -24,7 +24,7 @@ from typing import Any, Final
 import pytest
 import yaml
 
-from odyssey_fx.strategy.catalog.triggers import breakout_both
+from odyssey_fx.strategy.catalog.features import extreme_both
 from tests.fixtures.hypothesis_cards import REPO_ROOT, card_bytes, card_data
 from tools.cards.sentences import describe_strategy
 from tools.ops.hypothesis_cards.normalize import rule_digest
@@ -88,21 +88,24 @@ def test_the_eight_declarations_differ_only_in_the_currency() -> None:
 def test_the_grid_is_one_window_axis_whose_first_value_is_declared() -> None:
     """窓の本数の軸 1 本で 4〜6 試行（D45 §5.1）。宣言の値は格子の先頭の値。"""
     (axis,) = _definition()["grid"]["axes"]
-    assert (axis["instance"], axis["parameter"]) == ("entry_trigger", "lookback")
+    assert (axis["instance"], axis["parameter"]) == ("channel", "lookback")
     values = axis["values"]
     assert 4 <= len(values) <= 6
     assert len(set(values)) == len(values)
-    bounds = breakout_both.CONTRACT_V3.parameters["lookback"].bounds
+    bounds = extreme_both.CONTRACT_V2.parameters["lookback"].bounds
     assert bounds is not None
     assert all(bounds.minimum <= value <= bounds.maximum for value in values)
     for symbol in SYMBOLS:
-        (trigger,) = [
-            item
-            for item in _strategy(symbol)["components"]
-            if item["instance_id"] == "entry_trigger"
-        ]
+        by_name = {item["instance_id"]: item for item in _strategy(symbol)["components"]}
+        channel, trigger = by_name["channel"], by_name["entry_trigger"]
+        assert (channel["component"], channel["component_version"]) == ("extreme_price", 2)
+        assert channel["parameters"]["lookback"]["value"] == values[0]
         assert (trigger["component"], trigger["component_version"]) == ("breakout_trigger", 3)
-        assert trigger["parameters"]["lookback"]["value"] == values[0]
+        assert trigger["inputs"]["upper"] == ["output:channel.upper"]
+        assert trigger["inputs"]["lower"] == ["output:channel.lower"]
+        atr = by_name["h1_atr"]["parameters"]
+        # ATR の期間 20 本・計算の窓 80 本（人間の決定 A1-6 (b)）
+        assert (atr["period"]["value"], atr["window_bars"]["value"]) == (20, 80)
 
 
 # --- 2. 同じ形のカードは重なりで落ちる ----------------------------------------------------
@@ -112,7 +115,8 @@ def _card(symbol: str, *, lookback: list[int] | None = None) -> dict[str, Any]:
     """基準と同じ形（部品・版・接続・起動・役割）の人工のカード。使用箇所の名前と値は変える。"""
     strategy = copy.deepcopy(_strategy(symbol))
     renamed = {
-        "entry_trigger": "channel_break",
+        "channel": "channel_break",
+        "entry_trigger": "break_signal",
         "h1_atr": "range_avg",
         "long_stop_level": "buy_stop",
         "short_stop_level": "sell_stop",
@@ -209,14 +213,12 @@ def test_the_definition_file_lives_outside_the_strategy_declarations() -> None:
     assert not any(path.startswith("configs/baselines/") for path in paths)
 
 
-# --- 4. 読み戻しの機械の文（仮置き A1-12） --------------------------------------------------
+# --- 4. 読み戻しの機械の文（人間の決定 A1-12） --------------------------------------------------
 
 
 def test_the_readback_names_both_sides_and_has_no_missing_descriptions() -> None:
     (axis,) = _definition()["grid"]["axes"]
-    text = describe_strategy(
-        _strategy("USDJPY"), axes={("entry_trigger", "lookback"): axis["values"]}
-    )
+    text = describe_strategy(_strategy("USDJPY"), axes={("channel", "lookback"): axis["values"]})
     assert text.side == "買いと売り"
     assert not text.problems
     assert text.timeframes == ("1 時間足",)

@@ -28,6 +28,7 @@ from odyssey_fx.strategy.declarations.datatypes import (
     MARKET_DATA_FIELD_TYPES,
     PRICE_V1,
     RUNTIME_TARGET_TYPES,
+    SIDE_CONDITION_STATE_V1,
     STATE_ONLY_DATA_TYPES,
     SWING_MEMORY_V1,
     VOLUME_V1,
@@ -216,14 +217,17 @@ def test_writing_the_components_in_another_order_gives_the_same_digest() -> None
 
 
 def test_the_registry_holds_the_initial_types_and_the_swing_memory() -> None:
-    """D04 §5: 初版の13件に、D36 の覚える部品の状態の型 `swing_memory@v1` を足した14件。"""
-    assert len(DATA_TYPE_REGISTRY) == 14
+    """D04 §5: 初版の13件に、D36 の覚える部品の状態の型 `swing_memory@v1` を足した14件と、
+    D45 の両方の向きの再武装の状態の型 `side_condition_state@v1` を足した15件。
+    """
+    assert len(DATA_TYPE_REGISTRY) == 15
     assert SWING_MEMORY_V1 in DATA_TYPE_REGISTRY
+    assert SIDE_CONDITION_STATE_V1 in DATA_TYPE_REGISTRY
 
 
 def test_the_swing_memory_is_only_for_state() -> None:
     """D04 §5（D36 §4.2）: 覚えたものは状態にだけ使い、部品の入力・出力の型にしない。"""
-    assert frozenset({SWING_MEMORY_V1}) == STATE_ONLY_DATA_TYPES
+    assert frozenset({SWING_MEMORY_V1, SIDE_CONDITION_STATE_V1}) == STATE_ONLY_DATA_TYPES
 
 
 def test_an_unregistered_data_type_is_rejected() -> None:
