@@ -9,7 +9,7 @@
 from __future__ import annotations
 
 from decimal import Decimal
-from typing import Any, Final, cast
+from typing import Final
 
 from odyssey_fx.app import composition
 from odyssey_fx.common.money import Price, decimal_from_str
@@ -42,20 +42,8 @@ def _bar(start: str) -> Bar:
     )
 
 
-def _series(starts: list[str]) -> composition._MinuteSeries:
-    bars = tuple(_bar(start) for start in starts)
-    return composition._MinuteSeries(
-        series=_SERIES,
-        calendar=_CALENDAR,
-        bars=bars,
-        starts=tuple(bar.bar_start for bar in bars),
-        gaps=tuple(
-            index
-            for index in range(len(bars) - 1)
-            if bars[index].bar_end != bars[index + 1].bar_start
-        ),
-        view=cast(Any, None),
-    )
+def _bars(starts: list[str]) -> tuple[Bar, ...]:
+    return tuple(_bar(start) for start in starts)
 
 
 def test_only_open_minutes_without_a_bar_are_unrecorded() -> None:
@@ -63,7 +51,7 @@ def test_only_open_minutes_without_a_bar_are_unrecorded() -> None:
 
     足: 金曜 21:55・21:56・21:58、日曜 22:00・22:02。記録の無い分は 21:57・21:59・22:01 だけ。
     """
-    loaded = _series(
+    bars = _bars(
         [
             "2019-03-01T21:55:00Z",
             "2019-03-01T21:56:00Z",
@@ -73,7 +61,7 @@ def test_only_open_minutes_without_a_bar_are_unrecorded() -> None:
         ]
     )
     window = Interval(_t("2019-03-01T21:55:00Z"), _t("2019-03-03T22:03:00Z"))
-    found = composition._unrecorded_minutes(loaded, 0, len(loaded.bars), window)
+    found = composition._unrecorded_minutes(_CALENDAR, bars, window)
     assert found == (
         _t("2019-03-01T21:57:00Z"),
         _t("2019-03-01T21:59:00Z"),
@@ -82,12 +70,12 @@ def test_only_open_minutes_without_a_bar_are_unrecorded() -> None:
 
 
 def test_the_head_and_the_tail_of_the_window_are_checked() -> None:
-    loaded = _series(["2019-03-04T01:02:00Z", "2019-03-04T01:03:00Z"])
+    bars = _bars(["2019-03-04T01:02:00Z", "2019-03-04T01:03:00Z"])
     window = Interval(_t("2019-03-04T01:00:00Z"), _t("2019-03-04T01:06:00Z"))
-    found = composition._unrecorded_minutes(loaded, 0, 2, window)
+    found = composition._unrecorded_minutes(_CALENDAR, bars, window)
     assert found == tuple(_t(f"2019-03-04T01:0{minute}:00Z") for minute in (0, 1, 4, 5))
     # 区間に足が 1 本も無ければ、区間の開いている分がすべて記録の無い分。
     empty = composition._unrecorded_minutes(
-        loaded, 0, 0, Interval(_t("2019-03-04T01:00:00Z"), _t("2019-03-04T01:02:00Z"))
+        _CALENDAR, (), Interval(_t("2019-03-04T01:00:00Z"), _t("2019-03-04T01:02:00Z"))
     )
     assert empty == (_t("2019-03-04T01:00:00Z"), _t("2019-03-04T01:01:00Z"))

@@ -110,7 +110,6 @@ tools: Read, Glob, Grep, Write
 
 1. そのカードの全版の `reports/`・`analysis/` を読む。
 2. `out/comparison.md`（数値入り。版管理の外）に全版の比較表を書く。結果の差の中身はここに書く。
-   取引の診断（D44）を版をまたいで並べるのは、両方の版に診断がある版どうしだけにする。
 3. `out/report_text.yaml`（数字なし。版管理に入る）を書く:
 
 ```yaml
