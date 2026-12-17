@@ -38,6 +38,7 @@ __all__ = [
     "PROTECTION_LEVELS_V1",
     "RATIO_V1",
     "RUNTIME_TARGET_TYPES",
+    "SIDE_CONDITION_STATE_V1",
     "STATE_ONLY_DATA_TYPES",
     "SWING_MEMORY_V1",
     "VOLUME_V1",
@@ -84,9 +85,13 @@ ACCOUNT_CONTEXT_V1: Final = DataTypeRef("account_context", 1)
 VOLUME_V1: Final = DataTypeRef("volume", 1)
 #: 山と谷を覚える部品の覚えたもの（D36 §4.2、ADR-0049）。**状態にだけ使う**。
 SWING_MEMORY_V1: Final = DataTypeRef("swing_memory", 1)
+#: 買いと売りの条件の成否を別々に持つもの（D45 §5.1.1、2026-12-17 の人間の決定 A1-2）。
+#: 両方の向きのブレイクアウト（`breakout_trigger` v3）の再武装に使う。**状態にだけ使う**。
+SIDE_CONDITION_STATE_V1: Final = DataTypeRef("side_condition_state", 1)
 
 #: 登録（D04 §5）。静的テーブルであり、実行時の登録 API は持たない。初版の13件に、D36 の
-#: 覚える部品の状態の型 `swing_memory@v1` を足した14件（D36 §4.9・§11、ADR-0049）。
+#: 覚える部品の状態の型 `swing_memory@v1` を足した14件（D36 §4.9・§11、ADR-0049）と、D45 の
+#: 両方の向きの再武装の状態の型 `side_condition_state@v1` を足した15件（D45 §5.1.1）。
 DATA_TYPE_REGISTRY: Final[frozenset[DataTypeRef]] = frozenset(
     {
         PRICE_V1,
@@ -103,6 +108,7 @@ DATA_TYPE_REGISTRY: Final[frozenset[DataTypeRef]] = frozenset(
         ACCOUNT_CONTEXT_V1,
         VOLUME_V1,
         SWING_MEMORY_V1,
+        SIDE_CONDITION_STATE_V1,
     }
 )
 
@@ -111,7 +117,9 @@ DATA_TYPE_REGISTRY: Final[frozenset[DataTypeRef]] = frozenset(
 #: 覚えたものは部品どうしで渡す値ではない（D36 §4.0 の不採用「覚える仕組みを1つの部品に
 #: まとめ、その出力を3部品が読む」）。部品の登録の検査（D05 §4.1 の (a)）がこの集合を読み、
 #: 入力・出力に使った契約を拒否する。
-STATE_ONLY_DATA_TYPES: Final[frozenset[DataTypeRef]] = frozenset({SWING_MEMORY_V1})
+STATE_ONLY_DATA_TYPES: Final[frozenset[DataTypeRef]] = frozenset(
+    {SWING_MEMORY_V1, SIDE_CONDITION_STATE_V1}
+)
 
 #: 市場データの項目とデータ型の対応（D04 §5）。
 #:

@@ -96,6 +96,11 @@ _CROSSING: Final[Mapping[str, tuple[str, str, str, Mapping[str, str]]]] = {
 
 #: 取引の向きの値（`TradeDirection`）の日本語。
 _SIDES: Final[Mapping[str, str]] = {"LONG": "買い", "SHORT": "売り"}
+#: 向きのパラメータを持たず、1 つの部品で買いと売りの両方の合図を出す入る合図の部品と版
+#: （D45 §5.1.1 の両方の向きのブレイクアウト）。向きは「買いと売り」と書く。
+_BOTH_SIDES_TRIGGERS: Final = frozenset({("breakout_trigger", 3)})
+#: 両方の向きの部品の向きの文。
+_BOTH_SIDES: Final = "買いと売り"
 _DIRECTION_VALUES: Final = frozenset({"LONG", "SHORT"})
 
 #: 時間足の並び（短い順）。研究の画面の系列の名前（`1h`・`1d_ny17` など）。
@@ -516,6 +521,8 @@ class _Describer:
         contract = self.contract(instance) if instance is not None else None
         if instance is None or contract is None:
             return "部品からは決まらない"
+        if (contract.component_id, contract.version) in _BOTH_SIDES_TRIGGERS:
+            return _BOTH_SIDES
         for name, spec in contract.parameters.items():
             allowed = {
                 item.value for item in spec.allowed_values or () if isinstance(item, StrValue)
