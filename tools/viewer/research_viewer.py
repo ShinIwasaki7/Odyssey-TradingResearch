@@ -2506,20 +2506,21 @@ _STRATEGY_SCRIPT = """(() => {
   }
 
   // 「診断」のタブ（D48 §3.3）。中身は画面の道具が作った HTML。「表を開く」は、組の細かい表の
-  // 閉じた折りたたみを開いて、その表の見出しへ移る（決定 D48-4。標準の組の表。無ければ候補の組）。
+  // 閉じた折りたたみを開いて、その表の見出しへ移る（決定 D48-4）。その表がある組を標準の組・
+  // 候補の組の順に探し、どちらの組にも表が無いときだけ、最初にある組の折りたたみへ移る。
   function renderDiagnostics(pane, ver) {
     pane.innerHTML = ver.diagnostics;
     pane.addEventListener("click", (event) => {
       const button = event.target.closest ? event.target.closest("[data-diag-open]") : null;
       if (!button) return;
-      for (const group of ["standard", "candidate"]) {
-        const fold = document.getElementById(`diag-fold-${group}`);
-        if (!fold) continue;
-        fold.open = true;
-        const table = document.getElementById(`diag-${group}-${button.dataset.diagOpen}`) || fold;
-        table.scrollIntoView({behavior: "smooth", block: "start"});
-        return;
-      }
+      const found = ["standard", "candidate"]
+        .map((group) => [document.getElementById(`diag-fold-${group}`),
+          document.getElementById(`diag-${group}-${button.dataset.diagOpen}`)])
+        .filter(([fold]) => fold);
+      const [fold, table] = found.find(([, heading]) => heading) || found[0] || [];
+      if (!fold) return;
+      fold.open = true;
+      (table || fold).scrollIntoView({behavior: "smooth", block: "start"});
     });
   }
 

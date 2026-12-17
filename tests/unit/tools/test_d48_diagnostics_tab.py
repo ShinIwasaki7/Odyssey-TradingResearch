@@ -594,6 +594,38 @@ def test_the_diagnostics_tab_opens_from_the_url_and_the_open_link_moves(tmp_path
     assert pending["disabled"] == ["結果", "診断"]
 
 
+@needs_node
+def test_the_open_link_skips_a_group_without_the_table(tmp_path: Path) -> None:
+    """標準の組が「出せない」（折りたたみに理由だけ）で候補の組に表があるとき、「表を開く」は
+    候補の組の折りたたみを開いてその表へ移る（Codex 3 巡目）。"""
+    directory = write_run(tmp_path, 1, [20, 50])
+    reports = (
+        unavailable_report("人工の理由", variant=STANDARD),
+        build_report(_losing_book(), variant=CANDIDATE),
+    )
+    outcome = json.loads((directory / "experiment_outcome.json").read_text(encoding="utf-8"))
+    outcome.update(
+        outcome_with({report.variant: write_report(directory, report) for report in reports})
+    )
+    outcome["search"] = {"combined": {"verdict": "BELOW_STANDARD"}}
+    (directory / "experiment_outcome.json").write_text(json.dumps(outcome), encoding="utf-8")
+    report_path = directory / "report.md"
+    report_path.write_text(
+        report_path.read_text(encoding="utf-8") + _section(*reports), encoding="utf-8"
+    )
+    run_viewer(tmp_path)
+    page = strategy_page_text(tmp_path, "synthetic_cross")
+    tab = _page_data(page)["versions"][0]["diagnostics"]
+    assert 'id="diag-fold-standard"' in tab and 'id="diag-standard-t4"' not in tab
+    opened = _run_page(tmp_path, page, "#v1/diagnostics", click="t4")
+    assert opened["opened"] == ["diag-fold-candidate"]
+    assert opened["scrolled"] == ["diag-candidate-t4"]
+    # どちらの組にも無い表は、最初にある組の折りたたみへ移る。
+    nowhere = _run_page(tmp_path, page, "#v1/diagnostics", click="t99")
+    assert nowhere["opened"] == ["diag-fold-standard"]
+    assert nowhere["scrolled"] == ["diag-fold-standard"]
+
+
 # --- 層の決まり（D48 §8.2）------------------------------------------------------------------------
 
 #: 「診断」のタブの部品が評価の側から import してよい名前（型と定数だけ）。
