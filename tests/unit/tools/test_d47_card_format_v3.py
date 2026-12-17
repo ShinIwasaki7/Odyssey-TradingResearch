@@ -6,8 +6,9 @@
   取り出し（既定）は版 1・2 をそのまま受ける（決定 D47-P3・D47-P11）。
 - 関所 1 の PR の本文に種類の札と理由の欄を写す（決定 D47-1）。
 - 研究の画面の「仮説」に種類の札と理由の欄を出す（版 1・2 は「理由の欄が無い」）。
-- 詳しい説明（`tools/cards/readback.py`）は今回変えないので、版 3 のカードで壊れない（エラーに
-  ならず、新しい項目が出ないだけ）ことだけを確かめる。
+- 詳しい説明の章 6 に「なぜ儲かるはずか」（種類の札と理由の欄）を出し、版 1・2 は「理由の欄が
+  無い」、版 3 の AI の口の原文の欄は「AI が書いたカード」と出す（D47 §3.5・§10）。同じカードから
+  同じバイト列。
 
 カードはどれも人工（`tests/fixtures/hypothesis_cards.py`）。成績も snapshot も読まない。
 """
@@ -257,14 +258,35 @@ def test_the_rationale_text_is_escaped() -> None:
     assert "&lt;b&gt;参加者&lt;/b&gt;" in html and "<b>参加者" not in html
 
 
-# --- 詳しい説明は今回変えない（PR #481 の後の次の PR で章 6 に足す） ----------------------
+# --- 詳しい説明の章 6（D47 §3.5・§10） ---------------------------------------------------
+
+
+def _chapter_6(data: dict[str, Any]) -> str:
+    page = readback.build(card_bytes(data)).html
+    start = page.index("<section id='texts'>")
+    return page[start : page.index("</section>", start)]
 
 
 @pytest.mark.parametrize("mouth", ["human", "ai"])
-def test_the_readback_still_builds_a_version_3_card(mouth: str) -> None:
-    """詳しい説明は版 3 のカードでもエラーにならない（理由の欄はまだ出さない。D47 §11 の PR 1 の
-    うち章 6 への表示は、PR #481 が main に入った後の次の PR に回した）。"""
-    data = with_rationale(card_data(mouth=mouth))
-    built = readback.build(card_bytes(data))
-    assert built.card.rationale is not None
-    assert "<section id='texts'>" in built.html
+def test_the_readback_shows_the_kind_and_the_rationale(mouth: str) -> None:
+    data = with_rationale(card_data(mouth=mouth), kind="MEAN_REVERSION")
+    chapter = _chapter_6(data)
+    assert readback.REASON_HEADING in chapter
+    assert "<th>案の種類（idea_kind）</th><td>逆張り</td>" in chapter
+    for key, text in RATIONALE.items():
+        assert f"<th>{RATIONALE_LABELS[key]}（rationale.{key}）</th><td>{text}</td>" in chapter
+    assert readback.NO_REASON_TEXT not in chapter
+    assert ("AI が書いたカード" in chapter) is (mouth == "ai")
+    assert "書式の版 1 のカード" not in chapter
+    assert readback.build(card_bytes(data)).html == readback.build(card_bytes(data)).html
+
+
+@pytest.mark.parametrize(
+    "data",
+    [card_data(), with_request(card_data()), card_data(mouth="ai")],
+    ids=["v1-human", "v2-human", "v1-ai"],
+)
+def test_the_readback_says_an_old_card_has_no_rationale(data: dict[str, Any]) -> None:
+    chapter = _chapter_6(data)
+    assert readback.REASON_HEADING in chapter and readback.NO_REASON_TEXT in chapter
+    assert ("原文の項目が無い（書式の版 1 のカード）" in chapter) is (data["schema_version"] == 1)
