@@ -654,7 +654,7 @@ def test_s4_s5_s6_a_waiting_card_shows_only_the_rule_part(demo: Path, tmp_path: 
     page, data = _strategy(demo, "c_h20261212_range_breakout_gbpjpy")
     assert data["versions"] == []
     (opened, *_) = _run_strategy(tmp_path, page)
-    assert opened["active"] == "戦略" and opened["disabled"] == ["結果", "版の比較"]
+    assert opened["active"] == "戦略" and opened["disabled"] == ["結果", "診断", "版の比較"]
     assert opened["version"] is None  # 版のボタンは出さない
     pane = data["pending"]["strategy"]
     assert "<span class='badge wait'>待ち</span>" in data["pending"]["head"]
@@ -739,9 +739,11 @@ def test_the_strategy_folder_is_replaced_whole(tmp_path: Path) -> None:
     assert sorted(p.name for p in (viewer / "strategies").iterdir()) == [
         "c_h20261212_range_breakout_gbpjpy.html"
     ]
-    # 書きかけ・退けたフォルダは残らない（残るのは排他の印のファイルだけ）。
+    # 書きかけ・退けたフォルダは残らない（残るのは排他の印のファイルと、「診断」のタブの材料の
+    # 控え（D48 §8.3・第9.4節の P4）だけ）。
     assert sorted(p.name for p in viewer.iterdir()) == [
         ".strategies.lock",
+        "diagnostics_cache.json",
         "index.html",
         "strategies",
     ]
@@ -801,7 +803,7 @@ def test_publishing_waits_for_a_concurrent_publisher(tmp_path: Path) -> None:
     thread.join(timeout=30)
     assert errors == []
     names = {p.name for p in viewer.iterdir()}
-    assert names == {".strategies.lock", "index.html", "strategies"}
+    assert names == {".strategies.lock", "diagnostics_cache.json", "index.html", "strategies"}
     index = _json_block(_read(viewer / "index.html"), "index")
     assert {row["file"] for row in index["rows"]} == {
         f"strategies/{p.name}" for p in (viewer / "strategies").iterdir()

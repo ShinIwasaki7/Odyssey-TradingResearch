@@ -1,4 +1,5 @@
-"""研究の画面（戦略と結果）: 一覧のページと、戦略ごとの戦略のページ（戦略・結果・版の比較）を書く。
+"""研究の画面（戦略と結果）: 一覧のページと、戦略ごとの戦略のページ（戦略・結果・診断・版の比較）を
+書く。
 
 2026-10-27 の人間の指示（設計書は作らず、画面を見ながら直す）による表示の道具で、成果物から
 作る表示であり正本ではない。正本は実験の版のディレクトリの記録票・結末記録・`report.md`。
@@ -16,11 +17,13 @@
   （`*.outcome.yaml`）・台帳・詳しい説明のページの HTML は開かない。
 - **計算し直さない**: 成績の数値は `report.md` を変換して出すだけで、成果物の表（Parquet）は
   開かない（Parquet を開くのは `report.py` と `fs_store` だけ。D01 §5・ADR-0025）。
-- **診断の材料**（D48 §8。実装 PR 1 で材料の読み口だけを足した。タブと画面への組み込みは実装
-  PR 2）: 戦略のページの「診断」のタブの材料は `tools.viewer.diagnostics_data` が作る。版の
-  ディレクトリの診断のファイル（`search/trade_diagnostics_<組>.json`）を評価の読み口
-  （`fs_store.read_trade_diagnostics`）で読み、結末記録のダイジェストと照合する。読んだ材料の控え
-  は画面のフォルダの `diagnostics_cache.json`（git 管理外）に置く。
+- **診断の材料**（D48 §8。実装 PR 1 で材料の読み口、実装 PR 2 でタブと画面への組み込み）: 戦略の
+  ページの「診断」のタブの材料は `tools.viewer.diagnostics_data` が作り、タブの HTML は
+  `tools.viewer.diagnostics_tab` が作る。レポートのある版だけ、版のディレクトリの診断のファイル
+  （`search/trade_diagnostics_<組>.json`）を評価の読み口（`fs_store.read_trade_diagnostics`）で
+  読み、結末記録のダイジェストと照合する。読んだ材料の控えは画面のフォルダ（`--out` のフォルダ）の
+  `diagnostics_cache.json`（git 管理外）に置く。細かい表は `report.md` の「9. 診断」の組ごとの
+  小見出し「取引の診断（判定に使わない）」を切り出して使う（画面で表を作り直さない）。
 - **出力**（D43 §5.1、仮置き 12・24）: 一覧のページ `<runs-root>/runs/viewer/index.html`
   （`--out`）と、その隣の `strategies/<実験の名前>.html`（戦略ごとに 1 枚。git 管理外）。戦略の
   ページはまず `strategies.next/` に全部書いてから `strategies/` と置き換える（消えた戦略の
@@ -78,7 +81,12 @@
 - **最初に開くタブ**（D43 の決定 4。D30-13 (a) を置き換え）: どの版も「戦略」。URL の
   `#v<版>/<タブ>` でタブを指したときはそれを開く（D43 の仮置き 25。古い形
   `index.html#<実験>/<版>/<タブ>` は一覧のページが戦略のページへ移す）。タブの並びは「戦略」「結果」
-  「版の比較」。待ちのカード・結果の無い版では「結果」「版の比較」を押せない。
+  「診断」「版の比較」（D48 により 2026-12-17 に「診断」を足した。URL は `#v<版>/diagnostics`）。
+  待ちのカード・結果の無い版では「結果」「診断」「版の比較」を押せない（「診断」を押せるのは
+  「結果」を押せる版と同じ。D48 の前提の決定 4）。
+- **「診断」**（D48 §3.3、決定 D48-1〜D48-4）: 選んだ版の負け方の要点（4 つの問いと診断の値を
+  標準の組・候補の組の 2 列で）、一番良い・悪い区分の枠、組ごとの細かい表の閉じた折りたたみ。
+  判定の言葉・印は付けず、色は要点と枠の中の負の値の赤い文字だけ（前提の決定 7）。
 - **「戦略」**（D43 §5.4.1 の 6、仮置き 19〜22。D30-10 (a)・D41-3 (b) を置き換え）: 上から ルール
   （カードの `rule`）→ 規則の図（詳しい説明の道具と同じ `readback.figures_section`。3 つを横に並べ、
   幅が 1,100px 未満なら縦に積む）と注記（版 2 以降は「ルールと図は版 1 のカードのもの」）→
@@ -145,6 +153,8 @@ from tools.ops.hypothesis_cards.card import (
 from tools.ops.hypothesis_cards.repo import CARD_PLACES, HYPOTHESES_DIR
 from tools.ops.research_runner.workcopy import fetched_at
 from tools.viewer.card_states import RUNNING, UNREADABLE, WAITING, RunnerCard, runner_cards
+from tools.viewer.diagnostics_data import DiagnosticsCache, cache_path, read_version_diagnostics
+from tools.viewer.diagnostics_tab import DIAGNOSTICS_CSS, detail_tables, tab_html
 from tools.viewer.markdown_html import Document, convert
 from tools.viewer.names import (
     AI_PLANNER_LABEL,
@@ -250,6 +260,8 @@ class VersionView:
     readback_file: Path | None = None
     #: 版のフォルダ（走らせた版だけ）。
     directory: Path | None = None
+    #: 「診断」のタブの中身（レポートのある版だけ。D48 §3.3。`tools.viewer.diagnostics_tab`）。
+    diagnostics_html: str = ""
 
 
 @dataclass(slots=True)
@@ -350,8 +362,12 @@ def _report(text: str) -> Document:
     return document
 
 
-def _run_version(directory: Path) -> VersionView:
-    """実行した（または実行を始めた）版を、版のディレクトリから読む。"""
+def _run_version(directory: Path, diagnostics_cache: DiagnosticsCache | None = None) -> VersionView:
+    """実行した（または実行を始めた）版を、版のディレクトリから読む。
+
+    レポートのある版（「診断」のタブを押せる版。D48 の前提の決定 4）だけ、診断のファイルを読んで
+    「診断」のタブの中身を作る（`diagnostics_cache` は読んだ材料の控え。D48 の前提の決定 12）。
+    """
     manifest_path = directory / "experiment_manifest.json"
     try:
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -388,9 +404,14 @@ def _run_version(directory: Path) -> VersionView:
         exit_code=exit_code,
         max_memory_bytes=_max_memory(_read_text(directory / "time.log")),
     )
+    version = int(manifest.get("experiment_version") or experiment.get("version") or 0)
+    diagnostics_html = ""
+    if report_text:
+        diagnostics = read_version_diagnostics(directory, outcome, diagnostics_cache)
+        diagnostics_html = tab_html(version, diagnostics, detail_tables(report_text))
     return VersionView(
         name=str(manifest.get("experiment_name") or experiment.get("id")),
-        version=int(manifest.get("experiment_version") or experiment.get("version") or 0),
+        version=version,
         status=status,
         status_label=label,
         experiment=experiment,
@@ -403,6 +424,7 @@ def _run_version(directory: Path) -> VersionView:
         verdict_split=combined.get("split"),
         report=_report(report_text) if report_text else None,
         directory=directory,
+        diagnostics_html=diagnostics_html,
     )
 
 
@@ -461,10 +483,12 @@ def collect(
     *,
     also: Collection[str] = (),
     cards_dir: Path | None = None,
+    diagnostics_cache: DiagnosticsCache | None = None,
 ) -> list[ExperimentView]:
     """実験の一覧を、名前の順・版の順に集める。読み戻しの有無は `readback_root`（既定は
     `runs_root`。D41 の仮置き 16）の下の `runs/viewer/cards/` で見る（`cards_dir` を渡せばそこ。
-    見本を作るコマンドが使う）。
+    見本を作るコマンドが使う）。`diagnostics_cache` は「診断」のタブの材料の控え（D48 §8.3。
+    `None` なら控えを使わずに毎回読む）。
 
     事前登録だけの版は、走らせた版のある実験と、`also` の名前の実験（待ち・進行中・終わったカードの
     実験の名前。D43 §5.3 の (b)・(c)）の分を集める。
@@ -475,7 +499,7 @@ def collect(
     for directory in sorted(base.glob("*/v*")):
         if not (directory / "experiment_manifest.json").exists():
             continue
-        view = _run_version(directory)
+        view = _run_version(directory, diagnostics_cache)
         experiments.setdefault(view.name, ExperimentView(view.name)).versions.append(view)
     seen = {(view.name, view.version) for exp in experiments.values() for view in exp.versions}
     for view in _registered_versions(repo_root, set(experiments) | set(also), seen):
@@ -1677,6 +1701,7 @@ def _version_payload(
         "change": change_html(view, previous),
         "reportPreamble": report.preamble if report else "",
         "sections": [{"title": s.title, "html": s.html} for s in report.sections] if report else [],
+        "diagnostics": view.diagnostics_html,
     }
 
 
@@ -1727,7 +1752,9 @@ def render_strategy_page(
         bar = top_bar(current="results", progress=None, results=f"../{SCREEN_PAGE}", right="")
     return (
         _STRATEGY_PAGE.replace("__TITLE__", _esc(item.name.label))
-        .replace("__CSS__", _COMMON_CSS + TOP_BAR_CSS + FIGURES_CSS + _STRATEGY_CSS)
+        .replace(
+            "__CSS__", _COMMON_CSS + TOP_BAR_CSS + FIGURES_CSS + _STRATEGY_CSS + DIAGNOSTICS_CSS
+        )
         .replace("__FIGURE_MARK__", FIGURE_MARK_COLOR)
         .replace("__TOP_BAR__", bar)
         .replace("__DATA__", _json(data))
@@ -1782,6 +1809,7 @@ def collect_screen(
     *,
     cards_dir: Path | None = None,
     main_root: Path | None = None,
+    diagnostics_cache: DiagnosticsCache | None = None,
 ) -> Screen:
     """版のディレクトリ・事前登録の実験設定・カード・実行基盤の状態から、戦略と結果の材料を集める
     （D43 §5.3、§10 の「開くもの」）。詳しい説明の有無は `<readback-root>/runs/viewer/cards/`
@@ -1793,7 +1821,9 @@ def collect_screen(
     runner = runner_cards(main / "runs" / "runner" / "state")
     names = card_experiments(cards, runner)
     where = cards_dir or (readback_root or runs_root) / READBACK_DIR
-    experiments = collect(runs_root, repo_root, also=set(names), cards_dir=where)
+    experiments = collect(
+        runs_root, repo_root, also=set(names), cards_dir=where, diagnostics_cache=diagnostics_cache
+    )
     strategies, fallback = build_strategies(experiments, cards, runner, where)
     return Screen(strategies, fallback)
 
@@ -1898,14 +1928,22 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--open", action="store_true", help="書き出した後にブラウザで開く（macOS）")
     args = parser.parse_args(argv)
 
+    out = args.out or args.runs_root / "runs" / "viewer" / "index.html"
+    # 「診断」のタブの材料の控え（D48 §8.3・第9.4節の P4。画面のフォルダの直下。手元の画面と写しの
+    # 画面で別のファイル）。読み直しが長いときは途中でも書き、最後にこの回に使った項目だけを書く。
+    diagnostics_cache = DiagnosticsCache(cache_path(out.parent))
     try:
         screen = collect_screen(
-            args.runs_root, args.repo_root, args.readback_root, main_root=args.main_root
+            args.runs_root,
+            args.repo_root,
+            args.readback_root,
+            main_root=args.main_root,
+            diagnostics_cache=diagnostics_cache,
         )
     except ViewerInputError as exc:
         print(f"画面の材料を読めない: {exc}", file=sys.stderr)
         return 1
-    out = args.out or args.runs_root / "runs" / "viewer" / "index.html"
+    diagnostics_cache.save()
     out.parent.mkdir(parents=True, exist_ok=True)
     now = datetime.now(UTC)
     generated_at = now.astimezone().strftime("%Y-%m-%d %H:%M")
@@ -2368,10 +2406,12 @@ _STRATEGY_SCRIPT = """(() => {
   const main = document.getElementById("main");
   const esc = (s) => String(s).replace(/[&<>"']/g, (c) =>
     ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
-  const TABS = [["strategy", "戦略"], ["results", "結果"], ["compare", "版の比較"]];
+  const TABS = [["strategy", "戦略"], ["results", "結果"], ["diagnostics", "診断"],
+    ["compare", "版の比較"]];
   const title = esc(data.label) + (data.dup ? `<small class="id">${esc(data.id)}</small>` : "");
-  // 報告のある版だけ「結果」を開ける（D41 §5 の 1）。
+  // 報告のある版だけ「結果」を開ける（D41 §5 の 1）。「診断」も同じ版だけ（D48 の前提の決定 4）。
   const hasResults = (ver) => ver.sections.length > 0;
+  const hasDiagnostics = (ver) => hasResults(ver) && Boolean(ver.diagnostics);
 
   // URL の `#v<版>/<タブ>` から版とタブを決める。開けないタブは「戦略」に替える。
   function pick(hash) {
@@ -2380,7 +2420,8 @@ _STRATEGY_SCRIPT = """(() => {
     const ver = (matched && versions.find((v) => String(v.version) === matched[1])) ||
       versions[versions.length - 1];
     let tab = matched && TABS.some(([key]) => key === matched[2]) ? matched[2] : "strategy";
-    if ((tab === "results" && !hasResults(ver)) || (tab === "compare" && versions.length < 2)) {
+    if ((tab === "results" && !hasResults(ver)) || (tab === "diagnostics" && !hasDiagnostics(ver))
+      || (tab === "compare" && versions.length < 2)) {
       tab = "strategy";
     }
     return {ver, tab};
@@ -2416,13 +2457,14 @@ _STRATEGY_SCRIPT = """(() => {
       `<div class="meta">${ver.head}</div>` +
       `<div class="vers"><span class="muted">版</span>${buttons}</div>` +
       tabsHtml(tab, (key) => key === "strategy" || (key === "results" && hasResults(ver)) ||
-        (key === "compare" && canCompare)) +
+        (key === "diagnostics" && hasDiagnostics(ver)) || (key === "compare" && canCompare)) +
       `<div id="pane"></div>`;
     for (const b of main.querySelectorAll(".tabs button")) {
       b.addEventListener("click", () => { location.hash = `#v${ver.version}/${b.dataset.tab}`; });
     }
     const pane = document.getElementById("pane");
     if (tab === "results") pane.innerHTML = resultsHtml(ver);
+    else if (tab === "diagnostics") renderDiagnostics(pane, ver);
     else if (tab === "compare") renderCompare(pane, ver);
     else pane.innerHTML = ver.strategy;
     window.scrollTo(0, 0);
@@ -2461,6 +2503,24 @@ _STRATEGY_SCRIPT = """(() => {
         <button id="toggle-all">すべて開く／閉じる</button></div>
       ${ver.reportPreamble ? `<div class="card">${ver.reportPreamble}</div>` : ""}
       ${sectionsHtml(head, 0, true)}${sectionsHtml(rest, head.length, false)}`;
+  }
+
+  // 「診断」のタブ（D48 §3.3）。中身は画面の道具が作った HTML。「表を開く」は、組の細かい表の
+  // 閉じた折りたたみを開いて、その表の見出しへ移る（決定 D48-4。標準の組の表。無ければ候補の組）。
+  function renderDiagnostics(pane, ver) {
+    pane.innerHTML = ver.diagnostics;
+    pane.addEventListener("click", (event) => {
+      const button = event.target.closest ? event.target.closest("[data-diag-open]") : null;
+      if (!button) return;
+      for (const group of ["standard", "candidate"]) {
+        const fold = document.getElementById(`diag-fold-${group}`);
+        if (!fold) continue;
+        fold.open = true;
+        const table = document.getElementById(`diag-${group}-${button.dataset.diagOpen}`) || fold;
+        table.scrollIntoView({behavior: "smooth", block: "start"});
+        return;
+      }
+    });
   }
 
   function renderCompare(pane, ver) {
