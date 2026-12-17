@@ -7,13 +7,14 @@ CI の段（`tools.ops.runner_ci`）の検査 1〜8 を本物のまま当て、�
 
 from __future__ import annotations
 
+import json
 import signal
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from tests.fixtures.hypothesis_cards import card_bytes, card_data
+from tests.fixtures.hypothesis_cards import card_bytes, card_data, with_rationale
 from tests.fixtures.research_runner import FINAL, Rig, make_rig
 from tests.fixtures.runner_ci import final_ledger
 from tools.ops.hypothesis_cards.emit import dump_document
@@ -688,7 +689,7 @@ def test_low_disk_stops_everything_after_trying_to_delete(rig: Rig) -> None:
 
 def test_the_ideator_fills_an_empty_queue_or_stops(tmp_path: Path) -> None:
     rig = make_rig(tmp_path)
-    ai = card_data(mouth="ai", title="ai-dual-ema", symbol="AUDUSD")
+    ai = with_rationale(card_data(mouth="ai", title="ai-dual-ema", symbol="AUDUSD"))
     from tools.ops.research_runner.ports import IdeatorOutput
 
     rig.workers.add("ideator", IdeatorOutput((card_bytes(ai),), ("ledger/trial_ledger.jsonl",)))
@@ -700,6 +701,35 @@ def test_the_ideator_fills_an_empty_queue_or_stops(tmp_path: Path) -> None:
     _assert_ci_passed(rig)
     rig.step()  # merge → 取り出す
     assert rig.card(ai["id"])["phase"] in {"C1", "C2", "C3", "C4"}
+
+
+def test_the_ideator_cards_must_be_version_3_without_an_idea_id(tmp_path: Path) -> None:
+    """D47 §3.2（決定 D47-P3）: 発想役のカードは新しく足すカードなので版 3 だけを受け取る。発想の
+    識別子は実行器が付ける項目なので、発想役が書いたカードは捨てる（D47 §6.2）。"""
+    rig = make_rig(tmp_path)
+    old = card_data(mouth="ai", title="ai-old-format", symbol="AUDUSD")
+    with_id = with_rationale(card_data(mouth="ai", title="ai-with-idea", symbol="EURUSD"))
+    with_id["idea_id"] = "g-one"
+    good = with_rationale(card_data(mouth="ai", title="ai-new-format", symbol="USDJPY"))
+    from tools.ops.research_runner.ports import IdeatorOutput
+
+    rig.workers.add(
+        "ideator",
+        IdeatorOutput(
+            tuple(card_bytes(data) for data in (old, with_id, good)),
+            ("ledger/trial_ledger.jsonl",),
+        ),
+    )
+    rig.step()
+    rig.step()
+    cards = [pr for pr in rig.world.routine() if pr.branch.startswith("runner/cards-")]
+    assert len(cards) == 1
+    assert f"カード: {good['id']}" in cards[0].body
+    events = [
+        json.loads(line) for line in rig.paths.events_path.read_text(encoding="utf-8").splitlines()
+    ]
+    discarded = [event for event in events if event.get("kind") == "cards_discarded"]
+    assert discarded and discarded[-1].get("count") == 2
 
 
 def test_the_ideator_writing_nothing_on_an_empty_queue_stops(tmp_path: Path) -> None:

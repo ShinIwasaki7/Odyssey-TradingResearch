@@ -697,7 +697,7 @@ def test_s5_s6_s7_s8_s9_the_strategy_tab_of_a_finished_card(demo: Path) -> None:
     assert f'.strategy-figs svg circle[fill="{figures._C_MARK}"] {{ fill: var(--accent); }}' in page
     assert ".strategy-figs .rule-steps li::before { background: var(--accent); }" in page
     # 部品の無い図は見本どおり「条件なし」の枠と理由の 1 文（D43 §5.4.1 の 6-2）。枠の文字は
-    # HTML の文（CSS の `content` ではない。D43 v0.12）。
+    # HTML の文（CSS の `content` ではない。D43 v0.13）。
     for pane in (first, second):
         assert "<p><span class='absent-label'>条件なし</span>" in pane
     assert ".strategy-figs .rule-fig.absent .absent-label { display: flex; height: 120px;" in page
@@ -705,7 +705,7 @@ def test_s5_s6_s7_s8_s9_the_strategy_tab_of_a_finished_card(demo: Path) -> None:
 
 
 #: PR #414 の時点の「条件なし」の枠の CSS（`p::before` の `content`）の宣言。HTML の文に移しても
-#: 枠の見た目の宣言は同じ（D43 v0.12）。
+#: 枠の見た目の宣言は同じ（D43 v0.13）。
 _OLD_ABSENT_RULE = (
     '.strategy-figs .rule-fig.absent p::before { content: "条件なし"; display: flex;'
     " height: 120px;\n"
@@ -721,7 +721,7 @@ def _declarations(rule: str) -> list[str]:
 
 def test_the_no_condition_box_keeps_its_look_as_html_text(demo: Path) -> None:
     """「条件なし」を CSS の文字から HTML の文に移しても見た目が変わらない（PR #414 の設計適合
-    レビューの軽い指摘。D43 v0.12）: (1) 枠の宣言は前の `::before` から `content` を除いたものと
+    レビューの軽い指摘。D43 v0.13）: (1) 枠の宣言は前の `::before` から `content` を除いたものと
     同じ、(2) 枠は理由の段落の最初の子（`::before` と同じ場所）、(3) 詳しい説明のページは枠を
     出さないまま（前も出していない）、(4) 一覧のページには部品の無い図が出ない（変わらない）。"""
     page, data = _strategy(demo, "c_a20261205_trend_reclaim_eurjpy")
@@ -845,7 +845,7 @@ def _plant_leftovers(viewer: Path) -> tuple[set[str], set[str]]:
 def test_leftovers_of_a_killed_run_are_swept_when_publishing(tmp_path: Path) -> None:
     """道具が強制終了されると書きかけが画面のフォルダに残る（PR #414 の設計適合レビューの軽い
     指摘）。次に道具を単独で走らせたとき、錠の中で、この道具がプロセス番号を入れて作った名前で
-    そのプロセスがもう無いものだけを消す（D43 §5.1 の v0.12 の注記）。"""
+    そのプロセスがもう無いものだけを消す（D43 §5.1 の v0.13 の注記）。"""
     viewer = tmp_path / "runs" / "viewer"
     gone, kept = _plant_leftovers(viewer)
     card = tmp_path / "research" / "hypotheses" / "queue" / "h-20261212-range-breakout.yaml"

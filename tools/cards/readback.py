@@ -26,7 +26,8 @@
 4. 探索する値: 格子の軸と全試行の組み合わせ。
 5. 配線の図（§4.6）。
 6. 人間の原文（`request`。版 1 なら「原文の項目が無い」）と、カードに書かれた文（機械の文では
-   ない）。
+   ない）。「なぜ儲かるはずか」として種類の札と理由の欄の 3 つの文（版 3。版 1・2 は「理由の欄が
+   無い」。D47 §3.5、決定 D47-1・D47-P11）。
 7. `rule` の数の対応（§4.4）と機械の検査の結果（`--check` のときだけ呼ぶ。既定は「未実行」）。
    不合格の理由は識別子でなく言葉で出す（D43 §9.2 の決定 18・19。`_CHECK_REASON_WORDS`）。
 
@@ -87,6 +88,8 @@ from tools.cards.sentences import (
 from tools.cards.wiring import wiring_svg
 from tools.ops.hypothesis_cards.card import (
     CARD_ID_PATTERN,
+    IDEA_KINDS,
+    RATIONALE_LABELS,
     Card,
     CardFormatError,
     parse_card,
@@ -397,11 +400,36 @@ def _value(value: object) -> str:
     return str(value)
 
 
+#: 章 6 の「なぜ儲かるはずか」の見出しと、理由の欄の無いカードの 1 文（D47 §3.5・§10）。
+REASON_HEADING: Final = (
+    "なぜ儲かるはずか（理由の欄と種類の札。結果を見る前に書いた文。判定には使わない）"
+)
+NO_REASON_TEXT: Final = "理由の欄が無い（書式の版 1・2 のカード）。"
+
+
+def _reason_html(card: Card) -> str:
+    """章 6 の「なぜ儲かるはずか」（D47 §3.5、決定 D47-1・D47-P11）。"""
+    if card.rationale is None or card.idea_kind is None:
+        return f"<h3>{_esc(REASON_HEADING)}</h3><p class='missing'>{_esc(NO_REASON_TEXT)}</p>"
+    rows = [("案の種類（idea_kind）", IDEA_KINDS[card.idea_kind])] + [
+        (f"{RATIONALE_LABELS[key]}（rationale.{key}）", text)
+        for key, text in card.rationale.items()
+    ]
+    body = "".join(f"<tr><th>{_esc(k)}</th><td>{_esc(v)}</td></tr>" for k, v in rows)
+    return (
+        f"<h3>{_esc(REASON_HEADING)}</h3>"
+        f"<table class='kv written reason'><tbody>{body}</tbody></table>"
+    )
+
+
 def _texts_html(card: Card) -> str:
-    if card.request is None:
+    if card.request is not None:
+        request = f"<pre class='request'>{_esc(card.request)}</pre>"
+    elif card.schema_version == 1:
         request = "<p class='missing'>原文の項目が無い（書式の版 1 のカード）。</p>"
     else:
-        request = f"<pre class='request'>{_esc(card.request)}</pre>"
+        # 版 3 の AI の口（原文は人間の口のカードだけの項目。D47 §3.2）。
+        request = "<p class='missing'>原文の項目が無い（AI が書いたカード）。</p>"
     regimes = "、".join(card.favored_regimes) if card.favored_regimes else "書かれていない"
     rows = [
         ("規則の文（rule）", card.rule),
@@ -415,6 +443,7 @@ def _texts_html(card: Card) -> str:
     return (
         "<section id='texts'><h2>6. 人間の原文と、カードに書かれた文</h2>"
         f"<h3>人間の原文（request）</h3>{request}"
+        f"{_reason_html(card)}"
         "<h3>カードに書かれた文（カードを書いた人・AI の文。機械の文ではない）</h3>"
         f"<table class='kv written'><tbody>{body}</tbody></table></section>"
     )

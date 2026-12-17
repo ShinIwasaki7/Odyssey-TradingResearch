@@ -472,7 +472,7 @@ def figures_html(script: Script, *, absent_label: bool = False) -> str:
 
     `absent_label` が真なら、役割の部品が無い図の理由の 1 文の前に「条件なし」の枠の文字
     （`ABSENT_LABEL`）を HTML の文として置く（研究の画面の戦略のページだけ。D43 §5.4.1 の 6-2・
-    v0.12）。詳しい説明のページは偽のまま（枠を出さない）。
+    v0.13）。詳しい説明のページは偽のまま（枠を出さない）。
     """
     parts: list[str] = ["<div class='rule-figs'>"]
     for figure in script.figures:

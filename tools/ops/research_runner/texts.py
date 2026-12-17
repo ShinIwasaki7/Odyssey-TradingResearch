@@ -16,6 +16,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Final
 
+from tools.ops.hypothesis_cards.card import IDEA_KINDS, RATIONALE_LABELS, Card
 from tools.ops.research_runner.ports import RequiredCheck
 from tools.ops.research_runner.reasons import Option, shown_identifier
 from tools.ops.runner_ci.routine import FIXED_SENTENCE, Kind
@@ -34,10 +35,12 @@ __all__ = [
     "STRAY_TITLE",
     "PR_KIND_NAMES",
     "PullText",
+    "REASON_HEADING",
     "STOP_LABEL",
     "WEEKLY_LABEL",
     "WEEKLY_TITLE",
     "WeeklyCounts",
+    "card_reason_lines",
     "cards_pull",
     "exec_pull",
     "final_pull",
@@ -250,12 +253,44 @@ def report_pull(
     )
 
 
+#: 関所 1 の PR の本文の、カードの理由の欄の見出し（D47 §3.5、決定 D47-1）。
+REASON_HEADING: Final = (
+    "カードの理由の欄（結果を見る前にカードに書いた文。数字なし。判定には使わない）:"
+)
+
+
+def card_reason_lines(card: Card | None) -> list[str]:
+    """関所 1 の PR の本文に写すカードの種類の札と理由の欄（D47 §3.5、決定 D47-1）。
+
+    版 3 のカードは種類の札と 3 つの文（改行は空白にする）。版 1・2 のカードは「無い」の 1 行
+    （決定 D47-P11）、カードが読めなければ「読めなかった」の 1 行。どれも数字の無い文だけ
+    （理由の欄は書式の検査で数字を落とす）。
+    """
+    if card is None:
+        return [REASON_HEADING, "- カードが読めなかった（理由の欄を写せない）"]
+    if card.rationale is None or card.idea_kind is None:
+        return [REASON_HEADING, "- 無い（書式の版 1・2 のカード）"]
+    lines = [REASON_HEADING, f"- 案の種類: {IDEA_KINDS[card.idea_kind]}"]
+    lines += [
+        f"- {RATIONALE_LABELS[key]}: {' '.join(text.split())}"
+        for key, text in card.rationale.items()
+    ]
+    return lines
+
+
 def fix_pull(
-    *, card: str, experiment: str, execution: int, at: str, check_lines: Sequence[str]
+    *,
+    card: str,
+    experiment: str,
+    execution: int,
+    at: str,
+    check_lines: Sequence[str],
+    reason_lines: Sequence[str] = (),
 ) -> PullText:
     """関所 1 の固定の記録の PR（定型でない。自動 merge を付けない。Codex を求めない。D25 §6.5）。
 
     `check_lines` は固定の前の確かめの出力（日数・合否・理由の識別子だけ。D09 §9.11.10）。
+    `reason_lines` はカードの種類の札と理由の欄（`card_reason_lines`。D47 §3.5、決定 D47-1）。
     """
     body = [
         "【何を決めるか】この候補の最終検証を始めてよいか。merge で固定時点が決まり、"
@@ -267,6 +302,7 @@ def fix_pull(
         "2. merge せずに閉じる — 候補を進めずに、このカードの一巡を終える",
         "返信は不要（merge か閉じるかで答える）。成績の数値・判定の値は書いていない。",
         "",
+        *((*reason_lines, "") if reason_lines else ()),
         "固定の前の確かめの出力:",
         "```",
         *check_lines,
