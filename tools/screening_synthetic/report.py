@@ -19,7 +19,6 @@
 
 from __future__ import annotations
 
-import math
 from collections.abc import Sequence
 from decimal import ROUND_HALF_EVEN, Decimal, localcontext
 from typing import Any, Final
@@ -30,6 +29,7 @@ from odyssey_fx.evaluation.domain.screening import (
     ScreeningTrialStatus,
     ScreeningVerdict,
 )
+from odyssey_fx.evaluation.domain.trade_segments import TradingSession
 from tools.screening_synthetic.config import GroupKind, SignalGroup, SyntheticConfig
 from tools.screening_synthetic.experiment import CardRow, ReplicateResult, TrialRow
 from tools.screening_synthetic.signals import signal_count
@@ -40,15 +40,40 @@ __all__ = ["SUMMARY_SCHEMA", "build_summary", "render_markdown", "trial_document
 SUMMARY_SCHEMA: Final = 1
 
 _PLACES: Final = Decimal("0.001")
-_Z95: Final = 1.959963984540054
+#: 95% の両側の正規分布の点（ウィルソンの幅）。
+_Z95: Final = Decimal("1.959963984540054")
 
 _HORIZON_LABELS: Final = {15: "15 分", 60: "1 時間", 240: "4 時間", 1440: "24 時間"}
 
+#: 時間帯の区分の、人が読む名前。
+_SESSION_LABELS: Final = {
+    TradingSession.TOKYO: "東京",
+    TradingSession.LONDON: "ロンドン（ニューヨークと重ならない部分）",
+    TradingSession.LONDON_NEW_YORK: "ロンドンとニューヨークの重なり",
+    TradingSession.NEW_YORK: "ニューヨーク（ロンドンと重ならない部分）",
+    TradingSession.OTHER: "どれにも入らない時間",
+}
+
+#: 合図の組の種類の、人が読む名前。
+_GROUP_LABELS: Final = {
+    GroupKind.RANDOM.value: "でたらめな合図",
+    GroupKind.ENTRY_EDGE.value: "入場に優位性",
+    GroupKind.SESSION_BIAS.value: "時間帯のくせに乗っただけ",
+    GroupKind.EXIT_EDGE.value: "出口に優位性",
+}
+
+
+def _group_label(row: dict[str, Any]) -> str:
+    label = _GROUP_LABELS[row["kind"]]
+    return label if row["edge_r"] is None else f"{label}（{row['edge_r']} R）"
+
 
 def _fmt(value: Decimal | None) -> str | None:
+    """小数 3 桁の文字列（核の十進数の文脈の中で丸める。呼び出し元の文脈によらない）。"""
     if value is None:
         return None
-    return str(value.quantize(_PLACES, rounding=ROUND_HALF_EVEN))
+    with localcontext(kernel_context()):
+        return str(value.quantize(_PLACES, rounding=ROUND_HALF_EVEN))
 
 
 def _share(hits: int, total: int) -> Decimal | None:
@@ -69,18 +94,19 @@ def _mean(values: Sequence[Decimal]) -> Decimal | None:
 
 
 def _wilson(hits: int, total: int) -> list[str] | None:
-    """割合の 95% の幅（ウィルソンの幅。表示だけ）。"""
+    """割合の 95% の幅（ウィルソンの幅。表示だけ。核の十進数の文脈で計算する）。"""
     if total == 0:
         return None
-    share = hits / total
-    z2 = _Z95 * _Z95
-    centre = (share + z2 / (2 * total)) / (1 + z2 / total)
-    half = (
-        _Z95 * math.sqrt(share * (1 - share) / total + z2 / (4 * total * total)) / (1 + z2 / total)
-    )
-    low = max(0.0, centre - half)
-    high = min(1.0, centre + half)
-    return [f"{low:.3f}", f"{high:.3f}"]
+    with localcontext(kernel_context()):
+        count = decimal_from_int(total)
+        share = decimal_from_int(hits) / count
+        z2 = _Z95 * _Z95
+        scale = 1 + z2 / count
+        centre = (share + z2 / (2 * count)) / scale
+        half = _Z95 * (share * (1 - share) / count + z2 / (4 * count * count)).sqrt() / scale
+        low = max(decimal_from_int(0), centre - half)
+        high = min(decimal_from_int(1), centre + half)
+    return [_fmt(low) or "", _fmt(high) or ""]
 
 
 def trial_document(row: TrialRow) -> dict[str, Any]:
@@ -228,9 +254,12 @@ def _cell_share(line: dict[str, Any], *, complement: bool = False) -> str:
         return "—"
     wilson = line["drop_share_wilson95"]
     if complement:
-        value = Decimal(1) - Decimal(share)
-        low, high = (f"{1 - float(wilson[1]):.3f}", f"{1 - float(wilson[0]):.3f}")
-        return f"{_fmt(value)}（{low}〜{high}）"
+        with localcontext(kernel_context()):
+            one = decimal_from_int(1)
+            value = one - Decimal(share)
+            low = one - Decimal(wilson[1])
+            high = one - Decimal(wilson[0])
+        return f"{_fmt(value)}（{_fmt(low)}〜{_fmt(high)}）"
     return f"{share}（{wilson[0]}〜{wilson[1]}）"
 
 
@@ -296,7 +325,7 @@ def render_markdown(config: SyntheticConfig, summary: dict[str, Any], *, config_
         "## 3. 時間帯のくせに乗っただけの合図",
         "",
         "人工の値動きの "
-        f"{config.market.bias_session.value} の時間帯だけに決まった向きのくせを入れ、"
+        f"{_SESSION_LABELS[config.market.bias_session]} の時間帯だけに決まった向きのくせを入れ、"
         "その時間帯にだけその向きで合図を置いた（合図そのものには何も足していない）。でたらめな合図と同じくらい"
         "落ちれば、時間帯をそろえる比べがくせを「ランダムと同じ」と見ている。",
         "",
@@ -357,6 +386,6 @@ def render_markdown(config: SyntheticConfig, summary: dict[str, Any], *, config_
             row["mean_rank_r"][str(minutes)] or "—" for minutes in SCREENING_HORIZON_MINUTES
         )
         decided = row["trials"] - row["few_signal_trials"]
-        out.append(f"| {row['group']} | {row['level_label']} | {cells} | {decided} |")
+        out.append(f"| {_group_label(row)} | {row['level_label']} | {cells} | {decided} |")
     out.append("")
     return "\n".join(out)

@@ -57,7 +57,8 @@ def signal_count(level: CountLevel, period: Interval) -> int:
     minutes = decimal_from_int((period.end.value - period.start.value) // MINUTE)
     with localcontext(kernel_context()):
         value = decimal_from_int(level.per_year) * minutes / _YEAR_MINUTES
-    return max(1, int(value.quantize(_ONE, rounding=ROUND_HALF_EVEN)))
+        rounded = value.quantize(_ONE, rounding=ROUND_HALF_EVEN)
+    return max(1, int(rounded))
 
 
 def group_choices(
@@ -224,8 +225,8 @@ def trailing_r(
         return None
     index = market.index_of(signal.decision_time)
     spread = market.spread_points
-    risk = int(signal.price_r.scaleb(3))
     with localcontext(kernel_context()):
+        risk = int(signal.price_r.scaleb(3))
         trail = int((params.trail_r * decimal_from_int(risk)).quantize(_ONE, ROUND_HALF_EVEN))
     last = min(index + params.max_hold_minutes, market.minutes)
     buy = signal.side is OrderSide.BUY

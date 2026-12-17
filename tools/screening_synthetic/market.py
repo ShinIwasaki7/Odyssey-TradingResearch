@@ -66,10 +66,12 @@ _MASK32: Final = 0xFFFFFFFF
 
 
 def points_to_price(points: int | Decimal) -> Decimal:
-    """点（0.001）の値を価格の単位の十進数にする（丸めない）。"""
-    if isinstance(points, int):
-        return Decimal(points).scaleb(-3)
-    return points.scaleb(-3)
+    """点（0.001）の値を価格の単位の十進数にする（核の十進数の文脈の中で。呼び出し元の文脈に
+    よらない。D02 §4.1）。
+    """
+    with localcontext(kernel_context()):
+        value = decimal_from_int(points) if isinstance(points, int) else points
+        return value.scaleb(-3)
 
 
 def _normal(draws: DrawSequence) -> float:

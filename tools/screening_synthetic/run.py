@@ -73,15 +73,6 @@ FORBIDDEN_OUTPUT_ROOTS: Final = (Path("runs"), Path("research"), Path("data"), P
 
 _TOOL_PATH: Final = "tools/screening_synthetic"
 
-_FILES: Final = (
-    "config.json",
-    "trials.jsonl",
-    "cards.jsonl",
-    "summary.json",
-    "summary.md",
-    "provenance.json",
-)
-
 
 class OutputLocationError(ValueError):
     """出力先が本物の置き場の下にあるか、既にファイルがある。"""
@@ -178,7 +169,13 @@ def execute(
     now: Callable[[], datetime] = lambda: datetime.now(UTC),
     progress: TextIO | None = None,
 ) -> Path:
-    """走らせて 6 つのファイルを書き、出力先を返す。"""
+    """走らせて 6 つのファイルを書き、出力先を返す。
+
+    出力先のディレクトリは、計算に入る前に排他に作る（既にあれば、空でも止まる）。同じ出力先を
+    指した実行が並んでも、後から来た方は計算の前に止まり、先の結果を上書きしない。ファイルも
+    排他に作る。計算の途中で止まったときは、空か書きかけのディレクトリが残る（やり直すときは
+    別の出力先を使う）。
+    """
     document = config.document()
     digest = config_hash(document)
     started = now()
@@ -186,9 +183,13 @@ def execute(
         stamp = started.astimezone(UTC).strftime("%Y%m%dT%H%M%SZ")
         out = OUTPUT_ROOT / f"{stamp}_{digest[:8]}"
     target = check_output_dir(out, repo_root)
-    existing = [name for name in _FILES if (target / name).exists()]
-    if existing:
-        raise OutputLocationError(f"出力先 {target} に既にファイルがある: {', '.join(existing)}")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        target.mkdir()
+    except FileExistsError as error:
+        raise OutputLocationError(
+            f"出力先 {target} は既にある。上書きしないので、別の出力先を指定する"
+        ) from error
 
     def report(result: ReplicateResult) -> None:
         if progress is not None:
@@ -201,28 +202,25 @@ def execute(
     results = run_replicates(config, workers=workers, progress=report)
     summary = build_summary(config, results)
     finished = now()
-    target.mkdir(parents=True, exist_ok=True)
-    (target / "config.json").write_text(
+    _write_new(
+        target / "config.json",
         json.dumps(document, ensure_ascii=False, sort_keys=True, indent=2) + "\n",
-        encoding="utf-8",
     )
-    (target / "trials.jsonl").write_text(
+    _write_new(
+        target / "trials.jsonl",
         "".join(_json(trial_document(row)) + "\n" for result in results for row in result.trials),
-        encoding="utf-8",
     )
-    (target / "cards.jsonl").write_text(
+    _write_new(
+        target / "cards.jsonl",
         "".join(
             _json(item) + "\n" for result in results for item in _card_document(config, result)
         ),
-        encoding="utf-8",
     )
-    (target / "summary.json").write_text(
+    _write_new(
+        target / "summary.json",
         json.dumps(summary, ensure_ascii=False, sort_keys=True, indent=2) + "\n",
-        encoding="utf-8",
     )
-    (target / "summary.md").write_text(
-        render_markdown(config, summary, config_digest=digest), encoding="utf-8"
-    )
+    _write_new(target / "summary.md", render_markdown(config, summary, config_digest=digest))
     status = _git(repo_root, "status", "--porcelain", "--", _TOOL_PATH)
     provenance = {
         "config_hash": digest,
@@ -235,11 +233,20 @@ def execute(
         "finished_at": finished.astimezone(UTC).isoformat(),
         "replicate_seconds": [round(result.seconds, 3) for result in results],
     }
-    (target / "provenance.json").write_text(
+    _write_new(
+        target / "provenance.json",
         json.dumps(provenance, ensure_ascii=False, sort_keys=True, indent=2) + "\n",
-        encoding="utf-8",
     )
     return target
+
+
+def _write_new(path: Path, text: str) -> None:
+    """ファイルを排他に作って書く（既にあれば `OutputLocationError`。上書きしない）。"""
+    try:
+        with path.open("x", encoding="utf-8") as handle:
+            handle.write(text)
+    except FileExistsError as error:
+        raise OutputLocationError(f"{path} は既にある。上書きしない") from error
 
 
 def _parser() -> argparse.ArgumentParser:

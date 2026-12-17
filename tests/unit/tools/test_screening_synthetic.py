@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import json
 from datetime import UTC, datetime, timedelta
-from decimal import Decimal
+from decimal import Decimal, localcontext
 from pathlib import Path
 from typing import Final
 
@@ -48,7 +48,7 @@ from tools.screening_synthetic.config import (
 )
 from tools.screening_synthetic.experiment import run_replicate, run_replicates
 from tools.screening_synthetic.market import SyntheticMarket, generate_market, points_to_price
-from tools.screening_synthetic.report import build_summary
+from tools.screening_synthetic.report import build_summary, render_markdown
 from tools.screening_synthetic.run import OutputLocationError, execute, main
 from tools.screening_synthetic.signals import signal_at, signal_count, trailing_r
 
@@ -113,6 +113,14 @@ def test_another_seed_gives_other_trials() -> None:
     first = run_replicate(_config(groups=RANDOM_ONLY), 0)
     other = run_replicate(_config(groups=RANDOM_ONLY, seed=1), 0)
     assert [row.screening for row in first.trials] != [row.screening for row in other.trials]
+    # 要約と表は、呼び出し元の十進数の文脈によらない（D02 §4.1）。
+    config = _config(groups=RANDOM_ONLY)
+    summary = build_summary(config, [first])
+    text = render_markdown(config, summary, config_digest="0" * 64)
+    with localcontext() as context:
+        context.prec = 3
+        assert build_summary(config, [first]) == summary
+        assert render_markdown(config, summary, config_digest="0" * 64) == text
 
 
 def test_parallel_workers_give_the_same_results() -> None:
@@ -178,8 +186,51 @@ def test_main_stops_before_running_when_the_output_is_refused(tmp_path: Path) ->
 
 def test_existing_files_are_not_overwritten(first_run: Path) -> None:
     root = first_run.parent.parent
-    with pytest.raises(OutputLocationError, match="既にファイル"):
+    before = (first_run / "summary.json").read_bytes()
+    with pytest.raises(OutputLocationError, match="既にある"):
         execute(_config(), repo_root=root, out=Path("checks/a"), now=lambda: FIXED_NOW)
+    assert (first_run / "summary.json").read_bytes() == before
+
+
+def test_the_output_directory_is_claimed_before_the_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # 既にある出力先（空でも）は、計算に入る前に止まる（同じ出力先を指した実行が並んでも上書き
+    # しない）。
+    (tmp_path / "checks" / "e").mkdir(parents=True)
+    calls: list[object] = []
+    monkeypatch.setattr(
+        "tools.screening_synthetic.run.run_replicates",
+        lambda *args, **kwargs: calls.append(args),
+    )
+    with pytest.raises(OutputLocationError, match="既にある"):
+        execute(_config(), repo_root=tmp_path, out=Path("checks/e"), now=lambda: FIXED_NOW)
+    assert calls == []
+    assert list((tmp_path / "checks" / "e").iterdir()) == []
+
+
+def test_the_results_do_not_depend_on_the_callers_decimal_context(
+    base_market: SyntheticMarket,
+) -> None:
+    index = base_market.candidate_indexes()[400]
+    params = SignalParams()
+    expected = (
+        points_to_price(110_123),
+        signal_at(base_market, index, OrderSide.BUY, params, Decimal("0.25")),
+        signal_count(LEVEL, DEFAULT_PERIOD),
+    )
+    with localcontext() as context:
+        context.prec = 4
+        found = (
+            points_to_price(110_123),
+            signal_at(base_market, index, OrderSide.BUY, params, Decimal("0.25")),
+            signal_count(LEVEL, DEFAULT_PERIOD),
+        )
+        signal = found[1]
+        trailing = trailing_r(base_market, signal, params)
+    assert found == expected
+    assert expected[0] == Decimal("110.123")
+    assert trailing == trailing_r(base_market, expected[1], params)
 
 
 # --- 人工の値動きと候補 ------------------------------------------------------------------------
@@ -426,6 +477,9 @@ def test_the_markdown_says_it_is_synthetic_and_does_not_pick_a_line(first_run: P
     assert "すべて人工の値" in text
     assert "この表は線を決めない" in text
     for word in ("推奨", "おすすめ", "勧め"):
+        assert word not in text
+    # 人が読む表に内部の名前（組の識別子・時間帯の識別子）を出さない。
+    for word in ("random", "entry_edge", "session_bias", "exit_edge", "LONDON"):
         assert word not in text
 
 
