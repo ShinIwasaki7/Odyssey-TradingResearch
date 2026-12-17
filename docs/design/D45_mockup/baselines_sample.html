@@ -93,17 +93,17 @@ ul.cav{margin:8px 0 0;padding-left:20px;font-size:13px;color:var(--muted)}
 <div class="scroll">
 <table>
 <thead>
-<tr><th class="l">版</th><th class="l">組</th><th>経路の純収益率の差（カード − 基準）</th><th>経路の最大ドローダウン率の差</th><th>年率化下側偏差比率の差</th><th>取引件数（カード / 基準）</th><th>日ごとの損益の相関</th><th>両方に建玉のある日の割合</th><th class="l">表示</th></tr>
+<tr><th class="l">版</th><th class="l">組</th><th>経路の純収益率の差（カード − 基準）</th><th>経路の最大ドローダウン率の差</th><th>年率化下側偏差比率の差</th><th>取引件数（カード / 基準）</th><th>日ごとの損益の相関</th><th>両方に建玉のある日の割合（重なりの割合）</th></tr>
 </thead>
 <tbody>
-<tr><td class="l">版 1</td><td class="l">標準</td><td>+2.9 点</td><td>−6.0 点</td><td>+0.24</td><td>58 / 344</td><td>0.31</td><td>22%</td><td class="l">―</td></tr>
-<tr><td class="l">版 1</td><td class="l">候補</td><td>+2.6 点</td><td>−5.7 点</td><td>+0.22</td><td>57 / 339</td><td>0.29</td><td>21%</td><td class="l">―</td></tr>
-<tr><td class="l">版 2</td><td class="l">標準</td><td>+0.4 点</td><td>−1.1 点</td><td>+0.03</td><td>301 / 344</td><td>0.78</td><td>64%</td><td class="l"><span class="tag">基準の言い換え</span></td></tr>
-<tr><td class="l">版 2</td><td class="l">候補</td><td>+0.2 点</td><td>−0.9 点</td><td>+0.02</td><td>298 / 339</td><td>0.76</td><td>63%</td><td class="l"><span class="tag">基準の言い換え</span></td></tr>
+<tr><td class="l">版 1</td><td class="l">標準</td><td>+2.9 点</td><td>−6.0 点</td><td>+0.24</td><td>58 / 344</td><td>0.31</td><td>22%</td></tr>
+<tr><td class="l">版 1</td><td class="l">候補</td><td>+2.6 点</td><td>−5.7 点</td><td>+0.22</td><td>57 / 339</td><td>0.29</td><td>21%</td></tr>
+<tr><td class="l">版 2</td><td class="l">標準</td><td>+0.4 点</td><td>−1.1 点</td><td>+0.03</td><td>301 / 344</td><td>0.78</td><td>64%</td></tr>
+<tr><td class="l">版 2</td><td class="l">候補</td><td>+0.2 点</td><td>−0.9 点</td><td>+0.02</td><td>298 / 339</td><td>0.76</td><td>63%</td></tr>
 </tbody>
 </table>
 </div>
-<p class="note">人工の値。fold ごとの差の表は省略。「基準の言い換え」は、組のどちらかで相関が 0.7 以上のとき（0.7 は導出した値ではない仮の線）。</p>
+<p class="note">人工の値。fold ごとの差の表は省略。似すぎの印を付ける線は置かず、相関と重なりの割合の値だけを出す（設計 D45 の決定 D45-7）。相関と重なりの割合がともに高く、差の表で基準より良い点が無い版は、基準とほぼ同じ動きかもしれないものとして読む。</p>
 <ul class="cav">
 <li>取引の少ない案は、建玉の無い日が多いので相関が低く出やすく、相関が低いことは別の案である証拠になりません。両方に建玉のある日の割合と合わせて読みます。</li>
 <li>基準に勝ったことは、優位性がある証拠ではありません。基準は相場の流れに乗る戦略の 1 種類だけです。</li>
