@@ -582,3 +582,65 @@ def test_status_shows_each_baseline_in_plain_words(
     assert f"- GBPUSD: 作っている（{_baseline_id(rig)}、場所 Mac、試み 1 回）" in out
     # カードの行に基準は出ない。
     assert f"- {_baseline_id(rig)}:" not in out
+
+
+# --- 9. GitHub の一時の失敗（Codex 1 巡目） ------------------------------------------------------
+
+
+def test_a_question_that_could_not_be_created_is_asked_on_a_later_step(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """B4 に入った 1 歩で GitHub に問いを作れなくても、次の 1 歩で作る。"""
+    from tests.fixtures.research_runner import FakeGitHub
+    from tools.ops.hypothesis_cards.repo import ToolFailure
+
+    real = FakeGitHub.create_issue
+    calls = {"failed": 0}
+
+    def flaky(self: FakeGitHub, *, title: str, body: str, label: str) -> int:
+        if "比較の基準" in title and not calls["failed"]:
+            calls["failed"] = 1
+            raise ToolFailure("試験: GitHub に届かない")
+        return real(self, title=title, body=body, label=label)
+
+    monkeypatch.setattr(FakeGitHub, "create_issue", flaky)
+    _fail_once(rig)
+    _steps_until(rig, lambda: bool(_running(rig, baseline=False)))
+    _finish_cards(rig)
+    rig.world.put_on_main(_queue(SECOND))
+    _steps_until(rig, lambda: bool(_running(rig, baseline=True)))
+    _finish_baseline(rig, code=1)
+    _steps_until(rig, lambda: _record(rig)["phase"] == "B4")
+    assert calls["failed"] == 1
+    _steps_until(rig, lambda: _record(rig)["issue"] is not None)
+    titles = [item.title for item in rig.world.open_issues() if "比較の基準" in item.title]
+    assert titles == [f"[runner] 比較の基準を作れない {_baseline_id(rig)}"]
+
+
+def test_an_answer_is_read_again_when_closing_the_question_failed(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """答えの後に問いを閉じられなくても、次の 1 歩で同じ答えを当てる。"""
+    from tests.fixtures.research_runner import FakeGitHub
+    from tools.ops.hypothesis_cards.repo import ToolFailure
+
+    _fail_twice(rig)
+    issue = int(_record(rig)["issue"])
+    real = FakeGitHub.close_issue
+    calls = {"failed": 0}
+
+    def flaky(self: FakeGitHub, number: int) -> None:
+        if number == issue and not calls["failed"]:
+            calls["failed"] = 1
+            raise ToolFailure("試験: GitHub に届かない")
+        real(self, number)
+
+    monkeypatch.setattr(FakeGitHub, "close_issue", flaky)
+    rig.world.answer(issue, "2")
+    rig.step()
+    assert calls["failed"] == 1
+    assert _record(rig)["issue"] == issue  # まだ当てていない
+    rig.step()
+    record = _record(rig)
+    assert (record["phase"], record["declined"], record["issue"]) == ("B4", True, None)
+    assert rig.world.issues[issue].closed

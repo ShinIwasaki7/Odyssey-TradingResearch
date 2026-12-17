@@ -8132,6 +8132,9 @@ class Runner:
                     self._baseline_close(ctx, record, card)
             elif phase is BaselinePhase.B4 and record.issue is not None:
                 self._baseline_answers(ctx, record)
+            elif phase is BaselinePhase.B4 and not record.declined:
+                # 問いを作れなかった（GitHub の一時の失敗）: 作れるまで毎回の 1 歩でやり直す。
+                self._baseline_ask_safely(ctx, record)
 
     def _baseline_close(self, ctx: _Context, record: BaselineRecord, card: CardState) -> None:
         if card.outcome == BASELINE_DONE:
@@ -8168,10 +8171,22 @@ class Runner:
         record.streak += 1
         if record.streak >= FAILURES_BEFORE_ASKING:
             record.phase = BaselinePhase.B4.name
-            self._baseline_ask(ctx, record)
+            self._baseline_ask_safely(ctx, record)
         else:
             record.phase = BaselinePhase.B3.name
         self.events.add(ctx.now, "baseline_failed", baseline=record.experiment_id, reason=reason)
+
+    def _baseline_ask_safely(self, ctx: _Context, record: BaselineRecord) -> None:
+        """B4 の問いを作る。作れなければ番号の無い B4 のまま残し、次の 1 歩でやり直す
+        （`_baseline_upkeep`）。作った後に番号を残す前に止まった issue は、次の 1 歩の初めに
+        `_close_orphan_issues` が閉じる。"""
+        try:
+            self._baseline_ask(ctx, record)
+        except ToolFailure as exc:
+            record.issue = None
+            ctx.notes.append(
+                f"{record.experiment_id}: 比較の基準の問いを作れない（次の 1 歩でやり直す）: {exc}"
+            )
 
     def _baseline_ask(self, ctx: _Context, record: BaselineRecord) -> None:
         recent = record.failures[-FAILURES_BEFORE_ASKING:]
@@ -8201,20 +8216,23 @@ class Runner:
             listed = self.ports.github.comments(issue)
         except IssueGone:
             # 問いの issue が無い（消された・移された）: 同じ問いを新しい issue で出し直す。
-            self._baseline_ask(ctx, record)
+            self._baseline_ask_safely(ctx, record)
             return
         passed = record.seen_comment is None
         for comment in listed:
             if not passed:
                 passed = comment.identifier == record.seen_comment
                 continue
-            record.seen_comment = comment.identifier
             number = parse_answer(comment.body, choices=2)
             if number is None:
+                record.seen_comment = comment.identifier
                 continue
+            # 答えは、問いを閉じてから状態に当て、その後に既読にする（閉じるのに失敗したら、
+            # 次の 1 歩で同じ答えを読み直す）。
+            self.ports.github.close_issue(issue)
+            record.seen_comment = comment.identifier
             ctx.state.last_human_answer_at = comment.created_at
             record.answer = number
-            self.ports.github.close_issue(issue)
             record.issue = None
             if number == 1:
                 record.phase = BaselinePhase.B3.name
