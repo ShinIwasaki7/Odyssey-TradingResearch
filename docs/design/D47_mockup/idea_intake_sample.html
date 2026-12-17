@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>D47 見本: 発想の入口（人工の中身）</title>
+<style>
+:root{--ink:#14181f;--muted:#5c6370;--line:#d5d9e0;--soft:#f2f4f7;--accent:#1f5fd1;--warnbg:#fff4e0;--warn:#8a5300;--okbg:#e8f5ec;--ok:#1d6b35;--tag:#eef3fc}
+*{box-sizing:border-box}
+body{margin:0;background:#fff;color:var(--ink);font:15px/1.7 "Hiragino Sans","Hiragino Kaku Gothic ProN","Noto Sans JP",system-ui,sans-serif}
+.banner{background:var(--warnbg);color:var(--warn);border-bottom:1px solid #f0d9b5;padding:10px 32px;font-weight:700;font-size:14px}
+nav{display:flex;flex-wrap:wrap;gap:4px 28px;padding:0 32px;min-height:48px;align-items:center;border-bottom:1px solid var(--line);font-size:15px}
+nav a{padding:12px 0;color:var(--muted);text-decoration:none}
+nav a:hover{color:var(--ink)}
+main{max-width:1040px;margin:0 auto;padding:20px 32px 72px}
+section{margin:0 0 44px}
+h1{font-size:23px;margin:0 0 4px;line-height:1.35}
+h2{font-size:19px;margin:28px 0 8px;padding-bottom:4px;border-bottom:1px solid var(--line)}
+h3{font-size:16px;margin:20px 0 6px}
+.lead{color:var(--muted);font-size:13px;margin:0 0 14px}
+.meta{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:13px;color:var(--muted);margin:0 0 14px}
+.tag{display:inline-block;background:var(--tag);color:var(--accent);border:1px solid #c9d8f5;border-radius:999px;padding:1px 10px;font-size:13px;font-weight:700}
+.tag.gray{background:var(--soft);color:var(--muted);border-color:var(--line)}
+.box{border:1px solid var(--line);border-radius:8px;padding:14px 18px;margin:10px 0;background:#fff}
+.box.why{border-left:4px solid var(--accent)}
+.note{font-size:13px;color:var(--muted)}
+dl{margin:0}
+dt{font-weight:700;margin-top:10px}
+dt:first-child{margin-top:0}
+dd{margin:2px 0 0 0}
+table{border-collapse:collapse;width:100%;font-size:14px;margin:8px 0}
+th,td{border:1px solid var(--line);padding:6px 10px;text-align:left;vertical-align:top}
+th{background:var(--soft);font-weight:700;white-space:nowrap}
+.ok{color:var(--ok);font-weight:700}
+.chips span{margin-right:6px}
+code{font-family:ui-monospace,Menlo,monospace;font-size:13px;background:var(--soft);padding:1px 4px;border-radius:4px}
+.fictional{background:#fbf6ff;border:1px dashed #b892e6}
+</style>
+</head>
+<body>
+<div class="banner">見本（D47 v0.2。決定済み）: このページの中身はすべて人工です。カード・文献・著者・市場の名前は作り話で、本物の研究の結果や本物の文献の主張ではありません。成績の数値は 1 つもありません。</div>
+<nav><a href="#card">1. カードの詳しい説明（理由の欄と種類の札）</a><a href="#digest">2. 外部知識の要約 1 枚</a><a href="#frame">3. 種類ごとの数と促し</a></nav>
+<main>
+
+<section id="card">
+<h1>1. 詳しい説明 — 架空の通貨ペアの行き過ぎの戻り（人工のカード）</h1>
+<p class="lead">今の詳しい説明（読み戻し。D30 §4）の章 6「カードに書かれた文」に、新しい 2 つの欄を足した形です。ほかの章（ひとことで・役割ごとの文・図など）は今のままなので省きました。</p>
+<div class="meta"><span>カードの識別子 <code>a-YYYYMMDD-demo-revert</code>（人工）</span><span>立案者: AI</span><span>書式の版: 3（番号は先に入る実装の PR が決める）</span></div>
+<div class="chips"><span class="tag">案の種類: 逆張り</span><span class="tag gray">同じ発想の作り方: 2 枚のうちの 1 枚目</span></div>
+
+<h2>なぜ儲かるはずか（経済的な理由）</h2>
+<div class="box why">
+<dl>
+<dt>誰が反対側で損をするか</dt>
+<dd>（人工の例）決まった時刻に必ず持ち高を閉じなければならない架空の参加者。値段を気にせず閉じるので、閉じる注文が重なった時間だけ値段が行き過ぎ、その行き過ぎを引き受けた側に戻りの分が渡る。</dd>
+<dt>なぜ消えずに残るか</dt>
+<dd>（人工の例）その参加者は規則で時刻を変えられず、行き過ぎを避けると別の損が出る。戻りを取る側は、戻らずにさらに進んだときの損を引き受ける対価として戻りを受け取っている。</dd>
+<dt>何が起きたら仮説が誤りか</dt>
+<dd>（人工の例）行き過ぎの後に戻らずに同じ向きへ進む取引が多く、損切りに触れる負けが局面を問わず続く。または、作り方の違う兄弟のカードと結果の向きが逆になる。</dd>
+</dl>
+<p class="note">書き手: 発想役（AI）。数字を書かない欄です（機械の検査: 3 つとも空でない・数字が無い・互いに同じ文でない・ルールや予想と同じ文でない）。<strong>機械はこの文の良し悪しを見ません。良し悪しは人が読んで判断します。</strong></p>
+</div>
+
+<h2>ルール・予想・着想の元（今の欄）</h2>
+<table>
+<tr><th>ルール</th><td>（人工の例）架空の通貨ペアの一時間足の終値が、移動平均から値動きの大きさの倍数だけ下に置いた帯を下から上回ったら成行で買う。損切りは直近の安値、平均まで戻ったら決済する。</td></tr>
+<tr><th>予想</th><td>（人工の例）勝率は高く一件あたりの勝ちは小さい。下降が続く局面では負けが続く。</td></tr>
+<tr><th>着想の元</th><td>（人工の例）外部知識の要約 <code>k-demo-alpha</code>（架空）と部品のカタログから。</td></tr>
+</table>
+
+<h2>同じ発想の作り方（兄弟のカード）</h2>
+<table>
+<tr><th>カード</th><th>作り方（部品の組み方の要点）</th><th>状態</th><th>結果の向き</th></tr>
+<tr><td><code>a-YYYYMMDD-demo-revert</code>（このカード）</td><td>移動平均と値動きの大きさの帯を下から上回ったら買う</td><td>走っている</td><td>まだ</td></tr>
+<tr><td><code>a-YYYYMMDD-demo-revert-swing</code></td><td>確定した谷を割った後に終値で取り戻したら買う</td><td>待ち行列</td><td>まだ</td></tr>
+</table>
+<p class="note">結果の向きは、兄弟がすべて終わってから並べる表示で、判定には使いません。向きが割れた発想は「作り方で向きが割れた」と出ます。</p>
+</section>
+
+<section id="digest">
+<h1>2. 外部知識の要約（1 枚。中身は作り話）</h1>
+<p class="lead">版管理の中の <code>research/knowledge/</code> に 1 枚 1 ファイルで置き、人間が PR を merge して承認したものだけが、発想役の読む束の <code>knowledge/</code> に入ります。下の文献・著者・市場はすべて架空です。</p>
+<div class="box fictional">
+<table>
+<tr><th>識別子</th><td><code>k-demo-alpha</code>（人工）</td></tr>
+<tr><th>題</th><td>（架空）月の市場と星の市場の閉まる時刻の前の行き過ぎ</td></tr>
+<tr><th>出典</th><td>（架空の文献）架空の著者「空野 仮名」『架空の市場の手引き』（架空の出版社）。第三章。<strong>実在しない本です。</strong></td></tr>
+<tr><th>発行年</th><td>（架空）二〇一〇年代の前半。<span class="ok">守り: 発行が 2023 年以前</span></td></tr>
+<tr><th>入手の仕方</th><td>人間が持っている本を読み、該当の節を人間が手元のファイルに写した（エージェントはネットにつながない）</td></tr>
+<tr><th>利用条件の確かめ</th><td>人間が確かめた（自動の取得をしない・要約は自分の言葉・引用は短く）。元の資料のファイルは版管理に入れない</td></tr>
+<tr><th>対応する種類</th><td><span class="tag">逆張り</span> <span class="tag">時間帯</span></td></tr>
+<tr><th>今の部品で書けるか</th><td>逆張りの形は書ける。時間帯の形は<strong>書けない</strong>（時刻の条件の部品が無い）→ 書けない種類の記録へ</td></tr>
+<tr><th>書き手と承認</th><td>案: 要約の書き手（AI）。承認: 人間の PR の merge</td></tr>
+</table>
+<h3>要点（作り話）</h3>
+<p>架空の「星の市場」には、閉まる前に持ち高を閉じる決まりを持つ参加者がいる。閉まる前の短い時間に同じ向きの注文が重なると、値段が一時的に行き過ぎる。行き過ぎた分は、市場が閉まった後の静かな時間に戻りやすい。</p>
+<h3>仕組み（なぜ起きるか。作り話）</h3>
+<p>決まりで時刻を動かせない参加者は、値段より時刻を優先する。反対側に立つ者は、戻らなかったときの損を引き受ける対価として戻りを受け取る。</p>
+<h3>当てはまらない条件（作り話）</h3>
+<p>大きな知らせで流れそのものが変わった日は、行き過ぎではなく新しい値段への移動なので戻らない。</p>
+</div>
+<p class="note">機械の検査（見本の結果）: 前付けの項目がそろっている <span class="ok">合格</span>／発行年が 2023 年以前 <span class="ok">合格</span>／本文に 2024 年以降の年の語が無い <span class="ok">合格</span>／1 本の字数の上限の内 <span class="ok">合格</span>／要約集の全体の本数と字数の上限の内 <span class="ok">合格</span>。検査は形だけで、要約が正しいかは人が読んで判断します。</p>
+</section>
+
+<section id="frame">
+<h1>3. 種類ごとの数と、偏りを避ける促し（人工の例）</h1>
+<p class="lead">発想役を起動するとき、実行器が種類ごとの数と直近の発想の種類の並びを起動の文に入れ、指示文で同じ種類が続かないよう促します。機械では受け取りを止めません（決定 D47-5「指示文で促すだけ」）。数がたまってから、機械で止めるかを人間が改めて決めます。</p>
+<div class="box">
+<p><strong>起動の文に入る行（人工の例）:</strong> 種類ごとの発想の数（AI のカード）: 順張り ○・逆張り ○・変動の拡大 ○・時間帯 ○・キャリー ○・その他 ○。直近の発想の種類（古い順）: 順張り・順張り・順張り。同じ種類が続いているなら、別の種類を考えてください。</p>
+<p><strong>週の要約の行（人工の例）:</strong> 発想役: 起動 ○、書いたカード ○、捨てたカード ○（形が合わない ○・兄弟の決まり ○・空きを超えた ○）。種類ごとの数: 順張り ○・逆張り ○・変動の拡大 ○・その他 ○。書けなかった種類: 時間帯（時刻の条件の部品が無い）。</p>
+<p class="note">○ は件数の置き場所の印で、値ではありません。週の要約に成績の数値は出しません。</p>
+</div>
+</section>
+
+</main>
+</body>
+</html>
