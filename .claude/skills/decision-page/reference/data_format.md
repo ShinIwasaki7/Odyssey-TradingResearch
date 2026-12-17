@@ -5,7 +5,8 @@
 道具（`scripts/decision_page.py`）は、ここに無い欄の名前を「知らない欄」として止める。
 
 - 書いたら必ず `uv run python .claude/skills/decision-page/scripts/decision_page.py --check <データ.json>` に通す。
-- 書き方の手本は `examples/` の 2 つ。
+- 書き方の手本は `examples/` の 2 つ。ただし 2 つは、人間が形を承認した見本をそのまま残したもので、`page.name` が
+  「（n 回目）」の形になっていない。本番のページの `name` は、下の最小の例のように 1 回目から「（1 回目）」の形で回の数を入れる（第5.2節）。
 
 ## 最小のデータの例（値は架空）
 

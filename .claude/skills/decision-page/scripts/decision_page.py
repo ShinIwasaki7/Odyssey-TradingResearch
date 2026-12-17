@@ -40,6 +40,7 @@ BLOCK_KINDS: Final = ("band", "card", "row", "choice", "table", "title", "gap")
 TONES: Final = {"write": "a", "fixed": "l", "warn": "w", "muted": "m"}
 OPTION_KEYS: Final = ("A", "B", "C", "D")
 STEP_TEXT_MAX: Final = 30
+BLOCK_REPEAT_MAX: Final = 20  # 縮図の同じ形を並べる数の上限（実装の仮置き 16）。
 SEARCH_MAX: Final = 600  # Artifact の検索用の説明は 600 字未満（D51 第5.2節）。
 
 # 欄の一覧（D51 第5節）。ここに無い欄の名前は「知らない欄」として止める（第6.1節の 18）。
@@ -94,6 +95,15 @@ LIGHT_KEY_MAX: Final = 26 + 26 * 26  # a〜z の後に aa〜zz（D51 第5.7節�
 # ---------- 検査 ----------
 
 
+def _show(value: object) -> str:
+    """落ちた点の文に入れる値の写し。長い値は切り、桁の多すぎる整数でも例外にしない。"""
+    try:
+        text = repr(value)
+    except ValueError:
+        return "（桁の多すぎる数）"
+    return text if len(text) <= 60 else text[:57] + "..."
+
+
 class _Checker:
     """データを上から順に検査し、落ちた点を `errors` にためる。"""
 
@@ -115,7 +125,7 @@ class _Checker:
 
     def unknown(self, obj: dict[str, Any], allowed: frozenset[str], where: str) -> None:
         for key in sorted(set(obj) - allowed):
-            self.add(f"{where}: 知らない欄 {key!r}（使える欄: {'・'.join(sorted(allowed))}）")
+            self.add(f"{where}: 知らない欄 {_show(key)}（使える欄: {'・'.join(sorted(allowed))}）")
 
     def text(self, obj: dict[str, Any], key: str, where: str, *, required: bool) -> str | None:
         if key not in obj:
@@ -169,7 +179,8 @@ class _Checker:
         kind = fig.get("kind")
         if kind not in FIGURE_KINDS:
             self.add(
-                f"{where}: 図の種類（kind）は {' / '.join(FIGURE_KINDS)} のどれか（今は {kind!r}）"
+                f"{where}: 図の種類（kind）は {' / '.join(FIGURE_KINDS)} のどれか"
+                f"（今は {_show(kind)}）"
             )
             return
         self.unknown(fig, FIGURE_FIELDS[kind], where)
@@ -198,7 +209,7 @@ class _Checker:
             if text is not None and len(text) > STEP_TEXT_MAX:
                 self.add(f"{step_where}: 文が {STEP_TEXT_MAX} 字を超える（今は {len(text)} 字）")
             if "who" in step and step["who"] != "human":
-                self.add(f'{step_where}: who は "human" だけを書ける（今は {step["who"]!r}）')
+                self.add(f'{step_where}: who は "human" だけを書ける（今は {_show(step["who"])}）')
             self.flag(step, "now", step_where)
             self.text(step, "sub", step_where, required=False)
             for pin in self.items(step, "pins", step_where, required=False):
@@ -206,8 +217,11 @@ class _Checker:
 
     def _pin(self, pin: object, where: str) -> None:
         if isinstance(pin, str) and HEAVY_PIN.fullmatch(pin):
-            if int(pin) > self.heavy_count:
-                self.add(f"{where}: 番号札 {pin} の重い項目が無い（{self.heavy_count} 件まで）")
+            # 桁の多すぎる文を int() に渡すと ValueError になるので、桁の数で先に落とす。
+            if len(pin) > 6 or int(pin) > self.heavy_count:
+                self.add(
+                    f"{where}: 番号札 {_show(pin)} の重い項目が無い（{self.heavy_count} 件まで）"
+                )
             return
         if isinstance(pin, str) and LIGHT_KEY.fullmatch(pin):
             if pin not in self.light_keys:
@@ -215,7 +229,7 @@ class _Checker:
             return
         self.add(
             f"{where}: 番号札は重い項目の番号（1, 2, …）か軽い項目の記号（a, b, …, aa, …）"
-            f"（今は {pin!r}）"
+            f"（今は {_show(pin)}）"
         )
 
     def _pair(self, fig: dict[str, Any], where: str) -> None:
@@ -265,15 +279,18 @@ class _Checker:
         self.unknown(block, BLOCK_FIELDS, where)
         kind = block.get("t")
         if kind not in BLOCK_KINDS:
-            self.add(f"{where}: t は {' / '.join(BLOCK_KINDS)} のどれか（今は {kind!r}）")
+            self.add(f"{where}: t は {' / '.join(BLOCK_KINDS)} のどれか（今は {_show(kind)}）")
         if "n" in block:
             n = block["n"]
-            if isinstance(n, bool) or not isinstance(n, int) or n < 1:
-                self.add(f"{where}: n は 1 以上の整数（今は {n!r}）")
+            # 上の限りは設計に無い（実装の仮置き 16）。大きな n で組み立てが終わらなくなるのを防ぐ。
+            if isinstance(n, bool) or not isinstance(n, int) or not 1 <= n <= BLOCK_REPEAT_MAX:
+                self.add(f"{where}: n は 1〜{BLOCK_REPEAT_MAX} の整数（今は {_show(n)}）")
         for key in ("tone", "stripe"):
             # 型を先に見る。配列や物を辞書の所属の検査に渡すと TypeError で止まる。
             if key in block and not (isinstance(block[key], str) and block[key] in TONES):
-                self.add(f"{where}: {key} は {' / '.join(TONES)} のどれか（今は {block[key]!r}）")
+                self.add(
+                    f"{where}: {key} は {' / '.join(TONES)} のどれか（今は {_show(block[key])}）"
+                )
         for key in ("frame", "stripe"):
             if key in block and kind != "card":
                 self.add(f"{where}: {key} は card の形にだけ書ける")
@@ -291,13 +308,14 @@ class _Checker:
             self.unknown(row, BAR_FIELDS, row_where)
             self.text(row, "label", row_where, required=True)
             value = row.get("value")
+            # 整数は float に直さずに比べる（とても大きな整数で OverflowError にしない）。
             if (
                 isinstance(value, bool)
                 or not isinstance(value, int | float)
-                or not math.isfinite(value)
+                or (isinstance(value, float) and not math.isfinite(value))
                 or not 0 <= value <= 100
             ):
-                self.add(f"{row_where}: 帯の値（value）は 0〜100 の数（今は {value!r}）")
+                self.add(f"{row_where}: 帯の値（value）は 0〜100 の数（今は {_show(value)}）")
             self.text(row, "show", row_where, required=False)
 
     # --- ページの各部 ---
@@ -399,7 +417,9 @@ class _Checker:
             option_key = option.get("key")
             keys.append(option_key)
             if option_key not in OPTION_KEYS:
-                self.add(f"{option_where}: key は A / B / C / D のどれか（今は {option_key!r}）")
+                self.add(
+                    f"{option_where}: key は A / B / C / D のどれか（今は {_show(option_key)}）"
+                )
             self.text(option, "label", option_where, required=True)
             self.text(option, "sub", option_where, required=True)
             rec += self.flag(option, "rec", option_where)
@@ -441,7 +461,7 @@ class _Checker:
                 mark = self.text(cell, "mark", cell_where, required=False)
                 text = self.text(cell, "text", cell_where, required=False)
                 if mark is not None and mark not in MARKS:
-                    self.add(f"{cell_where}: 印は ◎ ○ △ × のどれか、または空（今は {mark!r}）")
+                    self.add(f"{cell_where}: 印は ◎ ○ △ × のどれか、または空（今は {_show(mark)}）")
                 if not mark and not (text and text.strip()):
                     self.add(f"{cell_where}: 印も文も無い")
         head = axes[: len(AXES_ALWAYS)]
@@ -451,7 +471,8 @@ class _Checker:
         for extra in extras:
             if extra not in AXES_WHEN_DIFFERENT:
                 self.add(
-                    f"{where}: 足せる行は {'・'.join(AXES_WHEN_DIFFERENT)} だけ（今は {extra!r}）"
+                    f"{where}: 足せる行は {'・'.join(AXES_WHEN_DIFFERENT)} だけ"
+                    f"（今は {_show(extra)}）"
                 )
         named = [e for e in extras if isinstance(e, str)]
         if len(set(named)) != len(named):
@@ -478,11 +499,13 @@ class _Checker:
             self.unknown(item, LIGHT_ITEM_FIELDS, where)
             expected = light_key_for(i)
             if not isinstance(key, str) or not LIGHT_KEY.fullmatch(key):
-                self.add(f"{where}: key は英小文字 1〜2 字（a, b, …, aa, ab, …）（今は {key!r}）")
+                self.add(
+                    f"{where}: key は英小文字 1〜2 字（a, b, …, aa, ab, …）（今は {_show(key)}）"
+                )
             else:
                 seen.append(key)
                 if expected is not None and key != expected:
-                    self.add(f"{where}: key は並びの順の記号にする（{i} 件目は {expected!r}）")
+                    self.add(f"{where}: key は並びの順の記号にする（{i} 件目は {_show(expected)}）")
             if expected is None:
                 self.add(f"{where}: 軽い項目は {LIGHT_KEY_MAX} 件まで（記号が足りない）")
             self.text(item, "title", where, required=True)
@@ -508,7 +531,7 @@ class _Checker:
         self.unknown(data, TOP_FIELDS, "最上位")
         version = data.get("format_version")
         if isinstance(version, bool) or version != FORMAT_VERSION:
-            self.add(f"format_version は {FORMAT_VERSION}（今は {version!r}）")
+            self.add(f"format_version は {FORMAT_VERSION}（今は {_show(version)}）")
         # 番号札の検査のために、重い項目の数と軽い項目の記号を先に数える。
         self.heavy_count = _count_heavy(data)
         self.light_keys = _light_keys(data)
@@ -581,13 +604,30 @@ def esc(text: object) -> str:
     return html.escape(str(text), quote=True)
 
 
-def inline(text: object) -> str:
-    """本文の中で使える印は 3 つだけ: `コード`、**太字**、[文](https://...)。ほかはエスケープする。"""
+CODE_SPAN: Final = re.compile(r"`([^`]+)`")
+
+
+def _marks(text: str) -> str:
     out = esc(text)
-    out = re.sub(r"`([^`]+)`", r"<code>\1</code>", out)
     out = re.sub(r"\*\*([^*]+)\*\*", r"<b>\1</b>", out)
     out = re.sub(r"\[([^\]]+)\]\((https://[^)\s]+)\)", r'<a href="\2">\1</a>', out)
     return out
+
+
+def inline(text: object) -> str:
+    """本文の中で使える印は 3 つだけ: `コード`、**太字**、[文](https://...)。ほかはエスケープする。
+
+    コードの中は印として読まない（`tests/**` の `**` を太字にしない）。
+    """
+    source = str(text)
+    parts: list[str] = []
+    last = 0
+    for match in CODE_SPAN.finditer(source):
+        parts.append(_marks(source[last : match.start()]))
+        parts.append(f"<code>{esc(match.group(1))}</code>")
+        last = match.end()
+    parts.append(_marks(source[last:]))
+    return "".join(parts)
 
 
 class _Counter:
@@ -977,7 +1017,9 @@ def render(data: dict[str, Any]) -> str:
         '<button type="button" id="copy-btn">返信する文をコピー</button></div></div>\n</main>\n'
     )
     cfg = {"name": page["name"], "heavy": cfg_heavy, "light": [it["key"] for it in light_items]}
-    cfg_json = json.dumps(cfg, ensure_ascii=False).replace("</", "<\\/")
+    # script の中に埋め込むので、`<` はすべて \u003c にする
+    # （`</script>` や `<!--` で script を閉じさせない）。
+    cfg_json = json.dumps(cfg, ensure_ascii=False).replace("<", "\\u003c")
     script = page_js.replace("__CFG__", cfg_json)
     out.append(f"<script>\n{script}</script>\n")
     if hot:

@@ -485,7 +485,8 @@ FIGURE_FAILING: Final[list[tuple[str, Callable[[Data], object], str]]] = [
     # 22. 取りうる値（縮図の形）
     ("22-t", _with_figure(_mini({"t": "circle"})), "t は band"),
     ("22-tone", _with_figure(_mini({"t": "band", "tone": "red"})), "tone は write"),
-    ("22-n", _with_figure(_mini({"t": "row", "n": 0})), "n は 1 以上の整数"),
+    ("22-n", _with_figure(_mini({"t": "row", "n": 0})), "n は 1〜20 の整数"),
+    ("22-n-large", _with_figure(_mini({"t": "row", "n": 21})), "n は 1〜20 の整数"),
     ("22-stripe-on-band", _with_figure(_mini({"t": "band", "stripe": "warn"})), "card の形にだけ"),
 ]
 
@@ -567,19 +568,31 @@ def test_same_data_same_html(path: Path) -> None:
     assert first == second
 
 
-def test_page_config_carries_name_and_short_names() -> None:
+@pytest.mark.parametrize("name", ["名前 </script> の回", "HTML の <!--<script> の扱い（1 回目）"])
+def test_page_config_carries_name_and_short_names(name: str) -> None:
     data = minimal()
-    data["page"]["name"] = "名前 </script> の回"
+    data["page"]["name"] = name
     page = _render(data)
     match = re.search(r"var CFG = (\{.*?\});", page)
     assert match is not None
-    cfg = json.loads(match.group(1).replace("<\\/", "</"))
-    assert cfg == {
-        "name": "名前 </script> の回",
+    assert json.loads(match.group(1)) == {
+        "name": name,
         "heavy": [{"id": "q1", "short": "短い名前（仮置き 1）"}],
         "light": ["a"],
     }
-    assert "名前 </script> の回" not in page.split("<script>", 1)[1]
+    # script の中身に `<` が生のまま入らない（`</script>` や `<!--` で script が閉じなくならない）。
+    script = page.split("<script>\n", 1)[1].split("</script>", 1)[0]
+    assert "<" not in script
+
+
+def test_code_span_is_not_read_as_marks() -> None:
+    data = minimal()
+    data["conclusion"] = ["`tests/**` と `src/**` を対象にする。`**x**` と **太字**"]
+    page = _render(data)
+    assert (
+        "<li><code>tests/**</code> と <code>src/**</code> を対象にする。"
+        "<code>**x**</code> と <b>太字</b></li>"
+    ) in page
 
 
 def test_text_is_escaped_except_three_marks() -> None:
@@ -695,7 +708,21 @@ def test_reference_example_passes() -> None:
 
 # ---------- 型の違う値でも例外で止まらない ----------
 
-WRONG_VALUES: Final[tuple[object, ...]] = ([], {}, None, True, 7, 1.5, "文", [[]], [{}])
+WRONG_VALUES: Final[tuple[object, ...]] = (
+    [],
+    {},
+    None,
+    True,
+    7,
+    1.5,
+    "文",
+    [[]],
+    [{}],
+    10**5000,  # repr() も float() もできない桁の整数
+    "9" * 5000,  # int() にできない桁の数字の文
+    ["9" * 5000],
+    float("nan"),
+)
 
 
 def _full() -> Data:
