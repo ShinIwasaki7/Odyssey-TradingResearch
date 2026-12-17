@@ -168,8 +168,12 @@ def _tokyo_signals(count: int, **kwargs: object) -> list[ScreeningSignal]:
     return found
 
 
+#: 人工の候補の最大含み益・最大含み損（エッジ比を見ない試験の既定）。
+CANDIDATE_EXCURSION: Final = ExcursionPair(_d("0.1"), _d("0.2"))
+
+
 def _constant_measure(
-    value: str = "0.01", excursion: ExcursionPair | None = None
+    value: str = "0.01", excursion: ExcursionPair = CANDIDATE_EXCURSION
 ) -> Callable[[UtcTime, OrderSide], CandidateMoves]:
     def measure(moment: UtcTime, side: OrderSide) -> CandidateMoves:
         return CandidateMoves(atr=ATR, moves=(_d(value),) * 4, excursion=excursion)
@@ -446,7 +450,7 @@ def test_the_rank_counts_ties_as_half_and_matches_a_replay_of_the_draws() -> Non
 
     def measure(moment: UtcTime, side: OrderSide) -> CandidateMoves:
         value = _d("0.01") if moment.value.minute == 0 else _d("0.03")
-        return CandidateMoves(atr=ATR, moves=(value,) * 4, excursion=None)
+        return CandidateMoves(atr=ATR, moves=(value,) * 4, excursion=CANDIDATE_EXCURSION)
 
     signals = _tokyo_signals(30, values=("0.02",) * 4)
     result = _screen(signals, measure=measure, pool=pool, seed=11, permutation_count=200)
@@ -496,7 +500,7 @@ def test_a_trial_without_enough_signals_draws_nothing() -> None:
 
     def measure(moment: UtcTime, side: OrderSide) -> CandidateMoves:
         calls.append(moment)
-        return CandidateMoves(atr=ATR, moves=(_d("0.01"),) * 4, excursion=None)
+        return CandidateMoves(atr=ATR, moves=(_d("0.01"),) * 4, excursion=CANDIDATE_EXCURSION)
 
     result = _screen(_tokyo_signals(29), measure=measure)
     assert calls == []
@@ -574,7 +578,7 @@ def _varied_measure(moment: UtcTime, side: OrderSide) -> CandidateMoves:
     value = (decimal_from_int(raw) - 500) / decimal_from_int(10000)
     if side is OrderSide.SELL:
         value = -value
-    return CandidateMoves(atr=ATR, moves=(value,) * 4, excursion=None)
+    return CandidateMoves(atr=ATR, moves=(value,) * 4, excursion=CANDIDATE_EXCURSION)
 
 
 def test_the_same_seed_gives_the_same_result_and_another_seed_moves_the_draws() -> None:
@@ -642,11 +646,27 @@ def test_the_measure_is_called_only_with_pool_candidates() -> None:
 
 
 def test_incomplete_candidate_moves_stop_instead_of_shrinking_the_permutations() -> None:
+    """ランダムの平均は合図と同じ数で作る（D46 §3.4 の 3）。欠けた候補は型が拒み、比べは止まる。"""
+    full = (_d("0.01"),) * 4
+    for moves, atr, excursion in (
+        ((_d("0.01"), None, _d("0.01"), _d("0.01")), ATR, CANDIDATE_EXCURSION),
+        (full[:3], ATR, CANDIDATE_EXCURSION),
+        (full, _d("0"), CANDIDATE_EXCURSION),
+        (full, ATR, None),
+    ):
+        with pytest.raises(KernelValueError):
+            CandidateMoves(atr=atr, moves=moves, excursion=excursion)  # type: ignore[arg-type]
+    pool = _pool()
+    tokyo = pool.times(Stratum(TradingSession.TOKYO, VolatilityTier.LOW))
+    gaps = set(tokyo[::2])
+
     def measure(moment: UtcTime, side: OrderSide) -> CandidateMoves:
-        return CandidateMoves(atr=ATR, moves=(_d("0.01"), None, None, None), excursion=None)
+        # 候補の半分で 1 時間の値動きが測れない（1 分足の記録の欠けを模した人工の入力）。
+        moves = (_d("0.01"), None if moment in gaps else _d("0.01"), _d("0.01"), _d("0.01"))
+        return CandidateMoves(atr=ATR, moves=moves, excursion=CANDIDATE_EXCURSION)  # type: ignore[arg-type]
 
     with pytest.raises(KernelValueError):
-        _screen(_tokyo_signals(30), measure=measure)
+        _screen(_tokyo_signals(30), measure=measure, pool=pool)
 
 
 # --- 分類と成果物の型 ---------------------------------------------------------------------------

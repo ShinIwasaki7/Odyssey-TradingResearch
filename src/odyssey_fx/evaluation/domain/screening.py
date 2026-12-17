@@ -523,26 +523,32 @@ def merge_close_signals(
 class CandidateMoves:
     """候補の時刻 1 つを、ある向きで入ったとしたときの値動き（実装 PR 2 が測る）。
 
-    - `atr` はその時刻に公開済みの 1 時間足の ATR。
-    - `moves` は 4 つの時点の値動き（向きに符号をそろえた価格の差。起点は合図と同じ作り方。測れない
-      時点は `None`）。
-    - `excursion` は 24 時間までの最大含み益・最大含み損（測れなければ `None`）。
+    - `atr` はその時刻に公開済みの 1 時間足の ATR（0 より大きい）。
+    - `moves` は 4 つの時点の値動き（向きに符号をそろえた価格の差。起点は合図と同じ作り方）。
+    - `excursion` は 24 時間までの最大含み益・最大含み損。
+
+    **どれも欠けてはならない**（仮置き 5）。ランダムの平均は「合図と同じ数のランダムな時刻」で作る
+    （D46 §3.4 の 3）ので、引いた候補の一部が測れないまま平均を作ると、並びごとに標本の数が変わり、
+    順位の基準の分布が変わる。候補は 4 つの時点がすべて期間の中に入る時刻（決定 D46-P6）なので、
+    測れないのは 1 分足の記録の欠けなどの異常だけで、そのときは測る側（実装 PR 2）がこの型を作れずに
+    止まり、前さばきは「出せない（理由）」になる。
     """
 
     atr: Decimal
-    moves: tuple[Decimal | None, ...]
-    excursion: ExcursionPair | None
+    moves: tuple[Decimal, ...]
+    excursion: ExcursionPair
 
     def __post_init__(self) -> None:
-        _require_atr(self.atr, "CandidateMoves.atr")
+        if _require_atr(self.atr, "CandidateMoves.atr") <= 0:
+            raise KernelValueError("CandidateMoves.atr must be greater than 0")
         if (
             not isinstance(self.moves, tuple)
             or len(self.moves) != len(SCREENING_HORIZON_MINUTES)
-            or not all(move is None or isinstance(move, Decimal) for move in self.moves)
+            or not all(isinstance(move, Decimal) and move.is_finite() for move in self.moves)
         ):
-            raise KernelValueError("CandidateMoves.moves has one Decimal or None per horizon")
-        if self.excursion is not None and not isinstance(self.excursion, ExcursionPair):
-            raise KernelValueError("CandidateMoves.excursion must be an ExcursionPair or None")
+            raise KernelValueError("CandidateMoves.moves has one finite Decimal per horizon")
+        if not isinstance(self.excursion, ExcursionPair):
+            raise KernelValueError("CandidateMoves.excursion must be an ExcursionPair")
 
 
 #: 候補の時刻と向きから、その値動きを返す関数（実装 PR 2 が 1 分足から作る）。
@@ -925,21 +931,17 @@ def screen_trial(
                         if not member[h]:
                             continue
                         drawn = moves.moves[h]
-                        if drawn is None:
-                            continue
                         random_measured[h] += 1
                         if drawn > 0:
                             random_favorable[h] += 1
                         if price_r is not None:
                             sum_r[h] += drawn / price_r
                             n_r[h] += 1
-                        if moves.atr > 0 and item.signal.atr is not None and item.signal.atr > 0:
+                        if item.signal.atr is not None and item.signal.atr > 0:
                             sum_atr[h] += drawn / moves.atr
                             n_atr[h] += 1
                     if (
                         show_edge
-                        and moves.excursion is not None
-                        and moves.atr > 0
                         and item.signal.excursion is not None
                         and item.signal.atr is not None
                         and item.signal.atr > 0
@@ -953,18 +955,18 @@ def screen_trial(
                         random_atr[h].append(sum_atr[h] / decimal_from_int(n_atr[h]))
 
     for h in range(horizon_count):
-        # 候補は 4 つの時点がすべて期間の中に入る時刻なので、測れない値動きは 1 分足の記録の欠け
-        # だけで起きる。出す列のランダムの平均が 1 つでも作れない並びがあれば、黙って並びの数を
-        # 減らさずに止める（呼び出し側が「出せない（理由）」にする）。
-        if (show_r[h] and len(random_r[h]) != permutation_count) or (
-            show_atr[h] and len(random_atr[h]) != permutation_count
+        # 並びごとのランダムの平均は、合図と同じ数のランダムな時刻で作る（D46 §3.4 の 3）。候補の
+        # 値動きは型で欠けを許さない（`CandidateMoves`）ので、ここは数え違いの守りだけ。
+        expected = permutation_count if needs_draws else 0
+        if (
+            random_measured[h] != expected * len(measured[h])
+            or len(random_r[h]) != (expected if signal_r[h] else 0)
+            or len(random_atr[h]) != (expected if signal_atr[h] else 0)
         ):
             raise KernelValueError(
-                f"a permutation has no measured random move at {SCREENING_HORIZON_MINUTES[h]}"
-                " minutes; the candidate moves are incomplete"
+                f"the random sample at {SCREENING_HORIZON_MINUTES[h]} minutes does not match the"
+                " signals; every permutation uses as many random times as signals (D46 §3.4)"
             )
-        if show_counts[h] and not random_measured[h]:
-            raise KernelValueError("no random move was measured; the candidate moves are missing")
 
     horizons: list[HorizonScreening] = []
     for h, minutes in enumerate(SCREENING_HORIZON_MINUTES):
