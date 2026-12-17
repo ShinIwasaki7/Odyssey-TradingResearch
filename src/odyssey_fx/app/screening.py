@@ -27,7 +27,8 @@ import shutil
 import sys
 import tempfile
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Final
@@ -121,6 +122,24 @@ def _peak_memory_bytes() -> int:
     return int(peak) if sys.platform == "darwin" else int(peak) * 1024
 
 
+@contextmanager
+def _output_place(out_dir: Path) -> Iterator[None]:
+    """成果物の置き場を作り、途中で止まったら、ここで作った空の置き場を消す。
+
+    前さばきが構造エラー（期間の外を読もうとした）やエンジンの例外で止まると、成果物を書く前に
+    抜ける。そのとき、このコマンドが作った置き場が空なら消す（空の置き場を残さない）。前からあった
+    置き場と、中身のある置き場は消さない。
+    """
+    created = not out_dir.exists()
+    out_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        yield
+    except BaseException:
+        if created and out_dir.is_dir() and not any(out_dir.iterdir()):
+            out_dir.rmdir()
+        raise
+
+
 def _notify(notify: Callable[[str], None] | None, text: str) -> None:
     if notify is not None:
         notify(text)
@@ -180,123 +199,124 @@ def run_screening(
     )
     timeframes = {definition.ref: definition for definition in environment.timeframe_defs.values()}
 
-    out_dir.mkdir(parents=True, exist_ok=True)
-    work_root = Path(tempfile.mkdtemp(prefix=_WORK_PREFIX, dir=out_dir))
-    trials: list[TrialSignals] = []
-    rejected: list[int] = []
-    unavailable: str | None = None
-    try:
-        for index, assignment in enumerate(enumerate_assignments(search.plan)):
-            prepared = _prepare_trial(
-                index=index,
-                assignment=assignment,
-                search=search,
-                loaded=loaded,
-                timeframes=timeframes,
-                registry=registry,
-                refs=refs,
-                environment=(code, lock, env),
-            )
-            if prepared.compiled is None:
-                rejected.append(index)
-                continue
-            config = next(
-                config
-                for unit, config in prepared.run_configs
-                if unit.variant is SCREENING_VARIANT
-                and unit.phase is TrialPhase.TRAIN
-                and unit.fold_index == first_fold.fold_index
-            )
-            if config.run_interval != period:  # pragma: no cover - 単位の区間は fold の選定区間
-                raise ConfigError("前さばきの run の区間が最初の選定区間と違う（D46 §3.5）")
-            config_digest = config_digest_of(
-                config,
-                symbol_spec_ref=symbol_spec_ref,
-                calendar_ref=calendar_ref,
-                timeframe_def_refs=timeframe_refs,
-            )
-            run_id = run_id_of(config_digest, code, lock, env)
-            # 探索の実験の単位の run（`_SearchRunner.run`）と同じ組み立て（同じ設定・同じ公開記録・
-            # 同じ換算とスワップの入力）。
-            plan = _RunPlan(
-                experiment=replace(body.with_run_interval(period), account=config.account),
-                calendar=environment.calendar,
-                inputs=inputs,
-                spec=spec,
-                compiled=prepared.compiled,
-                config=config,
-                config_digest=config_digest,
-                symbol_spec_ref=symbol_spec_ref,
-                calendar_ref=calendar_ref,
-                timeframe_refs=timeframe_refs,
-                code=code,
-                lock=lock,
-                environment=env,
-                run_id=run_id,
-                git_commit=commit,
-                git_dirty=dirty,
-                publication_log=publication_log,
-                conversion_inputs=conversion,
-                swap_table=swap_table,
-            )
-            work = work_root / f"trial-{index}"
-            _notify(
-                notify, f"前さばき: 試行 {index} の run を走らせる（{period.start}〜{period.end}）"
-            )
-            try:
-                result = _run_use_case(plan, work, replace=False).run(config, prepared.compiled)
-                read = (
-                    entry_signals(FileSystemResultRepository(root=work), run_id)
-                    if result.status is RunStatus.COMPLETED
-                    else f"the run ended with {result.status.value}"
+    with _output_place(out_dir):
+        work_root = Path(tempfile.mkdtemp(prefix=_WORK_PREFIX, dir=out_dir))
+        trials: list[TrialSignals] = []
+        rejected: list[int] = []
+        unavailable: str | None = None
+        try:
+            for index, assignment in enumerate(enumerate_assignments(search.plan)):
+                prepared = _prepare_trial(
+                    index=index,
+                    assignment=assignment,
+                    search=search,
+                    loaded=loaded,
+                    timeframes=timeframes,
+                    registry=registry,
+                    refs=refs,
+                    environment=(code, lock, env),
                 )
-            finally:
-                # 判断履歴は合図を読んだらすぐに消す（runs/ に残さない。§11.1 の S-7）。
-                shutil.rmtree(work, ignore_errors=True)
-            if isinstance(read, str):
-                unavailable = f"試行 {index} の前さばきの run から合図を読めない: {read}"
-                break
-            trials.append(
-                TrialSignals(
-                    trial_index=index,
-                    assignment=_assignment_text(assignment),
+                if prepared.compiled is None:
+                    rejected.append(index)
+                    continue
+                config = next(
+                    config
+                    for unit, config in prepared.run_configs
+                    if unit.variant is SCREENING_VARIANT
+                    and unit.phase is TrialPhase.TRAIN
+                    and unit.fold_index == first_fold.fold_index
+                )
+                if config.run_interval != period:  # pragma: no cover - 単位の区間は fold の選定区間
+                    raise ConfigError("前さばきの run の区間が最初の選定区間と違う（D46 §3.5）")
+                config_digest = config_digest_of(
+                    config,
+                    symbol_spec_ref=symbol_spec_ref,
+                    calendar_ref=calendar_ref,
+                    timeframe_def_refs=timeframe_refs,
+                )
+                run_id = run_id_of(config_digest, code, lock, env)
+                # 探索の実験の単位の run（`_SearchRunner.run`）と同じ組み立て（同じ設定・
+                # 同じ公開記録・同じ換算とスワップの入力）。
+                plan = _RunPlan(
+                    experiment=replace(body.with_run_interval(period), account=config.account),
+                    calendar=environment.calendar,
+                    inputs=inputs,
+                    spec=spec,
+                    compiled=prepared.compiled,
+                    config=config,
+                    config_digest=config_digest,
+                    symbol_spec_ref=symbol_spec_ref,
+                    calendar_ref=calendar_ref,
+                    timeframe_refs=timeframe_refs,
+                    code=code,
+                    lock=lock,
+                    environment=env,
                     run_id=run_id,
-                    signals=read,
+                    git_commit=commit,
+                    git_dirty=dirty,
+                    publication_log=publication_log,
+                    conversion_inputs=conversion,
+                    swap_table=swap_table,
                 )
-            )
-    finally:
-        shutil.rmtree(work_root, ignore_errors=True)
+                work = work_root / f"trial-{index}"
+                _notify(
+                    notify,
+                    f"前さばき: 試行 {index} の run を走らせる（{period.start}〜{period.end}）",
+                )
+                try:
+                    result = _run_use_case(plan, work, replace=False).run(config, prepared.compiled)
+                    read = (
+                        entry_signals(FileSystemResultRepository(root=work), run_id)
+                        if result.status is RunStatus.COMPLETED
+                        else f"the run ended with {result.status.value}"
+                    )
+                finally:
+                    # 判断履歴は合図を読んだらすぐに消す（runs/ に残さない。§11.1 の S-7）。
+                    shutil.rmtree(work, ignore_errors=True)
+                if isinstance(read, str):
+                    unavailable = f"試行 {index} の前さばきの run から合図を読めない: {read}"
+                    break
+                trials.append(
+                    TrialSignals(
+                        trial_index=index,
+                        assignment=_assignment_text(assignment),
+                        run_id=run_id,
+                        signals=read,
+                    )
+                )
+        finally:
+            shutil.rmtree(work_root, ignore_errors=True)
 
-    parts: _MinuteReadParts = _ScreeningParts(
-        inputs=_OneVariant(SCREENING_VARIANT, inputs), spec=spec
-    )
-    logs = _OneVariant(SCREENING_VARIANT, publication_log)
-    minute_source = _SearchMinuteBars(loaded=loaded, parts=parts, publication_logs=logs)
-    hour_source = _SearchMinuteBars(
-        loaded=loaded, parts=parts, publication_logs=logs, timeframe_id=HOURLY_TIMEFRAME_ID
-    )
-    meta = ScreeningMeta(
-        card_id=card_id,
-        experiment_name=experiment.experiment_id,
-        experiment_version=experiment.version,
-        screening_version=screening_version,
-        attempt=attempt,
-        launch_id=launch_id,
-        variant=SCREENING_VARIANT,
-        period=period,
-    )
-    if unavailable is not None:
-        artifact = unavailable_screening(meta, rejected_trials=rejected, reason=unavailable)
-    else:
-        _notify(notify, "前さばき: 合図をランダムな時刻と比べる")
-        artifact = screen_card(
-            meta,
-            trials=trials,
-            rejected_trials=rejected,
-            minute_source=minute_source,
-            hour_source=hour_source,
+        parts: _MinuteReadParts = _ScreeningParts(
+            inputs=_OneVariant(SCREENING_VARIANT, inputs), spec=spec
         )
-    json_path, markdown_path = write_screening(out_dir, artifact)
+        logs = _OneVariant(SCREENING_VARIANT, publication_log)
+        minute_source = _SearchMinuteBars(loaded=loaded, parts=parts, publication_logs=logs)
+        hour_source = _SearchMinuteBars(
+            loaded=loaded, parts=parts, publication_logs=logs, timeframe_id=HOURLY_TIMEFRAME_ID
+        )
+        meta = ScreeningMeta(
+            card_id=card_id,
+            experiment_name=experiment.experiment_id,
+            experiment_version=experiment.version,
+            screening_version=screening_version,
+            attempt=attempt,
+            launch_id=launch_id,
+            variant=SCREENING_VARIANT,
+            period=period,
+        )
+        if unavailable is not None:
+            artifact = unavailable_screening(meta, rejected_trials=rejected, reason=unavailable)
+        else:
+            _notify(notify, "前さばき: 合図をランダムな時刻と比べる")
+            artifact = screen_card(
+                meta,
+                trials=trials,
+                rejected_trials=rejected,
+                minute_source=minute_source,
+                hour_source=hour_source,
+            )
+        json_path, markdown_path = write_screening(out_dir, artifact)
     return ScreeningOutcome(
         artifact=artifact,
         json_path=json_path,
