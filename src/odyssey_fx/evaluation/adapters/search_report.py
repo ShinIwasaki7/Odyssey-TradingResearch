@@ -213,6 +213,14 @@ from odyssey_fx.evaluation.domain.trade_segments import (
     TradingSession,
     TradingWeekday,
 )
+from odyssey_fx.evaluation.domain.trade_widths import (
+    LevelKind,
+    WidthCondition,
+    WidthDiagnostics,
+    WidthRow,
+    WidthStatus,
+    condition_setting,
+)
 from odyssey_fx.evaluation.domain.variant import VARIANTS, Paired, Variant
 from odyssey_fx.marketdata.domain.calendar import TradingCalendar
 from odyssey_fx.marketdata.domain.integrity import CheckKind
@@ -2838,6 +2846,7 @@ def _trade_diagnostics_lines(inputs: _Inputs) -> list[str]:
     )
     lines.extend(_excursion_lines(report.excursions))
     lines.extend(_segment_and_funnel_lines(report))
+    lines.extend(_width_lines(report.widths, missing_old=report.schema_version < 4))
     return lines
 
 
@@ -3309,6 +3318,124 @@ def _condition_lines(conditions: ConditionCounts | None) -> list[str]:
             ],
         )
     )
+    return lines
+
+
+# --- 項目 10（ストップロスと利確の幅の近似。D44 §3.3 の 10。実装 PR 4）---------------------------
+
+#: 項目 10 の表の下に必ず出す、近似の限界（D44 §3.3 の 10 の方針 5 と、実装 PR 4 の前の人間の
+#: 決定 2026-12-17 の注記: 換算の率の差・建玉の丸めなど・決済の分足の中だけで届いた可能性）。
+_WIDTH_LIMITS: Final[tuple[str, ...]] = (
+    "後の取引との重なり（早く決済していれば、次の取引機会に入れた可能性）を入れていない",
+    "複利（残高の変化）を入れていない。1 R の円の額はどの行でも実際の取引と同じとして数えた",
+    "戦略の出口の動きの変化（例: R で決める追従ストップの位置）を入れていない。幅を変えると"
+    "戦略の出口の動きも変わりうる",
+    "換算の率の差を入れていない（決済の通貨が円でない通貨ペアでは、1 R の円の額は入場のときの"
+    "率、費用とスワップは約定と付与のときの率で記録されている。すべて R にして計算した）",
+    "建玉の丸め・上限・証拠金の制約を入れていない（ストップロスを k 倍の距離に狭めた行は、建玉を"
+    "そのまま 1/k 倍とした）",
+    "決済の分足の中だけで新しい水準に届いた可能性を見ていない（決済の分足の高値・安値は、決済の"
+    "後の値動きを含むので読まない）",
+)
+
+
+def _width_condition_name(condition: WidthCondition | None) -> str:
+    if condition is None:
+        return "実際の損益（今のまま）"
+    kind, value = condition_setting(condition)
+    if kind is LevelKind.STOP_LOSS:
+        return f"ストップロスを {_fixed(value)} 倍の距離に狭める"
+    return f"利確を入場から {_fixed(value)} R に置く"
+
+
+def _width_cells(row: WidthRow) -> list[object]:
+    actual = row.condition is None
+    if not row.enough_trades:
+        values: list[object] = [_FEW_TRADES, _FEW_TRADES]
+    elif row.unapproximable_count:
+        shown = f"近似できない取引がある（{row.unapproximable_count} 件）ので出さない"
+        values = [shown, shown]
+    else:
+        values = [
+            "値なし" if row.total_r is None else _fixed(row.total_r),
+            "値なし" if row.mean_r is None else _fixed(row.mean_r),
+        ]
+    return [
+        _width_condition_name(row.condition),
+        row.trade_count,
+        row.r_count,
+        "—" if actual else row.touched_count,
+        "—" if actual else row.unapproximable_count,
+        *values,
+    ]
+
+
+def _width_lines(widths: WidthDiagnostics | None, *, missing_old: bool) -> list[str]:
+    """項目 10 の表（D44 §3.3 の 10、§9.1 の人間の決定）。保存済みの成果物を写すだけ。
+
+    形式の版 1〜3 の成果物（実装 PR 4 より前の版）は「無い」と出す。表を出すときは、近似の限界の
+    注記を必ず出す（方針 5）。
+    """
+    lines = [
+        "",
+        "##### 10. ストップロスと利確の幅の近似（狭める向きだけ。再実行の代わりではない）",
+        "",
+    ]
+    if widths is None:
+        lines.append(
+            "- この版の取引の診断には、幅の近似の表が無い（取引の診断の実装 PR 4 より前に走った版。"
+            "過去の版は作り直さない。決定 D44-7）"
+            if missing_old
+            else "- 幅の近似が無い"
+        )
+        return lines
+    if widths.status is WidthStatus.UNAVAILABLE or widths.rows is None:
+        lines.append(f"- 幅の近似を出せない: {widths.reason}（判定は変わらない。D44 §6.2）")
+        return lines
+    lines.extend(
+        [
+            "実際に起きた取引について、ストップロスを今より近くに置いた場合と、利確を入場から近くに"
+            "置いた場合に、損益が R の何倍に変わったかを、保有中の 1 分足から近似した表。1 行で"
+            "変える幅は 1 つだけで、広げる向きは作らない。**値を選ぶためではなく、どちらの向きに"
+            "動かすと良さそうかの材料**で、値は格子の軸（4〜6 試行）で試す。判定には使わない。",
+            "",
+            "- 触れの判定: 保有中の 1 分足（入場の分足から決済の分足の 1 つ前まで）を入場から順に"
+            "見て、決済する側の価格（買いは bid、売りは ask）が新しい水準に届いたら、その水準で決済"
+            "したとみなす。始値が新しいストップロスを越えて始まった分足（窓開け）は始値で、利確を"
+            "越えて始まった分足は水準で決済したとみなす（エンジンと同じ向き）。同じ分足で"
+            "ストップロスと利確の両方に触れたらストップロスが先",
+            "- 保有中に届かず、実際の決済の価格が新しい水準を越えていれば、決済の分足で届いたと"
+            "みなして水準で決済する（決済の分足の始値が新しいストップロスを越えていれば始値）。"
+            "届かなかった取引は実際の決済のまま",
+            "- 近似できない取引: 利確（または決済の原因の記録なし）で決済した取引に、実際の決済の"
+            "価格より遠い利確を当てる行（決済の後の値動きを読まないと分からない）。値で埋めない",
+            "- 損益は R で数える。ストップロスを k 倍の距離に狭めた行は建玉を 1/k 倍とし、損益・"
+            "費用・スワップも 1/k 倍になる（1 R の円の額は同じ）。新しい水準で決済した取引からは、"
+            "価格に入っていない費用（実際の記録の決済のスリッページと、入場と決済の手数料）だけを"
+            "引き、スワップは新しい決済までの付与だけを足す",
+            "- R が決まらない取引は近似しない（件数だけ）。R が決まる取引が"
+            f" {MIN_SEGMENT_TRADES} 件未満の行と、近似できない取引が 1 件でもある行は、合計と"
+            "平均を出さない",
+            "",
+        ]
+    )
+    lines.extend(
+        _table(
+            [
+                "条件",
+                "取引の件数",
+                "R が決まる件数",
+                "新しい水準に触れた件数",
+                "近似できない件数",
+                "合計（R）",
+                "平均（R）",
+            ],
+            [_width_cells(row) for row in widths.rows],
+        )
+    )
+    lines.extend(["", "近似の限界（この表が入れていないこと）:"])
+    lines.extend(f"- {item}" for item in _WIDTH_LIMITS)
+    lines.append("- **再実行の代わりではない**")
     return lines
 
 

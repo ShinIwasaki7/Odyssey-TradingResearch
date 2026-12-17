@@ -87,6 +87,7 @@ from odyssey_fx.evaluation.domain.trade_excursions import (
 )
 from odyssey_fx.evaluation.domain.trade_funnel import unavailable_funnel
 from odyssey_fx.evaluation.domain.trade_segments import unavailable_segments
+from odyssey_fx.evaluation.domain.trade_widths import WidthStatus, unavailable_widths
 from odyssey_fx.evaluation.domain.variant import Variant
 from odyssey_fx.marketdata.domain.bar import Bar, Provenance, ProvenanceKind
 from odyssey_fx.marketdata.domain.errors import HoldoutAccessViolation
@@ -472,12 +473,13 @@ def _report(count: int = 3) -> TradeDiagnosticsReport:
         excursions=available_excursions(measured),
         segments=unavailable_segments("試験: 区分を決めない"),
         funnel=unavailable_funnel("試験: 集計を読まない"),
+        widths=unavailable_widths("試験: 幅の近似を計算しない"),
     )
 
 
 def test_the_report_holds_the_excursions_of_the_same_trades() -> None:
     report = _report()
-    assert report.schema_version == 3
+    assert report.schema_version == 4
     assert report.excursions is not None
     assert report.excursions.status is ExcursionStatus.AVAILABLE
     assert [row.key for row in report.excursions.trades] == [(0, 1), (0, 2), (0, 3)]
@@ -495,7 +497,7 @@ def test_excursions_that_disagree_with_item_1_are_refused() -> None:
     with pytest.raises(KernelValueError, match="carries the\\s+excursions"):
         replace(report, excursions=None)
     with pytest.raises(KernelValueError, match="schema version 1 has no excursions"):
-        replace(report, schema_version=1)
+        replace(report, schema_version=1, diagnostics_version=1, widths=None)
 
 
 def _store(tmp_path: Path) -> FileSystemExperimentStore:
@@ -524,9 +526,10 @@ def test_a_schema_1_report_of_implementation_pr_1_is_still_read(tmp_path: Path) 
     ダイジェスト（版 1 の保存した形の値）と照合できる。"""
     store = _store(tmp_path)
     payload = json.loads(encode(_report()))
-    for name in ("excursions", "segments", "funnel"):
+    for name in ("excursions", "segments", "funnel", "widths"):
         del payload[name]
     payload["schema_version"] = 1
+    payload["diagnostics_version"] = 1
     path = search_directory(store.directory) / "trade_diagnostics_standard.json"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(encode(payload))
@@ -576,7 +579,15 @@ def test_the_subsection_says_why_the_excursions_are_missing() -> None:
     assert "最大含み益・最大含み損・入場の後の値動きを出せない: 1 分足が無い（試験）" in _lines(
         gone
     )
-    old = replace(report, schema_version=1, excursions=None, segments=None, funnel=None)
+    old = replace(
+        report,
+        schema_version=1,
+        diagnostics_version=1,
+        excursions=None,
+        segments=None,
+        funnel=None,
+        widths=None,
+    )
     assert "取引の診断の実装 PR 2 より前に走った版" in _lines(old)
 
 
@@ -614,6 +625,7 @@ def _fold(count: int = 2) -> Any:
         timings=tuple(FillTiming(entry=_ENTRY, exit=_at(3)) for _ in trades),
         run_interval=Interval(UtcTime.parse("2019-03-01T00:00:00Z"), _RUN_END),
         position_count=len(trades),
+        swaps=None,
     )
     return stage._FoldTrades(
         fold_index=0,
@@ -636,8 +648,9 @@ def test_the_stage_asks_the_port_for_each_trade_inside_its_run() -> None:
     )
     assert isinstance(source, MinuteBarSource)
     fold = _fold()
-    excursions = stage._excursions(Variant.CANDIDATE, [fold], source)
+    excursions, widths = stage._minute_measures(Variant.CANDIDATE, [fold], source)
     assert excursions.status is ExcursionStatus.AVAILABLE
+    assert widths.status is WidthStatus.AVAILABLE
     assert [row.mfe_r for row in excursions.trades] == [_d("0.56"), _d("0.56")]
     expected = (Variant.CANDIDATE, fold.facts.run_interval, Interval(_ENTRY, _RUN_END))
     assert source.calls == [expected, expected]
@@ -645,19 +658,20 @@ def test_the_stage_asks_the_port_for_each_trade_inside_its_run() -> None:
 
 def test_unreadable_minute_bars_make_only_the_excursions_unavailable() -> None:
     source = _Source(MinuteBarsUnavailable("1 分足の系列が無い（試験）"))
-    excursions = stage._excursions(Variant.STANDARD, [_fold()], source)
+    excursions, widths = stage._minute_measures(Variant.STANDARD, [_fold()], source)
     assert excursions.status is ExcursionStatus.UNAVAILABLE
     assert "1 分足の系列が無い（試験）" in (excursions.reason or "")
+    assert widths.status is WidthStatus.UNAVAILABLE and widths.reason == excursions.reason
     assert len(source.calls) == 1
-    wired = stage._excursions(Variant.STANDARD, [_fold()], None)
-    assert wired.reason == "1 分足の読み出しが結線されていない"
+    wired, wired_widths = stage._minute_measures(Variant.STANDARD, [_fold()], None)
+    assert wired.reason == wired_widths.reason == "1 分足の読み出しが結線されていない"
 
 
 def test_a_read_outside_the_limits_is_not_caught_by_the_stage() -> None:
     """読みの制限の外への要求は「出せない」にせず、構造エラーのまま止まる（D44 §6.2 の E5）。"""
     source = _Source(MinuteWindowViolation("試験の読みの制限"))
     with pytest.raises(MinuteWindowViolation):
-        stage._excursions(Variant.STANDARD, [_fold()], source)
+        stage._minute_measures(Variant.STANDARD, [_fold()], source)
     source = _Source(HoldoutAccessViolation("試験の封印"))
     with pytest.raises(HoldoutAccessViolation):
-        stage._excursions(Variant.STANDARD, [_fold()], source)
+        stage._minute_measures(Variant.STANDARD, [_fold()], source)

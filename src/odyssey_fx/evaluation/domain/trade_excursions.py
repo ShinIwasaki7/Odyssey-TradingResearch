@@ -69,6 +69,7 @@ __all__ = [
     "available_excursions",
     "excursion_tables",
     "minute_read_window",
+    "require_minute_bars",
     "require_minute_window",
     "trade_excursion",
     "unavailable_excursions",
@@ -324,7 +325,8 @@ def _ratio(value: Decimal, unit: Decimal) -> Decimal:
         return value / unit
 
 
-def _require_minute_bars(bars: Sequence[Bar]) -> None:
+def require_minute_bars(bars: Sequence[Bar]) -> None:
+    """1 分足が始まりの昇順で重ならないことを確かめる（項目 2・3・4・10 の材料。D44 §3.1）。"""
     previous: UtcTime | None = None
     for bar in bars:
         if not isinstance(bar, Bar):
@@ -381,7 +383,7 @@ def trade_excursion(
         raise KernelValueError("trade_excursion requires a positive pip size")
     if price_r is not None and (not isinstance(price_r, Decimal) or price_r <= 0):
         raise KernelValueError("trade_excursion requires a positive price R or None")
-    _require_minute_bars(bars)
+    require_minute_bars(bars)
     entry_time = timing.entry_time
     entry_start = _minute_floor(entry_time)
     holding_end = timing.holding_end

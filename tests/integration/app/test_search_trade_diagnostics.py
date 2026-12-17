@@ -76,6 +76,7 @@ from odyssey_fx.evaluation.domain.trade_excursions import (
 )
 from odyssey_fx.evaluation.domain.trade_funnel import FunnelStatus
 from odyssey_fx.evaluation.domain.trade_segments import SegmentStatus
+from odyssey_fx.evaluation.domain.trade_widths import WIDTH_CONDITIONS, WidthStatus
 from odyssey_fx.evaluation.domain.variant import VARIANTS, Variant
 from odyssey_fx.marketdata.domain.bar import Bar
 from odyssey_fx.marketdata.domain.errors import HoldoutAccessViolation
@@ -428,6 +429,10 @@ def test_no_lookahead_1_the_judgement_is_the_same_with_and_without_the_excursion
         assert missing is not None and missing.excursions is not None
         assert missing.excursions.status is ExcursionStatus.UNAVAILABLE
         assert "1m/bid series" in (missing.excursions.reason or "")
+        # 項目 10（幅の近似。実装 PR 4）も 1 分足が読めなければ同じ理由で出さない。
+        assert made.widths is not None and made.widths.status is WidthStatus.AVAILABLE
+        assert missing.widths is not None and missing.widths.status is WidthStatus.UNAVAILABLE
+        assert missing.widths.reason == missing.excursions.reason
         # 項目 1 は 1 分足によらず同じ。
         assert missing.costs == made.costs
 
@@ -673,3 +678,35 @@ def test_no_lookahead_1_the_judgement_is_the_same_without_the_segments_and_the_f
         assert missing.funnel.status is FunnelStatus.UNAVAILABLE
         made = read_trade_diagnostics(_directory(setup.out), variant)
         assert made is not None and missing.costs == made.costs
+
+
+# --- 実装 PR 4: ストップロスと利確の幅の近似 ----------------------------------------------------
+
+
+def test_the_widths_are_approximated_for_every_target_trade(setup: _Setup) -> None:
+    """幅の近似は項目 1 と同じ取引について、R が決まる取引だけが 6 つの条件の値を持つ。"""
+    directory = _directory(setup.out)
+    for variant in VARIANTS:
+        report = read_trade_diagnostics(directory, variant)
+        assert report is not None and report.widths is not None
+        widths = report.widths
+        assert widths.status is WidthStatus.AVAILABLE, widths.reason
+        assert [row.key for row in widths.trades] == [
+            (row.fold_index, row.trade_seq) for row in report.trades
+        ]
+        for row, approximated in zip(report.trades, widths.trades, strict=True):
+            assert approximated.actual_r == row.in_r(row.trade_profit)
+            expected = () if row.price_r is None else WIDTH_CONDITIONS
+            assert tuple(item.condition for item in approximated.results) == expected
+        assert widths.rows is not None and len(widths.rows) == 1 + len(WIDTH_CONDITIONS)
+        assert all(item.trade_count == len(report.trades) for item in widths.rows)
+
+
+def test_the_report_shows_item_10_only_in_the_diagnosis(setup: _Setup) -> None:
+    text = (_directory(setup.out) / "report.md").read_text(encoding="utf-8")
+    judged, diagnosis = text.split("## 9. 診断（判定に使わない）")
+    assert "幅の近似" not in judged
+    heading = "##### 10. ストップロスと利確の幅の近似（狭める向きだけ。再実行の代わりではない）"
+    assert diagnosis.count(heading) == 2
+    assert diagnosis.count("- **再実行の代わりではない**") == 2
+    assert "| 実際の損益（今のまま） |" in diagnosis
