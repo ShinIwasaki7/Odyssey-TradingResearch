@@ -23,7 +23,7 @@ from decimal import ROUND_HALF_EVEN, Decimal, localcontext
 from pathlib import Path
 from typing import Final
 
-from odyssey_fx.common.money import kernel_context
+from odyssey_fx.common.money import decimal_from_int, kernel_context
 from odyssey_fx.evaluation.application.screening_stage import (
     SCREENING_ARTIFACT_SCHEMA,
     ScreeningArtifact,
@@ -180,7 +180,7 @@ def screening_json_bytes(artifact: ScreeningArtifact) -> bytes:
 def _fixed(value: Decimal, places: int = 2) -> str:
     """表示の丸め（固定の Decimal の文脈で行い、呼び出し元の文脈に左右されない）。"""
     with localcontext(kernel_context()):
-        quantum = Decimal(1).scaleb(-places)
+        quantum = decimal_from_int(1).scaleb(-places)
         rounded = value.quantize(quantum, rounding=ROUND_HALF_EVEN)
         if rounded == 0:
             # 丸めて 0 になった負の値に符号を付けない（「−0.00」と出さない）。
