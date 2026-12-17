@@ -127,10 +127,66 @@ REBUILD_TIMEOUT_SECONDS: Final = 240
 SYSTEM_PATH: Final = ("/usr/bin", "/bin", "/usr/sbin", "/sbin")
 #: 研究の実行基盤の画面の言葉（D43 §9。コード・設計書・issue の言葉は「実行器」のまま。仮置き 18）。
 RUNNER_NAME: Final = "研究の実行基盤"
-#: 止まりの理由の識別子を画面に出す言葉（D43 §9。2026-12-16 の人間の決定）。表に無い理由は識別子
-#: のまま出す（言葉を決めていない理由を推し量って言い換えない）。issue・ログの言葉は変えない（仮置き
-#: 18）。
-_REASON_WORDS: Final = {"HUMAN_PAUSE": "人間が止めています"}
+#: 止まりの理由の識別子を画面に出す言葉（D43 §9。`HUMAN_PAUSE` は 2026-12-16 の人間の決定 14、
+#: ほかは決定 16・17）。研究の実行基盤の理由の表（`tools/ops/research_runner/reasons.py` の
+#: `REASONS`）の全部の識別子を持ち、言葉は各行の問いの文（D25 §4.7）と「起きたこと」（D25 §4.6）に
+#: 合わせて、なぜ止まったかを 1 文で言う（識別子を添えない）。表に無い理由は識別子のまま出す
+#: （言葉を決めていない理由を推し量って言い換えない）。issue・ログの言葉は変えない（仮置き 18）。
+#: 実行基盤の理由が増えたら試験が落ちる（`test_d43_screens.py`）。
+_REASON_WORDS: Final = {
+    # 範囲「全体」（「未解除の理由」に出る）。
+    "SAME_FAILURE_TWICE": "同じ種類の失敗が 2 回続きました",
+    "COST_RISK": "費用が発生しうる段に来ました",
+    "SEALED_NEEDED": "封印したデータか手元の旧データに触れる段に来ました",
+    "DISK_LOW": "自動で消しても Mac のディスクの空きが足りません",
+    "USAGE_LIMIT": "Claude の利用上限で、AI の作業役が動けません",
+    "REJECT_THREE_IN_A_ROW": "カードの棄却が 3 枚続きました",
+    "QUEUE_EMPTY": "待っているカードが無く、AI も新しいカードを書けませんでした",
+    "HUMAN_PAUSE": "人間が止めています",
+    "TOOL_FAILURE_GLOBAL": (
+        "前提の道具がそろっていないか、AI の作業役の後に読むだけのはずの材料の写しが"
+        "変わっていました"
+    ),
+    "MERGE_BYPASSED": "研究の実行基盤が頼んだ PR の merge が、main の守りの規則を迂回しました",
+    "BINDING_MIRROR_CONFLICT": (
+        "Mac のカードの記録の写しを S3 に置こうとしたら、別の中身が既にありました"
+    ),
+    # 範囲「カードと全体」「PR に合わせる」（両方の欄に出うる）。
+    "LEDGER_CHECK_FAILED": "試行の台帳か実行記録の、コミットの前の確かめに通りません",
+    "MERGE_STALLED": "研究の実行基盤の PR が、時間内に merge されていません",
+    # 範囲「AWS の起動」（「AWS の起動」の欄に出る）。
+    "CLOUD_BUDGET": "今月の AWS の費用の見込みが上限を超えるか、計算機を起こす権限が外されました",
+    # 範囲「カード」（止まっているカードの行に出る）。
+    "RUN_OVER_ESTIMATE": "バックテストが見積もりの 2 倍の時間を超えたので、一時停止しています",
+    "HUMAN_CARD_STOP": "人間がこのカードを止めています",
+    "CHANGE_OUT_OF_RULES": "次の版の変更が、承認済みの規則では決められません",
+    "VALUE_MISSING": "次の版の変更の具体的な値が、分析メモにありません",
+    "CHANGE_PREREG_REJECTED": "次の版の事前登録が、読み込み・コンパイル・照合の検査を通りません",
+    "CONVERSION_STALE": "円以外の通貨ペアのバックテストが、換算の上限で止まりました",
+    "RUN_FAILED": "バックテストの実行が失敗しました",
+    "VERSION_DIR_CONFLICT": "結果を正本に反映する前に、正本が取ってきた時点から変わっていました",
+    "RUN_ARTIFACT_CONFLICT": (
+        "同じバックテストの結果が研究の置き場に既にあり、中身が違いました"
+        "（同じ入力で結果が違う疑い）"
+    ),
+    "TOOL_FAILURE": "道具が失敗しました（1 回やり直しても失敗）",
+    "AMBIGUOUS_RULE": "承認済みの規則の当て方が 1 つに決まりません",
+    "WORKER_FAILED": "AI の作業役が、決まった出力を書かずに 2 回終わりました",
+    "CI_FAILED": "定型の PR が CI（GitHub の自動の検査）に通りません",
+    "REPRO_MISMATCH": "元の実験の再現が一致しません",
+    "GATE_FAILED": "一巡の確かめ（関門の機械の項目）に通りません",
+    "VERIFIER_FAILED": "確かめ役が 2 回続けて不合格にしました",
+    "REVIEW_FAILED": "審査を終えられません（審査の道具の読み込みの誤り、または途中で止まった）",
+    "REVIEW_NEEDS_DECLARATION": "審査の道具が申告のファイルを求めています",
+    "REVIEW_DEFERRED": "審査が保留になりました",
+    "FIXATION_TOOL_MISSING": "審査は「進める」でしたが、候補を固定する道具がまだありません",
+    "FIXATION_CHECK_FAILED": "候補を固定する前の確かめで止まりました",
+    "MAIN_CHECKOUT_NOT_READY": (
+        "最終検証の手前で、主の作業木に未コミットの変更があるか GitHub の main と食い違ったまま"
+        " 1 日たちました"
+    ),
+    "FINAL_VALIDATION_FAILED": "最終検証が終わりませんでした",
+}
 #: 作り直しに失敗したときの注意の文の、2 つの研究の画面の名前（D43 §9 の「戦略と結果」。ログの
 #: 言葉は変えない。仮置き 18）。
 _LOCAL_SCREEN: Final = "戦略と結果（手元）"
@@ -512,8 +568,12 @@ def _running(row: CardRow, costs: Costs | None) -> str:
 
 
 def _reasons_text(reasons: Sequence[str]) -> str:
-    """止まりの理由の並びを画面の言葉にする（`_REASON_WORDS` に無い理由は識別子のまま）。"""
-    return "、".join(_REASON_WORDS.get(reason, reason) for reason in reasons)
+    """止まりの理由の並びを画面の言葉にする（`_REASON_WORDS` に無い理由は識別子のまま）。
+
+    2 つ以上の理由は「／」で区切る（言葉の中に「、」があるので、「、」でつなぐと切れ目が読めない。
+    D43 §9.1 の決定 16・17）。
+    """
+    return "／".join(_REASON_WORDS.get(reason, reason) for reason in reasons)
 
 
 def _stopped(row: CardRow, issue_base: str | None) -> str:

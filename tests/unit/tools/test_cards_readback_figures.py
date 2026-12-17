@@ -28,6 +28,7 @@ from tools.ops.research_runner.figure_store import (
     RESULT_BOUNDARY,
     RESULT_CHECK_FAILED,
     RESULT_LOST,
+    RESULTS,
     RUNNING,
     FigureRecord,
     FigureStore,
@@ -38,8 +39,34 @@ MISMATCH = "<p class='figure-reason'>カードが台本の後に変わった。�
 MAKING = "<p class='figure-reason'>図を作っている</p>"
 
 
+#: 諦めた記録の結果の識別子ごとの画面の言葉（D43 §9 の決定 16・17）。
+GAVE_UP_WORDS = {
+    RESULT_CHECK_FAILED: "台本が機械の検査に落ちた",
+    RESULT_LOST: "AI の図の書き手が結果を残さずに消えた（研究の実行基盤の再起動など）",
+    RESULT_BOUNDARY: "AI の図の書き手の後に、読むだけのはずの材料の写しが変わっていた",
+}
+
+
 def _gave_up(result: str) -> str:
-    return f"<p class='figure-reason'>作るのを諦めた: {result}。作り直しは figures-reset</p>"
+    """諦めたときの 1 文（`result` は結果の識別子。言葉の無いものは「不明」）。"""
+    reason = GAVE_UP_WORDS.get(result, "不明")
+    return (
+        f"<p class='figure-reason'>図を作るのを諦めた（理由: {reason}）。作り直すには、"
+        "主の作業木で次のコマンドを打つ: uv run python -m tools.ops.research_runner "
+        f"figures-reset {CARD_ID}</p>"
+    )
+
+
+def test_the_gave_up_words_cover_every_result_and_show_no_identifier() -> None:
+    """諦めた記録の結果の識別子は、すべて画面の言葉を持つ。言葉にも諦めたときの文にも、英字の
+    識別子・設計書の番号・「実行器」を出さない（D43 §9 の決定 16・17。仮置き 18）。"""
+    words = readback._GAVE_UP_WORDS
+    assert set(words) == set(RESULTS)
+    for result in RESULTS:
+        text = readback.FIGURE_GAVE_UP.format(reason=words[result], card=CARD_ID)
+        assert not re.search(r"[A-Z]{2,}_|\bD\d\d|§|実行器", text), text
+    for result, word in GAVE_UP_WORDS.items():
+        assert words[result] == word
 
 
 def _card() -> bytes:
