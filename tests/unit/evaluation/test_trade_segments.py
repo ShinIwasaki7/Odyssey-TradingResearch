@@ -243,7 +243,8 @@ def test_29_trades_in_a_segment_show_only_counts_and_30_show_the_values() -> Non
     assert shown.total == Money(_d("8000"), _JPY)
     assert shown.mean_r is not None and abs(shown.mean_r - _d("8000") / 30 / 5000) < _d("1e-20")
     assert shown.win_rate == _d("20") / _d("30")
-    assert shown.median_holding_seconds is None  # 時間帯の表は保有の中央値を持たない
+    # 4 つの表は同じ列（設計の改訂: 人間の決定 2026-12-17）。保有は 4 時間 = 14,400 秒。
+    assert shown.median_holding_seconds == _d("14400")
     assert table[TradingSession.TOKYO.value].trade_count == 0
 
 
@@ -267,7 +268,7 @@ def test_the_close_cause_table_has_the_median_holding_and_a_row_without_cause() 
     assert list(table) == ["STOP_LOSS", "TAKE_PROFIT", "STRATEGY_EXIT", "EMERGENCY", "NOT_RECORDED"]
     stop = table["STOP_LOSS"]
     assert stop.median_holding_seconds == _d("55800")
-    assert stop.win_rate is None  # 決済の理由の表は勝率を持たない
+    assert stop.win_rate == _d("0")  # 4 つの表は同じ列。30 件とも負け
     assert table["NOT_RECORDED"].trade_count == 2
 
 
@@ -579,8 +580,11 @@ def test_the_subsection_shows_items_5_to_9_after_items_2_to_4() -> None:
     ]
     positions = [tail.index(heading) for heading in headings]
     assert positions == sorted(positions)
-    assert f"| ロンドン・ニューヨークの重なり | 3 | {_FEW} | {_FEW} | {_FEW} |" in tail
-    assert f"| 利確 | 3 | {_FEW} | {_FEW} | {_FEW} |" in tail
+    header = "| 件数 | 合計（円） | 平均（R） | 勝率 | 保有時間の中央値 |"
+    assert tail.count(header) == 4
+    assert f"| ロンドン・ニューヨークの重なり | 3 | {_FEW} | {_FEW} | {_FEW} | {_FEW} |" in tail
+    assert f"| 利確 | 3 | {_FEW} | {_FEW} | {_FEW} | {_FEW} |" in tail
+    assert f"| 月 | 3 | {_FEW} | {_FEW} | {_FEW} | {_FEW} |" in tail
     assert "原因の記録なし" not in tail  # 0 件なら行を出さない
     assert "| 土 |" not in tail and "| 月 | 3 |" in tail
     assert "並べた区分は計 16 個（時間帯 5・決済の理由 4・向き 2・曜日 5）" in tail
@@ -594,10 +598,10 @@ def test_the_subsection_shows_items_5_to_9_after_items_2_to_4() -> None:
 def test_the_subsection_shows_the_values_of_30_trades() -> None:
     """30 件（勝ち 15 件 600 円・負け 15 件 −400 円）: 合計 3,000 円、平均 0.02 R、勝率 50%。"""
     text = _lines(_report(30))
-    assert "| ロンドン・ニューヨークの重なり | 30 | 3000 | 0.02 | 50.0% |" in text
-    assert "| 利確 | 30 | 3000 | 0.02 | 4時間 |" in text
-    assert "| 買い | 30 | 3000 | 0.02 | 50.0% |" in text
-    assert "| 月 | 30 | 3000 | 0.02 |" in text
+    assert "| ロンドン・ニューヨークの重なり | 30 | 3000 | 0.02 | 50.0% | 4時間 |" in text
+    assert "| 利確 | 30 | 3000 | 0.02 | 50.0% | 4時間 |" in text
+    assert "| 買い | 30 | 3000 | 0.02 | 50.0% | 4時間 |" in text
+    assert "| 月 | 30 | 3000 | 0.02 | 50.0% | 4時間 |" in text
 
 
 def test_the_subsection_says_why_the_segments_are_missing() -> None:

@@ -110,53 +110,62 @@ td.few{color:var(--muted);text-align:center;font-size:13px;background:#fafbfc}
 <tr><td>24 時間</td><td>398</td><td>14</td><td>+0.21</td><td>+0.08</td><td>54%</td></tr>
 </table>
 
-<h4>5. 時間帯ごとの損益（入場の時刻。各市場の現地時刻の窓）</h4>
+<h4>5. 時間帯ごとの損益（入場の時刻。各市場の現地時刻の窓。夏時間に従う）</h4>
+<p class="note">表 5・6・7・9 は同じ列（件数・合計・平均（R）・勝率・保有時間の中央値）を持つ（D44 v0.7 の第3.3節。人間の決定 2026-12-17 による設計の改訂）。</p>
 <table>
-<tr><th>時間帯</th><th>件数</th><th>合計（円）</th><th>平均（R）</th><th>勝率</th></tr>
-<tr><td>東京（9:00〜15:00 東京時刻）</td><td>52</td><td class="neg">−22,000</td><td class="neg">−0.11</td><td>33%</td></tr>
-<tr><td>ロンドン（8:00〜16:30 ロンドン時刻。重なりを除く）</td><td>141</td><td>+31,000</td><td>+0.05</td><td>41%</td></tr>
-<tr><td>ロンドン・ニューヨークの重なり</td><td>118</td><td>+12,000</td><td>+0.03</td><td>40%</td></tr>
-<tr><td>ニューヨーク（8:00〜17:00 ニューヨーク時刻。重なりを除く）</td><td>77</td><td class="neg">−9,000</td><td class="neg">−0.03</td><td>38%</td></tr>
-<tr><td>どれにも入らない</td><td>24</td><td class="few" colspan="3">件数が少ない（30 件未満）</td></tr>
+<tr><th>時間帯</th><th>件数</th><th>合計（円）</th><th>平均（R）</th><th>勝率</th><th>保有時間の中央値</th></tr>
+<tr><td>東京（9:00〜15:00 東京時刻）</td><td>52</td><td class="neg">−22,000</td><td class="neg">−0.11</td><td>33%</td><td>7 時間 40 分</td></tr>
+<tr><td>ロンドン（8:00〜16:30 ロンドン時刻。重なりを除く）</td><td>141</td><td>+31,000</td><td>+0.05</td><td>41%</td><td>9 時間 5 分</td></tr>
+<tr><td>ロンドン・ニューヨークの重なり</td><td>118</td><td>+12,000</td><td>+0.03</td><td>40%</td><td>8 時間 20 分</td></tr>
+<tr><td>ニューヨーク（8:00〜17:00 ニューヨーク時刻。重なりを除く）</td><td>77</td><td class="neg">−9,000</td><td class="neg">−0.03</td><td>38%</td><td>10 時間 50 分</td></tr>
+<tr><td>どれにも入らない</td><td>24</td><td class="few" colspan="4">件数が少ない（30 件未満）</td></tr>
 </table>
 
 <h4>6. 決済の理由ごとの損益</h4>
 <table>
-<tr><th>決済の理由</th><th>件数</th><th>合計（円）</th><th>平均（R）</th><th>保有の中央値</th></tr>
-<tr><td>ストップロス</td><td>236</td><td class="neg">−420,000</td><td class="neg">−1.02</td><td>5 時間 10 分</td></tr>
-<tr><td>利確</td><td>98</td><td>+356,000</td><td>+2.01</td><td>1 日 3 時間</td></tr>
-<tr><td>戦略の出口</td><td>71</td><td>+79,000</td><td>+0.62</td><td>2 日 1 時間</td></tr>
-<tr><td>緊急</td><td>0</td><td class="few" colspan="3">件数が少ない（30 件未満）</td></tr>
-<tr><td>原因の記録なし</td><td>7</td><td class="few" colspan="3">件数が少ない（30 件未満）</td></tr>
+<tr><th>決済の理由</th><th>件数</th><th>合計（円）</th><th>平均（R）</th><th>勝率</th><th>保有時間の中央値</th></tr>
+<tr><td>ストップロス</td><td>236</td><td class="neg">−420,000</td><td class="neg">−1.02</td><td>0%</td><td>5 時間 10 分</td></tr>
+<tr><td>利確</td><td>98</td><td>+356,000</td><td>+2.01</td><td>100%</td><td>1 日 3 時間</td></tr>
+<tr><td>戦略の出口</td><td>71</td><td>+79,000</td><td>+0.62</td><td>58%</td><td>2 日 1 時間</td></tr>
+<tr><td>緊急</td><td>0</td><td class="few" colspan="4">件数が少ない（30 件未満）</td></tr>
+<tr><td>原因の記録なし</td><td>7</td><td class="few" colspan="4">件数が少ない（30 件未満）</td></tr>
 </table>
+<p class="note">「原因の記録なし」の行は 0 件なら出さない（土・日の行も同じ）。</p>
 
 <h4>7. 売買の向きごとの損益</h4>
 <table>
-<tr><th>向き</th><th>件数</th><th>合計（円）</th><th>平均（R）</th><th>勝率</th></tr>
-<tr><td>買い</td><td>268</td><td>+38,000</td><td>+0.03</td><td>40%</td></tr>
-<tr><td>売り</td><td>144</td><td class="neg">−22,000</td><td class="neg">−0.03</td><td>37%</td></tr>
+<tr><th>向き</th><th>件数</th><th>合計（円）</th><th>平均（R）</th><th>勝率</th><th>保有時間の中央値</th></tr>
+<tr><td>買い</td><td>268</td><td>+38,000</td><td>+0.03</td><td>40%</td><td>9 時間 0 分</td></tr>
+<tr><td>売り</td><td>144</td><td class="neg">−22,000</td><td class="neg">−0.03</td><td>37%</td><td>8 時間 30 分</td></tr>
 </table>
 
 <h4>8. 取引機会から約定までの通過件数（組の検証区間の run の和）</h4>
 <table>
 <tr><th>段</th><th>件数</th><th>次の段へ進まなかった件数と理由</th></tr>
-<tr><td>評価された回数</td><td>186,400</td><td style="text-align:left">（取引機会を作らなかった評価）</td></tr>
-<tr><td>取引機会ができた</td><td>2,310</td><td style="text-align:left">期限切れ 1,204・追い越し 380・市場の状態で無効 241・同時の上限 52・注文の試みの拒否 2・run の終わり 0</td></tr>
-<tr><td>注文が受け付けられた</td><td>431</td><td style="text-align:left">受付の前の拒否 0（リスク 0・候補なし 0・ほか 0）</td></tr>
-<tr><td>約定した</td><td>431</td><td style="text-align:left">区間の終わりで未決済 19</td></tr>
+<tr><td>評価された回数</td><td>186,400</td><td style="text-align:left">（1 回の評価が作る取引機会の数は決まっていないので、差は出さない）</td></tr>
+<tr><td>取引機会ができた</td><td>2,310</td><td style="text-align:left">run の終わり 0・期限切れ 1,204・市場の状態で無効 241・新しい機会に置き換えられた 380・ほかの機会の注文の受付で閉じた 0・同時に持てる機会の上限 52・注文が受付の前に拒否された 2</td></tr>
+<tr><td>注文が受け付けられた</td><td>431</td><td style="text-align:left">受け付けられたが約定しなかった（期限切れ・run の終わりなど） 0</td></tr>
+<tr><td>約定した</td><td>431</td><td style="text-align:left">完了取引にならなかった（run の終わりで未決済の建玉など） 19</td></tr>
 <tr><td>完了取引</td><td>412</td><td style="text-align:left"></td></tr>
 </table>
-<p class="note">部品の条件ごとの「満たした回数」（例: トレンドの判定を満たした評価の割合）は、記録から数え直せるかを実装 PR 3 で確かめる（仮置き 14）。数えられれば、この表の上に行が増える。</p>
-
-<h4>9. 曜日ごとの損益（入場の取引日。ニューヨーク 17 時の区切り）</h4>
+<p class="note">注文が受付の前に拒否された機会（2 件）の拒否の理由: リスク 2・候補なし 0・run の終わり 0・データの誤り 0・週末の持ち越しの禁止 0・保護（ストップロス）の不正 0。</p>
+<p class="note">部品の条件ごとの「満たした回数」（判断履歴の部品の出力から数え直した。D44 v0.7 の第3.3節の 8）:</p>
 <table>
-<tr><th>曜日</th><th>件数</th><th>合計（円）</th><th>平均（R）</th></tr>
-<tr><td>月</td><td>78</td><td>+5,000</td><td>+0.01</td></tr>
-<tr><td>火</td><td>85</td><td class="neg">−12,000</td><td class="neg">−0.03</td></tr>
-<tr><td>水</td><td>90</td><td>+20,000</td><td>+0.05</td></tr>
-<tr><td>木</td><td>83</td><td>+9,000</td><td>+0.02</td></tr>
-<tr><td>金</td><td>76</td><td class="neg">−6,000</td><td class="neg">−0.02</td></tr>
+<tr><th>条件（部品の使用箇所.出力の名前）</th><th>評価の回数</th><th>満たした回数</th><th>満たした割合</th></tr>
+<tr><td>h4_trend.condition</td><td>4,660</td><td>2,050</td><td>44.0%</td></tr>
+<tr><td>h1_wave.valid</td><td>18,640</td><td>930</td><td>5.0%</td></tr>
 </table>
+
+<h4>9. 曜日ごとの損益（入場の取引日。ニューヨーク 17 時の区切り。終わりの日の曜日）</h4>
+<table>
+<tr><th>曜日</th><th>件数</th><th>合計（円）</th><th>平均（R）</th><th>勝率</th><th>保有時間の中央値</th></tr>
+<tr><td>月</td><td>78</td><td>+5,000</td><td>+0.01</td><td>39%</td><td>8 時間 50 分</td></tr>
+<tr><td>火</td><td>85</td><td class="neg">−12,000</td><td class="neg">−0.03</td><td>36%</td><td>9 時間 10 分</td></tr>
+<tr><td>水</td><td>90</td><td>+20,000</td><td>+0.05</td><td>42%</td><td>8 時間 40 分</td></tr>
+<tr><td>木</td><td>83</td><td>+9,000</td><td>+0.02</td><td>40%</td><td>9 時間 0 分</td></tr>
+<tr><td>金</td><td>76</td><td class="neg">−6,000</td><td class="neg">−0.02</td><td>38%</td><td>7 時間 30 分</td></tr>
+</table>
+<p class="note">この組の表 5・6・7・9 に並べた区分は計 17 個（時間帯 5・決済の理由 5・向き 2・曜日 5）。もう 1 つの組にも同じ表がある。区分が多いほど、たまたま良い・悪い区分が 1 つ以上見つかりやすい。</p>
 
 <h4>10. ストップロス・利確の幅の近似（再実行ではない）</h4>
 <div class="box warn"><strong>近似の限界</strong>: 記録の中の値動き（入場から実際の決済まで）だけで決めた。実際の決済のときの水準より遠い水準は近似できない。後の取引との重なり・複利・戦略の出口の動きの変化を入れていない。<strong>値を選ぶためではなく、どちらの向きに動かすと良さそうかの材料</strong>。値は格子（4〜6 試行）で試す。</div>
@@ -186,6 +195,7 @@ td.few{color:var(--muted);text-align:center;font-size:13px;background:#fafbfc}
 <tr><td>費用の前は利益、後は損失（表 1）</td><td>取引の頻度・時間足の見直し</td><td style="text-align:left">費用は固定値</td></tr>
 <tr><td>少数の大勝ちが利益の大部分（既にある利益の集中度）</td><td>トレンド追随の特性か、偶然か</td><td style="text-align:left">研究期間の中では決められない</td></tr>
 <tr><td>1 つの時間帯・曜日・向きだけが良い・悪い（表 5・7・9）</td><td>その区分に頼っている（偶然の可能性が高い）</td><td style="text-align:left">区分で絞る変更も、ほかの変更と同じに次の版として走らせる（人間の決定 D44-5）。区分が多いほど偶然の偏りが見つかり、偶然かどうかは封印した期間の最終検証で初めて分かる</td></tr>
+<tr><td>満たした割合の小さい条件（表 8 の下の条件ごとの「満たした回数」）</td><td>条件を絞りすぎていないか</td><td style="text-align:left"></td></tr>
 </table>
 <p class="note">この見本はリンク・スクリプト・外部の読み込みを持たない 1 枚の HTML。数値はすべて人工。</p>
 </section>

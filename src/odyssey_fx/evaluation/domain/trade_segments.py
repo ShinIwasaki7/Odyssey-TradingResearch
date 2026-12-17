@@ -2,20 +2,22 @@
 
 研究の一巡で走った run の取引を、次の 4 つの切り口（区分）に分けて並べる（D44 §3.3）。
 
-- 項目 5「時間帯ごとの損益」（決定 D44-3、仮置き 20）: 入場の時刻を、各市場の現地時刻の窓（東京
+- 項目 5「時間帯ごとの損益」（決定 D44-3、前提の決定 20）: 入場の時刻を、各市場の現地時刻の窓（東京
   9:00〜15:00、ロンドン 8:00〜16:30、ニューヨーク 8:00〜17:00。夏時間に従う）で 5 つの区分に分ける。
   ロンドンとニューヨークの重なりは別の区分、どの窓にも入らない時刻も 1 つの区分。1 取引を 1 つの
   区分に入れる。
 - 項目 6「決済の理由ごとの損益」: 決済の原因 4 語（ストップロス・利確・戦略の出口・緊急）と、原因の
   記録の無い取引の行。
 - 項目 7「売買の向きごとの損益」: 買い・売り。
-- 項目 9「曜日ごとの損益」（仮置き 6）: 入場の時点の取引日（取引カレンダーの取引日の境界。初版の
+- 項目 9「曜日ごとの損益」（前提の決定 6）: 入場の時点の取引日（取引カレンダーの取引日の境界。初版の
   カレンダーではニューヨーク 17 時）の曜日。取引日は終わりの日の現地日付で呼ぶ（D03 §3.4.1。日曜
   17 時〜月曜 17 時は月曜）。
 
-区分ごとに件数を必ず持ち、件数の守り（決定 D44-4: 30 件未満の区分は平均・割合・合計・中央値を出さず
-件数だけ。中央値は仮置き 21）を当てる。平均（R）は R が決まる取引の件数で、合計（円）・勝率・保有の
-中央値は区分の取引の件数で守る（項目 1 の表と同じ考え）。
+4 つの表はどれも同じ列（件数・合計（円）・平均（R）・勝率・保有時間の中央値）を持つ（D44 §3.3
+の共通の列。設計の改訂: 人間の決定 2026-12-17、D44 §0.7 の 5）。区分ごとに件数を必ず持ち、件数の
+守り（決定 D44-4: 30 件未満の区分は平均・割合・合計・中央値を出さず件数だけ。中央値は前提の決定
+21）を当てる。平均（R）は R が決まる取引の件数で、合計（円）・勝率・保有の中央値は区分の取引の
+件数で守る（D44 §0.7 の 6）。
 
 時間帯の窓の時刻は IANA の時刻帯のデータベース（`zoneinfo`。取引カレンダーと同じ時刻の規則）で
 現地時刻に直して決める（D44 §3.3 の 5・§10.3）。窓は半開区間 [始まり, 終わり) とする。
@@ -187,11 +189,6 @@ SEGMENT_KEYS: Final[dict[SegmentKind, tuple[str, ...]]] = {
     SegmentKind.WEEKDAY: tuple(day.value for day in TradingWeekday),
 }
 
-#: 勝率を出す切り口（D44 §3.3 の 5・7）。
-_WIN_RATE_KINDS: Final = frozenset({SegmentKind.SESSION, SegmentKind.SIDE})
-#: 保有の中央値を出す切り口（D44 §3.3 の 6）。
-_HOLDING_KINDS: Final = frozenset({SegmentKind.CLOSE_CAUSE})
-
 
 def _require_count(value: object, label: str) -> None:
     if isinstance(value, bool) or not isinstance(value, int) or value < 0:
@@ -268,7 +265,8 @@ class SegmentRow:
     - `total`（合計。円）・`win_rate`（勝率。勝ちの件数 ÷ 件数。損益 0 は分母に入る）・
       `median_holding_seconds`（保有時間の中央値。秒）は `trade_count` が下限以上のときだけ、
       `mean_r`（平均。R）は `r_count` が下限以上のときだけ持つ。
-    - 勝率は時間帯と向きの表だけ、保有の中央値は決済の理由の表だけが持つ（D44 §3.3）。
+    - 4 つの切り口の表はどれも同じ列（件数・合計・平均（R）・勝率・保有の中央値）を持つ（D44 §3.3
+      の共通の列。設計の改訂: 人間の決定 2026-12-17、D44 §0.7 の 5）。
     """
 
     key: str
@@ -349,7 +347,7 @@ def _seconds(duration: timedelta) -> Decimal:
         return decimal_from_int(micro) / decimal_from_int(_MICROSECONDS_PER_SECOND)
 
 
-def _row(kind: SegmentKind, key: str, trades: Sequence[SegmentedTrade]) -> SegmentRow:
+def _row(key: str, trades: Sequence[SegmentedTrade]) -> SegmentRow:
     decided = [trade.profit_r for trade in trades if trade.profit_r is not None]
     show_counts = len(trades) >= MIN_SEGMENTED_TRADES
     total: Money | None = None
@@ -359,12 +357,10 @@ def _row(kind: SegmentKind, key: str, trades: Sequence[SegmentedTrade]) -> Segme
         total = trades[0].profit
         for trade in trades[1:]:
             total = total + trade.profit
-        if kind in _WIN_RATE_KINDS:
-            wins = sum(1 for trade in trades if trade_outcome(trade.profit) is TradeOutcome.WIN)
-            with localcontext(kernel_context()):
-                win_rate = decimal_from_int(wins) / decimal_from_int(len(trades))
-        if kind in _HOLDING_KINDS:
-            holding = _median([_seconds(trade.holding) for trade in trades])
+        wins = sum(1 for trade in trades if trade_outcome(trade.profit) is TradeOutcome.WIN)
+        with localcontext(kernel_context()):
+            win_rate = decimal_from_int(wins) / decimal_from_int(len(trades))
+        holding = _median([_seconds(trade.holding) for trade in trades])
     return SegmentRow(
         key=key,
         trade_count=len(trades),
@@ -389,7 +385,7 @@ def segment_tables(trades: Sequence[SegmentedTrade]) -> tuple[SegmentTable, ...]
         tables.append(
             SegmentTable(
                 kind=kind,
-                rows=tuple(_row(kind, key, grouped[key]) for key in SEGMENT_KEYS[kind]),
+                rows=tuple(_row(key, grouped[key]) for key in SEGMENT_KEYS[kind]),
             )
         )
     return tuple(tables)

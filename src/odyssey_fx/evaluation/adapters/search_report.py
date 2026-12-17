@@ -3099,27 +3099,24 @@ def _holding_text(seconds: Decimal) -> str:
     return _days(timedelta(microseconds=micro))
 
 
-def _segmented_cells(kind: SegmentKind, row: SegmentRow, names: Mapping[str, str]) -> list[object]:
-    cells: list[object] = [_named(names, row.key), row.trade_count]
-    if not row.counts_shown:
-        cells.append(_FEW_TRADES)
-    else:
-        cells.append("値なし" if row.total is None else _money_text(row.total.amount))
-    cells.append(_guarded(row.r_values_shown, row.mean_r))
-    if kind in (SegmentKind.SESSION, SegmentKind.SIDE):
-        cells.append(_guarded(row.counts_shown, row.win_rate, _percent))
-    if kind is SegmentKind.CLOSE_CAUSE:
-        cells.append(_guarded(row.counts_shown, row.median_holding_seconds, _holding_text))
-    return cells
+def _segmented_cells(row: SegmentRow, names: Mapping[str, str]) -> list[object]:
+    """区分の表の 1 行（4 つの表で同じ列。D44 §3.3 の共通の列、D44 §0.7 の 5）。"""
+    return [
+        _named(names, row.key),
+        row.trade_count,
+        _guarded(
+            row.counts_shown,
+            None if row.total is None else row.total.amount,
+            _money_text,
+        ),
+        _guarded(row.r_values_shown, row.mean_r),
+        _guarded(row.counts_shown, row.win_rate, _percent),
+        _guarded(row.counts_shown, row.median_holding_seconds, _holding_text),
+    ]
 
 
-def _segment_header(kind: SegmentKind, label: str) -> list[str]:
-    header = [label, "件数", "合計（円）", "平均（R）"]
-    if kind in (SegmentKind.SESSION, SegmentKind.SIDE):
-        header.append("勝率")
-    if kind is SegmentKind.CLOSE_CAUSE:
-        header.append("保有の中央値")
-    return header
+def _segment_header(label: str) -> list[str]:
+    return [label, "件数", "合計（円）", "平均（R）", "勝率", "保有時間の中央値"]
 
 
 def _segment_table_lines(table: SegmentTable) -> tuple[list[str], int]:
@@ -3129,8 +3126,8 @@ def _segment_table_lines(table: SegmentTable) -> tuple[list[str], int]:
     lines = ["", f"##### {heading}", ""]
     lines.extend(
         _table(
-            _segment_header(table.kind, label),
-            [_segmented_cells(table.kind, row, names) for row in shown],
+            _segment_header(label),
+            [_segmented_cells(row, names) for row in shown],
         )
     )
     return lines, len(shown)
@@ -3171,8 +3168,9 @@ def _segment_and_funnel_lines(report: TradeDiagnosticsReport) -> list[str]:
                 [
                     "",
                     "区分ごとの表は、取引の表の入場の時刻・決済の理由・向きで取引を分ける。平均"
-                    "（R）は区分の R が決まる取引で、合計（円）・勝率・保有の中央値は区分の全取引"
-                    "で数える。勝率の分母には損益 0 の取引も入る。",
+                    "（R）は区分の R が決まる取引で、合計（円）・勝率・保有時間の中央値は区分の"
+                    "全取引で数える。勝率の分母には損益 0 の取引も入る。保有時間は入場から決済"
+                    "まで。",
                 ]
             )
         found, count = _segment_table_lines(tables[kind])
