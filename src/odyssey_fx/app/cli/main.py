@@ -67,6 +67,7 @@ from typing import TYPE_CHECKING, TextIO
 from odyssey_fx.app import adoption_review, composition
 from odyssey_fx.app import mt5 as mt5_app
 from odyssey_fx.app.cli import summary
+from odyssey_fx.app.cli.screening_command import add_screen_parser, run_experiment_screen
 from odyssey_fx.app.config import (
     ClassificationDecisionFile,
     ConfigError,
@@ -468,6 +469,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _add_variant_mode(experiment_run)
     _add_swap_tables(experiment_run)
+    add_screen_parser(experiment)
     report_command = experiment.add_parser(
         "report",
         help="保存済みの成果物だけから実験のレポート（report.md）を作り直す（D07 §22）",
@@ -2463,6 +2465,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "run": _run_run,
         "evaluate": _run_evaluate,
         "experiment_run": _run_experiment_run,
+        "experiment_screen": run_experiment_screen,
         "experiment_reproduce": _run_experiment_reproduce,
         "experiment_report": _run_experiment_report,
         "experiment_ledger": _run_experiment_ledger,
