@@ -97,7 +97,7 @@ details.sec h4{font-size:14px;margin:16px 0 6px}
     ["seg", "区分の表（要決定 D48-2）", [["a", "(a) 要点に入れない（推奨）"], ["b", "(b) 小さな表で入れる"], ["c", "(c) 一番良い・悪い区分だけ"]]],
     ["ver", "版の並べ方（要決定 D48-3）", [["a", "(a) 選んだ版だけ（推奨）"], ["b", "(b) 前の版と 2 列"]]],
     ["detail", "細かい表の開き方（要決定 D48-4）", [["a", "(a) 閉じた折りたたみ（推奨）"], ["b", "(b) 別窓のページ"], ["c", "(c) 「結果」の 9. 診断へ移る"]]],
-    ["state", "この版の診断の状態（第7.1節）", [["ok", "診断あり"], ["few", "候補の組の件数が少ない"], ["part", "一部だけ出せない"], ["old", "実装の前の版"], ["stop", "途中で止まった"], ["bad", "読めない"]]],
+    ["state", "この版の診断の状態（第7.1節）", [["ok", "診断あり"], ["few", "候補の組の件数が少ない"], ["part", "一部だけ出せない"], ["mixed", "候補の組だけ読めない"], ["unav", "候補の組だけ出せなかった"], ["old", "実装の前の版"], ["stop", "途中で止まった"], ["bad", "両方の組が読めない"]]],
   ];
   const FEW = "件数が少ない（30 件未満）";
 
@@ -128,7 +128,7 @@ details.sec h4{font-size:14px;margin:16px 0 6px}
 
   // 要点の 4 つの問い（D44 §4.1 の読み方の表から）。
   const QUESTIONS = [
-    {id: 1, title: "費用で負けたか", sub: "費用を引く前は勝っていて、引いた後に負けていないか。", next: "取引の頻度・時間足の見直し", table: "表 1",
+    {id: 1, title: "費用で負けたか", sub: "費用を引く前は勝っていて、引いた後に負けていないか（D44 の目安: 費用の前の合計が正で、後が負か）。", next: "取引の頻度・時間足の見直し", table: "表 1",
       rows: [["費用を引く前の 1 件あたり平均", "gross"], ["費用を引いた後の 1 件あたり平均", "net"], ["費用の前は勝ちで、後は負けになった取引", "flip"]],
       mark: {k: "hit", line: "線: 費用の前の平均が 0 より上で、後が 0 より下（D44 の文にある線）"}},
     {id: 2, title: "含み益を逃したか", sub: "一度は利益が出たのに、最後に負けた取引が多くないか。", next: "利確・追従決済の見直し", table: "表 2・3",
@@ -137,8 +137,8 @@ details.sec h4{font-size:14px;margin:16px 0 6px}
     {id: 3, title: "エントリーの後に有利に動いたか", sub: "エントリーの直後から逆行していないか（D44 の目安: 15 分・1 時間の平均が負で、有利な向きに動いた割合が半分を下回るか）。", next: "エントリー条件の見直し", table: "表 4",
       rows: HORIZONS.map((h, i) => [`${h}後（全取引）`, "h" + i]),
       mark: {k: "hit", line: "線: 15 分・1 時間の平均が 0 より下で、有利な向きが 50% より下（D44 の文にある線）"}},
-    {id: 4, title: "ストップロスの幅は合っているか", sub: "勝った取引がどこまで逆行したか。負けの多くがストップロスで終わっていないか。", next: "ストップロスの水準の見直し（狭める・広げる）", table: "表 2・3 と表 6",
-      rows: [["最大含み損の中央値", "mae"], ["勝った取引のうち、最大含み損が 0.75 R 以上", "mae75"], ["ストップロスで終わった取引", "sl"]],
+    {id: 4, title: "ストップロスの幅は合っているか", sub: "勝った取引がどこまで逆行したか（負けの多くがストップロスで終わるかは、細かい表の 6. 決済の理由で見る）。", next: "ストップロスの水準の見直し（狭める・広げる）", table: "表 2・3",
+      rows: [["最大含み損の中央値", "mae"], ["勝った取引のうち、最大含み損が 0.75 R 以上", "mae75"]],
       mark: {k: "none", line: "線が無い（「小さい」「1 R 近く」の線を人間が決める必要がある）"}},
   ];
 
@@ -146,9 +146,20 @@ details.sec h4{font-size:14px;margin:16px 0 6px}
 
   function value(ver, group, key) {
     const d = V[ver][group];
-    if (S.state === "few" && group === "cand") return `<span class="few">${FEW}</span>`;
-    if (S.state === "part" && group === "std" && key !== "gross" && key !== "net" && key !== "flip" && key !== "sl") {
+    if (S.state === "few" && group === "cand") {
+      // 件数は必ず出し、平均・割合・合計・中央値だけを出さない（件数の守り）。
+      if (key === "flip") return "3 件 / 24 件";
+      if (key === "lost") return `4 件（割合は<span class="few">${FEW}</span>）`;
+      return `<span class="few">${FEW}</span>`;
+    }
+    if (S.state === "part" && group === "std" && key !== "gross" && key !== "net" && key !== "flip") {
       return `<span class="few">出せなかった（1 分足の記録が読めない）</span>`;
+    }
+    if (S.state === "mixed" && group === "cand") {
+      return key === "gross" ? `<span class="few">この組の診断のファイルを読めません（記録の値と一致しない）。判定は変わりません。</span>` : "―";
+    }
+    if (S.state === "unav" && group === "cand") {
+      return key === "gross" ? `<span class="few">この組の取引の診断は出せませんでした（理由: 取引日が決まらない）。判定は変わりません。</span>` : "―";
     }
     if (key[0] === "h" && key.length === 2) return d.h[Number(key[1])];
     return d[key];
@@ -156,6 +167,7 @@ details.sec h4{font-size:14px;margin:16px 0 6px}
 
   function count(ver, group) {
     if (S.state === "few" && group === "cand") return "24 件";
+    if ((S.state === "mixed" || S.state === "unav") && group === "cand") return "（読めない・出せなかった）";
     return `${V[ver][group].n} 件`;
   }
 
@@ -248,7 +260,7 @@ details.sec h4{font-size:14px;margin:16px 0 6px}
     const text = {
       old: "この版は、取引の診断を作るようになる前に走った版です。過去の版の診断は作り直しません（人間の決定）。判定と「結果」は変わりません。",
       stop: "この版は途中で止まったので、取引の診断はありません。",
-      bad: "取引の診断のファイルを読めません（記録の値と一致しない）。判定は変わりません。",
+      bad: "どちらの組も、取引の診断のファイルを読めません（記録の値と一致しない）。判定は変わりません。",
     }[S.state];
     return text ? `<div class="box warn">${text}</div>` : null;
   }
