@@ -410,6 +410,37 @@ def test_the_exit_minute_is_not_read_but_the_exit_price_beyond_the_level_touches
     assert opened[TP1] == (WidthOutcome.ACTUAL, _d("-1.06"))
 
 
+def test_an_exit_minute_without_a_record_closes_at_the_level() -> None:
+    """PR #483 の仮置き 2 の決定: 決済の分足の記録が無いときは、窓開けを見ずに水準で決済する。
+
+    上の試験と同じ取引（保有中は 149.91 以上、決済の価格 149.79）で、01:03 の 1 分足が無い
+    （記録の無い分）。決済の分足の始値を確かめられないので、水準 149.90 で決済 → −1 R − 0.12 R。
+    始値 149.88 の分足があれば −1.32 R になる（上の試験）ので、始値を読んでいないと分かる。
+    """
+    holding = (
+        _bar(0, "150.00", "150.05", "149.95"),
+        _bar(1, "149.96", "150.00", "149.92"),
+        _bar(2, "149.94", "149.98", "149.91"),
+    )
+    found = _widths(
+        bars=holding,
+        cause=CloseCause.STOP_LOSS,
+        exit_price="149.79",
+        exit_at=Interval(_at(3), _at(4)),
+        profit="-2120",
+    )
+    assert found[SL50] == (WidthOutcome.TOUCHED, _d("-1.12"))
+    # 後の分（01:05）の足があっても、決済の分足の始値の代わりには使わない。
+    later = _widths(
+        bars=(*holding, _bar(5, "149.50", "149.60", "149.40")),
+        cause=CloseCause.STOP_LOSS,
+        exit_price="149.79",
+        exit_at=Interval(_at(3), _at(4)),
+        profit="-2120",
+    )
+    assert later[SL50] == (WidthOutcome.TOUCHED, _d("-1.12"))
+
+
 def test_the_exit_minute_highs_are_not_read_for_the_take_profit() -> None:
     """戦略の出口で決済した分足の高値 150.30 は 1 R（150.20）を越えるが読まない → 実際のまま。"""
     bars = (_bar(0, "150.00", "150.10", "149.95"), _bar(10, "150.10", "150.30", "150.05"))
@@ -576,6 +607,52 @@ def test_a_row_with_a_trade_that_cannot_be_approximated_has_no_total() -> None:
     assert by_condition[TP3].total_r is None and by_condition[TP3].mean_r is None
     assert by_condition[TP1].unapproximable_count == 0 and by_condition[TP1].total_r is not None
     assert by_condition[None].total_r is not None
+
+
+def test_the_touched_count_holds_both_holding_and_exit_minute_touches() -> None:
+    """PR #483 の仮置き 10 の決定: 「新しい水準に触れた件数」は両方を数える。
+
+    0.5 倍のストップロス 149.90 に、人工の取引 3 種類を 10 件ずつ当てる:
+    - 保有中に届く（01:01 の安値 149.89）: 10 件
+    - 保有中は届かず、ストップロス 149.80 で決済した価格 149.79 で決済の分足で届いたとみなす: 10 件
+    - どちらでも届かない（戦略の出口 150.10）: 10 件
+    → 触れた件数 20。
+    """
+
+    def trade(seq: int, kind: str) -> TradeWidthRow:
+        holding = (
+            _bar(0, "150.00", "150.05", "149.95"),
+            _bar(1, "149.96", "150.00", "149.89" if kind == "holding" else "149.92"),
+        )
+        stopped = kind != "untouched"
+        return trade_widths(
+            fold_index=0,
+            trade_seq=seq,
+            side=OrderSide.BUY,
+            close_cause=CloseCause.STOP_LOSS if stopped else CloseCause.STRATEGY_EXIT,
+            entry_price=Price(_d("150.00")),
+            exit_price=Price(_d("149.79" if stopped else "150.10")),
+            timing=FillTiming(entry=_ENTRY, exit=Interval(_at(3), _at(4))),
+            price_r=_d("0.20"),
+            one_r=_yen("2000"),
+            trade_profit=_yen("-2120" if stopped else "1000"),
+            commission=_yen("100"),
+            close_slippage=_yen("20"),
+            swaps=None,
+            bars=holding,
+            spread_model=_SPREAD,
+        )
+
+    trades = [
+        trade(seq, kind)
+        for seq, kind in enumerate(
+            ["holding"] * 10 + ["exit_minute"] * 10 + ["untouched"] * 10, start=1
+        )
+    ]
+    row = {item.condition: item for item in width_rows(trades)}[SL50]
+    assert (row.r_count, row.touched_count, row.unapproximable_count) == (30, 20, 0)
+    # 触れた 20 件はどちらも水準 149.90 で決済（−1.12 R）、触れない 10 件は 0.5 R × 2 = 1 R。
+    assert row.total_r == _d("-12.4")
 
 
 def test_widths_carry_their_reason_when_unavailable() -> None:
