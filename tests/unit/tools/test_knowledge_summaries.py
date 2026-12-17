@@ -106,6 +106,41 @@ def test_an_optional_url_and_every_vocabulary_value_pass() -> None:
     assert check_summary(NAME, _text(_with(buildable={"status": "NO", "missing": "無い"}))) == []
 
 
+HANDWRITTEN: Final = """---
+id: k-demo-alpha
+title: 架空の星の市場の閉まる前の行き過ぎ
+source:
+  author: 空野 仮名（架空）
+  title: 架空の市場の手引き
+  publisher: 架空の出版社
+  year: 2012
+  section: 第三章
+acquisition: OWN_BOOK
+terms_check:
+  status: CONFIRMED
+  note: 人間が確かめた（架空の例）
+idea_kinds: [MEAN_REVERSION]
+buildable:
+  status: {status}
+{missing}drafted_by: HUMAN
+---
+"""
+
+
+@pytest.mark.parametrize("status", ["YES", "NO", "PARTLY"])
+def test_handwritten_unquoted_vocabulary_values_pass(status: str) -> None:
+    # 引用符なしの YES・NO を YAML 1.1 の真偽値にせず、語彙の文字列として読む（Codex 1 巡目）。
+    missing = "" if status == "YES" else "  missing: 時刻の条件の部品が無い\n"
+    text = HANDWRITTEN.format(status=status, missing=missing) + _body()
+    assert check_summary(NAME, text) == []
+
+
+@pytest.mark.parametrize("status", ["yes", "No", "on", "true"])
+def test_handwritten_values_outside_the_vocabulary_still_fail(status: str) -> None:
+    text = HANDWRITTEN.format(status=status, missing="  missing: 無い\n") + _body()
+    assert any("`buildable.status`" in p for p in check_summary(NAME, text))
+
+
 def test_the_summaries_in_the_repository_pass_the_check() -> None:
     # CI の守り（D47 §4.4・決定 D47-P8）: 版管理の要約集が検査に通らなければ、この試験で落ちる。
     result = check_place(REPO_ROOT / KNOWLEDGE_DIR)

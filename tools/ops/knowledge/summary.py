@@ -120,6 +120,24 @@ _FRONT_KEYS: Final = (
 _SOURCE_KEYS: Final = ("author", "title", "publisher", "year", "section")
 _SOURCE_OPTIONAL: Final = ("url",)
 _HEADING: Final = re.compile(r"^(#{1,6})[ \t]+(?P<text>.*?)[ \t]*$")
+_BOOL_TAG: Final = "tag:yaml.org,2002:bool"
+
+
+class _FrontLoader(yaml.SafeLoader):
+    """前付けの読み方。YAML 1.1 の `YES`・`NO`・`on`・`off` を真偽値にせず、文字列のまま読む。
+
+    `buildable.status: YES` を引用符なしで書いても語彙の文字列として読む（Codex 1 巡目）。
+    真偽値として読むのは `true`・`false` だけ（YAML 1.2 と同じ）。
+    """
+
+
+_FrontLoader.yaml_implicit_resolvers = {
+    first: [(tag, regex) for tag, regex in resolvers if tag != _BOOL_TAG]
+    for first, resolvers in yaml.SafeLoader.yaml_implicit_resolvers.items()
+}
+_FrontLoader.add_implicit_resolver(
+    _BOOL_TAG, re.compile(r"^(?:true|True|TRUE|false|False|FALSE)$"), list("tTfF")
+)
 
 #: 2024〜2099 年の年の語（D47 §4.4。NFKC で全角の数字をそろえてから当てる。見落としの網）。
 #: 算用数字の 4 桁（前後が数字でないもの）、漢数字の「二〇二四」の形、令和 6 年（2024 年）以降。
@@ -182,7 +200,7 @@ def _mapping(
 
 def _check_front(raw: str, stem: str) -> list[str]:
     try:
-        front = yaml.safe_load(raw)
+        front = yaml.load(raw, Loader=_FrontLoader)  # noqa: S506 - SafeLoader の子（安全な読み方）
     except yaml.YAMLError:
         return ["前付けが YAML として読めない"]
     data, problems = _mapping(front, "前付け", _FRONT_KEYS)
