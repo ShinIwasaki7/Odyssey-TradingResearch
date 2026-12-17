@@ -252,7 +252,7 @@ def test_an_unreadable_group_shows_its_reason_in_its_column_without_paths(tmp_pa
     directory, outcome = _version(
         tmp_path, build_report(_losing_book()), build_report(_losing_book(), variant=CANDIDATE)
     )
-    # 候補の組のファイルを、別の取引の本の（正しい形の）値に書き換える: 記録のダイジェストと合わない。
+    # 候補の組のファイルを、別の取引の本の（正しい形の）値に書き換える: 記録と合わない。
     other = build_report(_losing_book()[:40], variant=CANDIDATE)
     write_report(directory / "elsewhere", other)
     candidate = directory / "search" / "trade_diagnostics_candidate.json"
