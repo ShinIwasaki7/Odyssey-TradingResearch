@@ -1,4 +1,4 @@
-"""組の取引の診断の成果物の組み立て（D44 §3・§6。実装 PR 1〜3）。
+"""組の取引の診断の成果物の組み立て（D44 §3・§6。実装 PR 1〜4）。
 
 組の連続口座の検証経路が終端した後（局面の成果物の後）、結末記録より前に、組ごとの取引の診断の
 成果物を組み立てる（D44 §6.2、仮置き 9。順番は局面 → 取引の診断。D44 §11）。値の計算は
@@ -12,6 +12,10 @@
 - 最大含み益・最大含み損・入場の後の値動き（項目 2・3・4。実装 PR 2）は、取引ごとに 1 分足の
   読み出しのポート（`MinuteBarSource`）で、その取引の run の区間の中の読む区間だけを読んで測る
   （D44 §6.2・§13、決定 D44-1）。
+- ストップロスと利確の幅の近似（項目 10。実装 PR 4）は、同じ取引の同じ 1 分足（読み直さない）と、
+  取引の費用・スワップの付与の記録から計算する（D44 §3.3 の 10、§9.1 の人間の決定）。1 分足が
+  読めない・値動きを測れない取引が 1 件でもあれば、項目 2・3・4 と同じく「出せない（理由）」に
+  する。
 - 時間帯・決済の理由・向き・曜日ごとの損益（項目 5・6・7・9。実装 PR 3）は、取引の表の入場の時刻と
   記録票の取引カレンダー（取引日の区切り）から区分を決める。取引日が決まらないときは項目 5・6・7・9
   に「出せない（理由）」を書く。
@@ -91,6 +95,14 @@ from odyssey_fx.evaluation.domain.trade_segments import (
     trading_day_weekday,
     trading_session,
     unavailable_segments,
+)
+from odyssey_fx.evaluation.domain.trade_widths import (
+    SwapAccrual,
+    TradeWidthRow,
+    WidthDiagnostics,
+    available_widths,
+    trade_widths,
+    unavailable_widths,
 )
 from odyssey_fx.evaluation.domain.variant import Variant
 from odyssey_fx.marketdata.domain.calendar import TradingCalendar
@@ -198,7 +210,7 @@ def variant_trade_diagnostics(
                 run_evaluation_id=RunEvaluationId(record.run_evaluation_id),
             )
         )
-    excursions = _excursions(variant, folds, minute_bars)
+    excursions, widths = _minute_measures(variant, folds, minute_bars)
     trades = [row for fold in folds for row in fold.rows]
     try:
         return build_trade_diagnostics(
@@ -208,6 +220,7 @@ def variant_trade_diagnostics(
             excursions=excursions,
             segments=_segments(trades, calendar),
             funnel=_funnel(folds, repository),
+            widths=widths,
         )
     except KernelValueError as exc:
         return unavailable_trade_diagnostics(
@@ -215,43 +228,99 @@ def variant_trade_diagnostics(
         )
 
 
-def _excursions(
+def _minute_measures(
     variant: Variant, folds: Sequence[_FoldTrades], minute_bars: MinuteBarSource | None
-) -> ExcursionDiagnostics:
-    """組の項目 2・3・4（最大含み益・最大含み損・入場の後の値動き。D44 §3.3 の 2・3・4）。
+) -> tuple[ExcursionDiagnostics, WidthDiagnostics]:
+    """組の項目 2・3・4（最大含み益・最大含み損・入場の後の値動き）と項目 10（幅の近似）。
 
-    1 分足のポートの呼び出しは捕まえない（読みの制限の外への要求は構造エラーのまま止める。D44
-    §6.2 の E5）。1 分足が読めない・値が解釈できないときは理由だけを返す（D44 §6.2 の E4）。
+    どちらも取引ごとに同じ 1 分足を 1 回だけ読んで測る（D44 §3.3 の 2・3・4・10）。1 分足のポートの
+    呼び出しは捕まえない（読みの制限の外への要求は構造エラーのまま止める。D44 §6.2 の E5）。1 分足が
+    読めない・値動きを測れない取引が 1 件でもあれば、両方とも理由だけを返す（D44 §6.2 の E4、人間の
+    決定 追加 2）。幅の近似だけが計算できないときは、項目 10 だけを理由にする。
     """
     if minute_bars is None:
-        return unavailable_excursions("1 分足の読み出しが結線されていない")
+        reason = "1 分足の読み出しが結線されていない"
+        return unavailable_excursions(reason), unavailable_widths(reason)
     measured: list[TradeExcursionRow] = []
+    approximated: list[TradeWidthRow] = []
+    width_failure: str | None = None
     for fold in folds:
         facts = fold.facts
-        for trade, timing, row in zip(facts.closed_trades, facts.timings, fold.rows, strict=True):
+        swaps: Sequence[Sequence[SwapAccrual] | None] = (
+            [None] * len(facts.closed_trades) if facts.swaps is None else facts.swaps
+        )
+        for trade, timing, row, accruals in zip(
+            facts.closed_trades, facts.timings, fold.rows, swaps, strict=True
+        ):
             try:
                 window = minute_read_window(timing, facts.run_interval)
             except (KernelValueError, ValueError) as exc:
-                return unavailable_excursions(
+                reason = (
                     f"fold {fold.fold_index} の取引 {trade.trade_seq} の 1 分足を読む区間を"
                     f"決められない: {exc}"
                 )
+                return unavailable_excursions(reason), unavailable_widths(reason)
             read = minute_bars.minute_bars(variant, facts.run_interval, window)
             if not isinstance(read, MinuteBars):
-                return unavailable_excursions(
+                reason = (
                     f"fold {fold.fold_index} の取引 {trade.trade_seq} の 1 分足を読めない:"
                     f" {read.reason}"
                 )
+                return unavailable_excursions(reason), unavailable_widths(reason)
             try:
                 measured.append(_measure(fold, trade, timing, row, read))
             except (KernelValueError, ValueError) as exc:
-                return unavailable_excursions(
+                reason = (
                     f"fold {fold.fold_index} の取引 {trade.trade_seq} の値動きを測れない: {exc}"
                 )
+                return unavailable_excursions(reason), unavailable_widths(reason)
+            if width_failure is not None:
+                continue
+            try:
+                approximated.append(_approximate(fold, trade, timing, row, accruals, read))
+            except (KernelValueError, ValueError) as exc:
+                width_failure = (
+                    f"fold {fold.fold_index} の取引 {trade.trade_seq} の幅の近似を計算できない:"
+                    f" {exc}"
+                )
     try:
-        return available_excursions(measured)
+        excursions = available_excursions(measured)
     except KernelValueError as exc:
-        return unavailable_excursions(f"最大含み益などの表を組めない: {exc}")
+        reason = f"最大含み益などの表を組めない: {exc}"
+        return unavailable_excursions(reason), unavailable_widths(reason)
+    if width_failure is not None:
+        return excursions, unavailable_widths(width_failure)
+    try:
+        return excursions, available_widths(approximated)
+    except KernelValueError as exc:
+        return excursions, unavailable_widths(f"幅の近似の表を組めない: {exc}")
+
+
+def _approximate(
+    fold: _FoldTrades,
+    trade: TradeRecord,
+    timing: FillTiming,
+    row: TradeDiagnosticRow,
+    swaps: Sequence[SwapAccrual] | None,
+    read: MinuteBars,
+) -> TradeWidthRow:
+    return trade_widths(
+        fold_index=fold.fold_index,
+        trade_seq=trade.trade_seq,
+        side=trade.side,
+        close_cause=trade.close_cause,
+        entry_price=trade.entry_price,
+        exit_price=trade.exit_price,
+        timing=timing,
+        price_r=row.price_r,
+        one_r=row.one_r,
+        trade_profit=row.trade_profit,
+        commission=row.commission,
+        close_slippage=trade.close_slippage_in_price,
+        swaps=swaps,
+        bars=read.bars,
+        spread_model=read.spread_model,
+    )
 
 
 def _measure(
