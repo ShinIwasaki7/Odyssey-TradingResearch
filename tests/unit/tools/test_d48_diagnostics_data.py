@@ -246,6 +246,38 @@ def test_a_schema_the_reader_does_not_accept_is_unreadable_without_the_path(
     )
 
 
+@pytest.mark.parametrize("obstacle", ["directory", "no_permission"])
+def test_a_file_that_cannot_be_opened_is_unreadable_only_for_its_variant(
+    tmp_path: Path, obstacle: str
+) -> None:
+    """片方の組のファイルが開けない（同じ名前のディレクトリ・権限が無い）: その組だけ読めない。"""
+    standard = build_report(_losing_book())
+    candidate = build_report(_losing_book(), variant=CANDIDATE)
+    outcome = _write(tmp_path, standard, candidate)
+    path = file_path(tmp_path, CANDIDATE)
+    if obstacle == "directory":
+        path.unlink()
+        path.mkdir()
+    else:
+        path.chmod(0)
+    try:
+        cache = DiagnosticsCache(cache_path(tmp_path / "viewer"))
+        found = _read(tmp_path, outcome, cache)
+    finally:
+        if obstacle == "no_permission":
+            path.chmod(0o644)
+    assert found.of(STANDARD).state is DiagnosticsState.AVAILABLE
+    broken = found.of(CANDIDATE)
+    if obstacle == "no_permission" and broken.state is DiagnosticsState.AVAILABLE:
+        pytest.skip("権限で読みを止められない環境（root など）")
+    assert broken.state is DiagnosticsState.UNREADABLE
+    assert broken.reason is not None and str(tmp_path) not in broken.reason
+    cache.save()
+    assert cache.misses == 1  # 開けない組は控えを引かず、控えにも入れない
+    entries = json.loads(cache_path(tmp_path / "viewer").read_text(encoding="utf-8"))["entries"]
+    assert [name.split("\n")[1] for name in entries] == [STANDARD.value]
+
+
 def test_a_file_that_says_unavailable_shows_its_reason(tmp_path: Path) -> None:
     outcome = _write(tmp_path, unavailable_report("取引の表が読めない（試験）"))
     found = _read(tmp_path, outcome).of(STANDARD)

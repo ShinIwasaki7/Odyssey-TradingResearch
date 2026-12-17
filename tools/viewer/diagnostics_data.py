@@ -842,10 +842,14 @@ def _recorded_digests(outcome: Mapping[str, Any]) -> dict[str, str] | None:
 
 
 def _file_sha256(path: Path) -> str | None:
-    """診断のファイルのバイト列の SHA-256（無ければ `None`）。"""
+    """診断のファイルのバイト列の SHA-256。読めなければ `None`（無い・権限が無い・ディレクトリ）。
+
+    読めないときは控えを使わずに評価の読み口へ進め、その組だけを「読めない」にする（D48 §7.1 の
+    組ごとの決まり。もう片方の組の材料は返す）。
+    """
     try:
         return hashlib.sha256(path.read_bytes()).hexdigest()
-    except FileNotFoundError:
+    except OSError:
         return None
 
 
