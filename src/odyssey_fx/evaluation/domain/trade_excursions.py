@@ -19,9 +19,12 @@
   数える。足を作らない。
 - 時点が run の区間の終わりを越える値動きは「測れない（区間の終わり）」とする。
 
-1 分足を読む区間は、取引ごとに [入場の分足, min(max(決済の約定の時刻, 入場 ＋ 24 時間), run の区間の
-終わり)] だけである（D44 §6.2・§13）。区間の外と研究期間の外（2024-01-01 以降）を読む要求は、足を
-1 本も読まずに構造エラー（`MinuteWindowViolation`）で止める（D44 §6.4・§9 の先読みの確かめの 2）。
+1 分足を読む区間は、取引ごとに [入場の分足, min(max(決済の分足の終わり, 入場 ＋ 24 時間),
+run の区間の終わり)] だけである（D44 §6.2・§13）。決済の分足の終わりは、時刻の決まる決済では
+その 1 分足の終わり、足の区間の決済では区間の終わり（2026-12-17 の人間の決定。幅の近似が決済の
+分足の始値を窓開けの判定に使うため。高値・安値と決済の後の値動きは使わない）。区間の外と研究期間の
+外（2024-01-01 以降）を読む要求は、足を 1 本も読まずに構造エラー（`MinuteWindowViolation`）で
+止める（D44 §6.4・§9 の先読みの確かめの 2）。
 
 **判定に使わない**（D44 §5.1）: 本モジュールの型は判定・選定の関数（`domain.search`）の引数にも、
 判定の結果の型の項目にも現れない（`tests/unit/evaluation/test_trade_diagnostics_not_judged.py`）。
@@ -191,18 +194,32 @@ class FillTiming:
             return self.exit
         return self.exit.end
 
+    @property
+    def exit_minute_end(self) -> UtcTime:
+        """決済の分足の終わり（読む区間の終わりの材料。D44 §6.2、2026-12-17 の人間の決定）。
+
+        時刻の決まる決済はその時刻を含む 1 分足の終わり、足の区間の決済は区間の終わり（区間の
+        始まりの 1 分足を含む）。幅の近似が決済の分足の始値を窓開けの判定に使うため、24 時間を超えて
+        持った取引でも決済の分足を読む区間に入れる。
+        """
+        if isinstance(self.exit, UtcTime):
+            return _minute_floor(self.exit) + _MINUTE
+        return self.exit.end
+
 
 def minute_read_window(timing: FillTiming, run_interval: Interval) -> Interval:
     """取引 1 件の 1 分足を読む区間（D44 §6.2・§13）。
 
-    [入場の分足の始まり, min(max(決済の約定の時刻, 入場の約定の時刻 ＋ 24 時間), run の区間の
+    [入場の分足の始まり, min(max(決済の分足の終わり, 入場の約定の時刻 ＋ 24 時間), run の区間の
     終わり))。
-    保有の全体と、入場の後の 4 つの時点（決済の後を含む）を覆い、run の区間の外は読まない。
+    保有の全体と決済の分足（幅の近似が始値だけを使う）と、入場の後の 4 つの時点（決済の後を含む）を
+    覆い、run の区間の外は読まない（2026-12-17 の人間の決定で、決済の約定の時刻から決済の分足の
+    終わりまで延ばした）。
     """
     if not isinstance(timing, FillTiming) or not isinstance(run_interval, Interval):
         raise KernelValueError("minute_read_window requires a FillTiming and an Interval")
     entry = timing.entry_time
-    end = min(max(timing.exit_end, entry + _LONGEST_HORIZON), run_interval.end)
+    end = min(max(timing.exit_minute_end, entry + _LONGEST_HORIZON), run_interval.end)
     return Interval(_minute_floor(entry), end)
 
 

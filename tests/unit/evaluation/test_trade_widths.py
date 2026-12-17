@@ -77,6 +77,7 @@ from odyssey_fx.evaluation.domain.trade_diagnostics import (
 from odyssey_fx.evaluation.domain.trade_excursions import (
     FillTiming,
     available_excursions,
+    minute_read_window,
     trade_excursion,
     unavailable_excursions,
 )
@@ -966,6 +967,117 @@ def test_the_stage_approximates_each_trade_with_its_swaps() -> None:
     )
     assert (first[SL50], second[SL50]) == (_d("-1.08"), _d("-1.12"))
     assert len(excursions.trades) == len(widths.trades) == 2
+
+
+class _WindowSource:
+    """読み出しの口と同じく、要求された区間に収まる足（終わり ≦ 区間の終わり）だけを返す。"""
+
+    def __init__(self, bars: tuple[Bar, ...]) -> None:
+        self.bars = bars
+        self.windows: list[Interval] = []
+
+    def minute_bars(
+        self, variant: Variant, bounds: Interval, window: Interval
+    ) -> MinuteBars | MinuteBarsUnavailable:
+        self.windows.append(window)
+        return MinuteBars(
+            bars=tuple(
+                bar
+                for bar in self.bars
+                if window.start <= bar.bar_start and bar.bar_end <= window.end
+            ),
+            unrecorded=(),
+            published_at=lambda bar: bar.available_at,
+            spread_model=_SPREAD,
+            pip_size=_d("0.01"),
+        )
+
+
+def _held_fold(exit_minute: int, exit_price: str) -> Any:
+    """ストップロスで、分の始まりちょうど（時刻の決まる決済）に決済した 1 件の取引の fold。"""
+    base = _trade(1)
+    realized = _yen("-4950")
+    profit = trade_profit(realized, _yen("50"))
+    trade = replace(
+        base,
+        close_cause=CloseCause.STOP_LOSS,
+        exit_price=Price(_d(exit_price)),
+        exit_at=ProcessingPoint(time=_at(exit_minute), phase=_PHASE, sequence=0),
+        holding=timedelta(minutes=exit_minute),
+        realized=realized,
+        trade_profit=profit,
+        outcome=trade_outcome(profit),
+    )
+    facts = DiagnosticTradeFacts(
+        closed_trades=(trade,),
+        risks=(
+            TradeRiskFacts(
+                position_id=trade.position_id, risk=_yen("2000"), initial_stop=Price(_d("149.80"))
+            ),
+        ),
+        timings=(FillTiming(entry=_ENTRY, exit=_at(exit_minute)),),
+        run_interval=Interval(UtcTime.parse("2019-03-01T00:00:00Z"), _RUN_END),
+        position_count=1,
+        swaps=None,
+    )
+    return stage._FoldTrades(
+        fold_index=0,
+        run_id=_RUN,
+        facts=facts,
+        rows=(_diagnostic(trade),),
+        run_evaluation_id=RunEvaluationId(ContentDigest.sha256("ef" * 32)),
+    )
+
+
+def test_a_gap_stop_after_24_hours_closes_at_the_exit_minute_open() -> None:
+    """2026-12-17 の人間の決定（PR #483 の追加の要決定。Codex 3 巡目の指摘）。
+
+    48 時間持った買い（入場 150.00、価格の R 0.20）が、1 分足の始まりちょうど（03-06 01:00）に
+    149.50 で損切りされた（時刻の決まる決済）。保有中は 149.91 以上で、0.5 倍のストップロス 149.90
+    に届かない。読む区間は決済の分足の終わり（01:01）まで延び、決済の分足の始値 149.50 が 149.90 を
+    越えている → 始値で決済: −0.50 ÷ 0.10 = −5 R、費用 (100 ＋ 20) ÷ 1,000 = 0.12 R → −5.12 R。
+    決済の分足の高値・安値（149.99・149.40）は使わない。最大含み益などの値は、決済の分足を読む前と同じ。
+    """
+    holding = (
+        _bar(0, "150.00", "150.05", "149.95"),
+        _bar(1, "149.98", "150.10", "149.92"),
+        _bar(2879, "149.95", "149.97", "149.91"),
+    )
+    exit_bar = _bar(2880, "149.50", "149.99", "149.40")
+    source = _WindowSource((*holding, exit_bar))
+    excursions, widths = stage._minute_measures(
+        Variant.STANDARD, [_held_fold(2880, "149.50")], source
+    )
+    assert source.windows == [Interval(_ENTRY, _at(2881))]
+    assert widths.status is WidthStatus.AVAILABLE
+    found = {item.condition: (item.outcome, item.value_r) for item in widths.trades[0].results}
+    assert found[SL50] == (WidthOutcome.TOUCHED, _d("-5.12"))
+    # 最大含み益などは、決済の分足を読まない区間（〜01:00）で測った値と同じ。
+    before, _ = stage._minute_measures(
+        Variant.STANDARD, [_held_fold(2880, "149.50")], _WindowSource(holding)
+    )
+    assert excursions == before
+    # 決済の分足の記録が無いときは、仮置き 2 の決定のまま水準で決済（−1 R − 0.12 R）。
+    _, missing = stage._minute_measures(
+        Variant.STANDARD, [_held_fold(2880, "149.50")], _WindowSource(holding)
+    )
+    assert {item.condition: item.value_r for item in missing.trades[0].results}[SL50] == _d("-1.12")
+
+
+def test_a_trade_within_24_hours_reads_the_same_window_as_before() -> None:
+    """24 時間以内の取引は、読む区間（入場 ＋ 24 時間まで）も幅の近似の値も変わらない。
+
+    3 時間後（04:00）に分の始まりちょうどで損切りされた取引。決済の分足は前から読む区間に入って
+    いた（窓開けの始値 149.85 で 0.5 倍のストップロスを決済: −1.5 R − 0.12 R = −1.62 R）。
+    """
+    holding = (_bar(0, "150.00", "150.05", "149.95"), _bar(179, "149.95", "149.97", "149.91"))
+    source = _WindowSource((*holding, _bar(180, "149.85", "149.90", "149.70")))
+    _, widths = stage._minute_measures(Variant.STANDARD, [_held_fold(180, "149.70")], source)
+    assert source.windows == [Interval(_ENTRY, _at(1440))]
+    assert {item.condition: item.value_r for item in widths.trades[0].results}[SL50] == _d("-1.62")
+    timing = FillTiming(entry=_ENTRY, exit=_at(180))
+    run = Interval(UtcTime.parse("2019-03-01T00:00:00Z"), _RUN_END)
+    assert minute_read_window(timing, run) == Interval(_ENTRY, _ENTRY + timedelta(hours=24))
 
 
 def test_widths_that_cannot_be_computed_leave_the_excursions() -> None:

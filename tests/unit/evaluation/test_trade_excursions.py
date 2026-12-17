@@ -303,8 +303,15 @@ def test_the_read_window_covers_the_holding_and_24_hours_inside_the_run() -> Non
     run = Interval(UtcTime.parse("2019-03-01T00:00:00Z"), UtcTime.parse("2019-03-09T00:00:00Z"))
     short = FillTiming(entry=_ENTRY, exit=_at(180))
     assert minute_read_window(short, run) == Interval(_ENTRY, _at(1440))
+    # 24 時間を超えて持った時刻の決まる決済は、決済の分足の終わりまで読む（2026-12-17 の人間の
+    # 決定。幅の近似が決済の分足の始値を窓開けの判定に使う）。
     long = FillTiming(entry=_ENTRY + timedelta(seconds=0), exit=_at(2880))
-    assert minute_read_window(long, run) == Interval(_ENTRY, _at(2880))
+    assert minute_read_window(long, run) == Interval(_ENTRY, _at(2881))
+    # 決済の時刻が分の途中でも、その分足の終わりまで。
+    inside = FillTiming(entry=_ENTRY, exit=_at(2880) + timedelta(seconds=20))
+    assert minute_read_window(inside, run) == Interval(_ENTRY, _at(2881))
+    # run の区間の終わりは越えない。
+    assert minute_read_window(long, Interval(run.start, _at(2880))) == Interval(_ENTRY, _at(2880))
     bar_exit = FillTiming(entry=_ENTRY, exit=Interval(_at(1500), _at(1560)))
     assert minute_read_window(bar_exit, run) == Interval(_ENTRY, _at(1560))
     ending = Interval(run.start, _RUN_END)
