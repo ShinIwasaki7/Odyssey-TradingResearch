@@ -66,7 +66,7 @@ from odyssey_fx.common.money import (
 )
 from odyssey_fx.common.refs import CodeDigest, ContentDigest
 from odyssey_fx.common.symbol import Symbol
-from odyssey_fx.common.time import PhaseRank, ProcessingPoint, UtcTime
+from odyssey_fx.common.time import Interval, PhaseRank, ProcessingPoint, UtcTime
 from odyssey_fx.evaluation.application.manifest import (
     CalendarRef,
     EvaluationManifest,
@@ -136,6 +136,7 @@ from odyssey_fx.evaluation.domain.status import (
     ConsistencyCheckResult,
     EvaluationStatus,
 )
+from odyssey_fx.evaluation.domain.trade_excursions import FillTiming
 from odyssey_fx.marketdata.domain.calendar import TradingCalendar
 
 __all__ = [
@@ -2646,14 +2647,18 @@ class TradeRiskFacts:
 
 @dataclass(frozen=True, slots=True)
 class DiagnosticTradeFacts:
-    """run の完了取引と、取引ごとの 1 R の材料（D44 §3.1）。
+    """run の完了取引と、取引ごとの 1 R の材料と約定の時刻（D44 §3.1）。
 
     完了取引は評価の取引表と同じ組み立て（スワップを計上した run はスワップの 3 項目も）。
-    `risks` は `closed_trades` と同じ順。
+    `risks` と `timings` は `closed_trades` と同じ順。`timings` は入場と決済の約定の時刻（約定の表の
+    `execution_time`。実装 PR 2）、`run_interval` は run の区間（run manifest の設定。1 分足を読む
+    区間の上限。D44 §6.2）。
     """
 
     closed_trades: tuple[TradeRecord, ...]
     risks: tuple[TradeRiskFacts, ...]
+    timings: tuple[FillTiming, ...]
+    run_interval: Interval
 
 
 #: 取引の診断で、完了取引の組み立ての列に足して読む列（D44 §13 の 1 R と最初のストップロス）。
@@ -2664,7 +2669,32 @@ _DIAGNOSTIC_EXTRA_COLUMNS: Final[dict[TraceTable, tuple[tuple[str, ColumnValueKi
         ("risk_measurement_measured_currency", _STRING),
     ),
     TraceTable.ORDERS: (("terms_initial_stop", _DECIMAL),),
+    # 約定の時刻（`FillRecord.execution_time` の区分タグ付き union。D06 §7.3）。取引の表の時刻は
+    # 約定を処理した時点なので、保有中の値動きの範囲はこちらで決める（D44 §3.1。実装 PR 2）。
+    TraceTable.FILLS: (
+        ("execution_time_kind", _STRING),
+        ("execution_time_time", _TIME),
+        ("execution_time_interval_start", _TIME),
+        ("execution_time_interval_end", _TIME),
+    ),
 }
+
+#: 約定の時刻の区分（`ExactExecutionTime.kind` / `BarExecutionInterval.kind`）。
+_EXACT_EXECUTION: Final = "EXACT"
+_BAR_EXECUTION: Final = "BAR_INTERVAL"
+
+
+def _execution_time(fill: Mapping[str, str | None]) -> UtcTime | Interval:
+    """約定の行の約定の時刻（時刻が決まれば時刻、足の中なら足の区間。D06 §7.3）。"""
+    kind = _text(fill, "execution_time_kind")
+    if kind == _EXACT_EXECUTION:
+        return _time(fill, "execution_time_time")
+    if kind == _BAR_EXECUTION:
+        return Interval(
+            _time(fill, "execution_time_interval_start"),
+            _time(fill, "execution_time_interval_end"),
+        )
+    raise KernelValueError(f"{kind!r} is not an execution time kind (D06 §7.3)")
 
 
 def _diagnostic_specs(table: TraceTable) -> tuple[TraceColumnSpec, ...]:
@@ -2705,6 +2735,7 @@ def diagnostic_trade_facts(
         fills = _by_key(reads[TraceTable.FILLS].records, "fill_id")
         orders = _by_key(reads[TraceTable.ORDERS].records, "order_id")
         risks: list[TradeRiskFacts] = []
+        timings: list[FillTiming] = []
         for trade in trades:
             position = positions[str(trade.position_id)]
             amount = _optional_decimal(position, "risk_measurement_measured_amount")
@@ -2720,6 +2751,17 @@ def diagnostic_trade_facts(
                     initial_stop=None if stop is None else Price(stop),
                 )
             )
+            timings.append(
+                FillTiming(
+                    entry=_execution_time(fills[str(trade.entry_fill_id)]),
+                    exit=_execution_time(fills[str(trade.close_fill_id)]),
+                )
+            )
     except (KernelValueError, KeyError, ValueError, TypeError) as exc:
         return f"the trades of {run_id} cannot be interpreted: {type(exc).__name__}: {exc}"
-    return DiagnosticTradeFacts(closed_trades=trades, risks=tuple(risks))
+    return DiagnosticTradeFacts(
+        closed_trades=trades,
+        risks=tuple(risks),
+        timings=tuple(timings),
+        run_interval=read.config.run_interval,
+    )

@@ -10,12 +10,13 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from decimal import Decimal
 from enum import Enum
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
-from odyssey_fx.backtest.domain.policies import RunConfig
+from odyssey_fx.backtest.domain.policies import RunConfig, SpreadModel
 from odyssey_fx.backtest.trace.manifest import RunManifest
 from odyssey_fx.backtest.trace.recorder import TraceTable
 from odyssey_fx.backtest.trace.result import BacktestResult
@@ -68,6 +69,9 @@ __all__ = [
     "HoldoutAccessLog",
     "HoldoutAccessLogStop",
     "ManifestReadFailure",
+    "MinuteBarSource",
+    "MinuteBars",
+    "MinuteBarsUnavailable",
     "ManifestSaveResult",
     "PushOutcomeUnknown",
     "QualityAccessLog",
@@ -709,3 +713,68 @@ class DailyBarSource(Protocol):
     def daily_bars(
         self, variant: Variant, until: UtcTime
     ) -> tuple[Bar, ...] | DailyBarsUnavailable: ...
+
+
+@dataclass(frozen=True, slots=True)
+class MinuteBarsUnavailable:
+    """取引の診断に使う 1 分足を読めなかったこと（理由つき。D44 §6.2 の E4）。
+
+    系列が snapshot に無いなど、読みの制限の内側で読めなかったときの値。診断の成果物の項目 2・3・4
+    に「出せない（理由）」を書き、判定は変わらない。読みの制限の外への要求（run の区間の外・
+    研究期間の外・封印と隔離の partition）はこの値にせず、構造エラーで止める（D44 §6.4）。
+    """
+
+    reason: str
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.reason, str) or not self.reason:
+            raise KernelValueError("MinuteBarsUnavailable.reason must be a non-empty str")
+
+
+@dataclass(frozen=True, slots=True)
+class MinuteBars:
+    """取引 1 件の読む区間の 1 分足と、値動きを価格にする材料（D44 §3.1・§6.2）。
+
+    - `bars`: 区間に収まる bid の 1 分足（始まりの昇順。snapshot の足のまま）。
+    - `unrecorded`: 区間の中で、取引カレンダーでは開いているのに 1 分足の無い分の始まり（昇順）。
+    - `published_at`: 足の公開時刻を返す関数（その実験の遅延シナリオを当てた as-of の公開時刻。
+      run と同じ公開予定と遅延。足の値は変えない）。入場の後の値動きの足を選ぶときだけ呼ぶ。
+    - `spread_model`: run の提示価格の幅のモデル（売りの決済する側の価格 ask を bid から作る）。
+    - `pip_size`: 銘柄仕様の pip の大きさ。
+    """
+
+    bars: tuple[Bar, ...]
+    unrecorded: tuple[UtcTime, ...]
+    published_at: Callable[[Bar], UtcTime]
+    spread_model: SpreadModel
+    pip_size: Decimal
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.bars, tuple) or not all(isinstance(bar, Bar) for bar in self.bars):
+            raise KernelValueError("MinuteBars.bars must be a tuple of Bar")
+        if not isinstance(self.unrecorded, tuple) or not all(
+            isinstance(minute, UtcTime) for minute in self.unrecorded
+        ):
+            raise KernelValueError("MinuteBars.unrecorded must be a tuple of UtcTime")
+        if not callable(self.published_at):
+            raise KernelValueError("MinuteBars.published_at must be callable")
+        if not isinstance(self.pip_size, Decimal) or self.pip_size <= 0:
+            raise KernelValueError("MinuteBars.pip_size must be a positive Decimal")
+
+
+@runtime_checkable
+class MinuteBarSource(Protocol):
+    """取引の診断に使う 1 分足の読み出し（D44 §6.2、決定 D44-1。実装は合成が結線する）。
+
+    組の snapshot の、執行系列の通貨の bid の 1 分足を、`window` の中に収まる分だけ返す。
+
+    **読みの制限**（D44 §6.4。局面の日足の読み出しと同じ守り）: `bounds` は取引の run の区間で、
+    `window` がその外に出る要求と、どちらかが研究期間の終わり（2024-01-01）を越える要求は、足を
+    1 本も読まずに `MinuteWindowViolation`（`evaluation.domain.trade_excursions`。構造エラー）で
+    止める。`window` が許可集合の外（封印・隔離）の partition に及ぶ要求も、足を読む前に
+    `HoldoutAccessViolation` で止める。読みの制限の内側で読めないときは `MinuteBarsUnavailable`。
+    """
+
+    def minute_bars(
+        self, variant: Variant, bounds: Interval, window: Interval
+    ) -> MinuteBars | MinuteBarsUnavailable: ...

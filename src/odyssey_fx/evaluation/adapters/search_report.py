@@ -182,6 +182,17 @@ from odyssey_fx.evaluation.domain.trade_diagnostics import (
     RUnavailableReason,
     TradeDiagnosticsReport,
     TradeDiagnosticsStatus,
+    trade_diagnostics_digest,
+)
+from odyssey_fx.evaluation.domain.trade_excursions import (
+    MAE_THRESHOLDS_R,
+    MFE_LOSS_THRESHOLD_R,
+    MFE_THRESHOLDS_R,
+    ExcursionDiagnostics,
+    ExcursionGroup,
+    ExcursionSegment,
+    ExcursionStatus,
+    PostEntrySegment,
 )
 from odyssey_fx.evaluation.domain.variant import VARIANTS, Paired, Variant
 from odyssey_fx.marketdata.domain.calendar import TradingCalendar
@@ -2806,6 +2817,170 @@ def _trade_diagnostics_lines(inputs: _Inputs) -> list[str]:
         "- 各行は損益への寄与（費用は負、受け取ったスワップは正）で、上の 5 行の和が費用の後の"
         "損益。費用はペアごとの固定値で、時間帯で変わる費用は入っていない"
     )
+    lines.extend(_excursion_lines(report.excursions))
+    return lines
+
+
+# --- 項目 2・3・4（最大含み益・最大含み損・入場の後の値動き。D44 §3.3 の 2・3・4。実装 PR 2）---
+
+_GROUP_NAMES: Final[Mapping[ExcursionGroup, str]] = {
+    ExcursionGroup.ALL: "全取引",
+    ExcursionGroup.WIN: "勝ち",
+    ExcursionGroup.LOSS: "負け",
+}
+
+_PERCENT_QUANTUM: Final = decimal_from_str("0.1")
+
+
+def _percent(value: Decimal) -> str:
+    """割合（0〜1）を百分率の文字列にする（表示の丸め。小数第 1 位、保存値は変えない）。"""
+    with localcontext(kernel_context()):
+        shown = (value * 100).quantize(_PERCENT_QUANTUM, rounding=ROUND_HALF_EVEN)
+    return f"{format(shown, 'f')}%"
+
+
+def _horizon_name(minutes: int) -> str:
+    if minutes % 60:
+        return f"{minutes} 分"
+    return f"{minutes // 60} 時間"
+
+
+def _guarded(shown: bool, value: Decimal | None, render: Callable[[Decimal], str] = _fixed) -> str:
+    if not shown:
+        return _FEW_TRADES
+    return "値なし" if value is None else render(value)
+
+
+def _segment_cells(segment: ExcursionSegment) -> list[object]:
+    shown = segment.r_values_shown
+    mfe = segment.mfe_shares or ()
+    mae = segment.mae_shares or ()
+    return [
+        _GROUP_NAMES[segment.group],
+        segment.trade_count,
+        _guarded(shown, segment.mfe_median_r),
+        *(
+            _guarded(shown, mfe[index] if index < len(mfe) else None, _percent)
+            for index in range(len(MFE_THRESHOLDS_R))
+        ),
+        _guarded(shown, segment.mae_median_r),
+        *(
+            _guarded(shown, mae[index] if index < len(mae) else None, _percent)
+            for index in range(len(MAE_THRESHOLDS_R))
+        ),
+        _guarded(segment.pips_shown, segment.mfe_median_pips),
+        _guarded(segment.pips_shown, segment.mae_median_pips),
+    ]
+
+
+def _post_entry_cells(row: PostEntrySegment) -> list[object]:
+    return [
+        _horizon_name(row.horizon_minutes),
+        _GROUP_NAMES[row.group],
+        row.measured_count,
+        row.past_run_end_count,
+        row.no_record_count,
+        _guarded(row.r_values_shown, row.mean_r),
+        _guarded(row.r_values_shown, row.median_r),
+        _guarded(row.counts_shown, row.median_pips),
+        _guarded(row.counts_shown, row.favorable_share, _percent),
+    ]
+
+
+def _excursion_lines(excursions: ExcursionDiagnostics | None) -> list[str]:
+    """項目 2・3・4 の表（D44 §3.3 の 2・3・4、見本 `D44_mockup/diagnostics_sample.html`）。
+
+    保存済みの成果物を写すだけで、計算し直さない（D44 §6.1）。形式の版 1 の成果物（実装 PR 2 より
+    前の版）は「無い」と出す。
+    """
+    lines = ["", "##### 2・3. 最大含み益（MFE）と最大含み損（MAE）", ""]
+    if excursions is None:
+        lines.append(
+            "- この版の取引の診断には、最大含み益・最大含み損・入場の後の値動きが無い（取引の診断の"
+            "実装 PR 2 より前に走った版。過去の版は作り直さない。決定 D44-7）"
+        )
+        return lines
+    tables = excursions.tables
+    if excursions.status is ExcursionStatus.UNAVAILABLE or tables is None:
+        lines.append(
+            f"- 最大含み益・最大含み損・入場の後の値動きを出せない: {excursions.reason}（判定は"
+            "変わらない。D44 §6.2）"
+        )
+        return lines
+    lines.extend(
+        [
+            "決済する側の価格（買いは bid、売りは bid に提示価格の幅を足した ask）で、入場の分足"
+            "から決済の分足の 1 つ前までと、決済の約定の価格で測る。MFE は保有中に一番有利だった"
+            "値、MAE は一番不利だった値（不利な向きを正）と入場価格の差を、その取引の価格の R（入場"
+            "価格と最初のストップロスの差）の倍数にしたもの。",
+            "",
+            f"- R が決まる取引: {tables.r_count} 件（R の列は R が決まる取引だけで数える。pips の"
+            "列は区分の全取引で数える）",
+            f"- 保有中に記録の無い 1 分足がある取引: {tables.unrecorded_trade_count} 件（記録の無い"
+            "分は飛ばした。足を作らない）",
+            f"- 決済の分足が 1 本に決まらない取引: {tables.exit_undetermined_count} 件（決済の足の"
+            "区間の前までと決済の価格で測った）",
+        ]
+    )
+    if tables.break_even_count:
+        lines.append(
+            f"- 取引損益が 0 の取引: {tables.break_even_count} 件（勝ち・負けの行に入れない）"
+        )
+    lines.append("")
+    lines.extend(
+        _table(
+            [
+                "区分",
+                "件数",
+                "MFE の中央値（R）",
+                *(f"MFE ≥ {_fixed(item)} R" for item in MFE_THRESHOLDS_R),
+                "MAE の中央値（R）",
+                *(f"MAE ≥ {_fixed(item)} R" for item in MAE_THRESHOLDS_R),
+                "MFE の中央値（pips）",
+                "MAE の中央値（pips）",
+            ],
+            [_segment_cells(segment) for segment in tables.segments],
+        )
+    )
+    lines.append("")
+    share = (
+        f"負けの {_percent(tables.mfe_reached_loss_share)}"
+        if tables.mfe_reached_loss_share is not None
+        else f"負けに対する割合は{_FEW_TRADES}ので出さない"
+    )
+    lines.append(
+        f"- MFE が {_fixed(MFE_LOSS_THRESHOLD_R)} R 以上に届いたのに負けた取引:"
+        f" {tables.mfe_reached_loss_count} 件（{share}。R が決まる負けの取引から数える）"
+    )
+    lines.extend(
+        [
+            "",
+            "##### 4. 入場の後の値動き（取引の向きに符号をそろえた値）",
+            "",
+            "入場の約定の時刻から各時点までに公開済みの最後の 1 分足の終値（決済する側の価格）と"
+            "入場価格の差。正が有利な向き。決済の後も測る（出口と切り離して入場だけを見る）。",
+            "時点が run の区間の終わりを越える取引は「測れない（区間の終わり）」、その時点までに"
+            "入場の後の 1 分足が公開されていない取引は「測れない（記録が無い）」として件数だけ"
+            "数える。",
+            "",
+        ]
+    )
+    lines.extend(
+        _table(
+            [
+                "時点",
+                "区分",
+                "測れた件数",
+                "測れない（区間の終わり）",
+                "測れない（記録が無い）",
+                "平均（R）",
+                "中央値（R）",
+                "中央値（pips）",
+                "有利な向きに動いた割合",
+            ],
+            [_post_entry_cells(row) for row in tables.post_entry],
+        )
+    )
     return lines
 
 
@@ -2836,7 +3011,7 @@ def _trade_diagnostics_of(
         return None
     if expected is None:
         return "結末記録に取引の診断の成果物のダイジェストが無い"
-    if digest(report) != expected:
+    if trade_diagnostics_digest(report) != expected:
         return "取引の診断の成果物が結末記録のダイジェストと一致しない（成果物が書き換わった）"
     return report
 
