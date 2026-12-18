@@ -572,9 +572,11 @@ def test_u2_u3_the_strategy_page_opens_the_strategy_tab_first(tmp_path: Path) ->
     payload = page.split('<script id="data" type="application/json">', 1)[1].split("</script>")[0]
     assert json.loads(payload)["openSections"] == rv.OPEN_REPORT_SECTIONS == 2
     assert ': "strategy";' in page and 'hasResults(ver) ? "results"' not in page
-    assert 'const TABS = [["strategy", "戦略"], ["results", "結果"], ["compare", "版の比較"]];' in (
-        page
-    )
+    # D48 により「診断」を「結果」と「版の比較」の間に足した（前提の決定 3）。
+    assert (
+        'const TABS = [["strategy", "戦略"], ["results", "結果"], ["diagnostics", "診断"],\n'
+        '    ["compare", "版の比較"]];'
+    ) in page
     # 判定の要点（開く）→ ほかの節（閉じる）。トレードの図は出さない（D41 §5 の 1）。
     assert "${sectionsHtml(head, 0, true)}${sectionsHtml(rest, head.length, false)}" in page
     assert "const hasResults = (ver) => ver.sections.length > 0;" in page
