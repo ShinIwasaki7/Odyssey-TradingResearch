@@ -286,6 +286,7 @@ from tools.ops.research_runner.screening import (
     ARTIFACT_JSON,
     ARTIFACT_MD,
     LAUNCH_RECORD,
+    SCREENING_CONFIG_PATH,
     ScreeningOutcome,
     complete_launch_record,
     config_record,
@@ -331,6 +332,8 @@ from tools.ops.research_runner.texts import (
     PR_KIND_NAMES,
     REPRO_NOTICE_INTRO,
     REPRO_NOTICE_TITLE,
+    SCREENING_CONFIG_NOTICE_INTRO,
+    SCREENING_CONFIG_NOTICE_TITLE,
     SCREENING_NOTICE_INTRO,
     SCREENING_NOTICE_TITLE,
     STOP_LABEL,
@@ -2353,7 +2356,11 @@ class Runner:
         """
         info = card.screening
         if info is None:
-            self._tool_failure(ctx, card, "前さばきの記録が無いのに前さばき待ちにいる")
+            # 前さばきの記録が無いのに前さばき待ちにいる（状態のファイルの食い違い）: 研究を
+            # 止めず、前さばきなしで起動待ちへ進める（決定 D46-P14「前さばきの不具合で研究を
+            # 止めない」）。
+            card.screening = {"config": None, "attempts": 0, "failures": []}
+            self._skip_screening(ctx, card, "前さばきの記録が状態に無い", key="no-record")
             return
         if not self._exec_ready(ctx):
             return
@@ -2363,9 +2370,11 @@ class Runner:
             return
         attempt = int(info.get("attempts", 0)) + 1
         directory = self.paths.screening_dir(card.card_id) / "attempts" / str(attempt)
-        if (directory / LAUNCH_RECORD).exists():
-            self._tool_failure(ctx, card, f"前さばきの試み {attempt} の起動の記録が既にある")
-            return
+        while (directory / LAUNCH_RECORD).exists():
+            # 状態に数えていない試みの置き場が残っている（状態の巻き戻しなど）: 読まずに次の番号へ
+            # （同じ置き場で起こさない。止めない）。
+            attempt += 1
+            directory = self.paths.screening_dir(card.card_id) / "attempts" / str(attempt)
         now = format_time(ctx.now)
         launch_id = launch_record_id(card.card_id, attempt, now)
         command = [
@@ -2503,8 +2512,14 @@ class Runner:
             return
         pid = self._proc_pid(proc)
         if pid is None or not self.ports.procs.is_group_leader(pid):
-            self._stop_card(
-                ctx, card, "TOOL_FAILURE", "前さばきの包みがプロセスグループの先頭でない"
+            # 記録の PID が前さばきの包みの組の先頭でない（包みは新しい組で起こすので、PID の取り
+            # 違えの疑い）: ほかのプロセスに合図を送らず、カードも止めずに失敗として数える
+            # （決定 D46-P14。実装 PR 4 の仮置き）。
+            self._screening_failed(
+                ctx,
+                card,
+                "時間の上限を超えたが、記録の PID が前さばきの包みの組の先頭でないので合図を"
+                "送らなかった",
             )
             return
         self.ports.procs.signal_group(pid, signal.SIGTERM)
@@ -2583,17 +2598,23 @@ class Runner:
             )
             ctx.notes.append(f"{card.card_id}: 前さばきが失敗した（やり直す）: {detail}")
             return
+        self._skip_screening(
+            ctx, card, f"前さばきが {len(failures)} 回失敗（最後: {detail}）", key=str(attempt)
+        )
+
+    def _skip_screening(self, ctx: _Context, card: CardState, detail: str, *, key: str) -> None:
+        """前さばきなしで起動待ちへ進める（TS7 と、前さばきを起動できないとき。決定 D46-P14）。
+        答えを求めない知らせの issue に 1 行書いてから状態を変える（書けなければ状態を変えずに次の
+        1 歩でやり直す）。全体の失敗の連続の数え・棄却の連続の数えには入れない。"""
+        info = card.screening if card.screening is not None else {}
         try:
             self._notice_once(
                 name="screening",
                 title=SCREENING_NOTICE_TITLE,
                 intro=SCREENING_NOTICE_INTRO,
-                key=f"{card.card_id}:{attempt}",
+                key=f"{card.card_id}:{key}",
                 line=screening_notice_line(
-                    card=card.card_id,
-                    attempts=len(failures),
-                    detail=detail,
-                    at=format_time(ctx.now),
+                    card=card.card_id, detail=detail, at=format_time(ctx.now)
                 ),
             )
         except ToolFailure as exc:
@@ -2606,14 +2627,13 @@ class Runner:
         info["stopping"] = False
         info["skipped"] = {
             "detail": detail,
-            "attempts": len(failures),
+            "attempts": len(info.get("failures") or []),
             "at": format_time(ctx.now),
         }
+        card.screening = info
         card.phase = CardPhase.C3.name
-        self.events.add(
-            ctx.now, "screening_skipped", card=card.card_id, attempt=attempt, detail=detail
-        )
-        ctx.notes.append(f"{card.card_id}: 前さばきが 2 回失敗したので、前さばきなしで起動待ちへ")
+        self.events.add(ctx.now, "screening_skipped", card=card.card_id, detail=detail)
+        ctx.notes.append(f"{card.card_id}: 前さばきなしで起動待ちへ（{detail}）")
 
     # C4 実行中（T8・T9・T10）
 
@@ -5574,7 +5594,11 @@ class Runner:
             if not plan.allowed:
                 mac_blocked = True
                 continue
-            if not self._disk_ok(ctx, card, kind):
+            if kind == "screening":
+                if not self._screening_disk_ready(ctx, card):
+                    mac_blocked = True
+                    continue
+            elif not self._disk_ok(ctx, card, kind):
                 mac_blocked = True
                 continue
             if kind == "run":
@@ -5755,6 +5779,30 @@ class Runner:
                 f"空き {gb(free)}・要る量 {gb(need)}",
                 appendix=self._disk_candidates(ctx, free=free, need=need),
             )
+        return False
+
+    def _screening_disk_ready(self, ctx: _Context, card: CardState) -> bool:
+        """前さばきの起動の前の空きディスクの確かめ（実装 PR 4 の仮置き）。式は今の起動と同じ
+        （25 GB ＋ 試行 1 つ分 ＋ 走っている重い処理の残り。D32 の決定 4）だが、足りなくても自動の
+        削除と全体の停止（`DISK_LOW`）には入らない（前さばきを、ファイルを消す・研究を止める新しい
+        きっかけにしない）。走っている重い処理があれば待ち、無ければ前さばきなしで起動待ちへ進める
+        （起動待ちのバックテストの起動が、今の決まりのまま確かめる）。"""
+        free = self._free_disk()
+        need = self._disk_need(ctx, card, "screening", free)
+        if free >= need:
+            return True
+        if self._used(ctx)[1]:
+            ctx.notes.append(
+                f"{card.card_id}: 空きディスクが前さばきの起動に足りないので、走っている処理を待つ"
+                f"（空き {gb(free)}・要る量 {gb(need)}）"
+            )
+            return False
+        self._skip_screening(
+            ctx,
+            card,
+            f"空きディスクが前さばきの起動に足りない（空き {gb(free)}・要る量 {gb(need)}）",
+            key="disk",
+        )
         return False
 
     def _launch_run(self, ctx: _Context, card: CardState, slots: int, mode: str) -> None:
@@ -8068,7 +8116,11 @@ class Runner:
             return
         # 前さばきの設定を取り出しの時点で固定する（D46 §8.2 の「設定を固定する時点」）。形が違えば
         # 道具の失敗で、この 1 歩では取り出さない（場所の固定より前に確かめる）。
-        screening_config = config_record(view, ctx.origin)
+        try:
+            screening_config = config_record(view, ctx.origin)
+        except ToolFailure as exc:
+            self._screening_config_broken(ctx, view, str(exc))
+            raise
         details: dict[str, Any] = {}
         if place == PLACE_AUTO:
             # (4) 場所の判定（D40 §3.1.3。入力は実行器の状態と設定だけ。成績を読まない）。
@@ -8119,6 +8171,22 @@ class Runner:
             reason=str(record.get("reason", REASON_FIXED)),
         )
         self._advance(ctx, card)
+
+    def _screening_config_broken(self, ctx: _Context, view: RepoView, detail: str) -> None:
+        """前さばきの設定の形が違う: カードを取り出さない（`intake.yaml` の壊れた設定と同じ扱い）
+        ことを、答えを求めない知らせの issue に 1 行書く（同じファイルの中身には 1 回だけ。黙って
+        取り出しが止まらないように。実装 PR 4 の仮置き）。書けなければ次の 1 歩でやり直す。"""
+        raw = view.read(SCREENING_CONFIG_PATH) or b""
+        try:
+            self._notice_once(
+                name="screening_config",
+                title=SCREENING_CONFIG_NOTICE_TITLE,
+                intro=SCREENING_CONFIG_NOTICE_INTRO,
+                key=_sha(raw),
+                line=f"- {SCREENING_CONFIG_PATH}・{detail}・{format_time(ctx.now)}",
+            )
+        except ToolFailure as exc:
+            ctx.notes.append(f"前さばきの設定の形の知らせを書けない（次の 1 歩でやり直す）: {exc}")
 
     def _intake_held(self, ctx: _Context, reason: str | None) -> None:
         """`place: auto` で取り出さなかった 1 歩の理由を、前の 1 歩と変わったときだけ知らせの行に

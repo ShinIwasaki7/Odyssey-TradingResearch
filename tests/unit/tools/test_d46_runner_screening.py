@@ -218,6 +218,12 @@ def test_a_broken_setting_stops_the_intake(tmp_path: Path) -> None:
     notes = rig.step()
     assert not (rig.paths.state_dir / "cards" / f"{A}.json").exists()
     assert any("screening.yaml" in note for note in notes), notes
+    # 黙って止まらない: 答えの要らない知らせの issue に 1 行（同じ中身のファイルには 1 回だけ）。
+    (notice,) = _notices(rig)
+    assert notice.title == "[runner] 知らせ: 前さばきの設定の形が違うので取り出していない"
+    rig.step()
+    assert len(_notices(rig)) == 1 and notice.comments == []
+    assert rig.state()["reasons"] == []
 
 
 # --- TS2・TS3: 起動と正常の終わり ---
@@ -548,6 +554,63 @@ def test_while_stopped_a_waiting_card_is_not_screened(
     open_global_reasons(rig, "HUMAN_PAUSE")
     rig.step()
     assert _phase(rig) == "CS1" and _screen_commands(rig) == []
+
+
+# --- 前さばきは研究を止めない・消さない（決定 D46-P14） ---
+
+
+def test_low_disk_with_nothing_running_skips_screening_without_deleting_or_stopping(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with _no_launch(monkeypatch):
+        _until(rig, "CS1")
+    rig.system.disk = 1  # 前さばきの起動に足りない（人工の値）
+    deleted: list[int] = []
+    monkeypatch.setattr(Runner, "_auto_delete", lambda self, ctx, need: deleted.append(need))
+    rig.step()
+    card = rig.card(A)
+    assert card["phase"] == "C3" and "空きディスク" in card["screening"]["skipped"]["detail"]
+    assert _screen_commands(rig) == [] and deleted == []
+    assert len(_notices(rig)) == 1
+    # 起動待ちのバックテストの起動は、今の決まりのまま空きを確かめる（ここで初めて削除と
+    # 全体の停止の道に入る。前さばきが新しい入口を足していない）。
+    rig.step()
+    assert deleted and "DISK_LOW" in {item["reason"] for item in rig.state()["reasons"]}
+
+
+def test_low_disk_while_something_runs_waits(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    with _no_launch(monkeypatch):
+        _until(rig, "CS1")
+    rig.system.disk = 1
+    monkeypatch.setattr(Runner, "_used", lambda self, ctx: (1, 1))
+    rig.step()
+    card = rig.card(A)
+    assert card["phase"] == "CS1" and "skipped" not in card["screening"]
+    assert rig.state()["reasons"] == [] and _notices(rig) == []
+
+
+def test_over_the_limit_with_a_wrong_pid_counts_a_failure_without_signals(rig: Rig) -> None:
+    _until(rig, "CS2")
+    pid = int(rig.card(A)["procs"]["screening"]["pid"])
+    rig.procs.leaders.discard(pid)
+    rig.clock.advance(seconds=int(rig.card(A)["screening"]["limit_seconds"]))
+    rig.step()
+    card = rig.card(A)
+    assert all(group != pid for group, _ in rig.procs.signals)
+    assert card["reasons"] == [] and "先頭でない" in card["screening"]["failures"][0]["detail"]
+    assert card["phase"] == "CS2" and card["procs"]["screening"]["attempt"] == 2
+
+
+def test_a_leftover_attempt_directory_is_skipped(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    with _no_launch(monkeypatch):
+        _until(rig, "CS1")
+    leftover = _attempt_dir(rig, 1)
+    leftover.mkdir(parents=True)
+    (leftover / LAUNCH_RECORD).write_text("{}", encoding="utf-8")
+    rig.step()
+    card = rig.card(A)
+    assert card["phase"] == "CS2" and card["procs"]["screening"]["attempt"] == 2
+    assert card["reasons"] == []
 
 
 # --- 小さな約束 ---
