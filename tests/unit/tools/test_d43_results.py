@@ -856,7 +856,13 @@ def test_leftovers_of_a_killed_run_are_swept_when_publishing(tmp_path: Path) -> 
     assert research_viewer.main(["--runs-root", str(tmp_path), "--repo-root", str(tmp_path)]) == 0
     names = {p.name for p in viewer.iterdir()}
     assert names.isdisjoint(gone)
-    assert names == kept | {".strategies.lock", "index.html", "strategies"}
+    # 「診断」のタブの材料の控え（D48 §8.3・第9.4節の P4）も画面のフォルダに書かれる。
+    assert names == kept | {
+        ".strategies.lock",
+        "diagnostics_cache.json",
+        "index.html",
+        "strategies",
+    }
     assert (viewer / "notes").is_dir()  # リンクの先も消さない
 
 
