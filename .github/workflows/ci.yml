@@ -20,8 +20,14 @@ jobs:
     name: lint / types / imports / tests
     runs-on: ubuntu-latest
     steps:
+      # 取り出しは 2 世代。PR では、取り出す merge 用のコミットの最初の親が「PR を重ねる先の
+      # main」になる（main への push では 1 つ前の main）。部品の契約の指紋の固定の一覧の今ある行が
+      # その main から変わっていないことを試験が比べるため（D49 §8.2 の仮置き 1 = B。
+      # tests/unit/strategy/test_component_guards.py）。検査の後に main が進んでも答えは変わらない。
       - name: Check out
         uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
 
       - name: Set up uv
         uses: astral-sh/setup-uv@v10.1.0
