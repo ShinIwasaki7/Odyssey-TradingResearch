@@ -56,6 +56,7 @@ from tools.ops.research_runner.ports import (
     WrapperContract,
 )
 from tools.ops.research_runner.runner import CloudPorts, Paths, Ports, Runner
+from tools.ops.research_runner.screening import SCREENING_CONFIG_PATH
 from tools.ops.research_runner.state import CardState, GlobalState, StateStore, format_time
 from tools.ops.research_runner.store import VersionStores
 from tools.ops.runner_ci.cli import run_checks
@@ -169,6 +170,10 @@ class World:
         # 「定義なし」（基準を作らない。A-2 の前の動き）から始める。基準を確かめる試験は
         # `put_on_main` で main に定義を置く。
         shutil.rmtree(self.workspace / "configs" / "baselines", ignore_errors=True)
+        # 前さばきの設定（D46。実装 PR 4 で実行器が読む）も、リポジトリの値を写さず「設定なし」
+        # （前さばきをしない。実装 PR 4 の前の動き）から始める。前さばきを確かめる試験は
+        # `put_on_main` で main に設定を置く。
+        (self.workspace / SCREENING_CONFIG_PATH).unlink(missing_ok=True)
         self.base = DirView(self.workspace)
         self.repo = root / "repo"
         self.exec_dir = root / "repo" / ".claude" / "worktrees" / "runner-exec"

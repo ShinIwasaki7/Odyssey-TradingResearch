@@ -43,6 +43,8 @@ ADDED_GLOBAL_FIELDS = (
     "merge_stalled_prs",
 )
 ADDED_REASON_FIELDS = ("hold", "variant")
+#: カードの状態に後で足された項目（前さばきの記録。D46 実装 PR 4）。
+ADDED_CARD_FIELDS = ("screening",)
 
 
 def _names(cls: type[Any]) -> list[str]:
@@ -108,7 +110,7 @@ def test_an_old_state_file_gains_the_defaults_and_then_stays_the_same(
 ) -> None:
     data = _input(f"old_{kind}.json")
     payload = json.loads(data)
-    added = ADDED_GLOBAL_FIELDS if kind == "global" else ()
+    added = ADDED_GLOBAL_FIELDS if kind == "global" else ADDED_CARD_FIELDS
     cls = GlobalState if kind == "global" else CardState
     # 入力は古い版の形（後で足された項目だけが欠けている）。
     assert list(payload) == [name for name in _names(cls) if name not in added]

@@ -32,6 +32,10 @@ __all__ = [
     "PLACE_NOTICE_TITLE",
     "REPRO_NOTICE_INTRO",
     "REPRO_NOTICE_TITLE",
+    "SCREENING_CONFIG_NOTICE_INTRO",
+    "SCREENING_CONFIG_NOTICE_TITLE",
+    "SCREENING_NOTICE_INTRO",
+    "SCREENING_NOTICE_TITLE",
     "STRAY_TITLE",
     "PR_KIND_NAMES",
     "PullText",
@@ -60,6 +64,7 @@ __all__ = [
     "place_label",
     "place_notice_line",
     "repro_notice_line",
+    "screening_notice_line",
     "repro_take_added",
     "repro_take_refused",
     "prereg_pull",
@@ -559,6 +564,36 @@ def mirror_line(*, card: str, count: int, at: str) -> str:
     return f"- カード {card}・食い違った物 {count} 個・{at}"
 
 
+#: 前さばきの設定（`configs/runner/screening.yaml`）の形が違うので、カードを取り出していない知らせ
+#: （答えを求めない。ラベルは `NOTICE_LABEL`）。
+SCREENING_CONFIG_NOTICE_TITLE: Final = (
+    "[runner] 知らせ: 前さばきの設定の形が違うので取り出していない"
+)
+SCREENING_CONFIG_NOTICE_INTRO: Final = (
+    "前さばきの設定（configs/runner/screening.yaml）の形が違う（知らないキー・表示だけ以外の扱い・"
+    "線の値・読めない YAML など）ので、実行器は新しいカードを取り出していない知らせ（設計書 D46 の"
+    "第8.2節。口ごとの上限の設定 intake.yaml の壊れた形と同じ扱い）。走っているカードは進む。"
+    "設定を直す PR を merge すると、次の 1 歩から取り出しが戻る。答えは要らない（実行器はこの"
+    " issue のコメントを読まない）。同じ中身のファイルには 1 回だけ書く。"
+)
+#: 前さばき（D46）が 2 回続けて失敗し、そのカードを前さばきなしで起動待ちへ進めた知らせ（決定
+#: D46-P14。答えを求めない。ラベルは `NOTICE_LABEL`）。
+SCREENING_NOTICE_TITLE: Final = "[runner] 知らせ: 前さばきなしで起動待ちへ進めたカード"
+#: その知らせの issue の本文の書き出し（行の前に置く）。
+SCREENING_NOTICE_INTRO: Final = (
+    "前さばき（安い前さばき。カードの版 1 のバックテストの前に、エントリーの合図の後の値動きを同じ"
+    "条件のランダムな時刻と比べる検査。判定に使わない表示だけ。設計書 D46）が 2 回続けて失敗した"
+    "（終了コードが 0 でない・途中で消えた・時間の上限（見積りの 2 倍）を超えて止めた・成果物が"
+    "読めない）か、起動できなかった（空きディスクが足りないなど）ので、そのカードを前さばきなしで"
+    "起動待ちへ進めた知らせ（決定 D46-P14）。前さばきは"
+    "見込みを確かめる補助なので、前さばきの不具合で研究を止めない。実行器の全体の失敗の連続の数え"
+    "と棄却の連続の数えには入れていない。答えは要らない（実行器はこの issue のコメントを"
+    "読まない）。"
+    "開いている間は同じ issue に追記し、閉じた後に新しく起きたら新しい issue を作る。成績の数値・"
+    "判定の値は書かない。"
+)
+
+
 def repro_notice_line(*, card: str, vanished: bool, at: str) -> str:
     """終わったカードの再現の失敗の知らせの 1 行（カードの名前・不一致か途中で消えたか・時刻だけ。
     形は写しの食い違いの知らせの行 `mirror_line` にそろえる。終了コードの値は書かない）。"""
@@ -744,3 +779,9 @@ def weekly_body(*, start: str, end: str, counts: WeeklyCounts) -> str:
     if counts.four_weeks:
         lines.append("前の関所の答えから 4 週が経った")
     return "\n".join(lines) + "\n"
+
+
+def screening_notice_line(*, card: str, detail: str, at: str) -> str:
+    """前さばきなしで起動待ちへ進めた知らせの 1 行（カードの名前・理由・時刻だけ。形は再現の
+    失敗の知らせの行 `repro_notice_line` にそろえる）。"""
+    return f"- カード {card}・{detail}・{at}"

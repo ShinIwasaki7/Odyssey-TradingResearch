@@ -8,7 +8,7 @@ D25 §4.6 の表: 「実行器が起動するコマンドは許可の一覧（�
   この一覧で確かめる（`Runner._spawn`）。一覧に無ければ起動せず、当たったカードを添えて全体の停止。
 - 一覧の `odyssey-fx experiment` の部分命令は、D25 §2.2 の表の `run`（実行の包みの中）・`report`・
   `ledger`・`reproduce`・`review`・`final-validate` と、D25 §6.5（D25-17 (a)、PR #190）で実行器が
-  起動する固定のコマンド `fix`。
+  起動する固定のコマンド `fix`、D46（前さばき。実装 PR 4）で実行器が起動する `screen`。
 - 中身は読まない（コマンドの形だけを見る）。費用を発生させない・外に問い合わせない。
 """
 
@@ -19,9 +19,9 @@ from typing import Final
 
 __all__ = ["ALLOWED_EXPERIMENT_COMMANDS", "ALLOWED_PROGRAMS", "unlisted_command"]
 
-#: `odyssey-fx experiment` の許可した部分命令（D25 §2.2・§6.5）。
+#: `odyssey-fx experiment` の許可した部分命令（D25 §2.2・§6.5、D46 §8.2）。
 ALLOWED_EXPERIMENT_COMMANDS: Final = frozenset(
-    {"run", "report", "ledger", "reproduce", "review", "final-validate", "fix"}
+    {"run", "report", "ledger", "reproduce", "review", "final-validate", "fix", "screen"}
 )
 #: `odyssey-fx` の外で許可したプログラム（D25 §4.6 の表の `git`・`gh`・`claude`）。
 ALLOWED_PROGRAMS: Final = frozenset({"git", "gh", "claude"})
