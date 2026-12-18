@@ -253,7 +253,8 @@ def read_outcome(directory: Path, *, attempt: int) -> tuple[ScreeningOutcome | N
     status, verdict = data.get("status"), data.get("verdict")
     trials, rejected = data.get("trials"), data.get("rejected_trials")
     if (
-        status not in _STATUSES
+        not isinstance(status, str)
+        or status not in _STATUSES
         or (verdict is not None and not isinstance(verdict, str))
         or (status == "AVAILABLE") != (verdict is not None)
         or not isinstance(trials, list)

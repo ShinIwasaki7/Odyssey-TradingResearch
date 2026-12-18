@@ -128,6 +128,9 @@ def test_the_outcome_is_read_only_when_attempt_and_launch_match(tmp_path: Path) 
         {"status": "AVAILABLE", "verdict": None},
         {"status": "UNAVAILABLE", "verdict": "DISPLAY_ONLY"},
         {"trials": 4},
+        {"status": ["AVAILABLE"]},
+        {"status": {"AVAILABLE": 1}},
+        {"verdict": ["DISPLAY_ONLY"]},
     ):
         _artifact(directory, **override)
         assert read_outcome(directory, attempt=1)[0] is None, override
