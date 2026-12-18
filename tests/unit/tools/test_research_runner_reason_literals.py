@@ -50,6 +50,9 @@ NON_REASON_LITERALS = frozenset(
         "STARTED",
         "CONSUMED",
         "FINAL_EVALUATION",
+        # 比較の基準の試みの終わり方（D45 実装 A-2。止めて問わない。基準の記録の失敗の理由）。
+        "BASELINE_DONE",
+        "BASELINE_PREREG_REJECTED",
         # 作業役の出力の値（分析役の判断・確かめ役の理由の識別子・境目の破れ）。
         "AMBIGUOUS",
         "CHANGE",

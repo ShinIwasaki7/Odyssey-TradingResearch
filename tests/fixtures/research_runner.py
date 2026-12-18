@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import itertools
 import json
+import shutil
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -164,6 +165,10 @@ class World:
         # Mac の形（写しの place を mac・研究の置き場なしに置き換えたもの）から始める。AWS の
         # カードを確かめる試験は `put_on_main` で main に AWS の設定を置く。
         _put_mac_compute(self.workspace)
+        # 比較の基準の定義（D45。実装 A-2 で実行器が読む）は、リポジトリの値を写さず
+        # 「定義なし」（基準を作らない。A-2 の前の動き）から始める。基準を確かめる試験は
+        # `put_on_main` で main に定義を置く。
+        shutil.rmtree(self.workspace / "configs" / "baselines", ignore_errors=True)
         self.base = DirView(self.workspace)
         self.repo = root / "repo"
         self.exec_dir = root / "repo" / ".claude" / "worktrees" / "runner-exec"

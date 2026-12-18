@@ -36,10 +36,15 @@ __all__ = [
     "PR_KIND_NAMES",
     "PullText",
     "REASON_HEADING",
+    "BASELINE_FAILURE_WORDS",
     "STOP_LABEL",
     "WEEKLY_LABEL",
     "WEEKLY_TITLE",
     "WeeklyCounts",
+    "baseline_failure_text",
+    "baseline_prereg_pull",
+    "baseline_question_body",
+    "baseline_question_title",
     "card_reason_lines",
     "cards_pull",
     "exec_pull",
@@ -358,6 +363,78 @@ def question_body(
         "返信は番号だけで可。「他:」で始めれば自由記述を受け付ける（実行器は自由記述を読めないので、"
         "止まったまま司令塔・設計役の作業になる）。"
     )
+    return "\n".join(lines) + "\n"
+
+
+# --- 比較の基準（D45 §5.2 の表 2-B。実装 A-2） -----------------------------------------------
+
+
+def baseline_prereg_pull(
+    *, baseline: str, at: str, trials: int, files: Mapping[str, bytes]
+) -> PullText:
+    """比較の基準の実験の事前登録の定型 PR（枝 `runner/baseline-<基準の実験>`。通知 A2-N2）。
+    本文の型はカードの事前登録と同じ（「カード」の項目に基準の実験の識別子を書く）。"""
+    return PullText(
+        branch=f"runner/baseline-{baseline}",
+        title=f"[runner] {Kind.PREREG.value} {baseline} v1",
+        body=_routine_body(
+            kind=Kind.PREREG,
+            card=baseline,
+            version=1,
+            experiment=baseline,
+            at=at,
+            counts=[f"試行 {trials}"],
+            files=files,
+        ),
+    )
+
+
+#: 基準の試みが失敗・中断した理由の平易な言葉（B4 の問いと状態の表示に使う。仮置き A2-Q4）。
+BASELINE_FAILURE_WORDS: Final = {
+    "RUN_FAILED": "バックテストが失敗した・途中で消えた",
+    "RUN_OVER_ESTIMATE": "見積りの 2 倍の時間を超えたので止めた",
+    "TOOL_FAILURE": "道具の失敗が 2 回続いた（git・GitHub・AWS・データの確かめなど）",
+    "CI_FAILED": "事前登録の PR が自動の検査に 2 回落ちた、または閉じられた",
+    "MERGE_STALLED": "事前登録の PR が merge されないまま時間が過ぎた",
+    "BASELINE_PREREG_REJECTED": (
+        "作った実験設定が読込・全試行のコンパイル・準備の確かめのどれかに通らない"
+    ),
+    "VERSION_DIR_CONFLICT": "結果のフォルダの中身が控えと食い違った",
+    "RUN_ARTIFACT_CONFLICT": "結果の置き場に、ほかの起動の物があった",
+}
+
+
+def baseline_failure_text(reason: str) -> str:
+    """失敗の理由の平易な言葉（表に無い理由は識別子のまま。言い換えを推し量らない）。"""
+    return BASELINE_FAILURE_WORDS.get(reason, reason)
+
+
+def baseline_question_title(baseline: str) -> str:
+    return f"[runner] 比較の基準を作れない {baseline}"
+
+
+def baseline_question_body(
+    *, baseline: str, symbol: str, place: str | None, at: str, failures: Sequence[Mapping[str, str]]
+) -> str:
+    """B4 の問い（D45 §5.2 の表 2-B。仮置き A2-Q4）。実行器は止まっていないことを先に書く。"""
+    lines = [
+        "【何を決めるか】比較の基準（同じ通貨のカードと並べて比べる単純なブレイクアウトの戦略の"
+        f"バックテスト）を、{symbol} の分だけ 2 回続けて作れなかった。もう一度作るか、作らずに"
+        "置くかを決める。",
+        "【止まっているもの】ありません。カードの取り出しと一巡はそのまま続きます。この通貨の"
+        "カードのレポートの比べの欄は「基準が作れない」になります。",
+        f"【背景】基準の実験 {baseline}・場所 {place_label(place)}・{at}",
+        "【失敗した試み】",
+        *(
+            f"- {item.get('at', '')} {baseline_failure_text(str(item.get('reason', '')))}"
+            for item in failures
+        ),
+        "1. もう一度作る（推奨） — 次にこの通貨のカードを取り出す前に、1 回だけ作り直す。"
+        "また失敗したら、この形でもう一度問う。",
+        "2. 作らずに置く — この鍵の基準は作らない。カードのレポートの比べの欄は「基準が作れない」"
+        "のまま。研究ポリシー・定義・データが変わって別の鍵になれば、そのときは新しく作る。",
+        "返信は番号だけで可。",
+    ]
     return "\n".join(lines) + "\n"
 
 

@@ -67,6 +67,15 @@ EVENT_KINDS: Final = frozenset(
         "figure_done",
         "figure_failed",
         "figures_reset",
+        # 比較の基準（D45 §5.2 の表 2-B、実装 A-2）: 試みを始めた（やり直しを含む）・試みが失敗・
+        # 中断した・試みの段が終わった（カードの `card_finished` に数えない）・基準ができた・失敗を
+        # 数えた（B3・B4）・B4 の問いに答えがあった。基準の実験の識別子・理由の識別子・番号だけ。
+        "baseline_started",
+        "baseline_attempt_failed",
+        "baseline_attempt_finished",
+        "baseline_done",
+        "baseline_failed",
+        "baseline_answered",
     }
 )
 
