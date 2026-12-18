@@ -279,7 +279,8 @@ def test_an_unreadable_group_shows_its_reason_in_its_column_without_paths(tmp_pa
     )
     diagnostics = read_version_diagnostics(directory, outcome)
     tab = tab_html(1, diagnostics, {})
-    message = "取引の診断のファイルを読めません（" + REASON_MISMATCH + "）。判定は変わりません。"
+    # 組の列の中の文は見本の形「この組の…」（人間の決定 2026-12-18、PR 2 の問い 4）。
+    message = "この組の診断のファイルを読めません（" + REASON_MISMATCH + "）。判定は変わりません。"
     first_row = tab.split("<tbody>", 1)[1].split("</tr>", 1)[0]
     cells = re.findall(r'<td class="diag-v">(.*?)</td>', first_row)
     assert len(cells) == 2
@@ -303,8 +304,24 @@ def test_both_groups_absent_in_the_same_way_give_one_sentence(tmp_path: Path) ->
         unavailable_report("人工の理由", variant=CANDIDATE),
     )
     mixed = tab_html(2, read_version_diagnostics(directory, outcome), {})
-    assert "この版の取引の診断は出せませんでした（人工の理由）。判定は変わりません。" in mixed
+    # 組の列の中の文は「この組の…」（PR 2 の問い 4）。括弧の中の理由は材料のまま。
+    assert "この組の取引の診断は出せませんでした（理由: 人工の理由）。判定は変わりません。" in mixed
+    assert "この版の取引の診断は出せませんでした" not in mixed
     assert "diag-summary" in mixed
+
+
+def test_both_unreadable_groups_show_the_column_sentence_in_each_column(tmp_path: Path) -> None:
+    """両方の組が読めない版は 1 文にまとめず（PR 2 の問い 2）、各列に「この組の…」（問い 4）。"""
+    directory, outcome = _version(
+        tmp_path, build_report(_losing_book()), build_report(_losing_book(), variant=CANDIDATE)
+    )
+    outcome["trade_diagnostics"] = "壊れた欄"
+    tab = tab_html(6, read_version_diagnostics(directory, outcome), {})
+    first_row = tab.split("<tbody>", 1)[1].split("</tr>", 1)[0]
+    cells = re.findall(r'<td class="diag-v">(.*?)</td>', first_row)
+    assert len(cells) == 2
+    assert all("この組の診断のファイルを読めません（" in cell for cell in cells)
+    assert "どちらの組も" not in tab and "diag-summary" in tab
 
 
 def test_a_missing_table_says_so_only_in_its_rows(tmp_path: Path) -> None:

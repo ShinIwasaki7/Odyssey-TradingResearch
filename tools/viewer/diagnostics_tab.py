@@ -365,10 +365,31 @@ def _open_button(label: str, target: str) -> str:
     )
 
 
+#: 組の列の中に出す、読めない・出せなかった理由の文（見本の形「この組の…」。人間の決定
+#: 2026-12-18、PR 2 の問い 4）。括弧の中の理由の字句は材料のまま（PR 1 の決定 P3）。両方の組が
+#: 同じ「無い」状態で 1 文にまとめるとき（途中で止まった・診断を作る前の版）の文は材料の文のまま。
+_COLUMN_MESSAGES: Final[Mapping[DiagnosticsState, str]] = {
+    DiagnosticsState.UNREADABLE: (
+        "この組の診断のファイルを読めません（{reason}）。判定は変わりません。"
+    ),
+    DiagnosticsState.UNAVAILABLE: (
+        "この組の取引の診断は出せませんでした（理由: {reason}）。判定は変わりません。"
+    ),
+}
+
+
+def _column_message(item: VariantDiagnostics) -> str:
+    """組の列の一番上に出す、その組の状態の文。"""
+    template = _COLUMN_MESSAGES.get(item.state)
+    if template is not None:
+        return template.format(reason=item.reason)
+    return item.message or ""
+
+
 def _group_cell(item: VariantDiagnostics, first: bool, render: _Cell) -> str:
     """組の列の 1 つのセル。要点を出さない組は、表の最初の行に状態の文、ほかの行に「―」。"""
     if item.summary is None:
-        return _few(item.message or "") if first else _DASH
+        return _few(_column_message(item)) if first else _DASH
     return render(item.summary)
 
 
