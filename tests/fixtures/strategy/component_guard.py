@@ -31,12 +31,12 @@ import ast
 import importlib.util
 import os
 import subprocess
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Hashable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import timedelta
 from decimal import ROUND_FLOOR, Context, Decimal, localcontext
 from pathlib import Path
-from typing import Final
+from typing import Final, Protocol
 
 from odyssey_fx.common.money import Price, decimal_from_str
 from odyssey_fx.common.time import Interval, UtcTime
@@ -85,6 +85,7 @@ __all__ = [
     "InputsAt",
     "Material",
     "StepResult",
+    "PinRow",
     "StrategyPin",
     "bar_end",
     "bar_interval",
@@ -107,6 +108,7 @@ __all__ = [
     "numpy_imports",
     "numpy_problems",
     "parse_contract_pins",
+    "parse_strategy_pins",
     "ratio_param",
     "read_base_text",
     "rewrite_after",
@@ -671,6 +673,11 @@ class ContractPin:
     def key(self) -> ContractKey:
         return ContractKey(self.component_id, self.version)
 
+    @property
+    def pinned(self) -> str:
+        """固定した値（契約の指紋）。"""
+        return self.digest
+
 
 def _data_lines_of(content: str) -> list[tuple[int, list[str]]]:
     rows: list[tuple[int, list[str]]] = []
@@ -767,11 +774,25 @@ def read_base_text(
     return shown.stdout
 
 
-def kept_row_problems(base: Sequence[ContractPin], head: Sequence[ContractPin]) -> list[str]:
+class PinRow(Protocol):
+    """固定の一覧の 1 行の形（契約の指紋の一覧と、戦略の宣言の一覧の両方が満たす）。"""
+
+    @property
+    def line(self) -> int: ...
+
+    @property
+    def key(self) -> Hashable: ...
+
+    @property
+    def pinned(self) -> str: ...
+
+
+def kept_row_problems(base: Sequence[PinRow], head: Sequence[PinRow]) -> list[str]:
     """main の一覧の行が、今の一覧にそのまま残っているか（行を足すのは良い。並びは見ない）。
 
-    main の行が今の一覧に無ければ「消した」、同じ部品と版で指紋が違えば「書き換えた」として
-    落とす。
+    main の行が今の一覧に無ければ「消した」、同じ鍵（部品と版、または戦略のファイル名）で固定の
+    値が違えば「書き換えた」として落とす。契約の指紋の一覧と戦略の宣言の一覧の両方に当てる
+    （D49 §8.2 の仮置き 1 = B、PR #506 の仮置き 3 = B）。
     """
     now = {pin.key: pin for pin in head}
     problems: list[str] = []
@@ -779,10 +800,10 @@ def kept_row_problems(base: Sequence[ContractPin], head: Sequence[ContractPin]) 
         current = now.get(pin.key)
         if current is None:
             problems.append(f"{pin.key}: the row of main was removed")
-        elif current.digest != pin.digest:
+        elif current.pinned != pin.pinned:
             problems.append(
-                f"{pin.key}: the row of main was rewritten (main {pin.digest},"
-                f" now {current.digest} at line {current.line})"
+                f"{pin.key}: the row of main was rewritten (main {pin.pinned},"
+                f" now {current.pinned} at line {current.line})"
             )
     return problems
 
@@ -833,14 +854,28 @@ class StrategyPin:
     strategy_digest: str
     compiled_digest: str
 
+    @property
+    def key(self) -> str:
+        return self.file_name
 
-def load_strategy_pins(path: Path = STRATEGY_PINS) -> tuple[StrategyPin, ...]:
-    """戦略の宣言の固定の一覧を読む（`#` で始まる行と空行は注記）。"""
+    @property
+    def pinned(self) -> str:
+        """固定した値（戦略定義のハッシュとコンパイル済みの指紋）。"""
+        return f"{self.strategy_digest} {self.compiled_digest}"
+
+
+def parse_strategy_pins(content: str, name: str) -> tuple[StrategyPin, ...]:
+    """戦略の宣言の固定の一覧の文を読む（`#` で始まる行と空行は注記）。"""
     pins: list[StrategyPin] = []
-    for number, fields in _data_lines(path):
+    for number, fields in _data_lines_of(content):
         if len(fields) != 3:
             raise ValueError(
-                f"{path.name}:{number}: expected '<file> <strategy digest> <compiled digest>'"
+                f"{name}:{number}: expected '<file> <strategy digest> <compiled digest>'"
             )
         pins.append(StrategyPin(number, fields[0], fields[1], fields[2]))
     return tuple(pins)
+
+
+def load_strategy_pins(path: Path = STRATEGY_PINS) -> tuple[StrategyPin, ...]:
+    """戦略の宣言の固定の一覧のファイルを読む。"""
+    return parse_strategy_pins(path.read_text(encoding="utf-8"), path.name)
