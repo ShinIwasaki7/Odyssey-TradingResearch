@@ -228,6 +228,8 @@ def _bars(raw_ms: Sequence[int]) -> tuple[list[int], dict[int, tt.MinuteBar]]:
 
 
 FRI = date(2019, 3, 15)
+#: どの tick も覆うファイルの区間（1 つのファイルの中の場面）。
+WHOLE = [(0, 4_000_000_000_000)]
 
 
 def _close_ms(offset_h: int, extra_s: int = -2) -> int:
@@ -238,19 +240,25 @@ def _close_ms(offset_h: int, extra_s: int = -2) -> int:
 def test_read_close_reads_the_rule_from_the_last_tick(offset: int, rules: tuple[str, ...]) -> None:
     last = _close_ms(offset)
     keys, bars = _bars([last - 60_000, last, last + 49 * HOUR * 1000])
-    r = tt.read_close(tt.Week(FRI), keys, bars, [])
+    r = tt.read_close(tt.Week(FRI), keys, bars, WHOLE)
     assert r.readable and r.offset_h == offset and r.rules == rules
 
 
 def test_read_close_needs_a_weekend_gap_and_a_sharp_boundary() -> None:
+    # 週の最後の tick（土曜 6 時の生の時刻）から次の週の最初の tick まで 19 時間（休場が短い）。
+    late = _close_ms(9)
+    keys, bars = _bars([late, late + 19 * HOUR * 1000])
+    assert tt.read_close(tt.Week(FRI), keys, bars, WHOLE).reason == "no_weekend_gap"
+    # ファイルが最後の tick の後 5 時間で終わる（その先が休場かを確かめられない）。
     last = _close_ms(3)
-    keys, bars = _bars([last, last + HOUR * 1000])
-    assert tt.read_close(tt.Week(FRI), keys, bars, []).reason == "no_weekend_gap"
+    keys, bars = _bars([last, last + 30 * 86_400_000])
+    early_end = [(0, last + 3 * HOUR * 1000)]
+    assert tt.read_close(tt.Week(FRI), keys, bars, early_end).reason == "no_weekend_gap"
     blurred = _close_ms(3, extra_s=-20 * 60)
     keys, bars = _bars([blurred, blurred + 49 * HOUR * 1000])
-    assert tt.read_close(tt.Week(FRI), keys, bars, []).reason == "boundary_blurred"
+    assert tt.read_close(tt.Week(FRI), keys, bars, WHOLE).reason == "boundary_blurred"
     keys, bars = _bars([])
-    assert tt.read_close(tt.Week(FRI), keys, bars, []).reason == "no_ticks"
+    assert tt.read_close(tt.Week(FRI), keys, bars, WHOLE).reason == "no_ticks"
 
 
 def test_read_close_at_the_end_of_a_file_uses_the_file_span() -> None:
@@ -507,3 +515,13 @@ def test_work_record_is_not_reused_when_an_input_file_changes(tmp_path: Path) ->
     assert calls == ["USDJPY", "USDJPY"]
     w = _week(second, "USDJPY", "2019-03-15")
     assert (w["status"], w["rule"]) == ("確認済み", "EU")
+
+
+def test_read_close_does_not_read_the_end_of_a_middle_file_as_the_close() -> None:
+    """途中のファイルの終わり（次の tick は次のファイル）を、週末の閉場として読まない。"""
+    file_end = _close_ms(0, extra_s=-6 * HOUR)  # 金曜の閉場より前にファイルが終わる
+    last = file_end + 2 * HOUR * 1000 - 60_000  # 生の時刻（UTC + 2 時間）で終わりの直前
+    later = last + 700 * 86_400_000  # 次のファイル（約 2 年後）の最初の tick
+    keys, bars = _bars([last, later])
+    spans = [(file_end - 30 * 86_400_000, file_end), (later - 3 * HOUR * 1000, later + 86_400_000)]
+    assert tt.read_close(tt.Week(FRI), keys, bars, spans).reason == "no_weekend_gap"

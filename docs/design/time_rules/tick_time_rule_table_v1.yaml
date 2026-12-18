@@ -236,7 +236,7 @@ rows:
     standard: {name: 両方夏（米国式・欧州式とも同じ）, offset_hours: 3}
     candidates: []
     evidence:
-      discriminating: "金曜の閉場 -3 h（残り -0.0 分、最後の tick の生の時刻 2017-03-31 17:59:59）、読めない（no_rule_matches）; MT5 の 1 分足と完全一致は最大 0.0、終値の差の中央値が最小のずれ +3 h"
+      discriminating: "金曜の閉場は読めない（no_weekend_gap）; MT5 の 1 分足と完全一致は最大 0.0、終値の差の中央値が最小のずれ +3 h"
       opening_position: "使わない（C1）"
       price_auxiliary: "ずれごとの 4 値の完全一致の足/比べた足: -4 h: 0/6780, -3 h: 0/6840, -2 h: 0/6840, -1 h: 0/6840, +0 h: 0/6840, +1 h: 0/6840, +2 h: 0/6840, +3 h: 0/6839, +4 h: 0/6779"
       comparison_partner: "MT5 の表 版 1 の行 9（assumed_same、標準の変換 +3 h）"

@@ -154,7 +154,7 @@ MT5_SNAPSHOTS: Final[Mapping[str, str]] = {
 MT5_TABLE: Final = Path("docs/design/time_rules/time_rule_table_v1.yaml")
 MT5_APPROVED: Final = Path("docs/design/time_rules/approved_time_rule_tables.yaml")
 #: 途中の記録の形の版（変えたら古い記録を使わない）。
-WORK_VERSION: Final = 1
+WORK_VERSION: Final = 2
 CRITERIA: Final = "判定条件 版 2 の読み替え（D50-12 (b)）・比べ相手の扱い（D50-13 (b)）"
 APPROVAL_DECISION: Final = "表の版の承認は人間（この表を置く PR の merge で確定。D50 第5.2.1節）"
 APPROVAL_NOTE: Final = (
@@ -394,9 +394,10 @@ def read_close(
 
     C1 により日曜の開場は使わない。``minute_keys`` は足のある分（秒）の昇順。``coverage`` は
     ファイルが覆う UTC のミリ秒の区間（日本時間の月）。最後の tick の後に 24 時間以上 tick が
-    無いこと（週末の休場）を確かめる。次の tick がファイルに無いときは、ファイルの覆う区間が
-    最後の tick の後 24 時間以上続くことで確かめる（生の時刻は UTC より 2 時間以上進むので、
-    最後の tick の UTC は生の時刻 − 2 時間以前）。
+    無いこと（週末の休場）を確かめる。次の tick が同じファイルに無いとき（通貨の最後のファイルの
+    終わり、または途中のファイルの終わり）は、ファイルの覆う区間が最後の tick の後 24 時間以上
+    続くことでも確かめる（生の時刻は UTC より 2〜3 時間進むので、最後の tick の UTC は生の時刻
+    − 2 時間以前、次の tick の UTC は生の時刻 − 3 時間以後）。
     """
     lo = bisect.bisect_left(minute_keys, week.raw_start_ms // 1000)
     hi = bisect.bisect_left(minute_keys, week.raw_end_ms // 1000)
@@ -404,12 +405,17 @@ def read_close(
         return CloseReading(False, "no_ticks")
     last_ms = bars[minute_keys[hi - 1]].last_ms
     raw_text = datetime.fromtimestamp(last_ms / 1000, UTC).strftime("%Y-%m-%d %H:%M:%S")
-    if hi < len(minute_keys):
-        gap_ok = bars[minute_keys[hi]].first_ms - last_ms >= WEEKEND_GAP_MS
+    # 次の tick が同じファイルの中にあれば、その tick までの間で休場を確かめる。次の tick が無いか、
+    # 別のファイル（ファイルの覆う区間の後）にあれば、最後の tick のファイルが、その後 24 時間以上を
+    # 覆うことで確かめる（ファイルの終わりを閉場として読まない）。
+    utc_upper = last_ms - 2 * _HOUR_MS
+    span = next((s for s in coverage if s[0] <= utc_upper < s[1]), None)
+    next_ms = bars[minute_keys[hi]].first_ms if hi < len(minute_keys) else None
+    if next_ms is not None and span is not None and next_ms - 3 * _HOUR_MS < span[1]:
+        gap_ok = next_ms - last_ms >= WEEKEND_GAP_MS
     else:
-        utc_upper = last_ms - 2 * _HOUR_MS
-        span = next((s for s in coverage if s[0] <= utc_upper < s[1]), None)
-        gap_ok = span is not None and span[1] - utc_upper >= WEEKEND_GAP_MS
+        no_tick_soon = next_ms is None or next_ms - last_ms >= WEEKEND_GAP_MS
+        gap_ok = no_tick_soon and span is not None and span[1] - utc_upper >= WEEKEND_GAP_MS
     if not gap_ok:
         return CloseReading(False, "no_weekend_gap", raw_text)
     close_d = (last_ms / 1000 - week.close_utc.timestamp()) / 3600
