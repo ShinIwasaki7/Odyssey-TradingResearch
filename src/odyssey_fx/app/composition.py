@@ -34,6 +34,7 @@ from types import MappingProxyType
 from typing import Any, Final, Protocol
 
 import odyssey_fx
+from odyssey_fx.app.baseline_source import baseline_source_for
 from odyssey_fx.app.config import ConfigError, DataSourceConfig
 from odyssey_fx.app.config.calendars import load_calendar
 from odyssey_fx.app.config.experiment import ExperimentConfig, RunBody
@@ -3082,6 +3083,13 @@ def _run_search_locked(
         daily_bars=daily_bars,
         variants=variants,
         minute_bars=minute_bars,
+        # 基準との比べ（D45 §7.1、実装 A-3）。基準の実験そのものには `None`（比べを作らない）。
+        baseline=baseline_source_for(
+            repo_root=repo_root,
+            artifacts_root=artifacts_root,
+            manifest=manifest,
+            symbol=str(loaded.body.execution_series.symbol),
+        ),
     )
     report: Path | None = None
     report_error: str | None = None

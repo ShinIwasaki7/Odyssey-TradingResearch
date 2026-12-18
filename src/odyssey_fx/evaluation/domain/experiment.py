@@ -75,6 +75,7 @@ __all__ = [
     "ExperimentManifest",
     "ExperimentOutcome",
     "ExperimentStatus",
+    "BaselineComparisonDigest",
     "RegimeDigest",
     "TradeDiagnosticsDigest",
     "ResolvedFile",
@@ -623,6 +624,25 @@ class TradeDiagnosticsDigest:
 
 
 @dataclass(frozen=True, slots=True)
+class BaselineComparisonDigest:
+    """組 1 つの基準との比べの成果物（`search/baseline_comparison_<組>.json`）のダイジェスト。
+
+    D45 §7.1。`digest` は成果物の値（`baseline_comparison.BaselineComparisonReport`）の正規化
+    エンコード（D02 §9.3）の sha256。レポートは成果物を読み、このダイジェストと照合してから表示する
+    （判定には使わない。決定 D45-8）。取引の診断の成果物のダイジェストと同じ形。
+    """
+
+    variant: Variant
+    digest: ContentDigest
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.variant, Variant):
+            raise KernelValueError("BaselineComparisonDigest.variant must be a Variant")
+        if not isinstance(self.digest, ContentDigest):
+            raise KernelValueError("BaselineComparisonDigest.digest must be a ContentDigest")
+
+
+@dataclass(frozen=True, slots=True)
 class ExperimentOutcome:
     """実験の結末記録（D07 §19.3 の表の項目すべて）。
 
@@ -664,6 +684,10 @@ class ExperimentOutcome:
     #: 探索の実験だけ）。診断の中身は結末記録に入れない。それ以外の結末記録では空（記録の形に項目を
     #: 持たない）。
     trade_diagnostics: tuple[TradeDiagnosticsDigest, ...] = ()
+    #: 組ごとの基準との比べの成果物のダイジェスト（D45 §7.1。基準との比べの実装の後に走った、基準の
+    #: 実験でない探索の実験だけ）。比べの中身は結末記録に入れない。それ以外の結末記録では空（記録の
+    #: 形に項目を持たない）。
+    baseline_comparison: tuple[BaselineComparisonDigest, ...] = ()
 
     def __post_init__(self) -> None:
         if not isinstance(self.experiment_id, ExperimentId):
@@ -720,6 +744,20 @@ class ExperimentOutcome:
             raise KernelValueError(
                 "ExperimentOutcome.trade_diagnostics は探索の実験の組ごとに 1 つ、組の順に並べる"
                 "（D44 §6.1）"
+            )
+        if not isinstance(self.baseline_comparison, tuple) or not all(
+            isinstance(item, BaselineComparisonDigest) for item in self.baseline_comparison
+        ):
+            raise KernelValueError(
+                "ExperimentOutcome.baseline_comparison must be a tuple of BaselineComparisonDigest"
+            )
+        variants = [item.variant for item in self.baseline_comparison]
+        if variants and (
+            not self.is_search or variants != sorted(set(variants), key=VARIANTS.index)
+        ):
+            raise KernelValueError(
+                "ExperimentOutcome.baseline_comparison は探索の実験の組ごとに 1 つ、組の順に並べる"
+                "（D45 §7.1）"
             )
         if self.is_search:
             self._check_search()

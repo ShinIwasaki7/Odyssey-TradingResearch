@@ -1,0 +1,200 @@
+"""基準との比べで基準の実験を探す口（D45 §5.2・表 2-B の F5、実装 A-3）。
+
+1. 基準の実験の識別子は、基準の事前登録の生成（`tools/ops/baselines/prereg.py`）と同じ字になる
+   （同じリポジトリの定義・研究ポリシー・snapshot から作る）。
+2. 現行の定義の選び方は生成と同じ（版が最大、名前が 2 つなら誤り、無ければ `None`）。
+3. 表 2-B の F5 の列: 定義が無い・通貨が無い・版のディレクトリが無い → 基準がまだ無い、結末記録が
+   無い → 作っている途中、結末が完了でない → 作れない、記録票が鍵と合わない・読めない → 出せない。
+   どれも例外を投げない。基準の実験そのものには口を作らない。
+
+値はどれも人工の値（成績を読まない）。比べた場合（B2）は結合テスト
+`tests/integration/app/test_search_baseline_comparison.py` が確かめる。
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from odyssey_fx.app import baseline_source
+from odyssey_fx.app.baseline_source import (
+    FileSystemBaselineSource,
+    baseline_experiment_name,
+    baseline_source_for,
+)
+from odyssey_fx.app.config.baselines import load_baseline_definition
+from odyssey_fx.app.config.loader import ConfigError
+from odyssey_fx.common.errors import KernelValueError
+from odyssey_fx.evaluation.application.baseline_comparison import BaselineMissing
+from odyssey_fx.evaluation.domain.baseline_comparison import BaselineState
+from odyssey_fx.evaluation.domain.experiment import ExperimentStatus
+from odyssey_fx.evaluation.domain.variant import Paired, Variant
+from tests.fixtures.hypothesis_cards import REPO_ROOT
+from tools.ops.baselines.prereg import key_for
+from tools.ops.hypothesis_cards.repo import DirView
+
+STANDARD = "1" * 64
+CANDIDATE = "2" * 64
+
+
+def test_the_experiment_name_is_the_one_the_prereg_tool_makes() -> None:
+    key = key_for(DirView(REPO_ROOT), "USDJPY")
+    assert key is not None
+    definition = load_baseline_definition(REPO_ROOT)
+    assert definition is not None
+    assert (definition.name, definition.version) == (key.definition, key.definition_version)
+    assert "USDJPY" in definition.symbols
+    assert (
+        baseline_experiment_name(
+            definition=definition.name,
+            symbol="USDJPY",
+            policy_version=key.policy_version,
+            definition_version=definition.version,
+            standard_snapshot=key.standard_snapshot,
+            candidate_snapshot=key.candidate_snapshot,
+        )
+        == key.experiment_id
+    )
+
+
+def _write_definition(root: Path, name: str, version: int, symbols: list[str]) -> None:
+    directory = root / "configs/baselines"
+    directory.mkdir(parents=True, exist_ok=True)
+    strategies = "".join(
+        f'  {symbol}: "configs/strategies/x_{symbol}.yaml"\n' for symbol in symbols
+    )
+    (directory / f"{name}_v{version}.yaml").write_text(
+        f'schema_version: 1\ndefinition: "{name}"\ndefinition_version: {version}\n'
+        f'timeframe: "1h"\nstrategies:\n{strategies}grid:\n  axes: []\n',
+        encoding="utf-8",
+    )
+
+
+def test_the_current_definition_is_the_highest_version(tmp_path: Path) -> None:
+    assert load_baseline_definition(tmp_path) is None
+    _write_definition(tmp_path, "breakout_both_h1", 1, ["USDJPY"])
+    _write_definition(tmp_path, "breakout_both_h1", 2, ["USDJPY", "EURJPY"])
+    found = load_baseline_definition(tmp_path)
+    assert found is not None and found.version == 2
+    assert found.symbols == frozenset({"USDJPY", "EURJPY"})
+    _write_definition(tmp_path, "other_def", 1, ["USDJPY"])
+    with pytest.raises(ConfigError):
+        load_baseline_definition(tmp_path)
+
+
+@dataclass
+class _Snapshot:
+    hex: str
+
+
+def _manifest(name: str, *, policy: int = 6, standard: str = STANDARD) -> Any:
+    return SimpleNamespace(
+        experiment_name=name,
+        research_policy_ref=SimpleNamespace(version=policy),
+        snapshot_id=Paired(standard=_Snapshot(standard), candidate=_Snapshot(CANDIDATE)),
+        git_commit="a" * 40,
+    )
+
+
+def _source(tmp_path: Path, *, symbols: list[str] | None = None) -> FileSystemBaselineSource:
+    repo = tmp_path / "repo"
+    if symbols is not None:
+        _write_definition(repo, "breakout_both_h1", 1, symbols)
+    found = baseline_source_for(
+        repo_root=repo,
+        artifacts_root=tmp_path / "out",
+        manifest=_manifest("c_20261218_card"),
+        symbol="USDJPY",
+    )
+    assert found is not None
+    return found
+
+
+def _missing(source: FileSystemBaselineSource) -> BaselineMissing:
+    found = source.lookup(Variant.STANDARD)
+    assert isinstance(found, BaselineMissing)
+    return found
+
+
+def test_no_source_is_made_for_a_baseline_experiment(tmp_path: Path) -> None:
+    assert (
+        baseline_source_for(
+            repo_root=tmp_path,
+            artifacts_root=tmp_path,
+            manifest=_manifest("baseline_breakout_both_h1_usdjpy_p6_d1_abcdef12"),
+            symbol="USDJPY",
+        )
+        is None
+    )
+
+
+def test_no_definition_or_no_symbol_means_no_baseline_yet(tmp_path: Path) -> None:
+    found = _missing(_source(tmp_path / "a"))
+    assert found.state is BaselineState.NO_BASELINE
+    assert found.key.definition is None and found.key.experiment_name is None
+    other = _missing(_source(tmp_path / "b", symbols=["EURJPY"]))
+    assert other.state is BaselineState.NO_BASELINE
+    assert other.key.experiment_name is not None
+
+
+def test_a_missing_version_directory_means_no_baseline_yet(tmp_path: Path) -> None:
+    found = _missing(_source(tmp_path, symbols=["USDJPY"]))
+    assert found.state is BaselineState.NO_BASELINE
+    assert "鍵の一致する基準の実験が無い" in found.detail
+
+
+def _with_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, manifest: Any, outcome: Any
+) -> BaselineMissing:
+    source = _source(tmp_path, symbols=["USDJPY"])
+    name = source.key.experiment_name
+    assert name is not None
+    (tmp_path / "out/runs/experiments" / name / "v1").mkdir(parents=True)
+
+    def read_manifest(directory: Path) -> Any:
+        if isinstance(manifest, Exception):
+            raise manifest
+        return manifest
+
+    monkeypatch.setattr(baseline_source, "read_experiment_manifest", read_manifest)
+    monkeypatch.setattr(baseline_source, "read_experiment_outcome", lambda directory: outcome)
+    return _missing(source)
+
+
+def _baseline_name(tmp_path: Path) -> str:
+    name = _source(tmp_path / "probe", symbols=["USDJPY"]).key.experiment_name
+    assert name is not None
+    return name
+
+
+def test_no_outcome_means_in_progress(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    found = _with_directory(tmp_path, monkeypatch, _manifest(_baseline_name(tmp_path)), None)
+    assert found.state is BaselineState.IN_PROGRESS
+
+
+def test_an_outcome_that_did_not_complete_means_not_made(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    outcome = SimpleNamespace(status=ExperimentStatus.FAILED_POST_RUN_CHECK, search=object())
+    found = _with_directory(tmp_path, monkeypatch, _manifest(_baseline_name(tmp_path)), outcome)
+    assert found.state is BaselineState.NOT_MADE
+    assert "FAILED_POST_RUN_CHECK" in found.detail
+
+
+def test_a_manifest_that_does_not_match_the_key_is_not_used(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    manifest = _manifest(_baseline_name(tmp_path), standard="3" * 64)
+    found = _with_directory(tmp_path, monkeypatch, manifest, None)
+    assert found.state is BaselineState.UNAVAILABLE
+
+
+def test_an_unreadable_baseline_does_not_raise(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    found = _with_directory(tmp_path, monkeypatch, KernelValueError("broken"), None)
+    assert found.state is BaselineState.UNAVAILABLE

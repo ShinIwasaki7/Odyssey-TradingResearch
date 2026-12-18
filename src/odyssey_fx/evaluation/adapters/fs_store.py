@@ -122,9 +122,19 @@ from odyssey_fx.evaluation.application.ports import (
     TrialLedgerReadFailure,
     TrialLedgerRefusal,
 )
+from odyssey_fx.evaluation.domain.baseline_comparison import (
+    COMPARED_METRICS,
+    BaselineComparisonReport,
+    BaselineKeyView,
+    BaselineState,
+    ComparedValue,
+    DailyComparison,
+    FoldComparison,
+)
 from odyssey_fx.evaluation.domain.deflated_downside import DeflatedDownsideDetail
 from odyssey_fx.evaluation.domain.errors import ArtifactAlreadyExists
 from odyssey_fx.evaluation.domain.experiment import (
+    BaselineComparisonDigest,
     ExperimentManifest,
     ExperimentOutcome,
     ExperimentStatus,
@@ -384,6 +394,9 @@ __all__ = [
     "keep_previous_records",
     "keep_previous_report",
     "keep_previous_search_records",
+    "BASELINE_COMPARISON_FILE_PREFIX",
+    "baseline_comparison_name",
+    "read_baseline_comparison",
     "read_regime_report",
     "read_trade_diagnostics",
     "trade_diagnostics_name",
@@ -2329,6 +2342,13 @@ def experiment_outcome_payload(outcome: ExperimentOutcome) -> dict[str, Any]:
             {"variant": item.variant.value, "digest": item.digest.hex}
             for item in outcome.trade_diagnostics
         ]
+    # 基準との比べの成果物のダイジェストも、それを持つ結末記録だけ書く（D45 §7.1。実装より前の版の
+    # 結末記録と、基準の実験そのものの結末記録の形を変えない）。
+    if outcome.baseline_comparison:
+        payload["baseline_comparison"] = [
+            {"variant": item.variant.value, "digest": item.digest.hex}
+            for item in outcome.baseline_comparison
+        ]
     return payload
 
 
@@ -2382,6 +2402,15 @@ def experiment_outcome_from_payload(payload: Mapping[str, Any]) -> ExperimentOut
             for entry in _list_of(payload["trade_diagnostics"], "trade_diagnostics")
         )
         if "trade_diagnostics" in payload
+        else (),
+        baseline_comparison=tuple(
+            BaselineComparisonDigest(
+                variant=Variant(_str_of(entry["variant"], "baseline_comparison.variant")),
+                digest=_digest_of(entry["digest"], "baseline_comparison.digest"),
+            )
+            for entry in _list_of(payload["baseline_comparison"], "baseline_comparison")
+        )
+        if "baseline_comparison" in payload
         else (),
     )
 
@@ -2636,6 +2665,18 @@ class FileSystemExperimentStore:
         _write_new_json(path, _canonical_json(report), "a trade diagnostics report")
         return path.stat().st_size
 
+    def write_baseline_comparison(self, report: BaselineComparisonReport) -> None:
+        """組の基準との比べの成果物 `search/baseline_comparison_<組>.json` を書く（D45 §7.1。R4）。
+
+        取引の診断の成果物と同じく、正規化エンコードの JSON を一時ファイル＋改名で書き、既にあれば
+        何も書かずに失敗する。結末記録にはその値のダイジェストだけが入る
+        （`read_baseline_comparison` で読み戻して照合できる）。
+        """
+        if not isinstance(report, BaselineComparisonReport):
+            raise KernelValueError("write_baseline_comparison requires a BaselineComparisonReport")
+        path = self._search_path(baseline_comparison_name(report.variant))
+        _write_new_json(path, _canonical_json(report), "a baseline comparison report")
+
     def write_ledger_binding(self, binding: TrialLedgerBinding) -> None:
         """束縛の記録を書く（D09 §10.12.3 の2。W2: 一時名から排他的に作成する）。"""
         path = self._search_path(LEDGER_BINDING_FILE)
@@ -2740,6 +2781,8 @@ LEDGER_BINDING_FILE = "ledger_execution.json"
 REGIMES_FILE_PREFIX = "regimes_"
 #: 組の取引の診断の成果物 `search/trade_diagnostics_<組>.json` の名前の頭（D44 §6.1、仮置き 8）。
 TRADE_DIAGNOSTICS_FILE_PREFIX = "trade_diagnostics_"
+#: 組の基準との比べの成果物 `search/baseline_comparison_<組>.json` の名前の頭（D45 §7.1）。
+BASELINE_COMPARISON_FILE_PREFIX = "baseline_comparison_"
 TRIAL_UNITS_TABLE = "trial_units.parquet"
 TRIAL_METRICS_TABLE = "trial_metrics.parquet"
 #: 「退避中」の印（D09 §11.3 の Q13。退避の途中にだけある）。
@@ -5260,6 +5303,159 @@ def read_trade_diagnostics(directory: Path, variant: Variant) -> TradeDiagnostic
         raise KernelValueError(
             f"{path} is not a valid trade diagnostics report: {type(exc).__name__}: {exc}"
         ) from exc
+
+
+# --- 基準との比べの成果物（D45 §7.1。実装 A-3）------------------------------------------------
+
+
+def baseline_comparison_name(variant: Variant) -> str:
+    """組の基準との比べの成果物のファイル名 `baseline_comparison_<組>.json`（`search/` の直下）。"""
+    return f"{BASELINE_COMPARISON_FILE_PREFIX}{variant.value}.json"
+
+
+def read_baseline_comparison(directory: Path, variant: Variant) -> BaselineComparisonReport | None:
+    """組の基準との比べの成果物を読む。
+
+    無ければ `None`、読めない・正規化形でなければ `KernelValueError`。正規化形の往復（`_exact`）を
+    確かめるので、読めた値のダイジェストは保存した値のダイジェストに等しい（結末記録と照合できる）。
+    """
+    path = search_directory(directory) / baseline_comparison_name(variant)
+    if not (path.exists() or path.is_symlink()):
+        return None
+    raw = _read_json_value(path, "baseline comparison report")
+    try:
+        return _exact(raw, _baseline_comparison_of, "the baseline comparison report")
+    except _READ_ERRORS as exc:
+        raise KernelValueError(
+            f"{path} is not a valid baseline comparison report: {type(exc).__name__}: {exc}"
+        ) from exc
+
+
+def _optional_str_c(value: object, label: str) -> str | None:
+    return None if value is None else _str_of(value, label)
+
+
+def _optional_int_c(value: object, label: str) -> int | None:
+    return None if value is None else _int_of(value, label)
+
+
+def _compared_value_of(payload: object) -> ComparedValue:
+    label = "baseline comparison value"
+    item = _keys(
+        payload,
+        ("metric", "card", "baseline", "difference", "card_missing", "baseline_missing"),
+        label,
+    )
+    metric = MetricId(_str_of(item["metric"], f"{label}.metric"))
+    if metric not in COMPARED_METRICS:
+        raise KernelValueError(f"{label}.metric {metric.value} is not a compared metric")
+    return ComparedValue(
+        metric=metric,
+        card=_optional_decimal_c(item["card"], f"{label}.card"),
+        baseline=_optional_decimal_c(item["baseline"], f"{label}.baseline"),
+        difference=_optional_decimal_c(item["difference"], f"{label}.difference"),
+        card_missing=_optional_str_c(item["card_missing"], f"{label}.card_missing"),
+        baseline_missing=_optional_str_c(item["baseline_missing"], f"{label}.baseline_missing"),
+    )
+
+
+def _daily_comparison_of(payload: object) -> DailyComparison:
+    day = _keys(
+        payload,
+        (
+            "common_days",
+            "card_days_missing",
+            "baseline_days_missing",
+            "correlation",
+            "correlation_missing",
+            "both_held_days",
+            "overlap_ratio",
+            "overlap_missing",
+        ),
+        "baseline comparison daily",
+    )
+    return DailyComparison(
+        common_days=_int_of(day["common_days"], "daily.common_days"),
+        card_days_missing=_optional_str_c(day["card_days_missing"], "daily.card_days_missing"),
+        baseline_days_missing=_optional_str_c(
+            day["baseline_days_missing"], "daily.baseline_days_missing"
+        ),
+        correlation=_optional_decimal_c(day["correlation"], "daily.correlation"),
+        correlation_missing=_optional_str_c(
+            day["correlation_missing"], "daily.correlation_missing"
+        ),
+        both_held_days=_int_of(day["both_held_days"], "daily.both_held_days"),
+        overlap_ratio=_optional_decimal_c(day["overlap_ratio"], "daily.overlap_ratio"),
+        overlap_missing=_optional_str_c(day["overlap_missing"], "daily.overlap_missing"),
+    )
+
+
+def _baseline_key_of(payload: object) -> BaselineKeyView:
+    key = _keys(
+        payload,
+        (
+            "symbol",
+            "research_policy_version",
+            "standard_snapshot",
+            "candidate_snapshot",
+            "definition",
+            "definition_version",
+            "experiment_name",
+        ),
+        "baseline comparison key",
+    )
+    return BaselineKeyView(
+        symbol=_str_of(key["symbol"], "key.symbol"),
+        research_policy_version=_int_of(
+            key["research_policy_version"], "key.research_policy_version"
+        ),
+        standard_snapshot=_str_of(key["standard_snapshot"], "key.standard_snapshot"),
+        candidate_snapshot=_str_of(key["candidate_snapshot"], "key.candidate_snapshot"),
+        definition=_optional_str_c(key["definition"], "key.definition"),
+        definition_version=_optional_int_c(key["definition_version"], "key.definition_version"),
+        experiment_name=_optional_str_c(key["experiment_name"], "key.experiment_name"),
+    )
+
+
+def _baseline_comparison_of(payload: object) -> BaselineComparisonReport:
+    label = "baseline comparison report"
+    item = _keys(
+        payload,
+        (
+            "schema_version",
+            "variant",
+            "state",
+            "detail",
+            "key",
+            "baseline_git_commit",
+            "path",
+            "folds",
+            "daily",
+        ),
+        label,
+    )
+    folds: list[FoldComparison] = []
+    for entry in _list_of(item["folds"], f"{label}.folds"):
+        fold = _keys(entry, ("fold_index", "values"), f"{label}.folds")
+        folds.append(
+            FoldComparison(
+                fold_index=_int_of(fold["fold_index"], "folds.fold_index"),
+                values=tuple(
+                    _compared_value_of(value) for value in _list_of(fold["values"], "folds.values")
+                ),
+            )
+        )
+    return BaselineComparisonReport(
+        schema_version=_int_of(item["schema_version"], f"{label}.schema_version"),
+        variant=Variant(_str_of(item["variant"], f"{label}.variant")),
+        state=BaselineState(_str_of(item["state"], f"{label}.state")),
+        detail=_optional_str_c(item["detail"], f"{label}.detail"),
+        key=_baseline_key_of(item["key"]),
+        baseline_git_commit=_optional_str_c(item["baseline_git_commit"], "baseline_git_commit"),
+        path=tuple(_compared_value_of(value) for value in _list_of(item["path"], f"{label}.path")),
+        folds=tuple(folds),
+        daily=None if item["daily"] is None else _daily_comparison_of(item["daily"]),
+    )
 
 
 def _trade_diagnostic_row_of(payload: object) -> TradeDiagnosticRow:
