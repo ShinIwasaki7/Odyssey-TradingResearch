@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import ast
 import importlib.util
+import os
 import subprocess
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -89,6 +90,7 @@ __all__ = [
     "bar_interval",
     "bool_param",
     "build_inputs",
+    "comparison_base",
     "contract_pin_problems",
     "determinism_problems",
     "evaluate_steps",
@@ -701,12 +703,12 @@ def load_contract_pins(path: Path = CONTRACT_PINS) -> tuple[ContractPin, ...]:
 
 # --- 守り 2 の続き: 固定の一覧の今ある行が main から変わっていない（D49 §8.2 の仮置き 1 = B）---
 
-#: 比べる相手の main（CI は取り出しの後に `origin/main` を取ってくる。`.github/workflows/ci.yml`）。
+#: 手元で比べる相手の main（手元の作業と main の分かれ目を求めるのに使う）。
 UPSTREAM: Final = "origin/main"
 
 
 class BaseUnreadable(Exception):
-    """比べる相手（今の作業と main の分かれ目）の一覧を git から読めない。"""
+    """比べる相手の main の一覧を git から読めない。"""
 
 
 def _git(repo_root: Path, *args: str) -> subprocess.CompletedProcess[str]:
@@ -715,25 +717,53 @@ def _git(repo_root: Path, *args: str) -> subprocess.CompletedProcess[str]:
     )
 
 
-def read_base_text(repo_root: Path, relative: str, *, upstream: str = UPSTREAM) -> str | None:
-    """今の作業と `upstream` の分かれ目（merge-base）にあるファイルの中身を読む。
+def comparison_base(
+    repo_root: Path,
+    *,
+    upstream: str = UPSTREAM,
+    environ: Mapping[str, str] | None = None,
+) -> str:
+    """比べる相手の main のコミットを返す。
 
-    分かれ目にファイルが無ければ `None`（一覧ができる前の main）。分かれ目が求められない
-    （`upstream` が無い・取り出しが浅い）ときは `BaseUnreadable` で止める。黙って比べずに
-    通すと、守りに穴が開くため（D49 §8.2 の仮置き 1、この PR の仮置き）。
+    - GitHub Actions の中（環境変数 `GITHUB_ACTIONS` が `true`）: 取り出したコミットの最初の親
+      （`HEAD^1`）。PR の検査では、取り出すのは PR を main に重ねた merge 用のコミットで、その
+      最初の親は「PR を重ねる先の main」である。main への push の検査では 1 つ前の main。取り出しを
+      2 世代にしてあるので（`.github/workflows/ci.yml`）、検査の後に main が進んでも同じ答えになる。
+    - 手元: 今の作業と `upstream` の分かれ目（merge-base）。
+
+    求められなければ `BaseUnreadable` で止める。黙って比べずに通すと、守りに穴が開くため。
     """
-    found = _git(repo_root, "merge-base", "HEAD", upstream)
+    env = os.environ if environ is None else environ
+    if env.get("GITHUB_ACTIONS") == "true":
+        found = _git(repo_root, "rev-parse", "--verify", "--quiet", "HEAD^1^{commit}")
+        where = "the first parent of HEAD (the CI checkout must fetch 2 generations)"
+    else:
+        found = _git(repo_root, "merge-base", "HEAD", upstream)
+        where = f"where HEAD and {upstream} part (run `git fetch origin main`)"
     if found.returncode != 0 or not found.stdout.strip():
-        raise BaseUnreadable(
-            f"cannot find where HEAD and {upstream} part ({found.stderr.strip() or 'no output'});"
-            f" run `git fetch origin main` (CI fetches it after the checkout)"
-        )
-    base = found.stdout.strip()
-    if _git(repo_root, "cat-file", "-e", f"{base}:{relative}").returncode != 0:
-        return None
+        detail = found.stderr.strip() or "no output"
+        raise BaseUnreadable(f"cannot find {where}: {detail}")
+    return found.stdout.strip()
+
+
+def read_base_text(
+    repo_root: Path,
+    relative: str,
+    *,
+    upstream: str = UPSTREAM,
+    environ: Mapping[str, str] | None = None,
+) -> str:
+    """比べる相手の main（`comparison_base`）にあるファイルの中身を読む。
+
+    main にファイルが無いときも `BaseUnreadable` で止める。一覧は main にあるので、無いのは
+    ファイルの名前や置き場が変わったときで、そのまま通すと比べずに通ってしまうため。
+    """
+    base = comparison_base(repo_root, upstream=upstream, environ=environ)
     shown = _git(repo_root, "show", f"{base}:{relative}")
     if shown.returncode != 0:
-        raise BaseUnreadable(f"cannot read {relative} at {base}: {shown.stderr.strip()}")
+        raise BaseUnreadable(
+            f"cannot read {relative} at {base} (main has no such file?): {shown.stderr.strip()}"
+        )
     return shown.stdout
 
 
