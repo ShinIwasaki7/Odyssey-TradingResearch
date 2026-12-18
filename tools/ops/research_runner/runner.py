@@ -435,9 +435,10 @@ RUNNER_BY: Final = "research_runner"
 FINAL_STATE_A: Final = frozenset({2, 7, 8})
 _MAX_RSS: Final = re.compile(r"([0-9]+)\s+maximum resident set size")
 _TERMINAL: Final = frozenset({CardPhase.C14.name})
-#: 理由が足されても段を変えない（プロセスが走り続ける）状態: run の実行中・一時停止と、前さばき中
-#: （D46 §8.3。C13 に入ったカードの前さばきのプロセスは走っていない）。
-_RUNNING_PHASES: Final = frozenset({CardPhase.C4, CardPhase.C5, CardPhase.CS2, CardPhase.C13})
+#: 理由が足されても段を変えない（プロセスが走り続ける）状態: run の実行中・一時停止。前さばき中
+#: （CS2）は、前さばきのプロセスが走っている間だけ（`Runner._keeps_phase`。D46 §8.3: C13 に入った
+#: カードの前さばきのプロセスは走っていない）。
+_RUNNING_PHASES: Final = frozenset({CardPhase.C4, CardPhase.C5, CardPhase.C13})
 #: 取り出しの数え・振り分けの入口に数える段（起動の前。前さばきの 2 つを含む。D46 §8.2）。
 _ENTRANCE_PHASES: Final = frozenset(
     {CardPhase.C1, CardPhase.C2, CardPhase.CS1, CardPhase.CS2, CardPhase.C3}
@@ -1467,8 +1468,7 @@ class Runner:
             card.reasons.append(
                 OpenReason(identifier, issue, detail, format_time(ctx.now), variant=variant)
             )
-        phase = _phase(card)
-        if phase not in _RUNNING_PHASES:
+        if not self._keeps_phase(ctx, card):
             card.return_phase = card.phase
             card.phase = CardPhase.C13.name
         if reason(identifier).scope is Scope.BOTH and ctx.state.find_reason(identifier) is None:
@@ -1481,9 +1481,22 @@ class Runner:
     def _settle(self, ctx: _Context, card: CardState) -> None:
         """C4 の run（と CS2 の前さばき）の後に、遅れて足された理由があれば C13 へ（T16 の「run の
         終わりの後」。前さばきのプロセスが走っている間は C13 に入れない。D46 §8.3 の C13 の注）。"""
-        if card.reasons and _phase(card) not in _RUNNING_PHASES:
+        if card.reasons and not self._keeps_phase(ctx, card):
             card.return_phase = card.phase
             card.phase = CardPhase.C13.name
+
+    def _keeps_phase(self, ctx: _Context, card: CardState) -> bool:
+        """理由が足されても段を変えないか: run の実行中・一時停止・停止中と、前さばきのプロセスが
+        まだ走っている前さばき中（終わった後の扱いで道具の失敗になったなら C13 へ入れる）。"""
+        phase = _phase(card)
+        if phase is CardPhase.CS2:
+            proc = card.procs.get("screening")
+            return (
+                isinstance(proc, dict)
+                and self._proc_exit(ctx, proc) is None
+                and self._proc_alive(ctx, proc)
+            )
+        return phase in _RUNNING_PHASES
 
     def _release_global(self, ctx: _Context, identifier: str) -> None:
         item = ctx.state.find_reason(identifier)

@@ -408,6 +408,23 @@ def test_the_failure_notice_is_retried_when_github_fails(
     assert len(_notices(rig)) == 1
 
 
+def test_a_tool_failure_after_the_process_ended_stops_the_card_in_c13(rig: Rig) -> None:
+    """前さばきが終わった後の照合（TS3 の設定の読み直し）が道具の失敗なら、走っている処理が無い
+    ので C13 に入れる（止まる前の段は CS2。答えの後に同じ照合からやり直す）。"""
+    _until(rig, "CS2")
+    _finish(rig)
+    info = rig.card(A)["screening"]
+    info["config"]["sha256"] = "0" * 64
+    _edit_card(rig, A, screening=info)
+    rig.step()  # 1 回目の道具の失敗: そのまま（次の 1 歩でやり直す）
+    assert _phase(rig) == "CS2"
+    rig.step()
+    card = rig.card(A)
+    assert card["phase"] == "C13" and card["return_phase"] == "CS2"
+    assert [item["reason"] for item in card["reasons"]] == ["TOOL_FAILURE"]
+    assert "result" not in card["screening"] and rig.wrapper.launched == []
+
+
 # --- e17: 起動の途中で実行器が止まった ---
 
 
