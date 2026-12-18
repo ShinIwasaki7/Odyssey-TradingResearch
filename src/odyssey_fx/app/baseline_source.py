@@ -1,0 +1,239 @@
+"""基準との比べで、カードの実験の鍵に当たる基準の実験を探す口（D45 §5.2・§7.1、実装 A-3）。
+
+`evaluation.application.baseline_comparison.BaselineSource` を、成果物の根（`runs/`）の上で満たす。
+
+- **鍵**（D45 §5.2、仮置き 8 の決定）: 通貨・研究ポリシーの版・研究用 snapshot の組・基準の
+  定義の版。カードの実験の記録票（研究ポリシーの版・組ごとの snapshot）と執行の系列の通貨と、実行の
+  時点のリポジトリの現行の基準の定義（`app.config.baselines`）から作る（実装 A-3 の仮置き）。
+- **基準の実験の識別子**: 基準の事前登録の生成と同じ形（D45 §15.2 の通知 A2-N1。
+  `tools/ops/baselines/prereg.py` の `BaselineKey.experiment_id`。試験が同じ字になることを
+  確かめる）。
+- **探す場所**: この実験と同じ成果物の根の `experiments/<基準の実験>/v1/`（基準の実験は版 1 だけ。
+  通知 A2-N2）。鍵が完全に一致する基準とだけ比べ、別の鍵の基準で代えない（D45 §5.2）。
+- **状態**（D45 §5.2 の表 2-B の F5）: 版のディレクトリが無い → 基準がまだ無い（B0）、結末記録が
+  無い → 作っている途中（B1）、結末が完了でない → 作れない（B3・B4）、完了 → 比べる（B2）。
+  読めない・記録票が鍵と合わない → 出せない（理由）。どれも例外を投げない（カードを止めない。
+  仮置き 15 の決定）。
+"""
+
+from __future__ import annotations
+
+import hashlib
+from pathlib import Path
+from typing import Final
+
+from odyssey_fx.app.config.baselines import load_baseline_definition
+from odyssey_fx.app.config.calendars import load_calendar
+from odyssey_fx.app.config.loader import ConfigError
+from odyssey_fx.common.errors import KernelValueError
+from odyssey_fx.evaluation.adapters.fs_store import (
+    FileSystemResultRepository,
+    experiment_directory,
+    read_experiment_manifest,
+    read_experiment_outcome,
+    read_path_records,
+    read_trial_metrics,
+)
+from odyssey_fx.evaluation.application.baseline_comparison import (
+    BaselineFound,
+    BaselineMissing,
+    path_profile,
+)
+from odyssey_fx.evaluation.domain.baseline_comparison import (
+    BASELINE_EXPERIMENT_PREFIX,
+    BaselineKeyView,
+    BaselineState,
+)
+from odyssey_fx.evaluation.domain.experiment import (
+    ROLE_CALENDAR,
+    ExperimentManifest,
+    ExperimentStatus,
+)
+from odyssey_fx.evaluation.domain.variant import Paired, Variant
+from odyssey_fx.marketdata.domain.calendar import TradingCalendar
+
+__all__ = ["FileSystemBaselineSource", "baseline_experiment_name", "baseline_source_for"]
+
+#: 基準の実験の版（基準の実験は版 1 だけ。D45 §15.2 の通知 A2-N2）。
+BASELINE_VERSION: Final = 1
+
+
+def baseline_experiment_name(
+    *,
+    definition: str,
+    symbol: str,
+    policy_version: int,
+    definition_version: int,
+    standard_snapshot: str,
+    candidate_snapshot: str,
+) -> str:
+    """基準の実験の識別子（通知 A2-N1 と同じ字。8 桁は「標準・改行・候補」の SHA-256 の先頭）。"""
+    tag = hashlib.sha256(f"{standard_snapshot}\n{candidate_snapshot}".encode()).hexdigest()[:8]
+    return (
+        f"{BASELINE_EXPERIMENT_PREFIX}{definition}_{symbol.lower()}"
+        f"_p{policy_version}_d{definition_version}_{tag}"
+    )
+
+
+def _calendar_of(manifest: ExperimentManifest) -> TradingCalendar | None:
+    try:
+        return load_calendar(
+            Path("resolved_files[calendar]"), text=manifest.file(ROLE_CALENDAR).text
+        )
+    except (ConfigError, KernelValueError):
+        return None
+
+
+class FileSystemBaselineSource:
+    """成果物の根の上の基準の実験を探す口（`BaselineSource` を構造的に満たす）。
+
+    `problem` は鍵を作る前に分かった「比べられない理由」（定義が無い・定義にこの通貨が無い・定義が
+    読めない）。あれば基準の実験を探さずにそれを返す。
+    """
+
+    __slots__ = ("_key", "_problem", "_root")
+
+    def __init__(
+        self,
+        *,
+        artifacts_root: Path,
+        key: BaselineKeyView,
+        problem: tuple[BaselineState, str] | None = None,
+    ) -> None:
+        self._root = Path(artifacts_root)
+        self._key = key
+        self._problem = problem
+
+    @property
+    def key(self) -> BaselineKeyView:
+        return self._key
+
+    def _missing(self, state: BaselineState, detail: str) -> BaselineMissing:
+        return BaselineMissing(key=self._key, state=state, detail=detail)
+
+    def lookup(self, variant: Variant) -> BaselineFound | BaselineMissing:
+        if self._problem is not None:
+            return self._missing(*self._problem)
+        name = self._key.experiment_name
+        if name is None:  # pragma: no cover - 定義が無いときは problem がある
+            return self._missing(BaselineState.NO_BASELINE, "基準の定義が無い")
+        directory = experiment_directory(self._root, name, BASELINE_VERSION)
+        if not directory.is_dir():
+            return self._missing(
+                BaselineState.NO_BASELINE,
+                "この実験の成果物の置き場に、鍵の一致する基準の実験が無い（まだ作っていないか、"
+                "別の計算機で走った）",
+            )
+        try:
+            return self._read(directory, variant)
+        except (ConfigError, KernelValueError, OSError, ValueError) as exc:
+            return self._missing(
+                BaselineState.UNAVAILABLE,
+                f"基準の実験の記録を読めない（{type(exc).__name__}）",
+            )
+
+    def _read(self, directory: Path, variant: Variant) -> BaselineFound | BaselineMissing:
+        manifest = read_experiment_manifest(directory)
+        key = self._key
+        snapshots = manifest.snapshot_id
+        if (
+            manifest.experiment_name != key.experiment_name
+            or manifest.research_policy_ref.version != key.research_policy_version
+            or not isinstance(snapshots, Paired)
+            or (snapshots.standard.hex, snapshots.candidate.hex)
+            != (key.standard_snapshot, key.candidate_snapshot)
+        ):
+            return self._missing(
+                BaselineState.UNAVAILABLE,
+                "基準の実験の記録票が鍵（研究ポリシーの版・研究用 snapshot の組）と合わない",
+            )
+        outcome = read_experiment_outcome(directory)
+        if outcome is None:
+            return self._missing(
+                BaselineState.IN_PROGRESS,
+                "基準の実験の結末記録がまだ無い（作っている途中か、途中で止まった）",
+            )
+        if outcome.status is not ExperimentStatus.COMPLETED or outcome.search is None:
+            return self._missing(
+                BaselineState.NOT_MADE,
+                f"基準の実験の結末が完了でない（{outcome.status.value}）",
+            )
+        found = outcome.search.variants.of(variant)
+        _, ends = read_path_records(directory, variant)
+        profile = path_profile(
+            variant=variant,
+            summary=found.path,
+            ends=ends,
+            selections=found.selections,
+            metrics=read_trial_metrics(directory, variant),
+            repository=FileSystemResultRepository(root=self._root),
+            calendar=_calendar_of(manifest),
+        )
+        return BaselineFound(key=key, git_commit=manifest.git_commit, profile=profile)
+
+
+def baseline_source_for(
+    *,
+    repo_root: Path,
+    artifacts_root: Path,
+    manifest: ExperimentManifest,
+    symbol: str,
+) -> FileSystemBaselineSource | None:
+    """カードの実験の基準を探す口。基準の実験そのものには `None`（比べを作らない）。
+
+    鍵の通貨・研究ポリシーの版・snapshot の組は記録票と執行の系列から、基準の定義の名前と版は
+    実行の時点のリポジトリの現行の定義から取る（実装 A-3 の仮置き）。
+    """
+    if manifest.experiment_name.startswith(BASELINE_EXPERIMENT_PREFIX):
+        return None
+    snapshots = manifest.snapshot_id
+    if not isinstance(snapshots, Paired):  # pragma: no cover - 探索の実験は組の snapshot を持つ
+        return None
+    policy = manifest.research_policy_ref.version
+    standard, candidate = snapshots.standard.hex, snapshots.candidate.hex
+    unknown = BaselineKeyView(
+        symbol=symbol,
+        research_policy_version=policy,
+        standard_snapshot=standard,
+        candidate_snapshot=candidate,
+        definition=None,
+        definition_version=None,
+        experiment_name=None,
+    )
+    try:
+        definition = load_baseline_definition(repo_root)
+    except (ConfigError, OSError) as exc:
+        return FileSystemBaselineSource(
+            artifacts_root=artifacts_root,
+            key=unknown,
+            problem=(BaselineState.UNAVAILABLE, f"基準の定義を読めない（{type(exc).__name__}）"),
+        )
+    if definition is None:
+        return FileSystemBaselineSource(
+            artifacts_root=artifacts_root,
+            key=unknown,
+            problem=(BaselineState.NO_BASELINE, "基準の定義（configs/baselines/）が無い"),
+        )
+    key = BaselineKeyView(
+        symbol=symbol,
+        research_policy_version=policy,
+        standard_snapshot=standard,
+        candidate_snapshot=candidate,
+        definition=definition.name,
+        definition_version=definition.version,
+        experiment_name=baseline_experiment_name(
+            definition=definition.name,
+            symbol=symbol,
+            policy_version=policy,
+            definition_version=definition.version,
+            standard_snapshot=standard,
+            candidate_snapshot=candidate,
+        ),
+    )
+    if symbol not in definition.symbols:
+        return FileSystemBaselineSource(
+            artifacts_root=artifacts_root,
+            key=key,
+            problem=(BaselineState.NO_BASELINE, "基準の定義にこの通貨が無い"),
+        )
+    return FileSystemBaselineSource(artifacts_root=artifacts_root, key=key)
