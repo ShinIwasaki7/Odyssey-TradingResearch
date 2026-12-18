@@ -141,6 +141,24 @@ def test_handwritten_values_outside_the_vocabulary_still_fail(status: str) -> No
     assert any("`buildable.status`" in p for p in check_summary(NAME, text))
 
 
+@pytest.mark.parametrize(
+    "saved",
+    [
+        lambda text: text.replace("\n", "\r\n"),  # Windows のエディタ（CRLF）
+        lambda text: text.replace("\n", "\r"),  # 古い Mac の改行（CR）
+        lambda text: "﻿" + text,  # 先頭の BOM
+        lambda text: "﻿" + text.replace("\n", "\r\n"),
+    ],
+)
+def test_a_summary_saved_with_other_line_ends_or_a_bom_passes(saved: Any) -> None:
+    # 手で保存した要約の改行と BOM で区切りを見失わない（Codex 3 巡目）。
+    assert check_summary(NAME, saved(_text())) == []
+    readme = (REPO_ROOT / KNOWLEDGE_DIR / "README.md").read_text(encoding="utf-8")
+    start = readme.index("```markdown\n") + len("```markdown\n")
+    template = readme[start : readme.index("\n```\n", start) + 1]
+    assert check_summary("k-demo-alpha.md", saved(template)) == []
+
+
 def test_the_summaries_in_the_repository_pass_the_check() -> None:
     # CI の守り（D47 §4.4・決定 D47-P8）: 版管理の要約集が検査に通らなければ、この試験で落ちる。
     result = check_place(REPO_ROOT / KNOWLEDGE_DIR)

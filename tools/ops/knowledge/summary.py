@@ -310,7 +310,10 @@ def check_summary(name: str, text: str) -> list[str]:
         # 実行器の束の守りは名前に `sealed` を含むものを封印データとして止める（D25 §5.2）。
         # その名前の要約が main に入ると発想役の束を作れなくなるので、先に落とす。
         problems.append("ファイル名に `sealed` を含む（束の守りが封印データの名前として止める）")
-    split = _split(text)
+    # 手で保存したファイルの改行（CRLF・CR）と先頭の BOM は、区切りと見出しの判定の前にそろえる
+    # （Codex 3 巡目）。字数はファイルのまま数える（発想役が読むバイト列の量のため）。
+    normalized = text.removeprefix("﻿").replace("\r\n", "\n").replace("\r", "\n")
+    split = _split(normalized)
     if split is None:
         problems.append("前付け（`---` の行で囲んだ YAML）が無い")
     else:
