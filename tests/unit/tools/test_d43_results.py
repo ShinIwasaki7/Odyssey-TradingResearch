@@ -11,9 +11,11 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import subprocess
+import sys
 import threading
 import time
 from collections.abc import Sequence
@@ -694,8 +696,56 @@ def test_s5_s6_s7_s8_s9_the_strategy_tab_of_a_finished_card(demo: Path) -> None:
     assert f"r='9' fill='{figures._C_MARK}'" in first  # 図の番号の丸（CSS で替える対象）
     assert f'.strategy-figs svg circle[fill="{figures._C_MARK}"] {{ fill: var(--accent); }}' in page
     assert ".strategy-figs .rule-steps li::before { background: var(--accent); }" in page
-    # 部品の無い図は見本どおり「条件なし」の枠と理由の 1 文（D43 §5.4.1 の 6-2）。
-    assert '.strategy-figs .rule-fig.absent p::before { content: "条件なし";' in page
+    # 部品の無い図は見本どおり「条件なし」の枠と理由の 1 文（D43 §5.4.1 の 6-2）。枠の文字は
+    # HTML の文（CSS の `content` ではない。D43 v0.13）。
+    for pane in (first, second):
+        assert "<p><span class='absent-label'>条件なし</span>" in pane
+    assert ".strategy-figs .rule-fig.absent .absent-label { display: flex; height: 120px;" in page
+    assert 'content: "条件なし"' not in page
+
+
+#: PR #414 の時点の「条件なし」の枠の CSS（`p::before` の `content`）の宣言。HTML の文に移しても
+#: 枠の見た目の宣言は同じ（D43 v0.13）。
+_OLD_ABSENT_RULE = (
+    '.strategy-figs .rule-fig.absent p::before { content: "条件なし"; display: flex;'
+    " height: 120px;\n"
+    "  align-items: center; justify-content: center; margin-bottom: 8px; background: var(--soft);\n"
+    "  border-radius: 4px; font-size: 14px; }"
+)
+
+
+def _declarations(rule: str) -> list[str]:
+    body = rule.split("{", 1)[1].rsplit("}", 1)[0]
+    return [part.strip() for part in body.split(";") if part.strip()]
+
+
+def test_the_no_condition_box_keeps_its_look_as_html_text(demo: Path) -> None:
+    """「条件なし」を CSS の文字から HTML の文に移しても見た目が変わらない（PR #414 の設計適合
+    レビューの軽い指摘。D43 v0.13）: (1) 枠の宣言は前の `::before` から `content` を除いたものと
+    同じ、(2) 枠は理由の段落の最初の子（`::before` と同じ場所）、(3) 詳しい説明のページは枠を
+    出さないまま（前も出していない）、(4) 一覧のページには部品の無い図が出ない（変わらない）。"""
+    page, data = _strategy(demo, "c_a20261205_trend_reclaim_eurjpy")
+    (new_rule,) = re.findall(r"\.strategy-figs \.rule-fig\.absent \.absent-label \{[^}]*\}", page)
+    old = [d for d in _declarations(_OLD_ABSENT_RULE) if not d.startswith("content:")]
+    assert _declarations(new_rule) == old
+    assert ".strategy-figs .rule-fig.absent p { font-size: 13px; }" in page  # 段落は前のまま
+    pane = data["versions"][0]["strategy"]
+    (paragraph,) = re.findall(r"<figure class='rule-fig absent'[^>]*>.*?</figure>", pane)
+    label = r"</figcaption><p><span class='absent-label'>条件なし</span>[^<]+</p>"
+    assert re.search(label, paragraph)
+    readback = _read(demo / "cards" / "a-20261205-trend-reclaim.html")
+    assert "<figure class='rule-fig absent'" in readback and "absent-label" not in readback
+    assert "条件なし" not in readback
+    assert "absent-label" not in _read(demo / "index.html")
+
+
+@needs_node
+def test_the_no_condition_box_survives_the_page_script(demo: Path, tmp_path: Path) -> None:
+    """戦略のページのスクリプトが「戦略」のタブの中身を入れ替えても、枠の文字はそのまま出る。"""
+    page, _ = _strategy(demo, "c_a20261205_trend_reclaim_eurjpy")
+    (opened, *_) = _run_strategy(tmp_path, page)
+    assert opened["active"] == "戦略"
+    assert "<p><span class='absent-label'>条件なし</span>" in opened["pane"]
 
 
 def test_s10_s11_strategies_without_a_card(demo: Path) -> None:
@@ -747,6 +797,108 @@ def test_the_strategy_folder_is_replaced_whole(tmp_path: Path) -> None:
         "index.html",
         "strategies",
     ]
+
+
+def _ended_pid() -> int:
+    """もう無いプロセスの番号（すぐ終わる子のプロセスを走らせて待つ）。"""
+    child = subprocess.Popen([sys.executable, "-c", "pass"])
+    child.wait()
+    return child.pid
+
+
+def _plant_leftovers(viewer: Path) -> tuple[set[str], set[str]]:
+    """強制終了された道具が残す形の書きかけと、消してはいけないものを人工的に置く。
+    （消えるべき名前, 残るべき名前）を返す。"""
+    dead, alive = _ended_pid(), os.getppid()  # 親（この試験を走らせているもの）は生きている
+    viewer.mkdir(parents=True, exist_ok=True)
+    gone = {
+        f"strategies.next.{dead}.ab_c12de",  # 戦略のページの書きかけ
+        f"strategies.old.{dead}",  # 置き換えで退けた前のフォルダ
+        f".index.html.{dead}.tmp",  # 一覧のページの書きかけ
+    }
+    for name in gone:
+        if name.endswith(".tmp"):
+            (viewer / name).write_text("half", encoding="utf-8")
+        else:
+            (viewer / name).mkdir()
+            (viewer / name / "x.html").write_text("half", encoding="utf-8")
+    kept_dirs = {
+        f"strategies.next.{alive}.livewrit",  # 生きているプロセスの書きかけ
+        "strategies.next.abcd_123",  # 番号の無い古い形（作ったプロセスを確かめられない）
+        "notes",  # 人間や他の道具のもの
+    }
+    kept_files = {
+        f".index.html.{alive}.tmp",
+        f"strategies.old.{dead}x",  # 名前が合わない
+        "index.next.html",  # 5 分ごとの処理の書きかけ（次の作り直しが上書きする）
+        "memo.txt",
+    }
+    for name in kept_dirs:
+        (viewer / name).mkdir()
+    for name in kept_files:
+        (viewer / name).write_text("keep", encoding="utf-8")
+    # 種類の違うもの（書きかけのフォルダの名前のファイル）とリンクにも触れない。
+    (viewer / f"strategies.next.{dead}.notadir1").write_text("keep", encoding="utf-8")
+    (viewer / f"strategies.old.{dead}0").symlink_to(viewer / "notes")
+    kept = kept_dirs | kept_files | {f"strategies.next.{dead}.notadir1", f"strategies.old.{dead}0"}
+    return gone, kept
+
+
+def test_leftovers_of_a_killed_run_are_swept_when_publishing(tmp_path: Path) -> None:
+    """道具が強制終了されると書きかけが画面のフォルダに残る（PR #414 の設計適合レビューの軽い
+    指摘）。次に道具を単独で走らせたとき、錠の中で、この道具がプロセス番号を入れて作った名前で
+    そのプロセスがもう無いものだけを消す（D43 §5.1 の v0.13 の注記）。"""
+    viewer = tmp_path / "runs" / "viewer"
+    gone, kept = _plant_leftovers(viewer)
+    card = tmp_path / "research" / "hypotheses" / "queue" / "h-20261212-range-breakout.yaml"
+    card.parent.mkdir(parents=True)
+    card.write_bytes(demo_screens._card("h-20261212-range-breakout", "human", "GBPJPY"))
+    assert research_viewer.main(["--runs-root", str(tmp_path), "--repo-root", str(tmp_path)]) == 0
+    names = {p.name for p in viewer.iterdir()}
+    assert names.isdisjoint(gone)
+    assert names == kept | {".strategies.lock", "index.html", "strategies"}
+    assert (viewer / "notes").is_dir()  # リンクの先も消さない
+
+
+def test_leftovers_are_swept_by_the_tick_too(tmp_path: Path) -> None:
+    """5 分ごとの処理の置き換えも、同じ錠の中で同じ決まりで書きかけを消す。"""
+    from tests.unit.tools.test_progress_page import _git
+    from tools.viewer.progress_page import tick
+
+    StateStore(tmp_path / "runs" / "runner" / "state").save_global(GlobalState())
+    viewer = tmp_path / "runs" / "viewer"
+    gone, kept = _plant_leftovers(viewer)
+
+    def rebuild(command: Sequence[str], cwd: Path) -> tuple[int, str]:
+        if command[2] == "tools.viewer.research_viewer":
+            staging = Path(command[command.index("--strategies-next") + 1])
+            staging.mkdir(parents=True)
+            (staging / "new.html").write_text("new", encoding="utf-8")
+            Path(command[command.index("--out") + 1]).write_text("new list", encoding="utf-8")
+        return 0, ""
+
+    assert tick(tmp_path, now=NOW, git=_git(), rebuild=rebuild) == 0
+    names = {p.name for p in viewer.iterdir()}
+    assert names.isdisjoint(gone)
+    assert kept - {"index.next.html"} <= names  # 一覧の書きかけは今回の置き換えで入れ替わる
+    assert (viewer / "index.html").read_text(encoding="utf-8") == "new list"
+
+
+def test_the_sweep_keeps_what_it_cannot_prove_it_made(tmp_path: Path) -> None:
+    """消すかどうかの見分け: 自分のプロセス・番号 0・確かめられない番号は消さない。"""
+    viewer = tmp_path / "viewer"
+    viewer.mkdir()
+    for name in (f"strategies.next.{os.getpid()}.selfmade", "strategies.next.0.zeropid0"):
+        (viewer / name).mkdir()
+    assert research_viewer.sweep_leftovers(viewer) == []
+    assert research_viewer.sweep_leftovers(tmp_path / "missing") == []  # フォルダが無い
+    dead = _ended_pid()
+    (viewer / f".progress.html.{dead}.tmp").write_text("x", encoding="utf-8")
+    (viewer / f".index.html.{dead}.tmp").write_text("x", encoding="utf-8")
+    # 一覧の名前を渡すと、その名前の書きかけだけを見る。
+    swept = research_viewer.sweep_leftovers(viewer, "progress.html")
+    assert swept == [f".progress.html.{dead}.tmp"]
+    assert (viewer / f".index.html.{dead}.tmp").is_file()
 
 
 def test_the_main_worktree_gives_cards_state_and_figures(tmp_path: Path) -> None:
