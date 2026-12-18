@@ -1255,6 +1255,29 @@ def test_merge_uses_the_codex_answer(tmp_path: Path) -> None:
     assert merged["heavy_groups"][0]["items"][1]["codex"] == {"rec": "B", "view": "B が良い。"}
 
 
+@pytest.mark.parametrize(
+    "items",
+    [
+        [
+            {"short": "受け渡しの形（仮置き 2）", "rec": "A", "view": "A が良い。"},
+            {"short": "受け渡しの形（仮置き 2）", "rec": "B", "view": "B が良い。"},
+        ],
+        [{"short": ["受け渡しの形（仮置き 2）"], "rec": "B", "view": "x"}],
+    ],
+    ids=["duplicate-short", "unhashable-short"],
+)
+def test_merge_refuses_a_broken_codex_answer(tmp_path: Path, items: list[Data]) -> None:
+    source, eval_dir = _blind(tmp_path)
+    _write(eval_dir / "out" / "evaluation.json", evaluation())
+    _write(
+        eval_dir / "codex" / "answer.json",
+        {"items": items, "cross_conflicts": [], "fact_notes": []},
+    )
+    with pytest.raises(decision_page.StageError, match="Codex の答え"):
+        decision_page.merge(source, eval_dir, tmp_path / "data.json")
+    assert not (tmp_path / "data.json").exists()
+
+
 def test_merge_needs_a_codex_answer_or_a_reason(tmp_path: Path) -> None:
     source, eval_dir = _blind(tmp_path)
     _write(eval_dir / "out" / "evaluation.json", evaluation())

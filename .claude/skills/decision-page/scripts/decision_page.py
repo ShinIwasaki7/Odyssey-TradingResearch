@@ -1522,9 +1522,15 @@ def _codex_answers(
         return {}, ["Codex の答え: items が並びでない（答えの形が違う）"]
     found: dict[str, dict[str, str]] = {}
     errors: list[str] = []
+    shorts = [e.get("short") for e in items if isinstance(e, dict)]
+    duplicated = sorted({s for s in shorts if isinstance(s, str) and shorts.count(s) > 1})
+    if duplicated:
+        # 同じ項目の答えが 2 つあれば、どちらを出すかを道具が黙って選ばない（Codex 2 巡目）。
+        return {}, [f"Codex の答え: 同じ項目の答えが 2 つ以上ある: {'・'.join(duplicated)}"]
     for entry in items:
-        if isinstance(entry, dict) and entry.get("short") in needed:
-            short = str(entry["short"])
+        short_value = entry.get("short") if isinstance(entry, dict) else None
+        if isinstance(short_value, str) and short_value in needed:
+            short = short_value
             rec, view = entry.get("rec"), entry.get("view")
             if rec not in needed[short] or not isinstance(view, str) or not view.strip():
                 errors.append(f"Codex の答え「{short}」: rec が選択肢の記号でないか、view が無い")
