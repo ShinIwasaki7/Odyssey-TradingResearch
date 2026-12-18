@@ -34,10 +34,12 @@ REPO = Path(__file__).resolve().parents[3]
 CONFIG = b"schema_version: 1\nenabled: true\nmode: display_only\nline: null\nscreening_version: 1\n"
 
 
-def test_the_shipped_setting_is_display_only_without_a_line() -> None:
+def test_the_shipped_setting_is_display_only_without_a_line_and_disabled() -> None:
+    """出荷の設定は表示だけ・線なし・既定は無効（有効にするのは人間の go の後の別の PR。
+    D46 第0.8節の決定 D46-L14）。"""
     settings = parse_settings((REPO / SCREENING_CONFIG_PATH).read_bytes())
     assert settings.mode == "display_only" and settings.line is None
-    assert settings.enabled is True and settings.screening_version == 1
+    assert settings.enabled is False and settings.screening_version == 1
 
 
 @pytest.mark.parametrize(

@@ -15,8 +15,11 @@
 # SHA-256 をカードの状態に、写しを版 1 の事前登録の注記に残す。D46 §8.2）。取り出した後に変えても、
 # そのカードには取り出しの時点の設定を当てる。人間が PR の merge で変える（定型 PR では変えない）。
 # このファイルが無ければ、前さばきをしない（今までの動き）。形が違えば取り出しをしない。
+#
+# 既定は無効（enabled: false）。有効にするのは、人間の go の後の別の小さな PR（この 1 行を true にする）
+# （人間の決定 2026-12-18。D46 第0.8節の決定 D46-L14）。
 schema_version: 1
-enabled: true
+enabled: false
 mode: display_only
 line: null
 screening_version: 1
