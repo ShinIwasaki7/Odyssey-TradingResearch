@@ -30,12 +30,20 @@ from odyssey_fx.strategy.catalog.registry import ComponentRegistry, ContractKey,
 from odyssey_fx.strategy.compiler.compiled import CompileSucceeded
 from odyssey_fx.strategy.compiler.validate import compile_strategy
 from odyssey_fx.strategy.declarations.digest import strategy_digest
-from tests.fixtures.strategy.component_guard import StrategyPin, load_strategy_pins
+from tests.fixtures.strategy.component_guard import (
+    STRATEGY_PINS,
+    StrategyPin,
+    kept_row_problems,
+    load_strategy_pins,
+    parse_strategy_pins,
+    read_base_text,
+)
 from tools.cards.sentences import describe_strategy
 
 REPO_ROOT: Final = Path(__file__).resolve().parents[3]
 STRATEGIES: Final = REPO_ROOT / "configs/strategies"
 PINS: Final = load_strategy_pins()
+STRATEGY_PINS_RELATIVE: Final = STRATEGY_PINS.relative_to(REPO_ROOT).as_posix()
 
 
 def _timeframes() -> dict[str, TimeframeDefinition]:
@@ -62,6 +70,18 @@ def _only_used(declaration: dict[str, Any]) -> ComponentRegistry:
 def test_the_pinned_list_names_each_file_once() -> None:
     names = [pin.file_name for pin in PINS]
     assert names and len(names) == len(set(names))
+
+
+def test_the_pinned_strategy_list_keeps_every_row_of_main() -> None:
+    """戦略の固定の一覧の今ある行が、main の一覧から変わっていない（PR #506 の仮置き 3 = B）。
+
+    契約の指紋の固定の一覧と同じ比べ（`test_component_guards.py` の
+    `test_the_pinned_contract_list_keeps_every_row_of_main`）を当てる。行を足すのは通り、main の
+    行の書き換え・削除は落ちる。main を読めないとき・main に一覧が無いときは落ちる。
+    """
+    base_text = read_base_text(REPO_ROOT, STRATEGY_PINS_RELATIVE)
+    base = parse_strategy_pins(base_text, f"main:{STRATEGY_PINS_RELATIVE}")
+    assert kept_row_problems(base, PINS) == []
 
 
 def test_every_pinned_strategy_file_still_exists() -> None:

@@ -29,12 +29,14 @@ from __future__ import annotations
 
 import ast
 import importlib.util
-from collections.abc import Callable, Mapping, Sequence
+import os
+import subprocess
+from collections.abc import Callable, Hashable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import timedelta
 from decimal import ROUND_FLOOR, Context, Decimal, localcontext
 from pathlib import Path
-from typing import Final
+from typing import Final, Protocol
 
 from odyssey_fx.common.money import Price, decimal_from_str
 from odyssey_fx.common.time import Interval, UtcTime
@@ -74,6 +76,8 @@ from odyssey_fx.strategy.runtime.requests import (
 __all__ = [
     "BASE_SERIES",
     "CONTRACT_PINS",
+    "UPSTREAM",
+    "BaseUnreadable",
     "FIRST_END",
     "STRATEGY_PINS",
     "ContractPin",
@@ -81,17 +85,20 @@ __all__ = [
     "InputsAt",
     "Material",
     "StepResult",
+    "PinRow",
     "StrategyPin",
     "bar_end",
     "bar_interval",
     "bool_param",
     "build_inputs",
+    "comparison_base",
     "contract_pin_problems",
     "determinism_problems",
     "evaluate_steps",
     "implementation_modules",
     "initial_state",
     "int_param",
+    "kept_row_problems",
     "load_contract_pins",
     "load_strategy_pins",
     "lookahead_problems",
@@ -100,7 +107,10 @@ __all__ = [
     "module_closure",
     "numpy_imports",
     "numpy_problems",
+    "parse_contract_pins",
+    "parse_strategy_pins",
     "ratio_param",
+    "read_base_text",
     "rewrite_after",
     "run",
     "str_param",
@@ -663,10 +673,15 @@ class ContractPin:
     def key(self) -> ContractKey:
         return ContractKey(self.component_id, self.version)
 
+    @property
+    def pinned(self) -> str:
+        """固定した値（契約の指紋）。"""
+        return self.digest
 
-def _data_lines(path: Path) -> list[tuple[int, list[str]]]:
+
+def _data_lines_of(content: str) -> list[tuple[int, list[str]]]:
     rows: list[tuple[int, list[str]]] = []
-    for number, raw in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
+    for number, raw in enumerate(content.splitlines(), start=1):
         text = raw.strip()
         if not text or text.startswith("#"):
             continue
@@ -674,14 +689,123 @@ def _data_lines(path: Path) -> list[tuple[int, list[str]]]:
     return rows
 
 
-def load_contract_pins(path: Path = CONTRACT_PINS) -> tuple[ContractPin, ...]:
-    """固定の一覧を読む（`#` で始まる行と空行は注記）。行の形が違えば例外にする。"""
+def _data_lines(path: Path) -> list[tuple[int, list[str]]]:
+    return _data_lines_of(path.read_text(encoding="utf-8"))
+
+
+def parse_contract_pins(content: str, name: str) -> tuple[ContractPin, ...]:
+    """固定の一覧の文を読む（`#` で始まる行と空行は注記）。行の形が違えば例外にする。"""
     pins: list[ContractPin] = []
-    for number, fields in _data_lines(path):
+    for number, fields in _data_lines_of(content):
         if len(fields) != 3 or not fields[1].isdigit():
-            raise ValueError(f"{path.name}:{number}: expected '<component> <version> <digest>'")
+            raise ValueError(f"{name}:{number}: expected '<component> <version> <digest>'")
         pins.append(ContractPin(number, fields[0], int(fields[1]), fields[2]))
     return tuple(pins)
+
+
+def load_contract_pins(path: Path = CONTRACT_PINS) -> tuple[ContractPin, ...]:
+    """固定の一覧のファイルを読む。"""
+    return parse_contract_pins(path.read_text(encoding="utf-8"), path.name)
+
+
+# --- 守り 2 の続き: 固定の一覧の今ある行が main から変わっていない（D49 §8.2 の仮置き 1 = B）---
+
+#: 手元で比べる相手の main（手元の作業と main の分かれ目を求めるのに使う）。
+UPSTREAM: Final = "origin/main"
+
+
+class BaseUnreadable(Exception):
+    """比べる相手の main の一覧を git から読めない。"""
+
+
+def _git(repo_root: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["git", *args], cwd=repo_root, capture_output=True, text=True, check=False
+    )
+
+
+def comparison_base(
+    repo_root: Path,
+    *,
+    upstream: str = UPSTREAM,
+    environ: Mapping[str, str] | None = None,
+) -> str:
+    """比べる相手の main のコミットを返す。
+
+    - GitHub Actions の中（環境変数 `GITHUB_ACTIONS` が `true`）: 取り出したコミットの最初の親
+      （`HEAD^1`）。PR の検査では、取り出すのは PR を main に重ねた merge 用のコミットで、その
+      最初の親は「PR を重ねる先の main」である。main への push の検査では 1 つ前の main。取り出しを
+      2 世代にしてあるので（`.github/workflows/ci.yml`）、検査の後に main が進んでも同じ答えになる。
+    - 手元: 今の作業と `upstream` の分かれ目（merge-base）。
+
+    求められなければ `BaseUnreadable` で止める。黙って比べずに通すと、守りに穴が開くため。
+    """
+    env = os.environ if environ is None else environ
+    if env.get("GITHUB_ACTIONS") == "true":
+        found = _git(repo_root, "rev-parse", "--verify", "--quiet", "HEAD^1^{commit}")
+        where = "the first parent of HEAD (the CI checkout must fetch 2 generations)"
+    else:
+        found = _git(repo_root, "merge-base", "HEAD", upstream)
+        where = f"where HEAD and {upstream} part (run `git fetch origin main`)"
+    if found.returncode != 0 or not found.stdout.strip():
+        detail = found.stderr.strip() or "no output"
+        raise BaseUnreadable(f"cannot find {where}: {detail}")
+    return found.stdout.strip()
+
+
+def read_base_text(
+    repo_root: Path,
+    relative: str,
+    *,
+    upstream: str = UPSTREAM,
+    environ: Mapping[str, str] | None = None,
+) -> str:
+    """比べる相手の main（`comparison_base`）にあるファイルの中身を読む。
+
+    main にファイルが無いときも `BaseUnreadable` で止める。一覧は main にあるので、無いのは
+    ファイルの名前や置き場が変わったときで、そのまま通すと比べずに通ってしまうため。
+    """
+    base = comparison_base(repo_root, upstream=upstream, environ=environ)
+    shown = _git(repo_root, "show", f"{base}:{relative}")
+    if shown.returncode != 0:
+        raise BaseUnreadable(
+            f"cannot read {relative} at {base} (main has no such file?): {shown.stderr.strip()}"
+        )
+    return shown.stdout
+
+
+class PinRow(Protocol):
+    """固定の一覧の 1 行の形（契約の指紋の一覧と、戦略の宣言の一覧の両方が満たす）。"""
+
+    @property
+    def line(self) -> int: ...
+
+    @property
+    def key(self) -> Hashable: ...
+
+    @property
+    def pinned(self) -> str: ...
+
+
+def kept_row_problems(base: Sequence[PinRow], head: Sequence[PinRow]) -> list[str]:
+    """main の一覧の行が、今の一覧にそのまま残っているか（行を足すのは良い。並びは見ない）。
+
+    main の行が今の一覧に無ければ「消した」、同じ鍵（部品と版、または戦略のファイル名）で固定の
+    値が違えば「書き換えた」として落とす。契約の指紋の一覧と戦略の宣言の一覧の両方に当てる
+    （D49 §8.2 の仮置き 1 = B、PR #506 の仮置き 3 = B）。
+    """
+    now = {pin.key: pin for pin in head}
+    problems: list[str] = []
+    for pin in base:
+        current = now.get(pin.key)
+        if current is None:
+            problems.append(f"{pin.key}: the row of main was removed")
+        elif current.pinned != pin.pinned:
+            problems.append(
+                f"{pin.key}: the row of main was rewritten (main {pin.pinned},"
+                f" now {current.pinned} at line {current.line})"
+            )
+    return problems
 
 
 def contract_pin_problems(
@@ -730,14 +854,28 @@ class StrategyPin:
     strategy_digest: str
     compiled_digest: str
 
+    @property
+    def key(self) -> str:
+        return self.file_name
 
-def load_strategy_pins(path: Path = STRATEGY_PINS) -> tuple[StrategyPin, ...]:
-    """戦略の宣言の固定の一覧を読む（`#` で始まる行と空行は注記）。"""
+    @property
+    def pinned(self) -> str:
+        """固定した値（戦略定義のハッシュとコンパイル済みの指紋）。"""
+        return f"{self.strategy_digest} {self.compiled_digest}"
+
+
+def parse_strategy_pins(content: str, name: str) -> tuple[StrategyPin, ...]:
+    """戦略の宣言の固定の一覧の文を読む（`#` で始まる行と空行は注記）。"""
     pins: list[StrategyPin] = []
-    for number, fields in _data_lines(path):
+    for number, fields in _data_lines_of(content):
         if len(fields) != 3:
             raise ValueError(
-                f"{path.name}:{number}: expected '<file> <strategy digest> <compiled digest>'"
+                f"{name}:{number}: expected '<file> <strategy digest> <compiled digest>'"
             )
         pins.append(StrategyPin(number, fields[0], fields[1], fields[2]))
     return tuple(pins)
+
+
+def load_strategy_pins(path: Path = STRATEGY_PINS) -> tuple[StrategyPin, ...]:
+    """戦略の宣言の固定の一覧のファイルを読む。"""
+    return parse_strategy_pins(path.read_text(encoding="utf-8"), path.name)
