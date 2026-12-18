@@ -248,6 +248,42 @@ def test_buildable_needs_the_missing_parts_only_when_not_buildable() -> None:
     assert any("語彙の外" in p for p in check_summary(NAME, _text(other)))
 
 
+def _leaves(value: Any, path: tuple[Any, ...] = ()) -> list[tuple[Any, ...]]:
+    if isinstance(value, dict):
+        return [found for key, item in value.items() for found in _leaves(item, (*path, key))]
+    if isinstance(value, list):
+        return [
+            found for index, item in enumerate(value) for found in _leaves(item, (*path, index))
+        ]
+    return [path]
+
+
+def _replaced(front: Any, path: tuple[Any, ...], new: object) -> Any:
+    if not path:
+        return new
+    head, *rest = path
+    if isinstance(front, dict):
+        return {
+            key: _replaced(item, tuple(rest), new) if key == head else item
+            for key, item in front.items()
+        }
+    return [
+        _replaced(item, tuple(rest), new) if index == head else item
+        for index, item in enumerate(front)
+    ]
+
+
+@pytest.mark.parametrize("wrong", [["YES"], {"k": "v"}, None, 3])
+def test_a_value_of_the_wrong_type_anywhere_fails_without_an_exception(wrong: object) -> None:
+    # 前付けのどの値を並び・物・空・数に変えても、例外にせず食い違いとして返す（Codex 2 巡目）。
+    for path in _leaves(FRONT):
+        front = _replaced(FRONT, path, wrong)
+        if front == FRONT:
+            continue
+        problems = check_summary(NAME, _text(front))
+        assert problems, path
+
+
 def test_unconfirmed_terms_fail() -> None:
     # 利用条件が未確認のものは承認しない（D47 §4.1）。書けるが検査で不合格。
     front = _with(terms_check={"status": "UNCONFIRMED", "note": "人間の確かめが無い"})

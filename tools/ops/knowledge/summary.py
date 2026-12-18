@@ -257,7 +257,8 @@ def _check_front(raw: str, stem: str) -> list[str]:
         status = buildable.get("status")
         if "status" in buildable:
             problems += _one_of(status, BUILDABLE, "buildable.status")
-        if status in {"PARTLY", "NO"} and not _text(buildable.get("missing")):
+        # 型の違う値（並びなど）でも例外にせず、語彙の外として上で落とす（Codex 2 巡目）。
+        if status in ("PARTLY", "NO") and not _text(buildable.get("missing")):
             problems.append("`buildable.missing`: 書けない部分があるのに、足りない部品の文が無い")
         if status == "YES" and "missing" in buildable:
             problems.append("`buildable.missing`: 書けるのに足りない部品の文がある")
