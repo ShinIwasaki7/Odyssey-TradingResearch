@@ -36,8 +36,8 @@ terms_check:
   note: 人間が確かめた。要約は自分の言葉で書き、引用は短くする。元の本は版管理に入れない
 idea_kinds: [MEAN_REVERSION, SESSION]
 buildable:
-  status: PARTLY
-  missing: 時刻で取引を許す条件の部品が無いので、時間帯の形は書けない
+  status: NO
+  missing: 逆張りの形は書けるが、時刻で取引を許す条件の部品が無いので、時間帯の形は書けない
 drafted_by: SUMMARY_WRITER
 ---
 
@@ -66,7 +66,7 @@ drafted_by: SUMMARY_WRITER
 | `acquisition` | 入手の仕方 | `OWN_BOOK`（人間が持っている本）・`SAVED_FILE`（人間がブラウザで保存したファイル）・`HUMAN_EXCERPT`（人間が書き写した抜粋） |
 | `terms_check` | 利用条件の確かめ: `status` と `note`（人間が何を確かめたか。自動の取得の禁止の有無、引用の範囲） | `CONFIRMED`（人間が確かめた）・`UNCONFIRMED`（未確認。検査で不合格になり、承認しない） |
 | `idea_kinds` | 対応する種類（カードの種類の札と同じ語彙。1 つ以上） | `TREND_FOLLOWING`（順張り）・`MEAN_REVERSION`（逆張り）・`VOLATILITY_EXPANSION`（変動の拡大）・`SESSION`（時間帯）・`CARRY`（キャリー）・`OTHER`（その他） |
-| `buildable` | 今の部品で書けるか: `status` と、書けない部分があれば `missing`（足りない部品を普通のトレードの言葉で） | `YES`（書ける）・`PARTLY`（一部は書ける）・`NO`（書けない） |
+| `buildable` | 今の部品で書けるか: `status` と、`NO` なら `missing`（足りない部品を普通のトレードの言葉で）。一部だけ書ける資料は `NO` にし、書ける部分と足りない部品を `missing` に書く | `YES`（書ける）・`NO`（書けない） |
 | `drafted_by` | 案を書いた者 | `HUMAN`（人間）・`SUMMARY_WRITER`（要約の書き手） |
 
 ### 本文

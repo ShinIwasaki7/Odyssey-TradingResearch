@@ -22,6 +22,7 @@ import yaml
 
 from tools.ops.knowledge import cli
 from tools.ops.knowledge.summary import (
+    BUILDABLE,
     KNOWLEDGE_DIR,
     MAX_CHARS,
     MAX_SUMMARIES,
@@ -49,7 +50,7 @@ FRONT: Final[dict[str, Any]] = {
     "acquisition": "OWN_BOOK",
     "terms_check": {"status": "CONFIRMED", "note": "人間が確かめた（架空の例）"},
     "idea_kinds": ["MEAN_REVERSION", "SESSION"],
-    "buildable": {"status": "PARTLY", "missing": "時刻で取引を許す条件の部品が無い"},
+    "buildable": {"status": "NO", "missing": "時刻で取引を許す条件の部品が無い"},
     "drafted_by": "SUMMARY_WRITER",
 }
 SECTIONS: Final[dict[str, str]] = {
@@ -164,7 +165,7 @@ def test_a_broken_front_matter_is_a_problem_not_an_exception(front: str, tmp_pat
     assert NAME in result.problems and "k-demo-beta.md" not in result.problems
 
 
-@pytest.mark.parametrize("status", ["YES", "NO", "PARTLY"])
+@pytest.mark.parametrize("status", ["YES", "NO"])
 def test_handwritten_unquoted_vocabulary_values_pass(status: str) -> None:
     # 引用符なしの YES・NO を YAML 1.1 の真偽値にせず、語彙の文字列として読む（Codex 1 巡目）。
     missing = "" if status == "YES" else "  missing: 時刻の条件の部品が無い\n"
@@ -295,12 +296,20 @@ def test_idea_kinds_must_be_a_nonempty_list_without_repeats() -> None:
 
 
 def test_buildable_needs_the_missing_parts_only_when_not_buildable() -> None:
-    partly = _with(buildable={"status": "PARTLY"})
-    assert any("`buildable.missing`" in p for p in check_summary(NAME, _text(partly)))
+    no = _with(buildable={"status": "NO"})
+    assert any("`buildable.missing`" in p for p in check_summary(NAME, _text(no)))
     yes = _with(buildable={"status": "YES", "missing": "無い"})
     assert any("`buildable.missing`" in p for p in check_summary(NAME, _text(yes)))
     other = _with(buildable={"status": "MAYBE", "missing": "無い"})
     assert any("語彙の外" in p for p in check_summary(NAME, _text(other)))
+
+
+def test_buildable_has_only_the_two_values_of_the_design_table() -> None:
+    # 設計 D47 第4.1節の表どおり「書ける」「書けない」の 2 つ（人間の決定 2026-12-18、仮置き 3）。
+    # 一部だけ書ける資料は「書けない」と、足りない部品の文で表す。
+    assert set(BUILDABLE) == {"YES", "NO"}
+    partly = _with(buildable={"status": "PARTLY", "missing": "時刻の条件の部品が無い"})
+    assert any("語彙の外" in p for p in check_summary(NAME, _text(partly)))
 
 
 def _leaves(value: Any, path: tuple[Any, ...] = ()) -> list[tuple[Any, ...]]:

@@ -75,7 +75,7 @@ tools: Read, Glob, Grep, Write, Bash
   既にあるファイルを上書きしない。同じファイルを書き直すのは、起動の文が直しを指したときだけ。
 - 前付け: `id`・`title`・`source`（`author`・`title`・`publisher`・`year`・`section`、ウェブの資料なら `url`）・
   `acquisition`（`OWN_BOOK`・`SAVED_FILE`・`HUMAN_EXCERPT`）・`terms_check`（`status` と `note`）・
-  `idea_kinds`（種類の札の語彙の 1 つ以上。経済的な仕組みで付ける）・`buildable`（`status` と、書けない部分の `missing`）・
+  `idea_kinds`（種類の札の語彙の 1 つ以上。経済的な仕組みで付ける）・`buildable`（`status` は `YES` 書ける・`NO` 書けないの 2 つ。一部だけ書ける資料は `NO` にし、書ける部分と足りない部品を `missing` に書く）・
   `drafted_by: SUMMARY_WRITER`。
 - 本文: `## 要点`・`## 仕組み`・`## 当てはまらない条件` の 3 つの節だけを、この順に書く。
   - 要点: 資料の考え方を数文で。

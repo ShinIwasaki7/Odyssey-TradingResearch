@@ -15,8 +15,9 @@
 - `terms_check`: 利用条件の確かめ。`status`（`CONFIRMED` 人間が確かめた／`UNCONFIRMED` 未確認）と
   `note`（何を確かめたか）。
 - `idea_kinds`: 対応する種類（カードの種類の札の語彙の 1 つ以上。D47 §5.1）。
-- `buildable`: 今の部品で書けるか。`status`（`YES`・`PARTLY`・`NO`）と、`YES` でなければ `missing`
-  （足りない部品を普通のトレードの言葉で）。
+- `buildable`: 今の部品で書けるか。`status`（`YES` 書ける・`NO` 書けない）と、`NO` なら `missing`
+  （足りない部品を普通のトレードの言葉で）。一部だけ書ける資料は `NO` と足りない部品の文で表す
+  （人間の決定 2026-12-18。D47 第11.3節の PR2-3）。
 - `drafted_by`: 案を書いた者。`HUMAN`・`SUMMARY_WRITER`（承認は PR の merge で、状態の項目は
   持たない）。
 
@@ -93,10 +94,10 @@ TERMS: Final[Mapping[str, str]] = {
     "CONFIRMED": "人間が確かめた",
     "UNCONFIRMED": "未確認",
 }
-#: 今の部品で書けるか（D47 §4.1）。
+#: 今の部品で書けるか（D47 §4.1 の表どおり 2 つ。一部だけ書ける資料は `NO` と足りない部品の文で
+#: 表す。人間の決定 2026-12-18。D47 第11.3節の PR2-3）。
 BUILDABLE: Final[Mapping[str, str]] = {
     "YES": "書ける",
-    "PARTLY": "一部は書ける",
     "NO": "書けない",
 }
 #: 案を書いた者（D47 §4.1・§4.3、決定 D47-3）。
@@ -262,8 +263,8 @@ def _check_front(raw: str, stem: str) -> list[str]:
         if "status" in buildable:
             problems += _one_of(status, BUILDABLE, "buildable.status")
         # 型の違う値（並びなど）でも例外にせず、語彙の外として上で落とす（Codex 2 巡目）。
-        if status in ("PARTLY", "NO") and not _text(buildable.get("missing")):
-            problems.append("`buildable.missing`: 書けない部分があるのに、足りない部品の文が無い")
+        if status == "NO" and not _text(buildable.get("missing")):
+            problems.append("`buildable.missing`: 書けないのに、足りない部品の文が無い")
         if status == "YES" and "missing" in buildable:
             problems.append("`buildable.missing`: 書けるのに足りない部品の文がある")
     if "drafted_by" in data:
