@@ -121,18 +121,21 @@ _SOURCE_KEYS: Final = ("author", "title", "publisher", "year", "section")
 _SOURCE_OPTIONAL: Final = ("url",)
 _HEADING: Final = re.compile(r"^(#{1,6})[ \t]+(?P<text>.*?)[ \t]*$")
 _BOOL_TAG: Final = "tag:yaml.org,2002:bool"
+_TIMESTAMP_TAG: Final = "tag:yaml.org,2002:timestamp"
 
 
 class _FrontLoader(yaml.SafeLoader):
-    """前付けの読み方。YAML 1.1 の `YES`・`NO`・`on`・`off` を真偽値にせず、文字列のまま読む。
+    """前付けの読み方。YAML 1.1 の `YES`・`NO`・`on`・`off` を真偽値にせず、日付らしい値も日付に
+    変換せず、文字列のまま読む。
 
     `buildable.status: YES` を引用符なしで書いても語彙の文字列として読む（Codex 1 巡目）。
-    真偽値として読むのは `true`・`false` だけ（YAML 1.2 と同じ）。
+    真偽値として読むのは `true`・`false` だけ（YAML 1.2 と同じ）。日付の変換は、`2012-02-30` の
+    ような書き間違いで例外になるので外す（前付けに日付の欄は無い。Codex 4 巡目）。
     """
 
 
 _FrontLoader.yaml_implicit_resolvers = {
-    first: [(tag, regex) for tag, regex in resolvers if tag != _BOOL_TAG]
+    first: [(tag, regex) for tag, regex in resolvers if tag not in (_BOOL_TAG, _TIMESTAMP_TAG)]
     for first, resolvers in yaml.SafeLoader.yaml_implicit_resolvers.items()
 }
 _FrontLoader.add_implicit_resolver(
@@ -201,7 +204,8 @@ def _mapping(
 def _check_front(raw: str, stem: str) -> list[str]:
     try:
         front = yaml.load(raw, Loader=_FrontLoader)  # noqa: S506 - SafeLoader の子（安全な読み方）
-    except yaml.YAMLError:
+    except (yaml.YAMLError, ValueError, TypeError, RecursionError):
+        # 読み込みの途中の例外は、どれも検査の結果（不合格）に変える。検査のコマンドを止めない。
         return ["前付けが YAML として読めない"]
     data, problems = _mapping(front, "前付け", _FRONT_KEYS)
     if not data:

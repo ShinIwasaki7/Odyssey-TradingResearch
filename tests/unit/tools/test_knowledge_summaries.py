@@ -13,6 +13,7 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Any, Final
 
@@ -125,6 +126,42 @@ buildable:
 {missing}drafted_by: HUMAN
 ---
 """
+
+
+def _handwritten(**lines: str) -> str:
+    text = HANDWRITTEN.format(status="YES", missing="")
+    for old, new in lines.items():
+        assert f"  {old}: " in text
+        text = re.sub(rf"(?m)^  {old}: .*$", f"  {old}: {new}", text)
+    return text + _body()
+
+
+def test_a_date_like_value_is_read_as_text_without_an_exception() -> None:
+    # 日付らしい値（書き間違いの日付を含む）を日付に変換せず、例外にしない（Codex 4 巡目）。
+    assert any("`source.year`" in p for p in check_summary(NAME, _handwritten(year="2012-02-30")))
+    assert any("`source.year`" in p for p in check_summary(NAME, _handwritten(year="2012-01-01")))
+    assert check_summary(NAME, _handwritten(section="2012-02-30")) == []
+
+
+@pytest.mark.parametrize(
+    "front",
+    [
+        "id: [",
+        "id: !!python/object:os.system x",
+        "a: &a [*a]",
+        "year: 2012-02-30 12:00:00",
+        "? [a, b]\n: c",
+        "- 1\n- 2",
+        "",
+    ],
+)
+def test_a_broken_front_matter_is_a_problem_not_an_exception(front: str, tmp_path: Path) -> None:
+    # どんな前付けでも、検査は例外で止まらず食い違いを返す。置き場の検査も最後まで進む。
+    text = f"---\n{front}\n---\n{_body()}"
+    assert check_summary(NAME, text)
+    place = _place(tmp_path, {NAME: text, "k-demo-beta.md": _text(_with(id="k-demo-beta"))})
+    result = check_place(place)
+    assert NAME in result.problems and "k-demo-beta.md" not in result.problems
 
 
 @pytest.mark.parametrize("status", ["YES", "NO", "PARTLY"])
