@@ -20,6 +20,9 @@
 写さない（先を読まない。写さない側に倒す。本 PR の仮置き G4）。実験名と版のディレクトリの名前が
 字種に合わなければ、その置き場を見ない。
 
+**発想役の束だけ**に、版管理の外部知識の要約（`research/knowledge/<識別子>.md`）を全部、置き場
+`knowledge/` として写す（D47 §4.5、決定 D47-P7）。置き場の README と版管理の外のものは写さない。
+
 中身を読むのは、README の研究期間の節の切り出し（見出しだけで判定。D25 の仮置き 34）と、設計書の
 第3.1節・第3.9節の切り出しだけである。成績の数値の入ったファイル（レポート・分析メモ・台帳）は
 バイト列のまま写し、実行器は中身を読まない。
@@ -57,6 +60,7 @@ from tools.ops.hypothesis_cards.repo import (
     RepoView,
     ToolFailure,
 )
+from tools.ops.knowledge.summary import KNOWLEDGE_DIR, SUMMARY_PATH
 from tools.ops.research_runner.ports import BundleOutOfScope
 
 # バイト列のハッシュの補助は `tools/ops/runner_ci/model.py` の `sha256_hex` に寄せた
@@ -123,8 +127,17 @@ FIGURE_FILES: Final[Mapping[str, str]] = {
 CODE_ROOT: Final = Path(__file__).resolve().parents[3]
 OUT_DIR: Final = "out"
 MANIFEST: Final = "manifest.json"
-#: 束の中の置き場（D25 §5.2 の表の行）。
-PLACES: Final = ("ledger", "reports", "analysis", "reviews", "records", "catalog", "rules")
+#: 束の中の置き場（D25 §5.2 の表の行と、発想役だけの外部知識の要約 `knowledge/`。D47 §4.5）。
+PLACES: Final = (
+    "ledger",
+    "reports",
+    "analysis",
+    "reviews",
+    "records",
+    "catalog",
+    "rules",
+    "knowledge",
+)
 #: 役ごとに写す置き場（D25 §5.2 の表の「写さない」の行を除いたもの）。
 ROLE_PLACES: Final[Mapping[str, frozenset[str]]] = {
     "ideator": frozenset(PLACES),
@@ -272,6 +285,13 @@ def _allowed(scope: BundleScope, entry: Entry) -> str | None:
         return _allowed_record(scope, kind, path)
     if place == "catalog":
         return None if entry.origin == "made:catalog" else "カタログでない"
+    if place == "knowledge":
+        # 外部知識の要約（D47 §4.5、決定 D47-P7）: 版管理の `research/knowledge/<識別子>.md` を
+        # 同じ名前で写すものだけ。置き場の README・版管理の外（`runs:`・`made:`）は入れない。
+        if kind != "repo" or SUMMARY_PATH.fullmatch(path) is None:
+            return "版管理の要約集の要約でない"
+        expected = f"knowledge/{PurePosixPath(path).name}"
+        return None if entry.dest == expected else "要約の写し先の名前が違う"
     # rules/
     if kind == "made" and path.startswith("d25_"):
         return None
@@ -626,7 +646,25 @@ def plan_bundle(
             Entry("catalog/components.json", "made:catalog", catalog or catalog_document())
         )
     entries.extend(_rule_entries(view, policy_path))
+    if "knowledge" in places:
+        entries.extend(_knowledge_entries(view))
     return BundlePlan(scope=scope, entries=tuple(entries), skipped=tuple(sorted(skipped)))
+
+
+def _knowledge_entries(view: RepoView) -> list[Entry]:
+    """外部知識の要約（D47 §4.5、決定 D47-P7・D47-P8）。`origin/main` の要約を全部写す。
+
+    写すのは `research/knowledge/<識別子>.md` の形のファイルだけ（置き場の README は写さない）。
+    量の上限は CI の試験が落とすので、ここでは選ばない（中身は開かない）。
+    """
+    entries: list[Entry] = []
+    for path in view.list(f"{KNOWLEDGE_DIR}/"):
+        if SUMMARY_PATH.fullmatch(path) is None:
+            continue
+        data = view.read(path)
+        if data is not None:
+            entries.append(Entry(f"knowledge/{PurePosixPath(path).name}", f"repo:{path}", data))
+    return entries
 
 
 def _record_entries(scope: BundleScope, view: RepoView) -> list[Entry]:

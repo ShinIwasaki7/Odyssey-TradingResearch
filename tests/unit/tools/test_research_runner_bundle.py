@@ -396,3 +396,101 @@ def test_an_unreadable_directory_is_not_skipped_silently(runs: Path, tmp_path: P
         assert "読めないディレクトリ" in str(listing_problem(target, listing))
     finally:
         locked.chmod(0o755)
+
+
+# --- 外部知識の要約集（D47 §4.5、決定 D47-P7。実装 PR 2） ------------------------------------
+
+#: 架空の要約（中身は作り話。束に写るかだけを見るので、書式の検査は当てない）。
+SUMMARY_A: Final = "---\nid: k-demo-alpha\n---\n## 要点\n\n架空の甲。\n".encode()
+SUMMARY_B: Final = "---\nid: k-demo-beta\n---\n## 要点\n\n架空の乙。\n".encode()
+
+
+def _knowledge_view() -> DictView:
+    return DictView(
+        {
+            **_view().files,
+            "research/knowledge/README.md": b"# README (not copied)\n",
+            "research/knowledge/.gitkeep": b"",
+            "research/knowledge/k-demo-alpha.md": SUMMARY_A,
+            "research/knowledge/k-demo-beta.md": SUMMARY_B,
+            # 要約の名前でないもの（元の資料の写し・下のディレクトリ）は写さない。
+            "research/knowledge/source.pdf": SEALED,
+            "research/knowledge/originals/k-demo-gamma.md": SEALED,
+        }
+    )
+
+
+def _knowledge_plan(role: str, runs: Path) -> BundlePlan:
+    scope = (
+        BundleScope(role="ideator")
+        if role == "ideator"
+        else BundleScope(role=role, card_id=CARD_ID, experiment=EXPERIMENT, versions=(1, 2))
+    )
+    return plan_bundle(scope, view=_knowledge_view(), runs=runs, policy_path=POLICY, catalog=b"")
+
+
+def test_the_ideator_bundle_has_every_summary_under_knowledge(runs: Path, tmp_path: Path) -> None:
+    plan = _knowledge_plan("ideator", runs)
+    found = {entry.dest: entry for entry in plan.entries if entry.dest.startswith("knowledge/")}
+    assert set(found) == {"knowledge/k-demo-alpha.md", "knowledge/k-demo-beta.md"}
+    assert found["knowledge/k-demo-alpha.md"].origin == "repo:research/knowledge/k-demo-alpha.md"
+    target = tmp_path / "bundle"
+    manifest = write_bundle(plan, target=target, agent="ideator", definition=b"d\n")
+    assert (target / "knowledge" / "k-demo-alpha.md").read_bytes() == SUMMARY_A
+    # 発想役のカードの `read_scope` は manifest の中のパスで確かめる（D25 §5.2）ので、
+    # 要約を挙げられる。
+    assert "knowledge/k-demo-beta.md" in {item["path"] for item in manifest["files"]}
+    files = _written(target)
+    assert not [path for path, data in files.items() if SEALED in data]
+    assert not [path for path in files if path.startswith("knowledge/README")]
+
+
+@pytest.mark.parametrize("role", ["analyst_change", "analyst_report", "verifier"])
+def test_other_roles_get_no_summaries(role: str, runs: Path) -> None:
+    plan = _knowledge_plan(role, runs)
+    assert not [entry for entry in plan.entries if entry.dest.startswith("knowledge/")]
+    assert not [entry for entry in plan.entries if "research/knowledge/" in entry.origin]
+
+
+def test_the_ideator_bundle_has_no_knowledge_place_without_summaries(runs: Path) -> None:
+    plan = _plan("ideator", runs)
+    assert not [entry for entry in plan.entries if entry.dest.startswith("knowledge/")]
+
+
+@pytest.mark.parametrize(
+    ("dest", "origin"),
+    [
+        # 版管理の外（runs:・made:）のものは knowledge/ に入らない（D47 §11 の確かめ）。
+        ("knowledge/k-demo-alpha.md", f"runs:experiments/{EXPERIMENT}/v1/report.md"),
+        ("knowledge/k-demo-alpha.md", "made:catalog"),
+        # 版管理の中でも、要約集の要約でないもの。
+        ("knowledge/README.md", "repo:research/knowledge/README.md"),
+        ("knowledge/source.pdf", "repo:research/knowledge/source.pdf"),
+        ("knowledge/k-demo-gamma.md", "repo:research/knowledge/originals/k-demo-gamma.md"),
+        ("knowledge/k-demo-alpha.md", "repo:research/hypotheses/queue/k-demo-alpha.md"),
+        ("knowledge/k-demo-alpha.md", "repo:research/trial_ledger.jsonl"),
+        # 写し先の名前が出どころと違う。
+        ("knowledge/k-demo-beta.md", "repo:research/knowledge/k-demo-alpha.md"),
+        ("knowledge/sub/k-demo-alpha.md", "repo:research/knowledge/k-demo-alpha.md"),
+    ],
+)
+def test_anything_but_a_summary_stops_before_copying_into_knowledge(
+    dest: str, origin: str, runs: Path
+) -> None:
+    good = _plan("ideator", runs)
+    bad = BundlePlan(good.scope, (*good.entries, Entry(dest, origin, data=SEALED)))
+    target = runs / "runner" / "bundles" / "bad_knowledge"
+    with pytest.raises(BundleOutOfScope):
+        check_plan(bad)
+    with pytest.raises(BundleOutOfScope):
+        write_bundle(bad, target=target, agent="ideator", definition=b"d\n")
+    assert not target.exists()
+
+
+@pytest.mark.parametrize("role", ["analyst_change", "analyst_report", "verifier"])
+def test_a_summary_in_another_roles_bundle_stops_before_copying(role: str, runs: Path) -> None:
+    good = _plan(role, runs)
+    origin = "repo:research/knowledge/k-demo-alpha.md"
+    summary = Entry("knowledge/k-demo-alpha.md", origin, SUMMARY_A)
+    with pytest.raises(BundleOutOfScope, match="この役に写さない置き場 knowledge/"):
+        check_plan(BundlePlan(good.scope, (*good.entries, summary)))
