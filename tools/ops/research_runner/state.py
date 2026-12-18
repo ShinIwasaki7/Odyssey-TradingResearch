@@ -53,6 +53,9 @@ FAIL_LEDGER: Final = "ledger"
 #: 発想役のカードの定型 PR の CI の落ち（D25 §5.3 の 5）。
 FAIL_CI: Final = "ci"
 FAILURE_KINDS: Final = (FAIL_PREREG, FAIL_RUN, FAIL_LEDGER, FAIL_CI)
+#: 比較の基準の試みの状態の識別子の頭（`tools.ops.baselines.prereg.EXPERIMENT_PREFIX` と同じ値。
+#: 状態の置き場の道具が基準の道具に依らないよう、値を写して持つ。試験が同じ値を確かめる）。
+BASELINE_STATE_PREFIX: Final = "baseline_"
 
 
 class CardPhase(Enum):
@@ -349,6 +352,10 @@ class StateStore:
         return self.root / "global.json"
 
     def card_path(self, card_id: str) -> Path:
+        """カードの状態のファイル。比較の基準の試みの状態（識別子が `baseline_` で始まる。D45
+        実装 A-2）は `baselines/cards/` に置く（カードの置き場と研究の画面の読みに混ぜない）。"""
+        if card_id.startswith(BASELINE_STATE_PREFIX):
+            return self.root / "baselines" / "cards" / f"{card_id}.json"
         return self.root / "cards" / f"{card_id}.json"
 
     def load_global(self) -> GlobalState | None:
