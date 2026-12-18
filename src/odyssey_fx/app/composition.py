@@ -2476,6 +2476,24 @@ def _unrecorded_minutes(
     return tuple(sorted(set(found)))
 
 
+class _MinuteReadParts(Protocol):
+    """1 分足の読み口が使う材料（組ごとの snapshot の入力一式と銘柄仕様）。
+
+    探索の実験の `_SearchParts` がこの形を満たす。前さばき（D46 の実装 PR 2。`app.screening`）は
+    探索の準備（両組の snapshot を開く）をせず、標準の組の入力一式だけでこの形を作って渡す。
+    """
+
+    @property
+    def inputs(self) -> _PerVariant[SnapshotInputs]:
+        """組の snapshot の入力一式。"""
+        ...
+
+    @property
+    def spec(self) -> SymbolSpec:
+        """執行の銘柄仕様（pip の大きさ）。"""
+        ...
+
+
 @dataclass(slots=True)
 class _SearchMinuteBars:
     """取引の診断に使う 1 分足の読み出し（`MinuteBarSource`。D44 §6.2、決定 D44-1）。
@@ -2494,7 +2512,7 @@ class _SearchMinuteBars:
     """
 
     loaded: ExperimentV2
-    parts: _SearchParts
+    parts: _MinuteReadParts
     publication_logs: _PerVariant[PublicationLog]
     timeframe_id: str = _DIAGNOSTIC_MINUTE_TIMEFRAME
     _series: dict[Variant, _MinuteSeries | MinuteBarsUnavailable] = field(default_factory=dict)

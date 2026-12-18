@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 
 from odyssey_fx.app.config.loader import load_yaml_mapping
-from tests.fixtures.hypothesis_cards import card_bytes, card_data, workspace
+from tests.fixtures.hypothesis_cards import card_bytes, card_data, with_rationale, workspace
 from tools.ops.hypothesis_cards import cli
 from tools.ops.hypothesis_cards.queue import (
     AI_CARD_LIMIT,
@@ -163,10 +163,11 @@ def test_the_check_command_reports_pass_and_rejection(
     root = workspace(tmp_path)
     good = root / card_path("queue", "h-20261120-dual-ema")
     good.parent.mkdir(parents=True)
-    good.write_bytes(card_bytes(card_data()))
+    # カードを置く前の確かめなので、新しく足すカードの書式の版 3 で書く（D47 §3.2）。
+    good.write_bytes(card_bytes(with_rationale(card_data())))
     assert cli.main(["--repo", str(root), "check", str(good)]) == 0
     assert "合格" in capsys.readouterr().out
-    data = card_data(title="big-grid")
+    data = with_rationale(card_data(title="big-grid"))
     data["grid"]["axes"][0]["values"] = [50, 100, 150, 200]
     bad = root / card_path("queue", "h-20261120-big-grid")
     bad.write_bytes(card_bytes(data))

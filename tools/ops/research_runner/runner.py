@@ -62,7 +62,7 @@ from tools.cloud.compute_agent.job import (
     listing_digest,
     validate_spec,
 )
-from tools.ops.hypothesis_cards.card import CardFormatError, parse_card
+from tools.ops.hypothesis_cards.card import Card, CardFormatError, parse_card
 from tools.ops.hypothesis_cards.emit import dump_document
 from tools.ops.hypothesis_cards.generate import (
     Preregistration,
@@ -309,6 +309,7 @@ from tools.ops.research_runner.texts import (
     WEEKLY_TITLE,
     PullText,
     WeeklyCounts,
+    card_reason_lines,
     cards_pull,
     exec_pull,
     final_pull,
@@ -3600,6 +3601,7 @@ class Runner:
             execution=execution,
             at=format_time(ctx.now),
             check_lines=lines,
+            reason_lines=card_reason_lines(self._taken_card(ctx, card)),
         )
         # 固定の記録をコミットにして送信待ちを状態に残してから、処理を外し、作業木から消す
         # （送信が失敗しても、固定の前の確かめを走らせ直さずに同じコミットを送り直す）。
@@ -3613,6 +3615,19 @@ class Runner:
         card.procs.pop("fix", None)
         self.store.save_card(card)
         record.unlink()
+
+    def _taken_card(self, ctx: _Context, card: CardState) -> Card | None:
+        """main の `taken/` のカード（関所 1 の PR の本文に理由の欄を写すため。D47 §3.5）。
+
+        無い・読めないなら `None`（本文に「読めなかった」と書き、PR は止めずに作る）。
+        """
+        raw = self._view(ctx).read(card_path("taken", card.card_id))
+        if raw is None:
+            return None
+        try:
+            return parse_card(raw)
+        except CardFormatError:
+            return None
 
     # C12 最終検証中（T35〜T38）
 
@@ -7813,14 +7828,19 @@ class Runner:
         read_paths: Sequence[str],
         accepted: Mapping[str, bytes],
     ) -> tuple[str, bytes] | None:
-        """発想役のカードに第3.5節の 1〜6 を当てる（7 は取り出しの後。D25 §5.3 の 5）。"""
+        """発想役のカードに第3.5節の 1〜6 を当てる（7 は取り出しの後。D25 §5.3 の 5）。
+
+        新しく足すカードなので書式の版 3 を求める（D47 §3.2、決定 D47-P3）。発想の識別子
+        `idea_id` は実行器が付ける項目なので、発想役が書いたカードは捨てる（D47 §6.2。付け方は
+        D47 の実装 PR 4）。
+        """
         try:
             data = yaml.safe_load(raw.decode("utf-8"))
         except (UnicodeDecodeError, yaml.YAMLError):
             return None
         if not isinstance(data, dict) or not isinstance(data.get("id"), str):
             return None
-        if data.get("mouth") != "ai":
+        if data.get("mouth") != "ai" or "idea_id" in data:
             return None
         try:
             card_id = available_card_id(view, data["id"])
@@ -7835,7 +7855,11 @@ class Runner:
             raw = renamed
         try:
             screening = screen_card(
-                view, raw, path=card_path("queue", card_id), allowed_read_paths=read_paths
+                view,
+                raw,
+                path=card_path("queue", card_id),
+                allowed_read_paths=read_paths,
+                new_card=True,
             )
         except ToolFailure:
             return None
