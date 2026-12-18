@@ -294,6 +294,9 @@ class _Store:
     def write_trade_diagnostics(self, report: object) -> int:  # pragma: no cover - 使わない
         raise NotImplementedError
 
+    def write_baseline_comparison(self, report: object) -> None:  # pragma: no cover - 使わない
+        raise NotImplementedError
+
     def write_ledger_binding(self, binding: object) -> None:  # pragma: no cover - 使わない
         raise NotImplementedError
 

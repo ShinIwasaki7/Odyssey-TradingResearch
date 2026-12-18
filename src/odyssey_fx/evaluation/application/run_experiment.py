@@ -48,6 +48,12 @@ from odyssey_fx.common.errors import KernelValueError
 from odyssey_fx.common.ids import ExperimentId, RunId
 from odyssey_fx.common.money import Money
 from odyssey_fx.common.refs import CodeDigest, ConfigDigest, ContentDigest, EnvDigest, LockDigest
+from odyssey_fx.evaluation.application.baseline_comparison import (
+    BaselineSource,
+    baseline_report,
+    path_profile,
+    unavailable_report,
+)
 from odyssey_fx.evaluation.application.evaluate_run import (
     EvaluateRun,
     EvaluationReport,
@@ -74,7 +80,9 @@ from odyssey_fx.evaluation.application.ports import (
 )
 from odyssey_fx.evaluation.application.regimes import path_regime_report
 from odyssey_fx.evaluation.application.trade_diagnostics import variant_trade_diagnostics
+from odyssey_fx.evaluation.domain.baseline_comparison import baseline_comparison_digest
 from odyssey_fx.evaluation.domain.experiment import (
+    BaselineComparisonDigest,
     ExperimentManifest,
     ExperimentOutcome,
     ExperimentStatus,
@@ -671,6 +679,7 @@ class RunExperiment:
         daily_bars: DailyBarSource | None = None,
         variants: SearchVariants | None = None,
         minute_bars: MinuteBarSource | None = None,
+        baseline: BaselineSource | None = None,
     ) -> ExperimentOutcome | ExperimentRefusal:
         """探索の実験の1回の実行を進める（D09 §10.7 の状態×出来事表。2026-10-21 改訂）。
 
@@ -689,6 +698,8 @@ class RunExperiment:
         - `minute_bars`: 取引の診断に使う 1 分足の読み出し（D44 §6.2）。`None` なら取引の診断の
           項目 2・3・4 は「出せない（理由）」になる（判定は変わらない）。並列のときは使わない
           （組の子が自分の読み出しを渡す）。
+        - `baseline`: 基準との比べに使う基準の実験を探す口（D45 §5.2・§7.1。合成が渡す）。`None`
+          なら基準との比べの成果物を書かない（基準の実験そのもの。結末記録の形を変えない）。
 
         1 回の実行で標準 → 候補の両組を評価し、組ごとに全 fold の後にその組の経路の区間を
         区間 0 から順に走らせる（改訂 PR の仮置き 35 (a)）。両組の全 fold と経路が終端した後に、
@@ -804,6 +815,17 @@ class RunExperiment:
             diagnostics.append(made)
 
         judged = {variant: self._judged_path(prepared, runs[variant]) for variant in VARIANTS}
+        # 基準との比べは両組の経路が終端した後、結末記録より前に書く（D45 §7.1・§14）。判定の関数
+        # には渡さない（決定 D45-8）。比べを作れなくても判定と結末記録は変わらない（仮置き 15 の
+        # 決定）。
+        comparisons: tuple[BaselineComparisonDigest, ...] = ()
+        if baseline is not None:
+            comparisons = tuple(
+                self._write_baseline_comparison(
+                    prepared, variant, runs[variant], judged[variant][0], baseline
+                )
+                for variant in VARIANTS
+            )
         outcomes = Paired.build(
             lambda variant: build_variant_outcome(
                 standard, variant, runs[variant].folds.evidence, *judged[variant]
@@ -829,6 +851,7 @@ class RunExperiment:
             search=search,
             regimes=tuple(regimes),
             trade_diagnostics=tuple(diagnostics),
+            baseline_comparison=comparisons,
         )
         self._store.write_outcome(outcome)
         self._finish_ledger(
@@ -916,6 +939,45 @@ class RunExperiment:
                 "（D44 §7.3）"
             )
         return TradeDiagnosticsDigest(variant=variant, digest=trade_diagnostics_digest(report))
+
+    def _write_baseline_comparison(
+        self,
+        prepared: PreparedSearch,
+        variant: Variant,
+        run: VariantRun,
+        summary: PathSummary,
+        baseline: BaselineSource,
+    ) -> BaselineComparisonDigest:
+        """組の基準との比べの成果物を書き、そのダイジェストを返す（D45 §5.3・§7.1、実装 A-3）。
+
+        カードの側の材料（経路の区間の run の資産と取引）が読めない・比べを組み立てられないときは
+        「出せない（理由）」の成果物を書く（判定と結末記録は変わらない。仮置き 15 の決定）。基準の
+        側の「無い・作っている途中・作れない・読めない」は口が返す。
+        `summary` は判定に渡した経路の要約（版 5 以上は取引の集合の要約を持つ）。
+        """
+        try:
+            card = path_profile(
+                variant=variant,
+                summary=summary,
+                ends={end.key.segment_index: end for end in run.path.ends},
+                selections=run.folds.selections,
+                metrics=run.folds.metrics,
+                repository=self._repository,
+                calendar=prepared.calendar,
+            )
+        except KernelValueError as exc:
+            report = unavailable_report(
+                variant, baseline.key, f"このカードの経路の記録を読めない（{exc}）"
+            )
+        else:
+            try:
+                report = baseline_report(variant, card, baseline.lookup(variant))
+            except KernelValueError as exc:
+                report = unavailable_report(
+                    variant, baseline.key, f"基準との比べを組み立てられない（{exc}）"
+                )
+        self._store.write_baseline_comparison(report)
+        return BaselineComparisonDigest(variant=variant, digest=baseline_comparison_digest(report))
 
     def _write_regimes(
         self,
@@ -1909,6 +1971,7 @@ class RunExperiment:
         search: SearchOutcome | None,
         regimes: tuple[RegimeDigest, ...] = (),
         trade_diagnostics: tuple[TradeDiagnosticsDigest, ...] = (),
+        baseline_comparison: tuple[BaselineComparisonDigest, ...] = (),
     ) -> ExperimentOutcome:
         """探索の実験の結末記録（D09 §10.6 の表）。単数の run・評価の項目は `None`。
 
@@ -1936,6 +1999,7 @@ class RunExperiment:
             search=search,
             regimes=regimes,
             trade_diagnostics=trade_diagnostics,
+            baseline_comparison=baseline_comparison,
         )
 
     # --- 既存の成果物（D07 §19.6）---------------------------------------------
