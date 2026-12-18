@@ -678,7 +678,7 @@ def test_chapter_7_names_the_chapters_to_compare_without_a_design_number() -> No
     assert not re.search(r"\bD\d\d", chapter)
 
 
-# --- 7 章の細かい説明の行の画面の言葉（D43 §9.3。案） -------------------------------------
+# --- 7 章の細かい説明の行の画面の言葉（D43 §9.3。決定 21） -------------------------------------
 
 #: 7 章の細かい説明の行に出うる文を作る検査の道具のモジュール（書式に合うカードに当てる検査 2〜7
 #: と同じ識別子の照合、戦略の接続の文）。書式の検査（`card.py`）の文は 7 章に出ない（下の試験）。
@@ -767,8 +767,8 @@ def _assert_plain(text: str) -> None:
 
 def test_every_detail_line_form_has_screen_words_or_has_no_internal_names() -> None:
     """7 章に出うる細かい説明の文の型は、すべて表の言葉になるか、内部の名前を含まず元の文のまま
-    出る（D43 §9.3。案）。道具に内部の名前を含む文が足されて表に無ければ、ここが落ちる。表の行は
-    どれも道具の文の型に当たる（道具の文が変わって表の行が使われなくなっても落ちる）。"""
+    出る（D43 §9.3。決定 21）。道具に内部の名前を含む文が足されて表に無ければ、ここが落ちる。
+    表の行はどれも道具の文の型に当たる（道具の文が変わって表の行が使われなくなっても落ちる）。"""
     samples = _detail_source_samples()
     assert len(set(samples)) >= 20  # 取り出しが壊れていない
     used: set[str] = set()
@@ -790,7 +790,7 @@ def test_every_detail_line_form_has_screen_words_or_has_no_internal_names() -> N
 
 def test_format_errors_never_reach_chapter_7() -> None:
     """書式の検査（検査 1。`card.py`）に落ちるカードは、詳しい説明のページを作らない（終了コード
-    2）。だから書式の検査の細かい説明の文は 7 章に出ず、表に置かない（D43 §9.3。案）。"""
+    2）。だから書式の検査の細かい説明の文は 7 章に出ず、表に置かない（D43 §9.3。決定 21）。"""
     from tools.ops.hypothesis_cards.card import CardFormatError
 
     data = card_data()
@@ -820,7 +820,7 @@ def test_a_real_check_shows_the_detail_lines_in_words(
     change: dict[str, Any], reason: str, expected: str
 ) -> None:
     """本物の検査（リポジトリの設定に当てる）に落ちる人工のカードで、7 章の細かい説明の行に
-    内部の名前が残らない（D43 §9.3。案）。"""
+    内部の名前が残らない（D43 §9.3。決定 21）。"""
     from tests.fixtures.hypothesis_cards import REPO_ROOT
 
     data = card_data()
@@ -839,7 +839,7 @@ def test_a_real_check_shows_the_detail_lines_in_words(
 
 def test_detail_words_keep_values_and_leave_other_lines_as_they_are() -> None:
     """数・使用箇所の名前・パスなど文の中身は変えず、表に無い文と内部の名前を含まない文は元のまま。
-    括弧の中の戦略の接続の文も言葉にする（D43 §9.3。案）。"""
+    括弧の中の戦略の接続の文も言葉にする（D43 §9.3。決定 21）。"""
     words = readback._detail_words
     assert words("試行の数が研究ポリシーの上限を超える（事前検査 P7）") == (
         "試行の数が研究ポリシーの上限を超えます"
