@@ -226,12 +226,14 @@ options:
                         指標集合の版（既定は 2）
 ===== odyssey-fx experiment --help =====
 usage: odyssey-fx experiment [-h]
-                             {run,report,ledger,review,reproduce,final-validate,fix,fix-check,fix-show}
+                             {run,screen,report,ledger,review,reproduce,final-validate,fix,fix-check,fix-show}
                              ...
 
 positional arguments:
-  {run,report,ledger,review,reproduce,final-validate,fix,fix-check,fix-show}
+  {run,screen,report,ledger,review,reproduce,final-validate,fix,fix-check,fix-show}
     run                 書式 v2 の実験設定から、記録票を保存してから run と評価を行う（D07 §19.4）
+    screen              版 1 の探索の実験設定から、合図の後の値動きを同じ条件のランダムな時刻と比べる前さばきを走らせ、scree
+                        ning.json と screening.md を書く（判定に使わない。D46）
     report              保存済みの成果物だけから実験のレポート（report.md）を作り直す（D07 §22）
     ledger              試行台帳を研究ポリシーの版ごとにまとめた一覧を出す（ファイルは書かない。D09 §11.4）
     review              探索の実験の1つの実行を採用審査し、審査台帳に1行足す（D16 §11。標準出力に数値を出さない）
@@ -265,6 +267,35 @@ options:
   --variant-mode {serial,parallel}
                         探索の実験の標準と候補の組の走らせ方。serial = 今の順番（既定）、parallel = 2
                         つの子プロセスで同時に走らせる（空きメモリが足りなければ順番に切り替える。D26 §3）
+  --swap-tables SWAP_TABLES
+                        スワップの値の版の置き場（data/swap_tables/）。実験設定が swap_table
+                        を書くときだけ読む。既定は --snapshots の親の下の swap_tables
+===== odyssey-fx experiment screen --help =====
+usage: odyssey-fx experiment screen [-h] --experiment EXPERIMENT --snapshots
+                                    SNAPSHOTS --out OUT --card CARD
+                                    [--screening-version SCREENING_VERSION]
+                                    [--attempt ATTEMPT]
+                                    [--launch-id LAUNCH_ID]
+                                    [--repo-root REPO_ROOT]
+                                    [--swap-tables SWAP_TABLES]
+
+options:
+  -h, --help            show this help message and exit
+  --experiment EXPERIMENT
+                        版 1 の探索の実験設定（YAML。書式 v2 だけ）
+  --snapshots SNAPSHOTS
+                        snapshot の基点（data/snapshots/）
+  --out OUT             成果物を書くディレクトリ（実行器は
+                        runs/experiments/<実験>/v1/screening/attempts/<試み>/
+                        を渡す）。前さばきの run の判断履歴はこの下の一時の置き場に書き、読んだら消す
+  --card CARD           カードの識別子（乱数の種の材料）
+  --screening-version SCREENING_VERSION
+                        前さばきの版（乱数の種の材料。既定 1。実行器は設定ファイルの値を渡す）
+  --attempt ATTEMPT     実行器の試みの番号（成果物に写す）
+  --launch-id LAUNCH_ID
+                        実行器の起動の記録の識別子（成果物に写す）
+  --repo-root REPO_ROOT
+                        実験設定のパスを解決し、`uv.lock` と作業ツリーの状態を読むリポジトリの位置
   --swap-tables SWAP_TABLES
                         スワップの値の版の置き場（data/swap_tables/）。実験設定が swap_table
                         を書くときだけ読む。既定は --snapshots の親の下の swap_tables

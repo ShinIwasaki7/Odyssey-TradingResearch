@@ -49,12 +49,14 @@ GOLDEN_DIR = Path(__file__).parent / "expected"
 HELP_COLUMNS = "80"
 
 #: 葉のコマンドの数（着手時の main c93dbb6 で `build_parser()` を辿って数えた。D35 §4.3 の 1）。
-LEAF_COMMANDS = 21
+#: D46 の実装 PR 2 で `experiment screen`（前さばき）を足して 22。
+LEAF_COMMANDS = 22
 
 #: スワップの値の版の置き場の引数を持つ葉のコマンド（D35 §4.3 の 1。SWAP-1）。
 SWAP_TABLES_COMMANDS = (
     ("run",),
     ("experiment", "run"),
+    ("experiment", "screen"),
     ("experiment", "review"),
     ("experiment", "reproduce"),
 )

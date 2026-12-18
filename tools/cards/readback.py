@@ -26,9 +26,12 @@
 4. 探索する値: 格子の軸と全試行の組み合わせ。
 5. 配線の図（§4.6）。
 6. 人間の原文（`request`。版 1 なら「原文の項目が無い」）と、カードに書かれた文（機械の文では
-   ない）。
+   ない）。「なぜ儲かるはずか」として種類の札と理由の欄の 3 つの文（版 3。版 1・2 は「理由の欄が
+   無い」。D47 §3.5、決定 D47-1・D47-P11）。
 7. `rule` の数の対応（§4.4）と機械の検査の結果（`--check` のときだけ呼ぶ。既定は「未実行」）。
-   不合格の理由は識別子でなく言葉で出す（D43 §9.2 の決定 18・19。`_CHECK_REASON_WORDS`）。
+   不合格の理由は識別子でなく言葉で出す（D43 §9.2 の決定 18・19。`_CHECK_REASON_WORDS`）。その下の
+   細かい説明の行も、設計書の番号や英字の項目名を外した画面の言葉にする（D43 §9.3。決定 21。
+   `_DETAIL_WORDS`）。検査の道具の文と `check` コマンドの出力は変えない。
 
 使い方（リポジトリの根で）::
 
@@ -87,6 +90,8 @@ from tools.cards.sentences import (
 from tools.cards.wiring import wiring_svg
 from tools.ops.hypothesis_cards.card import (
     CARD_ID_PATTERN,
+    IDEA_KINDS,
+    RATIONALE_LABELS,
     Card,
     CardFormatError,
     parse_card,
@@ -198,6 +203,86 @@ _CHECK_REASON_WORDS: Final = {
 #: 検査の道具や環境が失敗して検査を呼べなかったとき（`ToolFailure`）の括弧の中の言葉（D43 §9.2 の
 #: 決定 18・19）。道具の文（例外の文）はこの後ろに今までどおり付ける。
 _CHECK_TOOL_FAILURE: Final = "検査の道具か環境の失敗で、カードの中身の不合格ではありません"
+
+#: 7 章の細かい説明の行（検査の道具が返す `problems`。「不合格: …」の行の下に 1 行ずつ）に出る文の
+#: 型（検査の道具の元の文。`{名前}` は道具が埋める所）→ 画面に出す文（D43 §9.3。決定 21）。
+#:
+#: 7 章に出うるのは、書式の検査（検査 1。`card.py`）を通ったカードの、検査 1 の同じ識別子の照合と
+#: 検査 2〜7（`screening.py`）と、戦略の接続の文（`normalize.py`。「戦略の接続が成り立たない
+#: （…）」の括弧の中）の文だけ（書式に合わないカードは、詳しい説明の道具がページを作らない。
+#: `build`）。そのうち設計書・決定・仮置き・事前検査の番号や、英字の状態名・項目名を含む文だけを
+#: 表に置き、決定 17 の決まり（「です・ます」・文末の「。」なし・番号を出さない）にそろえる。数・
+#: パス・使用箇所の名前など文の中身は変えない。カードを直すときに要る英字の項目名と値
+#: （`reaches_floor`・`UNLIKELY` など）は、言葉の後ろの括弧に添える。`{inner}` はこの表をもう一度
+#: 当て、ほかは道具の値のまま入れる。
+#: 内部の名前を含まない文と表に無い文は、元の文のまま出す（動きを変えない）。元の文の型がすべて
+#: 表か「そのまま」にあることは試験が照らす（道具の文が変わったら試験が落ちる）。検査の道具の文と
+#: `check` コマンドの出力は変えない。
+_DETAIL_WORDS: Final[tuple[tuple[str, str], ...]] = (
+    # --- 検査 3〜7（`screening.py`） ---
+    (
+        "格子の試行の数が 4〜6 でない（決定 99）",
+        "探索する値の組み合わせ（試行）の数が 4〜6 ではありません",
+    ),
+    (
+        "試行の数が研究ポリシーの上限を超える（事前検査 P7）",
+        "試行の数が研究ポリシーの上限を超えます",
+    ),
+    ("試行 {index} の複雑さが上限の外（事前検査 P6）", "試行 {index} の複雑さが上限の外です"),
+    (
+        "証拠の要件に届く見込みが UNLIKELY（仮置き 7）",
+        "証拠の要件に届く見込み（reaches_floor）に「届きそうにない」（UNLIKELY）と書かれています",
+    ),
+    ("戦略の接続が成り立たない（{inner}）", "戦略の接続が成り立たない（{inner}）"),
+    # --- 戦略の接続（`normalize.py`。上の行の括弧の中に出る） ---
+    ("使用箇所に `instance_id` が無い", "使用箇所に識別子（instance_id）がありません"),
+    (
+        "使用箇所 {name} の `inputs` が mapping でない",
+        "使用箇所 {name} の入力（inputs）が、項目と値の組の形ではありません",
+    ),
+    (
+        "使用箇所 {name} の `triggers` が並びでない",
+        "使用箇所 {name} の起動の合図（triggers）が並びではありません",
+    ),
+    (
+        "`components` が mapping の並びでない",
+        "部品の並び（components）が、項目と値の組の並びではありません",
+    ),
+    ("`roles` が mapping でない", "役割（roles）が、項目と値の組の形ではありません"),
+)
+_PLACEHOLDER: Final = re.compile(r"\{([a-z]+)\}")
+
+
+def _detail_pattern(source: str) -> re.Pattern[str]:
+    """元の文の型（`{名前}` の所に道具が値を埋める）を、文の全体に当てる正規表現にする。"""
+    parts = _PLACEHOLDER.split(source)
+    return re.compile(
+        "".join(
+            re.escape(part) if index % 2 == 0 else f"(?P<{part}>.+?)"
+            for index, part in enumerate(parts)
+        ),
+        re.DOTALL,
+    )
+
+
+_DETAIL_RULES: Final = tuple((_detail_pattern(source), screen) for source, screen in _DETAIL_WORDS)
+
+
+def _detail_words(problem: str) -> str:
+    """検査の道具が返す細かい説明の 1 行を、画面の言葉にする（D43 §9.3。決定 21）。
+
+    表（`_DETAIL_WORDS`）の型に当たらない文は、元の文のまま返す（動きを変えない）。
+    """
+    for pattern, screen in _DETAIL_RULES:
+        matched = pattern.fullmatch(problem)
+        if matched is not None:
+            values = {
+                name: _detail_words(value) if name == "inner" else value
+                for name, value in matched.groupdict().items()
+            }
+            return screen.format(**values)
+    return problem
+
 
 #: 機械の検査を当てる関数（カードのバイト列とリポジトリの中のパス → 合否の文の並び）。
 Checker = Callable[[bytes, str | None], tuple[str, ...]]
@@ -397,11 +482,36 @@ def _value(value: object) -> str:
     return str(value)
 
 
+#: 章 6 の「なぜ儲かるはずか」の見出しと、理由の欄の無いカードの 1 文（D47 §3.5・§10）。
+REASON_HEADING: Final = (
+    "なぜ儲かるはずか（理由の欄と種類の札。結果を見る前に書いた文。判定には使わない）"
+)
+NO_REASON_TEXT: Final = "理由の欄が無い（書式の版 1・2 のカード）。"
+
+
+def _reason_html(card: Card) -> str:
+    """章 6 の「なぜ儲かるはずか」（D47 §3.5、決定 D47-1・D47-P11）。"""
+    if card.rationale is None or card.idea_kind is None:
+        return f"<h3>{_esc(REASON_HEADING)}</h3><p class='missing'>{_esc(NO_REASON_TEXT)}</p>"
+    rows = [("案の種類（idea_kind）", IDEA_KINDS[card.idea_kind])] + [
+        (f"{RATIONALE_LABELS[key]}（rationale.{key}）", text)
+        for key, text in card.rationale.items()
+    ]
+    body = "".join(f"<tr><th>{_esc(k)}</th><td>{_esc(v)}</td></tr>" for k, v in rows)
+    return (
+        f"<h3>{_esc(REASON_HEADING)}</h3>"
+        f"<table class='kv written reason'><tbody>{body}</tbody></table>"
+    )
+
+
 def _texts_html(card: Card) -> str:
-    if card.request is None:
+    if card.request is not None:
+        request = f"<pre class='request'>{_esc(card.request)}</pre>"
+    elif card.schema_version == 1:
         request = "<p class='missing'>原文の項目が無い（書式の版 1 のカード）。</p>"
     else:
-        request = f"<pre class='request'>{_esc(card.request)}</pre>"
+        # 版 3 の AI の口（原文は人間の口のカードだけの項目。D47 §3.2）。
+        request = "<p class='missing'>原文の項目が無い（AI が書いたカード）。</p>"
     regimes = "、".join(card.favored_regimes) if card.favored_regimes else "書かれていない"
     rows = [
         ("規則の文（rule）", card.rule),
@@ -415,6 +525,7 @@ def _texts_html(card: Card) -> str:
     return (
         "<section id='texts'><h2>6. 人間の原文と、カードに書かれた文</h2>"
         f"<h3>人間の原文（request）</h3>{request}"
+        f"{_reason_html(card)}"
         "<h3>カードに書かれた文（カードを書いた人・AI の文。機械の文ではない）</h3>"
         f"<table class='kv written'><tbody>{body}</tbody></table></section>"
     )
@@ -468,8 +579,12 @@ def figures_section(
     *,
     card_id: str,
     catalog: ComponentRegistry = INITIAL_CATALOG,
+    absent_label: bool = False,
 ) -> str:
     """規則の図の章（`#figures`。D41 §4.6・表 2-2）。同じカードと同じ台本から同じ文字列。
+
+    `absent_label` は `figures_html` に渡す（研究の画面の戦略のページだけが真。詳しい説明の
+    ページは偽のまま）。
 
     台本は描く前に機械の検査（`fill_sha=False`: 台本の `card_sha256` を今のカードと比べる。
     D41 §4.4 の (3)）に通す。台本の `card_sha256` が形の正しい別の値なら「不一致」（カードが
@@ -498,7 +613,7 @@ def figures_section(
                 "<p class='note'>この章の図と説明の文は、AI の作業役（図の書き手）が書いた台本を、"
                 "機械の検査に通してから決まった道具が描いた。値動きはすべて架空（足の番号と "
                 "0〜100 の目盛り）で、実在の値を使っていない。</p>"
-                f"{figures_html(script)}"
+                f"{figures_html(script, absent_label=absent_label)}"
             )
     return f"<section id='figures'><h2>規則の図</h2>{body}</section>"
 
@@ -599,7 +714,8 @@ def _screen_checker(repo_root: Path) -> Checker:
     """`check` コマンドと同じ検査（D25 §3.5 の検査 1〜7）を当てる関数。
 
     不合格の理由は識別子でなく言葉（`_CHECK_REASON_WORDS`。表に無ければ識別子のまま）で出し、
-    検査の道具が返す細かい説明（`problems`）はその後ろに今のまま並べる。検査を呼べなかったときも
+    検査の道具が返す細かい説明（`problems`）はその後ろに、画面の言葉（`_DETAIL_WORDS`。D43 §9.3。
+    表に無い文は元の文のまま）にして並べる。検査を呼べなかったときも
     識別子（`TOOL_FAILURE`）を出さない（D43 §9.2 の決定 18・19）。検査そのものと合否は変えない。
     """
     from tools.ops.hypothesis_cards.repo import DirView, ToolFailure
@@ -613,7 +729,10 @@ def _screen_checker(repo_root: Path) -> Checker:
         reason = result.reason
         if reason is None:
             return ("合格",)
-        return (f"不合格: {_CHECK_REASON_WORDS.get(reason, reason)}", *result.problems)
+        return (
+            f"不合格: {_CHECK_REASON_WORDS.get(reason, reason)}",
+            *(_detail_words(problem) for problem in result.problems),
+        )
 
     return checker
 

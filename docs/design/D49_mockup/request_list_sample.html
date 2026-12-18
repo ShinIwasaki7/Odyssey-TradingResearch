@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>求められた部品の一覧（見本・人工の値）</title>
+<style>
+/* D49 §5.5・§10.4 の見本。結論が先・表は 1 つ。どこまで・誰の番・何が止めているかだけを出す。値はすべて人工。 */
+:root {
+  --paper: #f5f6f4;
+  --surface: #ffffff;
+  --ink: #1b2330;
+  --muted: #5d6776;
+  --line: #d9dde1;
+  --accent: #2b4f8f;
+  --accent-soft: #e6ecf7;
+  --wait: #8a5a06;
+  --wait-soft: #f6ecd5;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --paper: #12161c;
+    --surface: #1a212b;
+    --ink: #e6eaef;
+    --muted: #9ca7b6;
+    --line: #2e3744;
+    --accent: #94b3ee;
+    --accent-soft: #1f2b43;
+    --wait: #e2b35a;
+    --wait-soft: #372b13;
+  }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  background: var(--paper);
+  color: var(--ink);
+  font-family: "Hiragino Kaku Gothic ProN", "Yu Gothic", "Noto Sans JP", sans-serif;
+  font-size: 16px;
+  line-height: 1.7;
+}
+main { max-width: 48rem; margin: 0 auto; padding: 2rem 1.25rem 3rem; display: flex; flex-direction: column; gap: 1.5rem; }
+.sample { font-size: 0.8rem; color: var(--muted); margin: 0; }
+h1 { font-size: 1.4rem; margin: 0; }
+.answer {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-left: 5px solid var(--accent);
+  border-radius: 6px;
+  padding: 1rem 1.2rem;
+}
+.answer p { margin: 0; }
+.answer .pick { font-size: 1.15rem; font-weight: 700; }
+.answer .why { color: var(--muted); margin-top: 0.3rem; }
+.state { display: flex; flex-wrap: wrap; gap: 0.4rem 1.5rem; font-size: 0.92rem; margin: 0; padding: 0; list-style: none; }
+.state b { font-weight: 700; }
+.tablewrap { overflow-x: auto; background: var(--surface); border: 1px solid var(--line); border-radius: 6px; }
+table { border-collapse: collapse; width: 100%; min-width: 34rem; font-size: 0.92rem; }
+th, td { text-align: left; padding: 0.55rem 0.8rem; border-bottom: 1px solid var(--line); vertical-align: top; }
+thead th { font-size: 0.78rem; color: var(--muted); background: var(--paper); }
+tbody tr:last-child td { border-bottom: none; }
+td.num { font-variant-numeric: tabular-nums; text-align: right; }
+.tag { display: inline-block; font-size: 0.75rem; font-weight: 700; padding: 0.15rem 0.45rem; border-radius: 999px; background: var(--accent-soft); color: var(--accent); white-space: nowrap; }
+.tag.wait { background: var(--wait-soft); color: var(--wait); }
+</style>
+</head>
+<body>
+<main>
+  <p class="sample">見本（D49 §5.5・§10.4）。部品の名前・回数・日付はすべて人工の値です。成績の数値は出しません。</p>
+  <h1>求められた部品の一覧（週 51）</h1>
+
+  <section class="answer" aria-label="結論">
+    <p class="pick">いま選ぶとよい候補: RSI（相対力指数）</p>
+    <p class="why">理由: 求めが一番多く（3 回）、今のカタログだけで足せる見込みです。</p>
+  </section>
+
+  <ul class="state" aria-label="いまの状態">
+    <li>どこまで: <b>選ぶ前</b></li>
+    <li>誰の番: <b>あなた（作る部品を選ぶ）</b></li>
+    <li>止めているもの: <b>時刻の条件は、時間で変わるスプレッドの登録待ち</b></li>
+  </ul>
+
+  <div class="tablewrap">
+    <table>
+      <thead>
+        <tr><th>部品</th><th>求めた回数</th><th>どこまで</th><th>誰の番</th><th>止めているもの</th></tr>
+      </thead>
+      <tbody>
+        <tr><td>RSI（相対力指数）</td><td class="num">3</td><td><span class="tag">求めあり</span></td><td>あなた</td><td>なし</td></tr>
+        <tr><td>時刻で取引を許す条件</td><td class="num">5</td><td><span class="tag wait">待ち</span></td><td>—</td><td>時間で変わるスプレッドの登録</td></tr>
+        <tr><td>終値と平均の離れを値幅の何倍かで表す線</td><td class="num">2</td><td><span class="tag">求めあり</span></td><td>あなた</td><td>なし</td></tr>
+        <tr><td>ボリンジャーバンドの上下の線</td><td class="num">1</td><td><span class="tag">仕様票の確認</span></td><td>あなた</td><td>なし</td></tr>
+        <tr><td>指値注文</td><td class="num">1</td><td><span class="tag wait">長い道へ</span></td><td>設計役</td><td>エンジンの設計が要る</td></tr>
+      </tbody>
+    </table>
+  </div>
+</main>
+</body>
+</html>

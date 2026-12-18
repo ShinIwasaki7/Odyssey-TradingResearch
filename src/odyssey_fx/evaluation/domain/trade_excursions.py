@@ -72,6 +72,7 @@ __all__ = [
     "available_excursions",
     "excursion_tables",
     "minute_read_window",
+    "post_entry_moves",
     "require_minute_bars",
     "require_minute_window",
     "trade_excursion",
@@ -363,6 +364,64 @@ def _unmeasured(minutes: int, status: PostEntryStatus) -> PostEntryMove:
     )
 
 
+def post_entry_moves(
+    *,
+    side: OrderSide,
+    entry_time: UtcTime,
+    entry_price: Price,
+    first: int,
+    starts: Sequence[UtcTime],
+    bars: Sequence[Bar],
+    published_at: Callable[[Bar], UtcTime],
+    run_end: UtcTime,
+    spread_model: SpreadModel,
+    pip_size: Decimal,
+    price_r: Decimal | None,
+) -> tuple[PostEntryMove, ...]:
+    """項目 4「入場の後の値動き」の 4 つの時点（D44 §3.3 の 4。`trade_excursion` の本体）。
+
+    `entry_time` から 15 分・1 時間・4 時間・24 時間の時点で公開済みの最後の 1 分足（`bars[first]`
+    から後の足だけ）の終値を、決済する側の価格にして `entry_price` との差を取引の向きで符号を
+    そろえる。時点が `run_end` を越えれば「測れない（区間の終わり）」、時点までに公開済みの足が
+    無ければ「測れない（記録が無い）」。`starts` は `bars` の始まりの並び（呼び出し側が 1 回だけ
+    作る）。D46 の前さばき（実装 PR 2）も、合図とランダムな時刻の値動きをこの関数で測る（同じ定義を
+    2 か所に書かない。D46 §11）。
+    """
+    buy = side is OrderSide.BUY
+    with localcontext(kernel_context()):
+        direction = decimal_from_int(1 if buy else -1)
+    moves: list[PostEntryMove] = []
+    for minutes in POST_ENTRY_HORIZON_MINUTES:
+        point = entry_time + timedelta(minutes=minutes)
+        if point > run_end:
+            moves.append(_unmeasured(minutes, PostEntryStatus.PAST_RUN_END))
+            continue
+        # その時点までに公開済みの、入場の分足から後の最後の足。始まりが時点より後の足は公開
+        # されていない（公開時刻は足の終わり以後）ので、時点より前に始まる足を後ろから見て、
+        # 最初に公開済みだった足が答え。
+        index = bisect_left(starts, point) - 1
+        while index >= first and published_at(bars[index]) > point:
+            index -= 1
+        if index < first:
+            moves.append(_unmeasured(minutes, PostEntryStatus.NO_RECORD))
+            continue
+        close = bars[index].close.value
+        with localcontext(kernel_context()):
+            # 決済する側の価格（`mtm.exit_price_for` と同じ: 買いは bid、売りは bid から作る ask）。
+            exit_value = close if buy else spread_model.ask_from_bid(Price(close)).value
+            move = (exit_value - entry_price.value) * direction
+        moves.append(
+            PostEntryMove(
+                horizon_minutes=minutes,
+                status=PostEntryStatus.MEASURED,
+                move=move,
+                move_pips=_ratio(move, pip_size),
+                move_r=None if price_r is None else _ratio(move, price_r),
+            )
+        )
+    return tuple(moves)
+
+
 def trade_excursion(
     *,
     fold_index: int,
@@ -427,32 +486,19 @@ def trade_excursion(
         mfe = (best - entry_price.value) * direction
         mae = (entry_price.value - worst) * direction
 
-    moves: list[PostEntryMove] = []
-    for minutes in POST_ENTRY_HORIZON_MINUTES:
-        point = entry_time + timedelta(minutes=minutes)
-        if point > run_end:
-            moves.append(_unmeasured(minutes, PostEntryStatus.PAST_RUN_END))
-            continue
-        # その時点までに公開済みの、入場の分足から後の最後の足。始まりが時点より後の足は公開
-        # されていない（公開時刻は足の終わり以後）ので、時点より前に始まる足を後ろから見て、
-        # 最初に公開済みだった足が答え。
-        index = bisect_left(starts, point) - 1
-        while index >= first and published_at(bars[index]) > point:
-            index -= 1
-        if index < first:
-            moves.append(_unmeasured(minutes, PostEntryStatus.NO_RECORD))
-            continue
-        with localcontext(kernel_context()):
-            move = (exit_side(bars[index].close.value) - entry_price.value) * direction
-        moves.append(
-            PostEntryMove(
-                horizon_minutes=minutes,
-                status=PostEntryStatus.MEASURED,
-                move=move,
-                move_pips=_ratio(move, pip_size),
-                move_r=None if price_r is None else _ratio(move, price_r),
-            )
-        )
+    moves = post_entry_moves(
+        side=side,
+        entry_time=entry_time,
+        entry_price=entry_price,
+        first=first,
+        starts=starts,
+        bars=bars,
+        published_at=published_at,
+        run_end=run_end,
+        spread_model=spread_model,
+        pip_size=pip_size,
+        price_r=price_r,
+    )
     return TradeExcursionRow(
         fold_index=fold_index,
         trade_seq=trade_seq,

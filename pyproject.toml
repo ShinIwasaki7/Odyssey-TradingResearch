@@ -59,6 +59,8 @@ select = ["E", "F", "I", "B", "UP", "BLE001", "S101"]
 [tool.ruff.lint.per-file-ignores]
 # テストの assert は検査そのもの。2 規則の対象は src/ と tools/ だけ（D35 の仮置き 10）。
 "tests/**" = ["BLE001", "S101"]
+# Skill に同梱する試験も、tests/ と同じく 2 規則を外す（D51 第14節）。
+".claude/skills/*/tests/**" = ["BLE001", "S101"]
 # 1 回限りの道具は手を入れない（D35 の決定 4）。mt5_api_probe.py は配備物のハッシュが
 # 変わるので 1 字も変えない。注記を足さずにファイルごとに外す（D35 の仮置き 10）。
 "tools/ops/refill_report.py" = ["S101"]
@@ -76,7 +78,8 @@ strict = true
 mypy_path = "src"
 # `packages` と `files` は排他なので、tests/ と tools/ も対象にするため files を使う。
 # 製品コードの対象は src/odyssey_fx（= packages = ["odyssey_fx"] と同じ範囲）。
-files = ["src/odyssey_fx", "tests", "tools"]
+# .claude/skills は Skill に同梱した道具と試験（D51 第14節）。.claude/worktrees は含めない。
+files = ["src/odyssey_fx", "tests", "tools", ".claude/skills"]
 
 # boto3 / botocore は型の情報を持たない（py.typed が無い）。型の stub の依存は足さず
 # （D37 の仮置き 59 と同じく依存を増やさない）、Any として扱う。使うのは
@@ -88,7 +91,8 @@ ignore_missing_imports = true
 # --- pytest -----------------------------------------------------------------
 
 [tool.pytest.ini_options]
-testpaths = ["tests"]
+# .claude/skills は Skill に同梱した試験（D51 第14節）。.claude/worktrees は含めない。
+testpaths = ["tests", ".claude/skills"]
 # tools/ の運用スクリプトを `tools.ops.<module>` として import するため。
 pythonpath = ["."]
 # 実データ（承認済み snapshot の実体。git 管理外）を使うテストはマーカー `realdata` で分け、

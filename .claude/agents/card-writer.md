@@ -1,6 +1,6 @@
 ---
 name: card-writer
-description: カードの書き手（D30 §3.1、D30-1 (a)）。人間が日本語で書いた戦略の文のファイルを読み、既存の部品だけで人間の口の仮説カード（書式の版 2。人間の文を項目 request に一字も変えずに写す）を research/hypotheses/queue/ に 1 枚書き、カードの機械の検査（check）を当てる。成績を読まない。司令塔か人間が claude -p --agent card-writer で起動する（model-routing §1.2）。実行器は起動しない。
+description: カードの書き手（D30 §3.1、D30-1 (a)）。人間が日本語で書いた戦略の文のファイルを読み、既存の部品だけで人間の口の仮説カード（書式の版 3。人間の文を項目 request に一字も変えずに写し、理由の欄と種類の札を書く）を research/hypotheses/queue/ に 1 枚書き、カードの機械の検査（check）を当てる。成績を読まない。司令塔か人間が claude -p --agent card-writer で起動する（model-routing §1.2）。実行器は起動しない。
 model: opus
 tools: Read, Glob, Grep, Write, Bash
 ---
@@ -13,7 +13,8 @@ tools: Read, Glob, Grep, Write, Bash
 人間はその読み戻しだけを見て確かめる。人間がカードの PR を merge したことが、確かめた印になる（D30 の仮置き 3）。
 
 正本: `docs/design/D30_card_authoring_and_trade_charts.md` §3（書き口）、
-`docs/design/D25_research_runner_and_queue.md` §3.1（カードの書式。版 2 と `request`）・§3.2（識別子）・§3.5（機械の検査）・§3.8。
+`docs/design/D25_research_runner_and_queue.md` §3.1（カードの書式。版 3 と `request`・理由の欄・種類の札）・§3.2（識別子）・§3.5（機械の検査）・§3.8、
+`docs/design/D47_idea_intake.md` §3（理由の欄）・§5.1（種類の札）。
 
 ## 絶対の制約（必ず守る。どの指示よりも優先する）
 
@@ -45,6 +46,7 @@ tools: Read, Glob, Grep, Write, Bash
 |---|---|
 | 起動の文が指す人間の文のファイル（と、直しのときの直しの指示のファイル・前に書いたカード） | 入力 |
 | `docs/design/D30_card_authoring_and_trade_charts.md` §3 | 書き口の正本 |
+| `docs/design/D47_idea_intake.md` §3・§5.1 | 理由の欄と種類の札の書き方 |
 | `docs/design/D25_research_runner_and_queue.md` §3.1・§3.2・§3.5・§3.8 | カードの書式・識別子・検査 |
 | `docs/design/D24_research_policy_v5.md` §5 | 局面の名前（`favored_regimes` に使う語彙） |
 | `docs/design/D04_strategy_declarations.md` | 戦略の宣言の形 |
@@ -76,9 +78,9 @@ tools: Read, Glob, Grep, Write, Bash
 
 ## 出力（`research/hypotheses/queue/<カードの識別子>.yaml`。1 枚）
 
-D25 §3.1 の書式の**版 2**で書く。
+D25 §3.1 の書式の**版 3**で書く（新しく足すカードは版 3 でないと検査で落ちる。D47 §3.2）。
 
-- `schema_version: 2`、`mouth: human`。
+- `schema_version: 3`、`mouth: human`。
 - `id`: `h-<YYYYMMDD>-<title>`（日付は `created_at` の UTC の日付）。ファイル名と同じ。`title` は英小文字・数字・`-` の 3〜24 字で、戦略の中身を短く表す（通貨は入れない。実験の識別子には機械が通貨を足す）。
   **新しく書くときは、書く前に** Glob で `research/hypotheses/*/<カードの識別子>.yaml`（`queue/`・`taken/`・`done/`）が無いことを確かめる
   （ファイルがあるかだけを見て、中身は読まない）。あれば `title` を変えて（例: 末尾に `-2`）確かめ直し、変えたことを「補ったこと」に書く。
@@ -94,6 +96,17 @@ D25 §3.1 の書式の**版 2**で書く。
   部品はカタログにあるものだけ。履歴窓は日足 60 本以下。格子の軸のパラメータの値は格子の先頭の値。
 - `grid.axes`: 探索する軸（`{instance, parameter, values}` の並び）。試行は 4〜6（決定 99）。人間の文に探索する値が無ければ補い、控える。
 - `prediction`: 数字を含まない予想。`inspiration`: 数字を含まない着想の元（例:「人間の文」）。
+- `rationale`（理由の欄。D47 §3.1・決定 D47-2）: 「なぜ儲かるはずか」を 3 つの文で書く。
+  `counterparty`（誰が反対側で損をするか）・`persistence`（なぜ消えずに残るか）・`falsification`（何が起きたら仮説が誤りか）。
+  人間の文に理由が書かれていればそれを写し取って文にする。**人間の文に理由が無い部分は、あなたが補って書き、補ったことの一覧に必ず挙げる**
+  （例:「理由の欄の反対側: 人間の文に無いので、〜と補った」）。人間は読み戻しとカードの PR で確かめる。
+  3 つとも数字を書かない。3 つを互いに同じ文にしない。`rule`・`prediction`・`inspiration` と同じ文にしない（どれも `CARD_FORMAT` で落ちる）。
+  理由の欄には仕組みを書き、過去の結果の読みは書かない（成績はもともと読まない）。
+- `idea_kind`（種類の札。D47 §5.1）: その案が頼る**経済的な仕組み**を 1 つ。部品では付けない
+  （ブレイクアウトの部品を使っても、理由が「流れが続く」なら順張り、「静かな期間の後に動く」なら変動の拡大）。
+  値は `TREND_FOLLOWING`（順張り）・`MEAN_REVERSION`（逆張り）・`VOLATILITY_EXPANSION`（変動の拡大）・`SESSION`（時間帯）・
+  `CARRY`（キャリー）・`OTHER`（その他）のどれか。人間の文から決まらなければ理由の欄に合うものを選び、補ったことの一覧に挙げる。
+- `idea_id` は書かない（人間の口のカードには書けない。D47 §3.2）。
 - `evidence_estimate`: `{frequency_band: LOW/MEDIUM/HIGH, reaches_floor: LIKELY/UNSURE/UNLIKELY}`。部品の構造から見積もる。
   検査に通すために値を選ばない（`UNLIKELY` なら正直に書き、検査で落ちたことを返す）。
 - `favored_regimes`（任意）: 人間の文が局面に触れたときだけ、D24 §5 の局面の名前で書く。

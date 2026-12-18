@@ -36,7 +36,13 @@ from odyssey_fx.common.errors import KernelValueError
 from odyssey_fx.evaluation.domain.regimes import favored_regimes_of
 from tools.ops.hypothesis_cards.card import (
     CARD_SCHEMA_VERSIONS,
+    IDEA_ID_PATTERN,
+    IDEA_KINDS,
+    LATEST_SCHEMA_VERSION,
+    RATIONALE_KEYS,
+    RATIONALE_SCHEMA_VERSION,
     REQUEST_SCHEMA_VERSION,
+    rationale_overlaps,
     rule_numbers_outside,
     unreadable_digits,
 )
@@ -297,10 +303,11 @@ _STRATEGY: Final = mapping(
 
 
 def card_version(value: object, where: str) -> list[str]:
-    """カードの書式の版（D30 §3.2、D30 の仮置き 21〜23）: 版 1 と版 2。
+    """カードの書式の版（D30 §3.2、D30 の仮置き 21〜23、D47 §3.2）: 版 1〜3。
 
-    版 2 = 版 1 ＋ `request`（人間が書いた日本語の原文。必須）で、人間の口だけ。版の値は仮説カードの
-    道具（`card.py`）と同じものを使う。
+    版 2 = 版 1 ＋ `request`（人間が書いた日本語の原文。必須）で、人間の口だけ。版 3 = 版 1 ＋
+    理由の欄 ＋ 種類の札（＋ 人間の口は `request`、AI の口は任意の発想の識別子）。版の値は仮説
+    カードの道具（`card.py`）と同じものを使う。
     """
     if isinstance(value, bool) or value not in CARD_SCHEMA_VERSIONS:
         return [f"{where}: {' か '.join(map(str, CARD_SCHEMA_VERSIONS))} でない"]
@@ -334,21 +341,38 @@ _CARD_V1: Final = mapping(_CARD_FIELDS, _CARD_OPTIONAL)
 #: 版 2 の `request` は空でない文字列であることだけを見る。検査 6（自由文の数字・`rule` の数）の外
 #: （人間の文をそのまま残す項目。D30 の仮置き 22）。
 _CARD_V2: Final = mapping({**_CARD_FIELDS, "request": text}, _CARD_OPTIONAL)
+#: 版 3 の項目（D47 §3.2、決定 D47-P2〜P4）。理由の欄の数字は検査 6、同じ文は検査 5 の照合
+#: （`card.rationale_overlaps`）が見る。
+_V3_FIELDS: Final[dict[str, Check]] = {
+    **_CARD_FIELDS,
+    "rationale": mapping({key: text for key in RATIONALE_KEYS}),
+    "idea_kind": one_of(*IDEA_KINDS),
+}
+_CARD_V3_HUMAN: Final = mapping({**_V3_FIELDS, "request": text}, _CARD_OPTIONAL)
+_CARD_V3_AI: Final = mapping(
+    _V3_FIELDS,
+    {**_CARD_OPTIONAL, "idea_id": pattern(IDEA_ID_PATTERN, "発想の識別子（英小文字・数字・-）")},
+)
 
 
 def card_shape(value: object, where: str) -> list[str]:
-    """カードの書式（版 1・版 2）。版 1 に `request` があれば書式に無い項目、版 2 で無ければ必須の
-    項目が無い、版 2 の AI の口は落とす（D30 §3.2、仮置き 21〜23）。"""
+    """カードの書式（版 1〜3）。版 1 に `request` があれば書式に無い項目、版 2 で無ければ必須の
+    項目が無い、版 2 の AI の口は落とす（D30 §3.2、仮置き 21〜23）。版 3 は人間の口が `request`
+    必須、AI の口は `request` を書けず `idea_id` が任意（D47 §3.2）。"""
     if not isinstance(value, dict):
         return _CARD_V1(value, where)
     version = value.get("schema_version")
+    if not isinstance(version, bool) and version == RATIONALE_SCHEMA_VERSION:
+        if value.get("mouth") == "human":
+            return _CARD_V3_HUMAN(value, where)
+        return _CARD_V3_AI(value, where)
     if isinstance(version, bool) or version != REQUEST_SCHEMA_VERSION:
         return _CARD_V1(value, where)
     errors = _CARD_V2(value, where)
     if value.get("mouth") == "ai":
         errors.append(
             f"{where}.schema_version: 版 {REQUEST_SCHEMA_VERSION}（人間の原文 `request` を持つ）は"
-            "人間の口だけ。AI の口のカードは版 1"
+            f"人間の口だけ。AI の口のカードは版 1 か版 {RATIONALE_SCHEMA_VERSION}"
         )
     return errors
 
@@ -503,6 +527,29 @@ def head_card(given: CheckInput, card: str) -> tuple[str, dict[str, Any] | None,
     return None
 
 
+def new_cards(given: CheckInput) -> frozenset[str]:
+    """この PR で新しく足したカードのパス（D47 §3.2）: 足したカードのうち、基点のどの置き場にも
+    同じ識別子のカードが無いもの（置き場の移動は新しいカードではない）。
+
+    基点の無い push（新しい枝）では移動と見分けられないので、どれも新しいと数えない（版 1・2 の
+    移動を誤って落とさない。定型 PR と人間のカードの PR には基点がある）。
+    """
+    if given.base is None:
+        return frozenset()
+    base = given.base
+    found: set[str] = set()
+    for change in given.changes:
+        where = record_path(change.path)
+        if (
+            change.status is ChangeStatus.ADDED
+            and where is not None
+            and where.kind is RecordKind.CARD
+            and all(base.read(card_path(place, where.card)) is None for place in CARD_DIRECTORIES)
+        ):
+            found.add(change.path)
+    return frozenset(found)
+
+
 # --- 検査 5: 記録の書式 -------------------------------------------------------------
 
 FORMAT_NAME: Final = "記録の書式（カードと research/loops/ の記録）"
@@ -522,6 +569,12 @@ def _cross_checks(given: CheckInput, record: Record) -> list[str]:
                 errors.append(f"{record.path}: `id` が `<口>-<created_at の日付>-<title>` でない")
         if mouth == "ai" and "read_scope" not in data:
             errors.append(f"{record.path}: AI の口のカードに `read_scope` が無い")
+        errors += [f"{record.path}: {problem}" for problem in rationale_overlaps(data)]
+        if record.path in new_cards(given) and data.get("schema_version") != LATEST_SCHEMA_VERSION:
+            errors.append(
+                f"{record.path}: 新しく足すカードは書式の版 {LATEST_SCHEMA_VERSION}（理由の欄と"
+                "種類の札を持つ版。D47 §3.2）"
+            )
         return errors
     if data.get("card") != where.card:
         errors.append(f"{record.path}: `card` が置き場のカードと違う")
@@ -614,6 +667,11 @@ def _free_texts(kind: RecordKind, data: Mapping[str, Any]) -> Iterator[tuple[str
     if kind is RecordKind.CARD:
         yield "prediction", data.get("prediction")
         yield "inspiration", data.get("inspiration")
+        # 版 3 の理由の欄の 3 つの文（D47 §3.3）。
+        rationale = data.get("rationale")
+        if isinstance(rationale, dict):
+            for key in RATIONALE_KEYS:
+                yield f"rationale.{key}", rationale.get(key)
     elif kind is RecordKind.CHANGE:
         yield "reason", data.get("reason")
         yield "prediction", data.get("prediction")

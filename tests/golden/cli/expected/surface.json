@@ -1195,6 +1195,7 @@
         "required": true,
         "names": [
           "run",
+          "screen",
           "report",
           "ledger",
           "review",
@@ -1298,6 +1299,157 @@
           ],
           "metavar": null,
           "help": "探索の実験の標準と候補の組の走らせ方。serial = 今の順番（既定）、parallel = 2 つの子プロセスで同時に走らせる（空きメモリが足りなければ順番に切り替える。D26 §3）"
+        },
+        {
+          "option_strings": [
+            "--swap-tables"
+          ],
+          "dest": "swap_tables",
+          "action": "_StoreAction",
+          "required": false,
+          "default": null,
+          "const": null,
+          "type": "Path",
+          "nargs": null,
+          "choices": null,
+          "metavar": null,
+          "help": "スワップの値の版の置き場（data/swap_tables/）。実験設定が swap_table を書くときだけ読む。既定は --snapshots の親の下の swap_tables"
+        }
+      ],
+      "mutually_exclusive": []
+    },
+    {
+      "path": [
+        "experiment",
+        "screen"
+      ],
+      "prog": "odyssey-fx experiment screen",
+      "help": "版 1 の探索の実験設定から、合図の後の値動きを同じ条件のランダムな時刻と比べる前さばきを走らせ、screening.json と screening.md を書く（判定に使わない。D46）",
+      "description": null,
+      "defaults": {
+        "command": "experiment_screen"
+      },
+      "subcommands": null,
+      "arguments": [
+        {
+          "option_strings": [
+            "--experiment"
+          ],
+          "dest": "experiment",
+          "action": "_StoreAction",
+          "required": true,
+          "default": null,
+          "const": null,
+          "type": "Path",
+          "nargs": null,
+          "choices": null,
+          "metavar": null,
+          "help": "版 1 の探索の実験設定（YAML。書式 v2 だけ）"
+        },
+        {
+          "option_strings": [
+            "--snapshots"
+          ],
+          "dest": "snapshots",
+          "action": "_StoreAction",
+          "required": true,
+          "default": null,
+          "const": null,
+          "type": "Path",
+          "nargs": null,
+          "choices": null,
+          "metavar": null,
+          "help": "snapshot の基点（data/snapshots/）"
+        },
+        {
+          "option_strings": [
+            "--out"
+          ],
+          "dest": "out",
+          "action": "_StoreAction",
+          "required": true,
+          "default": null,
+          "const": null,
+          "type": "Path",
+          "nargs": null,
+          "choices": null,
+          "metavar": null,
+          "help": "成果物を書くディレクトリ（実行器は runs/experiments/<実験>/v1/screening/attempts/<試み>/ を渡す）。前さばきの run の判断履歴はこの下の一時の置き場に書き、読んだら消す"
+        },
+        {
+          "option_strings": [
+            "--card"
+          ],
+          "dest": "card",
+          "action": "_StoreAction",
+          "required": true,
+          "default": null,
+          "const": null,
+          "type": null,
+          "nargs": null,
+          "choices": null,
+          "metavar": null,
+          "help": "カードの識別子（乱数の種の材料）"
+        },
+        {
+          "option_strings": [
+            "--screening-version"
+          ],
+          "dest": "screening_version",
+          "action": "_StoreAction",
+          "required": false,
+          "default": 1,
+          "const": null,
+          "type": "_positive_int",
+          "nargs": null,
+          "choices": null,
+          "metavar": null,
+          "help": "前さばきの版（乱数の種の材料。既定 1。実行器は設定ファイルの値を渡す）"
+        },
+        {
+          "option_strings": [
+            "--attempt"
+          ],
+          "dest": "attempt",
+          "action": "_StoreAction",
+          "required": false,
+          "default": null,
+          "const": null,
+          "type": "_positive_int",
+          "nargs": null,
+          "choices": null,
+          "metavar": null,
+          "help": "実行器の試みの番号（成果物に写す）"
+        },
+        {
+          "option_strings": [
+            "--launch-id"
+          ],
+          "dest": "launch_id",
+          "action": "_StoreAction",
+          "required": false,
+          "default": null,
+          "const": null,
+          "type": null,
+          "nargs": null,
+          "choices": null,
+          "metavar": null,
+          "help": "実行器の起動の記録の識別子（成果物に写す）"
+        },
+        {
+          "option_strings": [
+            "--repo-root"
+          ],
+          "dest": "repo_root",
+          "action": "_StoreAction",
+          "required": false,
+          "default": "Path('.')",
+          "const": null,
+          "type": "Path",
+          "nargs": null,
+          "choices": null,
+          "metavar": null,
+          "help": "実験設定のパスを解決し、`uv.lock` と作業ツリーの状態を読むリポジトリの位置"
         },
         {
           "option_strings": [

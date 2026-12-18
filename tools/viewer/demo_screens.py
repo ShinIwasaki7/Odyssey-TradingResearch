@@ -19,7 +19,12 @@
   37 件（表示名の重なる 2 件・両組で割れた 1 件・結果なし 1 件・去年に終わった 1 件を含む）・
   カードより前の実験 3 件・見本のカード 4 枚（進行中 1・待ち 1・終わった 2）・実行基盤の状態に
   だけあるカード 1 枚。動作確認の実験 2 件は一覧に出ない）。
-- `strategies/<実験の名前>.html`: 戦略のページ（照合表の S1〜S11）。
+- `strategies/<実験の名前>.html`: 戦略のページ（照合表の S1〜S11）。「診断」のタブ（D48 §9.2 の
+  照合表 G1〜G10）の見本は `c_a20261205_trend_reclaim_eurjpy` の版 2（両方の組に要点）と版 1
+  （候補の組の件数が少ない）と、終わった戦略の 2〜5・7 件目の最新の版（一部だけ出せない・候補の組
+  だけ読めない・候補の組だけ出せなかった・両方の組が読めない・区分の平均がすべて同じ。
+  `DIAGNOSTICS_DEMO`）。ほかの版は「取引の診断を作るようになる前に走った版」の文を出す。値は
+  すべて架空（`tools.viewer.demo_diagnostics`）。
 - `cards/<カード>.html`: 詳しい説明のページ（照合表の D1・D2）。
 - `variants/*.html`: 進行状況の画面の見出しの 4 つの場合（P3）と、始めたカードの枚数の上限を
   置いたとき（P8）と、外の仕事の記録が読めないとき（P4 の 3 つ目の箱の「数えられません」）と、
@@ -71,7 +76,7 @@ from tools.ops.research_runner.state import (
     StateStore,
     format_time,
 )
-from tools.viewer import progress_page, research_viewer, style
+from tools.viewer import demo_diagnostics, progress_page, research_viewer, style
 from tools.viewer.aws_bill import (
     ERROR_DENIED,
     ERROR_UNREACHABLE,
@@ -79,6 +84,7 @@ from tools.viewer.aws_bill import (
     BillRecord,
     save_record,
 )
+from tools.viewer.diagnostics_data import DiagnosticsCache
 from tools.viewer.progress_data import Paths, collect
 
 __all__ = ["DEMO_CARDS", "build", "main"]
@@ -623,6 +629,23 @@ def _demo_titles() -> list[tuple[str, str, str]]:
     return found
 
 
+#: 「診断」のタブの見本の状態を当てる、終わった戦略の並びの番号（`_demo_titles` の何件目か。0 から
+#: 数える）と、その最新の版の状態（`demo_diagnostics.DEMO_STATES` の鍵）。
+DIAGNOSTICS_DEMO: Final[dict[int, str]] = {
+    1: "partial",
+    2: "mixed",
+    3: "unavailable",
+    4: "unreadable",
+    6: "tied",
+}
+#: 「診断」のタブの主な見本の戦略（版 2 = 両方の組に要点、版 1 = 候補の組の件数が少ない）。
+DIAGNOSTICS_MAIN: Final = "c_a20261205_trend_reclaim_eurjpy"
+
+
+def _versions_dir(repo: Path, name: str, version: int) -> Path:
+    return repo / "runs" / "experiments" / name / f"v{version}"
+
+
 def _results_world(repo: Path, now: datetime) -> None:
     """架空の戦略と結果（一覧の 45 件）を `repo` に足す: 終わった戦略 37 件・カードより前の実験
     3 件・見本のカード 4 枚の版・状態にだけあるカード 1 枚・動作確認の実験 2 件（一覧に出ない）。"""
@@ -648,6 +671,11 @@ def _results_world(repo: Path, now: datetime) -> None:
                 finished=finished,
                 split=index == 5,  # 両組で判定が割れた（照合表 R12）
             )
+    titles = _demo_titles()
+    for index, shown in DIAGNOSTICS_DEMO.items():
+        card_id, _, symbol = titles[index]
+        name = experiment_id_of(card_id, symbol)
+        demo_diagnostics.add_diagnostics(_versions_dir(repo, name, 1 + index % 3), shown)
     for name, symbol in _LEGACY_DEMO:
         for version in (1, 2):
             verdict = _DEMO_VERDICTS[(len(name) + version) % 6]
@@ -670,6 +698,8 @@ def _results_world(repo: Path, now: datetime) -> None:
             verdict=verdict,
             finished=moment,
         )
+    for version, shown in ((1, "few"), (2, "normal")):
+        demo_diagnostics.add_diagnostics(_versions_dir(repo, DIAGNOSTICS_MAIN, version), shown)
     moment = now - timedelta(days=2)
     _write_version(
         repo,
@@ -718,12 +748,21 @@ def _progress(repo: Path, now: datetime, results: str | None, out: Path) -> None
 
 
 def _results(
-    repo: Path, out: Path, now: datetime, cards: Path, *, fetched: str | None = None
+    repo: Path,
+    out: Path,
+    now: datetime,
+    cards: Path,
+    *,
+    fetched: str | None = None,
+    diagnostics_cache: DiagnosticsCache | None = None,
 ) -> list[Path]:
     """戦略と結果（`out/index.html` と `out/strategies/`）を本物の道具の関数で書く。詳しい説明の
-    有無は `cards`（見本の `cards/`）で見る。"""
+    有無は `cards`（見本の `cards/`）で見る。`diagnostics_cache` は「診断」のタブの材料の控え
+    （同じ架空の世界から 2 回書くときに、架空の診断のファイルを読み直さない）。"""
     out.mkdir(parents=True, exist_ok=True)
-    screen = research_viewer.collect_screen(repo, repo, cards_dir=cards)
+    screen = research_viewer.collect_screen(
+        repo, repo, cards_dir=cards, diagnostics_cache=diagnostics_cache
+    )
     index = out / style.SCREEN_PAGE
     research_viewer.write_screen(
         screen,
@@ -815,7 +854,8 @@ def build(out: Path, *, now: datetime | None = None) -> list[Path]:
         #      決定 18・19）。
         written.extend(_check_pages(out / "variants", Path(temp), moment))
         # 3. 戦略と結果（一覧のページと戦略のページ。D43 §5）。
-        written.extend(_results(repo, out, moment, cards))
+        cache = DiagnosticsCache(Path(temp) / "diagnostics_cache.json")
+        written.extend(_results(repo, out, moment, cards, diagnostics_cache=cache))
         # 3'. 一覧の 2 つの場合: 実行基盤の状態が読めない（照合表 R13）と、作業用の写しの取って
         #     きた時刻が 2 時間前（照合表 R15。ページを開くと右端が橙になる）。
         variants = out / "variants"
@@ -824,7 +864,16 @@ def build(out: Path, *, now: datetime | None = None) -> list[Path]:
         (fallback / "runs" / "runner" / "state" / "global.json").write_text("{", encoding="utf-8")
         written.extend(_results(fallback, variants / "results_fallback", moment, cards))
         stale = format_time(moment - timedelta(hours=2))
-        written.extend(_results(repo, variants / "results_stale", moment, cards, fetched=stale))
+        written.extend(
+            _results(
+                repo,
+                variants / "results_stale",
+                moment,
+                cards,
+                fetched=stale,
+                diagnostics_cache=cache,
+            )
+        )
         # 4. 見出しの 4 つの場合（P3）と、始めたカードの枚数の上限を置いたとき（P8）。
         cases: dict[str, dict[str, Any]] = {
             "runner_paused": {"reasons": [OpenReason(reason="HUMAN_PAUSE")]},
