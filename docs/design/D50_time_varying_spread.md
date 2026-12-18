@@ -365,6 +365,7 @@
 
 - **見積り【推測】**: 道具と調べに約 1〜2 日、人間の判断は go 1 回・表の版の承認 1 回（D50-13 の答えは 2026-12-18 に済んだ）。
 - **決定 D50-13 の時点の注**: 判定条件は表を作るときに要るので、表を作る作業（PR 1 の前）の前に問い、4 回目の確認ページで決まった（原文は付録 G）。
+- **表のハッシュの記録（2026-12-19。表を置く PR の案。第11.1節の (2) の 8 の 3 か所目をここにする案で、その PR の確認ページで人間が決める）**: tick の CSV 用の時刻の規則の表 版 1 `docs/design/time_rules/tick_time_rule_table_v1.yaml`（識別 `oanda_tick_csv_time_rules`）の SHA-256 は `c0f3562833bdd75102b7ed4701a354dfbd79c55320576da80e9ba51b6c3cfe7a`。同じ値を承認済みの一覧 `docs/design/time_rules/approved_time_rule_tables_tick.yaml` と ADR-0013 に書いた。一覧は、本節の上の表の「`approved_time_rule_tables.yaml` に足す」と違い、別のファイルにした（`approved_time_rule_tables.yaml` は研究ポリシー第 3〜6 版の前提のファイルで、SHA-256 が変わると読込で拒否されるため。封印の表の一覧と同じ形。表を置く PR の仮置き）。表の版の承認は人間（表を置く PR の merge）。
 
 ### 5.3 段 2: 欠けの扱い（P6・第11.1節の 10）
 
