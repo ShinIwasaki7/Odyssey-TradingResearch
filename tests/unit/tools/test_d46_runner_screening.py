@@ -1,0 +1,540 @@
+"""前さばき（D46）を実行器に組み込んだ段（実装 PR 4）を人工の世界で確かめる。
+
+確かめること（D46 §8.2 の遷移 TS1〜TS9 と §8.3 の表 2 の CS1・CS2 の行。決定 D46-P12〜P16・
+D46-P19・D46-P20・D46-J1）:
+
+- 取り出しの時点の `configs/runner/screening.yaml` を固定し（コミットと SHA-256 をカードの状態に、
+  写しを版 1 の事前登録の注記に）、版 1 の事前登録の merge の後に起動待ちの代わりに前さばき待ちへ
+  進む（TS1）。設定が無い・無効なら今までどおり起動待ちへ（T5）。
+- 前さばきは Mac の枠 1 つで、起動待ちのカードより先に起動され（TS2）、正常に終われば分類・試行の
+  数・時間・最大メモリを状態に残して起動待ちへ（TS3。表示だけなのでカードを落とさない）。
+- 失敗は 1 回目にやり直し（TS6）、2 回目は前さばきなしで起動待ちへ進めて知らせの issue を出す
+  （TS7）。全体の失敗の連続の数え・棄却の連続の数えは変わらない。時間の上限を超えたら止める（es3）。
+- 人間の「止めて」は前さばき待ちで受け付け（TS8・TS9）、前さばき中は受け付けない。
+- 起動の途中で実行器が止まっても、同じ試みで 2 つ起こさない（CS1 の e17）。
+
+本物の run・GitHub・作業役・`runs/` には触れない（`tests.fixtures.research_runner`）。
+カード・成果物・時間はすべて人工の値で、成績の数値・判定の値は扱わない。
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import signal
+from collections.abc import Iterator
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Any
+
+import pytest
+import yaml
+
+from tests.fixtures.hypothesis_cards import card_bytes, card_data
+from tests.fixtures.research_runner import FakeIssue, Rig, make_rig, open_global_reasons
+from tools.ops.hypothesis_cards.generate import experiment_path
+from tools.ops.research_runner.commands import ALLOWED_EXPERIMENT_COMMANDS
+from tools.ops.research_runner.resources import screening_estimate_seconds
+from tools.ops.research_runner.runner import Runner
+from tools.ops.research_runner.screening import (
+    ARTIFACT_SCHEMA,
+    LAUNCH_RECORD,
+    SCREENING_CONFIG_PATH,
+)
+
+FIRST = card_data(symbol="GBPUSD", title="dual-ema", created_at="2026-11-20T03:00:00Z")
+SECOND = card_data(symbol="AUDUSD", title="dual-ema-two", created_at="2026-11-21T03:00:00Z")
+A = str(FIRST["id"])
+B = str(SECOND["id"])
+CONFIG = b"schema_version: 1\nenabled: true\nmode: display_only\nline: null\nscreening_version: 1\n"
+OFF = CONFIG.replace(b"enabled: true", b"enabled: false")
+#: 前さばきのコマンドが標準エラーに出す 1 行の形（人工の値）。
+MEASURE = "前さばきの時間: 1234.5 秒、最大メモリ: 1100 MiB\n"
+
+
+def _queue(card_id: str) -> str:
+    return f"research/hypotheses/queue/{card_id}.yaml"
+
+
+@pytest.fixture
+def rig(tmp_path: Path) -> Rig:
+    made = make_rig(tmp_path)
+    made.world.put_on_main({SCREENING_CONFIG_PATH: CONFIG, _queue(A): card_bytes(FIRST)})
+    return made
+
+
+def _phase(rig: Rig, card: str = A) -> str:
+    return str(rig.card(card)["phase"])
+
+
+def _until(rig: Rig, phase: str, *, card: str = A, limit: int = 8) -> None:
+    path = rig.paths.state_dir / "cards" / f"{card}.json"
+    for _ in range(limit):
+        if path.is_file() and _phase(rig, card) == phase:
+            return
+        rig.step()
+    assert _phase(rig, card) == phase
+
+
+@contextmanager
+def _no_launch(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """起動（`_schedule`）だけを止める（前さばき待ち・起動待ちに置いておくため）。"""
+    with monkeypatch.context() as patch:
+        patch.setattr(Runner, "_schedule", lambda self, ctx: None)
+        yield
+
+
+def _edit_card(rig: Rig, card: str, **fields: Any) -> None:
+    path = rig.paths.state_dir / "cards" / f"{card}.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data.update(fields)
+    path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+
+
+def _attempt_dir(rig: Rig, attempt: int, card: str = A) -> Path:
+    return rig.paths.screening_dir(card) / "attempts" / str(attempt)
+
+
+def _screen_commands(rig: Rig) -> list[dict[str, Any]]:
+    return [item for key, item in rig.procs.spawned.items() if key.startswith("screen:")]
+
+
+def _finish(
+    rig: Rig,
+    code: int = 0,
+    *,
+    attempt: int = 1,
+    card: str = A,
+    artifact: bool = True,
+    artifact_attempt: int | None = None,
+    **override: Any,
+) -> None:
+    """前さばきのプロセスを終わらせる（成果物は人工の値。合図の件数・順位は書かない）。"""
+    directory = _attempt_dir(rig, attempt, card)
+    launch = json.loads((directory / LAUNCH_RECORD).read_text(encoding="utf-8"))
+    if artifact:
+        data = {
+            "schema": ARTIFACT_SCHEMA,
+            "attempt": attempt if artifact_attempt is None else artifact_attempt,
+            "launch_id": launch["launch_id"],
+            "status": "AVAILABLE",
+            "verdict": "DISPLAY_ONLY",
+            "trials": [{}, {}, {}, {}],
+            "rejected_trials": [],
+            **override,
+        }
+        (directory / "screening.json").write_text(json.dumps(data), encoding="utf-8")
+        (directory / "screening.md").write_text("# 前さばき（人工）\n", encoding="utf-8")
+    rig.procs.finish("screen", code, output=MEASURE)
+
+
+def _notices(rig: Rig) -> list[FakeIssue]:
+    return [issue for issue in rig.world.issues.values() if issue.label == "runner-notice"]
+
+
+def _events(rig: Rig, kind: str) -> list[dict[str, Any]]:
+    path = rig.paths.events_path
+    lines = path.read_text(encoding="utf-8").splitlines() if path.is_file() else []
+    return [item for item in map(json.loads, lines) if item["kind"] == kind]
+
+
+# --- TS1: 取り出しの時点の設定の固定と、事前登録の後の前さばき待ち ---
+
+
+def test_the_setting_is_fixed_at_take_time_and_copied_into_the_prereg_note(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    taken_at_main = rig.world.main
+    with _no_launch(monkeypatch):
+        rig.step()  # 取り出し（T1）と事前登録の定型 PR
+        info = rig.card(A)["screening"]
+        assert info["config"] == {
+            "path": SCREENING_CONFIG_PATH,
+            "commit": taken_at_main,
+            "sha256": hashlib.sha256(CONFIG).hexdigest(),
+        }
+        prereg = [pr for pr in rig.world.routine() if pr.branch.startswith("runner/prereg-")]
+        assert len(prereg) == 1 and prereg[0].ci_ok, prereg[0].ci_messages
+        files = rig.world.files(prereg[0].commit)
+        note = yaml.safe_load(files[f"research/loops/{A}/prereg_v1.yaml"])
+        assert note["screening"] == {
+            **info["config"],
+            "settings": {
+                "enabled": True,
+                "mode": "display_only",
+                "line": None,
+                "screening_version": 1,
+            },
+        }
+        _until(rig, "CS1")  # 事前登録の merge の後、起動待ち（C3）の代わりに前さばき待ち（TS1）
+    card = rig.card(A)
+    assert card["return_phase"] is None and card["screening"]["version"] == 1
+    assert rig.wrapper.launched == []
+
+
+def test_without_the_setting_the_card_goes_straight_to_waiting(tmp_path: Path) -> None:
+    rig = make_rig(tmp_path)
+    rig.world.put_on_main({_queue(A): card_bytes(FIRST)})
+    _until(rig, "C4")
+    card = rig.card(A)
+    assert card["screening"] is None and _screen_commands(rig) == []
+    prereg = next(pr for pr in rig.world.prs.values() if pr.branch.startswith("runner/prereg-"))
+    note = yaml.safe_load(rig.world.files(prereg.commit)[f"research/loops/{A}/prereg_v1.yaml"])
+    assert "screening" not in note
+
+
+def test_a_disabled_setting_goes_to_waiting_and_a_later_change_is_not_applied(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rig = make_rig(tmp_path)
+    rig.world.put_on_main({SCREENING_CONFIG_PATH: OFF, _queue(A): card_bytes(FIRST)})
+    with _no_launch(monkeypatch):
+        rig.step()
+        # 取り出した後に有効へ変えても、そのカードには取り出しの時点（無効）の設定を当てる。
+        rig.world.put_on_main({SCREENING_CONFIG_PATH: CONFIG})
+        _until(rig, "C3")
+    assert rig.card(A)["screening"]["config"]["sha256"] == hashlib.sha256(OFF).hexdigest()
+
+
+def test_a_digest_that_does_not_match_is_a_tool_failure_before_the_state_moves(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with _no_launch(monkeypatch):
+        rig.step()
+        info = rig.card(A)["screening"]
+        info["config"]["sha256"] = "0" * 64
+        _edit_card(rig, A, screening=info)
+        for _ in range(3):
+            rig.step()
+    card = rig.card(A)
+    assert card["phase"] == "C13" and card["return_phase"] == "C2"
+    assert [item["reason"] for item in card["reasons"]] == ["TOOL_FAILURE"]
+
+
+def test_a_broken_setting_stops_the_intake(tmp_path: Path) -> None:
+    rig = make_rig(tmp_path)
+    broken = CONFIG.replace(b"display_only", b"drop")
+    rig.world.put_on_main({SCREENING_CONFIG_PATH: broken, _queue(A): card_bytes(FIRST)})
+    notes = rig.step()
+    assert not (rig.paths.state_dir / "cards" / f"{A}.json").exists()
+    assert any("screening.yaml" in note for note in notes), notes
+
+
+# --- TS2・TS3: 起動と正常の終わり ---
+
+
+def test_screening_runs_on_one_slot_and_its_summary_goes_to_the_state(rig: Rig) -> None:
+    _until(rig, "CS2")
+    card = rig.card(A)
+    proc = card["procs"]["screening"]
+    assert proc["slots"] == 1 and proc["attempt"] == 1
+    directory = _attempt_dir(rig, 1)
+    assert Path(proc["state_dir"]) == directory
+    launch = json.loads((directory / LAUNCH_RECORD).read_text(encoding="utf-8"))
+    info = card["screening"]
+    assert launch["launch_id"] == info["launch_id"] == proc["launch_id"]
+    assert launch["pgid"] == proc["pid"]  # 起動の記録にプロセスグループの先頭を書き足した
+    trials = int(card["trial_counts"]["1"])
+    assert info["estimate_seconds"] == screening_estimate_seconds(trials)
+    assert info["limit_seconds"] == 2 * info["estimate_seconds"]
+    (spawned,) = _screen_commands(rig)
+    command = spawned["command"]
+    assert command[3:6] == ["odyssey-fx", "experiment", "screen"]
+    options = dict(zip(command[6::2], command[7::2], strict=True))
+    assert options["--out"] == str(directory)
+    assert options["--card"] == A and options["--attempt"] == "1"
+    assert options["--launch-id"] == info["launch_id"]
+    assert options["--screening-version"] == "1"
+    expected = rig.world.exec_dir / experiment_path(card["experiment"], 1)
+    assert options["--experiment"] == str(expected)
+    assert spawned["state_dir"] == directory and spawned["cwd"] == rig.world.exec_dir
+    assert rig.wrapper.launched == []  # 版 1 の run はまだ起動しない（決定 D46-P19）
+    before = rig.state()
+    _finish(rig)
+    rig.step()
+    card = rig.card(A)
+    assert card["phase"] == "C4" and len(rig.wrapper.launched) == 1  # TS3 → C3 → 同じ 1 歩で起動
+    result = card["screening"]["result"]
+    assert result == {
+        "status": "AVAILABLE",
+        "verdict": "DISPLAY_ONLY",
+        "trials": 4,
+        "rejected_trials": 0,
+        "attempt": 1,
+        "seconds": 1234.5,
+        "max_rss_bytes": 1100 * (1 << 20),
+        "finished_at": result["finished_at"],
+    }
+    assert "screening" not in card["procs"]
+    base = rig.paths.screening_dir(A)
+    assert (base / "screening.json").read_bytes() == (directory / "screening.json").read_bytes()
+    assert (base / "screening.md").is_file()
+    after = rig.state()
+    assert after["reject_streak"] == before["reject_streak"]
+    assert after["failure_streaks"] == before["failure_streaks"]
+    (done,) = _events(rig, "screening_done")
+    assert done["verdict"] == "DISPLAY_ONLY" and done["seconds"] == 1234.5
+
+
+def test_an_unavailable_result_is_still_a_normal_end(rig: Rig) -> None:
+    """成果物が「出せない（理由）」でも終了コード 0 なら正常の終わり（決定 D46-J4）。"""
+    _until(rig, "CS2")
+    _finish(rig, status="UNAVAILABLE", verdict=None, trials=[])
+    rig.step()
+    card = rig.card(A)
+    assert card["phase"] == "C4"
+    assert card["screening"]["result"]["status"] == "UNAVAILABLE"
+    assert card["screening"]["result"]["verdict"] is None
+
+
+def test_screening_takes_the_slot_before_a_waiting_card(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """空きが 1 つなら、起動待ち（C3）のカードより先に前さばきへ渡す（決定 D46-P12）。"""
+    with _no_launch(monkeypatch):
+        _until(rig, "CS1")
+        # B を前さばきなしで起動待ちに置く（B を取り出す前に設定を消す）。
+        _edit_card(rig, A, phase="C13")
+        rig.world.put_on_main({SCREENING_CONFIG_PATH: None, _queue(B): card_bytes(SECOND)})
+        _until(rig, "C3", card=B)
+        _edit_card(rig, A, phase="CS1")
+    rig.system.memory = 1  # 走っている処理があると 2 つ目は起動できない
+    rig.step()
+    assert _phase(rig, A) == "CS2"
+    assert rig.card(A)["procs"]["screening"]["slots"] == 1
+    # 枠は 1 つ使われ、B は順番（枠 1 つ）でも空きメモリが足りず待つ。
+    assert _phase(rig, B) == "C3" and rig.wrapper.launched == []
+
+
+def test_the_intake_waits_while_a_card_is_in_screening(rig: Rig) -> None:
+    _until(rig, "CS2")
+    rig.world.put_on_main({_queue(B): card_bytes(SECOND)})
+    rig.step()
+    rig.step()
+    assert B not in rig.state()["cards"]
+
+
+# --- TS6・TS7: 失敗 ---
+
+
+def test_first_failure_retries_and_second_failure_goes_on_without_screening(rig: Rig) -> None:
+    _until(rig, "CS2")
+    before = rig.state()
+    _finish(rig, 1, artifact=False)
+    rig.step()  # 1 回目（TS6 → CS1）の後、同じ 1 歩で新しい試みの置き場で起動し直す
+    card = rig.card(A)
+    assert card["phase"] == "CS2" and card["procs"]["screening"]["attempt"] == 2
+    assert [item["attempt"] for item in card["screening"]["failures"]] == [1]
+    assert (_attempt_dir(rig, 2) / LAUNCH_RECORD).is_file()
+    assert _notices(rig) == []
+    _finish(rig, 1, attempt=2, artifact=False)
+    rig.step()  # 2 回目（TS7 → C3）。前さばきなしで起動待ちへ進み、同じ 1 歩で起動
+    card = rig.card(A)
+    assert card["phase"] == "C4" and len(rig.wrapper.launched) == 1
+    assert card["screening"]["skipped"]["attempts"] == 2
+    assert "result" not in card["screening"]
+    (notice,) = _notices(rig)
+    assert notice.title == "[runner] 知らせ: 前さばきなしで起動待ちへ進めたカード"
+    assert A in notice.body and "2 回失敗" in notice.body
+    after = rig.state()
+    assert after["reasons"] == [] and card["reasons"] == []
+    assert after["failure_streaks"] == before["failure_streaks"]
+    assert after["reject_streak"] == before["reject_streak"]
+    assert len(_events(rig, "screening_failed")) == 1
+    assert len(_events(rig, "screening_skipped")) == 1
+
+
+def test_a_vanished_process_and_a_mismatched_artifact_are_failures(rig: Rig) -> None:
+    _until(rig, "CS2")
+    pid = int(rig.card(A)["procs"]["screening"]["pid"])
+    rig.procs.alive_pids.discard(pid)  # 終了コードを書かずに消えた
+    rig.step()
+    card = rig.card(A)
+    assert card["screening"]["failures"][0]["detail"].startswith("プロセスが消えた")
+    assert card["procs"]["screening"]["attempt"] == 2
+    _finish(rig, 0, attempt=2, launch_id="0" * 16)  # 起動の記録の識別子が違う成果物
+    rig.step()
+    card = rig.card(A)
+    assert card["phase"] == "C4"
+    assert "起動の記録の識別子" in card["screening"]["skipped"]["detail"]
+
+
+def test_an_artifact_of_another_attempt_is_not_adopted(rig: Rig) -> None:
+    _until(rig, "CS2")
+    _finish(rig, 0, attempt=1, artifact_attempt=9)
+    rig.step()
+    card = rig.card(A)
+    assert card["phase"] == "CS2" and "result" not in card["screening"]
+    assert "試みの番号" in card["screening"]["failures"][0]["detail"]
+
+
+def test_over_the_limit_the_group_is_stopped_and_counted_as_a_failure(rig: Rig) -> None:
+    _until(rig, "CS2")
+    proc = rig.card(A)["procs"]["screening"]
+    limit = int(rig.card(A)["screening"]["limit_seconds"])
+    rig.clock.advance(seconds=limit)
+    rig.step()
+    pid = int(proc["pid"])
+    assert (pid, signal.SIGTERM) in rig.procs.signals
+    card = rig.card(A)
+    assert card["phase"] == "CS2" and card["screening"]["stopping"] is True
+    assert card["screening"]["failures"] == []  # 止まったことを確かめるまでは数えない
+    rig.step()  # SIGTERM で居なくなった（偽のプロセス）: es2 と同じ（1 回目 → やり直し）
+    card = rig.card(A)
+    assert card["screening"]["failures"][0]["detail"].startswith("時間の上限")
+    assert card["procs"]["screening"]["attempt"] == 2 and card["screening"]["stopping"] is False
+
+
+def test_the_failure_notice_is_retried_when_github_fails(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _until(rig, "CS2")
+    _finish(rig, 1, artifact=False)
+    rig.step()
+    _finish(rig, 1, attempt=2, artifact=False)
+    from tools.ops.hypothesis_cards.repo import ToolFailure
+
+    def refuse(self: Runner, **_: Any) -> None:
+        raise ToolFailure("試験: GitHub に届かない")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Runner, "_notice_once", refuse)
+        rig.step()
+    card = rig.card(A)
+    assert card["phase"] == "CS2" and len(card["screening"]["failures"]) == 2
+    rig.step()
+    card = rig.card(A)
+    assert card["phase"] == "C4" and len(card["screening"]["failures"]) == 2
+    assert len(_notices(rig)) == 1
+
+
+# --- e17: 起動の途中で実行器が止まった ---
+
+
+def test_a_launch_mark_with_a_record_is_adopted_without_a_second_process(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with _no_launch(monkeypatch):
+        _until(rig, "CS1")
+    directory = _attempt_dir(rig, 1)
+    directory.mkdir(parents=True)
+    (directory / LAUNCH_RECORD).write_text(json.dumps({"launch_id": "f" * 16}), encoding="utf-8")
+    (directory / "pid.txt").write_text("7777\n", encoding="utf-8")
+    rig.procs.alive_pids.add(7777)
+    info = rig.card(A)["screening"]
+    info.update(attempts=1, attempt=1, launch_id="f" * 16, limit_seconds=10**6)
+    mark = {
+        "attempt": 1,
+        "started_at": "2026-11-24T01:00:00Z",
+        "slots": 1,
+        "state_dir": str(directory),
+        "pid": None,
+    }
+    _edit_card(rig, A, screening=info, procs={"screening": mark})
+    rig.step()
+    card = rig.card(A)
+    assert card["phase"] == "CS2" and card["procs"]["screening"]["pid"] == 7777
+    assert _screen_commands(rig) == []
+
+
+def test_a_launch_mark_without_a_record_is_cleared_and_relaunched_in_a_new_attempt(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with _no_launch(monkeypatch):
+        _until(rig, "CS1")
+        info = rig.card(A)["screening"]
+        info.update(attempts=1, attempt=1)
+        mark = {
+            "attempt": 1,
+            "started_at": "2026-11-24T01:00:00Z",
+            "slots": 1,
+            "state_dir": str(_attempt_dir(rig, 1)),
+            "pid": None,
+        }
+        _edit_card(rig, A, screening=info, procs={"screening": mark})
+        rig.step()
+        card = rig.card(A)
+        assert card["phase"] == "CS1" and "screening" not in card["procs"]
+    rig.step()
+    card = rig.card(A)
+    assert card["phase"] == "CS2" and card["procs"]["screening"]["attempt"] == 2
+    assert len(_screen_commands(rig)) == 1
+
+
+# --- TS8・TS9: 人間の「止めて」 ---
+
+
+def _weekly(rig: Rig) -> FakeIssue:
+    number = rig.state()["weekly_issue"]
+    assert number is not None
+    return rig.world.issues[int(number)]
+
+
+def test_stop_in_screening_wait_asks_and_answer_three_returns_there(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with _no_launch(monkeypatch):
+        _until(rig, "CS1")
+        rig.world.answer(_weekly(rig).number, f"止めて {A}")
+        rig.step()
+        card = rig.card(A)
+        assert card["phase"] == "C13" and card["return_phase"] == "CS1"
+        issue = rig.world.issue_for("HUMAN_CARD_STOP")
+        rig.world.answer(issue.number, "3")
+        rig.step()
+        assert _phase(rig) == "CS1" and issue.closed
+    rig.step()
+    assert _phase(rig) == "CS2"
+
+
+def test_stop_in_screening_wait_answer_one_ends_the_card(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with _no_launch(monkeypatch):
+        _until(rig, "CS1")
+        rig.world.answer(_weekly(rig).number, f"止めて {A}")
+        rig.step()
+        rig.world.answer(rig.world.issue_for("HUMAN_CARD_STOP").number, "1")
+        rig.step()
+    card = rig.card(A)
+    assert card["phase"] == "C14" and card["outcome"] == "HUMAN_CARD_STOP"
+    assert _screen_commands(rig) == []
+
+
+def test_stop_while_screening_runs_is_refused_with_one_line(rig: Rig) -> None:
+    _until(rig, "CS2")
+    weekly = _weekly(rig)
+    rig.world.answer(weekly.number, f"止めて {A}")
+    rig.step()
+    assert _phase(rig) == "CS2" and rig.card(A)["reasons"] == []
+    replies = [comment.body for comment in weekly.comments if comment.identifier.startswith("r")]
+    assert any("前さばきが走っている" in body for body in replies), replies
+
+
+# --- 全体の停止の間 ---
+
+
+def test_while_stopped_screening_is_not_launched_but_a_running_one_finishes(rig: Rig) -> None:
+    _until(rig, "CS2")
+    open_global_reasons(rig, "HUMAN_PAUSE")
+    _finish(rig)
+    rig.step()
+    card = rig.card(A)
+    assert card["phase"] == "C3" and rig.wrapper.launched == []  # C3 で起動しない
+
+
+def test_while_stopped_a_waiting_card_is_not_screened(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with _no_launch(monkeypatch):
+        _until(rig, "CS1")
+    open_global_reasons(rig, "HUMAN_PAUSE")
+    rig.step()
+    assert _phase(rig) == "CS1" and _screen_commands(rig) == []
+
+
+# --- 小さな約束 ---
+
+
+def test_the_runner_may_launch_the_screen_command() -> None:
+    assert "screen" in ALLOWED_EXPERIMENT_COMMANDS

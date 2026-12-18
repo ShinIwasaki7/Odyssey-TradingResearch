@@ -102,6 +102,10 @@ NON_REASON_LITERALS = frozenset(
         "FIGURE_WORKER_LOST",
         "FIGURE_BOUNDARY_BROKEN",
         "FIGURE_LAUNCH_FAILED",
+        # 前さばきの成果物の状態（D46 実装 PR 2 の `screening.json` の `status`。止まり理由では
+        # ない。前さばきの失敗は止まる理由にしない（決定 D46-P14））。
+        "AVAILABLE",
+        "UNAVAILABLE",
     }
 )
 

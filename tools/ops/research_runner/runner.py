@@ -279,8 +279,24 @@ from tools.ops.research_runner.resources import (
     SERIAL,
     estimate_seconds,
     plan_slots,
+    screening_estimate_seconds,
 )
 from tools.ops.research_runner.runs import MODE_ARGUMENT, move_attempt, read_file, read_run
+from tools.ops.research_runner.screening import (
+    ARTIFACT_JSON,
+    ARTIFACT_MD,
+    LAUNCH_RECORD,
+    ScreeningOutcome,
+    complete_launch_record,
+    config_record,
+    create_launch_record,
+    launch_record_id,
+    prereg_copy,
+    read_launch_pid,
+    read_measure,
+    read_outcome,
+    settings_at,
+)
 from tools.ops.research_runner.state import (
     FAIL_CI,
     FAIL_LEDGER,
@@ -315,6 +331,8 @@ from tools.ops.research_runner.texts import (
     PR_KIND_NAMES,
     REPRO_NOTICE_INTRO,
     REPRO_NOTICE_TITLE,
+    SCREENING_NOTICE_INTRO,
+    SCREENING_NOTICE_TITLE,
     STOP_LABEL,
     STRAY_TITLE,
     WEEKLY_LABEL,
@@ -344,6 +362,7 @@ from tools.ops.research_runner.texts import (
     repro_notice_line,
     repro_take_added,
     repro_take_refused,
+    screening_notice_line,
     stall_lines,
     stall_question,
     stray_body,
@@ -416,6 +435,13 @@ RUNNER_BY: Final = "research_runner"
 FINAL_STATE_A: Final = frozenset({2, 7, 8})
 _MAX_RSS: Final = re.compile(r"([0-9]+)\s+maximum resident set size")
 _TERMINAL: Final = frozenset({CardPhase.C14.name})
+#: 理由が足されても段を変えない（プロセスが走り続ける）状態: run の実行中・一時停止と、前さばき中
+#: （D46 §8.3。C13 に入ったカードの前さばきのプロセスは走っていない）。
+_RUNNING_PHASES: Final = frozenset({CardPhase.C4, CardPhase.C5, CardPhase.CS2, CardPhase.C13})
+#: 取り出しの数え・振り分けの入口に数える段（起動の前。前さばきの 2 つを含む。D46 §8.2）。
+_ENTRANCE_PHASES: Final = frozenset(
+    {CardPhase.C1, CardPhase.C2, CardPhase.CS1, CardPhase.CS2, CardPhase.C3}
+)
 #: カードの作業役の役と、その終わりを見る段（`_worker` を呼ぶ段。D25 §5.1 の表）。
 _WORKER_PHASES: Final = {
     "analyst_change": CardPhase.C7,
@@ -488,6 +514,16 @@ class Paths:
 
     def proc_dir(self, card: str, name: str, attempt: int) -> Path:
         return self.state_dir / "procs" / card / name / str(attempt)
+
+    def screening_dir(self, card: str) -> Path:
+        """前さばきの置き場（D46 §8.2・§9.1。実装 PR 4 の仮置き: 版のディレクトリの外）。
+
+        試みごとの置き場 `attempts/<試みの番号>/`（起動の記録・終了コード・成果物）と、正常に
+        終わった試みの成果物の写し `screening.json`・`screening.md`。AWS のカードの版の
+        ディレクトリの正本は研究の置き場（S3）にあり、手元に同じ名前の版のディレクトリを作ると
+        束縛の記録の読み方（`workcopy.binding_tree`）が手元の側を見てしまうので、場所によらず
+        ここに置く。"""
+        return self.runner_dir / "screening" / card
 
     def version_dir(self, experiment: str, version: int) -> Path:
         return self.repo / "runs" / "experiments" / experiment / f"v{version}"
@@ -1432,7 +1468,7 @@ class Runner:
                 OpenReason(identifier, issue, detail, format_time(ctx.now), variant=variant)
             )
         phase = _phase(card)
-        if phase not in {CardPhase.C4, CardPhase.C5, CardPhase.C13}:
+        if phase not in _RUNNING_PHASES:
             card.return_phase = card.phase
             card.phase = CardPhase.C13.name
         if reason(identifier).scope is Scope.BOTH and ctx.state.find_reason(identifier) is None:
@@ -1443,8 +1479,9 @@ class Runner:
         ctx.notes.append(f"カードの停止: {card.card_id} {identifier}")
 
     def _settle(self, ctx: _Context, card: CardState) -> None:
-        """C4 の run の後に、遅れて足された理由があれば C13 へ（T16 の「run の終わりの後」）。"""
-        if card.reasons and _phase(card) not in {CardPhase.C4, CardPhase.C5, CardPhase.C13}:
+        """C4 の run（と CS2 の前さばき）の後に、遅れて足された理由があれば C13 へ（T16 の「run の
+        終わりの後」。前さばきのプロセスが走っている間は C13 に入れない。D46 §8.3 の C13 の注）。"""
+        if card.reasons and _phase(card) not in _RUNNING_PHASES:
             card.return_phase = card.phase
             card.phase = CardPhase.C13.name
 
@@ -1886,9 +1923,11 @@ class Runner:
     def _card_stop_request(self, ctx: _Context, body: str, at: str) -> None:
         """本文が「止めて」・空白・カードの識別子 1 つだけのコメント（D38 の決定 1・仮置き 2）。
         起動待ち（C3）で、そのカードの再現が走っておらず run の起動の途中の印も無ければ、その
-        カードだけを止めて問う（T42 → C13。理由 `HUMAN_CARD_STOP`。D38 の決定 2）。全体の停止の
-        間も受け付ける（D38 の仮置き 7）。受け付けないときは状態を変えず、週の要約の issue に理由を
-        1 行返す（D38 の仮置き 3。読んだ印は呼び出し側が進めたので、同じコメントには 1 回だけ）。
+        カードだけを止めて問う（T42 → C13。理由 `HUMAN_CARD_STOP`。D38 の決定 2）。前さばき待ち
+        （CS1）も、前さばきの起動の途中の印が無ければ同じに止めて問う（TS8。決定 D46-P16）。
+        全体の停止の間も受け付ける（D38 の仮置き 7）。受け付けないときは状態を変えず、週の要約の
+        issue に理由を 1 行返す（D38 の仮置き 3。読んだ印は呼び出し側が進めたので、同じコメントには
+        1 回だけ）。
         ほかの形のコメントは読まない。"""
         words = body.split()
         if len(words) != 2 or words[0] != "止めて":
@@ -1912,6 +1951,16 @@ class Runner:
             else:
                 self._stop_card(ctx, card, "HUMAN_CARD_STOP", "週の要約の issue の「止めて」")
                 return
+        elif _phase(card) is CardPhase.CS1:
+            # 前さばき待ち（決定 D46-P16、D46 §8.3 の CS1 の e22）: 起動の途中の印が無ければ止めて
+            # 問う（TS8。止まる前の段は CS1）。
+            if card.procs.get("screening") is not None:
+                reply = f"{card_id} は前さばきの起動の途中。終わってからもう一度書く"
+            else:
+                self._stop_card(ctx, card, "HUMAN_CARD_STOP", "週の要約の issue の「止めて」")
+                return
+        elif _phase(card) is CardPhase.CS2:
+            reply = f"{card_id} は前さばきが走っている。終わって起動待ちに入ってから、もう一度書く"
         elif _phase(card) in {CardPhase.C4, CardPhase.C5}:
             reply = (
                 f"{card_id} は run が走っている。止めるなら全体の停止か、"
@@ -1946,6 +1995,8 @@ class Runner:
         handlers: dict[CardPhase, Callable[[_Context, CardState], None]] = {
             CardPhase.C1: self._c1_screen,
             CardPhase.C2: self._c2_prereg_pr,
+            CardPhase.CS1: self._cs1_screening_wait,
+            CardPhase.CS2: self._cs2_screening,
             CardPhase.C3: self._c3_waiting,
             CardPhase.C4: self._c4_running,
             CardPhase.C5: self._c5_paused,
@@ -2080,7 +2131,9 @@ class Runner:
             return
         prereg = screening.prereg
         files: dict[str, bytes | None] = dict(prereg.files)
-        files[prereg_note_path(card.card_id, 1)] = prereg_note(prereg, checks)
+        files[prereg_note_path(card.card_id, 1)] = prereg_note(
+            prereg, checks, screening=self._screening_copy(card)
+        )
         files[card_path("taken", card.card_id)] = raw
         files[queue_path] = None
         self._queue_pr(
@@ -2134,6 +2187,14 @@ class Runner:
         if status is None or status.state is not PrState.MERGED:
             return
         version = int(card.pr["version"]) if card.pr is not None else card.version
+        # 版 1 で前さばきの対象なら、T5 の代わりに TS1（→ CS1）。取り出しの時点の設定を、保存した
+        # コミットから読み直してダイジェストで照合する（D46 §8.2。合わなければ道具の失敗で、状態を
+        # 変える前に止める）。
+        target = (
+            CardPhase.CS1
+            if not _is_baseline(card) and version == 1 and self._screening_wanted(card)
+            else CardPhase.C3
+        )
         card.prereg_commits[str(version)] = status.merge_commit or ctx.origin
         card.pr = None
         if _is_baseline(card):
@@ -2144,7 +2205,7 @@ class Runner:
         else:
             ctx.state.reject_streak = 0
             self._clear_failure(ctx, FAIL_PREREG)
-        card.phase = CardPhase.C3.name
+        card.phase = target.name
 
     def _poll_pr(self, ctx: _Context, card: CardState) -> PullStatus | None:
         """待っている PR の様子。CI が落ちたら 1 回だけ走らせ直し、2 回目で停止（T6）。"""
@@ -2245,6 +2306,301 @@ class Runner:
             return
         if read_run(self._run_dir(card)).launched:
             self._adopt_run(card)
+
+    # --- 前さばき（D46 §8.2・§8.3。実装 PR 4。CS1・CS2 と遷移 TS1〜TS9） ---------------------
+
+    def _screening_copy(self, card: CardState) -> dict[str, Any] | None:
+        """版 1 の事前登録の注記に入れる前さばきの設定の写し（D46 §8.2）。取り出しの時点の設定の
+        記録が無いカードは `None`。保存したコミットから読み直して照合する（合わなければ
+        `ToolFailure`）。"""
+        record = (card.screening or {}).get("config")
+        if not isinstance(record, dict) or _is_baseline(card):
+            return None
+        settings = settings_at(self.ports.git.snapshot(str(record["commit"])), record)
+        return prereg_copy(record, settings)
+
+    def _screening_wanted(self, card: CardState) -> bool:
+        """TS1 の条件のうち設定の部分: 取り出しの時点の設定があり、前さばきが有効か。前さばきの版を
+        状態に写す（起動のときにコマンドへ渡す）。照合が合わなければ `ToolFailure`。"""
+        info = card.screening
+        record = (info or {}).get("config")
+        if info is None or not isinstance(record, dict):
+            return False
+        settings = settings_at(self.ports.git.snapshot(str(record["commit"])), record)
+        info["version"] = settings.screening_version
+        return settings.enabled
+
+    def _launch_screening(self, ctx: _Context, card: CardState) -> None:
+        """前さばきを起動する（TS2: CS1 → CS2）。
+
+        起動の途中の印（`procs["screening"]`。PID はまだ無い）を状態に保存してから、今の試みの
+        置き場に起動の記録を排他に作り、作れたときだけ包みを呼ぶ（同じ試みで 2 つ起こさない）。
+        包みを呼んだ後・保存の前に実行器が止まっても、次の 1 歩が起動の記録と包みの `pid.txt` から
+        引き取る（`_cs1_screening_wait`）。
+        """
+        info = card.screening
+        if info is None:
+            self._tool_failure(ctx, card, "前さばきの記録が無いのに前さばき待ちにいる")
+            return
+        if not self._exec_ready(ctx):
+            return
+        prereg = card.prereg_commits.get("1")
+        head = self.ports.git.exec_head()
+        if prereg and not self.ports.git.is_ancestor(prereg, head):
+            return
+        attempt = int(info.get("attempts", 0)) + 1
+        directory = self.paths.screening_dir(card.card_id) / "attempts" / str(attempt)
+        if (directory / LAUNCH_RECORD).exists():
+            self._tool_failure(ctx, card, f"前さばきの試み {attempt} の起動の記録が既にある")
+            return
+        now = format_time(ctx.now)
+        launch_id = launch_record_id(card.card_id, attempt, now)
+        command = [
+            *self.ports.odyssey,
+            "experiment",
+            "screen",
+            "--experiment",
+            str(self.paths.exec_worktree / experiment_path(card.experiment, 1)),
+            "--snapshots",
+            str(self.paths.snapshots),
+            "--out",
+            str(directory),
+            "--card",
+            card.card_id,
+            "--screening-version",
+            str(int(info.get("version", 1))),
+            "--attempt",
+            str(attempt),
+            "--launch-id",
+            launch_id,
+            "--repo-root",
+            str(self.paths.exec_worktree),
+        ]
+        unlisted = unlisted_command(command, self.ports.odyssey)
+        if unlisted is not None:
+            self._stop_global(ctx, "COST_RISK", f"screening: {unlisted}", card=card.card_id)
+            return
+        estimate = screening_estimate_seconds(int(card.trial_counts.get("1", 1) or 1))
+        info.update(
+            attempts=attempt,
+            attempt=attempt,
+            launch_id=launch_id,
+            launched_at=None,
+            estimate_seconds=estimate,
+            limit_seconds=2 * estimate,
+            launch_commit=head,
+            stopping=False,
+        )
+        card.procs["screening"] = {
+            "attempt": attempt,
+            "started_at": now,
+            "slots": 1,
+            "state_dir": str(directory),
+            "pid": None,
+            "launch_id": launch_id,
+            **self._disk_marks(card, "screening"),
+        }
+        self.store.save_card(card)
+        record = {"launch_id": launch_id, "attempt": attempt, "card": card.card_id, "at": now}
+        if create_launch_record(directory, record):
+            pid = self.ports.procs.spawn(command, cwd=self.paths.exec_worktree, state_dir=directory)
+            card.procs["screening"]["pid"] = pid
+            complete_launch_record(directory, pid)
+        self._adopt_screening(ctx, card)
+
+    def _adopt_screening(self, ctx: _Context, card: CardState) -> None:
+        """起動した前さばきを状態に入れる（CS1 → CS2。TS2 の後半）。"""
+        info = card.screening if card.screening is not None else {}
+        proc = card.procs.get("screening") or {}
+        info["launched_at"] = proc.get("started_at") or format_time(ctx.now)
+        card.screening = info
+        card.retries.pop("TOOL_FAILURE", None)
+        card.phase = CardPhase.CS2.name
+        self.events.add(
+            ctx.now, "screening_started", card=card.card_id, attempt=int(proc.get("attempt", 0))
+        )
+
+    # CS1 前さばき待ち（TS2・TS8。起動は `_schedule`）
+
+    def _cs1_screening_wait(self, ctx: _Context, card: CardState) -> None:
+        """包みを呼ぶ前後に実行器が止まった前さばきを照合する（D46 §8.3 の CS1 の e17）。
+
+        起動の途中の印があり、今の試みの置き場に起動の記録があれば引き取る（CS2 へ。PID は記録の
+        プロセスグループの先頭の識別子か、包みの `pid.txt` から補う）。記録が無ければ包みは起動して
+        いない（記録を作れたときだけ起動する）ので、印を消して CS1 のまま（次の空きで新しい試みの
+        番号で起動する）。"""
+        proc = card.procs.get("screening")
+        if not isinstance(proc, dict):
+            return
+        directory = Path(str(proc["state_dir"]))
+        if (directory / LAUNCH_RECORD).exists():
+            recorded = read_launch_pid(directory)
+            if recorded is not None:
+                proc["pid"] = recorded
+            else:
+                self._proc_pid(proc)
+            self._adopt_screening(ctx, card)
+        else:
+            card.procs.pop("screening", None)
+
+    # CS2 前さばき中（TS3・TS6・TS7、es1〜es3）
+
+    def _cs2_screening(self, ctx: _Context, card: CardState) -> None:
+        info = card.screening
+        proc = card.procs.get("screening")
+        if info is None or not isinstance(proc, dict):
+            self._screening_failed(ctx, card, "前さばきの起動の記録が状態に無い")
+            return
+        directory = Path(str(proc["state_dir"]))
+        code = self._proc_exit(ctx, proc)
+        if code is None:
+            if self._proc_alive(ctx, proc):
+                self._screening_limit(ctx, card, proc)
+                return
+            detail = (
+                "時間の上限（見積りの 2 倍）を超えたので止めた"
+                if info.get("stopping")
+                else "プロセスが消えた（exit_code.txt が無い）"
+            )
+            self._screening_failed(ctx, card, detail)
+            return
+        if info.get("stopping"):
+            self._screening_failed(
+                ctx, card, f"時間の上限（見積りの 2 倍）を超えたので止めた（終了コード {code}）"
+            )
+            return
+        if code != 0:
+            self._screening_failed(ctx, card, f"終了コード {code}")
+            return
+        outcome, why = read_outcome(directory, attempt=int(proc["attempt"]))
+        if outcome is None:
+            self._screening_failed(ctx, card, why)
+            return
+        self._screening_done(ctx, card, directory, outcome)
+
+    def _screening_limit(self, ctx: _Context, card: CardState, proc: dict[str, Any]) -> None:
+        """es3: 時間の上限（見積りの 2 倍。決定 D46-P13）を超えたら、プロセスの組を止める（今の run
+        の一時停止の後の終わらせ方と同じ合図）。止まったことを確かめるまでは CS2 のまま（次の 1 歩で
+        確かめ直し、居なくなったら es2 と同じに扱う）。"""
+        info = card.screening if card.screening is not None else {}
+        if info.get("stopping"):
+            return
+        elapsed = (ctx.now - parse_time(str(proc["started_at"]))).total_seconds()
+        if elapsed <= int(info.get("limit_seconds") or 0):
+            return
+        pid = self._proc_pid(proc)
+        if pid is None or not self.ports.procs.is_group_leader(pid):
+            self._stop_card(
+                ctx, card, "TOOL_FAILURE", "前さばきの包みがプロセスグループの先頭でない"
+            )
+            return
+        self.ports.procs.signal_group(pid, signal.SIGTERM)
+        self.ports.procs.signal_group(pid, signal.SIGCONT)
+        info["stopping"] = True
+        ctx.notes.append(f"{card.card_id}: 前さばきが時間の上限を超えたので止めた")
+
+    def _screening_done(
+        self, ctx: _Context, card: CardState, directory: Path, outcome: ScreeningOutcome
+    ) -> None:
+        """es1（TS3: CS2 → C3）。取り出しの時点の設定を照合し（扱いは表示だけ）、今の試みの成果物を
+        前さばきの置き場の `screening.json`・`screening.md` に写し、要約（分類・試行の数・時間・
+        最大メモリ）を状態に記録する。線で落とす（TS4）・人間に問う（TS5）は、線を入れる PR が
+        足す（いまの設定は表示だけしか受けない）。"""
+        info = card.screening if card.screening is not None else {}
+        record = info.get("config")
+        if isinstance(record, dict):
+            settings_at(self.ports.git.snapshot(str(record["commit"])), record)
+        proc = card.procs.get("screening") or {}
+        base = self.paths.screening_dir(card.card_id)
+        for name in (ARTIFACT_JSON, ARTIFACT_MD):
+            source = directory / name
+            if source.is_file():
+                shutil.copyfile(source, base / name)
+        seconds, peak = read_measure(directory)
+        if seconds is None:
+            # コマンドの 1 行が無ければ、包みの起動から終わりまでの時刻の差（壁時計）で残す。
+            try:
+                finished = parse_time(
+                    (directory / "finished_at_utc.txt").read_text(encoding="utf-8").strip()
+                )
+                seconds = (finished - parse_time(str(proc["started_at"]))).total_seconds()
+            except (OSError, ValueError, KeyError):
+                seconds = None
+        info["result"] = {
+            **outcome.as_mapping(),
+            "attempt": int(proc.get("attempt", 0)),
+            "seconds": None if seconds is None else round(seconds, 1),
+            "max_rss_bytes": peak,
+            "finished_at": format_time(ctx.now),
+        }
+        info["stopping"] = False
+        card.screening = info
+        card.procs.pop("screening", None)
+        card.phase = CardPhase.C3.name
+        self.events.add(
+            ctx.now,
+            "screening_done",
+            card=card.card_id,
+            attempt=int(proc.get("attempt", 0)),
+            status=outcome.status,
+            verdict=outcome.verdict,
+            trials=outcome.trials,
+            seconds=info["result"]["seconds"],
+            max_rss_bytes=peak,
+        )
+
+    def _screening_failed(self, ctx: _Context, card: CardState, detail: str) -> None:
+        """es2・es3 の後（決定 D46-P14）。1 回目は CS1 へ戻してやり直す（TS6。次の試みは新しい
+        置き場）。2 回目は前さばきなしで起動待ちへ進め、答えを求めない知らせの issue に 1 行書く
+        （TS7）。全体の失敗の連続の数え・棄却の連続の数えには入れない。知らせを書けなければ状態を
+        変えずに次の 1 歩でやり直す（同じ試みの失敗を 2 回数えない）。"""
+        info = card.screening if card.screening is not None else {}
+        proc = card.procs.get("screening") or {}
+        attempt = int(proc.get("attempt") or info.get("attempt") or 0)
+        failures: list[dict[str, Any]] = info.setdefault("failures", [])
+        if all(item.get("attempt") != attempt for item in failures):
+            failures.append({"attempt": attempt, "detail": detail, "at": format_time(ctx.now)})
+        card.screening = info
+        if len(failures) < 2:
+            card.procs.pop("screening", None)
+            info["stopping"] = False
+            card.phase = CardPhase.CS1.name
+            self.events.add(
+                ctx.now, "screening_failed", card=card.card_id, attempt=attempt, detail=detail
+            )
+            ctx.notes.append(f"{card.card_id}: 前さばきが失敗した（やり直す）: {detail}")
+            return
+        try:
+            self._notice_once(
+                name="screening",
+                title=SCREENING_NOTICE_TITLE,
+                intro=SCREENING_NOTICE_INTRO,
+                key=f"{card.card_id}:{attempt}",
+                line=screening_notice_line(
+                    card=card.card_id,
+                    attempts=len(failures),
+                    detail=detail,
+                    at=format_time(ctx.now),
+                ),
+            )
+        except ToolFailure as exc:
+            ctx.notes.append(
+                f"{card.card_id}: 前さばきなしで進める知らせを書けない"
+                f"（次の 1 歩でやり直す）: {exc}"
+            )
+            return
+        card.procs.pop("screening", None)
+        info["stopping"] = False
+        info["skipped"] = {
+            "detail": detail,
+            "attempts": len(failures),
+            "at": format_time(ctx.now),
+        }
+        card.phase = CardPhase.C3.name
+        self.events.add(
+            ctx.now, "screening_skipped", card=card.card_id, attempt=attempt, detail=detail
+        )
+        ctx.notes.append(f"{card.card_id}: 前さばきが 2 回失敗したので、前さばきなしで起動待ちへ")
 
     # C4 実行中（T8・T9・T10）
 
@@ -5131,12 +5487,17 @@ class Runner:
         return [ctx.cards[card_id] for card_id in ctx.state.cards if card_id in ctx.cards]
 
     def _screening_queue(self, ctx: _Context) -> list[tuple[CardState, str]]:
-        """前さばき（D46）の起動待ち。D46 の実装 PR 4 が前さばきの待ちをここに入れる（いまは空）。
+        """前さばき（D46）の起動待ち: 前さばき待ち（CS1）のカードのうち、起動の途中の印が無いもの
+        （取り出した順。D46 §8.3 の CS1 の e1）。
 
         枠を渡す順は、前さばきを最初にする: 起動待ちのカード（C3）より先（D46 の決定 D46-P12）、
         比較の基準のバックテストより先（人間の決定 2026-12-17「Mac の枠は前さばきを基準より先に
         渡す」。D45 第15節の決定 A2-P1）。"""
-        return []
+        return [
+            (card, "screening")
+            for card in self._ordered(ctx)
+            if _phase(card) is CardPhase.CS1 and card.procs.get("screening") is None
+        ]
 
     def _launch_queue(self, ctx: _Context) -> list[tuple[CardState, str]]:
         """起動の順（D25 §4.4: 起動待ちの C3 の古い順、次に審査・最終検証・再現の予約）。
@@ -5169,11 +5530,12 @@ class Runner:
                 # 場所の記録を読めない: Mac にも AWS にも倒さず起動しない（知らせの行は `_place`）。
                 # ほかのカードの起動は続ける（D40 §8.7 の D2 a）。
                 continue
-            if place == PLACE_AWS and kind != "final":
+            if place == PLACE_AWS and kind not in {"final", "screening"}:
                 # AWS のカード: 計算機の台数・審査の本数・月の費用で起こす（D37 §4.6・§5.1）。Mac の
                 # 枠・メモリ・ディスクの確かめは当てない。失敗はそのカードの道具の失敗（届かない
                 # ときは 6 時間まで待つ）にし、ほかのカードの起動を止めない。最終検証は Mac で
                 # 走らせる（決定 14）ので、Mac の枠・ディスクの確かめを当てる（下の Mac の道）。
+                # 前さばきも、AWS のカードを含めて Mac で走らせる（決定 D46-P12）。
                 if self._aws_launch_stopped(ctx):
                     # 予算の止まり（範囲「AWS の起動」）の間は、AWS のカードはいまの段のまま待つ
                     # （起動の準備にも進まない。Mac のカードの起動は続ける。D40 §3.3.1・§3.3.2）。
@@ -5188,6 +5550,8 @@ class Runner:
             if mac_blocked:
                 continue
             used, heavy = self._used(ctx)
+            # 前さばきは枠 1 つ（決定 D46-P12）。空きメモリの確かめは今の run の起動と同じ考え方
+            # （走っている重い処理があれば 8 GiB 以上。D46 §8.2 の TS2、§11.1 の S-13）。
             plan = plan_slots(
                 used=used,
                 heavy_running=heavy,
@@ -5202,6 +5566,8 @@ class Runner:
                 continue
             if kind == "run":
                 self._launch_run(ctx, card, plan.slots, plan.mode or SERIAL)
+            elif kind == "screening":
+                self._launch_screening(ctx, card)
             elif kind == "review":
                 self._launch_review(ctx, card)
             elif kind == "final":
@@ -5243,10 +5609,21 @@ class Runner:
         # 走っている run があるときの差分の確かめ（D25 §4.4 の 4）は Mac のカードにだけ当てる
         # （AWS の計算機はそれぞれ自分の写しで走る。D37 の仮置き 46）。場所の記録を読めないカードは
         # Mac の側に数える（確かめを当てる側。D40 §8.7 の D2 a）。
-        mac_running = [card for card in running if self._place(ctx, card) != PLACE_AWS]
+        # 前さばき（決定 D46-P12）は AWS のカードでも Mac の実行用の作業木で走るので、Mac の側に
+        # 数え、前さばきの起動の時の先頭からの差分を確かめる。
+        mac_running = [
+            card
+            for card in running
+            if self._place(ctx, card) != PLACE_AWS or card.procs.get("screening") is not None
+        ]
         if mac_running:
             launch_commits = [
-                str((card.run or {}).get("launch_commit") or head) for card in mac_running
+                str(
+                    (card.run or {}).get("launch_commit")
+                    or (card.screening or {}).get("launch_commit")
+                    or head
+                )
+                for card in mac_running
             ]
             for commit in launch_commits:
                 changed = git.changed_paths(commit, ctx.origin)
@@ -5264,6 +5641,10 @@ class Runner:
         仮置き P1）。"""
         if kind == "run":
             trials = card.trial_counts.get(str(version or card.version), 1)
+        elif kind == "screening":
+            # 前さばきは試行ごとの run の判断履歴を一時の置き場に書き、読んだらすぐに消す
+            # （決定 D46-J2）ので、同時に置かれるのは試行 1 つ分（実装 PR 4 の仮置き）。
+            trials = 1
         elif kind == "reproduce":
             trials = card.trial_counts.get("1", 1)
         else:
@@ -5288,7 +5669,17 @@ class Runner:
         total = 0
         for card in ctx.cards.values():
             if self._place(ctx, card) == PLACE_AWS:
-                continue  # Mac の空きの確かめは Mac のカードにだけ（D37 §4.3）
+                # Mac の空きの確かめは Mac のカードにだけ（D37 §4.3）。ただし前さばきは AWS の
+                # カードでも Mac で走る（決定 D46-P12）ので数える。
+                proc = card.procs.get("screening")
+                if isinstance(proc, dict) and int(proc.get("slots", 0) or 0):
+                    estimate = number(proc.get("disk_estimate"))
+                    if estimate is None:
+                        estimate = self._launch_estimate(card, "screening")
+                    total += remaining_bytes(
+                        estimate, number(proc.get("disk_free_at_launch")), free_now
+                    )
+                continue
             run = card.run or {}
             if _phase(card) in {CardPhase.C4, CardPhase.C5} or (
                 run.get("launched_at") and not run.get("finished") and card.ending is not None
@@ -7602,11 +7993,7 @@ class Runner:
     def _intake(self, ctx: _Context) -> None:
         if self._stopped(ctx):
             return
-        waiting = [
-            card
-            for card in ctx.cards.values()
-            if _phase(card) in {CardPhase.C1, CardPhase.C2, CardPhase.C3}
-        ]
+        waiting = [card for card in ctx.cards.values() if _phase(card) in _ENTRANCE_PHASES]
         if waiting and not self._auto_intake(ctx):
             # 起動待ちまでの段にカードがあれば取り出さない（場所を問わず 1 枚ずつ。いまのまま）。
             # `place: auto` だけは場所ごとに数える（下の振り分けの入力 d・e。H13 (a)）。
@@ -7666,6 +8053,9 @@ class Runner:
             # その通貨の比較の基準を先に起動する（D45 §5.2 の表 2-B の F1。カードの取り出しは
             # 基準の起動の後。仮置き 9 の決定）。
             return
+        # 前さばきの設定を取り出しの時点で固定する（D46 §8.2 の「設定を固定する時点」）。形が違えば
+        # 道具の失敗で、この 1 歩では取り出さない（場所の固定より前に確かめる）。
+        screening_config = config_record(view, ctx.origin)
         details: dict[str, Any] = {}
         if place == PLACE_AUTO:
             # (4) 場所の判定（D40 §3.1.3。入力は実行器の状態と設定だけ。成績を読まない）。
@@ -7693,6 +8083,11 @@ class Runner:
             mouth=chosen.mouth,
             phase=CardPhase.C1.name,
             taken_at=format_time(ctx.now),
+            screening=(
+                None
+                if screening_config is None
+                else {"config": screening_config, "attempts": 0, "failures": []}
+            ),
         )
         ctx.cards[card.card_id] = card
         ctx.state.cards.append(card.card_id)
@@ -7765,7 +8160,7 @@ class Runner:
           カードの機械の検査の格子の上限。決定 99）の枠の見込み（起こすときと同じ上限・ディスク・
           `window_cost`）。上限・単価は起こす前の確かめ（`_cloud_plan`）と同じ AWS の口の設定。
         - c・d・e: 状態のカードを場所の記録で分けて数える（AWS で進行中 = C14 でない。入口 =
-          C1〜C3）。
+          C1〜C3 と前さばきの CS1・CS2。D46 §8.2）。
         - f: Mac の使っている枠（いまの Mac への取り出しと同じ `_used`）。
         - g: この 1 歩で研究の置き場の手入れが届いたか。
         """
@@ -7779,7 +8174,7 @@ class Runner:
         aws_lane = mac_lane = False
         for card in ctx.cards.values():
             phase = _phase(card)
-            entrance = phase in {CardPhase.C1, CardPhase.C2, CardPhase.C3}
+            entrance = phase in _ENTRANCE_PHASES
             place = self._place(ctx, card)
             if place is None:
                 # 場所の記録を読めない: AWS の進行中にも 1 枚と数える（Mac の枠は `_used` が 1 つ
