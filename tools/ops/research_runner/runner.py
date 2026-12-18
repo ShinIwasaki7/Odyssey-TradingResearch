@@ -8768,8 +8768,8 @@ class Runner:
             if trigger is None:
                 return
             # 種類ごとの数と直近の並び（D47 §5.3、決定 D47-5・D47-P5）: 毎回 main のカードから作り、
-            # 状態には起動の文として残すだけ（数を状態に持たない）。並びを作れなくても起動する
-            # （表示だけなので、起動を止めない。数は出す）。
+            # 次の起動に持ち越さない（走っている間だけ起動の文として状態に残る）。並びを作れなくても
+            # 起動する（表示だけなので、起動を止めない。数は出す）。
             kinds, unordered = kinds_for_launch(
                 view, lambda cards: self.ports.git.card_first_seen(ctx.origin, cards)
             )
