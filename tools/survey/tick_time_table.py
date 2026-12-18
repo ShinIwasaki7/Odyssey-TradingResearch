@@ -1161,6 +1161,15 @@ def counts_markdown(table: Mapping[str, Mapping[str, Mapping[str, int]]]) -> str
     return "\n".join(lines) + "\n"
 
 
+def _file_sha256(path: Path) -> str:
+    """ファイルのバイト列の SHA-256（中身は解釈しない）。"""
+    sha = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            sha.update(chunk)
+    return sha.hexdigest()
+
+
 def run(
     csv_root: Path,
     work_dir: Path,
@@ -1180,16 +1189,23 @@ def run(
         files, skipped[pair] = tick_files(csv_root, pair)
         ckpt = work_dir / f"obs_{pair}.json"
         names = [tf.path.name for tf in files]
+        partner = {"mt5_table_sha256": mt5_table.sha256, "mt5_snapshot": MT5_SNAPSHOTS[pair]}
         if ckpt.is_file():
             payload = json.loads(ckpt.read_text(encoding="utf-8"))
+            # 途中の記録は、形の版・比べ相手・入力のファイルの名前と中身（SHA-256）が
+            # 今と同じときだけ使う。
             if (
                 payload.get("work_version") == WORK_VERSION
+                and payload.get("partner") == partner
                 and [i["file"] for i in payload["inputs"]] == names
+                and [i["sha256"] for i in payload["inputs"]]
+                == [_file_sha256(f.path) for f in files]
             ):
                 log(f"{pair}: 途中の記録を使う（{ckpt}）")
                 observations[pair] = payload
                 continue
         payload = observe_pair(pair, files, reader, mt5_table, raw_rows, log)
+        payload["partner"] = partner
         tmp = ckpt.with_suffix(".json.tmp")
         tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=1), encoding="utf-8")
         tmp.replace(ckpt)

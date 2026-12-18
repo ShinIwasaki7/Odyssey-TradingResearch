@@ -492,3 +492,18 @@ def test_existing_table_with_other_content_is_not_overwritten(tmp_path: Path) ->
     with pytest.raises(tt.ScanRefused):
         _run(tmp_path, _mt5_reader())
     assert out.read_text(encoding="utf-8") == "recorded\n"
+
+
+def test_work_record_is_not_reused_when_an_input_file_changes(tmp_path: Path) -> None:
+    """同じ名前でも中身の違う tick の CSV なら、途中の記録を使わずに読み直す。"""
+    path = _write_month(tmp_path / "csv", "USDJPY", 2019, 3)
+    calls: list[str] = []
+    first = _run(tmp_path, _mt5_reader(calls=calls))
+    assert _week(first, "USDJPY", "2019-03-15")["status"] == "確認済み"
+    (tmp_path / "table.yaml").unlink()
+    _write_month(tmp_path / "csv", "USDJPY", 2019, 3, rule="EU")  # 同じ名前、別の中身
+    assert path.exists()
+    second = _run(tmp_path, _mt5_reader(calls=calls))
+    assert calls == ["USDJPY", "USDJPY"]
+    w = _week(second, "USDJPY", "2019-03-15")
+    assert (w["status"], w["rule"]) == ("確認済み", "EU")
