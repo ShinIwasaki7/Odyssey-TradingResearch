@@ -1200,6 +1200,12 @@ def run(
         "tick_files": {p: observations[p]["inputs"] for p in PAIRS},
     }
     text = render_table(judgements, _header(inputs))
+    if table_out.exists() and table_out.read_text(encoding="utf-8") != text:
+        # 表の版は 1 バイトでも変えたら別の版（D12-48）。既にある表を黙って書き換えない。
+        raise ScanRefused(
+            f"{table_out} は既にあり、中身が違う。別の版のファイル名にするか、"
+            "消してから作り直す（書き換えない）"
+        )
     table_out.parent.mkdir(parents=True, exist_ok=True)
     table_out.write_text(text, encoding="utf-8")
     table = counts(judgements)

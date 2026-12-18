@@ -483,3 +483,12 @@ def test_research_list_of_approved_tables_does_not_name_the_tick_table() -> None
         encoding="utf-8"
     )
     assert "oanda_tick_csv_time_rules" not in text
+
+
+def test_existing_table_with_other_content_is_not_overwritten(tmp_path: Path) -> None:
+    _write_month(tmp_path / "csv", "USDJPY", 2019, 3)
+    out = tmp_path / "table.yaml"
+    out.write_text("recorded\n", encoding="utf-8")
+    with pytest.raises(tt.ScanRefused):
+        _run(tmp_path, _mt5_reader())
+    assert out.read_text(encoding="utf-8") == "recorded\n"
