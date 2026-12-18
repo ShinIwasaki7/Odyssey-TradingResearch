@@ -676,3 +676,208 @@ def test_chapter_7_names_the_chapters_to_compare_without_a_design_number() -> No
     assert "<h2>2. 役割ごとの文</h2>" in page
     assert "<h2>6. 人間の原文と、カードに書かれた文</h2>" in page
     assert not re.search(r"\bD\d\d", chapter)
+
+
+# --- 7 章の細かい説明の行の画面の言葉（D43 §9.3。案） -------------------------------------
+
+#: 7 章の細かい説明の行に出うる文を作る検査の道具のモジュール（書式に合うカードに当てる検査 2〜7
+#: と同じ識別子の照合、戦略の接続の文）。書式の検査（`card.py`）の文は 7 章に出ない（下の試験）。
+_DETAIL_SOURCES = ("screening.py", "normalize.py")
+_JAPANESE = re.compile(r"[぀-ゟ゠-ヺー-ヿ一-鿿]")
+#: 画面に残してはいけない内部の名前の形（設計書の番号・決定や仮置きの番号・節の番号・事前検査の
+#: 番号・逆引用符で囲んだ項目名）。
+_INTERNAL_FORM = re.compile(
+    r"決定 ?[0-9]|仮置き ?[0-9]|\bD[0-9]+|§|第[0-9.]+節|事前検査|\bP[0-9]\b|`"
+)
+#: 括弧の外に出てよい英字の語（画面の言葉の中の形式の名前）。
+_PLAIN_ASCII_WORDS: set[str] = set()
+
+
+def _detail_source_samples() -> list[tuple[str, str]]:
+    """検査の道具が細かい説明として返しうる文の型を、ソースから 1 つずつ取り出す。
+
+    関数の中の日本語を含む文字列（f-string は埋める所を `X` にした見本）のうち、docstring・
+    道具の失敗（`ToolFailure`。7 章では「検査を呼べなかった（…）」の 1 行になる）と、照合から外した
+    出どころのメモ（`skipped.append`。画面に出ない）を除いたもの。道具に文が足されたらここに現れる。
+    """
+    import ast
+
+    root = Path(readback.__file__).resolve().parents[1] / "ops" / "hypothesis_cards"
+    samples: list[tuple[str, str]] = []
+
+    def skipped(node: ast.AST) -> bool:
+        if isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant):
+            return True  # docstring
+        if isinstance(node, ast.Call):
+            func = node.func
+            if isinstance(func, ast.Name) and func.id == "ToolFailure":
+                return True
+            if (
+                isinstance(func, ast.Attribute)
+                and func.attr == "append"
+                and isinstance(func.value, ast.Name)
+                and func.value.id == "skipped"
+            ):
+                return True
+        return False
+
+    def visit(node: ast.AST, name: str) -> None:
+        if skipped(node):
+            return
+        if isinstance(node, ast.JoinedStr):
+            text = "".join(
+                str(part.value) if isinstance(part, ast.Constant) else "X" for part in node.values
+            )
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+            text = node.value
+        else:
+            for child in ast.iter_child_nodes(node):
+                visit(child, name)
+            return
+        if _JAPANESE.search(text):
+            samples.append((name, text))
+
+    for name in _DETAIL_SOURCES:
+        tree = ast.parse((root / name).read_text(encoding="utf-8"))
+        for statement in tree.body:
+            if isinstance(statement, ast.FunctionDef | ast.ClassDef):
+                visit(statement, name)
+    return samples
+
+
+def _outside_parentheses(text: str) -> str:
+    depth, kept = 0, []
+    for character in text:
+        if character == "（":
+            depth += 1
+        elif character == "）":
+            depth -= 1
+        elif depth == 0:
+            kept.append(character)
+    return "".join(kept)
+
+
+def _assert_plain(text: str) -> None:
+    """内部の名前の形が無く、英字の名前は括弧の中だけで、文末に「。」が無い。"""
+    assert not _INTERNAL_FORM.search(text), text
+    words = set(re.findall(r"[A-Za-z_]{2,}", _outside_parentheses(text)))
+    assert words <= _PLAIN_ASCII_WORDS, (text, words)
+    assert not text.endswith("。"), text
+
+
+def test_every_detail_line_form_has_screen_words_or_has_no_internal_names() -> None:
+    """7 章に出うる細かい説明の文の型は、すべて表の言葉になるか、内部の名前を含まず元の文のまま
+    出る（D43 §9.3。案）。道具に内部の名前を含む文が足されて表に無ければ、ここが落ちる。表の行は
+    どれも道具の文の型に当たる（道具の文が変わって表の行が使われなくなっても落ちる）。"""
+    samples = _detail_source_samples()
+    assert len(set(samples)) >= 20  # 取り出しが壊れていない
+    used: set[str] = set()
+    changed = 0
+    for source, text in samples:
+        matched = [p.pattern for p, _ in readback._DETAIL_RULES if p.fullmatch(text)]
+        used.update(matched[:1])
+        screen = readback._detail_words(text)
+        if screen == text:
+            # 元の文のまま出す文は、内部の名前を含まない（「X」は見本の埋める所）。
+            assert not _INTERNAL_FORM.search(text), (source, text)
+            assert not re.findall(r"[A-Za-z_]{2,}", _outside_parentheses(text)), (source, text)
+        else:
+            changed += 1
+            _assert_plain(screen.replace("X", ""))
+    assert changed == len(readback._DETAIL_WORDS) - 1  # 戦略の接続の外枠は括弧の中だけを直す
+    assert not [p.pattern for p, _ in readback._DETAIL_RULES if p.pattern not in used]
+
+
+def test_format_errors_never_reach_chapter_7() -> None:
+    """書式の検査（検査 1。`card.py`）に落ちるカードは、詳しい説明のページを作らない（終了コード
+    2）。だから書式の検査の細かい説明の文は 7 章に出ず、表に置かない（D43 §9.3。案）。"""
+    from tools.ops.hypothesis_cards.card import CardFormatError
+
+    data = card_data()
+    data["prediction"] = "上昇の局面で 3 回に 1 回は取引する"
+    with pytest.raises(CardFormatError):
+        build(card_bytes(data), check=("不合格: 人工",))
+    with pytest.raises(CardFormatError):
+        build(card_bytes(card_data()), path="h-20261120-other-name.yaml", check=("不合格: 人工",))
+
+
+@pytest.mark.parametrize(
+    ("change", "reason", "expected"),
+    [
+        (
+            {"reaches_floor": "UNLIKELY"},
+            "CARD_EVIDENCE_UNLIKELY",
+            "証拠の要件に届く見込み（reaches_floor）に「届きそうにない」（UNLIKELY）と書かれています",
+        ),
+        (
+            {"values": [50]},
+            "CARD_GRID_SIZE",
+            "探索する値の組み合わせ（試行）の数が 4〜6 ではありません",
+        ),
+    ],
+)
+def test_a_real_check_shows_the_detail_lines_in_words(
+    change: dict[str, Any], reason: str, expected: str
+) -> None:
+    """本物の検査（リポジトリの設定に当てる）に落ちる人工のカードで、7 章の細かい説明の行に
+    内部の名前が残らない（D43 §9.3。案）。"""
+    from tests.fixtures.hypothesis_cards import REPO_ROOT
+
+    data = card_data()
+    if "reaches_floor" in change:
+        data["evidence_estimate"]["reaches_floor"] = change["reaches_floor"]
+    else:
+        data["grid"]["axes"][0]["values"] = change["values"]
+    lines = readback._screen_checker(REPO_ROOT)(card_bytes(data), None)
+    assert lines == (f"不合格: {readback._CHECK_REASON_WORDS[reason]}", expected)
+    page = build(card_bytes(data), check=lines).html
+    chapter = page.split("<h3>機械の検査の結果</h3>", 1)[1].split("</section>", 1)[0]
+    assert f"<li>{expected}</li>" in chapter
+    for line in lines[1:]:
+        _assert_plain(line)
+
+
+def test_detail_words_keep_values_and_leave_other_lines_as_they_are() -> None:
+    """数・使用箇所の名前・パスなど文の中身は変えず、表に無い文と内部の名前を含まない文は元のまま。
+    括弧の中の戦略の接続の文も言葉にする（D43 §9.3。案）。"""
+    words = readback._detail_words
+    assert words("試行の数が研究ポリシーの上限を超える（事前検査 P7）") == (
+        "試行の数が研究ポリシーの上限を超えます"
+    )
+    assert words("試行 3 の複雑さが上限の外（事前検査 P6）") == "試行 3 の複雑さが上限の外です"
+    assert words("戦略の接続が成り立たない（使用箇所 'ema' の `inputs` が mapping でない）") == (
+        "戦略の接続が成り立たない（使用箇所 'ema' の入力（inputs）が、項目と値の組の形では"
+        "ありません）"
+    )
+    assert words("戦略の接続が成り立たない（`roles` が mapping でない）") == (
+        "戦略の接続が成り立たない（役割（roles）が、項目と値の組の形ではありません）"
+    )
+    assert words("戦略の接続が成り立たない（使用箇所 'ema' の接続が輪になる）") == (
+        "戦略の接続が成り立たない（使用箇所 'ema' の接続が輪になる）"
+    )
+    assert words("既出の規則と同じ（configs/strategies/x_v1.yaml）") == (
+        "既出の規則と同じ（configs/strategies/x_v1.yaml）"
+    )
+    assert words("人工の、表に無い文（決定 1）") == "人工の、表に無い文（決定 1）"
+    for _source, screen in readback._DETAIL_WORDS:
+        assert not screen.endswith("。"), screen
+
+
+def test_the_check_command_still_prints_the_tool_lines(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`check` コマンドの端末の出力（AI のカードの書き手が読む）は、理由の識別子と検査の道具の
+    元の文のまま（D43 §9.3。画面だけを直す）。"""
+    from tools.ops.hypothesis_cards import cli, screening
+
+    lines = tuple(source for source, _screen in readback._DETAIL_WORDS)
+    monkeypatch.setattr(
+        cli,
+        "screen_card",
+        lambda *_args, **_kwargs: screening.Screening("CARD_GRID_SIZE", lines),
+    )
+    card = tmp_path / "h-20261120-dual-ema.yaml"
+    card.write_bytes(card_bytes(card_data()))
+    assert cli.main(["--repo", str(tmp_path), "check", str(card)]) == 1
+    printed = capsys.readouterr().out
+    assert printed == "不合格: CARD_GRID_SIZE\n" + "".join(f"  - {line}\n" for line in lines)
