@@ -59,6 +59,7 @@ from odyssey_fx.evaluation.adapters.fs_store import (
     FileSystemResultRepository,
     TrialLedgerPlace,
     evaluation_directory,
+    read_baseline_comparison,
     read_experiment_manifest,
     read_experiment_outcome,
     read_ledger_binding,
@@ -82,6 +83,15 @@ from odyssey_fx.evaluation.application.ports import (
     ManifestReadFailure,
     TrialLedgerContents,
     TrialLedgerReadFailure,
+)
+from odyssey_fx.evaluation.domain.baseline_comparison import (
+    COMPARED_METRICS,
+    BaselineComparisonReport,
+    BaselineState,
+    ComparedValue,
+    ValueMissing,
+    baseline_comparison_digest,
+    is_baseline_experiment,
 )
 from odyssey_fx.evaluation.domain.diagnostics import (
     SwapFact,
@@ -674,6 +684,8 @@ class _Inputs:
     regimes: RegimeReport | str | None = None
     #: 取引の診断の成果物（結末記録のダイジェストと照合済み。表示できなければ理由。D44 §6.1）。
     trade_diagnostics: TradeDiagnosticsReport | str | None = None
+    #: 基準との比べの成果物（結末記録のダイジェストと照合済み。表示できなければ理由。D45 §7.1）。
+    baseline_comparison: BaselineComparisonReport | str | None = None
 
     @property
     def purpose(self) -> StandardPurpose:
@@ -2700,6 +2712,9 @@ def _diagnosis_lines(inputs: _Inputs) -> list[str]:
     # 取引の診断は局面の小見出しの前に置く（D44 §6.1、見本 `D44_mockup/diagnostics_sample.html`）。
     lines.extend(["", "### 取引の診断（判定に使わない）", ""])
     lines.extend(_trade_diagnostics_lines(inputs))
+    # 基準との比べは取引の診断の後、局面の前に置く（D45 §7.1、仮置き 7 の決定。実装 A-3）。
+    lines.extend(["", "### 基準との比べ（判定に使わない）", ""])
+    lines.extend(_baseline_lines(inputs))
     if inputs.regimes is not None and not inputs.stopped:
         lines.extend(["", "### 局面（判定に使わない）", ""])
         lines.extend(_regime_lines(inputs.regimes))
@@ -3476,6 +3491,251 @@ def _trade_diagnostics_of(
     return report
 
 
+def _baseline_comparison_of(
+    directory: Path,
+    outcome: ExperimentOutcome | None,
+    variant: Variant,
+    roots: tuple[Path, ...],
+) -> BaselineComparisonReport | str | None:
+    """組の基準との比べの成果物を読み、結末記録のダイジェストと照合する（D45 §7.1）。
+
+    結末記録にダイジェストが無く成果物も無ければ `None`（基準との比べの実装より前の版か、基準の
+    実験そのもの。仮置き 16 の決定）。読めない・ダイジェストが無い・一致しないときは理由（取引の
+    診断の成果物と同じ扱い。判定の節は結末記録から作るので変わらない）。結末記録が無い（途中で
+    止まった）版の成果物は信じない。
+    """
+    recorded = (
+        {}
+        if outcome is None
+        else {item.variant: item.digest for item in outcome.baseline_comparison}
+    )
+    expected = recorded.get(variant)
+    try:
+        report = read_baseline_comparison(directory, variant)
+    except KernelValueError as exc:
+        return f"基準との比べの成果物を読めない（{_scrub(str(exc), roots)}）"
+    if report is None:
+        return None if expected is None else "基準との比べの成果物が無い"
+    if outcome is None:
+        return None
+    if expected is None:
+        return "結末記録に基準との比べの成果物のダイジェストが無い"
+    if baseline_comparison_digest(report) != expected:
+        return "基準との比べの成果物が結末記録のダイジェストと一致しない（成果物が書き換わった）"
+    return report
+
+
+# --- 順9 診断の小見出し「基準との比べ」（D45 §5.3・§5.4・§6.3・§7.1。実装 A-3）--------------------
+
+#: 基準との比べの小見出しの定型の注記（D45 §5.4・§5.6・§6.3、決定 D45-7・D45-8）。
+_BASELINE_NOTE: Final = (
+    "同じ通貨・同じ期間（fold）・同じ費用とリスク量で走らせた単純なブレイクアウトの戦略（基準）と、"
+    "この版を同じ組どうしで並べた表で、判定には使わない（D45 §5.6、決定 D45-8）。基準との差は"
+    "「この版 − 基準」"
+)
+_BASELINE_READING: Final = (
+    "似すぎの印を付ける線は置かず、値だけを出す（決定 D45-7）。相関と重なりの割合がともに高く、"
+    "差の表で基準より良い点が無い版は、基準とほぼ同じ動きかもしれないものとして読む",
+    "取引の少ない案は建玉の無い日が多く、相関が低く出やすい。相関が低いことは別の案である証拠に"
+    "ならない。両方に建玉のある日の割合と合わせて読む",
+    "基準に勝ったことは、優位性がある証拠ではない。基準は相場の流れに乗る戦略の 1 種類だけである",
+    "基準もこの版も同じ研究期間で走っている。ここでの差は独立した確認ではない（D45 §6.2）",
+)
+_COMPARED_NAMES: Final[Mapping[MetricId, str]] = {
+    MetricId.NET_RETURN_RATE: "純収益率",
+    MetricId.MAX_DRAWDOWN_MTM_RATE_PEAK: "最大ドローダウン率",
+    MetricId.ANNUALIZED_DOWNSIDE_RATIO: "年率化下側偏差比率",
+    MetricId.PROFIT_FACTOR: "プロフィットファクター",
+    MetricId.TRADE_COUNT: "取引件数",
+}
+_MISSING_NAMES: Final[Mapping[str, str]] = {
+    MetricUnavailableReason.NO_TRADES.value: "取引が無い",
+    MetricUnavailableReason.NO_OBSERVATIONS.value: "日数が足りない",
+    MetricUnavailableReason.UNDEFINED_DENOMINATOR.value: (
+        "分母が 0（負けが無い・ばらつきが無いなど）"
+    ),
+    MetricUnavailableReason.INPUT_NOT_AVAILABLE.value: "入力が無い",
+    ValueMissing.PATH_INCOMPLETE.value: "経路が終わっていない",
+    ValueMissing.NO_SELECTION.value: "選ばれた試行が無い",
+    ValueMissing.NOT_RECORDED.value: "記録に無い",
+}
+_BASELINE_STATE_TEXT: Final[Mapping[BaselineState, str]] = {
+    BaselineState.NO_BASELINE: "基準がまだ無い",
+    BaselineState.IN_PROGRESS: "基準がまだ無い（作っている途中）",
+    BaselineState.NOT_MADE: "基準が作れない",
+    BaselineState.UNAVAILABLE: "基準との比べを出せない",
+}
+
+
+def _missing_text(code: str | None) -> str:
+    name = _MISSING_NAMES.get(code or "", None)
+    return f"値なし（{name if name is not None else code}）"
+
+
+def _compared_cell(metric: MetricId, value: Decimal | None, missing: str | None) -> str:
+    if value is None:
+        return _missing_text(missing)
+    if metric is MetricId.TRADE_COUNT:
+        return format(value, "f")
+    return _fixed(value)
+
+
+def _difference_cell(item: ComparedValue) -> str:
+    if item.difference is None:
+        sides = [
+            f"{label}: {_MISSING_NAMES.get(code, code)}"
+            for label, code in (("この版", item.card_missing), ("基準", item.baseline_missing))
+            if code is not None
+        ]
+        return f"値なし（{'、'.join(sides)}）"
+    text = _compared_cell(item.metric, item.difference, None)
+    return text if text.startswith("-") or text == "0" else f"+{text}"
+
+
+def _baseline_absent(inputs: _Inputs) -> str | None:
+    """基準との比べを出さない理由（D45 §9・仮置き 16 の決定）。出すなら `None`。"""
+    if is_baseline_experiment(inputs.manifest.experiment_name):
+        return "この実験は比較の基準そのものなので、基準との比べは出さない（D45 §5）"
+    if inputs.stopped:
+        return (
+            "この版には基準との比べが無い（実行が途中で止まった。結末記録の無い成果物は表示しない）"
+        )
+    if inputs.baseline_comparison is None:
+        return (
+            "この版の run には基準との比べが無い（基準との比べの実装より前に走った版。過去の版は"
+            "作り直さない。D45 §9、仮置き 16 の決定）"
+        )
+    return None
+
+
+def _baseline_lines(inputs: _Inputs) -> list[str]:
+    """順9 の小見出し「基準との比べ（判定に使わない）」の本文（D45 §5.3・§5.4・§6.3・§7.1）。
+
+    保存済みの成果物を写すだけで、計算し直さない。
+    """
+    lines = [_BASELINE_NOTE + "。", ""]
+    absent = _baseline_absent(inputs)
+    if absent is not None:
+        lines.append(absent)
+        return lines
+    report = inputs.baseline_comparison
+    if isinstance(report, str):
+        lines.append(f"基準との比べの成果物を表示できない: {report}")
+        return lines
+    if report is None:  # pragma: no cover - 上の `_baseline_absent` で返した
+        return lines
+    key = report.key
+    definition = (
+        "基準の定義が無い"
+        if key.definition is None
+        else f"基準の定義 {_code(key.definition)} の版 {key.definition_version}"
+    )
+    lines.append(
+        f"- 基準の鍵: 通貨 {key.symbol}、研究ポリシーの版 {key.research_policy_version}、"
+        f"研究用 snapshot の組（標準 {_code(key.standard_snapshot[:12])}・候補"
+        f" {_code(key.candidate_snapshot[:12])}）、{definition}（鍵が完全に一致する基準とだけ"
+        "比べる。D45 §5.2）"
+    )
+    if key.experiment_name is not None:
+        lines.append(f"- 基準の実験: {_code(key.experiment_name)}")
+    if report.state is not BaselineState.COMPARED:
+        detail = _scrub(report.detail or "", inputs.roots)
+        lines.append(f"- {_BASELINE_STATE_TEXT[report.state]}: {detail}（判定は変わらない）")
+        return lines
+    commit = report.baseline_git_commit or ""
+    lines.extend(
+        [
+            f"- 基準を作ったコードの版: {_code(commit[:12]) if commit else '記録に無い'}"
+            "（研究ポリシーの版・基準の定義の版・"
+            "snapshot が変わったときだけ作り直す。コードの変更だけでは作り直さない）",
+            "- 率と比率は小数で出す（0.01 = 1%）。値が無い項目は 0 で埋めず、理由を括弧に書く",
+            "",
+            "##### 経路の差（この版 − 基準）",
+            "",
+        ]
+    )
+    lines.extend(
+        _table(
+            ["項目", "この版", "基準", "差（この版 − 基準）"],
+            [
+                [
+                    "経路の" + _COMPARED_NAMES[item.metric],
+                    _compared_cell(item.metric, item.card, item.card_missing),
+                    _compared_cell(item.metric, item.baseline, item.baseline_missing),
+                    _difference_cell(item),
+                ]
+                for item in report.path
+            ],
+        )
+    )
+    lines.extend(
+        [
+            "",
+            "経路は各 fold の検証区間を選ばれた試行で口座をつないで走らせた連続の資産の並び。"
+            "年率化下側偏差比率は経路の取引日ごとの資産に #23 の式を当てた値、プロフィット"
+            "ファクターは経路の取引の集合の勝ちの合計 ÷ 負けの合計（研究ポリシーの経路の条件と"
+            "同じ値）。",
+            "",
+            "##### fold ごとの差（各 fold の選ばれた試行の検証区間の run。この版 − 基準）",
+            "",
+        ]
+    )
+    header = ["fold", *(f"{_COMPARED_NAMES[metric]}の差" for metric in COMPARED_METRICS[:-1])]
+    header.append("取引件数（この版 / 基準）")
+    rows: list[list[object]] = []
+    for fold in report.folds:
+        row: list[object] = [fold.fold_index]
+        for item in fold.values:
+            if item.metric is MetricId.TRADE_COUNT:
+                row.append(
+                    f"{_compared_cell(item.metric, item.card, item.card_missing)} / "
+                    f"{_compared_cell(item.metric, item.baseline, item.baseline_missing)}"
+                )
+            else:
+                row.append(_difference_cell(item))
+        rows.append(row)
+    lines.extend(_table(header, rows) if rows else ["fold が無い。"])
+    daily = report.daily
+    if daily is None:  # pragma: no cover - 比べた成果物は日ごとの比べを持つ
+        return lines
+    sides = [
+        f"{label}の日次の系列が作れない（{_MISSING_NAMES.get(code, code)}）"
+        for label, code in (
+            ("この版", daily.card_days_missing),
+            ("基準", daily.baseline_days_missing),
+        )
+        if code is not None
+    ]
+    correlation = (
+        _missing_text(daily.correlation_missing)
+        if daily.correlation is None
+        else _fixed(daily.correlation)
+    )
+    overlap = (
+        _missing_text(daily.overlap_missing)
+        if daily.overlap_ratio is None
+        else f"{_fixed(daily.overlap_ratio)}"
+        f"（{daily.common_days} 日のうち {daily.both_held_days} 日）"
+    )
+    lines.extend(
+        [
+            "",
+            "##### 日ごとの損益の相関と、両方に建玉のある日の割合",
+            "",
+            f"- 両方の経路の日次の収益率が揃う取引日: {daily.common_days} 日"
+            + (f"（{'、'.join(sides)}）" if sides else ""),
+            f"- 日ごとの損益の相関（揃う取引日の日次の収益率のピアソンの相関）: {correlation}",
+            f"- 両方に建玉のある日の割合（重なりの割合）: {overlap}",
+            "",
+            f"- 並べた差の数: 経路 {len(report.path)} 個 ＋ fold ごと"
+            f" {sum(len(fold.values) for fold in report.folds)} 個。並べる数が多いほど、偶然の差が "
+            "1 つ以上大きく見えやすい",
+        ]
+    )
+    lines.extend(f"- {note}" for note in _BASELINE_READING)
+    return lines
+
+
 # --- 順9 診断の小見出し「局面」（研究ポリシー第 5 版。D24 §5.4、決定 141・165）----------------
 
 #: 局面の表示名（D24 §5.1 の 6 局面と付けられないとき。仮置き 13 の名前を括弧書きする）。
@@ -3861,6 +4121,7 @@ def build_search_report(
             calendar=calendar,
             regimes=_regimes_of(directory, outcome, variant, standard, roots),
             trade_diagnostics=_trade_diagnostics_of(directory, outcome, variant, roots),
+            baseline_comparison=_baseline_comparison_of(directory, outcome, variant, roots),
         )
 
     report = _Report(variants=Paired.build(inputs_of))

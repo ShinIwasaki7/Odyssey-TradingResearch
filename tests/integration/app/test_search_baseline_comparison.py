@@ -1,0 +1,265 @@
+"""基準との比べの成果物と表示の結合テスト（人工データ。D45 §5.2・§5.3・§7.1・§10、実装 A-3）。
+
+T02 の人工データの作業場（足の 4 本値は取引が起きる人工の価格表 `trending_bars`。取引の診断の結合
+テストと同じ）に候補の組の snapshot と人工の基準の定義
+（`configs/baselines/breakout_both_h1_v1.yaml`。**試験用の定義で、宣言のパスは読まない**）を
+置き、試験用の研究ポリシー版 3（2 fold。**テスト用であり研究ポリシーではない**）を指す探索の
+実験を 1 試行で走らせる。
+
+1. 基準の実験が無い成果物の置き場でカードの実験を走らせる → 組ごとの成果物は「基準がまだ無い」
+   （表 2-B の B0 × F5）で、鍵（通貨・研究ポリシーの版・snapshot の組・定義の版）と基準の実験の
+   識別子を持つ。結末記録はそのダイジェストを持つ。
+2. 同じ鍵の基準の実験（識別子は 1 の鍵のもの。**試験ではカードと同じ戦略・同じ格子**）を走らせて
+   から、同じ置き場でカードの実験を走らせる → 「比べた」（B2）。カードと基準が同じ戦略なので、両方に
+   値のある項目の差はすべて 0、日ごとの損益の相関は 1（ばらつきがあれば）、両方に建玉のある日は
+   カードが建玉を持った日と同じ数。
+3. 先読みを持ち込まないことの確かめ（D45 §10）: 基準があってもなくても、カードの選定・判定・run の
+   識別子・結果のダイジェストは同じ（比べは判定の入力にならない）。
+4. レポートの順 9 に小見出し「基準との比べ（判定に使わない）」が取引の診断の後に出て、判定の節
+   （順 1〜8）には出ない。基準の実験そのもののレポートは「基準そのもの」と書く。
+
+人工データだけを使う（成績の値は確かめない。差が 0 であること・件数・構造だけを見る）。
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass, fields, replace
+from decimal import Decimal
+from pathlib import Path
+from typing import Final
+
+import pytest
+
+from odyssey_fx.app import baseline_source
+from odyssey_fx.common.errors import KernelValueError
+from odyssey_fx.evaluation.adapters.fs_store import (
+    read_baseline_comparison,
+    read_experiment_outcome,
+    read_unit_records,
+)
+from odyssey_fx.evaluation.domain.baseline_comparison import (
+    COMPARED_METRICS,
+    BaselineComparisonReport,
+    BaselineState,
+    baseline_comparison_digest,
+)
+from odyssey_fx.evaluation.domain.variant import VARIANTS, Variant
+from tests.fixtures.acceptance import t02_workspace
+from tests.fixtures.acceptance.t02_run import raw_bars
+from tests.fixtures.acceptance.t02_workspace import T02Workspace, accept_candidate, build_workspace
+from tests.fixtures.evaluation.search_experiments import (
+    _run,
+    install_policy_v3,
+    write_search_experiment,
+)
+from tests.integration.app.test_search_artifact_identity_trending import trending_bars
+
+ONE_TRIAL: Final = (
+    "    - {instance: m15_ema, parameter: period, values: [10]}\n"
+    "    - {instance: stop_level, parameter: lookback, values: [10]}"
+)
+_SYMBOLS: Final = ("USDJPY", "EURJPY", "GBPJPY", "AUDJPY", "EURUSD", "GBPUSD", "AUDUSD", "USDCHF")
+#: 試験用の基準の定義（人工。宣言のパスは比べでは読まない）。
+_DEFINITION: Final = (
+    'schema_version: 1\ndefinition: "breakout_both_h1"\ndefinition_version: 1\ntimeframe: "1h"\n'
+    "strategies:\n"
+    + "".join(f'  {symbol}: "configs/strategies/x_{symbol.lower()}.yaml"\n' for symbol in _SYMBOLS)
+    + 'grid:\n  axes:\n    - {instance: "channel", parameter: "lookback", values: [24]}\n'
+)
+
+
+@dataclass(frozen=True)
+class _Setup:
+    workspace: T02Workspace
+    without: Path
+    with_baseline: Path
+    baseline_name: str
+    candidate: str
+    codes: tuple[int, ...]
+    output: str
+
+
+def _write(workspace: T02Workspace, name: str, candidate: str) -> Path:
+    return write_search_experiment(
+        workspace.repo,
+        f"{name}.yaml",
+        experiment_id=name,
+        policy_version=3,
+        axes=ONE_TRIAL,
+        max_trials=1,
+        candidate_snapshot=candidate,
+    )
+
+
+def _version(out: Path, name: str) -> Path:
+    return out / f"runs/experiments/{name}/v1"
+
+
+@pytest.fixture(scope="module")
+def setup(tmp_path_factory: pytest.TempPathFactory) -> _Setup:
+    root = tmp_path_factory.mktemp("search-baseline-comparison")
+    sealed = t02_workspace.sealed_raw_bars
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(t02_workspace, "raw_bars", lambda: trending_bars(raw_bars()))
+        patch.setattr(t02_workspace, "sealed_raw_bars", lambda: trending_bars(sealed()))
+        workspace = build_workspace(root)
+        candidate = accept_candidate(workspace, root / "candidate")
+    install_policy_v3(workspace.repo)
+    ledger = workspace.repo / "research" / "trial_ledger.jsonl"
+    ledger.parent.mkdir(parents=True, exist_ok=True)
+    ledger.write_bytes(b"")
+    definition = workspace.repo / "configs/baselines/breakout_both_h1_v1.yaml"
+    definition.parent.mkdir(parents=True, exist_ok=True)
+    definition.write_text(_DEFINITION, encoding="utf-8")
+    without = root / "without"
+    code_a, out_a = _run(workspace, _write(workspace, "card_before", candidate), without)
+    first = read_baseline_comparison(_version(without, "card_before"), Variant.STANDARD)
+    assert first is not None and first.key.experiment_name is not None, out_a
+    name = first.key.experiment_name
+    with_baseline = root / "with_baseline"
+    code_b, out_b = _run(workspace, _write(workspace, name, candidate), with_baseline)
+    code_c, out_c = _run(workspace, _write(workspace, "card_after", candidate), with_baseline)
+    return _Setup(
+        workspace=workspace,
+        without=without,
+        with_baseline=with_baseline,
+        baseline_name=name,
+        candidate=candidate,
+        codes=(code_a, code_b, code_c),
+        output=out_a + out_b + out_c,
+    )
+
+
+def _report(out: Path, name: str, variant: Variant) -> BaselineComparisonReport:
+    report = read_baseline_comparison(_version(out, name), variant)
+    assert report is not None
+    return report
+
+
+def test_all_runs_finish(setup: _Setup) -> None:
+    assert setup.codes == (0, 0, 0), setup.output
+
+
+def test_without_the_baseline_the_card_says_there_is_no_baseline_yet(setup: _Setup) -> None:
+    directory = _version(setup.without, "card_before")
+    outcome = read_experiment_outcome(directory)
+    assert outcome is not None
+    assert [item.variant for item in outcome.baseline_comparison] == list(VARIANTS)
+    for item in outcome.baseline_comparison:
+        report = _report(setup.without, "card_before", item.variant)
+        assert baseline_comparison_digest(report) == item.digest
+        assert report.state is BaselineState.NO_BASELINE
+        assert report.key.definition == "breakout_both_h1" and report.key.definition_version == 1
+        assert report.key.research_policy_version == 3
+        assert report.path == () and report.daily is None
+    saved = json.loads((directory / "experiment_outcome.json").read_text(encoding="utf-8"))
+    assert set(saved["baseline_comparison"][0]) == {"variant", "digest"}
+
+
+def test_the_baseline_experiment_itself_has_no_comparison(setup: _Setup) -> None:
+    directory = _version(setup.with_baseline, setup.baseline_name)
+    outcome = read_experiment_outcome(directory)
+    assert outcome is not None and outcome.baseline_comparison == ()
+    assert read_baseline_comparison(directory, Variant.STANDARD) is None
+    saved = json.loads((directory / "experiment_outcome.json").read_text(encoding="utf-8"))
+    assert "baseline_comparison" not in saved
+    text = (directory / "report.md").read_text(encoding="utf-8")
+    assert text.count("この実験は比較の基準そのものなので、基準との比べは出さない") == 2
+
+
+def test_with_the_same_strategy_as_baseline_every_difference_is_zero(setup: _Setup) -> None:
+    for variant in VARIANTS:
+        report = _report(setup.with_baseline, "card_after", variant)
+        assert report.state is BaselineState.COMPARED, report.detail
+        assert report.key.experiment_name == setup.baseline_name
+        assert isinstance(report.baseline_git_commit, str)  # 試験の作業場は git の外なので空
+        assert [item.metric for item in report.path] == list(COMPARED_METRICS)
+        values = [item for item in report.path if item.difference is not None]
+        values += [
+            item for fold in report.folds for item in fold.values if item.difference is not None
+        ]
+        assert values, "両方に値のある項目が 1 つも無い"
+        assert all(item.difference == 0 for item in values)
+        assert all(item.card == item.baseline for item in values)
+        daily = report.daily
+        assert daily is not None and daily.common_days > 0
+        assert daily.both_held_days > 0
+        assert daily.overlap_ratio == Decimal(daily.both_held_days) / Decimal(daily.common_days)
+        if daily.correlation is not None:
+            assert abs(daily.correlation - 1) < Decimal("1e-20")
+
+
+def test_the_comparison_does_not_change_the_judgement_or_the_runs(setup: _Setup) -> None:
+    """先読みを持ち込まないことの確かめ（D45 §10）: 基準の有無で判定・選定・run が同じ。"""
+    before = read_experiment_outcome(_version(setup.without, "card_before"))
+    after = read_experiment_outcome(_version(setup.with_baseline, "card_after"))
+    assert before is not None and after is not None
+    assert before.search is not None and after.search is not None
+    assert before.status is after.status
+    for variant in VARIANTS:
+        one, two = before.search.variants.of(variant), after.search.variants.of(variant)
+        for item in fields(one):
+            if item.name != "path":
+                assert getattr(one, item.name) == getattr(two, item.name), (variant, item.name)
+        # 経路の区間の run は、基準の実験が先に同じ設定で走らせた run を再利用する（試験ではカードと
+        # 基準が同じ戦略のため。D07 §19.6）。再利用の印のほかは同じ。
+        assert [replace(row, run_reused=None) for row in one.path.segments] == [
+            replace(row, run_reused=None) for row in two.path.segments
+        ]
+        assert (one.path.end, one.path.metrics, one.path.trade_count, one.path.final_balance) == (
+            two.path.end,
+            two.path.metrics,
+            two.path.trade_count,
+            two.path.final_balance,
+        )
+    assert before.search.combined == after.search.combined
+    for variant in VARIANTS:
+        _, runs_before = read_unit_records(_version(setup.without, "card_before"), variant)
+        _, runs_after = read_unit_records(_version(setup.with_baseline, "card_after"), variant)
+        assert {key: (r.run_id, r.result_digest) for key, r in runs_before.items()} == {
+            key: (r.run_id, r.result_digest) for key, r in runs_after.items()
+        }
+
+
+def test_the_report_shows_the_comparison_only_in_the_diagnosis(setup: _Setup) -> None:
+    text = (_version(setup.with_baseline, "card_after") / "report.md").read_text(encoding="utf-8")
+    judged, diagnosis = text.split("## 9. 診断（判定に使わない）")
+    assert "基準との比べ" not in judged
+    assert diagnosis.count("#### 基準との比べ（判定に使わない）") == 2
+    assert diagnosis.count("経路の差（この版 − 基準）") == 2
+    assert diagnosis.count("日ごとの損益の相関と、両方に建玉のある日の割合") == 2
+    assert diagnosis.count("基準を作ったコードの版") == 2
+    assert diagnosis.count("似すぎの印を付ける線は置かず") == 2
+    for section in diagnosis.split("#### 基準との比べ（判定に使わない）")[1:]:
+        assert section.index("経路の差") > 0
+    # 取引の診断の後、局面の前（版 3 の実験に局面は無い）に置く。
+    assert diagnosis.index("#### 取引の診断（判定に使わない）") < diagnosis.index(
+        "#### 基準との比べ（判定に使わない）"
+    )
+    before = (_version(setup.without, "card_before") / "report.md").read_text(encoding="utf-8")
+    expected = "基準がまだ無い: この実験の成果物の置き場に、鍵の一致する基準の実験が無い"
+    assert before.count(expected) == 2
+
+
+def test_a_comparison_that_cannot_be_made_does_not_stop_the_card(
+    setup: _Setup, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """比べを組み立てられなくても、カードの実行・判定・結末記録は止まらない（仮置き 15 の決定）。
+
+    基準を探す口が構造エラーを出す人工の故障を入れる。成果物は「出せない（理由）」になる。
+    """
+
+    def broken(self: object, variant: Variant) -> object:
+        raise KernelValueError("an artificial failure of the baseline lookup")
+
+    monkeypatch.setattr(baseline_source.FileSystemBaselineSource, "lookup", broken)
+    experiment = _write(setup.workspace, "card_broken", setup.candidate)
+    code, output = _run(setup.workspace, experiment, setup.with_baseline)
+    assert code == 0, output
+    outcome = read_experiment_outcome(_version(setup.with_baseline, "card_broken"))
+    assert outcome is not None and outcome.search is not None
+    for variant in VARIANTS:
+        report = _report(setup.with_baseline, "card_broken", variant)
+        assert report.state is BaselineState.UNAVAILABLE
+        assert report.detail is not None and "組み立てられない" in report.detail

@@ -2,8 +2,10 @@
   "files": {
     "execution.lock": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
     "experiment_manifest.json": "f7db491d43e284b69459d80a2519e8120396daa3e872441e1b9d507a866f2cc1",
-    "experiment_outcome.json": "9c4dc66d94cca3cba8215cdf410915e4abfb1ec4a93d6565f209dbb96497cb1f",
-    "report.md": "82f6c3c40bfcd8f8358587902e8296cd6f7ba67b92383bfa9efd6ddcde5172de",
+    "experiment_outcome.json": "a6277567c4bf4ffac263c343bd68e20202bc893c93a38f3612319899f81ced39",
+    "report.md": "382effaae4c39c954c07a76646e6259e932da2f29a5d0cc2fe3bd895ae79aef4",
+    "search/baseline_comparison_candidate.json": "47625cde57d931e88445a694f6af372d04d7be8b6e696476b6644711ad6dabbe",
+    "search/baseline_comparison_standard.json": "615aaf75d713d0b0a41163cbfc8bd35047a955d1a63143518f7da055d74853c6",
     "search/candidate/path/s0.json": "4495de1911de74308e4bbf9bb39d22f02195d9183b01d829128e1276b29cd29d",
     "search/candidate/path/s0.start.json": "ca05f5fc7ddee7117b5af319abe4b4e1345ba32b3c84ba9b68971daf538fef6c",
     "search/candidate/selection_f0.json": "56dc00f2cb32ea55e7b011f06beeef2f9a1e65b970dacff2df42b472c4341f93",

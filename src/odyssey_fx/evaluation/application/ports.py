@@ -26,6 +26,7 @@ from odyssey_fx.common.money import Money
 from odyssey_fx.common.refs import ConfigDigest, ContentDigest, SnapshotRef
 from odyssey_fx.common.time import Interval, UtcTime
 from odyssey_fx.evaluation.application.manifest import EvaluationTable, RunEvaluationId
+from odyssey_fx.evaluation.domain.baseline_comparison import BaselineComparisonReport
 from odyssey_fx.evaluation.domain.experiment import ExperimentManifest, ExperimentOutcome
 from odyssey_fx.evaluation.domain.metrics import CategoryCount, MetricRecord
 from odyssey_fx.evaluation.domain.path import PathSegmentEnd, PathSegmentStart
@@ -520,6 +521,14 @@ class ExperimentStore(Protocol):
 
         正規化エンコード（D02 §9.3）の JSON で書く。結末記録にはその値のダイジェストだけを入れる。
         既にあれば何も書かずに失敗する（R4）。書いたファイルのバイト数を返す（D44 §7.3 の計測）。
+        """
+        ...
+
+    def write_baseline_comparison(self, report: BaselineComparisonReport) -> None:
+        """組の基準との比べの成果物 `search/baseline_comparison_<組>.json` を書く（D45 §7.1）。
+
+        取引の診断の成果物と同じく、正規化エンコード（D02 §9.3）の JSON で書き、結末記録にはその値の
+        ダイジェストだけを入れる。既にあれば何も書かずに失敗する（R4）。
         """
         ...
 
