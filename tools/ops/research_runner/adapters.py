@@ -30,7 +30,7 @@ from pathlib import Path
 from typing import Any, Final
 
 from tools.ops.hypothesis_cards.generate import PreregChecks
-from tools.ops.hypothesis_cards.queue import first_seen_times
+from tools.ops.hypothesis_cards.queue import first_seen_any_place, first_seen_times
 from tools.ops.hypothesis_cards.repo import RepoView, ToolFailure
 from tools.ops.hypothesis_cards.screening import Verification
 from tools.ops.research_runner.detached import command_line
@@ -148,6 +148,9 @@ class LocalGit:
 
     def first_seen_times(self, ref: str, card_ids: Sequence[str]) -> dict[str, int]:
         return first_seen_times(self.repo, ref, card_ids)
+
+    def card_first_seen(self, ref: str, card_ids: Sequence[str]) -> dict[str, int]:
+        return first_seen_any_place(self.repo, ref, card_ids)
 
     def is_ancestor(self, ancestor: str, descendant: str) -> bool:
         completed = _run(

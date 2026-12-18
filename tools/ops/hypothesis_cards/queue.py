@@ -30,6 +30,7 @@ __all__ = [
     "ai_capacity",
     "available_card_id",
     "card_path",
+    "first_seen_any_place",
     "first_seen_times",
     "may_take",
     "move",
@@ -142,6 +143,40 @@ def first_seen_times(repo: Path, ref: str, card_ids: Iterable[str]) -> dict[str,
         lines = completed.stdout.split()
         if completed.returncode != 0 or not lines:
             raise ToolFailure(f"{path} が {ref} の first-parent の履歴に無い")
+        times[card_id] = int(lines[0])
+    return times
+
+
+def first_seen_any_place(repo: Path, ref: str, card_ids: Iterable[str]) -> dict[str, int]:
+    """カードが `ref` の first-parent の履歴で初めて現れたコミットの時刻（置き場は問わない）。
+
+    待ち行列・取り出し済み・終わりの 3 つのパスを 1 回の `git log` に渡し、最初の行を読む（D47
+    §5.3 の 2 の順。取り出し済み・終わりのカードも、待ち行列に入った時刻になる）。履歴に無ければ
+    道具の失敗。
+    """
+    times: dict[str, int] = {}
+    for card_id in card_ids:
+        paths = [card_path(place, card_id) for place in CARD_PLACES]
+        completed = subprocess.run(  # noqa: S603 - 固定の git の部分命令とカードのパス
+            [
+                "git",
+                "-C",
+                str(repo),
+                "log",
+                "--first-parent",
+                "--reverse",
+                "--format=%ct",
+                ref,
+                "--",
+                *paths,
+            ],  # noqa: S607
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        lines = completed.stdout.split()
+        if completed.returncode != 0 or not lines:
+            raise ToolFailure(f"カード {card_id} が {ref} の first-parent の履歴に無い")
         times[card_id] = int(lines[0])
     return times
 

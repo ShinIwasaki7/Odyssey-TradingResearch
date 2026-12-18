@@ -368,6 +368,20 @@ class FakeGit:
             for card_id in card_ids
         }
 
+    def card_first_seen(self, ref: str, card_ids: Sequence[str]) -> dict[str, int]:
+        """置き場を問わない初めて現れた時刻（3 つのパスのうち最も早いもの。D47 §5.3）。"""
+        found: dict[str, int] = {}
+        for card_id in card_ids:
+            times = [
+                self.world.first_seen[path]
+                for place in ("queue", "taken", "done")
+                if (path := f"research/hypotheses/{place}/{card_id}.yaml") in self.world.first_seen
+            ]
+            if not times:
+                raise ToolFailure(f"カード {card_id} が履歴に無い")
+            found[card_id] = min(times)
+        return found
+
     def is_ancestor(self, ancestor: str, descendant: str) -> bool:
         return ancestor in self.world.ancestors(descendant)
 

@@ -609,6 +609,31 @@ def test_the_ideator_cards_come_with_the_manifest_paths(world: World) -> None:
     assert isinstance(output, IdeatorOutput)
     assert output.cards == (b"id: x\n",)
     assert "ledger/trial_ledger.jsonl" in output.read_paths
+    assert output.unwritable is None
+
+
+def test_the_ideator_unwritable_kinds_file_is_kept_apart_from_the_cards(world: World) -> None:
+    """D47 §5.4・§9: 発想役の `out/` に書けない種類のファイルを 1 つ許す（形は実行器が見る）。"""
+    request, bundle = _launch(world, "ideator")
+    (bundle / "out" / "cards" / "a-20261120-new-rule.yaml").write_text("id: x\n", encoding="utf-8")
+    (bundle / "out" / "unwritable_kinds.yaml").write_text("kinds: []\n", encoding="utf-8")
+    _finish(world, request)
+    output = world.workers.poll(request).output
+    assert isinstance(output, IdeatorOutput)
+    assert output.cards == (b"id: x\n",)
+    assert output.unwritable == b"kinds: []\n"
+
+
+def test_the_unwritable_kinds_file_is_extra_for_other_roles(world: World) -> None:
+    request, bundle = _launch(world, "verifier")
+    (bundle / "out" / "verdict.yaml").write_bytes(_verdict())
+    (bundle / "out" / "unwritable_kinds.yaml").write_text("kinds: []\n", encoding="utf-8")
+    _finish(world, request)
+    assert world.workers.poll(request).status is WorkerStatus.DONE
+    record = json.loads(
+        (world.workers.state_dir(request) / "inspection.json").read_text(encoding="utf-8")
+    )
+    assert record["discarded"] == ["unwritable_kinds.yaml"]
 
 
 # --- 確かめ役の判定ファイル（#200 の仮置き 6） ---------------------------------------------------
