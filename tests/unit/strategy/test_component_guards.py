@@ -60,8 +60,10 @@ from tests.fixtures.strategy.component_guard import (
     Material,
     contract_pin_problems,
     determinism_problems,
+    int_param,
     load_contract_pins,
     lookahead_problems,
+    material_contract_problems,
     material_problems,
     module_closure,
     numpy_imports,
@@ -141,6 +143,13 @@ def test_every_material_uses_parameters_the_contract_accepts(key: ContractKey) -
     constraint = registration.parameter_constraint
     if constraint is not None:
         assert constraint.check(material.parameters), constraint.message
+
+
+@pytest.mark.parametrize("key", KEYS, ids=str)
+def test_every_material_reads_as_the_contract_says(key: ContractKey) -> None:
+    """材料の入力が契約の読み方どおり（入力の名前・接続の数・窓の本数・今の足を除く本数）で、
+    足 t より後に観測した値を含まない。"""
+    assert material_contract_problems(_registration(key), _material(key)) == []
 
 
 # --- 守り 1: 先読みが無い ---------------------------------------------------------------
@@ -243,6 +252,18 @@ def test_the_lookahead_guard_catches_inputs_that_include_the_next_bar() -> None:
     problems = lookahead_problems(_probe(_echo), material, cuts=(20,))
     assert problems and all("bar 20" in problem or "after 20" in problem for problem in problems)
     assert lookahead_problems(_probe(_echo), honest, cuts=(20,)) == []
+    contract_problems = material_contract_problems(_probe(_echo), material)
+    assert any("must end at bar" in problem for problem in contract_problems)
+
+
+def test_the_material_check_catches_a_window_of_the_wrong_length() -> None:
+    """契約の本数と違う窓を渡す材料は落ちる。"""
+    honest = MATERIALS[ContractKey("ema", 1)]
+    short = Material(
+        {**honest.parameters, "window_bars": int_param("window_bars", 6)}, honest.inputs_at
+    )
+    problems = material_contract_problems(_probe(_echo), short)
+    assert problems and all("the contract reads 6" in problem for problem in problems)
 
 
 def test_the_lookahead_guard_catches_a_part_that_reads_past_its_inputs() -> None:

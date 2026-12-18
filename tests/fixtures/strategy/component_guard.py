@@ -45,16 +45,31 @@ from odyssey_fx.strategy.catalog.registry import (
     StatefulImplementation,
 )
 from odyssey_fx.strategy.compiler.compiled import ResolvedParameter
+from odyssey_fx.strategy.declarations.read_spec import (
+    BarsWindow,
+    CurrentContext,
+    DeliveredEvent,
+    HistoryWindow,
+    LatestAvailable,
+    ParameterRef,
+)
 from odyssey_fx.strategy.declarations.specs import (
     BoolValue,
     FloatValue,
+    InputSpec,
     IntValue,
     StrValue,
     UnitRef,
 )
 from odyssey_fx.strategy.declarations.state_spec import StateSpec
 from odyssey_fx.strategy.records.payloads import payload_type_for
-from odyssey_fx.strategy.runtime.requests import ResolvedInputs
+from odyssey_fx.strategy.runtime.requests import (
+    ContextSnapshot,
+    EventDelivery,
+    ResolvedInputs,
+    ValueSample,
+    ValueWindow,
+)
 
 __all__ = [
     "BASE_SERIES",
@@ -80,6 +95,7 @@ __all__ = [
     "load_contract_pins",
     "load_strategy_pins",
     "lookahead_problems",
+    "material_contract_problems",
     "material_problems",
     "module_closure",
     "numpy_imports",
@@ -348,6 +364,96 @@ def run(
 ) -> list[StepResult]:
     """足 0..last で部品を順に呼ぶ。"""
     return evaluate_steps(registration, material, build_inputs(material, series, last))
+
+
+# --- 材料が契約の読み方どおりか --------------------------------------------------------
+
+
+def _window_count(spec: HistoryWindow, parameters: Mapping[str, ResolvedParameter]) -> int | None:
+    window = spec.window
+    if not isinstance(window, BarsWindow):
+        return None
+    if isinstance(window.count, ParameterRef):
+        value = parameters[window.count.parameter_name].value
+        assert isinstance(value, IntValue)
+        return value.value
+    return window.count
+
+
+def _element_problems(
+    name: str,
+    element: object,
+    spec: InputSpec,
+    parameters: Mapping[str, ResolvedParameter],
+    t: int,
+) -> list[str]:
+    """入力 1 件が、契約の読み方どおりで、足 t より後に観測した値を含まないか。"""
+    now = bar_end(t)
+    read = spec.read_spec
+    where = f"bar {t} input {name!r}"
+    if isinstance(read, LatestAvailable):
+        if not isinstance(element, ValueSample):
+            return [f"{where}: a latest-value input must be one value sample"]
+        if element.freshness_time > now:
+            return [f"{where}: the value was observed after bar {t}"]
+        return []
+    if isinstance(read, HistoryWindow):
+        if not isinstance(element, ValueWindow):
+            return [f"{where}: a history-window input must be a value window"]
+        times = [sample.freshness_time for sample in element.samples]
+        problems = []
+        if any(later <= earlier for earlier, later in zip(times, times[1:], strict=False)):
+            problems.append(f"{where}: the window is not in time order")
+        count = _window_count(read, parameters)
+        if count is not None and len(times) != count:
+            problems.append(
+                f"{where}: the window has {len(times)} bars, the contract reads {count}"
+            )
+        if times and times[-1] != bar_end(t - read.exclude_latest_bars):
+            problems.append(
+                f"{where}: the window must end at bar {t - read.exclude_latest_bars}"
+                f" (exclude_latest_bars={read.exclude_latest_bars})"
+            )
+        return problems
+    if isinstance(read, DeliveredEvent):
+        return [] if isinstance(element, EventDelivery) else [f"{where}: must be a delivery"]
+    if isinstance(read, CurrentContext):
+        if not isinstance(element, ContextSnapshot):
+            return [f"{where}: a current-context input must be a context snapshot"]
+        return [] if element.read_at <= now else [f"{where}: the context was read after bar {t}"]
+    return [f"{where}: the guard does not know the read spec {read!r}"]
+
+
+def material_contract_problems(
+    registration: ComponentRegistration,
+    material: Material,
+    *,
+    series: Sequence[GuardBar] = BASE_SERIES,
+) -> list[str]:
+    """材料の入力が契約の読み方どおりか（D49 §5.4 の 1 の前提）。
+
+    入力の名前と接続の数が契約のとおり、最新の値・文脈は足 t までに観測した値、履歴窓は
+    契約の本数で、今の足から `exclude_latest_bars` 本を除いた足で終わる。材料が読み方を
+    写し違えると、先読みの試験が本物の入力の形を確かめないことになるため。
+    """
+    contract = registration.contract
+    problems: list[str] = []
+    for t in range(len(series)):
+        inputs = material.inputs_at(series, t)
+        if inputs is None:
+            continue
+        extra = set(inputs.by_name) - set(contract.inputs)
+        problems.extend(f"bar {t}: input {name!r} is not in the contract" for name in extra)
+        for name, spec in contract.inputs.items():
+            elements = inputs.by_name.get(name, ())
+            arity = spec.arity
+            if len(elements) < arity.min_count or (
+                arity.max_count is not None and len(elements) > arity.max_count
+            ):
+                problems.append(f"bar {t}: input {name!r} has {len(elements)} sources")
+            for element in elements:
+                problems.extend(_element_problems(name, element, spec, material.parameters, t))
+    return problems
 
 
 # --- 守り 1: 先読みが無い --------------------------------------------------------------
