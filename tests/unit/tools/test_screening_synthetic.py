@@ -268,6 +268,30 @@ def test_the_atr_uses_only_published_hourly_bars(base_market: SyntheticMarket) -
     assert base_market.atr_points(59) is None
 
 
+def test_the_atr_is_the_simple_mean_of_the_last_14_true_ranges(
+    base_market: SyntheticMarket,
+) -> None:
+    # 本物の前さばきと同じ平均の取り方（直近 14 本の真の値幅の単純平均。決定 D46-J3）。
+    bars = base_market.hourly_bars()
+    for position in (14, 30, len(bars) - 1):
+        window = bars[position - 13 : position + 1]
+        ranges = []
+        for bar in window:
+            previous = bars[bars.index(bar) - 1].close.value
+            high = bar.high.value
+            low = bar.low.value
+            ranges.append(max(high - low, abs(high - previous), abs(low - previous)))
+        expected = sum(ranges, Decimal(0)) / 14
+        after = base_market.index_of(bars[position].bar_end) if position + 1 < len(bars) else None
+        if after is None:
+            continue
+        found = base_market.atr_points(after)
+        assert found is not None
+        assert abs(points_to_price(found) - expected) < Decimal("1e-20")
+    # 14 本の値幅がそろう前（足が 15 本そろう前）は決まらない。
+    assert base_market.atr_points(base_market.index_of(bars[13].bar_end)) is None
+
+
 def test_the_session_bias_moves_only_its_session() -> None:
     params = MarketParams(sigma_points=1e-9, wick_fraction=0.0, bias_points_per_minute=3.0)
     market = generate_market(params, PERIOD, PathKind.SESSION_BIAS, seed=5)
@@ -421,7 +445,6 @@ def _ramp_market() -> SyntheticMarket:
         low=[min(a, b) for a, b in zip(opens, closes, strict=True)],
         close=closes,
         sessions=[TradingSession.OTHER] * (minutes // 30),
-        atr_period=14,
     )
 
 

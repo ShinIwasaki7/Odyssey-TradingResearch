@@ -19,7 +19,7 @@ from enum import Enum
 from typing import Any, Final
 
 from odyssey_fx.common.time import Interval, UtcTime
-from odyssey_fx.evaluation.domain.screening import ATR_PERIOD, PERMUTATION_COUNT
+from odyssey_fx.evaluation.domain.screening import PERMUTATION_COUNT
 from odyssey_fx.evaluation.domain.trade_excursions import RESEARCH_PERIOD_END
 from odyssey_fx.evaluation.domain.trade_segments import TradingSession
 
@@ -204,7 +204,6 @@ class MarketParams:
     trend_persistence: float = 0.95
     trend_noise_points: float = 0.15
     spread_points: int = 5
-    atr_period: int = ATR_PERIOD
 
     def __post_init__(self) -> None:
         if isinstance(self.start_points, bool) or not isinstance(self.start_points, int):
@@ -234,10 +233,6 @@ class MarketParams:
             raise SyntheticConfigError("spread_points must be an int")
         if self.spread_points < 0:
             raise SyntheticConfigError("spread_points must be >= 0")
-        if isinstance(self.atr_period, bool) or not isinstance(self.atr_period, int):
-            raise SyntheticConfigError("atr_period must be an int")
-        if self.atr_period < 1:
-            raise SyntheticConfigError("atr_period must be >= 1")
 
     def multiplier(self, session: TradingSession) -> float:
         """時間帯の振れの倍率。"""
@@ -260,7 +255,6 @@ class MarketParams:
             "trend_persistence": repr(self.trend_persistence),
             "trend_noise_points": repr(self.trend_noise_points),
             "spread_points": self.spread_points,
-            "atr_period": self.atr_period,
         }
 
 

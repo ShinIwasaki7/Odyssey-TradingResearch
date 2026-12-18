@@ -8,9 +8,9 @@
   時間帯の向きの偏り・続く流れ）。乱数は前さばきの核と同じ SplitMix64 の列（`DrawSequence`）から
   引き、正規分布に近い乱数は 16 ビットの一様な値 4 つの和で作る（浮動小数点の四則と平方根だけで、
   計算機によらず同じ並みになる）。
-- 1 時間足の ATR は Wilder の形（部品のカタログの ATR と同じ平均の作り方。本数は前さばきと同じ
-  14）。時刻 t の ATR は、t までに公開済み（終わりが t 以前）の 1 時間足だけで作る
-  （D46 §3.8 の 2）。
+- 1 時間足は 1 分足をまとめて作り、ATR は本物の前さばきと同じ `HourlyAtr.build`（直近 14 本の
+  真の値幅の単純平均。決定 D46-J3）で作る。時刻 t の ATR は、t までに公開済み（終わりが t 以前）の
+  1 時間足だけで作る（D46 §3.8 の 2）。
 - 候補の時刻（決定 D46-P6）: 足のある分の始まりのうち、24 時間後が期間の終わり以前で、ATR が
   決まる（0 より大きい）時刻。
 - 値動き（決定 D46-P3・D46-4、決定 D46-I2）: 起点は判断時刻ちょうどに始まる 1 分足の始値から作る
@@ -29,8 +29,10 @@ from decimal import Decimal, localcontext
 from typing import Final
 
 from odyssey_fx.backtest.domain.orders import OrderSide
-from odyssey_fx.common.money import decimal_from_int, kernel_context
+from odyssey_fx.common.money import Price, decimal_from_int, kernel_context
+from odyssey_fx.common.symbol import Symbol
 from odyssey_fx.common.time import Interval, UtcTime
+from odyssey_fx.common.timeframe import TimeframeRef
 from odyssey_fx.evaluation.domain.screening import (
     SCREENING_HORIZON_MINUTES,
     CandidateMoves,
@@ -39,7 +41,10 @@ from odyssey_fx.evaluation.domain.screening import (
     ExcursionPair,
     candidate_pool,
 )
+from odyssey_fx.evaluation.domain.screening_moves import HourlyAtr
 from odyssey_fx.evaluation.domain.trade_segments import TradingSession, trading_session
+from odyssey_fx.marketdata.domain.bar import Bar, Provenance, ProvenanceKind
+from odyssey_fx.marketdata.domain.series import PriceBasis, SeriesId
 from tools.screening_synthetic.config import MarketParams, PathKind, SyntheticConfigError
 
 __all__ = [
@@ -54,6 +59,14 @@ MINUTE: Final = timedelta(minutes=1)
 
 #: 最も遠い時点（分）。候補の時刻は、この長さの後が期間の終わり以前（決定 D46-P6）。
 _LONGEST: Final = max(SCREENING_HORIZON_MINUTES)
+
+_HOUR: Final = timedelta(hours=1)
+
+#: 人工の 1 時間足の系列と出所（ラベル。相場の値ではない）。
+_HOURLY_SERIES: Final = SeriesId(
+    symbol=Symbol("USDJPY"), timeframe=TimeframeRef("1h", 1), basis=PriceBasis.BID
+)
+_PROVENANCE: Final = Provenance(kind=ProvenanceKind.AGGREGATED, source_ref="synthetic/1m/bid")
 
 #: 時間帯は 30 分ごとに決まる（区分の窓の端は現地の正時か 30 分。UTC との差は正時の倍数）。
 _BLOCK_MINUTES: Final = 30
@@ -128,7 +141,6 @@ class SyntheticMarket:
         low: list[int],
         close: list[int],
         sessions: list[TradingSession],
-        atr_period: int,
     ) -> None:
         self.period = period
         self.kind = kind
@@ -141,7 +153,7 @@ class SyntheticMarket:
         self.sessions = sessions
         self.minutes = len(present)
         self._prev_present = self._previous_present()
-        self._atr_by_hour = self._hourly_atr(atr_period)
+        self._atr_by_hour = self._hourly_atr()
         self._max_high, self._min_low = self._windows()
 
     # --- 作るときの計算 ------------------------------------------------------------------------
@@ -155,39 +167,53 @@ class SyntheticMarket:
             found.append(last)
         return found
 
-    def _hourly_atr(self, period: int) -> list[Decimal | None]:
+    def hourly_bars(self) -> list[Bar]:
+        """1 分足をまとめた 1 時間足（足のある時だけ。公開は足の終わり）。"""
+        found: list[Bar] = []
+        for hour in range(self.minutes // 60):
+            first = hour * 60
+            minutes = [index for index in range(first, first + 60) if self.present[index]]
+            if not minutes:
+                continue
+            start = self.time_of(first)
+            interval = Interval(start, start + _HOUR)
+            found.append(
+                Bar(
+                    series=_HOURLY_SERIES,
+                    interval=interval,
+                    open=Price(points_to_price(self.open[minutes[0]])),
+                    high=Price(points_to_price(max(self.high[index] for index in minutes))),
+                    low=Price(points_to_price(min(self.low[index] for index in minutes))),
+                    close=Price(points_to_price(self.close[minutes[-1]])),
+                    volume=decimal_from_int(0),
+                    available_at=interval.end,
+                    provenance=_PROVENANCE,
+                )
+            )
+        return found
+
+    def _hourly_atr(self) -> list[Decimal | None]:
         """時 k の足までを使った ATR（点の十進数）。
 
-        足の無い時は前の値を持ち越す。決まらなければ `None`。
+        本物の前さばきと同じ `HourlyAtr.build`（直近 14 本の真の値幅の単純平均。決定 D46-J3・
+        D46-P5）で作る（同じ定義を 2 か所に書かない）。足の無い時は前の値を持ち越す。決まらなければ
+        `None`。
         """
-        hours = -(-self.minutes // 60)
-        found: list[Decimal | None] = []
-        previous_close: int | None = None
-        ranges: list[int] = []
-        atr: Decimal | None = None
+        bars = self.hourly_bars()
+        atr = HourlyAtr.build(
+            period=self.period, bars=bars, published_at=lambda bar: bar.available_at
+        )
+        by_hour: dict[int, Decimal | None] = {}
         with localcontext(kernel_context()):
-            divisor = decimal_from_int(period)
-            keep = decimal_from_int(period - 1)
-            for hour in range(hours):
-                first = hour * 60
-                last = min(first + 60, self.minutes)
-                bars = [index for index in range(first, last) if self.present[index]]
-                if bars:
-                    high = max(self.high[index] for index in bars)
-                    low = min(self.low[index] for index in bars)
-                    close = self.close[bars[-1]]
-                    if previous_close is not None:
-                        true_range = max(
-                            high - low, abs(high - previous_close), abs(low - previous_close)
-                        )
-                        if atr is None:
-                            ranges.append(true_range)
-                            if len(ranges) == period:
-                                atr = decimal_from_int(sum(ranges)) / divisor
-                        else:
-                            atr = (atr * keep + decimal_from_int(true_range)) / divisor
-                    previous_close = close
-                found.append(atr)
+            for bar, value in zip(bars, atr.values, strict=True):
+                hour = self.index_of(bar.bar_start) // 60
+                by_hour[hour] = None if value is None else value.scaleb(3)
+        found: list[Decimal | None] = []
+        current: Decimal | None = None
+        for hour in range(-(-self.minutes // 60)):
+            if hour in by_hour:
+                current = by_hour[hour]
+            found.append(current)
         return found
 
     def _windows(self) -> tuple[list[int], list[int]]:
@@ -387,5 +413,4 @@ def generate_market(
         low=low,
         close=close,
         sessions=sessions,
-        atr_period=params.atr_period,
     )
