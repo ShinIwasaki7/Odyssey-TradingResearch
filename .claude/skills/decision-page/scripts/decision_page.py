@@ -282,7 +282,8 @@ class _Checker:
             self.add(f"{where}: t は {' / '.join(BLOCK_KINDS)} のどれか（今は {_show(kind)}）")
         if "n" in block:
             n = block["n"]
-            # 上の限りは設計に無い（実装の仮置き 16）。大きな n で組み立てが終わらなくなるのを防ぐ。
+            # 上限 20 は D51 第5.8節・第6.1節の 22（実装の仮置き 16）。
+            # 大きな n で組み立てが終わらなくなるのを防ぐ。
             if isinstance(n, bool) or not isinstance(n, int) or not 1 <= n <= BLOCK_REPEAT_MAX:
                 self.add(f"{where}: n は 1〜{BLOCK_REPEAT_MAX} の整数（今は {_show(n)}）")
         for key in ("tone", "stripe"):

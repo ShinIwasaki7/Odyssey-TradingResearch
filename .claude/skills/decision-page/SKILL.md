@@ -140,14 +140,16 @@ uv run python .claude/skills/decision-page/scripts/decision_page.py <データ.j
   中身が同じかは、その項目の JSON の物全体（重い項目なら `heavy_groups[].items[]` の 1 つ、軽い項目なら
   `light.items[]` の 1 つ）を、その回の `data_<回>.json` と今の材料で、キーを並べ替えた JSON の文字列
   （`json.dumps(物, sort_keys=True, ensure_ascii=False)`）にして比べる。値が一字でも違えば「変わった」。欄を選んで比べない。
-
+- 項目を選ぶのに要る前提・制約・根拠は、その項目の欄（重い項目なら `now`・`example`・`weight`・選択肢の `sub`・比較表・`reason`・`figure`、軽い項目なら `title`・`note`）に書き、`context` などの項目の外に書いた前提を直したときは、関わる項目の欄も同じ回の材料で直す（上の比べ方で「変わった」と見つけるため。D51 第11.4節の規則 1・第5.3節。仮置き 19）。
+- 中身の変わっていない項目の答えは、古い回への返信でも有効（D51 第11.4節の規則 4）。
 - 同じ項目に有効な答えが複数あれば、回の番号の大きい方、同じ回なら後に届いた方を答えとし、前と違えば 1 行で伝える。
+- 設計書へ写し終えた後に届いた返信は、原文で控えてから扱いを人間に問う（設計書には写さない。D51 第3.3節の表 2 の S5）。
 - 控えは有効・無効にかかわらず、すべて原文のまま残す。
 
 ## 8. ひな形を直すとき（D51 第15節）
 
 - 見た目（`assets/page.css`）・動き（`assets/page.js`）・組み立て（`scripts/decision_page.py`）を作る・直すときだけ、
-  公式のデザイン用 Skill（`frontend-design`）を使う。毎回のページでは使わない。
+  公式のデザイン用 Skill（`frontend-design:frontend-design`）を使う。毎回のページでは使わない。
 - `assets/hot.js` は Artifact の公開の決まりの入力の復元のスクリプトで、**一字も変えない**（試験が要約値で確かめる）。
 - 図の種類が足りなければ、その回だけの手書きの図は使わず、型（D51・道具・ひな形・`reference/data_format.md`）に足す。
 
