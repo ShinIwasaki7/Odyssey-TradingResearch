@@ -12,13 +12,15 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import random
 import re
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any, Final
 
 import pytest
+import yaml
 
 SKILL_DIR: Final = Path(__file__).resolve().parent.parent
 # Skill の tests/ は __init__.py を持たない。道具を `decision_page` として読むために、
@@ -351,9 +353,20 @@ FAILING: Final[list[tuple[str, Callable[[Data], object], str]]] = [
         "決める項目が 1 件も無い",
     ),
     # 17. format_version
-    ("17-missing", _delete(("format_version",)), "format_version は 1"),
-    ("17-two", _set(("format_version",), 2), "format_version は 1"),
-    ("17-bool", _set(("format_version",), True), "format_version は 1"),
+    ("17-missing", _delete(("format_version",)), "format_version は 1 か 2"),
+    ("17-three", _set(("format_version",), 3), "format_version は 1 か 2"),
+    ("17-bool", _set(("format_version",), True), "format_version は 1 か 2"),
+    # 31. 版 1 のデータに版 2 の欄を書けば「知らない欄」
+    (
+        "31-rec-by-in-v1",
+        _set(("heavy_groups", 0, "items", 0, "rec_by"), "writer"),
+        "知らない欄 'rec_by'",
+    ),
+    (
+        "31-critical-in-v1",
+        _set(("heavy_groups", 0, "items", 0, "critical"), True),
+        "知らない欄 'critical'",
+    ),
     # 18. 知らない欄
     ("18-top", _set(("colour",), "red"), "知らない欄 'colour'"),
     ("18-option", _set(("heavy_groups", 0, "items", 0, "options", 0, "note"), "x"), "知らない欄"),
@@ -803,3 +816,682 @@ def test_main_does_not_replace_its_own_data(tmp_path: Path) -> None:
     source.write_text(text, encoding="utf-8")
     assert decision_page.main([str(source), str(source)]) == 1
     assert source.read_text(encoding="utf-8") == text
+
+
+# ---------- 版 2（評価役の欄。D51 第5.4節・第6.1節の 27〜31） ----------
+
+
+def test_float_format_version_still_passes() -> None:
+    # 版 1 だけの頃から、等しいかで比べている（`1.0` も通る）。版 2 を足しても変えない。
+    assert errors_after(_set(("format_version",), 1.0)) == []
+
+
+def minimal_v2() -> Data:
+    """検査に通る版 2 の最小のデータ（評価役が推奨を決め、書いた人の推奨と違う形）。"""
+    data = minimal()
+    data["format_version"] = 2
+    _heavy_item(data).update(
+        rec_by="evaluator",
+        writer_rec="B",
+        writer_view="今のままで困っていないと考えた。",
+        against="変える手間が先に立つ。",
+    )
+    return data
+
+
+def errors_after_v2(change: Callable[[Data], object]) -> list[str]:
+    data = minimal_v2()
+    change(data)
+    return decision_page.check(data)
+
+
+def _v2(**fields: object) -> Callable[[Data], None]:
+    def change(data: Data) -> None:
+        item = _heavy_item(data)
+        for key, value in fields.items():
+            if value is None:
+                item.pop(key, None)
+            else:
+                item[key] = value
+
+    return change
+
+
+def test_minimal_v2_passes() -> None:
+    assert decision_page.check(minimal_v2()) == []
+
+
+V2_PASSING: Final[list[tuple[str, Callable[[Data], None]]]] = [
+    ("same-rec-no-view", _v2(writer_rec="A", writer_view=None)),
+    ("writer", _v2(rec_by="writer", writer_rec=None, against=None)),
+    ("writer-with-against", _v2(rec_by="writer", writer_rec=None)),
+    ("critical-codex", _v2(critical=True, codex={"rec": "B", "view": "意見。"})),
+    ("critical-skipped", _v2(critical=True, codex={"skipped": "利用上限"})),
+    ("critical-writer-no-codex", _v2(rec_by="writer", writer_rec=None, critical=True)),
+    ("not-critical", _v2(critical=False)),
+    ("sentence-120", _v2(against="あ" * 119 + "。")),
+    ("codex-200", _v2(critical=True, codex={"rec": "A", "view": "あ" * 200})),
+]
+
+
+@pytest.mark.parametrize("change", [c for _, c in V2_PASSING], ids=[i for i, _ in V2_PASSING])
+def test_v2_boundaries_pass(change: Callable[[Data], None]) -> None:
+    assert errors_after_v2(change) == []
+
+
+V2_FAILING: Final[list[tuple[str, Callable[[Data], object], str]]] = [
+    # 27. rec_by
+    ("27-missing", _v2(rec_by=None), "rec_by が無い"),
+    ("27-value", _v2(rec_by="codex"), "rec_by は evaluator / writer"),
+    # 28. rec_by に応じた欄
+    ("28-no-writer-rec", _v2(writer_rec=None), "writer_rec が無い"),
+    ("28-writer-rec-key", _v2(writer_rec="C"), "writer_rec は選択肢の記号"),
+    ("28-no-view-when-differ", _v2(writer_view=None), "writer_view が無い"),
+    ("28-view-when-same", _v2(writer_rec="A"), "推奨と同じときは書かない"),
+    ("28-no-against", _v2(against=None), "against が無い"),
+    ("28-writer-has-rec", _v2(rec_by="writer"), "rec_by が writer のときは書かない"),
+    (
+        "28-writer-no-view",
+        _v2(rec_by="writer", writer_rec=None, writer_view=None),
+        "writer_view が無い",
+    ),
+    (
+        "28-codex-rec-key",
+        _v2(critical=True, codex={"rec": "E", "view": "x"}),
+        "rec は選択肢の記号",
+    ),
+    # 29. 1 文と字数
+    ("29-long", _v2(against="あ" * 121), "120 字以内"),
+    ("29-two-sentences", _v2(writer_view="一つ目。二つ目。"), "1 文で書く"),
+    ("29-period-inside", _v2(against="一つ目。二つ目"), "1 文で書く"),
+    ("29-view-long", _v2(critical=True, codex={"rec": "A", "view": "あ" * 201}), "200 字以内"),
+    ("29-skipped-long", _v2(critical=True, codex={"skipped": "あ" * 41}), "40 字以内"),
+    ("29-blank", _v2(against="  "), "against が空"),
+    # 30. codex の有無と中身
+    ("30-missing", _v2(critical=True), "codex が無い"),
+    ("30-not-critical", _v2(codex={"skipped": "x"}), "critical が真で rec_by が evaluator"),
+    (
+        "30-both",
+        _v2(critical=True, codex={"rec": "A", "view": "x", "skipped": "y"}),
+        "一緒に書かない",
+    ),
+    ("30-empty", _v2(critical=True, codex={}), "どちらかで書く"),
+    ("30-no-view", _v2(critical=True, codex={"rec": "A"}), "view が無い"),
+    ("30-unknown", _v2(critical=True, codex={"skipped": "x", "note": "y"}), "知らない欄 'note'"),
+    ("30-critical-type", _v2(critical="yes"), "critical は true か false"),
+    # 18. 版 2 でも知らない欄は止める
+    ("18-v2-unknown", _v2(writer_note="x"), "知らない欄 'writer_note'"),
+]
+
+
+@pytest.mark.parametrize(
+    ("change", "expected"), [pytest.param(c, e, id=i) for i, c, e in V2_FAILING]
+)
+def test_v2_failing_examples(change: Callable[[Data], object], expected: str) -> None:
+    errors = errors_after_v2(change)
+    assert any(expected in e for e in errors), errors
+
+
+def test_v2_wrong_types_never_raise() -> None:
+    base = minimal_v2()
+    _heavy_item(base).update(critical=True, codex={"rec": "B", "view": "意見。"})
+    for path in _paths(base):
+        for wrong in WRONG_VALUES:
+            data = copy.deepcopy(base)
+            _set(path, copy.deepcopy(wrong))(data)
+            if decision_page.check(data) == []:
+                decision_page.render(data)
+
+
+def test_v2_page_shows_who_decided_and_the_other_views() -> None:
+    data = minimal_v2()
+    _heavy_item(data).update(critical=True, codex={"rec": "B", "view": "B が良い。"})
+    page = _render(data)
+    assert "<b>一番強い反対意見:</b> 変える手間が先に立つ。" in page
+    assert "推奨を決めたのは: 別の Claude（評価役）" in page
+    assert "<b>作業者の意見（案を書いた人の推奨は B）:</b> 今のままで困っていないと考えた。" in page
+    assert "<b>Codex の意見（推奨は B）:</b> B が良い。" in page
+    # 推奨の理由の後ろに出す（第20.9節）。
+    assert (
+        page.index("推奨の理由:") < page.index("一番強い反対意見:") < page.index("推奨を決めたのは")
+    )
+
+
+def test_v2_page_same_recommendations() -> None:
+    data = minimal_v2()
+    _heavy_item(data).update(writer_rec="A", critical=True, codex={"rec": "A", "view": "同じ。"})
+    del _heavy_item(data)["writer_view"]
+    page = _render(data)
+    assert "案を書いた人の推奨も A" in page
+    assert "Codex の推奨も A。同じ。" in page
+
+
+def test_v2_page_writer_and_skipped() -> None:
+    data = minimal_v2()
+    _heavy_item(data).update(rec_by="writer", critical=True)
+    del _heavy_item(data)["writer_rec"]
+    page = _render(data)
+    assert "推奨を決めたのは: 案を書いた Claude（評価役は動かなかった）" in page
+    # 書いた人が推奨を決めたときは、作業者の意見を出さない（推奨の理由が書いた人の物なので）。
+    assert "今のままで困っていないと考えた" not in page
+    data = minimal_v2()
+    _heavy_item(data).update(critical=True, codex={"skipped": "読む範囲を絞れない"})
+    assert "Codex は未評価（読む範囲を絞れない）" in _render(data)
+
+
+def test_v1_page_has_no_judges() -> None:
+    page = _render(minimal())
+    assert 'class="judges"' not in page
+    assert "一番強い反対意見" not in page
+
+
+# ---------- 評価の段: --blind・--merge・--scan（D51 第6.2節・第20.5節〜第20.8節） ----------
+
+
+def draft_v2() -> Data:
+    """書いた人の下書き（版 2。rec_by は writer）。重い 2 件、うち 1 件が特に重要。"""
+    data = minimal()
+    data["format_version"] = 2
+    first = _heavy_item(data)
+    first.update(rec_by="writer", writer_view="A が設計に合うと考えた。")
+    first["options"][0]["sub"] = "名前で渡す（設計書 D99 第3.2節）。推測。"
+    first["options"][1]["sub"] = "今のまま（コードで確かめた）。"
+    second = _heavy("受け渡しの形（仮置き 2）")
+    second["options"] = [_option("A"), _option("B", current=True), _option("C", rec=True)]
+    second["compare"] = _compare(3)
+    second.update(rec_by="writer", writer_view="C が戻しやすい。", critical=True)
+    data["heavy_groups"][0]["items"].append(second)
+    return data
+
+
+def _write(path: Path, value: object) -> Path:
+    path.write_text(json.dumps(value, ensure_ascii=False), encoding="utf-8")
+    return path
+
+
+def _answers(tmp_path: Path) -> Path:
+    path = tmp_path / "answers_verbatim.md"
+    path.write_text(
+        "# 控え\n\n- ページのデータ: ~/某所/data_1.json\n\n## 返信（原文）\n\n"
+        "> 【返信】\n> 1. 架空: A\n",
+        encoding="utf-8",
+    )
+    return path
+
+
+def _blind(tmp_path: Path, draft: Data | None = None) -> tuple[Path, Path]:
+    source = _write(tmp_path / "draft_1.json", draft_v2() if draft is None else draft)
+    eval_dir = tmp_path / "eval" / "page_1"
+    decision_page.blind(source, eval_dir, [_answers(tmp_path)], random.Random(7))
+    return source, eval_dir
+
+
+def _files(folder: Path) -> list[str]:
+    return sorted(str(p.relative_to(folder)) for p in folder.rglob("*") if p.is_file())
+
+
+def test_blind_writes_only_the_listed_files(tmp_path: Path) -> None:
+    _, eval_dir = _blind(tmp_path)
+    assert _files(eval_dir) == [
+        "codex/schema.json",
+        "in/answers_verbatim.md",
+        "in/items.json",
+        "in/light_titles.json",
+        "sent/items.json",
+    ]
+    assert (eval_dir / "out").is_dir()
+    assert _files(decision_page.codex_dir_for(eval_dir)) == ["prompt.md"]
+    # 人間の答えの控えは一字も変えずに写す。
+    copied = (eval_dir / "in" / "answers_verbatim.md").read_bytes()
+    assert copied == _answers(tmp_path).read_bytes()
+
+
+def test_blind_removes_the_writers_view(tmp_path: Path) -> None:
+    _, eval_dir = _blind(tmp_path)
+    text = (eval_dir / "in" / "items.json").read_text(encoding="utf-8")
+    items = json.loads(text)["items"]
+    assert [set(item) for item in items] == [{"short", "title", "now", "example", "options"}] * 2
+    for item in items:
+        for option in item["options"]:
+            assert set(option) <= {"key", "label", "sub", "current"}
+    for leaked in ("rec_by", "writer_view", "critical", "compare", "reason", "weight", "推奨"):
+        assert leaked not in text
+    # 設計書の節を引く括弧書きは全部の選択肢から消す（仮置き 43）。ほかの括弧は残す。
+    subs = {o["key"]: o["sub"] for o in items[0]["options"]}
+    assert subs == {"A": "名前で渡す。推測。", "B": "今のまま（コードで確かめた）。"}
+    light = json.loads((eval_dir / "in" / "light_titles.json").read_text(encoding="utf-8"))
+    assert light == {"items": [{"key": "a", "title": "軽い項目 a（仮置き 9）"}]}
+
+
+def test_blind_shuffles_options_but_keeps_the_sent_copy_in_order(tmp_path: Path) -> None:
+    _, eval_dir = _blind(tmp_path)
+    shown = json.loads((eval_dir / "in" / "items.json").read_text(encoding="utf-8"))["items"]
+    sent = json.loads((eval_dir / "sent" / "items.json").read_text(encoding="utf-8"))["items"]
+    for shown_item, sent_item in zip(shown, sent, strict=True):
+        shown_keys = [o["key"] for o in shown_item["options"]]
+        sent_keys = [o["key"] for o in sent_item["options"]]
+        assert shown_keys != sent_keys
+        assert sorted(shown_keys) == sorted(sent_keys)
+    assert [o["key"] for o in sent[1]["options"]] == ["A", "B", "C"]
+
+
+def test_blind_sends_only_critical_items_and_quotes_to_codex(tmp_path: Path) -> None:
+    _, eval_dir = _blind(tmp_path)
+    codex_dir = decision_page.codex_dir_for(eval_dir)
+    prompt = (codex_dir / "prompt.md").read_text(encoding="utf-8")
+    assert "受け渡しの形（仮置き 2）" in prompt
+    assert "短い名前（仮置き 1）" not in prompt
+    assert "> 1. 架空: A" in prompt
+    # 控えの頭のファイルの場所は付けない。軽い項目の題も渡さない。
+    assert "~/" not in prompt
+    assert "軽い項目 a" not in prompt
+    assert decision_page.scan(codex_dir, home_name="") == []
+
+
+def test_blind_without_critical_items_makes_no_codex_folder(tmp_path: Path) -> None:
+    draft = draft_v2()
+    del draft["heavy_groups"][0]["items"][1]["critical"]
+    _, eval_dir = _blind(tmp_path, draft)
+    assert not (eval_dir / "codex").exists()
+    assert not decision_page.codex_dir_for(eval_dir).exists()
+
+
+def test_blind_skips_items_carried_over_from_the_previous_round(tmp_path: Path) -> None:
+    draft = draft_v2()
+    carried = draft["heavy_groups"][0]["items"][0]
+    carried.update(rec_by="evaluator", writer_rec="A", against="反対。")
+    del carried["writer_view"]
+    _, eval_dir = _blind(tmp_path, draft)
+    sent = json.loads((eval_dir / "sent" / "items.json").read_text(encoding="utf-8"))["items"]
+    assert [s["short"] for s in sent] == ["受け渡しの形（仮置き 2）"]
+
+
+def _v1_draft(_: Data) -> Data:
+    return minimal()
+
+
+def _broken_draft(draft: Data) -> Data:
+    del draft["ask"]
+    return draft
+
+
+def _dup_short_draft(draft: Data) -> Data:
+    draft["heavy_groups"][0]["items"][1]["short"] = "短い名前（仮置き 1）"
+    return draft
+
+
+@pytest.mark.parametrize(
+    ("make", "expected"),
+    [
+        (_v1_draft, "format_version 2"),
+        (_broken_draft, "下書きが検査に通らない"),
+        (_dup_short_draft, "short が重なっている"),
+    ],
+    ids=["v1", "broken", "dup-short"],
+)
+def test_blind_refuses_bad_drafts(
+    tmp_path: Path, make: Callable[[Data], Data], expected: str
+) -> None:
+    source = _write(tmp_path / "draft.json", make(draft_v2()))
+    with pytest.raises(decision_page.StageError, match=expected):
+        decision_page.blind(source, tmp_path / "eval", [], random.Random(1))
+    assert not (tmp_path / "eval").exists()
+
+
+def test_blind_refuses_existing_folders(tmp_path: Path) -> None:
+    source = _write(tmp_path / "draft.json", draft_v2())
+    for folder in (tmp_path / "eval", tmp_path / "eval_codex"):
+        folder.mkdir()
+        with pytest.raises(decision_page.StageError, match="上書きしません"):
+            decision_page.blind(source, tmp_path / "eval", [], random.Random(1))
+        folder.rmdir()
+
+
+def test_blind_refuses_clashing_answer_names(tmp_path: Path) -> None:
+    source = _write(tmp_path / "draft.json", draft_v2())
+    clash = tmp_path / "items.json"
+    clash.write_text("x", encoding="utf-8")
+    with pytest.raises(decision_page.StageError, match="重なる"):
+        decision_page.blind(source, tmp_path / "eval", [clash], random.Random(1))
+
+
+def test_strip_section_refs() -> None:
+    strip = decision_page.strip_section_refs
+    assert strip("案（D51 第20.13節）です") == "案です"
+    assert strip("案(第3節)と（推測）") == "案と（推測）"
+    assert strip("（model-routing §1.2。設計書 D51 第20.13節（案））") == ""
+    assert strip("閉じない（第1節") == "閉じない（第1節"
+    assert strip("節と第の無い（括弧）") == "節と第の無い（括弧）"
+
+
+def _cells(keys: Sequence[str], marks: Sequence[str]) -> list[Data]:
+    return [{"key": k, "mark": m} for k, m in zip(keys, marks, strict=True)]
+
+
+def evaluation(*, second_rec: str = "C", second_critical: bool = True) -> Data:
+    """評価役の答え（第20.6節の形）。比較表の欄は記号ごと（並びは下書きと違ってよい）。"""
+    axes = decision_page.AXES_ALWAYS
+    return {
+        "format_version": 1,
+        "items": [
+            {
+                "short": "短い名前（仮置き 1）",
+                "compare": [{"axis": a, "cells": _cells("BA", "△◎")} for a in axes],
+                "rec": "A",
+                "reason": "1 段目で差が付いた。",
+                "against": "評価役の反対意見。",
+                "weight": "推奨が今の実装と違う。",
+                "critical": False,
+                "findings": ["説明の誤りの指摘"],
+            },
+            {
+                "short": "受け渡しの形（仮置き 2）",
+                "compare": [{"axis": a, "cells": _cells("CAB", "◎○×")} for a in axes],
+                "rec": second_rec,
+                "reason": "2 段目で差が付いた。",
+                "against": "反対意見。",
+                "weight": "部品の間の約束を変える。",
+                "critical": second_critical,
+                "findings": [],
+            },
+        ],
+        "light_raise": [{"key": "a", "why": "設計書を変える"}],
+        "facts": [{"claim": "事実", "result": "合っている", "source": "場所"}],
+        "opened": ["docs/design/D99.md"],
+    }
+
+
+def _merge(tmp_path: Path, ev: Data, **kwargs: Any) -> tuple[Data, list[str]]:
+    source, eval_dir = _blind(tmp_path)
+    _write(eval_dir / "out" / "evaluation.json", ev)
+    output = tmp_path / "data_1.json"
+    notes = decision_page.merge(source, eval_dir, output, **kwargs)
+    merged: Data = json.loads(output.read_text(encoding="utf-8"))
+    return merged, notes
+
+
+def test_merge_takes_the_evaluators_view(tmp_path: Path) -> None:
+    merged, notes = _merge(tmp_path, evaluation(), codex_skipped="読む範囲を絞れない")
+    assert decision_page.check(merged) == []
+    first, second = merged["heavy_groups"][0]["items"]
+    # 比較表の欄は下書きの選択肢の並び（A, B）に戻す。
+    assert [c["mark"] for c in first["compare"][0]["cells"]] == ["◎", "△"]
+    assert [c["mark"] for c in second["compare"][0]["cells"]] == ["○", "×", "◎"]
+    assert [o.get("rec", False) for o in first["options"]] == [True, False]
+    assert first["rec_by"] == "evaluator"
+    assert first["writer_rec"] == "A"
+    # 推奨が同じなら作業者の意見を消す。
+    assert "writer_view" not in first
+    assert first["against"] == "評価役の反対意見。"
+    assert first["reason"] == "1 段目で差が付いた。"
+    assert "critical" not in first
+    assert second["writer_rec"] == "C"
+    assert second["codex"] == {"skipped": "読む範囲を絞れない"}
+    assert any("a（設計書を変える）" in n for n in notes)
+    assert any("指摘 1 件" in n for n in notes)
+
+
+def test_merge_keeps_the_writers_view_when_recommendations_differ(tmp_path: Path) -> None:
+    merged, _ = _merge(tmp_path, evaluation(second_rec="B"), codex_skipped="利用上限")
+    second = merged["heavy_groups"][0]["items"][1]
+    assert second["writer_rec"] == "C"
+    assert second["writer_view"] == "C が戻しやすい。"
+    assert [o["key"] for o in second["options"] if o.get("rec")] == ["B"]
+
+
+def test_merge_uses_the_codex_answer(tmp_path: Path) -> None:
+    source, eval_dir = _blind(tmp_path)
+    _write(eval_dir / "out" / "evaluation.json", evaluation())
+    _write(
+        eval_dir / "codex" / "answer.json",
+        {
+            "items": [{"short": "受け渡しの形（仮置き 2）", "rec": "B", "view": "B が良い。"}],
+            "cross_conflicts": [],
+            "fact_notes": [],
+        },
+    )
+    decision_page.merge(source, eval_dir, tmp_path / "data.json")
+    merged = json.loads((tmp_path / "data.json").read_text(encoding="utf-8"))
+    assert merged["heavy_groups"][0]["items"][1]["codex"] == {"rec": "B", "view": "B が良い。"}
+
+
+def test_merge_needs_a_codex_answer_or_a_reason(tmp_path: Path) -> None:
+    source, eval_dir = _blind(tmp_path)
+    _write(eval_dir / "out" / "evaluation.json", evaluation())
+    with pytest.raises(decision_page.StageError, match="Codex の答え"):
+        decision_page.merge(source, eval_dir, tmp_path / "data.json")
+    decision_page.merge(
+        source,
+        eval_dir,
+        tmp_path / "data.json",
+        codex_skipped_items=["受け渡しの形（仮置き 2）=説明を直した後は未評価"],
+    )
+
+
+def test_merge_raises_critical_from_the_evaluator(tmp_path: Path) -> None:
+    ev = evaluation()
+    ev["items"][0]["critical"] = True
+    merged, _ = _merge(tmp_path, ev, codex_skipped="評価の後に上げた")
+    first = merged["heavy_groups"][0]["items"][0]
+    assert first["critical"] is True
+    assert first["codex"] == {"skipped": "評価の後に上げた"}
+
+
+def test_merge_stops_when_the_material_changed(tmp_path: Path) -> None:
+    source, eval_dir = _blind(tmp_path)
+    _write(eval_dir / "out" / "evaluation.json", evaluation())
+    draft = draft_v2()
+    draft["heavy_groups"][0]["items"][1]["now"] = "直した後の説明"
+    # 推奨の理由など、評価役に渡していない欄を直すだけなら材料は同じ。
+    draft["heavy_groups"][0]["items"][0]["reason"] = "書いた人の理由を直した"
+    _write(source, draft)
+    with pytest.raises(decision_page.StageError, match="受け渡しの形（仮置き 2）"):
+        decision_page.merge(source, eval_dir, tmp_path / "data.json", codex_skipped="x")
+    assert not (tmp_path / "data.json").exists()
+
+
+def _drop_last_item(ev: Data) -> None:
+    ev["items"].pop()
+
+
+def _drop_cell(ev: Data) -> None:
+    ev["items"][0]["compare"][0]["cells"].pop()
+
+
+def _reverse_axes(ev: Data) -> None:
+    ev["items"][0]["compare"].reverse()
+
+
+@pytest.mark.parametrize(
+    ("change", "expected"),
+    [
+        (_drop_last_item, "評価が無い"),
+        (lambda ev: ev["items"][0].update(rec="D"), "rec は選択肢の記号"),
+        (_drop_cell, "記号ごとに 1 つずつ"),
+        (lambda ev: ev["items"][0].update(short="知らない項目"), "渡していない"),
+        (lambda ev: ev["facts"][0].update(result="たぶん"), "facts の 1 番目"),
+        (lambda ev: ev["light_raise"][0].update(key="z"), "light_raise の 1 番目"),
+        (lambda ev: ev.update(opened="x"), "opened は文の並び"),
+        (lambda ev: ev["items"][0].update(note="x"), "欄は"),
+        (lambda ev: ev["items"][0].update(against="一つ。二つ。"), "1 文で書く"),
+        (_reverse_axes, "先頭 4 行"),
+    ],
+    ids=[
+        "missing-item",
+        "rec",
+        "cells",
+        "short",
+        "fact",
+        "raise",
+        "opened",
+        "unknown",
+        "sentence",
+        "axes",
+    ],
+)
+def test_merge_stops_on_a_wrong_evaluation(
+    tmp_path: Path, change: Callable[[Data], object], expected: str
+) -> None:
+    ev = evaluation()
+    change(ev)
+    with pytest.raises(decision_page.StageError, match=re.escape(expected)):
+        _merge(tmp_path, ev, codex_skipped="x")
+    assert not (tmp_path / "data_1.json").exists()
+
+
+def test_merge_refuses_to_overwrite(tmp_path: Path) -> None:
+    source, eval_dir = _blind(tmp_path)
+    _write(eval_dir / "out" / "evaluation.json", evaluation())
+    output = tmp_path / "data.json"
+    output.write_text("前の回", encoding="utf-8")
+    with pytest.raises(decision_page.StageError, match="上書きしません"):
+        decision_page.merge(source, eval_dir, output, codex_skipped="x")
+    assert output.read_text(encoding="utf-8") == "前の回"
+
+
+def test_merged_page_renders(tmp_path: Path) -> None:
+    merged, _ = _merge(tmp_path, evaluation(second_rec="B"), codex_skipped="利用上限")
+    page = _render(merged)
+    assert "作業者の意見（案を書いた人の推奨は C）" in page
+    assert "Codex は未評価（利用上限）" in page
+
+
+def test_scan_finds_the_markers(tmp_path: Path) -> None:
+    folder = tmp_path / "codex"
+    folder.mkdir()
+    (folder / "prompt.md").write_text(
+        "一行目\n/Users/someone/x\n~/odyssey\nruns/abc と metadata/ は別\n"
+        "data/raw\nresearch/loops/1\nresearch/ledger.jsonl\ndocs/data/x\ndocs/status/y\n"
+        "example-user の名前\n",
+        encoding="utf-8",
+    )
+    (folder / "extra.txt").write_text("x", encoding="utf-8")
+    hits = decision_page.scan(folder, home_name="example-user")
+    assert hits == [
+        "extra.txt: 材料の prompt.md のほかの物がある",
+        "prompt.md:2: /Users/",
+        "prompt.md:3: ~/",
+        "prompt.md:4: runs/",
+        "prompt.md:5: data/",
+        "prompt.md:6: research/loops/",
+        "prompt.md:7: research/*.jsonl",
+        "prompt.md:8: data/・docs/data/",
+        "prompt.md:9: docs/status/",
+        "prompt.md:10: 人間のアカウントの名前（ホームのフォルダの名前）",
+    ]
+
+
+def test_scan_passes_a_clean_folder(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    folder = tmp_path / "codex"
+    folder.mkdir()
+    (folder / "prompt.md").write_text("架空の材料だけ。\n", encoding="utf-8")
+    assert decision_page.scan(folder, home_name="example-user") == []
+    assert decision_page.main(["--scan", str(tmp_path / "missing")]) == 1
+    assert "フォルダでない" in capsys.readouterr().out
+
+
+def test_main_runs_the_stage_commands(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    source = _write(tmp_path / "draft.json", draft_v2())
+    eval_dir = tmp_path / "eval"
+    assert decision_page.main(["--blind", str(source), str(eval_dir)]) == 0
+    assert "書きました" in capsys.readouterr().out
+    assert decision_page.main(["--blind", str(source), str(eval_dir)]) == 1
+    assert "上書きしません" in capsys.readouterr().out
+    _write(eval_dir / "out" / "evaluation.json", evaluation())
+    output = tmp_path / "data.json"
+    args = ["--merge", str(source), str(eval_dir), str(output), "--codex-skipped", "利用上限"]
+    assert decision_page.main(args) == 0
+    assert decision_page.main(["--check", str(output)]) == 0
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["--blind", "a.json"],
+        ["--merge", "a.json", "b"],
+        ["--scan"],
+        ["--check", "a.json", "--answers", "x.md"],
+        ["--blind", "a.json", "b", "--codex-skipped", "x"],
+        ["--check", "--scan", "a"],
+        ["a.json", "b.html", "c"],
+    ],
+)
+def test_main_rejects_wrong_arguments(argv: list[str]) -> None:
+    with pytest.raises(SystemExit) as excinfo:
+        decision_page.main(argv)
+    assert excinfo.value.code == 2
+
+
+# ---------- 評価役の定義と model-routing（D51 第20.13節） ----------
+
+REPO_ROOT: Final = SKILL_DIR.parents[2]
+EVALUATOR: Final = REPO_ROOT / ".claude" / "agents" / "decision-evaluator.md"
+MODEL_ROUTING: Final = REPO_ROOT / ".claude" / "skills" / "model-routing" / "SKILL.md"
+
+
+def _evaluator() -> tuple[dict[str, Any], str]:
+    text = EVALUATOR.read_text(encoding="utf-8")
+    matched = re.match(r"\A---\n(?P<front>.*?)\n---\n(?P<body>.*)\Z", text, re.DOTALL)
+    assert matched is not None
+    front = yaml.safe_load(matched["front"])
+    assert isinstance(front, dict)
+    return front, matched["body"]
+
+
+def _tool_set(value: object) -> set[str]:
+    return {t.strip() for t in str(value).split(",")}
+
+
+def test_evaluator_definition_matches_the_design() -> None:
+    front, body = _evaluator()
+    assert set(front) == {"name", "description", "model", "tools"}
+    assert front["name"] == "decision-evaluator"
+    assert front["model"] == "fable"
+    assert _tool_set(front["tools"]) == {"Read", "Glob", "Grep", "Write"}
+    for place in (
+        "`runs/`",
+        "`data/`",
+        "`research/loops/`",
+        "`docs/data/`",
+        "`.claude/worktrees/`",
+    ):
+        assert place in body
+    assert "out/evaluation.json" in body
+    assert "成績を読まない" in body
+
+
+def test_skill_launch_command_matches_the_definition() -> None:
+    skill = (SKILL_DIR / "SKILL.md").read_text(encoding="utf-8")
+    assert "--agent decision-evaluator" in skill
+    assert "CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 CLAUDE_CODE_DISABLE_CLAUDE_MDS=1" in skill
+    tools = re.search(r'--tools "(?P<tools>[^"]+)"', skill)
+    assert tools is not None
+    front, _ = _evaluator()
+    assert set(tools["tools"].split(",")) == _tool_set(front["tools"])
+    denied = re.search(r'--disallowedTools "(?P<rules>[^"]+)"', skill)
+    assert denied is not None
+    rules = denied["rules"].split(",")
+    for rule in (
+        "Read(./runs/**)",
+        "Read(./data/**)",
+        "Read(./research/*.jsonl)",
+        "Read(./research/loops/**)",
+        "Read(./docs/data/**)",
+        "Read(./docs/status/**)",
+        "Read(./.claude/worktrees/**)",
+        "Read(<EVAL>/codex/**)",
+        "Read(<EVAL>/sent/**)",
+    ):
+        assert rule in rules
+
+
+def test_model_routing_lists_the_evaluator() -> None:
+    text = MODEL_ROUTING.read_text(encoding="utf-8")
+    table = text[: text.index("### 1.1 ")]
+    row = next((line for line in table.splitlines() if "**評価役**" in line), None)
+    assert row is not None
+    assert "Fable" in row
+    assert "decision-evaluator" in row
+    assert "確認ページの評価役（§1 の表。D51 第20.13節）だけ" in text
+    # §1.1〜§1.3 は変えない（新しい小節を足さない。仮置き 39）。
+    assert "### 1.4 " not in text

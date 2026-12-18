@@ -1,0 +1,77 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "確認ページの評価役の答え（D51 第20.6節）",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["format_version", "items", "light_raise", "facts", "opened"],
+  "properties": {
+    "format_version": { "const": 1 },
+    "items": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["short", "compare", "rec", "reason", "against", "weight", "critical", "findings"],
+        "properties": {
+          "short": { "type": "string" },
+          "compare": {
+            "type": "array",
+            "minItems": 4,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["axis", "cells"],
+              "properties": {
+                "axis": {
+                  "enum": ["設計との整合", "実装コスト", "あるべき姿", "戻しやすさ", "研究結果とデータの信頼", "運用への影響"]
+                },
+                "cells": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["key"],
+                    "properties": {
+                      "key": { "enum": ["A", "B", "C", "D"] },
+                      "mark": { "enum": ["◎", "○", "△", "×", ""] },
+                      "text": { "type": "string" }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "rec": { "enum": ["A", "B", "C", "D"] },
+          "reason": { "type": "string", "minLength": 1 },
+          "against": { "type": "string", "minLength": 1, "maxLength": 120 },
+          "weight": { "type": "string", "minLength": 1 },
+          "critical": { "type": "boolean" },
+          "findings": { "type": "array", "items": { "type": "string" } }
+        }
+      }
+    },
+    "light_raise": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["key", "why"],
+        "properties": { "key": { "type": "string" }, "why": { "type": "string" } }
+      }
+    },
+    "facts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["claim", "result", "source"],
+        "properties": {
+          "claim": { "type": "string" },
+          "result": { "enum": ["合っている", "違う", "確かめられない"] },
+          "source": { "type": "string" }
+        }
+      }
+    },
+    "opened": { "type": "array", "items": { "type": "string" } }
+  }
+}
