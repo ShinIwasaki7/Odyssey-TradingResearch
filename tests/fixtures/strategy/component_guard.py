@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import ast
 import importlib.util
+import subprocess
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import timedelta
@@ -74,6 +75,8 @@ from odyssey_fx.strategy.runtime.requests import (
 __all__ = [
     "BASE_SERIES",
     "CONTRACT_PINS",
+    "UPSTREAM",
+    "BaseUnreadable",
     "FIRST_END",
     "STRATEGY_PINS",
     "ContractPin",
@@ -92,6 +95,7 @@ __all__ = [
     "implementation_modules",
     "initial_state",
     "int_param",
+    "kept_row_problems",
     "load_contract_pins",
     "load_strategy_pins",
     "lookahead_problems",
@@ -100,7 +104,9 @@ __all__ = [
     "module_closure",
     "numpy_imports",
     "numpy_problems",
+    "parse_contract_pins",
     "ratio_param",
+    "read_base_text",
     "rewrite_after",
     "run",
     "str_param",
@@ -664,9 +670,9 @@ class ContractPin:
         return ContractKey(self.component_id, self.version)
 
 
-def _data_lines(path: Path) -> list[tuple[int, list[str]]]:
+def _data_lines_of(content: str) -> list[tuple[int, list[str]]]:
     rows: list[tuple[int, list[str]]] = []
-    for number, raw in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
+    for number, raw in enumerate(content.splitlines(), start=1):
         text = raw.strip()
         if not text or text.startswith("#"):
             continue
@@ -674,14 +680,81 @@ def _data_lines(path: Path) -> list[tuple[int, list[str]]]:
     return rows
 
 
-def load_contract_pins(path: Path = CONTRACT_PINS) -> tuple[ContractPin, ...]:
-    """固定の一覧を読む（`#` で始まる行と空行は注記）。行の形が違えば例外にする。"""
+def _data_lines(path: Path) -> list[tuple[int, list[str]]]:
+    return _data_lines_of(path.read_text(encoding="utf-8"))
+
+
+def parse_contract_pins(content: str, name: str) -> tuple[ContractPin, ...]:
+    """固定の一覧の文を読む（`#` で始まる行と空行は注記）。行の形が違えば例外にする。"""
     pins: list[ContractPin] = []
-    for number, fields in _data_lines(path):
+    for number, fields in _data_lines_of(content):
         if len(fields) != 3 or not fields[1].isdigit():
-            raise ValueError(f"{path.name}:{number}: expected '<component> <version> <digest>'")
+            raise ValueError(f"{name}:{number}: expected '<component> <version> <digest>'")
         pins.append(ContractPin(number, fields[0], int(fields[1]), fields[2]))
     return tuple(pins)
+
+
+def load_contract_pins(path: Path = CONTRACT_PINS) -> tuple[ContractPin, ...]:
+    """固定の一覧のファイルを読む。"""
+    return parse_contract_pins(path.read_text(encoding="utf-8"), path.name)
+
+
+# --- 守り 2 の続き: 固定の一覧の今ある行が main から変わっていない（D49 §8.2 の仮置き 1 = B）---
+
+#: 比べる相手の main（CI は取り出しの後に `origin/main` を取ってくる。`.github/workflows/ci.yml`）。
+UPSTREAM: Final = "origin/main"
+
+
+class BaseUnreadable(Exception):
+    """比べる相手（今の作業と main の分かれ目）の一覧を git から読めない。"""
+
+
+def _git(repo_root: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["git", *args], cwd=repo_root, capture_output=True, text=True, check=False
+    )
+
+
+def read_base_text(repo_root: Path, relative: str, *, upstream: str = UPSTREAM) -> str | None:
+    """今の作業と `upstream` の分かれ目（merge-base）にあるファイルの中身を読む。
+
+    分かれ目にファイルが無ければ `None`（一覧ができる前の main）。分かれ目が求められない
+    （`upstream` が無い・取り出しが浅い）ときは `BaseUnreadable` で止める。黙って比べずに
+    通すと、守りに穴が開くため（D49 §8.2 の仮置き 1、この PR の仮置き）。
+    """
+    found = _git(repo_root, "merge-base", "HEAD", upstream)
+    if found.returncode != 0 or not found.stdout.strip():
+        raise BaseUnreadable(
+            f"cannot find where HEAD and {upstream} part ({found.stderr.strip() or 'no output'});"
+            f" run `git fetch origin main` (CI fetches it after the checkout)"
+        )
+    base = found.stdout.strip()
+    if _git(repo_root, "cat-file", "-e", f"{base}:{relative}").returncode != 0:
+        return None
+    shown = _git(repo_root, "show", f"{base}:{relative}")
+    if shown.returncode != 0:
+        raise BaseUnreadable(f"cannot read {relative} at {base}: {shown.stderr.strip()}")
+    return shown.stdout
+
+
+def kept_row_problems(base: Sequence[ContractPin], head: Sequence[ContractPin]) -> list[str]:
+    """main の一覧の行が、今の一覧にそのまま残っているか（行を足すのは良い。並びは見ない）。
+
+    main の行が今の一覧に無ければ「消した」、同じ部品と版で指紋が違えば「書き換えた」として
+    落とす。
+    """
+    now = {pin.key: pin for pin in head}
+    problems: list[str] = []
+    for pin in base:
+        current = now.get(pin.key)
+        if current is None:
+            problems.append(f"{pin.key}: the row of main was removed")
+        elif current.digest != pin.digest:
+            problems.append(
+                f"{pin.key}: the row of main was rewritten (main {pin.digest},"
+                f" now {current.digest} at line {current.line})"
+            )
+    return problems
 
 
 def contract_pin_problems(

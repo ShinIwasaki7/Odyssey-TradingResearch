@@ -20,8 +20,17 @@ jobs:
     name: lint / types / imports / tests
     runs-on: ubuntu-latest
     steps:
+      # 取り出しは 2 世代（PR の merge 用のコミットと、その親の main）。下の段で main の先端を
+      # origin/main として取ってくる。部品の契約の指紋の固定の一覧の今ある行が main から変わって
+      # いないことを試験が比べるため（D49 §8.2 の仮置き 1 = B。tests/unit/strategy/
+      # test_component_guards.py）。
       - name: Check out
         uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+
+      - name: Fetch main for the pinned-list comparison
+        run: git fetch --no-tags --depth=1 origin +refs/heads/main:refs/remotes/origin/main
 
       - name: Set up uv
         uses: astral-sh/setup-uv@v10.1.0
