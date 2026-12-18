@@ -597,9 +597,11 @@ D45_REGISTRATIONS = (
 def test_the_catalog_holds_stage_2_and_stage_3_in_one_table() -> None:
     """D05 §4.1: 同じ鍵が2度現れない。段階3 は新しい部品10件と v2 の契約6件。
 
-    D36・D45 の登録も同じ表。
+    D36・D45 の登録も同じ表。カタログの全部の登録の一覧（件数）は、契約の指紋の固定の一覧
+    （`tests/fixtures/strategy/component_contract_pins.txt`）が守る（D49 §5.4 の 2・通知 6）。
+    ここは、下の登録が同じ表に在ることだけを確かめる（部品を足すたびに直さない）。
     """
-    assert sorted(str(key) for key in INITIAL_CATALOG.registrations) == [
+    assert {str(key) for key in INITIAL_CATALOG.registrations} >= {
         "all_conditions@v1",
         "any_condition@v1",
         "atr@v1",
@@ -630,16 +632,16 @@ def test_the_catalog_holds_stage_2_and_stage_3_in_one_table() -> None:
         "trailing_stop@v1",
         "trailing_stop@v2",
         "trailing_stop_with_exit@v1",
-    ]
+    }
 
 
 def test_every_stage_3_registration_is_in_the_catalog() -> None:
-    """段階3 の登録は、コンパイラが新しい検査を備えた変更で部品テーブルに載せた（D05 §5.6）。"""
+    """段階3 の登録は、コンパイラが新しい検査を備えた変更で部品テーブルに載せた（D05 §5.6）。
+
+    件数は数えない。全部の登録の一覧は契約の指紋の固定の一覧が守る（D49 §5.4 の 2・通知 6）。
+    """
     for registration in (*STAGE3_REGISTRATIONS, *D36_REGISTRATIONS, *D45_REGISTRATIONS):
         assert INITIAL_CATALOG.get(registration.key) is registration
-    assert len(INITIAL_CATALOG.registrations) == 5 + len(STAGE3_REGISTRATIONS) + len(
-        D36_REGISTRATIONS
-    ) + len(D45_REGISTRATIONS)
 
 
 def test_a_parameter_constraint_must_read_declared_parameters() -> None:

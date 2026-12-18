@@ -11,6 +11,10 @@
    版が載り、今ある登録の行は足す前と同じ数だけある。
 
 値はすべて固定の指紋で、成績は読まない。
+
+D49 §5.4 で、全登録と今ある戦略の宣言に当たる共通の守りの試験（`test_component_guards.py`・
+`test_existing_strategies_guard.py`）を足した。この試験は D45 の版を足したときの確かめとして
+残し、件数だけは数えない（全部の登録の一覧は共通の試験の固定の一覧が守る。通知 6）。
 """
 
 from __future__ import annotations
@@ -167,8 +171,9 @@ def _timeframes() -> dict[str, TimeframeDefinition]:
 
 
 def test_the_catalog_is_the_old_table_plus_the_four_new_versions() -> None:
+    """件数は数えない。全部の登録の一覧は契約の指紋の固定の一覧が守る（D49 §5.4 の 2・通知 6）。"""
     old = {ContractKey(name, version) for name, version in CONTRACT_DIGESTS_BEFORE_D45}
-    assert set(INITIAL_CATALOG.registrations) == old | NEW_KEYS
+    assert set(INITIAL_CATALOG.registrations) >= old | NEW_KEYS
     assert not old & NEW_KEYS
 
 
@@ -210,8 +215,10 @@ def test_every_existing_readback_text_is_unchanged(name: str) -> None:
 
 
 def test_the_bundle_catalog_lists_the_new_versions_next_to_the_old_rows() -> None:
+    """件数は数えない。束の一覧に全登録が 1 行ずつ載ることは、共通の守りの試験
+    （`test_component_guards.py`）が確かめる（D49 §5.4・通知 6）。"""
     document = json.loads(catalog_document())
     rows = {(item["name"], item["version"]) for item in document["components"]}
-    assert len(document["components"]) == len(rows) == len(CONTRACT_DIGESTS_BEFORE_D45) + 4
+    assert len(document["components"]) == len(rows)
     assert {(key.component_id, key.version) for key in NEW_KEYS} <= rows
     assert set(CONTRACT_DIGESTS_BEFORE_D45) <= rows

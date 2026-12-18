@@ -128,15 +128,15 @@ def _description(contract: ComponentContract) -> ComponentDescription:
 
 
 def test_the_catalog_holds_the_pinned_and_the_added_registrations() -> None:
-    """件数が変わったら、この試験と D1 の固定値を見直す（部品を足す PR が説明も書く）。
+    """説明を足した時点の 21 件（D1 の固定値）と、その後に足した登録が、カタログに在る。
 
-    説明を足した時点の 21 件は D1 の固定値で、その後に足した登録は `ADDED_AFTER_DESCRIPTIONS`
-    で数える（21 件 + D36 の 5 件 + D45 の 4 件 = 30 件）。
+    件数は数えない。カタログの全部の登録の一覧は、契約の指紋の固定の一覧
+    （`tests/fixtures/strategy/component_contract_pins.txt`）が守る（D49 §5.4 の 2・通知 6）。
+    部品を足す PR は、ここではなく、その一覧に行を足す。
     """
     assert len(CONTRACT_DIGESTS_BEFORE_DESCRIPTIONS) == 21
     assert not ADDED_AFTER_DESCRIPTIONS & set(CONTRACT_DIGESTS_BEFORE_DESCRIPTIONS)
-    assert len(INITIAL_CATALOG.registrations) == 21 + len(ADDED_AFTER_DESCRIPTIONS)
-    assert {(key.component_id, key.version) for key in _keys()} == (
+    assert {(key.component_id, key.version) for key in _keys()} >= (
         set(CONTRACT_DIGESTS_BEFORE_DESCRIPTIONS) | ADDED_AFTER_DESCRIPTIONS
     )
 
@@ -168,14 +168,14 @@ def test_every_registration_has_a_description(key: ContractKey) -> None:
 def test_contract_digests_are_unchanged_by_descriptions(key: ContractKey) -> None:
     """D1: 説明を足した後も、全登録の契約の指紋が足す前と同じ（D30-9 (a)）。
 
-    後から足した登録には「足す前」が無いので、説明を外しても指紋が同じことだけを確かめる。
+    後から足した登録には「足す前」が無いので、説明を外しても指紋が同じことだけを確かめる
+    （後から足した登録の指紋は、契約の指紋の固定の一覧が守る。D49 §5.4 の 2）。
     """
     contract = INITIAL_CATALOG.registrations[key].contract
     without_description = contract_digest(replace(contract, description=None)).hex
     assert contract_digest(contract).hex == without_description
     expected = CONTRACT_DIGESTS_BEFORE_DESCRIPTIONS.get((key.component_id, key.version))
     if expected is None:
-        assert (key.component_id, key.version) in ADDED_AFTER_DESCRIPTIONS
         return
     assert without_description == expected
 
