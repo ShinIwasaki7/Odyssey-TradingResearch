@@ -25,8 +25,10 @@
   （`--out`）と、その隣の `strategies/<実験の名前>.html`（戦略ごとに 1 枚。git 管理外）。戦略の
   ページはまず `strategies.next/` に全部書いてから `strategies/` と置き換える（消えた戦略の
   ファイルを残さない）。5 分ごとの処理は `--strategies-next` で書きかけのフォルダを渡し、
-  一覧のページと一緒に自分で置き換える。CSS と JS は埋め込み、外部へ通信しない。標準出力には
-  置き場と件数だけを出し、成績の数値を出さない。
+  一覧のページと一緒に自分で置き換える。強制終了で残った書きかけ（この道具がプロセス番号を
+  入れて作った名前で、そのプロセスがもう無いもの）は、次の公開のときに錠の中で消す
+  （`sweep_leftovers`。D43 §5.1 の v0.13 の注記）。CSS と JS は埋め込み、外部へ通信しない。
+  標準出力には置き場と件数だけを出し、成績の数値を出さない。
 - **読み戻しを探す根**（`--readback-root`。D41 の仮置き 16、実装 PR 5）: 詳しい説明（読み戻し）の
   ファイルの有無は `<readback-root>/runs/viewer/cards/` で見る。既定は `--runs-root` と同じ。
   作業用の写しから作る写しの画面は、5 分ごとの処理（`tools.viewer.progress_page`）が
@@ -86,7 +88,8 @@
   折りたたみ「仮説」「前の版からの変更の要点」（版 1 は「探索する軸」）「詳しい中身」（戦略の説明・
   部品の組み合わせと役割・実験の条件と 2 つの全文・実行の記録を今の順で。D30 の仮置き 39）。
   カードの無い実験は「ルール」と「規則の図」の代わりに 1 文（仮置き 21）、カードがまだ主の作業木に
-  無いときも 1 文（仮置き 38）。
+  無いときも 1 文（仮置き 38）。折りたたみ「仮説」の下には、カードの種類の札と理由の欄（なぜ儲かる
+  はずか）を出す（D47 §3.5、決定 D47-1。版 1・2 のカードは「理由の欄が無い」。判定には使わない）。
 - **「結果」**（D30-12 (a)・D30-13 (a)）: 報告の最初の 2 節（今の報告では「1. 判定」「2. 判定の
   理由」。見出しの字句では決めない。D30 の仮置き 44）を開き、その下に 3 節目からを閉じた
   折りたたみで並べる。「すべて開く／閉じる」は残す。図は出さない（D41 §4.6）。
@@ -134,6 +137,8 @@ from tools.cards import readback
 from tools.cards.figures import FIGURES_CSS
 from tools.ops.hypothesis_cards.card import (
     CARD_ID_PATTERN,
+    IDEA_KINDS,
+    RATIONALE_LABELS,
     SYMBOLS,
     CardFormatError,
     experiment_id_of,
@@ -1002,7 +1007,7 @@ def rule_figures(card_id: str | None, card: CardInfo | None, figures_dir: Path) 
     if card.raw is None or card.rule is None:
         return _sentence(CARD_UNREADABLE_TEXT)
     figure = readback.load_figure(figures_dir, card_id)
-    figures = readback.figures_section(card.raw, figure, card_id=card_id)
+    figures = readback.figures_section(card.raw, figure, card_id=card_id, absent_label=True)
     return RuleFigures(
         f"<section class='rule'><h2>ルール</h2><p class='rule-text'>{_esc(card.rule)}</p>"
         f"</section><div class='strategy-figs'>{figures}</div>",
@@ -1082,23 +1087,53 @@ def _rule_part(rule: RuleFigures, version: int) -> str:
     return f"{rule.html}<p class='fig-note muted'>{_esc(note)}</p>"
 
 
+#: 「仮説」の折りたたみの、カードの理由の欄の見出しと、無いときの 1 文（D47 §3.5・§10）。
+REASON_TITLE = "なぜ儲かるはずか（カードの理由の欄。結果を見る前に書いた文。判定には使わない）"
+NO_REASON_TEXT = "理由の欄が無い（書式の版 1・2 のカード）。"
+
+
+def reason_html(card: CardInfo | None) -> str:
+    """「仮説」の折りたたみに足すカードの種類の札と理由の欄（D47 §3.5、決定 D47-1・D47-P11）。
+
+    カードが無い・読めないときは空（ルールの場所に既に 1 文が出る）。版 1・2 のカードは
+    「理由の欄が無い」の 1 文。成績は含まない（カードの文だけ）。
+    """
+    if card is None or card.raw is None:
+        return ""
+    try:
+        parsed = parse_card(card.raw)
+    except CardFormatError:
+        return ""
+    if parsed.rationale is None or parsed.idea_kind is None:
+        return f"<p class='reason muted'>{_esc(NO_REASON_TEXT)}</p>"
+    rows = [("案の種類", IDEA_KINDS[parsed.idea_kind])] + [
+        (RATIONALE_LABELS[key], text) for key, text in parsed.rationale.items()
+    ]
+    body = "".join(f"<tr><th>{_esc(k)}</th><td>{_esc(v)}</td></tr>" for k, v in rows)
+    return (
+        f"<h4 class='reason'>{_esc(REASON_TITLE)}</h4>"
+        f"<table class='kv reason'><tbody>{body}</tbody></table>"
+    )
+
+
 def strategy_html(
     view: VersionView,
     out_dir: Path | None = None,
     previous: VersionView | None = None,
     *,
     rule: RuleFigures | None = None,
+    reason: str = "",
 ) -> str:
     """「戦略」の欄（D43 §5.4.1 の 6。見本 `Strategy.dc.html`）。
 
     ルール → 規則の図（と注記）→ 「詳しい説明 ↗」1 つ → 閉じた折りたたみ「仮説」「前の版からの
     変更の要点」（版 1 は「探索する軸」）「詳しい中身」（仮置き 19〜22）。折りたたみの中身は今までの
     「戦略」の中身のまま。`rule` は `rule_figures` の出力（無ければ 1 文。`default_rule_figures`）。
+    `reason` は「仮説」の下に足すカードの理由の欄（`reason_html`。D47 §3.5）。
     """
     shown = rule if rule is not None else default_rule_figures(view)
-    folds = [
-        _fold("仮説", f"<p class='hypothesis'>{_esc(view.experiment.get('hypothesis', ''))}</p>")
-    ]
+    hypothesis = f"<p class='hypothesis'>{_esc(view.experiment.get('hypothesis', ''))}</p>"
+    folds = [_fold("仮説", hypothesis + reason)]
     if previous is None:
         folds.append(_fold("探索する軸", _axes_table(view.experiment)))
     else:
@@ -1629,6 +1664,7 @@ def _version_payload(
     previous: VersionView | None,
     out_dir: Path | None,
     rule: RuleFigures | None,
+    reason: str = "",
 ) -> dict[str, Any]:
     report = view.report
     return {
@@ -1639,7 +1675,7 @@ def _version_payload(
         "tone": _tone(view),
         "verdict": VERDICT_NAMES.get(view.verdict, view.verdict) if view.verdict else None,
         "previous": previous.version if previous else None,
-        "strategy": strategy_html(view, out_dir, previous, rule=rule),
+        "strategy": strategy_html(view, out_dir, previous, rule=rule, reason=reason),
         "change": change_html(view, previous),
         "reportPreamble": report.preamble if report else "",
         "sections": [{"title": s.title, "html": s.html} for s in report.sections] if report else [],
@@ -1651,10 +1687,11 @@ def strategy_payload(
 ) -> dict[str, Any]:
     """戦略のページに埋め込む材料（全部の版）。`out_dir` は戦略のページを書くフォルダ。"""
     rule = rule_figures(item.card_id, item.card, figures_dir)
+    reason = reason_html(item.card) if item.card_id is not None else ""
     versions: list[dict[str, Any]] = []
     for index, view in enumerate(item.versions):
         previous = item.versions[index - 1] if index > 0 else None
-        payload = _version_payload(view, previous, out_dir, rule)
+        payload = _version_payload(view, previous, out_dir, rule, reason)
         payload["head"] = _head(item, payload["badge"], _moment(view.facts.finished_at), now)
         versions.append(payload)
     pending = None
@@ -1721,11 +1758,80 @@ def publish_lock(screen_dir: Path) -> Iterator[None]:
         yield
 
 
+def _staging_prefix() -> str:
+    """道具を単独で走らせたときの戦略のページの書きかけのフォルダの名前の頭
+    （`strategies.next.<プロセス番号>.<一時の名前>/`）。"""
+    return f"{STRATEGIES_NEXT}.{os.getpid()}."
+
+
+def _temp_page(out: Path) -> Path:
+    """道具を単独で走らせたときの一覧のページの書きかけ（`.<一覧の名前>.<プロセス番号>.tmp`）。"""
+    return out.with_name(f".{out.name}.{os.getpid()}.tmp")
+
+
+def _old_dir(final: Path) -> Path:
+    """置き換えで退けた前のフォルダ（`<フォルダの名前>.old.<プロセス番号>/`）。"""
+    return final.with_name(f"{final.name}.old.{os.getpid()}")
+
+
+def _process_ended(pid: int) -> bool:
+    """プロセス番号 `pid` のプロセスがもう無いと確かめられたら真。自分・生きている・確かめられない
+    ときは偽（消さない側に倒す）。"""
+    if pid <= 0 or pid == os.getpid():
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    except OSError:
+        return False  # 権限が無い（別の利用者の生きているプロセス）など
+    return False
+
+
+def sweep_leftovers(screen_dir: Path, page_name: str = SCREEN_PAGE) -> list[str]:
+    """強制終了された研究の画面の道具が画面のフォルダに残した書きかけを消し、消した名前を返す
+    （PR #414 の設計適合レビューの軽い指摘。D43 §5.1 の v0.13 の注記）。
+
+    消すのは、この道具がプロセス番号を入れて作る次の 3 つの名前に合い、かつそのプロセスが
+    もう無いと確かめられたものだけ: 戦略のページの書きかけのフォルダ
+    `strategies.next.<番号>.<一時の名前>/`・退けた前のフォルダ `strategies.old.<番号>/`・一覧の
+    ページの書きかけ `.<page_name>.<番号>.tmp`。5 分ごとの処理の `strategies.next/` と
+    `index.next.html`（番号が無い。次の作り直しが自分で消すか上書きする）、名前の合わないもの、
+    リンク、種類の違うもの（フォルダの名前のファイルなど）には触れない。`publish_lock` の中で呼ぶ。
+    """
+    patterns = (
+        (re.compile(rf"{re.escape(STRATEGIES_NEXT)}\.(\d+)\.[a-z0-9_]+"), True),
+        (re.compile(rf"{re.escape(STRATEGIES_DIR)}\.old\.(\d+)"), True),
+        (re.compile(rf"\.{re.escape(page_name)}\.(\d+)\.tmp"), False),
+    )
+    removed: list[str] = []
+    try:
+        entries = sorted(screen_dir.iterdir())
+    except OSError:
+        return removed
+    for entry in entries:
+        for pattern, is_dir in patterns:
+            match = pattern.fullmatch(entry.name)
+            if match is None:
+                continue
+            right_kind = entry.is_dir() if is_dir else entry.is_file()
+            if entry.is_symlink() or not right_kind or not _process_ended(int(match.group(1))):
+                break
+            if is_dir:
+                shutil.rmtree(entry, ignore_errors=True)
+            else:
+                entry.unlink(missing_ok=True)
+            if not entry.exists():
+                removed.append(entry.name)
+            break
+    return removed
+
+
 def replace_dir(new: Path, final: Path) -> None:
     """書き終えた `new` のフォルダで `final` を置き換える（消えた戦略のファイルを残さない。D43 の
     仮置き 24）。前の `final` はこの処理だけの一時の名前に退けてから消す。呼ぶ側が
     `publish_lock` の中で呼ぶ。"""
-    old = final.with_name(f"{final.name}.old.{os.getpid()}")
+    old = _old_dir(final)
     if final.exists():
         os.replace(final, old)
     os.replace(new, final)
@@ -1777,16 +1883,18 @@ def write_screen(
     ページの数を返す。
 
     戦略のページは、まず書きかけのフォルダ（既定は
-    `<out のフォルダ>/strategies.next.<一時の名前>/`。
+    `<out のフォルダ>/strategies.next.<プロセス番号>.<一時の名前>/`。
     5 分ごとの処理の `strategies.next/` と重ならない）に全部書く。
     `strategies_next` を渡さないときは書き終えた後に `strategies/` と置き換える。渡したとき
     （5 分ごとの処理）は置き換えない（呼ぶ側が一覧のページと一緒に置き換える）。リンクはどちらでも
-    最後の置き場（`strategies/`）から見た相対で作る。
+    最後の置き場（`strategies/`）から見た相対で作る。置き換える前に、錠の中で、強制終了された
+    この道具の書きかけを消す（`sweep_leftovers`）。
     """
     screen_dir = out.parent
     if strategies_next is None:
         # 実行の包みと 5 分ごとの処理（`strategies.next/`）が同時に書いても重ならない名前。
-        staging = Path(tempfile.mkdtemp(prefix=f"{STRATEGIES_NEXT}.", dir=screen_dir))
+        # プロセス番号を入れ、強制終了された後に書きかけと確かめて消せるようにする。
+        staging = Path(tempfile.mkdtemp(prefix=_staging_prefix(), dir=screen_dir))
     else:
         staging = strategies_next
         if staging.exists():
@@ -1812,15 +1920,16 @@ def write_screen(
             out.write_text(index, encoding="utf-8")
             return len(screen.strategies)
         # 一覧のページも一時の名前に書き、戦略のページのフォルダと 1 組で錠の中で置き換える。
-        temp = out.with_name(f".{out.name}.{os.getpid()}.tmp")
+        temp = _temp_page(out)
         temp.write_text(index, encoding="utf-8")
         with publish_lock(screen_dir):
+            sweep_leftovers(screen_dir, out.name)
             replace_dir(staging, screen_dir / STRATEGIES_DIR)
             os.replace(temp, out)
     except BaseException:
         if strategies_next is None:
             shutil.rmtree(staging, ignore_errors=True)  # 書きかけを残さない（前の画面は残る）
-            out.with_name(f".{out.name}.{os.getpid()}.tmp").unlink(missing_ok=True)
+            _temp_page(out).unlink(missing_ok=True)
         raise
     return len(screen.strategies)
 
@@ -2237,7 +2346,7 @@ main h1 .id { font-size: 13px; font-weight: 400; color: var(--muted); margin-lef
 .strategy-figs .rule-fig-body { grid-template-columns: minmax(0, 1fr); gap: 8px; }
 .strategy-figs .rule-steps { font-size: 13px; color: var(--muted); }
 .strategy-figs .figure-reason { color: var(--muted); }
-.strategy-figs .rule-fig.absent p::before { content: "条件なし"; display: flex; height: 120px;
+.strategy-figs .rule-fig.absent .absent-label { display: flex; height: 120px;
   align-items: center; justify-content: center; margin-bottom: 8px; background: var(--soft);
   border-radius: 4px; font-size: 14px; }
 .strategy-figs .rule-fig.absent p { font-size: 13px; }
@@ -2259,6 +2368,8 @@ main h1 .id { font-size: 13px; font-weight: 400; color: var(--muted); margin-lef
 .card h4 { margin: 16px 0 8px; font-size: 13.5px; }
 .card.change { border-color: var(--accent); }
 .hypothesis { font-size: 15px; margin: 0; }
+h4.reason { margin: 12px 0 4px; font-size: 13.5px; }
+p.reason { margin: 8px 0 0; }
 .axis { background: var(--changed); padding: 0 6px; border-radius: 4px; font-weight: 600; }
 .table-wrap { overflow-x: auto; margin: 8px 0; }
 table { border-collapse: collapse; font-size: 13px; min-width: 50%; }

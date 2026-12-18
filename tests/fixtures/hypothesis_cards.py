@@ -6,6 +6,9 @@
 - `card_bytes`: 中身をカードのバイト列にする（生成の道具と同じ書き方）。
 - `with_request`: カードの中身を書式の版 2（版 1 ＋ 人間の日本語の原文 `request`。D30 §3.2）にした
   写し。`REQUEST_TEXT` は人工の原文の例（数字を含む。人間の文ではない）。
+- `with_rationale`: カードの中身を書式の版 3（版 1 ＋ 理由の欄 `rationale` ＋ 種類の札 `idea_kind`。
+  人間の口は `request` も。D47 §3.2）にした写し。`RATIONALE` は人工の理由の欄の例（数字なし。値は
+  書式を示すための仮の文で、成績を見て書いていない）。
 - `workspace`: テストの中のリポジトリの根に、`configs/` の全体と、現行の研究ポリシーの前提のファイル
   を写す（`load_experiment_v2` が実ファイルと照合する。D18 §3.4）。
 - `install_policy_v5`: 作業場に試験用の第 5 版を置き、登録簿に足す（第 4 版の本文に、第 5 版の
@@ -34,12 +37,14 @@ from tests.fixtures.evaluation.research_policies import (
 from tools.ops.hypothesis_cards.emit import dump_document
 
 __all__ = [
+    "RATIONALE",
     "REPO_ROOT",
     "REQUEST_TEXT",
     "card_bytes",
     "card_data",
     "install_policy_v5",
     "run_record",
+    "with_rationale",
     "with_request",
     "workspace",
 ]
@@ -186,6 +191,36 @@ def with_request(data: dict[str, Any], request: object = REQUEST_TEXT) -> dict[s
     changed = copy.deepcopy(data)
     changed["schema_version"] = 2
     changed["request"] = request
+    return changed
+
+
+#: 版 3 の理由の欄の人工の例（D47 §3.1。3 つとも違う文で、`rule`・`prediction`・`inspiration` とも
+#: 違う。数字を含まない）。
+RATIONALE: Final = {
+    "counterparty": (
+        "決まった時刻に機械的に売買する参加者が、値段より約定を優先して不利な値段を受け入れる"
+    ),
+    "persistence": "流れに乗り続けるには損の続く期間に耐える資金が要り、取り尽くされにくい",
+    "falsification": "狙った上昇の局面でも負けが続き、横ばいの局面との違いが見えないなら誤り",
+}
+
+
+def with_rationale(
+    data: dict[str, Any],
+    *,
+    kind: str = "TREND_FOLLOWING",
+    rationale: object = None,
+    request: object = REQUEST_TEXT,
+) -> dict[str, Any]:
+    """書式の版 3（版 1 ＋ 理由の欄 ＋ 種類の札。人間の口は `request` も。D47 §3.2）にした写し。"""
+    changed = copy.deepcopy(data)
+    changed["schema_version"] = 3
+    changed["rationale"] = copy.deepcopy(RATIONALE) if rationale is None else rationale
+    changed["idea_kind"] = kind
+    if changed.get("mouth") == "human":
+        changed["request"] = request
+    else:
+        changed.pop("request", None)
     return changed
 
 

@@ -429,14 +429,16 @@ def screen_card(
     *,
     path: str | None = None,
     allowed_read_paths: Collection[str] | None = None,
+    new_card: bool = False,
 ) -> Screening:
     """第3.5節の検査 1〜7（準備の確かめを除く）を順に当てる。
 
     `path` はカードの置き場（`research/hypotheses/queue/<カード>.yaml`。ファイル名の検査と、同じ
     識別子の検査で自分を除くのに使う）。`allowed_read_paths` は発想役の読む束の一覧（第5.2節）。
+    `new_card` は新しく足すカードで、書式の版 3 を求める（D47 §3.2。`card.parse_card`）。
     """
     try:
-        card = parse_card(raw, path=path, allowed_read_paths=allowed_read_paths)
+        card = parse_card(raw, path=path, allowed_read_paths=allowed_read_paths, new_card=new_card)
     except CardFormatError as exc:
         return Screening(CARD_FORMAT, exc.problems)
     collisions = _identifier_collisions(card, view, path)

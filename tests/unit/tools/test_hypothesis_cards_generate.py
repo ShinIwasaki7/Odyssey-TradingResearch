@@ -31,6 +31,7 @@ from tests.fixtures.hypothesis_cards import (
     card_data,
     install_policy_v5,
     run_record,
+    with_rationale,
     with_request,
     workspace,
 )
@@ -154,6 +155,21 @@ def test_the_request_of_a_version_2_card_does_not_reach_the_generated_files(root
         )
         assert rest == version_1.files[path].split(b"\n", 1)[1]
         assert b"request" not in body
+
+
+@pytest.mark.parametrize("mouth", ["human", "ai"])
+def test_the_rationale_of_a_version_3_card_does_not_reach_the_generated_files(
+    root: Path, mouth: str
+) -> None:
+    """版 3 の理由の欄・種類の札（と人間の口の `request`）は生成物に写さない（D47 §3.2）。生成物は、
+    先頭の生成の印の行のほかは、同じ戦略と格子の版 1 のカードとバイト単位で同じ。"""
+    version_1 = generate(DirView(root), card=card_bytes(card_data(mouth=mouth)), version=1)
+    raw = card_bytes(with_rationale(card_data(mouth=mouth)))
+    version_3 = generate(DirView(root), card=raw, version=1)
+    assert version_3.files.keys() == version_1.files.keys()
+    for path, body in version_3.files.items():
+        assert body.split(b"\n", 1)[1] == version_1.files[path].split(b"\n", 1)[1]
+        assert b"rationale" not in body and b"idea_kind" not in body
 
 
 def test_policy_version_five_selects_metric_set_four_and_copies_favored_regimes(
