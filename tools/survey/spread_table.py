@@ -1060,11 +1060,12 @@ def build(
         raise ScanRefused(f"{values_out} は既にある。上書きしない（別の名前で作る）")
     _refuse_existing(out_dir, ["manifest.json"])
     _refuse_existing(series_dir, ["series_*.parquet"])
-    outputs = [out_dir / "manifest.json"] + [
-        series_dir / f"series_{pair}.parquet" for pair in inputs.materials
-    ]
-    if values_out.resolve() in {path.resolve() for path in outputs}:
-        raise ScanRefused(f"{values_out} は manifest か系列の出力先と同じ。別の場所にする")
+    # 値のファイルは、記録（manifest とその一時ファイル）と系列のフォルダの外に置く。同じフォルダ
+    # だと名前の取り合わせしだいで後の書き込みに上書きされうるので、フォルダで拒む。
+    if values_out.resolve().parent in {out_dir.resolve(), series_dir.resolve()}:
+        raise ScanRefused(
+            f"{values_out} は記録か系列の出力先と同じフォルダにある。別のフォルダにする"
+        )
     n = required_count(params.delta, params.z, params.p)
     overlaps = _all_overlaps(inputs)
     chosen: dict[str, tuple[str, str]] = {}

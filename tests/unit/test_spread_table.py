@@ -461,7 +461,8 @@ def _toy_inputs() -> st.Inputs:
 def _build(
     inputs: st.Inputs, params: st.BuildParams, out_dir: Path, values: Path
 ) -> dict[str, Any]:
-    return st.build(inputs, params, out_dir, values, out_dir / "series")
+    # 記録と系列は out_dir の下の別々のフォルダ。値のファイルはそれらの外（呼ぶ側が渡す）。
+    return st.build(inputs, params, out_dir / "record", values, out_dir / "series")
 
 
 def _params(form: str, n_delta: Fraction, min_days: int = 1) -> st.BuildParams:
@@ -627,11 +628,11 @@ def test_survey_and_build_refuse_to_overwrite_earlier_outputs(tmp_path: Path) ->
     with pytest.raises(st.ScanRefused, match="survey.json"):
         st.survey(_toy_inputs(), tmp_path / "s")
     _build(_toy_inputs(), _params("diff_global", Fraction(1)), tmp_path / "b", tmp_path / "v1")
-    before = (tmp_path / "b" / "manifest.json").read_text(encoding="utf-8")
+    before = (tmp_path / "b" / "record" / "manifest.json").read_text(encoding="utf-8")
     with pytest.raises(st.ScanRefused, match="manifest.json"):
         _build(_toy_inputs(), _params("diff_global", Fraction(1)), tmp_path / "b", tmp_path / "v2")
     assert not (tmp_path / "v2").exists()
-    assert (tmp_path / "b" / "manifest.json").read_text(encoding="utf-8") == before
+    assert (tmp_path / "b" / "record" / "manifest.json").read_text(encoding="utf-8") == before
 
 
 def test_build_writes_the_minute_series_outside_the_record(tmp_path: Path) -> None:
@@ -666,14 +667,19 @@ def test_tick_rows_of_the_series_keep_the_five_representatives(tmp_path: Path) -
     assert missing[_ts(2019, 3, 12, 10, 2)] == "negative_column"
 
 
-def test_values_file_must_not_collide_with_the_manifest(tmp_path: Path) -> None:
+@pytest.mark.parametrize("name", ["manifest.json", "manifest.json.tmp", "values.json"])
+def test_values_file_must_be_outside_the_record_and_series_folders(
+    tmp_path: Path, name: str
+) -> None:
     out = tmp_path / "out"
-    with pytest.raises(st.ScanRefused, match="同じ"):
-        st.build(
-            _toy_inputs(),
-            _params("diff_global", Fraction(1)),
-            out,
-            out / "manifest.json",
-            tmp_path / "series",
-        )
+    for values in (out / name, tmp_path / "series" / name):
+        with pytest.raises(st.ScanRefused, match="同じフォルダ"):
+            st.build(
+                _toy_inputs(),
+                _params("diff_global", Fraction(1)),
+                out,
+                values,
+                tmp_path / "series",
+            )
     assert not out.exists()
+    assert not (tmp_path / "series").exists()
