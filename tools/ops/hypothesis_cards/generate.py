@@ -384,6 +384,16 @@ def baseline_definition_at(view: RepoView) -> BaselineDefinition | None:
     名前が 2 つ以上のときも `None`（項目を書かずに生成を続ける。決定 A3b-5 = B。版 1 の取り出しの
     前の基準の確かめ（実行器の `_baseline_gate`）は変えていない）。
     """
+    try:
+        return select_baseline_definition(_baseline_files(view))
+    except (OSError, UnicodeDecodeError, ConfigError):
+        # 一覧の取得・読み取り（権限が無いなど）・復号・形の確かめのどれで読めなくても、
+        # 項目を書かずに生成を続ける（決定 A3b-5 = B）。
+        return None
+
+
+def _baseline_files(view: RepoView) -> list[tuple[str, str]]:
+    """`configs/baselines/` の直下の `.yaml` の（ファイルの名前, 本文）。読めなければ例外。"""
     prefix = f"{BASELINES_DIR}/"
     files: list[tuple[str, str]] = []
     for path in view.list(prefix):
@@ -392,15 +402,9 @@ def baseline_definition_at(view: RepoView) -> BaselineDefinition | None:
             continue
         raw = view.read(path)
         if raw is None:  # pragma: no cover - `list` が挙げたファイル
-            return None
-        try:
-            files.append((name, raw.decode("utf-8")))
-        except UnicodeDecodeError:
-            return None
-    try:
-        return select_baseline_definition(files)
-    except ConfigError:
-        return None
+            raise OSError(f"{path} が無い")
+        files.append((name, raw.decode("utf-8")))
+    return files
 
 
 # --- 版ごとの材料 -----------------------------------------------------------------------

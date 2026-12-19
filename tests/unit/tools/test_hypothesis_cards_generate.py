@@ -511,3 +511,32 @@ def test_an_unreadable_baseline_definition_writes_no_key_and_generation_goes_on(
     body = plain.files[plain.experiment_path]
     assert b"baseline_definition" not in body
     assert body + _BASELINE_BLOCK + b"1\n" == written.files[written.experiment_path]
+
+
+@pytest.mark.parametrize("failing", ["list", "read"])
+def test_a_baseline_definition_that_cannot_be_read_from_the_view_writes_no_key(
+    root: Path, failing: str
+) -> None:
+    """一覧の取得や読み取りが `OSError`（権限が無いなど）でも、項目を書かずに生成を続ける（決定
+    A3b-5 = B。Codex の 4 巡目の指摘）。"""
+    raw = card_bytes(card_data())
+    plain_root = root / "plain"
+    plain_root.mkdir()
+    base = DirView(root)
+
+    class Failing:
+        def read(self, path: str) -> bytes | None:
+            if failing == "read" and path.startswith("configs/baselines/"):
+                raise PermissionError(path)
+            return base.read(path)
+
+        def list(self, prefix: str) -> tuple[str, ...]:
+            if failing == "list" and prefix.startswith("configs/baselines"):
+                raise PermissionError(prefix)
+            return base.list(prefix)
+
+    written = generate(base, card=raw, version=1)
+    failed = generate(Failing(), card=raw, version=1)
+    body = failed.files[failed.experiment_path]
+    assert b"baseline_definition" not in body
+    assert body + _BASELINE_BLOCK + b"1\n" == written.files[written.experiment_path]
