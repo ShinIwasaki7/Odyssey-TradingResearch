@@ -106,6 +106,10 @@ NON_REASON_LITERALS = frozenset(
         # ない。前さばきの失敗は止まる理由にしない（決定 D46-P14））。
         "AVAILABLE",
         "UNAVAILABLE",
+        # 発想役のカードを捨てた理由（D47 §9 の週の要約の行、D47 実装 PR 3。止まり理由ではない。
+        # 種類の札では捨てない（決定 D47-5））。
+        "CHECK_FAILED",
+        "OVER_CAPACITY",
     }
 )
 

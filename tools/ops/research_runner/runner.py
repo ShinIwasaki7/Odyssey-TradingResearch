@@ -208,6 +208,19 @@ from tools.ops.research_runner.final_copy import (
     sealed_places,
     session_name,
 )
+from tools.ops.research_runner.ideas import (
+    DISCARD_CHECK_FAILED,
+    DISCARD_OVER_CAPACITY,
+    UNWRITABLE_DIR,
+    UnwritableRecord,
+    ai_kind_cards,
+    ideas_of,
+    kind_counts,
+    kinds_for_launch,
+    parse_unwritable,
+    read_unwritable_records,
+    write_unwritable_record,
+)
 from tools.ops.research_runner.intake import full_mouths, mouth_limits, mouth_of_card
 from tools.ops.research_runner.ledger_rows import (
     finished_verdict,
@@ -8754,12 +8767,20 @@ class Runner:
                 trigger = "queue_empty"
             if trigger is None:
                 return
+            # 種類ごとの数と直近の並び（D47 §5.3、決定 D47-5・D47-P5）: 毎回 main のカードから作り、
+            # 次の起動に持ち越さない（走っている間だけ起動の文として状態に残る）。並びを作れなくても
+            # 起動する（表示だけなので、起動を止めない。数は出す）。
+            kinds, unordered = kinds_for_launch(
+                view, lambda cards: self.ports.git.card_first_seen(ctx.origin, cards)
+            )
+            if unordered is not None:
+                ctx.notes.append(f"発想の種類の並びを作れない（数だけを渡す）: {unordered}")
             ideator.pop(trigger, None)
             if trigger == "queue_empty":
                 ideator["queue_empty_used"] = True
             ideator["trigger"] = trigger
             self.events.add(ctx.now, "ideator_run")
-            self._worker(ctx, None, "ideator", {"capacity": str(capacity)})
+            self._worker(ctx, None, "ideator", {"capacity": str(capacity), "kinds": kinds})
             return
         # 走っている間に AI の口が上限に達したなら、書けなくても `QUEUE_EMPTY` で止めない（D27 の
         # 仮置き 22。止まる条件を増やさない）。設定が壊れていても終わりは読む（作業役は同時に 1 つ
@@ -8774,22 +8795,28 @@ class Runner:
             return
         trigger = ideator.pop("trigger", None)
         accepted: dict[str, bytes] = {}
-        discarded = 0
+        # 捨てた理由ごとの件数（D47 §9 の週の要約の行）。種類の札では捨てない（決定 D47-5）。
+        reasons: dict[str, int] = {}
         output = poll.output
         if poll.status is WorkerStatus.DONE and isinstance(output, IdeatorOutput):
             view = self._view(ctx)
             capacity = ai_capacity(view)
             for raw in output.cards:
                 if len(accepted) >= capacity:
-                    discarded += 1
+                    reasons[DISCARD_OVER_CAPACITY] = reasons.get(DISCARD_OVER_CAPACITY, 0) + 1
                     continue
                 prepared = self._accept_ai_card(view, raw, output.read_paths, accepted)
                 if prepared is None:
-                    discarded += 1
+                    reasons[DISCARD_CHECK_FAILED] = reasons.get(DISCARD_CHECK_FAILED, 0) + 1
                 else:
                     accepted[prepared[0]] = prepared[1]
+            if output.unwritable is not None:
+                self._keep_unwritable(ctx, running, output.unwritable)
         self.events.add(ctx.now, "cards_written", count=len(accepted))
-        self.events.add(ctx.now, "cards_discarded", count=discarded)
+        discarded = sum(reasons.values())
+        self.events.add(
+            ctx.now, "cards_discarded", count=discarded, reasons=dict(sorted(reasons.items()))
+        )
         if accepted:
             stamp = ctx.now.strftime("%Y%m%dT%H%M%SZ")
             files: dict[str, bytes | None] = {
@@ -8831,6 +8858,28 @@ class Runner:
             ideator.pop("queue_empty_used", None)
         elif trigger in {"after_done", "extra"}:
             ideator[trigger] = 1
+
+    def _keep_unwritable(self, ctx: _Context, running: Mapping[str, Any], raw: bytes) -> None:
+        """書けない種類のファイルの形を検査し、起動ごとの記録を版管理の外に残す（D47 §5.4、決定
+        D47-P10）。形が合わなければ中身を使わず、合わなかったことだけを残す（カードの受け取りと
+        止まりは変えない）。起動の名前は発想役を起動した時刻から作る（同じ起動は同じ名前）。"""
+        started = str(running.get("started_at") or format_time(ctx.now))
+        try:
+            stamp = parse_time(started).strftime("%Y%m%dT%H%M%SZ")
+        except ValueError:
+            stamp = ctx.now.strftime("%Y%m%dT%H%M%SZ")
+        kinds, problem = parse_unwritable(raw)
+        record = UnwritableRecord(
+            launch=f"ideator-{stamp}", at=format_time(ctx.now), kinds=kinds, problem=problem
+        )
+        try:
+            write_unwritable_record(self.paths.runner_dir / UNWRITABLE_DIR, record)
+        except (OSError, ToolFailure) as exc:
+            # 受け取ったカードを失わないよう、記録の失敗では受け取りを止めない（表示だけの記録）。
+            ctx.notes.append(f"書けない種類の記録を残せない: {exc}")
+            return
+        if problem is not None:
+            ctx.notes.append(f"発想役の書けない種類のファイルの形が合わない（使わない）: {problem}")
 
     def _has_takeable(self, ctx: _Context) -> bool:
         return any(card_id not in ctx.state.cards for card_id in queued_cards(self._view(ctx)))
@@ -9067,6 +9116,7 @@ class Runner:
         deleted_files = deleted_bytes = 0
         s3_files = s3_bytes = 0
         written = discarded = 0
+        discard_reasons: dict[str, int] = {}
         taken = {"human": 0, "ai": 0}
         taken_places: dict[str, int] = {}
         for item in self.events.between(start, end):
@@ -9086,6 +9136,13 @@ class Runner:
                 written += int(item.get("count", 0))
             elif kind == "cards_discarded":
                 discarded += int(item.get("count", 0))
+                # 理由ごとの件数（D47 §9）。理由を書いていない古い出来事は「記録なし」に出る。
+                given = item.get("reasons")
+                if isinstance(given, dict):
+                    for reason, value in given.items():
+                        discard_reasons[str(reason)] = discard_reasons.get(str(reason), 0) + int(
+                            value
+                        )
             elif kind == "card_taken":
                 mouth = str(item.get("mouth"))
                 taken[mouth] = taken.get(mouth, 0) + 1
@@ -9094,6 +9151,16 @@ class Runner:
                     taken_places[place] = taken_places.get(place, 0) + 1
         view = self._view(ctx)
         queue = [card_id for card_id in queued_cards(view) if card_id not in ctx.state.cards]
+        # 種類ごとの数（D47 §5.3 の 3 の (b)。main のカードから毎回作る。並びは出さない）と、
+        # その週に受け取った書けない種類の記録（§5.4）。
+        idea_kinds = kind_counts(ideas_of(ai_kind_cards(view)))
+        records = list(read_unwritable_records(self.paths.runner_dir / UNWRITABLE_DIR, start, end))
+        unwritable = tuple(
+            (item.idea_kind, item.missing)
+            for record in records
+            if record.problem is None
+            for item in record.kinds
+        )
         waiting = len(ctx.state.reasons) + sum(len(card.reasons) for card in ctx.cards.values())
         # 答え待ちのうち、AWS の起動だけを止めている理由（全体の停止ではない。D40 §3.3.1）。
         aws_launch = len(ctx.state.aws_launch_reasons())
@@ -9143,6 +9210,10 @@ class Runner:
             ideator_runs=tally.get("ideator_run", 0),
             cards_written=written,
             cards_discarded=discarded,
+            discard_reasons=discard_reasons,
+            idea_kinds=idea_kinds,
+            unwritable=unwritable,
+            unwritable_rejected=sum(1 for record in records if record.problem is not None),
             disk_free_gb=self.ports.system.free_disk_bytes(self.paths.repo) / 1000**3,
             deleted_files=deleted_files,
             deleted_gb=deleted_bytes / 1000**3,

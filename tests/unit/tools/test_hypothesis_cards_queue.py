@@ -20,6 +20,7 @@ from tools.ops.hypothesis_cards.queue import (
     ai_capacity,
     available_card_id,
     card_path,
+    first_seen_any_place,
     first_seen_times,
     may_take,
     move,
@@ -155,6 +156,24 @@ def test_first_seen_times_follow_the_first_parent_history(tmp_path: Path) -> Non
     assert ordered == ["h-20261101-first", "h-20261101-third", "h-20261101-side"]
     with pytest.raises(ToolFailure):
         first_seen_times(repo, "main", ["h-20261101-missing"])
+
+
+def test_first_seen_any_place_keeps_the_queue_time_after_moves(tmp_path: Path) -> None:
+    """D47 §5.3 の 2: 取り出し済み・終わりに移ったカードも、待ち行列に初めて現れた時刻が鍵。"""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-q")
+    _git(repo, "symbolic-ref", "HEAD", "refs/heads/main")
+    _add(repo, "a-20261101-moved", 1_700_000_100)
+    _add(repo, "a-20261101-stays", 1_700_000_200)
+    source, target = move("a-20261101-moved", "queue", "done")
+    (repo / target).parent.mkdir(parents=True, exist_ok=True)
+    _git(repo, "mv", source, target)
+    _git(repo, "commit", "-q", "-m", "move", when=1_700_000_300)
+    times = first_seen_any_place(repo, "main", ["a-20261101-moved", "a-20261101-stays"])
+    assert times == {"a-20261101-moved": 1_700_000_100, "a-20261101-stays": 1_700_000_200}
+    with pytest.raises(ToolFailure):
+        first_seen_any_place(repo, "main", ["a-20261101-missing"])
 
 
 def test_the_check_command_reports_pass_and_rejection(
