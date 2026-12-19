@@ -42,6 +42,10 @@
 D26-2 (a)・§3.8 の 1）。要求した方式を ``launch.json`` の ``variant_mode`` に書く（D26 仮置き 6。
 空きメモリの確かめで順番へ切り替えたかは ``console.log`` にだけ出る）。
 
+``--baseline-root <dir>`` を渡すと、``experiment run`` の引数の最後に同じ ``--baseline-root <dir>``
+を足す（基準との比べで基準の実験を探す根。研究の実行器が AWS で走った基準の使い捨ての写しを渡す。
+D45 第18節の仮置き 9）。渡さなければコマンドは今までと同じ。
+
 標準ライブラリと PyYAML、実験の名前の検査（`odyssey_fx.evaluation.domain.experiment`）だけを使う。
 """
 
@@ -93,6 +97,8 @@ class Plan:
     snapshots: Path
     version_dir: Path
     variant_mode: str = DEFAULT_VARIANT_MODE
+    #: 基準との比べで基準の実験を探す根（D45 第18節の仮置き 9。`None` なら付けない）。
+    baseline_root: Path | None = None
 
     @property
     def launch_path(self) -> Path:
@@ -137,12 +143,16 @@ def plan_from_args(args: argparse.Namespace) -> Plan:
         snapshots=snapshots,
         version_dir=version_dir,
         variant_mode=args.variant_mode,
+        baseline_root=None if args.baseline_root is None else args.baseline_root.resolve(),
     )
 
 
 def build_run_command(plan: Plan) -> list[str]:
-    """run のコマンド（版 1・版 2 と同じ形に、組の走らせ方の引数を足したもの。D26 §7）。"""
-    return [
+    """run のコマンド（版 1・版 2 と同じ形に、組の走らせ方の引数を足したもの。D26 §7）。
+
+    基準の実験を探す根があるときだけ、最後に `--baseline-root` を足す（D45 第18節の仮置き 9）。
+    """
+    command = [
         "caffeinate",
         "-i",
         "/usr/bin/time",
@@ -166,6 +176,9 @@ def build_run_command(plan: Plan) -> list[str]:
         "--variant-mode",
         plan.variant_mode,
     ]
+    if plan.baseline_root is not None:
+        command += ["--baseline-root", str(plan.baseline_root)]
+    return command
 
 
 def build_viewer_command(plan: Plan) -> list[str]:
@@ -330,7 +343,7 @@ def refresh_viewer(plan: Plan) -> int:
 
 def child_command(plan: Plan) -> list[str]:
     """子のプロセスのコマンド。子は worktree で動くので、置き場はすべて絶対パスで渡す。"""
-    return [
+    command = [
         sys.executable,
         "-m",
         "tools.ops.run_experiment",
@@ -344,8 +357,10 @@ def child_command(plan: Plan) -> list[str]:
         str(plan.snapshots),
         "--variant-mode",
         plan.variant_mode,
-        "--child",
     ]
+    if plan.baseline_root is not None:
+        command += ["--baseline-root", str(plan.baseline_root)]
+    return [*command, "--child"]
 
 
 def spawn_child(plan: Plan) -> int:
@@ -381,6 +396,12 @@ def _parser() -> argparse.ArgumentParser:
         choices=VARIANT_MODES,
         default=DEFAULT_VARIANT_MODE,
         help="組（標準・候補）の走らせ方（既定: parallel。serial は今の順番。D26-2 (a)）",
+    )
+    parser.add_argument(
+        "--baseline-root",
+        type=Path,
+        default=None,
+        help="基準との比べで基準の実験を探す根（experiment run に渡す。D45 第18節）",
     )
     parser.add_argument("--foreground", action="store_true", help="端末から切り離さずに走らせる")
     parser.add_argument("--child", action="store_true", help=argparse.SUPPRESS)

@@ -1314,6 +1314,21 @@
           "choices": null,
           "metavar": null,
           "help": "スワップの値の版の置き場（data/swap_tables/）。実験設定が swap_table を書くときだけ読む。既定は --snapshots の親の下の swap_tables"
+        },
+        {
+          "option_strings": [
+            "--baseline-root"
+          ],
+          "dest": "baseline_root",
+          "action": "_StoreAction",
+          "required": false,
+          "default": null,
+          "const": null,
+          "type": "Path",
+          "nargs": null,
+          "choices": null,
+          "metavar": null,
+          "help": "基準との比べで基準の実験を探す根（実行器が AWS で走った基準の使い捨ての写しを渡す。D45 第18節）"
         }
       ],
       "mutually_exclusive": []

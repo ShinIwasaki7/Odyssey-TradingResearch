@@ -651,6 +651,7 @@ class FakeWrapper:
         repo: Path,
         mode: str,
         snapshots: Path | None = None,
+        baseline_root: Path | None = None,
     ) -> int:
         if self.refuse:
             return 2
@@ -678,6 +679,7 @@ class FakeWrapper:
                 "experiment": experiment,
                 "mode": mode,
                 "snapshots": snapshots,
+                "baseline_root": baseline_root,
                 "dir": version_dir,
                 "pids": (run_pid, launcher),
             }

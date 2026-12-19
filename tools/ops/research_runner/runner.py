@@ -55,14 +55,18 @@ from tools.cloud.compute_agent.job import (
     DONE_FILE,
     JOB_FILE,
     STARTED_FILE,
+    BaselineSpec,
     JobSpec,
     VersionDirSpec,
     job_key,
     job_payload,
     listing_digest,
+    shared_baseline_prefix,
     validate_spec,
 )
+from tools.ops.baselines import delivery as baseline_delivery
 from tools.ops.baselines import prereg as baseline_prereg
+from tools.ops.baselines import share as baseline_share
 from tools.ops.hypothesis_cards.card import Card, CardFormatError, parse_card
 from tools.ops.hypothesis_cards.emit import dump_document
 from tools.ops.hypothesis_cards.generate import (
@@ -284,7 +288,7 @@ from tools.ops.research_runner.reasons import (
     reason,
     stall_variant,
 )
-from tools.ops.research_runner.reflect import VersionDirConflict
+from tools.ops.research_runner.reflect import NEVER_REFLECTED, VersionDirConflict
 from tools.ops.research_runner.resources import (
     DISK_FLOOR_BYTES,
     MAX_SLOTS,
@@ -599,6 +603,16 @@ class StepOutcome:
     notes: tuple[str, ...] = ()
 
 
+@dataclass(frozen=True, slots=True)
+class _BaselineCopy:
+    """Mac のカードに渡す AWS の基準の実験の使い捨ての写しの計画（取ってくる前に研究の置き場の
+    一覧から数えた大きさ（バイト）と経路の区間の run の識別子。D45 第18節の仮置き A3a-10）。"""
+
+    experiment: str
+    runs: tuple[str, ...]
+    size: int
+
+
 def _phase(card: CardState) -> CardPhase:
     return CardPhase[card.phase]
 
@@ -726,6 +740,7 @@ class Runner:
             self._schedule,
             self._cloud_strays,
             self._baseline_upkeep,
+            self._baseline_share,
             self._intake,
             self._ideator,
             self._figures,
@@ -2703,6 +2718,8 @@ class Runner:
 
     def _run_finished(self, ctx: _Context, card: CardState, code: int) -> None:
         run = card.run or {}
+        # Mac の run が終わった: 基準の実験の使い捨ての写しを消す（D45 第18節の仮置き A3a-10）。
+        self._drop_baseline_copy(card)
         locked = self.ports.wrapper.contract().locked_exit_code
         if locked is not None and code == locked:
             # 同じ版の実行中の印のロックが取れない拒否: run の失敗に数えず、待って
@@ -2734,6 +2751,7 @@ class Runner:
     ) -> None:
         run = card.run or {}
         run["finished"] = True
+        self._drop_baseline_copy(card)  # 基準の実験の使い捨ての写し（D45 第18節の仮置き A3a-10）
         self.events.add(ctx.now, "run_failed", card=card.card_id, version=card.version)
         if _phase(card) is CardPhase.C5:
             item = card.find_reason("RUN_OVER_ESTIMATE")
@@ -4591,6 +4609,7 @@ class Runner:
             return
         outcome = card.ending or "HUMAN_ENDED"
         self._resend_failed_exec(ctx, card)
+        self._drop_baseline_copy(card)  # 基準の実験の使い捨ての写し（D45 第18節の仮置き A3a-10）
         card.procs = {}
         if card.run is not None:
             interrupted = bool(card.run.get("launched_at")) and not card.run.get("finished")
@@ -5607,15 +5626,21 @@ class Runner:
             if not plan.allowed:
                 mac_blocked = True
                 continue
+            copy: _BaselineCopy | None = None
             if kind == "screening":
                 if not self._screening_disk_ready(ctx, card):
+                    mac_blocked = True
+                    continue
+            elif kind == "run":
+                ready, copy = self._run_disk_ready(ctx, card)
+                if not ready:
                     mac_blocked = True
                     continue
             elif not self._disk_ok(ctx, card, kind):
                 mac_blocked = True
                 continue
             if kind == "run":
-                self._launch_run(ctx, card, plan.slots, plan.mode or SERIAL)
+                self._launch_run(ctx, card, plan.slots, plan.mode or SERIAL, copy)
             elif kind == "screening":
                 self._launch_screening(ctx, card)
             elif kind == "review":
@@ -5749,12 +5774,16 @@ class Runner:
                 )
         return total
 
-    def _disk_need(self, ctx: _Context, card: CardState, kind: str, free_now: int) -> int:
+    def _disk_need(
+        self, ctx: _Context, card: CardState, kind: str, free_now: int, extra: int = 0
+    ) -> int:
         """起動に要る空き = 25 GB ＋ 起動するものの見込み ＋ 走っている重い処理の残りの見込み
-        （D32 の決定 4）。"""
+        （D32 の決定 4）。`extra` は起動するものの見込みに足す分（Mac のカードに渡す AWS の基準の
+        実験の使い捨ての写しの大きさ。D45 第18節の決定 A3a-10 = B）。"""
         return (
             DISK_FLOOR_BYTES
             + self._launch_estimate(card, kind)
+            + extra
             + self._running_remaining(ctx, free_now)
         )
 
@@ -5766,13 +5795,18 @@ class Runner:
         if not queue:
             return free >= DISK_FLOOR_BYTES
         card, kind = queue[0]
-        return free >= self._disk_need(ctx, card, kind, free)
+        extra = 0
+        if kind == "run":
+            copy = self._baseline_copy_plan(ctx, card)
+            extra = 0 if copy is None else copy.size
+        return free >= self._disk_need(ctx, card, kind, free, extra)
 
-    def _disk_ok(self, ctx: _Context, card: CardState, kind: str) -> bool:
+    def _disk_ok(self, ctx: _Context, card: CardState, kind: str, extra: int = 0) -> bool:
         """起動の前の確かめ（D32 の決定 4・仮置き 8）。足りなければ、走っている重い処理があれば
-        待ち（止めない）、無ければ下限の手前の削除を当て、それでも足りなければ `DISK_LOW`。"""
+        待ち（止めない）、無ければ下限の手前の削除を当て、それでも足りなければ `DISK_LOW`。
+        `extra` は `_disk_need` のとおり（基準の実験の写しの大きさ）。"""
         free = self._free_disk()
-        need = self._disk_need(ctx, card, kind, free)
+        need = self._disk_need(ctx, card, kind, free, extra)
         if free >= need:
             return True
         if self._used(ctx)[1]:
@@ -5818,7 +5852,30 @@ class Runner:
         )
         return False
 
-    def _launch_run(self, ctx: _Context, card: CardState, slots: int, mode: str) -> None:
+    def _run_disk_ready(self, ctx: _Context, card: CardState) -> tuple[bool, _BaselineCopy | None]:
+        """Mac の探索の run の起動の前の空きの確かめ（D32 の決定 4）と、AWS で走った基準の実験の
+        使い捨ての写しを渡すか（D45 第18節の決定 A3a-10 = B と、足りないときは待つという人間の
+        答え 2026-12-20）。
+
+        写しを渡すなら、取ってくる前に研究の置き場の一覧から写しの大きさを数え、今の空きの守りの
+        式「空き 25 GB ＋ 見込み」の見込みに足すだけにする（写しだけの特別な扱いは足さない）。
+        足りないときの待ち・下限の手前の削除・`DISK_LOW` は今の `_disk_ok` のまま。写しが要らない・
+        数えられないとき（知らせの行は `_baseline_copy_plan`）は今の確かめだけ。返すのは
+        （起動してよいか, 渡す写し）。
+        """
+        copy = self._baseline_copy_plan(ctx, card)
+        if not self._disk_ok(ctx, card, "run", 0 if copy is None else copy.size):
+            return False, None
+        return True, copy
+
+    def _launch_run(
+        self,
+        ctx: _Context,
+        card: CardState,
+        slots: int,
+        mode: str,
+        copy: _BaselineCopy | None = None,
+    ) -> None:
         run = card.run or {}
         retry_after = run.get("retry_after")
         if retry_after and ctx.now < parse_time(str(retry_after)):
@@ -5836,6 +5893,11 @@ class Runner:
         # 見積りは起動の時に要求する方式で決める（並列は順番の半分。D25 の仮置き 17 の
         # 【2026-12-02 注記】）。再開の後の上限（`_apply_card`）は状態のこの値を使う。
         estimate = estimate_seconds(trials, mode=mode)
+        marks = self._disk_marks(card, "run")
+        if copy is not None:
+            # 基準の実験の使い捨ての写しの大きさも、この run の見込みに足す（走っている重い処理の
+            # 残りの見込みに数える。D45 第18節の仮置き A3a-10）。
+            marks["disk_estimate"] += copy.size
         # 包みを呼ぶ前に「起動する」の印を書き残す（包みが run を起動した後、状態を保存する前に
         # 実行器が止まっても、次の 1 歩が `launch.json` から引き取る。`_c3_waiting`）。
         card.run = {
@@ -5853,7 +5915,7 @@ class Runner:
             "mode": mode,
             "run_pid": None,
             "finished": False,
-            **self._disk_marks(card, "run"),
+            **marks,
         }
         self.store.save_card(card)
         code = self.ports.wrapper.launch(
@@ -5862,9 +5924,14 @@ class Runner:
             repo=self.paths.repo,
             snapshots=self.paths.snapshots,
             mode=mode,
+            # AWS で走った基準の実験の使い捨ての写し（D45 第18節の仮置き A3a-10。無ければ `None`）。
+            baseline_root=self._mac_baseline_root(ctx, card, copy),
         )
         if code != 0:
             card.run.pop("launching_at", None)
+            # 起動を拒否されたときも基準の実験の使い捨ての写しを消す（次の 1 歩の空きの確かめで
+            # 残った写しと新しい写しを二重に数えない。PR #517 の Codex 2 巡目の指摘）。
+            self._drop_baseline_copy(card)
             self._tool_failure(ctx, card, f"実行の包みが起動を拒否した（終了コード {code}）")
             return
         self._adopt_run(card)
@@ -6350,6 +6417,10 @@ class Runner:
         2〜4）。費用はまだ発生しない。"""
         remote = self._remote()
         record = self.jobs.load(job_id)
+        # 基準の実験はこの呼び出しで仕事の記録を作るときだけ決める（D45 第18節の仮置き 7）。記録が
+        # あって仕事の書式だけが無い仕事（作り直し）には渡さない（この PR より前のコミットの仕事に
+        # 版 2 の書式を渡さない）。
+        created = record is None
         if record is None:
             rows = (
                 start_row_count(self._s3_ledger(), card.experiment, version)
@@ -6391,6 +6462,7 @@ class Runner:
             ctx.cloud_ok = True
             return record  # 仕事の書式は置き済み（作り直さない。一覧のダイジェストを変えない）
         snapshots, swaps = self._experiment_inputs(ctx, card, version)
+        baseline = self._job_baseline(ctx, card, version) if created and kind == "run" else None
         spec = validate_spec(
             JobSpec(
                 job_id=job_id,
@@ -6412,6 +6484,7 @@ class Runner:
                 # 互換のために残し、偽だけを書く。
                 charts=False,
                 disk_gib=disk,
+                baseline=baseline,
             )
         )
         payload = (json.dumps(job_payload(spec), ensure_ascii=False, indent=2) + "\n").encode()
@@ -8183,6 +8256,10 @@ class Runner:
             place=str(record.get("place", place)),
             reason=str(record.get("reason", REASON_FIXED)),
         )
+        if str(record.get("place", place)) == PLACE_AWS:
+            # 場所が AWS に決まった: そのカードの通貨の Mac の基準（B2）を共有の写しへ上げ始める
+            # （D45 第18節の仮置き A3a-2 = D。人間の決定 2026-12-20）。
+            self._share_at_pickup(ctx, view, card.card_id)
         self._advance(ctx, card)
 
     def _screening_config_broken(self, ctx: _Context, view: RepoView, detail: str) -> None:
@@ -8733,6 +8810,380 @@ class Runner:
                 ctx.now, "baseline_answered", baseline=record.experiment_id, answer=number
             )
             return
+
+    # --- 基準の実験の受け渡し（D45 第18節、人間の決定 2026-12-19・2026-12-20。実装 A-3a） ------
+    #
+    # カードの探索の run が終わりに比べる基準の実験を、走る場所の組ごとに渡す。
+    # - Mac の基準 × Mac のカード: 今のまま（`experiment run` が手元の `runs/` で探す）。
+    # - AWS の基準 × Mac のカード（問い 2 = A）: 起動の前に、研究の置き場の一覧で写しの大きさを
+    #   数えて空きの確かめに足し（仮置き A3a-10 = B。`_run_disk_ready`）、使い捨ての写しを取って
+    #   きて `--baseline-root` で渡す（`_mac_baseline_root`）。
+    # - AWS のカード（問い 3 = A）: 仕事を作る時点で渡す基準を決め、一覧のダイジェストで止めて
+    #   仕事の書式（版 2）に書く（`_job_baseline`）。Mac の基準は研究の置き場の共有の写し
+    #   （問い 1 = D。置き場は仮置き A3a-1 = C の `runs/shared-baselines/`）を使い、まだ無ければ
+    #   上げる順番に入れて（仮置き A3a-2 = D: カードの取り出しで場所が AWS に決まった時と、仕事を
+    #   作る時）、その仕事は基準なしで作る。上げるのは 1 歩ごとの手入れの段（`_baseline_share`。
+    #   仮置き A3a-3 = B: 別のプロセスを起動せず、時間の枠の中で 1 つずつ）。
+    # 渡せないときはカードを止めず・問わず、基準なしで進めて知らせの行だけを出す（D45 §5.2、決定
+    # A2-Q4）。研究の置き場が無ければ何もしない（仮置き A3a-12）。
+
+    def _baseline_bucket(self) -> tuple[ObjectStore, str] | None:
+        """研究の置き場の口と名前（無ければ `None`。受け渡しは何もしない。仮置き A3a-12）。"""
+        cloud = self.ports.cloud
+        remote = self.stores.remote
+        if cloud is None or remote is None or cloud.settings.research_bucket is None:
+            return None
+        return remote, cloud.settings.research_bucket
+
+    def _card_baseline(self, ctx: _Context, card: CardState, version: int) -> BaselineRecord | None:
+        """カードの版が比べる基準の記録（B2 のときだけ。仮置き A3a-5・A3a-9）。
+
+        鍵はその版の実験設定（origin の時点）から作る（`card_baseline_key`）。基準の試みそのもの・
+        実験設定に `baseline_definition` が無い・その鍵の記録が無いか B2 でないときは `None`。
+        実験設定の形が違えば `ValueError`。
+        """
+        if _is_baseline(card):
+            return None
+        raw = self._view(ctx).read(experiment_path(card.experiment, version))
+        if raw is None:
+            return None
+        key = baseline_delivery.card_baseline_key(raw)
+        if key is None:
+            return None
+        record = ctx.baselines.get(key.experiment_id)
+        if record is None or record.phase_enum is not BaselinePhase.B2:
+            return None
+        return record
+
+    def _job_baseline(self, ctx: _Context, card: CardState, version: int) -> BaselineSpec | None:
+        """AWS のカードの探索の仕事に渡す基準の実験（D45 第18節の問い 3 = A）。
+
+        基準が AWS で走ったなら研究の置き場の正本（仮置き A3a-6）、Mac で走ったなら共有の写し
+        （無ければ上げる順番に入れて `None`。仮置き A3a-2）。どこかで失敗したら `None` と知らせの行
+        （カードを止めない）。
+        """
+        found = self._baseline_bucket()
+        if found is None:
+            return None
+        remote, _ = found
+        try:
+            record = self._card_baseline(ctx, card, version)
+            if record is None:
+                return None
+            experiment = record.experiment_id
+            spec: BaselineSpec | None
+            if record.place == PLACE_AWS:
+                spec = self._canonical_baseline(remote, experiment)
+            elif record.place == PLACE_MAC:
+                spec = self._shared_baseline(ctx, remote, experiment)
+            else:
+                return None
+        except (ToolFailure, OSError, ValueError) as exc:
+            ctx.notes.append(f"{card.card_id}: 比較の基準の実験を仕事に渡さない（{exc}）")
+            return None
+        if spec is not None:
+            where = "研究の置き場の正本" if not spec.source_prefix else "共有の写し"
+            ctx.notes.append(
+                f"{card.card_id}: 比較の基準の実験 {experiment} を仕事に渡す（{where}・"
+                f"run {len(spec.runs)}）"
+            )
+        return spec
+
+    def _aws_baseline_runs(self, version_dir: VersionDir, experiment: str) -> tuple[str, ...]:
+        """AWS で走った基準の経路の区間の run の識別子（1 歩ごとの共有の作業用の写しから読む。
+        仮置き A3a-6）。結末が完了でなければ `ToolFailure`（渡さない）。完了していれば、経路の区間の
+        run が 1 本も無くても渡す（空の並び。比べの材料は run を読まずに作れる）。"""
+        from odyssey_fx.app.baseline_source import baseline_is_complete, baseline_path_run_ids
+
+        working = self._working_dir(version_dir)
+        if not baseline_is_complete(working):
+            raise ToolFailure(f"基準の実験 {experiment} の結末が完了でない")
+        return baseline_path_run_ids(working)
+
+    def _canonical_baseline(self, remote: ObjectStore, experiment: str) -> BaselineSpec:
+        """AWS で走った基準の実験（研究の置き場の正本。仮置き A3a-6）。
+
+        一覧のダイジェストは置き場の物の SHA-256 から（`_listing_digest`）、経路の区間の run の
+        識別子は 1 歩ごとの共有の作業用の写しから読む（`_aws_baseline_runs`）。
+        """
+        version_dir = VersionDir(
+            remote, version_prefix(experiment, baseline_delivery.BASELINE_VERSION)
+        )
+        if not version_dir.list():
+            raise ToolFailure(f"研究の置き場に {version_dir.prefix}/ が無い")
+        digest = self._listing_digest(version_dir)
+        runs = self._aws_baseline_runs(version_dir, experiment)
+        return BaselineSpec(
+            experiment=experiment, source_prefix="", listing_digest=digest, runs=runs
+        )
+
+    def _shared_baseline(
+        self, ctx: _Context, remote: ObjectStore, experiment: str
+    ) -> BaselineSpec | None:
+        """Mac で走った基準の実験の共有の写し（仮置き A3a-1・A3a-2）。
+
+        手元の版のディレクトリの一覧のダイジェストの完了の印があれば、その run の識別子で渡す。
+        無い（読めない）なら上げる順番に入れて（入っていればそのまま）、この仕事には渡さない。
+        """
+        listing = baseline_delivery.local_listing(self.stores.local, experiment)
+        if not listing:
+            raise ToolFailure(f"手元に基準の実験 {experiment} の版のディレクトリが無い")
+        digest = listing_digest(listing)
+        raw = remote.read(baseline_delivery.complete_key(experiment, digest))
+        runs = (
+            None
+            if raw is None
+            else baseline_delivery.parse_complete(raw, experiment=experiment, digest=digest)
+        )
+        if runs is not None:
+            return BaselineSpec(
+                experiment=experiment,
+                source_prefix=shared_baseline_prefix(experiment, digest),
+                listing_digest=digest,
+                runs=runs,
+            )
+        self._request_share(ctx, experiment, digest, why="この仕事は基準なしで作る")
+        return None
+
+    # --- Mac の基準の共有の写しを上げる（仮置き A3a-2 = D・A3a-3 = B。人間の決定 2026-12-20） ----
+
+    def _share_root(self) -> Path:
+        """上げる順番の記録の置き場（`<実行器の状態>/baselines/share/`）。"""
+        return self.baselines.root / "share"
+
+    def _request_share(
+        self, ctx: _Context, experiment: str, digest: str | None, *, why: str
+    ) -> None:
+        """Mac の基準の実験を上げる順番に入れる（記録があればそのまま。仮置き A3a-2）。
+
+        `digest` が無ければ手元の版のディレクトリから作る（取り出しの時）。上げるのは 1 歩ごとの
+        手入れの段（`_baseline_share`）。研究の置き場への問い合わせはしない（完了の印があれば、
+        上げる段の最初で見て記録を消す）。
+        """
+        path = baseline_share.pending_path(self._share_root(), experiment)
+        if baseline_share.load_pending(path) is not None:
+            ctx.notes.append(f"比較の基準の実験 {experiment} の共有の写しを上げている途中（{why}）")
+            return
+        if digest is None:
+            listing = baseline_delivery.local_listing(self.stores.local, experiment)
+            if not listing:
+                raise ToolFailure(f"手元に基準の実験 {experiment} の版のディレクトリが無い")
+            digest = listing_digest(listing)
+        baseline_share.save_pending(
+            path,
+            baseline_share.PendingShare(
+                experiment=experiment, digest=digest, requested_at=format_time(ctx.now)
+            ),
+        )
+        ctx.notes.append(
+            f"比較の基準の実験 {experiment} を研究の置き場の共有の写しへ上げる順番に入れた（{why}）"
+        )
+
+    def _share_at_pickup(self, ctx: _Context, view: RepoView, card_id: str) -> None:
+        """取り出したカードの場所が AWS に決まった: そのカードの通貨の基準が Mac で走って完了
+        （B2）していれば、上げる順番に入れる（仮置き A3a-2 = D。人間の決定 2026-12-20）。
+
+        鍵は今の基準の定義から作る（`key_for`。取り出しの時点ではカードの版 1 の実験設定がまだ
+        無いので、`_baseline_gate` と同じ鍵）。後でカードの事前登録が落ちても上げる（受け入れた
+        こと）。どこかで失敗したら知らせの行だけ（取り出しを止めない）。
+        """
+        if self._baseline_bucket() is None:
+            return
+        try:
+            raw = view.read(card_path("queue", card_id))
+            if raw is None:
+                return
+            key = baseline_prereg.key_for(view, parse_card(raw).symbol)
+            if key is None:
+                return
+            record = ctx.baselines.get(key.experiment_id)
+            if (
+                record is None
+                or record.phase_enum is not BaselinePhase.B2
+                or record.place != PLACE_MAC
+            ):
+                return
+            self._request_share(
+                ctx, record.experiment_id, None, why=f"{card_id} の場所が AWS に決まった"
+            )
+        except (ToolFailure, OSError, ValueError, CardFormatError) as exc:
+            ctx.notes.append(
+                f"{card_id}: 比較の基準の実験を共有の写しへ上げる順番に入れられない（{exc}）"
+            )
+
+    def _baseline_share(self, ctx: _Context) -> None:
+        """上げる順番の記録を古い順に、時間の枠（`SHARE_STEP_SECONDS`）を使い切るまで 1 つずつ
+        上げる（仮置き A3a-3 = B。手順は `tools.ops.baselines.share`）。
+
+        上げ始めた物は枠を過ぎても上げ終える。使い切ったら次の 1 歩で続ける。置き場に届かない
+        ときは控えを保存して知らせの行を出し、次の 1 歩でやり直す（カードを止めず・問わない）。
+        研究の置き場が無ければ何もしない（仮置き A3a-12）。
+        """
+        found = self._baseline_bucket()
+        root = self._share_root()
+        if found is None or not root.is_dir():
+            return
+        remote, _ = found
+        pendings: list[tuple[Path, baseline_share.PendingShare]] = []
+        for path in sorted(root.glob("*.json")):
+            pending = baseline_share.load_pending(path)
+            if pending is None:
+                path.unlink(missing_ok=True)
+                ctx.notes.append(f"上げる順番の記録 {path.name} の形が違うので消した")
+                continue
+            pendings.append((path, pending))
+        pendings.sort(key=lambda item: (item[1].requested_at, item[1].experiment))
+        clock = self.ports.clock
+        started = clock.now()
+
+        def out_of_time() -> bool:
+            return (clock.now() - started).total_seconds() >= baseline_share.SHARE_STEP_SECONDS
+
+        for path, pending in pendings:
+            if out_of_time():
+                return
+            experiment = pending.experiment
+            try:
+                result = baseline_share.share_step(
+                    self.stores.local,
+                    pending,
+                    remote,
+                    out_of_time=out_of_time,
+                    now=lambda: format_time(clock.now()),
+                )
+            except (ToolFailure, OSError) as exc:
+                baseline_share.save_pending(path, pending)
+                ctx.notes.append(
+                    f"比較の基準の実験 {experiment} の共有の写しを上げられない（次の 1 歩で"
+                    f"続ける）: {exc}"
+                )
+                return
+            if result.status == baseline_share.STATUS_COMPLETE:
+                path.unlink(missing_ok=True)
+                ctx.notes.append(
+                    f"比較の基準の実験 {experiment} の共有の写しを置いた（物 {result.objects}・"
+                    f"この 1 歩で上げた {result.uploaded}）"
+                )
+            elif result.status == baseline_share.STATUS_REFUSED:
+                path.unlink(missing_ok=True)
+                ctx.notes.append(
+                    f"比較の基準の実験 {experiment} の共有の写しを上げない: {result.detail}"
+                )
+            elif result.status == baseline_share.STATUS_RESTARTED:
+                baseline_share.save_pending(path, pending)
+                ctx.notes.append(
+                    f"比較の基準の実験 {experiment} の手元が上げている間に変わったので、新しい"
+                    "一覧のダイジェストで上げ直す"
+                )
+            else:
+                baseline_share.save_pending(path, pending)
+                ctx.notes.append(
+                    f"比較の基準の実験 {experiment} の共有の写しを上げている途中（済み "
+                    f"{result.finished}/{result.objects}・この 1 歩で上げた {result.uploaded}。"
+                    "次の 1 歩で続ける）"
+                )
+                return
+
+    # --- AWS の基準を Mac のカードに渡す（問い 2 = A、仮置き A3a-10） -------------------------
+
+    def _baseline_copy_dir(self, card: CardState) -> Path | None:
+        """Mac のカードに渡す基準の実験の使い捨ての写しの置き場（研究の置き場の写しの根の下の
+        `private/<カード>--baseline/`。`_private_copy` と同じ形。仮置き A3a-10）。"""
+        root = self.stores.workcopy_root
+        return None if root is None else root / "private" / f"{card.card_id}--baseline"
+
+    def _drop_baseline_copy(self, card: CardState) -> None:
+        """使い捨ての写しを消す（Mac の run の終わり・取ってくる前。仮置き A3a-10）。"""
+        base = self._baseline_copy_dir(card)
+        if base is not None and base.exists():
+            shutil.rmtree(base, ignore_errors=True)
+
+    def _baseline_copy_plan(self, ctx: _Context, card: CardState) -> _BaselineCopy | None:
+        """Mac のカードの run に渡す AWS の基準の実験の写しの計画（取ってくる前。仮置き A3a-10）。
+
+        基準が AWS で走って B2 なら、研究の置き場の一覧で版のディレクトリと経路の区間の run の物の
+        大きさを足す（経路の run の識別子は 1 歩ごとの共有の作業用の写しから読む。仮置き
+        A3a-6 と同じ）。Mac の基準・記録が無い・B2 でないときは `None`。数えられなければ `None` と
+        知らせの行（基準なしで起動する）。
+        """
+        found = self._baseline_bucket()
+        if found is None or self._baseline_copy_dir(card) is None:
+            return None
+        remote, _ = found
+        try:
+            record = self._card_baseline(ctx, card, card.version)
+            if record is None or record.place != PLACE_AWS:
+                return None
+            experiment = record.experiment_id
+            version_dir = VersionDir(
+                remote, version_prefix(experiment, baseline_delivery.BASELINE_VERSION)
+            )
+            objects = [
+                info for info in version_dir.list() if Path(info.key).name not in NEVER_REFLECTED
+            ]
+            if not objects:
+                raise ToolFailure(f"研究の置き場に {version_dir.prefix}/ が無い")
+            runs = self._aws_baseline_runs(version_dir, experiment)
+            size = sum(info.size for info in objects)
+            for run_id in runs:
+                listed = remote.list(f"runs/{run_id}")
+                if not listed:
+                    raise ToolFailure(f"研究の置き場に runs/{run_id}/ が無い")
+                size += sum(info.size for info in listed)
+        except (ToolFailure, OSError, ValueError) as exc:
+            ctx.notes.append(f"{card.card_id}: 比較の基準の実験を渡さずに起動する（{exc}）")
+            return None
+        return _BaselineCopy(experiment=experiment, runs=runs, size=size)
+
+    def _mac_baseline_root(
+        self, ctx: _Context, card: CardState, copy: _BaselineCopy | None
+    ) -> Path | None:
+        """Mac のカードの run に渡す基準の実験を探す根（D45 第18節の問い 2 = A、仮置き A3a-10）。
+
+        計画（`_baseline_copy_plan`。空きの確かめに通ったもの）があれば、版のディレクトリと経路の
+        区間の run を研究の置き場から使い捨ての写しに取ってきて、その根を返す。計画が無ければ
+        `None`（引数を付けない）。取ってこられなければ写しを消して `None` と知らせの行（基準なしで
+        起動する）。
+        """
+        found = self._baseline_bucket()
+        base = self._baseline_copy_dir(card)
+        if found is None or base is None:
+            return None
+        remote, _ = found
+        self._drop_baseline_copy(card)
+        if copy is None:
+            return None
+        try:
+            self._fetch_baseline_copy(remote, copy, base)
+        except (ToolFailure, OSError, ValueError) as exc:
+            self._drop_baseline_copy(card)
+            ctx.notes.append(f"{card.card_id}: 比較の基準の実験を渡さずに起動する（{exc}）")
+            return None
+        ctx.notes.append(
+            f"{card.card_id}: 比較の基準の実験 {copy.experiment} の写しを渡して起動する"
+            f"（run {len(copy.runs)}・{gb(copy.size)}）"
+        )
+        return base
+
+    def _fetch_baseline_copy(self, remote: ObjectStore, copy: _BaselineCopy, base: Path) -> None:
+        """`base` の下に `runs/experiments/<基準>/v1/` と `runs/<run_id>/` を取ってくる。
+
+        取ってきた版のディレクトリの経路の区間の run が計画と違えば（数えた後に置き場が変わった）
+        `ToolFailure`（大きさを確かめていない run を取ってこない）。
+        """
+        from odyssey_fx.app.baseline_source import baseline_path_run_ids
+
+        prefix = version_prefix(copy.experiment, baseline_delivery.BASELINE_VERSION)
+        if not fetch_version_dir(VersionDir(remote, prefix), base / prefix).objects:
+            raise ToolFailure(f"研究の置き場に {prefix}/ が無い")
+        if baseline_path_run_ids(base / prefix) != copy.runs:
+            raise ToolFailure(
+                f"基準の実験 {copy.experiment} の経路の区間の run が数えた後に変わった"
+            )
+        for run_id in copy.runs:
+            source = VersionDir(remote, f"runs/{run_id}")
+            if not fetch_version_dir(source, base / "runs" / run_id).objects:
+                raise ToolFailure(f"研究の置き場に runs/{run_id}/ が無い")
 
     # --- 発想役（D25 §3.7・§5.3。決定 153） ----------------------------------------------------
 

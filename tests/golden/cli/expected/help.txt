@@ -253,6 +253,7 @@ usage: odyssey-fx experiment run [-h] --experiment EXPERIMENT --snapshots
                                  SNAPSHOTS [--out OUT] [--repo-root REPO_ROOT]
                                  [--variant-mode {serial,parallel}]
                                  [--swap-tables SWAP_TABLES]
+                                 [--baseline-root BASELINE_ROOT]
 
 options:
   -h, --help            show this help message and exit
@@ -270,6 +271,8 @@ options:
   --swap-tables SWAP_TABLES
                         スワップの値の版の置き場（data/swap_tables/）。実験設定が swap_table
                         を書くときだけ読む。既定は --snapshots の親の下の swap_tables
+  --baseline-root BASELINE_ROOT
+                        基準との比べで基準の実験を探す根（実行器が AWS で走った基準の使い捨ての写しを渡す。D45 第18節）
 ===== odyssey-fx experiment screen --help =====
 usage: odyssey-fx experiment screen [-h] --experiment EXPERIMENT --snapshots
                                     SNAPSHOTS --out OUT --card CARD

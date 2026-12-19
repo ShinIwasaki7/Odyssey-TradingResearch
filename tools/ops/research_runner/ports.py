@@ -325,10 +325,19 @@ class Wrapper(Protocol):
     def contract(self) -> WrapperContract: ...
 
     def launch(
-        self, *, experiment: str, worktree: Path, repo: Path, snapshots: Path, mode: str
+        self,
+        *,
+        experiment: str,
+        worktree: Path,
+        repo: Path,
+        snapshots: Path,
+        mode: str,
+        baseline_root: Path | None = None,
     ) -> int:
         """`run_experiment` で 1 本を切り離して起動する（包みの終了コードを返す。0 = 起動した）。
-        `snapshots` は審査・再現・最終検証と同じ snapshot の基点（包みの `--snapshots`）。"""
+        `snapshots` は審査・再現・最終検証と同じ snapshot の基点（包みの `--snapshots`）。
+        `baseline_root` は基準との比べで基準の実験を探す根（包みの `--baseline-root`。`None` なら
+        付けない。AWS で走った基準の使い捨ての写し。D45 第18節の仮置き 9）。"""
         ...
 
 

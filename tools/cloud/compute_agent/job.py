@@ -13,6 +13,20 @@
 **成果物の置き先**（本 PR の仮置き）: `output_prefix` が空なら研究の置き場の正本（`runs/…`）に
 反映する。`jobs/<仕事の識別子>/out/` なら、その下に同じ形で置く（正本に触れない。本物のデータの
 確かめ（D37 §8.2）のように、結果を Mac に取ってきて比べるだけの仕事に使う）。
+
+**書式の版**: 版 1 は下の `_KEYS` の項目だけ。版 2 は版 1 の項目に `baseline`（基準の実験。
+D45 第18節、人間の決定 2026-12-19）を足したもので、探索の実行（`kind` が `run`）だけが持てる。
+実行器は仕事を作る時点で渡す基準の実験を決め、その一覧のダイジェストで止める。基準の実験を渡さない
+仕事は今までどおり版 1 で書く（`job_payload` は版 1 の仕事を今と同じバイトで書く）。知らない版は
+読まない。
+
+**基準の実験の置き場**: `baseline.source_prefix` が空なら研究の置き場の正本
+（`runs/experiments/<基準の実験>/v1/` と `runs/<run の識別子>/`）。Mac から一度だけ上げた正本でない
+共有の写しなら `runs/shared-baselines/<基準の実験>/<一覧のダイジェスト>/` で、その下に同じ形
+（`runs/experiments/<基準の実験>/v1/…`・`runs/<run の識別子>/…`）で置く（人間の決定
+2026-12-20。仕事の置き場 `jobs/` ではなく研究の置き場の `runs/` の下に置く）。正本の版の
+ディレクトリは `runs/experiments/` の下、run の詳細は `runs/<16 進 64 文字>/` の下だけなので、
+`runs/shared-baselines/` の下の物を正本の実験や run の詳細と取り違えない。
 """
 
 from __future__ import annotations
@@ -38,7 +52,10 @@ __all__ = [
     "PREPARE_FAILED_FILE",
     "REFLECT_PLAN_FILE",
     "SCHEMA_VERSION",
+    "SCHEMA_VERSION_BASELINE",
+    "SHARED_BASELINES_PREFIX",
     "STARTED_FILE",
+    "BaselineSpec",
     "JobError",
     "JobSpec",
     "VersionDirSpec",
@@ -47,11 +64,14 @@ __all__ = [
     "listing_digest",
     "out_prefix",
     "parse_job",
+    "shared_baseline_prefix",
     "validate_spec",
 ]
 
-#: この実装が読み書きする仕事の書式の版。
+#: 仕事の書式の版 1（基準の実験を持たない仕事。上の説明）。
 SCHEMA_VERSION: Final = 1
+#: 仕事の書式の版 2（版 1 の項目に `baseline` を足した仕事。D45 第18節）。
+SCHEMA_VERSION_BASELINE: Final = 2
 
 #: 仕事の識別子の形（起動の手順の `OdysseyJobId` の確かめと同じ。D37 の仮置き 16）。
 JOB_ID: Final = re.compile(r"[A-Za-z0-9._-]{1,128}")
@@ -80,6 +100,11 @@ _LEFTOVER: Final = re.compile(r"\{[A-Za-z_]+\}")
 
 #: 時間の上限の秒数の範囲（1 分〜7 日。本 PR の仮置き。見積りの式の 2 倍がこの中に入る）。
 _TIME_LIMIT_RANGE: Final = (60, 7 * 24 * 3600)
+#: 基準の実験を渡してよい処理の種類（探索の実行だけ。D45 第18節）。
+_BASELINE_KINDS: Final = frozenset({"run"})
+#: Mac から一度だけ上げる、基準の実験の正本でない共有の写しの置き場（上の説明）。
+SHARED_BASELINES_PREFIX: Final = "runs/shared-baselines/"
+
 #: 計算機のディスクの大きさ（GiB。型板の 30 GB 〜 権限の上限 200 GB。D37 の仮置き 6）。
 _DISK_RANGE: Final = (30, 200)
 
@@ -107,6 +132,9 @@ _KEYS: Final = frozenset(
 )
 _INPUT_KEYS: Final = frozenset({"snapshots", "swap_tables", "runs", "experiment_bindings"})
 _VERSION_DIR_KEYS: Final = frozenset({"experiment", "version", "listing_digest"})
+#: 版 2 で足す項目と、その中の項目。
+_BASELINE: Final = "baseline"
+_BASELINE_KEYS: Final = frozenset({"experiment", "source_prefix", "listing_digest", "runs"})
 
 
 class JobError(ValueError):
@@ -121,6 +149,20 @@ def job_key(job_id: str, name: str) -> str:
 def out_prefix(job_id: str) -> str:
     """正本に触れない仕事の成果物の置き先（`jobs/<仕事の識別子>/out/`。上の説明）。"""
     return job_key(job_id, "out/")
+
+
+def shared_baseline_prefix(experiment: str, digest: str) -> str:
+    """基準の実験の共有の写しの接頭辞（`runs/shared-baselines/<実験>/<一覧のダイジェスト>/`）。
+
+    実験の名前がディレクトリの名前に使えないか、ダイジェストが 16 進 64 文字でなければ `JobError`。
+    """
+    try:
+        require_experiment_name(experiment)
+    except KernelValueError as exc:
+        raise _fail(f"基準の実験の名前がディレクトリの名前に使えない: {exc}") from exc
+    if not isinstance(digest, str) or not HEX64.fullmatch(digest):
+        raise _fail("基準の実験の一覧のダイジェストは 16 進 64 文字")
+    return f"{SHARED_BASELINES_PREFIX}{experiment}/{digest}/"
 
 
 def listing_digest(entries: Mapping[str, str]) -> str:
@@ -154,6 +196,35 @@ class VersionDirSpec:
 
 
 @dataclass(frozen=True, slots=True)
+class BaselineSpec:
+    """探索の実行に渡す基準の実験（D45 第18節）。
+
+    `source_prefix` は置き場の接頭辞（空なら研究の置き場の正本、そうでなければ
+    `shared_baseline_prefix(experiment, listing_digest)`）。`listing_digest` は版のディレクトリ
+    （`runs/experiments/<実験>/v1/`）の一覧のダイジェスト（`listing_digest` と同じ形）。`runs` は
+    一緒に取ってくる run の詳細の識別子。
+    """
+
+    experiment: str
+    source_prefix: str
+    listing_digest: str
+    runs: tuple[str, ...]
+
+    @property
+    def relative(self) -> PurePosixPath:
+        """成果物の基点からの相対のパス（基準の実験の版は常に 1）。"""
+        return PurePosixPath("runs", "experiments", self.experiment, "v1")
+
+    def remote_prefix(self) -> str:
+        """置き場の中の版のディレクトリの接頭辞（末尾は `/`）。"""
+        return f"{self.source_prefix}{self.relative}/"
+
+    def run_prefix(self, run_id: str) -> str:
+        """置き場の中の run の詳細の接頭辞（末尾は `/`）。"""
+        return f"{self.source_prefix}runs/{run_id}/"
+
+
+@dataclass(frozen=True, slots=True)
 class JobSpec:
     """仕事の書式の中身（D37 §5.1 の 4）。"""
 
@@ -170,6 +241,8 @@ class JobSpec:
     time_limit_seconds: int
     charts: bool
     disk_gib: int
+    #: 基準の実験（版 2 の仕事だけ。無ければ版 1。D45 第18節）。
+    baseline: BaselineSpec | None = None
 
     def command_args(self, *, repo: str, out: str, snapshots: str) -> list[str]:
         """置き換えを済ませた `odyssey-fx` の引数（上の説明）。"""
@@ -247,6 +320,31 @@ def _version_dir(value: object) -> VersionDirSpec:
     return VersionDirSpec(experiment=experiment, version=version, listing_digest=digest)
 
 
+def _baseline(value: object) -> BaselineSpec:
+    if not isinstance(value, dict) or set(value) != _BASELINE_KEYS:
+        raise _fail(f"baseline は対応表で、項目は {sorted(_BASELINE_KEYS)}")
+    experiment = value["experiment"]
+    if not isinstance(experiment, str):
+        raise _fail("baseline.experiment は文字列")
+    try:
+        require_experiment_name(experiment)
+    except KernelValueError as exc:
+        raise _fail(f"baseline.experiment がディレクトリの名前に使えない: {exc}") from exc
+    digest = value["listing_digest"]
+    if not isinstance(digest, str) or not HEX64.fullmatch(digest):
+        raise _fail("baseline.listing_digest は 16 進 64 文字")
+    source = value["source_prefix"]
+    shared = shared_baseline_prefix(experiment, digest)
+    if source not in ("", shared):
+        raise _fail(f"baseline.source_prefix は空（正本）か {shared!r}")
+    return BaselineSpec(
+        experiment=experiment,
+        source_prefix=source,
+        listing_digest=digest,
+        runs=_str_tuple(value["runs"], "baseline.runs", HEX64),
+    )
+
+
 def parse_job(data: bytes, *, expected_job_id: str) -> JobSpec:
     """`job.json` のバイトを読み、形を確かめる（成り立たなければ `JobError`）。"""
     try:
@@ -255,10 +353,12 @@ def parse_job(data: bytes, *, expected_job_id: str) -> JobSpec:
         raise _fail(f"JSON として読めない: {exc}") from exc
     if not isinstance(payload, dict):
         raise _fail("JSON の対応表でない")
-    if set(payload) != _KEYS:
-        raise _fail(f"項目は {sorted(_KEYS)}（{sorted(payload)} が与えられた）")
-    if payload["schema_version"] != SCHEMA_VERSION:
-        raise _fail(f"schema_version は {SCHEMA_VERSION}")
+    version = payload.get("schema_version")
+    if isinstance(version, bool) or version not in (SCHEMA_VERSION, SCHEMA_VERSION_BASELINE):
+        raise _fail(f"schema_version は {SCHEMA_VERSION} か {SCHEMA_VERSION_BASELINE}")
+    keys = _KEYS if version == SCHEMA_VERSION else _KEYS | {_BASELINE}
+    if set(payload) != keys:
+        raise _fail(f"版 {version} の項目は {sorted(keys)}（{sorted(payload)} が与えられた）")
     job_id = payload["job_id"]
     if job_id != expected_job_id or not isinstance(job_id, str) or not JOB_ID.fullmatch(job_id):
         raise _fail(f"job_id {job_id!r} が起動の目印の {expected_job_id!r} と違う")
@@ -277,13 +377,21 @@ def parse_job(data: bytes, *, expected_job_id: str) -> JobSpec:
     charts = _bool(payload["charts"], "charts")
     if charts and kind not in CHARTS_KINDS:
         raise _fail("図の段（charts）は探索の実行（kind run）だけ")
+    version_dir = _version_dir(payload["version_dir"])
+    baseline = None
+    if version == SCHEMA_VERSION_BASELINE:
+        if kind not in _BASELINE_KINDS:
+            raise _fail("基準の実験（baseline）は探索の実行（kind run）だけ")
+        baseline = _baseline(payload[_BASELINE])
+        if baseline.relative == version_dir.relative:
+            raise _fail("基準の実験の版のディレクトリが、その仕事の版のディレクトリと同じ")
     return JobSpec(
         job_id=job_id,
         kind=kind,
         commit=commit,
         argv=_argv(payload["argv"], kind),
         output_prefix=output,
-        version_dir=_version_dir(payload["version_dir"]),
+        version_dir=version_dir,
         snapshots=_str_tuple(inputs["snapshots"], "inputs.snapshots", HEX64),
         swap_tables=_str_tuple(inputs["swap_tables"], "inputs.swap_tables", SWAP_TABLE_VERSION),
         runs=_str_tuple(inputs["runs"], "inputs.runs", HEX64),
@@ -293,13 +401,17 @@ def parse_job(data: bytes, *, expected_job_id: str) -> JobSpec:
         ),
         charts=charts,
         disk_gib=_int(payload["disk_gib"], "disk_gib", _DISK_RANGE),
+        baseline=baseline,
     )
 
 
 def job_payload(spec: JobSpec) -> dict[str, Any]:
-    """仕事の書式の JSON の中身（`parse_job` の逆。書き手が使う）。"""
-    return {
-        "schema_version": SCHEMA_VERSION,
+    """仕事の書式の JSON の中身（`parse_job` の逆。書き手が使う）。
+
+    基準の実験が無ければ版 1（今と同じ項目と並び）、あれば版 2（最後に `baseline` を足す）。
+    """
+    payload: dict[str, Any] = {
+        "schema_version": SCHEMA_VERSION if spec.baseline is None else SCHEMA_VERSION_BASELINE,
         "job_id": spec.job_id,
         "kind": spec.kind,
         "commit": spec.commit,
@@ -320,6 +432,14 @@ def job_payload(spec: JobSpec) -> dict[str, Any]:
         "charts": spec.charts,
         "disk_gib": spec.disk_gib,
     }
+    if spec.baseline is not None:
+        payload[_BASELINE] = {
+            "experiment": spec.baseline.experiment,
+            "source_prefix": spec.baseline.source_prefix,
+            "listing_digest": spec.baseline.listing_digest,
+            "runs": list(spec.baseline.runs),
+        }
+    return payload
 
 
 def validate_spec(spec: JobSpec) -> JobSpec:

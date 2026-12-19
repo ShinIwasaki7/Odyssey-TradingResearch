@@ -37,7 +37,9 @@ Codex の 3 巡目の指摘）。
 
 ほかの成果物（run の詳細でも版のディレクトリでもない、新しく書かれたファイル。再現の出力など）は、
 物ごとに「無ければ作る」（`If-None-Match`）で上げる。既にあって SHA-256 が同じなら上げない、違えば
-食い違いの印（本 PR の仮置き）。
+食い違いの印（本 PR の仮置き）。基準の実験の共有の写しの置き場（`runs/shared-baselines/`。D45
+第18節）の下の物は上げず、`unsupported` に残す（そこは Mac が一度だけ上げる置き場で、計算機は
+書かない）。run の詳細は `runs/<16 進 64 文字>/` だけを見るので、そこに入らない。
 
 **ふつうのファイルでない物（リンクなど）は、その単位だけを上げずに `unsupported` に残し、ほかの
 単位の上げ込みは続ける**（D37 §5.2.1 の 16。正本との食い違いではないので `RUN_ARTIFACT_CONFLICT`
@@ -55,7 +57,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Final
 
-from tools.cloud.compute_agent.job import listing_digest
+from tools.cloud.compute_agent.job import SHARED_BASELINES_PREFIX, listing_digest
 from tools.cloud.compute_agent.store import ObjectStore, file_sha256
 
 __all__ = [
@@ -326,6 +328,11 @@ def upload_other_outputs(
             continue
         parts = name.split("/")
         if len(parts) >= 2 and parts[0] == "runs" and RUN_ID.fullmatch(parts[1]):
+            continue
+        if name.startswith(SHARED_BASELINES_PREFIX):
+            # 基準の実験の共有の写しは Mac が一度だけ上げる置き場で、計算機は書かない（D45 第18節、
+            # 人間の決定 2026-12-20）。コマンドがそこに書いても上げない。
+            result.refuse(name, ValueError(f"基準の実験の共有の写しの置き場には上げない: {path}"))
             continue
         if path.is_symlink() or not path.is_file():
             result.refuse(name, ValueError(f"成果物にふつうのファイルでない物がある: {path}"))
