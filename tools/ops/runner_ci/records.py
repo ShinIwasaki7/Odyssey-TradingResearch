@@ -389,6 +389,31 @@ OUTCOME: Final = mapping(
     }
 )
 _FILE_HASH: Final = mapping({"path": relative_path, "sha256": HEX64})
+_COMMIT_RE: Final = re.compile(r"[0-9a-f]{40}")
+
+
+def _boolean(value: object, where: str) -> list[str]:
+    return [] if isinstance(value, bool) else [f"{where}: true か false でない"]
+
+
+#: 版 1 の事前登録の注記の前さばきの設定の写し（D46 §8.2。実装 PR 4。取り出しの時点の
+#: `configs/runner/screening.yaml` の置き場・コミット・SHA-256・中身。いまは表示だけで線を
+#: 置かない）。
+_SCREENING_COPY: Final = mapping(
+    {
+        "path": equals("configs/runner/screening.yaml"),
+        "commit": pattern(_COMMIT_RE, "コミット（16 進 40 文字の小文字）"),
+        "sha256": HEX64,
+        "settings": mapping(
+            {
+                "enabled": _boolean,
+                "mode": equals("display_only"),
+                "line": equals(None),
+                "screening_version": integer(1),
+            }
+        ),
+    }
+)
 PREREG: Final = mapping(
     {
         "schema_version": equals(1),
@@ -410,7 +435,8 @@ PREREG: Final = mapping(
                 "max_rss_bytes": integer(0),
             }
         ),
-    }
+    },
+    {"screening": _SCREENING_COPY},
 )
 CHANGE: Final = mapping(
     {

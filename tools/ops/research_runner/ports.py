@@ -219,6 +219,13 @@ class Git(Protocol):
 
     def first_seen_times(self, ref: str, card_ids: Sequence[str]) -> dict[str, int]: ...
 
+    def card_first_seen(self, ref: str, card_ids: Sequence[str]) -> dict[str, int]:
+        """カードが `ref` の first-parent の履歴で初めて現れた時刻（置き場は問わない。D47 §5.3）。
+
+        `first_seen_times` は待ち行列のパスだけを見る（取り出しの順）。こちらは 3 つの置き場を見る。
+        """
+        ...
+
     def is_ancestor(self, ancestor: str, descendant: str) -> bool: ...
 
     def changed_paths(self, base: str, head: str) -> tuple[str, ...]: ...
@@ -400,7 +407,8 @@ class WorkerRequest:
     attempt: int
     card_id: str | None = None
     version: int | None = None
-    #: 発想役が書けるカードの枚数（D25 §3.7）、分析役への追加の材料など。
+    #: 発想役が書けるカードの枚数（D25 §3.7）と種類ごとの数の文（D47 §5.3）、分析役への追加の
+    #: 材料など。
     extra: Mapping[str, str] = field(default_factory=dict)
 
 
@@ -424,6 +432,9 @@ class IdeatorOutput:
     cards: tuple[bytes, ...]
     #: 束の中で読めたファイルの一覧（カードの `read_scope` の検査に使う）。
     read_paths: tuple[str, ...]
+    #: 書けない種類のファイル `out/unwritable_kinds.yaml` のバイト列（無ければ `None`。形の検査は
+    #: 実行器が受け取りで当てる。D47 §5.4）。
+    unwritable: bytes | None = None
 
 
 @dataclass(frozen=True, slots=True)

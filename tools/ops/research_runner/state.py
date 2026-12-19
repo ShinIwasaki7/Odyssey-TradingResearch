@@ -1,8 +1,10 @@
 """実行器の状態（全体とカードごと）と、その置き場 `runs/runner/state/`
 （D25 §2.3・§2.4・§4.1・§4.3）。
 
-- **カードの状態**（表 2-1 の行）: C0 待ち 〜 C14 終わり。`return_phase` は停止（C13）の前の状態、
-  `reasons` は未解除の理由の集合（理由の識別子と issue の番号の組。D25 §4.3）。
+- **カードの状態**（表 2-1 の行）: C0 待ち 〜 C14 終わりと、前さばき（D46 §8.2）の
+  CS1 前さばき待ち・CS2 前さばき中（版 1 の事前登録が main に入った後・起動待ち C3 の前）。
+  `return_phase` は停止（C13）の前の状態、`reasons` は未解除の理由の集合（理由の識別子と
+  issue の番号の組。D25 §4.3）。
 - **全体の状態**（表 2-2 の行）: G0 稼働（理由の集合が空。範囲「AWS の起動」の理由だけなら G0。
   D40 §3.3.1）・G1 全体の停止中（それ以外の理由がある）・
   G2 動いていない（前回の「1 歩」の後に再起動した。最初の「1 歩」で G0 か G1 へ戻し、各カードに
@@ -64,6 +66,10 @@ class CardPhase(Enum):
     C0 = "C0 待ち"
     C1 = "C1 検査中"
     C2 = "C2 登録 PR 待ち"
+    #: 前さばき（D46 §8.1・§8.2、決定 D46-6 (a)）: 版 1 の事前登録が main にあり、前さばきの空きを
+    #: 待つ（CS1）・前さばきのプロセスが走っている（CS2）。どちらもカードの置き場は `taken/`。
+    CS1 = "CS1 前さばき待ち"
+    CS2 = "CS2 前さばき中"
     C3 = "C3 起動待ち"
     C4 = "C4 実行中"
     C5 = "C5 一時停止"
@@ -146,6 +152,14 @@ class CardState:
     #: merge されない」の時計（`clock`（`end`・`wait`）・`since`・`head`・`asked`・`stalled`・
     #: `fail_noted`。D33 の仮置き 4・11・14。全体の `exec_pr`・`cards_pr` も同じ形で持つ）。
     pr: dict[str, Any] | None = None
+    #: 前さばき（D46 §8.2・§9.1。実装 PR 4）。取り出しの時点（T1）に固定した設定の置き場・
+    #: コミット・ダイジェスト（`config`）、始めた試みの数と失敗（`attempts`・`failures`）、
+    #: 今の試み（`attempt`・`launch_id`・`launched_at`・`estimate_seconds`・`limit_seconds`・
+    #: `launch_commit`・`stopping`）、正常に終わった試みの要約（`result`: 状態・分類・試行の数・
+    #: 時間・最大メモリ）、前さばきなしで進めた理由（`skipped`）。成績の数値（平均・順位）は
+    #: 持たない。前さばきの対象でないカード（設定が無い・基準の試み・この実装の前に取り出した
+    #: カード）は `None`。
+    screening: dict[str, Any] | None = None
     #: 探索の run の試み（`version`・`attempt`・`version_dir`・`launched_at`・`paused_since`・
     #: `paused_seconds`・`limit_seconds`・`estimate_seconds`・`slots`・`mode`・`retry_after`）。
     run: dict[str, Any] | None = None

@@ -76,6 +76,13 @@ EVENT_KINDS: Final = frozenset(
         "baseline_done",
         "baseline_failed",
         "baseline_answered",
+        # 前さばき（D46 §8.2、実装 PR 4）: 試みを起動した・正常に終わった（分類の名前・試行の数・
+        # 時間・最大メモリ。成績の数値は書かない）・試みが失敗した（やり直す）・2 回失敗して
+        # 前さばきなしで起動待ちへ進めた。カードの識別子・試みの番号・理由の文だけ。
+        "screening_started",
+        "screening_done",
+        "screening_failed",
+        "screening_skipped",
     }
 )
 

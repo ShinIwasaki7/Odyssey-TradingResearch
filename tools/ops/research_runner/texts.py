@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from typing import Final
 
 from tools.ops.hypothesis_cards.card import IDEA_KINDS, RATIONALE_LABELS, Card
+from tools.ops.research_runner.ideas import DISCARD_LABELS, DISCARD_REASONS
 from tools.ops.research_runner.ports import RequiredCheck
 from tools.ops.research_runner.reasons import Option, shown_identifier
 from tools.ops.runner_ci.routine import FIXED_SENTENCE, Kind
@@ -32,6 +33,10 @@ __all__ = [
     "PLACE_NOTICE_TITLE",
     "REPRO_NOTICE_INTRO",
     "REPRO_NOTICE_TITLE",
+    "SCREENING_CONFIG_NOTICE_INTRO",
+    "SCREENING_CONFIG_NOTICE_TITLE",
+    "SCREENING_NOTICE_INTRO",
+    "SCREENING_NOTICE_TITLE",
     "STRAY_TITLE",
     "PR_KIND_NAMES",
     "PullText",
@@ -60,6 +65,7 @@ __all__ = [
     "place_label",
     "place_notice_line",
     "repro_notice_line",
+    "screening_notice_line",
     "repro_take_added",
     "repro_take_refused",
     "prereg_pull",
@@ -559,6 +565,36 @@ def mirror_line(*, card: str, count: int, at: str) -> str:
     return f"- カード {card}・食い違った物 {count} 個・{at}"
 
 
+#: 前さばきの設定（`configs/runner/screening.yaml`）の形が違うので、カードを取り出していない知らせ
+#: （答えを求めない。ラベルは `NOTICE_LABEL`）。
+SCREENING_CONFIG_NOTICE_TITLE: Final = (
+    "[runner] 知らせ: 前さばきの設定の形が違うので取り出していない"
+)
+SCREENING_CONFIG_NOTICE_INTRO: Final = (
+    "前さばきの設定（configs/runner/screening.yaml）の形が違う（知らないキー・表示だけ以外の扱い・"
+    "線の値・読めない YAML など）ので、実行器は新しいカードを取り出していない知らせ（設計書 D46 の"
+    "第8.2節。口ごとの上限の設定 intake.yaml の壊れた形と同じ扱い）。走っているカードは進む。"
+    "設定を直す PR を merge すると、次の 1 歩から取り出しが戻る。答えは要らない（実行器はこの"
+    " issue のコメントを読まない）。同じ中身のファイルには 1 回だけ書く。"
+)
+#: 前さばき（D46）が 2 回続けて失敗し、そのカードを前さばきなしで起動待ちへ進めた知らせ（決定
+#: D46-P14。答えを求めない。ラベルは `NOTICE_LABEL`）。
+SCREENING_NOTICE_TITLE: Final = "[runner] 知らせ: 前さばきなしで起動待ちへ進めたカード"
+#: その知らせの issue の本文の書き出し（行の前に置く）。
+SCREENING_NOTICE_INTRO: Final = (
+    "前さばき（安い前さばき。カードの版 1 のバックテストの前に、エントリーの合図の後の値動きを同じ"
+    "条件のランダムな時刻と比べる検査。判定に使わない表示だけ。設計書 D46）が 2 回続けて失敗した"
+    "（終了コードが 0 でない・途中で消えた・時間の上限（見積りの 2 倍）を超えて止めた・成果物が"
+    "読めない）か、起動できなかった（空きディスクが足りないなど）ので、そのカードを前さばきなしで"
+    "起動待ちへ進めた知らせ（決定 D46-P14）。前さばきは"
+    "見込みを確かめる補助なので、前さばきの不具合で研究を止めない。実行器の全体の失敗の連続の数え"
+    "と棄却の連続の数えには入れていない。答えは要らない（実行器はこの issue のコメントを"
+    "読まない）。"
+    "開いている間は同じ issue に追記し、閉じた後に新しく起きたら新しい issue を作る。成績の数値・"
+    "判定の値は書かない。"
+)
+
+
 def repro_notice_line(*, card: str, vanished: bool, at: str) -> str:
     """終わったカードの再現の失敗の知らせの 1 行（カードの名前・不一致か途中で消えたか・時刻だけ。
     形は写しの食い違いの知らせの行 `mirror_line` にそろえる。終了コードの値は書かない）。"""
@@ -668,6 +704,15 @@ class WeeklyCounts:
     ideator_runs: int = 0
     cards_written: int = 0
     cards_discarded: int = 0
+    #: 捨てたカードの理由ごとの件数（D47 §9。識別子は `ideas.DISCARD_REASONS`）。理由を書いていない
+    #: 古い出来事の分は「理由の記録なし」に出す。
+    discard_reasons: Mapping[str, int] | None = None
+    #: main の AI のカードの発想の種類ごとの数（D47 §5.3 の 3 の (b)。兄弟は 1 つ）。`None` なら 0。
+    idea_kinds: Mapping[str, int] | None = None
+    #: その週に受け取った書けない種類と足りない部品の文（D47 §5.4。受け取った順）と、形が合わず
+    #: 使わなかった記録の数。
+    unwritable: tuple[tuple[str, str], ...] = ()
+    unwritable_rejected: int = 0
     disk_free_gb: float = 0.0
     deleted_files: int = 0
     deleted_gb: float = 0.0
@@ -686,6 +731,50 @@ class WeeklyCounts:
     #: その週に研究の置き場（S3）で自動で消した物の数と大きさ（D37 の仮置き 33）。
     s3_deleted_files: int = 0
     s3_deleted_gb: float = 0.0
+
+
+_DISCARD_ORDER: Final = {reason: index for index, reason in enumerate(DISCARD_REASONS)}
+
+
+def _discard_breakdown(counts: WeeklyCounts) -> str:
+    """捨てたカードの理由ごとの件数（D47 §9。0 枚なら何も足さない）。"""
+    if not counts.cards_discarded:
+        return ""
+    given = counts.discard_reasons or {}
+    parts = [
+        f"{DISCARD_LABELS.get(reason, reason)} {value}"
+        for reason, value in sorted(
+            given.items(), key=lambda item: (_DISCARD_ORDER.get(item[0], 99), item[0])
+        )
+        if value
+    ]
+    unknown = counts.cards_discarded - sum(given.values())
+    if unknown > 0:
+        parts.append(f"理由の記録なし {unknown}")
+    return f"（{'・'.join(parts)}）" if parts else ""
+
+
+def _idea_kinds(kinds: Mapping[str, int]) -> str:
+    """発想役の行に足す種類ごとの数（D47 §5.3 の 3 の (b)。件数と種類の名前だけ）。"""
+    counted = "・".join(f"{name} {kinds.get(kind, 0)}" for kind, name in IDEA_KINDS.items())
+    return f"、種類ごとの数（main の AI のカード。兄弟は 1 つ）{counted}"
+
+
+def _unwritable_lines(counts: WeeklyCounts) -> list[str]:
+    """その週の書けない種類と足りない部品の文（D47 §5.4。数字なしの文）。"""
+    rejected = (
+        f"（形が合わず使わなかった記録 {counts.unwritable_rejected}）"
+        if counts.unwritable_rejected
+        else ""
+    )
+    if not counts.unwritable:
+        return [f"書けなかった種類: なし{rejected}"]
+    lines = [f"書けなかった種類: {len(counts.unwritable)} 件{rejected}"]
+    lines += [
+        f"- {IDEA_KINDS.get(kind, kind)}: 足りない部品 {missing}"
+        for kind, missing in counts.unwritable
+    ]
+    return lines
 
 
 def weekly_body(*, start: str, end: str, counts: WeeklyCounts) -> str:
@@ -721,7 +810,9 @@ def weekly_body(*, start: str, end: str, counts: WeeklyCounts) -> str:
         f"{counts.review_advance}、進めない {counts.review_not}、保留 {counts.review_deferred}",
         f"止まり: 新しく {sum(stops.values())}（{stop_items}）、{waiting}",
         f"発想役: 起動 {counts.ideator_runs}、書いたカード {counts.cards_written}、"
-        f"捨てたカード {counts.cards_discarded}",
+        f"捨てたカード {counts.cards_discarded}{_discard_breakdown(counts)}"
+        f"{_idea_kinds(counts.idea_kinds or {})}",
+        *_unwritable_lines(counts),
         f"ディスク: 空き {counts.disk_free_gb:.1f} GB、自動で消した {counts.deleted_files}・"
         f"{counts.deleted_gb:.1f} GB",
     ]
@@ -744,3 +835,9 @@ def weekly_body(*, start: str, end: str, counts: WeeklyCounts) -> str:
     if counts.four_weeks:
         lines.append("前の関所の答えから 4 週が経った")
     return "\n".join(lines) + "\n"
+
+
+def screening_notice_line(*, card: str, detail: str, at: str) -> str:
+    """前さばきなしで起動待ちへ進めた知らせの 1 行（カードの名前・理由・時刻だけ。形は再現の
+    失敗の知らせの行 `repro_notice_line` にそろえる）。"""
+    return f"- カード {card}・{detail}・{at}"

@@ -39,7 +39,7 @@ TOOLS: Final = {"Read", "Glob", "Grep", "Write"}
 
 #: D25 §5.1 の出力（束の `out/`）。
 OUTPUTS: Final = {
-    "ideator": ("out/cards/",),
+    "ideator": ("out/cards/", "out/unwritable_kinds.yaml"),
     "analyst": (
         "out/analysis_memo.md",
         "out/change.yaml",

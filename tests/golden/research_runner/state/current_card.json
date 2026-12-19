@@ -47,6 +47,39 @@
       "head": "cccccccccccccccccccccccccccccccccccccccc"
     }
   },
+  "screening": {
+    "config": {
+      "path": "configs/runner/screening.yaml",
+      "commit": "dddddddddddddddddddddddddddddddddddddddd",
+      "sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+    },
+    "attempts": 2,
+    "failures": [
+      {
+        "attempt": 1,
+        "detail": "終了コード 1",
+        "at": "2026-11-20T04:00:00Z"
+      }
+    ],
+    "version": 1,
+    "attempt": 2,
+    "launch_id": "0123456789abcdef",
+    "launched_at": "2026-11-20T04:05:00Z",
+    "estimate_seconds": 4076,
+    "limit_seconds": 8152,
+    "launch_commit": "dddddddddddddddddddddddddddddddddddddddd",
+    "stopping": false,
+    "result": {
+      "status": "AVAILABLE",
+      "verdict": "DISPLAY_ONLY",
+      "trials": 4,
+      "rejected_trials": 0,
+      "attempt": 2,
+      "seconds": 1234.5,
+      "max_rss_bytes": 1153433600,
+      "finished_at": "2026-11-20T04:30:00Z"
+    }
+  },
   "run": {
     "version": 2,
     "attempt": 1,
