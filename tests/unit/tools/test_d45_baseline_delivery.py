@@ -873,7 +873,6 @@ def test_a_failed_mac_run_also_removes_the_copy(
     assert not base.exists()
 
 
-
 def test_a_refused_mac_launch_also_removes_the_copy(
     tmp_path: Path, run_ids: list[tuple[str, ...] | None]
 ) -> None:
@@ -886,6 +885,7 @@ def test_a_refused_mac_launch_also_removes_the_copy(
         world.rig.step()
     assert not world.rig.wrapper.launched
     assert not (tmp_path / "workcopy" / "private" / f"{CARD_ID}--baseline").exists()
+
 
 # --- 5. 共有の写しの置き場を run や実験と取り違えない（仮置き A3a-1 = C） -----------------------
 
