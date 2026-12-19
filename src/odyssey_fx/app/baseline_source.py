@@ -8,8 +8,9 @@
   `baseline_definition`。記録票の実験設定の本文に残る）から取る（D45 §5.2、決定 A3-3 = B。
   実装 A-3b）。通貨の有無はその版の定義のファイルで確かめる（ファイルが無ければ確かめずに鍵を
   作る。基準の実験の有無で決まる）。`baseline_definition` の無い実験（A-3b より前に事前登録した
-  版・生成の時点に定義が無かった版）は、今までどおり実行の時点の現行の定義から取る（実装 A-3b の
-  仮置き）。
+  版・生成の時点に定義が無かった版）は、実行の時点に定義が 1 つも無ければ今までどおり「基準がまだ
+  無い（基準の定義が無い）」、定義があれば比べを作らず「出せない（事前登録の記録に版が無い）」
+  （D45 §17.2 の決定 A3b-2 = B・仮置き 9 = B。現行の版で代えない）。
 - **基準の実験の識別子**: 基準の事前登録の生成と同じ形（D45 §15.2 の通知 A2-N1。
   `tools/ops/baselines/prereg.py` の `BaselineKey.experiment_id`。試験が同じ字になることを
   確かめる）。
@@ -50,6 +51,7 @@ from odyssey_fx.evaluation.application.baseline_comparison import (
 )
 from odyssey_fx.evaluation.domain.baseline_comparison import (
     BASELINE_EXPERIMENT_PREFIX,
+    NO_RECORDED_VERSION,
     BaselineKeyView,
     BaselineState,
 )
@@ -192,8 +194,9 @@ def baseline_source_for(
     """カードの実験の基準を探す口。基準の実験そのものには `None`（比べを作らない）。
 
     鍵の通貨・研究ポリシーの版・snapshot の組は記録票と執行の系列から取る。基準の定義の名前と版は、
-    `recorded`（事前登録の時点の定義。実験設定の `baseline_definition`）があればそれを、無ければ
-    実行の時点のリポジトリの現行の定義から取る（D45 §5.2、実装 A-3b）。
+    `recorded`（事前登録の時点の定義。実験設定の `baseline_definition`）から取る（D45 §5.2、実装
+    A-3b）。`recorded` が無いときは、定義が 1 つも無ければ「基準がまだ無い」、あれば「出せない
+    （事前登録の記録に版が無い）」（現行の版で代えない。決定 A3b-2 = B・仮置き 9 = B）。
     """
     if manifest.experiment_name.startswith(BASELINE_EXPERIMENT_PREFIX):
         return None
@@ -246,7 +249,13 @@ def baseline_source_for(
                 key=unknown,
                 problem=(BaselineState.NO_BASELINE, "基準の定義（configs/baselines/）が無い"),
             )
-        name, version, symbols = definition.name, definition.version, definition.symbols
+        # 定義はあるのに事前登録の記録に版が無い（A-3b より前に事前登録した版か、生成の時点に定義が
+        # 無かった版）。事前登録の時点の版が分からないので比べない（現行の版で代えない）。
+        return FileSystemBaselineSource(
+            artifacts_root=artifacts_root,
+            key=unknown,
+            problem=(BaselineState.UNAVAILABLE, NO_RECORDED_VERSION),
+        )
     key = _key(unknown, name, version)
     if symbols is not None and symbol not in symbols:
         return FileSystemBaselineSource(

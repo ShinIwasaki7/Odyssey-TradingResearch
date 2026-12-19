@@ -41,6 +41,7 @@ from odyssey_fx.evaluation.domain.variant import Variant
 __all__ = [
     "BASELINE_COMPARISON_SCHEMA_VERSION",
     "BASELINE_EXPERIMENT_PREFIX",
+    "NO_RECORDED_VERSION",
     "COMPARED_METRICS",
     "BaselineComparisonReport",
     "BaselineKeyView",
@@ -65,6 +66,12 @@ BASELINE_COMPARISON_SCHEMA_VERSION: Final = 1
 #: 基準の実験の識別子の頭（D45 §15.2 の通知 A2-N1。`tools/ops/baselines/prereg.py` の
 #: `EXPERIMENT_PREFIX` と同じ字。試験が同じことを確かめる）。基準の実験そのものには比べを作らない。
 BASELINE_EXPERIMENT_PREFIX: Final = "baseline_"
+
+#: 定義はあるのに、事前登録の記録（実験設定の `baseline_definition`）に定義の版が無いときの理由の文
+#: （状態は「出せない」。D45 §17.2 の決定 A3b-2・仮置き 9 = B。基準の定義が 1 つも無いときは
+#: 今までどおり「基準がまだ無い」で、この文を使わない）。レポートは、この理由のときだけ鍵の行を
+#: 「基準の定義の版が事前登録の記録に無い」と書く。
+NO_RECORDED_VERSION: Final = "事前登録の記録に版が無い"
 
 #: 差を出す 5 つの項目（仮置き 11 の決定）。並びはレポートの表の列の順。
 COMPARED_METRICS: Final[tuple[MetricId, ...]] = (

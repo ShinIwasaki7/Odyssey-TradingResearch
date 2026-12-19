@@ -28,8 +28,8 @@ PR 6-1）: `swap_table` を書いた実験はスワップを計上する。読�
 生成の時点の現行の比較の基準の定義の名前と版を `baseline_definition` に写す。読込は
 `SearchSetting.baseline_definition` に持たせ、基準との比べ（判定に使わない）がその版で鍵を作る。
 実行の本体（`RunBody`）・`ConfigDigest`・`run_id` には入らない（記録票の識別の入力 2 には実験設定の
-値として入る。`favored_regimes` と同じ）。単一実行の実験と `null` は拒否する。書かない実験は今までと
-同じ（比べは実行の時点の現行の定義の版を使う）。
+値として入る。`favored_regimes` と同じ）。単一実行の実験と `null` は拒否する。書かない実験の読込は
+今までと同じ（比べは、定義があれば「出せない（事前登録の記録に版が無い）」。D45 §17.3）。
 
 `search_plan` / `split` / `final_holdout` の語彙と拒否の正本は D09 §5・§6.1・§5.5 である。
 

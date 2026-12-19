@@ -486,9 +486,20 @@ def test_each_version_records_the_definition_current_at_its_own_preregistration(
     assert (root / f"configs/experiments/{EXPERIMENT_ID}.yaml").read_bytes() == first
 
 
-@pytest.mark.parametrize("broken", ["two_names", "wrong_shape"])
-def test_an_unreadable_baseline_definition_is_a_tool_failure(root: Path, broken: str) -> None:
-    if broken == "two_names":
+@pytest.mark.parametrize("broken", ["two_names", "wrong_shape", "no_file"])
+def test_an_unreadable_baseline_definition_writes_no_key_and_generation_goes_on(
+    root: Path, broken: str
+) -> None:
+    """定義が読めない・名前が 2 つ以上・定義のファイルが 1 つも無い: 道具の失敗にせず、
+    項目を書かずに生成を続ける（D45 §17.2 の決定 A3b-5 = B）。
+
+    ほかのバイト列は定義が無いときと同じ。
+    """
+    raw = card_bytes(card_data())
+    written = generate(DirView(root), card=raw, version=1)
+    if broken == "no_file":
+        (root / _BASELINE).unlink()
+    elif broken == "two_names":
         text = (root / _BASELINE).read_text(encoding="utf-8")
         (root / "configs/baselines/other_def_v1.yaml").write_text(
             text.replace('definition: "breakout_both_h1"', 'definition: "other_def"'),
@@ -496,5 +507,7 @@ def test_an_unreadable_baseline_definition_is_a_tool_failure(root: Path, broken:
         )
     else:
         (root / _BASELINE).write_text("schema_version: 9\n", encoding="utf-8")
-    with pytest.raises(ToolFailure, match="基準の定義"):
-        generate(DirView(root), card=card_bytes(card_data()), version=1)
+    plain = generate(DirView(root), card=raw, version=1)
+    body = plain.files[plain.experiment_path]
+    assert b"baseline_definition" not in body
+    assert body + _BASELINE_BLOCK + b"1\n" == written.files[written.experiment_path]

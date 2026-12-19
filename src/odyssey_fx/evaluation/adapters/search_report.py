@@ -86,6 +86,7 @@ from odyssey_fx.evaluation.application.ports import (
 )
 from odyssey_fx.evaluation.domain.baseline_comparison import (
     COMPARED_METRICS,
+    NO_RECORDED_VERSION,
     BaselineComparisonReport,
     BaselineState,
     ComparedValue,
@@ -3625,8 +3626,13 @@ def _baseline_lines(inputs: _Inputs) -> list[str]:
     if report is None:  # pragma: no cover - 上の `_baseline_absent` で返した
         return lines
     key = report.key
+    no_recorded_version = (
+        report.state is BaselineState.UNAVAILABLE and report.detail == NO_RECORDED_VERSION
+    )
     definition = (
-        "基準の定義が無い"
+        "基準の定義の版が事前登録の記録に無い"
+        if no_recorded_version
+        else "基準の定義が無い"
         if key.definition is None
         else f"基準の定義 {_code(key.definition)} の版 {key.definition_version}"
     )

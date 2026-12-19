@@ -17,8 +17,10 @@ T02 の人工データの作業場（足の 4 本値は取引が起きる人工�
    識別子・結果のダイジェストは同じ（比べは判定の入力にならない）。
 4. レポートの順 9 に小見出し「基準との比べ（判定に使わない）」が取引の診断の後に出て、判定の節
    （順 1〜8）には出ない。基準の実験そのもののレポートは「基準そのもの」と書く。
-5. 事前登録の時点の基準の定義（実験設定の `baseline_definition`。実装 A-3b）を書いた実験も、書かない
-   実験と run の識別子・結果のダイジェスト・選定・判定が同じで、比べの鍵は記録の版から作る。
+5. 事前登録の時点の基準の定義（実験設定の `baseline_definition`。実装 A-3b）を書かない実験は、定義が
+   ある作業場では比べを作らず「出せない（事前登録の記録に版が無い）」になり、鍵の行は「基準の定義の版が
+   事前登録の記録に無い」（決定 A3b-2 = B・仮置き 9 = B）。書いた実験と run の識別子・結果の
+   ダイジェスト・選定・判定は同じ（D45 §10 の先読みを持ち込まないことの確かめ）。
 
 人工データだけを使う（成績の値は確かめない。差が 0 であること・件数・構造だけを見る）。
 """
@@ -42,6 +44,7 @@ from odyssey_fx.evaluation.adapters.fs_store import (
 )
 from odyssey_fx.evaluation.domain.baseline_comparison import (
     COMPARED_METRICS,
+    NO_RECORDED_VERSION,
     BaselineComparisonReport,
     BaselineState,
     baseline_comparison_digest,
@@ -82,8 +85,16 @@ class _Setup:
     output: str
 
 
-def _write(workspace: T02Workspace, name: str, candidate: str) -> Path:
-    return write_search_experiment(
+#: 事前登録の時点の基準の定義（カードの事前登録の生成が書く項目。D45 §5.2、実装 A-3b）。
+_RECORDED: Final = (
+    'baseline_definition:\n  definition: "breakout_both_h1"\n  definition_version: 1\n'
+)
+
+
+def _write(workspace: T02Workspace, name: str, candidate: str, *, recorded: bool = True) -> Path:
+    """探索の実験設定を書く。カードの実験は事前登録の時点の定義の版を持つ（`recorded`）。基準の
+    実験そのものは持たない（基準の事前登録の生成は書かない）。"""
+    path = write_search_experiment(
         workspace.repo,
         f"{name}.yaml",
         experiment_id=name,
@@ -92,6 +103,9 @@ def _write(workspace: T02Workspace, name: str, candidate: str) -> Path:
         max_trials=1,
         candidate_snapshot=candidate,
     )
+    if recorded:
+        path.write_text(path.read_text(encoding="utf-8") + _RECORDED, encoding="utf-8")
+    return path
 
 
 def _version(out: Path, name: str) -> Path:
@@ -120,7 +134,9 @@ def setup(tmp_path_factory: pytest.TempPathFactory) -> _Setup:
     assert first is not None and first.key.experiment_name is not None, out_a
     name = first.key.experiment_name
     with_baseline = root / "with_baseline"
-    code_b, out_b = _run(workspace, _write(workspace, name, candidate), with_baseline)
+    code_b, out_b = _run(
+        workspace, _write(workspace, name, candidate, recorded=False), with_baseline
+    )
     code_c, out_c = _run(workspace, _write(workspace, "card_after", candidate), with_baseline)
     return _Setup(
         workspace=workspace,
@@ -267,29 +283,23 @@ def test_a_comparison_that_cannot_be_made_does_not_stop_the_card(
         assert report.detail is not None and "組み立てられない" in report.detail
 
 
-def test_the_recorded_definition_does_not_change_the_runs_or_the_judgement(
+def test_an_experiment_without_the_recorded_version_is_not_compared(
     setup: _Setup, tmp_path: Path
 ) -> None:
-    """事前登録の時点の基準の定義（実験設定の `baseline_definition`。D45 §5.2、実装 A-3b）を書いた
-    実験も、書かない実験と run の識別子・結果のダイジェスト・選定・判定が同じ（D45 §10 の先読みを
-    持ち込まないことの確かめ）。比べの鍵は記録の版から作る。"""
-    experiment = _write(setup.workspace, "card_recorded", setup.candidate)
-    experiment.write_text(
-        experiment.read_text(encoding="utf-8")
-        + 'baseline_definition:\n  definition: "breakout_both_h1"\n  definition_version: 1\n',
-        encoding="utf-8",
-    )
-    out = tmp_path / "recorded"
+    """定義がある作業場で、事前登録の記録に版が無い実験は比べを作らない（決定 A3b-2 = B・仮置き 9 =
+    B）。項目のある実験（`card_before`）と、run の識別子・結果のダイジェスト・選定・判定は同じ。"""
+    experiment = _write(setup.workspace, "card_unrecorded", setup.candidate, recorded=False)
+    out = tmp_path / "unrecorded"
     code, output = _run(setup.workspace, experiment, out)
     assert code == 0, output
     before = read_experiment_outcome(_version(setup.without, "card_before"))
-    recorded = read_experiment_outcome(_version(out, "card_recorded"))
-    assert before is not None and recorded is not None
-    assert before.search is not None and recorded.search is not None
-    assert before.status is recorded.status
-    assert before.search.combined == recorded.search.combined
+    unrecorded = read_experiment_outcome(_version(out, "card_unrecorded"))
+    assert before is not None and unrecorded is not None
+    assert before.search is not None and unrecorded.search is not None
+    assert before.status is unrecorded.status
+    assert before.search.combined == unrecorded.search.combined
     for variant in VARIANTS:
-        one, two = before.search.variants.of(variant), recorded.search.variants.of(variant)
+        one, two = before.search.variants.of(variant), unrecorded.search.variants.of(variant)
         for item in fields(one):
             if item.name != "path":
                 assert getattr(one, item.name) == getattr(two, item.name), (variant, item.name)
@@ -300,10 +310,18 @@ def test_the_recorded_definition_does_not_change_the_runs_or_the_judgement(
             two.path.final_balance,
         )
         _, runs_before = read_unit_records(_version(setup.without, "card_before"), variant)
-        _, runs_recorded = read_unit_records(_version(out, "card_recorded"), variant)
+        _, runs_unrecorded = read_unit_records(_version(out, "card_unrecorded"), variant)
         assert {key: (r.run_id, r.result_digest) for key, r in runs_before.items()} == {
-            key: (r.run_id, r.result_digest) for key, r in runs_recorded.items()
+            key: (r.run_id, r.result_digest) for key, r in runs_unrecorded.items()
         }
-        report = _report(out, "card_recorded", variant)
-        assert report.key.definition_version == 1
-        assert report.key.experiment_name == setup.baseline_name
+        report = _report(out, "card_unrecorded", variant)
+        assert report.state is BaselineState.UNAVAILABLE
+        assert report.detail == NO_RECORDED_VERSION
+        assert report.key.definition is None and report.key.experiment_name is None
+        assert report.path == () and report.daily is None
+    text = (_version(out, "card_unrecorded") / "report.md").read_text(encoding="utf-8")
+    assert (
+        text.count("基準の定義の版が事前登録の記録に無い（鍵が完全に一致する基準とだけ比べる") == 2
+    )
+    assert text.count("基準との比べを出せない: 事前登録の記録に版が無い（判定は変わらない）") == 2
+    assert "基準の定義が無い（鍵が" not in text

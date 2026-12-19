@@ -31,7 +31,9 @@
   `{definition, definition_version}`（D45 §5.2、決定 A3-3 = B。実装 A-3b。D25 §3.8 の
   2026-12-19 の注記）。現行の定義の選び方は基準の事前登録の生成と同じ（決定 A2-Q2。
   `app.config.baselines.select_baseline_definition`）。`configs/baselines/` に定義が無ければ書かない
-  （今までの生成物とバイト列が同じ）。定義が読めない・名前が 2 つ以上なら道具の失敗。
+  （今までの生成物とバイト列が同じ）。定義が読めない・名前が 2 つ以上のときも、道具の失敗に
+  せず項目を書かずに生成を続ける（D45 §17.2 の決定 A3b-5 = B。比べは判定に使わず、基準の不具合で
+  カードの一巡を止めない。その版の比べは「出せない（事前登録の記録に版が無い）」になる）。
 - 先頭のコメント: 生成の印（`# generated-by: research_runner card=… card_sha256=…
   generator=…`）と出どころの参照。
 
@@ -378,8 +380,9 @@ def _comparison_values(choice: PolicyChoice, symbol: str) -> dict[str, Any]:
 def baseline_definition_at(view: RepoView) -> BaselineDefinition | None:
     """生成の時点の現行の比較の基準の定義（D45 §5.2、決定 A2-Q2。実装 A-3b）。
 
-    `configs/baselines/` の直下の `.yaml` を `view` から読む。無ければ `None`、読めない・形が違う・
-    名前が 2 つ以上なら道具の失敗（カードの中身の誤りではない）。
+    `configs/baselines/` の直下の `.yaml` を `view` から読む。無ければ `None`。読めない・形が違う・
+    名前が 2 つ以上のときも `None`（項目を書かずに生成を続ける。決定 A3b-5 = B。版 1 の取り出しの
+    前の基準の確かめ（実行器の `_baseline_gate`）は変えていない）。
     """
     prefix = f"{BASELINES_DIR}/"
     files: list[tuple[str, str]] = []
@@ -389,15 +392,15 @@ def baseline_definition_at(view: RepoView) -> BaselineDefinition | None:
             continue
         raw = view.read(path)
         if raw is None:  # pragma: no cover - `list` が挙げたファイル
-            raise ToolFailure(f"{path} が無い")
+            return None
         try:
             files.append((name, raw.decode("utf-8")))
-        except UnicodeDecodeError as exc:
-            raise ToolFailure(f"{path} を読めない: {exc}") from exc
+        except UnicodeDecodeError:
+            return None
     try:
         return select_baseline_definition(files)
-    except ConfigError as exc:
-        raise ToolFailure(f"{BASELINES_DIR}/ の基準の定義を読めない: {exc}") from exc
+    except ConfigError:
+        return None
 
 
 # --- 版ごとの材料 -----------------------------------------------------------------------
