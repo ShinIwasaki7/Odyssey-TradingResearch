@@ -36,6 +36,12 @@ data/snapshots/*/*
 data/swap_tables/*/*
 !data/swap_tables/*/manifest.json
 !data/swap_tables/*/check_report.json
+# 幅の表の版（D50 第6.1節・決定 P8・P9。実装 PR 2）: data/spread_tables/<表の版の識別子>/ の manifest.json
+# （値を含まない）だけを追跡する。値の表 table.csv と補正の値 correction.json は追跡しない。組み立ての途中の
+# .staging-<識別子>/ は 1 段浅いので、ディレクトリごと除外する。
+data/spread_tables/*/*
+!data/spread_tables/*/manifest.json
+data/spread_tables/.staging-*/
 # スワップのズレの測定（D29 §6.3.8、仮置き 72・D29-18 (a)【決定】）: data/swap_discrepancy/ の下は、
 # 正規化した入力の manifest.json（inputs/<出どころ>/<識別子>/）と、測定の manifest.json・report.json
 # （measure/<識別子>/。統計だけで値を含まない）だけを追跡する。正規化した入力の表 table.csv と、人間が

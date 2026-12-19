@@ -66,6 +66,7 @@ from odyssey_fx.common.symbol import Symbol
 from odyssey_fx.common.time import Interval, UtcTime
 from odyssey_fx.marketdata.domain.schedule import DelayScenario
 from odyssey_fx.marketdata.domain.series import SeriesId
+from odyssey_fx.marketdata.domain.spread_table import SpreadTableRef
 from odyssey_fx.marketdata.domain.swap_table import SwapTableRef
 from odyssey_fx.marketdata.domain.timeframe_def import TimeframeDefinition
 from odyssey_fx.strategy.catalog.registry import ComponentRegistry
@@ -83,6 +84,7 @@ __all__ = [
     "policy_ref_of",
     "resolve_run_body",
     "run_interval_of",
+    "spread_table_ref_of",
 ]
 
 #: この実装が読む実験設定の形式版（D01 §10.1）。
@@ -116,11 +118,22 @@ class _ExecutionModel(StrictModel):
     reference_quote_source: Literal["EXECUTION_SERIES_LAST_CLOSE"] = "EXECUTION_SERIES_LAST_CLOSE"
 
 
+class _SpreadTableModel(StrictModel):
+    version_id: str
+    research_part_digest: str
+
+
 class _CostModel(StrictModel):
     commission_per_unit: str
     entry_slippage: str
     close_slippage: str
-    spread_offset: str
+    #: 固定の幅。`spread_table` とどちらか 1 つだけを書く（D50 第6.1節。実装 PR 2）。
+    spread_offset: str | None = None
+    #: 幅の表の版の参照 `{version_id, research_part_digest}`（D50 第6.1節・決定 P8。実装 PR 2）。
+    #: `cost_model` の宣言に入るので、費用の版参照（`policy_refs["cost"]`）のダイジェストを通して
+    #: `ConfigDigest` と run の識別子に入る。表を使う実行の本体はエンジンの対応（D50 の実装 PR 3）
+    #: まで作らない（`_cost_of` が拒否する）。
+    spread_table: _SpreadTableModel | None = None
 
 
 class _ConversionModel(StrictModel):
@@ -401,7 +414,39 @@ def _execution_of(model: _ExecutionModel, hierarchy: ResolutionHierarchy) -> Exe
         raise ConfigError(f"執行のポリシーを読めない: {exc}") from exc
 
 
+def spread_table_ref_of(model: _CostModel, label: str) -> SpreadTableRef | None:
+    """`cost_model` の幅の書き方を確かめ、幅の表の版の参照を返す（固定の幅なら `None`）。
+
+    `spread_offset`（固定の幅）と `spread_table`（幅の表の版）はどちらか 1 つだけを書く
+    （D50 第6.1節。実装 PR 2 の仮置き）。綴りの誤りは設定の誤り。
+    """
+    if (model.spread_offset is None) == (model.spread_table is None):
+        raise ConfigError(
+            f"{label}: `cost_model` には固定の幅 `spread_offset` か幅の表の版 `spread_table:"
+            " {version_id, research_part_digest}` のどちらか 1 つだけを書く（D50 第6.1節）"
+        )
+    written = model.spread_table
+    if written is None:
+        return None
+    try:
+        return SpreadTableRef(
+            version_id=written.version_id, research_part_digest=written.research_part_digest
+        )
+    except KernelValueError as exc:
+        raise ConfigError(
+            f"{label}: `cost_model.spread_table` の version_id・research_part_digest は 16 進 64"
+            f" 文字（小文字）で書くこと（D50 第6.1節）: {exc}"
+        ) from exc
+
+
 def _cost_of(model: _CostModel, currency: CurrencyCode) -> CostModel:
+    if spread_table_ref_of(model, "cost_model") is not None or model.spread_offset is None:
+        # 幅の表を使う実行は、エンジンが時刻ごとの幅を使えるようになる（D50 第11節の PR 3）まで作ら
+        # ない。固定の幅に落として走らせない（D50 第4.3節の能力検査の考え。実装 PR 2 の仮置き）。
+        raise ConfigError(
+            "`cost_model.spread_table`（幅の表）を使う実験は、まだ実行の本体を作れない。エンジンが"
+            "表を使えるのは D50 の実装 PR 3 から（固定の幅に落として走らせない。D50 第4.3節）"
+        )
     try:
         return CostModel(
             commission_per_unit=Money(

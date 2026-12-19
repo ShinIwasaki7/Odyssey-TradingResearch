@@ -20,8 +20,10 @@
   tick の 1 分ごとの代表値、補正の形・まとめ方・鍵、補正の材料が足りるかの線）を受け取らない。
   人間の go（2026-12-19 の答え）があれば、merge 前の道具で走らせてよい（D50 v0.6 第5.5節の注記）。
 - ``build``: 人間が決めた値を引数で受け取り、件数の決まり（第5.4節）で分け方を決め、補正を測って
-  当て、マスの値（日ごとの平均の平均。決定 D50-4 (a)）を版管理の外のファイルにだけ書く（P9）。
-  標準出力と記録（manifest）には値を書かない。どの値にも既定値を置かない。
+  当て、マスの値（日ごとの平均の平均。決定 D50-4 (a)）を表の版の置き場
+  （``--tables-root`` の下の ``<表の版の識別子>/``。``table.csv`` は版管理の外、``manifest.json`` は
+  値を含まず版管理で追う。形は ``odyssey_fx.marketdata.domain.spread_table``。D50 の実装 PR 2）に
+  だけ書く（P8・P9）。標準出力と記録（manifest）には値を書かない。どの値にも既定値を置かない。
 
 マス（第4.2節。P1・P2）: ニューヨークの現地時刻の 15 分の区分 × 取引日（NY 17:00 から次の 17:00）を
 始まりの曜日で分けた種類（3 つ: 週の最初・週の中・週の最後。細かくすると 5 つ）。期間は全期間 1 つか
@@ -66,6 +68,7 @@ from odyssey_fx.app.config.time_rules import load_time_rule_table
 from odyssey_fx.common.time import Interval, UtcTime
 from odyssey_fx.marketdata.adapters.parquet_store import ParquetSnapshotStore
 from odyssey_fx.marketdata.application.quality_access_log import require_partition_read_allowed
+from odyssey_fx.marketdata.domain import spread_table as sp
 from odyssey_fx.marketdata.domain.calendar import TradingCalendar
 from odyssey_fx.marketdata.domain.series import PriceBasis
 from odyssey_fx.marketdata.domain.snapshot import PartitionRecord, SnapshotManifest
@@ -186,6 +189,8 @@ POINTS_PER_PIP: Final = 10
 VALUE_EXTRA_DIGITS: Final = 4
 #: 記録の形の版。
 FORMAT_VERSION: Final = 1
+#: 表の版の置き場に書く補正の値のファイル（版管理の外。値を含む。決定 P9）。
+CORRECTION_FILE: Final = "correction.json"
 
 ScanRefused = tt.ScanRefused
 
@@ -1227,23 +1232,25 @@ def build(
     inputs: Inputs,
     params: BuildParams,
     out_dir: Path,
-    values_out: Path,
+    tables_root: Path,
     series_dir: Path,
 ) -> dict[str, Any]:
-    """件数の決まりで分け方を決め、補正を当て、マスの値を ``values_out`` にだけ書く。
+    """件数の決まりで分け方を決め、補正を当て、マスの値を表の版の置き場にだけ書く。
 
-    分ごとの系列（値を含む）は ``series_dir`` に通貨ごとの parquet で書く。どちらも版管理の外に
-    置く（決定 P8・P9）。記録（manifest）にはハッシュと件数だけを書く。
+    表の版は ``tables_root/<表の版の識別子>/`` に、``manifest.json``（版管理で追う。値を含まない）と
+    ``table.csv``（値。版管理の外）と ``correction.json``（補正の値。版管理の外）で書く（形は
+    ``odyssey_fx.marketdata.domain.spread_table``。D50 の実装 PR 2）。manifest の承認の欄は空
+    （``null``）で、表の版の承認（PR 5）で人間が埋める。分ごとの系列（値を含む）は ``series_dir`` に
+    通貨ごとの parquet で書く。どれも版管理の外に置く（決定 P8・P9）。作りの記録（``out_dir`` の
+    manifest）にはハッシュと件数だけを書く。
     """
-    if values_out.exists():
-        raise ScanRefused(f"{values_out} は既にある。上書きしない（別の名前で作る）")
     _refuse_existing(out_dir, ["manifest.json"])
     _refuse_existing(series_dir, ["series_*.parquet"])
-    # 値のファイルは、記録（manifest とその一時ファイル）と系列のフォルダの外に置く。同じフォルダ
+    # 表の版の置き場は、記録（manifest とその一時ファイル）と系列のフォルダの外に置く。同じフォルダ
     # だと名前の取り合わせしだいで後の書き込みに上書きされうるので、フォルダで拒む。
-    if values_out.resolve().parent in {out_dir.resolve(), series_dir.resolve()}:
+    if tables_root.resolve() in {out_dir.resolve(), series_dir.resolve()}:
         raise ScanRefused(
-            f"{values_out} は記録か系列の出力先と同じフォルダにある。別のフォルダにする"
+            f"{tables_root} は記録か系列の出力先と同じフォルダにある。別のフォルダにする"
         )
     n = required_count(params.delta, params.z, params.p)
     overlaps = _all_overlaps(inputs)
@@ -1302,7 +1309,8 @@ def build(
             key=ckey,
             ratio_agg=params.ratio_aggregation,
         )
-    values: dict[str, Any] = {}
+    rows: list[sp.TableRow] = []
+    partitions: dict[str, sp.SymbolPartition] = {}
     manifest_pairs: dict[str, Any] = {}
     for pair, m in inputs.materials.items():
         split, kinds = chosen[pair]
@@ -1323,7 +1331,7 @@ def build(
             md = material_days[key]
             md[0 if d.n_col == 0 else 1 if d.n_tick == 0 else 2] += 1
         quantum = Decimal(m.point).scaleb(-VALUE_EXTRA_DIGITS)
-        cells: list[dict[str, Any]] = []
+        pair_rows: list[sp.TableRow] = []
         negative = 0
         for key in sorted(counts_by_pair[pair]):
             c = counts_by_pair[pair][key]
@@ -1332,32 +1340,37 @@ def build(
             day_means = per_cell[key]
             mean_points = sum(day_means, Fraction(0)) / len(day_means)
             negative += mean_points < 0
+            if mean_points < 0:
+                continue
             period, kind, slot = key
             md = material_days[key]
-            cells.append(
-                {
-                    "period": period,
-                    "kind": kind,
-                    "slot": slot,
-                    "ny_start": _slot_clock(slot),
-                    "value": _plain(_frac_to_decimal(mean_points * Fraction(m.point), quantum)),
-                    "days": {"tick": md[0], "column": md[1], "both": md[2]},
-                }
+            pair_rows.append(
+                sp.TableRow(
+                    symbol=pair,
+                    period=period,
+                    kind=kind,
+                    slot=slot,
+                    value=_frac_to_decimal(mean_points * Fraction(m.point), quantum),
+                    tick_days=md[0],
+                    column_days=md[1],
+                    both_days=md[2],
+                )
             )
         if negative:
             raise InsufficientMaterial(
                 f"{pair}: 補正を当てた後の値が負のマスがある。表を作らずに止めた"
                 "（数と値は出さない）"
             )
-        values[pair] = {"partition": {"period": split, "kinds": kinds}, "cells": cells}
+        rows.extend(pair_rows)
+        partitions[pair] = sp.SymbolPartition(period_split=split, kind_set=kinds)
         manifest_pairs[pair] = {
             **_pair_summary(m),
             "partition": {"period": split, "kinds": kinds},
-            "cells": len(cells),
+            "cells": len(pair_rows),
             "cell_days_by_material": {
-                "tick": sum(c["days"]["tick"] for c in cells),
-                "column": sum(c["days"]["column"] for c in cells),
-                "both": sum(c["days"]["both"] for c in cells),
+                "tick": sum(r.tick_days for r in pair_rows),
+                "column": sum(r.column_days for r in pair_rows),
+                "both": sum(r.both_days for r in pair_rows),
             },
         }
     params_out = {
@@ -1372,12 +1385,14 @@ def build(
         "correction_key": ckey,
         "ratio_aggregation": params.ratio_aggregation,
     }
-    values_doc = {
-        "format_version": FORMAT_VERSION,
-        "note": "幅の表の値（D50 第5節）。版管理の外に置く。エージェントは開かない（決定 P9）。"
-        "すべてのマスは仮定付き（第6.1節）。形は仮（字句は PR 2 で決まる）",
-        "inputs": inputs.hashes,
-        "params": params_out,
+    identity = sp.identity_material(rows, partitions, params_out, inputs.hashes)
+    version = sp.version_id(identity)
+    version_dir = tables_root / version
+    if version_dir.exists():
+        raise ScanRefused(f"表の版 {version} は既にある。上書きしない")
+    correction_doc = {
+        "note": "幅の表の補正の値（D50 第5.2節）。版管理の外に置く。"
+        "エージェントは開かない（決定 P9）",
         "correction": {
             kinds: {
                 scope: [
@@ -1388,7 +1403,28 @@ def build(
             }
             for kinds, fit in fits.items()
         },
-        "pairs": values,
+    }
+    table_bytes = sp.table_csv_bytes(rows)
+    correction_bytes = json.dumps(
+        correction_doc, ensure_ascii=False, indent=1, sort_keys=True
+    ).encode("utf-8")
+    table_manifest = {
+        "schema": sp.MANIFEST_SCHEMA,
+        "id": version,
+        "research_part_digest": identity["research_part_digest"],
+        "identity": identity,
+        "table": {
+            "file": sp.TABLE_FILE,
+            "sha256": hashlib.sha256(table_bytes).hexdigest(),
+            "rows": len(rows),
+        },
+        "correction": {
+            "file": CORRECTION_FILE,
+            "sha256": hashlib.sha256(correction_bytes).hexdigest(),
+        },
+        "summary": {"pairs": manifest_pairs, "correction_material": material},
+        # 表の版の承認（PR 5）で人間が埋める（承認前の表の版は run が読めない）。
+        "approval": None,
     }
     series_dir.mkdir(parents=True, exist_ok=True)
     series_sha: dict[str, str] = {}
@@ -1397,9 +1433,16 @@ def build(
         series = m.series if m.series is not None else pl.DataFrame(schema=dict(SERIES_SCHEMA))
         series.write_parquet(path)
         series_sha[pair] = _sha256(path)
-    values_out.parent.mkdir(parents=True, exist_ok=True)
-    text = json.dumps(values_doc, ensure_ascii=False, indent=1, sort_keys=True)
-    values_out.write_text(text, encoding="utf-8")
+    _write_version(
+        version_dir,
+        {
+            sp.TABLE_FILE: table_bytes,
+            CORRECTION_FILE: correction_bytes,
+            "manifest.json": (
+                json.dumps(table_manifest, ensure_ascii=False, indent=1, sort_keys=True) + "\n"
+            ).encode("utf-8"),
+        },
+    )
     manifest = {
         "format_version": FORMAT_VERSION,
         "stage": "build",
@@ -1408,12 +1451,29 @@ def build(
         "params": params_out,
         "correction_material": material,
         "pairs": manifest_pairs,
-        "values_file_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
+        "table_version": {
+            "id": version,
+            "research_part_digest": identity["research_part_digest"],
+            "table_sha256": table_manifest["table"]["sha256"],
+        },
         "series_files_sha256": series_sha,
     }
     out_dir.mkdir(parents=True, exist_ok=True)
     _write_json(out_dir / "manifest.json", manifest)
     return manifest
+
+
+def _write_version(version_dir: Path, files: Mapping[str, bytes]) -> None:
+    """表の版の置き場を組み立ての途中の名前に書き、書き終えてから最終の名前に移す（上書きしない）。"""
+    staging = version_dir.with_name(f".staging-{version_dir.name}")
+    if staging.exists():
+        raise ScanRefused(f"{staging} が残っている。前の走りの途中の物を人間が確かめてから消す")
+    staging.mkdir(parents=True)
+    for name, body in sorted(files.items()):
+        (staging / name).write_bytes(body)
+    if version_dir.exists():  # pragma: no cover - 書く前に確かめ済み（同時の走りだけ）
+        raise ScanRefused(f"表の版 {version_dir.name} は既にある。上書きしない")
+    staging.rename(version_dir)
 
 
 def _refuse_existing(out_dir: Path, patterns: Sequence[str]) -> None:
@@ -1571,7 +1631,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         p.add_argument("--snapshots", type=Path, required=True)
         p.add_argument("--out-dir", type=Path, required=True)
         if name == "build":
-            p.add_argument("--values-out", type=Path, required=True)
+            p.add_argument("--tables-root", type=Path, required=True)
             p.add_argument("--series-dir", type=Path, required=True)
             p.add_argument("--delta", type=_fraction_arg, required=True)
             p.add_argument("--z", type=_fraction_arg, required=True)
@@ -1598,8 +1658,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         args.correction_key,
         args.ratio_aggregation,
     )
-    manifest = build(inputs, params, args.out_dir, args.values_out, args.series_dir)
-    print(f"幅の表の値: {args.values_out}（SHA-256 {manifest['values_file_sha256']}）")
+    manifest = build(inputs, params, args.out_dir, args.tables_root, args.series_dir)
+    version = manifest["table_version"]
+    print(f"幅の表の版: {args.tables_root / version['id']}（承認前。manifest の approval は空）")
+    print(f"研究の期間の部分のダイジェスト: {version['research_part_digest']}")
+    print(f"table.csv の SHA-256: {version['table_sha256']}")
     print(f"N = {manifest['params']['n']}")
     for pair, p in manifest["pairs"].items():
         print(f"{pair}: 分け方 {p['partition']}、マス {p['cells']}")

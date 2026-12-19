@@ -245,6 +245,9 @@ def test_rp4_7_the_symbol_costs_are_the_pip_copies_of_usdjpy() -> None:
     specs = load_symbol_specs(REPO_ROOT / "configs/symbols")
     source = fixed.costs_of("USDJPY")
     assert source is not None
+    # 版 4〜6 の通貨ごとの値は必ず固定の幅を持つ（型の注記は版 7 の幅の表のために広い。
+    # D50 第6.1節）。
+    assert source.spread_offset is not None
     source_costs = PriceUnitCosts(
         spread_offset=source.spread_offset,
         entry_slippage=source.entry_slippage,

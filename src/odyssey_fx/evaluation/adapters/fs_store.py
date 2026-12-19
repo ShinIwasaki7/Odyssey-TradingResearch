@@ -177,11 +177,14 @@ from odyssey_fx.evaluation.domain.policy_basis import (
     FixedComparisonBasis,
     PerSymbolComparisonBasis,
     PerSymbolComparisonBasisV6,
+    PerSymbolComparisonBasisV7,
     PerSymbolPolicyBasis,
     PolicyBasis,
     PremiseFile,
+    SpreadTableBasis,
     SwapBasis,
     SymbolCosts,
+    SymbolCostsV7,
     SymbolSnapshots,
 )
 from odyssey_fx.evaluation.domain.regimes import (
@@ -3169,8 +3172,12 @@ def _any_comparison_of(payload: object) -> FixedComparisonBasis | PerSymbolCompa
     """比較の前提を読む。版 4 以上の形（`symbols` を持つ。D18 §3.2）と版 3 の形を鍵で分ける。
 
     版 6 以上の形（`symbols` と `swap` を持つ。D34 §3.2・§6）は `PerSymbolComparisonBasisV6`。
+    版 7 以上の形（通貨ごとの値が `spread_table` の鍵を持つ。D50 第6.1節）は
+    `PerSymbolComparisonBasisV7`。
     """
     if isinstance(payload, Mapping) and "symbols" in payload:
+        if "swap" in payload and _has_spread_tables(payload["symbols"]):
+            return _per_symbol_comparison_v7_of(payload)
         if "swap" in payload:
             return _per_symbol_comparison_v6_of(payload)
         return _per_symbol_comparison_of(payload)
@@ -3199,6 +3206,80 @@ def _per_symbol_comparison_v6_of(payload: Mapping[str, Any]) -> PerSymbolCompari
             ),
         ),
     )
+
+
+def _has_spread_tables(symbols: object) -> bool:
+    """通貨ごとの値が版 7 以上の形（`spread_table` の鍵を持つ。D50 第6.1節）か。"""
+    return isinstance(symbols, list) and any(
+        isinstance(entry, Mapping) and "spread_table" in entry for entry in symbols
+    )
+
+
+def _symbol_costs_v7_of(payload: object) -> SymbolCostsV7:
+    entry = _keys(
+        payload,
+        (
+            "symbol",
+            "spread_offset",
+            "spread_table",
+            "entry_slippage",
+            "close_slippage",
+            "adverse_fill_limit",
+        ),
+        "comparison_basis.symbols",
+    )
+    table: SpreadTableBasis | None = None
+    if entry["spread_table"] is not None:
+        written = _keys(
+            entry["spread_table"],
+            ("version_id", "research_part_digest"),
+            "comparison_basis.symbols.spread_table",
+        )
+        table = SpreadTableBasis(
+            version_id=_str_of(written["version_id"], "spread_table.version_id"),
+            research_part_digest=_str_of(
+                written["research_part_digest"], "spread_table.research_part_digest"
+            ),
+        )
+    return SymbolCostsV7(
+        symbol=_str_of(entry["symbol"], "comparison_basis.symbols.symbol"),
+        spread_offset=None
+        if entry["spread_offset"] is None
+        else _decimal_of(entry["spread_offset"], "spread_offset"),
+        spread_table=table,
+        entry_slippage=_decimal_of(entry["entry_slippage"], "entry_slippage"),
+        close_slippage=_decimal_of(entry["close_slippage"], "close_slippage"),
+        adverse_fill_limit=_decimal_of(entry["adverse_fill_limit"], "adverse_fill_limit"),
+    )
+
+
+def _per_symbol_comparison_v7_of(payload: Mapping[str, Any]) -> PerSymbolComparisonBasisV7:
+    """版 7 以上の比較の前提（版 6 の形の通貨ごとの値を `SymbolCostsV7` にしたもの。
+
+    D50 第6.1節）。共通の欄は版 6 の読み方で読み、通貨ごとの値だけを版 7 の形で読み直す。
+    """
+    raws = _list_of(payload["symbols"], "comparison_basis.symbols")
+    symbols = tuple(_symbol_costs_v7_of(raw) for raw in raws)
+    common = _per_symbol_comparison_v6_of(
+        {
+            **payload,
+            # 版 6 の読み方は固定の幅を必ず求めるので、表の通貨の欄には読むだけの値を置く
+            # （使わない。通貨ごとの値は上で版 7 の形で読んだものに差し替える）。
+            "symbols": [
+                {
+                    key: (
+                        raw["entry_slippage"] if key == "spread_offset" and value is None else value
+                    )
+                    for key, value in raw.items()
+                    if key != "spread_table"
+                }
+                for raw in raws
+            ],
+        }
+    )
+    values = {item.name: getattr(common, item.name) for item in dataclass_fields(common)}
+    values["symbols"] = symbols
+    return PerSymbolComparisonBasisV7(**values)
 
 
 def _premises_of(payload: object) -> tuple[PremiseFile, ...]:
