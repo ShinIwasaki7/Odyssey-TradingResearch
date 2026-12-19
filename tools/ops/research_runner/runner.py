@@ -5929,6 +5929,9 @@ class Runner:
         )
         if code != 0:
             card.run.pop("launching_at", None)
+            # 起動を拒否されたときも基準の実験の使い捨ての写しを消す（次の 1 歩の空きの確かめで
+            # 残った写しと新しい写しを二重に数えない。PR #517 の Codex 2 巡目の指摘）。
+            self._drop_baseline_copy(card)
             self._tool_failure(ctx, card, f"実行の包みが起動を拒否した（終了コード {code}）")
             return
         self._adopt_run(card)
