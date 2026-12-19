@@ -54,13 +54,18 @@ from odyssey_fx.strategy.declarations.specs import (
     StrValue,
 )
 from odyssey_fx.strategy.runtime.requests import ResolvedInputs, ValueWindow
+from tests.fixtures.git_origin import git, isolate_git
 from tests.fixtures.strategy.component_guard import (
     BASE_SERIES,
+    CONTRACT_PINS,
+    BaseUnreadable,
+    ContractPin,
     GuardBar,
     Material,
     contract_pin_problems,
     determinism_problems,
     int_param,
+    kept_row_problems,
     load_contract_pins,
     lookahead_problems,
     material_contract_problems,
@@ -68,6 +73,8 @@ from tests.fixtures.strategy.component_guard import (
     module_closure,
     numpy_imports,
     numpy_problems,
+    parse_contract_pins,
+    read_base_text,
     rewrite_after,
 )
 from tests.fixtures.strategy.component_materials import MATERIALS
@@ -75,6 +82,10 @@ from tools.ops.research_runner.bundle import catalog_document
 
 #: カタログの全登録（部品の名前と版の順）。部品を足すと、ここに自動で入る。
 KEYS: Final = sorted(INITIAL_CATALOG.registrations, key=lambda key: (key.component_id, key.version))
+
+#: リポジトリの根と、そこからの固定の一覧の場所（git で main の一覧を読むため）。
+REPO_ROOT: Final = Path(__file__).resolve().parents[3]
+CONTRACT_PINS_RELATIVE: Final = CONTRACT_PINS.relative_to(REPO_ROOT).as_posix()
 
 
 def _registration(key: ContractKey) -> ComponentRegistration:
@@ -185,6 +196,19 @@ def test_the_pinned_contract_list_matches_the_catalog() -> None:
     PR は、同じ PR で一覧の末尾に行を足す）。登録の件数を数える試験の代わり（通知 6）。
     """
     assert contract_pin_problems(_digests(), load_contract_pins()) == []
+
+
+def test_the_pinned_contract_list_keeps_every_row_of_main() -> None:
+    """固定の一覧の今ある行が、main の一覧から変わっていない（D49 §8.2 の仮置き 1 = B）。
+
+    比べる相手は、CI では取り出したコミットの最初の親（PR を重ねる先の main）、手元では今の作業と
+    main（`origin/main`）の分かれ目の一覧。行を足すのは通り、main の行の書き換え・削除は落ちる。
+    同じ PR で部品の決まりと一覧の行を両方書き換えると、上の突き合わせは通るが、ここで落ちる。
+    main を読めないとき・main に一覧が無いときは、黙って通さずに落ちる。
+    """
+    base_text = read_base_text(REPO_ROOT, CONTRACT_PINS_RELATIVE)
+    base = parse_contract_pins(base_text, f"main:{CONTRACT_PINS_RELATIVE}")
+    assert kept_row_problems(base, load_contract_pins()) == []
 
 
 def test_the_bundle_catalog_lists_every_registration_once() -> None:
@@ -334,6 +358,136 @@ def test_the_pinned_list_rejects_a_malformed_row(tmp_path: Path) -> None:
     path.write_text("# 注記\nema v1 abc\n", encoding="utf-8")
     with pytest.raises(ValueError, match="pins.txt:2"):
         load_contract_pins(path)
+
+
+def _pins(*rows: tuple[str, int, str]) -> tuple[ContractPin, ...]:
+    return tuple(
+        ContractPin(number, name, version, digest)
+        for number, (name, version, digest) in enumerate(rows, start=1)
+    )
+
+
+def test_the_main_comparison_catches_a_rewritten_row() -> None:
+    """main の行の指紋を書き換えると落ちる（同じ PR で部品の決まりと行を両方変えた形）。"""
+    base = _pins(("ema", 1, "a" * 64), ("atr", 1, "b" * 64))
+    head = _pins(("ema", 1, "c" * 64), ("atr", 1, "b" * 64))
+    assert kept_row_problems(base, head) == [
+        f"ema@v1: the row of main was rewritten (main {'a' * 64}, now {'c' * 64} at line 1)"
+    ]
+
+
+def test_the_main_comparison_catches_a_removed_row() -> None:
+    base = _pins(("ema", 1, "a" * 64), ("atr", 1, "b" * 64))
+    head = _pins(("ema", 1, "a" * 64))
+    assert kept_row_problems(base, head) == ["atr@v1: the row of main was removed"]
+
+
+def test_the_main_comparison_lets_rows_be_added_and_reordered() -> None:
+    """行を足すのは通る。並びは見ない。"""
+    base = _pins(("ema", 1, "a" * 64), ("atr", 1, "b" * 64))
+    head = _pins(("atr", 1, "b" * 64), ("ema", 1, "a" * 64), ("sma", 1, "d" * 64))
+    assert kept_row_problems(base, head) == []
+    assert kept_row_problems((), head) == []
+
+
+def test_reading_main_stops_when_main_cannot_be_found() -> None:
+    """手元で比べる相手が求められないときは、黙って通さずに止める。"""
+    with pytest.raises(BaseUnreadable, match="cannot find where HEAD"):
+        read_base_text(
+            REPO_ROOT,
+            CONTRACT_PINS_RELATIVE,
+            upstream="origin/no-such-branch-d49",
+            environ={},
+        )
+
+
+# --- 比べる相手の main の求め方（人工の git の履歴。CI の取り出しを模す） --------------------
+
+_LIST = "pins.txt"
+
+
+def _commit(repo: Path, home: Path, text: str, message: str) -> str:
+    (repo / _LIST).write_text(text, encoding="utf-8")
+    git(repo, "add", _LIST, home=home)
+    git(repo, "commit", "--quiet", "--allow-empty", "-m", message, home=home)
+    return git(repo, "rev-parse", "HEAD", home=home)
+
+
+def _pr_checkout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pr_text: str) -> Path:
+    """CI が PR で取り出す形を人工の履歴で作る。
+
+    main の先端 M0 に PR の枝 P を重ねた merge 用のコミットを取り出し、その後に main が M1 へ
+    進む（M1 は一覧を変えない）。取り出しは 2 世代（`fetch-depth: 2`）なので、M0 と P は手元に
+    あり、M1 は無い。
+    """
+    home = tmp_path / "home"
+    isolate_git(monkeypatch, home)
+    origin = tmp_path / "origin"
+    origin.mkdir()
+    git(origin, "init", "--quiet", home=home)
+    git(origin, "symbolic-ref", "HEAD", "refs/heads/main", home=home)
+    git(origin, "config", "user.name", "test", home=home)
+    git(origin, "config", "user.email", "test@example.invalid", home=home)
+    git(origin, "config", "commit.gpgsign", "false", home=home)
+    m0 = _commit(origin, home, "ema 1 " + "a" * 64 + "\n", "M0")
+    git(origin, "checkout", "--quiet", "-b", "pr", home=home)
+    _commit(origin, home, pr_text, "P")
+    git(origin, "checkout", "--quiet", "main", home=home)
+    git(origin, "merge", "--quiet", "--no-ff", "--no-commit", "pr", home=home)
+    git(origin, "commit", "--quiet", "-m", "merge pr into M0", home=home)
+    merge = git(origin, "rev-parse", "HEAD", home=home)
+    git(origin, "branch", "--quiet", "merged", merge, home=home)
+    git(origin, "reset", "--quiet", "--hard", m0, home=home)
+    _commit(origin, home, "ema 1 " + "a" * 64 + "\n# main moved on\n", "M1")
+    checkout = tmp_path / "checkout"
+    git(
+        tmp_path,
+        "clone",
+        "--quiet",
+        "--depth=2",
+        "--branch",
+        "merged",
+        f"file://{origin}",
+        str(checkout),
+        home=home,
+    )
+    return checkout
+
+
+def test_ci_compares_with_the_main_the_pr_is_merged_onto_even_after_main_moves(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """main が進んだ後でも、CI は PR を重ねた先の main（M0）と比べ、落ちない。"""
+    added = "ema 1 " + "a" * 64 + "\nsma 1 " + "d" * 64 + "\n"
+    checkout = _pr_checkout(tmp_path, monkeypatch, added)
+    ci = {"GITHUB_ACTIONS": "true"}
+    text = read_base_text(checkout, _LIST, environ=ci)
+    base = parse_contract_pins(text, _LIST)
+    head = parse_contract_pins((checkout / _LIST).read_text(encoding="utf-8"), _LIST)
+    assert kept_row_problems(base, head) == []
+    # 手元の求め方（origin/main との分かれ目）は、浅い取り出しでは求められず、黙って通さない。
+    with pytest.raises(BaseUnreadable):
+        read_base_text(checkout, _LIST, environ={})
+
+
+def test_ci_catches_a_rewritten_row_against_the_main_the_pr_is_merged_onto(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    checkout = _pr_checkout(tmp_path, monkeypatch, "ema 1 " + "c" * 64 + "\n")
+    text = read_base_text(checkout, _LIST, environ={"GITHUB_ACTIONS": "true"})
+    head = parse_contract_pins((checkout / _LIST).read_text(encoding="utf-8"), _LIST)
+    assert kept_row_problems(parse_contract_pins(text, _LIST), head) == [
+        f"ema@v1: the row of main was rewritten (main {'a' * 64}, now {'c' * 64} at line 1)"
+    ]
+
+
+def test_reading_main_stops_when_main_has_no_such_list(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """一覧の名前や置き場を変えた PR は、main にその一覧が無いので、比べずに通らず止まる。"""
+    checkout = _pr_checkout(tmp_path, monkeypatch, "ema 1 " + "a" * 64 + "\n")
+    with pytest.raises(BaseUnreadable, match="main has no such file"):
+        read_base_text(checkout, "renamed_pins.txt", environ={"GITHUB_ACTIONS": "true"})
 
 
 def test_the_determinism_guard_catches_a_part_that_changes_between_calls() -> None:

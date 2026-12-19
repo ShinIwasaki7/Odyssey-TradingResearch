@@ -28,9 +28,11 @@ __all__ = [
     "MAX_SLOTS",
     "MEMORY_FLOOR_BYTES",
     "PARALLEL",
+    "SCREENING_DAYS",
     "SERIAL",
     "SlotPlan",
     "estimate_seconds",
+    "screening_estimate_seconds",
     "free_memory_from_vm_stat",
     "plan_slots",
 ]
@@ -58,6 +60,19 @@ def estimate_seconds(trials: int, *, mode: str) -> int:
     days = _VARIANTS * (_DAYS_PER_TRIAL * trials + _FIXED_DAYS)
     serial = int(days * _SECONDS_PER_DAY)
     return serial // 2 if mode == PARALLEL else serial
+
+
+#: 前さばきの期間（最初の選定区間 2017-03-25〜2019-03-23）の日数（D46 §3.5、決定 D46-3）。
+SCREENING_DAYS: Final = 728
+
+
+def screening_estimate_seconds(trials: int) -> int:
+    """前さばき 1 回の見積り（秒。成績を使わずに決まる）。決定 D46-P13 の「試行の数 × 2 年の単位の
+    見積り」を、探索の run の見積りと同じ 1 日あたりの秒数（仮置き 17 の約 1.40 秒/日）で、標準の組
+    1 つ・前さばきの期間の日数として数える（実装 PR 4 の仮置き。上限はこの 2 倍）。"""
+    if trials < 1:
+        raise ValueError("試行の数は 1 以上")
+    return int(trials * SCREENING_DAYS * _SECONDS_PER_DAY)
 
 
 @dataclass(frozen=True, slots=True)

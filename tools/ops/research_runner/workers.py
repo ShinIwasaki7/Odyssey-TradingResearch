@@ -98,6 +98,7 @@ from tools.ops.research_runner.bundle import (
 )
 from tools.ops.research_runner.commands import unlisted_command
 from tools.ops.research_runner.detached import EXIT_TIMED_OUT, TIMED_OUT_FILE
+from tools.ops.research_runner.ideas import UNWRITABLE_OUTPUT
 from tools.ops.research_runner.ports import (
     ChangeOutput,
     Clock,
@@ -222,6 +223,8 @@ REQUIRED_OUTPUTS: Final[Mapping[str, tuple[str, ...]]] = {
 #: 役ごとの、あれば受け取る `out/` のファイル（無くても検査の段では落とさない）。
 OPTIONAL_OUTPUTS: Final[Mapping[str, tuple[str, ...]]] = {
     FIGURE_ROLE: (FIGURE_OUTPUT, FIGURE_QUESTION),
+    # 発想役の書けない種類のファイル（D47 §5.4・§9 の出力の検査の行。形は実行器が受け取りで見る）。
+    "ideator": (UNWRITABLE_OUTPUT,),
 }
 #: 大きさの上限（本 PR の仮置き G3）: 1 つのファイル・`out/` の合計・ファイルの数。
 MAX_FILE_BYTES: Final = 1024 * 1024
@@ -359,9 +362,12 @@ def worker_prompt(request: WorkerRequest, *, now: str) -> str:
     extra = dict(request.extra)
     if request.role == "ideator":
         capacity = extra.get("capacity", "")
+        # 種類ごとの数と直近の並び（D47 §5.3 の 3 の (a)。実行器が起動の前に main から作った文）。
+        kinds = extra.get("kinds", "")
         return (
             f"発想役として、束の rules/ の書式でカードを out/cards/ に書く。"
             f"書けるカードの枚数の上限（capacity）: {capacity}。いまの UTC の時刻: {now}。"
+            f"{kinds}"
             "終わったら最後のメッセージを DONE か NO_CARD の 1 語にする。"
         )
     card = request.card_id or ""
@@ -1021,8 +1027,11 @@ class ClaudeWorkers:
         if request.role == "ideator":
             manifest = json.loads((self.bundle_dir(request) / MANIFEST).read_text(encoding="utf-8"))
             read_paths = tuple(str(item["path"]) for item in manifest.get("files", []))
-            cards = tuple(files[name] for name in sorted(files))
-            return WorkerPoll(WorkerStatus.DONE, IdeatorOutput(cards=cards, read_paths=read_paths))
+            cards = tuple(files[name] for name in sorted(files) if _CARD_FILE.fullmatch(name))
+            output = IdeatorOutput(
+                cards=cards, read_paths=read_paths, unwritable=files.get(UNWRITABLE_OUTPUT)
+            )
+            return WorkerPoll(WorkerStatus.DONE, output)
         if request.role == "verifier":
             verdict = verdict_of(files["verdict.yaml"], card_id)
             if verdict is None:

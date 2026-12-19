@@ -597,11 +597,18 @@ class PreregChecks:
     max_rss_bytes: int
 
 
-def prereg_note(prereg: Preregistration, checks: PreregChecks) -> bytes:
+def prereg_note(
+    prereg: Preregistration,
+    checks: PreregChecks,
+    *,
+    screening: Mapping[str, Any] | None = None,
+) -> bytes:
     """事前登録の注記 `research/loops/<カード>/prereg_v<版>.yaml` の本文（D25 §2.3・§3.4 の 2）。
 
     項目は PR 6 の検査 5（記録の書式）の形に合わせる。合否は通ったものだけを書く（通らなければ
-    注記を作らず、カードの棄却か停止にする）。
+    注記を作らず、カードの棄却か停止にする）。`screening` は、取り出しの時点の前さばきの設定の写し
+    （置き場・コミット・SHA-256・中身。D46 §8.2。版 1 で前さばきの設定があるカードだけ）。無ければ
+    項目を書かない（今までの注記とバイト列が同じ）。
     """
     data: dict[str, Any] = {
         "schema_version": 1,
@@ -625,4 +632,6 @@ def prereg_note(prereg: Preregistration, checks: PreregChecks) -> bytes:
             "max_rss_bytes": checks.max_rss_bytes,
         },
     }
+    if screening is not None:
+        data["screening"] = dict(screening)
     return dump_document(data)

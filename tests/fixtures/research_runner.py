@@ -56,6 +56,7 @@ from tools.ops.research_runner.ports import (
     WrapperContract,
 )
 from tools.ops.research_runner.runner import CloudPorts, Paths, Ports, Runner
+from tools.ops.research_runner.screening import SCREENING_CONFIG_PATH
 from tools.ops.research_runner.state import CardState, GlobalState, StateStore, format_time
 from tools.ops.research_runner.store import VersionStores
 from tools.ops.runner_ci.cli import run_checks
@@ -169,6 +170,10 @@ class World:
         # 「定義なし」（基準を作らない。A-2 の前の動き）から始める。基準を確かめる試験は
         # `put_on_main` で main に定義を置く。
         shutil.rmtree(self.workspace / "configs" / "baselines", ignore_errors=True)
+        # 前さばきの設定（D46。実装 PR 4 で実行器が読む）も、リポジトリの値を写さず「設定なし」
+        # （前さばきをしない。実装 PR 4 の前の動き）から始める。前さばきを確かめる試験は
+        # `put_on_main` で main に設定を置く。
+        (self.workspace / SCREENING_CONFIG_PATH).unlink(missing_ok=True)
         self.base = DirView(self.workspace)
         self.repo = root / "repo"
         self.exec_dir = root / "repo" / ".claude" / "worktrees" / "runner-exec"
@@ -362,6 +367,20 @@ class FakeGit:
             card_id: self.world.first_seen[f"research/hypotheses/queue/{card_id}.yaml"]
             for card_id in card_ids
         }
+
+    def card_first_seen(self, ref: str, card_ids: Sequence[str]) -> dict[str, int]:
+        """置き場を問わない初めて現れた時刻（3 つのパスのうち最も早いもの。D47 §5.3）。"""
+        found: dict[str, int] = {}
+        for card_id in card_ids:
+            times = [
+                self.world.first_seen[path]
+                for place in ("queue", "taken", "done")
+                if (path := f"research/hypotheses/{place}/{card_id}.yaml") in self.world.first_seen
+            ]
+            if not times:
+                raise ToolFailure(f"カード {card_id} が履歴に無い")
+            found[card_id] = min(times)
+        return found
 
     def is_ancestor(self, ancestor: str, descendant: str) -> bool:
         return ancestor in self.world.ancestors(descendant)

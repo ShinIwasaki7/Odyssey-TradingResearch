@@ -93,6 +93,9 @@ BANDS: Final = ("準備", "実行", "記録・分析", "審査", "終わり")
 _BAND_OF: Final[Mapping[CardPhase, int]] = {
     CardPhase.C1: 0,
     CardPhase.C2: 0,
+    # 前さばき（D46 §8.2）は版 1 の起動の前なので「準備」に数える（表示の細部は D46 の実装 PR 5）。
+    CardPhase.CS1: 0,
+    CardPhase.CS2: 0,
     CardPhase.C3: 0,
     CardPhase.C4: 1,
     CardPhase.C5: 1,
