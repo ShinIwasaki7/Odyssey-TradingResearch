@@ -1,0 +1,50 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["items", "cross_conflicts", "fact_notes"],
+  "properties": {
+    "items": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["short", "options", "rec", "reason", "against", "weight", "weak_points", "view"],
+        "properties": {
+          "short": { "type": "string" },
+          "options": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["key", "cells"],
+              "properties": {
+                "key": { "type": "string" },
+                "cells": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["axis", "mark", "text"],
+                    "properties": {
+                      "axis": { "type": "string" },
+                      "mark": { "type": "string" },
+                      "text": { "type": "string" }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "rec": { "type": "string" },
+          "reason": { "type": "string" },
+          "against": { "type": "string" },
+          "weight": { "type": "string" },
+          "weak_points": { "type": "array", "items": { "type": "string" } },
+          "view": { "type": "string" }
+        }
+      }
+    },
+    "cross_conflicts": { "type": "array", "items": { "type": "string" } },
+    "fact_notes": { "type": "array", "items": { "type": "string" } }
+  }
+}
