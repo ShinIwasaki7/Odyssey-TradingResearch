@@ -43,6 +43,7 @@ from typing import Any, Final
 
 from odyssey_fx.common.canonical import digest
 from odyssey_fx.common.errors import KernelValueError
+from odyssey_fx.common.money import decimal_from_str
 
 __all__ = [
     "IDENTITY_SCHEMA",
@@ -244,7 +245,7 @@ def rows_from_csv(text: str) -> list[TableRow]:
                     period=period,
                     kind=kind,
                     slot=int(slot),
-                    value=Decimal(value),
+                    value=decimal_from_str(value),
                     tick_days=int(tick_days),
                     column_days=int(column_days),
                     both_days=int(both_days),

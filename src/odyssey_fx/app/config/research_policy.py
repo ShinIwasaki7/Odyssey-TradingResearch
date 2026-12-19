@@ -111,6 +111,7 @@ from odyssey_fx.app.config.symbols import load_symbol_spec
 from odyssey_fx.common.canonical import digest
 from odyssey_fx.common.errors import KernelValueError
 from odyssey_fx.common.ids import SnapshotId
+from odyssey_fx.common.money import decimal_from_int
 from odyssey_fx.common.refs import ContentDigest
 from odyssey_fx.common.symbol import SymbolSpec
 from odyssey_fx.common.time import Interval, UtcTime
@@ -1203,7 +1204,7 @@ def _price_unit_costs(costs: SymbolCosts) -> PriceUnitCosts:
     # 幅の表を使う通貨（版 7 以上）は固定の幅を持たない。写しの計算だけのために 0 を置き、照合では
     # 幅を照らさない（`verify_premises`）。
     return PriceUnitCosts(
-        spread_offset=Decimal(0) if costs.spread_offset is None else costs.spread_offset,
+        spread_offset=decimal_from_int(0) if costs.spread_offset is None else costs.spread_offset,
         entry_slippage=costs.entry_slippage,
         close_slippage=costs.close_slippage,
         adverse_fill_limit=costs.adverse_fill_limit,
