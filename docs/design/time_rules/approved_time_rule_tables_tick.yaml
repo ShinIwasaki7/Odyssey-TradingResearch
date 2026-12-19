@@ -1,0 +1,21 @@
+# tick の CSV 用の時刻の規則の表の承認済みの一覧（D50 第5.2.1節。決定 D50-11 の 5 回目の答え B）。
+#
+# 書式と規則は研究期間の一覧（approved_time_rule_tables.yaml）と同じ（D12-48 (a)。1 行が承認済みの表の 1 版、
+# sha256 は表のファイルのバイト列の SHA-256、取り消しは revoked に書き行は消さない）。
+# 研究期間の一覧は研究ポリシー 第 3〜6 版の前提のファイル（premises に SHA-256 が書いてあり、変わると第 4 版以上は読込で
+# 拒否される）なので行を足さず、別のファイルにした（封印の表の一覧を別のファイルにした前例
+# approved_time_rule_tables_sealed.yaml と同じ形。PR #111 の要決定 C (a)）。この形は PR #510 の仮置き 1 = A（2026-12-19 の人間の答え。D50 付録 J）で確定。
+# 同じ値をデータ配置の決定記録（ADR-0013）と D50 第5.2.1節の末尾にも書く。食い違えば受け付けない。
+# 行は、人間が表の版を承認したとき（表を置く PR の merge）だけ足す。
+
+schema_version: 1
+
+tables:
+  - id: oanda_tick_csv_time_rules
+    version: 1
+    file: docs/design/time_rules/tick_time_rule_table_v1.yaml
+    sha256: 8609b163b371baecfd4235045b77e5ec25fa01ed765e89c3a82efa27bca0b3c6
+    judgment_criteria_version: 2
+    approved_by: ["表の版の承認は人間。表を置く PR の merge で確定（D50 第5.2.1節）"]
+    file_recorded_by: "道具 tools/survey/tick_time_table.py が手元の tick の CSV（研究期間）と研究用 snapshot の MT5 の 1 分足から作った案（人間の go 2026-12-18 23:47 JST「tick の表 go」）"
+    revoked: null
