@@ -15,8 +15,10 @@
 
 - ``survey``: 件数・期間・ハッシュ・欠けの数・マスごとのカレンダーの件数と観測のある取引日の数
   （分け方の候補ごと）・補正の材料の件数・出どころの間の比べの表（一致の割合と残差。値の水準は
-  出さない）だけを出す。人間が決める値（精度の目安 δ・z・p、tick の 1 分ごとの代表値、補正の形、
-  補正の材料が足りるかの線）を受け取らない。
+  出さない）だけを出す。比べの表は、補正の形・4 通貨のまとめ方・倍率の取引日のまとめ方ごとの
+  残差を通貨ごとに並べ、鍵の候補ごとの材料の件数を並べる。人間が決める値（精度の目安 δ・z・p、
+  tick の 1 分ごとの代表値、補正の形・まとめ方・鍵、補正の材料が足りるかの線）を受け取らない。
+  人間の go（2026-12-19 の答え）があれば、merge 前の道具で走らせてよい（D50 v0.6 第5.5節の注記）。
 - ``build``: 人間が決めた値を引数で受け取り、件数の決まり（第5.4節）で分け方を決め、補正を測って
   当て、マスの値（日ごとの平均の平均。決定 D50-4 (a)）を版管理の外のファイルにだけ書く（P9）。
   標準出力と記録（manifest）には値を書かない。どの値にも既定値を置かない。
@@ -72,7 +74,11 @@ from tools.survey import tick_time_table as tt
 
 __all__ = [
     "BuildParams",
+    "CORRECTION_KEYS",
+    "CORRECTION_POOLINGS",
     "CellCounts",
+    "Fit",
+    "RATIO_AGGREGATIONS",
     "InsufficientMaterial",
     "Material",
     "OutsideWeekRecord",
@@ -759,58 +765,148 @@ def choose_partition(
 
 # --- 補正（第5.2節の 3） --------------------------------------------------------------------
 
+#: 補正の鍵の候補（マスごとの形のときだけ効く。2026-12-19 の答え: 仮置き 19 は 2 回目で決める）。
+#: ``kind_slot`` = 曜日の種類 × 15 分、``period_kind_slot`` = 年 × 曜日の種類 × 15 分、
+#: ``slot`` = 15 分だけ。通貨を分けた鍵は、まとめ方 ``per_pair`` で表す。
+CORRECTION_KEYS: Final[tuple[str, ...]] = ("kind_slot", "period_kind_slot", "slot")
+#: 補正の 4 通貨のまとめ方（2026-12-19 の答え: 仮置き 6 は 2 回目で決める）。
+#: ``pooled`` = 4 通貨の取引日をまとめて 1 つ、``per_pair`` = tick のある通貨は自分の通貨で測り
+#: ほかの 4 通貨はまとめた値、``equal_weight`` = 通貨ごとに測ってから同じ重みで平均する。
+CORRECTION_POOLINGS: Final[tuple[str, ...]] = ("pooled", "per_pair", "equal_weight")
+#: 倍率の形の取引日のまとめ方（2026-12-19 の答え: 仮置き 7 = B の後に残る点。2 回目で決める）。
+#: ``day_ratio_mean`` = 日ごとの比の平均、``day_mean_ratio`` = 日ごとの平均の比。
+RATIO_AGGREGATIONS: Final[tuple[str, ...]] = ("day_ratio_mean", "day_mean_ratio")
 
-CorrKey = tuple[str, int] | None
+CorrKey = tuple[str | int, ...] | None
 
 
-def corr_key(form: str, kind_set: str, s: Slot) -> CorrKey:
-    """補正の鍵。全体の形は 1 つ、マスごとの形は（曜日の種類, 15 分の番号）。期間はまとめる。"""
+def corr_key(form: str, kind_set: str, s: Slot, key: str = "kind_slot") -> CorrKey:
+    """補正の鍵。全体の形は 1 つ（``None``）。マスごとの形は ``key`` の区切り。"""
     if form.endswith("_global"):
         return None
+    if key == "slot":
+        return (s.slot,)
     kind = kind_of(kind_set, s.start_weekday)
     if kind is None:  # pragma: no cover - collect が先に止める
         raise OutsideWeekRecord(f"{s} はどの曜日の種類にも入らない")
-    return (kind, s.slot)
+    if key == "kind_slot":
+        return (kind, s.slot)
+    if key == "period_kind_slot":
+        return (s.label.year, kind, s.slot)
+    raise ValueError(f"補正の鍵が違う: {key!r}")
 
 
-def overlap_days(overlaps: Iterable[Overlap], form: str, kind_set: str) -> dict[CorrKey, int]:
+def overlap_days(
+    overlaps: Iterable[Overlap], form: str, kind_set: str, key: str = "kind_slot"
+) -> dict[CorrKey, int]:
     """補正の鍵ごとの、重なりの分のある取引日の数（通貨と取引日の組を数える）。"""
     days: dict[CorrKey, set[tuple[str, date]]] = defaultdict(set)
     for o in overlaps:
-        days[corr_key(form, kind_set, o.slot)].add((o.pair, o.slot.start_date))
+        days[corr_key(form, kind_set, o.slot, key)].add((o.pair, o.slot.start_date))
     return {k: len(v) for k, v in days.items()}
 
 
-def correction(
-    overlaps: Sequence[Overlap], form: str, rep: str, kind_set: str
+def _measure(
+    overlaps: Iterable[Overlap],
+    form: str,
+    index: int,
+    kind_set: str,
+    key: str,
+    ratio_agg: str | None,
 ) -> dict[CorrKey, Fraction]:
-    """補正の値を、tick を使う週の重なりの分（4 通貨をまとめて）から測る（ポイント）。
+    """鍵ごとの補正の値（取引日ごとにまとめてから測る。2026-12-19 の答え: 仮置き 7 = B）。
 
-    差: 鍵ごとの（代表値 − 列）の平均（分ごとの重み）。列に足す。
-    倍率: 鍵ごとの代表値の和 ÷ 列の和（分ごとの重み）。列に掛ける。列の和が 0 なら止める。
+    取引日は「通貨 × 取引日」で数える。差: 日ごとの（代表値 − 列）の平均を、日の間で平均する。
+    倍率: ``day_ratio_mean`` は日ごとの（代表値の和 ÷ 列の和）の平均、``day_mean_ratio`` は
+    日ごとの代表値の平均の平均 ÷ 日ごとの列の平均の平均。分母が 0 なら止める。
+    """
+    by_day: dict[CorrKey, dict[tuple[str, date], list[Fraction]]] = defaultdict(dict)
+    for o in overlaps:
+        day = by_day[corr_key(form, kind_set, o.slot, key)].setdefault(
+            (o.pair, o.slot.start_date), [Fraction(0), Fraction(0), Fraction(0)]
+        )
+        day[0] += o.reps[index]
+        day[1] += o.column
+        day[2] += 1
+    out: dict[CorrKey, Fraction] = {}
+    for k, days in by_day.items():
+        rows = list(days.values())
+        if form.startswith("diff"):
+            out[k] = sum(((r - c) / n for r, c, n in rows), Fraction(0)) / len(rows)
+        elif ratio_agg == "day_ratio_mean":
+            if any(c == 0 for _r, c, _n in rows):
+                raise InsufficientMaterial(
+                    "倍率の補正で、列の和が 0 の取引日がある。日ごとの比を測れないので止めた"
+                )
+            out[k] = sum((r / c for r, c, _n in rows), Fraction(0)) / len(rows)
+        elif ratio_agg == "day_mean_ratio":
+            mean_col = sum((c / n for _r, c, n in rows), Fraction(0))
+            if mean_col == 0:
+                raise InsufficientMaterial(
+                    "倍率の補正で、列の平均が 0 の鍵がある。倍率を測れないので止めた"
+                )
+            out[k] = sum((r / n for r, _c, n in rows), Fraction(0)) / mean_col
+        else:
+            raise ValueError(f"倍率のまとめ方が違う: {ratio_agg!r}")
+    return out
+
+
+@dataclass(frozen=True, slots=True)
+class Fit:
+    """測った補正。``own`` は自分の通貨で測った値（まとめ方 ``per_pair`` の tick の通貨だけ）。"""
+
+    pooled: dict[CorrKey, Fraction]
+    own: dict[str, dict[CorrKey, Fraction]]
+
+    def value(self, pair: str, key: CorrKey) -> Fraction:
+        table = self.own.get(pair, self.pooled)
+        if key not in table:
+            raise InsufficientMaterial(
+                f"{pair} の補正の鍵 {key} に材料が無い。補正を当てられないので止めた"
+            )
+        return table[key]
+
+
+def correction(
+    overlaps: Sequence[Overlap],
+    form: str,
+    rep: str,
+    kind_set: str,
+    *,
+    pooling: str = "pooled",
+    key: str = "kind_slot",
+    ratio_agg: str | None = None,
+) -> Fit:
+    """補正の値を、tick を使う週の重なりの分から測る（ポイント。第5.2節の 3）。
+
+    まとめ方・鍵・倍率のまとめ方は人間が決める（2 回目の確認ページ）。差は列に足し、倍率は列に
+    掛ける。
     """
     if form not in CORRECTION_FORMS:
         raise ValueError(f"補正の形が違う: {form!r}")
+    if pooling not in CORRECTION_POOLINGS:
+        raise ValueError(f"補正のまとめ方が違う: {pooling!r}")
+    if key not in CORRECTION_KEYS:
+        raise ValueError(f"補正の鍵が違う: {key!r}")
+    if form.startswith("ratio") != (ratio_agg is not None):
+        raise ValueError("倍率のまとめ方は、倍率の形のときだけ渡す")
     index = REPRESENTATIVES.index(rep)
-    sums: dict[CorrKey, list[Fraction]] = defaultdict(
-        lambda: [Fraction(0), Fraction(0), Fraction(0)]
-    )
-    for o in overlaps:
-        acc = sums[corr_key(form, kind_set, o.slot)]
-        acc[0] += o.reps[index]
-        acc[1] += o.column
-        acc[2] += 1
-    out: dict[CorrKey, Fraction] = {}
-    for key, (total_rep, total_col, n) in sums.items():
-        if form.startswith("diff"):
-            out[key] = (total_rep - total_col) / n
-        else:
-            if total_col == 0:
-                raise InsufficientMaterial(
-                    "倍率の補正で、列の和が 0 の鍵がある。倍率を測れないので止めた"
-                )
-            out[key] = total_rep / total_col
-    return out
+    pooled = _measure(overlaps, form, index, kind_set, key, ratio_agg)
+    by_pair = {
+        pair: _measure(
+            [o for o in overlaps if o.pair == pair], form, index, kind_set, key, ratio_agg
+        )
+        for pair in sorted({o.pair for o in overlaps})
+    }
+    if pooling == "pooled":
+        return Fit(pooled, {})
+    if pooling == "per_pair":
+        return Fit(pooled, by_pair)
+    equal: dict[CorrKey, Fraction] = {}
+    for k in pooled:
+        values = [table[k] for table in by_pair.values() if k in table]
+        equal[k] = sum(values, Fraction(0)) / len(values)
+    return Fit(equal, {})
 
 
 def _apply(form: str, value: Fraction, n_col: int, sum_col: int) -> Fraction:
@@ -822,18 +918,44 @@ def _apply(form: str, value: Fraction, n_col: int, sum_col: int) -> Fraction:
 # --- 出どころの間の比べの表（第11.1節の (2) の 2） ------------------------------------------
 
 
+def _fit_variants() -> list[tuple[str, str, str | None]]:
+    """比べの表に並べる（補正の形, まとめ方, 倍率のまとめ方）の組。"""
+    out: list[tuple[str, str, str | None]] = []
+    for form in CORRECTION_FORMS:
+        aggs: tuple[str | None, ...] = RATIO_AGGREGATIONS if form.startswith("ratio") else (None,)
+        for pooling in CORRECTION_POOLINGS:
+            for agg in aggs:
+                out.append((form, pooling, agg))
+    return out
+
+
+def _variant_name(form: str, pooling: str, agg: str | None) -> str:
+    return "|".join(x for x in (form, pooling, agg) if x is not None)
+
+
 def comparison_table(overlaps: Sequence[Overlap]) -> dict[str, Any]:
-    """列と tick の 1 分ごとの代表値の比べ（一致の割合と、補正の形ごとの残差の平均。ポイント）。
+    """列と tick の 1 分ごとの代表値の比べ（値の水準は出さない。出どころの間の差だけ）。
 
-    値の水準は出さない（出どころの間の差だけ）。補正は同じ重なりの分から測った値で当てる。
+    - 一致の割合（代表値ごと）。
+    - 補正の後に残る差の平均（ポイント）を、補正の形 × まとめ方 × 倍率のまとめ方ごと、通貨ごとに
+      並べる。マスごとの形は鍵 ``kind_slot``・曜日の種類 3 つで測る。残る差は補正を測ったのと同じ
+      材料の中の数で、細かい案ほど小さく出る（材料の件数と並べて読む）。
+    - 材料の件数: 通貨ごとの重なりの分と取引日、鍵の候補ごとの材料の厚さ。
     """
+    fits: dict[tuple[str, str, str | None, str], Fit | None] = {}
+    for rep in REPRESENTATIVES:
+        for form, pooling, agg in _fit_variants():
+            try:
+                fits[(form, pooling, agg or "", rep)] = correction(
+                    overlaps, form, rep, "3", pooling=pooling, ratio_agg=agg
+                )
+            except InsufficientMaterial:
+                fits[(form, pooling, agg or "", rep)] = None
 
-    def summarize(
-        rows: Sequence[Overlap], fits: Mapping[tuple[str, str, str], Any]
-    ) -> dict[str, Any]:
+    def summarize(rows: Sequence[Overlap]) -> dict[str, Any]:
         n = len(rows)
         if n == 0:
-            return {"overlap_minutes": 0}
+            return {"overlap_minutes": 0, "overlap_days": 0}
         match = {
             rep: _pct(sum(1 for o in rows if o.reps[i] == o.column), n)
             for i, rep in enumerate(REPRESENTATIVES)
@@ -843,21 +965,18 @@ def comparison_table(overlaps: Sequence[Overlap]) -> dict[str, Any]:
             row: dict[str, str] = {
                 "none": _num(sum((abs(o.reps[i] - o.column) for o in rows), Fraction(0)) / n)
             }
-            for form in CORRECTION_FORMS:
-                for kind_set in ("3", "5") if form.endswith("_cell") else ("3",):
-                    name = form if form.endswith("_global") else f"{form}{kind_set}"
-                    fit = fits[(form, rep, kind_set)]
-                    if fit is None:
-                        row[name] = "測れない"
-                        continue
-                    total = Fraction(0)
-                    for o in rows:
-                        value = fit[corr_key(form, kind_set, o.slot)]
-                        corrected = (
-                            o.column + value if form.startswith("diff") else o.column * value
-                        )
-                        total += abs(o.reps[i] - corrected)
-                    row[name] = _num(total / n)
+            for form, pooling, agg in _fit_variants():
+                fit = fits[(form, pooling, agg or "", rep)]
+                name = _variant_name(form, pooling, agg)
+                if fit is None:
+                    row[name] = "測れない"
+                    continue
+                total = Fraction(0)
+                for o in rows:
+                    value = fit.value(o.pair, corr_key(form, "3", o.slot))
+                    corrected = o.column + value if form.startswith("diff") else o.column * value
+                    total += abs(o.reps[i] - corrected)
+                row[name] = _num(total / n)
             residual[rep] = row
         return {
             "overlap_minutes": n,
@@ -866,22 +985,24 @@ def comparison_table(overlaps: Sequence[Overlap]) -> dict[str, Any]:
             "mean_abs_residual_points": residual,
         }
 
-    fits: dict[tuple[str, str, str], Any] = {}
-    for form in CORRECTION_FORMS:
-        for rep in REPRESENTATIVES:
-            for kind_set in ("3", "5"):
-                try:
-                    fits[(form, rep, kind_set)] = correction(overlaps, form, rep, kind_set)
-                except InsufficientMaterial:
-                    fits[(form, rep, kind_set)] = None
-    out: dict[str, Any] = {"pooled": summarize(overlaps, fits)}
+    out: dict[str, Any] = {"pooled": summarize(overlaps)}
     for pair in TICK_PAIRS:
-        out[pair] = summarize([o for o in overlaps if o.pair == pair], fits)
-    out["correction_material"] = {
-        f"{form}{kind_set}": _spread_of(overlap_days(overlaps, form, kind_set))
-        for form in ("diff_global", "diff_cell")
-        for kind_set in (("3",) if form == "diff_global" else ("3", "5"))
+        out[pair] = summarize([o for o in overlaps if o.pair == pair])
+    material: dict[str, dict[str, int]] = {
+        "global": _spread_of(overlap_days(overlaps, "diff_global", "3")),
+        "kind_slot3": _spread_of(overlap_days(overlaps, "diff_cell", "3", "kind_slot")),
+        "kind_slot5": _spread_of(overlap_days(overlaps, "diff_cell", "5", "kind_slot")),
+        "period_kind_slot3": _spread_of(
+            overlap_days(overlaps, "diff_cell", "3", "period_kind_slot")
+        ),
+        "slot": _spread_of(overlap_days(overlaps, "diff_cell", "3", "slot")),
     }
+    for pair in TICK_PAIRS:
+        own = [o for o in overlaps if o.pair == pair]
+        material[f"pair_kind_slot3|{pair}"] = _spread_of(
+            overlap_days(own, "diff_cell", "3", "kind_slot")
+        )
+    out["correction_material"] = material
     return out
 
 
@@ -932,12 +1053,24 @@ class BuildParams:
     representative: str
     correction_form: str
     correction_min_days: int
+    correction_pooling: str
+    correction_key: str
+    ratio_aggregation: str | None
 
     def __post_init__(self) -> None:
         if self.representative not in REPRESENTATIVES:
             raise ValueError(f"代表値の名前が違う: {self.representative!r}")
         if self.correction_form not in CORRECTION_FORMS:
             raise ValueError(f"補正の形が違う: {self.correction_form!r}")
+        if self.correction_pooling not in CORRECTION_POOLINGS:
+            raise ValueError(f"補正のまとめ方が違う: {self.correction_pooling!r}")
+        if self.correction_key not in CORRECTION_KEYS:
+            raise ValueError(f"補正の鍵が違う: {self.correction_key!r}")
+        if self.correction_form.startswith("ratio"):
+            if self.ratio_aggregation not in RATIO_AGGREGATIONS:
+                raise ValueError("倍率の形には、倍率のまとめ方が要る")
+        elif self.ratio_aggregation is not None:
+            raise ValueError("倍率のまとめ方は、倍率の形のときだけ渡す")
         if self.correction_min_days < 1:
             raise ValueError("補正の材料の線は 1 以上の取引日の数")
         required_count(self.delta, self.z, self.p)
@@ -1081,16 +1214,32 @@ def build(
             raise InsufficientMaterial(f"{pair}: {exc}") from None
         counts_by_pair[pair] = by_candidate[chosen[pair]]
     form = params.correction_form
-    fits: dict[str, dict[CorrKey, Fraction]] = {}
+    ckey = params.correction_key
+    pooling = params.correction_pooling
+    own_pairs = (
+        {o.pair for o in overlaps} if pooling == "per_pair" else set()
+    )  # 自分の通貨の材料で測る通貨
+    fits: dict[str, Fit] = {}
     material: dict[str, dict[str, int]] = {}
     for kinds in sorted({k for _s, k in chosen.values()}):
-        days = overlap_days(overlaps, form, kinds)
-        needed: set[CorrKey] = set()
+        days = overlap_days(overlaps, form, kinds, ckey)
+        own_days = {
+            pair: overlap_days([o for o in overlaps if o.pair == pair], form, kinds, ckey)
+            for pair in own_pairs
+        }
+        needed: set[tuple[str | None, CorrKey]] = set()
         for pair, m in inputs.materials.items():
             if chosen[pair][1] != kinds:
                 continue
-            needed |= {corr_key(form, kinds, s) for s, d in m.days.items() if d.n_col}
-        short = sum(1 for k in needed if days.get(k, 0) < params.correction_min_days)
+            scope = pair if pair in own_pairs else None
+            needed |= {
+                (scope, corr_key(form, kinds, s, ckey)) for s, d in m.days.items() if d.n_col
+            }
+        short = sum(
+            1
+            for scope, k in needed
+            if (days if scope is None else own_days[scope]).get(k, 0) < params.correction_min_days
+        )
         material[kinds] = {**_spread_of(days), "needed_keys": len(needed), "short_keys": short}
         if short:
             raise InsufficientMaterial(
@@ -1098,7 +1247,15 @@ def build(
                 f"鍵が {short} 個ある（曜日の種類 {kinds} つ）。表を作らずに止めた（D50 第11.1節の"
                 " (2) の 9。人間に問う）"
             )
-        fits[kinds] = correction(overlaps, form, params.representative, kinds)
+        fits[kinds] = correction(
+            overlaps,
+            form,
+            params.representative,
+            kinds,
+            pooling=pooling,
+            key=ckey,
+            ratio_agg=params.ratio_aggregation,
+        )
     values: dict[str, Any] = {}
     manifest_pairs: dict[str, Any] = {}
     for pair, m in inputs.materials.items():
@@ -1111,7 +1268,7 @@ def build(
                 continue
             key = cell_key(split, kinds, s)
             col = (
-                _apply(form, fit[corr_key(form, kinds, s)], d.n_col, d.sum_col)
+                _apply(form, fit.value(pair, corr_key(form, kinds, s, ckey)), d.n_col, d.sum_col)
                 if d.n_col
                 else Fraction(0)
             )
@@ -1165,6 +1322,9 @@ def build(
         "representative": params.representative,
         "correction_form": form,
         "correction_min_days": params.correction_min_days,
+        "correction_pooling": pooling,
+        "correction_key": ckey,
+        "ratio_aggregation": params.ratio_aggregation,
     }
     values_doc = {
         "format_version": FORMAT_VERSION,
@@ -1173,10 +1333,13 @@ def build(
         "inputs": inputs.hashes,
         "params": params_out,
         "correction": {
-            kinds: [
-                {"key": None if k is None else list(k), "value": _fraction_text(v)}
-                for k, v in sorted(fit.items(), key=lambda kv: json.dumps(kv[0]))
-            ]
+            kinds: {
+                scope: [
+                    {"key": None if k is None else list(k), "value": _fraction_text(v)}
+                    for k, v in sorted(table.items(), key=lambda kv: json.dumps(kv[0]))
+                ]
+                for scope, table in [("pooled", fit.pooled), *sorted(fit.own.items())]
+            }
             for kinds, fit in fits.items()
         },
         "pairs": values,
@@ -1370,6 +1533,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             p.add_argument("--representative", choices=REPRESENTATIVES, required=True)
             p.add_argument("--correction-form", choices=CORRECTION_FORMS, required=True)
             p.add_argument("--correction-min-days", type=int, required=True)
+            p.add_argument("--correction-pooling", choices=CORRECTION_POOLINGS, required=True)
+            p.add_argument("--correction-key", choices=CORRECTION_KEYS, required=True)
+            p.add_argument("--ratio-aggregation", choices=RATIO_AGGREGATIONS, default=None)
     args = parser.parse_args(argv)
     inputs = load_inputs(args.csv_root, snapshot_bar_reader(args.snapshots), log=print)
     if args.stage == "survey":
@@ -1382,6 +1548,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         args.representative,
         args.correction_form,
         args.correction_min_days,
+        args.correction_pooling,
+        args.correction_key,
+        args.ratio_aggregation,
     )
     manifest = build(inputs, params, args.out_dir, args.values_out, args.series_dir)
     print(f"幅の表の値: {args.values_out}（SHA-256 {manifest['values_file_sha256']}）")

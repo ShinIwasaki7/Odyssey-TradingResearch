@@ -367,29 +367,85 @@ def _same(x: int) -> tuple[Fraction, ...]:
     return tuple(Fraction(x) for _ in st.REPRESENTATIVES)
 
 
-def test_correction_forms_by_hand() -> None:
+def test_correction_is_measured_by_trading_day() -> None:
+    # 取引日ごとにまとめてから測る（2026-12-19 の答え: 仮置き 7 = B）。取引日は通貨 × 取引日。
+    mon, sun = date(2019, 3, 4), date(2019, 3, 3)
+    overlaps = [
+        _ov("USDJPY", mon, 0, 3, _same(5)),  # USDJPY 月: 2 分。差 2 と 4 → 日の差 3
+        _ov("USDJPY", mon, 1, 2, _same(6)),
+        _ov("EURJPY", mon, 0, 5, _same(7)),  # EURJPY 月: 差 2
+        _ov("USDJPY", sun, 0, 2, _same(8)),  # USDJPY 日: 差 6
+    ]
+    # 差（全体）: 日ごとの差 3・2・6 の平均 = 11/3（分ごとなら (2+4+2+6)/4 = 7/2）。
+    fit = st.correction(overlaps, "diff_global", "first", "3")
+    assert fit.value("AUDJPY", None) == Fraction(11, 3)
+    # 倍率（全体）: 日ごとの比の平均 = (11/5 + 7/5 + 4)/3 = 38/15。
+    # 日ごとの平均の比 = 平均(11/2, 7, 8) ÷ 平均(5/2, 5, 2) = (41/2) / (19/2) = 41/19。
+    assert st.correction(overlaps, "ratio_global", "first", "3", ratio_agg="day_ratio_mean").value(
+        "USDJPY", None
+    ) == Fraction(38, 15)
+    assert st.correction(overlaps, "ratio_global", "first", "3", ratio_agg="day_mean_ratio").value(
+        "USDJPY", None
+    ) == Fraction(41, 19)
+    # マスごと（曜日の種類 × 15 分）: 週の中の 0 番は USDJPY 月の差 2 と EURJPY 月の差 2 → 2。
+    cell = st.correction(overlaps, "diff_cell", "first", "3")
+    assert cell.value("USDJPY", ("middle", 0)) == Fraction(2)
+    assert cell.value("USDJPY", ("middle", 1)) == Fraction(4)
+    assert cell.value("USDJPY", ("first", 0)) == Fraction(6)
+    with pytest.raises(st.InsufficientMaterial):
+        cell.value("USDJPY", ("last", 0))
+    with pytest.raises(st.InsufficientMaterial):
+        st.correction(
+            [_ov("USDJPY", mon, 0, 0, _same(1))],
+            "ratio_global",
+            "first",
+            "3",
+            ratio_agg="day_ratio_mean",
+        )
+    with pytest.raises(ValueError):
+        st.correction(overlaps, "ratio_global", "first", "3")  # 倍率のまとめ方が要る
+
+
+def test_correction_poolings_by_hand() -> None:
+    # まとめ方（2026-12-19 の答え: 仮置き 6 は 2 回目で決める）。
+    mon, tue = date(2019, 3, 4), date(2019, 3, 5)
+    overlaps = [
+        _ov("USDJPY", mon, 0, 3, _same(5)),  # 差 2
+        _ov("USDJPY", tue, 0, 3, _same(5)),  # 差 2
+        _ov("USDJPY", date(2019, 3, 6), 0, 3, _same(5)),  # 差 2
+        _ov("EURUSD", mon, 0, 3, _same(9)),  # 差 6
+    ]
+    # まとめて 1 つ: 4 取引日の平均 (2+2+2+6)/4 = 3。
+    pooled = st.correction(overlaps, "diff_global", "first", "3", pooling="pooled")
+    assert pooled.value("EURUSD", None) == 3
+    # 通貨ごと: tick のある通貨は自分の値、tick の無い通貨はまとめた値。
+    per_pair = st.correction(overlaps, "diff_global", "first", "3", pooling="per_pair")
+    assert per_pair.value("USDJPY", None) == 2
+    assert per_pair.value("EURUSD", None) == 6
+    assert per_pair.value("AUDUSD", None) == 3
+    # 同じ重み: 通貨ごとの 2 と 6 の平均 = 4。
+    equal = st.correction(overlaps, "diff_global", "first", "3", pooling="equal_weight")
+    assert equal.value("AUDUSD", None) == 4
+
+
+def test_correction_keys_and_material_days() -> None:
+    # 鍵（2026-12-19 の答え: 仮置き 19 は 2 回目で決める）。取引日は通貨 × 取引日で数える。
     mon, sun = date(2019, 3, 4), date(2019, 3, 3)
     overlaps = [
         _ov("USDJPY", mon, 0, 3, _same(5)),
         _ov("EURJPY", mon, 0, 5, _same(7)),
         _ov("USDJPY", sun, 0, 2, _same(8)),
     ]
-    # 差（全体）: ((5−3) + (7−5) + (8−2)) / 3 = 10/3。倍率（全体）: (5+7+8)/(3+5+2) = 2。
-    assert st.correction(overlaps, "diff_global", "first", "3") == {None: Fraction(10, 3)}
-    assert st.correction(overlaps, "ratio_global", "first", "3") == {None: Fraction(2)}
-    # マスごと: 週の中の 0 番は (2+2)/2 = 2・12/8 = 3/2、週の最初の 0 番は 6・4。
-    assert st.correction(overlaps, "diff_cell", "first", "3") == {
-        ("middle", 0): Fraction(2),
-        ("first", 0): Fraction(6),
-    }
-    assert st.correction(overlaps, "ratio_cell", "first", "3") == {
-        ("middle", 0): Fraction(3, 2),
-        ("first", 0): Fraction(4),
-    }
-    # 補正の材料の取引日は、通貨と取引日の組で数える（月曜は 2 通貨で 2）。
     assert st.overlap_days(overlaps, "diff_cell", "3") == {("middle", 0): 2, ("first", 0): 1}
-    with pytest.raises(st.InsufficientMaterial):
-        st.correction([_ov("USDJPY", mon, 0, 0, _same(1))], "ratio_global", "first", "3")
+    assert st.overlap_days(overlaps, "diff_cell", "3", "slot") == {(0,): 3}
+    # 年の鍵は取引日の名前（終わりの日付）の年。
+    assert st.overlap_days(overlaps, "diff_cell", "3", "period_kind_slot") == {
+        (2019, "middle", 0): 2,
+        (2019, "first", 0): 1,
+    }
+    slot_fit = st.correction(overlaps, "diff_cell", "first", "3", key="slot")
+    # 15 分だけの鍵: 3 取引日の差 2・2・6 の平均 = 10/3。
+    assert slot_fit.value("AUDJPY", (0,)) == Fraction(10, 3)
 
 
 def test_comparison_table_by_hand() -> None:
@@ -407,17 +463,25 @@ def test_comparison_table_by_hand() -> None:
         "mean": "50.0",
     }
     first = pooled["mean_abs_residual_points"]["first"]
-    # 補正なし: (|3−2| + |4−4|)/2 = 0.5。差（全体）d = 1/2: (|3−2.5| + |4−4.5|)/2 = 0.5。
-    # 差（マスごと）: 各マスで残差 0。
+    # 補正なし: (|3−2| + |4−4|)/2 = 0.5。差（全体）: 1 取引日の差の平均 (1 + 0)/2 = 1/2 →
+    # (|3−2.5| + |4−4.5|)/2 = 0.5。差（マスごと）: 各マスで残差 0。
     assert first["none"] == "0.50"
-    assert first["diff_global"] == "0.50"
-    assert first["diff_cell3"] == "0.00"
-    assert table["EURJPY"] == {"overlap_minutes": 0}
-    assert table["correction_material"]["diff_global3"] == {
-        "keys_with_material": 1,
-        "min_days": 1,
-        "max_days": 1,
-    }
+    assert first["diff_global|pooled"] == "0.50"
+    assert first["diff_cell|pooled"] == "0.00"
+    # 3 つのまとめ方と、倍率の 2 つのまとめ方が並ぶ。
+    assert {"diff_global|per_pair", "diff_global|equal_weight"} <= set(first)
+    assert {"ratio_global|pooled|day_ratio_mean", "ratio_global|pooled|day_mean_ratio"} <= set(
+        first
+    )
+    assert table["USDJPY"]["mean_abs_residual_points"]["first"]["none"] == "0.50"
+    assert table["EURJPY"] == {"overlap_minutes": 0, "overlap_days": 0}
+    material = table["correction_material"]
+    assert material["global"] == {"keys_with_material": 1, "min_days": 1, "max_days": 1}
+    assert material["kind_slot3"] == {"keys_with_material": 2, "min_days": 1, "max_days": 1}
+    assert material["slot"]["keys_with_material"] == 2
+    assert material["period_kind_slot3"]["keys_with_material"] == 2
+    assert material["pair_kind_slot3|USDJPY"]["keys_with_material"] == 2
+    assert material["pair_kind_slot3|EURJPY"]["keys_with_material"] == 0
 
 
 # --- 段（survey・build） -------------------------------------------------------------------
@@ -465,9 +529,18 @@ def _build(
     return st.build(inputs, params, out_dir / "record", values, out_dir / "series")
 
 
-def _params(form: str, n_delta: Fraction, min_days: int = 1) -> st.BuildParams:
+def _params(
+    form: str,
+    n_delta: Fraction,
+    min_days: int = 1,
+    pooling: str = "pooled",
+    key: str = "kind_slot",
+) -> st.BuildParams:
     # z = 2、p = 1/2 のとき N = 1/δ²（切り上げ）。δ = 1 → N = 1、δ = 3/4 → N = 2。
-    return st.BuildParams(n_delta, Fraction(2), Fraction(1, 2), "first", form, min_days)
+    agg = "day_ratio_mean" if form.startswith("ratio") else None
+    return st.BuildParams(
+        n_delta, Fraction(2), Fraction(1, 2), "first", form, min_days, pooling, key, agg
+    )
 
 
 def test_build_values_by_hand_with_the_difference_correction(tmp_path: Path) -> None:
@@ -480,7 +553,7 @@ def test_build_values_by_hand_with_the_difference_correction(tmp_path: Path) -> 
     assert manifest["pairs"]["USDJPY"]["partition"] == {"period": "year", "kinds": "3"}
     doc = json.loads(values.read_text(encoding="utf-8"))
     (cell,) = doc["pairs"]["USDJPY"]["cells"]
-    # 差 d = ((5−3) + (7−5))/2 = 2。月: (5 + 6 + 2×2)/3 = 5、火: (4 + 2)/1 = 6。
+    # 差 d = 1 取引日の ((5−3) + (7−5))/2 = 2。月: (5 + 6 + 2×2)/3 = 5、火: (4 + 2)/1 = 6。
     # マスの値 = (5 + 6)/2 = 5.5 ポイント = 0.0055（4 桁細かく）。
     assert (cell["period"], cell["kind"], cell["slot"], cell["ny_start"]) == (
         "2019",
@@ -502,7 +575,7 @@ def test_build_values_by_hand_with_the_ratio_correction(tmp_path: Path) -> None:
     assert manifest["pairs"]["USDJPY"]["partition"] == {"period": "year", "kinds": "5"}
     doc = json.loads(values.read_text(encoding="utf-8"))
     cells = {(c["kind"], c["slot"]): c["value"] for c in doc["pairs"]["USDJPY"]["cells"]}
-    # 倍率 k = 12/8 = 3/2。月: (5 + 6 × 3/2)/3 = 14/3 = 4.6666…、火: 4 × 3/2 = 6。
+    # 倍率 k = 1 取引日の比 12/8 = 3/2。月: (5 + 6 × 3/2)/3 = 14/3 = 4.6666…、火: 6。
     assert cells == {("mon", 0): "0.0046667", ("tue", 0): "0.0060000"}
 
 
@@ -531,13 +604,41 @@ def test_build_does_not_overwrite_a_values_file(tmp_path: Path) -> None:
     assert values.read_text(encoding="utf-8") == "{}"
 
 
-def test_build_params_have_no_defaults_and_reject_unknown_names() -> None:
+@pytest.mark.parametrize(
+    ("rep", "form", "min_days", "pooling", "key", "agg"),
+    [
+        ("median", "diff_global", 1, "pooled", "kind_slot", None),
+        ("first", "diff_week", 1, "pooled", "kind_slot", None),
+        ("first", "diff_global", 0, "pooled", "kind_slot", None),
+        ("first", "diff_global", 1, "by_quote", "kind_slot", None),
+        ("first", "diff_cell", 1, "pooled", "hour", None),
+        ("first", "ratio_global", 1, "pooled", "kind_slot", None),
+        ("first", "diff_global", 1, "pooled", "kind_slot", "day_ratio_mean"),
+    ],
+)
+def test_build_params_have_no_defaults_and_reject_unknown_names(
+    rep: str, form: str, min_days: int, pooling: str, key: str, agg: str | None
+) -> None:
     with pytest.raises(ValueError):
-        st.BuildParams(Fraction(1), Fraction(2), Fraction(1, 2), "median", "diff_global", 1)
-    with pytest.raises(ValueError):
-        st.BuildParams(Fraction(1), Fraction(2), Fraction(1, 2), "first", "diff_week", 1)
-    with pytest.raises(ValueError):
-        st.BuildParams(Fraction(1), Fraction(2), Fraction(1, 2), "first", "diff_global", 0)
+        st.BuildParams(
+            Fraction(1), Fraction(2), Fraction(1, 2), rep, form, min_days, pooling, key, agg
+        )
+
+
+def test_build_with_the_per_pair_pooling_and_the_slot_key(tmp_path: Path) -> None:
+    values = tmp_path / "values.json"
+    manifest = _build(
+        _toy_inputs(),
+        _params("diff_cell", Fraction(3, 4), pooling="per_pair", key="slot"),
+        tmp_path / "out",
+        values,
+    )
+    assert manifest["params"]["correction_pooling"] == "per_pair"
+    assert manifest["params"]["correction_key"] == "slot"
+    doc = json.loads(values.read_text(encoding="utf-8"))
+    # 補正は USDJPY の自分の材料（鍵 15 分の 0 番。1 取引日で差 2）。値は差の補正のときと同じ。
+    assert doc["pairs"]["USDJPY"]["cells"][0]["value"] == "0.0055000"
+    assert doc["correction"]["3"]["USDJPY"] == [{"key": [0], "value": "2/1"}]
 
 
 def test_survey_writes_counts_only(tmp_path: Path) -> None:
