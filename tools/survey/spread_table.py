@@ -566,6 +566,10 @@ def collect(
     region = frame.filter(pl.col("region")).select("minute", "spread")
     minutes = tick.minutes if tick is not None else {}
     for minute, spread in region.iter_rows():
+        if spread < 0:
+            # 列が負の分は、tick の分でも観測に入れない（第5.3節の表の行をすべての分に当てる）。
+            negative += 1
+            continue
         found = minutes.get(minute)
         if found is None:
             no_tick += 1
@@ -577,8 +581,7 @@ def collect(
         cell.n_tick += 1
         for name, value in zip(REPRESENTATIVES, reps, strict=True):
             cell.sum_rep[name] = cell.sum_rep.get(name, Fraction(0)) + value
-        if spread >= 0:
-            mat.overlaps.append(Overlap(pair, s, int(spread), reps))
+        mat.overlaps.append(Overlap(pair, s, int(spread), reps))
     mat.counts = {
         "records": frame.height,
         "before_research_not_used": bars.height - frame.height,
@@ -967,6 +970,7 @@ def _candidate_summary(counts: Mapping[Cell, CellCounts]) -> dict[str, int]:
 
 def survey(inputs: Inputs, out_dir: Path) -> dict[str, Any]:
     """件数と比べの表だけを出す（人間が決める値を受け取らない。値は書かない）。"""
+    _refuse_existing(out_dir, ["survey.json", "cells_*.json"])
     out_dir.mkdir(parents=True, exist_ok=True)
     pairs: dict[str, Any] = {}
     for pair, m in inputs.materials.items():
@@ -992,6 +996,7 @@ def build(inputs: Inputs, params: BuildParams, out_dir: Path, values_out: Path) 
     """件数の決まりで分け方を決め、補正を当て、マスの値を ``values_out`` にだけ書く。"""
     if values_out.exists():
         raise ScanRefused(f"{values_out} は既にある。上書きしない（別の名前で作る）")
+    _refuse_existing(out_dir, ["manifest.json"])
     n = required_count(params.delta, params.z, params.p)
     overlaps = _all_overlaps(inputs)
     chosen: dict[str, tuple[str, str]] = {}
@@ -1123,6 +1128,15 @@ def build(inputs: Inputs, params: BuildParams, out_dir: Path, values_out: Path) 
     out_dir.mkdir(parents=True, exist_ok=True)
     _write_json(out_dir / "manifest.json", manifest)
     return manifest
+
+
+def _refuse_existing(out_dir: Path, patterns: Sequence[str]) -> None:
+    """出力先に前の成果物があれば、書き始める前に止める（上書きしない。既定は失敗）。"""
+    found = sorted(p.name for pattern in patterns for p in out_dir.glob(pattern))
+    if found:
+        raise ScanRefused(
+            f"{out_dir} に前の成果物 {', '.join(found)} がある。上書きしない（別の場所に出す）"
+        )
 
 
 def _fraction_text(x: Fraction) -> str:

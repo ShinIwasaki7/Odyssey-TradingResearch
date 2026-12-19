@@ -227,7 +227,7 @@ def _usdjpy_material(tmp_path: Path) -> st.Material:
         [
             (_ts(2019, 3, 12, 10, 0), 4),  # tick の分（幅 3）。列 4 と重なる
             (_ts(2019, 3, 12, 10, 1), 4),  # tick を使う週で tick の無い分 → 観測に入れない
-            (_ts(2019, 3, 12, 10, 2), -1),  # tick の分。列が負なので重なりには入れない
+            (_ts(2019, 3, 12, 10, 2), -1),  # tick の分だが列が負 → 観測に入れない
             (_ts(2019, 2, 28, 10, 0), 5),  # tick を使う週だがファイルの外（P19 (a)）→ 列
             (_ts(2019, 4, 10, 10, 0), -2),  # ファイルの無い月。列が負 → 観測に入れない
             (_ts(2019, 4, 10, 10, 1), 0),  # 列が 0 → 観測に入れる
@@ -243,16 +243,17 @@ def test_collect_splits_each_minute_into_its_material(tmp_path: Path) -> None:
         "records": 6,
         "before_research_not_used": 1,
         "column_minutes": 2,
-        "tick_minutes": 2,
-        "missing_negative_column": 1,
+        "tick_minutes": 1,
+        "missing_negative_column": 2,
         "missing_no_tick": 1,
         "overlap_minutes": 1,
         "observed_day_slots": 3,
     }
     tick_cell = mat.days[st.slot_of(_ts(2019, 3, 12, 10, 0))]
-    # 10:00 と 10:02 は同じマス（10:00〜10:15 UTC）。tick 2 分（最初の幅 3 と 6）、10:01 は欠け。
-    assert (tick_cell.records, tick_cell.n_tick, tick_cell.n_col) == (3, 2, 0)
-    assert tick_cell.sum_rep["first"] == 9
+    # 10:00〜10:02 は同じマス（10:00〜10:15 UTC）。tick は 10:00 の 1 分（幅 3）だけ。
+    # 10:01 は tick が無く、10:02 は列が負なので、どちらも観測に入れない。
+    assert (tick_cell.records, tick_cell.n_tick, tick_cell.n_col) == (3, 1, 0)
+    assert tick_cell.sum_rep["first"] == 3
     outside_file = mat.days[st.slot_of(_ts(2019, 2, 28, 10, 0))]
     assert (outside_file.n_col, outside_file.sum_col, outside_file.n_tick) == (1, 5, 0)
     zero = mat.days[st.slot_of(_ts(2019, 4, 10, 10, 0))]
@@ -614,3 +615,17 @@ def test_file_coverage_boundary_is_the_tokyo_month_start(tmp_path: Path) -> None
     assert (mat.counts["column_minutes"], mat.counts["missing_no_tick"]) == (1, 1)
     assert mat.days[st.slot_of(_ts(2019, 2, 28, 14, 59))].n_col == 1
     assert not mat.days[st.slot_of(_ts(2019, 2, 28, 15, 0))].observed
+
+
+def test_survey_and_build_refuse_to_overwrite_earlier_outputs(tmp_path: Path) -> None:
+    st.survey(_toy_inputs(), tmp_path / "s")
+    with pytest.raises(st.ScanRefused, match="survey.json"):
+        st.survey(_toy_inputs(), tmp_path / "s")
+    st.build(_toy_inputs(), _params("diff_global", Fraction(1)), tmp_path / "b", tmp_path / "v1")
+    before = (tmp_path / "b" / "manifest.json").read_text(encoding="utf-8")
+    with pytest.raises(st.ScanRefused, match="manifest.json"):
+        st.build(
+            _toy_inputs(), _params("diff_global", Fraction(1)), tmp_path / "b", tmp_path / "v2"
+        )
+    assert not (tmp_path / "v2").exists()
+    assert (tmp_path / "b" / "manifest.json").read_text(encoding="utf-8") == before
