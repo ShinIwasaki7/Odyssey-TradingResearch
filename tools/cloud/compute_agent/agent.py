@@ -18,7 +18,10 @@
    詳細を作業場の仮置きの場所に取ってきて一覧のダイジェストを確かめ、そろえば成果物の基点の下に移す
    （D45 第18節、人間の決定 2026-12-19）。取ってこられない・ダイジェストが違う・run の詳細が欠ける・
    準備の枠を超えたときは**準備の失敗にせず**、基準の実験なしで進める（基準の実験の不具合でカードを
-   止めない）。移した物は取ってきた入力として扱い、手順 7 で上げない。
+   止めない）。そのときは成果物の基点の下の基準の実験の版のディレクトリに理由のファイル
+   （`baseline_source.NOT_DELIVERED_FILE`）を置き、カードの基準との比べが「出せない（理由）」に
+   なるようにする（人間の決定 2026-12-20）。移した物と理由のファイルは取ってきた入力として扱い、
+   手順 7 で上げない。
 5. 電源を切る予約を「コマンドの起動 ＋ 上限 ＋ 図の段の枠 30 分 ＋ 上げ込み 1 時間 ＋ 10 分」に
    置き直す。置き直せなければコマンドを走らせず `prepare_failed` で終わる（起動の手順の最初の
    予約は起動から 70 分なので、長い仕事は結果ごと失われる。人間の決定 2026-12-07。D37 §5.2.1 の
@@ -60,6 +63,8 @@ Mac の実行器のプロファイルの名前を書く。計算機には鍵が�
 
 from __future__ import annotations
 
+import contextlib
+import hashlib
 import json
 import math
 import os
@@ -76,6 +81,7 @@ from importlib import metadata as importlib_metadata
 from pathlib import Path
 from typing import Any, Final
 
+from odyssey_fx.app.baseline_source import NOT_DELIVERED_FILE
 from odyssey_fx.app.config.loader import ConfigError
 from odyssey_fx.app.config.trial_ledger_store import (
     TrialLedgerStoreDeclaration,
@@ -586,7 +592,8 @@ class Agent:
         """基準の実験を取ってくる（D45 第18節）。`done.json` の `baseline` の中身を返す。
 
         仮置きの場所に全部を取ってきて確かめてから、成果物の基点の下に移す。渡せないときは
-        仮置きの場所を捨て、準備の失敗にせずに理由だけを返す（基準の実験なしでコマンドを走らせる）。
+        仮置きの場所を捨て、準備の失敗にせずに理由を返す（基準の実験なしでコマンドを走らせる）。
+        そのときは基準の実験の版のディレクトリに理由のファイルを置く（`_write_not_delivered`）。
         """
         stage = self.paths.work / _BASELINE_STAGE
         shutil.rmtree(stage, ignore_errors=True)
@@ -598,6 +605,7 @@ class Agent:
             if isinstance(exc, StoreError):
                 reason = f"置き場から取ってこられない: {exc}"
             print(f"基準の実験を渡さない: {reason}", file=sys.stderr, flush=True)
+            self._write_not_delivered(baseline, reason, fetched)
             return {
                 "experiment": baseline.experiment,
                 "state": BASELINE_NOT_DELIVERED,
@@ -606,6 +614,29 @@ class Agent:
         finally:
             shutil.rmtree(stage, ignore_errors=True)
         return {"experiment": baseline.experiment, "state": BASELINE_DELIVERED, "detail": ""}
+
+    def _write_not_delivered(self, baseline: BaselineSpec, reason: str, fetched: _Fetched) -> None:
+        """基準の実験の版のディレクトリに理由のファイルを置き、取ってきた入力に足す。
+
+        カードの基準との比べが「出せない（計算機に基準の実験を渡せなかった（理由））」になる
+        （`baseline_source.FileSystemBaselineSource.lookup`。人間の決定 2026-12-20）。取ってきた
+        入力に足すので、手順 7 ではどこにも上げない。置けなければ書きかけを消し、誤りを残して
+        進める（比べは理由なしの「まだ無い」になるだけで、カードは止めない）。
+        """
+        name = f"{baseline.relative}/{NOT_DELIVERED_FILE}"
+        payload = {"schema_version": 1, "experiment": baseline.experiment, "reason": reason}
+        data = (json.dumps(payload, ensure_ascii=False, sort_keys=True, indent=2) + "\n").encode()
+        target = local_path(self.paths.out, name)
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
+        except OSError as exc:
+            # 入力に足さない書きかけが手順 7 で正本に上がらないよう消す。
+            with contextlib.suppress(OSError):
+                target.unlink(missing_ok=True)
+            print(f"基準の実験を渡せなかった理由を置けない: {exc}", file=sys.stderr, flush=True)
+            return
+        fetched.inputs[name] = hashlib.sha256(data).hexdigest()
 
     def _stage_one(self, key: str, stage: Path, name: str, deadline: datetime) -> str:
         if self.system.now() > deadline:

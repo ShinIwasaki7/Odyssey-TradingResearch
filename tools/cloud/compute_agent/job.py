@@ -22,8 +22,11 @@ D45 第18節、人間の決定 2026-12-19）を足したもので、探索の実
 
 **基準の実験の置き場**: `baseline.source_prefix` が空なら研究の置き場の正本
 （`runs/experiments/<基準の実験>/v1/` と `runs/<run の識別子>/`）。Mac から一度だけ上げた正本でない
-共有の写しなら `jobs/shared-baselines/<基準の実験>/<一覧のダイジェスト>/` で、その下に同じ形
-（`runs/experiments/<基準の実験>/v1/…`・`runs/<run の識別子>/…`）で置く。
+共有の写しなら `runs/shared-baselines/<基準の実験>/<一覧のダイジェスト>/` で、その下に同じ形
+（`runs/experiments/<基準の実験>/v1/…`・`runs/<run の識別子>/…`）で置く（人間の決定
+2026-12-20。仕事の置き場 `jobs/` ではなく研究の置き場の `runs/` の下に置く）。正本の版の
+ディレクトリは `runs/experiments/` の下、run の詳細は `runs/<16 進 64 文字>/` の下だけなので、
+`runs/shared-baselines/` の下の物を正本の実験や run の詳細と取り違えない。
 """
 
 from __future__ import annotations
@@ -100,7 +103,7 @@ _TIME_LIMIT_RANGE: Final = (60, 7 * 24 * 3600)
 #: 基準の実験を渡してよい処理の種類（探索の実行だけ。D45 第18節）。
 _BASELINE_KINDS: Final = frozenset({"run"})
 #: Mac から一度だけ上げる、基準の実験の正本でない共有の写しの置き場（上の説明）。
-SHARED_BASELINES_PREFIX: Final = "jobs/shared-baselines/"
+SHARED_BASELINES_PREFIX: Final = "runs/shared-baselines/"
 
 #: 計算機のディスクの大きさ（GiB。型板の 30 GB 〜 権限の上限 200 GB。D37 の仮置き 6）。
 _DISK_RANGE: Final = (30, 200)
@@ -149,7 +152,7 @@ def out_prefix(job_id: str) -> str:
 
 
 def shared_baseline_prefix(experiment: str, digest: str) -> str:
-    """基準の実験の共有の写しの接頭辞（`jobs/shared-baselines/<実験>/<一覧のダイジェスト>/`）。
+    """基準の実験の共有の写しの接頭辞（`runs/shared-baselines/<実験>/<一覧のダイジェスト>/`）。
 
     実験の名前がディレクトリの名前に使えないか、ダイジェストが 16 進 64 文字でなければ `JobError`。
     """

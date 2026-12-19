@@ -24,11 +24,18 @@
   完了 → 比べる（B2）。
   読めない・記録票が鍵と合わない → 出せない（理由）。どれも例外を投げない（カードを止めない。
   仮置き 15 の決定）。
+- **計算機が基準の実験を渡せなかった印**（D45 第18節、人間の決定 2026-12-20）: AWS の計算機の係は、
+  仕事の書式で渡すはずの基準の実験を渡せなかった（ダイジェストの違い・run の詳細の欠け・置き場の
+  失敗・準備の枠の超過・一覧が空）とき、版のディレクトリに理由のファイル
+  （`NOT_DELIVERED_FILE`）を置く。あれば記録票を読む前に「出せない（計算機に基準の実験を渡せ
+  なかった（理由））」を返す（「まだ無い」と区別する）。理由のファイルは計算機の上の作業用の写しに
+  だけ置かれ、研究の置き場には上げない。
 """
 
 from __future__ import annotations
 
 import hashlib
+import json
 from pathlib import Path
 from typing import Final
 
@@ -70,6 +77,7 @@ from odyssey_fx.evaluation.domain.variant import VARIANTS, Paired, Variant
 from odyssey_fx.marketdata.domain.calendar import TradingCalendar
 
 __all__ = [
+    "NOT_DELIVERED_FILE",
     "FileSystemBaselineSource",
     "baseline_experiment_name",
     "baseline_path_run_ids",
@@ -78,6 +86,24 @@ __all__ = [
 
 #: 基準の実験の版（基準の実験は版 1 だけ。D45 §15.2 の通知 A2-N2）。
 BASELINE_VERSION: Final = 1
+#: 計算機の係が基準の実験を渡せなかったときに、その版のディレクトリに置く理由のファイルの名前
+#: （中身は `{"schema_version": 1, "experiment": <基準の実験>, "reason": <理由>}`。上の説明）。
+#: 計算機の係（`tools.cloud.compute_agent.agent`）もこの名前を使う。
+NOT_DELIVERED_FILE: Final = "baseline_not_delivered.json"
+#: 理由のファイルが読めない・形が違うときの理由。
+_UNREADABLE_REASON: Final = "理由を読めない"
+
+
+def _not_delivered_reason(path: Path) -> str:
+    """理由のファイルの `reason`（読めない・形が違えば `_UNREADABLE_REASON`）。"""
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError):
+        return _UNREADABLE_REASON
+    reason = payload.get("reason") if isinstance(payload, dict) else None
+    if not isinstance(reason, str) or not reason:
+        return _UNREADABLE_REASON
+    return reason
 
 
 def baseline_experiment_name(
@@ -145,6 +171,12 @@ class FileSystemBaselineSource:
                 BaselineState.NO_BASELINE,
                 "この実験の成果物の置き場に、鍵の一致する基準の実験が無い（まだ作っていないか、"
                 "別の計算機で走った）",
+            )
+        not_delivered = directory / NOT_DELIVERED_FILE
+        if not_delivered.exists() or not_delivered.is_symlink():
+            return self._missing(
+                BaselineState.UNAVAILABLE,
+                f"計算機に基準の実験を渡せなかった（{_not_delivered_reason(not_delivered)}）",
             )
         manifest_file = directory / EXPERIMENT_MANIFEST_FILE
         if not (manifest_file.exists() or manifest_file.is_symlink()):

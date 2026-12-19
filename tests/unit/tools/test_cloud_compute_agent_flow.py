@@ -21,10 +21,12 @@ import botocore.credentials
 import botocore.session
 import pytest
 
+from odyssey_fx.app.baseline_source import NOT_DELIVERED_FILE
 from tests.fixtures.cloud_compute import BUCKET, FakeObjectStore, FakeSystem
 from tools.cloud import compute_agent
 from tools.cloud.compute_agent import agent as agents
 from tools.cloud.compute_agent.job import (
+    SHARED_BASELINES_PREFIX,
     BaselineSpec,
     JobSpec,
     VersionDirSpec,
@@ -34,6 +36,7 @@ from tools.cloud.compute_agent.job import (
     shared_baseline_prefix,
 )
 from tools.cloud.compute_agent.store import StoreError, file_sha256
+from tools.cloud.compute_agent.upload import upload_other_outputs, upload_runs
 from tools.ops.run_experiment import EXIT_TIMED_OUT
 
 JOB = "card-run-v1-a1"
@@ -855,7 +858,7 @@ def _baseline_writes(s: Setup) -> list[str]:
     return [
         key
         for key in s.store.written()
-        if BASE in key or BASE_RUN in key or key.startswith("jobs/shared-baselines/")
+        if BASE in key or BASE_RUN in key or key.startswith("runs/shared-baselines/")
     ]
 
 
@@ -886,6 +889,7 @@ def test_baseline_is_delivered_and_never_uploaded(tmp_path: Path, shared: bool) 
     for name, data in BASE_RUN_FILES.items():
         assert (out / "runs" / BASE_RUN / name).read_bytes() == data
     assert not (tmp_path / "work" / "baseline_stage").exists()
+    assert not (out / BASE_VD / NOT_DELIVERED_FILE).exists()  # 渡せたときは理由のファイルを置かない
     # 基準の実験の物は 1 つも上げない（正本・staging・共有の写しのどれにも書かない）
     assert _baseline_writes(s) == []
     for key, stored in before.items():
@@ -913,7 +917,21 @@ def _assert_not_delivered(s: Setup, tmp_path: Path, reason: str) -> None:
     assert not (out / BASE_VD / "experiment_outcome.json").exists()
     assert not (out / "runs" / BASE_RUN).exists()
     assert not (tmp_path / "work" / "baseline_stage").exists()
+    # 基準の実験の版のディレクトリに理由のファイルを置く（人間の決定 2026-12-20）
+    reason_file = out / BASE_VD / NOT_DELIVERED_FILE
+    data = reason_file.read_bytes()
+    payload = json.loads(data.decode("utf-8"))
+    assert payload == {
+        "schema_version": 1,
+        "experiment": BASE,
+        "reason": done["baseline"]["detail"],
+    }
+    expected = json.dumps(payload, ensure_ascii=False, sort_keys=True, indent=2) + "\n"
+    assert data == expected.encode("utf-8")
+    # 理由のファイルはどこにも上げない（正本の runs/・共有の写し・仕事の置き場 jobs/ のどれにも）
     assert _baseline_writes(s) == []
+    assert not any(key.endswith(NOT_DELIVERED_FILE) for key in s.store.written())
+    assert not any(key.endswith(NOT_DELIVERED_FILE) for key in s.store.objects)
     # カードは今までどおり走って反映された
     assert s.store.text(VD + "exit_code.txt") == "0\n"
     assert f"runs/{RUN}/manifest.json" in s.store.objects
@@ -1043,3 +1061,109 @@ def test_job_without_baseline_has_no_baseline_key(tmp_path: Path) -> None:
     assert "baseline" not in done and tuple(done) == DONE_KEYS
     assert not (_out(tmp_path) / "runs" / BASE_RUN).exists()
     assert json.loads(s.store.text(f"jobs/{JOB}/job.json"))["schema_version"] == 1
+
+
+def test_not_delivered_reason_file_is_not_uploaded_for_out_prefix_jobs(tmp_path: Path) -> None:
+    """正本に触れない仕事（`jobs/<id>/out/` に置く仕事）でも、理由のファイルは上げない。"""
+    s = Setup(tmp_path)
+    prefix = out_prefix(JOB)
+    s.store.objects.pop(VD + "launch.json")
+    _seed_baseline(s, "")
+    s.put_job(
+        s.spec(
+            output_prefix=prefix,
+            version_dir=VersionDirSpec("exp_a", 1, listing_digest({})),
+            baseline=_baseline_spec(False, listing_digest="0" * 64),
+        )
+    )
+    assert s.agent().run() == agents.EXIT_DONE
+    done = s.done()
+    assert done["status"] == "ok" and done["baseline"]["state"] == agents.BASELINE_NOT_DELIVERED
+    assert (_out(tmp_path) / BASE_VD / NOT_DELIVERED_FILE).is_file()
+    assert _baseline_writes(s) == []
+    assert not any(key.endswith(NOT_DELIVERED_FILE) for key in s.store.written())
+    assert f"{prefix}{VD}exit_code.txt" in s.store.objects
+
+
+def test_reason_file_write_failure_is_cleaned_and_card_runs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """理由のファイルを置けなくても準備の失敗にしない。書きかけは消し、上げない。"""
+    s = Setup(tmp_path)
+    _seed_baseline(s, "")
+    s.put_job(s.spec(baseline=_baseline_spec(False, listing_digest="0" * 64)))
+    original = Path.write_bytes
+
+    def failing(self: Path, data: bytes) -> int:
+        if self.name == NOT_DELIVERED_FILE:
+            original(self, data[:3])
+            raise OSError("偽物の失敗（理由のファイル）")
+        return original(self, data)
+
+    monkeypatch.setattr(Path, "write_bytes", failing)
+    assert s.agent().run() == agents.EXIT_DONE
+    done = s.done()
+    assert done["status"] == "ok" and done["baseline"]["state"] == agents.BASELINE_NOT_DELIVERED
+    assert not (_out(tmp_path) / BASE_VD / NOT_DELIVERED_FILE).exists()
+    assert not any(key.endswith(NOT_DELIVERED_FILE) for key in s.store.written())
+
+
+# --- 共有の写しの置き場 `runs/shared-baselines/` を正本と取り違えない（人間の決定 2026-12-20） ---
+
+
+def test_binding_pattern_does_not_match_shared_copies() -> None:
+    """探索の束縛の記録の形は `runs/experiments/` で始まる名前だけに当たる。"""
+    shared = shared_baseline_prefix(BASE, _base_digest())
+    assert shared.startswith(SHARED_BASELINES_PREFIX) and shared.startswith("runs/")
+    for name in ("search/ledger_execution.json", "search.2/ledger_execution.json"):
+        assert agents._BINDING.fullmatch(BASE_VD + name) is not None
+        assert agents._BINDING.fullmatch(shared + BASE_VD + name) is None
+        assert agents._BINDING.search(shared + BASE_VD + name) is not None  # 部分には当たる
+        assert agents._BINDING.match(shared + BASE_VD + name) is None
+
+
+def test_bindings_fetch_skips_shared_copies(tmp_path: Path) -> None:
+    """探索の束縛の記録を取ってくるときに、共有の写しの下の物を取ってこない（基準の実験の無い
+    仕事）。共有の写しの置き場にも何も書かない。"""
+    s = Setup(tmp_path)
+    shared = shared_baseline_prefix(BASE, _base_digest())
+    _seed_baseline(s, shared)
+    s.store.seed("runs/experiments/other/v2/search/ledger_execution.json", b'{"other": 1}')
+    s.put_job(s.spec(experiment_bindings=True))
+    assert s.agent().run() == agents.EXIT_DONE
+    downloads = [key for op, key in s.store.calls if op == "download"]
+    assert "runs/experiments/other/v2/search/ledger_execution.json" in downloads
+    assert not any(key.startswith(SHARED_BASELINES_PREFIX) for key in downloads)
+    assert not (_out(tmp_path) / "runs" / "shared-baselines").exists()
+    assert not (_out(tmp_path) / BASE_VD).exists()
+    assert not any(key.startswith(SHARED_BASELINES_PREFIX) for key in s.store.written())
+
+
+def test_upload_never_writes_under_shared_copies(tmp_path: Path) -> None:
+    """run の詳細の上げ込みは `runs/<16 進 64 文字>/` だけを見る。ほかの成果物の上げ込みは、
+    共有の写しの置き場の下の物を上げずに `unsupported` に残す（コマンドがそこに書いても）。"""
+    out = tmp_path / "out"
+    shared = shared_baseline_prefix(BASE, _base_digest())
+    run_dir = out / shared / "runs" / BASE_RUN
+    for name, data in BASE_RUN_FILES.items():
+        (run_dir / name).parent.mkdir(parents=True, exist_ok=True)
+        (run_dir / name).write_bytes(data)
+    (out / shared / BASE_VD).mkdir(parents=True)
+    (out / shared / BASE_VD / "experiment_outcome.json").write_bytes(b"{}")
+    store = FakeObjectStore()
+    runs = upload_runs(store, out_root=out, output_prefix="", staging_prefix="s/", inputs={})
+    assert runs.objects == 0 and runs.unsupported == [] and runs.incomplete == []
+    for output_prefix in ("", out_prefix(JOB)):
+        other = upload_other_outputs(
+            store,
+            out_root=out,
+            output_prefix=output_prefix,
+            inputs={},
+            skip_prefixes=(VD,),
+            exclude_names=frozenset(),
+        )
+        assert other.objects == 0
+        assert {item["path"] for item in other.unsupported} == {
+            path.relative_to(out).as_posix() for path in out.rglob("*") if path.is_file()
+        }
+    assert store.written() == []

@@ -7,7 +7,8 @@
    無い → 作っている途中、結末が完了でない → 作れない、記録票が鍵と合わない・読めない → 出せない。
    どれも例外を投げない。基準の実験そのものには口を作らない。版のディレクトリがあっても記録票の
    ファイルが無い（AWS の計算機が束縛の記録だけを落とした）ときは基準がまだ無い。記録票のファイルが
-   あって読めないときは今までどおり出せない。
+   あって読めないときは今までどおり出せない。計算機が基準の実験を渡せなかった理由のファイルが
+   あれば、記録票より先に見て「出せない（計算機に基準の実験を渡せなかった（理由））」。
 4. 事前登録の時点の基準の定義の版（実験設定の `baseline_definition`。D45 §5.2、実装 A-3b）があれば
    その版で鍵を作り、定義の版が上がった後もその版の基準だけを探す。通貨の有無はその版のファイルで
    確かめる（ファイルが無ければ確かめない）。記録の無い実験は、定義が 1 つも無ければ「基準がまだ
@@ -23,6 +24,7 @@
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
@@ -32,6 +34,7 @@ import pytest
 
 from odyssey_fx.app import baseline_source
 from odyssey_fx.app.baseline_source import (
+    NOT_DELIVERED_FILE,
     FileSystemBaselineSource,
     baseline_experiment_name,
     baseline_path_run_ids,
@@ -376,6 +379,95 @@ def test_a_manifest_file_that_cannot_be_read_is_still_unavailable(tmp_path: Path
     found = _missing(source)
     assert found.state is BaselineState.UNAVAILABLE
     assert found.detail == "基準の実験の記録を読めない（KernelValueError）"
+
+
+# --- 計算機が基準の実験を渡せなかった印（理由のファイル。D45 第18節、人間の決定 2026-12-20） -----
+
+
+def _not_delivered(directory: Path, text: str) -> None:
+    (directory / NOT_DELIVERED_FILE).write_text(text, encoding="utf-8")
+
+
+def test_the_not_delivered_file_name_is_shared_with_the_compute_agent() -> None:
+    assert NOT_DELIVERED_FILE == "baseline_not_delivered.json"
+
+
+@pytest.mark.parametrize("with_binding", [False, True])
+def test_a_reason_file_means_unavailable_with_the_reason(
+    tmp_path: Path, with_binding: bool
+) -> None:
+    """理由のファイルがあれば「出せない（計算機に基準の実験を渡せなかった（理由））」。
+
+    束縛の記録だけのディレクトリ（ふだんは「まだ無い」）でも、理由のファイルを先に見る。
+    """
+    source = _source(tmp_path, symbols=["USDJPY"])
+    name = source.key.experiment_name
+    assert name is not None
+    directory = _baseline_directory(tmp_path / "out", name)
+    if with_binding:
+        (directory / "search").mkdir()
+        (directory / "search/ledger_execution.json").write_text("{}", encoding="utf-8")
+    payload = {"schema_version": 1, "experiment": name, "reason": "一覧のダイジェストが違う"}
+    _not_delivered(directory, json.dumps(payload, ensure_ascii=False, sort_keys=True, indent=2))
+    found = _missing(source)
+    assert found.state is BaselineState.UNAVAILABLE
+    assert found.detail == "計算機に基準の実験を渡せなかった（一覧のダイジェストが違う）"
+
+
+def test_a_reason_file_is_read_before_the_manifest(tmp_path: Path) -> None:
+    """記録票のファイルがあっても、理由のファイルがあればそれを返す（記録票を読まない）。"""
+    source = _source(tmp_path, symbols=["USDJPY"])
+    name = source.key.experiment_name
+    assert name is not None
+    directory = _baseline_directory(tmp_path / "out", name)
+    (directory / EXPERIMENT_MANIFEST_FILE).write_text("not json", encoding="utf-8")
+    _not_delivered(directory, json.dumps({"schema_version": 1, "reason": "準備の枠を超えた"}))
+    found = _missing(source)
+    assert found.state is BaselineState.UNAVAILABLE
+    assert found.detail == "計算機に基準の実験を渡せなかった（準備の枠を超えた）"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "not json",
+        "[]",
+        json.dumps({"schema_version": 1}),
+        json.dumps({"reason": 3}),
+        json.dumps({"reason": ""}),
+    ],
+)
+def test_an_unreadable_reason_file_is_still_unavailable(tmp_path: Path, text: str) -> None:
+    source = _source(tmp_path, symbols=["USDJPY"])
+    name = source.key.experiment_name
+    assert name is not None
+    _not_delivered(_baseline_directory(tmp_path / "out", name), text)
+    found = _missing(source)
+    assert found.state is BaselineState.UNAVAILABLE
+    assert found.detail == "計算機に基準の実験を渡せなかった（理由を読めない）"
+
+
+def test_a_reason_file_that_is_not_a_file_is_unreadable(tmp_path: Path) -> None:
+    source = _source(tmp_path, symbols=["USDJPY"])
+    name = source.key.experiment_name
+    assert name is not None
+    (_baseline_directory(tmp_path / "out", name) / NOT_DELIVERED_FILE).mkdir()
+    found = _missing(source)
+    assert found.state is BaselineState.UNAVAILABLE
+    assert found.detail == "計算機に基準の実験を渡せなかった（理由を読めない）"
+
+
+def test_without_a_reason_file_a_directory_without_manifest_is_still_no_baseline(
+    tmp_path: Path,
+) -> None:
+    """理由のファイルも記録票も無い版のディレクトリは、今までどおり「まだ無い」。"""
+    source = _source(tmp_path, symbols=["USDJPY"])
+    name = source.key.experiment_name
+    assert name is not None
+    _baseline_directory(tmp_path / "out", name)
+    found = _missing(source)
+    assert found.state is BaselineState.NO_BASELINE
+    assert found.detail == NO_MANIFEST_DETAIL
 
 
 # --- 基準の根（`baseline_root`。D45 第18節） ------------------------------------------------------

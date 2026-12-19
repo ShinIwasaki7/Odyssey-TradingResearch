@@ -177,9 +177,9 @@ def test_v2_runs_may_be_empty() -> None:
 
 
 def test_shared_baseline_prefix() -> None:
-    assert jobs.SHARED_BASELINES_PREFIX == "jobs/shared-baselines/"
+    assert jobs.SHARED_BASELINES_PREFIX == "runs/shared-baselines/"
     assert jobs.shared_baseline_prefix(BASE, BASE_DIGEST) == (
-        f"jobs/shared-baselines/{BASE}/{BASE_DIGEST}/"
+        f"runs/shared-baselines/{BASE}/{BASE_DIGEST}/"
     )
     with pytest.raises(jobs.JobError, match="名前"):
         jobs.shared_baseline_prefix("../x", BASE_DIGEST)
@@ -200,9 +200,14 @@ def test_shared_baseline_prefix() -> None:
         (_baseline(runs=["x"]), "baseline.runs"),
         (_baseline(runs=[BASE_RUN, BASE_RUN]), "同じ値"),
         (_baseline(runs="f"), "baseline.runs"),
-        (_baseline(source_prefix="jobs/shared-baselines/"), "source_prefix"),
+        (_baseline(source_prefix="runs/shared-baselines/"), "source_prefix"),
         (
-            _baseline(source_prefix=f"jobs/shared-baselines/{BASE}/{'0' * 64}/"),
+            _baseline(source_prefix=f"runs/shared-baselines/{BASE}/{'0' * 64}/"),
+            "source_prefix",
+        ),
+        # 前の置き場（仕事の置き場の下。人間の決定 2026-12-20 で `runs/` の下に移した）は読まない
+        (
+            _baseline(source_prefix=f"jobs/shared-baselines/{BASE}/{BASE_DIGEST}/"),
             "source_prefix",
         ),
         (_baseline(source_prefix=None), "source_prefix"),
