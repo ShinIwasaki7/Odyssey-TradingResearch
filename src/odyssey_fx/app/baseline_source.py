@@ -3,8 +3,13 @@
 `evaluation.application.baseline_comparison.BaselineSource` を、成果物の根（`runs/`）の上で満たす。
 
 - **鍵**（D45 §5.2、仮置き 8 の決定）: 通貨・研究ポリシーの版・研究用 snapshot の組・基準の
-  定義の版。カードの実験の記録票（研究ポリシーの版・組ごとの snapshot）と執行の系列の通貨と、実行の
-  時点のリポジトリの現行の基準の定義（`app.config.baselines`）から作る（実装 A-3 の仮置き）。
+  定義の版。カードの実験の記録票（研究ポリシーの版・組ごとの snapshot）と執行の系列の通貨から作る。
+  基準の定義の名前と版は、**その版を事前登録した時点の現行の定義**（実験設定の
+  `baseline_definition`。記録票の実験設定の本文に残る）から取る（D45 §5.2、決定 A3-3 = B。
+  実装 A-3b）。通貨の有無はその版の定義のファイルで確かめる（ファイルが無ければ確かめずに鍵を
+  作る。基準の実験の有無で決まる）。`baseline_definition` の無い実験（A-3b より前に事前登録した
+  版・生成の時点に定義が無かった版）は、今までどおり実行の時点の現行の定義から取る（実装 A-3b の
+  仮置き）。
 - **基準の実験の識別子**: 基準の事前登録の生成と同じ形（D45 §15.2 の通知 A2-N1。
   `tools/ops/baselines/prereg.py` の `BaselineKey.experiment_id`。試験が同じ字になることを
   確かめる）。
@@ -22,7 +27,11 @@ import hashlib
 from pathlib import Path
 from typing import Final
 
-from odyssey_fx.app.config.baselines import load_baseline_definition
+from odyssey_fx.app.config.baselines import (
+    BaselineDefinitionRef,
+    load_baseline_definition,
+    load_baseline_definition_version,
+)
 from odyssey_fx.app.config.calendars import load_calendar
 from odyssey_fx.app.config.loader import ConfigError
 from odyssey_fx.common.errors import KernelValueError
@@ -178,11 +187,13 @@ def baseline_source_for(
     artifacts_root: Path,
     manifest: ExperimentManifest,
     symbol: str,
+    recorded: BaselineDefinitionRef | None = None,
 ) -> FileSystemBaselineSource | None:
     """カードの実験の基準を探す口。基準の実験そのものには `None`（比べを作らない）。
 
-    鍵の通貨・研究ポリシーの版・snapshot の組は記録票と執行の系列から、基準の定義の名前と版は
-    実行の時点のリポジトリの現行の定義から取る（実装 A-3 の仮置き）。
+    鍵の通貨・研究ポリシーの版・snapshot の組は記録票と執行の系列から取る。基準の定義の名前と版は、
+    `recorded`（事前登録の時点の定義。実験設定の `baseline_definition`）があればそれを、無ければ
+    実行の時点のリポジトリの現行の定義から取る（D45 §5.2、実装 A-3b）。
     """
     if manifest.experiment_name.startswith(BASELINE_EXPERIMENT_PREFIX):
         return None
@@ -200,40 +211,67 @@ def baseline_source_for(
         definition_version=None,
         experiment_name=None,
     )
-    try:
-        definition = load_baseline_definition(repo_root)
-    except (ConfigError, OSError) as exc:
-        return FileSystemBaselineSource(
-            artifacts_root=artifacts_root,
-            key=unknown,
-            problem=(BaselineState.UNAVAILABLE, f"基準の定義を読めない（{type(exc).__name__}）"),
-        )
-    if definition is None:
-        return FileSystemBaselineSource(
-            artifacts_root=artifacts_root,
-            key=unknown,
-            problem=(BaselineState.NO_BASELINE, "基準の定義（configs/baselines/）が無い"),
-        )
-    key = BaselineKeyView(
-        symbol=symbol,
-        research_policy_version=policy,
-        standard_snapshot=standard,
-        candidate_snapshot=candidate,
-        definition=definition.name,
-        definition_version=definition.version,
-        experiment_name=baseline_experiment_name(
-            definition=definition.name,
-            symbol=symbol,
-            policy_version=policy,
-            definition_version=definition.version,
-            standard_snapshot=standard,
-            candidate_snapshot=candidate,
-        ),
-    )
-    if symbol not in definition.symbols:
+    symbols: frozenset[str] | None
+    if recorded is not None:
+        # 事前登録の時点の版（D45 §5.2）。その版のファイルが無くても鍵は作れる（基準の実験の
+        # 有無で決まる）ので、通貨の有無はファイルがあるときだけ確かめる。
+        name, version = recorded.name, recorded.version
+        try:
+            found = load_baseline_definition_version(repo_root, recorded)
+        except (ConfigError, OSError) as exc:
+            return FileSystemBaselineSource(
+                artifacts_root=artifacts_root,
+                key=_key(unknown, name, version),
+                problem=(
+                    BaselineState.UNAVAILABLE,
+                    f"事前登録の時点の基準の定義を読めない（{type(exc).__name__}）",
+                ),
+            )
+        symbols = None if found is None else found.symbols
+    else:
+        try:
+            definition = load_baseline_definition(repo_root)
+        except (ConfigError, OSError) as exc:
+            return FileSystemBaselineSource(
+                artifacts_root=artifacts_root,
+                key=unknown,
+                problem=(
+                    BaselineState.UNAVAILABLE,
+                    f"基準の定義を読めない（{type(exc).__name__}）",
+                ),
+            )
+        if definition is None:
+            return FileSystemBaselineSource(
+                artifacts_root=artifacts_root,
+                key=unknown,
+                problem=(BaselineState.NO_BASELINE, "基準の定義（configs/baselines/）が無い"),
+            )
+        name, version, symbols = definition.name, definition.version, definition.symbols
+    key = _key(unknown, name, version)
+    if symbols is not None and symbol not in symbols:
         return FileSystemBaselineSource(
             artifacts_root=artifacts_root,
             key=key,
             problem=(BaselineState.NO_BASELINE, "基準の定義にこの通貨が無い"),
         )
     return FileSystemBaselineSource(artifacts_root=artifacts_root, key=key)
+
+
+def _key(unknown: BaselineKeyView, name: str, version: int) -> BaselineKeyView:
+    """定義の名前と版の分からない鍵に、名前・版・基準の実験の識別子を入れる。"""
+    return BaselineKeyView(
+        symbol=unknown.symbol,
+        research_policy_version=unknown.research_policy_version,
+        standard_snapshot=unknown.standard_snapshot,
+        candidate_snapshot=unknown.candidate_snapshot,
+        definition=name,
+        definition_version=version,
+        experiment_name=baseline_experiment_name(
+            definition=name,
+            symbol=unknown.symbol,
+            policy_version=unknown.research_policy_version,
+            definition_version=version,
+            standard_snapshot=unknown.standard_snapshot,
+            candidate_snapshot=unknown.candidate_snapshot,
+        ),
+    )

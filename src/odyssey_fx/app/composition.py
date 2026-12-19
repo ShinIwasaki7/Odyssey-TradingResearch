@@ -3084,11 +3084,14 @@ def _run_search_locked(
         variants=variants,
         minute_bars=minute_bars,
         # 基準との比べ（D45 §7.1、実装 A-3）。基準の実験そのものには `None`（比べを作らない）。
+        # 鍵の基準の定義の版は事前登録の時点の版（実験設定の `baseline_definition`。D45 §5.2、
+        # 実装 A-3b）。
         baseline=baseline_source_for(
             repo_root=repo_root,
             artifacts_root=artifacts_root,
             manifest=manifest,
             symbol=str(loaded.body.execution_series.symbol),
+            recorded=None if loaded.search is None else loaded.search.baseline_definition,
         ),
     )
     report: Path | None = None

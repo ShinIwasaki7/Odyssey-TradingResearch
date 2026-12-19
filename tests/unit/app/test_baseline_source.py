@@ -6,6 +6,9 @@
 3. 表 2-B の F5 の列: 定義が無い・通貨が無い・版のディレクトリが無い → 基準がまだ無い、結末記録が
    無い → 作っている途中、結末が完了でない → 作れない、記録票が鍵と合わない・読めない → 出せない。
    どれも例外を投げない。基準の実験そのものには口を作らない。
+4. 事前登録の時点の基準の定義の版（実験設定の `baseline_definition`。D45 §5.2、実装 A-3b）があれば
+   その版で鍵を作り、定義の版が上がった後もその版の基準だけを探す。通貨の有無はその版のファイルで
+   確かめる（ファイルが無ければ確かめない）。記録の無い実験は実行の時点の現行の版。
 
 値はどれも人工の値（成績を読まない）。比べた場合（B2）は結合テスト
 `tests/integration/app/test_search_baseline_comparison.py` が確かめる。
@@ -26,7 +29,7 @@ from odyssey_fx.app.baseline_source import (
     baseline_experiment_name,
     baseline_source_for,
 )
-from odyssey_fx.app.config.baselines import load_baseline_definition
+from odyssey_fx.app.config.baselines import BaselineDefinitionRef, load_baseline_definition
 from odyssey_fx.app.config.loader import ConfigError
 from odyssey_fx.common.errors import KernelValueError
 from odyssey_fx.evaluation.application.baseline_comparison import BaselineMissing
@@ -198,3 +201,77 @@ def test_an_unreadable_baseline_does_not_raise(
 ) -> None:
     found = _with_directory(tmp_path, monkeypatch, KernelValueError("broken"), None)
     assert found.state is BaselineState.UNAVAILABLE
+
+
+# --- 事前登録の時点の基準の定義の版（D45 §5.2、決定 A3-3 = B。実装 A-3b） ----------------------
+
+
+def _recorded_source(
+    tmp_path: Path, recorded: BaselineDefinitionRef | None
+) -> FileSystemBaselineSource:
+    found = baseline_source_for(
+        repo_root=tmp_path / "repo",
+        artifacts_root=tmp_path / "out",
+        manifest=_manifest("c_20261218_card"),
+        symbol="USDJPY",
+        recorded=recorded,
+    )
+    assert found is not None
+    return found
+
+
+def test_after_the_definition_is_raised_the_recorded_version_is_still_used(
+    tmp_path: Path,
+) -> None:
+    """定義の版が上がった後も、事前登録の時点の版の基準を探す（別の版の基準と混ぜない）。"""
+    _write_definition(tmp_path / "repo", "breakout_both_h1", 1, ["USDJPY"])
+    _write_definition(tmp_path / "repo", "breakout_both_h1", 2, ["USDJPY"])
+    recorded = _recorded_source(tmp_path, BaselineDefinitionRef("breakout_both_h1", 1))
+    current = _recorded_source(tmp_path, None)
+    assert (recorded.key.definition, recorded.key.definition_version) == ("breakout_both_h1", 1)
+    assert recorded.key.experiment_name is not None
+    assert "_d1_" in recorded.key.experiment_name
+    # 記録の無い実験（A-3b より前に事前登録した版）は、今までどおり実行の時点の現行の版。
+    assert current.key.definition_version == 2
+    assert current.key.experiment_name is not None and "_d2_" in current.key.experiment_name
+    # 事前登録の時点の版の基準の実験だけを探す（現行の版の基準があっても代えない）。
+    (tmp_path / "out/runs/experiments" / current.key.experiment_name / "v1").mkdir(parents=True)
+    found = _missing(recorded)
+    assert found.state is BaselineState.NO_BASELINE
+    assert "鍵の一致する基準の実験が無い" in found.detail
+
+
+def test_the_recorded_version_is_used_when_its_file_is_gone(tmp_path: Path) -> None:
+    """記録の版のファイルが消えても鍵は作れる（通貨は確かめず、基準の実験の有無で決まる）。"""
+    _write_definition(tmp_path / "repo", "breakout_both_h1", 2, ["EURJPY"])
+    source = _recorded_source(tmp_path, BaselineDefinitionRef("breakout_both_h1", 1))
+    assert source.key.definition_version == 1
+    found = _missing(source)
+    assert found.state is BaselineState.NO_BASELINE
+    assert "鍵の一致する基準の実験が無い" in found.detail
+
+
+def test_the_symbol_is_checked_against_the_recorded_version(tmp_path: Path) -> None:
+    _write_definition(tmp_path / "repo", "breakout_both_h1", 1, ["EURJPY"])
+    _write_definition(tmp_path / "repo", "breakout_both_h1", 2, ["USDJPY", "EURJPY"])
+    found = _missing(_recorded_source(tmp_path, BaselineDefinitionRef("breakout_both_h1", 1)))
+    assert found.state is BaselineState.NO_BASELINE
+    assert found.detail == "基準の定義にこの通貨が無い"
+    assert found.key.definition_version == 1
+
+
+def test_an_unreadable_recorded_definition_does_not_raise(tmp_path: Path) -> None:
+    directory = tmp_path / "repo/configs/baselines"
+    directory.mkdir(parents=True)
+    (directory / "breakout_both_h1_v1.yaml").write_text("schema_version: 9\n", encoding="utf-8")
+    found = _missing(_recorded_source(tmp_path, BaselineDefinitionRef("breakout_both_h1", 1)))
+    assert found.state is BaselineState.UNAVAILABLE
+    assert "事前登録の時点の基準の定義を読めない" in found.detail
+    assert found.key.definition_version == 1
+
+
+def test_a_reference_with_a_wrong_shape_is_refused() -> None:
+    with pytest.raises(ConfigError):
+        BaselineDefinitionRef("Breakout", 1)
+    with pytest.raises(ConfigError):
+        BaselineDefinitionRef("breakout_both_h1", 0)
