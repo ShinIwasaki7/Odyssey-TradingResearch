@@ -503,6 +503,8 @@ class Material:
     counts: dict[str, int] = field(default_factory=dict)
     weeks: dict[str, int] = field(default_factory=dict)
     tick: TickRead | None = None
+    #: 分ごとの系列（第5.2節の 4。値を含む。版管理の外にだけ書く）。
+    series: pl.DataFrame | None = None
 
 
 BarReader = Callable[[str], pl.DataFrame]
@@ -565,19 +567,32 @@ def collect(
     tick_minutes_used = 0
     region = frame.filter(pl.col("region")).select("minute", "spread")
     minutes = tick.minutes if tick is not None else {}
+    region_rows: list[dict[str, Any]] = []
     for minute, spread in region.iter_rows():
+        row: dict[str, Any] = {
+            "minute": minute,
+            "column_points": spread,
+            "material": "none",
+            "missing": "",
+        }
+        region_rows.append(row)
         if spread < 0:
             # 列が負の分は、tick の分でも観測に入れない（第5.3節の表の行をすべての分に当てる）。
             negative += 1
+            row["missing"] = "negative_column"
             continue
         found = minutes.get(minute)
         if found is None:
             no_tick += 1
+            row["missing"] = "no_tick"
             continue
         tick_minutes_used += 1
         s = slot_of(minute)
         cell = days[s]
         reps = tuple(found.rep(r) for r in REPRESENTATIVES)
+        row["material"] = "tick"
+        for name, value in zip(REPRESENTATIVES, reps, strict=True):
+            row[f"tick_{name}"] = _fraction_text(value)
         cell.n_tick += 1
         for name, value in zip(REPRESENTATIVES, reps, strict=True):
             cell.sum_rep[name] = cell.sum_rep.get(name, Fraction(0)) + value
@@ -593,7 +608,44 @@ def collect(
         "observed_day_slots": sum(1 for d in days.values() if d.observed),
     }
     mat.weeks = _week_counts(frame, week_marks, coverage)
+    mat.series = _series(pair, column, region_rows)
     return mat
+
+
+SERIES_SCHEMA: Final[dict[str, pl.DataType | type[pl.DataType]]] = {
+    "pair": pl.String,
+    "minute": pl.Int64,
+    "material": pl.String,
+    "missing": pl.String,
+    "column_points": pl.Int64,
+    **{f"tick_{name}": pl.String for name in REPRESENTATIVES},
+}
+
+
+def _series(pair: str, column: pl.DataFrame, region_rows: list[dict[str, Any]]) -> pl.DataFrame:
+    """分ごとの系列 ``(通貨, UTC の分, 幅, 材料, 欠けの印)`` の行（第5.2節の 4）。
+
+    幅は列のポイント（補正の前）と、tick の分の 5 つの代表値（ポイントの分数の文字列）。
+    補正は値のファイルに書く。材料は ``column``・``tick``・``none``（観測に入れない分）。
+    """
+    col = column.select(
+        pl.lit(pair).alias("pair"),
+        pl.col("minute"),
+        pl.when(pl.col("spread") >= 0)
+        .then(pl.lit("column"))
+        .otherwise(pl.lit("none"))
+        .alias("material"),
+        pl.when(pl.col("spread") >= 0)
+        .then(pl.lit(""))
+        .otherwise(pl.lit("negative_column"))
+        .alias("missing"),
+        pl.col("spread").alias("column_points"),
+        *[pl.lit(None, dtype=pl.String).alias(f"tick_{name}") for name in REPRESENTATIVES],
+    )
+    reg = pl.DataFrame(
+        [{"pair": pair, **r} for r in region_rows], schema=dict(SERIES_SCHEMA), orient="row"
+    )
+    return pl.concat([col.cast(pl.Schema(SERIES_SCHEMA)), reg]).sort("minute")
 
 
 def _week_counts(
@@ -992,11 +1044,27 @@ def survey(inputs: Inputs, out_dir: Path) -> dict[str, Any]:
     return summary
 
 
-def build(inputs: Inputs, params: BuildParams, out_dir: Path, values_out: Path) -> dict[str, Any]:
-    """件数の決まりで分け方を決め、補正を当て、マスの値を ``values_out`` にだけ書く。"""
+def build(
+    inputs: Inputs,
+    params: BuildParams,
+    out_dir: Path,
+    values_out: Path,
+    series_dir: Path,
+) -> dict[str, Any]:
+    """件数の決まりで分け方を決め、補正を当て、マスの値を ``values_out`` にだけ書く。
+
+    分ごとの系列（値を含む）は ``series_dir`` に通貨ごとの parquet で書く。どちらも版管理の外に
+    置く（決定 P8・P9）。記録（manifest）にはハッシュと件数だけを書く。
+    """
     if values_out.exists():
         raise ScanRefused(f"{values_out} は既にある。上書きしない（別の名前で作る）")
     _refuse_existing(out_dir, ["manifest.json"])
+    _refuse_existing(series_dir, ["series_*.parquet"])
+    outputs = [out_dir / "manifest.json"] + [
+        series_dir / f"series_{pair}.parquet" for pair in inputs.materials
+    ]
+    if values_out.resolve() in {path.resolve() for path in outputs}:
+        raise ScanRefused(f"{values_out} は manifest か系列の出力先と同じ。別の場所にする")
     n = required_count(params.delta, params.z, params.p)
     overlaps = _all_overlaps(inputs)
     chosen: dict[str, tuple[str, str]] = {}
@@ -1112,6 +1180,13 @@ def build(inputs: Inputs, params: BuildParams, out_dir: Path, values_out: Path) 
         },
         "pairs": values,
     }
+    series_dir.mkdir(parents=True, exist_ok=True)
+    series_sha: dict[str, str] = {}
+    for pair, m in inputs.materials.items():
+        path = series_dir / f"series_{pair}.parquet"
+        series = m.series if m.series is not None else pl.DataFrame(schema=dict(SERIES_SCHEMA))
+        series.write_parquet(path)
+        series_sha[pair] = _sha256(path)
     values_out.parent.mkdir(parents=True, exist_ok=True)
     text = json.dumps(values_doc, ensure_ascii=False, indent=1, sort_keys=True)
     values_out.write_text(text, encoding="utf-8")
@@ -1124,6 +1199,7 @@ def build(inputs: Inputs, params: BuildParams, out_dir: Path, values_out: Path) 
         "correction_material": material,
         "pairs": manifest_pairs,
         "values_file_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
+        "series_files_sha256": series_sha,
     }
     out_dir.mkdir(parents=True, exist_ok=True)
     _write_json(out_dir / "manifest.json", manifest)
@@ -1286,6 +1362,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         p.add_argument("--out-dir", type=Path, required=True)
         if name == "build":
             p.add_argument("--values-out", type=Path, required=True)
+            p.add_argument("--series-dir", type=Path, required=True)
             p.add_argument("--delta", type=_fraction_arg, required=True)
             p.add_argument("--z", type=_fraction_arg, required=True)
             p.add_argument("--p", type=_fraction_arg, required=True)
@@ -1305,7 +1382,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         args.correction_form,
         args.correction_min_days,
     )
-    manifest = build(inputs, params, args.out_dir, args.values_out)
+    manifest = build(inputs, params, args.out_dir, args.values_out, args.series_dir)
     print(f"幅の表の値: {args.values_out}（SHA-256 {manifest['values_file_sha256']}）")
     print(f"N = {manifest['params']['n']}")
     for pair, p in manifest["pairs"].items():

@@ -11,6 +11,7 @@ from datetime import UTC, date, datetime
 from decimal import Decimal
 from fractions import Fraction
 from pathlib import Path
+from typing import Any
 
 import polars as pl
 import pytest
@@ -457,6 +458,12 @@ def _toy_inputs() -> st.Inputs:
     )
 
 
+def _build(
+    inputs: st.Inputs, params: st.BuildParams, out_dir: Path, values: Path
+) -> dict[str, Any]:
+    return st.build(inputs, params, out_dir, values, out_dir / "series")
+
+
 def _params(form: str, n_delta: Fraction, min_days: int = 1) -> st.BuildParams:
     # z = 2、p = 1/2 のとき N = 1/δ²（切り上げ）。δ = 1 → N = 1、δ = 3/4 → N = 2。
     return st.BuildParams(n_delta, Fraction(2), Fraction(1, 2), "first", form, min_days)
@@ -464,7 +471,7 @@ def _params(form: str, n_delta: Fraction, min_days: int = 1) -> st.BuildParams:
 
 def test_build_values_by_hand_with_the_difference_correction(tmp_path: Path) -> None:
     values = tmp_path / "values.json"
-    manifest = st.build(
+    manifest = _build(
         _toy_inputs(), _params("diff_global", Fraction(3, 4)), tmp_path / "out", values
     )
     # N = 2: 年ごと（2019 の 1 年で 2 日）は満たす。曜日 5 つ（月 1 日・火 1 日）は満たさない。
@@ -489,7 +496,7 @@ def test_build_values_by_hand_with_the_difference_correction(tmp_path: Path) -> 
 
 def test_build_values_by_hand_with_the_ratio_correction(tmp_path: Path) -> None:
     values = tmp_path / "values.json"
-    manifest = st.build(_toy_inputs(), _params("ratio_global", Fraction(1)), tmp_path, values)
+    manifest = _build(_toy_inputs(), _params("ratio_global", Fraction(1)), tmp_path, values)
     # N = 1: 年ごとも曜日 5 つも満たす。
     assert manifest["pairs"]["USDJPY"]["partition"] == {"period": "year", "kinds": "5"}
     doc = json.loads(values.read_text(encoding="utf-8"))
@@ -500,7 +507,7 @@ def test_build_values_by_hand_with_the_ratio_correction(tmp_path: Path) -> None:
 
 def test_build_stops_when_the_correction_material_is_short(tmp_path: Path) -> None:
     with pytest.raises(st.InsufficientMaterial, match="補正の材料"):
-        st.build(
+        _build(
             _toy_inputs(),
             _params("diff_global", Fraction(1), min_days=2),
             tmp_path,
@@ -512,16 +519,14 @@ def test_build_stops_when_the_correction_material_is_short(tmp_path: Path) -> No
 def test_build_stops_when_cells_are_short(tmp_path: Path) -> None:
     # δ = 1/2 → N = 4。マスの観測のある取引日は 2 なので止める。
     with pytest.raises(st.InsufficientMaterial, match="最も粗い"):
-        st.build(
-            _toy_inputs(), _params("diff_global", Fraction(1, 2)), tmp_path, tmp_path / "v.json"
-        )
+        _build(_toy_inputs(), _params("diff_global", Fraction(1, 2)), tmp_path, tmp_path / "v.json")
 
 
 def test_build_does_not_overwrite_a_values_file(tmp_path: Path) -> None:
     values = tmp_path / "values.json"
     values.write_text("{}", encoding="utf-8")
     with pytest.raises(st.ScanRefused):
-        st.build(_toy_inputs(), _params("diff_global", Fraction(1)), tmp_path, values)
+        _build(_toy_inputs(), _params("diff_global", Fraction(1)), tmp_path, values)
     assert values.read_text(encoding="utf-8") == "{}"
 
 
@@ -575,7 +580,7 @@ def test_load_inputs_and_survey_end_to_end_with_artificial_material(tmp_path: Pa
     assert set(inputs.hashes["tick_files"]) == {"USDJPY"}
     # 7 年のカレンダーの開場のマスに対して観測は 2 日だけ → 表は作らずに止まる。
     with pytest.raises(st.InsufficientMaterial):
-        st.build(inputs, _params("diff_global", Fraction(1)), tmp_path / "o", tmp_path / "v.json")
+        _build(inputs, _params("diff_global", Fraction(1)), tmp_path / "o", tmp_path / "v.json")
     summary = st.survey(inputs, tmp_path / "s")
     assert summary["comparison"]["pooled"]["overlap_minutes"] == 1
 
@@ -621,11 +626,54 @@ def test_survey_and_build_refuse_to_overwrite_earlier_outputs(tmp_path: Path) ->
     st.survey(_toy_inputs(), tmp_path / "s")
     with pytest.raises(st.ScanRefused, match="survey.json"):
         st.survey(_toy_inputs(), tmp_path / "s")
-    st.build(_toy_inputs(), _params("diff_global", Fraction(1)), tmp_path / "b", tmp_path / "v1")
+    _build(_toy_inputs(), _params("diff_global", Fraction(1)), tmp_path / "b", tmp_path / "v1")
     before = (tmp_path / "b" / "manifest.json").read_text(encoding="utf-8")
     with pytest.raises(st.ScanRefused, match="manifest.json"):
-        st.build(
-            _toy_inputs(), _params("diff_global", Fraction(1)), tmp_path / "b", tmp_path / "v2"
-        )
+        _build(_toy_inputs(), _params("diff_global", Fraction(1)), tmp_path / "b", tmp_path / "v2")
     assert not (tmp_path / "v2").exists()
     assert (tmp_path / "b" / "manifest.json").read_text(encoding="utf-8") == before
+
+
+def test_build_writes_the_minute_series_outside_the_record(tmp_path: Path) -> None:
+    # 分ごとの系列（第5.2節の 4）: 材料と欠けの印を分ごとに残す。記録にはハッシュだけ。
+    mat = st.collect(
+        "AUDJPY",
+        _bars([(_ts(2019, 3, 12, 10, 0), 7), (_ts(2019, 3, 12, 10, 1), -1)]),
+        JPY_POINT,
+        None,
+        {},
+    )
+    assert mat.series is not None
+    rows = mat.series.select("minute", "material", "missing", "column_points").rows()
+    assert rows == [
+        (_ts(2019, 3, 12, 10, 0), "column", "", 7),
+        (_ts(2019, 3, 12, 10, 1), "none", "negative_column", -1),
+    ]
+    manifest = _build(_toy_inputs(), _params("diff_global", Fraction(1)), tmp_path, tmp_path / "v")
+    assert set(manifest["series_files_sha256"]) == {"USDJPY"}
+    assert (tmp_path / "series" / "series_USDJPY.parquet").is_file()
+
+
+def test_tick_rows_of_the_series_keep_the_five_representatives(tmp_path: Path) -> None:
+    mat = _usdjpy_material(tmp_path)
+    assert mat.series is not None
+    tick_rows = mat.series.filter(pl.col("material") == "tick")
+    assert tick_rows.select("tick_first", "tick_mean").rows() == [("3/1", "3/1")]
+    missing = dict(
+        mat.series.filter(pl.col("material") == "none").select("minute", "missing").rows()
+    )
+    assert missing[_ts(2019, 3, 12, 10, 1)] == "no_tick"
+    assert missing[_ts(2019, 3, 12, 10, 2)] == "negative_column"
+
+
+def test_values_file_must_not_collide_with_the_manifest(tmp_path: Path) -> None:
+    out = tmp_path / "out"
+    with pytest.raises(st.ScanRefused, match="同じ"):
+        st.build(
+            _toy_inputs(),
+            _params("diff_global", Fraction(1)),
+            out,
+            out / "manifest.json",
+            tmp_path / "series",
+        )
+    assert not out.exists()
