@@ -17,6 +17,8 @@ T02 の人工データの作業場（足の 4 本値は取引が起きる人工�
    識別子・結果のダイジェストは同じ（比べは判定の入力にならない）。
 4. レポートの順 9 に小見出し「基準との比べ（判定に使わない）」が取引の診断の後に出て、判定の節
    （順 1〜8）には出ない。基準の実験そのもののレポートは「基準そのもの」と書く。
+5. 事前登録の時点の基準の定義（実験設定の `baseline_definition`。実装 A-3b）を書いた実験も、書かない
+   実験と run の識別子・結果のダイジェスト・選定・判定が同じで、比べの鍵は記録の版から作る。
 
 人工データだけを使う（成績の値は確かめない。差が 0 であること・件数・構造だけを見る）。
 """
@@ -263,3 +265,45 @@ def test_a_comparison_that_cannot_be_made_does_not_stop_the_card(
         report = _report(setup.with_baseline, "card_broken", variant)
         assert report.state is BaselineState.UNAVAILABLE
         assert report.detail is not None and "組み立てられない" in report.detail
+
+
+def test_the_recorded_definition_does_not_change_the_runs_or_the_judgement(
+    setup: _Setup, tmp_path: Path
+) -> None:
+    """事前登録の時点の基準の定義（実験設定の `baseline_definition`。D45 §5.2、実装 A-3b）を書いた
+    実験も、書かない実験と run の識別子・結果のダイジェスト・選定・判定が同じ（D45 §10 の先読みを
+    持ち込まないことの確かめ）。比べの鍵は記録の版から作る。"""
+    experiment = _write(setup.workspace, "card_recorded", setup.candidate)
+    experiment.write_text(
+        experiment.read_text(encoding="utf-8")
+        + 'baseline_definition:\n  definition: "breakout_both_h1"\n  definition_version: 1\n',
+        encoding="utf-8",
+    )
+    out = tmp_path / "recorded"
+    code, output = _run(setup.workspace, experiment, out)
+    assert code == 0, output
+    before = read_experiment_outcome(_version(setup.without, "card_before"))
+    recorded = read_experiment_outcome(_version(out, "card_recorded"))
+    assert before is not None and recorded is not None
+    assert before.search is not None and recorded.search is not None
+    assert before.status is recorded.status
+    assert before.search.combined == recorded.search.combined
+    for variant in VARIANTS:
+        one, two = before.search.variants.of(variant), recorded.search.variants.of(variant)
+        for item in fields(one):
+            if item.name != "path":
+                assert getattr(one, item.name) == getattr(two, item.name), (variant, item.name)
+        assert (one.path.end, one.path.metrics, one.path.trade_count, one.path.final_balance) == (
+            two.path.end,
+            two.path.metrics,
+            two.path.trade_count,
+            two.path.final_balance,
+        )
+        _, runs_before = read_unit_records(_version(setup.without, "card_before"), variant)
+        _, runs_recorded = read_unit_records(_version(out, "card_recorded"), variant)
+        assert {key: (r.run_id, r.result_digest) for key, r in runs_before.items()} == {
+            key: (r.run_id, r.result_digest) for key, r in runs_recorded.items()
+        }
+        report = _report(out, "card_recorded", variant)
+        assert report.key.definition_version == 1
+        assert report.key.experiment_name == setup.baseline_name
