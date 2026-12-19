@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import hashlib
+import shutil
 from pathlib import Path
 from typing import Final
 
@@ -103,6 +104,10 @@ def _body(raw: bytes) -> bytes:
 
 @pytest.mark.parametrize("symbol", ["GBPUSD", "USDJPY"])
 def test_pv6_15_under_v5_the_generated_bytes_are_unchanged(root: Path, symbol: str) -> None:
+    # 4073d37 の木には比較の基準の定義が無かった。生成の時点の基準の定義の版の項目
+    # `baseline_definition`（D45 §5.2、実装 A-3b）は定義があるときだけ足され、ほかのバイト列を
+    # 変えない（`test_hypothesis_cards_generate.py` が確かめる）ので、ここでは定義を除いて比べる。
+    shutil.rmtree(root / "configs/baselines")
     prereg = generate(DirView(root), card=card_bytes(card_data(symbol=symbol)), version=1)
     observed = {path: hashlib.sha256(_body(raw)).hexdigest() for path, raw in prereg.files.items()}
     assert observed == {path: V5_BODIES[path] for path in observed}
