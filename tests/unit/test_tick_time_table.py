@@ -525,3 +525,39 @@ def test_read_close_does_not_read_the_end_of_a_middle_file_as_the_close() -> Non
     keys, bars = _bars([last, later])
     spans = [(file_end - 30 * 86_400_000, file_end), (later - 3 * HOUR * 1000, later + 86_400_000)]
     assert tt.read_close(tt.Week(FRI), keys, bars, spans).reason == "no_weekend_gap"
+
+
+# --- 循環の名指し（PR #510 の仮置き 8 = B） ---------------------------------------------
+
+
+def _mt5_table() -> TimeRuleTable:
+    return load_time_rule_table(REPO / tt.MT5_TABLE, REPO / tt.MT5_APPROVED)
+
+
+def test_named_circular_row_is_circular() -> None:
+    p = tt.partner_of(_mt5_table(), "USDJPY", tt.Week(date(2023, 3, 17)))
+    assert (p.row, p.mark, p.circular) == (3, "confirmed", True)
+
+
+def test_assumed_partner_row_is_not_circular_even_without_a_name() -> None:
+    p = tt.partner_of(_mt5_table(), "USDJPY", tt.Week(FRI), circular_rows={})
+    assert (p.row, p.mark, p.circular) == (1, "assumed_differs", False)
+
+
+def test_confirmed_row_outside_the_names_of_a_listed_version_is_not_circular() -> None:
+    names = {("oanda_mt5_time_rules", 1): frozenset[int]()}
+    p = tt.partner_of(_mt5_table(), "USDJPY", tt.Week(date(2023, 3, 17)), circular_rows=names)
+    assert (p.row, p.circular) == (3, False)
+
+
+def test_confirmed_row_of_an_unlisted_version_stops() -> None:
+    names = {("oanda_mt5_time_rules", 2): frozenset({3})}
+    with pytest.raises(tt.UnlistedConfirmedRow, match="名指し"):
+        tt.partner_of(_mt5_table(), "USDJPY", tt.Week(date(2023, 3, 17)), circular_rows=names)
+
+
+def test_circular_names_cover_exactly_the_confirmed_rows_of_the_approved_mt5_table() -> None:
+    table = _mt5_table()
+    confirmed = {r.row for r in table.rows if r.mark.value == "confirmed"}
+    assert confirmed == {3}
+    assert tt.CIRCULAR_MT5_ROWS[(table.table_id, table.version)] == frozenset({3})

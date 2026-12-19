@@ -30,7 +30,8 @@ D50-13 (b)）による。OANDA が配布した tick の CSV（売値と買値。
 - C5: 通貨ごと・週ごとに判定する。C6: 各行に判定条件の版を書く。
 - C8: 比較材料なし（その週の tick の CSV が手元に無い）・比較不能・判別できない週は
   仮定付き。循環の週（比べ相手の MT5 の週が、配布 CSV との一致を根拠に確認済みになった
-  週）も仮定付き（決定 D50-12）。
+  週）も仮定付き（決定 D50-12）。循環の行は ``CIRCULAR_MT5_ROWS`` で名指しする（PR #510 の
+  仮置き 8 = B）。
 - D12-53 (b): 候補の規則がすべて同じ変換を与える週（両方冬・両方夏）は、証拠があっても
   仮定付き。
 - 決定 D50-13 (b): 比べ相手の MT5 の週が仮定付き（循環ではない）でも比べを数え、確認済みに
@@ -78,7 +79,6 @@ from zoneinfo import ZoneInfo
 
 import polars as pl
 
-from odyssey_fx.app.config.loader import load_yaml_mapping
 from odyssey_fx.app.config.time_rules import load_time_rule_table
 from odyssey_fx.marketdata.adapters.parquet_store import ParquetSnapshotStore
 from odyssey_fx.marketdata.application.quality_access_log import require_partition_read_allowed
@@ -96,6 +96,7 @@ __all__ = [
     "MinuteBar",
     "RawTimeOutOfRange",
     "ScanRefused",
+    "UnlistedConfirmedRow",
     "ShiftStat",
     "Week",
     "compare_week",
@@ -155,7 +156,7 @@ MT5_SNAPSHOTS: Final[Mapping[str, str]] = {
 MT5_TABLE: Final = Path("docs/design/time_rules/time_rule_table_v1.yaml")
 MT5_APPROVED: Final = Path("docs/design/time_rules/approved_time_rule_tables.yaml")
 #: 途中の記録の形の版（変えたら古い記録を使わない）。
-WORK_VERSION: Final = 2
+WORK_VERSION: Final = 3
 CRITERIA: Final = (
     "判定条件 版 2 の読み替え（D50-12 の 5 回目の答え A）・比べ相手の扱い（D50-13 (b)）"
 )
@@ -164,6 +165,13 @@ APPROVAL_NOTE: Final = (
     "作業役が道具 tools/survey/tick_time_table.py の出力から作った案。人間の go"
     "（2026-12-18 23:47 JST「tick の表 go」）の範囲は、道具を走らせて証拠を集めるところまで"
 )
+
+#: 循環になる MT5 の表の行（PR #510 の仮置き 8 = B。2026-12-19 の人間の答え）。表の識別・版 →
+#: 循環の行の番号。版 1 の確認済みの行は行 3 だけで、その根拠は配布 CSV との 4 値の完全一致。
+#: 名指しの無い版の確認済みの行に出会ったら止める（``partner_of``）。
+CIRCULAR_MT5_ROWS: Final[Mapping[tuple[str, int], frozenset[int]]] = {
+    ("oanda_mt5_time_rules", 1): frozenset({3}),
+}
 
 LABEL_CONFIRMED: Final = "確認済み"
 LABEL_ASSUMED: Final = "仮定付き"
@@ -180,6 +188,10 @@ class ScanRefused(RuntimeError):
 
 class RawTimeOutOfRange(ScanRefused):
     """tick の CSV の行の時刻が研究期間の外（2024-01-01 00:00 以降）。"""
+
+
+class UnlistedConfirmedRow(ScanRefused):
+    """比べ相手の MT5 の表の版に循環の名指しが無く、確認済みの行が循環かを決められない。"""
 
 
 # --- 週と規則 ------------------------------------------------------------------------------
@@ -724,22 +736,36 @@ def _iso(seconds: int) -> str:
 
 
 def partner_of(
-    mt5_table: TimeRuleTable, raw_rows: Mapping[int, Mapping[str, Any]], pair: str, week: Week
+    mt5_table: TimeRuleTable,
+    pair: str,
+    week: Week,
+    circular_rows: Mapping[tuple[str, int], frozenset[int]] = CIRCULAR_MT5_ROWS,
 ) -> Partner:
     """週の比べ相手の MT5 の行（月曜〜金曜で同じ行であること）。
 
-    循環は、比べ相手の行が確認済みで、その根拠が配布 CSV との一致のとき（決定 D50-12）。
+    循環は、比べ相手の行が確認済みで、その行が ``circular_rows`` に名指しされているとき
+    （決定 D50-12。見分け方は PR #510 の仮置き 8 = B）。名指しは表の識別・版ごとで、その版の
+    確認済みの行をすべて見たうえで書く。名指しの無い版の確認済みの行に出会ったら、循環かどうかを
+    決めずに止める（``UnlistedConfirmedRow``）。根拠の欄の文の語では見分けない。
     """
     rows = {mt5_table.row_for(pair, week.friday - timedelta(days=d)) for d in range(5)}
     if len(rows) != 1 or None in rows:
         raise ScanRefused(f"{pair} {week.friday} の週が MT5 の表の 1 つの行に収まらない")
     row = next(iter(rows))
     assert row is not None  # noqa: S101 - 上で None を除いた
-    evidence = str(raw_rows[row.row].get("evidence", {}).get("discriminating", ""))
-    confirmed = row.mark is TimeRuleMark.CONFIRMED
-    return Partner(
-        row.row, row.mark.value, row.standard_offset_hours, confirmed and "配布 CSV" in evidence
-    )
+    circular = False
+    if row.mark is TimeRuleMark.CONFIRMED:
+        listed = circular_rows.get((mt5_table.table_id, mt5_table.version))
+        if listed is None:
+            raise UnlistedConfirmedRow(
+                f"比べ相手の MT5 の表 {mt5_table.table_id} 版 {mt5_table.version} の確認済みの行"
+                f" {row.row}（{pair} {week.friday} の週）は、この版の循環の名指し"
+                "（CIRCULAR_MT5_ROWS）が無いので、循環かどうかを決められない。止めた。"
+                "その版の確認済みの行の根拠を人間に見てもらい、名指しを足してから走らせ直す"
+                "（PR #510 の仮置き 8）"
+            )
+        circular = row.row in listed
+    return Partner(row.row, row.mark.value, row.standard_offset_hours, circular)
 
 
 # --- 通貨ごとの観測（途中の記録） ----------------------------------------------------------
@@ -750,7 +776,6 @@ def observe_pair(
     files: Sequence[TickFile],
     reader: MinuteReader,
     mt5_table: TimeRuleTable,
-    raw_rows: Mapping[int, Mapping[str, Any]],
     log: Callable[[str], None] = lambda _m: None,
 ) -> dict[str, Any]:
     """1 通貨の tick の CSV を全部読み、tick のある週の観測を作る（価格は返さない）。"""
@@ -804,7 +829,7 @@ def observe_pair(
             hi - lo,
             read_close(w, keys, bars, merged),
             _without_differences(compare_week(week_bars, mt5, POINTS[pair])),
-            partner_of(mt5_table, raw_rows, pair, w),
+            partner_of(mt5_table, pair, w),
         )
         out_weeks.append(asdict(obs))
     return {"work_version": WORK_VERSION, "pair": pair, "inputs": inputs, "weeks": out_weeks}
@@ -1192,7 +1217,6 @@ def run(
 ) -> dict[str, Any]:
     """通貨ごとに観測を作り（済んだ通貨は途中の記録から読む）、判定して表の案と件数を書く。"""
     mt5_table = load_time_rule_table(repo_root / MT5_TABLE, repo_root / MT5_APPROVED)
-    raw_rows = {int(r["row"]): r for r in load_yaml_mapping(repo_root / MT5_TABLE)["rows"]}
     reader = reader_factory(mt5_table)
     work_dir.mkdir(parents=True, exist_ok=True)
     observations: dict[str, dict[str, Any]] = {}
@@ -1216,7 +1240,7 @@ def run(
                 log(f"{pair}: 途中の記録を使う（{ckpt}）")
                 observations[pair] = payload
                 continue
-        payload = observe_pair(pair, files, reader, mt5_table, raw_rows, log)
+        payload = observe_pair(pair, files, reader, mt5_table, log)
         payload["partner"] = partner
         tmp = ckpt.with_suffix(".json.tmp")
         tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=1), encoding="utf-8")
