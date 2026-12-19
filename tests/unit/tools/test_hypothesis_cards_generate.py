@@ -19,6 +19,7 @@ from typing import Any
 import pytest
 
 from odyssey_fx.app.composition import trial_strategy
+from odyssey_fx.app.config.baselines import BaselineDefinitionRef
 from odyssey_fx.app.config.experiment_v2 import ExperimentV2, load_experiment_v2
 from odyssey_fx.app.config.loader import load_yaml_mapping
 from odyssey_fx.evaluation.domain.metrics import METRIC_SET_VERSIONS
@@ -128,6 +129,8 @@ def test_regeneration_is_byte_identical_and_reads_only_the_given_view(root: Path
         "configs/policies/research/registry.yaml",
         "configs/policies/research/research_policy_v6.yaml",
         "configs/runner/experiment_templates/GBPUSD.yaml",
+        # 事前登録の時点の基準の定義（D45 §5.2、実装 A-3b）。
+        "configs/baselines/breakout_both_h1_v1.yaml",
     ]
     snapshot = DictView({path: (root / path).read_bytes() for path in needed})
     assert regenerate(card=raw, change=None, version=1, head=snapshot) == first
@@ -411,3 +414,129 @@ def test_verification_reports_a_compile_rejection_without_writing(root: Path) ->
     result = verify_preregistration(OverlayView(DirView(root), {}), prereg)
     assert not result.passed
     assert not (root / prereg.experiment_path).exists()
+
+
+# --- 事前登録の時点の基準の定義の版（D45 §5.2、決定 A3-3 = B。実装 A-3b。D25 §3.8 の注記） ------
+
+_BASELINE = "configs/baselines/breakout_both_h1_v1.yaml"
+_BASELINE_BLOCK = b'baseline_definition:\n  definition: "breakout_both_h1"\n  definition_version: '
+
+
+def _raise_baseline_version(root: Path, version: int) -> None:
+    """人工の新しい版の定義（版の数字だけを変えた写し。値と格子は試験に関わらない）。"""
+    text = (root / _BASELINE).read_text(encoding="utf-8")
+    assert text.count("definition_version: 1\n") == 1
+    target = root / f"configs/baselines/breakout_both_h1_v{version}.yaml"
+    target.write_text(
+        text.replace("definition_version: 1\n", f"definition_version: {version}\n"),
+        encoding="utf-8",
+    )
+
+
+def test_the_current_baseline_definition_is_written_and_read_back(root: Path) -> None:
+    raw = card_bytes(card_data())
+    prereg = generate(DirView(root), card=raw, version=1)
+    body = prereg.files[prereg.experiment_path]
+    assert body.endswith(_BASELINE_BLOCK + b"1\n")
+    _write(root, dict(prereg.files))
+    search = _load(root, prereg.experiment_path).search
+    assert search is not None
+    assert search.baseline_definition == BaselineDefinitionRef("breakout_both_h1", 1)
+
+
+def test_without_a_baseline_definition_the_key_is_not_written(root: Path) -> None:
+    raw = card_bytes(card_data())
+    written = generate(DirView(root), card=raw, version=1)
+    (root / _BASELINE).unlink()
+    plain = generate(DirView(root), card=raw, version=1)
+    # 定義が無ければ書かない（ほかのバイト列は同じ。今までの生成物と同じ形）。
+    assert (
+        plain.files[plain.experiment_path] + _BASELINE_BLOCK + b"1\n"
+        == (written.files[written.experiment_path])
+    )
+    assert plain.files[plain.strategy_path] == written.files[written.strategy_path]
+
+
+def test_each_version_records_the_definition_current_at_its_own_preregistration(
+    root: Path,
+) -> None:
+    """版 1 の後に定義の版が上がると、改善の版 2 は新しい版を、版 1 の生成物は古い版を持つ。"""
+    raw = card_bytes(card_data())
+    _taken(root, raw)
+    first = (root / f"configs/experiments/{EXPERIMENT_ID}.yaml").read_bytes()
+    assert first.endswith(_BASELINE_BLOCK + b"1\n")
+    _raise_baseline_version(root, 2)
+    change = _change(
+        1,
+        "PARAMETERS",
+        [
+            {
+                "op": "set_axis_values",
+                "instance": "slow_ema",
+                "parameter": "period",
+                "values": [100, 150],
+            }
+        ],
+    )
+    result = check_change(DirView(root), card=raw, change=change, from_version=1)
+    assert result.passed, result.problems
+    prereg = result.prereg
+    assert prereg is not None
+    assert prereg.files[prereg.experiment_path].endswith(_BASELINE_BLOCK + b"2\n")
+    assert (root / f"configs/experiments/{EXPERIMENT_ID}.yaml").read_bytes() == first
+
+
+@pytest.mark.parametrize("broken", ["two_names", "wrong_shape", "no_file"])
+def test_an_unreadable_baseline_definition_writes_no_key_and_generation_goes_on(
+    root: Path, broken: str
+) -> None:
+    """定義が読めない・名前が 2 つ以上・定義のファイルが 1 つも無い: 道具の失敗にせず、
+    項目を書かずに生成を続ける（D45 §17.2 の決定 A3b-5 = B）。
+
+    ほかのバイト列は定義が無いときと同じ。
+    """
+    raw = card_bytes(card_data())
+    written = generate(DirView(root), card=raw, version=1)
+    if broken == "no_file":
+        (root / _BASELINE).unlink()
+    elif broken == "two_names":
+        text = (root / _BASELINE).read_text(encoding="utf-8")
+        (root / "configs/baselines/other_def_v1.yaml").write_text(
+            text.replace('definition: "breakout_both_h1"', 'definition: "other_def"'),
+            encoding="utf-8",
+        )
+    else:
+        (root / _BASELINE).write_text("schema_version: 9\n", encoding="utf-8")
+    plain = generate(DirView(root), card=raw, version=1)
+    body = plain.files[plain.experiment_path]
+    assert b"baseline_definition" not in body
+    assert body + _BASELINE_BLOCK + b"1\n" == written.files[written.experiment_path]
+
+
+@pytest.mark.parametrize("failing", ["list", "read"])
+def test_a_baseline_definition_that_cannot_be_read_from_the_view_writes_no_key(
+    root: Path, failing: str
+) -> None:
+    """一覧の取得や読み取りが `OSError`（権限が無いなど）でも、項目を書かずに生成を続ける（決定
+    A3b-5 = B。Codex の 4 巡目の指摘）。"""
+    raw = card_bytes(card_data())
+    plain_root = root / "plain"
+    plain_root.mkdir()
+    base = DirView(root)
+
+    class Failing:
+        def read(self, path: str) -> bytes | None:
+            if failing == "read" and path.startswith("configs/baselines/"):
+                raise PermissionError(path)
+            return base.read(path)
+
+        def list(self, prefix: str) -> tuple[str, ...]:
+            if failing == "list" and prefix.startswith("configs/baselines"):
+                raise PermissionError(prefix)
+            return base.list(prefix)
+
+    written = generate(base, card=raw, version=1)
+    failed = generate(Failing(), card=raw, version=1)
+    body = failed.files[failed.experiment_path]
+    assert b"baseline_definition" not in body
+    assert body + _BASELINE_BLOCK + b"1\n" == written.files[written.experiment_path]

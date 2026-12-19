@@ -27,6 +27,13 @@
 - `search_plan`: `{kind: GRID, max_trials: <列挙した試行の数>, axes: <格子>}`。`split`: `STANDARD`。
 - `final_holdout`: 最終検証を予定する宣言を必ず書く（決定 174）。
 - `favored_regimes`: カードにあれば写す（D24 の仮置き 16 が D25 に送った規則。本 PR の仮置き）。
+- `baseline_definition`: 生成の時点の現行の比較の基準の定義の名前と版
+  `{definition, definition_version}`（D45 §5.2、決定 A3-3 = B。実装 A-3b。D25 §3.8 の
+  2026-12-19 の注記）。現行の定義の選び方は基準の事前登録の生成と同じ（決定 A2-Q2。
+  `app.config.baselines.select_baseline_definition`）。`configs/baselines/` に定義が無ければ書かない
+  （今までの生成物とバイト列が同じ）。定義が読めない・名前が 2 つ以上のときも、道具の失敗に
+  せず項目を書かずに生成を続ける（D45 §17.2 の決定 A3b-5 = B。比べは判定に使わず、基準の不具合で
+  カードの一巡を止めない。その版の比べは「出せない（事前登録の記録に版が無い）」になる）。
 - 先頭のコメント: 生成の印（`# generated-by: research_runner card=… card_sha256=…
   generator=…`）と出どころの参照。
 
@@ -46,6 +53,11 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any, Final
 
+from odyssey_fx.app.config.baselines import (
+    BASELINES_DIR,
+    BaselineDefinition,
+    select_baseline_definition,
+)
 from odyssey_fx.app.config.experiment_v2 import standard_metrics
 from odyssey_fx.app.config.loader import ConfigError, load_yaml_mapping
 from odyssey_fx.app.config.research_policy import (
@@ -87,6 +99,7 @@ __all__ = [
     "PreregChecks",
     "Preregistration",
     "Template",
+    "baseline_definition_at",
     "change_path",
     "experiment_path",
     "generate",
@@ -364,6 +377,36 @@ def _comparison_values(choice: PolicyChoice, symbol: str) -> dict[str, Any]:
     }
 
 
+def baseline_definition_at(view: RepoView) -> BaselineDefinition | None:
+    """生成の時点の現行の比較の基準の定義（D45 §5.2、決定 A2-Q2。実装 A-3b）。
+
+    `configs/baselines/` の直下の `.yaml` を `view` から読む。無ければ `None`。読めない・形が違う・
+    名前が 2 つ以上のときも `None`（項目を書かずに生成を続ける。決定 A3b-5 = B。版 1 の取り出しの
+    前の基準の確かめ（実行器の `_baseline_gate`）は変えていない）。
+    """
+    try:
+        return select_baseline_definition(_baseline_files(view))
+    except (OSError, UnicodeDecodeError, ConfigError):
+        # 一覧の取得・読み取り（権限が無いなど）・復号・形の確かめのどれで読めなくても、
+        # 項目を書かずに生成を続ける（決定 A3b-5 = B）。
+        return None
+
+
+def _baseline_files(view: RepoView) -> list[tuple[str, str]]:
+    """`configs/baselines/` の直下の `.yaml` の（ファイルの名前, 本文）。読めなければ例外。"""
+    prefix = f"{BASELINES_DIR}/"
+    files: list[tuple[str, str]] = []
+    for path in view.list(prefix):
+        name = path[len(prefix) :]
+        if "/" in name or not name.endswith(".yaml"):
+            continue
+        raw = view.read(path)
+        if raw is None:  # pragma: no cover - `list` が挙げたファイル
+            raise OSError(f"{path} が無い")
+        files.append((name, raw.decode("utf-8")))
+    return files
+
+
 # --- 版ごとの材料 -----------------------------------------------------------------------
 
 
@@ -513,6 +556,13 @@ def _experiment_document(
     }
     if card.favored_regimes is not None:
         data["favored_regimes"] = list(card.favored_regimes)
+    baseline = baseline_definition_at(view)
+    if baseline is not None:
+        # 事前登録の時点の基準の定義の版（D45 §5.2。比べの鍵はこの版を読む。判定に使わない）。
+        data["baseline_definition"] = {
+            "definition": baseline.name,
+            "definition_version": baseline.version,
+        }
     document = dump_document(data, comments=_comments(card, generator, "実験設定"))
     return document, trials, choice.version
 

@@ -14,6 +14,7 @@
 | `final_holdout` | 探索の実験では必須（`NONE` か `{interval, purpose}`）、単一実行では拒否 |
 | `favored_regimes` | 任意。得意な局面の宣言（局面の名前の列。版 5 以上を指す探索だけ。D24 E12） |
 | `swap_table` | 任意。スワップの値の版の参照 `{version_id, research_part_digest}`（D34 §5.1） |
+| `baseline_definition` | 任意。事前登録の時点の基準の定義（探索だけ。D45 §5.2、A-3b） |
 
 **スワップの値の版の参照**（研究ポリシー第 6 版。D34 §4.2・§5、仮置き 3・4・8【決定】。実装
 PR 6-1）: `swap_table` を書いた実験はスワップを計上する。読込は値の版の参照を実行の本体
@@ -22,6 +23,13 @@ PR 6-1）: `swap_table` を書いた実験はスワップを計上する。読�
 照合しない。読込は `data/` を読まない（値の版が無い・承認前なら run の失敗。D34 §4.2）。
 `swap_table` は実験設定の値として記録票の識別の入力 2 に入り、参照は `ConfigDigest` に入る
 （書かない実験の識別子は変わらない）。
+
+**事前登録の時点の基準の定義**（D45 §5.2、決定 A3-3 = B。実装 A-3b）: カードの事前登録の生成が、
+生成の時点の現行の比較の基準の定義の名前と版を `baseline_definition` に写す。読込は
+`SearchSetting.baseline_definition` に持たせ、基準との比べ（判定に使わない）がその版で鍵を作る。
+実行の本体（`RunBody`）・`ConfigDigest`・`run_id` には入らない（記録票の識別の入力 2 には実験設定の
+値として入る。`favored_regimes` と同じ）。単一実行の実験と `null` は拒否する。書かない実験の読込は
+今までと同じ（比べは、定義があれば「出せない（事前登録の記録に版が無い）」。D45 §17.3）。
 
 `search_plan` / `split` / `final_holdout` の語彙と拒否の正本は D09 §5・§6.1・§5.5 である。
 
@@ -63,6 +71,7 @@ from typing import Annotated, Any, Final, Literal
 
 from pydantic import Field
 
+from odyssey_fx.app.config.baselines import BaselineDefinitionRef
 from odyssey_fx.app.config.calendars import load_calendar, load_timeframes
 from odyssey_fx.app.config.experiment import (
     NO_DELAY_REF,
@@ -265,6 +274,11 @@ class _SwapTableModel(StrictModel):
     research_part_digest: str
 
 
+class _BaselineDefinitionModel(StrictModel):
+    definition: str
+    definition_version: int
+
+
 class _ExperimentV2Model(RunBodyModel):
     schema_version: int
     id: str
@@ -287,6 +301,8 @@ class _ExperimentV2Model(RunBodyModel):
     delay_scenario: _DelayScenarioModel | None = None
     #: 得意な局面の宣言（任意。D24 §5.4・§8.1 の E12、仮置き 16）。
     favored_regimes: list[str] | None = None
+    #: 事前登録の時点の比較の基準の定義（任意。探索だけ。判定に使わない。D45 §5.2、A-3b）。
+    baseline_definition: _BaselineDefinitionModel | None = None
 
 
 # --- 読込結果（外へ出る型）---------------------------------------------------
@@ -332,6 +348,8 @@ class SearchSetting:
       §19.2、仮置き C1-2）。`snapshots` の同じ名前の組と対にする。
     - `favored_regimes`: 得意な局面の宣言（任意。書かなければ `None`。研究ポリシーの版 5 以上を
       指す実験だけが持てる。判定に使わない。D24 §5.4・§8.1 の E12、決定 141）。
+    - `baseline_definition`: 事前登録の時点の比較の基準の定義の名前と版（任意。書かなければ
+      `None`。基準との比べの鍵にだけ使い、判定に使わない。D45 §5.2、決定 A3-3、実装 A-3b）。
     """
 
     plan: SearchPlan
@@ -342,6 +360,7 @@ class SearchSetting:
     lineage: LineageSetting | None
     conversion_snapshots: Paired[SnapshotRef] | None = None
     favored_regimes: tuple[RegimeLabel, ...] | None = None
+    baseline_definition: BaselineDefinitionRef | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -765,6 +784,11 @@ def _validated(
             f"{path}: `swap_table` に null は書けない。スワップを計上しない実験は `swap_table` を"
             " 書かない形だけで表す（D34 §5.1）"
         )
+    if "baseline_definition" in payload and payload["baseline_definition"] is None:
+        raise ConfigError(
+            f"{path}: `baseline_definition` に null は書けない。事前登録の時点の基準の定義が無い"
+            "実験は `baseline_definition` を書かない形だけで表す（D45 §5.2、実装 A-3b）"
+        )
     model = validate(_ExperimentV2Model, payload, path)
     require_schema_version(model.schema_version, _SCHEMA_VERSION, path)
 
@@ -844,6 +868,11 @@ def _check_search_keys(model: _ExperimentV2Model, payload: Mapping[str, Any], pa
             raise ConfigError(
                 f"{path}: `favored_regimes`（得意な局面の宣言）は局面を表示する探索の実験だけに"
                 "書ける（D24 §5.4・§8.1 の検査 E12）"
+            )
+        if "baseline_definition" in payload:
+            raise ConfigError(
+                f"{path}: `baseline_definition`（事前登録の時点の基準の定義）は基準との比べを作る"
+                "探索の実験だけに書ける（D45 §5.2・§7.1、実装 A-3b）"
             )
     if searching != (model.split != SPLIT_NONE):
         raise ConfigError(
@@ -983,6 +1012,17 @@ def _require_metric_set(standard: EvaluationStandard, metric_set_version: int, p
             f" {metric_set_version} に無い。`evaluation.metric_set_version` を、その指標を持つ版"
             "（版 3 の研究ポリシーは指標集合 3）にすること（D07 §5.6。実装 PR の仮置き 53）"
         )
+
+
+def _baseline_definition_of(model: _ExperimentV2Model, path: Path) -> BaselineDefinitionRef | None:
+    """事前登録の時点の基準の定義（任意。D45 §5.2、決定 A3-3、実装 A-3b）。"""
+    written = model.baseline_definition
+    if written is None:
+        return None
+    try:
+        return BaselineDefinitionRef(name=written.definition, version=written.definition_version)
+    except ConfigError as exc:
+        raise ConfigError(f"{path}: `baseline_definition` を読めない: {exc}") from exc
 
 
 def _favored_regimes_of(
@@ -1395,6 +1435,7 @@ def _search_setting_of(
         # 確かめ済み（仮置き C1-3）。
         conversion_snapshots=conversion,
         favored_regimes=_favored_regimes_of(model, standard, path),
+        baseline_definition=_baseline_definition_of(model, path),
     )
 
 
