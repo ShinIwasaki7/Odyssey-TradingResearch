@@ -836,3 +836,33 @@ def test_short_session_keeps_the_ny_17_boundary_of_the_trading_day() -> None:
     mat = st.collect("AUDJPY", _bars([(closed, 3), (opened, 4)]), JPY_POINT, None, {})
     cell = mat.days[st.Slot(date(2018, 12, 25), 0)]
     assert (cell.records, cell.n_col, cell.sum_col) == (2, 2, 7)
+
+
+def test_per_pair_correction_stops_for_a_tick_pair_without_material(tmp_path: Path) -> None:
+    # 通貨ごとのまとめ方で、tick のある通貨に重なりの分が無いときは、まとめた値に代えずに止める
+    # （Codex の指摘。2 回目の答え 4 = B・8 = A）。
+    mon = date(2019, 3, 4)
+    fit = st.correction(
+        [_ov("USDJPY", mon, 0, 2, _same(4))],
+        "ratio_global",
+        "first",
+        "3",
+        pooling="per_pair",
+        ratio_agg="day_mean_ratio",
+    )
+    assert fit.value("USDJPY", None) == 2
+    assert fit.value("AUDJPY", None) == 2  # tick の無い通貨はまとめた値
+    with pytest.raises(st.InsufficientMaterial):
+        fit.value("EURUSD", None)  # tick のある通貨で材料が無い
+    inputs = _toy_inputs()
+    eurusd = st.Material(
+        pair="EURUSD", point=Decimal("0.00001"), days=dict(inputs.materials["USDJPY"].days)
+    )
+    inputs.materials["EURUSD"] = eurusd
+    with pytest.raises(st.InsufficientMaterial, match="補正の材料"):
+        _build(
+            inputs,
+            _params("ratio_global", Fraction(3, 4), pooling="per_pair"),
+            tmp_path / "out",
+            tmp_path / "v.json",
+        )

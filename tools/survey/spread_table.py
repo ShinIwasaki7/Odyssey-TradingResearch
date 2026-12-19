@@ -898,7 +898,9 @@ def correction(
         pair: _measure(
             [o for o in overlaps if o.pair == pair], form, index, kind_set, key, ratio_agg
         )
-        for pair in sorted({o.pair for o in overlaps})
+        # tick のある通貨は、重なりの分が無くても自分の通貨の表を持つ（空なら当てるときに止まる。
+        # まとめた値に黙って代えない。2 回目の答え 4・8）。
+        for pair in sorted(set(TICK_PAIRS) | {o.pair for o in overlaps})
     }
     if pooling == "per_pair":
         return Fit(_measure(overlaps, form, index, kind_set, key, ratio_agg), by_pair)
@@ -1218,8 +1220,8 @@ def build(
     ckey = params.correction_key
     pooling = params.correction_pooling
     own_pairs = (
-        {o.pair for o in overlaps} if pooling == "per_pair" else set()
-    )  # 自分の通貨の材料で測る通貨
+        set(TICK_PAIRS) & set(inputs.materials) if pooling == "per_pair" else set()
+    )  # 自分の通貨の材料で測る通貨（重なりの分の有無で減らさない）
     fits: dict[str, Fit] = {}
     material: dict[str, dict[str, int]] = {}
     for kinds in sorted({k for _s, k in chosen.values()}):
