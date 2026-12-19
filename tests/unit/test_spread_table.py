@@ -805,3 +805,34 @@ def test_pooled_correction_does_not_measure_each_pair() -> None:
                 pooling=pooling,
                 ratio_agg="day_mean_ratio",
             )
+
+
+def test_short_session_keeps_the_ny_17_boundary_of_the_trading_day() -> None:
+    # 短縮のセッション（カレンダー fx_ny17_oanda 版 1: 2018-12-25 の 17:00〜17:10 は東京サーバーの
+    # 再開の遅れで閉場）。取引日の境目は休場と短縮によらず NY 17:00
+    # （D50 第4.2節、第0.3節の v0.7 の注記）。
+    calendar = load_calendar(REPO / st.CALENDAR)
+    # 2018-12-25 17:00 NY = 22:00 UTC（冬時間）。17:05 は閉場、17:10 から開場。
+    closed, opened = _ts(2018, 12, 25, 22, 5), _ts(2018, 12, 25, 22, 10)
+    assert not calendar.is_open(UtcTime(datetime.fromtimestamp(closed, UTC)))
+    assert calendar.is_open(UtcTime(datetime.fromtimestamp(opened, UTC)))
+    # どちらの分も、火曜 17:00 に始まる取引日の 17:00〜17:15 のマス（番号 0）に入る。
+    for minute in (closed, opened):
+        s = st.slot_of(minute)
+        assert (s.start_date, s.slot, st.kind_of("3", s.start_weekday)) == (
+            date(2018, 12, 25),
+            0,
+            "middle",
+        )
+    # カレンダーの件数: 番号 0 のマスは 17:10〜17:15 の開場の分を含むので数える。
+    # 12-24 に始まる取引日（12-25 の取引日単位の休場）はどのマスにも入らない。
+    slots = st.calendar_slots(calendar, _ts(2018, 12, 23), _ts(2018, 12, 29))
+    assert st.Slot(date(2018, 12, 25), 0) in slots
+    assert not any(s.start_date == date(2018, 12, 24) for s in slots)
+    # 日曜・火曜・水曜・木曜に始まる 4 取引日 × 96。
+    assert len(slots) == 4 * 96
+    # 閉場の分に 1 分足の記録があっても、同じマスの記録として数える
+    # （観測に入れるかは列の値で決まる）。
+    mat = st.collect("AUDJPY", _bars([(closed, 3), (opened, 4)]), JPY_POINT, None, {})
+    cell = mat.days[st.Slot(date(2018, 12, 25), 0)]
+    assert (cell.records, cell.n_col, cell.sum_col) == (2, 2, 7)
