@@ -784,3 +784,24 @@ def test_values_file_must_be_outside_the_record_and_series_folders(
             )
     assert not out.exists()
     assert not (tmp_path / "series").exists()
+
+
+def test_pooled_correction_does_not_measure_each_pair() -> None:
+    # まとめて 1 つの倍率は、通貨ごとの列の平均が 0 でも測れる（Codex の指摘）。
+    # 同じ取引日・同じ鍵に USDJPY（列 2、tick 4）と EURUSD（列 0、tick 2）: まとめた倍率は
+    # 日ごとの平均の比 = (4 + 2) / (2 + 0) = 3。
+    mon = date(2019, 3, 4)
+    overlaps = [_ov("USDJPY", mon, 0, 2, _same(4)), _ov("EURUSD", mon, 0, 0, _same(2))]
+    fit = st.correction(overlaps, "ratio_global", "first", "3", ratio_agg="day_mean_ratio")
+    assert fit.value("AUDJPY", None) == 3
+    # 通貨ごとに測るまとめ方では、EURUSD の倍率を測れないので止まる。
+    for pooling in ("per_pair", "equal_weight"):
+        with pytest.raises(st.InsufficientMaterial):
+            st.correction(
+                overlaps,
+                "ratio_global",
+                "first",
+                "3",
+                pooling=pooling,
+                ratio_agg="day_mean_ratio",
+            )

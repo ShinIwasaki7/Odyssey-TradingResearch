@@ -891,19 +891,20 @@ def correction(
     if form.startswith("ratio") != (ratio_agg is not None):
         raise ValueError("倍率のまとめ方は、倍率の形のときだけ渡す")
     index = REPRESENTATIVES.index(rep)
-    pooled = _measure(overlaps, form, index, kind_set, key, ratio_agg)
+    # 測るのは、選んだまとめ方が使う物だけ（使わない測りが止まって、使う値まで止めないため）。
+    if pooling == "pooled":
+        return Fit(_measure(overlaps, form, index, kind_set, key, ratio_agg), {})
     by_pair = {
         pair: _measure(
             [o for o in overlaps if o.pair == pair], form, index, kind_set, key, ratio_agg
         )
         for pair in sorted({o.pair for o in overlaps})
     }
-    if pooling == "pooled":
-        return Fit(pooled, {})
     if pooling == "per_pair":
-        return Fit(pooled, by_pair)
+        return Fit(_measure(overlaps, form, index, kind_set, key, ratio_agg), by_pair)
+    keys = {k for table in by_pair.values() for k in table}
     equal: dict[CorrKey, Fraction] = {}
-    for k in pooled:
+    for k in sorted(keys, key=json.dumps):
         values = [table[k] for table in by_pair.values() if k in table]
         equal[k] = sum(values, Fraction(0)) / len(values)
     return Fit(equal, {})
