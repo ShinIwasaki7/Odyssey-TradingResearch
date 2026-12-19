@@ -1129,6 +1129,10 @@ def test_the_allowed_list_names_the_design_commands_only() -> None:
     )
     assert unlisted_command(["aws", "s3", "cp"], head) == "aws"
     assert unlisted_command([], head) == "（空のコマンド）"
+    # 道具のモジュールは、基準の実験の共有の写しを上げる道具だけ（D45 第18節の仮置き 3）。
+    tool = ["uv", "run", "--frozen", "python", "-m"]
+    assert unlisted_command([*tool, "tools.ops.baselines.share", "--repo", "x"], head) is None
+    assert unlisted_command([*tool, "tools.ops.other"], head) == "python -m tools.ops.other"
 
 
 def test_a_bundle_that_needs_files_outside_the_allowed_list_stops_everything(

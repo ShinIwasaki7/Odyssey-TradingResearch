@@ -14,7 +14,11 @@
 4. 研究の置き場から、snapshot・スワップの値の版・版のディレクトリ（一覧のダイジェストが仕事の
    書式と同じことを確かめる）・元の run の詳細・（探索なら）全部の実験の版の束縛の記録を取って
    くる。前の版の run の詳細は取ってこない（仮置き 13）。起動から 1 時間（準備の枠）を超えたら
-   `prepare_failed`。
+   `prepare_failed`。その後、仕事の書式（版 2）に基準の実験があれば、その版のディレクトリと run の
+   詳細を作業場の仮置きの場所に取ってきて一覧のダイジェストを確かめ、そろえば成果物の基点の下に移す
+   （D45 第18節、人間の決定 2026-12-19）。取ってこられない・ダイジェストが違う・run の詳細が欠ける・
+   準備の枠を超えたときは**準備の失敗にせず**、基準の実験なしで進める（基準の実験の不具合でカードを
+   止めない）。移した物は取ってきた入力として扱い、手順 7 で上げない。
 5. 電源を切る予約を「コマンドの起動 ＋ 上限 ＋ 図の段の枠 30 分 ＋ 上げ込み 1 時間 ＋ 10 分」に
    置き直す。置き直せなければコマンドを走らせず `prepare_failed` で終わる（起動の手順の最初の
    予約は起動から 70 分なので、長い仕事は結果ごと失われる。人間の決定 2026-12-07。D37 §5.2.1 の
@@ -34,7 +38,9 @@
    ディレクトリだけ（仮置き 47。再現の仕事なら何も反映しない。人間の決定 2026-12-14）。最後に
    `done.json`。上げきれない物（書き終わっていない run の詳細・ふつうのファイルでない物）が
    あれば、完成した物は反映したうえで `done.json` の `status` を `failed` にし、終了コード 6 で
-   終わる（人間の決定 2026-12-07。D37 §5.2.1 の 16）。
+   終わる（人間の決定 2026-12-07。D37 §5.2.1 の 16）。基準の実験のある仕事の `done.json` にだけ
+   `baseline`（実験の名前・渡せたか `delivered`／`not_delivered`・渡せなかった理由）を書く（D45
+   第18節）。実行器（`parse_done`）は読まない。
 8. 反映できなければ間隔を空けて、手順 7 の始まりから 1 時間までやり直す。
 
 印を置く場所（本 PR の仮置き）: 探索の実行（`run`）の `started_at_utc.txt`・`exit_code.txt`・
@@ -59,6 +65,7 @@ import math
 import os
 import re
 import resource
+import shutil
 import signal
 import subprocess
 import sys
@@ -82,6 +89,7 @@ from tools.cloud.compute_agent.job import (
     PREPARE_FAILED_FILE,
     REFLECT_PLAN_FILE,
     STARTED_FILE,
+    BaselineSpec,
     JobError,
     JobSpec,
     job_key,
@@ -99,14 +107,19 @@ from tools.cloud.compute_agent.store import (
 )
 from tools.cloud.compute_agent.system import System, SystemError_
 from tools.cloud.compute_agent.upload import (
+    EVALUATION_DIRECTORY,
     RUN_MANIFEST,
+    RUN_RESULT,
     UploadResult,
+    evaluation_result_digest,
     upload_other_outputs,
     upload_runs,
 )
 from tools.ops.run_experiment import EXIT_NOT_STARTED, EXIT_TIMED_OUT
 
 __all__ = [
+    "BASELINE_DELIVERED",
+    "BASELINE_NOT_DELIVERED",
     "BUCKET_TAG",
     "CHARTS_WINDOW_SECONDS",
     "EXIT_DONE",
@@ -147,6 +160,11 @@ LEDGER_UNCHANGED: Final = "unchanged"
 LEDGER_CHANGED: Final = "changed"
 LEDGER_UNVERIFIED: Final = "unverified"
 
+#: `done.json` の `baseline` の `state`（基準の実験を渡せたか。D45 第18節。記録だけで、失敗には
+#: しない）。
+BASELINE_DELIVERED: Final = "delivered"
+BASELINE_NOT_DELIVERED: Final = "not_delivered"
+
 #: 時間の枠（D37 の仮置き 27）。
 PREPARE_SECONDS: Final = 3600
 #: 図の段の枠（30 分。もとは包みの図の段の時間の上限と同じ値）。図の段は止めた（D41 §5 の 3・4）
@@ -185,6 +203,8 @@ _NO_VERSION_DIR_REFLECTION: Final = frozenset({"reproduce"})
 #: 実行器（`parse_done`）は読まない。
 VERSION_DIR_SKIPPED: Final = "version_dir_skipped"
 _PREPARE_OVER: Final = "準備の枠（起動から 1 時間）を超えた（D37 §5.2 の手順 4）"
+#: 基準の実験を取ってくる仮置きの場所（作業場の下。成果物の基点の外）。
+_BASELINE_STAGE: Final = "baseline_stage"
 
 
 #: 台帳の置き場のバケットの名前から、その置き場を読む口を作る（計算機の上では計算機の役割）。
@@ -193,6 +213,10 @@ LedgerStoreFactory = Callable[[str], ObjectStore]
 
 class PrepareFailed(Exception):
     """準備（手順 1〜4 と手順 5 の予約の置き直し）が成り立たない（`prepare_failed.json`）。"""
+
+
+class _BaselineUnavailable(Exception):
+    """基準の実験を渡せない（準備の失敗にしない。D45 第18節）。"""
 
 
 @dataclass(frozen=True, slots=True)
@@ -286,6 +310,43 @@ def _group_alive(group: int) -> bool:
     return True
 
 
+def _require_complete_run(run_dir: Path, shown: str) -> None:
+    """基準の run の詳細が書き終わっているか（手順 7 の上げ込みと同じ見方。D45 第18節）。
+
+    `manifest.json` と `result.json` が JSON の対応表として読め、評価の成果物ごとに
+    `evaluation.json` の `result_digest` が読めること。欠けていれば `_BaselineUnavailable`
+    （手順 7 が書きかけの run として `failures` に載せ、カードを失敗にしないため）。
+    """
+    if not (run_dir / RUN_MANIFEST).is_file():
+        raise _BaselineUnavailable(f"基準の run の詳細 {shown} が無い（{RUN_MANIFEST} が無い）")
+    for name in (RUN_MANIFEST, RUN_RESULT):
+        try:
+            payload = json.loads((run_dir / name).read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, ValueError):
+            payload = None
+        if not isinstance(payload, dict):
+            raise _BaselineUnavailable(f"基準の run の詳細 {shown} の {name} が読めない")
+    eval_root = run_dir / EVALUATION_DIRECTORY
+    if eval_root.is_dir():
+        for eval_dir in sorted(eval_root.iterdir()):
+            try:
+                evaluation_result_digest(eval_dir)
+            except (OSError, UnicodeDecodeError, ValueError) as exc:
+                raise _BaselineUnavailable(
+                    f"基準の run の詳細 {shown} の評価の成果物が読めない: {exc}"
+                ) from exc
+
+
+def _first_missing_dir(root: Path, directory: Path) -> Path | None:
+    """`root` から `directory` までのうち、まだ無い一番上のディレクトリ（全部あれば `None`）。"""
+    current = root
+    for part in directory.relative_to(root).parts:
+        current = current / part
+        if not current.exists():
+            return current
+    return None
+
+
 def _sha_or_none(path: Path) -> str | None:
     try:
         return file_sha256(path)
@@ -299,6 +360,9 @@ class _Fetched:
 
     inputs: dict[str, str] = field(default_factory=dict)
     baseline: dict[str, Baseline] = field(default_factory=dict)
+    #: 基準の実験を渡せたか（`done.json` の `baseline`。基準の実験の無い仕事では `None`）。
+    #: 上の `baseline` はその仕事の版のディレクトリの控えで、基準の実験とは別。
+    baseline_delivery: dict[str, str] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -512,7 +576,103 @@ class Agent:
                         raise PrepareFailed(_PREPARE_OVER)
         except (StoreError, ValueError) as exc:
             raise PrepareFailed(f"入力を取ってこられない: {exc}") from exc
+        if job.baseline is not None:
+            fetched.baseline_delivery = self._fetch_baseline(job.baseline, fetched, deadline)
         return fetched
+
+    def _fetch_baseline(
+        self, baseline: BaselineSpec, fetched: _Fetched, deadline: datetime
+    ) -> dict[str, str]:
+        """基準の実験を取ってくる（D45 第18節）。`done.json` の `baseline` の中身を返す。
+
+        仮置きの場所に全部を取ってきて確かめてから、成果物の基点の下に移す。渡せないときは
+        仮置きの場所を捨て、準備の失敗にせずに理由だけを返す（基準の実験なしでコマンドを走らせる）。
+        """
+        stage = self.paths.work / _BASELINE_STAGE
+        shutil.rmtree(stage, ignore_errors=True)
+        try:
+            staged = self._stage_baseline(baseline, stage, deadline)
+            self._move_baseline(stage, staged, fetched)
+        except (_BaselineUnavailable, StoreError, ValueError, OSError) as exc:
+            reason = str(exc)
+            if isinstance(exc, StoreError):
+                reason = f"置き場から取ってこられない: {exc}"
+            print(f"基準の実験を渡さない: {reason}", file=sys.stderr, flush=True)
+            return {
+                "experiment": baseline.experiment,
+                "state": BASELINE_NOT_DELIVERED,
+                "detail": reason,
+            }
+        finally:
+            shutil.rmtree(stage, ignore_errors=True)
+        return {"experiment": baseline.experiment, "state": BASELINE_DELIVERED, "detail": ""}
+
+    def _stage_one(self, key: str, stage: Path, name: str, deadline: datetime) -> str:
+        if self.system.now() > deadline:
+            raise _BaselineUnavailable("準備の枠（起動から 1 時間）を超えた")
+        return self.store.download(key, local_path(stage, name))
+
+    def _stage_baseline(
+        self, baseline: BaselineSpec, stage: Path, deadline: datetime
+    ) -> dict[str, str]:
+        """仮置きの場所に取ってきて確かめる。成果物の基点からの相対の名前と SHA-256 を返す。"""
+        staged: dict[str, str] = {}
+        relative = str(baseline.relative)
+        prefix = baseline.remote_prefix()
+        listed: dict[str, str] = {}
+        for info in self.store.list(prefix):
+            name = info.key[len(prefix) :]
+            if not name or name.endswith("/"):
+                continue
+            sha = self._stage_one(info.key, stage, f"{relative}/{name}", deadline)
+            listed[name] = sha
+            staged[f"{relative}/{name}"] = sha
+        if not listed:
+            raise _BaselineUnavailable("基準の実験の版のディレクトリが置き場に無い（一覧が空）")
+        if listing_digest(listed) != baseline.listing_digest:
+            raise _BaselineUnavailable("基準の実験の版のディレクトリの一覧のダイジェストが違う")
+        for run_id in baseline.runs:
+            run_prefix = baseline.run_prefix(run_id)
+            local = f"runs/{run_id}/"
+            for info in self.store.list(run_prefix):
+                name = info.key[len(run_prefix) :]
+                if not name or name.endswith("/"):
+                    continue
+                staged[local + name] = self._stage_one(info.key, stage, local + name, deadline)
+            _require_complete_run(stage / "runs" / run_id, local)
+        if self.system.now() > deadline:
+            raise _BaselineUnavailable("準備の枠（起動から 1 時間）を超えた")
+        return staged
+
+    def _move_baseline(self, stage: Path, staged: Mapping[str, str], fetched: _Fetched) -> None:
+        """確かめた物を成果物の基点の下に移し、取ってきた入力に足す（手順 7 で上げない）。
+
+        同じ名前の物（探索の束縛の記録）は上書きする。途中で移せなくなったら、移した物のうち
+        前から無かった物と、移すために作ったディレクトリを消して入力からも外す（中途半端な基準の
+        実験をコマンドに見せず、空の run の詳細を手順 7 で書きかけの run にしない）。
+        """
+        out = self.paths.out
+        moved: list[str] = []
+        created: list[Path] = []
+        try:
+            for name, sha in sorted(staged.items()):
+                target = local_path(out, name)
+                existed = target.exists()
+                missing = _first_missing_dir(out, target.parent)
+                if missing is not None:
+                    created.append(missing)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                os.replace(local_path(stage, name), target)
+                fetched.inputs[name] = sha
+                if not existed:
+                    moved.append(name)
+        except OSError:
+            for name in moved:
+                local_path(out, name).unlink(missing_ok=True)
+                fetched.inputs.pop(name, None)
+            for directory in reversed(created):
+                shutil.rmtree(directory, ignore_errors=True)
+            raise
 
     def _ledger_declaration(self) -> TrialLedgerStoreDeclaration:
         try:
@@ -772,6 +932,9 @@ class Agent:
             **({VERSION_DIR_SKIPPED: True} if job.kind in _NO_VERSION_DIR_REFLECTION else {}),
             "conflicts": [*total.conflicts, *conflicts],
             "incomplete_runs": total.incomplete,
+            **(
+                {} if fetched.baseline_delivery is None else {"baseline": fetched.baseline_delivery}
+            ),
             **extra,
             "s3_trial_ledger": dict(s3_ledger),
             "finished_at_utc": _iso(self.system.now()),

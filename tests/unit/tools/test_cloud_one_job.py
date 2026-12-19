@@ -134,6 +134,14 @@ def _spec(repo: tuple[Path, str]) -> Any:
     return one_job.build_job(_request(commit), experiment_id="strategy_a", version=3)
 
 
+def test_build_job_still_writes_format_version_1(repo: tuple[Path, str]) -> None:
+    """手で 1 本出す道具は基準の実験を渡さないので、仕事の書式は版 1 のまま（D45 第18節）。"""
+    spec = _spec(repo)
+    assert spec.baseline is None
+    payload = json.loads(one_job._job_bytes(spec))
+    assert payload["schema_version"] == 1 and "baseline" not in payload
+
+
 def test_submit_puts_job_then_runs_one_instance(repo: tuple[Path, str]) -> None:
     spec = _spec(repo)
     store = FakeObjectStore()

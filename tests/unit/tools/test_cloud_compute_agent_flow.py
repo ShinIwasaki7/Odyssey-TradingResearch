@@ -25,13 +25,15 @@ from tests.fixtures.cloud_compute import BUCKET, FakeObjectStore, FakeSystem
 from tools.cloud import compute_agent
 from tools.cloud.compute_agent import agent as agents
 from tools.cloud.compute_agent.job import (
+    BaselineSpec,
     JobSpec,
     VersionDirSpec,
     job_payload,
     listing_digest,
     out_prefix,
+    shared_baseline_prefix,
 )
-from tools.cloud.compute_agent.store import file_sha256
+from tools.cloud.compute_agent.store import StoreError, file_sha256
 from tools.ops.run_experiment import EXIT_TIMED_OUT
 
 JOB = "card-run-v1-a1"
@@ -798,3 +800,246 @@ def test_file_sha256_helper_matches(tmp_path: Path) -> None:
     path = tmp_path / "x"
     path.write_bytes(b'{"job": 1}')
     assert file_sha256(path) == file_sha256_bytes(b'{"job": 1}')
+
+
+# --- 基準の実験を渡す（D45 第18節、人間の決定 2026-12-19） -----------------------------------
+
+BASE = "base_trend"
+BASE_VD = f"runs/experiments/{BASE}/v1/"
+BASE_RUN = "9" * 64
+#: 基準の実験の版のディレクトリの物（版のディレクトリからの相対の名前と中身）。
+BASE_FILES: dict[str, bytes] = {
+    "experiment_outcome.json": b'{"outcome": "base"}',
+    "search/ledger_execution.json": b'{"binding": "base"}',
+}
+#: 基準の run の詳細の物（run の詳細からの相対の名前と中身）。
+BASE_RUN_FILES: dict[str, bytes] = {
+    "manifest.json": json.dumps({"run_id": "base", "git_commit": "c"}).encode(),
+    "result.json": json.dumps({"status": "completed"}).encode(),
+    "tables/trades.csv": b"base trades",
+    "eval/" + "8" * 64 + "/evaluation.json": json.dumps({"result_digest": "d" * 64}).encode(),
+}
+#: 基準の実験の無い仕事の `done.json` の並びに `baseline` を 1 つ足した並び。
+BASELINE_DONE_KEYS: tuple[str, ...] = (
+    *DONE_KEYS[: DONE_KEYS.index("incomplete_runs") + 1],
+    "baseline",
+    *DONE_KEYS[DONE_KEYS.index("incomplete_runs") + 1 :],
+)
+
+
+def _base_digest() -> str:
+    return listing_digest({name: file_sha256_bytes(data) for name, data in BASE_FILES.items()})
+
+
+def _seed_baseline(s: Setup, source: str) -> None:
+    for name, data in BASE_FILES.items():
+        s.store.seed(source + BASE_VD + name, data)
+    for name, data in BASE_RUN_FILES.items():
+        s.store.seed(f"{source}runs/{BASE_RUN}/{name}", data)
+
+
+def _baseline_spec(shared: bool, **changes: Any) -> BaselineSpec:
+    digest = changes.pop("listing_digest", _base_digest())
+    values: dict[str, Any] = {
+        "experiment": BASE,
+        "source_prefix": shared_baseline_prefix(BASE, _base_digest()) if shared else "",
+        "listing_digest": digest,
+        "runs": (BASE_RUN,),
+    }
+    values.update(changes)
+    return BaselineSpec(**values)
+
+
+def _baseline_writes(s: Setup) -> list[str]:
+    """基準の実験の物を書いた操作（正本・staging・共有の写しのどこでも）。"""
+    return [
+        key
+        for key in s.store.written()
+        if BASE in key or BASE_RUN in key or key.startswith("jobs/shared-baselines/")
+    ]
+
+
+def _out(tmp_path: Path) -> Path:
+    return tmp_path / "work" / "out"
+
+
+@pytest.mark.parametrize("shared", [False, True], ids=["canonical", "shared_copy"])
+def test_baseline_is_delivered_and_never_uploaded(tmp_path: Path, shared: bool) -> None:
+    """基準の実験を取ってきて成果物の基点の下に置き、手順 7 では何も上げない。カードの版の
+    ディレクトリと run の詳細の反映は今までどおり。"""
+    s = Setup(tmp_path)
+    source = shared_baseline_prefix(BASE, _base_digest()) if shared else ""
+    _seed_baseline(s, source)
+    if shared:
+        # 束縛の記録は正本にもある（探索の束縛の記録の取得で同じ名前に先に置かれる）
+        s.store.seed(BASE_VD + "search/ledger_execution.json", b'{"binding": "canonical"}')
+    s.put_job(s.spec(experiment_bindings=True, baseline=_baseline_spec(shared)))
+    before = dict(s.store.objects)
+    assert s.agent().run() == agents.EXIT_DONE
+    done = s.done()
+    assert done["status"] == "ok" and done["failures"] == [] and done["conflicts"] == []
+    assert done["baseline"] == {"experiment": BASE, "state": "delivered", "detail": ""}
+    assert tuple(done) == BASELINE_DONE_KEYS
+    out = _out(tmp_path)
+    for name, data in BASE_FILES.items():
+        assert (out / BASE_VD / name).read_bytes() == data  # 束縛の記録は基準の実験の物で上書き
+    for name, data in BASE_RUN_FILES.items():
+        assert (out / "runs" / BASE_RUN / name).read_bytes() == data
+    assert not (tmp_path / "work" / "baseline_stage").exists()
+    # 基準の実験の物は 1 つも上げない（正本・staging・共有の写しのどれにも書かない）
+    assert _baseline_writes(s) == []
+    for key, stored in before.items():
+        if BASE in key or BASE_RUN in key:
+            assert s.store.objects[key] is stored
+    if shared:
+        assert s.store.keys(f"runs/{BASE_RUN}/") == []
+    # カードの版のディレクトリと run の詳細の反映は今までどおり
+    assert s.store.text(VD + "exit_code.txt") == "0\n"
+    assert VD + "experiment_outcome.json" in s.store.objects
+    assert f"runs/{RUN}/manifest.json" in s.store.objects
+    assert s.store.keys(f"jobs/{JOB}/staging/") == []
+
+
+def _assert_not_delivered(s: Setup, tmp_path: Path, reason: str) -> None:
+    done = s.done()
+    assert done["status"] == "ok" and done["failures"] == [] and done["conflicts"] == []
+    assert done["exit_code"] == 0
+    assert done["baseline"]["experiment"] == BASE
+    assert done["baseline"]["state"] == agents.BASELINE_NOT_DELIVERED
+    assert reason in done["baseline"]["detail"]
+    assert tuple(done) == BASELINE_DONE_KEYS
+    assert f"jobs/{JOB}/prepare_failed.json" not in s.store.objects
+    out = _out(tmp_path)
+    assert not (out / BASE_VD / "experiment_outcome.json").exists()
+    assert not (out / "runs" / BASE_RUN).exists()
+    assert not (tmp_path / "work" / "baseline_stage").exists()
+    assert _baseline_writes(s) == []
+    # カードは今までどおり走って反映された
+    assert s.store.text(VD + "exit_code.txt") == "0\n"
+    assert f"runs/{RUN}/manifest.json" in s.store.objects
+
+
+def test_baseline_digest_mismatch_is_not_delivered_and_card_runs(tmp_path: Path) -> None:
+    s = Setup(tmp_path)
+    _seed_baseline(s, "")
+    s.put_job(s.spec(baseline=_baseline_spec(False, listing_digest="0" * 64)))
+    assert s.agent().run() == agents.EXIT_DONE
+    _assert_not_delivered(s, tmp_path, "ダイジェスト")
+
+
+def test_baseline_shared_copy_with_other_digest_is_not_delivered(tmp_path: Path) -> None:
+    """共有の写しの置き場の名前は一覧のダイジェストで決まる。中身が違えば渡さない。"""
+    s = Setup(tmp_path)
+    source = shared_baseline_prefix(BASE, _base_digest())
+    _seed_baseline(s, source)
+    s.store.seed(source + BASE_VD + "extra.json", b"{}")
+    s.put_job(s.spec(baseline=_baseline_spec(True)))
+    assert s.agent().run() == agents.EXIT_DONE
+    _assert_not_delivered(s, tmp_path, "ダイジェスト")
+
+
+def test_baseline_missing_version_dir_is_not_delivered(tmp_path: Path) -> None:
+    s = Setup(tmp_path)
+    s.put_job(s.spec(baseline=_baseline_spec(False)))
+    assert s.agent().run() == agents.EXIT_DONE
+    _assert_not_delivered(s, tmp_path, "一覧が空")
+
+
+@pytest.mark.parametrize(
+    ("drop", "reason"),
+    [
+        ("manifest.json", "manifest.json が無い"),
+        ("result.json", "result.json が読めない"),
+        ("eval/" + "8" * 64 + "/evaluation.json", "評価の成果物"),
+    ],
+)
+def test_baseline_incomplete_run_is_not_delivered(tmp_path: Path, drop: str, reason: str) -> None:
+    """基準の run の詳細が欠ければ渡さない（手順 7 で書きかけの run としてカードを失敗に
+    しない）。"""
+    s = Setup(tmp_path)
+    _seed_baseline(s, "")
+    if drop.endswith("evaluation.json"):
+        s.store.seed(f"runs/{BASE_RUN}/{drop}", b"{}")  # result_digest が無い
+    else:
+        s.store.objects.pop(f"runs/{BASE_RUN}/{drop}")
+    s.put_job(s.spec(baseline=_baseline_spec(False)))
+    assert s.agent().run() == agents.EXIT_DONE
+    _assert_not_delivered(s, tmp_path, reason)
+
+
+def test_baseline_unknown_run_is_not_delivered(tmp_path: Path) -> None:
+    s = Setup(tmp_path)
+    _seed_baseline(s, "")
+    s.put_job(s.spec(baseline=_baseline_spec(False, runs=(BASE_RUN, "a" * 64))))
+    assert s.agent().run() == agents.EXIT_DONE
+    _assert_not_delivered(s, tmp_path, "manifest.json が無い")
+
+
+@pytest.mark.parametrize("op", ["list", "download"])
+def test_baseline_store_error_is_not_delivered(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, op: str
+) -> None:
+    s = Setup(tmp_path)
+    _seed_baseline(s, "")
+    s.put_job(s.spec(baseline=_baseline_spec(False)))
+    original = getattr(s.store, op)
+
+    def failing(key: str, *args: Any) -> Any:
+        if BASE in key or BASE_RUN in key:
+            raise StoreError(f"偽物の失敗（{op} {key}）")
+        return original(key, *args)
+
+    monkeypatch.setattr(s.store, op, failing)
+    assert s.agent().run() == agents.EXIT_DONE
+    _assert_not_delivered(s, tmp_path, "置き場から取ってこられない")
+
+
+def test_baseline_prepare_window_overrun_is_not_delivered(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """基準の実験を取ってくる間に準備の枠を超えたら、準備の失敗にせず基準の実験なしで進める。"""
+    s = Setup(tmp_path)
+    _seed_baseline(s, "")
+    s.put_job(s.spec(baseline=_baseline_spec(False)))
+    original = s.store.download
+
+    def slow(key: str, path: Path) -> str:
+        if BASE in key:
+            s.system.clock = agents.PREPARE_SECONDS + 1
+        return original(key, path)
+
+    monkeypatch.setattr(s.store, "download", slow)
+    assert s.agent().run() == agents.EXIT_DONE
+    _assert_not_delivered(s, tmp_path, "準備の枠")
+
+
+def test_baseline_move_failure_rolls_back(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """移す途中で失敗したら、移した物を消して入力からも外す（中途半端な基準の実験を見せない）。"""
+    s = Setup(tmp_path)
+    _seed_baseline(s, "")
+    s.put_job(s.spec(baseline=_baseline_spec(False)))
+    original = os.replace
+    calls: list[str] = []
+
+    def flaky(src: Any, dst: Any) -> None:
+        if "baseline_stage" in str(src):
+            calls.append(str(dst))
+            if len(calls) == 3:
+                raise OSError("偽物の失敗（移す）")
+        original(src, dst)
+
+    monkeypatch.setattr(os, "replace", flaky)  # 計算機の係の `os.replace`
+    assert s.agent().run() == agents.EXIT_DONE
+    assert len(calls) == 3
+    _assert_not_delivered(s, tmp_path, "移す")
+
+
+def test_job_without_baseline_has_no_baseline_key(tmp_path: Path) -> None:
+    s = Setup(tmp_path)
+    _seed_baseline(s, "")
+    s.put_job(s.spec())
+    assert s.agent().run() == agents.EXIT_DONE
+    done = s.done()
+    assert "baseline" not in done and tuple(done) == DONE_KEYS
+    assert not (_out(tmp_path) / "runs" / BASE_RUN).exists()
+    assert json.loads(s.store.text(f"jobs/{JOB}/job.json"))["schema_version"] == 1

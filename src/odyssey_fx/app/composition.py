@@ -1673,6 +1673,7 @@ def run_experiment(
     variant_mode: VariantMode = VariantMode.SERIAL,
     notify: Callable[[str], None] | None = None,
     swap_tables_root: Path | None = None,
+    baseline_root: Path | None = None,
 ) -> ExperimentRunOutcome:
     """書式 v2 の実験設定から1つの実験を進める（D07 §19.4、`experiment run`）。
 
@@ -1684,7 +1685,8 @@ def run_experiment(
 
     探索の実験（`search_plan` / `split` が `NONE` でない）は `run_search_experiment` へ渡す
     （D09 §4.1・§10.7）。`variant_mode` は探索の実験の組の走らせ方（D26-2 (a)）で、単一実行の
-    実験には意味を持たない（組が無い）。
+    実験には意味を持たない（組が無い）。`baseline_root` も探索の実験だけが使う（基準との比べで
+    基準の実験を探す根。D45 第18節）。
     """
     if loaded.search is not None:
         return run_search_experiment(
@@ -1695,6 +1697,7 @@ def run_experiment(
             variant_mode=variant_mode,
             notify=notify,
             swap_tables_root=swap_tables_root,
+            baseline_root=baseline_root,
         )
     environment = loaded.environment
     plan = _plan_run(
@@ -2914,11 +2917,13 @@ def run_search_experiment(
     variant_mode: VariantMode = VariantMode.SERIAL,
     notify: Callable[[str], None] | None = None,
     swap_tables_root: Path | None = None,
+    baseline_root: Path | None = None,
 ) -> ExperimentRunOutcome:
     """探索の実験の1回の実行（D09 §4.1・§10.7・§10.12、`experiment run`）。
 
     `swap_tables_root` はスワップの値の版の置き場（省くと `--snapshots` の親の下の
-    `swap_tables`。D34 §5.3）。
+    `swap_tables`。D34 §5.3）。`baseline_root` は基準との比べで基準の実験を探す根（省くと
+    `artifacts_root`。実行器が AWS で走った基準の使い捨ての写しを渡す。D45 第18節）。
 
     合成は結線だけを行う: 準備（両組の snapshot・試行の列挙・コンパイル・記録票）、組ごとの
     比較の前提、系譜、実行ごとの乱数（`execution_nonce`。128 ビット。D09 §10.12.1 の W3）、試行
@@ -2962,6 +2967,7 @@ def run_search_experiment(
             repo_root=repo_root,
             parallel=None if mode is VariantMode.SERIAL else (lock, notify),
             swap_tables_root=_swap_tables_root(snapshots_root, swap_tables_root),
+            baseline_root=baseline_root,
         )
 
 
@@ -2997,6 +3003,7 @@ def _run_search_locked(
     repo_root: Path,
     parallel: tuple[ExecutionLock, Callable[[str], None] | None] | None,
     swap_tables_root: Path,
+    baseline_root: Path | None = None,
 ) -> ExperimentRunOutcome:
     """実行中の印のロックを取った後の探索の実験の 1 回の実行（`run_search_experiment` の本体）。"""
     parts = _prepare_search(
@@ -3085,13 +3092,14 @@ def _run_search_locked(
         minute_bars=minute_bars,
         # 基準との比べ（D45 §7.1、実装 A-3）。基準の実験そのものには `None`（比べを作らない）。
         # 鍵の基準の定義の版は事前登録の時点の版（実験設定の `baseline_definition`。D45 §5.2、
-        # 実装 A-3b）。
+        # 実装 A-3b）。`baseline_root` があれば基準の実験はその根の下で探す（D45 第18節）。
         baseline=baseline_source_for(
             repo_root=repo_root,
             artifacts_root=artifacts_root,
             manifest=manifest,
             symbol=str(loaded.body.execution_series.symbol),
             recorded=None if loaded.search is None else loaded.search.baseline_definition,
+            baseline_root=baseline_root,
         ),
     )
     report: Path | None = None

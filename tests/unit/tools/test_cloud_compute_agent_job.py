@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
 from typing import Any
 
@@ -60,7 +61,9 @@ def test_command_args_replace_placeholders() -> None:
 @pytest.mark.parametrize(
     ("changes", "message"),
     [
-        ({"schema_version": 2}, "schema_version"),
+        ({"schema_version": 3}, "schema_version"),
+        ({"schema_version": True}, "schema_version"),
+        ({"schema_version": 2}, "版 2 の項目"),  # 版 2 は baseline が要る
         ({"job_id": "other"}, "起動の目印"),
         ({"kind": "final"}, "kind"),
         ({"commit": "abc"}, "commit"),
@@ -116,3 +119,122 @@ def test_local_path_refuses_escape(name: str, tmp_path: Any) -> None:
 
 def test_local_path_joins(tmp_path: Any) -> None:
     assert local_path(tmp_path, "a/b.json") == tmp_path / "a" / "b.json"
+
+
+# --- 版 2: 基準の実験（D45 第18節） ---------------------------------------------------------------
+
+BASE = "base_trend"
+BASE_DIGEST = "e" * 64
+BASE_RUN = "f" * 64
+
+
+def _baseline(**changes: Any) -> dict[str, Any]:
+    value: dict[str, Any] = {
+        "experiment": BASE,
+        "source_prefix": "",
+        "listing_digest": BASE_DIGEST,
+        "runs": [BASE_RUN],
+    }
+    value.update(changes)
+    return value
+
+
+def _payload_v2(**changes: Any) -> dict[str, Any]:
+    return _payload(schema_version=2, baseline=_baseline(), **changes)
+
+
+def test_v1_payload_bytes_are_unchanged() -> None:
+    """基準の実験の無い仕事は版 1 で、今と同じ項目・並び・バイトで書く。"""
+    spec = _parse(_payload())
+    assert spec.baseline is None
+    assert json.dumps(jobs.job_payload(spec)) == json.dumps(_payload())
+    # 版 2 の仕事から基準の実験を外すと、版 1 と同じバイトになる
+    v2 = _parse(_payload_v2())
+    assert json.dumps(jobs.job_payload(dataclasses.replace(v2, baseline=None))) == json.dumps(
+        _payload()
+    )
+
+
+@pytest.mark.parametrize("shared", [False, True])
+def test_v2_round_trip(shared: bool) -> None:
+    source = jobs.shared_baseline_prefix(BASE, BASE_DIGEST) if shared else ""
+    payload = _payload_v2()
+    payload["baseline"] = _baseline(source_prefix=source)
+    spec = _parse(payload)
+    assert spec.baseline == jobs.BaselineSpec(BASE, source, BASE_DIGEST, (BASE_RUN,))
+    assert jobs.job_payload(spec) == payload
+    assert list(jobs.job_payload(spec))[-1] == "baseline"
+    assert jobs.validate_spec(spec) == spec
+    assert spec.baseline.relative.as_posix() == f"runs/experiments/{BASE}/v1"
+    assert spec.baseline.remote_prefix() == f"{source}runs/experiments/{BASE}/v1/"
+    assert spec.baseline.run_prefix(BASE_RUN) == f"{source}runs/{BASE_RUN}/"
+
+
+def test_v2_runs_may_be_empty() -> None:
+    payload = _payload_v2()
+    payload["baseline"] = _baseline(runs=[])
+    assert _parse(payload).baseline == jobs.BaselineSpec(BASE, "", BASE_DIGEST, ())
+
+
+def test_shared_baseline_prefix() -> None:
+    assert jobs.SHARED_BASELINES_PREFIX == "jobs/shared-baselines/"
+    assert jobs.shared_baseline_prefix(BASE, BASE_DIGEST) == (
+        f"jobs/shared-baselines/{BASE}/{BASE_DIGEST}/"
+    )
+    with pytest.raises(jobs.JobError, match="名前"):
+        jobs.shared_baseline_prefix("../x", BASE_DIGEST)
+    with pytest.raises(jobs.JobError, match="16 進"):
+        jobs.shared_baseline_prefix(BASE, "E" * 64)
+
+
+@pytest.mark.parametrize(
+    ("baseline", "message"),
+    [
+        (None, "baseline は対応表"),
+        ([], "baseline は対応表"),
+        ({**_baseline(), "extra": 1}, "baseline は対応表"),
+        ({k: v for k, v in _baseline().items() if k != "runs"}, "baseline は対応表"),
+        (_baseline(experiment=1), "baseline.experiment は文字列"),
+        (_baseline(experiment="../x"), "名前"),
+        (_baseline(listing_digest="zz"), "baseline.listing_digest"),
+        (_baseline(runs=["x"]), "baseline.runs"),
+        (_baseline(runs=[BASE_RUN, BASE_RUN]), "同じ値"),
+        (_baseline(runs="f"), "baseline.runs"),
+        (_baseline(source_prefix="jobs/shared-baselines/"), "source_prefix"),
+        (
+            _baseline(source_prefix=f"jobs/shared-baselines/{BASE}/{'0' * 64}/"),
+            "source_prefix",
+        ),
+        (_baseline(source_prefix=None), "source_prefix"),
+        (_baseline(experiment="exp_a"), None),  # 版の違う同じ実験は読める（下で確かめる）
+    ],
+)
+def test_v2_refuses_bad_baseline(baseline: Any, message: str | None) -> None:
+    payload = _payload_v2()
+    payload["baseline"] = baseline
+    if message is None:
+        assert _parse(payload).baseline is not None
+        return
+    with pytest.raises(jobs.JobError, match=message):
+        _parse(payload)
+
+
+def test_v2_refuses_baseline_that_is_the_job_version_dir() -> None:
+    payload = _payload_v2()
+    payload["version_dir"] = {"experiment": BASE, "version": 1, "listing_digest": "c" * 64}
+    with pytest.raises(jobs.JobError, match="同じ"):
+        _parse(payload)
+
+
+@pytest.mark.parametrize("kind", ["reproduce", "review", "report"])
+def test_v2_baseline_only_for_search_runs(kind: str) -> None:
+    payload = _payload_v2(kind=kind, argv=["experiment", kind], charts=False)
+    with pytest.raises(jobs.JobError, match="探索の実行"):
+        _parse(payload)
+
+
+def test_version_and_keys_must_agree() -> None:
+    with pytest.raises(jobs.JobError, match="版 1 の項目"):
+        _parse(_payload(baseline=_baseline()))
+    with pytest.raises(jobs.JobError, match="版 2 の項目"):
+        _parse(_payload(schema_version=2))

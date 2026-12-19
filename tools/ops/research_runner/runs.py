@@ -98,8 +98,18 @@ class WrapperProcess:
         return probe_contract()
 
     def launch(
-        self, *, experiment: str, worktree: Path, repo: Path, snapshots: Path, mode: str
+        self,
+        *,
+        experiment: str,
+        worktree: Path,
+        repo: Path,
+        snapshots: Path,
+        mode: str,
+        baseline_root: Path | None = None,
     ) -> int:
+        # 基準の実験を探す根は渡されたときだけ足す（無ければ今までと同じ引数。D45 第18節の
+        # 仮置き 9）。
+        extra = [] if baseline_root is None else ["--baseline-root", str(baseline_root)]
         completed = subprocess.run(  # noqa: S603 - 固定のモジュールと実行器が決めた引数
             [
                 self.python,
@@ -115,6 +125,7 @@ class WrapperProcess:
                 str(snapshots),
                 MODE_ARGUMENT,
                 mode,
+                *extra,
             ],
             cwd=worktree,
             stdin=subprocess.DEVNULL,
