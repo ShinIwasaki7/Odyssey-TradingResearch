@@ -88,10 +88,14 @@ def _sha(data: bytes) -> str:
 
 
 @pytest.fixture
-def run_ids(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, ...]]:
-    """`baseline_path_run_ids` を人工の値に差し替える（返す値は `[0]` を書き換えて変える）。"""
-    value: list[tuple[str, ...]] = [(RUN_ID,)]
-    monkeypatch.setattr(baseline_source, "baseline_path_run_ids", lambda directory: value[0])
+def run_ids(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, ...] | None]:
+    """`baseline_path_run_ids` と `baseline_is_complete` を人工の値に差し替える（`[0]` を書き換えて
+    変える。`None` は結末が完了でない基準、`()` は経路の区間の run の無い完了した基準）。"""
+    value: list[tuple[str, ...] | None] = [(RUN_ID,)]
+    monkeypatch.setattr(baseline_source, "baseline_path_run_ids", lambda directory: value[0] or ())
+    monkeypatch.setattr(
+        baseline_source, "baseline_is_complete", lambda directory: value[0] is not None
+    )
     return value
 
 
@@ -230,7 +234,7 @@ def _context(world: AwsWorld) -> _Context:
 
 
 def test_an_aws_card_gets_the_canonical_aws_baseline(
-    tmp_path: Path, run_ids: list[tuple[str, ...]]
+    tmp_path: Path, run_ids: list[tuple[str, ...] | None]
 ) -> None:
     world, experiment = _baseline_world(tmp_path, place="aws")
     digest = _put_aws_baseline(world, experiment)
@@ -247,7 +251,7 @@ def test_an_aws_card_gets_the_canonical_aws_baseline(
 
 
 def test_picking_up_an_aws_card_queues_a_completed_mac_baseline_and_the_job_gets_the_copy(
-    tmp_path: Path, run_ids: list[tuple[str, ...]]
+    tmp_path: Path, run_ids: list[tuple[str, ...] | None]
 ) -> None:
     """取り出しで場所が AWS に決まった時に上げ始め（仮置き A3a-2 = D）、事前登録の PR を待つ間の
     1 歩で上げ終えれば、最初の仕事から共有の写しを渡す。"""
@@ -280,7 +284,7 @@ def test_picking_up_an_aws_card_queues_a_completed_mac_baseline_and_the_job_gets
 
 
 def test_a_job_made_before_the_shared_copy_is_complete_gets_no_baseline_and_queues_it(
-    tmp_path: Path, run_ids: list[tuple[str, ...]]
+    tmp_path: Path, run_ids: list[tuple[str, ...] | None]
 ) -> None:
     """取り出しの時に手元の基準が読めず順番に入れられなかった: 仕事を作る時に順番に入れ、その
     仕事は待たずに基準なし（版 1）。同じ 1 歩の上げる段が上げ終える。"""
@@ -313,7 +317,7 @@ def test_a_queued_baseline_is_not_queued_twice(tmp_path: Path) -> None:
 
 
 def test_a_complete_mark_for_another_digest_does_not_count(
-    tmp_path: Path, run_ids: list[tuple[str, ...]]
+    tmp_path: Path, run_ids: list[tuple[str, ...] | None]
 ) -> None:
     """手元の基準が変わった（ダイジェストが違う）: 古い写しを使わず、今のダイジェストで上げる。"""
     world, experiment = _baseline_world(tmp_path, place="mac")
@@ -333,7 +337,7 @@ def test_a_complete_mark_for_another_digest_does_not_count(
 
 
 def test_a_baseline_that_is_not_b2_is_not_handed_over(
-    tmp_path: Path, run_ids: list[tuple[str, ...]]
+    tmp_path: Path, run_ids: list[tuple[str, ...] | None]
 ) -> None:
     """B4（止まった。カードの取り出しは止めない）の基準は、置き場に物があっても渡さない。"""
     world, experiment = _baseline_world(tmp_path, place="aws", phase="B4")
@@ -343,7 +347,7 @@ def test_a_baseline_that_is_not_b2_is_not_handed_over(
 
 
 def test_a_mac_baseline_that_is_not_b2_is_not_queued(
-    tmp_path: Path, run_ids: list[tuple[str, ...]]
+    tmp_path: Path, run_ids: list[tuple[str, ...] | None]
 ) -> None:
     world, experiment = _baseline_world(tmp_path, place="mac", phase="B4")
     _put_mac_baseline(world, experiment)
@@ -353,7 +357,7 @@ def test_a_mac_baseline_that_is_not_b2_is_not_queued(
 
 
 def test_a_card_config_without_a_baseline_definition_gets_no_baseline(
-    tmp_path: Path, run_ids: list[tuple[str, ...]]
+    tmp_path: Path, run_ids: list[tuple[str, ...] | None]
 ) -> None:
     """定義の無い main（A-3b の前と同じ実験設定）: 基準の記録があっても渡さない。"""
     world = _aws_world(tmp_path)
@@ -364,7 +368,9 @@ def test_a_card_config_without_a_baseline_definition_gets_no_baseline(
     assert _no_pending(world)
 
 
-def test_a_re_prepared_job_gets_no_baseline(tmp_path: Path, run_ids: list[tuple[str, ...]]) -> None:
+def test_a_re_prepared_job_gets_no_baseline(
+    tmp_path: Path, run_ids: list[tuple[str, ...] | None]
+) -> None:
     """記録があって仕事の書式だけが無い仕事（作り直し）には渡さない（仮置き A3a-7）。"""
     world, experiment = _baseline_world(tmp_path, place="aws")
     _put_aws_baseline(world, experiment)
@@ -429,7 +435,7 @@ def _put_keys(client: MemoryS3) -> list[str]:
 
 
 def test_the_runner_uploads_until_the_step_budget_is_used_and_continues_next_step(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, run_ids: list[tuple[str, ...]]
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, run_ids: list[tuple[str, ...] | None]
 ) -> None:
     assert share_module.SHARE_STEP_SECONDS == 120  # 仮の値
     world, runner, experiment, digest = _queued_world(tmp_path, MANY_FILES)
@@ -454,7 +460,7 @@ def test_the_runner_uploads_until_the_step_budget_is_used_and_continues_next_ste
 
 
 def test_a_file_started_past_the_budget_is_finished_and_each_step_moves(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, run_ids: list[tuple[str, ...]]
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, run_ids: list[tuple[str, ...] | None]
 ) -> None:
     """1 つの書き込みが枠より長くても上げ終え、1 歩に少なくとも 1 つは上げる（仮の決まり）。"""
     world, runner, experiment, _ = _queued_world(tmp_path)
@@ -468,7 +474,7 @@ def test_a_file_started_past_the_budget_is_finished_and_each_step_moves(
 
 
 def test_an_unreachable_store_keeps_the_progress_and_retries_next_step(
-    tmp_path: Path, run_ids: list[tuple[str, ...]]
+    tmp_path: Path, run_ids: list[tuple[str, ...] | None]
 ) -> None:
     world, runner, experiment, digest = _queued_world(tmp_path)
     world.client.fail("put_object", times=1)
@@ -482,7 +488,7 @@ def test_an_unreachable_store_keeps_the_progress_and_retries_next_step(
 
 
 def test_a_local_change_while_uploading_restarts_with_the_new_digest(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, run_ids: list[tuple[str, ...]]
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, run_ids: list[tuple[str, ...] | None]
 ) -> None:
     world, runner, experiment, digest = _queued_world(tmp_path)
     original = world.client.put_object
@@ -506,7 +512,7 @@ def test_a_local_change_while_uploading_restarts_with_the_new_digest(
 
 
 def test_objects_already_in_the_store_with_the_same_sha256_are_not_uploaded_again(
-    tmp_path: Path, run_ids: list[tuple[str, ...]]
+    tmp_path: Path, run_ids: list[tuple[str, ...] | None]
 ) -> None:
     world, runner, experiment, digest = _queued_world(tmp_path)
     prefix = shared_baseline_prefix(experiment, digest)
@@ -521,7 +527,7 @@ def test_objects_already_in_the_store_with_the_same_sha256_are_not_uploaded_agai
 
 
 def test_an_already_complete_copy_only_drops_the_queue_entry(
-    tmp_path: Path, run_ids: list[tuple[str, ...]]
+    tmp_path: Path, run_ids: list[tuple[str, ...] | None]
 ) -> None:
     world, runner, experiment, digest = _queued_world(tmp_path)
     world.put(
@@ -537,10 +543,10 @@ def test_an_already_complete_copy_only_drops_the_queue_entry(
 
 
 def test_an_incomplete_baseline_is_not_uploaded_and_the_entry_is_dropped(
-    tmp_path: Path, run_ids: list[tuple[str, ...]]
+    tmp_path: Path, run_ids: list[tuple[str, ...] | None]
 ) -> None:
     world, runner, _, _ = _queued_world(tmp_path)
-    run_ids[0] = ()
+    run_ids[0] = None
     world.client.calls.clear()
     ctx = _context(world)
     runner._baseline_share(ctx)
@@ -640,7 +646,7 @@ def _step(
 
 
 def test_the_share_step_puts_the_shared_copy_and_writes_the_complete_mark_last(
-    tmp_path: Path, repo: Path, run_ids: list[tuple[str, ...]]
+    tmp_path: Path, repo: Path, run_ids: list[tuple[str, ...] | None]
 ) -> None:
     store = _bucket(tmp_path)
     pending = _new_pending()
@@ -671,7 +677,7 @@ def test_the_share_step_puts_the_shared_copy_and_writes_the_complete_mark_last(
 
 
 def test_the_share_step_skips_objects_with_the_same_sha256_after_a_lost_record(
-    tmp_path: Path, repo: Path, run_ids: list[tuple[str, ...]]
+    tmp_path: Path, repo: Path, run_ids: list[tuple[str, ...] | None]
 ) -> None:
     """控えを失った（実行器が保存の前に止まった）: 同じ SHA-256 の物は上げ直さない。"""
     first = _bucket(tmp_path)
@@ -685,7 +691,7 @@ def test_the_share_step_skips_objects_with_the_same_sha256_after_a_lost_record(
 
 
 def test_the_share_step_stops_when_out_of_time_after_at_least_one_object(
-    tmp_path: Path, repo: Path, run_ids: list[tuple[str, ...]]
+    tmp_path: Path, repo: Path, run_ids: list[tuple[str, ...] | None]
 ) -> None:
     store = _bucket(tmp_path)
     pending = _new_pending()
@@ -703,9 +709,9 @@ def test_the_share_step_stops_when_out_of_time_after_at_least_one_object(
 
 
 def test_the_share_step_refuses_an_incomplete_baseline(
-    tmp_path: Path, repo: Path, run_ids: list[tuple[str, ...]]
+    tmp_path: Path, repo: Path, run_ids: list[tuple[str, ...] | None]
 ) -> None:
-    run_ids[0] = ()
+    run_ids[0] = None
     store = _bucket(tmp_path)
     result = _step(repo, _new_pending(), store)
     assert result.status == "refused" and "完了でない" in result.detail
@@ -713,7 +719,7 @@ def test_the_share_step_refuses_an_incomplete_baseline(
 
 
 def test_the_share_step_refuses_when_a_run_detail_is_missing(
-    tmp_path: Path, repo: Path, run_ids: list[tuple[str, ...]]
+    tmp_path: Path, repo: Path, run_ids: list[tuple[str, ...] | None]
 ) -> None:
     run_ids[0] = ("d" * 64,)
     store = _bucket(tmp_path)
@@ -723,7 +729,7 @@ def test_the_share_step_refuses_when_a_run_detail_is_missing(
 
 
 def test_the_share_step_writes_no_complete_mark_when_the_local_copy_changes(
-    tmp_path: Path, repo: Path, run_ids: list[tuple[str, ...]]
+    tmp_path: Path, repo: Path, run_ids: list[tuple[str, ...] | None]
 ) -> None:
     @dataclass
     class Changing(Recording):
@@ -777,7 +783,7 @@ COPY_BYTES = sum(len(data) for data in BASELINE_FILES.values()) + len(b"{}") * 2
 
 
 def test_a_mac_card_gets_a_disposable_copy_of_an_aws_baseline_and_it_is_removed_after_the_run(
-    tmp_path: Path, run_ids: list[tuple[str, ...]]
+    tmp_path: Path, run_ids: list[tuple[str, ...] | None]
 ) -> None:
     world, experiment = _mac_card_world(tmp_path, place="aws")
     _put_aws_baseline(world, experiment)
@@ -803,7 +809,7 @@ def _tight_disk(monkeypatch: pytest.MonkeyPatch, world: AwsWorld) -> None:
 
 
 def test_a_mac_card_waits_under_the_usual_disk_guard_when_the_copy_does_not_fit(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, run_ids: list[tuple[str, ...]]
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, run_ids: list[tuple[str, ...] | None]
 ) -> None:
     """写しの大きさは今の空きの守りの式に足すだけ（決定 A3a-10 = B と、足りないときは待つという
     人間の答え 2026-12-20）。足りなければ今の守りのとおり起動せず、ほかに走っている処理が無ければ
@@ -822,7 +828,7 @@ def test_a_mac_card_waits_under_the_usual_disk_guard_when_the_copy_does_not_fit(
 
 
 def test_a_mac_card_with_a_mac_baseline_gets_no_baseline_root(
-    tmp_path: Path, run_ids: list[tuple[str, ...]]
+    tmp_path: Path, run_ids: list[tuple[str, ...] | None]
 ) -> None:
     world, experiment = _mac_card_world(tmp_path, place="mac")
     _put_mac_baseline(world, experiment)
@@ -831,7 +837,7 @@ def test_a_mac_card_with_a_mac_baseline_gets_no_baseline_root(
 
 
 def test_a_mac_card_launches_without_the_baseline_when_it_cannot_be_fetched(
-    tmp_path: Path, run_ids: list[tuple[str, ...]]
+    tmp_path: Path, run_ids: list[tuple[str, ...] | None]
 ) -> None:
     world, experiment = _mac_card_world(tmp_path, place="aws")
     # 研究の置き場に基準の実験が無い: 大きさを数えられない。
@@ -842,7 +848,7 @@ def test_a_mac_card_launches_without_the_baseline_when_it_cannot_be_fetched(
 
 
 def test_a_copy_whose_runs_changed_after_counting_is_not_handed_over(
-    tmp_path: Path, run_ids: list[tuple[str, ...]]
+    tmp_path: Path, run_ids: list[tuple[str, ...] | None]
 ) -> None:
     world, experiment = _mac_card_world(tmp_path, place="aws")
     _put_aws_baseline(world, experiment)
@@ -856,7 +862,7 @@ def test_a_copy_whose_runs_changed_after_counting_is_not_handed_over(
 
 
 def test_a_failed_mac_run_also_removes_the_copy(
-    tmp_path: Path, run_ids: list[tuple[str, ...]]
+    tmp_path: Path, run_ids: list[tuple[str, ...] | None]
 ) -> None:
     world, experiment = _mac_card_world(tmp_path, place="aws")
     _put_aws_baseline(world, experiment)
@@ -983,3 +989,38 @@ def test_the_run_wrapper_adds_the_baseline_root_only_when_given(tmp_path: Path) 
     assert wrapper.build_run_command(given)[:-2] == wrapper.build_run_command(plain)
     child = wrapper.child_command(given)
     assert child[-3:] == ["--baseline-root", str(tmp_path / "b"), "--child"]
+
+
+# --- 経路の区間の run の無い完了した基準（PR #517 の Codex 1 巡目の指摘） -------------------------
+
+
+def test_an_aws_card_gets_a_completed_aws_baseline_without_path_runs(
+    tmp_path: Path, run_ids: list[tuple[str, ...] | None]
+) -> None:
+    """両組の全区間で試行が選ばれなかった完了した基準も、版のディレクトリだけで渡す（比べの材料は
+    run を読まずに作れる）。"""
+    run_ids[0] = ()
+    world, experiment = _baseline_world(tmp_path, place="aws")
+    digest = _put_aws_baseline(world, experiment)
+    _to_c4(world)
+    job = _job(world)
+    assert job["schema_version"] == 2
+    assert job["baseline"] == {
+        "experiment": experiment,
+        "source_prefix": "",
+        "listing_digest": digest,
+        "runs": [],
+    }
+
+
+def test_the_share_step_puts_a_completed_baseline_without_path_runs(
+    tmp_path: Path, repo: Path, run_ids: list[tuple[str, ...] | None]
+) -> None:
+    run_ids[0] = ()
+    store = _bucket(tmp_path)
+    result = _step(repo, _new_pending(), store)
+    assert (result.status, result.objects) == ("complete", 2)
+    raw = store.read(delivery.complete_key(EXPERIMENT, DIGEST))
+    assert raw is not None
+    assert json.loads(raw)["runs"] == []
+    assert delivery.parse_complete(raw, experiment=EXPERIMENT, digest=DIGEST) == ()

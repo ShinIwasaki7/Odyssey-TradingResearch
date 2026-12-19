@@ -150,7 +150,6 @@ def parse_complete(raw: bytes, *, experiment: str, digest: str) -> tuple[str, ..
         data.get("experiment") != experiment
         or data.get("listing_digest") != digest
         or not isinstance(runs, list)
-        or not runs
         or not all(isinstance(run, str) and HEX64.fullmatch(run) for run in runs)
     ):
         return None

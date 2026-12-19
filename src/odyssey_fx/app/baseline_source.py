@@ -77,6 +77,7 @@ from odyssey_fx.evaluation.domain.variant import VARIANTS, Paired, Variant
 from odyssey_fx.marketdata.domain.calendar import TradingCalendar
 
 __all__ = [
+    "baseline_is_complete",
     "NOT_DELIVERED_FILE",
     "FileSystemBaselineSource",
     "baseline_experiment_name",
@@ -233,6 +234,21 @@ class FileSystemBaselineSource:
             calendar=_calendar_of(manifest),
         )
         return BaselineFound(key=key, git_commit=manifest.git_commit, profile=profile)
+
+
+def baseline_is_complete(directory: Path) -> bool:
+    """基準の実験の版のディレクトリの結末記録が完了で、探索の部分を持つか（D45 第18節）。
+
+    経路の区間の run が 1 本も無い完了した基準（両組の全区間で試行が選ばれなかったなど）も完了と
+    する（比べの材料は run を読まずに作れる。`baseline_path_run_ids` が空でも渡してよい）。
+    結末記録が読めないときは読込の例外をそのまま上げる。
+    """
+    outcome = read_experiment_outcome(directory)
+    return (
+        outcome is not None
+        and outcome.status is ExperimentStatus.COMPLETED
+        and outcome.search is not None
+    )
 
 
 def baseline_path_run_ids(directory: Path) -> tuple[str, ...]:

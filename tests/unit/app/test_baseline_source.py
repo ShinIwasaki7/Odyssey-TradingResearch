@@ -636,3 +636,36 @@ def test_an_unreadable_outcome_raises(tmp_path: Path) -> None:
     (tmp_path / "experiment_outcome.json").write_text("not json", encoding="utf-8")
     with pytest.raises(KernelValueError):
         baseline_path_run_ids(tmp_path)
+
+
+@pytest.mark.parametrize(
+    ("outcome", "expected"),
+    [
+        (None, False),
+        (SimpleNamespace(status=ExperimentStatus.FAILED_POST_RUN_CHECK, search=object()), False),
+        (SimpleNamespace(status=ExperimentStatus.COMPLETED, search=None), False),
+        (SimpleNamespace(status=ExperimentStatus.COMPLETED, search=object()), True),
+    ],
+    ids=["no-outcome", "not-completed", "no-search", "completed"],
+)
+def test_baseline_is_complete_follows_the_outcome(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, outcome: Any, expected: bool
+) -> None:
+    monkeypatch.setattr(baseline_source, "read_experiment_outcome", lambda d: outcome)
+    assert baseline_source.baseline_is_complete(tmp_path) is expected
+
+
+def test_a_completed_baseline_without_path_runs_is_complete_with_no_run_ids(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """両組の全区間で試行が選ばれなかった基準は、完了していて run の識別子は空（PR #517 の Codex
+    1 巡目の指摘: 完了と、写す run の有無を分けて判定する）。"""
+    paths = {
+        Variant.STANDARD: _path(PathEnd.COMPLETED, _row(0, None)),
+        Variant.CANDIDATE: _path(PathEnd.COMPLETED, _row(0, None)),
+    }
+    outcome = _search_outcome(paths, ExperimentStatus.COMPLETED)
+    monkeypatch.setattr(baseline_source, "read_experiment_outcome", lambda d: outcome)
+    monkeypatch.setattr(baseline_source, "read_path_records", lambda d, v: ({}, {}))
+    assert baseline_source.baseline_is_complete(tmp_path) is True
+    assert baseline_path_run_ids(tmp_path) == ()

@@ -157,7 +157,7 @@ def _items(
     local: LocalStore, experiment: str, target: str
 ) -> tuple[list[tuple[str, str]], tuple[str, ...]] | str:
     """上げる物（手元の名前・置き場の名前）の並びと経路の run の識別子。上げないときは理由の文。"""
-    from odyssey_fx.app.baseline_source import baseline_path_run_ids
+    from odyssey_fx.app.baseline_source import baseline_is_complete, baseline_path_run_ids
 
     prefix = version_prefix(experiment, BASELINE_VERSION)
     names = [
@@ -168,11 +168,12 @@ def _items(
     if not names:
         return f"手元に {prefix}/ が無いか空"
     try:
+        if not baseline_is_complete(local.root / prefix):
+            return "基準の実験の結末が完了でない"
+        # 完了していれば、経路の区間の run が 1 本も無くても上げる（版のディレクトリだけ）。
         runs = baseline_path_run_ids(local.root / prefix)
     except (ValueError, OSError) as exc:  # `KernelValueError` は `ValueError`
         return f"結末記録・経路の区間の記録を読めない: {exc}"
-    if not runs:
-        return "基準の実験の結末が完了でない（経路の区間の run が無い）"
     items = [(name, f"{target}{name}") for name in names]
     for run_id in runs:
         keys = [info.key for info in local.list(f"runs/{run_id}")]
