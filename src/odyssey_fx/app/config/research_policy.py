@@ -13,6 +13,7 @@
 | 3 | 版 2 ＋ `evaluation_standard`（下の 7 群） |
 | 4 以上 | 版 3 と同じ群で、`basis` と `comparison_basis` を通貨ごとの形にしたもの（D18 §3.4） |
 | 6 以上 | 版 5 の形の `comparison_basis` に `swap`（スワップの値の版）を足したもの（D34 §3.2） |
+| 7 以上 | 版 6 の形で、通貨ごとの幅を固定の幅か幅の表の版のどちらかで書けるもの（D50 第6.1節） |
 
 `evaluation_standard` の群: `purpose` / `basis` / `comparison_basis` / `split` / `selection` /
 `validation` / `sufficiency`。
@@ -64,6 +65,14 @@
 比較の前提の型は新しい `PerSymbolComparisonBasisV6` で、版 5 以下の型・ファイル・ダイジェストは
 変えない。
 
+**版 7 以上の形**（研究ポリシー第 7 版の形。D50 第6.1節・決定 P8。実装 PR 2。版の登録は PR 6）:
+版 6 の形の `comparison_basis.symbols.<通貨>` に、固定の幅 `spread_offset` の代わりに幅の表の版
+`spread_table: {version_id, research_part_digest}` を書ける。通貨ごとにどちらか 1 つだけを書く
+（両方・どちらも無いは拒否）。版 6 以下に `spread_table` を書けば拒否する（検査 E14）。比較の前提の
+型は新しい `PerSymbolComparisonBasisV7` で、版 6 以下の型・ファイル・ダイジェストは変えない。
+通貨ごとの値の写しの照合（RP4-7）は、写す元（USDJPY）と写す先の両方が固定の幅のときだけ幅を
+照らす（幅の表の値は pip の数で写す値ではない）。
+
 版 4 以上の読込の検査（D18 §3.4）: 前提の記録・比較の前提・対象系列の通貨の集合が同じこと、
 換算の snapshot の組が換算の率を取る通貨ペア（中継の通貨＋口座の通貨。USDJPY）の組と同じこと
 （ここまでは型が確かめる）。`repo_root` を渡したときは、さらに前提のファイルの SHA-256 が実ファイル
@@ -102,6 +111,7 @@ from odyssey_fx.app.config.symbols import load_symbol_spec
 from odyssey_fx.common.canonical import digest
 from odyssey_fx.common.errors import KernelValueError
 from odyssey_fx.common.ids import SnapshotId
+from odyssey_fx.common.money import decimal_from_int
 from odyssey_fx.common.refs import ContentDigest
 from odyssey_fx.common.symbol import SymbolSpec
 from odyssey_fx.common.time import Interval, UtcTime
@@ -111,11 +121,14 @@ from odyssey_fx.evaluation.domain.policy_basis import (
     FixedComparisonBasis,
     PerSymbolComparisonBasis,
     PerSymbolComparisonBasisV6,
+    PerSymbolComparisonBasisV7,
     PerSymbolPolicyBasis,
     PolicyBasis,
     PremiseFile,
+    SpreadTableBasis,
     SwapBasis,
     SymbolCosts,
+    SymbolCostsV7,
     SymbolSnapshots,
     symbol_premise_name,
 )
@@ -208,6 +221,10 @@ _FIRST_VERSION_WITH_LOSS_SIDE: Final = 5
 
 #: 比較の前提にスワップの値の版（`comparison_basis.swap`）を持つ最初の版（D34 §4.1 の検査 E13）。
 _FIRST_VERSION_WITH_SWAP: Final = 6
+
+#: 通貨ごとの幅に幅の表の版（`comparison_basis.symbols.<通貨>.spread_table`）を書ける最初の版
+#: （D50 第6.1節・決定 D50-1 (a)。検査 E14）。
+_FIRST_VERSION_WITH_SPREAD_TABLE: Final = 7
 
 #: 費用の値を pip の数で写す元の通貨ペア（D06 §19.11。D17-11 (a)）。
 _PIP_COPY_SOURCE: Final = "USDJPY"
@@ -380,8 +397,16 @@ class _SufficiencyModel(StrictModel):
     classes: list[_FrequencyClassModel]
 
 
+class _SpreadTableBasisModel(StrictModel):
+    version_id: str
+    research_part_digest: str
+
+
 class _SymbolCostsModel(StrictModel):
-    spread_offset: str
+    #: 固定の幅（版 4〜6 は必須。版 7 以上は `spread_table` とどちらか 1 つ。D50 第6.1節）。
+    spread_offset: str | None = None
+    #: 幅の表の版（版 7 以上だけ。D50 第6.1節・決定 P8）。
+    spread_table: _SpreadTableBasisModel | None = None
     entry_slippage: str
     close_slippage: str
     adverse_fill_limit: str
@@ -419,6 +444,10 @@ class _ComparisonBasisV6Model(_ComparisonBasisV4Model):
     swap: _SwapBasisModel
 
 
+class _ComparisonBasisV7Model(_ComparisonBasisV6Model):
+    """版 7 以上の比較の前提（通貨ごとに `spread_table` を書ける。D50 第6.1節）。"""
+
+
 class _EvaluationStandardCommonModel(StrictModel):
     purpose: str
     split: _SplitModel
@@ -446,6 +475,10 @@ class _EvaluationStandardV6Model(_EvaluationStandardV5Model):
     comparison_basis: _ComparisonBasisV6Model
 
 
+class _EvaluationStandardV7Model(_EvaluationStandardV6Model):
+    comparison_basis: _ComparisonBasisV7Model
+
+
 class _ResearchPolicyV1Model(StrictModel):
     schema_version: int
     id: str
@@ -471,6 +504,10 @@ class _ResearchPolicyV5Model(_ResearchPolicyV2Model):
 
 class _ResearchPolicyV6Model(_ResearchPolicyV2Model):
     evaluation_standard: _EvaluationStandardV6Model
+
+
+class _ResearchPolicyV7Model(_ResearchPolicyV2Model):
+    evaluation_standard: _EvaluationStandardV7Model
 
 
 class _RegistryEntryModel(StrictModel):
@@ -656,6 +693,10 @@ def _comparison_basis_v4_of(model: _ComparisonBasisV4Model, label: str) -> PerSy
     版 6 以上（`swap` を持つ形）は `PerSymbolComparisonBasisV6`（D34 §3.2・§6、仮置き 2・6
     【決定】）。
     値の版の識別子の綴りと作り方の検査（E13）は型が当てる。
+
+    版 7 以上は `PerSymbolComparisonBasisV7`（通貨ごとに固定の幅か幅の表の版のどちらか 1 つ。
+    D50 第6.1節）。版 6 以下で `spread_table` を書いた・`spread_offset` が無いときは拒否する
+    （検査 E14）。
     """
     skew = parse_duration(
         model.conversion_policy.max_observation_skew,
@@ -663,8 +704,12 @@ def _comparison_basis_v4_of(model: _ComparisonBasisV4Model, label: str) -> PerSy
     )
     values: dict[str, Any] = {}
     basis_type: type[PerSymbolComparisonBasis] = PerSymbolComparisonBasis
-    if isinstance(model, _ComparisonBasisV6Model):
+    with_table = isinstance(model, _ComparisonBasisV7Model)
+    if with_table:
+        basis_type = PerSymbolComparisonBasisV7
+    elif isinstance(model, _ComparisonBasisV6Model):
         basis_type = PerSymbolComparisonBasisV6
+    if isinstance(model, _ComparisonBasisV6Model):
         try:
             values["swap"] = SwapBasis(
                 version_id=model.swap.version_id,
@@ -692,24 +737,52 @@ def _comparison_basis_v4_of(model: _ComparisonBasisV4Model, label: str) -> PerSy
         pivot_currency=model.conversion_policy.pivot_currency,
         max_observation_skew_seconds=int(skew.total_seconds()),
         symbols=tuple(
-            SymbolCosts(
-                symbol=symbol,
-                spread_offset=require_decimal(
-                    costs.spread_offset, f"{label}.symbols.{symbol}.spread_offset"
-                ),
-                entry_slippage=require_decimal(
-                    costs.entry_slippage, f"{label}.symbols.{symbol}.entry_slippage"
-                ),
-                close_slippage=require_decimal(
-                    costs.close_slippage, f"{label}.symbols.{symbol}.close_slippage"
-                ),
-                adverse_fill_limit=require_decimal(
-                    costs.adverse_fill_limit, f"{label}.symbols.{symbol}.adverse_fill_limit"
-                ),
-            )
+            _symbol_costs_of(symbol, costs, f"{label}.symbols.{symbol}", with_table=with_table)
             for symbol, costs in sorted(model.symbols.items())
         ),
     )
+
+
+def _symbol_costs_of(
+    symbol: str, costs: _SymbolCostsModel, label: str, *, with_table: bool
+) -> SymbolCosts:
+    """1 通貨の費用の値。版 7 以上は固定の幅か幅の表の版のどちらか 1 つ（D50 第6.1節）。"""
+    common: dict[str, Any] = {
+        "symbol": symbol,
+        "entry_slippage": require_decimal(costs.entry_slippage, f"{label}.entry_slippage"),
+        "close_slippage": require_decimal(costs.close_slippage, f"{label}.close_slippage"),
+        "adverse_fill_limit": require_decimal(
+            costs.adverse_fill_limit, f"{label}.adverse_fill_limit"
+        ),
+    }
+    offset = (
+        None
+        if costs.spread_offset is None
+        else require_decimal(costs.spread_offset, f"{label}.spread_offset")
+    )
+    if not with_table:
+        if costs.spread_table is not None or offset is None:
+            raise ConfigError(
+                f"{label}: 版 6 以下の研究ポリシーは通貨ごとに固定の幅 `spread_offset` を書き、"
+                "幅の表の版 `spread_table` を書けない（書けるのは版"
+                f" {_FIRST_VERSION_WITH_SPREAD_TABLE} 以上。D50 第6.1節の検査 E14）"
+            )
+        return SymbolCosts(spread_offset=offset, **common)
+    if (offset is None) == (costs.spread_table is None):
+        raise ConfigError(
+            f"{label}: 固定の幅 `spread_offset` か幅の表の版 `spread_table: {{version_id,"
+            " research_part_digest}` のどちらか 1 つだけを書く（D50 第6.1節の検査 E14）"
+        )
+    table: SpreadTableBasis | None = None
+    if costs.spread_table is not None:
+        try:
+            table = SpreadTableBasis(
+                version_id=costs.spread_table.version_id,
+                research_part_digest=costs.spread_table.research_part_digest,
+            )
+        except KernelValueError as exc:
+            raise ConfigError(f"{label}.spread_table: {exc}") from exc
+    return SymbolCostsV7(spread_offset=offset, spread_table=table, **common)
 
 
 def _comparison_basis_of(model: _ComparisonBasisModel, label: str) -> FixedComparisonBasis:
@@ -928,6 +1001,8 @@ def _model_for(payload: dict[str, Any]) -> type[_ResearchPolicyV1Model]:
     version = payload.get("version")
     if isinstance(version, bool) or not isinstance(version, int):
         return _ResearchPolicyV1Model
+    if version >= _FIRST_VERSION_WITH_SPREAD_TABLE:
+        return _ResearchPolicyV7Model
     if version >= _FIRST_VERSION_WITH_SWAP:
         return _ResearchPolicyV6Model
     if version >= _FIRST_VERSION_WITH_LOSS_SIDE:
@@ -1022,6 +1097,7 @@ def load_research_policy(
         _ResearchPolicyV4Model,
         _ResearchPolicyV5Model,
         _ResearchPolicyV6Model,
+        _ResearchPolicyV7Model,
     )
     if isinstance(model, with_standard):
         standard = _standard_of(model.evaluation_standard, path, research_until)
@@ -1106,9 +1182,14 @@ def verify_premises(standard: EvaluationStandard, *, repo_root: Path, path: Path
             source_costs, source_spec=specs[_PIP_COPY_SOURCE], target_spec=specs[costs.symbol]
         )
         written = _price_unit_costs(costs)
+        # 幅は、写す元と写す先の両方が固定の幅のときだけ照らす（幅の表の値は pip の数で写す値では
+        # ない。版 7 以上。D50 第6.1節）。
+        names: tuple[str, ...] = ("entry_slippage", "close_slippage", "adverse_fill_limit")
+        if source.spread_offset is not None and costs.spread_offset is not None:
+            names = ("spread_offset", *names)
         differing = [
             f"{name}: 研究ポリシー {getattr(written, name)} / 写した値 {getattr(copied, name)}"
-            for name in ("spread_offset", "entry_slippage", "close_slippage", "adverse_fill_limit")
+            for name in names
             if getattr(written, name) != getattr(copied, name)
         ]
         if differing:
@@ -1120,8 +1201,10 @@ def verify_premises(standard: EvaluationStandard, *, repo_root: Path, path: Path
 
 
 def _price_unit_costs(costs: SymbolCosts) -> PriceUnitCosts:
+    # 幅の表を使う通貨（版 7 以上）は固定の幅を持たない。写しの計算だけのために 0 を置き、照合では
+    # 幅を照らさない（`verify_premises`）。
     return PriceUnitCosts(
-        spread_offset=costs.spread_offset,
+        spread_offset=decimal_from_int(0) if costs.spread_offset is None else costs.spread_offset,
         entry_slippage=costs.entry_slippage,
         close_slippage=costs.close_slippage,
         adverse_fill_limit=costs.adverse_fill_limit,

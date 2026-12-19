@@ -19,6 +19,8 @@ import pytest
 from odyssey_fx.app.config.calendars import load_calendar
 from odyssey_fx.app.config.time_rules import load_time_rule_table
 from odyssey_fx.common.time import UtcTime
+from odyssey_fx.marketdata.adapters.spread_table_store import load_spread_table
+from odyssey_fx.marketdata.domain import spread_table as sp
 from odyssey_fx.marketdata.domain.time_rule import TimeRuleMark, TimeRuleTable
 from tools.survey import spread_table as st
 from tools.survey import tick_time_table as tt
@@ -540,10 +542,20 @@ def _toy_inputs() -> st.Inputs:
 
 
 def _build(
-    inputs: st.Inputs, params: st.BuildParams, out_dir: Path, values: Path
+    inputs: st.Inputs, params: st.BuildParams, out_dir: Path, tables: Path
 ) -> dict[str, Any]:
-    # 記録と系列は out_dir の下の別々のフォルダ。値のファイルはそれらの外（呼ぶ側が渡す）。
-    return st.build(inputs, params, out_dir / "record", values, out_dir / "series")
+    # 記録と系列は out_dir の下の別々のフォルダ。表の版の置き場はそれらの外（呼ぶ側が渡す）。
+    return st.build(inputs, params, out_dir / "record", tables, out_dir / "series")
+
+
+def _version_dir(tables: Path) -> Path:
+    (version,) = [p for p in tables.iterdir() if not p.name.startswith(".")]
+    return version
+
+
+def _rows(tables: Path) -> list[sp.TableRow]:
+    """作った表の版の値の表（人工の値。試験だけが読む）。"""
+    return sp.rows_from_csv((_version_dir(tables) / sp.TABLE_FILE).read_text(encoding="utf-8"))
 
 
 def _params(
@@ -561,37 +573,38 @@ def _params(
 
 
 def test_build_values_by_hand_with_the_difference_correction(tmp_path: Path) -> None:
-    values = tmp_path / "values.json"
+    tables = tmp_path / "tables"
     manifest = _build(
-        _toy_inputs(), _params("diff_global", Fraction(3, 4)), tmp_path / "out", values
+        _toy_inputs(), _params("diff_global", Fraction(3, 4)), tmp_path / "out", tables
     )
     # N = 2: 年ごと（2019 の 1 年で 2 日）は満たす。曜日 5 つ（月 1 日・火 1 日）は満たさない。
     assert manifest["params"]["n"] == 2
     assert manifest["pairs"]["USDJPY"]["partition"] == {"period": "year", "kinds": "3"}
-    doc = json.loads(values.read_text(encoding="utf-8"))
-    (cell,) = doc["pairs"]["USDJPY"]["cells"]
+    (row,) = _rows(tables)
     # 差 d = 1 取引日の ((5−3) + (7−5))/2 = 2。月: (5 + 6 + 2×2)/3 = 5、火: (4 + 2)/1 = 6。
     # マスの値 = (5 + 6)/2 = 5.5 ポイント = 0.0055（4 桁細かく）。
-    assert (cell["period"], cell["kind"], cell["slot"], cell["ny_start"]) == (
+    assert (row.symbol, row.period, row.kind, row.slot, st._slot_clock(row.slot)) == (
+        "USDJPY",
         "2019",
         "middle",
         0,
         "17:00",
     )
-    assert cell["value"] == "0.0055000"
-    assert cell["days"] == {"tick": 0, "column": 1, "both": 1}
-    # 記録（manifest）と値のファイルの要約に、値は無い。
-    assert "0.0055" not in json.dumps(manifest, ensure_ascii=False)
-    assert manifest["values_file_sha256"]
+    assert sp.value_text(row.value) == "0.0055000"
+    assert (row.tick_days, row.column_days, row.both_days) == (0, 1, 1)
+    # 記録（作りの manifest）と表の版の manifest に、値は無い。
+    table_manifest = (_version_dir(tables) / "manifest.json").read_text(encoding="utf-8")
+    for text in (json.dumps(manifest, ensure_ascii=False), table_manifest):
+        assert "0.0055" not in text
+    assert manifest["table_version"]["id"] == _version_dir(tables).name
 
 
 def test_build_values_by_hand_with_the_ratio_correction(tmp_path: Path) -> None:
-    values = tmp_path / "values.json"
-    manifest = _build(_toy_inputs(), _params("ratio_global", Fraction(1)), tmp_path, values)
+    tables = tmp_path / "tables"
+    manifest = _build(_toy_inputs(), _params("ratio_global", Fraction(1)), tmp_path, tables)
     # N = 1: 年ごとも曜日 5 つも満たす。
     assert manifest["pairs"]["USDJPY"]["partition"] == {"period": "year", "kinds": "5"}
-    doc = json.loads(values.read_text(encoding="utf-8"))
-    cells = {(c["kind"], c["slot"]): c["value"] for c in doc["pairs"]["USDJPY"]["cells"]}
+    cells = {(r.kind, r.slot): sp.value_text(r.value) for r in _rows(tables)}
     # 倍率 k = 1 取引日の比 12/8 = 3/2。月: (5 + 6 × 3/2)/3 = 14/3 = 4.6666…、火: 6。
     assert cells == {("mon", 0): "0.0046667", ("tue", 0): "0.0060000"}
 
@@ -602,9 +615,9 @@ def test_build_stops_when_the_correction_material_is_short(tmp_path: Path) -> No
             _toy_inputs(),
             _params("diff_global", Fraction(1), min_days=2),
             tmp_path,
-            tmp_path / "v.json",
+            tmp_path / "tables",
         )
-    assert not (tmp_path / "v.json").exists()
+    assert not (tmp_path / "tables").exists()
 
 
 def test_build_stops_when_cells_are_short(tmp_path: Path) -> None:
@@ -613,12 +626,16 @@ def test_build_stops_when_cells_are_short(tmp_path: Path) -> None:
         _build(_toy_inputs(), _params("diff_global", Fraction(1, 2)), tmp_path, tmp_path / "v.json")
 
 
-def test_build_does_not_overwrite_a_values_file(tmp_path: Path) -> None:
-    values = tmp_path / "values.json"
-    values.write_text("{}", encoding="utf-8")
-    with pytest.raises(st.ScanRefused):
-        _build(_toy_inputs(), _params("diff_global", Fraction(1)), tmp_path, values)
-    assert values.read_text(encoding="utf-8") == "{}"
+def test_build_does_not_overwrite_a_table_version(tmp_path: Path) -> None:
+    tables = tmp_path / "tables"
+    _build(_toy_inputs(), _params("diff_global", Fraction(1)), tmp_path / "a", tables)
+    version = _version_dir(tables)
+    before = {p.name: p.read_bytes() for p in version.iterdir()}
+    # 同じ材料と引数からは同じ識別子になるので、2 回目は書かずに止まる。
+    with pytest.raises(st.ScanRefused, match="既にある"):
+        _build(_toy_inputs(), _params("diff_global", Fraction(1)), tmp_path / "b", tables)
+    assert {p.name: p.read_bytes() for p in version.iterdir()} == before
+    assert not (tmp_path / "b" / "record").exists()
 
 
 @pytest.mark.parametrize(
@@ -643,19 +660,19 @@ def test_build_params_have_no_defaults_and_reject_unknown_names(
 
 
 def test_build_with_the_per_pair_pooling_and_the_slot_key(tmp_path: Path) -> None:
-    values = tmp_path / "values.json"
+    tables = tmp_path / "tables"
     manifest = _build(
         _toy_inputs(),
         _params("diff_cell", Fraction(3, 4), pooling="per_pair", key="slot"),
         tmp_path / "out",
-        values,
+        tables,
     )
     assert manifest["params"]["correction_pooling"] == "per_pair"
     assert manifest["params"]["correction_key"] == "slot"
-    doc = json.loads(values.read_text(encoding="utf-8"))
     # 補正は USDJPY の自分の材料（鍵 15 分の 0 番。1 取引日で差 2）。値は差の補正のときと同じ。
-    assert doc["pairs"]["USDJPY"]["cells"][0]["value"] == "0.0055000"
-    assert doc["correction"]["3"]["USDJPY"] == [{"key": [0], "value": "2/1"}]
+    assert sp.value_text(_rows(tables)[0].value) == "0.0055000"
+    correction = json.loads((_version_dir(tables) / st.CORRECTION_FILE).read_text(encoding="utf-8"))
+    assert correction["correction"]["3"]["USDJPY"] == [{"key": [0], "value": "2/1"}]
 
 
 def test_survey_writes_counts_only(tmp_path: Path) -> None:
@@ -785,22 +802,47 @@ def test_tick_rows_of_the_series_keep_the_five_representatives(tmp_path: Path) -
     assert missing[_ts(2019, 3, 12, 10, 2)] == "negative_column"
 
 
-@pytest.mark.parametrize("name", ["manifest.json", "manifest.json.tmp", "values.json"])
-def test_values_file_must_be_outside_the_record_and_series_folders(
-    tmp_path: Path, name: str
-) -> None:
+def test_tables_root_must_be_outside_the_record_and_series_folders(tmp_path: Path) -> None:
     out = tmp_path / "out"
-    for values in (out / name, tmp_path / "series" / name):
+    for tables in (out, tmp_path / "series"):
         with pytest.raises(st.ScanRefused, match="同じフォルダ"):
             st.build(
                 _toy_inputs(),
                 _params("diff_global", Fraction(1)),
                 out,
-                values,
+                tables,
                 tmp_path / "series",
             )
     assert not out.exists()
     assert not (tmp_path / "series").exists()
+
+
+def test_built_table_version_is_read_by_the_store_after_approval(tmp_path: Path) -> None:
+    # 道具が書く表の版（D50 の実装 PR 2 の形）を、run が読む口で読めること。承認前は読めない。
+    tables = tmp_path / "tables"
+    manifest = _build(
+        _toy_inputs(), _params("diff_global", Fraction(3, 4)), tmp_path / "out", tables
+    )
+    version = manifest["table_version"]
+    ref = sp.SpreadTableRef(
+        version_id=version["id"], research_part_digest=version["research_part_digest"]
+    )
+    unapproved = load_spread_table(tables, ref)
+    assert isinstance(unapproved, sp.SpreadTableUnavailable)
+    assert "not approved" in unapproved.cause
+    path = _version_dir(tables) / "manifest.json"
+    written = json.loads(path.read_text(encoding="utf-8"))
+    assert written["approval"] is None
+    assert written["table"]["sha256"] == version["table_sha256"]
+    written["approval"] = {"by": "人工の承認者", "at_utc": "2026-12-20T00:00:00Z"}
+    path.write_text(json.dumps(written, ensure_ascii=False), encoding="utf-8")
+    table = load_spread_table(tables, ref)
+    assert isinstance(table, sp.SpreadTable)
+    assert table.partitions == {"USDJPY": sp.SymbolPartition("year", "3")}
+    cell = table.cell("USDJPY", "2019", "middle", 0)
+    assert cell is not None
+    assert sp.value_text(cell.value) == "0.0055000"
+    assert (cell.tick_days, cell.column_days, cell.both_days) == (0, 1, 1)
 
 
 def test_pooled_correction_does_not_measure_each_pair() -> None:
