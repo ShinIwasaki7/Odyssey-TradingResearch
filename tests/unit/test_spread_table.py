@@ -56,6 +56,22 @@ def _bars(rows: list[tuple[int, int]]) -> pl.DataFrame:
     )
 
 
+_SESSIONS: list[tuple[int, int]] = []
+
+
+def _collect(
+    pair: str,
+    bars: pl.DataFrame,
+    point: Decimal,
+    tick: st.TickRead | None,
+    marks: dict[date, TimeRuleMark],
+) -> st.Material:
+    """カレンダーの開場の区間（研究期間。カレンダーの宣言だけ）を渡して集計する。"""
+    if not _SESSIONS:
+        _SESSIONS.extend(st.open_sessions(load_calendar(REPO / st.CALENDAR)))
+    return st.collect(pair, bars, point, tick, marks, sessions=_SESSIONS)
+
+
 # --- マス（第4.2節） -----------------------------------------------------------------------
 
 
@@ -235,7 +251,7 @@ def _usdjpy_material(tmp_path: Path) -> st.Material:
             (_ts(2016, 12, 30, 10, 0), 9),  # 研究期間の前 → 使わない
         ]
     )
-    return st.collect("USDJPY", bars, JPY_POINT, tick, marks)
+    return _collect("USDJPY", bars, JPY_POINT, tick, marks)
 
 
 def test_collect_splits_each_minute_into_its_material(tmp_path: Path) -> None:
@@ -243,6 +259,7 @@ def test_collect_splits_each_minute_into_its_material(tmp_path: Path) -> None:
     assert mat.counts == {
         "records": 6,
         "before_research_not_used": 1,
+        "missing_calendar_closed": 0,
         "column_minutes": 2,
         "tick_minutes": 1,
         "missing_negative_column": 2,
@@ -273,7 +290,7 @@ def test_collect_splits_each_minute_into_its_material(tmp_path: Path) -> None:
 
 def test_pairs_without_ticks_use_the_column_only() -> None:
     bars = _bars([(_ts(2019, 3, 12, 10, 0), 7), (_ts(2019, 3, 12, 10, 1), 3)])
-    mat = st.collect("AUDJPY", bars, JPY_POINT, None, {})
+    mat = _collect("AUDJPY", bars, JPY_POINT, None, {})
     cell = mat.days[st.slot_of(_ts(2019, 3, 12, 10, 0))]
     assert (cell.n_col, cell.sum_col, cell.n_tick) == (2, 10, 0)
     assert mat.overlaps == []
@@ -282,13 +299,13 @@ def test_pairs_without_ticks_use_the_column_only() -> None:
 def test_bars_from_2024_stop_the_tool() -> None:
     bars = _bars([(_ts(2023, 12, 29, 10), 3), (_ts(2024, 1, 1, 0), 3)])
     with pytest.raises(st.ScanRefused, match="2024-01-01"):
-        st.collect("AUDJPY", bars, JPY_POINT, None, {})
+        _collect("AUDJPY", bars, JPY_POINT, None, {})
 
 
 def test_a_record_outside_every_kind_stops_the_tool() -> None:
     bars = _bars([(_ts(2019, 3, 9, 12, 0), 3)])  # 土曜
     with pytest.raises(st.OutsideWeekRecord):
-        st.collect("AUDJPY", bars, JPY_POINT, None, {})
+        _collect("AUDJPY", bars, JPY_POINT, None, {})
 
 
 # --- 件数の決まり（第5.4節） ---------------------------------------------------------------
@@ -718,7 +735,7 @@ def test_file_coverage_boundary_is_the_tokyo_month_start(tmp_path: Path) -> None
     files, _ = tt.tick_files(tmp_path, "USDJPY")
     marks = st.tick_weeks(table, "USDJPY", st.file_sundays(files))
     bars = _bars([(_ts(2019, 2, 28, 14, 59), 4), (_ts(2019, 2, 28, 15, 0), 4)])
-    mat = st.collect("USDJPY", bars, JPY_POINT, tick, marks)
+    mat = _collect("USDJPY", bars, JPY_POINT, tick, marks)
     assert (mat.counts["column_minutes"], mat.counts["missing_no_tick"]) == (1, 1)
     assert mat.days[st.slot_of(_ts(2019, 2, 28, 14, 59))].n_col == 1
     assert not mat.days[st.slot_of(_ts(2019, 2, 28, 15, 0))].observed
@@ -738,7 +755,7 @@ def test_survey_and_build_refuse_to_overwrite_earlier_outputs(tmp_path: Path) ->
 
 def test_build_writes_the_minute_series_outside_the_record(tmp_path: Path) -> None:
     # 分ごとの系列（第5.2節の 4）: 材料と欠けの印を分ごとに残す。記録にはハッシュだけ。
-    mat = st.collect(
+    mat = _collect(
         "AUDJPY",
         _bars([(_ts(2019, 3, 12, 10, 0), 7), (_ts(2019, 3, 12, 10, 1), -1)]),
         JPY_POINT,
@@ -831,11 +848,19 @@ def test_short_session_keeps_the_ny_17_boundary_of_the_trading_day() -> None:
     assert not any(s.start_date == date(2018, 12, 24) for s in slots)
     # 日曜・火曜・水曜・木曜に始まる 4 取引日 × 96。
     assert len(slots) == 4 * 96
-    # 閉場の分に 1 分足の記録があっても、同じマスの記録として数える
-    # （観測に入れるかは列の値で決まる）。
-    mat = st.collect("AUDJPY", _bars([(closed, 3), (opened, 4)]), JPY_POINT, None, {})
+    # 閉場の分に 1 分足の記録があれば、同じマスの記録として数えるが、観測には入れない
+    # （第4.2節「休場の分はどのマスの観測にもならない」。Codex の指摘）。
+    mat = _collect("AUDJPY", _bars([(closed, 3), (opened, 4)]), JPY_POINT, None, {})
     cell = mat.days[st.Slot(date(2018, 12, 25), 0)]
-    assert (cell.records, cell.n_col, cell.sum_col) == (2, 2, 7)
+    assert (cell.records, cell.n_col, cell.sum_col) == (2, 1, 4)
+    assert mat.counts["missing_calendar_closed"] == 1
+    assert mat.series is not None
+    assert dict(mat.series.select("minute", "missing").rows())[closed] == "calendar_closed"
+    # 取引日単位の休場（12-24 17:00〜12-25 17:00）の記録だけがある日は、観測のある日にならない。
+    holiday = _ts(2018, 12, 25, 12, 0)
+    only = _collect("AUDJPY", _bars([(holiday, 5)]), JPY_POINT, None, {})
+    (day,) = only.days.values()
+    assert (day.records, day.observed) == (1, False)
 
 
 def test_per_pair_correction_stops_for_a_tick_pair_without_material(tmp_path: Path) -> None:

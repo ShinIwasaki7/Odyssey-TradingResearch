@@ -94,6 +94,7 @@ __all__ = [
     "covered_sundays",
     "file_sundays",
     "main",
+    "open_sessions",
     "partition_counts",
     "required_count",
     "slot_of",
@@ -522,10 +523,14 @@ def collect(
     point: Decimal,
     tick: TickRead | None,
     week_marks: Mapping[date, TimeRuleMark],
+    *,
+    sessions: Sequence[tuple[int, int]],
 ) -> Material:
     """1 通貨の 1 分足を、マスと材料に分けて集計する。
 
-    1 分足は列 ``minute``（UTC の秒）と ``spread``（ポイント）を持つ。
+    1 分足は列 ``minute``（UTC の秒）と ``spread``（ポイント）を持つ。``sessions`` はカレンダーで
+    開場している区間（UTC の秒の半開区間。``open_sessions``）。休場の分の記録は、記録のある
+    マスとして数えるが、どのマスの観測にもならない（第4.2節）。
 
     分ごとの材料（第5.3節）: tick を使う週で手元のファイルが覆う分は tick（tick が無ければ観測に
     入れない）、それ以外は列（負なら入れない。0 は入れる）。1 分足の記録の無い分は観測に入れない。
@@ -556,11 +561,14 @@ def collect(
         if region_dates and coverage
         else pl.lit(False)
     )
+    frame = frame.with_columns(open=_open_expr(frame["minute"], sessions))
     mat = Material(pair=pair, point=point, tick=tick)
     days = mat.days
     for start_date, slot, n in frame.group_by("start_date", "slot").agg(pl.len()).iter_rows():
         days.setdefault(Slot(start_date, slot), DaySlot()).records += n
-    column = frame.filter(~pl.col("region"))
+    closed = frame.filter(~pl.col("open"))
+    frame_open = frame.filter(pl.col("open"))
+    column = frame_open.filter(~pl.col("region"))
     negative = column.filter(pl.col("spread") < 0).height
     good = column.filter(pl.col("spread") >= 0)
     for start_date, slot, n, total in (
@@ -571,7 +579,7 @@ def collect(
         cell.sum_col += int(total)
     no_tick = 0
     tick_minutes_used = 0
-    region = frame.filter(pl.col("region")).select("minute", "spread")
+    region = frame_open.filter(pl.col("region")).select("minute", "spread")
     minutes = tick.minutes if tick is not None else {}
     region_rows: list[dict[str, Any]] = []
     for minute, spread in region.iter_rows():
@@ -606,6 +614,7 @@ def collect(
     mat.counts = {
         "records": frame.height,
         "before_research_not_used": bars.height - frame.height,
+        "missing_calendar_closed": closed.height,
         "column_minutes": good.height,
         "tick_minutes": tick_minutes_used,
         "missing_negative_column": negative,
@@ -613,8 +622,8 @@ def collect(
         "overlap_minutes": len(mat.overlaps),
         "observed_day_slots": sum(1 for d in days.values() if d.observed),
     }
-    mat.weeks = _week_counts(frame, week_marks, coverage)
-    mat.series = _series(pair, column, region_rows)
+    mat.weeks = _week_counts(frame_open, week_marks, coverage)
+    mat.series = _series(pair, column, region_rows, closed)
     return mat
 
 
@@ -628,11 +637,14 @@ SERIES_SCHEMA: Final[dict[str, pl.DataType | type[pl.DataType]]] = {
 }
 
 
-def _series(pair: str, column: pl.DataFrame, region_rows: list[dict[str, Any]]) -> pl.DataFrame:
+def _series(
+    pair: str, column: pl.DataFrame, region_rows: list[dict[str, Any]], closed: pl.DataFrame
+) -> pl.DataFrame:
     """分ごとの系列 ``(通貨, UTC の分, 幅, 材料, 欠けの印)`` の行（第5.2節の 4）。
 
     幅は列のポイント（補正の前）と、tick の分の 5 つの代表値（ポイントの分数の文字列）。
     補正は値のファイルに書く。材料は ``column``・``tick``・``none``（観測に入れない分）。
+    休場の分の記録は欠けの印 ``calendar_closed``。
     """
     col = column.select(
         pl.lit(pair).alias("pair"),
@@ -651,7 +663,37 @@ def _series(pair: str, column: pl.DataFrame, region_rows: list[dict[str, Any]]) 
     reg = pl.DataFrame(
         [{"pair": pair, **r} for r in region_rows], schema=dict(SERIES_SCHEMA), orient="row"
     )
-    return pl.concat([col.cast(pl.Schema(SERIES_SCHEMA)), reg]).sort("minute")
+    shut = closed.select(
+        pl.lit(pair).alias("pair"),
+        pl.col("minute"),
+        pl.lit("none").alias("material"),
+        pl.lit("calendar_closed").alias("missing"),
+        pl.col("spread").alias("column_points"),
+        *[pl.lit(None, dtype=pl.String).alias(f"tick_{name}") for name in REPRESENTATIVES],
+    )
+    schema = pl.Schema(SERIES_SCHEMA)
+    return pl.concat([col.cast(schema), reg, shut.cast(schema)]).sort("minute")
+
+
+def open_sessions(
+    calendar: TradingCalendar, start: int = RESEARCH_START, end: int = RESEARCH_END
+) -> list[tuple[int, int]]:
+    """カレンダーで開場している区間（UTC の秒の半開区間。昇順で重ならない）。"""
+    return [
+        (int(part.start.value.timestamp()), int(part.end.value.timestamp()))
+        for part in calendar.sessions(Interval(start=_utc(start), end=_utc(end)))
+    ]
+
+
+def _open_expr(minutes: pl.Series, sessions: Sequence[tuple[int, int]]) -> pl.Series:
+    """各分の始まりが、開場の区間のどれかに入るか。"""
+    if not sessions:
+        return pl.Series([False] * len(minutes), dtype=pl.Boolean)
+    starts = pl.Series([a for a, _b in sessions], dtype=pl.Int64)
+    ends = pl.Series([b for _a, b in sessions], dtype=pl.Int64)
+    idx = starts.search_sorted(minutes, side="right").cast(pl.Int64) - 1
+    safe = idx.clip(lower_bound=0)
+    return (idx >= 0) & (minutes < ends.gather(safe))
 
 
 def _week_counts(
@@ -1099,6 +1141,7 @@ def load_inputs(
     table = load_time_rule_table(repo_root / TICK_TABLE, repo_root / TICK_APPROVED)
     calendar = load_calendar(repo_root / CALENDAR)
     cal = calendar_slots(calendar)
+    sessions = open_sessions(calendar)
     materials: dict[str, Material] = {}
     symbols: dict[str, str] = {}
     for pair in pairs:
@@ -1117,7 +1160,7 @@ def load_inputs(
             tick = tick_minutes(csv_root, pair, table, point)
             files, _ = tt.tick_files(csv_root, pair)
             marks = tick_weeks(table, pair, file_sundays(files))
-        materials[pair] = collect(pair, bar_reader(pair), point, tick, marks)
+        materials[pair] = collect(pair, bar_reader(pair), point, tick, marks, sessions=sessions)
     hashes = {
         "tick_time_table": {"id": table.table_id, "version": table.version, "sha256": table.sha256},
         "calendar": {"path": str(CALENDAR), "sha256": _sha256(repo_root / CALENDAR)},
