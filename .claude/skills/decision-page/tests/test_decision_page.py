@@ -2051,6 +2051,42 @@ def test_skill_launch_command_matches_the_definition() -> None:
         assert rule in rules
 
 
+def test_skill_describes_the_v3_steps() -> None:
+    skill = (SKILL_DIR / "SKILL.md").read_text(encoding="utf-8")
+    assert len(skill.splitlines()) <= 500
+    # 評価役を呼ぶかは司令塔が数え、呼ばないページは印を手で足して検査する（D51 第21.7節）。
+    assert '"unevaluated": "not_called"' in skill
+    assert '{"items": []}' in skill
+    # 下書きの版で依頼の文のひな形を選ぶ（第21.5節）。
+    assert "assets/eval_task_v1.md" in skill
+    assert "draft_<回>_fixed.json" in skill
+    assert "evaluator_usage.md" in skill
+    # 消した文（第21.9節）。
+    for removed in ("重い項目が 0 件の回も通す", "その項目だけ評価役にもう 1 回渡す"):
+        assert removed not in skill
+
+
+def test_new_examples_cover_the_v3_states() -> None:
+    def items(name: str) -> list[Data]:
+        data = json.loads((SKILL_DIR / "examples" / name).read_text(encoding="utf-8"))
+        assert data["format_version"] == 3
+        return [i for g in data["heavy_groups"] for i in g["items"]]
+
+    called = items("sample_v3_called.json")
+    assert any(
+        i.get("writer_rec") not in (None, _rec(i)) and i.get("eval_findings") for i in called
+    )
+    assert any(i.get("writer_rec") == _rec(i) and i.get("eval_view") for i in called)
+    assert any(i.get("unevaluated") == "raised" and i.get("critical") for i in called)
+    not_called = items("sample_v3_not_called.json")
+    assert sum(i.get("unevaluated") == "not_called" for i in not_called) == 2
+    assert sum(i.get("rec_by") == "evaluator" for i in not_called) == 1
+
+
+def _rec(item: Data) -> str:
+    return str(next(o["key"] for o in item["options"] if o.get("rec")))
+
+
 def test_model_routing_lists_the_evaluator() -> None:
     text = MODEL_ROUTING.read_text(encoding="utf-8")
     table = text[: text.index("### 1.1 ")]
@@ -2058,6 +2094,9 @@ def test_model_routing_lists_the_evaluator() -> None:
     assert row is not None
     assert "Fable" in row
     assert "decision-evaluator" in row
+    # 呼ぶ条件と 1 ページ 1 回、推す理由の短い文と抜けた問い（D51 第21.9節）。
+    for words in ("3 件以上", "1 ページ 1 回", "推す理由の短い文", "抜けた問い"):
+        assert words in row
     assert "確認ページの評価役（§1 の表。D51 第20.13節）だけ" in text
     # §1.1〜§1.3 は変えない（新しい小節を足さない。仮置き 39）。
     assert "### 1.4 " not in text
