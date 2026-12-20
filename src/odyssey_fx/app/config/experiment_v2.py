@@ -1319,8 +1319,8 @@ def _require_spread_match(
 
     - 通貨ごとの幅に幅の表の版を書ける版（第 7 版以上）で用途が `STANDARD`: 研究ポリシーがその
       通貨に `spread_table` を書いていれば、実験設定の `cost_model.spread_table` は必須で、
-      `version_id`・`research_part_digest` の 2 つが完全に一致する。研究ポリシーがその通貨に固定の
-      幅を書いていれば、`spread_table` を書けない（固定の幅の値は照合 C5 が見る）。
+      `version_id`・`research_part_digest` の 2 つが完全に一致する（第 7 版の形は全通貨が同じ表の
+      版を指す。D50 v0.8 第6.1節の検査 E14）。
     - 第 6 版以前: `spread_table` を書けば拒否する（第 6 版以前に幅の形を選べると比べられなく
       なる）。
 
@@ -1339,14 +1339,8 @@ def _require_spread_match(
     if standard.purpose is not StandardPurpose.STANDARD or fixed.costs_of(symbol) is None:
         return
     table = fixed.spread_table_of(symbol)
-    if table is None:
-        if ref is not None:
-            raise ConfigError(
-                f"{path}: 照合 C9: 研究ポリシーは通貨 {symbol} に固定の幅"
-                f" `comparison_basis.symbols.{symbol}.spread_offset` を書いているので、探索の実験に"
-                " `cost_model.spread_table` を書けない（固定の幅の値をそのまま書く。D50 第6.1節）"
-            )
-        return
+    if table is None:  # pragma: no cover - 第 7 版の形は全通貨が表（型が検査 E14 で強制している）
+        raise ConfigError(f"{path}: 照合 C9: 研究ポリシーの通貨 {symbol} に幅の表の版が無い")
     expected = table.ref
     if ref is None:
         raise ConfigError(

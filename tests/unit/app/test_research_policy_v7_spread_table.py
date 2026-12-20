@@ -1,5 +1,8 @@
-"""研究ポリシーの版 7 の形（通貨ごとの幅を固定の幅か幅の表の版で書く。D50 第6.1節・決定 P8）の
-読込と検査 E14（D50 の実装 PR 2）。
+"""研究ポリシーの版 7 の形（通貨ごとの幅を幅の表の版で書く。D50 第6.1節・決定 P8）の読込と検査 E14
+（D50 の実装 PR 2）。
+
+- D50 v0.8（PR #516 の確認ページ 1 回目の答え 2 = D・4 = B）: 第 7 版では全通貨が同じ 1 つの表の版を
+  指す。固定の幅との混在・全通貨が固定の幅の形・通貨によって違う表の版は拒否する。
 
 - 第 7 版のファイルと登録簿の行はこの PR に入れない（登録は D50 の PR 6）。試験用の研究ポリシー
   （`tests/fixtures/evaluation/research_policies.py`）で確かめる。表の版の識別子は人工の値で、本物の
@@ -12,6 +15,7 @@
 from __future__ import annotations
 
 import json
+from decimal import Decimal
 from pathlib import Path
 from typing import Final
 
@@ -20,6 +24,7 @@ import pytest
 from odyssey_fx.app.config.loader import ConfigError
 from odyssey_fx.app.config.research_policy import load_research_policy, research_policy_path
 from odyssey_fx.common.canonical import encode
+from odyssey_fx.common.errors import KernelValueError
 from odyssey_fx.evaluation.adapters.fs_store import _evaluation_standard_of
 from odyssey_fx.evaluation.domain.policy_basis import (
     PerSymbolComparisonBasisV6,
@@ -93,12 +98,69 @@ def test_a_v7_policy_reads_the_spread_table_of_a_symbol(tmp_path: Path) -> None:
     assert isinstance(basis, PerSymbolComparisonBasisV6)
 
 
-def test_a_v7_policy_may_keep_the_fixed_spread_of_a_symbol(tmp_path: Path) -> None:
-    basis = _v7_basis(tmp_path, policy_v3_text(version=7))
-    assert basis.spread_table_of("USDJPY") is None
-    costs = basis.costs_of("USDJPY")
-    assert isinstance(costs, SymbolCostsV7)
-    assert str(costs.spread_offset) == "0.02"
+def test_e14_a_v7_policy_with_only_fixed_spreads_is_refused(tmp_path: Path) -> None:
+    """第 7 版では全通貨が表（全通貨が固定の幅の形も拒否。D50 v0.8、答え 4 = B）。"""
+    message = _refused(tmp_path, 7, policy_v3_text(version=7))
+    assert "固定の幅" in message and "E14" in message
+
+
+def _costs(symbol: str, table: SpreadTableBasis | None) -> SymbolCostsV7:
+    return SymbolCostsV7(
+        symbol=symbol,
+        spread_offset=Decimal("0.02") if table is None else None,
+        spread_table=table,
+        entry_slippage=Decimal("0.01"),
+        close_slippage=Decimal("0.01"),
+        adverse_fill_limit=Decimal("0.05"),
+    )
+
+
+def _with_symbols(basis: PerSymbolComparisonBasisV7, *costs: SymbolCostsV7) -> None:
+    """2 通貨の第 7 版の比較の前提を型で組み立てる（試験用の研究ポリシーは 1 通貨だけのため）。"""
+    PerSymbolComparisonBasisV7(
+        **{name: getattr(basis, name) for name in basis.__dataclass_fields__ if name != "symbols"},
+        symbols=tuple(costs),
+    )
+
+
+def test_e14_a_v7_basis_refuses_a_fixed_spread_mixed_with_tables(tmp_path: Path) -> None:
+    """表と固定の幅の混在は型が拒否する（D50 v0.8 第6.1節、答え 4 = B）。"""
+    basis = _v7_basis(tmp_path, _v7_text())
+    table = basis.spread_table_of("USDJPY")
+    with pytest.raises(KernelValueError, match="固定の幅") as caught:
+        _with_symbols(basis, _costs("EURJPY", None), _costs("USDJPY", table))
+    assert "E14" in str(caught.value) and "EURJPY" in str(caught.value)
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        SpreadTableBasis(version_id="7" * 64, research_part_digest=TABLE_RESEARCH_PART_DIGEST),
+        SpreadTableBasis(version_id=TABLE_VERSION_ID, research_part_digest="8" * 64),
+    ],
+)
+def test_e14_a_v7_basis_refuses_tables_of_different_versions(
+    tmp_path: Path, other: SpreadTableBasis
+) -> None:
+    """1 つの研究ポリシーの中では全通貨が同じ表の版を指す（D50 v0.8 第6.1節、答え 2 = D）。"""
+    basis = _v7_basis(tmp_path, _v7_text())
+    table = basis.spread_table_of("USDJPY")
+    with pytest.raises(KernelValueError, match="違う表の版") as caught:
+        _with_symbols(basis, _costs("EURJPY", other), _costs("USDJPY", table))
+    assert "E14" in str(caught.value)
+    # 同じ表の版なら 2 通貨でも組み立てられる。
+    _with_symbols(basis, _costs("EURJPY", table), _costs("USDJPY", table))
+
+
+def test_e14_a_restored_v7_standard_with_mixed_spreads_is_refused(tmp_path: Path) -> None:
+    """記録票の正規化の形から読み直すときも、型の検査 E14 が当たる。"""
+    standard = _load(tmp_path, 7, _v7_text()).evaluation_standard
+    payload = json.loads(encode(standard))
+    (entry,) = payload["comparison_basis"]["symbols"]
+    entry["spread_table"] = None
+    entry["spread_offset"] = entry["entry_slippage"]
+    with pytest.raises(KernelValueError, match="固定の幅"):
+        _evaluation_standard_of(payload)
 
 
 @pytest.mark.parametrize(
@@ -153,11 +215,9 @@ def test_the_spread_table_is_in_the_policy_digest(tmp_path: Path, old: str, new:
     assert before != after
 
 
-@pytest.mark.parametrize("table", [True, False])
-def test_a_v7_standard_survives_the_manifest_round_trip(tmp_path: Path, table: bool) -> None:
+def test_a_v7_standard_survives_the_manifest_round_trip(tmp_path: Path) -> None:
     """記録票の正規化形から版 7 の型へ戻せる（保存した記録票の読み直し。D07 §19.2）。"""
-    text = _v7_text() if table else policy_v3_text(version=7)
-    standard = _load(tmp_path, 7, text).evaluation_standard
+    standard = _load(tmp_path, 7, _v7_text()).evaluation_standard
     restored = _evaluation_standard_of(json.loads(encode(standard)))
     assert isinstance(restored.comparison_basis, PerSymbolComparisonBasisV7)
     assert restored == standard

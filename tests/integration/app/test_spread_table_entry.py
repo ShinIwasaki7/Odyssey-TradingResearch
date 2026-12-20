@@ -1,13 +1,13 @@
 """幅の表の版の参照の実験設定の入口（D50 第6.1節・決定 P8。第11節の PR 2）。
 
 - 照合 C9: 研究ポリシーの版 7 の形が通貨に幅の表の版を書いていれば、探索の実験の
-  `cost_model.spread_table` は必須で、2 つの識別子が完全に一致する。固定の幅の通貨・版 6 以前には
-  書けない。
+  `cost_model.spread_table` は必須で、2 つの識別子が完全に一致する。版 6 以前には書けない（第 7 版の
+  形は全通貨が同じ表の版を指すので、固定の幅の通貨は無い。D50 v0.8、PR #516 の答え 4 = B）。
 - 表を使う実行の本体は、エンジンの対応（D50 の PR 3）まで作らない（照合の後に読込が拒否する。固定の
   幅に落とさない）。単一実行の実験も同じ。
 - run の識別子への入れ方: 幅の表の参照は `cost_model` の宣言に入るので、費用の版参照のダイジェスト
   （`ConfigDigest` と run の識別子の材料）が表の版で変わる。固定の幅の実験の宣言は変わらない。
-- 固定の幅の実験は今と同じに読める（版 7 の形の版を指しても固定の幅の通貨なら読める）。
+- 固定の幅の実験は今と同じに読める（第 6 版を指す実験）。
 
 **人工データだけ**: T02 の人工の作業場と、人工の表の版の識別子（本物の表の版を指さない。表は
 読まない）。
@@ -61,9 +61,8 @@ def _table_text(ref: SpreadTableRef) -> str:
 
 @pytest.fixture(scope="module")
 def setup(tmp_path_factory: pytest.TempPathFactory) -> Iterator[_Setup]:
-    """第 6 版の形の作業場（`test_policy_v6_swap_entry.build_setup`）に、版 7 の形の試験用の版を
-    2 つ足す: 版 7 は USDJPY に人工の表の版を書いた版、版 8 は USDJPY も固定の幅のままの版 7 の
-    形。"""
+    """第 6 版の形の作業場（`test_policy_v6_swap_entry.build_setup`）に、版 7 の形の試験用の版
+    （USDJPY に人工の表の版を書いた版）を足す。"""
     built = build_setup(tmp_path_factory.mktemp("spread-table-entry"))
     repo = built.repo
     v6 = (repo / "configs/policies/research/research_policy_v6.yaml").read_text(encoding="utf-8")
@@ -86,13 +85,6 @@ def setup(tmp_path_factory: pytest.TempPathFactory) -> Iterator[_Setup]:
         policy_v3_text(version=7, replace={**common, "comparison_basis": with_table}),
     )
     append_registry_entry(repo, "research_policy", 7)
-    write_policy(
-        repo,
-        "research_policy",
-        8,
-        policy_v3_text(version=8, replace={**common, "comparison_basis": comparison}),
-    )
-    append_registry_entry(repo, "research_policy", 8)
     yield built
 
 
@@ -172,14 +164,6 @@ def test_c9_a_search_with_the_fixed_spread_is_refused_where_the_policy_has_a_tab
     assert "照合 C5" not in message
 
 
-def test_c9_a_search_cannot_write_a_spread_table_where_the_policy_has_the_fixed_spread(
-    setup: _Setup,
-) -> None:
-    path = _search(setup, "c9_table_on_fixed", policy_version=8, spread=_table_text(TABLE))
-    message = _refused(path, setup.repo)
-    assert "照合 C9" in message and "固定の幅" in message
-
-
 def test_c9_a_search_on_v6_cannot_write_a_spread_table(setup: _Setup) -> None:
     path = _search(setup, "c9_table_on_v6", policy_version=6, spread=_table_text(TABLE))
     message = _refused(path, setup.repo)
@@ -219,11 +203,8 @@ def test_a_malformed_spread_in_the_cost_model_is_refused(
 # --- 固定の幅の実験は今と同じ・run の識別子への入れ方 ------------------------------------
 
 
-@pytest.mark.parametrize("policy_version", [6, 8])
-def test_a_fixed_spread_search_loads_as_before(setup: _Setup, policy_version: int) -> None:
-    loaded = _load(
-        _search(setup, f"fixed_v{policy_version}", policy_version=policy_version), setup.repo
-    )
+def test_a_fixed_spread_search_loads_as_before(setup: _Setup) -> None:
+    loaded = _load(_search(setup, "fixed_v6", policy_version=6), setup.repo)
     spread = loaded.body.cost_model.spread_model
     assert isinstance(spread, FixedSpread)
     assert str(spread.offset.value) == "0.02"

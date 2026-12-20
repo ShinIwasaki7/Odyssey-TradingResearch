@@ -32,6 +32,8 @@
 固定の幅（`spread_offset`）か幅の表の版（`spread_table`。`SpreadTableBasis`）のどちらか 1 つだけを
 持つ。第 6 版以前の型の欄は増やさない（`SymbolCosts` の `spread_offset` の型の注記だけを
 `Decimal | None` に広げ、第 6 版以前の型は今までどおり `None` を拒む。正規化の材料は変わらない）。
+D50 v0.8（PR #516 の確認ページ 1 回目の答え 2 = D・4 = B）により、第 7 版では全通貨が同じ 1 つの
+表の版を持つ（固定の幅の通貨は拒否する。検査 E14 の型の側）。
 """
 
 from __future__ import annotations
@@ -588,6 +590,11 @@ class PerSymbolComparisonBasisV7(PerSymbolComparisonBasisV6):
     """版 7 以上の比較の前提（版 6 の形の通貨ごとの値を `SymbolCostsV7` にしたもの。D50 第6.1節）。
 
     欄は版 6 と同じ。通貨ごとの値の型だけが違う（第 6 版以前の型・識別子は変えない）。
+
+    検査 E14 の型の側（D50 v0.8 第6.1節。PR #516 の確認ページ 1 回目の答え 2 = D・4 = B）:
+    全通貨が幅の表の版を持つ（固定の幅の通貨との混在も、全通貨が固定の幅の形も拒否する）。
+    すべての通貨の表の版が同じ（2 つの識別子が同じ。第 7 版が固定する表の版は 1 つ。第6.3.1節の
+    B6）。型が当てるので、研究ポリシーの読込と、記録票の正規化の形からの読み直しの両方に効く。
     """
 
     def __post_init__(self) -> None:
@@ -596,6 +603,21 @@ class PerSymbolComparisonBasisV7(PerSymbolComparisonBasisV6):
             raise KernelValueError(
                 "版 7 以上の comparison_basis.symbols は通貨ごとに固定の幅か幅の表の版のどちらかを"
                 "持つ形（SymbolCostsV7）で書く（D50 第6.1節）"
+            )
+        costs = [item for item in self.symbols if isinstance(item, SymbolCostsV7)]
+        fixed = [item.symbol for item in costs if item.spread_table is None]
+        if fixed:
+            raise KernelValueError(
+                f"版 7 以上の comparison_basis.symbols の {fixed} が固定の幅 `spread_offset` を"
+                " 書いている。第 7 版では全通貨に幅の表の版 `spread_table` を書く（固定の幅との"
+                "混在は拒否する。D50 第6.1節の検査 E14）"
+            )
+        tables = {item.spread_table for item in costs}
+        if len(tables) != 1:
+            raise KernelValueError(
+                "版 7 以上の comparison_basis.symbols の `spread_table` が通貨によって違う表の版を"
+                " 指している。1 つの研究ポリシーの中では、全通貨が同じ表の版（version_id と"
+                " research_part_digest が同じ）を指す（D50 第6.1節・第6.3.1節の B6。検査 E14）"
             )
 
     def spread_table_of(self, symbol: str) -> SpreadTableBasis | None:
