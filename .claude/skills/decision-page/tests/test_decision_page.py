@@ -1549,6 +1549,227 @@ def test_merged_page_renders(tmp_path: Path) -> None:
     assert "Codex は未評価（利用上限）" in page
 
 
+# ---------- 評価の答えの版 2 と --merge の版 3（D51 第21.3節・第21.5節） ----------
+
+
+def evaluation_v2(*, second_rec: str = "C", raise_a: bool = False) -> Data:
+    """評価役の答えの版 2（版 1 に項目ごとの view と最上位の missing を足した形）。"""
+    ev = evaluation(second_rec=second_rec, second_critical=False)
+    ev["format_version"] = 2
+    for item in ev["items"]:
+        item["view"] = f"{item['short']} を推す理由。"
+    ev["missing"] = []
+    if not raise_a:
+        ev["light_raise"] = []
+    return ev
+
+
+def _raised_from_a(draft: Data) -> Data:
+    """書き直した下書き: 評価役が上げた軽い項目 a を重い項目の形にした物（仮置き 67 = A）。"""
+    fixed = copy.deepcopy(draft)
+    raised = _heavy("上げた項目（仮置き 9）")
+    raised.update(rec_by="writer", writer_view="A が良い。", unevaluated="raised", critical=True)
+    raised["weight"] = "評価役が上げた理由: 設計書を変える"
+    fixed["heavy_groups"][0]["items"].append(raised)
+    del fixed["light"]
+    return fixed
+
+
+def _merge_v3(
+    tmp_path: Path,
+    ev: Data,
+    *,
+    draft: Data | None = None,
+    fixed: Callable[[Data], Data] | None = None,
+    **kwargs: Any,
+) -> tuple[Data, list[str]]:
+    base = draft_v3() if draft is None else draft
+    source, eval_dir = _blind(tmp_path, base)
+    _write(eval_dir / "out" / "evaluation.json", ev)
+    if fixed is not None:
+        source = _write(tmp_path / "draft_1_fixed.json", fixed(base))
+    output = tmp_path / "data_1.json"
+    kwargs.setdefault("codex_skipped", "読む範囲を絞れない")
+    notes = decision_page.merge(source, eval_dir, output, **kwargs)
+    merged: Data = json.loads(output.read_text(encoding="utf-8"))
+    return merged, notes
+
+
+def test_merge_v3_same_item_keeps_the_writers_table(tmp_path: Path) -> None:
+    merged, notes = _merge_v3(tmp_path, evaluation_v2())
+    assert decision_page.check(merged) == []
+    assert merged["format_version"] == 3
+    first = merged["heavy_groups"][0]["items"][0]
+    draft_first = draft_v3()["heavy_groups"][0]["items"][0]
+    # 割れない項目: 比較表・推奨の理由・重い理由は書いた人の物、評価役の推す理由を eval_view に。
+    assert first["compare"] == draft_first["compare"]
+    assert first["reason"] == draft_first["reason"]
+    assert first["weight"] == draft_first["weight"]
+    assert first["eval_view"] == "短い名前（仮置き 1） を推す理由。"
+    assert "writer_view" not in first
+    assert first["against"] == "評価役の反対意見。"
+    assert first["eval_findings"] == ["説明の誤りの指摘"]
+    assert (first["rec_by"], first["writer_rec"]) == ("evaluator", "A")
+    assert any("指摘 1 件を、ページの「評価役の指摘」の行に写した" in n for n in notes)
+
+
+def test_merge_v3_split_item_takes_the_evaluators_table(tmp_path: Path) -> None:
+    merged, _ = _merge_v3(tmp_path, evaluation_v2(second_rec="B"))
+    second = merged["heavy_groups"][0]["items"][1]
+    # 割れた項目: 比較表（下書きの並びに戻す）・推奨の理由・重い理由は評価役の物。
+    # eval_view は書かない。
+    assert [c["mark"] for c in second["compare"][0]["cells"]] == ["○", "×", "◎"]
+    assert second["reason"] == "2 段目で差が付いた。"
+    assert second["weight"] == "部品の間の約束を変える。"
+    assert second["writer_view"] == "C が戻しやすい。"
+    assert "eval_view" not in second
+    # 指摘が 0 件の項目には eval_findings を書かない。
+    assert "eval_findings" not in second
+    assert [o["key"] for o in second["options"] if o.get("rec")] == ["B"]
+    assert second["codex"] == {"skipped": "読む範囲を絞れない"}
+
+
+def test_merge_v3_writes_every_finding_verbatim(tmp_path: Path) -> None:
+    ev = evaluation_v2(second_rec="B")
+    findings = ["<b>一字も</b> 変えない `x`。", "あ" * 1000, "三つ目"]
+    ev["items"][1]["findings"] = findings
+    merged, _ = _merge_v3(tmp_path, ev)
+    assert merged["heavy_groups"][0]["items"][1]["eval_findings"] == findings
+
+
+def test_merge_v3_passes_raised_items(tmp_path: Path) -> None:
+    merged, notes = _merge_v3(tmp_path, evaluation_v2(raise_a=True), fixed=_raised_from_a)
+    assert decision_page.check(merged) == []
+    raised = merged["heavy_groups"][0]["items"][2]
+    # 上げた項目は渡した材料との比べから外し、そのまま通す（仮置き 78 = A）。
+    assert raised == _raised_from_a(draft_v3())["heavy_groups"][0]["items"][2]
+    assert any("上げた項目 1 件" in n for n in notes)
+    assert any("a（設計書を変える）" in n for n in notes)
+
+
+@pytest.mark.parametrize(
+    ("raise_a", "fixed"),
+    [(True, None), (False, _raised_from_a)],
+    ids=["raised-missing", "raised-extra"],
+)
+def test_merge_v3_stops_when_the_raised_count_differs(
+    tmp_path: Path, raise_a: bool, fixed: Callable[[Data], Data] | None
+) -> None:
+    with pytest.raises(decision_page.StageError, match="数が違う"):
+        _merge_v3(tmp_path, evaluation_v2(raise_a=raise_a), fixed=fixed)
+    assert not (tmp_path / "data_1.json").exists()
+
+
+def test_merge_v3_stops_on_a_page_without_the_evaluator(tmp_path: Path) -> None:
+    def not_called(draft: Data) -> Data:
+        changed = copy.deepcopy(draft)
+        changed["heavy_groups"][0]["items"][0]["unevaluated"] = "not_called"
+        return changed
+
+    with pytest.raises(decision_page.StageError, match="not_called"):
+        _merge_v3(tmp_path, evaluation_v2(), fixed=not_called)
+
+
+def test_merge_v3_checks_raised_keys_against_the_passed_titles(tmp_path: Path) -> None:
+    source, eval_dir = _blind(tmp_path, draft_v3())
+    # 2 件以下で呼ぶページ: 司令塔が --blind の後に題のファイルを空にする（第21.7節）。
+    (eval_dir / "in" / "light_titles.json").write_text('{"items": []}', encoding="utf-8")
+    _write(eval_dir / "out" / "evaluation.json", evaluation_v2(raise_a=True))
+    fixed = _write(tmp_path / "draft_1_fixed.json", _raised_from_a(draft_v3()))
+    with pytest.raises(decision_page.StageError, match="light_raise の 1 番目"):
+        decision_page.merge(fixed, eval_dir, tmp_path / "data_1.json", codex_skipped="x")
+
+
+def test_merge_v3_stops_when_the_material_changed(tmp_path: Path) -> None:
+    def changed(draft: Data) -> Data:
+        fixed = _raised_from_a(draft)
+        # 評価役に渡した項目の説明は直さない（仮置き 65 = B）。直せば止まる。
+        fixed["heavy_groups"][0]["items"][0]["now"] = "直した説明"
+        return fixed
+
+    with pytest.raises(decision_page.StageError, match="短い名前（仮置き 1）"):
+        _merge_v3(tmp_path, evaluation_v2(raise_a=True), fixed=changed)
+
+
+def test_merge_v3_reports_missing_questions(tmp_path: Path) -> None:
+    ev = evaluation_v2()
+    ev["missing"] = [{"title": "控えをいつ消すか", "why": "決めていない"}]
+    _, notes = _merge_v3(tmp_path, ev)
+    assert any("抜けた問い" in n and "控えをいつ消すか（決めていない）" in n for n in notes)
+
+
+def test_merge_v3_keeps_items_carried_from_the_previous_round(tmp_path: Path) -> None:
+    draft = draft_v3()
+    carried = draft["heavy_groups"][0]["items"][0]
+    carried.update(
+        rec_by="evaluator",
+        writer_rec="A",
+        against="前の回の反対意見。",
+        eval_view="前の回の理由。",
+        eval_findings=["前の回の指摘"],
+    )
+    del carried["writer_view"]
+    ev = evaluation_v2()
+    del ev["items"][0]
+    merged, _ = _merge_v3(tmp_path, ev, draft=draft)
+    assert merged["heavy_groups"][0]["items"][0] == carried
+
+
+def _no_view(ev: Data) -> None:
+    del ev["items"][0]["view"]
+
+
+def _v1_answer(ev: Data) -> None:
+    ev["format_version"] = 1
+    del ev["missing"]
+    for item in ev["items"]:
+        del item["view"]
+
+
+@pytest.mark.parametrize(
+    ("change", "expected"),
+    [
+        (_no_view, "欄は"),
+        (lambda ev: ev["items"][0].update(view="  "), "view は空でない文"),
+        (lambda ev: ev["items"][0].update(view=["x"]), "view は空でない文"),
+        (lambda ev: ev["items"][0].update(view="一。二。三。"), "1〜2 文で書く"),
+        (lambda ev: ev["items"][0].update(view="あ" * 201), "200 字以内"),
+        (lambda ev: ev.update(missing={}), "missing は並びで書く"),
+        (lambda ev: ev.update(missing=[{"title": "x"}]), "missing の 1 番目"),
+        (lambda ev: ev.update(missing=[{"title": " ", "why": "y"}]), "missing の 1 番目"),
+        (_v1_answer, "format_version は 2"),
+        (lambda ev: ev.update(note="x"), "知らない欄 'note'"),
+    ],
+    ids=[
+        "no-view",
+        "blank-view",
+        "view-type",
+        "view-sentences",
+        "view-long",
+        "missing-type",
+        "missing-shape",
+        "missing-blank",
+        "v1-answer",
+        "unknown",
+    ],
+)
+def test_merge_v3_stops_on_a_wrong_evaluation(
+    tmp_path: Path, change: Callable[[Data], object], expected: str
+) -> None:
+    ev = evaluation_v2()
+    change(ev)
+    with pytest.raises(decision_page.StageError, match="評価役の答えの形が違う") as excinfo:
+        _merge_v3(tmp_path, ev)
+    assert expected in str(excinfo.value)
+    assert not (tmp_path / "data_1.json").exists()
+
+
+def test_merge_v2_draft_still_wants_the_v1_answer(tmp_path: Path) -> None:
+    # 版 2 の下書きの道は v0.3.2 のまま。版 2 の答えは「評価役の答えの形が違う」で止める。
+    with pytest.raises(decision_page.StageError, match="format_version は 1"):
+        _merge(tmp_path, evaluation_v2(), codex_skipped="x")
+
+
 def test_scan_finds_the_markers(tmp_path: Path) -> None:
     folder = tmp_path / "codex"
     folder.mkdir()
