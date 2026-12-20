@@ -69,7 +69,9 @@ def _replaced(text: str, old: str, new: str) -> str:
 
 
 def _v7_text(spread: str = _TABLE) -> str:
-    return _replaced(policy_v3_text(version=7), _FIXED, spread)
+    # 版 7 の既定の本文は通貨ごとに表の版を書く（`TEST_COMPARISON_BASIS_V7`）。
+    text = policy_v3_text(version=7)
+    return text if spread == _TABLE else _replaced(text, _TABLE, spread)
 
 
 def _v7_basis(root: Path, text: str) -> PerSymbolComparisonBasisV7:
@@ -100,7 +102,7 @@ def test_a_v7_policy_reads_the_spread_table_of_a_symbol(tmp_path: Path) -> None:
 
 def test_e14_a_v7_policy_with_only_fixed_spreads_is_refused(tmp_path: Path) -> None:
     """第 7 版では全通貨が表（全通貨が固定の幅の形も拒否。D50 v0.8、答え 4 = B）。"""
-    message = _refused(tmp_path, 7, policy_v3_text(version=7))
+    message = _refused(tmp_path, 7, _v7_text(_FIXED))
     assert "固定の幅" in message and "E14" in message
 
 

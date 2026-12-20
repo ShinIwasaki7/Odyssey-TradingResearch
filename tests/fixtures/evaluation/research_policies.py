@@ -13,6 +13,9 @@
   （研究ポリシー第 5 版の形。D24 §2.1・§8.1 の検査 E6。`TEST_VALIDATION_V5`・`TEST_REGIMES`）。
   版 6 以上は、比較の前提にスワップの値の版の参照（`swap`）を足し、手数料を 0 にする（研究ポリシー
   第 6 版の形。D34 §3.1・§4.1 の検査 E13。`TEST_COMPARISON_BASIS_V6`。値の版の識別子は人工の値）。
+  版 7 以上は、通貨ごとの固定の幅の代わりに幅の表の版の参照（`spread_table`）を書く（研究ポリシー
+  第 7 版の形。D50 v0.8 第6.1節の検査 E14: 全通貨が同じ 1 つの表の版。`TEST_COMPARISON_BASIS_V7`。
+  表の版の識別子は人工の値）。
 - `write_policy`: 作業場に研究ポリシーファイルを書く。版 4 以上では、試験用の前提のファイル
   （`TEST_PREMISE_FILES`。読込が SHA-256 を実ファイルと照合する。D18 §3.4）も書く。
 - `append_registry_entry`: 作業場の登録簿に1行足す（無ければ作る）。ダイジェストは作業場の
@@ -39,9 +42,12 @@ __all__ = [
     "TEST_COMPARISON_BASIS",
     "TEST_COMPARISON_BASIS_V4",
     "TEST_COMPARISON_BASIS_V6",
+    "TEST_COMPARISON_BASIS_V7",
     "TEST_PATH",
     "TEST_PREMISE_FILES",
     "TEST_REGIMES",
+    "TEST_SPREAD_TABLE_RESEARCH_PART_DIGEST",
+    "TEST_SPREAD_TABLE_VERSION_ID",
     "TEST_SWAP_RESEARCH_PART_DIGEST",
     "TEST_SWAP_VERSION_ID",
     "TEST_VALIDATION_V5",
@@ -170,6 +176,18 @@ TEST_COMPARISON_BASIS_V6: Final = (
     + "      early_period_method: R"
 )
 
+#: 版 7 以上の試験用の幅の表の版の参照（人工の値。本物の表の版を指さない。D50 第6.1節）。
+TEST_SPREAD_TABLE_VERSION_ID: Final = "3" * 64
+TEST_SPREAD_TABLE_RESEARCH_PART_DIGEST: Final = "4" * 64
+
+#: 版 7 以上の試験用の比較の前提（版 6 の形の通貨ごとの固定の幅を、幅の表の版の参照にする。
+#: 第 7 版の形は全通貨が同じ 1 つの表の版を指す。D50 v0.8 第6.1節の検査 E14）。
+TEST_COMPARISON_BASIS_V7: Final = TEST_COMPARISON_BASIS_V6.replace(
+    'spread_offset: "0.02",',
+    f'spread_table: {{version_id: "{TEST_SPREAD_TABLE_VERSION_ID}",'
+    f' research_part_digest: "{TEST_SPREAD_TABLE_RESEARCH_PART_DIGEST}"}},',
+)
+
 #: 試験用の比較の前提の固定（今の同梱の実験設定と同じ値）。
 TEST_COMPARISON_BASIS: Final = (
     "  comparison_basis:\n"
@@ -285,7 +303,8 @@ def policy_v3_text(
     以上は `regimes` も）から差し替える行への対応。`None` を渡すとそのキーを書かない（省略の拒否を
     確かめるため）。版 4 以上の既定の `basis`・`comparison_basis` は通貨ごとの形（D18 §3.4）。
     版 5 以上の既定の `validation` は損失の側の判定の 3 群を持ち、`regimes` を足す（D24 §2.1）。
-    版 6 以上の既定の `comparison_basis` は `swap` を持ち、手数料が 0（D34 §3.1）。
+    版 6 以上の既定の `comparison_basis` は `swap` を持ち、手数料が 0（D34 §3.1）。版 7 以上の既定は
+    通貨ごとに幅の表の版を書く（D50 v0.8 第6.1節）。
     """
     lines = dict(DEFAULT_STANDARD_LINES)
     if version >= 4:
@@ -296,6 +315,8 @@ def policy_v3_text(
         lines["regimes"] = TEST_REGIMES
     if version >= 6:
         lines["comparison_basis"] = TEST_COMPARISON_BASIS_V6
+    if version >= 7:
+        lines["comparison_basis"] = TEST_COMPARISON_BASIS_V7
     for key, value in (replace or {}).items():
         if value is None:
             lines.pop(key, None)
