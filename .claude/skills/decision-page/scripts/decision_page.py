@@ -1060,28 +1060,103 @@ def _render_judges(item: dict[str, Any], rec_key: str) -> str:
         if writer_rec == rec_key:
             lines.append(f"<span>案を書いた人の推奨も {esc(writer_rec)}</span>")
         else:
-            lines.append(
-                f"<span><b>作業者の意見（案を書いた人の推奨は {esc(writer_rec)}）:</b> "
-                f"{inline(item['writer_view'])}</span>"
-            )
+            lines.append(_writer_opinion(item, writer_rec))
+    lines += _codex_lines(item, rec_key)
+    parts.append(f'<div class="judges">{"".join(lines)}</div>')
+    return "".join(parts)
+
+
+def _writer_opinion(item: dict[str, Any], writer_rec: str) -> str:
+    return (
+        f"<span><b>作業者の意見（案を書いた人の推奨は {esc(writer_rec)}）:</b> "
+        f"{inline(item['writer_view'])}</span>"
+    )
+
+
+def _codex_lines(item: dict[str, Any], rec_key: str) -> list[str]:
+    """Codex の行（第20.9節。版 2・版 3 で同じ）。"""
     codex = item.get("codex")
     if isinstance(codex, dict) and "skipped" in codex:
-        lines.append(f'<span class="muted">Codex は未評価（{inline(codex["skipped"])}）</span>')
-    elif isinstance(codex, dict):
+        return [f'<span class="muted">Codex は未評価（{inline(codex["skipped"])}）</span>']
+    if isinstance(codex, dict):
         codex_rec = str(codex["rec"])
         if codex_rec == rec_key:
-            lines.append(f"<span>Codex の推奨も {esc(codex_rec)}。{inline(codex['view'])}</span>")
-        else:
-            lines.append(
-                f"<span><b>Codex の意見（推奨は {esc(codex_rec)}）:</b> "
-                f"{inline(codex['view'])}</span>"
-            )
+            return [f"<span>Codex の推奨も {esc(codex_rec)}。{inline(codex['view'])}</span>"]
+        return [
+            f"<span><b>Codex の意見（推奨は {esc(codex_rec)}）:</b> {inline(codex['view'])}</span>"
+        ]
+    return []
+
+
+# 版 3 の札と注の字句（D51 第21.6節。第20.18節・第20.26節の案の文と、仮置き 79 の C の説明）。
+AGREED: Final = "推奨は、案を書いた Claude と評価役（別の Claude）で同じ"
+UNEVALUATED_BY: Final = {
+    NOT_CALLED: (
+        "推奨を決めたのは: 案を書いた Claude（評価役は呼んでいない。重い項目が 2 件以下のページ）"
+    ),
+    RAISED: (
+        "評価役が軽い項目から上げた。推奨は案を書いた Claude（評価役は上げた後の形を見ていない）"
+    ),
+}
+RAISED_CRITICAL: Final = (
+    "特に重要（設計の根本を変える項目）。評価役に見せたいときは、この項目のコメントに書いてください"
+)
+AUTHORED_NOTE: Final = "比較表と推奨の理由は案を書いた Claude が書いた"
+
+
+def _agreed(item: dict[str, Any], rec_key: str) -> bool:
+    """版 3 の割れない項目か（評価役が推奨を決め、案を書いた人の推奨と同じ）。"""
+    return item.get("rec_by") == "evaluator" and str(item.get("writer_rec")) == rec_key
+
+
+def _render_findings(item: dict[str, Any]) -> str:
+    """評価役の指摘を一字も変えずに 1 件 1 行で全部出す（仮置き 68・81・82 = A）。"""
+    findings = item.get("eval_findings")
+    if not findings:
+        return ""
+    rows = "".join(f"<li>{inline(f)}</li>" for f in findings)
+    return f'<div class="findings"><b>評価役の指摘:</b><ul>{rows}</ul></div>'
+
+
+def _render_judges_v3(item: dict[str, Any], rec_key: str) -> str:
+    """版 3 の重い項目の、推奨の理由の後ろに出す物（D51 第21.6節の表）。"""
+    rec_by = item.get("rec_by")
+    unevaluated = item.get("unevaluated")
+    if rec_by == "writer" and unevaluated in UNEVALUATED_BY:
+        # 評価を受けていない項目は札だけ（反対意見・評価役の理由・指摘の行は出ない）。
+        lines = [f'<span class="by unseen">{esc(UNEVALUATED_BY[unevaluated])}</span>']
+        if unevaluated == RAISED and item.get("critical"):
+            lines.append(f'<span class="by crit">{esc(RAISED_CRITICAL)}</span>')
+        return f'<div class="judges">{"".join(lines)}</div>'
+    if rec_by != "evaluator":
+        # 評価役が動かなかった項目は今のまま（第21.6節の表の最後の行）。
+        return _render_judges(item, rec_key)
+    parts: list[str] = []
+    agreed = _agreed(item, rec_key)
+    if agreed:
+        parts.append(f'<p class="evalview"><b>評価役の理由:</b> {inline(item["eval_view"])}</p>')
+    parts.append(f'<p class="against"><b>一番強い反対意見:</b> {inline(item["against"])}</p>')
+    parts.append(_render_findings(item))
+    if agreed:
+        lines = [f'<span class="by agree">{esc(AGREED)}</span>']
+    else:
+        lines = [
+            f'<span class="by">{esc(JUDGED_BY["evaluator"])}</span>',
+            _writer_opinion(item, str(item["writer_rec"])),
+        ]
+    lines += _codex_lines(item, rec_key)
     parts.append(f'<div class="judges">{"".join(lines)}</div>')
     return "".join(parts)
 
 
 def _render_heavy(
-    item: dict[str, Any], number: int, counter: _Counter, other: str, current_label: str
+    item: dict[str, Any],
+    number: int,
+    counter: _Counter,
+    other: str,
+    current_label: str,
+    *,
+    v3: bool = False,
 ) -> str:
     qid = f"q{number}"
     options = item["options"]
@@ -1116,6 +1191,14 @@ def _render_heavy(
             cells.append(f"<td{cls}>{mark}{inline(cell.get('text', ''))}</td>")
         rows.append(f"<tr><th>{esc(row['axis'])}</th>{''.join(cells)}</tr>")
     figure = _render_figure(item["figure"], counter, other) if item.get("figure") else ""
+    rec_key = str(rec["key"])
+    if v3:
+        # 割れない項目は、比較表と推奨の理由が書いた人の物であることを注で示す（第21.6節）。
+        note = f'<p class="authored">{esc(AUTHORED_NOTE)}</p>' if _agreed(item, rec_key) else ""
+        judges = _render_judges_v3(item, rec_key)
+    else:
+        note = ""
+        judges = _render_judges(item, rec_key)
     return (
         f'<article class="card" id="{qid}">'
         f'<header><span class="no">{number}</span><h3>{inline(item["title"])}</h3>'
@@ -1129,8 +1212,9 @@ def _render_heavy(
         f'<div class="opts" role="radiogroup" aria-label="{number} の選択肢">{"".join(opts)}</div>'
         f'<div class="tablewrap"><table class="cmp"><thead><tr><th>観点</th>{head}</tr></thead>'
         f"<tbody>{''.join(rows)}</tbody></table></div>"
+        f"{note}"
         f'<p class="reason"><b>推奨の理由:</b> {inline(item["reason"])}</p>'
-        f"{_render_judges(item, str(rec['key']))}"
+        f"{judges}"
         f'<label class="cm" for="{qid}-note">コメント（任意）<input type="text" id="{qid}-note">'
         "</label>"
         "</article>"
@@ -1233,6 +1317,7 @@ def render(data: dict[str, Any]) -> str:
     groups = data.get("heavy_groups", [])
     total = sum(len(g["items"]) for g in groups)
     current_label = page.get("current_label", DEFAULT_CURRENT_LABEL)
+    v3 = data["format_version"] == FORMAT_V3
     for gi, group in enumerate(groups, 1):
         out.append(
             f'<section aria-labelledby="grp{gi}"><h2 id="grp{gi}">{inline(group["title"])}</h2>'
@@ -1244,7 +1329,7 @@ def render(data: dict[str, Any]) -> str:
             out.append(f'<p class="muted">{inline(lead)}</p>')
         for item in group["items"]:
             number += 1
-            out.append(_render_heavy(item, number, counter, other, current_label))
+            out.append(_render_heavy(item, number, counter, other, current_label, v3=v3))
             cfg_heavy.append({"id": f"q{number}", "short": item["short"]})
         out.append("</section>")
 

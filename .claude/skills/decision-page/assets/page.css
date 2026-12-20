@@ -131,6 +131,20 @@ table.cmp thead .rec { color: var(--accent); }
 .judges { display: flex; flex-direction: column; gap: 4px; font-size: 0.9rem; color: var(--muted); padding-left: 15px; }
 .judges b { color: var(--ink); }
 .judges .by { align-self: flex-start; background: var(--fig); color: var(--ink); box-shadow: inset 0 0 0 1px var(--line); border-radius: 999px; padding: 2px 10px; font-size: 0.8rem; font-weight: 700; overflow-wrap: anywhere; }
+/* 版 3（D51 第21.6節）: 札の色で「誰の目が入ったか」を分ける。
+   同じ = 問題なしの緑、評価を受けていない = 破線の枠（別の目が入っていない）、特に重要 = 注意の色。
+   札が長い文なので、幅に収まらなければ角を小さくして折り返す。 */
+.judges .by.agree { background: var(--ok-soft); color: var(--ok); box-shadow: inset 0 0 0 1px var(--ok); }
+.judges .by.unseen { background: transparent; color: var(--ink); box-shadow: none; border: 1px dashed var(--muted); }
+.judges .by.crit { background: var(--warn-soft); color: var(--warn); box-shadow: inset 0 0 0 1px var(--warn); }
+.judges .by.unseen, .judges .by.crit { border-radius: 10px; }
+/* 割れない項目の注（比較表と推奨の理由は書いた人の物）と、評価役の推す理由・指摘。
+   推奨の理由（緑の線）・反対意見（注意の線）と並ぶので、評価役の文は細い灰の線でそろえる。 */
+.authored { font-size: 0.85rem; color: var(--muted); padding-left: 15px; }
+.evalview, .findings { border-left: 3px solid var(--line); padding-left: 12px; }
+.findings { display: flex; flex-direction: column; gap: 2px; font-size: 0.94rem; }
+.findings ul { margin: 0; padding-left: 1.2em; display: flex; flex-direction: column; gap: 2px; }
+.findings li { overflow-wrap: anywhere; }
 .cm { display: flex; flex-direction: column; gap: 4px; font-size: 0.88rem; color: var(--muted); }
 input[type="text"], textarea { font: inherit; color: var(--ink); background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; width: 100%; }
 textarea { min-height: 4.5em; resize: vertical; }

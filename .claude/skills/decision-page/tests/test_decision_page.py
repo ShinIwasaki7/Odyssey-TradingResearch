@@ -1108,6 +1108,93 @@ def test_v3_fields_are_unknown_in_v1_and_v2(version: int, field: str, value: obj
     assert any(f"知らない欄 {field!r}" in e for e in decision_page.check(data))
 
 
+def _render_v3(change: Callable[[Data], object]) -> str:
+    data = minimal_v3()
+    change(data)
+    return _render(data)
+
+
+def test_v3_page_split_item() -> None:
+    page = _render_v3(_v2(eval_findings=["説明の誤り", "欠けた案"]))
+    assert "推奨を決めたのは: 別の Claude（評価役）" in page
+    assert "<b>作業者の意見（案を書いた人の推奨は B）:</b> 今のままで困っていないと考えた。" in page
+    assert (
+        '<div class="findings"><b>評価役の指摘:</b><ul><li>説明の誤り</li><li>欠けた案</li>' in page
+    )
+    assert decision_page.AUTHORED_NOTE not in page
+    assert "評価役の理由" not in page
+    # 推奨の理由 → 反対意見 → 指摘 → 札の並び（第21.6節）。
+    order = ["推奨の理由:", "一番強い反対意見:", "評価役の指摘:", "推奨を決めたのは"]
+    assert [page.index(x) for x in order] == sorted(page.index(x) for x in order)
+
+
+def test_v3_page_agreed_item() -> None:
+    page = _render_v3(_v2(**_SAME, eval_findings=["指摘"]))
+    assert f'<p class="authored">{decision_page.AUTHORED_NOTE}</p>' in page
+    assert "<b>評価役の理由:</b> 評価役も A を推す。" in page
+    assert f'<span class="by agree">{decision_page.AGREED}</span>' in page
+    assert "推奨を決めたのは" not in page
+    assert "案を書いた人の推奨も" not in page
+    order = [
+        decision_page.AUTHORED_NOTE,
+        "推奨の理由:",
+        "評価役の理由:",
+        "一番強い反対意見:",
+        "評価役の指摘:",
+        decision_page.AGREED,
+    ]
+    assert [page.index(x) for x in order] == sorted(page.index(x) for x in order)
+
+
+def test_v3_page_not_called_item_shows_only_the_label() -> None:
+    # 書いてはいけない against が残っていても、呼ばないページの項目は札だけ（第21.6節）。
+    page = _render_v3(_v2(rec_by="writer", writer_rec=None, unevaluated="not_called"))
+    assert (
+        '<span class="by unseen">推奨を決めたのは: 案を書いた Claude'
+        "（評価役は呼んでいない。重い項目が 2 件以下のページ）</span>"
+    ) in page
+    for absent in ("一番強い反対意見", "評価役の理由", "評価役の指摘", "作業者の意見"):
+        assert absent not in page
+
+
+@pytest.mark.parametrize("critical", [True, False])
+def test_v3_page_raised_item(critical: bool) -> None:
+    page = _render_v3(_v2(**_WRITER, unevaluated="raised", critical=critical))
+    assert (
+        '<span class="by unseen">評価役が軽い項目から上げた。推奨は案を書いた Claude'
+        "（評価役は上げた後の形を見ていない）</span>"
+    ) in page
+    assert (f'<span class="by crit">{decision_page.RAISED_CRITICAL}</span>' in page) is critical
+    assert "一番強い反対意見" not in page
+
+
+def test_v3_page_failed_evaluator_is_unchanged() -> None:
+    page = _render_v3(_v2(rec_by="writer", writer_rec=None))
+    assert "推奨を決めたのは: 案を書いた Claude（評価役は動かなかった）" in page
+    assert "<b>一番強い反対意見:</b> 変える手間が先に立つ。" in page
+
+
+def test_v3_findings_are_escaped_except_marks() -> None:
+    page = _render_v3(_v2(eval_findings=["<i>x</i> `code` **太字**"]))
+    assert "<li>&lt;i&gt;x&lt;/i&gt; <code>code</code> <b>太字</b></li>" in page
+
+
+def test_v2_page_has_no_v3_lines() -> None:
+    data = minimal_v2()
+    _heavy_item(data).update(writer_rec="A")
+    del _heavy_item(data)["writer_view"]
+    page = _render(data)
+    for absent in (
+        decision_page.AGREED,
+        decision_page.AUTHORED_NOTE,
+        "評価役の理由",
+        'class="findings"',
+        "by unseen",
+    ):
+        assert absent not in page
+    assert "案を書いた人の推奨も A" in page
+
+
 def test_v3_wrong_types_never_raise() -> None:
     base = minimal_v3()
     _heavy_item(base).update(writer_rec="A", eval_view="理由。", eval_findings=["指摘"])
@@ -1645,6 +1732,16 @@ def test_merge_v3_passes_raised_items(tmp_path: Path) -> None:
     assert raised == _raised_from_a(draft_v3())["heavy_groups"][0]["items"][2]
     assert any("上げた項目 1 件" in n for n in notes)
     assert any("a（設計書を変える）" in n for n in notes)
+
+
+def test_merged_v3_page_renders(tmp_path: Path) -> None:
+    merged, _ = _merge_v3(tmp_path, evaluation_v2(raise_a=True), fixed=_raised_from_a)
+    page = _render(merged)
+    # 渡した 2 件は割れない項目、上げた 1 件は札つき。
+    assert page.count(decision_page.AGREED) == 2
+    assert "作業者の意見" not in page
+    assert decision_page.RAISED_CRITICAL in page
+    assert "<li>説明の誤りの指摘</li>" in page
 
 
 @pytest.mark.parametrize(
