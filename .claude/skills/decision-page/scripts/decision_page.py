@@ -41,8 +41,11 @@ from typing import Any, Final
 SKILL_DIR: Final = Path(__file__).resolve().parent.parent
 ASSETS_DIR: Final = SKILL_DIR / "assets"
 
-FORMAT_VERSIONS: Final = (1, 2)
+FORMAT_VERSIONS: Final = (1, 2, 3)
 FORMAT_V2: Final = 2
+FORMAT_V3: Final = 3
+EVAL_V1: Final = 1  # 版 2 の下書きに求める評価の答えの版（第20.6節）
+EVAL_V2: Final = 2  # 版 3 の下書きに求める評価の答えの版（第21.5節）
 AXES_ALWAYS: Final = ("設計との整合", "実装コスト", "あるべき姿", "戻しやすさ")
 AXES_WHEN_DIFFERENT: Final = ("研究結果とデータの信頼", "運用への影響")
 MARKS: Final = frozenset({"◎", "○", "△", "×", ""})
@@ -86,9 +89,17 @@ HEAVY_REQUIRED_TEXT: Final = ("short", "title", "now", "example", "reason", "wei
 HEAVY_FIELDS_V2: Final = HEAVY_FIELDS | frozenset(
     {"rec_by", "writer_rec", "writer_view", "against", "critical", "codex"}
 )
+# 版 3 の重い項目に足す欄（D51 第5.4節の v0.4.3・v0.6 の表）。版 1・版 2 に書けば「知らない欄」
+# （第6.1節の 34・41）。v0.4 案の review・dissent はどの版でも知らない欄（35）。
+HEAVY_FIELDS_V3: Final = HEAVY_FIELDS_V2 | frozenset({"eval_view", "eval_findings", "unevaluated"})
 REC_BY: Final = ("evaluator", "writer")
+# 評価を受けていない理由（第5.4節。仮置き 64・67・76・77）。
+NOT_CALLED: Final = "not_called"
+RAISED: Final = "raised"
+UNEVALUATED: Final = (NOT_CALLED, RAISED)
 CODEX_FIELDS: Final = frozenset({"rec", "view", "skipped"})
 SENTENCE_MAX: Final = 120  # writer_view・against は 1 文で 120 字以内（第6.1節の 29）。
+EVAL_VIEW_MAX: Final = 200  # eval_view は 1〜2 文で 200 字以内（第6.1節の 33。第21.4節）。
 CODEX_VIEW_MAX: Final = 200
 CODEX_SKIPPED_MAX: Final = 40
 OPTION_FIELDS: Final = frozenset({"key", "label", "sub", "rec", "current"})
@@ -133,7 +144,9 @@ class _Checker:
         self.errors: list[str] = []
         self.heavy_count = 0
         self.light_keys: set[str] = set()
-        self.v2 = False
+        self.v2 = False  # 版 2 か版 3（版 2 の検査 27〜30 を当てる。32）
+        self.v3 = False
+        self.unevaluated: set[str] = set()  # ページに出た unevaluated の値（検査 40）
 
     def add(self, message: str) -> None:
         self.errors.append(message)
@@ -423,7 +436,8 @@ class _Checker:
         item = self.obj(raw, where)
         if item is None:
             return
-        self.unknown(item, HEAVY_FIELDS_V2 if self.v2 else HEAVY_FIELDS, where)
+        allowed = HEAVY_FIELDS_V3 if self.v3 else HEAVY_FIELDS_V2 if self.v2 else HEAVY_FIELDS
+        self.unknown(item, allowed, where)
         for key in HEAVY_REQUIRED_TEXT:
             self.text(item, key, where, required=True)
         options = self.items(item, "options", where, required=True)
@@ -465,16 +479,16 @@ class _Checker:
             rec_key = rec_keys[0] if rec == 1 and isinstance(rec_keys[0], str) else None
             self._v2_fields(item, where, [k for k in hashable if k in OPTION_KEYS], rec_key)
 
-    def _sentence(self, obj: dict[str, Any], key: str, where: str, limit: int) -> None:
-        """1 文（句点「。」は末尾の 1 つまで）で limit 字以内か（D51 第6.1節の 29）。"""
+    def _sentence(
+        self, obj: dict[str, Any], key: str, where: str, limit: int, *, sentences: int = 1
+    ) -> None:
+        """sentences 文まで（句点「。」は sentences 個まで、句点があるなら末尾も句点）で
+        limit 字以内か（D51 第6.1節の 29・33。第21.4節の数え方）。"""
         value = obj.get(key)
         if not isinstance(value, str) or not value.strip():
             return
-        if len(value) > limit:
-            self.add(f"{where}: {key} は {limit} 字以内（今は {len(value)} 字）")
-        periods = value.count("。")
-        if periods > 1 or (periods == 1 and not value.rstrip().endswith("。")):
-            self.add(f"{where}: {key} は 1 文で書く（句点「。」は末尾の 1 つまで）")
+        for problem in sentence_problems(value, limit, sentences):
+            self.add(f"{where}: {key} は {problem}")
 
     def _v2_fields(
         self, item: dict[str, Any], where: str, keys: list[str], rec_key: str | None
@@ -518,6 +532,69 @@ class _Checker:
             self.text(item, key, where, required=key in item)
             self._sentence(item, key, where, SENTENCE_MAX)
         self._codex(item, where, keys, wanted=critical and rec_by == "evaluator", rec_by=rec_by)
+        if self.v3:
+            same = None
+            if rec_by == "evaluator" and writer_rec in keys and rec_key is not None:
+                same = writer_rec == rec_key
+            self._v3_fields(item, where, rec_by, same=same, critical=critical)
+
+    def _v3_fields(
+        self,
+        item: dict[str, Any],
+        where: str,
+        rec_by: str | None,
+        *,
+        same: bool | None,
+        critical: bool,
+    ) -> None:
+        """版 3 の欄の検査（D51 第6.1節の 33・37〜39。40 は run の終わり）。
+
+        same は、rec_by が evaluator で、案を書いた人の推奨と推奨の記号が同じか（割れない項目か）。
+        記号が読めないときは None（ほかの検査で落ちているので、有無の決まりは当てない）。
+        """
+        # 33. eval_view は割れない項目だけにあり、そのときは必ずある。1〜2 文、200 字以内。
+        if "eval_view" in item:
+            if rec_by == "writer" or same is False:
+                self.add(
+                    f"{where}: eval_view は rec_by が evaluator で、案を書いた人の推奨が推奨と"
+                    "同じ項目だけに書く"
+                )
+            self.text(item, "eval_view", where, required=True)
+            self._sentence(item, "eval_view", where, EVAL_VIEW_MAX, sentences=2)
+        elif same is True:
+            self.add(
+                f"{where}: eval_view が無い（rec_by が evaluator で、案を書いた人の推奨が推奨と"
+                "同じとき要る）"
+            )
+        # 37. eval_findings は rec_by が evaluator の項目だけ。1 件以上の、空白だけでない文の並び。
+        if "eval_findings" in item:
+            if rec_by == "writer":
+                self.add(f"{where}: eval_findings は rec_by が evaluator の項目だけに書く")
+            findings = self.items(item, "eval_findings", where, required=True)
+            if isinstance(item["eval_findings"], list) and not findings:
+                self.add(f"{where}: eval_findings は 1 件以上で書く（指摘が無ければ欄を書かない）")
+            for i, finding in enumerate(findings, 1):
+                if not (isinstance(finding, str) and finding.strip()):
+                    self.add(f"{where}: eval_findings の {i} 番目は空でない文で書く")
+        # 38. unevaluated は rec_by が writer の項目だけ。値は not_called か raised。
+        if "unevaluated" in item:
+            value = item["unevaluated"]
+            if rec_by == "evaluator":
+                self.add(f"{where}: unevaluated は rec_by が writer の項目だけに書く")
+            if not (isinstance(value, str) and value in UNEVALUATED):
+                self.add(
+                    f"{where}: unevaluated は {' / '.join(UNEVALUATED)} のどれか"
+                    f"（今は {_show(value)}）"
+                )
+            else:
+                self.unevaluated.add(value)
+                # 39. 呼ばないページの項目に特に重要の印は付けない
+                # （印があれば呼ぶ。仮置き 63 = B）。
+                if value == NOT_CALLED and critical:
+                    self.add(
+                        f"{where}: unevaluated が not_called の項目は critical を真にしない"
+                        "（特に重要の印があれば評価役を呼ぶ）"
+                    )
 
     def _codex(
         self, item: dict[str, Any], where: str, keys: list[str], *, wanted: bool, rec_by: str | None
@@ -654,8 +731,10 @@ class _Checker:
         # 比べ方は版 1 だけの頃のまま（等しいかで見る。`1.0`・`2.0` も通る。実装の仮置き）。
         valid = not isinstance(version, bool) and any(version == v for v in FORMAT_VERSIONS)
         if not valid:
-            self.add(f"format_version は 1 か 2（今は {_show(version)}）")
-        self.v2 = valid and version == FORMAT_V2
+            self.add(f"format_version は 1・2・3 のどれか（今は {_show(version)}）")
+        # 版 3 には版 2 の検査 27〜30 をそのまま当てる（第6.1節の 32・36）。
+        self.v3 = valid and version == FORMAT_V3
+        self.v2 = valid and (version == FORMAT_V2 or self.v3)
         # 番号札の検査のために、重い項目の数と軽い項目の記号を先に数える。
         self.heavy_count = _count_heavy(data)
         self.light_keys = _light_keys(data)
@@ -676,6 +755,9 @@ class _Checker:
             self.figure(fig, f"全体の図 {i}")
         self.context(data)
         self.heavy(data)
+        if set(UNEVALUATED) <= self.unevaluated:
+            # 40. 上げる項目は評価役を呼んだページにしか出ない（第5.4節）。
+            self.add("unevaluated の not_called と raised を 1 ページに一緒に書かない")
         light_items = self.light(data)
         if self.heavy_count == 0 and not light_items:
             self.add("決める項目が 1 件も無い（重い項目と軽い項目を合わせて 1 件以上が要る）")
@@ -683,6 +765,26 @@ class _Checker:
             self.figure(data["next"], "この後の進め方の図")
         self.notes(data)
         return self.errors
+
+
+def sentence_problems(value: str, limit: int, sentences: int) -> list[str]:
+    """文の数と字数の決まりに合わない点（D51 第6.1節の 29・33。第21.4節）。
+
+    句点「。」は sentences 個まで、句点があるなら末尾も句点。字数は Python の len。
+    """
+    problems: list[str] = []
+    if len(value) > limit:
+        problems.append(f"{limit} 字以内（今は {len(value)} 字）")
+    periods = value.count("。")
+    if periods > sentences or (periods >= 1 and not value.rstrip().endswith("。")):
+        if sentences == 1:
+            problems.append("1 文で書く（句点「。」は末尾の 1 つまで）")
+        else:
+            problems.append(
+                f"1〜{sentences} 文で書く（句点「。」は {sentences} つまで、"
+                "句点があるなら末尾も句点）"
+            )
+    return problems
 
 
 def _count_heavy(data: dict[str, Any]) -> int:
@@ -958,28 +1060,103 @@ def _render_judges(item: dict[str, Any], rec_key: str) -> str:
         if writer_rec == rec_key:
             lines.append(f"<span>案を書いた人の推奨も {esc(writer_rec)}</span>")
         else:
-            lines.append(
-                f"<span><b>作業者の意見（案を書いた人の推奨は {esc(writer_rec)}）:</b> "
-                f"{inline(item['writer_view'])}</span>"
-            )
+            lines.append(_writer_opinion(item, writer_rec))
+    lines += _codex_lines(item, rec_key)
+    parts.append(f'<div class="judges">{"".join(lines)}</div>')
+    return "".join(parts)
+
+
+def _writer_opinion(item: dict[str, Any], writer_rec: str) -> str:
+    return (
+        f"<span><b>作業者の意見（案を書いた人の推奨は {esc(writer_rec)}）:</b> "
+        f"{inline(item['writer_view'])}</span>"
+    )
+
+
+def _codex_lines(item: dict[str, Any], rec_key: str) -> list[str]:
+    """Codex の行（第20.9節。版 2・版 3 で同じ）。"""
     codex = item.get("codex")
     if isinstance(codex, dict) and "skipped" in codex:
-        lines.append(f'<span class="muted">Codex は未評価（{inline(codex["skipped"])}）</span>')
-    elif isinstance(codex, dict):
+        return [f'<span class="muted">Codex は未評価（{inline(codex["skipped"])}）</span>']
+    if isinstance(codex, dict):
         codex_rec = str(codex["rec"])
         if codex_rec == rec_key:
-            lines.append(f"<span>Codex の推奨も {esc(codex_rec)}。{inline(codex['view'])}</span>")
-        else:
-            lines.append(
-                f"<span><b>Codex の意見（推奨は {esc(codex_rec)}）:</b> "
-                f"{inline(codex['view'])}</span>"
-            )
+            return [f"<span>Codex の推奨も {esc(codex_rec)}。{inline(codex['view'])}</span>"]
+        return [
+            f"<span><b>Codex の意見（推奨は {esc(codex_rec)}）:</b> {inline(codex['view'])}</span>"
+        ]
+    return []
+
+
+# 版 3 の札と注の字句（D51 第21.6節。第20.18節・第20.26節の案の文と、仮置き 79 の C の説明）。
+AGREED: Final = "推奨は、案を書いた Claude と評価役（別の Claude）で同じ"
+UNEVALUATED_BY: Final = {
+    NOT_CALLED: (
+        "推奨を決めたのは: 案を書いた Claude（評価役は呼んでいない。重い項目が 2 件以下のページ）"
+    ),
+    RAISED: (
+        "評価役が軽い項目から上げた。推奨は案を書いた Claude（評価役は上げた後の形を見ていない）"
+    ),
+}
+RAISED_CRITICAL: Final = (
+    "特に重要（設計の根本を変える項目）。評価役に見せたいときは、この項目のコメントに書いてください"
+)
+AUTHORED_NOTE: Final = "比較表と推奨の理由は案を書いた Claude が書いた"
+
+
+def _agreed(item: dict[str, Any], rec_key: str) -> bool:
+    """版 3 の割れない項目か（評価役が推奨を決め、案を書いた人の推奨と同じ）。"""
+    return item.get("rec_by") == "evaluator" and str(item.get("writer_rec")) == rec_key
+
+
+def _render_findings(item: dict[str, Any]) -> str:
+    """評価役の指摘を一字も変えずに 1 件 1 行で全部出す（仮置き 68・81・82 = A）。"""
+    findings = item.get("eval_findings")
+    if not findings:
+        return ""
+    rows = "".join(f"<li>{inline(f)}</li>" for f in findings)
+    return f'<div class="findings"><b>評価役の指摘:</b><ul>{rows}</ul></div>'
+
+
+def _render_judges_v3(item: dict[str, Any], rec_key: str) -> str:
+    """版 3 の重い項目の、推奨の理由の後ろに出す物（D51 第21.6節の表）。"""
+    rec_by = item.get("rec_by")
+    unevaluated = item.get("unevaluated")
+    if rec_by == "writer" and unevaluated in UNEVALUATED_BY:
+        # 評価を受けていない項目は札だけ（反対意見・評価役の理由・指摘の行は出ない）。
+        lines = [f'<span class="by unseen">{esc(UNEVALUATED_BY[unevaluated])}</span>']
+        if unevaluated == RAISED and item.get("critical"):
+            lines.append(f'<span class="by crit">{esc(RAISED_CRITICAL)}</span>')
+        return f'<div class="judges">{"".join(lines)}</div>'
+    if rec_by != "evaluator":
+        # 評価役が動かなかった項目は今のまま（第21.6節の表の最後の行）。
+        return _render_judges(item, rec_key)
+    parts: list[str] = []
+    agreed = _agreed(item, rec_key)
+    if agreed:
+        parts.append(f'<p class="evalview"><b>評価役の理由:</b> {inline(item["eval_view"])}</p>')
+    parts.append(f'<p class="against"><b>一番強い反対意見:</b> {inline(item["against"])}</p>')
+    parts.append(_render_findings(item))
+    if agreed:
+        lines = [f'<span class="by agree">{esc(AGREED)}</span>']
+    else:
+        lines = [
+            f'<span class="by">{esc(JUDGED_BY["evaluator"])}</span>',
+            _writer_opinion(item, str(item["writer_rec"])),
+        ]
+    lines += _codex_lines(item, rec_key)
     parts.append(f'<div class="judges">{"".join(lines)}</div>')
     return "".join(parts)
 
 
 def _render_heavy(
-    item: dict[str, Any], number: int, counter: _Counter, other: str, current_label: str
+    item: dict[str, Any],
+    number: int,
+    counter: _Counter,
+    other: str,
+    current_label: str,
+    *,
+    v3: bool = False,
 ) -> str:
     qid = f"q{number}"
     options = item["options"]
@@ -1014,6 +1191,14 @@ def _render_heavy(
             cells.append(f"<td{cls}>{mark}{inline(cell.get('text', ''))}</td>")
         rows.append(f"<tr><th>{esc(row['axis'])}</th>{''.join(cells)}</tr>")
     figure = _render_figure(item["figure"], counter, other) if item.get("figure") else ""
+    rec_key = str(rec["key"])
+    if v3:
+        # 割れない項目は、比較表と推奨の理由が書いた人の物であることを注で示す（第21.6節）。
+        note = f'<p class="authored">{esc(AUTHORED_NOTE)}</p>' if _agreed(item, rec_key) else ""
+        judges = _render_judges_v3(item, rec_key)
+    else:
+        note = ""
+        judges = _render_judges(item, rec_key)
     return (
         f'<article class="card" id="{qid}">'
         f'<header><span class="no">{number}</span><h3>{inline(item["title"])}</h3>'
@@ -1027,8 +1212,9 @@ def _render_heavy(
         f'<div class="opts" role="radiogroup" aria-label="{number} の選択肢">{"".join(opts)}</div>'
         f'<div class="tablewrap"><table class="cmp"><thead><tr><th>観点</th>{head}</tr></thead>'
         f"<tbody>{''.join(rows)}</tbody></table></div>"
+        f"{note}"
         f'<p class="reason"><b>推奨の理由:</b> {inline(item["reason"])}</p>'
-        f"{_render_judges(item, str(rec['key']))}"
+        f"{judges}"
         f'<label class="cm" for="{qid}-note">コメント（任意）<input type="text" id="{qid}-note">'
         "</label>"
         "</article>"
@@ -1131,6 +1317,7 @@ def render(data: dict[str, Any]) -> str:
     groups = data.get("heavy_groups", [])
     total = sum(len(g["items"]) for g in groups)
     current_label = page.get("current_label", DEFAULT_CURRENT_LABEL)
+    v3 = data["format_version"] == FORMAT_V3
     for gi, group in enumerate(groups, 1):
         out.append(
             f'<section aria-labelledby="grp{gi}"><h2 id="grp{gi}">{inline(group["title"])}</h2>'
@@ -1142,7 +1329,7 @@ def render(data: dict[str, Any]) -> str:
             out.append(f'<p class="muted">{inline(lead)}</p>')
         for item in group["items"]:
             number += 1
-            out.append(_render_heavy(item, number, counter, other, current_label))
+            out.append(_render_heavy(item, number, counter, other, current_label, v3=v3))
             cfg_heavy.append({"id": f"q{number}", "short": item["short"]})
         out.append("</section>")
 
@@ -1284,8 +1471,9 @@ def _load_draft(path: Path) -> dict[str, Any]:
     if errors:
         raise StageError("下書きが検査に通らない:\n" + "\n".join(f" - {error}" for error in errors))
     assert isinstance(data, dict)  # noqa: S101 — check() が物であることを確かめた後
-    if data["format_version"] != FORMAT_V2:
-        raise StageError("下書きは format_version 2 で書く（D51 第5.1節）")
+    # 版 1 の下書きは受けない。版 3 も版 2 と同じに受ける（D51 第21.3節の「共通」）。
+    if data["format_version"] not in (FORMAT_V2, FORMAT_V3):
+        raise StageError("下書きは format_version 2 か 3 で書く（D51 第5.1節）")
     shorts = [item["short"] for item in _sent_items(data)]
     duplicated = sorted({s for s in shorts if shorts.count(s) > 1})
     if duplicated:
@@ -1374,6 +1562,9 @@ EVAL_FIELDS: Final = frozenset({"format_version", "items", "light_raise", "facts
 EVAL_ITEM_FIELDS: Final = frozenset(
     {"short", "compare", "rec", "reason", "against", "weight", "critical", "findings"}
 )
+# 評価の答えの版 2（D51 第21.5節）: 版 1 に、抜けた問い missing と項目ごとの推す理由 view を足す。
+EVAL_FIELDS_V2: Final = EVAL_FIELDS | frozenset({"missing"})
+EVAL_ITEM_FIELDS_V2: Final = EVAL_ITEM_FIELDS | frozenset({"view"})
 EVAL_CELL_FIELDS: Final = frozenset({"key", "mark", "text"})
 FACT_RESULTS: Final = ("合っている", "違う", "確かめられない")
 
@@ -1389,19 +1580,24 @@ def _texts_ok(value: object) -> bool:
 
 
 def _check_evaluation(
-    raw: object, sent: dict[str, dict[str, Any]], light_keys: set[str]
+    raw: object, sent: dict[str, dict[str, Any]], light_keys: set[str], expected: int = 1
 ) -> list[str]:
-    """評価役の答え（第20.6節の形）を確かめる。落ちた点の並びを返す。"""
+    """評価役の答えを確かめる。落ちた点の並びを返す。
+
+    expected は求める答えの版。版 2 の下書きでは 1（第20.6節の形）、版 3 の下書きでは 2
+    （第21.5節の形）。版の取り違えも落ちた点にする（「評価役の答えの形が違う」で止める）。
+    """
     errors: list[str] = []
     if not _need(isinstance(raw, dict), "評価: 物（{...}）で書く", errors):
         return errors
     assert isinstance(raw, dict)  # noqa: S101
-    for key in sorted(set(raw) - EVAL_FIELDS):
+    v2 = expected == EVAL_V2
+    for key in sorted(set(raw) - (EVAL_FIELDS_V2 if v2 else EVAL_FIELDS)):
         errors.append(f"評価: 知らない欄 {_show(key)}")
     version = raw.get("format_version")
     _need(
-        version == 1 and not isinstance(version, bool),
-        f"評価: format_version は 1（今は {_show(version)}）",
+        version == expected and not isinstance(version, bool),
+        f"評価: format_version は {expected}（今は {_show(version)}）",
         errors,
     )
     items = raw.get("items")
@@ -1409,7 +1605,7 @@ def _check_evaluation(
         assert isinstance(items, list)  # noqa: S101
         seen: list[str] = []
         for i, item in enumerate(items, 1):
-            errors += _check_eval_item(item, f"評価の項目 {i}", sent, seen)
+            errors += _check_eval_item(item, f"評価の項目 {i}", sent, seen, v2=v2)
         missing = [s for s in sent if s not in seen]
         _need(not missing, f"評価: 渡した項目の評価が無い: {'・'.join(missing)}", errors)
     raises = raw.get("light_raise")
@@ -1442,21 +1638,31 @@ def _check_evaluation(
                 errors,
             )
     _need(_texts_ok(raw.get("opened")), "評価: opened は文の並びで書く", errors)
+    if v2:
+        missing_questions = raw.get("missing")
+        if _need(isinstance(missing_questions, list), "評価: missing は並びで書く", errors):
+            assert isinstance(missing_questions, list)  # noqa: S101
+            for i, entry in enumerate(missing_questions, 1):
+                ok = (
+                    isinstance(entry, dict)
+                    and set(entry) == {"title", "why"}
+                    and all(isinstance(entry[k], str) and entry[k].strip() for k in entry)
+                )
+                _need(
+                    ok, f"評価: missing の {i} 番目は {{title, why}}（どちらも空でない文）", errors
+                )
     return errors
 
 
 def _check_eval_item(
-    item: object, where: str, sent: dict[str, dict[str, Any]], seen: list[str]
+    item: object, where: str, sent: dict[str, dict[str, Any]], seen: list[str], *, v2: bool = False
 ) -> list[str]:
     errors: list[str] = []
     if not _need(isinstance(item, dict), f"{where}: 物（{{...}}）で書く", errors):
         return errors
     assert isinstance(item, dict)  # noqa: S101
-    _need(
-        set(item) == EVAL_ITEM_FIELDS,
-        f"{where}: 欄は {'・'.join(sorted(EVAL_ITEM_FIELDS))}",
-        errors,
-    )
+    fields = EVAL_ITEM_FIELDS_V2 if v2 else EVAL_ITEM_FIELDS
+    _need(set(item) == fields, f"{where}: 欄は {'・'.join(sorted(fields))}", errors)
     short = item.get("short")
     if not _need(short in sent, f"{where}: short {_show(short)} の項目を渡していない", errors):
         return errors
@@ -1473,6 +1679,16 @@ def _check_eval_item(
         )
     _need(isinstance(item.get("critical"), bool), f"{where}: critical は true か false", errors)
     _need(_texts_ok(item.get("findings")), f"{where}: findings は文の並び", errors)
+    if v2:
+        # 推す理由の短い文（第21.5節）。空でない文で、1〜2 文、200 字以内（第21.4節の数え方）。
+        view = item.get("view")
+        if _need(
+            isinstance(view, str) and bool(view.strip()), f"{where}: view は空でない文", errors
+        ):
+            assert isinstance(view, str)  # noqa: S101
+            errors += [
+                f"{where}: view は {p}" for p in sentence_problems(view, EVAL_VIEW_MAX, sentences=2)
+            ]
     rows = item.get("compare")
     if not _need(isinstance(rows, list) and bool(rows), f"{where}: compare は行の並び", errors):
         return errors
@@ -1542,6 +1758,61 @@ def _codex_answers(
     return found, errors
 
 
+def _passed_light_keys(eval_dir: Path) -> set[str]:
+    """評価役に渡した軽い項目の記号（`in/light_titles.json`。D51 第21.3節の `--merge` の 4）。
+
+    書き直しで軽い項目を重い項目に移すと、下書きの軽い項目の記号が詰まるので、
+    `light_raise` の記号は渡した控えで確かめる。
+    """
+    path = eval_dir / "in" / "light_titles.json"
+    raw, load_error = _load(path)
+    entries = raw.get("items") if isinstance(raw, dict) else None
+    if load_error is not None or not isinstance(entries, list):
+        raise StageError(f"評価役に渡した軽い項目の題 {path} を読めない")
+    return {e["key"] for e in entries if isinstance(e, dict) and isinstance(e.get("key"), str)}
+
+
+def _merge_targets(draft: dict[str, Any]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """評価役に渡した項目と、評価役が上げて書いた人が重い項目にした項目（D51 第21.3節）。
+
+    版 2 の下書きは v0.3.2 のまま（rec_by が writer の項目を全部渡した項目と見る。
+    上げた項目は無い）。版 3 の下書きでは、unevaluated の無い rec_by writer の項目が渡した項目、
+    unevaluated が raised の項目が上げた項目。not_called があれば止める
+    （呼ばないページは通さない）。
+    """
+    if draft["format_version"] != FORMAT_V3:
+        return _sent_items(draft), []
+    items = _heavy_items(draft)
+    not_called = [item["short"] for item in items if item.get("unevaluated") == NOT_CALLED]
+    if not_called:
+        raise StageError(
+            "評価役を呼ばないページの項目（unevaluated が not_called）がある: "
+            + "・".join(not_called)
+            + "。呼ばないページは --merge を通さない（D51 第21.3節・第21.7節）"
+        )
+    writer = [item for item in items if item.get("rec_by") == "writer"]
+    sent = [item for item in writer if "unevaluated" not in item]
+    raised = [item for item in writer if item.get("unevaluated") == RAISED]
+    return sent, raised
+
+
+def _evaluator_compare(item: dict[str, Any], ev: dict[str, Any]) -> list[dict[str, Any]]:
+    """評価役の比較表を、下書きの選択肢の並びに戻す（第20.7節の 1）。"""
+    order = [o["key"] for o in item["options"]]
+    return [
+        {
+            "axis": row["axis"],
+            "cells": [
+                {k: c[k] for k in ("mark", "text") if k in c}
+                for key in order
+                for c in row["cells"]
+                if c["key"] == key
+            ],
+        }
+        for row in ev["compare"]
+    ]
+
+
 def merge(
     draft_path: Path,
     eval_dir: Path,
@@ -1550,14 +1821,19 @@ def merge(
     codex_skipped: str | None = None,
     codex_skipped_items: Sequence[str] = (),
 ) -> list[str]:
-    """`--merge`: 下書きと評価を合わせてページのデータを書く（第6.2節・第20.7節）。
+    """`--merge`: 下書きと評価を合わせてページのデータを書く（第6.2節・第20.7節・第21.3節）。
 
+    版 2 の下書きは v0.3.2 のまま（評価の答えの版 1。渡した項目を全部評価役の物にする）。
+    版 3 の下書きは評価の答えの版 2 を読み、割れた項目だけ評価役の比較表と理由にし、
+    割れない項目は書いた人の物と評価役の推す理由（eval_view）にする（第20.18節の 1〜8）。
     人間と司令塔に見せる知らせの並びを返す。止めるときは StageError（何も書かない）。
     """
     draft = _load_draft(draft_path)
-    writer_items = _sent_items(draft)
+    v3 = draft["format_version"] == FORMAT_V3
+    writer_items, raised = _merge_targets(draft)
     by_short = {item["short"]: item for item in writer_items}
     # 7. 渡した材料と、合わせる時の下書きの項目が同じか（第20.7節の 7）。
+    # 上げた項目（unevaluated が raised）は渡していないので比べから外す（仮置き 78 = A）。
     sent_raw, load_error = _load(eval_dir / "sent" / "items.json")
     sent_items = sent_raw.get("items") if isinstance(sent_raw, dict) else None
     if load_error is not None or not isinstance(sent_items, list):
@@ -1579,11 +1855,21 @@ def merge(
     raw, load_error = _load(eval_dir / "out" / "evaluation.json")
     if load_error is not None:
         raise StageError(f"評価役の答え: {load_error}")
-    light_keys = {it["key"] for it in draft.get("light", {}).get("items", [])}
-    errors = _check_evaluation(raw, sent, light_keys)
+    if v3:
+        light_keys = _passed_light_keys(eval_dir)
+    else:
+        light_keys = {it["key"] for it in draft.get("light", {}).get("items", [])}
+    errors = _check_evaluation(raw, sent, light_keys, EVAL_V2 if v3 else EVAL_V1)
     if errors:
         raise StageError("評価役の答えの形が違う:\n" + "\n".join(f" - {e}" for e in errors))
     assert isinstance(raw, dict)  # noqa: S101
+    if v3 and len(raised) != len(raw["light_raise"]):
+        # 78 = A: 少なければ上げた項目を重い項目にしていない（誰も下げない決まり）、
+        # 多ければ評価役が上げていない項目に印を付けた（渡していない項目を通してしまう）。
+        raise StageError(
+            f"評価役が上げた軽い項目は {len(raw['light_raise'])} 件、下書きの上げた項目"
+            f"（unevaluated が raised）は {len(raised)} 件で、数が違う（D51 第21.3節の 3）"
+        )
     evaluation = {e["short"]: e for e in raw["items"]}
 
     skipped_items: dict[str, str] = {}
@@ -1608,33 +1894,31 @@ def merge(
 
     merged = copy.deepcopy(draft)
     for item in _heavy_items(merged):
-        if item.get("rec_by") != "writer":
-            continue
         short = item["short"]
+        if item.get("rec_by") != "writer" or short not in by_short:
+            # 前の回の評価を写した項目と上げた項目は、そのまま残す（第21.3節の 6）。
+            continue
         ev = evaluation[short]
-        order = [o["key"] for o in item["options"]]
         writer_rec = next(o["key"] for o in item["options"] if o.get("rec"))
-        item["compare"] = [
-            {
-                "axis": row["axis"],
-                "cells": [
-                    {k: c[k] for k in ("mark", "text") if k in c}
-                    for key in order
-                    for c in row["cells"]
-                    if c["key"] == key
-                ],
-            }
-            for row in ev["compare"]
-        ]
+        same = writer_rec == ev["rec"]
         for option in item["options"]:
             option.pop("rec", None)
             if option["key"] == ev["rec"]:
                 option["rec"] = True
-        item["reason"], item["weight"], item["against"] = ev["reason"], ev["weight"], ev["against"]
         item["rec_by"] = "evaluator"
         item["writer_rec"] = writer_rec
-        if writer_rec == ev["rec"]:
+        item["against"] = ev["against"]
+        if not v3 or not same:
+            # 版 2 は全部の項目、版 3 は割れた項目だけ、評価役の比較表・理由・重い理由にする。
+            item["compare"] = _evaluator_compare(item, ev)
+            item["reason"], item["weight"] = ev["reason"], ev["weight"]
+        if same:
             item.pop("writer_view", None)
+            if v3:
+                item["eval_view"] = ev["view"]
+        if v3 and ev["findings"]:
+            # 評価役の指摘は一字も変えずに全部写す（仮置き 62・68・81・82 = A）。
+            item["eval_findings"] = list(ev["findings"])
         if short in critical:
             item["critical"] = True
             if codex_skipped is not None:
@@ -1660,7 +1944,21 @@ def merge(
     for entry in raw["light_raise"]:
         notes.append(f"評価役が重い側へ上げた軽い項目: {entry['key']}（{entry['why']}）")
     finding_count = sum(len(e["findings"]) for e in raw["items"])
-    if finding_count:
+    if v3:
+        notes.append(
+            f"上げた項目 {len(raised)} 件は、書いた人の推奨のまま"
+            "「評価役は上げた後の形を見ていない」の札で出る。"
+        )
+        for question in raw["missing"]:
+            notes.append(
+                "抜けた問い（この回に足さず、次の回のページで問う）: "
+                f"{question['title']}（{question['why']}）"
+            )
+        if finding_count:
+            notes.append(
+                f"評価役の指摘 {finding_count} 件を、ページの「評価役の指摘」の行に写した。"
+            )
+    elif finding_count:
         notes.append(f"評価役の指摘 {finding_count} 件を読む（out/evaluation.json の findings）。")
     notes.append(
         f"評価役が開いたファイル {len(raw['opened'])} 件を見て、読まない場所が無いか確かめる。"

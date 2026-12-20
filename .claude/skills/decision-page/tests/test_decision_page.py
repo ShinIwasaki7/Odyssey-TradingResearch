@@ -352,10 +352,10 @@ FAILING: Final[list[tuple[str, Callable[[Data], object], str]]] = [
         lambda d: (d.pop("heavy_groups"), d.pop("light")),
         "決める項目が 1 件も無い",
     ),
-    # 17. format_version
-    ("17-missing", _delete(("format_version",)), "format_version は 1 か 2"),
-    ("17-three", _set(("format_version",), 3), "format_version は 1 か 2"),
-    ("17-bool", _set(("format_version",), True), "format_version は 1 か 2"),
+    # 17. format_version（36 で 1・2・3 に改めた。D51 第6.1節）
+    ("17-missing", _delete(("format_version",)), "format_version は 1・2・3 のどれか"),
+    ("17-four", _set(("format_version",), 4), "format_version は 1・2・3 のどれか"),
+    ("17-bool", _set(("format_version",), True), "format_version は 1・2・3 のどれか"),
     # 31. 版 1 のデータに版 2 の欄を書けば「知らない欄」
     (
         "31-rec-by-in-v1",
@@ -985,6 +985,229 @@ def test_v1_page_has_no_judges() -> None:
     assert "一番強い反対意見" not in page
 
 
+# ---------- 版 3（D51 第5.4節・第6.1節の 32〜41。第21.4節） ----------
+
+
+def minimal_v3() -> Data:
+    """検査に通る版 3 の最小のデータ（評価役が推奨を決め、書いた人の推奨と割れた形）。"""
+    data = minimal_v2()
+    data["format_version"] = 3
+    return data
+
+
+def errors_after_v3(change: Callable[[Data], object]) -> list[str]:
+    data = minimal_v3()
+    change(data)
+    return decision_page.check(data)
+
+
+_SAME = {"writer_rec": "A", "writer_view": None, "eval_view": "評価役も A を推す。"}
+_WRITER = {"rec_by": "writer", "writer_rec": None, "against": None}
+
+
+def _append_raised(data: Data, short: str = "上げた項目（仮置き 9）") -> None:
+    item = _heavy(short)
+    item.update(rec_by="writer", writer_view="A が良い。", unevaluated="raised")
+    data["heavy_groups"][0]["items"].append(item)
+
+
+def _two_raised(data: Data) -> None:
+    _append_raised(data)
+    _append_raised(data, "上げた項目 2（仮置き 10）")
+
+
+V3_PASSING: Final[list[tuple[str, Callable[[Data], None]]]] = [
+    ("split-no-view", _v2()),
+    ("same-with-view", _v2(**_SAME)),
+    ("same-view-two-sentences", _v2(**{**_SAME, "eval_view": "一つ目。二つ目。"})),
+    ("same-view-no-period", _v2(**{**_SAME, "eval_view": "句点の無い文"})),
+    ("same-view-200", _v2(**{**_SAME, "eval_view": "あ" * 199 + "。"})),
+    ("split-findings", _v2(eval_findings=["指摘 1", "指摘 2"])),
+    ("same-findings", _v2(**_SAME, eval_findings=["指摘"])),
+    # 件数と長さの上限は置かない（仮置き 81 = A）。
+    ("findings-no-limit", _v2(eval_findings=["あ" * 2000] * 30)),
+    ("not-called", _v2(**_WRITER, unevaluated="not_called")),
+    ("raised", _v2(**_WRITER, unevaluated="raised")),
+    # 上げた項目の特に重要の印は止めない（仮置き 79 = C）。
+    ("raised-critical", _v2(**_WRITER, unevaluated="raised", critical=True)),
+    ("failure-writer", _v2(**_WRITER)),
+    ("critical-skipped", _v2(critical=True, codex={"skipped": "読む範囲を絞れない"})),
+    ("two-raised", _two_raised),
+]
+
+
+@pytest.mark.parametrize("change", [c for _, c in V3_PASSING], ids=[i for i, _ in V3_PASSING])
+def test_v3_boundaries_pass(change: Callable[[Data], None]) -> None:
+    assert errors_after_v3(change) == []
+
+
+def _mix_not_called_and_raised(data: Data) -> None:
+    _v2(**_WRITER, unevaluated="not_called")(data)
+    _append_raised(data)
+
+
+V3_FAILING: Final[list[tuple[str, Callable[[Data], object], str]]] = [
+    # 32. 版 3 にも 27〜30 を当てる
+    ("32-rec-by", _v2(rec_by=None), "rec_by が無い"),
+    ("32-against", _v2(against="一つ。二つ。"), "1 文で書く"),
+    # 33. eval_view
+    ("33-on-split", _v2(eval_view="理由。"), "同じ項目だけに書く"),
+    ("33-missing", _v2(**{**_SAME, "eval_view": None}), "eval_view が無い"),
+    ("33-on-writer", _v2(**_WRITER, eval_view="理由。"), "同じ項目だけに書く"),
+    ("33-three", _v2(**{**_SAME, "eval_view": "一。二。三。"}), "1〜2 文で書く"),
+    ("33-period-inside", _v2(**{**_SAME, "eval_view": "一つ。二つ"}), "1〜2 文で書く"),
+    ("33-long", _v2(**{**_SAME, "eval_view": "あ" * 201}), "200 字以内"),
+    ("33-blank", _v2(**{**_SAME, "eval_view": "  "}), "eval_view が空"),
+    ("33-type", _v2(**{**_SAME, "eval_view": ["理由"]}), "eval_view は文で書く"),
+    # 37. eval_findings
+    ("37-on-writer", _v2(**_WRITER, eval_findings=["x"]), "rec_by が evaluator の項目だけ"),
+    ("37-empty", _v2(eval_findings=[]), "1 件以上で書く"),
+    ("37-blank", _v2(eval_findings=["x", "  "]), "eval_findings の 2 番目は空でない文"),
+    ("37-type", _v2(eval_findings="指摘"), "eval_findings は並び"),
+    # 38. unevaluated
+    ("38-on-evaluator", _v2(unevaluated="raised"), "rec_by が writer の項目だけ"),
+    ("38-value", _v2(**_WRITER, unevaluated="skipped"), "not_called / raised のどれか"),
+    ("38-type", _v2(**_WRITER, unevaluated=["raised"]), "not_called / raised のどれか"),
+    # 39. 呼ばないページの項目に特に重要の印は付けない
+    (
+        "39-critical",
+        _v2(**_WRITER, unevaluated="not_called", critical=True),
+        "critical を真にしない",
+    ),
+    # 40. not_called と raised を一緒に書かない
+    ("40-mixed", _mix_not_called_and_raised, "一緒に書かない"),
+    # 35. v0.4 案の review・dissent は知らない欄
+    ("35-review", _v2(review="x"), "知らない欄 'review'"),
+    ("35-dissent", _v2(dissent="x"), "知らない欄 'dissent'"),
+]
+
+
+@pytest.mark.parametrize(
+    ("change", "expected"), [pytest.param(c, e, id=i) for i, c, e in V3_FAILING]
+)
+def test_v3_failing_examples(change: Callable[[Data], object], expected: str) -> None:
+    errors = errors_after_v3(change)
+    assert any(expected in e for e in errors), errors
+
+
+@pytest.mark.parametrize(
+    ("version", "field", "value"),
+    [
+        (1, "eval_view", "理由。"),
+        (2, "eval_view", "理由。"),
+        (1, "eval_findings", ["x"]),
+        (2, "eval_findings", ["x"]),
+        (1, "unevaluated", "raised"),
+        (2, "unevaluated", "not_called"),
+    ],
+)
+def test_v3_fields_are_unknown_in_v1_and_v2(version: int, field: str, value: object) -> None:
+    # 34・41. 版 1・版 2 に版 3 の欄を書けば「知らない欄」。
+    data = minimal() if version == 1 else minimal_v2()
+    _heavy_item(data)[field] = value
+    assert any(f"知らない欄 {field!r}" in e for e in decision_page.check(data))
+
+
+def _render_v3(change: Callable[[Data], object]) -> str:
+    data = minimal_v3()
+    change(data)
+    return _render(data)
+
+
+def test_v3_page_split_item() -> None:
+    page = _render_v3(_v2(eval_findings=["説明の誤り", "欠けた案"]))
+    assert "推奨を決めたのは: 別の Claude（評価役）" in page
+    assert "<b>作業者の意見（案を書いた人の推奨は B）:</b> 今のままで困っていないと考えた。" in page
+    assert (
+        '<div class="findings"><b>評価役の指摘:</b><ul><li>説明の誤り</li><li>欠けた案</li>' in page
+    )
+    assert decision_page.AUTHORED_NOTE not in page
+    assert "評価役の理由" not in page
+    # 推奨の理由 → 反対意見 → 指摘 → 札の並び（第21.6節）。
+    order = ["推奨の理由:", "一番強い反対意見:", "評価役の指摘:", "推奨を決めたのは"]
+    assert [page.index(x) for x in order] == sorted(page.index(x) for x in order)
+
+
+def test_v3_page_agreed_item() -> None:
+    page = _render_v3(_v2(**_SAME, eval_findings=["指摘"]))
+    assert f'<p class="authored">{decision_page.AUTHORED_NOTE}</p>' in page
+    assert "<b>評価役の理由:</b> 評価役も A を推す。" in page
+    assert f'<span class="by agree">{decision_page.AGREED}</span>' in page
+    assert "推奨を決めたのは" not in page
+    assert "案を書いた人の推奨も" not in page
+    order = [
+        decision_page.AUTHORED_NOTE,
+        "推奨の理由:",
+        "評価役の理由:",
+        "一番強い反対意見:",
+        "評価役の指摘:",
+        decision_page.AGREED,
+    ]
+    assert [page.index(x) for x in order] == sorted(page.index(x) for x in order)
+
+
+def test_v3_page_not_called_item_shows_only_the_label() -> None:
+    # 書いてはいけない against が残っていても、呼ばないページの項目は札だけ（第21.6節）。
+    page = _render_v3(_v2(rec_by="writer", writer_rec=None, unevaluated="not_called"))
+    assert (
+        '<span class="by unseen">推奨を決めたのは: 案を書いた Claude'
+        "（評価役は呼んでいない。重い項目が 2 件以下のページ）</span>"
+    ) in page
+    for absent in ("一番強い反対意見", "評価役の理由", "評価役の指摘", "作業者の意見"):
+        assert absent not in page
+
+
+@pytest.mark.parametrize("critical", [True, False])
+def test_v3_page_raised_item(critical: bool) -> None:
+    page = _render_v3(_v2(**_WRITER, unevaluated="raised", critical=critical))
+    assert (
+        '<span class="by unseen">評価役が軽い項目から上げた。推奨は案を書いた Claude'
+        "（評価役は上げた後の形を見ていない）</span>"
+    ) in page
+    assert (f'<span class="by crit">{decision_page.RAISED_CRITICAL}</span>' in page) is critical
+    assert "一番強い反対意見" not in page
+
+
+def test_v3_page_failed_evaluator_is_unchanged() -> None:
+    page = _render_v3(_v2(rec_by="writer", writer_rec=None))
+    assert "推奨を決めたのは: 案を書いた Claude（評価役は動かなかった）" in page
+    assert "<b>一番強い反対意見:</b> 変える手間が先に立つ。" in page
+
+
+def test_v3_findings_are_escaped_except_marks() -> None:
+    page = _render_v3(_v2(eval_findings=["<i>x</i> `code` **太字**"]))
+    assert "<li>&lt;i&gt;x&lt;/i&gt; <code>code</code> <b>太字</b></li>" in page
+
+
+def test_v2_page_has_no_v3_lines() -> None:
+    data = minimal_v2()
+    _heavy_item(data).update(writer_rec="A")
+    del _heavy_item(data)["writer_view"]
+    page = _render(data)
+    for absent in (
+        decision_page.AGREED,
+        decision_page.AUTHORED_NOTE,
+        "評価役の理由",
+        'class="findings"',
+        "by unseen",
+    ):
+        assert absent not in page
+    assert "案を書いた人の推奨も A" in page
+
+
+def test_v3_wrong_types_never_raise() -> None:
+    base = minimal_v3()
+    _heavy_item(base).update(writer_rec="A", eval_view="理由。", eval_findings=["指摘"])
+    del _heavy_item(base)["writer_view"]
+    _append_raised(base)
+    for path in _paths(base):
+        for wrong in WRONG_VALUES:
+            data = copy.deepcopy(base)
+            _set(path, copy.deepcopy(wrong))(data)
+            if decision_page.check(data) == []:
+                decision_page.render(data)
+
+
 # ---------- 評価の段: --blind・--merge・--scan（D51 第6.2節・第20.5節〜第20.8節） ----------
 
 
@@ -1104,6 +1327,40 @@ def test_blind_skips_items_carried_over_from_the_previous_round(tmp_path: Path) 
     _, eval_dir = _blind(tmp_path, draft)
     sent = json.loads((eval_dir / "sent" / "items.json").read_text(encoding="utf-8"))["items"]
     assert [s["short"] for s in sent] == ["受け渡しの形（仮置き 2）"]
+
+
+def draft_v3() -> Data:
+    """書いた人の下書き（版 3）。中身は draft_v2 と同じ（D51 第21.3節: 版 2 と同じに扱う）。"""
+    data = draft_v2()
+    data["format_version"] = 3
+    return data
+
+
+def test_blind_takes_a_v3_draft_like_a_v2_draft(tmp_path: Path) -> None:
+    answers = _answers(tmp_path)
+    written = {}
+    for version, draft in ((2, draft_v2()), (3, draft_v3())):
+        source = _write(tmp_path / f"draft_v{version}.json", draft)
+        eval_dir = tmp_path / f"eval_v{version}"
+        decision_page.blind(source, eval_dir, [answers], random.Random(7))
+        folders = (eval_dir, decision_page.codex_dir_for(eval_dir))
+        written[version] = {
+            (i, name): (folder / name).read_bytes()
+            for i, folder in enumerate(folders)
+            for name in _files(folder)
+        }
+    assert written[2] == written[3]
+
+
+def test_blind_v3_does_not_count_items(tmp_path: Path) -> None:
+    # 評価役を呼ぶかは司令塔が数える（仮置き 75 = B）。重い 1 件でも止めず、軽い項目の題も書く。
+    draft = draft_v3()
+    del draft["heavy_groups"][0]["items"][1]
+    _, eval_dir = _blind(tmp_path, draft)
+    light = json.loads((eval_dir / "in" / "light_titles.json").read_text(encoding="utf-8"))
+    assert light == {"items": [{"key": "a", "title": "軽い項目 a（仮置き 9）"}]}
+    sent = json.loads((eval_dir / "sent" / "items.json").read_text(encoding="utf-8"))["items"]
+    assert [s["short"] for s in sent] == ["短い名前（仮置き 1）"]
 
 
 def _v1_draft(_: Data) -> Data:
@@ -1379,6 +1636,287 @@ def test_merged_page_renders(tmp_path: Path) -> None:
     assert "Codex は未評価（利用上限）" in page
 
 
+# ---------- 評価の答えの版 2 と --merge の版 3（D51 第21.3節・第21.5節） ----------
+
+
+def evaluation_v2(*, second_rec: str = "C", raise_a: bool = False) -> Data:
+    """評価役の答えの版 2（版 1 に項目ごとの view と最上位の missing を足した形）。"""
+    ev = evaluation(second_rec=second_rec, second_critical=False)
+    ev["format_version"] = 2
+    for item in ev["items"]:
+        item["view"] = f"{item['short']} を推す理由。"
+    ev["missing"] = []
+    if not raise_a:
+        ev["light_raise"] = []
+    return ev
+
+
+def _raised_from_a(draft: Data) -> Data:
+    """書き直した下書き: 評価役が上げた軽い項目 a を重い項目の形にした物（仮置き 67 = A）。"""
+    fixed = copy.deepcopy(draft)
+    raised = _heavy("上げた項目（仮置き 9）")
+    raised.update(rec_by="writer", writer_view="A が良い。", unevaluated="raised", critical=True)
+    raised["weight"] = "評価役が上げた理由: 設計書を変える"
+    fixed["heavy_groups"][0]["items"].append(raised)
+    del fixed["light"]
+    return fixed
+
+
+def _merge_v3(
+    tmp_path: Path,
+    ev: Data,
+    *,
+    draft: Data | None = None,
+    fixed: Callable[[Data], Data] | None = None,
+    **kwargs: Any,
+) -> tuple[Data, list[str]]:
+    base = draft_v3() if draft is None else draft
+    source, eval_dir = _blind(tmp_path, base)
+    _write(eval_dir / "out" / "evaluation.json", ev)
+    if fixed is not None:
+        source = _write(tmp_path / "draft_1_fixed.json", fixed(base))
+    output = tmp_path / "data_1.json"
+    kwargs.setdefault("codex_skipped", "読む範囲を絞れない")
+    notes = decision_page.merge(source, eval_dir, output, **kwargs)
+    merged: Data = json.loads(output.read_text(encoding="utf-8"))
+    return merged, notes
+
+
+def test_merge_v3_same_item_keeps_the_writers_table(tmp_path: Path) -> None:
+    merged, notes = _merge_v3(tmp_path, evaluation_v2())
+    assert decision_page.check(merged) == []
+    assert merged["format_version"] == 3
+    first = merged["heavy_groups"][0]["items"][0]
+    draft_first = draft_v3()["heavy_groups"][0]["items"][0]
+    # 割れない項目: 比較表・推奨の理由・重い理由は書いた人の物、評価役の推す理由を eval_view に。
+    assert first["compare"] == draft_first["compare"]
+    assert first["reason"] == draft_first["reason"]
+    assert first["weight"] == draft_first["weight"]
+    assert first["eval_view"] == "短い名前（仮置き 1） を推す理由。"
+    assert "writer_view" not in first
+    assert first["against"] == "評価役の反対意見。"
+    assert first["eval_findings"] == ["説明の誤りの指摘"]
+    assert (first["rec_by"], first["writer_rec"]) == ("evaluator", "A")
+    assert any("指摘 1 件を、ページの「評価役の指摘」の行に写した" in n for n in notes)
+
+
+def test_merge_v3_split_item_takes_the_evaluators_table(tmp_path: Path) -> None:
+    merged, _ = _merge_v3(tmp_path, evaluation_v2(second_rec="B"))
+    second = merged["heavy_groups"][0]["items"][1]
+    # 割れた項目: 比較表（下書きの並びに戻す）・推奨の理由・重い理由は評価役の物。
+    # eval_view は書かない。
+    assert [c["mark"] for c in second["compare"][0]["cells"]] == ["○", "×", "◎"]
+    assert second["reason"] == "2 段目で差が付いた。"
+    assert second["weight"] == "部品の間の約束を変える。"
+    assert second["writer_view"] == "C が戻しやすい。"
+    assert "eval_view" not in second
+    # 指摘が 0 件の項目には eval_findings を書かない。
+    assert "eval_findings" not in second
+    assert [o["key"] for o in second["options"] if o.get("rec")] == ["B"]
+    assert second["codex"] == {"skipped": "読む範囲を絞れない"}
+
+
+def test_merge_v3_writes_every_finding_verbatim(tmp_path: Path) -> None:
+    ev = evaluation_v2(second_rec="B")
+    findings = ["<b>一字も</b> 変えない `x`。", "あ" * 1000, "三つ目"]
+    ev["items"][1]["findings"] = findings
+    merged, _ = _merge_v3(tmp_path, ev)
+    assert merged["heavy_groups"][0]["items"][1]["eval_findings"] == findings
+
+
+def test_merge_v3_passes_raised_items(tmp_path: Path) -> None:
+    merged, notes = _merge_v3(tmp_path, evaluation_v2(raise_a=True), fixed=_raised_from_a)
+    assert decision_page.check(merged) == []
+    raised = merged["heavy_groups"][0]["items"][2]
+    # 上げた項目は渡した材料との比べから外し、そのまま通す（仮置き 78 = A）。
+    assert raised == _raised_from_a(draft_v3())["heavy_groups"][0]["items"][2]
+    assert any("上げた項目 1 件" in n for n in notes)
+    assert any("a（設計書を変える）" in n for n in notes)
+
+
+def test_merged_v3_page_renders(tmp_path: Path) -> None:
+    merged, _ = _merge_v3(tmp_path, evaluation_v2(raise_a=True), fixed=_raised_from_a)
+    page = _render(merged)
+    # 渡した 2 件は割れない項目、上げた 1 件は札つき。
+    assert page.count(decision_page.AGREED) == 2
+    assert "作業者の意見" not in page
+    assert decision_page.RAISED_CRITICAL in page
+    assert "<li>説明の誤りの指摘</li>" in page
+
+
+@pytest.mark.parametrize(
+    ("raise_a", "fixed"),
+    [(True, None), (False, _raised_from_a)],
+    ids=["raised-missing", "raised-extra"],
+)
+def test_merge_v3_stops_when_the_raised_count_differs(
+    tmp_path: Path, raise_a: bool, fixed: Callable[[Data], Data] | None
+) -> None:
+    with pytest.raises(decision_page.StageError, match="数が違う"):
+        _merge_v3(tmp_path, evaluation_v2(raise_a=raise_a), fixed=fixed)
+    assert not (tmp_path / "data_1.json").exists()
+
+
+def test_merge_v3_stops_on_a_page_without_the_evaluator(tmp_path: Path) -> None:
+    def not_called(draft: Data) -> Data:
+        changed = copy.deepcopy(draft)
+        changed["heavy_groups"][0]["items"][0]["unevaluated"] = "not_called"
+        return changed
+
+    with pytest.raises(decision_page.StageError, match="not_called"):
+        _merge_v3(tmp_path, evaluation_v2(), fixed=not_called)
+
+
+def test_merge_v3_checks_raised_keys_against_the_passed_titles(tmp_path: Path) -> None:
+    source, eval_dir = _blind(tmp_path, draft_v3())
+    # 2 件以下で呼ぶページ: 司令塔が --blind の後に題のファイルを空にする（第21.7節）。
+    (eval_dir / "in" / "light_titles.json").write_text('{"items": []}', encoding="utf-8")
+    _write(eval_dir / "out" / "evaluation.json", evaluation_v2(raise_a=True))
+    fixed = _write(tmp_path / "draft_1_fixed.json", _raised_from_a(draft_v3()))
+    with pytest.raises(decision_page.StageError, match="light_raise の 1 番目"):
+        decision_page.merge(fixed, eval_dir, tmp_path / "data_1.json", codex_skipped="x")
+
+
+def test_merge_v3_stops_when_the_material_changed(tmp_path: Path) -> None:
+    def changed(draft: Data) -> Data:
+        fixed = _raised_from_a(draft)
+        # 評価役に渡した項目の説明は直さない（仮置き 65 = B）。直せば止まる。
+        fixed["heavy_groups"][0]["items"][0]["now"] = "直した説明"
+        return fixed
+
+    with pytest.raises(decision_page.StageError, match="短い名前（仮置き 1）"):
+        _merge_v3(tmp_path, evaluation_v2(raise_a=True), fixed=changed)
+
+
+def test_merge_v3_reports_missing_questions(tmp_path: Path) -> None:
+    ev = evaluation_v2()
+    ev["missing"] = [{"title": "控えをいつ消すか", "why": "決めていない"}]
+    _, notes = _merge_v3(tmp_path, ev)
+    assert any("抜けた問い" in n and "控えをいつ消すか（決めていない）" in n for n in notes)
+
+
+def test_merge_v3_keeps_items_carried_from_the_previous_round(tmp_path: Path) -> None:
+    draft = draft_v3()
+    carried = draft["heavy_groups"][0]["items"][0]
+    carried.update(
+        rec_by="evaluator",
+        writer_rec="A",
+        against="前の回の反対意見。",
+        eval_view="前の回の理由。",
+        eval_findings=["前の回の指摘"],
+    )
+    del carried["writer_view"]
+    ev = evaluation_v2()
+    del ev["items"][0]
+    merged, _ = _merge_v3(tmp_path, ev, draft=draft)
+    assert merged["heavy_groups"][0]["items"][0] == carried
+
+
+def _no_view(ev: Data) -> None:
+    del ev["items"][0]["view"]
+
+
+def _v1_answer(ev: Data) -> None:
+    ev["format_version"] = 1
+    del ev["missing"]
+    for item in ev["items"]:
+        del item["view"]
+
+
+@pytest.mark.parametrize(
+    ("change", "expected"),
+    [
+        (_no_view, "欄は"),
+        (lambda ev: ev["items"][0].update(view="  "), "view は空でない文"),
+        (lambda ev: ev["items"][0].update(view=["x"]), "view は空でない文"),
+        (lambda ev: ev["items"][0].update(view="一。二。三。"), "1〜2 文で書く"),
+        (lambda ev: ev["items"][0].update(view="あ" * 201), "200 字以内"),
+        (lambda ev: ev.update(missing={}), "missing は並びで書く"),
+        (lambda ev: ev.update(missing=[{"title": "x"}]), "missing の 1 番目"),
+        (lambda ev: ev.update(missing=[{"title": " ", "why": "y"}]), "missing の 1 番目"),
+        (_v1_answer, "format_version は 2"),
+        (lambda ev: ev.update(note="x"), "知らない欄 'note'"),
+    ],
+    ids=[
+        "no-view",
+        "blank-view",
+        "view-type",
+        "view-sentences",
+        "view-long",
+        "missing-type",
+        "missing-shape",
+        "missing-blank",
+        "v1-answer",
+        "unknown",
+    ],
+)
+def test_merge_v3_stops_on_a_wrong_evaluation(
+    tmp_path: Path, change: Callable[[Data], object], expected: str
+) -> None:
+    ev = evaluation_v2()
+    change(ev)
+    with pytest.raises(decision_page.StageError, match="評価役の答えの形が違う") as excinfo:
+        _merge_v3(tmp_path, ev)
+    assert expected in str(excinfo.value)
+    assert not (tmp_path / "data_1.json").exists()
+
+
+# main（cddeba85）の assets/eval_task.md の要約値。
+# 版 2 の下書き用のひな形は一字も変えずに写す（第21.5節）。
+EVAL_TASK_V1_SHA256: Final = "c56c36338ceb27710379c8addb6f9115ab637416bf7f1a0ff83050d983ecea7d"
+
+
+def test_eval_task_v1_is_the_old_template() -> None:
+    raw = (SKILL_DIR / "assets" / "eval_task_v1.md").read_bytes()
+    assert hashlib.sha256(raw).hexdigest() == EVAL_TASK_V1_SHA256
+
+
+@pytest.mark.parametrize(("name", "version"), [("eval_task_v1.md", 1), ("eval_task.md", 2)])
+def test_eval_task_example_matches_the_answer_version(name: str, version: int) -> None:
+    # 依頼の文の返す物の例が、その版の答えとして道具の確かめに通る（値は架空）。
+    text = (SKILL_DIR / "assets" / name).read_text(encoding="utf-8")
+    match = re.search(r"```json\n(.*?)\n```", text, flags=re.S)
+    assert match is not None
+    example = json.loads(match.group(1))
+    short = example["items"][0]["short"]
+    sent = {short: {"short": short, "options": [{"key": "A"}, {"key": "B"}]}}
+    assert decision_page._check_evaluation(example, sent, {"a"}, version) == []
+
+
+def test_evaluation_schema_has_both_versions() -> None:
+    schema = json.loads((SKILL_DIR / "assets" / "evaluation.schema.json").read_text("utf-8"))
+    defs = schema["$defs"]
+    assert defs["answer_v1"]["properties"]["format_version"] == {"const": 1}
+    assert defs["answer_v2"]["properties"]["format_version"] == {"const": 2}
+    v1_fields = set(defs["item_v1"]["properties"])
+    assert v1_fields == set(decision_page.EVAL_ITEM_FIELDS)
+    assert set(defs["item_v2"]["properties"]) == set(decision_page.EVAL_ITEM_FIELDS_V2)
+    assert set(defs["answer_v1"]["properties"]) == set(decision_page.EVAL_FIELDS)
+    assert set(defs["answer_v2"]["properties"]) == set(decision_page.EVAL_FIELDS_V2)
+
+
+def test_main_runs_the_stage_commands_for_a_v3_draft(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    source = _write(tmp_path / "draft.json", draft_v3())
+    eval_dir = tmp_path / "eval"
+    assert decision_page.main(["--blind", str(source), str(eval_dir)]) == 0
+    # 知らせの文は変えない（仮置き 75 = B。版でひな形を選ぶのは Skill の手順）。
+    assert "次: in/task.md を assets/eval_task.md から作り" in capsys.readouterr().out
+    _write(eval_dir / "out" / "evaluation.json", evaluation_v2())
+    output = tmp_path / "data.json"
+    args = ["--merge", str(source), str(eval_dir), str(output), "--codex-skipped", "利用上限"]
+    assert decision_page.main(args) == 0
+    assert decision_page.main(["--check", str(output)]) == 0
+    assert decision_page.main([str(output), str(tmp_path / "page.html")]) == 0
+
+
+def test_merge_v2_draft_still_wants_the_v1_answer(tmp_path: Path) -> None:
+    # 版 2 の下書きの道は v0.3.2 のまま。版 2 の答えは「評価役の答えの形が違う」で止める。
+    with pytest.raises(decision_page.StageError, match="format_version は 1"):
+        _merge(tmp_path, evaluation_v2(), codex_skipped="x")
+
+
 def test_scan_finds_the_markers(tmp_path: Path) -> None:
     folder = tmp_path / "codex"
     folder.mkdir()
@@ -1481,6 +2019,11 @@ def test_evaluator_definition_matches_the_design() -> None:
         assert place in body
     assert "out/evaluation.json" in body
     assert "成績を読まない" in body
+    # 推す理由の短い文と抜けた問い（第21.9節）。依頼の文の例に欄があるときだけ。
+    assert "抜けた問い" in front["description"]
+    assert "`view`" in body
+    assert "`missing`" in body
+    assert "依頼の文の返す物の例" in body
 
 
 def test_skill_launch_command_matches_the_definition() -> None:
@@ -1508,6 +2051,42 @@ def test_skill_launch_command_matches_the_definition() -> None:
         assert rule in rules
 
 
+def test_skill_describes_the_v3_steps() -> None:
+    skill = (SKILL_DIR / "SKILL.md").read_text(encoding="utf-8")
+    assert len(skill.splitlines()) <= 500
+    # 評価役を呼ぶかは司令塔が数え、呼ばないページは印を手で足して検査する（D51 第21.7節）。
+    assert '"unevaluated": "not_called"' in skill
+    assert '{"items": []}' in skill
+    # 下書きの版で依頼の文のひな形を選ぶ（第21.5節）。
+    assert "assets/eval_task_v1.md" in skill
+    assert "draft_<回>_fixed.json" in skill
+    assert "evaluator_usage.md" in skill
+    # 消した文（第21.9節）。
+    for removed in ("重い項目が 0 件の回も通す", "その項目だけ評価役にもう 1 回渡す"):
+        assert removed not in skill
+
+
+def test_new_examples_cover_the_v3_states() -> None:
+    def items(name: str) -> list[Data]:
+        data = json.loads((SKILL_DIR / "examples" / name).read_text(encoding="utf-8"))
+        assert data["format_version"] == 3
+        return [i for g in data["heavy_groups"] for i in g["items"]]
+
+    called = items("sample_v3_called.json")
+    assert any(
+        i.get("writer_rec") not in (None, _rec(i)) and i.get("eval_findings") for i in called
+    )
+    assert any(i.get("writer_rec") == _rec(i) and i.get("eval_view") for i in called)
+    assert any(i.get("unevaluated") == "raised" and i.get("critical") for i in called)
+    not_called = items("sample_v3_not_called.json")
+    assert sum(i.get("unevaluated") == "not_called" for i in not_called) == 2
+    assert sum(i.get("rec_by") == "evaluator" for i in not_called) == 1
+
+
+def _rec(item: Data) -> str:
+    return str(next(o["key"] for o in item["options"] if o.get("rec")))
+
+
 def test_model_routing_lists_the_evaluator() -> None:
     text = MODEL_ROUTING.read_text(encoding="utf-8")
     table = text[: text.index("### 1.1 ")]
@@ -1515,6 +2094,9 @@ def test_model_routing_lists_the_evaluator() -> None:
     assert row is not None
     assert "Fable" in row
     assert "decision-evaluator" in row
+    # 呼ぶ条件と 1 ページ 1 回、推す理由の短い文と抜けた問い（D51 第21.9節）。
+    for words in ("3 件以上", "1 ページ 1 回", "推す理由の短い文", "抜けた問い"):
+        assert words in row
     assert "確認ページの評価役（§1 の表。D51 第20.13節）だけ" in text
     # §1.1〜§1.3 は変えない（新しい小節を足さない。仮置き 39）。
     assert "### 1.4 " not in text
