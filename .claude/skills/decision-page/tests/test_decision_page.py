@@ -1861,6 +1861,56 @@ def test_merge_v3_stops_on_a_wrong_evaluation(
     assert not (tmp_path / "data_1.json").exists()
 
 
+# main（cddeba85）の assets/eval_task.md の要約値。
+# 版 2 の下書き用のひな形は一字も変えずに写す（第21.5節）。
+EVAL_TASK_V1_SHA256: Final = "c56c36338ceb27710379c8addb6f9115ab637416bf7f1a0ff83050d983ecea7d"
+
+
+def test_eval_task_v1_is_the_old_template() -> None:
+    raw = (SKILL_DIR / "assets" / "eval_task_v1.md").read_bytes()
+    assert hashlib.sha256(raw).hexdigest() == EVAL_TASK_V1_SHA256
+
+
+@pytest.mark.parametrize(("name", "version"), [("eval_task_v1.md", 1), ("eval_task.md", 2)])
+def test_eval_task_example_matches_the_answer_version(name: str, version: int) -> None:
+    # 依頼の文の返す物の例が、その版の答えとして道具の確かめに通る（値は架空）。
+    text = (SKILL_DIR / "assets" / name).read_text(encoding="utf-8")
+    match = re.search(r"```json\n(.*?)\n```", text, flags=re.S)
+    assert match is not None
+    example = json.loads(match.group(1))
+    short = example["items"][0]["short"]
+    sent = {short: {"short": short, "options": [{"key": "A"}, {"key": "B"}]}}
+    assert decision_page._check_evaluation(example, sent, {"a"}, version) == []
+
+
+def test_evaluation_schema_has_both_versions() -> None:
+    schema = json.loads((SKILL_DIR / "assets" / "evaluation.schema.json").read_text("utf-8"))
+    defs = schema["$defs"]
+    assert defs["answer_v1"]["properties"]["format_version"] == {"const": 1}
+    assert defs["answer_v2"]["properties"]["format_version"] == {"const": 2}
+    v1_fields = set(defs["item_v1"]["properties"])
+    assert v1_fields == set(decision_page.EVAL_ITEM_FIELDS)
+    assert set(defs["item_v2"]["properties"]) == set(decision_page.EVAL_ITEM_FIELDS_V2)
+    assert set(defs["answer_v1"]["properties"]) == set(decision_page.EVAL_FIELDS)
+    assert set(defs["answer_v2"]["properties"]) == set(decision_page.EVAL_FIELDS_V2)
+
+
+def test_main_runs_the_stage_commands_for_a_v3_draft(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    source = _write(tmp_path / "draft.json", draft_v3())
+    eval_dir = tmp_path / "eval"
+    assert decision_page.main(["--blind", str(source), str(eval_dir)]) == 0
+    # 知らせの文は変えない（仮置き 75 = B。版でひな形を選ぶのは Skill の手順）。
+    assert "次: in/task.md を assets/eval_task.md から作り" in capsys.readouterr().out
+    _write(eval_dir / "out" / "evaluation.json", evaluation_v2())
+    output = tmp_path / "data.json"
+    args = ["--merge", str(source), str(eval_dir), str(output), "--codex-skipped", "利用上限"]
+    assert decision_page.main(args) == 0
+    assert decision_page.main(["--check", str(output)]) == 0
+    assert decision_page.main([str(output), str(tmp_path / "page.html")]) == 0
+
+
 def test_merge_v2_draft_still_wants_the_v1_answer(tmp_path: Path) -> None:
     # 版 2 の下書きの道は v0.3.2 のまま。版 2 の答えは「評価役の答えの形が違う」で止める。
     with pytest.raises(decision_page.StageError, match="format_version は 1"):
@@ -1969,6 +2019,11 @@ def test_evaluator_definition_matches_the_design() -> None:
         assert place in body
     assert "out/evaluation.json" in body
     assert "成績を読まない" in body
+    # 推す理由の短い文と抜けた問い（第21.9節）。依頼の文の例に欄があるときだけ。
+    assert "抜けた問い" in front["description"]
+    assert "`view`" in body
+    assert "`missing`" in body
+    assert "依頼の文の返す物の例" in body
 
 
 def test_skill_launch_command_matches_the_definition() -> None:

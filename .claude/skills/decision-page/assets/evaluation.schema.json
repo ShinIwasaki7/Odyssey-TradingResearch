@@ -1,52 +1,103 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "確認ページの評価役の答え（D51 第20.6節）",
-  "type": "object",
-  "additionalProperties": false,
-  "required": ["format_version", "items", "light_raise", "facts", "opened"],
-  "properties": {
-    "format_version": { "const": 1 },
-    "items": {
+  "title": "確認ページの評価役の答え（版 1 は D51 第20.6節、版 2 は第21.5節）",
+  "description": "版 2 の下書きの評価は版 1 で、版 3 の下書きの評価は版 2 で返す。版 1 の形は過去の評価のフォルダを読むために残す。",
+  "oneOf": [
+    { "$ref": "#/$defs/answer_v1" },
+    { "$ref": "#/$defs/answer_v2" }
+  ],
+  "$defs": {
+    "answer_v1": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["format_version", "items", "light_raise", "facts", "opened"],
+      "properties": {
+        "format_version": { "const": 1 },
+        "items": { "type": "array", "items": { "$ref": "#/$defs/item_v1" } },
+        "light_raise": { "$ref": "#/$defs/light_raise" },
+        "facts": { "$ref": "#/$defs/facts" },
+        "opened": { "$ref": "#/$defs/opened" }
+      }
+    },
+    "answer_v2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["format_version", "items", "missing", "light_raise", "facts", "opened"],
+      "properties": {
+        "format_version": { "const": 2 },
+        "items": { "type": "array", "items": { "$ref": "#/$defs/item_v2" } },
+        "missing": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["title", "why"],
+            "properties": {
+              "title": { "type": "string", "minLength": 1 },
+              "why": { "type": "string", "minLength": 1 }
+            }
+          }
+        },
+        "light_raise": { "$ref": "#/$defs/light_raise" },
+        "facts": { "$ref": "#/$defs/facts" },
+        "opened": { "$ref": "#/$defs/opened" }
+      }
+    },
+    "item_v1": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["short", "compare", "rec", "reason", "against", "weight", "critical", "findings"],
+      "properties": {
+        "short": { "type": "string" },
+        "compare": { "$ref": "#/$defs/compare" },
+        "rec": { "enum": ["A", "B", "C", "D"] },
+        "reason": { "type": "string", "minLength": 1 },
+        "against": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "weight": { "type": "string", "minLength": 1 },
+        "critical": { "type": "boolean" },
+        "findings": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "item_v2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["short", "compare", "rec", "reason", "against", "weight", "critical", "findings", "view"],
+      "properties": {
+        "short": { "type": "string" },
+        "compare": { "$ref": "#/$defs/compare" },
+        "rec": { "enum": ["A", "B", "C", "D"] },
+        "reason": { "type": "string", "minLength": 1 },
+        "against": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "weight": { "type": "string", "minLength": 1 },
+        "critical": { "type": "boolean" },
+        "findings": { "type": "array", "items": { "type": "string" } },
+        "view": { "type": "string", "minLength": 1, "maxLength": 200 }
+      }
+    },
+    "compare": {
       "type": "array",
+      "minItems": 4,
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["short", "compare", "rec", "reason", "against", "weight", "critical", "findings"],
+        "required": ["axis", "cells"],
         "properties": {
-          "short": { "type": "string" },
-          "compare": {
+          "axis": {
+            "enum": ["設計との整合", "実装コスト", "あるべき姿", "戻しやすさ", "研究結果とデータの信頼", "運用への影響"]
+          },
+          "cells": {
             "type": "array",
-            "minItems": 4,
             "items": {
               "type": "object",
               "additionalProperties": false,
-              "required": ["axis", "cells"],
+              "required": ["key"],
               "properties": {
-                "axis": {
-                  "enum": ["設計との整合", "実装コスト", "あるべき姿", "戻しやすさ", "研究結果とデータの信頼", "運用への影響"]
-                },
-                "cells": {
-                  "type": "array",
-                  "items": {
-                    "type": "object",
-                    "additionalProperties": false,
-                    "required": ["key"],
-                    "properties": {
-                      "key": { "enum": ["A", "B", "C", "D"] },
-                      "mark": { "enum": ["◎", "○", "△", "×", ""] },
-                      "text": { "type": "string" }
-                    }
-                  }
-                }
+                "key": { "enum": ["A", "B", "C", "D"] },
+                "mark": { "enum": ["◎", "○", "△", "×", ""] },
+                "text": { "type": "string" }
               }
             }
-          },
-          "rec": { "enum": ["A", "B", "C", "D"] },
-          "reason": { "type": "string", "minLength": 1 },
-          "against": { "type": "string", "minLength": 1, "maxLength": 120 },
-          "weight": { "type": "string", "minLength": 1 },
-          "critical": { "type": "boolean" },
-          "findings": { "type": "array", "items": { "type": "string" } }
+          }
         }
       }
     },
