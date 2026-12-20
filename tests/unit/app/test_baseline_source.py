@@ -7,8 +7,9 @@
    無い → 作っている途中、結末が完了でない → 作れない、記録票が鍵と合わない・読めない → 出せない。
    どれも例外を投げない。基準の実験そのものには口を作らない。版のディレクトリがあっても記録票の
    ファイルが無い（AWS の計算機が束縛の記録だけを落とした）ときは基準がまだ無い。記録票のファイルが
-   あって読めないときは今までどおり出せない。計算機が基準の実験を渡せなかった理由のファイルが
-   あれば、記録票より先に見て「出せない（計算機に基準の実験を渡せなかった（理由））」。
+   あって読めないときは今までどおり出せない。基準の実験を渡せなかった理由のファイル（計算機の係か
+   Mac のカードの実行器が置く）があれば、記録票より先に見て「出せない（基準の実験を渡せなかった
+   （理由））」（D45 第18節の仮置き A3a-20 = B で、文をどちらの道にも当てはまる形にした）。
 4. 事前登録の時点の基準の定義の版（実験設定の `baseline_definition`。D45 §5.2、実装 A-3b）があれば
    その版で鍵を作り、定義の版が上がった後もその版の基準だけを探す。通貨の有無はその版のファイルで
    確かめる（ファイルが無ければ確かめない）。記録の無い実験は、定義が 1 つも無ければ「基準がまだ
@@ -162,7 +163,11 @@ def test_no_definition_or_no_symbol_means_no_baseline_yet(tmp_path: Path) -> Non
 def test_a_missing_version_directory_means_no_baseline_yet(tmp_path: Path) -> None:
     found = _missing(_source(tmp_path, symbols=["USDJPY"]))
     assert found.state is BaselineState.NO_BASELINE
-    assert "鍵の一致する基準の実験が無い" in found.detail
+    # 基準が別の計算機で走っても、届けば比べる（D45 第18節）ので、文は「届いていない」と言う。
+    assert found.detail == (
+        "この実験の成果物の置き場に、鍵の一致する基準の実験が無い（まだ作っていないか、"
+        "作っている途中か、届いていない）"
+    )
 
 
 def _with_directory(
@@ -396,7 +401,7 @@ def test_the_not_delivered_file_name_is_shared_with_the_compute_agent() -> None:
 def test_a_reason_file_means_unavailable_with_the_reason(
     tmp_path: Path, with_binding: bool
 ) -> None:
-    """理由のファイルがあれば「出せない（計算機に基準の実験を渡せなかった（理由））」。
+    """理由のファイルがあれば「出せない（基準の実験を渡せなかった（理由））」。
 
     束縛の記録だけのディレクトリ（ふだんは「まだ無い」）でも、理由のファイルを先に見る。
     """
@@ -411,7 +416,25 @@ def test_a_reason_file_means_unavailable_with_the_reason(
     _not_delivered(directory, json.dumps(payload, ensure_ascii=False, sort_keys=True, indent=2))
     found = _missing(source)
     assert found.state is BaselineState.UNAVAILABLE
-    assert found.detail == "計算機に基準の実験を渡せなかった（一覧のダイジェストが違う）"
+    assert found.detail == "基準の実験を渡せなかった（一覧のダイジェストが違う）"
+
+
+def test_a_reason_file_from_the_mac_runner_reads_the_same_way(tmp_path: Path) -> None:
+    """Mac のカードの実行器が写しの根に置く理由のファイル（同じ形。D45 第18節の仮置き
+    A3a-20 = B）も、同じ文で「出せない」になる。理由の文がどちらの道かを自分で言う。"""
+    source = _source(tmp_path, symbols=["USDJPY"])
+    name = source.key.experiment_name
+    assert name is not None
+    reason = "Mac のカードに基準の写しを取ってこられなかった: 置き場に届かない"
+    payload = {"schema_version": 1, "experiment": name, "reason": reason}
+    _not_delivered(
+        _baseline_directory(tmp_path / "out", name),
+        json.dumps(payload, ensure_ascii=False, sort_keys=True, indent=2) + "\n",
+    )
+    found = _missing(source)
+    assert found.state is BaselineState.UNAVAILABLE
+    assert found.detail == f"基準の実験を渡せなかった（{reason}）"
+    assert "計算機に" not in found.detail
 
 
 def test_a_reason_file_is_read_before_the_manifest(tmp_path: Path) -> None:
@@ -424,7 +447,7 @@ def test_a_reason_file_is_read_before_the_manifest(tmp_path: Path) -> None:
     _not_delivered(directory, json.dumps({"schema_version": 1, "reason": "準備の枠を超えた"}))
     found = _missing(source)
     assert found.state is BaselineState.UNAVAILABLE
-    assert found.detail == "計算機に基準の実験を渡せなかった（準備の枠を超えた）"
+    assert found.detail == "基準の実験を渡せなかった（準備の枠を超えた）"
 
 
 @pytest.mark.parametrize(
@@ -444,7 +467,7 @@ def test_an_unreadable_reason_file_is_still_unavailable(tmp_path: Path, text: st
     _not_delivered(_baseline_directory(tmp_path / "out", name), text)
     found = _missing(source)
     assert found.state is BaselineState.UNAVAILABLE
-    assert found.detail == "計算機に基準の実験を渡せなかった（理由を読めない）"
+    assert found.detail == "基準の実験を渡せなかった（理由を読めない）"
 
 
 def test_a_reason_file_that_is_not_a_file_is_unreadable(tmp_path: Path) -> None:
@@ -454,7 +477,7 @@ def test_a_reason_file_that_is_not_a_file_is_unreadable(tmp_path: Path) -> None:
     (_baseline_directory(tmp_path / "out", name) / NOT_DELIVERED_FILE).mkdir()
     found = _missing(source)
     assert found.state is BaselineState.UNAVAILABLE
-    assert found.detail == "計算機に基準の実験を渡せなかった（理由を読めない）"
+    assert found.detail == "基準の実験を渡せなかった（理由を読めない）"
 
 
 def test_without_a_reason_file_a_directory_without_manifest_is_still_no_baseline(

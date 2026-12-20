@@ -24,12 +24,15 @@
   完了 → 比べる（B2）。
   読めない・記録票が鍵と合わない → 出せない（理由）。どれも例外を投げない（カードを止めない。
   仮置き 15 の決定）。
-- **計算機が基準の実験を渡せなかった印**（D45 第18節、人間の決定 2026-12-20）: AWS の計算機の係は、
+- **基準の実験を渡せなかった印**（D45 第18節、人間の決定 2026-12-20）: AWS の計算機の係は、
   仕事の書式で渡すはずの基準の実験を渡せなかった（ダイジェストの違い・run の詳細の欠け・置き場の
   失敗・準備の枠の超過・一覧が空）とき、版のディレクトリに理由のファイル
-  （`NOT_DELIVERED_FILE`）を置く。あれば記録票を読む前に「出せない（計算機に基準の実験を渡せ
-  なかった（理由））」を返す（「まだ無い」と区別する）。理由のファイルは計算機の上の作業用の写しに
-  だけ置かれ、研究の置き場には上げない。
+  （`NOT_DELIVERED_FILE`）を置く。Mac で走るカードの実行器も、AWS で走った基準の写しを決まった
+  回数だけ試しても取ってこられないとき、使い捨ての写しの根に同じ形の理由のファイルだけを置いて
+  渡す（D45 第18節の仮置き A3a-20 = B）。あれば記録票を読む前に「出せない（基準の実験を渡せ
+  なかった（理由））」を返す（「まだ無い」と区別する）。どちらの道かは理由の文が自分で言う（計算機の
+  係の理由・実行器の理由）。理由のファイルは作業用・使い捨ての写しにだけ置かれ、研究の置き場には
+  上げない。
 """
 
 from __future__ import annotations
@@ -87,9 +90,10 @@ __all__ = [
 
 #: 基準の実験の版（基準の実験は版 1 だけ。D45 §15.2 の通知 A2-N2）。
 BASELINE_VERSION: Final = 1
-#: 計算機の係が基準の実験を渡せなかったときに、その版のディレクトリに置く理由のファイルの名前
+#: 基準の実験を渡せなかったときに、その版のディレクトリに置く理由のファイルの名前
 #: （中身は `{"schema_version": 1, "experiment": <基準の実験>, "reason": <理由>}`。上の説明）。
-#: 計算機の係（`tools.cloud.compute_agent.agent`）もこの名前を使う。
+#: 計算機の係（`tools.cloud.compute_agent.agent`）と実行器（`tools.ops.research_runner.runner`。
+#: D45 第18節の仮置き A3a-20 = B）もこの名前を使う。
 NOT_DELIVERED_FILE: Final = "baseline_not_delivered.json"
 #: 理由のファイルが読めない・形が違うときの理由。
 _UNREADABLE_REASON: Final = "理由を読めない"
@@ -171,13 +175,13 @@ class FileSystemBaselineSource:
             return self._missing(
                 BaselineState.NO_BASELINE,
                 "この実験の成果物の置き場に、鍵の一致する基準の実験が無い（まだ作っていないか、"
-                "別の計算機で走った）",
+                "作っている途中か、届いていない）",
             )
         not_delivered = directory / NOT_DELIVERED_FILE
         if not_delivered.exists() or not_delivered.is_symlink():
             return self._missing(
                 BaselineState.UNAVAILABLE,
-                f"計算機に基準の実験を渡せなかった（{_not_delivered_reason(not_delivered)}）",
+                f"基準の実験を渡せなかった（{_not_delivered_reason(not_delivered)}）",
             )
         manifest_file = directory / EXPERIMENT_MANIFEST_FILE
         if not (manifest_file.exists() or manifest_file.is_symlink()):

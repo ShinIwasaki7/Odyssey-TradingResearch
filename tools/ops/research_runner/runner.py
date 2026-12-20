@@ -482,6 +482,14 @@ _REBUILD_REPRO: Final = "走らせ直した run の詳細（照合の報告は�
 _BASELINE_CARD_STOPS: Final = frozenset(
     {"LEDGER_CHECK_FAILED", "VERSION_DIR_CONFLICT", "RUN_ARTIFACT_CONFLICT"}
 )
+#: Mac のカードに AWS で走った基準の実験の写しを渡す試みの回数（最初の 1 回を含む。D45 第18節の
+#: 仮置き A3a-20 の残り = B・仮置き A3a-21）。写しの大きさを数えられない・取ってこられないときは、
+#: その 1 歩では起動せず次の 1 歩で取り直し、この回数目も失敗したら理由のファイルだけの写しの根を
+#: 渡して起動する。人間は確認のページで「例 3 歩」を見て選んだ。実行器の 1 歩の間隔の既定は 300 秒
+#: （`cli.py` の `plist_text`）なので、およそ 10〜15 分で短い接続の切れを越えられる。
+BASELINE_COPY_TRIES: Final = 3
+#: 写しの試みの回数を数えるカードの `checks` の項目（`{"version": 版, "count": 失敗の回数}`）。
+_BASELINE_COPY_TRIES_CHECK: Final = "baseline_copy_tries"
 
 
 def _is_baseline(card: CardState) -> bool:
@@ -611,6 +619,16 @@ class _BaselineCopy:
     experiment: str
     runs: tuple[str, ...]
     size: int
+
+
+@dataclass(frozen=True, slots=True)
+class _BaselineCopyFailed:
+    """渡すはずの基準の実験は分かっているが、写しの大きさを研究の置き場の一覧で数えられなかった
+    （D45 第18節の仮置き A3a-20 = B とその残り = B。起動の段で取り直すか、理由のファイルだけの
+    写しの根を渡す）。"""
+
+    experiment: str
+    detail: str
 
 
 def _phase(card: CardState) -> CardPhase:
@@ -5626,7 +5644,7 @@ class Runner:
             if not plan.allowed:
                 mac_blocked = True
                 continue
-            copy: _BaselineCopy | None = None
+            copy: _BaselineCopy | _BaselineCopyFailed | None = None
             if kind == "screening":
                 if not self._screening_disk_ready(ctx, card):
                     mac_blocked = True
@@ -5798,7 +5816,7 @@ class Runner:
         extra = 0
         if kind == "run":
             copy = self._baseline_copy_plan(ctx, card)
-            extra = 0 if copy is None else copy.size
+            extra = copy.size if isinstance(copy, _BaselineCopy) else 0
         return free >= self._disk_need(ctx, card, kind, free, extra)
 
     def _disk_ok(self, ctx: _Context, card: CardState, kind: str, extra: int = 0) -> bool:
@@ -5852,7 +5870,9 @@ class Runner:
         )
         return False
 
-    def _run_disk_ready(self, ctx: _Context, card: CardState) -> tuple[bool, _BaselineCopy | None]:
+    def _run_disk_ready(
+        self, ctx: _Context, card: CardState
+    ) -> tuple[bool, _BaselineCopy | _BaselineCopyFailed | None]:
         """Mac の探索の run の起動の前の空きの確かめ（D32 の決定 4）と、AWS で走った基準の実験の
         使い捨ての写しを渡すか（D45 第18節の決定 A3a-10 = B と、足りないときは待つという人間の
         答え 2026-12-20）。
@@ -5860,11 +5880,13 @@ class Runner:
         写しを渡すなら、取ってくる前に研究の置き場の一覧から写しの大きさを数え、今の空きの守りの
         式「空き 25 GB ＋ 見込み」の見込みに足すだけにする（写しだけの特別な扱いは足さない）。
         足りないときの待ち・下限の手前の削除・`DISK_LOW` は今の `_disk_ok` のまま。写しが要らない・
-        数えられないとき（知らせの行は `_baseline_copy_plan`）は今の確かめだけ。返すのは
-        （起動してよいか, 渡す写し）。
+        数えられないとき（数えられないときは写しを取ってこないので、取り直すか理由のファイルだけを
+        渡すかを起動の段 `_launch_run` が決める。D45 第18節の仮置き A3a-20 の残り = B）は写しの分を
+        足さない今の確かめだけ。返すのは（起動してよいか, 写しの計画）。
         """
         copy = self._baseline_copy_plan(ctx, card)
-        if not self._disk_ok(ctx, card, "run", 0 if copy is None else copy.size):
+        extra = copy.size if isinstance(copy, _BaselineCopy) else 0
+        if not self._disk_ok(ctx, card, "run", extra):
             return False, None
         return True, copy
 
@@ -5874,7 +5896,7 @@ class Runner:
         card: CardState,
         slots: int,
         mode: str,
-        copy: _BaselineCopy | None = None,
+        copy: _BaselineCopy | _BaselineCopyFailed | None = None,
     ) -> None:
         run = card.run or {}
         retry_after = run.get("retry_after")
@@ -5893,11 +5915,18 @@ class Runner:
         # 見積りは起動の時に要求する方式で決める（並列は順番の半分。D25 の仮置き 17 の
         # 【2026-12-02 注記】）。再開の後の上限（`_apply_card`）は状態のこの値を使う。
         estimate = estimate_seconds(trials, mode=mode)
+        # 起動の時の空きは、基準の実験の写しを取ってくる前に測る（写しの大きさを見込みに足すので、
+        # 取ってきた後に測ると写しの分を二重に数える）。
         marks = self._disk_marks(card, "run")
-        if copy is not None:
-            # 基準の実験の使い捨ての写しの大きさも、この run の見込みに足す（走っている重い処理の
-            # 残りの見込みに数える。D45 第18節の仮置き A3a-10）。
-            marks["disk_estimate"] += copy.size
+        # AWS で走った基準の実験の使い捨ての写しは、「起動する」の印を書く前に取ってくる（D45
+        # 第18節の仮置き A3a-20 の残り = B）。取り直すときは、この 1 歩ではカードを今のまま（C3・
+        # 起動の印なし）にして返す（失敗の続きに数えず、カードを止めない）。
+        ready, baseline_root, copy_size = self._mac_baseline_root(ctx, card, copy)
+        if not ready:
+            return
+        # 基準の実験の使い捨ての写しの大きさも、この run の見込みに足す（走っている重い処理の
+        # 残りの見込みに数える。D45 第18節の仮置き A3a-10。理由のファイルだけの根は 0）。
+        marks["disk_estimate"] += copy_size
         # 包みを呼ぶ前に「起動する」の印を書き残す（包みが run を起動した後、状態を保存する前に
         # 実行器が止まっても、次の 1 歩が `launch.json` から引き取る。`_c3_waiting`）。
         card.run = {
@@ -5917,6 +5946,8 @@ class Runner:
             "finished": False,
             **marks,
         }
+        # 起動するので、写しの試みの回数を数え直す（D45 第18節の仮置き A3a-20 の残り = B）。
+        card.checks.pop(_BASELINE_COPY_TRIES_CHECK, None)
         self.store.save_card(card)
         code = self.ports.wrapper.launch(
             experiment=experiment_path(card.experiment, card.version),
@@ -5924,8 +5955,9 @@ class Runner:
             repo=self.paths.repo,
             snapshots=self.paths.snapshots,
             mode=mode,
-            # AWS で走った基準の実験の使い捨ての写し（D45 第18節の仮置き A3a-10。無ければ `None`）。
-            baseline_root=self._mac_baseline_root(ctx, card, copy),
+            # AWS で走った基準の実験の使い捨ての写し、または理由のファイルだけの根（D45 第18節の
+            # 仮置き A3a-10・A3a-20 = B。渡さないときは `None`）。
+            baseline_root=baseline_root,
         )
         if code != 0:
             card.run.pop("launching_at", None)
@@ -8817,7 +8849,9 @@ class Runner:
     # - Mac の基準 × Mac のカード: 今のまま（`experiment run` が手元の `runs/` で探す）。
     # - AWS の基準 × Mac のカード（問い 2 = A）: 起動の前に、研究の置き場の一覧で写しの大きさを
     #   数えて空きの確かめに足し（仮置き A3a-10 = B。`_run_disk_ready`）、使い捨ての写しを取って
-    #   きて `--baseline-root` で渡す（`_mac_baseline_root`）。
+    #   きて `--baseline-root` で渡す（`_mac_baseline_root`）。数えられない・取ってこられないときは
+    #   起動せずに次の 1 歩で取り直し、`BASELINE_COPY_TRIES` 回目も失敗したら理由のファイルだけの
+    #   写しの根を渡して起動する（仮置き A3a-20 = B とその残り = B。人間の答え 2026-12-20）。
     # - AWS のカード（問い 3 = A）: 仕事を作る時点で渡す基準を決め、一覧のダイジェストで止めて
     #   仕事の書式（版 2）に書く（`_job_baseline`）。Mac の基準は研究の置き場の共有の写し
     #   （問い 1 = D。置き場は仮置き A3a-1 = C の `runs/shared-baselines/`）を使い、まだ無ければ
@@ -9098,13 +9132,19 @@ class Runner:
         if base is not None and base.exists():
             shutil.rmtree(base, ignore_errors=True)
 
-    def _baseline_copy_plan(self, ctx: _Context, card: CardState) -> _BaselineCopy | None:
+    def _baseline_copy_plan(
+        self, ctx: _Context, card: CardState
+    ) -> _BaselineCopy | _BaselineCopyFailed | None:
         """Mac のカードの run に渡す AWS の基準の実験の写しの計画（取ってくる前。仮置き A3a-10）。
 
         基準が AWS で走って B2 なら、研究の置き場の一覧で版のディレクトリと経路の区間の run の物の
         大きさを足す（経路の run の識別子は 1 歩ごとの共有の作業用の写しから読む。仮置き
-        A3a-6 と同じ）。Mac の基準・記録が無い・B2 でないときは `None`。数えられなければ `None` と
-        知らせの行（基準なしで起動する）。
+        A3a-6 と同じ）。Mac の基準・記録が無い・B2 でないときは `None`。
+
+        渡す基準の実験が分からない（カードの実験設定を読めない・形が違う）ときは、今までどおり
+        `None` と知らせの行（基準なしで起動する）。分かっていて大きさを数えられない（研究の置き場に
+        届かない・一覧が無い）ときは `_BaselineCopyFailed`（起動の段で取り直すか、理由のファイル
+        だけの根を渡す。D45 第18節の仮置き A3a-20 = B とその残り = B。知らせの行は起動の段が出す）。
         """
         found = self._baseline_bucket()
         if found is None or self._baseline_copy_dir(card) is None:
@@ -9112,9 +9152,13 @@ class Runner:
         remote, _ = found
         try:
             record = self._card_baseline(ctx, card, card.version)
-            if record is None or record.place != PLACE_AWS:
-                return None
-            experiment = record.experiment_id
+        except (ToolFailure, OSError, ValueError) as exc:
+            ctx.notes.append(f"{card.card_id}: 比較の基準の実験を渡さずに起動する（{exc}）")
+            return None
+        if record is None or record.place != PLACE_AWS:
+            return None
+        experiment = record.experiment_id
+        try:
             version_dir = VersionDir(
                 remote, version_prefix(experiment, baseline_delivery.BASELINE_VERSION)
             )
@@ -9131,39 +9175,109 @@ class Runner:
                     raise ToolFailure(f"研究の置き場に runs/{run_id}/ が無い")
                 size += sum(info.size for info in listed)
         except (ToolFailure, OSError, ValueError) as exc:
-            ctx.notes.append(f"{card.card_id}: 比較の基準の実験を渡さずに起動する（{exc}）")
-            return None
+            return _BaselineCopyFailed(experiment=experiment, detail=f"大きさを数えられない: {exc}")
         return _BaselineCopy(experiment=experiment, runs=runs, size=size)
 
     def _mac_baseline_root(
-        self, ctx: _Context, card: CardState, copy: _BaselineCopy | None
-    ) -> Path | None:
-        """Mac のカードの run に渡す基準の実験を探す根（D45 第18節の問い 2 = A、仮置き A3a-10）。
+        self,
+        ctx: _Context,
+        card: CardState,
+        copy: _BaselineCopy | _BaselineCopyFailed | None,
+    ) -> tuple[bool, Path | None, int]:
+        """Mac のカードの run に渡す基準の実験を探す根（D45 第18節の問い 2 = A、仮置き A3a-10・
+        A3a-20 = B とその残り = B）。「起動する」の印を書く前に呼ぶ。
 
-        計画（`_baseline_copy_plan`。空きの確かめに通ったもの）があれば、版のディレクトリと経路の
-        区間の run を研究の置き場から使い捨ての写しに取ってきて、その根を返す。計画が無ければ
-        `None`（引数を付けない）。取ってこられなければ写しを消して `None` と知らせの行（基準なしで
-        起動する）。
+        返すのは（この 1 歩で起動するか, `--baseline-root` に渡す根, 起動の見込みに足す写しの
+        大きさ）。
+
+        - 計画が無い（写しが要らない・研究の置き場や写しの根が無い・渡す基準の実験が分からない）:
+          （起動する, `None`, 0）。今までどおり引数を付けない。
+        - 計画があり、版のディレクトリと経路の区間の run を使い捨ての写しに取ってこられた:
+          （起動する, 写しの根, 写しの大きさ）。
+        - 大きさを数えられなかった（`_BaselineCopyFailed`）か、取ってこられなかった: 試みの回数を
+          カードの版ごとに 1 つ数える（`BASELINE_COPY_TRIES`）。まだ残っていれば写しを消して
+          （起動しない, `None`, 0）と知らせの行（次の 1 歩で取り直す。失敗の続きに数えず、カードを
+          止めない）。この回数目なら、写しの根に理由のファイルだけを置いて（起動する, 写しの根, 0）
+          （比べは「出せない（基準の実験を渡せなかった（理由））」）。理由のファイルを置けなければ
+          （起動する, `None`, 0）（比べは「基準がまだ無い」）。
         """
         found = self._baseline_bucket()
         base = self._baseline_copy_dir(card)
         if found is None or base is None:
-            return None
+            return True, None, 0
         remote, _ = found
         self._drop_baseline_copy(card)
         if copy is None:
-            return None
+            return True, None, 0
+        if isinstance(copy, _BaselineCopy):
+            try:
+                self._fetch_baseline_copy(remote, copy, base)
+            except (ToolFailure, OSError, ValueError) as exc:
+                self._drop_baseline_copy(card)
+                detail = f"取ってこられない: {exc}"
+            else:
+                ctx.notes.append(
+                    f"{card.card_id}: 比較の基準の実験 {copy.experiment} の写しを渡して起動する"
+                    f"（run {len(copy.runs)}・{gb(copy.size)}）"
+                )
+                return True, base, copy.size
+        else:
+            detail = copy.detail
+        count = self._count_baseline_copy_try(card)
+        if count < BASELINE_COPY_TRIES:
+            ctx.notes.append(
+                f"{card.card_id}: 比較の基準の実験 {copy.experiment} の写しを用意できないので、"
+                f"この 1 歩では起動せず次の 1 歩で取り直す（{count}/{BASELINE_COPY_TRIES} 回目・"
+                f"{detail}）"
+            )
+            return False, None, 0
+        reason = f"Mac のカードに基準の写しを取ってこられなかった: {detail}"
         try:
-            self._fetch_baseline_copy(remote, copy, base)
-        except (ToolFailure, OSError, ValueError) as exc:
+            self._write_baseline_not_delivered(base, copy.experiment, reason)
+        except OSError as exc:
             self._drop_baseline_copy(card)
-            ctx.notes.append(f"{card.card_id}: 比較の基準の実験を渡さずに起動する（{exc}）")
-            return None
+            ctx.notes.append(
+                f"{card.card_id}: 比較の基準の実験を渡さずに起動する（{BASELINE_COPY_TRIES} 回"
+                f"試しても写しを用意できず、理由のファイルも置けない: {exc}）"
+            )
+            return True, None, 0
         ctx.notes.append(
-            f"{card.card_id}: 比較の基準の実験 {copy.experiment} の写しを渡して起動する"
-            f"（run {len(copy.runs)}・{gb(copy.size)}）"
+            f"{card.card_id}: 比較の基準の実験 {copy.experiment} の写しを {BASELINE_COPY_TRIES} 回"
+            f"試しても用意できないので、理由のファイルだけを渡して起動する（{detail}）"
         )
-        return base
+        return True, base, 0
+
+    def _count_baseline_copy_try(self, card: CardState) -> int:
+        """写しの試みの失敗を 1 つ数え、この版で何回目かを返す（版が変われば 1 から数え直す。
+        D45 第18節の仮置き A3a-20 の残り = B）。"""
+        record = card.checks.get(_BASELINE_COPY_TRIES_CHECK)
+        count = 0
+        if isinstance(record, dict) and record.get("version") == card.version:
+            value = record.get("count")
+            if isinstance(value, int) and not isinstance(value, bool):
+                count = max(0, value)
+        count += 1
+        card.checks[_BASELINE_COPY_TRIES_CHECK] = {"version": card.version, "count": count}
+        return count
+
+    @staticmethod
+    def _write_baseline_not_delivered(base: Path, experiment: str, reason: str) -> None:
+        """写しの根に、基準の実験の版のディレクトリと理由のファイルだけを置く（D45 第18節の
+        仮置き A3a-20 = B）。形は計算機の係が置くものと同じ
+        （`{"schema_version": 1, "experiment": <基準>, "reason": <理由>}`。キーの順・字下げ 2・
+        末尾の改行）。書けなければ書きかけを消して `OSError` を上げる。"""
+        from odyssey_fx.app.baseline_source import NOT_DELIVERED_FILE
+
+        prefix = version_prefix(experiment, baseline_delivery.BASELINE_VERSION)
+        payload = {"schema_version": 1, "experiment": experiment, "reason": reason}
+        text = json.dumps(payload, ensure_ascii=False, sort_keys=True, indent=2) + "\n"
+        target = base / prefix / NOT_DELIVERED_FILE
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(text, encoding="utf-8")
+        except OSError:
+            shutil.rmtree(base, ignore_errors=True)
+            raise
 
     def _fetch_baseline_copy(self, remote: ObjectStore, copy: _BaselineCopy, base: Path) -> None:
         """`base` の下に `runs/experiments/<基準>/v1/` と `runs/<run_id>/` を取ってくる。

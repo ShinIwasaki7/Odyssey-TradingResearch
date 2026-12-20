@@ -13,8 +13,11 @@
    直す・同じ SHA-256 の物は上げ直さない・完了の印は最後・完了でない基準は上げない。
 4. Mac のカード（問い 2 = A、仮置き A3a-10 = B）: AWS の基準（B2）は、取ってくる前に大きさを数えて
    空きの確かめに足し、使い捨ての写しを取ってきて包みに渡し、run が終わったら消す。空きが足りない
-   ときは今の空きの守りのまま待つ（人間の答え 2026-12-20）。Mac の基準・取ってこられないときは
-   渡さない。
+   ときは今の空きの守りのまま待つ（人間の答え 2026-12-20）。Mac の基準のときは渡さない。大きさを
+   数えられない・取ってこられないときは、その 1 歩では起動せず（C3 のまま・起動の印なし）次の
+   1 歩で取り直し、`BASELINE_COPY_TRIES` 回目も失敗したら理由のファイルだけの写しの根を渡して
+   起動する（仮置き A3a-20 = B とその残り = B、人間の答え 2026-12-20）。試みの回数は版ごとで、
+   起動したら消す。渡す基準の実験が分からないときは今までどおり引数なしで起動する。
 5. 共有の写しの置き場（仮置き A3a-1 = C。研究の置き場の `runs/` の下）を、`runs/` を一覧する実行器の
    道具（S3 の片づけ・束縛の記録の写し・S3 の run の索引・手元のディスクの片づけ・移す道具の振り
    分け）が run や実験と取り違えない。
@@ -38,6 +41,9 @@ import yaml
 
 from odyssey_fx.app import baseline_source
 from odyssey_fx.app.baseline_source import baseline_experiment_name
+from odyssey_fx.evaluation.application.baseline_comparison import BaselineMissing
+from odyssey_fx.evaluation.domain.baseline_comparison import BaselineKeyView, BaselineState
+from odyssey_fx.evaluation.domain.variant import Variant
 from tests.fixtures.hypothesis_cards import REPO_ROOT
 from tests.fixtures.research_runner import CARD_ID, make_rig
 from tests.fixtures.research_store import MemoryS3, memory_store
@@ -54,6 +60,7 @@ from tools.cloud.migration.inventory import group_of
 from tools.ops.baselines import delivery
 from tools.ops.baselines import share as share_module
 from tools.ops.baselines.prereg import BaselineKey, key_for
+from tools.ops.hypothesis_cards.repo import ToolFailure
 from tools.ops.research_runner import runner as runner_module
 from tools.ops.research_runner.baseline_state import BaselineRecord, BaselineStore
 from tools.ops.research_runner.cloud_tidy import (
@@ -394,7 +401,7 @@ def test_without_a_research_bucket_nothing_is_handed_over(tmp_path: Path) -> Non
     assert runner._baseline_bucket() is None
     assert runner._job_baseline(ctx, card, 1) is None
     assert runner._baseline_copy_plan(ctx, card) is None
-    assert runner._mac_baseline_root(ctx, card, None) is None
+    assert runner._mac_baseline_root(ctx, card, None) == (True, None, 0)
     runner._share_at_pickup(ctx, rig.world.view(rig.world.main), CARD_ID)
     runner._baseline_share(ctx)
     assert ctx.notes == []
@@ -836,28 +843,199 @@ def test_a_mac_card_with_a_mac_baseline_gets_no_baseline_root(
     assert _no_pending(world)  # Mac のカードは共有の写しを要しない
 
 
-def test_a_mac_card_launches_without_the_baseline_when_it_cannot_be_fetched(
+def _tries(world: AwsWorld) -> int:
+    """カードの状態の、写しの試みの失敗の回数（D45 第18節の仮置き A3a-20 の残り = B）。"""
+    record = world.rig.card(CARD_ID).get("checks", {}).get("baseline_copy_tries")
+    return 0 if record is None else int(record["count"])
+
+
+def _step_until_first_try(world: AwsWorld) -> list[str]:
+    """カードが起動の段（C3）に入り、写しの試みが 1 回失敗するまで 1 歩ずつ進める。"""
+    notes: list[str] = []
+    for _ in range(6):
+        notes += world.rig.step()
+        if _tries(world):
+            return notes
+    raise AssertionError(f"写しの試みが数えられない: {world.phase()} {world.reasons()}")
+
+
+def _assert_not_launched(world: AwsWorld, tmp_path: Path, notes: list[str], count: int) -> None:
+    """取り直す 1 歩: 起動せず、カードは C3 のまま「起動する」の印も無く、写しも残らない。"""
+    assert not world.rig.wrapper.launched
+    assert world.phase() == "C3"
+    run = world.rig.card(CARD_ID).get("run") or {}
+    assert "launching_at" not in run and not run.get("launched_at")
+    assert _tries(world) == count
+    assert world.reasons() == []  # 止めない・失敗の続きに数えない
+    assert not (tmp_path / "workcopy" / "private" / f"{CARD_ID}--baseline").exists()
+    expected = f"次の 1 歩で取り直す（{count}/{runner_module.BASELINE_COPY_TRIES} 回目"
+    assert any(expected in note for note in notes), notes
+
+
+def test_the_copy_is_tried_three_times_in_all() -> None:
+    """人間がページで見た「例 3 歩」（D45 第18節の仮置き A3a-21）。"""
+    assert runner_module.BASELINE_COPY_TRIES == 3
+
+
+def test_a_mac_card_retries_counting_the_copy_and_launches_with_the_full_copy(
     tmp_path: Path, run_ids: list[tuple[str, ...] | None]
 ) -> None:
+    """大きさを数えられない 1 歩では起動せず、次の 1 歩で数え直す（仮置き A3a-20 の残り = B）。
+    2 回失敗した後に数えられれば、3 歩目に写しつきで起動し、試みの回数を消す。"""
     world, experiment = _mac_card_world(tmp_path, place="aws")
-    # 研究の置き場に基準の実験が無い: 大きさを数えられない。
-    launched = _launched_mac(world)
-    assert launched["baseline_root"] is None
+    # 研究の置き場にまだ基準の実験が無い: 大きさを数えられない。
+    notes = _step_until_first_try(world)
+    _assert_not_launched(world, tmp_path, notes, 1)
+    notes = list(world.rig.step())
+    _assert_not_launched(world, tmp_path, notes, 2)
+    _put_aws_baseline(world, experiment)
+    world.rig.step()
+    assert len(world.rig.wrapper.launched) == 1
+    base = world.rig.wrapper.launched[0]["baseline_root"]
+    assert (base / "runs" / RUN_ID / "result.json").is_file()
+    assert not (base / _vd(experiment) / baseline_source.NOT_DELIVERED_FILE).exists()
     assert world.phase() == "C4"
+    assert _tries(world) == 0
+    card = world.rig.card(CARD_ID)
+    trials = int(card["trial_counts"][str(card["version"])])
+    assert card["run"]["disk_estimate"] == BYTES_PER_TRIAL * trials + COPY_BYTES
+
+
+def _failing_fetch(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """写しを取ってくるところだけを失敗させる（研究の置き場の一覧で大きさは数えられる）。"""
+    calls: list[int] = []
+
+    def fail(self: Runner, remote: ObjectStore, copy: Any, base: Path) -> None:
+        calls.append(1)
+        (base / "partial").mkdir(parents=True, exist_ok=True)  # 書きかけ（消されること）
+        raise ToolFailure("置き場に届かない")
+
+    monkeypatch.setattr(Runner, "_fetch_baseline_copy", fail)
+    return calls
+
+
+def _key_view(experiment: str) -> BaselineKeyView:
+    """比べる側が探す基準の鍵（理由のファイルは記録票より先に読むので、名前のほかは人工の値）。"""
+    return BaselineKeyView(
+        symbol="GBPUSD",
+        research_policy_version=1,
+        standard_snapshot="1" * 64,
+        candidate_snapshot="2" * 64,
+        definition="breakout_both_h1",
+        definition_version=1,
+        experiment_name=experiment,
+    )
+
+
+def test_a_mac_card_whose_copy_cannot_be_fetched_launches_with_only_the_reason_after_the_tries(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, run_ids: list[tuple[str, ...] | None]
+) -> None:
+    """取ってこられない 1 歩・2 歩では起動しない（C3 のまま・起動の印なし）。3 回目も失敗したら、
+    写しの根に理由のファイルだけを置いて `--baseline-root` で渡す（仮置き A3a-20 = B）。比べは
+    「出せない（基準の実験を渡せなかった（理由））」になり、run が終われば写しの根を消す。"""
+    world, experiment = _mac_card_world(tmp_path, place="aws")
+    _put_aws_baseline(world, experiment)
+    calls = _failing_fetch(monkeypatch)
+    notes = _step_until_first_try(world)
+    _assert_not_launched(world, tmp_path, notes, 1)
+    notes = list(world.rig.step())
+    _assert_not_launched(world, tmp_path, notes, 2)
+    notes = list(world.rig.step())
+    assert len(calls) == 3
+    assert len(world.rig.wrapper.launched) == 1
+    base = world.rig.wrapper.launched[0]["baseline_root"]
+    assert base == tmp_path / "workcopy" / "private" / f"{CARD_ID}--baseline"
+    reason_file = base / _vd(experiment) / baseline_source.NOT_DELIVERED_FILE
+    assert sorted(p.relative_to(base).as_posix() for p in base.rglob("*") if p.is_file()) == [
+        reason_file.relative_to(base).as_posix()
+    ]
+    reason = "Mac のカードに基準の写しを取ってこられなかった: 取ってこられない: 置き場に届かない"
+    payload = {"schema_version": 1, "experiment": experiment, "reason": reason}
+    assert reason_file.read_text(encoding="utf-8") == (
+        json.dumps(payload, ensure_ascii=False, sort_keys=True, indent=2) + "\n"
+    )
+    assert any("理由のファイルだけを渡して起動する" in note for note in notes), notes
+    # 比べる側は、写しの根でこの理由を読む（文はどちらの道にも当てはまる形。D45 第18節）。
+    found = baseline_source.FileSystemBaselineSource(
+        artifacts_root=base, key=_key_view(experiment)
+    ).lookup(Variant.STANDARD)
+    assert isinstance(found, BaselineMissing)
+    assert found.state is BaselineState.UNAVAILABLE
+    assert found.detail == f"基準の実験を渡せなかった（{reason}）"
+    card = world.rig.card(CARD_ID)
+    assert world.phase() == "C4" and _tries(world) == 0
+    trials = int(card["trial_counts"][str(card["version"])])
+    assert card["run"]["disk_estimate"] == BYTES_PER_TRIAL * trials  # 写しの分は足さない
+    world.rig.wrapper.finish(0)
+    world.rig.step()
+    assert not base.exists()
+
+
+def test_a_mac_card_whose_copy_cannot_be_counted_launches_with_only_the_reason_after_the_tries(
+    tmp_path: Path, run_ids: list[tuple[str, ...] | None]
+) -> None:
+    """研究の置き場に基準の実験が無いまま（大きさを数えられないまま）3 回目になっても、理由の
+    ファイルだけの根を渡して起動する（仮置き A3a-20 = B。数えられないときも同じ扱い）。"""
+    world, experiment = _mac_card_world(tmp_path, place="aws")
+    _step_until_first_try(world)
+    world.rig.step()
+    assert not world.rig.wrapper.launched and _tries(world) == 2
+    world.rig.step()
+    base = world.rig.wrapper.launched[0]["baseline_root"]
+    payload = json.loads(
+        (base / _vd(experiment) / baseline_source.NOT_DELIVERED_FILE).read_text(encoding="utf-8")
+    )
+    assert payload["experiment"] == experiment and payload["schema_version"] == 1
+    assert payload["reason"].startswith(
+        "Mac のカードに基準の写しを取ってこられなかった: 大きさを数えられない: 研究の置き場に"
+    )
+    assert world.phase() == "C4"
+
+
+def test_the_try_count_starts_again_on_a_new_version(tmp_path: Path) -> None:
+    """試みの回数は版ごと（版が変われば 1 から。仮置き A3a-20 の残り = B）。"""
+    world = _aws_world(tmp_path)
+    runner = world.rig.runner()
+    card = CardState(
+        card_id=CARD_ID, mouth="human", phase="C3", taken_at="t", experiment="x", version=2
+    )
+    card.checks["baseline_copy_tries"] = {"version": 1, "count": 2}
+    assert runner._count_baseline_copy_try(card) == 1
+    assert card.checks["baseline_copy_tries"] == {"version": 2, "count": 1}
+    assert runner._count_baseline_copy_try(card) == 2
+
+
+def test_a_mac_card_whose_baseline_cannot_be_named_launches_without_the_argument(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, run_ids: list[tuple[str, ...] | None]
+) -> None:
+    """渡す基準の実験が分からない（カードの実験設定の形が違う）ときは、取り直さず今までどおり
+    引数なしで起動する（理由のファイルを置く先の名前が無い）。"""
+    world, experiment = _mac_card_world(tmp_path, place="aws")
+    _put_aws_baseline(world, experiment)
+
+    def broken(raw: bytes) -> None:
+        raise ValueError("形でない")
+
+    monkeypatch.setattr(delivery, "card_baseline_key", broken)
+    assert _launched_mac(world)["baseline_root"] is None
+    assert _tries(world) == 0
     assert not (tmp_path / "workcopy" / "private" / f"{CARD_ID}--baseline").exists()
 
 
 def test_a_copy_whose_runs_changed_after_counting_is_not_handed_over(
     tmp_path: Path, run_ids: list[tuple[str, ...] | None]
 ) -> None:
+    """取ってきた版のディレクトリの経路の区間の run が計画と違えば、写しを消して取り直す（1 回目は
+    起動しない）。"""
     world, experiment = _mac_card_world(tmp_path, place="aws")
     _put_aws_baseline(world, experiment)
     runner = world.rig.runner()
     ctx = _context(world)
     card = CardState(card_id=CARD_ID, mouth="human", phase="C3", taken_at="t", experiment="x")
     plan = runner_module._BaselineCopy(experiment=experiment, runs=("c" * 64,), size=1)
-    assert runner._mac_baseline_root(ctx, card, plan) is None
+    assert runner._mac_baseline_root(ctx, card, plan) == (False, None, 0)
     assert any("数えた後に変わった" in note for note in ctx.notes), ctx.notes
+    assert card.checks["baseline_copy_tries"] == {"version": card.version, "count": 1}
     assert not (tmp_path / "workcopy" / "private" / f"{CARD_ID}--baseline").exists()
 
 

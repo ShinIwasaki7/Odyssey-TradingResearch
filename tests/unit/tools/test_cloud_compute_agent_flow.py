@@ -74,6 +74,16 @@ if mode == "link_vd":
     (vd / "link.json").symlink_to(vd / "search" / "ledger_execution.json")
 if mode == "link_run":
     (run / "tables" / "link.csv").symlink_to(run / "tables" / "trades.csv")
+if mode == "write_shared":
+    # 共有の写しの置き場の下に書く（ふつうは起きない。上げずに黙って飛ばされる。仮置き A3a-18）
+    shared = out / "runs" / "shared-baselines" / "baseline_x" / ("d" * 64)
+    shared_run = shared / "runs" / ("8" * 64)
+    shared_run.mkdir(parents=True, exist_ok=True)
+    (shared_run / "manifest.json").write_text("{}")
+    shared_vd = shared / "runs" / "experiments" / "baseline_x" / "v1"
+    shared_vd.mkdir(parents=True, exist_ok=True)
+    (shared_vd / "experiment_outcome.json").write_text("{}")
+    (shared_vd / "link.json").symlink_to(shared_vd / "experiment_outcome.json")
 (run / "manifest.json").write_text(json.dumps({"run_id": "x", "git_commit": "c"}))
 if mode != "incomplete":
     (run / "result.json").write_text(json.dumps({"status": "completed"}))
@@ -1141,7 +1151,8 @@ def test_bindings_fetch_skips_shared_copies(tmp_path: Path) -> None:
 
 def test_upload_never_writes_under_shared_copies(tmp_path: Path) -> None:
     """run の詳細の上げ込みは `runs/<16 進 64 文字>/` だけを見る。ほかの成果物の上げ込みは、
-    共有の写しの置き場の下の物を上げずに `unsupported` に残す（コマンドがそこに書いても）。"""
+    共有の写しの置き場の下の物を上げず、`unsupported` にもせずに黙って飛ばす（コマンドがそこに
+    書いても。リンクも。D45 第18節の仮置き A3a-18 = B）。"""
     out = tmp_path / "out"
     shared = shared_baseline_prefix(BASE, _base_digest())
     run_dir = out / shared / "runs" / BASE_RUN
@@ -1150,6 +1161,7 @@ def test_upload_never_writes_under_shared_copies(tmp_path: Path) -> None:
         (run_dir / name).write_bytes(data)
     (out / shared / BASE_VD).mkdir(parents=True)
     (out / shared / BASE_VD / "experiment_outcome.json").write_bytes(b"{}")
+    (out / shared / BASE_VD / "link.json").symlink_to(out / shared / BASE_VD / "missing.json")
     store = FakeObjectStore()
     runs = upload_runs(store, out_root=out, output_prefix="", staging_prefix="s/", inputs={})
     assert runs.objects == 0 and runs.unsupported == [] and runs.incomplete == []
@@ -1162,8 +1174,21 @@ def test_upload_never_writes_under_shared_copies(tmp_path: Path) -> None:
             skip_prefixes=(VD,),
             exclude_names=frozenset(),
         )
-        assert other.objects == 0
-        assert {item["path"] for item in other.unsupported} == {
-            path.relative_to(out).as_posix() for path in out.rglob("*") if path.is_file()
-        }
+        assert other.objects == 0 and other.unsupported == [] and other.conflicts == []
     assert store.written() == []
+
+
+def test_command_writing_under_shared_copies_is_skipped_silently(tmp_path: Path) -> None:
+    """コマンドが成果物の木の `runs/shared-baselines/` の下に書いても、計算機の係はどの頭にも
+    上げず、上げきれない物にもしない（`done.json` は `ok`・失敗なし。D45 第18節の仮置き
+    A3a-18 = B）。ほかの成果物はふだんどおり上げる。"""
+    s = Setup(tmp_path)
+    s.put_job(s.spec())
+    assert s.agent(mode="write_shared").run() == agents.EXIT_DONE
+    done = s.done()
+    assert done["status"] == "ok" and done["failures"] == [] and done["conflicts"] == []
+    assert done["incomplete_runs"] == []
+    assert not any(SHARED_BASELINES_PREFIX in key for key in s.store.written())
+    assert not any("shared-baselines" in key for key in s.store.objects)
+    assert f"runs/{RUN}/manifest.json" in s.store.objects
+    assert s.store.text(VD + "exit_code.txt") == "0\n"

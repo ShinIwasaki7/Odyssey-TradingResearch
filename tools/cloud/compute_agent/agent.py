@@ -618,7 +618,7 @@ class Agent:
     def _write_not_delivered(self, baseline: BaselineSpec, reason: str, fetched: _Fetched) -> None:
         """基準の実験の版のディレクトリに理由のファイルを置き、取ってきた入力に足す。
 
-        カードの基準との比べが「出せない（計算機に基準の実験を渡せなかった（理由））」になる
+        カードの基準との比べが「出せない（基準の実験を渡せなかった（理由））」になる
         （`baseline_source.FileSystemBaselineSource.lookup`。人間の決定 2026-12-20）。取ってきた
         入力に足すので、手順 7 ではどこにも上げない。置けなければ書きかけを消し、誤りを残して
         進める（比べは理由なしの「まだ無い」になるだけで、カードは止めない）。
