@@ -26,6 +26,14 @@
 **版 6 以上の形**（研究ポリシー第 6 版。D34 §3・§4.1・§6、仮置き 2・5・6【決定】）:
 `PerSymbolComparisonBasisV6` は版 4 以上の比較の前提に、スワップの値の版（`SwapBasis`）を足した
 新しい型。第 5 版以前の型の欄は増やさない（既存の識別子を変えない）。
+
+**版 7 以上の形**（研究ポリシー第 7 版の形。D50 第6.1節・決定 P8。実装 PR 2。版の登録は PR 6）:
+`PerSymbolComparisonBasisV7` は版 6 の形の通貨ごとの値を `SymbolCostsV7` にしたもの。通貨ごとに、
+固定の幅（`spread_offset`）か幅の表の版（`spread_table`。`SpreadTableBasis`）のどちらか 1 つだけを
+持つ。第 6 版以前の型の欄は増やさない（`SymbolCosts` の `spread_offset` の型の注記だけを
+`Decimal | None` に広げ、第 6 版以前の型は今までどおり `None` を拒む。正規化の材料は変わらない）。
+D50 v0.8（PR #516 の確認ページ 1 回目の答え 2 = D・4 = B）により、第 7 版では全通貨が同じ 1 つの
+表の版を持つ（固定の幅の通貨は拒否する。検査 E14 の型の側）。
 """
 
 from __future__ import annotations
@@ -38,6 +46,7 @@ from typing import Final
 from odyssey_fx.common.errors import KernelValueError
 from odyssey_fx.common.ids import SnapshotId
 from odyssey_fx.evaluation.domain.variant import Paired
+from odyssey_fx.marketdata.domain.spread_table import SpreadTableRef
 from odyssey_fx.marketdata.domain.swap_table import SwapTableRef
 
 __all__ = [
@@ -48,11 +57,14 @@ __all__ = [
     "FixedComparisonBasis",
     "PerSymbolComparisonBasis",
     "PerSymbolComparisonBasisV6",
+    "PerSymbolComparisonBasisV7",
     "PerSymbolPolicyBasis",
     "PolicyBasis",
     "PremiseFile",
+    "SpreadTableBasis",
     "SwapBasis",
     "SymbolCosts",
+    "SymbolCostsV7",
     "SymbolSnapshots",
     "symbol_premise_name",
 ]
@@ -370,18 +382,26 @@ class PerSymbolPolicyBasis:
 @dataclass(frozen=True, slots=True)
 class SymbolCosts:
     """1 通貨の価格の単位の費用の値（版 4 以上の `comparison_basis.symbols` の 1 要素。
-    D18 §3.2、仮置き 6）。値は決済通貨の価格の単位（D06 §19.11）。"""
+    D18 §3.2、仮置き 6）。値は決済通貨の価格の単位（D06 §19.11）。
+
+    `spread_offset` は版 4〜6 では必ず値を持つ（`None` を拒む）。型の注記が `Decimal | None`
+    なのは、版 7 以上の `SymbolCostsV7` が幅の表を使う通貨で `None` を持つため（D50 第6.1節）。
+    """
 
     symbol: str
-    spread_offset: Decimal
+    spread_offset: Decimal | None
     entry_slippage: Decimal
     close_slippage: Decimal
     adverse_fill_limit: Decimal
 
     def __post_init__(self) -> None:
         _require_symbol(self.symbol, "comparison_basis.symbols")
-        for label in ("spread_offset", "entry_slippage", "close_slippage", "adverse_fill_limit"):
+        self._check_spread()
+        for label in ("entry_slippage", "close_slippage", "adverse_fill_limit"):
             _require_rate(getattr(self, label), f"symbols.{self.symbol}.{label}", positive=False)
+
+    def _check_spread(self) -> None:
+        _require_rate(self.spread_offset, f"symbols.{self.symbol}.spread_offset", positive=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -505,3 +525,102 @@ class PerSymbolComparisonBasisV6(PerSymbolComparisonBasis):
         PerSymbolComparisonBasis.__post_init__(self)
         if not isinstance(self.swap, SwapBasis):
             raise KernelValueError("comparison_basis.swap must be a SwapBasis（D34 §4.1）")
+
+
+# --- 版 7 以上の形（研究ポリシー第 7 版の形。D50 第6.1節・決定 P8。実装 PR 2）---------------
+
+
+@dataclass(frozen=True, slots=True)
+class SpreadTableBasis:
+    """比較の前提が通貨ごとに固定する幅の表の版（`comparison_basis.symbols.<通貨>.spread_table`。
+    D50 第6.1節・決定 P8）。
+
+    `version_id`（表の版の全体の識別子）と `research_part_digest`（研究の期間の部分の
+    ダイジェスト）は 16 進 64 文字の小文字。
+    """
+
+    version_id: str
+    research_part_digest: str
+
+    def __post_init__(self) -> None:
+        for name in ("version_id", "research_part_digest"):
+            value = getattr(self, name)
+            if not isinstance(value, str) or not _SHA256_HEX.fullmatch(value):
+                raise KernelValueError(
+                    f"comparison_basis.symbols.<通貨>.spread_table.{name} は 16 進 64 文字"
+                    f"（小文字）: {value!r}（D50 第6.1節）"
+                )
+
+    @property
+    def ref(self) -> SpreadTableRef:
+        """実験設定と run が持つ表の版の参照の形（同じ 2 つの値）。"""
+        return SpreadTableRef(
+            version_id=self.version_id, research_part_digest=self.research_part_digest
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class SymbolCostsV7(SymbolCosts):
+    """版 7 以上の 1 通貨の費用の値（D50 第6.1節）。
+
+    固定の幅（`spread_offset`）か幅の表の版（`spread_table`）のどちらか 1 つだけを持つ。表を使う
+    通貨の `spread_offset` は `None`（固定の幅に落とさない。D50 第4.3節の能力検査の考え）。
+    """
+
+    spread_table: SpreadTableBasis | None = None
+
+    def _check_spread(self) -> None:
+        if (self.spread_offset is None) == (self.spread_table is None):
+            raise KernelValueError(
+                f"comparison_basis.symbols.{self.symbol} は `spread_offset`（固定の幅）か"
+                " `spread_table`（幅の表の版）のどちらか 1 つだけを書く（D50 第6.1節）"
+            )
+        if self.spread_table is None:
+            _require_rate(
+                self.spread_offset, f"symbols.{self.symbol}.spread_offset", positive=False
+            )
+        elif not isinstance(self.spread_table, SpreadTableBasis):
+            raise KernelValueError(
+                f"comparison_basis.symbols.{self.symbol}.spread_table must be a SpreadTableBasis"
+            )
+
+
+@dataclass(frozen=True, slots=True)
+class PerSymbolComparisonBasisV7(PerSymbolComparisonBasisV6):
+    """版 7 以上の比較の前提（版 6 の形の通貨ごとの値を `SymbolCostsV7` にしたもの。D50 第6.1節）。
+
+    欄は版 6 と同じ。通貨ごとの値の型だけが違う（第 6 版以前の型・識別子は変えない）。
+
+    検査 E14 の型の側（D50 v0.8 第6.1節。PR #516 の確認ページ 1 回目の答え 2 = D・4 = B）:
+    全通貨が幅の表の版を持つ（固定の幅の通貨との混在も、全通貨が固定の幅の形も拒否する）。
+    すべての通貨の表の版が同じ（2 つの識別子が同じ。第 7 版が固定する表の版は 1 つ。第6.3.1節の
+    B6）。型が当てるので、研究ポリシーの読込と、記録票の正規化の形からの読み直しの両方に効く。
+    """
+
+    def __post_init__(self) -> None:
+        PerSymbolComparisonBasisV6.__post_init__(self)
+        if not all(isinstance(item, SymbolCostsV7) for item in self.symbols):
+            raise KernelValueError(
+                "版 7 以上の comparison_basis.symbols は通貨ごとに固定の幅か幅の表の版のどちらかを"
+                "持つ形（SymbolCostsV7）で書く（D50 第6.1節）"
+            )
+        costs = [item for item in self.symbols if isinstance(item, SymbolCostsV7)]
+        fixed = [item.symbol for item in costs if item.spread_table is None]
+        if fixed:
+            raise KernelValueError(
+                f"版 7 以上の comparison_basis.symbols の {fixed} が固定の幅 `spread_offset` を"
+                " 書いている。第 7 版では全通貨に幅の表の版 `spread_table` を書く（固定の幅との"
+                "混在は拒否する。D50 第6.1節の検査 E14）"
+            )
+        tables = {item.spread_table for item in costs}
+        if len(tables) != 1:
+            raise KernelValueError(
+                "版 7 以上の comparison_basis.symbols の `spread_table` が通貨によって違う表の版を"
+                " 指している。1 つの研究ポリシーの中では、全通貨が同じ表の版（version_id と"
+                " research_part_digest が同じ）を指す（D50 第6.1節・第6.3.1節の B6。検査 E14）"
+            )
+
+    def spread_table_of(self, symbol: str) -> SpreadTableBasis | None:
+        """通貨の幅の表の版（固定の幅の通貨・無い通貨は `None`）。"""
+        costs = self.costs_of(symbol)
+        return costs.spread_table if isinstance(costs, SymbolCostsV7) else None

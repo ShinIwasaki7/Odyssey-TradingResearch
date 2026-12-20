@@ -16,6 +16,13 @@
 | `swap_table` | 任意。スワップの値の版の参照 `{version_id, research_part_digest}`（D34 §5.1） |
 | `baseline_definition` | 任意。事前登録の時点の基準の定義（探索だけ。D45 §5.2、A-3b） |
 
+**幅の表の版の参照**（D50 第6.1節・決定 P8。実装 PR 2）: `cost_model` に、固定の幅 `spread_offset`
+の代わりに `spread_table: {version_id, research_part_digest}` を書ける（どちらか 1 つだけ）。
+`cost_model` の宣言に入るので、費用の版参照のダイジェストを通して `ConfigDigest` と run の識別子に
+入る（固定の幅の実験の宣言は変わらないので、識別子も変わらない）。探索の実験には照合 C9
+（`_require_spread_match`）を当てる。表を使う実行の本体は、エンジンの対応（D50 の実装 PR 3）まで
+作らない（照合の後に読込が拒否する。固定の幅に落とさない）。
+
 **スワップの値の版の参照**（研究ポリシー第 6 版。D34 §4.2・§5、仮置き 3・4・8【決定】。実装
 PR 6-1）: `swap_table` を書いた実験はスワップを計上する。読込は値の版の参照を実行の本体
 （`RunBody.swap_table_ref`）に持たせ、費用モデルを `swap_modeled=True` にする（run を作るすべての
@@ -80,6 +87,7 @@ from odyssey_fx.app.config.experiment import (
     RunBodyModel,
     resolve_run_body,
     run_interval_of,
+    spread_table_ref_of,
 )
 from odyssey_fx.app.config.loader import ConfigError, load_yaml_mapping
 from odyssey_fx.app.config.models import StrictModel, require_schema_version, validate
@@ -111,6 +119,7 @@ from odyssey_fx.evaluation.domain.policy_basis import (
     FixedComparisonBasis,
     PerSymbolComparisonBasis,
     PerSymbolComparisonBasisV6,
+    PerSymbolComparisonBasisV7,
     PerSymbolPolicyBasis,
     PolicyBasis,
 )
@@ -145,6 +154,7 @@ from odyssey_fx.marketdata.domain.schedule import (
     SeriesSchedule,
 )
 from odyssey_fx.marketdata.domain.series import SeriesId
+from odyssey_fx.marketdata.domain.spread_table import SpreadTableRef
 from odyssey_fx.marketdata.domain.swap_table import SwapTableRef
 from odyssey_fx.marketdata.domain.timeframe_def import TimeframeDefinition
 from odyssey_fx.strategy.catalog.registry import ComponentRegistry, ContractKey
@@ -1159,6 +1169,19 @@ def _require_per_symbol_match(
                     "（D18 §3.3、仮置き 4）"
                 )
     spread = getattr(body.cost_model.spread_model, "offset", None)
+    # 研究ポリシーがこの通貨に幅の表を書いた（版 7 以上）ときは、幅は照合 C9 が見る（D50 第6.1節）。
+    spread_checks: tuple[tuple[str, str, object, object], ...] = (
+        ()
+        if costs.spread_offset is None
+        else (
+            (
+                "C5",
+                "cost_model.spread_offset",
+                None if spread is None else spread.value,
+                costs.spread_offset,
+            ),
+        )
+    )
     checks: tuple[tuple[str, str, object, object], ...] = (
         ("C4", "account.currency", str(body.account.currency), fixed.currency),
         (
@@ -1191,12 +1214,7 @@ def _require_per_symbol_match(
             body.execution_policy.entry_delay_bars,
             fixed.entry_delay_bars,
         ),
-        (
-            "C5",
-            "cost_model.spread_offset",
-            None if spread is None else spread.value,
-            costs.spread_offset,
-        ),
+        *spread_checks,
         (
             "C5",
             "cost_model.entry_slippage",
@@ -1290,6 +1308,64 @@ def _require_swap_match(standard: EvaluationStandard, ref: SwapTableRef | None, 
             f" `comparison_basis.swap` と違う（{'; '.join(differing)}）。第 6 版を指す探索の実験は"
             "第 6 版に書いた 1 つの値の版だけを書く（D34-1 (a)、D34 §4.2）"
         )
+
+
+def _require_spread_match(
+    standard: EvaluationStandard, symbol: str, ref: SpreadTableRef | None, path: Path
+) -> None:
+    """照合 C9（D50 第6.1節・決定 P8。スワップの照合 C8 と同じ形。実装 PR 2）。
+
+    探索の実験だけに当てる。
+
+    - 通貨ごとの幅に幅の表の版を書ける版（第 7 版以上）で用途が `STANDARD`: 研究ポリシーがその
+      通貨に `spread_table` を書いていれば、実験設定の `cost_model.spread_table` は必須で、
+      `version_id`・`research_part_digest` の 2 つが完全に一致する（第 7 版の形は全通貨が同じ表の
+      版を指す。D50 v0.8 第6.1節の検査 E14）。
+    - 第 6 版以前: `spread_table` を書けば拒否する（第 6 版以前に幅の形を選べると比べられなく
+      なる）。
+
+    `symbol` は執行系列の通貨。研究ポリシーにその通貨が無いときは照合 C1 に任せる。違えば設定の誤り
+    （`ConfigError`）。理由に照合の番号と項目名と両方の識別子を書く（表の値は書かない）。
+    """
+    fixed = standard.comparison_basis
+    if not isinstance(fixed, PerSymbolComparisonBasisV7):
+        if ref is not None:
+            raise ConfigError(
+                f"{path}: 照合 C9: この研究ポリシーの版は通貨ごとの幅に幅の表の版を持たない"
+                "（第 6 版以前）ので、探索の実験に `cost_model.spread_table` を書けない"
+                "（D50 第6.1節）"
+            )
+        return
+    if standard.purpose is not StandardPurpose.STANDARD or fixed.costs_of(symbol) is None:
+        return
+    table = fixed.spread_table_of(symbol)
+    if table is None:  # pragma: no cover - 第 7 版の形は全通貨が表（型が検査 E14 で強制している）
+        raise ConfigError(f"{path}: 照合 C9: 研究ポリシーの通貨 {symbol} に幅の表の版が無い")
+    expected = table.ref
+    if ref is None:
+        raise ConfigError(
+            f"{path}: 照合 C9: 研究ポリシーは通貨 {symbol} に幅の表の版を書いているので、探索の"
+            " 実験は `cost_model.spread_table: {version_id, research_part_digest}` を書く（研究"
+            f"ポリシーの値: version_id {expected.version_id}、research_part_digest"
+            f" {expected.research_part_digest}。D50 第6.1節）"
+        )
+    differing = [
+        f"照合 C9 cost_model.spread_table.{name}: 実験設定 {getattr(ref, name)} / 研究ポリシー"
+        f" {getattr(expected, name)}"
+        for name in ("version_id", "research_part_digest")
+        if getattr(ref, name) != getattr(expected, name)
+    ]
+    if differing:
+        raise ConfigError(
+            f"{path}: 実験設定の幅の表の版が研究ポリシーの比較の前提"
+            f" `comparison_basis.symbols.{symbol}.spread_table` と違う（{'; '.join(differing)}）。"
+            "探索の実験は研究ポリシーに書いた表の版だけを書く（D50 第6.1節・決定 P8）"
+        )
+
+
+def _execution_symbol(model: _ExperimentV2Model) -> str:
+    """執行系列の文字列（`USDJPY/15m/bid`）の通貨（形の検査は実行の本体の解決が行う）。"""
+    return model.execution_series.split("/", 1)[0]
 
 
 def _swap_table_ref_of(model: _ExperimentV2Model, path: Path) -> SwapTableRef | None:
@@ -1408,6 +1484,9 @@ def _search_setting_of(
         else:  # pragma: no cover - `EvaluationStandard` が組み合わせを強制している
             raise ConfigError(f"{path}: 研究ポリシーの前提の記録と比較の前提の形が食い違う")
     _require_swap_match(standard, body.swap_table_ref, path)
+    # 固定の幅を書いた実験の照合 C9（研究ポリシーが表を書いた通貨なら拒否）。表を書いた実験は
+    # `_assemble` が実行の本体を作る前に照合する。
+    _require_spread_match(standard, _execution_symbol(model), None, path)
     plan = _search_plan_of(plan_model, strategy, registry, path)
     split = split_spec_of(standard.split)
     holdout: FinalHoldoutSpec | None = None
@@ -1492,6 +1571,18 @@ def _assemble(
             policy,
             load_research_policy_registry(policy_registry_path),
             registry_path=policy_registry_path,
+        )
+
+    spread_ref = spread_table_ref_of(model.cost_model, str(path))
+    if (
+        spread_ref is not None
+        and not isinstance(model.search_plan, str)
+        and policy.evaluation_standard is not None
+    ):
+        # 幅の表を書いた探索の実験は、実行の本体を作る前に照合 C9 を当てる（本体は PR 3 まで作れない
+        # ので、照合の誤りを先に知らせる。D50 第6.1節）。
+        _require_spread_match(
+            policy.evaluation_standard, _execution_symbol(model), spread_ref, path
         )
 
     if model.delay_scenario is None:
