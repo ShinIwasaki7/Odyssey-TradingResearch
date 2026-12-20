@@ -41,8 +41,9 @@ from typing import Any, Final
 SKILL_DIR: Final = Path(__file__).resolve().parent.parent
 ASSETS_DIR: Final = SKILL_DIR / "assets"
 
-FORMAT_VERSIONS: Final = (1, 2)
+FORMAT_VERSIONS: Final = (1, 2, 3)
 FORMAT_V2: Final = 2
+FORMAT_V3: Final = 3
 AXES_ALWAYS: Final = ("設計との整合", "実装コスト", "あるべき姿", "戻しやすさ")
 AXES_WHEN_DIFFERENT: Final = ("研究結果とデータの信頼", "運用への影響")
 MARKS: Final = frozenset({"◎", "○", "△", "×", ""})
@@ -86,9 +87,17 @@ HEAVY_REQUIRED_TEXT: Final = ("short", "title", "now", "example", "reason", "wei
 HEAVY_FIELDS_V2: Final = HEAVY_FIELDS | frozenset(
     {"rec_by", "writer_rec", "writer_view", "against", "critical", "codex"}
 )
+# 版 3 の重い項目に足す欄（D51 第5.4節の v0.4.3・v0.6 の表）。版 1・版 2 に書けば「知らない欄」
+# （第6.1節の 34・41）。v0.4 案の review・dissent はどの版でも知らない欄（35）。
+HEAVY_FIELDS_V3: Final = HEAVY_FIELDS_V2 | frozenset({"eval_view", "eval_findings", "unevaluated"})
 REC_BY: Final = ("evaluator", "writer")
+# 評価を受けていない理由（第5.4節。仮置き 64・67・76・77）。
+NOT_CALLED: Final = "not_called"
+RAISED: Final = "raised"
+UNEVALUATED: Final = (NOT_CALLED, RAISED)
 CODEX_FIELDS: Final = frozenset({"rec", "view", "skipped"})
 SENTENCE_MAX: Final = 120  # writer_view・against は 1 文で 120 字以内（第6.1節の 29）。
+EVAL_VIEW_MAX: Final = 200  # eval_view は 1〜2 文で 200 字以内（第6.1節の 33。第21.4節）。
 CODEX_VIEW_MAX: Final = 200
 CODEX_SKIPPED_MAX: Final = 40
 OPTION_FIELDS: Final = frozenset({"key", "label", "sub", "rec", "current"})
@@ -133,7 +142,9 @@ class _Checker:
         self.errors: list[str] = []
         self.heavy_count = 0
         self.light_keys: set[str] = set()
-        self.v2 = False
+        self.v2 = False  # 版 2 か版 3（版 2 の検査 27〜30 を当てる。32）
+        self.v3 = False
+        self.unevaluated: set[str] = set()  # ページに出た unevaluated の値（検査 40）
 
     def add(self, message: str) -> None:
         self.errors.append(message)
@@ -423,7 +434,8 @@ class _Checker:
         item = self.obj(raw, where)
         if item is None:
             return
-        self.unknown(item, HEAVY_FIELDS_V2 if self.v2 else HEAVY_FIELDS, where)
+        allowed = HEAVY_FIELDS_V3 if self.v3 else HEAVY_FIELDS_V2 if self.v2 else HEAVY_FIELDS
+        self.unknown(item, allowed, where)
         for key in HEAVY_REQUIRED_TEXT:
             self.text(item, key, where, required=True)
         options = self.items(item, "options", where, required=True)
@@ -465,16 +477,16 @@ class _Checker:
             rec_key = rec_keys[0] if rec == 1 and isinstance(rec_keys[0], str) else None
             self._v2_fields(item, where, [k for k in hashable if k in OPTION_KEYS], rec_key)
 
-    def _sentence(self, obj: dict[str, Any], key: str, where: str, limit: int) -> None:
-        """1 文（句点「。」は末尾の 1 つまで）で limit 字以内か（D51 第6.1節の 29）。"""
+    def _sentence(
+        self, obj: dict[str, Any], key: str, where: str, limit: int, *, sentences: int = 1
+    ) -> None:
+        """sentences 文まで（句点「。」は sentences 個まで、句点があるなら末尾も句点）で
+        limit 字以内か（D51 第6.1節の 29・33。第21.4節の数え方）。"""
         value = obj.get(key)
         if not isinstance(value, str) or not value.strip():
             return
-        if len(value) > limit:
-            self.add(f"{where}: {key} は {limit} 字以内（今は {len(value)} 字）")
-        periods = value.count("。")
-        if periods > 1 or (periods == 1 and not value.rstrip().endswith("。")):
-            self.add(f"{where}: {key} は 1 文で書く（句点「。」は末尾の 1 つまで）")
+        for problem in sentence_problems(value, limit, sentences):
+            self.add(f"{where}: {key} は {problem}")
 
     def _v2_fields(
         self, item: dict[str, Any], where: str, keys: list[str], rec_key: str | None
@@ -518,6 +530,69 @@ class _Checker:
             self.text(item, key, where, required=key in item)
             self._sentence(item, key, where, SENTENCE_MAX)
         self._codex(item, where, keys, wanted=critical and rec_by == "evaluator", rec_by=rec_by)
+        if self.v3:
+            same = None
+            if rec_by == "evaluator" and writer_rec in keys and rec_key is not None:
+                same = writer_rec == rec_key
+            self._v3_fields(item, where, rec_by, same=same, critical=critical)
+
+    def _v3_fields(
+        self,
+        item: dict[str, Any],
+        where: str,
+        rec_by: str | None,
+        *,
+        same: bool | None,
+        critical: bool,
+    ) -> None:
+        """版 3 の欄の検査（D51 第6.1節の 33・37〜39。40 は run の終わり）。
+
+        same は、rec_by が evaluator で、案を書いた人の推奨と推奨の記号が同じか（割れない項目か）。
+        記号が読めないときは None（ほかの検査で落ちているので、有無の決まりは当てない）。
+        """
+        # 33. eval_view は割れない項目だけにあり、そのときは必ずある。1〜2 文、200 字以内。
+        if "eval_view" in item:
+            if rec_by == "writer" or same is False:
+                self.add(
+                    f"{where}: eval_view は rec_by が evaluator で、案を書いた人の推奨が推奨と"
+                    "同じ項目だけに書く"
+                )
+            self.text(item, "eval_view", where, required=True)
+            self._sentence(item, "eval_view", where, EVAL_VIEW_MAX, sentences=2)
+        elif same is True:
+            self.add(
+                f"{where}: eval_view が無い（rec_by が evaluator で、案を書いた人の推奨が推奨と"
+                "同じとき要る）"
+            )
+        # 37. eval_findings は rec_by が evaluator の項目だけ。1 件以上の、空白だけでない文の並び。
+        if "eval_findings" in item:
+            if rec_by == "writer":
+                self.add(f"{where}: eval_findings は rec_by が evaluator の項目だけに書く")
+            findings = self.items(item, "eval_findings", where, required=True)
+            if isinstance(item["eval_findings"], list) and not findings:
+                self.add(f"{where}: eval_findings は 1 件以上で書く（指摘が無ければ欄を書かない）")
+            for i, finding in enumerate(findings, 1):
+                if not (isinstance(finding, str) and finding.strip()):
+                    self.add(f"{where}: eval_findings の {i} 番目は空でない文で書く")
+        # 38. unevaluated は rec_by が writer の項目だけ。値は not_called か raised。
+        if "unevaluated" in item:
+            value = item["unevaluated"]
+            if rec_by == "evaluator":
+                self.add(f"{where}: unevaluated は rec_by が writer の項目だけに書く")
+            if not (isinstance(value, str) and value in UNEVALUATED):
+                self.add(
+                    f"{where}: unevaluated は {' / '.join(UNEVALUATED)} のどれか"
+                    f"（今は {_show(value)}）"
+                )
+            else:
+                self.unevaluated.add(value)
+                # 39. 呼ばないページの項目に特に重要の印は付けない
+                # （印があれば呼ぶ。仮置き 63 = B）。
+                if value == NOT_CALLED and critical:
+                    self.add(
+                        f"{where}: unevaluated が not_called の項目は critical を真にしない"
+                        "（特に重要の印があれば評価役を呼ぶ）"
+                    )
 
     def _codex(
         self, item: dict[str, Any], where: str, keys: list[str], *, wanted: bool, rec_by: str | None
@@ -654,8 +729,10 @@ class _Checker:
         # 比べ方は版 1 だけの頃のまま（等しいかで見る。`1.0`・`2.0` も通る。実装の仮置き）。
         valid = not isinstance(version, bool) and any(version == v for v in FORMAT_VERSIONS)
         if not valid:
-            self.add(f"format_version は 1 か 2（今は {_show(version)}）")
-        self.v2 = valid and version == FORMAT_V2
+            self.add(f"format_version は 1・2・3 のどれか（今は {_show(version)}）")
+        # 版 3 には版 2 の検査 27〜30 をそのまま当てる（第6.1節の 32・36）。
+        self.v3 = valid and version == FORMAT_V3
+        self.v2 = valid and (version == FORMAT_V2 or self.v3)
         # 番号札の検査のために、重い項目の数と軽い項目の記号を先に数える。
         self.heavy_count = _count_heavy(data)
         self.light_keys = _light_keys(data)
@@ -676,6 +753,9 @@ class _Checker:
             self.figure(fig, f"全体の図 {i}")
         self.context(data)
         self.heavy(data)
+        if set(UNEVALUATED) <= self.unevaluated:
+            # 40. 上げる項目は評価役を呼んだページにしか出ない（第5.4節）。
+            self.add("unevaluated の not_called と raised を 1 ページに一緒に書かない")
         light_items = self.light(data)
         if self.heavy_count == 0 and not light_items:
             self.add("決める項目が 1 件も無い（重い項目と軽い項目を合わせて 1 件以上が要る）")
@@ -683,6 +763,26 @@ class _Checker:
             self.figure(data["next"], "この後の進め方の図")
         self.notes(data)
         return self.errors
+
+
+def sentence_problems(value: str, limit: int, sentences: int) -> list[str]:
+    """文の数と字数の決まりに合わない点（D51 第6.1節の 29・33。第21.4節）。
+
+    句点「。」は sentences 個まで、句点があるなら末尾も句点。字数は Python の len。
+    """
+    problems: list[str] = []
+    if len(value) > limit:
+        problems.append(f"{limit} 字以内（今は {len(value)} 字）")
+    periods = value.count("。")
+    if periods > sentences or (periods >= 1 and not value.rstrip().endswith("。")):
+        if sentences == 1:
+            problems.append("1 文で書く（句点「。」は末尾の 1 つまで）")
+        else:
+            problems.append(
+                f"1〜{sentences} 文で書く（句点「。」は {sentences} つまで、"
+                "句点があるなら末尾も句点）"
+            )
+    return problems
 
 
 def _count_heavy(data: dict[str, Any]) -> int:
@@ -1284,8 +1384,9 @@ def _load_draft(path: Path) -> dict[str, Any]:
     if errors:
         raise StageError("下書きが検査に通らない:\n" + "\n".join(f" - {error}" for error in errors))
     assert isinstance(data, dict)  # noqa: S101 — check() が物であることを確かめた後
-    if data["format_version"] != FORMAT_V2:
-        raise StageError("下書きは format_version 2 で書く（D51 第5.1節）")
+    # 版 1 の下書きは受けない。版 3 も版 2 と同じに受ける（D51 第21.3節の「共通」）。
+    if data["format_version"] not in (FORMAT_V2, FORMAT_V3):
+        raise StageError("下書きは format_version 2 か 3 で書く（D51 第5.1節）")
     shorts = [item["short"] for item in _sent_items(data)]
     duplicated = sorted({s for s in shorts if shorts.count(s) > 1})
     if duplicated:
