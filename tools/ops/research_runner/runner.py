@@ -288,7 +288,7 @@ from tools.ops.research_runner.reasons import (
     reason,
     stall_variant,
 )
-from tools.ops.research_runner.reflect import NEVER_REFLECTED, VersionDirConflict
+from tools.ops.research_runner.reflect import NEVER_REFLECTED, VersionDirConflict, reflect_files
 from tools.ops.research_runner.resources import (
     DISK_FLOOR_BYTES,
     MAX_SLOTS,
@@ -550,11 +550,11 @@ class Paths:
         """実行器の置き場の前さばきの置き場（D46 実装 PR 4 の置き場）。
 
         版のディレクトリが手元に無いカード（AWS のカード。版のディレクトリの正本は研究の置き場
-        （S3））だけが、いまここを使う（試みごとの置き場 `attempts/<試みの番号>/` と、正常に
-        終わった試みの成果物の写し）。手元に同じ名前の版のディレクトリを作ると、束縛の記録の
-        読み方（`workcopy.binding_tree`）が手元の側を見て S3 の束縛の記録を落とすため。AWS の
-        カードの置き場は、置き場を直す PR の確認ページの答えで決める（D46 第0.8節の決定 D46-L2 の
-        残り）。Mac のカードは版の置き場（`version_screening_dir`）。"""
+        （S3））の試みごとの置き場 `attempts/<試みの番号>/` だけが、ここを使う（前さばきの
+        プロセスは Mac で走る。正常に終わった試みの成果物は研究の置き場の版の置き場へ。決定
+        D46-M1 = A）。手元に同じ名前の版のディレクトリを作ると、束縛の記録の読み方
+        （`workcopy.binding_tree`）が手元の側を見て S3 の束縛の記録を落とすため。Mac のカードは
+        版の置き場（`version_screening_dir`）。"""
         return self.runner_dir / "screening" / card
 
     def version_screening_dir(self, experiment: str) -> Path:
@@ -2401,29 +2401,69 @@ class Runner:
         return settings.enabled
 
     def _screening_base(self, card: CardState) -> Path:
-        """前さばきの置き場（試みごとの置き場の親で、正常に終わった試みの成果物の写しの置き場）。
+        """前さばきの置き場（試みごとの置き場 `attempts/<試みの番号>/` の親）。
 
         版 1 の版のディレクトリが手元にあるカード（Mac のカード）は、版の置き場
-        `runs/experiments/<実験>/v1/screening/`（決定 D46-P17・D46-L2）。手元に無いカード（AWS の
-        カード。正本は研究の置き場）は、置き場を直す PR の確認ページの答えが出るまで、実行器の
-        置き場 `runs/runner/screening/<カード>/` のまま（PR 4 の形。答えで変える所はここと
-        `_place_screening_result`）。カードの場所の記録が読めなければ `ToolFailure`（呼び手の
-        段はいまどおり、場所の読めないカードを起動しない）。"""
+        `runs/experiments/<実験>/v1/screening/`（決定 D46-P17・D46-L2）で、正常に終わった試みの
+        成果物の写しもここに置く。手元に無いカード（AWS のカード。正本は研究の置き場）は、
+        前さばきのプロセスが Mac で走るので、試みごとの置き場を実行器の置き場
+        `runs/runner/screening/<カード>/` に残す（成果物の写しは研究の置き場の版の置き場。
+        決定 D46-M1 = A）。カードの場所の記録が
+        読めなければ `ToolFailure`（呼び手の段はいまどおり、場所の読めないカードを起動しない）。"""
         local = self.stores.version_dir(card.card_id, card.experiment, 1).local_path()
         if local is None:
             return self.paths.screening_dir(card.card_id)
         return local / SCREENING_DIR
 
-    def _place_screening_result(self, attempt_dir: Path) -> None:
-        """es1 の試みの成果物 `screening.json`・`screening.md` を、その試みの前さばきの置き場
-        （試みごとの置き場の親の親。起動の時に `_screening_base` で決めた所）に写す（D46 §8.2 の
-        「試みごとの置き場」の最後）。前の試みの成果物が採用される道は無い（今の試みの置き場の物
-        だけを写す）。AWS のカードの書き込み先と、書けないときの扱いは、確認ページの答えで足す。"""
-        base = attempt_dir.parent.parent
+    def _screening_reflect_plan(self, card: CardState) -> Path:
+        """AWS のカードの前さばきの成果物を研究の置き場に反映する計画の置き場（D37 §5.3.3。Mac の
+        実行器の反映の計画は `runs/runner/state/cloud/` の中）。"""
+        return self.paths.cloud_dir / "reflect" / f"{card.card_id}--screening.json"
+
+    def _place_screening_result(self, card: CardState, attempt_dir: Path) -> None:
+        """es1 の試みの成果物 `screening.json`・`screening.md` を、版の置き場の `screening/` に置く
+        （D46 §8.2 の「試みごとの置き場」の最後）。今の試みの置き場の物だけを写す（前の試みの
+        成果物が採用される道は無い）。
+
+        - 版 1 の版のディレクトリが手元にあるカード（Mac のカード）: その試みの前さばきの置き場
+          （試みごとの置き場の親の親。起動の時に `_screening_base` で決めた所）に写す。
+        - 手元に無いカード（AWS のカード。決定 D46-M1 = A）: 研究の置き場（S3）の版の置き場に、
+          分析役の分析メモと同じ反映の規則（控え → 計画 → 反映。D37 §5.3.3）で書く。書く前に、
+          同じ名前の物が別の中身で既にあれば、何も書かずに `VersionDirConflict`（カードを
+          `VERSION_DIR_CONFLICT` で止める。決定 D46-M2 = A）。届かなければ `StoreUnavailable`
+          （6 時間まで前さばき中のまま 1 歩ごとに書き直し、超えたら道具の失敗でカードを止める。
+          D37 §5.3.5。決定 D46-M2 = A）。どちらも状態を変える前に起きるので、前さばきは走らせ
+          直さない（止まりの答えの後は前さばき中に戻り、同じ試みの成果物を書き直す）。
+        """
+        target = self.stores.version_dir(card.card_id, card.experiment, 1)
+        if target.local_path() is not None:
+            base = attempt_dir.parent.parent
+            for name in (ARTIFACT_JSON, ARTIFACT_MD):
+                source = attempt_dir / name
+                if source.is_file():
+                    shutil.copyfile(source, base / name)
+            return
+        files: dict[str, bytes] = {}
         for name in (ARTIFACT_JSON, ARTIFACT_MD):
             source = attempt_dir / name
             if source.is_file():
-                shutil.copyfile(source, base / name)
+                files[f"{SCREENING_DIR}/{name}"] = source.read_bytes()
+        differ: list[str] = []
+        for name, data in files.items():
+            found = target.info(name)
+            if found is None:
+                continue
+            digest = found.sha256
+            if digest is None:
+                stored = target.read(name)
+                digest = None if stored is None else _sha(stored)
+            if digest is not None and digest != _sha(data):
+                differ.append(name)
+        if differ:
+            raise VersionDirConflict(
+                differ, "（前さばきの結果の置き場に、別の中身の物が既にある。何も書いていない）"
+            )
+        reflect_files(target, files, self._screening_reflect_plan(card))
 
     def _launch_screening(self, ctx: _Context, card: CardState) -> None:
         """前さばきを起動する（TS2: CS1 → CS2）。
@@ -2619,7 +2659,7 @@ class Runner:
         if isinstance(record, dict):
             settings_at(self.ports.git.snapshot(str(record["commit"])), record)
         proc = card.procs.get("screening") or {}
-        self._place_screening_result(directory)
+        self._place_screening_result(card, directory)
         seconds, peak = read_measure(directory)
         if seconds is None:
             # コマンドの 1 行が無ければ、包みの起動から終わりまでの時刻の差（壁時計）で残す。

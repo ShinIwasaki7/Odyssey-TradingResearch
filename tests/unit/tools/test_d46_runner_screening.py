@@ -31,7 +31,9 @@ import pytest
 import yaml
 
 from tests.fixtures.hypothesis_cards import card_bytes, card_data
-from tests.fixtures.research_runner import FakeIssue, Rig, make_rig, open_global_reasons
+from tests.fixtures.research_runner import CARD_ID, FakeIssue, Rig, make_rig, open_global_reasons
+from tests.fixtures.research_store import memory_store
+from tests.unit.tools.test_research_runner_cloud_flow import AwsWorld, _aws_world
 from tools.ops.hypothesis_cards.generate import experiment_path
 from tools.ops.research_runner.commands import ALLOWED_EXPERIMENT_COMMANDS
 from tools.ops.research_runner.resources import screening_estimate_seconds
@@ -112,10 +114,11 @@ def _finish(
     card: str = A,
     artifact: bool = True,
     artifact_attempt: int | None = None,
+    directory: Path | None = None,
     **override: Any,
 ) -> None:
     """前さばきのプロセスを終わらせる（成果物は人工の値。合図の件数・順位は書かない）。"""
-    directory = _attempt_dir(rig, attempt, card)
+    directory = directory or _attempt_dir(rig, attempt, card)
     launch = json.loads((directory / LAUNCH_RECORD).read_text(encoding="utf-8"))
     if artifact:
         data = {
@@ -645,27 +648,97 @@ def test_a_mac_card_screens_in_its_version_dir_and_not_in_the_runner_place(rig: 
     assert not (rig.paths.runner_dir / "screening").exists()
 
 
-class _NoLocal:
-    """手元に版のディレクトリが無いカード（AWS のカード）の版のディレクトリの代わり。"""
+def _aws_screening(tmp_path: Path) -> AwsWorld:
+    """AWS で版 1 を走らせるカード（研究の置き場は記憶の中の S3。人工）を前さばき中まで進める。"""
+    world = _aws_world(tmp_path)
+    world.rig.world.put_on_main({SCREENING_CONFIG_PATH: CONFIG})
+    _until(world.rig, "CS2", card=CARD_ID)
+    return world
 
-    def local_path(self) -> None:
-        return None
+
+def _aws_attempt(world: AwsWorld, attempt: int = 1) -> Path:
+    return world.rig.paths.screening_dir(CARD_ID) / "attempts" / str(attempt)
 
 
-def test_a_card_without_a_local_version_dir_keeps_the_runner_place(
-    rig: Rig, monkeypatch: pytest.MonkeyPatch
+def _s3_screening(world: AwsWorld) -> str:
+    experiment = str(world.rig.card(CARD_ID)["experiment"])
+    return f"runs/experiments/{experiment}/v1/screening"
+
+
+def test_an_aws_card_keeps_attempts_on_the_mac_and_puts_the_result_in_s3(
+    tmp_path: Path,
 ) -> None:
-    """版のディレクトリの正本が手元に無いカード（AWS のカード）は、確認ページの答えが出るまで
-    PR 4 の置き場（実行器の置き場）のまま。手元に同じ名前の版のディレクトリを作らない。"""
-    with _no_launch(monkeypatch):
-        _until(rig, "CS1")
-    with monkeypatch.context() as patch:
-        patch.setattr(
-            "tools.ops.research_runner.store.VersionStores.version_dir",
-            lambda self, card_id, experiment, version: _NoLocal(),
-        )
-        rig.step()
-    proc = rig.card(A)["procs"]["screening"]
-    assert Path(proc["state_dir"]) == rig.paths.screening_dir(A) / "attempts" / "1"
-    experiment = str(rig.card(A)["experiment"])
+    """AWS のカード（決定 D46-M1 = A）: 試みごとの置き場は Mac の実行器の置き場、正常に終わった
+    試みの成果物は研究の置き場の版の置き場（反映の規則）。手元に版のディレクトリを作らない。"""
+    world = _aws_screening(tmp_path)
+    rig = world.rig
+    directory = _aws_attempt(world)
+    assert Path(rig.card(CARD_ID)["procs"]["screening"]["state_dir"]) == directory
+    _finish(rig, card=CARD_ID, directory=directory)
+    rig.step()
+    assert world.phase() in {"C3", "C4"} and world.reasons() == []
+    store = memory_store(world.client)
+    prefix = _s3_screening(world)
+    assert store.read(f"{prefix}/screening.json") == (directory / "screening.json").read_bytes()
+    assert store.read(f"{prefix}/screening.md") == (directory / "screening.md").read_bytes()
+    experiment = str(rig.card(CARD_ID)["experiment"])
     assert not rig.paths.version_dir(experiment, 1).exists()
+    assert not (rig.paths.screening_dir(CARD_ID) / "screening.json").exists()
+    assert rig.card(CARD_ID)["screening"]["result"]["attempt"] == 1
+    assert not (rig.paths.cloud_dir / "reflect" / f"{CARD_ID}--screening.json").exists()
+
+
+def test_an_unreachable_store_keeps_screening_and_stops_after_six_hours(
+    tmp_path: Path,
+) -> None:
+    """S3 に届かない（決定 D46-M2 = A）: 前さばき中のまま 1 歩ごとに書き直し、前さばきは走らせ
+    直さない。6 時間を超えたら道具の失敗でカードを止める。答えの後は同じ試みの成果物を書く。"""
+    world = _aws_screening(tmp_path)
+    rig = world.rig
+    _finish(rig, card=CARD_ID, directory=_aws_attempt(world))
+    world.client.fail("put_object", times=1000)
+    notes = rig.step()
+    assert any("6 時間まで変化なし" in note for note in notes), notes
+    card = rig.card(CARD_ID)
+    assert card["phase"] == "CS2" and card["reasons"] == []
+    assert "result" not in card["screening"] and card["screening"]["failures"] == []
+    rig.step(minutes=60 * 5)
+    assert world.phase() == "CS2" and world.reasons() == []
+    rig.step(minutes=61)
+    card = rig.card(CARD_ID)
+    assert card["phase"] == "C13" and card["return_phase"] == "CS2"
+    assert [item["reason"] for item in card["reasons"]] == ["TOOL_FAILURE"]
+    assert len(_screen_commands(rig)) == 1  # 前さばきは 1 回だけ起動した
+    assert memory_store(world.client).read(f"{_s3_screening(world)}/screening.json") is None
+
+
+def test_a_different_object_in_s3_stops_the_card_without_writing(tmp_path: Path) -> None:
+    """S3 の同じ名前に別の中身がある（決定 D46-M2 = A）: 何も書かずに `VERSION_DIR_CONFLICT`
+    でカードを止める（前さばきを止まりの前の段に残し、走らせ直さない）。"""
+    world = _aws_screening(tmp_path)
+    rig = world.rig
+    prefix = _s3_screening(world)
+    world.put(f"{prefix}/screening.json", b'{"other": true}')
+    _finish(rig, card=CARD_ID, directory=_aws_attempt(world))
+    rig.step()
+    card = rig.card(CARD_ID)
+    assert card["phase"] == "C13" and card["return_phase"] == "CS2"
+    assert [item["reason"] for item in card["reasons"]] == ["VERSION_DIR_CONFLICT"]
+    store = memory_store(world.client)
+    assert store.read(f"{prefix}/screening.json") == b'{"other": true}'
+    assert store.read(f"{prefix}/screening.md") is None
+    assert len(_screen_commands(rig)) == 1
+
+
+def test_the_same_content_already_in_s3_is_not_a_conflict(tmp_path: Path) -> None:
+    """前の 1 歩で途中まで書いた（同じ中身が既にある）なら食い違いにせず、残りを書いて進む。"""
+    world = _aws_screening(tmp_path)
+    rig = world.rig
+    directory = _aws_attempt(world)
+    _finish(rig, card=CARD_ID, directory=directory)
+    prefix = _s3_screening(world)
+    world.put(f"{prefix}/screening.json", (directory / "screening.json").read_bytes())
+    rig.step()
+    assert world.reasons() == [] and world.phase() in {"C3", "C4"}
+    store = memory_store(world.client)
+    assert store.read(f"{prefix}/screening.md") == (directory / "screening.md").read_bytes()
