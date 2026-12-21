@@ -302,8 +302,10 @@ from tools.ops.research_runner.runs import MODE_ARGUMENT, move_attempt, read_fil
 from tools.ops.research_runner.screening import (
     ARTIFACT_JSON,
     ARTIFACT_MD,
+    ATTEMPTS_DIR,
     LAUNCH_RECORD,
     SCREENING_CONFIG_PATH,
+    SCREENING_DIR,
     ScreeningOutcome,
     complete_launch_record,
     config_record,
@@ -545,14 +547,20 @@ class Paths:
         return self.state_dir / "procs" / card / name / str(attempt)
 
     def screening_dir(self, card: str) -> Path:
-        """前さばきの置き場（D46 §8.2・§9.1。実装 PR 4 の仮置き: 版のディレクトリの外）。
+        """実行器の置き場の前さばきの置き場（D46 実装 PR 4 の置き場）。
 
-        試みごとの置き場 `attempts/<試みの番号>/`（起動の記録・終了コード・成果物）と、正常に
-        終わった試みの成果物の写し `screening.json`・`screening.md`。AWS のカードの版の
-        ディレクトリの正本は研究の置き場（S3）にあり、手元に同じ名前の版のディレクトリを作ると
-        束縛の記録の読み方（`workcopy.binding_tree`）が手元の側を見てしまうので、場所によらず
-        ここに置く。"""
+        版のディレクトリが手元に無いカード（AWS のカード。版のディレクトリの正本は研究の置き場
+        （S3））だけが、いまここを使う（試みごとの置き場 `attempts/<試みの番号>/` と、正常に
+        終わった試みの成果物の写し）。手元に同じ名前の版のディレクトリを作ると、束縛の記録の
+        読み方（`workcopy.binding_tree`）が手元の側を見て S3 の束縛の記録を落とすため。AWS の
+        カードの置き場は、置き場を直す PR の確認ページの答えで決める（D46 第0.8節の決定 D46-L2 の
+        残り）。Mac のカードは版の置き場（`version_screening_dir`）。"""
         return self.runner_dir / "screening" / card
+
+    def version_screening_dir(self, experiment: str) -> Path:
+        """版の置き場の前さばきの置き場 `runs/experiments/<実験>/v1/screening/`（決定 D46-P17・
+        D46-L2。前さばきは版 1 だけ。決定 D46-P10）。"""
+        return self.version_dir(experiment, 1) / SCREENING_DIR
 
     def version_dir(self, experiment: str, version: int) -> Path:
         return self.repo / "runs" / "experiments" / experiment / f"v{version}"
@@ -2392,6 +2400,31 @@ class Runner:
         info["version"] = settings.screening_version
         return settings.enabled
 
+    def _screening_base(self, card: CardState) -> Path:
+        """前さばきの置き場（試みごとの置き場の親で、正常に終わった試みの成果物の写しの置き場）。
+
+        版 1 の版のディレクトリが手元にあるカード（Mac のカード）は、版の置き場
+        `runs/experiments/<実験>/v1/screening/`（決定 D46-P17・D46-L2）。手元に無いカード（AWS の
+        カード。正本は研究の置き場）は、置き場を直す PR の確認ページの答えが出るまで、実行器の
+        置き場 `runs/runner/screening/<カード>/` のまま（PR 4 の形。答えで変える所はここと
+        `_place_screening_result`）。カードの場所の記録が読めなければ `ToolFailure`（呼び手の
+        段はいまどおり、場所の読めないカードを起動しない）。"""
+        local = self.stores.version_dir(card.card_id, card.experiment, 1).local_path()
+        if local is None:
+            return self.paths.screening_dir(card.card_id)
+        return local / SCREENING_DIR
+
+    def _place_screening_result(self, attempt_dir: Path) -> None:
+        """es1 の試みの成果物 `screening.json`・`screening.md` を、その試みの前さばきの置き場
+        （試みごとの置き場の親の親。起動の時に `_screening_base` で決めた所）に写す（D46 §8.2 の
+        「試みごとの置き場」の最後）。前の試みの成果物が採用される道は無い（今の試みの置き場の物
+        だけを写す）。AWS のカードの書き込み先と、書けないときの扱いは、確認ページの答えで足す。"""
+        base = attempt_dir.parent.parent
+        for name in (ARTIFACT_JSON, ARTIFACT_MD):
+            source = attempt_dir / name
+            if source.is_file():
+                shutil.copyfile(source, base / name)
+
     def _launch_screening(self, ctx: _Context, card: CardState) -> None:
         """前さばきを起動する（TS2: CS1 → CS2）。
 
@@ -2415,12 +2448,13 @@ class Runner:
         if prereg and not self.ports.git.is_ancestor(prereg, head):
             return
         attempt = int(info.get("attempts", 0)) + 1
-        directory = self.paths.screening_dir(card.card_id) / "attempts" / str(attempt)
+        attempts = self._screening_base(card) / ATTEMPTS_DIR
+        directory = attempts / str(attempt)
         while (directory / LAUNCH_RECORD).exists():
             # 状態に数えていない試みの置き場が残っている（状態の巻き戻しなど）: 読まずに次の番号へ
             # （同じ置き場で起こさない。止めない）。
             attempt += 1
-            directory = self.paths.screening_dir(card.card_id) / "attempts" / str(attempt)
+            directory = attempts / str(attempt)
         now = format_time(ctx.now)
         launch_id = launch_record_id(card.card_id, attempt, now)
         command = [
@@ -2585,11 +2619,7 @@ class Runner:
         if isinstance(record, dict):
             settings_at(self.ports.git.snapshot(str(record["commit"])), record)
         proc = card.procs.get("screening") or {}
-        base = self.paths.screening_dir(card.card_id)
-        for name in (ARTIFACT_JSON, ARTIFACT_MD):
-            source = directory / name
-            if source.is_file():
-                shutil.copyfile(source, base / name)
+        self._place_screening_result(directory)
         seconds, peak = read_measure(directory)
         if seconds is None:
             # コマンドの 1 行が無ければ、包みの起動から終わりまでの時刻の差（壁時計）で残す。
@@ -5815,7 +5845,9 @@ class Runner:
         card, kind = queue[0]
         extra = 0
         if kind == "run":
-            copy = self._baseline_copy_plan(ctx, card)
+            # 解除の確かめは大きさを見るだけで起動しないので、「基準の実験を渡さずに起動する」の
+            # 知らせの行は出さない（起動の段の同じ確かめが出す。PR #517 の残りの小さい指摘）。
+            copy = self._baseline_copy_plan(ctx, card, quiet=True)
             extra = copy.size if isinstance(copy, _BaselineCopy) else 0
         return free >= self._disk_need(ctx, card, kind, free, extra)
 
@@ -9133,7 +9165,7 @@ class Runner:
             shutil.rmtree(base, ignore_errors=True)
 
     def _baseline_copy_plan(
-        self, ctx: _Context, card: CardState
+        self, ctx: _Context, card: CardState, *, quiet: bool = False
     ) -> _BaselineCopy | _BaselineCopyFailed | None:
         """Mac のカードの run に渡す AWS の基準の実験の写しの計画（取ってくる前。仮置き A3a-10）。
 
@@ -9145,6 +9177,10 @@ class Runner:
         `None` と知らせの行（基準なしで起動する）。分かっていて大きさを数えられない（研究の置き場に
         届かない・一覧が無い）ときは `_BaselineCopyFailed`（起動の段で取り直すか、理由のファイル
         だけの根を渡す。D45 第18節の仮置き A3a-20 = B とその残り = B。知らせの行は起動の段が出す）。
+
+        `quiet` は、起動しない確かめ（`DISK_LOW` の解除の確かめ `_disk_enough_for_head`）から呼ぶ
+        とき。そのときは「渡さずに起動する」の知らせの行を出さない（起動しないので。PR #517 の
+        残りの小さい指摘）。返す値は変えない。
         """
         found = self._baseline_bucket()
         if found is None or self._baseline_copy_dir(card) is None:
@@ -9153,7 +9189,8 @@ class Runner:
         try:
             record = self._card_baseline(ctx, card, card.version)
         except (ToolFailure, OSError, ValueError) as exc:
-            ctx.notes.append(f"{card.card_id}: 比較の基準の実験を渡さずに起動する（{exc}）")
+            if not quiet:
+                ctx.notes.append(f"{card.card_id}: 比較の基準の実験を渡さずに起動する（{exc}）")
             return None
         if record is None or record.place != PLACE_AWS:
             return None

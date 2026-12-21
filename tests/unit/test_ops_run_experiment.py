@@ -136,6 +136,25 @@ def test_refuses_when_launch_json_exists(
     assert not marker.exists()
 
 
+def test_an_existing_screening_directory_does_not_block_the_launch(
+    dirs: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """前さばき（D46）が版 1 の run より先に版の置き場の `screening/` を作っても、包みは拒否せず、
+    その中身に触れない（決定 D46-P17・D46-L2。置き場を直す PR の仮置き）。"""
+    repo, worktree = dirs
+    _fake(monkeypatch, tmp_path, run_exit=0, viewer_exit=0)
+    screening = _version_dir(repo) / "screening"
+    (screening / "attempts" / "1").mkdir(parents=True)
+    (screening / "attempts" / "1" / "launch.json").write_text("{}\n")
+    (screening / "screening.json").write_text("{}\n")
+
+    assert re_mod.main(_args(repo, worktree, "--foreground")) == 0
+
+    assert json.loads((_version_dir(repo) / "launch.json").read_text())["mode"] == "foreground"
+    assert (screening / "screening.json").read_text() == "{}\n"
+    assert (screening / "attempts" / "1" / "launch.json").read_text() == "{}\n"
+
+
 def test_concurrent_launch_is_refused_while_first_is_preparing(
     dirs: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:

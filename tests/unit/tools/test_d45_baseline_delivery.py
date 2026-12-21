@@ -408,6 +408,34 @@ def test_without_a_research_bucket_nothing_is_handed_over(tmp_path: Path) -> Non
     assert not (rig.paths.state_dir / "baselines" / "share").exists()
 
 
+def test_the_disk_release_check_does_not_print_the_launch_without_baseline_line(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`DISK_LOW` の解除の確かめ（`_disk_enough_for_head`）は起動しないので、「比較の基準の実験を
+    渡さずに起動する」の知らせの行を出さない（PR #517 の残りの小さい指摘）。起動の段の同じ確かめ
+    （`_baseline_copy_plan` を `quiet` なしで呼ぶ）は今までどおり出す。返す計画は同じ。"""
+    rig = make_rig(tmp_path)
+    runner = rig.runner()
+    card = CardState(card_id=CARD_ID, mouth="human", phase="C3", taken_at="t", experiment="x")
+    state = GlobalState()
+    state.cards = [CARD_ID]
+    ctx = _Context(state=state, cards={CARD_ID: card}, now=rig.clock.now(), origin=rig.world.main)
+    monkeypatch.setattr(Runner, "_baseline_bucket", lambda self: (object(), "bucket"))
+    monkeypatch.setattr(Runner, "_baseline_copy_dir", lambda self, card: tmp_path / "copy")
+
+    def unreadable(self: Runner, ctx: _Context, card: CardState, version: int) -> None:
+        raise ToolFailure("カードの実験設定を読めない（人工）")
+
+    monkeypatch.setattr(Runner, "_card_baseline", unreadable)
+    assert runner._launch_queue(ctx) == [(card, "run")]
+    runner._disk_enough_for_head(ctx)
+    assert ctx.notes == []
+    assert runner._baseline_copy_plan(ctx, card) is None
+    assert [note for note in ctx.notes if "渡さずに起動する" in note] == [
+        f"{CARD_ID}: 比較の基準の実験を渡さずに起動する（カードの実験設定を読めない（人工））"
+    ]
+
+
 # --- 3. 実行器の 1 歩の中で上げる（仮置き A3a-3 = B） -----------------------------------------
 
 

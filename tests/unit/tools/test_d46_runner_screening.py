@@ -91,8 +91,13 @@ def _edit_card(rig: Rig, card: str, **fields: Any) -> None:
     path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
 
 
+def _base(rig: Rig, card: str = A) -> Path:
+    """Mac のカードの前さばきの置き場 = 版の置き場の `screening/`（決定 D46-P17・D46-L2）。"""
+    return rig.paths.version_dir(str(rig.card(card)["experiment"]), 1) / "screening"
+
+
 def _attempt_dir(rig: Rig, attempt: int, card: str = A) -> Path:
-    return rig.paths.screening_dir(card) / "attempts" / str(attempt)
+    return _base(rig, card) / "attempts" / str(attempt)
 
 
 def _screen_commands(rig: Rig) -> list[dict[str, Any]]:
@@ -272,7 +277,7 @@ def test_screening_runs_on_one_slot_and_its_summary_goes_to_the_state(rig: Rig) 
         "finished_at": result["finished_at"],
     }
     assert "screening" not in card["procs"]
-    base = rig.paths.screening_dir(A)
+    base = _base(rig)
     assert (base / "screening.json").read_bytes() == (directory / "screening.json").read_bytes()
     assert (base / "screening.md").is_file()
     after = rig.state()
@@ -618,3 +623,49 @@ def test_a_leftover_attempt_directory_is_skipped(rig: Rig, monkeypatch: pytest.M
 
 def test_the_runner_may_launch_the_screen_command() -> None:
     assert "screen" in ALLOWED_EXPERIMENT_COMMANDS
+
+
+# --- 置き場（決定 D46-P17・D46-L2。置き場を直す PR） ---
+
+
+def test_a_mac_card_screens_in_its_version_dir_and_not_in_the_runner_place(rig: Rig) -> None:
+    """Mac のカードは、試みごとの置き場も成果物の写しも版の置き場の `screening/` に置き、実行器の
+    置き場（PR 4 の置き場）には何も作らない。版 1 の run は同じ版の置き場で今までどおり起動する。"""
+    _until(rig, "CS2")
+    experiment = str(rig.card(A)["experiment"])
+    base = rig.paths.version_dir(experiment, 1) / "screening"
+    proc = rig.card(A)["procs"]["screening"]
+    assert Path(proc["state_dir"]) == base / "attempts" / "1"
+    _finish(rig)
+    rig.step()
+    assert _phase(rig) == "C4" and len(rig.wrapper.launched) == 1
+    assert json.loads((base / "screening.json").read_text(encoding="utf-8"))["attempt"] == 1
+    assert (base / "screening.md").is_file()
+    assert not rig.paths.screening_dir(A).exists()
+    assert not (rig.paths.runner_dir / "screening").exists()
+
+
+class _NoLocal:
+    """手元に版のディレクトリが無いカード（AWS のカード）の版のディレクトリの代わり。"""
+
+    def local_path(self) -> None:
+        return None
+
+
+def test_a_card_without_a_local_version_dir_keeps_the_runner_place(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """版のディレクトリの正本が手元に無いカード（AWS のカード）は、確認ページの答えが出るまで
+    PR 4 の置き場（実行器の置き場）のまま。手元に同じ名前の版のディレクトリを作らない。"""
+    with _no_launch(monkeypatch):
+        _until(rig, "CS1")
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            "tools.ops.research_runner.store.VersionStores.version_dir",
+            lambda self, card_id, experiment, version: _NoLocal(),
+        )
+        rig.step()
+    proc = rig.card(A)["procs"]["screening"]
+    assert Path(proc["state_dir"]) == rig.paths.screening_dir(A) / "attempts" / "1"
+    experiment = str(rig.card(A)["experiment"])
+    assert not rig.paths.version_dir(experiment, 1).exists()

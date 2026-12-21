@@ -41,9 +41,11 @@ __all__ = [
     "ARTIFACT_JSON",
     "ARTIFACT_MD",
     "ARTIFACT_SCHEMA",
+    "ATTEMPTS_DIR",
     "LAUNCH_RECORD",
     "MODE_DISPLAY_ONLY",
     "SCREENING_CONFIG_PATH",
+    "SCREENING_DIR",
     "ScreeningOutcome",
     "ScreeningSettings",
     "complete_launch_record",
@@ -64,6 +66,11 @@ SCREENING_CONFIG_PATH: Final = "configs/runner/screening.yaml"
 #: 扱いの形「表示だけ」（決定 D46-1 (a)）。
 MODE_DISPLAY_ONLY: Final = "display_only"
 _KEYS: Final = frozenset({"schema_version", "enabled", "mode", "line", "screening_version"})
+#: 版の置き場の下の前さばきのディレクトリの名前（`runs/experiments/<実験>/v1/screening/`。
+#: 決定 D46-P17）。
+SCREENING_DIR: Final = "screening"
+#: 試みごとの置き場の親（`<前さばきの置き場>/attempts/<試みの番号>/`。D46 §8.2・§9.1）。
+ATTEMPTS_DIR: Final = "attempts"
 #: 試みの置き場の起動の記録（今の run の包みの `launch.json` と同じ名前。D46 §8.2）。
 LAUNCH_RECORD: Final = "launch.json"
 #: 前さばきのコマンドの成果物（`odyssey-fx experiment screen`。実装 PR 2）。
