@@ -298,7 +298,7 @@ def test_the_weekly_line_breaks_the_discards_down_by_reason() -> None:
     )
     assert "捨てたカード 4（検査に落ちた 2・空きを超えた 1・理由の記録なし 1）" in body
     quiet = weekly_body(start="a", end="b", counts=WeeklyCounts())
-    assert "捨てたカード 0、種類ごとの数" in quiet
+    assert "捨てたカード 0、受け取った兄弟 0 組・0 枚、種類ごとの数" in quiet
 
 
 def test_the_weekly_ideator_line_has_the_kind_counts() -> None:

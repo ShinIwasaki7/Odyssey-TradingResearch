@@ -704,6 +704,9 @@ class WeeklyCounts:
     ideator_runs: int = 0
     cards_written: int = 0
     cards_discarded: int = 0
+    #: その週に受け取った兄弟のカードの組と枚数（D47 §11.5 の PR4-18。書いたカードの内数）。
+    sibling_groups: int = 0
+    sibling_cards: int = 0
     #: 捨てたカードの理由ごとの件数（D47 §9。識別子は `ideas.DISCARD_REASONS`）。理由を書いていない
     #: 古い出来事の分は「理由の記録なし」に出す。
     discard_reasons: Mapping[str, int] | None = None
@@ -811,6 +814,7 @@ def weekly_body(*, start: str, end: str, counts: WeeklyCounts) -> str:
         f"止まり: 新しく {sum(stops.values())}（{stop_items}）、{waiting}",
         f"発想役: 起動 {counts.ideator_runs}、書いたカード {counts.cards_written}、"
         f"捨てたカード {counts.cards_discarded}{_discard_breakdown(counts)}"
+        f"、受け取った兄弟 {counts.sibling_groups} 組・{counts.sibling_cards} 枚"
         f"{_idea_kinds(counts.idea_kinds or {})}",
         *_unwritable_lines(counts),
         f"ディスク: 空き {counts.disk_free_gb:.1f} GB、自動で消した {counts.deleted_files}・"

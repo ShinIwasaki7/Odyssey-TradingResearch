@@ -13,13 +13,15 @@
   D47-5）。
 - **捨てた理由**（D47 §9 の週の要約の行、§11.1 の 4）: 発想役のカードの受け取りで捨てた理由の
   識別子（`DISCARD_REASONS`）。止まりの理由ではない（止まりは増やさない）。
-- **兄弟の決まり**（D47 §6.2・§6.3・表 2、決定 D47-6・D47-P6・D47-P9。D47 実装 PR 4）: 発想役は
-  同じ発想の別の作り方（兄弟のカード）に、起動の中だけの組の名前（`GROUP_FIELD`）を書く。実行器は
-  受け取りで、空き → 今の検査 1〜6 → 兄弟の決まりの順に当てる（`plan_siblings`）。組の枚数は発想役
-  が書いた枚数で見て、決まりに外れた組は組のカードを全部捨てる（理由 `DISCARD_SIBLING_RULE`）。
-  検査で減って 1 枚になった組は「作り方 1 つ」として受け取る。組の名前は検査の前に外し
-  （`strip_group`）、受け取った組には発想の識別子を付ける（`with_idea_id`。識別子の形は確認ページの
-  答えの後に足す）。
+- **兄弟の決まり**（D47 §6.2・§6.3・表 2、決定 D47-6・D47-P6・D47-P9、D47 §11.5 の決定。D47
+  実装 PR 4）: 発想役は同じ発想の別の作り方（兄弟のカード）に、起動の中だけの組の名前
+  （`GROUP_FIELD`）を書く。実行器は受け取りで、空き → 今の検査 1〜6 → 兄弟の決まりの順に当てる
+  （`plan_siblings`）。組の枚数は発想役が書いた枚数で見る。兄弟は同じ通貨・同じ種類の札・同じ理由の
+  文を持ち、兄弟どうしの配線（重なりの検査と同じ要約の値）が違う（PR4-3 = B）。決まりに外れた組は
+  組のカードを全部捨てる（理由 `DISCARD_SIBLING_RULE`。PR4-4 = A）。検査で減って 1 枚になった組は
+  「作り方 1 つ」として受け取る。組の名前は検査の前に外し（`strip_group`）、受け取った組には発想の
+  識別子 `ideator-<起動の時刻を英小文字に>-<組の名前>` を付ける（`idea_id_of`・`with_idea_id`。
+  PR4-2 = A）。
 - **書けない種類**（D47 §5.4、決定 D47-P10、§11.1 の 6）: 発想役は `out/unwritable_kinds.yaml` に
   「種類」と「足りない部品（普通のトレードの言葉。数字なし）」を書ける。実行器は形を検査し、起動ごとに
   版管理の外の `runs/runner/unwritable_kinds/<起動>.json` に残し、週の要約に出す。形が合わなければ
@@ -48,6 +50,7 @@ from tools.ops.hypothesis_cards.card import (
     RATIONALE_SCHEMA_VERSION,
     has_digit,
 )
+from tools.ops.hypothesis_cards.normalize import NormalizationError, rule_digest
 from tools.ops.hypothesis_cards.repo import CARD_PLACES, HYPOTHESES_DIR, RepoView, ToolFailure
 from tools.ops.research_runner.state import parse_time
 
@@ -59,6 +62,7 @@ __all__ = [
     "DISCARD_SIBLING_RULE",
     "GROUP_FIELD",
     "GROUP_PATTERN",
+    "IDEA_ID_PREFIX",
     "MISSING_TEXT_LIMIT",
     "RECENT_LIMIT",
     "SIBLINGS_MAX",
@@ -72,6 +76,7 @@ __all__ = [
     "Unwritable",
     "UnwritableRecord",
     "ai_kind_cards",
+    "idea_id_of",
     "ideas_of",
     "kind_counts",
     "kinds_for_launch",
@@ -97,7 +102,7 @@ UNWRITABLE_DIR: Final = "unwritable_kinds"
 MISSING_TEXT_LIMIT: Final = 200
 #: 捨てた理由の識別子（D47 §9 の週の要約の「理由ごとの件数」、§11.1 の 4）。並びは §9 の
 #: 「形が合わない・兄弟の決まり・空きを超えた」の順（週の要約の並び）。兄弟の決まりの理由は
-#: 検査ごとに分けず 1 つにまとめる（D47 実装 PR 4 の仮置き。PR3-2 で分けない形に合わせる）。
+#: 検査ごとに分けず 1 つにまとめる（D47 §11.5 の PR4-10。PR3-2 で分けない形に合わせる）。
 DISCARD_CHECK_FAILED: Final = "CHECK_FAILED"
 DISCARD_SIBLING_RULE: Final = "SIBLING_RULE"
 DISCARD_OVER_CAPACITY: Final = "OVER_CAPACITY"
@@ -108,14 +113,18 @@ DISCARD_LABELS: Final[Mapping[str, str]] = {
     DISCARD_OVER_CAPACITY: "空きを超えた",
 }
 #: 発想役が兄弟のカードに書く、起動の中だけの組の名前の欄と形（D47 §6.2。欄の名前と形は D47 実装
-#: PR 4 の仮置き）。実行器が検査の前に外すので、main のカードには残らない。
+#: PR 4。D47 §11.5 の PR4-8・PR4-9）。実行器が検査の前に外すので、main のカードには残らない。
 GROUP_FIELD: Final = "idea_group"
 GROUP_PATTERN: Final = re.compile(r"g[1-9]")
-#: 兄弟の枚数（D47 §6.2、決定 D47-P9）。発想役が書いた枚数で見る（D47 実装 PR 4 の仮置き）。
+#: 兄弟の枚数（D47 §6.2、決定 D47-P9）。発想役が書いた枚数で見る（D47 §11.5 の PR4-11）。
 SIBLINGS_MIN: Final = 2
 SIBLINGS_MAX: Final = 3
-#: 兄弟が同じでなければならない項目（D47 §6.2: 同じ種類の札・同じ理由の文）。
-_SIBLING_SAME: Final = ("idea_kind", "rationale")
+#: 兄弟が同じでなければならない項目（D47 §6.2: 同じ種類の札・同じ理由の文。通貨は D47 §11.5 の
+#: PR4-3 = B）。通貨はカードの `symbol` の欄で比べる（D47 §11.5 の仮置き PR4-P8）。
+_SIBLING_SAME: Final = ("symbol", "idea_kind", "rationale")
+#: 発想の識別子の頭（D47 §11.5 の PR4-2 = A。書けない種類の記録の起動の名前と同じ頭）。
+IDEA_ID_PREFIX: Final = "ideator-"
+_STAMP: Final = "%Y%m%dT%H%M%SZ"
 _UNWRITABLE_KEYS: Final = frozenset({"schema_version", "kinds"})
 _ENTRY_KEYS: Final = frozenset({"idea_kind", "missing"})
 _SPACE: Final = re.compile(r"\s+")
@@ -331,26 +340,62 @@ def with_idea_id(raw: bytes, idea_id: str) -> bytes | None:
 
 
 def sibling_problems(raws: Sequence[bytes]) -> tuple[str, ...]:
-    """受け取った兄弟どうしで、同じでなければならない項目（種類の札・理由の文）の違い。
+    """受け取った兄弟どうしの決まりの外れ（D47 §6.2、§11.5 の PR4-3 = B）。
 
-    理由の文は 3 つの文がそのまま同じか（D47 §6.2「バイト列で同じ」）を見る。1 枚なら違いは無い。
+    - 同じでなければならない項目（通貨・種類の札・理由の文）の違い。理由の文は 3 つの文がそのまま
+      同じか（D47 §6.2「バイト列で同じ」）を見る。
+    - 兄弟どうしの配線が同じ（値だけの違い）。今の重なりの検査と同じ要約の値（`rule_digest`）で
+      比べる（D47 §6.3）。要約を作れない戦略も外れとする。
+    1 枚なら外れは無い。
     """
+    if len(raws) < 2:
+        return ()
     cards = [_light_card(raw) for raw in raws]
     if any(card is None for card in cards):
         return ("兄弟のカードを読めない",)
+    read = [card for card in cards if card is not None]
     problems: list[str] = []
     for key in _SIBLING_SAME:
-        values = [card.get(key) for card in cards if card is not None]
+        values = [card.get(key) for card in read]
         if any(value != values[0] for value in values[1:]):
             problems.append(f"兄弟で `{key}` が違う")
+    digests: list[str] = []
+    for card in read:
+        strategy = card.get("strategy")
+        try:
+            if not isinstance(strategy, Mapping):
+                raise NormalizationError("`strategy` が mapping でない")
+            digests.append(rule_digest(strategy))
+        except NormalizationError:
+            problems.append("兄弟の戦略の配線を比べられない")
+            return tuple(problems)
+    if len(set(digests)) != len(digests):
+        problems.append("兄弟どうしで配線が同じ（値だけの違い）")
     return tuple(problems)
+
+
+def idea_id_of(started_at: object, group: str) -> str | None:
+    """発想の識別子（D47 §6.2、§11.5 の PR4-2 = A）: `ideator-<起動の時刻を英小文字に>-<組の名前>`。
+
+    起動の時刻は、実行器が発想役を起動する前に状態に保存した時刻（`started_at`）。読めなければ
+    `None`（今の時刻で代えない。起動し直しで値が変わらないように。D47 §11.5 の PR4-19）。
+    """
+    if not isinstance(started_at, str) or GROUP_PATTERN.fullmatch(group) is None:
+        return None
+    try:
+        stamp = parse_time(started_at).strftime(_STAMP).lower()
+    except ValueError:
+        return None
+    value = f"{IDEA_ID_PREFIX}{stamp}-{group}"
+    return value if IDEA_ID_PATTERN.fullmatch(value) is not None else None
 
 
 @dataclass(frozen=True, slots=True)
 class AcceptedCard:
     """受け取ったカード 1 枚（`raw` は組の欄を外し、識別子を付け替えた後の、検査に通したバイト列）。
 
-    `group` は組の名前（兄弟でなければ `None`）。発想の識別子はまだ付けていない。
+    `group` は組の名前（兄弟でなければ `None`）。発想の識別子は呼び出し側が付ける
+    （`with_idea_id`）。
     """
 
     card_id: str
