@@ -13,6 +13,13 @@
   D47-5）。
 - **捨てた理由**（D47 §9 の週の要約の行、§11.1 の 4）: 発想役のカードの受け取りで捨てた理由の
   識別子（`DISCARD_REASONS`）。止まりの理由ではない（止まりは増やさない）。
+- **兄弟の決まり**（D47 §6.2・§6.3・表 2、決定 D47-6・D47-P6・D47-P9。D47 実装 PR 4）: 発想役は
+  同じ発想の別の作り方（兄弟のカード）に、起動の中だけの組の名前（`GROUP_FIELD`）を書く。実行器は
+  受け取りで、空き → 今の検査 1〜6 → 兄弟の決まりの順に当てる（`plan_siblings`）。組の枚数は発想役
+  が書いた枚数で見て、決まりに外れた組は組のカードを全部捨てる（理由 `DISCARD_SIBLING_RULE`）。
+  検査で減って 1 枚になった組は「作り方 1 つ」として受け取る。組の名前は検査の前に外し
+  （`strip_group`）、受け取った組には発想の識別子を付ける（`with_idea_id`。識別子の形は確認ページの
+  答えの後に足す）。
 - **書けない種類**（D47 §5.4、決定 D47-P10、§11.1 の 6）: 発想役は `out/unwritable_kinds.yaml` に
   「種類」と「足りない部品（普通のトレードの言葉。数字なし）」を書ける。実行器は形を検査し、起動ごとに
   版管理の外の `runs/runner/unwritable_kinds/<起動>.json` に残し、週の要約に出す。形が合わなければ
@@ -24,6 +31,7 @@ from __future__ import annotations
 import json
 import os
 import re
+from collections import Counter
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
@@ -48,12 +56,19 @@ __all__ = [
     "DISCARD_LABELS",
     "DISCARD_OVER_CAPACITY",
     "DISCARD_REASONS",
+    "DISCARD_SIBLING_RULE",
+    "GROUP_FIELD",
+    "GROUP_PATTERN",
     "MISSING_TEXT_LIMIT",
     "RECENT_LIMIT",
+    "SIBLINGS_MAX",
+    "SIBLINGS_MIN",
     "UNWRITABLE_DIR",
     "UNWRITABLE_OUTPUT",
+    "AcceptedCard",
     "Idea",
     "KindCard",
+    "SiblingPlan",
     "Unwritable",
     "UnwritableRecord",
     "ai_kind_cards",
@@ -62,8 +77,13 @@ __all__ = [
     "kinds_for_launch",
     "kinds_prompt",
     "parse_unwritable",
+    "plan_siblings",
+    "read_group",
     "read_unwritable_records",
     "recent_kinds",
+    "sibling_problems",
+    "strip_group",
+    "with_idea_id",
     "write_unwritable_record",
 ]
 
@@ -75,15 +95,27 @@ UNWRITABLE_OUTPUT: Final = "unwritable_kinds.yaml"
 UNWRITABLE_DIR: Final = "unwritable_kinds"
 #: 足りない部品の文の長さの上限（文字。週の要約の大きさを抑える。本 PR の仮置き）。
 MISSING_TEXT_LIMIT: Final = 200
-#: 捨てた理由の識別子（D47 §9 の週の要約の「理由ごとの件数」、§11.1 の 4）。兄弟の決まりの理由は
-#: 実装 PR 4 で足す。
+#: 捨てた理由の識別子（D47 §9 の週の要約の「理由ごとの件数」、§11.1 の 4）。並びは §9 の
+#: 「形が合わない・兄弟の決まり・空きを超えた」の順（週の要約の並び）。兄弟の決まりの理由は
+#: 検査ごとに分けず 1 つにまとめる（D47 実装 PR 4 の仮置き。PR3-2 で分けない形に合わせる）。
 DISCARD_CHECK_FAILED: Final = "CHECK_FAILED"
+DISCARD_SIBLING_RULE: Final = "SIBLING_RULE"
 DISCARD_OVER_CAPACITY: Final = "OVER_CAPACITY"
-DISCARD_REASONS: Final = (DISCARD_CHECK_FAILED, DISCARD_OVER_CAPACITY)
+DISCARD_REASONS: Final = (DISCARD_CHECK_FAILED, DISCARD_SIBLING_RULE, DISCARD_OVER_CAPACITY)
 DISCARD_LABELS: Final[Mapping[str, str]] = {
     DISCARD_CHECK_FAILED: "検査に落ちた",
+    DISCARD_SIBLING_RULE: "兄弟の決まりに外れた",
     DISCARD_OVER_CAPACITY: "空きを超えた",
 }
+#: 発想役が兄弟のカードに書く、起動の中だけの組の名前の欄と形（D47 §6.2。欄の名前と形は D47 実装
+#: PR 4 の仮置き）。実行器が検査の前に外すので、main のカードには残らない。
+GROUP_FIELD: Final = "idea_group"
+GROUP_PATTERN: Final = re.compile(r"g[1-9]")
+#: 兄弟の枚数（D47 §6.2、決定 D47-P9）。発想役が書いた枚数で見る（D47 実装 PR 4 の仮置き）。
+SIBLINGS_MIN: Final = 2
+SIBLINGS_MAX: Final = 3
+#: 兄弟が同じでなければならない項目（D47 §6.2: 同じ種類の札・同じ理由の文）。
+_SIBLING_SAME: Final = ("idea_kind", "rationale")
 _UNWRITABLE_KEYS: Final = frozenset({"schema_version", "kinds"})
 _ENTRY_KEYS: Final = frozenset({"idea_kind", "missing"})
 _SPACE: Final = re.compile(r"\s+")
@@ -226,6 +258,178 @@ def kinds_for_launch(
     except (ToolFailure, KeyError) as exc:
         return kinds_prompt(counts, None), f"{type(exc).__name__}: {exc}"
     return kinds_prompt(counts, recent), None
+
+
+# --- 兄弟の決まり（D47 §6.2・§6.3・表 2） ---------------------------------------------------------
+
+_GROUP_LINE: Final = re.compile(rf"^{GROUP_FIELD}:[^\n]*\n", re.MULTILINE)
+
+
+def read_group(raw: bytes) -> tuple[str | None, str | None]:
+    """発想役のカードの組の名前と、形の問題（無ければ `None`）。
+
+    組の欄が無い・カードが読めない（今の検査が落とす）ときは `(None, None)`。欄があり形が合わない
+    ときは `(None, 問題)`（書式の不合格として捨てる）。
+    """
+    data = _light_card(raw)
+    if data is None or GROUP_FIELD not in data:
+        return None, None
+    value = data[GROUP_FIELD]
+    if not isinstance(value, str) or GROUP_PATTERN.fullmatch(value) is None:
+        return None, f"`{GROUP_FIELD}` の形が合わない（{GROUP_PATTERN.pattern}）"
+    return value, None
+
+
+def _same_except(before: Mapping[str, Any], after: Mapping[str, Any], key: str) -> bool:
+    return {k: v for k, v in before.items() if k != key} == {
+        k: v for k, v in after.items() if k != key
+    }
+
+
+def strip_group(raw: bytes) -> bytes | None:
+    """組の欄の行（最上位の 1 行）を外したバイト列。外した後に読み直して、組の欄のほかが変わらない
+    ことを確かめる（確かめられなければ `None`）。"""
+    data = _light_card(raw)
+    if data is None or GROUP_FIELD not in data:
+        return None
+    stripped, count = _GROUP_LINE.subn("", raw.decode("utf-8"), count=1)
+    after = _light_card(stripped.encode("utf-8"))
+    if (
+        count != 1
+        or after is None
+        or set(after) != set(data) - {GROUP_FIELD}
+        or not _same_except(data, after, GROUP_FIELD)
+    ):
+        return None
+    return stripped.encode("utf-8")
+
+
+def with_idea_id(raw: bytes, idea_id: str) -> bytes | None:
+    """カードの最後に発想の識別子の行を 1 行足したバイト列（D47 §6.2）。
+
+    識別子の形は書式の検査の形（`IDEA_ID_PATTERN`）だけを見る。既に識別子か組の欄がある・読み直して
+    足した行のほかが変わったときは `None`。
+    """
+    data = _light_card(raw)
+    if (
+        data is None
+        or "idea_id" in data
+        or GROUP_FIELD in data
+        or IDEA_ID_PATTERN.fullmatch(idea_id) is None
+    ):
+        return None
+    text = raw.decode("utf-8")
+    if not text.endswith("\n"):
+        text += "\n"
+    added = f'{text}idea_id: "{idea_id}"\n'.encode()
+    after = _light_card(added)
+    if after is None or after.get("idea_id") != idea_id or not _same_except(data, after, "idea_id"):
+        return None
+    if set(after) != set(data) | {"idea_id"}:
+        return None
+    return added
+
+
+def sibling_problems(raws: Sequence[bytes]) -> tuple[str, ...]:
+    """受け取った兄弟どうしで、同じでなければならない項目（種類の札・理由の文）の違い。
+
+    理由の文は 3 つの文がそのまま同じか（D47 §6.2「バイト列で同じ」）を見る。1 枚なら違いは無い。
+    """
+    cards = [_light_card(raw) for raw in raws]
+    if any(card is None for card in cards):
+        return ("兄弟のカードを読めない",)
+    problems: list[str] = []
+    for key in _SIBLING_SAME:
+        values = [card.get(key) for card in cards if card is not None]
+        if any(value != values[0] for value in values[1:]):
+            problems.append(f"兄弟で `{key}` が違う")
+    return tuple(problems)
+
+
+@dataclass(frozen=True, slots=True)
+class AcceptedCard:
+    """受け取ったカード 1 枚（`raw` は組の欄を外し、識別子を付け替えた後の、検査に通したバイト列）。
+
+    `group` は組の名前（兄弟でなければ `None`）。発想の識別子はまだ付けていない。
+    """
+
+    card_id: str
+    raw: bytes
+    group: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class SiblingPlan:
+    """発想役の 1 回の起動の受け取りの結果（受け取った順のカードと、捨てた理由ごとの件数）。"""
+
+    accepted: tuple[AcceptedCard, ...]
+    reasons: Mapping[str, int]
+
+    def groups(self) -> dict[str, tuple[AcceptedCard, ...]]:
+        """組の名前 → 受け取った兄弟（1 枚の組は「作り方 1 つ」。表 2 の I0 の E1）。"""
+        found: dict[str, list[AcceptedCard]] = {}
+        for card in self.accepted:
+            if card.group is not None:
+                found.setdefault(card.group, []).append(card)
+        return {group: tuple(cards) for group, cards in found.items()}
+
+
+def plan_siblings(
+    written: Sequence[bytes],
+    capacity: int,
+    check: Callable[[bytes, Mapping[str, bytes]], tuple[str, bytes] | None],
+) -> SiblingPlan:
+    """発想役のカード（`out/cards/` の順）を、空き → 今の検査 1〜6 → 兄弟の決まりの順に受け取る。
+
+    - 組の欄の形が合わない・外せないカードは検査に落ちたものとして捨てる。
+    - 組の枚数は発想役が書いた枚数で見る。`SIBLINGS_MIN`〜`SIBLINGS_MAX` 枚でない組は、空きに数えず
+      組ごと捨てる。
+    - 残りは今までどおり空きまで、`check`（組の欄を外したバイト列と受け取り済みのカード → 識別子と
+      バイト列、落ちれば `None`。実行器の第3.5節の 1〜6）を当てる。
+    - 受け取った兄弟の種類の札か理由の文が違えば、その組の受け取ったカードを全部捨てる（空いた枠は
+      埋め直さない）。検査で減って 1 枚になった組は「作り方 1 つ」として受け取る。
+    """
+    reasons: dict[str, int] = {}
+
+    def drop(reason: str) -> None:
+        reasons[reason] = reasons.get(reason, 0) + 1
+
+    bodies: list[tuple[str | None, bytes]] = []
+    for raw in written:
+        group, problem = read_group(raw)
+        if problem is not None:
+            drop(DISCARD_CHECK_FAILED)
+            continue
+        body = raw if group is None else strip_group(raw)
+        if body is None:
+            drop(DISCARD_CHECK_FAILED)
+            continue
+        bodies.append((group, body))
+    sizes = Counter(group for group, _ in bodies if group is not None)
+    broken = {group for group, size in sizes.items() if not SIBLINGS_MIN <= size <= SIBLINGS_MAX}
+    accepted: dict[str, AcceptedCard] = {}
+    for group, body in bodies:
+        if group in broken:
+            drop(DISCARD_SIBLING_RULE)
+            continue
+        if len(accepted) >= capacity:
+            drop(DISCARD_OVER_CAPACITY)
+            continue
+        result = check(body, {card_id: card.raw for card_id, card in accepted.items()})
+        if result is None:
+            drop(DISCARD_CHECK_FAILED)
+            continue
+        accepted[result[0]] = AcceptedCard(result[0], result[1], group)
+    members: dict[str, list[str]] = {}
+    for card in accepted.values():
+        if card.group is not None:
+            members.setdefault(card.group, []).append(card.card_id)
+    for card_ids in members.values():
+        if sibling_problems([accepted[card_id].raw for card_id in card_ids]):
+            for card_id in card_ids:
+                del accepted[card_id]
+                drop(DISCARD_SIBLING_RULE)
+    return SiblingPlan(tuple(accepted.values()), dict(sorted(reasons.items())))
 
 
 # --- 書けない種類（D47 §5.4） -------------------------------------------------------------------
