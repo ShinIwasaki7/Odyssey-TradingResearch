@@ -66,6 +66,7 @@ __all__ = [
     "accepted_missing_component",
     "apply_change",
     "initial_state",
+    "missing_component_text",
     "parse_change",
 ]
 
@@ -313,8 +314,20 @@ def accepted_missing_component(change: Change) -> str | None:
     問い・選択肢は同じで、issue に足すのは「分析役の理由」の行だけ。D49 §5.5 の 3）。
     中身の良し悪しは見ない。
     """
-    value = change.missing_component
-    if change.decision != "AMBIGUOUS" or change.reason_id != NEEDS_COMPONENT or value is None:
+    if change.decision != "AMBIGUOUS":
+        return None
+    return missing_component_text(change.reason_id, change.missing_component)
+
+
+def missing_component_text(reason_id: object, value: object) -> str | None:
+    """`accepted_missing_component` の中身（読んだ値のまま当てる形）。理由の識別子が
+    `NEEDS_COMPONENT` で、値が受け取れる文のときだけ、空白をまとめた文を返す。
+
+    実行器は、変更の提案をメモの識別子の埋め込みで書き直す前にもこれを当て、受け取れない値
+    （文字列でない値・数字入りの文など）を提案から外す（書き直しで提案全体が読めなくならない
+    ように。PR #525 の Codex 3 巡目）。
+    """
+    if reason_id != NEEDS_COMPONENT or not isinstance(value, str):
         return None
     if plain_problems(value, MISSING_COMPONENT_KEY):
         return None

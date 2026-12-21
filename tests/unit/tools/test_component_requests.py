@@ -409,3 +409,46 @@ def test_an_unwritable_output_place_is_a_failure(
 ) -> None:
     monkeypatch.chdir(_repo(tmp_path, _sample()))
     assert main(["page", "--as-of", "2026-12-21", str(tmp_path / "no_dir" / "page.html")]) == 1
+
+
+_LOADER_BREAKERS: Final = {
+    "bad_day": "schema_version: 1\nitems:\n  - id: R-0001\n    dates: {requested: 2026-13-01}\n",
+    "bad_time": "schema_version: 1\nitems: []\nx: 2026-02-30 10:00:00\n",
+    "bad_hour": "schema_version: 1\nitems: []\nx: 2026-01-01T25:00:00Z\n",
+    "bad_offset": "schema_version: 1\nitems: []\nx: 2026-01-01T01:00:00+99:00\n",
+    "deep_list": "schema_version: 1\nitems: " + "[" * 5000 + "]" * 5000 + "\n",
+    "deep_map": "schema_version: 1\nitems: " + "{a: " * 3000 + "1" + "}" * 3000 + "\n",
+    "huge_int": "schema_version: 1\nitems: " + "9" * 5000 + "\n",
+    "int_tag": "schema_version: 1\nitems: !!int abc\n",
+    "float_tag": "schema_version: 1\nitems: !!float abc\n",
+    "timestamp_tag": "schema_version: 1\nitems: !!timestamp abc\n",
+    "bool_tag": "schema_version: 1\nitems: !!bool abc\n",
+    "binary_tag": "schema_version: 1\nitems: !!binary '@'\n",
+    "python_tag": "schema_version: 1\nitems: !!python/object:os.system x\n",
+    "duplicate_key": "schema_version: 1\nitems: []\nitems: []\n",
+    "anchor_alias": "schema_version: 1\nx: &a 1\nitems: *a\n",
+    "merge_key": "schema_version: 1\nitems: []\nx: {<<: {a: 1}}\n",
+    "number_key": "schema_version: 1\nitems: []\n1: 2\n",
+    "sexagesimal_version": "schema_version: 1:00\nitems: []\n",
+    "tab": "schema_version: 1\n\titems: []\n",
+    "empty": "",
+    "only_comment": "# 何も無い\n",
+}
+
+
+@pytest.mark.parametrize("name", sorted(_LOADER_BREAKERS))
+def test_the_commands_report_any_yaml_breakage_as_problems(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], name: str
+) -> None:
+    """YAML の読み込みそのものが出しうる例外（日付・時刻の構築、深い入れ子、大きすぎる数、型の札、
+    重なった鍵、アンカーと別名など）も、命令の入口から通して落ちずに問題の一覧になる（PR #525 の
+    Codex 3 巡目）。"""
+    path = tmp_path / REQUESTS_PATH
+    path.parent.mkdir(parents=True)
+    path.write_text(_LOADER_BREAKERS[name], encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    assert main(["check"]) == 1
+    assert "不合格" in capsys.readouterr().out
+    out = tmp_path / "page.html"
+    assert main(["page", "--as-of", "2026-12-21", str(out)]) == 1
+    assert not out.exists()

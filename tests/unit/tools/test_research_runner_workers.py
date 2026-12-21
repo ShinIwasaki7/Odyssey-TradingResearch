@@ -1122,3 +1122,117 @@ def test_an_ambiguous_change_carries_the_missing_component(
     assert isinstance(output, ChangeOutput)
     assert (output.decision, output.reason) == ("AMBIGUOUS", "NEEDS_COMPONENT")
     assert output.missing_component == expected
+
+
+# --- 足りない部品の文: 実際の受け取りの経路（PR #525 の Codex 3 巡目） ----------------------------
+
+#: YAML が文字列以外として読む値・受け取れない文と、受け取れる文（最後の 1 つ）。
+_MISSING_VALUES: Final = (
+    (".nan", None),
+    (".inf", None),
+    ("-.inf", None),
+    ("2026-12-01", None),
+    ("2026-12-01 10:00:00", None),
+    ("7", None),
+    ("1.5", None),
+    ("true", None),
+    ("null", None),
+    ("[時刻の条件]", None),
+    ("{条件: 時刻}", None),
+    ('"' + "長" * 201 + '"', None),
+    ('"鳴る\\a条件"', None),
+    ("朝 9 時の後だけ取引を許す条件", None),
+    ('""', None),
+    ("時刻で取引を許す条件", "時刻で取引を許す条件"),
+)
+
+
+def _ambiguous_yaml(value: str, *, decision: str = "AMBIGUOUS") -> bytes:
+    head = f"schema_version: 1\ncard: {CARD_ID}\nfrom_version: 1\ndecision: {decision}\n"
+    if decision == "AMBIGUOUS":
+        head += "reason_id: NEEDS_COMPONENT\n"
+    else:
+        head += (
+            "change_kind: PARAMETERS\noperations:\n  - op: set_axis_values\n"
+            "    instance: slow_ema\n    parameter: period\n    values: [60, 80]\n"
+            "reason: 長い側を短くする\nprediction: 取引が増える\n"
+        )
+    return f"{head}missing_component: {value}\n".encode()
+
+
+def _poll_change(world: World, raw: bytes) -> Any:
+    request, bundle = _launch(world, "analyst_change")
+    (bundle / "out" / "analysis_memo.md").write_bytes(MEMO)
+    (bundle / "out" / "change.yaml").write_bytes(raw)
+    _finish(world, request)
+    return world.workers.poll(request)
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"), _MISSING_VALUES, ids=[v for v, _ in _MISSING_VALUES]
+)
+def test_any_missing_component_value_keeps_the_ambiguous_stop(
+    world: World, value: str, expected: str | None
+) -> None:
+    """どんな値でも、作業役の結果は FAILED にならず、受け取れない値は文だけを捨てて同じ止まり
+    （`AMBIGUOUS`・`NEEDS_COMPONENT`）になる（D49 §5.5 の 3・PR2-P11）。"""
+    poll = _poll_change(world, _ambiguous_yaml(value))
+    assert poll.status is WorkerStatus.DONE, poll.reason
+    output = poll.output
+    assert isinstance(output, ChangeOutput)
+    assert (output.decision, output.reason, output.missing_component) == (
+        "AMBIGUOUS",
+        "NEEDS_COMPONENT",
+        expected,
+    )
+    # 受け取った提案のバイト列にも、捨てた値は残らない。
+    assert (b"missing_component" in output.raw) == (expected is not None)
+
+
+@pytest.mark.parametrize("value", ["時刻で取引を許す条件", "朝 9 時の条件"])
+def test_a_missing_component_on_a_change_is_still_out_of_rules(world: World, value: str) -> None:
+    """`CHANGE` の提案にこの欄があるときは、今までどおり書式に無い項目として規則の外。"""
+    poll = _poll_change(world, _ambiguous_yaml(value, decision="CHANGE"))
+    assert (poll.status, poll.reason) == (WorkerStatus.REJECTED, "CHANGE_OUT_OF_RULES")
+
+
+def test_a_non_text_missing_component_on_a_change_fails_like_any_unknown_field(
+    world: World,
+) -> None:
+    """`CHANGE` の提案の文字列でない値は、ほかの書式に無い項目の文字列でない値と同じ扱い（今の動き。
+    この PR では変えない）。"""
+    with_field = _poll_change(world, _ambiguous_yaml(".nan", decision="CHANGE"))
+    other = _poll_change(
+        world,
+        _ambiguous_yaml(".nan", decision="CHANGE").replace(
+            b"missing_component:", b"unknown_field:"
+        ),
+    )
+    assert with_field.status is other.status
+    assert with_field.reason == other.reason
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [(".nan", None), ("2026-12-01", None), ("時刻で取引を許す条件", "時刻で取引を許す条件")],
+)
+def test_the_received_change_reaches_the_stop_issue(
+    world: World, tmp_path: Path, value: str, expected: str | None
+) -> None:
+    """作業役の出力の検査 → メモの識別子の埋め込み → 提案の検査 → 止まりの issue の本文まで通す。"""
+    from tests.unit.tools.test_research_runner_flow import QUEUE, _run_version, _until
+    from tests.unit.tools.test_research_runner_flow import _launch as launch_card
+
+    output = _poll_change(world, _ambiguous_yaml(value)).output
+    assert isinstance(output, ChangeOutput)
+    rig = make_rig(tmp_path / "rig")
+    rig.world.put_on_main({QUEUE: card_bytes(card_data())})
+    rig.workers.add("analyst_change", output)
+    launch_card(rig)
+    _run_version(rig, 1)
+    _until(rig, "C13")
+    body = rig.world.issue_for("AMBIGUOUS_RULE").body
+    assert "分析役の理由: NEEDS_COMPONENT" in body
+    assert ("足りない部品: " in body) == (expected is not None)
+    if expected is not None:
+        assert f"足りない部品: {expected}\n" in body

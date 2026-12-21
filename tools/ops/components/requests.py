@@ -334,6 +334,11 @@ def parse_requests(text: str, *, name: str = REQUESTS_PATH) -> tuple[RequestList
         data = load_yaml_mapping(Path(name), text=text)
     except ConfigError as exc:
         return None, [f"YAML として読めない: {exc}"]
+    except (ValueError, TypeError, KeyError, AttributeError, RecursionError) as exc:
+        # YAML の読み込みの途中の値の構築（引用符の無い不正な日付・`!!int abc` など）と、とても深い
+        # 入れ子は `ConfigError` に包まれずに出る。これも問題の一覧にする（PR #525 の
+        # Codex 3 巡目）。
+        return None, [f"YAML として読めない: {type(exc).__name__}: {exc}"]
     problems: list[str] = []
     if set(data) != _TOP_KEYS:
         return None, ["最上位の項目が schema_version と items でない"]
