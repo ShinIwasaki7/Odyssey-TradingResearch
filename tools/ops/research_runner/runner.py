@@ -214,15 +214,18 @@ from tools.ops.research_runner.final_copy import (
 )
 from tools.ops.research_runner.ideas import (
     DISCARD_CHECK_FAILED,
-    DISCARD_OVER_CAPACITY,
     UNWRITABLE_DIR,
+    SiblingPlan,
     UnwritableRecord,
     ai_kind_cards,
+    idea_id_of,
     ideas_of,
     kind_counts,
     kinds_for_launch,
     parse_unwritable,
+    plan_siblings,
     read_unwritable_records,
+    with_idea_id,
     write_unwritable_record,
 )
 from tools.ops.research_runner.intake import full_mouths, mouth_limits, mouth_of_card
@@ -9437,24 +9440,33 @@ class Runner:
             return
         trigger = ideator.pop("trigger", None)
         accepted: dict[str, bytes] = {}
+        # 受け取った兄弟の組 → 枚数（D47 §11.5 の PR4-18。週の要約の発想役の行）。
+        siblings: dict[str, int] = {}
         # 捨てた理由ごとの件数（D47 §9 の週の要約の行）。種類の札では捨てない（決定 D47-5）。
         reasons: dict[str, int] = {}
         output = poll.output
         if poll.status is WorkerStatus.DONE and isinstance(output, IdeatorOutput):
             view = self._view(ctx)
-            capacity = ai_capacity(view)
-            for raw in output.cards:
-                if len(accepted) >= capacity:
-                    reasons[DISCARD_OVER_CAPACITY] = reasons.get(DISCARD_OVER_CAPACITY, 0) + 1
-                    continue
-                prepared = self._accept_ai_card(view, raw, output.read_paths, accepted)
-                if prepared is None:
-                    reasons[DISCARD_CHECK_FAILED] = reasons.get(DISCARD_CHECK_FAILED, 0) + 1
-                else:
-                    accepted[prepared[0]] = prepared[1]
+            read_paths = output.read_paths
+            # 空き → 第3.5節の 1〜6 → 兄弟の決まりの順（D47 §6.2・§6.3、D47 実装 PR 4）。
+            plan = plan_siblings(
+                output.cards,
+                ai_capacity(view),
+                lambda raw, taken: self._accept_ai_card(view, raw, read_paths, taken),
+            )
+            reasons.update(plan.reasons)
+            accepted, lost, siblings = _with_idea_ids(plan, running.get("started_at"))
+            if lost:
+                reasons[DISCARD_CHECK_FAILED] = reasons.get(DISCARD_CHECK_FAILED, 0) + lost
             if output.unwritable is not None:
                 self._keep_unwritable(ctx, running, output.unwritable)
-        self.events.add(ctx.now, "cards_written", count=len(accepted))
+        self.events.add(
+            ctx.now,
+            "cards_written",
+            count=len(accepted),
+            sibling_groups=len(siblings),
+            sibling_cards=sum(siblings.values()),
+        )
         discarded = sum(reasons.values())
         self.events.add(
             ctx.now, "cards_discarded", count=discarded, reasons=dict(sorted(reasons.items()))
@@ -9537,7 +9549,7 @@ class Runner:
 
         新しく足すカードなので書式の版 3 を求める（D47 §3.2、決定 D47-P3）。発想の識別子
         `idea_id` は実行器が付ける項目なので、発想役が書いたカードは捨てる（D47 §6.2。付け方は
-        D47 の実装 PR 4）。
+        `_with_idea_ids`）。兄弟の組の名前は、呼ぶ前に外してある（`ideas.plan_siblings`）。
         """
         try:
             data = yaml.safe_load(raw.decode("utf-8"))
@@ -9758,6 +9770,7 @@ class Runner:
         deleted_files = deleted_bytes = 0
         s3_files = s3_bytes = 0
         written = discarded = 0
+        sibling_groups = sibling_cards = 0
         discard_reasons: dict[str, int] = {}
         taken = {"human": 0, "ai": 0}
         taken_places: dict[str, int] = {}
@@ -9776,6 +9789,9 @@ class Runner:
                 s3_bytes += int(item.get("bytes", 0))
             elif kind == "cards_written":
                 written += int(item.get("count", 0))
+                # その週に受け取った兄弟の組と枚数（D47 §11.5 の PR4-18）。古い出来事は 0。
+                sibling_groups += int(item.get("sibling_groups", 0))
+                sibling_cards += int(item.get("sibling_cards", 0))
             elif kind == "cards_discarded":
                 discarded += int(item.get("count", 0))
                 # 理由ごとの件数（D47 §9）。理由を書いていない古い出来事は「記録なし」に出る。
@@ -9852,6 +9868,8 @@ class Runner:
             ideator_runs=tally.get("ideator_run", 0),
             cards_written=written,
             cards_discarded=discarded,
+            sibling_groups=sibling_groups,
+            sibling_cards=sibling_cards,
             discard_reasons=discard_reasons,
             idea_kinds=idea_kinds,
             unwritable=unwritable,
@@ -10046,6 +10064,36 @@ def _json_line(item: Mapping[str, Any]) -> str:
 
 _ID_LINE: Final = re.compile(r'^id: "?(?P<value>[^"\n]+)"?$', re.MULTILINE)
 _TITLE_LINE: Final = re.compile(r'^title: "?(?P<value>[^"\n]+)"?$', re.MULTILINE)
+
+
+def _with_idea_ids(
+    plan: SiblingPlan, started_at: object
+) -> tuple[dict[str, bytes], int, dict[str, int]]:
+    """受け取った兄弟に発想の識別子を 1 行足す（D47 §6.2、§11.5 の PR4-2 = A）。
+
+    兄弟でないカードはそのまま。起動の時刻が読めない組は、その組のカードを全部検査に落ちたものと
+    して捨てる（今の時刻で代えない。D47 §11.5 の PR4-19）。行を足せないカードは、そのカードだけを
+    検査に落ちたものとして捨て、組の残りは受け取る（検査で減った組と同じ扱い。PR4-11。1 枚に
+    減れば「作り方 1 つ」）。戻り値は受け取ったカードと、ここで捨てた枚数と、受け取った兄弟の組 →
+    枚数（発想の識別子を付けた分）。
+    """
+    accepted: dict[str, bytes] = {}
+    siblings: dict[str, int] = {}
+    lost = 0
+    groups = plan.groups()
+    ideas = {group: idea_id_of(started_at, group) for group in groups}
+    for card in plan.accepted:
+        if card.group is None:
+            accepted[card.card_id] = card.raw
+            continue
+        idea_id = ideas[card.group]
+        raw = None if idea_id is None else with_idea_id(card.raw, idea_id)
+        if raw is None:
+            lost += 1
+            continue
+        accepted[card.card_id] = raw
+        siblings[card.group] = siblings.get(card.group, 0) + 1
+    return accepted, lost, siblings
 
 
 def _rename_card(raw: bytes, new: str) -> bytes | None:

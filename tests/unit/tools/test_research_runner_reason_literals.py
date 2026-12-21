@@ -110,6 +110,8 @@ NON_REASON_LITERALS = frozenset(
         # 種類の札では捨てない（決定 D47-5））。
         "CHECK_FAILED",
         "OVER_CAPACITY",
+        # 兄弟の決まりに外れて捨てた理由（D47 §11.5 の PR4-10、D47 実装 PR 4。止まり理由ではない）。
+        "SIBLING_RULE",
     }
 )
 

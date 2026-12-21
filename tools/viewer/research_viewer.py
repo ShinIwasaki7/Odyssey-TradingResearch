@@ -170,6 +170,7 @@ from tools.viewer.names import (
 from tools.viewer.names import card_id_of_experiment as card_id_of_experiment
 from tools.viewer.names import describe_ref as describe_ref
 from tools.viewer.names import timeframe_name as timeframe_name
+from tools.viewer.siblings import Way, fold_html, recipe_of
 from tools.viewer.style import (
     SCREEN_PAGE,
     STALE_SCRIPT,
@@ -264,6 +265,10 @@ class VersionView:
     directory: Path | None = None
     #: 「診断」のタブの中身（レポートのある版だけ。D48 §3.3。`tools.viewer.diagnostics_tab`）。
     diagnostics_html: str = ""
+    #: 組ごとの経路の純損益の正負（1・-1・0、読めなければ `None`。結末記録の無い版は `None`）。
+    #: 「同じ発想の作り方」の表の向きだけに使う（D47 §6.4、§11.5 の PR4-5。
+    #: `tools.viewer.siblings`）。
+    net_signs: tuple[int | None, ...] | None = None
 
 
 @dataclass(slots=True)
@@ -427,7 +432,45 @@ def _run_version(directory: Path, diagnostics_cache: DiagnosticsCache | None = N
         report=_report(report_text) if report_text else None,
         directory=directory,
         diagnostics_html=diagnostics_html,
+        net_signs=None if outcome is None else net_signs(outcome),
     )
+
+
+#: 結末記録の組の順（標準 → 候補。D13 §6.4）と、経路の純損益の指標（D47 §11.5 の PR4-5）。
+_VARIANTS = ("standard", "candidate")
+_NET_METRIC = "NET_RETURN_RATE"
+
+
+def _sign(value: object) -> int | None:
+    if not isinstance(value, Mapping) or value.get("kind") != "RATIO":
+        return None
+    try:
+        ratio = Decimal(str(value.get("ratio")))
+    except InvalidOperation:
+        return None
+    if not ratio.is_finite():
+        return None
+    return (ratio > 0) - (ratio < 0)
+
+
+def net_signs(outcome: Mapping[str, Any]) -> tuple[int | None, ...]:
+    """結末記録の組ごとの経路の純損益の正負（D47 §6.4）。値そのものは持たない。
+
+    読めない組（経路が判定できないで終わり指標が無い・値が無い・形が違う）は `None`。
+    """
+    search = outcome.get("search")
+    variants = search.get("variants") if isinstance(search, Mapping) else None
+    found: list[int | None] = []
+    for name in _VARIANTS:
+        variant = variants.get(name) if isinstance(variants, Mapping) else None
+        path = variant.get("path") if isinstance(variant, Mapping) else None
+        metrics = path.get("metrics") if isinstance(path, Mapping) else None
+        sign = None
+        for pair in metrics if isinstance(metrics, list) else []:
+            if isinstance(pair, list) and len(pair) == 2 and pair[0] == _NET_METRIC:
+                sign = _sign(pair[1])
+        found.append(sign)
+    return tuple(found)
 
 
 def _registered_versions(
@@ -1003,6 +1046,8 @@ class CardInfo:
     place: str
     raw: bytes | None
     rule: str | None
+    #: 発想の識別子（兄弟のカードだけ。D47 §6.2）。
+    idea_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1147,17 +1192,22 @@ def strategy_html(
     *,
     rule: RuleFigures | None = None,
     reason: str = "",
+    siblings: str = "",
 ) -> str:
     """「戦略」の欄（D43 §5.4.1 の 6。見本 `Strategy.dc.html`）。
 
     ルール → 規則の図（と注記）→ 「詳しい説明 ↗」1 つ → 閉じた折りたたみ「仮説」「前の版からの
     変更の要点」（版 1 は「探索する軸」）「詳しい中身」（仮置き 19〜22）。折りたたみの中身は今までの
     「戦略」の中身のまま。`rule` は `rule_figures` の出力（無ければ 1 文。`default_rule_figures`）。
-    `reason` は「仮説」の下に足すカードの理由の欄（`reason_html`。D47 §3.5）。
+    `reason` は「仮説」の下に足すカードの理由の欄（`reason_html`。D47 §3.5）。`siblings` は
+    「仮説」の下の閉じた折りたたみ「同じ発想の作り方」（兄弟のカードだけ。D47 §6.4。
+    `tools.viewer.siblings`）。
     """
     shown = rule if rule is not None else default_rule_figures(view)
     hypothesis = f"<p class='hypothesis'>{_esc(view.experiment.get('hypothesis', ''))}</p>"
     folds = [_fold("仮説", hypothesis + reason)]
+    if siblings:
+        folds.append(siblings)
     if previous is None:
         folds.append(_fold("探索する軸", _axes_table(view.experiment)))
     else:
@@ -1173,11 +1223,16 @@ def strategy_html(
 
 
 def pending_strategy_html(
-    card_id: str, readback_file: Path | None, out_dir: Path | None, rule: RuleFigures
+    card_id: str,
+    readback_file: Path | None,
+    out_dir: Path | None,
+    rule: RuleFigures,
+    siblings: str = "",
 ) -> str:
     """版の無い待ち・進行中のカードの「戦略」（ルール・規則の図・詳しい説明のリンクだけ。
-    D43 の仮置き 23）。"""
-    return _rule_part(rule, 1) + readback_link(card_id, readback_file, out_dir)
+    D43 の仮置き 23）。兄弟のカードなら「同じ発想の作り方」の折りたたみも出す（D47 表 2 の I1）。"""
+    folds = f"<section class='folds'>{siblings}</section>" if siblings else ""
+    return _rule_part(rule, 1) + readback_link(card_id, readback_file, out_dir) + folds
 
 
 # --- 版の違い -------------------------------------------------------------------------
@@ -1402,7 +1457,7 @@ def read_cards(repo_root: Path) -> dict[str, CardInfo]:
             except CardFormatError:
                 found[card_id] = CardInfo(card_id, _loose_symbol(raw), place, None, None)
                 continue
-            found[card_id] = CardInfo(card_id, card.symbol, place, raw, card.rule)
+            found[card_id] = CardInfo(card_id, card.symbol, place, raw, card.rule, card.idea_id)
     return found
 
 
@@ -1519,6 +1574,55 @@ def build_strategies(
     # 表示名が重なった戦略には、表示名の後ろに小さく正式な識別子を添える（仮置き 6）。
     labels = Counter(item.name.label for item in found)
     return [replace(item, dup=labels[item.name.label] > 1) for item in found], fallback
+
+
+# --- 同じ発想の作り方（D47 §6.4。D47 実装 PR 4） ------------------------------------------------
+
+
+def recipe_text(card: CardInfo | None) -> str:
+    """作り方の要点: カードの戦略の部品の名前（D47 §11.5 の PR4-13。`siblings.recipe_of`）。
+    読めなければ空。"""
+    if card is None or card.raw is None:
+        return ""
+    try:
+        parsed = parse_card(card.raw)
+    except CardFormatError:
+        return ""
+    return recipe_of(parsed.strategy)
+
+
+def sibling_groups(strategies: Sequence[Strategy]) -> dict[str, list[Strategy]]:
+    """発想の識別子 → 兄弟の戦略（カードの識別子の順。D47 §6.2）。"""
+    groups: dict[str, list[Strategy]] = {}
+    for item in strategies:
+        idea = None if item.card is None else item.card.idea_id
+        if idea is not None and item.card_id is not None:
+            groups.setdefault(idea, []).append(item)
+    return {idea: sorted(items, key=lambda s: str(s.card_id)) for idea, items in groups.items()}
+
+
+def _way(item: Strategy) -> Way:
+    first = next((view for view in item.versions if view.version == 1), None)
+    verdict = None if first is None else first.verdict
+    return Way(
+        card_id=str(item.card_id),
+        label=item.name.label,
+        file=f"{item.experiment}.html",
+        place=None if item.card is None else item.card.place,
+        ran=any(view.status != "registered" for view in item.versions),
+        verdict=verdict,
+        verdict_label=None if verdict is None else VERDICT_NAMES.get(verdict, verdict),
+        signs=None if first is None else first.net_signs,
+        recipe=recipe_text(item.card),
+    )
+
+
+def sibling_fold(item: Strategy, groups: Mapping[str, Sequence[Strategy]]) -> str:
+    """このページのカードが兄弟なら「同じ発想の作り方」の折りたたみ（D47 §6.4）。違えば空。"""
+    idea = None if item.card is None else item.card.idea_id
+    if idea is None or item.card_id is None:
+        return ""
+    return fold_html([_way(way) for way in groups.get(idea, ())], item.card_id)
 
 
 # --- 戦略と結果: 一覧のページ（D43 §5.2） --------------------------------------------------------
@@ -1689,6 +1793,7 @@ def _version_payload(
     out_dir: Path | None,
     rule: RuleFigures | None,
     reason: str = "",
+    siblings: str = "",
 ) -> dict[str, Any]:
     report = view.report
     return {
@@ -1699,7 +1804,9 @@ def _version_payload(
         "tone": _tone(view),
         "verdict": VERDICT_NAMES.get(view.verdict, view.verdict) if view.verdict else None,
         "previous": previous.version if previous else None,
-        "strategy": strategy_html(view, out_dir, previous, rule=rule, reason=reason),
+        "strategy": strategy_html(
+            view, out_dir, previous, rule=rule, reason=reason, siblings=siblings
+        ),
         "change": change_html(view, previous),
         "reportPreamble": report.preamble if report else "",
         "sections": [{"title": s.title, "html": s.html} for s in report.sections] if report else [],
@@ -1708,15 +1815,20 @@ def _version_payload(
 
 
 def strategy_payload(
-    item: Strategy, out_dir: Path | None, figures_dir: Path, now: datetime
+    item: Strategy,
+    out_dir: Path | None,
+    figures_dir: Path,
+    now: datetime,
+    siblings: str = "",
 ) -> dict[str, Any]:
-    """戦略のページに埋め込む材料（全部の版）。`out_dir` は戦略のページを書くフォルダ。"""
+    """戦略のページに埋め込む材料（全部の版）。`out_dir` は戦略のページを書くフォルダ。
+    `siblings` は「同じ発想の作り方」の折りたたみ（`sibling_fold`）。"""
     rule = rule_figures(item.card_id, item.card, figures_dir)
     reason = reason_html(item.card) if item.card_id is not None else ""
     versions: list[dict[str, Any]] = []
     for index, view in enumerate(item.versions):
         previous = item.versions[index - 1] if index > 0 else None
-        payload = _version_payload(view, previous, out_dir, rule, reason)
+        payload = _version_payload(view, previous, out_dir, rule, reason, siblings)
         payload["head"] = _head(item, payload["badge"], _moment(view.facts.finished_at), now)
         versions.append(payload)
     pending = None
@@ -1724,7 +1836,9 @@ def strategy_payload(
         badge = f"<span class='badge {item.state}'>{_esc(item.state_text)}</span>"
         pending = {
             "head": _head(item, badge, None, now),
-            "strategy": pending_strategy_html(item.card_id, item.readback_file, out_dir, rule),
+            "strategy": pending_strategy_html(
+                item.card_id, item.readback_file, out_dir, rule, siblings
+            ),
         }
     return {
         "id": item.experiment,
@@ -1744,11 +1858,13 @@ def render_strategy_page(
     figures_dir: Path,
     now: datetime,
     fetched: str | None = None,
+    siblings: str = "",
 ) -> str:
     """戦略のページ（`strategies/<実験の名前>.html`。D43 §5.4、見本 `Strategy.dc.html`）。
-    `out_dir` は一覧のページのフォルダ（研究の画面のフォルダ）。"""
+    `out_dir` は一覧のページのフォルダ（研究の画面のフォルダ）。`siblings` は「同じ発想の作り方」の
+    折りたたみ（`sibling_fold`。兄弟のカードだけ）。"""
     here = None if out_dir is None else out_dir / STRATEGIES_DIR
-    data = strategy_payload(item, here, figures_dir, now)
+    data = strategy_payload(item, here, figures_dir, now, siblings)
     bar = screens_row(out_dir, generated_at, fetched=fetched, here=here)
     if out_dir is None:
         bar = top_bar(current="results", progress=None, results=f"../{SCREEN_PAGE}", right="")
@@ -1931,9 +2047,16 @@ def write_screen(
             shutil.rmtree(staging)
         staging.mkdir(parents=True)
     try:
+        groups = sibling_groups(screen.strategies)
         for item in screen.strategies:
             page = render_strategy_page(
-                item, generated_at, screen_dir, figures_dir=figures_dir, now=now, fetched=fetched
+                item,
+                generated_at,
+                screen_dir,
+                figures_dir=figures_dir,
+                now=now,
+                fetched=fetched,
+                siblings=sibling_fold(item, groups),
             )
             (staging / f"{item.experiment}.html").write_text(page, encoding="utf-8")
         index = render_list_page(
