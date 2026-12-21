@@ -19,6 +19,11 @@
 `decision` は `CHANGE`（変更する）・`FINISH`（終える。版 2 の後から）・`AMBIGUOUS`（規則に無い判断が
 要る。理由の識別子 `reason_id` を書く。第5.4節）。`FINISH`・`AMBIGUOUS` の形は本 PR の仮置き。
 
+`AMBIGUOUS` だけは、任意の欄 `missing_component`（足りない部品の文。普通のトレードの言葉で
+数字なし）を書ける（D49 §5.5 の 3、決定 D49-P9、D49 実装 PR 2 の選択 2）。この欄は提案の合否に
+効かない: 形が合わない文は `accepted_missing_component` が捨て、止まりは今と同じ理由の識別子だけに
+なる。受け取るのは理由の識別子が部品の不足（`NEEDS_COMPONENT`）のときだけ。
+
 操作（第3.9節の表。どれも型のある値だけ）:
 
 - `PARAMETERS`: `set_axis_values`（`instance`・`parameter`・`values`。既にある軸の値を置き換える）、
@@ -49,11 +54,15 @@ __all__ = [
     "CHANGE_OUT_OF_RULES",
     "CHANGE_PREREG_REJECTED",
     "MAX_VERSION",
+    "MISSING_COMPONENT_KEY",
+    "MISSING_COMPONENT_LIMIT",
+    "NEEDS_COMPONENT",
     "OPERATION_KINDS",
     "VALUE_MISSING",
     "Change",
     "ChangeRejected",
     "LoopState",
+    "accepted_missing_component",
     "apply_change",
     "initial_state",
     "parse_change",
@@ -94,6 +103,15 @@ _OPERATION_FIELDS: Final[Mapping[str, tuple[tuple[str, ...], tuple[str, ...]]]] 
 _ROLES: Final = ("market_state", "trigger", "execution_filter", "order", "protection", "exit")
 _OPTIONAL_ROLES: Final = ("market_state", "execution_filter")
 _DECISIONS: Final = ("CHANGE", "FINISH", "AMBIGUOUS")
+#: 分析役が新しい部品が要ると止まるときの理由の識別子（D49 §5.5 の 3・第8.1節の 7、
+#: 実装 PR 2 の選択 2）。
+NEEDS_COMPONENT: Final = "NEEDS_COMPONENT"
+#: `AMBIGUOUS` のときだけ書ける、足りない部品の文の欄（同じ選択 2）。
+MISSING_COMPONENT_KEY: Final = "missing_component"
+#: 足りない部品の文の長さの上限（文字。発想役の書けない種類の文の上限
+#: `research_runner.ideas.MISSING_TEXT_LIMIT` と同じ値。同じ選択 2）。
+MISSING_COMPONENT_LIMIT: Final = 200
+_SPACE: Final = re.compile(r"\s+")
 
 
 class ChangeRejected(ValueError):
@@ -119,6 +137,9 @@ class Change:
     reason_id: str | None
     prediction: str | None
     memo_sha256: str
+    #: `AMBIGUOUS` の任意の欄 `missing_component` の値（文字列のときだけ。検査の前の値。
+    #: 受け取れるかは `accepted_missing_component` が決める）。
+    missing_component: str | None = None
 
     @property
     def to_version(self) -> int:
@@ -161,7 +182,11 @@ def parse_change(raw: bytes, *, card_id: str, expected_from_version: int) -> Cha
         data = load_yaml_mapping(Path("change.yaml"), text=raw.decode("utf-8"))
     except (ConfigError, UnicodeDecodeError):
         raise ChangeRejected(CHANGE_OUT_OF_RULES, ["YAML として読めない"]) from None
-    plain = plain_problems(data, "change")
+    # 足りない部品の文は提案の合否に効かない（形が合わなければ文だけを捨てる。D49 §5.5 の 3）ので、
+    # 書ける値の型の検査から外す（文の側の検査は `accepted_missing_component`）。
+    plain = plain_problems(
+        {key: value for key, value in data.items() if key != MISSING_COMPONENT_KEY}, "change"
+    )
     if plain:
         raise ChangeRejected(CHANGE_OUT_OF_RULES, plain)
     decision = data.get("decision")
@@ -171,7 +196,7 @@ def parse_change(raw: bytes, *, card_id: str, expected_from_version: int) -> Cha
     elif decision == "FINISH":
         problems = _require(data, (*base, "reason"), ("prediction",))
     elif decision == "AMBIGUOUS":
-        problems = _require(data, (*base, "reason_id"), ("reason",))
+        problems = _require(data, (*base, "reason_id"), ("reason", MISSING_COMPONENT_KEY))
     else:
         problems = [f"`decision`: 語彙（{' / '.join(_DECISIONS)}）の外"]
     version = data.get("schema_version")
@@ -270,7 +295,31 @@ def parse_change(raw: bytes, *, card_id: str, expected_from_version: int) -> Cha
         reason_id=reason_id if isinstance(reason_id, str) else None,
         prediction=data.get("prediction") if isinstance(data.get("prediction"), str) else None,
         memo_sha256=memo,
+        missing_component=(
+            data[MISSING_COMPONENT_KEY]
+            if decision == "AMBIGUOUS" and isinstance(data.get(MISSING_COMPONENT_KEY), str)
+            else None
+        ),
     )
+
+
+def accepted_missing_component(change: Change) -> str | None:
+    """止まりの issue に載せてよい足りない部品の文（受け取れなければ `None`）。
+
+    受け取るのは、`AMBIGUOUS` で理由の識別子が `NEEDS_COMPONENT` のときの、空白の並びを 1 つに
+    まとめた文で、空でなく・数字が無く・制御文字が無く・`MISSING_COMPONENT_LIMIT` 字以内のものだけ
+    （カードの自由文と同じ数字の検査。D49 第8.1節の 6・7）。受け取れない文は捨て、止まりは今と同じ
+    理由の識別子だけになる（D49 §5.5 の 3）。中身の良し悪しは見ない。
+    """
+    value = change.missing_component
+    if change.decision != "AMBIGUOUS" or change.reason_id != NEEDS_COMPONENT or value is None:
+        return None
+    if plain_problems(value, MISSING_COMPONENT_KEY):
+        return None
+    text = _SPACE.sub(" ", value).strip()
+    if not text or has_digit(text) or len(text) > MISSING_COMPONENT_LIMIT:
+        return None
+    return text
 
 
 # --- 適用 ---------------------------------------------------------------------------

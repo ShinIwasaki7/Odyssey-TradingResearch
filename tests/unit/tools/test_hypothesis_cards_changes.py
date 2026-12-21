@@ -10,8 +10,12 @@ from tests.fixtures.hypothesis_cards import REPO_ROOT, card_bytes, card_data
 from tools.ops.hypothesis_cards.card import parse_card
 from tools.ops.hypothesis_cards.changes import (
     CHANGE_OUT_OF_RULES,
+    MISSING_COMPONENT_KEY,
+    MISSING_COMPONENT_LIMIT,
+    NEEDS_COMPONENT,
     VALUE_MISSING,
     ChangeRejected,
+    accepted_missing_component,
     apply_change,
     initial_state,
     parse_change,
@@ -302,3 +306,54 @@ def test_adding_a_component_with_an_impossible_key_is_out_of_rules() -> None:
         DirView(REPO_ROOT), card=card_bytes(card_data()), change=change, from_version=1
     )
     assert result.reason == CHANGE_OUT_OF_RULES
+
+
+# --- 足りない部品の文（D49 §5.5 の 3、決定 D49-P9、D49 実装 PR 2 の選択 2） ----------------------
+
+
+def _needs(missing: object, *, reason_id: str = "NEEDS_COMPONENT") -> dict[str, Any]:
+    return {
+        "schema_version": 1,
+        "card": CARD_ID,
+        "from_version": 1,
+        "decision": "AMBIGUOUS",
+        "reason_id": reason_id,
+        "missing_component": missing,
+        "memo_sha256": "cd" * 32,
+    }
+
+
+def _accepted(data: dict[str, Any]) -> str | None:
+    change = parse_change(dump_document(data), card_id=CARD_ID, expected_from_version=1)
+    return accepted_missing_component(change)
+
+
+def test_the_missing_component_is_accepted_with_spaces_folded() -> None:
+    assert _accepted(_needs("  時刻で取引を\n許す   条件 ")) == "時刻で取引を 許す 条件"
+    assert MISSING_COMPONENT_KEY == "missing_component" and NEEDS_COMPONENT == "NEEDS_COMPONENT"
+
+
+@pytest.mark.parametrize(
+    "missing",
+    [
+        "朝 9 時の後だけ",  # 数字
+        "朝 ９ 時の後だけ",  # 全角の数字
+        "   ",  # 空
+        "長" * (MISSING_COMPONENT_LIMIT + 1),  # 長すぎる
+        "鳴る\x07条件",  # 制御文字
+        ["並び"],  # 文字列でない
+        None,
+    ],
+)
+def test_a_bad_missing_component_is_dropped_but_the_change_still_reads(missing: object) -> None:
+    """文の検査に落ちても提案は規則の外にならない（文だけを捨て、今と同じ止まりにする）。"""
+    assert _accepted(_needs(missing)) is None
+
+
+def test_the_missing_component_is_taken_only_for_needs_component() -> None:
+    assert _accepted(_needs("時刻で取引を許す条件", reason_id="RULE_NOT_COVERED")) is None
+    assert _accepted(_needs("長" * MISSING_COMPONENT_LIMIT)) == "長" * MISSING_COMPONENT_LIMIT
+
+
+def test_the_missing_component_is_not_a_field_of_change_or_finish() -> None:
+    assert _reason(_proposal(missing_component="時刻で取引を許す条件")) == CHANGE_OUT_OF_RULES

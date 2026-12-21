@@ -183,3 +183,11 @@ def test_the_request_comparison_tells_verbatim_from_edited(tmp_path: Path) -> No
 
     assert run(same) == 0
     assert run(edited) == 1
+
+
+def test_the_missing_parts_are_returned_in_three_lines_each() -> None:
+    """足りない部品 1 つにつき「足りない部品」「何に使いたいか」「近い代わり」の 3 行
+    （D49 の通知 10、実装 PR 2 の選択 13）。"""
+    _, body = _definition()
+    for label in ("足りない部品: <何が足りないか>", "何に使いたいか: <1 文>", "近い代わり: <"):
+        assert label in body

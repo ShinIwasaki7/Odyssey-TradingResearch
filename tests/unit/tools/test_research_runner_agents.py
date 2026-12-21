@@ -135,6 +135,21 @@ def test_the_analyst_knows_both_stages_it_is_launched_for() -> None:
             assert f"`{role}`" in body
 
 
+def test_the_analyst_writes_the_missing_component_in_the_runner_s_words() -> None:
+    """部品の不足の理由の識別子・欄の名前・上限が、実行器の受け取り（`changes.py`）と同じ
+    （D49 §5.5 の 3、実装 PR 2 の選択 2）。"""
+    from tools.ops.hypothesis_cards.changes import (
+        MISSING_COMPONENT_KEY,
+        MISSING_COMPONENT_LIMIT,
+        NEEDS_COMPONENT,
+    )
+
+    _, body = _definition("analyst")
+    assert f"`reason_id: {NEEDS_COMPONENT}`" in body
+    assert f"`{MISSING_COMPONENT_KEY}`" in body
+    assert f"{MISSING_COMPONENT_LIMIT} 字まで" in body
+
+
 def test_model_routing_lists_the_workers_with_the_same_models() -> None:
     text = MODEL_ROUTING.read_text(encoding="utf-8")
     assert "### 1.1 実行器が起動する作業役" in text

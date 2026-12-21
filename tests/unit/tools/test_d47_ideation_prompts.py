@@ -386,7 +386,12 @@ def test_the_runner_keeps_the_unwritable_kinds_and_the_week_lists_them(tmp_path:
     rig.step(minutes=7 * 24 * 60)  # 次の週の要約
     weekly = [issue for issue in rig.world.issues.values() if issue.label == "runner-weekly"]
     body = weekly[0].comments[-1].body
-    assert "書けなかった種類: 1 件\n- 時間帯: 足りない部品 時刻で取引を許す条件\n" in body
+    # 各行の末尾に、その文を書いた発想役の起動の識別子を添える（D49 §5.5 の 1、
+    # 実装 PR 2 の選択 4）。
+    assert (
+        "書けなかった種類: 1 件\n- 時間帯: 足りない部品 時刻で取引を許す条件"
+        "（発想役の起動 ideator-20261124T010500Z）\n"
+    ) in body
     assert "種類ごとの数（main の AI のカード。兄弟は 1 つ）順張り 1" in body
 
 

@@ -1091,3 +1091,34 @@ def test_a_mirrored_mac_card_bundle_from_the_work_copy_matches_the_local_bundle(
     _, mac_bundle = _launch(world, role)
     assert _tree(workers.bundle_dir(request)) == _tree(mac_bundle)
     assert not (runner.paths.repo / "runs" / "experiments").exists()
+
+
+# --- 足りない部品の文（D49 §5.5 の 3、決定 D49-P9、D49 実装 PR 2 の選択 2） ----------------------
+
+
+@pytest.mark.parametrize(
+    ("missing", "expected"),
+    [
+        ("終値が直近の平均からどれだけ離れたかの線", "終値が直近の平均からどれだけ離れたかの線"),
+        ("期間 20 の平均からの離れ", None),  # 数字の入った文は捨て、止まりは理由の識別子だけ
+    ],
+)
+def test_an_ambiguous_change_carries_the_missing_component(
+    world: World, missing: str, expected: str | None
+) -> None:
+    request, bundle = _launch(world, "analyst_change")
+    (bundle / "out" / "analysis_memo.md").write_bytes(MEMO)
+    data = {"schema_version": 1, "card": CARD_ID, "from_version": 1, "decision": "AMBIGUOUS"}
+    (bundle / "out" / "change.yaml").write_bytes(
+        yaml.safe_dump(
+            {**data, "reason_id": "NEEDS_COMPONENT", "missing_component": missing},
+            allow_unicode=True,
+        ).encode()
+    )
+    _finish(world, request)
+    poll = world.workers.poll(request)
+    assert poll.status is WorkerStatus.DONE, poll.reason
+    output = poll.output
+    assert isinstance(output, ChangeOutput)
+    assert (output.decision, output.reason) == ("AMBIGUOUS", "NEEDS_COMPONENT")
+    assert output.missing_component == expected

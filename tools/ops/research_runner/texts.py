@@ -57,6 +57,7 @@ __all__ = [
     "fix_pull",
     "mirror_body",
     "mirror_line",
+    "missing_component_lines",
     "notice_body",
     "notice_line",
     "stray_body",
@@ -333,6 +334,21 @@ def fix_pull(
 
 def question_title(reason: str, card: str | None) -> str:
     return f"[runner] 止まった: {shown_identifier(reason)} {card if card is not None else '全体'}"
+
+
+def missing_component_lines(reason_id: str, missing: str | None) -> list[str]:
+    """分析役が規則で決められない判断で止まったときに、問いの背景の後に足す行（D49 §5.5 の 3、
+    決定 D49-P9、D49 実装 PR 2 の選択 3）。
+
+    1 行目は分析役の理由の識別子（例: 部品の不足 `NEEDS_COMPONENT`）。2 行目は、実行器が受け取った
+    足りない部品の文（数字なし）があるときだけ。理由の識別子が空なら何も足さない。
+    """
+    if not reason_id:
+        return []
+    lines = [f"分析役の理由: {reason_id}"]
+    if missing:
+        lines.append(f"足りない部品: {missing}")
+    return lines
 
 
 def question_body(
@@ -713,8 +729,9 @@ class WeeklyCounts:
     #: main の AI のカードの発想の種類ごとの数（D47 §5.3 の 3 の (b)。兄弟は 1 つ）。`None` なら 0。
     idea_kinds: Mapping[str, int] | None = None
     #: その週に受け取った書けない種類と足りない部品の文（D47 §5.4。受け取った順）と、形が合わず
-    #: 使わなかった記録の数。
-    unwritable: tuple[tuple[str, str], ...] = ()
+    #: 使わなかった記録の数。各要素は（発想役の起動の識別子, 種類, 足りない部品の文）。
+    #: 起動の識別子は行の末尾に添える（D49 §5.5 の 1・第8.1節の 7a、実装 PR 2 の選択 4）。
+    unwritable: tuple[tuple[str, str, str], ...] = ()
     unwritable_rejected: int = 0
     disk_free_gb: float = 0.0
     deleted_files: int = 0
@@ -764,7 +781,9 @@ def _idea_kinds(kinds: Mapping[str, int]) -> str:
 
 
 def _unwritable_lines(counts: WeeklyCounts) -> list[str]:
-    """その週の書けない種類と足りない部品の文（D47 §5.4。数字なしの文）。"""
+    """その週の書けない種類と足りない部品の文（D47 §5.4。数字なしの文）。各行の末尾に、
+    その文を書いた発想役の起動の識別子を添える（D49 §5.5 の 1。集める側が同じ起動の重複を
+    1 にまとめる）。"""
     rejected = (
         f"（形が合わず使わなかった記録 {counts.unwritable_rejected}）"
         if counts.unwritable_rejected
@@ -774,8 +793,8 @@ def _unwritable_lines(counts: WeeklyCounts) -> list[str]:
         return [f"書けなかった種類: なし{rejected}"]
     lines = [f"書けなかった種類: {len(counts.unwritable)} 件{rejected}"]
     lines += [
-        f"- {IDEA_KINDS.get(kind, kind)}: 足りない部品 {missing}"
-        for kind, missing in counts.unwritable
+        f"- {IDEA_KINDS.get(kind, kind)}: 足りない部品 {missing}（発想役の起動 {launch}）"
+        for launch, kind, missing in counts.unwritable
     ]
     return lines
 

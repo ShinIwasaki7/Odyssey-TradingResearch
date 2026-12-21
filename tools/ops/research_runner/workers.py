@@ -72,7 +72,11 @@ from typing import Any, Final
 
 from odyssey_fx.app.config.loader import ConfigError, load_yaml_mapping
 from tools.ops.hypothesis_cards.card import has_digit, parse_card
-from tools.ops.hypothesis_cards.changes import ChangeRejected, parse_change
+from tools.ops.hypothesis_cards.changes import (
+    ChangeRejected,
+    accepted_missing_component,
+    parse_change,
+)
 from tools.ops.hypothesis_cards.emit import dump_document
 from tools.ops.hypothesis_cards.generate import select_policy
 from tools.ops.hypothesis_cards.queue import card_path
@@ -1079,5 +1083,8 @@ class ClaudeWorkers:
             memo_path=placed["analysis_memo.md"],
             memo_sha256=change.memo_sha256,
             reason=change.reason_id if change.decision == "AMBIGUOUS" else None,
+            # 足りない部品の文（D49 §5.5 の 3、決定 D49-P9）。受け取れない文は捨て、止まりは今と
+            # 同じ理由の識別子だけになる。
+            missing_component=accepted_missing_component(change),
         )
         return WorkerPoll(WorkerStatus.DONE, output)
