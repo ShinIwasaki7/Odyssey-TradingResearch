@@ -448,13 +448,18 @@ class IdeatorOutput:
 
 @dataclass(frozen=True, slots=True)
 class ChangeOutput:
-    """分析役の段 5 の出力（`decision` は `CHANGE`・`FINISH`・`AMBIGUOUS`）。"""
+    """分析役の段 5 の出力（`decision` は `CHANGE`・`FINISH`・`AMBIGUOUS`）。
+
+    `missing_component` は、`AMBIGUOUS` で部品の不足（`NEEDS_COMPONENT`）のときに受け取った足りない
+    部品の文（数字なし。D49 §5.5 の 3）。受け取れなければ `None`。
+    """
 
     decision: str
     raw: bytes
     memo_path: str
     memo_sha256: str
     reason: str | None = None
+    missing_component: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

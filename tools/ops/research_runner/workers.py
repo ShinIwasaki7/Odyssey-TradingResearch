@@ -72,7 +72,13 @@ from typing import Any, Final
 
 from odyssey_fx.app.config.loader import ConfigError, load_yaml_mapping
 from tools.ops.hypothesis_cards.card import has_digit, parse_card
-from tools.ops.hypothesis_cards.changes import ChangeRejected, parse_change
+from tools.ops.hypothesis_cards.changes import (
+    MISSING_COMPONENT_KEY,
+    ChangeRejected,
+    accepted_missing_component,
+    missing_component_text,
+    parse_change,
+)
 from tools.ops.hypothesis_cards.emit import dump_document
 from tools.ops.hypothesis_cards.generate import select_policy
 from tools.ops.hypothesis_cards.queue import card_path
@@ -496,11 +502,23 @@ def with_memo_sha256(raw_change: bytes, memo: bytes) -> bytes | None:
     """変更の提案に、実行器が分析メモから計算した `memo_sha256` を入れる（決定 237）。
 
     分析役が書いた `memo_sha256` は捨てる（使わない）。読めない・mapping でないなら `None`。
+
+    `AMBIGUOUS` の提案の足りない部品の文（`missing_component`）は、受け取れない値なら書き直す前に
+    外し、受け取れる文は空白をまとめた文にする（`.nan`・日付など文字列でない値で書き直しが失敗し、
+    提案全体が読めなくならないように。文だけを捨てて同じ止まりにする。D49 §5.5 の 3・PR2-P11、
+    PR #525 の Codex 3 巡目）。`CHANGE`・`FINISH` の提案の同じ欄は触らない（書式に無い項目の扱いの
+    まま）。
     """
     data = _yaml(raw_change, "change.yaml")
     if data is None:
         return None
     data.pop("memo_sha256", None)
+    if data.get("decision") == "AMBIGUOUS" and MISSING_COMPONENT_KEY in data:
+        text = missing_component_text(data.get("reason_id"), data[MISSING_COMPONENT_KEY])
+        if text is None:
+            del data[MISSING_COMPONENT_KEY]
+        else:
+            data[MISSING_COMPONENT_KEY] = text
     data["memo_sha256"] = _sha(memo)
     try:
         return dump_document(data)
@@ -1079,5 +1097,8 @@ class ClaudeWorkers:
             memo_path=placed["analysis_memo.md"],
             memo_sha256=change.memo_sha256,
             reason=change.reason_id if change.decision == "AMBIGUOUS" else None,
+            # 足りない部品の文（D49 §5.5 の 3、決定 D49-P9）。受け取れない文は捨てる（止まりの
+            # 理由・問い・選択肢は同じで、issue に足すのは「分析役の理由」の行だけになる）。
+            missing_component=accepted_missing_component(change),
         )
         return WorkerPoll(WorkerStatus.DONE, output)

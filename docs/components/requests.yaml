@@ -1,0 +1,6 @@
+# 足りない部品の一覧の正本（D49 §5.5、決定 D49-4。形は docs/components/README.md の第3節と
+# tools/ops/components/requests.py）。週に 1 回、司令塔が docs の PR で書き、人間が merge する。
+# 自由文には数字を書かない（成績の数値が混ざらないように）。求めた回数は書かない（道具が数える）。
+# 検査: uv run python -m tools.ops.components check
+schema_version: 1
+items: []

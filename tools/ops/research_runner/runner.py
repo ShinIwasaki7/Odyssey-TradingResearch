@@ -375,6 +375,7 @@ from tools.ops.research_runner.texts import (
     fix_pull,
     mirror_body,
     mirror_line,
+    missing_component_lines,
     notice_body,
     notice_line,
     parse_answer,
@@ -454,6 +455,9 @@ RERUN_TOOL_TRIES: Final = 2
 RUNNER_BRANCH: Final = "runner/"
 #: 実行器が merge を頼むカードの待ちの枠の種類（`card.pr` の `kind`。D33 §3.2 の 1）。
 _MERGE_KINDS: Final = frozenset({"prereg", "report", "done", "final"})
+#: 分析役の止まりで受け取った足りない部品の文の控え（カードの `checks` の鍵。問い直しで同じ行を
+#: 出すため。D49 実装 PR 2 の選択 3）。古い状態に無くても読める（無ければ文の行を出さない）。
+_MISSING_COMPONENT_CHECK: Final = "missing_component"
 JST: Final = ZoneInfo("Asia/Tokyo")
 RUNNER_BY: Final = "research_runner"
 #: 最終検証の終了コード（D09 §9.10.6）: 状態 A（消費の行が無い）、B（ロックが残る）、C（消費の後）。
@@ -1579,6 +1583,8 @@ class Runner:
         if item.issue is not None:
             self.ports.github.close_issue(item.issue)
         card.reasons.remove(item)
+        if identifier == "AMBIGUOUS_RULE":
+            card.checks.pop(_MISSING_COMPONENT_CHECK, None)
         if to is not None:
             card.resume_to = to
         if not card.reasons and _phase(card) is CardPhase.C13:
@@ -1662,6 +1668,13 @@ class Runner:
             )
             if causes:
                 appendix.append(f"原因の PR: {'、'.join(f'#{int(n)}' for n in causes)}")
+        if item.reason == "AMBIGUOUS_RULE" and card is not None:
+            # 分析役の理由の識別子と足りない部品の文も、最初の問いと同じ行で出し直す（D49 実装
+            # PR 2 の選択 3）。控えの無い古い状態では、理由の識別子の行だけになる。
+            missing = card.checks.get(_MISSING_COMPONENT_CHECK)
+            appendix += missing_component_lines(
+                item.detail, missing if isinstance(missing, str) else None
+            )
         try:
             issue = self._ask(
                 ctx,
@@ -3794,7 +3807,19 @@ class Runner:
             "sha256": output.memo_sha256,
         }
         if output.decision == "AMBIGUOUS":
-            self._stop_card(ctx, card, "AMBIGUOUS_RULE", output.reason or "")
+            # 足りない部品の文は、issue が消されて問い直すときも同じ行を出せるよう、カードの状態に
+            # 控える（無ければ前の止まりの控えを消す。D49 §5.5 の 3、実装 PR 2 の選択 3）。
+            if output.missing_component:
+                card.checks[_MISSING_COMPONENT_CHECK] = output.missing_component
+            else:
+                card.checks.pop(_MISSING_COMPONENT_CHECK, None)
+            self._stop_card(
+                ctx,
+                card,
+                "AMBIGUOUS_RULE",
+                output.reason or "",
+                appendix=missing_component_lines(output.reason or "", output.missing_component),
+            )
             return
         if output.decision == "FINISH":
             if card.version < 2:
@@ -9814,7 +9839,7 @@ class Runner:
         idea_kinds = kind_counts(ideas_of(ai_kind_cards(view)))
         records = list(read_unwritable_records(self.paths.runner_dir / UNWRITABLE_DIR, start, end))
         unwritable = tuple(
-            (item.idea_kind, item.missing)
+            (record.launch, item.idea_kind, item.missing)
             for record in records
             if record.problem is None
             for item in record.kinds

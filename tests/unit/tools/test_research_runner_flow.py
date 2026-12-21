@@ -807,3 +807,92 @@ def test_a_change_proposal_is_kept_when_its_pr_cannot_be_sent(
     assert len([item for item in rig.workers.launched if item.role == "analyst_change"]) == 1
     assert rig.card(CARD_ID)["version"] == 2
     _assert_ci_passed(rig)
+
+
+# --- 分析役の足りない部品の文（D49 §5.5 の 3、決定 D49-P9、D49 実装 PR 2 の選択 2・3） -----------
+
+
+def _needs_component(missing: str | None) -> ChangeOutput:
+    return ChangeOutput("AMBIGUOUS", b"", "m.md", MEMO, "NEEDS_COMPONENT", missing)
+
+
+def _question_and_options(body: str) -> list[str]:
+    """問いの本文のうち、背景の後に足す行を除いた所（問い・背景・選択肢・返信の決まり）。"""
+    return [
+        line
+        for line in body.splitlines()
+        if not line.startswith(("分析役の理由: ", "足りない部品: ", "問い直しの理由: "))
+    ]
+
+
+def test_the_missing_component_reaches_the_stop_issue_with_the_same_question(
+    rig: Rig, tmp_path: Path
+) -> None:
+    """部品の文は背景の後の 2 行で届き、問いと選択肢は文の無い止まりと同じ（理由を足さない）。"""
+    rig.workers.add("analyst_change", _needs_component("終値が直近の平均からどれだけ離れたかの線"))
+    _launch(rig)
+    _run_version(rig, 1)
+    _until(rig, "C13")
+    issue = rig.world.issue_for("AMBIGUOUS_RULE")
+    lines = issue.body.splitlines()
+    background = next(index for index, line in enumerate(lines) if line.startswith("【背景】"))
+    assert lines[background + 1 : background + 3] == [
+        "分析役の理由: NEEDS_COMPONENT",
+        "足りない部品: 終値が直近の平均からどれだけ離れたかの線",
+    ]
+    assert rig.card(CARD_ID)["checks"]["missing_component"].startswith("終値が")
+
+    other = make_rig(tmp_path / "other")
+    other.world.put_on_main({QUEUE: card_bytes(card_data())})
+    other.workers.add("analyst_change", _needs_component(None))
+    _launch(other)
+    _run_version(other, 1)
+    _until(other, "C13")
+    plain = other.world.issue_for("AMBIGUOUS_RULE").body
+    assert "足りない部品: " not in plain
+    assert "分析役の理由: NEEDS_COMPONENT" in plain
+    assert "missing_component" not in other.card(CARD_ID)["checks"]
+    assert _question_and_options(plain) == _question_and_options(issue.body)
+
+
+def test_a_deleted_stop_issue_is_asked_again_with_the_missing_component(rig: Rig) -> None:
+    rig.workers.add("analyst_change", _needs_component("時刻で取引を許す条件"))
+    rig.workers.add("analyst_change", _analysis(FIRST))
+    _launch(rig)
+    _run_version(rig, 1)
+    _until(rig, "C13")
+    first = rig.world.issue_for("AMBIGUOUS_RULE")
+    rig.world.delete_issue(first.number)
+    rig.step()
+    again = rig.world.issue_for("AMBIGUOUS_RULE")
+    assert again.number != first.number
+    assert "分析役の理由: NEEDS_COMPONENT\n足りない部品: 時刻で取引を許す条件\n" in again.body
+    # 答えて止まりが外れたら、控えも消える（次の止まりに前の文が混ざらない）。
+    rig.world.answer(again.number, "2")
+    _until(rig, "C2")
+    assert "missing_component" not in rig.card(CARD_ID)["checks"]
+
+
+@pytest.mark.parametrize("kept", ["absent", None, ["並び"], {"入れ子": "文"}, 7], ids=repr)
+def test_an_old_state_without_the_kept_text_is_asked_again_without_it(
+    rig: Rig, kept: object
+) -> None:
+    """控えの鍵が無い古い状態（PR 2 の前に止まったカード）や、文字列でない控えも落ちずに読め、
+    問い直しは理由の行だけになる。"""
+    rig.workers.add("analyst_change", _needs_component("時刻で取引を許す条件"))
+    _launch(rig)
+    _run_version(rig, 1)
+    _until(rig, "C13")
+    path = rig.paths.state_dir / "cards" / f"{CARD_ID}.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["checks"].pop("missing_component")
+    if kept != "absent":
+        data["checks"]["missing_component"] = kept
+    path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    first = rig.world.issue_for("AMBIGUOUS_RULE")
+    rig.world.delete_issue(first.number)
+    rig.step()
+    again = rig.world.issue_for("AMBIGUOUS_RULE")
+    assert "分析役の理由: NEEDS_COMPONENT" in again.body
+    assert "足りない部品: " not in again.body
+    assert _phase(rig) == "C13"
