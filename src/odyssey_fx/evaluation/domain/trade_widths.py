@@ -41,14 +41,15 @@ from enum import Enum
 from typing import Final
 
 from odyssey_fx.backtest.domain.orders import CloseCause, OrderSide
-from odyssey_fx.backtest.domain.policies import SpreadModel
 from odyssey_fx.common.errors import KernelValueError
 from odyssey_fx.common.money import Money, Price, decimal_from_int, decimal_from_str, kernel_context
 from odyssey_fx.common.time import UtcTime
 from odyssey_fx.evaluation.domain.trade_excursions import (
     MIN_EXCURSION_TRADES,
     FillTiming,
+    MinuteSpread,
     require_minute_bars,
+    spread_at,
 )
 from odyssey_fx.marketdata.domain.bar import Bar
 
@@ -145,9 +146,12 @@ class LevelTouch:
     gap: bool
 
 
-def _exit_side(bid: Decimal, *, buy: bool, spread_model: SpreadModel) -> Decimal:
+def _exit_side(bid: Decimal, bar: Bar, *, buy: bool, spread_model: MinuteSpread) -> Decimal:
     # 決済する側の価格（`mtm.exit_price_for` と同じ: 買いは bid、売りは bid から作る ask）。
-    return bid if buy else spread_model.ask_from_bid(Price(bid)).value
+    # 幅はその足の始まりの時刻のマス（D50 第4.3節。決定 P10）。
+    if buy:
+        return bid
+    return spread_at(spread_model, bar.bar_start).ask_from_bid(Price(bid)).value
 
 
 def _beyond(kind: LevelKind, price: Decimal, level: Decimal, *, buy: bool) -> bool:
@@ -168,7 +172,7 @@ def first_touch(
     bars: Sequence[Bar],
     stop_loss: Decimal | None,
     take_profit: Decimal | None,
-    spread_model: SpreadModel,
+    spread_model: MinuteSpread,
 ) -> LevelTouch | None:
     """保有中の 1 分足を順に見て、新しい水準に最初に触れた分足と決済の価格（D44 §9.1 の 2・3・4）。
 
@@ -182,9 +186,9 @@ def first_touch(
         raise KernelValueError("first_touch requires an OrderSide")
     buy = side is OrderSide.BUY
     for bar in bars:
-        start = _exit_side(bar.open.value, buy=buy, spread_model=spread_model)
-        high = _exit_side(bar.high.value, buy=buy, spread_model=spread_model)
-        low = _exit_side(bar.low.value, buy=buy, spread_model=spread_model)
+        start = _exit_side(bar.open.value, bar, buy=buy, spread_model=spread_model)
+        high = _exit_side(bar.high.value, bar, buy=buy, spread_model=spread_model)
+        low = _exit_side(bar.low.value, bar, buy=buy, spread_model=spread_model)
         if stop_loss is not None and _beyond(LevelKind.STOP_LOSS, start, stop_loss, buy=buy):
             return LevelTouch(LevelKind.STOP_LOSS, start, bar.bar_start, gap=True)
         if take_profit is not None and _beyond(LevelKind.TAKE_PROFIT, start, take_profit, buy=buy):
@@ -307,7 +311,7 @@ def trade_widths(
     close_slippage: Money | None,
     swaps: Sequence[SwapAccrual] | None,
     bars: Sequence[Bar],
-    spread_model: SpreadModel,
+    spread_model: MinuteSpread,
 ) -> TradeWidthRow:
     """完了取引 1 件の幅の近似（D44 §3.3 の 10、§9.1 の人間の決定）。
 
@@ -355,7 +359,9 @@ def trade_widths(
     holding = bars[bisect_left(starts, entry_start) : bisect_left(starts, holding_end)]
     exit_index = bisect_left(starts, holding_end)
     exit_open = (
-        _exit_side(bars[exit_index].open.value, buy=buy, spread_model=spread_model)
+        _exit_side(
+            bars[exit_index].open.value, bars[exit_index], buy=buy, spread_model=spread_model
+        )
         if exit_index < len(bars) and bars[exit_index].bar_start == holding_end
         else None
     )

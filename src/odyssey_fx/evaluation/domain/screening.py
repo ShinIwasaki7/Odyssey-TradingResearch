@@ -50,7 +50,6 @@ from types import MappingProxyType
 from typing import Final
 
 from odyssey_fx.backtest.domain.orders import OrderSide
-from odyssey_fx.backtest.domain.policies import SpreadModel
 from odyssey_fx.common.canonical import digest
 from odyssey_fx.common.errors import KernelValueError
 from odyssey_fx.common.money import Price, PriceOffset, decimal_from_int, kernel_context
@@ -58,11 +57,14 @@ from odyssey_fx.common.time import Interval, UtcTime
 from odyssey_fx.evaluation.domain.trade_excursions import (
     MIN_EXCURSION_TRADES,
     POST_ENTRY_HORIZON_MINUTES,
+    MinuteSpread,
     MinuteWindowViolation,
     PostEntryMove,
     PostEntryStatus,
     require_minute_bars,
+    require_minute_spread,
     require_minute_window,
+    spread_at,
 )
 from odyssey_fx.evaluation.domain.trade_segments import TradingSession, trading_session
 from odyssey_fx.marketdata.domain.bar import Bar
@@ -389,21 +391,21 @@ def candidate_pool(
 
 
 def start_price(
-    *, side: OrderSide, decision_time: UtcTime, bars: Sequence[Bar], spread_model: SpreadModel
+    *, side: OrderSide, decision_time: UtcTime, bars: Sequence[Bar], spread_model: MinuteSpread
 ) -> Price | None:
     """値動きの起点の価格（入る側の価格。決定 D46-P3、§11.1 の S-3。決定 D46-I2）。
 
     判断時刻の後の最初の 1 分足（始まりが判断時刻以後。判断時刻ちょうどに始まる足を含む）の始値から
-    作る。買いは bid ＋ 固定の幅（`spread_model.ask_from_bid`）、売りは bid。記録の無い分は飛ばして
-    次の足を使う。判断時刻から 15 分（最初の時点）より前に始まる足が無ければ起点は決まらない
-    （`None`。ちょうど 15 分後に始まる足は使わない。人間の決定 2026-12-17）。
+    作る。買いは bid ＋ その足の始まりの時刻のマスの幅（固定の幅の run は固定の幅。D50 第8.3節）、
+    売りは bid。記録の無い分は飛ばして次の足を使う。判断時刻から 15 分（最初の時点）より前に
+    始まる足が無ければ起点は決まらない（`None`。ちょうど 15 分後に始まる足は使わない。人間の決定
+    2026-12-17）。
 
     `bars` は bid の 1 分足（始まりの昇順）。合図とランダムな時刻に同じ作り方を当てる。
     """
     if not isinstance(side, OrderSide) or not isinstance(decision_time, UtcTime):
         raise KernelValueError("start_price requires an OrderSide and a UtcTime")
-    if not isinstance(spread_model, SpreadModel):
-        raise KernelValueError("start_price requires a SpreadModel")
+    require_minute_spread(spread_model, "start_price")
     # 1 分足であることと始まりの昇順は、D44 の同じ確かめ（`require_minute_bars`）をそのまま使う。
     require_minute_bars(bars)
     starts = [bar.bar_start for bar in bars]
@@ -411,7 +413,10 @@ def start_price(
     if index == len(bars) or bars[index].bar_start >= decision_time + _START_SEARCH:
         return None
     bid = bars[index].open
-    return spread_model.ask_from_bid(bid) if side is OrderSide.BUY else bid
+    if side is not OrderSide.BUY:
+        return bid
+    # 幅は起点の足の始まりの時刻のマス（D50 第8.3節。決定 P11。固定の幅なら今と同じ）。
+    return spread_at(spread_model, bars[index].bar_start).ask_from_bid(bid)
 
 
 # --- 合図（決定 D46-P2・D46-4）--------------------------------------------------------------------
@@ -450,6 +455,9 @@ class ScreeningSignal:
     - `moves` は 4 つの時点の値動き（D44 の項目 4 の型。時点の順。`move` は向きに符号をそろえた
       価格の差、`move_r` は価格の R の倍数）。
     - `excursion` は 24 時間までの最大含み益・最大含み損（測れなければ `None`）。
+    - `start_spread` は起点の 1 分足の始まりの時刻のマスの提示価格の幅（1 往復の費用の材料。D50
+      第8.3節「1 往復の費用（R）も同じ幅で出す」。起点が決まらない合図と、幅を持たずに作った合図は
+      `None` で、`screen_trial` に渡した幅を使う）。
     """
 
     decision_time: UtcTime
@@ -458,6 +466,7 @@ class ScreeningSignal:
     atr: Decimal | None
     moves: tuple[PostEntryMove, ...]
     excursion: ExcursionPair | None
+    start_spread: Decimal | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.decision_time, UtcTime):
@@ -488,6 +497,14 @@ class ScreeningSignal:
                 )
         if self.excursion is not None and not isinstance(self.excursion, ExcursionPair):
             raise KernelValueError("ScreeningSignal.excursion must be an ExcursionPair or None")
+        if self.start_spread is not None and (
+            not isinstance(self.start_spread, Decimal)
+            or not self.start_spread.is_finite()
+            or self.start_spread < 0
+        ):
+            raise KernelValueError(
+                "ScreeningSignal.start_spread must be a non-negative Decimal or None"
+            )
 
 
 def merge_close_signals(
@@ -780,6 +797,18 @@ class _Compared:
     stratum: Stratum
 
 
+def _round_trip_spread(signal: ScreeningSignal, spread: PriceOffset | None) -> Decimal:
+    """1 往復の費用の幅（合図の起点の足の幅。持たなければ固定の幅。D50 第8.3節）。"""
+    if signal.start_spread is not None:
+        return signal.start_spread
+    if spread is None:
+        raise KernelValueError(
+            f"the signal at {signal.decision_time} has no start spread and no fixed spread was"
+            " given; the round-trip cost cannot be made (D50 §8.3)"
+        )
+    return spread.value
+
+
 def screen_trial(
     *,
     trial_index: int,
@@ -787,7 +816,7 @@ def screen_trial(
     signals: Sequence[ScreeningSignal],
     pool: CandidatePool,
     measure: CandidateMeasure,
-    spread: PriceOffset,
+    spread: PriceOffset | None,
     permutation_count: int = PERMUTATION_COUNT,
 ) -> TrialScreening:
     """試行 1 つの合図を、同じ段のランダムな時刻と比べる（D46 §3.3・§3.4・§3.6）。
@@ -803,6 +832,10 @@ def screen_trial(
 
     合図の判断時刻が前さばきの期間の外なら、何も計算せずに `MinuteWindowViolation`。
     `measure` は候補の時刻（期間の中で、24 時間後も期間の中）だけで呼ぶ。
+
+    1 往復の費用（R）の幅は、合図が起点の足の幅（`ScreeningSignal.start_spread`。幅の表を使う run
+    では起点の足の時刻のマスの幅。D50 第8.3節）を持てばそれ、持たなければ `spread`（固定の幅）。
+    どちらも無い合図があれば構造エラー（幅を作らない）。
     """
     _require_int(trial_index, "screen_trial.trial_index", 0)
     if isinstance(seed, bool) or not isinstance(seed, int) or not 0 <= seed <= _U64:
@@ -810,8 +843,8 @@ def screen_trial(
     _require_int(permutation_count, "screen_trial.permutation_count", 1)
     if not isinstance(pool, CandidatePool):
         raise KernelValueError("screen_trial requires a CandidatePool")
-    if not isinstance(spread, PriceOffset) or spread.value < 0:
-        raise KernelValueError("screen_trial requires a PriceOffset spread >= 0")
+    if spread is not None and (not isinstance(spread, PriceOffset) or spread.value < 0):
+        raise KernelValueError("screen_trial requires a PriceOffset spread >= 0 or None")
     signals = tuple(signals)
     for signal in signals:
         if not isinstance(signal, ScreeningSignal):
@@ -883,7 +916,7 @@ def screen_trial(
             signal_edge_favorable += max(excursion.favorable, zero) / atr
             signal_edge_adverse += max(excursion.adverse, zero) / atr
         cost_r = [
-            spread.value / item.signal.price_r
+            _round_trip_spread(item.signal, spread) / item.signal.price_r
             for item in compared
             if item.signal.price_r is not None
         ]

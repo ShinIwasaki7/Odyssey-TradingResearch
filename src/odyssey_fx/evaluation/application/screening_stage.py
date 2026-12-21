@@ -30,6 +30,7 @@ from dataclasses import dataclass
 from typing import Final
 
 from odyssey_fx.backtest.domain.orders import OrderSide
+from odyssey_fx.backtest.domain.policies import FixedSpread
 from odyssey_fx.backtest.trace.recorder import TraceTable
 from odyssey_fx.common.errors import KernelValueError
 from odyssey_fx.common.ids import RunId
@@ -461,7 +462,11 @@ def screen_card(
                     signals=signals,
                     pool=pool,
                     measure=measure,
-                    spread=minutes.spread_model.offset,
+                    # 1 往復の費用の幅: 固定の幅の run はその幅。幅の表を使う run は、合図ごとの
+                    # 起点の足のマスの幅（`ScreeningSignal.start_spread`。D50 第8.3節）。
+                    spread=minutes.spread_model.offset
+                    if isinstance(minutes.spread_model, FixedSpread)
+                    else None,
                     permutation_count=permutation_count,
                 )
             )

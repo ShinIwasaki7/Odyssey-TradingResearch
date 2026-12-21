@@ -34,6 +34,7 @@ from pathlib import Path
 from typing import Final
 
 from odyssey_fx.app.composition import (
+    SPREAD_TABLES_DIRECTORY_NAME,
     SnapshotInputs,
     _MinuteReadParts,
     _OneVariant,
@@ -46,6 +47,7 @@ from odyssey_fx.app.composition import (
     _RunPlan,
     _search_refs,
     _SearchMinuteBars,
+    _spread_table_of,
     _swap_table_of,
     _swap_tables_root,
     code_digest,
@@ -206,6 +208,13 @@ def run_screening(
     swap_table = _swap_table_of(
         experiment.swap_table_ref, _swap_tables_root(snapshots_root, swap_tables_root)
     )
+    # 幅の表を使う実験は、探索の実験の単位の run と同じ置き場（スワップの値の版の置き場と同じ
+    # 親の下）から表の版を読み、前さばきの run と 1 分足の価格に同じ表を使う（D50 第8.3節、
+    # 決定 P11）。
+    spread_table = _spread_table_of(
+        experiment.spread_table_ref,
+        _swap_tables_root(snapshots_root, swap_tables_root).parent / SPREAD_TABLES_DIRECTORY_NAME,
+    )
     timeframes = {definition.ref: definition for definition in environment.timeframe_defs.values()}
 
     with _output_place(out_dir):
@@ -266,6 +275,7 @@ def run_screening(
                     publication_log=publication_log,
                     conversion_inputs=conversion,
                     swap_table=swap_table,
+                    spread_table=spread_table,
                 )
                 work = work_root / f"trial-{index}"
                 _notify(
@@ -300,9 +310,15 @@ def run_screening(
             inputs=_OneVariant(SCREENING_VARIANT, inputs), spec=spec
         )
         logs = _OneVariant(SCREENING_VARIANT, publication_log)
-        minute_source = _SearchMinuteBars(loaded=loaded, parts=parts, publication_logs=logs)
+        minute_source = _SearchMinuteBars(
+            loaded=loaded, parts=parts, publication_logs=logs, spread_table=spread_table
+        )
         hour_source = _SearchMinuteBars(
-            loaded=loaded, parts=parts, publication_logs=logs, timeframe_id=HOURLY_TIMEFRAME_ID
+            loaded=loaded,
+            parts=parts,
+            publication_logs=logs,
+            timeframe_id=HOURLY_TIMEFRAME_ID,
+            spread_table=spread_table,
         )
         meta = ScreeningMeta(
             card_id=card_id,

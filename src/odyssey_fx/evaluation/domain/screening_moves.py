@@ -35,7 +35,7 @@ from decimal import Decimal, localcontext
 from typing import Final
 
 from odyssey_fx.backtest.domain.orders import OrderSide
-from odyssey_fx.backtest.domain.policies import SpreadModel
+from odyssey_fx.backtest.domain.policies import FixedSpread
 from odyssey_fx.common.errors import KernelValueError
 from odyssey_fx.common.money import Price, decimal_from_int, kernel_context
 from odyssey_fx.common.time import Interval, UtcTime
@@ -50,12 +50,15 @@ from odyssey_fx.evaluation.domain.screening import (
 )
 from odyssey_fx.evaluation.domain.splits import Fold
 from odyssey_fx.evaluation.domain.trade_excursions import (
+    MinuteSpread,
     MinuteWindowViolation,
     PostEntryMove,
     PostEntryStatus,
     post_entry_moves,
     require_minute_bars,
+    require_minute_spread,
     require_minute_window,
+    spread_at,
 )
 from odyssey_fx.marketdata.domain.bar import Bar
 
@@ -121,9 +124,13 @@ class MinuteTape:
       （その実験の遅延シナリオを当てた as-of の公開時刻）を返す関数で、時点の値動きの足を選ぶ
       ときだけ使う。
     - `spread_model` は run の提示価格の幅のモデル（買いの起点と売りの決済する側の価格を bid から
-      作る）、`pip_size` は銘柄仕様の pip の大きさ。
+      作る。幅の表を使う run では、足の始まりの時刻のマスの幅を引く物。D50 第8.3節）、`pip_size` は
+      銘柄仕様の pip の大きさ。
 
-    `build` で作る（始まりの並び・高値・安値の並びを 1 回だけ作る）。
+    `build` で作る（始まりの並び・高値・安値の並びを 1 回だけ作る）。幅の表を使う run では、売りの
+    決済する側の価格（足ごとにその足の時刻のマスの幅を足した ask の高値・安値）の並び `ask_highs`・
+    `ask_lows` も 1 回だけ作る（最大・最小は足ごとに幅を足してから取る。D50 第8.3節）。固定の幅の
+    run では `None` で、bid の最大・最小に固定の幅を足す（今と同じ値）。
     """
 
     period: Interval
@@ -132,8 +139,10 @@ class MinuteTape:
     highs: tuple[Decimal, ...]
     lows: tuple[Decimal, ...]
     published_at: Callable[[Bar], UtcTime]
-    spread_model: SpreadModel
+    spread_model: MinuteSpread
     pip_size: Decimal
+    ask_highs: tuple[Decimal, ...] | None = None
+    ask_lows: tuple[Decimal, ...] | None = None
 
     @classmethod
     def build(
@@ -142,7 +151,7 @@ class MinuteTape:
         period: Interval,
         bars: Sequence[Bar],
         published_at: Callable[[Bar], UtcTime],
-        spread_model: SpreadModel,
+        spread_model: MinuteSpread,
         pip_size: Decimal,
     ) -> MinuteTape:
         """帯を作る（期間の外の足があれば、何も計算せずに `MinuteWindowViolation`）。"""
@@ -159,10 +168,17 @@ class MinuteTape:
                 )
         if not callable(published_at):
             raise KernelValueError("MinuteTape.build requires a published_at function")
-        if not isinstance(spread_model, SpreadModel):
-            raise KernelValueError("MinuteTape.build requires a SpreadModel")
+        require_minute_spread(spread_model, "MinuteTape.build")
         if not isinstance(pip_size, Decimal) or not pip_size.is_finite() or pip_size <= 0:
             raise KernelValueError("MinuteTape.build requires a positive pip size")
+        ask_highs: tuple[Decimal, ...] | None = None
+        ask_lows: tuple[Decimal, ...] | None = None
+        if not isinstance(spread_model, FixedSpread):
+            with localcontext(kernel_context()):
+                cells = [spread_at(spread_model, bar.bar_start) for bar in items]
+                pairs = list(zip(cells, items, strict=True))
+                ask_highs = tuple(cell.ask_from_bid(bar.high).value for cell, bar in pairs)
+                ask_lows = tuple(cell.ask_from_bid(bar.low).value for cell, bar in pairs)
         return cls(
             period=period,
             bars=items,
@@ -172,6 +188,8 @@ class MinuteTape:
             published_at=published_at,
             spread_model=spread_model,
             pip_size=pip_size,
+            ask_highs=ask_highs,
+            ask_lows=ask_lows,
         )
 
     def _start(
@@ -190,6 +208,15 @@ class MinuteTape:
             spread_model=self.spread_model,
         )
         return None if price is None else (index, price)
+
+    def _start_spread(self, first: int) -> Decimal | None:
+        """起点の足の時刻のマスの幅（1 往復の費用の材料。D50 第8.3節）。
+
+        固定の幅の run は `None`（前さばきの段が渡す固定の幅を今までどおり使う）。
+        """
+        if isinstance(self.spread_model, FixedSpread):
+            return None
+        return spread_at(self.spread_model, self.starts[first]).offset.value
 
     def _moves(
         self,
@@ -236,8 +263,15 @@ class MinuteTape:
                 favorable = high - start.value
                 adverse = start.value - low
             else:
-                best = self.spread_model.ask_from_bid(Price(low)).value
-                worst = self.spread_model.ask_from_bid(Price(high)).value
+                if self.ask_highs is None or self.ask_lows is None:
+                    # 固定の幅: どの足も同じ幅なので、bid の最大・最小に幅を足すのと同じ。
+                    fixed = spread_at(self.spread_model, self.starts[first])
+                    best = fixed.ask_from_bid(Price(low)).value
+                    worst = fixed.ask_from_bid(Price(high)).value
+                else:
+                    # 幅の表: 足ごとに幅を足した ask の最小・最大（D50 第8.3節）。
+                    best = min(self.ask_lows[first:last])
+                    worst = max(self.ask_highs[first:last])
                 favorable = start.value - best
                 adverse = worst - start.value
         return ExcursionPair(favorable=favorable, adverse=adverse)
@@ -317,6 +351,7 @@ def measure_signal(
         atr=atr,
         moves=tape._moves(side, decision_time, first, start, price_r),
         excursion=tape._excursion(side, decision_time, first, start),
+        start_spread=tape._start_spread(first),
     )
 
 
