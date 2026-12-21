@@ -1088,6 +1088,9 @@ def _result_payload(
     if result.swap_assumed_count is not None:
         # スワップを計上する run だけが書く（D29 §5.4。計上しない run の result.json は変えない）。
         payload["swap_assumed_count"] = result.swap_assumed_count
+    if result.spread_table_fill_count is not None:
+        # 幅の表を使う run だけが書く（D50 第6.1節。固定の幅の run の result.json は変えない）。
+        payload["spread_table_fill_count"] = result.spread_table_fill_count
     return payload
 
 
@@ -1470,6 +1473,9 @@ def result_from_payload(
         swap_assumed_count=None
         if payload.get("swap_assumed_count") is None
         else int(payload["swap_assumed_count"]),
+        spread_table_fill_count=None
+        if payload.get("spread_table_fill_count") is None
+        else int(payload["spread_table_fill_count"]),
         summaries=None
         if summaries is None
         else FinalSummaries(

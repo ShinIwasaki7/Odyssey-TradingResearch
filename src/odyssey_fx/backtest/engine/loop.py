@@ -162,8 +162,10 @@ from odyssey_fx.common.ids import (
 )
 from odyssey_fx.common.money import (
     ConversionRate,
+    CurrencyCode,
     Money,
     Price,
+    Quantity,
     RoundingDirection,
     decimal_from_int,
     kernel_context,
@@ -518,6 +520,8 @@ class BacktestEngine:
         # 使うとき（能力検査で止まる run では作らない）。
         self._spread_table = spread_table
         self._run_spread: RunSpread | None = None
+        #: 幅の表で幅を付けた約定の件数（表を使う run だけが数える。D50 第6.1節）。
+        self._spread_table_fills = 0
         # スワップの付与（D29 §4。実装 PR 3）。計上する run（設定が値の版の参照を持つ run）だけが
         # 使う。計上しない run では何も読まず、処理点も採番も増やさない（D29 §7.4）。
         self._swap = swap_table
@@ -653,6 +657,11 @@ class BacktestEngine:
     def gap_counts(self) -> dict[GapKind, int]:
         """再開の分での約定の区分ごとの件数（D06 §18.10 の「再開」群）。"""
         return dict(self._gap_counts)
+
+    @property
+    def spread_table_fill_count(self) -> int | None:
+        """幅の表で幅を付けた約定の件数（固定の幅の run は `None`。D50 第6.1節）。"""
+        return None if self._spread_table is None else self._spread_table_fills
 
     @property
     def expired_in_unrecorded_count(self) -> int:
@@ -2063,7 +2072,7 @@ class BacktestEngine:
         conversion, commission_rate = self._fill_rates(
             path, clock.decision_time, EvidenceRef(evidence_id=fill_evidence_id)
         )
-        costs = cost_entries(
+        costs = self._count_table_spread(
             cost,
             purpose=FillPurpose.ENTRY,
             side=order.side,
@@ -2448,7 +2457,7 @@ class BacktestEngine:
         conversion, commission_rate = self._fill_rates(
             path, at.time, EvidenceRef(evidence_id=fill_evidence_id)
         )
-        costs = cost_entries(
+        costs = self._count_table_spread(
             self._cost_at(_execution_moment(execution_time)),
             purpose=FillPurpose.CLOSE,
             side=order.side,
@@ -3007,6 +3016,35 @@ class BacktestEngine:
     def _cost_at(self, moment: UtcTime) -> CostModel:
         """その時刻のマスの幅にした費用モデル。固定の幅の run は費用モデルそのもの。"""
         return self._spread().cost_at(moment)
+
+    def _count_table_spread(
+        self,
+        cost: CostModel,
+        *,
+        purpose: str,
+        side: OrderSide,
+        quantity: Quantity,
+        currency: CurrencyCode,
+        conversion: ConversionRate,
+        spread_applied: bool = True,
+        commission_conversion: ConversionRate | None = None,
+    ) -> tuple[CostEntry, ...]:
+        """約定の費用の記録を作り、幅の表を使う run では表の幅の費用が立った約定を数える。"""
+        entries = cost_entries(
+            cost,
+            purpose=purpose,
+            side=side,
+            quantity=quantity,
+            currency=currency,
+            conversion=conversion,
+            spread_applied=spread_applied,
+            commission_conversion=commission_conversion,
+        )
+        if self._spread_table is not None and any(
+            entry.kind is CostKind.SPREAD_IN_PRICE for entry in entries
+        ):
+            self._spread_table_fills += 1
+        return entries
 
     def _cost_at_last_close(self) -> CostModel:
         """直前に完了した執行足（参照価格・評価価格の足）のマスの幅にした費用モデル。"""

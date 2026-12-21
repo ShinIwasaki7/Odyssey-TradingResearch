@@ -129,6 +129,11 @@ class BacktestResult:
     #: 仮定付きの値を使った付与の件数の合計（D29 §5.4・§5.5。理由は持たない。仮置き 24【決定】）。
     #: スワップを計上する run だけが持ち、計上しない run では `None`（0 と区別する）。
     swap_assumed_count: int | None = None
+    #: 幅の表で幅を付けた約定の件数（D50 第6.1節「仮定付きの印は run の記録とレポートに出す
+    #: （スワップの仮定付きの付与の件数と同じ形）」。実装 PR 3 の確認ページの軽い確認 問い 8）。
+    #: どのマスも仮定付きなので、表の幅で価格が決まり幅の費用（`SPREAD_IN_PRICE`）が立った約定の数。
+    #: 幅の表を使う run だけが持ち、固定の幅の run では `None`（0 と区別する）。
+    spread_table_fill_count: int | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.run_id, RunId):
@@ -168,6 +173,14 @@ class BacktestResult:
             or self.swap_assumed_count < 0
         ):
             raise KernelValueError("BacktestResult.swap_assumed_count must be a non-negative int")
+        if self.spread_table_fill_count is not None and (
+            isinstance(self.spread_table_fill_count, bool)
+            or not isinstance(self.spread_table_fill_count, int)
+            or self.spread_table_fill_count < 0
+        ):
+            raise KernelValueError(
+                "BacktestResult.spread_table_fill_count must be a non-negative int or None"
+            )
         if (self.status is RunStatus.COMPLETED) != (self.summaries is not None):
             raise KernelValueError(
                 "FinalSummaries is present exactly when the run completed (D06 §9.4)"

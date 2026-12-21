@@ -399,6 +399,16 @@ class RecordedFinalRunner:
         for variant in VARIANTS:
             compiled = self._compile(experiment_dir, record, preparation.final_trials.of(variant))
             base = _unit_run_config(record.loaded.body_of(variant), compiled, interval)
+            # 幅の表を使う候補は、最終検証の読む口（D50 の実装 PR 8。後継の版の指し示しと、封印を
+            # 開く前の守り B7・P15）ができるまで、封印を開く前に止める（D50 の実装 PR 3 の確認
+            # ページの答え 問い 3 = A、第11.1節の (1) の 17）。何も書かない。
+            if base.spread_table_ref is not None:
+                return _refusal(
+                    FinalReason.DATA_CAPABILITY_NOT_MET,
+                    f"the candidate uses the spread table {base.spread_table_ref.version_id}; the"
+                    " final validation of a spread-table candidate waits for the sealed-period"
+                    " reading of the spread table (D50 PR 8), so the seal is not opened",
+                )
             # スワップを計上する候補（記録票の run の設定が値の版の参照を持つ）は、指し示しの
             # ファイルが指す後継の版を、封印を開く前に manifest だけで確かめてから参照する
             # （D29 §3.9.7、仮置き 160）。参照は予測 `ConfigDigest`・予測 `RunId` の材料に入る。

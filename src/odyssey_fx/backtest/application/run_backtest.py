@@ -563,6 +563,7 @@ class RunBacktest:
             opportunity_count=engine.opportunity_count,
             summaries=engine.summaries if engine.status is RunStatus.COMPLETED else None,
             swap_assumed_count=engine.swap_assumed_count,
+            spread_table_fill_count=engine.spread_table_fill_count,
         )
         self._result_writer.write(result, manifest)
         return result

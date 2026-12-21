@@ -168,6 +168,9 @@ def test_a_flat_table_matches_the_fixed_spread_run() -> None:
     # 記録の行は、run の識別子を除いてすべて同じ（取引・損益・費用・根拠の記録）。
     assert _without_run_id(fixed) == _without_run_id(flat)
     assert fixed.result.run_id != flat.result.run_id
+    # 表で幅を付けた約定の件数（軽い確認 問い 8）: 買いの入場の 1 件（利確の決済は幅を通さない）。
+    assert fixed.result.spread_table_fill_count is None
+    assert flat.result.spread_table_fill_count == 1
 
 
 def test_only_the_entry_cell_changes_the_entry_price_and_its_spread_cost() -> None:
@@ -429,3 +432,18 @@ def test_the_run_manifest_config_round_trips_the_spread_table_ref() -> None:
         )
         payload = json.loads(encode(config_mapping(setup.config)))
         assert _run_config_of(payload, timeframes) == setup.config
+
+
+def test_the_fill_count_is_written_only_for_a_table_run() -> None:
+    from odyssey_fx.evaluation.adapters.fs_store import _result_payload, result_from_payload
+    from tests.fixtures.backtest.harness import TIMEFRAME_REFS
+
+    timeframes = {ref.id: ref for ref in TIMEFRAME_REFS}
+    fixed = _run(None)
+    table = _run(_table())
+    fixed_payload = json.loads(json.dumps(_result_payload(fixed.result), default=str))
+    table_payload = json.loads(json.dumps(_result_payload(table.result), default=str))
+    assert "spread_table_fill_count" not in fixed_payload
+    assert table_payload["spread_table_fill_count"] == table.result.spread_table_fill_count == 1
+    assert result_from_payload(table_payload, timeframes).spread_table_fill_count == 1
+    assert result_from_payload(fixed_payload, timeframes).spread_table_fill_count is None

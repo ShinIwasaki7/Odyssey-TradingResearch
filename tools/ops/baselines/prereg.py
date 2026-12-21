@@ -382,6 +382,9 @@ def generate_baseline(view: RepoView, key: BaselineKey) -> BaselinePrereg:
         data["conversion_snapshots"] = values["conversion_snapshots"]
     if values["swap_table"] is not None:
         data["swap_table"] = values["swap_table"]
+    # 幅の表の版（第 7 版以降。カードの生成と同じ。D50 の実装 PR 3）。
+    if values["spread_table"] is not None:
+        data["spread_table"] = values["spread_table"]
     data["execution_series"] = template.execution_series
     data["resolution_hierarchy"] = list(template.resolution_hierarchy)
     data["seed"] = template.seed

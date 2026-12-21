@@ -16,7 +16,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
-from decimal import Decimal
 
 from odyssey_fx.backtest.domain.orders import OrderSide
 from odyssey_fx.backtest.domain.policies import CostModel, FixedSpread, SpreadModel, TimeTableSpread
@@ -91,7 +90,7 @@ class RunSpread:
                 f" {moment} (D50 §4.3; the capability check (4) should have stopped the run)"
             )
         resolved = replace(
-            self.cost_model, spread_model=FixedSpread(offset=PriceOffset(Decimal(cell.value)))
+            self.cost_model, spread_model=FixedSpread(offset=PriceOffset(cell.value))
         )
         self._cells[block] = resolved
         return resolved

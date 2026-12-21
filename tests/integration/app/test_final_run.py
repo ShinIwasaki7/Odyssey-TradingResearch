@@ -653,6 +653,35 @@ def test_w9_a_swap_candidate_stops_before_any_seal_is_used(
     assert not (root / "final_out").exists()
 
 
+def test_a_spread_table_candidate_stops_before_any_seal_is_used(
+    env: _Env, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """幅の表を使う候補は、最終検証の読む口（D50 の実装 PR 8）ができるまで、段 2（封印を開く前）で
+    止まり（終了コード 7）、消費の記録・控え・台帳・run のどれも書かない（D50 の実装 PR 3 の確認
+    ページの答え 問い 3 = A）。表の版の参照は人工の識別子。"""
+    from odyssey_fx.app import final_run as module
+    from odyssey_fx.marketdata.domain.spread_table import SpreadTableRef
+
+    ref = SpreadTableRef(version_id="7" * 64, research_part_digest="8" * 64)
+    root, directory = _pristine_copy(env, tmp_path, "spread")
+    real = module.__dict__["_unit_run_config"]
+
+    def unit(experiment: Any, compiled: Any, interval: Interval) -> Any:
+        config = real(experiment, compiled, interval)
+        return config if interval.start < WINDOW_START else replace(config, spread_table_ref=ref)
+
+    monkeypatch.setattr(module, "_unit_run_config", unit)
+    before = _tree(root / "repo", root / "origin.git", root / "out")
+    outcome = _validate_copy(root, directory, env.facts)
+    assert (outcome.exit_code, outcome.reason) == (
+        EXIT_REFUSED,
+        FinalReason.DATA_CAPABILITY_NOT_MET,
+    ), (outcome.detail, outcome.lines)
+    assert ref.version_id in outcome.detail and "D50 PR 8" in outcome.detail
+    assert _tree(root / "repo", root / "origin.git", root / "out") == before
+    assert not final_directory(directory, 1).exists()
+
+
 def test_w8_a_swap_candidate_runs_with_the_successor_and_reads_only_the_granted_weeks(
     env: _Env, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

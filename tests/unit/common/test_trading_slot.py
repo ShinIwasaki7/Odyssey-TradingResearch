@@ -103,7 +103,7 @@ def test_every_minute_keeps_its_cell_across_the_switch(
         expected = _before(minute)
         assert (common.start_date, common.slot) == expected
         assert (st.slot_of(minute).start_date, st.slot_of(minute).slot) == expected
-        # 道具の列の計算（polars。この PR では寄せない）も同じマスを出す。
+        # 道具の列の計算（polars。common の関数を区切りごとに引く。軽い確認 問い 7）も同じマス。
         assert (start_date, slot, weekday) == (*expected, common.start_weekday)
 
 

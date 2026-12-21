@@ -1,13 +1,15 @@
-"""幅の表の版の参照の実験設定の入口（D50 第6.1節・決定 P8。第11節の PR 2）。
+"""幅の表の版の参照の実験設定の入口（D50 第6.1節・決定 P8。第11節の PR 2・PR 3）。
 
-- 照合 C9: 研究ポリシーの版 7 の形が通貨に幅の表の版を書いていれば、探索の実験の
-  `cost_model.spread_table` は必須で、2 つの識別子が完全に一致する。版 6 以前には書けない（第 7 版の
-  形は全通貨が同じ表の版を指すので、固定の幅の通貨は無い。D50 v0.8、PR #516 の答え 4 = B）。
-- 表を使う実行の本体は、エンジンの対応（D50 の PR 3）まで作らない（照合の後に読込が拒否する。固定の
-  幅に落とさない）。単一実行の実験も同じ。
-- run の識別子への入れ方: 幅の表の参照は `cost_model` の宣言に入るので、費用の版参照のダイジェスト
-  （`ConfigDigest` と run の識別子の材料）が表の版で変わる。固定の幅の実験の宣言は変わらない。
-- 固定の幅の実験は今と同じに読める（第 6 版を指す実験）。
+- 書き場所: スワップと同じく実験設定の最上位の `spread_table`（D50 の実装 PR 3 の確認ページの答え
+  問い 1 = B）。書いた実験は費用の欄に固定の幅を書かない。PR 2 の形（費用の欄の中の
+  `spread_table`）は知らない欄として拒否する（PR 3 の仮置き）。
+- 照合 C9: 研究ポリシーの版 7 の形が通貨に幅の表の版を書いていれば、探索の実験の `spread_table` は
+  必須で、2 つの識別子が完全に一致する。版 6 以前には書けない。単一実行の実験には当てない（同じ
+  答えの 問い 2 = A。スワップと同じ）。
+- run の識別子への入れ方: 参照は実行の本体と run の設定の欄（`spread_table_ref`）に入る。費用の
+  版参照（費用の欄の宣言のダイジェスト）は表の版で変わらない（PR 2 の確認ページの答え 仮置き 1 =
+  C の行き着く形）。
+- 固定の幅の実験は今と同じに読める。
 
 **人工データだけ**: T02 の人工の作業場と、人工の表の版の識別子（本物の表の版を指さない。表は
 読まない）。
@@ -25,7 +27,7 @@ from odyssey_fx.app.config import ConfigError
 from odyssey_fx.app.config.experiment import policy_ref_of
 from odyssey_fx.app.config.experiment_v2 import ExperimentV2, load_experiment_v2
 from odyssey_fx.app.config.loader import load_yaml_mapping
-from odyssey_fx.backtest.domain.policies import FixedSpread
+from odyssey_fx.backtest.domain.policies import FixedSpread, TimeTableSpread
 from odyssey_fx.evaluation.domain.metrics import METRIC_SET_VERSIONS
 from odyssey_fx.marketdata.domain.spread_table import SpreadTableRef
 from odyssey_fx.strategy.catalog.initial import INITIAL_CATALOG
@@ -100,31 +102,59 @@ def _refused(path: Path, repo: Path) -> str:
     return str(caught.value)
 
 
-def _search(
-    setup: _Setup, name: str, *, policy_version: int = 7, spread: str | None = None
-) -> Path:
-    """探索の実験設定（手数料 0・作業場のスワップの値の版）。
+def _drop_fixed(text: str) -> str:
+    """費用の欄の固定の幅の行を除く（表を使う実験は費用の欄に固定の幅を書かない）。"""
+    line = f"  {_FIXED}\n"
+    assert text.count(line) == 1
+    return text.replace(line, "")
 
-    `spread` は固定の幅の行の代わりに書く行。
-    """
+
+def _search(
+    setup: _Setup,
+    name: str,
+    *,
+    policy_version: int = 7,
+    table: SpreadTableRef | None = None,
+) -> Path:
+    """探索の実験設定（手数料 0・作業場のスワップの値の版）。`table` を渡すと、費用の欄の固定の幅を
+    除いて最上位に幅の表の版を書く。"""
     path = write_search_experiment(
         setup.repo, f"{name}.yaml", experiment_id=name, axes=AXES, policy_version=policy_version
     )
     text = path.read_text(encoding="utf-8")
     assert text.count(_COMMISSION) == 1 and text.count(_FIXED) == 1
     text = text.replace(_COMMISSION, 'commission_per_unit: "0"')
-    if spread is not None:
-        text = text.replace(_FIXED, spread)
-    path.write_text(text + _swap_text(setup.ref), encoding="utf-8")
+    suffix = _swap_text(setup.ref)
+    if table is not None:
+        text = _drop_fixed(text)
+        suffix += _table_text(table) + "\n"
+    path.write_text(text + suffix, encoding="utf-8")
     return path
 
 
-def _single(setup: _Setup, name: str, spread: str) -> Path:
+def _single(
+    setup: _Setup,
+    name: str,
+    *,
+    table: SpreadTableRef | None = None,
+    keep_fixed: bool = False,
+    cost_line: str | None = None,
+    top: str | None = None,
+) -> Path:
+    """単一実行の実験設定（研究ポリシー第 1 版を指す T02 の設定の写し）。"""
     base = setup.workspace.experiment("none")
     text = base.read_text(encoding="utf-8").replace("id: strategy_b_t02_none\n", f"id: {name}\n")
     assert text.count(_FIXED) == 1
+    if cost_line is not None:
+        text = text.replace(_FIXED, cost_line)
+    elif table is not None and not keep_fixed:
+        text = _drop_fixed(text)
+    if table is not None:
+        text += _table_text(table) + "\n"
+    if top is not None:
+        text += top + "\n"
     path = base.parent / f"{name}.yaml"
-    path.write_text(text.replace(_FIXED, spread), encoding="utf-8")
+    path.write_text(text, encoding="utf-8")
     return path
 
 
@@ -137,19 +167,19 @@ def _single(setup: _Setup, name: str, spread: str) -> Path:
         (
             "version_id",
             SpreadTableRef(version_id="a" * 64, research_part_digest=TABLE.research_part_digest),
-            "照合 C9 cost_model.spread_table.version_id",
+            "照合 C9 spread_table.version_id",
         ),
         (
             "research_part_digest",
             SpreadTableRef(version_id=TABLE.version_id, research_part_digest="b" * 64),
-            "照合 C9 cost_model.spread_table.research_part_digest",
+            "照合 C9 spread_table.research_part_digest",
         ),
     ],
 )
 def test_c9_a_search_must_write_the_spread_table_of_the_policy(
     setup: _Setup, case: str, written: SpreadTableRef, expected: str
 ) -> None:
-    message = _refused(_search(setup, f"c9_{case}", spread=_table_text(written)), setup.repo)
+    message = _refused(_search(setup, f"c9_{case}", table=written), setup.repo)
     assert expected in message
     assert getattr(TABLE, case) in message
 
@@ -165,39 +195,46 @@ def test_c9_a_search_with_the_fixed_spread_is_refused_where_the_policy_has_a_tab
 
 
 def test_c9_a_search_on_v6_cannot_write_a_spread_table(setup: _Setup) -> None:
-    path = _search(setup, "c9_table_on_v6", policy_version=6, spread=_table_text(TABLE))
+    path = _search(setup, "c9_table_on_v6", policy_version=6, table=TABLE)
     message = _refused(path, setup.repo)
     assert "照合 C9" in message and "第 6 版以前" in message
 
 
-# --- 表を使う実行の本体は PR 3 まで作らない ---------------------------------------------
+# --- 表を使う実行の本体（PR 3 から作れる） ------------------------------------------------
 
 
-def test_a_matching_search_is_refused_until_the_engine_uses_the_table(setup: _Setup) -> None:
-    message = _refused(_search(setup, "c9_ok", spread=_table_text(TABLE)), setup.repo)
-    assert "まだ実行の本体を作れない" in message and "PR 3" in message
-    assert "照合 C9" not in message
+def test_a_matching_search_loads_with_the_table(setup: _Setup) -> None:
+    loaded = _load(_search(setup, "c9_ok", table=TABLE), setup.repo)
+    assert loaded.body.spread_table_ref == TABLE
+    assert loaded.body.cost_model.spread_model == TimeTableSpread(ref=TABLE)
 
 
-def test_a_single_run_with_a_spread_table_is_refused_until_the_engine_uses_the_table(
-    setup: _Setup,
-) -> None:
-    message = _refused(_single(setup, "single_table", _table_text(TABLE)), setup.repo)
-    assert "まだ実行の本体を作れない" in message
+def test_a_single_run_is_not_checked_against_the_policy(setup: _Setup) -> None:
+    # 単一実行の実験は研究ポリシー（ここでは第 1 版）と照らさない（問い 2 = A。スワップと同じ）。
+    other = SpreadTableRef(version_id="5" * 64, research_part_digest="6" * 64)
+    loaded = _load(_single(setup, "single_table", table=other), setup.repo)
+    assert loaded.body.spread_table_ref == other
+    assert loaded.body.cost_model.spread_model == TimeTableSpread(ref=other)
+    config = loaded.body.with_run_interval(loaded.run_interval)  # type: ignore[arg-type]
+    assert config.spread_table_ref == other
 
 
 @pytest.mark.parametrize(
-    ("spread", "expected"),
+    ("kwargs", "expected"),
     [
-        (f"{_FIXED}\n  {_table_text(TABLE)}", "どちらか 1 つだけ"),
-        ("", "どちらか 1 つだけ"),
-        ('spread_table: {version_id: "A", research_part_digest: "4"}', "16 進 64 文字"),
+        ({"table": TABLE, "keep_fixed": True}, "`cost_model.spread_offset`（固定の幅）を書かない"),
+        ({"cost_line": 'entry_delay_note: "x"'}, "Extra inputs"),
+        ({"cost_line": _table_text(TABLE)}, "spread_table"),
+        ({"cost_line": "", "top": None}, "`cost_model.spread_offset`（固定の幅）を書くこと"),
+        ({"top": 'spread_table: {version_id: "A", research_part_digest: "4"}'}, "16 進 64 文字"),
+        ({"top": "spread_table: null"}, "null は書けない"),
     ],
 )
-def test_a_malformed_spread_in_the_cost_model_is_refused(
-    setup: _Setup, spread: str, expected: str
+def test_malformed_spread_declarations_are_refused(
+    setup: _Setup, kwargs: dict[str, object], expected: str
 ) -> None:
-    assert expected in _refused(_single(setup, "single_malformed", spread), setup.repo)
+    message = _refused(_single(setup, "single_malformed", **kwargs), setup.repo)  # type: ignore[arg-type]
+    assert expected in message
 
 
 # --- 固定の幅の実験は今と同じ・run の識別子への入れ方 ------------------------------------
@@ -208,13 +245,16 @@ def test_a_fixed_spread_search_loads_as_before(setup: _Setup) -> None:
     spread = loaded.body.cost_model.spread_model
     assert isinstance(spread, FixedSpread)
     assert str(spread.offset.value) == "0.02"
+    assert loaded.body.spread_table_ref is None
 
 
-def test_the_spread_table_enters_the_cost_reference_of_the_run_identity(setup: _Setup) -> None:
-    """表の版は `cost_model` の宣言に入り、費用の版参照（`ConfigDigest` の材料）を変える。固定の幅の
-    実験の宣言と費用の版参照は、表の欄を足す前と同じ（宣言の写しから作るので変わらない）。"""
-    fixed = load_yaml_mapping(_single(setup, "id_fixed", _FIXED))["cost_model"]
-    loaded = _load(_single(setup, "id_fixed_loaded", _FIXED), setup.repo)
+def test_the_spread_table_enters_the_run_identity_through_the_run_config_field(
+    setup: _Setup,
+) -> None:
+    """表の版は実行の本体の欄（run の設定の `spread_table_ref`）に入り、費用の版参照は表の版で変わら
+    ない。固定の幅の実験の宣言と費用の版参照は今までと同じ（宣言の写しから作るので変わらない）。"""
+    fixed = load_yaml_mapping(_single(setup, "id_fixed"))["cost_model"]
+    loaded = _load(_single(setup, "id_fixed_loaded"), setup.repo)
     assert loaded.body.policy_ref("cost") == policy_ref_of("cost", fixed)
     assert set(fixed) == {
         "commission_per_unit",
@@ -222,8 +262,9 @@ def test_the_spread_table_enters_the_cost_reference_of_the_run_identity(setup: _
         "close_slippage",
         "spread_offset",
     }
-    one = load_yaml_mapping(_single(setup, "id_one", _table_text(TABLE)))["cost_model"]
     other = SpreadTableRef(version_id="5" * 64, research_part_digest=TABLE.research_part_digest)
-    two = load_yaml_mapping(_single(setup, "id_two", _table_text(other)))["cost_model"]
-    digests = {policy_ref_of("cost", item).digest for item in (fixed, one, two)}
-    assert len(digests) == 3
+    one = _load(_single(setup, "id_one", table=TABLE), setup.repo)
+    two = _load(_single(setup, "id_two", table=other), setup.repo)
+    assert one.body.policy_ref("cost") == two.body.policy_ref("cost")
+    assert one.body.policy_ref("cost") != loaded.body.policy_ref("cost")
+    assert (one.body.spread_table_ref, two.body.spread_table_ref) == (TABLE, other)

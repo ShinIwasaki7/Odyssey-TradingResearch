@@ -36,6 +36,7 @@ D01 §7.2 の7モジュールに、ダイジェスト用の `canonical.py` と�
 | `refs.py` | `ContentDigest`、`ContractRef`、`ImplementationRef`、`PolicyRef`、`StrategyRef`、`CompiledStrategyRef`、`ConfigDigest`、`CodeDigest`、`LockDigest`、`SnapshotRef`、`EvidenceRef` |
 | `canonical.py` | 正規化エンコードとダイジェスト |
 | `errors.py` | `KernelValueError`（基底例外） |
+| `trading_slot.py` | `TradingSlot`、`trading_slot_of`、`kind_of`、`period_of`（スプレッドの幅の表のマス。**D50 実装 PR 3 の注記（2026-12-21）**: D50 第9.3節「時刻の区分の関数を `common` に 1 つ置く」により足した。表を作る道具とエンジンが同じ関数を使う） |
 
 ## 3. 時刻（`time.py`）
 
