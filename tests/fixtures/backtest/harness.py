@@ -26,8 +26,9 @@ from odyssey_fx.backtest.domain.policies import (
     ResolutionHierarchy,
     RiskPolicy,
     RunConfig,
+    TimeTableSpread,
 )
-from odyssey_fx.backtest.engine.loop import EngineContext, TraceOutputSink
+from odyssey_fx.backtest.engine.loop import EngineContext, MinuteObservation, TraceOutputSink
 from odyssey_fx.backtest.trace.manifest import RunManifest, config_digest_of
 from odyssey_fx.backtest.trace.recorder import TraceTable, flatten_row
 from odyssey_fx.backtest.trace.result import BacktestResult
@@ -56,6 +57,7 @@ from odyssey_fx.marketdata.domain.calendar import TradingCalendar
 from odyssey_fx.marketdata.domain.integrity import IntegrityReport
 from odyssey_fx.marketdata.domain.schedule import SeriesSchedule
 from odyssey_fx.marketdata.domain.series import PriceBasis, SeriesId
+from odyssey_fx.marketdata.domain.spread_table import SpreadTable, SpreadTableUnavailable
 from odyssey_fx.marketdata.domain.swap_table import SwapTable, SwapTableUnavailable
 from odyssey_fx.strategy.catalog.initial import INITIAL_CATALOG
 from odyssey_fx.strategy.compiler.compiled import CompiledStrategy, CompileSucceeded
@@ -366,6 +368,8 @@ def build_run(
     calendar: TradingCalendar = CALENDAR,
     context: EngineContext | None = None,
     swap_table: SwapTable | SwapTableUnavailable | None = None,
+    spread_table: SpreadTable | SpreadTableUnavailable | None = None,
+    minutes: MinuteObservation | None = None,
 ) -> RunSetup:
     """run を組み立てるだけで実行はしない。
 
@@ -382,11 +386,18 @@ def build_run(
 
     `swap_table` を渡すと、スワップを計上する run になる（D29。設定に値の版の参照を入れ、費用
     モデルを `swap_modeled=True` にする）。渡さなければ今までと同じ計上しない run。
+
+    `spread_table` を渡すと、幅の表を使う run になる（D50。設定に表の版の参照を入れ、費用モデルの
+    幅を同じ参照の `TimeTableSpread` にする）。渡さなければ今までと同じ固定の幅の run。`minutes` は
+    MT5 経路の 1 分足（渡さなければ今までと同じ HistData の経路）。
     """
     compiled = compiled_strategy(definition)
     swap_ref = None if swap_table is None else swap_table.ref
     if swap_table is not None:
         cost_model = replace(cost_model, swap_modeled=True)
+    spread_ref = None if spread_table is None else spread_table.ref
+    if spread_ref is not None:
+        cost_model = replace(cost_model, spread_model=TimeTableSpread(ref=spread_ref))
     config = RunConfig(
         run_interval=run_interval,
         snapshot_ref=SnapshotRef(snapshot_id=SnapshotId(_digest("n"))),
@@ -399,6 +410,7 @@ def build_run(
         delay_scenario_ref=_policy_ref("delay", "d"),
         execution_series=EXECUTION_SERIES,
         swap_table_ref=swap_ref,
+        spread_table_ref=spread_ref,
     )
     # `RunId = digest(ConfigDigest, CodeDigest, LockDigest, EnvDigest)`（ADR-0006）。
     # manifest がこの関係を検査するので、テストでも同じ組み立て方で作る。
@@ -473,6 +485,8 @@ def build_run(
         intrabar_series=None if intrabar is None else FakeIntrabarSeries(intrabar),
         publication_rows=published,
         swap_table=swap_table,
+        spread_table=spread_table,
+        minutes=minutes,
     )
     return RunSetup(
         use_case=use_case,
@@ -499,6 +513,7 @@ def run_backtest(
     calendar: TradingCalendar = CALENDAR,
     context: EngineContext | None = None,
     swap_table: SwapTable | SwapTableUnavailable | None = None,
+    spread_table: SpreadTable | SpreadTableUnavailable | None = None,
 ) -> RunOutput:
     """人工データで1回の run を通す。
 
@@ -521,6 +536,7 @@ def run_backtest(
         calendar=calendar,
         context=context,
         swap_table=swap_table,
+        spread_table=spread_table,
     )
     result = setup.use_case.run(setup.config, setup.compiled)
     assert setup.result_writer.manifest is not None

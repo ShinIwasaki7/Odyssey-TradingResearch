@@ -196,6 +196,7 @@ from odyssey_fx.marketdata.adapters.csv_source import CsvRawBarSource
 from odyssey_fx.marketdata.adapters.dukascopy_source import DukascopyTickSource
 from odyssey_fx.marketdata.adapters.parquet_store import ParquetSnapshotStore, manifest_payload
 from odyssey_fx.marketdata.adapters.refill_store import FsRefillStore
+from odyssey_fx.marketdata.adapters.spread_table_store import load_spread_table
 from odyssey_fx.marketdata.adapters.swap_table_store import load_swap_table
 from odyssey_fx.marketdata.application.acceptance import (
     PendingSnapshot,
@@ -264,6 +265,11 @@ from odyssey_fx.marketdata.domain.snapshot import (
     PartitionId,
     PartitionRecord,
     SnapshotManifest,
+)
+from odyssey_fx.marketdata.domain.spread_table import (
+    SpreadTable,
+    SpreadTableRef,
+    SpreadTableUnavailable,
 )
 from odyssey_fx.marketdata.domain.swap_table import (
     SwapTable,
@@ -1027,6 +1033,32 @@ class _RunPlan:
     #: 読んだもの。読めなければ `SwapTableUnavailable` で、エンジンが run の失敗にする。計上しない
     #: run は `None`。D34 §5.2、仮置き 8【決定】）。最終検証の run は `surfaces.swap_table` を使う。
     swap_table: SwapTable | SwapTableUnavailable | None = None
+    #: 幅の表を使う研究の run が読む表の版（run の設定の表の版の参照が指す版を置き場から読んだもの。
+    #: 読めなければ `SpreadTableUnavailable` で、実行前の能力検査が実行不可にする。固定の幅の run は
+    #: `None`。D50 第4.3節。実装 PR 3）。
+    spread_table: SpreadTable | SpreadTableUnavailable | None = None
+
+
+#: 幅の表の版の置き場のディレクトリの名前（スワップの値の版の置き場と同じ親の下。D50 第6.1節・
+#: 決定 P8。実装 PR 3 の仮置き: 置き場を指す画面の入口はまだ作らない）。
+SPREAD_TABLES_DIRECTORY_NAME: Final = "spread_tables"
+
+
+def default_spread_tables_root(snapshots_root: Path) -> Path:
+    """幅の表の版の置き場の既定（`--snapshots` の親の下の `spread_tables`。表を作る道具が書く
+    `data/spread_tables/` と同じ）。"""
+    return Path(snapshots_root).parent / SPREAD_TABLES_DIRECTORY_NAME
+
+
+def _spread_table_of(
+    ref: SpreadTableRef | None, spread_tables_root: Path
+) -> SpreadTable | SpreadTableUnavailable | None:
+    """run の設定の表の版の参照が指す版を読む（固定の幅の run は `None`。D50 第6.1節）。
+
+    読めない（置き場に無い・承認前・中身が参照と合わない）ときは `SpreadTableUnavailable` を返し、
+    実行前の能力検査が実行不可にする（D50 第4.3節の (1)）。
+    """
+    return None if ref is None else load_spread_table(spread_tables_root, ref)
 
 
 #: スワップの値の版の置き場のディレクトリの名前（`--snapshots` の親の下。D34 §5.3、仮置き 7
@@ -1155,6 +1187,7 @@ def _plan_run(
         seed=experiment.seed,
         conversion_snapshot_ref=experiment.conversion_snapshot_ref,
         swap_table_ref=experiment.swap_table_ref,
+        spread_table_ref=experiment.spread_table_ref,
     )
     config_digest = config_digest_of(
         config,
@@ -1164,6 +1197,9 @@ def _plan_run(
     )
     swap_table = _swap_table_of(
         experiment.swap_table_ref, _swap_tables_root(snapshots_root, swap_tables_root)
+    )
+    spread_table = _spread_table_of(
+        experiment.spread_table_ref, default_spread_tables_root(snapshots_root)
     )
     code = code_digest()
     lock = lock_digest(repo_root)
@@ -1190,6 +1226,7 @@ def _plan_run(
         repo_root=repo_root,
         conversion_inputs=conversion_inputs,
         swap_table=swap_table,
+        spread_table=spread_table,
     )
 
 
@@ -1383,6 +1420,9 @@ def _run_use_case(plan: _RunPlan, artifacts_root: Path, *, replace: bool) -> Run
         history_resets=() if mt5_parts is None else mt5_parts.history_resets,
         conversion=_conversion_supply(plan, verified),
         swap_table=plan.swap_table if surfaces is None else surfaces.swap_table,
+        # 最終検証の run（`surfaces` を渡す run）の表の扱いは、最終検証の扱いの答えの後に決める
+        # （D50 の PR 3 の確認ページの問い 3）。
+        spread_table=plan.spread_table if surfaces is None else None,
     )
 
 
@@ -1809,6 +1849,7 @@ def _unit_run_config(
         run_end=RunEndMode.MARK_TO_MARKET,
         conversion_snapshot_ref=experiment.conversion_snapshot_ref,
         swap_table_ref=experiment.swap_table_ref,
+        spread_table_ref=experiment.spread_table_ref,
     )
 
 
@@ -2242,6 +2283,9 @@ class _SearchRunner:
     #: スワップを計上する実験が読む値の版（両組・全単位・経路の区間で同じ。計上しない実験は
     #: `None`。D34 §5.2、仮置き 8【決定】）。
     swap_table: SwapTable | SwapTableUnavailable | None = None
+    #: 幅の表を使う実験が読む表の版（両組・全単位・経路の区間で同じ。固定の幅の実験は `None`。
+    #: D50 第4.3節）。
+    spread_table: SpreadTable | SpreadTableUnavailable | None = None
 
     def variant_of(self, config: RunConfig) -> Variant:
         search = self.loaded.search
@@ -2297,6 +2341,7 @@ class _SearchRunner:
             if self.parts.conversion_inputs is None
             else self.parts.conversion_inputs.of(variant),
             swap_table=self.swap_table,
+            spread_table=self.spread_table,
         )
         return _run_use_case(plan, self.artifacts_root, replace=False).run(config, compiled)
 
@@ -2570,7 +2615,9 @@ class _SearchMinuteBars:
             bars=tuple(bars),
             unrecorded=_unrecorded_minutes(loaded.calendar, bars, window),
             published_at=loaded.view.publication_time,
-            spread_model=body.cost_model.spread_model,
+            # 評価の側（前さばき）は固定の幅だけを受ける。表を使う run は、評価の側が時刻つきになる
+            # D50 の実装 PR 4 まで、ここで止まる（固定の幅に落とさない。実装 PR 3 の仮置き）。
+            spread_model=body.cost_model.fixed_spread(),
             pip_size=self.parts.spec.pip_size,
         )
 
@@ -2654,6 +2701,10 @@ def _search_wiring(
             for _, config in trial.run_configs
         },
         swap_table=_swap_table_of(loaded.body.swap_table_ref, swap_tables_root),
+        # 幅の表の版の置き場は、スワップの値の版の置き場と同じ親の下（実装 PR 3 の仮置き）。
+        spread_table=_spread_table_of(
+            loaded.body.spread_table_ref, swap_tables_root.parent / SPREAD_TABLES_DIRECTORY_NAME
+        ),
     )
     return runner, _SegmentPlanner(loaded=loaded, parts=parts, runner=runner)
 

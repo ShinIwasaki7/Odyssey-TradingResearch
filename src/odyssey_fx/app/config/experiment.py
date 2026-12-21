@@ -56,6 +56,7 @@ from odyssey_fx.backtest.domain.policies import (
     ReferenceQuoteSource,
     ResolutionHierarchy,
     RiskPolicy,
+    TimeTableSpread,
 )
 from odyssey_fx.common.canonical import digest
 from odyssey_fx.common.errors import KernelValueError
@@ -228,12 +229,17 @@ class ExperimentConfig:
     #: スワップの値の版の参照（書式 v2 の `swap_table` を書いた実験だけ。D34 §5、仮置き 3・8
     #: 【決定】）。持つ実験は `cost_model.swap_modeled` が `True`。
     swap_table_ref: SwapTableRef | None = None
+    #: 幅の表の版の参照（D50 第6.1節。実装 PR 3 の run の設定の欄の出どころ）。持つ実験は
+    #: `cost_model.spread_model` が同じ参照の `TimeTableSpread`。どの読込が値を入れるかは、
+    #: 実験設定の書き場所の答えの後に決める（D50 第0.3節の PR 3 の確認ページに持ち越す問い (1)）。
+    spread_table_ref: SpreadTableRef | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "policy_refs", MappingProxyType(dict(self.policy_refs)))
         if self.delay_scenario is not None and not isinstance(self.delay_scenario, DelayScenario):
             raise ConfigError("ExperimentConfig.delay_scenario must be a DelayScenario or None")
         _require_swap_pairing(self.swap_table_ref, self.cost_model, "ExperimentConfig")
+        _require_spread_pairing(self.spread_table_ref, self.cost_model, "ExperimentConfig")
 
     def policy_ref(self, kind: str) -> PolicyRef:
         """種別で版参照を引く（`risk` / `execution` / `cost` / `conversion` / `delay`）。"""
@@ -272,12 +278,15 @@ class RunBody:
     #: スワップの値の版の参照（書式 v2 の `swap_table` を書いた実験だけ。両組で同じ。D34 §5、
     #: 仮置き 3・8【決定】）。持つ実験は `cost_model.swap_modeled` が `True`。
     swap_table_ref: SwapTableRef | None = None
+    #: 幅の表の版の参照（`ExperimentConfig.spread_table_ref` と同じ。両組で同じ。D50 第6.1節）。
+    spread_table_ref: SpreadTableRef | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "policy_refs", MappingProxyType(dict(self.policy_refs)))
         if self.delay_scenario is not None and not isinstance(self.delay_scenario, DelayScenario):
             raise ConfigError("RunBody.delay_scenario must be a DelayScenario or None")
         _require_swap_pairing(self.swap_table_ref, self.cost_model, "RunBody")
+        _require_spread_pairing(self.spread_table_ref, self.cost_model, "RunBody")
 
     def policy_ref(self, kind: str) -> PolicyRef:
         """種別で版参照を引く（`risk` / `execution` / `cost` / `conversion` / `delay`）。"""
@@ -314,6 +323,7 @@ class RunBody:
             delay_scenario=self.delay_scenario,
             conversion_snapshot_ref=self.conversion_snapshot_ref,
             swap_table_ref=self.swap_table_ref,
+            spread_table_ref=self.spread_table_ref,
         )
 
     def with_swap_table(self, ref: SwapTableRef) -> RunBody:
@@ -333,6 +343,20 @@ def _require_swap_pairing(ref: SwapTableRef | None, cost_model: CostModel, owner
         raise ConfigError(
             f"{owner}: the cost model must model swaps exactly when the body refers to a swap"
             " table version (D34 §5.2, D29 §5.4)"
+        )
+
+
+def _require_spread_pairing(ref: SpreadTableRef | None, cost_model: CostModel, owner: str) -> None:
+    """幅の表の版の参照と費用モデルの幅が揃っていること（D50 第6.1節。`RunBacktest` が run の
+    組み立てで確かめる条件を、実行の本体の時点でも崩さない。スワップと同じ形）。"""
+    if ref is not None and not isinstance(ref, SpreadTableRef):
+        raise ConfigError(f"{owner}.spread_table_ref must be a SpreadTableRef or None")
+    model = cost_model.spread_model
+    declared = model.ref if isinstance(model, TimeTableSpread) else None
+    if declared != ref:
+        raise ConfigError(
+            f"{owner}: the cost model must use a time-table spread exactly when the body refers to"
+            " a spread table version, and of the same version (D50 §6.1)"
         )
 
 

@@ -34,6 +34,7 @@ from odyssey_fx.common.time import Interval, UtcTime
 from odyssey_fx.marketdata.domain.bar import BarKey
 from odyssey_fx.marketdata.domain.final_grant import GrantedRead, require_ordered_reads
 from odyssey_fx.marketdata.domain.series import PriceBasis, SeriesId
+from odyssey_fx.marketdata.domain.spread_table import SpreadTableRef
 from odyssey_fx.marketdata.domain.swap_table import SwapTableRef
 
 __all__ = [
@@ -41,6 +42,7 @@ __all__ = [
     "ConversionPath",
     "ConversionPolicy",
     "CostModel",
+    "CostSpread",
     "ExecutionPolicy",
     "FixedSpread",
     "HierarchyCheckResult",
@@ -50,6 +52,7 @@ __all__ = [
     "RunConfig",
     "RunEndMode",
     "SpreadModel",
+    "TimeTableSpread",
 ]
 
 
@@ -130,8 +133,34 @@ class FixedSpread:
         return bid + self.offset
 
 
-#: 区分タグ付き union。可変 spread・時間帯別 spread は段階6（D06 §12）。
+#: 価格を作る幅のモデル（1 つの時刻の幅）。時刻で変わる幅（`TimeTableSpread`）は、エンジンが
+#: 場面の足（または約定の分）の時刻のマスの幅を引いて、この形にしてから使う（D50 第4.3節。
+#: 実装 PR 3）。評価の側（D44・D46）が受けるのもこの形（評価の側が時刻つきになるのは D50 の
+#: 実装 PR 4。それまで表を使う run の評価の側は止める）。
 SpreadModel = FixedSpread
+
+
+@dataclass(frozen=True, slots=True)
+class TimeTableSpread:
+    """時刻と曜日のマスごとの幅の表を使う宣言（D50 第4.2節・第6.1節。実装 PR 3）。
+
+    費用モデルが持つのは表の版の参照だけ（値は持たない。値はエンジンが run の開始時に読み込んだ表
+    から引く。決定 P9）。持つ run は、run の設定が同じ参照（`RunConfig.spread_table_ref`）を持ち、
+    合成が同じ版の表を渡す（`RunBacktest` が確かめる）。
+    """
+
+    ref: SpreadTableRef
+    kind: str = "TIME_TABLE"
+
+    def __post_init__(self) -> None:
+        if self.kind != "TIME_TABLE":
+            raise KernelValueError(f"TimeTableSpread.kind must be 'TIME_TABLE', got {self.kind!r}")
+        if not isinstance(self.ref, SpreadTableRef):
+            raise KernelValueError("TimeTableSpread.ref must be a SpreadTableRef")
+
+
+#: 費用モデルが宣言する幅（区分タグ付き union。D06 §7.2・§12、D50 第4.1節の案 (a)）。
+CostSpread = FixedSpread | TimeTableSpread
 
 
 @dataclass(frozen=True, slots=True)
@@ -251,7 +280,7 @@ class CostModel:
     commission_per_unit: Money
     entry_slippage: PriceOffset
     close_slippage: PriceOffset
-    spread_model: SpreadModel
+    spread_model: CostSpread
     swap_modeled: bool = False
 
     def __post_init__(self) -> None:
@@ -267,10 +296,25 @@ class CostModel:
                 raise KernelValueError(f"CostModel.{label} must be a PriceOffset")
             if value.value < 0:
                 raise KernelValueError(f"CostModel.{label} must be >= 0, got {value}")
-        if not isinstance(self.spread_model, FixedSpread):
-            raise KernelValueError("CostModel.spread_model must be a SpreadModel")
+        if not isinstance(self.spread_model, FixedSpread | TimeTableSpread):
+            raise KernelValueError("CostModel.spread_model must be a CostSpread")
         if not isinstance(self.swap_modeled, bool):
             raise KernelValueError("CostModel.swap_modeled must be a bool")
+
+    def fixed_spread(self) -> FixedSpread:
+        """価格を作る幅（固定の幅）。表を使う費用モデルは、時刻のマスの幅を引いてから使う。
+
+        表を使う費用モデル（`TimeTableSpread`）のまま価格を作ろうとしたら組み立ての誤り（固定の
+        幅に落とさない。D50 第4.3節）。エンジンは `execution.spread.RunSpread` で時刻の幅にした
+        費用モデルを使う。
+        """
+        model = self.spread_model
+        if not isinstance(model, FixedSpread):
+            raise KernelValueError(
+                "a time-table spread must be resolved to the cell of the moment before pricing"
+                " (D50 §4.3)"
+            )
+        return model
 
     def budget_per_unit(self) -> Decimal:
         """1通貨あたりの費用予算（D06 §7.6）。
@@ -439,6 +483,11 @@ class RunConfig:
     `swap_table_ref` はスワップの値の版の参照（D29 §3.6、仮置き 10【決定】。実装 PR 3）。スワップを
     計上する run だけが持つ。**`None` のときは `ConfigDigest` の材料に入れない**
     （`backtest.trace.manifest.config_mapping`）ので、計上しない既存の run の識別子は変わらない。
+
+    `spread_table_ref` は幅の表の版の参照（D50 第6.1節・決定 P8。PR 2 の確認ページの答え 仮置き
+    1 = C で、実装 PR 3 が run の設定の欄にした）。表を使う run だけが持ち、費用モデルの幅は同じ
+    参照の `TimeTableSpread`。**`None` のときは `ConfigDigest` の材料に入れない**ので、固定の幅の
+    既存の run の識別子と run manifest は変わらない（スワップと同じ作り方）。
     """
 
     run_interval: Interval
@@ -456,12 +505,17 @@ class RunConfig:
     sealed_reads: tuple[GrantedRead, ...] = ()
     conversion_snapshot_ref: SnapshotRef | None = None
     swap_table_ref: SwapTableRef | None = None
+    spread_table_ref: SpreadTableRef | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.run_interval, Interval):
             raise KernelValueError("RunConfig.run_interval must be an Interval")
         if self.swap_table_ref is not None and not isinstance(self.swap_table_ref, SwapTableRef):
             raise KernelValueError("RunConfig.swap_table_ref must be a SwapTableRef or None")
+        if self.spread_table_ref is not None and not isinstance(
+            self.spread_table_ref, SpreadTableRef
+        ):
+            raise KernelValueError("RunConfig.spread_table_ref must be a SpreadTableRef or None")
         require_ordered_reads(self.sealed_reads, "RunConfig.sealed_reads")
         if self.conversion_snapshot_ref is not None and not isinstance(
             self.conversion_snapshot_ref, SnapshotRef

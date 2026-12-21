@@ -45,7 +45,7 @@ from tests.fixtures.backtest.harness import (
 )
 from tests.fixtures.synthetic.market import USDJPY, _price, series
 
-SPREAD = COST_MODEL.spread_model
+SPREAD = COST_MODEL.fixed_spread()
 MOMENT = UtcTime.from_components(2026, 1, 6, 11, 0)
 CHILD_SERIES = series(USDJPY, "5m", PriceBasis.BID)
 

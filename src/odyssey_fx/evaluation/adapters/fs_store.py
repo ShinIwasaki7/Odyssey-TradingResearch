@@ -354,6 +354,7 @@ from odyssey_fx.marketdata.domain.integrity import (
 )
 from odyssey_fx.marketdata.domain.series import PriceBasis, SeriesId
 from odyssey_fx.marketdata.domain.snapshot import PartitionId
+from odyssey_fx.marketdata.domain.spread_table import SpreadTableRef
 from odyssey_fx.marketdata.domain.swap_table import SwapTableRef
 from odyssey_fx.marketdata.domain.time_rule import TimeRuleTableRef, TimeRuleVariant
 from odyssey_fx.strategy.declarations.specs import (
@@ -1326,6 +1327,14 @@ def _run_config_of(payload: Mapping[str, Any], timeframes: Mapping[str, Timefram
         else SwapTableRef(
             version_id=str(payload["swap_table_ref"]["version_id"]),
             research_part_digest=str(payload["swap_table_ref"]["research_part_digest"]),
+        ),
+        # 幅の表の版の参照の無い run manifest は `None`（固定の幅の run）と読む（D50 第6.1節。
+        # 実装 PR 3）。
+        spread_table_ref=None
+        if payload.get("spread_table_ref") is None
+        else SpreadTableRef(
+            version_id=str(payload["spread_table_ref"]["version_id"]),
+            research_part_digest=str(payload["spread_table_ref"]["research_part_digest"]),
         ),
     )
 

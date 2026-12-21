@@ -66,6 +66,7 @@ from odyssey_fx.app.config.calendars import load_calendar
 from odyssey_fx.app.config.symbols import load_symbol_spec
 from odyssey_fx.app.config.time_rules import load_time_rule_table
 from odyssey_fx.common.time import Interval, UtcTime
+from odyssey_fx.common.trading_slot import trading_slot_of
 from odyssey_fx.marketdata.adapters.parquet_store import ParquetSnapshotStore
 from odyssey_fx.marketdata.application.quality_access_log import require_partition_read_allowed
 from odyssey_fx.marketdata.domain import spread_table as sp
@@ -233,10 +234,14 @@ class Slot:
 
 
 def slot_of(utc_seconds: int) -> Slot:
-    """UTC の時刻（秒）のマスの場所。取引日は NY 17:00 から次の 17:00（壁時計で数える）。"""
-    local = datetime.fromtimestamp(utc_seconds, NEW_YORK).replace(tzinfo=None)
-    shifted = local - timedelta(hours=BOUNDARY.hour, minutes=BOUNDARY.minute)
-    return Slot(shifted.date(), (shifted.hour * 60 + shifted.minute) // 15)
+    """UTC の時刻（秒）のマスの場所。取引日は NY 17:00 から次の 17:00（壁時計で数える）。
+
+    マスの計算は `common` の関数（`odyssey_fx.common.trading_slot.trading_slot_of`）に寄せた。
+    エンジン（D50 の実装 PR 3）と同じ関数で引くので、表を作る道具とエンジンでマスの引き方が同じに
+    なる（第9.3節。PR 1 の確認ページの 2 回目の答え 9 = C の完了の条件）。
+    """
+    common = trading_slot_of(_utc(utc_seconds))
+    return Slot(common.start_date, common.slot)
 
 
 def with_slots(frame: pl.DataFrame, column: str = "minute") -> pl.DataFrame:

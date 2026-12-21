@@ -77,7 +77,8 @@ def test_the_reference_enters_the_config_only_for_a_run_that_models_swap() -> No
     swap = build_run(**_inputs(), swap_table=table)  # type: ignore[arg-type]
     assert config_mapping(swap.config)["swap_table_ref"] == table.ref
     names = [item.name for item in fields(swap.config)]
-    assert names[-1] == "swap_table_ref"  # 項目は最後に足した（既存の項目の並びを変えない）
+    # 項目は最後に足した（既存の項目の並びを変えない）。後に幅の表の版の参照（D50 の PR 3）。
+    assert names[-2:] == ["swap_table_ref", "spread_table_ref"]
 
 
 def test_runs_that_differ_only_in_the_swap_table_have_different_run_ids() -> None:

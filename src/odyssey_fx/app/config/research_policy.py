@@ -406,9 +406,11 @@ class _SpreadTableBasisModel(StrictModel):
 
 
 class _SymbolCostsModel(StrictModel):
-    #: 固定の幅（版 4〜6 は必須。版 7 以上は `spread_table` とどちらか 1 つ。D50 第6.1節）。
+    #: 固定の幅（版 4〜6 は必須）。版 7 以上では書けない: 型の上は `spread_table` とどちらか 1 つ
+    #: だが、第 7 版の比較の前提は全通貨が同じ 1 つの表の版を指す形だけを許し、固定の幅との混在と
+    #: 全通貨が固定の幅の形を読込で拒否する（検査 E14。D50 第6.1節、PR 2 の仮置き 2 = D・8 = B）。
     spread_offset: str | None = None
-    #: 幅の表の版（版 7 以上だけ。D50 第6.1節・決定 P8）。
+    #: 幅の表の版（版 7 以上だけ。版 7 以上では全通貨に必須。D50 第6.1節・決定 P8）。
     spread_table: _SpreadTableBasisModel | None = None
     entry_slippage: str
     close_slippage: str

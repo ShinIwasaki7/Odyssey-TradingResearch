@@ -203,6 +203,9 @@ def config_mapping(config: RunConfig, *, omit: frozenset[str] = frozenset()) -> 
 
     スワップの値の版の参照（`swap_table_ref`）も**`None` のときキーを除く**（D29 §3.6・§7.4、
     仮置き 10【決定】）。スワップを計上しない既存の run の識別子と run manifest は変わらない。
+
+    幅の表の版の参照（`spread_table_ref`）も**`None` のときキーを除く**（D50 第6.1節。実装 PR 3。
+    スワップと同じ作り方）。固定の幅の既存の run の識別子と run manifest は変わらない。
     """
     if not isinstance(config, RunConfig):
         raise KernelValueError("config_mapping requires a RunConfig")
@@ -213,6 +216,7 @@ def config_mapping(config: RunConfig, *, omit: frozenset[str] = frozenset()) -> 
         and not (item.name == "sealed_reads" and not config.sealed_reads)
         and not (item.name == "conversion_snapshot_ref" and config.conversion_snapshot_ref is None)
         and not (item.name == "swap_table_ref" and config.swap_table_ref is None)
+        and not (item.name == "spread_table_ref" and config.spread_table_ref is None)
     }
 
 
