@@ -12,6 +12,12 @@ TEST-02 の (A)1・SWAP-3）。
    （木曜）へずらし、入った後の筋書き（無記録・再開・足内の競合）を 2 時間後ろへずらして、建玉が
    日替わり（NY 17:00 = 22:00 UTC）をまたぐようにした。計上の表 `SWAP_ACCRUALS` の行と、取引表の
    スワップの列の値が 0 でない run になる。
+3. 幅の表を使う run（D50 第7.1節の 2 (b)。実装 PR 3 の確認ページの 2 回目の答え 仮置き 20 = B）。
+   実験設定の最上位に `spread_table` を書き、費用の欄の固定の幅を外す。人工の承認済みの表の版は
+   `tests/fixtures/spread_table.py` の `write_spread_version` で作る（どのマスも 0.02、入場の約定の
+   分のマスだけ 0.03。値はすべて作り話）。表は研究期間（2017〜2023）だけを覆うので、場面 1 の筋書き
+   をそのまま 157 週前（2023-01-20 の金曜。同じ曜日・同じ冬時間）へずらし、人工の時刻の規則の表の
+   対象の期間も同じ週へ替えた。
 
 比べ方（D35 §4.3 の PR 1-1 の 1）: parquet は列名・列の型・全行（`test_mt5_run_identity.py` の
 `_trace_digest` と同じ考え方）、JSON と Markdown はバイト列（JSON の空白・字下げ・エスケープの
@@ -19,6 +25,9 @@ TEST-02 の (A)1・SWAP-3）。
 
 期待値の取り直し: 固定値が変わったら、失敗の文に出る観測値の JSON を期待値のファイルに写す。写して
 よいのは、保存物が変わることを設計で決めた変更のときだけである（D35 の段階 2・3 では写さない）。
+場面 3（幅の表を使う run）の期待値は、D50 第11節の PR 4 の行が決めた評価の側の変更（仮定付きの印の
+レポートの行・評価の記録の欄）で変わるときは写してよい（D50 の PR 3 の仮置き 22 = A）。そのときは
+差分の種類を PR の本文と `tests/golden/README.md` の更新の記録に書き、その行に無い変化なら写さない。
 
 人工データだけを使う（実価格・成績は読まない。値の中身は比べず、ダイジェストと行数だけを見る）。
 """
@@ -41,9 +50,11 @@ import pytest
 from odyssey_fx.app import composition
 from odyssey_fx.app.cli.main import main
 from odyssey_fx.common.time import Interval, UtcTime
+from odyssey_fx.common.trading_slot import kind_of, trading_slot_of
 from odyssey_fx.evaluation.adapters.fs_store import EXPERIMENT_OUTCOME_FILE
 from tests.fixtures.backtest.harness import CODE_DIGEST, ENV_DIGEST
 from tests.fixtures.mt5.workspace import Mt5Workspace, build_mt5_workspace
+from tests.fixtures.spread_table import write_spread_version
 from tests.integration.app.test_mt5_run_identity import DATA, RUN, _at, _prices
 from tests.integration.app.test_policy_v6_swap_entry import write_swap_version
 
@@ -57,6 +68,7 @@ SUBSTITUTED: Final = (
     "uv.lock の指紋 → 作業場の固定の文面（tests.fixtures.mt5.workspace.FIXED_LOCK_TEXT）",
     "snapshot の変換コード版 → 作業場の固定値 synthetic（tests.fixtures.mt5.market.build_pending）",
     "スワップの値の版の承認の時刻 → 固定の文字列（write_swap_version）",
+    "幅の表の版の承認の時刻 → 固定の文字列（write_spread_version）",
 )
 #: 比べる対象から外したもの（D35 §4.3 の共通の規則。外したものを列挙する）。
 EXCLUDED: Final = (
@@ -84,6 +96,8 @@ class _Scenario:
     unrecorded: tuple[Interval, ...]
     prices: Mapping[UtcTime, tuple[str, str, str, str]]
     swap: bool
+    table: bool = False
+    rule_coverage: tuple[str, str] | None = None
 
 
 def _shifted(moment: UtcTime) -> UtcTime:
@@ -108,10 +122,35 @@ def _swap_scenario() -> _Scenario:
     )
 
 
+#: 場面 3 のずらし（157 週前。2026-01-23 の金曜 → 2023-01-20 の金曜）。
+TABLE_SHIFT: Final = timedelta(weeks=157)
+
+
+def _table_scenario() -> _Scenario:
+    prices = {moment - TABLE_SHIFT: values for moment, values in _prices().items()}
+    unrecorded = tuple(
+        Interval(start=item.start - TABLE_SHIFT, end=item.end - TABLE_SHIFT)
+        for item in PLAIN_UNRECORDED
+    )
+    return _Scenario(
+        name="table",
+        data=Interval(start=DATA.start - TABLE_SHIFT, end=DATA.end - TABLE_SHIFT),
+        run=Interval(start=RUN.start - TABLE_SHIFT, end=RUN.end - TABLE_SHIFT),
+        unrecorded=unrecorded,
+        prices=prices,
+        swap=False,
+        table=True,
+        rule_coverage=("2022-12-25", "2023-02-05"),
+    )
+
+
 PLAIN: Final = _Scenario(
     name="plain", data=DATA, run=RUN, unrecorded=PLAIN_UNRECORDED, prices=_prices(), swap=False
 )
 SWAP: Final = _swap_scenario()
+TABLE: Final = _table_scenario()
+#: 場面 3 の入場の約定の分（場面 1 の 20:00 を 157 週前へ）。この分のマスだけ幅を広くする。
+TABLE_ENTRY: Final = _AFTER_ENTRY - TABLE_SHIFT
 
 
 def _sha256(text: str) -> str:
@@ -170,7 +209,26 @@ def _run(scenario: _Scenario, root: Path) -> _Ran:
         run=scenario.run,
         unrecorded=scenario.unrecorded,
         prices=scenario.prices,
+        rule_coverage=scenario.rule_coverage,
     )
+    if scenario.table:
+        # 置き場は既定（`--snapshots` の親の下の `spread_tables`）。値はすべて作り話。
+        entry = trading_slot_of(TABLE_ENTRY)
+        kind = kind_of("3", entry)
+        assert kind is not None
+        table_ref = write_spread_version(
+            workspace.repo / "data/spread_tables", values={(kind, entry.slot): "0.03"}
+        )
+        text = workspace.experiment.read_text(encoding="utf-8")
+        fixed = '  spread_offset: "0.02"\n'
+        assert text.count(fixed) == 1
+        workspace.experiment.write_text(
+            text.replace(fixed, "")
+            + "\nspread_table:\n"
+            + f'  version_id: "{table_ref.version_id}"\n'
+            + f'  research_part_digest: "{table_ref.research_part_digest}"\n',
+            encoding="utf-8",
+        )
     if scenario.swap:
         # 置き場は既定（`--snapshots` の親の下の `swap_tables`）。値はすべて 1（人工）。
         tables = workspace.repo / "data/swap_tables"
@@ -213,6 +271,11 @@ def plain(tmp_path_factory: pytest.TempPathFactory) -> _Ran:
 @pytest.fixture(scope="module")
 def swap(tmp_path_factory: pytest.TempPathFactory) -> _Ran:
     return _run(SWAP, tmp_path_factory.mktemp("artifact-tree-swap"))
+
+
+@pytest.fixture(scope="module")
+def table(tmp_path_factory: pytest.TempPathFactory) -> _Ran:
+    return _run(TABLE, tmp_path_factory.mktemp("artifact-tree-table"))
 
 
 def _expected(name: str) -> dict[str, str]:
@@ -276,10 +339,30 @@ def test_the_swap_run_accrues_a_swap_on_a_closed_trade(swap: _Ran) -> None:
     assert pl.read_parquet(run_directory / "RESUMPTIONS.parquet").height > 0
 
 
-# --- 両方の場面に共通 ----------------------------------------------------------------------------
+# --- 場面 3: 幅の表を使う run --------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("name", ["plain", "swap"])
+def test_the_table_run_writes_the_same_files_as_the_golden(table: _Ran) -> None:
+    _assert_tree(table, "table")
+
+
+def test_the_table_run_prices_with_the_table(table: _Ran) -> None:
+    """確認の対象が空でないこと（run の設定に表の版の参照があり、表で幅を付けた約定がある）。"""
+    run_directory = table.run_directory
+    manifest_text = (run_directory / "manifest.json").read_text(encoding="utf-8")
+    assert "spread_table_ref" in manifest_text
+    result = json.loads((run_directory / "result.json").read_text(encoding="utf-8"))
+    assert result["status"] == "COMPLETED"
+    assert result["spread_table_fill_count"] > 0
+    # 場面 1 の筋書き（足内の競合・無記録の後の再開）も通っている。
+    assert pl.read_parquet(run_directory / "INTRABAR_RESOLUTIONS.parquet").height > 0
+    assert pl.read_parquet(run_directory / "RESUMPTIONS.parquet").height > 0
+
+
+# --- すべての場面に共通 --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("name", ["plain", "swap", "table"])
 def test_the_fingerprints_are_the_substituted_values(
     name: str, request: pytest.FixtureRequest
 ) -> None:
@@ -289,7 +372,7 @@ def test_the_fingerprints_are_the_substituted_values(
     assert ran.outcome["env_digest"] == ENV_DIGEST.digest.hex
 
 
-@pytest.mark.parametrize("name", ["plain", "swap"])
+@pytest.mark.parametrize("name", ["plain", "swap", "table"])
 def test_the_run_writes_nothing_outside_the_out_directory(
     name: str, request: pytest.FixtureRequest
 ) -> None:

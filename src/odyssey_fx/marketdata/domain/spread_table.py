@@ -26,8 +26,9 @@
 run が読む側（D50 第11節の PR 2。エンジンが使うのは PR 3）:
 
 - `SpreadTableRef`: 研究ポリシーの比較の前提と実験設定が書く表の版の参照（2 つの識別子）。
-- `SpreadTable`: 承認済みの表の版を読み込んだもの。マスの値を引く口（`cell`）だけを持つ。
-  時刻からマスを決める関数は PR 3 で `common` に置く（第11.1節の (2) の 3）。
+- `SpreadTable`: 承認済みの表の版を読み込んだもの。マスの鍵で値を引く口（`cell`）と、時刻で
+  値を引く口（`cell_at`。D50 の実装 PR 3）を持つ。時刻からマスを決める関数は `common` の
+  `trading_slot`（第11.1節の (2) の 3）。
 - `SpreadTableUnavailable`: 表の版が無い・承認前・識別子と中身が合わないなど、読めなかった
   こと（理由の文に値を書かない）。
 """
@@ -44,6 +45,8 @@ from typing import Any, Final
 from odyssey_fx.common.canonical import digest
 from odyssey_fx.common.errors import KernelValueError
 from odyssey_fx.common.money import decimal_from_str
+from odyssey_fx.common.time import UtcTime
+from odyssey_fx.common.trading_slot import kind_of, period_of, trading_slot_of
 
 __all__ = [
     "IDENTITY_SCHEMA",
@@ -398,6 +401,41 @@ class SpreadTable:
     def cell(self, symbol: str, period: str, kind: str, slot: int) -> SpreadCell | None:
         """マスの幅（無ければ `None`。値を埋めない）。"""
         return self.cells.get((symbol, period, kind, slot))
+
+    def period_at(self, symbol: str, moment: UtcTime) -> str | None:
+        """時刻が入る期間の名前（表が覆わない時刻・通貨は `None`。D50 第4.3節の能力検査 (2)）。
+
+        研究期間の表が覆うのは、UTC の研究期間（`RESEARCH_PERIOD`）の中の時刻だけ（表を作る道具が
+        材料を研究期間で切るのと同じ。D50 第5.4節の段 3）。年ごとの分け方では、さらに取引日の名前の
+        年が研究期間の年であること（D50 の実装 PR 3 の仮置き）。
+        """
+        partition = self.partitions.get(symbol)
+        if partition is None or not _in_research_period(moment):
+            return None
+        period = period_of(partition.period_split, trading_slot_of(moment))
+        return period if partition.allows(period, KIND_SETS[partition.kind_set][0]) else None
+
+    def cell_at(self, symbol: str, moment: UtcTime) -> SpreadCell | None:
+        """時刻を含むマスの幅（D50 第4.3節。無ければ `None`。値を埋めない）。
+
+        マスは `common.trading_slot` の関数で決める（表を作る道具と同じ関数。第9.3節）。表が覆わない
+        時刻、どの曜日の種類にも入らない時刻（金曜 17 時〜日曜 17 時）、表に行の無いマスは `None`。
+        """
+        period = self.period_at(symbol, moment)
+        if period is None:
+            return None
+        slot = trading_slot_of(moment)
+        kind = kind_of(self.partitions[symbol].kind_set, slot)
+        if kind is None:
+            return None
+        return self.cell(symbol, period, kind, slot.slot)
+
+
+def _in_research_period(moment: UtcTime) -> bool:
+    """時刻が UTC の研究期間（`RESEARCH_PERIOD` の半開区間）の中か。"""
+    start, end = RESEARCH_PERIOD
+    day = moment.value.date().isoformat()
+    return start <= day < end
 
 
 @dataclass(frozen=True, slots=True)

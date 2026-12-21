@@ -27,6 +27,7 @@ from odyssey_fx.backtest.application.ports import (
     ResultWriter,
     TraceSink,
 )
+from odyssey_fx.backtest.application.spread_capability import spread_table_reasons
 from odyssey_fx.backtest.domain.fills import GapKind
 from odyssey_fx.backtest.domain.policies import (
     ConversionPolicy,
@@ -35,6 +36,7 @@ from odyssey_fx.backtest.domain.policies import (
     HierarchyCheckResult,
     RiskPolicy,
     RunConfig,
+    TimeTableSpread,
 )
 from odyssey_fx.backtest.engine.loop import (
     BacktestEngine,
@@ -72,6 +74,7 @@ from odyssey_fx.common.time import Interval
 from odyssey_fx.common.timeframe import TimeframeRef
 from odyssey_fx.marketdata.domain.integrity import CheckKind, IntegrityReport
 from odyssey_fx.marketdata.domain.series import SeriesId
+from odyssey_fx.marketdata.domain.spread_table import SpreadTable, SpreadTableUnavailable
 from odyssey_fx.marketdata.domain.swap_table import SwapTable, SwapTableUnavailable
 from odyssey_fx.strategy.compiler.compiled import CompiledStrategy
 from odyssey_fx.strategy.runtime.ports import StrategyRuntime
@@ -142,6 +145,9 @@ def capability_report(
     mt5: Mt5Capability | None = None,
     conversion_policy: ConversionPolicy | None = None,
     conversion: ConversionSupply | None = None,
+    spread_table: SpreadTable | SpreadTableUnavailable | None = None,
+    calendar: Calendar | None = None,
+    minutes: MinuteObservation | None = None,
 ) -> DataCapabilityReport:
     """実行前のデータ能力検査（D06 §10.5、MT5 経路は §18.9）。合格・
     不合格のどちらでも全体を保存する。
@@ -254,6 +260,19 @@ def capability_report(
                 )
     if any(not check.passed for check in checks):
         reasons.append("the resolution hierarchy does not fit the data")
+    # 幅の表を使う run の能力検査（D50 第4.3節の (1)〜(4)。固定の幅の run では何もしない）。
+    reasons.extend(
+        spread_table_reasons(
+            config,
+            cost_model,
+            spread_table,
+            calendar=calendar,
+            execution_series=execution_series,
+            intrabar_series=intrabar_series,
+            hierarchy_levels=hierarchy.levels[1:],
+            minutes=minutes,
+        )
+    )
     runnable = not reasons
     return DataCapabilityReport(
         compiled_match=compiled_match,
@@ -359,8 +378,13 @@ class RunBacktest:
         history_resets: tuple[HistoryResetRow, ...] = (),
         conversion: ConversionSupply | None = None,
         swap_table: SwapTable | SwapTableUnavailable | None = None,
+        spread_table: SpreadTable | SpreadTableUnavailable | None = None,
     ) -> None:
         """実行に要るポートとポリシー、そして**実行の出どころ**を受け取る。
+
+        `spread_table` は幅の表を使う run が読む表の版（D50 第4.3節。実装 PR 3）。合成（`app`）が
+        run の設定の表の版の参照から読み込んで渡す。読めなかったときは `SpreadTableUnavailable` を
+        渡す（実行前の能力検査で実行不可になる。D50 第4.3節の (1)）。固定の幅の run では `None`。
 
         `swap_table` はスワップを計上する run が読む値の版（D29 §4.6。実装 PR 3）。合成（`app`）が
         run の設定の値の版の参照から読み込んで渡す。読めなかったときは `SwapTableUnavailable` を
@@ -402,6 +426,7 @@ class RunBacktest:
         self._history_resets = history_resets
         self._conversion = conversion
         self._swap_table = swap_table
+        self._spread_table = spread_table
 
     def config_digest(self, config: RunConfig) -> ConfigDigest:
         """この実行の `ConfigDigest`（D06 §9.3）。
@@ -421,6 +446,7 @@ class RunBacktest:
         if not isinstance(config, RunConfig):
             raise KernelValueError("RunBacktest.run requires a RunConfig")
         self._require_swap_inputs(config)
+        self._require_spread_inputs(config)
         # 識別子の検査は**何かを書き出す前に**行う。manifest を作る段になって初めて気付くと、
         # 表だけが書かれて manifest の無いディレクトリが残り、既存成果物の検査（ADR-0006）
         # のせいで直した再実行まで塞がれてしまう。
@@ -443,6 +469,9 @@ class RunBacktest:
             mt5=self._mt5,
             conversion_policy=self._conversion_policy,
             conversion=self._conversion,
+            spread_table=self._spread_table,
+            calendar=self._calendar,
+            minutes=self._minutes,
         )
         engine = BacktestEngine(
             config=config,
@@ -465,6 +494,10 @@ class RunBacktest:
             minutes=self._minutes,
             conversion_quotes=None if self._conversion is None else self._conversion.quotes,
             swap_table=self._swap_table,
+            # 読めた表だけを渡す（読めなければ能力検査で止まり、エンジンは幅を引かない）。
+            spread_table=self._spread_table
+            if isinstance(self._spread_table, SpreadTable)
+            else None,
         )
         engine.execute()
         swap_modeled = config.swap_table_ref is not None
@@ -530,6 +563,7 @@ class RunBacktest:
             opportunity_count=engine.opportunity_count,
             summaries=engine.summaries if engine.status is RunStatus.COMPLETED else None,
             swap_assumed_count=engine.swap_assumed_count,
+            spread_table_fill_count=engine.spread_table_fill_count,
         )
         self._result_writer.write(result, manifest)
         return result
@@ -562,6 +596,35 @@ class RunBacktest:
         if supplied.ref != ref:
             raise KernelValueError(
                 "the supplied swap table is not the version the run config refers to (D29 §3.6)"
+            )
+
+    def _require_spread_inputs(self, config: RunConfig) -> None:
+        """幅の表の入力が揃っていること（D50 第6.1節。組み立ての誤りは例外。スワップと同じ形）。
+
+        表を使う run は、設定が表の版の参照を持ち、費用モデルの幅が同じ参照の `TimeTableSpread`
+        で、合成が同じ参照の表（読めなかったときは `SpreadTableUnavailable`）を渡している。固定の
+        幅の run は、参照も表も持たない。
+        """
+        ref = config.spread_table_ref
+        model = self._cost_model.spread_model
+        declared = model.ref if isinstance(model, TimeTableSpread) else None
+        if declared != ref:
+            raise KernelValueError(
+                "the cost model must use a time-table spread of exactly the table version the run"
+                " config refers to (D50 §6.1)"
+            )
+        supplied = self._spread_table
+        if ref is None:
+            if supplied is not None:
+                raise KernelValueError("a spread table was supplied to a fixed-spread run")
+            return
+        if supplied is None:
+            raise KernelValueError(
+                "a run that uses a spread table needs the table (or why it is unavailable)"
+            )
+        if supplied.ref != ref:
+            raise KernelValueError(
+                "the supplied spread table is not the version the run config refers to (D50 §6.1)"
             )
 
 

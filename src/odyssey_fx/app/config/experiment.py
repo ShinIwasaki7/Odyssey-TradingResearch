@@ -56,6 +56,7 @@ from odyssey_fx.backtest.domain.policies import (
     ReferenceQuoteSource,
     ResolutionHierarchy,
     RiskPolicy,
+    TimeTableSpread,
 )
 from odyssey_fx.common.canonical import digest
 from odyssey_fx.common.errors import KernelValueError
@@ -84,7 +85,6 @@ __all__ = [
     "policy_ref_of",
     "resolve_run_body",
     "run_interval_of",
-    "spread_table_ref_of",
 ]
 
 #: この実装が読む実験設定の形式版（D01 §10.1）。
@@ -118,22 +118,14 @@ class _ExecutionModel(StrictModel):
     reference_quote_source: Literal["EXECUTION_SERIES_LAST_CLOSE"] = "EXECUTION_SERIES_LAST_CLOSE"
 
 
-class _SpreadTableModel(StrictModel):
-    version_id: str
-    research_part_digest: str
-
-
 class _CostModel(StrictModel):
     commission_per_unit: str
     entry_slippage: str
     close_slippage: str
-    #: 固定の幅。`spread_table` とどちらか 1 つだけを書く（D50 第6.1節。実装 PR 2）。
+    #: 固定の幅。幅の表を使う実験（書式 v2 の最上位の `spread_table`）では書かない（D50 の実装
+    #: PR 3 の確認ページの答え 問い 1 = B。費用の欄には固定の幅も表の版も書かない）。書式 v1 と
+    #: 表を使わない書式 v2 では必須（`_cost_of` が確かめる）。
     spread_offset: str | None = None
-    #: 幅の表の版の参照 `{version_id, research_part_digest}`（D50 第6.1節・決定 P8。実装 PR 2）。
-    #: `cost_model` の宣言に入るので、費用の版参照（`policy_refs["cost"]`）のダイジェストを通して
-    #: `ConfigDigest` と run の識別子に入る。表を使う実行の本体はエンジンの対応（D50 の実装 PR 3）
-    #: まで作らない（`_cost_of` が拒否する）。
-    spread_table: _SpreadTableModel | None = None
 
 
 class _ConversionModel(StrictModel):
@@ -228,12 +220,16 @@ class ExperimentConfig:
     #: スワップの値の版の参照（書式 v2 の `swap_table` を書いた実験だけ。D34 §5、仮置き 3・8
     #: 【決定】）。持つ実験は `cost_model.swap_modeled` が `True`。
     swap_table_ref: SwapTableRef | None = None
+    #: 幅の表の版の参照（書式 v2 の最上位の `spread_table`。D50 第6.1節、実装 PR 3 の確認ページの
+    #: 答え 問い 1 = B）。持つ実験は `cost_model.spread_model` が同じ参照の `TimeTableSpread`。
+    spread_table_ref: SpreadTableRef | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "policy_refs", MappingProxyType(dict(self.policy_refs)))
         if self.delay_scenario is not None and not isinstance(self.delay_scenario, DelayScenario):
             raise ConfigError("ExperimentConfig.delay_scenario must be a DelayScenario or None")
         _require_swap_pairing(self.swap_table_ref, self.cost_model, "ExperimentConfig")
+        _require_spread_pairing(self.spread_table_ref, self.cost_model, "ExperimentConfig")
 
     def policy_ref(self, kind: str) -> PolicyRef:
         """種別で版参照を引く（`risk` / `execution` / `cost` / `conversion` / `delay`）。"""
@@ -272,12 +268,15 @@ class RunBody:
     #: スワップの値の版の参照（書式 v2 の `swap_table` を書いた実験だけ。両組で同じ。D34 §5、
     #: 仮置き 3・8【決定】）。持つ実験は `cost_model.swap_modeled` が `True`。
     swap_table_ref: SwapTableRef | None = None
+    #: 幅の表の版の参照（`ExperimentConfig.spread_table_ref` と同じ。両組で同じ。D50 第6.1節）。
+    spread_table_ref: SpreadTableRef | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "policy_refs", MappingProxyType(dict(self.policy_refs)))
         if self.delay_scenario is not None and not isinstance(self.delay_scenario, DelayScenario):
             raise ConfigError("RunBody.delay_scenario must be a DelayScenario or None")
         _require_swap_pairing(self.swap_table_ref, self.cost_model, "RunBody")
+        _require_spread_pairing(self.spread_table_ref, self.cost_model, "RunBody")
 
     def policy_ref(self, kind: str) -> PolicyRef:
         """種別で版参照を引く（`risk` / `execution` / `cost` / `conversion` / `delay`）。"""
@@ -314,6 +313,7 @@ class RunBody:
             delay_scenario=self.delay_scenario,
             conversion_snapshot_ref=self.conversion_snapshot_ref,
             swap_table_ref=self.swap_table_ref,
+            spread_table_ref=self.spread_table_ref,
         )
 
     def with_swap_table(self, ref: SwapTableRef) -> RunBody:
@@ -333,6 +333,20 @@ def _require_swap_pairing(ref: SwapTableRef | None, cost_model: CostModel, owner
         raise ConfigError(
             f"{owner}: the cost model must model swaps exactly when the body refers to a swap"
             " table version (D34 §5.2, D29 §5.4)"
+        )
+
+
+def _require_spread_pairing(ref: SpreadTableRef | None, cost_model: CostModel, owner: str) -> None:
+    """幅の表の版の参照と費用モデルの幅が揃っていること（D50 第6.1節。`RunBacktest` が run の
+    組み立てで確かめる条件を、実行の本体の時点でも崩さない。スワップと同じ形）。"""
+    if ref is not None and not isinstance(ref, SpreadTableRef):
+        raise ConfigError(f"{owner}.spread_table_ref must be a SpreadTableRef or None")
+    model = cost_model.spread_model
+    declared = model.ref if isinstance(model, TimeTableSpread) else None
+    if declared != ref:
+        raise ConfigError(
+            f"{owner}: the cost model must use a time-table spread exactly when the body refers to"
+            " a spread table version, and of the same version (D50 §6.1)"
         )
 
 
@@ -414,39 +428,34 @@ def _execution_of(model: _ExecutionModel, hierarchy: ResolutionHierarchy) -> Exe
         raise ConfigError(f"執行のポリシーを読めない: {exc}") from exc
 
 
-def spread_table_ref_of(model: _CostModel, label: str) -> SpreadTableRef | None:
-    """`cost_model` の幅の書き方を確かめ、幅の表の版の参照を返す（固定の幅なら `None`）。
+def _cost_of(
+    model: _CostModel, currency: CurrencyCode, spread_table: SpreadTableRef | None = None
+) -> CostModel:
+    """費用モデル（D06 §7.6）。幅は、表の版の参照があれば表の宣言、無ければ固定の幅。
 
-    `spread_offset`（固定の幅）と `spread_table`（幅の表の版）はどちらか 1 つだけを書く
-    （D50 第6.1節。実装 PR 2 の仮置き）。綴りの誤りは設定の誤り。
+    幅の表を使う実験（書式 v2 の最上位の `spread_table`。D50 の PR 3 の確認ページの答え 問い 1 =
+    B）は費用の欄に固定の幅を書かない。書けば、どちらの幅か決まらないので拒否する。表を使わない
+    実験は固定の幅が必須（書式 v1 は表を書けない。同じ答えの軽い確認 問い 4）。
     """
-    if (model.spread_offset is None) == (model.spread_table is None):
+    if spread_table is not None:
+        if model.spread_offset is not None:
+            raise ConfigError(
+                "幅の表 `spread_table` を書いた実験は、`cost_model.spread_offset`（固定の幅）を"
+                "書かない（費用の欄には固定の幅も表の版も書かない。D50 第6.1節）"
+            )
+        spread: FixedSpread | TimeTableSpread = TimeTableSpread(ref=spread_table)
+    elif model.spread_offset is None:
         raise ConfigError(
-            f"{label}: `cost_model` には固定の幅 `spread_offset` か幅の表の版 `spread_table:"
-            " {version_id, research_part_digest}` のどちらか 1 つだけを書く（D50 第6.1節）"
+            "`cost_model.spread_offset`（固定の幅）を書くこと（幅の表は書式 v2 の最上位の"
+            " `spread_table` に書く。D50 第6.1節）"
         )
-    written = model.spread_table
-    if written is None:
-        return None
-    try:
-        return SpreadTableRef(
-            version_id=written.version_id, research_part_digest=written.research_part_digest
-        )
-    except KernelValueError as exc:
-        raise ConfigError(
-            f"{label}: `cost_model.spread_table` の version_id・research_part_digest は 16 進 64"
-            f" 文字（小文字）で書くこと（D50 第6.1節）: {exc}"
-        ) from exc
-
-
-def _cost_of(model: _CostModel, currency: CurrencyCode) -> CostModel:
-    if spread_table_ref_of(model, "cost_model") is not None or model.spread_offset is None:
-        # 幅の表を使う実行は、エンジンが時刻ごとの幅を使えるようになる（D50 第11節の PR 3）まで作ら
-        # ない。固定の幅に落として走らせない（D50 第4.3節の能力検査の考え。実装 PR 2 の仮置き）。
-        raise ConfigError(
-            "`cost_model.spread_table`（幅の表）を使う実験は、まだ実行の本体を作れない。エンジンが"
-            "表を使えるのは D50 の実装 PR 3 から（固定の幅に落として走らせない。D50 第4.3節）"
-        )
+    else:
+        try:
+            spread = FixedSpread(
+                offset=PriceOffset(_decimal(model.spread_offset, "cost_model.spread_offset"))
+            )
+        except KernelValueError as exc:
+            raise ConfigError(f"費用モデルを読めない: {exc}") from exc
     try:
         return CostModel(
             commission_per_unit=Money(
@@ -454,9 +463,7 @@ def _cost_of(model: _CostModel, currency: CurrencyCode) -> CostModel:
             ),
             entry_slippage=PriceOffset(_decimal(model.entry_slippage, "cost_model.entry_slippage")),
             close_slippage=PriceOffset(_decimal(model.close_slippage, "cost_model.close_slippage")),
-            spread_model=FixedSpread(
-                offset=PriceOffset(_decimal(model.spread_offset, "cost_model.spread_offset"))
-            ),
+            spread_model=spread,
         )
     except KernelValueError as exc:
         raise ConfigError(f"費用モデルを読めない: {exc}") from exc
@@ -525,6 +532,7 @@ def resolve_run_body(
     delay_ref: PolicyRef,
     snapshot: str | None = None,
     conversion_snapshot: str | None = None,
+    spread_table: SpreadTableRef | None = None,
 ) -> RunBody:
     """書式 v1・v2 に共通する「実行の本体」を解決済みの値へ変換する（D06 §3、D07 §18.2）。
 
@@ -540,6 +548,9 @@ def resolve_run_body(
     `conversion_snapshot` は換算の snapshot の識別子の文字列（省くとモデルの `conversion_snapshot`。
     探索の書式 v2 は `conversion_snapshots` の標準の組の値を渡す）。決済通貨（執行系列の銘柄の
     後ろ側の通貨）が口座通貨と違えば必須、同じなら書けば拒否する（D06 §19.2、仮置き C1-3）。
+
+    `spread_table` は書式 v2 の最上位の幅の表の版の参照（D50 第6.1節。実装 PR 3）。渡せば費用
+    モデルの幅を同じ参照の表の宣言にし、実行の本体に参照を持たせる（run の設定の欄の出どころ）。
     """
     snapshot_text = model.snapshot if snapshot is None else snapshot
     if snapshot_text is None:
@@ -557,7 +568,7 @@ def resolve_run_body(
     account = _account_of(model.account)
     risk_policy = _risk_of(model.risk_policy)
     execution_policy = _execution_of(model.execution_policy, hierarchy)
-    cost_model = _cost_of(model.cost_model, account.currency)
+    cost_model = _cost_of(model.cost_model, account.currency, spread_table)
     conversion_policy = _conversion_of(model.conversion_policy)
 
     try:
@@ -600,6 +611,7 @@ def resolve_run_body(
             "delay": delay_ref,
         },
         delay_scenario=delay_scenario,
+        spread_table_ref=spread_table,
     )
 
 

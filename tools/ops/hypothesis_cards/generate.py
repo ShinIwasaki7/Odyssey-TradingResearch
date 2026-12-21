@@ -336,6 +336,10 @@ def _comparison_values(choice: PolicyChoice, symbol: str) -> dict[str, Any]:
 
     比較の前提に `swap`（第 6 版以降）があれば、その値の版の参照を `swap_table` に写す。無ければ
     `None`（実験設定に書かない。D34 §10、仮置き 15）。
+
+    通貨の幅が幅の表の版（`spread_table`。第 7 版以降）なら、その参照を `spread_table` に写し、
+    費用の欄には固定の幅を書かない（D50 の実装 PR 3 の確認ページの答え 問い 1 = B・軽い確認
+    問い 5）。固定の幅の版（第 6 版以前）は今までと同じ形（`spread_table` は `None`）。
     """
     standard = _dig(choice.raw, "evaluation_standard")
     pair = _dig(standard, "basis", "symbols", symbol)
@@ -344,6 +348,14 @@ def _comparison_values(choice: PolicyChoice, symbol: str) -> dict[str, Any]:
     costs = _dig(fixed, "symbols", symbol)
     account = _dig(fixed, "account")
     swap = fixed.get("swap") if isinstance(fixed, Mapping) else None
+    spread_table = costs.get("spread_table") if isinstance(costs, Mapping) else None
+    cost_model: dict[str, Any] = {
+        "commission_per_unit": _dig(fixed, "commission_per_unit"),
+        "entry_slippage": costs["entry_slippage"],
+        "close_slippage": costs["close_slippage"],
+    }
+    if spread_table is None:
+        cost_model["spread_offset"] = costs["spread_offset"]
     return {
         "snapshots": {"standard": pair["standard"], "candidate": pair["candidate"]},
         "conversion_snapshots": {
@@ -358,12 +370,7 @@ def _comparison_values(choice: PolicyChoice, symbol: str) -> dict[str, Any]:
         },
         "entry_delay_bars": _dig(fixed, "entry_delay_bars"),
         "adverse_fill_limit": costs["adverse_fill_limit"],
-        "cost_model": {
-            "commission_per_unit": _dig(fixed, "commission_per_unit"),
-            "entry_slippage": costs["entry_slippage"],
-            "close_slippage": costs["close_slippage"],
-            "spread_offset": costs["spread_offset"],
-        },
+        "cost_model": cost_model,
         "conversion_policy": {
             "pivot_currency": _dig(fixed, "conversion_policy", "pivot_currency"),
             "max_observation_skew": _dig(fixed, "conversion_policy", "max_observation_skew"),
@@ -373,6 +380,12 @@ def _comparison_values(choice: PolicyChoice, symbol: str) -> dict[str, Any]:
         else {
             "version_id": _dig(fixed, "swap", "version_id"),
             "research_part_digest": _dig(fixed, "swap", "research_part_digest"),
+        },
+        "spread_table": None
+        if spread_table is None
+        else {
+            "version_id": _dig(spread_table, "version_id"),
+            "research_part_digest": _dig(spread_table, "research_part_digest"),
         },
     }
 
@@ -524,6 +537,8 @@ def _experiment_document(
         data["conversion_snapshots"] = values["conversion_snapshots"]
     if values["swap_table"] is not None:
         data["swap_table"] = values["swap_table"]
+    if values["spread_table"] is not None:
+        data["spread_table"] = values["spread_table"]
     data["execution_series"] = template.execution_series
     data["resolution_hierarchy"] = list(template.resolution_hierarchy)
     data["seed"] = template.seed

@@ -67,7 +67,7 @@ def cost_entries(
     with localcontext(kernel_context()):
         commission = Money(model.commission_per_unit.amount * quantity.units, currency)
         slippage = Money(slippage_offset.value * quantity.units, settlement)
-        spread = Money(model.spread_model.offset.value * quantity.units, settlement)
+        spread = Money(model.fixed_spread().offset.value * quantity.units, settlement)
     entries = [
         CostEntry(
             kind=CostKind.COMMISSION,

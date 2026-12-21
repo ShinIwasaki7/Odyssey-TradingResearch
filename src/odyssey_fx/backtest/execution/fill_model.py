@@ -56,7 +56,7 @@ def fill_price(
     """
     if purpose not in (FillPurpose.ENTRY, FillPurpose.CLOSE):
         raise KernelValueError(f"unknown fill purpose: {purpose!r}")
-    base = quote_for_side(observed_bid, side, model.spread_model) if use_spread else observed_bid
+    base = quote_for_side(observed_bid, side, model.fixed_spread()) if use_spread else observed_bid
     slippage = model.entry_slippage if purpose == FillPurpose.ENTRY else model.close_slippage
     return apply_slippage(base, side, slippage)
 

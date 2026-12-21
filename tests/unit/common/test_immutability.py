@@ -38,7 +38,7 @@ def _public_classes(module_name: str) -> list[tuple[str, type[Any]]]:
 
 
 def test_the_module_list_matches_the_design() -> None:
-    """D02 §2 が挙げる9モジュールがすべて存在する。"""
+    """D02 §2 が挙げる9モジュールと、D50 第9.3節が `common` に置くマスの関数がすべて存在する。"""
     assert COMMON_MODULES == [
         "canonical",
         "errors",
@@ -49,6 +49,7 @@ def test_the_module_list_matches_the_design() -> None:
         "symbol",
         "time",
         "timeframe",
+        "trading_slot",
     ]
 
 

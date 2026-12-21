@@ -290,7 +290,7 @@ def assess_entry(
         comparand = decision_bid
         valid = stop < comparand
     else:
-        comparand = cost_model.spread_model.ask_from_bid(decision_bid)
+        comparand = cost_model.fixed_spread().ask_from_bid(decision_bid)
         valid = stop > comparand
     checks.append(
         RiskCheckResult(

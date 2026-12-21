@@ -66,6 +66,7 @@ from odyssey_fx.app.config.calendars import load_calendar
 from odyssey_fx.app.config.symbols import load_symbol_spec
 from odyssey_fx.app.config.time_rules import load_time_rule_table
 from odyssey_fx.common.time import Interval, UtcTime
+from odyssey_fx.common.trading_slot import trading_slot_of
 from odyssey_fx.marketdata.adapters.parquet_store import ParquetSnapshotStore
 from odyssey_fx.marketdata.application.quality_access_log import require_partition_read_allowed
 from odyssey_fx.marketdata.domain import spread_table as sp
@@ -233,26 +234,42 @@ class Slot:
 
 
 def slot_of(utc_seconds: int) -> Slot:
-    """UTC の時刻（秒）のマスの場所。取引日は NY 17:00 から次の 17:00（壁時計で数える）。"""
-    local = datetime.fromtimestamp(utc_seconds, NEW_YORK).replace(tzinfo=None)
-    shifted = local - timedelta(hours=BOUNDARY.hour, minutes=BOUNDARY.minute)
-    return Slot(shifted.date(), (shifted.hour * 60 + shifted.minute) // 15)
+    """UTC の時刻（秒）のマスの場所。取引日は NY 17:00 から次の 17:00（壁時計で数える）。
+
+    マスの計算は `common` の関数（`odyssey_fx.common.trading_slot.trading_slot_of`）に寄せた。
+    エンジン（D50 の実装 PR 3）と同じ関数で引くので、表を作る道具とエンジンでマスの引き方が同じに
+    なる（第9.3節。PR 1 の確認ページの 2 回目の答え 9 = C の完了の条件）。
+    """
+    common = trading_slot_of(_utc(utc_seconds))
+    return Slot(common.start_date, common.slot)
 
 
 def with_slots(frame: pl.DataFrame, column: str = "minute") -> pl.DataFrame:
-    """``slot_of`` と同じ計算を列でする（``start_date``・``slot``・``start_wd`` を足す）。"""
-    local = (
-        pl.from_epoch(pl.col(column), time_unit="s")
-        .dt.replace_time_zone("UTC")
-        .dt.convert_time_zone("America/New_York")
-        .dt.replace_time_zone(None)
+    """``slot_of`` と同じマスを列に足す（``start_date``・``slot``・``start_wd`` を足す）。
+
+    マスの計算は ``slot_of``（`common` の関数）だけで行い、道具にマスの計算を残さない（D50 の実装
+    PR 3 の確認ページの軽い確認 問い 7）。同じ UTC の 15 分の区切りの分は同じマスに入るので
+    （第4.2節【導出】）、区切りごとに 1 回だけ引いて列に戻す。
+    """
+    blocks = frame.select((pl.col(column) // SLOT_SECONDS).alias("_block")).unique()
+    rows = []
+    for block in blocks.get_column("_block").to_list():
+        s = slot_of(int(block) * SLOT_SECONDS)
+        rows.append((block, s.start_date, s.slot, s.start_weekday))
+    lookup = pl.DataFrame(
+        rows,
+        schema={
+            "_block": blocks.schema["_block"],
+            "start_date": pl.Date,
+            "slot": pl.Int32,
+            "start_wd": pl.Int32,
+        },
+        orient="row",
     )
-    shifted = local - pl.duration(hours=BOUNDARY.hour, minutes=BOUNDARY.minute)
-    return frame.with_columns(
-        start_date=shifted.dt.date(),
-        slot=(shifted.dt.hour().cast(pl.Int32) * 60 + shifted.dt.minute().cast(pl.Int32)) // 15,
-        # polars の weekday は月 1 … 日 7。Python の weekday（月 0 … 日 6）に直す。
-        start_wd=shifted.dt.weekday().cast(pl.Int32) - 1,
+    return (
+        frame.with_columns((pl.col(column) // SLOT_SECONDS).alias("_block"))
+        .join(lookup, on="_block", how="left", maintain_order="left")
+        .drop("_block")
     )
 
 

@@ -133,7 +133,7 @@ def test_the_open_position_is_valued_with_the_last_completed_close() -> None:
     position = output.context.ledger.open_positions()[0]
     last_close = execution_bars()[2].close
     expected = output.context.ledger.balance + unrealized(
-        position, last_close, COST_MODEL.spread_model, JPY
+        position, last_close, COST_MODEL.fixed_spread(), JPY
     )
     assert output.context.equity == expected
 

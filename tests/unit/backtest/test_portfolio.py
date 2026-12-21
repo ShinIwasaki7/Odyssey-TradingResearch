@@ -181,7 +181,7 @@ def test_a_commit_returns_a_new_value_and_leaves_the_old_one_alone() -> None:
 def test_the_unrealised_pnl_uses_the_last_completed_close() -> None:
     """T01 §2.4: `(150.040 - 150.080) x 32000 = -1280`。"""
     value = unrealized(
-        _position(), Price(decimal_from_str("150.040")), COST_MODEL.spread_model, JPY
+        _position(), Price(decimal_from_str("150.040")), COST_MODEL.fixed_spread(), JPY
     )
 
     assert value == _money("-1280")
@@ -190,7 +190,7 @@ def test_the_unrealised_pnl_uses_the_last_completed_close() -> None:
 def test_a_short_is_valued_on_the_ask() -> None:
     """D06 §8.1: 売り建玉は決済が買いなので spread モデルで導いた ask を使う。"""
     assert exit_price_for(
-        OrderSide.SELL, Price(decimal_from_str("150.040")), COST_MODEL.spread_model
+        OrderSide.SELL, Price(decimal_from_str("150.040")), COST_MODEL.fixed_spread()
     ) == Price(decimal_from_str("150.060"))
 
 

@@ -70,6 +70,7 @@ from odyssey_fx.backtest.domain.policies import (
     ConversionPolicy,
     CostModel,
     ExecutionPolicy,
+    FixedSpread,
     RiskPolicy,
     RunConfig,
     SpreadModel,
@@ -110,6 +111,7 @@ from odyssey_fx.backtest.execution.protection_hits import (
     resolve_intrabar,
     touches,
 )
+from odyssey_fx.backtest.execution.spread import RunSpread
 from odyssey_fx.backtest.portfolio.conversion import (
     ConversionFailure,
     ConversionQuotes,
@@ -160,8 +162,10 @@ from odyssey_fx.common.ids import (
 )
 from odyssey_fx.common.money import (
     ConversionRate,
+    CurrencyCode,
     Money,
     Price,
+    Quantity,
     RoundingDirection,
     decimal_from_int,
     kernel_context,
@@ -180,6 +184,7 @@ from odyssey_fx.common.time import Interval, PhaseSet, ProcessingPoint, UtcTime
 from odyssey_fx.marketdata.domain.bar import Bar, BarKey
 from odyssey_fx.marketdata.domain.calendar import TradingCalendar, trading_day_ends
 from odyssey_fx.marketdata.domain.series import PriceBasis, SeriesId
+from odyssey_fx.marketdata.domain.spread_table import SpreadTable
 from odyssey_fx.marketdata.domain.swap_table import (
     SwapLookupMiss,
     SwapTable,
@@ -507,8 +512,19 @@ class BacktestEngine:
         minutes: MinuteObservation | None = None,
         conversion_quotes: ConversionQuotes | None = None,
         swap_table: SwapTable | SwapTableUnavailable | None = None,
+        spread_table: SpreadTable | None = None,
     ) -> None:
         self._config = config
+        # 時刻で変わる幅（D50 第4.3節。実装 PR 3）。幅の表を使う run だけが表を持つ。固定の幅の run
+        # では `RunSpread` が費用モデルそのものを返すので、今までと同じ値で動く。作るのは最初に
+        # 使うとき（能力検査で止まる run では作らない）。
+        self._spread_table = spread_table
+        self._run_spread: RunSpread | None = None
+        #: 幅の表で幅を付けた約定の件数（表を使う run だけが数える。D50 第6.1節）。表を使う run
+        #: かは、読み込めた表の有無ではなく run の設定の参照で決める（表が読めずに能力検査で止まった
+        #: run も件数 0 を残し、固定の幅の run の「無し」と区別する。PR 3 の仮置き 18）。
+        self._spread_table_fills = 0
+        self._uses_spread_table = config.spread_table_ref is not None
         # スワップの付与（D29 §4。実装 PR 3）。計上する run（設定が値の版の参照を持つ run）だけが
         # 使う。計上しない run では何も読まず、処理点も採番も増やさない（D29 §7.4）。
         self._swap = swap_table
@@ -644,6 +660,15 @@ class BacktestEngine:
     def gap_counts(self) -> dict[GapKind, int]:
         """再開の分での約定の区分ごとの件数（D06 §18.10 の「再開」群）。"""
         return dict(self._gap_counts)
+
+    @property
+    def spread_table_fill_count(self) -> int | None:
+        """幅の表で幅を付けた約定の件数（固定の幅の run は `None`。D50 第6.1節）。
+
+        表を使う run（run の設定が表の版の参照を持つ run）は、表が読めずに能力検査で止まっても
+        件数（0）を返す。
+        """
+        return self._spread_table_fills if self._uses_spread_table else None
 
     @property
     def expired_in_unrecorded_count(self) -> int:
@@ -1078,7 +1103,8 @@ class BacktestEngine:
             protection=position.protection,
             parent=bar,
             hierarchy=self._execution_policy.resolution_hierarchy,
-            spread_model=self._cost_model.spread_model,
+            # 親足と子足は同じマスに入る（足はマスをまたがない。D50 第4.2節・P4）。
+            spread_model=self._spread_at(bar.bar_start),
             fill_id=fill_id,
             child_bars=self._child_bars(),
             visited=visited,
@@ -1161,9 +1187,14 @@ class BacktestEngine:
         if not scanned and until is None:
             return
         protection = position.protection
-        spread = self._cost_model.spread_model
-        any_stop = any(touches(position.side, protection, item, spread)[0] for item in scanned)
-        any_take = any(touches(position.side, protection, item, spread)[1] for item in scanned)
+        any_stop = any(
+            touches(position.side, protection, item, self._spread_at(item.bar_start))[0]
+            for item in scanned
+        )
+        any_take = any(
+            touches(position.side, protection, item, self._spread_at(item.bar_start))[1]
+            for item in scanned
+        )
         open_minute = bar.first_observed_at
         visited: list[Bar] = []
         for minute_bar in scanned:
@@ -1183,7 +1214,9 @@ class BacktestEngine:
                     phase=phase,
                 ):
                     return
-            stop_hit, take_hit = touches(position.side, protection, minute_bar, spread)
+            stop_hit, take_hit = touches(
+                position.side, protection, minute_bar, self._spread_at(minute_bar.bar_start)
+            )
             if not stop_hit and not take_hit:
                 continue
             if stop_hit and take_hit:
@@ -1267,7 +1300,7 @@ class BacktestEngine:
         """
         protection = position.protection
         open_price = minute_bar.open
-        spread = self._cost_model.spread_model
+        spread = self._spread_at(minute_bar.bar_start)
         side = OrderSide.SELL if position.side is OrderSide.BUY else OrderSide.BUY
         if gap_breaches_stop(position.side, protection, open_price, spread):
             base, spread_applied = protection_base_price(
@@ -1370,7 +1403,7 @@ class BacktestEngine:
             equity = equity + unrealized(
                 position,
                 self._last_complete.close,
-                self._cost_model.spread_model,
+                self._spread_at(_close_cell_time(self._last_complete)),
                 ledger.currency,
                 rate=None if path.is_identity else path.rate,
             )
@@ -1650,7 +1683,8 @@ class BacktestEngine:
                 execution_policy_ref=self._config.execution_policy_ref,
                 risk_policy=self._risk_policy,
                 risk_policy_ref=self._config.risk_policy_ref,
-                cost_model=self._cost_model,
+                # 参照価格の足のマスの幅（受付の保護水準の向きの検査。D50 第4.3節）。
+                cost_model=self._cost_at_last_close(),
                 symbol_spec=self._symbol_spec,
                 reference_quote=quote,
                 decision_bid=decision_bid,
@@ -1805,7 +1839,7 @@ class BacktestEngine:
             return None, None
         bid = bar.close
         derived = side is OrderSide.BUY
-        price = self._cost_model.spread_model.ask_from_bid(bid) if derived else bid
+        price = self._spread_at(_close_cell_time(bar)).ask_from_bid(bid) if derived else bid
         return (
             ReferenceQuote(
                 price=price,
@@ -1958,7 +1992,7 @@ class BacktestEngine:
             if position is None:
                 continue
             if gap_breaches_stop(
-                position.side, position.protection, open_price, self._cost_model.spread_model
+                position.side, position.protection, open_price, self._spread_at(open_time)
             ):
                 self._close_at_open(
                     clock,
@@ -1976,7 +2010,7 @@ class BacktestEngine:
                     position.side,
                     position.protection.take_profit,
                     open_price,
-                    self._cost_model.spread_model,
+                    self._spread_at(open_time),
                 )
             ):
                 # 再開の分の始値が利確を越えた（D06 §18.4 の順 1・§18.7）。利確の水準で約定。
@@ -2031,7 +2065,9 @@ class BacktestEngine:
         terms = order.terms
         if not isinstance(terms, AcceptedEntryTerms):  # pragma: no cover - is_entry が保証する
             raise KernelValueError("an entry fill requires entry terms")
-        price = fill_price(open_price, order.side, FillPurpose.ENTRY, self._cost_model)
+        # 約定の分（始値の分）のマスの幅（D50 第4.3節）。
+        cost = self._cost_at(open_time)
+        price = fill_price(open_price, order.side, FillPurpose.ENTRY, cost)
         at = clock.next(PHASE_EXECUTION_OPEN)
         position_id = self._allocator.next(PositionId)
         fill_id = self._allocator.next(FillId)
@@ -2043,8 +2079,8 @@ class BacktestEngine:
         conversion, commission_rate = self._fill_rates(
             path, clock.decision_time, EvidenceRef(evidence_id=fill_evidence_id)
         )
-        costs = cost_entries(
-            self._cost_model,
+        costs = self._count_table_spread(
+            cost,
             purpose=FillPurpose.ENTRY,
             side=order.side,
             quantity=order.quantity,
@@ -2132,7 +2168,7 @@ class BacktestEngine:
             self._entry_minute[position_id] = open_time
 
         # 手順4: 約定直後の gap は損切り到達として処理する（緊急決済に分類しない）。
-        if gap_breaches_stop(position.side, protection, open_price, self._cost_model.spread_model):
+        if gap_breaches_stop(position.side, protection, open_price, self._spread_at(open_time)):
             # 手順6: 手順4 と手順5 が同時に成立したら手順4 だけを実行する。ただし
             # **約定ずれ超過は診断として残す**（D06 §7.5 の手順6）。残さないと、ふつうの
             # gap 損切りと見分けがつかず、執行モデルの逸脱を後から監査できない。
@@ -2245,7 +2281,7 @@ class BacktestEngine:
             self._context.ledger = commit_order_termination(self._context.ledger, event=event)
             self._emit(TraceTable.ORDER_EVENTS, event)
             return
-        price = fill_price(open_price, order.side, FillPurpose.CLOSE, self._cost_model)
+        price = fill_price(open_price, order.side, FillPurpose.CLOSE, self._cost_at(open_time))
         at = clock.next(PHASE_EXECUTION_OPEN)
         self._settle(
             order=order,
@@ -2273,7 +2309,7 @@ class BacktestEngine:
         open_time = bar_key.bar_start if open_time is None else open_time
         side = OrderSide.SELL if position.side is OrderSide.BUY else OrderSide.BUY
         base, spread_applied = protection_base_price(
-            side, position.protection.stop_loss, open_price, self._cost_model.spread_model
+            side, position.protection.stop_loss, open_price, self._spread_at(open_time)
         )
         self._engine_close(
             clock,
@@ -2386,7 +2422,8 @@ class BacktestEngine:
             base_price,
             side,
             FillPurpose.CLOSE,
-            self._cost_model,
+            # 約定の分（または判定した足）のマスの幅（D50 第4.3節）。
+            self._cost_at(_execution_moment(execution_time)),
             use_spread=spread_applied,
         )
         self._settle(
@@ -2427,8 +2464,8 @@ class BacktestEngine:
         conversion, commission_rate = self._fill_rates(
             path, at.time, EvidenceRef(evidence_id=fill_evidence_id)
         )
-        costs = cost_entries(
-            self._cost_model,
+        costs = self._count_table_spread(
+            self._cost_at(_execution_moment(execution_time)),
             purpose=FillPurpose.CLOSE,
             side=order.side,
             quantity=order.quantity,
@@ -2783,7 +2820,7 @@ class BacktestEngine:
         if is_buy:
             valid = rounded < bar.close and not rounded < current
         else:
-            ask = self._cost_model.spread_model.ask_from_bid(bar.close)
+            ask = self._spread_at(_close_cell_time(bar)).ask_from_bid(bar.close)
             valid = ask < rounded and not current < rounded
         if not valid:
             self._record_application(
@@ -2951,7 +2988,8 @@ class BacktestEngine:
             initial_balance=self._config.account.initial_balance,
             equity=self._context.equity,
             last_close=None if self._last_complete is None else self._last_complete.close,
-            cost_model=self._cost_model,
+            # 最後の終値を取った足のマスの幅（D50 第4.3節）。
+            cost_model=self._cost_at_last_close(),
             cost_totals=self._cost_totals,
             # 末尾の時価評価と仮決済は run の末尾の率 `X_end`（D06 v1.20 案 §19.6 の (3)）。
             rate=None
@@ -2966,6 +3004,59 @@ class BacktestEngine:
         return summaries
 
     # --- 記録 ---------------------------------------------------------------
+
+    # --- 時刻で変わる幅（D50 第4.3節。実装 PR 3） -----------------------------------------
+
+    def _spread(self) -> RunSpread:
+        if self._run_spread is None:
+            self._run_spread = RunSpread(
+                self._cost_model,
+                self._spread_table,
+                str(self._config.execution_series.symbol),
+            )
+        return self._run_spread
+
+    def _spread_at(self, moment: UtcTime) -> FixedSpread:
+        """その時刻（bid を取った足・約定の分の開始）のマスの幅。固定の幅の run は今までの幅。"""
+        return self._spread().at(moment)
+
+    def _cost_at(self, moment: UtcTime) -> CostModel:
+        """その時刻のマスの幅にした費用モデル。固定の幅の run は費用モデルそのもの。"""
+        return self._spread().cost_at(moment)
+
+    def _count_table_spread(
+        self,
+        cost: CostModel,
+        *,
+        purpose: str,
+        side: OrderSide,
+        quantity: Quantity,
+        currency: CurrencyCode,
+        conversion: ConversionRate,
+        spread_applied: bool = True,
+        commission_conversion: ConversionRate | None = None,
+    ) -> tuple[CostEntry, ...]:
+        """約定の費用の記録を作り、幅の表を使う run では表の幅の費用が立った約定を数える。"""
+        entries = cost_entries(
+            cost,
+            purpose=purpose,
+            side=side,
+            quantity=quantity,
+            currency=currency,
+            conversion=conversion,
+            spread_applied=spread_applied,
+            commission_conversion=commission_conversion,
+        )
+        if self._spread_table is not None and any(
+            entry.kind is CostKind.SPREAD_IN_PRICE for entry in entries
+        ):
+            self._spread_table_fills += 1
+        return entries
+
+    def _cost_at_last_close(self) -> CostModel:
+        """直前に完了した執行足（参照価格・評価価格の足）のマスの幅にした費用モデル。"""
+        bar = self._last_complete
+        return self._cost_model if bar is None else self._cost_at(_close_cell_time(bar))
 
     def _emit(self, table: TraceTable, row: object) -> None:
         self._rows[table].append(row)
@@ -3214,6 +3305,23 @@ def mid_bar_resumption_minutes(
             continue
         found.append(minute)
     return tuple(found)
+
+
+def _close_cell_time(bar: Bar) -> UtcTime:
+    """終値を取った足のマスを引く時刻（D50 第4.3節。第11.1節の (1) の 12）。
+
+    足は 1 つのマスに収まる（第4.2節の制限。実行前の能力検査 (3)）ので、足の開始の時刻で引く。
+    MT5 経路の終値は足の中の最後に記録のある分の値（D06 §18.9 の 5）で、同じマスに入る。全分
+    無記録の足の代わりに使う足（`_seed_last_complete`）も、最後に記録のある分を含む足である。
+    """
+    return bar.bar_start
+
+
+def _execution_moment(execution_time: ExecutionTime) -> UtcTime:
+    """約定の価格の出どころのマスを引く時刻（約定の分か、到達を判定した足の開始）。"""
+    if isinstance(execution_time, ExactExecutionTime):
+        return execution_time.time
+    return execution_time.interval.start
 
 
 def decision_times(times: Iterable[UtcTime], run: Interval) -> tuple[UtcTime, ...]:

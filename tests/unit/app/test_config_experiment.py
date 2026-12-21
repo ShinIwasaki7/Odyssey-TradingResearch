@@ -39,7 +39,7 @@ def test_the_shipped_experiment_loads(timeframe_defs: dict[str, object]) -> None
     assert experiment.account.initial_balance.amount == decimal_from_str("1000000")
     assert experiment.risk_policy.trial_risk_rate == decimal_from_str("0.02")
     assert experiment.cost_model.commission_per_unit.amount == decimal_from_str("0.001")
-    assert experiment.cost_model.spread_model.offset.value == decimal_from_str("0.02")
+    assert experiment.cost_model.fixed_spread().offset.value == decimal_from_str("0.02")
     assert experiment.execution_policy.entry_delay_bars == 0
     assert experiment.strategy.strategy_id == "strategy_a"
     assert [item.instance_id for item in experiment.strategy.components] == [

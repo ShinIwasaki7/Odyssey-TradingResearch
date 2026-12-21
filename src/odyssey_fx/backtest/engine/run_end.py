@@ -83,7 +83,7 @@ def final_summaries(
         if last_close is None:  # pragma: no cover - 直前で判定済み
             continue
         closing_side = OrderSide.SELL if position.side is OrderSide.BUY else OrderSide.BUY
-        base = exit_price_for(position.side, last_close, cost_model.spread_model)
+        base = exit_price_for(position.side, last_close, cost_model.fixed_spread())
         price = fill_price(base, closing_side, FillPurpose.CLOSE, cost_model, use_spread=False)
         with localcontext(kernel_context()):
             direction = decimal_from_int(1 if position.side is OrderSide.BUY else -1)

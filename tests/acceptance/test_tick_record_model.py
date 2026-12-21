@@ -640,6 +640,7 @@ def test_a_stop_gap_is_processed_before_a_waiting_market_order() -> None:
     from odyssey_fx.backtest.domain.orders import OrderSide, ScheduledOpen
     from odyssey_fx.backtest.domain.positions import ProtectionState
     from odyssey_fx.backtest.engine.loop import BacktestEngine
+    from odyssey_fx.backtest.execution.spread import RunSpread
     from odyssey_fx.marketdata.domain.bar import BarKey
     from tests.fixtures.backtest.harness import COST_MODEL, EXECUTION_SERIES
 
@@ -668,6 +669,8 @@ def test_a_stop_gap_is_processed_before_a_waiting_market_order() -> None:
         bar=lambda bar_key: SimpleNamespace(first_observed_at=minute),
     )
     engine._cost_model = COST_MODEL
+    # 固定の幅の run の幅（D50 の実装 PR 3。エンジンは場面の時刻の幅を `RunSpread` から引く）。
+    engine._run_spread = RunSpread(COST_MODEL)
     engine._context = SimpleNamespace(
         ledger=SimpleNamespace(
             open_positions=lambda: [position] if "stop" not in calls else [],
