@@ -469,6 +469,15 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _add_variant_mode(experiment_run)
     _add_swap_tables(experiment_run)
+    experiment_run.add_argument(
+        "--baseline-root",
+        type=Path,
+        default=None,
+        help=(
+            "基準との比べで基準の実験を探す根（実行器が AWS で走った基準の使い捨ての写しを渡す。"
+            "D45 第18節）"
+        ),
+    )
     add_screen_parser(experiment)
     report_command = experiment.add_parser(
         "report",
@@ -1944,6 +1953,7 @@ def _run_experiment_run(args: argparse.Namespace, out: _Writer) -> int:
         variant_mode=composition.VariantMode(args.variant_mode),
         notify=_notice,
         swap_tables_root=args.swap_tables,
+        baseline_root=args.baseline_root,
     )
     manifest = outcome.manifest
     out.line(f"実験: {manifest.experiment_name} v{manifest.experiment_version}")

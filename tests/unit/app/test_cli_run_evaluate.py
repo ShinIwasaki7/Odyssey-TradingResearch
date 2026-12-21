@@ -6,7 +6,10 @@ from pathlib import Path
 
 import pytest
 
+from odyssey_fx.app import composition
+from odyssey_fx.app.cli import main as cli
 from odyssey_fx.app.cli.main import build_parser, main
+from odyssey_fx.app.config.loader import ConfigError
 from odyssey_fx.evaluation.application.manifest import METRIC_SET_VERSION
 from odyssey_fx.evaluation.domain.metrics import METRIC_SET_VERSIONS
 
@@ -220,3 +223,39 @@ def test_an_unknown_experiment_schema_version_is_refused(
     code = main(["run", "--experiment", str(path), "--snapshots", str(tmp_path)])
     assert code == 1
     assert "schema_version" in capsys.readouterr().err
+
+
+# --- 基準の根（`experiment run --baseline-root`。D45 第18節）-----------------------------------
+
+
+def test_the_experiment_run_command_takes_an_optional_baseline_root() -> None:
+    """省くと `None`（成果物の根の下で基準を探す。今までどおり）。"""
+    base = ["experiment", "run", "--experiment", "x.yaml", "--snapshots", "data/snapshots"]
+    assert build_parser().parse_args(base).baseline_root is None
+    args = build_parser().parse_args([*base, "--baseline-root", "/tmp/baseline_copy"])
+    assert args.baseline_root == Path("/tmp/baseline_copy")
+
+
+class _Stop(ConfigError):
+    """合成へ渡った引数を見た後に止める（人工）。"""
+
+
+@pytest.mark.parametrize("given", [None, "baseline_copy"])
+def test_the_baseline_root_is_passed_to_the_composition(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, given: str | None
+) -> None:
+    seen: dict[str, object] = {}
+
+    def run_experiment(**kwargs: object) -> object:
+        seen.update(kwargs)
+        raise _Stop("stop")
+
+    monkeypatch.setattr(cli, "experiment_schema_version", lambda path: 2)
+    monkeypatch.setattr(cli, "load_experiment_v2", lambda *args, **kwargs: object())
+    monkeypatch.setattr(composition, "run_experiment", run_experiment)
+    argv = ["experiment", "run", "--experiment", "x.yaml", "--snapshots", str(tmp_path)]
+    if given is not None:
+        argv += ["--baseline-root", str(tmp_path / given)]
+    assert main(argv) == 2  # 止めた ConfigError は読込の失敗の終了コード
+    assert seen["baseline_root"] == (None if given is None else tmp_path / given)
+    assert seen["artifacts_root"] == Path(".")

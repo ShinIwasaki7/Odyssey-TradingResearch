@@ -21,6 +21,9 @@ T02 の人工データの作業場（足の 4 本値は取引が起きる人工�
    ある作業場では比べを作らず「出せない（事前登録の記録に版が無い）」になり、鍵の行は「基準の定義の版が
    事前登録の記録に無い」（決定 A3b-2 = B・仮置き 9 = B）。書いた実験と run の識別子・結果の
    ダイジェスト・選定・判定は同じ（D45 §10 の先読みを持ち込まないことの確かめ）。
+6. Mac で走るカードの流れ（D45 第18節）: 基準の版のディレクトリと `baseline_path_run_ids` の
+   経路の run だけを使い捨ての写しに置き、`experiment run --baseline-root` で渡すと「比べた」。
+   経路の run を写さなければ「出せない」（カードは止まらない）。
 
 人工データだけを使う（成績の値は確かめない。差が 0 であること・件数・構造だけを見る）。
 """
@@ -28,6 +31,7 @@ T02 の人工データの作業場（足の 4 本値は取引が起きる人工�
 from __future__ import annotations
 
 import json
+import shutil
 from dataclasses import dataclass, fields, replace
 from decimal import Decimal
 from pathlib import Path
@@ -41,6 +45,7 @@ from odyssey_fx.evaluation.adapters.fs_store import (
     read_baseline_comparison,
     read_experiment_outcome,
     read_unit_records,
+    run_directory,
 )
 from odyssey_fx.evaluation.domain.baseline_comparison import (
     COMPARED_METRICS,
@@ -54,6 +59,7 @@ from tests.fixtures.acceptance import t02_workspace
 from tests.fixtures.acceptance.t02_run import raw_bars
 from tests.fixtures.acceptance.t02_workspace import T02Workspace, accept_candidate, build_workspace
 from tests.fixtures.evaluation.search_experiments import (
+    _call,
     _run,
     install_policy_v3,
     write_search_experiment,
@@ -325,3 +331,73 @@ def test_an_experiment_without_the_recorded_version_is_not_compared(
     )
     assert text.count("基準との比べを出せない: 事前登録の記録に版が無い（判定は変わらない）") == 2
     assert "基準の定義が無い（鍵が" not in text
+
+
+def _run_with_baseline_root(
+    workspace: T02Workspace, experiment: Path, out: Path, baseline_root: Path
+) -> tuple[int, str]:
+    return _call(
+        [
+            "experiment",
+            "run",
+            "--experiment",
+            str(experiment),
+            "--snapshots",
+            str(workspace.repo / "data/snapshots"),
+            "--out",
+            str(out),
+            "--repo-root",
+            str(workspace.repo),
+            "--baseline-root",
+            str(baseline_root),
+        ]
+    )
+
+
+def test_the_path_run_ids_are_the_runs_of_the_baseline_path(setup: _Setup) -> None:
+    """`baseline_path_run_ids` は両組の経路の試行のある区間の run を重複なく昇順で返す。
+
+    D45 第18節。
+    """
+    directory = _version(setup.with_baseline, setup.baseline_name)
+    outcome = read_experiment_outcome(directory)
+    assert outcome is not None and outcome.search is not None
+    expected = {
+        str(row.run_id)
+        for variant in VARIANTS
+        for row in outcome.search.variants.of(variant).path.segments
+        if row.trial_index is not None
+    }
+    found = baseline_source.baseline_path_run_ids(directory)
+    assert found and found == tuple(sorted(expected))
+    assert all(run_directory(setup.with_baseline, run).is_dir() for run in found)
+    # 基準の版のディレクトリの無い置き場では結末記録も無いので空。
+    assert baseline_source.baseline_path_run_ids(_version(setup.without, setup.baseline_name)) == ()
+
+
+def test_a_card_compares_against_a_disposable_copy_of_the_baseline(
+    setup: _Setup, tmp_path: Path
+) -> None:
+    """Mac で走るカードの流れ（D45 第18節）: 別の置き場で走った基準の版のディレクトリと経路の run
+    だけを使い捨ての写しに置き、`--baseline-root` で渡すと「比べた」。写しに経路の run が無ければ
+    「出せない」（カードは止まらない）。"""
+    source = _version(setup.with_baseline, setup.baseline_name)
+    copy = tmp_path / "baseline_copy"
+    shutil.copytree(source, _version(copy, setup.baseline_name))
+    for run in baseline_source.baseline_path_run_ids(source):
+        shutil.copytree(run_directory(setup.with_baseline, run), run_directory(copy, run))
+    experiment = _write(setup.workspace, "card_mac", setup.candidate)
+    code, output = _run_with_baseline_root(setup.workspace, experiment, tmp_path / "out", copy)
+    assert code == 0, output
+    for variant in VARIANTS:
+        report = _report(tmp_path / "out", "card_mac", variant)
+        assert report.state is BaselineState.COMPARED, report.detail
+        assert report.key.experiment_name == setup.baseline_name
+    # 版のディレクトリだけで経路の run を写さなかった写し → 出せない（理由）。
+    bare = tmp_path / "bare_copy"
+    shutil.copytree(source, _version(bare, setup.baseline_name))
+    code, output = _run_with_baseline_root(setup.workspace, experiment, tmp_path / "out_bare", bare)
+    assert code == 0, output
+    for variant in VARIANTS:
+        report = _report(tmp_path / "out_bare", "card_mac", variant)
+        assert report.state is BaselineState.UNAVAILABLE

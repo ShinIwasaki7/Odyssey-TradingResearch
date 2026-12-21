@@ -16,15 +16,29 @@
   確かめる）。
 - **探す場所**: この実験と同じ成果物の根の `experiments/<基準の実験>/v1/`（基準の実験は版 1 だけ。
   通知 A2-N2）。鍵が完全に一致する基準とだけ比べ、別の鍵の基準で代えない（D45 §5.2）。
-- **状態**（D45 §5.2 の表 2-B の F5）: 版のディレクトリが無い → 基準がまだ無い（B0）、結末記録が
-  無い → 作っている途中（B1）、結末が完了でない → 作れない（B3・B4）、完了 → 比べる（B2）。
+  `baseline_source_for` に `baseline_root` を渡すと、その根の下で探す（Mac で走るカードに、実行器が
+  AWS で走った基準を使い捨ての写しで渡す。D45 第18節、2026-12-19 の人間の決定）。
+- **状態**（D45 §5.2 の表 2-B の F5）: 版のディレクトリが無い・あっても記録票のファイルが無い
+  （AWS の計算機は全実験の束縛の記録だけを落とすので、記録票の無いディレクトリがありうる）→ 基準が
+  まだ無い（B0）、結末記録が無い → 作っている途中（B1）、結末が完了でない → 作れない（B3・B4）、
+  完了 → 比べる（B2）。
   読めない・記録票が鍵と合わない → 出せない（理由）。どれも例外を投げない（カードを止めない。
   仮置き 15 の決定）。
+- **基準の実験を渡せなかった印**（D45 第18節、人間の決定 2026-12-20）: AWS の計算機の係は、
+  仕事の書式で渡すはずの基準の実験を渡せなかった（ダイジェストの違い・run の詳細の欠け・置き場の
+  失敗・準備の枠の超過・一覧が空）とき、版のディレクトリに理由のファイル
+  （`NOT_DELIVERED_FILE`）を置く。Mac で走るカードの実行器も、AWS で走った基準の写しを決まった
+  回数だけ試しても取ってこられないとき、使い捨ての写しの根に同じ形の理由のファイルだけを置いて
+  渡す（D45 第18節の仮置き A3a-20 = B）。あれば記録票を読む前に「出せない（基準の実験を渡せ
+  なかった（理由））」を返す（「まだ無い」と区別する）。どちらの道かは理由の文が自分で言う（計算機の
+  係の理由・実行器の理由）。理由のファイルは作業用・使い捨ての写しにだけ置かれ、研究の置き場には
+  上げない。
 """
 
 from __future__ import annotations
 
 import hashlib
+import json
 from pathlib import Path
 from typing import Final
 
@@ -37,6 +51,7 @@ from odyssey_fx.app.config.calendars import load_calendar
 from odyssey_fx.app.config.loader import ConfigError
 from odyssey_fx.common.errors import KernelValueError
 from odyssey_fx.evaluation.adapters.fs_store import (
+    EXPERIMENT_MANIFEST_FILE,
     FileSystemResultRepository,
     experiment_directory,
     read_experiment_manifest,
@@ -60,13 +75,40 @@ from odyssey_fx.evaluation.domain.experiment import (
     ExperimentManifest,
     ExperimentStatus,
 )
-from odyssey_fx.evaluation.domain.variant import Paired, Variant
+from odyssey_fx.evaluation.domain.path import PathEnd
+from odyssey_fx.evaluation.domain.variant import VARIANTS, Paired, Variant
 from odyssey_fx.marketdata.domain.calendar import TradingCalendar
 
-__all__ = ["FileSystemBaselineSource", "baseline_experiment_name", "baseline_source_for"]
+__all__ = [
+    "baseline_is_complete",
+    "NOT_DELIVERED_FILE",
+    "FileSystemBaselineSource",
+    "baseline_experiment_name",
+    "baseline_path_run_ids",
+    "baseline_source_for",
+]
 
 #: 基準の実験の版（基準の実験は版 1 だけ。D45 §15.2 の通知 A2-N2）。
 BASELINE_VERSION: Final = 1
+#: 基準の実験を渡せなかったときに、その版のディレクトリに置く理由のファイルの名前
+#: （中身は `{"schema_version": 1, "experiment": <基準の実験>, "reason": <理由>}`。上の説明）。
+#: 計算機の係（`tools.cloud.compute_agent.agent`）と実行器（`tools.ops.research_runner.runner`。
+#: D45 第18節の仮置き A3a-20 = B）もこの名前を使う。
+NOT_DELIVERED_FILE: Final = "baseline_not_delivered.json"
+#: 理由のファイルが読めない・形が違うときの理由。
+_UNREADABLE_REASON: Final = "理由を読めない"
+
+
+def _not_delivered_reason(path: Path) -> str:
+    """理由のファイルの `reason`（読めない・形が違えば `_UNREADABLE_REASON`）。"""
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError):
+        return _UNREADABLE_REASON
+    reason = payload.get("reason") if isinstance(payload, dict) else None
+    if not isinstance(reason, str) or not reason:
+        return _UNREADABLE_REASON
+    return reason
 
 
 def baseline_experiment_name(
@@ -133,7 +175,22 @@ class FileSystemBaselineSource:
             return self._missing(
                 BaselineState.NO_BASELINE,
                 "この実験の成果物の置き場に、鍵の一致する基準の実験が無い（まだ作っていないか、"
-                "別の計算機で走った）",
+                "作っている途中か、届いていない）",
+            )
+        not_delivered = directory / NOT_DELIVERED_FILE
+        if not_delivered.exists() or not_delivered.is_symlink():
+            return self._missing(
+                BaselineState.UNAVAILABLE,
+                f"基準の実験を渡せなかった（{_not_delivered_reason(not_delivered)}）",
+            )
+        manifest_file = directory / EXPERIMENT_MANIFEST_FILE
+        if not (manifest_file.exists() or manifest_file.is_symlink()):
+            # AWS の計算機は全実験の束縛の記録（`search/ledger_execution.json`）だけを落とすので、
+            # 版のディレクトリがあっても記録票が無いことがある。読めないのではなく、まだ無い。
+            return self._missing(
+                BaselineState.NO_BASELINE,
+                "この実験の成果物の置き場に、鍵の一致する基準の実験の記録票が無い（まだ作って"
+                "いないか、別の計算機で走って届いていない）",
             )
         try:
             return self._read(directory, variant)
@@ -183,6 +240,58 @@ class FileSystemBaselineSource:
         return BaselineFound(key=key, git_commit=manifest.git_commit, profile=profile)
 
 
+def baseline_is_complete(directory: Path) -> bool:
+    """基準の実験の版のディレクトリの結末記録が完了で、探索の部分を持つか（D45 第18節）。
+
+    経路の区間の run が 1 本も無い完了した基準（両組の全区間で試行が選ばれなかったなど）も完了と
+    する（比べの材料は run を読まずに作れる。`baseline_path_run_ids` が空でも渡してよい）。
+    結末記録が読めないときは読込の例外をそのまま上げる。
+    """
+    outcome = read_experiment_outcome(directory)
+    return (
+        outcome is not None
+        and outcome.status is ExperimentStatus.COMPLETED
+        and outcome.search is not None
+    )
+
+
+def baseline_path_run_ids(directory: Path) -> tuple[str, ...]:
+    """基準の実験の版のディレクトリから、比べの材料が読む経路の区間の run の識別子を返す。
+
+    `path_profile` が資産の点と取引（`equity_points`・`segment_trade_facts`）を読む
+    `runs/<run_id>/` の run_id を、両組（標準・候補）について重複なく昇順で返す（実行器が AWS で
+    走った基準の使い捨ての写しを作るときに、写す run を決める。D45 第18節）。
+
+    選び方は比べの材料の取引日の点（`baseline_comparison._days`）と同じにする: 経路が判定できない
+    で終えた・区間が無い組は読まないので含めず、区間の行のうち試行の無い行（`trial_index` が
+    `None`）は飛ばし、終端の記録の無い区間も含めない（その組は比べで「出せない」になる。写すものは
+    無い）。暦が読めない組も `_days` は読まないが、ここは記録票を読まないので含める（余分に写す
+    だけ）。
+
+    結末記録が無い・完了でない・探索の部分が無いときは `()`。結末記録・経路の区間の記録が読めない
+    ときは読込の例外（`KernelValueError` など）をそのまま上げる。
+    """
+    outcome = read_experiment_outcome(directory)
+    if outcome is None or outcome.status is not ExperimentStatus.COMPLETED:
+        return ()
+    search = outcome.search
+    if search is None:
+        return ()
+    found: set[str] = set()
+    for variant in VARIANTS:
+        summary = search.variants.of(variant).path
+        if summary.end is PathEnd.INCOMPLETE or not summary.segments:
+            continue
+        _, ends = read_path_records(directory, variant)
+        for row in summary.segments:
+            if row.trial_index is None:
+                continue
+            end = ends.get(row.segment_index)
+            if end is not None:
+                found.add(str(end.run_id))
+    return tuple(sorted(found))
+
+
 def baseline_source_for(
     *,
     repo_root: Path,
@@ -190,6 +299,7 @@ def baseline_source_for(
     manifest: ExperimentManifest,
     symbol: str,
     recorded: BaselineDefinitionRef | None = None,
+    baseline_root: Path | None = None,
 ) -> FileSystemBaselineSource | None:
     """カードの実験の基準を探す口。基準の実験そのものには `None`（比べを作らない）。
 
@@ -197,9 +307,15 @@ def baseline_source_for(
     `recorded`（事前登録の時点の定義。実験設定の `baseline_definition`）から取る（D45 §5.2、実装
     A-3b）。`recorded` が無いときは、定義が 1 つも無ければ「基準がまだ無い」、あれば「出せない
     （事前登録の記録に版が無い）」（現行の版で代えない。決定 A3b-2 = B・仮置き 9 = B）。
+
+    `baseline_root` を渡すと、基準の実験（`runs/experiments/<基準>/v1/`）と経路の区間の run
+    （`runs/<run_id>/`）を `artifacts_root` ではなくその根の下で探す（実行器が AWS で走った基準の
+    使い捨ての写しを渡す。D45 第18節）。省くと今までどおり `artifacts_root` の下で探す。
     """
     if manifest.experiment_name.startswith(BASELINE_EXPERIMENT_PREFIX):
         return None
+    if baseline_root is not None:
+        artifacts_root = baseline_root
     snapshots = manifest.snapshot_id
     if not isinstance(snapshots, Paired):  # pragma: no cover - 探索の実験は組の snapshot を持つ
         return None
