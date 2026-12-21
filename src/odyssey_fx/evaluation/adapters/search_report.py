@@ -1949,14 +1949,14 @@ def _evidence_lines(inputs: _Inputs) -> list[str]:
 # --- 順7・順8 ------------------------------------------------------------------------
 
 
-def _basis_lines(inputs: _Inputs) -> list[str]:
+def _basis_lines(inputs: _Inputs, fill_total: int | None = None) -> list[str]:
     if inputs.rejected:
         return [_NOT_SEARCHED]
     view = inputs.ledger
     if view.started is None:
         return [
             f"台帳のこの実行の開始の行と照合できないので出せない（理由: {view.text}）",
-            *_spread_table_basis_lines(inputs),
+            *_spread_table_basis_lines(inputs, fill_total),
         ]
     lines = [
         "台帳のこの実行の開始の行の、この組の比較の前提（D09 §12 の伝播。項目名と順序は固定。"
@@ -1964,7 +1964,7 @@ def _basis_lines(inputs: _Inputs) -> list[str]:
         "",
     ]
     lines.extend(_table(["項目", "値"], basis_items(view.started.entry.basis.of(inputs.variant))))
-    lines.extend(_spread_table_basis_lines(inputs))
+    lines.extend(_spread_table_basis_lines(inputs, fill_total))
     return lines
 
 
@@ -1980,6 +1980,8 @@ class _SpreadTableRuns:
     materials: Mapping[str, object] | None
     #: 表を使った run の間で材料の件数が違うか（違えば `materials` は `None`）。
     materials_differ: bool = False
+    #: 表を使った run の、表で幅を付けた約定の件数の和（評価の記録の `spread_table_fill_count`）。
+    fill_total: int = 0
 
 
 def _spread_table_runs(inputs: _Inputs) -> _SpreadTableRuns:
@@ -1992,6 +1994,7 @@ def _spread_table_runs(inputs: _Inputs) -> _SpreadTableRuns:
     materials: list[Mapping[str, object]] = []
     table_runs = 0
     fixed_runs = 0
+    fill_total = 0
     # 取引の診断の小見出しだけを組み立てる呼び出し（研究の画面の見本の道具と試験）は、単位の run を
     # 持たない形の入力を渡す。その形は表を使った run の無い版（固定の幅の版）として扱う。
     runs: Mapping[TrialUnitKey, TrialRunRecord] = getattr(inputs, "runs", None) or {}
@@ -2014,6 +2017,9 @@ def _spread_table_runs(inputs: _Inputs) -> _SpreadTableRuns:
             fixed_runs += 1
             continue
         table_runs += 1
+        count = payload.get("spread_table_fill_count")
+        if isinstance(count, int) and not isinstance(count, bool):
+            fill_total += count
         ref = payload.get("spread_table_ref")
         if isinstance(ref, dict) and isinstance(ref.get("version_id"), str):
             versions.add(ref["version_id"])
@@ -2026,6 +2032,7 @@ def _spread_table_runs(inputs: _Inputs) -> _SpreadTableRuns:
         fixed_runs=fixed_runs,
         materials=materials[0] if len(materials) == 1 else None,
         materials_differ=len(materials) > 1,
+        fill_total=fill_total,
     )
 
 
@@ -2043,7 +2050,15 @@ def _basis_material_note(found: _SpreadTableRuns) -> str:
     return spread_material_note(found.materials)
 
 
-def _spread_table_basis_lines(inputs: _Inputs) -> list[str]:
+def version_spread_fill_total(report: _Report) -> int:
+    """版の単位の run（両組の試行 × fold × 区間。経路の区間の run は含めない）の、表で幅を付けた
+    約定の件数の和（D50 の実装 PR 4 の確認ページ 3 回目の軽い確認 a の数え方。5 回目の答え
+    21 = A）。
+    """
+    return sum(_spread_table_runs(item).fill_total for _, item in report.variants.items())
+
+
+def _spread_table_basis_lines(inputs: _Inputs, fill_total: int | None = None) -> list[str]:
     """「7. 比較の前提」の節の、幅の表の仮定付きの印の段（D50 第6.1節。表を使う版だけ）。
 
     実装 PR 4 の確認ページ 1 回目の答え 1 = A（詳しい形）・2 = A（「7. 比較の前提」の節）、2 回目の
@@ -2059,6 +2074,11 @@ def _spread_table_basis_lines(inputs: _Inputs) -> list[str]:
         "### 費用の前提: スプレッドの幅の表（仮定付き）",
         "",
         f"- この版の run は、スプレッドを時刻と曜日で変わる幅の表（表の版 {shown}）で計算した。",
+        # 件数の行（確認ページ 5 回目の答え 21 = A。Codex の 1 巡目の指摘）。数え方は結末記録の
+        # 件数と同じ版の単位の run の合計（3 回目の軽い確認 a）。組の材料だけで呼ばれたときは
+        # 組の和。
+        f"- 表で幅を付けた約定: {found.fill_total if fill_total is None else fill_total} 件"
+        "（版の単位の run の合計。評価の記録）",
         f"- {_basis_material_note(found)}",
         "- 固定の幅で走った版とは費用の前提が違うので、並べて比べない。",
     ]
@@ -4061,7 +4081,10 @@ def _render(report: _Report) -> str:
         _variant_block(report, _availability_lines),
         _variant_block(report, _aggregate_lines),
         _variant_block(report, _evidence_lines),
-        _variant_block(report, _basis_lines),
+        _variant_block(
+            report,
+            lambda inputs: _basis_lines(inputs, version_spread_fill_total(report)),
+        ),
         _ledger_lines(inputs),
         _variant_block(report, _diagnosis_lines),
     )

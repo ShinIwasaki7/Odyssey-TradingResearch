@@ -163,6 +163,7 @@ def test_the_search_report_adds_the_basis_block_only_for_a_table_version(tmp_pat
         "",
         "- この版の run は、スプレッドを時刻と曜日で変わる幅の表"
         f"（表の版 `{_REF.version_id}`）で計算した。",
+        "- 表で幅を付けた約定: 1 件（版の単位の run の合計。評価の記録）",
         f"- {spread_material_note({'tick': 288, 'column': 0, 'both': 0})}",
         "- 固定の幅で走った版とは費用の前提が違うので、並べて比べない。",
     ]
@@ -303,10 +304,42 @@ def test_the_basis_block_names_mixed_runs_and_differing_materials(tmp_path: Path
         "- 表を使った run 1 本と、固定の幅の run 1 本が混ざっている"
         "（同じ版の中で費用の前提が違う）。"
     )
-    assert "tick だけ 1・" in mixed[4]
+    assert mixed[4] == "- 表で幅を付けた約定: 1 件（版の単位の run の合計。評価の記録）"
+    assert "tick だけ 1・" in mixed[5]
     runs = {"a": runs["a"], "c": _write_evaluation(tmp_path, "3", table_b)}
     differ = _spread_table_basis_lines(SimpleNamespace(runs=runs, artifacts_root=tmp_path))  # type: ignore[arg-type]
-    assert differ[4].endswith(
+    assert differ[5].endswith(
         "材料の件数が run によって違う（同じ版の run が同じ表の版と通貨を使っていない）。"
     )
-    assert "表を読めずに止まった" not in differ[4]
+    assert "表を読めずに止まった" not in differ[5]
+
+
+def test_the_count_line_shows_the_version_total_of_both_variants(tmp_path: Path) -> None:
+    """件数の行は版の単位の run（両組）の合計（5 回目の答え 21 = A。3 回目の軽い確認 a と同じ）。"""
+    from odyssey_fx.evaluation.adapters.search_report import version_spread_fill_total
+    from odyssey_fx.evaluation.domain.variant import Paired
+
+    ref = {"version_id": _REF.version_id, "research_part_digest": _REF.research_part_digest}
+    standard = SimpleNamespace(
+        runs={
+            "a": _write_evaluation(
+                tmp_path, "4", {"spread_table_fill_count": 3, "spread_table_ref": ref}
+            ),
+            "b": _write_evaluation(
+                tmp_path, "5", {"spread_table_fill_count": 4, "spread_table_ref": ref}
+            ),
+        },
+        artifacts_root=tmp_path,
+    )
+    candidate = SimpleNamespace(
+        runs={
+            "c": _write_evaluation(
+                tmp_path, "6", {"spread_table_fill_count": 5, "spread_table_ref": ref}
+            )
+        },
+        artifacts_root=tmp_path,
+    )
+    report: Any = SimpleNamespace(variants=Paired(standard=standard, candidate=candidate))
+    assert version_spread_fill_total(report) == 12
+    lines = _spread_table_basis_lines(standard, version_spread_fill_total(report))  # type: ignore[arg-type]
+    assert lines[4] == "- 表で幅を付けた約定: 12 件（版の単位の run の合計。評価の記録）"
