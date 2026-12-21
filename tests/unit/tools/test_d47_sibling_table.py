@@ -32,6 +32,7 @@ from tools.viewer.siblings import (
     fold_html,
     is_short,
     is_split,
+    verdict_class,
 )
 
 IDEA = "ideator-20261221t044500z-g1"
@@ -69,6 +70,8 @@ def _way(
         ((0, 1), "done", (ZERO, None)),
         ((None, -1), "done", (NO_VALUE, None)),
         ((None, None), "done", (NO_DIRECTION, None)),
+        ((0, 0), "done", (ZERO, None)),
+        ((0, -1), "done", (ZERO, None)),
         (None, "done", (NO_DIRECTION, None)),
         (None, "taken", (NOT_YET, None)),
     ],
@@ -229,3 +232,15 @@ def test_ideator_definition_matches_the_screen() -> None:
     text = (root / ".claude" / "agents" / "ideator.md").read_text(encoding="utf-8")
     assert DEFINITION_TEXT in text
     assert DEFINITION_TEXT in fold_html([_way()], "x")
+
+
+# D47 §11.5 の PR4-5 = C・PR4-26: 正負が揃っていても判定の区分だけで割れる。「条件をすべて
+# 満たした」は「満たす」と同じ区分として比べる。
+def test_split_by_verdict_class_only() -> None:
+    below = _way(signs=(1, 1))
+    meets = _way("a-20261120-pair-b", verdict="MEETS_STANDARD", signs=(1, 1))
+    assert is_split([below, meets])
+    mechanism = _way("a-20261120-pair-c", verdict="MET_IN_MECHANISM_CHECK", signs=(1, 1))
+    assert verdict_class("MET_IN_MECHANISM_CHECK") == verdict_class("MEETS_STANDARD")
+    assert not is_split([meets, mechanism])
+    assert is_split([below, mechanism])

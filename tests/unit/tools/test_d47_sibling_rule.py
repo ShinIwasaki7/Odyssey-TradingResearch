@@ -13,7 +13,6 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-import pytest
 import yaml
 
 from tests.fixtures.hypothesis_cards import RATIONALE, card_bytes, card_data, with_rationale
@@ -210,13 +209,19 @@ def test_plan_check_failure_leaves_one_way() -> None:
     assert plan.groups()["g1"][0].card_id == "a-20261120-pair-a"
 
 
-# D47 §6.2: 兄弟は 2〜3 枚（発想役が書いた枚数で見る）。外れた組は空きに数えず組ごと捨てる。
-@pytest.mark.parametrize("count", [1, 4])
-def test_plan_group_size(count: int) -> None:
-    written = [_card(f"pair-{index}", group="g1") for index in range(count)]
-    plan = _plan([*written, _card("solo")])
+# D47 §6.2・§11.5 の PR4-11・PR4-4: 兄弟は 2〜3 枚（発想役が書いた枚数で見る）。枚数の決まりも空きと
+# 検査の後に当て、外れた組の受け取った分を捨てる（空いた枠は埋め直さない）。
+def test_plan_group_size_one() -> None:
+    plan = _plan([_card("pair-0", group="g1"), _card("solo")])
     assert _ids(plan) == ["a-20261120-solo"]
-    assert plan.reasons == {DISCARD_SIBLING_RULE: count}
+    assert plan.reasons == {DISCARD_SIBLING_RULE: 1}
+
+
+def test_plan_group_size_four_uses_the_capacity() -> None:
+    written = [_card(f"pair-{index}", group="g1", way=index % 3) for index in range(4)]
+    plan = _plan([*written, _card("solo")])
+    assert _ids(plan) == []
+    assert plan.reasons == {DISCARD_SIBLING_RULE: 3, DISCARD_OVER_CAPACITY: 2}
 
 
 # D47 §6.2: 種類の札か理由の文が違う組は、受け取った兄弟を全部捨てる（空いた枠は埋め直さない）。
@@ -365,3 +370,23 @@ def test_weekly_line_counts_received_siblings(tmp_path: Path) -> None:
         counts=WeeklyCounts(cards_written=3, sibling_groups=1, sibling_cards=2),
     )
     assert "書いたカード 3、捨てたカード 0、受け取った兄弟 1 組・2 枚、種類ごとの数" in body
+
+
+# D47 §11.5 の PR4-11: 発想の識別子の行を足せないカードは、そのカードだけを検査に落ちたものとして
+# 捨て、組の残りは受け取る（検査で減った組と同じ扱い。1 枚に減れば作り方 1 つ）。
+def test_a_card_without_the_idea_line_drops_only_itself() -> None:
+    from tools.ops.research_runner.ideas import AcceptedCard
+    from tools.ops.research_runner.runner import _with_idea_ids
+
+    good = strip_group(_card("pair-a", group="g1"))
+    assert good is not None
+    stuck = card_bytes(_data("pair-b", way=1) | {"idea_id": "already-there"})
+    plan = SiblingPlan(
+        (
+            AcceptedCard("a-20261120-pair-a", good, "g1"),
+            AcceptedCard("a-20261120-pair-b", stuck, "g1"),
+        ),
+        {},
+    )
+    accepted, lost, siblings = _with_idea_ids(plan, "2026-12-21T04:45:00Z")
+    assert list(accepted) == ["a-20261120-pair-a"] and lost == 1 and siblings == {"g1": 1}

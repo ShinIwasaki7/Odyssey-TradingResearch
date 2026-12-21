@@ -427,12 +427,12 @@ def plan_siblings(
     """発想役のカード（`out/cards/` の順）を、空き → 今の検査 1〜6 → 兄弟の決まりの順に受け取る。
 
     - 組の欄の形が合わない・外せないカードは検査に落ちたものとして捨てる。
-    - 組の枚数は発想役が書いた枚数で見る。`SIBLINGS_MIN`〜`SIBLINGS_MAX` 枚でない組は、空きに数えず
-      組ごと捨てる。
     - 残りは今までどおり空きまで、`check`（組の欄を外したバイト列と受け取り済みのカード → 識別子と
       バイト列、落ちれば `None`。実行器の第3.5節の 1〜6）を当てる。
-    - 受け取った兄弟の種類の札か理由の文が違えば、その組の受け取ったカードを全部捨てる（空いた枠は
-      埋め直さない）。検査で減って 1 枚になった組は「作り方 1 つ」として受け取る。
+    - その後に兄弟の決まりを当てる（D47 §11.5 の PR4-11）。組の枚数は発想役が書いた枚数で見て、
+      `SIBLINGS_MIN`〜`SIBLINGS_MAX` 枚でない組と、受け取った兄弟の通貨・種類の札・理由の文が違うか
+      配線が同じ組は、その組の受け取ったカードを全部捨てる（PR4-4。空いた枠は埋め直さない）。空きか
+      検査で 1 枚に減った組は「作り方 1 つ」として受け取る。
     """
     reasons: dict[str, int] = {}
 
@@ -454,9 +454,6 @@ def plan_siblings(
     broken = {group for group, size in sizes.items() if not SIBLINGS_MIN <= size <= SIBLINGS_MAX}
     accepted: dict[str, AcceptedCard] = {}
     for group, body in bodies:
-        if group in broken:
-            drop(DISCARD_SIBLING_RULE)
-            continue
         if len(accepted) >= capacity:
             drop(DISCARD_OVER_CAPACITY)
             continue
@@ -469,8 +466,8 @@ def plan_siblings(
     for card in accepted.values():
         if card.group is not None:
             members.setdefault(card.group, []).append(card.card_id)
-    for card_ids in members.values():
-        if sibling_problems([accepted[card_id].raw for card_id in card_ids]):
+    for group, card_ids in members.items():
+        if group in broken or sibling_problems([accepted[card_id].raw for card_id in card_ids]):
             for card_id in card_ids:
                 del accepted[card_id]
                 drop(DISCARD_SIBLING_RULE)
