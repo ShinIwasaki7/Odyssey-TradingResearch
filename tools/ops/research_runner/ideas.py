@@ -271,7 +271,8 @@ def kinds_for_launch(
 
 # --- 兄弟の決まり（D47 §6.2・§6.3・表 2） ---------------------------------------------------------
 
-_GROUP_LINE: Final = re.compile(rf"^{GROUP_FIELD}:[^\n]*\n", re.MULTILINE)
+#: 組の欄の行（最上位の 1 行。最後の行で改行が無くてもよい）。
+_GROUP_LINE: Final = re.compile(rf"^{GROUP_FIELD}:[^\n]*(?:\n|\Z)", re.MULTILINE)
 
 
 def read_group(raw: bytes) -> tuple[str | None, str | None]:
@@ -441,17 +442,21 @@ def plan_siblings(
         reasons[reason] = reasons.get(reason, 0) + 1
 
     bodies: list[tuple[str | None, bytes]] = []
+    # 組の枚数は発想役が書いた枚数（PR4-11）: 組の名前を読めたカードは、欄を外せず検査に落ちても
+    # 数える。
+    sizes: Counter[str] = Counter()
     for raw in written:
         group, problem = read_group(raw)
         if problem is not None:
             drop(DISCARD_CHECK_FAILED)
             continue
+        if group is not None:
+            sizes[group] += 1
         body = raw if group is None else strip_group(raw)
         if body is None:
             drop(DISCARD_CHECK_FAILED)
             continue
         bodies.append((group, body))
-    sizes = Counter(group for group, _ in bodies if group is not None)
     broken = {group for group, size in sizes.items() if not SIBLINGS_MIN <= size <= SIBLINGS_MAX}
     accepted: dict[str, AcceptedCard] = {}
     for group, body in bodies:

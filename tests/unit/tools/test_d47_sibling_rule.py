@@ -390,3 +390,24 @@ def test_a_card_without_the_idea_line_drops_only_itself() -> None:
     )
     accepted, lost, siblings = _with_idea_ids(plan, "2026-12-21T04:45:00Z")
     assert list(accepted) == ["a-20261120-pair-a"] and lost == 1 and siblings == {"g1": 1}
+
+
+# D47 §11.5 の PR4-11（PR #523 の 3 巡目の Codex の指摘）: 組の欄が最後の行で改行が無くても外せる。
+def test_strip_group_without_a_final_newline() -> None:
+    raw = _card("pair-a", group="g1")
+    assert raw.endswith(b'idea_group: "g1"\n')
+    stripped = strip_group(raw[:-1])
+    assert stripped is not None and b"idea_group" not in stripped
+    assert parse_card(stripped, new_card=True).idea_id is None
+
+
+# D47 §11.5 の PR4-11: 組の枚数は発想役が書いた枚数で見る。組の名前を読めたカードは、欄を外せず
+# 検査に落ちても枚数に数え、組の残りは「作り方 1 つ」として受け取る（3 巡目の Codex の指摘）。
+def test_a_card_whose_group_line_cannot_be_removed_still_counts() -> None:
+    first = _card("pair-a", group="g1")
+    second = _card("pair-b", group="g1", way=1).replace(b'idea_group: "g1"', b'"idea_group": "g1"')
+    assert read_group(second) == ("g1", None) and strip_group(second) is None
+    plan = _plan([first, second])
+    assert _ids(plan) == ["a-20261120-pair-a"]
+    assert plan.reasons == {DISCARD_CHECK_FAILED: 1}
+    assert [len(cards) for cards in plan.groups().values()] == [1]
