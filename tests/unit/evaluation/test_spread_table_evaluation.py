@@ -343,3 +343,28 @@ def test_the_count_line_shows_the_version_total_of_both_variants(tmp_path: Path)
     assert version_spread_fill_total(report) == 12
     lines = _spread_table_basis_lines(standard, version_spread_fill_total(report))  # type: ignore[arg-type]
     assert lines[4] == "- 表で幅を付けた約定: 12 件（版の単位の run の合計。評価の記録）"
+
+
+def test_the_block_is_shown_even_without_metrics(tmp_path: Path) -> None:
+    """表が読めずに能力検査で止まった run（指標の表が空）でも印の段は出る（PR #524 の 3 巡目）。"""
+    from odyssey_fx.evaluation.adapters.report import _metric_lines
+    from odyssey_fx.evaluation.application.manifest import EvaluationTable
+    from odyssey_fx.marketdata.domain.spread_table import SpreadTableUnavailable
+
+    stopped = _evaluate(
+        _run(SpreadTableUnavailable(ref=_REF, cause="the version is absent")), tmp_path
+    )
+    saved = _saved(tmp_path, stopped)
+    assert saved["spread_table_fill_count"] == 0 and "spread_table_materials" not in saved
+    evaluation = _Evaluation(manifest=saved, tables={EvaluationTable.METRICS: ()})
+    lines = _metric_lines(SimpleNamespace(outcome=object(), evaluation=evaluation))  # type: ignore[arg-type]
+    assert lines[0].startswith("評価が指標を出していない")
+    assert "- 表で幅を付けた約定: 0 件（run 全体。評価の記録）" in lines
+    assert any(
+        line.endswith("材料の件数は記録に無い（表を読めずに止まった run）。") for line in lines
+    )
+    fixed = _evaluate(_run(None), tmp_path / "fixed")
+    fixed_evaluation = _Evaluation(
+        manifest=_saved(tmp_path / "fixed", fixed), tables={EvaluationTable.METRICS: ()}
+    )
+    assert len(_metric_lines(SimpleNamespace(outcome=object(), evaluation=fixed_evaluation))) == 1  # type: ignore[arg-type]

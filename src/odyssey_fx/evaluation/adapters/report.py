@@ -748,7 +748,9 @@ def _unavailable_lines(inputs: _Inputs) -> list[str]:
 def _metric_lines(inputs: _Inputs) -> list[str]:
     reason = _no_metrics_reason(inputs)
     if reason is not None:
-        return [reason]
+        # 幅の表の印の段は、指標の有無によらず表を使う run のレポートに出す（D50 第6.1節、PR 3 の
+        # 仮置き 21 = B。能力検査で止まった run・評価が失敗した run も。PR #524 の Codex 3 巡目）。
+        return [reason, *_spread_table_lines(inputs)]
     lines: list[str] = []
     for title, reference in (("採用指標", False), ("参考値（採否の判断に使わない）", True)):
         rows = [
