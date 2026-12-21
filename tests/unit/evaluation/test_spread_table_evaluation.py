@@ -20,6 +20,7 @@ import json
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
@@ -212,3 +213,100 @@ def test_the_outcome_mark_is_written_only_for_a_table_version() -> None:
     assert experiment_outcome_from_payload(payload) == marked
     with pytest.raises(KernelValueError):
         SpreadTableMark(version_id="short", fill_count=0)
+
+
+# --- 直接の試験（PR #524 の 1 巡目の小さい指摘）-----------------------------------------------
+
+
+def test_material_days_sums_the_cells_of_one_symbol() -> None:
+    from decimal import Decimal
+
+    from odyssey_fx.marketdata.domain.spread_table import (
+        KIND_SETS,
+        SpreadCell,
+        SpreadTable,
+        SymbolPartition,
+    )
+
+    kind = KIND_SETS["3"][0]
+    cells = {
+        ("XXXJPY", "all", kind, 0): SpreadCell(Decimal("0.02"), 1, 2, 3),
+        ("XXXJPY", "all", kind, 1): SpreadCell(Decimal("0.02"), 0, 5, 0),
+        ("YYYJPY", "all", kind, 0): SpreadCell(Decimal("0.02"), 7, 7, 7),
+    }
+    table = SpreadTable(
+        ref=_REF,
+        partitions={"XXXJPY": SymbolPartition("all", "3"), "YYYJPY": SymbolPartition("all", "3")},
+        cells=cells,
+    )
+    assert table.material_days("XXXJPY") == (1, 7, 3)
+    assert table.material_days("ZZZJPY") == (0, 0, 0)
+
+
+def test_the_run_writes_the_materials_only_when_it_read_the_table() -> None:
+    from odyssey_fx.marketdata.domain.spread_table import SpreadTableUnavailable
+
+    exit_at = DECISION + 2 * _FIFTEEN
+    table = _run(_table(), take_profit_at=exit_at).result
+    assert table.spread_table_materials == SpreadMaterialCounts(tick=288, column=0, both=0)
+    fixed = _run(None, take_profit_at=exit_at).result
+    assert fixed.spread_table_materials is None
+    unreadable = _run(SpreadTableUnavailable(ref=_REF, cause="the version is absent")).result
+    assert unreadable.spread_table_fill_count == 0
+    assert unreadable.spread_table_materials is None
+
+
+def test_the_search_mark_sums_the_table_runs_of_the_version() -> None:
+    from odyssey_fx.evaluation.application.run_experiment import RunExperiment
+
+    exit_at = DECISION + 2 * _FIFTEEN
+    outputs = [_run(_table(), take_profit_at=exit_at), _run(None, take_profit_at=exit_at)]
+    by_id = {output.result.run_id: output for output in outputs}
+    repository = SimpleNamespace(
+        read_result=lambda run_id: by_id[run_id].result,
+        read_manifest=lambda run_id: by_id[run_id].manifest,
+    )
+    use_case: Any = SimpleNamespace(_repository=repository)
+    records: list[Any] = [SimpleNamespace(run_id=output.result.run_id) for output in outputs]
+    mark = RunExperiment._search_spread_mark(use_case, [records[0], records[0], records[1]])
+    assert mark is not None
+    assert (mark.version_id, mark.fill_count) == (_REF.version_id, 2)
+    assert RunExperiment._search_spread_mark(use_case, [records[1]]) is None
+
+
+def _write_evaluation(root: Path, seed: str, payload: dict[str, object]) -> SimpleNamespace:
+    from odyssey_fx.common.ids import RunId
+    from odyssey_fx.evaluation.application.manifest import RunEvaluationId
+
+    run_id = RunId(ContentDigest.sha256(seed * 64))
+    evaluation = ContentDigest.sha256(seed.upper() * 64 if seed.isalpha() else "f" * 64)
+    directory = evaluation_directory(root, run_id, RunEvaluationId(evaluation))
+    directory.mkdir(parents=True)
+    (directory / "evaluation.json").write_text(json.dumps(payload), encoding="utf-8")
+    return SimpleNamespace(run_id=run_id, run_evaluation_id=evaluation)
+
+
+def test_the_basis_block_names_mixed_runs_and_differing_materials(tmp_path: Path) -> None:
+    ref = {"version_id": _REF.version_id, "research_part_digest": _REF.research_part_digest}
+    table_a = {
+        "spread_table_fill_count": 1,
+        "spread_table_ref": ref,
+        "spread_table_materials": {"tick": 1, "column": 2, "both": 0},
+    }
+    table_b = dict(table_a, spread_table_materials={"tick": 9, "column": 9, "both": 9})
+    runs = {
+        "a": _write_evaluation(tmp_path, "1", table_a),
+        "b": _write_evaluation(tmp_path, "2", {}),
+    }
+    mixed = _spread_table_basis_lines(SimpleNamespace(runs=runs, artifacts_root=tmp_path))  # type: ignore[arg-type]
+    assert mixed[-1] == (
+        "- 表を使った run 1 本と、固定の幅の run 1 本が混ざっている"
+        "（同じ版の中で費用の前提が違う）。"
+    )
+    assert "tick だけ 1・" in mixed[4]
+    runs = {"a": runs["a"], "c": _write_evaluation(tmp_path, "3", table_b)}
+    differ = _spread_table_basis_lines(SimpleNamespace(runs=runs, artifacts_root=tmp_path))  # type: ignore[arg-type]
+    assert differ[4].endswith(
+        "材料の件数が run によって違う（同じ版の run が同じ表の版と通貨を使っていない）。"
+    )
+    assert "表を読めずに止まった" not in differ[4]

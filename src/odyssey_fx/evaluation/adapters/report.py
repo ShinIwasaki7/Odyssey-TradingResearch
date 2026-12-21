@@ -774,18 +774,23 @@ def _metric_lines(inputs: _Inputs) -> list[str]:
     return lines
 
 
-def spread_material_note(materials: object) -> str:
+#: 材料の件数が記録に無いときの文（表を読めずに止まった run。評価の記録に件数のキーが無い）。
+SPREAD_MATERIALS_ABSENT: Final = "材料の件数は記録に無い（表を読めずに止まった run）。"
+
+
+def spread_material_note(materials: object, *, absent: str = SPREAD_MATERIALS_ABSENT) -> str:
     """幅の表の仮定付きの印の段の「材料」の行（D50 第6.1節・第14.4節）。
 
     実装 PR 4 の確認ページ 2 回目の答え 3 = B: 表の材料ごとの件数（評価の記録の
     `spread_table_materials`。run のときに表から写した数）から書く。数え方と言い方（執行の通貨の
     全部のマスの和。マスと取引日の組の数）は PR 4 の仮置き 14（確認ページ 3 回目で確定）。件数が
-    記録に無い run（表を読めずに止まった run）は、その旨を書く。単一実行と探索の実験の版の
+    記録に無い run（表を読めずに止まった run）は、その旨を書く（`absent`。探索の実験の版で run に
+    よって件数が違うときは、呼び出し側が理由の文を渡す）。単一実行と探索の実験の版の
     レポートで同じ文を使う（答えで替えやすいよう 1 か所に置く）。
     """
     head = "表のマスはすべて仮定付き（実際の取引との照合で確かめていない）。"
     if not isinstance(materials, Mapping) or set(materials) != {"tick", "column", "both"}:
-        return head + "材料の件数は記録に無い（表を読めずに止まった run）。"
+        return head + absent
     tick, column, both = (materials[name] for name in ("tick", "column", "both"))
     return (
         head + "この通貨の表の材料（マスと取引日の組の数。値ではない）: "

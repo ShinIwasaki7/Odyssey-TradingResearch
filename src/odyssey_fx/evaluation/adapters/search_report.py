@@ -1976,8 +1976,10 @@ class _SpreadTableRuns:
     table_runs: int
     fixed_runs: int
     #: 表の材料ごとの件数（評価の記録の `spread_table_materials`。同じ表と通貨なので run によらず
-    #: 同じ。違う値が混ざれば `None`）。
+    #: 同じ。違う値が混ざるか、どの run も持たなければ `None`）。
     materials: Mapping[str, object] | None
+    #: 表を使った run の間で材料の件数が違うか（違えば `materials` は `None`）。
+    materials_differ: bool = False
 
 
 def _spread_table_runs(inputs: _Inputs) -> _SpreadTableRuns:
@@ -2023,7 +2025,22 @@ def _spread_table_runs(inputs: _Inputs) -> _SpreadTableRuns:
         table_runs=table_runs,
         fixed_runs=fixed_runs,
         materials=materials[0] if len(materials) == 1 else None,
+        materials_differ=len(materials) > 1,
     )
+
+
+#: 探索の実験の版で、表を使った run の間で材料の件数が違うときの文（同じ実験設定の run は同じ表と
+#: 通貨を使うので、ふつうは起きない）。
+SPREAD_MATERIALS_DIFFER: Final = (
+    "材料の件数が run によって違う（同じ版の run が同じ表の版と通貨を使っていない）。"
+)
+
+
+def _basis_material_note(found: _SpreadTableRuns) -> str:
+    """印の段の材料の行（件数が run によって違うときは、その理由の文。D50 第6.1節）。"""
+    if found.materials_differ:
+        return spread_material_note(None, absent=SPREAD_MATERIALS_DIFFER)
+    return spread_material_note(found.materials)
 
 
 def _spread_table_basis_lines(inputs: _Inputs) -> list[str]:
@@ -2042,7 +2059,7 @@ def _spread_table_basis_lines(inputs: _Inputs) -> list[str]:
         "### 費用の前提: スプレッドの幅の表（仮定付き）",
         "",
         f"- この版の run は、スプレッドを時刻と曜日で変わる幅の表（表の版 {shown}）で計算した。",
-        f"- {spread_material_note(found.materials)}",
+        f"- {_basis_material_note(found)}",
         "- 固定の幅で走った版とは費用の前提が違うので、並べて比べない。",
     ]
     if found.fixed_runs:
