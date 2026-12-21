@@ -520,8 +520,11 @@ class BacktestEngine:
         # 使うとき（能力検査で止まる run では作らない）。
         self._spread_table = spread_table
         self._run_spread: RunSpread | None = None
-        #: 幅の表で幅を付けた約定の件数（表を使う run だけが数える。D50 第6.1節）。
+        #: 幅の表で幅を付けた約定の件数（表を使う run だけが数える。D50 第6.1節）。表を使う run
+        #: かは、読み込めた表の有無ではなく run の設定の参照で決める（表が読めずに能力検査で止まった
+        #: run も件数 0 を残し、固定の幅の run の「無し」と区別する。PR 3 の仮置き 18）。
         self._spread_table_fills = 0
+        self._uses_spread_table = config.spread_table_ref is not None
         # スワップの付与（D29 §4。実装 PR 3）。計上する run（設定が値の版の参照を持つ run）だけが
         # 使う。計上しない run では何も読まず、処理点も採番も増やさない（D29 §7.4）。
         self._swap = swap_table
@@ -660,8 +663,12 @@ class BacktestEngine:
 
     @property
     def spread_table_fill_count(self) -> int | None:
-        """幅の表で幅を付けた約定の件数（固定の幅の run は `None`。D50 第6.1節）。"""
-        return None if self._spread_table is None else self._spread_table_fills
+        """幅の表で幅を付けた約定の件数（固定の幅の run は `None`。D50 第6.1節）。
+
+        表を使う run（run の設定が表の版の参照を持つ run）は、表が読めずに能力検査で止まっても
+        件数（0）を返す。
+        """
+        return self._spread_table_fills if self._uses_spread_table else None
 
     @property
     def expired_in_unrecorded_count(self) -> int:

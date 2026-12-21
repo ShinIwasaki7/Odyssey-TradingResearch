@@ -222,8 +222,18 @@ def test_a_table_without_the_symbol_is_not_runnable() -> None:
 
 
 def test_an_unreadable_table_is_not_runnable() -> None:
-    reasons = _diagnostics(_run(SpreadTableUnavailable(ref=_REF, cause="not approved")))
+    output = _run(SpreadTableUnavailable(ref=_REF, cause="not approved"))
+    reasons = _diagnostics(output)
     assert any("cannot be read: not approved" in reason for reason in reasons)
+    # 表を使う run なので、件数の欄は「無し」ではなく 0（固定の幅の run と区別する。Codex 2 巡目）。
+    assert output.result.spread_table_fill_count == 0
+
+
+def test_a_table_run_stopped_by_the_capability_check_keeps_a_zero_fill_count() -> None:
+    output = _run(_table(skip=(("middle", 45),)))
+    assert output.result.status is RunStatus.FAILED_CAPABILITY
+    assert output.result.spread_table_fill_count == 0
+    assert _run(None).result.spread_table_fill_count is None
 
 
 def test_a_missing_cell_is_not_runnable_and_no_value_is_written() -> None:
