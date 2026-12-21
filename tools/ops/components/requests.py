@@ -184,6 +184,15 @@ def check_text(value: object, where: str) -> tuple[str | None, str | None]:
     return text, None
 
 
+def _vocab(value: object, vocab: Mapping[str, str], where: str, problems: list[str]) -> None:
+    """語彙の欄を検査する（文字列でない値は、語彙と照合する前に落とす。PR #525 の Codex
+    2 巡目）。"""
+    if not isinstance(value, str):
+        problems.append(f"{where}: 文字列でない")
+    elif value not in vocab:
+        problems.append(f"{where}: 語彙（{' / '.join(vocab)}）の外")
+
+
 def _day(value: object, where: str, problems: list[str]) -> str | None:
     text = value.isoformat() if isinstance(value, date) else value
     if not isinstance(text, str) or _DAY.fullmatch(text) is None:
@@ -230,8 +239,7 @@ def _record(raw: object, where: str, problems: list[str]) -> Record | None:
         return None
     before = len(problems)
     source = raw["source"]
-    if source not in SOURCES:
-        problems.append(f"{where}.source: 語彙（{' / '.join(SOURCES)}）の外")
+    _vocab(source, SOURCES, f"{where}.source", problems)
     source_id = raw["source_id"]
     if not isinstance(source_id, str) or _SOURCE_ID.fullmatch(source_id) is None:
         problems.append(f"{where}.source_id: 識別子（英数字と . _ : # / -、100 字まで）でない")
@@ -262,11 +270,9 @@ def _item(raw: object, where: str, problems: list[str]) -> Item | None:
     if problem is not None:
         problems.append(problem)
     state = raw["state"]
-    if state not in STATES:
-        problems.append(f"{where}.state: 語彙（{' / '.join(STATES)}）の外")
+    _vocab(state, STATES, f"{where}.state", problems)
     expected = raw["expected_type"]
-    if expected not in EXPECTED_TYPES:
-        problems.append(f"{where}.expected_type: 語彙（{' / '.join(EXPECTED_TYPES)}）の外")
+    _vocab(expected, EXPECTED_TYPES, f"{where}.expected_type", problems)
     dates: dict[str, str] = {}
     raw_dates = raw["dates"]
     if not isinstance(raw_dates, dict):
@@ -367,7 +373,11 @@ def read_requests(repo: Path) -> tuple[RequestList | None, list[str]]:
     path = repo / REQUESTS_PATH
     if not path.is_file():
         return None, [f"{REQUESTS_PATH} が無い"]
-    return parse_requests(path.read_text(encoding="utf-8"))
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        return None, [f"{REQUESTS_PATH}: UTF-8 の文として読めない: {exc}"]
+    return parse_requests(text)
 
 
 def candidate(requests: RequestList) -> Item | None:

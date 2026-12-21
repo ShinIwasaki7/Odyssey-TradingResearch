@@ -343,6 +343,11 @@ def test_the_missing_component_is_accepted_with_spaces_folded() -> None:
         "鳴る\x07条件",  # 制御文字
         ["並び"],  # 文字列でない
         None,
+        {"入れ子": "文"},
+        {"入れ子": ["並び"]},
+        7,
+        1.5,
+        True,
     ],
 )
 def test_a_bad_missing_component_is_dropped_but_the_change_still_reads(missing: object) -> None:
@@ -355,5 +360,7 @@ def test_the_missing_component_is_taken_only_for_needs_component() -> None:
     assert _accepted(_needs("長" * MISSING_COMPONENT_LIMIT)) == "長" * MISSING_COMPONENT_LIMIT
 
 
-def test_the_missing_component_is_not_a_field_of_change_or_finish() -> None:
-    assert _reason(_proposal(missing_component="時刻で取引を許す条件")) == CHANGE_OUT_OF_RULES
+@pytest.mark.parametrize("missing", ["時刻で取引を許す条件", ["並び"], {"入れ子": 1}, 7, False])
+def test_the_missing_component_is_not_a_field_of_change_or_finish(missing: object) -> None:
+    """`CHANGE` に書くと、どんな型の値でも落ちずに書式に無い項目として規則の外になる。"""
+    assert _reason(_proposal(missing_component=missing)) == CHANGE_OUT_OF_RULES

@@ -873,8 +873,12 @@ def test_a_deleted_stop_issue_is_asked_again_with_the_missing_component(rig: Rig
     assert "missing_component" not in rig.card(CARD_ID)["checks"]
 
 
-def test_an_old_state_without_the_kept_text_is_asked_again_without_it(rig: Rig) -> None:
-    """控えの鍵が無い古い状態（PR 2 の前に止まったカード）も読め、問い直しは理由の行だけになる。"""
+@pytest.mark.parametrize("kept", ["absent", None, ["並び"], {"入れ子": "文"}, 7], ids=repr)
+def test_an_old_state_without_the_kept_text_is_asked_again_without_it(
+    rig: Rig, kept: object
+) -> None:
+    """控えの鍵が無い古い状態（PR 2 の前に止まったカード）や、文字列でない控えも落ちずに読め、
+    問い直しは理由の行だけになる。"""
     rig.workers.add("analyst_change", _needs_component("時刻で取引を許す条件"))
     _launch(rig)
     _run_version(rig, 1)
@@ -882,6 +886,8 @@ def test_an_old_state_without_the_kept_text_is_asked_again_without_it(rig: Rig) 
     path = rig.paths.state_dir / "cards" / f"{CARD_ID}.json"
     data = json.loads(path.read_text(encoding="utf-8"))
     data["checks"].pop("missing_component")
+    if kept != "absent":
+        data["checks"]["missing_component"] = kept
     path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
     first = rig.world.issue_for("AMBIGUOUS_RULE")
     rig.world.delete_issue(first.number)

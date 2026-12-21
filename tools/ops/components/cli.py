@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import argparse
+import re
 import sys
 from collections.abc import Sequence
 from datetime import date
@@ -26,6 +27,8 @@ from tools.ops.components.page import render_page
 from tools.ops.components.requests import REQUESTS_PATH, read_requests
 
 __all__ = ["main"]
+
+_DAY = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 
 
 def _check(repo: Path) -> int:
@@ -41,8 +44,10 @@ def _check(repo: Path) -> int:
 
 def _page(repo: Path, as_of: str, out: Path) -> int:
     try:
-        day = date.fromisoformat(as_of)
+        day = date.fromisoformat(as_of) if _DAY.fullmatch(as_of) else None
     except ValueError:
+        day = None
+    if day is None:
         print(f"--as-of が日付（YYYY-MM-DD）でない: {as_of}", file=sys.stderr)
         return 2
     if out.exists():
@@ -54,7 +59,11 @@ def _page(repo: Path, as_of: str, out: Path) -> int:
         for problem in problems:
             print(f"- {problem}")
         return 1
-    out.write_text(render_page(requests, as_of=day), encoding="utf-8")
+    try:
+        out.write_text(render_page(requests, as_of=day), encoding="utf-8")
+    except OSError as exc:
+        print(f"出力先に書けない: {out}: {exc}", file=sys.stderr)
+        return 1
     print(f"書いた: {out}")
     return 0
 

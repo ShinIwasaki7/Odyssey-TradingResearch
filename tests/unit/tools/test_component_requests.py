@@ -7,7 +7,7 @@
 from __future__ import annotations
 
 import copy
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any, Final
 
@@ -301,3 +301,111 @@ def test_a_broken_list_makes_no_page(tmp_path: Path, monkeypatch: pytest.MonkeyP
     out = tmp_path / "page.html"
     assert main(["page", "--as-of", "2026-12-21", str(out)]) == 1
     assert not out.exists()
+
+
+# --- どんな形の入力でも落ちずに問題の一覧になる（PR #525 の Codex 2 巡目） ---
+
+_WEIRD: Final[tuple[object, ...]] = (
+    None,
+    True,
+    1,
+    1.5,
+    "",
+    "x",
+    [],
+    {},
+    [1],
+    {"a": 1},
+    date(2026, 1, 1),
+    datetime(2026, 1, 1, 1, 1),
+)
+
+
+def _paths(value: object, path: tuple[object, ...] = ()) -> list[tuple[object, ...]]:
+    found: list[tuple[object, ...]] = []
+    children: list[tuple[object, object]] = (
+        list(value.items())
+        if isinstance(value, dict)
+        else list(enumerate(value))
+        if isinstance(value, list)
+        else []
+    )
+    for key, child in children:
+        found.append((*path, key))
+        found += _paths(child, (*path, key))
+    return found
+
+
+@pytest.mark.parametrize("weird", _WEIRD, ids=repr)
+def test_any_value_in_any_field_gives_problems_not_a_crash(weird: object) -> None:
+    """正本のどの欄（入れ子を含む）をどんな型の値に変えても、例外で落ちずに、合格か問題の一覧になる。
+    語彙の欄（状態・型の見込み・出どころ）に並びや mapping を書いても落ちない。"""
+    base = _sample()
+    for path in _paths(base):
+        data = copy.deepcopy(base)
+        parent: Any = data
+        for key in path[:-1]:
+            parent = parent[key]
+        parent[path[-1]] = weird
+        parsed, problems = _parse(data)
+        assert (parsed is None) == bool(problems), path
+
+
+@pytest.mark.parametrize("field", ["state", "expected_type"])
+@pytest.mark.parametrize("weird", [[], {}, ["requested"]], ids=repr)
+def test_a_vocabulary_field_that_is_not_text_is_a_problem(field: str, weird: object) -> None:
+    data = _sample()
+    data["items"][0][field] = weird
+    parsed, problems = _parse(data)
+    assert parsed is None and f"items[0].{field}: 文字列でない" in problems
+    data = _sample()
+    data["items"][0]["requests"][0]["source"] = weird
+    parsed, problems = _parse(data)
+    assert parsed is None and "items[0].requests[0].source: 文字列でない" in problems
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "",
+        "[]",
+        "- 1",
+        "a: [",
+        "schema_version: 1",
+        "schema_version: 1\nitems: 3",
+        "schema_version: 1\nitems:\n  - 1\n",
+        "schema_version: 1\nitems:\n  - 1: 2\n",
+        "schema_version: true\nitems: []\n",
+        "schema_version: 1\nitems: []\nitems: []\n",
+        "!!python/object:os.system x",
+        "a: &x 1\nb: *x",
+        "1: 2",
+    ],
+)
+def test_broken_text_gives_problems_not_a_crash(text: str) -> None:
+    parsed, problems = parse_requests(text)
+    assert parsed is None and problems
+
+
+def test_a_file_that_is_not_utf8_gives_a_problem(tmp_path: Path) -> None:
+    path = tmp_path / REQUESTS_PATH
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b"schema_version: 1\nitems: []\n# \xff\xfe\n")
+    parsed, problems = read_requests(tmp_path)
+    assert parsed is None and "UTF-8" in problems[0]
+
+
+@pytest.mark.parametrize("as_of", ["2026-W52-1", "20261221", "2026-13-01", "", "x"])
+def test_a_date_not_in_the_day_form_is_an_input_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, as_of: str
+) -> None:
+    monkeypatch.chdir(_repo(tmp_path, _sample()))
+    assert main(["page", "--as-of", as_of, str(tmp_path / "page.html")]) == 2
+    assert not (tmp_path / "page.html").exists()
+
+
+def test_an_unwritable_output_place_is_a_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(_repo(tmp_path, _sample()))
+    assert main(["page", "--as-of", "2026-12-21", str(tmp_path / "no_dir" / "page.html")]) == 1
