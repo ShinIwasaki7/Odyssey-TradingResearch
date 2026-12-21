@@ -244,3 +244,18 @@ def test_split_by_verdict_class_only() -> None:
     assert verdict_class("MET_IN_MECHANISM_CHECK") == verdict_class("MEETS_STANDARD")
     assert not is_split([meets, mechanism])
     assert is_split([below, mechanism])
+
+
+# D47 §11.5 の PR4-33（5 回目の確認ページの決定）: カードがまだ走っていても（`taken/`）、版 1 の
+# 判定があれば版 1 の判定と向きを出し、状態の列は「進行中」。割れの印は兄弟がすべて終わってから。
+def test_a_running_sibling_shows_its_version_one_result() -> None:
+    done = _way(signs=(1, 1))
+    running = _way("a-20261120-pair-b", place="taken", verdict="BELOW_STANDARD", signs=(-1, -1))
+    page = fold_html([done, running], "x")
+    row = page[page.index("a-20261120-pair-b.html") :]
+    row = row[: row.index("</tr>")]
+    assert "<td>進行中</td>" in row
+    assert f"<td>{rv.VERDICT_NAMES['BELOW_STANDARD']}</td>" in row
+    assert f"<td>{MINUS}</td>" in row
+    assert direction_of(running) == (MINUS, -1)
+    assert not is_split([done, running]) and "split-ways" not in page
