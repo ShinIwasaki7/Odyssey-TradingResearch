@@ -79,6 +79,7 @@ __all__ = [
     "RegimeDigest",
     "TradeDiagnosticsDigest",
     "ResolvedFile",
+    "SpreadTableMark",
     "experiment_id_of",
     "file_sha256",
     "identity_roles",
@@ -642,6 +643,32 @@ class BaselineComparisonDigest:
             raise KernelValueError("BaselineComparisonDigest.digest must be a ContentDigest")
 
 
+_SPREAD_HEX64: Final = re.compile(r"[0-9a-f]{64}")
+
+
+@dataclass(frozen=True, slots=True)
+class SpreadTableMark:
+    """結末記録の仮定付きの印（D50 第14.4節。実装 PR 4 の確認ページ 2 回目の答え 2 = A）。
+
+    幅の表を使った版の結末記録だけが持つ。`version_id` は表の版の全体の識別子（16 進 64 文字）、
+    `fill_count` は表で幅を付けた約定の件数（単一実行はその run の件数、探索の実験は版の単位の
+    run の合計。PR 4 の仮置き 15）。固定の幅の版の結末記録は持たない（キーも書かない）。
+    """
+
+    version_id: str
+    fill_count: int
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.version_id, str) or not _SPREAD_HEX64.fullmatch(self.version_id):
+            raise KernelValueError("SpreadTableMark.version_id must be 64 lowercase hex characters")
+        if (
+            isinstance(self.fill_count, bool)
+            or not isinstance(self.fill_count, int)
+            or self.fill_count < 0
+        ):
+            raise KernelValueError("SpreadTableMark.fill_count must be a non-negative int")
+
+
 @dataclass(frozen=True, slots=True)
 class ExperimentOutcome:
     """実験の結末記録（D07 §19.3 の表の項目すべて）。
@@ -688,6 +715,9 @@ class ExperimentOutcome:
     #: 実験でない探索の実験だけ）。比べの中身は結末記録に入れない。それ以外の結末記録では空（記録の
     #: 形に項目を持たない）。
     baseline_comparison: tuple[BaselineComparisonDigest, ...] = ()
+    #: 幅の表を使った版の仮定付きの印（表の版と表で幅を付けた約定の件数。D50 第14.4節。実装 PR 4 の
+    #: 確認ページ 2 回目の答え 2 = A）。固定の幅の版は `None`（記録の形に項目を持たない）。
+    spread_table: SpreadTableMark | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.experiment_id, ExperimentId):
@@ -758,6 +788,10 @@ class ExperimentOutcome:
             raise KernelValueError(
                 "ExperimentOutcome.baseline_comparison は探索の実験の組ごとに 1 つ、組の順に並べる"
                 "（D45 §7.1）"
+            )
+        if self.spread_table is not None and not isinstance(self.spread_table, SpreadTableMark):
+            raise KernelValueError(
+                "ExperimentOutcome.spread_table must be a SpreadTableMark or None"
             )
         if self.is_search:
             self._check_search()

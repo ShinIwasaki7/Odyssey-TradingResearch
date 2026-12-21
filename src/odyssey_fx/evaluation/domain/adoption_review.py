@@ -73,8 +73,11 @@ __all__ = [
     "ReviewRules",
     "ReviewRulesEntry",
     "ReviewRulesRef",
+    "RunSpreadState",
     "RunSwapState",
     "SwapModeledFitRow",
+    "SpreadRule",
+    "SpreadTableFitRow",
     "SwapRule",
     "check_entrance",
     "combine_result",
@@ -200,6 +203,22 @@ class SwapRule(Enum):
     FITS_WHEN_MODELED = "FITS_WHEN_MODELED"
 
 
+class SpreadRule(Enum):
+    """行 2（固定のスプレッド）の規則（D50 第6.4節、決定 D50-6 (a)）。
+
+    - `FIXED_CHECKS`: 版 1〜3。行 2-1（週明けの窓への約定の集中）と行 2-2（利幅に対する固定の費用の
+      割合）で判定する。規則のファイルに `fixed_spread` を書かない版はこの規則（読込の既定）。
+    - `FITS_WHEN_TABLE`: 版 4 の語彙（D50 の実装 PR 4 の確認ページ 1 回目の答え 5 = A。スワップの
+      行 3 の版 3 と同じ場合分け）。固定した試行の 5 本の run がすべて幅の表を使い、表の版が
+      1 つなら `FITS`（行に表の版と表で幅を付けた約定の件数の合計を残す）、すべて固定の幅なら
+      `FIXED_CHECKS` と同じ判定、混ざる・表の版が 2 つ以上・run の印が分からないなら
+      `UNDETERMINED`。2-1・2-2 の測った値は、どの場合も今までどおり記録する（結果は変えない）。
+    """
+
+    FIXED_CHECKS = "FIXED_CHECKS"
+    FITS_WHEN_TABLE = "FITS_WHEN_TABLE"
+
+
 class WindowAnchor(Enum):
     """行 2-1 の窓の起点（仮置き 8。週の開場だけ）。"""
 
@@ -271,6 +290,8 @@ class ReviewRules:
     dsr_max_flat_day_share: Decimal
     undetermined_result: ReviewResult
     convertible_settlement_currencies: tuple[CurrencyCode, ...] = ()
+    #: 行 2 の規則（D50 第6.4節。版 1〜3 は `FIXED_CHECKS`）。
+    spread_rule: SpreadRule = SpreadRule.FIXED_CHECKS
 
     def __post_init__(self) -> None:
         if not isinstance(self.rules_id, str) or not _NAME.fullmatch(self.rules_id):
@@ -286,6 +307,8 @@ class ReviewRules:
         _require_positive_decimal(self.max_fixed_cost_share, "ReviewRules.max_fixed_cost_share")
         if not isinstance(self.swap_rule, SwapRule):
             raise KernelValueError("ReviewRules.swap_rule must be a SwapRule")
+        if not isinstance(self.spread_rule, SpreadRule):
+            raise KernelValueError("ReviewRules.spread_rule must be a SpreadRule")
         if not isinstance(self.require_account_currency, bool):
             raise KernelValueError("ReviewRules.require_account_currency must be a bool")
         convertible = self.convertible_settlement_currencies
@@ -438,6 +461,41 @@ class SwapModeledFitRow(CostFitRow):
                 "SwapModeledFitRow.swap_table_version_id must be 64 lowercase hex characters"
             )
         _require_int(self.swap_assumed_total, "SwapModeledFitRow.swap_assumed_total", minimum=0)
+
+
+@dataclass(frozen=True, slots=True)
+class SpreadTableFitRow(CostFitRow):
+    """審査の規則 版 4 で、固定した試行の 5 本の run がすべて幅の表を使ったときの行 2
+    （D50 第6.4節）。
+
+    行の結果は `FITS` だけ。確かめた事実として、表を使ったこと（`spread_table`。いつも真）・表の版の
+    全体の識別子・5 本の表で幅を付けた約定の件数の合計（仮定付きの印の件数。表のマスはすべて
+    仮定付き）を持つ。件数は結論を変えない（スワップの `SwapModeledFitRow` と同じ形。D50 の実装
+    PR 4 の確認ページ 1 回目の答え 5 = A）。
+
+    **版 1〜3 の行と、固定の幅の run の行は `CostFitRow` のまま**（項目を足さない）。既存の
+    審査台帳の行の形とダイジェストは変わらない。
+    """
+
+    spread_table: bool
+    spread_table_version_id: str
+    spread_table_fill_total: int
+
+    def __post_init__(self) -> None:
+        CostFitRow.__post_init__(self)
+        if self.row is not CostModelRow.FIXED_SPREAD or self.outcome is not FitOutcome.FITS:
+            raise KernelValueError("SpreadTableFitRow is the FIXED_SPREAD row that FITS (D50 §6.4)")
+        if self.spread_table is not True:
+            raise KernelValueError("SpreadTableFitRow.spread_table must be True")
+        if not isinstance(self.spread_table_version_id, str) or not _HEX64.fullmatch(
+            self.spread_table_version_id
+        ):
+            raise KernelValueError(
+                "SpreadTableFitRow.spread_table_version_id must be 64 lowercase hex characters"
+            )
+        _require_int(
+            self.spread_table_fill_total, "SpreadTableFitRow.spread_table_fill_total", minimum=0
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -976,6 +1034,36 @@ class RunSwapState:
 
 
 @dataclass(frozen=True, slots=True)
+class RunSpreadState:
+    """固定した試行の 1 本の run の幅の表の使用（run manifest と run の結果から。D50 第6.4節）。
+
+    表を使った run は表の版の全体の識別子と表で幅を付けた約定の件数を持ち、固定の幅の run は
+    どちらも持たない（`RunConfig.spread_table_ref`・`BacktestResult.spread_table_fill_count` と同じ
+    対応）。
+    """
+
+    table: bool
+    version_id: str | None
+    fill_count: int | None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.table, bool):
+            raise KernelValueError("RunSpreadState.table must be a bool")
+        if self.table != (self.version_id is not None) or self.table != (
+            self.fill_count is not None
+        ):
+            raise KernelValueError(
+                "RunSpreadState has a version id and a fill count exactly when it used a table"
+            )
+        if self.version_id is not None and (
+            not isinstance(self.version_id, str) or not _HEX64.fullmatch(self.version_id)
+        ):
+            raise KernelValueError("RunSpreadState.version_id must be 64 lowercase hex characters")
+        if self.fill_count is not None:
+            _require_int(self.fill_count, "RunSpreadState.fill_count", minimum=0)
+
+
+@dataclass(frozen=True, slots=True)
 class CostFitResult:
     """適合の検査の結果（行ごと）と印の値。"""
 
@@ -1191,6 +1279,51 @@ def _modeled_swap_row(
     )
 
 
+def _table_spread_row(
+    rules: ReviewRules,
+    fixed: FitOutcome,
+    trades: Sequence[TradeRecord] | None,
+    spread_runs: Sequence[RunSpreadState] | None,
+) -> CostFitRow:
+    """行 2 の結果（D16 §7.3。版 4 は D50 第6.4節、決定 D50-6 (a)。実装 PR 4 の答え 5 = A）。
+
+    `fixed` は行 2-1・2-2 で出した結果（`FIXED_CHECKS`）。版 1〜3 の規則はそれだけで決まる
+    （`spread_runs` を見ない）。版 4 の規則（`FITS_WHEN_TABLE`）は、5 本の run の表の使用で分ける
+    （スワップの行 3 の版 3 と同じ場合分け。`_modeled_swap_row`）:
+
+    - どれかの run が失敗した・取引が読めない（`trades` が `None`）: `fixed` のまま（今と同じ
+      `UNDETERMINED`）。
+    - すべて表を使い、表の版が 1 つ: `FITS`（行に表の版と件数の合計を残す）。
+    - すべて固定の幅: `FIXED_CHECKS` と同じ（`fixed`）。
+    - 混ざる・表の版が 2 つ以上・run の印が分からない（空）: `UNDETERMINED`。
+    """
+    if rules.spread_rule is SpreadRule.FIXED_CHECKS or trades is None:
+        return _row(CostModelRow.FIXED_SPREAD, fixed, Capability.SPREAD_VARIATION)
+    if spread_runs is None:
+        raise KernelValueError(
+            "cost_model_fit needs the spread table state of every run under FITS_WHEN_TABLE"
+            " (D50 §6.4)"
+        )
+    if not all(isinstance(item, RunSpreadState) for item in spread_runs):
+        raise KernelValueError("cost_model_fit.spread_runs must be RunSpreadState values")
+    tabled = [item for item in spread_runs if item.table]
+    if spread_runs and not tabled:
+        return _row(CostModelRow.FIXED_SPREAD, fixed, Capability.SPREAD_VARIATION)
+    versions = {item.version_id for item in tabled}
+    if not spread_runs or len(tabled) != len(spread_runs) or len(versions) != 1:
+        return _row(CostModelRow.FIXED_SPREAD, FitOutcome.UNDETERMINED, Capability.SPREAD_VARIATION)
+    (version_id,) = versions
+    assert version_id is not None  # noqa: S101  表を使った run は識別子を持つ（RunSpreadState）
+    return SpreadTableFitRow(
+        row=CostModelRow.FIXED_SPREAD,
+        outcome=FitOutcome.FITS,
+        capabilities=(),
+        spread_table=True,
+        spread_table_version_id=version_id,
+        spread_table_fill_total=sum(item.fill_count or 0 for item in tabled),
+    )
+
+
 def cost_model_fit(
     *,
     rules: ReviewRules,
@@ -1200,6 +1333,7 @@ def cost_model_fit(
     symbol: Symbol,
     account_currency: CurrencyCode,
     swap_runs: Sequence[RunSwapState] | None = None,
+    spread_runs: Sequence[RunSpreadState] | None = None,
 ) -> CostFitResult:
     """1 つの組の適合の検査（D16 §7.2〜§7.4）。
 
@@ -1209,6 +1343,8 @@ def cost_model_fit(
     行 5 の版 2（D16 v0.4 案 §7.2。D06 §19.13）では、決済通貨が口座の通貨と違っても、規則の
     「換算の能力が実装された決済通貨の一覧」にあれば `FITS`（版 1 の形の規則では一覧が空）。
     `swap_runs` は 5 本の run のスワップの計上（行 3 の版 3 だけが読む。`_modeled_swap_row`）。
+    `spread_runs` は 5 本の run の幅の表の使用（行 2 の版 4 だけが読む。`_table_spread_row`）。
+    行 2-1・2-2 の測った値は、どの版でも今までどおり記録する（D50 の実装 PR 4 の答え 5 = A）。
     またいだ取引の数・割合・保有の中央値の印は、どの版でも今までどおり記録する（D34 §7.2）。
     """
     if not isinstance(rules, ReviewRules):
@@ -1230,7 +1366,7 @@ def cost_model_fit(
         swap, swap_values = _swap_row(trades, intervals, calendar)
     rows = (
         _fits(CostModelRow.BAR_RESOLUTION),
-        _row(CostModelRow.FIXED_SPREAD, spread, Capability.SPREAD_VARIATION),
+        _table_spread_row(rules, spread, trades, spread_runs),
         _modeled_swap_row(rules, swap, trades, swap_runs),
         _fits(CostModelRow.SINGLE_POSITION_MARKET_ENTRY),
         _row(CostModelRow.CURRENCY_CONVERSION, conversion, Capability.CURRENCY_CONVERSION),

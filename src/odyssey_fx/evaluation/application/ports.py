@@ -16,7 +16,7 @@ from decimal import Decimal
 from enum import Enum
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
-from odyssey_fx.backtest.domain.policies import RunConfig, SpreadModel
+from odyssey_fx.backtest.domain.policies import RunConfig
 from odyssey_fx.backtest.trace.manifest import RunManifest
 from odyssey_fx.backtest.trace.recorder import TraceTable
 from odyssey_fx.backtest.trace.result import BacktestResult
@@ -42,6 +42,7 @@ from odyssey_fx.evaluation.domain.search import (
 )
 from odyssey_fx.evaluation.domain.status import EvaluationStatus
 from odyssey_fx.evaluation.domain.trade_diagnostics import TradeDiagnosticsReport
+from odyssey_fx.evaluation.domain.trade_excursions import MinuteSpread, require_minute_spread
 from odyssey_fx.evaluation.domain.variant import Variant
 from odyssey_fx.marketdata.domain.access import AccessClass
 from odyssey_fx.marketdata.domain.bar import Bar
@@ -761,13 +762,15 @@ class MinuteBars:
     - `published_at`: 足の公開時刻を返す関数（その実験の遅延シナリオを当てた as-of の公開時刻。
       run と同じ公開予定と遅延。足の値は変えない）。入場の後の値動きの足を選ぶときだけ呼ぶ。
     - `spread_model`: run の提示価格の幅のモデル（売りの決済する側の価格 ask を bid から作る）。
+      幅の表を使う run（D50 第8.1節・第8.3節）では、1 分足の始まりの時刻のマスの幅を引く物
+      （`MinuteSpread`）。
     - `pip_size`: 銘柄仕様の pip の大きさ。
     """
 
     bars: tuple[Bar, ...]
     unrecorded: tuple[UtcTime, ...]
     published_at: Callable[[Bar], UtcTime]
-    spread_model: SpreadModel
+    spread_model: MinuteSpread
     pip_size: Decimal
 
     def __post_init__(self) -> None:
@@ -779,6 +782,7 @@ class MinuteBars:
             raise KernelValueError("MinuteBars.unrecorded must be a tuple of UtcTime")
         if not callable(self.published_at):
             raise KernelValueError("MinuteBars.published_at must be callable")
+        require_minute_spread(self.spread_model, "MinuteBars")
         if not isinstance(self.pip_size, Decimal) or self.pip_size <= 0:
             raise KernelValueError("MinuteBars.pip_size must be a positive Decimal")
 

@@ -398,6 +398,20 @@ class SpreadTable:
     def symbols(self) -> tuple[str, ...]:
         return tuple(sorted(self.partitions))
 
+    def material_days(self, symbol: str) -> tuple[int, int, int]:
+        """通貨の全部のマスの、材料ごとの観測のある取引日の数の和（tick だけ・列だけ・両方）。
+
+        マスと取引日の組の数で、値ではない（決定 P9 の「件数」。D50 第6.1節の仮定の中身の書き分け。
+        実装 PR 4 の確認ページ 2 回目の答え 3 = B）。表に無い通貨は 0。
+        """
+        tick = column = both = 0
+        for key, cell in self.cells.items():
+            if key[0] == symbol:
+                tick += cell.tick_days
+                column += cell.column_days
+                both += cell.both_days
+        return tick, column, both
+
     def cell(self, symbol: str, period: str, kind: str, slot: int) -> SpreadCell | None:
         """マスの幅（無ければ `None`。値を埋めない）。"""
         return self.cells.get((symbol, period, kind, slot))

@@ -87,6 +87,7 @@ from odyssey_fx.evaluation.domain.experiment import (
     ExperimentOutcome,
     ExperimentStatus,
     RegimeDigest,
+    SpreadTableMark,
     TradeDiagnosticsDigest,
 )
 from odyssey_fx.evaluation.domain.metrics import MetricRecord
@@ -852,6 +853,9 @@ class RunExperiment:
             regimes=tuple(regimes),
             trade_diagnostics=tuple(diagnostics),
             baseline_comparison=comparisons,
+            spread_table=self._search_spread_mark(
+                [record for variant in VARIANTS for record in runs[variant].folds.records]
+            ),
         )
         self._store.write_outcome(outcome)
         self._finish_ledger(
@@ -1961,6 +1965,33 @@ class RunExperiment:
             )
         return rows
 
+    def _search_spread_mark(self, records: Sequence[TrialRunRecord]) -> SpreadTableMark | None:
+        """探索の実験の版の結末記録の仮定付きの印（D50 第14.4節。2 回目の答え 2 = A）。
+
+        版の単位の run（試行 × fold × 区間。経路の区間の run は含めない）の、表で幅を付けた約定の
+        件数の合計（PR 4 の仮置き 15。確認ページ 3 回目で確定）。表を使った run が無ければ
+        `None`（固定の幅の版の結末記録は変えない）。表の版は run manifest の設定から読む。
+        """
+        total = 0
+        versions: set[str] = set()
+        for record in records:
+            result = self._repository.read_result(record.run_id)
+            if not isinstance(result, BacktestResult) or result.spread_table_fill_count is None:
+                continue
+            total += result.spread_table_fill_count
+            manifest = self._repository.read_manifest(record.run_id)
+            if isinstance(manifest, RunManifest) and manifest.config.spread_table_ref is not None:
+                versions.add(manifest.config.spread_table_ref.version_id)
+        if not versions:
+            return None
+        if len(versions) != 1:
+            raise KernelValueError(
+                f"the unit runs of one version used {len(versions)} spread table versions; one"
+                " experiment configuration names one table (D50 §6.1)"
+            )
+        (version_id,) = versions
+        return SpreadTableMark(version_id=version_id, fill_count=total)
+
     @staticmethod
     def _search_outcome(
         prepared: PreparedSearch,
@@ -1972,6 +2003,7 @@ class RunExperiment:
         regimes: tuple[RegimeDigest, ...] = (),
         trade_diagnostics: tuple[TradeDiagnosticsDigest, ...] = (),
         baseline_comparison: tuple[BaselineComparisonDigest, ...] = (),
+        spread_table: SpreadTableMark | None = None,
     ) -> ExperimentOutcome:
         """探索の実験の結末記録（D09 §10.6 の表）。単数の run・評価の項目は `None`。
 
@@ -2000,6 +2032,7 @@ class RunExperiment:
             regimes=regimes,
             trade_diagnostics=trade_diagnostics,
             baseline_comparison=baseline_comparison,
+            spread_table=spread_table,
         )
 
     # --- 既存の成果物（D07 §19.6）---------------------------------------------
@@ -2200,6 +2233,7 @@ class RunExperiment:
             result_digest=result_digest,
             outcome_checks=checks,
             failed_checks=() if status is ExperimentStatus.COMPLETED else failed_checks(failed),
+            spread_table=_single_spread_mark(prepared, result),
         )
 
 
@@ -2411,3 +2445,17 @@ def _hex(value: object) -> str | None:
     if isinstance(value, ContentDigest):
         return value.hex
     return str(value)
+
+
+def _single_spread_mark(
+    prepared: PreparedExperiment, result: BacktestResult | None
+) -> SpreadTableMark | None:
+    """単一実行の結末記録の仮定付きの印（D50 第14.4節。2 回目の答え 2 = A）。
+
+    表を使った run（件数を持つ run）だけが持つ。表の版は run の設定（`ConfigDigest` に束縛された
+    設定）から読む。固定の幅の run・run していない実験は `None`（結末記録の形を変えない）。
+    """
+    ref = prepared.run_config.spread_table_ref
+    if result is None or result.spread_table_fill_count is None or ref is None:
+        return None
+    return SpreadTableMark(version_id=ref.version_id, fill_count=result.spread_table_fill_count)

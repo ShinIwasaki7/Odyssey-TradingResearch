@@ -15,6 +15,11 @@
   行 3（スワップ）の `swap_rollover.rule` は `ANY_CROSSING`（版 1・版 2）か `FITS_WHEN_MODELED`
   （版 3 の語彙。D34 §7.1、仮置き 10【決定】）。語彙を足しても版 1・版 2 の材料は変わらない（値の
   文字列をそのまま材料に入れる）。版 3 のファイルと登録簿の行は登録の PR（D34 の 6-3）で足す。
+  行 2（固定のスプレッド）の `fixed_spread.rule` は `FIXED_CHECKS`（版 1〜3。書かなければ
+  この規則）か `FITS_WHEN_TABLE`（版 4 の語彙。D50 第6.4節、実装 PR 4 の確認ページ 1 回目の答え
+  5 = A）。`fixed_spread` を書いたファイルだけ、ダイジェストの材料に `fixed_spread` を入れる
+  （書かない版 1〜3 の材料と登録簿の値は変わらない）。版 4 のファイルと登録簿の行は第 7 版の
+  登録の PR で足す（D50 の実装 PR 4 の確認ページ 1 回目の軽い確認）。
 - **規則の登録簿** `configs/policies/adoption_review/registry.yaml`: 版・ダイジェスト・効き始めの
   行（`effective_after`。登録の時点の試行台帳の末尾の行のダイジェスト。版 1 は `null`＝最初から
   効く。R1-10 (a)）。要素は書き換えも削除もしない（研究ポリシーの登録簿と同じ規則。D09 §10.9）。
@@ -43,6 +48,7 @@ from odyssey_fx.evaluation.domain.adoption_review import (
     ReviewResult,
     ReviewRules,
     ReviewRulesEntry,
+    SpreadRule,
     SwapRule,
     WindowAnchor,
 )
@@ -85,6 +91,10 @@ class _SwapModel(StrictModel):
     rule: str
 
 
+class _SpreadModel(StrictModel):
+    rule: str
+
+
 class _ConversionModel(StrictModel):
     """行 5 の形。版 1 の形（`require_account_currency`）か版 2 の形（一覧）のどちらか 1 つ。"""
 
@@ -98,6 +108,8 @@ class _CostModelFitModel(StrictModel):
     swap_rollover: _SwapModel
     currency_conversion: _ConversionModel
     declared_fits: list[str]
+    #: 行 2 の規則（版 4 の語彙。書かない版 1〜3 は `FIXED_CHECKS`。D50 第6.4節）。
+    fixed_spread: _SpreadModel | None = None
 
 
 class _AssumptionModel(StrictModel):
@@ -141,7 +153,7 @@ def adoption_review_registry_path(repo_root: Path) -> Path:
     return Path(repo_root) / ADOPTION_REVIEW_DIRECTORY / _REGISTRY_FILE
 
 
-def _member[EnumT: (WindowAnchor, SwapRule, DsrBasis, ReviewResult, CostModelRow)](
+def _member[EnumT: (WindowAnchor, SwapRule, SpreadRule, DsrBasis, ReviewResult, CostModelRow)](
     enum_type: type[EnumT], value: str, label: str
 ) -> EnumT:
     try:
@@ -230,6 +242,9 @@ def load_adoption_review_rules(
                 ReviewResult, model.undetermined_result, f"{path}: undetermined_result"
             ),
             convertible_settlement_currencies=convertible,
+            spread_rule=SpreadRule.FIXED_CHECKS
+            if fit.fixed_spread is None
+            else _member(SpreadRule, fit.fixed_spread.rule, f"{path}: fixed_spread.rule"),
         )
     except KernelValueError as exc:
         raise ConfigError(f"{path}: 審査の規則として成立しない: {exc}") from exc
@@ -259,6 +274,11 @@ def load_adoption_review_rules(
         },
         "undetermined_result": rules.undetermined_result,
     }
+    if fit.fixed_spread is not None:
+        # 書いたファイルだけ材料に入れる（書かない版 1〜3 のダイジェストは変わらない）。
+        cost_material = resolved["cost_model_fit"]
+        assert isinstance(cost_material, dict)  # noqa: S101  上で作った物
+        cost_material["fixed_spread"] = {"rule": rules.spread_rule}
     return rules, digest(resolved)
 
 

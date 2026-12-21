@@ -11,7 +11,10 @@
 共通の決まり（D44 §3.1、仮置き 4・5）:
 
 - 含み損益を測る価格は**決済する側の価格**（買いは bid、売りは bid から run の提示価格の幅のモデルで
-  作る ask。`backtest.portfolio.mtm.exit_price_for` と同じ）。入場価格は入場の約定価格。
+  作る ask。`backtest.portfolio.mtm.exit_price_for` と同じ）。入場価格は入場の約定価格。幅の表を使う
+  run（D50 第8.1節。決定 P10）では、幅は**その 1 分足の始まりの時刻のマスの幅**（`MinuteSpread`）
+  で、売りの最大含み益・最大含み損は足ごとに幅を足してから極値を取る（D50 第8.3節）。固定の幅の
+  run では、どの足も同じ幅なので値は今までと同じ。
 - 保有中の範囲は、**約定の記録の時刻**で決めた「入場の分足から決済の分足の 1 つ前まで」と、決済の
   約定の価格。足の区間しか分からない決済（ストップロス・利確）で、その区間が 1 分より長いものは
   「決済の分足が決まらない」とし、区間の始まりの前までで測る。
@@ -40,10 +43,10 @@ from dataclasses import dataclass
 from datetime import timedelta
 from decimal import Decimal, localcontext
 from enum import Enum
-from typing import Final
+from typing import Final, Protocol, runtime_checkable
 
 from odyssey_fx.backtest.domain.orders import OrderSide
-from odyssey_fx.backtest.domain.policies import SpreadModel
+from odyssey_fx.backtest.domain.policies import FixedSpread, SpreadModel
 from odyssey_fx.common.errors import KernelValueError
 from odyssey_fx.common.money import Price, decimal_from_int, decimal_from_str, kernel_context
 from odyssey_fx.common.time import Interval, UtcTime
@@ -64,17 +67,21 @@ __all__ = [
     "ExcursionStatus",
     "ExcursionTables",
     "FillTiming",
+    "MinuteSpread",
     "MinuteWindowViolation",
     "PostEntryMove",
     "PostEntrySegment",
     "PostEntryStatus",
+    "SpreadAtMoment",
     "TradeExcursionRow",
     "available_excursions",
     "excursion_tables",
     "minute_read_window",
     "post_entry_moves",
     "require_minute_bars",
+    "require_minute_spread",
     "require_minute_window",
+    "spread_at",
     "trade_excursion",
     "unavailable_excursions",
 ]
@@ -343,6 +350,42 @@ def _ratio(value: Decimal, unit: Decimal) -> Decimal:
         return value / unit
 
 
+@runtime_checkable
+class SpreadAtMoment(Protocol):
+    """時刻で変わる提示価格の幅（D50 第8.1節・第8.3節。決定 P10・P11）。
+
+    `at` は、その時刻を含むマス（ニューヨーク時刻の 15 分 × 曜日の種類）の幅を固定の幅の形で返す。
+    エンジンの `backtest.execution.spread.RunSpread` がこの形を満たす（エンジンと同じ規則で引く。
+    D50 第4.3節）。マスが無ければ構造エラー（固定の幅に落とさない）。
+    """
+
+    def at(self, moment: UtcTime) -> SpreadModel:
+        """その時刻のマスの幅。"""
+        ...
+
+
+#: 評価の側（取引の診断・前さばき）が受ける幅: 固定の幅（時刻によらない）か、時刻でマスの幅を
+#: 引く物。
+#: 幅は「bid を取った 1 分足の始まりの時刻」で引く（1 分足は 1 つのマスに収まる。D50 第4.2節）。
+MinuteSpread = SpreadModel | SpreadAtMoment
+
+
+def require_minute_spread(model: object, label: str) -> None:
+    """評価の側が受ける幅の形を確かめる（固定の幅か、時刻でマスの幅を引く物）。"""
+    if not isinstance(model, FixedSpread | SpreadAtMoment):
+        raise KernelValueError(f"{label} requires a SpreadModel or a spread looked up by time")
+
+
+def spread_at(model: MinuteSpread, moment: UtcTime) -> SpreadModel:
+    """その時刻の幅（固定の幅はそのまま。時刻で引く物はその時刻のマスの幅）。"""
+    if isinstance(model, FixedSpread):
+        return model
+    found = model.at(moment)
+    if not isinstance(found, FixedSpread):
+        raise KernelValueError("a spread looked up by time must give a fixed spread (D50 §4.3)")
+    return found
+
+
 def require_minute_bars(bars: Sequence[Bar]) -> None:
     """1 分足が始まりの昇順で重ならないことを確かめる（項目 2・3・4・10 の材料。D44 §3.1）。"""
     previous: UtcTime | None = None
@@ -374,7 +417,7 @@ def post_entry_moves(
     bars: Sequence[Bar],
     published_at: Callable[[Bar], UtcTime],
     run_end: UtcTime,
-    spread_model: SpreadModel,
+    spread_model: MinuteSpread,
     pip_size: Decimal,
     price_r: Decimal | None,
 ) -> tuple[PostEntryMove, ...]:
@@ -408,7 +451,12 @@ def post_entry_moves(
         close = bars[index].close.value
         with localcontext(kernel_context()):
             # 決済する側の価格（`mtm.exit_price_for` と同じ: 買いは bid、売りは bid から作る ask）。
-            exit_value = close if buy else spread_model.ask_from_bid(Price(close)).value
+            # 幅は終値を取った足の始まりの時刻のマス（D50 第4.3節の含み損益の行と同じ）。
+            exit_value = (
+                close
+                if buy
+                else spread_at(spread_model, bars[index].bar_start).ask_from_bid(Price(close)).value
+            )
             move = (exit_value - entry_price.value) * direction
         moves.append(
             PostEntryMove(
@@ -436,7 +484,7 @@ def trade_excursion(
     bars: Sequence[Bar],
     unrecorded: Sequence[UtcTime],
     published_at: Callable[[Bar], UtcTime],
-    spread_model: SpreadModel,
+    spread_model: MinuteSpread,
     pip_size: Decimal,
 ) -> TradeExcursionRow:
     """完了取引 1 件の最大含み益・最大含み損・入場の後の値動きを測る（D44 §3.1・§3.3 の 2・3・4）。
@@ -457,6 +505,7 @@ def trade_excursion(
         raise KernelValueError("trade_excursion requires a FillTiming and the run end")
     if not isinstance(pip_size, Decimal) or pip_size <= 0:
         raise KernelValueError("trade_excursion requires a positive pip size")
+    require_minute_spread(spread_model, "trade_excursion")
     if price_r is not None and (not isinstance(price_r, Decimal) or price_r <= 0):
         raise KernelValueError("trade_excursion requires a positive price R or None")
     require_minute_bars(bars)
@@ -469,17 +518,20 @@ def trade_excursion(
     skipped = sum(1 for minute in unrecorded if entry_start <= minute < holding_end)
     buy = side is OrderSide.BUY
 
-    def exit_side(bid: Decimal) -> Decimal:
+    def exit_side(bid: Decimal, bar: Bar) -> Decimal:
         # 決済する側の価格（`mtm.exit_price_for` と同じ: 買いは bid、売りは bid から作る ask）。
-        return bid if buy else spread_model.ask_from_bid(Price(bid)).value
+        # 幅はその足の始まりの時刻のマス（D50 第4.3節。決定 P10）。
+        if buy:
+            return bid
+        return spread_at(spread_model, bar.bar_start).ask_from_bid(Price(bid)).value
 
     with localcontext(kernel_context()):
-        # 提示価格の幅のモデルは bid に固定の幅を足すだけ（D06 §7.2）なので、bid の最大・最小の
-        # 足が決済する側の価格でも最大・最小になる。
+        # 足ごとに決済する側の価格にしてから最大・最小を取る（幅が足ごとに違うと、bid の最大の足が
+        # ask の最大の足とは限らない。D50 第8.3節）。固定の幅なら bid の最大・最小の足と同じ値。
         candidates = [exit_price.value]
         if holding:
-            candidates.append(exit_side(max(bar.high.value for bar in holding)))
-            candidates.append(exit_side(min(bar.low.value for bar in holding)))
+            candidates.append(max(exit_side(bar.high.value, bar) for bar in holding))
+            candidates.append(min(exit_side(bar.low.value, bar) for bar in holding))
         best = max(candidates) if buy else min(candidates)
         worst = min(candidates) if buy else max(candidates)
         direction = decimal_from_int(1 if buy else -1)

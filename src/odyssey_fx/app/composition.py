@@ -71,8 +71,15 @@ from odyssey_fx.app.parallel_search import (
 from odyssey_fx.app.parallel_search import dumps as parallel_dumps
 from odyssey_fx.app.parallel_search import loads as parallel_loads
 from odyssey_fx.backtest.application.run_backtest import ConversionSupply, RunBacktest
-from odyssey_fx.backtest.domain.policies import RunConfig, RunEndMode
+from odyssey_fx.backtest.domain.policies import (
+    CostModel,
+    FixedSpread,
+    RunConfig,
+    RunEndMode,
+    TimeTableSpread,
+)
 from odyssey_fx.backtest.engine.loop import EngineContext, TraceOutputSink
+from odyssey_fx.backtest.execution.spread import RunSpread
 from odyssey_fx.backtest.trace.manifest import config_digest_of
 from odyssey_fx.backtest.trace.result import BacktestResult
 from odyssey_fx.common.canonical import digest
@@ -2543,6 +2550,37 @@ class _MinuteReadParts(Protocol):
         ...
 
 
+def _minute_spread_of(
+    cost_model: CostModel,
+    symbol: str,
+    spread_table: SpreadTable | SpreadTableUnavailable | None,
+) -> FixedSpread | RunSpread | MinuteBarsUnavailable:
+    """1 分足を価格にする幅（D50 第8.1節・第8.3節、決定 P10・P11）。
+
+    固定の幅の実験は費用モデルの固定の幅（今と同じ物）。幅の表を使う実験は、run と同じ表の版から
+    1 分足の始まりの時刻のマスの幅を引く物（`RunSpread`。エンジンと同じ規則）。表が読めない・
+    参照と違う版のときは「読めない（理由）」にする（固定の幅に落とさない。理由に値は書かない）。
+    """
+    model = cost_model.spread_model
+    if not isinstance(model, TimeTableSpread):
+        return cost_model.fixed_spread()
+    if not isinstance(spread_table, SpreadTable):
+        reason = (
+            "no table was loaded"
+            if spread_table is None
+            else f"the table is unavailable: {spread_table.cause}"
+        )
+        return MinuteBarsUnavailable(
+            f"the spread table {model.ref.version_id} cannot be read ({reason}; D50 §8.1)"
+        )
+    if spread_table.ref != model.ref:
+        return MinuteBarsUnavailable(
+            f"the loaded spread table {spread_table.ref.version_id} is not the version"
+            f" {model.ref.version_id} the experiment refers to (D50 §6.1)"
+        )
+    return RunSpread(cost_model, spread_table, symbol)
+
+
 @dataclass(slots=True)
 class _SearchMinuteBars:
     """取引の診断に使う 1 分足の読み出し（`MinuteBarSource`。D44 §6.2、決定 D44-1）。
@@ -2564,6 +2602,9 @@ class _SearchMinuteBars:
     parts: _MinuteReadParts
     publication_logs: _PerVariant[PublicationLog]
     timeframe_id: str = _DIAGNOSTIC_MINUTE_TIMEFRAME
+    #: 幅の表を使う実験が読む表の版（run と同じ置き場から読んだもの。固定の幅の実験は `None`。
+    #: D50 第8.1節・第8.3節、決定 P10・P11）。読めなければ 1 分足を「読めない（理由）」にする。
+    spread_table: SpreadTable | SpreadTableUnavailable | None = None
     _series: dict[Variant, _MinuteSeries | MinuteBarsUnavailable] = field(default_factory=dict)
 
     def minute_bars(
@@ -2603,6 +2644,11 @@ class _SearchMinuteBars:
         loaded = self._loaded(variant, series)
         if isinstance(loaded, MinuteBarsUnavailable):
             return loaded
+        spread = _minute_spread_of(
+            body.cost_model, str(body.execution_series.symbol), self.spread_table
+        )
+        if isinstance(spread, MinuteBarsUnavailable):
+            return spread
         bars: list[Bar] = []
         for record in loaded.partitions:
             if not (record.interval.start < window.end and window.start < record.interval.end):
@@ -2615,9 +2661,7 @@ class _SearchMinuteBars:
             bars=tuple(bars),
             unrecorded=_unrecorded_minutes(loaded.calendar, bars, window),
             published_at=loaded.view.publication_time,
-            # 評価の側（前さばき）は固定の幅だけを受ける。表を使う run は、評価の側が時刻つきになる
-            # D50 の実装 PR 4 まで、ここで止まる（固定の幅に落とさない。実装 PR 3 の仮置き）。
-            spread_model=body.cost_model.fixed_spread(),
+            spread_model=spread,
             pip_size=self.parts.spec.pip_size,
         )
 
@@ -2728,7 +2772,12 @@ def _minute_bars_of(
     loaded: ExperimentV2, parts: _SearchParts, runner: _SearchRunner
 ) -> _SearchMinuteBars:
     """取引の診断に使う 1 分足の読み出し（研究ポリシーの版によらず。D44 §6.2）。"""
-    return _SearchMinuteBars(loaded=loaded, parts=parts, publication_logs=runner.publication_logs)
+    return _SearchMinuteBars(
+        loaded=loaded,
+        parts=parts,
+        publication_logs=runner.publication_logs,
+        spread_table=runner.spread_table,
+    )
 
 
 # --- 組ごとの並列の実行（D26 §3。改善 2）------------------------------------------------------

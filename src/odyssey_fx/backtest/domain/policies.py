@@ -135,8 +135,8 @@ class FixedSpread:
 
 #: 価格を作る幅のモデル（1 つの時刻の幅）。時刻で変わる幅（`TimeTableSpread`）は、エンジンが
 #: 場面の足（または約定の分）の時刻のマスの幅を引いて、この形にしてから使う（D50 第4.3節。
-#: 実装 PR 3）。評価の側（D44・D46）が受けるのもこの形（評価の側が時刻つきになるのは D50 の
-#: 実装 PR 4。それまで表を使う run の評価の側は止める）。
+#: 実装 PR 3）。評価の側（D44・D46）も、1 分足ごとにその足の時刻のマスの幅をこの形で引く
+#: （`evaluation.domain.trade_excursions.MinuteSpread`。D50 第8.1節・第8.3節。実装 PR 4）。
 SpreadModel = FixedSpread
 
 

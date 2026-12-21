@@ -62,7 +62,7 @@ from odyssey_fx.backtest.trace.recorder import (
     TraceTable,
     trace_tables_for,
 )
-from odyssey_fx.backtest.trace.result import BacktestResult, RunStatus
+from odyssey_fx.backtest.trace.result import BacktestResult, RunStatus, SpreadMaterialCounts
 from odyssey_fx.common.errors import KernelValueError
 from odyssey_fx.common.ids import IdAllocator
 from odyssey_fx.common.money import decimal_from_int, kernel_context
@@ -564,9 +564,25 @@ class RunBacktest:
             summaries=engine.summaries if engine.status is RunStatus.COMPLETED else None,
             swap_assumed_count=engine.swap_assumed_count,
             spread_table_fill_count=engine.spread_table_fill_count,
+            spread_table_materials=self._spread_materials(config, engine.spread_table_fill_count),
         )
         self._result_writer.write(result, manifest)
         return result
+
+    def _spread_materials(
+        self, config: RunConfig, fill_count: int | None
+    ) -> SpreadMaterialCounts | None:
+        """幅の表の材料ごとの件数（D50 第6.1節。実装 PR 4 の確認ページ 2 回目の答え 3 = B）。
+
+        表を読めた表を使う run だけ。執行の通貨の全部のマスの和（PR 4 の仮置き 14）。表を使う run は
+        研究期間の表だけを読む（表を使う最終検証は封印を開く前に止まる。PR 3 の問い 3 = A）ので、
+        封印の期間の件数は入らない（PR 4 の仮置き 12）。
+        """
+        table = self._spread_table
+        if fill_count is None or not isinstance(table, SpreadTable):
+            return None
+        tick, column, both = table.material_days(str(config.execution_series.symbol))
+        return SpreadMaterialCounts(tick=tick, column=column, both=both)
 
     def _require_swap_inputs(self, config: RunConfig) -> None:
         """スワップの計上の入力が揃っていること（D29 §5.4 の検査。組み立ての誤りは例外）。
