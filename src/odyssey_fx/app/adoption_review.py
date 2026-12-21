@@ -92,7 +92,9 @@ from odyssey_fx.evaluation.domain.adoption_review import (
     ReviewReason,
     ReviewResult,
     ReviewRules,
+    RunSpreadState,
     RunSwapState,
+    SpreadTableFitRow,
     SwapModeledFitRow,
     check_entrance,
     combine_result,
@@ -128,10 +130,26 @@ __all__ = [
     "ReviewNotRecorded",
     "ReviewOutcome",
     "review_experiment",
+    "spread_table_note",
 ]
 
 #: 数値の記録の `declaration.detail`（申告を問わない理由。人間の決定 150、ADR-0045）。
 _DECLARATION_DETAIL: Final = "not asked (decision 150, ADR-0045)"
+
+
+def spread_table_note(version_id: str, fill_total: int) -> str:
+    """行 2 が幅の表で「合う」になった審査の注記の 1 行（D50 第6.4節。実装 PR 4 の確認ページ
+    2 回目の答え 1 = B）。
+
+    審査のコマンドの画面と review.md に出す（審査台帳の行の形は変えない）。「2-1・2-2 の測った値は
+    数値の記録に残る」を添える（PR 4 の仮置き 16。確認ページ 3 回目で確定）。行 2 が
+    「判定できない」ときは出さない（PR 4 の仮置き 18）。
+    """
+    return (
+        "行 2（固定のスプレッド）は、時刻で変わる幅の表（仮定付き。表の版 "
+        f"{version_id}）で走ったので一律に合う（表で幅を付けた約定 {fill_total} 件。2-1・2-2 の"
+        "測った値は数値の記録に残る）"
+    )
 
 
 class ArtifactBindingMismatch(ConfigError):
@@ -277,6 +295,8 @@ class _FoldRun:
     detail: str
     #: スワップの計上（完了した run だけ。審査の規則 版 3 の行 3 が読む。D34 §7.1）。
     swap: RunSwapState | None = None
+    #: 幅の表の使用（完了した run だけ。審査の規則 版 4 の行 2 が読む。D50 第6.4節）。
+    spread: RunSpreadState | None = None
 
 
 def _metric(metrics: Sequence[MetricRecord], metric_id: MetricId) -> MetricRecord | None:
@@ -354,7 +374,17 @@ def _fixed_run(
         version_id=None if ref is None else ref.version_id,
         assumed_count=result.swap_assumed_count,
     )
-    return _FoldRun(unit.fold_index, result.run_id, reused, count, report.trades, "completed", swap)
+    # 表の版は run manifest（`ConfigDigest` に束縛された設定）から、表で幅を付けた約定の件数は
+    # run の結果から読む（D50 第6.4節）。食い違えば `RunSpreadState` が拒む。
+    table_ref = read_manifest.config.spread_table_ref
+    spread = RunSpreadState(
+        table=table_ref is not None,
+        version_id=None if table_ref is None else table_ref.version_id,
+        fill_count=result.spread_table_fill_count,
+    )
+    return _FoldRun(
+        unit.fold_index, result.run_id, reused, count, report.trades, "completed", swap, spread
+    )
 
 
 # --- 割り引いた指標の入力（D16 §5.1。R1-3 (a)）------------------------------------------
@@ -542,6 +572,7 @@ def _review_variant(
     floor = evidence_floor(counts, minimum)
     trades: tuple[TradeRecord, ...] | None = None
     swap_runs: tuple[RunSwapState, ...] | None = None
+    spread_runs: tuple[RunSpreadState, ...] | None = None
     if runs and all(run.trades is not None for run in runs):
         trades = tuple(trade for run in runs for trade in (run.trades or ()))
         states = [run.swap for run in runs]
@@ -549,6 +580,11 @@ def _review_variant(
         swap_runs = tuple(item for item in states if item is not None)
         if len(swap_runs) != len(states):
             swap_runs = ()
+        spread_states = [run.spread for run in runs]
+        # 完了した run は表の使用の印を持つ。欠ければ空（版 4 の行 2 は判定できない側に置く）。
+        spread_runs = tuple(item for item in spread_states if item is not None)
+        if len(spread_runs) != len(spread_states):
+            spread_runs = ()
     fit = cost_model_fit(
         rules=rules,
         trades=trades,
@@ -557,6 +593,7 @@ def _review_variant(
         symbol=basis.execution_series.symbol,
         account_currency=basis.account.currency,
         swap_runs=swap_runs,
+        spread_runs=spread_runs,
     )
     dsr = _deflated(
         directory=directory,
@@ -627,6 +664,11 @@ def _fit_row_payload(row: CostFitRow) -> dict[str, object]:
         payload["swap_modeled"] = row.swap_modeled
         payload["swap_table_version_id"] = row.swap_table_version_id
         payload["swap_assumed_total"] = row.swap_assumed_total
+    if isinstance(row, SpreadTableFitRow):
+        # 版 4 で表を使った run の行 2 だけ 3 項目を足す（D50 第6.4節、実装 PR 4 の答え 5 = A）。
+        payload["spread_table"] = row.spread_table
+        payload["spread_table_version_id"] = row.spread_table_version_id
+        payload["spread_table_fill_total"] = row.spread_table_fill_total
     return payload
 
 
@@ -713,6 +755,20 @@ def _numeric_record(
     }
 
 
+def _spread_note_lines(rows: object) -> list[str]:
+    """review.md の組の節の注記の行（行 2 が幅の表で合った審査だけ。2 回目の答え 1 = B）。"""
+    if not isinstance(rows, list):
+        return []
+    return [
+        "- 注記: "
+        + spread_table_note(
+            str(row["spread_table_version_id"]), int(row["spread_table_fill_total"])
+        )
+        for row in rows
+        if isinstance(row, Mapping) and row.get("spread_table") is True
+    ]
+
+
 def _markdown(record: Mapping[str, Any]) -> str:
     """数値の記録を人が読む形にしたもの（`review.md`。読むのは人間と分析役。R1-2 (a)）。"""
     lines = [
@@ -738,6 +794,7 @@ def _markdown(record: Mapping[str, Any]) -> str:
                 f"- 合計 / 最低件数: {item['trade_total']} / {item['min_validation_trades_total']}",
                 f"- 証拠の最低線: {item['evidence_floor']}",
                 f"- 適合の検査: {item['cost_model_fit']['rows']}",
+                *_spread_note_lines(item["cost_model_fit"]["rows"]),
                 f"- 適合の検査の印の値: {item['cost_model_fit']['measures']}",
                 f"- 割り引いた指標: {item['deflated_sharpe']}",
                 "",

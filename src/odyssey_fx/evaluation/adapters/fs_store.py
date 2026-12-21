@@ -64,6 +64,7 @@ from odyssey_fx.backtest.trace.result import (
     FinalSummaries,
     HypotheticalCloseLine,
     RunStatus,
+    SpreadMaterialCounts,
 )
 from odyssey_fx.common.canonical import digest, encode
 from odyssey_fx.common.errors import KernelValueError
@@ -140,6 +141,7 @@ from odyssey_fx.evaluation.domain.experiment import (
     ExperimentStatus,
     RegimeDigest,
     ResolvedFile,
+    SpreadTableMark,
     TradeDiagnosticsDigest,
     require_experiment_name,
 )
@@ -1091,7 +1093,25 @@ def _result_payload(
     if result.spread_table_fill_count is not None:
         # 幅の表を使う run だけが書く（D50 第6.1節。固定の幅の run の result.json は変えない）。
         payload["spread_table_fill_count"] = result.spread_table_fill_count
+    if result.spread_table_materials is not None:
+        # 表を読めた表を使う run だけが書く（D50 第6.1節。2 回目の答え 3 = B。PR 4 の仮置き 17）。
+        payload["spread_table_materials"] = _materials_payload(result.spread_table_materials)
     return payload
+
+
+def _materials_payload(counts: SpreadMaterialCounts) -> dict[str, int]:
+    """材料ごとの件数の JSON（tick だけ・列だけ・両方。マスと取引日の組の数。値ではない）。"""
+    return {"tick": counts.tick, "column": counts.column, "both": counts.both}
+
+
+def _materials_of(value: object) -> SpreadMaterialCounts | None:
+    if value is None:
+        return None
+    if not isinstance(value, Mapping) or set(value) != {"tick", "column", "both"}:
+        raise KernelValueError("spread_table_materials must have exactly tick, column and both")
+    return SpreadMaterialCounts(
+        tick=int(value["tick"]), column=int(value["column"]), both=int(value["both"])
+    )
 
 
 def _close_line_of(text: object) -> HypotheticalCloseLine:
@@ -1476,6 +1496,7 @@ def result_from_payload(
         spread_table_fill_count=None
         if payload.get("spread_table_fill_count") is None
         else int(payload["spread_table_fill_count"]),
+        spread_table_materials=_materials_of(payload.get("spread_table_materials")),
         summaries=None
         if summaries is None
         else FinalSummaries(
@@ -1897,6 +1918,9 @@ def _evaluation_payload(manifest: EvaluationManifest) -> dict[str, Any]:
         # 計上した run だけが持つ2項目（D29 §5.4・§5.5）。計上しない run はキーを書かない
         # （今までの評価 manifest と同じバイト列。D29 §7.4）。
         **_swap_payload(manifest),
+        # 幅の表を使う run だけが持つ 2 項目（D50 第6.1節）。固定の幅の run はキーを書かない
+        # （今までの評価 manifest と同じバイト列）。
+        **_spread_table_payload(manifest),
         "status": manifest.status.value,
         "fatal_failure_count": manifest.fatal_failure_count,
         "warning_failure_count": manifest.warning_failure_count,
@@ -1918,6 +1942,24 @@ def _swap_payload(manifest: EvaluationManifest) -> dict[str, Any]:
         if ref is None
         else {"version_id": ref.version_id, "research_part_digest": ref.research_part_digest},
         "swap_assumed_count": manifest.swap_assumed_count,
+    }
+
+
+def _spread_table_payload(manifest: EvaluationManifest) -> dict[str, Any]:
+    """評価 manifest の幅の表の 2 項目（表を使う run だけ。D50 第6.1節・第14.4節）。"""
+    if manifest.spread_table_fill_count is None:
+        return {}
+    ref = manifest.spread_table_ref
+    return {
+        "spread_table_ref": None
+        if ref is None
+        else {"version_id": ref.version_id, "research_part_digest": ref.research_part_digest},
+        "spread_table_fill_count": manifest.spread_table_fill_count,
+        **(
+            {}
+            if manifest.spread_table_materials is None
+            else {"spread_table_materials": _materials_payload(manifest.spread_table_materials)}
+        ),
     }
 
 
@@ -2367,6 +2409,13 @@ def experiment_outcome_payload(outcome: ExperimentOutcome) -> dict[str, Any]:
             {"variant": item.variant.value, "digest": item.digest.hex}
             for item in outcome.baseline_comparison
         ]
+    # 幅の表を使った版の仮定付きの印も、それを持つ結末記録だけ書く（D50 第14.4節。実装 PR 4 の
+    # 確認ページ 2 回目の答え 2 = A。固定の幅の版の結末記録の形を変えない）。
+    if outcome.spread_table is not None:
+        payload["spread_table"] = {
+            "version_id": outcome.spread_table.version_id,
+            "fill_count": outcome.spread_table.fill_count,
+        }
     return payload
 
 
@@ -2430,6 +2479,12 @@ def experiment_outcome_from_payload(payload: Mapping[str, Any]) -> ExperimentOut
         )
         if "baseline_comparison" in payload
         else (),
+        spread_table=None
+        if "spread_table" not in payload
+        else SpreadTableMark(
+            version_id=_str_of(payload["spread_table"]["version_id"], "spread_table.version_id"),
+            fill_count=int(payload["spread_table"]["fill_count"]),
+        ),
     )
 
 

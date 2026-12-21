@@ -42,6 +42,7 @@ __all__ = [
     "classifiable_intervals",
     "consistency_lines",
     "swap_modeled_text",
+    "spread_table_text",
     "findings_lines",
     "merged_warning_spans",
     "metric_lines",
@@ -370,6 +371,20 @@ def swap_modeled_text(version_id: str | None, assumed_count: int | None) -> str:
     if version_id is None:
         return f"あり（仮定付きの付与 {count}）"
     return f"あり（値の版 {version_id}、仮定付きの付与 {count}）"
+
+
+def spread_table_text(version_id: str | None, fill_count: int) -> str:
+    """幅の表を使う run の画面の 1 行（D50 第6.1節。実装 PR 4 の確認ページ 1 回目の軽い確認 b）。
+
+    「スプレッドの幅: 時刻で変わる幅の表（表の版 <識別子>、表で幅を付けた約定 n 件。仮定付き）」。
+    識別子は 64 桁を省略せずに出す（スワップの行と同じ）。表の版が分からないとき（run manifest を
+    読めない評価）は件数だけを出す。固定の幅の run の画面には何も足さない（呼び出し側が出さない）。
+    """
+    version = "" if version_id is None else f"表の版 {version_id}、"
+    return (
+        f"スプレッドの幅: 時刻で変わる幅の表（{version}表で幅を付けた約定 {fill_count} 件。"
+        "仮定付き）"
+    )
 
 
 def category_lines(categories: Sequence[CategoryCount]) -> list[str]:

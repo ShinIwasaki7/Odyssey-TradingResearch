@@ -15,7 +15,7 @@ from enum import Enum
 from typing import Final
 
 from odyssey_fx.backtest.trace.recorder import TraceTable, column_names, flatten_row
-from odyssey_fx.backtest.trace.result import RunStatus
+from odyssey_fx.backtest.trace.result import RunStatus, SpreadMaterialCounts
 from odyssey_fx.common.canonical import digest
 from odyssey_fx.common.errors import KernelValueError
 from odyssey_fx.common.ids import RunId
@@ -24,6 +24,7 @@ from odyssey_fx.common.reason import Reason
 from odyssey_fx.common.refs import CodeDigest, ContentDigest
 from odyssey_fx.evaluation.domain.metrics import TRADE_SWAP_FIELDS, TradeRecord
 from odyssey_fx.evaluation.domain.status import EvaluationStatus
+from odyssey_fx.marketdata.domain.spread_table import SpreadTableRef
 from odyssey_fx.marketdata.domain.swap_table import SwapTableRef
 from odyssey_fx.marketdata.domain.time_rule import TimeRuleTableRef
 
@@ -221,6 +222,20 @@ class EvaluationManifest:
     #: 写す。未決済の建玉の付与を含む run 全体の件数。理由は持たない。仮置き 24【決定】）。
     #: 計上した run だけが持ち、計上しない run では `None`（キーも書かない）。
     swap_assumed_count: int | None = None
+    #: 幅の表を使う run の表の版の参照（D50 第6.1節・第14.4節。run manifest の設定の
+    #: `spread_table_ref` から写す。D50 の実装 PR 4 の確認ページ 1 回目の軽い確認 c）。固定の幅の
+    #: run は `None` で、保存する JSON にもキーを書かない（固定の幅の run の評価 manifest は
+    #: 変えない）。
+    #: run manifest が読めないときは `None`（スワップと同じ）。
+    spread_table_ref: SpreadTableRef | None = None
+    #: 表で幅を付けた約定の件数（`BacktestResult.spread_table_fill_count` を写す。仮定付きの印の
+    #: 件数。表のマスはすべて仮定付き。D50 第6.1節）。表を使う run だけが持ち、固定の幅の run は
+    #: `None`（キーも書かない）。
+    spread_table_fill_count: int | None = None
+    #: 幅の表の材料ごとの件数（`BacktestResult.spread_table_materials` を写す。D50 第6.1節・
+    #: 第14.4節。2 回目の答え 3 = B）。表を読めた表を使う run だけが持ち、ほかは `None`
+    #: （キーも書かない）。
+    spread_table_materials: SpreadMaterialCounts | None = None
 
     def __post_init__(self) -> None:
         for name, expected in (
@@ -252,6 +267,7 @@ class EvaluationManifest:
                 " one would describe a run that both finished and failed"
             )
         self._check_swap()
+        self._check_spread_table()
         if isinstance(self.metric_set_version, bool) or not isinstance(
             self.metric_set_version, int
         ):
@@ -310,4 +326,40 @@ class EvaluationManifest:
             raise KernelValueError(
                 "EvaluationManifest.swap_assumed_count must be a non-negative int for a run that"
                 " models swap (D29 §5.4)"
+            )
+
+    def _check_spread_table(self) -> None:
+        """表を使う run だけが件数と表の版を持つ（D50 第6.1節。件数の有無で表を使う run かを
+        見分ける）。
+
+        表の版の参照は run manifest から写すので、run manifest が読めないとき（`run_manifest_ref` が
+        `None`）だけ参照なしを許す（スワップの `_check_swap` と同じ）。
+        """
+        ref = self.spread_table_ref
+        if ref is not None and not isinstance(ref, SpreadTableRef):
+            raise KernelValueError("EvaluationManifest.spread_table_ref must be a SpreadTableRef")
+        count = self.spread_table_fill_count
+        materials = self.spread_table_materials
+        if materials is not None and (
+            not isinstance(materials, SpreadMaterialCounts) or count is None
+        ):
+            raise KernelValueError(
+                "EvaluationManifest.spread_table_materials belongs to a run that used a spread"
+                " table (D50 §6.1)"
+            )
+        if count is None:
+            if ref is not None:
+                raise KernelValueError(
+                    "an evaluation of a fixed-spread run carries no spread table reference"
+                    " (D50 §6.1)"
+                )
+            return
+        if isinstance(count, bool) or not isinstance(count, int) or count < 0:
+            raise KernelValueError(
+                "EvaluationManifest.spread_table_fill_count must be a non-negative int or None"
+            )
+        if ref is None and self.run_manifest_ref is not None:
+            raise KernelValueError(
+                "an evaluation of a run that used a spread table must name the table version"
+                " (D50 §6.1)"
             )

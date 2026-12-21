@@ -23,7 +23,13 @@ from odyssey_fx.common.errors import KernelValueError
 from odyssey_fx.common.ids import PositionId, RunId
 from odyssey_fx.common.money import Money, Price, Quantity
 
-__all__ = ["BacktestResult", "FinalSummaries", "HypotheticalCloseLine", "RunStatus"]
+__all__ = [
+    "BacktestResult",
+    "FinalSummaries",
+    "HypotheticalCloseLine",
+    "RunStatus",
+    "SpreadMaterialCounts",
+]
 
 
 class RunStatus(Enum):
@@ -113,6 +119,27 @@ class FinalSummaries:
 
 
 @dataclass(frozen=True, slots=True)
+class SpreadMaterialCounts:
+    """幅の表の、執行の通貨のマスの材料ごとの件数（D50 第6.1節・第14.4節。実装 PR 4 の確認ページ
+    2 回目の答え 3 = B）。
+
+    表のマスごとの「観測のある取引日」を材料（tick だけ・列（補正つき）だけ・両方）で分けた数を、
+    執行の通貨の全部のマスで足した数（マスと取引日の組の数。値ではない。PR 4 の仮置き 14。確認
+    ページ 3 回目で確定）。研究期間の表の分だけ（PR 4 の仮置き 12 = A）。
+    """
+
+    tick: int
+    column: int
+    both: int
+
+    def __post_init__(self) -> None:
+        for name in ("tick", "column", "both"):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+                raise KernelValueError(f"SpreadMaterialCounts.{name} must be a non-negative int")
+
+
+@dataclass(frozen=True, slots=True)
 class BacktestResult:
     """評価基盤へ渡す正規化 DTO（D06 §9.4）。"""
 
@@ -134,6 +161,10 @@ class BacktestResult:
     #: どのマスも仮定付きなので、表の幅で価格が決まり幅の費用（`SPREAD_IN_PRICE`）が立った約定の数。
     #: 幅の表を使う run だけが持ち、固定の幅の run では `None`（0 と区別する）。
     spread_table_fill_count: int | None = None
+    #: 幅の表の材料ごとの件数（D50 第6.1節。2 回目の答え 3 = B。run の結果に置き、run の識別子と
+    #: run manifest には入れない。PR 4 の仮置き 17）。表を読めた表を使う run だけが持ち、固定の幅の
+    #: run と、表が読めずに止まった run では `None`。
+    spread_table_materials: SpreadMaterialCounts | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.run_id, RunId):
@@ -180,6 +211,14 @@ class BacktestResult:
         ):
             raise KernelValueError(
                 "BacktestResult.spread_table_fill_count must be a non-negative int or None"
+            )
+        if self.spread_table_materials is not None and (
+            not isinstance(self.spread_table_materials, SpreadMaterialCounts)
+            or self.spread_table_fill_count is None
+        ):
+            raise KernelValueError(
+                "BacktestResult.spread_table_materials is a SpreadMaterialCounts of a run that"
+                " used a spread table (D50 §6.1)"
             )
         if (self.status is RunStatus.COMPLETED) != (self.summaries is not None):
             raise KernelValueError(

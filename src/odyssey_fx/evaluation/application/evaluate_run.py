@@ -1092,6 +1092,13 @@ class EvaluateRun:
             # 計上した run だけ（D29 §5.4・§5.5）。計上しない run は `None` でキーも書かない。
             swap_table_ref=None if manifest is None else manifest.config.swap_table_ref,
             swap_assumed_count=result.swap_assumed_count,
+            # 幅の表を使う run だけ（D50 第6.1節・第14.4節。仮定付きの印の材料）。固定の幅の run は
+            # `None` でキーも書かない。
+            spread_table_ref=None
+            if manifest is None or result.spread_table_fill_count is None
+            else manifest.config.spread_table_ref,
+            spread_table_fill_count=result.spread_table_fill_count,
+            spread_table_materials=result.spread_table_materials,
         )
         return EvaluationReport(
             manifest=evaluation_manifest,

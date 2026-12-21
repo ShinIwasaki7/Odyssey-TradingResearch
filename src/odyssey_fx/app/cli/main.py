@@ -98,7 +98,11 @@ from odyssey_fx.evaluation.application.run_experiment import (
     ExperimentRefusal,
     ReproductionVerdict,
 )
-from odyssey_fx.evaluation.domain.adoption_review import ReviewReason, ReviewResult
+from odyssey_fx.evaluation.domain.adoption_review import (
+    ReviewReason,
+    ReviewResult,
+    SpreadTableFitRow,
+)
 from odyssey_fx.evaluation.domain.experiment import ExperimentStatus
 from odyssey_fx.evaluation.domain.metrics import METRIC_SET_VERSIONS
 from odyssey_fx.evaluation.domain.research_policy import PolicyCheckResult
@@ -1785,6 +1789,14 @@ def _run_run(args: argparse.Namespace, out: _Writer) -> int:
             else "なし（ADR-0029）"
         )
     )
+    # 幅の表を使う run だけ 1 行（D50 第6.1節。実装 PR 4 の確認ページ 1 回目の軽い確認 b）。
+    if result.spread_table_fill_count is not None:
+        table_ref = experiment.spread_table_ref
+        out.line(
+            summary.spread_table_text(
+                None if table_ref is None else table_ref.version_id, result.spread_table_fill_count
+            )
+        )
     summaries = result.summaries
     if summaries is not None:
         out.line("")
@@ -1878,6 +1890,14 @@ def _run_evaluate(args: argparse.Namespace, out: _Writer) -> int:
             else "なし（ADR-0029。manifest の必須項目）"
         )
     )
+    # 幅の表を使う run の評価だけ 1 行（D50 第6.1節。実装 PR 4 の確認ページ 1 回目の軽い確認 b）。
+    if manifest.spread_table_fill_count is not None:
+        out.line(
+            summary.spread_table_text(
+                None if manifest.spread_table_ref is None else manifest.spread_table_ref.version_id,
+                manifest.spread_table_fill_count,
+            )
+        )
     if (
         manifest.run_code_digest is not None
         and manifest.evaluation_code_digest != manifest.run_code_digest
@@ -2373,6 +2393,15 @@ def _review_lines(outcome: adoption_review.ReviewOutcome) -> list[str]:
             for row in rows
         )
         lines.append(f"費用・約定モデルの適合（{variant.value}）: {shown}")
+        # 行 2 が幅の表で合った審査だけ、注記の 1 行（D50 第6.4節。2 回目の答え 1 = B）。
+        lines.extend(
+            f"注記（{variant.value}）: "
+            + adoption_review.spread_table_note(
+                row.spread_table_version_id, row.spread_table_fill_total
+            )
+            for row in rows
+            if isinstance(row, SpreadTableFitRow)
+        )
     for variant, state in entry.deflated_sharpe.items():
         extra = [*state.reasons, *state.marks, *state.assumption_reasons]
         lines.append(

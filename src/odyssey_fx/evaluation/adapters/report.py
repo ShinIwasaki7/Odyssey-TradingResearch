@@ -770,7 +770,64 @@ def _metric_lines(inputs: _Inputs) -> list[str]:
         "（評価の成果物 `metrics.parquet` が正本）。"
     )
     lines.extend(_swap_lines(inputs))
+    lines.extend(_spread_table_lines(inputs))
     return lines
+
+
+def spread_material_note(materials: object) -> str:
+    """幅の表の仮定付きの印の段の「材料」の行（D50 第6.1節・第14.4節）。
+
+    実装 PR 4 の確認ページ 2 回目の答え 3 = B: 表の材料ごとの件数（評価の記録の
+    `spread_table_materials`。run のときに表から写した数）から書く。数え方と言い方（執行の通貨の
+    全部のマスの和。マスと取引日の組の数）は PR 4 の仮置き 14（確認ページ 3 回目で確定）。件数が
+    記録に無い run（表を読めずに止まった run）は、その旨を書く。単一実行と探索の実験の版の
+    レポートで同じ文を使う（答えで替えやすいよう 1 か所に置く）。
+    """
+    head = "表のマスはすべて仮定付き（実際の取引との照合で確かめていない）。"
+    if not isinstance(materials, Mapping) or set(materials) != {"tick", "column", "both"}:
+        return head + "材料の件数は記録に無い（表を読めずに止まった run）。"
+    tick, column, both = (materials[name] for name in ("tick", "column", "both"))
+    return (
+        head + "この通貨の表の材料（マスと取引日の組の数。値ではない）: "
+        f"tick だけ {tick:,}・1 分足のスプレッドの列（補正つき）だけ {column:,}・両方 {both:,}。"
+    )
+
+
+#: 固定の幅の結果と並べて比べない旨（D50 の PR 3 の仮置き 21 = B。研究ポリシーの版によらず出す）。
+SPREAD_TABLE_COMPARE_NOTE: Final = (
+    "固定の幅で走った結果（研究ポリシー第 6 版以前の固定の幅など）とは費用の前提が違うので、"
+    "並べて比べない。"
+)
+
+
+def _spread_table_lines(inputs: _Inputs) -> list[str]:
+    """幅の表の仮定付きの印の段（D50 第6.1節。表を使う run の評価だけ。表示だけ）。
+
+    実装 PR 4 の確認ページ 1 回目の答え 1 = A（小見出しと 4 行）・軽い確認 a（「4. 指標」の節の
+    スワップの小見出しの後）。表の版と件数は評価 manifest から読む（表の値は読まない。決定 P9）。
+    固定の幅の run（評価 manifest に件数のキーが無い）には何も足さない（今と同じレポート）。
+    """
+    evaluation = inputs.evaluation
+    if not isinstance(evaluation, _Evaluation):
+        return []
+    count = evaluation.manifest.get("spread_table_fill_count")
+    if count is None:
+        return []
+    ref = evaluation.manifest.get("spread_table_ref")
+    version = (
+        _code(ref.get("version_id"))
+        if isinstance(ref, Mapping)
+        else "不明（run manifest を読めない）"
+    )
+    return [
+        "",
+        "### スプレッドの幅の表（時刻と曜日で変わる幅。仮定付き。D50 第6.1節）",
+        "",
+        f"- 幅: 時刻と曜日で変わる幅の表（表の版 {version}）",
+        f"- 表で幅を付けた約定: {count} 件（run 全体。評価の記録）",
+        f"- {spread_material_note(evaluation.manifest.get('spread_table_materials'))}",
+        f"- {SPREAD_TABLE_COMPARE_NOTE}",
+    ]
 
 
 def _swap_lines(inputs: _Inputs) -> list[str]:

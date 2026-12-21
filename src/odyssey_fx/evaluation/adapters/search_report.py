@@ -75,7 +75,13 @@ from odyssey_fx.evaluation.adapters.fs_store import (
 )
 
 # 表の部品 `_code`・`_cell` は `report.py` の定義に寄せた（D35 の PR 3-3）。同じ名前で import する。
-from odyssey_fx.evaluation.adapters.report import ReportWrite, _cell, _code, write_report_text
+from odyssey_fx.evaluation.adapters.report import (
+    ReportWrite,
+    _cell,
+    _code,
+    spread_material_note,
+    write_report_text,
+)
 from odyssey_fx.evaluation.application.evaluate_run import equity_points
 from odyssey_fx.evaluation.application.manifest import EvaluationTable, RunEvaluationId
 from odyssey_fx.evaluation.application.ports import (
@@ -1948,13 +1954,102 @@ def _basis_lines(inputs: _Inputs) -> list[str]:
         return [_NOT_SEARCHED]
     view = inputs.ledger
     if view.started is None:
-        return [f"台帳のこの実行の開始の行と照合できないので出せない（理由: {view.text}）"]
+        return [
+            f"台帳のこの実行の開始の行と照合できないので出せない（理由: {view.text}）",
+            *_spread_table_basis_lines(inputs),
+        ]
     lines = [
         "台帳のこの実行の開始の行の、この組の比較の前提（D09 §12 の伝播。項目名と順序は固定。"
         "2026-10-21 改訂で組ごとの写像）:",
         "",
     ]
     lines.extend(_table(["項目", "値"], basis_items(view.started.entry.basis.of(inputs.variant))))
+    lines.extend(_spread_table_basis_lines(inputs))
+    return lines
+
+
+@dataclass(frozen=True, slots=True)
+class _SpreadTableRuns:
+    """組の単位の run の評価の記録から集めた、幅の表の印の材料（D50 第6.1節・第14.4節）。"""
+
+    versions: tuple[str, ...]
+    table_runs: int
+    fixed_runs: int
+    #: 表の材料ごとの件数（評価の記録の `spread_table_materials`。同じ表と通貨なので run によらず
+    #: 同じ。違う値が混ざれば `None`）。
+    materials: Mapping[str, object] | None
+
+
+def _spread_table_runs(inputs: _Inputs) -> _SpreadTableRuns:
+    """組の単位の run の評価 manifest から、幅の表の版の識別子（重複なし・昇順）・表を使った run と
+    固定の幅の run の本数・材料ごとの件数を集める（D50 第6.1節・第14.4節。表の値は読まない）。
+
+    評価 manifest が無い・読めない run は数えない（表示だけ。判定は変わらない）。
+    """
+    versions: set[str] = set()
+    materials: list[Mapping[str, object]] = []
+    table_runs = 0
+    fixed_runs = 0
+    # 取引の診断の小見出しだけを組み立てる呼び出し（研究の画面の見本の道具と試験）は、単位の run を
+    # 持たない形の入力を渡す。その形は表を使った run の無い版（固定の幅の版）として扱う。
+    runs: Mapping[TrialUnitKey, TrialRunRecord] = getattr(inputs, "runs", None) or {}
+    for record in runs.values():
+        path = (
+            evaluation_directory(
+                inputs.artifacts_root, record.run_id, RunEvaluationId(record.run_evaluation_id)
+            )
+            / "evaluation.json"
+        )
+        if path.is_symlink() or not path.is_file():
+            continue
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(payload, dict):
+            continue
+        if payload.get("spread_table_fill_count") is None:
+            fixed_runs += 1
+            continue
+        table_runs += 1
+        ref = payload.get("spread_table_ref")
+        if isinstance(ref, dict) and isinstance(ref.get("version_id"), str):
+            versions.add(ref["version_id"])
+        found = payload.get("spread_table_materials")
+        if isinstance(found, dict) and found not in materials:
+            materials.append(found)
+    return _SpreadTableRuns(
+        versions=tuple(sorted(versions)),
+        table_runs=table_runs,
+        fixed_runs=fixed_runs,
+        materials=materials[0] if len(materials) == 1 else None,
+    )
+
+
+def _spread_table_basis_lines(inputs: _Inputs) -> list[str]:
+    """「7. 比較の前提」の節の、幅の表の仮定付きの印の段（D50 第6.1節。表を使う版だけ）。
+
+    実装 PR 4 の確認ページ 1 回目の答え 1 = A（詳しい形）・2 = A（「7. 比較の前提」の節）、2 回目の
+    答え 3 = B（材料の行は表の材料ごとの件数から書く。文は単一実行のレポートと同じ
+    `spread_material_note`）。表を使った run が 1 本も無い版（固定の幅の版）には何も足さない。
+    """
+    found = _spread_table_runs(inputs)
+    if found.table_runs == 0:
+        return []
+    shown = "・".join(_code(item) for item in found.versions) or "不明（run manifest を読めない）"
+    lines = [
+        "",
+        "### 費用の前提: スプレッドの幅の表（仮定付き）",
+        "",
+        f"- この版の run は、スプレッドを時刻と曜日で変わる幅の表（表の版 {shown}）で計算した。",
+        f"- {spread_material_note(found.materials)}",
+        "- 固定の幅で走った版とは費用の前提が違うので、並べて比べない。",
+    ]
+    if found.fixed_runs:
+        lines.append(
+            f"- 表を使った run {found.table_runs} 本と、固定の幅の run {found.fixed_runs} 本が"
+            "混ざっている（同じ版の中で費用の前提が違う）。"
+        )
     return lines
 
 
@@ -2860,7 +2955,10 @@ def _trade_diagnostics_lines(inputs: _Inputs) -> list[str]:
         "- 各行は損益への寄与（費用は負、受け取ったスワップは正）で、上の 5 行の和が費用の後の"
         "損益。費用はペアごとの固定値で、時間帯で変わる費用は入っていない"
     )
-    lines.extend(_excursion_lines(report.excursions))
+    # 幅の表を使った版は、説明の文の幅を「その 1 分足の時刻のマスの幅」と書く（D50 第8.1節。実装
+    # PR 4 の確認ページ 1 回目の軽い確認）。固定の幅の版の文は変えない。
+    table = _spread_table_runs(inputs).table_runs > 0
+    lines.extend(_excursion_lines(report.excursions, table=table))
     lines.extend(_segment_and_funnel_lines(report))
     lines.extend(_width_lines(report.widths, missing_old=report.schema_version < 4))
     return lines
@@ -2932,7 +3030,7 @@ def _post_entry_cells(row: PostEntrySegment) -> list[object]:
     ]
 
 
-def _excursion_lines(excursions: ExcursionDiagnostics | None) -> list[str]:
+def _excursion_lines(excursions: ExcursionDiagnostics | None, *, table: bool = False) -> list[str]:
     """項目 2・3・4 の表（D44 §3.3 の 2・3・4、見本 `D44_mockup/diagnostics_sample.html`）。
 
     保存済みの成果物を写すだけで、計算し直さない（D44 §6.1）。形式の版 1 の成果物（実装 PR 2 より
@@ -2952,9 +3050,10 @@ def _excursion_lines(excursions: ExcursionDiagnostics | None) -> list[str]:
             "変わらない。D44 §6.2）"
         )
         return lines
+    spread = "その 1 分足の時刻のマスの幅（時刻で変わる幅の表）" if table else "提示価格の幅"
     lines.extend(
         [
-            "決済する側の価格（買いは bid、売りは bid に提示価格の幅を足した ask）で、入場の分足"
+            f"決済する側の価格（買いは bid、売りは bid に{spread}を足した ask）で、入場の分足"
             "から決済の分足の 1 つ前までと、決済の約定の価格で測る。MFE は保有中に一番有利だった"
             "値、MAE は一番不利だった値（不利な向きを正）と入場価格の差を、その取引の価格の R（入場"
             "価格と最初のストップロスの差）の倍数にしたもの。",
