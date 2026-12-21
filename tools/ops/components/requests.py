@@ -44,6 +44,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any, Final
 
 from odyssey_fx.app.config.loader import ConfigError, load_yaml_mapping
@@ -311,7 +312,8 @@ def _item(raw: object, where: str, problems: list[str]) -> Item | None:
         name=name,
         state=str(state),
         expected_type=str(expected),
-        dates=dates,
+        # 凍結した型の中身も変えられないようにする（検査に通った後で日付を書き換えられない）。
+        dates=MappingProxyType(dict(dates)),
         records=tuple(records),
         blocked_by=blocked_by,
         questions=questions if isinstance(questions, int) else None,

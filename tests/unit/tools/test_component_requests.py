@@ -113,6 +113,16 @@ def test_counts_use_distinct_source_ids_and_combined_items() -> None:
     assert requests.count(requests.item("R-0003")) == 3
 
 
+def test_a_checked_item_cannot_be_changed_afterwards() -> None:
+    """検査に通った一覧の項目は、日付も含めて後から書き換えられない（凍結した型の中身を
+    可変のまま公開しない。PR #525 の Codex 1 巡目の指摘）。"""
+    item = _ok(_sample()).item("R-0005")
+    with pytest.raises(TypeError):
+        item.dates["requested"] = "2026-01-01"  # type: ignore[index]
+    assert isinstance(item.records, tuple)
+    assert dict(item.dates) == {"requested": "2026-11-01", "pr_merged": "2026-11-20"}
+
+
 def test_the_candidate_skips_blocked_unknown_and_non_requested_items() -> None:
     requests = _ok(_sample())
     picked = candidate(requests)

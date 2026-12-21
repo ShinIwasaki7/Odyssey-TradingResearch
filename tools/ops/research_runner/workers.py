@@ -1083,8 +1083,8 @@ class ClaudeWorkers:
             memo_path=placed["analysis_memo.md"],
             memo_sha256=change.memo_sha256,
             reason=change.reason_id if change.decision == "AMBIGUOUS" else None,
-            # 足りない部品の文（D49 §5.5 の 3、決定 D49-P9）。受け取れない文は捨て、止まりは今と
-            # 同じ理由の識別子だけになる。
+            # 足りない部品の文（D49 §5.5 の 3、決定 D49-P9）。受け取れない文は捨てる（止まりの
+            # 理由・問い・選択肢は同じで、issue に足すのは「分析役の理由」の行だけになる）。
             missing_component=accepted_missing_component(change),
         )
         return WorkerPoll(WorkerStatus.DONE, output)

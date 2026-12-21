@@ -21,8 +21,9 @@
 
 `AMBIGUOUS` だけは、任意の欄 `missing_component`（足りない部品の文。普通のトレードの言葉で
 数字なし）を書ける（D49 §5.5 の 3、決定 D49-P9、D49 実装 PR 2 の選択 2）。この欄は提案の合否に
-効かない: 形が合わない文は `accepted_missing_component` が捨て、止まりは今と同じ理由の識別子だけに
-なる。受け取るのは理由の識別子が部品の不足（`NEEDS_COMPONENT`）のときだけ。
+効かない: 形が合わない文は `accepted_missing_component` が捨てる（止まりの理由・問い・選択肢は
+同じで、issue に足すのは「分析役の理由」の行だけ）。受け取るのは理由の識別子が部品の不足
+（`NEEDS_COMPONENT`）のときだけ。
 
 操作（第3.9節の表。どれも型のある値だけ）:
 
@@ -308,8 +309,9 @@ def accepted_missing_component(change: Change) -> str | None:
 
     受け取るのは、`AMBIGUOUS` で理由の識別子が `NEEDS_COMPONENT` のときの、空白の並びを 1 つに
     まとめた文で、空でなく・数字が無く・制御文字が無く・`MISSING_COMPONENT_LIMIT` 字以内のものだけ
-    （カードの自由文と同じ数字の検査。D49 第8.1節の 6・7）。受け取れない文は捨て、止まりは今と同じ
-    理由の識別子だけになる（D49 §5.5 の 3）。中身の良し悪しは見ない。
+    （カードの自由文と同じ数字の検査。D49 第8.1節の 6・7）。受け取れない文は捨てる（止まりの理由・
+    問い・選択肢は同じで、issue に足すのは「分析役の理由」の行だけ。D49 §5.5 の 3）。
+    中身の良し悪しは見ない。
     """
     value = change.missing_component
     if change.decision != "AMBIGUOUS" or change.reason_id != NEEDS_COMPONENT or value is None:
