@@ -809,6 +809,15 @@ def _validated(
             f"{path}: `spread_table` に null は書けない。固定の幅の実験は `spread_table` を書かない"
             "形だけで表す（D50 第6.1節）"
         )
+    cost = payload.get("cost_model")
+    if isinstance(cost, Mapping) and "spread_table" in cost:
+        # PR 2 の形（費用の欄の中の幅の表の版）は読み替えずに拒否し、直し方を案内する（D50 の実装
+        # PR 3 の確認ページの答え 問い 1 = B・仮置き 16 = A）。
+        raise ConfigError(
+            f"{path}: `cost_model.spread_table` は書けない。幅の表の版は実験設定の最上位に"
+            " `spread_table: {version_id, research_part_digest}` と書き、費用の欄には固定の幅も"
+            "表の版も書かない（D50 第6.1節）"
+        )
     if "baseline_definition" in payload and payload["baseline_definition"] is None:
         raise ConfigError(
             f"{path}: `baseline_definition` に null は書けない。事前登録の時点の基準の定義が無い"

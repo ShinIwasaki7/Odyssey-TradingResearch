@@ -224,7 +224,7 @@ def test_a_single_run_is_not_checked_against_the_policy(setup: _Setup) -> None:
     [
         ({"table": TABLE, "keep_fixed": True}, "`cost_model.spread_offset`（固定の幅）を書かない"),
         ({"cost_line": 'entry_delay_note: "x"'}, "Extra inputs"),
-        ({"cost_line": _table_text(TABLE)}, "spread_table"),
+        ({"cost_line": _table_text(TABLE)}, "実験設定の最上位"),
         ({"cost_line": "", "top": None}, "`cost_model.spread_offset`（固定の幅）を書くこと"),
         ({"top": 'spread_table: {version_id: "A", research_part_digest: "4"}'}, "16 進 64 文字"),
         ({"top": "spread_table: null"}, "null は書けない"),

@@ -157,11 +157,15 @@ def build_mt5_workspace(
     unrecorded: tuple[Interval, ...] = (),
     prices: Mapping[UtcTime, tuple[str, str, str, str]] | None = None,
     months: tuple[tuple[int, int], ...] | None = None,
+    rule_coverage: tuple[str, str] | None = None,
 ) -> Mt5Workspace:
     """作業場を作り、人工の 1 分足（`data` の区間）を受け入れて承認し、`run` の実験設定を書く。
 
     `months` は取得記録の要求の月（API の時刻の年と月）の並び。既定の `None` は `data` の始まりの
     月 1 つだけ（既存の試験の snapshot を変えない）。月をまたぐ `data` では全部の月を渡す。
+
+    `rule_coverage` は人工の時刻の規則の表の対象の期間（`from`・`to`）。既定の `None` は今までの
+    期間（既存の試験の表を変えない）。研究期間の日付の作業場（D50 の PR 3 の幅の表の場面）で使う。
     """
     repo = root / "repo"
     for name in _COPIED:
@@ -170,7 +174,7 @@ def build_mt5_workspace(
         target.write_bytes((REPO_ROOT / name).read_bytes())
     (repo / "uv.lock").write_text(FIXED_LOCK_TEXT, encoding="utf-8")
     append_registry_entry(repo, "research_policy", 1)
-    table = m5.write_rule_files(repo)
+    table = m5.write_rule_files(repo, coverage=rule_coverage)
 
     calendar = market.calendar()
     rows = m5.minute_rows(calendar, data, unrecorded=unrecorded, prices=prices)

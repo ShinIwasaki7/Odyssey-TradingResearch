@@ -9,7 +9,7 @@ T01 第9節の run（完了取引1件と残存建玉1件）が9表へ残す行�
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 
 from odyssey_fx.backtest.domain.account import AccountSpec
 from odyssey_fx.backtest.domain.fills import CostKind
@@ -130,7 +130,18 @@ def manifest_for(
         delay_scenario_ref=_policy_ref("delay"),
         execution_series=EXECUTION_SERIES,
     )
-    config_digest = ConfigDigest(digest=digest(config))
+    # 人工のダイジェストは `RunConfig` の項目から作る。D50 の実装 PR 3 が足した項目
+    # `spread_table_ref`（`None`）は、本物の `ConfigDigest` と同じく材料から除く（固定の期待値の
+    # 記録票の識別子を変えないため。`backtest.trace.manifest.config_mapping` の規則と同じ）。
+    config_digest = ConfigDigest(
+        digest=digest(
+            {
+                item.name: getattr(config, item.name)
+                for item in fields(config)
+                if item.name != "spread_table_ref"
+            }
+        )
+    )
     return RunManifest(
         run_id=run_id_of(config_digest, _CODE, _LOCK, _ENV),
         config=config,
