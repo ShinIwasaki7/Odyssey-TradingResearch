@@ -395,6 +395,20 @@ def test_adding_a_component_with_malformed_inputs_is_a_preregistration_rejection
     assert result.reason == CHANGE_PREREG_REJECTED
 
 
+def test_adding_a_component_with_a_misspelled_item_name_is_a_preregistration_rejection(
+    root: Path,
+) -> None:
+    """足す部品の項目の名前の書き間違い（`input`）は、カードの検査と同じく読込の側で落ちる
+    （D25 §3.5.1 の 3 の人間の答え A）。"""
+    raw = card_bytes(card_data())
+    _taken(root, raw)
+    added = {key: value for key, value in _EXTRA_EMA.items() if key != "inputs"}
+    added["input"] = _EXTRA_EMA["inputs"]
+    change = _change(1, "STRATEGY_CODE", [{"op": "add_component", "component": added}])
+    result = check_change(DirView(root), card=raw, change=change, from_version=1)
+    assert result.reason == CHANGE_PREREG_REJECTED
+
+
 def test_a_change_with_broken_wiring_is_still_a_preregistration_rejection(root: Path) -> None:
     """接続が壊れた変更の提案は、つながない部品があっても今までどおり生成・読込の側で落ちる
     （仮置き 40）。"""

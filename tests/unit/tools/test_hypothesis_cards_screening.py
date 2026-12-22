@@ -192,6 +192,16 @@ def _with_components(*added: dict[str, Any], symbol: str = "GBPUSD") -> dict[str
     return data
 
 
+#: 下の条件を、取引機会を有効に保つ条件につなぐ束縛。
+_TREND_BINDINGS: list[dict[str, Any]] = [
+    {
+        "source": "above_trend.condition",
+        "mode": "REQUIRE_UNTIL_ORDER_REQUEST",
+        "on_missing": {"kind": "SKIP_EVALUATION"},
+    }
+]
+
+
 def _trend_condition() -> list[dict[str, Any]]:
     """終値が移動平均より上かの条件（部品 2 つ。どの役割にも割り当てない）。"""
     condition = {
@@ -246,13 +256,7 @@ def test_a_chain_of_unconnected_components_names_every_component() -> None:
 def test_a_component_that_only_keeps_the_opportunity_valid_is_connected() -> None:
     """取引機会を有効に保つ条件にだけつないだ部品と、その接続元は通る（決定 D25-18 = (b)）。"""
     data = _with_components(*_trend_condition())
-    data["strategy"]["opportunity_validity"]["bindings"] = [
-        {
-            "source": "above_trend.condition",
-            "mode": "REQUIRE_UNTIL_ORDER_REQUEST",
-            "on_missing": {"kind": "SKIP_EVALUATION"},
-        }
-    ]
+    data["strategy"]["opportunity_validity"]["bindings"] = _TREND_BINDINGS
     assert _screen(data) == (None, ())
 
 
@@ -308,6 +312,38 @@ def test_malformed_component_fields_are_left_to_check_seven(key: str, value: obj
     data = _with_components(_ema("idle_ema"))
     data["strategy"]["components"][-1][key] = value
     assert _screen(data)[0] == CARD_PREREG_REJECTED
+
+
+def _rename(mapping: dict[str, Any], old: str, new: str) -> None:
+    mapping[new] = mapping.pop(old)
+
+
+@pytest.mark.parametrize("idle", [False, True])
+def test_a_misspelled_item_name_is_left_to_check_seven(idle: bool) -> None:
+    """部品と有効に保つ条件の欄の項目の名前の書き間違いは、つながらない部品と言わず 7 で落とす
+    （D25 §3.5.1 の 3 の人間の答え A）。つながらない部品が別にあっても同じ。"""
+    added = [_ema("idle_ema")] if idle else []
+    data = _with_components(*added)
+    _rename(data["strategy"]["components"][3], "inputs", "input")
+    assert _screen(data)[0] == CARD_PREREG_REJECTED
+    data = _with_components(*added, *_trend_condition())
+    data["strategy"]["opportunity_validity"] = {"bindigs": _TREND_BINDINGS}
+    assert _screen(data)[0] == CARD_PREREG_REJECTED
+
+
+def test_absent_or_empty_wiring_without_a_misspelling_is_unconnected() -> None:
+    """書き間違いでなく、つなぐ項目がただ無い・空なら、本当につながっていないので 5b で落ちる。"""
+    for empty in (False, True):
+        data = card_data()
+        trigger = data["strategy"]["components"][3]
+        if empty:
+            trigger["inputs"]["level"] = []
+        else:
+            del trigger["inputs"]
+        assert _screen(data)[0] == CARD_COMPONENT_UNCONNECTED
+    data = _with_components(*_trend_condition())
+    data["strategy"]["opportunity_validity"] = {}
+    assert _screen(data)[0] == CARD_COMPONENT_UNCONNECTED
 
 
 @pytest.mark.parametrize("bindings", [None, {}, "x", [None], [{}], [{"source": None}]])

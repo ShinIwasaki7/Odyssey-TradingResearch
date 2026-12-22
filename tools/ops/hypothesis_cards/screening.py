@@ -47,6 +47,7 @@ from odyssey_fx.app.config.experiment_v2 import (
 )
 from odyssey_fx.app.config.loader import ConfigError, load_yaml_mapping
 from odyssey_fx.app.config.research_policy import load_research_policy_registry, verify_registered
+from odyssey_fx.app.config.strategy_parts import ComponentModel
 from odyssey_fx.common.errors import KernelValueError
 from odyssey_fx.evaluation.domain.metrics import METRIC_SET_VERSIONS
 from odyssey_fx.evaluation.domain.research_policy import (
@@ -120,6 +121,8 @@ CARD_EVIDENCE_UNLIKELY: Final = "CARD_EVIDENCE_UNLIKELY"
 CARD_COMPONENT_UNCONNECTED: Final = "CARD_COMPONENT_UNCONNECTED"
 CARD_DUPLICATE_RULE: Final = "CARD_DUPLICATE_RULE"
 CARD_PREREG_REJECTED: Final = "CARD_PREREG_REJECTED"
+#: 取引機会を有効に保つ条件（`opportunity_validity`）の欄の項目の名前（D04 §10.2）。
+_VALIDITY_FIELDS: Final = frozenset({"bindings"})
 #: 1 実験の試行の数（決定 99。格子 4〜6）。
 GRID_TRIALS: Final = range(4, 7)
 
@@ -295,11 +298,17 @@ def _unconnected_components(strategy: Mapping[str, Any]) -> list[str]:
 
     役割と有効に保つ条件の接続元の部品から、部品の入力を接続元へ遡り、着かなかった部品を宣言の順に
     返す。見るのは部品の単位のつながりだけ（仮置き 42）。接続そのものが壊れた戦略（宣言に無い名前を
-    指す・接続が輪になる・参照の接頭辞や形の書き間違い）には当てず空を返す。そのような戦略は、
-    読込か接続の確かめ（検査 7）が必ず落とす（仮置き 40）。
+    指す・接続が輪になる・参照の接頭辞や形の書き間違い）には当てず空を返す。部品か有効に保つ条件の
+    欄に知らない項目の名前がある戦略（`inputs` を `input` と書いたなど。第3.5.1節の 3）も同じ。
+    そのような戦略は、読込か接続の確かめ（検査 7）が必ず落とす（仮置き 40）。項目がただ無い・空の
+    部品は、本当につながっていないので落とす。
     """
     body = thaw(strategy)
     listed = body["components"]
+    if any(item.keys() - ComponentModel.model_fields.keys() for item in listed):
+        return []
+    if body["opportunity_validity"].keys() - _VALIDITY_FIELDS:
+        return []
     components = {
         item["instance_id"]: item for item in listed if isinstance(item.get("instance_id"), str)
     }
