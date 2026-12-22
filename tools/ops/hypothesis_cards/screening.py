@@ -10,6 +10,7 @@
 | 3 | 履歴窓が日足 60 本以下（格子のすべての点で。`history`） | `CARD_HISTORY_TOO_LONG` |
 | 4 | 格子が 4〜6 試行（決定 99）、研究ポリシーの試行の上限以下 | `CARD_GRID_SIZE` |
 | 5 | 証拠の見込みが `UNLIKELY` でない | `CARD_EVIDENCE_UNLIKELY` |
+| 5b | つながらない部品が無い（第3.5.1節） | `CARD_COMPONENT_UNCONNECTED` |
 | 6 | 既出の規則と重ならない（`normalize`。通貨の違いは数える。決定 173） | `CARD_DUPLICATE_RULE` |
 | 7 | 生成・読込（照合 C1〜C7 を含む）・全試行のコンパイル・複雑さ | `CARD_PREREG_REJECTED` |
 
@@ -17,18 +18,25 @@
   落ちる（本 PR の仮置き）。
 - 7 の「準備の確かめ」（`composition.prepare_search`。snapshot を開く）は実行器（PR 8a）が行う。本
   モジュールは CI と同じく snapshot を読まない範囲（読込とコンパイル）だけを確かめる（D25 §3.8）。
+- 5b は役割（`roles`）と取引機会を有効に保つ条件（`opportunity_validity.bindings`）の両方から入力を
+  遡る（決定 D25-18 = (b)）。説明のページの欄「どの役割からも辿れない部品」
+  （`tools/cards/sentences.py`。役割からだけ辿る）とは数え方が違う。
+  接続そのものが壊れた戦略には当てず、7 で落とす（仮置き 40）。
+  戦略のコンパイラには置かない（第3.5.1節の 4）。
 - 型板・研究ポリシー・既存の宣言が読めないなど、カードの中身でない原因は `ToolFailure` を投げる
   （棄却にしない。`TOOL_FAILURE`）。
 
-**変更の提案**（段 6）は `changes.parse_change` の静的な検査の後に操作を当て、(5) 部品・履歴窓・
-試行 4〜6・既出の規則（同じカードの前の版を除く）を `CHANGE_OUT_OF_RULES`、生成・読込・コンパイル・
-複雑さを `CHANGE_PREREG_REJECTED` で落とす（どれも停止の型。第3.5節の注記）。
+**変更の提案**（段 6）は `changes.parse_change` の静的な検査の後に操作を当て、(5) 部品・どこにも
+つながない部品（5b）・履歴窓・試行 4〜6・既出の規則（同じカードの前の版を除く）を
+`CHANGE_OUT_OF_RULES`、生成・読込・コンパイル・複雑さを `CHANGE_PREREG_REJECTED` で
+落とす（どれも停止の型。第3.5節の注記）。
 """
 
 from __future__ import annotations
 
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field
+from graphlib import CycleError, TopologicalSorter
 from pathlib import Path
 from typing import Any, Final
 
@@ -84,6 +92,7 @@ from tools.ops.hypothesis_cards.repo import (
 )
 
 __all__ = [
+    "CARD_COMPONENT_UNCONNECTED",
     "CARD_COMPONENT_UNKNOWN",
     "CARD_DUPLICATE_RULE",
     "CARD_EVIDENCE_UNLIKELY",
@@ -107,6 +116,7 @@ CARD_COMPONENT_UNKNOWN: Final = "CARD_COMPONENT_UNKNOWN"
 CARD_HISTORY_TOO_LONG: Final = "CARD_HISTORY_TOO_LONG"
 CARD_GRID_SIZE: Final = "CARD_GRID_SIZE"
 CARD_EVIDENCE_UNLIKELY: Final = "CARD_EVIDENCE_UNLIKELY"
+CARD_COMPONENT_UNCONNECTED: Final = "CARD_COMPONENT_UNCONNECTED"
 CARD_DUPLICATE_RULE: Final = "CARD_DUPLICATE_RULE"
 CARD_PREREG_REJECTED: Final = "CARD_PREREG_REJECTED"
 #: 1 実験の試行の数（決定 99。格子 4〜6）。
@@ -251,6 +261,65 @@ def _unknown_components(strategy: Mapping[str, Any]) -> list[str]:
         if not _in_catalog(name, version):
             unknown.append(f"部品 {name!r} の版 {version!r} がカタログに無い")
     return unknown
+
+
+def _instance_of(reference: object) -> str:
+    """出力の参照 `<instance>.<port>` の使用箇所の名前（参照の形でなければ空文字列）。"""
+    if not isinstance(reference, str):
+        return ""
+    instance, _, port = reference.partition(".")
+    return instance if port else ""
+
+
+def _unconnected_components(strategy: Mapping[str, Any]) -> list[str]:
+    """検査 5b（第3.5.1節）: どの役割にも、取引機会を有効に保つ条件にもつながらない部品。
+
+    役割と有効に保つ条件の接続元の部品から、部品の入力を接続元へ遡り、着かなかった部品を宣言の順に
+    返す。見るのは部品の単位のつながりだけ（仮置き 42）。接続そのものが壊れた戦略（宣言に無い名前を
+    指す・接続が輪になる・参照の形でない）には当てず空を返す。そのような戦略は、読込か接続の
+    確かめ（検査 7）が必ず落とす（仮置き 40）。
+    """
+    body = thaw(strategy)
+    listed = body["components"]
+    components = {
+        item["instance_id"]: item for item in listed if isinstance(item.get("instance_id"), str)
+    }
+    if len(components) != len(listed):
+        return []
+    wiring: dict[str, set[str]] = {}
+    for instance, item in components.items():
+        inputs = item.get("inputs") or {}
+        if not isinstance(inputs, dict):
+            return []
+        wiring[instance] = {
+            _instance_of(source.removeprefix("output:"))
+            for sources in inputs.values()
+            for source in (sources if isinstance(sources, list) else [sources])
+            if isinstance(source, str) and source.startswith("output:")
+        }
+    bindings = body["opportunity_validity"].get("bindings") or []
+    if not isinstance(bindings, list):
+        return []
+    starts = {_instance_of(role) for role in body["roles"].values() if role is not None}
+    starts |= {_instance_of(b.get("source") if isinstance(b, dict) else None) for b in bindings}
+    if not starts.union(*wiring.values()) <= components.keys():
+        return []
+    try:
+        TopologicalSorter(wiring).prepare()
+    except CycleError:
+        return []
+    reached: set[str] = set()
+    pending = list(starts)
+    while pending:
+        instance = pending.pop()
+        if instance not in reached:
+            reached.add(instance)
+            pending += wiring[instance]
+    return [
+        f"使用箇所 {instance}（部品 {item['component']}）がどこにもつながっていない"
+        for instance, item in components.items()
+        if instance not in reached
+    ]
 
 
 def _history_problems(verification: Verification) -> list[str]:
@@ -431,7 +500,7 @@ def screen_card(
     allowed_read_paths: Collection[str] | None = None,
     new_card: bool = False,
 ) -> Screening:
-    """第3.5節の検査 1〜7（準備の確かめを除く）を順に当てる。
+    """第3.5節の検査 1〜5・5b・6・7（準備の確かめを除く）を順に当てる。
 
     `path` はカードの置き場（`research/hypotheses/queue/<カード>.yaml`。ファイル名の検査と、同じ
     識別子の検査で自分を除くのに使う）。`allowed_read_paths` は発想役の読む束の一覧（第5.2節）。
@@ -469,6 +538,9 @@ def screen_card(
             prereg,
             verification,
         )
+    unconnected = _unconnected_components(card.strategy)
+    if unconnected:
+        return Screening(CARD_COMPONENT_UNCONNECTED, tuple(unconnected), card, prereg, verification)
     overlap = _duplicates(
         thaw(card.strategy), view, card_id=card.card_id, experiment_id=card.experiment_id, own=False
     )
@@ -543,7 +615,11 @@ def check_change(
         after = apply_change(before, parsed)
     except ChangeRejected as exc:
         return ChangeScreening(exc.reason, exc.problems, parsed)
-    static = _unknown_components(after.strategy) + _grid_problems(after, view)
+    static = (
+        _unknown_components(after.strategy)
+        + _unconnected_components(after.strategy)
+        + _grid_problems(after, view)
+    )
     if static:
         return ChangeScreening(CHANGE_OUT_OF_RULES, tuple(static), parsed)
     materials[parsed.to_version] = change

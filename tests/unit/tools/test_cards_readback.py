@@ -840,6 +840,19 @@ def test_a_real_check_shows_the_detail_lines_in_words(
         _assert_plain(line)
 
 
+def test_an_unconnected_component_is_explained_in_chapter_7() -> None:
+    """どこにもつながない部品（検査 5b。D25 §3.5.1）の不合格は、決めた言葉と使用箇所の行で出る。"""
+    from tests.fixtures.hypothesis_cards import REPO_ROOT
+
+    data = card_data()
+    idle = {**data["strategy"]["components"][0], "instance_id": "idle_ema"}
+    data["strategy"]["components"].append(idle)
+    assert readback._screen_checker(REPO_ROOT)(card_bytes(data), None) == (
+        "不合格: どの役割にも、取引機会を有効に保つ条件にもつながっていない部品があります",
+        "使用箇所 idle_ema（部品 ema）がどこにもつながっていない",
+    )
+
+
 def test_detail_words_keep_values_and_leave_other_lines_as_they_are() -> None:
     """数・使用箇所の名前・パスなど文の中身は変えず、表に無い文と内部の名前を含まない文は元のまま。
     括弧の中の戦略の接続の文も言葉にする（D43 §9.3。決定 21）。"""

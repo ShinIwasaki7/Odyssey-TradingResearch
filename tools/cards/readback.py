@@ -174,11 +174,11 @@ _CHECK_NOT_RUN: Final = (
     "研究の実行基盤が同じ検査を当てます）"
 )
 
-#: カードの機械の検査（`tools.ops.hypothesis_cards.screening.screen_card`。D25 §3.5 の検査 1〜7）の
-#: 不合格の理由の識別子を、7 章の「不合格: …」に出す言葉（D43 §9.2 の決定 18・19）。言葉は
-#: D25 §3.5 の表の検査の文に合わせ、決定 17 の決まり（識別子を添えない・「です・ます」で文末の
-#: 「。」なし）にそろえた。鍵は `screening` の `CARD_*` と同じ（試験で確かめる。理由が足されたら
-#: 試験が落ちる）。
+#: カードの機械の検査（`tools.ops.hypothesis_cards.screening.screen_card`。D25 §3.5 の検査
+#: 1〜7・5b）の不合格の理由の識別子を、7 章の「不合格: …」に出す言葉（D43 §9.2 の決定 18・19）。
+#: 言葉は D25 §3.5 の表の検査の文に合わせ、決定 17 の決まり（識別子を添えない・「です・ます」で
+#: 文末の「。」なし）にそろえた。鍵は `screening` の `CARD_*` と同じ（試験で確かめる。
+#: 理由が足されたら試験が落ちる）。
 #: 表に無い理由は識別子のまま出す。60 本と 4〜6 は `history.HISTORY_LIMIT_DAILY_BARS` と
 #: `screening.GRID_TRIALS` の値（試験で照らす）。
 _CHECK_REASON_WORDS: Final = {
@@ -194,6 +194,9 @@ _CHECK_REASON_WORDS: Final = {
         "超えます"
     ),
     "CARD_EVIDENCE_UNLIKELY": "カード自身が、証拠の要件に届きそうにないと見込んでいます",
+    "CARD_COMPONENT_UNCONNECTED": (
+        "どの役割にも、取引機会を有効に保つ条件にもつながっていない部品があります"
+    ),
     "CARD_DUPLICATE_RULE": "既にある戦略やカードと、規則（部品の組み合わせと接続）が同じです",
     "CARD_PREREG_REJECTED": (
         "カードから作った事前登録が、読み込み・照合・コンパイル・複雑さの上限の検査を通らないか、"
@@ -711,7 +714,7 @@ def build(
 
 
 def _screen_checker(repo_root: Path) -> Checker:
-    """`check` コマンドと同じ検査（D25 §3.5 の検査 1〜7）を当てる関数。
+    """`check` コマンドと同じ検査（D25 §3.5 の検査 1〜7・5b）を当てる関数。
 
     不合格の理由は識別子でなく言葉（`_CHECK_REASON_WORDS`。表に無ければ識別子のまま）で出し、
     検査の道具が返す細かい説明（`problems`）はその後ろに、画面の言葉（`_DETAIL_WORDS`。D43 §9.3。

@@ -122,6 +122,7 @@ tools: Read, Glob, Grep, Write
    - `schema_version: 1`、`card`（カードの識別子）、`from_version`（結果を読んだ版）、`decision`。
    - `decision: CHANGE`: `change_kind`（`PARAMETERS` か `STRATEGY_CODE` の 1 つ）、`operations`（すべて同じ種類。決定 102）、
      `reason`・`prediction`（数字を含まない文）。操作の値は必ず書く（値の無い操作は `VALUE_MISSING` で止まる）。
+     足した部品はつなぎ、つなぎ替えで使わなくなった部品は外す。
    - `decision: FINISH`: 版 2 の後からだけ選べる（1 回目の改善は必ず行う。D25 の仮置き 12）。`reason`（数字を含まない文）。
    - `decision: AMBIGUOUS`: 承認済みの規則で決められない判断が要るとき（新しい部品・未定義の値・2 種類以上の変更・
      研究ポリシーの新しい版・新しいデータ・費用・約定モデルの拡張が要る、規則の当て方が一意に決まらない）。
