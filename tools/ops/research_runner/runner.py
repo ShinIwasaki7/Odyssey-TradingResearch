@@ -1043,6 +1043,7 @@ class Runner:
             )
         )
         self.events.add(ctx.now, "stop_new", reason="MAIN_CI_FAILED")
+        self._drop_wait_notice(ctx, main_ci_wait_failed(cause))
         ctx.notes.append(f"main の実行 {cause['number']} が落ちた: 定型 PR の merge を止める")
 
     def _main_ci_while_halted(self, ctx: _Context, reading: Reading) -> None:
@@ -1051,24 +1052,21 @@ class Runner:
         閉じられなければ、理由と番号を持って止まりのまま次の 1 歩でやり直す（k13）。"""
         state, main = ctx.state, ctx.state.main_ci
         run, cause = reading.run, int(main["cause"]["number"])
-        if run is None:
-            return
-        if reading.kind is MainCi.FAIL:
-            if run.number > cause:
+        if run is None or reading.kind is MainCi.FAIL or run.number < cause:
+            if reading.kind is MainCi.FAIL and run is not None and run.number > cause:
                 main["cause"] = dict(main["read"])
-            return
-        if run.number < cause:
-            return
-        # 残った待ちの知らせを先に閉じる（落ちの知らせだけ閉じて番号を失い、作り直すのを防ぐ）。
-        if not self._drop_wait_notice(ctx, main_ci_wait_failed(main["cause"])):
+            # 待ちから移ったときに閉じられなかった待ちの知らせがあれば、閉じ直す。
+            self._drop_wait_notice(ctx, main_ci_wait_failed(main["cause"]))
             return
         stale = reading.kind is MainCi.STALE
+        text = (main_ci_passed_but_stale if stale else main_ci_resumed)(main["read"])
+        # 残った待ちの知らせを先に閉じる（落ちの知らせだけ閉じて番号を失い、作り直すのを防ぐ）。
+        # 追記は、2 つとも外れた理由（合格した）を書く。
+        if not self._drop_wait_notice(ctx, text):
+            return
         item = state.find_reason("MAIN_CI_FAILED")
         if item is not None:
-            text = main_ci_passed_but_stale if stale else main_ci_resumed
-            if item.issue is not None and not self._close_notice(
-                ctx, item.issue, text(main["read"])
-            ):
+            if item.issue is not None and not self._close_notice(ctx, item.issue, text):
                 return
             state.reasons.remove(item)
         main.pop("cause", None)
@@ -1115,7 +1113,6 @@ class Runner:
         try:
             if main["state"] == MAIN_CI_HALT:
                 cause = main["cause"]
-                self._drop_wait_notice(ctx, main_ci_wait_failed(cause))
                 item = ctx.state.find_reason("MAIN_CI_FAILED")
                 if item is None:
                     return
@@ -1610,7 +1607,7 @@ class Runner:
                 ctx,
                 item,
                 f"追記: {self._hold_reason(ctx)}ので、いまは merge を頼まない。"
-                "main の全部のテストの合格を読めたら自動で頼み直す。",
+                "main の全部のテストの新しい合格の結果を読めたら、自動で頼み直す。",
             )
         ctx.notes.append(f"merge を頼み直す: {'、'.join(f'#{n}' for n in sorted(targets))}")
 

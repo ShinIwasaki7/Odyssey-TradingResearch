@@ -206,7 +206,10 @@ def test_k1_halt_is_released_by_the_cause_or_a_newer_run(rig: Rig, number: int) 
     (failed,) = _issues(rig, MAIN_CI_FAILED_TITLE)
     (waited,) = _issues(rig, MAIN_CI_WAIT_TITLE)
     assert failed.closed and waited.closed
-    assert "merge の頼みを再開した" in failed.comments[0].body
+    # 2 つとも、外れた理由（合格した）を書く。「落ちた」とは書かない。
+    for issue in (failed, waited):
+        (line,) = issue.comments
+        assert line.body.endswith(f"（番号 {number}）が合格した。merge の頼みを再開した。")
     assert len(_events(rig, "main_ci_released")) == 1
 
 
@@ -297,7 +300,8 @@ def test_k3_halt_moves_to_wait_when_the_failure_is_fixed(rig: Rig) -> None:
     assert _main(rig)["since"] == format_time(rig.clock.now())  # 待ちの始まりはこの歩
     (failed,) = _issues(rig, MAIN_CI_FAILED_TITLE)
     assert failed.closed and "次の結果が出るまで merge を待っている" in failed.comments[0].body
-    assert all(issue.closed for issue in _issues(rig, MAIN_CI_WAIT_TITLE))
+    (waited,) = _issues(rig, MAIN_CI_WAIT_TITLE)
+    assert waited.closed and "が落ちた。" in waited.comments[0].body  # 止まりの間に閉じた
     assert "wait_issue" not in _main(rig)
     assert len(_events(rig, "main_ci_released")) == len(_events(rig, "main_ci_waited")) == 1
 
@@ -624,8 +628,10 @@ def test_k13_halt_stays_until_both_notices_are_closed(
     rig.step()
     _expect(rig, after)
     assert len(_issues(rig, MAIN_CI_FAILED_TITLE)) == 1  # 作り直さない
+    word = "merge の頼みを再開した" if after == "pass" else "結果が古いので"
     for issue in rig.world.issues.values():
         assert issue.closed and len(issue.comments) == 1
+        assert "番号 11）が合格した" in issue.comments[0].body and word in issue.comments[0].body
 
 
 def test_k13_pass_has_no_notice_to_write(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -817,6 +823,7 @@ def test_answer_two_during_a_hold_says_why_nothing_is_asked(rig: Rig, kind: str)
     rig.step()
     lines = [item.body for item in issue.comments if "いまは merge を頼まない" in item.body]
     assert len(lines) == 1 and "main の全部のテストが落ちている" in lines[0]
+    assert "新しい合格の結果を読めたら" in lines[0]
     assert len(rig.world.merge_calls) == calls
     _runs(rig, _run(rig, 12))
     pull.merge_refusal = None
