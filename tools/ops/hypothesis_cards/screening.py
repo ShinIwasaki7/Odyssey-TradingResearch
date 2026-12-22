@@ -307,7 +307,7 @@ def _unconnected_components(strategy: Mapping[str, Any]) -> list[str]:
         return []
     wiring: dict[str, set[str]] = {}
     for instance, item in components.items():
-        inputs = item.get("inputs") or {}
+        inputs = item.get("inputs", {})
         if not isinstance(inputs, dict):
             return []
         wiring[instance] = {
@@ -316,7 +316,7 @@ def _unconnected_components(strategy: Mapping[str, Any]) -> list[str]:
             for source in (sources if isinstance(sources, list) else [sources])
             if (name := _source_instance(source)) is not None
         }
-    bindings = body["opportunity_validity"].get("bindings") or []
+    bindings = body["opportunity_validity"].get("bindings", [])
     if not isinstance(bindings, list):
         return []
     starts = {_instance_of(role) for role in body["roles"].values() if role is not None}
@@ -335,7 +335,7 @@ def _unconnected_components(strategy: Mapping[str, Any]) -> list[str]:
             reached.add(instance)
             pending += wiring[instance]
     return [
-        f"使用箇所 {instance}（部品 {item['component']}）がどこにもつながっていない"
+        f"使用箇所 {instance}（部品 {item.get('component')}）がどこにもつながっていない"
         for instance, item in components.items()
         if instance not in reached
     ]
@@ -634,11 +634,9 @@ def check_change(
         after = apply_change(before, parsed)
     except ChangeRejected as exc:
         return ChangeScreening(exc.reason, exc.problems, parsed)
-    static = (
-        _unknown_components(after.strategy)
-        + _unconnected_components(after.strategy)
-        + _grid_problems(after, view)
-    )
+    # カードの検査と同じ順: 部品がカタログに無ければ（不完全な部品を含む）、つながりは見ない。
+    wiring = _unknown_components(after.strategy) or _unconnected_components(after.strategy)
+    static = wiring + _grid_problems(after, view)
     if static:
         return ChangeScreening(CHANGE_OUT_OF_RULES, tuple(static), parsed)
     materials[parsed.to_version] = change

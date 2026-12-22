@@ -291,6 +291,32 @@ def test_broken_wiring_is_left_to_check_seven(broken: dict[str, Any]) -> None:
     assert _screen(data)[0] == CARD_PREREG_REJECTED
 
 
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("inputs", None),
+        ("inputs", []),
+        ("inputs", {"prices": None}),
+        ("inputs", {"prices": [7]}),
+        ("instance_id", None),
+        ("instance_id", ["idle_ema"]),
+        ("instance_id", "fast_ema"),
+    ],
+)
+def test_malformed_component_fields_are_left_to_check_seven(key: str, value: object) -> None:
+    """型の違う欄・同じ名前の使用箇所は、例外にせず 7 で落とす（つながらない部品と言わない）。"""
+    data = _with_components(_ema("idle_ema"))
+    data["strategy"]["components"][-1][key] = value
+    assert _screen(data)[0] == CARD_PREREG_REJECTED
+
+
+@pytest.mark.parametrize("bindings", [None, {}, "x", [None], [{}], [{"source": None}]])
+def test_malformed_validity_bindings_are_left_to_check_seven(bindings: object) -> None:
+    data = _with_components(_ema("idle_ema"))
+    data["strategy"]["opportunity_validity"]["bindings"] = bindings
+    assert _screen(data)[0] == CARD_PREREG_REJECTED
+
+
 # --- 正規化（仮置き 29） ---------------------------------------------------------------
 
 

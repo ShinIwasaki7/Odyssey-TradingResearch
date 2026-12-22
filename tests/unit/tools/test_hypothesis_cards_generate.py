@@ -360,6 +360,41 @@ def test_a_change_that_leaves_an_unconnected_component_is_out_of_rules(
     assert result.passed, result.problems
 
 
+@pytest.mark.parametrize(
+    "component",
+    [
+        {"instance_id": "new_ema"},
+        {**_EXTRA_EMA, "component": None},
+        {**_EXTRA_EMA, "component": ["ema"]},
+        {**_EXTRA_EMA, "component_version": "1"},
+    ],
+)
+def test_adding_an_incomplete_component_is_out_of_rules_not_an_error(
+    root: Path, component: dict[str, Any]
+) -> None:
+    """部品の名前や版が欠けた・型の違う追加は、例外でなく部品の検査で落ち、つながりは見ない
+    （カードの検査 2 → 5b と同じ順。Codex 2 巡目の指摘）。"""
+    raw = card_bytes(card_data())
+    _taken(root, raw)
+    change = _change(1, "STRATEGY_CODE", [{"op": "add_component", "component": component}])
+    result = check_change(DirView(root), card=raw, change=change, from_version=1)
+    assert result.reason == CHANGE_OUT_OF_RULES
+    assert len(result.problems) == 1 and "カタログに無い" in result.problems[0]
+
+
+@pytest.mark.parametrize("inputs", [None, [], "x", {"prices": None}, {"prices": [None]}])
+def test_adding_a_component_with_malformed_inputs_is_a_preregistration_rejection(
+    root: Path, inputs: object
+) -> None:
+    """入力の欄の型が違う追加は接続が壊れているので、今までどおり読込の側で落ちる（仮置き 40）。"""
+    raw = card_bytes(card_data())
+    _taken(root, raw)
+    added = {"op": "add_component", "component": {**_EXTRA_EMA, "inputs": inputs}}
+    change = _change(1, "STRATEGY_CODE", [added])
+    result = check_change(DirView(root), card=raw, change=change, from_version=1)
+    assert result.reason == CHANGE_PREREG_REJECTED
+
+
 def test_a_change_with_broken_wiring_is_still_a_preregistration_rejection(root: Path) -> None:
     """接続が壊れた変更の提案は、つながない部品があっても今までどおり生成・読込の側で落ちる
     （仮置き 40）。"""
