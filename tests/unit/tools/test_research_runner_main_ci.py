@@ -41,6 +41,13 @@ from tools.viewer import progress_page
 from tools.viewer.progress_data import Paths as ViewerPaths
 from tools.viewer.progress_data import collect
 
+#: 人工の世界の組み立て（`make_rig`）が写すファイル（入力の申告。D52 第4.2節）。
+pytestmark = pytest.mark.repo_inputs(
+    "docs/data/oanda_mt5_full_fetch_2026-10-16/",
+    "docs/design/counting_rules/",
+    "docs/design/time_rules/",
+)
+
 ROOT = Path(__file__).resolve().parents[3]
 CAUSE = 10
 #: 知らせに書いてはならない成績の語。
