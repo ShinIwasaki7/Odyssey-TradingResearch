@@ -156,6 +156,8 @@ mention 運用（`@codex review` の投稿で起動）にしておく。
    （そのまま §5 の設計適合レビューへ進み、§6 の仮置き → §7 の merge の質問）→ 状態9・状態5
 ```
 
+- **【2026-12-22 注記（[D52](design/D52_ci_speedup.md) 第5節）】検証を通すとき（Skill `pr-review` の手順 3）に、手元でテストを並列に走らせる命令**: `uv run --frozen --with pytest-xdist==3.9.0 --with execnet==2.1.2 pytest -n 4 --dist loadfile`（CI と同じ配り方。`uv run pytest` の既定は 1 本ずつのまま）。
+
 - **ポーリングは4分間隔**、1巡あたりの無応答の打ち切りは20分。
 
 ### 4.1 終了条件は巡数ではなく「重大な指摘が残っていないこと」【決定 2026-09-20】
