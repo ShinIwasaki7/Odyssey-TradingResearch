@@ -58,6 +58,9 @@ class Scope(Enum):
     #: の値に依らない）。理由は全体の並び（`GlobalState.reasons`）に入れたまま、全体の停止の
     #: 判定（`GlobalState.stop_reasons`）からだけ除く。
     AWS_LAUNCH = "AWS の起動"
+    #: 実行器が定型 PR の merge を頼むことだけを止める（`MAIN_CI_FAILED`。D33 の決定 18）。
+    #: 「AWS の起動」と同じく、全体の並びに入れたまま、全体の停止の判定からだけ除く。
+    ROUTINE_MERGE = "定型 PR の merge"
 
 
 class Recovery(Enum):
@@ -123,7 +126,8 @@ STALL_MIXED: Final = "mixed"
 
 @dataclass(frozen=True, slots=True)
 class Reason:
-    """理由 1 つの行。`options` の先頭が推奨。`auto` は答えが無くても確かめを当てる理由。"""
+    """理由 1 つの行。`options` の先頭が推奨。`auto` は答えが無くても確かめを当てる理由。
+    `options` が空の理由は、答えを求めない（知らせの issue だけを作り、コメントを読まない）。"""
 
     identifier: str
     scope: Scope
@@ -418,6 +422,17 @@ _ROWS: Final = (
         Recovery.WAIT,
         "検査は終わって落ちと読めていないのに、PR が merge されていない。止めたまま原因を調べるか",
         (_STALL_KEEP, _STALL_RETRY, _STALL_THIRD[STALL_END_CARD]),
+        auto=True,
+    ),
+    Reason(
+        # D33 第14節（決定 14〜24）。番号の答えでは外れない。原因の実行か、それより新しい main の
+        # 全部の実行が合格したら自動で外れる（`Runner._watch_main_ci`）。
+        "MAIN_CI_FAILED",
+        Scope.ROUTINE_MERGE,
+        Recovery.STOP,
+        "main の全部のテストの実行が落ちているので、定型 PR の merge を頼むのを止めている"
+        "（答えは要らない）",
+        (),
         auto=True,
     ),
     Reason(

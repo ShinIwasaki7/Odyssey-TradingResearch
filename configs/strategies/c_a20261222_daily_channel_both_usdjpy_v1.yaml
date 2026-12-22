@@ -1,0 +1,92 @@
+# generated-by: research_runner card=a-20261222-daily-channel-both card_sha256=1778b9ae6769f2afd43da7783ff3e91a53afe5bd5e5971f0f4bab49684482adb generator=097c25352954834d3e41e21fd0518c8f3bbd046b2f44ee8fc6b73dcaf7d1a7f0
+# 順 11 の実行器が仮説カード a-20261222-daily-channel-both から生成した戦略の宣言（D25 §3.8）。
+# 手で直さない（CI がカードから作り直してバイト単位で一致を確かめる。D25 §3.4）。
+# 成績の数値を書かない。
+
+schema_version: 1
+strategy_id: "c_a20261222_daily_channel_both_usdjpy"
+version: 1
+entry_policy:
+  kind: "IMMEDIATE"
+opportunity_validity:
+  bindings: []
+components:
+  - instance_id: "entry_channel"
+    component: "extreme_price"
+    component_version: 2
+    inputs:
+      highs: ["market:USDJPY/1d_ny17/bid:HIGH"]
+      lows: ["market:USDJPY/1d_ny17/bid:LOW"]
+    parameters:
+      lookback:
+        type: "INT"
+        value: 20
+    triggers:
+      - name: "d1"
+        when: "bar_close"
+        series: "USDJPY/1d_ny17/bid"
+  - instance_id: "exit_channel"
+    component: "extreme_price"
+    component_version: 2
+    inputs:
+      highs: ["market:USDJPY/1d_ny17/bid:HIGH"]
+      lows: ["market:USDJPY/1d_ny17/bid:LOW"]
+    parameters:
+      lookback:
+        type: "INT"
+        value: 10
+    triggers:
+      - name: "d1"
+        when: "bar_close"
+        series: "USDJPY/1d_ny17/bid"
+  - instance_id: "entry_trigger"
+    component: "breakout_trigger"
+    component_version: 3
+    inputs:
+      price: ["market:USDJPY/1h/bid:CLOSE"]
+      upper: ["output:entry_channel.upper"]
+      lower: ["output:entry_channel.lower"]
+    triggers:
+      - name: "h1"
+        when: "bar_close"
+        series: "USDJPY/1h/bid"
+  - instance_id: "entry_order"
+    component: "market_order_intent"
+    component_version: 1
+    inputs:
+      opportunity: ["output:entry_trigger.opportunity"]
+    triggers:
+      - name: "opp"
+        when: "input_event"
+        input_name: "opportunity"
+  - instance_id: "initial_stop"
+    component: "level_stop_loss"
+    component_version: 3
+    inputs:
+      opportunity: ["output:entry_trigger.opportunity"]
+      long_level: ["output:exit_channel.lower"]
+      short_level: ["output:exit_channel.upper"]
+    triggers:
+      - name: "opp"
+        when: "input_event"
+        input_name: "opportunity"
+  - instance_id: "trailing"
+    component: "trailing_stop"
+    component_version: 2
+    inputs:
+      position: ["runtime:POSITION"]
+      long_level: ["output:exit_channel.lower"]
+      short_level: ["output:exit_channel.upper"]
+    triggers:
+      - name: "h1"
+        when: "bar_close"
+        series: "USDJPY/1h/bid"
+roles:
+  trigger: "entry_trigger.opportunity"
+  order: "entry_order.intent"
+  protection: "initial_stop.protection"
+  exit: "trailing.action"
+opportunity_concurrency:
+  max_active: 1
+  on_new_trigger: "KEEP_EXISTING"
+  on_order_accepted: "KEEP_OTHERS"

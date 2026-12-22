@@ -69,6 +69,9 @@ DESIGNED = {
 def test_every_designed_reason_has_a_question_with_the_recommendation_first() -> None:
     assert DESIGNED <= set(REASONS)
     for identifier, row in REASONS.items():
+        if identifier == "MAIN_CI_FAILED":
+            assert row.options == () and row.auto  # 答えを求めない（D33 第14.8節）
+            continue
         assert 2 <= len(row.options) <= 3, identifier
         assert "推奨" in row.options[0].label, identifier
     assert REASONS["LEDGER_CHECK_FAILED"].scope is Scope.BOTH

@@ -6,13 +6,14 @@ schema_version: 1
 items:
   - id: R-0001
     name: 単純移動平均
-    state: implementing
+    state: usable
     expected_type: catalog_only
     dates:
       requested: "2026-12-22"
       selected: "2026-12-22"
       spec_go: "2026-12-22"
-    questions: 13
+      pr_merged: "2026-12-22"
+    questions: 14
     requests:
       - source: human
         source_id: 2026-12-22_d49_first_components/answers_2026-12-22_verbatim.md
@@ -21,12 +22,14 @@ items:
         alternative: 指数移動平均
   - id: R-0002
     name: RSI
-    state: implementing
+    state: usable
     expected_type: catalog_only
     dates:
       requested: "2026-12-22"
       selected: "2026-12-22"
       spec_go: "2026-12-22"
+      pr_merged: "2026-12-22"
+    questions: 22
     requests:
       - source: human
         source_id: 2026-12-22_d49_first_components/answers_2026-12-22_verbatim.md
@@ -34,13 +37,14 @@ items:
         missing: 値上がりと値下がりの勢いの比を表す指標
   - id: R-0003
     name: ボリンジャーバンド
-    state: implementing
+    state: usable
     expected_type: catalog_only
     dates:
       requested: "2026-12-22"
       selected: "2026-12-22"
       spec_go: "2026-12-22"
-    questions: 19
+      pr_merged: "2026-12-22"
+    questions: 20
     requests:
       - source: human
         source_id: 2026-12-22_d49_first_components/answers_2026-12-22_verbatim.md
@@ -48,12 +52,14 @@ items:
         missing: 移動平均の上下に、値動きのばらつきの幅だけ離して引く線
   - id: R-0004
     name: 値としきい値の比較
-    state: implementing
+    state: usable
     expected_type: catalog_only
     dates:
       requested: "2026-12-22"
       selected: "2026-12-22"
       spec_go: "2026-12-22"
+      pr_merged: "2026-12-22"
+    questions: 19
     requests:
       - source: human
         source_id: 2026-12-22_d49_first_components_spec/answers_2026-12-22_verbatim.md

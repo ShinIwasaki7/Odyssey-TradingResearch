@@ -63,6 +63,8 @@ v1 は検証戦略 A のために残す。
 |---|---|---|
 | `sma` | v1 | 単純移動平均（窓の価格を同じ重みで数える） |
 | `bollinger_bands` | v1 | ボリンジャーバンド（単純移動平均と、標準偏差の何倍か離した上下の線） |
+| `rsi` | v1 | RSI（値上がりと値下がりの勢いの比を 0〜100 で出す） |
+| `threshold_compare` | v1 | 値としきい値の比較（RSI のような 0〜100 の値を、決まった数と比べる） |
 
 **いずれの部品も NumPy を使わない**（D05 §4.1・§4.5 の末尾）。
 """
@@ -71,7 +73,7 @@ from __future__ import annotations
 
 from typing import Final
 
-from odyssey_fx.strategy.catalog.conditions import compare, dow, logic, transition
+from odyssey_fx.strategy.catalog.conditions import compare, dow, logic, threshold, transition
 from odyssey_fx.strategy.catalog.exits import (
     fixed_rr,
     trailing_exit,
@@ -86,6 +88,7 @@ from odyssey_fx.strategy.catalog.features import (
     extreme,
     extreme_both,
     fib,
+    rsi,
     sma,
     swing,
 )
@@ -142,5 +145,7 @@ INITIAL_CATALOG: Final[ComponentRegistry] = build_registry(
         # D49 の速い道の部品（契約の正本は `docs/components/` の仕様票）
         sma.REGISTRATION,
         bollinger_bands.REGISTRATION,
+        rsi.REGISTRATION,
+        threshold.REGISTRATION,
     )
 )

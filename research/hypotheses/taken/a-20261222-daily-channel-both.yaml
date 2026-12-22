@@ -1,0 +1,117 @@
+schema_version: 3
+id: "a-20261222-daily-channel-both"
+mouth: ai
+created_at: "2026-12-22T09:50:21Z"
+title: "daily-channel-both"
+symbol: USDJPY
+rule: "日足の直近 N 本（20 か 40）の高値の最大と安値の最小を日足の確定ごとに作る。一時間足の終値が日足の高値の最大を上抜けたら成行で買い、日足の安値の最小を下抜けたら成行で売る。損切りは、買いなら日足の直近 M 本（10 か 20）の安値の最小、売りなら同じ本数の高値の最大に置き、保有中は一時間足の確定ごとに、その時点で最新の同じ水準へ損切りを有利な向きにだけ動かす。利確は置かず、追従する損切りだけで出る。高値の最大と安値の最小は、日足の評価の時点の最新の足を除いて数える。"
+strategy:
+  entry_policy: {kind: "IMMEDIATE"}
+  opportunity_validity: {bindings: []}
+  components:
+    - instance_id: "entry_channel"
+      component: "extreme_price"
+      component_version: 2
+      inputs:
+        highs:
+          - "market:USDJPY/1d_ny17/bid:HIGH"
+        lows:
+          - "market:USDJPY/1d_ny17/bid:LOW"
+      parameters:
+        lookback: {type: "INT", value: 20}
+      triggers:
+        - {name: "d1", when: "bar_close", series: "USDJPY/1d_ny17/bid"}
+    - instance_id: "exit_channel"
+      component: "extreme_price"
+      component_version: 2
+      inputs:
+        highs:
+          - "market:USDJPY/1d_ny17/bid:HIGH"
+        lows:
+          - "market:USDJPY/1d_ny17/bid:LOW"
+      parameters:
+        lookback: {type: "INT", value: 10}
+      triggers:
+        - {name: "d1", when: "bar_close", series: "USDJPY/1d_ny17/bid"}
+    - instance_id: "entry_trigger"
+      component: "breakout_trigger"
+      component_version: 3
+      inputs:
+        price:
+          - "market:USDJPY/1h/bid:CLOSE"
+        upper:
+          - "output:entry_channel.upper"
+        lower:
+          - "output:entry_channel.lower"
+      triggers:
+        - {name: "h1", when: "bar_close", series: "USDJPY/1h/bid"}
+    - instance_id: "entry_order"
+      component: "market_order_intent"
+      component_version: 1
+      inputs:
+        opportunity:
+          - "output:entry_trigger.opportunity"
+      triggers:
+        - {name: "opp", when: "input_event", input_name: "opportunity"}
+    - instance_id: "initial_stop"
+      component: "level_stop_loss"
+      component_version: 3
+      inputs:
+        opportunity:
+          - "output:entry_trigger.opportunity"
+        long_level:
+          - "output:exit_channel.lower"
+        short_level:
+          - "output:exit_channel.upper"
+      triggers:
+        - {name: "opp", when: "input_event", input_name: "opportunity"}
+    - instance_id: "trailing"
+      component: "trailing_stop"
+      component_version: 2
+      inputs:
+        position:
+          - "runtime:POSITION"
+        long_level:
+          - "output:exit_channel.lower"
+        short_level:
+          - "output:exit_channel.upper"
+      triggers:
+        - {name: "h1", when: "bar_close", series: "USDJPY/1h/bid"}
+  roles:
+    trigger: "entry_trigger.opportunity"
+    order: "entry_order.intent"
+    protection: "initial_stop.protection"
+    exit: "trailing.action"
+  opportunity_concurrency:
+    max_active: 1
+    on_new_trigger: "KEEP_EXISTING"
+    on_order_accepted: "KEEP_OTHERS"
+grid:
+  axes:
+    - {instance: "entry_channel", parameter: "lookback", values: [20, 40]}
+    - {instance: "exit_channel", parameter: "lookback", values: [10, 20]}
+prediction: "取引は少なく保有は長い。勝率は低いが、長く続く流れに乗った取引が大きく伸びて小さな負けを埋める。損切りが遠いので、値幅に対する費用の割合は一時間足だけで作る形より小さい。買いと売りの両方で流れの続く時期に勝ち、向きの無い時期には抜けの失敗で負けが続く。入場の範囲の長い側では取引がさらに減り、損切りの範囲の長い側では保有が延びる。"
+inspiration: "過去のカードの比較表と分析メモで、一時間足の合図で近い損切りを置く形は費用の割合が重く、上抜けの範囲を長くすると負けが減ったという読みと、基準の戦略の宣言、部品のカタログから。日足の高値の最大と安値の最小を入場と追従の両方の水準に使い、買いと売りの両方で遅い流れを追う接続は既存の宣言に無い。"
+evidence_estimate: {frequency_band: LOW, reaches_floor: LIKELY}
+favored_regimes: ["UP_HIGH", "UP_LOW", "DOWN_HIGH", "DOWN_LOW"]
+read_scope:
+  - "rules/d25_3_1.md"
+  - "rules/d25_3_9.md"
+  - "rules/research_policy_v6.yaml"
+  - "catalog/components.json"
+  - "records/configs/strategies/baseline_breakout_both_h1_eurusd_v1.yaml"
+  - "records/configs/strategies/strategy_b_v1.yaml"
+  - "records/configs/strategies/h2_daily_uptrend_h1_ema_cross_v1.yaml"
+  - "records/research/hypotheses/queue/a-20261222-narrow-box-break.yaml"
+  - "records/research/hypotheses/taken/a-20261222-calm-atr-break.yaml"
+  - "records/research/hypotheses/done/h-20261117-daily-up-dip-turn.yaml"
+  - "analysis/c_a20261125_channel_trail_long_gbpjpy/v3/comparison.md"
+  - "analysis/c_a20261125_downtrend_break_trail_audusd/v2/comparison.md"
+  - "analysis/c_a20261215_vol_expand_channel_audjpy/v3/comparison.md"
+  - "analysis/c_a20261215_channel_band_trail_gbpusd/v2/analysis_memo.md"
+  - "analysis/c_h20261117_daily_up_dip_turn_usdjpy/v2/analysis_memo.md"
+rationale:
+  counterparty: "輸出入の企業のように、決算や社内の決まりに沿って為替の予約を入れる参加者と、これまでの値段の範囲に戻ると見て逆向きに建てる参加者が反対側になる。前者は値段より支払いや受け取りの確定を優先し、後者は金融政策の見通しの変化を遅れて認めるので、流れの途中で不利な値段を受け入れる。"
+  persistence: "政策の見通しの変化は会合や統計のたびに少しずつ値段に入り、大きな資金の持ち高の組み替えにも日数がかかるので、流れは一度に終わらない。流れを追う側は、向きの無い時期の長い負け続きと含み益の大きな吐き出しに耐える必要があり、続けられる参加者が限られる。"
+  falsification: "日足の範囲を抜けた後に、抜けた向きへの値動きが続かず範囲の中へ戻る取引が大半で、費用を引く前でも損益が正にならないとき、または利益が一度の大きな流れか片方の向きだけに頼るときは、情報がゆっくり値段に入って流れが続くという理由が当たっていない。"
+idea_kind: TREND_FOLLOWING
