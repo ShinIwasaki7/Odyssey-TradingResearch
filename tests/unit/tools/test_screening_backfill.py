@@ -543,7 +543,7 @@ def test_the_table_counts_cards_by_line_and_verdict(
     assert code == 0
     assert _cells(text, "合計", label) == ["0", "1", "0", "0", "0", "1"]
     assert sum(int(_cells(text, "合計", name)[-1]) for name in ("落ちる", "通る")) == 1
-    assert sum(line.startswith("| 版 ") for line in text.splitlines()) == 3
+    assert sum(line.startswith("| 版 ") for line in text.splitlines()) == 4
     assert "中央値 2.0 分" in text and "2.0 GiB" in text
 
 
@@ -585,18 +585,71 @@ def test_a_missing_or_malformed_ledger_row_is_no_verdict(
     assert (f"読めない行: {broken} 行" in text) == bool(broken)
 
 
-def test_an_unavailable_result_is_counted_apart(
-    bench: Bench, capsys: pytest.CaptureFixture[str], result: dict[str, Any]
-) -> None:
+def _no_values(result: dict[str, Any]) -> dict[str, Any]:
     empty = unavailable_screening(
         replace(sm.meta(), experiment_name=EXPERIMENT), rejected_trials=(), reason="SECRET-REASON"
     )
-    data = json.loads(screening_json_bytes(empty)) | {"period": result["period"]}
+    data: dict[str, Any] = json.loads(screening_json_bytes(empty))
+    return data | {"period": result["period"]}
+
+
+@pytest.mark.parametrize(
+    ("verdict", "column"),
+    [("MEETS_STANDARD", 0), ("BELOW_STANDARD", 1), (None, 4), (["x"], 4)],
+)
+def test_a_result_without_values_has_its_own_row(
+    bench: Bench,
+    capsys: pytest.CaptureFixture[str],
+    result: dict[str, Any],
+    verdict: object,
+    column: int,
+) -> None:
+    (bench.fake / "result.json").write_text(json.dumps(_no_values(result)), encoding="utf-8")
+    assert bench.run() == 0
+    bench.ledger([_finished(verdict)])
+    code, text = bench.table(capsys, "0.1,0.9")
+    assert code == 0 and "SECRET-REASON" not in text
+    assert "表に入れた 1 枚、当てられない 0 枚" in text and "- 当てられない" not in text
+    expected = ["1" if index in (column, 5) else "0" for index in range(6)]
+    # どの候補の線でも同じ枚数で、版ごとの行と合計の行の両方に出る。
+    rows = [line for line in text.splitlines() if "| 値を出せない |" in line]
+    assert len(rows) == 4
+    assert all([c.strip() for c in row.strip("|").split("|")][2:] == expected for row in rows)
+    # 3 つの分類の枚数には混ざらない。
+    for label in ("落ちる", "通る", "判定できない（件数が少ない）"):
+        assert _cells(text, "合計", label) == ["0"] * 6
+
+
+def test_a_screened_card_is_not_in_the_row_without_values(
+    bench: Bench, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert bench.run() == 0
+    _, text = bench.table(capsys)
+    assert _cells(text, "合計", "値を出せない") == ["0"] * 6
+
+
+@pytest.mark.parametrize(
+    "changed",
+    [
+        {"status": "UNAVAILABLE", "period": None},
+        {"status": "UNAVAILABLE", "experiment_name": None},
+        {"status": "UNAVAILABLE", "experiment_version": 2},
+        {"status": None},
+        {"status": "AVAILABLE"},
+    ],
+)
+def test_a_malformed_result_without_values_is_a_failure(
+    bench: Bench,
+    capsys: pytest.CaptureFixture[str],
+    result: dict[str, Any],
+    changed: dict[str, Any],
+) -> None:
+    data = _no_values(result) | changed
     (bench.fake / "result.json").write_text(json.dumps(data), encoding="utf-8")
     assert bench.run() == 0
     code, text = bench.table(capsys)
-    assert code == 0 and "前さばきが値を出せなかった 1 枚" in text
-    assert "SECRET-REASON" not in text
+    assert code == 0 and "- 当てられない: 前さばきが 2 回失敗した 1 枚" in text
+    assert _cells(text, "合計", "値を出せない") == ["0"] * 6
 
 
 def test_a_broken_result_is_not_counted_as_screened(

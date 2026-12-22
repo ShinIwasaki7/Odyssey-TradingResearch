@@ -1,4 +1,4 @@
-"""候補の線で分けた枚数と、版 1 の判定の突き合わせの表（D46 §7.3、決定 D46-N2・N16・N17・N19）。
+"""候補の線で分けた枚数と、版 1 の判定の突き合わせの表（D46 §7.3、決定 D46-N2・N17・N23 など）。
 
 出すのは枚数と、前さばきの時間・最大メモリだけ。順位・平均などの成績の数値と、カードの名前は出さない。
 分類は前さばきの計算の核（`classify_screening`）をそのまま使う（同じ定義を 2 か所に書かない）。
@@ -44,13 +44,14 @@ VERDICT_LABELS: Final = (
 )
 NO_VERDICT: Final = "判定なし"
 _COLUMNS: Final = (*(label for _, label in VERDICT_LABELS), NO_VERDICT)
-_CLASSES: Final = (
+_CLASSES: Final[tuple[tuple[ScreeningVerdict | None, str], ...]] = (
     (ScreeningVerdict.DROP, "落ちる"),
     (ScreeningVerdict.PASS, "通る"),
     (ScreeningVerdict.UNDECIDABLE, "判定できない（件数が少ない）"),
+    # 比べを作れず「出せない（理由）」で終わったカード。3 つの分類に混ぜない（決定 D46-N23）。
+    (None, "値を出せない"),
 )
 FAILED_TWICE: Final = "前さばきが 2 回失敗した"
-NO_VALUES: Final = "前さばきが値を出せなかった"
 
 
 class LineError(ValueError):
@@ -87,10 +88,16 @@ def _markdown(head: Sequence[str], rows: Sequence[Sequence[object]]) -> list[str
     ]
 
 
+def _class_of(result: DecodedScreening, line: ScreeningLine) -> ScreeningVerdict | None:
+    """この線での分類。値を出せなかった結果は、線によらず `None`（「値を出せない」の行）。"""
+    if not result.trials:
+        return None
+    return classify_screening(result.trials, ScreeningMode.DROP, line)
+
+
 def _line_table(line: ScreeningLine, rows: Sequence[_Row]) -> list[str]:
-    counts: Counter[tuple[int, ScreeningVerdict, str]] = Counter(
-        (row.policy, classify_screening(row.result.trials, ScreeningMode.DROP, line), row.verdict)
-        for row in rows
+    counts: Counter[tuple[int, ScreeningVerdict | None, str]] = Counter(
+        (row.policy, _class_of(row.result, line), row.verdict) for row in rows
     )
     policies = sorted({row.policy for row in rows})
     body: list[list[object]] = []
@@ -157,9 +164,6 @@ def build_table(repo: Path, snapshots: Path, lines: Sequence[ScreeningLine]) -> 
             else:
                 waiting += 1
             continue
-        if not result.trials:
-            unfit[NO_VALUES] += 1
-            continue
         verdict = names.get(verdicts.get((target.experiment, 1)) or "", NO_VERDICT)
         rows.append(_Row(int(setting.policy_version or 0), verdict, result))
     text = [
@@ -175,6 +179,10 @@ def build_table(repo: Path, snapshots: Path, lines: Sequence[ScreeningLine]) -> 
     text.append(
         "- 研究ポリシーの版が違うと判定の物差しが違うので、版ごとの行を分けた。合計は物差しの"
         "違う判定を足した枚数。"
+    )
+    text.append(
+        "- 「値を出せない」は、前さばきが比べを作れずに終わったカード（1 分足の系列が無いなど）。"
+        "分類の枚数に入れず、どの候補の線でも同じ枚数になる。"
     )
     text.extend(f"- 当てられない: {reason} {count} 枚" for reason, count in sorted(unfit.items()))
     if broken:
