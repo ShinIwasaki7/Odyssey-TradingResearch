@@ -336,16 +336,17 @@ def test_an_interrupt_taken_by_another_thread_during_a_launch_still_stops_that_c
 # --- 親が合図を受ける・強制終了される（E6、子の表の F3）-------------------------------------
 
 
-def _harness(tmp_path: Path, work: str, *extra: str) -> subprocess.Popen[bytes]:
+def _harness(
+    tmp_path: Path, *arguments: str, module: str = "parallel_harness"
+) -> subprocess.Popen[bytes]:
     env = {**os.environ, "PYTHONPATH": str(REPO)}
     process = subprocess.Popen(
         [
             sys.executable,
             "-m",
-            "tests.fixtures.evaluation.parallel_harness",
+            f"tests.fixtures.evaluation.{module}",
             str(tmp_path),
-            work,
-            *extra,
+            *arguments,
         ],
         cwd=REPO,
         env=env,
@@ -414,6 +415,56 @@ def test_a_second_interrupt_while_waiting_still_ends_the_children_first(tmp_path
     assert process.wait(60) == -signal.SIGTERM
     for pid in pids.values():
         assert not _alive(pid)
+
+
+@pytest.mark.parametrize("when", ["before_stopping", "while_waiting"])
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        (signal.SIGTERM, signal.SIGTERM),
+        (signal.SIGTERM, signal.SIGINT),
+        (signal.SIGINT, signal.SIGTERM),
+    ],
+)
+def test_a_second_interrupt_at_any_moment_ends_like_the_first(
+    tmp_path: Path, first: signal.Signals, second: signal.Signals, when: str
+) -> None:
+    """E6 に重ねて届いた中断は、届いた時点とスレッドによらず、子の止め方と親の終わり方を変えない。
+
+    上の試験は 2 通を外から続けて送るので、間の空き方が運しだいである。ここでは 2 通目を決まった
+    時点で必ず入れる（`parallel_second_interrupt`）。待つ秒数は落ちたときの上限で、合否の時刻の
+    合わせには使わない。
+    """
+    process = _harness(tmp_path, when, str(int(second)), module="parallel_second_interrupt")
+    pids = {variant: _pid(tmp_path, variant) for variant in Variant}
+    try:
+        process.send_signal(first)
+        assert process.wait(30) == -first
+        for pid in pids.values():
+            assert not _alive(pid)
+    finally:
+        if process.poll() is None:  # 直す前のコードで落ちたときに残さない（子は境目で終わる）
+            process.kill()
+            process.wait()
+
+
+def test_the_signal_handlers_are_restored_after_an_interrupt(tmp_path: Path) -> None:
+    """中断で終わった後、`SIGINT`・`SIGTERM` の受け手は呼ぶ前のものに戻っている。"""
+    before = {signum: signal.getsignal(signum) for signum in (signal.SIGINT, signal.SIGTERM)}
+
+    def starter(
+        context: SpawnContext, job: VariantJob, stop: Event, lock_fd: int | None
+    ) -> tuple[SpawnProcess, Connection]:
+        started = start_child(context, job, stop, lock_fd)
+        signal.raise_signal(signal.SIGINT)
+        return started
+
+    with pytest.raises(KeyboardInterrupt):
+        _run(
+            _jobs(tmp_path, parallel_jobs.wait_for_stop, parallel_jobs.wait_for_stop),
+            starter=starter,
+        )
+    assert {signum: signal.getsignal(signum) for signum in before} == before
 
 
 def test_children_stop_at_a_boundary_when_the_parent_is_killed(tmp_path: Path) -> None:
