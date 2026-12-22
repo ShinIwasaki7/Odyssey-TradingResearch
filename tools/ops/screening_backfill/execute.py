@@ -347,7 +347,8 @@ def run_all(repo: Path, snapshots: Path, machine: Machine, *, retry_failed: bool
     done = failed = skipped = unfit = 0
     targets = done_targets(repo)
     for number, target in enumerate(targets, start=1):
-        label = f"{number}/{len(targets)} {target.card_id}"
+        # 画面にカードの名前を出さない（D46 第10.3節。名前は道具の置き場の記録にだけ残る）。
+        label = f"{number} / {len(targets)} 枚目"
         if target.experiment is not None:
             directory = card_directory(repo, target.experiment)
             record = read_record(directory)

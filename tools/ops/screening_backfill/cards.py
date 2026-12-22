@@ -115,7 +115,7 @@ def _load(repo: Path, experiment: str) -> ExperimentV2:
 def read_setting(repo: Path, snapshots: Path | None, target: Target) -> Setting:
     """版 1 の実験設定を、`experiment run` と同じ読込で読んで確かめる。
 
-    `snapshots` が `None` なら価格データの有無を見ない（件数の表。結果は既にある）。
+    `snapshots` が `None` なら価格データの有無を見ない（件数の表で、結果が既にあるカード）。
     """
     if target.experiment is None:
         return Setting(None, 0, BAD_CARD)

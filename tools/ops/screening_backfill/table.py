@@ -124,8 +124,12 @@ def _measures(records: Sequence[Record]) -> list[str]:
     ]
 
 
-def build_table(repo: Path, lines: Sequence[ScreeningLine]) -> str:
-    """件数の表（Markdown）。試行台帳を読めなければ `OSError`。"""
+def build_table(repo: Path, snapshots: Path, lines: Sequence[ScreeningLine]) -> str:
+    """件数の表（Markdown）。試行台帳を読めなければ `OSError`。
+
+    結果の無いカードには、走らせる側と同じ確かめ（価格データの有無を含む）を当て、当てられない理由を
+    数える（決定 D46-N2）。結果のあるカードは、価格データが後で無くなっても表に残す。
+    """
     verdicts, broken = latest_verdicts((repo / TRIAL_LEDGER).read_bytes())
     names = dict(VERDICT_LABELS)
     rows: list[_Row] = []
@@ -148,6 +152,8 @@ def build_table(repo: Path, lines: Sequence[ScreeningLine]) -> str:
         if result is None:
             if record is not None and record.state == FAILED:
                 unfit[FAILED_TWICE] += 1
+            elif (problem := read_setting(repo, snapshots, target).problem) is not None:
+                unfit[problem] += 1
             else:
                 waiting += 1
             continue

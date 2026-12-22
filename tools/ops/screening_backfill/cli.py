@@ -98,11 +98,11 @@ def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="python -m tools.ops.screening_backfill")
     commands = parser.add_subparsers(dest="command", required=True)
     run = commands.add_parser("run", help="終わったカードに前さばきを 1 枚ずつ当てる")
-    run.add_argument("--snapshots", type=Path, default=None, help="価格データの根")
     run.add_argument("--retry-failed", action="store_true", help="2 回失敗したカードも走らせ直す")
     table = commands.add_parser("table", help="候補の線で分けた枚数の表を作る")
     table.add_argument("--lines", required=True, help="候補の線（順位の境。例: 0.25,0.5）")
     for item in (run, table):
+        item.add_argument("--snapshots", type=Path, default=None, help="価格データの根")
         item.add_argument("--repo-root", type=Path, default=REPO, help="主の作業場所の根")
     return parser
 
@@ -113,15 +113,15 @@ def main(argv: Sequence[str] | None = None, *, machine: Machine | None = None) -
     except SystemExit as exc:
         return 2 if exc.code else 0
     repo: Path = args.repo_root.resolve()
+    snapshots = (args.snapshots or repo / "data" / "snapshots").resolve()
     if args.command == "run":
-        snapshots = (args.snapshots or repo / "data" / "snapshots").resolve()
         return _run(repo, snapshots, machine or _machine(repo), args.retry_failed)
     try:
         lines = parse_lines(args.lines)
     except LineError as exc:
         return _fail(str(exc), 2)
     try:
-        text = build_table(repo, lines)
+        text = build_table(repo, snapshots, lines)
     except OSError as exc:
         return _fail(f"止めた: 試行台帳か結果を読めない（{exc.strerror}）", 1)
     print(text, end="")

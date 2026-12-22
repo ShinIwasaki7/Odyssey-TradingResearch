@@ -171,9 +171,12 @@ class Bench:
     def run(self, *more: str) -> int:
         return main(["run", "--repo-root", str(self.root), *more], machine=self.machine())
 
-    def table(self, capsys: pytest.CaptureFixture[str], lines: str = "0.5") -> tuple[int, str]:
-        capsys.readouterr()
-        code = main(["table", "--repo-root", str(self.root), "--lines", lines])
+    def table(
+        self, capsys: pytest.CaptureFixture[str], lines: str = "0.5", *more: str
+    ) -> tuple[int, str]:
+        before = capsys.readouterr()
+        self.said.extend([before.out, before.err])
+        code = main(["table", "--repo-root", str(self.root), "--lines", lines, *more])
         captured = capsys.readouterr()
         return code, captured.out + captured.err
 
@@ -319,10 +322,74 @@ def test_an_unreadable_card_is_counted_not_run(
     assert code == 0 and "- 当てられない: カードのファイルを読めない 1 枚" in text
 
 
-def test_missing_prices_are_not_run(bench: Bench) -> None:
-    shutil.rmtree(bench.root / "data")
+@pytest.mark.parametrize("left", ["nothing", "manifest", "a file"])
+def test_missing_prices_are_counted_not_run(
+    bench: Bench, capsys: pytest.CaptureFixture[str], left: str
+) -> None:
+    root = bench.root / "data" / "snapshots"
+    for path in list(root.rglob("bars.parquet")):
+        path.unlink()
+        if left == "manifest":
+            (path.parent / "manifest.json").write_bytes(b"{")
+    if left != "manifest":
+        shutil.rmtree(root)
+    if left == "a file":
+        root.write_bytes(b"\xff")
     assert bench.run() == 0
     assert bench.calls == [] and any("価格データが手元に無い" in text for text in bench.said)
+    code, text = bench.table(capsys)
+    assert code == 0 and "- 当てられない: 価格データが手元に無い 1 枚" in text
+    assert "まだ当てていない 0 枚" in text
+
+
+def test_a_result_stays_in_the_table_after_the_prices_are_gone(
+    bench: Bench, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert bench.run() == 0
+    shutil.rmtree(bench.root / "data")
+    code, text = bench.table(capsys)
+    assert code == 0 and "表に入れた 1 枚、当てられない 0 枚" in text
+
+
+def test_the_table_looks_at_the_given_prices(
+    bench: Bench, capsys: pytest.CaptureFixture[str]
+) -> None:
+    other = bench.root / "elsewhere"
+    (bench.root / "data" / "snapshots").rename(other)
+    code, text = bench.table(capsys, "0.5", "--snapshots", str(other))
+    assert code == 0 and "まだ当てていない 1 枚" in text
+
+
+def test_a_result_with_an_unreadable_setting_is_counted_apart(
+    bench: Bench, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert bench.run() == 0
+    _config(bench).write_bytes(b"a: [")
+    code, text = bench.table(capsys)
+    assert code == 0 and "- 当てられない: 版 1 の実験設定を読めない 1 枚" in text
+
+
+@pytest.mark.parametrize("step", ["ok", "fail", "no config", "bad card", "bad state"])
+def test_no_output_names_a_card(
+    bench: Bench, capsys: pytest.CaptureFixture[str], step: str
+) -> None:
+    done = bench.root / "research" / "hypotheses" / "done" / f"{CARD.card_id}.yaml"
+    if step == "no config":
+        _config(bench).unlink()
+    elif step == "bad card":
+        done.write_bytes(b"a: [")
+    elif step == "bad state":
+        bench.state([_card("C4")]).card_path("h-20261201-x").write_bytes(b"{")
+    else:
+        bench.plan(step)
+    bench.run()
+    bench.run()
+    _, table = bench.table(capsys)
+    shown = "\n".join([*bench.said, table])
+    for word in (CARD.card_id, EXPERIMENT, "h-20261201-x"):
+        assert word not in shown
+    if step in ("ok", "fail"):
+        assert "1 / 1 枚目: 走らせる" in bench.said
 
 
 def test_another_period_is_not_run(bench: Bench, monkeypatch: pytest.MonkeyPatch) -> None:
