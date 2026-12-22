@@ -97,7 +97,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: [alternate]
+        mode: [alternate, weights]
         shard: [1, 2, 3]
     steps:
       - name: Check out
