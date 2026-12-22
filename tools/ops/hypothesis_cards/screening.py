@@ -60,6 +60,7 @@ from odyssey_fx.strategy.catalog.initial import INITIAL_CATALOG
 from odyssey_fx.strategy.catalog.registry import ContractKey
 from odyssey_fx.strategy.compiler.compiled import CompiledStrategy, CompileSucceeded
 from odyssey_fx.strategy.compiler.validate import compile_strategy
+from odyssey_fx.strategy.declarations.refs import RuntimeTarget
 from tools.ops.hypothesis_cards.card import Card, CardFormatError, parse_card
 from tools.ops.hypothesis_cards.changes import (
     CHANGE_OUT_OF_RULES,
@@ -271,13 +272,31 @@ def _instance_of(reference: object) -> str:
     return instance if port else ""
 
 
+def _source_instance(source: object) -> str | None:
+    """入力の参照元 1 つが指す使用箇所の名前。
+
+    部品の出力でなければ（市場データ・実行時の文脈）`None`、読込が受けない書き方（接頭辞の
+    書き間違いなど。D04 §4.3 の 3 区分の外）なら空文字列。
+    """
+    if not isinstance(source, str):
+        return ""
+    kind, _, body = source.partition(":")
+    if kind == "output":
+        return _instance_of(body)
+    if kind == "market" and ":" in body:
+        return None
+    if kind == "runtime" and body in {target.value for target in RuntimeTarget}:
+        return None
+    return ""
+
+
 def _unconnected_components(strategy: Mapping[str, Any]) -> list[str]:
     """検査 5b（第3.5.1節）: どの役割にも、取引機会を有効に保つ条件にもつながらない部品。
 
     役割と有効に保つ条件の接続元の部品から、部品の入力を接続元へ遡り、着かなかった部品を宣言の順に
     返す。見るのは部品の単位のつながりだけ（仮置き 42）。接続そのものが壊れた戦略（宣言に無い名前を
-    指す・接続が輪になる・参照の形でない）には当てず空を返す。そのような戦略は、読込か接続の
-    確かめ（検査 7）が必ず落とす（仮置き 40）。
+    指す・接続が輪になる・参照の接頭辞や形の書き間違い）には当てず空を返す。そのような戦略は、
+    読込か接続の確かめ（検査 7）が必ず落とす（仮置き 40）。
     """
     body = thaw(strategy)
     listed = body["components"]
@@ -292,10 +311,10 @@ def _unconnected_components(strategy: Mapping[str, Any]) -> list[str]:
         if not isinstance(inputs, dict):
             return []
         wiring[instance] = {
-            _instance_of(source.removeprefix("output:"))
+            name
             for sources in inputs.values()
             for source in (sources if isinstance(sources, list) else [sources])
-            if isinstance(source, str) and source.startswith("output:")
+            if (name := _source_instance(source)) is not None
         }
     bindings = body["opportunity_validity"].get("bindings") or []
     if not isinstance(bindings, list):

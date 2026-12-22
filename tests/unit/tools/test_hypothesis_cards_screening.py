@@ -260,6 +260,9 @@ def test_a_component_that_only_keeps_the_opportunity_valid_is_connected() -> Non
     "broken",
     [
         {"component": 3, "inputs": {"level": ["output:slow_emaa.value"]}},
+        {"component": 3, "inputs": {"level": ["ouput:slow_ema.value"]}},
+        {"component": 3, "inputs": {"level": ["slow_ema.value"]}},
+        {"component": 3, "inputs": {"level": ["runtime:slow_ema.value"]}},
         {"component": 0, "inputs": {"prices": ["output:entry_trigger.opportunity"]}},
         {"component": -1, "inputs": {"prices": ["output:missing.value"]}},
         {"component": -1, "inputs": {"prices": ["output:idle_ema.value"]}},
@@ -270,8 +273,8 @@ def test_a_component_that_only_keeps_the_opportunity_valid_is_connected() -> Non
     ],
 )
 def test_broken_wiring_is_left_to_check_seven(broken: dict[str, Any]) -> None:
-    """接続そのものが壊れた戦略（無い名前・輪・参照の形でない）は、つながない部品があっても 5b で
-    なく 7 で落ちる（仮置き 40）。"""
+    """接続そのものが壊れた戦略（無い名前・輪・参照の接頭辞や形の書き間違い）は、つながない部品が
+    あっても 5b でなく 7 で落ちる（仮置き 40）。"""
     data = _with_components(_ema("idle_ema"))
     strategy = data["strategy"]
     if "component" in broken:
