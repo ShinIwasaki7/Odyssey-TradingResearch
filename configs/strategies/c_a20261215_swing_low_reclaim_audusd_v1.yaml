@@ -1,0 +1,120 @@
+# generated-by: research_runner card=a-20261215-swing-low-reclaim card_sha256=292b0bee18fcaf157966a0c7ae8a2d57823d79d94a6175cf7e72379e62d1519f generator=097c25352954834d3e41e21fd0518c8f3bbd046b2f44ee8fc6b73dcaf7d1a7f0
+# 順 11 の実行器が仮説カード a-20261215-swing-low-reclaim から生成した戦略の宣言（D25 §3.8）。
+# 手で直さない（CI がカードから作り直してバイト単位で一致を確かめる。D25 §3.4）。
+# 成績の数値を書かない。
+
+schema_version: 1
+strategy_id: "c_a20261215_swing_low_reclaim_audusd"
+version: 1
+entry_policy:
+  kind: "IMMEDIATE"
+opportunity_validity:
+  bindings: []
+components:
+  - instance_id: "h1_swing"
+    component: "swing_points"
+    component_version: 1
+    inputs:
+      highs: ["market:AUDUSD/1h/bid:HIGH"]
+      lows: ["market:AUDUSD/1h/bid:LOW"]
+    parameters:
+      strength:
+        type: "INT"
+        value: 2
+      window_bars:
+        type: "INT"
+        value: 240
+    triggers:
+      - name: "h1"
+        when: "bar_close"
+        series: "AUDUSD/1h/bid"
+  - instance_id: "h1_atr"
+    component: "atr"
+    component_version: 1
+    inputs:
+      highs: ["market:AUDUSD/1h/bid:HIGH"]
+      lows: ["market:AUDUSD/1h/bid:LOW"]
+      closes: ["market:AUDUSD/1h/bid:CLOSE"]
+    parameters:
+      period:
+        type: "INT"
+        value: 14
+      window_bars:
+        type: "INT"
+        value: 56
+    triggers:
+      - name: "h1"
+        when: "bar_close"
+        series: "AUDUSD/1h/bid"
+  - instance_id: "stop_level"
+    component: "buffered_level"
+    component_version: 1
+    inputs:
+      level: ["output:h1_swing.low_since_high"]
+      offset: ["output:h1_atr.value"]
+    parameters:
+      multiplier:
+        type: "FLOAT"
+        value: 0.5
+      side:
+        type: "STR"
+        value: "BELOW"
+    triggers:
+      - name: "h1"
+        when: "bar_close"
+        series: "AUDUSD/1h/bid"
+  - instance_id: "entry_trigger"
+    component: "breakout_trigger"
+    component_version: 1
+    inputs:
+      price: ["market:AUDUSD/1h/bid:CLOSE"]
+      level: ["output:h1_swing.last_low"]
+    parameters:
+      direction:
+        type: "STR"
+        value: "LONG"
+    triggers:
+      - name: "h1"
+        when: "bar_close"
+        series: "AUDUSD/1h/bid"
+  - instance_id: "entry_order"
+    component: "market_order_intent"
+    component_version: 1
+    inputs:
+      opportunity: ["output:entry_trigger.opportunity"]
+    triggers:
+      - name: "opp"
+        when: "input_event"
+        input_name: "opportunity"
+  - instance_id: "initial_stop"
+    component: "level_stop_loss"
+    component_version: 1
+    inputs:
+      opportunity: ["output:entry_trigger.opportunity"]
+      level: ["output:stop_level.level"]
+    triggers:
+      - name: "opp"
+        when: "input_event"
+        input_name: "opportunity"
+  - instance_id: "take_profit"
+    component: "fixed_rr_take_profit"
+    component_version: 1
+    inputs:
+      position: ["runtime:POSITION"]
+    parameters:
+      reward_risk:
+        type: "FLOAT"
+        value: 1.5
+    triggers:
+      - name: "filled"
+        when: "runtime_event"
+        event: "POSITION_OPENED"
+roles:
+  trigger: "entry_trigger.opportunity"
+  order: "entry_order.intent"
+  protection: "initial_stop.protection"
+  exit: "take_profit.action"
+opportunity_concurrency:
+  max_active: 1
+  on_new_trigger: "KEEP_EXISTING"
+  on_order_accepted: "KEEP_OTHERS"
