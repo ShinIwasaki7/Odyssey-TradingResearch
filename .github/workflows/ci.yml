@@ -55,6 +55,12 @@ jobs:
       - name: import contracts
         run: uv run lint-imports
 
+      - name: CPU no kousei (keisoku)
+        run: |
+          lscpu
+          nproc
+          grep -E 'model name|siblings|cpu cores' /proc/cpuinfo | sort | uniq -c
+
       # テストは 4 並列で走らせる（D52 第3節）。並列の道具（pytest-xdist・execnet）は CI のこの段だけで
       # 重ね、uv.lock と開発用の依存には足さない（足すと以後の run の識別子がすべて変わる。D52 の
       # 決定 1）。配り方はファイル単位（loadfile）。働き手の数 4 は機械の CPU の数に合わせた固定の値
@@ -84,3 +90,49 @@ jobs:
             narrow=("--narrow-to-changes=HEAD^1:$PR_BRANCH")
           fi
           uv run --frozen --with pytest-xdist==3.9.0 --with execnet==2.1.2 pytest -n 4 --dist loadfile --durations=25 "${narrow[@]}"
+
+  split:
+    name: split ${{ matrix.mode }} ${{ matrix.shard }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [alternate]
+        shard: [1, 2, 3]
+    steps:
+      - name: Check out
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v10.1.0
+        with:
+          enable-cache: true
+
+      - name: Install Python 3.12.13
+        run: uv python install 3.12.13
+
+      - name: Sync dependencies
+        run: uv sync --frozen
+
+      - name: CPU no kousei (keisoku)
+        run: |
+          lscpu
+          nproc
+          grep -E 'model name|siblings|cpu cores' /proc/cpuinfo | sort | uniq -c
+
+      - name: pytest
+        env:
+          PR_BRANCH: ${{ github.head_ref }}
+          MODE: ${{ matrix.mode }}
+          SHARD: ${{ matrix.shard }}
+        run: |
+          uv run --frozen python .github/measure_split/split.py "$MODE" "$SHARD" > "$RUNNER_TEMP/files.txt"
+          mapfile -t files < "$RUNNER_TEMP/files.txt"
+          echo "この台のファイル: ${#files[@]}"
+          uv run --frozen --with pytest-xdist==3.9.0 --with execnet==2.1.2 pytest -n 4 --dist loadfile --durations=25 "--narrow-to-changes=HEAD^1:$PR_BRANCH" -o junit_family=xunit1 "--junitxml=$RUNNER_TEMP/junit.xml" "${files[@]}"
+
+      - name: file times
+        if: always()
+        run: uv run --frozen python .github/measure_split/split.py report "$RUNNER_TEMP/junit.xml"
