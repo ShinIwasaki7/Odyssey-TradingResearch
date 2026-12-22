@@ -1,0 +1,29 @@
+schema_version: 1
+experiment_id: "baseline_breakout_both_h1_audusd_p6_d1_b4144c6e"
+key:
+  symbol: "AUDUSD"
+  research_policy_version: 6
+  snapshots:
+    standard: "07362e2223e99b24030b61433c0cc6a78c1a34cbbe9708e1cc04adb744bfe75d"
+    candidate: "b9d213ea6fd957a5d317b33c3472ef3c72a0292d0fed77a4b0003cbf65b074b1"
+  definition: "breakout_both_h1"
+  definition_version: 1
+definition:
+  path: "configs/baselines/breakout_both_h1_v1.yaml"
+  sha256: "546e59a475a7967476c82ee8445a6f6e51d68a2ba34be4940953b5ee5883df29"
+strategy:
+  path: "configs/strategies/baseline_breakout_both_h1_audusd_v1.yaml"
+  sha256: "58f73b6ed280de6a28bc260527763bc2db18a73425eba833eedf2d299a502a1c"
+code_commit: "c52ab681451d72ddbf3d12ee9f379f138fb1697e"
+generator_digest: "55538298d0dc5b295049720fd4de5f5ae622006441183a1a144046f6a01de6fc"
+generated:
+  - path: "configs/experiments/baseline_breakout_both_h1_audusd_p6_d1_b4144c6e.yaml"
+    sha256: "fb2a32abf05e225759522f9084721afa9decb23e724dd9614631e1b06052017d"
+checks:
+  load: "PASS"
+  compile: "PASS"
+  prepare: "PASS"
+  trial_count: 4
+  rejected_count: 0
+  seconds: 483
+  max_rss_bytes: 5834932224
