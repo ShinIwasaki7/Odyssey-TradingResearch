@@ -98,6 +98,7 @@ tools: Read, Glob, Grep, Write
 - `rule`: 何を見て、いつ入り、いつ出るか。文の中の数は、`strategy` のパラメータか `grid` の値に現れる数だけ。
 - `strategy`: 戦略の宣言の本体（`entry_policy`・`opportunity_validity`・`components`・`roles`・`opportunity_concurrency`）。
   部品は `catalog/` にあるものだけ。履歴窓は日足 60 本以下。格子の軸のパラメータの値は格子の先頭の値。
+  置いた部品は、必ずどれかの役割か、取引機会を有効に保つ条件につなぐ。使わない部品は置かない。
 - `grid.axes`: 探索する軸（`{instance, parameter, values}` の並び）。試行は 4〜6（決定 99）。
 - `prediction`: 数字を含まない予想。`inspiration`: 数字を含まない着想の元（読んだものの種類）。
 - `evidence_estimate`: `{frequency_band: LOW/MEDIUM/HIGH, reaches_floor: LIKELY/UNSURE/UNLIKELY}`
