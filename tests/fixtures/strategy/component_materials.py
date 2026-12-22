@@ -302,6 +302,11 @@ def _ema_inputs(series: Sequence[GuardBar], t: int) -> ResolvedInputs | None:
     return _windows(series, t, 8, {"prices": "close"})
 
 
+def _close_window_of_four(series: Sequence[GuardBar], t: int) -> ResolvedInputs | None:
+    """単純移動平均・ボリンジャーバンド: 今の足を含む 4 本の終値。"""
+    return _windows(series, t, 4, {"prices": "close"})
+
+
 def _extreme_v1(series: Sequence[GuardBar], t: int) -> ResolvedInputs | None:
     """高値の最大（v1）: 今の足を除いた 4 本の高値（契約の `exclude_latest_bars=1`）。"""
     return _windows(series, t, 4, {"prices": "high"}, exclude_latest=1)
@@ -447,6 +452,9 @@ MATERIALS: Final[Mapping[ContractKey, Material]] = {
     _key("atr", 1): Material(
         _params(int_param("period", 3), int_param("window_bars", 6)), _atr_inputs
     ),
+    _key("bollinger_bands", 1): Material(
+        _params(int_param("period", 4), ratio_param("multiplier", "2.0")), _close_window_of_four
+    ),
     _key("breakout_trigger", 1): Material(_params(str_param("direction", "LONG")), _breakout_long),
     _key("breakout_trigger", 2): Material(
         _params(str_param("direction", "SHORT")), _breakout_short
@@ -498,6 +506,7 @@ MATERIALS: Final[Mapping[ContractKey, Material]] = {
     _key("permission_from_condition", 2): Material({}, _permission),
     _key("price_compare", 1): Material(_params(str_param("operator", "GT")), _compare),
     _key("price_compare", 2): Material(_params(str_param("operator", "LE")), _compare),
+    _key("sma", 1): Material(_params(int_param("period", 4)), _close_window_of_four),
     _key("swing_points", 1): Material(
         _params(int_param("strength", 1), int_param("window_bars", 12)), _swing_windows
     ),
