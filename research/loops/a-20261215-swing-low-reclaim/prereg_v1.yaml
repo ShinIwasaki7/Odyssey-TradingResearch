@@ -1,0 +1,29 @@
+schema_version: 1
+card: "a-20261215-swing-low-reclaim"
+version: 1
+experiment_id: "c_a20261215_swing_low_reclaim_audusd"
+card_sha256: "292b0bee18fcaf157966a0c7ae8a2d57823d79d94a6175cf7e72379e62d1519f"
+change_sha256: null
+generator_digest: "097c25352954834d3e41e21fd0518c8f3bbd046b2f44ee8fc6b73dcaf7d1a7f0"
+generated:
+  - path: "configs/experiments/c_a20261215_swing_low_reclaim_audusd.yaml"
+    sha256: "8276c8a53915d6e34cbd423e0b68073132cf8a8200c4870b344e25a1f6904068"
+  - path: "configs/strategies/c_a20261215_swing_low_reclaim_audusd_v1.yaml"
+    sha256: "efa4d790c7d62f72d589b25a2911680dbac1cd6144c4079e7956697ed130d195"
+checks:
+  load: "PASS"
+  compile: "PASS"
+  prepare: "PASS"
+  trial_count: 4
+  rejected_count: 0
+  seconds: 339
+  max_rss_bytes: 7027523584
+screening:
+  path: "configs/runner/screening.yaml"
+  commit: "54da8561c4d00341f59afd9633e7f7573503a8bf"
+  sha256: "b5681c127b87875335966532c75c61be70d9540a80f3deaa4d06100b9891c9ad"
+  settings:
+    enabled: false
+    mode: "display_only"
+    line: null
+    screening_version: 1
