@@ -153,6 +153,12 @@ from tools.ops.hypothesis_cards.card import (
     parse_card,
 )
 from tools.ops.hypothesis_cards.repo import CARD_PLACES, HYPOTHESES_DIR
+from tools.ops.research_runner.screening import (
+    ARTIFACT_JSON,
+    ARTIFACT_MD,
+    SCREENING_DIR,
+    is_dropped,
+)
 from tools.ops.research_runner.workcopy import fetched_at
 from tools.viewer.card_states import RUNNING, UNREADABLE, WAITING, RunnerCard, runner_cards
 from tools.viewer.diagnostics_data import DiagnosticsCache, cache_path, read_version_diagnostics
@@ -473,11 +479,41 @@ def net_signs(outcome: Mapping[str, Any]) -> tuple[int | None, ...]:
     return tuple(found)
 
 
+#: 前さばきで終えた版の状態の文（D46 §9.2、決定 D46-P22）。
+SCREENED_OUT_LABEL = "前さばきで終えた（未実行）"
+_SCREENING_SECTION = "## 前さばき（判定に使わない）"
+
+
+def _screened_out_report(directory: Path, name: str) -> Document | None:
+    """前さばきで落ちた版 1 の「結果」（`screening.md`。決定 D46-P22・D46-N8）。落ちていなければ
+    `None`。呼ぶ側が、カードが終わっていることと、版 1 が走っていないことを先に確かめる。"""
+    place = directory / SCREENING_DIR
+    try:
+        if not is_dropped((place / ARTIFACT_JSON).read_bytes(), name):
+            return None
+    except OSError:
+        return None
+    try:
+        lines = (place / ARTIFACT_MD).read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeDecodeError):
+        lines = ["", "前さばきの結果を表示できない（`screening.md` を読めない）。"]
+    if lines and lines[0].startswith("# "):
+        lines = lines[1:]
+    # 1 つの節にまとめて出すので、中の見出しを 1 段下げる。
+    body = [f"#{line}" if line.startswith("## ") else line for line in lines]
+    return convert("\n".join([_SCREENING_SECTION, *body]))
+
+
 def _registered_versions(
-    repo_root: Path, names: set[str], seen: set[tuple[str, int]]
+    repo_root: Path,
+    names: set[str],
+    seen: set[tuple[str, int]],
+    experiments_root: Path,
+    ended: Collection[str],
 ) -> list[VersionView]:
     """まだ走らせていない版（実験設定だけがある版）を集める。対象は `names` の実験だけ（既に実行の
-    ある実験名と、カードの実験の名前）。"""
+    ある実験名と、カードの実験の名前）。`ended` は終わったカードの実験の名前で、版 1 が前さばきで
+    落ちていれば「結果」に前さばきの表を出す（D46 §9.2）。"""
     found: list[VersionView] = []
     for path in sorted((repo_root / "configs" / "experiments").glob("*.yaml")):
         text = path.read_text(encoding="utf-8")
@@ -492,12 +528,18 @@ def _registered_versions(
             continue
         strategy_rel = str(data.get("strategy", ""))
         strategy_text = _read_text(repo_root / strategy_rel) or ""
+        report = (
+            _screened_out_report(experiments_root / str(name) / "v1", str(name))
+            if version == 1 and name in ended
+            else None
+        )
         found.append(
             VersionView(
                 name=str(name),
                 version=version,
                 status="registered",
-                status_label="事前登録のみ（未実行）",
+                status_label=("事前登録のみ（未実行）" if report is None else SCREENED_OUT_LABEL),
+                report=report,
                 experiment=data,
                 experiment_text=text,
                 strategy=_load_yaml(strategy_text, strategy_rel) if strategy_text else None,
@@ -527,6 +569,7 @@ def collect(
     readback_root: Path | None = None,
     *,
     also: Collection[str] = (),
+    ended: Collection[str] = (),
     cards_dir: Path | None = None,
     diagnostics_cache: DiagnosticsCache | None = None,
 ) -> list[ExperimentView]:
@@ -536,7 +579,8 @@ def collect(
     `None` なら控えを使わずに毎回読む）。
 
     事前登録だけの版は、走らせた版のある実験と、`also` の名前の実験（待ち・進行中・終わったカードの
-    実験の名前。D43 §5.3 の (b)・(c)）の分を集める。
+    実験の名前。D43 §5.3 の (b)・(c)）の分を集める。`ended` は終わったカードの実験の名前（前さばきで
+    終えた版の「結果」に使う。D46 §9.2）。
     """
     where = cards_dir or (readback_root or runs_root) / READBACK_DIR
     experiments: dict[str, ExperimentView] = {}
@@ -547,7 +591,7 @@ def collect(
         view = _run_version(directory, diagnostics_cache)
         experiments.setdefault(view.name, ExperimentView(view.name)).versions.append(view)
     seen = {(view.name, view.version) for exp in experiments.values() for view in exp.versions}
-    for view in _registered_versions(repo_root, set(experiments) | set(also), seen):
+    for view in _registered_versions(repo_root, set(experiments) | set(also), seen, base, ended):
         experiments.setdefault(view.name, ExperimentView(view.name)).versions.append(view)
     for exp in experiments.values():
         exp.versions = [_with_readback(view, where) for view in exp.versions]
@@ -2007,9 +2051,19 @@ def collect_screen(
     cards = read_cards(main)
     runner = runner_cards(main / "runs" / "runner" / "state")
     names = card_experiments(cards, runner)
+    ended = {
+        name
+        for name, card_id in names.items()
+        if card_id in cards and cards[card_id].place == "done"
+    }
     where = cards_dir or (readback_root or runs_root) / READBACK_DIR
     experiments = collect(
-        runs_root, repo_root, also=set(names), cards_dir=where, diagnostics_cache=diagnostics_cache
+        runs_root,
+        repo_root,
+        also=set(names),
+        ended=ended,
+        cards_dir=where,
+        diagnostics_cache=diagnostics_cache,
     )
     strategies, fallback = build_strategies(experiments, cards, runner, where)
     return Screen(strategies, fallback)

@@ -82,6 +82,12 @@ from odyssey_fx.evaluation.adapters.report import (
     spread_material_note,
     write_report_text,
 )
+from odyssey_fx.evaluation.adapters.screening_artifact import (
+    SCREENING_JSON_NAME,
+    SCREENING_MARKDOWN_NAME,
+    StoredScreening,
+    read_stored_screening,
+)
 from odyssey_fx.evaluation.application.evaluate_run import equity_points
 from odyssey_fx.evaluation.application.manifest import EvaluationTable, RunEvaluationId
 from odyssey_fx.evaluation.application.ports import (
@@ -693,6 +699,8 @@ class _Inputs:
     trade_diagnostics: TradeDiagnosticsReport | str | None = None
     #: 基準との比べの成果物（結末記録のダイジェストと照合済み。表示できなければ理由。D45 §7.1）。
     baseline_comparison: BaselineComparisonReport | str | None = None
+    #: 前さばきの結果（標準の組だけ。無ければ `None`、表示できなければ理由。D46 §9.1）。
+    screening: StoredScreening | str | None = None
 
     @property
     def purpose(self) -> StandardPurpose:
@@ -2817,9 +2825,42 @@ _INDEPENDENT_RUN_NOTE: Final = (
 )
 
 
+def _screening_lines(inputs: _Inputs) -> list[str]:
+    """順9 の小見出し「前さばき（判定に使わない）」（D46 §9.1・§9.2、決定 D46-P18・D46-N3〜N6）。
+
+    結果がある版の標準の組だけに出す（無ければ何も書かない）。`screening.md` の表をそのまま写し、
+    題を外して見出しの段だけを下げる。計算し直さない。
+    """
+    stored = inputs.screening
+    if stored is None:
+        return []
+    lines = ["", "### 前さばき（判定に使わない）", ""]
+    if isinstance(stored, str):
+        return [*lines, f"前さばきの結果を表示できない（{stored}）"]
+    lines.extend(
+        [
+            f"- 結果のファイルの要約値（SHA-256）: {_code(SCREENING_JSON_NAME)}"
+            f" {_code(stored.json_sha256)}、{_code(SCREENING_MARKDOWN_NAME)}"
+            f" {_code(stored.markdown_sha256)}",
+            "",
+        ]
+    )
+    body = stored.markdown.splitlines()
+    if body and body[0].startswith("# "):
+        body = body[1:]
+    for line in body:
+        marks = len(line) - len(line.lstrip("#"))
+        if 1 <= marks <= 6 and line[marks : marks + 1] == " ":
+            line = "#" * min(marks + 3, 6) + line[marks:]
+        lines.append(line)
+    while lines[-1] == "":
+        lines.pop()
+    return lines
+
+
 def _diagnosis_lines(inputs: _Inputs) -> list[str]:
     if inputs.rejected:
-        return [_NOT_SEARCHED]
+        return [_NOT_SEARCHED, *_screening_lines(inputs)]
     lines = ["判定には使わない表示である（D09 §8・§7.10）。", ""]
     if inputs.stopped:
         lines.append(f"頑健性の表（fold 間のばらつき・近傍）: {_STOPPED}。頑健性の表は出さない。")
@@ -2848,6 +2889,8 @@ def _diagnosis_lines(inputs: _Inputs) -> list[str]:
     # 基準との比べは取引の診断の後、局面の前に置く（D45 §7.1、仮置き 7 の決定。実装 A-3）。
     lines.extend(["", "### 基準との比べ（判定に使わない）", ""])
     lines.extend(_baseline_lines(inputs))
+    # 前さばきは基準との比べの後、局面の前に置く（決定 D46-N4）。
+    lines.extend(_screening_lines(inputs))
     if inputs.regimes is not None and not inputs.stopped:
         lines.extend(["", "### 局面（判定に使わない）", ""])
         lines.extend(_regime_lines(inputs.regimes))
@@ -4215,6 +4258,11 @@ def build_search_report(
         else trial_ledger.read,
     )
     standing = policy_standing(manifest.research_policy_ref, standard.purpose, registry)
+    screening = read_stored_screening(
+        directory,
+        experiment_name=manifest.experiment_name,
+        experiment_version=manifest.experiment_version,
+    )
 
     def inputs_of(variant: Variant) -> _Inputs:
         starts, runs = records[variant]
@@ -4267,6 +4315,7 @@ def build_search_report(
             regimes=_regimes_of(directory, outcome, variant, standard, roots),
             trade_diagnostics=_trade_diagnostics_of(directory, outcome, variant, roots),
             baseline_comparison=_baseline_comparison_of(directory, outcome, variant, roots),
+            screening=screening if variant is Variant.STANDARD else None,
         )
 
     report = _Report(variants=Paired.build(inputs_of))

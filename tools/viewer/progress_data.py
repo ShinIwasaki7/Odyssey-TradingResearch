@@ -31,7 +31,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterator, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -51,6 +51,7 @@ from tools.ops.research_runner.compute import (
 )
 from tools.ops.research_runner.intake import mouth_limits, mouth_of_card
 from tools.ops.research_runner.resources import MAX_SLOTS
+from tools.ops.research_runner.screening import VERDICT_DROP
 from tools.ops.research_runner.state import (
     CardPhase,
     CardState,
@@ -93,7 +94,7 @@ BANDS: Final = ("準備", "実行", "記録・分析", "審査", "終わり")
 _BAND_OF: Final[Mapping[CardPhase, int]] = {
     CardPhase.C1: 0,
     CardPhase.C2: 0,
-    # 前さばき（D46 §8.2）は版 1 の起動の前なので「準備」に数える（表示の細部は D46 の実装 PR 5）。
+    # 前さばき（D46 §8.2）は版 1 の起動の前なので「準備」に数える（決定 D46-L12）。
     CardPhase.CS1: 0,
     CardPhase.CS2: 0,
     CardPhase.C3: 0,
@@ -312,6 +313,8 @@ class Finished:
     at: datetime
     symbol: str = ""
     place: str | None = None
+    #: 前さばきで落ちて終わったか（D46 §9.2、決定 D46-P22・D46-N8）。
+    screened_out: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -439,11 +442,40 @@ def _finished(paths: Paths) -> list[Finished]:
     return found[:RECENT_FINISHED]
 
 
+def _screened_out(card: CardState) -> bool:
+    """前さばきで落ちて終わったカードか: 終わり・記録の分類が「落とす」・版 1 が走っていない
+    （決定 D46-N8）。落とす線はまだ無いので、いまは当たるカードが無い。"""
+    screening = card.screening if isinstance(card.screening, Mapping) else {}
+    result = screening.get("result")
+    run = card.run if isinstance(card.run, Mapping) else {}
+    return (
+        card.phase_enum is CardPhase.C14
+        and card.version == 1
+        and not run.get("launched_at")
+        and isinstance(result, Mapping)
+        and result.get("verdict") == VERDICT_DROP
+    )
+
+
+def _screening_facts(card: CardState) -> tuple[datetime | None, int | None]:
+    """前さばき中（CS2）のカードの起動の時刻と見積もりの秒（決定 D46-N9。読めなければ `None`）。"""
+    if card.phase_enum is not CardPhase.CS2 or not isinstance(card.screening, Mapping):
+        return None, None
+    launched, estimate = card.screening.get("launched_at"), card.screening.get("estimate_seconds")
+    try:
+        started = parse_time(launched) if isinstance(launched, str) else None
+    except ValueError:
+        started = None
+    known = isinstance(estimate, int) and not isinstance(estimate, bool) and estimate > 0
+    return started, estimate if known else None
+
+
 def _finished_detail(
     paths: Paths,
     item: Finished,
     known: Mapping[str, tuple[str, str | None]],
     places: PlaceStore,
+    screened_out: Collection[str] = (),
 ) -> Finished:
     """最近終わったカードに通貨と計算の場所を添える（表示名と「計算の場所」の列。D43 §11.2 の P6）。
 
@@ -457,7 +489,7 @@ def _finished_detail(
             symbol = _symbol_of(path)
     if place is None:
         place = _place(places, item.card_id)
-    return Finished(item.card_id, item.at, symbol, place)
+    return Finished(item.card_id, item.at, symbol, place, item.card_id in screened_out)
 
 
 def _aws_running(card: CardState, place: str | None) -> bool:
@@ -486,7 +518,8 @@ def _place(places: PlaceStore, card_id: str) -> str | None:
 
 
 def _elapsed(card: CardState, seen: Seen | None, now: datetime) -> tuple[timedelta | None, bool]:
-    """この段に入ってからの経過と、目安かどうか（C4 は `run.launched_at` を使う。仮置き 7）。"""
+    """この段に入ってからの経過と、目安かどうか（C4 は `run.launched_at`、CS2 は前さばきの
+    起動の時刻を使う。仮置き 7、決定 D46-N9）。"""
     run = card.run or {}
     launched = run.get("launched_at")
     if card.phase_enum is CardPhase.C4 and isinstance(launched, str):
@@ -494,6 +527,9 @@ def _elapsed(card: CardState, seen: Seen | None, now: datetime) -> tuple[timedel
             return now - parse_time(launched), False
         except ValueError:
             pass
+    started, _ = _screening_facts(card)
+    if started is not None:
+        return now - started, False
     if seen is None:
         return None, True
     return now - parse_time(seen.since), seen.rough
@@ -503,6 +539,8 @@ def _row(card: CardState, place: str | None, seen: Seen | None, now: datetime) -
     elapsed, rough = _elapsed(card, seen, now)
     run = card.run or {}
     estimate = run.get("estimate_seconds") if card.phase_enum is CardPhase.C4 else None
+    if card.phase_enum is CardPhase.CS2:
+        estimate = _screening_facts(card)[1]
     return CardRow(
         card_id=card.card_id,
         symbol=card.symbol,
@@ -625,6 +663,7 @@ def collect(paths: Paths, now: datetime, book: SeenBook | None) -> tuple[Snapsho
     slots = machines = 0
     mouths: list[str] = []
     known_cards: dict[str, tuple[str, str | None]] = {}
+    screened_out: set[str] = set()
     for card_id, card, place in loaded:
         known_cards[card_id] = ("" if card is None else card.symbol, place)
         mouth = mouth_of_card(card_id)
@@ -642,6 +681,8 @@ def collect(paths: Paths, now: datetime, book: SeenBook | None) -> tuple[Snapsho
             stopped.append(_row(card, place, new_book.cards.get(card_id), now))
         elif phase is not CardPhase.C14:
             running.append(_row(card, place, new_book.cards.get(card_id), now))
+        elif _screened_out(card):
+            screened_out.add(card_id)
     intake, machines_max, problem = _settings(paths, mouths, compute, compute_problem)
     summary = RunnerSummary(
         last_step=datetime.fromtimestamp(store.global_path.stat().st_mtime, tz=now.tzinfo),
@@ -657,7 +698,9 @@ def collect(paths: Paths, now: datetime, book: SeenBook | None) -> tuple[Snapsho
     )
     known = {item.card_id for item in waiting}
     queue_rows = tuple(waiting + [item for item in queue if item.card_id not in known])
-    finished_rows = tuple(_finished_detail(paths, item, known_cards, places) for item in finished)
+    finished_rows = tuple(
+        _finished_detail(paths, item, known_cards, places, screened_out) for item in finished
+    )
     snapshot = Snapshot(
         now,
         summary,

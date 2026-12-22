@@ -21,6 +21,7 @@ __all__ = [
     "finished_verdict",
     "has_candidate_row",
     "has_consumption_row",
+    "latest_verdicts",
     "lineage_of_execution",
     "review_result",
     "review_row_count",
@@ -102,6 +103,33 @@ def finished_verdict(data: bytes | None, experiment_id: str, execution: int) -> 
             verdict = body.get("verdict")
             found = str(verdict) if isinstance(verdict, str) else None
     return found
+
+
+def latest_verdicts(data: bytes) -> tuple[dict[tuple[str, int], str | None], int]:
+    """試行台帳の、実験の名前と版ごとの最新の結末の行の判定の語彙と、読めない行の数。
+
+    後から当てた前さばきの突き合わせ（D46 §7.3、決定 D46-N16）だけに使う。読むのは実験の名前・版・
+    行の種類・判定の語彙だけ。空の行は数えない。
+    """
+    found: dict[tuple[str, int], str | None] = {}
+    broken = 0
+    for line in data.splitlines():
+        if not line.strip():
+            continue
+        try:
+            item = json.loads(line)
+        except (ValueError, RecursionError):
+            broken += 1
+            continue
+        body = _body(item) if isinstance(item, dict) else {}
+        name, version = body.get("experiment_name"), body.get("experiment_version")
+        if not isinstance(name, str) or isinstance(version, bool) or not isinstance(version, int):
+            broken += 1
+            continue
+        if body.get("event") == "FINISHED":
+            verdict = body.get("verdict")
+            found[(name, version)] = verdict if isinstance(verdict, str) else None
+    return found, broken
 
 
 def start_row_count(data: bytes | None, experiment_name: str, experiment_version: int) -> int:

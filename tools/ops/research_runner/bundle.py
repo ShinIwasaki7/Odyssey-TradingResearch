@@ -24,7 +24,8 @@
 `knowledge/` として写す（D47 §4.5、決定 D47-P7）。置き場の README と版管理の外のものは写さない。
 
 中身を読むのは、README の研究期間の節の切り出し（見出しだけで判定。D25 の仮置き 34）と、設計書の
-第3.1節・第3.9節の切り出しだけである。成績の数値の入ったファイル（レポート・分析メモ・台帳）は
+第3.1節・第3.9節の切り出しと、発想役の束で前さばき（D46）で落ちた版 1 を見分ける `screening.json` の
+識別と分類の名前・終わったカードの識別子と通貨だけである。成績の数値の入ったファイル（レポート・分析メモ・台帳）は
 バイト列のまま写し、実行器は中身を読まない。
 
 **図の書き手の束**（D41 §4.5・§4.5.1、仮置き 22。`plan_figure_bundle`）は、ほかの役と形が違う。
@@ -45,12 +46,13 @@ import shlex
 import shutil
 import stat
 import sys
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, fields, is_dataclass
 from enum import Enum
 from pathlib import Path, PurePosixPath
 from typing import Any, Final
 
+from tools.ops.hypothesis_cards.card import CARD_ID_PATTERN, CardFormatError, parse_card
 from tools.ops.hypothesis_cards.generate import experiment_path
 from tools.ops.hypothesis_cards.repo import (
     EXPERIMENTS_DIR,
@@ -62,6 +64,12 @@ from tools.ops.hypothesis_cards.repo import (
 )
 from tools.ops.knowledge.summary import KNOWLEDGE_DIR, SUMMARY_PATH
 from tools.ops.research_runner.ports import BundleOutOfScope
+from tools.ops.research_runner.screening import (
+    ARTIFACT_JSON,
+    ARTIFACT_MD,
+    SCREENING_DIR,
+    is_dropped,
+)
 
 # バイト列のハッシュの補助は `tools/ops/runner_ci/model.py` の `sha256_hex` に寄せた
 # （D35 の PR 3-4）。元の名前を別名で残す。
@@ -269,7 +277,11 @@ def _allowed(scope: BundleScope, entry: Entry) -> str | None:
             return "ほかのカードの実験"
         name = parts[-1]
         if place == "reports":
-            return None if len(parts) == 4 and name == "report.md" else "レポートでない"
+            if len(parts) == 4 and name == "report.md":
+                return None
+            # 前さばきで落ちた版 1 の短いレポート（発想役だけ。D46 §9.2、決定 D46-P18・D46-N8）。
+            screened = parts[2] == "v1" and parts[3:] == (SCREENING_DIR, ARTIFACT_MD)
+            return None if scope.role == "ideator" and screened else "レポートでない"
         if place == "analysis":
             return (
                 None
@@ -458,9 +470,42 @@ def _experiments(runs: Path) -> list[str]:
     )
 
 
+def _ended_experiments(view: RepoView) -> frozenset[str]:
+    """終わったカード（`done/`）の実験の名前。書式に合わないカードは数えない。"""
+    prefix = f"{HYPOTHESES_DIR}/done/"
+    found: set[str] = set()
+    for path in view.list(prefix):
+        name = path[len(prefix) :]
+        if not name.endswith(".yaml") or not CARD_ID_PATTERN.fullmatch(name[: -len(".yaml")]):
+            continue
+        raw = view.read(path)
+        if raw is None:
+            continue
+        try:
+            found.add(parse_card(raw, path=name).experiment_id)
+        except CardFormatError:
+            continue
+    return frozenset(found)
+
+
+def _screened_out(runs: Path, base: str, experiment: str) -> bool:
+    """版 1 が走っておらず（記録票も探索の記録も無い）、前さばきの分類が「落とす」か。"""
+    if any(os.path.lexists(runs / base / name) for name in ("search", "experiment_manifest.json")):
+        return False
+    return is_dropped(
+        read_plain_runs_file(runs, f"{base}/{SCREENING_DIR}/{ARTIFACT_JSON}"), experiment
+    )
+
+
 def _runs_entries(
-    runs: Path, experiments: Sequence[str], places: frozenset[str], versions: frozenset[int] | None
+    runs: Path,
+    experiments: Sequence[str],
+    places: frozenset[str],
+    versions: frozenset[int] | None,
+    ended: Callable[[], frozenset[str]] | None = None,
 ) -> tuple[list[Entry], list[str]]:
+    """`runs/` の下から写す物。`ended` は終わったカードの実験の名前（発想役の束だけ。前さばきで
+    落ちた版 1 の `screening.md` を写すかを決める。要るときだけ呼ぶ）。"""
     entries: list[Entry] = []
     skipped: list[str] = []
 
@@ -479,6 +524,17 @@ def _runs_entries(
             # 探索の実験だけ（版のディレクトリに `search/` がある。名前で判定。D25 §5.2）。
             if "reports" in places and _plain_dir(runs / base / "search"):
                 add(f"reports/{experiment}/{name}/report.md", f"{base}/report.md")
+            elif (
+                "reports" in places
+                and ended is not None
+                and number == 1
+                and _screened_out(runs, base, experiment)
+                and experiment in ended()
+            ):
+                add(
+                    f"reports/{experiment}/{name}/{ARTIFACT_MD}",
+                    f"{base}/{SCREENING_DIR}/{ARTIFACT_MD}",
+                )
             if "analysis" in places:
                 for file in ANALYSIS_FILES:
                     add(f"analysis/{experiment}/{name}/{file}", f"{base}/{ANALYSIS_DIR}/{file}")
@@ -620,14 +676,15 @@ def plan_bundle(
                 )
     experiments = _experiments(runs) if scope.role == "ideator" else [str(scope.experiment)]
     versions = None if scope.role == "ideator" else frozenset(scope.versions)
-    found_runs, skipped = _runs_entries(runs, experiments, places, versions)
+    ended = (lambda: _ended_experiments(view)) if scope.role == "ideator" else None
+    found_runs, skipped = _runs_entries(runs, experiments, places, versions, ended)
     entries.extend(found_runs)
     if scope.role == "ideator":
         seen = set(experiments)
         for extra in more_runs:
             others = [name for name in _experiments(extra) if name not in seen]
             seen.update(others)
-            more, more_skipped = _runs_entries(extra, others, places, versions)
+            more, more_skipped = _runs_entries(extra, others, places, versions, ended)
             entries.extend(more)
             skipped.extend(more_skipped)
     if scope.role == "verifier" and scope.versions:

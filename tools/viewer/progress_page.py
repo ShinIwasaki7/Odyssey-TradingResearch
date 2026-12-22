@@ -700,8 +700,9 @@ def _finished_html(snapshot: Snapshot) -> str:
             name = _name(item.card_id, item.symbol)
             cost = _card_cost(costs, item.card_id, item.place)
             cell = f"<td class='num'>{_e(cost)}</td>" if cost is not None else ""
+            ended = "<br><span class='note'>前さばきで終えた</span>" if item.screened_out else ""
             rows.append(
-                f"<tr><th scope='row' title='{_e(item.card_id)}'>{_e(name.label)}</th>"
+                f"<tr><th scope='row' title='{_e(item.card_id)}'>{_e(name.label)}{ended}</th>"
                 f"<td>{_e(name.planner)}</td><td>{_e(place_label(item.place))}</td>"
                 f"<td>{_e(_clock(item.at, snapshot.now))}</td>{cell}</tr>"
             )

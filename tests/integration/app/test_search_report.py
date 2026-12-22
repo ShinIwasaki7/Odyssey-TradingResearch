@@ -60,9 +60,11 @@ from odyssey_fx.evaluation.adapters.fs_store import (
     read_selections,
     read_unit_records,
 )
+from odyssey_fx.evaluation.adapters.screening_artifact import write_screening
 from odyssey_fx.evaluation.adapters.search_report import SEARCH_REPORT_HEADINGS
 from odyssey_fx.evaluation.application import run_experiment
 from odyssey_fx.evaluation.application.manifest import RunEvaluationId
+from odyssey_fx.evaluation.application.screening_stage import unavailable_screening
 from odyssey_fx.evaluation.domain import research_policy
 from odyssey_fx.evaluation.domain.metrics import CountValue, MetricId
 from odyssey_fx.evaluation.domain.search import (
@@ -81,7 +83,7 @@ from tests.fixtures.acceptance.t02_workspace import (
     build_workspace,
     install_candidate,
 )
-from tests.fixtures.evaluation import fake_s3
+from tests.fixtures.evaluation import fake_s3, screening_market
 from tests.fixtures.evaluation.research_policies import (
     TEST_BASIS_V4,
     append_registry_entry,
@@ -1085,3 +1087,65 @@ def test_a_v5_search_records_the_loss_side_conditions_and_shows_them(
         "試行数で割り引いた確率",
     ):
         assert heading in aggregate
+
+
+# --- 前さばきの小見出し（D46 §9.1・§9.2、実装 PR 5） -------------------------------------------
+
+
+def _screened_copy(base: _Base, tmp_path: Path) -> tuple[Path, Path]:
+    """`base` の成果物の写しと、その版の `screening/`（人工の前さばきの結果を置く所）。"""
+    out = tmp_path / "out"
+    shutil.copytree(base.out, out)
+    version = _version(out, "base")
+    return version, version / "screening"
+
+
+def _write_screening(directory: Path) -> None:
+    artifact = unavailable_screening(
+        replace(screening_market.meta(), experiment_name="base", experiment_version=1),
+        rejected_trials=(),
+        reason="人工の理由",
+    )
+    write_screening(directory, artifact)
+
+
+def test_the_report_shows_the_screening_only_when_the_version_has_one(
+    workspace: T02Workspace, base: _Base, tmp_path: Path
+) -> None:
+    repo = _repo_copy(workspace, tmp_path, base.ledger)
+    assert "前さばき" not in base.report
+    version, screening = _screened_copy(base, tmp_path)
+    _write_screening(screening)
+    code, output = _report(version, repo)
+    assert code == 0, output
+    text = (version / "report.md").read_text(encoding="utf-8")
+    heading = "#### 前さばき（判定に使わない）"
+    assert text.count(heading) == 1
+    # 標準の組の側だけ・「基準との比べ」の後（決定 D46-N4）。
+    standard, candidate = text.split("## 9. 診断", 1)[1].split("### 候補の組（candidate）", 1)
+    assert heading not in candidate
+    section = standard.split(heading, 1)
+    assert "#### 基準との比べ（判定に使わない）" in section[0]
+    assert "##### 前さばきを出せなかった" in section[1] and "人工の理由" in section[1]
+    assert "`screening.json`" in section[1]
+    # 足した行のほかは変わらない（判定・表・台帳の節は同じ）。
+    kept = iter(text.splitlines())
+    assert all(line in kept for line in base.report.splitlines())
+    # 作り直しても同じバイト列。
+    code, _ = _report(version, repo)
+    assert code == 0
+    assert (version / "report.md").read_text(encoding="utf-8") == text
+
+
+@pytest.mark.parametrize("body", [b"\xff", b"[]", b"{}", pytest.param(b"[" * 200_000, id="nested")])
+def test_a_broken_screening_does_not_stop_the_report(
+    workspace: T02Workspace, base: _Base, tmp_path: Path, body: bytes
+) -> None:
+    repo = _repo_copy(workspace, tmp_path, base.ledger)
+    version, screening = _screened_copy(base, tmp_path)
+    _write_screening(screening)
+    (screening / "screening.json").write_bytes(body)
+    code, output = _report(version, repo)
+    assert code == 0, output
+    text = (version / "report.md").read_text(encoding="utf-8")
+    assert "前さばきの結果を表示できない（`screening.json` の形が違う）" in text

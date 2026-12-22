@@ -1,0 +1,16 @@
+"""終わったカードに前さばきを後から当てる道具（D46 §7.3・§10.3、決定 D46-11。実装 PR 5）。
+
+落とす線を決める材料（候補の線で分けた枚数と、版 1 の探索の実験の判定の突き合わせ）を作る。
+実行器とは別の、手で動かす道具で、実行は人間の go の後（決定 D46-N12）。
+
+    uv run python -m tools.ops.screening_backfill run
+    uv run python -m tools.ops.screening_backfill table --lines <候補の線>,<候補の線>
+
+- 相手は `research/hypotheses/done/` にあるカードの版 1 だけ（決定 D46-N13）。
+- 結果は版の置き場の外の `runs/screening_backfill/<実験>/` に置く（決定 D46-N1）。カードの状態・
+  版の置き場・過去のレポート・試行台帳・研究の置き場（S3）には何も書かない。
+- 件数の表に、成績の数値とカードの名前を出さない（決定 D46-N17）。
+
+モジュール: `cards`（相手選びと設定の確かめ）・`execute`（1 枚ずつ走らせる）・`table`（件数の表）・
+`cli`（入口）。
+"""
