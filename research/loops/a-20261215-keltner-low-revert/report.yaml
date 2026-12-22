@@ -1,0 +1,25 @@
+schema_version: 1
+card: "a-20261215-keltner-low-revert"
+final_version: 2
+text:
+  prediction: "大きく売られて平均から離れた後の戻りを平均までだけ取るので、勝率が高く、取引ごとの勝ちは小さいと予想した。値動きの大きい横ばいでは勝ちが多く、下降が続く局面では損切りに触れる負けが続くと予想した。帯の倍率の大きい側では、取引が減り、取引ごとの勝ちが増えると予想した。"
+  change_reasons: ["最初の版は両組とも証拠は足りたが、収益性とドローダウンの条件に届かなかった。帯の倍率は、ほとんどの fold で格子の大きい側の端が選ばれ、小さい側の近傍は選定区間で劣っていた。損切りの範囲は選定が割れて偏らなかった。帯が浅く、費用が値幅に対して重いことが原因と考え、より深い帯を試すことにした。"]
+  change_contents: ["下側の帯の倍率の格子を、小さい側の値を外して大きい側の値を加える形で、深い側へずらした。損切りの範囲の格子、試行の数、戦略の部品と接続は変えていない。"]
+comparison:
+  path: "runs/experiments/c_a20261215_keltner_low_revert_eurusd/v2/analysis/comparison.md"
+  sha256: "44c601d6641cb8e2900665a8d09360fcb4fea5165b00bfa70d3bba09bf090ea8"
+gate:
+  items:
+    - item: 1
+      result: "PASS"
+    - item: 2
+      result: "PASS"
+    - item: 3
+      result: "PASS"
+    - item: 4
+      result: "PASS"
+    - item: 5
+      result: "PASS"
+  verifier:
+    result: "PASS"
+    reasons: []
