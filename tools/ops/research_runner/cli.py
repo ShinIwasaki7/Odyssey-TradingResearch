@@ -76,7 +76,7 @@ from tools.ops.research_runner.store import (
     research_store_client,
 )
 from tools.ops.research_runner.streaks import reset_streaks
-from tools.ops.research_runner.texts import place_label
+from tools.ops.research_runner.texts import merge_hold_text, place_label
 from tools.ops.research_runner.workers import ClaudeWorkers
 
 __all__ = [
@@ -300,6 +300,11 @@ def _status(repo: Path) -> int:
             f"／AWS の起動だけ止まっている（未解除の理由: {', '.join(aws_launch)}。"
             "Mac のカード・作業役・発想役は続く）"
         )
+    hold = state.merge_hold()
+    if hold is not None:
+        # main の全部のテストの落ち・結果待ちで merge を控えている（D33 の決定 23）。
+        waits = state.exec_pr is not None
+        line += f"／merge: {merge_hold_text(hold, launch_waits_record=waits)}"
     print(line)
     streaks = "、".join(f"{kind} {state.failure_streaks.get(kind, 0)}" for kind in FAILURE_KINDS)
     failed = ", ".join(f"#{number}" for number in state.ci_failed_cards_prs) or "なし"

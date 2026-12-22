@@ -14,18 +14,22 @@ import hashlib
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Final
+from typing import Any, Final
+from zoneinfo import ZoneInfo
 
 from tools.ops.hypothesis_cards.card import IDEA_KINDS, RATIONALE_LABELS, Card
 from tools.ops.research_runner.ideas import DISCARD_LABELS, DISCARD_REASONS
 from tools.ops.research_runner.ports import RequiredCheck
 from tools.ops.research_runner.reasons import Option, shown_identifier
+from tools.ops.research_runner.state import MAIN_CI_HALT, MAIN_CI_WAIT, parse_time
 from tools.ops.runner_ci.routine import FIXED_SENTENCE, Kind
 
 __all__ = [
     "Answer",
     "CLOCK_END",
     "CLOCK_WAIT",
+    "MAIN_CI_FAILED_TITLE",
+    "MAIN_CI_WAIT_TITLE",
     "NOTICE_LABEL",
     "NOTICE_TITLE",
     "MIRROR_TITLE",
@@ -55,6 +59,13 @@ __all__ = [
     "exec_pull",
     "final_pull",
     "fix_pull",
+    "main_ci_failed_again",
+    "main_ci_failed_body",
+    "main_ci_passed_but_stale",
+    "main_ci_resumed",
+    "main_ci_wait_body",
+    "main_ci_wait_failed",
+    "merge_hold_text",
     "mirror_body",
     "mirror_line",
     "missing_component_lines",
@@ -665,6 +676,121 @@ def notice_body(line: str) -> str:
     )
 
 
+#: main の全部のテストが落ちた・結果が長く出ない知らせの題（D33 第14.8節。ラベルは
+#: `NOTICE_LABEL`。結果が出たら実行器が閉じる）。
+MAIN_CI_FAILED_TITLE: Final = "[runner] 知らせ: main の全部のテストが落ちたので、merge を止めた"
+MAIN_CI_WAIT_TITLE: Final = (
+    "[runner] 知らせ: main の全部のテストの結果が出ないので、merge を待っている"
+)
+_JST: Final = ZoneInfo("Asia/Tokyo")
+#: merge を控えている理由の短い言葉（D33 第14.9節。画面・状態のコマンド・週の要約で同じ）。
+_HOLD_WORDS: Final = {
+    MAIN_CI_HALT: "main のテストが落ちた",
+    MAIN_CI_WAIT: "main の結果を待っている",
+}
+
+
+def merge_hold_words(hold: str) -> str:
+    return f"控えている（{_HOLD_WORDS.get(hold, hold)}）"
+
+
+def merge_hold_text(hold: str, *, launch_waits_record: bool) -> str:
+    """画面と状態のコマンドの 1 行（後ろの文は、実行記録の PR が開いている間だけ）。"""
+    tail = "。計算の記録の PR を待っていて、新しい計算は始まらない" if launch_waits_record else ""
+    return merge_hold_words(hold) + tail
+
+
+def _launch_line(waits: bool) -> str:
+    """知らせの「新しい計算」の行（issue を作った時点のもの）。"""
+    if waits:
+        return "- 新しい計算: 計算の記録の PR が入るのを待っていて、始まりません"
+    return (
+        "- 新しい計算: 今は始められます。計算が 1 本終わって記録の PR が出ると、"
+        "再開まで始まらなくなります"
+    )
+
+
+def _jst(at: str) -> str:
+    return parse_time(at).astimezone(_JST).strftime("%Y-%m-%d %H:%M JST")
+
+
+def main_ci_failed_body(cause: Mapping[str, Any], *, launch_waits_record: bool) -> str:
+    """落ちの知らせの本文（D33 第14.8節。`cause` は状態の原因の実行）。"""
+    return "\n".join(
+        [
+            "main の全部のテストの実行が落ちました。研究の実行器は、定型 PR（実行器が作り、CI の"
+            "検査だけで入る PR）の merge を頼むのを止めています。",
+            "",
+            f"- 落ちた実行: {cause['url']}（番号 {cause['number']}、main の版 "
+            f"{str(cause['head'])[:7]}、終わった時刻 {_jst(str(cause['finished_at']))}）",
+            "- 止めているもの: 定型 PR の merge だけ。走っている計算と PR の作成は続きます。",
+            _launch_line(launch_waits_record),
+            "- お願い: Claude のセッションに「main の落ちを直して」と頼んでください。元に戻さず、"
+            "直す PR を出します。",
+            "- 外れ方: この実行の走らせ直しか、これより新しい main の全部のテストが合格すると、"
+            "自動で外れてこの issue を閉じます。",
+            "",
+            "この issue への答えは要りません（実行器はコメントを読みません）。",
+            "",
+        ]
+    )
+
+
+def main_ci_wait_body(
+    *, minutes: int, why: str, last: Mapping[str, Any] | None, launch_waits_record: bool
+) -> str:
+    """長い待ちの知らせの本文（D33 第14.8節。`last` は最後に読めた実行）。"""
+    hours, rest = divmod(minutes, 60)
+    span = f"{hours} 時間" + (f" {rest} 分" if rest else "")
+    seen = (
+        "無し"
+        if last is None
+        else f"{last['url']}（番号 {last['number']}、"
+        f"終わった時刻 {_jst(str(last['finished_at']))}）"
+    )
+    return "\n".join(
+        [
+            f"main の全部のテストの新しい結果を {span} 待っています。研究の実行器は、定型 PR の "
+            "merge を頼まずに待っています（落ちたのではありません）。",
+            "",
+            f"- 待っている理由: {why}",
+            f"- 最後に読めた結果: {seen}",
+            _launch_line(launch_waits_record),
+            "- 見る所: GitHub の Actions の画面で、main の「CI」が起動しているか、止まって"
+            "いないか。",
+            "",
+            "新しい結果が出ると、自動で再開してこの issue を閉じます。この issue への答えは"
+            "要りません（実行器はコメントを読みません）。",
+            "",
+        ]
+    )
+
+
+def main_ci_failed_again(cause: Mapping[str, Any]) -> str:
+    return (
+        f"追記: 新しい実行 {cause['url']}（番号 {cause['number']}、main の版 "
+        f"{str(cause['head'])[:7]}）も落ちた。止まりはそのまま。"
+    )
+
+
+def main_ci_resumed(run: Mapping[str, Any]) -> str:
+    return f"追記: 実行 {run['url']}（番号 {run['number']}）が合格した。merge の頼みを再開した。"
+
+
+def main_ci_passed_but_stale(run: Mapping[str, Any]) -> str:
+    return (
+        f"追記: 実行 {run['url']}（番号 {run['number']}）が合格した。その後に main が進んでいて"
+        "結果が古いので、次の結果が出るまで merge を待っている。"
+    )
+
+
+def main_ci_wait_failed(cause: Mapping[str, Any]) -> str:
+    return (
+        f"追記: 実行 {cause['url']}（番号 {cause['number']}）が落ちた。"
+        "落ちの知らせの issue に移る。"
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class Answer:
     comment: str
@@ -741,6 +867,13 @@ class WeeklyCounts:
     #: merge の後の確かめ（D33 の決定 6・11、仮置き 6）: 迂回だった・確かめられなかった件数。
     merges_bypassed: int = 0
     merges_unverified: int = 0
+    #: main の実行の見張り（D33 の決定 23・仮置き 25）: 止まった・待ちに入った件数と、書いた時点で
+    #: merge を控えている理由（`GlobalState.merge_hold`）、新しい計算が実行記録の PR を
+    #: 待っているか。
+    main_ci_failed: int = 0
+    main_ci_waited: int = 0
+    merge_hold: str | None = None
+    launch_waits_record: bool = False
     #: AWS の月の費用の数え（D37 §12 の順 7。実行器に AWS の口があるときだけ。ドル）。`None` なら
     #: 行を出さない（いまの動き）。
     cloud_month: str | None = None
@@ -820,6 +953,10 @@ def weekly_body(*, start: str, end: str, counts: WeeklyCounts) -> str:
         if unknown > 0:
             parts.append(f"記録なし {unknown}")
         places = f"／場所 {'・'.join(parts)}"
+    hold = "控えていない" if counts.merge_hold is None else merge_hold_words(counts.merge_hold)
+    launches = (
+        "計算の記録の PR を待っていて始まらない" if counts.launch_waits_record else "始められる"
+    )
     lines = [
         f"週: {start}〜{end}",
         f"カード: 取り出した {taken}（人間 {counts.taken_human}・"
@@ -831,6 +968,8 @@ def weekly_body(*, start: str, end: str, counts: WeeklyCounts) -> str:
         f"審査の入口: 通った {counts.entrance_pass}、通らない {counts.entrance_fail}／審査: 進める "
         f"{counts.review_advance}、進めない {counts.review_not}、保留 {counts.review_deferred}",
         f"止まり: 新しく {sum(stops.values())}（{stop_items}）、{waiting}",
+        f"main の全部のテスト: 止まり {counts.main_ci_failed}、待ち {counts.main_ci_waited}。"
+        f"今: {hold}。新しい計算: {launches}",
         f"発想役: 起動 {counts.ideator_runs}、書いたカード {counts.cards_written}、"
         f"捨てたカード {counts.cards_discarded}{_discard_breakdown(counts)}"
         f"、受け取った兄弟 {counts.sibling_groups} 組・{counts.sibling_cards} 枚"

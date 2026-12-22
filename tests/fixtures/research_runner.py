@@ -45,6 +45,7 @@ from tools.ops.research_runner.ports import (
     GateResult,
     IssueGone,
     MainCheckout,
+    MainRun,
     PrState,
     PullStatus,
     RequiredCheck,
@@ -200,6 +201,10 @@ class World:
         #: 規則の評価の記録（merge のコミット → 結果）と、次の merge に付ける結果。
         self.rule_results: dict[str, str] = {}
         self.rule_result: str | None = "pass"
+        #: main の全部のテストの実行の一覧（`None` なら、いまの main が今合格したと読める）。
+        self.main_runs: tuple[MainRun, ...] | None = None
+        #: main の実行の一覧を読めない（`ToolFailure`）。
+        self.main_runs_broken = False
         #: 規則の評価の記録を読めない（`ToolFailure`）。
         self.rule_results_broken = False
         for path in LEDGERS:
@@ -512,6 +517,15 @@ class FakeGitHub:
         if self.world.rule_results_broken:
             raise ToolFailure("gh api rulesets/rule-suites: 403")
         return dict(self.world.rule_results)
+
+    def main_runs(self) -> tuple[MainRun, ...]:
+        if self.world.main_runs_broken:
+            raise ToolFailure("gh run list: 502")
+        if self.world.main_runs is not None:
+            return self.world.main_runs
+        now = format_time(self.world.clock.now())
+        url = "https://github.com/o/r/actions/runs/1"
+        return (MainRun(1, 1, "completed", "success", self.world.main, now, url),)
 
     def rerun_checks(self, number: int) -> None:
         pr = self.world.prs[number]

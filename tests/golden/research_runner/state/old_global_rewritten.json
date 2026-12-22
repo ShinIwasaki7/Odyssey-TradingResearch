@@ -87,5 +87,6 @@
   "closed_seen_prs": [],
   "merge_checks": [],
   "notice_issue": null,
-  "merge_stalled_prs": []
+  "merge_stalled_prs": [],
+  "main_ci": {}
 }

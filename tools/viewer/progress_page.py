@@ -78,8 +78,8 @@ from xml.sax.saxutils import escape
 from tools.ops.hypothesis_cards.repo import ToolFailure
 from tools.ops.research_runner.compute import PLACE_MAC, load_compute
 from tools.ops.research_runner.intake import mouth_of_card
-from tools.ops.research_runner.state import CardPhase, GlobalPhase
-from tools.ops.research_runner.texts import place_label
+from tools.ops.research_runner.state import MAIN_CI_HALT, CardPhase, GlobalPhase
+from tools.ops.research_runner.texts import merge_hold_text, place_label
 from tools.viewer import aws_bill
 from tools.viewer.aws_bill import BillBox, CostSource
 from tools.viewer.names import StrategyName, card_strategy_name
@@ -157,6 +157,8 @@ _REASON_WORDS: Final = {
     "MERGE_STALLED": "研究の実行基盤の PR が、時間内に merge されていません",
     # 範囲「AWS の起動」（「AWS の起動」の欄に出る）。
     "CLOUD_BUDGET": "今月の AWS の費用の見込みが上限を超えるか、計算機を起こす権限が外されました",
+    # 範囲「定型 PR の merge」（「merge」の欄に出る言葉と同じ。D33 第14.9節）。
+    "MAIN_CI_FAILED": "main のテストが落ちた",
     # 範囲「カード」（止まっているカードの行に出る）。
     "RUN_OVER_ESTIMATE": "バックテストが見積もりの 2 倍の時間を超えたので、一時停止しています",
     "HUMAN_CARD_STOP": "人間がこのカードを止めています",
@@ -636,6 +638,13 @@ def _header(snapshot: Snapshot, notes: Sequence[str]) -> str:
             launch = _reasons_text(runner.aws_launch_reasons)
             text = f"止まっている（{launch}）。Mac のカードは続く"
             facts.append(("AWS の起動", text, True))
+        if runner.merge_hold is not None:
+            # 答えの要る止まりではないので「あなたの番」には数えない（D33 の仮置き 25）。待ちは
+            # 普段の動きなので、赤くするのは落ちだけ。
+            text = merge_hold_text(
+                runner.merge_hold, launch_waits_record=runner.launch_waits_record
+            )
+            facts.append(("merge", text, runner.merge_hold == MAIN_CI_HALT))
         facts.append(("Mac で計算中", f"{runner.mac_slots_used} / {runner.mac_slots_max}", False))
         if runner.aws_machines_max is not None:
             facts.append(
