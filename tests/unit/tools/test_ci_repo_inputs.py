@@ -260,3 +260,25 @@ def test_a_read_after_the_collection_reports_fails_the_whole_run(repo: Path) -> 
 def test_searching_the_whole_repository_for_tests_is_not_a_read(repo: Path) -> None:
     code, output = _pytest(repo, "def test_x(): ...\n", ".")
     assert code == 0, output
+
+
+@pytest.mark.parametrize(
+    ("read", "path"),
+    [
+        ('pathlib.create_cleanup_lock(ROOT / "docs/sub")', "docs/sub/.lock"),
+        ('pathlib.scandir(ROOT / "docs/sub")', "docs/sub/"),
+        ('list(pathlib.visit(ROOT / "research", lambda entry: True))', "research/"),
+    ],
+)
+def test_a_read_through_the_pytest_path_helpers_is_checked(
+    repo: Path, read: str, path: str
+) -> None:
+    code, output = _pytest(repo, f"from _pytest import pathlib\ndef test_x(): {read}\n")
+    assert code == 1, output
+    assert f'repo_inputs("{path}")' in output
+
+
+def test_removing_a_real_directory_is_checked(repo: Path) -> None:
+    code, output = _pytest(repo, 'def test_x(): shutil.rmtree(ROOT / "docs/sub")\n')
+    assert code == 1, output
+    assert 'repo_inputs("docs/sub")' in output

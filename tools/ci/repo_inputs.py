@@ -84,7 +84,10 @@ class ReadRecorder:
         path = self._relative(args[0])
         if path is None or path.split("/", 1)[0] not in AREAS:
             return
-        if _is_not_a_read_of_the_repository(sys._getframe(1)):
+        caller = sys._getframe(1)
+        if event == "open" and _is_removal_by_relative_name(args[0], caller):
+            return
+        if event == "os.scandir" and _is_test_discovery(caller):
             return
         self._seen.add(f"{path}/" if event in _LISTING_EVENTS else path)
 
@@ -103,15 +106,33 @@ class ReadRecorder:
         return None
 
 
-def _is_not_a_read_of_the_repository(caller: FrameType) -> bool:
-    """出来事の中身だけでは見分けられない、リポジトリの読みではないものか（呼び出し元で見分ける）。
+def _is_removal_by_relative_name(target: object, caller: FrameType) -> bool:
+    """`shutil.rmtree` が、消す木の中のディレクトリを相対の名前で開いたか。
 
-    - `shutil.rmtree` は、消す木の中のディレクトリを、親の記述子（`dir_fd`）からの相対の名前で
-      開く。監査の出来事には記述子が載らないので、一時の場所の `docs/`・`research/` を消した
-      だけで、作業ディレクトリ（= リポジトリの直下）の同じ名前を開いたように見える。
-    - pytest がテストファイルを探す一覧（`pytest .` のとき `docs/` も通る）。
+    `rmtree` は親の記述子（`dir_fd`）からの相対の名前で開くが、監査の出来事には記述子が載らない。
+    そのため、一時の場所の `docs/`・`research/` を消しただけで、作業ディレクトリ（= リポジトリの
+    直下）の同じ名前を開いたように見える。絶対パスで開いたものは場所が決まるので、除かない。
     """
-    module = caller.f_globals.get("__name__")
-    return (module == "shutil" and caller.f_code.co_name.startswith("_rmtree_safe_fd")) or (
-        module == "_pytest.pathlib"
+    return (
+        caller.f_globals.get("__name__") == "shutil"
+        and caller.f_code.co_name.startswith("_rmtree_safe_fd")
+        and isinstance(target, str | bytes)
+        and not os.path.isabs(target)
+    )
+
+
+def _is_test_discovery(caller: FrameType) -> bool:
+    """pytest の収集が、テストファイルを探すためにディレクトリを一覧したか。
+
+    `pytest .` のように `docs/`・`research/` を含む範囲を渡すと、収集（`_pytest.main` と
+    `_pytest.python` の `collect`）が `_pytest.pathlib.scandir` でその中を一覧する。テストの
+    読みではないので除く。同じ関数をテストが呼んだとき（収集からではない）は除かない。
+    """
+    collector = caller.f_back
+    return (
+        caller.f_globals.get("__name__") == "_pytest.pathlib"
+        and caller.f_code.co_name == "scandir"
+        and collector is not None
+        and collector.f_globals.get("__name__") in ("_pytest.main", "_pytest.python")
+        and collector.f_code.co_name == "collect"
     )
