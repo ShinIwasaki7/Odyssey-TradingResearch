@@ -1,0 +1,171 @@
+schema_version: 3
+id: "a-20261222-narrow-box-break"
+mouth: ai
+created_at: "2026-12-22T04:30:19Z"
+title: "narrow-box-break"
+symbol: GBPJPY
+rule: "一時間足の直近 48 本の高値の最大と安値の最小で箱を作る。箱の下端に一時間足の長い ATR（期間 120、直近 480 本）の K 倍（5.0 か 6.0）を足した水準を、箱の上端が下回る（箱の幅がふだんの値動きに比べて狭い）ときだけ売買を許す。そのうえで、一時間足の終値が箱の上端を上抜けたら成行で買い、箱の下端を下抜けたら成行で売る。損切りは、買いなら直近 M 本（24 か 48）の一時間足の安値の最小、売りなら同じ本数の高値の最大に置き、保有中は一時間足の確定ごとに同じ水準へ損切りを有利な向きにだけ動かす。利確は置かず、追従する損切りだけで出る。高値の最大と安値の最小は評価の時点の最新の足を除いて数える。"
+strategy:
+  entry_policy: {kind: "IMMEDIATE"}
+  opportunity_validity: {bindings: []}
+  components:
+    - instance_id: "box"
+      component: "extreme_price"
+      component_version: 2
+      inputs:
+        highs:
+          - "market:GBPJPY/1h/bid:HIGH"
+        lows:
+          - "market:GBPJPY/1h/bid:LOW"
+      parameters:
+        lookback: {type: "INT", value: 48}
+      triggers:
+        - {name: "h1", when: "bar_close", series: "GBPJPY/1h/bid"}
+    - instance_id: "slow_atr"
+      component: "atr"
+      component_version: 1
+      inputs:
+        highs:
+          - "market:GBPJPY/1h/bid:HIGH"
+        lows:
+          - "market:GBPJPY/1h/bid:LOW"
+        closes:
+          - "market:GBPJPY/1h/bid:CLOSE"
+      parameters:
+        period: {type: "INT", value: 120}
+        window_bars: {type: "INT", value: 480}
+      triggers:
+        - {name: "h1", when: "bar_close", series: "GBPJPY/1h/bid"}
+    - instance_id: "width_limit"
+      component: "buffered_level"
+      component_version: 1
+      inputs:
+        level:
+          - "output:box.lower"
+        offset:
+          - "output:slow_atr.value"
+      parameters:
+        multiplier: {type: "FLOAT", value: 5.0}
+        side: {type: "STR", value: "ABOVE"}
+      triggers:
+        - {name: "h1", when: "bar_close", series: "GBPJPY/1h/bid"}
+    - instance_id: "box_is_narrow"
+      component: "price_compare"
+      component_version: 1
+      inputs:
+        left:
+          - "output:box.upper"
+        right:
+          - "output:width_limit.level"
+      parameters:
+        operator: {type: "STR", value: "LT"}
+      triggers:
+        - {name: "h1", when: "bar_close", series: "GBPJPY/1h/bid"}
+    - instance_id: "market_state"
+      component: "permission_from_condition"
+      component_version: 1
+      inputs:
+        long_allowed:
+          - "output:box_is_narrow.condition"
+        short_allowed:
+          - "output:box_is_narrow.condition"
+      triggers:
+        - {name: "h1", when: "bar_close", series: "GBPJPY/1h/bid"}
+    - instance_id: "exit_channel"
+      component: "extreme_price"
+      component_version: 2
+      inputs:
+        highs:
+          - "market:GBPJPY/1h/bid:HIGH"
+        lows:
+          - "market:GBPJPY/1h/bid:LOW"
+      parameters:
+        lookback: {type: "INT", value: 24}
+      triggers:
+        - {name: "h1", when: "bar_close", series: "GBPJPY/1h/bid"}
+    - instance_id: "entry_trigger"
+      component: "breakout_trigger"
+      component_version: 3
+      inputs:
+        price:
+          - "market:GBPJPY/1h/bid:CLOSE"
+        upper:
+          - "output:box.upper"
+        lower:
+          - "output:box.lower"
+      triggers:
+        - {name: "h1", when: "bar_close", series: "GBPJPY/1h/bid"}
+    - instance_id: "entry_order"
+      component: "market_order_intent"
+      component_version: 1
+      inputs:
+        opportunity:
+          - "output:entry_trigger.opportunity"
+      triggers:
+        - {name: "opp", when: "input_event", input_name: "opportunity"}
+    - instance_id: "initial_stop"
+      component: "level_stop_loss"
+      component_version: 3
+      inputs:
+        opportunity:
+          - "output:entry_trigger.opportunity"
+        long_level:
+          - "output:exit_channel.lower"
+        short_level:
+          - "output:exit_channel.upper"
+      triggers:
+        - {name: "opp", when: "input_event", input_name: "opportunity"}
+    - instance_id: "trailing"
+      component: "trailing_stop"
+      component_version: 2
+      inputs:
+        position:
+          - "runtime:POSITION"
+        long_level:
+          - "output:exit_channel.lower"
+        short_level:
+          - "output:exit_channel.upper"
+      triggers:
+        - {name: "h1", when: "bar_close", series: "GBPJPY/1h/bid"}
+  roles:
+    market_state: "market_state.permission"
+    trigger: "entry_trigger.opportunity"
+    order: "entry_order.intent"
+    protection: "initial_stop.protection"
+    exit: "trailing.action"
+  opportunity_concurrency:
+    max_active: 1
+    on_new_trigger: "KEEP_EXISTING"
+    on_order_accepted: "KEEP_OTHERS"
+grid:
+  axes:
+    - {instance: "width_limit", parameter: "multiplier", values: [5.0, 6.0]}
+    - {instance: "exit_channel", parameter: "lookback", values: [24, 48]}
+prediction: "狭い箱を抜けた場面だけを取るので、条件の無い上下の抜けの形より取引は減り、勝率は低いが、値動きが広がった取引で大きな勝ちが出る。買いと売りの両方で勝ちが出る。抜けた後に箱の中へ戻る取引では小さな負けが続く。倍率の小さい側では取引がさらに減り、一件あたりの勝ちが増える。損切りの範囲の長い側では保有が長くなる。"
+inspiration: "過去のカードの比較表と分析メモで、値動きが広がった後の上抜けだけを買う形が少数の大きな勝ちに頼り、値動きの小さい横ばいの負けが残ったという読みと、基準の戦略の宣言、部品のカタログから。広がった後ではなく広がる前の静けさを条件にし、買いだけでなく両方の向きで確かめる形は既存の宣言に無い。静けさを箱の幅で測る作り方と、足ごとの値動きの大きさで測る作り方を兄弟にした。"
+evidence_estimate: {frequency_band: MEDIUM, reaches_floor: LIKELY}
+favored_regimes: ["FLAT_LOW", "UP_LOW", "DOWN_LOW"]
+read_scope:
+  - "rules/d25_3_1.md"
+  - "rules/d25_3_9.md"
+  - "rules/research_policy_v6.yaml"
+  - "catalog/components.json"
+  - "records/configs/strategies/baseline_breakout_both_h1_usdchf_v1.yaml"
+  - "records/configs/strategies/c_a20261213_channel_atr_trail_usdjpy_v1.yaml"
+  - "records/research/hypotheses/queue/a-20261215-swing-low-reclaim.yaml"
+  - "records/research/hypotheses/taken/a-20261215-channel-ema-hold-exit.yaml"
+  - "records/research/hypotheses/taken/a-20261215-keltner-low-revert.yaml"
+  - "records/research/hypotheses/taken/a-20261215-vol-expand-channel.yaml"
+  - "records/research/hypotheses/done/a-20261125-downtrend-break-trail.yaml"
+  - "records/research/hypotheses/done/a-20261125-uptrend-low-reclaim.yaml"
+  - "analysis/c_a20261215_vol_expand_channel_audjpy/v1/analysis_memo.md"
+  - "analysis/c_a20261215_vol_expand_channel_audjpy/v3/comparison.md"
+  - "analysis/c_a20261215_channel_band_trail_gbpusd/v2/analysis_memo.md"
+  - "analysis/c_a20261215_keltner_low_revert_eurusd/v1/analysis_memo.md"
+  - "analysis/c_a20261215_keltner_low_revert_eurusd/v2/comparison.md"
+rationale:
+  counterparty: "静かな相場が続くと見て狭い範囲の端で逆向きに建てた参加者が、範囲を抜けたところで損切りを迫られ、値段を選べずに成行で買い戻しや投げ売りをする。その注文が抜けた向きへの動きを押し進め、先に同じ向きに建てた側が利益を得る。"
+  persistence: "狭い範囲の抜けは多くが失敗し、小さな負けを長く重ねてからまれな大きな動きで取り返す形になるので、続けるのが難しい。静かな時期に逆向きの建玉で小さな利益を集める参加者も入れ替わりながら残るため、溜まる損切りの注文が尽きない。"
+  falsification: "静かな時期に限った抜けの成績が、条件の無い単純な抜けの基準と変わらないか劣るとき、または抜けた後の値動きが広がらずに範囲の中へ戻る取引が大半で、大きな勝ちが負けを埋めないときは、溜まった注文が動きを押すという理由が当たっていない。"
+idea_kind: VOLATILITY_EXPANSION
+idea_id: "ideator-20261222t042914z-g1"
