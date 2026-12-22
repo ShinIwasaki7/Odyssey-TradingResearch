@@ -22,7 +22,7 @@ from tools.ops.research_runner import adapters, cli
 from tools.ops.research_runner.adapters import REQUIRED_CHECKS, GhGitHub
 from tools.ops.research_runner.main_ci import LONG_WAIT, STALE_AFTER
 from tools.ops.research_runner.ports import MainRun, PrState
-from tools.ops.research_runner.runner import _Context
+from tools.ops.research_runner.runner import Runner, _Context
 from tools.ops.research_runner.state import (
     GlobalPhase,
     GlobalState,
@@ -743,6 +743,22 @@ def test_a_notice_survives_a_crash_right_after_it_was_made(rig: Rig) -> None:
     ctx = _Context(state=_load(rig), cards={}, now=rig.clock.now(), origin="")
     runner._close_orphan_issues(ctx)
     assert not any(issue.closed for issue in rig.world.issues.values())
+
+
+def test_a_stop_right_after_the_watch_makes_no_second_notice(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """見張りの後に 1 歩が落ちても、止まりと知らせの番号は保存済みで、次の歩で作り直さない。"""
+    _seed(rig, "pass")
+    _runs(rig, _run(rig, 11, "failure"))
+    with monkeypatch.context() as patch:
+        patch.setattr(Runner, "_preconditions", _broken)
+        with pytest.raises(ToolFailure):
+            rig.step()
+    rig.step()
+    _expect(rig, "halt")
+    (issue,) = rig.world.issues.values()
+    assert not issue.closed and len(_events(rig, "stop_new")) == 1
 
 
 # --- 2 つの時計（決定 16） --------------------

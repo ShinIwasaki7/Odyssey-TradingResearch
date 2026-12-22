@@ -951,10 +951,12 @@ class Runner:
         """main の全部のテストの実行の一覧を 1 回読み、状態を移す（D33 第14.6節の表）。
 
         1 歩の初め、merge を頼みうるどの段よりも前に呼ぶ（merge を待つ PR が無くても読む。仮置き
-        17）。状態の欄が無い（入れた直後）ときは「待つ」から始め、同じ歩で読んで決める。知らせの
-        issue を作った番号と出来事が食い違わないよう、終わりに全体の状態を保存する。
+        17）。状態の欄が無い（入れた直後）ときは「待つ」から始め、同じ歩で読んで決める。状態が移った・
+        知らせを書いた歩は、すぐに全体の状態を保存する（この後で実行器が止まっても、作った issue の
+        番号を失わず、同じ出来事を二度記録しない）。
         """
         main = ctx.state.main_ci
+        before = self._main_ci_marks(ctx)
         first = "state" not in main
         if first:
             main.update(state=MAIN_CI_WAIT, since=format_time(ctx.now))
@@ -980,7 +982,15 @@ class Runner:
         elif first:
             self.events.add(ctx.now, "main_ci_waited")
         self._main_ci_notices(ctx, reading)
-        self.store.save_global(ctx.state)
+        if self._main_ci_marks(ctx) != before:
+            self.store.save_global(ctx.state)
+
+    @staticmethod
+    def _main_ci_marks(ctx: _Context) -> tuple[Any, ...]:
+        """見張りの状態のうち、失うと issue や出来事が重なる欄。"""
+        main, item = ctx.state.main_ci, ctx.state.find_reason("MAIN_CI_FAILED")
+        kept = tuple(main.get(key) for key in ("state", "since", "cause", "noted", "wait_issue"))
+        return (*kept, None if item is None else item.issue)
 
     def _main_moved(self, ctx: _Context) -> None:
         """1 歩の途中で main が進んだ: 一覧は読み直さず、読んだ結果が古くなったかだけを当てる
