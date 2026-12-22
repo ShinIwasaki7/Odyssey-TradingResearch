@@ -33,6 +33,8 @@ from tools.ops.knowledge.summary import (
     later_year_words,
 )
 
+pytestmark = pytest.mark.repo_inputs("research/knowledge/")
+
 REPO_ROOT: Final = Path(__file__).resolve().parents[3]
 NAME: Final = "k-demo-alpha.md"
 

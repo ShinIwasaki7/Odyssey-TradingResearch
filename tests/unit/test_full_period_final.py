@@ -21,6 +21,8 @@ from tools.survey.full_period_feasibility import (
     sha256_file,
 )
 
+pytestmark = pytest.mark.repo_inputs("docs/design/counting_rules/", "docs/design/time_rules/")
+
 ROOT = Path(__file__).resolve().parents[2]
 RULES = ROOT / "docs/design/counting_rules/counting_rules_v1.yaml"
 TABLE = ROOT / "docs/design/time_rules/time_rule_table_v1.yaml"

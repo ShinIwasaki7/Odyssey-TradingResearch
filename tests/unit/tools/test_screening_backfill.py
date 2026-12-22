@@ -34,6 +34,12 @@ from tools.ops.screening_backfill.cli import main
 from tools.ops.screening_backfill.execute import Machine
 from tools.ops.screening_backfill.table import VERDICT_LABELS
 
+pytestmark = pytest.mark.repo_inputs(
+    "docs/data/oanda_mt5_full_fetch_2026-10-16/",
+    "docs/design/counting_rules/",
+    "docs/design/time_rules/",
+)
+
 RAW: Final = card_bytes(card_data())
 CARD: Final = parse_card(RAW)
 EXPERIMENT: Final = CARD.experiment_id

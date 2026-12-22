@@ -60,6 +60,12 @@ from tools.ops.research_runner.state import (
 )
 from tools.ops.research_runner.texts import WeeklyCounts, weekly_body
 
+pytestmark = pytest.mark.repo_inputs(
+    "docs/data/oanda_mt5_full_fetch_2026-10-16/",
+    "docs/design/counting_rules/",
+    "docs/design/time_rules/",
+)
+
 #: 2 枚目の待ち行列のカード（人工。CARD_ID より新しい）。
 SECOND = card_data(symbol="AUDUSD", title="mac-side", created_at="2026-11-21T03:00:00Z")
 SECOND_ID = str(SECOND["id"])

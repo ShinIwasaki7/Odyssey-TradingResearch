@@ -66,6 +66,12 @@ from tools.ops.research_runner.reflect import VersionDirConflict
 from tools.ops.research_runner.runner import CloudPorts
 from tools.ops.research_runner.store import StoreUnavailable, VersionDir, version_prefix
 
+pytestmark = pytest.mark.repo_inputs(
+    "docs/data/oanda_mt5_full_fetch_2026-10-16/",
+    "docs/design/counting_rules/",
+    "docs/design/time_rules/",
+)
+
 ROOT = Path(__file__).resolve().parents[3]
 TEMPLATE = ROOT / "tools" / "cloud" / "aws" / "odyssey_foundation.yaml"
 SNAPSHOT = "5" * 64

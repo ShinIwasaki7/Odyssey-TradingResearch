@@ -40,6 +40,8 @@ from odyssey_fx.marketdata.domain.quality_access import (
     RawFileTarget,
 )
 
+pytestmark = pytest.mark.repo_inputs("docs/design/time_rules/")
+
 ROOT = Path(__file__).resolve().parents[3]
 T = UtcTime.parse
 

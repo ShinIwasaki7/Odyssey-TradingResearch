@@ -27,6 +27,12 @@ from odyssey_fx.marketdata.domain.time_rule import TimeRuleTable
 from tests.fixtures.backtest.conversion import minute_series
 from tools.survey import tick_time_table as tt
 
+pytestmark = pytest.mark.repo_inputs(
+    "docs/decisions/0013-data-layout-and-gitignore.md",
+    "docs/design/D50_time_varying_spread.md",
+    "docs/design/time_rules/",
+)
+
 REPO = Path(__file__).resolve().parents[2]
 HOUR = 3600
 HEADER = "<DATE>\t<TIME>\t<BID>\t<ASK>\t<LAST>\t<VOLUME>\t<FLAGS>\n"

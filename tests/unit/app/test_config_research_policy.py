@@ -33,6 +33,12 @@ from tests.fixtures.evaluation.research_policies import (
     write_policy,
 )
 
+pytestmark = pytest.mark.repo_inputs(
+    "docs/data/oanda_mt5_full_fetch_2026-10-16/",
+    "docs/design/counting_rules/",
+    "docs/design/time_rules/",
+)
+
 REPO_ROOT = Path(__file__).resolve().parents[3]
 
 #: 研究ポリシー版 1 のダイジェスト（段階4 の記録票が持つ値。変わると段階4 の実験の同じ版の

@@ -44,6 +44,12 @@ from tools.ops.research_runner.state import (
 from tools.ops.research_runner.store import LocalStore, StoreUnavailable, VersionStores
 from tools.ops.research_runner.texts import NOTICE_LABEL, PLACE_NOTICE_INTRO, PLACE_NOTICE_TITLE
 
+pytestmark = pytest.mark.repo_inputs(
+    "docs/data/oanda_mt5_full_fetch_2026-10-16/",
+    "docs/design/counting_rules/",
+    "docs/design/time_rules/",
+)
+
 BROKEN = "h-20261125-broken"
 EXP_BROKEN = "c_h20261125_broken_usdjpy"
 WAITING = "h-20261125-waiting"

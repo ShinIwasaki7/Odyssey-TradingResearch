@@ -25,6 +25,8 @@ from odyssey_fx.marketdata.domain.time_rule import TimeRuleMark, TimeRuleTable
 from tools.survey import spread_table as st
 from tools.survey import tick_time_table as tt
 
+pytestmark = pytest.mark.repo_inputs("docs/design/time_rules/")
+
 REPO = Path(__file__).resolve().parents[2]
 HEADER = "<DATE>\t<TIME>\t<BID>\t<ASK>\t<LAST>\t<VOLUME>\t<FLAGS>\n"
 JPY_POINT = Decimal("0.001")

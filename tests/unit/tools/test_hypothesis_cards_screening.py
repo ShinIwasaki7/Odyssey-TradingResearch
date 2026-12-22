@@ -27,6 +27,8 @@ from tools.ops.hypothesis_cards.screening import (
     screen_card,
 )
 
+pytestmark = pytest.mark.repo_inputs("research/hypotheses/")
+
 VIEW = DirView(REPO_ROOT)
 
 

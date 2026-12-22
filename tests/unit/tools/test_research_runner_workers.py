@@ -60,6 +60,12 @@ from tools.ops.research_runner.workers import (
     verdict_of,
 )
 
+pytestmark = pytest.mark.repo_inputs(
+    "docs/data/oanda_mt5_full_fetch_2026-10-16/",
+    "docs/design/counting_rules/",
+    "docs/design/time_rules/",
+)
+
 RAW_CARD: Final = card_bytes(card_data())
 CARD: Final = parse_card(RAW_CARD)
 CARD_ID: Final = CARD.card_id

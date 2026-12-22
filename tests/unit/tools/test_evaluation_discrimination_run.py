@@ -32,6 +32,9 @@ from tools.evaluation_checks.run import (
     main,
 )
 
+# 存在の確認だけなので守りのフックは拾わない。手で申告する（D52 第4.4節）。
+pytestmark = pytest.mark.repo_inputs("research/evaluation_discrimination_test/")
+
 REPO_ROOT = Path(__file__).resolve().parents[3]
 _NAMES = ("main-s0.3-f50-t6", "main-s0.2-f12-t6", "decline-fold4")
 

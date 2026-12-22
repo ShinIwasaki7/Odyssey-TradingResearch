@@ -49,6 +49,12 @@ from tools.ops.hypothesis_cards.generate import (
 from tools.ops.hypothesis_cards.repo import DictView, DirView, OverlayView, ToolFailure
 from tools.ops.hypothesis_cards.screening import check_change, verify_preregistration
 
+pytestmark = pytest.mark.repo_inputs(
+    "docs/data/oanda_mt5_full_fetch_2026-10-16/",
+    "docs/design/counting_rules/",
+    "docs/design/time_rules/",
+)
+
 CARD_ID = "h-20261120-dual-ema"
 EXPERIMENT_ID = "c_h20261120_dual_ema_gbpusd"
 MEMO = "cd" * 32

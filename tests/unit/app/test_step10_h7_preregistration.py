@@ -49,6 +49,12 @@ from odyssey_fx.strategy.declarations.opportunity import OnNewTrigger, OnOrderAc
 from odyssey_fx.strategy.declarations.refs import MarketDataRef, OutputRef
 from odyssey_fx.strategy.declarations.specs import FloatValue, IntValue, StrValue
 
+pytestmark = pytest.mark.repo_inputs(
+    "docs/data/oanda_mt5_full_fetch_2026-10-16/",
+    "docs/design/counting_rules/",
+    "docs/design/time_rules/",
+)
+
 REPO_ROOT: Final = Path(__file__).resolve().parents[3]
 EXPERIMENT: Final = REPO_ROOT / "configs/experiments/h7_h1_dual_ema_cross_eurusd.yaml"
 STRATEGY: Final = REPO_ROOT / "configs/strategies/h7_h1_dual_ema_cross_eurusd_v1.yaml"

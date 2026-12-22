@@ -75,6 +75,14 @@ from odyssey_fx.strategy.declarations.evaluation import OnBarClose
 from odyssey_fx.strategy.declarations.refs import MarketDataRef, OutputRef
 from odyssey_fx.strategy.declarations.specs import BoolValue, IntValue, StrValue
 
+pytestmark = pytest.mark.repo_inputs(
+    "docs/data/eurusd_step10_research_loop/README.md",
+    "docs/data/oanda_mt5_full_fetch_2026-10-16/",
+    "docs/design/counting_rules/",
+    "docs/design/time_rules/",
+    "research/trial_ledger.jsonl",
+)
+
 REPO_ROOT: Final = Path(__file__).resolve().parents[3]
 EXPERIMENT_V1: Final = REPO_ROOT / "configs/experiments/h7_h1_dual_ema_cross_eurusd.yaml"
 EXPERIMENT_V2: Final = REPO_ROOT / "configs/experiments/h7_h1_dual_ema_cross_eurusd_v2.yaml"
