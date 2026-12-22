@@ -147,6 +147,15 @@ def test_with_multiplier_two_a_price_can_leave_the_bands_at_six_bars() -> None:
     assert prices[-1] < lower
 
 
+def test_rounding_can_leave_a_price_outside_in_the_last_digit_at_the_exact_period() -> None:
+    """仕様票 第6節の注意: 期間がちょうど 倍率² + 1 本のとき、丸めで最後の桁だけ外に出ることがある。
+
+    100.503 が 16 本と 99.828。丸めが無ければ、下の線はちょうど 99.828 になる。
+    """
+    _, _, lower = _bands(_decimals(*["100.503"] * 16, "99.828"), 17, "4.0")
+    assert lower == decimal_from_str("99.82800000000000000000000004")
+
+
 @pytest.mark.parametrize("period", [2, 500])
 def test_a_flat_window_gives_three_equal_lines_at_both_ends_of_the_range(period: int) -> None:
     price = decimal_from_str("150.123")

@@ -83,8 +83,9 @@
 **型 A**。今ある価格の型と履歴窓の読み方だけで書け、状態を持たない。変えるのはカタログ（`src/odyssey_fx/strategy/catalog/`
 の新しいファイル 1 つと登録の 1 行）だけで、宣言の型・コンパイラ・値の型・記録・エンジンは変えない。
 確かめ: この契約の形を手元で仮に登録し、価格の比較（`price_compare` v1）につないだ戦略の宣言がコンパイルを
-通った。計算と、つないだ戦略の run は、実装 PR の試験で確かめた（`tests/unit/strategy/test_sma_v1.py`、
-`tests/semantics/backtest/test_indicator_strategies_lookahead.py`）。
+通った（この形の run は確かめていない）。実装 PR の試験では、計算（`tests/unit/strategy/test_sma_v1.py`）と、
+ブレイクアウト（`breakout_trigger` v1）の水準につないだ戦略のコンパイルと run
+（`tests/semantics/backtest/test_indicator_strategies_lookahead.py`）を確かめた。
 
 ## 12. 既存の部品との違い
 
