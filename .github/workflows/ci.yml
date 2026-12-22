@@ -59,7 +59,28 @@ jobs:
       # 重ね、uv.lock と開発用の依存には足さない（足すと以後の run の識別子がすべて変わる。D52 の
       # 決定 1）。配り方はファイル単位（loadfile）。働き手の数 4 は機械の CPU の数に合わせた固定の値
       # なので、CPU の数を毎回ログに出す。
+      #
+      # 文書だけの PR では、変えた文書を読むと申告したテストと構造のテストだけを走らせる（D52 第4節）。
+      # 絞るかどうかは、取り出した merge 用のコミットの最初の親（HEAD^1）との差分と枝の名前から、
+      # リポジトリの直下の conftest.py が決める。main への push、ラベル ci-full の付いた PR、ラベルを
+      # 読めなかった PR では引数を渡さず、必ず全部の実行にする。ラベルは PR を開いた後に付くので、
+      # 出来事の中身ではなく、その時点のものを問い合わせて読む（D52 の仮置き 23）。
       - name: pytest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_BRANCH: ${{ github.head_ref }}
         run: |
           echo "CPU の数: $(nproc)"
-          uv run --frozen --with pytest-xdist==3.9.0 --with execnet==2.1.2 pytest -n 4 --dist loadfile --durations=25
+          narrow=()
+          if [ "$GITHUB_EVENT_NAME" != "pull_request" ]; then
+            echo "全部の実行にする: PR の実行ではない（${GITHUB_EVENT_NAME}）"
+          elif ! labels=$(gh api "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/labels?per_page=100" --jq '.[].name'); then
+            echo "全部の実行にする: PR のラベルを読めなかった"
+          elif grep -qxF "ci-full" <<< "$labels"; then
+            echo "全部の実行にする: PR にラベル ci-full が付いている"
+          else
+            echo "PR にラベル ci-full は付いていない。変更の範囲で決める"
+            narrow=("--narrow-to-changes=HEAD^1:$PR_BRANCH")
+          fi
+          uv run --frozen --with pytest-xdist==3.9.0 --with execnet==2.1.2 pytest -n 4 --dist loadfile --durations=25 "${narrow[@]}"

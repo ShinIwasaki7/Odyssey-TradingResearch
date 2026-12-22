@@ -1,5 +1,6 @@
-"""テストの入力の守りのフック（D52 第4.4節、D52 の決定 4・6）。
+"""テストの入力の守りのフック（D52 第4.4節）と、変更の範囲でテストを選ぶ仕組み（同 第4.5節）。
 
+守りのフック（D52 の決定 4・6）:
 テストが本物のリポジトリの `docs/`・`research/` の下を開く・一覧すると、そのパスがテスト
 ファイルの申告（`pytestmark = pytest.mark.repo_inputs(...)`）に当たるかを確かめ、当たらなければ
 そのテストを落とす。テストの収集のとき（import のとき）の読みは、どのファイルの申告とも照合
@@ -7,19 +8,30 @@
 
 `tests/conftest.py` ではなくリポジトリの直下に置くのは、`.claude/skills` の下のテストにも
 効かせるためである（D52 の仮置き 22）。手元でも CI でも常に働く。
+
+選ぶ仕組み（D52 の決定 3・仮置き 10）: 引数 `--narrow-to-changes=<基点のコミット>:<PR の枝の名前>`
+があるときだけ、変更のパスから `tools/ci/narrowing.py` の規則で全部の実行か絞った実行かを決め、
+絞った実行では当たらないテストを外す。引数が無ければ何も外さない。
 """
 
 from __future__ import annotations
 
-from collections.abc import Generator
+from collections.abc import Generator, Iterable, Sequence
 from pathlib import Path
 
 import pytest
 
+from tools.ci.narrowing import Decision, changed_paths, decide, is_selected
 from tools.ci.repo_inputs import MARKER, ReadRecorder, undeclared
 
-_RECORDER = ReadRecorder(str(Path(__file__).parent))
+_ROOT = Path(__file__).parent
+_RECORDER = ReadRecorder(str(_ROOT))
 _RECORDER.install()
+
+_NARROW_OPTION = "--narrow-to-changes"
+_DECISION = pytest.StashKey[Decision]()
+_CHANGED = pytest.StashKey[tuple[str, ...]]()
+_FILES_SHOWN = pytest.StashKey[bool]()
 
 
 def _declared(item: pytest.Item) -> tuple[str, ...]:
@@ -79,7 +91,7 @@ def pytest_runtest_makereport(
     report = yield
     missing = undeclared(_RECORDER.drain(), _declared(item))
     if missing:
-        file = item.nodeid.split("::", 1)[0]
+        file = _file_of(item.nodeid)
         arguments = ", ".join(f'"{path}"' for path in missing)
         _fail(
             report,
@@ -88,3 +100,79 @@ def pytest_runtest_makereport(
             "（D52 第4.3節・第4.4節）。",
         )
     return report
+
+
+# --- 変更の範囲でテストを選ぶ（D52 第4.5節） ---------------------------------------------------
+
+
+def pytest_addoption(parser: pytest.Parser) -> None:
+    parser.addoption(
+        _NARROW_OPTION,
+        metavar="BASE:BRANCH",
+        help="BASE と HEAD の差分と PR の枝の名前から、走らせるテストを選ぶ（D52 第4.1節）",
+    )
+
+
+def pytest_configure(config: pytest.Config) -> None:
+    value = config.getoption(_NARROW_OPTION)
+    if value is None:
+        config.stash[_DECISION] = Decision(False, f"引数 {_NARROW_OPTION} が無い")
+        config.stash[_CHANGED] = ()
+        return
+    # git の参照の名前に `:` は使えないので、最初の `:` で必ず分けられる。
+    base, _, branch = str(value).partition(":")
+    changed = changed_paths(_ROOT, base)
+    config.stash[_DECISION] = decide(changed, branch)
+    config.stash[_CHANGED] = changed or ()
+
+
+def pytest_report_header(config: pytest.Config) -> str:
+    decision = config.stash[_DECISION]
+    if not decision.narrow:
+        return f"テストの範囲: 全部の実行（理由: {decision.reason}）"
+    count = len(config.stash[_CHANGED])
+    return f"テストの範囲: 絞った実行（理由: {decision.reason}。変更のパス {count} 件）"
+
+
+def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
+    if not config.stash[_DECISION].narrow:
+        return
+    changed = config.stash[_CHANGED]
+    kept: list[pytest.Item] = []
+    dropped: list[pytest.Item] = []
+    for item in items:
+        selected = is_selected(_file_of(item.nodeid), _declared(item), changed)
+        (kept if selected else dropped).append(item)
+    if dropped:
+        items[:] = kept
+        config.hook.pytest_deselected(items=dropped)
+
+
+def pytest_report_collectionfinish(config: pytest.Config, items: Sequence[pytest.Item]) -> str:
+    return _selected_files(config, (item.nodeid for item in items))
+
+
+@pytest.hookimpl(optionalhook=True)
+def pytest_xdist_node_collection_finished(node: object, ids: Sequence[str]) -> None:
+    # 並列の実行では、集めるのは働き手だけで、上のフックは呼ばれない。どの働き手も同じテストを
+    # 集めるので、最初に終わった 1 つの分だけを出す。
+    config = getattr(node, "config", None)
+    if not isinstance(config, pytest.Config) or config.stash.get(_FILES_SHOWN, False):
+        return
+    config.stash[_FILES_SHOWN] = True
+    text = _selected_files(config, ids)
+    reporter = config.pluginmanager.get_plugin("terminalreporter")
+    if text and reporter is not None:
+        reporter.write_line(f"\n{text}")
+
+
+def _file_of(nodeid: str) -> str:
+    return nodeid.split("::", 1)[0]
+
+
+def _selected_files(config: pytest.Config, nodeids: Iterable[str]) -> str:
+    """絞った実行で選ばれたテストファイルの一覧。全部の実行では空。"""
+    if not config.stash[_DECISION].narrow:
+        return ""
+    files = sorted({_file_of(nodeid) for nodeid in nodeids})
+    return "\n".join([f"選ばれたテストファイル: {len(files)} 件", *(f"  {file}" for file in files)])
