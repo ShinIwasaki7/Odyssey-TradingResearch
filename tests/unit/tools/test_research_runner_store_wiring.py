@@ -45,6 +45,12 @@ from tools.ops.research_runner.store import (
 from tools.ops.research_runner.texts import WEEKLY_LABEL, WEEKLY_TITLE
 from tools.ops.research_runner.workcopy import WORKCOPY_MANIFEST
 
+pytestmark = pytest.mark.repo_inputs(
+    "docs/data/oanda_mt5_full_fetch_2026-10-16/",
+    "docs/design/counting_rules/",
+    "docs/design/time_rules/",
+)
+
 WRAPPER = {
     "launch.json": json.dumps({"run_pid": 41, "launcher_pid": 42}).encode(),
     "started_at_utc.txt": b"2026-12-06T00:00:00Z\n",

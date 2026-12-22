@@ -63,6 +63,12 @@ from tools.ops.research_runner.workcopy import (
     result_manifest,
 )
 
+pytestmark = pytest.mark.repo_inputs(
+    "docs/data/oanda_mt5_full_fetch_2026-10-16/",
+    "docs/design/counting_rules/",
+    "docs/design/time_rules/",
+)
+
 SHIPPED_COMPUTE = Path(__file__).resolve().parents[3].joinpath(COMPUTE_PATH).read_bytes()
 #: 試験の中だけのカードと実験の名前（人工）。
 MAC = "h-20261212-mirror-mac"

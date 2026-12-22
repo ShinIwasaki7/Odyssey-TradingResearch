@@ -43,6 +43,14 @@ from odyssey_fx.evaluation.domain.search import (
 )
 from odyssey_fx.strategy.catalog.initial import INITIAL_CATALOG
 
+pytestmark = pytest.mark.repo_inputs(
+    "docs/data/eurusd_step8_research_loop/README.md",
+    "docs/data/oanda_mt5_full_fetch_2026-10-16/",
+    "docs/design/counting_rules/",
+    "docs/design/time_rules/",
+    "research/trial_ledger.jsonl",
+)
+
 REPO_ROOT: Final = Path(__file__).resolve().parents[3]
 EXPERIMENT_NAME: Final = "h6_h1_breakout_m15_ema_confirm_eurusd"
 EXPERIMENT_V2: Final = REPO_ROOT / f"configs/experiments/{EXPERIMENT_NAME}_v2.yaml"

@@ -90,6 +90,8 @@ from tests.fixtures.git_origin import isolate_git, publish_repo
 from tests.fixtures.synthetic import market
 from tests.fixtures.synthetic import snapshots as synthetic
 
+pytestmark = pytest.mark.repo_inputs("docs/design/time_rules/")
+
 _SPLIT = TWO_FOLD_SPLIT.replace('train_length: "4d"', 'train_length: "2d"').replace(
     'validation_length: "4d"', 'validation_length: "2d"'
 )

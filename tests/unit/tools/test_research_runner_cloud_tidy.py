@@ -60,6 +60,12 @@ from tools.ops.research_runner.state import CardState, GlobalState, StateStore, 
 from tools.ops.research_runner.store import LocalStore, ObjectInfo, VersionStores
 from tools.ops.research_runner.texts import NOTICE_LABEL, STRAY_TITLE, WeeklyCounts, weekly_body
 
+pytestmark = pytest.mark.repo_inputs(
+    "docs/data/oanda_mt5_full_fetch_2026-10-16/",
+    "docs/design/counting_rules/",
+    "docs/design/time_rules/",
+)
+
 AWS_CARD = "h-20261206-aws-pullback"
 MAC_CARD = "h-20261206-mac-breakout"
 EXP = "c_h20261206_aws_pullback_usdjpy"

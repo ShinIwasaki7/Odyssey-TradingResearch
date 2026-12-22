@@ -43,6 +43,10 @@ from odyssey_fx.evaluation.domain.search import (
 )
 from odyssey_fx.strategy.catalog.initial import INITIAL_CATALOG
 
+pytestmark = pytest.mark.repo_inputs(
+    "docs/data/usdjpy_step5_research_loop/README.md", "research/trial_ledger.jsonl"
+)
+
 REPO_ROOT: Final = Path(__file__).resolve().parents[3]
 EXPERIMENT_V2: Final = REPO_ROOT / "configs/experiments/h2_daily_uptrend_h1_ema_cross_v2.yaml"
 README: Final = REPO_ROOT / "docs/data/usdjpy_step5_research_loop/README.md"

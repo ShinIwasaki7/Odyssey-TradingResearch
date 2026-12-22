@@ -32,6 +32,12 @@ from tools.ops.hypothesis_cards.queue import (
 )
 from tools.ops.hypothesis_cards.repo import DictView, ToolFailure
 
+pytestmark = pytest.mark.repo_inputs(
+    "docs/data/oanda_mt5_full_fetch_2026-10-16/",
+    "docs/design/counting_rules/",
+    "docs/design/time_rules/",
+)
+
 
 def test_humans_first_then_oldest_then_identifier() -> None:
     cards = [

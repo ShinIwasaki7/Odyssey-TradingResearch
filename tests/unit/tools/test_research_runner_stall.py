@@ -21,6 +21,12 @@ from tools.ops.research_runner.ports import PrState, RequiredCheck
 from tools.ops.research_runner.state import CardState, GlobalState, StateStore, format_time
 from tools.ops.research_runner.texts import STOP_LABEL
 
+pytestmark = pytest.mark.repo_inputs(
+    "docs/data/oanda_mt5_full_fetch_2026-10-16/",
+    "docs/design/counting_rules/",
+    "docs/design/time_rules/",
+)
+
 CARD_ID = "h-20261120-dual-ema"
 EXPERIMENT = "c_h20261120_dual_ema_gbpusd"
 QUEUE = f"research/hypotheses/queue/{CARD_ID}.yaml"

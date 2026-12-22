@@ -43,6 +43,13 @@ from tools.ops.hypothesis_cards.screening import CARD_FORMAT, screen_card
 from tools.ops.research_runner.texts import REASON_HEADING, card_reason_lines, fix_pull
 from tools.viewer import research_viewer as rv
 
+pytestmark = pytest.mark.repo_inputs(
+    "docs/data/oanda_mt5_full_fetch_2026-10-16/",
+    "docs/design/counting_rules/",
+    "docs/design/time_rules/",
+    "research/hypotheses/",
+)
+
 
 def _problems(data: dict[str, Any], *, new_card: bool = False) -> tuple[str, ...]:
     try:

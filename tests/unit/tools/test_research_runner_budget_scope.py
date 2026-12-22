@@ -63,6 +63,12 @@ from tools.ops.research_runner.state import (
 )
 from tools.ops.research_runner.texts import WeeklyCounts, weekly_body
 
+pytestmark = pytest.mark.repo_inputs(
+    "docs/data/oanda_mt5_full_fetch_2026-10-16/",
+    "docs/design/counting_rules/",
+    "docs/design/time_rules/",
+)
+
 BUDGET = ("CLOUD_BUDGET",)
 PAUSE = ("HUMAN_PAUSE",)
 BOTH = ("CLOUD_BUDGET", "HUMAN_PAUSE")

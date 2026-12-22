@@ -55,6 +55,12 @@ from tests.fixtures.evaluation.research_policies import (
 )
 from tests.fixtures.evaluation.search_experiments import BASE_EXPERIMENT, write_search_experiment
 
+pytestmark = pytest.mark.repo_inputs(
+    "docs/data/oanda_mt5_full_fetch_2026-10-16/",
+    "docs/design/counting_rules/",
+    "docs/design/time_rules/",
+)
+
 REPO_ROOT: Final = Path(__file__).resolve().parents[3]
 #: 登録簿の版 4 のダイジェスト（`configs/policies/research/registry.yaml`。変えない）。
 V4_DIGEST: Final = "5e9ac02b3e8102479ad843852833757acc0b92747501af823b2f940aecfc7149"

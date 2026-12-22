@@ -13,6 +13,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
+import pytest
 import yaml
 
 from tests.fixtures.hypothesis_cards import RATIONALE, card_bytes, card_data, with_rationale
@@ -35,6 +36,12 @@ from tools.ops.research_runner.ideas import (
 )
 from tools.ops.research_runner.ports import IdeatorOutput
 from tools.ops.research_runner.texts import WeeklyCounts, weekly_body
+
+pytestmark = pytest.mark.repo_inputs(
+    "docs/data/oanda_mt5_full_fetch_2026-10-16/",
+    "docs/design/counting_rules/",
+    "docs/design/time_rules/",
+)
 
 #: 兄弟の作り方（配線）の人工の違い: 損切りの水準の部品が読む価格の列を替える。
 _WAYS = ("LOW", "CLOSE", "HIGH")

@@ -43,6 +43,8 @@ from tests.fixtures.git_origin import git, isolate_git, publish_repo
 from tools.survey import mt5_api_probe as probe
 from tools.survey import sealed_fetch_plan as planner
 
+pytestmark = pytest.mark.repo_inputs("docs/design/counting_rules/", "docs/design/time_rules/")
+
 ROOT = Path(__file__).resolve().parents[3]
 FETCH_DATE = "2026-11-14"
 #: 人工の価格（取得の道具と受入れの画面出力・記録に現れないことを確かめる印）。

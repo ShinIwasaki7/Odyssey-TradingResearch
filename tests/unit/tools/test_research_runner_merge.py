@@ -27,6 +27,12 @@ from tools.ops.research_runner.ports import PrState, RequiredCheck
 from tools.ops.research_runner.state import GlobalState, StateStore, format_time
 from tools.ops.research_runner.texts import NOTICE_LABEL, NOTICE_TITLE, STOP_LABEL
 
+pytestmark = pytest.mark.repo_inputs(
+    "docs/data/oanda_mt5_full_fetch_2026-10-16/",
+    "docs/design/counting_rules/",
+    "docs/design/time_rules/",
+)
+
 LINT, LEDGER = REQUIRED_CHECKS
 ROOT = Path(__file__).resolve().parents[3]
 

@@ -46,6 +46,12 @@ from odyssey_fx.strategy.declarations.entry_policy import (
 from odyssey_fx.strategy.declarations.opportunity import OnNewTrigger, OnOrderAccepted
 from odyssey_fx.strategy.declarations.specs import BoolValue, FloatValue, IntValue, StrValue
 
+pytestmark = pytest.mark.repo_inputs(
+    "docs/data/oanda_mt5_full_fetch_2026-10-16/",
+    "docs/design/counting_rules/",
+    "docs/design/time_rules/",
+)
+
 REPO_ROOT: Final = Path(__file__).resolve().parents[3]
 EXPERIMENT: Final = REPO_ROOT / "configs/experiments/h6_h1_breakout_m15_ema_confirm_eurusd.yaml"
 STRATEGY: Final = REPO_ROOT / "configs/strategies/h6_h1_breakout_m15_ema_confirm_eurusd_v1.yaml"

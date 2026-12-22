@@ -67,6 +67,8 @@ from tests.fixtures.final_validation import (
 )
 from tests.fixtures.git_origin import isolate_git
 
+pytestmark = pytest.mark.repo_inputs("docs/design/time_rules/")
+
 #: 人工の窓の取引週の数（[2024-01-01, T_FIX) の中で終わる週）と、消費の対象の数（2 時間足 × 2 組）。
 _WEEKS = 53
 _TARGETS = _WEEKS * 2 * 2

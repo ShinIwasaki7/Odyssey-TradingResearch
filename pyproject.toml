@@ -79,7 +79,7 @@ mypy_path = "src"
 # `packages` と `files` は排他なので、tests/ と tools/ も対象にするため files を使う。
 # 製品コードの対象は src/odyssey_fx（= packages = ["odyssey_fx"] と同じ範囲）。
 # .claude/skills は Skill に同梱した道具と試験（D51 第14節）。.claude/worktrees は含めない。
-files = ["src/odyssey_fx", "tests", "tools", ".claude/skills"]
+files = ["conftest.py", "src/odyssey_fx", "tests", "tools", ".claude/skills"]
 
 # boto3 / botocore は型の情報を持たない（py.typed が無い）。型の stub の依存は足さず
 # （D37 の仮置き 59 と同じく依存を増やさない）、Any として扱う。使うのは
@@ -101,6 +101,7 @@ pythonpath = ["."]
 markers = [
     "realdata: 承認済み snapshot の実体（実データ）を使うテスト。既定で除外し CI でも実行しない",
     "network: 提供元への通信を使うテスト（D03 §14.16、D08 §12）。既定で除外し CI でも実行しない",
+    "repo_inputs(*paths): テストファイルが読む本物の docs/・research/ のパスの申告（D52 第4.3節）",
 ]
 addopts = "-m 'not realdata and not network'"
 

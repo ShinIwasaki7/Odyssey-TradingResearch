@@ -57,6 +57,12 @@ from odyssey_fx.marketdata.domain.verified_raw import VerifiedRawFile, VerifiedR
 from tests.fixtures.mt5 import market as m5
 from tests.fixtures.synthetic import market, snapshots
 
+pytestmark = pytest.mark.repo_inputs(
+    "docs/data/oanda_mt5_full_fetch_2026-10-16/",
+    "docs/design/counting_rules/",
+    "docs/design/time_rules/",
+)
+
 ROOT = Path(__file__).resolve().parents[3]
 T = UtcTime.parse
 WEEK = T("2026-11-01T22:00:00Z")

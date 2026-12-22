@@ -78,6 +78,12 @@ from tools.ops.research_runner.workers import (
     inside_git_worktree,
 )
 
+pytestmark = pytest.mark.repo_inputs(
+    "docs/data/oanda_mt5_full_fetch_2026-10-16/",
+    "docs/design/counting_rules/",
+    "docs/design/time_rules/",
+)
+
 REPO_ROOT: Final = Path(__file__).resolve().parents[3]
 RAW_CARD: Final = card_bytes(card_data())
 CARD_ID: Final = "h-20261120-dual-ema"

@@ -46,6 +46,12 @@ from tools.ops.research_runner.compute import PlaceStore
 from tools.ops.research_runner.runner import Runner
 from tools.ops.research_runner.state import CardState, StateStore
 
+pytestmark = pytest.mark.repo_inputs(
+    "docs/data/oanda_mt5_full_fetch_2026-10-16/",
+    "docs/design/counting_rules/",
+    "docs/design/time_rules/",
+)
+
 DEFINITION = "configs/baselines/breakout_both_h1_v1.yaml"
 DEFINITION_BYTES = (REPO_ROOT / DEFINITION).read_bytes()
 

@@ -112,10 +112,18 @@ TRACKED_PATHS = [
 #: 追跡してよい snapshot 配下のファイル名。
 TRACKED_NAMES = {Path(path).name for path in TRACKED_PATHS}
 
-pytestmark = pytest.mark.skipif(
-    shutil.which("git") is None or not (REPO_ROOT / ".git").exists(),
-    reason="git が使えない環境では .gitignore の挙動を検査できない",
-)
+pytestmark = [
+    pytest.mark.skipif(
+        shutil.which("git") is None or not (REPO_ROOT / ".git").exists(),
+        reason="git が使えない環境では .gitignore の挙動を検査できない",
+    ),
+    # 存在の確認だけなので守りのフックは拾わない。手で申告する（D52 第4.4節）。
+    pytest.mark.repo_inputs(
+        "research/adoption_reviews.jsonl",
+        "research/quality_access_log.jsonl",
+        "research/trial_ledger.jsonl",
+    ),
+]
 
 
 def _matched_pattern(path: str) -> str | None:

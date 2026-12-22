@@ -22,6 +22,12 @@ from tools.ops.research_runner.ports import PrState, PullStatus
 from tools.ops.research_runner.state import GlobalState, StateStore, format_time
 from tools.ops.research_runner.streaks import ResetOutcome, reset_streaks
 
+pytestmark = pytest.mark.repo_inputs(
+    "docs/data/oanda_mt5_full_fetch_2026-10-16/",
+    "docs/design/counting_rules/",
+    "docs/design/time_rules/",
+)
+
 ODYSSEY = ("uv", "run", "--frozen", "odyssey-fx")
 
 

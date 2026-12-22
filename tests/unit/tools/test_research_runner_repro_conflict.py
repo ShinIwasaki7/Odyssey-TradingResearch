@@ -37,6 +37,12 @@ from tools.ops.research_runner.reasons import (
 from tools.ops.research_runner.runner import REPRO_SKIP_KEY, _before_repro_mark
 from tools.ops.research_runner.state import OpenReason, StateStore
 
+pytestmark = pytest.mark.repo_inputs(
+    "docs/data/oanda_mt5_full_fetch_2026-10-16/",
+    "docs/design/counting_rules/",
+    "docs/design/time_rules/",
+)
+
 FIRST = f"{CARD_ID}-reproduce-v1-a1"
 SECOND = f"{CARD_ID}-reproduce-v1-a2"
 #: 人間に示した答え 3 の文（D37 §5.3.8 の確認 2）。

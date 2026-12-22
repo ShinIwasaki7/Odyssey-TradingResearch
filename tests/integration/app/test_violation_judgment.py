@@ -53,6 +53,8 @@ from tests.integration.app.test_sealed_intake import (
     _repo,
 )
 
+pytestmark = pytest.mark.repo_inputs("docs/design/counting_rules/", "docs/design/time_rules/")
+
 ROOT = Path(__file__).resolve().parents[3]
 JUDGED_AT = "2026-11-20T03:00:00Z"
 #: 人工の価格（画面出力・記録に現れないことを確かめる印）。

@@ -52,6 +52,8 @@ from odyssey_fx.strategy.compiler.compiled import CompileSucceeded
 from odyssey_fx.strategy.compiler.validate import compile_strategy
 from odyssey_fx.strategy.declarations.specs import FloatValue, IntValue
 
+pytestmark = pytest.mark.repo_inputs("research/trial_ledger.jsonl")
+
 REPO_ROOT: Final = Path(__file__).resolve().parents[3]
 EXPERIMENT_V1: Final = REPO_ROOT / "configs/experiments/h2_daily_uptrend_h1_ema_cross.yaml"
 EXPERIMENT_V2: Final = REPO_ROOT / "configs/experiments/h2_daily_uptrend_h1_ema_cross_v2.yaml"

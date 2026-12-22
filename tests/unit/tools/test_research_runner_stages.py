@@ -28,6 +28,12 @@ from tools.ops.research_runner.ports import (
 from tools.ops.research_runner.runner import Ports, Runner
 from tools.ops.research_runner.state import CardState, GlobalState, StateStore, format_time
 
+pytestmark = pytest.mark.repo_inputs(
+    "docs/data/oanda_mt5_full_fetch_2026-10-16/",
+    "docs/design/counting_rules/",
+    "docs/design/time_rules/",
+)
+
 CARD_ID = "h-20261120-dual-ema"
 EXPERIMENT = "c_h20261120_dual_ema_gbpusd"
 RAW = card_bytes(card_data())

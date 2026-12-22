@@ -55,6 +55,8 @@ from odyssey_fx.marketdata.domain.quality_access import (
 from odyssey_fx.marketdata.domain.snapshot import PartitionId
 from tests.fixtures.synthetic import market
 
+pytestmark = pytest.mark.repo_inputs("research/quality_access_log.jsonl")
+
 T = UtcTime.parse
 REPO_ROOT = Path(__file__).resolve().parents[3]
 M1 = market.series(timeframe_id="1m")

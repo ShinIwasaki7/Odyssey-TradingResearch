@@ -11,6 +11,12 @@ from tests.fixtures.runner_ci import FINAL, REVIEW, TRIAL, ledgers, make_input, 
 from tools.ops.runner_ci.ledgers import LEDGERS, check_ledgers
 from tools.ops.runner_ci.model import Status
 
+pytestmark = pytest.mark.repo_inputs(
+    "research/adoption_reviews.jsonl",
+    "research/final_validations.jsonl",
+    "research/trial_ledger.jsonl",
+)
+
 REPO_ROOT = Path(__file__).resolve().parents[3]
 
 
