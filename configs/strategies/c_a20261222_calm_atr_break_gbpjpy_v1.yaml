@@ -1,0 +1,187 @@
+# generated-by: research_runner card=a-20261222-calm-atr-break card_sha256=97b16731255a5503bedf63c707d5220d2b8955e63564773862cd9af072b8d28c generator=097c25352954834d3e41e21fd0518c8f3bbd046b2f44ee8fc6b73dcaf7d1a7f0
+# 順 11 の実行器が仮説カード a-20261222-calm-atr-break から生成した戦略の宣言（D25 §3.8）。
+# 手で直さない（CI がカードから作り直してバイト単位で一致を確かめる。D25 §3.4）。
+# 成績の数値を書かない。
+
+schema_version: 1
+strategy_id: "c_a20261222_calm_atr_break_gbpjpy"
+version: 1
+entry_policy:
+  kind: "IMMEDIATE"
+opportunity_validity:
+  bindings: []
+components:
+  - instance_id: "fast_atr"
+    component: "atr"
+    component_version: 1
+    inputs:
+      highs: ["market:GBPJPY/1h/bid:HIGH"]
+      lows: ["market:GBPJPY/1h/bid:LOW"]
+      closes: ["market:GBPJPY/1h/bid:CLOSE"]
+    parameters:
+      period:
+        type: "INT"
+        value: 24
+      window_bars:
+        type: "INT"
+        value: 96
+    triggers:
+      - name: "h1"
+        when: "bar_close"
+        series: "GBPJPY/1h/bid"
+  - instance_id: "slow_atr"
+    component: "atr"
+    component_version: 1
+    inputs:
+      highs: ["market:GBPJPY/1h/bid:HIGH"]
+      lows: ["market:GBPJPY/1h/bid:LOW"]
+      closes: ["market:GBPJPY/1h/bid:CLOSE"]
+    parameters:
+      period:
+        type: "INT"
+        value: 120
+      window_bars:
+        type: "INT"
+        value: 480
+    triggers:
+      - name: "h1"
+        when: "bar_close"
+        series: "GBPJPY/1h/bid"
+  - instance_id: "fast_band"
+    component: "buffered_level"
+    component_version: 1
+    inputs:
+      level: ["market:GBPJPY/1h/bid:CLOSE"]
+      offset: ["output:fast_atr.value"]
+    parameters:
+      multiplier:
+        type: "FLOAT"
+        value: 1.0
+      side:
+        type: "STR"
+        value: "ABOVE"
+    triggers:
+      - name: "h1"
+        when: "bar_close"
+        series: "GBPJPY/1h/bid"
+  - instance_id: "slow_band"
+    component: "buffered_level"
+    component_version: 1
+    inputs:
+      level: ["market:GBPJPY/1h/bid:CLOSE"]
+      offset: ["output:slow_atr.value"]
+    parameters:
+      multiplier:
+        type: "FLOAT"
+        value: 0.8
+      side:
+        type: "STR"
+        value: "ABOVE"
+    triggers:
+      - name: "h1"
+        when: "bar_close"
+        series: "GBPJPY/1h/bid"
+  - instance_id: "vol_is_calm"
+    component: "price_compare"
+    component_version: 1
+    inputs:
+      left: ["output:fast_band.level"]
+      right: ["output:slow_band.level"]
+    parameters:
+      operator:
+        type: "STR"
+        value: "LT"
+    triggers:
+      - name: "h1"
+        when: "bar_close"
+        series: "GBPJPY/1h/bid"
+  - instance_id: "market_state"
+    component: "permission_from_condition"
+    component_version: 1
+    inputs:
+      long_allowed: ["output:vol_is_calm.condition"]
+      short_allowed: ["output:vol_is_calm.condition"]
+    triggers:
+      - name: "h1"
+        when: "bar_close"
+        series: "GBPJPY/1h/bid"
+  - instance_id: "box"
+    component: "extreme_price"
+    component_version: 2
+    inputs:
+      highs: ["market:GBPJPY/1h/bid:HIGH"]
+      lows: ["market:GBPJPY/1h/bid:LOW"]
+    parameters:
+      lookback:
+        type: "INT"
+        value: 48
+    triggers:
+      - name: "h1"
+        when: "bar_close"
+        series: "GBPJPY/1h/bid"
+  - instance_id: "exit_channel"
+    component: "extreme_price"
+    component_version: 2
+    inputs:
+      highs: ["market:GBPJPY/1h/bid:HIGH"]
+      lows: ["market:GBPJPY/1h/bid:LOW"]
+    parameters:
+      lookback:
+        type: "INT"
+        value: 24
+    triggers:
+      - name: "h1"
+        when: "bar_close"
+        series: "GBPJPY/1h/bid"
+  - instance_id: "entry_trigger"
+    component: "breakout_trigger"
+    component_version: 3
+    inputs:
+      price: ["market:GBPJPY/1h/bid:CLOSE"]
+      upper: ["output:box.upper"]
+      lower: ["output:box.lower"]
+    triggers:
+      - name: "h1"
+        when: "bar_close"
+        series: "GBPJPY/1h/bid"
+  - instance_id: "entry_order"
+    component: "market_order_intent"
+    component_version: 1
+    inputs:
+      opportunity: ["output:entry_trigger.opportunity"]
+    triggers:
+      - name: "opp"
+        when: "input_event"
+        input_name: "opportunity"
+  - instance_id: "initial_stop"
+    component: "level_stop_loss"
+    component_version: 3
+    inputs:
+      opportunity: ["output:entry_trigger.opportunity"]
+      long_level: ["output:exit_channel.lower"]
+      short_level: ["output:exit_channel.upper"]
+    triggers:
+      - name: "opp"
+        when: "input_event"
+        input_name: "opportunity"
+  - instance_id: "trailing"
+    component: "trailing_stop"
+    component_version: 2
+    inputs:
+      position: ["runtime:POSITION"]
+      long_level: ["output:exit_channel.lower"]
+      short_level: ["output:exit_channel.upper"]
+    triggers:
+      - name: "h1"
+        when: "bar_close"
+        series: "GBPJPY/1h/bid"
+roles:
+  market_state: "market_state.permission"
+  trigger: "entry_trigger.opportunity"
+  order: "entry_order.intent"
+  protection: "initial_stop.protection"
+  exit: "trailing.action"
+opportunity_concurrency:
+  max_active: 1
+  on_new_trigger: "KEEP_EXISTING"
+  on_order_accepted: "KEEP_OTHERS"

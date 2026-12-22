@@ -1,0 +1,29 @@
+schema_version: 1
+card: "a-20261222-calm-atr-break"
+version: 1
+experiment_id: "c_a20261222_calm_atr_break_gbpjpy"
+card_sha256: "97b16731255a5503bedf63c707d5220d2b8955e63564773862cd9af072b8d28c"
+change_sha256: null
+generator_digest: "097c25352954834d3e41e21fd0518c8f3bbd046b2f44ee8fc6b73dcaf7d1a7f0"
+generated:
+  - path: "configs/experiments/c_a20261222_calm_atr_break_gbpjpy.yaml"
+    sha256: "31c6f1014090d90311165b78cb2cdc4047de7fa33da2e0d9ff317830d0e4bb09"
+  - path: "configs/strategies/c_a20261222_calm_atr_break_gbpjpy_v1.yaml"
+    sha256: "4058774f3e5de4d91f0e32fc6332703003ff92c70a095116574f51432c0abd14"
+checks:
+  load: "PASS"
+  compile: "PASS"
+  prepare: "PASS"
+  trial_count: 4
+  rejected_count: 0
+  seconds: 164
+  max_rss_bytes: 5010825216
+screening:
+  path: "configs/runner/screening.yaml"
+  commit: "4b9e09de64f984a207819b86feb5ef4d7f75cd2d"
+  sha256: "b5681c127b87875335966532c75c61be70d9540a80f3deaa4d06100b9891c9ad"
+  settings:
+    enabled: false
+    mode: "display_only"
+    line: null
+    screening_version: 1
