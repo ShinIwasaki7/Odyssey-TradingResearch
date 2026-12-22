@@ -1,0 +1,70 @@
+# generated-by: research_runner card=a-20261222-calm-atr-break card_sha256=97b16731255a5503bedf63c707d5220d2b8955e63564773862cd9af072b8d28c generator=097c25352954834d3e41e21fd0518c8f3bbd046b2f44ee8fc6b73dcaf7d1a7f0
+# 順 11 の実行器が仮説カード a-20261222-calm-atr-break から生成した実験設定（D25 §3.8）。
+# 手で直さない（CI がカードから作り直してバイト単位で一致を確かめる。D25 §3.4）。
+# 成績の数値を書かない。
+
+schema_version: 2
+id: "c_a20261222_calm_atr_break_gbpjpy"
+version: 1
+hypothesis: "一時間足の短い ATR（期間 24、直近 96 本）と長い ATR（期間 120、直近 480 本）を比べ、どちらも一時間足の終値の上に足した水準（短い側は倍率 1.0、長い側は倍率 K。0.8 か 0.9）で、短い側の水準が長い側の水準を下回る（値動きがふだんより静か）ときだけ売買を許す。そのうえで、一時間足の終値が直近 48 本の一時間足の高値の最大を上抜けたら成行で買い、安値の最小を下抜けたら成行で売る。損切りは、買いなら直近 M 本（24 か 48）の一時間足の安値の最小、売りなら同じ本数の高値の最大に置き、保有中は一時間足の確定ごとに同じ水準へ損切りを有利な向きにだけ動かす。利確は置かず、追従する損切りだけで出る。高値の最大と安値の最小は評価の時点の最新の足を除いて数える。は、費用を引いた後も、両組で共通基準を満たす"
+research_policy:
+  id: "research_policy"
+  version: 6
+strategy: "configs/strategies/c_a20261222_calm_atr_break_gbpjpy_v1.yaml"
+environment:
+  calendar: "configs/calendars/fx_ny17_oanda_v1.yaml"
+  timeframes: "configs/calendars/timeframes_v2.yaml"
+  symbols: "configs/symbols"
+snapshots:
+  standard: "455d1d38f924f2711aea51eebea7d5d8d24708505e64c7085c7b099333fa5188"
+  candidate: "3141cedcd378652b1f66493b23b3e52be09efee0568d6929281704938ef6377b"
+swap_table:
+  version_id: "4bcdcbb185fbbcf0ebeedd773e4b664c4e266473cfa8976b50a0c1181c2fbad8"
+  research_part_digest: "568b2679cee1cb5dde66459fd793d5fbb2d8f92a70780ae9c74892e868d503fd"
+execution_series: "GBPJPY/15m/bid"
+resolution_hierarchy: ["GBPJPY/15m/bid", "GBPJPY/1m/bid"]
+seed: 0
+account:
+  account_id: "ACC1"
+  currency: "JPY"
+  initial_balance: "1000000"
+risk_policy:
+  trial_risk_rate: "0.02"
+  account_risk_cap: "0.20"
+execution_policy:
+  entry_delay_bars: 0
+  entry_valid_for: "PT20M"
+  close_valid_for: "PT20M"
+  adverse_fill_limits:
+    GBPJPY: "0.05"
+  reference_quote_source: "EXECUTION_SERIES_LAST_CLOSE"
+cost_model:
+  commission_per_unit: "0"
+  entry_slippage: "0.01"
+  close_slippage: "0.01"
+  spread_offset: "0.02"
+conversion_policy:
+  pivot_currency: "USD"
+  max_observation_skew: "PT30M"
+evaluation:
+  metric_set_version: 4
+search_plan:
+  kind: "GRID"
+  max_trials: 4
+  axes:
+    - instance: "slow_band"
+      parameter: "multiplier"
+      values: [0.8, 0.9]
+    - instance: "exit_channel"
+      parameter: "lookback"
+      values: [24, 48]
+split: "STANDARD"
+final_holdout:
+  interval:
+    start: "2024-01-01T00:00:00Z"
+    end: "2100-01-01T00:00:00Z"
+  purpose: "順 11 の実行器のカード a-20261222-calm-atr-break の研究候補の最終検証（D09 §9.10）"
+favored_regimes: ["FLAT_LOW", "UP_LOW", "DOWN_LOW"]
+baseline_definition:
+  definition: "breakout_both_h1"
+  definition_version: 1
