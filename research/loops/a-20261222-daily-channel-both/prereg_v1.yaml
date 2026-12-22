@@ -1,0 +1,29 @@
+schema_version: 1
+card: "a-20261222-daily-channel-both"
+version: 1
+experiment_id: "c_a20261222_daily_channel_both_usdjpy"
+card_sha256: "1778b9ae6769f2afd43da7783ff3e91a53afe5bd5e5971f0f4bab49684482adb"
+change_sha256: null
+generator_digest: "097c25352954834d3e41e21fd0518c8f3bbd046b2f44ee8fc6b73dcaf7d1a7f0"
+generated:
+  - path: "configs/experiments/c_a20261222_daily_channel_both_usdjpy.yaml"
+    sha256: "09b5f3d807f04a5c6798b116758e550ac7d11f70ab247e3f7030cd89637f5f54"
+  - path: "configs/strategies/c_a20261222_daily_channel_both_usdjpy_v1.yaml"
+    sha256: "227d3744f0e641b7184613feab4e31557d7fd926e696b1a575416ac098e9d546"
+checks:
+  load: "PASS"
+  compile: "PASS"
+  prepare: "PASS"
+  trial_count: 4
+  rejected_count: 0
+  seconds: 330
+  max_rss_bytes: 4035125248
+screening:
+  path: "configs/runner/screening.yaml"
+  commit: "91e398a2f63adbe6be2855f57721d8e40e82a54c"
+  sha256: "b5681c127b87875335966532c75c61be70d9540a80f3deaa4d06100b9891c9ad"
+  settings:
+    enabled: false
+    mode: "display_only"
+    line: null
+    screening_version: 1
