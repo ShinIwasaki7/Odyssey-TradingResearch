@@ -39,6 +39,9 @@ def _fail(report: pytest.TestReport | pytest.CollectReport, message: str) -> Non
         return
     report.outcome = "failed"
     report.longrepr = message
+    # 期待された失敗（xfail）の印が残ると、pytest は失敗に数えず、終了コードが 0 になる。
+    if hasattr(report, "wasxfail"):
+        del report.wasxfail
 
 
 @pytest.hookimpl(wrapper=True, tryfirst=True)

@@ -181,28 +181,40 @@ def test_reads_in_setup_and_teardown_and_module_fixtures_are_checked(repo: Path)
     assert "ERROR tests/test_sample.py::test_after" in output
 
 
-def test_a_swallowed_read_a_skip_and_an_expected_failure_do_not_hide_the_read(repo: Path) -> None:
-    code, output = _pytest(
-        repo,
+@pytest.mark.parametrize(
+    "source",
+    [
         """
         def test_skip():
             (ROOT / "docs/sub/a.md").read_text()
             pytest.skip("x")
-
+        """,
+        """
         @pytest.mark.xfail
-        def test_expected():
+        def test_expected_failure():
             (ROOT / "docs/sub/a.md").read_text()
             assert False
-
+        """,
+        """
+        @pytest.mark.xfail
+        def test_unexpected_pass():
+            (ROOT / "docs/sub/a.md").read_text()
+        """,
+        """
         def test_missing_file():
             try:
                 (ROOT / "docs/none.md").read_text()
             except Exception:
                 pass
         """,
-    )
+    ],
+    ids=["skip", "xfail", "xpass", "swallowed"],
+)
+def test_the_outcome_of_the_test_does_not_hide_the_read(repo: Path, source: str) -> None:
+    # 1 本だけで走らせる（ほかの失敗があると、終了コードが 0 になる誤りに気づけない）。
+    code, output = _pytest(repo, source)
     assert code == 1, output
-    assert "3 failed" in output
+    assert "1 failed" in output
 
 
 def test_a_failing_test_keeps_its_own_reason(repo: Path) -> None:
