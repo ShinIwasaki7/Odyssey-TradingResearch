@@ -94,6 +94,7 @@ D25 §3.1 の書式の**版 3**で書く（新しく足すカードは版 3 で�
   数の検査（`CARD_FORMAT`）で落ちる（読み戻しと図は機械が算用数字で出す）。
 - `strategy`: 戦略の宣言の本体（`entry_policy`・`opportunity_validity`・`components`・`roles`・`opportunity_concurrency`）。
   部品はカタログにあるものだけ。履歴窓は日足 60 本以下。格子の軸のパラメータの値は格子の先頭の値。
+  置いた部品は、必ずどれかの役割か、取引機会を有効に保つ条件につなぐ。使わない部品は置かない。
 - `grid.axes`: 探索する軸（`{instance, parameter, values}` の並び）。試行は 4〜6（決定 99）。人間の文に探索する値が無ければ補い、控える。
 - `prediction`: 数字を含まない予想。`inspiration`: 数字を含まない着想の元（例:「人間の文」）。
 - `rationale`（理由の欄。D47 §3.1・決定 D47-2）: 「なぜ儲かるはずか」を 3 つの文で書く。
