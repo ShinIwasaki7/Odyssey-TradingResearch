@@ -13,17 +13,27 @@
 
 値はすべて前さばきの計算（`evaluation.domain.screening`）の結果のままで、ここでは表示の形に直す
 だけである（判定に使わない。D46 §3.8 の 5）。
+
+読み取り（実装 PR 5）: 版 1 のレポートは `read_stored_screening` で版の置き場の 2 つのファイルを
+読み、表をそのまま写す（計算し直さない。決定 D46-N5）。後から当てる道具は `decode_screening` で
+試行ごとの結果に戻し、候補の線を当てる。どちらも、形の違うファイルで例外の種類を増やさない
+（前者は理由の文、後者は `KernelValueError`）。
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+import re
+from collections.abc import Mapping
+from dataclasses import dataclass
 from decimal import ROUND_HALF_EVEN, Decimal, localcontext
 from pathlib import Path
 from typing import Final
 
-from odyssey_fx.common.money import decimal_from_int, kernel_context
+from odyssey_fx.common.errors import KernelValueError
+from odyssey_fx.common.money import decimal_from_int, decimal_from_str, kernel_context
 from odyssey_fx.evaluation.application.screening_stage import (
     SCREENING_ARTIFACT_SCHEMA,
     ScreeningArtifact,
@@ -41,12 +51,19 @@ from odyssey_fx.evaluation.domain.variant import Variant
 
 __all__ = [
     "SCREENING_JSON_NAME",
+    "SCREENING_DIRECTORY",
     "SCREENING_MARKDOWN_NAME",
+    "DecodedScreening",
+    "StoredScreening",
+    "decode_screening",
+    "read_stored_screening",
     "screening_json_bytes",
     "screening_markdown",
     "write_screening",
 ]
 
+#: 版の置き場の下の前さばきの置き場の名前（決定 D46-P17）。
+SCREENING_DIRECTORY: Final = "screening"
 SCREENING_JSON_NAME: Final = "screening.json"
 SCREENING_MARKDOWN_NAME: Final = "screening.md"
 
@@ -315,8 +332,8 @@ def screening_markdown(artifact: ScreeningArtifact) -> str:
         "",
         "「合図」は比べた合図の数（近い合図をまとめた後）。「測れた件数」は、時点が期間の終わりを"
         "越えず、その時点までに 1 分足の記録がある合図の数。起点は 1 分足の始値から作る入る側の"
-        "価格（買いは bid ＋ 固定の幅、売りは bid）で、取引の診断の約定価格（スリッページを含む）"
-        "とは違う。この表の値動きには、スリッページと手数料は入っていない（合図とランダムに同じ）。",
+        "価格（買いは bid ＋ その 1 分足の幅（固定の幅か、時刻で変わる幅の表の値）、売りは bid）"
+        "で、取引の診断の約定価格（スリッページを含む）とは違う。この表の値動きには、スリッページと手数料は入っていない（合図とランダムに同じ）。",
         "",
         "## 試行ごとのまとめ",
         "",
@@ -397,3 +414,200 @@ def write_screening(directory: Path, artifact: ScreeningArtifact) -> tuple[Path,
     markdown = _place(directory, SCREENING_MARKDOWN_NAME, screening_markdown(artifact).encode())
     data = _place(directory, SCREENING_JSON_NAME, screening_json_bytes(artifact))
     return data, markdown
+
+
+# --- 読み取り（実装 PR 5）------------------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class StoredScreening:
+    """版の置き場の前さばきの結果（`screening.md` の文と、2 つのファイルの SHA-256）。"""
+
+    markdown: str
+    json_sha256: str
+    markdown_sha256: str
+
+
+@dataclass(frozen=True, slots=True)
+class DecodedScreening:
+    """`screening.json` から戻した結果。`trials` が空なら「出せない（理由）」の成果物。"""
+
+    experiment_name: str
+    experiment_version: int
+    period_start: str
+    period_end: str
+    trials: tuple[TrialScreening, ...]
+
+
+def _json_mapping(data: bytes) -> Mapping[str, object]:
+    try:
+        found = json.loads(data.decode("utf-8"))
+    except (ValueError, RecursionError) as exc:
+        raise KernelValueError(f"{SCREENING_JSON_NAME} is not readable JSON") from exc
+    if not isinstance(found, dict):
+        raise KernelValueError(f"{SCREENING_JSON_NAME} is not a JSON object")
+    if found.get("schema") != SCREENING_ARTIFACT_SCHEMA:
+        raise KernelValueError(f"{SCREENING_JSON_NAME} is not {SCREENING_ARTIFACT_SCHEMA}")
+    return found
+
+
+def _identity(data: Mapping[str, object]) -> tuple[str, int]:
+    name, version = data.get("experiment_name"), data.get("experiment_version")
+    if not isinstance(name, str) or isinstance(version, bool) or not isinstance(version, int):
+        raise KernelValueError(f"{SCREENING_JSON_NAME} has no experiment name and version")
+    return name, version
+
+
+def _decimal_of(item: Mapping[str, object], key: str) -> Decimal | None:
+    value = item[key]
+    if value is None:
+        return None
+    if not isinstance(value, str) or _PLAIN_NUMBER.fullmatch(value) is None:
+        raise KernelValueError(f"{SCREENING_JSON_NAME}: {key} is not a plain decimal string")
+    return decimal_from_str(value)
+
+
+#: `_number` が書く形（指数の無い十進数）。
+_PLAIN_NUMBER: Final = re.compile(r"-?[0-9]+(?:\.[0-9]+)?", re.ASCII)
+_HORIZON_COUNTS: Final = (
+    "horizon_minutes",
+    "measured_count",
+    "r_count",
+    "atr_count",
+    "past_period_end_count",
+    "no_record_count",
+)
+_TRIAL_COUNTS: Final = (
+    "trial_index",
+    "permutation_count",
+    "signal_count",
+    "merged_count",
+    "atr_undecided_count",
+    "thin_stratum_count",
+    "compared_count",
+    "edge_count",
+)
+
+
+def _int_of(item: Mapping[str, object], key: str) -> int:
+    value = item[key]
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise KernelValueError(f"{SCREENING_JSON_NAME}: {key} is not an integer")
+    return value
+
+
+def _items_of(item: Mapping[str, object], key: str) -> list[Mapping[str, object]]:
+    value = item[key]
+    if not isinstance(value, list) or not all(isinstance(entry, dict) for entry in value):
+        raise KernelValueError(f"{SCREENING_JSON_NAME}: {key} is not a list of objects")
+    return value
+
+
+def _horizon_of(item: Mapping[str, object]) -> HorizonScreening:
+    counts = {key: _int_of(item, key) for key in _HORIZON_COUNTS}
+    return HorizonScreening(
+        **counts,
+        signal_mean_r=_decimal_of(item, "signal_mean_r"),
+        random_median_r=_decimal_of(item, "random_median_r"),
+        rank_r=_decimal_of(item, "rank_r"),
+        signal_mean_atr=_decimal_of(item, "signal_mean_atr"),
+        random_median_atr=_decimal_of(item, "random_median_atr"),
+        rank_atr=_decimal_of(item, "rank_atr"),
+        signal_favorable_share=_decimal_of(item, "signal_favorable_share"),
+        random_favorable_share=_decimal_of(item, "random_favorable_share"),
+    )
+
+
+def _trial_of(item: Mapping[str, object]) -> TrialScreening:
+    seed = item["seed"]
+    if not isinstance(seed, str) or re.fullmatch(r"[0-9]{1,20}", seed, re.ASCII) is None:
+        raise KernelValueError(f"{SCREENING_JSON_NAME}: seed is not a decimal string")
+    status = item["status"]
+    if not isinstance(status, str):
+        raise KernelValueError(f"{SCREENING_JSON_NAME}: status is not a string")
+    counts = {key: _int_of(item, key) for key in _TRIAL_COUNTS}
+    return TrialScreening(
+        **counts,
+        seed=int(seed),
+        horizons=tuple(_horizon_of(entry) for entry in _items_of(item, "horizons")),
+        edge_ratio_signal=_decimal_of(item, "edge_ratio_signal"),
+        edge_ratio_random=_decimal_of(item, "edge_ratio_random"),
+        round_trip_cost_r=_decimal_of(item, "round_trip_cost_r"),
+        status=ScreeningTrialStatus(status),
+    )
+
+
+def decode_screening(data: bytes) -> DecodedScreening:
+    """`screening.json` のバイト列を試行ごとの結果に戻す。形が違えば `KernelValueError`。
+
+    値の間の約束（件数の和・件数の守り）は、戻す先の型の検査がそのまま当たる。
+    """
+    payload = _json_mapping(data)
+    try:
+        name, version = _identity(payload)
+        period = payload["period"]
+        if (
+            not isinstance(period, dict)
+            or not isinstance(period.get("start"), str)
+            or not isinstance(period.get("end"), str)
+        ):
+            raise KernelValueError(f"{SCREENING_JSON_NAME}: period is not a pair of times")
+        status = payload["status"]
+        if status not in ("AVAILABLE", "UNAVAILABLE"):
+            raise KernelValueError(f"{SCREENING_JSON_NAME}: status is unknown")
+        trials: tuple[TrialScreening, ...] = ()
+        if status == "AVAILABLE":
+            trials = tuple(_trial_of(entry) for entry in _items_of(payload, "trials"))
+            indexes = [trial.trial_index for trial in trials]
+            if not indexes or indexes != sorted(set(indexes)):
+                raise KernelValueError(f"{SCREENING_JSON_NAME}: the trials are not in order")
+    except KernelValueError:
+        raise
+    except (KeyError, TypeError, ValueError) as exc:
+        raise KernelValueError(f"{SCREENING_JSON_NAME}: a field is missing or malformed") from exc
+    return DecodedScreening(name, version, period["start"], period["end"], trials)
+
+
+def read_stored_screening(
+    version_directory: Path, *, experiment_name: str, experiment_version: int
+) -> StoredScreening | str | None:
+    """版の置き場の前さばきの結果（決定 D46-N3・D46-N5・D46-N6）。
+
+    2 つのファイルがどちらも無ければ `None`（小見出しを出さない）。片方だけ・読めない・この版の
+    物でないときは理由の文を返す（レポート作りを止めない）。理由にファイルの中身とパスを写さない。
+    """
+    directory = version_directory / SCREENING_DIRECTORY
+    raw: dict[str, bytes | None] = {}
+    for name in (SCREENING_JSON_NAME, SCREENING_MARKDOWN_NAME):
+        path = directory / name
+        try:
+            if not os.path.lexists(path):
+                raw[name] = None
+                continue
+            if directory.is_symlink() or path.is_symlink() or not path.is_file():
+                return f"`{name}` が普通のファイルでない"
+            raw[name] = path.read_bytes()
+        except OSError:
+            return f"`{name}` を読めない"
+    data, text = raw[SCREENING_JSON_NAME], raw[SCREENING_MARKDOWN_NAME]
+    if data is None and text is None:
+        return None
+    if data is None:
+        return f"`{SCREENING_JSON_NAME}` が無い"
+    if text is None:
+        return f"`{SCREENING_MARKDOWN_NAME}` が無い"
+    try:
+        found = _identity(_json_mapping(data))
+    except KernelValueError:
+        return f"`{SCREENING_JSON_NAME}` の形が違う"
+    if found != (experiment_name, experiment_version):
+        return f"`{SCREENING_JSON_NAME}` の実験の名前か版が、この版と違う"
+    try:
+        markdown = text.decode("utf-8")
+    except UnicodeDecodeError:
+        return f"`{SCREENING_MARKDOWN_NAME}` が UTF-8 でない"
+    return StoredScreening(
+        markdown=markdown,
+        json_sha256=hashlib.sha256(data).hexdigest(),
+        markdown_sha256=hashlib.sha256(text).hexdigest(),
+    )

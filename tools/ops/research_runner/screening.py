@@ -46,11 +46,13 @@ __all__ = [
     "MODE_DISPLAY_ONLY",
     "SCREENING_CONFIG_PATH",
     "SCREENING_DIR",
+    "VERDICT_DROP",
     "ScreeningOutcome",
     "ScreeningSettings",
     "complete_launch_record",
     "config_record",
     "create_launch_record",
+    "is_dropped",
     "launch_record_id",
     "parse_settings",
     "prereg_copy",
@@ -79,6 +81,9 @@ ARTIFACT_MD: Final = "screening.md"
 #: `screening.json` の形の名前（`evaluation.application.screening_stage.SCREENING_ARTIFACT_SCHEMA`
 #: と同じ値。実行器は評価の内側を import しないので値を写す。試験が同じ値を確かめる）。
 ARTIFACT_SCHEMA: Final = "odyssey-fx/screening/v1"
+#: カードの分類「落とす」（`evaluation.domain.screening.ScreeningVerdict.DROP` と同じ値。落とす線は
+#: まだ無いので、いまこの分類は出ない。決定 D46-L8・D46-N8）。
+VERDICT_DROP: Final = "DROP"
 _STATUSES: Final = frozenset({"AVAILABLE", "UNAVAILABLE"})
 #: 前さばきのコマンドが標準エラーに出す 1 行（`app.cli.screening_command`。D46 §3.7 の測り方）。
 _MEASURE: Final = re.compile(r"前さばきの時間: ([0-9]+(?:\.[0-9]+)?) 秒、最大メモリ: ([0-9]+) MiB")
@@ -269,6 +274,29 @@ def read_outcome(directory: Path, *, attempt: int) -> tuple[ScreeningOutcome | N
     ):
         return None, f"{ARTIFACT_JSON} の状態・分類・試行の形が違う"
     return ScreeningOutcome(str(status), verdict, len(trials), len(rejected)), ""
+
+
+def is_dropped(data: bytes | None, experiment: str) -> bool:
+    """`screening.json` が、この実験の版 1 の「落とす」の結果か（決定 D46-N8）。
+
+    無い・読めない・形が違う・ほかの実験の物なら `False`（落ちたと見なさない側）。読むのは識別と
+    状態・分類の名前だけ。カードが終わったか・版 1 が走っていないかは呼び出し側が見る。
+    """
+    if data is None:
+        return False
+    try:
+        found = json.loads(data)
+    except (ValueError, RecursionError):
+        return False
+    return (
+        isinstance(found, dict)
+        and found.get("schema") == ARTIFACT_SCHEMA
+        and found.get("experiment_name") == experiment
+        and found.get("experiment_version") == 1
+        and not isinstance(found.get("experiment_version"), bool)
+        and found.get("status") == "AVAILABLE"
+        and found.get("verdict") == VERDICT_DROP
+    )
 
 
 def read_measure(directory: Path) -> tuple[float | None, int | None]:
