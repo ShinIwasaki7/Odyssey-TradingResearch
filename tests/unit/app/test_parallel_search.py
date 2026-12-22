@@ -266,7 +266,9 @@ def test_an_interrupt_right_after_a_launch_still_stops_that_child(tmp_path: Path
     ) -> tuple[SpawnProcess, Connection]:
         process, conn = start_child(context, job, stop, lock_fd)
         launched.append(process)
-        os.kill(os.getpid(), signal.SIGINT)  # 起動の直後、登録の前に届く中断
+        # 起動の直後、登録の前に届く中断。主スレッドに宛てる（プロセスに宛てると、OS は保留して
+        # いない別のスレッドへ届け、そのスレッドの動き出しが遅れると、次の起動の後に届く）。
+        signal.pthread_kill(threading.main_thread().ident or 0, signal.SIGINT)
         return process, conn
 
     with pytest.raises(KeyboardInterrupt):
@@ -519,6 +521,40 @@ def test_nothing_is_left_in_the_parent_after_the_children_end(
     (arrivals,) = opened
     assert not arrivals._receiver.is_alive()
     assert arrivals.reader.fileno() == arrivals._writer.fileno() == -1
+
+
+@pytest.mark.parametrize("signum", [signal.SIGTERM, signal.SIGINT])
+def test_an_interrupt_right_after_the_children_finished_ends_like_that_interrupt(
+    tmp_path: Path, signum: signal.Signals
+) -> None:
+    """子がすべて終わった直後の中断も、その中断の終わり方になる（終了コード 1 にならない）。"""
+    process = _spawn_parent(
+        tmp_path, "parallel_second_interrupt", "children_finished", str(int(signum)), "0"
+    )
+    assert process.wait(120) == -signum
+
+
+@pytest.mark.parametrize("signum", [signal.SIGTERM, signal.SIGINT])
+@pytest.mark.parametrize("step", ["close", "take_late"])
+def test_an_interrupt_during_the_cleanup_is_not_lost(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, signum: signal.Signals, step: str
+) -> None:
+    """片付けの最中に届いた中断は、消えずに、呼ぶ前の受け手へ 1 回だけ届く。"""
+    original = getattr(parallel_search._Arrivals, step)
+
+    def interrupted(self: parallel_search._Arrivals) -> object:
+        signal.raise_signal(signum)
+        return original(self)
+
+    monkeypatch.setattr(parallel_search._Arrivals, step, interrupted)
+    taken: list[int] = []
+    previous = signal.signal(signum, lambda number, frame: taken.append(number))
+    try:
+        result, _, _ = _run(_jobs(tmp_path, parallel_jobs.return_value, parallel_jobs.return_value))
+    finally:
+        signal.signal(signum, previous)
+    assert result is not None
+    assert taken == [signum]
 
 
 def test_a_call_from_another_thread_is_refused_before_anything_is_changed(tmp_path: Path) -> None:

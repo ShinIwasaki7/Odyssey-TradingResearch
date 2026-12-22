@@ -21,6 +21,10 @@
 - ``during_launch``: 2 つ目の子を起こした後、管理表に載せる前。1 通目が届いたと書き残されたことを
   見てから 2 通目を送る。計算のライブラリのスレッドは合図を保留したまま作り、代わりに受けて順番を
   残すことが無いようにする。
+
+1 通だけを親が自分に送る時点（2 通目は使わない。子はすぐに結果を返す）:
+
+- ``children_finished``: 子がすべて終わった後、中断を覚えるだけの受け手に替える直前。
 """
 
 from __future__ import annotations
@@ -119,6 +123,7 @@ def _interrupted_launch(first: int, second: int) -> parallel_search.ChildStarter
 
 def main() -> int:
     directory, when = sys.argv[1], sys.argv[2]
+    work = "wait_for_stop"
     first, second = int(sys.argv[3]), int(sys.argv[4])
     if when == "entering_handler":
         _before(parallel_search, "_hold_further_interrupts", lambda: signal.raise_signal(second))
@@ -132,9 +137,12 @@ def main() -> int:
         parallel_harness.run_variant_jobs = functools.partial(  # type: ignore[attr-defined]
             parallel_search.run_variant_jobs, starter=_interrupted_launch(first, second)
         )
+    elif when == "children_finished":
+        work = "return_value"
+        _before(parallel_search._Arrivals, "defer", lambda: signal.raise_signal(first))
     else:
         raise ValueError(f"unknown moment: {when}")
-    sys.argv = [sys.argv[0], directory, "wait_for_stop"]
+    sys.argv = [sys.argv[0], directory, work]
     return parallel_harness.main()
 
 

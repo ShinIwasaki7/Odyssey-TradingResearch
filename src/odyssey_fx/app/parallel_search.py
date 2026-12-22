@@ -556,24 +556,45 @@ class _Arrivals:
         self.reader, self._writer = socket.socketpair()
         self.reader.setblocking(False)
         self._writer.setblocking(False)
-        self._previous_fd = -1
+        self._previous_fd: int | None = None
+        #: 片付けに入ってから受けた合図（受け手を戻した後で出し直す）。
+        self._late: list[int] = []
         self._release = threading.Event()
         self._receiver = threading.Thread(
             target=self._release.wait, name="odyssey-fx-interrupts", daemon=True
         )
 
     def open(self) -> None:
-        self._previous_fd = signal.set_wakeup_fd(self._writer.fileno(), warn_on_full_buffer=False)
+        """書き残しとスレッドを始める（受け手より先に始める。先に受けた分も順番が残る）。"""
+        # 元の書き残し先を覚えてから替える（間で中断の例外が出ても、`close` で必ず外れる）。
+        self._previous_fd = signal.set_wakeup_fd(-1)
+        signal.set_wakeup_fd(self._writer.fileno(), warn_on_full_buffer=False)
         self._receiver.start()
+
+    def defer(self) -> None:
+        """ここから先の中断は、覚えるだけにする（子はもう居ない。片付けを途中で抜けない）。"""
+        for signum in _INTERRUPTS:
+            if signal.getsignal(signum) is not None:
+                signal.signal(signum, self._remember)
+
+    def _remember(self, signum: int, frame: FrameType | None) -> None:
+        del frame
+        self._late.append(signum)
 
     def close(self) -> None:
         """書き残しとスレッドを片付ける（中断の受け手が例外を出さない間に呼ぶ）。"""
-        signal.set_wakeup_fd(self._previous_fd)
-        self.reader.close()
-        self._writer.close()
         self._release.set()
         if self._receiver.ident is not None:
             self._receiver.join()
+        if self._previous_fd is not None:
+            signal.set_wakeup_fd(self._previous_fd)
+
+    def take_late(self) -> int | None:
+        """片付けの間に受けた中断のうち最初の合図（受け手を戻した後に呼ぶ）。無ければ `None`。"""
+        first = self.first()
+        self.reader.close()
+        self._writer.close()
+        return first if first is not None else next(iter(self._late), None)
 
     def first(self) -> int | None:
         """届いた順で最初の中断の合図。まだ無ければ `None`。"""
@@ -657,12 +678,13 @@ def run_variant_jobs(
         del frame
         deferred.append(signum)
 
-    previous = signal.signal(signal.SIGTERM, arrivals.handle)
+    previous = signal.getsignal(signal.SIGTERM)
     try:
-        if callable(previous_sigint):
-            signal.signal(signal.SIGINT, arrivals.handle)
-        arrivals.open()
         try:
+            arrivals.open()
+            signal.signal(signal.SIGTERM, arrivals.handle)
+            if callable(previous_sigint):
+                signal.signal(signal.SIGINT, arrivals.handle)
             for variant, job in jobs.items():
                 parent.poll_started()
                 if parent.failures:
@@ -698,6 +720,7 @@ def run_variant_jobs(
                     if deferred:
                         signal.raise_signal(deferred[0])
             parent.wait()
+            arrivals.defer()  # この `try` の中で替える（替え終える前の中断も、下で受ける）
         except (_Interrupted, KeyboardInterrupt) as stopped:
             _end_on_interrupt(parent, stopped)
             raise
@@ -707,20 +730,19 @@ def run_variant_jobs(
             # 人間の中断は、すぐ止める（E6）に切り替える。
             try:
                 parent.stop_all()
+                arrivals.defer()
             except (_Interrupted, KeyboardInterrupt) as stopped:
                 _end_on_interrupt(parent, stopped)
                 raise
             raise
     finally:
-        try:
-            _hold_further_interrupts()  # 片付けを途中で抜けない
-        finally:
-            late = arrivals.first()  # 片付けに入ってから届いた中断（中断の後なら使わない）
-            arrivals.close()
-            signal.signal(signal.SIGTERM, previous)
-            if previous_sigint is not None:
-                signal.signal(signal.SIGINT, previous_sigint)
-    if late is not None:
+        # ここに来たときの受け手は、覚えるだけ（`defer`）か、何もしない（中断の後）。
+        arrivals.close()
+        signal.signal(signal.SIGTERM, previous)
+        if previous_sigint is not None:
+            signal.signal(signal.SIGINT, previous_sigint)
+        late = arrivals.take_late()
+    if late is not None:  # 例外で抜けるときは、その例外で終わる
         signal.raise_signal(late)
     if parent.failures:
         raise ParallelVariantsFailed(
