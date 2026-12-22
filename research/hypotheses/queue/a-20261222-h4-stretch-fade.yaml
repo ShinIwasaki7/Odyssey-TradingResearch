@@ -1,0 +1,141 @@
+schema_version: 3
+id: "a-20261222-h4-stretch-fade"
+mouth: ai
+created_at: "2026-12-22T09:50:21Z"
+title: "h4-stretch-fade"
+symbol: USDCHF
+rule: "四時間足の EMA（期間 P。20 か 40、直近 160 本）と、四時間足の終値から四時間足の ATR（期間 20、直近 80 本）の 3.0 倍だけ上と下に置いた二つの水準を比べる。EMA が上の水準を上回る状態に変わったら（終値が平均から大きく下に離れたら）成行で買い、EMA が下の水準を下回る状態に変わったら（終値が平均から大きく上に離れたら）成行で売る。損切りは、買いなら入場の合図の足の下の水準、売りなら上の水準に置き、保有中は動かさない。利確は損切りまでの値幅の R 倍（0.5 か 1.0）。"
+strategy:
+  entry_policy: {kind: "IMMEDIATE"}
+  opportunity_validity: {bindings: []}
+  components:
+    - instance_id: "h4_ema"
+      component: "ema"
+      component_version: 1
+      inputs:
+        prices:
+          - "market:USDCHF/4h_ny17/bid:CLOSE"
+      parameters:
+        period: {type: "INT", value: 20}
+        window_bars: {type: "INT", value: 160}
+      triggers:
+        - {name: "h4", when: "bar_close", series: "USDCHF/4h_ny17/bid"}
+    - instance_id: "h4_atr"
+      component: "atr"
+      component_version: 1
+      inputs:
+        highs:
+          - "market:USDCHF/4h_ny17/bid:HIGH"
+        lows:
+          - "market:USDCHF/4h_ny17/bid:LOW"
+        closes:
+          - "market:USDCHF/4h_ny17/bid:CLOSE"
+      parameters:
+        period: {type: "INT", value: 20}
+        window_bars: {type: "INT", value: 80}
+      triggers:
+        - {name: "h4", when: "bar_close", series: "USDCHF/4h_ny17/bid"}
+    - instance_id: "level_above"
+      component: "buffered_level"
+      component_version: 1
+      inputs:
+        level:
+          - "market:USDCHF/4h_ny17/bid:CLOSE"
+        offset:
+          - "output:h4_atr.value"
+      parameters:
+        multiplier: {type: "FLOAT", value: 3.0}
+        side: {type: "STR", value: "ABOVE"}
+      triggers:
+        - {name: "h4", when: "bar_close", series: "USDCHF/4h_ny17/bid"}
+    - instance_id: "level_below"
+      component: "buffered_level"
+      component_version: 1
+      inputs:
+        level:
+          - "market:USDCHF/4h_ny17/bid:CLOSE"
+        offset:
+          - "output:h4_atr.value"
+      parameters:
+        multiplier: {type: "FLOAT", value: 3.0}
+        side: {type: "STR", value: "BELOW"}
+      triggers:
+        - {name: "h4", when: "bar_close", series: "USDCHF/4h_ny17/bid"}
+    - instance_id: "entry_trigger"
+      component: "breakout_trigger"
+      component_version: 3
+      inputs:
+        price:
+          - "output:h4_ema.value"
+        upper:
+          - "output:level_above.level"
+        lower:
+          - "output:level_below.level"
+      triggers:
+        - {name: "h4", when: "bar_close", series: "USDCHF/4h_ny17/bid"}
+    - instance_id: "entry_order"
+      component: "market_order_intent"
+      component_version: 1
+      inputs:
+        opportunity:
+          - "output:entry_trigger.opportunity"
+      triggers:
+        - {name: "opp", when: "input_event", input_name: "opportunity"}
+    - instance_id: "initial_stop"
+      component: "level_stop_loss"
+      component_version: 3
+      inputs:
+        opportunity:
+          - "output:entry_trigger.opportunity"
+        long_level:
+          - "output:level_below.level"
+        short_level:
+          - "output:level_above.level"
+      triggers:
+        - {name: "opp", when: "input_event", input_name: "opportunity"}
+    - instance_id: "take_profit"
+      component: "fixed_rr_take_profit"
+      component_version: 1
+      inputs:
+        position:
+          - "runtime:POSITION"
+      parameters:
+        reward_risk: {type: "FLOAT", value: 0.5}
+      triggers:
+        - {name: "filled", when: "runtime_event", event: "POSITION_OPENED"}
+  roles:
+    trigger: "entry_trigger.opportunity"
+    order: "entry_order.intent"
+    protection: "initial_stop.protection"
+    exit: "take_profit.action"
+  opportunity_concurrency:
+    max_active: 1
+    on_new_trigger: "KEEP_EXISTING"
+    on_order_accepted: "KEEP_OTHERS"
+grid:
+  axes:
+    - {instance: "h4_ema", parameter: "period", values: [20, 40]}
+    - {instance: "take_profit", parameter: "reward_risk", values: [0.5, 1.0]}
+prediction: "平均から大きく離れた場面だけで入るので取引は多くないが、勝率は高く、勝ちの値幅は負けの値幅と同じか小さい。横ばいの局面では平均への戻りで勝ちが多く、一方向の流れが続く局面では損切りまで行く負けがまとまって出る。買いと売りの両方で勝ちが出る。平均の期間が長い側では離れやすくなって取引が増え、利確の倍率が大きい側では勝率が下がって勝ちの値幅が増える。"
+inspiration: "過去のカードの比較表と分析メモで、一時間足の帯を終値が取り戻してから買う逆張りは合図に力が見えず、近い損切りで費用の割合も重かったという読み、谷の取り戻しで買う形のレポートの取引の診断で費用が重かったという読みと、部品のカタログから。戻りを待たずに離れた時点で入り、上の時間足で損切りを遠くに置き、買いと売りの両方で確かめる。移動平均を、終値から値動きの大きさの倍数だけ離した上下の水準と比べて入場の合図にし、同じ水準を損切りに使う接続は既存の宣言に無い。"
+evidence_estimate: {frequency_band: MEDIUM, reaches_floor: LIKELY}
+favored_regimes: ["FLAT_HIGH", "FLAT_LOW"]
+read_scope:
+  - "rules/d25_3_1.md"
+  - "rules/d25_3_9.md"
+  - "rules/research_policy_v6.yaml"
+  - "catalog/components.json"
+  - "records/configs/strategies/baseline_breakout_both_h1_eurusd_v1.yaml"
+  - "records/research/hypotheses/taken/a-20261215-swing-low-reclaim.yaml"
+  - "records/research/hypotheses/done/a-20261215-keltner-low-revert.yaml"
+  - "records/research/hypotheses/done/a-20261215-h4-dow-swing-break.yaml"
+  - "records/research/hypotheses/done/h-20261117-daily-up-dip-turn.yaml"
+  - "analysis/c_a20261215_keltner_low_revert_eurusd/v2/analysis_memo.md"
+  - "analysis/c_a20261215_keltner_low_revert_eurusd/v2/comparison.md"
+  - "analysis/c_a20261215_h4_dow_swing_break_eurusd/v2/analysis_memo.md"
+  - "reports/c_a20261215_swing_low_reclaim_audusd/v1/report.md"
+rationale:
+  counterparty: "不安が高まったときに安全とされる通貨へ急いで資金を移す参加者と、含み損で建玉を閉じさせられる参加者が反対側になる。どちらも値段より資金の安全や証拠金の維持を優先し、短い間に注文を集中させるので、行き過ぎた値段でも売買を受け入れる。"
+  persistence: "行き過ぎに逆らって建てる側は、その動きが本物の情報による流れだったときに大きな負けを受けるので、危険を引き受ける対価が残る。動きの激しい時期ほど相手をする参加者は建玉の上限や損失の限度で手を引くため、戻りの利益が取り尽くされにくい。"
+  falsification: "平均から大きく離れた後の値動きが戻りより同じ向きの続きに偏り、費用を引く前でも損益が正にならないとき、または得意と想定した横ばいの局面でも負けるときは、急いだ注文が値段を行き過ぎさせて戻るという理由が当たっていない。"
+idea_kind: MEAN_REVERSION
