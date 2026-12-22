@@ -28,8 +28,10 @@ import multiprocessing
 import os
 import pickle
 import signal
+import socket
 import subprocess
 import sys
+import threading
 import traceback
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -403,6 +405,7 @@ class _Parent:
 
     stop: Event
     notify: Callable[[str], None]
+    arrivals: _Arrivals
     children: dict[Variant, _Child] = field(default_factory=dict)
     failures: list[str] = field(default_factory=list)
 
@@ -464,7 +467,11 @@ class _Parent:
                 return
             waits: list[Any] = [child.process.sentinel for child in alive]
             waits.extend(child.conn for child in alive if not child.closed)
+            waits.append(self.arrivals.reader)
             ready = connection.wait(waits)
+            if self.arrivals.reader in ready:
+                # 受け手はここまでに動いている。例外にならなかった合図なので、読み捨てて待ち直す。
+                self.arrivals.discard()
             for child in alive:
                 if not child.closed and child.conn in ready:
                     self.receive(child)
@@ -523,32 +530,89 @@ def _hold_further_interrupts() -> None:
             signal.signal(signum, _already_stopping)
 
 
-def _raise_interrupted(signum: int, frame: FrameType | None) -> None:
-    """`SIGTERM` の受け手。例外を出す前に差し替える（例外を受けるまでの間の 2 通目も覆う）。"""
-    del frame
-    _hold_further_interrupts()
-    raise _Interrupted(signum)
+class _Arrivals:
+    """中断の合図が親のプロセスに届いた順の記録と、`SIGINT`・`SIGTERM` の受け手（D26-5）。
 
+    終わり方は、届いた順で最初の合図で決まる。Python の受け手は、溜まった合図を届いた順ではなく
+    番号の順に扱うので、順番は次の 2 つで残す。
 
-def _holding_sigint(
-    handler: Callable[[int, FrameType | None], Any],
-) -> Callable[[int, FrameType | None], Any]:
-    """呼ぶ前の `SIGINT` の受け手を包み、それが `KeyboardInterrupt` を出すときだけ差し替える。"""
+    - **書き残し**: `signal.set_wakeup_fd` で、合図の番号を届いた時点で `reader` の側へ書かせる。
+      読むときは取り出さずにのぞく（`MSG_PEEK`）。受け手の途中に次の受け手が割り込んでも、同じ順番が
+      見える。`reader` は親が子を待つときの待ちの対象にも入る（別のスレッドが合図を受けても、
+      待っている主スレッドが起きる）。
+    - **専用のスレッド**: 子の起動の間、主スレッドは合図を保留し、保留された合図の順番は OS の中で
+      消える。合図を保留しないスレッドを 1 本置き、届いた時点で受けさせる。
 
-    def _handle(signum: int, frame: FrameType | None) -> None:
+    OS が届ける前に順番を入れ替えた場合と、親が一時停止している間に 2 通とも届いた場合は、順番が
+    残らない（D26 第3.9節の 9）。
+    """
+
+    def __init__(self, sigint: Any) -> None:
+        if threading.current_thread() is not threading.main_thread():
+            raise ValueError("the parallel execution must be started from the main thread")
+        self._sigint = sigint
+        #: 中断として数える合図。呼ぶ前の `SIGINT` の受け手が中断しないなら `SIGTERM` だけ。
+        self._counted = _INTERRUPTS if callable(sigint) else frozenset({signal.SIGTERM})
+        self.reader, self._writer = socket.socketpair()
+        self.reader.setblocking(False)
+        self._writer.setblocking(False)
+        self._previous_fd = -1
+        self._release = threading.Event()
+        self._receiver = threading.Thread(
+            target=self._release.wait, name="odyssey-fx-interrupts", daemon=True
+        )
+
+    def open(self) -> None:
+        self._previous_fd = signal.set_wakeup_fd(self._writer.fileno(), warn_on_full_buffer=False)
+        self._receiver.start()
+
+    def close(self) -> None:
+        """書き残しとスレッドを片付ける（中断の受け手が例外を出さない間に呼ぶ）。"""
+        signal.set_wakeup_fd(self._previous_fd)
+        self.reader.close()
+        self._writer.close()
+        self._release.set()
+        if self._receiver.ident is not None:
+            self._receiver.join()
+
+    def first(self) -> int | None:
+        """届いた順で最初の中断の合図。まだ無ければ `None`。"""
         try:
-            handler(signum, frame)
-        except KeyboardInterrupt:
-            _hold_further_interrupts()
-            raise
+            arrived = self.reader.recv(4096, socket.MSG_PEEK)
+        except BlockingIOError:
+            return None
+        return next((signum for signum in arrived if signum in self._counted), None)
 
-    return _handle
+    def discard(self) -> None:
+        try:
+            self.reader.recv(4096)
+        except BlockingIOError:
+            return
+
+    def handle(self, signum: int, frame: FrameType | None) -> None:
+        """`SIGINT`・`SIGTERM` の受け手。どちらで呼ばれても、最初に届いた合図の中断を出す。
+
+        例外を出す前に受け手を差し替える（例外を受けるまでの間の 2 通目も覆う）。
+        """
+        first = self.first()
+        if (signum if first is None else first) == signal.SIGINT:
+            try:
+                self._sigint(signal.SIGINT, frame)
+            except KeyboardInterrupt:
+                _hold_further_interrupts()
+                raise
+            # 呼ぶ前の受け手が `SIGINT` を中断として扱わなかった。
+            self._counted = frozenset({signal.SIGTERM})
+            if signum == signal.SIGINT:
+                return
+        _hold_further_interrupts()
+        raise _Interrupted(signal.SIGTERM)
 
 
 def _end_on_interrupt(parent: _Parent, stopped: _Interrupted | KeyboardInterrupt) -> None:
     """人間の中断（E6）: 子へ同じ合図を送って全員の終わりを待ち、`SIGTERM` なら親も終わる。
 
-    終わり方は最初の合図で決まる。重ねて届いた中断の合図は、子を止めて待つ処理も終わり方も
+    終わり方は、親のプロセスに届いた順で最初の合図で決まる（D26-5。`_Arrivals`）。重ねて届いた中断の合図は、子を止めて待つ処理も終わり方も
     変えない（親は子を残して終わらない。D26 §3.4 の表の後の注記）。`SIGINT` は戻った後に
     呼び出し側が `KeyboardInterrupt` を送出し直す。
     """
@@ -582,20 +646,22 @@ def run_variant_jobs(
             raise ValueError(f"the job for {variant.value} names {job.variant.value}")
     shown = notify if notify is not None else _stderr_line
     context = multiprocessing.get_context("spawn")
-    parent = _Parent(stop=context.Event(), notify=shown)
+    previous_sigint = signal.getsignal(signal.SIGINT)
+    arrivals = _Arrivals(previous_sigint)
+    parent = _Parent(stop=context.Event(), notify=shown, arrivals=arrivals)
     lock_fd = None if lock is None else lock.fd
-    # 子の起動の間に受けた中断の合図（受けた順。下の起動の繰り返しで使う）。
+    # 子の起動の間に受けた中断の合図（下の起動の繰り返しで使う。届いた順は `arrivals` が持つ）。
     deferred: list[int] = []
 
     def _record(signum: int, frame: FrameType | None) -> None:
         del frame
         deferred.append(signum)
 
-    previous_sigint = signal.getsignal(signal.SIGINT)
-    previous = signal.signal(signal.SIGTERM, _raise_interrupted)
+    previous = signal.signal(signal.SIGTERM, arrivals.handle)
     try:
         if callable(previous_sigint):
-            signal.signal(signal.SIGINT, _holding_sigint(previous_sigint))
+            signal.signal(signal.SIGINT, arrivals.handle)
+        arrivals.open()
         try:
             for variant, job in jobs.items():
                 parent.poll_started()
@@ -625,7 +691,7 @@ def run_variant_jobs(
                     parent.children[variant] = _Child(variant=variant, process=process, conn=conn)
                 finally:
                     # 保留を外す（保留していた合図はここで記録される）→ 受け手を戻す → 記録した
-                    # 合図を出し直す（戻した受け手が、今までと同じ中断として扱う）。
+                    # 合図を出し直す（戻した受け手が、届いた順で最初の合図の中断として扱う）。
                     signal.pthread_sigmask(signal.SIG_SETMASK, previous_mask)
                     for signum, handler in previous_handlers.items():
                         signal.signal(signum, handler)
@@ -646,10 +712,16 @@ def run_variant_jobs(
                 raise
             raise
     finally:
-        signal.signal(signal.SIGTERM, previous)
-        # 包んだ受け手・中断の後の受け手を残さず、呼ぶ前の受け手で終わる。
-        if previous_sigint is not None:
-            signal.signal(signal.SIGINT, previous_sigint)
+        try:
+            _hold_further_interrupts()  # 片付けを途中で抜けない
+        finally:
+            late = arrivals.first()  # 片付けに入ってから届いた中断（中断の後なら使わない）
+            arrivals.close()
+            signal.signal(signal.SIGTERM, previous)
+            if previous_sigint is not None:
+                signal.signal(signal.SIGINT, previous_sigint)
+    if late is not None:
+        signal.raise_signal(late)
     if parent.failures:
         raise ParallelVariantsFailed(
             "the parallel execution stopped: "
