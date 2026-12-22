@@ -428,6 +428,84 @@ def test_the_d49_indicators_read_back_in_plain_words() -> None:
     )
 
 
+def _rsi_filter_card() -> dict[str, Any]:
+    """入る前の確認を、RSI と、値としきい値の比較で作った人工のカード。"""
+    data = card_data()
+    h1 = "GBPUSD/1h/bid"
+    bar = [{"name": "h1", "when": "bar_close", "series": h1}]
+    on_confirmation = [{"name": "conf", "when": "input_event", "input_name": "confirmation"}]
+    components = data["strategy"]["components"]
+    components.extend(
+        [
+            {
+                "instance_id": "momentum",
+                "component": "rsi",
+                "component_version": 1,
+                "inputs": {"prices": [f"market:{h1}:CLOSE"]},
+                "parameters": {
+                    "period": {"type": "INT", "value": 14},
+                    "window_bars": {"type": "INT", "value": 140},
+                },
+                "triggers": copy.deepcopy(bar),
+            },
+            {
+                "instance_id": "momentum_high",
+                "component": "threshold_compare",
+                "component_version": 1,
+                "inputs": {"value": ["output:momentum.value"]},
+                "parameters": {
+                    "operator": {"type": "STR", "value": "GT"},
+                    "threshold": {"type": "FLOAT", "value": 70.0},
+                },
+                "triggers": copy.deepcopy(bar),
+            },
+            {
+                "instance_id": "entry_filter",
+                "component": "condition_filter",
+                "component_version": 1,
+                "inputs": {
+                    "condition": ["output:momentum_high.condition"],
+                    "opportunity": ["runtime:OPPORTUNITY"],
+                },
+                "parameters": {"include_start_bar": {"type": "BOOL", "value": True}},
+                "triggers": copy.deepcopy(bar),
+            },
+        ]
+    )
+    by_id = {item["instance_id"]: item for item in components}
+    confirmation = ["output:entry_filter.confirmation"]
+    by_id["entry_order"].update(
+        component_version=2,
+        inputs={"confirmation": confirmation, "opportunity": ["runtime:OPPORTUNITY"]},
+        triggers=copy.deepcopy(on_confirmation),
+    )
+    by_id["initial_stop"].update(
+        component_version=2,
+        inputs={"confirmation": confirmation, "level": ["output:stop_level.level"]},
+        triggers=copy.deepcopy(on_confirmation),
+    )
+    data["strategy"]["entry_policy"] = {
+        "kind": "AWAIT_CONFIRMATION",
+        "deadline": {"kind": "BARS", "bars": 1},
+        "on_deadline": "EXPIRE",
+    }
+    data["strategy"]["roles"]["execution_filter"] = "entry_filter.confirmation"
+    return data
+
+
+def test_the_d49_rsi_condition_reads_back_in_plain_words() -> None:
+    """D49 §8.1 の 4: RSI と、値としきい値の比較の読み戻し（どの役割からも辿れる）。"""
+    text = describe_strategy(_strategy(_rsi_filter_card()))
+    assert text.problems == ()
+    assert text.unreached == ()
+    entry = {line.key: line.text for line in text.conditions.entry}
+    assert entry["execution_filter"] == (
+        "「「1 時間足の終値（GBPUSD bid） の RSI（期間 14 本、直近 140 本から計算）」 を"
+        "しきい値 70.0 と比べて GT（値がしきい値より大きい） が成り立つ」"
+        " が成り立てば、確認が取れたとする"
+    )
+
+
 # --- R4: rule の数の対応（D30 §4.4） ---------------------------------------------------------
 
 

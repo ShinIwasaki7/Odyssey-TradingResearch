@@ -307,6 +307,18 @@ def _close_window_of_four(series: Sequence[GuardBar], t: int) -> ResolvedInputs 
     return _windows(series, t, 4, {"prices": "close"})
 
 
+def _close_window_of_six(series: Sequence[GuardBar], t: int) -> ResolvedInputs | None:
+    """RSI: 今の足を含む 6 本の終値。"""
+    return _windows(series, t, 6, {"prices": "close"})
+
+
+def _ratio_value(series: Sequence[GuardBar], t: int) -> ResolvedInputs:
+    """値としきい値の比較: 今の終値から決まった数を引いた、0〜100 の人工の値。"""
+    return ResolvedInputs(
+        by_name={"value": (_sample(series[t].close.value - decimal_from_str("50"), t),)}
+    )
+
+
 def _extreme_v1(series: Sequence[GuardBar], t: int) -> ResolvedInputs | None:
     """高値の最大（v1）: 今の足を除いた 4 本の高値（契約の `exclude_latest_bars=1`）。"""
     return _windows(series, t, 4, {"prices": "high"}, exclude_latest=1)
@@ -506,9 +518,15 @@ MATERIALS: Final[Mapping[ContractKey, Material]] = {
     _key("permission_from_condition", 2): Material({}, _permission),
     _key("price_compare", 1): Material(_params(str_param("operator", "GT")), _compare),
     _key("price_compare", 2): Material(_params(str_param("operator", "LE")), _compare),
+    _key("rsi", 1): Material(
+        _params(int_param("period", 3), int_param("window_bars", 6)), _close_window_of_six
+    ),
     _key("sma", 1): Material(_params(int_param("period", 4)), _close_window_of_four),
     _key("swing_points", 1): Material(
         _params(int_param("strength", 1), int_param("window_bars", 12)), _swing_windows
+    ),
+    _key("threshold_compare", 1): Material(
+        _params(str_param("operator", "GT"), ratio_param("threshold", "50.0")), _ratio_value
     ),
     _key("trailing_stop", 1): Material({}, _trailing_v1),
     _key("trailing_stop", 2): Material({}, _trailing_v2),
