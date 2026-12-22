@@ -365,6 +365,66 @@ def test_the_d36_exit_parts_read_back_without_missing_descriptions() -> None:
     assert "BELOW（下）" in exit_text
 
 
+def _indicator_card(
+    component: str, parameters: dict[str, Any], price: str, level: str
+) -> dict[str, Any]:
+    """入る合図を、終値と D49 の速い道の指標の線のブレイクアウトにした人工のカード。"""
+    data = card_data()
+    h1 = "GBPUSD/1h/bid"
+    components = [
+        item
+        for item in data["strategy"]["components"]
+        if item["instance_id"] not in ("fast_ema", "slow_ema")
+    ]
+    components.append(
+        {
+            "instance_id": "indicator",
+            "component": component,
+            "component_version": 1,
+            "inputs": {"prices": [f"market:{h1}:CLOSE"]},
+            "parameters": parameters,
+            "triggers": [{"name": "h1", "when": "bar_close", "series": h1}],
+        }
+    )
+    (trigger,) = [item for item in components if item["instance_id"] == "entry_trigger"]
+    trigger["inputs"] = {"price": [price], "level": [level]}
+    data["strategy"]["components"] = components
+    data["grid"]["axes"] = [data["grid"]["axes"][1]]
+    return data
+
+
+def test_the_d49_indicators_read_back_in_plain_words() -> None:
+    """D49 §8.1 の 4: 単純移動平均とボリンジャーバンドの読み戻し（どの線を読むかも出る）。"""
+    close = "market:GBPUSD/1h/bid:CLOSE"
+    period = {"type": "INT", "value": 20}
+    average = describe_strategy(
+        _strategy(_indicator_card("sma", {"period": period}, close, "output:indicator.value"))
+    )
+    bands = describe_strategy(
+        _strategy(
+            _indicator_card(
+                "bollinger_bands",
+                {"period": period, "multiplier": {"type": "FLOAT", "value": 2.0}},
+                close,
+                "output:indicator.lower",
+            )
+        )
+    )
+    assert average.problems == bands.problems == ()
+    assert average.conditions.entry[0].text == (
+        "1 時間足の終値（GBPUSD bid） が"
+        " 「1 時間足の終値（GBPUSD bid） の単純移動平均（期間 20 本）」 を"
+        " LONG（価格が水準より上になったら買い） に抜けたとき"
+    )
+    assert bands.conditions.entry[0].text == (
+        "1 時間足の終値（GBPUSD bid） が"
+        " 「1 時間足の終値（GBPUSD bid） のボリンジャーバンド"
+        "（期間 20 本、標準偏差の 2.0 倍）」のうち"
+        "「下の線（真ん中の線から、標準偏差の倍率ぶんを引いた価格）」 を"
+        " LONG（価格が水準より上になったら買い） に抜けたとき"
+    )
+
+
 # --- R4: rule の数の対応（D30 §4.4） ---------------------------------------------------------
 
 
