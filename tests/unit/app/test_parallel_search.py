@@ -426,10 +426,13 @@ def test_a_second_interrupt_while_waiting_still_ends_the_children_first(tmp_path
         (signal.SIGINT, signal.SIGTERM),
     ],
 )
-def test_a_second_interrupt_at_any_moment_ends_like_the_first(
+def test_a_second_interrupt_at_any_moment_still_ends_the_children_first(
     tmp_path: Path, first: signal.Signals, second: signal.Signals, when: str
 ) -> None:
-    """E6 に重ねて届いた中断は、届いた時点とスレッドによらず、子の止め方と親の終わり方を変えない。
+    """E6 に重ねて届いた中断でも、届いた時点とスレッドによらず、親は子を止めて待ってから終わる。
+
+    親の終わり方は、届いた合図のどちらかのものである。種類の違う中断が重なったときにどちらに
+    なるかは決めない（D26 §0.5・§3.9 の 9）。終了コード 1 などの別の終わり方は認めない。
 
     上の試験は 2 通を外から続けて送るので、間の空き方が運しだいである。ここでは 2 通目を決まった
     時点で必ず入れる（`parallel_second_interrupt`）。待つ秒数は落ちたときの上限で、合否の時刻の
@@ -439,7 +442,7 @@ def test_a_second_interrupt_at_any_moment_ends_like_the_first(
     pids = {variant: _pid(tmp_path, variant) for variant in Variant}
     try:
         process.send_signal(first)
-        assert process.wait(30) == -first
+        assert process.wait(30) in {-first, -second}
         for pid in pids.values():
             assert not _alive(pid)
     finally:

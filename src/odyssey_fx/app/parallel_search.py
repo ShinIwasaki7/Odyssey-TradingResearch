@@ -548,9 +548,10 @@ def _holding_sigint(
 def _end_on_interrupt(parent: _Parent, stopped: _Interrupted | KeyboardInterrupt) -> None:
     """人間の中断（E6）: 子へ同じ合図を送って全員の終わりを待ち、`SIGTERM` なら親も終わる。
 
-    終わり方は最初の合図で決まる。重ねて届いた中断の合図は、子を止めて待つ処理も終わり方も
-    変えない（親は子を残して終わらない。D26 §3.4 の表の後の注記）。`SIGINT` は戻った後に
-    呼び出し側が `KeyboardInterrupt` を送出し直す。
+    重ねて届いた中断の合図でも、子を止めて待つ処理は途中で抜けない（親は子を残して終わらない。
+    D26 §3.4 の表の後の注記）。終わり方は、届いた合図のどちらかのもの（ふつうは最初の合図）で
+    ある。種類の違う中断が重なったときの終わり方の細部は決めない（D26 §0.5・§3.9 の 9）。
+    `SIGINT` は戻った後に呼び出し側が `KeyboardInterrupt` を送出し直す。
     """
     _hold_further_interrupts()  # 受け手を通らずに出た `KeyboardInterrupt` のため（2 回目は同じ）
     signum = stopped.signum if isinstance(stopped, _Interrupted) else signal.SIGINT
