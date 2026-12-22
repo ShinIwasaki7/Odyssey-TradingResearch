@@ -52,6 +52,13 @@ from odyssey_fx.strategy.compiler.compiled import CompileSucceeded
 from odyssey_fx.strategy.compiler.validate import compile_strategy
 from odyssey_fx.strategy.declarations.specs import FloatValue, IntValue
 
+pytestmark = pytest.mark.repo_inputs(
+    "docs/data/oanda_mt5_full_fetch_2026-10-16/",
+    "docs/design/counting_rules/",
+    "docs/design/time_rules/",
+    "research/trial_ledger.jsonl",
+)
+
 REPO_ROOT: Final = Path(__file__).resolve().parents[3]
 EXPERIMENT_V1: Final = REPO_ROOT / "configs/experiments/h6_h1_breakout_m15_ema_confirm_eurusd.yaml"
 EXPERIMENT_V2: Final = (

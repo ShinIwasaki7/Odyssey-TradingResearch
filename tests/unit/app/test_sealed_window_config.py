@@ -28,6 +28,8 @@ from odyssey_fx.marketdata.domain.access import (
     is_trading_week_start,
 )
 
+pytestmark = pytest.mark.repo_inputs("docs/decisions/0037-revised-constraint-on-data-from-2024.md")
+
 ROOT = Path(__file__).resolve().parents[3]
 ADR_0037 = ROOT / "docs" / "decisions" / "0037-revised-constraint-on-data-from-2024.md"
 T = UtcTime.parse

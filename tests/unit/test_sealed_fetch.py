@@ -27,6 +27,8 @@ from odyssey_fx.marketdata.domain.access import is_trading_week_start
 from tools.survey import mt5_api_probe as probe
 from tools.survey import sealed_fetch_plan as planner
 
+pytestmark = pytest.mark.repo_inputs("docs/design/counting_rules/", "docs/design/time_rules/")
+
 ROOT = Path(__file__).resolve().parents[2]
 T = UtcTime.parse
 NY = ZoneInfo("America/New_York")

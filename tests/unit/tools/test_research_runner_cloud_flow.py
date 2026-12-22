@@ -17,6 +17,8 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from tests.fixtures.research_runner import (
     CARD_ID,
     EXPERIMENT,
@@ -47,6 +49,12 @@ from tools.ops.research_runner.compute import (
 )
 from tools.ops.research_runner.runner import CloudPorts
 from tools.ops.research_runner.store import LocalStore, VersionStores
+
+pytestmark = pytest.mark.repo_inputs(
+    "docs/data/oanda_mt5_full_fetch_2026-10-16/",
+    "docs/design/counting_rules/",
+    "docs/design/time_rules/",
+)
 
 VERSION_DIR = f"runs/experiments/{EXPERIMENT}/v1"
 JOB = f"{CARD_ID}-run-v1-a1"

@@ -26,6 +26,8 @@ from tests.fixtures.backtest.conversion import minute_series
 from tools.survey import spread_table as st
 from tools.survey import tick_time_table as tt
 
+pytestmark = pytest.mark.repo_inputs("docs/design/time_rules/")
+
 REPO = Path(__file__).resolve().parents[2]
 
 

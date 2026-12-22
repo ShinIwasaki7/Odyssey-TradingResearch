@@ -20,6 +20,12 @@ from tools.ops.research_runner.ports import IdeatorOutput
 from tools.ops.research_runner.runner import Runner
 from tools.ops.research_runner.state import CardState, GlobalState, StateStore, format_time
 
+pytestmark = pytest.mark.repo_inputs(
+    "docs/data/oanda_mt5_full_fetch_2026-10-16/",
+    "docs/design/counting_rules/",
+    "docs/design/time_rules/",
+)
+
 
 def _config(human: object = None, ai: object = None) -> bytes:
     def value(item: object) -> str:

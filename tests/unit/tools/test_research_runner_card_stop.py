@@ -27,6 +27,12 @@ from tools.ops.research_runner.ports import ChangeOutput
 from tools.ops.research_runner.reasons import REASONS, Action, Recovery, Scope, options_for
 from tools.ops.research_runner.runner import Runner
 
+pytestmark = pytest.mark.repo_inputs(
+    "docs/data/oanda_mt5_full_fetch_2026-10-16/",
+    "docs/design/counting_rules/",
+    "docs/design/time_rules/",
+)
+
 FIRST = card_data(symbol="GBPUSD", title="dual-ema", created_at="2026-11-20T03:00:00Z")
 SECOND = card_data(symbol="AUDUSD", title="dual-ema-two", created_at="2026-11-21T03:00:00Z")
 A = str(FIRST["id"])

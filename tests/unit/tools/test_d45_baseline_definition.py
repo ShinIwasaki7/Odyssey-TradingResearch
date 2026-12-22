@@ -35,6 +35,8 @@ from tools.ops.hypothesis_cards.screening import (
     screen_card,
 )
 
+pytestmark = pytest.mark.repo_inputs("research/hypotheses/")
+
 DEFINITION: Final = REPO_ROOT / "configs/baselines/breakout_both_h1_v1.yaml"
 POLICY: Final = REPO_ROOT / "configs/policies/research/research_policy_v6.yaml"
 

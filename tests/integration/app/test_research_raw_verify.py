@@ -42,6 +42,8 @@ from odyssey_fx.marketdata.domain.quality_access import (
     QualityCheckKind,
 )
 
+pytestmark = pytest.mark.repo_inputs("docs/design/counting_rules/", "docs/design/time_rules/")
+
 ROOT = Path(__file__).resolve().parents[3]
 FETCH_DATE = "2030-01-02"
 #: 人工の価格（画面出力・記録・結果の JSON に現れないことを確かめる印）。

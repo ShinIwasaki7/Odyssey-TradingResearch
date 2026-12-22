@@ -22,6 +22,8 @@ from tools.evaluation_checks.report import (
     shortfall_label,
 )
 
+pytestmark = pytest.mark.repo_inputs("docs/design/D31_evaluation_discrimination_check.md")
+
 REPO_ROOT = Path(__file__).resolve().parents[3]
 DESIGN = REPO_ROOT / "docs" / "design" / "D31_evaluation_discrimination_check.md"
 

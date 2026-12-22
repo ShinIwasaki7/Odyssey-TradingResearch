@@ -45,6 +45,12 @@ from odyssey_fx.evaluation.domain.variant import Variant
 from odyssey_fx.strategy.catalog.initial import INITIAL_CATALOG
 from tests.fixtures.evaluation.search_experiments import BASE_EXPERIMENT, search_experiment_text
 
+pytestmark = pytest.mark.repo_inputs(
+    "docs/data/oanda_mt5_full_fetch_2026-10-16/",
+    "docs/design/counting_rules/",
+    "docs/design/time_rules/",
+)
+
 REPO_ROOT: Final = Path(__file__).resolve().parents[3]
 POLICY_V4: Final = Path("configs/policies/research/research_policy_v4.yaml")
 V3_DIGEST: Final = "f2e5d8f47489beac23d340438684aafc20c83ff7c7a1619e2aa6eb4b94ef1c3b"

@@ -57,6 +57,8 @@ from tools.ops.hypothesis_cards.screening import (
     screen_card,
 )
 
+pytestmark = pytest.mark.repo_inputs("research/hypotheses/")
+
 CALENDAR = market.calendar()
 STARTS = pp.hour_starts(CALENDAR)
 A = pp.PATH_A
