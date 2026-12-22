@@ -61,7 +61,7 @@ class ReadRecorder:
     落とすのは、控えを `drain` で受け取る側（リポジトリの直下の `conftest.py`）である。
 
     拾えないもの: 子プロセスの中の読み、存在の確認だけ（`exists`・`is_file`）、別の場所に
-    作ったシンボリックリンク越しの読み、`os.open` に相対パスを渡した読み。
+    作ったシンボリックリンク越しの読み。
     """
 
     def __init__(self, root: str) -> None:
@@ -81,12 +81,10 @@ class ReadRecorder:
     def _hook(self, event: str, args: tuple[object, ...]) -> None:
         if event not in _EVENTS or not args:
             return
-        if event == "open" and _is_low_level_open_of_relative_path(args):
-            return
         path = self._relative(args[0])
         if path is None or path.split("/", 1)[0] not in AREAS:
             return
-        if event == "os.scandir" and _is_test_discovery(sys._getframe(1)):
+        if _is_not_a_read_of_the_repository(sys._getframe(1)):
             return
         self._seen.add(f"{path}/" if event in _LISTING_EVENTS else path)
 
@@ -105,21 +103,15 @@ class ReadRecorder:
         return None
 
 
-def _is_low_level_open_of_relative_path(args: tuple[object, ...]) -> bool:
-    """`os.open` に相対パスを渡した出来事か（どこを開いたか決められないので控えない）。
+def _is_not_a_read_of_the_repository(caller: FrameType) -> bool:
+    """出来事の中身だけでは見分けられない、リポジトリの読みではないものか（呼び出し元で見分ける）。
 
-    `os.open` は親のディレクトリの記述子（`dir_fd`）からの相対の名前を取れるが、監査の出来事
-    には記述子が載らない。`shutil.rmtree` はこの形で消すので、テストが一時の場所の `docs/`・
-    `research/` を消しただけで、作業ディレクトリ（= リポジトリの直下）の同じ名前を開いた
-    ように見える。`open()`・`Path.open` の出来事には開き方（mode）が文字列で載り、`os.open`
-    では None になるので、それで見分ける。
+    - `shutil.rmtree` は、消す木の中のディレクトリを、親の記述子（`dir_fd`）からの相対の名前で
+      開く。監査の出来事には記述子が載らないので、一時の場所の `docs/`・`research/` を消した
+      だけで、作業ディレクトリ（= リポジトリの直下）の同じ名前を開いたように見える。
+    - pytest がテストファイルを探す一覧（`pytest .` のとき `docs/` も通る）。
     """
-    if len(args) < 2 or args[1] is not None:
-        return False
-    target = args[0]
-    return isinstance(target, str | bytes | os.PathLike) and not os.path.isabs(os.fsdecode(target))
-
-
-def _is_test_discovery(caller: FrameType) -> bool:
-    """pytest がテストファイルを探す一覧か（`pytest .` のとき `docs/` も通る）。"""
-    return caller.f_globals.get("__name__") == "_pytest.pathlib"
+    module = caller.f_globals.get("__name__")
+    return (module == "shutil" and caller.f_code.co_name.startswith("_rmtree_safe_fd")) or (
+        module == "_pytest.pathlib"
+    )

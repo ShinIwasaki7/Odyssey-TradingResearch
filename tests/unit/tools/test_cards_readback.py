@@ -25,6 +25,9 @@ from tools.cards.wiring import wiring_svg
 from tools.ops.hypothesis_cards.card import parse_card
 from tools.ops.hypothesis_cards.queue import outcome_bytes, outcome_path
 
+# 存在の確認だけなので守りのフックは拾わない。手で申告する（D52 第4.4節）。
+pytestmark = pytest.mark.repo_inputs("research/hypotheses/")
+
 FAST = "「1 時間足の終値（GBPUSD bid） の指数移動平均（期間 20 本、直近 60 本から計算）」"
 SLOW = "「1 時間足の終値（GBPUSD bid） の指数移動平均（期間 50 本、直近 300 本から計算）」"
 

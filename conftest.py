@@ -50,9 +50,9 @@ def pytest_make_collect_report(
     if paths:
         _fail(
             report,
-            f"{collector.nodeid or 'テストの収集'}: 収集のとき（import のとき）に、本物の "
-            f"リポジトリの次のパスを読んだ: {', '.join(paths)}。読みをテストかフィクスチャの中へ "
-            "移し、ファイルの先頭の pytestmark に申告する（D52 第4.4節）。",
+            f"{collector.nodeid or 'テストの収集'}: 収集のとき（import のとき）に、"
+            f"本物のリポジトリの次のパスを読んだ: {', '.join(paths)}。"
+            "読みをテストかフィクスチャの中へ移し、ファイルの先頭の pytestmark に申告する（D52 第4.4節）。",
         )
     return report
 
