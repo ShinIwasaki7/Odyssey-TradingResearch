@@ -64,7 +64,7 @@ jobs:
     needs: scope
     runs-on: ubuntu-latest
     strategy:
-      fail-fast: true
+      fail-fast: false
       matrix:
         shard: ${{ fromJSON(needs.scope.outputs.shards) }}
     env:
