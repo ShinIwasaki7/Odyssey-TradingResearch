@@ -146,7 +146,8 @@ def run_trade_totals(
     版 5 を指す候補の最終検証の組の run（D09 §9.10.16。決定 214「研究期間と同じ規則」）に、経路の
     取引の集合（`path_trade_totals`）と同じ作り方を区間 1 つとして当てる: 完了取引は評価の取引表と
     同じ組み立て、仮に閉じた建玉は「仮決済の損益（決済の費用を引いた後）− 入場の費用」。和が
-    `settled_equity − initial_balance` と一致しなければ構造エラー（D24 §3.3、仮置き 14）。
+    `settled_equity − initial_balance` と、丸めの差（D57 §3.1）を除いて一致しなければ構造エラー
+    （D24 §3.3、仮置き 14）。
     """
     material = _material(repository, run_id, f"the final-validation run {run_id}")
     commissions = {item.position_id: item.entry_commission for item in material.open_entries}

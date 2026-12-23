@@ -19,8 +19,9 @@
   各区間の run の完了取引（取引損益。入場の費用込み）と、各区間の終わりに仮に閉じた建玉（仮決済
   の損益（決済の費用を引いた後）− その建玉の入場の費用）を 1 つの集合にする（`path_trade_set`）。
   1 件の損益の和は、区間ごとに「区間の終わりの費用を引いた後の資産 − 区間の初期残高」に、経路の
-  全体で「経路の最後の残高 − 初期残高」に等しい。破れたら構造エラー（`KernelValueError`）で止める
-  （スワップは未計上で、残高を変えるのは取引と費用だけなので、十進数の加減算で厳密に一致する）。
+  全体で「経路の最後の残高 − 初期残高」に等しい。破れたら構造エラー（`KernelValueError`）で止める。
+  割り切れない値（円への率、割り算で作ったスワップ）が損益に入ると、有効 28 桁の丸めで末尾だけが
+  違いうるので、差が許す差（`allowed_rounding_gap`。D57 §3.1）を超えたときだけ破れたとみなす。
   この集合は経路の `PROFIT_FACTOR`（乗算の形。判定は実装 PR 4-2）の入力である。
 
 ここは純粋関数と記録の型だけを持つ。区間の run の実行・評価・記録の保存は
@@ -77,9 +78,11 @@ __all__ = [
     "PlannedSegment",
     "SegmentTrades",
     "SettledPosition",
+    "allowed_rounding_gap",
     "path_metrics",
     "path_trade_set",
     "plan_segments",
+    "rounding_gap_text",
 ]
 
 #: 経路の条件に書ける指標（D07 §5.6 が経路に定義した指標。実装 PR の仮置き 64）。
@@ -620,11 +623,59 @@ class PathTradeSet:
 
     @property
     def net(self) -> Money:
-        """1 件の損益の和（恒等式で経路の純損益に等しい）。"""
+        """1 件の損益の和（恒等式で、丸めの差を除いて経路の純損益に等しい。D57）。"""
         total = Money(decimal_from_int(0), self.currency)
         for item in self.trades:
             total = total + item.profit
         return total
+
+
+#: 許す差の係数（D57 §3.2、仮置き 1）。取引 1 件で最後の桁の 5 個分まで。
+_ROUNDING_GAP_FACTOR: Final = 5
+#: 規模の最上位の桁から、許す差に使う最後の桁までの幅（D57 §3.1）。有効 28 桁の最後の桁より
+#: 1 桁大きく取る。
+_ROUNDING_GAP_DIGITS: Final = 26
+
+
+def allowed_rounding_gap(initial_balance: Money, profits: Sequence[Money]) -> Decimal:
+    """損益の合計の照合で、計算の丸めのせいとみなして通す差の上限（D57 §3.1・§3.2）。
+
+    ```text
+    許す差 = 5 × (取引の件数 + 1) × (最後の桁の大きさ)
+    最後の桁の大きさ = 10 の (規模の最上位の桁 + 1 − 27) 乗
+    規模 = 初めの残高の絶対値 + 取引 1 件ずつの損益の絶対値の合計
+    ```
+
+    `profits` は照合する範囲（区間 1 つか経路の全体）の、完了取引と仮決済の 1 件ずつの損益。規模が
+    0（残高も損益も 0）なら最上位の桁が無く、丸めも起きないので 0 を返す（実装 PR の仮置き 1）。
+    計算はカーネルのコンテキストで行い、呼び出し側の精度で変わらない。
+    """
+    scale = abs(initial_balance)
+    for profit in profits:
+        scale = scale + abs(profit)
+    if scale.amount == 0:
+        return decimal_from_int(0)
+    with localcontext(kernel_context()):
+        last_digit = decimal_from_int(1).scaleb(scale.amount.adjusted() - _ROUNDING_GAP_DIGITS)
+        return decimal_from_int(_ROUNDING_GAP_FACTOR * (len(profits) + 1)) * last_digit
+
+
+def _leading_digit_text(value: Decimal) -> str:
+    if value >= 1:
+        return " 1 円以上"
+    if value == 0:
+        return " 0 円"
+    return f"小数点以下 {-value.adjusted()} 桁目から"
+
+
+def rounding_gap_text(count: int, gap: Decimal, allowed: Decimal) -> str:
+    """照合が破れたときの文に入れる、件数と差の桁（D57 §5、仮置き 7）。
+
+    損益の額は書かない。差は小数点以下の何桁目からかだけを書き、1 円以上は「1 円以上」とだけ書く。
+    """
+    return (
+        f"取引 {count} 件。差は{_leading_digit_text(gap)}。許す差は{_leading_digit_text(allowed)}"
+    )
 
 
 def path_trade_set(
@@ -641,8 +692,10 @@ def path_trade_set(
     1. 区間ごとに、1 件の損益の和 = 区間の終わりの費用を引いた後の資産 − 区間の初期残高。
     2. 経路の全体で、1 件の損益の和 = 経路の最後の残高 − 経路の初期残高。
 
-    加減算は `Decimal` で厳密に行う（丸めない）。値なしは作らない（取引も仮決済も 0 件の経路は
-    空の集合で、`PROFIT_FACTOR` の値なしの扱いは判定の側が決める。D24 §3.3）。
+    加減算は有効 28 桁の `Decimal` で行う（足すたびに丸まる。D02 §4.1）。残高の側と損益だけの合計は
+    足す順が違い末尾が違いうるので、差が許す差（`allowed_rounding_gap`）以内なら等しいとみなす
+    （D57 §3.1）。エラー文に損益の額を書かない（D57 §5）。値なしは作らない（取引も仮決済も 0 件の
+    経路は空の集合で、`PROFIT_FACTOR` の値なしの扱いは判定の側が決める。D24 §3.3）。
     """
     if not isinstance(initial_balance, Money) or not isinstance(final_balance, Money):
         raise KernelValueError("path_trade_set requires Money balances")
@@ -686,19 +739,23 @@ def path_trade_set(
         for item in found:
             total = total + item.profit
         expected = segment.settled_equity - segment.initial_balance
-        if total != expected:
+        gap = abs(total - expected).amount
+        allowed = allowed_rounding_gap(segment.initial_balance, [item.profit for item in found])
+        if gap > allowed:
             raise KernelValueError(
-                f"経路の区間 {segment.segment_index} の取引の損益の和 {total.amount} が、区間の"
-                f"終わりの費用を引いた後の資産 − 区間の初期残高 {expected.amount} と一致しない"
-                "（経路の取引の恒等式。D24 §3.3、仮置き 14）"
+                f"経路の区間 {segment.segment_index} の取引の損益の和が、資産の増減と合わない"
+                f"（経路の取引の恒等式。{rounding_gap_text(len(found), gap, allowed)}。"
+                "D24 §3.3、仮置き 14、D57）"
             )
         trades.extend(found)
     result = PathTradeSet(trades=tuple(trades), currency=currency)
     expected_net = final_balance - initial_balance
-    if result.net != expected_net:
+    net_gap = abs(result.net - expected_net).amount
+    net_allowed = allowed_rounding_gap(initial_balance, [item.profit for item in trades])
+    if net_gap > net_allowed:
         raise KernelValueError(
-            f"経路の取引の損益の和 {result.net.amount} が、経路の最後の残高 − 初期残高"
-            f" {expected_net.amount} と一致しない（経路の取引の恒等式。D24 §3.3、仮置き 14）"
+            "経路の取引の損益の和が、経路の最後の残高 − 初期残高と合わない（経路の取引の恒等式。"
+            f"{rounding_gap_text(len(trades), net_gap, net_allowed)}。D24 §3.3、仮置き 14、D57）"
         )
     return result
 
