@@ -3,7 +3,7 @@
 使い方::
 
     python -m tests.fixtures.evaluation.parallel_second_interrupt \\
-        <作業ディレクトリ> <時点> <1 通目> <2 通目>
+        <作業ディレクトリ> <時点> <1 通目> <2 通目> [<呼ぶ前の SIGINT の扱い>]
 
 外から続けて送ると、間の空き方が機械の忙しさで変わり、OS が届く前に順番を入れ替えることもある。
 そこで、2 通目は親が決まった時点で自分に送り、1 通目が先に届いたことを次の形で確かめてある。
@@ -19,8 +19,20 @@
 - ``before_handler``: 子を待つところで、受け手が動く前に 2 通そろう。1 本の別のスレッドが、自分への
   合図を続けて 2 回受ける（自分への合図は、送る呼び出しから戻る前に届く）。
 - ``during_launch``: 2 つ目の子を起こした後、管理表に載せる前。1 通目が届いたと書き残されたことを
-  見てから 2 通目を送る。計算のライブラリのスレッドは合図を保留したまま作り、代わりに受けて順番を
-  残すことが無いようにする。
+  見てから 2 通目を送り、それも見てから起動を終える。計算のライブラリのスレッドは合図を保留した
+  まま作り、代わりに受けて順番を残すことが無いようにする。
+- ``launching_standard``・``launching_candidate``: その組の子を起こした後、管理表に載せる前。
+  送り方は ``during_launch`` と同じ。子はすぐに結果を返す。
+- ``cleaning_up``: 子がすべて終わった後の片付けの中（合図を覚えるだけの受け手の間）。受け手が
+  動く前に 2 通そろう。子はすぐに結果を返す。
+- ``handing_back``: 1 通目は ``cleaning_up`` と同じ所、2 通目は、受け手を呼び出し元のものへ戻す途中
+  （1 通目を出し直した後、合図の書き残しをやめる直前）。1 通目が `SIGINT` のときに使う。
+- ``leaving``: 1 通目は ``cleaning_up`` と同じ所、2 通目は `SIGINT` の受け手を戻した直後。1 通目が
+  `SIGTERM` のときに使う。1 通目が正しく出し直されれば親はそこで終わり、2 通目は送られない
+  （送られれば、`SIGINT` に追い越されたということ）。
+
+呼ぶ前の `SIGINT` の扱いは、``ignored``（無視）か ``handled``（中断しない受け手）。省けば Python の
+既定のまま。
 
 1 通だけを親が自分に送る時点（2 通目は使わない。子はすぐに結果を返す）:
 
@@ -39,6 +51,7 @@ if __name__ == "__main__":
 import ctypes  # noqa: E402
 import functools  # noqa: E402
 import os  # noqa: E402
+import socket  # noqa: E402
 import sys  # noqa: E402
 import threading  # noqa: E402
 import time  # noqa: E402
@@ -95,7 +108,22 @@ def _before(target: Any, name: str, action: Callable[[], None]) -> None:
     setattr(target, name, wrapper)
 
 
-def _interrupted_launch(first: int, second: int) -> parallel_search.ChildStarter:
+def _after(target: Any, name: str, action: Callable[[], None]) -> None:
+    """`target.name` が呼ばれたとき、その後に `action` を行う（1 回だけ呼ばれるものに使う）。"""
+    original = getattr(target, name)
+
+    @functools.wraps(original)
+    def wrapper(*args: Any, **kwargs: Any) -> Any:
+        result = original(*args, **kwargs)
+        action()
+        return result
+
+    setattr(target, name, wrapper)
+
+
+def _interrupted_launch(
+    launching: Variant, first: int, second: int
+) -> parallel_search.ChildStarter:
     created: list[parallel_search._Arrivals] = []
     opened = parallel_search._Arrivals.open
 
@@ -105,17 +133,23 @@ def _interrupted_launch(first: int, second: int) -> parallel_search.ChildStarter
 
     parallel_search._Arrivals.open = remember  # type: ignore[method-assign]
 
+    def recorded(signum: int) -> bool:
+        try:
+            return signum in created[0].reader.recv(4096, socket.MSG_PEEK)
+        except BlockingIOError:
+            return False
+
     def starter(
         context: SpawnContext, job: parallel_search.VariantJob, stop: Event, lock_fd: int | None
     ) -> tuple[SpawnProcess, Connection]:
         started = parallel_search.start_child(context, job, stop, lock_fd)
-        if job.variant is Variant.CANDIDATE:
-            os.kill(os.getpid(), first)
-            # 専用のスレッドが無ければ書き残されない。そのときは待つのをやめ、試験を落とす。
-            deadline = time.monotonic() + 30
-            while not (created and created[0].first()) and time.monotonic() < deadline:
-                time.sleep(0.001)
-            os.kill(os.getpid(), second)
+        if job.variant is launching:
+            for signum in (first, second):
+                os.kill(os.getpid(), signum)
+                # 専用のスレッドが無ければ書き残されない。そのときは待つのをやめ、試験を落とす。
+                deadline = time.monotonic() + 30
+                while not recorded(signum) and time.monotonic() < deadline:
+                    time.sleep(0.001)
         return started
 
     return starter
@@ -125,6 +159,12 @@ def main() -> int:
     directory, when = sys.argv[1], sys.argv[2]
     work = "wait_for_stop"
     first, second = int(sys.argv[3]), int(sys.argv[4])
+    if len(sys.argv) > 5:
+        handlers: dict[str, Any] = {
+            "ignored": signal.SIG_IGN,
+            "handled": lambda signum, frame: None,
+        }
+        signal.signal(signal.SIGINT, handlers[sys.argv[5]])
     if when == "entering_handler":
         _before(parallel_search, "_hold_further_interrupts", lambda: signal.raise_signal(second))
     elif when == "before_stopping":
@@ -135,8 +175,26 @@ def main() -> int:
         _before(parallel_search._Parent, "wait", _other_thread(first, second))
     elif when == "during_launch":
         parallel_harness.run_variant_jobs = functools.partial(  # type: ignore[attr-defined]
-            parallel_search.run_variant_jobs, starter=_interrupted_launch(first, second)
+            parallel_search.run_variant_jobs,
+            starter=_interrupted_launch(Variant.CANDIDATE, first, second),
         )
+    elif when in ("launching_standard", "launching_candidate"):
+        work = "return_value"
+        launching = Variant(when.removeprefix("launching_"))
+        parallel_harness.run_variant_jobs = functools.partial(  # type: ignore[attr-defined]
+            parallel_search.run_variant_jobs, starter=_interrupted_launch(launching, first, second)
+        )
+    elif when == "cleaning_up":
+        work = "return_value"
+        _after(parallel_search._Arrivals, "close", _other_thread(first, second))
+    elif when == "handing_back":
+        work = "return_value"
+        _after(parallel_search._Arrivals, "close", lambda: signal.raise_signal(first))
+        _before(parallel_search._Arrivals, "stop_recording", lambda: signal.raise_signal(second))
+    elif when == "leaving":
+        work = "return_value"
+        _after(parallel_search._Arrivals, "close", lambda: signal.raise_signal(first))
+        _before(parallel_search._Arrivals, "take_late", lambda: signal.raise_signal(second))
     elif when == "children_finished":
         work = "return_value"
         _before(parallel_search._Arrivals, "defer", lambda: signal.raise_signal(first))
