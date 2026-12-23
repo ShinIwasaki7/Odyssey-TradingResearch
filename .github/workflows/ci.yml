@@ -55,6 +55,19 @@ jobs:
       - name: import contracts
         run: uv run lint-imports
 
+      # 計測だけの一時の段（D52 実装 PR 6 の目安の確かめ。次のコミットで消す）
+      - name: measure reach (temporary)
+        run: |
+          uv run --frozen python - <<'PY'
+          import time
+          from pathlib import Path
+          from tools.ci.narrowing import plan
+          for tool in ("tools/survey/spread_table.py", "tools/viewer/style.py"):
+              started = time.monotonic()
+              decision = plan(Path("."), (tool,), "x")
+              print(tool, decision.narrow, decision.reason, f"{time.monotonic() - started:.1f} s")
+          PY
+
       # テストは 4 並列で走らせる（D52 第3節）。並列の道具（pytest-xdist・execnet）は CI のこの段だけで
       # 重ね、uv.lock と開発用の依存には足さない（足すと以後の run の識別子がすべて変わる。D52 の
       # 決定 1）。配り方はファイル単位（loadfile）。働き手の数 4 は機械の CPU の数に合わせた固定の値
