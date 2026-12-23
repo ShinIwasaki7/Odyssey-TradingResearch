@@ -582,10 +582,13 @@ class _Arrivals:
         self._late.append(signum)
 
     def close(self) -> None:
-        """書き残しとスレッドを片付ける（中断の受け手が例外を出さない間に呼ぶ）。"""
+        """スレッドを片付ける（中断の受け手が例外を出さない間に呼ぶ）。書き残しはまだ続ける。"""
         self._release.set()
         if self._receiver.ident is not None:
             self._receiver.join()
+
+    def stop_recording(self) -> None:
+        """書き残しをやめる。覚えるだけの受け手が 1 つ以下になってから呼ぶ（順番は要らない）。"""
         if self._previous_fd is not None:
             signal.set_wakeup_fd(self._previous_fd)
 
@@ -683,6 +686,7 @@ def run_variant_jobs(
         deferred.append(signum)
 
     previous = signal.getsignal(signal.SIGTERM)
+    finished = False  # 子がすべて終わり、例外で抜けるのではないとき真
     try:
         try:
             arrivals.open()
@@ -717,14 +721,18 @@ def run_variant_jobs(
                     parent.children[variant] = _Child(variant=variant, process=process, conn=conn)
                 finally:
                     # 保留を外す（保留していた合図はここで記録される）→ 受け手を戻す → 記録した
-                    # 合図を出し直す（戻した受け手が、届いた順で最初の合図の中断として扱う）。
+                    # 合図を種類ごとに 1 回ずつ出し直す（戻した受け手が、届いた順で最初の合図の
+                    # 中断として扱う。中断にならない設定の `SIGINT` の後の `SIGTERM` も効く）。
                     signal.pthread_sigmask(signal.SIG_SETMASK, previous_mask)
                     for signum, handler in previous_handlers.items():
                         signal.signal(signum, handler)
-                    if deferred:
-                        signal.raise_signal(deferred[0])
+                    again = list(dict.fromkeys(deferred))
+                    deferred.clear()  # 次の起動の後で、同じ合図をもう一度出し直さない
+                    for again_signum in again:
+                        signal.raise_signal(again_signum)
             parent.wait()
             arrivals.defer()  # この `try` の中で替える（替え終える前の中断も、下で受ける）
+            finished = True
         except (_Interrupted, KeyboardInterrupt) as stopped:
             _end_on_interrupt(parent, stopped)
             raise
@@ -741,11 +749,21 @@ def run_variant_jobs(
             raise
     finally:
         # ここに来たときの受け手は、覚えるだけ（`defer`）か、何もしない（中断の後）。
-        arrivals.close()
-        signal.signal(signal.SIGTERM, previous)
-        if previous_sigint is not None:
-            signal.signal(signal.SIGINT, previous_sigint)
-        late = arrivals.take_late()
+        # 両方の合図を覚えるだけの間は、届いた順を書き残し続ける。`SIGTERM` の受け手を先に戻し、
+        # 最初の合図が `SIGTERM` なら、`SIGINT` の受け手を戻す前に出し直す（戻した直後の `SIGINT` に
+        # 追い越されない。D26-5）。
+        settled: int | None = None
+        try:
+            arrivals.close()
+            signal.signal(signal.SIGTERM, previous)
+            if finished and arrivals.first() == signal.SIGTERM:
+                settled = signal.SIGTERM
+                signal.raise_signal(signal.SIGTERM)
+        finally:
+            arrivals.stop_recording()
+            if previous_sigint is not None:
+                signal.signal(signal.SIGINT, previous_sigint)
+            late = [signum for signum in arrivals.take_late() if signum != settled]
     for late_signum in late:  # 例外で抜けるときは、ここに来ない（その例外で終わる）
         signal.raise_signal(late_signum)
     if parent.failures:
