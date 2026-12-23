@@ -1,0 +1,29 @@
+schema_version: 1
+experiment_id: "baseline_breakout_both_h1_usdchf_p6_d1_f7514292"
+key:
+  symbol: "USDCHF"
+  research_policy_version: 6
+  snapshots:
+    standard: "1139abd01c3d1f1d4c564e5f123e4a979b42b8ed8ae1fc8b15b0d27752472298"
+    candidate: "3d5e44b84807ddf1e46251e9b430a6bcf0c62323062ceb07dfda1df83fcc6c62"
+  definition: "breakout_both_h1"
+  definition_version: 1
+definition:
+  path: "configs/baselines/breakout_both_h1_v1.yaml"
+  sha256: "546e59a475a7967476c82ee8445a6f6e51d68a2ba34be4940953b5ee5883df29"
+strategy:
+  path: "configs/strategies/baseline_breakout_both_h1_usdchf_v1.yaml"
+  sha256: "0e30cb3cfecdaca48e363033abf93a1fbe92a600cbfce802219aa42c18bcb09b"
+code_commit: "9a6e49d623ac50a0b9134c3ec50cd7659c74c16b"
+generator_digest: "90c17eca052436abef2c0dad6b96376160f26cfe575be796da5013586251a93d"
+generated:
+  - path: "configs/experiments/baseline_breakout_both_h1_usdchf_p6_d1_f7514292.yaml"
+    sha256: "c172325a4c49c176404533fb72bda1ecb3a822dd0d5e1b810fcadb89e6c6545d"
+checks:
+  load: "PASS"
+  compile: "PASS"
+  prepare: "PASS"
+  trial_count: 4
+  rejected_count: 0
+  seconds: 338
+  max_rss_bytes: 7035777024
