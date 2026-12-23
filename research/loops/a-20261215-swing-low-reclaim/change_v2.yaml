@@ -1,0 +1,17 @@
+schema_version: 1
+card: "a-20261215-swing-low-reclaim"
+from_version: 1
+decision: "CHANGE"
+change_kind: "PARAMETERS"
+operations:
+  - op: "set_axis_values"
+    instance: "h1_swing"
+    parameter: "strength"
+    values: [5, 8]
+  - op: "set_axis_values"
+    instance: "take_profit"
+    parameter: "reward_risk"
+    values: [2.0, 3.0]
+reason: "小さな谷の取り戻しは合図としてほぼ中立で、費用の前に利益が無く、損切りの幅に対して重い費用の分だけ負けが積み重なったと読んだ。入場の直後の逆行も費用とほぼ同じ大きさだった。選定は両方の軸で格子の大きい側に寄った。そこで谷と山の左右の本数を増やして、大きな谷の取り戻しだけに絞り、取引を減らして損切りの幅を広げる。利確も遠い側へ動かし、費用に対する利益の幅を大きくする。"
+prediction: "取引は減り、損切りの幅に対する費用の比率が下がって、取引ごとの平均の負けとドローダウンは小さくなる。利確の倍率が大きい側では勝率が下がり、保有が長くなってスワップの負担が増える。費用の比率が下がっても費用の前の損益が中立のままなら、谷の取り戻しの合図そのものに優位が無いと読む。共通基準を満たす見込みは低い。"
+memo_sha256: "42be6645c361336fa2ba2116027ab5518205cdba15d0b7b02665fe972dc43c98"
