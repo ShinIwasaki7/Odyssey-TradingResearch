@@ -670,7 +670,9 @@ def test_fv5_t4_t7_a_v5_candidate_runs_as_a_v4_one_and_judges_the_run_trades(
         (factor,) = [item for item in block5["conditions"] if item["metric"] == "PROFIT_FACTOR"]
         assert set(factor["profit_factor"]) >= {"closed_count", "settlement_count"}
         assert block5["interval_floors"], "the scoring interval has at least one interval"
-        assert len(block5["interval_floors"]) == 2
+        # 区間の中身（資産の額）を式に入れると、落ちたときに記録に出る（D55 の決定 13）。
+        interval_count = len(block5["interval_floors"])
+        assert interval_count == 2
         assert block5["interval_floors"][0]["start"] == records[1]["scoring_start"]
         assert block5["interval_floors"][-1]["end"] == records[1]["consumption"]["end"]
     rows4 = read_final_ledger(root4 / "repo").rows
