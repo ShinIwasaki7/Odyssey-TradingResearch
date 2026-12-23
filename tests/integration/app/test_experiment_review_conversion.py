@@ -82,6 +82,8 @@ from tests.fixtures.evaluation.search_experiments import (
 from tests.fixtures.evaluation.trial_ledger import _promote, _trial_lines
 from tests.fixtures.synthetic import market
 
+pytestmark = pytest.mark.repo_inputs("docs/design/time_rules/")
+
 #: 選定 2 日・検証 2 日の 5 fold（試験用。`test_experiment_review.py` と同じ）。
 _SPLIT = TWO_FOLD_SPLIT.replace('train_length: "4d"', 'train_length: "2d"').replace(
     'validation_length: "4d"', 'validation_length: "2d"'

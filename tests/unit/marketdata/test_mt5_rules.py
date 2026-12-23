@@ -30,6 +30,8 @@ from odyssey_fx.marketdata.domain.time_rule import (
     TimeRuleVariant,
 )
 
+pytestmark = pytest.mark.repo_inputs("docs/design/counting_rules/", "docs/design/time_rules/")
+
 REPO = Path(__file__).resolve().parents[3]
 
 #: PR #84 で承認された規則のファイルの SHA-256（D12 §0.1.26・§0.1.27、D03 §15.6 の 1・§15.9 の 2）。

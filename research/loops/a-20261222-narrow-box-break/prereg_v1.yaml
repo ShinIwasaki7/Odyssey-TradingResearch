@@ -1,0 +1,29 @@
+schema_version: 1
+card: "a-20261222-narrow-box-break"
+version: 1
+experiment_id: "c_a20261222_narrow_box_break_gbpjpy"
+card_sha256: "2376fd075b699017cc84f55a6daf11716ae3ce536b7026a1cae6fd0429571460"
+change_sha256: null
+generator_digest: "097c25352954834d3e41e21fd0518c8f3bbd046b2f44ee8fc6b73dcaf7d1a7f0"
+generated:
+  - path: "configs/experiments/c_a20261222_narrow_box_break_gbpjpy.yaml"
+    sha256: "0749517e45e1ed0cab43743cc26bb177d3ca1f4ca7224fb2b3acb425c2fe90d1"
+  - path: "configs/strategies/c_a20261222_narrow_box_break_gbpjpy_v1.yaml"
+    sha256: "89d19a14b532a7f65f96c08ef309b73211432cc9a29e7b95b5677c518c4da388"
+checks:
+  load: "PASS"
+  compile: "PASS"
+  prepare: "PASS"
+  trial_count: 4
+  rejected_count: 0
+  seconds: 155
+  max_rss_bytes: 4881264640
+screening:
+  path: "configs/runner/screening.yaml"
+  commit: "716a2d44509855bfe0e7f5a11125f227b83bd79a"
+  sha256: "b5681c127b87875335966532c75c61be70d9540a80f3deaa4d06100b9891c9ad"
+  settings:
+    enabled: false
+    mode: "display_only"
+    line: null
+    screening_version: 1

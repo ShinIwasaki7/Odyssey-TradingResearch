@@ -17,6 +17,8 @@ import re
 from pathlib import Path
 from typing import Final
 
+import pytest
+
 from odyssey_fx.evaluation.adapters.search_report import (
     _EVIDENCE_NAMES,
     _FOLD_VERDICT_NAMES,
@@ -29,6 +31,8 @@ from odyssey_fx.evaluation.domain.search import (
     ProfitabilityAxis,
     SearchVerdict,
 )
+
+pytestmark = pytest.mark.repo_inputs("docs/data/eurusd_step8_research_loop/README.md")
 
 REPO_ROOT: Final = Path(__file__).resolve().parents[3]
 README: Final = REPO_ROOT / "docs/data/eurusd_step8_research_loop/README.md"

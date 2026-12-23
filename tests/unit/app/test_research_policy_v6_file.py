@@ -53,6 +53,13 @@ from odyssey_fx.evaluation.domain.search import EvaluationStandardV5, StandardPu
 from tools.ops.hypothesis_cards.generate import _metric_set_version, select_policy
 from tools.ops.hypothesis_cards.repo import DirView
 
+pytestmark = pytest.mark.repo_inputs(
+    "docs/data/oanda_mt5_full_fetch_2026-10-16/",
+    "docs/design/counting_rules/",
+    "docs/design/time_rules/",
+    "research/trial_ledger.jsonl",
+)
+
 REPO_ROOT: Final = Path(__file__).resolve().parents[3]
 POLICY_DIR: Final = Path("configs/policies/research")
 POLICY_V5: Final = POLICY_DIR / "research_policy_v5.yaml"

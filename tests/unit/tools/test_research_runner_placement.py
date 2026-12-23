@@ -29,6 +29,12 @@ from tools.ops.research_runner.placement import (
 )
 from tools.ops.research_runner.resources import MAX_SLOTS
 
+pytestmark = pytest.mark.repo_inputs(
+    "docs/data/oanda_mt5_full_fetch_2026-10-16/",
+    "docs/design/counting_rules/",
+    "docs/design/time_rules/",
+)
+
 SHIPPED: dict[str, Any] = yaml.safe_load(
     Path(__file__).resolve().parents[3].joinpath(COMPUTE_PATH).read_text(encoding="utf-8")
 )

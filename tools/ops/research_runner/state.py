@@ -39,6 +39,9 @@ __all__ = [
     "CardState",
     "GlobalPhase",
     "GlobalState",
+    "MAIN_CI_HALT",
+    "MAIN_CI_PASS",
+    "MAIN_CI_WAIT",
     "OpenReason",
     "SCHEMA_VERSION",
     "StateStore",
@@ -225,6 +228,12 @@ class CardState:
         return cls(**values)
 
 
+#: main の実行の見張りの状態（D33 第14.6節の K0 通す・K1 待つ・K2 止まり）。
+MAIN_CI_PASS: Final = "pass"
+MAIN_CI_WAIT: Final = "wait"
+MAIN_CI_HALT: Final = "failed"
+
+
 @dataclass(slots=True)
 class GlobalState:
     """実行器の全体の状態（表 2-2 の行）。"""
@@ -289,25 +298,38 @@ class GlobalState:
     #: （D33 の仮置き 9・12、第3.9節の (B)）。カードの止まりの並びはカードの `checks` の
     #: `merge_stalled_prs`。
     merge_stalled_prs: list[int] = field(default_factory=list)
+    #: main の実行の見張り（D33 第14.6節・第14.9節）: `state`（`MAIN_CI_PASS`・`MAIN_CI_WAIT`・
+    #: `MAIN_CI_HALT`）・`since`（その状態の始まり）・`read`（最後に読めた実行）・`cause`（止まりの
+    #: 原因の実行）・`noted`（落ちの知らせに書き終えた実行の番号）・`wait_issue`（長い待ちの知らせの
+    #: issue。閉じられるまで持つ）。空なら、まだ 1 度も読んでいない（merge は頼まない）。
+    main_ci: dict[str, Any] = field(default_factory=dict)
 
     @property
     def phase(self) -> GlobalPhase:
         """G1 は全体の停止に数える理由が 1 つでもある状態、G0 は無い状態（D25 §4.3 と、その
-        D40 の注記: 範囲「AWS の起動」の理由だけがある間は G0 のまま）。"""
+        D40・D33 第14節の注記: 範囲「AWS の起動」「定型 PR の merge」の理由だけがある間は G0 の
+        まま）。"""
         return GlobalPhase.G1 if self.stop_reasons() else GlobalPhase.G0
 
     def reason_ids(self) -> set[str]:
         return {item.reason for item in self.reasons}
 
     def stop_reasons(self) -> list[OpenReason]:
-        """全体の停止に数える理由: 並びから範囲「AWS の起動」の理由を除いた残り（D40 §3.3.1 の
-        作り方 3）。範囲「全体」だけでなく「カードと全体」「PR に合わせる」の全体の側の理由も
+        """全体の停止に数える理由: 並びから範囲「AWS の起動」（D40 §3.3.1 の作り方 3）と
+        「定型 PR の merge」（D33 の決定 18）の理由を除いた残り。
+        範囲「全体」だけでなく「カードと全体」「PR に合わせる」の全体の側の理由も
         残す。理由の表に無い識別子も残す（止める側に倒す）。"""
-        return [item for item in self.reasons if not _aws_launch_only(item.reason)]
+        return [item for item in self.reasons if _scope(item.reason) not in _PARTIAL_SCOPES]
 
     def aws_launch_reasons(self) -> list[OpenReason]:
         """範囲「AWS の起動」の理由（いまは `CLOUD_BUDGET` だけ。D40 §3.3.1）。"""
-        return [item for item in self.reasons if _aws_launch_only(item.reason)]
+        return [item for item in self.reasons if _scope(item.reason) is Scope.AWS_LAUNCH]
+
+    def merge_hold(self) -> str | None:
+        """merge を控えている理由（`MAIN_CI_WAIT`・`MAIN_CI_HALT`）。控えていない・まだ 1 度も
+        読んでいないなら `None`（画面・状態のコマンド・週の要約に出す。D33 の決定 23）。"""
+        kind = self.main_ci.get("state")
+        return None if kind is None or kind == MAIN_CI_PASS else str(kind)
 
     def find_reason(self, identifier: str) -> OpenReason | None:
         return next((item for item in self.reasons if item.reason == identifier), None)
@@ -340,11 +362,15 @@ class GlobalState:
         return cls(**values)
 
 
-def _aws_launch_only(identifier: str) -> bool:
-    """理由の表の範囲が「AWS の起動」か（範囲は表で 1 つに決まるので状態に項目を足さない。
-    D40 §3.3.1 の作り方 1）。"""
+#: 全体の停止に数えない範囲。
+_PARTIAL_SCOPES: Final = frozenset({Scope.AWS_LAUNCH, Scope.ROUTINE_MERGE})
+
+
+def _scope(identifier: str) -> Scope | None:
+    """理由の表の範囲（範囲は表で 1 つに決まるので状態に項目を足さない。D40 §3.3.1 の作り方 1）。
+    表に無い識別子は `None`。"""
     row = REASONS.get(identifier)
-    return row is not None and row.scope is Scope.AWS_LAUNCH
+    return None if row is None else row.scope
 
 
 def write_json(path: Path, data: dict[str, Any]) -> None:

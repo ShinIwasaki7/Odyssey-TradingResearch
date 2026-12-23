@@ -29,6 +29,8 @@ from tools.survey import mt5_single_run_checks as checks
 from tools.survey.full_period_feasibility import trading_days
 from tools.survey.mt5_single_run_checks import FAIL, NOT_EVALUATED, PASS, UNVERIFIABLE
 
+pytestmark = pytest.mark.repo_inputs("docs/data/full_period_feasibility/candidate_differences.csv")
+
 ROOT = Path(__file__).resolve().parents[2]
 RUN_ID = "a" * 64
 EVAL_ID = "b" * 64

@@ -107,5 +107,29 @@
   "notice_issue": 43,
   "merge_stalled_prs": [
     12
-  ]
+  ],
+  "main_ci": {
+    "state": "failed",
+    "since": "2026-11-24T00:55:00Z",
+    "read": {
+      "number": 11,
+      "id": 9011,
+      "conclusion": "failure",
+      "head": "dddddddddddddddddddddddddddddddddddddddd",
+      "finished_at": "2026-11-24T00:50:00Z",
+      "url": "https://github.com/o/r/actions/runs/9011",
+      "read_at": "2026-11-24T01:00:00Z"
+    },
+    "cause": {
+      "number": 11,
+      "id": 9011,
+      "conclusion": "failure",
+      "head": "dddddddddddddddddddddddddddddddddddddddd",
+      "finished_at": "2026-11-24T00:50:00Z",
+      "url": "https://github.com/o/r/actions/runs/9011",
+      "read_at": "2026-11-24T01:00:00Z"
+    },
+    "noted": 11,
+    "wait_issue": 120
+  }
 }

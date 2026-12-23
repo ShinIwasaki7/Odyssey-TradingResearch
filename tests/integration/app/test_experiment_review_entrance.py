@@ -74,6 +74,10 @@ from tests.fixtures.evaluation.trial_ledger import (
     write_ledger,
 )
 
+pytestmark = pytest.mark.repo_inputs(
+    "research/adoption_reviews.jsonl", "research/trial_ledger.jsonl"
+)
+
 #: 順 5 の H2 の版 1・版 2 の実験の識別子（D16 §12。実行番号は 1）。
 H2_EXECUTIONS = (
     "9c95335880803f535800f919d4a8d84b4e5291a808941e6c0506a0d6b92efc25",

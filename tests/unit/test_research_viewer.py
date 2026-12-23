@@ -35,6 +35,12 @@ from tools.ops.hypothesis_cards.repo import DirView
 from tools.viewer import research_viewer as rv
 from tools.viewer.markdown_html import convert, inline, split_cells
 
+pytestmark = pytest.mark.repo_inputs(
+    "docs/data/oanda_mt5_full_fetch_2026-10-16/",
+    "docs/design/counting_rules/",
+    "docs/design/time_rules/",
+)
+
 STRATEGY_V1 = """# 合成の戦略。日足の上昇局面で 1 時間足の
 # 移動平均を上抜けたら買う。
 #

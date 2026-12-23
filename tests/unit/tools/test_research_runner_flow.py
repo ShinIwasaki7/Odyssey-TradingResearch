@@ -27,6 +27,12 @@ from tools.ops.research_runner.ports import (
 from tools.ops.research_runner.resources import PARALLEL, SERIAL, estimate_seconds
 from tools.ops.research_runner.runner import Runner
 
+pytestmark = pytest.mark.repo_inputs(
+    "docs/data/oanda_mt5_full_fetch_2026-10-16/",
+    "docs/design/counting_rules/",
+    "docs/design/time_rules/",
+)
+
 CARD_ID = "h-20261120-dual-ema"
 EXPERIMENT = "c_h20261120_dual_ema_gbpusd"
 QUEUE = f"research/hypotheses/queue/{CARD_ID}.yaml"

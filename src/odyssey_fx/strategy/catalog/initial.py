@@ -57,6 +57,15 @@ v1 は検証戦略 A のために残す。
 | `level_stop_loss` | v3 | 取引機会の向きで、買い用と売り用の水準の片方を初期の損切りにする |
 | `trailing_stop` | v2 | 建玉の向きで、買い用と売り用の候補の片方に損切りを追従させる |
 
+**D49 の速い道で足した登録**（契約の正本は仕様票 `docs/components/<部品の名前>_v<版>.md`）。
+
+| 部品 | 版 | 役割 |
+|---|---|---|
+| `sma` | v1 | 単純移動平均（窓の価格を同じ重みで数える） |
+| `bollinger_bands` | v1 | ボリンジャーバンド（単純移動平均と、標準偏差の何倍か離した上下の線） |
+| `rsi` | v1 | RSI（値上がりと値下がりの勢いの比を 0〜100 で出す） |
+| `threshold_compare` | v1 | 値としきい値の比較（RSI のような 0〜100 の値を、決まった数と比べる） |
+
 **いずれの部品も NumPy を使わない**（D05 §4.1・§4.5 の末尾）。
 """
 
@@ -64,7 +73,7 @@ from __future__ import annotations
 
 from typing import Final
 
-from odyssey_fx.strategy.catalog.conditions import compare, dow, logic, transition
+from odyssey_fx.strategy.catalog.conditions import compare, dow, logic, threshold, transition
 from odyssey_fx.strategy.catalog.exits import (
     fixed_rr,
     trailing_exit,
@@ -73,11 +82,14 @@ from odyssey_fx.strategy.catalog.exits import (
 )
 from odyssey_fx.strategy.catalog.features import (
     atr,
+    bollinger_bands,
     buffered_level,
     ema,
     extreme,
     extreme_both,
     fib,
+    rsi,
+    sma,
     swing,
 )
 from odyssey_fx.strategy.catalog.filters import condition_filter
@@ -90,7 +102,7 @@ from odyssey_fx.strategy.catalog.triggers import breakout, breakout_both
 __all__ = ["INITIAL_CATALOG"]
 
 #: 部品テーブル（段階2 の5部品 D05 §4.3、段階3 の登録 D05 §4.5〜§4.10・§9.2、D36 の部品 D36 §4、
-#: D45 の両方の向きの版 D45 §5.1.1）。
+#: D45 の両方の向きの版 D45 §5.1.1、D49 の速い道の部品 `docs/components/`）。
 INITIAL_CATALOG: Final[ComponentRegistry] = build_registry(
     (
         # 段階2 の5部品（D05 §4.3）
@@ -130,5 +142,10 @@ INITIAL_CATALOG: Final[ComponentRegistry] = build_registry(
         breakout_both.REGISTRATION_V3,
         level_stop_both.REGISTRATION_V3,
         trailing_stop_both.REGISTRATION_V2,
+        # D49 の速い道の部品（契約の正本は `docs/components/` の仕様票）
+        sma.REGISTRATION,
+        bollinger_bands.REGISTRATION,
+        rsi.REGISTRATION,
+        threshold.REGISTRATION,
     )
 )

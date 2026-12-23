@@ -22,6 +22,8 @@ from odyssey_fx.evaluation.adapters.fs_store import TRIAL_LEDGER_PATH, read_tria
 from odyssey_fx.evaluation.application.ports import TrialLedgerContents
 from tests.fixtures.evaluation.adoption_review import REPO_ROOT
 
+pytestmark = pytest.mark.repo_inputs("research/trial_ledger.jsonl")
+
 _RULES = adoption_review_rules_path(REPO_ROOT, 1)
 _RULES_V2 = adoption_review_rules_path(REPO_ROOT, 2)
 #: 版 1 の登録簿の値（R3 の PR で固定した。版 2 の形を読めるようにしても変わらないこと）。

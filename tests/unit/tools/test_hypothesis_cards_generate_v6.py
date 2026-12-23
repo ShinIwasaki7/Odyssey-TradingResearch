@@ -31,6 +31,12 @@ from tests.fixtures.hypothesis_cards import card_bytes, card_data, workspace
 from tools.ops.hypothesis_cards.generate import generate
 from tools.ops.hypothesis_cards.repo import DirView
 
+pytestmark = pytest.mark.repo_inputs(
+    "docs/data/oanda_mt5_full_fetch_2026-10-16/",
+    "docs/design/counting_rules/",
+    "docs/design/time_rules/",
+)
+
 #: 生成物の本文（生成の印の行を除く）の SHA-256。4073d37 の道具で記録した（モジュールの説明）。
 V5_BODIES: Final = {
     "configs/experiments/c_h20261120_dual_ema_gbpusd.yaml": (

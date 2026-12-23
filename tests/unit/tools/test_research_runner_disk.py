@@ -30,6 +30,12 @@ from tools.ops.research_runner.state import (
     format_time,
 )
 
+pytestmark = pytest.mark.repo_inputs(
+    "docs/data/oanda_mt5_full_fetch_2026-10-16/",
+    "docs/design/counting_rules/",
+    "docs/design/time_rules/",
+)
+
 GB = 1000**3
 HUMAN = "h-20261125-pullback"
 AI = "h-20261125-ai-breakout"

@@ -25,6 +25,9 @@ from tools.cards.wiring import wiring_svg
 from tools.ops.hypothesis_cards.card import parse_card
 from tools.ops.hypothesis_cards.queue import outcome_bytes, outcome_path
 
+# 存在の確認だけなので守りのフックは拾わない。手で申告する（D52 第4.4節）。
+pytestmark = pytest.mark.repo_inputs("research/hypotheses/")
+
 FAST = "「1 時間足の終値（GBPUSD bid） の指数移動平均（期間 20 本、直近 60 本から計算）」"
 SLOW = "「1 時間足の終値（GBPUSD bid） の指数移動平均（期間 50 本、直近 300 本から計算）」"
 
@@ -363,6 +366,144 @@ def test_the_d36_exit_parts_read_back_without_missing_descriptions() -> None:
     assert MISSING_MARK not in exit_text
     assert "が成り立たなくなったら" in exit_text
     assert "BELOW（下）" in exit_text
+
+
+def _indicator_card(
+    component: str, parameters: dict[str, Any], price: str, level: str
+) -> dict[str, Any]:
+    """入る合図を、終値と D49 の速い道の指標の線のブレイクアウトにした人工のカード。"""
+    data = card_data()
+    h1 = "GBPUSD/1h/bid"
+    components = [
+        item
+        for item in data["strategy"]["components"]
+        if item["instance_id"] not in ("fast_ema", "slow_ema")
+    ]
+    components.append(
+        {
+            "instance_id": "indicator",
+            "component": component,
+            "component_version": 1,
+            "inputs": {"prices": [f"market:{h1}:CLOSE"]},
+            "parameters": parameters,
+            "triggers": [{"name": "h1", "when": "bar_close", "series": h1}],
+        }
+    )
+    (trigger,) = [item for item in components if item["instance_id"] == "entry_trigger"]
+    trigger["inputs"] = {"price": [price], "level": [level]}
+    data["strategy"]["components"] = components
+    data["grid"]["axes"] = [data["grid"]["axes"][1]]
+    return data
+
+
+def test_the_d49_indicators_read_back_in_plain_words() -> None:
+    """D49 §8.1 の 4: 単純移動平均とボリンジャーバンドの読み戻し（どの線を読むかも出る）。"""
+    close = "market:GBPUSD/1h/bid:CLOSE"
+    period = {"type": "INT", "value": 20}
+    average = describe_strategy(
+        _strategy(_indicator_card("sma", {"period": period}, close, "output:indicator.value"))
+    )
+    bands = describe_strategy(
+        _strategy(
+            _indicator_card(
+                "bollinger_bands",
+                {"period": period, "multiplier": {"type": "FLOAT", "value": 2.0}},
+                close,
+                "output:indicator.lower",
+            )
+        )
+    )
+    assert average.problems == bands.problems == ()
+    assert average.conditions.entry[0].text == (
+        "1 時間足の終値（GBPUSD bid） が"
+        " 「1 時間足の終値（GBPUSD bid） の単純移動平均（期間 20 本）」 を"
+        " LONG（価格が水準より上になったら買い） に抜けたとき"
+    )
+    assert bands.conditions.entry[0].text == (
+        "1 時間足の終値（GBPUSD bid） が"
+        " 「1 時間足の終値（GBPUSD bid） のボリンジャーバンド"
+        "（期間 20 本、標準偏差の 2.0 倍）」のうち"
+        "「下の線（真ん中の線から、標準偏差の倍率ぶんを引いた価格）」 を"
+        " LONG（価格が水準より上になったら買い） に抜けたとき"
+    )
+
+
+def _rsi_filter_card() -> dict[str, Any]:
+    """入る前の確認を、RSI と、値としきい値の比較で作った人工のカード。"""
+    data = card_data()
+    h1 = "GBPUSD/1h/bid"
+    bar = [{"name": "h1", "when": "bar_close", "series": h1}]
+    on_confirmation = [{"name": "conf", "when": "input_event", "input_name": "confirmation"}]
+    components = data["strategy"]["components"]
+    components.extend(
+        [
+            {
+                "instance_id": "momentum",
+                "component": "rsi",
+                "component_version": 1,
+                "inputs": {"prices": [f"market:{h1}:CLOSE"]},
+                "parameters": {
+                    "period": {"type": "INT", "value": 14},
+                    "window_bars": {"type": "INT", "value": 140},
+                },
+                "triggers": copy.deepcopy(bar),
+            },
+            {
+                "instance_id": "momentum_high",
+                "component": "threshold_compare",
+                "component_version": 1,
+                "inputs": {"value": ["output:momentum.value"]},
+                "parameters": {
+                    "operator": {"type": "STR", "value": "GT"},
+                    "threshold": {"type": "FLOAT", "value": 70.0},
+                },
+                "triggers": copy.deepcopy(bar),
+            },
+            {
+                "instance_id": "entry_filter",
+                "component": "condition_filter",
+                "component_version": 1,
+                "inputs": {
+                    "condition": ["output:momentum_high.condition"],
+                    "opportunity": ["runtime:OPPORTUNITY"],
+                },
+                "parameters": {"include_start_bar": {"type": "BOOL", "value": True}},
+                "triggers": copy.deepcopy(bar),
+            },
+        ]
+    )
+    by_id = {item["instance_id"]: item for item in components}
+    confirmation = ["output:entry_filter.confirmation"]
+    by_id["entry_order"].update(
+        component_version=2,
+        inputs={"confirmation": confirmation, "opportunity": ["runtime:OPPORTUNITY"]},
+        triggers=copy.deepcopy(on_confirmation),
+    )
+    by_id["initial_stop"].update(
+        component_version=2,
+        inputs={"confirmation": confirmation, "level": ["output:stop_level.level"]},
+        triggers=copy.deepcopy(on_confirmation),
+    )
+    data["strategy"]["entry_policy"] = {
+        "kind": "AWAIT_CONFIRMATION",
+        "deadline": {"kind": "BARS", "bars": 1},
+        "on_deadline": "EXPIRE",
+    }
+    data["strategy"]["roles"]["execution_filter"] = "entry_filter.confirmation"
+    return data
+
+
+def test_the_d49_rsi_condition_reads_back_in_plain_words() -> None:
+    """D49 §8.1 の 4: RSI と、値としきい値の比較の読み戻し（どの役割からも辿れる）。"""
+    text = describe_strategy(_strategy(_rsi_filter_card()))
+    assert text.problems == ()
+    assert text.unreached == ()
+    entry = {line.key: line.text for line in text.conditions.entry}
+    assert entry["execution_filter"] == (
+        "「「1 時間足の終値（GBPUSD bid） の RSI（期間 14 本、直近 140 本から計算）」 を"
+        "しきい値 70.0 と比べて GT（値がしきい値より大きい） が成り立つ」"
+        " が成り立てば、確認が取れたとする"
+    )
 
 
 # --- R4: rule の数の対応（D30 §4.4） ---------------------------------------------------------

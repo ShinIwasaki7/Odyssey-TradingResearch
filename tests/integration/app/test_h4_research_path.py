@@ -56,6 +56,8 @@ from tools.ops.hypothesis_cards.screening import (
     screen_card,
 )
 
+pytestmark = pytest.mark.repo_inputs("research/hypotheses/")
+
 NEW_YORK = ZoneInfo("America/New_York")
 NY_ANCHOR_HOURS = frozenset({17, 21, 1, 5, 9, 13})
 DROP_CLOSE = hp.DROP_BAR + timedelta(hours=4)

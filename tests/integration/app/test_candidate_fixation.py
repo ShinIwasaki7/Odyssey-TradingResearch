@@ -70,6 +70,8 @@ from tests.fixtures.evaluation.adoption_review import review_entry, review_lines
 from tests.fixtures.final_validation import FakeRunner, FinalWorkspace, build_workspace
 from tests.fixtures.git_origin import git, isolate_git
 
+pytestmark = pytest.mark.repo_inputs("docs/design/time_rules/")
+
 #: 確かめの時刻（人工の封印の partition は 2025-02-09 の週まである）。
 _NOW = UtcTime.parse("2025-03-01T00:00:00Z")
 #: 人工の検証区間（2 年。頻度 `r` = 件数 × 365 ÷ 731）。

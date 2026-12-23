@@ -34,6 +34,8 @@ from odyssey_fx.marketdata.domain.verified_raw import VerifiedRawFile, VerifiedR
 from tests.fixtures.mt5 import market as m5
 from tests.fixtures.synthetic import market
 
+pytestmark = pytest.mark.repo_inputs("docs/design/D12_data_source_strategy_review.md")
+
 CALENDAR = market.calendar()
 WEEK = Interval(
     start=UtcTime.parse("2026-01-04T22:00:00Z"), end=UtcTime.parse("2026-01-09T22:00:00Z")

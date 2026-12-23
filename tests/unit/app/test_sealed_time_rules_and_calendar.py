@@ -13,10 +13,14 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+import pytest
+
 from odyssey_fx.app.config.calendars import load_calendar
 from odyssey_fx.app.mt5 import SEALED_COUNTING_RULES, check_calendar_derivation, load_mt5_rules
 from odyssey_fx.common.time import Interval, UtcTime
 from odyssey_fx.marketdata.domain.time_rule import TimeRuleVariant
+
+pytestmark = pytest.mark.repo_inputs("docs/design/counting_rules/", "docs/design/time_rules/")
 
 ROOT = Path(__file__).resolve().parents[3]
 EIGHT = {"USDJPY", "USDCHF", "AUDJPY", "EURUSD", "EURJPY", "GBPJPY", "GBPUSD", "AUDUSD"}

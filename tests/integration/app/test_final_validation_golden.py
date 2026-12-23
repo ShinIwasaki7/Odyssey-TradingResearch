@@ -57,6 +57,8 @@ from odyssey_fx.common.time import UtcTime
 from tests.fixtures.final_validation import FakeRunner, build_workspace
 from tests.fixtures.git_origin import isolate_git
 
+pytestmark = pytest.mark.repo_inputs("docs/design/time_rules/")
+
 #: 期待値の置き場（本 PR の仮置き）。
 GOLDEN: Final = Path(__file__).resolve().parents[2] / "golden" / "records" / "final_validation"
 

@@ -34,6 +34,12 @@ from tests.fixtures.runner_ci import final_ledger, review_ledger
 from tools.ops.research_runner.ports import PrState, WorkerStatus
 from tools.ops.research_runner.state import CardState, GlobalState, StateStore, format_time
 
+pytestmark = pytest.mark.repo_inputs(
+    "docs/data/oanda_mt5_full_fetch_2026-10-16/",
+    "docs/design/counting_rules/",
+    "docs/design/time_rules/",
+)
+
 
 @pytest.fixture
 def rig(tmp_path: Path) -> Rig:

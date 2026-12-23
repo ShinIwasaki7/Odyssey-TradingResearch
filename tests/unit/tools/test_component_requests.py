@@ -25,6 +25,8 @@ from tools.ops.components.requests import (
     read_requests,
 )
 
+pytestmark = pytest.mark.repo_inputs("docs/components/requests.yaml")
+
 REPO_ROOT: Final = Path(__file__).resolve().parents[3]
 
 

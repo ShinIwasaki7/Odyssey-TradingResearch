@@ -1,0 +1,25 @@
+schema_version: 1
+card: "a-20261215-h4-dow-swing-break"
+final_version: 2
+text:
+  prediction: "上の時間足がダウ理論の上昇の間に、下の時間足の戻り高値の上抜けで買うので、長い範囲の高値を待つ形より入場が早く取引が多いと予想した。損切りが直近の谷に近いので一件あたりの負けは小さく勝率は低めで、上昇の続く局面では谷の切り上げに合わせて損切りが上がり、勝ちが伸びると予想した。"
+  change_reasons: ["証拠は足りており、収益性で落ちた。多くの検証の区切りで、山と谷の左右の本数と損切りの倍率がどちらも格子の大きい側の端で選ばれ、その近傍は床を割った。損切りが確定した谷に近すぎて小さな押しで切られていると見た。"]
+  change_contents: ["戦略の部品とつなぎ方は変えず、下の時間足の山と谷の左右の本数の軸と、谷から損切りまでの距離の倍率の軸を、どちらも値の大きい側へずらした。試行の数は変えていない。"]
+comparison:
+  path: "runs/experiments/c_a20261215_h4_dow_swing_break_eurusd/v2/analysis/comparison.md"
+  sha256: "0d70d47bb6c68a2e7dc48af6de9aa4b2b86f9cd582be9cc2fbd0b57097c0d637"
+gate:
+  items:
+    - item: 1
+      result: "PASS"
+    - item: 2
+      result: "PASS"
+    - item: 3
+      result: "PASS"
+    - item: 4
+      result: "PASS"
+    - item: 5
+      result: "PASS"
+  verifier:
+    result: "PASS"
+    reasons: []
