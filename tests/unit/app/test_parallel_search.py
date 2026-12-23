@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import os
 import signal
+import socket
 import subprocess
 import sys
 import threading
@@ -265,7 +266,9 @@ def test_an_interrupt_right_after_a_launch_still_stops_that_child(tmp_path: Path
     ) -> tuple[SpawnProcess, Connection]:
         process, conn = start_child(context, job, stop, lock_fd)
         launched.append(process)
-        os.kill(os.getpid(), signal.SIGINT)  # 起動の直後、登録の前に届く中断
+        # 起動の直後、登録の前に届く中断。主スレッドに宛てる（プロセスに宛てると、OS は保留して
+        # いない別のスレッドへ届け、そのスレッドの動き出しが遅れると、次の起動の後に届く）。
+        signal.pthread_kill(threading.main_thread().ident or 0, signal.SIGINT)
         return process, conn
 
     with pytest.raises(KeyboardInterrupt):
@@ -336,11 +339,9 @@ def test_an_interrupt_taken_by_another_thread_during_a_launch_still_stops_that_c
 # --- 親が合図を受ける・強制終了される（E6、子の表の F3）-------------------------------------
 
 
-def _harness(
-    tmp_path: Path, *arguments: str, module: str = "parallel_harness"
-) -> subprocess.Popen[bytes]:
+def _spawn_parent(tmp_path: Path, module: str, *arguments: str) -> subprocess.Popen[bytes]:
     env = {**os.environ, "PYTHONPATH": str(REPO)}
-    process = subprocess.Popen(
+    return subprocess.Popen(
         [
             sys.executable,
             "-m",
@@ -353,6 +354,12 @@ def _harness(
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )
+
+
+def _harness(
+    tmp_path: Path, *arguments: str, module: str = "parallel_harness"
+) -> subprocess.Popen[bytes]:
+    process = _spawn_parent(tmp_path, module, *arguments)
     deadline = time.monotonic() + 60
     while time.monotonic() < deadline:
         if all((tmp_path / f"{variant.value}.pid").exists() for variant in Variant):
@@ -417,57 +424,216 @@ def test_a_second_interrupt_while_waiting_still_ends_the_children_first(tmp_path
         assert not _alive(pid)
 
 
-@pytest.mark.parametrize("when", ["before_stopping", "while_waiting"])
-@pytest.mark.parametrize(
-    ("first", "second"),
-    [
-        (signal.SIGTERM, signal.SIGTERM),
-        (signal.SIGTERM, signal.SIGINT),
-        (signal.SIGINT, signal.SIGTERM),
-    ],
-)
-def test_a_second_interrupt_at_any_moment_still_ends_the_children_first(
+_MIXED = [(signal.SIGTERM, signal.SIGINT), (signal.SIGINT, signal.SIGTERM)]
+
+
+@pytest.mark.parametrize("when", ["entering_handler", "before_stopping", "while_waiting"])
+@pytest.mark.parametrize(("first", "second"), [(signal.SIGTERM, signal.SIGTERM), *_MIXED])
+def test_a_second_interrupt_after_the_first_was_taken_ends_like_the_first(
     tmp_path: Path, first: signal.Signals, second: signal.Signals, when: str
 ) -> None:
-    """E6 に重ねて届いた中断でも、届いた時点とスレッドによらず、親は子を止めて待ってから終わる。
+    """E6・D26-5: 1 通目を扱い始めた後の 2 通目は、子の止め方と親の終わり方を変えない。
 
-    親の終わり方は、届いた合図のどちらかのものである。種類の違う中断が重なったときにどちらに
-    なるかは決めない（D26 §0.5・§3.9 の 9）。終了コード 1 などの別の終わり方は認めない。
-
-    上の試験は 2 通を外から続けて送るので、間の空き方が運しだいである。ここでは 2 通目を決まった
-    時点で必ず入れる（`parallel_second_interrupt`）。待つ秒数は落ちたときの上限で、合否の時刻の
-    合わせには使わない。
+    上の試験は 2 通を外から続けて送るので、間の空き方が運しだいである。ここでは 2 通目を、親が
+    決まった時点で自分に送る（`parallel_second_interrupt`）。待つ秒数は落ちたときの上限である。
     """
-    process = _harness(tmp_path, when, str(int(second)), module="parallel_second_interrupt")
+    process = _harness(
+        tmp_path, when, str(int(first)), str(int(second)), module="parallel_second_interrupt"
+    )
     pids = {variant: _pid(tmp_path, variant) for variant in Variant}
     try:
         process.send_signal(first)
-        assert process.wait(30) in {-first, -second}
+        assert process.wait(60) == -first
         for pid in pids.values():
             assert not _alive(pid)
     finally:
-        if process.poll() is None:  # 直す前のコードで落ちたときに残さない（子は境目で終わる）
+        if process.poll() is None:  # 落ちたときに親を残さない（子は境目で終わる）
             process.kill()
             process.wait()
 
 
-def test_the_signal_handlers_are_restored_after_an_interrupt(tmp_path: Path) -> None:
-    """中断で終わった後、`SIGINT`・`SIGTERM` の受け手は呼ぶ前のものに戻っている。"""
-    before = {signum: signal.getsignal(signum) for signum in (signal.SIGINT, signal.SIGTERM)}
+@pytest.mark.parametrize("when", ["before_handler", "during_launch"])
+@pytest.mark.parametrize(("first", "second"), _MIXED)
+def test_two_interrupts_taken_together_end_like_the_one_that_arrived_first(
+    tmp_path: Path, first: signal.Signals, second: signal.Signals, when: str
+) -> None:
+    """D26-5: 受け手が動く前や子の起動中に 2 通そろっても、親に届いた順で最初の終わり方になる。
+
+    送る側も親自身で、1 通目が届いてから 2 通目を送る（`parallel_second_interrupt`）。子が実行中の
+    印のロックを引き継いでいるので、ロックが取れれば子は残っていない。
+    """
+    process = _spawn_parent(
+        tmp_path, "parallel_second_interrupt", when, str(int(first)), str(int(second))
+    )
+    try:
+        assert process.wait(120) == -first
+        with execution_lock(tmp_path / "lock"):
+            pass
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait()
+
+
+@pytest.mark.parametrize("ending", ["results", "failure", "interrupt"])
+def test_nothing_is_left_in_the_parent_after_the_children_end(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ending: str
+) -> None:
+    """どの終わり方でも、受け手・合図の書き残し先・専用のスレッドが呼ぶ前の状態に戻る（D26-5）。"""
+    opened: list[parallel_search._Arrivals] = []
+    original = parallel_search._Arrivals.open
+
+    def remember(self: parallel_search._Arrivals) -> None:
+        opened.append(self)
+        original(self)
+
+    monkeypatch.setattr(parallel_search._Arrivals, "open", remember)
 
     def starter(
         context: SpawnContext, job: VariantJob, stop: Event, lock_fd: int | None
     ) -> tuple[SpawnProcess, Connection]:
         started = start_child(context, job, stop, lock_fd)
-        signal.raise_signal(signal.SIGINT)
+        if ending == "interrupt":
+            signal.raise_signal(signal.SIGINT)
         return started
 
-    with pytest.raises(KeyboardInterrupt):
-        _run(
-            _jobs(tmp_path, parallel_jobs.wait_for_stop, parallel_jobs.wait_for_stop),
+    work = {
+        "results": parallel_jobs.return_value,
+        "failure": parallel_jobs.raise_now,
+        "interrupt": parallel_jobs.wait_for_stop,
+    }[ending]
+    handlers = {signum: signal.getsignal(signum) for signum in (signal.SIGINT, signal.SIGTERM)}
+    reader, writer = socket.socketpair()
+    with reader, writer:
+        writer.setblocking(False)
+        outer = signal.set_wakeup_fd(writer.fileno())
+        try:
+            if ending == "interrupt":
+                with pytest.raises(KeyboardInterrupt):
+                    _run(_jobs(tmp_path, work, work), starter=starter)
+            else:
+                result, _, _ = _run(_jobs(tmp_path, work, work), starter=starter)
+                assert (result is not None) == (ending == "results")
+        finally:
+            left = signal.set_wakeup_fd(outer)
+        assert left == writer.fileno()
+    assert {signum: signal.getsignal(signum) for signum in handlers} == handlers
+    (arrivals,) = opened
+    assert not arrivals._receiver.is_alive()
+    assert arrivals.reader.fileno() == arrivals._writer.fileno() == -1
+
+
+@pytest.mark.parametrize("signum", [signal.SIGTERM, signal.SIGINT])
+def test_an_interrupt_right_after_the_children_finished_ends_like_that_interrupt(
+    tmp_path: Path, signum: signal.Signals
+) -> None:
+    """子がすべて終わった直後の中断も、その中断の終わり方になる（終了コード 1 にならない）。"""
+    process = _spawn_parent(
+        tmp_path, "parallel_second_interrupt", "children_finished", str(int(signum)), "0"
+    )
+    assert process.wait(120) == -signum
+
+
+@pytest.mark.parametrize("signum", [signal.SIGTERM, signal.SIGINT])
+@pytest.mark.parametrize("step", ["close", "take_late"])
+def test_an_interrupt_during_the_cleanup_is_not_lost(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, signum: signal.Signals, step: str
+) -> None:
+    """片付けの最中に届いた中断は、消えずに、呼ぶ前の受け手へ 1 回だけ届く。"""
+    original = getattr(parallel_search._Arrivals, step)
+
+    def interrupted(self: parallel_search._Arrivals) -> object:
+        signal.raise_signal(signum)
+        return original(self)
+
+    monkeypatch.setattr(parallel_search._Arrivals, step, interrupted)
+    taken: list[int] = []
+    previous = signal.signal(signum, lambda number, frame: taken.append(number))
+    try:
+        result, _, _ = _run(_jobs(tmp_path, parallel_jobs.return_value, parallel_jobs.return_value))
+    finally:
+        signal.signal(signum, previous)
+    assert result is not None
+    assert taken == [signum]
+
+
+@pytest.mark.parametrize("sigint", ["ignored", "handled_without_interrupting"])
+def test_a_sigint_that_does_not_interrupt_does_not_hide_a_sigterm_during_the_cleanup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sigint: str
+) -> None:
+    """呼ぶ前の設定では中断にならない `SIGINT` が先に届いても、続く `SIGTERM` は消えない。
+
+    2 通とも、合図の書き残しを外した後（覚えるだけの受け手しか残っていない間）に届ける。
+    """
+    original = parallel_search._Arrivals.close
+
+    def interrupted_twice(self: parallel_search._Arrivals) -> None:
+        original(self)
+        signal.raise_signal(signal.SIGINT)
+        signal.raise_signal(signal.SIGTERM)
+
+    monkeypatch.setattr(parallel_search._Arrivals, "close", interrupted_twice)
+    taken: list[int] = []
+
+    def take(signum: int, frame: object) -> None:
+        taken.append(signum)
+
+    previous_int = signal.signal(signal.SIGINT, signal.SIG_IGN if sigint == "ignored" else take)
+    previous_term = signal.signal(signal.SIGTERM, take)
+    try:
+        result, _, _ = _run(_jobs(tmp_path, parallel_jobs.return_value, parallel_jobs.return_value))
+    finally:
+        signal.signal(signal.SIGTERM, previous_term)
+        signal.signal(signal.SIGINT, previous_int)
+    assert result is not None
+    ignored = [signal.SIGTERM]
+    assert taken == (ignored if sigint == "ignored" else [signal.SIGINT, *ignored])
+
+
+def test_a_call_from_another_thread_is_refused_before_anything_is_changed(tmp_path: Path) -> None:
+    """受け手は主スレッドでしか差し替えられない。ほかのスレッドからは何も変えずに断る。"""
+    raised: list[BaseException] = []
+
+    def call() -> None:
+        try:
+            _run(_jobs(tmp_path, parallel_jobs.return_value, parallel_jobs.return_value))
+        except ValueError as exc:
+            raised.append(exc)
+
+    handlers = {signum: signal.getsignal(signum) for signum in (signal.SIGINT, signal.SIGTERM)}
+    caller = threading.Thread(target=call)
+    caller.start()
+    caller.join()
+    (error,) = raised
+    assert "main thread" in str(error)
+    assert {signum: signal.getsignal(signum) for signum in handlers} == handlers
+    assert not list(tmp_path.iterdir())
+
+
+def test_a_callers_handler_that_does_not_interrupt_keeps_the_children_running(
+    tmp_path: Path,
+) -> None:
+    """呼ぶ前の `SIGINT` の受け手が中断しないものなら、受け手を呼ぶだけで、子を止めない。"""
+    taken: list[int] = []
+
+    def starter(
+        context: SpawnContext, job: VariantJob, stop: Event, lock_fd: int | None
+    ) -> tuple[SpawnProcess, Connection]:
+        started = start_child(context, job, stop, lock_fd)
+        if job.variant is Variant.CANDIDATE:
+            signal.raise_signal(signal.SIGINT)
+        return started
+
+    previous = signal.signal(signal.SIGINT, lambda signum, frame: taken.append(signum))
+    try:
+        result, _, _ = _run(
+            _jobs(tmp_path, parallel_jobs.return_value, parallel_jobs.return_value),
             starter=starter,
         )
-    assert {signum: signal.getsignal(signum) for signum in before} == before
+    finally:
+        signal.signal(signal.SIGINT, previous)
+    assert result == Paired(standard="standard-result", candidate="candidate-result")
+    assert taken == [signal.SIGINT]
 
 
 def test_children_stop_at_a_boundary_when_the_parent_is_killed(tmp_path: Path) -> None:
