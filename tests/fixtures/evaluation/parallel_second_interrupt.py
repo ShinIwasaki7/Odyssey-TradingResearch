@@ -25,7 +25,11 @@
   送り方は ``during_launch`` と同じ。子はすぐに結果を返す。
 - ``cleaning_up``: 子がすべて終わった後の片付けの中（合図を覚えるだけの受け手の間）。受け手が
   動く前に 2 通そろう。子はすぐに結果を返す。
-- ``leaving``: 1 通目は ``cleaning_up`` と同じ所、2 通目は受け手をすべて戻した直後。
+- ``handing_back``: 1 通目は ``cleaning_up`` と同じ所、2 通目は、受け手を呼び出し元のものへ戻す途中
+  （1 通目を出し直した後、合図の書き残しをやめる直前）。1 通目が `SIGINT` のときに使う。
+- ``leaving``: 1 通目は ``cleaning_up`` と同じ所、2 通目は `SIGINT` の受け手を戻した直後。1 通目が
+  `SIGTERM` のときに使う。1 通目が正しく出し直されれば親はそこで終わり、2 通目は送られない
+  （送られれば、`SIGINT` に追い越されたということ）。
 
 呼ぶ前の `SIGINT` の扱いは、``ignored``（無視）か ``handled``（中断しない受け手）。省けば Python の
 既定のまま。
@@ -183,6 +187,10 @@ def main() -> int:
     elif when == "cleaning_up":
         work = "return_value"
         _after(parallel_search._Arrivals, "close", _other_thread(first, second))
+    elif when == "handing_back":
+        work = "return_value"
+        _after(parallel_search._Arrivals, "close", lambda: signal.raise_signal(first))
+        _before(parallel_search._Arrivals, "stop_recording", lambda: signal.raise_signal(second))
     elif when == "leaving":
         work = "return_value"
         _after(parallel_search._Arrivals, "close", lambda: signal.raise_signal(first))

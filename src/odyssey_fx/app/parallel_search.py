@@ -588,7 +588,7 @@ class _Arrivals:
             self._receiver.join()
 
     def stop_recording(self) -> None:
-        """書き残しをやめる。覚えるだけの受け手が 1 つ以下になってから呼ぶ（順番は要らない）。"""
+        """書き残しをやめる（最初の合図を出し直した後、残りの受け手を戻す前に呼ぶ）。"""
         if self._previous_fd is not None:
             signal.set_wakeup_fd(self._previous_fd)
 
@@ -749,18 +749,26 @@ def run_variant_jobs(
             raise
     finally:
         # ここに来たときの受け手は、覚えるだけ（`defer`）か、何もしない（中断の後）。
-        # 両方の合図を覚えるだけの間は、届いた順を書き残し続ける。`SIGTERM` の受け手を先に戻し、
-        # 最初の合図が `SIGTERM` なら、`SIGINT` の受け手を戻す前に出し直す（戻した直後の `SIGINT` に
-        # 追い越されない。D26-5）。
+        # 両方の合図を覚えるだけの間は、届いた順を書き残し続ける。最初の合図の受け手だけを先に戻して
+        # 出し直し、もう片方の受け手はその後で戻す（後の合図に追い越されない。D26-5）。
         settled: int | None = None
         try:
             arrivals.close()
-            signal.signal(signal.SIGTERM, previous)
-            if finished and arrivals.first() == signal.SIGTERM:
-                settled = signal.SIGTERM
-                signal.raise_signal(signal.SIGTERM)
+            if finished and arrivals.first() == signal.SIGINT:
+                settled = signal.SIGINT
+                signal.signal(signal.SIGINT, previous_sigint)
+                signal.raise_signal(signal.SIGINT)
+            elif finished:
+                signal.signal(signal.SIGTERM, previous)
+                if arrivals.first() == signal.SIGTERM:
+                    settled = signal.SIGTERM
+                    signal.raise_signal(signal.SIGTERM)
+        except BaseException:
+            _hold_further_interrupts()  # 下の片付けを、重ねて届いた中断で途中で抜けない
+            raise
         finally:
             arrivals.stop_recording()
+            signal.signal(signal.SIGTERM, previous)
             if previous_sigint is not None:
                 signal.signal(signal.SIGINT, previous_sigint)
             late = [signum for signum in arrivals.take_late() if signum != settled]

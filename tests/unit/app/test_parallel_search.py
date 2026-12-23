@@ -502,7 +502,11 @@ def test_a_sigint_that_does_not_interrupt_does_not_hide_a_sigterm_during_a_launc
 
 @pytest.mark.parametrize(
     ("when", "first", "second"),
-    [*(("cleaning_up", *pair) for pair in _MIXED), ("leaving", signal.SIGTERM, signal.SIGINT)],
+    [
+        *(("cleaning_up", *pair) for pair in _MIXED),
+        ("handing_back", signal.SIGINT, signal.SIGTERM),
+        ("leaving", signal.SIGTERM, signal.SIGINT),
+    ],
 )
 def test_two_interrupts_during_the_cleanup_end_like_the_one_that_arrived_first(
     tmp_path: Path, when: str, first: signal.Signals, second: signal.Signals
