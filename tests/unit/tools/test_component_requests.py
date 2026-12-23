@@ -211,6 +211,10 @@ def _broken(change: str) -> dict[str, Any]:
         first["answer_rounds"] = True
     elif change == "answer_rounds_null":
         first["answer_rounds"] = None
+    elif change == "answer_rounds_text":
+        first["answer_rounds"] = "3"
+    elif change == "answer_rounds_fraction":
+        first["answer_rounds"] = 2.5
     elif change == "version":
         data["schema_version"] = 2
     return data
@@ -242,6 +246,8 @@ def _broken(change: str) -> dict[str, Any]:
         "answer_rounds",
         "answer_rounds_bool",
         "answer_rounds_null",
+        "answer_rounds_text",
+        "answer_rounds_fraction",
         "version",
     ],
 )
