@@ -1,0 +1,16 @@
+schema_version: 1
+card: "a-20261222-calm-atr-break"
+version: 1
+experiment_id: "c_a20261222_calm_atr_break_gbpjpy"
+execution: 1
+started_at: "2026-12-22T09:47:40Z"
+finished_at: "2026-12-22T12:29:31Z"
+exit_code: 0
+max_rss_bytes: 5300301824
+record_id: "c40ebe23fe0024a5d7b7c2541e51a63fb54a701291d15cb98df526f590a2a401"
+artifacts:
+  - path: "runs/experiments/c_a20261222_calm_atr_break_gbpjpy/v1/experiment_manifest.json"
+    sha256: "b2ae5fca075818af09d52f3b4f727d79055d82fd98a9d1cc1684ba12da8264d5"
+  - path: "runs/experiments/c_a20261222_calm_atr_break_gbpjpy/v1/search/ledger_execution.json"
+    sha256: "1becf3b43d5eae6a0844d678e575577dab9c52798731128f365df5b7e26b5cb2"
+memo: null
