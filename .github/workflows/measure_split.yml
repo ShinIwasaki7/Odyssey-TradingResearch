@@ -1,0 +1,60 @@
+name: Measure split (do not merge)
+
+# 計測だけ。main に入れない。本番のワークフロー（ci.yml）は変えない。
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: measure-split-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  measure:
+    name: measure ${{ matrix.form.mode }} ${{ matrix.form.shard }}/${{ matrix.form.count }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        form:
+          - { mode: alternate, count: 1, shard: 1 }
+          - { mode: alternate, count: 3, shard: 1 }
+          - { mode: alternate, count: 3, shard: 2 }
+          - { mode: alternate, count: 3, shard: 3 }
+    steps:
+      - name: Check out
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v10.1.0
+        with:
+          enable-cache: true
+
+      - name: Install Python 3.12.13
+        run: uv python install 3.12.13
+
+      - name: Sync dependencies
+        run: uv sync --frozen
+
+      - name: cpu
+        run: |
+          lscpu
+          nproc
+          grep -E 'model name|siblings|cpu cores' /proc/cpuinfo | sort | uniq -c
+
+      # 引数 --narrow-to-changes を渡さないので、必ず全部のテストが対象になる。
+      - name: pytest
+        env:
+          MODE: ${{ matrix.form.mode }}
+          COUNT: ${{ matrix.form.count }}
+          SHARD: ${{ matrix.form.shard }}
+          PYTHONPATH: .github/measure_split
+        run: |
+          uv run --frozen python .github/measure_split/split.py "$MODE" "$COUNT" "$SHARD" > "$RUNNER_TEMP/files.txt"
+          mapfile -t files < "$RUNNER_TEMP/files.txt"
+          echo "この台のファイル: ${#files[@]}"
+          uv run --frozen --with pytest-xdist==3.9.0 --with execnet==2.1.2 pytest -p measure_plugin -n 4 --dist loadfile --durations=25 "${files[@]}"
