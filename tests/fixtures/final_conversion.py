@@ -78,9 +78,10 @@ MINUTE: Final = TimeframeRef("1m", 1)
 RATE: Final = "150.000"
 #: 人工の取得記録の SHA-256（同じ取得の回の印。仮置き C1-14 の照合の項目）。
 FETCH_SHA: Final = "a" * 64
-#: 人工の封印の足を作る区間（[2024-01-01, T_FIX) の取引週を覆う。`test_final_run` と同じ）。
+#: 人工の封印の足を作る区間（13 週。[2024-01-01, 固定時点) の取引週を覆う。`test_final_run` と同じ。
+#: D52 §3.4.1）。
 SEALED: Final = Interval(
-    start=UtcTime.parse("2024-01-01T00:00:00Z"), end=UtcTime.parse("2025-01-05T22:00:00Z")
+    start=UtcTime.parse("2024-01-01T00:00:00Z"), end=UtcTime.parse("2024-03-31T21:00:00Z")
 )
 #: 研究期間の時刻の規則の表（承認済みの一覧 `approved_time_rule_tables.yaml` の値）。
 RESEARCH_TABLE: Final = (

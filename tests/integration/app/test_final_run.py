@@ -55,7 +55,11 @@ from odyssey_fx.evaluation.domain.search import SearchVerdict
 from odyssey_fx.evaluation.domain.variant import VARIANTS, Paired
 from odyssey_fx.marketdata.adapters.parquet_store import ParquetSnapshotStore
 from odyssey_fx.marketdata.application.partition_digest import partition_digest_hex
-from odyssey_fx.marketdata.domain.access import AccessClass, sealed_partition_period
+from odyssey_fx.marketdata.domain.access import (
+    AccessClass,
+    acquisition_start_after,
+    sealed_partition_period,
+)
 from odyssey_fx.marketdata.domain.bar import Bar
 from odyssey_fx.marketdata.domain.integrity import IntegrityReport
 from odyssey_fx.marketdata.domain.series import SeriesId
@@ -79,8 +83,6 @@ from tests.fixtures.evaluation.research_policies import (
 )
 from tests.fixtures.evaluation.search_experiments import TWO_FOLD_SPLIT, write_search_experiment
 from tests.fixtures.final_validation import (
-    ACQUISITION_START,
-    T_FIX,
     forward_rules_config,
     window_config,
     write_fixation,
@@ -102,9 +104,21 @@ _SUFFICIENCY = (
 )
 _AXES = "    - {instance: m15_ema, parameter: period, values: [10, 20]}"
 _ROOT = Path(__file__).resolve().parents[3]
-#: 人工の封印の足を作る区間（[2024-01-01, T_FIX) の取引週を覆う）。
+# 最終検証を本番の run で通すので、人工の期間は約 1 年ではなく 13 週にする（D52 §3.4.1。決定 16）。
+# 共有の部品（`tests/fixtures/final_validation.py`）の既定値はほかのテストが使うので変えず、ここから
+# 短い値を渡す。約 1 年の長さ・年末年始・冬時間への戻りは単体のテストが受け持つ（D52 §3.4.3）。
+#: 人工の取得の開始時点（封印の 2 つの区分の境目）と、それを導く人工の merge の時刻。
+_MERGE_TIME = UtcTime.parse("2024-02-14T00:00:00Z")
+ACQUISITION_START = acquisition_start_after(_MERGE_TIME)
+#: 人工の候補の固定時点。
+T_FIX = UtcTime.parse("2024-04-05T00:00:00Z")
+#: 一時の作業場に写した前向き検証の規則の長さの下限と、固定の記録の長さ L（日数）。
+_LENGTH_DAYS = 28
+#: 版 5 の候補の採点の期間を区切る長さ（日数）。製品の定数 364 の代わりに版 5 のテストだけが使う。
+_INTERVAL_DAYS = 84
+#: 人工の封印の足を作る区間（[2024-01-01, T_FIX) の取引週を覆う 13 週）。
 _SEALED = Interval(
-    start=UtcTime.parse("2024-01-01T00:00:00Z"), end=UtcTime.parse("2025-01-05T22:00:00Z")
+    start=UtcTime.parse("2024-01-01T00:00:00Z"), end=UtcTime.parse("2024-03-31T21:00:00Z")
 )
 
 
@@ -295,15 +309,21 @@ def env(tmp_path_factory: pytest.TempPathFactory) -> Iterator[_Env]:
             _sealed_snapshot(snapshots, variant, research)
         for name in ("final_validations.jsonl", "quality_access_log.jsonl"):
             (repo / "research" / name).write_bytes(b"")
-        window_config(repo)
-        forward_rules_config(repo)
+        window_config(repo, merge_time=_MERGE_TIME)
+        rules_digest = forward_rules_config(repo, min_days=_LENGTH_DAYS)
         shutil.copytree(
             _ROOT / "docs/design/time_rules",
             repo / "docs/design/time_rules",
             dirs_exist_ok=True,
         )
         write_review(repo, [facts.key], trials=trials)
-        write_fixation(repo, facts.key, trials=trials)
+        write_fixation(
+            repo,
+            facts.key,
+            length_days=_LENGTH_DAYS,
+            trials=trials,
+            forward_rules_digest=rules_digest,
+        )
         publish_repo(repo, root / "origin.git", home=home, date=str(T_FIX))
         clean = root / "clean_out"
         shutil.copytree(out, clean)
@@ -468,14 +488,19 @@ def _validate_copy(root: Path, directory: Path, facts: CandidateFacts) -> FinalV
 
 
 def test_fv5_t4_t7_a_v5_candidate_runs_as_a_v4_one_and_judges_the_run_trades(
-    env: _Env, tmp_path: Path
+    env: _Env, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """FV5-T7: 実行設定・予測 RunId・消費の対象・読む並びは版 4 以下の候補と同じ作り方（封印の
     読みと run が増えない）。FV5-T4 の本番の側: PROFIT_FACTOR の取引の集合は run の完了取引と run の
     終わりの仮決済で、和が run の純損益（費用を引いた後の終わりの資産 − 初期残高）と一致する
-    （一致しなければ構造エラーで止まり、終了コード 0 にならない）。"""
+    （一致しなければ構造エラーで止まり、終了コード 0 にならない）。
+
+    採点の期間が 2 つ以上の区間に分かれる形を短い人工の期間でも通すため、区間の長さの定数だけを
+    このテストの中で 84 日に差し替える（D52 §3.4.3。製品の値 364 は単体のテストが守る）。"""
+    from odyssey_fx.evaluation.domain import final_validation as final_rules
     from tests.fixtures.evaluation.loss_side_units import v5_standard
 
+    monkeypatch.setattr(final_rules, "FINAL_INTERVAL_DAYS", _INTERVAL_DAYS)
     rule = v5_standard()
     v5_facts = replace(
         env.facts,
@@ -507,6 +532,7 @@ def test_fv5_t4_t7_a_v5_candidate_runs_as_a_v4_one_and_judges_the_run_trades(
         (factor,) = [item for item in block5["conditions"] if item["metric"] == "PROFIT_FACTOR"]
         assert set(factor["profit_factor"]) >= {"closed_count", "settlement_count"}
         assert block5["interval_floors"], "the scoring interval has at least one interval"
+        assert len(block5["interval_floors"]) == 2
         assert block5["interval_floors"][0]["start"] == records[1]["scoring_start"]
         assert block5["interval_floors"][-1]["end"] == records[1]["consumption"]["end"]
     rows4 = read_final_ledger(root4 / "repo").rows
@@ -551,7 +577,7 @@ def _swap_successor(tmp_path: Path, last: date) -> tuple[Path, SwapTableRef]:
     from tools.ops.swap_ingest.stages import approve
 
     repo = sealed_repo(tmp_path, sealed=sealed_csv_rows(last=last), with_definition=False)
-    window_config(repo.root)
+    window_config(repo.root, merge_time=_MERGE_TIME)
     repo.write_definition()
     result = accept_sealed_swap(
         repo_root=repo.root,
@@ -692,7 +718,7 @@ def test_w8_a_swap_candidate_runs_with_the_successor_and_reads_only_the_granted_
     from odyssey_fx.app import final_run as module
 
     root, directory = _pristine_copy(env, tmp_path, "swap")
-    tables, successor = _swap_successor(tmp_path / "swap_repo", date(2025, 1, 10))
+    tables, successor = _swap_successor(tmp_path / "swap_repo", date(2024, 4, 5))
     _point(root / "repo", successor.version_id)
     _swap_candidate(monkeypatch, successor)
     # 計上する run の費用モデル（6-1 が実験設定から入れる `swap_modeled=True`）を模す。実行の本体は
@@ -977,10 +1003,16 @@ def conv_env(tmp_path_factory: pytest.TempPathFactory) -> Iterator[_ConvEnv]:
         )
         trials = Paired.build(lambda variant: _int(recorded.final_trials.of(variant)))
         sealed = _sealed_set(snapshots)
-        window_config(repo)
-        forward_rules_config(repo)
+        window_config(repo, merge_time=_MERGE_TIME)
+        rules_digest = forward_rules_config(repo, min_days=_LENGTH_DAYS)
         write_review(repo, [facts.key], trials=trials)
-        write_fixation(repo, facts.key, trials=trials)
+        write_fixation(
+            repo,
+            facts.key,
+            length_days=_LENGTH_DAYS,
+            trials=trials,
+            forward_rules_digest=rules_digest,
+        )
         publish_repo(repo, base / "origin.git", home=home, date=str(T_FIX))
     yield _ConvEnv(base=base, facts=facts, research=research, sealed=sealed)
 
