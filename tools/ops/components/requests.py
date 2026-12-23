@@ -16,6 +16,7 @@ D49 第8.1節の 6 で実装に委ねられた細部）::
           spec_go: …                   # 任意
           pr_merged: …                 # 任意
         questions: 2                   # 任意。この部品で人間に出した問いの件数（通知 14）
+        answer_rounds: 2               # 任意。この部品で人間が答えた回数（決定 D49-14）
         combined_into: R-0002          # state が combined のときだけ（まとめた先）
         declined_reason: …             # state が declined のときだけ（数字なし）
         requests:                      # 求めの記録（通知 8 の 6 項目。1 件以上）
@@ -104,7 +105,13 @@ _DAY: Final = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 _SPACE: Final = re.compile(r"\s+")
 _TOP_KEYS: Final = frozenset({"schema_version", "items"})
 _ITEM_REQUIRED: Final = ("id", "name", "state", "expected_type", "dates", "requests")
-_ITEM_OPTIONAL: Final = ("blocked_by", "questions", "combined_into", "declined_reason")
+_ITEM_OPTIONAL: Final = (
+    "blocked_by",
+    "questions",
+    "answer_rounds",
+    "combined_into",
+    "declined_reason",
+)
 _DATE_KEYS: Final = ("requested", "selected", "spec_go", "pr_merged")
 _RECORD_REQUIRED: Final = ("source", "source_id", "date", "missing")
 _RECORD_OPTIONAL: Final = ("purpose", "alternative")
@@ -134,6 +141,7 @@ class Item:
     records: tuple[Record, ...]
     blocked_by: str | None = None
     questions: int | None = None
+    answer_rounds: int | None = None
     combined_into: str | None = None
     declined_reason: str | None = None
 
@@ -229,6 +237,19 @@ def _optional_text(
     return text
 
 
+def _optional_count(
+    data: Mapping[str, Any], key: str, where: str, problems: list[str]
+) -> int | None:
+    """任意の数の欄を読む（0 以上の整数。真偽値は数とみなさない）。"""
+    if key not in data:
+        return None
+    value = data[key]
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        problems.append(f"{where}.{key}: 0 以上の整数でない")
+        return None
+    return value
+
+
 def _record(raw: object, where: str, problems: list[str]) -> Record | None:
     if not isinstance(raw, dict):
         problems.append(f"{where}: mapping でない")
@@ -297,11 +318,8 @@ def _item(raw: object, where: str, problems: list[str]) -> Item | None:
                 records.append(record)
     blocked_by = _optional_text(raw, "blocked_by", where, problems)
     declined_reason = _optional_text(raw, "declined_reason", where, problems)
-    questions = raw.get("questions")
-    if "questions" in raw and (
-        isinstance(questions, bool) or not isinstance(questions, int) or questions < 0
-    ):
-        problems.append(f"{where}.questions: 0 以上の整数でない")
+    questions = _optional_count(raw, "questions", where, problems)
+    answer_rounds = _optional_count(raw, "answer_rounds", where, problems)
     combined_into = raw.get("combined_into")
     if "combined_into" in raw and (
         not isinstance(combined_into, str) or _ID.fullmatch(combined_into) is None
@@ -322,7 +340,8 @@ def _item(raw: object, where: str, problems: list[str]) -> Item | None:
         dates=MappingProxyType(dict(dates)),
         records=tuple(records),
         blocked_by=blocked_by,
-        questions=questions if isinstance(questions, int) else None,
+        questions=questions,
+        answer_rounds=answer_rounds,
         combined_into=combined_into if isinstance(combined_into, str) else None,
         declined_reason=declined_reason,
     )

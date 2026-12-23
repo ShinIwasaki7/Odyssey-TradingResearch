@@ -1,0 +1,16 @@
+schema_version: 1
+card: "a-20261215-swing-low-reclaim"
+version: 1
+experiment_id: "c_a20261215_swing_low_reclaim_audusd"
+execution: 1
+started_at: "2026-12-22T07:18:44Z"
+finished_at: "2026-12-22T09:31:20Z"
+exit_code: 0
+max_rss_bytes: 7517650944
+record_id: "0e263994957865da3e1999045301f3da12c2d470f2d8ebc1152263f271ffc207"
+artifacts:
+  - path: "runs/experiments/c_a20261215_swing_low_reclaim_audusd/v1/experiment_manifest.json"
+    sha256: "15b3af8dbe278636fbd6505c45dc2821c3d27c8d998185705c990dcfbd5f9816"
+  - path: "runs/experiments/c_a20261215_swing_low_reclaim_audusd/v1/search/ledger_execution.json"
+    sha256: "f29bc9a567ac9883a5e89d9cf38bc0804806730f263a962fbacb4a171f53c977"
+memo: null

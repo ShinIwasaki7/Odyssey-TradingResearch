@@ -1,4 +1,4 @@
-"""カードの機械の検査 1〜7（D25 §3.5、決定 173、仮置き 29）と、既出の規則の正規化の試験。
+"""カードの機械の検査 1〜7・5b（D25 §3.5、決定 173、仮置き 29）と、既出の規則の正規化の試験。
 
 人工のカード（`tests/fixtures/hypothesis_cards.py`）を、本物のリポジトリの設定（研究ポリシーの
 現行の版（2026-11-17 の登録の後は第 5 版）・型板・部品のカタログ・既存の戦略の宣言）に当てる。
@@ -16,6 +16,7 @@ from tests.fixtures.hypothesis_cards import REPO_ROOT, card_bytes, card_data, wi
 from tools.ops.hypothesis_cards.normalize import NormalizationError, rule_digest
 from tools.ops.hypothesis_cards.repo import DirView, OverlayView
 from tools.ops.hypothesis_cards.screening import (
+    CARD_COMPONENT_UNCONNECTED,
     CARD_COMPONENT_UNKNOWN,
     CARD_DUPLICATE_RULE,
     CARD_EVIDENCE_UNLIKELY,
@@ -173,6 +174,183 @@ def test_a_version_2_human_card_passes_all_checks_like_its_version_1() -> None:
     assert (result.verification.trial_count, result.verification.rejected_count) == (4, 0)
     rejected = screen_card(VIEW, card_bytes(with_request(card_data(mouth="ai"))))
     assert rejected.reason == CARD_FORMAT
+
+
+# --- どこにもつながない部品（検査 5b。D25 §3.5.1） --------------------------------------
+
+
+def _ema(instance: str, source: str = "market:GBPUSD/1h/bid:CLOSE") -> dict[str, Any]:
+    ema: dict[str, Any] = copy.deepcopy(card_data()["strategy"]["components"][0])
+    ema["instance_id"] = instance
+    ema["inputs"] = {"prices": [source]}
+    return ema
+
+
+def _with_components(*added: dict[str, Any], symbol: str = "GBPUSD") -> dict[str, Any]:
+    data = card_data(symbol=symbol)
+    data["strategy"]["components"] += list(added)
+    return data
+
+
+#: 下の条件を、取引機会を有効に保つ条件につなぐ束縛。
+_TREND_BINDINGS: list[dict[str, Any]] = [
+    {
+        "source": "above_trend.condition",
+        "mode": "REQUIRE_UNTIL_ORDER_REQUEST",
+        "on_missing": {"kind": "SKIP_EVALUATION"},
+    }
+]
+
+
+def _trend_condition() -> list[dict[str, Any]]:
+    """終値が移動平均より上かの条件（部品 2 つ。どの役割にも割り当てない）。"""
+    condition = {
+        "instance_id": "above_trend",
+        "component": "price_compare",
+        "component_version": 2,
+        "inputs": {
+            "left": ["market:GBPUSD/1h/bid:CLOSE"],
+            "right": ["output:trend_ema.value"],
+        },
+        "parameters": {"operator": {"type": "STR", "value": "GT"}},
+        "triggers": [{"name": "h1", "when": "bar_close", "series": "GBPUSD/1h/bid"}],
+    }
+    return [_ema("trend_ema"), condition]
+
+
+def test_a_component_wired_to_nothing_is_rejected_though_it_compiles() -> None:
+    """どこにもつながない部品 1 つで落ちる。戦略のコンパイラは今までどおり全試行を通す
+    （第3.5.1節の 4。検査はコンパイラに置かない）。"""
+    result = screen_card(VIEW, card_bytes(_with_components(_ema("idle_ema"))))
+    assert result.reason == CARD_COMPONENT_UNCONNECTED
+    assert result.problems == ("使用箇所 idle_ema（部品 ema）がどこにもつながっていない",)
+    assert result.verification is not None and result.verification.passed
+    assert (result.verification.trial_count, result.verification.rejected_count) == (4, 0)
+
+
+def test_an_unconnected_component_is_reported_before_the_duplicate_rule() -> None:
+    """既出の規則と同じカードにつながない部品を足しても、5b が先に出る。"""
+    raw = card_bytes(card_data(symbol="EURUSD"))
+    assert screen_card(VIEW, raw).reason == CARD_DUPLICATE_RULE
+    data = _with_components(_ema("idle_ema", "market:EURUSD/1h/bid:CLOSE"), symbol="EURUSD")
+    data["strategy"]["components"][-1]["triggers"][0]["series"] = "EURUSD/1h/bid"
+    assert _screen(data)[0] == CARD_COMPONENT_UNCONNECTED
+
+
+def test_the_earlier_checks_are_reported_before_an_unconnected_component() -> None:
+    data = _with_components(_ema("idle_ema"))
+    data["evidence_estimate"]["reaches_floor"] = "UNLIKELY"
+    assert _screen(data)[0] == CARD_EVIDENCE_UNLIKELY
+
+
+def test_a_chain_of_unconnected_components_names_every_component() -> None:
+    """つながない部品どうしがつながっていても、役割か有効に保つ条件に届かなければ両方の名前が出る。"""
+    reason, problems = _screen(_with_components(*_trend_condition()))
+    assert reason == CARD_COMPONENT_UNCONNECTED
+    assert problems == (
+        "使用箇所 trend_ema（部品 ema）がどこにもつながっていない",
+        "使用箇所 above_trend（部品 price_compare）がどこにもつながっていない",
+    )
+
+
+def test_a_component_that_only_keeps_the_opportunity_valid_is_connected() -> None:
+    """取引機会を有効に保つ条件にだけつないだ部品と、その接続元は通る（決定 D25-18 = (b)）。"""
+    data = _with_components(*_trend_condition())
+    data["strategy"]["opportunity_validity"]["bindings"] = _TREND_BINDINGS
+    assert _screen(data) == (None, ())
+
+
+@pytest.mark.parametrize(
+    "broken",
+    [
+        {"component": 3, "inputs": {"level": ["output:slow_emaa.value"]}},
+        {"component": 3, "inputs": {"level": ["ouput:slow_ema.value"]}},
+        {"component": 3, "inputs": {"level": ["slow_ema.value"]}},
+        {"component": 3, "inputs": {"level": ["runtime:slow_ema.value"]}},
+        {"component": 0, "inputs": {"prices": ["output:entry_trigger.opportunity"]}},
+        {"component": -1, "inputs": {"prices": ["output:missing.value"]}},
+        {"component": -1, "inputs": {"prices": ["output:idle_ema.value"]}},
+        {"roles": {"trigger": "missing.opportunity"}},
+        {"roles": {"trigger": "entry_trigger"}},
+        {"binding": "missing.condition"},
+        {"binding": 7},
+    ],
+)
+def test_broken_wiring_is_left_to_check_seven(broken: dict[str, Any]) -> None:
+    """接続そのものが壊れた戦略（無い名前・輪・参照の接頭辞や形の書き間違い）は、つながない部品が
+    あっても 5b でなく 7 で落ちる（仮置き 40）。"""
+    data = _with_components(_ema("idle_ema"))
+    strategy = data["strategy"]
+    if "component" in broken:
+        strategy["components"][broken["component"]]["inputs"].update(broken["inputs"])
+    strategy["roles"].update(broken.get("roles", {}))
+    if "binding" in broken:
+        strategy["opportunity_validity"]["bindings"] = [
+            {
+                "source": broken["binding"],
+                "mode": "REQUIRE_UNTIL_ORDER_REQUEST",
+                "on_missing": {"kind": "SKIP_EVALUATION"},
+            }
+        ]
+    assert _screen(data)[0] == CARD_PREREG_REJECTED
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("inputs", None),
+        ("inputs", []),
+        ("inputs", {"prices": None}),
+        ("inputs", {"prices": [7]}),
+        ("instance_id", None),
+        ("instance_id", ["idle_ema"]),
+        ("instance_id", "fast_ema"),
+    ],
+)
+def test_malformed_component_fields_are_left_to_check_seven(key: str, value: object) -> None:
+    """型の違う欄・同じ名前の使用箇所は、例外にせず 7 で落とす（つながらない部品と言わない）。"""
+    data = _with_components(_ema("idle_ema"))
+    data["strategy"]["components"][-1][key] = value
+    assert _screen(data)[0] == CARD_PREREG_REJECTED
+
+
+def _rename(mapping: dict[str, Any], old: str, new: str) -> None:
+    mapping[new] = mapping.pop(old)
+
+
+@pytest.mark.parametrize("idle", [False, True])
+def test_a_misspelled_item_name_is_left_to_check_seven(idle: bool) -> None:
+    """部品と有効に保つ条件の欄の項目の名前の書き間違いは、つながらない部品と言わず 7 で落とす
+    （D25 §3.5.1 の 3 の人間の答え A）。つながらない部品が別にあっても同じ。"""
+    added = [_ema("idle_ema")] if idle else []
+    data = _with_components(*added)
+    _rename(data["strategy"]["components"][3], "inputs", "input")
+    assert _screen(data)[0] == CARD_PREREG_REJECTED
+    data = _with_components(*added, *_trend_condition())
+    data["strategy"]["opportunity_validity"] = {"bindigs": _TREND_BINDINGS}
+    assert _screen(data)[0] == CARD_PREREG_REJECTED
+
+
+def test_absent_or_empty_wiring_without_a_misspelling_is_unconnected() -> None:
+    """書き間違いでなく、つなぐ項目がただ無い・空なら、本当につながっていないので 5b で落ちる。"""
+    for empty in (False, True):
+        data = card_data()
+        trigger = data["strategy"]["components"][3]
+        if empty:
+            trigger["inputs"]["level"] = []
+        else:
+            del trigger["inputs"]
+        assert _screen(data)[0] == CARD_COMPONENT_UNCONNECTED
+    data = _with_components(*_trend_condition())
+    data["strategy"]["opportunity_validity"] = {}
+    assert _screen(data)[0] == CARD_COMPONENT_UNCONNECTED
+
+
+@pytest.mark.parametrize("bindings", [None, {}, "x", [None], [{}], [{"source": None}]])
+def test_malformed_validity_bindings_are_left_to_check_seven(bindings: object) -> None:
+    data = _with_components(_ema("idle_ema"))
+    data["strategy"]["opportunity_validity"]["bindings"] = bindings
+    assert _screen(data)[0] == CARD_PREREG_REJECTED
 
 
 # --- 正規化（仮置き 29） ---------------------------------------------------------------

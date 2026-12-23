@@ -2,10 +2,17 @@
 
 規則の表（D52 第4.1節）の行のうち、main への push とラベル `ci-full` の行は、`ci.yml` が引数を
 渡さないことで守るので、テストの段の命令を取り出し、偽の `gh`・`uv` を置いて走らせて確かめる。
+
+道具だけの PR の行（D52 第4.10節）のうち、届くテストの求め方は `test_ci_reach.py` が確かめる。
+
+このファイルでは、道具の架空のパスを `TOOLS` から組み立てる。そのまま書くと、文字の中のパスとして
+たどられ、このファイルが全部の道具に届く。すると「どのテストも届かない道具」が無くなり、全部の
+実行に倒す守り（D52 第4.10.3節）が働かなくなる。
 """
 
 from __future__ import annotations
 
+import importlib.util
 import os
 import shutil
 import subprocess
@@ -16,9 +23,11 @@ import pytest
 import yaml
 
 from tools.ci import narrowing
-from tools.ci.narrowing import changed_paths, decide, is_selected
+from tools.ci.narrowing import changed_paths, decide, is_selected, plan
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
+TOOLS = "tools"
+TOOL = f"{TOOLS}/a.py"
 
 
 # --- 規則の表（第4.1節） -------------------------------------------------------------------
@@ -39,15 +48,23 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
         (("research/a",), "feat/runner/x", "定型 PR ではない"),
         # 6 行目: 定型 PR が research/ の外を含む
         (("research/a", "configs/a.yaml"), "runner/prereg-x", "research/ の外"),
+        # 事前登録の定型 PR は、カードと一緒に configs/ の生成物も足す（D52 の決定 10）
+        (
+            ("configs/experiments/x.yaml", "configs/strategies/x.yaml", "research/hypotheses/x"),
+            "runner/prereg-x-v1",
+            "research/ の外",
+        ),
+        (("configs/experiments/x.yaml", "research/baselines/x"), "runner/baseline-x", "の外"),
+        (("research/a", "research_old/a"), "runner/exec", "research/ の外"),
         (("research/a", "docs/a.md"), "runner/exec", "research/ の外"),
         (("src/a.py",), "runner/x", "research/ の外"),
-        # 7 行目: それ以外のパス
+        (("research/a", TOOL), "feat/x", "定型 PR ではない"),
+        ((TOOL,), "runner/x", "research/ の外"),
+        # 最後の行: それ以外のパス。道具と一緒でも同じ
         *(
-            (("docs/a.md", path), "feat/x", "docs/ と research/ の外")
+            (("docs/a.md", TOOL, path), "feat/x", f"tests/ の外のパスを含む: {path}")
             for path in (
                 "src/a.py",
-                "tools/a.py",
-                "tests/a.py",
                 "configs/a.yaml",
                 ".github/workflows/ci.yml",
                 ".claude/skills/x/SKILL.md",
@@ -56,9 +73,28 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
                 "conftest.py",
                 "CLAUDE.md",
                 "docs_old/a.md",
-                "tools/docs/a.md",
+                "tools_old/a.py",
             )
         ),
+        # 道具だけの PR の条件（第4.10.1節の表）のうち、パスだけで外れる行
+        *(
+            (("docs/a.md", TOOL, path), "feat/x", reason)
+            for path, reason in (
+                (f"{TOOLS}/ops/research_runner/a.py", "実行器の道具"),
+                (f"{TOOLS}/ops/a.py", "実行器の道具"),
+                (f"{TOOLS}/ops/a.json", "実行器の道具"),
+                (f"{TOOLS}/ci/a.py", "絞る仕組み"),
+                (f"{TOOLS}/a.sh", "Python でない"),
+                (f"{TOOLS}/docs/a.md", "Python でない"),
+                ("tests/golden/a.json", "Python でない"),
+                ("tests/conftest.py", "conftest.py を変えた"),
+                ("tests/acceptance/conftest.py", "conftest.py を変えた"),
+                (f"{TOOLS}/conftest.py", "conftest.py を変えた"),
+            )
+        ),
+        (("tests/unit/test_a.py",), "feat/x", f"{TOOLS}/ のパスが無く"),
+        (("docs/a.md", "tests/a.py"), "feat/x", f"{TOOLS}/ のパスが無く"),
+        ((f"{TOOLS}/a.sh",), "feat/x", "Python でない"),
     ],
 )
 @pytest.mark.parametrize("switch", [False, True])
@@ -85,9 +121,35 @@ def test_a_change_only_under_docs_is_narrowed(branch: str) -> None:
 def test_a_routine_research_change_follows_the_switch(
     monkeypatch: pytest.MonkeyPatch, switch: bool
 ) -> None:
-    # 4 行目。実行器の止まりが main に入るまで（D52 の実装 PR 3b まで）は全部の実行のまま。
     monkeypatch.setattr(narrowing, "NARROW_ROUTINE_RESEARCH", switch)
     assert decide(("research/a", "research/b/c"), "runner/exec").narrow is switch
+
+
+@pytest.mark.parametrize("branch", ["runner/exec", "runner/report-x", "runner/cards-x"])
+def test_a_routine_change_only_under_research_is_narrowed(branch: str) -> None:
+    # 4 行目。本物の切り替えの値のまま確かめる（D52 の決定 2。実装 PR 3b で入れた）。
+    decision = decide(("research/a", "research/b/c"), branch)
+    assert decision.narrow
+    assert decision.reason == "定型 PR で、すべてのパスが research/ の下"
+
+
+@pytest.mark.parametrize("switch", [False, True])
+@pytest.mark.parametrize(
+    "changed", [(TOOL,), (TOOL, "tests/unit/test_a.py"), (TOOL, "tests/x.py", "docs/a.json")]
+)
+def test_a_tools_only_change_follows_the_switch(
+    monkeypatch: pytest.MonkeyPatch, changed: tuple[str, ...], switch: bool
+) -> None:
+    monkeypatch.setattr(narrowing, "NARROW_TOOLS_ONLY", switch)
+    decision = decide(changed, "feat/x")
+    assert decision.narrow is switch
+    assert "道具だけの PR" in decision.reason
+    # 届くテストを求める前は、外してよいテストを 1 つも知らない。
+    assert decision.unrelated == (frozenset() if switch else None)
+
+
+def test_tools_only_narrowing_is_on() -> None:
+    assert narrowing.NARROW_TOOLS_ONLY
 
 
 # --- 絞った実行で走るテスト（第4.2節） -----------------------------------------------------
@@ -107,6 +169,16 @@ def test_a_routine_research_change_follows_the_switch(
 )
 def test_is_selected(test_file: str, declared: tuple[str, ...], expected: bool) -> None:
     assert is_selected(test_file, declared, ("docs/README.md", "docs/design/a.md")) is expected
+
+
+def test_a_tools_only_run_drops_only_the_tests_known_to_be_unrelated() -> None:
+    def selected(test_file: str, *declared: str) -> bool:
+        return is_selected(test_file, declared, ("docs/a.md", TOOL), frozenset({"tests/test_a.py"}))
+
+    assert not selected("tests/test_a.py")
+    assert selected("tests/test_a.py", "docs/a.md")  # 一緒に変えた文書を読む（決定 18）
+    assert selected("tests/test_b.py")
+    assert is_selected("tests/architecture/a.py", (), (), frozenset({"tests/architecture/a.py"}))
 
 
 # --- 変更の一覧と、pytest の中の選ぶ仕組み（第4.5節） ----------------------------------------
@@ -209,6 +281,124 @@ def test_a_docs_change_runs_only_the_tests_that_declare_it(repo: Path) -> None:
     assert "5 passed, 3 deselected" in output
 
 
+def test_a_routine_research_change_runs_only_the_tests_that_declare_it(repo: Path) -> None:
+    (repo / "tests/test_research.py").write_text(
+        'import pytest\npytestmark = pytest.mark.repo_inputs("research/")\ndef test_x(): ...\n',
+        encoding="utf-8",
+    )
+    _commit(repo)
+    (repo / "research/r.md").write_text("changed", encoding="utf-8")
+    _commit(repo)
+    code, output = _pytest(repo, "--narrow-to-changes=HEAD^1:runner/exec")
+    assert code == 0, output
+    assert (
+        "テストの範囲: 絞った実行"
+        "（理由: 定型 PR で、すべてのパスが research/ の下。変更のパス 1 件）"
+    ) in output
+    assert (
+        "選ばれたテストファイル: 2 件\n"
+        "  tests/architecture/test_always.py\n"
+        "  tests/test_research.py\n"
+    ) in output
+    assert "2 passed, 7 deselected" in output
+
+
+@pytest.fixture
+def tools_repo(repo: Path) -> Path:
+    """`repo` に、実行器の本体・道具 3 つ・それぞれを名指しするテストを足したもの。"""
+    files = {
+        f"{TOOLS}/ops/research_runner/runner.py": f"from {TOOLS} import used\n",
+        f"{TOOLS}/ops/runner_ci/cli.py": "",
+        f"{TOOLS}/used.py": "",
+        f"{TOOLS}/a.py": "",
+        f"{TOOLS}/lonely.py": "",
+        "tests/test_tool_a.py": f'NAME = "{TOOLS}.a"\ndef test_x(): ...\n',
+        "tests/test_used.py": f'NAME = "{TOOLS}.used"\ndef test_x(): ...\n',
+    }
+    # 直下の `conftest.py` が import する、絞る仕組みそのもの。
+    shutil.copytree(REPO_ROOT / TOOLS / "ci", repo / TOOLS / "ci")
+    for name, text in files.items():
+        path = repo / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    _commit(repo)
+    return repo
+
+
+@pytest.mark.parametrize(
+    "parallel",
+    [
+        (),
+        pytest.param(
+            ("-n", "2", "--dist", "loadfile"),
+            marks=pytest.mark.skipif(
+                importlib.util.find_spec("xdist") is None, reason="並列の道具は CI だけで足す"
+            ),
+        ),
+    ],
+)
+def test_a_tools_only_change_runs_the_tests_that_reach_it(
+    tools_repo: Path, parallel: tuple[str, ...]
+) -> None:
+    for name in (f"{TOOLS}/a.py", "docs/a.md", "tests/test_plain.py"):
+        with (tools_repo / name).open("a", encoding="utf-8") as file:
+            file.write("\n# changed\n")
+    _commit(tools_repo)
+    code, output = _pytest(tools_repo, "--narrow-to-changes=HEAD^1:feat/x", *parallel)
+    assert code == 0, output
+    assert "テストの範囲: 絞った実行（理由: 道具だけの PR。変更のパス 3 件）" in output
+    assert "届くテストを求めた時間: " in output
+    assert (
+        "選ばれたテストファイル: 4 件\n"
+        "  tests/architecture/test_always.py\n"
+        "  tests/test_a.py\n"
+        "  tests/test_plain.py\n"
+        "  tests/test_tool_a.py\n"
+    ) in output
+    assert "5 passed" in output
+
+
+@pytest.mark.parametrize(
+    ("name", "text", "reason"),
+    [
+        (f"{TOOLS}/used.py", "x = 1\n", "実行器の本体が import する道具を変えた"),
+        (f"{TOOLS}/lonely.py", "x = 1\n", "どのテストも届かないファイルを変えた"),
+        ("tests/helper.py", "x = 1\n", "どのテストも届かないファイルを変えた: tests/helper.py"),
+        (f"{TOOLS}/a.py", "def broken(:\n", "届くテストを求められない: SyntaxError"),
+    ],
+)
+def test_a_tools_only_change_in_doubt_runs_everything(
+    tools_repo: Path, name: str, text: str, reason: str
+) -> None:
+    (tools_repo / name).write_text(text, encoding="utf-8")
+    (tools_repo / TOOL).open("a", encoding="utf-8").write("\n")
+    _commit(tools_repo)
+    code, output = _pytest(tools_repo, "--narrow-to-changes=HEAD^1:feat/x")
+    assert code == 0, output
+    assert f"テストの範囲: 全部の実行（理由: {reason}" in output
+    assert "deselected" not in output
+
+
+def test_a_deleted_test_file_needs_no_test_but_a_deleted_tool_does(tools_repo: Path) -> None:
+    gone_test, gone_tool = "tests/test_gone_now.py", f"{TOOLS}/gone.py"
+    unrelated = plan(tools_repo, (TOOL, gone_test), "feat/x").unrelated
+    assert unrelated is not None
+    assert "tests/test_tool_a.py" not in unrelated
+    assert "tests/test_used.py" in unrelated
+    assert not plan(tools_repo, (TOOL, gone_tool), "feat/x").narrow
+    # 消した道具をまだ使っているテストは選ばれる。
+    (tools_repo / "tests/test_user.py").write_text(f"import {TOOLS}.gone\n", encoding="utf-8")
+    unrelated = plan(tools_repo, (gone_tool,), "feat/x").unrelated
+    assert unrelated is not None
+    assert "tests/test_user.py" not in unrelated
+
+
+def test_an_unreadable_repository_runs_everything(tmp_path: Path) -> None:
+    decision = plan(tmp_path, (TOOL,), "feat/x")
+    assert not decision.narrow
+    assert "届くテストを求められない" in decision.reason
+
+
 @pytest.mark.parametrize(
     ("changed", "option"),
     [
@@ -218,6 +408,8 @@ def test_a_docs_change_runs_only_the_tests_that_declare_it(repo: Path) -> None:
         ("docs/a.md", "--narrow-to-changes=no-such-commit:docs/x"),
         (None, "--narrow-to-changes=HEAD^1:docs/x"),
         ("research/r.md", "--narrow-to-changes=HEAD^1:docs/x"),
+        ("research/r.md", "--narrow-to-changes=no-such-commit:runner/exec"),
+        ("other.md", "--narrow-to-changes=HEAD^1:runner/exec"),  # research/ の外
     ],
 )
 def test_otherwise_every_test_runs(repo: Path, changed: str | None, option: str | None) -> None:
@@ -277,10 +469,11 @@ def _run_ci_step(tmp_path: Path, event: str, branch: str, gh: str) -> tuple[str,
         ("pull_request", "echo other; exit 1", "ラベルを読めなかった"),
     ],
 )
+@pytest.mark.parametrize("branch", ["docs/x", "runner/exec"])
 def test_ci_passes_no_argument_when_everything_must_run(
-    tmp_path: Path, event: str, gh: str, message: str
+    tmp_path: Path, event: str, gh: str, message: str, branch: str
 ) -> None:
-    output, narrow = _run_ci_step(tmp_path, event, "docs/x", gh)
+    output, narrow = _run_ci_step(tmp_path, event, branch, gh)
     assert message in output
     assert narrow == []
 

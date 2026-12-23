@@ -1,0 +1,29 @@
+schema_version: 1
+card: "a-20261223-daily-shock-follow"
+version: 1
+experiment_id: "c_a20261223_daily_shock_follow_gbpusd"
+card_sha256: "2bb2d5c3d890680149aa0166415203830d9bc933a167237afac1d95cbf330261"
+change_sha256: null
+generator_digest: "e9c88ec9f463fa204106e7c421a1b46c13c3770a94b9099215fba6888d6c814d"
+generated:
+  - path: "configs/experiments/c_a20261223_daily_shock_follow_gbpusd.yaml"
+    sha256: "81fc68c99392f0fa0c345b3cd3829cbfe36fdd800d743a753f297f3bb9b9666d"
+  - path: "configs/strategies/c_a20261223_daily_shock_follow_gbpusd_v1.yaml"
+    sha256: "fc496fc2ddcefd95ac944f4055a1a5c315940b4f226d3ad66a0944376f3dd2bc"
+checks:
+  load: "PASS"
+  compile: "PASS"
+  prepare: "PASS"
+  trial_count: 4
+  rejected_count: 0
+  seconds: 296
+  max_rss_bytes: 7538098176
+screening:
+  path: "configs/runner/screening.yaml"
+  commit: "b36a2a4ca23a49e8d9c416a6afe7b0bd4fe00e57"
+  sha256: "b5681c127b87875335966532c75c61be70d9540a80f3deaa4d06100b9891c9ad"
+  settings:
+    enabled: false
+    mode: "display_only"
+    line: null
+    screening_version: 1

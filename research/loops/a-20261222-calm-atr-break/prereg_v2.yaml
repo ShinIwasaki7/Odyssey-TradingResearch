@@ -1,0 +1,18 @@
+schema_version: 1
+card: "a-20261222-calm-atr-break"
+version: 2
+experiment_id: "c_a20261222_calm_atr_break_gbpjpy"
+card_sha256: "97b16731255a5503bedf63c707d5220d2b8955e63564773862cd9af072b8d28c"
+change_sha256: "f6f64f92a5bdeaa1c8addd7c32745d3d934faabe729fbc8f81bc68cd45178238"
+generator_digest: "e9c88ec9f463fa204106e7c421a1b46c13c3770a94b9099215fba6888d6c814d"
+generated:
+  - path: "configs/experiments/c_a20261222_calm_atr_break_gbpjpy_v2.yaml"
+    sha256: "4425facfdd28a82795df35d1675bb3a1e1ae6385f54a0d71f995702c6e506d8c"
+checks:
+  load: "PASS"
+  compile: "PASS"
+  prepare: "PASS"
+  trial_count: 4
+  rejected_count: 0
+  seconds: 253
+  max_rss_bytes: 4705177600

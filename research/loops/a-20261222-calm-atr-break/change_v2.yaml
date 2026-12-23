@@ -1,0 +1,13 @@
+schema_version: 1
+card: "a-20261222-calm-atr-break"
+from_version: 1
+decision: "CHANGE"
+change_kind: "PARAMETERS"
+operations:
+  - op: "set_axis_values"
+    instance: "exit_channel"
+    parameter: "lookback"
+    values: [48, 96]
+reason: "静かな時期の抜けは伸びるまでに時間がかかり、追従する損切りの水準が近いと、伸びる前のふつうの押し戻しで切られていると考える。選定でも、損切りの水準を数える本数は両方の組でほとんどの区間が格子の長い側の端に偏った。そこで短い側の値を外し、長い側の値を残したまま、さらに長い値を足す。"
+prediction: "保有は長くなり、取引は減る。含み益が小さいまま追従の水準で切られる負けが減り、流れの続いた時期の勝ちが大きくなる。行き来の多い時期の改善は小さい。含み益を返す取引が増えて取引あたりの損益が良くならなければ、損切りの近さが原因という見方は外れている。"
+memo_sha256: "e669134ac54352b830fad2e196ab9c42bdc1c0354eb85ddb4cc812eb222f8b40"

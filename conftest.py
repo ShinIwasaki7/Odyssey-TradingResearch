@@ -9,19 +9,22 @@
 `tests/conftest.py` ではなくリポジトリの直下に置くのは、`.claude/skills` の下のテストにも
 効かせるためである（D52 の仮置き 22）。手元でも CI でも常に働く。
 
-選ぶ仕組み（D52 の決定 3・仮置き 10）: 引数 `--narrow-to-changes=<基点のコミット>:<PR の枝の名前>`
-があるときだけ、変更のパスから `tools/ci/narrowing.py` の規則で全部の実行か絞った実行かを決め、
+選ぶ仕組み（D52 の決定 3・17、仮置き 10）: 引数
+`--narrow-to-changes=<基点のコミット>:<PR の枝の名前>` があるときだけ、変更のパスから
+`tools/ci/narrowing.py` の規則で全部の実行か絞った実行かを決め、
 絞った実行では当たらないテストを外す。引数が無ければ何も外さない。
+並列の実行では、主のプロセスが 1 回だけ決めて、働き手に渡す（D52 第4.10.3節）。
 """
 
 from __future__ import annotations
 
+import time
 from collections.abc import Generator, Iterable, Sequence
 from pathlib import Path
 
 import pytest
 
-from tools.ci.narrowing import Decision, changed_paths, decide, is_selected
+from tools.ci.narrowing import Decision, changed_paths, is_selected, plan
 from tools.ci.repo_inputs import MARKER, ReadRecorder, undeclared
 
 _ROOT = Path(__file__).parent
@@ -31,6 +34,7 @@ _RECORDER.install()
 _NARROW_OPTION = "--narrow-to-changes"
 _DECISION = pytest.StashKey[Decision]()
 _CHANGED = pytest.StashKey[tuple[str, ...]]()
+_SECONDS = pytest.StashKey[float]()
 _FILES_SHOWN = pytest.StashKey[bool]()
 
 
@@ -113,7 +117,18 @@ def pytest_addoption(parser: pytest.Parser) -> None:
     )
 
 
+#: 主のプロセスが決めたことを、並列の実行の働き手に渡すときの名前。
+_HANDED = "odyssey_narrowing"
+
+
 def pytest_configure(config: pytest.Config) -> None:
+    handed = getattr(config, "workerinput", {}).get(_HANDED)
+    if handed is not None:
+        narrow, reason, unrelated, paths = handed
+        known = None if unrelated is None else frozenset(unrelated)
+        config.stash[_DECISION] = Decision(narrow, reason, known)
+        config.stash[_CHANGED] = tuple(str(path) for path in paths)
+        return
     value = config.getoption(_NARROW_OPTION)
     if value is None:
         config.stash[_DECISION] = Decision(False, f"引数 {_NARROW_OPTION} が無い")
@@ -122,26 +137,45 @@ def pytest_configure(config: pytest.Config) -> None:
     # git の参照の名前に `:` は使えないので、最初の `:` で必ず分けられる。
     base, _, branch = str(value).partition(":")
     changed = changed_paths(_ROOT, base)
-    config.stash[_DECISION] = decide(changed, branch)
+    started = time.monotonic()
+    config.stash[_DECISION] = plan(_ROOT, changed, branch)
+    config.stash[_SECONDS] = time.monotonic() - started
     config.stash[_CHANGED] = changed or ()
 
 
-def pytest_report_header(config: pytest.Config) -> str:
+@pytest.hookimpl(optionalhook=True)
+def pytest_configure_node(node: object) -> None:
+    config = getattr(node, "config", None)
+    workerinput = getattr(node, "workerinput", None)
+    if not isinstance(config, pytest.Config) or not isinstance(workerinput, dict):
+        return
+    decision, changed = config.stash[_DECISION], config.stash[_CHANGED]
+    unrelated = None if decision.unrelated is None else sorted(decision.unrelated)
+    workerinput[_HANDED] = (decision.narrow, decision.reason, unrelated, list(changed))
+
+
+def pytest_report_header(config: pytest.Config) -> str | list[str]:
     decision = config.stash[_DECISION]
     if not decision.narrow:
         return f"テストの範囲: 全部の実行（理由: {decision.reason}）"
     count = len(config.stash[_CHANGED])
-    return f"テストの範囲: 絞った実行（理由: {decision.reason}。変更のパス {count} 件）"
+    line = f"テストの範囲: 絞った実行（理由: {decision.reason}。変更のパス {count} 件）"
+    seconds = config.stash.get(_SECONDS, None)
+    # 並列の実行の働き手は求めていないので、時間を持たない。
+    if decision.unrelated is None or seconds is None:
+        return line
+    return [line, f"届くテストを求めた時間: {seconds:.1f} 秒"]
 
 
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
     if not config.stash[_DECISION].narrow:
         return
     changed = config.stash[_CHANGED]
+    unrelated = config.stash[_DECISION].unrelated
     kept: list[pytest.Item] = []
     dropped: list[pytest.Item] = []
     for item in items:
-        selected = is_selected(_file_of(item.nodeid), _declared(item), changed)
+        selected = is_selected(_file_of(item.nodeid), _declared(item), changed, unrelated)
         (kept if selected else dropped).append(item)
     if dropped:
         items[:] = kept

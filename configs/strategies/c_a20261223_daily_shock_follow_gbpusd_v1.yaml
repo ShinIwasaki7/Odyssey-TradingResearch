@@ -1,0 +1,130 @@
+# generated-by: research_runner card=a-20261223-daily-shock-follow card_sha256=2bb2d5c3d890680149aa0166415203830d9bc933a167237afac1d95cbf330261 generator=e9c88ec9f463fa204106e7c421a1b46c13c3770a94b9099215fba6888d6c814d
+# 順 11 の実行器が仮説カード a-20261223-daily-shock-follow から生成した戦略の宣言（D25 §3.8）。
+# 手で直さない（CI がカードから作り直してバイト単位で一致を確かめる。D25 §3.4）。
+# 成績の数値を書かない。
+
+schema_version: 1
+strategy_id: "c_a20261223_daily_shock_follow_gbpusd"
+version: 1
+entry_policy:
+  kind: "IMMEDIATE"
+opportunity_validity:
+  bindings: []
+components:
+  - instance_id: "daily_atr"
+    component: "atr"
+    component_version: 1
+    inputs:
+      highs: ["market:GBPUSD/1d_ny17/bid:HIGH"]
+      lows: ["market:GBPUSD/1d_ny17/bid:LOW"]
+      closes: ["market:GBPUSD/1d_ny17/bid:CLOSE"]
+    parameters:
+      period:
+        type: "INT"
+        value: 10
+      window_bars:
+        type: "INT"
+        value: 60
+    triggers:
+      - name: "d1"
+        when: "bar_close"
+        series: "GBPUSD/1d_ny17/bid"
+  - instance_id: "shock_above"
+    component: "buffered_level"
+    component_version: 1
+    inputs:
+      level: ["market:GBPUSD/1d_ny17/bid:CLOSE"]
+      offset: ["output:daily_atr.value"]
+    parameters:
+      multiplier:
+        type: "FLOAT"
+        value: 1.0
+      side:
+        type: "STR"
+        value: "ABOVE"
+    triggers:
+      - name: "d1"
+        when: "bar_close"
+        series: "GBPUSD/1d_ny17/bid"
+  - instance_id: "shock_below"
+    component: "buffered_level"
+    component_version: 1
+    inputs:
+      level: ["market:GBPUSD/1d_ny17/bid:CLOSE"]
+      offset: ["output:daily_atr.value"]
+    parameters:
+      multiplier:
+        type: "FLOAT"
+        value: 1.0
+      side:
+        type: "STR"
+        value: "BELOW"
+    triggers:
+      - name: "d1"
+        when: "bar_close"
+        series: "GBPUSD/1d_ny17/bid"
+  - instance_id: "exit_channel"
+    component: "extreme_price"
+    component_version: 2
+    inputs:
+      highs: ["market:GBPUSD/1d_ny17/bid:HIGH"]
+      lows: ["market:GBPUSD/1d_ny17/bid:LOW"]
+    parameters:
+      lookback:
+        type: "INT"
+        value: 5
+    triggers:
+      - name: "d1"
+        when: "bar_close"
+        series: "GBPUSD/1d_ny17/bid"
+  - instance_id: "entry_trigger"
+    component: "breakout_trigger"
+    component_version: 3
+    inputs:
+      price: ["market:GBPUSD/1h/bid:CLOSE"]
+      upper: ["output:shock_above.level"]
+      lower: ["output:shock_below.level"]
+    triggers:
+      - name: "h1"
+        when: "bar_close"
+        series: "GBPUSD/1h/bid"
+  - instance_id: "entry_order"
+    component: "market_order_intent"
+    component_version: 1
+    inputs:
+      opportunity: ["output:entry_trigger.opportunity"]
+    triggers:
+      - name: "opp"
+        when: "input_event"
+        input_name: "opportunity"
+  - instance_id: "initial_stop"
+    component: "level_stop_loss"
+    component_version: 3
+    inputs:
+      opportunity: ["output:entry_trigger.opportunity"]
+      long_level: ["output:exit_channel.lower"]
+      short_level: ["output:exit_channel.upper"]
+    triggers:
+      - name: "opp"
+        when: "input_event"
+        input_name: "opportunity"
+  - instance_id: "trailing"
+    component: "trailing_stop"
+    component_version: 2
+    inputs:
+      position: ["runtime:POSITION"]
+      long_level: ["output:exit_channel.lower"]
+      short_level: ["output:exit_channel.upper"]
+    triggers:
+      - name: "h1"
+        when: "bar_close"
+        series: "GBPUSD/1h/bid"
+roles:
+  trigger: "entry_trigger.opportunity"
+  order: "entry_order.intent"
+  protection: "initial_stop.protection"
+  exit: "trailing.action"
+opportunity_concurrency:
+  max_active: 1
+  on_new_trigger: "KEEP_EXISTING"
+  on_order_accepted: "KEEP_OTHERS"

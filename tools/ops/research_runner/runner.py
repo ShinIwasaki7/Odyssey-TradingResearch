@@ -16,7 +16,9 @@
    頼み（自動 merge は使わない）、入った後に main の規則の評価の記録で迂回でなかったことを確かめる
    （D33 の決定 1・2・6・11〜13。`_request_merge`・`_merge_checks`）。開いたまま merge されない
    PR は、2 つの時計（終わり 30 分・待ち 90 分）で止まりに入れ、issue で問う（D33 の決定 3〜5・
-   9・10。`_watch_merge`・`_merge_stalled`）。
+   9・10。`_watch_merge`・`_merge_stalled`）。main の全部のテストが落ちている（止まり
+   `MAIN_CI_FAILED`）・結果が古い・無い・読めない間は、merge を頼まない（D33 第14節。1 歩の初めに
+   `_watch_main_ci` が読む）。
 6. 空き（スロット）を、起動待ち（C3）→ 審査の予約 → 最終検証の予約 → 再現の予約 の順に渡す
    （起動の前の確かめ。D25 §4.4・§4.5）。
 7. 取り出し（D25 §3.6）、発想役（§3.7）、週の要約（§7）。取り出しと発想役の起動は、口ごとの
@@ -237,6 +239,14 @@ from tools.ops.research_runner.ledger_rows import (
     review_row_count,
     start_row_count,
 )
+from tools.ops.research_runner.main_ci import (
+    LONG_WAIT,
+    MainCi,
+    Reading,
+    is_stale,
+    read_runs,
+    record_of,
+)
 from tools.ops.research_runner.placement import (
     REASON_AWS_LANE_BUSY,
     REASON_FIXED,
@@ -325,6 +335,9 @@ from tools.ops.research_runner.state import (
     FAIL_LEDGER,
     FAIL_PREREG,
     FAIL_RUN,
+    MAIN_CI_HALT,
+    MAIN_CI_PASS,
+    MAIN_CI_WAIT,
     CardPhase,
     CardState,
     GlobalState,
@@ -346,6 +359,8 @@ from tools.ops.research_runner.store import (
 from tools.ops.research_runner.texts import (
     CLOCK_END,
     CLOCK_WAIT,
+    MAIN_CI_FAILED_TITLE,
+    MAIN_CI_WAIT_TITLE,
     MIRROR_TITLE,
     NOTICE_LABEL,
     NOTICE_TITLE,
@@ -373,6 +388,12 @@ from tools.ops.research_runner.texts import (
     exec_pull,
     final_pull,
     fix_pull,
+    main_ci_failed_again,
+    main_ci_failed_body,
+    main_ci_passed_but_stale,
+    main_ci_resumed,
+    main_ci_wait_body,
+    main_ci_wait_failed,
     mirror_body,
     mirror_line,
     missing_component_lines,
@@ -747,6 +768,7 @@ class Runner:
         if restarted:
             ctx.notes.append("起動し直した（G2 → 各カードに e17 を当てる）")
         self._close_orphan_issues(ctx)
+        self._watch_main_ci(ctx)
         self._preconditions(ctx)
         self._pause_request(ctx)
         self._mark_repro_conflicts(ctx)
@@ -809,6 +831,9 @@ class Runner:
             found.add(ctx.state.weekly_issue)
         if ctx.state.notice_issue is not None:
             found.add(ctx.state.notice_issue)
+        waiting = ctx.state.main_ci.get("wait_issue")
+        if waiting is not None:
+            found.add(int(waiting))
         stray = StrayLog(self.paths.cloud_dir).issue
         if stray is not None:
             found.add(stray)
@@ -916,8 +941,205 @@ class Runner:
         if status.state is PrState.MERGED and status.merge_commit not in ctx.view_cache:
             self.ports.git.fetch()
             ctx.origin = self.ports.git.origin_main()
+            self._main_moved(ctx)
         self._note_pr_end(ctx, number, status)
         return status
+
+    # --- main の実行の見張り（D33 第14節。決定 14〜24） ----------------------------------------
+
+    def _watch_main_ci(self, ctx: _Context) -> None:
+        """main の全部のテストの実行の一覧を 1 回読み、状態を移す（D33 第14.6節の表）。
+
+        1 歩の初め、merge を頼みうるどの段よりも前に呼ぶ（merge を待つ PR が無くても読む。仮置き
+        17）。状態の欄が無い（入れた直後）ときは「待つ」から始め、同じ歩で読んで決める。状態が移った・
+        知らせを書いた歩は、すぐに全体の状態を保存する（この後で実行器が止まっても、作った issue の
+        番号を失わず、同じ出来事を二度記録しない）。
+        """
+        main = ctx.state.main_ci
+        before = self._main_ci_marks(ctx)
+        first = "state" not in main
+        if first:
+            main.update(state=MAIN_CI_WAIT, since=format_time(ctx.now))
+            self._drop_end_clocks(ctx)
+        try:
+            reading = read_runs(self.ports.github.main_runs(), now=ctx.now, main=ctx.origin)
+        except ToolFailure as exc:
+            reading = Reading(MainCi.UNREADABLE)
+            ctx.notes.append(f"main の実行の一覧を読めない（merge を頼まずに待つ）: {exc}")
+        if reading.run is not None:
+            main["read"] = record_of(reading.run, ctx.now)
+        if main["state"] == MAIN_CI_HALT:
+            self._main_ci_while_halted(ctx, reading)
+        elif reading.kind is MainCi.FAIL:
+            self._halt_on_main_ci(ctx)
+        elif reading.kind is MainCi.PASS:
+            if main["state"] == MAIN_CI_WAIT and self._drop_wait_notice(
+                ctx, main_ci_resumed(main["read"])
+            ):
+                main.update(state=MAIN_CI_PASS, since=format_time(ctx.now))
+        elif main["state"] == MAIN_CI_PASS:
+            self._wait_for_main_ci(ctx)
+        elif first:
+            self.events.add(ctx.now, "main_ci_waited")
+        self._main_ci_notices(ctx, reading)
+        if self._main_ci_marks(ctx) != before:
+            self.store.save_global(ctx.state)
+
+    @staticmethod
+    def _main_ci_marks(ctx: _Context) -> tuple[Any, ...]:
+        """見張りの状態のうち、失うと issue や出来事が重なる欄。"""
+        main, item = ctx.state.main_ci, ctx.state.find_reason("MAIN_CI_FAILED")
+        kept = tuple(main.get(key) for key in ("state", "since", "cause", "noted", "wait_issue"))
+        return (*kept, None if item is None else item.issue)
+
+    def _main_moved(self, ctx: _Context) -> None:
+        """1 歩の途中で main が進んだ: 一覧は読み直さず、読んだ結果が古くなったかだけを当てる
+        （k8。静かだった後の 1 本目が入った同じ歩で、2 本目を頼まない）。"""
+        main = ctx.state.main_ci
+        if main.get("state") == MAIN_CI_PASS and is_stale(
+            finished_at=str(main["read"]["finished_at"]),
+            head=str(main["read"]["head"]),
+            now=ctx.now,
+            main=ctx.origin,
+        ):
+            self._wait_for_main_ci(ctx)
+
+    def _merge_held(self, ctx: _Context) -> bool:
+        """merge を頼むのを控えているか（待つ・止まり。まだ読んでいないときも頼まない）。"""
+        return ctx.state.main_ci.get("state") != MAIN_CI_PASS
+
+    def _hold_reason(self, ctx: _Context) -> str:
+        if ctx.state.main_ci.get("state") == MAIN_CI_HALT:
+            return "main の全部のテストが落ちている"
+        return "main の全部のテストの新しい結果を待っている"
+
+    def _drop_end_clocks(self, ctx: _Context) -> None:
+        """控え始めた: 待ちの枠の終わりの時計を消す（決定 16。待ちの時計と `merge_requests` は
+        そのまま。`fail_noted` は残す。消すと同じ行を二度書く）。"""
+        for pull in self._slots(ctx):
+            watch = pull.get("merge_watch")
+            if watch and watch.get("clock") == CLOCK_END:
+                pull["merge_watch"] = {
+                    key: value for key, value in watch.items() if key in {"head", "fail_noted"}
+                }
+
+    def _wait_for_main_ci(self, ctx: _Context) -> None:
+        """「待つ」（K1）に入る。"""
+        ctx.state.main_ci.update(state=MAIN_CI_WAIT, since=format_time(ctx.now))
+        self._drop_end_clocks(ctx)
+        self.events.add(ctx.now, "main_ci_waited")
+        ctx.notes.append("main の全部のテストの新しい結果を待つ（merge を頼まない）")
+
+    def _halt_on_main_ci(self, ctx: _Context) -> None:
+        """「止まり」（K2）に入る。知らせの issue を作れなくても、この歩から効く（仮置き 23）。
+        失敗の連続の数えには足さない。"""
+        main = ctx.state.main_ci
+        cause = dict(main["read"])
+        main.update(state=MAIN_CI_HALT, since=format_time(ctx.now), cause=cause)
+        self._drop_end_clocks(ctx)
+        ctx.state.reasons.append(
+            OpenReason(
+                "MAIN_CI_FAILED", None, f"main の実行 {cause['number']}", format_time(ctx.now)
+            )
+        )
+        self.events.add(ctx.now, "stop_new", reason="MAIN_CI_FAILED")
+        self._drop_wait_notice(ctx, main_ci_wait_failed(cause))
+        ctx.notes.append(f"main の実行 {cause['number']} が落ちた: 定型 PR の merge を止める")
+
+    def _main_ci_while_halted(self, ctx: _Context, reading: Reading) -> None:
+        """止まりの間の読み: 原因より新しい落ちなら原因を置き換え、原因と同じか、より新しい実行の
+        合格なら外す（仮置き 20。原因の走らせ直しの間に前の合格が読めても外さない）。知らせを
+        閉じられなければ、理由と番号を持って止まりのまま次の 1 歩でやり直す（k13）。"""
+        state, main = ctx.state, ctx.state.main_ci
+        run, cause = reading.run, int(main["cause"]["number"])
+        if run is None or reading.kind is MainCi.FAIL or run.number < cause:
+            if reading.kind is MainCi.FAIL and run is not None and run.number > cause:
+                main["cause"] = dict(main["read"])
+            # 待ちから移ったときに閉じられなかった待ちの知らせがあれば、閉じ直す。
+            self._drop_wait_notice(ctx, main_ci_wait_failed(main["cause"]))
+            return
+        stale = reading.kind is MainCi.STALE
+        text = (main_ci_passed_but_stale if stale else main_ci_resumed)(main["read"])
+        # 残った待ちの知らせを先に閉じる（落ちの知らせだけ閉じて番号を失い、作り直すのを防ぐ）。
+        # 追記は、2 つとも外れた理由（合格した）を書く。
+        if not self._drop_wait_notice(ctx, text):
+            return
+        item = state.find_reason("MAIN_CI_FAILED")
+        if item is not None:
+            if item.issue is not None and not self._close_notice(ctx, item.issue, text):
+                return
+            state.reasons.remove(item)
+        main.pop("cause", None)
+        main.pop("noted", None)
+        self.events.add(ctx.now, "main_ci_released")
+        ctx.notes.append(f"main の実行 {run.number} が合格した: 止まりを外す")
+        if stale:
+            self._wait_for_main_ci(ctx)
+        else:
+            main.update(state=MAIN_CI_PASS, since=format_time(ctx.now))
+
+    def _close_notice(self, ctx: _Context, issue: int, text: str) -> bool:
+        """知らせの issue を閉じ、閉じられたら理由を 1 行追記する（閉じられたら `True`。追記の失敗
+        では移りを止めない。D33 第14.6節「知らせの後始末」）。"""
+        try:
+            self.ports.github.close_issue(issue)
+        except ToolFailure as exc:
+            ctx.notes.append(
+                f"知らせの issue #{issue} を閉じられない（次の 1 歩でやり直す）: {exc}"
+            )
+            return False
+        try:
+            self.ports.github.comment(issue, text)
+        except ToolFailure as exc:
+            ctx.notes.append(f"閉じた知らせの issue #{issue} に書けない: {exc}")
+        return True
+
+    def _drop_wait_notice(self, ctx: _Context, text: str) -> bool:
+        """長い待ちの知らせがあれば後始末をする（残っていなければ `True`）。"""
+        issue = ctx.state.main_ci.get("wait_issue")
+        if issue is None:
+            return True
+        if not self._close_notice(ctx, int(issue), text):
+            return False
+        ctx.state.main_ci.pop("wait_issue")
+        return True
+
+    def _main_ci_notices(self, ctx: _Context, reading: Reading) -> None:
+        """落ちの知らせ（止まり 1 回につき 1 つ。新しい実行も落ちたら 1 行足す）と、長い待ちの
+        知らせ（待ち 1 回につき 1 つ）を書く。書けなければ次の 1 歩でやり直す。人間が先に閉じても
+        作り直さない（仮置き 22）。"""
+        main = ctx.state.main_ci
+        waits_record = ctx.state.exec_pr is not None
+        try:
+            if main["state"] == MAIN_CI_HALT:
+                cause = main["cause"]
+                item = ctx.state.find_reason("MAIN_CI_FAILED")
+                if item is None:
+                    return
+                if item.issue is None:
+                    item.issue = self._create_issue(
+                        title=MAIN_CI_FAILED_TITLE,
+                        body=main_ci_failed_body(cause, launch_waits_record=waits_record),
+                        label=NOTICE_LABEL,
+                    )
+                elif main.get("noted") != cause["number"]:
+                    self.ports.github.comment(item.issue, main_ci_failed_again(cause))
+                main["noted"] = cause["number"]
+            elif main["state"] == MAIN_CI_WAIT and main.get("wait_issue") is None:
+                waited = ctx.now - parse_time(str(main["since"]))
+                if waited >= LONG_WAIT:
+                    main["wait_issue"] = self._create_issue(
+                        title=MAIN_CI_WAIT_TITLE,
+                        body=main_ci_wait_body(
+                            minutes=int(waited.total_seconds() // 60),
+                            why=reading.kind.value,
+                            last=main.get("read"),
+                            launch_waits_record=waits_record,
+                        ),
+                        label=NOTICE_LABEL,
+                    )
+        except ToolFailure as exc:
+            ctx.notes.append(f"main のテストの知らせを書けない（次の 1 歩でやり直す）: {exc}")
 
     # --- merge の頼み（D33 の決定 1・2・12・13） ------------------------------------------
 
@@ -958,7 +1180,8 @@ class Runner:
         頼まないとき: 枝が `runner/` で始まらない（固定の記録の PR など。関所 1）、閉じられたのを
         見た・出来事の歴史に「閉じた」がある（開き直された PR。決定 12）、必須の検査が merge
         できると読めない（古い落ちが残る・無い・待ち。決定 13）、迂回の止まり（`MERGE_BYPASSED`）
-        の間（決定 6。次の PR が入る前に人間が見る）、この 1 歩で既に頼んだ。
+        の間（決定 6。次の PR が入る前に人間が見る）、この 1 歩で既に頼んだ、main の全部のテストが
+        落ちている・結果を待っている（D33 第14節）。
 
         GitHub が受けたら PR を読み直して返す（同じ 1 歩で merge の後の段へ進む）。拒否は待ち
         （拒否の文の最初の 1 行を状態に残す。道具の失敗にしない。仮置き 5）。
@@ -980,6 +1203,9 @@ class Runner:
             or number in ctx.merge_asked
             or state.find_reason("MERGE_BYPASSED") is not None
         ):
+            return status
+        if self._merge_held(ctx):
+            ctx.notes.append(f"PR #{number}: {self._hold_reason(ctx)}ので merge を頼まない")
             return status
         if state.merge_checks:
             try:
@@ -1214,6 +1440,8 @@ class Runner:
           止まりで人間に渡す。決定 13 の形。黙って待たない。後片付けの PR、D33 §3.9 の v1.0 の
           注記）。頼めないので、上の「頼んでから 1 歩」は当てない（merge できると読めない場合と
           同じ）。
+        - main の実行の見張りが merge を控えている間（D33 の決定 16）は、終わりの時計を持たず、再開
+          したら 0 から始める。待ちの時計は進める。
         - 止まりの間に落ちに変わったら、issue に 1 回だけ書く（止まりはそのまま。仮置き 9）。
         """
         state = ctx.state
@@ -1226,6 +1454,9 @@ class Runner:
             clock = CLOCK_WAIT
         elif RequiredCheck.FAILED in verdicts:
             clock = None
+        failed = clock is None
+        if clock == CLOCK_END and self._merge_held(ctx):
+            clock = None
         watch = dict(slot.get("merge_watch") or {})
         same_head = watch.get("head") == status.head
         noted = same_head and bool(watch.get("fail_noted"))
@@ -1233,7 +1464,7 @@ class Runner:
             watch = {"head": status.head, "clock": clock}
             if clock is not None:
                 watch["since"] = format_time(ctx.now)
-        if (clock is None or status.checks is Checks.FAIL) and not noted:
+        if (failed or status.checks is Checks.FAIL) and not noted:
             noted = self._note_stalled_failure(ctx, number, card)
         if noted:
             watch["fail_noted"] = True
@@ -1362,14 +1593,22 @@ class Runner:
             )
         state.merge_stalled_prs = after
 
-    def _retry_merge(self, ctx: _Context, numbers: Sequence[int]) -> None:
+    def _retry_merge(self, ctx: _Context, item: OpenReason, numbers: Sequence[int]) -> None:
         """答え 2「確かめ直して merge を頼み直す」: 並びの PR の 2 つの時計を消す（次の 1 歩で読み
         直し、merge できると読めたら頼み直す。止まりは残し、また入らなければ同じ issue に追記
-        する。D33 §3.7 の 2、仮置き 14）。"""
+        する。D33 §3.7 の 2、仮置き 14）。main のテストで merge を控えている間なら、頼まない理由を
+        答えのあった issue に 1 回書く（D33 第14.7節）。"""
         targets = {int(n) for n in numbers}
         for pull in self._slots(ctx):
             if int(pull["number"]) in targets:
                 pull.pop("merge_watch", None)
+        if self._merge_held(ctx):
+            self._comment_stall(
+                ctx,
+                item,
+                f"追記: {self._hold_reason(ctx)}ので、いまは merge を頼まない。"
+                "main の全部のテストの新しい合格の結果を読めたら、自動で頼み直す。",
+            )
         ctx.notes.append(f"merge を頼み直す: {'、'.join(f'#{n}' for n in sorted(targets))}")
 
     def _close_stalled_cards_pr(self, ctx: _Context) -> bool:
@@ -1387,8 +1626,8 @@ class Runner:
         return True
 
     def _stopped(self, ctx: _Context) -> bool:
-        """全体の停止か（並びから範囲「AWS の起動」の理由を除いた残りが 1 つでもある。D40
-        §3.3.1 の作り方 3）。"""
+        """全体の停止か（並びから範囲「AWS の起動」「定型 PR の merge」の理由を除いた残りが 1 つ
+        でもある。D40 §3.3.1 の作り方 3、D33 の決定 18）。"""
         return bool(ctx.state.stop_reasons())
 
     def _aws_launch_stopped(self, ctx: _Context) -> bool:
@@ -1703,6 +1942,8 @@ class Runner:
     def _answers(self, ctx: _Context) -> None:
         for item in list(ctx.state.reasons):
             options = options_for(item.reason, variant=item.variant)
+            if not options:
+                continue  # 答えを求めない理由（`MAIN_CI_FAILED`）: 知らせのコメントを読まない
             for _, number, at in self._new_answers(ctx, item, len(options)):
                 ctx.state.last_human_answer_at = at
                 item.answer = number
@@ -1725,7 +1966,7 @@ class Runner:
             return False
         if action is Action.RETRY_MERGE:
             # 止まりは残し、並びの PR の時計を消す（D33 §3.7 の 2）。
-            self._retry_merge(ctx, ctx.state.merge_stalled_prs)
+            self._retry_merge(ctx, item, ctx.state.merge_stalled_prs)
             return True
         if action is Action.CLOSE_CARDS_PR:
             return self._close_stalled_cards_pr(ctx)
@@ -1760,7 +2001,7 @@ class Runner:
         if action is Action.KEEP:
             return False
         if action is Action.RETRY_MERGE:
-            self._retry_merge(ctx, card.checks.get("merge_stalled_prs", []))
+            self._retry_merge(ctx, item, card.checks.get("merge_stalled_prs", []))
             return True
         if action in {Action.END_CARD, Action.END_RUN}:
             return self._begin_end(ctx, card, identifier)
@@ -9844,7 +10085,10 @@ class Runner:
             if record.problem is None
             for item in record.kinds
         )
-        waiting = len(ctx.state.reasons) + sum(len(card.reasons) for card in ctx.cards.values())
+        # 答えを求めない理由（`MAIN_CI_FAILED`）は答え待ちに数えない（D33 の仮置き 25）。
+        waiting = sum(1 for item in ctx.state.reasons if options_for(item.reason)) + sum(
+            len(card.reasons) for card in ctx.cards.values()
+        )
         # 答え待ちのうち、AWS の起動だけを止めている理由（全体の停止ではない。D40 §3.3.1）。
         aws_launch = len(ctx.state.aws_launch_reasons())
         needs = sum(
@@ -9906,6 +10150,10 @@ class Runner:
             needs_declaration=needs,
             merges_bypassed=tally.get("merge_bypassed", 0),
             merges_unverified=tally.get("merge_unverified", 0),
+            main_ci_failed=stops.get("MAIN_CI_FAILED", 0),
+            main_ci_waited=tally.get("main_ci_waited", 0),
+            merge_hold=ctx.state.merge_hold(),
+            launch_waits_record=ctx.state.exec_pr is not None,
             s3_deleted_files=s3_files,
             s3_deleted_gb=s3_bytes / 1000**3,
             **cloud,

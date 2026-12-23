@@ -1,0 +1,142 @@
+schema_version: 3
+id: "a-20261223-daily-shock-follow"
+mouth: ai
+created_at: "2026-12-23T08:50:47Z"
+title: "daily-shock-follow"
+symbol: GBPUSD
+rule: "最新の確定した日足の終値から、日足の ATR（期間 P。10 か 20、直近 60 本）の 1.0 倍だけ上と下に置いた二つの水準を日足の確定ごとに作る。一時間足の終値が上の水準を上抜けたら（前の日足の終値から、ふだんの一日の値幅を超えて上がったら）成行で買い、下の水準を下抜けたら成行で売る。損切りは、買いなら日足の直近 M 本（5 か 10）の安値の最小、売りなら同じ本数の高値の最大に置き、保有中は一時間足の確定ごとに、その時点で最新の同じ水準へ損切りを有利な向きにだけ動かす。利確は置かず、追従する損切りだけで出る。高値の最大と安値の最小は、日足の評価の時点の最新の足を除いて数える。"
+strategy:
+  entry_policy: {kind: "IMMEDIATE"}
+  opportunity_validity: {bindings: []}
+  components:
+    - instance_id: "daily_atr"
+      component: "atr"
+      component_version: 1
+      inputs:
+        highs:
+          - "market:GBPUSD/1d_ny17/bid:HIGH"
+        lows:
+          - "market:GBPUSD/1d_ny17/bid:LOW"
+        closes:
+          - "market:GBPUSD/1d_ny17/bid:CLOSE"
+      parameters:
+        period: {type: "INT", value: 10}
+        window_bars: {type: "INT", value: 60}
+      triggers:
+        - {name: "d1", when: "bar_close", series: "GBPUSD/1d_ny17/bid"}
+    - instance_id: "shock_above"
+      component: "buffered_level"
+      component_version: 1
+      inputs:
+        level:
+          - "market:GBPUSD/1d_ny17/bid:CLOSE"
+        offset:
+          - "output:daily_atr.value"
+      parameters:
+        multiplier: {type: "FLOAT", value: 1.0}
+        side: {type: "STR", value: "ABOVE"}
+      triggers:
+        - {name: "d1", when: "bar_close", series: "GBPUSD/1d_ny17/bid"}
+    - instance_id: "shock_below"
+      component: "buffered_level"
+      component_version: 1
+      inputs:
+        level:
+          - "market:GBPUSD/1d_ny17/bid:CLOSE"
+        offset:
+          - "output:daily_atr.value"
+      parameters:
+        multiplier: {type: "FLOAT", value: 1.0}
+        side: {type: "STR", value: "BELOW"}
+      triggers:
+        - {name: "d1", when: "bar_close", series: "GBPUSD/1d_ny17/bid"}
+    - instance_id: "exit_channel"
+      component: "extreme_price"
+      component_version: 2
+      inputs:
+        highs:
+          - "market:GBPUSD/1d_ny17/bid:HIGH"
+        lows:
+          - "market:GBPUSD/1d_ny17/bid:LOW"
+      parameters:
+        lookback: {type: "INT", value: 5}
+      triggers:
+        - {name: "d1", when: "bar_close", series: "GBPUSD/1d_ny17/bid"}
+    - instance_id: "entry_trigger"
+      component: "breakout_trigger"
+      component_version: 3
+      inputs:
+        price:
+          - "market:GBPUSD/1h/bid:CLOSE"
+        upper:
+          - "output:shock_above.level"
+        lower:
+          - "output:shock_below.level"
+      triggers:
+        - {name: "h1", when: "bar_close", series: "GBPUSD/1h/bid"}
+    - instance_id: "entry_order"
+      component: "market_order_intent"
+      component_version: 1
+      inputs:
+        opportunity:
+          - "output:entry_trigger.opportunity"
+      triggers:
+        - {name: "opp", when: "input_event", input_name: "opportunity"}
+    - instance_id: "initial_stop"
+      component: "level_stop_loss"
+      component_version: 3
+      inputs:
+        opportunity:
+          - "output:entry_trigger.opportunity"
+        long_level:
+          - "output:exit_channel.lower"
+        short_level:
+          - "output:exit_channel.upper"
+      triggers:
+        - {name: "opp", when: "input_event", input_name: "opportunity"}
+    - instance_id: "trailing"
+      component: "trailing_stop"
+      component_version: 2
+      inputs:
+        position:
+          - "runtime:POSITION"
+        long_level:
+          - "output:exit_channel.lower"
+        short_level:
+          - "output:exit_channel.upper"
+      triggers:
+        - {name: "h1", when: "bar_close", series: "GBPUSD/1h/bid"}
+  roles:
+    trigger: "entry_trigger.opportunity"
+    order: "entry_order.intent"
+    protection: "initial_stop.protection"
+    exit: "trailing.action"
+  opportunity_concurrency:
+    max_active: 1
+    on_new_trigger: "KEEP_EXISTING"
+    on_order_accepted: "KEEP_OTHERS"
+grid:
+  axes:
+    - {instance: "daily_atr", parameter: "period", values: [10, 20]}
+    - {instance: "exit_channel", parameter: "lookback", values: [5, 10]}
+prediction: "ふだんの一日の値幅を超える動きが出た日だけ入るので取引は多くない。勝率は低めだが、動きが何日も続いた取引の勝ちが小さな負けを埋める。損切りが遠いので値幅に対する費用の割合は軽い。買いと売りの両方で勝ちが出て、値動きの大きい局面に取引が寄る。向きの無い時期には、動きがすぐに戻って負ける取引が増える。損切りの範囲の長い側では保有が延びる。"
+inspiration: "過去のカードの分析メモで、日足の範囲の抜けを追う形は費用が軽い一方で入場の後の伸びが弱く、一時間足の抜けの形は伸びが遅れて出たという読みと、部品のカタログから。過去の高値や安値を抜けたかではなく、前の日足の終値からの動きの大きさそのものを新しい情報の印として入場の合図にする接続は既存の宣言に無い。"
+evidence_estimate: {frequency_band: MEDIUM, reaches_floor: LIKELY}
+favored_regimes: ["UP_HIGH", "DOWN_HIGH"]
+read_scope:
+  - "rules/d25_3_1.md"
+  - "rules/d25_3_9.md"
+  - "rules/research_policy_v6.yaml"
+  - "catalog/components.json"
+  - "records/research/hypotheses/queue/a-20261222-h4-stretch-fade.yaml"
+  - "records/research/hypotheses/taken/a-20261222-daily-channel-both.yaml"
+  - "records/research/hypotheses/taken/a-20261222-calm-atr-break.yaml"
+  - "records/research/hypotheses/taken/a-20261222-narrow-box-break.yaml"
+  - "analysis/c_a20261222_daily_channel_both_usdjpy/v1/analysis_memo.md"
+  - "analysis/c_a20261222_calm_atr_break_gbpjpy/v1/analysis_memo.md"
+  - "analysis/c_a20261222_narrow_box_break_gbpjpy/v1/analysis_memo.md"
+rationale:
+  counterparty: "大きく動いた日に、前の日の値段を基準に高すぎる、安すぎると感じて逆向きに建てる参加者と、含み益を早く確定したい参加者が反対側になる。どちらも新しい情報の重さより見慣れた値段への戻りを当てにするので、情報が値段に入りきる前に不利な値段で売買を受け入れる。"
+  persistence: "大きな資金を動かす参加者は社内の承認や分割した発注のために持ち高の組み替えに日数がかかり、値段の調整は一日で終わらない。大きく動いた直後に同じ向きへ建てる側は、急な戻りと広い損切りの危険を引き受ける必要があり、続けられる参加者が限られる。"
+  falsification: "大きく動いた日の後の値動きが同じ向きに続かず、元の値段へ戻る取引が大半で、費用を引く前でも損益が正にならないとき、または利益がごく少数の出来事だけに頼るときは、情報が遅れて値段に入るという理由が当たっていない。"
+idea_kind: TREND_FOLLOWING

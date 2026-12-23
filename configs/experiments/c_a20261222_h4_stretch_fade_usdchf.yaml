@@ -1,0 +1,73 @@
+# generated-by: research_runner card=a-20261222-h4-stretch-fade card_sha256=5e071657eb3d46b13cf3c5d14096687d56a8a39909ef1e8d2b0f4cba73f13f26 generator=e9c88ec9f463fa204106e7c421a1b46c13c3770a94b9099215fba6888d6c814d
+# 順 11 の実行器が仮説カード a-20261222-h4-stretch-fade から生成した実験設定（D25 §3.8）。
+# 手で直さない（CI がカードから作り直してバイト単位で一致を確かめる。D25 §3.4）。
+# 成績の数値を書かない。
+
+schema_version: 2
+id: "c_a20261222_h4_stretch_fade_usdchf"
+version: 1
+hypothesis: "四時間足の EMA（期間 P。20 か 40、直近 160 本）と、四時間足の終値から四時間足の ATR（期間 20、直近 80 本）の 3.0 倍だけ上と下に置いた二つの水準を比べる。EMA が上の水準を上回る状態に変わったら（終値が平均から大きく下に離れたら）成行で買い、EMA が下の水準を下回る状態に変わったら（終値が平均から大きく上に離れたら）成行で売る。損切りは、買いなら入場の合図の足の下の水準、売りなら上の水準に置き、保有中は動かさない。利確は損切りまでの値幅の R 倍（0.5 か 1.0）。は、費用を引いた後も、両組で共通基準を満たす"
+research_policy:
+  id: "research_policy"
+  version: 6
+strategy: "configs/strategies/c_a20261222_h4_stretch_fade_usdchf_v1.yaml"
+environment:
+  calendar: "configs/calendars/fx_ny17_oanda_v1.yaml"
+  timeframes: "configs/calendars/timeframes_v2.yaml"
+  symbols: "configs/symbols"
+snapshots:
+  standard: "1139abd01c3d1f1d4c564e5f123e4a979b42b8ed8ae1fc8b15b0d27752472298"
+  candidate: "3d5e44b84807ddf1e46251e9b430a6bcf0c62323062ceb07dfda1df83fcc6c62"
+conversion_snapshots:
+  standard: "ecaaf53fcdedbc1977184b390c36e2714c658829341eed3ec5d71588d3bfc622"
+  candidate: "f5214ed8b5e4bc0ca669b1fdd770b8522cc3e924cb96e60f22b08e238c7f25ca"
+swap_table:
+  version_id: "4bcdcbb185fbbcf0ebeedd773e4b664c4e266473cfa8976b50a0c1181c2fbad8"
+  research_part_digest: "568b2679cee1cb5dde66459fd793d5fbb2d8f92a70780ae9c74892e868d503fd"
+execution_series: "USDCHF/15m/bid"
+resolution_hierarchy: ["USDCHF/15m/bid", "USDCHF/1m/bid"]
+seed: 0
+account:
+  account_id: "ACC1"
+  currency: "JPY"
+  initial_balance: "1000000"
+risk_policy:
+  trial_risk_rate: "0.02"
+  account_risk_cap: "0.20"
+execution_policy:
+  entry_delay_bars: 0
+  entry_valid_for: "PT20M"
+  close_valid_for: "PT20M"
+  adverse_fill_limits:
+    USDCHF: "0.0005"
+  reference_quote_source: "EXECUTION_SERIES_LAST_CLOSE"
+cost_model:
+  commission_per_unit: "0"
+  entry_slippage: "0.0001"
+  close_slippage: "0.0001"
+  spread_offset: "0.0002"
+conversion_policy:
+  pivot_currency: "USD"
+  max_observation_skew: "PT30M"
+evaluation:
+  metric_set_version: 4
+search_plan:
+  kind: "GRID"
+  max_trials: 4
+  axes:
+    - instance: "h4_ema"
+      parameter: "period"
+      values: [20, 40]
+    - instance: "take_profit"
+      parameter: "reward_risk"
+      values: [0.5, 1.0]
+split: "STANDARD"
+final_holdout:
+  interval:
+    start: "2024-01-01T00:00:00Z"
+    end: "2100-01-01T00:00:00Z"
+  purpose: "順 11 の実行器のカード a-20261222-h4-stretch-fade の研究候補の最終検証（D09 §9.10）"
+favored_regimes: ["FLAT_HIGH", "FLAT_LOW"]
+baseline_definition:
+  definition: "breakout_both_h1"
+  definition_version: 1
