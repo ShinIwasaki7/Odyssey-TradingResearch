@@ -25,6 +25,11 @@ from pathlib import Path
 from typing import Final
 
 from odyssey_fx.app.config.candidate_fix import candidate_fix_relative_path, candidate_fix_text
+from odyssey_fx.app.config.forward_validation import (
+    forward_validation_registry_path,
+    forward_validation_rules_path,
+    load_forward_validation_rules,
+)
 from odyssey_fx.app.final_validation import (
     CandidateFacts,
     FinalRunOutput,
@@ -458,15 +463,34 @@ class FinalWorkspace:
         return path
 
 
-def forward_rules_config(repo: Path) -> None:
-    """版管理の前向き検証の規則（版 1）と登録簿を人工の作業場に写す（固定の記録が指す版）。"""
+def forward_rules_config(repo: Path, *, min_days: int | None = None) -> str:
+    """版管理の前向き検証の規則（版 1）と登録簿を人工の作業場に写し、規則の要約値を返す。
+
+    `min_days` を渡すと、**写しだけ**の長さの下限（本物は 364 日）をその日数に替え、写しの登録簿の
+    要約値も計算し直した値に替える（D52 §3.4.1。短い人工の期間で最終検証を通すテストのため）。
+    返した要約値は `write_fixation` の `forward_rules_digest` に渡す。
+    """
     source = _ROOT / "configs" / "policies" / "forward_validation"
     shutil.copytree(
         source, repo / "configs" / "policies" / "forward_validation", dirs_exist_ok=True
     )
+    if min_days is None:
+        return _FORWARD_RULES_DIGEST
+    rules = forward_validation_rules_path(repo, 1)
+    _replace_once(rules, "\n  min_days: 364\n", f"\n  min_days: {min_days}\n")
+    _, digest = load_forward_validation_rules(rules, version=1)
+    _replace_once(forward_validation_registry_path(repo), _FORWARD_RULES_DIGEST, digest.hex)
+    return digest.hex
 
 
-def window_config(repo: Path) -> None:
+def _replace_once(path: Path, old: str, new: str) -> None:
+    text = path.read_text(encoding="utf-8")
+    assert text.count(old) == 1, (path, old)
+    path.write_text(text.replace(old, new), encoding="utf-8")
+
+
+def window_config(repo: Path, *, merge_time: UtcTime = MERGE_TIME) -> None:
+    """人工の窓の設定。取得の開始時点は `merge_time` から導く（ADR-0037 第2項の 2 の規則）。"""
     path = repo / "configs" / "acquisition" / "oanda_mt5_m1_sealed_window.yaml"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(
@@ -477,10 +501,10 @@ def window_config(repo: Path) -> None:
         "timeframe: M1\n"
         "symbols: [USDJPY]\n"
         'allowed_start: "2024-01-01T00:00:00Z"\n'
-        f'acquisition_start: "{ACQUISITION_START}"\n'
+        f'acquisition_start: "{acquisition_start_after(merge_time)}"\n'
         "acquisition_start_basis:\n"
         f"  merge_commit: {'b' * 40}\n"
-        f'  merge_commit_time: "{MERGE_TIME}"\n',
+        f'  merge_commit_time: "{merge_time}"\n',
         encoding="utf-8",
     )
 
@@ -544,6 +568,7 @@ def fixation_record(
     trials: Paired[int] | None = None,
     fix_no: int = 1,
     supersedes: CandidateFixId | None = None,
+    forward_rules_digest: str = _FORWARD_RULES_DIGEST,
 ) -> CandidateFix:
     """人工の候補の固定の記録（D09 §9.11.12 の 2 の形。審査の行は作業木の台帳から）。"""
     chosen = trials or Paired(standard=2, candidate=2)
@@ -567,7 +592,7 @@ def fixation_record(
         forward_rules=VersionedRef(
             ref_id="forward_validation",
             version=1,
-            digest=ContentDigest.sha256(_FORWARD_RULES_DIGEST),
+            digest=ContentDigest.sha256(forward_rules_digest),
         ),
         adoption_review_row_digest=ContentDigest.sha256(review_row_sha256(repo, key)),
         length_days=length_days,
@@ -588,6 +613,7 @@ def write_fixation(
     trials: Paired[int] | None = None,
     fix_no: int = 1,
     supersedes: CandidateFixId | None = None,
+    forward_rules_digest: str = _FORWARD_RULES_DIGEST,
 ) -> Path:
     """人工の固定の記録を `research/candidate_fixes/` に書く（審査の行を先に書いておくこと）。
 
@@ -595,7 +621,13 @@ def write_fixation(
     `FinalWorkspace.commit_and_push` の `date`。仮置き F1-3）。
     """
     record = fixation_record(
-        repo, key, length_days=length_days, trials=trials, fix_no=fix_no, supersedes=supersedes
+        repo,
+        key,
+        length_days=length_days,
+        trials=trials,
+        fix_no=fix_no,
+        supersedes=supersedes,
+        forward_rules_digest=forward_rules_digest,
     )
     rel = candidate_fix_relative_path(record.candidate.experiment_id, key.execution, fix_no)
     path = repo / rel

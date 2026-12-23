@@ -475,6 +475,46 @@ def test_two_interrupts_taken_together_end_like_the_one_that_arrived_first(
             process.wait()
 
 
+def _ends_by_itself(tmp_path: Path, *arguments: str) -> int:
+    """自分に合図を送る親の終了コード。子が残っていないこと（ロックが取れること）も確かめる。"""
+    process = _spawn_parent(tmp_path, _SECOND_INTERRUPT, *arguments)
+    try:
+        code = process.wait(120)
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait()
+    with execution_lock(tmp_path / "lock"):
+        pass
+    return code
+
+
+@pytest.mark.parametrize("sigint", ["ignored", "handled"])
+@pytest.mark.parametrize("launching", list(Variant))
+def test_a_sigint_that_does_not_interrupt_does_not_hide_a_sigterm_during_a_launch(
+    tmp_path: Path, launching: Variant, sigint: str
+) -> None:
+    """S1a + E6: 子の起動中に、中断にならない `SIGINT` が先に届いても、続く `SIGTERM` で終わる。"""
+    signums = (str(int(signal.SIGINT)), str(int(signal.SIGTERM)))
+    code = _ends_by_itself(tmp_path, f"launching_{launching.value}", *signums, sigint)
+    assert code == -signal.SIGTERM
+
+
+@pytest.mark.parametrize(
+    ("when", "first", "second"),
+    [
+        *(("cleaning_up", *pair) for pair in _MIXED),
+        ("handing_back", signal.SIGINT, signal.SIGTERM),
+        ("leaving", signal.SIGTERM, signal.SIGINT),
+    ],
+)
+def test_two_interrupts_during_the_cleanup_end_like_the_one_that_arrived_first(
+    tmp_path: Path, when: str, first: signal.Signals, second: signal.Signals
+) -> None:
+    """D26-5: 片付けの途中で 2 通が重なっても、親に届いた順で最初の終わり方になる。"""
+    assert _ends_by_itself(tmp_path, when, str(int(first)), str(int(second))) == -first
+
+
 @pytest.mark.parametrize("ending", ["results", "failure", "interrupt"])
 def test_nothing_is_left_in_the_parent_after_the_children_end(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ending: str
@@ -608,17 +648,18 @@ def test_a_call_from_another_thread_is_refused_before_anything_is_changed(tmp_pa
     assert not list(tmp_path.iterdir())
 
 
+@pytest.mark.parametrize("launching", list(Variant))
 def test_a_callers_handler_that_does_not_interrupt_keeps_the_children_running(
-    tmp_path: Path,
+    tmp_path: Path, launching: Variant
 ) -> None:
-    """呼ぶ前の `SIGINT` の受け手が中断しないものなら、受け手を呼ぶだけで、子を止めない。"""
+    """呼ぶ前の `SIGINT` の受け手が中断しないものなら、受け手を 1 回呼ぶだけで、子を止めない。"""
     taken: list[int] = []
 
     def starter(
         context: SpawnContext, job: VariantJob, stop: Event, lock_fd: int | None
     ) -> tuple[SpawnProcess, Connection]:
         started = start_child(context, job, stop, lock_fd)
-        if job.variant is Variant.CANDIDATE:
+        if job.variant is launching:
             signal.raise_signal(signal.SIGINT)
         return started
 

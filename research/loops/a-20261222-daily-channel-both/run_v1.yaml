@@ -1,0 +1,16 @@
+schema_version: 1
+card: "a-20261222-daily-channel-both"
+version: 1
+experiment_id: "c_a20261222_daily_channel_both_usdjpy"
+execution: 1
+started_at: "2026-12-23T01:17:13Z"
+finished_at: "2026-12-23T06:40:32Z"
+exit_code: 0
+max_rss_bytes: 4751138816
+record_id: "b510cb2a0ab8aad621ee89b92ba7e8a1fffcdcb9451c0006c07f9d8da31fe860"
+artifacts:
+  - path: "runs/experiments/c_a20261222_daily_channel_both_usdjpy/v1/experiment_manifest.json"
+    sha256: "b5a428c691856c17eba823bbce39ecae0ca43890e77d723752fb1c3fa543364e"
+  - path: "runs/experiments/c_a20261222_daily_channel_both_usdjpy/v1/search/ledger_execution.json"
+    sha256: "58327b41c3eec4d059f8b10ea1b3afeef61c0cd3c84b5afd6f9771295e6bc697"
+memo: null
