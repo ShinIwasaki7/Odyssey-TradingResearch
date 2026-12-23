@@ -5,7 +5,7 @@
     uv run python -m tools.ops.hypothesis_cards check research/hypotheses/queue/<カード>.yaml
     uv run python -m tools.ops.hypothesis_cards order --ref origin/main
 
-- `check`: D25 §3.5 の検査 1〜7（準備の確かめを除く）を当て、合否・理由の識別子・食い違いを
+- `check`: D25 §3.5 の検査 1〜7・5b（準備の確かめを除く）を当て、合否・理由の識別子・食い違いを
   表示する。カードを置く前の確かめなので、新しく足すカードとして書式の版 3 を求める
   （D47 §3.2）。合格なら版 1 の生成物のパスと SHA-256 も表示する（ファイルは書かない）。
 - `order`: 待ち行列のカードを取り出す順に、口と識別子を表示する（決定 151、仮置き 5）。
