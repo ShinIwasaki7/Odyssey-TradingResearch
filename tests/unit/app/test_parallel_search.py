@@ -557,6 +557,39 @@ def test_an_interrupt_during_the_cleanup_is_not_lost(
     assert taken == [signum]
 
 
+@pytest.mark.parametrize("sigint", ["ignored", "handled_without_interrupting"])
+def test_a_sigint_that_does_not_interrupt_does_not_hide_a_sigterm_during_the_cleanup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sigint: str
+) -> None:
+    """呼ぶ前の設定では中断にならない `SIGINT` が先に届いても、続く `SIGTERM` は消えない。
+
+    2 通とも、合図の書き残しを外した後（覚えるだけの受け手しか残っていない間）に届ける。
+    """
+    original = parallel_search._Arrivals.close
+
+    def interrupted_twice(self: parallel_search._Arrivals) -> None:
+        original(self)
+        signal.raise_signal(signal.SIGINT)
+        signal.raise_signal(signal.SIGTERM)
+
+    monkeypatch.setattr(parallel_search._Arrivals, "close", interrupted_twice)
+    taken: list[int] = []
+
+    def take(signum: int, frame: object) -> None:
+        taken.append(signum)
+
+    previous_int = signal.signal(signal.SIGINT, signal.SIG_IGN if sigint == "ignored" else take)
+    previous_term = signal.signal(signal.SIGTERM, take)
+    try:
+        result, _, _ = _run(_jobs(tmp_path, parallel_jobs.return_value, parallel_jobs.return_value))
+    finally:
+        signal.signal(signal.SIGTERM, previous_term)
+        signal.signal(signal.SIGINT, previous_int)
+    assert result is not None
+    ignored = [signal.SIGTERM]
+    assert taken == (ignored if sigint == "ignored" else [signal.SIGINT, *ignored])
+
+
 def test_a_call_from_another_thread_is_refused_before_anything_is_changed(tmp_path: Path) -> None:
     """受け手は主スレッドでしか差し替えられない。ほかのスレッドからは何も変えずに断る。"""
     raised: list[BaseException] = []

@@ -543,8 +543,8 @@ class _Arrivals:
     - **専用のスレッド**: 子の起動の間、主スレッドは合図を保留し、保留された合図の順番は OS の中で
       消える。合図を保留しないスレッドを 1 本置き、届いた時点で受けさせる。
 
-    OS が届ける前に順番を入れ替えた場合と、親が一時停止している間に 2 通とも届いた場合は、順番が
-    残らない（D26 第3.9節の 9）。
+    順番を保証できない場合が 4 つある（OS が届ける前に入れ替えた、親が一時停止していたなど。D26
+    第3.9節の 9 の例外）。
     """
 
     def __init__(self, sigint: Any) -> None:
@@ -589,12 +589,16 @@ class _Arrivals:
         if self._previous_fd is not None:
             signal.set_wakeup_fd(self._previous_fd)
 
-    def take_late(self) -> int | None:
-        """片付けの間に受けた中断のうち最初の合図（受け手を戻した後に呼ぶ）。無ければ `None`。"""
+    def take_late(self) -> list[int]:
+        """片付けの間に受けた合図を、最初の中断から順に、種類ごとに 1 つ（受け手を戻した後に呼ぶ）。
+
+        全部を返す。先頭の合図が、呼ぶ前の受け手では中断にならない（無視されるなど）ことがあり、
+        そのときは次の合図が効かなければならない。
+        """
         first = self.first()
         self.reader.close()
         self._writer.close()
-        return first if first is not None else next(iter(self._late), None)
+        return list(dict.fromkeys([*([] if first is None else [first]), *self._late]))
 
     def first(self) -> int | None:
         """届いた順で最初の中断の合図。まだ無ければ `None`。"""
@@ -742,8 +746,8 @@ def run_variant_jobs(
         if previous_sigint is not None:
             signal.signal(signal.SIGINT, previous_sigint)
         late = arrivals.take_late()
-    if late is not None:  # 例外で抜けるときは、その例外で終わる
-        signal.raise_signal(late)
+    for late_signum in late:  # 例外で抜けるときは、ここに来ない（その例外で終わる）
+        signal.raise_signal(late_signum)
     if parent.failures:
         raise ParallelVariantsFailed(
             "the parallel execution stopped: "
