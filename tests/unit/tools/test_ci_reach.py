@@ -1,7 +1,9 @@
 """変えたファイルに届くテストの求め方（D52 第4.10.3節、第6.5節の 1・2）。
 
-小さな人工の木では `§` を `tools` に読み替えて書く。そのまま書くと、文字の中の名前としてたどられ、
-このファイルが全部の道具に届く（`test_ci_narrowing.py` の頭の説明と同じ理由）。
+道具のパスと名前は、人工の木でも本物のリポジトリの見本でも、`§` を `tools` に読み替えて書く。その
+まま書くと、文字の中の名前としてたどられ、このファイルがその道具に届くテストに数えられる
+（`test_ci_narrowing.py` の頭の説明と同じ理由）。本物のテストファイルの名前も、そこから道具へ
+たどられるので、同じく組み立てて書く。
 """
 
 from __future__ import annotations
@@ -16,16 +18,24 @@ from tools.ci.reach import ReachError, ReachGraph
 REPO_ROOT = Path(__file__).resolve().parents[3]
 
 
+def _tool(text: str) -> str:
+    return text.replace("§", "tools")
+
+
+def _test(name: str) -> str:
+    return f"tests/{name}"
+
+
 def _tree(root: Path, files: Mapping[str, str]) -> Path:
     for name, text in files.items():
-        path = root / name.replace("§", "tools")
+        path = root / _tool(name)
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text.replace("§", "tools"), encoding="utf-8")
+        path.write_text(_tool(text), encoding="utf-8")
     return root
 
 
 def _reaches(root: Path, target: str, *changed: str) -> set[str]:
-    named = [path.replace("§", "tools") for path in (target, *changed)]
+    named = [_tool(path) for path in (target, *changed)]
     return set(ReachGraph(root, named).tests_reaching(named[0]))
 
 
@@ -71,6 +81,9 @@ def _reaches(root: Path, target: str, *changed: str) -> set[str]:
         # (d) Python でないファイルを通す
         'X = "§/run.sh"\n',
         'X = ROOT / "§" / "run.sh"\n',
+        # 台本だけがある置き場を指す（D52 の仮置き 38）
+        'X = "§/scripts/"\n',
+        'X = ROOT / "§" / "scripts"\n',
     ],
 )
 def test_a_test_reaches_the_tool_it_names(tmp_path: Path, text: str) -> None:
@@ -81,6 +94,7 @@ def test_a_test_reaches_the_tool_it_names(tmp_path: Path, text: str) -> None:
             "§/p/a.py": "",
             "§/q/b.py": "",
             "§/run.sh": "python -m §.p.a\n",
+            "§/scripts/run.sh": "python -m §.p.a\n",
             "tests/unit/test_x.py": text,
             "tests/unit/test_other.py": "import §.q.b\nimport json\n",
         },
@@ -255,7 +269,7 @@ def test_runner_tools_follow_imports_only(tmp_path: Path) -> None:
         "p/q/__init__",
         "p/q/late",
     }
-    expected = {f"§/{name}.py".replace("§", "tools") for name in names}
+    expected = {_tool(f"§/{name}.py") for name in names}
     assert ReachGraph(root, ()).runner_tools() == expected
 
 
@@ -277,43 +291,57 @@ def real() -> ReachGraph:
 
 def test_known_oversights_of_an_import_only_rule_are_reached(real: ReachGraph) -> None:
     # シェルの台本を通した起動
-    probe = real.tests_reaching("tools/survey/mt5_api_probe.py")
-    assert "tests/unit/test_aws_probe_scripts.py" in probe
+    probe = real.tests_reaching(_tool("§/survey/mt5_api_probe.py"))
+    assert _test("unit/test_aws_probe_scripts.py") in probe
     # テスト用の部品を、別のプロセスとして名前で起動する
     for name in ("parallel_harness", "parallel_second_interrupt"):
         reaching = real.tests_reaching(f"tests/fixtures/evaluation/{name}.py")
-        assert "tests/unit/app/test_parallel_search.py" in reaching
+        assert _test("unit/app/test_parallel_search.py") in reaching
 
 
 def test_a_test_that_reads_the_runner_as_text_reaches_all_of_it(real: ReachGraph) -> None:
-    runner = sorted((REPO_ROOT / "tools/ops/research_runner").rglob("*.py"))
+    runner = sorted((REPO_ROOT / _tool("§/ops/research_runner")).rglob("*.py"))
     assert runner
     for path in runner:
         reaching = real.tests_reaching(path.relative_to(REPO_ROOT).as_posix())
-        assert "tests/unit/tools/test_research_runner_reason_literals.py" in reaching
+        assert _test(_tool("unit/§/test_research_runner_reason_literals.py")) in reaching
 
 
 def test_the_runner_tools_of_the_repository(real: ReachGraph) -> None:
     tools = real.runner_tools()
-    assert "tools/cloud/compute_agent/agent.py" in tools  # 直に import する物
-    assert "tools/viewer/names.py" in tools  # その先の部品
-    assert "tools/cards/figure_script.py" in tools  # 関数の中の import
-    assert "tools/cloud/compute_agent/__init__.py" in tools
+    assert _tool("§/cloud/compute_agent/agent.py") in tools  # 直に import する物
+    assert _tool("§/viewer/names.py") in tools  # その先の部品
+    assert _tool("§/cards/figure_script.py") in tools  # 関数の中の import
+    assert _tool("§/cloud/compute_agent/__init__.py") in tools
     # 別のプログラムとして起動するだけの道具は足さない（D52 の決定 31）。
-    assert "tools/cards/figures.py" not in tools
-    assert "tools/viewer/research_viewer.py" not in tools
-    assert "tools/cloud/compute_agent/__main__.py" not in tools
+    assert _tool("§/cards/figures.py") not in tools
+    assert _tool("§/viewer/research_viewer.py") not in tools
+    assert _tool("§/cloud/compute_agent/__main__.py") not in tools
 
 
 def test_unrelated_tests_are_left_out(real: ReachGraph) -> None:
-    reaching = real.tests_reaching("tools/survey/spread_table.py")
-    assert "tests/unit/test_spread_table.py" in reaching
-    assert "tests/unit/common/test_immutability.py" in real.tests
-    assert "tests/unit/common/test_immutability.py" not in reaching
+    reaching = real.tests_reaching(_tool("§/survey/spread_table.py"))
+    assert _test("unit/test_spread_table.py") in reaching
+    assert _test("unit/common/test_immutability.py") in real.tests
+    assert _test("unit/common/test_immutability.py") not in reaching
     assert len(reaching) < len(real.tests) / 2
 
 
-def test_a_tool_without_tests_is_reached_by_none(real: ReachGraph) -> None:
+def test_a_tool_without_tests_is_reached_by_none() -> None:
     """全部の道具を指す文字がどこかに入ると、「どのテストも届かない」の守りが働かなくなる。"""
-    graph = ReachGraph(REPO_ROOT, ["§/no_test_names_this.py".replace("§", "tools")])
-    assert graph.tests_reaching("§/no_test_names_this.py".replace("§", "tools")) == set()
+    nobody = _tool("§/no_test_names_this.py")
+    assert ReachGraph(REPO_ROOT, [nobody]).tests_reaching(nobody) == set()
+
+
+def test_the_tests_of_the_narrowing_do_not_count_as_tests_of_other_tools(real: ReachGraph) -> None:
+    """判定のテストは、見本に挙げる道具を実行しない。届くと数えると、同じ守りが働かなくなる。"""
+    narrowing_tests = {f"tests/unit/tools/test_ci_{name}.py" for name in ("narrowing", "reach")}
+    assert narrowing_tests <= real.tests
+    others = [
+        path.relative_to(REPO_ROOT).as_posix()
+        for path in sorted((REPO_ROOT / _tool("§")).rglob("*.py"))
+        if (REPO_ROOT / _tool("§/ci")) not in path.parents
+        and path != REPO_ROOT / _tool("§/__init__.py")
+    ]
+    assert others
+    assert [path for path in others if real.tests_reaching(path) & narrowing_tests] == []

@@ -117,7 +117,11 @@ class ReachGraph:
         return {target: frozenset(sources) for target, sources in backward.items()}
 
     def _check_root_conftest(self) -> None:
-        """直下の `conftest.py` は全部のテストに効くので、絞る仕組みの外の道具を使わせない。"""
+        """直下の `conftest.py` は全部のテストに効くので、絞る仕組みの外の道具を使わせない。
+
+        `tools/__init__.py` は、絞る仕組みを import すれば必ず読まれる入れ物なので除く。これを変える
+        PR は、実行器の本体が import する物（`runner_tools`）として全部の実行になる。
+        """
         if not (self._root / _ROOT_CONFTEST).is_file():
             return
         self._read_python(_ROOT_CONFTEST)
