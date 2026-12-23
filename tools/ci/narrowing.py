@@ -1,7 +1,8 @@
-"""変更の範囲でテストを絞る規則（D52 第4.1節・第4.2節）。
+"""変更の範囲でテストを絞る規則（D52 第4.1節・第4.2節・第4.10節）。
 
 変更のパスの一覧と PR の枝の名前から、全部の実行か絞った実行かを決める。絞った実行では、構造の
-テストと、入力の申告が変更のパスに当たるテストファイルだけを走らせる。迷ったら全部の実行にする。
+テストと、入力の申告が変更のパスに当たるテストファイルだけを走らせる。道具（`tools/`）だけの PR
+では、変えたファイルに届くテストファイルも走らせる（`tools/ci/reach.py`）。迷ったら全部の実行にする。
 
 main への push とラベル `ci-full` の付いた PR は、`ci.yml` が pytest に引数を渡さないので、ここには
 来ない（全部の実行になる）。
@@ -15,11 +16,16 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+from tools.ci.reach import ReachGraph, is_test_file
 from tools.ci.repo_inputs import covers
 
 #: `research/` だけを変える定型 PR も絞るか（D52 の決定 2）。実行器の止まり `MAIN_CI_FAILED`（実装
 #: PR 4）が main に入ったので、実装 PR 3b で True にした（仮置き 19）。切り替えはこの 1 か所。
 NARROW_ROUTINE_RESEARCH = True
+
+#: 道具だけの PR も絞るか（D52 の決定 17、仮置き 34）。偽にすれば全部の実行に戻る。切り替えはこの
+#: 1 か所。
+NARROW_TOOLS_ONLY = True
 
 #: 絞った実行でも必ず走らせるテストの置き場（構造のテスト）。
 ALWAYS_RUN = "tests/architecture/"
@@ -30,16 +36,55 @@ _ROUTINE_BRANCH = "runner/"
 
 @dataclass(frozen=True)
 class Decision:
-    """絞るかどうかと、その理由（D52 第4.1節の表のどの行か）。"""
+    """絞るかどうかと、その理由（D52 第4.1節の表のどの行か）。
+
+    `unrelated` は、道具だけの PR で、変えたどのファイルにも届かないと分かったテストファイル。ほかの
+    PR では None（届くかどうかを見ない）。
+    """
 
     narrow: bool
     reason: str
+    unrelated: frozenset[str] | None = None
+
+
+def plan(root: Path, changed: Sequence[str] | None, branch: str) -> Decision:
+    """PR の実行を絞るかを決め、道具だけの PR なら、外してよいテストファイルまで求める。
+
+    求められないとき（構文を読めないファイル、読み出しの失敗、途中の例外）は全部の実行にする
+    （D52 第4.10.3節）。
+    """
+    decision = decide(changed, branch)
+    if not changed or decision.unrelated is None:
+        return decision
+    try:
+        return _with_reach(root, changed, decision)
+    except Exception as error:  # noqa: BLE001 - 何が起きても、絞らない向きに倒す
+        return Decision(False, f"届くテストを求められない: {type(error).__name__}: {error}")
+
+
+def _with_reach(root: Path, changed: Sequence[str], decision: Decision) -> Decision:
+    """道具だけの PR の、リポジトリの中身を読んで決まる分（D52 第4.10.1節・第4.10.3節）。"""
+    graph = ReachGraph(root, changed)
+    used = sorted(graph.runner_tools().intersection(changed))
+    if used:
+        return Decision(False, f"実行器の本体が import する道具を変えた: {used[0]}")
+    related: set[str] = set()
+    for path in changed:
+        # 文書を読むテストは申告で選ぶ。消したテストファイルには、届くテストが無くてよい。
+        if path.startswith("docs/") or (is_test_file(path) and path not in graph.tests):
+            continue
+        reaching = graph.tests_reaching(path)
+        if not reaching:
+            return Decision(False, f"どのテストも届かないファイルを変えた: {path}")
+        related |= reaching
+    return Decision(True, decision.reason, graph.tests - related)
 
 
 def decide(changed: Sequence[str] | None, branch: str) -> Decision:
-    """PR の実行を絞るかを決める。`changed` の None は、変更の一覧が取れなかったこと。
+    """変えたパスと枝の名前だけで決まる行。`changed` の None は、変更の一覧が取れなかったこと。
 
-    上の行から順に当てる（D52 第4.1節の表と同じ並び）。
+    上の行から順に当てる（D52 第4.1節の表と同じ並び）。道具だけの PR の行は、ここではパスの条件
+    だけを見る。外してよいテストファイルはまだ分からないので空にして返し、`plan` が求める。
     """
     if not changed:
         return Decision(False, "変更の一覧が空か、取れない")
@@ -56,13 +101,48 @@ def decide(changed: Sequence[str] | None, branch: str) -> Decision:
         return Decision(False, "research/ だけの定型 PR（絞る切り替えが切れている）")
     if any(in_research):
         return Decision(False, "定型 PR ではない PR が research/ の下のパスを含む")
-    return Decision(False, "docs/ と research/ の外のパスを含む")
+    problem = _not_tools_only(changed)
+    if problem is not None:
+        return Decision(False, problem)
+    if not NARROW_TOOLS_ONLY:
+        return Decision(False, "道具だけの PR（絞る切り替えが切れている）")
+    return Decision(True, "道具だけの PR", frozenset())
 
 
-def is_selected(test_file: str, declared: Iterable[str], changed: Sequence[str]) -> bool:
-    """絞った実行で、このテストファイルを走らせるか（D52 第4.2節）。"""
-    return test_file.startswith(ALWAYS_RUN) or any(
-        covers(entry, path) for entry in declared for path in changed
+def _not_tools_only(changed: Sequence[str]) -> str | None:
+    """パスだけで分かる、道具だけの PR ではない理由（D52 第4.10.1節の表）。当たれば None。"""
+    for path in changed:
+        if path.startswith("docs/"):
+            continue
+        if not path.startswith(("tools/", "tests/")):
+            return f"docs/・tools/・tests/ の外のパスを含む: {path}"
+        if path.startswith("tools/ops/"):
+            return f"実行器の道具（tools/ops/）を変えた: {path}"
+        if path.startswith("tools/ci/"):
+            return f"絞る仕組み（tools/ci/）を変えた: {path}"
+        if not path.endswith(".py"):
+            return f"tools/ か tests/ の Python でないファイルを変えた: {path}"
+        if path.rsplit("/", 1)[-1] == "conftest.py":
+            return f"conftest.py を変えた: {path}"
+    if not any(path.startswith("tools/") for path in changed):
+        return "tools/ のパスが無く、tests/ を変えた"
+    return None
+
+
+def is_selected(
+    test_file: str,
+    declared: Iterable[str],
+    changed: Sequence[str],
+    unrelated: frozenset[str] | None = None,
+) -> bool:
+    """絞った実行で、このテストファイルを走らせるか（D52 第4.2節・第4.10.2節）。
+
+    道具だけの PR で外すのは、届かないと分かったテストファイルだけ（知らないファイルは走らせる）。
+    """
+    return (
+        test_file.startswith(ALWAYS_RUN)
+        or (unrelated is not None and test_file not in unrelated)
+        or any(covers(entry, path) for entry in declared for path in changed)
     )
 
 

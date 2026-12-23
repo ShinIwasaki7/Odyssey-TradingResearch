@@ -339,13 +339,19 @@ def test_an_interrupt_taken_by_another_thread_during_a_launch_still_stops_that_c
 # --- 親が合図を受ける・強制終了される（E6、子の表の F3）-------------------------------------
 
 
+#: 別のプロセスとして起動する部品。名前を途中で組み立てずに書く（変更の範囲でテストを選ぶ仕組みが、
+#: 文字の中の名前からこのテストと部品をつなぐ。D52 第4.10.3節の (e)）。
+_HARNESS = "tests.fixtures.evaluation.parallel_harness"
+_SECOND_INTERRUPT = "tests.fixtures.evaluation.parallel_second_interrupt"
+
+
 def _spawn_parent(tmp_path: Path, module: str, *arguments: str) -> subprocess.Popen[bytes]:
     env = {**os.environ, "PYTHONPATH": str(REPO)}
     return subprocess.Popen(
         [
             sys.executable,
             "-m",
-            f"tests.fixtures.evaluation.{module}",
+            module,
             str(tmp_path),
             *arguments,
         ],
@@ -356,9 +362,7 @@ def _spawn_parent(tmp_path: Path, module: str, *arguments: str) -> subprocess.Po
     )
 
 
-def _harness(
-    tmp_path: Path, *arguments: str, module: str = "parallel_harness"
-) -> subprocess.Popen[bytes]:
+def _harness(tmp_path: Path, *arguments: str, module: str = _HARNESS) -> subprocess.Popen[bytes]:
     process = _spawn_parent(tmp_path, module, *arguments)
     deadline = time.monotonic() + 60
     while time.monotonic() < deadline:
@@ -437,9 +441,7 @@ def test_a_second_interrupt_after_the_first_was_taken_ends_like_the_first(
     上の試験は 2 通を外から続けて送るので、間の空き方が運しだいである。ここでは 2 通目を、親が
     決まった時点で自分に送る（`parallel_second_interrupt`）。待つ秒数は落ちたときの上限である。
     """
-    process = _harness(
-        tmp_path, when, str(int(first)), str(int(second)), module="parallel_second_interrupt"
-    )
+    process = _harness(tmp_path, when, str(int(first)), str(int(second)), module=_SECOND_INTERRUPT)
     pids = {variant: _pid(tmp_path, variant) for variant in Variant}
     try:
         process.send_signal(first)
@@ -462,9 +464,7 @@ def test_two_interrupts_taken_together_end_like_the_one_that_arrived_first(
     送る側も親自身で、1 通目が届いてから 2 通目を送る（`parallel_second_interrupt`）。子が実行中の
     印のロックを引き継いでいるので、ロックが取れれば子は残っていない。
     """
-    process = _spawn_parent(
-        tmp_path, "parallel_second_interrupt", when, str(int(first)), str(int(second))
-    )
+    process = _spawn_parent(tmp_path, _SECOND_INTERRUPT, when, str(int(first)), str(int(second)))
     try:
         assert process.wait(120) == -first
         with execution_lock(tmp_path / "lock"):
@@ -477,7 +477,7 @@ def test_two_interrupts_taken_together_end_like_the_one_that_arrived_first(
 
 def _ends_by_itself(tmp_path: Path, *arguments: str) -> int:
     """自分に合図を送る親の終了コード。子が残っていないこと（ロックが取れること）も確かめる。"""
-    process = _spawn_parent(tmp_path, "parallel_second_interrupt", *arguments)
+    process = _spawn_parent(tmp_path, _SECOND_INTERRUPT, *arguments)
     try:
         code = process.wait(120)
     finally:
@@ -568,9 +568,7 @@ def test_an_interrupt_right_after_the_children_finished_ends_like_that_interrupt
     tmp_path: Path, signum: signal.Signals
 ) -> None:
     """子がすべて終わった直後の中断も、その中断の終わり方になる（終了コード 1 にならない）。"""
-    process = _spawn_parent(
-        tmp_path, "parallel_second_interrupt", "children_finished", str(int(signum)), "0"
-    )
+    process = _spawn_parent(tmp_path, _SECOND_INTERRUPT, "children_finished", str(int(signum)), "0")
     assert process.wait(120) == -signum
 
 
