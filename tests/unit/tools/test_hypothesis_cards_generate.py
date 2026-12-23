@@ -36,7 +36,7 @@ from tests.fixtures.hypothesis_cards import (
     with_request,
     workspace,
 )
-from tools.ops.hypothesis_cards.changes import CHANGE_PREREG_REJECTED
+from tools.ops.hypothesis_cards.changes import CHANGE_OUT_OF_RULES, CHANGE_PREREG_REJECTED
 from tools.ops.hypothesis_cards.generate import (
     FINAL_HOLDOUT_START,
     PreregChecks,
@@ -310,6 +310,114 @@ def test_a_strategy_code_change_bumps_the_strategy_version(root: Path) -> None:
     loaded = _load(root, prereg.experiment_path)
     assert loaded.body.strategy.version == 2
     assert _compile_all(loaded) == 4
+
+
+_EXTRA_EMA: dict[str, Any] = {
+    "instance_id": "new_ema",
+    "component": "ema",
+    "component_version": 1,
+    "inputs": {"prices": ["market:GBPUSD/1h/bid:CLOSE"]},
+    "parameters": {
+        "period": {"type": "INT", "value": 30},
+        "window_bars": {"type": "INT", "value": 90},
+    },
+    "triggers": [{"name": "h1", "when": "bar_close", "series": "GBPUSD/1h/bid"}],
+}
+_ADD_EMA: dict[str, Any] = {"op": "add_component", "component": _EXTRA_EMA}
+_USE_NEW_EMA: dict[str, Any] = {
+    "op": "rewire_input",
+    "instance": "entry_trigger",
+    "input": "price",
+    "sources": ["output:new_ema.value"],
+}
+
+
+@pytest.mark.parametrize(
+    ("operations", "left", "remedy"),
+    [
+        ([_ADD_EMA], "new_ema", {"op": "remove_component", "instance": "new_ema"}),
+        (
+            [_ADD_EMA, _USE_NEW_EMA],
+            "fast_ema",
+            {"op": "remove_component", "instance": "fast_ema"},
+        ),
+    ],
+)
+def test_a_change_that_leaves_an_unconnected_component_is_out_of_rules(
+    root: Path, operations: list[dict[str, Any]], left: str, remedy: dict[str, Any]
+) -> None:
+    """足しただけの部品と、つなぎ替えで使わなくなった部品は `CHANGE_OUT_OF_RULES`（検査 5b。D25
+    §3.5.1 の 7 の (6)、仮置き 41）。同じ提案で外せば通る。"""
+    raw = card_bytes(card_data())
+    _taken(root, raw)
+    refused = check_change(
+        DirView(root), card=raw, change=_change(1, "STRATEGY_CODE", operations), from_version=1
+    )
+    assert refused.reason == CHANGE_OUT_OF_RULES
+    assert refused.problems == (f"使用箇所 {left}（部品 ema）がどこにもつながっていない",)
+    fixed = _change(1, "STRATEGY_CODE", [*operations, remedy])
+    result = check_change(DirView(root), card=raw, change=fixed, from_version=1)
+    assert result.passed, result.problems
+
+
+@pytest.mark.parametrize(
+    "component",
+    [
+        {"instance_id": "new_ema"},
+        {**_EXTRA_EMA, "component": None},
+        {**_EXTRA_EMA, "component": ["ema"]},
+        {**_EXTRA_EMA, "component_version": "1"},
+    ],
+)
+def test_adding_an_incomplete_component_is_out_of_rules_not_an_error(
+    root: Path, component: dict[str, Any]
+) -> None:
+    """部品の名前や版が欠けた・型の違う追加は、例外でなく部品の検査で落ち、つながりは見ない
+    （カードの検査 2 → 5b と同じ順。Codex 2 巡目の指摘）。"""
+    raw = card_bytes(card_data())
+    _taken(root, raw)
+    change = _change(1, "STRATEGY_CODE", [{"op": "add_component", "component": component}])
+    result = check_change(DirView(root), card=raw, change=change, from_version=1)
+    assert result.reason == CHANGE_OUT_OF_RULES
+    assert len(result.problems) == 1 and "カタログに無い" in result.problems[0]
+
+
+@pytest.mark.parametrize("inputs", [None, [], "x", {"prices": None}, {"prices": [None]}])
+def test_adding_a_component_with_malformed_inputs_is_a_preregistration_rejection(
+    root: Path, inputs: object
+) -> None:
+    """入力の欄の型が違う追加は接続が壊れているので、今までどおり読込の側で落ちる（仮置き 40）。"""
+    raw = card_bytes(card_data())
+    _taken(root, raw)
+    added = {"op": "add_component", "component": {**_EXTRA_EMA, "inputs": inputs}}
+    change = _change(1, "STRATEGY_CODE", [added])
+    result = check_change(DirView(root), card=raw, change=change, from_version=1)
+    assert result.reason == CHANGE_PREREG_REJECTED
+
+
+def test_adding_a_component_with_a_misspelled_item_name_is_a_preregistration_rejection(
+    root: Path,
+) -> None:
+    """足す部品の項目の名前の書き間違い（`input`）は、カードの検査と同じく読込の側で落ちる
+    （D25 §3.5.1 の 3 の人間の答え A）。"""
+    raw = card_bytes(card_data())
+    _taken(root, raw)
+    added = {key: value for key, value in _EXTRA_EMA.items() if key != "inputs"}
+    added["input"] = _EXTRA_EMA["inputs"]
+    change = _change(1, "STRATEGY_CODE", [{"op": "add_component", "component": added}])
+    result = check_change(DirView(root), card=raw, change=change, from_version=1)
+    assert result.reason == CHANGE_PREREG_REJECTED
+
+
+def test_a_change_with_broken_wiring_is_still_a_preregistration_rejection(root: Path) -> None:
+    """接続が壊れた変更の提案は、つながない部品があっても今までどおり生成・読込の側で落ちる
+    （仮置き 40）。"""
+    raw = card_bytes(card_data())
+    _taken(root, raw)
+    broken = {**_USE_NEW_EMA, "sources": ["output:nowhere.value"]}
+    change = _change(1, "STRATEGY_CODE", [_ADD_EMA, broken])
+    result = check_change(DirView(root), card=raw, change=change, from_version=1)
+    assert result.reason == CHANGE_PREREG_REJECTED
 
 
 def test_version_three_reads_the_version_two_change_and_record(root: Path) -> None:
