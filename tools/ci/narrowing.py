@@ -17,9 +17,9 @@ from pathlib import Path
 
 from tools.ci.repo_inputs import covers
 
-#: `research/` だけを変える定型 PR も絞るか。実行器の止まり `MAIN_CI_FAILED`（D52 の実装 PR 4）が
-#: main に入った後に、実装 PR 3b で True にする（D52 の仮置き 19）。切り替えはこの 1 か所。
-NARROW_ROUTINE_RESEARCH = False
+#: `research/` だけを変える定型 PR も絞るか（D52 の決定 2）。実行器の止まり `MAIN_CI_FAILED`（実装
+#: PR 4）が main に入ったので、実装 PR 3b で True にした（仮置き 19）。切り替えはこの 1 か所。
+NARROW_ROUTINE_RESEARCH = True
 
 #: 絞った実行でも必ず走らせるテストの置き場（構造のテスト）。
 ALWAYS_RUN = "tests/architecture/"
@@ -53,7 +53,7 @@ def decide(changed: Sequence[str] | None, branch: str) -> Decision:
             return Decision(False, "定型 PR が research/ の外のパスを含む")
         if NARROW_ROUTINE_RESEARCH:
             return Decision(True, "定型 PR で、すべてのパスが research/ の下")
-        return Decision(False, "research/ だけの定型 PR（D52 の実装 PR 3b まで絞らない）")
+        return Decision(False, "research/ だけの定型 PR（絞る切り替えが切れている）")
     if any(in_research):
         return Decision(False, "定型 PR ではない PR が research/ の下のパスを含む")
     return Decision(False, "docs/ と research/ の外のパスを含む")
