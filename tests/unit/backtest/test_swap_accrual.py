@@ -26,6 +26,7 @@ from zoneinfo import ZoneInfo
 
 from odyssey_fx.app.config.calendars import load_calendar
 from odyssey_fx.backtest.domain.account import AccountSpec
+from odyssey_fx.backtest.domain.fills import FillRecord
 from odyssey_fx.backtest.domain.orders import OrderSide
 from odyssey_fx.backtest.domain.positions import Position
 from odyssey_fx.backtest.portfolio.ledger import LedgerSnapshot
@@ -43,6 +44,7 @@ from odyssey_fx.common.money import Money
 from odyssey_fx.common.reason import DataErrorDetail, ReasonCode
 from odyssey_fx.common.time import Interval, UtcTime
 from odyssey_fx.marketdata.domain.bar import Bar
+from odyssey_fx.marketdata.domain.calendar import TradingCalendar
 from odyssey_fx.marketdata.domain.series import SeriesId
 from odyssey_fx.marketdata.domain.swap_table import (
     SwapTable,
@@ -121,6 +123,7 @@ def _execution(
     overrides: Mapping[UtcTime, tuple[str, str, str, str]] | None = None,
     holes: Sequence[UtcTime] = (),
     short: bool = False,
+    calendar: TradingCalendar = CALENDAR,
 ) -> tuple[Bar, ...]:
     """判断時刻の 15 分前から `end` までの開場中の 15 分足（`holes` の足は作らない）。"""
     reference, entry, quiet = (
@@ -130,7 +133,7 @@ def _execution(
     start = decision - _FIFTEEN
     moment = start
     while moment < end:
-        if CALENDAR.is_open(moment) and moment not in holes:
+        if calendar.is_open(moment) and moment not in holes:
             if overrides is not None and moment in overrides:
                 spec = overrides[moment]
             elif moment == start:
@@ -250,16 +253,21 @@ def _pair(
     holes: Sequence[UtcTime] = (),
     short: bool = False,
     balance: str | None = None,
+    calendar: TradingCalendar = CALENDAR,
 ) -> tuple[RunOutput, RunOutput]:
     """同じ入力で、計上しない run と計上する run を 1 回ずつ通す。
 
-    `balance` は口座の初期残高（数量を D29 §9.1 の表の値にそろえるために変える）。
+    `balance` は口座の初期残高（数量を D29 §9.1 の表の値にそろえるために変える）。`calendar` は
+    run の取引カレンダー（休場をまたぐ場面で差し替える）。
     """
     kwargs = {
         "signal_bars": _signal(decision, short=short),
-        "execution_bars": _execution(decision, end, overrides=overrides, holes=holes, short=short),
+        "execution_bars": _execution(
+            decision, end, overrides=overrides, holes=holes, short=short, calendar=calendar
+        ),
         "run_interval": Interval(start=decision, end=end),
         "definition": _short_strategy() if short else None,
+        "calendar": calendar,
     }
     if balance is not None:
         kwargs["account"] = _account(balance)
@@ -676,6 +684,107 @@ def test_s11_a_weekend_hold_gets_only_the_friday_value() -> None:
     assert [row.rollover_at for row in accruals] == [FRIDAY_ROLLOVER]
     assert accruals[0].amount_account == _jpy("80")
     assert swap.context.ledger.balance - plain.context.ledger.balance == _jpy("80")
+
+
+# --- S17・S18: 年末年始と、冬時間への戻りをまたぐ付与（D52 §3.4.4） --------------------------
+
+
+def test_s17_a_new_year_hold_skips_the_closed_trading_day() -> None:
+    """S17: USDJPY 買い 10,000 通貨、2019-12-31（火）16:00 入場、2020-01-03（金）10:00 決済
+    （ニューヨーク時刻）。カレンダーは `fx_ny17_oanda` 版 1 で、2020-01-01 は取引日単位の休場。
+
+    手計算: 付与 2 回。12-31 の終わり（標準時なので 22:00Z）の値 80 → 80 円、01-02 の終わり
+    （22:00Z）の値 240 → 240 円。合計 320 円。01-01 の終わりは数えない（値の版にも行が無い）。
+    """
+    repo = Path(__file__).resolve().parents[3]
+    calendar = load_calendar(repo / "configs" / "calendars" / "fx_ny17_oanda_v1.yaml")
+    closed = date(2020, 1, 1)
+    values = {date(2019, 12, 31): ("80", "-90"), date(2020, 1, 2): ("240", "-270")}
+    rows = _rows(date(2019, 12, 2), date(2020, 1, 31), values=values)
+    table = _table([row for row in rows if row.trade_date != closed])
+    entry, close = _at(2019, 12, 31, 21), _at(2020, 1, 3, 15)
+    plain, swap = _pair(
+        entry,
+        close + timedelta(hours=1),
+        table,
+        overrides={close - _FIFTEEN: _TAKE_PROFIT},
+        balance=_BALANCE_LONG_10000,
+        calendar=calendar,
+    )
+    _check_two_accruals(
+        plain,
+        swap,
+        entry=entry,
+        close=close,
+        expected=(
+            (_at(2019, 12, 31, 22), "2019-12-31", "80"),
+            (_at(2020, 1, 2, 22), "2020-01-02", "240"),
+        ),
+        total="320",
+    )
+
+
+def test_s18_a_hold_over_the_end_of_daylight_time_moves_the_rollover_by_one_hour() -> None:
+    """S18: USDJPY 買い 10,000 通貨、2019-11-01（金）16:00 入場、2019-11-05（火）10:00 決済
+    （ニューヨーク時刻）。2019-11-03（日）に冬時間へ戻る。
+
+    手計算: 付与 2 回。11-01 の終わり（夏時間なので 21:00Z）の値 80 → 80 円、11-04 の終わり
+    （標準時なので 22:00Z）の値 90 → 90 円。合計 170 円。土曜・日曜の終わりは数えない。
+    """
+    values = {date(2019, 11, 1): ("80", "-90"), date(2019, 11, 4): ("90", "-100")}
+    table = _table(_rows(date(2019, 10, 1), date(2019, 11, 29), values=values))
+    entry, close = _at(2019, 11, 1, 20), _at(2019, 11, 5, 15)
+    plain, swap = _pair(
+        entry,
+        close + timedelta(hours=1),
+        table,
+        overrides={close - _FIFTEEN: _TAKE_PROFIT},
+        balance=_BALANCE_LONG_10000,
+    )
+    _check_two_accruals(
+        plain,
+        swap,
+        entry=entry,
+        close=close,
+        expected=(
+            (_at(2019, 11, 1, 21), "2019-11-01", "80"),
+            (_at(2019, 11, 4, 22), "2019-11-04", "90"),
+        ),
+        total="170",
+    )
+
+
+def _check_two_accruals(
+    plain: RunOutput,
+    swap: RunOutput,
+    *,
+    entry: UtcTime,
+    close: UtcTime,
+    expected: Sequence[tuple[UtcTime, str, str]],
+    total: str,
+) -> None:
+    """買い 10,000 通貨の付与の時刻・値の日付・金額・回数と、決済の後の残高の差を確かめる。"""
+    assert plain.result.status is RunStatus.COMPLETED
+    assert swap.result.status is RunStatus.COMPLETED
+    (position,) = _positions(swap)
+    assert position.side is OrderSide.BUY
+    assert position.quantity.units == Decimal("10000")
+    assert position.opened_at.time == entry
+    (closing,) = [
+        row
+        for row in swap.rows(TraceTable.FILLS)
+        if isinstance(row, FillRecord) and row.fill_id == position.close_fill_id
+    ]
+    assert closing.processed_at.time == close
+    accruals = _accruals(swap)
+    assert [(row.rollover_at, row.table_date) for row in accruals] == [
+        (rollover, day) for rollover, day, _ in expected
+    ]
+    # 数量 10,000 なので、付与の金額（円）は値と同じ数になる。
+    assert [row.value for row in accruals] == [Decimal(value) for _, _, value in expected]
+    assert [row.amount_account for row in accruals] == [_jpy(value) for _, _, value in expected]
+    assert swap.context.ledger.balance - plain.context.ledger.balance == _jpy(total)
+    _same_except_swap(plain, swap)
 
 
 # --- S13・S14: 値の版の外の日替わり（run の失敗） ---------------------------------------------
