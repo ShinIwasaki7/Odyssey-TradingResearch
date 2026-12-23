@@ -12,7 +12,7 @@ permissions:
 
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
   scope:
@@ -64,7 +64,7 @@ jobs:
     needs: scope
     runs-on: ubuntu-latest
     strategy:
-      fail-fast: false
+      fail-fast: true
       matrix:
         shard: ${{ fromJSON(needs.scope.outputs.shards) }}
     env:
