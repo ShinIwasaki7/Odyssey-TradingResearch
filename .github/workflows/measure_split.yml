@@ -23,6 +23,11 @@ jobs:
           - { mode: alternate, count: 3, shard: 1 }
           - { mode: alternate, count: 3, shard: 2 }
           - { mode: alternate, count: 3, shard: 3 }
+          - { mode: weights, count: 3, shard: 1 }
+          - { mode: weights, count: 3, shard: 2 }
+          - { mode: weights, count: 3, shard: 3 }
+          - { mode: weights, count: 2, shard: 1 }
+          - { mode: weights, count: 2, shard: 2 }
     steps:
       - name: Check out
         uses: actions/checkout@v7
