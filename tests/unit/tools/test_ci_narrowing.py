@@ -39,6 +39,14 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
         (("research/a",), "feat/runner/x", "定型 PR ではない"),
         # 6 行目: 定型 PR が research/ の外を含む
         (("research/a", "configs/a.yaml"), "runner/prereg-x", "research/ の外"),
+        # 事前登録の定型 PR は、カードと一緒に configs/ の生成物も足す（D52 の決定 10）
+        (
+            ("configs/experiments/x.yaml", "configs/strategies/x.yaml", "research/hypotheses/x"),
+            "runner/prereg-x-v1",
+            "research/ の外",
+        ),
+        (("configs/experiments/x.yaml", "research/baselines/x"), "runner/baseline-x", "の外"),
+        (("research/a", "research_old/a"), "runner/exec", "research/ の外"),
         (("research/a", "docs/a.md"), "runner/exec", "research/ の外"),
         (("src/a.py",), "runner/x", "research/ の外"),
         # 7 行目: それ以外のパス
@@ -85,9 +93,16 @@ def test_a_change_only_under_docs_is_narrowed(branch: str) -> None:
 def test_a_routine_research_change_follows_the_switch(
     monkeypatch: pytest.MonkeyPatch, switch: bool
 ) -> None:
-    # 4 行目。実行器の止まりが main に入るまで（D52 の実装 PR 3b まで）は全部の実行のまま。
     monkeypatch.setattr(narrowing, "NARROW_ROUTINE_RESEARCH", switch)
     assert decide(("research/a", "research/b/c"), "runner/exec").narrow is switch
+
+
+@pytest.mark.parametrize("branch", ["runner/exec", "runner/report-x", "runner/cards-x"])
+def test_a_routine_change_only_under_research_is_narrowed(branch: str) -> None:
+    # 4 行目。本物の切り替えの値のまま確かめる（D52 の決定 2。実装 PR 3b で入れた）。
+    decision = decide(("research/a", "research/b/c"), branch)
+    assert decision.narrow
+    assert decision.reason == "定型 PR で、すべてのパスが research/ の下"
 
 
 # --- 絞った実行で走るテスト（第4.2節） -----------------------------------------------------
@@ -209,6 +224,28 @@ def test_a_docs_change_runs_only_the_tests_that_declare_it(repo: Path) -> None:
     assert "5 passed, 3 deselected" in output
 
 
+def test_a_routine_research_change_runs_only_the_tests_that_declare_it(repo: Path) -> None:
+    (repo / "tests/test_research.py").write_text(
+        'import pytest\npytestmark = pytest.mark.repo_inputs("research/")\ndef test_x(): ...\n',
+        encoding="utf-8",
+    )
+    _commit(repo)
+    (repo / "research/r.md").write_text("changed", encoding="utf-8")
+    _commit(repo)
+    code, output = _pytest(repo, "--narrow-to-changes=HEAD^1:runner/exec")
+    assert code == 0, output
+    assert (
+        "テストの範囲: 絞った実行"
+        "（理由: 定型 PR で、すべてのパスが research/ の下。変更のパス 1 件）"
+    ) in output
+    assert (
+        "選ばれたテストファイル: 2 件\n"
+        "  tests/architecture/test_always.py\n"
+        "  tests/test_research.py\n"
+    ) in output
+    assert "2 passed, 7 deselected" in output
+
+
 @pytest.mark.parametrize(
     ("changed", "option"),
     [
@@ -218,6 +255,8 @@ def test_a_docs_change_runs_only_the_tests_that_declare_it(repo: Path) -> None:
         ("docs/a.md", "--narrow-to-changes=no-such-commit:docs/x"),
         (None, "--narrow-to-changes=HEAD^1:docs/x"),
         ("research/r.md", "--narrow-to-changes=HEAD^1:docs/x"),
+        ("research/r.md", "--narrow-to-changes=no-such-commit:runner/exec"),
+        ("other.md", "--narrow-to-changes=HEAD^1:runner/exec"),  # research/ の外
     ],
 )
 def test_otherwise_every_test_runs(repo: Path, changed: str | None, option: str | None) -> None:
@@ -277,10 +316,11 @@ def _run_ci_step(tmp_path: Path, event: str, branch: str, gh: str) -> tuple[str,
         ("pull_request", "echo other; exit 1", "ラベルを読めなかった"),
     ],
 )
+@pytest.mark.parametrize("branch", ["docs/x", "runner/exec"])
 def test_ci_passes_no_argument_when_everything_must_run(
-    tmp_path: Path, event: str, gh: str, message: str
+    tmp_path: Path, event: str, gh: str, message: str, branch: str
 ) -> None:
-    output, narrow = _run_ci_step(tmp_path, event, "docs/x", gh)
+    output, narrow = _run_ci_step(tmp_path, event, branch, gh)
     assert message in output
     assert narrow == []
 

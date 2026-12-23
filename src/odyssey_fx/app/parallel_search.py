@@ -505,27 +505,59 @@ class _Parent:
 _INTERRUPTS: Final = frozenset({signal.SIGINT, signal.SIGTERM})
 
 
+def _already_stopping(signum: int, frame: FrameType | None) -> None:
+    """中断の扱いに入った後に重ねて届いた合図の受け手（何もしない。もう止めている）。"""
+    del signum, frame
+
+
+def _hold_further_interrupts() -> None:
+    """これから先の中断の合図で、子を止めて待つ処理が途中で抜けないようにする。
+
+    保留（`pthread_sigmask`）は呼んだスレッドにしか効かず、親に別のスレッドがあると OS は合図を
+    そちらへ届ける。受け手は必ず主スレッドで動くので、受け手の側を差し替える。Python の外で決めた
+    受け手（`getsignal` が None）は戻せないので差し替えない。呼ぶ前の受け手には
+    `run_variant_jobs` の終わりで戻す。
+    """
+    for signum in _INTERRUPTS:
+        if signal.getsignal(signum) is not None:
+            signal.signal(signum, _already_stopping)
+
+
 def _raise_interrupted(signum: int, frame: FrameType | None) -> None:
+    """`SIGTERM` の受け手。例外を出す前に差し替える（例外を受けるまでの間の 2 通目も覆う）。"""
     del frame
+    _hold_further_interrupts()
     raise _Interrupted(signum)
+
+
+def _holding_sigint(
+    handler: Callable[[int, FrameType | None], Any],
+) -> Callable[[int, FrameType | None], Any]:
+    """呼ぶ前の `SIGINT` の受け手を包み、それが `KeyboardInterrupt` を出すときだけ差し替える。"""
+
+    def _handle(signum: int, frame: FrameType | None) -> None:
+        try:
+            handler(signum, frame)
+        except KeyboardInterrupt:
+            _hold_further_interrupts()
+            raise
+
+    return _handle
 
 
 def _end_on_interrupt(parent: _Parent, stopped: _Interrupted | KeyboardInterrupt) -> None:
     """人間の中断（E6）: 子へ同じ合図を送って全員の終わりを待ち、`SIGTERM` なら親も終わる。
 
-    子の終わりを待つ間に重ねて届いた中断の合図は保留し、子が全員終わってから効かせる（親は
-    子を残して終わらない。D26 §3.4 の表の後の注記）。`SIGINT` は戻った後に呼び出し側が
-    `KeyboardInterrupt` を送出し直す。
+    重ねて届いた中断の合図でも、子を止めて待つ処理は途中で抜けない（親は子を残して終わらない。
+    D26 §3.4 の表の後の注記）。終わり方は、届いた合図のどちらかのもの（ふつうは最初の合図）で
+    ある。種類の違う中断が重なったときの終わり方の細部は決めない（D26 §0.5・§3.9 の 9）。
+    `SIGINT` は戻った後に呼び出し側が `KeyboardInterrupt` を送出し直す。
     """
+    _hold_further_interrupts()  # 受け手を通らずに出た `KeyboardInterrupt` のため（2 回目は同じ）
     signum = stopped.signum if isinstance(stopped, _Interrupted) else signal.SIGINT
-    previous_mask = signal.pthread_sigmask(signal.SIG_BLOCK, _INTERRUPTS)
-    try:
-        parent.interrupt(signum)
-        if signum == signal.SIGTERM:
-            signal.signal(signal.SIGTERM, signal.SIG_DFL)
-    finally:
-        signal.pthread_sigmask(signal.SIG_SETMASK, previous_mask)
+    parent.interrupt(signum)
     if signum == signal.SIGTERM:
+        signal.signal(signal.SIGTERM, signal.SIG_DFL)
         signal.raise_signal(signal.SIGTERM)
 
 
@@ -563,6 +595,8 @@ def run_variant_jobs(
     previous_sigint = signal.getsignal(signal.SIGINT)
     previous = signal.signal(signal.SIGTERM, _raise_interrupted)
     try:
+        if callable(previous_sigint):
+            signal.signal(signal.SIGINT, _holding_sigint(previous_sigint))
         try:
             for variant, job in jobs.items():
                 parent.poll_started()
@@ -614,7 +648,7 @@ def run_variant_jobs(
             raise
     finally:
         signal.signal(signal.SIGTERM, previous)
-        # 起動の後の受け手の戻しが、重ねて届いた中断で途中になっても、呼ぶ前の受け手で終わる。
+        # 包んだ受け手・中断の後の受け手を残さず、呼ぶ前の受け手で終わる。
         if previous_sigint is not None:
             signal.signal(signal.SIGINT, previous_sigint)
     if parent.failures:

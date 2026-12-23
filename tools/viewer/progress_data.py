@@ -372,6 +372,10 @@ class RunnerSummary:
     phase: GlobalPhase
     stop_reasons: tuple[str, ...]
     aws_launch_reasons: tuple[str, ...]
+    #: main の全部のテストの落ち・結果待ちで merge を控えている理由（`GlobalState.merge_hold`。
+    #: 控えていなければ `None`）と、新しい計算が実行記録の PR を待っているか（D33 の決定 23）。
+    merge_hold: str | None
+    launch_waits_record: bool
     mac_slots_used: int
     mac_slots_max: int
     aws_machines: int
@@ -689,6 +693,8 @@ def collect(paths: Paths, now: datetime, book: SeenBook | None) -> tuple[Snapsho
         phase=state.phase,
         stop_reasons=tuple(sorted({item.reason for item in state.stop_reasons()})),
         aws_launch_reasons=tuple(sorted({item.reason for item in state.aws_launch_reasons()})),
+        merge_hold=state.merge_hold(),
+        launch_waits_record=state.exec_pr is not None,
         mac_slots_used=slots,
         mac_slots_max=MAX_SLOTS,
         aws_machines=machines,

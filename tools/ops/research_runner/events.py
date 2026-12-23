@@ -33,6 +33,9 @@ EVENT_KINDS: Final = frozenset(
         "review_not",
         "review_deferred",
         "stop_new",
+        # main の実行の見張り（D33 第14.9節）: 止まり `MAIN_CI_FAILED` が外れた・待ちに入った。
+        "main_ci_released",
+        "main_ci_waited",
         # 止まりの問いの issue が無い（消された・移された）ので、同じ止まりを新しい issue で
         # 問い直した（新しい止まりではないので `stop_new` に数えない。後片付けの PR）。
         "stop_reasked",

@@ -37,6 +37,7 @@ __all__ = [
     "IdeatorOutput",
     "IssueGone",
     "MainCheckout",
+    "MainRun",
     "PrState",
     "PrepareFailed",
     "RunIdsUnreadable",
@@ -125,6 +126,25 @@ class PullStatus:
 
 
 @dataclass(frozen=True, slots=True)
+class MainRun:
+    """main への push で走った `ci.yml` の実行 1 本（D33 第14.5節）。走らせ直した実行は番号が
+    同じで、いちばん新しい試みの様子と結論を持つ。"""
+
+    #: 実行の番号（ワークフローごとの通し番号。新しさはこれで比べる。仮置き 18）。
+    number: int
+    #: 実行の識別子（`databaseId`。URL に出る数）。
+    identifier: int
+    status: str
+    #: 結論（終わっていなければ空）。
+    conclusion: str
+    #: 確かめた main のコミット（`headSha`）。
+    head: str
+    #: 最後に変わった時刻。終わった実行では、いちばん新しい試みが終わった時刻（D33 第14.5節）。
+    updated_at: str
+    url: str
+
+
+@dataclass(frozen=True, slots=True)
 class Comment:
     identifier: str
     body: str
@@ -155,6 +175,11 @@ class GitHub(Protocol):
         """main の規則の評価の記録（rule suites。直近 1 日）の、変更の後のコミット（`after_sha`）→
         結果（`pass`・`fail`・`bypass`）。読めなければ `ToolFailure`（D33 の決定 6・11、
         仮置き 6）。"""
+        ...
+
+    def main_runs(self) -> tuple[MainRun, ...]:
+        """main への push で走った `ci.yml` の実行の直近 50 本。問い合わせの失敗と、番号・版・
+        時刻などの欄が欠けた一覧は `ToolFailure`（D33 第14.5節・第14.6節の k5）。"""
         ...
 
     def rerun_checks(self, number: int) -> None: ...

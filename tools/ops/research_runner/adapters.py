@@ -40,6 +40,7 @@ from tools.ops.research_runner.ports import (
     Comment,
     IssueGone,
     MainCheckout,
+    MainRun,
     PrepareFailed,
     PrState,
     PullStatus,
@@ -47,6 +48,7 @@ from tools.ops.research_runner.ports import (
     RunIdsUnreadable,
 )
 from tools.ops.research_runner.resources import free_memory_from_vm_stat
+from tools.ops.research_runner.state import parse_time
 from tools.ops.runner_ci.model import GitSnapshot
 
 __all__ = [
@@ -441,6 +443,29 @@ def issue_gone(completed: subprocess.CompletedProcess[bytes], repository_url: st
     return str(found["repository_url"]).rstrip("/").lower() != repository_url.rstrip("/").lower()
 
 
+def _main_run(item: Mapping[str, Any]) -> MainRun:
+    """実行の一覧の 1 行。欄が欠けている・空なら `KeyError`・`ValueError`（読めない一覧として扱う。
+    終わったのに結論が空の行も、合格とも落ちとも読まない）。"""
+    values = {key: str(item[key] or "") for key in ("headSha", "status", "updatedAt", "url")}
+    conclusion = str(item.get("conclusion") or "").lower()
+    status = values["status"].lower()
+    missing = [key for key, value in values.items() if not value]
+    if status == "completed" and not conclusion:
+        missing.append("conclusion")
+    if missing:
+        raise ValueError(f"空の欄: {', '.join(missing)}")
+    parse_time(values["updatedAt"])  # 時刻として読めなければ `ValueError`
+    return MainRun(
+        number=int(item["number"]),
+        identifier=int(item["databaseId"]),
+        status=status,
+        conclusion=conclusion,
+        head=values["headSha"],
+        updated_at=values["updatedAt"],
+        url=values["url"],
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class GhGitHub:
     """`gh` の呼び出し（リポジトリは `repo` の origin）。"""
@@ -543,6 +568,26 @@ class GhGitHub:
             if sha and result:
                 found[sha] = result
         return found
+
+    def main_runs(self) -> tuple[MainRun, ...]:
+        out = self._gh(
+            "run",
+            "list",
+            "--workflow",
+            "ci.yml",
+            "--branch",
+            "main",
+            "--event",
+            "push",
+            "--json",
+            "databaseId,number,headSha,status,conclusion,createdAt,updatedAt,url",
+            "-L",
+            "50",
+        )
+        try:
+            return tuple(_main_run(item) for item in json.loads(out))
+        except (ValueError, KeyError, TypeError, AttributeError) as exc:
+            raise ToolFailure(f"main の実行の一覧の形が違う: {type(exc).__name__}: {exc}") from exc
 
     def rerun_checks(self, number: int) -> None:
         """PR の枝の直近の実行のうち、合格でも取り消しでもない終わった実行を走らせ直す。
