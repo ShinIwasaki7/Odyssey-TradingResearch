@@ -1,0 +1,177 @@
+schema_version: 3
+id: "a-20261223-uptrend-band-dip"
+mouth: ai
+created_at: "2026-12-23T08:50:47Z"
+title: "uptrend-band-dip"
+symbol: AUDJPY
+rule: "日足の終値が日足の単純移動平均（期間 60）を上回る局面に限り、四時間足の終値が四時間足のボリンジャーバンド（期間 20、倍率 K。1.5 か 2.0）の下側の帯を下回る状態に変わったら、戻しを待たずに成行で買う。損切りは、四時間足の終値から四時間足の ATR（期間 14、直近 56 本）の S 倍（2.0 か 3.0）だけ下に置き、保有中は四時間足の確定ごとに同じ作り方の水準へ損切りを有利な向きにだけ引き上げる。あわせて、四時間足の終値がボリンジャーバンドの中央の線を下回っている間だけ保有を続け、四時間足の確定で下回らなくなったら（平均まで戻ったら）成行で決済する。利確の水準は置かない。買いだけ。"
+strategy:
+  entry_policy: {kind: "IMMEDIATE"}
+  opportunity_validity: {bindings: []}
+  components:
+    - instance_id: "daily_sma"
+      component: "sma"
+      component_version: 1
+      inputs:
+        prices:
+          - "market:AUDJPY/1d_ny17/bid:CLOSE"
+      parameters:
+        period: {type: "INT", value: 60}
+      triggers:
+        - {name: "d1", when: "bar_close", series: "AUDJPY/1d_ny17/bid"}
+    - instance_id: "daily_above_sma"
+      component: "price_compare"
+      component_version: 2
+      inputs:
+        left:
+          - "market:AUDJPY/1d_ny17/bid:CLOSE"
+        right:
+          - "output:daily_sma.value"
+      parameters:
+        operator: {type: "STR", value: "GT"}
+      triggers:
+        - {name: "d1", when: "bar_close", series: "AUDJPY/1d_ny17/bid"}
+    - instance_id: "no_short"
+      component: "constant_condition"
+      component_version: 1
+      parameters:
+        value: {type: "BOOL", value: false}
+      triggers:
+        - {name: "d1", when: "bar_close", series: "AUDJPY/1d_ny17/bid"}
+    - instance_id: "market_state"
+      component: "permission_from_condition"
+      component_version: 2
+      inputs:
+        long_allowed:
+          - "output:daily_above_sma.condition"
+        short_allowed:
+          - "output:no_short.condition"
+      triggers:
+        - {name: "d1", when: "bar_close", series: "AUDJPY/1d_ny17/bid"}
+    - instance_id: "h4_bands"
+      component: "bollinger_bands"
+      component_version: 1
+      inputs:
+        prices:
+          - "market:AUDJPY/4h_ny17/bid:CLOSE"
+      parameters:
+        period: {type: "INT", value: 20}
+        multiplier: {type: "FLOAT", value: 1.5}
+      triggers:
+        - {name: "h4", when: "bar_close", series: "AUDJPY/4h_ny17/bid"}
+    - instance_id: "h4_atr"
+      component: "atr"
+      component_version: 1
+      inputs:
+        highs:
+          - "market:AUDJPY/4h_ny17/bid:HIGH"
+        lows:
+          - "market:AUDJPY/4h_ny17/bid:LOW"
+        closes:
+          - "market:AUDJPY/4h_ny17/bid:CLOSE"
+      parameters:
+        period: {type: "INT", value: 14}
+        window_bars: {type: "INT", value: 56}
+      triggers:
+        - {name: "h4", when: "bar_close", series: "AUDJPY/4h_ny17/bid"}
+    - instance_id: "stop_level"
+      component: "buffered_level"
+      component_version: 1
+      inputs:
+        level:
+          - "market:AUDJPY/4h_ny17/bid:CLOSE"
+        offset:
+          - "output:h4_atr.value"
+      parameters:
+        multiplier: {type: "FLOAT", value: 2.0}
+        side: {type: "STR", value: "BELOW"}
+      triggers:
+        - {name: "h4", when: "bar_close", series: "AUDJPY/4h_ny17/bid"}
+    - instance_id: "below_middle"
+      component: "price_compare"
+      component_version: 1
+      inputs:
+        left:
+          - "market:AUDJPY/4h_ny17/bid:CLOSE"
+        right:
+          - "output:h4_bands.middle"
+      parameters:
+        operator: {type: "STR", value: "LT"}
+      triggers:
+        - {name: "h4", when: "bar_close", series: "AUDJPY/4h_ny17/bid"}
+    - instance_id: "entry_trigger"
+      component: "breakout_trigger"
+      component_version: 1
+      inputs:
+        price:
+          - "output:h4_bands.lower"
+        level:
+          - "market:AUDJPY/4h_ny17/bid:CLOSE"
+      parameters:
+        direction: {type: "STR", value: "LONG"}
+      triggers:
+        - {name: "h4", when: "bar_close", series: "AUDJPY/4h_ny17/bid"}
+    - instance_id: "entry_order"
+      component: "market_order_intent"
+      component_version: 1
+      inputs:
+        opportunity:
+          - "output:entry_trigger.opportunity"
+      triggers:
+        - {name: "opp", when: "input_event", input_name: "opportunity"}
+    - instance_id: "initial_stop"
+      component: "level_stop_loss"
+      component_version: 1
+      inputs:
+        opportunity:
+          - "output:entry_trigger.opportunity"
+        level:
+          - "output:stop_level.level"
+      triggers:
+        - {name: "opp", when: "input_event", input_name: "opportunity"}
+    - instance_id: "exit"
+      component: "trailing_stop_with_exit"
+      component_version: 1
+      inputs:
+        position:
+          - "runtime:POSITION"
+        level:
+          - "output:stop_level.level"
+        hold:
+          - "output:below_middle.condition"
+      triggers:
+        - {name: "h4", when: "bar_close", series: "AUDJPY/4h_ny17/bid"}
+  roles:
+    market_state: "market_state.permission"
+    trigger: "entry_trigger.opportunity"
+    order: "entry_order.intent"
+    protection: "initial_stop.protection"
+    exit: "exit.action"
+  opportunity_concurrency:
+    max_active: 1
+    on_new_trigger: "KEEP_EXISTING"
+    on_order_accepted: "KEEP_OTHERS"
+grid:
+  axes:
+    - {instance: "h4_bands", parameter: "multiplier", values: [1.5, 2.0]}
+    - {instance: "stop_level", parameter: "multiplier", values: [2.0, 3.0]}
+prediction: "日足が上向きの局面の急な下げだけを買うので取引は多くない。勝率は高めで、一件あたりの勝ちは平均までの戻りの幅に限られる。上昇の局面では戻りが早く勝ちが多く、上昇が終わって下げに変わる時期に損切りまで行く負けがまとまる。帯の倍率の大きい側では取引が減って戻りの幅が大きくなり、損切りの倍率の大きい側では勝率が上がるが一件あたりの負けが大きくなる。"
+inspiration: "過去のカードの比較表と分析メモで、一時間足の逆張りは近い損切りで費用の割合が重く、谷や帯を取り戻してから買う合図に力が見えなかったという読みと、部品のカタログから。日足の上向きの流れの中に絞り、四時間足で戻しを待たずに買い、遠い損切りを置く形にした。ボリンジャーバンドの下側の帯を終値と比べて入場の合図にし、中央の線を保有の条件に使う接続は既存の宣言に無い。"
+evidence_estimate: {frequency_band: MEDIUM, reaches_floor: LIKELY}
+favored_regimes: ["UP_HIGH", "UP_LOW"]
+read_scope:
+  - "rules/d25_3_1.md"
+  - "rules/d25_3_9.md"
+  - "rules/research_policy_v6.yaml"
+  - "catalog/components.json"
+  - "records/configs/strategies/strategy_b_v1.yaml"
+  - "records/research/hypotheses/queue/a-20261222-h4-stretch-fade.yaml"
+  - "records/research/hypotheses/done/a-20261215-keltner-low-revert.yaml"
+  - "records/research/hypotheses/done/h-20261117-daily-up-dip-turn.yaml"
+  - "analysis/c_a20261215_keltner_low_revert_eurusd/v2/comparison.md"
+  - "analysis/c_a20261215_swing_low_reclaim_audusd/v1/analysis_memo.md"
+rationale:
+  counterparty: "上昇の流れに借り入れを使って乗っていた参加者が、急な下げで証拠金や損失の限度に触れ、建玉を閉じさせられて反対側になる。値段の見通しではなく限度を守ることが目的なので、短い間に売りが集中し、行き過ぎた安い値段でも売りを受け入れる。"
+  persistence: "急な下げの途中で買う側は、それが流れの終わりだったときに大きな負けを受けるので、危険を引き受ける対価が残る。下げの最中は多くの参加者が同じ限度に縛られて買い向かう余力を失い、借り入れで流れに乗る参加者は上昇のたびに新しく増えるため、投げ売りも繰り返される。"
+  falsification: "日足が上向きの局面でも、帯の下まで売られた後の値動きが平均へ戻るより下げの続きに偏り、費用を引く前の損益が正にならないとき、または上昇の局面でも負けが続くときは、限度に迫られた売りが値段を行き過ぎさせるという理由が当たっていない。"
+idea_kind: MEAN_REVERSION
