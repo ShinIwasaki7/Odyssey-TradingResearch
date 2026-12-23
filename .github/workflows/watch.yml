@@ -1,0 +1,30 @@
+name: Watch
+
+# 計測だけ（main に入れない）。開き直しの出来事のときは、台が走り始めて 30 秒後に、その実行を取り消す。
+on:
+  pull_request:
+
+permissions:
+  actions: write
+  checks: read
+  contents: read
+  pull-requests: read
+  statuses: read
+
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.1.0
+        with:
+          enable-cache: true
+      - run: uv python install 3.12.13 && uv sync --frozen
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          PYTHONPATH: .
+        run: >-
+          uv run --frozen python .github/measure_split/watch.py
+          ${{ github.event.pull_request.number }}
+          "$(cat .github/measure_split/watch_seconds.txt)"
+          ${{ github.event.action == 'reopened' && 'cancel' || 'no' }}

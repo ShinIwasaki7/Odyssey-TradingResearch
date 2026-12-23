@@ -79,7 +79,7 @@ jobs:
             sleep 20
             exit 1
           fi
-          sleep 120
+          if [ "$SCENARIO" = wait ]; then sleep 900; else sleep 120; fi
       - uses: actions/checkout@v7
         if: needs.scope.outputs.scenario == 'full'
         with:
