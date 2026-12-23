@@ -1,87 +1,115 @@
 name: CI
 
-# 枝への push では main だけで走らせる（人間の決定 2026-12-02「絞り込み + 止まりの検知（推奨）」の
-# 絞り込み。D25 §6.4 の【2026-12-02 注記】）。main 以外の枝は PR（pull_request）でだけ走る。
-# 枝の指定なしの push と pull_request の両方で起動すると、取り消しの組（下の concurrency。push は
-# refs/heads/<枝>、PR は refs/pull/<番号>/merge）が別れて、PR の 1 回の push で同じ名前の検査が
-# 2 本走り、push 側の古い失敗が PR の merge を止めることがあった（通しの確かめの PR #210）。
-# PR の無い枝では CI は走らない。
+# 計測だけの形（main に入れない）。本番に近い形: 範囲を決める係・静的検査・台 3 つ・まとめ役。
+# 場面は .github/measure_split/scenario.txt で選ぶ。full だけが本物のテストを走らせ、ほかは待つだけ。
 on:
-  push:
-    branches: [main]
   pull_request:
 
-# 取り消しは PR の実行だけ（同じ PR の新しい実行が、走っている古い実行を取り消す）。main への push の
-# 実行は次の push で取り消さない（D52 の決定 11）。main で実行中の 1 本は最後まで走り、待ちは
-# いちばん新しい 1 本だけが残る（古い待ちは GitHub が取り消す）。
+permissions:
+  contents: read
+  issues: read
+  pull-requests: read
+
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: true
 
 jobs:
-  checks:
-    name: lint / types / imports / tests
+  scope:
+    name: scope
     runs-on: ubuntu-latest
+    outputs:
+      scenario: ${{ steps.pick.outputs.scenario }}
+      shards: ${{ steps.pick.outputs.shards }}
     steps:
-      # 取り出しは 2 世代。PR では、取り出す merge 用のコミットの最初の親が「PR を重ねる先の
-      # main」になる（main への push では 1 つ前の main）。部品の契約の指紋の固定の一覧の今ある行が
-      # その main から変わっていないことを試験が比べるため（D49 §8.2 の仮置き 1 = B。
-      # tests/unit/strategy/test_component_guards.py）。検査の後に main が進んでも答えは変わらない。
-      - name: Check out
-        uses: actions/checkout@v7
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 2
-
-      - name: Set up uv
-        uses: astral-sh/setup-uv@v10.1.0
+      - uses: astral-sh/setup-uv@v10.1.0
         with:
           enable-cache: true
-
-      - name: Install Python 3.12.13
-        run: uv python install 3.12.13
-
-      - name: Sync dependencies
-        run: uv sync --frozen
-
-      - name: ruff check
-        run: uv run ruff check .
-
-      - name: ruff format --check
-        run: uv run ruff format --check .
-
-      - name: mypy
-        run: uv run mypy
-
-      - name: import contracts
-        run: uv run lint-imports
-
-      # テストは 4 並列で走らせる（D52 第3節）。並列の道具（pytest-xdist・execnet）は CI のこの段だけで
-      # 重ね、uv.lock と開発用の依存には足さない（足すと以後の run の識別子がすべて変わる。D52 の
-      # 決定 1）。配り方はファイル単位（loadfile）。働き手の数 4 は機械の CPU の数に合わせた固定の値
-      # なので、CPU の数を毎回ログに出す。
-      #
-      # 文書だけの PR と、research/ だけを変える実行器の定型 PR では、変えたパスを読むと申告したテストと
-      # 構造のテストだけを走らせる（D52 第4節）。
-      # 絞るかどうかは、取り出した merge 用のコミットの最初の親（HEAD^1）との差分と枝の名前から、
-      # リポジトリの直下の conftest.py が決める。main への push、ラベル ci-full の付いた PR、ラベルを
-      # 読めなかった PR では引数を渡さず、必ず全部の実行にする。ラベルは PR を開いた後に付くので、
-      # 出来事の中身ではなく、その時点のものを問い合わせて読む（D52 の仮置き 23）。
-      - name: pytest
+      - run: uv python install 3.12.13
+      - name: decide
         env:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           PR_BRANCH: ${{ github.head_ref }}
+          PYTHONPATH: .
         run: |
-          echo "CPU の数: $(nproc)"
-          narrow=()
-          if [ "$GITHUB_EVENT_NAME" != "pull_request" ]; then
-            echo "全部の実行にする: PR の実行ではない（${GITHUB_EVENT_NAME}）"
-          elif ! labels=$(gh api "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/labels?per_page=100" --jq '.[].name'); then
-            echo "全部の実行にする: PR のラベルを読めなかった"
-          elif grep -qxF "ci-full" <<< "$labels"; then
-            echo "全部の実行にする: PR にラベル ci-full が付いている"
-          else
-            echo "PR にラベル ci-full は付いていない。変更の範囲で決める"
-            narrow=("--narrow-to-changes=HEAD^1:$PR_BRANCH")
+          gh api "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/labels?per_page=100" --jq '.[].name'
+          uv run --no-project --python 3.12.13 python .github/measure_split/scope.py
+      - name: pick
+        id: pick
+        run: |
+          echo "scenario=$(cat .github/measure_split/scenario.txt)" >> "$GITHUB_OUTPUT"
+          echo "shards=[1,2,3]" >> "$GITHUB_OUTPUT"
+
+  static:
+    name: lint / types / imports
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.1.0
+        with:
+          enable-cache: true
+      - run: uv python install 3.12.13
+      - run: uv sync --frozen
+      - run: uv run ruff check .
+      - run: uv run ruff format --check .
+      - run: uv run mypy
+      - run: uv run lint-imports
+
+  tests:
+    name: tests (${{ matrix.shard }}/3)
+    needs: scope
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.scope.outputs.shards) }}
+    env:
+      SCENARIO: ${{ needs.scope.outputs.scenario }}
+      SHARD: ${{ matrix.shard }}
+    steps:
+      # 待つだけの場面。fail は、1 回目の試みだけ、1 台目が 20 秒で落ち、ほかは 120 秒走る。
+      - name: wait only
+        if: needs.scope.outputs.scenario != 'full'
+        run: |
+          if [ "$SCENARIO" = fail ] && [ "$SHARD" = 1 ] && [ "$GITHUB_RUN_ATTEMPT" = 1 ]; then
+            sleep 20
+            exit 1
           fi
-          uv run --frozen --with pytest-xdist==3.9.0 --with execnet==2.1.2 pytest -n 4 --dist loadfile --durations=25 "${narrow[@]}"
+          sleep 120
+      - uses: actions/checkout@v7
+        if: needs.scope.outputs.scenario == 'full'
+        with:
+          fetch-depth: 2
+      - uses: astral-sh/setup-uv@v10.1.0
+        if: needs.scope.outputs.scenario == 'full'
+        with:
+          enable-cache: true
+      - name: pytest
+        if: needs.scope.outputs.scenario == 'full'
+        run: |
+          uv python install 3.12.13
+          uv sync --frozen
+          grep -m1 'model name' /proc/cpuinfo
+          uv run --frozen python .github/measure_split/split.py weights 3 "$SHARD" > "$RUNNER_TEMP/files.txt"
+          mapfile -t files < "$RUNNER_TEMP/files.txt"
+          uv run --frozen --with pytest-xdist==3.9.0 --with execnet==2.1.2 pytest -n 4 --dist loadfile --durations=25 "${files[@]}"
+
+  checks:
+    name: lint / types / imports / tests
+    needs: [scope, static, tests]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: every job succeeded
+        env:
+          SCOPE: ${{ needs.scope.result }}
+          STATIC: ${{ needs.static.result }}
+          TESTS: ${{ needs.tests.result }}
+        run: |
+          echo "scope=$SCOPE static=$STATIC tests=$TESTS"
+          [ "$SCOPE" = success ] && [ "$STATIC" = success ] && [ "$TESTS" = success ]
