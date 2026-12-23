@@ -14,6 +14,7 @@ items:
       spec_go: "2026-12-22"
       pr_merged: "2026-12-22"
     questions: 14
+    answer_rounds: 4
     requests:
       - source: human
         source_id: 2026-12-22_d49_first_components/answers_2026-12-22_verbatim.md
@@ -30,6 +31,7 @@ items:
       spec_go: "2026-12-22"
       pr_merged: "2026-12-22"
     questions: 22
+    answer_rounds: 5
     requests:
       - source: human
         source_id: 2026-12-22_d49_first_components/answers_2026-12-22_verbatim.md
@@ -45,6 +47,7 @@ items:
       spec_go: "2026-12-22"
       pr_merged: "2026-12-22"
     questions: 20
+    answer_rounds: 4
     requests:
       - source: human
         source_id: 2026-12-22_d49_first_components/answers_2026-12-22_verbatim.md
@@ -60,6 +63,7 @@ items:
       spec_go: "2026-12-22"
       pr_merged: "2026-12-22"
     questions: 19
+    answer_rounds: 6
     requests:
       - source: human
         source_id: 2026-12-22_d49_first_components_spec/answers_2026-12-22_verbatim.md

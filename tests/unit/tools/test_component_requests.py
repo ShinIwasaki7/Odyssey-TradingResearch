@@ -115,6 +115,17 @@ def test_counts_use_distinct_source_ids_and_combined_items() -> None:
     assert requests.count(requests.item("R-0003")) == 3
 
 
+def test_the_question_count_and_the_answer_rounds_are_separate_optional_numbers() -> None:
+    """問いの件数と答えた回数は別の欄で、片方だけでも、どちらも無くても通る（決定 D49-14）。"""
+    data = _sample()
+    data["items"][0] |= {"questions": 9, "answer_rounds": 3}
+    data["items"][1]["questions"] = 2
+    data["items"][2]["answer_rounds"] = 0
+    requests = _ok(data)
+    read = [(item.questions, item.answer_rounds) for item in requests.items[:4]]
+    assert read == [(9, 3), (2, None), (None, 0), (None, None)]
+
+
 def test_a_checked_item_cannot_be_changed_afterwards() -> None:
     """検査に通った一覧の項目は、日付も含めて後から書き換えられない（凍結した型の中身を
     可変のまま公開しない。PR #525 の Codex 1 巡目の指摘）。"""
@@ -194,6 +205,12 @@ def _broken(change: str) -> dict[str, Any]:
         data["items"][6].pop("declined_reason")
     elif change == "questions":
         first["questions"] = -1
+    elif change == "answer_rounds":
+        first["answer_rounds"] = -1
+    elif change == "answer_rounds_bool":
+        first["answer_rounds"] = True
+    elif change == "answer_rounds_null":
+        first["answer_rounds"] = None
     elif change == "version":
         data["schema_version"] = 2
     return data
@@ -222,6 +239,9 @@ def _broken(change: str) -> dict[str, Any]:
         "combined_chain",
         "declined_reason",
         "questions",
+        "answer_rounds",
+        "answer_rounds_bool",
+        "answer_rounds_null",
         "version",
     ],
 )
