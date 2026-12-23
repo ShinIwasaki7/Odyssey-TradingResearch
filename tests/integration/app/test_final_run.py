@@ -340,6 +340,27 @@ def env(tmp_path_factory: pytest.TempPathFactory) -> Iterator[_Env]:
         )
 
 
+@dataclass(frozen=True, slots=True)
+class _FinishedRun:
+    """手つかずの写しの上で終えた最終検証（読むだけ。書き換えない）。"""
+
+    root: Path
+    directory: Path
+    outcome: FinalValidationOutcome
+
+
+@pytest.fixture(scope="module")
+def v4_run(env: _Env, tmp_path_factory: pytest.TempPathFactory) -> _FinishedRun:
+    """版 4 以下の候補の最終検証を 1 回だけ走らせた結果（D52 §3.4.2）。
+
+    受入テスト 1 と、版 5 の候補の比べのテスト（版 4 の側）が同じ結果を読む。
+    """
+    root, directory = _pristine_copy(env, tmp_path_factory.mktemp("final-run-v4"), "v4")
+    return _FinishedRun(
+        root=root, directory=directory, outcome=_validate_copy(root, directory, env.facts)
+    )
+
+
 def _int(value: int | None) -> int:
     assert value is not None
     return value
@@ -418,13 +439,14 @@ def test_a_wrong_digest_on_a_record_that_shares_its_run_is_caught(
     assert not final_directory(directory, 1).exists()
 
 
-def test_1_the_production_run_validates_with_the_sealed_reads(env: _Env, tmp_path: Path) -> None:
+def test_1_the_production_run_validates_with_the_sealed_reads(v4_run: _FinishedRun) -> None:
     """受入テスト 1 を本番の run で: 消費・両組の run と評価・記録・台帳。予測 RunId が一致する。"""
-    final_out = tmp_path / "final_out"
-    outcome = _validate(env, final_out)
+    final_out = v4_run.root / "final_out"
+    outcome = v4_run.outcome
     assert outcome.exit_code == EXIT_OK, (outcome.detail, outcome.lines)
-    record = json.loads((final_directory(env.directory, 1) / "final_evaluation.json").read_text())
-    permit = json.loads((final_directory(env.directory, 1) / "permit.json").read_text())
+    final = final_directory(v4_run.directory, 1)
+    record = json.loads((final / "final_evaluation.json").read_text())
+    permit = json.loads((final / "permit.json").read_text())
     repository = FileSystemResultRepository(root=final_out)
     for variant in VARIANTS:
         block = record["variants"][variant.value]
@@ -438,7 +460,8 @@ def test_1_the_production_run_validates_with_the_sealed_reads(env: _Env, tmp_pat
         )
         raw = json.loads((final_out / "runs" / block["run_id"] / "manifest.json").read_text())
         assert "sealed_reads" in json.loads(raw["config"])
-    assert [row.result.value for row in read_final_ledger(env.workspace.repo).rows] == ["COMPLETED"]
+    ledger = read_final_ledger(v4_run.root / "repo")
+    assert [row.result.value for row in ledger.rows] == ["COMPLETED"]
 
 
 # --- 研究ポリシー第 5 版を指す候補の本番の run（D09 §9.10.16。FV5-T4・FV5-T7）-----------------
@@ -488,7 +511,7 @@ def _validate_copy(root: Path, directory: Path, facts: CandidateFacts) -> FinalV
 
 
 def test_fv5_t4_t7_a_v5_candidate_runs_as_a_v4_one_and_judges_the_run_trades(
-    env: _Env, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    env: _Env, v4_run: _FinishedRun, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """FV5-T7: 実行設定・予測 RunId・消費の対象・読む並びは版 4 以下の候補と同じ作り方（封印の
     読みと run が増えない）。FV5-T4 の本番の側: PROFIT_FACTOR の取引の集合は run の完了取引と run の
@@ -507,9 +530,8 @@ def test_fv5_t4_t7_a_v5_candidate_runs_as_a_v4_one_and_judges_the_run_trades(
         standard=rule,
         requirements=Paired.build(lambda variant: rule.sufficiency.classes[0]),
     )
-    root4, directory4 = _pristine_copy(env, tmp_path, "v4")
+    root4, directory4, outcome4 = v4_run.root, v4_run.directory, v4_run.outcome
     root5, directory5 = _pristine_copy(env, tmp_path, "v5")
-    outcome4 = _validate_copy(root4, directory4, env.facts)
     outcome5 = _validate_copy(root5, directory5, v5_facts)
     assert outcome4.exit_code == EXIT_OK, (outcome4.detail, outcome4.lines)
     assert outcome5.exit_code == EXIT_OK, (outcome5.detail, outcome5.lines)
