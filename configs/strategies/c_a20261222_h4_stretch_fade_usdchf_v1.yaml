@@ -1,0 +1,134 @@
+# generated-by: research_runner card=a-20261222-h4-stretch-fade card_sha256=5e071657eb3d46b13cf3c5d14096687d56a8a39909ef1e8d2b0f4cba73f13f26 generator=e9c88ec9f463fa204106e7c421a1b46c13c3770a94b9099215fba6888d6c814d
+# 順 11 の実行器が仮説カード a-20261222-h4-stretch-fade から生成した戦略の宣言（D25 §3.8）。
+# 手で直さない（CI がカードから作り直してバイト単位で一致を確かめる。D25 §3.4）。
+# 成績の数値を書かない。
+
+schema_version: 1
+strategy_id: "c_a20261222_h4_stretch_fade_usdchf"
+version: 1
+entry_policy:
+  kind: "IMMEDIATE"
+opportunity_validity:
+  bindings: []
+components:
+  - instance_id: "h4_ema"
+    component: "ema"
+    component_version: 1
+    inputs:
+      prices: ["market:USDCHF/4h_ny17/bid:CLOSE"]
+    parameters:
+      period:
+        type: "INT"
+        value: 20
+      window_bars:
+        type: "INT"
+        value: 160
+    triggers:
+      - name: "h4"
+        when: "bar_close"
+        series: "USDCHF/4h_ny17/bid"
+  - instance_id: "h4_atr"
+    component: "atr"
+    component_version: 1
+    inputs:
+      highs: ["market:USDCHF/4h_ny17/bid:HIGH"]
+      lows: ["market:USDCHF/4h_ny17/bid:LOW"]
+      closes: ["market:USDCHF/4h_ny17/bid:CLOSE"]
+    parameters:
+      period:
+        type: "INT"
+        value: 20
+      window_bars:
+        type: "INT"
+        value: 80
+    triggers:
+      - name: "h4"
+        when: "bar_close"
+        series: "USDCHF/4h_ny17/bid"
+  - instance_id: "level_above"
+    component: "buffered_level"
+    component_version: 1
+    inputs:
+      level: ["market:USDCHF/4h_ny17/bid:CLOSE"]
+      offset: ["output:h4_atr.value"]
+    parameters:
+      multiplier:
+        type: "FLOAT"
+        value: 3.0
+      side:
+        type: "STR"
+        value: "ABOVE"
+    triggers:
+      - name: "h4"
+        when: "bar_close"
+        series: "USDCHF/4h_ny17/bid"
+  - instance_id: "level_below"
+    component: "buffered_level"
+    component_version: 1
+    inputs:
+      level: ["market:USDCHF/4h_ny17/bid:CLOSE"]
+      offset: ["output:h4_atr.value"]
+    parameters:
+      multiplier:
+        type: "FLOAT"
+        value: 3.0
+      side:
+        type: "STR"
+        value: "BELOW"
+    triggers:
+      - name: "h4"
+        when: "bar_close"
+        series: "USDCHF/4h_ny17/bid"
+  - instance_id: "entry_trigger"
+    component: "breakout_trigger"
+    component_version: 3
+    inputs:
+      price: ["output:h4_ema.value"]
+      upper: ["output:level_above.level"]
+      lower: ["output:level_below.level"]
+    triggers:
+      - name: "h4"
+        when: "bar_close"
+        series: "USDCHF/4h_ny17/bid"
+  - instance_id: "entry_order"
+    component: "market_order_intent"
+    component_version: 1
+    inputs:
+      opportunity: ["output:entry_trigger.opportunity"]
+    triggers:
+      - name: "opp"
+        when: "input_event"
+        input_name: "opportunity"
+  - instance_id: "initial_stop"
+    component: "level_stop_loss"
+    component_version: 3
+    inputs:
+      opportunity: ["output:entry_trigger.opportunity"]
+      long_level: ["output:level_below.level"]
+      short_level: ["output:level_above.level"]
+    triggers:
+      - name: "opp"
+        when: "input_event"
+        input_name: "opportunity"
+  - instance_id: "take_profit"
+    component: "fixed_rr_take_profit"
+    component_version: 1
+    inputs:
+      position: ["runtime:POSITION"]
+    parameters:
+      reward_risk:
+        type: "FLOAT"
+        value: 0.5
+    triggers:
+      - name: "filled"
+        when: "runtime_event"
+        event: "POSITION_OPENED"
+roles:
+  trigger: "entry_trigger.opportunity"
+  order: "entry_order.intent"
+  protection: "initial_stop.protection"
+  exit: "take_profit.action"
+opportunity_concurrency:
+  max_active: 1
+  on_new_trigger: "KEEP_EXISTING"
+  on_order_accepted: "KEEP_OTHERS"
