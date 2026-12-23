@@ -2,17 +2,26 @@
 
 T02 の人工データの作業場（`tests/fixtures/acceptance/t02_workspace.py`）で検証戦略 B の 2 試行の
 探索の実験を 1 回走らせ（研究履歴の成果物）、2024 年以降の封印の区分の partition を持つ人工の
-snapshot（標準・候補の 2 組。足は T02 の人工の値の表から作る。**実データではない**。D09 §9.8 の
-例外）を置き、一時の bare リポジトリを origin にして、本番の最終検証の run
-（`app.final_run.RecordedFinalRunner`）で段 1〜段 5 を通す。
+snapshot（標準・候補の 2 組。足は、取引が起きる人工の値の表 `tests/fixtures/final_trades.py`
+から作る。D55 第3節。**実データではない**。D09 §9.8 の例外）を置き、一時の bare リポジトリを
+origin にして、本番の最終検証の run（`app.final_run.RecordedFinalRunner`）で段 1〜段 5 を通す。
 
-確かめること（成績・指標の値は読まない。終了コード・理由の識別子・識別子・件数だけ）:
+確かめること（成績・指標の値は読まない。終了コード・理由の識別子・識別子・件数だけ。人工の run の
+損益とスワップの額は、0 でないことだけを見る。D55 の決定 7）:
 
 - 段 2 (f): 研究履歴の成果物から選定と判定を計算し直し、最終検証に進める試行を返す。成果物を
   書き換えると `RECOMPUTATION_MISMATCH`（何も書かない）。
 - 段 2 (g): 組ごとの `RunConfig` は封印の並び（`sealed_reads`）を持ち、予測 `RunId` が実際の run と
   一致する（検査 P4F）。run manifest に並びが書かれる（D06 v1.18 案 §9.3）。
 - 段 5: 両組の run と評価が `<out>/runs/<run_id>/` に書かれ、最終検証の記録と台帳の行が書かれる。
+- どの run でも、完了した取引と仮決済が 1 件以上起きる（D55 第4節）。額そのものの正しさは単体の
+  テスト（`test_swap_accrual.py`・`test_final_validation_v5.py`）が守る。
+- **前の区分の守りの受け持ち**（D55 の決定 6）: 取引があるのは、封印の 2 つの区分のうち後の区分
+  （取得の開始の後）だけである。前の区分の足の読み落としは、形によって受け持つ所が違う。run に
+  渡し忘れる形と 0 本で読む形は、道具が止まり、終了コード 0 の確かめで落ちる。戦略にだけ見えない
+  形は、日足の平均に要る 60 本（約半分が前の区分にある）がそろわず取引が 0 件になり、「1 件以上」の
+  確かめで落ちる。スワップの値の読み方は `tests/unit/app/test_final_swap.py` が両方の区分の週で
+  受け持つ。
 
 人工データの探索は判定が「満たす」にならないので、候補の事実（判定の値）だけを人工の
 `MEETS_STANDARD` にする（`_Candidates`）。再計算は記録された結末記録と照合する（書き換えない）。
@@ -24,9 +33,10 @@ import dataclasses
 import hashlib
 import json
 import shutil
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, replace
 from datetime import date
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -45,14 +55,18 @@ from odyssey_fx.app.final_validation import (
 )
 from odyssey_fx.app.final_validation_records import final_directory, read_final_ledger
 from odyssey_fx.app.swap_sealed import SealedSwapAccepted, accept_sealed_swap
+from odyssey_fx.backtest.domain.positions import PositionStatus
 from odyssey_fx.backtest.trace.manifest import RunManifest
+from odyssey_fx.backtest.trace.recorder import TraceTable
+from odyssey_fx.backtest.trace.result import BacktestResult
 from odyssey_fx.common.ids import RunId
 from odyssey_fx.common.refs import ContentDigest
 from odyssey_fx.common.time import Interval, UtcTime
 from odyssey_fx.evaluation.adapters.fs_store import FileSystemResultRepository
+from odyssey_fx.evaluation.application.ports import ColumnValueKind, TraceColumnSpec
 from odyssey_fx.evaluation.domain.final_validation import WINDOW_START, FinalReason
 from odyssey_fx.evaluation.domain.search import SearchVerdict
-from odyssey_fx.evaluation.domain.variant import VARIANTS, Paired
+from odyssey_fx.evaluation.domain.variant import VARIANTS, Paired, Variant
 from odyssey_fx.marketdata.adapters.parquet_store import ParquetSnapshotStore
 from odyssey_fx.marketdata.application.partition_digest import partition_digest_hex
 from odyssey_fx.marketdata.domain.access import (
@@ -82,6 +96,7 @@ from tests.fixtures.evaluation.research_policies import (
     write_policy,
 )
 from tests.fixtures.evaluation.search_experiments import TWO_FOLD_SPLIT, write_search_experiment
+from tests.fixtures.final_trades import sealed_bars
 from tests.fixtures.final_validation import (
     forward_rules_config,
     window_config,
@@ -157,14 +172,8 @@ def _weeks() -> list[Interval]:
 def _sealed_snapshot(
     snapshots: Path, variant: TimeRuleVariant, research: dict[str, SeriesId]
 ) -> str:
-    """T02 の人工の値の表から 2024 年以降の封印の snapshot を作る（足・manifest・検査報告）。"""
-    calendar = market.calendar()
-    hourly = t02_market.bars_for("1h", market.TF_1H, calendar, _SEALED)
-    made: dict[str, tuple[Bar, ...]] = {
-        "1h": hourly,
-        "15m": t02_market.bars_for("15m", market.TF_15M, calendar, _SEALED),
-        "1d_ny17": t02_market.aggregate(hourly, market.TF_1D_NY17, calendar),
-    }
+    """取引が起きる人工の表から 2024 年以降の封印の snapshot を作る（足・manifest・検査報告）。"""
+    made = sealed_bars(market.calendar(), _SEALED)
     store = ParquetSnapshotStore(root=snapshots)
     records: list[PartitionRecord] = []
     series_records: list[SeriesManifest] = []
@@ -366,6 +375,114 @@ def _int(value: int | None) -> int:
     return value
 
 
+# --- 取引が起きていることの確かめ（D55 第4節。決定 3・4・7・10）--------------------------------
+#
+# 封印した期間の人工の足（`tests/fixtures/final_trades.py`）は、どの run でも、完了した取引と、
+# 期間の終わりに残って仮決済になる建玉を起こす。件数と「額が 0 でないか」だけを見る。
+#
+# **額を記録に出さない**（決定 10）: 額は下の読み取りの関数の中で真偽に変え、確かめの文（assert）は
+# テストの本体に、件数・真偽の変数と、どの額かの名前だけで書く。額を引数に受け取る関数を作らない
+# （pytest は落ちた関数の引数を記録に出す）。落ちたときの調べも、件数と 0 かどうかで行う。
+
+
+@dataclass(frozen=True, slots=True)
+class _RunActivity:
+    """1 本の run で起きた取引の件数と、額が 0 でないかの真偽（額そのものは持たない）。"""
+
+    completed: int
+    settled: int
+    #: 完了した取引・仮決済の損益が、どの 1 件も 0 でない（1 件も無ければ偽）。
+    completed_profit_nonzero: bool
+    settled_profit_nonzero: bool
+
+
+@dataclass(frozen=True, slots=True)
+class _SwapActivity:
+    """1 本の run のスワップの計上の回数と、額が 0 でないかの真偽（額そのものは持たない）。"""
+
+    on_completed: int
+    on_remaining: int
+    #: 計上の額が、どの 1 回も 0 でない（1 回も無ければ偽）。
+    amount_nonzero: bool
+
+
+def _rows(
+    repository: FileSystemResultRepository, run_id: RunId, table: TraceTable, *columns: str
+) -> tuple[tuple[str | None, ...], ...]:
+    read = repository.read_table(
+        run_id,
+        table,
+        tuple(TraceColumnSpec(table, column, ColumnValueKind.STRING) for column in columns),
+    )
+    unreadable = not read.table_present or bool(read.missing_columns)
+    assert not unreadable, (table, read.missing_columns)
+    return read.rows
+
+
+def _all_nonzero(flags: Iterable[bool]) -> bool:
+    found = list(flags)
+    return bool(found) and all(found)
+
+
+def _run_activity(repository: FileSystemResultRepository, run_hex: str) -> _RunActivity:
+    """run の結果のファイル（`result.json`）と建玉の表から読む。"""
+    run_id = RunId(ContentDigest.sha256(run_hex))
+    result = repository.read_result(run_id)
+    if not isinstance(result, BacktestResult) or result.summaries is None:
+        pytest.fail("the result of the final-validation run cannot be read")
+    lines = result.summaries.hypothetical_close_lines
+    positions = _rows(repository, run_id, TraceTable.POSITIONS, "status", "realized_amount")
+    return _RunActivity(
+        completed=result.trade_count,
+        settled=len(lines),
+        completed_profit_nonzero=_all_nonzero(
+            Decimal(str(amount)) != 0
+            for status, amount in positions
+            if status == PositionStatus.CLOSED.value
+        ),
+        settled_profit_nonzero=_all_nonzero(line.profit.amount != 0 for line in lines),
+    )
+
+
+def _swap_activity(repository: FileSystemResultRepository, run_hex: str) -> _SwapActivity:
+    """スワップの計上の表と、建玉の表の状態から読む。"""
+    run_id = RunId(ContentDigest.sha256(run_hex))
+    positions = _rows(repository, run_id, TraceTable.POSITIONS, "position_id", "status")
+    accruals = _rows(
+        repository, run_id, TraceTable.SWAP_ACCRUALS, "position_id", "amount_account_amount"
+    )
+    status = {position: state for position, state in positions}
+    states = [status.get(position) for position, _ in accruals]
+    return _SwapActivity(
+        on_completed=states.count(PositionStatus.CLOSED.value),
+        on_remaining=states.count(PositionStatus.OPEN.value),
+        amount_nonzero=_all_nonzero(Decimal(str(amount)) != 0 for _, amount in accruals),
+    )
+
+
+def _recorded_counts(directory: Path, variant: Variant) -> tuple[int, int]:
+    """版 5 の候補の最終検証の記録の、完了した取引の数と仮決済の数（件数だけを返す）。"""
+    record = json.loads((final_directory(directory, 1) / "final_evaluation.json").read_text())
+    (totals,) = [
+        item["profit_factor"]
+        for item in record["variants"][variant.value]["conditions"]
+        if item["metric"] == "PROFIT_FACTOR"
+    ]
+    return int(totals["closed_count"]), int(totals["settlement_count"])
+
+
+def _v5_facts(env: _Env) -> CandidateFacts:
+    """候補の事実の評価基準だけを人工の版 5（`v5_standard()`）に差し替えたもの。"""
+    from tests.fixtures.evaluation.loss_side_units import v5_standard
+
+    rule = v5_standard()
+    return replace(
+        env.facts,
+        standard=rule,
+        requirements=Paired.build(lambda variant: rule.sufficiency.classes[0]),
+    )
+
+
 def _validate(env: _Env, out_root: Path, directory: Path | None = None) -> FinalValidationOutcome:
     repo = env.workspace.repo
     with pytest.MonkeyPatch.context() as patch:
@@ -462,6 +579,12 @@ def test_1_the_production_run_validates_with_the_sealed_reads(v4_run: _FinishedR
         assert "sealed_reads" in json.loads(raw["config"])
     ledger = read_final_ledger(v4_run.root / "repo")
     assert [row.result.value for row in ledger.rows] == ["COMPLETED"]
+    for variant in VARIANTS:
+        activity = _run_activity(repository, record["variants"][variant.value]["run_id"])
+        assert activity.completed >= 1, (variant, "完了した取引が無い")
+        assert activity.settled >= 1, (variant, "仮決済が無い")
+        assert activity.completed_profit_nonzero, (variant, "完了した取引の損益が 0")
+        assert activity.settled_profit_nonzero, (variant, "仮決済の損益が 0")
 
 
 # --- 研究ポリシー第 5 版を指す候補の本番の run（D09 §9.10.16。FV5-T4・FV5-T7）-----------------
@@ -521,18 +644,11 @@ def test_fv5_t4_t7_a_v5_candidate_runs_as_a_v4_one_and_judges_the_run_trades(
     採点の期間が 2 つ以上の区間に分かれる形を短い人工の期間でも通すため、区間の長さの定数だけを
     このテストの中で 84 日に差し替える（D52 §3.4.3。製品の値 364 は単体のテストが守る）。"""
     from odyssey_fx.evaluation.domain import final_validation as final_rules
-    from tests.fixtures.evaluation.loss_side_units import v5_standard
 
     monkeypatch.setattr(final_rules, "FINAL_INTERVAL_DAYS", _INTERVAL_DAYS)
-    rule = v5_standard()
-    v5_facts = replace(
-        env.facts,
-        standard=rule,
-        requirements=Paired.build(lambda variant: rule.sufficiency.classes[0]),
-    )
     root4, directory4, outcome4 = v4_run.root, v4_run.directory, v4_run.outcome
     root5, directory5 = _pristine_copy(env, tmp_path, "v5")
-    outcome5 = _validate_copy(root5, directory5, v5_facts)
+    outcome5 = _validate_copy(root5, directory5, _v5_facts(env))
     assert outcome4.exit_code == EXIT_OK, (outcome4.detail, outcome4.lines)
     assert outcome5.exit_code == EXIT_OK, (outcome5.detail, outcome5.lines)
     permits = [
@@ -554,12 +670,24 @@ def test_fv5_t4_t7_a_v5_candidate_runs_as_a_v4_one_and_judges_the_run_trades(
         (factor,) = [item for item in block5["conditions"] if item["metric"] == "PROFIT_FACTOR"]
         assert set(factor["profit_factor"]) >= {"closed_count", "settlement_count"}
         assert block5["interval_floors"], "the scoring interval has at least one interval"
-        assert len(block5["interval_floors"]) == 2
+        # 区間の中身（資産の額）を式に入れると、落ちたときに記録に出る（D55 の決定 13）。
+        interval_count = len(block5["interval_floors"])
+        assert interval_count == 2
         assert block5["interval_floors"][0]["start"] == records[1]["scoring_start"]
         assert block5["interval_floors"][-1]["end"] == records[1]["consumption"]["end"]
     rows4 = read_final_ledger(root4 / "repo").rows
     rows5 = read_final_ledger(root5 / "repo").rows
     assert [set(row.payload) for row in rows4] == [set(row.payload) for row in rows5]
+    repository = FileSystemResultRepository(root=root5 / "final_out")
+    for variant in VARIANTS:
+        activity = _run_activity(repository, records[1]["variants"][variant.value]["run_id"])
+        assert activity.completed >= 1, (variant, "完了した取引が無い")
+        assert activity.settled >= 1, (variant, "仮決済が無い")
+        assert activity.completed_profit_nonzero, (variant, "完了した取引の損益が 0")
+        assert activity.settled_profit_nonzero, (variant, "仮決済の損益が 0")
+        closed_count, settlement_count = _recorded_counts(directory5, variant)
+        assert closed_count >= 1, (variant, "記録の完了した取引の数が 0")
+        assert settlement_count >= 1, (variant, "記録の仮決済の数が 0")
 
 
 # --- スワップを計上する候補の最終検証（D29 §3.9.7・§3.9.10 の W8・W9。実装 PR 2b-2）---
@@ -736,7 +864,11 @@ def test_w8_a_swap_candidate_runs_with_the_successor_and_reads_only_the_granted_
     env: _Env, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """W8: 計上する候補の run の設定は後継の版を指し（予測 RunId に入る）、段 5 は関所の許可の並びの
-    執行の通貨ペアの週の封印のスワップの partition だけを、同じ許可の下で読む。"""
+    執行の通貨ペアの週の封印のスワップの partition だけを、同じ許可の下で読む。
+
+    候補は研究ポリシーの版 5 を指す（D55 の決定 4。スワップ込みの損益の和の確かめが働き、和が
+    合わなければ構造エラーで止まって終了コード 0 にならない）。採点の区間の長さは差し替えず、
+    製品の値のまま使う（区間は 1 つになる）。"""
     from odyssey_fx.app import final_run as module
 
     root, directory = _pristine_copy(env, tmp_path, "swap")
@@ -770,7 +902,7 @@ def test_w8_a_swap_candidate_runs_with_the_successor_and_reads_only_the_granted_
         return real_read_bytes(self)
 
     monkeypatch.setattr(Path, "read_bytes", read_bytes)
-    outcome = _swap_validate(root, directory, env.facts, tables)
+    outcome = _swap_validate(root, directory, _v5_facts(env), tables)
     assert outcome.exit_code == EXIT_OK, (outcome.detail, outcome.lines)
     permit = json.loads((final_directory(directory, 1) / "permit.json").read_text())
     record = json.loads((final_directory(directory, 1) / "final_evaluation.json").read_text())
@@ -787,6 +919,19 @@ def test_w8_a_swap_candidate_runs_with_the_successor_and_reads_only_the_granted_
             expected.add(f"sealed/{name.split('_')[0]}/{access_class}/{week}.csv")
     assert opened == expected
     assert all(item.startswith("sealed/USDJPY/") for item in opened)
+    for variant in VARIANTS:
+        activity = _run_activity(repository, record["variants"][variant.value]["run_id"])
+        assert activity.completed >= 1, (variant, "完了した取引が無い")
+        assert activity.settled >= 1, (variant, "仮決済が無い")
+        assert activity.completed_profit_nonzero, (variant, "完了した取引の損益が 0")
+        assert activity.settled_profit_nonzero, (variant, "仮決済の損益が 0")
+        closed_count, settlement_count = _recorded_counts(directory, variant)
+        assert closed_count >= 1, (variant, "記録の完了した取引の数が 0")
+        assert settlement_count >= 1, (variant, "記録の仮決済の数が 0")
+        swap = _swap_activity(repository, record["variants"][variant.value]["run_id"])
+        assert swap.on_completed >= 1, (variant, "完了した取引にスワップの計上が無い")
+        assert swap.on_remaining >= 1, (variant, "残った建玉にスワップの計上が無い")
+        assert swap.amount_nonzero, (variant, "スワップの計上の額が 0")
 
 
 # --- CT-22・CT-23・CT-25・CT-27: 円以外の決済通貨の候補の本番の run（D06 §19.14） ---------------
@@ -859,7 +1004,7 @@ def _sealed_set(
     from tests.fixtures import final_conversion as fc
 
     calendar = market.calendar()
-    eur = fc.eurusd_bars(fc.SEALED, fc.SEALED)
+    eur = fc.eurusd_sealed_bars()
     jpy = {"1m": fc.quarter_minutes(fc.USDJPY, fc.SEALED, fc.RATE, calendar)}
     variants = Paired(standard=_Variant.STANDARD, candidate=_Variant.CANDIDATE)
     return {
@@ -1116,6 +1261,12 @@ def test_ct22_ct23_the_sealed_reads_carry_the_usdjpy_leg_and_the_prediction_matc
     (row,) = read_final_ledger(copy.repo).rows
     assert row.payload["schema_version"] == 2
     assert row.payload["conversion_read_count"] == len(permit["conversion_reads"])
+    for variant in VARIANTS:
+        activity = _run_activity(repository, record["variants"][variant.value]["run_id"])
+        assert activity.completed >= 1, (variant, "完了した取引が無い")
+        assert activity.settled >= 1, (variant, "仮決済が無い")
+        assert activity.completed_profit_nonzero, (variant, "完了した取引の損益が 0")
+        assert activity.settled_profit_nonzero, (variant, "仮決済の損益が 0")
 
 
 def test_ct25_a_usdjpy_partition_of_another_acquisition_round_stops_before_consumption(

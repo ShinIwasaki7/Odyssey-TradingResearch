@@ -7,7 +7,8 @@
   もの（値は人工）と、MT5 の経路の run が求める 1 分足（15 分ごとの 1 本だけの疎な足）。換算の
   snapshot（USDJPY）は人工の一定の率の 1 分足（15 分ごとの 1 本。換算の古さ 15 分以内に収まる）。
 - **封印の snapshot**（2024 年以降の 2 つの封印の区分。取引週で切る。標準・候補）: 執行の通貨ペアは
-  同じ表の足、USDJPY は同じ一定の率の 1 分足（疎な足）。
+  取引が起きる人工の値の表（`final_trades.py`。D55 第3節）の足の系列だけを EURUSD に付け替えた
+  もの、USDJPY は同じ一定の率の 1 分足（疎な足）。
 - 研究期間の探索の実験は `experiment run` で 1 回走らせる（研究履歴の成果物。段 2 (f) が
   計算し直す）。
 
@@ -50,6 +51,7 @@ from odyssey_fx.marketdata.domain.snapshot import (
 from odyssey_fx.marketdata.domain.time_rule import TimeRuleTableRef, TimeRuleVariant
 from tests.fixtures.acceptance import t02_market
 from tests.fixtures.backtest.conversion import relabel as _relabel
+from tests.fixtures.final_trades import sealed_bars
 from tests.fixtures.synthetic import market
 from tests.fixtures.synthetic import snapshots as synthetic
 
@@ -63,6 +65,7 @@ __all__ = [
     "SEALED_TABLE",
     "USDJPY",
     "eurusd_bars",
+    "eurusd_sealed_bars",
     "quarter_minutes",
     "research_snapshot",
     "sealed_snapshot",
@@ -163,6 +166,12 @@ def eurusd_bars(
     if minutes is not None:
         out["1m"] = quarter_minutes(EURUSD, minutes, "149.000", calendar)
     return out
+
+
+def eurusd_sealed_bars() -> dict[str, tuple[Bar, ...]]:
+    """封印した期間の EURUSD の足（取引が起きる表の足の名前だけを付け替える。D55 第3.3節）。"""
+    made = sealed_bars(market.calendar(), SEALED)
+    return {name: _relabel(bars, EURUSD) for name, bars in made.items()}
 
 
 def _write(
