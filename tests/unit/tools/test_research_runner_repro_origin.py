@@ -53,7 +53,12 @@ from tests.unit.tools.test_research_runner_repro_conflict import (
     _runner_comments,
 )
 from tools.ops.hypothesis_cards.repo import ToolFailure
-from tools.ops.research_runner.ports import SourceDigests
+from tools.ops.research_runner.adapters import REQUIRED_CHECKS
+from tools.ops.research_runner.ports import (
+    PrState,
+    RequiredCheck,
+    SourceDigests,
+)
 from tools.ops.research_runner.reasons import (
     REPRO_CONFLICT,
     REPRO_ENV,
@@ -614,22 +619,23 @@ def test_an_unreachable_store_keeps_the_running_mark(
 # --- 終わった Mac のカード（決定 11） -----
 
 
-@pytest.mark.parametrize(
-    ("code", "verdict", "repro", "said"),
-    [
-        (6, ENV, None, "環境が違い、走らせられなかった（未記録のまま）"),
-        (1, ENV, None, "環境が違い、走らせられなかった（未記録のまま）"),
-        (6, RESULT, "MISMATCH", "結果が一致しない（「不一致」と記録）"),
-        (6, "MANIFEST_TAMPERED", "MISMATCH", "結果が一致しない（「不一致」と記録）"),
-        (6, "RUN_ID_MISMATCH", "MISMATCH", "結果が一致しない（「不一致」と記録）"),
-        (6, None, "MISMATCH", "結果が一致しない（「不一致」と記録）"),
-        (2, RESULT, "MISMATCH", "結果が一致しない（「不一致」と記録）"),
-        (1, None, None, "コマンドが失敗した（未記録のまま）"),
-        (2, "REPRODUCED", None, "コマンドが失敗した（未記録のまま）"),
-        (None, RESULT, None, "途中で消えた（未記録のまま）"),
-        (None, None, None, "途中で消えた（未記録のまま）"),
-    ],
-)
+#: 終わったカードの再現の終わり方（終了コード・報告・記録・知らせの言葉。行 3〜6・8a・8b・9・10）。
+FINISHED_ENDS = [
+    (6, ENV, None, "環境が違い、走らせられなかった（未記録のまま）"),
+    (1, ENV, None, "環境が違い、走らせられなかった（未記録のまま）"),
+    (6, RESULT, "MISMATCH", "結果が一致しない（「不一致」と記録）"),
+    (6, "MANIFEST_TAMPERED", "MISMATCH", "結果が一致しない（「不一致」と記録）"),
+    (6, "RUN_ID_MISMATCH", "MISMATCH", "結果が一致しない（「不一致」と記録）"),
+    (6, None, "MISMATCH", "結果が一致しない（「不一致」と記録）"),
+    (2, RESULT, "MISMATCH", "結果が一致しない（「不一致」と記録）"),
+    (1, None, None, "コマンドが失敗した（未記録のまま）"),
+    (2, "REPRODUCED", None, "コマンドが失敗した（未記録のまま）"),
+    (None, RESULT, None, "途中で消えた（未記録のまま）"),
+    (None, None, None, "途中で消えた（未記録のまま）"),
+]
+
+
+@pytest.mark.parametrize(("code", "verdict", "repro", "said"), FINISHED_ENDS)
 def test_the_end_of_a_finished_cards_reproduction(
     rig: Rig, code: int | None, verdict: str | None, repro: str | None, said: str
 ) -> None:
@@ -682,6 +688,163 @@ def test_the_reservation_stays_until_the_notice_can_be_written(
     assert rig.card(CARD_ID)["reservations"] == ["reproduce"]
     rig.step()
     assert rig.card(CARD_ID)["reservations"] == [] and len(_notices(rig)) == 1
+
+
+# --- 終わりの PR（done）が開いている間の終わったカード（読み方は同じ） -----
+
+
+def _done_pr(rig: Rig) -> int:
+    """終わりの PR を、必須の検査が終わらないまま開いておく（カードは 1 歩のカードの段を通る）。"""
+    branch = f"runner/done-{CARD_ID}"
+    rig.world.branches[branch] = rig.world.derive(rig.world.main, {"done.txt": b"done"})
+    number = rig.world.open_pr(branch, f"[runner] {branch}", "本文")
+    rig.world.prs[number].required = tuple(
+        (name, RequiredCheck.PENDING) for name in REQUIRED_CHECKS
+    )
+    store = StateStore(rig.paths.state_dir)
+    card = store.load_card(CARD_ID)
+    card.pr = {"kind": "done", "version": 2, "number": number}
+    store.save_card(card)
+    return number
+
+
+def _pass_checks(rig: Rig, number: int) -> None:
+    """必須の検査が合格した後、PR が今までどおり merge され、カードから外れる。"""
+    assert rig.world.prs[number].state is PrState.OPEN
+    assert rig.card(CARD_ID)["pr"]["number"] == number
+    rig.world.prs[number].required = None
+    for _ in range(2):
+        rig.step()
+    assert rig.world.prs[number].state is PrState.MERGED
+    assert [call[0] for call in rig.world.merge_calls].count(number) == 1
+    card = rig.card(CARD_ID)
+    assert card["pr"] is None and card["phase"] == "C14" and _reasons(rig) == []
+
+
+@pytest.mark.parametrize(("code", "verdict", "repro", "said"), FINISHED_ENDS)
+def test_an_open_done_pr_does_not_change_how_the_end_is_read(
+    rig: Rig, code: int | None, verdict: str | None, repro: str | None, said: str
+) -> None:
+    _wanted(rig, "C14")
+    rig.step()
+    number = _done_pr(rig)
+    _end(rig, code, verdict)
+    for _ in range(3):
+        rig.step()
+    card = rig.card(CARD_ID)
+    assert card["repro"] == repro and card["phase"] == "C14" and _reasons(rig) == []
+    assert "reproduce" not in card["procs"] and card["reservations"] == []
+    assert len(_spawns(rig)) == 1  # やり直さない
+    (issue,) = _notices(rig)
+    assert said in issue.body.strip().splitlines()[-1] and not issue.comments
+    _pass_checks(rig, number)
+    assert len(_notices(rig)) == 1 and not issue.comments and len(_spawns(rig)) == 1
+
+
+def test_a_match_is_recorded_while_the_done_pr_is_open(rig: Rig) -> None:
+    """行 1。"""
+    _wanted(rig, "C14")
+    rig.step()
+    number = _done_pr(rig)
+    _end(rig, 0, "REPRODUCED")
+    rig.step()
+    card = rig.card(CARD_ID)
+    assert card["repro"] == "MATCH" and card["phase"] == "C14" and "reproduce" not in card["procs"]
+    assert _notices(rig) == []
+    _pass_checks(rig, number)
+
+
+def test_a_lock_refusal_waits_while_the_done_pr_is_open(rig: Rig) -> None:
+    """行 2。"""
+    _wanted(rig, "C14")
+    rig.step()
+    number = _done_pr(rig)
+    _end(rig, 10, RESULT)
+    rig.step()
+    card = rig.card(CARD_ID)
+    assert card["repro"] is None and card["phase"] == "C14" and _reasons(rig) == []
+    assert card["reservations"] == ["reproduce"] and card["checks"]["repro_retry_after"]
+    assert _notices(rig) == []
+    _pass_checks(rig, number)
+
+
+def test_a_running_reproduction_does_not_hold_the_done_pr(rig: Rig) -> None:
+    _wanted(rig, "C14")
+    rig.step()
+    _pass_checks(rig, _done_pr(rig))
+    assert "reproduce" in rig.card(CARD_ID)["procs"]
+
+
+# --- 終わった AWS のカード（D56 §5.7 の表の下の文） -----
+
+
+def _finished_aws(tmp_path: Path) -> AwsWorld:
+    """棄却で終わり、再現の予約が残った AWS のカード。"""
+    return _aws_card(
+        tmp_path,
+        "C14",
+        outcome="GATE_FAILED",
+        checks={"repro_wanted": True},
+        reservations=["reproduce"],
+        repro=None,
+    )
+
+
+@pytest.mark.parametrize("done_pr", [False, True])
+@pytest.mark.parametrize("how", ["0", "10", "6", "124", "1", "lost", "failed", "conflict"])
+@pytest.mark.parametrize("verdict", [ENV, RESULT, None])
+def test_the_end_of_a_finished_aws_cards_reproduction_is_not_picked_up(
+    tmp_path: Path, how: str, verdict: str | None, done_pr: bool
+) -> None:
+    """どの行でも、実行器は終わりを拾わず、値を変えない（止めない・やり直さない・知らせない）。"""
+    world = _finished_aws(tmp_path)
+    world.rig.step()
+    assert _launched_jobs(world) == [FIRST_JOB]
+    number = _done_pr(world.rig) if done_pr else None
+    if how == "conflict":
+        world.put(
+            f"jobs/{FIRST_JOB}/done.json",
+            _done_bytes(FIRST_JOB, 6, False, ("RUN_ARTIFACT_CONFLICT",)),
+        )
+        world.machines.gone(FIRST_JOB)
+    else:
+        _aws_end(world, how, verdict)
+    for _ in range(3):
+        world.rig.step()
+    if number is not None:
+        _pass_checks(world.rig, number)
+    card = world.rig.card(CARD_ID)
+    assert card["repro"] is None and card["phase"] == "C14" and world.reasons() == []
+    assert "reproduce" in card["procs"] and card["reservations"] == []
+    assert _launched_jobs(world) == [FIRST_JOB] and _notices(world.rig) == []
+
+
+@pytest.mark.parametrize("done_pr", [False, True])
+@pytest.mark.parametrize("how", [*CHECKS, "floor", "missing", "broken"])
+def test_a_finished_aws_cards_reproduction_that_does_not_launch_is_noticed(
+    tmp_path: Path, how: str, done_pr: bool
+) -> None:
+    """行 12・13: Mac と同じく、計算機を起こさず、止めて問わず、予約を外して知らせる。"""
+    world = _finished_aws(tmp_path)
+    key = f"runs/experiments/{EXPERIMENT}/v1/{MANIFEST_FILE}"
+    if how == "missing":
+        del world.client.objects[key]
+    elif how == "floor":
+        world.rig.world.before_repro_floor.add(world.rig.world.main)
+        world.put(key, origin_manifest(world.rig.world.main))
+    else:
+        world.put(key, b"{" if how == "broken" else _break_origin(world.rig, how)[0])
+    number = _done_pr(world.rig) if done_pr else None
+    for _ in range(3):
+        world.rig.step()
+    card = world.rig.card(CARD_ID)
+    assert card["repro"] is None and card["phase"] == "C14" and world.reasons() == []
+    assert card["reservations"] == [] and "reproduce" not in card["procs"]
+    assert _launched_jobs(world) == []
+    (issue,) = _notices(world.rig)
+    assert "起動の前に止まり、走らせなかった（未記録のまま）" in issue.body and not issue.comments
+    if number is not None:
+        _pass_checks(world.rig, number)
 
 
 # --- 「1 回目の再現の結果を採って続ける」（決定 12、仮置き 17） -----

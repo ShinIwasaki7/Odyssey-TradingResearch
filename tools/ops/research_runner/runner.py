@@ -807,10 +807,9 @@ class Runner:
         except ToolFailure as exc:
             ctx.notes.append(f"図の書き手の様子を読めない（次の 1 歩でやり直す）: {exc}")
         self._sweep_final_copies(ctx)
-        active = self._active(ctx)
-        for card in active:
+        for card in self._active(ctx):
             self._advance(ctx, card)
-        self._poll_finished_repro(ctx, {card.card_id for card in active})
+        self._poll_finished_repro(ctx)
         for stage in (
             self._watch_ledger_lock,
             self._store_upkeep,
@@ -2380,7 +2379,10 @@ class Runner:
             # AWS のカードの外の仕事（審査・再現・関門のレポート）の印を読み、終わった仕事の終了
             # コードを処理の状態のディレクトリに書く（D37 §5.8。以後はいまの読み方のまま）。
             self._cloud_poll_procs(ctx, card)
-            self._poll_repro(ctx, card)
+            if _phase(card) is not CardPhase.C14:
+                # 終わったカードは、終わりの PR が開いていてこの段を通っても、進行中の読み方を
+                # しない（D56 §5.7。Mac は `_poll_finished_repro`、AWS は終わりを拾わない）。
+                self._poll_repro(ctx, card)
             # 前の 1 歩がコミットの後に送れなかった PR を先に送る（送れるまで段を進めない）。
             self._flush(ctx, card)
             if card.ending is not None:
@@ -5400,14 +5402,13 @@ class Runner:
         self._record_repro(ctx, card, end)
         return True
 
-    def _poll_finished_repro(self, ctx: _Context, advanced: set[str]) -> None:
+    def _poll_finished_repro(self, ctx: _Context) -> None:
         """終わったカード（C14）の再現の終わりを拾う（D40 §8.7 の PR4-27、人間の決定 E1 a）。
 
-        終わったカードは 1 歩のカードの段（`_advance`）に入らない（`_active`）ので、終わった後に
-        起動した再現の終わりを `_poll_repro` が拾わず、「走っている」の印が残って、正本を S3 に
-        切り替えない待ち（PR4-20、人間の決定 D4 a）が外れなかった。ここでは、この 1 歩で
-        `_advance` を通らなかった C14 のカードのうち、Mac で走らせた再現（外の仕事の識別子の
-        無い処理）だけを見る。AWS のカードの外の仕事は見ない（AWS の動きは変えない）。
+        終わったカードの再現は、終わりの PR が開いていて 1 歩のカードの段（`_advance`）を通る
+        ときも、`_poll_repro` ではなくここで読む（D56 §5.7 の「終わった・Mac」の列）。見るのは
+        Mac で走らせた再現（外の仕事の識別子の無い処理）だけ。AWS のカードの外の仕事の終わりは
+        拾わない（§5.7 の表の下の文。`_cloud_poll_procs` も拾わずに残す）。
 
         - 終了コード 0（一致）: 印を消し、結果を「一致」と記録する（進行中のカードと同じ）。
         - 元の版のロックの拒否: 印を消して予約に戻し、待って起動し直す（進行中のカードと同じ）。
@@ -5422,7 +5423,7 @@ class Runner:
         待ちが外れる。
         """
         for card in self._ordered(ctx):
-            if card.card_id in advanced or card.phase != CardPhase.C14.name:
+            if card.phase != CardPhase.C14.name:
                 continue
             proc = card.procs.get("reproduce")
             if proc is None or proc.get("job_id"):
@@ -7673,6 +7674,10 @@ class Runner:
                 self._cloud_fire(ctx, card, record)
                 continue
             record = self._cloud_observe(ctx, record)
+            if name == "reproduce" and _phase(card) is CardPhase.C14:
+                # 終わったカードの再現は、終わりを拾わず、値も段も変えない（D56 §5.7 の表の下の
+                # 文）。仕事の記録（計算機の見張り）だけを進める。
+                continue
             if record.state == JobState.J3.name:
                 conflict = _conflict_of(record)
                 if conflict is not None:
