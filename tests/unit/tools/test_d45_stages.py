@@ -369,9 +369,9 @@ def _with_ema_condition() -> dict[str, Any]:
             "instance_id": "entry_ema",
             "component": "ema",
             "component_version": 1,
-            "inputs": {"prices": ["market:USDCHF/15m/bid:CLOSE"]},
+            "inputs": {"prices": ["market:USDCHF/1h/bid:CLOSE"]},
             "parameters": parameters,
-            "triggers": copy.deepcopy(BAR),
+            "triggers": [{"name": "h1", "when": "bar_close", "series": "USDCHF/1h/bid"}],
         },
         {
             "instance_id": "above_ema",
@@ -406,7 +406,7 @@ def test_a_stage_may_remove_a_component_that_carries_a_grid_axis() -> None:
         ),
         _stage(
             "長すぎる窓",
-            _set("entry_ema", "window_bars", "INT", 5900),
+            _set("entry_ema", "window_bars", "INT", 1441),
         ),
     ]
     one_axis = copy.deepcopy(data)
