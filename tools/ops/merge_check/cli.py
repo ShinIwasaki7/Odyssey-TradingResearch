@@ -60,6 +60,10 @@ EXIT_NOT_COVERED: Final = 6
 
 _FIX_CI: Final = "直して push する（変更と関わりの無い偶然の失敗と確かめられたら、走らせ直す）"
 _ASK_AGAIN: Final = "予約を外し（命令 cancel で記録する）、落ちた条件を添えて merge を問う"
+_REVIEW_AGAIN: Final = (
+    "予約を外し（命令 cancel で記録する）、変わった後の一覧で設計適合レビューをやり直してから、"
+    "merge を問う（重い仮置きは、merge より先に問う）"
+)
 _ASK: Final = "merge しない。落ちた条件を添えて人間に問う"
 #: 行ごとの終了コードと、次の動き（予約の場面・ふつうの merge の場面）。
 _NEXT: Final[dict[Row, tuple[int, str, str]]] = {
@@ -93,6 +97,7 @@ _NEXT: Final[dict[Row, tuple[int, str, str]]] = {
         "予約は残す。記録を事実のとおりに直して、当て直す",
         "記録を事実のとおりに直して、当て直す",
     ),
+    Row.PROVISIONAL_ADDED: (EXIT_FAIL, _REVIEW_AGAIN, _ASK),
     Row.LAPSED: (EXIT_FAIL, _ASK_AGAIN, _ASK),
     Row.OTHER: (EXIT_FAIL, _ASK_AGAIN, _ASK),
     Row.NOT_COVERED: (EXIT_NOT_COVERED, "この道具では確かめない", "この道具では確かめない"),
@@ -305,7 +310,7 @@ def _count(text: str) -> int:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python -m tools.ops.merge_check",
-        description="merge の前の確かめ（D54 第3.3節の条件 1〜7）。merge はしない。",
+        description="merge の前の確かめ（PR レビュー方針 §7.1 の条件 1〜7）。merge はしない。",
     )
     commands = parser.add_subparsers(dest="command", required=True)
 

@@ -376,7 +376,7 @@ def test_open_provisional_items_fail() -> None:
 
 def test_a_provisional_item_added_after_the_reservation_voids_it() -> None:
     pulls = with_line("仮置きの一覧: 全部=1,2,3 未回答=なし")
-    assert run(FakeGitHub(pulls=list(pulls))).row is Row.LAPSED
+    assert run(FakeGitHub(pulls=list(pulls))).row is Row.PROVISIONAL_ADDED
     assert run(FakeGitHub(pulls=list(pulls)), Scene.ORDINARY).row is Row.READY
 
 
@@ -643,6 +643,7 @@ def test_exit_codes_and_the_one_next_action(capsys: pytest.CaptureFixture[str]) 
         (FakeGitHub(pulls=[replace(PULL, mergeable="CONFLICTING")]), 4, "CONFLICT"),
         (FakeGitHub(listed=list(REVIEWED)), 4, "RECORD"),
         (FakeGitHub(pulls=with_line("仮置きの一覧: 全部=1,2 未回答=1")), 5, "OTHER"),
+        (FakeGitHub(pulls=with_line("仮置きの一覧: 全部=1,2,3 未回答=3")), 5, "PROVISIONAL_ADDED"),
         (FakeGitHub(pulls=[replace(PULL, branch="runner/exec")]), 6, "NOT_COVERED"),
     ]
     for github, code, row in cases:
@@ -668,7 +669,7 @@ def test_the_text_output_shows_the_commit_and_the_reasons(
     assert "[不合格] 条件 3" in out
     assert "[当てない] 条件 1" in out
     assert out.rstrip().splitlines()[-2:] == [
-        "結果: 不合格（D54 第3.5節の表の「上のどれでもない」）",
+        "結果: 不合格（方針 §4.6.3 の表の「上のどれでもない」）",
         "次の動き: merge しない。落ちた条件を添えて人間に問う",
     ]
 

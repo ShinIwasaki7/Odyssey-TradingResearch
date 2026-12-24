@@ -1,4 +1,4 @@
-"""条件 1〜7 の合否と、D54 第3.5節の表のどの行に当たるか（D54 第3.3節・第3.6節）。
+"""条件 1〜7 の合否（方針 §7.1）と、確かめの結果の表（方針 §4.6.3）のどの行に当たるか。
 
 読めない物は `Unreadable` のまま呼び手に渡す（合格にも不合格にもしない）。推測で補わない。
 """
@@ -63,14 +63,14 @@ _RANGE_LINE: Final = re.compile(r"^\S+ テストの範囲: (全部の実行|絞�
 
 
 class Scene(Enum):
-    """道具を当てる場面（D54 第3.3節）。"""
+    """道具を当てる場面（方針 §7.1）。"""
 
     RESERVATION = "reservation"
     ORDINARY = "ordinary"
 
 
 class MainRule(Enum):
-    """条件 7 の当て方（D54 第3.3節）。どちらの例外も、司令塔の申告で選ぶ。"""
+    """条件 7 の当て方（方針 §7・§7.1）。どちらの例外も、司令塔の申告で選ぶ。"""
 
     NORMAL = "normal"
     #: 落ちた main を直す PR。
@@ -80,17 +80,21 @@ class MainRule(Enum):
 
 
 class Row(Enum):
-    """確かめの結果。D54 第3.5節の表の行に、道具だけの 3 つ（当てない・予約が有効でない・読めない）
-    を足した物。並びは、2 つ以上に当たるときに先に取る順。"""
+    """確かめの結果。並びは、2 つ以上に当たるときに先に取る順。
+
+    `CI_FAILED` から `OTHER` までは方針 §4.6.3 の表の行。その前の 3 つは、表を当てる状態（予約の印が
+    ある状態12）に居ないと分かったとき（当てない PR、契機H2、契機L）で、表の行より先に取る。
+    """
 
     NOT_COVERED = "この道具を当てない PR"
+    PROVISIONAL_ADDED = "予約の後に仮置きが増えた"
     LAPSED = "予約が有効でない"
     CI_FAILED = "CI が落ちた"
     CONFLICT = "main とぶつかった"
     CI_PENDING = "必須の検査がまだ終わっていないか、GitHub がまだ答えを出していない"
     MAIN_FAILED = "main の全部のテストが落ちている"
     RECORD = "記録の書式の誤りか書き漏れ"
-    OTHER = "不合格（D54 第3.5節の表の「上のどれでもない」）"
+    OTHER = "不合格（方針 §4.6.3 の表の「上のどれでもない」）"
     READY = "すべてそろった"
     UNREADABLE = "読めない"
 
@@ -290,7 +294,9 @@ def _provisional(pull: Pull, scene: Scene, booked: Reservation | None) -> Condit
         added = [label for label in items.all if label not in booked.provisional]
         gone = [label for label in booked.provisional if label not in items.all]
         if added:
-            problems.append(Problem(Row.LAPSED, f"予約の後に仮置きが増えた（{', '.join(added)}）"))
+            problems.append(
+                Problem(Row.PROVISIONAL_ADDED, f"予約の後に仮置きが増えた（{', '.join(added)}）")
+            )
         if gone:
             problems.append(
                 Problem(Row.RECORD, f"予約の時の仮置きが、一覧から消えている（{', '.join(gone)}）")
@@ -403,7 +409,7 @@ def _fixes_main(github: GitHub, pull: Pull, checks: Condition) -> Condition:
     if not _passed(checks):
         problems.append(_PASS_FIRST)
     elif not _ran_everything(github, pull):
-        text = f"テストを絞った実行だった（ラベル {_FULL_LABEL} を付けて、CI を走らせ直す）"
+        text = f"テストを絞った実行だった（ラベル {_FULL_LABEL} を付け、全部のジョブを走らせ直す）"
         problems.append(Problem(Row.RECORD, text))
     return _condition(
         7,
