@@ -481,6 +481,16 @@ def test_a_list_that_changed_before_the_reservation_keeps_it() -> None:
     assert (report.row, failed(report)) == (Row.RECORD, {5})
 
 
+@pytest.mark.parametrize("wrong", [[], [broken(reservation(), hours(1))]])
+def test_a_missing_or_malformed_reservation_is_kept_whatever_list_was_reviewed(
+    wrong: list[Comment],
+) -> None:
+    """予約の記録の書き漏れ・書式の誤りは、予約を残して直す。一覧の違いは、予約を読めてから見る。"""
+    pulls = with_line("仮置きの一覧: 全部=1,2,3 未回答=なし")
+    report = run(FakeGitHub(pulls=pulls, listed=[*REVIEWED, *wrong]))
+    assert (report.row, failed(report)) == (Row.RECORD, {1, 5})
+
+
 def test_an_item_added_and_removed_after_the_reservation_still_voids_it() -> None:
     """増えた仮置きを一覧から消しても、増えた後の一覧を見た記録が残っていれば、予約は戻らない。"""
     listed = [
@@ -512,6 +522,8 @@ def test_a_provisional_item_that_vanished_voids_the_reservation() -> None:
         "仮置きの一覧: 全部=39-54 未回答=なし",
         "仮置きの一覧: 全部=1,3-5 未回答=なし",
         "仮置きの一覧: 全部=A1-A5 未回答=なし",
+        "仮置きの一覧: 全部=A1-5 未回答=なし",
+        "仮置きの一覧: 全部=D54-1 未回答=なし",
         "仮置きの一覧: 全部=1..5 未回答=なし",
         "仮置きの一覧: 全部=1- 未回答=なし",
         "仮置きの一覧: 全部=1,1 未回答=なし",
@@ -529,8 +541,7 @@ def test_unreadable_provisional_line_is_a_record_error(line: str) -> None:
     "items",
     [
         ProvisionalList((), ()),
-        ProvisionalList(("1", "A2-Q1"), ("A2-Q1",)),
-        ProvisionalList(("D54-1", "EF-P5", "7a"), ()),
+        ProvisionalList(("1", "A2Q1", "7a"), ("A2Q1",)),
     ],
 )
 def test_provisional_line_round_trips(items: ProvisionalList) -> None:

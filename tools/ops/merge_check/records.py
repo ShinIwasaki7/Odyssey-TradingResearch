@@ -15,7 +15,6 @@ from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta, timezone
 from enum import Enum
-from itertools import pairwise
 from typing import Any, Final
 
 __all__ = [
@@ -42,9 +41,8 @@ __all__ = [
 _MARK: Final = "<!-- merge-check:"
 _FIRST_LINE: Final = re.compile(r"<!-- merge-check:v1 (\{.*\}) -->")
 _COMMIT: Final = re.compile(r"[0-9a-f]{40}")
-_LABEL: Final = re.compile(r"[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*")
-#: 番号の終わりの部分（`-` で分けた 1 つ）。前後の文字の部分が同じなら、範囲の書き方と読む。
-_NUMBERED: Final = re.compile(r"([A-Za-z]*)[0-9]+[A-Za-z]?")
+#: 仮置きの番号。`-` は使えない（`A1-5` が 1 件の番号か範囲かを見分けられない）。
+_LABEL: Final = re.compile(r"[A-Za-z0-9]+")
 _NONE: Final = "なし"
 _JST: Final = timezone(timedelta(hours=9))
 _FOOTER: Final = "（道具 `tools/ops/merge_check` が書いた記録。手で直さない・消さない）"
@@ -178,21 +176,12 @@ def _count(value: object) -> int:
     return value
 
 
-def _is_range(label: str) -> bool:
-    """`39-54`・`A1-A5` のような範囲の書き方か（`A2-Q1`・`D54-1` は 1 件の番号）。"""
-    found = [_NUMBERED.fullmatch(part) for part in label.split("-")]
-    return any(
-        first is not None and second is not None and first[1] == second[1]
-        for first, second in pairwise(found)
-    )
-
-
 def _labels(value: object) -> tuple[str, ...]:
     if not isinstance(value, list | tuple):
         raise FormatError("仮置きの番号の並びでない")
     for label in value:
-        if not isinstance(label, str) or _LABEL.fullmatch(label) is None or _is_range(label):
-            raise FormatError(f"仮置きの番号の形でない（範囲の書き方は使えない）: {label!r}")
+        if not isinstance(label, str) or _LABEL.fullmatch(label) is None:
+            raise FormatError(f"仮置きの番号の形でない（範囲と `-` は使えない）: {label!r}")
     if len(set(value)) != len(value):
         raise FormatError("同じ仮置きの番号が 2 回ある")
     return tuple(value)

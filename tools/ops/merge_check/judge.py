@@ -495,15 +495,14 @@ def judge(
             two = _condition(2, [] if reason is None else [Problem(Row.LAPSED, reason)])
     three, labels = _provisional(pull, entries, booked)
     independent = _review_problem(entries, Kind.INDEPENDENT, pull.head, labels)
-    # 予約が今の一覧に対する物なら、一覧が変わったのは予約の前。足りないのは、今の一覧を見た
-    # レビューの記録だけなので、予約は残す。
-    kept = booked is not None and labels is not None and not list_changes(labels, booked)
+    # 予約の場面では、一覧が変わって予約を外すかは条件 1・3 が決める。ここで足りないのは、今の一覧を
+    # 見たレビューの記録だけなので、予約は残す。
     conformance = _review_problem(
         entries,
         Kind.CONFORMANCE,
         pull.head,
         labels,
-        other_list=Row.RECORD if kept else Row.LIST_CHANGED,
+        other_list=Row.RECORD if reserved else Row.LIST_CHANGED,
     )
     checks = _checks(pull)
     if main.fixes_main:
