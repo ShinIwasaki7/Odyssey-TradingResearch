@@ -116,8 +116,9 @@ _NEXT: Final[dict[Row, tuple[int, str, str]]] = {
 }
 #: 予約の行に当たったとき、同時に起きていることに合わせた次の動き（D54 の仮置き 56）。
 _FIX_FIRST: Final = (
-    "先に直して push し、レビューを通し直してから merge を問う（変更と関わりの無い偶然の CI の失敗だと"
-    "確かめられたら、push せずに走らせ直し、合格を見てから問う）"
+    "先に直して push し、レビューを通し直してから merge を問う"
+    "（変更と関わりの無い偶然の CI の失敗だと確かめられたら、push せずに走らせ直し、"
+    "合格を見てから問う）"
 )
 _MAIN_BLOCKS: Final = "main が直るまで merge を問わない（main が落ちていて、テストを絞った PR）"
 _FULL_RUN_FIRST: Final = "落ちた main を直す PR なので、全部の実行の合格を見てから merge を問う"
