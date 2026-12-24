@@ -27,7 +27,8 @@ _IMPORT_ROOTS = ("", "src/")
 #: 実行器の本体と、定型 PR の検査（第4.10.1節）。
 _RUNNER = ("tools/ops/research_runner/", "tools/ops/runner_ci/")
 
-#: 絞る仕組み。ここの文字は判定の規則なので、たどらない（たどると全部の道具に届く）。
+#: 絞る仕組み。ここの文字は判定の規則と、テストを台に配る時間の表なので、たどらない（たどると
+#: 全部の道具と全部のテストに届く）。
 _NARROWING = "tools/ci/"
 _ROOT_CONFTEST = "conftest.py"
 
@@ -64,7 +65,7 @@ class ReachGraph:
         for path in self._existing:
             if path.endswith(".py"):
                 self._read_python(path)
-            elif path.startswith("tools/"):
+            elif path.startswith("tools/") and not path.startswith(_NARROWING):
                 text = (root / path).read_text(encoding="utf-8", errors="replace")
                 self._mentions[path] = frozenset(self._mentioned(text))
         self._check_root_conftest()

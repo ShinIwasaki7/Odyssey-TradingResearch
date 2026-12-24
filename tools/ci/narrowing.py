@@ -4,8 +4,8 @@
 テストと、入力の申告が変更のパスに当たるテストファイルだけを走らせる。道具（`tools/`）だけの PR
 では、変えたファイルに届くテストファイルも走らせる（`tools/ci/reach.py`）。迷ったら全部の実行にする。
 
-main への push とラベル `ci-full` の付いた PR は、`ci.yml` が pytest に引数を渡さないので、ここには
-来ない（全部の実行になる）。
+main への push とラベル `ci-full` の付いた PR では、`ci.yml` がこの規則を当てない（必ず全部の実行に
+なる）。
 """
 
 from __future__ import annotations
@@ -127,6 +127,13 @@ def _not_tools_only(changed: Sequence[str]) -> str | None:
     if not any(path.startswith("tools/") for path in changed):
         return "tools/ のパスが無く、tests/ を変えた"
     return None
+
+
+def describe(decision: Decision, changed: int) -> str:
+    """ログに出す範囲の 1 行。司令塔が読む（docs/pr_review_policy.md §7）。`changed` はパスの数。"""
+    if not decision.narrow:
+        return f"テストの範囲: 全部の実行（理由: {decision.reason}）"
+    return f"テストの範囲: 絞った実行（理由: {decision.reason}。変更のパス {changed} 件）"
 
 
 def is_selected(

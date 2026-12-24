@@ -18,19 +18,66 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+# ジョブは 4 種類（D52 第3.5節）: 範囲を決める係（scope）・静的検査（static）・テストの台（tests。
+# 全部の実行では 3 つ、絞った実行では 1 つ）・まとめ役（checks）。必須の検査の名前を持つのは
+# まとめ役だけで、ほかの全部のジョブを待つ。ジョブを足したら、まとめ役の needs と env にも足す
+# （忘れると tests/unit/tools/test_research_runner_main_ci.py が落ちる）。
 jobs:
-  checks:
-    name: lint / types / imports / tests
+  # 全部の実行か絞った実行かと、使う台の番号を、1 回だけ決める（D52 の仮置き 41）。台ごとに決めると、
+  # 途中でラベルが付いたときに読みが割れ、どの台も走らせないテストが黙って出る。
+  scope:
+    name: scope
     runs-on: ubuntu-latest
+    outputs:
+      narrow: ${{ steps.decide.outputs.narrow }}
+      shards: ${{ steps.decide.outputs.shards }}
+      line: ${{ steps.decide.outputs.line }}
+      unlisted: ${{ steps.decide.outputs.unlisted }}
     steps:
-      # 取り出しは 2 世代。PR では、取り出す merge 用のコミットの最初の親が「PR を重ねる先の
-      # main」になる（main への push では 1 つ前の main）。部品の契約の指紋の固定の一覧の今ある行が
-      # その main から変わっていないことを試験が比べるため（D49 §8.2 の仮置き 1 = B。
-      # tests/unit/strategy/test_component_guards.py）。検査の後に main が進んでも答えは変わらない。
+      # 取り出しは 2 世代。変更の一覧を、merge 用のコミットの最初の親（HEAD^1）との差分で取るため。
       - name: Check out
         uses: actions/checkout@v7
         with:
           fetch-depth: 2
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v10.1.0
+        with:
+          enable-cache: true
+
+      - name: Install Python 3.12.13
+        run: uv python install 3.12.13
+
+      # 文書だけの PR、research/ だけを変える実行器の定型 PR、道具だけの PR では、テストを絞る
+      # （D52 第4節）。main への push、ラベル ci-full の付いた PR、ラベルを読めなかった PR は、必ず
+      # 全部の実行にする。ラベルは PR を開いた後に付くので、出来事の中身ではなく、その時点のものを
+      # 問い合わせて読む（D52 の仮置き 23）。ラベルを後から付けたら、全部のジョブを走らせ直す（落ちた
+      # ジョブだけの走らせ直しでは、この係の前の回の答えが使われる）。
+      - name: decide
+        id: decide
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_BRANCH: ${{ github.head_ref }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" != "pull_request" ]; then
+            scope="--full=PR の実行ではない（${GITHUB_EVENT_NAME}）"
+          elif ! labels=$(gh api "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/labels?per_page=100" --jq '.[].name'); then
+            scope="--full=PR のラベルを読めなかった"
+          elif grep -qxF "ci-full" <<< "$labels"; then
+            scope="--full=PR にラベル ci-full が付いている"
+          else
+            scope="--narrow-to-changes=HEAD^1:$PR_BRANCH"
+          fi
+          uv run --no-project --python 3.12.13 python -m tools.ci.shards scope "$scope"
+
+  # テストを待たせず、同時に走らせる（D52 の仮置き 42）。
+  static:
+    name: lint / types / imports
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out
+        uses: actions/checkout@v7
 
       - name: Set up uv
         uses: astral-sh/setup-uv@v10.1.0
@@ -55,33 +102,87 @@ jobs:
       - name: import contracts
         run: uv run lint-imports
 
-      # テストは 4 並列で走らせる（D52 第3節）。並列の道具（pytest-xdist・execnet）は CI のこの段だけで
+  # 1 台が落ちても、ほかの台は止めない（1 回で全部の落ちが分かるように。D52 の仮置き 43）。
+  tests:
+    name: tests (${{ matrix.shard }}/${{ strategy.job-total }})
+    needs: scope
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.scope.outputs.shards) }}
+    steps:
+      # 取り出しは 2 世代。PR では、取り出す merge 用のコミットの最初の親が「PR を重ねる先の
+      # main」になる（main への push では 1 つ前の main）。部品の契約の指紋の固定の一覧の今ある行が
+      # その main から変わっていないことを試験が比べるため（D49 §8.2 の仮置き 1 = B。
+      # tests/unit/strategy/test_component_guards.py）。検査の後に main が進んでも答えは変わらない。
+      - name: Check out
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v10.1.0
+        with:
+          enable-cache: true
+
+      - name: Install Python 3.12.13
+        run: uv python install 3.12.13
+
+      - name: Sync dependencies
+        run: uv sync --frozen
+
+      # 台の中では 4 並列で走らせる（D52 第3節）。並列の道具（pytest-xdist・execnet）は CI のこの段だけで
       # 重ね、uv.lock と開発用の依存には足さない（足すと以後の run の識別子がすべて変わる。D52 の
       # 決定 1）。配り方はファイル単位（loadfile）。働き手の数 4 は機械の CPU の数に合わせた固定の値
-      # なので、CPU の数を毎回ログに出す。
+      # なので、CPU の数と種類を毎回ログに出す（種類で速さが大きく違う。D52 第2.11節）。
       #
-      # 文書だけの PR と、research/ だけを変える実行器の定型 PR では、変えたパスを読むと申告したテストと
-      # 構造のテストだけを走らせる（D52 第4節）。
-      # 絞るかどうかは、取り出した merge 用のコミットの最初の親（HEAD^1）との差分と枝の名前から、
-      # リポジトリの直下の conftest.py が決める。main への push、ラベル ci-full の付いた PR、ラベルを
-      # 読めなかった PR では引数を渡さず、必ず全部の実行にする。ラベルは PR を開いた後に付くので、
-      # 出来事の中身ではなく、その時点のものを問い合わせて読む（D52 の仮置き 23）。
+      # この台のファイルは、時間の表（tools/ci/test_times.tsv）から計算する。どの台も同じコミットの同じ
+      # 表を使うので、割り当ては食い違わない。絞る引数は、範囲を決める係が「絞る」と言ったときだけ
+      # 渡す。pytest の中（リポジトリの直下の conftest.py）で同じ規則をもう一度当て、判定に失敗したら、
+      # この台のファイルを全部走らせる。
       - name: pytest
         env:
-          GH_TOKEN: ${{ github.token }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
+          NARROW: ${{ needs.scope.outputs.narrow }}
           PR_BRANCH: ${{ github.head_ref }}
+          SHARD: ${{ matrix.shard }}
+          SHARD_COUNT: ${{ strategy.job-total }}
         run: |
-          echo "CPU の数: $(nproc)"
+          echo "CPU の数: $(nproc)、種類: $(grep -m1 'model name' /proc/cpuinfo || true)"
           narrow=()
-          if [ "$GITHUB_EVENT_NAME" != "pull_request" ]; then
-            echo "全部の実行にする: PR の実行ではない（${GITHUB_EVENT_NAME}）"
-          elif ! labels=$(gh api "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/labels?per_page=100" --jq '.[].name'); then
-            echo "全部の実行にする: PR のラベルを読めなかった"
-          elif grep -qxF "ci-full" <<< "$labels"; then
-            echo "全部の実行にする: PR にラベル ci-full が付いている"
-          else
-            echo "PR にラベル ci-full は付いていない。変更の範囲で決める"
+          if [ "$NARROW" = "true" ]; then
             narrow=("--narrow-to-changes=HEAD^1:$PR_BRANCH")
           fi
-          uv run --frozen --with pytest-xdist==3.9.0 --with execnet==2.1.2 pytest -n 4 --dist loadfile --durations=25 "${narrow[@]}"
+          uv run --frozen python -m tools.ci.shards files --shard "$SHARD" --count "$SHARD_COUNT" > "$RUNNER_TEMP/files.txt"
+          uv run --frozen --with pytest-xdist==3.9.0 --with execnet==2.1.2 pytest -n 4 --dist loadfile --durations=25 --file-times "${narrow[@]}" "@$RUNNER_TEMP/files.txt"
+
+  # 必須の検査の名前を持つ、まとめ役。必ず走らせ（always）、待つ相手の結果が 1 つ残らず success の
+  # ときだけ合格にする。飛ばされた検査は、GitHub も実行器も合格に数えるため（D52 第3.5.5節）。途中で
+  # 取り消された実行でも落ちにする（D52 の決定 40）。取り出しも環境づくりもせず、短く終わらせる。
+  checks:
+    name: lint / types / imports / tests
+    needs: [scope, static, tests]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: every job succeeded
+        env:
+          SCOPE: ${{ needs.scope.result }}
+          STATIC: ${{ needs.static.result }}
+          TESTS: ${{ needs.tests.result }}
+          SCOPE_LINE: ${{ needs.scope.outputs.line }}
+          UNLISTED: ${{ needs.scope.outputs.unlisted }}
+        run: |
+          echo "${SCOPE_LINE:-テストの範囲: 決まっていない（範囲を決める係が答えを出していない）}"
+          note="時間の表に無いテストファイル: ${UNLISTED:-不明} 件（20 件以上なら表を作り直す。D52 第3.5.4節）"
+          echo "$note"
+          echo "$note" >> "$GITHUB_STEP_SUMMARY"
+          passed=true
+          for result in "scope=$SCOPE" "static=$STATIC" "tests=$TESTS"; do
+            if [ "${result#*=}" != "success" ]; then
+              echo "合格でないジョブ: $result"
+              passed=false
+            fi
+          done
+          [ "$passed" = true ]

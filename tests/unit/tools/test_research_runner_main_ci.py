@@ -978,7 +978,21 @@ def test_a_failed_or_malformed_list_is_a_tool_failure(
         _listed(monkeypatch, tmp_path, payload, code)
 
 
-def test_the_ci_workflow_has_one_job_named_as_the_required_check() -> None:
-    """実行の結論 = この検査の結論、と読むための前提（ジョブを分けたら D33 第14.5節を見直す）。"""
+def test_the_required_check_waits_for_every_other_job_of_the_ci_workflow() -> None:
+    """実行の結論 = この検査の結論、と読むための前提（D33 第14.4節の 1、D52 第3.5.7節）。
+
+    必須の検査の名前を持つのはまとめ役の 1 つだけで、必ず走り、ほかの全部のジョブを待って、その
+    全部の結果を読む。ジョブを足して待ちに入れ忘れたら落ちる。
+    """
     jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]
-    assert [job["name"] for job in jobs.values()] == [REQUIRED_CHECKS[0]]
+    (gathering,) = [key for key, job in jobs.items() if job["name"] == REQUIRED_CHECKS[0]]
+    others = jobs.keys() - {gathering}
+    assert not {jobs[key]["name"] for key in others} & set(REQUIRED_CHECKS)
+    job = jobs[gathering]
+    assert job["if"] == "always()"
+    assert set(job["needs"]) == others and len(job["needs"]) == len(others)
+    (step,) = job["steps"]
+    for key in others:
+        # 名前つきで渡し、命令の中でも見る（値を見る命令は test_ci_shards.py が走らせて確かめる）。
+        assert step["env"][key.upper()] == f"${{{{ needs.{key}.result }}}}"
+        assert f'"{key}=${key.upper()}"' in step["run"]
