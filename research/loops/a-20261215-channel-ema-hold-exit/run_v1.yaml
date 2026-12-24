@@ -1,0 +1,16 @@
+schema_version: 1
+card: "a-20261215-channel-ema-hold-exit"
+version: 1
+experiment_id: "c_a20261215_channel_ema_hold_exit_usdchf"
+execution: 2
+started_at: "2026-12-24T08:15:17Z"
+finished_at: "2026-12-24T18:45:50Z"
+exit_code: 0
+max_rss_bytes: 6983913472
+record_id: "eb74a7f2a68091a974a215d7ea8e788e78cfa7f306b93098dacd15d72b1ab735"
+artifacts:
+  - path: "runs/experiments/c_a20261215_channel_ema_hold_exit_usdchf/v1/experiment_manifest.json"
+    sha256: "ec355c886759766fb17a35495ded9fc5d32f1e3f12e59652f1856527522e0157"
+  - path: "runs/experiments/c_a20261215_channel_ema_hold_exit_usdchf/v1/search/ledger_execution.json"
+    sha256: "66d3610ec78a1fd260e6269c64e68b4b0e035c2d12adc3760bd7105d06c1076f"
+memo: null
