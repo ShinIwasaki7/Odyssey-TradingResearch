@@ -647,7 +647,7 @@ def allowed_rounding_gap(initial_balance: Money, profits: Sequence[Money]) -> De
     ```
 
     `profits` は照合する範囲（区間 1 つか経路の全体）の、完了取引と仮決済の 1 件ずつの損益。規模が
-    0（残高も損益も 0）なら最上位の桁が無く、丸めも起きないので 0 を返す（実装 PR の仮置き 1）。
+    0（残高も損益も 0）なら最上位の桁が無く、丸めも起きないので 0 を返す（D57 の仮置き 12）。
     計算はカーネルのコンテキストで行い、呼び出し側の精度で変わらない。
     """
     scale = abs(initial_balance)

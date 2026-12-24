@@ -289,7 +289,7 @@ def test_t3_the_scale_counts_the_size_of_every_profit() -> None:
 
 
 def test_t3_nothing_is_allowed_when_the_scale_is_zero() -> None:
-    """残高も損益も 0 なら丸めは起きないので、差を許さない（実装 PR の仮置き 1）。"""
+    """残高も損益も 0 なら丸めは起きないので、差を許さない（D57 の仮置き 12）。"""
     assert path_module.allowed_rounding_gap(ZERO, []) == 0
     assert path_module.allowed_rounding_gap(ZERO, [ZERO]) == 0
 
