@@ -40,6 +40,11 @@ NON_REASON_LITERALS = frozenset(
         # 再現の結果（カードの `repro`）。
         "MATCH",
         "MISMATCH",
+        # 再現の報告の判定（`reproduction.json` の `verdict`。D07 §21.2）。
+        "ENVIRONMENT_MISMATCH",
+        "RESULT_MISMATCH",
+        "MANIFEST_TAMPERED",
+        "RUN_ID_MISMATCH",
         # カードの終わり方・台帳の行の値。
         "REPORTED",
         "HUMAN_DECLINED",

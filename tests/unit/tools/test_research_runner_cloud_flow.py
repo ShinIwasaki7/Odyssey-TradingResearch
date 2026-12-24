@@ -28,6 +28,7 @@ from tests.fixtures.research_runner import (
     Rig,
     _inject,
     make_rig,
+    origin_manifest,
 )
 from tests.fixtures.research_store import BUCKET, MemoryS3, memory_store
 from tests.fixtures.runner_ci import review_ledger, trial_ledger
@@ -47,6 +48,7 @@ from tools.ops.research_runner.compute import (
     PlaceStore,
     parse_compute,
 )
+from tools.ops.research_runner.repro import MANIFEST_FILE
 from tools.ops.research_runner.runner import CloudPorts
 from tools.ops.research_runner.store import LocalStore, VersionStores
 
@@ -227,6 +229,8 @@ class AwsWorld:
             "time.log": b"  1  maximum resident set size\n",
             "search/ledger_execution.json": b'{"execution": 1}',
         }
+        if exit_code == 0:
+            files[MANIFEST_FILE] = origin_manifest(self.rig.world.main)
         for name, data in files.items():
             self.put(f"{version_dir}/{name}", data)
         if rows:
@@ -591,6 +595,8 @@ def _aws_card(tmp_path: Path, phase: str, **fields: object) -> AwsWorld:
         {experiment_path(EXPERIMENT, version): EXPERIMENT_CONFIG for version in (1, 2)}
     )
     PlaceStore(world.rig.paths.cloud_dir).fix(CARD_ID, "aws", "2026-12-06T00:00:00Z")
+    if world.rig.card(CARD_ID)["repro"] is None:  # 再現の前: 版 1 の元の計算の記録票を置く
+        world.put(f"{VERSION_DIR}/{MANIFEST_FILE}", origin_manifest(world.rig.world.main))
     return world
 
 

@@ -6,6 +6,7 @@
   自動 merge は指定しない。D33 の決定 1・2）・main の規則の評価の記録の読み・issue の問いと
   コメント。
 - プロセス: 切り離した処理は新しいセッション（プロセスグループの先頭）で起動する。
+- 再現だけの作業木（D56 §4.2）: 元のコミットを鍵つきで取り出し、終わったら `--force` なしで消す。
 - 作業役の起動と出力の検査は `workers`、関門の機械の項目は `gate`（PR 8b の 2 本目）。
 
 どの実物も成績の数値を読まない（`console.log`・評価の結果・指標・取引表を開かない）。
@@ -21,11 +22,13 @@ import resource
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from io import BytesIO
 from pathlib import Path
 from typing import Any, Final
 
@@ -46,7 +49,9 @@ from tools.ops.research_runner.ports import (
     PullStatus,
     RequiredCheck,
     RunIdsUnreadable,
+    SourceDigests,
 )
+from tools.ops.research_runner.repro import WORKTREE_PREFIX
 from tools.ops.research_runner.resources import free_memory_from_vm_stat
 from tools.ops.research_runner.state import parse_time
 from tools.ops.runner_ci.model import GitSnapshot
@@ -225,6 +230,70 @@ class LocalGit:
             "ls-files", "--others", "--exclude-standard", "--", prefix, cwd=self.exec_worktree
         )
         return tuple(sorted(line for line in out.splitlines() if line))
+
+    def source_digests(self, commit: str) -> SourceDigests:
+        from odyssey_fx.common.canonical import code_digest_hex, lock_digest_hex
+        from odyssey_fx.common.errors import KernelValueError
+
+        completed = _run(
+            ["git", "-C", str(self.repo), "archive", "--format=tar", commit, "--"]
+            + ["src/odyssey_fx", "uv.lock"]
+        )
+        if completed.returncode != 0:
+            _ok(completed, "git archive")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            try:
+                with tarfile.open(fileobj=BytesIO(completed.stdout)) as archive:
+                    archive.extractall(root, filter="data")
+                return SourceDigests(
+                    code_digest_hex(root / "src" / "odyssey_fx"), lock_digest_hex(root / "uv.lock")
+                )
+            except (OSError, tarfile.TarError, KernelValueError) as exc:
+                raise ToolFailure(f"{commit} の要約値を計算できない: {exc}") from exc
+
+    def repro_checkout(self, path: Path, commit: str) -> None:
+        self._check_repro_path(path)
+        registered = self._registered(path)
+        if registered and path.is_dir():
+            head = self._git("rev-parse", "HEAD", cwd=path)
+            if head == commit and not self._git("status", "--porcelain", cwd=path):
+                self._lock(path)
+                return
+        if registered or os.path.lexists(path):
+            self.repro_discard(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        self._git("worktree", "add", "-q", "--detach", "--lock", str(path), commit)
+
+    def repro_discard(self, path: Path) -> None:
+        self._check_repro_path(path)
+        if not self._registered(path):
+            raise ToolFailure(f"{path.name} は git の作業木でない（消さずに残す）")
+        # 鍵の無い作業木を外すと git は失敗を返すが、次の「消す」が結果を決めるので見ない。
+        _run(["git", "-C", str(self.repo), "worktree", "unlock", str(path)])
+        completed = _run(["git", "-C", str(self.repo), "worktree", "remove", str(path)])
+        if completed.returncode != 0:
+            self._lock(path)
+            _ok(completed, "git worktree remove")
+
+    def _check_repro_path(self, path: Path) -> None:
+        """再現の作業木の置き場と名前だけを受け付ける（ほかの作業木に触れない）。"""
+        if (
+            path.parent != self.exec_worktree.parent
+            or not path.name.startswith(WORKTREE_PREFIX)
+            or path.is_symlink()
+        ):
+            raise ToolFailure(f"再現の作業木の場所でない: {path}")
+
+    def _registered(self, path: Path) -> bool:
+        """`path` がこのリポジトリの作業木として登録されているか（ただのフォルダなら `False`。
+        その中で git を呼ぶと、外側の主の作業木を読んでしまうため先に確かめる）。"""
+        wanted = f"worktree {path.resolve()}"
+        return wanted in self._git("worktree", "list", "--porcelain").splitlines()
+
+    def _lock(self, path: Path) -> None:
+        """鍵を掛ける（既に掛かっていれば git が失敗を返すだけなので見ない）。"""
+        _run(["git", "-C", str(self.repo), "worktree", "lock", str(path)])
 
     def main_checkout(self) -> MainCheckout:
         branch = self._git("rev-parse", "--abbrev-ref", "HEAD")

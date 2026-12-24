@@ -27,7 +27,7 @@ import pytest
 import yaml
 
 from tests.fixtures.assembled_runner import assembled_steps
-from tests.fixtures.research_runner import Rig, make_rig
+from tests.fixtures.research_runner import Rig, make_rig, origin_manifest
 from tests.fixtures.research_store import BUCKET, MemoryS3, memory_store
 from tools.ops.hypothesis_cards.repo import ToolFailure
 from tools.ops.research_runner import cli
@@ -40,6 +40,7 @@ from tools.ops.research_runner.compute import (
     parse_compute,
 )
 from tools.ops.research_runner.ports import RunIdsUnreadable
+from tools.ops.research_runner.repro import MANIFEST_FILE
 from tools.ops.research_runner.runner import _Context
 from tools.ops.research_runner.state import (
     CardState,
@@ -1003,6 +1004,11 @@ def test_a_binding_record_mismatch_before_the_switch_stops_this_card(
     assert world.places.results_on_s3(MAC)
 
 
+def _with_origin(world: World) -> dict[str, bytes]:
+    """計算中の版の中身に、再現の起動の前に読む元の計算の記録票を足した物（D56 §4.1）。"""
+    return {**RUNNING, MANIFEST_FILE: origin_manifest(world.rig.world.main)}
+
+
 def test_a_card_with_a_pending_reproduction_does_not_switch(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1019,7 +1025,7 @@ def test_a_card_with_a_pending_reproduction_does_not_switch(
         checks={"repro_wanted": True},
     )
     _save(world, rejected)
-    world.files(EXP, 1, RUNNING)
+    world.files(EXP, 1, _with_origin(world))
     notes = world.step()
     assert not world.places.results_on_s3(MAC)
     assert world.s3(f"{V1}/report.md") == b"report"  # 写しは続く
@@ -1051,7 +1057,7 @@ def _finished_with_reproduction(world: World) -> None:
         checks={"repro_wanted": True},
     )
     _save(world, rejected)
-    world.files(EXP, 1, RUNNING)
+    world.files(EXP, 1, _with_origin(world))
     world.step()
     card = world.rig.card(MAC)
     assert "reproduce" in card["procs"] and not card["reservations"]  # 終わった後に起動した

@@ -3,7 +3,8 @@
 実行器の本体（`runner.py`）が使う、状態を持たない部品だけを置く。
 
 - **置き場**（仮置き 20）: 版ごとに 2 種類。`run:v<版>`（その版の探索の記録にある run の識別子の
-  `runs/<run_id>/` の集まり）と `repro:v<版>`（`runs/reproductions/<実験>/v<版>/runs/`）。照合の報告
+  `runs/<run_id>/` の集まり）と `repro:v<版>`（`runs/reproductions/<実験>/v<版>/runs/` と、
+  やり直しの出力の `runs/reproductions/<実験>/v<版>/redo-<n>/runs/` の全部。D56 §6.2）。照合の報告
   `reproduction.json` と、再現の置き場の基点にあるほかのものは、どの経路でも消さない（仮置き 22、
   D32 §3.14 の「実装で閉じる 3」）。
 - **片づけ済みの記録**（仮置き 20）: カードの状態の `checks.deleted_places`（消し終えた置き場の
@@ -54,7 +55,9 @@ __all__ = [
     "place_done",
     "place_name",
     "places_of",
+    "redo_number",
     "remaining_bytes",
+    "repro_copies",
     "scan_place",
     "sum_sizes",
     "tree_size",
@@ -69,6 +72,8 @@ PLACE_REPRO: Final = "repro"
 #: 再現の置き場の基点で消さないもの（照合の報告。仮置き 22）と、消す置き場の名前。
 REPRO_KEEP: Final = "reproduction.json"
 REPRO_RUNS: Final = "runs"
+#: 再現のやり直しの出力のフォルダ `redo-<n>`（D56 §6.2、仮置き 4・15）。
+_REDO: Final = re.compile(r"redo-([1-9][0-9]*)")
 #: 守りで残した理由の識別子（仮置き 20）。
 KEPT_LINK: Final = "LINK_OR_SPECIAL_FILE"
 KEPT_UNREADABLE: Final = "RUN_IDS_UNREADABLE"
@@ -106,6 +111,23 @@ def places_of(last_version: int) -> list[str]:
         for version in range(1, last_version + 1)
         for kind in (PLACE_RUN, PLACE_REPRO)
     ]
+
+
+def redo_number(name: str) -> int | None:
+    """再現のやり直しの出力のフォルダの番号（`redo-<n>` でなければ `None`）。"""
+    found = _REDO.fullmatch(name)
+    return None if found is None else int(found.group(1))
+
+
+def repro_copies(origin: Path) -> list[Path]:
+    """再現の置き場の基点の、計算の写しの置き場: `runs/` と全部の `redo-<n>/runs/`（番号の順。
+    無い置き場も含む。D56 §6.2）。基点を読めなければ `runs/` だけ。"""
+    try:
+        names = [child.name for child in origin.iterdir()]
+    except OSError:
+        names = []
+    numbers = sorted(number for name in names if (number := redo_number(name)) is not None)
+    return [origin / REPRO_RUNS, *(origin / f"redo-{number}" / REPRO_RUNS for number in numbers)]
 
 
 def _versions(checks: Mapping[str, Any]) -> set[int]:

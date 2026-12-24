@@ -223,8 +223,16 @@ class MainCheckout:
     clean: bool
 
 
+@dataclass(frozen=True, slots=True)
+class SourceDigests:
+    """あるコミットのプログラム（`src/odyssey_fx`）と依存の一覧（`uv.lock`）の要約値（64 桁）。"""
+
+    code: str
+    lock: str
+
+
 class Git(Protocol):
-    """git の操作（リポジトリ・実行用の作業木・主の作業木）。"""
+    """git の操作（リポジトリ・実行用の作業木・再現の作業木・主の作業木）。"""
 
     def fetch(self) -> None: ...
 
@@ -279,6 +287,22 @@ class Git(Protocol):
 
     def exec_untracked(self, prefix: str) -> tuple[str, ...]:
         """実行用の作業木の `prefix` の下の、追跡していないファイル（固定の記録を拾う）。"""
+        ...
+
+    # 再現だけの作業木（D56 §4.1・§4.2）
+
+    def source_digests(self, commit: str) -> SourceDigests:
+        """`commit` の中身から計算した要約値（評価のコマンドが記録するのと同じ計算）。"""
+        ...
+
+    def repro_checkout(self, path: Path, commit: str) -> None:
+        """`path` に `commit` の作業木を鍵つきで用意する。コミットが同じで汚れていなければ使い、
+        違えば作り直す。できなければ `ToolFailure`。"""
+        ...
+
+    def repro_discard(self, path: Path) -> None:
+        """`path` の再現の作業木の鍵を外して消す（`--force` なし）。消せなければ鍵を掛け直して
+        `ToolFailure`。"""
         ...
 
     # 人間の主の作業木（最終検証。仮置き 22・33）

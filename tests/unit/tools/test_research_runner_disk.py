@@ -724,6 +724,29 @@ def test_other_things_in_a_reproduction_base_are_kept_and_listed(rig: Rig) -> No
     assert "基点のほかのもの" in body or entry["bytes"] == 0
 
 
+def test_the_copies_of_retried_reproductions_are_listed_as_one_place(rig: Rig) -> None:
+    """不一致で残した写しは、やり直しの出力 `redo-<n>/runs/` も再現の写しとして数える。中の照合の
+    報告は「ほかのもの」に数えず、それ以外の物は数える（D56 §6.2）。"""
+    card = _card(HUMAN, EXP_H, 1, phase="C10", review=None, repro="MISMATCH")
+    _save(rig, card)
+    _runs_of(rig, {(EXP_H, 1): (_hex("v1"),)})
+    _repro(rig, EXP_H)
+    base = rig.paths.repro_out(EXP_H, 1)
+    _put(base / "redo-1" / "runs" / "a" / "x.bin", "x" * 10)
+    _put(base / "redo-1" / "reproduction.json", "{}")
+    _put(base / "redo-2" / "notes.txt", "n")
+    _, listing = _disk_low_with_candidates(rig)
+    prefix = f"runs/reproductions/{EXP_H}/v1"
+    (entry,) = [item for item in listing["entries"] if item.get("place") == "repro:v1"]
+    assert entry["paths"] == [
+        f"{prefix}/runs",
+        f"{prefix}/redo-1/runs",
+    ]
+    assert entry["count"] == 2 and entry["bytes"] >= 10
+    (others,) = [item for item in listing["entries"] if "基点のほかのもの" in item["name"]]
+    assert others["paths"] == [f"{prefix}/redo-2/notes.txt"]
+
+
 _FORBIDDEN = (
     "MEETS",
     "BELOW",

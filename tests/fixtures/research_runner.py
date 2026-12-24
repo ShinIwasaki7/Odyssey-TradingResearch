@@ -49,6 +49,7 @@ from tools.ops.research_runner.ports import (
     PrState,
     PullStatus,
     RequiredCheck,
+    SourceDigests,
     WorkerOutput,
     WorkerPoll,
     WorkerRequest,
@@ -56,6 +57,7 @@ from tools.ops.research_runner.ports import (
     WorkerUnavailable,
     WrapperContract,
 )
+from tools.ops.research_runner.repro import MANIFEST_FILE, REPRO_JOB_FLOOR
 from tools.ops.research_runner.runner import CloudPorts, Paths, Ports, Runner
 from tools.ops.research_runner.screening import SCREENING_CONFIG_PATH
 from tools.ops.research_runner.state import CardState, GlobalState, StateStore, format_time
@@ -75,6 +77,19 @@ CARD_ID = "h-20261120-dual-ema"
 EXPERIMENT = "c_h20261120_dual_ema_gbpusd"
 QUEUE = f"research/hypotheses/queue/{CARD_ID}.yaml"
 RAW = card_bytes(card_data())
+#: 偽の git が、どのコミットについても答えるプログラムと依存の一覧の要約値（人工の値）。
+SOURCE = SourceDigests(code="c" * 64, lock="d" * 64)
+
+
+def origin_manifest(commit: str | None, **changes: Any) -> bytes:
+    """元の計算の記録票の人工の写し（実行器が再現の起動の前に読む項目だけ。D56 §4.1）。"""
+    data = {
+        "git_commit": commit,
+        "git_dirty": False,
+        "code_digest": SOURCE.code,
+        "lock_digest": SOURCE.lock,
+    }
+    return json.dumps({**data, **changes}).encode("utf-8")
 
 
 @dataclass
@@ -207,6 +222,14 @@ class World:
         self.main_runs_broken = False
         #: 規則の評価の記録を読めない（`ToolFailure`）。
         self.rule_results_broken = False
+        #: AWS の再現の仕事が版のフォルダを書き戻していたころ（PR #405 の前）とみなすコミット。
+        self.before_repro_floor: set[str] = set()
+        #: コミット → 偽の git が答える要約値（無ければ `SOURCE`）。
+        self.sources: dict[str, SourceDigests] = {}
+        #: 再現の作業木の名前 → コミット。作れない・消せないときの理由の文（`None` はできる）。
+        self.repro_trees: dict[str, str] = {}
+        self.repro_checkout_error: str | None = None
+        self.repro_discard_error: str | None = None
         for path in LEDGERS:
             for where in (self.exec_dir, self.repo):
                 (where / path).parent.mkdir(parents=True, exist_ok=True)
@@ -388,6 +411,10 @@ class FakeGit:
         return found
 
     def is_ancestor(self, ancestor: str, descendant: str) -> bool:
+        if ancestor == REPRO_JOB_FLOOR:
+            return descendant not in self.world.before_repro_floor
+        if descendant not in self.world.commits:
+            return False
         return ancestor in self.world.ancestors(descendant)
 
     def changed_paths(self, base: str, head: str) -> tuple[str, ...]:
@@ -439,6 +466,22 @@ class FakeGit:
             if (root / prefix).is_dir()
             else ()
         )
+
+    def source_digests(self, commit: str) -> SourceDigests:
+        return self.world.sources.get(commit, SOURCE)
+
+    def repro_checkout(self, path: Path, commit: str) -> None:
+        if self.world.repro_checkout_error is not None:
+            raise ToolFailure(self.world.repro_checkout_error)
+        assert path.parent == self.world.exec_dir.parent, path
+        path.mkdir(exist_ok=True)
+        self.world.repro_trees[path.name] = commit
+
+    def repro_discard(self, path: Path) -> None:
+        if self.world.repro_discard_error is not None:
+            raise ToolFailure(self.world.repro_discard_error)
+        shutil.rmtree(path)
+        self.world.repro_trees.pop(path.name, None)
 
     def main_checkout(self) -> MainCheckout:
         return MainCheckout("main", self.world.main_head, self.world.main_clean)
@@ -695,6 +738,7 @@ class FakeWrapper:
                 "snapshots": snapshots,
                 "baseline_root": baseline_root,
                 "dir": version_dir,
+                "commit": self.world.exec_head,
                 "pids": (run_pid, launcher),
             }
         )
@@ -714,6 +758,8 @@ class FakeWrapper:
         (version_dir / "finished_at_utc.txt").write_text(
             self.world.clock.now().strftime("%Y-%m-%dT%H:%M:%SZ") + "\n", encoding="utf-8"
         )
+        if code == 0:
+            (version_dir / MANIFEST_FILE).write_bytes(origin_manifest(item["commit"]))
         (version_dir / "exit_code.txt").write_text(f"{code}\n", encoding="utf-8")
         for pid in item["pids"]:
             self.procs.alive_pids.discard(pid)
@@ -933,7 +979,8 @@ def open_global_reasons(rig: Rig, *identifiers: str) -> None:
 
 
 def _inject(rig: Rig, phase: str, **fields: Any) -> None:
-    """カードを done/ に置いた main と、`phase` の状態のファイルを作る（版 2・再現は一致）。"""
+    """カードを done/ に置いた main と、`phase` の状態のファイルを作る（版 2・再現は一致）。
+    再現がまだの形なら、版 1 の元の計算の記録票も置く。"""
     rig.world.put_on_main({f"research/hypotheses/done/{CARD_ID}.yaml": RAW, QUEUE: None})
     store = StateStore(rig.paths.state_dir)
     card = CardState(
@@ -950,4 +997,8 @@ def _inject(rig: Rig, phase: str, **fields: Any) -> None:
     for key, value in fields.items():
         setattr(card, key, value)
     store.save_card(card)
+    if card.repro is None:
+        version_dir = rig.paths.version_dir(EXPERIMENT, 1)
+        version_dir.mkdir(parents=True, exist_ok=True)
+        (version_dir / MANIFEST_FILE).write_bytes(origin_manifest(rig.world.main))
     store.save_global(GlobalState(boot_id="boot-1", cards=[CARD_ID], weekly_last_week="2026-11-16"))
