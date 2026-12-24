@@ -13,7 +13,10 @@
    変えられない）。
 3. 売買の向きと、入る条件が増えていない（`STAGE_ENTRY_WIDENED`）。比べる相手はカードで、段どうしは
    比べない。値を変えたこと・「どれか 1 つ」の条件を減らして厳しくなることは見つけない。
-4. カードや前の段とまったく同じ段でない（`STAGE_SAME_AS_OTHER`）。
+4. つなぎ替えた入力が、条件をまとめる所と受け取る所だけである（`STAGE_CONDITION_REWIRED`）。条件の
+   中身を別の条件に変える段を外す（人間の決定 2026-12-24、4 回目の 1 = A）。設定の値を変えたことは
+   見つけない。
+5. カードや前の段とまったく同じ段でない（`STAGE_SAME_AS_OTHER`）。
 
 固定済みのカードの段の別のファイル（`research/hypotheses/stages/<カード>.yaml`）の読み方もここに置く。
 """
@@ -43,6 +46,7 @@ __all__ = [
     "STAGE_BUILD_REJECTED",
     "STAGE_COMPONENT_UNCONNECTED",
     "STAGE_COMPONENT_UNKNOWN",
+    "STAGE_CONDITION_REWIRED",
     "STAGE_ENTRY_WIDENED",
     "STAGE_FILE_CARDS",
     "STAGE_HISTORY_TOO_LONG",
@@ -65,6 +69,7 @@ __all__ = [
 STAGE_NOT_APPLICABLE: Final = "STAGE_NOT_APPLICABLE"
 STAGE_NOT_ENTRY_ONLY: Final = "STAGE_NOT_ENTRY_ONLY"
 STAGE_ENTRY_WIDENED: Final = "STAGE_ENTRY_WIDENED"
+STAGE_CONDITION_REWIRED: Final = "STAGE_CONDITION_REWIRED"
 STAGE_SAME_AS_OTHER: Final = "STAGE_SAME_AS_OTHER"
 STAGE_COMPONENT_UNKNOWN: Final = "STAGE_COMPONENT_UNKNOWN"
 STAGE_COMPONENT_UNCONNECTED: Final = "STAGE_COMPONENT_UNCONNECTED"
@@ -75,6 +80,7 @@ STAGE_REASON_WORDS: Final[Mapping[str, str]] = {
     STAGE_NOT_APPLICABLE: "書かれた操作をカードの戦略に当てられません",
     STAGE_NOT_ENTRY_ONLY: "入口・注文・損切り・決済のどれかがカードと違います",
     STAGE_ENTRY_WIDENED: "カードに無い売買の向きか、入る条件が増えています",
+    STAGE_CONDITION_REWIRED: "残した条件の部品が、カードと違う物を読んでいます",
     STAGE_SAME_AS_OTHER: "カードか前の段とまったく同じです",
     STAGE_COMPONENT_UNKNOWN: "部品が部品のカタログに無いか、部品の版が合いません",
     STAGE_COMPONENT_UNCONNECTED: "どこにもつながらない部品が残っています（要らない部品は外します）",
@@ -94,6 +100,15 @@ _MARKET: Final = "market:"
 _FOUR_ROLES: Final = ("trigger", "order", "protection", "exit")
 _SIDES: Final = {"long_allowed": "買い", "short_allowed": "売り"}
 _PERMISSION: Final = "permission_from_condition"
+#: 段でつなぎ替えてよい入力（部品の名前 → 入力の名前）: 条件をまとめる所（「すべて成り立つ」
+#: 「どれか 1 つ」）と、条件を受け取る所（「取引の許可」・注文の前の確認）だけ（人間の決定
+#: 2026-12-24、4 回目の 1 = A）。部品の版は問わない。ここに無い部品のつなぎ替えは段を外す。
+_REWIRABLE: Final[Mapping[str, tuple[str, ...]]] = {
+    "all_conditions": ("conditions",),
+    "any_condition": ("conditions",),
+    _PERMISSION: tuple(_SIDES),
+    "condition_filter": ("condition",),
+}
 _HEX64: Final = re.compile(r"[0-9a-f]{64}")
 
 
@@ -346,6 +361,21 @@ def _widened(
     return problems
 
 
+def _rewired(card: Mapping[str, Any], stage: Mapping[str, Any]) -> list[str]:
+    """カードと段の両方にある部品のうち、つなぎ替えてよい所のほかの入力が変わったもの。"""
+    before, after = _by_instance(card), _by_instance(stage)
+    problems: list[str] = []
+    for name in sorted(before.keys() & after.keys()):
+        allowed = _REWIRABLE.get(str(before[name].get("component")), ())
+        old, new = before[name].get("inputs") or {}, after[name].get("inputs") or {}
+        problems += [
+            f"使用箇所 {name} の入力 {key} のつなぎがカードと違う"
+            for key in sorted(old.keys() | new.keys())
+            if key not in allowed and _canonical(old.get(key)) != _canonical(new.get(key))
+        ]
+    return problems
+
+
 def _is_condition(components: Mapping[str, Mapping[str, Any]], source: str) -> bool:
     item = components.get(_instance(source) or "")
     if item is None:
@@ -405,7 +435,7 @@ def draft_stages(
     *,
     experiment_id: str,
 ) -> tuple[StageDraft, ...]:
-    """段ごとに操作を当て、コンパイルの前に分かる検査 1〜4 を当てる。
+    """段ごとに操作を当て、コンパイルの前に分かる検査 1〜5 を当てる。
 
     `strategy`・`axes` は、読込とコンパイルを通ったカードの戦略と格子（カードの検査の後に呼ぶ）。
     """
@@ -423,6 +453,8 @@ def draft_stages(
         reason = STAGE_NOT_ENTRY_ONLY if problems else None
         if reason is None and (problems := _widened(card, built, axes, added)):
             reason = STAGE_ENTRY_WIDENED
+        if reason is None and (problems := _rewired(card, built)):
+            reason = STAGE_CONDITION_REWIRED
         identity = _identity(built, added)
         if reason is None and identity in seen:
             reason, problems = STAGE_SAME_AS_OTHER, ["カードか前の段とまったく同じ戦略になる"]

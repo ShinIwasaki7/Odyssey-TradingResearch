@@ -20,11 +20,14 @@ from typing import Any
 import pytest
 
 from odyssey_fx.app.config.loader import load_yaml_mapping
+from odyssey_fx.strategy.catalog.initial import INITIAL_CATALOG
+from odyssey_fx.strategy.declarations.datatypes import CONDITION_STATE_V1
 from tests.fixtures.hypothesis_cards import REPO_ROOT, card_bytes, card_data, with_rationale
 from tests.fixtures.runner_ci import ledgers, make_input
 from tools.cards import readback
 from tools.ops.hypothesis_cards import card as card_module
 from tools.ops.hypothesis_cards import cli, screening
+from tools.ops.hypothesis_cards import stages as stages_module
 from tools.ops.hypothesis_cards.card import CardFormatError, parse_card
 from tools.ops.hypothesis_cards.generate import PreregChecks, generate, prereg_note
 from tools.ops.hypothesis_cards.repo import DictView, DirView, OverlayView, ToolFailure
@@ -34,6 +37,7 @@ from tools.ops.hypothesis_cards.stages import (
     STAGE_BUILD_REJECTED,
     STAGE_COMPONENT_UNCONNECTED,
     STAGE_COMPONENT_UNKNOWN,
+    STAGE_CONDITION_REWIRED,
     STAGE_ENTRY_WIDENED,
     STAGE_FILE_CARDS,
     STAGE_HISTORY_TOO_LONG,
@@ -383,6 +387,49 @@ def test_a_stage_is_dropped_when_the_direction_component_cannot_be_read() -> Non
     (draft,) = _drafts(data, WAVE)
     assert draft.reason == STAGE_ENTRY_WIDENED
     assert "向きを確かめられない" in draft.problems[0]
+
+
+def test_a_condition_that_stays_may_not_read_something_else() -> None:
+    """カードがすでに読んでいる物どうしの入れ替えは、条件を減らさずに変える（決定 B1-18）。"""
+    line = _stage("線の入れ替え", _rewire("band_upper", "right", "output:h1_wave.deep_level"))
+    price = _stage(
+        "減らしたうえで入れ替え",
+        _rewire(
+            "long_ok", "conditions", "output:h4_trend.condition", "output:band_upper.condition"
+        ),
+        _rewire("band_upper", "left", "output:h1_wave.deep_level"),
+        *_remove("band_lower"),
+    )
+    results = _results(_pullback([line, price]))
+    assert [stage.reason for stage in results] == [STAGE_CONDITION_REWIRED] * 2
+    assert results[0].problems == ("使用箇所 band_upper の入力 right のつなぎがカードと違う",)
+
+
+def test_rewiring_where_conditions_are_combined_or_received_passes() -> None:
+    fewer = _stage(
+        "帯の上だけ",
+        _rewire("long_ok", "conditions", "output:h1_wave.valid", "output:band_upper.condition"),
+        *_remove("band_lower"),
+    )
+    # 値の変更は見つけない（決定 B1-18 の選択肢の説明のとおり）。
+    value = _stage("値の変更", _set("band_upper", "operator", "STR", "LT"))
+    assert _reasons(BREAKOUT_ONLY, fewer, value) == [None, None, None]
+
+
+def test_the_inputs_that_may_be_rewired_are_checked_against_the_catalog() -> None:
+    """条件を受け取る部品がカタログに増えたら、つなぎ替えてよい所に入れるかをここで決める。"""
+    found: dict[str, set[str]] = {}
+    for registration in INITIAL_CATALOG.registrations.values():
+        contract = registration.contract
+        for name, spec in contract.inputs.items():
+            if spec.data_type == CONDITION_STATE_V1:
+                found.setdefault(contract.component_id, set()).add(name)
+    receiving = {component: tuple(sorted(names)) for component, names in found.items()}
+    # 条件を別の条件に変える部品と、決済の部品は入れない。
+    assert receiving.pop("condition_transition") == ("condition",)
+    assert receiving.pop("trailing_stop_with_exit") == ("hold",)
+    allowed = {name: tuple(sorted(keys)) for name, keys in stages_module._REWIRABLE.items()}
+    assert receiving == allowed
 
 
 def test_a_component_outside_the_catalog_drops_the_stage() -> None:

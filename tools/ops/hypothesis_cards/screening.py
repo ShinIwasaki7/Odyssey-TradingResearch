@@ -535,7 +535,7 @@ def _identifier_collisions(card: Card, view: RepoView, path: str | None) -> list
 
 
 def _stage_result(draft: StageDraft, loaded: ExperimentV2) -> StageResult:
-    """検査 1〜4 を通った段に、部品・つながり・履歴窓・読み込みと組み立てと複雑さを当てる。"""
+    """検査 1〜5（`stages`）を通った段に、部品・つながり・履歴窓・組み立て・複雑さを当てる。"""
 
     def rejected(reason: str, problems: Sequence[str]) -> StageResult:
         return StageResult(draft.number, draft.name, draft.strategy_id, reason, tuple(problems))
