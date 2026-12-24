@@ -545,6 +545,16 @@ def test_a_pr_that_fixes_main_needs_the_label_and_a_full_run(scene: Scene) -> No
         assert run(github, scene, MainRule.FIXES_MAIN).row is row
 
 
+def test_a_pr_that_fixes_main_does_not_need_the_main_result() -> None:
+    pull = replace(PULL, labels=frozenset({"ci-full"}))
+    github = FakeGitHub(pulls=[pull], runs=(), logs={1: FULL})
+    assert run(github, rule=MainRule.FIXES_MAIN).row is Row.READY
+
+
+def test_the_acknowledgement_changes_nothing_while_main_passes() -> None:
+    assert run(FakeGitHub(), Scene.ORDINARY, MainRule.ACKNOWLEDGED).row is Row.READY
+
+
 def test_the_log_of_the_newest_run_is_read() -> None:
     checks = (
         check(CI, started=LATE, job=2),
@@ -658,7 +668,7 @@ def test_the_text_output_shows_the_commit_and_the_reasons(
     assert "[不合格] 条件 3" in out
     assert "[当てない] 条件 1" in out
     assert out.rstrip().splitlines()[-2:] == [
-        "結果: 上のどれでもない",
+        "結果: 不合格（D54 第3.5節の表の「上のどれでもない」）",
         "次の動き: merge しない。落ちた条件を添えて人間に問う",
     ]
 

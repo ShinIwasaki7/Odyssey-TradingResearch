@@ -90,7 +90,7 @@ class Row(Enum):
     CI_PENDING = "必須の検査がまだ終わっていないか、GitHub がまだ答えを出していない"
     MAIN_FAILED = "main の全部のテストが落ちている"
     RECORD = "記録の書式の誤りか書き漏れ"
-    OTHER = "上のどれでもない"
+    OTHER = "不合格（D54 第3.5節の表の「上のどれでもない」）"
     READY = "すべてそろった"
     UNREADABLE = "読めない"
 
@@ -362,44 +362,55 @@ def _ran_everything(github: GitHub, pull: Pull) -> bool:
     return set(found) == {"全部の実行"}
 
 
-def _main(
-    github: GitHub, pull: Pull, rule: MainRule, checks: Condition, now: datetime
+_PASS_FIRST: Final = Problem(
+    Row.CI_PENDING, "全部の実行だったかは、必須の検査が合格してから確かめる"
+)
+
+
+def _passed(checks: Condition) -> bool:
+    """必須の検査が合格しているか（main とぶつかっているかは、ここでは見ない）。"""
+    return all(problem.row is Row.CONFLICT for problem in checks.problems)
+
+
+def _main_state(
+    github: GitHub, pull: Pull, *, acknowledged: bool, checks: Condition, now: datetime
 ) -> Condition:
+    """条件 7。`acknowledged` は、人間が main の落ちを知って答えたという司令塔の申告。"""
     head = github.main_head()
     reading = read_runs(github.main_runs(), now=now, main=head)
-    if reading.kind in (MainCi.NONE, MainCi.UNREADABLE):
-        raise Unreadable("main の全部のテストの、終わった結果を 1 つも読めない")
     run = reading.run
-    notes = [f"main の全部のテスト: {reading.kind.value}"]
-    failed = reading.kind is MainCi.FAIL
-    if run is not None:
-        notes = [f"{notes[0]}（実行の番号 {run.number}、{run.url}）"]
-        if not failed and run.head != head:
-            notes.append("いまの main の先頭は結果待ち（最後に終わった結果は落ちでない）")
-    if rule is MainRule.NORMAL or (rule is MainRule.ACKNOWLEDGED and not failed):
-        problems = [Problem(Row.MAIN_FAILED, "main が直るのを待つ")] if failed else []
-        return _condition(7, problems, notes)
-
-    # 例外の 2 つは、最終の形で全部のテストが合格していることを代わりに確かめる。
-    if any(problem.row is not Row.CONFLICT for problem in checks.problems):
-        problem = Problem(Row.CI_PENDING, "全部の実行だったかは、必須の検査が合格してから確かめる")
-        return _condition(7, [problem], notes)
-    everything = _ran_everything(github, pull)
-    if rule is MainRule.ACKNOWLEDGED:
-        if everything:
-            notes.append("人間が main の落ちを知って答えたことは、司令塔の申告による")
-            return _condition(7, [], notes)
+    if run is None:
+        raise Unreadable("main の全部のテストの、終わった結果を 1 つも読めない")
+    state = f"main の全部のテスト: {reading.kind.value}（実行の番号 {run.number}、{run.url}）"
+    if reading.kind is not MainCi.FAIL:
+        waiting = "いまの main の先頭は結果待ち（最後に終わった結果は落ちでない）"
+        return _condition(7, [], [state, waiting] if run.head != head else [state])
+    if not acknowledged:
+        return _condition(7, [Problem(Row.MAIN_FAILED, "main が直るのを待つ")], [state])
+    if not _passed(checks):
+        return _condition(7, [_PASS_FIRST], [state])
+    if not _ran_everything(github, pull):
         text = "テストを絞った実行の PR なので、main が落ちている間は merge できない"
-        return _condition(7, [Problem(Row.MAIN_FAILED, text)], notes)
-    problems = []
+        return _condition(7, [Problem(Row.MAIN_FAILED, text)], [state])
+    return _condition(7, [], [state, "人間が main の落ちを知って答えたことは、司令塔の申告による"])
+
+
+def _fixes_main(github: GitHub, pull: Pull, checks: Condition) -> Condition:
+    """落ちた main を直す PR で、条件 7 の代わりに確かめる物（main の結果は読まない）。"""
+    problems: list[Problem] = []
     if _FULL_LABEL not in pull.labels:
         problems.append(Problem(Row.RECORD, f"ラベル {_FULL_LABEL} が付いていない（付ける）"))
-    if not everything:
+    if not _passed(checks):
+        problems.append(_PASS_FIRST)
+    elif not _ran_everything(github, pull):
         text = f"テストを絞った実行だった（ラベル {_FULL_LABEL} を付けて、CI を走らせ直す）"
         problems.append(Problem(Row.RECORD, text))
-    notes.append("落ちた main を直す PR であることは、司令塔の申告による")
-    title = "落ちた main を直す PR が、全部のテストの合格を確かめている（条件 7 の代わり）"
-    return _condition(7, problems, notes, title=title)
+    return _condition(
+        7,
+        problems,
+        ["落ちた main を直す PR であることは、司令塔の申告による"],
+        title="落ちた main を直す PR が、全部のテストの合格を確かめている（条件 7 の代わり）",
+    )
 
 
 # --- 全体 ------------------------------------------------------------------------------
@@ -442,6 +453,11 @@ def judge(
             reason = check_reservable(paths, entries, booked, pull.head)
             two = _condition(2, [] if reason is None else [Problem(Row.LAPSED, reason)])
     checks = _checks(pull)
+    if rule is MainRule.FIXES_MAIN:
+        seven = _fixes_main(github, pull, checks)
+    else:
+        acknowledged = rule is MainRule.ACKNOWLEDGED
+        seven = _main_state(github, pull, acknowledged=acknowledged, checks=checks, now=now)
     return Report(
         scene,
         pull.head,
@@ -453,6 +469,6 @@ def judge(
             _review(entries, 4, Kind.INDEPENDENT, pull.head),
             _review(entries, 5, Kind.CONFORMANCE, pull.head),
             checks,
-            _main(github, pull, rule, checks, now),
+            seven,
         ),
     )
