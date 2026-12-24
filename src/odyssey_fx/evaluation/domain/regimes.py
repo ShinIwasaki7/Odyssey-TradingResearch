@@ -18,7 +18,8 @@
   局面を引く（D24 §5.1。D03 §6.2 の as-of の規則）。
 - `build_regime_report`: 経路の取引を入場の時点の局面に振り分け、局面ごとの損益の表・時間の割合・
   得意な局面の確かめを組み、局面の損益の和と経路の純損益の整合を確かめる（D24 §5.3・§5.4、仮置き
-  14・15）。整合しなければ表を出さず理由を残す（表示は誤りを黙らない）。
+  14・15）。計算の丸めの差（`path.allowed_rounding_gap`。D57 §3.4）を超えて違えば、表を出さず理由を
+  残す（表示は誤りを黙らない）。
 
 `evaluation.domain` に置く（決定 164（D24-7 (a)）。戦略（`strategy.*`）は `evaluation` を import
 できないので、局面を戦略の入力に使う経路が構造的に無い。D01 §3.2）。判定の関数（`domain.search`）は
@@ -44,7 +45,11 @@ from odyssey_fx.evaluation.domain.metrics import (
     average_win_loss_ratio,
     ratio_of,
 )
-from odyssey_fx.evaluation.domain.path import PathTradeKind
+from odyssey_fx.evaluation.domain.path import (
+    PathTradeKind,
+    allowed_rounding_gap,
+    rounding_gap_text,
+)
 from odyssey_fx.evaluation.domain.variant import Variant
 from odyssey_fx.marketdata.domain.bar import Bar
 from odyssey_fx.marketdata.domain.calendar import ClosureRule, TradingCalendar
@@ -681,7 +686,7 @@ class FavoredRegimeCheck:
 class RegimeReportStatus(Enum):
     """局面の成果物の状態（D24 §5.2・§5.3・§9.2 の表の局面の行）。"""
 
-    #: 局面の表を出す（局面の損益の和が経路の純損益と一致した）。
+    #: 局面の表を出す（局面の損益の和が、丸めの差を除いて経路の純損益と一致した。D57 §3.4）。
     AVAILABLE = "AVAILABLE"
     #: 局面の損益の和が経路の純損益と一致しない。表を出さず理由を出す（D24 §5.3、仮置き 14）。
     NOT_RECONCILED = "NOT_RECONCILED"
@@ -699,7 +704,7 @@ class RegimeReport:
     - `AVAILABLE`: 日ごとの局面（`days`）・取引ごとの局面（`trades`）・局面の表（`table`。7 行）・
       時間の割合（`day_table`。7 行）・得意な局面の確かめ（宣言があれば）を持つ。
     - `NOT_RECONCILED`: 日ごとの局面・取引ごとの局面・時間の割合は持つが、損益の表と得意な局面の
-      確かめは持たない（`reason` に整合しない値）。
+      確かめは持たない（`reason` に理由。額は `regime_net`・`path_net` だけに残す。D57 §5）。
     - `UNAVAILABLE`: 理由だけを持つ。
     """
 
@@ -769,20 +774,22 @@ class RegimeReport:
                 f" {'a non-empty str' if present else 'None'}"
             )
 
-    def _require_measured(self) -> None:
+    def _require_measured(self) -> tuple[Money, Money, Money]:
         if self.initial_balance is None or self.path_net is None or self.regime_net is None:
             raise KernelValueError("RegimeReport: 局面を付けた経路は残高と損益の和を持つ")
         if self.daily_series is None:
             raise KernelValueError("RegimeReport: 局面を付けた経路は日足の系列を持つ")
         if tuple(row.label for row in self.day_table) != REGIME_TABLE_ORDER:
             raise KernelValueError("RegimeReport.day_table は 7 局面を表の順に 1 行ずつ持つ")
+        return self.initial_balance, self.path_net, self.regime_net
 
     def _check_available(self) -> None:
         self._require_reason(False)
-        self._require_measured()
-        if self.path_net != self.regime_net:
+        initial_balance, path_net, regime_net = self._require_measured()
+        allowed = allowed_rounding_gap(initial_balance, [row.profit for row in self.trades])
+        if abs(regime_net - path_net).amount > allowed:
             raise KernelValueError(
-                "RegimeReport(AVAILABLE): 局面の損益の和が経路の純損益と一致する"
+                "RegimeReport(AVAILABLE): 局面の損益の和が、丸めの差を除いて経路の純損益と一致する"
             )
         if tuple(row.label for row in self.table) != REGIME_TABLE_ORDER:
             raise KernelValueError("RegimeReport.table は 7 局面を表の順に 1 行ずつ持つ")
@@ -874,7 +881,8 @@ def build_regime_report(
       終わりに仮に閉じた建玉も、その建玉の入場の時点。持ち越した建玉は 1 件。D24 §5.3）。
     - 取引日は、その取引日の始まりの時点で公開済みの最後の日足の局面（D24 §5.1）。
     - 整合の規則: 局面ごとの合計（`UNLABELED` を含む）の和が `path_net`（経路の最後の残高 − 初期
-      残高）と一致しなければ、損益の表を出さず理由を残す（D24 §5.3、仮置き 14）。
+      残高）と一致しなければ、損益の表を出さず理由を残す（D24 §5.3、仮置き 14）。計算の丸めの差
+      （`allowed_rounding_gap`）以内なら一致とみなす（D57 §3.4）。
     """
     if not isinstance(initial_balance, Money) or not isinstance(path_net, Money):
         raise KernelValueError("build_regime_report requires Money balances")
@@ -941,7 +949,9 @@ def build_regime_report(
     regime_net = Money(decimal_from_int(0), initial_balance.currency)
     for row in table:
         regime_net = regime_net + row.total
-    reconciled = regime_net == path_net
+    gap = abs(regime_net - path_net).amount
+    allowed = allowed_rounding_gap(initial_balance, [row.profit for row in rows])
+    reconciled = gap <= allowed
     favored: FavoredRegimeCheck | None = None
     if reconciled and favored_regimes is not None:
         chosen = [row for row in table if row.label in favored_regimes]
@@ -968,8 +978,8 @@ def build_regime_report(
         reason=None
         if reconciled
         else (
-            f"局面ごとの損益の和 {regime_net.amount} が経路の純損益 {path_net.amount} と一致しない"
-            "ので、局面の表を出さない（D24 §5.3、仮置き 14）"
+            "局面ごとの損益の和が経路の純損益と合わないので、局面の表を出さない"
+            f"（{rounding_gap_text(len(rows), gap, allowed)}。D24 §5.3、仮置き 14、D57）"
         ),
         daily_series=daily_series,
         favored_regimes=favored_regimes,

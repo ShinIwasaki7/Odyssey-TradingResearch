@@ -359,7 +359,14 @@ def _run_item(
         "startedAt": started,
         "status": status,
         "conclusion": conclusion,
+        "detailsUrl": _run_url(started),
     }
+
+
+def _run_url(started: str) -> str:
+    # 本物の一覧の行の形。始まりの時刻ごとに別の実行とする。
+    run = int("".join(filter(str.isdigit, started)) or 1)
+    return f"https://github.com/o/r/actions/runs/{run}/job/1"
 
 
 def _ledger(started: str, conclusion: str, *, status: str = "COMPLETED") -> dict[str, str]:

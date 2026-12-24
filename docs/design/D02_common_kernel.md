@@ -89,6 +89,7 @@ D01 §7.2 の7モジュールに、ダイジェスト用の `canonical.py` と�
 - カーネルの算術は `with localcontext(kernel_context())` の中で行う（v1.2: `kernel_context()` は上記設定から**毎回新しい `Context` を作って返す**関数。公開定数 `KERNEL_DECIMAL_CONTEXT` は参照用で算術には使わない。可変な `Context` オブジェクトを書き換えられても計算結果が変わらないようにするため。PR #6 の Codex 指摘）。プロセス全体のコンテキスト（`decimal.getcontext()`）は変更しない。
 - 刻みへの丸め（`round_to_tick`、`round_down_to_step`、`Money.round_to`）はコンテキストの精度に依存しない**厳密な整数演算**で行う（v1.2: `value / step` を精度 28 で先に丸めると、有効桁が 28 を超える値で丸め方向が失われるため。PR #6 の Codex 指摘）。
 - `NaN`、`Infinity` は構築時に拒否する。
+- 【注記（D57）】決まりは変えない。金額の足し算は毎回 28 桁に丸めるので、足す順が違うと末尾が違いうる。順の違う合計を比べるときは D57 の許す差（[D57](D57_profit_identity_rounding.md) 第3.1節）を使う。
 
 ### 4.2 `CurrencyCode`（確定）
 
@@ -123,6 +124,7 @@ D01 §7.2 の7モジュールに、ダイジェスト用の `canonical.py` と�
 | `currency` | `CurrencyCode` | — |
 
 - `Money ± Money` は同一通貨のみ。異なる通貨は `KernelValueError`。`Money * Decimal`、`Money / Decimal`。
+  - 【注記（D57）】決まりは変えない。足し算・引き算は毎回 28 桁に丸める。順の違う合計を比べるときは第4.1節の注記のとおり。
 - 比較は同一通貨のみ。
 - `Money.round_to(step: Decimal, direction)`。
 - 通貨換算は `Money` の責務ではない。`ConversionRate(from_currency, to_currency, rate: Decimal, observed_at: UtcTime, evidence: EvidenceRef | None)` と `convert(money, rate) -> Money` を提供し、換算率の取得は D03/D06 が担う。
