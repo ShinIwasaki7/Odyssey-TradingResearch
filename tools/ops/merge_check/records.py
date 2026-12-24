@@ -257,9 +257,11 @@ def _sentence(record: Record) -> str:
 
 
 def render(record: Record) -> str:
-    """記録のコメントの本文。"""
-    _check(record)
-    data = json.dumps(_data(record), ensure_ascii=False, sort_keys=True)
+    """記録のコメントの本文。読むときの決まりに合わない値では書かない（書いた物を必ず読めるように）。"""
+    values = _data(record)
+    if _record(values) != record:
+        raise FormatError("書いた後に、同じ記録として読み戻せない")
+    data = json.dumps(values, ensure_ascii=False, sort_keys=True)
     return f"{_MARK}v1 {data} -->\n\n{_sentence(record)}\n\n{_FOOTER}"
 
 

@@ -840,7 +840,7 @@ CANCELLED = comment(Cancellation(hours(0.5), CancelReason.HUMAN), hours(0.5))
 FAILED_CI = replace(PULL, checks=(check(CI, "FAILURE"), check(LEDGER)))
 RUNNING_CI = replace(PULL, checks=(check(CI, "", status="IN_PROGRESS"), check(LEDGER)))
 ASK = "落ちた条件を添えて merge を問う"
-FIX_FIRST = "先に直して push する。merge は、レビューと CI を通し直してから問う"
+FIX_FIRST = "先に直して push し、レビューを通し直してから merge を問う"
 MAIN_BLOCKS = "main が直るまで merge を問わない"
 
 
@@ -903,6 +903,18 @@ def test_a_changed_list_also_says_what_comes_first(capsys: pytest.CaptureFixture
     assert (data["row"], data["exit_code"]) == ("LIST_CHANGED", 5)
     assert FIX_FIRST in data["next"]
     assert "一覧に戻" in data["next"]
+
+
+@pytest.mark.parametrize("labels", ["1,1,2", "1,2,", "1-2", "", "1, 2"])
+def test_a_record_that_could_not_be_read_back_is_not_written(labels: str) -> None:
+    """番号の重なり・使えない字は、書く前に断る（書いた後では、自分で読めない記録になる）。"""
+    counts = ("--p0", "0", "--p1", "0", "--p2", "0", "--fixes", "0", "--provisional", labels)
+    for body in ("仮置きの一覧: 全部=1,2 未回答=なし", "仮置きの一覧: 全部=1 未回答=なし"):
+        github = FakeGitHub(pulls=[replace(PULL, body=body)], listed=[])
+        given = ("--pr", str(NUMBER), "--head", HEAD[:10])
+        assert call(github, "conformance", *given, *counts) == 5
+        assert reserve(github, AT_ELEVEN, labels=labels) == 5
+        assert github.posted == []
 
 
 def test_every_row_has_a_next_action() -> None:
