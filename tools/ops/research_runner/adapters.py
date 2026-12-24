@@ -26,6 +26,7 @@ import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from enum import Enum
 from pathlib import Path
 from typing import Any, Final
 
@@ -57,6 +58,7 @@ __all__ = [
     "LocalGit",
     "LocalProcesses",
     "LocalSystem",
+    "BODY_WORKFLOW",
     "REQUIRED_CHECKS",
     "SystemClock",
     "checks_from_rollup",
@@ -66,6 +68,15 @@ __all__ = [
 #: 必須の検査の名前（D33 の仮置き 2。正本は実行器のコード。`ci.yml` と `ledger.yml` のジョブの
 #: 名前と一致することは単体試験で確かめ、ルールセットの必須の検査との照合は実機で行う）。
 REQUIRED_CHECKS: Final = ("lint / types / imports / tests", "ledger / routine PR checks")
+#: 本体の CI のワークフローの名前（`ci.yml` の `name`。一致は単体試験で確かめる）と、その合否を
+#: 1 つにまとめる検査（まとめ役）の名前（D33 第15.2節）。ジョブが 1 つの形では、その 1 つが
+#: まとめ役の名前を持つ。
+BODY_WORKFLOW: Final = "CI"
+_BODY_SUMMARY: Final = REQUIRED_CHECKS[0]
+#: 検査の行の `detailsUrl` に入っている実行の識別子（`databaseId`）。
+_RUN_IN_URL: Final = re.compile(r"/actions/runs/(\d+)(?:[/?#]|$)")
+#: `gh` が、未設定の時刻を書き出すときの形（Go の時刻の 0 の値。cli/cli の `api/export_pr.go`）。
+_UNSET_TIME: Final = "0001-01-01T00:00:00Z"
 #: GitHub の merge の拒否の文を状態に残す長さ（D33 の仮置き 5）。
 _REFUSAL_CHARS: Final = 200
 
@@ -318,8 +329,79 @@ def _run_verdict(item: Mapping[str, Any]) -> Checks:
     return Checks.FAIL
 
 
+class _BodyCi(Enum):
+    """いまの head の本体の CI（`ci.yml`）の様子（D33 第15.2節）。"""
+
+    NOT_STARTED = "起動していない"
+    RUNNING = "走っている"
+    FINISHED = "終わった"
+
+
+def _is_body(item: Mapping[str, Any]) -> bool:
+    """本体の CI の行か（ワークフローの名前で見分ける。外部の状態はどのワークフローでもない）。"""
+    return item.get("context") is None and item.get("workflowName") == BODY_WORKFLOW
+
+
+def _time_or_empty(value: object) -> str:
+    """時刻の欄の値。無い・未設定（`_UNSET_TIME`）なら空。"""
+    text = str(value or "")
+    return "" if text == _UNSET_TIME else text
+
+
+def _run_of(item: Mapping[str, Any]) -> int:
+    """本体の CI の行がどの実行の物か（実行の識別子 `databaseId`）。読めなければ道具の失敗
+    （D52 の仮置き 53）。"""
+    matched = _RUN_IN_URL.search(str(item.get("detailsUrl") or ""))
+    if matched is None:
+        raise ToolFailure(f"検査の行から実行の識別子を読めない: {_required_name(item)}")
+    return int(matched.group(1))
+
+
+def _body_ci(rollup: Sequence[Mapping[str, Any]]) -> _BodyCi:
+    """本体の CI の様子を、検査の一覧だけから読む（D33 第15.2節。D52 の決定 38・44）。
+
+    - 行が 1 つも無ければ「起動していない」（決定 43）。
+    - いちばん新しい実行（始まりの時刻がいちばん新しい行を持つ実行。同じ時刻なら一覧で後の行の
+      実行。D52 の仮置き 53・54）に、終わっていない行があるか、まとめ役がまだ無ければ「走って
+      いる」。どちらでもなければ「終わった」。
+    - 終わっていない行に始まりの時刻が無ければ、どの実行の物でも「走っている」（仮置き 54）。
+      終わった行に始まりの時刻が無ければ、終わりの時刻で代える（D52 の仮置き 57）。
+      未設定の形（`_UNSET_TIME`）を「無い」と読むのはここだけで、下の合否の読みは変えない
+      （仮置き 55）。
+    """
+    rows = [(_run_of(item), item) for item in rollup if _is_body(item)]
+    if not rows:
+        return _BodyCi.NOT_STARTED
+    moments: list[tuple[str, int, int]] = []
+    unsettled: set[int] = set()
+    for index, (run, item) in enumerate(rows):
+        started = _time_or_empty(item.get("startedAt"))
+        if _is_unsettled(*_conclusion_and_status(item)):
+            if not started:
+                return _BodyCi.RUNNING
+            unsettled.add(run)
+        moments.append((started or _time_or_empty(item.get("completedAt")), index, run))
+    _, _, latest = max(moments)
+    summarized = any(run == latest and _required_name(item) == _BODY_SUMMARY for run, item in rows)
+    return _BodyCi.FINISHED if summarized and latest not in unsettled else _BodyCi.RUNNING
+
+
 def checks_from_rollup(rollup: Sequence[Mapping[str, Any]]) -> Checks:
     """PR の検査の一覧（`gh pr view --json statusCheckRollup`）から検査の合否を読む。
+
+    本体の CI が走っている間（`_body_ci`）は、本体の CI の行をまだ読まない: 1 台の落ち・ほかの
+    ジョブの落ち・同じ head の古い実行の落ちがあっても「まだ」（D52 の決定 38）。ほかの検査（台帳
+    など）の落ちは、終わりを待たずに落ち（決定 42）。起動していない・終わったときは、一覧の
+    すべてを `_latest_checks` の規則で読む（D33 第15.3節の表）。
+    """
+    if _body_ci(rollup) is not _BodyCi.RUNNING:
+        return _latest_checks(rollup)
+    others = _latest_checks([item for item in rollup if not _is_body(item)])
+    return Checks.FAIL if others is Checks.FAIL else Checks.PENDING
+
+
+def _latest_checks(rollup: Sequence[Mapping[str, Any]]) -> Checks:
+    """検査ごとにいちばん新しい実行を見て、一覧の全体の合否を読む。
 
     台帳の検査（`ledger.yml`）は「PR を開いた」と「自動 merge を有効にした」の両方で走り、前の
     実行を取り消す。取り消された古い実行は、新しい実行が置き換えた検査であり、CI の落ちではない
@@ -396,6 +478,10 @@ def required_checks_from_rollup(
     （`SUCCESS`・`NEUTRAL`・`SKIPPED`）のとき「merge できると読める」。名前が一覧に無ければ
     「まだ」（`MISSING`）。
 
+    本体の CI が走っている間は、まとめ役の名前が一覧に無くても、古い実行のまとめ役の結果が
+    残っていても、「待ち・実行中」（`PENDING`）と読む（D33 第15.3節。待ちの時計が進む）。
+    本体の CI の行が 1 つも無ければ、今までどおり「一覧に無い」（終わりの時計。D52 の決定 43）。
+
     `checks_from_rollup`（`CI_FAILED` に使う。いちばん新しい 1 本だけを見る）は変えない。走らせ直し
     （同じ実行の次の試み）の前の試みは、GitHub の検査の一覧に出ない（PR #244 で確かめた。D33
     §3.10 の 2）ので、実行器の走らせ直しが合格すれば「merge できる」と読める。
@@ -408,7 +494,10 @@ def required_checks_from_rollup(
         if name in runs:
             moment = str(item.get("startedAt") or item.get("completedAt") or "")
             runs[name].append((moment, index, item))
-    return tuple((name, _required_verdict(runs[name])) for name in REQUIRED_CHECKS)
+    verdicts = {name: _required_verdict(listed) for name, listed in runs.items()}
+    if _body_ci(rollup) is _BodyCi.RUNNING:
+        verdicts[_BODY_SUMMARY] = RequiredCheck.PENDING
+    return tuple((name, verdicts[name]) for name in REQUIRED_CHECKS)
 
 
 #: `gh api` が HTTP の失敗を返すときの標準エラーの行の終わり（`gh: <GitHub の文> (HTTP <番号>)`。

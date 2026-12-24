@@ -74,6 +74,7 @@ class PrState(Enum):
 class Checks(Enum):
     """PR の検査の一覧の**すべて**（必須かどうかを問わない）の合否（まだ走っている・合格・どれかが
     不合格）。同じ名前の検査はいちばん新しい 1 本だけを見る（`adapters.checks_from_rollup`）。
+    本体の CI が走っている間は、本体の CI の落ちをまだ読まない（D33 第15節）。
 
     CI の落ち（`CI_FAILED`）と PR の様子の判定に使う。merge を頼んでよいかには使わない（それは
     必須の検査 2 つだけを厳しい側に読む `PullStatus.mergeable`。D33 の決定 1・13）。
@@ -89,7 +90,8 @@ class RequiredCheck(Enum):
 
     #: どの実行も待ち・実行中でなく、取り消し以外の落ちが 1 本も無く、いちばん新しい実行が合格。
     READY = "READY"
-    #: 待ち・実行中の実行がある。
+    #: 待ち・実行中の実行がある（本体の CI が走っていて、まとめ役の名前がまだ一覧に無い間も。
+    #: D33 第15.3節）。
     PENDING = "PENDING"
     #: 一覧に無い（ワークフローが起動していない）。
     MISSING = "MISSING"

@@ -33,7 +33,11 @@ from tests.fixtures.runner_ci import trial_ledger
 from tools.ops.hypothesis_cards.generate import PreregChecks
 from tools.ops.hypothesis_cards.repo import DirView, OverlayView, RepoView, ToolFailure
 from tools.ops.hypothesis_cards.screening import Verification
-from tools.ops.research_runner.adapters import REQUIRED_CHECKS
+from tools.ops.research_runner.adapters import (
+    REQUIRED_CHECKS,
+    checks_from_rollup,
+    required_checks_from_rollup,
+)
 from tools.ops.research_runner.cloud import LedgerSource
 from tools.ops.research_runner.compute import COMPUTE_PATH
 from tools.ops.research_runner.intake import INTAKE_PATH
@@ -103,6 +107,8 @@ class FakePr:
     created_at: datetime | None = None
     #: 必須の検査の読みを試験が決める（`None` なら CI の結果から作る）。
     required: tuple[tuple[str, RequiredCheck], ...] | None = None
+    #: 検査の一覧（`statusCheckRollup` の形）を試験が決める（本物の読み方に当てる）。
+    rollup: list[dict[str, Any]] | None = None
     #: merge の頼みを GitHub が拒む文（`None` なら受ける）。
     merge_refusal: str | None = None
 
@@ -471,7 +477,10 @@ class FakeGitHub:
             checks = Checks.PENDING
         else:
             checks = Checks.PASS if passing else Checks.FAIL
-        if pr.required is not None:
+        if pr.rollup is not None:
+            checks = checks_from_rollup(pr.rollup)
+            required = required_checks_from_rollup(pr.rollup)
+        elif pr.required is not None:
             required = pr.required
         else:
             verdict = (

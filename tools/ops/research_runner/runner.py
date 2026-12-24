@@ -16,7 +16,8 @@
    頼み（自動 merge は使わない）、入った後に main の規則の評価の記録で迂回でなかったことを確かめる
    （D33 の決定 1・2・6・11〜13。`_request_merge`・`_merge_checks`）。開いたまま merge されない
    PR は、2 つの時計（終わり 30 分・待ち 90 分）で止まりに入れ、issue で問う（D33 の決定 3〜5・
-   9・10。`_watch_merge`・`_merge_stalled`）。main の全部のテストが落ちている（止まり
+   9・10。`_watch_merge`・`_merge_stalled`）。本体の CI が走っている間は、その落ちをまだ読まない
+   （D33 第15節。`adapters.checks_from_rollup`）。main の全部のテストが落ちている（止まり
    `MAIN_CI_FAILED`）・結果が古い・無い・読めない間は、merge を頼まない（D33 第14節。1 歩の初めに
    `_watch_main_ci` が読む）。
 6. 空き（スロット）を、起動待ち（C3）→ 審査の予約 → 最終検証の予約 → 再現の予約 の順に渡す
@@ -1433,6 +1434,9 @@ class Runner:
           （合格・一覧に無い・古い落ちが残る）は**終わりの時計**（30 分。merge できると読めなく
           ても進む）。同時に 1 つだけ進み、読みが移ると移った先を 0 から始める。head が変わると
           消す（仮置き 14）。
+        - 本体の CI の様子（D33 第15節）は必須の検査の読みに入っている: 走っている間はまとめ役の
+          名前が一覧に無くても待ち・実行中（待ちの時計）、行が 1 つも無ければ一覧に無い（終わりの
+          時計）。2 つが入れ替わったときも、移った先を 0 から始める（D52 の決定 46）。
         - 終わりの時計で止まるのは、その歩で merge できると読めるなら、実行器がこの時計の間に
           merge を頼んでから 1 歩以上経ったときだけ（仮置き 11）。
         - 閉じられたことがある PR（開き直された PR。決定 12 で merge は頼まない）と、出来事の歴史を
@@ -1485,8 +1489,27 @@ class Runner:
             if asked is None or parse_time(str(asked)) >= ctx.now:
                 return  # 頼んでから 1 歩は待つ（眠りの後の最初の歩で、頼む前に止まらない）
         minutes = int((ctx.now - since).total_seconds() // 60)
+        self._read_stale_history(ctx, number, status)
         self._merge_stalled(ctx, number, status, clock=clock, minutes=minutes, kind=kind, card=card)
         watch["stalled"] = True
+
+    def _read_stale_history(self, ctx: _Context, number: int, status: PullStatus) -> None:
+        """必須の検査に古い落ちが残る PR を止まりに入れる直前に、PR の出来事の歴史を読む（D33
+        第15.4節の 1。D52 の決定 45）。merge できると読めない PR には merge を頼まないので、頼む
+        直前の読み（`_request_merge`）が無く、閉じられたことがあると分からない。閉じられたことが
+        あれば番号を覚え（答え 2 は「時計だけ戻す」の文になる）、読めなければ「読めない」とだけ
+        issue に書く（答え 2 の文は変えない）。"""
+        stale = any(verdict is RequiredCheck.STALE_FAILURE for _, verdict in status.required)
+        if not stale or number in ctx.state.closed_seen_prs:
+            return
+        try:
+            closed = self.ports.github.was_closed(number)
+        except ToolFailure as exc:
+            ctx.history_unread.add(number)
+            ctx.notes.append(f"PR #{number} の歴史を読めない（止まりの issue に書く）: {exc}")
+            return
+        if closed:
+            ctx.state.closed_seen_prs.append(number)
 
     def _not_asked(self, ctx: _Context, number: int) -> str | None:
         """merge できると読めても実行器が頼まない理由（閉じられたことがある・出来事の歴史を読め
