@@ -256,6 +256,25 @@ def test_a_pair_that_never_has_enough_days_is_marked_and_the_version_is_still_bu
     assert result.sufficient == {symbol: symbol != "GBPUSD" for symbol in SYMBOLS}
 
 
+def test_the_verdicts_of_a_result_cannot_be_changed() -> None:
+    given = {"USDJPY": False}
+    result = SealedSpreadAccepted(
+        version_id="a" * 64,
+        research_part_digest="b" * 64,
+        base="c" * 64,
+        access_id="d",
+        files=1,
+        first=periods()[0].start,
+        last=periods()[0].end,
+        sufficient=given,
+        directory=Path("artificial"),
+    )
+    with pytest.raises(TypeError):
+        result.sufficient["USDJPY"] = True  # type: ignore[index]
+    given["USDJPY"] = True  # 渡した側の写像を変えても、結果は変わらない
+    assert result.sufficient == {"USDJPY": False}
+
+
 # --- 読む partition の選び方（2 回目の軽い c・d） ------------------------------------------
 
 

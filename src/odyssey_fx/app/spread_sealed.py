@@ -33,6 +33,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 from fractions import Fraction
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any, Final
 
 from odyssey_fx.app.config.calendars import load_calendar
@@ -160,6 +161,10 @@ class SealedSpreadAccepted:
     #: 通貨ごとの、取り込んだ最後の週で終わるときの合否。
     sufficient: Mapping[str, bool]
     directory: Path
+
+    def __post_init__(self) -> None:
+        # 渡された写像の写しを、読み取り専用にして持つ（後から合否を書き換えられない）。
+        object.__setattr__(self, "sufficient", MappingProxyType(dict(self.sufficient)))
 
 
 @dataclass(frozen=True, slots=True)

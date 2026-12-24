@@ -32,7 +32,7 @@ PINNED: Final[tuple[tuple[ModuleType, str], ...]] = (
     # 必要な日数の式と、合否の記録の形。
     (record, "6a8e8251603ae36c675a59b329ded6866dc7b0efbdc824e5aea9c67679f1afd9"),
     # 分け方・補正の倍率・価格の刻みの選び方。
-    (wiring, "59e894c1cb46f9a912adbf5e7a84f36cba2c483149e281551a984b655c5e4586"),
+    (wiring, "b1bfb0d1bd842282fc2aa64ac02a4f8c4fb5b08d06600c319058dc0bddf53f68"),
     # 時刻からマスを決める関数（研究期間の表の道具とエンジンも使う）。
     (trading_slot, "7389b7f4602f1a90d947219585c7d2579ae0e7b81e0cdbfb87a01912341cf2dc"),
 )
