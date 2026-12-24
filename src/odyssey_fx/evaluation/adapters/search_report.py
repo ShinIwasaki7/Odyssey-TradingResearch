@@ -4030,10 +4030,14 @@ def _regime_lines(regimes: RegimeReport | str) -> list[str]:
             )
         )
         if regimes.regime_net is not None and regimes.path_net is not None:
+            # 末尾だけ違う 2 つの合計を「一致」とだけ書かない（D57 §3.4）。
+            match = (
+                " と一致" if regimes.regime_net == regimes.path_net else " と、丸めの差を除いて一致"
+            )
             lines.append("")
             lines.append(
                 f"- 局面の損益の和 {_money_text(regimes.regime_net.amount)}"
-                f"（経路の純損益 {_money_text(regimes.path_net.amount)} と一致）"
+                f"（経路の純損益 {_money_text(regimes.path_net.amount)}{match}）"
             )
     lines.extend(["", "局面の時間の割合（経路の取引日。件数と時間の表示で、成績ではない）:", ""])
     lines.extend(

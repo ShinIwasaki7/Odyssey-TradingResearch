@@ -444,8 +444,7 @@ class TradeRecord:
             raise KernelValueError(f"TradeRecord.holding must be >= 0, got {self.holding}")
         if self.trade_profit != trade_profit(self.realized, self.entry_commission):
             raise KernelValueError(
-                "TradeRecord.trade_profit must be realized − entry_commission (D07 §7.3);"
-                f" got {self.trade_profit}"
+                "TradeRecord.trade_profit must be realized − entry_commission (D07 §7.3)"
             )
         if self.outcome is not trade_outcome(self.trade_profit):
             raise KernelValueError(

@@ -309,7 +309,9 @@ def test_rp5_14_a_shifted_input_shows_no_table_and_says_why() -> None:
     assert report.status is RegimeReportStatus.NOT_RECONCILED
     assert report.table == ()
     assert report.favored is None
-    assert report.reason is not None and "1000" in report.reason and "1001" in report.reason
+    # 理由に損益の額を書かない（D57 §5。額は成果物の `regime_net`・`path_net` に残る）。
+    assert report.reason
+    assert "1000" not in report.reason and "1001" not in report.reason
 
 
 def test_the_days_are_labelled_at_their_start() -> None:
