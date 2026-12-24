@@ -2505,7 +2505,8 @@
         "dest": "spread_command",
         "required": true,
         "names": [
-          "accept-sealed"
+          "accept-sealed",
+          "approve-sealed"
         ]
       },
       "arguments": [],
@@ -2553,6 +2554,82 @@
           "choices": null,
           "metavar": null,
           "help": "リポジトリの位置（設定・snapshot・表の版・閲覧の記録の基点）"
+        }
+      ],
+      "mutually_exclusive": []
+    },
+    {
+      "path": [
+        "spread",
+        "approve-sealed"
+      ],
+      "prog": "odyssey-fx spread approve-sealed",
+      "help": "後継の版のファイルが記録と合うかを確かめ、通ったときだけ承認の欄を書く（人間の承認の発言の後に 1 回だけ。D50 第6.3節）",
+      "description": null,
+      "defaults": {
+        "command": "spread_approve_sealed"
+      },
+      "subcommands": null,
+      "arguments": [
+        {
+          "option_strings": [
+            "--id"
+          ],
+          "dest": "id",
+          "action": "_StoreAction",
+          "required": true,
+          "default": null,
+          "const": null,
+          "type": null,
+          "nargs": null,
+          "choices": null,
+          "metavar": null,
+          "help": "後継の版の識別子"
+        },
+        {
+          "option_strings": [
+            "--by"
+          ],
+          "dest": "by",
+          "action": "_StoreAction",
+          "required": true,
+          "default": null,
+          "const": null,
+          "type": null,
+          "nargs": null,
+          "choices": null,
+          "metavar": null,
+          "help": "承認した人の名前"
+        },
+        {
+          "option_strings": [
+            "--comment"
+          ],
+          "dest": "comment",
+          "action": "_StoreAction",
+          "required": false,
+          "default": null,
+          "const": null,
+          "type": null,
+          "nargs": null,
+          "choices": null,
+          "metavar": null,
+          "help": "承認の記録に残す文"
+        },
+        {
+          "option_strings": [
+            "--repo-root"
+          ],
+          "dest": "repo_root",
+          "action": "_StoreAction",
+          "required": false,
+          "default": "Path('.')",
+          "const": null,
+          "type": "Path",
+          "nargs": null,
+          "choices": null,
+          "metavar": null,
+          "help": "リポジトリの位置（表の版の基点）"
         }
       ],
       "mutually_exclusive": []

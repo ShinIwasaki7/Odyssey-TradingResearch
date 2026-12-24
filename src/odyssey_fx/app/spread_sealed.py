@@ -107,6 +107,9 @@ __all__ = [
 ]
 
 #: 許可の定義の道具の名前と版（`configs/quality_checks/oanda_spread_sealed_accept.yaml`）。
+#: マスの数え方・欠けの扱い・補正の当て方など、合否か系列が変わる直しをしたら版を上げ、
+#: 許可の定義も直す（D50 第6.3.1節）。
+#: 規則のコードのハッシュは tests/unit/app/test_spread_sealed_rules.py が固定する。
 SPREAD_SEALED_TOOL: Final = ToolRef(name="oanda_spread_sealed_accept", version="1")
 #: 封印の期間のカレンダー（`fx_ny17_oanda` 版 2。確認ページ 1 回目の軽い a）。
 SPREAD_SEALED_CALENDAR_PATH: Final = Path("configs") / "calendars" / "fx_ny17_oanda_v2.yaml"

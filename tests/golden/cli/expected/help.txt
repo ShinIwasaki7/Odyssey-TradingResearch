@@ -506,16 +506,18 @@ options:
   --repo-root REPO_ROOT
                         リポジトリの位置（設定・原ファイル・値の版・閲覧の記録の基点）
 ===== odyssey-fx spread --help =====
-usage: odyssey-fx spread [-h] {accept-sealed} ...
+usage: odyssey-fx spread [-h] {accept-sealed,approve-sealed} ...
 
 positional arguments:
-  {accept-sealed}
-    accept-sealed  承認済みの表の版に、封印の 1
-                   分足から作った幅の系列と日数の合否を関所の品質確認の許可の下で足した後継の版（確定・未承認）を書く（D50
-                   第6.3節）
+  {accept-sealed,approve-sealed}
+    accept-sealed       承認済みの表の版に、封印の 1
+                        分足から作った幅の系列と日数の合否を関所の品質確認の許可の下で足した後継の版（確定・未承認）を書く（D50
+                        第6.3節）
+    approve-sealed      後継の版のファイルが記録と合うかを確かめ、通ったときだけ承認の欄を書く（人間の承認の発言の後に 1
+                        回だけ。D50 第6.3節）
 
 options:
-  -h, --help       show this help message and exit
+  -h, --help            show this help message and exit
 ===== odyssey-fx spread accept-sealed --help =====
 usage: odyssey-fx spread accept-sealed [-h] --base BASE
                                        [--repo-root REPO_ROOT]
@@ -525,3 +527,15 @@ options:
   --base BASE           承認済みの元の表の版の識別子
   --repo-root REPO_ROOT
                         リポジトリの位置（設定・snapshot・表の版・閲覧の記録の基点）
+===== odyssey-fx spread approve-sealed --help =====
+usage: odyssey-fx spread approve-sealed [-h] --id ID --by BY
+                                        [--comment COMMENT]
+                                        [--repo-root REPO_ROOT]
+
+options:
+  -h, --help            show this help message and exit
+  --id ID               後継の版の識別子
+  --by BY               承認した人の名前
+  --comment COMMENT     承認の記録に残す文
+  --repo-root REPO_ROOT
+                        リポジトリの位置（表の版の基点）

@@ -287,6 +287,7 @@ def _imported_modules(path: Path) -> set[str]:
         "marketdata/application/swap_sealed_intake.py",
         "marketdata/adapters/swap_table_store.py",
         "app/spread_sealed.py",
+        "app/spread_approval.py",
         "marketdata/application/spread_sealed_intake.py",
         "marketdata/adapters/spread_table_store.py",
     ],

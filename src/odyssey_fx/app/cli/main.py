@@ -814,6 +814,23 @@ def _add_spread_parsers(top: argparse._SubParsersAction[argparse.ArgumentParser]
         default=Path("."),
         help="リポジトリの位置（設定・snapshot・表の版・閲覧の記録の基点）",
     )
+    approve = spread.add_parser(
+        "approve-sealed",
+        help=(
+            "後継の版のファイルが記録と合うかを確かめ、通ったときだけ承認の欄を書く"
+            "（人間の承認の発言の後に 1 回だけ。D50 第6.3節）"
+        ),
+    )
+    approve.set_defaults(command="spread_approve_sealed")
+    approve.add_argument("--id", required=True, help="後継の版の識別子")
+    approve.add_argument("--by", required=True, help="承認した人の名前")
+    approve.add_argument("--comment", default=None, help="承認の記録に残す文")
+    approve.add_argument(
+        "--repo-root",
+        type=Path,
+        default=Path("."),
+        help="リポジトリの位置（表の版の基点）",
+    )
 
 
 def _add_refill_parsers(data: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
@@ -2299,6 +2316,26 @@ def _run_spread_accept_sealed(args: argparse.Namespace, out: _Writer) -> int:
     for symbol, sufficient in sorted(result.sufficient.items()):
         out.line(f"    {symbol}: {'足りる' if sufficient else '足りない'}")
     out.line(f"  終わりの週ごとの合否: {result.directory / 'manifest.json'} の sufficiency")
+    out.line(f"  承認: odyssey-fx spread approve-sealed --id {result.version_id} --by <名前>")
+    return _EXIT_OK
+
+
+def _run_spread_approve_sealed(args: argparse.Namespace, out: _Writer) -> int:
+    """後継の版の承認の欄を書く（D50 の実装 PR 7 の確認ページ 3 回目の答え 4 = A）。
+
+    出力は識別子と承認者だけ。確かめに外れたら何も書かず、終了コード 1。
+    """
+    from odyssey_fx.app import spread_approval  # 使うときだけ読み込む
+
+    try:
+        result = spread_approval.approve_sealed_spread(
+            repo_root=args.repo_root, version=args.id, by=args.by, comment=args.comment
+        )
+    except spread_approval.SpreadApprovalRefused as refused:
+        out.line(str(refused))
+        return _EXIT_FAILED
+    out.line(f"承認の欄を書いた: {result.version_id}（承認者 {result.by}）。識別子は変わらない")
+    out.line(f"  次: {result.manifest} を載せた PR を人間が merge する")
     return _EXIT_OK
 
 
@@ -2570,6 +2607,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "gate_judge_violation": _run_gate_judge_violation,
         "swap_accept_sealed": _run_swap_accept_sealed,
         "spread_accept_sealed": _run_spread_accept_sealed,
+        "spread_approve_sealed": _run_spread_approve_sealed,
         "experiment_review": _run_experiment_review,
     }
     try:

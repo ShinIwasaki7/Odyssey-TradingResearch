@@ -20,7 +20,8 @@
 封印の部分を足した後継の版（D50 第6.3.1節の B6。実装 PR 7）も、研究期間の部分は同じ口で読める。
 **この読む口は `sealed/` の下を開かない**（B5。封印の部分を読むのは最終検証の run だけで、
 その口は PR 8）。
-後継の版を書く口（`stage_version`・`publish_version`・`discard_version`）も本モジュールに置く。
+後継の版を書く口（`stage_version`・`publish_version`・`discard_version`）と、ファイルを確かめて承認の
+欄を書く口（`approve_successor`）も本モジュールに置く。
 """
 
 from __future__ import annotations
@@ -35,6 +36,11 @@ from typing import Any
 
 from odyssey_fx.common.errors import KernelValueError
 from odyssey_fx.marketdata.domain.errors import SealedSpreadStop
+from odyssey_fx.marketdata.domain.spread_sealed import (
+    SEALED_DIRECTORY,
+    IngestedSpreadPart,
+    spread_sealed_part_of,
+)
 from odyssey_fx.marketdata.domain.spread_table import (
     IDENTITY_SCHEMA,
     MANIFEST_SCHEMA,
@@ -50,6 +56,7 @@ from odyssey_fx.marketdata.domain.spread_table import (
 )
 
 __all__ = [
+    "approve_successor",
     "discard_version",
     "load_spread_table",
     "publish_version",
@@ -79,7 +86,7 @@ def load_spread_table(
         )
 
 
-def _load(directory: Path, ref: SpreadTableRef) -> SpreadTable:
+def _load(directory: Path, ref: SpreadTableRef, *, require_approval: bool = True) -> SpreadTable:
     manifest = _manifest(directory, ref)
     identity = manifest.get("identity")
     if not isinstance(identity, dict) or identity.get("schema") != IDENTITY_SCHEMA:
@@ -94,7 +101,8 @@ def _load(directory: Path, ref: SpreadTableRef) -> SpreadTable:
             f"the research-period digest of {ref.version_id} differs from the reference"
             " (D50 §6.1, 決定 P8)"
         )
-    _require_approval(manifest.get("approval"), ref)
+    if require_approval:
+        _require_approval(manifest.get("approval"), ref)
     partitions = _partitions_of(identity, ref)
     params = identity.get("params")
     if not isinstance(params, dict):
@@ -255,3 +263,67 @@ def publish_version(staging: Path, final: Path) -> None:
 def discard_version(staging: Path) -> None:
     """組み立ての途中の置き場を消す（結果を出さないとき）。"""
     shutil.rmtree(staging, ignore_errors=True)
+
+
+def approve_successor(tables_root: Path, version: str, approval: Mapping[str, Any]) -> Path:
+    """後継の版のファイルを記録と照らし、通ったときだけ承認の欄を書く（manifest の置き場を返す）。
+
+    確かめること: 識別の材料から計算し直した識別子、研究の期間の部分（`table.csv` の行から
+    作り直す）、補正の値のファイルのハッシュ、`sealed/` のファイルの集合とハッシュ。
+    承認は 1 回だけ。系列のファイルの中身は解釈しない。
+    外れたら `SealedSpreadStop`（通貨・週は書かない）。
+    """
+    directory = Path(tables_root) / version
+    path = directory / "manifest.json"
+    try:
+        manifest = json.loads(path.read_text(encoding="utf-8"))
+        ref = SpreadTableRef(
+            version_id=version, research_part_digest=manifest["research_part_digest"]
+        )
+        _load(directory, ref, require_approval=False)
+        part = spread_sealed_part_of(manifest["identity"])
+    except _Refused as refused:
+        raise SealedSpreadStop(str(refused)) from None
+    except (OSError, KernelValueError, ValueError, KeyError, TypeError) as error:
+        raise SealedSpreadStop(
+            f"the version cannot be read as a successor version ({type(error).__name__})"
+        ) from None
+    if part is None:
+        raise SealedSpreadStop("the version has no ingested sealed part; it is not a successor")
+    if manifest.get("approval") is not None:
+        raise SealedSpreadStop("the version is already approved; the approval is written once")
+    read_recorded_file(directory, manifest.get("correction"))
+    _require_series_files(directory, part)
+    body = json.dumps(
+        {**manifest, "approval": dict(approval)}, ensure_ascii=False, indent=1, sort_keys=True
+    )
+    # 途中で止まっても元の manifest が残るように、別の名前に書いてから置き換える。
+    temporary = path.with_name(f".manifest-{os.getpid()}.json")
+    try:
+        temporary.write_bytes((body + "\n").encode("utf-8"))
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
+    return path
+
+
+def _require_series_files(directory: Path, part: IngestedSpreadPart) -> None:
+    """`sealed/` のファイルの集合とハッシュが、識別の材料の記録と同じか（中身を解釈しない）。"""
+    expected = {entry.relative_path: entry.sha256 for entry in part.files}
+    try:
+        found = {
+            path.relative_to(directory).as_posix(): path
+            for path in (directory / SEALED_DIRECTORY).rglob("*")
+            if path.is_symlink() or not path.is_dir()
+        }
+        same = set(found) == set(expected) and all(
+            not path.is_symlink()
+            and hashlib.sha256(path.read_bytes()).hexdigest() == expected[relative]
+            for relative, path in found.items()
+        )
+    except OSError as error:
+        raise SealedSpreadStop(
+            f"a file of the sealed part cannot be read ({type(error).__name__})"
+        ) from None
+    if not same:
+        raise SealedSpreadStop("the files of the sealed part differ from the record")
