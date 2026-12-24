@@ -2042,7 +2042,7 @@ class Runner:
                 for comment, number, at in answers:
                     if _before_repro_mark(card, item, comment, number):
                         done = comment
-                        continue  # 書き足しより前の「3」は答えとして読まない（仮置き 12）
+                        continue  # 書き足しより前の「3」（仮置き 12）・もう当てた「1」「2」
                     ctx.state.last_human_answer_at = at
                     item.answer = number
                     item.seen_comment = comment  # 当てている間は、その答えを指す（`_told_after`）
@@ -5456,7 +5456,11 @@ class Runner:
         「3」だけなので、追記を見て書かれた「3」は次の `_answers` が答えとして読む。追記が届いたかを
         知らない間の `_answers` は「3」を答えの組に無い番号として読み過ごすので、読み過ごした「3」が
         追記より後にあれば、その直前まで読み取り位置を戻す（「1」「2」は、届いたかを知らない間も
-        読んで当てるので、位置を止めずに後から戻す形にした）。"""
+        読んで当てるので、位置を止めずに後から戻す形にした。戻した先でもう読んだ「1」「2」は
+        `applied` に控え、二重に当てない）。
+
+        一覧を読んでから追記が届くまでの数秒に書かれた「3」は、控えに入らず、答えとして読む
+        （人間の決定 2026-12-14・2026-12-24。D37 §5.3.8 (9) の仮置き 13、D56 §0.10）。"""
         if item.issue is None:
             return False
         try:
@@ -5468,15 +5472,20 @@ class Runner:
         told = next((at for at, one in enumerate(listed) if one.body.split() == words), None)
         if told is None and not self._comment_stall(ctx, item, text):
             return False
-        item.variant = variant
-        threes = [at for at, one in enumerate(listed) if parse_answer(one.body, choices=3) == 3]
-        card.checks[REPRO_SKIP_KEY] = {
+        names = [one.identifier for one in listed]
+        numbers = [parse_answer(one.body, choices=3) for one in listed]
+        end = len(listed) if told is None else told
+        skip: dict[str, Any] = {
             "issue": item.issue,
-            "comments": [listed[at].identifier for at in threes if told is None or at < told],
+            "comments": [names[at] for at in range(end) if numbers[at] == 3],
         }
-        after = None if told is None else next((at for at in threes if at > told), None)
-        if after is not None and item.seen_comment in {one.identifier for one in listed[after:]}:
-            item.seen_comment = listed[after - 1].identifier
+        read = names.index(item.seen_comment) if item.seen_comment in names else -1
+        after = next((at for at in range(end, len(names)) if numbers[at] == 3), None)
+        if after is not None and after <= read:
+            item.seen_comment = names[after - 1]
+            skip["applied"] = [names[at] for at in range(after, read + 1) if numbers[at] in {1, 2}]
+        item.variant = variant
+        card.checks[REPRO_SKIP_KEY] = skip
         return True
 
     def _mark_repro_redo(self, ctx: _Context) -> None:
@@ -10807,7 +10816,8 @@ def _conflict_of(record: JobRecord) -> str | None:
 
 
 #: 開いている止まりに答え 3 を書き足したとき、それより前に issue にあった「3」だけの書き込みの控え
-#: （`{"issue": 番号, "comments": [識別子…]}`。D37 §5.3.8 (9) の仮置き 12・13、D56 §6.4）。
+#: （`{"issue": 番号, "comments": [識別子…]}`。D37 §5.3.8 (9) の仮置き 12・13、D56 §6.4）。読み取り
+#: 位置を戻したときだけ、もう当てた「1」「2」を `applied` に控える（`_add_third_answer`）。
 REPRO_SKIP_KEY: Final = "repro_skip_answers"
 #: 終わったカードの再現の知らせの行の言葉（D56 §5.9 の決定 11）。
 _FINISHED_REPRO_WORDS: Final = {
@@ -10818,14 +10828,14 @@ _FINISHED_REPRO_WORDS: Final = {
 
 
 def _before_repro_mark(card: CardState, item: OpenReason, comment: str, number: int) -> bool:
-    """答え 3 の書き足しより前に書かれた「3」か（答えとして読まない。D37 §5.3.8 (9) の仮置き 12、
-    D56 §6.4）。"""
-    if number != 3 or item.variant not in {REPRO_CONFLICT, REPRO_REDO}:
+    """答えとして読まない書き込みか: 答え 3 の書き足しより前の「3」（D37 §5.3.8 (9) の仮置き 12、
+    D56 §6.4）か、読み取り位置を戻す前にもう当てた「1」「2」（`_add_third_answer`）。"""
+    if item.variant not in {REPRO_CONFLICT, REPRO_REDO}:
         return False
     skip = card.checks.get(REPRO_SKIP_KEY)
     if not isinstance(skip, dict) or skip.get("issue") != item.issue:
         return False
-    return comment in (skip.get("comments") or [])
+    return comment in (skip.get("comments" if number == 3 else "applied") or [])
 
 
 def _repro_conflict_job(card_id: str, detail: str) -> str | None:

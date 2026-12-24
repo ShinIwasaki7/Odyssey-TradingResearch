@@ -53,7 +53,7 @@ from tests.unit.tools.test_research_runner_repro_origin import (
 from tools.ops.hypothesis_cards.generate import experiment_path
 from tools.ops.hypothesis_cards.repo import ToolFailure
 from tools.ops.research_runner.ports import Comment
-from tools.ops.research_runner.reasons import REPRO_ENV, REPRO_REDO
+from tools.ops.research_runner.reasons import REPRO_ENV, REPRO_REDO, Action
 from tools.ops.research_runner.repro import MANIFEST_FILE
 from tools.ops.research_runner.runner import REPRO_SKIP_KEY, Runner
 from tools.ops.research_runner.state import StateStore
@@ -962,6 +962,188 @@ def test_the_first_result_answer_right_after_an_unconfirmed_addition_is_not_lost
         world.rig.step()
     world.rig.step()
     assert world.rig.card(CARD_ID)["repro"] == "MATCH" and world.reasons() == []
+
+
+# --- 書き足しと答えの順序（どの「3」を読むか。どの答えも 1 回だけ当てる） -----
+
+#: 人間が書く時: 0 = 一覧を読む前、1 = 一覧と書き足しの間（数秒のすき間）、2 = 書き足しと答えの
+#: 読み取りの間、3 = 次の 1 歩の前。
+MOMENTS = (0, 1, 2, 3)
+#: 書き足しの届き方と、答えとして読む「3」の始まりの時。すき間の「3」は読む（人間の決定
+#: 2026-12-14・2026-12-24。D37 §5.3.8 (9) の仮置き 13、D56 §0.10）。返事が届かないとき
+#: （`reply`）は、次の 1 歩の一覧で書き足しの前にある物を区別できないので、すき間の「3」も読まない。
+READ_FROM = {"ok": 1, "reply": 2}
+#: 1 つだけ書く組の全部と、「3」がもう 1 つの答えと並ぶ組の代表（書き足しをまたぐ組と、後に並ぶ
+#: 組）。2 つ書く組の全部（160 組 × 届き方 2 × 当たるか断られるか。D37 の書き足しも）は手元で合格を
+#: 見た。時間が長いので、分かれ目が同じ組は残していない。
+SINGLES: list[tuple[tuple[int, str], ...]] = [
+    ((moment, body),) for moment in MOMENTS for body in ("1", "2", "3", "9")
+]
+PAIRS: list[tuple[tuple[int, str], ...]] = [
+    ((first, one), (second, other))
+    for first, second in ((1, 2), (2, 2), (2, 3))
+    for one, other in (("3", "1"), ("1", "3"), ("3", "2"), ("2", "3"), ("3", "3"))
+]
+#: 書かれた物・届き方・「3」が断られるか。断られる組は、続きの答えがある「3」だけを見る。
+ORDERS = [(writings, delivery, False) for writings in SINGLES + PAIRS for delivery in READ_FROM] + [
+    (writings, delivery, True)
+    for writings in PAIRS
+    if writings[0][1] == "3"
+    for delivery in READ_FROM
+]
+
+
+def _applied(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, Action]]:
+    """当てた答えの並び（書き込みの識別子と動き）。"""
+    found: list[tuple[str, Action]] = []
+    original = Runner._apply_card
+
+    def apply(self: Runner, ctx: Any, card: Any, item: Any, action: Action) -> bool:
+        found.append((item.seen_comment, action))
+        return original(self, ctx, card, item, action)
+
+    monkeypatch.setattr(Runner, "_apply_card", apply)
+    return found
+
+
+def _write_around(
+    rig: Rig,
+    monkeypatch: pytest.MonkeyPatch,
+    number: int,
+    writings: tuple[tuple[int, str], ...],
+    delivery: str,
+) -> None:
+    """書き足しの 1 歩を進め、決まった間に人間が書く。"""
+    state = {"moment": 0}
+
+    def until(moment: int) -> None:
+        """`moment` までの分を書く。"""
+        while state["moment"] <= moment:
+            for at, body in writings:
+                if at == state["moment"]:
+                    rig.world.answer(number, body)
+            state["moment"] += 1
+
+    listed, comment = FakeGitHub.comments, FakeGitHub.comment
+
+    def comments(self: FakeGitHub, issue: int) -> tuple[Comment, ...]:
+        found = listed(self, issue)
+        if issue == number and state["moment"] == 1:
+            until(1)
+        return found
+
+    def write(self: FakeGitHub, issue: int, body: str) -> None:
+        comment(self, issue, body)
+        if issue == number and state["moment"] == 2:
+            until(2)
+            if delivery == "reply":
+                raise ToolFailure("偽物: 返事が無い")
+
+    until(0)
+    with monkeypatch.context() as patch:
+        patch.setattr(FakeGitHub, "comments", comments)
+        patch.setattr(FakeGitHub, "comment", write)
+        rig.step()
+    assert state["moment"] == 3
+    until(3)
+
+
+def _check_order(
+    issue: Any,
+    applied: list[tuple[str, Action]],
+    third: Action,
+    writings: tuple[tuple[int, str], ...],
+    delivery: str,
+    *,
+    third_moves: bool,
+) -> list[str]:
+    """当てた答えの並びが、書かれた順序と合うかを確かめ、当てた番号の並びを返す。"""
+    actions = {"1": Action.KEEP, "2": Action.END_CARD, "3": third}
+    human = [one for one in issue.comments if one.body.isdigit()]
+    placed = sorted(writings, key=lambda one: one[0])
+    assert [one.body for one in human] == [body for _, body in placed]
+    valid = [
+        (moment, body, one.identifier)
+        for (moment, body), one in zip(placed, human, strict=True)
+        if body in {"1", "2"} or (body == "3" and moment >= READ_FROM[delivery])
+    ]
+    if delivery == "reply":  # 印の付かない 1 歩では「1」「2」だけを当て、「3」は次の 1 歩で当てる
+        valid.sort(key=lambda one: one[0] > 2 or one[1] == "3")
+    expected = []
+    for _, body, identifier in valid:
+        expected.append((identifier, actions[body]))
+        if body == "2" or (body == "3" and third_moves):
+            break  # 止まりが外れる
+    assert applied == expected
+    numbers = {action: body for body, action in actions.items()}
+    return [numbers[action] for _, action in applied]
+
+
+def test_a_three_written_while_the_addition_is_being_posted_is_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """一覧を読む → 人間が「3」と書く → 書き足しが届く、の順の「3」は、答えとして読む。
+
+    人間が 2 回決めた動き: 2026-12-14「PR #404 の仮置き 13 は 1」（D37 §5.3.8 (9) の仮置き 13）と、
+    2026-12-24「A（前の決定のまま（数秒の間の「3」は読む））」（D56 §0.10・付録 H）。
+    不具合ではない。
+    """
+    place = _stopped(tmp_path, monkeypatch, "mac", "pr1")
+    issue = place.issue
+    _write_around(place.rig, monkeypatch, issue.number, ((1, "3"),), "ok")
+    bodies = [one.body for one in issue.comments]
+    assert bodies[0] == "3" and LABEL in bodies[1]  # 「3」が書き足しより前に並ぶ
+    assert place.outs() == ["", "/redo-1"] and issue.closed
+
+
+@pytest.mark.parametrize(("writings", "delivery", "refused"), ORDERS)
+def test_each_answer_around_the_addition_is_applied_once(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    writings: tuple[tuple[int, str], ...],
+    delivery: str,
+    refused: bool,
+) -> None:
+    """当てない理由が出る組（`refused`）では、「3」の後も止まりが残り、続きの答えも読む。"""
+    place = _stopped(tmp_path, monkeypatch, "mac", "pr1")
+    if refused:
+        place.drop(f"{V1}/search")
+    issue, applied = place.issue, _applied(monkeypatch)
+    _write_around(place.rig, monkeypatch, issue.number, writings, delivery)
+    for _ in range(3):
+        place.rig.step()
+    numbers = _check_order(
+        issue, applied, Action.REDO_REPRO, writings, delivery, third_moves=not refused
+    )
+    assert len(place.outs()) == (2 if "3" in numbers and not refused else 1)
+    texts = [one.body for one in issue.comments if not one.body.isdigit()]
+    assert sum(LABEL in text for text in texts) == 1
+    refusals = len(texts) - 1
+    assert (refusals > 0) is ("3" in numbers and refused) and refusals <= numbers.count("3")
+
+
+@pytest.mark.parametrize("delivery", READ_FROM)
+@pytest.mark.parametrize("writings", SINGLES + PAIRS)
+def test_the_first_result_addition_follows_the_same_order(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    writings: tuple[tuple[int, str], ...],
+    delivery: str,
+) -> None:
+    """D37 の「1 回目の再現の結果を採って続ける」の書き足しも、同じ順序で読む。"""
+    from tests.unit.tools.test_research_runner_repro_conflict import _conflict_stop, _strip_mark
+
+    world = _conflict_stop(tmp_path)
+    _strip_mark(world)
+    issue, applied = world.rig.world.issue_for("VERSION_DIR_CONFLICT"), _applied(monkeypatch)
+    _write_around(world.rig, monkeypatch, issue.number, writings, delivery)
+    for _ in range(3):
+        world.rig.step()
+    numbers = _check_order(
+        issue, applied, Action.TAKE_FIRST_REPRO, writings, delivery, third_moves=True
+    )
+    assert (world.rig.card(CARD_ID)["repro"] == "MATCH") is ("3" in numbers)
+    assert sum(not one.body.isdigit() for one in issue.comments) == 1
 
 
 def test_the_addition_is_recognised_after_a_line_ending_change(
