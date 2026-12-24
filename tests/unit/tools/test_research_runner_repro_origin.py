@@ -775,6 +775,214 @@ def test_a_running_reproduction_does_not_hold_the_done_pr(rig: Rig) -> None:
     assert "reproduce" in rig.card(CARD_ID)["procs"]
 
 
+# --- 別の理由で止まっている間の終わったカード（D56 §0.8 の実装の要決定 1） -----
+
+
+def _context(rig: Rig) -> Any:
+    from tools.ops.research_runner.runner import _Context
+
+    store = StateStore(rig.paths.state_dir)
+    state = store.load_global()
+    assert state is not None
+    return _Context(
+        state=state,
+        cards={CARD_ID: store.load_card(CARD_ID)},
+        now=rig.clock.now(),
+        origin=rig.world.main,
+    )
+
+
+def _stop(rig: Rig, identifier: str = "TOOL_FAILURE", **fields: Any) -> dict[str, Any]:
+    """カードを再現と関わりのない理由で止める（本物の `_stop_card`）。`fields` は状態の上書き。"""
+    ctx = _context(rig)
+    card = ctx.cards[CARD_ID]
+    rig.runner()._stop_card(ctx, card, identifier, "再現と関わりのない止まり")
+    for key, value in fields.items():
+        setattr(card, key, value)
+    store = StateStore(rig.paths.state_dir)
+    store.save_card(card)
+    store.save_global(ctx.state)
+    return _stop_marks(rig)
+
+
+def _stop_marks(rig: Rig) -> dict[str, Any]:
+    """止まりの理由（issue の番号を含む）・段・戻り先。"""
+    card = rig.card(CARD_ID)
+    return {key: card[key] for key in ("reasons", "phase", "return_phase", "resume_to")}
+
+
+@pytest.mark.parametrize(("code", "verdict", "repro", "said"), FINISHED_ENDS)
+def test_a_stopped_finished_card_is_read_as_a_finished_card(
+    rig: Rig, code: int | None, verdict: str | None, repro: str | None, said: str
+) -> None:
+    """2 つ目の問いを立てず、最初の問い・段・戻り先を変えない。答えの後は C14 に戻り、終わりの
+    PR が進む。"""
+    _wanted(rig, "C14")
+    rig.step()
+    number = _done_pr(rig)
+    marks = _stop(rig)
+    assert marks["phase"] == "C13" and marks["return_phase"] == "C14"
+    _end(rig, code, verdict)
+    for _ in range(3):
+        rig.step()
+    card = rig.card(CARD_ID)
+    assert _stop_marks(rig) == marks and card["repro"] == repro
+    assert "reproduce" not in card["procs"] and card["reservations"] == []
+    assert len(_spawns(rig)) == 1
+    (notice,) = _notices(rig)
+    assert said in notice.body.strip().splitlines()[-1] and not notice.comments
+    first = rig.world.issue_for("TOOL_FAILURE")
+    assert first.number == marks["reasons"][0]["issue"] and not first.comments
+    rig.world.answer(first.number, "1")
+    rig.step()
+    assert first.closed and rig.card(CARD_ID)["phase"] == "C14"
+    _pass_checks(rig, number)
+    assert len(_notices(rig)) == 1 and not notice.comments and len(_spawns(rig)) == 1
+
+
+def test_a_match_of_a_stopped_finished_card_is_recorded(rig: Rig) -> None:
+    """行 1。"""
+    _wanted(rig, "C14")
+    rig.step()
+    marks = _stop(rig)
+    _end(rig, 0, "REPRODUCED")
+    rig.step()
+    assert rig.card(CARD_ID)["repro"] == "MATCH" and _stop_marks(rig) == marks
+    assert _notices(rig) == []
+
+
+def test_a_lock_refusal_of_a_stopped_finished_card_waits_for_the_answer(rig: Rig) -> None:
+    """行 2: 予約に戻し、止まりが外れて 15 分が過ぎた後に起動し直す。"""
+    _wanted(rig, "C14")
+    rig.step()
+    marks = _stop(rig)
+    _end(rig, 10, RESULT)
+    for _ in range(5):
+        rig.step()
+    card = rig.card(CARD_ID)
+    assert card["repro"] is None and _stop_marks(rig) == marks and _notices(rig) == []
+    assert card["reservations"] == ["reproduce"] and len(_spawns(rig)) == 1
+    rig.world.answer(rig.world.issue_for("TOOL_FAILURE").number, "1")
+    rig.step()
+    assert rig.card(CARD_ID)["phase"] == "C14" and len(_spawns(rig)) == 2
+
+
+@pytest.mark.parametrize("how", ["dirty", "missing", "checkout"])
+def test_a_stopped_finished_card_is_checked_only_after_the_answer(rig: Rig, how: str) -> None:
+    """行 12・13: 止まっている間は起動も確かめもせず、C14 に戻った後に知らせる。"""
+    _wanted(rig, "C14")
+    marks = _stop(rig)
+    if how == "checkout":
+        rig.world.repro_checkout_error = "偽物: 作業木を作れない"
+    else:
+        _origin(rig, None if how == "missing" else _break_origin(rig, how)[0])
+    for _ in range(2):
+        rig.step()
+    assert _stop_marks(rig) == marks and _notices(rig) == [] and not _spawns(rig)
+    assert rig.card(CARD_ID)["reservations"] == ["reproduce"]
+    rig.world.answer(rig.world.issue_for("TOOL_FAILURE").number, "1")
+    for _ in range(2):
+        rig.step()
+    card = rig.card(CARD_ID)
+    assert card["phase"] == "C14" and _reasons(rig) == [] and card["reservations"] == []
+    assert len(_notices(rig)) == 1 and not _spawns(rig)
+
+
+def test_a_failed_done_pr_keeps_one_question(rig: Rig) -> None:
+    """本物の道: 終わりの PR の検査が 2 回落ちて止まっている間に、再現が環境違いで終わる。
+    PR が直されて merge されれば、今までどおり自動で外れて C14 に戻る。"""
+    _wanted(rig, "C14")
+    rig.step()
+    number = _done_pr(rig)
+    pr = rig.world.prs[number]
+    pr.required, pr.forced_fail = None, 9
+    for _ in range(3):
+        rig.step()
+    marks = _stop_marks(rig)
+    assert _reasons(rig) == ["CI_FAILED"] and marks["return_phase"] == "C14"
+    _end(rig, 6, ENV)
+    for _ in range(2):
+        rig.step()
+    assert _stop_marks(rig) == marks and len(_notices(rig)) == 1
+    pr.forced_fail = 0
+    for _ in range(3):
+        rig.step()
+    card = rig.card(CARD_ID)
+    assert pr.state is PrState.MERGED and card["pr"] is None
+    assert card["phase"] == "C14" and _reasons(rig) == [] and card["repro"] is None
+
+
+def test_a_second_stop_keeps_the_finished_reading(rig: Rig) -> None:
+    """停止が重なっても戻り先は最初の段のまま。"""
+    _wanted(rig, "C14")
+    rig.step()
+    _stop(rig)
+    marks = _stop(rig, "AMBIGUOUS_RULE")
+    assert marks["return_phase"] == "C14" and len(marks["reasons"]) == 2
+    _end(rig, 6, RESULT)
+    rig.step()
+    assert _stop_marks(rig) == marks and rig.card(CARD_ID)["repro"] == "MISMATCH"
+    assert len(_notices(rig)) == 1
+
+
+@pytest.mark.parametrize(
+    ("phase", "fields", "finished"),
+    [
+        ("C14", {}, True),
+        ("C7", {}, False),
+        ("C4", {}, False),
+        ("C13", {"return_phase": "C14"}, True),
+        ("C13", {"return_phase": "C7"}, False),
+        ("C13", {"return_phase": None}, True),  # 戻り先が無ければ C14 に戻る（`_release_card`）
+        ("C13", {"return_phase": "C6", "resume_to": "C14"}, True),
+        ("C13", {"return_phase": "C14", "resume_to": "C7"}, False),
+    ],
+)
+def test_a_card_is_finished_when_its_stop_releases_to_the_end(
+    rig: Rig, phase: str, fields: dict[str, Any], finished: bool
+) -> None:
+    """判定は、止まりが本当に外れたときの段と同じ（`_release_card` と 1 つの関数を使う）。"""
+    from tools.ops.research_runner.runner import _finished
+
+    _inject(rig, phase, repro=None, **fields)
+    if phase != "C13":
+        assert _finished(StateStore(rig.paths.state_dir).load_card(CARD_ID)) is finished
+        return
+    _stop(rig)
+    ctx = _context(rig)
+    card = ctx.cards[CARD_ID]
+    assert _finished(card) is finished
+    rig.runner()._release_card(ctx, card, "TOOL_FAILURE")
+    assert (card.phase == "C14") is finished
+
+
+@pytest.mark.parametrize("fields", [{}, {"return_phase": "C14", "resume_to": "C7"}])
+def test_a_stopped_card_in_progress_is_read_as_before(rig: Rig, fields: dict[str, Any]) -> None:
+    """戻り先が C14 でない停止中のカードは、今までどおり 2 つ目の理由を足し、知らせは書かない。"""
+    _wanted(rig)
+    rig.step()
+    _stop(rig, **fields)
+    _end(rig, 6, ENV)
+    rig.step()
+    assert _reasons(rig) == ["TOOL_FAILURE", "REPRO_ENV_MISMATCH"]
+    assert rig.card(CARD_ID)["phase"] == "C13" and _notices(rig) == []
+
+
+def test_ending_a_stopped_finished_card_asks_nothing_more(rig: Rig) -> None:
+    """「このカードを終える」の途中で再現が不一致の報告を残して消えても、2 つ目の問いを立てない。"""
+    _wanted(rig, "C14")
+    rig.step()
+    _stop(rig)
+    _end(rig, None, RESULT)
+    rig.world.answer(rig.world.issue_for("TOOL_FAILURE").number, "2")
+    for _ in range(3):
+        rig.step()
+    card = rig.card(CARD_ID)
+    assert card["phase"] == "C14" and card["ending"] is None and _reasons(rig) == []
+    assert card["repro"] is None and card["procs"] == {} and len(_spawns(rig)) == 1
+    assert [issue.title for issue in rig.world.open_issues() if "REPRO_" in issue.title] == []
+
+
 # --- 終わった AWS のカード（D56 §5.7 の表の下の文） -----
 
 
@@ -790,17 +998,19 @@ def _finished_aws(tmp_path: Path) -> AwsWorld:
     )
 
 
-@pytest.mark.parametrize("done_pr", [False, True])
+@pytest.mark.parametrize("during", ["alone", "done-pr", "stopped"])
 @pytest.mark.parametrize("how", ["0", "10", "6", "124", "1", "lost", "failed", "conflict"])
 @pytest.mark.parametrize("verdict", [ENV, RESULT, None])
 def test_the_end_of_a_finished_aws_cards_reproduction_is_not_picked_up(
-    tmp_path: Path, how: str, verdict: str | None, done_pr: bool
+    tmp_path: Path, how: str, verdict: str | None, during: str
 ) -> None:
-    """どの行でも、実行器は終わりを拾わず、値を変えない（止めない・やり直さない・知らせない）。"""
+    """どの行でも、実行器は終わりを拾わず、値を変えない（止めない・やり直さない・知らせない）。
+    終わりの PR が開いている間も、別の理由で止まっている間も同じ。"""
     world = _finished_aws(tmp_path)
     world.rig.step()
     assert _launched_jobs(world) == [FIRST_JOB]
-    number = _done_pr(world.rig) if done_pr else None
+    number = None if during == "alone" else _done_pr(world.rig)
+    marks = _stop(world.rig) if during == "stopped" else None
     if how == "conflict":
         world.put(
             f"jobs/{FIRST_JOB}/done.json",
@@ -810,6 +1020,10 @@ def test_the_end_of_a_finished_aws_cards_reproduction_is_not_picked_up(
     else:
         _aws_end(world, how, verdict)
     for _ in range(3):
+        world.rig.step()
+    if marks is not None:
+        assert _stop_marks(world.rig) == marks  # 最初の問いだけが残る
+        world.rig.world.answer(world.rig.world.issue_for("TOOL_FAILURE").number, "1")
         world.rig.step()
     if number is not None:
         _pass_checks(world.rig, number)
@@ -950,18 +1164,7 @@ def test_the_environment_stop_has_two_answers_with_and_without_the_mark() -> Non
 
 def _ready(rig: Rig) -> bool:
     """実行用の作業木を早送りして起動の用意ができるか（`_exec_ready`）。"""
-    from tools.ops.research_runner.runner import _Context
-
-    store = StateStore(rig.paths.state_dir)
-    state = store.load_global()
-    assert state is not None
-    ctx = _Context(
-        state=state,
-        cards={CARD_ID: store.load_card(CARD_ID)},
-        now=rig.clock.now(),
-        origin=rig.world.main,
-    )
-    return rig.runner()._exec_ready(ctx)
+    return rig.runner()._exec_ready(_context(rig))
 
 
 @pytest.mark.parametrize("phase", ["C7", "C14"])

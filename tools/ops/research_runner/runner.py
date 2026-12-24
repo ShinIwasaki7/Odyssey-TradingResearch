@@ -698,6 +698,18 @@ def _phase(card: CardState) -> CardPhase:
     return CardPhase[card.phase]
 
 
+def _release_phase(card: CardState) -> CardPhase:
+    """止まり（C13）の理由がすべて外れたときに入る段。"""
+    return CardPhase[card.resume_to or card.return_phase or CardPhase.C14.name]
+
+
+def _finished(card: CardState) -> bool:
+    """再現の終わりを「終わったカード」の列で読むカードか（D56 §5.7）: 終わり（C14）と、止まりが
+    外れたら終わりに戻る停止中（C13）。"""
+    phase = _phase(card)
+    return (_release_phase(card) if phase is CardPhase.C13 else phase) is CardPhase.C14
+
+
 @dataclass
 class _Context:
     state: GlobalState
@@ -1854,7 +1866,7 @@ class Runner:
         if to is not None:
             card.resume_to = to
         if not card.reasons and _phase(card) is CardPhase.C13:
-            card.phase = card.resume_to or card.return_phase or CardPhase.C14.name
+            card.phase = _release_phase(card).name
             card.return_phase = None
             card.resume_to = None
 
@@ -2379,9 +2391,10 @@ class Runner:
             # AWS のカードの外の仕事（審査・再現・関門のレポート）の印を読み、終わった仕事の終了
             # コードを処理の状態のディレクトリに書く（D37 §5.8。以後はいまの読み方のまま）。
             self._cloud_poll_procs(ctx, card)
-            if _phase(card) is not CardPhase.C14:
-                # 終わったカードは、終わりの PR が開いていてこの段を通っても、進行中の読み方を
-                # しない（D56 §5.7。Mac は `_poll_finished_repro`、AWS は終わりを拾わない）。
+            if not _finished(card):
+                # 終わったカードは、終わりの PR が開いているか、別の理由で止まっていてこの段を
+                # 通っても、進行中の読み方をしない（D56 §5.7。Mac は `_poll_finished_repro`、AWS は
+                # 終わりを拾わない）。
                 self._poll_repro(ctx, card)
             # 前の 1 歩がコミットの後に送れなかった PR を先に送る（送れるまで段を進めない）。
             self._flush(ctx, card)
@@ -5169,7 +5182,7 @@ class Runner:
         if not problems:
             return origin.commit
         detail = f"起動の前の確かめに落ちたので、再現を走らせていない: {'；'.join(problems)}"
-        if _phase(card) is CardPhase.C14:
+        if _finished(card):
             self._notice_unlaunched(ctx, card, detail)
             return None
         self._stop_card(ctx, card, "REPRO_ENV_MISMATCH", detail, appendix=[detail])
@@ -5202,7 +5215,7 @@ class Runner:
         """作業木を作れない・取り寄せの失敗・記録票を読めない（D56 §5.7 の行 13）: 予約を残して
         1 回だけ次の 1 歩でやり直し、2 回目は道具の失敗で問う。終わったカードはやり直さず、予約を
         外して知らせる。"""
-        if _phase(card) is CardPhase.C14:
+        if _finished(card):
             self._notice_unlaunched(ctx, card, detail)
             return
         text = f"再現の起動の用意ができない: {detail}"
@@ -5403,10 +5416,12 @@ class Runner:
         return True
 
     def _poll_finished_repro(self, ctx: _Context) -> None:
-        """終わったカード（C14）の再現の終わりを拾う（D40 §8.7 の PR4-27、人間の決定 E1 a）。
+        """終わったカード（`_finished`）の再現の終わりを拾う（D40 §8.7 の PR4-27、人間の決定
+        E1 a）。
 
-        終わったカードの再現は、終わりの PR が開いていて 1 歩のカードの段（`_advance`）を通る
-        ときも、`_poll_repro` ではなくここで読む（D56 §5.7 の「終わった・Mac」の列）。見るのは
+        終わったカードの再現は、終わりの PR が開いているか別の理由で止まっていて、1 歩のカードの段
+        （`_advance`）を通るときも、`_poll_repro` ではなくここで読む（D56 §5.7 の「終わった・Mac」の
+        列。止まっているカードの理由・問い・段・戻り先は変えない）。見るのは
         Mac で走らせた再現（外の仕事の識別子の無い処理）だけ。AWS のカードの外の仕事の終わりは
         拾わない（§5.7 の表の下の文。`_cloud_poll_procs` も拾わずに残す）。
 
@@ -5423,7 +5438,7 @@ class Runner:
         待ちが外れる。
         """
         for card in self._ordered(ctx):
-            if card.phase != CardPhase.C14.name:
+            if not _finished(card):
                 continue
             proc = card.procs.get("reproduce")
             if proc is None or proc.get("job_id"):
@@ -7674,7 +7689,7 @@ class Runner:
                 self._cloud_fire(ctx, card, record)
                 continue
             record = self._cloud_observe(ctx, record)
-            if name == "reproduce" and _phase(card) is CardPhase.C14:
+            if name == "reproduce" and _finished(card):
                 # 終わったカードの再現は、終わりを拾わず、値も段も変えない（D56 §5.7 の表の下の
                 # 文）。仕事の記録（計算機の見張り）だけを進める。
                 continue
