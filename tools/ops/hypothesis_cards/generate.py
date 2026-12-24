@@ -47,7 +47,7 @@
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
@@ -90,6 +90,7 @@ from tools.ops.hypothesis_cards.repo import (
     RepoView,
     ToolFailure,
 )
+from tools.ops.hypothesis_cards.stages import StageResult, stages_record
 
 __all__ = [
     "FINAL_HOLDOUT_END",
@@ -489,6 +490,9 @@ class Preregistration:
     generator_digest: str
     policy_version: int
     trial_count: int
+    #: 版 1 の段の検査の結果（段の一覧を持つ書式の版 4 のカードだけ。`screening.screen_card` が
+    #: 入れる。生成物には写さず、事前登録の注記に要約値だけを残す。D45 §19）。
+    stages: Sequence[StageResult] | None = None
 
 
 def _strategy_document(card: Card, state: LoopState, generator: str) -> bytes:
@@ -673,7 +677,8 @@ def prereg_note(
     項目は PR 6 の検査 5（記録の書式）の形に合わせる。合否は通ったものだけを書く（通らなければ
     注記を作らず、カードの棄却か停止にする）。`screening` は、取り出しの時点の前さばきの設定の写し
     （置き場・コミット・SHA-256・中身。D46 §8.2。版 1 で前さばきの設定があるカードだけ）。無ければ
-    項目を書かない（今までの注記とバイト列が同じ）。
+    項目を書かない（今までの注記とバイト列が同じ）。段の一覧を持つカードの版 1 は、段ごとの要約値と
+    検査の結果を項目 `stages` に残す（D45 §19。無ければ書かない）。
     """
     data: dict[str, Any] = {
         "schema_version": 1,
@@ -699,4 +704,6 @@ def prereg_note(
     }
     if screening is not None:
         data["screening"] = dict(screening)
+    if prereg.stages is not None:
+        data["stages"] = stages_record(prereg.stages)
     return dump_document(data)

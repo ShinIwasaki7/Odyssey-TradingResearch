@@ -65,6 +65,7 @@ __all__ = [
     "LoopState",
     "accepted_missing_component",
     "apply_change",
+    "apply_strategy_operation",
     "initial_state",
     "missing_component_text",
     "parse_change",
@@ -388,9 +389,20 @@ def _apply_parameters(axes: list[Axis], operation: Mapping[str, Any], where: str
     axes.append(Axis(key[0], key[1], values))
 
 
-def _apply_strategy(
-    strategy: dict[str, Any], axes: Sequence[Axis], operation: Mapping[str, Any], where: str
+def apply_strategy_operation(
+    strategy: dict[str, Any],
+    axes: Sequence[Axis],
+    operation: Mapping[str, Any],
+    where: str,
+    *,
+    keep_axis_components: bool = True,
 ) -> None:
+    """`STRATEGY_CODE` の操作 1 つを `strategy` に当てる（書き換える）。
+
+    段の一覧（D45 §4.1。`stages`）も同じ操作の語を使うので、同じ関数で当てる。
+    `keep_axis_components` は、格子の軸を持つ使用箇所を外す操作を落とすか（改善の変更の提案は
+    落とす。段は外してよく、外した使用箇所の軸の値を使わない。D45 §19 の決定）。
+    """
     op = operation["op"]
     if op == "set_parameter":
         if any(
@@ -424,7 +436,7 @@ def _apply_strategy(
         _components(strategy).append(copy.deepcopy(added))
     elif op == "remove_component":
         component = _component(strategy, operation["instance"], where)
-        if any(axis.instance == operation["instance"] for axis in axes):
+        if keep_axis_components and any(axis.instance == operation["instance"] for axis in axes):
             raise ChangeRejected(
                 CHANGE_OUT_OF_RULES, [f"{where}: 格子の軸を持つ使用箇所は外さない"]
             )
@@ -475,7 +487,7 @@ def apply_change(state: LoopState, change: Change) -> LoopState:
         if change.change_kind == "PARAMETERS":
             _apply_parameters(axes, operation, where)
         else:
-            _apply_strategy(strategy, axes, operation, where)
+            apply_strategy_operation(strategy, axes, operation, where)
     if not axes:
         raise ChangeRejected(CHANGE_OUT_OF_RULES, ["格子の軸が無くなる"])
     bumped = state.strategy_version + (1 if change.change_kind == "STRATEGY_CODE" else 0)

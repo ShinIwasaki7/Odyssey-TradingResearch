@@ -238,6 +238,13 @@ def _non_routine_paths(given: CheckInput) -> list[str]:
             continue
         if where is not None and where.place in {"taken", "done"}:
             problems.append(f"{change.path}: 定型でない PR が taken/・done/ を変えている（凍結）")
+        elif (
+            where is not None
+            and where.kind is RecordKind.STAGES
+            and change.status is not ChangeStatus.ADDED
+        ):
+            # 固定済みのカードの段の一覧は、main に入った時に固定する（D45 §19。足すだけ）。
+            problems.append(f"{change.path}: 段の一覧は足すだけ（main に入った後は変えない。凍結）")
         elif change.status is not ChangeStatus.DELETED and _mouth(given, change.path) == "ai":
             problems.append(
                 f"{change.path}: 定型でない PR が AI の口（mouth: ai）のカードを足している"
