@@ -25,6 +25,7 @@ from tools.ops.merge_check.judge import (
     LIFETIME,
     Condition,
     MainRule,
+    Meanwhile,
     Report,
     Row,
     Scene,
@@ -113,6 +114,14 @@ _NEXT: Final[dict[Row, tuple[int, str, str]]] = {
         "合格ではない。当て直す。当て直しても読めなければ、理由を添えて人間に問う",
     ),
 }
+#: 予約の行に当たったとき、同時に起きていることに合わせた次の動き（D54 の仮置き 56）。
+_FIX_FIRST: Final = "先に直して push する。merge は、レビューと CI を通し直してから問う"
+_MAIN_BLOCKS: Final = "main が直るまで merge を問わない（main が落ちていて、テストを絞った PR）"
+_FULL_RUN_FIRST: Final = "落ちた main を直す PR なので、全部の実行の合格を見てから merge を問う"
+_MAIN_UNKNOWN: Final = (
+    "main の全部のテストが落ちている。この PR がテストを絞ったかを CI のログから読めないので、"
+    "絞った PR なら、main が直るまで問わない"
+)
 _SCENES: Final = {Scene.RESERVATION: "予約した PR", Scene.ORDINARY: "ふつうの merge"}
 
 
@@ -127,9 +136,27 @@ class _Refused(Exception):
 # --- 出力 ------------------------------------------------------------------------------
 
 
-def _next(scene: Scene, row: Row) -> tuple[int, str]:
+def _next(scene: Scene, row: Row, meanwhile: Meanwhile) -> tuple[int, str]:
     code, reserved, ordinary = _NEXT[row]
-    return code, reserved if scene is Scene.RESERVATION else ordinary
+    action = reserved if scene is Scene.RESERVATION else ordinary
+    if meanwhile is Meanwhile.NOTHING:
+        return code, action
+    if meanwhile is Meanwhile.MAIN_UNKNOWN:
+        return code, f"{action}。{_MAIN_UNKNOWN}"
+    # merge を問う前に行うことがある。予約と一覧の始末だけを先に書き、その後に続ける。
+    changed = row is Row.LIST_CHANGED
+    if scene is Scene.RESERVATION:
+        first = "予約を外す（命令 cancel で記録する）。"
+    else:
+        first = "merge しない。"
+    if changed:
+        first += "消えた未決定の仮置きを一覧に戻す。"
+    if meanwhile is Meanwhile.FIX_FIRST:
+        return code, first + _FIX_FIRST
+    if changed:
+        first += "設計適合レビューをやり直す。"
+    blocks = meanwhile is Meanwhile.MAIN_BLOCKS
+    return code, first + (_MAIN_BLOCKS if blocks else _FULL_RUN_FIRST)
 
 
 def _word(item: Condition) -> str:
@@ -141,7 +168,8 @@ def _word(item: Condition) -> str:
 def _payload(
     number: int, scene: Scene, row: Row, report: Report | None, why: str
 ) -> dict[str, Any]:
-    code, action = _next(scene, row)
+    meanwhile = Meanwhile.NOTHING if report is None else report.meanwhile
+    code, action = _next(scene, row, meanwhile)
     return {
         "pr": number,
         "scene": scene.value,
@@ -185,7 +213,11 @@ def _text(data: dict[str, Any], scene: Scene) -> str:
 
 def _check(args: argparse.Namespace, github: GitHub, clock: Callable[[], datetime]) -> int:
     scene: Scene = Scene(args.scene)
-    main_rule = MainRule(args.fixes_main, args.main_failure_acknowledged)
+    main_rule = MainRule(
+        fixes_main=args.fixes_main,
+        acknowledged_run=args.main_failure_acknowledged,
+        missing_known=args.main_result_missing_acknowledged,
+    )
     report: Report | None = None
     row, why = Row.UNREADABLE, ""
     try:
@@ -351,6 +383,12 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="RUN",
         help="人間が知って答えた、main の落ちた実行の番号。司令塔が確かめて渡す（ordinary だけ）",
     )
+    main_rule.add_argument(
+        "--main-result-missing-acknowledged",
+        action="store_true",
+        help="main の終わった結果が無い・読めないことを、人間が知って答えた。司令塔が確かめて渡す"
+        "（ordinary だけ。落ちには使えない）",
+    )
     check.add_argument("--json", action="store_true", help="機械の読む形で出す")
 
     def writer(name: str, text: str) -> argparse.ArgumentParser:
@@ -407,7 +445,8 @@ def main(
         return _line(args)
     github = github or GhClient(_ROOT)
     if args.command == "check":
-        if args.main_failure_acknowledged is not None and args.scene != Scene.ORDINARY.value:
-            parser.error("--main-failure-acknowledged は ordinary の場面だけで使う")
+        known = args.main_failure_acknowledged is not None or args.main_result_missing_acknowledged
+        if known and args.scene != Scene.ORDINARY.value:
+            parser.error("人間が知って答えたという申告は、ordinary の場面だけで使う")
         return _check(args, github, clock)
     return _write(args, github, clock)

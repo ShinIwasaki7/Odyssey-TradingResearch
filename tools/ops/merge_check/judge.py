@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable, Collection, Iterable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from enum import Enum
 from typing import Final
@@ -27,12 +27,13 @@ from tools.ops.merge_check.records import (
 )
 from tools.ops.research_runner.adapters import REQUIRED_CHECKS, required_checks_from_rollup
 from tools.ops.research_runner.main_ci import MainCi, read_runs
-from tools.ops.research_runner.ports import RequiredCheck
+from tools.ops.research_runner.ports import MainRun, RequiredCheck
 
 __all__ = [
     "Condition",
     "LIFETIME",
     "MainRule",
+    "Meanwhile",
     "Problem",
     "Report",
     "Row",
@@ -79,6 +80,9 @@ class MainRule:
     fixes_main: bool = False
     #: ふつうの merge で、人間が知って「merge してよい」と答えた、main の落ちた実行の番号。
     acknowledged_run: int | None = None
+    #: ふつうの merge で、main の終わった結果が無い・読めないことを知って、人間が答えた（D54 の
+    #: 仮置き 57）。
+    missing_known: bool = False
 
 
 class Row(Enum):
@@ -100,6 +104,16 @@ class Row(Enum):
     OTHER = "不合格（方針 §4.6.3 の表の「上のどれでもない」）"
     READY = "すべてそろった"
     UNREADABLE = "読めない"
+
+
+class Meanwhile(Enum):
+    """予約を外す・一覧が変わったと分かったとき、merge を問う前に行うこと（D54 の仮置き 56）。"""
+
+    NOTHING = "無し"
+    FIX_FIRST = "CI の落ちか、main とのぶつかりを直す"
+    MAIN_BLOCKS = "main が落ちていて、テストを絞った PR なので待つ"
+    MAIN_UNKNOWN = "main が落ちていて、テストを絞ったかを読めない"
+    FULL_RUN_FIRST = "落ちた main を直す PR なので、全部の実行の合格を待つ"
 
 
 @dataclass(frozen=True, slots=True)
@@ -126,12 +140,17 @@ class Report:
     scene: Scene
     head: str
     conditions: tuple[Condition, ...]
+    meanwhile: Meanwhile = Meanwhile.NOTHING
 
     @property
     def row(self) -> Row:
         """当たる行（1 つに決まる）。"""
-        found = {problem.row for item in self.conditions for problem in item.problems}
+        found = _rows(self.conditions)
         return next((row for row in Row if row in found), Row.READY)
+
+
+def _rows(conditions: Iterable[Condition]) -> set[Row]:
+    return {problem.row for item in conditions for problem in item.problems}
 
 
 # --- 記録の読み ------------------------------------------------------------------------
@@ -410,21 +429,40 @@ def _passed(checks: Condition) -> bool:
     return all(problem.row is Row.CONFLICT for problem in checks.problems)
 
 
-def _main_state(
-    github: GitHub, pull: Pull, *, acknowledged: int | None, checks: Condition, now: datetime
-) -> Condition:
-    """条件 7。`acknowledged` は、人間が知って答えた main の落ちた実行の番号（司令塔の申告）。"""
-    head = github.main_head()
-    reading = read_runs(github.main_runs(), now=now, main=head)
-    run = reading.run
-    if run is None:
+def _main_result(github: GitHub, now: datetime) -> tuple[MainCi, MainRun, str]:
+    """main のいちばん新しく終わった結果と、main の先頭（落ちのときは読まないので空）。"""
+    runs = github.main_runs()
+    # 落ちかどうかは main の先頭によらない。先頭を読めなくても、落ちは落ちと読む。
+    failed = read_runs(runs, now=now, main="")
+    if failed.run is None:
         raise Unreadable("main の全部のテストの、終わった結果を 1 つも読めない")
-    state = f"main の全部のテスト: {reading.kind.value}（実行の番号 {run.number}、{run.url}）"
-    if reading.kind is not MainCi.FAIL:
+    if failed.kind is MainCi.FAIL:
+        return failed.kind, failed.run, ""
+    head = github.main_head()
+    return read_runs(runs, now=now, main=head).kind, failed.run, head
+
+
+def _main_state(
+    github: GitHub, pull: Pull, main: MainRule, *, checks: Condition, now: datetime
+) -> Condition:
+    """条件 7。"""
+    try:
+        kind, run, head = _main_result(github, now)
+    except Unreadable as exc:
+        if not main.missing_known:
+            raise
+        known = "人間がそれを知って答えたことは、司令塔の申告による"
+        return _condition(7, [], [f"main の終わった結果が無いか、読めない（{exc}）。{known}"])
+    acknowledged = main.acknowledged_run
+    state = f"main の全部のテスト: {kind.value}（実行の番号 {run.number}、{run.url}）"
+    if kind is not MainCi.FAIL:
         waiting = "いまの main の先頭は結果待ち（最後に終わった結果は落ちでない）"
         return _condition(7, [], [state, waiting] if run.head != head else [state])
     if acknowledged is None:
-        return _condition(7, [Problem(Row.MAIN_FAILED, "main が直るのを待つ")], [state])
+        text = "main が直るのを待つ"
+        if main.missing_known:
+            text += "（main の結果が無い・読めないと伝えて受けた答えは、落ちには使えない）"
+        return _condition(7, [Problem(Row.MAIN_FAILED, text)], [state])
     if acknowledged != run.number:
         text = f"人間が知って答えた落ち（実行の番号 {acknowledged}）と、今の落ちが違う"
         return _condition(7, [Problem(Row.OTHER, text)], [state])
@@ -452,6 +490,31 @@ def _fixes_main(github: GitHub, pull: Pull, checks: Condition) -> Condition:
         ["落ちた main を直す PR であることは、司令塔の申告による"],
         title="落ちた main を直す PR が、全部のテストの合格を確かめている（条件 7 の代わり）",
     )
+
+
+def _meanwhile(
+    github: GitHub, pull: Pull, main: MainRule, conditions: Sequence[Condition]
+) -> Meanwhile:
+    """予約の行が先に当たって隠れる、CI・main の様子から、merge を問う前に行うことを決める。"""
+    rows = _rows(conditions)
+    if rows & {Row.CI_FAILED, Row.CONFLICT}:
+        return Meanwhile.FIX_FIRST
+    if main.fixes_main:
+        # 直す PR だけは、CI の終わりを待たずに問う形を使わない（方針 §7.1）。
+        waiting = any(item.number == 7 and item.problems for item in conditions)
+        return Meanwhile.FULL_RUN_FIRST if waiting else Meanwhile.NOTHING
+    if Row.MAIN_FAILED not in rows:
+        return Meanwhile.NOTHING
+    if (
+        dict(required_checks_from_rollup(pull.checks))[REQUIRED_CHECKS[0]]
+        is not RequiredCheck.READY
+    ):
+        return Meanwhile.MAIN_UNKNOWN
+    try:
+        everything = _ran_everything(github, pull)
+    except Unreadable:
+        return Meanwhile.MAIN_UNKNOWN
+    return Meanwhile.NOTHING if everything else Meanwhile.MAIN_BLOCKS
 
 
 # --- 全体 ------------------------------------------------------------------------------
@@ -508,19 +571,18 @@ def judge(
     if main.fixes_main:
         seven = _fixes_main(github, pull, checks)
     else:
-        known = main.acknowledged_run
-        seven = _main_state(github, pull, acknowledged=known, checks=checks, now=now)
-    return Report(
-        scene,
-        pull.head,
-        (
-            _usable(pull),
-            one,
-            two,
-            three,
-            _condition(4, [] if independent is None else [independent]),
-            _condition(5, [] if conformance is None else [conformance]),
-            checks,
-            seven,
-        ),
+        seven = _main_state(github, pull, main, checks=checks, now=now)
+    conditions = (
+        _usable(pull),
+        one,
+        two,
+        three,
+        _condition(4, [] if independent is None else [independent]),
+        _condition(5, [] if conformance is None else [conformance]),
+        checks,
+        seven,
     )
+    report = Report(scene, pull.head, conditions)
+    if report.row in (Row.LAPSED, Row.LIST_CHANGED):
+        return replace(report, meanwhile=_meanwhile(github, pull, main, conditions))
+    return report

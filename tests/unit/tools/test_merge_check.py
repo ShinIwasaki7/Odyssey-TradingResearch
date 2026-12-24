@@ -134,6 +134,8 @@ class FakeGitHub:
     changed: tuple[str, ...] = ("tools/ops/x.py",)
     runs: tuple[MainRun, ...] = (main_run(10, "success"),)
     logs: dict[int, str] = field(default_factory=dict)
+    #: 読めないことにする物（`runs`・`head`・`log`）。
+    unreadable: frozenset[str] = frozenset()
     posted: list[tuple[int, str]] = field(default_factory=list)
 
     def login(self) -> str:
@@ -152,13 +154,20 @@ class FakeGitHub:
     def commits(self, number: int) -> tuple[str, ...]:
         return (OLD, HEAD)
 
+    def _read(self, what: str) -> None:
+        if what in self.unreadable:
+            raise Unreadable(f"{what} を読めない")
+
     def main_head(self) -> str:
+        self._read("head")
         return MAIN
 
     def main_runs(self) -> tuple[MainRun, ...]:
+        self._read("runs")
         return self.runs
 
     def job_log(self, job: int) -> str:
+        self._read("log")
         return self.logs[job]
 
     def post_comment(self, number: int, body: str) -> str:
@@ -732,6 +741,35 @@ def test_the_acknowledgement_covers_only_the_failure_the_human_knew() -> None:
     assert (report.row, failed(report)) == (Row.OTHER, {7})
 
 
+MISSING_KNOWN = MainRule(missing_known=True)
+
+
+@pytest.mark.parametrize(
+    "github",
+    [
+        FakeGitHub(runs=()),
+        FakeGitHub(runs=(main_run(1, "cancelled"),)),
+        FakeGitHub(unreadable=frozenset({"runs"})),
+        FakeGitHub(unreadable=frozenset({"head"})),
+    ],
+)
+def test_a_missing_main_result_passes_only_when_the_human_knew(github: FakeGitHub) -> None:
+    with pytest.raises(Unreadable):
+        run(github, Scene.ORDINARY)
+    report = run(github, Scene.ORDINARY, MISSING_KNOWN)
+    assert report.row is Row.READY
+    assert any("人間がそれを知って答えた" in note for note in report.conditions[7].notes)
+
+
+def test_knowing_that_the_result_is_missing_does_not_cover_a_failure() -> None:
+    """当てた時に main の結果を読めて落ちていれば、その落ちは人間が知らない。"""
+    for unreadable in (frozenset[str](), frozenset({"head"})):
+        github = FakeGitHub(runs=BROKEN_MAIN, logs={1: FULL}, unreadable=unreadable)
+        report = run(github, Scene.ORDINARY, MISSING_KNOWN)
+        assert (report.row, failed(report)) == (Row.MAIN_FAILED, {7})
+    assert run(FakeGitHub(), Scene.ORDINARY, MISSING_KNOWN).row is Row.READY
+
+
 # --- 当てない PR・読んでいる間の変化・行の順 ---------------------------------------------------
 
 
@@ -779,6 +817,11 @@ def payload(capsys: pytest.CaptureFixture[str]) -> dict[str, Any]:
     return data
 
 
+def checked(github: FakeGitHub, capsys: pytest.CaptureFixture[str], *extra: str) -> dict[str, Any]:
+    call(github, "check", "--pr", str(NUMBER), "--scene", "reservation", "--json", *extra)
+    return payload(capsys)
+
+
 def test_exit_codes_and_the_one_next_action(capsys: pytest.CaptureFixture[str]) -> None:
     pending = replace(PULL, checks=())
     cases = [
@@ -798,6 +841,75 @@ def test_exit_codes_and_the_one_next_action(capsys: pytest.CaptureFixture[str]) 
         data = payload(capsys)
         assert (data["row"], data["exit_code"]) == (row, code)
         assert data["next"]
+
+
+CANCELLED = comment(Cancellation(hours(0.5), CancelReason.HUMAN), hours(0.5))
+FAILED_CI = replace(PULL, checks=(check(CI, "FAILURE"), check(LEDGER)))
+RUNNING_CI = replace(PULL, checks=(check(CI, "", status="IN_PROGRESS"), check(LEDGER)))
+ASK = "落ちた条件を添えて merge を問う"
+FIX_FIRST = "先に直して push する。merge は、レビューと CI を通し直してから問う"
+MAIN_BLOCKS = "main が直るまで merge を問わない"
+
+
+@pytest.mark.parametrize(
+    ("pull", "log", "included", "excluded"),
+    [
+        # CI の落ち・main とのぶつかりは、main の落ちより先に直す。
+        (FAILED_CI, FULL, FIX_FIRST, MAIN_BLOCKS),
+        (replace(PULL, mergeable="CONFLICTING"), NARROW, FIX_FIRST, MAIN_BLOCKS),
+        (PULL, NARROW, MAIN_BLOCKS, ASK),
+        (PULL, FULL, ASK, MAIN_BLOCKS),
+    ],
+)
+def test_the_next_action_after_a_lapse_says_what_comes_first(
+    pull: Pull, log: str, included: str, excluded: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    listed = [*REVIEWED, comment(reservation(), hours(1)), CANCELLED]
+    github = FakeGitHub(pulls=[pull], listed=listed, runs=BROKEN_MAIN, logs={1: log})
+    data = checked(github, capsys)
+    # 結果の行と終了コードは変わらない。
+    assert (data["row"], data["exit_code"]) == ("LAPSED", 5)
+    assert data["next"].startswith("予約を外")
+    assert included in data["next"]
+    assert excluded not in data["next"]
+
+
+@pytest.mark.parametrize("github", [FakeGitHub(pulls=[RUNNING_CI]), FakeGitHub(logs={1: "x"})])
+def test_an_unknown_test_range_is_said_while_main_fails(
+    github: FakeGitHub, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """CI のログをまだ読めない・行が無いときは、絞った PR なら問わないことを添える。"""
+    github.listed = [*REVIEWED, comment(reservation(), hours(1)), CANCELLED]
+    github.runs = BROKEN_MAIN
+    data = checked(github, capsys)
+    assert (data["row"], data["exit_code"]) == ("LAPSED", 5)
+    assert ASK in data["next"]
+    assert "CI のログから読めない" in data["next"]
+
+
+def test_running_ci_alone_does_not_delay_the_question(capsys: pytest.CaptureFixture[str]) -> None:
+    listed = [*REVIEWED, comment(reservation(), hours(1)), CANCELLED]
+    data = checked(FakeGitHub(pulls=[RUNNING_CI], listed=listed), capsys)
+    assert data["next"] == f"予約を外し（命令 cancel で記録する）、{ASK}"
+
+
+def test_a_pr_that_fixes_main_waits_for_the_full_run(capsys: pytest.CaptureFixture[str]) -> None:
+    """落ちた main を直す PR は、全部の実行の合格を見てから問う（方針 §7.1）。"""
+    listed = [*REVIEWED, comment(reservation(), hours(1)), CANCELLED]
+    labelled = replace(PULL, labels=frozenset({"ci-full"}))
+    for pull, waits in ((replace(RUNNING_CI, labels=labelled.labels), True), (labelled, False)):
+        github = FakeGitHub(pulls=[pull], listed=listed, runs=BROKEN_MAIN, logs={1: FULL})
+        data = checked(github, capsys, "--fixes-main")
+        assert data["row"] == "LAPSED"
+        assert ("全部の実行の合格を見てから" in data["next"]) is waits
+
+
+def test_a_changed_list_also_says_what_comes_first(capsys: pytest.CaptureFixture[str]) -> None:
+    pull = replace(FAILED_CI, body="仮置きの一覧: 全部=1,2,3 未回答=なし")
+    data = checked(FakeGitHub(pulls=[pull]), capsys)
+    assert (data["row"], data["exit_code"]) == ("LIST_CHANGED", 5)
+    assert FIX_FIRST in data["next"]
+    assert "一覧に戻" in data["next"]
 
 
 def test_every_row_has_a_next_action() -> None:
@@ -825,6 +937,8 @@ def test_the_text_output_shows_the_commit_and_the_reasons(
     [
         ["--main-failure-acknowledged", "10"],
         ["--fixes-main", "--main-failure-acknowledged", "10"],
+        ["--main-result-missing-acknowledged"],
+        ["--main-failure-acknowledged", "10", "--main-result-missing-acknowledged"],
     ],
 )
 def test_the_exceptions_of_condition_7_are_exclusive(extra: list[str]) -> None:
