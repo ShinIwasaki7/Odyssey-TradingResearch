@@ -366,7 +366,8 @@ def _body_ci(rollup: Sequence[Mapping[str, Any]]) -> _BodyCi:
       いる」。どちらでもなければ「終わった」。
     - 終わっていない行に始まりの時刻が無ければ、どの実行の物でも「走っている」（仮置き 54）。
       終わった行に始まりの時刻が無ければ、終わりの時刻で代える（D52 の仮置き 57）。
-      未設定の形（`_UNSET_TIME`）を「無い」と読むのはここだけで、下の合否の読みは変えない（仮置き 55）。
+      未設定の形（`_UNSET_TIME`）を「無い」と読むのはここだけで、下の合否の読みは変えない
+      （仮置き 55）。
     """
     rows = [(_run_of(item), item) for item in rollup if _is_body(item)]
     if not rows:
