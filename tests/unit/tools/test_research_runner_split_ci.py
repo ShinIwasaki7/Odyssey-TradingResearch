@@ -198,8 +198,16 @@ def test_the_summary_is_pending_while_the_shards_run_and_missing_before_they_sta
     assert _read([ledger])[1:] == (RequiredCheck.MISSING, RequiredCheck.READY)
 
 
+def test_a_finished_summary_does_not_end_the_run_while_another_row_is_unsettled() -> None:
+    """まとめ役が終わっていても、同じ実行に終わっていない行があれば「走っている」（第15.2節の表の
+    「終わった」の後半）。"""
+    for state in ("QUEUED", "IN_PROGRESS"):
+        rollup = [*_split(FIRST, 18, ("SUCCESS", "SUCCESS", state), "FAILURE"), _ledger("SUCCESS")]
+        assert _read(rollup)[:2] == (Checks.PENDING, RequiredCheck.PENDING), state
+
+
 def test_another_workflow_that_failed_is_read_without_waiting() -> None:
-    """本体の CI の外の検査は、台帳でなくても今のまますぐ落ちと読む（本 PR の仮置き 2）。"""
+    """本体の CI の外の検査は、台帳でなくても今のまますぐ落ちと読む（D52 の仮置き 56）。"""
     other = _row("other", "FAILURE", "00:18:50", 7, "Other")
     outside = {"__typename": "StatusContext", "context": "ci/outside", "state": "FAILURE"}
     for row in (other, outside):
@@ -367,6 +375,30 @@ def test_a_reopened_pr_with_a_stale_failure_is_handed_over_with_its_history(
     # 次の歩でも同じ問いのまま（答えの組を問い直さない）。
     rig.step()
     assert len(_stall_issues(rig)) == 1 and issue.comments == []
+
+
+@pytest.mark.parametrize(
+    ("body", "minutes"),
+    [
+        (_split(FIRST, 18, PASSED, "SUCCESS"), 30),  # 終わりの時計
+        (_split(FIRST, 18, RUNNING, None), 90),  # 待ちの時計
+    ],
+)
+def test_a_stale_ledger_failure_also_reads_the_history(
+    rig: Rig, body: list[Row], minutes: int
+) -> None:
+    """古い落ちが台帳の検査の側に残る PR でも、どちらの時計で止まっても、歴史を読む。"""
+    stale = [_ledger("FAILURE"), _ledger("SUCCESS", "00:19:58", 51471916294)]
+    pull = _show(rig, [*body, *stale])
+    rig.github.close_pr(pull.number)
+    rig.world.reopen(pull.number)
+    _steps(rig, minutes // 5)
+    assert _stall_issues(rig) == []
+    rig.step()
+    (issue,) = _stall_issues(rig)
+    assert f"{LEDGER} = 合格（同じ名前の取り消し以外の古い落ちが残る）" in issue.body
+    assert "実行器は merge を頼まない: 閉じられたことがある PR" in issue.body
+    assert "2. 時計だけ戻す（この PR は実行器が merge しない。手で merge する）" in issue.body
 
 
 def test_an_unreadable_history_is_written_and_answer_two_stays(
