@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -45,6 +46,10 @@ from tests.unit.tools.test_research_runner_flow import (
     _launch,
     _run_version,
     _until,
+)
+from tests.unit.tools.test_research_runner_intake_placement import (
+    _mac_card_for_review,
+    _put_card,
 )
 from tests.unit.tools.test_research_runner_repro_conflict import FIRST as FIRST_JOB
 from tests.unit.tools.test_research_runner_repro_conflict import (
@@ -87,6 +92,8 @@ pytestmark = pytest.mark.repo_inputs(
 BASE = f"runs/reproductions/{EXPERIMENT}/v1"
 TREE = f"runner-repro-{CARD_ID}"
 SECOND_JOB = f"{CARD_ID}-reproduce-v1-a2"
+#: 起動を待つ、別の Mac のカード。
+OTHER = "h-20261102-other"
 ENV = "ENVIRONMENT_MISMATCH"
 RESULT = "RESULT_MISMATCH"
 #: 報告の中身の種類（`None` は報告なし）。`REPRODUCED` は「一致」、`broken` は壊れた報告。
@@ -433,8 +440,8 @@ def test_a_lock_refusal_waits_in_the_same_worktree(rig: Rig) -> None:
     assert _option(_spawns(rig)[1]["command"], "--out") == str(rig.world.repo / BASE)
 
 
-def test_a_stop_during_the_next_run_does_not_relaunch_the_reproduction(rig: Rig) -> None:
-    """次の版の計算中に環境違いの止まりが届いても、人間が答える前に再現を始めない（仮置き 14）。"""
+def _second_run_and_reproduction(rig: Rig) -> None:
+    """次の版の計算（C4）と、版 1 の再現が同時に走っている形。"""
     rig.world.put_on_main({QUEUE: RAW})
     rig.workers.add("analyst_change", _analysis(FIRST_CHANGE))
     _launch(rig)
@@ -443,6 +450,11 @@ def test_a_stop_during_the_next_run_does_not_relaunch_the_reproduction(rig: Rig)
     path = rig.paths.state_dir / "cards" / f"{CARD_ID}.json"
     path.write_text(path.read_text(encoding="utf-8").replace('"slots": 2', '"slots": 1'))
     _until(rig, "C4")
+
+
+def test_a_stop_during_the_next_run_does_not_relaunch_the_reproduction(rig: Rig) -> None:
+    """次の版の計算中に環境違いの止まりが届いても、人間が答える前に再現を始めない（仮置き 14）。"""
+    _second_run_and_reproduction(rig)
     _end(rig, 6, ENV)
     for _ in range(3):
         rig.step()
@@ -614,6 +626,333 @@ def test_an_unreachable_store_keeps_the_running_mark(
         assert "reproduce" in card["procs"] and card["repro"] is None and world.reasons() == []
     world.rig.step()
     assert world.reasons() == ["REPRO_ENV_MISMATCH"]
+
+
+# --- 止まりの問いの issue を書けないとき（行 3〜13。起動し直さず、書けるまで待つ） -----
+
+
+def _steps_without_issues(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch, steps: int, check: Callable[[], None]
+) -> None:
+    """issue を作れないまま `steps` 歩進め、1 歩ごとに `check` で見る。"""
+
+    def refuse(self: FakeGitHub, **_: Any) -> int:
+        raise ToolFailure("偽物: 作れない")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(FakeGitHub, "create_issue", refuse)
+        for _ in range(steps):
+            rig.step()
+            check()
+
+
+def _asked_once(rig: Rig, reason: str, repro: str | None) -> None:
+    """書けるようになった後: 問いは 1 つだけで、`repro` は表どおり。道具の失敗にも数えない。"""
+    for _ in range(3):
+        rig.step()
+        card = rig.card(CARD_ID)
+        assert [item["reason"] for item in card["reasons"]] == [reason]
+        assert card["repro"] == repro
+        assert "reproduce" not in card["procs"] and card["reservations"] == []
+    lines = rig.paths.events_path.read_text(encoding="utf-8").splitlines()
+    assert [json.loads(line)["kind"] for line in lines].count("stop_new") == 1
+    (issue,) = (item for item in rig.world.issues.values() if "止まった" in item.title)
+    assert reason in issue.title and "TOOL_FAILURE" not in card["retries"]
+
+
+#: 行 3〜6・8a・9 の終わり方（終了コード、報告の判定、止まりの理由、`repro`）。
+STOPPED_ENDS = [
+    (6, ENV, "REPRO_ENV_MISMATCH", None),
+    (6, RESULT, "REPRO_MISMATCH", "MISMATCH"),
+    (6, "MANIFEST_TAMPERED", "REPRO_MISMATCH", "MISMATCH"),
+    (6, "RUN_ID_MISMATCH", "REPRO_MISMATCH", "MISMATCH"),
+    (6, None, "REPRO_MISMATCH", "MISMATCH"),
+    (1, ENV, "REPRO_ENV_MISMATCH", None),
+    (1, RESULT, "REPRO_MISMATCH", "MISMATCH"),
+    (None, ENV, "REPRO_ENV_MISMATCH", None),
+    (None, RESULT, "REPRO_MISMATCH", "MISMATCH"),
+]
+
+
+@pytest.mark.parametrize("steps", [1, 2, 4])
+@pytest.mark.parametrize(("code", "verdict", "reason", "repro"), STOPPED_ENDS)
+def test_a_mac_stop_waits_for_its_issue_without_a_relaunch(
+    rig: Rig,
+    monkeypatch: pytest.MonkeyPatch,
+    code: int | None,
+    verdict: str | None,
+    reason: str,
+    repro: str | None,
+    steps: int,
+) -> None:
+    _wanted(rig)
+    rig.step()
+    _end(rig, code, verdict)
+
+    def waiting() -> None:
+        card = rig.card(CARD_ID)
+        assert "reproduce" in card["procs"] and card["reservations"] == []
+        assert card["repro"] is None and card["reasons"] == [] and len(_spawns(rig)) == 1
+
+    _steps_without_issues(rig, monkeypatch, steps, waiting)
+    _asked_once(rig, reason, repro)
+    assert len(_spawns(rig)) == 1
+
+
+@pytest.mark.parametrize("steps", [1, 2, 4])
+@pytest.mark.parametrize(("code", "verdict"), [(1, None), (2, "REPRODUCED"), (None, None)])
+def test_a_second_lost_mac_reproduction_waits_for_its_issue(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch, code: int | None, verdict: str | None, steps: int
+) -> None:
+    """行 8b・10 の 2 回目。"""
+    _wanted(rig)
+    rig.step()
+    _end(rig, code, verdict)
+    rig.step()
+    assert len(_spawns(rig)) == 2
+    _end(rig, code, verdict)
+
+    def waiting() -> None:
+        card = rig.card(CARD_ID)
+        assert "reproduce" in card["procs"] and card["reservations"] == []
+        assert card["reasons"] == [] and len(_spawns(rig)) == 2
+
+    _steps_without_issues(rig, monkeypatch, steps, waiting)
+    _asked_once(rig, "TOOL_FAILURE", None)
+    assert len(_spawns(rig)) == 2
+
+
+@pytest.mark.parametrize("steps", [1, 2])
+@pytest.mark.parametrize(("code", "verdict", "reason", "repro"), STOPPED_ENDS[:2])
+def test_a_stop_during_the_next_run_waits_for_its_issue(
+    rig: Rig,
+    monkeypatch: pytest.MonkeyPatch,
+    code: int,
+    verdict: str,
+    reason: str,
+    repro: str | None,
+    steps: int,
+) -> None:
+    """次の版の計算中（C4。段が変わらない間）も同じ。計算は続く。"""
+    _second_run_and_reproduction(rig)
+    _end(rig, code, verdict)
+
+    def waiting() -> None:
+        card = rig.card(CARD_ID)
+        assert card["phase"] == "C4" and card["reasons"] == [] and card["repro"] is None
+        assert "reproduce" in card["procs"] and card["reservations"] == []
+        assert len(_spawns(rig)) == 1
+
+    _steps_without_issues(rig, monkeypatch, steps, waiting)
+    _asked_once(rig, reason, repro)
+    assert rig.card(CARD_ID)["phase"] == "C4" and len(_spawns(rig)) == 1
+
+
+@pytest.mark.parametrize("steps", [1, 2, 4])
+@pytest.mark.parametrize("how", ["dirty", "code", "checkout", "missing"])
+def test_a_stop_before_the_launch_waits_for_its_issue(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch, how: str, steps: int
+) -> None:
+    """行 12・13（13 は 2 回目）: 予約を残し、次の 1 歩で確かめ直して止める。"""
+    _wanted(rig)
+    if how == "checkout":
+        rig.world.repro_checkout_error = "偽物: 作業木を作れない"
+    else:
+        _origin(rig, None if how == "missing" else _break_origin(rig, how)[0])
+    lost = how in {"checkout", "missing"}
+    if lost:
+        rig.step()  # 1 回目はやり直し
+
+    def waiting() -> None:
+        card = rig.card(CARD_ID)
+        assert card["reservations"] == ["reproduce"] and card["reasons"] == []
+        assert card["repro"] is None and not _spawns(rig)
+
+    _steps_without_issues(rig, monkeypatch, steps, waiting)
+    _asked_once(rig, "TOOL_FAILURE" if lost else "REPRO_ENV_MISMATCH", None)
+    assert not _spawns(rig)
+
+
+def test_an_unwritten_stop_does_not_hold_the_launch_of_the_other_cards(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """行 12 の問いを書けなくても、同じ 1 歩で後に並ぶカードの起動を止めない。"""
+    _wanted(rig)
+    _origin(rig, _break_origin(rig, "dirty")[0])
+    experiment = "c_other_gbpusd"
+    _put_card(rig, OTHER, "C7", None, experiment=experiment, reservations=["reproduce"])
+    path = rig.paths.version_dir(experiment, 1) / MANIFEST_FILE
+    path.parent.mkdir(parents=True)
+    path.write_bytes(origin_manifest(rig.world.main))
+    _steps_without_issues(rig, monkeypatch, 1, lambda: None)
+    (launched,) = _spawns(rig)
+    assert experiment in _option(launched["command"], "--experiment-dir")
+
+
+def test_an_unwritten_stop_keeps_the_mac_slots(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    """待つ間は、終わった再現が Mac の枠を持ったまま（D56 §0.9 の 9）。書けた 1 歩で空く。"""
+    _wanted(rig)
+    rig.step()
+    assert rig.card(CARD_ID)["procs"]["reproduce"]["slots"] == 2
+    _end(rig, 6, ENV)
+    _mac_card_for_review(rig, OTHER)
+
+    def waiting() -> None:
+        assert not [key for key in rig.procs.spawned if key.startswith("review:")]
+
+    _steps_without_issues(rig, monkeypatch, 3, waiting)
+    rig.step()
+    assert [key for key in rig.procs.spawned if key.startswith("review:")]
+
+
+#: AWS の行 3〜7・8a・9・11 の終わり方。
+AWS_STOPPED_ENDS = [
+    ("6", ENV, "REPRO_ENV_MISMATCH", None),
+    ("6", RESULT, "REPRO_MISMATCH", "MISMATCH"),
+    ("6", "MANIFEST_TAMPERED", "REPRO_MISMATCH", "MISMATCH"),
+    ("6", None, "REPRO_MISMATCH", "MISMATCH"),
+    ("124", None, "REPRO_MISMATCH", "MISMATCH"),
+    ("1", ENV, "REPRO_ENV_MISMATCH", None),
+    ("1", RESULT, "REPRO_MISMATCH", "MISMATCH"),
+    ("lost", ENV, "REPRO_ENV_MISMATCH", None),
+    ("lost", RESULT, "REPRO_MISMATCH", "MISMATCH"),
+    ("failed", ENV, "REPRO_ENV_MISMATCH", None),
+    ("failed", RESULT, "REPRO_MISMATCH", "MISMATCH"),
+]
+
+
+@pytest.mark.parametrize("steps", [1, 2, 4])
+@pytest.mark.parametrize(("how", "verdict", "reason", "repro"), AWS_STOPPED_ENDS)
+def test_an_aws_stop_waits_for_its_issue_without_a_relaunch(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    how: str,
+    verdict: str | None,
+    reason: str,
+    repro: str | None,
+    steps: int,
+) -> None:
+    world = _aws(tmp_path)
+    _aws_end(world, how, verdict)
+
+    def waiting() -> None:
+        card = world.rig.card(CARD_ID)
+        assert "reproduce" in card["procs"] and card["reservations"] == []
+        assert card["repro"] is None and card["reasons"] == []
+        assert _launched_jobs(world) == [FIRST_JOB]
+        assert world.job(FIRST_JOB)["state"] == "J5"  # 待つ間、計算機の台数には数えない
+
+    _steps_without_issues(world.rig, monkeypatch, steps, waiting)
+    _asked_once(world.rig, reason, repro)
+    assert _launched_jobs(world) == [FIRST_JOB]
+    if how == "failed":
+        assert "計算機の係が結果を上げきれずに" in world.rig.world.issue_for(reason).body
+
+
+@pytest.mark.parametrize("steps", [1, 2, 4])
+@pytest.mark.parametrize("how", ["1", "lost", "failed"])
+def test_a_second_lost_aws_reproduction_waits_for_its_issue(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, how: str, steps: int
+) -> None:
+    """行 8b・10・11 の 2 回目。"""
+    world = _aws(tmp_path)
+    _aws_end(world, how, None)
+    for _ in range(2):
+        world.rig.step()
+    assert _launched_jobs(world) == [FIRST_JOB, SECOND_JOB]
+    _aws_end(world, how, None, SECOND_JOB)
+
+    def waiting() -> None:
+        card = world.rig.card(CARD_ID)
+        assert "reproduce" in card["procs"] and card["reservations"] == []
+        assert card["reasons"] == [] and world.job(SECOND_JOB)["state"] == "J5"
+
+    _steps_without_issues(world.rig, monkeypatch, steps, waiting)
+    _asked_once(world.rig, "TOOL_FAILURE", None)
+    assert _launched_jobs(world) == [FIRST_JOB, SECOND_JOB]
+
+
+@pytest.mark.parametrize("steps", [1, 2, 4])
+@pytest.mark.parametrize("how", ["dirty", "floor", "broken"])
+def test_an_aws_stop_before_the_launch_waits_for_its_issue(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, how: str, steps: int
+) -> None:
+    """行 12・13（13 は 2 回目）。計算機は起こさない。"""
+    world = _aws_card(tmp_path, "C7", checks={"repro_wanted": True}, repro=None)
+    main = world.rig.world.main
+    if how == "floor":
+        world.rig.world.before_repro_floor.add(main)
+    raw = {"dirty": origin_manifest(main, git_dirty=True), "floor": origin_manifest(main)}
+    world.put(f"runs/experiments/{EXPERIMENT}/v1/{MANIFEST_FILE}", raw.get(how, b"{"))
+    if how == "broken":
+        world.rig.step()  # 1 回目はやり直し
+
+    def waiting() -> None:
+        card = world.rig.card(CARD_ID)
+        assert card["reservations"] == ["reproduce"] and card["reasons"] == []
+        assert _launched_jobs(world) == []
+
+    _steps_without_issues(world.rig, monkeypatch, steps, waiting)
+    _asked_once(world.rig, "TOOL_FAILURE" if how == "broken" else "REPRO_ENV_MISMATCH", None)
+    assert _launched_jobs(world) == []
+
+
+@pytest.mark.parametrize("steps", [1, 2])
+@pytest.mark.parametrize(
+    ("verdict", "reason", "repro"),
+    [(ENV, "REPRO_ENV_MISMATCH", None), (RESULT, "REPRO_MISMATCH", "MISMATCH")],
+)
+def test_taking_the_first_result_is_redone_when_its_issue_cannot_be_written(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    verdict: str,
+    reason: str,
+    repro: str | None,
+    steps: int,
+) -> None:
+    """答え 3: 新しい問いを書けなければ、その 1 歩は状態を保存せずに終わり、次の 1 歩で同じ答えを
+    当て直す（今のまま）。"""
+    world = _conflict_stop(tmp_path, exit_code=6)
+    world.put(f"{BASE}/reproduction.json", _report(verdict))
+    _answer(world, "3")
+    before = world.rig.card(CARD_ID)
+
+    def refuse(self: FakeGitHub, **_: Any) -> int:
+        raise ToolFailure("偽物: 作れない")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(FakeGitHub, "create_issue", refuse)
+        for _ in range(steps):
+            with pytest.raises(ToolFailure):
+                world.rig.step()
+            assert world.rig.card(CARD_ID) == before
+    for _ in range(3):
+        world.rig.step()
+    card = world.rig.card(CARD_ID)
+    assert world.reasons() == [reason] and card["repro"] == repro
+    assert "repro_wanted" not in card["checks"] and card["reservations"] == []
+    assert _launched_jobs(world) == [FIRST_JOB] and len(world.rig.world.open_issues()) == 1
+
+
+@pytest.mark.parametrize("steps", [1, 2])
+def test_a_failed_report_job_waits_for_its_issue(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, steps: int
+) -> None:
+    """関門のレポートの係の失敗（2 回目）も、問いを書けるまで仕事を起こし直さない。"""
+    world = _aws_card(tmp_path, "C9")
+    world.rig.step()
+    first = f"{CARD_ID}-report-v1-a1"
+    _done(world, first, status="failed", failures=("incomplete_run",))
+    for _ in range(2):
+        world.rig.step()
+    second = f"{CARD_ID}-report-v1-a2"
+    launched = _launched_jobs(world)
+    assert second in launched and world.reasons() == []
+    _done(world, second, status="failed", failures=("incomplete_run",))
+    _steps_without_issues(world.rig, monkeypatch, 1, lambda: None)
+    for _ in range(steps):
+        world.rig.step()
+    assert world.reasons() == ["TOOL_FAILURE"] and _launched_jobs(world) == launched
 
 
 # --- 終わった Mac のカード（決定 11） -----
