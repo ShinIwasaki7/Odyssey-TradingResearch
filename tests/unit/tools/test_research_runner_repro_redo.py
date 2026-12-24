@@ -617,6 +617,156 @@ def test_an_addition_whose_mark_was_not_saved_is_not_written_twice(
     assert len(texts) == 1
 
 
+#: 書き足しが issue に届いた直後に人間が「3」と書いたとき、印が付くまでに起きること。
+#: `reply` = 返事だけ届かない。`list` = その次の 1 歩で、書き足しの前の一覧を読めない。`report` =
+#: その次の 1 歩で、再現の報告を読めない。`killed` = 書いた直後に止まる。`late` = 答えを読んだ後、
+#: 保存の前に落ちる。
+HOLES = ("reply", "list", "report", "killed", "late")
+
+
+def _add_then_answer(
+    place: Place, monkeypatch: pytest.MonkeyPatch, how: str, bodies: tuple[str, ...]
+) -> None:
+    """書き足しが届き、同じ 1 歩の答えの読み取りより前に人間が `bodies` を書く。"""
+    original = FakeGitHub.comment
+
+    def deliver(self: FakeGitHub, number: int, body: str) -> None:
+        original(self, number, body)
+        for text in bodies:
+            place.rig.world.answer(number, text)
+
+    def lost(self: FakeGitHub, number: int, body: str) -> None:
+        deliver(self, number, body)
+        raise ToolFailure("偽物: 返事が無い")
+
+    if how in {"killed", "late"}:
+        with _kill(monkeypatch) as kill:
+
+            def crash(self: FakeGitHub, number: int, body: str) -> None:
+                deliver(self, number, body)
+                if how == "killed":
+                    kill()
+                raise ToolFailure("偽物: 返事が無い")
+
+            monkeypatch.setattr(FakeGitHub, "comment", crash)
+            if how == "late":
+                monkeypatch.setattr(Runner, "_auto_checks", lambda *_: kill())
+            with pytest.raises(_Crash):
+                place.rig.step()
+        return
+    with monkeypatch.context() as patch:
+        patch.setattr(FakeGitHub, "comment", lost)
+        place.rig.step()
+    if how == "list":
+        listed, calls = FakeGitHub.comments, iter([True])
+
+        def once(self: FakeGitHub, number: int) -> Any:
+            if next(calls, False):
+                raise ToolFailure("偽物: 一覧を読めない")
+            return listed(self, number)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(FakeGitHub, "comments", once)
+            place.rig.step()
+    elif how == "report":
+        with monkeypatch.context() as patch:
+            patch.setattr(Runner, "_repro_end", _refuse)
+            place.rig.step()
+
+
+@pytest.mark.parametrize("bodies", [("3",), ("1", "3"), ("3", "1"), ("9", "3", "3")])
+@pytest.mark.parametrize("how", HOLES)
+@pytest.mark.parametrize("shape", ["pr1", "old"])
+def test_an_answer_right_after_an_unconfirmed_addition_is_not_lost(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    shape: str,
+    how: str,
+    bodies: tuple[str, ...],
+) -> None:
+    """書き足しが届いたかを実行器が知らない間に書かれた「3」も、印が付いた 1 歩で当たる。"""
+    place = _stopped(tmp_path, monkeypatch, "mac", shape)
+    issue = place.issue
+    place.answer("3")  # 書き足しより前の「3」
+    _add_then_answer(place, monkeypatch, how, bodies)
+    if (shape, how) != ("pr1", "report"):  # この組は報告を読まないので、その 1 歩で印が付く
+        assert len(place.outs()) == 1  # 印が付くまでは当てない
+    for _ in range(4):
+        place.rig.step()
+    assert place.outs() == ["", "/redo-1"] and issue.closed
+    assert sum(LABEL in one.body for one in issue.comments) == 1
+    assert sum(not one.body.isdigit() for one in issue.comments) == 1  # ほかの返事も書かない
+
+
+@pytest.mark.parametrize("how", HOLES)
+@pytest.mark.parametrize("bodies", [(), ("1",), ("9",)])
+def test_only_the_earlier_answer_never_starts_after_an_unconfirmed_addition(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, how: str, bodies: tuple[str, ...]
+) -> None:
+    """書き足しより前の「3」しか無ければ、何度やり直しても起動しない。"""
+    place = _stopped(tmp_path, monkeypatch, "mac", "pr1")
+    place.answer("3")
+    _add_then_answer(place, monkeypatch, how, bodies)
+    for _ in range(4):
+        place.rig.step()
+    assert _variant(place) == REPRO_REDO and len(place.outs()) == 1
+    assert len(place.written()) == 1
+
+
+@pytest.mark.parametrize("how", HOLES)
+@pytest.mark.parametrize("bodies", [("2",), ("1", "2"), ("2", "3")])
+def test_ending_the_card_right_after_an_unconfirmed_addition_is_not_lost(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, how: str, bodies: tuple[str, ...]
+) -> None:
+    place = _stopped(tmp_path, monkeypatch, "mac", "pr1")
+    _add_then_answer(place, monkeypatch, how, bodies)
+    for _ in range(4):
+        place.rig.step()
+    card = place.card
+    assert (card["ending"] or card["outcome"]) and len(place.outs()) == 1
+
+
+def test_a_consumed_answer_is_not_applied_again_when_the_mark_is_set(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """印が付いた 1 歩で読み戻すのは「3」がある時だけ。もう当てた「1」は当て直さない。"""
+    place = _stopped(tmp_path, monkeypatch, "mac", "pr1")
+    applied: list[object] = []
+    original = Runner._apply_card
+
+    def apply(self: Runner, ctx: Any, card: Any, item: Any, action: Any) -> bool:
+        applied.append(action)
+        return original(self, ctx, card, item, action)
+
+    monkeypatch.setattr(Runner, "_apply_card", apply)
+    _add_then_answer(place, monkeypatch, "reply", ("1",))
+    for _ in range(3):
+        place.rig.step()
+    assert len(applied) == 1
+
+
+def test_a_refusal_whose_reply_is_lost_is_not_written_twice(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """当てなかった理由は書けたのに返事が届かない: 重ねて書かず、次の「3」にはまた 1 回書く。"""
+    place = _stopped(tmp_path, monkeypatch, "mac")
+    place.drop(f"{V1}/search")
+    original = FakeGitHub.comment
+
+    def lost(self: FakeGitHub, number: int, body: str) -> None:
+        original(self, number, body)
+        raise ToolFailure("偽物: 返事が無い")
+
+    for count in (1, 2):
+        place.answer("3")
+        with monkeypatch.context() as patch:
+            patch.setattr(FakeGitHub, "comment", lost)
+            for _ in range(2):
+                place.rig.step()
+        place.rig.step()
+        assert len(place.written()) == count and len(place.outs()) == 1
+
+
 def test_a_refusal_that_cannot_be_written_is_checked_again(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -786,6 +936,32 @@ def test_the_first_result_addition_is_not_written_twice(
     assert len(_runner_comments(world)) == 1
     reason = world.rig.card(CARD_ID)["reasons"][0]
     assert reason["variant"] is not None
+
+
+def test_the_first_result_answer_right_after_an_unconfirmed_addition_is_not_lost(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """D37 の「1 回目の再現の結果を採って続ける」の書き足しも、直後の「3」を失わない。"""
+    from tests.unit.tools.test_research_runner_repro_conflict import (
+        _answer,
+        _conflict_stop,
+        _strip_mark,
+    )
+
+    world = _conflict_stop(tmp_path)
+    _strip_mark(world)
+    original: Callable[..., None] = FakeGitHub.comment
+
+    def lost(self: FakeGitHub, number: int, body: str) -> None:
+        original(self, number, body)
+        _answer(world, "3")
+        raise ToolFailure("偽物: 返事が無い")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(FakeGitHub, "comment", lost)
+        world.rig.step()
+    world.rig.step()
+    assert world.rig.card(CARD_ID)["repro"] == "MATCH" and world.reasons() == []
 
 
 def test_the_addition_is_recognised_after_a_line_ending_change(

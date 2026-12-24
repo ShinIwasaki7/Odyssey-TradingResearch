@@ -2037,12 +2037,15 @@ class Runner:
             for item in list(card.reasons):
                 options = options_for(item.reason, version=card.version, variant=item.variant)
                 done = item.seen_comment  # 当て終えた最後の書き込み
-                for comment, number, at in self._new_answers(ctx, item, len(options), card):
+                answers = self._new_answers(ctx, item, len(options), card)
+                read = item.seen_comment  # 読んだ最後の書き込み
+                for comment, number, at in answers:
                     if _before_repro_mark(card, item, comment, number):
                         done = comment
                         continue  # 書き足しより前の「3」は答えとして読まない（仮置き 12）
                     ctx.state.last_human_answer_at = at
                     item.answer = number
+                    item.seen_comment = comment  # 当てている間は、その答えを指す（`_told_after`）
                     try:
                         moved = self._apply_card(ctx, card, item, options[number - 1].action)
                     except _AnswerUnsettled as exc:
@@ -2050,6 +2053,8 @@ class Runner:
                         ctx.notes.append(f"{card.card_id}: 答えを当て直す（次の 1 歩）: {exc}")
                         item.seen_comment = done
                         break
+                    if item.seen_comment == comment:  # 当てる間に問い直していれば触らない
+                        item.seen_comment = read
                     if moved:
                         break
                     done = comment
@@ -5448,7 +5453,10 @@ class Runner:
 
         同じ追記が既に issue にあれば書かずに、印と控えだけを付ける（書いた後、印を保存する前に
         実行器が止まった・書けたのに返事が届かなかった、の後）。控えに入るのはその追記より前の
-        「3」だけなので、追記を見て書かれた「3」は次の `_answers` が答えとして読む。"""
+        「3」だけなので、追記を見て書かれた「3」は次の `_answers` が答えとして読む。追記が届いたかを
+        知らない間の `_answers` は「3」を答えの組に無い番号として読み過ごすので、読み過ごした「3」が
+        追記より後にあれば、その直前まで読み取り位置を戻す（「1」「2」は、届いたかを知らない間も
+        読んで当てるので、位置を止めずに後から戻す形にした）。"""
         if item.issue is None:
             return False
         try:
@@ -5461,14 +5469,14 @@ class Runner:
         if told is None and not self._comment_stall(ctx, item, text):
             return False
         item.variant = variant
+        threes = [at for at, one in enumerate(listed) if parse_answer(one.body, choices=3) == 3]
         card.checks[REPRO_SKIP_KEY] = {
             "issue": item.issue,
-            "comments": [
-                comment.identifier
-                for comment in listed[:told]
-                if parse_answer(comment.body, choices=3) == 3
-            ],
+            "comments": [listed[at].identifier for at in threes if told is None or at < told],
         }
+        after = None if told is None else next((at for at in threes if at > told), None)
+        if after is not None and item.seen_comment in {one.identifier for one in listed[after:]}:
+            item.seen_comment = listed[after - 1].identifier
         return True
 
     def _mark_repro_redo(self, ctx: _Context) -> None:
@@ -5538,7 +5546,7 @@ class Runner:
         if problems:
             text = repro_redo_refused(problems)
             ctx.notes.append(f"{card.card_id}: {text}")
-            if not self._comment_stall(ctx, item, text):
+            if not self._told_after(item, text) and not self._comment_stall(ctx, item, text):
                 raise _AnswerUnsettled("再現をやり直さない理由を issue に書けない")
             return False
         try:
@@ -5555,6 +5563,22 @@ class Runner:
         self.store.save_card(card)
         ctx.notes.append(f"{card.card_id}: 答え 3 で、再現のやり直しを予約した")
         return True
+
+    def _told_after(self, item: OpenReason, text: str) -> bool:
+        """いま当てている答え（`item.seen_comment`）より後に、同じ文 `text` が既に issue にあるか
+        （書けたのに返事が届かず、同じ答えを当て直すとき、重ねて書かないため）。"""
+        if item.issue is None:
+            return False
+        try:
+            listed = self.ports.github.comments(item.issue)
+        except ToolFailure as exc:
+            raise _AnswerUnsettled(f"止まりの issue #{item.issue} を読めない: {exc}") from exc
+        passed = False
+        for one in listed:
+            if passed and one.body.split() == text.split():
+                return True
+            passed = passed or one.identifier == item.seen_comment
+        return False
 
     def _redo_problems(self, ctx: _Context, card: CardState) -> list[str]:
         """再現をやり直す前の確かめ（D56 §6.1）で足りなかった点（空ならやり直してよい）。元の計算の
