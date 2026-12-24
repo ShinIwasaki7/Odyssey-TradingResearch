@@ -27,7 +27,7 @@ import pytest
 import yaml
 
 from tests.fixtures.assembled_runner import assembled_steps
-from tests.fixtures.research_runner import Rig, make_rig
+from tests.fixtures.research_runner import Rig, make_rig, origin_manifest
 from tests.fixtures.research_store import BUCKET, MemoryS3, memory_store
 from tools.ops.hypothesis_cards.repo import ToolFailure
 from tools.ops.research_runner import cli
@@ -40,6 +40,7 @@ from tools.ops.research_runner.compute import (
     parse_compute,
 )
 from tools.ops.research_runner.ports import RunIdsUnreadable
+from tools.ops.research_runner.repro import MANIFEST_FILE
 from tools.ops.research_runner.runner import _Context
 from tools.ops.research_runner.state import (
     CardState,
@@ -1003,6 +1004,11 @@ def test_a_binding_record_mismatch_before_the_switch_stops_this_card(
     assert world.places.results_on_s3(MAC)
 
 
+def _with_origin(world: World) -> dict[str, bytes]:
+    """計算中の版の中身に、再現の起動の前に読む元の計算の記録票を足した物（D56 §4.1）。"""
+    return {**RUNNING, MANIFEST_FILE: origin_manifest(world.rig.world.main)}
+
+
 def test_a_card_with_a_pending_reproduction_does_not_switch(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1019,7 +1025,7 @@ def test_a_card_with_a_pending_reproduction_does_not_switch(
         checks={"repro_wanted": True},
     )
     _save(world, rejected)
-    world.files(EXP, 1, RUNNING)
+    world.files(EXP, 1, _with_origin(world))
     notes = world.step()
     assert not world.places.results_on_s3(MAC)
     assert world.s3(f"{V1}/report.md") == b"report"  # 写しは続く
@@ -1051,7 +1057,7 @@ def _finished_with_reproduction(world: World) -> None:
         checks={"repro_wanted": True},
     )
     _save(world, rejected)
-    world.files(EXP, 1, RUNNING)
+    world.files(EXP, 1, _with_origin(world))
     world.step()
     card = world.rig.card(MAC)
     assert "reproduce" in card["procs"] and not card["reservations"]  # 終わった後に起動した
@@ -1257,7 +1263,7 @@ def test_a_contract_that_cannot_be_read_leaves_the_finished_cards_mark(
         raise ToolFailure("包みの約束を読めない（試験）")
 
     monkeypatch.setattr(world.rig.wrapper, "contract", unreadable)
-    runner._poll_finished_repro(ctx, set())
+    runner._poll_finished_repro(ctx)
     assert ctx.notes == [
         f"{MAC}: 終わったカードの再現の終わりを読めない: 包みの約束を読めない（試験）"
     ]
@@ -1296,11 +1302,12 @@ def test_an_outside_job_of_a_finished_card_is_not_read(
     assert not world.places.results_on_s3(MAC)
 
 
-def test_a_finished_card_with_an_open_ending_pr_keeps_the_existing_reading(
+def test_a_finished_card_with_an_open_ending_pr_is_read_as_a_finished_card(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """終わりの PR が開いている終わったカードは、この PR の前から 1 歩のカードの段で再現の終わりを
-    拾う（進行中のカードと同じ扱い。不一致なら止めて問う）。この PR はその道を変えない。"""
+    """終わりの PR が開いている終わったカードは 1 歩のカードの段を通るが、再現の終わりは終わった
+    カードと同じに読む（D56 §5.7 の「終わった・Mac」の列。D40 の E1N3 を改めた）: 不一致と記録し、
+    止めて問わず、段を動かさず、知らせる。"""
     world = _world(tmp_path, monkeypatch)
     _finished_with_reproduction(world)
     rig = world.rig
@@ -1317,8 +1324,7 @@ def test_a_finished_card_with_an_open_ending_pr_keeps_the_existing_reading(
     card = store.load_card(MAC)
     assert "reproduce" not in card.procs
     assert card.repro == "MISMATCH"
-    assert card.phase == "C13" and card.return_phase == "C14"
-    assert card.find_reason("REPRO_MISMATCH") is not None
+    assert card.phase == "C14" and not card.reasons and len(_repro_notices(world)) == 1
 
 
 def test_rows5_and_6_a_target_card_in_mx_never_switches(

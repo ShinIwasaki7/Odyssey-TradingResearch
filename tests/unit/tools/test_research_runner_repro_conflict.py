@@ -263,14 +263,15 @@ def test_answer_three_takes_a_matching_first_result(tmp_path: Path) -> None:
 
 
 def test_answer_three_records_a_mismatch_and_stops_as_before(tmp_path: Path) -> None:
-    world = _conflict_stop(tmp_path, exit_code=3)
+    """判定を読めない終了コード 6 は、今のまま不一致（D56 §5.7 の行 6）。"""
+    world = _conflict_stop(tmp_path, exit_code=6)
     _answer(world, "3")
     world.rig.step()
     card = world.rig.card(CARD_ID)
     assert card["repro"] == "MISMATCH"
     assert world.reasons() == ["REPRO_MISMATCH"] and card["phase"] == "C13"
     assert card["return_phase"] == "C7"
-    assert "終了コード 3" in card["reasons"][0]["detail"]
+    assert "終了コード 6" in card["reasons"][0]["detail"]
     assert world.job(SECOND)["state"] == "J5"
     assert "reproduce" not in card["procs"] and "reproduce" not in card["reservations"]
     assert card["retries"]["reproduce_lost"] == 1
@@ -566,7 +567,7 @@ def test_a_failure_after_the_close_is_recovered_in_the_next_step(
     from tests.fixtures.research_runner import FakeGitHub
     from tools.ops.hypothesis_cards.repo import ToolFailure
 
-    world = _conflict_stop(tmp_path, exit_code=3)
+    world = _conflict_stop(tmp_path, exit_code=6)
     issue = world.rig.world.issue_for("VERSION_DIR_CONFLICT")
     _answer(world, "3")
 
@@ -686,21 +687,24 @@ def test_a_detail_without_the_job_is_not_taken(tmp_path: Path) -> None:
     assert "外の仕事 別の形の文" in written[0]
 
 
-@pytest.mark.parametrize(("exit_code", "taken"), [(10, True), (None, False)])
-def test_without_a_lock_exit_code(tmp_path: Path, exit_code: int | None, taken: bool) -> None:
-    """包みにロックの拒否の値が無いとき: 値のある記録は今の決まりで記録し（10 は不一致）、値の
-    無い記録は当てない。"""
+@pytest.mark.parametrize(
+    ("exit_code", "said"),
+    [(6, None), (10, "コマンドの失敗で、採れる結果が無い"), (None, "終了の値が無い")],
+)
+def test_without_a_lock_exit_code(tmp_path: Path, exit_code: int | None, said: str | None) -> None:
+    """包みにロックの拒否の値が無いとき: 6 は不一致と記録し、報告の無いほかの値（10）はコマンドの
+    失敗なので当てない（D56 の決定 12）。値の無い記録も当てない。"""
     world = _conflict_stop(tmp_path)
     world.rig.wrapper.locked_code = None  # type: ignore[assignment]
     _edit_first(world, exit_code=exit_code)
     _answer(world, "3")
     world.rig.step()
-    if taken:
+    if said is None:
         assert world.rig.card(CARD_ID)["repro"] == "MISMATCH"
         assert world.reasons() == ["REPRO_MISMATCH"]
     else:
         _assert_untouched(world)
-        assert "終了の値が無い" in _runner_comments(world)[0]
+        assert said in _runner_comments(world)[0]
 
 
 # --- PR #404 の設計との突き合わせで持ち越した試験（2026-12-14。コードは変えていない） -------------

@@ -18,6 +18,7 @@ from pathlib import Path
 
 import pytest
 
+from odyssey_fx.common.canonical import code_digest_hex, lock_digest_hex
 from tests.fixtures.git_origin import git, isolate_git, publish_repo
 from tools.ops.hypothesis_cards.repo import ToolFailure
 from tools.ops.research_runner import adapters
@@ -101,6 +102,106 @@ def test_the_exec_worktree_commits_only_the_ledger(local: LocalGit) -> None:
     assert git(local.repo, "ls-remote", "origin", "runner/exec").startswith(head)
     local.exec_undo_commit()
     assert local.exec_dirty_paths() == (TRIAL,)
+
+
+# --- 再現だけの作業木（D56 §4.1・§4.2） -----
+
+
+def _source_commit(local: LocalGit, text: bytes) -> str:
+    """プログラムと依存の一覧を持つコミット（人工の中身）。"""
+    return local.commit_files(
+        base=local.origin_main(),
+        files={"src/odyssey_fx/a.py": text, "uv.lock": b"lock " + text},
+        message="source",
+    )
+
+
+def _locked(local: LocalGit, path: Path) -> bool:
+    """git の管理の記録に鍵（`locked`）があるか。"""
+    where = Path(git(path, "rev-parse", "--absolute-git-dir"))
+    return (where / "locked").exists()
+
+
+def test_the_source_digests_of_a_commit_match_the_recorded_calculation(
+    local: LocalGit, tmp_path: Path
+) -> None:
+    commit = _source_commit(local, b"x = 1\n")
+    package = tmp_path / "package"
+    package.mkdir()
+    (package / "a.py").write_bytes(b"x = 1\n")
+    (tmp_path / "uv.lock").write_bytes(b"lock x = 1\n")
+    digests = local.source_digests(commit)
+    assert digests.code == code_digest_hex(package)
+    assert digests.lock == lock_digest_hex(tmp_path / "uv.lock")
+    assert local.source_digests(_source_commit(local, b"x = 2\n")) != digests
+    with pytest.raises(ToolFailure):
+        local.source_digests(local.origin_main())  # プログラムの無いコミット
+    with pytest.raises(ToolFailure):
+        local.source_digests("f" * 40)
+
+
+def test_a_reproduction_worktree_is_made_reused_and_made_again(local: LocalGit) -> None:
+    first, second = _source_commit(local, b"x = 1\n"), _source_commit(local, b"x = 2\n")
+    path = local.exec_worktree.parent / "runner-repro-h-card"
+    local.repro_checkout(path, first)
+    assert git(path, "rev-parse", "HEAD") == first
+    assert git(path, "rev-parse", "--abbrev-ref", "HEAD") == "HEAD"  # 枝を作らない
+    assert _locked(local, path)
+    with pytest.raises(subprocess.CalledProcessError):
+        git(local.repo, "worktree", "remove", str(path))  # ほかの片づけでは消えない
+    # 再起動の後: コミットが同じで汚れていなければ使い直す（`.venv` は無視される物）。
+    (path / ".venv").mkdir()
+    (path / ".venv" / "kept").write_bytes(b"x")
+    again = LocalGit(local.repo, local.exec_worktree)
+    again.repro_checkout(path, first)
+    assert (path / ".venv" / "kept").exists() and _locked(local, path)
+    # コミットが違えば作り直す。
+    again.repro_checkout(path, second)
+    assert git(path, "rev-parse", "HEAD") == second
+    assert not (path / ".venv").exists() and _locked(local, path)
+
+
+def test_a_reproduction_worktree_is_removed_without_force(local: LocalGit) -> None:
+    commit = _source_commit(local, b"x = 1\n")
+    path = local.exec_worktree.parent / "runner-repro-h-card"
+    local.repro_checkout(path, commit)
+    (path / ".venv").mkdir()
+    (path / ".venv" / "x").write_bytes(b"x")
+    local.repro_discard(path)
+    assert not path.exists() and str(path) not in git(local.repo, "worktree", "list")
+    # 書き換えられた作業木は消さずに残し、鍵を掛け直す。使い直しも作り直しもしない。
+    local.repro_checkout(path, commit)
+    (path / "src/odyssey_fx/a.py").write_bytes(b"changed\n")
+    with pytest.raises(ToolFailure):
+        local.repro_discard(path)
+    assert (path / "src/odyssey_fx/a.py").read_bytes() == b"changed\n" and _locked(local, path)
+    with pytest.raises(ToolFailure):
+        local.repro_checkout(path, commit)
+    assert (path / "src/odyssey_fx/a.py").read_bytes() == b"changed\n"
+
+
+def test_only_the_reproduction_worktrees_can_be_touched(local: LocalGit, tmp_path: Path) -> None:
+    commit = _source_commit(local, b"x = 1\n")
+    local.ensure_exec_worktree()
+    parent = local.exec_worktree.parent
+    for path in (local.exec_worktree, parent / "agent-x", tmp_path / "runner-repro-x", local.repo):
+        with pytest.raises(ToolFailure):
+            local.repro_discard(path)
+        with pytest.raises(ToolFailure):
+            local.repro_checkout(path, commit)
+    assert local.exec_worktree.is_dir() and local.repo.is_dir()
+    # 名前は合うが git の作業木でないフォルダは、消さずに残す。
+    plain = parent / "runner-repro-plain"
+    plain.mkdir()
+    (plain / "x").write_bytes(b"x")
+    with pytest.raises(ToolFailure):
+        local.repro_discard(plain)
+    with pytest.raises(ToolFailure):
+        local.repro_checkout(plain, commit)
+    assert (plain / "x").exists()
+    # 知らないコミットでは作れない。
+    with pytest.raises(ToolFailure):
+        local.repro_checkout(parent / "runner-repro-unknown", "f" * 40)
 
 
 def test_the_main_checkout_is_read_and_fast_forwarded(local: LocalGit) -> None:

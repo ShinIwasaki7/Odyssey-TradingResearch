@@ -177,6 +177,9 @@ _REASON_WORDS: Final = {
     "WORKER_FAILED": "AI の作業役が、決まった出力を書かずに 2 回終わりました",
     "CI_FAILED": "定型の PR が CI（GitHub の自動の検査）に通りません",
     "REPRO_MISMATCH": "元の実験の再現が一致しません",
+    "REPRO_ENV_MISMATCH": (
+        "元の実験の再現を走らせられませんでした（元の計算とプログラムか環境が違います）"
+    ),
     "GATE_FAILED": "一巡の確かめ（関門の機械の項目）に通りません",
     "VERIFIER_FAILED": "確かめ役が 2 回続けて不合格にしました",
     "REVIEW_FAILED": "審査を終えられません（審査の道具の読み込みの誤り、または途中で止まった）",

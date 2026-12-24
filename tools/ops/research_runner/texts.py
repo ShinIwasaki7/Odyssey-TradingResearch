@@ -35,8 +35,13 @@ __all__ = [
     "MIRROR_TITLE",
     "PLACE_NOTICE_INTRO",
     "PLACE_NOTICE_TITLE",
+    "REPRO_NOTICE_COMMAND",
+    "REPRO_NOTICE_ENVIRONMENT",
     "REPRO_NOTICE_INTRO",
+    "REPRO_NOTICE_MISMATCH",
+    "REPRO_NOTICE_NOT_LAUNCHED",
     "REPRO_NOTICE_TITLE",
+    "REPRO_NOTICE_VANISHED",
     "SCREENING_CONFIG_NOTICE_INTRO",
     "SCREENING_CONFIG_NOTICE_TITLE",
     "SCREENING_NOTICE_INTRO",
@@ -107,9 +112,11 @@ REPRO_NOTICE_TITLE: Final = "[runner] 知らせ: 終わったカードの再現�
 #: その知らせの issue の本文の書き出し（行の前に置く）。
 REPRO_NOTICE_INTRO: Final = (
     "終わったカード（棄却などで終わりの段に入ったカード）に残っていた元の実験の再現が、カードが"
-    "終わった後に起動し、失敗で終わった知らせ（設計書 D40 の第0.5.12節・第8.7節）。結果が一致しない"
-    "（終了コードが 0 でない）ときは再現の結果を「不一致」と記録し、途中で消えた（終了コードを"
-    "書かずに処理が無くなった）ときは記録せず（未記録のまま）、どちらも「走っている」の印を消した。"
+    "終わった後に失敗で終わったか、起動の前に止まった知らせ（設計書 D40 の第0.5.12節・第8.7節、"
+    "D56 の第5.9節）。結果が一致しないときだけ、再現の結果を「不一致」と記録した。元の計算と"
+    "プログラムか環境が違って走らせられなかった・コマンドが失敗した・途中で消えた（終了コードを"
+    "書かずに処理が無くなった）・起動の前に止まったときは、結果を比べていないので記録しない"
+    "（未記録のまま）。どれも、再現の予約と「走っている」の印を消した。"
     "カードの段・判定・台帳は動かさず、やり直さない。印が消えたので、Mac の結果の置き場の正本を"
     "研究の置き場（S3）に切り替える待ちは外れる。答えは要らない（実行器はこの issue のコメントを"
     "読まない）。開いている間は同じ issue に追記し、閉じた後に新しく起きたら新しい issue を作る。"
@@ -624,10 +631,18 @@ SCREENING_NOTICE_INTRO: Final = (
 )
 
 
-def repro_notice_line(*, card: str, vanished: bool, at: str) -> str:
-    """終わったカードの再現の失敗の知らせの 1 行（カードの名前・不一致か途中で消えたか・時刻だけ。
-    形は写しの食い違いの知らせの行 `mirror_line` にそろえる。終了コードの値は書かない）。"""
-    what = "途中で消えた（未記録のまま）" if vanished else "結果が一致しない（「不一致」と記録）"
+#: 終わったカードの再現の知らせの行の「何が起きたか」（D40 §0.5.12、D56 §5.9 の決定 11）。
+REPRO_NOTICE_VANISHED: Final = "途中で消えた（未記録のまま）"
+REPRO_NOTICE_MISMATCH: Final = "結果が一致しない（「不一致」と記録）"
+REPRO_NOTICE_ENVIRONMENT: Final = "環境が違い、走らせられなかった（未記録のまま）"
+REPRO_NOTICE_COMMAND: Final = "コマンドが失敗した（未記録のまま）"
+REPRO_NOTICE_NOT_LAUNCHED: Final = "起動の前に止まり、走らせなかった（未記録のまま）"
+
+
+def repro_notice_line(*, card: str, what: str, at: str) -> str:
+    """終わったカードの再現の知らせの 1 行（カードの名前・何が起きたか（上の `REPRO_NOTICE_*`）・
+    時刻だけ。形は写しの食い違いの知らせの行 `mirror_line` にそろえる。終了コードの値は
+    書かない）。"""
     return f"- カード {card}・{what}・{at}"
 
 

@@ -21,7 +21,8 @@
    `MAIN_CI_FAILED`）・結果が古い・無い・読めない間は、merge を頼まない（D33 第14節。1 歩の初めに
    `_watch_main_ci` が読む）。
 6. 空き（スロット）を、起動待ち（C3）→ 審査の予約 → 最終検証の予約 → 再現の予約 の順に渡す
-   （起動の前の確かめ。D25 §4.4・§4.5）。
+   （起動の前の確かめ。D25 §4.4・§4.5）。再現だけは、元の計算と同じコミットの別の作業木
+   （AWS では仕事のコミット）で走らせる（D56）。使い終わった作業木は 1 歩ごとに片づける。
 7. 取り出し（D25 §3.6）、発想役（§3.7）、週の要約（§7）。取り出しと発想役の起動は、口ごとの
    上限（`configs/runner/intake.yaml`。人間の決定 256、D27 §4.6。`intake`）に従う。
 8. 図の書き手（D41 §4.5・§4.8、仮置き 25〜27）: 作成中の図の書き手の終わりは、カードの段より
@@ -145,9 +146,10 @@ from tools.ops.research_runner.cloud_tidy import (
     StrayLog,
     deletion_order,
     index_dirs,
+    is_repro_copy,
     is_trial_units_record,
     listing_line,
-    repro_runs_prefix,
+    repro_prefix,
     run_prefix,
 )
 from tools.ops.research_runner.commands import unlisted_command
@@ -166,7 +168,6 @@ from tools.ops.research_runner.disk import (
     PLACE_REPRO,
     PLACE_RUN,
     REPRO_KEEP,
-    REPRO_RUNS,
     ScanStatus,
     file_digest,
     gb,
@@ -178,7 +179,9 @@ from tools.ops.research_runner.disk import (
     place_done,
     place_name,
     places_of,
+    redo_number,
     remaining_bytes,
+    repro_copies,
     scan_place,
     tree_size,
 )
@@ -292,6 +295,7 @@ from tools.ops.research_runner.reasons import (
     HELD_OUTPUT,
     HELD_OUTPUT_QUESTION,
     REPRO_CONFLICT,
+    REPRO_ENV,
     STALL_CLOSE_CARDS,
     STALL_END_CARD,
     STALL_REDO_DONE,
@@ -303,6 +307,20 @@ from tools.ops.research_runner.reasons import (
     stall_variant,
 )
 from tools.ops.research_runner.reflect import NEVER_REFLECTED, VersionDirConflict, reflect_files
+from tools.ops.research_runner.repro import (
+    MANIFEST_FILE,
+    REPRO_JOB_FLOOR,
+    WORKTREE_PREFIX,
+    EndKind,
+    Origin,
+    ReproEnd,
+    classify_end,
+    job_out,
+    latest_out,
+    next_out,
+    parse_verdict,
+    read_origin,
+)
 from tools.ops.research_runner.resources import (
     DISK_FLOOR_BYTES,
     MAX_SLOTS,
@@ -368,8 +386,13 @@ from tools.ops.research_runner.texts import (
     PLACE_NOTICE_INTRO,
     PLACE_NOTICE_TITLE,
     PR_KIND_NAMES,
+    REPRO_NOTICE_COMMAND,
+    REPRO_NOTICE_ENVIRONMENT,
     REPRO_NOTICE_INTRO,
+    REPRO_NOTICE_MISMATCH,
+    REPRO_NOTICE_NOT_LAUNCHED,
     REPRO_NOTICE_TITLE,
+    REPRO_NOTICE_VANISHED,
     SCREENING_CONFIG_NOTICE_INTRO,
     SCREENING_CONFIG_NOTICE_TITLE,
     SCREENING_NOTICE_INTRO,
@@ -454,6 +477,8 @@ PREREG_PLACES: Final = ("configs/strategies/", "configs/experiments/", "research
 POLICY_FLOOR: Final = 5
 #: 起動した直後の包み・小さな包みが PID を書くまでの猶予（本 PR の仮置き）。
 LAUNCH_GRACE: Final = timedelta(minutes=10)
+#: 再現の起動の印に付ける欄: 走っている間に「このカードを終える」が止めた（終わりとして拾わない）。
+_STOPPED_BY_ANSWER: Final = "stopped_by_answer"
 #: ロックの拒否の後に待つ時間（単位 1 つ分。仮置き 36）。
 LOCKED_WAIT: Final = timedelta(minutes=15)
 #: 主の作業木の食い違いを待つ長さ（仮置き 32）。
@@ -604,6 +629,10 @@ class Paths:
         """再現の出力の基点（自動の削除の対象。`runs/runner/` の外。本 PR の仮置き）。"""
         return self.repo / "runs" / "reproductions" / experiment / f"v{version}"
 
+    def repro_worktree(self, card_id: str) -> Path:
+        """再現だけの作業木（元の計算と同じコミット。実行用の作業木と並ぶ場所。D56 §4.2）。"""
+        return self.exec_worktree.parent / f"{WORKTREE_PREFIX}{card_id}"
+
 
 @dataclass(frozen=True, slots=True)
 class CloudPorts:
@@ -670,6 +699,18 @@ class _BaselineCopyFailed:
 
 def _phase(card: CardState) -> CardPhase:
     return CardPhase[card.phase]
+
+
+def _release_phase(card: CardState) -> CardPhase:
+    """止まり（C13）の理由がすべて外れたときに入る段。"""
+    return CardPhase[card.resume_to or card.return_phase or CardPhase.C14.name]
+
+
+def _finished(card: CardState) -> bool:
+    """再現の終わりを「終わったカード」の列で読むカードか（D56 §5.7）: 終わり（C14）と、止まりが
+    外れたら終わりに戻る停止中（C13）。"""
+    phase = _phase(card)
+    return (_release_phase(card) if phase is CardPhase.C13 else phase) is CardPhase.C14
 
 
 @dataclass
@@ -781,10 +822,9 @@ class Runner:
         except ToolFailure as exc:
             ctx.notes.append(f"図の書き手の様子を読めない（次の 1 歩でやり直す）: {exc}")
         self._sweep_final_copies(ctx)
-        active = self._active(ctx)
-        for card in active:
+        for card in self._active(ctx):
             self._advance(ctx, card)
-        self._poll_finished_repro(ctx, {card.card_id for card in active})
+        self._poll_finished_repro(ctx)
         for stage in (
             self._watch_ledger_lock,
             self._store_upkeep,
@@ -792,6 +832,7 @@ class Runner:
             self._exec_flow,
             self._cards_pr,
             self._merge_checks,
+            self._sweep_repro_worktrees,
             self._tidy,
             self._schedule,
             self._cloud_strays,
@@ -1702,13 +1743,15 @@ class Runner:
             appendix=appendix,
             place=self._place_label(card.card_id) if card is not None else None,
         )
-        if new_stop:
-            self.events.add(ctx.now, "stop_new", reason=identifier)
-        return self._create_issue(
+        issue = self._create_issue(
             title=question_title(identifier, card.card_id if card is not None else None),
             body=body,
             label=STOP_LABEL,
         )
+        if new_stop:
+            # 書けた問いだけを数える（書けずにやり直すたびに、まとめの停止の数が増えないように）。
+            self.events.add(ctx.now, "stop_new", reason=identifier)
+        return issue
 
     def _place_label(self, card_id: str) -> str:
         """カードの場所の表示（D40 §3.5、仮置き 6）。読めない記録で問いを止めない。"""
@@ -1850,7 +1893,7 @@ class Runner:
         if to is not None:
             card.resume_to = to
         if not card.reasons and _phase(card) is CardPhase.C13:
-            card.phase = card.resume_to or card.return_phase or CardPhase.C14.name
+            card.phase = _release_phase(card).name
             card.return_phase = None
             card.resume_to = None
 
@@ -1922,6 +1965,8 @@ class Runner:
             f"問い直しの理由: 前の問いの issue #{old} が無い（消された・移された）。"
             "答えはこの issue に番号だけで書く"
         ]
+        if item.reason in _REPRO_STOPS and item.detail:
+            appendix.append(item.detail)  # 判定の名前か、落ちた確かめ（最初の問いと同じ行）
         if item.reason == "MERGE_STALLED":
             causes = (
                 card.checks.get("merge_stalled_prs", [])
@@ -2373,11 +2418,16 @@ class Runner:
             # AWS のカードの外の仕事（審査・再現・関門のレポート）の印を読み、終わった仕事の終了
             # コードを処理の状態のディレクトリに書く（D37 §5.8。以後はいまの読み方のまま）。
             self._cloud_poll_procs(ctx, card)
-            self._poll_repro(ctx, card)
+            told = True
+            if not _finished(card):
+                # 終わったカードは、終わりの PR が開いているか、別の理由で止まっていてこの段を
+                # 通っても、進行中の読み方をしない（D56 §5.7。Mac は `_poll_finished_repro`、AWS は
+                # 終わりを拾わない）。
+                told = self._poll_repro(ctx, card)
             # 前の 1 歩がコミットの後に送れなかった PR を先に送る（送れるまで段を進めない）。
             self._flush(ctx, card)
             if card.ending is not None:
-                self._finish_end(ctx, card)
+                self._finish_end(ctx, card, told=told)
                 self._flush(ctx, card)
                 return
             self._reconcile(ctx, card)
@@ -2421,7 +2471,9 @@ class Runner:
         - 最終検証（C12）: 消費の前（記録の PR・送信待ち・merge の印・主の作業木と origin の
           台帳の行のどれも無い）。消費の後に起動し直すと二重の消費になるので、どれか 1 つでも
           あれば戻さない。
-        - 元の実験の再現: 版 1 の実行記録が入り（`repro_wanted`）、結果がまだ無い。
+        - 元の実験の再現: 版 1 の実行記録が入り（`repro_wanted`）、結果がまだ無い。未解除の止まりが
+          1 つでもある間は戻さない（次の版の計算中は止まりがあっても段が変わらないので、人間が
+          答える前に再現がまた始まってしまう。D56 §5.3、仮置き 14）。
         """
         phase = _phase(card)
         if phase in {CardPhase.C13, CardPhase.C14}:
@@ -2445,6 +2497,7 @@ class Runner:
         if (
             card.checks.get("repro_wanted")
             and card.repro is None
+            and not card.reasons
             and "reproduce" not in card.procs
             and "reproduce" not in reserved
         ):
@@ -4946,6 +4999,11 @@ class Runner:
         card.ending = identifier
         card.reservations = []
         self._discard_worker(card)
+        proc = card.procs.get("reproduce")
+        if proc is not None and self._proc_exit(ctx, proc) is None and self._proc_alive(ctx, proc):
+            # 答えの時に走っていた再現は、この答えが止める。答えの前に自分で終わった・消えた物と
+            # 分ける（`_pick_finished_repro`）。
+            proc[_STOPPED_BY_ANSWER] = True
         self._terminate(card)
         # 終わりの確かめと done/ への PR は、同じ 1 歩のカードの段（`_advance`）が行う（送信待ちの
         # PR を先に送り、道具の失敗もカードの段で数える）。
@@ -4979,13 +5037,20 @@ class Runner:
             except ToolFailure:
                 pass
 
-    def _finish_end(self, ctx: _Context, card: CardState) -> None:
+    def _finish_end(self, ctx: _Context, card: CardState, *, told: bool) -> None:
+        """「このカードを終える」の終わりの処理。`told` は `_poll_repro` の戻り値（進行中のカードの
+        再現の終わりに、書けずに残った物が無い）。"""
         if any(self.ports.procs.alive(group) for group in self._groups(card)):
             return  # 終わったことを確かめられるまで C13 のまま
         if self._aws(card) and not self._cloud_end(card):
             return  # 計算機を消し終えるまで（e10。届かなければ次の 1 歩でやり直す）
         if isinstance(card.procs.get("worker"), dict):
             # 作業役が終わるまで待つ（印を消すと次の作業役が同時に起動しうる。`_sweep_workers`）
+            return
+        if not told or (_finished(card) and not self._pick_finished_repro(ctx, card)):
+            # 再現の終わりは、下で印を消す前に書き残す。書けなければ（終わったカードの知らせか、
+            # 進行中のカードの止まりの問い）、カードを変えずに次の 1 歩でやり直す（D56 §5.7、§0.9 の
+            # 仮置き 9・10）。
             return
         outcome = card.ending or "HUMAN_ENDED"
         self._resend_failed_exec(ctx, card)
@@ -5054,29 +5119,257 @@ class Runner:
 
     # --- 元の実験の再現（決定 107。T16） -------------------------------------------------
 
-    def _poll_repro(self, ctx: _Context, card: CardState) -> None:
+    def _poll_repro(self, ctx: _Context, card: CardState) -> bool:
+        """進行中のカードの再現の終わりを拾う（読み方の正本は D56 §5.7 の表）。報告を読み終える
+        まで「走っている」の印を消さない（研究の置き場に届かなければ、いまの決まりで待つ）。止まりの
+        問いの issue を書けないときも印を残し、次の 1 歩で同じ終わりを読み直して止める（先に印を
+        消すと、答えの前に再現を起動し直してしまう。PR #608 の Codex 5 巡目の指摘）。
+
+        戻り値が `False` なら、書けなかった終わりがあり、「このカードを終える」も次の 1 歩まで待つ。
+        「終える」が止めた再現は、結果が残っていなければ待たない（止めたのは人間の答えで、失う物が
+        無い）。"""
         proc = card.procs.get("reproduce")
         if proc is None:
-            return
+            return True
         code = self._proc_exit(ctx, proc)
         if code is None:
             if self._proc_alive(ctx, proc):
-                return
-            # 終了コードを書かずに消えた（再起動など）: 不一致とは数えず、1 回だけ予約に戻して
-            # 起動し直す。2 回目は道具の失敗で問う（「やり直す」の後は `_reconcile` が予約を戻す）。
-            card.procs.pop("reproduce", None)
-            if self._retry_or_stop(ctx, card, "TOOL_FAILURE", key="reproduce_lost"):
-                if "reproduce" not in card.reservations:
-                    card.reservations.append("reproduce")
-            return
-        card.procs.pop("reproduce", None)
-        if self._repro_locked(ctx, card, code):
-            return
-        if code == 0:
-            card.repro = "MATCH"
+                return True
+            how = self._repro_gone_text(proc)
         else:
+            if self._repro_locked(ctx, card, code):
+                card.procs.pop("reproduce", None)
+                return True
+            how = f"終了コード {code}"
+        end = self._repro_end(card, proc, code, how)
+        again = False
+        try:
+            if end.kind is not EndKind.NO_RESULT:
+                self._record_repro(ctx, card, end)
+            else:
+                again = self._retry_or_stop(
+                    ctx, card, "TOOL_FAILURE", key="reproduce_lost", detail=f"再現: {end.detail}"
+                )
+        except ToolFailure as exc:
+            _note_unasked(ctx, card, exc)
+            return end.kind is EndKind.NO_RESULT and bool(proc.get(_STOPPED_BY_ANSWER))
+        card.procs.pop("reproduce", None)
+        if again and "reproduce" not in card.reservations:
+            # 採れる結果が無い（再起動・コマンドの失敗など）: 不一致とは数えず、1 回だけ予約に戻して
+            # 新しいフォルダに走らせ直す。2 回目は道具の失敗で問う（「やり直す」の後は `_reconcile`
+            # が予約を戻す）。
+            card.reservations.append("reproduce")
+        return True
+
+    def _repro_gone_text(self, proc: Mapping[str, Any]) -> str:
+        """終了コードを書かずに終わった再現の終わり方の文（計算機の係の失敗なら、その文）。"""
+        job_id = proc.get("job_id")
+        record = self.jobs.load(str(job_id)) if job_id else None
+        if record is not None and record.failed and _conflict_of(record) is None:
+            return _cloud_failed_text(record)
+        return "終了コードを書かずに消えた"
+
+    def _repro_end(
+        self, card: CardState, proc: Mapping[str, Any], code: int | None, how: str
+    ) -> ReproEnd:
+        """再現の終わり方（D56 §5.7）。読む報告は、その起動で使ったフォルダの物だけ（§6.2 の
+        5）。"""
+        job_id = proc.get("job_id")
+        if job_id:
+            if code == EXIT_TIMED_OUT:
+                # 時間の上限で消した仕事は、報告を読まずに不一致（決定 10。D37 §5.8.1）。
+                return ReproEnd(
+                    EndKind.MISMATCH, f"時間の上限で消した（{how}）。報告は読んでいない"
+                )
+            record = self.jobs.load(str(job_id))
+            if code is None and record is not None and _conflict_of(record) is not None:
+                # 置き先の食い違いの止まりは今のまま。報告は読まない（行 14）。
+                return ReproEnd(EndKind.NO_RESULT, how)
+            return self._cloud_repro_end(record, code, how)
+        base = self.paths.repro_out(card.experiment, 1)
+        report, raw = base / REPRO_KEEP, None
+        try:
+            report = base / latest_out(self._local_out_names(base)) / REPRO_KEEP
+            raw = None if code == 0 else report.read_bytes()
+        except OSError:
+            pass  # 報告が無い・読めない
+        shown = report.relative_to(self.paths.repo).as_posix()
+        return classify_end(code, parse_verdict(raw), how=how, report=shown)
+
+    def _cloud_repro_end(self, record: JobRecord | None, code: int | None, how: str) -> ReproEnd:
+        """AWS の再現の仕事の終わり方（研究の置き場の報告の判定だけを読む。届かなければ
+        `StoreUnavailable`）。"""
+        out = None if record is None else job_out(record.argv)
+        key = None if out is None else f"{out}/{REPRO_KEEP}"
+        raw = None if key is None or code == 0 else self._remote().read(key)
+        shown = "不明（仕事の記録が無い）" if key is None else f"研究の置き場の {key}"
+        return classify_end(code, parse_verdict(raw), how=how, report=shown)
+
+    def _record_repro(self, ctx: _Context, card: CardState, end: ReproEnd) -> None:
+        """結果のある終わり方を記録する。環境違いは計算をしていないので未記録のまま（仮置き 14）。
+        本当の不一致にはやり直しの答えを出さない（決定 4・8）。問いの issue を書けなければ、値を
+        変えずに `ToolFailure` を出す（不一致とだけ記録されて問いが立たない形を作らない）。"""
+        if end.kind is EndKind.MATCH:
+            card.repro = "MATCH"
+        elif end.kind is EndKind.ENVIRONMENT:
+            self._stop_card(
+                ctx,
+                card,
+                "REPRO_ENV_MISMATCH",
+                end.detail,
+                appendix=[end.detail],
+                variant=REPRO_ENV,
+            )
+        else:
+            self._stop_card(ctx, card, "REPRO_MISMATCH", end.detail, appendix=[end.detail])
             card.repro = "MISMATCH"
-            self._stop_card(ctx, card, "REPRO_MISMATCH", f"終了コード {code}")
+
+    # --- 再現の起動の前（D56 §4.1・§4.2・§6.2） -------------------------------------------
+
+    def _repro_commit(self, ctx: _Context, card: CardState) -> str | None:
+        """元の計算のコミット（版 1 の記録票から読み、起動の前の確かめに通ったもの）。走らせられ
+        なければ止まり・知らせ・やり直しを済ませて `None`（D56 §4.1、§5.7 の行 12・13）。止まりの
+        問いの issue を書けなければ予約を残し、次の 1 歩で確かめ直す。"""
+        aws = self._aws(card)
+        try:
+            origin = read_origin(self._cloud_version_dir(card, 1).read(MANIFEST_FILE))
+            problems = self._repro_problems(ctx, origin, aws=aws)
+        except (StoreUnavailable, CloudUnavailable) as exc:
+            if aws:
+                raise  # 研究の置き場に届かない: いまの決まりで 6 時間まで待つ
+            self._repro_not_ready(ctx, card, str(exc))
+            return None
+        except ToolFailure as exc:
+            self._repro_not_ready(ctx, card, str(exc))
+            return None
+        if not problems:
+            return origin.commit
+        detail = f"起動の前の確かめに落ちたので、再現を走らせていない: {'；'.join(problems)}"
+        if _finished(card):
+            self._notice_unlaunched(ctx, card, detail)
+            return None
+        try:
+            self._stop_card(ctx, card, "REPRO_ENV_MISMATCH", detail, appendix=[detail])
+        except ToolFailure as exc:
+            _note_unasked(ctx, card, exc)
+            return None
+        card.reservations.remove("reproduce")
+        return None
+
+    def _repro_problems(self, ctx: _Context, origin: Origin, *, aws: bool) -> list[str]:
+        """起動の前の確かめに落ちた点（空なら走らせてよい）。"""
+        git = self.ports.git
+        problems: list[str] = []
+        if origin.dirty:
+            problems.append("元の計算の記録に、未コミットの変更があった印がある")
+        if origin.commit is None or not origin.commit_ok:
+            return [*problems, "元の計算の記録のコミットが 40 桁の識別子でない"]
+        if not git.is_ancestor(origin.commit, ctx.origin):
+            return [*problems, f"元のコミット {origin.commit} が main の履歴に無い"]
+        if aws and not git.is_ancestor(REPRO_JOB_FLOOR, origin.commit):
+            problems.append(
+                f"元のコミット {origin.commit} が、AWS の再現の仕事が版のフォルダを書き戻さなく"
+                "なった変更（PR #405）より前"
+            )
+        digests = git.source_digests(origin.commit)
+        if digests.code != origin.code_digest:
+            problems.append("元のコミットのプログラムの要約値が、記録と違う")
+        if digests.lock != origin.lock_digest:
+            problems.append("元のコミットの依存の一覧（uv.lock）の要約値が、記録と違う")
+        return problems
+
+    def _repro_not_ready(self, ctx: _Context, card: CardState, detail: str) -> None:
+        """作業木を作れない・取り寄せの失敗・記録票を読めない（D56 §5.7 の行 13）: 予約を残して
+        1 回だけ次の 1 歩でやり直し、2 回目は道具の失敗で問う（問いの issue を書けなければ予約を
+        残し、次の 1 歩で用意からやり直す）。終わったカードはやり直さず、予約を外して知らせる。"""
+        if _finished(card):
+            self._notice_unlaunched(ctx, card, detail)
+            return
+        text = f"再現の起動の用意ができない: {detail}"
+        try:
+            again = self._retry_or_stop(
+                ctx, card, "TOOL_FAILURE", key="reproduce_lost", detail=text
+            )
+        except ToolFailure as exc:
+            _note_unasked(ctx, card, exc)
+            return
+        if again:
+            ctx.notes.append(f"{card.card_id}: 道具の失敗（やり直す）: {text}")
+        else:
+            card.reservations.remove("reproduce")
+
+    def _notice_unlaunched(self, ctx: _Context, card: CardState, detail: str) -> None:
+        """終わったカードの再現を起動しなかった: 知らせの issue に 1 行書き、予約を外す（結果は
+        未記録のまま。書けなければ予約を残して次の 1 歩でやり直す）。"""
+        attempt = int(card.retries.get("spawn:reproduce", 0)) + 1
+        if not self._notice_repro(
+            ctx, card, key=f"{card.card_id}:before-{attempt}", what=REPRO_NOTICE_NOT_LAUNCHED
+        ):
+            return
+        card.reservations.remove("reproduce")
+        ctx.notes.append(f"{card.card_id}: 終わったカードの再現を走らせなかった（{detail}）")
+
+    def _notice_repro(self, ctx: _Context, card: CardState, *, key: str, what: str) -> bool:
+        """終わったカードの再現の知らせの issue に 1 行書く（書けたら `True`）。"""
+        try:
+            self._notice_once(
+                name="finished_repro",
+                title=REPRO_NOTICE_TITLE,
+                intro=REPRO_NOTICE_INTRO,
+                key=key,
+                line=repro_notice_line(card=card.card_id, what=what, at=format_time(ctx.now)),
+            )
+        except ToolFailure as exc:
+            ctx.notes.append(
+                f"{card.card_id}: 終わったカードの再現の失敗を知らせの issue に書けない"
+                f"（次の 1 歩でやり直す）: {exc}"
+            )
+            return False
+        return True
+
+    def _local_out_names(self, base: Path) -> list[str]:
+        """手元の再現の出力の基点の下の名前（やり直しのフォルダは中の 1 段も）。"""
+        names: list[str] = []
+        try:
+            for child in base.iterdir():
+                names.append(child.name)
+                if redo_number(child.name) is not None:
+                    names += [f"{child.name}/{item.name}" for item in child.iterdir()]
+        except FileNotFoundError:
+            pass
+        return names
+
+    def _repro_worktree_in_use(self, card: CardState) -> bool:
+        """新しい形の再現（元のコミットの作業木で走る物）が走っているか。古い形（D56 の 1 本目の
+        PR の前に起動した物）は作業木が無い（D56 §7.2）。"""
+        proc = card.procs.get("reproduce")
+        return (
+            proc is not None
+            and not proc.get("job_id")
+            and self.paths.repro_worktree(card.card_id).is_dir()
+        )
+
+    def _sweep_repro_worktrees(self, ctx: _Context) -> None:
+        """再現が走っても予約もされていない作業木を消す（D56 §4.2 の「片づけ」）。消せなければ
+        残して 1 歩の知らせの行を出し、次の 1 歩でまた試す。"""
+        wanted = {
+            self.paths.repro_worktree(card.card_id).name
+            for card in ctx.cards.values()
+            if "reproduce" in card.reservations or "reproduce" in card.procs
+        }
+        parent = self.paths.exec_worktree.parent
+        try:
+            found = sorted(parent.glob(f"{WORKTREE_PREFIX}*"))
+        except OSError as exc:
+            ctx.notes.append(f"再現の作業木の一覧を読めない（次の 1 歩）: {exc}")
+            return
+        for path in found:
+            if path.name in wanted:
+                continue
+            try:
+                self.ports.git.repro_discard(path)
+            except ToolFailure as exc:
+                ctx.notes.append(f"再現の作業木 {path.name} を消せない（残した。次の 1 歩）: {exc}")
 
     def _repro_locked(self, ctx: _Context, card: CardState, code: int) -> bool:
         """元の版の実行中の印のロックが取れない拒否か。そうなら不一致に数えず、待って起動し直す
@@ -5139,8 +5432,11 @@ class Runner:
         （この答え 1 つにつき 1 回）。食い違った物の名前は読まない（決定 4。人間が確かめる）。
 
         採るとき: 止まりを外し、待っている 2 回目の再現の仕事を計算機を起こさずに終え（e10）、
-        再現の印・予約・`repro_wanted` を消す。結果は `_poll_repro` と同じ決まり（終了の値 0 は
-        一致、ほかは不一致で `REPRO_MISMATCH`）。`reproduce_lost` は戻さない。
+        再現の印・予約・`repro_wanted` を消す。結果はふつうの再現と同じ読み方（D56 §5.7。決定 12）:
+        0 は一致、環境違いは `REPRO_ENV_MISMATCH`、ほかの判定と判定を読めない 6 は
+        `REPRO_MISMATCH`。
+        ほかの終了の値で報告に判定が無ければ、採れる結果が無いので当てない。`reproduce_lost` は
+        戻さない。
         """
         job = _repro_conflict_job(card.card_id, item.detail)
         record = self.jobs.load(job) if job is not None else None
@@ -5160,13 +5456,21 @@ class Runner:
             # 止まりのある間は計算機を起こさない（`_cloud_fire`）ので起きない見込みの組。計算機を
             # 消すことになるので当てない（D37 §5.3.8 (9) の仮置き 7 の人間の決定）。
             problems.append("2 回目の再現の仕事の計算機が起こされている（起こさずに終えられない）")
-        if record is None or problems:
+        end: ReproEnd | None = None
+        if record is not None and not problems:
+            try:
+                end = self._cloud_repro_end(
+                    record, record.exit_code, f"終了コード {record.exit_code}"
+                )
+            except ToolFailure as exc:
+                problems.append(f"研究の置き場の報告を読めない: {exc}")
+            else:
+                if end.kind is EndKind.NO_RESULT:
+                    problems.append(f"コマンドの失敗で、採れる結果が無い（{end.detail}）")
+        if record is None or end is None or problems:
             text = repro_take_refused(job=job or item.detail, problems=problems)
             ctx.notes.append(f"{card.card_id}: {text}")
             self._comment_stall(ctx, item, text)
-            return False
-        code = record.exit_code
-        if code is None:  # `_first_repro_problems` が当てない（仮置き 6 の人間の決定）
             return False
         # 止まりの issue を先に閉じる（閉じられなければ何も変えない。`_release_card`）。
         self._release_card(ctx, card, item.reason)
@@ -5180,89 +5484,87 @@ class Runner:
         card.checks.pop(REPRO_SKIP_KEY, None)
         ctx.notes.append(
             f"{card.card_id}: 1 回目の再現の仕事 {record.job_id} の結果を採った"
-            f"（終了コード {code}。2 回目の仕事 {len(others)} 件は起こさずに終えた）"
+            f"（終了コード {record.exit_code}。2 回目の仕事 {len(others)} 件は起こさずに終えた）"
         )
-        if code == 0:
-            card.repro = "MATCH"
-        else:
-            card.repro = "MISMATCH"
-            self._stop_card(ctx, card, "REPRO_MISMATCH", f"終了コード {code}")
+        self._record_repro(ctx, card, end)
         return True
 
-    def _poll_finished_repro(self, ctx: _Context, advanced: set[str]) -> None:
-        """終わったカード（C14）の再現の終わりを拾う（D40 §8.7 の PR4-27、人間の決定 E1 a）。
+    def _poll_finished_repro(self, ctx: _Context) -> None:
+        """終わったカード（`_finished`）の再現の終わりを拾う（D40 §8.7 の PR4-27、人間の決定
+        E1 a）。
 
-        終わったカードは 1 歩のカードの段（`_advance`）に入らない（`_active`）ので、終わった後に
-        起動した再現の終わりを `_poll_repro` が拾わず、「走っている」の印が残って、正本を S3 に
-        切り替えない待ち（PR4-20、人間の決定 D4 a）が外れなかった。ここでは、この 1 歩で
-        `_advance` を通らなかった C14 のカードのうち、Mac で走らせた再現（外の仕事の識別子の
-        無い処理）だけを見る。AWS のカードの外の仕事は見ない（AWS の動きは変えない）。
+        終わったカードの再現は、終わりの PR が開いているか別の理由で止まっていて、1 歩のカードの段
+        （`_advance`）を通るときも、`_poll_repro` ではなくここで読む（D56 §5.7 の「終わった・Mac」の
+        列。止まっているカードの理由・問い・段・戻り先は変えない）。見るのは
+        Mac で走らせた再現（外の仕事の識別子の無い処理）だけ。AWS のカードの外の仕事の終わりは
+        拾わない（§5.7 の表の下の文。`_cloud_poll_procs` も拾わずに残す）。
 
         - 終了コード 0（一致）: 印を消し、結果を「一致」と記録する（進行中のカードと同じ）。
         - 元の版のロックの拒否: 印を消して予約に戻し、待って起動し直す（進行中のカードと同じ）。
-        - 失敗（D40 §0.5.12 の人間の決定「問い 2 は 1」「仮置き 1 は a」「仮置き 2 は a」）:
-          それ以外の終了コードなら結果を「不一致」と記録し、終了コードを書かずに消えたなら記録
-          しない（未記録のまま）。どちらも、答えを求めない知らせの issue に 1 行書き
-          （`_notice_once`）、1 歩の知らせの行も出し、印を消す。止めて問わず、やり直さない。
-          issue に書けなければ、カードを変えずに次の 1 歩でやり直す（印は残る）。
+        - 失敗（D40 §0.5.12 の人間の決定「問い 2 は 1」「仮置き 1 は a」「仮置き 2 は a」と、
+          D56 §5.7 の表・決定 11）: 結果が一致しなければ「不一致」と記録し、環境違い・コマンドの
+          失敗・終了コードを書かずに消えたときは記録しない（未記録のまま）。どれも、答えを
+          求めない知らせの issue に理由を 1 行書き（`_notice_once`）、1 歩の知らせの行も出し、
+          印を消す。止めて問わず、やり直さない。issue に書けなければ、カードを変えずに次の 1 歩で
+          やり直す（印は残る）。
+
+        「このカードを終える」と重なったときも同じ読み方で、印を消す前に拾う（`_finish_end`）。
+        走っている間に「終える」が止めた再現は、終わりとして拾わない（D56 §5.3）。
 
         カードの段・判定（`outcome`）・台帳・問いは変えない。印が消えると、正本を S3 に切り替える
         待ちが外れる。
         """
         for card in self._ordered(ctx):
-            if card.card_id in advanced or card.phase != CardPhase.C14.name:
-                continue
-            proc = card.procs.get("reproduce")
-            if proc is None or proc.get("job_id"):
-                continue
-            code = self._proc_exit(ctx, proc)
-            vanished = code is None
-            if code is None:
-                if self._proc_alive(ctx, proc):
-                    continue
-                failure = "終了コードを書かずに消えた"
-            else:
-                try:
-                    if self._repro_locked(ctx, card, code):
-                        card.procs.pop("reproduce", None)
-                        continue
-                except ToolFailure as exc:
-                    ctx.notes.append(
-                        f"{card.card_id}: 終わったカードの再現の終わりを読めない: {exc}"
-                    )
-                    continue
-                if code == 0:
-                    card.procs.pop("reproduce", None)
-                    card.repro = "MATCH"
-                    ctx.notes.append(
-                        f"{card.card_id}: 終わったカードの再現の終わりを拾った（一致）"
-                    )
-                    continue
-                failure = f"終了コード {code}"
+            # 「このカードを終える」の途中のカードは、カードの段の `_finish_end` が拾う（同じ 1 歩で
+            # 二重に読まない）。
+            if _finished(card) and card.ending is None:
+                self._pick_finished_repro(ctx, card)
+
+    def _pick_finished_repro(self, ctx: _Context, card: CardState) -> bool:
+        """終わったカード 1 枚の、Mac の再現の終わりを拾う（読み方は `_poll_finished_repro`）。
+        終わりがあるのに読めない・知らせを書けないときだけ `False`（カードを変えていないので、次の
+        1 歩でやり直す）。拾う物が無い（まだ走っている・AWS・「終える」が止めた）ときは、印を
+        変えずに `True`。"""
+        proc = card.procs.get("reproduce")
+        if proc is None or proc.get("job_id"):
+            return True
+        code = self._proc_exit(ctx, proc)
+        if code is None:
+            if self._proc_alive(ctx, proc) or proc.get(_STOPPED_BY_ANSWER):
+                return True
+            failure = "終了コードを書かずに消えた"
+            kind, what = None, REPRO_NOTICE_VANISHED  # 報告は読まない（D56 §5.7 の行 9・10）
+        else:
             try:
-                self._notice_once(
-                    name="finished_repro",
-                    title=REPRO_NOTICE_TITLE,
-                    intro=REPRO_NOTICE_INTRO,
-                    key=f"{card.card_id}:{proc.get('attempt')}",
-                    line=repro_notice_line(
-                        card=card.card_id, vanished=vanished, at=format_time(ctx.now)
-                    ),
-                )
+                if self._repro_locked(ctx, card, code):
+                    card.procs.pop("reproduce", None)
+                    return True
             except ToolFailure as exc:
-                ctx.notes.append(
-                    f"{card.card_id}: 終わったカードの再現の失敗を知らせの issue に書けない"
-                    f"（次の 1 歩でやり直す）: {exc}"
-                )
-                continue
-            card.procs.pop("reproduce", None)
-            if not vanished:
-                card.repro = "MISMATCH"
-            recorded = "記録しなかった（未記録のまま）" if vanished else "「不一致」と記録した"
-            ctx.notes.append(
-                f"{card.card_id}: 終わったカードの再現が失敗で終わった（{failure}）。"
-                f"{recorded}（カードの段は動かさず、問わない。知らせの issue に 1 行書いた）"
-            )
+                ctx.notes.append(f"{card.card_id}: 終わったカードの再現の終わりを読めない: {exc}")
+                return False
+            failure = f"終了コード {code}"
+            kind = self._repro_end(card, proc, code, failure).kind
+            if kind is EndKind.MATCH:
+                card.procs.pop("reproduce", None)
+                card.repro = "MATCH"
+                ctx.notes.append(f"{card.card_id}: 終わったカードの再現の終わりを拾った（一致）")
+                return True
+            what = _FINISHED_REPRO_WORDS[kind]
+        if not self._notice_repro(
+            ctx, card, key=f"{card.card_id}:{proc.get('attempt')}", what=what
+        ):
+            return False
+        card.procs.pop("reproduce", None)
+        if kind is EndKind.MISMATCH:
+            card.repro = "MISMATCH"
+            recorded = "「不一致」と記録した"
+        else:
+            recorded = "記録しなかった（未記録のまま）"
+        ctx.notes.append(
+            f"{card.card_id}: 終わったカードの再現が失敗で終わった（{failure}・{what}）。"
+            f"{recorded}（カードの段は動かさず、問わない。知らせの issue に 1 行書いた）"
+        )
+        return True
 
     # --- 切り離した処理 -------------------------------------------------------------------
 
@@ -6066,10 +6368,13 @@ class Runner:
         # Mac の側に数える（確かめを当てる側。D40 §8.7 の D2 a）。
         # 前さばき（決定 D46-P12）は AWS のカードでも Mac の実行用の作業木で走るので、Mac の側に
         # 数え、前さばきの起動の時の先頭からの差分を確かめる。
+        # 元のコミットの作業木で走る再現だけのカードは数えない（実行用の作業木を使わない。D56 §4.2、
+        # 仮置き 5）。古い形の再現（実行用の作業木で走る）は、終わるまで数える（D56 §7.2）。
         mac_running = [
             card
             for card in running
-            if self._place(ctx, card) != PLACE_AWS or card.procs.get("screening") is not None
+            if (self._place(ctx, card) != PLACE_AWS or card.procs.get("screening") is not None)
+            and self._uses_exec_worktree(card)
         ]
         if mac_running:
             launch_commits = [
@@ -6086,6 +6391,14 @@ class Runner:
                     return False
         git.exec_fast_forward(ctx.origin)
         return True
+
+    def _uses_exec_worktree(self, card: CardState) -> bool:
+        """枠を使う処理のうち、実行用の作業木で走る物があるか（`_exec_ready` の差分の確かめ）。"""
+        return _phase(card) in {CardPhase.C4, CardPhase.C5} or any(
+            int(proc.get("slots", 0) or 0)
+            and not (name == "reproduce" and self._repro_worktree_in_use(card))
+            for name, proc in card.procs.items()
+        )
 
     def _free_disk(self) -> int:
         return self.ports.system.free_disk_bytes(self.paths.repo)
@@ -6461,16 +6774,27 @@ class Runner:
     def _launch_reproduce(self, ctx: _Context, card: CardState, slots: int, mode: str) -> None:
         """元の実験の再現。探索の run と同じく、空きが 2 つなら並列、1 つなら順番を要求する
         （D25 §4.4、D26-3 (a)。引数は `experiment reproduce --variant-mode`。コマンドの既定は順番
-        なので毎回渡す。main 4c947a8 で確認済み）。"""
+        なので毎回渡す。main 4c947a8 で確認済み）。
+
+        走らせるのは、元の計算と同じコミットの再現だけの作業木（D56 §4.2）。台帳を書かないので、
+        実行用の作業木の確かめ（`_exec_ready`）は当てない。"""
         retry_after = card.checks.get("repro_retry_after")
         if retry_after and ctx.now < parse_time(str(retry_after)):
             return
-        if not self._exec_ready(ctx):
-            return
         if not self._mac_data_ready(ctx, card, 1):
             return
-        out = self.paths.repro_out(card.experiment, 1)
-        out.mkdir(parents=True, exist_ok=True)
+        commit = self._repro_commit(ctx, card)
+        if commit is None:
+            return
+        worktree = self.paths.repro_worktree(card.card_id)
+        base = self.paths.repro_out(card.experiment, 1)
+        try:
+            self.ports.git.repro_checkout(worktree, commit)
+            out = base / next_out(self._local_out_names(base))
+            out.mkdir(parents=True, exist_ok=True)
+        except (ToolFailure, OSError) as exc:
+            self._repro_not_ready(ctx, card, str(exc))
+            return
         command = [
             *self.ports.odyssey,
             "experiment",
@@ -6482,7 +6806,7 @@ class Runner:
             "--out",
             str(out),
             "--repo-root",
-            str(self.paths.exec_worktree),
+            str(worktree),
             MODE_ARGUMENT,
             mode,
         ]
@@ -6494,7 +6818,7 @@ class Runner:
             "reproduce",
             command,
             slots=slots,
-            cwd=self.paths.exec_worktree,
+            cwd=worktree,
             marks=self._disk_marks(card, "reproduce"),
         )
 
@@ -6808,9 +7132,11 @@ class Runner:
         version_dir: VersionDir,
         runs: Sequence[str],
         launch_mark: bool,
+        commit: str | None = None,
     ) -> JobRecord:
         """起動の印（J0 の記録）・`launch.json`・仕事の書式を置く（何度呼んでも同じ。D37 §5.1 の
-        2〜4）。費用はまだ発生しない。"""
+        2〜4）。費用はまだ発生しない。`commit` は計算機が取り出すコミット（渡さなければいまの
+        `origin/main`。再現だけは元の計算のコミット。D56 §4.3）。"""
         remote = self._remote()
         record = self.jobs.load(job_id)
         # 基準の実験はこの呼び出しで仕事の記録を作るときだけ決める（D45 第18節の仮置き 7）。記録が
@@ -6830,7 +7156,7 @@ class Runner:
                 version=version,
                 attempt=attempt,
                 created_at=format_time(ctx.now),
-                commit=ctx.origin,
+                commit=commit or ctx.origin,
                 time_limit_seconds=limit,
                 estimate_seconds=estimate,
                 disk_gib=disk,
@@ -7191,6 +7517,7 @@ class Runner:
         runs: Sequence[str],
         marks: Mapping[str, Any] | None = None,
         reservation: str | None = None,
+        commit: str | None = None,
     ) -> bool:
         """審査・再現・関門のレポートを外の仕事にする（`_spawn` の代わり）。起動の印を書いたら
         `True`（予約 `reservation` はその印と同じ保存で外す）。台数・費用で起こせなければ何も
@@ -7231,6 +7558,7 @@ class Runner:
             version_dir=self._cloud_version_dir(card, version),
             runs=runs,
             launch_mark=False,
+            commit=commit,
         )
         self._cloud_fire(ctx, card, record)
         return True
@@ -7316,6 +7644,22 @@ class Runner:
             return
         trials = int(card.trial_counts.get("1", 1))
         estimate = estimate_seconds(trials, mode=PARALLEL)
+        attempt = int(card.retries.get("spawn:reproduce", 0)) + 1
+        if not self._cloud_plan(
+            ctx,
+            card,
+            job_id=job_id_for(card.card_id, "reproduce", 1, attempt),
+            kind="reproduce",
+            disk=_cloud_disk(trials),
+            limit=2 * estimate,
+        ):
+            return  # 台数・費用の空きを待つ間は、起動の前の確かめをしない
+        commit = self._repro_commit(ctx, card)
+        if commit is None:
+            return
+        base = repro_prefix(card.experiment, 1)
+        names = [info.key.removeprefix(f"{base}/") for info in self._remote().list(base)]
+        out = "/".join(part for part in (base, next_out(names)) if part)
         if self._cloud_spawn(
             ctx,
             card,
@@ -7333,7 +7677,7 @@ class Runner:
                 "--snapshots",
                 "{snapshots}",
                 "--out",
-                f"{{out}}/runs/reproductions/{card.experiment}/v1",
+                f"{{out}}/{out}",
                 "--repo-root",
                 "{repo}",
                 MODE_ARGUMENT,
@@ -7341,6 +7685,7 @@ class Runner:
             ),
             runs=self._cloud_runs(card, 1),
             reservation="reproduce",
+            commit=commit,
         ):
             card.checks.pop("repro_retry_after", None)
 
@@ -7426,6 +7771,10 @@ class Runner:
                 self._cloud_fire(ctx, card, record)
                 continue
             record = self._cloud_observe(ctx, record)
+            if name == "reproduce" and _finished(card):
+                # 終わったカードの再現は、終わりを拾わず、値も段も変えない（D56 §5.7 の表の下の
+                # 文）。仕事の記録（計算機の見張り）だけを進める。
+                continue
             if record.state == JobState.J3.name:
                 conflict = _conflict_of(record)
                 if conflict is not None:
@@ -7449,8 +7798,12 @@ class Runner:
                 elif record.failed and not record.timed_out:
                     # 再現・関門のレポートの計算機の係が失敗として終わった: 道具の失敗（1 回やり
                     # 直し、だめなら止めて問う）。再現の不一致・関門の不合格とは分ける（人間の
-                    # 決定 2026-12-07。D37 §5.8.1 の 26）。
-                    self._cloud_job_failed(ctx, card, name, record)
+                    # 決定 2026-12-07。D37 §5.8.1 の 26）。再現は、終了コードを書かずに終わった
+                    # 仕事として、この後の `_poll_repro` が読む（D56 §5.7 の行 11）。
+                    if name == "reproduce":
+                        ctx.notes.append(f"{card.card_id}: {_cloud_failed_text(record)}（{name}）")
+                    else:
+                        self._cloud_job_failed(ctx, card, name, record)
                     self._apply_job(ctx, record, JobEvent.E8)
                     continue
                 code = 1 if record.exit_code is None else record.exit_code
@@ -7518,17 +7871,16 @@ class Runner:
     def _cloud_job_failed(
         self, ctx: _Context, card: CardState, name: str, record: JobRecord
     ) -> None:
-        """再現・関門のレポートの計算機の係が失敗として終わった（`status` が `failed`）: 道具の
-        失敗の型（1 回目は同じ仕事を新しい試みで起こし直し、2 回目は `TOOL_FAILURE` で止めて
-        問う）。やり直しの回数は、失われた仕事と同じ数え（再現は `reproduce_lost`、レポートは
-        `cloud_lost:<処理>`）。"""
+        """関門のレポートの計算機の係が失敗として終わった（`status` が `failed`）: 道具の失敗の型
+        （1 回目は同じ仕事を新しい試みで起こし直し、2 回目は `TOOL_FAILURE` で止めて問う）。やり直し
+        の回数は、失われた仕事と同じ数え（`cloud_lost:<処理>`）。問いの issue を書けなければ、起動の
+        印を消さずに次の 1 歩でやり直す。"""
         text = _cloud_failed_text(record)
         ctx.notes.append(f"{card.card_id}: {text}（{name}）")
+        self._retry_or_stop(
+            ctx, card, "TOOL_FAILURE", key=f"cloud_lost:{name}", detail=f"{name}: {text}"
+        )
         card.procs.pop(name, None)
-        key = "reproduce_lost" if name == "reproduce" else f"cloud_lost:{name}"
-        if self._retry_or_stop(ctx, card, "TOOL_FAILURE", key=key, detail=f"{name}: {text}"):
-            if name == "reproduce" and "reproduce" not in card.reservations:
-                card.reservations.append("reproduce")
 
     def _cloud_end(self, card: CardState) -> bool:
         """e10: そのカードの外の仕事を終える（起こす前は起こさない、走っていれば計算機を消す）。
@@ -7870,7 +8222,8 @@ class Runner:
         runs = self.paths.repo / "runs"
         if kind == PLACE_REPRO:
             # 照合の報告 `reproduction.json` と基点のほかのものは消さない（仮置き 22、§3.14 の 3）。
-            targets = [self.paths.repro_out(card.experiment, version) / REPRO_RUNS]
+            # やり直しの出力 `redo-<n>/runs/` も同じ置き場に数える（D56 §6.2）。
+            targets = repro_copies(self.paths.repro_out(card.experiment, version))
         else:
             index = self._run_index(ctx)
             if index is None:
@@ -8041,7 +8394,7 @@ class Runner:
     # しない）。
     # 経路 (2) は Mac の空きのための削除なので当てない（`_cleanable`）。版のディレクトリ・封印の場所
     # `sealed/`・台帳の置き場・`data/`・`jobs/` には触れない（消す接頭辞は `runs/<run_id>/` と
-    # `runs/reproductions/<実験>/v<版>/runs/` だけ）。
+    # `runs/reproductions/<実験>/v<版>/runs/`・その下の `redo-<n>/runs/` だけ）。
 
     def _clear_s3_guarded(
         self,
@@ -8167,7 +8520,13 @@ class Runner:
         objects: list[ObjectInfo] = []
         if kind == PLACE_REPRO:
             # 照合の報告 `reproduction.json` と基点のほかのものは消さない（D32 の仮置き 22）。
-            objects = list(remote.list(repro_runs_prefix(card.experiment, version)))
+            # やり直しの出力 `redo-<n>/runs/` も同じ置き場に数える（D56 §6.2）。
+            base = repro_prefix(card.experiment, version)
+            objects = [
+                info
+                for info in remote.list(base)
+                if is_repro_copy(info.key.removeprefix(f"{base}/"))
+            ]
         else:
             index = self._s3_run_index(ctx)
             if index is None:
@@ -8381,27 +8740,34 @@ class Runner:
                 if not real_dir(origin):
                     continue
                 place = place_name(PLACE_REPRO, version)
-                copies = origin / REPRO_RUNS
-                if os.path.lexists(copies):
-                    size = tree_size(copies)
+                copies = repro_copies(origin)
+                present_copies = [path for path in copies if os.path.lexists(path)]
+                if present_copies:
+                    size = sum(tree_size(path) for path in present_copies)
                     inside["reproductions"] = inside.get("reproductions", 0) + size
                     entries.append(
                         {
                             **base,
                             "place": place,
                             "name": f"カード {card.card_id} の版 {version} の再現の出力の runs/",
-                            "count": 1,
+                            "count": len(present_copies),
                             "bytes": size,
                             "state": self._place_state(card, place),
                             "rebuild": _REBUILD_REPRO,
-                            "paths": [relative(copies)],
+                            "paths": [relative(path) for path in present_copies],
                         }
                     )
                 try:
+                    # やり直しの出力のフォルダ（`redo-<n>/`）は、中の報告と写しのほかを数える。
+                    folders = {path.parent for path in copies}
                     others = sorted(
                         child
-                        for child in origin.iterdir()
-                        if child.name not in {REPRO_KEEP, REPRO_RUNS}
+                        for folder in folders
+                        if real_dir(folder)
+                        for child in folder.iterdir()
+                        if child != folder / REPRO_KEEP
+                        and child not in copies
+                        and not (child in folders and real_dir(child))
                     )
                 except OSError:
                     others = []
@@ -10210,6 +10576,12 @@ def _cloud_failed_text(record: JobRecord) -> str:
     )
 
 
+def _note_unasked(ctx: _Context, card: CardState, exc: ToolFailure) -> None:
+    """再現の止まりの問いの issue を書けなかった: 印・予約を残して次の 1 歩でやり直す（道具の失敗に
+    数えない。数えると、書けたときに別の問いが重なる）。"""
+    ctx.notes.append(f"{card.card_id}: 再現の止まりの問いを書けない（次の 1 歩でやり直す）: {exc}")
+
+
 def _conflict_of(record: JobRecord) -> str | None:
     """外の仕事の `done.json` の食い違いの種類（run の詳細・版のディレクトリ。D37 §5.6）。"""
     return next((kind for kind in _CONFLICT_KINDS if kind in record.conflicts), None)
@@ -10218,6 +10590,14 @@ def _conflict_of(record: JobRecord) -> str | None:
 #: 印の無い止まりに答え 3 を書き足したとき、それより前に issue にあった「3」だけの書き込みの控え
 #: （`{"issue": 番号, "comments": [識別子…]}`。D37 §5.3.8 (9) の仮置き 12・13）。
 REPRO_SKIP_KEY: Final = "repro_skip_answers"
+#: 再現の止まりの理由（問い直すとき、細部の文を最初の問いと同じ行で出す）。
+_REPRO_STOPS: Final = frozenset({"REPRO_MISMATCH", "REPRO_ENV_MISMATCH"})
+#: 終わったカードの再現の知らせの行の言葉（D56 §5.9 の決定 11）。
+_FINISHED_REPRO_WORDS: Final = {
+    EndKind.ENVIRONMENT: REPRO_NOTICE_ENVIRONMENT,
+    EndKind.MISMATCH: REPRO_NOTICE_MISMATCH,
+    EndKind.NO_RESULT: REPRO_NOTICE_COMMAND,
+}
 
 
 def _before_repro_mark(card: CardState, item: OpenReason, comment: str, number: int) -> bool:

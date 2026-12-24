@@ -6,7 +6,8 @@
 （規則を 2 つにしない。D37 の仮置き 33）。
 
 - **置き場の接頭辞**: `run:v<版>` は、その版の探索の記録にある run の識別子ごとの `runs/<run_id>/`。
-  `repro:v<版>` は `runs/reproductions/<実験>/v<版>/runs/`（照合の報告 `reproduction.json` と、
+  `repro:v<版>` は `runs/reproductions/<実験>/v<版>/runs/` と、やり直しの出力の
+  `runs/reproductions/<実験>/v<版>/redo-<n>/runs/`（D56 §6.2。照合の報告 `reproduction.json` と、
   再現の置き場の基点のほかのものは消さない。D32 の仮置き 22・§3.14 の 3）。
 - **消す順**（D37 の仮置き 33）: 完成の印から。`manifest.json`（run 本体の完成の印）→
   `evaluation.json`（評価の成果物の完成の印）→ ほか（名前の順）。途中で止まっても、読む側
@@ -33,7 +34,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final
 
-from tools.ops.research_runner.disk import is_run_id
+from tools.ops.research_runner.disk import REPRO_RUNS, is_run_id, redo_number
 from tools.ops.research_runner.state import write_json
 from tools.ops.research_runner.store import ObjectInfo, check_key
 from tools.ops.research_runner.workcopy import EXPERIMENTS_PREFIX
@@ -44,8 +45,10 @@ __all__ = [
     "StrayLog",
     "deletion_order",
     "index_dirs",
+    "is_repro_copy",
     "is_trial_units_record",
     "listing_line",
+    "repro_prefix",
     "repro_runs_prefix",
     "run_prefix",
 ]
@@ -74,9 +77,23 @@ def run_prefix(run_id: str) -> str:
     return check_key(f"runs/{run_id}")
 
 
+def repro_prefix(experiment: str, version: int) -> str:
+    """再現の出力の基点の接頭辞（照合の報告とやり直しの出力を含む。D56 §6.2）。"""
+    return check_key(f"runs/reproductions/{experiment}/v{version}")
+
+
 def repro_runs_prefix(experiment: str, version: int) -> str:
     """再現の出力の `runs/` の接頭辞（照合の報告は含まない。D32 の仮置き 22）。"""
-    return check_key(f"runs/reproductions/{experiment}/v{version}/runs")
+    return check_key(f"{repro_prefix(experiment, version)}/{REPRO_RUNS}")
+
+
+def is_repro_copy(name: str) -> bool:
+    """基点からの相対の名前が計算の写し（`runs/` か、やり直しの出力 `redo-<n>/runs/` の下の物）か。
+    照合の報告と基点のほかのものは写しでない（D32 の仮置き 22、D56 §6.2）。"""
+    head, _, rest = name.partition("/")
+    if redo_number(head) is not None:
+        head, _, rest = rest.partition("/")
+    return head == REPRO_RUNS and bool(rest)
 
 
 def deletion_order(objects: Iterable[ObjectInfo]) -> list[ObjectInfo]:
