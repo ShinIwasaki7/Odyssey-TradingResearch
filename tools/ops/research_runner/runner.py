@@ -2418,15 +2418,16 @@ class Runner:
             # AWS のカードの外の仕事（審査・再現・関門のレポート）の印を読み、終わった仕事の終了
             # コードを処理の状態のディレクトリに書く（D37 §5.8。以後はいまの読み方のまま）。
             self._cloud_poll_procs(ctx, card)
+            told = True
             if not _finished(card):
                 # 終わったカードは、終わりの PR が開いているか、別の理由で止まっていてこの段を
                 # 通っても、進行中の読み方をしない（D56 §5.7。Mac は `_poll_finished_repro`、AWS は
                 # 終わりを拾わない）。
-                self._poll_repro(ctx, card)
+                told = self._poll_repro(ctx, card)
             # 前の 1 歩がコミットの後に送れなかった PR を先に送る（送れるまで段を進めない）。
             self._flush(ctx, card)
             if card.ending is not None:
-                self._finish_end(ctx, card)
+                self._finish_end(ctx, card, told=told)
                 self._flush(ctx, card)
                 return
             self._reconcile(ctx, card)
@@ -5036,7 +5037,9 @@ class Runner:
             except ToolFailure:
                 pass
 
-    def _finish_end(self, ctx: _Context, card: CardState) -> None:
+    def _finish_end(self, ctx: _Context, card: CardState, *, told: bool) -> None:
+        """「このカードを終える」の終わりの処理。`told` は `_poll_repro` の戻り値（進行中のカードの
+        再現の終わりに、書けずに残った物が無い）。"""
         if any(self.ports.procs.alive(group) for group in self._groups(card)):
             return  # 終わったことを確かめられるまで C13 のまま
         if self._aws(card) and not self._cloud_end(card):
@@ -5044,9 +5047,10 @@ class Runner:
         if isinstance(card.procs.get("worker"), dict):
             # 作業役が終わるまで待つ（印を消すと次の作業役が同時に起動しうる。`_sweep_workers`）
             return
-        if _finished(card) and not self._pick_finished_repro(ctx, card):
-            # 終わったカードの再現の終わりは、下で印を消す前に拾う。拾えなければ（知らせの issue に
-            # 書けないなど）、カードを変えずに次の 1 歩でやり直す（D56 §5.7）。
+        if not told or (_finished(card) and not self._pick_finished_repro(ctx, card)):
+            # 再現の終わりは、下で印を消す前に書き残す。書けなければ（終わったカードの知らせか、
+            # 進行中のカードの止まりの問い）、カードを変えずに次の 1 歩でやり直す（D56 §5.7、§0.9 の
+            # 仮置き 9・10）。
             return
         outcome = card.ending or "HUMAN_ENDED"
         self._resend_failed_exec(ctx, card)
@@ -5115,23 +5119,27 @@ class Runner:
 
     # --- 元の実験の再現（決定 107。T16） -------------------------------------------------
 
-    def _poll_repro(self, ctx: _Context, card: CardState) -> None:
+    def _poll_repro(self, ctx: _Context, card: CardState) -> bool:
         """進行中のカードの再現の終わりを拾う（読み方の正本は D56 §5.7 の表）。報告を読み終える
         まで「走っている」の印を消さない（研究の置き場に届かなければ、いまの決まりで待つ）。止まりの
         問いの issue を書けないときも印を残し、次の 1 歩で同じ終わりを読み直して止める（先に印を
-        消すと、答えの前に再現を起動し直してしまう。PR #608 の Codex 5 巡目の指摘）。"""
+        消すと、答えの前に再現を起動し直してしまう。PR #608 の Codex 5 巡目の指摘）。
+
+        戻り値が `False` なら、書けなかった終わりがあり、「このカードを終える」も次の 1 歩まで待つ。
+        「終える」が止めた再現は、結果が残っていなければ待たない（止めたのは人間の答えで、失う物が
+        無い）。"""
         proc = card.procs.get("reproduce")
         if proc is None:
-            return
+            return True
         code = self._proc_exit(ctx, proc)
         if code is None:
             if self._proc_alive(ctx, proc):
-                return
+                return True
             how = self._repro_gone_text(proc)
         else:
             if self._repro_locked(ctx, card, code):
                 card.procs.pop("reproduce", None)
-                return
+                return True
             how = f"終了コード {code}"
         end = self._repro_end(card, proc, code, how)
         again = False
@@ -5144,13 +5152,14 @@ class Runner:
                 )
         except ToolFailure as exc:
             _note_unasked(ctx, card, exc)
-            return
+            return end.kind is EndKind.NO_RESULT and bool(proc.get(_STOPPED_BY_ANSWER))
         card.procs.pop("reproduce", None)
         if again and "reproduce" not in card.reservations:
             # 採れる結果が無い（再起動・コマンドの失敗など）: 不一致とは数えず、1 回だけ予約に戻して
             # 新しいフォルダに走らせ直す。2 回目は道具の失敗で問う（「やり直す」の後は `_reconcile`
             # が予約を戻す）。
             card.reservations.append("reproduce")
+        return True
 
     def _repro_gone_text(self, proc: Mapping[str, Any]) -> str:
         """終了コードを書かずに終わった再現の終わり方の文（計算機の係の失敗なら、その文）。"""

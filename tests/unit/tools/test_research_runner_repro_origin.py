@@ -80,6 +80,7 @@ from tools.ops.research_runner.repro import (
     parse_verdict,
     read_origin,
 )
+from tools.ops.research_runner.runner import Runner
 from tools.ops.research_runner.state import StateStore
 from tools.ops.research_runner.texts import REPRO_NOTICE_TITLE
 
@@ -1497,6 +1498,173 @@ def test_ending_a_card_in_progress_is_unchanged(
     for _ in range(4):
         rig.step()
     assert _notices(rig) == [] and len(_spawns(rig)) == 1
+
+
+# --- 書き込みの失敗の表（カードの形 × 場所 × 終わり方 × 「終える」 × 失敗の回数） -----
+
+#: カードの形。進行中の 3 つと、終わりの 3 つ（`C13-…` は別の理由で停止中で、右が戻り先）。
+IN_PROGRESS = ("C7", "C4", "C13-C7")
+FINISHED = ("C13-C14", "C14-PR", "C14")
+#: 終わり方（D56 §5.7 の行）。`8b`・`10`・`13` は 2 回目。`12`・`13` は起動の前。
+ROW_ENDS = {"3": (6, ENV), "4": (6, RESULT), "8b": (1, None), "10": (None, None)}
+ROW_REASONS = {
+    "3": "REPRO_ENV_MISMATCH",
+    "4": "REPRO_MISMATCH",
+    "8b": "TOOL_FAILURE",
+    "10": "TOOL_FAILURE",
+    "12": "REPRO_ENV_MISMATCH",
+    "13": "TOOL_FAILURE",
+}
+#: 「終える」を答えられるのは、再現と関わりのない問いが開いている形だけ（問いの無い `C7`・`C14` では
+#: 答える先が無い）。`before` は再現が終わった後の最初の 1 歩の前、`after` は書けなかった 1 歩の後。
+CAN_END = ("C4", "C13-C7", "C13-C14")
+#: 書き込みの失敗の回数。どの 1 歩も、保存した状態のファイルから実行器を起こし直す（`Rig.step`）
+#: ので、失敗の間の起こし直しはすべての組に入っている。0・1 回は代表の行だけで見る（396 組の全部は
+#: 手元で合格を見た。残した行と読み方の分かれ目が同じで、時間が長いため）。
+FAILURES = {"4": (0, 1, 2), "8b": (0, 1, 2), "12": (0, 1, 2)}
+WRITE_TABLE = [
+    (shape, place, row, ending, failures)
+    for shape in (*IN_PROGRESS, *FINISHED)
+    for place in ("mac", "aws")
+    for row in ROW_REASONS
+    for ending in ((None, "before", "after") if shape in CAN_END else (None,))
+    for failures in FAILURES.get(row, (2,))
+    if not (ending == "after" and failures == 0)
+]
+
+
+def _set_card(rig: Rig, **fields: Any) -> None:
+    store = StateStore(rig.paths.state_dir)
+    card = store.load_card(CARD_ID)
+    for key, value in fields.items():
+        setattr(card, key, value)
+    store.save_card(card)
+
+
+@pytest.mark.parametrize(("shape", "place", "row", "ending", "failures"), WRITE_TABLE)
+def test_an_end_of_the_reproduction_survives_failed_writes(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    shape: str,
+    place: str,
+    row: str,
+    ending: str | None,
+    failures: int,
+) -> None:
+    """どの組も: (a) 答えの前に起動し直さない、(b) 終わりが、値も問いも知らせも無く消えない、
+    (c) 書けた後に問いか知らせが 1 つだけ立つ、(d) 書けた後に「終える」・段・終わりの PR が進む。"""
+    aws, going, launched = place == "aws", shape in IN_PROGRESS, row in ROW_ENDS
+    phase = "C7" if going else "C14"
+    fields: dict[str, Any] = {"retries": {"reproduce_lost": 1}} if going else {}
+    if aws:
+        if not going:
+            fields |= {"outcome": "GATE_FAILED", "reservations": ["reproduce"]}
+        world = _aws_card(tmp_path, phase, checks={"repro_wanted": True}, repro=None, **fields)
+        rig = world.rig
+    else:
+        rig = make_rig(tmp_path)
+        _wanted(rig, phase, **fields)
+    # 版 2 の計算の終わりはこの表の外なので、計算中の段の中身だけを止めておく。
+    monkeypatch.setattr(Runner, "_c4_running", lambda *_: None)
+
+    if launched:
+        rig.step()
+    else:
+        main = rig.world.main
+        raw = origin_manifest(main, git_dirty=True) if row == "12" else b"{"
+        if aws:
+            world.put(f"runs/experiments/{EXPERIMENT}/v1/{MANIFEST_FILE}", raw)
+        else:
+            _origin(rig, raw)
+        _set_card(rig, reservations=["reproduce"])
+    number = None
+    if shape == "C4":
+        _set_card(rig, phase="C4", run={"version": 2, "slots": 1, "limit_seconds": 10**9})
+    if shape == "C14-PR":
+        number = _done_pr(rig)
+    other = shape.startswith("C13") or (shape == "C4" and ending is not None)
+    if other:
+        procs = rig.card(CARD_ID)["procs"]
+        procs.pop("worker", None)  # 分析役は終わった後とする（「終える」は作業役も待つ。今のまま）
+        _set_card(rig, procs=procs)
+        _stop(rig, "WORKER_FAILED")
+    if launched:
+        code, verdict = ROW_ENDS[row]
+        if aws:
+            _aws_end(world, "lost" if code is None else str(code), verdict)
+        else:
+            _end(rig, code, verdict)
+
+    def launches() -> int:
+        return len(_launched_jobs(world)) if aws else len(_spawns(rig))
+
+    def answer() -> None:
+        rig.world.answer(rig.world.issue_for("WORKER_FAILED").number, "2")
+
+    def refuse(self: FakeGitHub, **_: Any) -> int:
+        raise ToolFailure("偽物: 書けない")
+
+    if ending == "before":
+        answer()
+    with monkeypatch.context() as patch:
+        patch.setattr(FakeGitHub, "create_issue", refuse)
+        for count in range(failures):
+            rig.step()
+            assert launches() == int(launched)  # (a)
+            if ending == "after" and count == 0:
+                answer()
+    for _ in range(4):
+        rig.step()
+        assert launches() == int(launched)  # (a)
+    if not launched and shape.startswith("C13") and ending is None:
+        # 停止中は再現を起動しないので、起動の前の確かめもしない。止まりが外れた後に確かめて書く。
+        card = rig.card(CARD_ID)
+        assert card["reservations"] == ["reproduce"] and _reasons(rig) == ["WORKER_FAILED"]
+        rig.world.answer(rig.world.issue_for("WORKER_FAILED").number, "1")
+        _set_card(rig, retries={"reproduce_lost": 1})  # 「やり直す」は数えを 0 に戻す
+        for _ in range(3):
+            rig.step()
+        other = False
+    if number is not None:
+        _pass_checks(rig, number)  # (d) 終わりの PR
+
+    # 何も書かないのが設計どおりの組（理由つき）。
+    silent = (
+        # 終わった AWS のカードの再現の終わりは拾わない（D56 §5.7 の表の下の文、実装の要決定 2）。
+        (aws and not going and launched)
+        # 起動の前に「終える」と答えた: 予約が外れ、確かめも再現もしていない。
+        or (not launched and ending is not None)
+        # AWS の仕事が走っている（と実行器が見ている）間の「終える」が、結果を残さず止めた。
+        or (aws and going and launched and ending == "before" and row in {"8b", "10"} and failures)
+    )
+    card = rig.card(CARD_ID)
+    asked = [
+        item
+        for item in rig.world.open_issues()
+        if "止まった" in item.title and "WORKER_FAILED" not in item.title
+    ]
+    noticed = [item for item in _notices(rig) if not item.closed]
+    if silent:
+        assert asked == [] and noticed == [] and card["repro"] is None
+    elif going:  # (b)・(c) 進行中: 表の理由の問いが 1 つ
+        (issue,) = asked
+        assert ROW_REASONS[row] in issue.title and noticed == []
+        assert card["repro"] == ("MISMATCH" if row == "4" else None)
+        assert ROW_REASONS[row] in _reasons(rig)
+    else:  # (b)・(c) 終わり: 知らせが 1 行
+        (notice,) = noticed
+        assert asked == [] and not notice.comments
+        assert card["repro"] == ("MISMATCH" if row == "4" else None)
+    assert "TOOL_FAILURE" not in card["retries"]
+    # (d) 段
+    if ending is not None or not going:
+        stopped = other and ending is None
+        assert card["phase"] == ("C13" if stopped else "C14") and card["ending"] is None
+    else:
+        assert card["phase"] == ("C4" if shape == "C4" else "C13")
+    picked = launched and not (aws and not going and ending is None)
+    assert ("reproduce" in card["procs"]) is (launched and not picked)
+    assert card["reservations"] == []
 
 
 # --- 終わった AWS のカード（D56 §5.7 の表の下の文） -----
