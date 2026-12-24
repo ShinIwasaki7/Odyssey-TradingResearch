@@ -476,6 +476,8 @@ PREREG_PLACES: Final = ("configs/strategies/", "configs/experiments/", "research
 POLICY_FLOOR: Final = 5
 #: 起動した直後の包み・小さな包みが PID を書くまでの猶予（本 PR の仮置き）。
 LAUNCH_GRACE: Final = timedelta(minutes=10)
+#: 再現の起動の印に付ける欄: 走っている間に「このカードを終える」が止めた（終わりとして拾わない）。
+_STOPPED_BY_ANSWER: Final = "stopped_by_answer"
 #: ロックの拒否の後に待つ時間（単位 1 つ分。仮置き 36）。
 LOCKED_WAIT: Final = timedelta(minutes=15)
 #: 主の作業木の食い違いを待つ長さ（仮置き 32）。
@@ -4971,6 +4973,11 @@ class Runner:
         card.ending = identifier
         card.reservations = []
         self._discard_worker(card)
+        proc = card.procs.get("reproduce")
+        if proc is not None and self._proc_exit(ctx, proc) is None and self._proc_alive(ctx, proc):
+            # 答えの時に走っていた再現は、この答えが止める。答えの前に自分で終わった・消えた物と
+            # 分ける（`_pick_finished_repro`）。
+            proc[_STOPPED_BY_ANSWER] = True
         self._terminate(card)
         # 終わりの確かめと done/ への PR は、同じ 1 歩のカードの段（`_advance`）が行う（送信待ちの
         # PR を先に送り、道具の失敗もカードの段で数える）。
@@ -5011,6 +5018,10 @@ class Runner:
             return  # 計算機を消し終えるまで（e10。届かなければ次の 1 歩でやり直す）
         if isinstance(card.procs.get("worker"), dict):
             # 作業役が終わるまで待つ（印を消すと次の作業役が同時に起動しうる。`_sweep_workers`）
+            return
+        if _finished(card) and not self._pick_finished_repro(ctx, card):
+            # 終わったカードの再現の終わりは、下で印を消す前に拾う。拾えなければ（知らせの issue に
+            # 書けないなど）、カードを変えずに次の 1 歩でやり直す（D56 §5.7）。
             return
         outcome = card.ending or "HUMAN_ENDED"
         self._resend_failed_exec(ctx, card)
@@ -5434,55 +5445,63 @@ class Runner:
           印を消す。止めて問わず、やり直さない。issue に書けなければ、カードを変えずに次の 1 歩で
           やり直す（印は残る）。
 
+        「このカードを終える」と重なったときも同じ読み方で、印を消す前に拾う（`_finish_end`）。
+        走っている間に「終える」が止めた再現は、終わりとして拾わない（D56 §5.3）。
+
         カードの段・判定（`outcome`）・台帳・問いは変えない。印が消えると、正本を S3 に切り替える
         待ちが外れる。
         """
         for card in self._ordered(ctx):
-            if not _finished(card):
-                continue
-            proc = card.procs.get("reproduce")
-            if proc is None or proc.get("job_id"):
-                continue
-            code = self._proc_exit(ctx, proc)
-            if code is None:
-                if self._proc_alive(ctx, proc):
-                    continue
-                failure = "終了コードを書かずに消えた"
-                kind, what = None, REPRO_NOTICE_VANISHED  # 報告は読まない（D56 §5.7 の行 9・10）
-            else:
-                try:
-                    if self._repro_locked(ctx, card, code):
-                        card.procs.pop("reproduce", None)
-                        continue
-                except ToolFailure as exc:
-                    ctx.notes.append(
-                        f"{card.card_id}: 終わったカードの再現の終わりを読めない: {exc}"
-                    )
-                    continue
-                failure = f"終了コード {code}"
-                kind = self._repro_end(card, proc, code, failure).kind
-                if kind is EndKind.MATCH:
+            # 「このカードを終える」の途中のカードは、カードの段の `_finish_end` が拾う（同じ 1 歩で
+            # 二重に読まない）。
+            if _finished(card) and card.ending is None:
+                self._pick_finished_repro(ctx, card)
+
+    def _pick_finished_repro(self, ctx: _Context, card: CardState) -> bool:
+        """終わったカード 1 枚の、Mac の再現の終わりを拾う（読み方は `_poll_finished_repro`）。
+        終わりがあるのに読めない・知らせを書けないときだけ `False`（カードを変えていないので、次の
+        1 歩でやり直す）。拾う物が無い（まだ走っている・AWS・「終える」が止めた）ときは、印を
+        変えずに `True`。"""
+        proc = card.procs.get("reproduce")
+        if proc is None or proc.get("job_id"):
+            return True
+        code = self._proc_exit(ctx, proc)
+        if code is None:
+            if self._proc_alive(ctx, proc) or proc.get(_STOPPED_BY_ANSWER):
+                return True
+            failure = "終了コードを書かずに消えた"
+            kind, what = None, REPRO_NOTICE_VANISHED  # 報告は読まない（D56 §5.7 の行 9・10）
+        else:
+            try:
+                if self._repro_locked(ctx, card, code):
                     card.procs.pop("reproduce", None)
-                    card.repro = "MATCH"
-                    ctx.notes.append(
-                        f"{card.card_id}: 終わったカードの再現の終わりを拾った（一致）"
-                    )
-                    continue
-                what = _FINISHED_REPRO_WORDS[kind]
-            if not self._notice_repro(
-                ctx, card, key=f"{card.card_id}:{proc.get('attempt')}", what=what
-            ):
-                continue
-            card.procs.pop("reproduce", None)
-            if kind is EndKind.MISMATCH:
-                card.repro = "MISMATCH"
-                recorded = "「不一致」と記録した"
-            else:
-                recorded = "記録しなかった（未記録のまま）"
-            ctx.notes.append(
-                f"{card.card_id}: 終わったカードの再現が失敗で終わった（{failure}・{what}）。"
-                f"{recorded}（カードの段は動かさず、問わない。知らせの issue に 1 行書いた）"
-            )
+                    return True
+            except ToolFailure as exc:
+                ctx.notes.append(f"{card.card_id}: 終わったカードの再現の終わりを読めない: {exc}")
+                return False
+            failure = f"終了コード {code}"
+            kind = self._repro_end(card, proc, code, failure).kind
+            if kind is EndKind.MATCH:
+                card.procs.pop("reproduce", None)
+                card.repro = "MATCH"
+                ctx.notes.append(f"{card.card_id}: 終わったカードの再現の終わりを拾った（一致）")
+                return True
+            what = _FINISHED_REPRO_WORDS[kind]
+        if not self._notice_repro(
+            ctx, card, key=f"{card.card_id}:{proc.get('attempt')}", what=what
+        ):
+            return False
+        card.procs.pop("reproduce", None)
+        if kind is EndKind.MISMATCH:
+            card.repro = "MISMATCH"
+            recorded = "「不一致」と記録した"
+        else:
+            recorded = "記録しなかった（未記録のまま）"
+        ctx.notes.append(
+            f"{card.card_id}: 終わったカードの再現が失敗で終わった（{failure}・{what}）。"
+            f"{recorded}（カードの段は動かさず、問わない。知らせの issue に 1 行書いた）"
+        )
+        return True
 
     # --- 切り離した処理 -------------------------------------------------------------------
 

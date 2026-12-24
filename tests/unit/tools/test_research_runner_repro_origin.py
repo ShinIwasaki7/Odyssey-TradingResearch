@@ -969,7 +969,8 @@ def test_a_stopped_card_in_progress_is_read_as_before(rig: Rig, fields: dict[str
 
 
 def test_ending_a_stopped_finished_card_asks_nothing_more(rig: Rig) -> None:
-    """「このカードを終える」の途中で再現が不一致の報告を残して消えても、2 つ目の問いを立てない。"""
+    """「このカードを終える」の途中で再現が不一致の報告を残して消えても、2 つ目の問いを立てず、
+    知らせを 1 回だけ書く。"""
     _wanted(rig, "C14")
     rig.step()
     _stop(rig)
@@ -981,6 +982,182 @@ def test_ending_a_stopped_finished_card_asks_nothing_more(rig: Rig) -> None:
     assert card["phase"] == "C14" and card["ending"] is None and _reasons(rig) == []
     assert card["repro"] is None and card["procs"] == {} and len(_spawns(rig)) == 1
     assert [issue.title for issue in rig.world.open_issues() if "REPRO_" in issue.title] == []
+    (notice,) = _notices(rig)
+    assert "途中で消えた（未記録のまま）" in notice.body and not notice.comments
+
+
+# --- 終わったカードの再現の終わりと「このカードを終える」が重なる -----
+
+
+def _asked(rig: Rig) -> list[Any]:
+    """人間に問うた issue（知らせを除く。閉じた物も含む）。"""
+    return [item for item in rig.world.issues.values() if item.title != REPRO_NOTICE_TITLE]
+
+
+def _ended(rig: Rig, old: int | None) -> None:
+    """「終える」が今までどおり最後まで進んだ: C14・人間の終わり・問いなし・印なし・予約なし。
+    終わりの PR が開いていれば、閉じて作り直した物が 1 つ merge される。"""
+    card = rig.card(CARD_ID)
+    assert card["phase"] == "C14" and card["outcome"] == "TOOL_FAILURE"
+    assert card["ending"] is None and _reasons(rig) == []
+    assert card["procs"] == {} and card["reservations"] == [] and len(_spawns(rig)) == 1
+    (first,) = _asked(rig)
+    assert first.closed and " TOOL_FAILURE " in first.title
+    states = {number: pr.state for number, pr in rig.world.prs.items()}
+    if old is not None:
+        assert states.pop(old) is PrState.CLOSED
+    assert list(states.values()) == ([] if old is None else [PrState.MERGED])
+    assert card["pr"] is None and not _tree(rig).exists()
+
+
+def _stopped_running(rig: Rig, *, done_pr: bool) -> int | None:
+    """再現が走っている、停止中で戻り先が C14 のカード。"""
+    _wanted(rig, "C14")
+    rig.step()
+    number = None
+    if done_pr:  # 終わりの PR が開いている間、main のカードはまだ taken/ にある
+        folder = "research/hypotheses"
+        rig.world.put_on_main(
+            {f"{folder}/done/{CARD_ID}.yaml": None, f"{folder}/taken/{CARD_ID}.yaml": RAW}
+        )
+        number = _done_pr(rig)
+    assert _stop(rig)["return_phase"] == "C14"
+    return number
+
+
+def _answer_end(rig: Rig) -> None:
+    rig.world.answer(rig.world.issue_for("TOOL_FAILURE").number, "2")
+
+
+@pytest.mark.parametrize("done_pr", [False, True])
+@pytest.mark.parametrize(
+    ("code", "verdict", "repro", "said"), [*FINISHED_ENDS, (0, "REPRODUCED", "MATCH", None)]
+)
+def test_an_end_that_meets_the_answer_to_end_the_card_is_picked_up(
+    rig: Rig,
+    code: int | None,
+    verdict: str | None,
+    repro: str | None,
+    said: str | None,
+    done_pr: bool,
+) -> None:
+    """次の 1 歩の前に再現が終わり、人間が「終える」と答えた: 表の「終わった・Mac」の列どおりに
+    記録して知らせ、「終える」は最後まで進む。"""
+    number = _stopped_running(rig, done_pr=done_pr)
+    _end(rig, code, verdict)
+    _answer_end(rig)
+    rig.step()
+    assert rig.card(CARD_ID)["repro"] == repro and rig.card(CARD_ID)["phase"] == "C14"
+    for _ in range(4):
+        rig.step()
+    assert rig.card(CARD_ID)["repro"] == repro
+    _ended(rig, number)
+    assert len(_notices(rig)) == (0 if said is None else 1)
+    for notice in _notices(rig):
+        line = notice.body.strip().splitlines()[-1]
+        assert str(said) in line and "終了コード" not in line and not notice.comments
+
+
+@pytest.mark.parametrize("done_pr", [False, True])
+def test_a_lock_refusal_that_meets_the_answer_to_end_the_card_is_not_relaunched(
+    rig: Rig, done_pr: bool
+) -> None:
+    """行 2: 「終える」が予約を外すので、起動し直さずに終わる（未記録・知らせなし。今のまま）。"""
+    number = _stopped_running(rig, done_pr=done_pr)
+    _end(rig, 10, RESULT)
+    _answer_end(rig)
+    for _ in range(6):
+        rig.step()
+    _ended(rig, number)
+    assert rig.card(CARD_ID)["repro"] is None and _notices(rig) == []
+
+
+@pytest.mark.parametrize("slow", [False, True])
+def test_a_running_reproduction_is_still_stopped_by_the_answer_to_end_the_card(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch, slow: bool
+) -> None:
+    """走っている再現を「終える」が止めた物は、終わりとして拾わない（未記録・知らせなし。D56 §5.3 の
+    「走っている処理を終わらせてから終わる」。今のまま）。止まるまで時間がかかっても同じ。"""
+    _stopped_running(rig, done_pr=False)
+    pid = int(rig.procs.by_kind("reproduce")["pid"])
+    _answer_end(rig)
+    if slow:
+        sent: list[int] = []
+        with monkeypatch.context() as patch:
+            patch.setattr(rig.procs, "signal_group", lambda group, _: sent.append(group))
+            rig.step()
+        assert pid in sent and rig.card(CARD_ID)["ending"] == "TOOL_FAILURE"
+        assert "reproduce" in rig.card(CARD_ID)["procs"]
+        rig.procs.alive_pids.discard(pid)
+    for _ in range(4):
+        rig.step()
+    _ended(rig, None)
+    assert rig.card(CARD_ID)["repro"] is None and _notices(rig) == []
+
+
+def test_a_result_written_before_the_stop_reaches_it_is_picked_up(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """止める合図の後でも、終了コードを書いて終わった再現は、その値で読む。"""
+    _stopped_running(rig, done_pr=False)
+    _answer_end(rig)
+    with monkeypatch.context() as patch:
+        patch.setattr(rig.procs, "signal_group", lambda *_: None)
+        rig.step()
+    assert _notices(rig) == []
+    _end(rig, 6, RESULT)
+    for _ in range(4):
+        rig.step()
+    _ended(rig, None)
+    assert rig.card(CARD_ID)["repro"] == "MISMATCH" and len(_notices(rig)) == 1
+
+
+@pytest.mark.parametrize("done_pr", [False, True])
+def test_the_answer_to_end_the_card_waits_until_the_notice_can_be_written(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch, done_pr: bool
+) -> None:
+    """知らせを書けない間は、カードを変えずに次の 1 歩でやり直す（今の決まり）。1 歩に試すのは
+    1 回だけ。書けたら「終える」が最後まで進む。"""
+    number = _stopped_running(rig, done_pr=done_pr)
+    _end(rig, 6, RESULT)
+    _answer_end(rig)
+    tried: list[str] = []
+    create = FakeGitHub.create_issue
+
+    def refuse(self: FakeGitHub, **fields: Any) -> int:
+        if fields["title"] != REPRO_NOTICE_TITLE:
+            return create(self, **fields)
+        tried.append(fields["title"])
+        raise ToolFailure("偽物: 作れない")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(FakeGitHub, "create_issue", refuse)
+        for count in range(1, 6):
+            rig.step()
+            card = rig.card(CARD_ID)
+            assert len(tried) == count and card["phase"] == "C13"
+            assert card["ending"] == "TOOL_FAILURE" and _reasons(rig) == []
+            assert card["repro"] is None and "reproduce" in card["procs"]
+            assert number is None or rig.world.prs[number].state is PrState.OPEN
+    for _ in range(4):
+        rig.step()
+    _ended(rig, number)
+    assert rig.card(CARD_ID)["repro"] == "MISMATCH" and len(_notices(rig)) == 1
+
+
+@pytest.mark.parametrize(("code", "verdict"), [(6, RESULT), (1, None), (None, None), (0, None)])
+def test_ending_a_card_in_progress_is_unchanged(
+    rig: Rig, code: int | None, verdict: str | None
+) -> None:
+    """進行中（戻り先が C14 でない）のカードには、終わったカードの知らせを書かない。"""
+    _wanted(rig)
+    rig.step()
+    _stop(rig)
+    _end(rig, code, verdict)
+    _answer_end(rig)
+    for _ in range(4):
+        rig.step()
+    assert _notices(rig) == [] and len(_spawns(rig)) == 1
 
 
 # --- 終わった AWS のカード（D56 §5.7 の表の下の文） -----
@@ -1031,6 +1208,23 @@ def test_the_end_of_a_finished_aws_cards_reproduction_is_not_picked_up(
     assert card["repro"] is None and card["phase"] == "C14" and world.reasons() == []
     assert "reproduce" in card["procs"] and card["reservations"] == []
     assert _launched_jobs(world) == [FIRST_JOB] and _notices(world.rig) == []
+
+
+@pytest.mark.parametrize("how", ["0", "10", "6", "1", "lost", "running"])
+def test_the_answer_to_end_a_finished_aws_card_picks_up_nothing(tmp_path: Path, how: str) -> None:
+    """「このカードを終える」と重なっても、AWS の再現の終わりは拾わない（今のまま）。"""
+    world = _finished_aws(tmp_path)
+    world.rig.step()
+    _stop(world.rig)
+    if how != "running":
+        _aws_end(world, how, RESULT)
+    _answer_end(world.rig)
+    for _ in range(4):
+        world.rig.step()
+    card = world.rig.card(CARD_ID)
+    assert card["phase"] == "C14" and card["ending"] is None and card["repro"] is None
+    assert card["procs"] == {} and _reasons(world.rig) == [] and _notices(world.rig) == []
+    assert _launched_jobs(world) == [FIRST_JOB]
 
 
 @pytest.mark.parametrize("done_pr", [False, True])
