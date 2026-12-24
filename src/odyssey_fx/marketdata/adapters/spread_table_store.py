@@ -217,18 +217,18 @@ def _read_rows(directory: Path, manifest: dict[str, Any], ref: SpreadTableRef) -
 def read_recorded_file(directory: Path, record: object) -> bytes:
     """表の版の置き場のファイルを、manifest の記録（`file` と `sha256`）と照らして読む。"""
     if not isinstance(record, Mapping):
-        raise SealedSpreadStop("the manifest of the base version lacks a file record")
+        raise SealedSpreadStop("the manifest of the table version lacks a file record")
     name, expected = record.get("file"), record.get("sha256")
     if not isinstance(name, str) or Path(name).name != name or not isinstance(expected, str):
-        raise SealedSpreadStop("a file record of the base version is malformed")
+        raise SealedSpreadStop("a file record of the table version is malformed")
     try:
         data = (Path(directory) / name).read_bytes()
     except OSError as error:
         raise SealedSpreadStop(
-            f"the file {name} of the base version cannot be read ({type(error).__name__})"
+            f"the file {name} of the table version cannot be read ({type(error).__name__})"
         ) from None
     if hashlib.sha256(data).hexdigest() != expected:
-        raise SealedSpreadStop(f"the file {name} of the base version differs from its record")
+        raise SealedSpreadStop(f"the file {name} of the table version differs from its record")
     return data
 
 
@@ -310,10 +310,14 @@ def approve_successor(tables_root: Path, version: str, approval: Mapping[str, An
 def _require_series_files(directory: Path, part: IngestedSpreadPart) -> None:
     """`sealed/` のファイルの集合とハッシュが、識別の材料の記録と同じか（中身を解釈しない）。"""
     expected = {entry.relative_path: entry.sha256 for entry in part.files}
+    root = directory / SEALED_DIRECTORY
+    if root.is_symlink():
+        # `rglob` は起点のリンクを辿るので、置き場の外のファイルで通ってしまう前に止める。
+        raise SealedSpreadStop("the folder of the sealed part is a symbolic link")
     try:
         found = {
             path.relative_to(directory).as_posix(): path
-            for path in (directory / SEALED_DIRECTORY).rglob("*")
+            for path in root.rglob("*")
             if path.is_symlink() or not path.is_dir()
         }
         same = set(found) == set(expected) and all(

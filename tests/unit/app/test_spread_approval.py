@@ -55,7 +55,18 @@ def test_a_complete_successor_is_approved_and_can_be_read(
 
 
 @pytest.mark.parametrize(
-    "case", ["changed", "missing", "extra", "link", "folder", "table", "correction", "verdict"]
+    "case",
+    [
+        "changed",
+        "missing",
+        "extra",
+        "link",
+        "folder",
+        "folder_link",
+        "table",
+        "correction",
+        "verdict",
+    ],
 )
 def test_a_successor_that_differs_from_its_record_is_not_approved(
     successor: tuple[SpreadRepo, str], capsys: pytest.CaptureFixture[str], case: str
@@ -74,6 +85,9 @@ def test_a_successor_that_differs_from_its_record_is_not_approved(
         path.symlink_to(kept)
     elif case == "folder":
         shutil.rmtree(directory / "sealed")
+    elif case == "folder_link":
+        kept = (directory / "sealed").rename(repo.root / "elsewhere")
+        (directory / "sealed").symlink_to(kept, target_is_directory=True)
     elif case in ("table", "correction"):
         target = directory / f"{case}.{'csv' if case == 'table' else 'json'}"
         target.write_bytes(target.read_bytes() + b"\n")
@@ -94,6 +108,33 @@ def test_a_successor_that_differs_from_its_record_is_not_approved(
     # 合わない場所（通貨・週）を名指ししない（ADR-0037 第9項）。
     assert not [symbol for symbol in SYMBOLS if symbol in text]
     assert "2024" not in text.replace(version, "")
+
+
+@pytest.mark.parametrize("step", ["write", "replace"])
+def test_a_failed_write_keeps_the_original_manifest(
+    successor: tuple[SpreadRepo, str], monkeypatch: pytest.MonkeyPatch, step: str
+) -> None:
+    repo, version = successor
+    path = repo.tables / version / "manifest.json"
+    before = path.read_bytes()
+
+    def partial(self: Path, data: bytes) -> int:
+        with self.open("wb") as file:
+            file.write(data[: len(data) // 2])
+        raise OSError(28, "No space left on device")
+
+    def fail(*_args: object) -> None:
+        raise OSError(5, "Input/output error")
+
+    if step == "write":
+        monkeypatch.setattr(Path, "write_bytes", partial)
+    else:
+        monkeypatch.setattr("os.replace", fail)
+    with pytest.raises(OSError):
+        approve_sealed_spread(repo_root=repo.root, version=version, by="試験", now=fixed_now)
+    monkeypatch.undo()
+    assert path.read_bytes() == before
+    assert not list(path.parent.glob(".manifest-*"))
 
 
 def test_the_approval_is_written_once(successor: tuple[SpreadRepo, str]) -> None:
