@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import copy
+import dataclasses
 import hashlib
 from pathlib import Path
 from typing import Any
@@ -28,9 +29,11 @@ from tools.ops.hypothesis_cards.card import CardFormatError, parse_card
 from tools.ops.hypothesis_cards.generate import PreregChecks, generate, prereg_note
 from tools.ops.hypothesis_cards.repo import DictView, DirView, OverlayView, ToolFailure
 from tools.ops.hypothesis_cards.screening import screen_card
+from tools.ops.hypothesis_cards.stage_format import parse_stages
 from tools.ops.hypothesis_cards.stages import (
     STAGE_BUILD_REJECTED,
     STAGE_COMPONENT_UNCONNECTED,
+    STAGE_COMPONENT_UNKNOWN,
     STAGE_ENTRY_WIDENED,
     STAGE_FILE_CARDS,
     STAGE_HISTORY_TOO_LONG,
@@ -38,14 +41,17 @@ from tools.ops.hypothesis_cards.stages import (
     STAGE_NOT_ENTRY_ONLY,
     STAGE_REASON_WORDS,
     STAGE_SAME_AS_OTHER,
+    StageDraft,
     StageFileError,
     StageResult,
+    draft_stages,
     parse_stage_file,
     stage_file_path,
 )
+from tools.ops.research_runner.ideas import ai_kind_cards
 from tools.ops.runner_ci import regen
 from tools.ops.runner_ci.cli import run_checks
-from tools.ops.runner_ci.model import CheckInput, Status
+from tools.ops.runner_ci.model import CheckInput, DictSnapshot, Status
 
 pytestmark = pytest.mark.repo_inputs(
     "docs/data/oanda_mt5_full_fetch_2026-10-16/",
@@ -333,6 +339,65 @@ def test_a_direction_forbidden_through_a_combined_condition_stays_forbidden() ->
     assert [stage.reason for stage in _results(data)] == [None, STAGE_ENTRY_WIDENED]
 
 
+def _drafts(data: dict[str, Any], *stages: dict[str, Any]) -> tuple[StageDraft, ...]:
+    """コンパイルの前の検査だけを当てる（カードの戦略の形だけを変えて確かめる）。"""
+    listed = parse_stages(list(stages))
+    return draft_stages(data["strategy"], (), listed, experiment_id="c_x")
+
+
+def _condition(name: str, component: str, *sources: str) -> dict[str, Any]:
+    return {
+        "instance_id": name,
+        "component": component,
+        "component_version": 1,
+        "inputs": {"conditions" if component == "all_conditions" else "condition": list(sources)},
+        "triggers": copy.deepcopy(BAR),
+    }
+
+
+@pytest.mark.parametrize("part", ["execution_filter", "opportunity_validity"])
+def test_the_order_filter_and_the_validity_conditions_may_not_grow(part: str) -> None:
+    data = _pullback()
+    used = ("output:h4_trend.condition", "output:h1_wave.valid")
+    data["strategy"]["components"].append(_condition("gate", "all_conditions", *used))
+    if part == "execution_filter":
+        data["strategy"]["roles"][part] = "gate.condition"
+    else:
+        data["strategy"][part]["bindings"] = [{"source": "gate.condition"}]
+    fewer = _stage("減らす", _rewire("gate", "conditions", *used[:1]))
+    always = _stage("固定", _always(), _rewire("gate", "conditions", "output:always.condition"))
+    grown = _stage(
+        "増やす", _rewire("gate", "conditions", *used, "output:h4_trend.key_level_intact")
+    )
+    drafts = _drafts(data, fewer, always, grown)
+    assert [draft.reason for draft in drafts] == [None, None, STAGE_ENTRY_WIDENED]
+    label = "注文の前の確認" if part == "execution_filter" else "取引機会を有効に保つ条件"
+    assert drafts[2].problems[0].startswith(label)
+
+
+def test_a_stage_is_dropped_when_the_direction_component_cannot_be_read() -> None:
+    data = _pullback()
+    for item in data["strategy"]["components"]:
+        if item["instance_id"] == "market_state":
+            item["component"] = "some_other_permission"
+    (draft,) = _drafts(data, WAVE)
+    assert draft.reason == STAGE_ENTRY_WIDENED
+    assert "向きを確かめられない" in draft.problems[0]
+
+
+def test_a_component_outside_the_catalog_drops_the_stage() -> None:
+    """操作で足せる部品は 1 つだけなので、段の書き方からは起きない。検査の段だけを直に当てる。"""
+    result = screen_card(VIEW, card_bytes(_pullback([WAVE])))
+    assert result.verification is not None and result.verification.loaded is not None
+    (draft,) = _drafts(_pullback(), WAVE)
+    assert draft.strategy is not None
+    components = [dict(item) for item in draft.strategy["components"]]
+    components[0]["component_version"] = 99
+    unknown = dataclasses.replace(draft, strategy={**draft.strategy, "components": components})
+    built = screening._stage_result(unknown, result.verification.loaded)
+    assert (built.reason, built.digest) == (STAGE_COMPONENT_UNKNOWN, None)
+
+
 def test_a_stage_equal_to_the_card_or_an_earlier_stage() -> None:
     same_as_card = _stage("カードと同じ", _set("h4_trend", "window_bars", "INT", 180))
     renamed = copy.deepcopy(BREAKOUT_ONLY)
@@ -520,6 +585,66 @@ def test_a_new_version_4_card_is_still_rejected_by_the_ci(tmp_path: Path) -> Non
     assert any("書式の版 3" in message for message in failed[5])
 
 
+def test_a_queued_card_may_not_be_rewritten_into_version_4(tmp_path: Path) -> None:
+    """待ち行列の版 3 のカードを版 4 に書き換える道も閉じる（版 3 のままの書き換えは通る）。"""
+    data = _without_stages(_pullback(mouth="human"), schema_version=3)
+    path = f"research/hypotheses/queue/{data['id']}.yaml"
+    base = dict(ledgers(tmp_path)) | {path: card_bytes(data)}
+
+    def failed(changed: dict[str, Any]) -> dict[int, tuple[str, ...]]:
+        head = base | {path: card_bytes(changed)}
+        return _failed(make_input(base, head, branch="feat/card"))
+
+    assert failed(data | {"prediction": "横ばいで取引が減る"}) == {}
+    rewritten = failed(_pullback(mouth="human"))
+    assert set(rewritten) == {5}
+    assert any("書き換えも書式の版 3" in message for message in rewritten[5])
+
+
+#: この PR の前の道具（main db91fe59）が、同じ入力から書いた注記の全文。
+NOTE_BEFORE = """\
+schema_version: 1
+card: "h-20261120-dual-ema"
+version: 1
+experiment_id: "c_h20261120_dual_ema_gbpusd"
+card_sha256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+change_sha256: null
+generator_digest: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+generated:
+  - path: "configs/experiments/c_h20261120_dual_ema_gbpusd.yaml"
+    sha256: "0c3071418e6356e614898c84ed064ca95e88551bc0811b534bdf1952ecdae534"
+  - path: "configs/strategies/c_h20261120_dual_ema_gbpusd_v1.yaml"
+    sha256: "0c3071418e6356e614898c84ed064ca95e88551bc0811b534bdf1952ecdae534"
+checks:
+  load: "PASS"
+  compile: "PASS"
+  prepare: "PASS"
+  trial_count: 4
+  rejected_count: 0
+  seconds: 1
+  max_rss_bytes: 1
+"""
+
+
+def test_the_note_of_a_version_3_card_is_unchanged() -> None:
+    raw = card_bytes(with_rationale(card_data()))
+    result = screen_card(VIEW, raw)
+    assert result.prereg is not None
+    fixed = dataclasses.replace(
+        result.prereg,
+        card_sha256="a" * 64,
+        generator_digest="b" * 64,
+        files=dict.fromkeys(result.prereg.files, b"fixed\n"),
+    )
+    assert prereg_note(fixed, PreregChecks(4, 0, 1, 1)).decode("utf-8") == NOTE_BEFORE
+
+
+def test_version_4_ai_cards_are_counted_by_kind() -> None:
+    path = f"research/hypotheses/queue/{CARD_ID}.yaml"
+    (counted,) = ai_kind_cards(DictView({path: card_bytes(_pullback())}))
+    assert (counted.card_id, counted.idea_kind) == (CARD_ID, "TREND_FOLLOWING")
+
+
 # --- check の表示 ---------------------------------------------------------------------------
 
 
@@ -613,6 +738,51 @@ def test_the_ci_guards_the_stage_file(tmp_path: Path) -> None:
     assert set(failed(base, base | {STAGE_PATH: _stage_file(raw, stages=digits)})) == {5, 6}
     other = STAGE_PATH.replace("pullback", "pullback-2")
     assert set(failed(base, base | {other: _stage_file(raw)})) == {5}
+
+
+def test_a_routine_pr_may_not_add_a_stage_file(tmp_path: Path) -> None:
+    raw = _frozen_card()
+    given = _prereg_pr(tmp_path, _pullback())
+    assert isinstance(given.head, DictSnapshot) and isinstance(given.base, DictSnapshot)
+    frozen = {f"research/hypotheses/done/{FROZEN_ID}.yaml": raw}
+    head = {**given.head.files, **frozen, STAGE_PATH: _stage_file(raw)}
+    assert given.pull_request is not None
+    routine = make_input(
+        {**given.base.files, **frozen},
+        head,
+        branch=given.pull_request.branch,
+        title=given.pull_request.title,
+        kind="事前登録",
+        card_line=CARD_ID,
+        experiment="c_a20261120_stages_usdchf",
+    )
+    failed = _failed(routine)
+    assert set(failed) == {3}
+    assert any(STAGE_PATH in message and "許された" in message for message in failed[3])
+
+
+def test_check_stages_on_the_real_frozen_card(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    """本物の固定済みの押し目のカード（書式の版 2 と自分の格子）に、設計書の例の 3 段を当てる。
+
+    カードのファイルだけを読む（結末の記録・成績は読まない）。
+    """
+    found = [
+        VIEW.read(f"research/hypotheses/{place}/{FROZEN_ID}.yaml") for place in ("taken", "done")
+    ]
+    raw = next(item for item in found if item is not None)
+    assert parse_card(raw).schema_version == 2
+    stages = copy.deepcopy(STAGES)
+    stages[0]["operations"][0]["component"]["triggers"][0]["series"] = "USDJPY/15m/bid"
+    target = tmp_path / STAGE_PATH
+    target.parent.mkdir(parents=True)
+    target.write_bytes(_stage_file(raw, stages=stages))
+    monkeypatch.setattr(cli, "DirView", lambda root: VIEW)
+    assert cli.main(["--repo", str(tmp_path), "check-stages", STAGE_PATH]) == 0
+    out = capsys.readouterr().out
+    assert out.count("作れる（要約値 ") == 3
+    assert "（h1_wave・h4_trend）" in out
 
 
 def test_check_stages_shows_the_result(

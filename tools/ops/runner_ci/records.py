@@ -653,6 +653,23 @@ def new_cards(given: CheckInput) -> frozenset[str]:
     return frozenset(found)
 
 
+def rewritten_queue_cards(given: CheckInput) -> frozenset[str]:
+    """この PR で中身を書き換えた待ち行列のカードのパス（基点の同じ場所にもあるもの）。
+
+    取り出しは版 1〜4 を受けるので、待ち行列のカードの書き換えにも新しいカードと同じ版を求める
+    （版 3 のカードを版 4 に書き換えて、押し目の実例の前に走らせる道を作らない。D45 §19 の
+    決定 B1-10。過去の版のカードは書き換えない。決定 D47-P11）。
+    """
+    return frozenset(
+        change.path
+        for change in given.changes
+        if change.status is ChangeStatus.MODIFIED
+        and (where := record_path(change.path)) is not None
+        and where.kind is RecordKind.CARD
+        and where.place == "queue"
+    )
+
+
 # --- 検査 5: 記録の書式 -------------------------------------------------------------
 
 FORMAT_NAME: Final = "記録の書式（カードと research/loops/ の記録）"
@@ -677,6 +694,14 @@ def _cross_checks(given: CheckInput, record: Record) -> list[str]:
             errors.append(
                 f"{record.path}: 新しく足すカードは書式の版 {LATEST_SCHEMA_VERSION}（理由の欄と"
                 "種類の札を持つ版。D47 §3.2）"
+            )
+        if (
+            record.path in rewritten_queue_cards(given)
+            and data.get("schema_version") != LATEST_SCHEMA_VERSION
+        ):
+            errors.append(
+                f"{record.path}: 待ち行列のカードの書き換えも書式の版 {LATEST_SCHEMA_VERSION}"
+                "（D45 §19）"
             )
         return errors
     if data.get("card") != where.card:
