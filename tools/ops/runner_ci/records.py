@@ -653,17 +653,19 @@ def new_cards(given: CheckInput) -> frozenset[str]:
     return frozenset(found)
 
 
-def rewritten_queue_cards(given: CheckInput) -> frozenset[str]:
-    """この PR で中身を書き換えた待ち行列のカードのパス（基点の同じ場所にもあるもの）。
+def early_stage_cards(given: CheckInput) -> frozenset[str]:
+    """この PR で足した・書き換えた待ち行列のカードのパス（版 4 をまだ受け取らない間だけ）。
 
-    取り出しは版 1〜4 を受けるので、待ち行列のカードの書き換えにも新しいカードと同じ版を求める
-    （版 3 のカードを版 4 に書き換えて、押し目の実例の前に走らせる道を作らない。D45 §19 の
-    決定 B1-10。過去の版のカードは書き換えない。決定 D47-P11）。
+    取り出しは版 1〜4 を受けるので、待ち行列のカードを版 4 に書き換える道もここで閉じる（押し目の
+    実例が走り終わるまで版 4 は受け取らない。D45 §19 の決定 B1-10）。ほかの版の書き換えの扱いは
+    変えない。求める版が 4 になれば、この決まりは当たらない。
     """
+    if LATEST_SCHEMA_VERSION >= STAGES_SCHEMA_VERSION:
+        return frozenset()
     return frozenset(
         change.path
         for change in given.changes
-        if change.status is ChangeStatus.MODIFIED
+        if change.status is not ChangeStatus.DELETED
         and (where := record_path(change.path)) is not None
         and where.kind is RecordKind.CARD
         and where.place == "queue"
@@ -695,13 +697,12 @@ def _cross_checks(given: CheckInput, record: Record) -> list[str]:
                 f"{record.path}: 新しく足すカードは書式の版 {LATEST_SCHEMA_VERSION}（理由の欄と"
                 "種類の札を持つ版。D47 §3.2）"
             )
-        if (
-            record.path in rewritten_queue_cards(given)
-            and data.get("schema_version") != LATEST_SCHEMA_VERSION
+        if data.get("schema_version") == STAGES_SCHEMA_VERSION and record.path in early_stage_cards(
+            given
         ):
             errors.append(
-                f"{record.path}: 待ち行列のカードの書き換えも書式の版 {LATEST_SCHEMA_VERSION}"
-                "（D45 §19）"
+                f"{record.path}: 書式の版 {STAGES_SCHEMA_VERSION} のカードは、押し目の実例が"
+                "走り終わるまで待ち行列に置けない（書き換えも同じ。D45 §19）"
             )
         return errors
     if data.get("card") != where.card:

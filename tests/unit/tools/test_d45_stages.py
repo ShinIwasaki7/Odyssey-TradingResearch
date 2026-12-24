@@ -585,20 +585,26 @@ def test_a_new_version_4_card_is_still_rejected_by_the_ci(tmp_path: Path) -> Non
     assert any("書式の版 3" in message for message in failed[5])
 
 
-def test_a_queued_card_may_not_be_rewritten_into_version_4(tmp_path: Path) -> None:
-    """待ち行列の版 3 のカードを版 4 に書き換える道も閉じる（版 3 のままの書き換えは通る）。"""
-    data = _without_stages(_pullback(mouth="human"), schema_version=3)
-    path = f"research/hypotheses/queue/{data['id']}.yaml"
-    base = dict(ledgers(tmp_path)) | {path: card_bytes(data)}
+def test_a_queued_card_may_not_become_version_4_and_other_edits_are_judged_as_before(
+    tmp_path: Path,
+) -> None:
+    path = f"research/hypotheses/queue/{_pullback(mouth='human')['id']}.yaml"
+    third = _without_stages(_pullback(mouth="human"), schema_version=3)
+    second = {k: v for k, v in third.items() if k not in ("rationale", "idea_kind")}
+    second["schema_version"] = 2
+    first = {k: v for k, v in second.items() if k != "request"} | {"schema_version": 1}
+    ledger = dict(ledgers(tmp_path))
 
-    def failed(changed: dict[str, Any]) -> dict[int, tuple[str, ...]]:
-        head = base | {path: card_bytes(changed)}
-        return _failed(make_input(base, head, branch="feat/card"))
+    def failed(before: dict[str, Any], after: dict[str, Any]) -> dict[int, tuple[str, ...]]:
+        base = ledger | {path: card_bytes(before)}
+        return _failed(make_input(base, base | {path: card_bytes(after)}, branch="feat/card"))
 
-    assert failed(data | {"prediction": "横ばいで取引が減る"}) == {}
-    rewritten = failed(_pullback(mouth="human"))
-    assert set(rewritten) == {5}
-    assert any("書き換えも書式の版 3" in message for message in rewritten[5])
+    for data in (first, second, third):
+        # 版を変えない書き換えは、この PR の前と同じに通る。
+        assert failed(data, data | {"prediction": "横ばいで取引が減る"}) == {}
+        rewritten = failed(data, _pullback(mouth="human"))
+        assert set(rewritten) == {5}
+        assert any("待ち行列に置けない" in message for message in rewritten[5])
 
 
 #: この PR の前の道具（main db91fe59）が、同じ入力から書いた注記の全文。
