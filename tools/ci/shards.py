@@ -42,6 +42,7 @@ _PATTERNS = ("test_*.py", "*_test.py")
 
 _SHARD_LINE = re.compile(r"この台: (\d+)/(\d+)、")
 _FILE_LINE = re.compile(r"\bFILETIME\t(\S+)\t(\d+\.\d+)\s*$")
+_END_LINE = re.compile(r"\bFILETIME_END\t(\d+)\s*$", re.MULTILINE)
 _NARROWED = "テストの範囲: 絞った実行"
 
 
@@ -100,13 +101,19 @@ def check(files: Sequence[str], shards: Sequence[Sequence[str]]) -> None:
 
 
 def times_from_log(log: str) -> dict[str, float]:
-    """全部の実行 1 回分のログから、ファイルごとの秒を読む。台が欠けたログは受けない。"""
+    """全部の実行 1 回分のログから、ファイルごとの秒を読む。
+
+    台が欠けたログと、合格で終わっていない台（落ち・時間切れ・取り消し）のあるログは受けない。
+    """
     if _NARROWED in log:
         raise ShardError("絞った実行のログなので、時間の表を作れない")
     shards = [(int(shard), int(count)) for shard, count in _SHARD_LINE.findall(log)]
     count = shards[0][1] if shards else 0
     if not shards or sorted(shards) != [(shard, count) for shard in range(1, count + 1)]:
         raise ShardError(f"全部の台のログが 1 回分ずつそろっていない: {shards}")
+    endings = _END_LINE.findall(log)
+    if endings != ["0"] * count:
+        raise ShardError(f"合格で終わっていない台がある（{count} 台の終了コード: {endings}）")
     times: dict[str, float] = {}
     for line in log.splitlines():
         found = _FILE_LINE.search(line)

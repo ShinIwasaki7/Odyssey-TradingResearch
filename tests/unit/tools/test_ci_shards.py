@@ -117,13 +117,17 @@ def _log(*rows: str, narrowed: bool = False) -> str:
     return "".join(f"tests\tpytest\t2026-12-24T00:00:00.0Z {row}\n" for row in body)
 
 
+END = "FILETIME_END\t0"
+
+
 def _shard(number: int, count: int = 2) -> str:
     return f"この台: {number}/{count}、ファイル 1 件"
 
 
 def test_the_seconds_are_read_from_every_shard() -> None:
     log = _log(
-        _shard(2), f"FILETIME\t{FILES[1]}\t0.500", _shard(1), f"FILETIME\t{FILES[0]}\t12.345"
+        *(_shard(2), f"FILETIME\t{FILES[1]}\t0.500", END),
+        *(_shard(1), f"FILETIME\t{FILES[0]}\t12.345", END),
     )
     assert times_from_log(log) == {FILES[0]: 12.345, FILES[1]: 0.5}
 
@@ -134,8 +138,11 @@ def test_the_seconds_are_read_from_every_shard() -> None:
         (_log(f"FILETIME\t{FILES[0]}\t1.000"), "そろっていない"),
         (_log(_shard(1), f"FILETIME\t{FILES[0]}\t1.000"), "そろっていない"),
         (_log(_shard(1), _shard(2), _shard(2)), "そろっていない"),
-        (_log(_shard(1), _shard(2)), "行が無い"),
-        (_log(_shard(1), _shard(2), *[f"FILETIME\t{FILES[0]}\t1.000"] * 2), "2 度ある"),
+        (_log(_shard(1), _shard(2), END, END), "行が無い"),
+        (_log(_shard(1), _shard(2), *[f"FILETIME\t{FILES[0]}\t1.000"] * 2, END, END), "2 度ある"),
+        # 途中で終わった台（終わりの印が無い）と、落ちて終わった台
+        (_log(_shard(1), f"FILETIME\t{FILES[0]}\t1.000", END, _shard(2)), "合格で終わっていない"),
+        (_log(_shard(1), _shard(2), END, "FILETIME_END\t1"), "合格で終わっていない"),
         (_log(_shard(1, 1), f"FILETIME\t{FILES[0]}\t1.000", narrowed=True), "絞った実行"),
     ],
 )

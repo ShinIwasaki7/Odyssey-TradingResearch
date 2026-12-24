@@ -428,13 +428,22 @@ def test_otherwise_every_test_runs(repo: Path, changed: str | None, option: str 
 # --- `ci.yml` の渡し方（main への push の列と、ラベル `ci-full` の行） -----------------------
 
 
+#: 偽の `uv` の呼び出し 1 回の終わりの印。
+_END = "== uv =="
+
+
 def _run_ci_step(
     tmp_path: Path, job: str, name: str, env: dict[str, str], gh: str = ""
-) -> list[str]:
-    """`ci.yml` の段を偽の道具で走らせ、最後の `uv` に渡った引数を返す。"""
+) -> list[list[str]]:
+    """`ci.yml` の段を偽の道具で走らせ、`uv` の呼び出しごとの引数を、呼ばれた順に返す。
+
+    偽の `uv` は、自分の引数を標準出力にも書く（どこへ書き出されたかを確かめるため）。
+    """
     workflow = yaml.safe_load((REPO_ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
     (step,) = [step for step in workflow["jobs"][job]["steps"] if step["name"] == name]
-    tools = {"nproc": "echo 4", "gh": gh, "uv": f'printf "%s\\n" "$@" > "{tmp_path}/args"'}
+    calls = tmp_path / "calls"
+    uv = f'printf "%s\\n" "$@" | tee -a "{calls}"; echo "{_END}" >> "{calls}"'
+    tools = {"nproc": "echo 4", "gh": gh, "uv": uv}
     for tool, body in tools.items():
         path = tmp_path / tool
         path.write_text(f"#!/bin/bash\n{body}\n", encoding="utf-8")
@@ -446,7 +455,7 @@ def _run_ci_step(
         text=True,
         check=True,
     )
-    return (tmp_path / "args").read_text(encoding="utf-8").splitlines()
+    return [call.splitlines() for call in calls.read_text("utf-8").split(f"{_END}\n")[:-1]]
 
 
 def _run_scope_step(tmp_path: Path, event: str, branch: str, gh: str) -> str:
@@ -457,7 +466,7 @@ def _run_scope_step(tmp_path: Path, event: str, branch: str, gh: str) -> str:
         "PR_NUMBER": "1",
         "PR_BRANCH": branch,
     }
-    args = _run_ci_step(tmp_path, "scope", "decide", env, gh)
+    (args,) = _run_ci_step(tmp_path, "scope", "decide", env, gh)
     assert args[args.index("-m") + 1 : -1] == [f"{TOOLS}.ci.shards", "scope"]
     return args[-1]
 
@@ -500,9 +509,25 @@ def test_a_shard_narrows_only_when_the_scope_job_said_so(
     tmp_path: Path, narrow: str, passed: list[str]
 ) -> None:
     env = {"NARROW": narrow, "PR_BRANCH": "docs/a b$(x)", "SHARD": "2", "SHARD_COUNT": "3"}
-    args = _run_ci_step(tmp_path, "tests", "pytest", env)
+    _, args = _run_ci_step(tmp_path, "tests", "pytest", env)
     assert args[args.index("pytest") :] == [
         *("pytest", "-n", "4", "--dist", "loadfile", "--durations=25", "--file-times"),
         *passed,
         f"@{tmp_path}/files.txt",
     ]
+
+
+@pytest.mark.parametrize(("shard", "count"), [("2", "3"), ("1", "1")])
+def test_a_shard_lists_its_own_files_before_running_them(
+    tmp_path: Path, shard: str, count: str
+) -> None:
+    """番号か台数が固定の値になると、どの台も走らせないテストが出ても CI は合格になる。"""
+    env = {"NARROW": "false", "PR_BRANCH": "feat/x", "SHARD": shard, "SHARD_COUNT": count}
+    listing, running = _run_ci_step(tmp_path, "tests", "pytest", env)
+    assert listing == [
+        *("run", "--frozen", "python", "-m", f"{TOOLS}.ci.shards", "files"),
+        *("--shard", shard, "--count", count),
+    ]
+    # 作った一覧が、そのまま pytest に渡るファイルになる。
+    assert (tmp_path / "files.txt").read_text(encoding="utf-8").splitlines() == listing
+    assert running[-1] == f"@{tmp_path}/files.txt"
