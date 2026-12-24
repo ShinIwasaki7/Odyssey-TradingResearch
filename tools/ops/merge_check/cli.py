@@ -30,6 +30,8 @@ from tools.ops.merge_check.judge import (
     Scene,
     check_reservable,
     judge,
+    list_changes,
+    needs_newer_reply,
     outside,
 )
 from tools.ops.merge_check.records import (
@@ -61,8 +63,8 @@ EXIT_NOT_COVERED: Final = 6
 _FIX_CI: Final = "直して push する（変更と関わりの無い偶然の失敗と確かめられたら、走らせ直す）"
 _ASK_AGAIN: Final = "予約を外し（命令 cancel で記録する）、落ちた条件を添えて merge を問う"
 _REVIEW_AGAIN: Final = (
-    "予約を外し（命令 cancel で記録する）、変わった後の一覧で設計適合レビューをやり直してから、"
-    "merge を問う（重い仮置きは、merge より先に問う）"
+    "消えた未決定の仮置きを一覧に戻し、設計適合レビューをやり直してから、merge を問う"
+    "（重い仮置きは、merge より先に問う）"
 )
 _ASK: Final = "merge しない。落ちた条件を添えて人間に問う"
 #: 行ごとの終了コードと、次の動き（予約の場面・ふつうの merge の場面）。
@@ -97,7 +99,11 @@ _NEXT: Final[dict[Row, tuple[int, str, str]]] = {
         "予約は残す。記録を事実のとおりに直して、当て直す",
         "記録を事実のとおりに直して、当て直す",
     ),
-    Row.PROVISIONAL_ADDED: (EXIT_FAIL, _REVIEW_AGAIN, _ASK),
+    Row.LIST_CHANGED: (
+        EXIT_FAIL,
+        f"予約を外し（命令 cancel で記録する）、{_REVIEW_AGAIN}",
+        f"merge しない。{_REVIEW_AGAIN}",
+    ),
     Row.LAPSED: (EXIT_FAIL, _ASK_AGAIN, _ASK),
     Row.OTHER: (EXIT_FAIL, _ASK_AGAIN, _ASK),
     Row.NOT_COVERED: (EXIT_NOT_COVERED, "この道具では確かめない", "この道具では確かめない"),
@@ -179,15 +185,11 @@ def _text(data: dict[str, Any], scene: Scene) -> str:
 
 def _check(args: argparse.Namespace, github: GitHub, clock: Callable[[], datetime]) -> int:
     scene: Scene = Scene(args.scene)
-    rule = MainRule.NORMAL
-    if args.fixes_main:
-        rule = MainRule.FIXES_MAIN
-    elif args.main_failure_acknowledged:
-        rule = MainRule.ACKNOWLEDGED
+    main_rule = MainRule(args.fixes_main, args.main_failure_acknowledged)
     report: Report | None = None
     row, why = Row.UNREADABLE, ""
     try:
-        report = judge(github, args.pr, scene=scene, rule=rule, clock=clock)
+        report = judge(github, args.pr, scene=scene, main=main_rule, clock=clock)
         row = report.row
     except Unreadable as exc:
         why = str(exc)
@@ -218,7 +220,8 @@ def _full_commit(github: GitHub, number: int, given: str) -> str:
 
 def _reservation(
     args: argparse.Namespace, github: GitHub, clock: Callable[[], datetime]
-) -> Reservation:
+) -> tuple[Reservation, list[str]]:
+    """予約の記録と、書いた後に伝えること。コミットと番号は、引数で渡された物だけを使う。"""
     pull = _writable(github, args.pr)
     items = parse_provisional(pull.body)
     now = clock()
@@ -226,15 +229,22 @@ def _reservation(
         raise _Refused("予約を受けた時刻が、今より後になっている")
     if now - args.received_at >= LIFETIME:
         raise _Refused("予約を受けてから 24 時間たっている")
-    record = Reservation(args.received_at, pull.head, items.all)
     entries = read_entries(github.comments(args.pr), github.login())
+    refused = needs_newer_reply(entries, args.received_at)
+    if refused is not None:
+        raise _Refused(refused)
+    head = _full_commit(github, args.pr, args.head)
+    record = Reservation(args.received_at, head, split_labels(args.provisional))
     reason = check_reservable(github.paths(args.pr), entries, record, pull.head)
     if reason is not None:
         raise _Refused(reason)
-    return record
+    changes = list_changes(items.all, record)
+    return record, [f"この予約は有効にならない。{text}" for text in changes]
 
 
-def _record(args: argparse.Namespace, github: GitHub, clock: Callable[[], datetime]) -> Record:
+def _record(
+    args: argparse.Namespace, github: GitHub, clock: Callable[[], datetime]
+) -> tuple[Record, list[str]]:
     if args.command == "reserve":
         return _reservation(args, github, clock)
     pull = _writable(github, args.pr)
@@ -242,22 +252,31 @@ def _record(args: argparse.Namespace, github: GitHub, clock: Callable[[], dateti
         if args.at > clock():
             raise _Refused("無効になった時刻が、今より後になっている")
         reason = next(item for item in CancelReason if item.code == args.reason)
-        return Cancellation(args.at, reason)
+        return Cancellation(args.at, reason), []
     head = _full_commit(github, args.pr, args.head)
     if args.command == "review":
-        return IndependentReview(head, Lane(args.lane), args.round, args.p0, args.p1, args.p2)
-    labels = parse_provisional(pull.body).all
-    return ConformanceReview(head, args.p0, args.p1, args.p2, args.fixes, labels)
+        lane = Lane(args.lane)
+        return IndependentReview(head, lane, args.round, args.p0, args.p1, args.p2), []
+    labels = split_labels(args.provisional)
+    if set(labels) != set(parse_provisional(pull.body).all):
+        raise _Refused(
+            "レビューが見た仮置きの番号と、今の PR の本文の番号が違う（見た後に一覧が変わった結果は"
+            "使えない。今の一覧でやり直す）"
+        )
+    return ConformanceReview(head, args.p0, args.p1, args.p2, args.fixes, labels), []
 
 
 def _write(args: argparse.Namespace, github: GitHub, clock: Callable[[], datetime]) -> int:
     try:
-        body = render(_record(args, github, clock))
+        record, notes = _record(args, github, clock)
+        body = render(record)
         print(body)
         if args.dry_run:
             print("\n（--dry-run なので、PR には書いていない）")
         else:
             print(f"\n書いた所: {github.post_comment(args.pr, body)}")
+        for note in notes:
+            print(f"注意: {note}")
     except _Refused as exc:
         print(f"書かなかった: {exc}", file=sys.stderr)
         return exc.code
@@ -328,8 +347,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     main_rule.add_argument(
         "--main-failure-acknowledged",
-        action="store_true",
-        help="人間が main の落ちを知って答えたことを、司令塔が確かめた（ordinary だけ）",
+        type=_count,
+        metavar="RUN",
+        help="人間が知って答えた、main の落ちた実行の番号。司令塔が確かめて渡す（ordinary だけ）",
     )
     check.add_argument("--json", action="store_true", help="機械の読む形で出す")
 
@@ -344,10 +364,17 @@ def build_parser() -> argparse.ArgumentParser:
         for name in ("--p0", "--p1", "--p2"):
             command.add_argument(name, type=_count, required=True, help="対象内の指摘の件数")
 
-    reserve = writer("reserve", "予約の記録を書く（コミットと仮置きの番号は、今の PR から読む）")
+    def seen(command: argparse.ArgumentParser, text: str) -> None:
+        command.add_argument(
+            "--provisional", required=True, help=f"{text}（例: 1,2,3。無ければ なし）"
+        )
+
+    reserve = writer("reserve", "予約の記録を書く（同じ返信で書き直すことはできない）")
     reserve.add_argument(
         "--received-at", type=_moment, required=True, help="予約の返信を受けた時刻"
     )
+    reserve.add_argument("--head", type=_hex, required=True, help="予約を受けた時のコミット")
+    seen(reserve, "予約を受けた時に人間に見せていた、仮置きの番号の全部")
     cancel = writer("cancel", "予約が無効になった記録を書く")
     cancel.add_argument("--at", type=_moment, required=True, help="無効になった時刻")
     cancel.add_argument("--reason", choices=[item.code for item in CancelReason], required=True)
@@ -355,10 +382,9 @@ def build_parser() -> argparse.ArgumentParser:
     review.add_argument("--lane", choices=[lane.value for lane in Lane], required=True)
     review.add_argument("--round", type=_count, required=True, help="第何巡か")
     counts(review)
-    conformance = writer(
-        "conformance", "設計適合レビューの分類の記録を書く（仮置きの番号は、今の PR から読む）"
-    )
+    conformance = writer("conformance", "設計適合レビューの分類の記録を書く")
     counts(conformance)
+    seen(conformance, "レビューが見た一覧の、仮置きの番号の全部")
     conformance.add_argument(
         "--fixes", type=_count, required=True, help="対象内の指摘のうち、直しを生む件数"
     )
@@ -381,7 +407,7 @@ def main(
         return _line(args)
     github = github or GhClient(_ROOT)
     if args.command == "check":
-        if args.main_failure_acknowledged and args.scene != Scene.ORDINARY.value:
+        if args.main_failure_acknowledged is not None and args.scene != Scene.ORDINARY.value:
             parser.error("--main-failure-acknowledged は ordinary の場面だけで使う")
         return _check(args, github, clock)
     return _write(args, github, clock)

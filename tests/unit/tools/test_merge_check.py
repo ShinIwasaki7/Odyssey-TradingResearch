@@ -166,13 +166,16 @@ class FakeGitHub:
         return "https://github.com/o/r/pull/700#issuecomment-1"
 
 
+NORMAL, FIXES_MAIN = MainRule(), MainRule(fixes_main=True)
+
+
 def run(
     github: FakeGitHub,
     scene: Scene = Scene.RESERVATION,
-    rule: MainRule = MainRule.NORMAL,
+    main: MainRule = NORMAL,
     now: datetime = NOW,
 ) -> Report:
-    return judge(github, NUMBER, scene=scene, rule=rule, clock=lambda: now)
+    return judge(github, NUMBER, scene=scene, main=main, clock=lambda: now)
 
 
 def failed(report: Report) -> set[int]:
@@ -245,9 +248,51 @@ def test_a_lapsed_reservation_comes_before_waiting_for_ci_or_main() -> None:
     assert run(github).row is Row.LAPSED
 
 
-def test_reservation_received_after_its_own_record_is_a_format_error() -> None:
+def test_reservation_received_after_its_own_record_is_not_used() -> None:
     listed = [*REVIEWED, comment(reservation(hours(1)), hours(2))]
-    assert run(FakeGitHub(listed=listed)).row is Row.RECORD
+    assert run(FakeGitHub(listed=listed)).row is Row.LAPSED
+
+
+@pytest.mark.parametrize("received", [hours(2), hours(3)])
+def test_a_reservation_is_replaced_only_by_a_newer_reply(received: datetime) -> None:
+    """同じか古い受けた時刻での書き直しは使わない（後から起きた変化を、前からの物にしない）。"""
+    listed = [
+        *REVIEWED,
+        comment(reservation(hours(2)), hours(2)),
+        comment(reservation(received), hours(1)),
+    ]
+    assert run(FakeGitHub(listed=listed)).row is Row.LAPSED
+
+
+def test_a_reply_older_than_the_record_of_a_cancellation_is_not_used() -> None:
+    """無効になった時刻を早く書いても、その記録を書いた時刻より前の返信は使えない。"""
+    listed = [
+        *REVIEWED,
+        comment(Cancellation(hours(5), CancelReason.CHECK_FAILED), hours(2)),
+        comment(reservation(hours(3)), hours(1)),
+    ]
+    assert run(FakeGitHub(listed=listed)).row is Row.LAPSED
+
+
+def broken(record: Record, at: datetime, *, edited: datetime | None = None) -> Comment:
+    """種類は読めるが、道具の書いた文と違う記録。"""
+    return comment(render(record).replace("（道具", "（手で"), at, edited=edited)
+
+
+def test_an_unreadable_cancellation_still_cancels() -> None:
+    cancel = broken(Cancellation(hours(2), CancelReason.HUMAN), hours(2))
+    first = comment(reservation(hours(3)), hours(3))
+    again = comment(reservation(hours(2.5)), hours(1))
+    assert run(FakeGitHub(listed=[*REVIEWED, first, cancel])).row is Row.LAPSED
+    assert run(FakeGitHub(listed=[*REVIEWED, first, cancel, again])).row is Row.LAPSED
+
+
+def test_a_reservation_written_by_hand_can_be_written_again() -> None:
+    """道具で書く前の、書式の誤りだけの記録は、同じ返信の時刻で書き直せる。"""
+    wrong = broken(reservation(), hours(1))
+    again = comment(reservation(), hours(0.5))
+    assert run(FakeGitHub(listed=[*REVIEWED, wrong])).row is Row.RECORD
+    assert run(FakeGitHub(listed=[*REVIEWED, wrong, again])).row is Row.READY
 
 
 def test_a_slow_local_clock_is_not_trusted() -> None:
@@ -294,15 +339,32 @@ def _tampered(kind: str) -> Comment:
 )
 def test_a_tampered_record_is_a_format_error(kind: str) -> None:
     report = run(FakeGitHub(listed=[*REVIEWED, _tampered(kind)]))
-    assert report.row is Row.RECORD
+    # 種類も読めない記録は、取り消しかもしれないので、予約を残さない。
+    unknown = kind in {"JSON が壊れた", "知らない版"}
+    assert report.row is (Row.LAPSED if unknown else Row.RECORD)
     assert 1 in failed(report)
 
 
-def test_an_edited_record_is_a_format_error_until_it_is_written_again() -> None:
-    edited = comment(reservation(), hours(1), edited=hours(0.9))
-    assert run(FakeGitHub(listed=[*REVIEWED, edited])).row is Row.RECORD
-    again = comment(reservation(), hours(0.5))
-    assert run(FakeGitHub(listed=[*REVIEWED, edited, again])).row is Row.READY
+@pytest.mark.parametrize("make", [comment, broken])
+def test_an_edited_reservation_needs_a_newer_reply(make: Callable[..., Comment]) -> None:
+    """編集されると元の中身が分からないので、同じ返信では書き直せない。"""
+    edited = make(reservation(hours(3)), hours(3), edited=hours(2))
+    same = comment(reservation(hours(3)), hours(1))
+    before_edit = comment(reservation(hours(2.5)), hours(1))
+    newer = comment(reservation(hours(1)), hours(1))
+    assert run(FakeGitHub(listed=[*REVIEWED, edited])).row is Row.LAPSED
+    assert run(FakeGitHub(listed=[*REVIEWED, edited, same])).row is Row.LAPSED
+    assert run(FakeGitHub(listed=[*REVIEWED, edited, before_edit])).row is Row.LAPSED
+    assert run(FakeGitHub(listed=[*REVIEWED, edited, newer])).row is Row.READY
+
+
+def test_an_edited_review_record_can_be_written_again() -> None:
+    edited = comment(independent(), hours(3), edited=hours(2.5))
+    design = comment(conformance(), hours(2))
+    github = FakeGitHub(listed=[edited, design])
+    assert run(github, Scene.ORDINARY).row is Row.RECORD
+    github = FakeGitHub(listed=[edited, design, comment(independent(), hours(1))])
+    assert run(github, Scene.ORDINARY).row is Row.READY
 
 
 def test_crlf_from_github_is_the_same_record() -> None:
@@ -400,7 +462,7 @@ def test_a_provisional_item_added_after_the_reservation_voids_it() -> None:
     reviewed = comment(conformance(provisional=("1", "2", "3")), hours(0.5))
     listed = [*REVIEWED, comment(reservation(), hours(1)), reviewed]
     report = run(FakeGitHub(pulls=list(pulls), listed=listed))
-    assert (report.row, failed(report)) == (Row.PROVISIONAL_ADDED, {3})
+    assert (report.row, failed(report)) == (Row.LIST_CHANGED, {3})
     assert run(FakeGitHub(pulls=list(pulls), listed=listed), Scene.ORDINARY).row is Row.READY
 
 
@@ -408,7 +470,27 @@ def test_a_provisional_item_added_after_the_reservation_voids_it() -> None:
 def test_a_conformance_review_of_another_list_does_not_count(line: str) -> None:
     """コミットが同じでも、見た後に仮置きの一覧が変わったら、設計適合レビューはやり直す。"""
     report = run(FakeGitHub(pulls=with_line(f"仮置きの一覧: {line}")), Scene.ORDINARY)
+    assert (report.row, failed(report)) == (Row.LIST_CHANGED, {5})
+
+
+def test_a_list_that_changed_before_the_reservation_keeps_it() -> None:
+    """予約が今の一覧に対する物なら、足りないのは今の一覧を見たレビューだけ。予約は残る。"""
+    pulls = with_line("仮置きの一覧: 全部=1,2,3 未回答=なし")
+    listed = [*REVIEWED, comment(reservation(provisional=("1", "2", "3")), hours(1))]
+    report = run(FakeGitHub(pulls=pulls, listed=listed))
     assert (report.row, failed(report)) == (Row.RECORD, {5})
+
+
+def test_an_item_added_and_removed_after_the_reservation_still_voids_it() -> None:
+    """増えた仮置きを一覧から消しても、増えた後の一覧を見た記録が残っていれば、予約は戻らない。"""
+    listed = [
+        *REVIEWED,
+        comment(reservation(), hours(1)),
+        comment(conformance(provisional=("1", "2", "3")), hours(0.8)),
+        comment(conformance(), hours(0.5)),
+    ]
+    report = run(FakeGitHub(listed=listed))
+    assert (report.row, failed(report)) == (Row.LIST_CHANGED, {3})
 
 
 def test_answering_the_items_does_not_void_the_conformance_review() -> None:
@@ -416,9 +498,9 @@ def test_answering_the_items_does_not_void_the_conformance_review() -> None:
     assert run(github, Scene.ORDINARY).row is Row.READY
 
 
-def test_a_provisional_item_that_vanished_is_a_record_error() -> None:
-    github = FakeGitHub(pulls=with_line("仮置きの一覧: 全部=1 未回答=なし"))
-    assert run(github).row is Row.RECORD
+def test_a_provisional_item_that_vanished_voids_the_reservation() -> None:
+    report = run(FakeGitHub(pulls=with_line("仮置きの一覧: 全部=1 未回答=なし")))
+    assert (report.row, failed(report)) == (Row.LIST_CHANGED, {3, 5})
 
 
 @pytest.mark.parametrize(
@@ -427,6 +509,11 @@ def test_a_provisional_item_that_vanished_is_a_record_error() -> None:
         "",
         "仮置きの一覧: なし",
         "仮置きの一覧: 全部=1〜3 未回答=なし",
+        "仮置きの一覧: 全部=39-54 未回答=なし",
+        "仮置きの一覧: 全部=1,3-5 未回答=なし",
+        "仮置きの一覧: 全部=A1-A5 未回答=なし",
+        "仮置きの一覧: 全部=1..5 未回答=なし",
+        "仮置きの一覧: 全部=1- 未回答=なし",
         "仮置きの一覧: 全部=1,1 未回答=なし",
         "仮置きの一覧: 全部=1, 2 未回答=なし",
         "仮置きの一覧: 全部=1 未回答=2",
@@ -440,7 +527,11 @@ def test_unreadable_provisional_line_is_a_record_error(line: str) -> None:
 
 @pytest.mark.parametrize(
     "items",
-    [ProvisionalList((), ()), ProvisionalList(("1", "A2-Q1"), ("A2-Q1",))],
+    [
+        ProvisionalList((), ()),
+        ProvisionalList(("1", "A2-Q1"), ("A2-Q1",)),
+        ProvisionalList(("D54-1", "EF-P5", "7a"), ()),
+    ],
 )
 def test_provisional_line_round_trips(items: ProvisionalList) -> None:
     assert parse_provisional(f"x\n{render_provisional(items)}\ny") == items
@@ -578,17 +669,17 @@ def test_a_pr_that_fixes_main_needs_the_label_and_a_full_run(scene: Scene) -> No
     ]
     for pull, log, row in cases:
         github = FakeGitHub(pulls=[pull], runs=BROKEN_MAIN, logs={1: log})
-        assert run(github, scene, MainRule.FIXES_MAIN).row is row
+        assert run(github, scene, FIXES_MAIN).row is row
 
 
 def test_a_pr_that_fixes_main_does_not_need_the_main_result() -> None:
     pull = replace(PULL, labels=frozenset({"ci-full"}))
     github = FakeGitHub(pulls=[pull], runs=(), logs={1: FULL})
-    assert run(github, rule=MainRule.FIXES_MAIN).row is Row.READY
+    assert run(github, main=FIXES_MAIN).row is Row.READY
 
 
 def test_the_acknowledgement_changes_nothing_while_main_passes() -> None:
-    assert run(FakeGitHub(), Scene.ORDINARY, MainRule.ACKNOWLEDGED).row is Row.READY
+    assert run(FakeGitHub(), Scene.ORDINARY, MainRule(acknowledged_run=10)).row is Row.READY
 
 
 def test_the_log_of_the_newest_run_is_read() -> None:
@@ -599,7 +690,7 @@ def test_the_log_of_the_newest_run_is_read() -> None:
     )
     pull = replace(PULL, labels=frozenset({"ci-full"}), checks=checks)
     github = FakeGitHub(pulls=[pull], runs=BROKEN_MAIN, logs={1: FULL, 2: NARROW})
-    assert run(github, rule=MainRule.FIXES_MAIN).row is Row.RECORD
+    assert run(github, main=FIXES_MAIN).row is Row.RECORD
 
 
 def test_a_log_without_the_range_line_is_unreadable() -> None:
@@ -607,19 +698,27 @@ def test_a_log_without_the_range_line_is_unreadable() -> None:
     log = '2026-12-24T10:00:00.0Z echo "全部の実行にする: PR にラベル ci-full が付いている"\n'
     github = FakeGitHub(pulls=[pull], runs=BROKEN_MAIN, logs={1: log})
     with pytest.raises(Unreadable, match="テストの範囲"):
-        run(github, rule=MainRule.FIXES_MAIN)
+        run(github, main=FIXES_MAIN)
 
 
 def test_the_full_run_is_checked_only_after_ci_passes() -> None:
     pull = replace(PULL, checks=(check(CI, "", status="IN_PROGRESS"), check(LEDGER)))
     github = FakeGitHub(pulls=[pull], runs=BROKEN_MAIN)
-    assert run(github, rule=MainRule.FIXES_MAIN).row is Row.CI_PENDING
+    assert run(github, main=FIXES_MAIN).row is Row.CI_PENDING
 
 
 def test_acknowledged_main_failure_needs_a_full_run() -> None:
     for log, row in ((FULL, Row.READY), (NARROW, Row.MAIN_FAILED)):
         github = FakeGitHub(runs=BROKEN_MAIN, logs={1: log})
-        assert run(github, Scene.ORDINARY, MainRule.ACKNOWLEDGED).row is row
+        assert run(github, Scene.ORDINARY, MainRule(acknowledged_run=10)).row is row
+
+
+def test_the_acknowledgement_covers_only_the_failure_the_human_knew() -> None:
+    """答えの後に別の実行が落ちたら、その落ちは人間が知らない。"""
+    runs = (main_run(11, "failure"), main_run(10, "failure"))
+    github = FakeGitHub(runs=runs, logs={1: FULL})
+    report = run(github, Scene.ORDINARY, MainRule(acknowledged_run=10))
+    assert (report.row, failed(report)) == (Row.OTHER, {7})
 
 
 # --- 当てない PR・読んでいる間の変化・行の順 ---------------------------------------------------
@@ -679,7 +778,7 @@ def test_exit_codes_and_the_one_next_action(capsys: pytest.CaptureFixture[str]) 
         (FakeGitHub(pulls=[replace(PULL, mergeable="CONFLICTING")]), 4, "CONFLICT"),
         (FakeGitHub(listed=list(REVIEWED)), 4, "RECORD"),
         (FakeGitHub(pulls=with_line("仮置きの一覧: 全部=1,2 未回答=1")), 5, "OTHER"),
-        (FakeGitHub(pulls=with_line("仮置きの一覧: 全部=1,2,3 未回答=3")), 5, "PROVISIONAL_ADDED"),
+        (FakeGitHub(pulls=with_line("仮置きの一覧: 全部=1,2,3 未回答=3")), 5, "LIST_CHANGED"),
         (FakeGitHub(pulls=[replace(PULL, branch="runner/exec")]), 6, "NOT_COVERED"),
     ]
     for github, code, row in cases:
@@ -713,8 +812,8 @@ def test_the_text_output_shows_the_commit_and_the_reasons(
 @pytest.mark.parametrize(
     "extra",
     [
-        ["--main-failure-acknowledged"],
-        ["--fixes-main", "--main-failure-acknowledged"],
+        ["--main-failure-acknowledged", "10"],
+        ["--fixes-main", "--main-failure-acknowledged", "10"],
     ],
 )
 def test_the_exceptions_of_condition_7_are_exclusive(extra: list[str]) -> None:
@@ -728,8 +827,9 @@ def test_written_records_are_the_ones_that_check_reads() -> None:
     pr = ("--pr", str(NUMBER))
     counts = ("--head", HEAD[:10], "--p0", "0", "--p1", "0", "--p2", "1")
     assert call(github, "review", *pr, *counts, "--lane", "codex", "--round", "2") == 0
-    assert call(github, "conformance", *pr, *counts, "--fixes", "0") == 0
-    assert call(github, "reserve", *pr, "--received-at", "2026-12-24T20:00:00+09:00") == 0
+    seen = ("--provisional", "1,2")
+    assert call(github, "conformance", *pr, *counts, *seen, "--fixes", "0") == 0
+    assert reserve(github, "2026-12-24T20:00:00+09:00") == 0
     github.listed = [
         comment(body, hours(3 - index)) for index, (_, body) in enumerate(github.posted)
     ]
@@ -739,10 +839,86 @@ def test_written_records_are_the_ones_that_check_reads() -> None:
     assert run(github).row is Row.LAPSED
 
 
+AT_ELEVEN = "2026-12-24T11:00:00Z"
+
+
+def reserve(
+    github: FakeGitHub, received: str, *extra: str, head: str = HEAD, labels: str = "1,2"
+) -> int:
+    given = ("--received-at", received, "--head", head[:10], "--provisional", labels)
+    return call(github, "reserve", "--pr", str(NUMBER), *given, *extra)
+
+
+def write_back(github: FakeGitHub, at: datetime) -> None:
+    """書いた記録を、PR のコメントとして読めるようにする。"""
+    github.listed.append(comment(github.posted[-1][1], at))
+
+
+def test_writing_a_reservation_again_does_not_hide_an_added_item(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """予約の後に仮置き 3 が増えた。同じ返信の時刻では、番号を足しても足さなくても書き直せない。"""
+    pulls = with_line("仮置きの一覧: 全部=1,2,3 未回答=なし")
+    seen = comment(conformance(provisional=("1", "2", "3")), hours(0.5))
+    github = FakeGitHub(pulls=pulls, listed=[*REVIEWED, comment(reservation(), hours(1)), seen])
+    for labels in ("1,2,3", "1,2"):
+        assert reserve(github, AT_ELEVEN, labels=labels) == 5
+    assert reserve(github, "2026-12-24T10:00:00Z", labels="1,2,3") == 5
+    assert "新しい返信" in capsys.readouterr().err
+    assert github.posted == []
+    assert run(github).row is Row.LIST_CHANGED
+
+
+def test_a_reservation_written_late_records_what_the_human_saw(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """書き漏れた予約を後から書く。予約の後に増えた仮置きは、増えた物として残る。"""
+    pulls = with_line("仮置きの一覧: 全部=1,2,3 未回答=なし")
+    seen = comment(conformance(provisional=("1", "2", "3")), hours(0.5))
+    github = FakeGitHub(pulls=pulls, listed=[*REVIEWED, seen])
+    assert reserve(github, AT_ELEVEN, head=OLD) == 0
+    assert "この予約は有効にならない" in capsys.readouterr().out
+    assert render(reservation(head=OLD)) == github.posted[-1][1]
+    write_back(github, hours(0.1))
+    assert run(github).row is Row.LIST_CHANGED
+
+
+def test_a_push_after_the_reservation_does_not_void_it() -> None:
+    github = FakeGitHub(listed=list(REVIEWED))
+    assert reserve(github, AT_ELEVEN, head=OLD) == 0
+    write_back(github, hours(0.9))
+    assert run(github).row is Row.READY
+
+
+@pytest.mark.parametrize(
+    "earlier",
+    [
+        comment(Cancellation(hours(1), CancelReason.HUMAN), hours(1)),
+        comment(Cancellation(hours(3), CancelReason.RECORD_ERROR), hours(0.5)),
+        comment(reservation(hours(1.5)), hours(1.5), edited=hours(0.5)),
+    ],
+)
+def test_only_a_newer_reply_can_reserve_again(earlier: Comment) -> None:
+    github = FakeGitHub(listed=[*REVIEWED, earlier])
+    assert reserve(github, AT_ELEVEN) == 5
+    assert github.posted == []
+    assert reserve(github, "2026-12-24T11:45:00Z") == 0
+
+
+def test_a_conformance_result_of_an_older_list_is_not_written() -> None:
+    """見た後に一覧が変わった結果は使えない。書く時の一覧を、見た一覧として控えない。"""
+    pulls = with_line("仮置きの一覧: 全部=1,2,3 未回答=なし")
+    github = FakeGitHub(pulls=pulls, listed=[])
+    counts = ("--head", HEAD[:7], "--p0", "0", "--p1", "0", "--p2", "0", "--fixes", "0")
+    args = ("conformance", "--pr", "700", *counts, "--provisional")
+    assert call(github, *args, "1,2") == 5
+    assert github.posted == []
+    assert call(github, *args, "3,2,1") == 0
+
+
 def test_dry_run_does_not_write(capsys: pytest.CaptureFixture[str]) -> None:
-    github = FakeGitHub()
-    args = ("--pr", "700", "--received-at", "2026-12-24T11:00:00Z", "--dry-run")
-    assert call(github, "reserve", *args) == 0
+    github = FakeGitHub(listed=list(REVIEWED))
+    assert reserve(github, AT_ELEVEN, "--dry-run") == 0
     assert github.posted == []
     assert render(reservation()) in capsys.readouterr().out
 
@@ -753,7 +929,7 @@ def test_dry_run_does_not_write(capsys: pytest.CaptureFixture[str]) -> None:
         (FakeGitHub(), "2026-12-24T12:00:01Z", 5),
         (FakeGitHub(), "2026-12-23T12:00:00Z", 5),
         (FakeGitHub(pulls=[replace(PULL, body="行が無い")]), "2026-12-24T11:00:00Z", 5),
-        (FakeGitHub(changed=("configs/policies/p.yaml",), listed=[]), "2026-12-24T11:00:00Z", 5),
+        (FakeGitHub(changed=("configs/policies/p.yaml",)), "2026-12-24T09:30:00Z", 5),
         (FakeGitHub(pulls=[replace(PULL, branch="runner/exec")]), "2026-12-24T11:00:00Z", 6),
         (FakeGitHub(pulls=[replace(PULL, state="MERGED")]), "2026-12-24T11:00:00Z", 6),
     ],
@@ -761,20 +937,21 @@ def test_dry_run_does_not_write(capsys: pytest.CaptureFixture[str]) -> None:
 def test_reservations_that_cannot_be_used_are_not_written(
     github: FakeGitHub, received: str, code: int
 ) -> None:
-    assert call(github, "reserve", "--pr", "700", "--received-at", received) == code
+    github.listed = list(REVIEWED)
+    assert reserve(github, received) == code
     assert github.posted == []
 
 
 def test_review_of_a_commit_outside_the_pr_is_not_written() -> None:
     github = FakeGitHub()
-    counts = ("--p0", "0", "--p1", "0", "--p2", "0", "--fixes", "0")
+    counts = ("--p0", "0", "--p1", "0", "--p2", "0", "--fixes", "0", "--provisional", "1,2")
     assert call(github, "conformance", "--pr", "700", "--head", "1234567", *counts) == 5
     assert github.posted == []
 
 
 def test_times_need_an_offset() -> None:
     with pytest.raises(SystemExit) as stopped:
-        call(FakeGitHub(), "reserve", "--pr", "700", "--received-at", "2026-12-24T11:00:00")
+        reserve(FakeGitHub(), "2026-12-24T11:00:00")
     assert stopped.value.code == 2
 
 

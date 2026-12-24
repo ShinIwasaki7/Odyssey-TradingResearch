@@ -192,6 +192,11 @@ def test_a_missing_gh_is_unreadable(tmp_path: Path, monkeypatch: pytest.MonkeyPa
 def test_records_are_written_through_pr_comment(gh: FakeGh, tmp_path: Path) -> None:
     gh.set("pr comment 700 --body-file -", "https://github.com/o/r/pull/700#issuecomment-9\n")
     args = ("conformance", "--pr", "700", "--head", HEAD[:7], "--p0", "0", "--p1", "0")
-    assert cli.main((*args, "--p2", "0", "--fixes", "0"), github=GhClient(tmp_path)) == 0
+    assert (
+        cli.main(
+            (*args, "--p2", "0", "--fixes", "0", "--provisional", "なし"), github=GhClient(tmp_path)
+        )
+        == 0
+    )
     written = (tmp_path / "stdin.txt").read_text(encoding="utf-8")
     assert written == render(ConformanceReview(HEAD, 0, 0, 0, 0, ()))

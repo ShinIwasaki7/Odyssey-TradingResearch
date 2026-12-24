@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Collection, Sequence
+from collections.abc import Callable, Collection, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from enum import Enum
@@ -39,6 +39,8 @@ __all__ = [
     "Scene",
     "check_reservable",
     "judge",
+    "list_changes",
+    "needs_newer_reply",
     "outside",
 ]
 
@@ -69,25 +71,26 @@ class Scene(Enum):
     ORDINARY = "ordinary"
 
 
-class MainRule(Enum):
-    """条件 7 の当て方（方針 §7・§7.1）。どちらの例外も、司令塔の申告で選ぶ。"""
+@dataclass(frozen=True, slots=True)
+class MainRule:
+    """条件 7 の当て方（方針 §7・§7.1）。どちらの例外も、司令塔の申告による。"""
 
-    NORMAL = "normal"
     #: 落ちた main を直す PR。
-    FIXES_MAIN = "fixes-main"
-    #: ふつうの merge で、人間が main の落ちを知って「merge してよい」と答えた。
-    ACKNOWLEDGED = "acknowledged"
+    fixes_main: bool = False
+    #: ふつうの merge で、人間が知って「merge してよい」と答えた、main の落ちた実行の番号。
+    acknowledged_run: int | None = None
 
 
 class Row(Enum):
     """確かめの結果。並びは、2 つ以上に当たるときに先に取る順。
 
     `CI_FAILED` から `OTHER` までは方針 §4.6.3 の表の行。その前の 3 つは、表を当てる状態（予約の印が
-    ある状態12）に居ないと分かったとき（当てない PR、契機H2、契機L）で、表の行より先に取る。
+    ある状態12）に居ないと分かったとき（当てない PR、仮置きの一覧が変わった契機H2、予約が無効に
+    なった契機L）で、表の行より先に取る。
     """
 
     NOT_COVERED = "この道具を当てない PR"
-    PROVISIONAL_ADDED = "予約の後に仮置きが増えた"
+    LIST_CHANGED = "仮置きの一覧が変わった"
     LAPSED = "予約が有効でない"
     CI_FAILED = "CI が落ちた"
     CONFLICT = "main とぶつかった"
@@ -141,28 +144,55 @@ def _latest(entries: Sequence[Entry], *kinds: Kind) -> Entry | None:
     return found[-1] if found else None
 
 
+def needs_newer_reply(earlier: Iterable[Entry], received_at: datetime) -> str | None:
+    """`received_at` に受けた返信では予約を書けない（使えない）なら、その理由。
+
+    同じ返信で予約を書き直せると、予約の後に起きた変化を「予約の時からあった」ことにできてしまう。
+    そこで、前の予約より新しく、無効・取り消しの記録よりも後に受けた返信だけを使う。例外は、道具の
+    書いた物でない（編集もされていない）予約の記録が前にあるときだけで、その書式の誤りは直せる。
+    """
+    for entry in earlier:
+        record = entry.record
+        if isinstance(record, Reservation):
+            since, what = record.received_at, "前の予約の返信"
+        elif isinstance(record, Cancellation):
+            since, what = max(record.at, entry.created_at), "予約が無効になった記録"
+        elif record is None and entry.kind is Kind.RESERVATION and entry.edited:
+            since, what = entry.updated_at, "予約の記録の編集（元の中身が分からない）"
+        elif record is None and entry.kind in (None, Kind.CANCELLATION):
+            since, what = entry.updated_at, "読めない記録（予約の取り消しかもしれない）"
+        else:
+            continue
+        if received_at <= since:
+            return f"{what}（{show_time(since)}）より後に受けた、新しい返信が要る"
+    return None
+
+
 def _reservation(entries: Sequence[Entry], now: datetime) -> Reservation | Problem:
     """有効な予約。無ければ、その理由。"""
-    entry = _latest(entries, Kind.RESERVATION, Kind.CANCELLATION)
-    if entry is None:
+    last = _latest(entries, Kind.RESERVATION, Kind.CANCELLATION)
+    if last is None:
         return Problem(
             Row.RECORD,
-            "予約の記録が PR に無い（予約を受けていて書き漏れたなら書く。受けていないなら、"
-            "予約の場面では当てられない）",
+            "予約の記録が PR に無い（予約を受けていて書き漏れたなら、受けた時の値で書く。"
+            "受けていないなら、予約の場面では当てられない）",
         )
-    if entry.record is None:
-        return Problem(Row.RECORD, f"予約の記録を読めない。{entry.problem}")
-    if isinstance(entry.record, Cancellation):
-        return Problem(Row.LAPSED, f"予約は無効になっている（理由: {entry.record.reason.text}）")
-    if not isinstance(entry.record, Reservation):  # pragma: no cover - 種類で選んでいる
-        raise TypeError(entry.record)
-    booked = entry.record
-    if booked.received_at > entry.created_at + _CLOCK_SLACK:
-        return Problem(Row.RECORD, "予約を受けた時刻が、記録を書いた時刻より後になっている")
-    cancelled = [item.record for item in entries if isinstance(item.record, Cancellation)]
-    if any(item.at >= booked.received_at for item in cancelled):
-        return Problem(Row.LAPSED, "予約を受けた後に、取り消し（無効）の記録がある")
-    if now < entry.created_at - _CLOCK_SLACK:
+    booked = last.record
+    if isinstance(booked, Cancellation):
+        return Problem(Row.LAPSED, f"予約は無効になっている（理由: {booked.reason.text}）")
+    if not isinstance(booked, Reservation):
+        # 書式の誤りだけの予約の記録は、同じ返信で書き直せるので、予約を残す。
+        fixable = last.kind is Kind.RESERVATION and not last.edited
+        return Problem(
+            Row.RECORD if fixable else Row.LAPSED, f"予約の記録を読めない。{last.problem}"
+        )
+    earlier = [entry for entry in entries if entry is not last]
+    refused = needs_newer_reply(earlier, booked.received_at)
+    if refused is not None:
+        return Problem(Row.LAPSED, refused)
+    if booked.received_at > last.created_at + _CLOCK_SLACK:
+        return Problem(Row.LAPSED, "予約を受けた時刻が、記録を書いた時刻より後になっている")
+    if now < last.created_at - _CLOCK_SLACK:
         raise Unreadable("手元の時計が GitHub の時計より遅れていて、予約の期限を確かめられない")
     if now - booked.received_at >= LIFETIME:
         return Problem(Row.LAPSED, "予約を受けてから 24 時間たった")
@@ -170,13 +200,19 @@ def _reservation(entries: Sequence[Entry], now: datetime) -> Reservation | Probl
 
 
 def _review_problem(
-    entries: Sequence[Entry], kind: Kind, head: str, labels: Collection[str] | None
+    entries: Sequence[Entry],
+    kind: Kind,
+    head: str,
+    labels: Collection[str] | None,
+    *,
+    other_list: Row = Row.LIST_CHANGED,
 ) -> Problem | None:
     """そのレビューが、最終の形に対して直しなしで終わっていなければ、その理由（条件 4・5）。
 
     見るのは、渡した記録の中でいちばん新しい 1 件。設計適合レビューは、見た仮置きの番号も `labels`
-    （今の一覧。読めなければ `None`）と同じでなければならない。
+    （今の一覧。読めなければ `None`）と同じでなければならない。違うときの行が `other_list`。
     """
+    row = Row.RECORD
     last = _latest(entries, kind)
     if last is None:
         why = "分類の記録が PR に無い"
@@ -189,7 +225,10 @@ def _review_problem(
         elif isinstance(record, IndependentReview):
             serious = record.p0 + record.p1
             return Problem(Row.OTHER, f"重大な指摘が {serious} 件ある") if serious else None
-        elif labels is None or set(record.provisional) != set(labels):
+        elif labels is None:
+            why = "今の仮置きの一覧を読めないので、見た一覧と比べられない"
+        elif set(record.provisional) != set(labels):
+            row = other_list
             why = "いちばん新しい分類の記録が、今の仮置きの一覧とは別の一覧を見ている"
         else:
             text = f"直しを生む指摘が {record.fixes} 件ある"
@@ -197,7 +236,7 @@ def _review_problem(
     else:  # pragma: no cover - 種類で選んでいる
         raise TypeError(last.record)
     hint = "レビューが済んでいて書き漏れたなら書く。済んでいないなら、先にレビューを通す"
-    return Problem(Row.RECORD, f"{why}（{hint}）")
+    return Problem(row, f"{why}（{hint}）")
 
 
 # --- 条件 ------------------------------------------------------------------------------
@@ -272,8 +311,19 @@ def check_reservable(
     )
 
 
+def list_changes(labels: Sequence[str], booked: Reservation) -> list[str]:
+    """予約の時に見せた仮置きの番号と、`labels` の番号の違い（無ければ空）。"""
+    added = [label for label in labels if label not in booked.provisional]
+    gone = [label for label in booked.provisional if label not in labels]
+    texts = (
+        (added, "予約の後に仮置きが増えた"),
+        (gone, "予約の時の仮置きが、一覧から消えている"),
+    )
+    return [f"{text}（{', '.join(found)}）" for found, text in texts if found]
+
+
 def _provisional(
-    pull: Pull, scene: Scene, booked: Reservation | None
+    pull: Pull, entries: Sequence[Entry], booked: Reservation | None
 ) -> tuple[Condition, tuple[str, ...] | None]:
     """条件 3 と、今の仮置きの番号（読めなければ `None`）。"""
     try:
@@ -288,17 +338,18 @@ def _provisional(
                 f"未回答の仮置きが {len(items.open)} 件ある（{', '.join(items.open)}）",
             )
         )
-    if scene is Scene.RESERVATION and booked is not None:
-        added = [label for label in items.all if label not in booked.provisional]
-        gone = [label for label in booked.provisional if label not in items.all]
-        if added:
-            problems.append(
-                Problem(Row.PROVISIONAL_ADDED, f"予約の後に仮置きが増えた（{', '.join(added)}）")
-            )
-        if gone:
-            problems.append(
-                Problem(Row.RECORD, f"予約の時の仮置きが、一覧から消えている（{', '.join(gone)}）")
-            )
+    if booked is not None:
+        changes = list_changes(items.all, booked)
+        # 今は同じでも、予約の後に別の一覧を見たレビューの記録があれば、一度は変わっている
+        # （記録は、書く時の一覧と同じ番号でしか書けない）。
+        if not changes and any(
+            isinstance(entry.record, ConformanceReview)
+            and entry.created_at > booked.received_at
+            and set(entry.record.provisional) != set(booked.provisional)
+            for entry in entries
+        ):
+            changes = ["予約の後に、違う番号の一覧を見た設計適合レビューの記録がある"]
+        problems += [Problem(Row.LIST_CHANGED, text) for text in changes]
     return _condition(3, problems, [f"仮置きは全部で {len(items.all)} 件"]), items.all
 
 
@@ -360,9 +411,9 @@ def _passed(checks: Condition) -> bool:
 
 
 def _main_state(
-    github: GitHub, pull: Pull, *, acknowledged: bool, checks: Condition, now: datetime
+    github: GitHub, pull: Pull, *, acknowledged: int | None, checks: Condition, now: datetime
 ) -> Condition:
-    """条件 7。`acknowledged` は、人間が main の落ちを知って答えたという司令塔の申告。"""
+    """条件 7。`acknowledged` は、人間が知って答えた main の落ちた実行の番号（司令塔の申告）。"""
     head = github.main_head()
     reading = read_runs(github.main_runs(), now=now, main=head)
     run = reading.run
@@ -372,8 +423,11 @@ def _main_state(
     if reading.kind is not MainCi.FAIL:
         waiting = "いまの main の先頭は結果待ち（最後に終わった結果は落ちでない）"
         return _condition(7, [], [state, waiting] if run.head != head else [state])
-    if not acknowledged:
+    if acknowledged is None:
         return _condition(7, [Problem(Row.MAIN_FAILED, "main が直るのを待つ")], [state])
+    if acknowledged != run.number:
+        text = f"人間が知って答えた落ち（実行の番号 {acknowledged}）と、今の落ちが違う"
+        return _condition(7, [Problem(Row.OTHER, text)], [state])
     if not _passed(checks):
         return _condition(7, [_PASS_FIRST], [state])
     if not _ran_everything(github, pull):
@@ -408,7 +462,7 @@ def judge(
     number: int,
     *,
     scene: Scene,
-    rule: MainRule,
+    main: MainRule,
     clock: Callable[[], datetime],
 ) -> Report:
     """条件 1〜7 を当てる。読めなければ `Unreadable`。"""
@@ -439,15 +493,24 @@ def judge(
             one = _condition(1, [], [f"期限: {show_time(booked.received_at + LIFETIME)}"])
             reason = check_reservable(paths, entries, booked, pull.head)
             two = _condition(2, [] if reason is None else [Problem(Row.LAPSED, reason)])
-    three, labels = _provisional(pull, scene, booked)
+    three, labels = _provisional(pull, entries, booked)
     independent = _review_problem(entries, Kind.INDEPENDENT, pull.head, labels)
-    conformance = _review_problem(entries, Kind.CONFORMANCE, pull.head, labels)
+    # 予約が今の一覧に対する物なら、一覧が変わったのは予約の前。足りないのは、今の一覧を見た
+    # レビューの記録だけなので、予約は残す。
+    kept = booked is not None and labels is not None and not list_changes(labels, booked)
+    conformance = _review_problem(
+        entries,
+        Kind.CONFORMANCE,
+        pull.head,
+        labels,
+        other_list=Row.RECORD if kept else Row.LIST_CHANGED,
+    )
     checks = _checks(pull)
-    if rule is MainRule.FIXES_MAIN:
+    if main.fixes_main:
         seven = _fixes_main(github, pull, checks)
     else:
-        acknowledged = rule is MainRule.ACKNOWLEDGED
-        seven = _main_state(github, pull, acknowledged=acknowledged, checks=checks, now=now)
+        known = main.acknowledged_run
+        seven = _main_state(github, pull, acknowledged=known, checks=checks, now=now)
     return Report(
         scene,
         pull.head,

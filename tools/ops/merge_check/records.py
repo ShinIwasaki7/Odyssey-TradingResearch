@@ -15,6 +15,7 @@ from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta, timezone
 from enum import Enum
+from itertools import pairwise
 from typing import Any, Final
 
 __all__ = [
@@ -41,12 +42,12 @@ __all__ = [
 _MARK: Final = "<!-- merge-check:"
 _FIRST_LINE: Final = re.compile(r"<!-- merge-check:v1 (\{.*\}) -->")
 _COMMIT: Final = re.compile(r"[0-9a-f]{40}")
-_LABEL: Final = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+_LABEL: Final = re.compile(r"[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*")
+#: 番号の終わりの部分（`-` で分けた 1 つ）。前後の文字の部分が同じなら、範囲の書き方と読む。
+_NUMBERED: Final = re.compile(r"([A-Za-z]*)[0-9]+[A-Za-z]?")
 _NONE: Final = "なし"
 _JST: Final = timezone(timedelta(hours=9))
-_FOOTER: Final = (
-    "（道具 `tools/ops/merge_check` が書いた記録。手で直さない。直すときは同じ命令で新しく書く）"
-)
+_FOOTER: Final = "（道具 `tools/ops/merge_check` が書いた記録。手で直さない・消さない）"
 
 
 class FormatError(ValueError):
@@ -73,13 +74,14 @@ class CancelReason(Enum):
 
     HUMAN = ("human", "人間が取り消した")
     DIFFERENT_ANSWER = ("different-answer", "推奨か、仮に作ってある形と違う答えを選んだ項目がある")
-    PROVISIONAL_ADDED = ("provisional-added", "仮置きが増えた・変わった")
+    LIST_CHANGED = ("list-changed", "仮置きの一覧が変わった（増えた・消えた）")
     DESIGN_DECISION = ("design-decision", "承認済みの設計を変える判断が要る")
     SAFETY_VALVE = ("safety-valve", "安全弁に当たったか、代わりのレビューも失敗した")
     SCOPE_CHANGED = ("scope-changed", "レビューの対象範囲を変えた")
     FREE_TEXT = ("free-text", "答えに、読み取りの要る自由記述がある")
     FIX_REQUESTED = ("fix-requested", "人間が直しを頼んだ")
     CHECK_FAILED = ("check-failed", "確かめの条件がそろわず、merge を問い直す")
+    RECORD_ERROR = ("record-error", "予約の記録に誤りがあり、予約を問い直す")
 
     def __init__(self, code: str, text: str) -> None:
         self.code = code
@@ -88,7 +90,11 @@ class CancelReason(Enum):
 
 @dataclass(frozen=True, slots=True)
 class Reservation:
-    """merge の予約（受けた時刻・その時のコミット・その時の仮置きの番号）。"""
+    """merge の予約（返信を受けた時刻・その時のコミット・その時に見せた仮置きの番号）。
+
+    コミットと番号は、記録を書く時の PR からは読まない（書くのが遅れると、後から起きた変化が
+    「予約の時からあった」ことになる）。
+    """
 
     received_at: datetime
     head: str
@@ -172,11 +178,20 @@ def _count(value: object) -> int:
     return value
 
 
+def _is_range(label: str) -> bool:
+    """`39-54`・`A1-A5` のような範囲の書き方か（`A2-Q1`・`D54-1` は 1 件の番号）。"""
+    found = [_NUMBERED.fullmatch(part) for part in label.split("-")]
+    return any(
+        first is not None and second is not None and first[1] == second[1]
+        for first, second in pairwise(found)
+    )
+
+
 def _labels(value: object) -> tuple[str, ...]:
     if not isinstance(value, list | tuple):
         raise FormatError("仮置きの番号の並びでない")
     for label in value:
-        if not isinstance(label, str) or _LABEL.fullmatch(label) is None:
+        if not isinstance(label, str) or _LABEL.fullmatch(label) is None or _is_range(label):
             raise FormatError(f"仮置きの番号の形でない（範囲の書き方は使えない）: {label!r}")
     if len(set(value)) != len(value):
         raise FormatError("同じ仮置きの番号が 2 回ある")
@@ -304,9 +319,15 @@ class Entry:
     `kind` は、種類まで読めたときだけ入る。"""
 
     created_at: datetime
+    updated_at: datetime
     kind: Kind | None
     record: Record | None
     problem: str = ""
+
+    @property
+    def edited(self) -> bool:
+        """書いた後に編集された（元の中身は分からない）。"""
+        return self.created_at != self.updated_at
 
 
 def _data_of(line: str) -> dict[str, Any] | None:
@@ -326,21 +347,22 @@ def _entry(comment: Comment) -> Entry | None:
     marked = [line for line in lines if line.startswith(_MARK)]
     if not marked:
         return None
-    where = f"コメント {comment.identifier}"
-    data = _data_of(marked[0])
-    if data is None:
-        return Entry(comment.created_at, None, None, f"{where}: 機械の読む行の形でない")
-    kinds = [kind for kind in Kind if kind.value == data.get("kind")]
-    kind = kinds[0] if kinds else None
+    data = _data_of(marked[0]) or {}
+    kind = next((kind for kind in Kind if kind.value == data.get("kind")), None)
+
+    def entry(record: Record | None, problem: str = "") -> Entry:
+        where = f"コメント {comment.identifier}: {problem}" if problem else ""
+        return Entry(comment.created_at, comment.updated_at, kind, record, where)
+
+    if comment.created_at != comment.updated_at:
+        return entry(None, "書いた後に編集されている")
+    if not data:
+        return entry(None, "機械の読む行の形でない")
     try:
         record = _record(data)
     except FormatError as exc:
-        return Entry(comment.created_at, kind, None, f"{where}: {exc}")
-    if render(record) != body:
-        return Entry(comment.created_at, kind, None, f"{where}: 道具の書いた文と違う")
-    if comment.created_at != comment.updated_at:
-        return Entry(comment.created_at, kind, None, f"{where}: 書いた後に編集されている")
-    return Entry(comment.created_at, kind, record)
+        return entry(None, str(exc))
+    return entry(record) if render(record) == body else entry(None, "道具の書いた文と違う")
 
 
 def read_entries(comments: Iterable[Comment], author: str) -> tuple[Entry, ...]:
