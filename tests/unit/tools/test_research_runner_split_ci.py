@@ -282,7 +282,7 @@ def test_two_runs_started_at_the_same_time_use_the_later_row() -> None:
 
 @pytest.mark.parametrize("unset", ["", UNSET])
 def test_a_finished_row_without_a_start_time_is_ordered_by_its_end_time(unset: str) -> None:
-    """今の合否の読みと同じ物差し（開始の時刻。無ければ終わりの時刻）で実行の新旧を決める。"""
+    """いちばん新しい実行は始まりの時刻で選び、無ければ終わりの時刻で代える（D52 の仮置き 57）。"""
     ended = _row(SUMMARY, "FAILURE", "00:20:12", FIRST)
     replaced = _row("scope", "SUCCESS", unset, SECOND)
     later = {**replaced, "completedAt": _at("00:20:13")}
