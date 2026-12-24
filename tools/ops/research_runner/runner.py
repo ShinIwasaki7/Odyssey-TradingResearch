@@ -68,6 +68,7 @@ from tools.cloud.compute_agent.job import (
     shared_baseline_prefix,
     validate_spec,
 )
+from tools.cloud.compute_agent.upload import RUN_MANIFEST
 from tools.ops.baselines import delivery as baseline_delivery
 from tools.ops.baselines import prereg as baseline_prereg
 from tools.ops.baselines import share as baseline_share
@@ -296,6 +297,8 @@ from tools.ops.research_runner.reasons import (
     HELD_OUTPUT_QUESTION,
     REPRO_CONFLICT,
     REPRO_ENV,
+    REPRO_REDO,
+    REPRO_STOPS,
     STALL_CLOSE_CARDS,
     STALL_END_CARD,
     STALL_REDO_DONE,
@@ -309,7 +312,10 @@ from tools.ops.research_runner.reasons import (
 from tools.ops.research_runner.reflect import NEVER_REFLECTED, VersionDirConflict, reflect_files
 from tools.ops.research_runner.repro import (
     MANIFEST_FILE,
+    OLD_MISMATCH_DETAIL,
+    OUTCOME_FILE,
     REPRO_JOB_FLOOR,
+    SEARCH_DIR,
     WORKTREE_PREFIX,
     EndKind,
     Origin,
@@ -320,6 +326,8 @@ from tools.ops.research_runner.repro import (
     next_out,
     parse_verdict,
     read_origin,
+    snapshot_missing,
+    swap_table_missing,
 )
 from tools.ops.research_runner.resources import (
     DISK_FLOOR_BYTES,
@@ -431,6 +439,8 @@ from tools.ops.research_runner.texts import (
     question_title,
     report_pull,
     repro_notice_line,
+    repro_redo_added,
+    repro_redo_refused,
     repro_take_added,
     repro_take_refused,
     screening_notice_line,
@@ -697,6 +707,11 @@ class _BaselineCopyFailed:
     detail: str
 
 
+class _AnswerUnsettled(Exception):
+    """人間の答えを当て終えられなかった（GitHub に書けない）。状態は変えていないので、次の 1 歩で
+    同じ答えを当て直す（`_answers`）。"""
+
+
 def _phase(card: CardState) -> CardPhase:
     return CardPhase[card.phase]
 
@@ -814,6 +829,7 @@ class Runner:
         self._preconditions(ctx)
         self._pause_request(ctx)
         self._mark_repro_conflicts(ctx)
+        self._mark_repro_redo(ctx)
         self._answers(ctx)
         self._auto_checks(ctx)
         self._sweep_workers(ctx)
@@ -1965,7 +1981,7 @@ class Runner:
             f"問い直しの理由: 前の問いの issue #{old} が無い（消された・移された）。"
             "答えはこの issue に番号だけで書く"
         ]
-        if item.reason in _REPRO_STOPS and item.detail:
+        if item.reason in REPRO_STOPS and item.detail:
             appendix.append(item.detail)  # 判定の名前か、落ちた確かめ（最初の問いと同じ行）
         if item.reason == "MERGE_STALLED":
             causes = (
@@ -2020,13 +2036,23 @@ class Runner:
         for card in ctx.cards.values():
             for item in list(card.reasons):
                 options = options_for(item.reason, version=card.version, variant=item.variant)
+                done = item.seen_comment  # 当て終えた最後の書き込み
                 for comment, number, at in self._new_answers(ctx, item, len(options), card):
                     if _before_repro_mark(card, item, comment, number):
+                        done = comment
                         continue  # 書き足しより前の「3」は答えとして読まない（仮置き 12）
                     ctx.state.last_human_answer_at = at
                     item.answer = number
-                    if self._apply_card(ctx, card, item, options[number - 1].action):
+                    try:
+                        moved = self._apply_card(ctx, card, item, options[number - 1].action)
+                    except _AnswerUnsettled as exc:
+                        # この答えから先を読んでいないことに戻し、次の 1 歩で当て直す。
+                        ctx.notes.append(f"{card.card_id}: 答えを当て直す（次の 1 歩）: {exc}")
+                        item.seen_comment = done
                         break
+                    if moved:
+                        break
+                    done = comment
 
     def _apply_global(self, ctx: _Context, item: OpenReason, action: Action) -> bool:
         """全体の理由への答え（D25 §4.7 の表）。状態が動いたら `True`。"""
@@ -2115,6 +2141,8 @@ class Runner:
             return True
         if action is Action.TAKE_FIRST_REPRO:
             return self._take_first_repro(ctx, card, item)
+        if action is Action.REDO_REPRO:
+            return self._redo_repro(ctx, card, item)
         if action is Action.REDO_STAGE:
             card.retries.pop(identifier, None)
             card.retries.pop("reproduce_lost", None)
@@ -5206,9 +5234,10 @@ class Runner:
         return classify_end(code, parse_verdict(raw), how=how, report=shown)
 
     def _record_repro(self, ctx: _Context, card: CardState, end: ReproEnd) -> None:
-        """結果のある終わり方を記録する。環境違いは計算をしていないので未記録のまま（仮置き 14）。
-        本当の不一致にはやり直しの答えを出さない（決定 4・8）。問いの issue を書けなければ、値を
-        変えずに `ToolFailure` を出す（不一致とだけ記録されて問いが立たない形を作らない）。"""
+        """結果のある終わり方を記録する。環境違いは計算をしていないので未記録のまま（仮置き 14）で、
+        やり直しの答え 3 を出す（決定 8）。本当の不一致には出さない（決定 4・8）。問いの issue を
+        書けなければ、値を変えずに `ToolFailure` を出す（不一致とだけ記録されて問いが立たない形を
+        作らない）。"""
         if end.kind is EndKind.MATCH:
             card.repro = "MATCH"
         elif end.kind is EndKind.ENVIRONMENT:
@@ -5218,7 +5247,7 @@ class Runner:
                 "REPRO_ENV_MISMATCH",
                 end.detail,
                 appendix=[end.detail],
-                variant=REPRO_ENV,
+                variant=REPRO_REDO,
             )
         else:
             self._stop_card(ctx, card, "REPRO_MISMATCH", end.detail, appendix=[end.detail])
@@ -5403,26 +5432,192 @@ class Runner:
                 job = _repro_conflict_job(card.card_id, item.detail)
                 if job is None:
                     continue
-                if item.issue is None:
-                    continue
-                try:
-                    listed = self.ports.github.comments(item.issue)
-                except ToolFailure as exc:
-                    ctx.notes.append(f"止まりの issue #{item.issue} を読めない（次の 1 歩）: {exc}")
-                    continue
-                threes = [
-                    comment.identifier
-                    for comment in listed
-                    if parse_answer(comment.body, choices=3) == 3
-                ]
                 options = options_for(item.reason, version=card.version, variant=REPRO_CONFLICT)
-                if self._comment_stall(ctx, item, repro_take_added(job=job, options=options)):
-                    item.variant = REPRO_CONFLICT
-                    card.checks[REPRO_SKIP_KEY] = {"issue": item.issue, "comments": threes}
+                text = repro_take_added(job=job, options=options)
+                if self._add_third_answer(ctx, card, item, variant=REPRO_CONFLICT, text=text):
                     ctx.notes.append(
                         f"{card.card_id}: 再現の仕事の食い違いの止まり（issue #{item.issue}）に"
                         "答え 3「1 回目の再現の結果を採って続ける」を足した"
                     )
+
+    def _add_third_answer(
+        self, ctx: _Context, card: CardState, item: OpenReason, *, variant: str, text: str
+    ) -> bool:
+        """開いている止まりの issue に答え 3 の追記 `text` を 1 回だけ書き、答えの組の印を `variant`
+        に変える（できたら `True`）。追記より前の「3」だけの書き込みを控える（`REPRO_SKIP_KEY`）。
+
+        同じ追記が既に issue にあれば書かずに、印と控えだけを付ける（書いた後、印を保存する前に
+        実行器が止まった・書けたのに返事が届かなかった、の後）。控えに入るのはその追記より前の
+        「3」だけなので、追記を見て書かれた「3」は次の `_answers` が答えとして読む。"""
+        if item.issue is None:
+            return False
+        try:
+            listed = self.ports.github.comments(item.issue)
+        except ToolFailure as exc:
+            ctx.notes.append(f"止まりの issue #{item.issue} を読めない（次の 1 歩）: {exc}")
+            return False
+        words = text.split()  # 改行の書き方の違いを見ない
+        told = next((at for at, one in enumerate(listed) if one.body.split() == words), None)
+        if told is None and not self._comment_stall(ctx, item, text):
+            return False
+        item.variant = variant
+        card.checks[REPRO_SKIP_KEY] = {
+            "issue": item.issue,
+            "comments": [
+                comment.identifier
+                for comment in listed[:told]
+                if parse_answer(comment.body, choices=3) == 3
+            ],
+        }
+        return True
+
+    def _mark_repro_redo(self, ctx: _Context) -> None:
+        """環境違いで止まった再現の、答えが 2 つの古い止まりに、答え 3「元のプログラムで再現を
+        やり直す」を書き足す（D56 §6.4）。当たるのは 2 種類だけ:
+
+        1. `REPRO_ENV_MISMATCH` で、印が `REPRO_ENV`（D56 の 1 本目の実装の間に立った物）。
+        2. `REPRO_MISMATCH` で、印が無く、その回の報告の判定が環境違い（環境違いを不一致と分ける
+           前に立った物。理由は付け替えない）。
+
+        書き足し方は `_mark_repro_conflicts` と同じ（`_add_third_answer`）。印の変わった止まりは
+        対象にならないので、2 歩目に重ねて書かない。
+        """
+        for card in ctx.cards.values():
+            for item in card.reasons:
+                if item.issue is None or not self._redo_unoffered(ctx, card, item):
+                    continue
+                options = options_for(item.reason, version=card.version, variant=REPRO_REDO)
+                text = repro_redo_added(options=options)
+                if self._add_third_answer(ctx, card, item, variant=REPRO_REDO, text=text):
+                    ctx.notes.append(
+                        f"{card.card_id}: 環境違いの再現の止まり（issue #{item.issue}）に"
+                        "答え 3「元のプログラムで再現をやり直す」を足した"
+                    )
+
+    def _redo_unoffered(self, ctx: _Context, card: CardState, item: OpenReason) -> bool:
+        """答え 3 をまだ書き足していない、環境違いの再現の止まりか（`_mark_repro_redo` の 1・2）。
+        報告が無い・読めない・届かないときは、書き足さない側に倒す（次の 1 歩でまた見る）。"""
+        if item.reason == "REPRO_ENV_MISMATCH":
+            return item.variant == REPRO_ENV
+        if (
+            item.reason != "REPRO_MISMATCH"
+            or item.variant is not None
+            or OLD_MISMATCH_DETAIL.fullmatch(item.detail) is None
+        ):
+            return False
+        try:
+            if not self._aws(card):
+                return self._repro_end(card, {}, None, item.detail).kind is EndKind.ENVIRONMENT
+            # 走った再現の仕事のうち一番新しい物（起こさずに終えた仕事は結果を持たない）。時間の
+            # 上限で消した仕事は、報告が残っていても不一致のまま（決定 10）。
+            ran = [
+                record
+                for record in self.jobs.of_card(card.card_id)
+                if record.kind == "reproduce" and record.launched_at is not None
+            ]
+            record = max(ran, key=lambda one: one.attempt, default=None)
+            if record is None or record.timed_out:
+                return False
+            end = self._cloud_repro_end(record, record.exit_code, item.detail)
+        except ToolFailure as exc:
+            ctx.notes.append(f"{card.card_id}: 再現の報告の判定を読めない（次の 1 歩）: {exc}")
+            return False
+        return end.kind is EndKind.ENVIRONMENT
+
+    def _redo_repro(self, ctx: _Context, card: CardState, item: OpenReason) -> bool:
+        """答え 3「元のプログラムで再現をやり直す」（D56 §5.3 の「答え 3 で戻す値」、§6.1）。
+
+        元の計算の記録と入力を名前で確かめ、足りなければ当てずに、理由を止まりの issue に書く
+        （答え 1 つにつき 1 回）。足りていれば、止まりを外して再現の予約を戻す。理由を書けないか、
+        issue を閉じられなければ、何も変えずに次の 1 歩で同じ答えを当て直す（`_AnswerUnsettled`）。
+        戻した値はすぐに保存する（同じ 1 歩の残りが落ちて、閉じた issue の止まりが残らないように）。
+        """
+        if not any(one is item for one in card.reasons):
+            return False  # 同じ 1 歩で、別の止まりへの「このカードを終える」が先に当たった
+        problems = self._redo_problems(ctx, card)
+        if problems:
+            text = repro_redo_refused(problems)
+            ctx.notes.append(f"{card.card_id}: {text}")
+            if not self._comment_stall(ctx, item, text):
+                raise _AnswerUnsettled("再現をやり直さない理由を issue に書けない")
+            return False
+        try:
+            self._release_card(ctx, card, item.reason)
+        except ToolFailure as exc:
+            raise _AnswerUnsettled(f"再現をやり直す止まりの issue を閉じられない: {exc}") from exc
+        card.repro = None  # 環境違いを不一致と分ける前の止まりは「不一致」になっている
+        card.checks["repro_wanted"] = True
+        if "reproduce" not in card.reservations and "reproduce" not in card.procs:
+            card.reservations.append("reproduce")
+        card.retries.pop("reproduce_lost", None)
+        card.checks.pop("repro_retry_after", None)
+        card.checks.pop(REPRO_SKIP_KEY, None)
+        self.store.save_card(card)
+        ctx.notes.append(f"{card.card_id}: 答え 3 で、再現のやり直しを予約した")
+        return True
+
+    def _redo_problems(self, ctx: _Context, card: CardState) -> list[str]:
+        """再現をやり直す前の確かめ（D56 §6.1）で足りなかった点（空ならやり直してよい）。元の計算の
+        記録（記録票・結末の記録・探索の記録）と入力は名前だけを見て、元のコミットは起動の前と同じ
+        確かめを当てる（`_repro_problems`）。確かめられないときも、足りない点に数える。"""
+        problems: list[str] = []
+        try:
+            aws = self._aws(card)
+            version_dir = self._cloud_version_dir(card, 1)
+            names = {info.key for info in version_dir.list()}
+            searched = any(name.startswith(f"{SEARCH_DIR}/") for name in names)
+            problems += [
+                f"元の計算の記録（{name}）が無い"
+                for name in (MANIFEST_FILE, OUTCOME_FILE)
+                if name not in names
+            ]
+            if not searched:
+                problems.append(f"元の計算の探索の記録（{SEARCH_DIR}/）が無い")
+            if MANIFEST_FILE in names:
+                origin = read_origin(version_dir.read(MANIFEST_FILE))
+                problems += self._repro_problems(ctx, origin, aws=aws)
+            snapshots, swaps = self._experiment_inputs(ctx, card, 1)
+            if aws:
+                runs = self._cloud_runs(card, 1) if searched else ()
+                problems += self._store_inputs_missing(snapshots, swaps, runs)
+            else:
+                from odyssey_fx.app.composition import default_swap_tables_root
+
+                missing = _local_data_missing(
+                    self.paths.snapshots,
+                    default_swap_tables_root(self.paths.snapshots),
+                    snapshots,
+                    swaps,
+                )
+                problems += [f"{name} が無い" for name in missing]
+        except (ToolFailure, OSError) as exc:
+            problems.append(f"確かめられない: {exc}")
+        return problems
+
+    def _store_inputs_missing(
+        self, snapshots: Sequence[str], swaps: Sequence[str], runs: Sequence[str]
+    ) -> list[str]:
+        """研究の置き場に無い、再現の仕事の入力（計算機の係が取ってくる物。D56 §6.1）。"""
+        remote = self._remote()
+
+        def names(prefix: str) -> list[str]:
+            return [info.key.removeprefix(f"{prefix}/") for info in remote.list(prefix)]
+
+        problems = [
+            f"研究の置き場に snapshot {name}（研究期間の区分を含む）が無い"
+            for name in snapshots
+            if snapshot_missing(names(f"data/snapshots/{name}"))
+        ]
+        problems += [
+            f"研究の置き場にスワップの値の版 {name} が無い"
+            for name in swaps
+            if swap_table_missing(names(f"data/swap_tables/{name}"))
+        ]
+        gone = [run for run in runs if remote.info(f"runs/{run}/{RUN_MANIFEST}") is None]
+        if gone:
+            shown = f"{len(gone)} 件。{gone[0]} など"
+            problems.append(f"研究の置き場に元の計算の詳細が無い（{shown}）")
+        return problems
 
     def _take_first_repro(self, ctx: _Context, card: CardState, item: OpenReason) -> bool:
         """答え 3「1 回目の再現の結果を採って続ける」（D37 §5.3.8 の決定 2・4、確認 5・6）。
@@ -10587,11 +10782,9 @@ def _conflict_of(record: JobRecord) -> str | None:
     return next((kind for kind in _CONFLICT_KINDS if kind in record.conflicts), None)
 
 
-#: 印の無い止まりに答え 3 を書き足したとき、それより前に issue にあった「3」だけの書き込みの控え
-#: （`{"issue": 番号, "comments": [識別子…]}`。D37 §5.3.8 (9) の仮置き 12・13）。
+#: 開いている止まりに答え 3 を書き足したとき、それより前に issue にあった「3」だけの書き込みの控え
+#: （`{"issue": 番号, "comments": [識別子…]}`。D37 §5.3.8 (9) の仮置き 12・13、D56 §6.4）。
 REPRO_SKIP_KEY: Final = "repro_skip_answers"
-#: 再現の止まりの理由（問い直すとき、細部の文を最初の問いと同じ行で出す）。
-_REPRO_STOPS: Final = frozenset({"REPRO_MISMATCH", "REPRO_ENV_MISMATCH"})
 #: 終わったカードの再現の知らせの行の言葉（D56 §5.9 の決定 11）。
 _FINISHED_REPRO_WORDS: Final = {
     EndKind.ENVIRONMENT: REPRO_NOTICE_ENVIRONMENT,
@@ -10601,8 +10794,9 @@ _FINISHED_REPRO_WORDS: Final = {
 
 
 def _before_repro_mark(card: CardState, item: OpenReason, comment: str, number: int) -> bool:
-    """答え 3 の書き足しより前に書かれた「3」か（答えとして読まない。仮置き 12）。"""
-    if number != 3 or item.variant != REPRO_CONFLICT:
+    """答え 3 の書き足しより前に書かれた「3」か（答えとして読まない。D37 §5.3.8 (9) の仮置き 12、
+    D56 §6.4）。"""
+    if number != 3 or item.variant not in {REPRO_CONFLICT, REPRO_REDO}:
         return False
     skip = card.checks.get(REPRO_SKIP_KEY)
     if not isinstance(skip, dict) or skip.get("issue") != item.issue:

@@ -100,6 +100,7 @@ class Action(Enum):
     RESUME_WAITING = "その理由を外して起動待ちに戻す（T39 → C3。D38）"
     REFLECT_HELD = "残した作業役の出力を、計画を作り直して反映し直す（作業役は起動しない）"
     TAKE_FIRST_REPRO = "反映を断った 1 回目の再現の結果を採って続ける（計算機は起こさない）"
+    REDO_REPRO = "元の計算と同じ版のプログラムで、再現をもう一度走らせる"
 
 
 @dataclass(frozen=True, slots=True)
@@ -236,11 +237,25 @@ _TAKE_FIRST_REPRO: Final = Option(
     Action.TAKE_FIRST_REPRO,
 )
 
-#: `REPRO_ENV_MISMATCH` の答えの組の印: 再現のコマンドが環境違いと判定した（D56 §6.4 の表）。
-#: 答えは 2 つのまま（答え 3「再現をやり直す」は D56 の 2 本目の実装 PR が足し、この印の止まりに
-#: 書き足す）。
-#: 起動の前の確かめに落ちた止まりには印を付けない（答えはずっと 2 つ）。
+# --- 環境違いの再現のやり直し（D56 §5.5・§6.4） ----------------------------------------------
+#: `REPRO_ENV_MISMATCH` の答えの組の印: 再現のコマンドが環境違いと判定した、答えが 2 つの古い
+#: 止まり（D56 の 1 本目の実装の間に立った物）。実行器が答え 3 を書き足し、下の印に変える。
 REPRO_ENV: Final = "repro_env"
+#: 答え 3「元のプログラムで再現をやり直す」を出した止まりの印（D56 §6.4 の表）。付けるのは、再現の
+#: コマンドが環境違いと判定した止まりだけ（`REPRO_ENV_MISMATCH` と、環境違いを不一致と分ける前に
+#: 立った `REPRO_MISMATCH`）。起動の前の確かめに落ちた止まり・本当の不一致・時間の上限には印を
+#: 付けない（答えはずっと 2 つ。決定 4・8）。
+REPRO_REDO: Final = "repro_redo"
+#: 再現の止まりの理由。
+REPRO_STOPS: Final = frozenset({"REPRO_MISMATCH", "REPRO_ENV_MISMATCH"})
+_REDO_REPRO: Final = Option(
+    "元のプログラムで再現をやり直す",
+    "元の計算の記録と、価格データなどの入力があるかを名前で確かめてから、止まりを外し、元の計算と"
+    "同じ版のプログラムで再現をもう一度走らせる（出力は新しいフォルダに書き、前の報告は残す。AWS の"
+    "カードは計算機の費用がかかる）。足りない物があれば当てず、理由をこの issue に書く。回数の上限"
+    "は無い。結果が元の計算と違えば、再現の不一致として止まる",
+    Action.REDO_REPRO,
+)
 
 _ROWS: Final = (
     Reason(
@@ -785,6 +800,8 @@ def options_for(
     `VERSION_DIR_CONFLICT` は作業役の出力を残して止めた組（`HELD_OUTPUT`）なら 3 つ目に「残した
     出力で反映し直す」を足す（D37 §5.3.6 の A）。元の実験の再現の仕事の食い違いで止めた組
     （`REPRO_CONFLICT`）なら 3 つ目に「1 回目の再現の結果を採って続ける」を足す（D37 §5.3.8）。
+    再現の止まり（`REPRO_ENV_MISMATCH`・`REPRO_MISMATCH`）は、印 `REPRO_REDO` のある物だけ 3 つ目に
+    「元のプログラムで再現をやり直す」を足す（D56 §6.4）。
     `MERGE_STALLED` は答えの組（`variant`）で 3 つ目を決める（D33 の決定 9: 最終検証の台帳・
     実行記録の PR だけなら 2 つ）。組の後ろの印（`:hand`・`:mixed`）は答え 2 の文だけを変える
     （答えの数と動きは変えない。`stall_variant`）。
@@ -793,6 +810,8 @@ def options_for(
         return (*reason(identifier).options, _REFLECT_HELD)
     if identifier == "VERSION_DIR_CONFLICT" and variant == REPRO_CONFLICT:
         return (*reason(identifier).options, _TAKE_FIRST_REPRO)
+    if identifier in REPRO_STOPS and variant == REPRO_REDO:
+        return (*reason(identifier).options, _REDO_REPRO)
     if identifier == "MERGE_STALLED" and variant is not None:
         base, _, mark = variant.partition(":")
         retry = _STALL_RETRY_BY_MARK.get(mark, _STALL_RETRY)

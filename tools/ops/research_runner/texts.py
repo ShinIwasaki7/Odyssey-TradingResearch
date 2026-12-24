@@ -83,6 +83,8 @@ __all__ = [
     "place_notice_line",
     "repro_notice_line",
     "screening_notice_line",
+    "repro_redo_added",
+    "repro_redo_refused",
     "repro_take_added",
     "repro_take_refused",
     "prereg_pull",
@@ -498,6 +500,28 @@ def repro_take_refused(*, job: str, problems: Sequence[str]) -> str:
     return (
         f"答え 3（1 回目の再現の結果を採って続ける）は当てなかった。止まりは残る。"
         f"1 回目の再現の仕事 {job} の記録: {'；'.join(problems)}。"
+        "答え 1・2 は今のまま使える。もう一度 3 と書けば確かめ直す"
+    )
+
+
+def repro_redo_added(*, options: Sequence[Option]) -> str:
+    """環境違いで止まった再現の、答えが 2 つの古い止まりに、答え 3「元のプログラムで再現をやり直す」
+    を足したと書く追記（D56 §6.4。1 回だけ書く）。"""
+    lines = [
+        "追記: この止まりは、結果が違ったのではなく、元の計算とプログラム・依存・環境のどれかが"
+        "違って再現を走らせられなかった物なので、答えを 1 つ足す（D56 §6.4）。答えの番号を次の"
+        "とおりに改める（1・2 は変えない。この追記より前に書かれた「3」は読まない）:",
+        *(f"{index}. {option.label} — {option.impact}" for index, option in enumerate(options, 1)),
+    ]
+    return "\n".join(lines)
+
+
+def repro_redo_refused(problems: Sequence[str]) -> str:
+    """答え 3「元のプログラムで再現をやり直す」を当てなかった理由（D56 §6.1。答え 1 つにつき
+    1 回書く）。"""
+    return (
+        "答え 3（元のプログラムで再現をやり直す）は当てなかった。止まりは残る。"
+        f"理由: {'；'.join(problems)}。"
         "答え 1・2 は今のまま使える。もう一度 3 と書けば確かめ直す"
     )
 

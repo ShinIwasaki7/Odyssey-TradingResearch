@@ -26,6 +26,9 @@ from tools.ops.research_runner.disk import REPRO_KEEP, REPRO_RUNS, redo_number
 
 __all__ = [
     "ENVIRONMENT_VERDICT",
+    "OLD_MISMATCH_DETAIL",
+    "OUTCOME_FILE",
+    "SEARCH_DIR",
     "MANIFEST_FILE",
     "REPRO_JOB_FLOOR",
     "WORKTREE_PREFIX",
@@ -38,10 +41,18 @@ __all__ = [
     "next_out",
     "parse_verdict",
     "read_origin",
+    "snapshot_missing",
+    "swap_table_missing",
 ]
 
 #: 版 1 の計算の記録票の名前（版のフォルダの直下。D07 §19.2）。
 MANIFEST_FILE: Final = "experiment_manifest.json"
+#: 版 1 の計算の結末の記録の名前と、探索の記録のフォルダの名前（版のフォルダの直下。D56 §6.1）。
+OUTCOME_FILE: Final = "experiment_outcome.json"
+SEARCH_DIR: Final = "search"
+#: 環境違いを不一致と分ける前（D56 の 1 本目の実装の前）の `REPRO_MISMATCH` の細部の文の形。分けた
+#: 後の細部には、報告を読んだ結果か時間の上限が続くので、当たらない。
+OLD_MISMATCH_DETAIL: Final = re.compile(r"終了コード \d+")
 #: 再現だけの作業木の名前の頭（`.claude/worktrees/runner-repro-<カード>`。D56 §4.2、仮置き 3）。
 WORKTREE_PREFIX: Final = "runner-repro-"
 #: AWS の再現の仕事が版のフォルダを書き戻さなくなった変更（PR #405、2026-12-14）のコミット。これを
@@ -103,6 +114,24 @@ def read_origin(raw: bytes | None) -> Origin:
     ):
         raise ToolFailure(f"元の計算の記録票（{MANIFEST_FILE}）の項目の形が違う")
     return Origin(commit, dirty, code, lock)
+
+
+# --- やり直す前に確かめる入力（D56 §6.1。名前だけを見る） -----------------------------------
+
+
+def snapshot_missing(names: Iterable[str]) -> bool:
+    """研究の置き場の snapshot（`names` は snapshot のフォルダからの相対の名前）が足りないか。
+    `manifest.json` と、研究期間の区分の物が 1 つ以上あればよい。"""
+    from odyssey_fx.marketdata.domain.access import AccessClass
+
+    part = f"/{AccessClass.RESEARCH_HISTORY.value}/"
+    found = list(names)
+    return "manifest.json" not in found or not any(part in f"/{name}" for name in found)
+
+
+def swap_table_missing(names: Iterable[str]) -> bool:
+    """研究の置き場のスワップの値の版（`names` は版のフォルダからの相対の名前）が足りないか。"""
+    return not {"manifest.json", "table.csv"} <= set(names)
 
 
 # --- 終わり方の読み方（D56 §5.7） -----------------------------------------------------------
