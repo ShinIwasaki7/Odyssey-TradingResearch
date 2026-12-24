@@ -8,10 +8,11 @@ from __future__ import annotations
 import csv
 import io
 import json
+import re
 import shutil
 import subprocess
-from collections.abc import Sequence
-from datetime import datetime
+from collections.abc import Callable, Sequence
+from datetime import date, datetime
 from decimal import Decimal
 from fractions import Fraction
 from pathlib import Path
@@ -47,7 +48,9 @@ from odyssey_fx.marketdata.adapters import spread_table_store
 from odyssey_fx.marketdata.adapters.parquet_store import ParquetSnapshotStore
 from odyssey_fx.marketdata.adapters.quality_access_log_store import QUALITY_ACCESS_LOCK_PATH
 from odyssey_fx.marketdata.adapters.spread_table_store import load_spread_table
-from odyssey_fx.marketdata.domain.errors import SealedSpreadStop
+from odyssey_fx.marketdata.application import spread_sealed_intake
+from odyssey_fx.marketdata.domain.bar import Bar
+from odyssey_fx.marketdata.domain.errors import HoldoutAccessViolation, SealedSpreadStop
 from odyssey_fx.marketdata.domain.quality_access import QualityCheckKind
 from odyssey_fx.marketdata.domain.spread_sealed import spread_sealed_part_of
 from odyssey_fx.marketdata.domain.spread_table import SpreadTable, SpreadTableRef, version_id
@@ -265,6 +268,33 @@ def test_the_first_approved_of_two_equal_partitions_is_read(repo: SpreadRepo) ->
     assert first in snapshots and kept <= set(snapshots)
 
 
+def _names_no_place(text: str) -> None:
+    """止まりの文が、通貨・週・日付を名指ししない（ADR-0037 第9項の 2026-12-24 の注記）。"""
+    assert not [symbol for symbol in SYMBOLS if symbol in text], text
+    assert "2024" not in text, text
+
+
+def test_a_sparse_week_and_a_week_without_records_are_not_gaps(repo: SpreadRepo) -> None:
+    """休場などで記録が少ない・1 本も無い週は、partition があれば抜けではない（2 回目の軽い d）。"""
+    weeks = periods()
+    empty, sparse = weeks[2], weeks[3]
+
+    def spread_of(_symbol: str, moment: datetime) -> int | None:
+        if empty.start.value <= moment < empty.end.value:
+            return None
+        if sparse.start.value <= moment < sparse.end.value:
+            return 1 if (moment.day, moment.hour) == (23, 12) else None
+        return 1
+
+    shutil.rmtree(_snapshot_of(repo, "EURUSD"))
+    write_sealed_snapshot(repo.root, "EURUSD", weeks, spread_of=spread_of)
+    result = _accept(repo)
+    assert result.files == len(SYMBOLS) * len(weeks)
+    directory = repo.tables / result.version_id / "sealed" / "EURUSD" / "FORWARD_HOLDOUT"
+    rows = [len(path.read_text().splitlines()) - 1 for path in sorted(directory.iterdir())]
+    assert rows[0] == 0 and rows[1] == 4  # 記録の無い週と、15 分 4 つだけの週
+
+
 def _snapshot_of_all(repo: SpreadRepo, symbol: str) -> set[str]:
     root = repo.root / "data" / "snapshots"
     return {path.name for path in root.iterdir() if (path / f"{symbol}_1m_bid").is_dir()}
@@ -276,8 +306,9 @@ def test_two_different_partitions_of_the_same_week_stop_before_reading(
     write_sealed_snapshot(repo.root, "USDJPY", periods()[:1], spread_of=lambda _s, _m: 3)
     write_sealed_snapshot(repo.root, "USDJPY", periods()[1:2], spread_of=lambda _s, _m: 3)
     _forbid_reads(monkeypatch)
-    with pytest.raises(SealedSpreadStop, match="different digests"):
+    with pytest.raises(SealedSpreadStop, match="different digests") as caught:
         _accept(repo)
+    _names_no_place(str(caught.value))
     assert repo.versions() == [repo.base]
 
 
@@ -292,7 +323,7 @@ def test_a_missing_week_stops_everything_without_naming_it(
     _forbid_reads(monkeypatch)
     with pytest.raises(SealedSpreadStop) as caught:
         _accept(repo)
-    assert "EURUSD" not in str(caught.value) and "2024" not in str(caught.value)
+    _names_no_place(str(caught.value))
     assert repo.access_log() == ""
     assert repo.versions() == [repo.base]
 
@@ -399,6 +430,18 @@ def test_the_access_log_names_the_tool_and_only_the_allowed_outputs(repo: Spread
     assert not list((repo.root / "data" / "snapshots").rglob("access_log.jsonl"))
 
 
+def test_without_a_start_row_nothing_is_read(
+    repo: SpreadRepo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (repo.root / QUALITY_ACCESS_LOCK_PATH).write_text("held\n", encoding="utf-8")
+    _forbid_reads(monkeypatch)
+    with pytest.raises(QualityCheckRefused) as caught:
+        _accept(repo)
+    assert caught.value.refusal.kind is QualityPermitRefusal.RECORD_FAILED
+    assert repo.access_log() == ""
+    assert repo.versions() == [repo.base]
+
+
 def test_without_an_end_row_no_successor_is_published(
     repo: SpreadRepo, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -434,7 +477,15 @@ def test_no_output_carries_a_value_a_day_or_a_row_count(
     lines = [line for path in series for line in path.read_text().splitlines()[1:]]
     values = {line.split(",")[2] for line in lines}
     days = {line.split(",")[0] for line in lines}
-    row_counts = {str(len(path.read_text().splitlines()) - 1) for path in series}
+    row_counts = {len(path.read_text().splitlines()) - 1 for path in series}
+    row_counts |= {len(lines), len(lines) // len(SYMBOLS)}
+    per_cell: dict[tuple[str, str, int], set[str]] = {}
+    for path in series:
+        for line in path.read_text().splitlines()[1:]:
+            day, slot, _ = line.split(",")
+            cell = (path.parts[-3], slot, date.fromisoformat(day).weekday())
+            per_cell.setdefault(cell, set()).add(day)
+    day_counts = {len(found) for found in per_cell.values()}
     marks = {str(MARKER_POINTS), *values, *(part for v in values for part in v.split("/"))}
     marks |= {OWN_RATIO, POOLED_RATIO}
     outputs = {"stdout": captured.out + captured.err, "manifest": _tracked_text(repo, version)}
@@ -446,7 +497,19 @@ def test_no_output_carries_a_value_a_day_or_a_row_count(
     numbers = _integers(json.loads(outputs["manifest"])["sealed_part"])
     numbers |= _integers(json.loads(outputs["manifest"])["identity"]["sealed_part"])
     assert numbers == {len(series), REQUIRED, 2}  # ファイルの数・必要な日数・カレンダーの版
-    assert not {str(number) for number in numbers} & row_counts
+    # 画面に出る整数はファイルの数だけ（識別子・時刻・置き場の中の数字は数えない）。
+    shown = outputs["stdout"].replace(str(repo.root), "")
+    assert {int(text) for text in re.findall(r"(?<![\w./:-])\d+(?![\w./:-])", shown)} == {
+        len(series)
+    }
+    # 閲覧の記録に、整数の欄は行の形の版のほかに無い。
+    recorded = [json.loads(line) for line in repo.access_log().splitlines()]
+    logged = _integers([{k: v for k, v in r.items() if k != "schema_version"} for r in recorded])
+    for where, found in (("stdout", {len(series)}), ("access_log", logged), ("manifest", numbers)):
+        assert not found & row_counts, where
+    assert logged == set()
+    assert not {len(series)} & day_counts
+    assert day_counts & {REQUIRED, REQUIRED + 1}  # 数え方が空でないことの確かめ
     for symbol in SYMBOLS:
         assert f"{symbol}: 足りる" in captured.out
 
@@ -475,6 +538,59 @@ def test_a_stop_after_reading_withholds_foreign_exception_messages(
     assert json.loads(repo.access_log().splitlines()[-1])["result"] == "STOPPED"
 
 
+@pytest.mark.parametrize("stage", ["permit", "outside", "write"])
+def test_every_stop_after_the_start_row_names_no_pair_week_or_day(
+    repo: SpreadRepo, monkeypatch: pytest.MonkeyPatch, stage: str
+) -> None:
+    """関所の外の読み取り・週の外の足・書き込みの失敗の文も、場所を名指ししない。"""
+    place = "USDJPY_1m_bid/FORWARD_HOLDOUT/20240114T2200Z"
+
+    def fail(*_args: object, **_kwargs: object) -> None:
+        if stage == "permit":
+            raise HoldoutAccessViolation(f"the permit does not cover {place}")
+        raise OSError(28, "No space left on device", place)
+
+    if stage == "outside":
+        original = ParquetSnapshotStore.read_partition
+        week = periods()[1]
+
+        def shifted(self: ParquetSnapshotStore, *args: object) -> Sequence[Bar]:
+            bars = list(original(self, *args))  # type: ignore[arg-type]
+            symbol = str(bars[0].series.symbol)
+            return [*bars, *bars_of(symbol, week)[:1]] if bars[0].bar_start < week.start else bars
+
+        monkeypatch.setattr(ParquetSnapshotStore, "read_partition", shifted)
+        monkeypatch.setattr(spread_sealed_intake, "partition_digest_hex", _recorded_digest(repo))
+    elif stage == "permit":
+        monkeypatch.setattr(ParquetSnapshotStore, "read_partition", fail)
+    else:
+        monkeypatch.setattr(module, "stage_version", fail)
+    with pytest.raises(SealedSpreadStop) as caught:
+        _accept(repo)
+    if stage == "outside":
+        assert "outside its trading week" in str(caught.value)
+    _names_no_place(str(caught.value))
+    assert repo.versions() == [repo.base]
+    assert json.loads(repo.access_log().splitlines()[-1])["result"] == "STOPPED"
+
+
+def _recorded_digest(repo: SpreadRepo) -> Callable[[Sequence[Bar]], str]:
+    """足の並びの最初の足の週の、manifest に記録したダイジェスト（照合を通すための人工の物）。"""
+    store = ParquetSnapshotStore(root=repo.root / "data" / "snapshots")
+    known = {
+        (str(record.partition_id.series.symbol), record.interval.start): record.digest.hex
+        for path in (repo.root / "data" / "snapshots").iterdir()
+        for record in store.read_manifest(path.name).partitions
+    }
+
+    def digest(bars: Sequence[Bar]) -> str:
+        first = bars[0]
+        start = max(w.start for w in periods() if w.start <= first.bar_start)
+        return known[(str(first.series.symbol), start)]
+
+    return digest
+
+
 def test_a_partition_that_differs_from_its_manifest_stops(
     repo: SpreadRepo, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -484,8 +600,9 @@ def test_a_partition_that_differs_from_its_manifest_stops(
         "read_partition",
         lambda self, *args: list(original(self, *args))[:-1],
     )
-    with pytest.raises(SealedSpreadStop, match="digest"):
+    with pytest.raises(SealedSpreadStop, match="digest") as caught:
         _accept(repo)
+    _names_no_place(str(caught.value))
     assert repo.versions() == [repo.base]
 
 

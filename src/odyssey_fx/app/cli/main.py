@@ -2280,14 +2280,14 @@ def _run_spread_accept_sealed(args: argparse.Namespace, out: _Writer) -> int:
     # 結線（関所を含む）は使うときだけ読み込む（`_run_swap_accept_sealed` と同じ理由）。
     from odyssey_fx.app import spread_sealed
     from odyssey_fx.app.quality_check import QualityCheckRefused
-    from odyssey_fx.marketdata.domain.errors import HoldoutAccessViolation, SealedSpreadStop
+    from odyssey_fx.marketdata.domain.errors import SealedSpreadStop
 
     try:
         result = spread_sealed.accept_sealed_spread(repo_root=args.repo_root, base=args.base)
     except QualityCheckRefused as refused:
         out.line(f"封印の部分の取り込みの結果を出さなかった（何も書いていない）: {refused}")
         return _EXIT_FAILED
-    except (SealedSpreadStop, HoldoutAccessViolation) as stopped:
+    except SealedSpreadStop as stopped:
         out.line(f"封印の部分の取り込みを止めた（何も書いていない）: {stopped}")
         return _EXIT_FAILED
     out.line(f"後継の版を作った（確定・未承認）: {result.version_id}")

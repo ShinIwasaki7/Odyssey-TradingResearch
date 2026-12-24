@@ -70,7 +70,7 @@ from odyssey_fx.marketdata.application.spread_sealed_intake import (
 )
 from odyssey_fx.marketdata.domain.access import OANDA_SEALED_CLASSES, SEALED_RESEARCH_UNTIL
 from odyssey_fx.marketdata.domain.calendar import TradingCalendar
-from odyssey_fx.marketdata.domain.errors import HoldoutAccessViolation, SealedSpreadStop
+from odyssey_fx.marketdata.domain.errors import SealedSpreadStop
 from odyssey_fx.marketdata.domain.quality_access import (
     AccessPeriod,
     PartitionTarget,
@@ -132,7 +132,6 @@ _CORRECTION_FORM: Final = "ratio_global"
 _CORRECTION_POOLING: Final = "per_pair"
 
 _SYMBOLS: Final = tuple(sorted(str(symbol) for symbol in SEALED_INTAKE_SYMBOLS))
-_VALUE_FREE_ERRORS: Final = (SealedSpreadStop, HoldoutAccessViolation)
 _SCOPE_NOTE: Final = (
     "合否は最終検証の分だけ。区間が封印の期間の最初の週から始まるときにだけ使える。"
     "前向き検証の週と必要な日数は、前向き検証のコマンドの設計で決める（D50 の実装 PR 7 の確認ページ"
@@ -352,7 +351,9 @@ def _guard[T](step: str, run: Callable[[], T]) -> T:
     """封印の部分を読む処理の例外の文から値を除く（第6.3.1節の B4）。"""
     try:
         return run()
-    except _VALUE_FREE_ERRORS:
+    except SealedSpreadStop:
+        # 文に通貨・週・値を書かないと決めた例外だけを通す。`HoldoutAccessViolation` の文は
+        # partition の名前（通貨と週）を含むので、下で置き換える。
         raise
     except Exception as error:  # noqa: BLE001 - 文を出さない置き換えのため、すべて受ける
         raise SealedSpreadStop(
