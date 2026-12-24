@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from enum import Enum
@@ -169,30 +169,35 @@ def _reservation(entries: Sequence[Entry], now: datetime) -> Reservation | Probl
     return booked
 
 
-def _seen(entries: Sequence[Entry], kind: Kind, head: str) -> tuple[Entry | None, str]:
-    """最終の形に対する、いちばん新しいレビューの記録。無ければ `None` と、その理由。"""
+def _review_problem(
+    entries: Sequence[Entry], kind: Kind, head: str, labels: Collection[str] | None
+) -> Problem | None:
+    """そのレビューが、最終の形に対して直しなしで終わっていなければ、その理由（条件 4・5）。
+
+    見るのは、渡した記録の中でいちばん新しい 1 件。設計適合レビューは、見た仮置きの番号も `labels`
+    （今の一覧。読めなければ `None`）と同じでなければならない。
+    """
     last = _latest(entries, kind)
     if last is None:
-        return None, "分類の記録が PR に無い"
-    if last.record is None:
-        return None, f"分類の記録を読めない。{last.problem}"
-    on_head = [
-        entry
-        for entry in entries
-        if entry.kind is kind
-        and isinstance(entry.record, IndependentReview | ConformanceReview)
-        and entry.record.head == head
-    ]
-    if not on_head:
-        return None, "分類の記録が、最終の形より前のコミットを見た物しか無い"
-    return on_head[-1], ""
-
-
-def _clean(entry: Entry) -> bool:
-    record = entry.record
-    if isinstance(record, ConformanceReview):
-        return record.p0 == record.p1 == record.fixes == 0
-    return isinstance(record, IndependentReview) and record.p0 == record.p1 == 0
+        why = "分類の記録が PR に無い"
+    elif last.record is None:
+        why = f"分類の記録を読めない。{last.problem}"
+    elif isinstance(last.record, IndependentReview | ConformanceReview):
+        record = last.record
+        if record.head != head:
+            why = "いちばん新しい分類の記録が、最終の形とは別のコミットを見ている"
+        elif isinstance(record, IndependentReview):
+            serious = record.p0 + record.p1
+            return Problem(Row.OTHER, f"重大な指摘が {serious} 件ある") if serious else None
+        elif labels is None or set(record.provisional) != set(labels):
+            why = "いちばん新しい分類の記録が、今の仮置きの一覧とは別の一覧を見ている"
+        else:
+            text = f"直しを生む指摘が {record.fixes} 件ある"
+            return Problem(Row.OTHER, text) if record.fixes else None
+    else:  # pragma: no cover - 種類で選んでいる
+        raise TypeError(last.record)
+    hint = "レビューが済んでいて書き漏れたなら書く。済んでいないなら、先にレビューを通す"
+    return Problem(Row.RECORD, f"{why}（{hint}）")
 
 
 # --- 条件 ------------------------------------------------------------------------------
@@ -246,30 +251,20 @@ def _not_reservable(paths: Sequence[str]) -> list[str]:
     )
 
 
-def _after_reviews(entries: Sequence[Entry], head: str, received_at: datetime) -> bool:
-    """`received_at` より前に、`head` を見た 2 つのレビューが、どちらも直しなしで終わっていたか。"""
-    return all(
-        any(
-            entry.kind is kind
-            and isinstance(entry.record, IndependentReview | ConformanceReview)
-            and entry.record.head == head
-            and _clean(entry)
-            and entry.created_at <= received_at
-            for entry in entries
-        )
-        for kind in (Kind.INDEPENDENT, Kind.CONFORMANCE)
-    )
-
-
 def check_reservable(
     paths: Sequence[str], entries: Sequence[Entry], booked: Reservation, head: str
 ) -> str | None:
     """条件 2。予約の対象にしない PR なら、その理由。レビューがすべて終わった後に、最終の形に対して
-    受けた答えには当てない（D54 の仮置き 27）。"""
+    受けた答えには当てない（D54 の仮置き 27）。終わっていたかは、答えを受けた時刻までの記録だけで、
+    条件 4・5 と同じに読む。"""
     kinds = _not_reservable(paths)
     if not kinds:
         return None
-    if booked.head == head and _after_reviews(entries, head, booked.received_at):
+    before = [entry for entry in entries if entry.created_at <= booked.received_at]
+    if booked.head == head and not any(
+        _review_problem(before, kind, head, booked.provisional)
+        for kind in (Kind.INDEPENDENT, Kind.CONFORMANCE)
+    ):
         return None
     return (
         f"{'と'.join(kinds)}を変える PR は、予約の対象にしない（最終の形に対する 2 つのレビューの"
@@ -277,11 +272,14 @@ def check_reservable(
     )
 
 
-def _provisional(pull: Pull, scene: Scene, booked: Reservation | None) -> Condition:
+def _provisional(
+    pull: Pull, scene: Scene, booked: Reservation | None
+) -> tuple[Condition, tuple[str, ...] | None]:
+    """条件 3 と、今の仮置きの番号（読めなければ `None`）。"""
     try:
         items = parse_provisional(pull.body)
     except FormatError as exc:
-        return _condition(3, [Problem(Row.RECORD, str(exc))])
+        return _condition(3, [Problem(Row.RECORD, str(exc))]), None
     problems: list[Problem] = []
     if items.open:
         problems.append(
@@ -301,24 +299,7 @@ def _provisional(pull: Pull, scene: Scene, booked: Reservation | None) -> Condit
             problems.append(
                 Problem(Row.RECORD, f"予約の時の仮置きが、一覧から消えている（{', '.join(gone)}）")
             )
-    return _condition(3, problems, [f"仮置きは全部で {len(items.all)} 件"])
-
-
-def _review(entries: Sequence[Entry], number: int, kind: Kind, head: str) -> Condition:
-    entry, missing = _seen(entries, kind, head)
-    if entry is None:
-        hint = "レビューが済んでいて書き漏れたなら書く。済んでいないなら、先にレビューを通す"
-        return _condition(number, [Problem(Row.RECORD, f"{missing}（{hint}）")])
-    if _clean(entry):
-        return _condition(number, [])
-    record = entry.record
-    if isinstance(record, ConformanceReview):
-        text = f"直しを生む指摘が {record.fixes} 件ある"
-    elif isinstance(record, IndependentReview):
-        text = f"重大な指摘が {record.p0 + record.p1} 件ある"
-    else:  # pragma: no cover - `_seen` がレビューの記録だけを返す
-        raise TypeError(record)
-    return _condition(number, [Problem(Row.OTHER, text)])
+    return _condition(3, problems, [f"仮置きは全部で {len(items.all)} 件"]), items.all
 
 
 _CHECK_WORDS: Final = {
@@ -458,6 +439,9 @@ def judge(
             one = _condition(1, [], [f"期限: {show_time(booked.received_at + LIFETIME)}"])
             reason = check_reservable(paths, entries, booked, pull.head)
             two = _condition(2, [] if reason is None else [Problem(Row.LAPSED, reason)])
+    three, labels = _provisional(pull, scene, booked)
+    independent = _review_problem(entries, Kind.INDEPENDENT, pull.head, labels)
+    conformance = _review_problem(entries, Kind.CONFORMANCE, pull.head, labels)
     checks = _checks(pull)
     if rule is MainRule.FIXES_MAIN:
         seven = _fixes_main(github, pull, checks)
@@ -471,9 +455,9 @@ def judge(
             _usable(pull),
             one,
             two,
-            _provisional(pull, scene, booked),
-            _review(entries, 4, Kind.INDEPENDENT, pull.head),
-            _review(entries, 5, Kind.CONFORMANCE, pull.head),
+            three,
+            _condition(4, [] if independent is None else [independent]),
+            _condition(5, [] if conformance is None else [conformance]),
             checks,
             seven,
         ),

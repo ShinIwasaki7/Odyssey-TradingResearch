@@ -85,7 +85,7 @@ class FakeGh:
         reviews = [
             listed(1, render(IndependentReview(HEAD, Lane.CODEX, 1, 0, 0, 0))),
             listed(2, "ふつうのコメント", None),
-            listed(3, render(ConformanceReview(HEAD, 0, 0, 0, 0))),
+            listed(3, render(ConformanceReview(HEAD, 0, 0, 0, 0, ()))),
         ]
         run = {
             "databaseId": 5,
@@ -194,4 +194,4 @@ def test_records_are_written_through_pr_comment(gh: FakeGh, tmp_path: Path) -> N
     args = ("conformance", "--pr", "700", "--head", HEAD[:7], "--p0", "0", "--p1", "0")
     assert cli.main((*args, "--p2", "0", "--fixes", "0"), github=GhClient(tmp_path)) == 0
     written = (tmp_path / "stdin.txt").read_text(encoding="utf-8")
-    assert written == render(ConformanceReview(HEAD, 0, 0, 0, 0))
+    assert written == render(ConformanceReview(HEAD, 0, 0, 0, 0, ()))

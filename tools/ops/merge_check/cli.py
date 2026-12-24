@@ -220,10 +220,7 @@ def _reservation(
     args: argparse.Namespace, github: GitHub, clock: Callable[[], datetime]
 ) -> Reservation:
     pull = _writable(github, args.pr)
-    try:
-        items = parse_provisional(pull.body)
-    except FormatError as exc:
-        raise _Refused(str(exc)) from exc
+    items = parse_provisional(pull.body)
     now = clock()
     if args.received_at > now:
         raise _Refused("予約を受けた時刻が、今より後になっている")
@@ -240,7 +237,7 @@ def _reservation(
 def _record(args: argparse.Namespace, github: GitHub, clock: Callable[[], datetime]) -> Record:
     if args.command == "reserve":
         return _reservation(args, github, clock)
-    _writable(github, args.pr)
+    pull = _writable(github, args.pr)
     if args.command == "cancel":
         if args.at > clock():
             raise _Refused("無効になった時刻が、今より後になっている")
@@ -249,7 +246,8 @@ def _record(args: argparse.Namespace, github: GitHub, clock: Callable[[], dateti
     head = _full_commit(github, args.pr, args.head)
     if args.command == "review":
         return IndependentReview(head, Lane(args.lane), args.round, args.p0, args.p1, args.p2)
-    return ConformanceReview(head, args.p0, args.p1, args.p2, args.fixes)
+    labels = parse_provisional(pull.body).all
+    return ConformanceReview(head, args.p0, args.p1, args.p2, args.fixes, labels)
 
 
 def _write(args: argparse.Namespace, github: GitHub, clock: Callable[[], datetime]) -> int:
@@ -357,7 +355,9 @@ def build_parser() -> argparse.ArgumentParser:
     review.add_argument("--lane", choices=[lane.value for lane in Lane], required=True)
     review.add_argument("--round", type=_count, required=True, help="第何巡か")
     counts(review)
-    conformance = writer("conformance", "設計適合レビューの分類の記録を書く")
+    conformance = writer(
+        "conformance", "設計適合レビューの分類の記録を書く（仮置きの番号は、今の PR から読む）"
+    )
     counts(conformance)
     conformance.add_argument(
         "--fixes", type=_count, required=True, help="対象内の指摘のうち、直しを生む件数"

@@ -72,9 +72,15 @@ def independent(head: str = HEAD, *, p0: int = 0, p1: int = 0, p2: int = 0) -> I
 
 
 def conformance(
-    head: str = HEAD, *, p0: int = 0, p1: int = 0, p2: int = 0, fixes: int = 0
+    head: str = HEAD,
+    *,
+    p0: int = 0,
+    p1: int = 0,
+    p2: int = 0,
+    fixes: int = 0,
+    provisional: tuple[str, ...] = ("1", "2"),
 ) -> ConformanceReview:
-    return ConformanceReview(head, p0, p1, p2, fixes)
+    return ConformanceReview(head, p0, p1, p2, fixes, provisional)
 
 
 def check(
@@ -349,6 +355,21 @@ def test_exempt_paths_accept_only_an_answer_after_the_reviews(path: str) -> None
     assert (report.row, failed(report)) == (Row.LAPSED, {2})
 
 
+@pytest.mark.parametrize("record", [conformance(p2=1, fixes=1), independent(p1=1)])
+def test_exempt_path_answered_between_a_finding_and_the_next_clean_review(record: Record) -> None:
+    """直しなし → 直しを生む再レビュー → 答え → 直しなし。答えの時はまだ終わっていない。"""
+    again = independent() if isinstance(record, IndependentReview) else conformance()
+    listed = [
+        *REVIEWED,
+        comment(record, hours(1.5)),
+        comment(reservation(), hours(1)),
+        comment(again, hours(0.5)),
+    ]
+    report = run(FakeGitHub(changed=("docs/decisions/0001-x.md",), listed=listed))
+    assert (report.row, failed(report)) == (Row.LAPSED, {2})
+    assert run(FakeGitHub(listed=listed)).row is Row.READY
+
+
 def test_exempt_path_with_open_findings_before_the_answer() -> None:
     listed = [
         comment(independent(p1=1), hours(4)),
@@ -376,8 +397,23 @@ def test_open_provisional_items_fail() -> None:
 
 def test_a_provisional_item_added_after_the_reservation_voids_it() -> None:
     pulls = with_line("仮置きの一覧: 全部=1,2,3 未回答=なし")
-    assert run(FakeGitHub(pulls=list(pulls))).row is Row.PROVISIONAL_ADDED
-    assert run(FakeGitHub(pulls=list(pulls)), Scene.ORDINARY).row is Row.READY
+    reviewed = comment(conformance(provisional=("1", "2", "3")), hours(0.5))
+    listed = [*REVIEWED, comment(reservation(), hours(1)), reviewed]
+    report = run(FakeGitHub(pulls=list(pulls), listed=listed))
+    assert (report.row, failed(report)) == (Row.PROVISIONAL_ADDED, {3})
+    assert run(FakeGitHub(pulls=list(pulls), listed=listed), Scene.ORDINARY).row is Row.READY
+
+
+@pytest.mark.parametrize("line", ["全部=1,2,3 未回答=なし", "全部=1 未回答=なし"])
+def test_a_conformance_review_of_another_list_does_not_count(line: str) -> None:
+    """コミットが同じでも、見た後に仮置きの一覧が変わったら、設計適合レビューはやり直す。"""
+    report = run(FakeGitHub(pulls=with_line(f"仮置きの一覧: {line}")), Scene.ORDINARY)
+    assert (report.row, failed(report)) == (Row.RECORD, {5})
+
+
+def test_answering_the_items_does_not_void_the_conformance_review() -> None:
+    github = FakeGitHub(pulls=with_line("仮置きの一覧: 全部=2,1 未回答=なし"))
+    assert run(github, Scene.ORDINARY).row is Row.READY
 
 
 def test_a_provisional_item_that_vanished_is_a_record_error() -> None:
@@ -399,7 +435,7 @@ def test_a_provisional_item_that_vanished_is_a_record_error() -> None:
 )
 def test_unreadable_provisional_line_is_a_record_error(line: str) -> None:
     report = run(FakeGitHub(pulls=with_line(line)), Scene.ORDINARY)
-    assert (report.row, failed(report)) == (Row.RECORD, {3})
+    assert (report.row, failed(report)) == (Row.RECORD, {3, 5})
 
 
 @pytest.mark.parametrize(

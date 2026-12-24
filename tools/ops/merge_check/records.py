@@ -117,13 +117,18 @@ class IndependentReview:
 
 @dataclass(frozen=True, slots=True)
 class ConformanceReview:
-    """設計適合レビュー 1 回の分類。`fixes` は、対象内の指摘のうち直しを生むものの件数。"""
+    """設計適合レビュー 1 回の分類。
+
+    `fixes` は、対象内の指摘のうち直しを生むものの件数。`provisional` は、見た仮置きの一覧の番号
+    （一覧が変わったら、同じコミットでも結果は使えない。方針 §4.6 の契機H2・規則8）。
+    """
 
     head: str
     p0: int
     p1: int
     p2: int
     fixes: int
+    provisional: tuple[str, ...]
 
 
 Record = Reservation | Cancellation | IndependentReview | ConformanceReview
@@ -215,15 +220,19 @@ def _data(record: Record) -> dict[str, Any]:
     counts = {"kind": kind, "head": record.head, "p0": record.p0, "p1": record.p1, "p2": record.p2}
     if isinstance(record, IndependentReview):
         return {**counts, "lane": record.lane.value, "round": record.round}
-    return {**counts, "fixes": record.fixes}
+    return {**counts, "fixes": record.fixes, "provisional": list(record.provisional)}
+
+
+def _label_text(labels: Sequence[str]) -> str:
+    return "、".join(labels) or _NONE
 
 
 def _sentence(record: Record) -> str:
     if isinstance(record, Reservation):
-        labels = "、".join(record.provisional) or _NONE
         return (
             f"**merge の予約を受けた**: {show_time(record.received_at)}。24 時間で切れる。"
-            f"その時のコミット {record.head}。その時の仮置きの番号: {labels}。"
+            f"その時のコミット {record.head}。その時の仮置きの番号: "
+            f"{_label_text(record.provisional)}。"
         )
     if isinstance(record, Cancellation):
         return (
@@ -237,7 +246,10 @@ def _sentence(record: Record) -> str:
     if isinstance(record, IndependentReview):
         who = "Codex" if record.lane is Lane.CODEX else "Claude の代わりのレビュー"
         return f"**独立レビュー 第 {record.round} 巡（{who}）の分類**: {counts}。"
-    return f"**設計適合レビューの分類**: {counts}。直しを生む指摘は {record.fixes} 件。"
+    return (
+        f"**設計適合レビューの分類**: {counts}。直しを生む指摘は {record.fixes} 件。"
+        f"見た仮置きの番号: {_label_text(record.provisional)}。"
+    )
 
 
 def render(record: Record) -> str:
@@ -267,7 +279,8 @@ def _record(data: dict[str, Any]) -> Record:
                 lane = _member(Lane, data["lane"], lambda item: str(item.value))
                 record = IndependentReview(head, lane, _count(data["round"]), p0, p1, p2)
             else:
-                record = ConformanceReview(head, p0, p1, p2, _count(data["fixes"]))
+                fixes, labels = _count(data["fixes"]), _labels(data["provisional"])
+                record = ConformanceReview(head, p0, p1, p2, fixes, labels)
     except KeyError as exc:
         raise FormatError(f"欄が無い: {exc}") from exc
     _check(record)
