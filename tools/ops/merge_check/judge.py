@@ -80,9 +80,6 @@ class MainRule:
     fixes_main: bool = False
     #: ふつうの merge で、人間が知って「merge してよい」と答えた、main の落ちた実行の番号。
     acknowledged_run: int | None = None
-    #: ふつうの merge で、main の終わった結果が無い・読めないことを知って、人間が答えた（D54 の
-    #: 仮置き 57）。
-    missing_known: bool = False
 
 
 class Row(Enum):
@@ -446,23 +443,14 @@ def _main_state(
     github: GitHub, pull: Pull, main: MainRule, *, checks: Condition, now: datetime
 ) -> Condition:
     """条件 7。"""
-    try:
-        kind, run, head = _main_result(github, now)
-    except Unreadable as exc:
-        if not main.missing_known:
-            raise
-        known = "人間がそれを知って答えたことは、司令塔の申告による"
-        return _condition(7, [], [f"main の終わった結果が無いか、読めない（{exc}）。{known}"])
+    kind, run, head = _main_result(github, now)
     acknowledged = main.acknowledged_run
     state = f"main の全部のテスト: {kind.value}（実行の番号 {run.number}、{run.url}）"
     if kind is not MainCi.FAIL:
         waiting = "いまの main の先頭は結果待ち（最後に終わった結果は落ちでない）"
         return _condition(7, [], [state, waiting] if run.head != head else [state])
     if acknowledged is None:
-        text = "main が直るのを待つ"
-        if main.missing_known:
-            text += "（main の結果が無い・読めないと伝えて受けた答えは、落ちには使えない）"
-        return _condition(7, [Problem(Row.MAIN_FAILED, text)], [state])
+        return _condition(7, [Problem(Row.MAIN_FAILED, "main が直るのを待つ")], [state])
     if acknowledged != run.number:
         text = f"人間が知って答えた落ち（実行の番号 {acknowledged}）と、今の落ちが違う"
         return _condition(7, [Problem(Row.OTHER, text)], [state])

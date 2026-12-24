@@ -741,9 +741,7 @@ def test_the_acknowledgement_covers_only_the_failure_the_human_knew() -> None:
     assert (report.row, failed(report)) == (Row.OTHER, {7})
 
 
-MISSING_KNOWN = MainRule(missing_known=True)
-
-
+@pytest.mark.parametrize("scene", list(Scene))
 @pytest.mark.parametrize(
     "github",
     [
@@ -753,21 +751,16 @@ MISSING_KNOWN = MainRule(missing_known=True)
         FakeGitHub(unreadable=frozenset({"head"})),
     ],
 )
-def test_a_missing_main_result_passes_only_when_the_human_knew(github: FakeGitHub) -> None:
+def test_a_missing_main_result_never_passes(github: FakeGitHub, scene: Scene) -> None:
+    """main の終わった結果が無い・読めないときは、合格にしない（D54 の仮置き 45）。"""
     with pytest.raises(Unreadable):
-        run(github, Scene.ORDINARY)
-    report = run(github, Scene.ORDINARY, MISSING_KNOWN)
-    assert report.row is Row.READY
-    assert any("人間がそれを知って答えた" in note for note in report.conditions[7].notes)
+        run(github, scene)
 
 
-def test_knowing_that_the_result_is_missing_does_not_cover_a_failure() -> None:
-    """当てた時に main の結果を読めて落ちていれば、その落ちは人間が知らない。"""
-    for unreadable in (frozenset[str](), frozenset({"head"})):
-        github = FakeGitHub(runs=BROKEN_MAIN, logs={1: FULL}, unreadable=unreadable)
-        report = run(github, Scene.ORDINARY, MISSING_KNOWN)
-        assert (report.row, failed(report)) == (Row.MAIN_FAILED, {7})
-    assert run(FakeGitHub(), Scene.ORDINARY, MISSING_KNOWN).row is Row.READY
+def test_a_failure_is_read_even_when_the_head_of_main_is_not() -> None:
+    github = FakeGitHub(runs=BROKEN_MAIN, logs={1: FULL}, unreadable=frozenset({"head"}))
+    report = run(github, Scene.ORDINARY)
+    assert (report.row, failed(report)) == (Row.MAIN_FAILED, {7})
 
 
 # --- 当てない PR・読んでいる間の変化・行の順 ---------------------------------------------------
@@ -937,8 +930,6 @@ def test_the_text_output_shows_the_commit_and_the_reasons(
     [
         ["--main-failure-acknowledged", "10"],
         ["--fixes-main", "--main-failure-acknowledged", "10"],
-        ["--main-result-missing-acknowledged"],
-        ["--main-failure-acknowledged", "10", "--main-result-missing-acknowledged"],
     ],
 )
 def test_the_exceptions_of_condition_7_are_exclusive(extra: list[str]) -> None:

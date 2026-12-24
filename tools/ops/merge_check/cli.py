@@ -213,11 +213,7 @@ def _text(data: dict[str, Any], scene: Scene) -> str:
 
 def _check(args: argparse.Namespace, github: GitHub, clock: Callable[[], datetime]) -> int:
     scene: Scene = Scene(args.scene)
-    main_rule = MainRule(
-        fixes_main=args.fixes_main,
-        acknowledged_run=args.main_failure_acknowledged,
-        missing_known=args.main_result_missing_acknowledged,
-    )
+    main_rule = MainRule(args.fixes_main, args.main_failure_acknowledged)
     report: Report | None = None
     row, why = Row.UNREADABLE, ""
     try:
@@ -383,12 +379,6 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="RUN",
         help="人間が知って答えた、main の落ちた実行の番号。司令塔が確かめて渡す（ordinary だけ）",
     )
-    main_rule.add_argument(
-        "--main-result-missing-acknowledged",
-        action="store_true",
-        help="main の終わった結果が無い・読めないことを、人間が知って答えた。司令塔が確かめて渡す"
-        "（ordinary だけ。落ちには使えない）",
-    )
     check.add_argument("--json", action="store_true", help="機械の読む形で出す")
 
     def writer(name: str, text: str) -> argparse.ArgumentParser:
@@ -445,8 +435,7 @@ def main(
         return _line(args)
     github = github or GhClient(_ROOT)
     if args.command == "check":
-        known = args.main_failure_acknowledged is not None or args.main_result_missing_acknowledged
-        if known and args.scene != Scene.ORDINARY.value:
-            parser.error("人間が知って答えたという申告は、ordinary の場面だけで使う")
+        if args.main_failure_acknowledged is not None and args.scene != Scene.ORDINARY.value:
+            parser.error("--main-failure-acknowledged は ordinary の場面だけで使う")
         return _check(args, github, clock)
     return _write(args, github, clock)
