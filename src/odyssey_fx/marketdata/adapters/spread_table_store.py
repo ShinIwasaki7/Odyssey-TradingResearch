@@ -16,16 +16,25 @@
 4. `table.csv` の SHA-256 が manifest の記録と同じ。
 5. `table.csv` の行と識別の材料の分け方・作り方の引数から研究の期間の部分のダイジェストを
    作り直すと、同じ値になる（行が分け方に合わない・同じマスが 2 行あるときも読めない）。
+
+封印の部分を足した後継の版（D50 第6.3.1節の B6。実装 PR 7）も、研究期間の部分は同じ口で読める。
+**この読む口は `sealed/` の下を開かない**（B5。封印の部分を読むのは最終検証の run だけで、
+その口は PR 8）。
+後継の版を書く口（`stage_version`・`publish_version`・`discard_version`）も本モジュールに置く。
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
+import os
+import shutil
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
 from odyssey_fx.common.errors import KernelValueError
+from odyssey_fx.marketdata.domain.errors import SealedSpreadStop
 from odyssey_fx.marketdata.domain.spread_table import (
     IDENTITY_SCHEMA,
     MANIFEST_SCHEMA,
@@ -40,7 +49,13 @@ from odyssey_fx.marketdata.domain.spread_table import (
     version_id,
 )
 
-__all__ = ["load_spread_table"]
+__all__ = [
+    "discard_version",
+    "load_spread_table",
+    "publish_version",
+    "read_recorded_file",
+    "stage_version",
+]
 
 
 class _Refused(Exception):
@@ -186,3 +201,57 @@ def _read_rows(directory: Path, manifest: dict[str, Any], ref: SpreadTableRef) -
     except KernelValueError as error:
         # 理由の文は行の番号と形だけ（値を書かない。決定 P9）。
         raise _Refused(f"the table file of {ref.version_id}: {error}") from None
+
+
+# --- 後継の版を書く口（D50 の実装 PR 7） ----------------------------------------------------
+
+
+def read_recorded_file(directory: Path, record: object) -> bytes:
+    """表の版の置き場のファイルを、manifest の記録（`file` と `sha256`）と照らして読む。"""
+    if not isinstance(record, Mapping):
+        raise SealedSpreadStop("the manifest of the base version lacks a file record")
+    name, expected = record.get("file"), record.get("sha256")
+    if not isinstance(name, str) or Path(name).name != name or not isinstance(expected, str):
+        raise SealedSpreadStop("a file record of the base version is malformed")
+    try:
+        data = (Path(directory) / name).read_bytes()
+    except OSError as error:
+        raise SealedSpreadStop(
+            f"the file {name} of the base version cannot be read ({type(error).__name__})"
+        ) from None
+    if hashlib.sha256(data).hexdigest() != expected:
+        raise SealedSpreadStop(f"the file {name} of the base version differs from its record")
+    return data
+
+
+def stage_version(tables_root: Path, version: str, files: Mapping[str, bytes]) -> Path:
+    """表の版のファイル（相対パス → 中身）を組み立ての途中の置き場に書く（上書きしない）。"""
+    root = Path(tables_root)
+    if (root / version).exists():
+        raise SealedSpreadStop(f"the spread table version {version} already exists")
+    staging = root / f".staging-{version}-{os.getpid()}"
+    staging.mkdir(parents=True, exist_ok=False)
+    try:
+        for relative, body in sorted(files.items()):
+            target = staging / relative
+            if not target.resolve().is_relative_to(staging.resolve()):
+                raise SealedSpreadStop("a file lies outside the version directory")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(body)
+    except BaseException:
+        discard_version(staging)
+        raise
+    return staging
+
+
+def publish_version(staging: Path, final: Path) -> None:
+    """組み立てた置き場を最終の名前に移す。既にあれば失敗（上書きしない）。"""
+    if final.exists():
+        discard_version(staging)
+        raise SealedSpreadStop(f"the spread table version {final.name} already exists")
+    os.rename(staging, final)
+
+
+def discard_version(staging: Path) -> None:
+    """組み立ての途中の置き場を消す（結果を出さないとき）。"""
+    shutil.rmtree(staging, ignore_errors=True)

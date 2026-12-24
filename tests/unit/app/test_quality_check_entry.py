@@ -286,6 +286,9 @@ def _imported_modules(path: Path) -> set[str]:
         "app/swap_sealed.py",
         "marketdata/application/swap_sealed_intake.py",
         "marketdata/adapters/swap_table_store.py",
+        "app/spread_sealed.py",
+        "marketdata/application/spread_sealed_intake.py",
+        "marketdata/adapters/spread_table_store.py",
     ],
 )
 def test_the_quality_path_never_assembles_a_backtest_or_a_strategy(relative: str) -> None:

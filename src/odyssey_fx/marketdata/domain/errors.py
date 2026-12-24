@@ -53,6 +53,7 @@ __all__ = [
     "RefillStoreInconsistent",
     "RefillValidationFailed",
     "SealedBoundaryBar",
+    "SealedSpreadStop",
     "SealedSwapStop",
     "SnapshotAlreadyExists",
     "SnapshotNotApproved",
@@ -90,6 +91,15 @@ class SealedSwapStop(MarketDataError):
     文には検査の番号・合否・種別・識別子・置き場だけを書き、封印の行の値・日付・行番号・形（数字を 9
     に置き換えた文字列）を書かない。値を含みうる他の例外の文は、封印の部分を読んだ後では出さずに、
     この例外（種類と処理の名前だけ）に置き換える（`app.swap_sealed`）。
+    """
+
+
+class SealedSpreadStop(MarketDataError):
+    """幅の表の封印の部分（2024-01-01 以降）の取り込みを止めた（D50 第6.3.1節の B4）。
+
+    文には種別と処理の名前だけを書き、封印の期間の値・日付・行番号・件数・通貨・週を書かない。値を
+    含みうる他の例外の文は、封印の部分を読み始めた後では出さずに、この例外に置き換える
+    （`app.spread_sealed`）。
     """
 
 

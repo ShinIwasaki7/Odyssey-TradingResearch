@@ -600,6 +600,7 @@ def build_parser() -> argparse.ArgumentParser:
     _add_fix_parsers(experiment)
     _add_gate_parsers(top)
     _add_swap_parsers(top)
+    _add_spread_parsers(top)
     return parser
 
 
@@ -790,6 +791,28 @@ def _add_swap_parsers(top: argparse._SubParsersAction[argparse.ArgumentParser]) 
         type=Path,
         default=Path("."),
         help="リポジトリの位置（設定・原ファイル・値の版・閲覧の記録の基点）",
+    )
+
+
+def _add_spread_parsers(top: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
+    """幅の表の封印の部分の取り込みのコマンド（D50 第6.3節・第11節の PR 7）。"""
+    spread = top.add_parser(
+        "spread", help="スプレッドの幅の表の版（封印の部分の取り込み。D50 第6.3節）"
+    ).add_subparsers(dest="spread_command", required=True)
+    accept = spread.add_parser(
+        "accept-sealed",
+        help=(
+            "承認済みの表の版に、封印の 1 分足から作った幅の系列と日数の合否を関所の品質確認の"
+            "許可の下で足した後継の版（確定・未承認）を書く（D50 第6.3節）"
+        ),
+    )
+    accept.set_defaults(command="spread_accept_sealed")
+    accept.add_argument("--base", required=True, help="承認済みの元の表の版の識別子")
+    accept.add_argument(
+        "--repo-root",
+        type=Path,
+        default=Path("."),
+        help="リポジトリの位置（設定・snapshot・表の版・閲覧の記録の基点）",
     )
 
 
@@ -2247,6 +2270,38 @@ def _run_swap_accept_sealed(args: argparse.Namespace, out: _Writer) -> int:
     return _EXIT_OK
 
 
+def _run_spread_accept_sealed(args: argparse.Namespace, out: _Writer) -> int:
+    """幅の表の封印の部分の取り込み（D50 第6.3節。関所の品質確認の許可の下）。
+
+    出力は、ファイルの数・日付の範囲・ハッシュ・識別子と、通貨ごとの合否だけ（第6.3.1節の B4・決定
+    P15）。値・日数・行の数は出さない。終了コードは、後継の版を書けば 0（日数が足りない通貨があって
+    も 0）、始めなかった・途中で止めたときは 1。
+    """
+    # 結線（関所を含む）は使うときだけ読み込む（`_run_swap_accept_sealed` と同じ理由）。
+    from odyssey_fx.app import spread_sealed
+    from odyssey_fx.app.quality_check import QualityCheckRefused
+    from odyssey_fx.marketdata.domain.errors import HoldoutAccessViolation, SealedSpreadStop
+
+    try:
+        result = spread_sealed.accept_sealed_spread(repo_root=args.repo_root, base=args.base)
+    except QualityCheckRefused as refused:
+        out.line(f"封印の部分の取り込みの結果を出さなかった（何も書いていない）: {refused}")
+        return _EXIT_FAILED
+    except (SealedSpreadStop, HoldoutAccessViolation) as stopped:
+        out.line(f"封印の部分の取り込みを止めた（何も書いていない）: {stopped}")
+        return _EXIT_FAILED
+    out.line(f"後継の版を作った（確定・未承認）: {result.version_id}")
+    out.line(f"  元の版: {result.base}")
+    out.line(f"  研究の期間の部分のダイジェスト（元の版と同じ）: {result.research_part_digest}")
+    out.line(f"  品質確認の閲覧の識別子: {result.access_id}（終了の行は「完了」）")
+    out.line(f"  封印の部分: ファイル {result.files}、期間 {result.first} 〜 {result.last}")
+    out.line("  取り込んだ最後の週で終わるときの日数の合否（最終検証の分だけ）:")
+    for symbol, sufficient in sorted(result.sufficient.items()):
+        out.line(f"    {symbol}: {'足りる' if sufficient else '足りない'}")
+    out.line(f"  終わりの週ごとの合否: {result.directory / 'manifest.json'} の sufficiency")
+    return _EXIT_OK
+
+
 def _run_gate_judge_violation(args: argparse.Namespace, out: _Writer) -> int:
     """後から品質確認の条件違反と判定した閲覧を記録する（人間だけが使う管理コマンド）。
 
@@ -2514,6 +2569,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "experiment_fix_show": _run_experiment_fix_show,
         "gate_judge_violation": _run_gate_judge_violation,
         "swap_accept_sealed": _run_swap_accept_sealed,
+        "spread_accept_sealed": _run_spread_accept_sealed,
         "experiment_review": _run_experiment_review,
     }
     try:

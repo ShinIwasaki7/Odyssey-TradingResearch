@@ -29,6 +29,7 @@ from odyssey_fx.app.sealed_intake import (
     require_symbol_spec_matches,
     sealed_config_digest,
 )
+from odyssey_fx.app.spread_sealed import SPREAD_SEALED_TOOL
 from odyssey_fx.app.swap_sealed import SWAP_SEALED_TOOL
 from odyssey_fx.common.symbol import Symbol
 from odyssey_fx.common.time import Interval, UtcTime
@@ -86,12 +87,14 @@ def test_the_two_sealed_definitions_match_the_fixed_files_of_today() -> None:
     }
     # 承認済みの定義は封印の 2 つと研究期間用の 1 つ（D17 の AP。照合は
     # test_research_verify_rules）と、スワップの CSV の封印の部分の受入れの 1 つ（D29 §3.9.4。照合は
-    # tests/unit/app/test_swap_sealed.py）。
+    # tests/unit/app/test_swap_sealed.py）と、幅の系列の封印の部分の取り込みの 1 つ（D50 第6.3節。
+    # 照合は tests/unit/app/test_spread_sealed.py）。
     assert set(definitions) == {
         SEALED_ACCEPT_TOOL,
         SEALED_FINALIZE_TOOL,
         RESEARCH_VERIFY_TOOL,
         SWAP_SEALED_TOOL,
+        SPREAD_SEALED_TOOL,
     }
     digest = sealed_config_digest(ROOT)
     assert definitions[SEALED_ACCEPT_TOOL].config_digest == digest

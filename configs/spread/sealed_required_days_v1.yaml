@@ -1,0 +1,18 @@
+# 封印の期間（2024-01-01 以降）のスプレッドの幅の表の、必要な日数（D50 第5.4節の 2・第6.3.1節の B3。
+# 実装 PR 7 の確認ページ 1 回目の答え 1・2 = A と 2 回目の答え 2 = A）。
+#
+# - 1 つのマス（曜日の種類 × 15 分）の観測のある取引日が required_days 以上なら「足りる」。研究期間の表の
+#   必要な日数（δ = 0.055 で 331 日）は変えない。
+# - required_days は N = z² × p(1 − p) ÷ δ²（切り上げ）と一致しなければ読込で止まる。
+# - purpose: この日数と合否は最終検証の分だけ。前向き検証の日数は、前向き検証のコマンドの設計で決める
+#   （2 回目の答え 5 = A）。
+# - このファイルの SHA-256 は、関所の許可の定義 configs/quality_checks/oanda_spread_sealed_accept.yaml の
+#   config_digest に入る。1 バイトでも変えると関所は許可を出さない（定義も直し、人間が merge で承認し直す）。
+
+schema_version: 1
+decision: D50
+purpose: FINAL_VALIDATION
+required_days: 100
+delta: "1/10"
+z: "2"
+p: "1/2"

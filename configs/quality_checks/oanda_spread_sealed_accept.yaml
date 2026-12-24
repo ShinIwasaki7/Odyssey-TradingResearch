@@ -1,0 +1,25 @@
+# 品質確認の許可の定義（ADR-0036 第4項と同項の 2026-12-24 の注記。人間が PR の merge で承認する。
+# D50 第6.3節の決定 P14・実装 PR 7 の確認ページ 1 回目の答え 6 = A）。
+#
+# 道具: スプレッドの幅の系列の封印の部分（2024-01-01 以降）の取り込み（odyssey-fx spread accept-sealed）。取り込み済みの
+# 封印の区分の MT5 の 1 分足の partition（標準の組。承認済みの snapshot だけ）のスプレッドの列を読み、承認済みの研究期間の
+# 幅の表の版に、封印の部分の系列と日数の合否を足した後継の版（確定・未承認）を書く。
+#
+# - ファイル名（拡張子を除く）は道具の名前と同じ。1 つの道具に承認済みの版は 1 つ。
+# - 確認の種類は受入れ（ACCEPTANCE）のまま。出力の COUNTS はファイルの数だけに使い、行の数・観測の日数・欠けの数は
+#   出さない。区間（INTERVALS）は出さない。
+# - config_digest は固定したファイル（必要な日数の設定 configs/spread/sealed_required_days_v1.yaml・カレンダー
+#   fx_ny17_oanda 版 2 configs/calendars/fx_ny17_oanda_v2.yaml・窓の設定
+#   configs/acquisition/oanda_mt5_m1_sealed_window.yaml）の置き場と SHA-256 の正規化 JSON の SHA-256
+#   （odyssey_fx.app.spread_sealed.spread_sealed_config_digest）。どれか 1 バイトでも変われば関所は許可を出さない
+#   （定義を直して人間が承認し直す）。単体テストで今のファイルと照合する。
+
+schema_version: 1
+tool: {name: oanda_spread_sealed_accept, version: "1"}
+config_digest: 43ffca86faa6fd0831ced155bbbd1479ed58fc513c2942339eae08f26861718e
+datasource: oanda_mt5_m1
+check_kind: ACCEPTANCE
+classes: [HOLDOUT_SINCE_2024, FORWARD_HOLDOUT]
+period: {start: "2024-01-01T00:00:00Z", end: null}
+targets: {kind: PARTITION, symbols: [USDJPY, USDCHF, AUDJPY, EURUSD, EURJPY, GBPJPY, GBPUSD, AUDUSD], timeframes: [1m]}
+output_kinds: [COUNTS, HASHES, PASS_FAIL, TIMES]

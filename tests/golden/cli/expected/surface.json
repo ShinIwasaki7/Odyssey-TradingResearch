@@ -15,7 +15,8 @@
           "evaluate",
           "experiment",
           "gate",
-          "swap"
+          "swap",
+          "spread"
         ]
       },
       "arguments": [],
@@ -2488,6 +2489,70 @@
           "choices": null,
           "metavar": null,
           "help": "リポジトリの位置（設定・原ファイル・値の版・閲覧の記録の基点）"
+        }
+      ],
+      "mutually_exclusive": []
+    },
+    {
+      "path": [
+        "spread"
+      ],
+      "prog": "odyssey-fx spread",
+      "help": "スプレッドの幅の表の版（封印の部分の取り込み。D50 第6.3節）",
+      "description": null,
+      "defaults": {},
+      "subcommands": {
+        "dest": "spread_command",
+        "required": true,
+        "names": [
+          "accept-sealed"
+        ]
+      },
+      "arguments": [],
+      "mutually_exclusive": []
+    },
+    {
+      "path": [
+        "spread",
+        "accept-sealed"
+      ],
+      "prog": "odyssey-fx spread accept-sealed",
+      "help": "承認済みの表の版に、封印の 1 分足から作った幅の系列と日数の合否を関所の品質確認の許可の下で足した後継の版（確定・未承認）を書く（D50 第6.3節）",
+      "description": null,
+      "defaults": {
+        "command": "spread_accept_sealed"
+      },
+      "subcommands": null,
+      "arguments": [
+        {
+          "option_strings": [
+            "--base"
+          ],
+          "dest": "base",
+          "action": "_StoreAction",
+          "required": true,
+          "default": null,
+          "const": null,
+          "type": null,
+          "nargs": null,
+          "choices": null,
+          "metavar": null,
+          "help": "承認済みの元の表の版の識別子"
+        },
+        {
+          "option_strings": [
+            "--repo-root"
+          ],
+          "dest": "repo_root",
+          "action": "_StoreAction",
+          "required": false,
+          "default": "Path('.')",
+          "const": null,
+          "type": "Path",
+          "nargs": null,
+          "choices": null,
+          "metavar": null,
+          "help": "リポジトリの位置（設定・snapshot・表の版・閲覧の記録の基点）"
         }
       ],
       "mutually_exclusive": []

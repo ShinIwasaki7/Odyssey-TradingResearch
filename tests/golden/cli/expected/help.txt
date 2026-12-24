@@ -1,16 +1,17 @@
 ===== odyssey-fx --help =====
-usage: odyssey-fx [-h] {data,run,evaluate,experiment,gate,swap} ...
+usage: odyssey-fx [-h] {data,run,evaluate,experiment,gate,swap,spread} ...
 
 FX 戦略研究基盤のコマンドライン入口（D03 §10）
 
 positional arguments:
-  {data,run,evaluate,experiment,gate,swap}
+  {data,run,evaluate,experiment,gate,swap,spread}
     data                市場データの受入れ・分類・承認
     run                 実験設定から1回の run を実行する（D06 §4.2）
     evaluate            保存済みの run を評価する（D07 §4・§8）
     experiment          実験の記録票を残して run・評価し、別プロセスで再現する（D07 §19〜§21）
     gate                関所の管理コマンド（人間だけが使う。ADR-0035 第3項）
     swap                スワップの値の版（封印の部分の取り込み。D29 §3.9）
+    spread              スプレッドの幅の表の版（封印の部分の取り込み。D50 第6.3節）
 
 options:
   -h, --help            show this help message and exit
@@ -504,3 +505,23 @@ options:
                         元の版を作った原ファイルの取得日
   --repo-root REPO_ROOT
                         リポジトリの位置（設定・原ファイル・値の版・閲覧の記録の基点）
+===== odyssey-fx spread --help =====
+usage: odyssey-fx spread [-h] {accept-sealed} ...
+
+positional arguments:
+  {accept-sealed}
+    accept-sealed  承認済みの表の版に、封印の 1
+                   分足から作った幅の系列と日数の合否を関所の品質確認の許可の下で足した後継の版（確定・未承認）を書く（D50
+                   第6.3節）
+
+options:
+  -h, --help       show this help message and exit
+===== odyssey-fx spread accept-sealed --help =====
+usage: odyssey-fx spread accept-sealed [-h] --base BASE
+                                       [--repo-root REPO_ROOT]
+
+options:
+  -h, --help            show this help message and exit
+  --base BASE           承認済みの元の表の版の識別子
+  --repo-root REPO_ROOT
+                        リポジトリの位置（設定・snapshot・表の版・閲覧の記録の基点）
