@@ -209,10 +209,13 @@ def test_the_narrowing_rules_are_not_read_as_references(tmp_path: Path) -> None:
             "§/ci/more.py": "",
             "§/a.py": "",
             "tests/test_x.py": "",
-            "tests/test_rules.py": "import §.ci.rules\n",
+            # テストを台に配る時間の表。テストの名前が並ぶが、テストへの道筋には数えない。
+            "§/ci/times.tsv": "tests/test_x.py\t1.0\n",
+            "tests/test_rules.py": 'import §.ci.rules\nX = "§/ci/times.tsv"\n',
         },
     )
     assert _reaches(root, "§/a.py") == set()
+    assert _reaches(root, "tests/test_x.py") == {"tests/test_x.py"}
     assert _reaches(root, "§/ci/more.py") == {"tests/test_rules.py"}
 
 
@@ -335,7 +338,8 @@ def test_a_tool_without_tests_is_reached_by_none() -> None:
 
 def test_the_tests_of_the_narrowing_do_not_count_as_tests_of_other_tools(real: ReachGraph) -> None:
     """判定のテストは、見本に挙げる道具を実行しない。届くと数えると、同じ守りが働かなくなる。"""
-    narrowing_tests = {f"tests/unit/tools/test_ci_{name}.py" for name in ("narrowing", "reach")}
+    names = ("narrowing", "reach", "shards")
+    narrowing_tests = {f"tests/unit/tools/test_ci_{name}.py" for name in names}
     assert narrowing_tests <= real.tests
     others = [
         path.relative_to(REPO_ROOT).as_posix()

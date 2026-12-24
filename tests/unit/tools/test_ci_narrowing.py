@@ -1,7 +1,8 @@
 """変更の範囲でテストを絞る規則と、pytest の中の選ぶ仕組み、`ci.yml` の渡し方（D52 第6.3節の 1）。
 
-規則の表（D52 第4.1節）の行のうち、main への push とラベル `ci-full` の行は、`ci.yml` が引数を
-渡さないことで守るので、テストの段の命令を取り出し、偽の `gh`・`uv` を置いて走らせて確かめる。
+規則の表（D52 第4.1節）の行のうち、main への push とラベル `ci-full` の行は、`ci.yml` の
+範囲を決める係が規則を当てないことで守るので、その段の命令を取り出し、偽の `gh`・`uv` を置いて
+走らせて確かめる。テストの台に絞る引数を渡す条件も、同じやり方で確かめる。
 
 道具だけの PR の行（D52 第4.10節）のうち、届くテストの求め方は `test_ci_reach.py` が確かめる。
 
@@ -427,37 +428,47 @@ def test_otherwise_every_test_runs(repo: Path, changed: str | None, option: str 
 # --- `ci.yml` の渡し方（main への push の列と、ラベル `ci-full` の行） -----------------------
 
 
-def _run_ci_step(tmp_path: Path, event: str, branch: str, gh: str) -> tuple[str, list[str]]:
-    """`ci.yml` のテストの段を偽の道具で走らせ、出力と pytest に渡った引数を返す。"""
+#: 偽の `uv` の呼び出し 1 回の終わりの印。
+_END = "== uv =="
+
+
+def _run_ci_step(
+    tmp_path: Path, job: str, name: str, env: dict[str, str], gh: str = ""
+) -> list[list[str]]:
+    """`ci.yml` の段を偽の道具で走らせ、`uv` の呼び出しごとの引数を、呼ばれた順に返す。
+
+    偽の `uv` は、自分の引数を標準出力にも書く（どこへ書き出されたかを確かめるため）。
+    """
     workflow = yaml.safe_load((REPO_ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
-    (step,) = [step for step in workflow["jobs"]["checks"]["steps"] if step["name"] == "pytest"]
-    tools = {"nproc": "echo 4", "gh": gh, "uv": f'printf "%s\\n" "$@" > "{tmp_path}/args"'}
-    for name, body in tools.items():
-        path = tmp_path / name
+    (step,) = [step for step in workflow["jobs"][job]["steps"] if step["name"] == name]
+    calls = tmp_path / "calls"
+    uv = f'printf "%s\\n" "$@" | tee -a "{calls}"; echo "{_END}" >> "{calls}"'
+    tools = {"nproc": "echo 4", "gh": gh, "uv": uv}
+    for tool, body in tools.items():
+        path = tmp_path / tool
         path.write_text(f"#!/bin/bash\n{body}\n", encoding="utf-8")
         path.chmod(0o755)
-    completed = subprocess.run(
+    subprocess.run(
         ["bash", "-e", "-c", step["run"]],
-        env={
-            "PATH": f"{tmp_path}:{os.environ['PATH']}",
-            "GITHUB_EVENT_NAME": event,
-            "GITHUB_REPOSITORY": "owner/repo",
-            "PR_NUMBER": "1",
-            "PR_BRANCH": branch,
-        },
+        env={"PATH": f"{tmp_path}:{os.environ['PATH']}", "RUNNER_TEMP": str(tmp_path), **env},
         capture_output=True,
         text=True,
         check=True,
     )
-    args = (tmp_path / "args").read_text(encoding="utf-8").splitlines()
-    assert args[args.index("pytest") : args.index("pytest") + 5] == [
-        "pytest",
-        "-n",
-        "4",
-        "--dist",
-        "loadfile",
-    ]
-    return completed.stdout, [arg for arg in args if arg.startswith("--narrow")]
+    return [call.splitlines() for call in calls.read_text("utf-8").split(f"{_END}\n")[:-1]]
+
+
+def _run_scope_step(tmp_path: Path, event: str, branch: str, gh: str) -> str:
+    """範囲を決める係の段が、道具に渡した引数。"""
+    env = {
+        "GITHUB_EVENT_NAME": event,
+        "GITHUB_REPOSITORY": "owner/repo",
+        "PR_NUMBER": "1",
+        "PR_BRANCH": branch,
+    }
+    (args,) = _run_ci_step(tmp_path, "scope", "decide", env, gh)
+    assert args[args.index("-m") + 1 : -1] == [f"{TOOLS}.ci.shards", "scope"]
+    return args[-1]
 
 
 @pytest.mark.parametrize(
@@ -470,15 +481,53 @@ def _run_ci_step(tmp_path: Path, event: str, branch: str, gh: str) -> tuple[str,
     ],
 )
 @pytest.mark.parametrize("branch", ["docs/x", "runner/exec"])
-def test_ci_passes_no_argument_when_everything_must_run(
+def test_ci_asks_for_a_full_run_when_everything_must_run(
     tmp_path: Path, event: str, gh: str, message: str, branch: str
 ) -> None:
-    output, narrow = _run_ci_step(tmp_path, event, branch, gh)
-    assert message in output
-    assert narrow == []
+    scope = _run_scope_step(tmp_path, event, branch, gh)
+    assert scope.startswith("--full=")
+    assert message in scope
 
 
 @pytest.mark.parametrize("labels", ["true", "echo other", "echo ci-full-old; echo not-ci-full"])
 def test_ci_passes_the_base_and_the_branch_for_a_pull_request(tmp_path: Path, labels: str) -> None:
-    _, narrow = _run_ci_step(tmp_path, "pull_request", "docs/a b$(x)", labels)
-    assert narrow == ["--narrow-to-changes=HEAD^1:docs/a b$(x)"]
+    scope = _run_scope_step(tmp_path, "pull_request", "docs/a b$(x)", labels)
+    assert scope == "--narrow-to-changes=HEAD^1:docs/a b$(x)"
+
+
+@pytest.mark.parametrize(
+    ("narrow", "passed"),
+    [
+        ("true", ["--narrow-to-changes=HEAD^1:docs/a b$(x)"]),
+        # 範囲を決める係が「絞る」と言わなければ、引数を渡さない（この台のファイルを全部走らせる）
+        ("false", []),
+        ("", []),
+        ("True", []),
+    ],
+)
+def test_a_shard_narrows_only_when_the_scope_job_said_so(
+    tmp_path: Path, narrow: str, passed: list[str]
+) -> None:
+    env = {"NARROW": narrow, "PR_BRANCH": "docs/a b$(x)", "SHARD": "2", "SHARD_COUNT": "3"}
+    _, args = _run_ci_step(tmp_path, "tests", "pytest", env)
+    assert args[args.index("pytest") :] == [
+        *("pytest", "-n", "4", "--dist", "loadfile", "--durations=25", "--file-times"),
+        *passed,
+        f"@{tmp_path}/files.txt",
+    ]
+
+
+@pytest.mark.parametrize(("shard", "count"), [("2", "3"), ("1", "1")])
+def test_a_shard_lists_its_own_files_before_running_them(
+    tmp_path: Path, shard: str, count: str
+) -> None:
+    """番号か台数が固定の値になると、どの台も走らせないテストが出ても CI は合格になる。"""
+    env = {"NARROW": "false", "PR_BRANCH": "feat/x", "SHARD": shard, "SHARD_COUNT": count}
+    listing, running = _run_ci_step(tmp_path, "tests", "pytest", env)
+    assert listing == [
+        *("run", "--frozen", "python", "-m", f"{TOOLS}.ci.shards", "files"),
+        *("--shard", shard, "--count", count),
+    ]
+    # 作った一覧が、そのまま pytest に渡るファイルになる。
+    assert (tmp_path / "files.txt").read_text(encoding="utf-8").splitlines() == listing
+    assert running[-1] == f"@{tmp_path}/files.txt"

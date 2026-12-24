@@ -24,7 +24,8 @@ from pathlib import Path
 
 import pytest
 
-from tools.ci.narrowing import Decision, changed_paths, is_selected, plan
+from tools.ci.file_times import FileTimes
+from tools.ci.narrowing import Decision, changed_paths, describe, is_selected, plan
 from tools.ci.repo_inputs import MARKER, ReadRecorder, undeclared
 
 _ROOT = Path(__file__).parent
@@ -32,6 +33,7 @@ _RECORDER = ReadRecorder(str(_ROOT))
 _RECORDER.install()
 
 _NARROW_OPTION = "--narrow-to-changes"
+_TIMES_OPTION = "--file-times"
 _DECISION = pytest.StashKey[Decision]()
 _CHANGED = pytest.StashKey[tuple[str, ...]]()
 _SECONDS = pytest.StashKey[float]()
@@ -115,6 +117,11 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         metavar="BASE:BRANCH",
         help="BASE と HEAD の差分と PR の枝の名前から、走らせるテストを選ぶ（D52 第4.1節）",
     )
+    parser.addoption(
+        _TIMES_OPTION,
+        action="store_true",
+        help="テストファイルごとの秒を、終わりに出す（D52 第3.5.4節）",
+    )
 
 
 #: 主のプロセスが決めたことを、並列の実行の働き手に渡すときの名前。
@@ -122,6 +129,8 @@ _HANDED = "odyssey_narrowing"
 
 
 def pytest_configure(config: pytest.Config) -> None:
+    if config.getoption(_TIMES_OPTION) and not hasattr(config, "workerinput"):
+        config.pluginmanager.register(FileTimes())
     handed = getattr(config, "workerinput", {}).get(_HANDED)
     if handed is not None:
         narrow, reason, unrelated, paths = handed
@@ -156,10 +165,9 @@ def pytest_configure_node(node: object) -> None:
 
 def pytest_report_header(config: pytest.Config) -> str | list[str]:
     decision = config.stash[_DECISION]
+    line = describe(decision, len(config.stash[_CHANGED]))
     if not decision.narrow:
-        return f"テストの範囲: 全部の実行（理由: {decision.reason}）"
-    count = len(config.stash[_CHANGED])
-    line = f"テストの範囲: 絞った実行（理由: {decision.reason}。変更のパス {count} 件）"
+        return line
     seconds = config.stash.get(_SECONDS, None)
     # 並列の実行の働き手は求めていないので、時間を持たない。
     if decision.unrelated is None or seconds is None:
