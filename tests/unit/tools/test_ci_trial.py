@@ -2,5 +2,4 @@
 
 
 def test_x() -> None:
-    value: int = "x"
-    assert value
+    raise AssertionError("試しの落ち")
