@@ -67,6 +67,7 @@ from tools.ops.research_runner.ports import (
 from tools.ops.research_runner.reasons import (
     REPRO_CONFLICT,
     REPRO_ENV,
+    REPRO_REDO,
     Action,
     options_for,
 )
@@ -284,7 +285,7 @@ def test_a_failed_check_before_launch_stops_without_running(rig: Rig, how: str) 
     card = rig.card(CARD_ID)
     assert _reasons(rig) == ["REPRO_ENV_MISMATCH"] and card["phase"] == "C13"
     assert said in card["reasons"][0]["detail"]
-    assert card["reasons"][0]["variant"] is None  # 2 本目の PR でも答え 3 を足さない印
+    assert card["reasons"][0]["variant"] is None  # 答え 3 を足さない印
     assert card["repro"] is None and card["reservations"] == [] and not _spawns(rig)
     assert card["checks"]["repro_wanted"] is True and not _tree(rig).exists()
     body = rig.world.issue_for("REPRO_ENV_MISMATCH").body
@@ -365,12 +366,13 @@ def test_a_verdict_in_the_report_stops_the_card_without_a_retry(
     reason = "REPRO_ENV_MISMATCH" if verdict == ENV else "REPRO_MISMATCH"
     assert _reasons(rig) == [reason]
     assert card["repro"] == (None if verdict == ENV else "MISMATCH")
-    assert card["reasons"][0]["variant"] == (REPRO_ENV if verdict == ENV else None)
+    assert card["reasons"][0]["variant"] == (REPRO_REDO if verdict == ENV else None)
     assert len(_spawns(rig)) == 1 and card["reservations"] == []
     assert card["checks"]["repro_wanted"] is True  # 待っている印は消さない
     body = rig.world.issue_for(reason).body
     assert verdict in body and f"{BASE}/reproduction.json" in body
-    assert "\n2. " in body and "\n3. " not in body  # 1 本目の PR の答えは 2 つだけ
+    assert "\n2. " in body
+    assert ("\n3. " in body) is (verdict == ENV)  # やり直しは環境違いだけ（決定 4・8）
     assert not _tree(rig).exists()
 
 
@@ -472,7 +474,7 @@ def test_ending_an_environment_stop_ends_the_card(rig: Rig) -> None:
     rig.step()
     _end(rig, 6, ENV)
     rig.step()
-    rig.world.answer(rig.world.issue_for("REPRO_ENV_MISMATCH").number, "3")  # 今は無い答え
+    rig.world.answer(rig.world.issue_for("REPRO_ENV_MISMATCH").number, "4")  # 無い答え
     rig.step()
     assert _reasons(rig) == ["REPRO_ENV_MISMATCH"] and len(_spawns(rig)) == 1
     rig.world.answer(rig.world.issue_for("REPRO_ENV_MISMATCH").number, "2")
@@ -528,10 +530,11 @@ def test_a_verdict_in_the_store_stops_the_aws_card_without_a_retry(
     reason = "REPRO_ENV_MISMATCH" if verdict == ENV else "REPRO_MISMATCH"
     assert world.reasons() == [reason]
     assert card["repro"] == (None if verdict == ENV else "MISMATCH")
-    assert card["reasons"][0]["variant"] == (REPRO_ENV if verdict == ENV else None)
+    assert card["reasons"][0]["variant"] == (REPRO_REDO if verdict == ENV else None)
     assert _launched_jobs(world) == [FIRST_JOB] and card["reservations"] == []
     body = world.rig.world.issue_for(reason).body
-    assert verdict in body and f"{BASE}/reproduction.json" in body and "\n3. " not in body
+    assert verdict in body and f"{BASE}/reproduction.json" in body
+    assert ("\n3. " in body) is (verdict == ENV)
 
 
 @pytest.mark.parametrize("how", ["1", "lost", "failed"])
@@ -1789,7 +1792,7 @@ def test_taking_the_first_result_reads_it_like_any_other(
     card = world.rig.card(CARD_ID)
     assert world.reasons() == reasons and card["repro"] == repro
     if reasons == ["REPRO_ENV_MISMATCH"]:
-        assert card["reasons"][0]["variant"] == REPRO_ENV
+        assert card["reasons"][0]["variant"] == REPRO_REDO
     assert "repro_wanted" not in card["checks"] and card["reservations"] == []
     assert _launched_jobs(world) == [FIRST_JOB]
 
@@ -1852,12 +1855,14 @@ def test_the_new_explanation_is_used_only_for_new_issues(tmp_path: Path) -> None
     assert _runner_comments(world) == []  # 開いている issue には書き足さない
 
 
-def test_the_environment_stop_has_two_answers_with_and_without_the_mark() -> None:
-    for variant in (None, REPRO_ENV):
-        options = options_for("REPRO_ENV_MISMATCH", variant=variant)
-        assert [option.action for option in options] == [
-            option.action for option in options_for("REPRO_MISMATCH")
-        ]
+def test_only_the_redo_mark_adds_the_third_answer() -> None:
+    for identifier in ("REPRO_ENV_MISMATCH", "REPRO_MISMATCH"):
+        plain = options_for(identifier)
+        assert len(plain) == 2 and options_for(identifier, variant=REPRO_ENV) == plain
+        redo = options_for(identifier, variant=REPRO_REDO)
+        assert redo[:2] == plain and [option.action for option in redo[2:]] == [Action.REDO_REPRO]
+    for identifier in ("VERSION_DIR_CONFLICT", "TOOL_FAILURE"):  # ほかの理由には足さない
+        assert options_for(identifier, variant=REPRO_REDO) == options_for(identifier)
 
 
 # --- 実行用の作業木の早送り（D56 §4.2・§7.2） -----
