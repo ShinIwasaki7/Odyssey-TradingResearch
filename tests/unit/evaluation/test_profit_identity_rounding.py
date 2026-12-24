@@ -278,6 +278,16 @@ def test_t3_the_allowed_gap_follows_the_formula() -> None:
     assert path_module.allowed_rounding_gap(INITIAL, profits) == decimal_from_str("1.55E-18")
 
 
+def test_t3_the_scale_counts_the_size_of_every_profit() -> None:
+    """規模は、初めの残高に損益の絶対値を 1 件ずつ足した物（D57 §3.1）。
+
+    規模 4,100 万円で最後の桁は 10^-19、許す差は 5 × 3 × 10^-19。初めの残高だけ、または絶対値を
+    取らない和なら規模は 100 万円のままで、許す差は 10 分の 1 になる。
+    """
+    profits = [_yen("20000000"), _yen("-20000000")]
+    assert path_module.allowed_rounding_gap(INITIAL, profits) == decimal_from_str("1.5E-18")
+
+
 def test_t3_nothing_is_allowed_when_the_scale_is_zero() -> None:
     """残高も損益も 0 なら丸めは起きないので、差を許さない（実装 PR の仮置き 1）。"""
     assert path_module.allowed_rounding_gap(ZERO, []) == 0
