@@ -8,7 +8,8 @@
 手順（fail-closed。ADR-0036 第7項）:
 
 1. **読む前の照合**（封印の partition を 1 つも開かない）: 元の版が承認済みで封印の部分が未取り込
-   み、元の版を作った道具が数え方を比べ済みの物で、分け方が全期間 1 つ、補正が決定どおりの形（倍
+   み、元の版を作った道具と共通のコードの組が数え方を比べ済みの物で、
+   分け方が全期間 1 つ、補正が決定どおりの形（倍
    率・全体で 1 つ・通貨ごと）で補正の値のファイルのハッシュが合う、銘柄の設定が元の版を作ったとき
    と同じ、標準の組の承認済みの partition が封印の期間の最初の週から 8 通貨で抜けなくそろう。
 2. **許可**: 許可の定義 `oanda_spread_sealed_accept` の下で、閲覧の記録の開始の行を書いてから読む。
@@ -105,6 +106,7 @@ __all__ = [
     "SealedSpreadAccepted",
     "SpreadSealedRefused",
     "accept_sealed_spread",
+    "research_code_digest",
     "spread_sealed_config_digest",
 ]
 
@@ -113,11 +115,13 @@ __all__ = [
 #: 許可の定義も直す（D50 第6.3.1節）。
 #: 規則のコードのハッシュは tests/unit/app/test_spread_sealed_rules.py が固定する。
 SPREAD_SEALED_TOOL: Final = ToolRef(name="oanda_spread_sealed_accept", version="1")
-#: 数え方を比べ済みの、研究期間の表の道具（`tools/survey/spread_table.py`）の SHA-256。
-#: 元の表の版を作った道具がこの中に無ければ、封印を読む前に止める（確認ページ 5 回目の
-#: 答え 2 = A）。直し方の決まりは tests/unit/app/test_spread_sealed_rules.py と D50 第6.3.1節。
+#: 数え方を比べ済みの、研究期間の表の道具（`tools/survey/spread_table.py`）と、値を決める共通の
+#: コード 7 ファイルの組。1 つの組を 1 つのハッシュ（`research_code_digest`）で書く。元の表の版を
+#: 作った組がこの中に無ければ、封印を読む前に止める（PR 7 の確認ページ 5 回目の答え 2 = A と、
+#: 「表の記録に共通のコードを残すか」の答え = A）。組の中身のハッシュと直し方の決まりは
+#: tests/unit/app/test_spread_sealed_rules.py と D50 第6.3.1節。
 COMPARED_RESEARCH_TOOLS: Final = frozenset(
-    {"5de87d61b364740763c9edc97a9c89bf0cc04cf76b058d3de776b660d41fa40f"}
+    {"a0a50e012dd8beb06661868371326b9a468460b6982fe714950c0e4c85252d19"}
 )
 #: 封印の期間のカレンダー（`fx_ny17_oanda` 版 2。確認ページ 1 回目の軽い a）。
 SPREAD_SEALED_CALENDAR_PATH: Final = Path("configs") / "calendars" / "fx_ny17_oanda_v2.yaml"
@@ -199,6 +203,21 @@ def spread_sealed_config_digest(repo_root: Path) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
+def research_code_digest(inputs: Mapping[str, Any]) -> str | None:
+    """表の版の記録（識別の材料の `inputs`）の、道具と共通のコードのハッシュを 1 つにまとめた値。
+
+    ファイルの名前もハッシュに入るので、ファイルが 1 つ増えても減っても別の値になる。共通のコードの
+    記録が無い（残す前の道具で作った）か、形が違えば `None`。
+    """
+    tool, shared = inputs.get("tool_sha256"), inputs.get("shared_code_sha256")
+    if not isinstance(tool, str) or not isinstance(shared, dict) or not shared:
+        return None
+    text = json.dumps(
+        {"tool_sha256": tool, "shared_code_sha256": shared}, sort_keys=True, separators=(",", ":")
+    )
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
 def _load_base(tables_root: Path, base: str) -> _Base:
     """元の版（承認済み・封印の部分は未取り込み）と補正の値を、ハッシュを確かめて読む。"""
     directory = tables_root / base
@@ -223,10 +242,10 @@ def _load_base(tables_root: Path, base: str) -> _Base:
         )
     if set(table.symbols) != set(_SYMBOLS):
         raise SpreadSealedRefused("元の表の版が 8 通貨をちょうど持っていない")
-    if identity.get("inputs", {}).get("tool_sha256") not in COMPARED_RESEARCH_TOOLS:
+    if research_code_digest(identity.get("inputs", {})) not in COMPARED_RESEARCH_TOOLS:
         raise SpreadSealedRefused(
-            "元の表の版を作った道具が、数え方を比べ済みの道具と違う。封印の期間の数え方が研究期間と"
-            "同じと言えないので止めた（D50 第6.3.1節の B3）"
+            "元の表の版を作った道具か共通のコードが、数え方を比べ済みの組と違う（記録が無いときも"
+            "含む）。封印の期間の数え方が研究期間と同じと言えないので止めた（D50 第6.3.1節の B3）"
         )
     if any(partition.period_split != "all" for partition in table.partitions.values()):
         raise SpreadSealedRefused(

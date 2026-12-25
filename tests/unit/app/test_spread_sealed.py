@@ -373,6 +373,9 @@ def test_unapproved_and_candidate_set_partitions_are_not_used(
     [
         "unapproved",
         "other_tool",
+        *(f"other_shared:{name}" for name in research_tool.SHARED_CODE),
+        "no_shared_code",
+        "one_shared_file_missing",
         "year",
         "form",
         "own_missing",
@@ -389,9 +392,21 @@ def test_an_unusable_base_is_refused_before_reading(
         base = write_base(repo.root, approved=False)
     elif case == "other_tool":
         # 研究期間の道具を直した後に残っている、直す前の道具で作った表の版（人工）。
-        tool = repo.root / "another_tool.py"
-        tool.write_text("# 数え方の違う道具（作り話）\n", encoding="utf-8")
-        base = write_base(repo.root, research_tool=tool)
+        base = write_base(repo.root, code={**research_tool.code_hashes(), "tool_sha256": "a" * 64})
+    elif case.startswith("other_shared:"):
+        # 道具は同じで、値を決める共通のコードの 1 つだけが違うときに作った表の版（人工）。
+        code = research_tool.code_hashes()
+        code["shared_code_sha256"][case.removeprefix("other_shared:")] = "a" * 64
+        base = write_base(repo.root, code=code)
+    elif case == "no_shared_code":
+        # 共通のコードを記録に残す前の道具の形（人工）。
+        base = write_base(
+            repo.root, code={"tool_sha256": research_tool.code_hashes()["tool_sha256"]}
+        )
+    elif case == "one_shared_file_missing":
+        code = research_tool.code_hashes()
+        code["shared_code_sha256"].popitem()
+        base = write_base(repo.root, code=code)
     elif case == "year":
         base = write_base(repo.root, split="year")
     elif case == "form":
