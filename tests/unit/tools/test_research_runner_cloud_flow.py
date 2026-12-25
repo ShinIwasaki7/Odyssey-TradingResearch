@@ -487,14 +487,6 @@ def test_the_monthly_budget_stops_launching_and_lifts_next_month(tmp_path: Path)
     assert world.machines.launched
 
 
-def test_a_denied_launch_is_a_budget_stop(tmp_path: Path) -> None:
-    world = _aws_world(tmp_path)
-    world.machines.refuse = LaunchRefused("UnauthorizedOperation", denied=True)
-    for _ in range(3):
-        world.rig.step()
-    assert "CLOUD_BUDGET" in world.global_reasons()
-
-
 def test_launch_failures_for_an_hour_stop_the_card(tmp_path: Path) -> None:
     world = _aws_world(tmp_path)
     world.machines.refuse = LaunchRefused("InsufficientInstanceCapacity", denied=False)

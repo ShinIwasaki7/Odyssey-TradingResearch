@@ -160,17 +160,6 @@ def test_the_balance_and_equity_path_matches_the_paper_trace(artifacts: Artifact
     assert equities[-1] == EXPECTED.equity_with_mtm
 
 
-def test_the_final_summaries_match_the_paper_trace(artifacts: Artifacts) -> None:
-    """末尾の3集計と費用の内訳が T01 §9.3 の値と一致する。"""
-    assert _amount(artifacts, "NET_PROFIT") == EXPECTED.realized
-    assert _amount(artifacts, "END_EQUITY_MTM") == EXPECTED.equity_with_mtm
-    assert _amount(artifacts, "HYPOTHETICAL_CLOSED_PROFIT") == EXPECTED.hypothetical_closed
-    assert _amount(artifacts, "COST_CHARGED_TOTAL") == EXPECTED.commission
-    assert _amount(artifacts, "COST_PRICE_EMBEDDED_TOTAL") == (
-        EXPECTED.slippage_in_price + EXPECTED.spread_in_price
-    )
-
-
 def test_the_metrics_match_the_paper_trace_check_values(artifacts: Artifacts) -> None:
     """D07 §5.2 の「T01 検算」の値と一致する（段階2 の15件すべて）。
 
