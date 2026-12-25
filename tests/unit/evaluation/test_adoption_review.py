@@ -67,7 +67,13 @@ from tests.fixtures.evaluation.adoption_review import (
     rules_ref,
     trade,
 )
-from tests.fixtures.evaluation.trial_ledger import chain, experiment_id, finished, started
+from tests.fixtures.evaluation.trial_ledger import (
+    chain,
+    experiment_id,
+    finished,
+    screening_started,
+    started,
+)
 
 _POLICY = PolicyRef(policy_kind="research", policy_id="research", version=3, digest=digest("p3"))
 _REGISTRY = (
@@ -260,6 +266,27 @@ def _derived(name: str, source: TrialLedgerEntry) -> TrialLedgerEntry:
             note_digest=None,
         ),
     )
+
+
+def test_the_ledger_tally_counts_a_screening_only_as_the_same_strategy() -> None:
+    """前さばきの行は L5（同じ戦略の実行）だけに 1 件入る（D46 第6.3節の 6、決定 D46-Q6）。
+
+    系譜を持たないので L1・L2 に、見た区間が重ならないので L3・L4 に入らない。L4 は割り引いた
+    指標の試行の数なので、前さばきで割り引きは変わらない。
+    """
+    candidate = _with_policy(started("card", purpose=StandardPurpose.STANDARD))
+    first_train = Interval(
+        start=UtcTime.parse("2013-01-08T22:00:00Z"),
+        end=candidate.validation_intervals[0].start,
+    )
+    before = replace(screening_started("card"), validation_intervals=(first_train,))
+    after = replace(screening_started("card", 2), validation_intervals=(first_train,))
+    alone = chain([candidate])
+    lines = chain([before, candidate, after])
+    without = ledger_tally(alone, alone[0])
+    assert without.same_strategy_executions == 1
+    # 候補より後に当てた前さばきの分も入る（審査の時点の台帳の全行で数える）。
+    assert ledger_tally(lines, lines[1]) == replace(without, same_strategy_executions=3)
 
 
 def test_the_ledger_tally_counts_the_whole_lineage_and_the_whole_ledger() -> None:

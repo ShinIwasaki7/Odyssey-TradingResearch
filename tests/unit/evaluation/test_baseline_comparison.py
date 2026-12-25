@@ -37,6 +37,7 @@ from odyssey_fx.evaluation.domain.baseline_comparison import (
     pearson_correlation,
 )
 from odyssey_fx.evaluation.domain.metrics import MetricId, MetricUnavailableReason
+from odyssey_fx.evaluation.domain.search import LEDGER_BASELINE_PREFIX
 from odyssey_fx.evaluation.domain.variant import Variant
 
 D = Decimal
@@ -249,5 +250,6 @@ def test_a_report_not_in_canonical_form_is_refused(tmp_path: Path) -> None:
 def test_the_baseline_experiment_prefix_matches_the_prereg_tool() -> None:
     from tools.ops.baselines.prereg import EXPERIMENT_PREFIX
 
+    assert EXPERIMENT_PREFIX == LEDGER_BASELINE_PREFIX  # 試行台帳の行の種類（D46 第6.3節）
     assert is_baseline_experiment(f"{EXPERIMENT_PREFIX}x")
     assert not is_baseline_experiment("c_20261218_card")

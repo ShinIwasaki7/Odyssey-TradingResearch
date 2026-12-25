@@ -242,6 +242,7 @@ from tools.ops.research_runner.ledger_rows import (
     has_consumption_row,
     review_result,
     review_row_count,
+    screening_experiments,
     start_row_count,
 )
 from tools.ops.research_runner.main_ci import (
@@ -6158,6 +6159,7 @@ class Runner:
             if request in state.exec_queue:
                 state.exec_queue.remove(request)
             return
+        self._request_screening_rows(ctx)
         while state.exec_queue:
             request = state.exec_queue[0]
             card = ctx.cards.get(str(request["card"]))
@@ -6177,6 +6179,51 @@ class Runner:
             self._exec_merged(ctx, card, request)
             self._advance(ctx, card)
         self._retry_left_ledger(ctx)
+
+    def _request_screening_rows(self, ctx: _Context) -> None:
+        """前さばきの行がまだ git に無く、走っている重い処理が無いとき、すぐ「台帳の行だけ」の実行
+        記録を頼む（決定 D46-R4。D46 第6.3節）。
+
+        走っている処理があるときは、いまの道（起動の前の確かめ `_exec_ready` と S3 の台帳の写し
+        `_ledger_mirror`）が頼む。何も走っていないと誰も頼まず、未送信の行のために次の起動が待ち
+        続けるので、ここで頼む。前さばきの行が無いときは何もしない（ほかの行の送り方は変えない）。
+
+        頼む相手のカードは、行の実験のカード（取り出した順でいちばん新しいもの）。状態に無ければ
+        （後から当てた分で、実行器がそのカードを知らないとき）いちばん新しいカード。
+        """
+        state, git = ctx.state, self.ports.git
+        if (
+            state.exec_queue
+            or state.find_reason("LEDGER_CHECK_FAILED") is not None
+            or self._heavy_cards(ctx)
+            or not self._ledger_quiet()
+            or TRIAL_LEDGER not in git.exec_dirty_paths()
+        ):
+            return
+        local = self._exec_file(TRIAL_LEDGER) or b""
+        committed = git.snapshot(git.exec_head()).read(TRIAL_LEDGER) or b""
+        if not local.startswith(committed):
+            return  # 追記だけでない: 台帳の確かめと CI の検査に任せる（ここでは送らない）
+        names = screening_experiments(local[len(committed) :])
+        if not names:
+            return
+        cards = self._ordered(ctx)
+        card = next((item for item in reversed(cards) if item.experiment in names), None)
+        if card is None and cards:
+            card = cards[-1]
+        if card is None:
+            ctx.notes.append("前さばきの台帳の行を送れない（実行器の知っているカードが無い）")
+            return
+        self._request_exec(ctx, card, "ledger")
+
+    def _heavy_cards(self, ctx: _Context) -> list[CardState]:
+        """重い処理が走っているカード（run の実行中・一時停止と、枠を使う処理を持つカード）。"""
+        return [
+            card
+            for card in ctx.cards.values()
+            if _phase(card) in {CardPhase.C4, CardPhase.C5}
+            or any(int(proc.get("slots", 0) or 0) for proc in card.procs.values())
+        ]
 
     def _retry_left_ledger(self, ctx: _Context) -> None:
         """全体の `LEDGER_CHECK_FAILED` だけが残った（カードを終えた。D25 §4.7 の表の 3）: 毎回
@@ -6570,12 +6617,7 @@ class Runner:
             # 実行記録のコミットか送信の途中: 先頭を早送りしない（送信待ちのコミットを見失わない）。
             return False
         dirty = [path for path in git.exec_dirty_paths() if path in _LEDGER_FILES]
-        running = [
-            card
-            for card in ctx.cards.values()
-            if _phase(card) in {CardPhase.C4, CardPhase.C5}
-            or any(int(proc.get("slots", 0) or 0) for proc in card.procs.values())
-        ]
+        running = self._heavy_cards(ctx)
         if dirty:
             # 1 本目の開始の行をコミットし、開始の行だけの実行記録の PR を出す
             # （D25 §4.4 の (ii)〜(iv)）。

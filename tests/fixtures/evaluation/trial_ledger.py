@@ -37,13 +37,16 @@ from odyssey_fx.evaluation.application.ports import TrialLedgerContents
 from odyssey_fx.evaluation.domain.experiment import ExperimentStatus
 from odyssey_fx.evaluation.domain.search import (
     TRIAL_LEDGER_SCHEMA_VERSION,
+    TRIAL_LEDGER_SCHEMA_VERSION_2,
     ComparisonBasis,
     EvidenceAxis,
     LedgerResults,
+    LedgerRowKind,
     ProfitabilityAxis,
     SearchVerdict,
     StandardPurpose,
     TrialLedgerEntry,
+    TrialLedgerEntryV3,
     TrialLedgerEvent,
     TrialLedgerLine,
     VariantLedgerResult,
@@ -58,7 +61,9 @@ __all__ = [
     "experiment_id",
     "finished",
     "ledger_path",
+    "screening_started",
     "started",
+    "version_2",
     "with_nonce",
     "write_ledger",
 ]
@@ -116,9 +121,9 @@ def started(
     *,
     nonce: str = "0" * 32,
     purpose: StandardPurpose = StandardPurpose.MECHANISM_CHECK,
-) -> TrialLedgerEntry:
-    """開始の行（`name` ごとに別の実験）。"""
-    return TrialLedgerEntry(
+) -> TrialLedgerEntryV3:
+    """開始の行（`name` ごとに別の実験。いま書く形 = 形式版 3 の探索の行）。"""
+    return TrialLedgerEntryV3(
         schema_version=TRIAL_LEDGER_SCHEMA_VERSION,
         event=TrialLedgerEvent.STARTED,
         experiment_id=experiment_id(name),
@@ -143,7 +148,26 @@ def started(
         verdict=None,
         frequency_class=None,
         results=None,
+        kind=LedgerRowKind.SEARCH,
+        screening_result=None,
+        screening_artifact_digest=None,
     )
+
+
+def screening_started(name: str = "a", execution: int = 1) -> TrialLedgerEntryV3:
+    """前さばきの開始の行（本番の実験 `exp_<name>` の前さばき。識別子は本番と別）。"""
+    return replace(
+        started(name, execution),
+        experiment_id=experiment_id(f"screening {name}"),
+        experiment_name=f"screening_exp_{name}",
+        kind=LedgerRowKind.SCREENING,
+    )
+
+
+def version_2(entry: TrialLedgerEntry) -> TrialLedgerEntry:
+    """同じ中身の形式版 2 の行（もう書いてある行の形。種類と前さばきの欄が無い）。"""
+    values = {name: getattr(entry, name) for name in TrialLedgerEntry.__dataclass_fields__}
+    return TrialLedgerEntry(**{**values, "schema_version": TRIAL_LEDGER_SCHEMA_VERSION_2})
 
 
 def finished(

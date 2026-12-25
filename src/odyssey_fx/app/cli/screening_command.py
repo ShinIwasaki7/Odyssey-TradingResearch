@@ -97,7 +97,11 @@ def _notice(text: str) -> None:
 
 
 def run_experiment_screen(args: argparse.Namespace, out: _Lines) -> int:
-    """前さばきを走らせて成果物を書く。成果物が既にあれば何も走らせずに終了コード 1。"""
+    """前さばきを走らせて成果物と試行台帳の行を書く。成果物が既にあれば何も走らせずに終了コード 1。
+
+    試行台帳の行を書けないとき（`TrialLedgerStop`）は `app.cli.main` が終了コード 1 にする
+    （前さばきの失敗。D46 第6.3節の決定 D46-Q8・D46-R5）。
+    """
     if experiment_schema_version(args.experiment) != 2:
         raise ConfigError(
             f"{args.experiment}: `experiment screen` は書式 v2 の実験設定だけを受ける"
@@ -132,6 +136,8 @@ def run_experiment_screen(args: argparse.Namespace, out: _Lines) -> int:
         out.line("状態: 出せない（理由は screening.json と screening.md）")
     else:
         out.line(f"状態: 出せた（分類: {result.verdict.value}）")
+    if outcome.ledger_execution is not None:
+        out.line(f"試行台帳の実行番号: {outcome.ledger_execution}")
     out.line(f"成果物: {outcome.json_path}")
     out.line(f"表示: {outcome.markdown_path}")
     _notice(

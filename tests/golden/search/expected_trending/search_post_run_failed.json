@@ -18,7 +18,7 @@
     "search/candidate/units/f1_TRAIN_t0.start.json": "f838ab3f500fdd7db3357600195604d9f31cf338d8e459069b0e86877ea49779",
     "search/candidate/units/f1_TRAIN_t1.json": "2ed6e24fcfa09507a08fd1810440e9d8f663143bd4b38e7de58a59f120f2b2a5",
     "search/candidate/units/f1_TRAIN_t1.start.json": "4314bc449d6cb52980c7f5006c7dd79fae1744f2b5277b7b204fc0cd296f9a83",
-    "search/ledger_execution.json": "bd9d670665cfbe8907e89b0f017ee91d1b3bd9d679becd28e2d9192665c79b1b",
+    "search/ledger_execution.json": "465b49f6123a81b477035d86cc192bc4c3ea6a0bff353dddf5ba6876b3b1fb19",
     "search/standard/selection_f0.json": "3c178eb45888311d258dd0cc45016dc25d3f98b7ede287848b98eb92525efe86",
     "search/standard/selection_f1.json": "dd8c5ce5a308964ea1622d1e8ec27e2069f6afa1b82d828e1401ad3661fb30f7",
     "search/standard/trial_metrics.parquet": "4379c3d0f3af110bd19788a6b126946dad5bc4485ca96b08ae489e204b95b49d",
@@ -34,5 +34,5 @@
     "search/trade_diagnostics_candidate.json": "f1d9289905cd2bb08472b06a9822c94130f111d9d469b7daa1d22db7c639d6ae",
     "search/trade_diagnostics_standard.json": "79d31ae9cb3e0ba8884da15111e30989d97d5d2536bd0c7a5d1c577ce937ff3e"
   },
-  "trial_ledger": "859160a5a25355bb98d4b3c2eb0d48b294e0d8ba38779a37cedc04c0e823b7b9"
+  "trial_ledger": "2c9dc88f6e627a821efba3d96e3d3564246c61804872a7192a5c61fde9f45b52"
 }

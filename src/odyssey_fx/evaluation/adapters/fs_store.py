@@ -214,6 +214,7 @@ from odyssey_fx.evaluation.domain.research_policy import (
     PolicyCheckStage,
 )
 from odyssey_fx.evaluation.domain.search import (
+    TRIAL_LEDGER_SCHEMA_VERSION,
     AggregateCondition,
     CandidateStatus,
     ChangeKind,
@@ -235,6 +236,7 @@ from odyssey_fx.evaluation.domain.search import (
     FrequencyAssessment,
     FrequencyClass,
     LedgerResults,
+    LedgerRowKind,
     Lineage,
     LineageSource,
     LossConcentrationDetail,
@@ -252,6 +254,7 @@ from odyssey_fx.evaluation.domain.search import (
     PathRuleV5,
     ProfitabilityAxis,
     ProfitFactorResult,
+    ScreeningLedgerResult,
     SearchOutcome,
     SearchPlan,
     SearchPlanKind,
@@ -266,6 +269,7 @@ from odyssey_fx.evaluation.domain.search import (
     TrialLedgerBinding,
     TrialLedgerDefect,
     TrialLedgerEntry,
+    TrialLedgerEntryV3,
     TrialLedgerEvent,
     TrialLedgerLine,
     TrialPhase,
@@ -4343,39 +4347,55 @@ def _ledger_results_of(payload: object) -> LedgerResults | None:
 def ledger_entry_of(payload: object) -> TrialLedgerEntry:
     """台帳の行の `entry`（正規化形の JSON の値）を型に直す（D09 §10.12.2 の L4）。
 
-    未知のキー・欠けたキー・型の不一致・語彙外の値・`schema_version` が 2 でないもの（形式版 1 の
-    行は読込で止める。実装 PR の仮置き 55）は `KernelValueError`（`ValueError` 系）。行の種類
-    ごとの形と判定と用途の組は見ない（L5・L10）。
+    形式版 2 の行は版 2 の形（`TrialLedgerEntry`）のまま、形式版 3 の行は `TrialLedgerEntryV3` に
+    直す（D46 の決定 D46-R7。版 2 の行に欄を補わない）。未知のキー・欠けたキー・型の不一致・
+    語彙外の値・`schema_version` が 2 でも 3 でもないもの（形式版 1 の行は読込で止める。実装 PR の
+    仮置き 55）は `KernelValueError`（`ValueError` 系）。行の種類ごとの形と判定と用途の組は見ない
+    （L5・L10）。
     """
-    item = _keys(payload, tuple(TrialLedgerEntry.__dataclass_fields__), "ledger entry")
+    version = payload.get("schema_version") if isinstance(payload, dict) else None
+    shape = TrialLedgerEntryV3 if version == TRIAL_LEDGER_SCHEMA_VERSION else TrialLedgerEntry
+    item = _keys(payload, tuple(shape.__dataclass_fields__), "ledger entry")
     status = item["status"]
     verdict = item["verdict"]
     frequency_class = item["frequency_class"]
-    return TrialLedgerEntry(
-        schema_version=_int_of(item["schema_version"], "entry.schema_version"),
-        event=TrialLedgerEvent(item["event"]),
-        experiment_id=ExperimentId(_hex_id(item["experiment_id"], "entry.experiment_id")),
-        execution=_int_of(item["execution"], "entry.execution"),
-        execution_nonce=_str_of(item["execution_nonce"], "entry.execution_nonce"),
-        experiment_name=_str_of(item["experiment_name"], "entry.experiment_name"),
-        experiment_version=_int_of(item["experiment_version"], "entry.experiment_version"),
-        strategy_id=_str_of(item["strategy_id"], "entry.strategy_id"),
-        basis=_paired_of(item["basis"], _basis_of, "entry.basis"),
-        trial_count=_int_of(item["trial_count"], "entry.trial_count"),
-        search_plan_digest=_cdigest_of(item["search_plan_digest"], "entry.search_plan_digest"),
-        validation_intervals=tuple(
-            _interval_c(entry, "entry.validation_intervals")
-            for entry in _list_of(item["validation_intervals"], "entry.validation_intervals")
+    common: dict[str, Any] = {
+        "schema_version": _int_of(version, "entry.schema_version"),
+        "event": TrialLedgerEvent(item["event"]),
+        "experiment_id": ExperimentId(_hex_id(item["experiment_id"], "entry.experiment_id")),
+        "execution": _int_of(item["execution"], "entry.execution"),
+        "execution_nonce": _str_of(item["execution_nonce"], "entry.execution_nonce"),
+        "experiment_name": _str_of(item["experiment_name"], "entry.experiment_name"),
+        "experiment_version": _int_of(item["experiment_version"], "entry.experiment_version"),
+        "strategy_id": _str_of(item["strategy_id"], "entry.strategy_id"),
+        "basis": _paired_of(item["basis"], _basis_of, "entry.basis"),
+        "trial_count": _int_of(item["trial_count"], "entry.trial_count"),
+        "search_plan_digest": _cdigest_of(item["search_plan_digest"], "entry.search_plan_digest"),
+        "validation_intervals": tuple(
+            _interval_c(raw, "entry.validation_intervals")
+            for raw in _list_of(item["validation_intervals"], "entry.validation_intervals")
         ),
-        final_holdout=_final_holdout_of(item["final_holdout"]),
-        purpose=StandardPurpose(item["purpose"]),
-        lineage=_lineage_of(item["lineage"]),
-        status=None if status is None else ExperimentStatus(status),
-        verdict=None if verdict is None else SearchVerdict(verdict),
-        frequency_class=None
+        "final_holdout": _final_holdout_of(item["final_holdout"]),
+        "purpose": StandardPurpose(item["purpose"]),
+        "lineage": _lineage_of(item["lineage"]),
+        "status": None if status is None else ExperimentStatus(status),
+        "verdict": None if verdict is None else SearchVerdict(verdict),
+        "frequency_class": None
         if frequency_class is None
         else _str_of(frequency_class, "entry.frequency_class"),
-        results=_ledger_results_of(item["results"]),
+        "results": _ledger_results_of(item["results"]),
+    }
+    if shape is TrialLedgerEntry:
+        return TrialLedgerEntry(**common)
+    screened = item["screening_result"]
+    artifact = item["screening_artifact_digest"]
+    return TrialLedgerEntryV3(
+        **common,
+        kind=LedgerRowKind(item["kind"]),
+        screening_result=None if screened is None else ScreeningLedgerResult(screened),
+        screening_artifact_digest=None
+        if artifact is None
+        else _cdigest_of(artifact, "entry.screening_artifact_digest"),
     )
 
 

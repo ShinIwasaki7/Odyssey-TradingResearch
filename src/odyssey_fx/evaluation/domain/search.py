@@ -145,9 +145,11 @@ __all__ = [
     "OBSERVATION_SHORTFALL_REASONS",
     "PATH_TRADE_METRICS",
     "REFERENCE_METRICS",
+    "SCREENING_EXPERIMENT_PREFIX",
     "SECONDS_PER_365_DAYS",
     "SELECTABLE_METRIC_KINDS",
     "TRIAL_LEDGER_SCHEMA_VERSION",
+    "TRIAL_LEDGER_SCHEMA_VERSION_2",
     "AggregateCondition",
     "CandidateStatus",
     "ChangeKind",
@@ -169,8 +171,10 @@ __all__ = [
     "FoldVerdict",
     "FrequencyAssessment",
     "FrequencyClass",
+    "LEDGER_BASELINE_PREFIX",
     "LedgerCounts",
     "LedgerResults",
+    "LedgerRowKind",
     "Lineage",
     "LineageSource",
     "LossConcentrationDetail",
@@ -190,6 +194,7 @@ __all__ = [
     "PriorExecution",
     "ProfitFactorResult",
     "ProfitabilityAxis",
+    "ScreeningLedgerResult",
     "SearchOutcome",
     "SearchPlan",
     "SearchPlanKind",
@@ -204,6 +209,7 @@ __all__ = [
     "TrialLedgerBinding",
     "TrialLedgerDefect",
     "TrialLedgerEntry",
+    "TrialLedgerEntryV3",
     "TrialLedgerEvent",
     "TrialLedgerLine",
     "TrialPhase",
@@ -231,6 +237,7 @@ __all__ = [
     "enumerate_assignments",
     "finished_entry",
     "finished_line_of",
+    "finished_screening_entry",
     "frequency_class_of",
     "grid_neighbors",
     "has_finished_line",
@@ -241,11 +248,15 @@ __all__ = [
     "is_selectable_metric",
     "last_digest",
     "ledger_defect",
+    "ledger_kind",
+    "ledger_kind_of_names",
     "lineage_of",
     "ledger_line_digest",
     "longest_idle_period",
     "median_of",
     "next_execution",
+    "screening_ledger_experiment_id",
+    "screening_result_of",
     "select_trial",
     "started_line_of",
     "trades_per_365d",
@@ -3773,8 +3784,62 @@ class TrialLedgerEvent(Enum):
 
 #: 台帳の行の形式版（D09 §10.12.6。v0.3 で 1。2026-10-21 改訂で 2 に上げた: 行の `basis` を組
 #: ごとの写像にし、開始の行に系譜、結末の行に組ごとの結果を足した。R-11。版 1 の行は読込の検査
-#: L4 で止める。改訂 PR の仮置き 42 (a)）。
-TRIAL_LEDGER_SCHEMA_VERSION: Final = 2
+#: L4 で止める。改訂 PR の仮置き 42 (a)）。もう書いてある版 2 の行は、版 2 の形のまま読む
+#: （人間の決定 2026-12-24。D46 の決定 D46-R7）。新しく書く行には使わない。
+TRIAL_LEDGER_SCHEMA_VERSION_2: Final = 2
+#: これから書く行の形式版（人間の決定 2026-12-24。D46 の決定 D46-Q4・D46-R1）。版 2 の全項目に、
+#: 行の種類・前さばきの結果・前さばきの結果のファイルの要約値を足した（`TrialLedgerEntryV3`）。
+TRIAL_LEDGER_SCHEMA_VERSION: Final = 3
+
+
+class LedgerRowKind(Enum):
+    """試行台帳の行の種類（形式版 3 の `kind`。D46 の決定 D46-R1、D45 の決定 D45-9）。"""
+
+    #: 探索の実験。
+    SEARCH = "SEARCH"
+    #: 比較の基準の実験（名前の頭 `baseline_`。D45 §5）。
+    BASELINE = "BASELINE"
+    #: 前さばき（実験の名前の頭 `screening_`。D46）。
+    SCREENING = "SCREENING"
+
+
+#: 前さばきの行の実験の名前の頭（D46 の 1 回目の軽い確認 a）。
+SCREENING_EXPERIMENT_PREFIX: Final = "screening_"
+
+
+#: 比較の基準の実験の名前の頭（`baseline_comparison.BASELINE_EXPERIMENT_PREFIX` と同じ字。判定の
+#: 部品は比べの部品を import しないので値を写す。試験が同じことを確かめる）。
+LEDGER_BASELINE_PREFIX: Final = "baseline_"
+
+
+def _baseline_names(experiment_name: str, strategy_id: str) -> bool:
+    return any(name.startswith(LEDGER_BASELINE_PREFIX) for name in (experiment_name, strategy_id))
+
+
+def ledger_kind_of_names(experiment_name: str, strategy_id: str) -> LedgerRowKind:
+    """実験と戦略の名前の頭から決まる行の種類（D45 の決定 A2-Q3、D46 の軽い確認 a）。
+
+    前さばきは実験の名前の頭だけで見る（行の戦略の名前は本番と同じ。決定 D46-Q6）。
+    """
+    if experiment_name.startswith(SCREENING_EXPERIMENT_PREFIX):
+        return LedgerRowKind.SCREENING
+    if _baseline_names(experiment_name, strategy_id):
+        return LedgerRowKind.BASELINE
+    return LedgerRowKind.SEARCH
+
+
+class ScreeningLedgerResult(Enum):
+    """前さばきの終わりの行に書く結果（決定 D46-Q4・D46-R2）。
+
+    初めの 4 つは `ScreeningVerdict` と同じ値。`UNAVAILABLE`（出せない）の理由の文は台帳に書かず、
+    前さばきの結果のファイルで見る。
+    """
+
+    DISPLAY_ONLY = "DISPLAY_ONLY"
+    PASS = "PASS"
+    UNDECIDABLE = "UNDECIDABLE"
+    DROP = "DROP"
+    UNAVAILABLE = "UNAVAILABLE"
 
 
 class ChangeKind(Enum):
@@ -3905,6 +3970,9 @@ class TrialLedgerEntry:
     構築時に検査するのは**項目ごとの型だけ**である。行の種類ごとの形（L5）・判定と用途の組
     （L10）は読込の検査が台帳の行の列に当てる（`ledger_defect`）。構築で拒否すると、それらの
     食い違いが「型に合わない（L4）」として報告され、種類が分からなくなる（D09 §10.12.2）。
+
+    この型そのものは形式版 2 の行である（もう書いてある行を、書いたときの形のまま読む）。
+    これから書く行は `TrialLedgerEntryV3`。
     """
 
     schema_version: int
@@ -3930,12 +3998,14 @@ class TrialLedgerEntry:
     def __post_init__(self) -> None:
         from odyssey_fx.evaluation.domain.experiment import ExperimentStatus
 
-        if (
-            isinstance(self.schema_version, bool)
-            or self.schema_version != TRIAL_LEDGER_SCHEMA_VERSION
-        ):
+        expected_version = (
+            TRIAL_LEDGER_SCHEMA_VERSION
+            if isinstance(self, TrialLedgerEntryV3)
+            else TRIAL_LEDGER_SCHEMA_VERSION_2
+        )
+        if isinstance(self.schema_version, bool) or self.schema_version != expected_version:
             raise KernelValueError(
-                f"TrialLedgerEntry.schema_version must be {TRIAL_LEDGER_SCHEMA_VERSION}"
+                f"{type(self).__name__}.schema_version must be {expected_version}"
             )
         if not isinstance(self.event, TrialLedgerEvent):
             raise KernelValueError("TrialLedgerEntry.event must be a TrialLedgerEvent")
@@ -3989,6 +4059,78 @@ class TrialLedgerEntry:
     def key(self) -> tuple[ExperimentId, int, TrialLedgerEvent]:
         """台帳の行の主キー `(experiment_id, execution, event)`（D09 §10.10。L6）。"""
         return (self.experiment_id, self.execution, self.event)
+
+
+@dataclass(frozen=True, slots=True)
+class TrialLedgerEntryV3(TrialLedgerEntry):
+    """形式版 3 の行（人間の決定 2026-12-24。D46 の決定 D46-Q4・D46-R1〜D46-R3）。
+
+    - `kind`: 行の種類。名前の頭と食い違う行は読込の検査 L5 で止める。
+    - `screening_result`・`screening_artifact_digest`: 前さばきの終わりの行だけが持つ結果と、
+      結果のファイル `screening.json` の SHA-256。ほかの行では空。
+    """
+
+    kind: LedgerRowKind
+    screening_result: ScreeningLedgerResult | None
+    screening_artifact_digest: ContentDigest | None
+
+    def __post_init__(self) -> None:
+        TrialLedgerEntry.__post_init__(self)
+        if not isinstance(self.kind, LedgerRowKind):
+            raise KernelValueError("TrialLedgerEntryV3.kind must be a LedgerRowKind")
+        if self.screening_result is not None and not isinstance(
+            self.screening_result, ScreeningLedgerResult
+        ):
+            raise KernelValueError(
+                "TrialLedgerEntryV3.screening_result must be a ScreeningLedgerResult or None"
+            )
+        if self.screening_artifact_digest is not None and not isinstance(
+            self.screening_artifact_digest, ContentDigest
+        ):
+            raise KernelValueError(
+                "TrialLedgerEntryV3.screening_artifact_digest must be a ContentDigest or None"
+            )
+
+
+def ledger_kind(entry: TrialLedgerEntry) -> LedgerRowKind:
+    """行の種類。形式版 3 は欄から、形式版 2 は名前の頭から読む（決定 D46-R7）。
+
+    形式版 2 の行に前さばきは無い（前さばきの行は版 3 でだけ書く）ので、版 2 の行の名前が
+    `screening_` で始まっていても探索（か基準）として読む。
+    """
+    if isinstance(entry, TrialLedgerEntryV3):
+        return entry.kind
+    if _baseline_names(entry.experiment_name, entry.strategy_id):
+        return LedgerRowKind.BASELINE
+    return LedgerRowKind.SEARCH
+
+
+def screening_ledger_experiment_id(
+    *,
+    experiment_name: str,
+    experiment_version: int,
+    screening_version: int,
+    plan: SearchPlan,
+    period: Interval,
+) -> ExperimentId:
+    """前さばき専用の実験の識別子（決定 D46-Q1）。
+
+    カードの実験の名前（頭を付ける前）・版・前さばきの版・探索の計画・見た区間から計算する。
+    同じ前さばきのやり直しは同じ識別子になり、2 回目の実行と数える。本番の識別子（記録票から
+    計算する。D07 §19.2）とは材料の形が違うので同じ値にならない。
+    """
+    return ExperimentId(
+        digest(
+            {
+                "ledger_row_kind": LedgerRowKind.SCREENING.value,
+                "experiment_name": experiment_name,
+                "experiment_version": experiment_version,
+                "screening_version": screening_version,
+                "search_plan": plan,
+                "period": period,
+            }
+        )
+    )
 
 
 def ledger_line_digest(entry: TrialLedgerEntry, prev: ContentDigest | None) -> ContentDigest:
@@ -4067,13 +4209,23 @@ class TrialLedgerDefect(Enum):
 
 
 #: 結末の行の不変項目から外す項目（D09 §10.12.2 の L9）。
-_VARIANT_FIELDS: Final = frozenset({"event", "status", "verdict", "frequency_class", "results"})
+_VARIANT_FIELDS: Final = frozenset(
+    {
+        "event",
+        "status",
+        "verdict",
+        "frequency_class",
+        "results",
+        "screening_result",
+        "screening_artifact_digest",
+    }
+)
 
 
 def _invariants(entry: TrialLedgerEntry) -> dict[str, object]:
     return {
         name: getattr(entry, name)
-        for name in TrialLedgerEntry.__dataclass_fields__
+        for name in type(entry).__dataclass_fields__
         if name not in _VARIANT_FIELDS
     }
 
@@ -4082,6 +4234,15 @@ def _shape_defect(entry: TrialLedgerEntry) -> str | None:
     """L5: 行の種類ごとの形。合っていれば `None`、違えば理由。"""
     from odyssey_fx.evaluation.domain.experiment import ExperimentStatus
 
+    if isinstance(entry, TrialLedgerEntryV3):
+        named = ledger_kind_of_names(entry.experiment_name, entry.strategy_id)
+        if entry.kind is not named:
+            return f"the kind {entry.kind.value} does not match the names ({named.value})"
+        screened = (entry.screening_result, entry.screening_artifact_digest)
+        if entry.kind is LedgerRowKind.SCREENING and entry.event is TrialLedgerEvent.FINISHED:
+            return _screening_finish_defect(entry)
+        if any(item is not None for item in screened):
+            return "only the FINISHED line of a screening has a screening result and its digest"
     if entry.event is TrialLedgerEvent.STARTED:
         if (
             entry.status is not None
@@ -4100,6 +4261,19 @@ def _shape_defect(entry: TrialLedgerEntry) -> str | None:
         return "a FINISHED line keeps frequency_class null; the classes are per variant in results"
     if entry.results is None:
         return "a FINISHED line has the results of both variants"
+    return None
+
+
+def _screening_finish_defect(entry: TrialLedgerEntryV3) -> str | None:
+    """L5 の前さばきの終わりの行: 判定の欄は空で、結果と結果のファイルの要約値を持つ。"""
+    from odyssey_fx.evaluation.domain.experiment import ExperimentStatus
+
+    if entry.status is not ExperimentStatus.COMPLETED:
+        return "the FINISHED line of a screening has the status COMPLETED"
+    if any(item is not None for item in (entry.verdict, entry.frequency_class, entry.results)):
+        return "a screening is not judged: verdict / frequency_class / results are null"
+    if entry.screening_result is None or entry.screening_artifact_digest is None:
+        return "the FINISHED line of a screening has its result and the digest of screening.json"
     return None
 
 
@@ -4184,7 +4358,7 @@ def ledger_defect(
             )
         mine, theirs = _invariants(entry), _invariants(opening)
         if mine != theirs:
-            differing = sorted(name for name, value in mine.items() if value != theirs[name])
+            differing = sorted(name for name, value in mine.items() if value != theirs.get(name))
             return (
                 TrialLedgerDefect.INVARIANT_MISMATCH,
                 number,
@@ -4232,6 +4406,31 @@ def finished_entry(
         verdict=verdict,
         frequency_class=None,
         results=results,
+    )
+
+
+def finished_screening_entry(
+    started: TrialLedgerEntryV3,
+    *,
+    result: ScreeningLedgerResult,
+    artifact_digest: ContentDigest,
+) -> TrialLedgerEntryV3:
+    """前さばきの終わりの行: 開始の行の項目を写し、結果と `screening.json` の要約値だけを足す
+    （決定 D46-Q4・D46-R2・D46-R3。判定の欄は空のまま）。"""
+    from odyssey_fx.evaluation.domain.experiment import ExperimentStatus
+
+    if (
+        not isinstance(started, TrialLedgerEntryV3)
+        or started.event is not TrialLedgerEvent.STARTED
+        or started.kind is not LedgerRowKind.SCREENING
+    ):
+        raise KernelValueError("finished_screening_entry requires the STARTED entry of a screening")
+    return replace(
+        started,
+        event=TrialLedgerEvent.FINISHED,
+        status=ExperimentStatus.COMPLETED,
+        screening_result=result,
+        screening_artifact_digest=artifact_digest,
     )
 
 
@@ -4291,6 +4490,15 @@ class PriorExecution:
     purpose: StandardPurpose
     search_plan_digest: ContentDigest
     verdict: SearchVerdict | None
+    kind: LedgerRowKind = LedgerRowKind.SEARCH
+    #: 前さばきの結果（前さばきの終わりの行があるときだけ。決定 D46-Q6 と軽い確認 d）。
+    screening_result: ScreeningLedgerResult | None = None
+
+
+def screening_result_of(line: TrialLedgerLine | None) -> ScreeningLedgerResult | None:
+    """終わりの行の前さばきの結果（行が無い・前さばきでなければ `None`）。"""
+    entry = None if line is None else line.entry
+    return entry.screening_result if isinstance(entry, TrialLedgerEntryV3) else None
 
 
 @dataclass(frozen=True, slots=True)
@@ -4358,6 +4566,8 @@ def count_prior_executions(
                     purpose=entry.purpose,
                     search_plan_digest=entry.search_plan_digest,
                     verdict=None if closing is None else closing.entry.verdict,
+                    kind=ledger_kind(entry),
+                    screening_result=screening_result_of(closing),
                 )
             )
     return LedgerCounts(
@@ -4431,7 +4641,8 @@ def lineage_of(
 
     `viewed_before` は、元の実行の開始の行の検証区間と、その行の系譜の `viewed_before` の和
     （元の実行の側を先に、重複を除く）。元の実行の開始の行が台帳に無ければ理由の文字列を返す
-    （台帳にある実行だけを指せる。読込で確かめた後に台帳が変わった場合）。
+    （台帳にある実行だけを指せる。読込で確かめた後に台帳が変わった場合）。前さばきの行は元の
+    実行にできないので、同じく理由の文字列を返す（人間の決定 2026-12-25。D46 の決定 D46-T1）。
     """
     if derived_from is None:
         return Lineage(
@@ -4442,6 +4653,11 @@ def lineage_of(
         return (
             f"the trial ledger has no STARTED line of ({derived_from.experiment_id},"
             f" {derived_from.execution}) that lineage.derived_from names (D13 §7.1)"
+        )
+    if ledger_kind(origin.entry) is LedgerRowKind.SCREENING:
+        return (
+            f"lineage.derived_from names ({derived_from.experiment_id}, {derived_from.execution}),"
+            " which is a screening, not an experiment (D13 §7.1, D46 §6.3)"
         )
     viewed = list(origin.entry.validation_intervals)
     if origin.entry.lineage is not None:

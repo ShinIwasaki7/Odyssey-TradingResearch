@@ -24,17 +24,42 @@ import json
 import signal
 from collections.abc import Iterator
 from contextlib import contextmanager
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 import pytest
 import yaml
 
+from odyssey_fx.common.canonical import digest
+from odyssey_fx.evaluation.adapters.fs_store import ledger_line_bytes, parse_trial_ledger_bytes
+from odyssey_fx.evaluation.application.ports import TrialLedgerContents
+from odyssey_fx.evaluation.domain.search import (
+    SCREENING_EXPERIMENT_PREFIX,
+    LedgerRowKind,
+    ScreeningLedgerResult,
+    finished_screening_entry,
+    last_digest,
+    next_execution,
+)
+from tests.fixtures.evaluation.trial_ledger import chain, screening_started
 from tests.fixtures.hypothesis_cards import card_bytes, card_data
-from tests.fixtures.research_runner import CARD_ID, FakeIssue, Rig, make_rig, open_global_reasons
+from tests.fixtures.research_runner import (
+    CARD_ID,
+    TRIAL,
+    FakeIssue,
+    Rig,
+    make_rig,
+    open_global_reasons,
+)
 from tests.fixtures.research_store import memory_store
-from tests.unit.tools.test_research_runner_cloud_flow import AwsWorld, _aws_world
+from tests.unit.tools.test_research_runner_cloud_flow import (
+    AwsWorld,
+    FakeLedger,
+    _aws_world,
+)
 from tools.ops.hypothesis_cards.generate import experiment_path
+from tools.ops.research_runner import ledger_rows
 from tools.ops.research_runner.commands import ALLOWED_EXPERIMENT_COMMANDS
 from tools.ops.research_runner.resources import screening_estimate_seconds
 from tools.ops.research_runner.runner import Runner
@@ -332,6 +357,156 @@ def test_the_intake_waits_while_a_card_is_in_screening(rig: Rig) -> None:
     rig.step()
     rig.step()
     assert B not in rig.state()["cards"]
+
+
+# --- 試行台帳の前さばきの行（D46 第6.3節の決定 D46-R4・D46-R5） ---
+
+
+def _with_screening_rows(before: bytes, experiment: str, *, finish: bool) -> bytes:
+    """台帳のバイト列に、人工の前さばきの行を足したもの（`experiment screen` の代わり）。"""
+    read = parse_trial_ledger_bytes(before)
+    assert isinstance(read, TrialLedgerContents)
+    identifier = screening_started("runner").experiment_id
+    opening = replace(
+        screening_started("runner", next_execution(read.lines, identifier)),
+        experiment_name=f"screening_{experiment}",
+    )
+    entries = [opening]
+    if finish:
+        entries.append(
+            finished_screening_entry(
+                opening,
+                result=ScreeningLedgerResult.DISPLAY_ONLY,
+                artifact_digest=digest("artificial"),
+            )
+        )
+    added = b"".join(map(ledger_line_bytes, chain(entries, last_digest(read.lines))))
+    return before + added
+
+
+def _append_screening_rows(rig: Rig, experiment: str, *, finish: bool) -> bytes:
+    """実行用の作業木の台帳に、人工の前さばきの行を足す。"""
+    path = rig.world.exec_dir / TRIAL
+    rows = _with_screening_rows(path.read_bytes(), experiment, finish=finish)
+    path.write_bytes(rows)
+    return rows
+
+
+def _exec_pulls(rig: Rig) -> list[Any]:
+    return [pr for pr in rig.world.routine() if pr.branch == "runner/exec"]
+
+
+def test_the_rows_go_to_main_before_the_run_although_nothing_is_running(rig: Rig) -> None:
+    """終わった前さばきの行だけの PR をすぐ出し、main に入ってから本番を始める（決定 D46-R4）。"""
+    _until(rig, "CS2")
+    rows = _append_screening_rows(rig, str(rig.card(A)["experiment"]), finish=True)
+    _finish(rig)
+    rig.step()
+    assert _phase(rig) == "C3" and rig.wrapper.launched == []
+    (pull,) = _exec_pulls(rig)
+    assert pull.ci_ok, pull.ci_messages
+    assert set(rig.world.files(pull.commit)) >= {TRIAL}
+    _until(rig, "C4")
+    assert len(rig.wrapper.launched) == 1
+    assert rig.world.files(rig.world.main)[TRIAL] == rows
+    assert rig.state()["exec_pr"] is None and rig.state()["exec_queue"] == []
+
+
+def test_a_start_row_of_a_failed_attempt_does_not_block_the_retry(rig: Rig) -> None:
+    """失敗した試みの開始の行も同じ道で main に入り、やり直しが待ち続けない。"""
+    _until(rig, "CS2")
+    rows = _append_screening_rows(rig, str(rig.card(A)["experiment"]), finish=False)
+    _finish(rig, 1, artifact=True)  # 結果は書けたが終わりの行を書けなかった（決定 D46-R5）
+    rig.step()
+    card = rig.card(A)
+    assert card["phase"] == "CS1" and "result" not in card["screening"]
+    assert not (_base(rig) / "screening.json").exists()  # 使わない（版の置き場に写さない）
+    _until(rig, "CS2")
+    assert rig.card(A)["procs"]["screening"]["attempt"] == 2
+    assert rig.world.files(rig.world.main)[TRIAL] == rows
+
+
+def test_rows_of_a_backfill_are_sent_with_a_known_card(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """終わったカードに後から当てた分も同じ PR で入る（実行器の知らない実験でも送る）。"""
+    with _no_launch(monkeypatch):
+        _until(rig, "CS1")
+        rows = _append_screening_rows(rig, "c_an_older_card", finish=True)
+        rig.step()
+        (pull,) = _exec_pulls(rig)
+        assert pull.ci_ok, pull.ci_messages
+        rig.step()
+        assert rig.world.files(rig.world.main)[TRIAL] == rows
+
+
+def test_rows_that_are_not_screenings_are_not_sent_by_this_path(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with _no_launch(monkeypatch):
+        _until(rig, "CS1")
+        rig.wrapper.append_lines(1)
+        rig.step()
+        rig.step()
+    assert _exec_pulls(rig) == []
+
+
+def test_rows_in_the_s3_ledger_reach_main_through_the_worktree(rig: Rig) -> None:
+    """S3 の台帳に書かれた行が、作業木への写し → 定型の PR → main と進む通し（人工の置き場）。"""
+    path = rig.world.exec_dir / TRIAL
+    ledger = FakeLedger(data=path.read_bytes())
+    rig.ledger = ledger
+    _until(rig, "CS2")
+    assert ledger.data is not None
+    # 前さばきのコマンドは S3 にだけ書く（手元の台帳は触らない）。
+    ledger.data = _with_screening_rows(ledger.data, str(rig.card(A)["experiment"]), finish=True)
+    assert path.read_bytes() != ledger.data
+    _finish(rig)
+    rig.step()
+    assert path.read_bytes() == ledger.data
+    assert _phase(rig) == "C3" and rig.wrapper.launched == []
+    (pull,) = _exec_pulls(rig)
+    assert pull.ci_ok, pull.ci_messages
+    _until(rig, "C4")
+    assert rig.world.files(rig.world.main)[TRIAL] == ledger.data
+    assert rig.state()["reasons"] == []
+
+
+def test_rows_wait_while_a_heavy_process_is_running(rig: Rig) -> None:
+    """重い処理（ここでは走っている前さばき自身）がある間は、この道では送らない。"""
+    _until(rig, "CS2")
+    _append_screening_rows(rig, str(rig.card(A)["experiment"]), finish=False)
+    rig.step()
+    rig.step()
+    assert _phase(rig) == "CS2" and _exec_pulls(rig) == []
+    assert rig.state()["exec_queue"] == []
+    _finish(rig)
+    rig.step()
+    assert len(_exec_pulls(rig)) == 1
+
+
+def test_a_ledger_that_is_not_an_append_is_not_sent(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """作業木の台帳が git の台帳の続きでなければ、前さばきの行があっても送らない。"""
+    with _no_launch(monkeypatch):
+        _until(rig, "CS1")
+        _append_screening_rows(rig, "c_an_older_card", finish=True)
+        rig.step()
+        rig.step()
+        sent = len(_exec_pulls(rig))
+        assert sent == 1 and rig.state()["exec_pr"] is None
+        # 前の行を持たない別の鎖に置き換える（行の形も種類も正しい）。
+        path = rig.world.exec_dir / TRIAL
+        path.write_bytes(_with_screening_rows(b"", "c_another_card", finish=True))
+        rig.step()
+        rig.step()
+        assert len(_exec_pulls(rig)) == sent and rig.state()["exec_queue"] == []
+
+
+def test_the_row_names_of_the_runner_match_the_domain() -> None:
+    assert ledger_rows.SCREENING_KIND == LedgerRowKind.SCREENING.value
+    assert ledger_rows.SCREENING_PREFIX == SCREENING_EXPERIMENT_PREFIX
 
 
 # --- TS6・TS7: 失敗 ---

@@ -111,6 +111,7 @@ from odyssey_fx.evaluation.domain.search import (
     EvaluationStandard,
     FoldSelection,
     ParameterAxis,
+    ScreeningLedgerResult,
     SearchOutcome,
     SearchPlan,
     SearchPlanKind,
@@ -126,6 +127,7 @@ from odyssey_fx.evaluation.domain.search import (
     build_search_outcome,
     compile_rejections_of,
     enumerate_assignments,
+    finished_screening_entry,
     select_trial,
     trial_units,
 )
@@ -545,10 +547,23 @@ def _binding() -> TrialLedgerBinding:
     )
 
 
-def _ledger_lines() -> tuple[TrialLedgerLine, ...]:
-    """試行台帳の 2 行（開始の行と、それに対応する結末の行）。"""
+def _ledger_lines_v2() -> tuple[TrialLedgerLine, ...]:
+    """もう書いてある形（形式版 2）の試行台帳の 2 行（開始の行と、それに対応する結末の行）。"""
     opening = trial_ledger.started("roundtrip", purpose=StandardPurpose.STANDARD)
-    return tuple(trial_ledger.chain([opening, trial_ledger.finished(opening)]))
+    entries = [opening, trial_ledger.finished(opening)]
+    return tuple(trial_ledger.chain([trial_ledger.version_2(entry) for entry in entries]))
+
+
+def _ledger_lines_v3() -> tuple[TrialLedgerLine, ...]:
+    """いま書く形（形式版 3）の 4 行（探索の開始と結末、前さばきの開始と終わり）。"""
+    opening = trial_ledger.started("roundtrip", purpose=StandardPurpose.STANDARD)
+    screening = trial_ledger.screening_started("roundtrip")
+    closing = finished_screening_entry(
+        screening,
+        result=ScreeningLedgerResult.DISPLAY_ONLY,
+        artifact_digest=digest("screening.json"),
+    )
+    return tuple(trial_ledger.chain([screening, closing, opening, trial_ledger.finished(opening)]))
 
 
 # --- 書き口と読み口 -------------------------------------------------------------------------
@@ -809,9 +824,16 @@ CASES: Final = (
         _read_binding,
     ),
     Case(
-        "試行台帳の行（開始と結末の 2 行）",
+        "試行台帳の形式版 2 の行（もう書いてある形。開始と結末の 2 行）",
         "trial_ledger.jsonl",
-        _ledger_lines,
+        _ledger_lines_v2,
+        _write_ledger,
+        _read_ledger,
+    ),
+    Case(
+        "試行台帳の形式版 3 の行（前さばきと探索の、開始と結末の 4 行）",
+        "trial_ledger_v3.jsonl",
+        _ledger_lines_v3,
         _write_ledger,
         _read_ledger,
     ),

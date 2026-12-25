@@ -164,12 +164,14 @@ from odyssey_fx.evaluation.domain.search import (
     EvidenceAxis,
     FoldSelection,
     FoldVerdict,
+    LedgerRowKind,
     LossConcentrationResult,
     MetricCondition,
     NeighborConditionResult,
     ParameterAssignment,
     ProfitabilityAxis,
     ProfitFactorResult,
+    ScreeningLedgerResult,
     SearchOutcome,
     SearchPlan,
     SearchVerdict,
@@ -194,8 +196,10 @@ from odyssey_fx.evaluation.domain.search import (
     frequency_class_of,
     grid_neighbors,
     interim_floor_results,
+    ledger_kind,
     longest_idle_period,
     median_of,
+    screening_result_of,
     started_line_of,
 )
 from odyssey_fx.evaluation.domain.splits import Fold, SplitSpec, check_full_coverage
@@ -284,6 +288,15 @@ _VERDICT_NAMES: Final[Mapping[SearchVerdict, str]] = {
     SearchVerdict.INSUFFICIENT_EVIDENCE: "証拠不足",
     SearchVerdict.INCOMPLETE: "判定できない",
     SearchVerdict.MET_IN_MECHANISM_CHECK: "条件をすべて満たした",
+}
+
+#: 前さばきの結果の名前（初めの 4 つは `screening.md` の分類と同じ字。D46 第9.1節）。
+_SCREENING_RESULT_NAMES: Final[Mapping[ScreeningLedgerResult, str]] = {
+    ScreeningLedgerResult.DISPLAY_ONLY: "表示だけ",
+    ScreeningLedgerResult.PASS: "通す",
+    ScreeningLedgerResult.UNDECIDABLE: "判定できない",
+    ScreeningLedgerResult.DROP: "落とす",
+    ScreeningLedgerResult.UNAVAILABLE: "出せない",
 }
 
 _FOLD_VERDICT_NAMES: Final[Mapping[FoldVerdict, str]] = {
@@ -428,6 +441,13 @@ def _ledger_verdict_text(verdict: SearchVerdict | None) -> str:
     if verdict is None:
         return "結末の行なし"
     return f"{_VERDICT_NAMES[verdict]}（{_code(verdict.value)}）"
+
+
+def _screening_result_text(result: ScreeningLedgerResult | None) -> str:
+    """前さばきの行の「判定」の所に出す文（種類と結果。判定そのものは空。D46 の軽い確認 d）。"""
+    if result is None:
+        return "前さばき: 結末の行なし"
+    return f"前さばき: {_SCREENING_RESULT_NAMES[result]}"
 
 
 def _fold_verdict_text(verdict: FoldVerdict, floor_breached_with_few_trades: bool) -> str:
@@ -2149,7 +2169,9 @@ def _ledger_lines(inputs: _Inputs) -> list[str]:
                         f" 版 {item.research_policy_ref.version}",
                         item.purpose.value,
                         item.search_plan_digest.hex,
-                        _ledger_verdict_text(item.verdict),
+                        _screening_result_text(item.screening_result)
+                        if item.kind is LedgerRowKind.SCREENING
+                        else _ledger_verdict_text(item.verdict),
                     ]
                     for item in counts.same_strategy
                 ],
@@ -4369,8 +4391,9 @@ def ledger_listing(
 
     1行が1つの実行（開始の行と、同じ番号の結末の行）。まとまりは `(id, 版)` の昇順、まとまりの
     中は台帳の順。比較の前提（組ごと。2026-10-21 改訂）がまとまりの最初の行と違うセルの先頭に
-    `*` を付ける。判定は組の判定と組ごとの判定・頻度区分（行の形式版 2 の `results`。実装 PR の
-    仮置き 55）。累計は表示するだけで、実験を止めたり判定を変えたりしない（Q17 決定）。
+    `*` を付ける。判定は組の判定と組ごとの判定・頻度区分（行の形式版 2 以上の `results`。実装 PR
+    の仮置き 55）。前さばきの行（D46 第6.3節）は、判定の所に種類と結果を出す。累計は表示する
+    だけで、実験を止めたり判定を変えたりしない（Q17 決定）。
     """
     lines = ["# 試行台帳の一覧", ""]
     groups: dict[tuple[str, int], list[TrialLedgerLine]] = {}
@@ -4427,7 +4450,10 @@ def ledger_listing(
             entry = member.entry
             closing = finished_line_of(contents.lines, entry.experiment_id, entry.execution)
             results = None if closing is None else closing.entry.results
-            if closing is None or closing.entry.verdict is None or results is None:
+            if ledger_kind(entry) is LedgerRowKind.SCREENING:
+                verdict = _screening_result_text(screening_result_of(closing))
+                per_standard = per_candidate = "なし"
+            elif closing is None or closing.entry.verdict is None or results is None:
                 verdict = per_standard = per_candidate = "結末の行なし"
             else:
                 verdict = _ledger_verdict_text(closing.entry.verdict)

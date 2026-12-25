@@ -25,10 +25,16 @@ __all__ = [
     "lineage_of_execution",
     "review_result",
     "review_row_count",
+    "screening_experiments",
     "start_row_count",
 ]
 
 REVIEW_RESULTS: Final = frozenset({"PROCEED", "DO_NOT_PROCEED", "DEFERRED"})
+#: 前さばきの行の種類の値と、実験の名前の頭（`evaluation.domain.search` の
+#: `LedgerRowKind.SCREENING`・`SCREENING_EXPERIMENT_PREFIX` と同じ値。実行器は評価の内側を import
+#: しないので値を写す。試験が同じ値を確かめる）。
+SCREENING_KIND: Final = "SCREENING"
+SCREENING_PREFIX: Final = "screening_"
 
 
 def _rows(data: bytes) -> Iterator[Mapping[str, Any]]:
@@ -130,6 +136,20 @@ def latest_verdicts(data: bytes) -> tuple[dict[tuple[str, int], str | None], int
             verdict = body.get("verdict")
             found[(name, version)] = verdict if isinstance(verdict, str) else None
     return found, broken
+
+
+def screening_experiments(data: bytes) -> tuple[str, ...]:
+    """前さばきの行の、本番の実験の名前（頭を外したもの。現れた順、重複なし。D46 第6.3節）。
+
+    読むのは行の種類と実験の名前だけ（結果は読まない）。
+    """
+    found: dict[str, None] = {}
+    for row in _rows(data):
+        body = _body(row)
+        name = body.get("experiment_name")
+        if body.get("kind") == SCREENING_KIND and isinstance(name, str):
+            found[name.removeprefix(SCREENING_PREFIX)] = None
+    return tuple(found)
 
 
 def start_row_count(data: bytes | None, experiment_name: str, experiment_version: int) -> int:

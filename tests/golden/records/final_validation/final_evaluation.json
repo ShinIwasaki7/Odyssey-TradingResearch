@@ -25,7 +25,7 @@
   "ledger_tally": {
     "overlapping_executions": 0,
     "overlapping_trials": 0,
-    "trial_ledger_head": "f76d7471e5a8469849654cb2edb79539d0279d5fb42188d47bec22c379f9e188"
+    "trial_ledger_head": "71d2acff18612457c51bf6537360f09b5d31456d718d01adab48efe0a515e46d"
   },
   "length_days": 364,
   "manifest_sha256": "mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm",
