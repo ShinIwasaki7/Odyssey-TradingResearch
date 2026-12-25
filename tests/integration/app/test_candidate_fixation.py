@@ -378,32 +378,36 @@ _LUCKY_SHAS = (
 )
 
 
-@pytest.mark.parametrize(
-    "leak",
-    [
-        f"件数: {_MANY_TRADES}",
-        f"取引 {_FEW_TRADES}件",
-        f"r={_FEW_TRADES}",
-        f"({_MANY_TRADES})",
-        f"origin の既定ブランチ: main（{_LUCKY_SHAS[0]}）、件数 {_FEW_TRADES}",
-        '{"trade_total": 1}',
-    ],
+#: 件数が出力に出てしまった形（漏れ方）。どれを足しても確かめは落ちなければならない。
+_LEAKS = (
+    f"件数: {_MANY_TRADES}",
+    f"取引 {_FEW_TRADES}件",
+    f"r={_FEW_TRADES}",
+    f"({_MANY_TRADES})",
+    f"origin の既定ブランチ: main（{_LUCKY_SHAS[0]}）、件数 {_FEW_TRADES}",
+    '{"trade_total": 1}',
 )
-def test_the_no_numbers_check_fails_when_a_count_is_shown(tmp_path: Path, leak: str) -> None:
-    """件数が出力に出たら確かめは落ちる（SHA と同じ行に出ても）。実際の出力に足して確かめる。"""
+
+
+def _is_caught(outcome: FixOutcome) -> bool:
+    """確かめ（`_no_numbers`）が落ちるか。"""
+    try:
+        _no_numbers(outcome)
+    except AssertionError:
+        return True
+    return False
+
+
+def test_the_no_numbers_check_fails_on_shown_counts_and_ignores_lucky_shas(tmp_path: Path) -> None:
+    """件数が出力に出たら確かめは落ち（SHA と同じ行に出ても）、SHA・ダイジェストが件数の印と偶然
+    一致しただけでは落ちない（不安定だった確かめの決め打ちの再現）。固定は 1 回だけ行い、その実際の
+    出力に、漏れ方と偶然の一致を 1 つずつ足して確かめる。"""
     ws, _ = _workspace(tmp_path)
     outcome = _fix(ws)
     _no_numbers(outcome)
-    with pytest.raises(AssertionError):
-        _no_numbers(replace(outcome, lines=[*outcome.lines, leak]))
-    with pytest.raises(AssertionError):
-        _no_numbers(replace(outcome, detail=leak))
-
-
-def test_a_sha_that_happens_to_contain_the_counts_does_not_fail_the_check(tmp_path: Path) -> None:
-    """SHA・ダイジェストが件数の印と偶然一致しても落ちない（不安定だった確かめの決め打ちの再現）。"""
-    ws, _ = _workspace(tmp_path)
-    outcome = _fix(ws)
+    for leak in _LEAKS:
+        assert _is_caught(replace(outcome, lines=[*outcome.lines, leak])), f"行の漏れ: {leak}"
+        assert _is_caught(replace(outcome, detail=leak)), f"詳細の漏れ: {leak}"
     first = outcome.lines[0]
     assert first.startswith("origin の既定ブランチ: main（") and first.endswith("）")
     for sha in _LUCKY_SHAS:

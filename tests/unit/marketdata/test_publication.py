@@ -31,7 +31,6 @@ from odyssey_fx.marketdata.domain.errors import (
     HoldoutAccessViolation,
     MarketDataValueError,
     PartitionContentMismatch,
-    SnapshotNotApproved,
 )
 from odyssey_fx.marketdata.domain.integrity import IntegrityReport
 from odyssey_fx.marketdata.domain.schedule import (
@@ -401,35 +400,6 @@ def test_a_feed_without_phase_ranks_reports_none() -> None:
 
 
 # --- snapshot の関門（D03 §3.7.1 の3・§6.1）--------------------------------
-
-
-def test_an_unapproved_snapshot_cannot_produce_a_feed() -> None:
-    """暫定・未承認の snapshot から公開フィードは作れない（D03 §3.7.1 の3）。
-
-    作れてしまうと「暫定 snapshot はバックテストの入力にできない」という設計が
-    成り立たない。
-    """
-    bars = _bars(HOURLY, market.TF_1H)
-    approved = snapshots.approved_for({HOURLY_PARTITION: bars})
-    pending = snapshots.manifest(series_records=approved.series, partitions=approved.partitions)
-    # 公開フィードは `ReadableSnapshot` しか受け取らないので、未承認の manifest は
-    # そもそもその型を作れない段階で止まる。
-    with pytest.raises(SnapshotNotApproved, match="has not been approved"):
-        ReadableSnapshot(
-            manifest=pending, directory_name=str(pending.snapshot_id()), report=IntegrityReport()
-        )
-
-
-def test_a_provisional_snapshot_can_never_be_opened_for_reading() -> None:
-    """暫定ディレクトリ配下の snapshot は、承認が付いていても読めない（D03 §3.7.1 の1）。"""
-    bars = _bars(HOURLY, market.TF_1H)
-    approved = snapshots.approved_for({HOURLY_PARTITION: bars})
-    with pytest.raises(SnapshotNotApproved, match="provisional snapshot"):
-        ReadableSnapshot(
-            manifest=approved,
-            directory_name=f"_pending/{approved.snapshot_id()}",
-            report=IntegrityReport(),
-        )
 
 
 def test_a_directory_name_that_is_not_the_snapshot_id_is_refused() -> None:

@@ -914,27 +914,6 @@ def _reproduce(workspace: T02Workspace, directory: Path, target: Path) -> tuple[
     )
 
 
-def test_reproduce_re_runs_a_search_experiment_in_another_root(
-    workspace: T02Workspace, base: _Base, tmp_path: Path
-) -> None:
-    """探索の実験の別プロセスでの再現（D13-25 (a)、D07 §21 の改訂。実装 PR の仮置き 57）。
-
-    変えていない環境では、両組の独立口座の単位・選定・経路の区間がすべて一致し、全体の判定は
-    `REPRODUCED`（終了コード 0）。報告には単位・選定・区間ごとの照合の行がある。
-    """
-    directory = _version(_copy_base(base, tmp_path), "base")
-    target = tmp_path / "reproduced"
-    code, stdout, stderr = _reproduce(workspace, directory, target)
-    assert code == 0, stdout + stderr
-    assert "判定: REPRODUCED" in stdout
-    report = json.loads((target / "reproduction.json").read_text(encoding="utf-8"))
-    assert report["verdict"] == "REPRODUCED"
-    items = report["items"]
-    assert {item["verdict"] for item in items} == {"REPRODUCED"}
-    assert {item["variant"] for item in items} == {"standard", "candidate"}
-    assert {item["item"] for item in items} == {"UNIT", "SELECTION", "SEGMENT"}
-
-
 def test_reproduce_refuses_a_search_experiment_without_an_outcome(
     workspace: T02Workspace, base: _Base, tmp_path: Path
 ) -> None:

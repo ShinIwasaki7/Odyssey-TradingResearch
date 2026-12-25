@@ -264,6 +264,9 @@ def test_the_search_is_reproduced_in_another_root(setup: _Setup, tmp_path: Path)
     items = {(item["item"], item["variant"]) for item in report["items"]}
     for variant in ("standard", "candidate"):
         assert {("UNIT", variant), ("SELECTION", variant), ("SEGMENT", variant)} <= items
+    # 照合の行の種類はちょうど 3 つ、組はちょうど標準と候補の 2 つ（ほかの種類・組の行が無い）。
+    assert {item for item, _ in items} == {"UNIT", "SELECTION", "SEGMENT"}
+    assert {variant for _, variant in items} == {"standard", "candidate"}
     assert all(item["verdict"] == "REPRODUCED" for item in report["items"])
 
 
