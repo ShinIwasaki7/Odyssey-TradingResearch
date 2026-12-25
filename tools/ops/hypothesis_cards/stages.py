@@ -307,9 +307,11 @@ def _not_entry_only(card: Mapping[str, Any], stage: Mapping[str, Any]) -> list[s
     入る条件なので、そこから**だけ**着く部品は、外すこととつなぎの違いを数えない（つなぎは検査 3・4
     が見る）。残っていれば設定の値はカードと同じこと。確認の部品そのもの・ほかの道でも読まれる部品は
     今までどおり全部を比べる（人間の決定 2026-12-25、5 回目の 1 = A。D45 §19.3 の 17・18）。
+    注文も損切りも確認の結果を読まない形のカードでも同じに比べるよう、確認の役割もたどり始めに入れる。
     """
     before, after = _by_instance(card), _by_instance(stage)
-    starts = [source for role in _FOUR_ROLES for source in _role(card, role)]
+    roles = (*_FOUR_ROLES, "execution_filter")
+    starts = [source for role in roles for source in _role(card, role)]
     whole = _instances(_upstream(before, starts))
     order_filter = _order_filter(card)
     # 確認が条件を読まないとみなしたときに着く部品 = ほかの道で読まれる部品。

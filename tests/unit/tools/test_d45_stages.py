@@ -439,8 +439,10 @@ def test_rewiring_a_condition_where_any_one_is_enough_passes() -> None:
     assert [stage.reason for stage in _results(data)] == [None]
 
 
-def _with_confirmation(*stages: dict[str, Any]) -> dict[str, Any]:
+def _with_confirmation(*stages: dict[str, Any], read: bool = True) -> dict[str, Any]:
     """注文の前の確認を待つカード（今ある宣言と同じ形: 注文も損切りも確認の結果を読む）。
+
+    `read=False` は、注文も損切りも確認の結果を読まない形（今ある宣言には無いが、組み立ては通る）。
 
     確認の条件は、トレンド・波・確認だけが読む価格の比較（`confirm_band`）の 3 つがそろうこと。
     """
@@ -463,7 +465,7 @@ def _with_confirmation(*stages: dict[str, Any]) -> dict[str, Any]:
     strategy["components"] += [band | {"instance_id": "confirm_band"}, gate, confirm]
     strategy["roles"]["execution_filter"] = "confirm.confirmation"
     for item in strategy["components"]:
-        if item["instance_id"] in ("entry_order", "initial_stop"):
+        if read and item["instance_id"] in ("entry_order", "initial_stop"):
             item["component_version"] = 2
             del item["inputs"]["opportunity"]
             if item["instance_id"] == "entry_order":
@@ -482,7 +484,8 @@ CONFIRMED = (
 )
 
 
-def test_reducing_the_conditions_of_the_order_filter_passes_with_a_mark() -> None:
+@pytest.mark.parametrize("read", [True, False], ids=["read-by-orders", "not-read"])
+def test_reducing_the_conditions_of_the_order_filter_passes_with_a_mark(read: bool) -> None:
     """確認が読む条件のつなぎは「同じか」の検査から除く（5 回目の答え。決定 B1-19）。"""
     fewer = _stage(
         "確認の帯なし", _rewire("gate", "conditions", *CONFIRMED[:2]), *_remove("confirm_band")
@@ -498,14 +501,17 @@ def test_reducing_the_conditions_of_the_order_filter_passes_with_a_mark() -> Non
         _rewire("confirm", "condition", "output:always.condition"),
         *_remove("gate", "confirm_band"),
     )
-    results = _results(_with_confirmation(fewer, one, always))
+    results = _results(_with_confirmation(fewer, one, always, read=read))
     assert [(stage.reason, stage.confirmation_changed) for stage in results] == [(None, True)] * 3
     # 確認に触らない段・確認の無いカードの段には付かない。
-    assert [stage.confirmation_changed for stage in _results(_with_confirmation(WAVE))] == [False]
+    assert [
+        stage.confirmation_changed for stage in _results(_with_confirmation(WAVE, read=read))
+    ] == [False]
     assert [stage.confirmation_changed for stage in _results(_pullback([WAVE]))] == [False]
 
 
-def test_the_settings_behind_the_order_filter_stay_the_same() -> None:
+@pytest.mark.parametrize("read", [True, False], ids=["read-by-orders", "not-read"])
+def test_the_settings_behind_the_order_filter_stay_the_same(read: bool) -> None:
     value = _stage("条件の値", _set("confirm_band", "operator", "STR", "GT"))
     reduced = _stage(
         "減らして値も変える",
@@ -513,7 +519,7 @@ def test_the_settings_behind_the_order_filter_stay_the_same() -> None:
         _set("confirm_band", "operator", "STR", "GT"),
     )
     own = _stage("確認の部品の値", _set("confirm", "include_start_bar", "BOOL", False))
-    results = _results(_with_confirmation(value, reduced, own))
+    results = _results(_with_confirmation(value, reduced, own, read=read))
     assert [stage.reason for stage in results] == [STAGE_NOT_ENTRY_ONLY] * 3
     assert "設定の値がカードと違う" in results[0].problems[0]
 
@@ -536,12 +542,13 @@ def test_the_order_and_stop_stay_the_same_when_the_order_filter_is_reduced() -> 
     assert [stage.reason for stage in results] == [STAGE_NOT_ENTRY_ONLY] * 2
 
 
-def test_the_conditions_of_the_order_filter_may_not_grow_or_be_swapped() -> None:
+@pytest.mark.parametrize("read", [True, False], ids=["read-by-orders", "not-read"])
+def test_the_conditions_of_the_order_filter_may_not_grow_or_be_swapped(read: bool) -> None:
     grown = _stage(
         "増やす", _rewire("gate", "conditions", *CONFIRMED, "output:h4_trend.key_level_intact")
     )
     swapped = _stage("入れ替え", _rewire("confirm_band", "left", "output:h1_wave.deep_level"))
-    results = _results(_with_confirmation(grown, swapped))
+    results = _results(_with_confirmation(grown, swapped, read=read))
     assert [stage.reason for stage in results] == [STAGE_ENTRY_WIDENED, STAGE_CONDITION_REWIRED]
     assert results[0].problems[0].startswith("注文の前の確認")
 
