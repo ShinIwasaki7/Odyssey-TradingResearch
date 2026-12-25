@@ -14,6 +14,8 @@ PR 1-1。幅の表を使う run の 1 本は D50 の実装 PR 3）。比べる�
 
 ## 更新の記録
 
+- 2026-12-24（D50 の実装 PR 7。幅の表の封印の部分の取り込み）: `cli/expected/surface.json` と `cli/expected/help.txt` を取り直した。差分は、コマンド `spread accept-sealed`・`spread approve-sealed` とそのまとまり `spread` が増えたことだけ（D50 第0.3節の PR 7 の 1 回目の軽い c・3 回目の 4）。ほかのコマンドの引数と help は変わっていない。
+
 - 2026-12-21（D50 の実装 PR 4。評価の側）: `experiment/expected/artifact_tree_table.json`（幅の表を使う run）だけを
   取り直した。中身が変わったのは 4 ファイルで、差分の種類は人間が承認した 3 つだけ:
   (a) D50 第11節の PR 4 の行が決めた変更（PR 3 の仮置き 22 = A）: 評価の記録 `evaluation.json` に表の版の参照

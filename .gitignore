@@ -37,7 +37,8 @@ data/swap_tables/*/*
 !data/swap_tables/*/manifest.json
 !data/swap_tables/*/check_report.json
 # 幅の表の版（D50 第6.1節・決定 P8・P9。実装 PR 2）: data/spread_tables/<表の版の識別子>/ の manifest.json
-# （値を含まない）だけを追跡する。値の表 table.csv と補正の値 correction.json は追跡しない。組み立ての途中の
+# （値を含まない）だけを追跡する。値の表 table.csv・補正の値 correction.json・封印の部分の系列 sealed/（D50 の
+# 実装 PR 7）は追跡しない。組み立ての途中の
 # .staging-<識別子>/ は 1 段浅いので、ディレクトリごと除外する。
 data/spread_tables/*/*
 !data/spread_tables/*/manifest.json

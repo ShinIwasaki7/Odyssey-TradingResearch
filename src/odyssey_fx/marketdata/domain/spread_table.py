@@ -107,7 +107,7 @@ KIND_SETS: Final[Mapping[str, tuple[str, ...]]] = MappingProxyType(
 )
 #: 1 取引日の 15 分の区分の数（NY 17:00 からの番号 0〜95。決定 P1）。
 SLOTS_PER_DAY: Final = 96
-#: 封印の部分の取り込みの状態（D50 第6.3節。PR 7 で取り込むまで）。
+#: 封印の部分の取り込みの状態（D50 第6.3節）。取り込んだ後の形は `spread_sealed`。
 SEALED_NOT_INGESTED: Final = "NOT_INGESTED"
 
 _HEX64: Final = re.compile(r"[0-9a-f]{64}")
@@ -309,7 +309,10 @@ def identity_material(
     params: Mapping[str, Any],
     inputs: Mapping[str, Any],
 ) -> dict[str, Any]:
-    """識別の材料（承認者・時刻を含まない）。封印の部分は未取り込みの形だけ（PR 7 で足す）。"""
+    """識別の材料（承認者・時刻を含まない）。封印の部分は未取り込みの形だけを作る。
+
+    封印の部分を足した後継の版の材料は `spread_sealed.successor_identity` が作る（実装 PR 7）。
+    """
     listed = list(rows)
     return {
         "schema": IDENTITY_SCHEMA,

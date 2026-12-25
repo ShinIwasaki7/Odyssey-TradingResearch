@@ -49,8 +49,10 @@ GOLDEN_DIR = Path(__file__).parent / "expected"
 HELP_COLUMNS = "80"
 
 #: 葉のコマンドの数（着手時の main c93dbb6 で `build_parser()` を辿って数えた。D35 §4.3 の 1）。
-#: D46 の実装 PR 2 で `experiment screen`（前さばき）を足して 22。
-LEAF_COMMANDS = 22
+#: D46 の実装 PR 2 で `experiment screen`（前さばき）を足して 22、D50 の実装 PR 7 で
+#: `spread accept-sealed` と `spread approve-sealed`（幅の表の封印の部分の取り込みと承認）を
+#: 足して 24。
+LEAF_COMMANDS = 24
 
 #: スワップの値の版の置き場の引数を持つ葉のコマンド（D35 §4.3 の 1。SWAP-1）。
 SWAP_TABLES_COMMANDS = (
