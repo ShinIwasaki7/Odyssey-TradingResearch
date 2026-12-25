@@ -910,7 +910,7 @@ D01 §7.2 の一覧のうち、段階2で作るものと後続で作るものを
 - **PR 1 の merge 時に、AGENTS.md の「Missing data, failures and overwrites」節の但し書き**（値の解釈失敗の扱いは D07 の改訂が導入されるまで規則の対象にしない）**を外す**。本 PR では外さない（設計が承認されても実装が無いうちは、規則の対象が存在しないため）。
 - AGENTS.md の後続対処のうち、成果物の書き込みを「存在すれば失敗」に統一する R4 は PR 3 より前に merge するのが望ましい（PR 3 が `fs_store` に記録票の書き込みを足すため）。順序が逆になった場合は、PR 3 の書き込みを第19.3節の規則どおりに作れば R4 の対象にも適合する。**v2.3: R4 は PR 3 より前に実施した**（PR #46、2026-09-28 merge）。
 - **v2.6: 段階4 は 2026-09-29、実装 PR 4（PR #48）の merge で完了した**。完了条件3つは受入テスト（`tests/acceptance/test_stage4_completion.py`。D08 §2.3）、実データでの実行は記録文書（`docs/runs/stage4_realdata_run.md`。第23.4節）で確かめた。
-- **【2026-12-25 注記（版は上げない。[D58](D58_test_pruning.md) の決定 1・13）】** 上の表の PR 3 の行の「統合（別プロセスでの再現一致）」のテスト（`tests/integration/app/test_experiment_commands.py` の `test_the_experiment_is_reproduced_in_a_separate_process`）は、同じ確かめが受入テスト（`tests/acceptance/test_stage4_completion.py` の同じ名前のテスト。第21.4節）に入っているので、D58 の実装 PR で消す。その後、単一の実験の別プロセスでの再現は、受入テストだけが確かめる。表の文は変えていない。
+- **【2026-12-25 注記（版は上げない。[D58](D58_test_pruning.md) の決定 13）】** 上の表の PR 3 の行の「統合（別プロセスでの再現一致）」のテスト（`tests/integration/app/test_experiment_commands.py` の `test_the_experiment_is_reproduced_in_a_separate_process`）を消すかは、D58 の要決定 D58-14 で問い直している（**未決**）。似た確かめは受入テスト（`tests/acceptance/test_stage4_completion.py` の同じ名前のテスト。第21.4節）にもあるが、元の run の作り方が違う（統合テストは同じプロセスの中、受入テストは別のプロセス）。表の文は変えていない。
 
 ## 18. 実験設定の書式 v2【提案】＋【合意済み】（2026-09-25 の人間の決定4）
 
