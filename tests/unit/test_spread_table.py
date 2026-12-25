@@ -6,7 +6,9 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+import subprocess
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from fractions import Fraction
@@ -540,6 +542,7 @@ def _toy_inputs() -> st.Inputs:
         materials={"USDJPY": mat},
         calendar={st.Slot(mon, 0), st.Slot(tue, 0)},
         hashes={"tool_sha256": "x"},
+        built_from={"git_commit": "人工のコミット"},
     )
 
 
@@ -716,6 +719,8 @@ def test_load_inputs_and_survey_end_to_end_with_artificial_material(tmp_path: Pa
         "8609b163b371baecfd4235045b77e5ec25fa01ed765e89c3a82efa27bca0b3c6"
     )
     assert set(inputs.hashes["tick_files"]) == {"USDJPY"}
+    assert {key: inputs.hashes[key] for key in st.code_hashes()} == st.code_hashes()
+    assert set(inputs.built_from) == {"git_commit", "uncommitted_changes", "dependency_lock"}
     # 7 年のカレンダーの開場のマスに対して観測は 2 日だけ → 表は作らずに止まる。
     with pytest.raises(st.InsufficientMaterial):
         _build(inputs, _params("diff_global", Fraction(1)), tmp_path / "o", tmp_path / "v.json")
@@ -935,3 +940,80 @@ def test_per_pair_correction_stops_for_a_tick_pair_without_material(tmp_path: Pa
             tmp_path / "out",
             tmp_path / "v.json",
         )
+
+
+def test_the_record_holds_the_code_in_the_identity_and_the_clue_outside_it(tmp_path: Path) -> None:
+    # D50 第6.3.1節の v0.15 の注記。表の値を決めるコードのハッシュは識別の材料に、作ったコミットと
+    # 依存を固定するファイルのハッシュは外側の欄に残る。
+    def built(
+        name: str, hashes: dict[str, Any], clue: dict[str, Any]
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        inputs = _toy_inputs()
+        inputs.hashes, inputs.built_from = hashes, clue
+        tables = tmp_path / name / "tables"
+        record = _build(inputs, _params("diff_global", Fraction(1)), tmp_path / name, tables)
+        text = (_version_dir(tables) / "manifest.json").read_text(encoding="utf-8")
+        return json.loads(text), record
+
+    code = st.code_hashes()
+    clue = {"git_commit": "人工のコミット 1"}
+    one, record = built("one", code, clue)
+    assert one["identity"]["inputs"] == record["inputs"] == code
+    assert one["built_from"] == record["built_from"] == clue
+    # コミットだけが違えば、同じ表の版。
+    two, _ = built("two", code, {"git_commit": "人工のコミット 2"})
+    assert two["id"] == one["id"]
+    # 共通のコードが 1 つでも違えば、値が同じでも別の表の版（研究期間の部分は同じ）。
+    shared = {**code["shared_code_sha256"], "tools/survey/tick_time_table.py": "a" * 64}
+    three, _ = built("three", {**code, "shared_code_sha256": shared}, clue)
+    assert three["id"] != one["id"]
+    assert three["research_part_digest"] == one["research_part_digest"]
+
+
+def _git(root: Path, *args: str) -> str:
+    done = subprocess.run(
+        ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args],
+        cwd=root,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return done.stdout.strip()
+
+
+def test_built_from_names_the_commit_and_the_lock_file(tmp_path: Path) -> None:
+    _git(tmp_path, "init", "-q")
+    with pytest.raises(st.ScanRefused, match="材料を読む前に止めた"):
+        st.built_from(tmp_path)  # コミットが無い
+    lock = tmp_path / st.LOCK_FILE
+    lock.write_text("人工の依存 1\n", encoding="utf-8")
+    _git(tmp_path, "add", ".")
+    _git(tmp_path, "commit", "-q", "-m", "人工")
+    clue = st.built_from(tmp_path)
+    assert clue == {
+        "git_commit": _git(tmp_path, "rev-parse", "HEAD"),
+        "uncommitted_changes": False,
+        "dependency_lock": {
+            "path": "uv.lock",
+            "sha256": hashlib.sha256(lock.read_bytes()).hexdigest(),
+        },
+    }
+    lock.write_text("人工の依存 2\n", encoding="utf-8")
+    assert st.built_from(tmp_path)["uncommitted_changes"] is True
+    lock.unlink()
+    with pytest.raises(st.ScanRefused, match="材料を読む前に止めた"):
+        st.built_from(tmp_path)
+
+
+def test_the_tool_stops_before_reading_when_the_clue_cannot_be_recorded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refuse(_root: Path) -> dict[str, Any]:
+        raise st.ScanRefused("人工")
+
+    def reader(_pair: str) -> pl.DataFrame:
+        raise AssertionError("1 分足を読んだ")
+
+    monkeypatch.setattr(st, "built_from", refuse)
+    with pytest.raises(st.ScanRefused, match="人工"):
+        st.load_inputs(tmp_path, reader, REPO, pairs=("AUDJPY",))

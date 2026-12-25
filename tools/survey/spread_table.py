@@ -37,6 +37,11 @@
 1 分足は研究履歴の、終わりが 2024-01-01T00:00Z 以前の partition でなければ開く前に止め、
 読む行も研究期間に絞る。渡された足に 2024 年以降の時刻があれば止める。
 
+何で作ったかの記録（D50 第6.3.1節の v0.15 の注記）: 表の版の識別の材料に、道具のファイルと、値を
+決める共通のコード 7 ファイル（``SHARED_CODE``）のハッシュを入れる。封印の取り込みが、比べ済みの
+一覧と照らす。照らさない手がかりとして、作ったコミットと依存を固定するファイルのハッシュを、
+識別の材料の外の欄 ``built_from`` に書く。
+
 実行（作業木の根で。``build`` の値は版管理の外へ。人間の go の後だけ。第5.5節）::
 
     nice -n 10 uv run --frozen python -m tools.survey.spread_table survey \\
@@ -49,6 +54,7 @@ import argparse
 import hashlib
 import json
 import math
+import subprocess
 import sys
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
@@ -57,19 +63,26 @@ from datetime import UTC, date, datetime, time, timedelta
 from decimal import ROUND_HALF_EVEN, Decimal
 from fractions import Fraction
 from pathlib import Path
+from types import MappingProxyType, ModuleType
 from typing import Any, Final
 from zoneinfo import ZoneInfo
 
 import polars as pl
 
+from odyssey_fx.app.config import calendars as calendars_code
+from odyssey_fx.app.config import symbols as symbols_code
+from odyssey_fx.app.config import time_rules as time_rules_code
 from odyssey_fx.app.config.calendars import load_calendar
 from odyssey_fx.app.config.symbols import load_symbol_spec
 from odyssey_fx.app.config.time_rules import load_time_rule_table
+from odyssey_fx.common import trading_slot as trading_slot_code
 from odyssey_fx.common.time import Interval, UtcTime
 from odyssey_fx.common.trading_slot import trading_slot_of
 from odyssey_fx.marketdata.adapters.parquet_store import ParquetSnapshotStore
 from odyssey_fx.marketdata.application.quality_access_log import require_partition_read_allowed
+from odyssey_fx.marketdata.domain import calendar as calendar_code
 from odyssey_fx.marketdata.domain import spread_table as sp
+from odyssey_fx.marketdata.domain import time_rule as time_rule_code
 from odyssey_fx.marketdata.domain.calendar import TradingCalendar
 from odyssey_fx.marketdata.domain.series import PriceBasis
 from odyssey_fx.marketdata.domain.snapshot import PartitionRecord, SnapshotManifest
@@ -83,6 +96,7 @@ __all__ = [
     "CellCounts",
     "Fit",
     "RATIO_AGGREGATIONS",
+    "SHARED_CODE",
     "InsufficientMaterial",
     "Material",
     "OutsideWeekRecord",
@@ -90,8 +104,10 @@ __all__ = [
     "Slot",
     "TickProblem",
     "build",
+    "built_from",
     "calendar_slots",
     "choose_partition",
+    "code_hashes",
     "collect",
     "comparison_table",
     "correction",
@@ -192,6 +208,27 @@ VALUE_EXTRA_DIGITS: Final = 4
 FORMAT_VERSION: Final = 1
 #: 表の版の置き場に書く補正の値のファイル（版管理の外。値を含む。決定 P9）。
 CORRECTION_FILE: Final = "correction.json"
+#: 値を決める共通のコード（この道具のほか、ほかの機能も使うファイル。リポジトリの根からのパス →
+#: モジュール）。D50 第0.3節の「表の記録に共通のコードを残すか」の答え = A。ハッシュを表の版の識別の
+#: 材料に残す。ここに無いコード（1 分足の読み方・時刻の型・外部の部品）の変更は見張らない。
+SHARED_CODE: Final[Mapping[str, ModuleType]] = MappingProxyType(
+    {
+        # tick のファイルの選び方と、ファイルが覆う期間。
+        "tools/survey/tick_time_table.py": tt,
+        # 時刻の規則の表と、その読み方。
+        "src/odyssey_fx/marketdata/domain/time_rule.py": time_rule_code,
+        "src/odyssey_fx/app/config/time_rules.py": time_rules_code,
+        # カレンダーの設定の読み方と、開場の時間。
+        "src/odyssey_fx/app/config/calendars.py": calendars_code,
+        "src/odyssey_fx/marketdata/domain/calendar.py": calendar_code,
+        # 銘柄の価格の刻みの読み方。
+        "src/odyssey_fx/app/config/symbols.py": symbols_code,
+        # 時刻からマスを決める関数。
+        "src/odyssey_fx/common/trading_slot.py": trading_slot_code,
+    }
+)
+#: 依存を固定するファイル（リポジトリの根から）。
+LOCK_FILE: Final = "uv.lock"
 
 ScanRefused = tt.ScanRefused
 
@@ -1149,7 +1186,45 @@ class Inputs:
 
     materials: dict[str, Material]
     calendar: set[Slot]
+    #: 識別の材料に入る、材料と道具のハッシュ。
     hashes: dict[str, Any]
+    #: 何から作ったかの手がかり（``built_from``。識別の材料に入れない）。
+    built_from: dict[str, Any]
+
+
+def code_hashes() -> dict[str, Any]:
+    """表の値を決めるコード（この道具と ``SHARED_CODE``）の SHA-256。読み込んだファイルで計算。"""
+    shared: dict[str, str] = {}
+    for name, module in SHARED_CODE.items():
+        if module.__file__ is None:  # pragma: no cover - どれも普通のファイル
+            raise ScanRefused(f"{name} のファイルの場所が分からない")
+        shared[name] = _sha256(Path(module.__file__))
+    return {"tool_sha256": _sha256(Path(__file__)), "shared_code_sha256": shared}
+
+
+def built_from(code_root: Path) -> dict[str, Any]:
+    """作ったコミットと、依存を固定するファイルのハッシュ（記録だけ。どこでも照らさない）。
+
+    読めなければ、材料を読む前に止める（後から足すと表の作り直しになるため）。版管理に入っていない
+    ファイルは、直しの有無に数えない。
+    """
+
+    def git(*args: str) -> str:
+        return subprocess.run(
+            ["git", *args], cwd=code_root, capture_output=True, text=True, check=True
+        ).stdout.strip()
+
+    try:
+        return {
+            "git_commit": git("rev-parse", "HEAD"),
+            "uncommitted_changes": bool(git("status", "--porcelain", "--untracked-files=no")),
+            "dependency_lock": {"path": LOCK_FILE, "sha256": _sha256(code_root / LOCK_FILE)},
+        }
+    except (OSError, subprocess.CalledProcessError) as error:
+        raise ScanRefused(
+            f"作ったコミットか {LOCK_FILE} が読めない（{type(error).__name__}）。"
+            "表の記録に残せないので、材料を読む前に止めた"
+        ) from None
 
 
 def load_inputs(
@@ -1160,6 +1235,9 @@ def load_inputs(
     log: Callable[[str], None] = lambda _m: None,
 ) -> Inputs:
     """承認済みの表・カレンダー・銘柄の刻みを読み、通貨ごとに材料を集計する。"""
+    # 走りの途中でファイルが直されても、読み込んだコードのハッシュが残るように、先に計算する。
+    code = code_hashes()
+    clue = built_from(Path(__file__).resolve().parents[2])
     table = load_time_rule_table(repo_root / TICK_TABLE, repo_root / TICK_APPROVED)
     calendar = load_calendar(repo_root / CALENDAR)
     cal = calendar_slots(calendar)
@@ -1189,9 +1267,9 @@ def load_inputs(
         "symbols": symbols,
         "mt5_snapshots": {p: MT5_SNAPSHOTS[p] for p in pairs},
         "tick_files": {p: m.tick.files for p, m in materials.items() if m.tick is not None},
-        "tool_sha256": _sha256(Path(__file__)),
+        **code,
     }
-    return Inputs(materials=materials, calendar=cal, hashes=hashes)
+    return Inputs(materials=materials, calendar=cal, hashes=hashes, built_from=clue)
 
 
 def _all_overlaps(inputs: Inputs) -> list[Overlap]:
@@ -1238,6 +1316,7 @@ def survey(inputs: Inputs, out_dir: Path) -> dict[str, Any]:
         "stage": "survey",
         "research_period": ["2017-01-01", "2024-01-01"],
         "inputs": inputs.hashes,
+        "built_from": inputs.built_from,
         "pairs": pairs,
         "comparison": comparison_table(_all_overlaps(inputs)),
     }
@@ -1440,6 +1519,9 @@ def build(
             "sha256": hashlib.sha256(correction_bytes).hexdigest(),
         },
         "summary": {"pairs": manifest_pairs, "correction_material": material},
+        # 手がかりだけ（照らさない）。識別の材料に入れると、同じコードと材料から作り直しても、
+        # コミットが違うだけで識別子が変わる。
+        "built_from": inputs.built_from,
         # 表の版の承認（PR 5）で人間が埋める（承認前の表の版は run が読めない）。
         "approval": None,
     }
@@ -1465,6 +1547,7 @@ def build(
         "stage": "build",
         "research_period": ["2017-01-01", "2024-01-01"],
         "inputs": inputs.hashes,
+        "built_from": inputs.built_from,
         "params": params_out,
         "correction_material": material,
         "pairs": manifest_pairs,

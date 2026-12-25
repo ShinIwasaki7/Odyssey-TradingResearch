@@ -13,7 +13,7 @@ from __future__ import annotations
 import hashlib
 import json
 import shutil
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -48,6 +48,7 @@ from odyssey_fx.marketdata.domain.snapshot import (
 from odyssey_fx.marketdata.domain.time_rule import TimeRuleTableRef, TimeRuleVariant
 from tests.fixtures.swap_sealed import WINDOW_YAML
 from tests.fixtures.synthetic import snapshots as synthetic
+from tools.survey import spread_table as research_tool
 
 REPO_ROOT: Final = Path(__file__).resolve().parents[2]
 SYMBOLS: Final = (
@@ -198,7 +199,7 @@ def write_base(
     form: str = "ratio_global",
     own: Sequence[str] = OWN,
     correction_change: Callable[[dict[str, Any]], None] | None = None,
-    research_tool: Path = REPO_ROOT / "tools" / "survey" / "spread_table.py",
+    code: Mapping[str, Any] | None = None,
 ) -> str:
     """人工の研究期間だけの表の版（補正の値のファイルつき）を書き、識別子を返す。"""
     kinds = sp.KIND_SETS["5"]
@@ -226,7 +227,8 @@ def write_base(
             for symbol in SYMBOLS
         },
         "tick_files": {symbol: [] for symbol in own},
-        "tool_sha256": hashlib.sha256(research_tool.read_bytes()).hexdigest(),
+        # 今の研究期間の道具と共通のコードのハッシュ。`code` で、別の組で作った記録にする。
+        **(research_tool.code_hashes() if code is None else code),
     }
     identity = sp.identity_material(rows, partitions, params, inputs)
     version = sp.version_id(identity)
