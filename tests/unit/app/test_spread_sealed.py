@@ -492,6 +492,18 @@ def test_without_an_end_row_no_successor_is_published(
     assert repo.versions() == [repo.base]
 
 
+def test_a_failed_move_to_the_final_name_leaves_nothing(
+    repo: SpreadRepo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fail(*_args: object) -> None:
+        raise OSError(5, "Input/output error")
+
+    monkeypatch.setattr("os.rename", fail)
+    with pytest.raises(OSError):
+        _accept(repo)
+    assert repo.versions() == [repo.base]  # 組み立ての途中の置き場も残らない
+
+
 # --- 値も件数も出さない（第6.3.1節の B4・決定 P15） ----------------------------------------
 
 

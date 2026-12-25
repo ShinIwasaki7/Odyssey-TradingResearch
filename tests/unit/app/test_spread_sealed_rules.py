@@ -61,6 +61,9 @@ def test_the_research_tool_of_today_has_been_compared() -> None:
     assert research_tool.__file__ is not None
     today = hashlib.sha256(Path(research_tool.__file__).read_bytes()).hexdigest()
     assert today in wiring.COMPARED_RESEARCH_TOOLS, __doc__
+    # 前の版の行を消す・書き換えると、前の道具のハッシュを残しても気づけない。1 から全部そろえる。
+    every = {str(number) for number in range(1, int(PINNED_VERSION) + 1)}
+    assert set(COMPARED_BY_VERSION) == every, __doc__
     assert COMPARED_BY_VERSION[PINNED_VERSION] == wiring.COMPARED_RESEARCH_TOOLS, __doc__
 
 

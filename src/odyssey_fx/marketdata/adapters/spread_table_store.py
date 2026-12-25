@@ -253,11 +253,18 @@ def stage_version(tables_root: Path, version: str, files: Mapping[str, bytes]) -
 
 
 def publish_version(staging: Path, final: Path) -> None:
-    """組み立てた置き場を最終の名前に移す。既にあれば失敗（上書きしない）。"""
+    """組み立てた置き場を最終の名前に移す。既にあれば失敗（上書きしない）。
+
+    移せなかったときは、組み立てた置き場（封印の系列を含む）を残さない。
+    """
     if final.exists():
         discard_version(staging)
         raise SealedSpreadStop(f"the spread table version {final.name} already exists")
-    os.rename(staging, final)
+    try:
+        os.rename(staging, final)
+    except BaseException:
+        discard_version(staging)
+        raise
 
 
 def discard_version(staging: Path) -> None:
