@@ -4641,7 +4641,8 @@ def lineage_of(
 
     `viewed_before` は、元の実行の開始の行の検証区間と、その行の系譜の `viewed_before` の和
     （元の実行の側を先に、重複を除く）。元の実行の開始の行が台帳に無ければ理由の文字列を返す
-    （台帳にある実行だけを指せる。読込で確かめた後に台帳が変わった場合）。
+    （台帳にある実行だけを指せる。読込で確かめた後に台帳が変わった場合）。前さばきの行は元の
+    実行にできないので、同じく理由の文字列を返す（人間の決定 2026-12-25。D46 の決定 D46-T1）。
     """
     if derived_from is None:
         return Lineage(
@@ -4652,6 +4653,11 @@ def lineage_of(
         return (
             f"the trial ledger has no STARTED line of ({derived_from.experiment_id},"
             f" {derived_from.execution}) that lineage.derived_from names (D13 §7.1)"
+        )
+    if ledger_kind(origin.entry) is LedgerRowKind.SCREENING:
+        return (
+            f"lineage.derived_from names ({derived_from.experiment_id}, {derived_from.execution}),"
+            " which is a screening, not an experiment (D13 §7.1, D46 §6.3)"
         )
     viewed = list(origin.entry.validation_intervals)
     if origin.entry.lineage is not None:

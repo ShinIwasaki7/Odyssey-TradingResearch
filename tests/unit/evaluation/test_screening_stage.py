@@ -24,6 +24,7 @@ from odyssey_fx.common.ids import RunId
 from odyssey_fx.common.refs import ContentDigest
 from odyssey_fx.common.time import Interval
 from odyssey_fx.evaluation.application.ports import TableReadResult, TraceColumnSpec
+from odyssey_fx.evaluation.application.screening_ledger import screening_ledger_result
 from odyssey_fx.evaluation.application.screening_stage import (
     ENTRY_SIGNAL_COLUMNS,
     ScreeningArtifact,
@@ -32,6 +33,7 @@ from odyssey_fx.evaluation.application.screening_stage import (
     unavailable_screening,
 )
 from odyssey_fx.evaluation.domain.screening import ScreeningMode, ScreeningVerdict
+from odyssey_fx.evaluation.domain.search import ScreeningLedgerResult
 from odyssey_fx.evaluation.domain.trade_excursions import MinuteWindowViolation
 from odyssey_fx.evaluation.domain.variant import Variant
 from tests.fixtures.evaluation import screening_market as sm
@@ -190,6 +192,17 @@ def test_no_compiled_trial_leaves_only_a_reason() -> None:
         artifact.unavailable_reason
     )
     assert minute_source.calls == []
+
+
+def test_the_ledger_result_follows_the_verdict_or_is_unavailable(card: ScreeningArtifact) -> None:
+    """台帳の結果は分類と同じ値で、結果を出せなければ「出せない」（D46 第6.3節の決定 D46-R2）。"""
+    assert screening_ledger_result(card) is ScreeningLedgerResult.DISPLAY_ONLY
+    unavailable = _card(minute_source=sm.RecordingSource(None, reason="no 1m"))[0]
+    assert unavailable.result is None
+    assert screening_ledger_result(unavailable) is ScreeningLedgerResult.UNAVAILABLE
+    # 分類の語彙が増えたら、台帳の結果の語彙も足す（変換が落ちないように）。
+    names = {item.value for item in ScreeningLedgerResult}
+    assert names == {item.value for item in ScreeningVerdict} | {"UNAVAILABLE"}
 
 
 def test_a_read_outside_the_limits_stays_a_structural_error() -> None:

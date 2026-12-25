@@ -581,6 +581,20 @@ def test_lineage_collects_the_intervals_seen_by_its_ancestors() -> None:
     assert isinstance(lineage_of(lines, missing, (ChangeKind.RETRY,), None), str)
 
 
+def test_a_screening_row_cannot_be_the_origin_of_a_lineage() -> None:
+    """元の実行にできるのは本番の実験の行だけ（D46 第6.3節の決定 D46-T1）。"""
+    screening, production = trial_ledger.screening_started("a"), trial_ledger.started("a")
+    lines = trial_ledger.chain([screening, production])
+    refused = lineage_of(
+        lines, LineageSource(screening.experiment_id, 1), (ChangeKind.PARAMETERS,), None
+    )
+    assert isinstance(refused, str) and "screening" in refused
+    accepted = lineage_of(
+        lines, LineageSource(production.experiment_id, 1), (ChangeKind.PARAMETERS,), None
+    )
+    assert not isinstance(accepted, str)
+
+
 # --- 前提の記録と比較の前提の固定（D13 §6.4・§6.6）-----------------------------------------
 
 

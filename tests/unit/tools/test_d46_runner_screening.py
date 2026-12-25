@@ -53,7 +53,11 @@ from tests.fixtures.research_runner import (
     open_global_reasons,
 )
 from tests.fixtures.research_store import memory_store
-from tests.unit.tools.test_research_runner_cloud_flow import AwsWorld, _aws_world
+from tests.unit.tools.test_research_runner_cloud_flow import (
+    AwsWorld,
+    FakeLedger,
+    _aws_world,
+)
 from tools.ops.hypothesis_cards.generate import experiment_path
 from tools.ops.research_runner import ledger_rows
 from tools.ops.research_runner.commands import ALLOWED_EXPERIMENT_COMMANDS
@@ -358,10 +362,8 @@ def test_the_intake_waits_while_a_card_is_in_screening(rig: Rig) -> None:
 # --- 試行台帳の前さばきの行（D46 第6.3節の決定 D46-R4・D46-R5） ---
 
 
-def _append_screening_rows(rig: Rig, experiment: str, *, finish: bool) -> bytes:
-    """実行用の作業木の台帳に、人工の前さばきの行を足す（`experiment screen` の代わり）。"""
-    path = rig.world.exec_dir / TRIAL
-    before = path.read_bytes()
+def _with_screening_rows(before: bytes, experiment: str, *, finish: bool) -> bytes:
+    """台帳のバイト列に、人工の前さばきの行を足したもの（`experiment screen` の代わり）。"""
     read = parse_trial_ledger_bytes(before)
     assert isinstance(read, TrialLedgerContents)
     identifier = screening_started("runner").experiment_id
@@ -379,8 +381,15 @@ def _append_screening_rows(rig: Rig, experiment: str, *, finish: bool) -> bytes:
             )
         )
     added = b"".join(map(ledger_line_bytes, chain(entries, last_digest(read.lines))))
-    path.write_bytes(before + added)
     return before + added
+
+
+def _append_screening_rows(rig: Rig, experiment: str, *, finish: bool) -> bytes:
+    """実行用の作業木の台帳に、人工の前さばきの行を足す。"""
+    path = rig.world.exec_dir / TRIAL
+    rows = _with_screening_rows(path.read_bytes(), experiment, finish=finish)
+    path.write_bytes(rows)
+    return rows
 
 
 def _exec_pulls(rig: Rig) -> list[Any]:
@@ -440,6 +449,59 @@ def test_rows_that_are_not_screenings_are_not_sent_by_this_path(
         rig.step()
         rig.step()
     assert _exec_pulls(rig) == []
+
+
+def test_rows_in_the_s3_ledger_reach_main_through_the_worktree(rig: Rig) -> None:
+    """S3 の台帳に書かれた行が、作業木への写し → 定型の PR → main と進む通し（人工の置き場）。"""
+    path = rig.world.exec_dir / TRIAL
+    ledger = FakeLedger(data=path.read_bytes())
+    rig.ledger = ledger
+    _until(rig, "CS2")
+    assert ledger.data is not None
+    # 前さばきのコマンドは S3 にだけ書く（手元の台帳は触らない）。
+    ledger.data = _with_screening_rows(ledger.data, str(rig.card(A)["experiment"]), finish=True)
+    assert path.read_bytes() != ledger.data
+    _finish(rig)
+    rig.step()
+    assert path.read_bytes() == ledger.data
+    assert _phase(rig) == "C3" and rig.wrapper.launched == []
+    (pull,) = _exec_pulls(rig)
+    assert pull.ci_ok, pull.ci_messages
+    _until(rig, "C4")
+    assert rig.world.files(rig.world.main)[TRIAL] == ledger.data
+    assert rig.state()["reasons"] == []
+
+
+def test_rows_wait_while_a_heavy_process_is_running(rig: Rig) -> None:
+    """重い処理（ここでは走っている前さばき自身）がある間は、この道では送らない。"""
+    _until(rig, "CS2")
+    _append_screening_rows(rig, str(rig.card(A)["experiment"]), finish=False)
+    rig.step()
+    rig.step()
+    assert _phase(rig) == "CS2" and _exec_pulls(rig) == []
+    assert rig.state()["exec_queue"] == []
+    _finish(rig)
+    rig.step()
+    assert len(_exec_pulls(rig)) == 1
+
+
+def test_a_ledger_that_is_not_an_append_is_not_sent(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """作業木の台帳が git の台帳の続きでなければ、前さばきの行があっても送らない。"""
+    with _no_launch(monkeypatch):
+        _until(rig, "CS1")
+        _append_screening_rows(rig, "c_an_older_card", finish=True)
+        rig.step()
+        rig.step()
+        sent = len(_exec_pulls(rig))
+        assert sent == 1 and rig.state()["exec_pr"] is None
+        # 前の行を持たない別の鎖に置き換える（行の形も種類も正しい）。
+        path = rig.world.exec_dir / TRIAL
+        path.write_bytes(_with_screening_rows(b"", "c_another_card", finish=True))
+        rig.step()
+        rig.step()
+        assert len(_exec_pulls(rig)) == sent and rig.state()["exec_queue"] == []
 
 
 def test_the_row_names_of_the_runner_match_the_domain() -> None:

@@ -452,3 +452,90 @@ def test_a_search_experiment_cannot_take_the_screening_name(setup: _Setup, tmp_p
     finally:
         renamed.unlink()
     assert code == 2 and "予約している" in output
+
+
+def test_an_unreadable_period_is_recorded_as_unavailable(
+    setup: _Setup, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """結果を出せなくても正常に終わり、台帳には「出せない」と書く（決定 D46-R2）。"""
+    monkeypatch.setattr(
+        composition._SearchMinuteBars,
+        "minute_bars",
+        lambda *_: MinuteBarsUnavailable(reason="artificial"),
+    )
+    with _ledger_copy(setup):
+        code, output = _screen(setup.workspace, setup.experiment, tmp_path / "out")
+        assert code == 0, output
+        closing = _ledger_entries(setup.workspace.repo)[-1]
+    data = json.loads((tmp_path / "out/screening.json").read_text(encoding="utf-8"))
+    assert data["status"] == "UNAVAILABLE"
+    assert closing.event is TrialLedgerEvent.FINISHED
+    assert closing.screening_result is ScreeningLedgerResult.UNAVAILABLE
+
+
+def test_no_row_is_written_when_no_trial_compiles(
+    setup: _Setup, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """組み立てられた試行が 0 件なら、run をせず区間を見ないので行を書かない。"""
+    from odyssey_fx.app import screening
+
+    original = composition._prepare_trial
+
+    def rejected(**arguments: Any) -> Any:
+        prepared = original(**arguments)
+        plan = replace(
+            prepared.plan,
+            compiled_ref=None,
+            compile_rejections=("ARTIFICIAL",),
+            expected_config_digests=(),
+        )
+        return replace(prepared, plan=plan, compiled=None, run_configs=(), expected_run_ids=())
+
+    monkeypatch.setattr(screening, "_prepare_trial", rejected)
+    monkeypatch.setattr(screening, "_run_use_case", lambda *_, **__: pytest.fail("a run started"))
+    with _ledger_copy(setup) as path:
+        before = path.read_bytes()
+        code, output = _screen(setup.workspace, setup.experiment, tmp_path / "out")
+        assert code == 0, output
+        assert path.read_bytes() == before
+    assert "試行台帳の実行番号" not in output
+    data = json.loads((tmp_path / "out/screening.json").read_text(encoding="utf-8"))
+    assert data["status"] == "UNAVAILABLE" and data["rejected_trials"] == [0]
+
+
+def test_a_lineage_may_name_a_search_row_but_not_a_screening_row(
+    setup: _Setup, tmp_path: Path
+) -> None:
+    """元の実行に前さばきの行を書いた設定は、始める前に断る（決定 D46-T1）。本番の行なら通る。"""
+    entries = _ledger_entries(setup.workspace.repo)
+    screening = next(item for item in entries if item.kind is LedgerRowKind.SCREENING)
+    production = next(item for item in entries if item.kind is LedgerRowKind.SEARCH)
+
+    def run(origin: TrialLedgerEntryV3, name: str) -> tuple[int, str]:
+        text = setup.experiment.read_text(encoding="utf-8")
+        text = text.replace(f"id: {_NAME}\n", f"id: {name}\n", 1) + (
+            "lineage:\n"
+            f"  derived_from: {{experiment_id: {origin.experiment_id}, execution: 1}}\n"
+            "  change_kinds: [PARAMETERS]\n"
+            '  note: "artificial"\n'
+        )
+        path = setup.experiment.with_name(f"{name}.yaml")
+        path.write_text(text, encoding="utf-8")
+        try:
+            return _run(setup.workspace, path, tmp_path)
+        finally:
+            path.unlink()
+
+    with _ledger_copy(setup) as ledger:
+        before = ledger.read_bytes()
+        code, output = run(screening, "from_a_screening")
+        assert code == 2 and "前さばきの行である" in output, output
+        assert ledger.read_bytes() == before
+        assert not (tmp_path / "runs/experiments/from_a_screening/v1/search").exists()
+        assert not list(tmp_path.rglob("experiment_manifest.json"))
+        code, output = run(production, "from_a_search")
+        assert code == 0, output
+        written = _ledger_entries(setup.workspace.repo)[-1].lineage
+    assert written is not None and written.derived_from is not None
+    assert written.derived_from.experiment_id == production.experiment_id
+    assert written.viewed_before == production.validation_intervals

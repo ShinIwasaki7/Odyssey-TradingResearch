@@ -189,12 +189,14 @@ from odyssey_fx.evaluation.domain.search import (
     SCREENING_EXPERIMENT_PREFIX,
     ComparisonBasis,
     EvaluationStandardV5,
+    LedgerRowKind,
     ParameterAssignment,
     TrialPhase,
     TrialPlan,
     TrialUnitKey,
     compile_rejections_of,
     enumerate_assignments,
+    ledger_kind,
     started_line_of,
     trial_units,
     unmatched_binding,
@@ -3054,6 +3056,7 @@ def _lineage_request(
     """実験設定の系譜を台帳と照合し、開始の行に書く系譜の材料にする（D13 §7.1。仮置き 56）。
 
     `derived_from` が台帳の開始の行を指さなければ設定の誤り（`ConfigError`、終了コード 2）。
+    前さばきの行を指すときも同じ（人間の決定 2026-12-25。D46 の決定 D46-T1）。
     台帳が読めないときはここでは止めず、実行の採番の読込（`TrialLedgerStop`、終了コード 1）に
     任せる。
     """
@@ -3064,14 +3067,20 @@ def _lineage_request(
     source = lineage.derived_from
     if source is not None:
         contents = store.read_trial_ledger()
-        if (
-            isinstance(contents, TrialLedgerContents)
-            and started_line_of(contents.lines, source.experiment_id, source.execution) is None
-        ):
-            raise ConfigError(
-                f"`lineage.derived_from` の実行 ({source.experiment_id}, {source.execution}) は"
-                "試行台帳に無い。台帳にある実行だけを元にできる（D13 §7.1。実装 PR の仮置き 56）"
-            )
+        if isinstance(contents, TrialLedgerContents):
+            origin = started_line_of(contents.lines, source.experiment_id, source.execution)
+            if origin is None:
+                raise ConfigError(
+                    f"`lineage.derived_from` の実行 ({source.experiment_id}, {source.execution})"
+                    " は試行台帳に無い。台帳にある実行だけを元にできる（D13 §7.1。実装 PR の"
+                    "仮置き 56）"
+                )
+            if ledger_kind(origin.entry) is LedgerRowKind.SCREENING:
+                raise ConfigError(
+                    f"`lineage.derived_from` の実行 ({source.experiment_id}, {source.execution})"
+                    " は前さばきの行である。元にできるのは本番の実験の実行だけ（D13 §7.1、"
+                    "D46 第6.3節の決定 D46-T1）"
+                )
     return LineageRequest(
         derived_from=source,
         change_kinds=lineage.change_kinds,
