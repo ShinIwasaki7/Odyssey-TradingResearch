@@ -682,6 +682,9 @@ def test_build_with_the_per_pair_pooling_and_the_slot_key(tmp_path: Path) -> Non
 
 def test_survey_writes_counts_only(tmp_path: Path) -> None:
     summary = st.survey(_toy_inputs(), tmp_path)
+    # 件数だけの走りの記録にも、何から作ったかの手がかりが残る。
+    written = json.loads((tmp_path / "survey.json").read_text(encoding="utf-8"))
+    assert written["built_from"] == {"git_commit": "人工のコミット"}
     cands = summary["pairs"]["USDJPY"]["candidates"]
     assert cands["all_3"] == {
         "required_cells": 1,
@@ -998,6 +1001,9 @@ def test_built_from_names_the_commit_and_the_lock_file(tmp_path: Path) -> None:
             "sha256": hashlib.sha256(lock.read_bytes()).hexdigest(),
         },
     }
+    # 版管理に入っていないファイルは、直しの有無に数えない。
+    (tmp_path / "untracked.txt").write_text("人工\n", encoding="utf-8")
+    assert st.built_from(tmp_path) == clue
     lock.write_text("人工の依存 2\n", encoding="utf-8")
     assert st.built_from(tmp_path)["uncommitted_changes"] is True
     lock.unlink()
