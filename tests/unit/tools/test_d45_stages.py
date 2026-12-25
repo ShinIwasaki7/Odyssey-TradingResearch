@@ -34,6 +34,7 @@ from tools.ops.hypothesis_cards.repo import DictView, DirView, OverlayView, Tool
 from tools.ops.hypothesis_cards.screening import screen_card
 from tools.ops.hypothesis_cards.stage_format import parse_stages
 from tools.ops.hypothesis_cards.stages import (
+    CONFIRMATION_NOTE,
     STAGE_BUILD_REJECTED,
     STAGE_COMPONENT_UNCONNECTED,
     STAGE_COMPONENT_UNKNOWN,
@@ -354,20 +355,20 @@ def _condition(name: str, component: str, *sources: str) -> dict[str, Any]:
         "instance_id": name,
         "component": component,
         "component_version": 1,
-        "inputs": {"conditions" if component == "all_conditions" else "condition": list(sources)},
+        "inputs": {
+            "conditions" if component in ("all_conditions", "any_condition") else "condition": list(
+                sources
+            )
+        },
         "triggers": copy.deepcopy(BAR),
     }
 
 
-@pytest.mark.parametrize("part", ["execution_filter", "opportunity_validity"])
-def test_the_order_filter_and_the_validity_conditions_may_not_grow(part: str) -> None:
+def test_the_validity_conditions_may_not_grow() -> None:
     data = _pullback()
     used = ("output:h4_trend.condition", "output:h1_wave.valid")
     data["strategy"]["components"].append(_condition("gate", "all_conditions", *used))
-    if part == "execution_filter":
-        data["strategy"]["roles"][part] = "gate.condition"
-    else:
-        data["strategy"][part]["bindings"] = [{"source": "gate.condition"}]
+    data["strategy"]["opportunity_validity"]["bindings"] = [{"source": "gate.condition"}]
     fewer = _stage("減らす", _rewire("gate", "conditions", *used[:1]))
     always = _stage("固定", _always(), _rewire("gate", "conditions", "output:always.condition"))
     grown = _stage(
@@ -375,8 +376,7 @@ def test_the_order_filter_and_the_validity_conditions_may_not_grow(part: str) ->
     )
     drafts = _drafts(data, fewer, always, grown)
     assert [draft.reason for draft in drafts] == [None, None, STAGE_ENTRY_WIDENED]
-    label = "注文の前の確認" if part == "execution_filter" else "取引機会を有効に保つ条件"
-    assert drafts[2].problems[0].startswith(label)
+    assert drafts[2].problems[0].startswith("取引機会を有効に保つ条件")
 
 
 def test_a_stage_is_dropped_when_the_direction_component_cannot_be_read() -> None:
@@ -414,6 +414,167 @@ def test_rewiring_where_conditions_are_combined_or_received_passes() -> None:
     # 値の変更は見つけない（決定 B1-18 の選択肢の説明のとおり）。
     value = _stage("値の変更", _set("band_upper", "operator", "STR", "LT"))
     assert _reasons(BREAKOUT_ONLY, fewer, value) == [None, None, None]
+
+
+def test_rewiring_a_condition_where_any_one_is_enough_passes() -> None:
+    data = _pullback([])
+    either = _condition(
+        "either",
+        "any_condition",
+        "output:h1_wave.valid",
+        "output:band_upper.condition",
+        "output:band_lower.condition",
+    )
+    data["strategy"]["components"].append(either)
+    for item in data["strategy"]["components"]:
+        if item["instance_id"] == "long_ok":
+            item["inputs"]["conditions"] = ["output:h4_trend.condition", "output:either.condition"]
+    data["stages"] = [
+        _stage(
+            "帯の下を外す",
+            _rewire("either", "conditions", "output:h1_wave.valid", "output:band_upper.condition"),
+            *_remove("band_lower"),
+        )
+    ]
+    assert [stage.reason for stage in _results(data)] == [None]
+
+
+def _with_confirmation(*stages: dict[str, Any]) -> dict[str, Any]:
+    """注文の前の確認を待つカード（今ある宣言と同じ形: 注文も損切りも確認の結果を読む）。
+
+    確認の条件は、トレンド・波・確認だけが読む価格の比較（`confirm_band`）の 3 つがそろうこと。
+    """
+    data = _pullback(list(stages))
+    strategy = data["strategy"]
+    strategy["entry_policy"] = {
+        "kind": "AWAIT_CONFIRMATION",
+        "deadline": {"kind": "BARS", "bars": 4},
+        "on_deadline": "EXPIRE",
+    }
+    band = next(
+        copy.deepcopy(item)
+        for item in strategy["components"]
+        if item["instance_id"] == "band_lower"
+    )
+    confirm = _condition("confirm", "condition_filter", "output:gate.condition")
+    confirm["inputs"]["opportunity"] = ["runtime:OPPORTUNITY"]
+    confirm["parameters"] = {"include_start_bar": {"type": "BOOL", "value": True}}
+    gate = _condition("gate", "all_conditions", *CONFIRMED)
+    strategy["components"] += [band | {"instance_id": "confirm_band"}, gate, confirm]
+    strategy["roles"]["execution_filter"] = "confirm.confirmation"
+    for item in strategy["components"]:
+        if item["instance_id"] in ("entry_order", "initial_stop"):
+            item["component_version"] = 2
+            del item["inputs"]["opportunity"]
+            if item["instance_id"] == "entry_order":
+                item["inputs"]["opportunity"] = ["runtime:OPPORTUNITY"]
+            item["inputs"]["confirmation"] = ["output:confirm.confirmation"]
+            item["triggers"] = [
+                {"name": "confirmed", "when": "input_event", "input_name": "confirmation"}
+            ]
+    return data
+
+
+CONFIRMED = (
+    "output:h4_trend.condition",
+    "output:h1_wave.valid",
+    "output:confirm_band.condition",
+)
+
+
+def test_reducing_the_conditions_of_the_order_filter_passes_with_a_mark() -> None:
+    """確認が読む条件のつなぎは「同じか」の検査から除く（5 回目の答え。決定 B1-19）。"""
+    fewer = _stage(
+        "確認の帯なし", _rewire("gate", "conditions", *CONFIRMED[:2]), *_remove("confirm_band")
+    )
+    one = _stage(
+        "確認はトレンドだけ",
+        _rewire("confirm", "condition", CONFIRMED[0]),
+        *_remove("gate", "confirm_band"),
+    )
+    always = _stage(
+        "確認なし",
+        _always(),
+        _rewire("confirm", "condition", "output:always.condition"),
+        *_remove("gate", "confirm_band"),
+    )
+    results = _results(_with_confirmation(fewer, one, always))
+    assert [(stage.reason, stage.confirmation_changed) for stage in results] == [(None, True)] * 3
+    # 確認に触らない段・確認の無いカードの段には付かない。
+    assert [stage.confirmation_changed for stage in _results(_with_confirmation(WAVE))] == [False]
+    assert [stage.confirmation_changed for stage in _results(_pullback([WAVE]))] == [False]
+
+
+def test_the_settings_behind_the_order_filter_stay_the_same() -> None:
+    value = _stage("条件の値", _set("confirm_band", "operator", "STR", "GT"))
+    reduced = _stage(
+        "減らして値も変える",
+        _rewire("gate", "conditions", *CONFIRMED[1:]),
+        _set("confirm_band", "operator", "STR", "GT"),
+    )
+    own = _stage("確認の部品の値", _set("confirm", "include_start_bar", "BOOL", False))
+    results = _results(_with_confirmation(value, reduced, own))
+    assert [stage.reason for stage in results] == [STAGE_NOT_ENTRY_ONLY] * 3
+    assert "設定の値がカードと違う" in results[0].problems[0]
+
+
+def test_the_order_and_stop_stay_the_same_when_the_order_filter_is_reduced() -> None:
+    reduce = _rewire("gate", "conditions", *CONFIRMED[:2])
+    stop = _stage(
+        "損切りの元の値も変える",
+        reduce,
+        *_remove("confirm_band"),
+        _set("h1_atr", "period", "INT", 20),
+    )
+    shared = _stage(
+        "損切りも読む波の値も変える",
+        reduce,
+        *_remove("confirm_band"),
+        _set("h1_wave", "window_bars", "INT", 200),
+    )
+    results = _results(_with_confirmation(stop, shared))
+    assert [stage.reason for stage in results] == [STAGE_NOT_ENTRY_ONLY] * 2
+
+
+def test_the_conditions_of_the_order_filter_may_not_grow_or_be_swapped() -> None:
+    grown = _stage(
+        "増やす", _rewire("gate", "conditions", *CONFIRMED, "output:h4_trend.key_level_intact")
+    )
+    swapped = _stage("入れ替え", _rewire("confirm_band", "left", "output:h1_wave.deep_level"))
+    results = _results(_with_confirmation(grown, swapped))
+    assert [stage.reason for stage in results] == [STAGE_ENTRY_WIDENED, STAGE_CONDITION_REWIRED]
+    assert results[0].problems[0].startswith("注文の前の確認")
+
+
+def test_the_mark_of_the_order_filter_is_recorded_and_shown(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    fewer = _stage(
+        "確認の帯なし", _rewire("gate", "conditions", *CONFIRMED[:2]), *_remove("confirm_band")
+    )
+    results = _results(_with_confirmation(fewer, WAVE))
+    marks = [item["confirmation_changed"] for item in stages_module.stages_record(results)["items"]]
+    assert marks == [True, False]
+    cli._print_stages(results)
+    assert capsys.readouterr().out.count(CONFIRMATION_NOTE) == 1
+    assert CONFIRMATION_NOTE in readback._stage_check_words(results[0])
+    assert CONFIRMATION_NOTE not in readback._stage_check_words(results[1])
+
+
+def test_rewiring_a_condition_transition_drops_the_stage() -> None:
+    data = _pullback([])
+    turned = _condition("turned", "condition_transition", "output:h1_wave.valid")
+    turned["parameters"] = {"edge": {"type": "STR", "value": "RISING"}}
+    data["strategy"]["components"].append(turned)
+    for item in data["strategy"]["components"]:
+        if item["instance_id"] == "long_ok":
+            item["inputs"]["conditions"].append("output:turned.condition")
+    data["stages"] = [
+        _stage("切り替わりの元", _rewire("turned", "condition", "output:h4_trend.condition"))
+    ]
+    (stage,) = _results(data)
+    assert stage.reason == STAGE_CONDITION_REWIRED
+    assert stage.problems == ("使用箇所 turned の入力 condition のつなぎがカードと違う",)
 
 
 def test_the_inputs_that_may_be_rewired_are_checked_against_the_catalog() -> None:

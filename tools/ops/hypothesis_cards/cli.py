@@ -32,6 +32,7 @@ from tools.ops.hypothesis_cards.queue import first_seen_times, order_cards, queu
 from tools.ops.hypothesis_cards.repo import HYPOTHESES_DIR, DirView, ToolFailure
 from tools.ops.hypothesis_cards.screening import frozen_card_stages, screen_card
 from tools.ops.hypothesis_cards.stages import (
+    CONFIRMATION_NOTE,
     STAGE_REASON_WORDS,
     STALE_NOTE,
     StageFileError,
@@ -54,6 +55,8 @@ def _print_stages(results: Sequence[StageResult]) -> None:
             print(f"    - 使わない格子の軸: {instance}.{parameter}（部品を外したため）")
         if stage.stale_sources:
             print(f"    - 注意: {STALE_NOTE}（{'・'.join(stage.stale_sources)}）")
+        if stage.confirmation_changed:
+            print(f"    - 注意: {CONFIRMATION_NOTE}")
 
 
 def _check(repo: Path, card: Path) -> int:

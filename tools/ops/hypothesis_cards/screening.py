@@ -584,6 +584,7 @@ def _stage_result(draft: StageDraft, loaded: ExperimentV2) -> StageResult:
         digest=compiled[0].strategy_ref.digest.hex,
         dropped_axes=draft.dropped_axes,
         stale_sources=draft.stale_sources,
+        confirmation_changed=draft.confirmation_changed,
         strategy=draft.strategy,
         axes=draft.axes,
     )

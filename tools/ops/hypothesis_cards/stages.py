@@ -9,8 +9,9 @@
 1. 操作を当てる（`STAGE_NOT_APPLICABLE`）。カードに無い部品を指す・格子の軸の値を変える・カードの
    部品の名前を使い回す・カードが読まない通貨や時間足の系列を読む、も当てられない扱い。
 2. 入口・注文・損切り・決済の 4 つの役割から入力をさかのぼった部品・つなぎ・値が、カードと 1 つも
-   違わない（`STAGE_NOT_ENTRY_ONLY`）。格子の軸の値はカードの宣言の値どうしで比べる（段は軸の値を
-   変えられない）。
+   違わない（`STAGE_NOT_ENTRY_ONLY`）。注文の前の確認が読む条件は、**つなぎだけ**を比べない（部品の
+   設定の値は比べる。人間の決定 2026-12-25、5 回目の 1 = A）。
+   格子の軸の値はカードの宣言の値どうしで比べる（段は軸の値を変えられない）。
 3. 売買の向きと、入る条件が増えていない（`STAGE_ENTRY_WIDENED`）。比べる相手はカードで、段どうしは
    比べない。値を変えたこと・「どれか 1 つ」の条件を減らして厳しくなることは見つけない。
 4. つなぎ替えた入力が、条件をまとめる所と受け取る所だけである（`STAGE_CONDITION_REWIRED`）。条件の
@@ -42,6 +43,7 @@ from tools.ops.hypothesis_cards.repo import STAGES_DIR
 from tools.ops.hypothesis_cards.stage_format import Stage, parse_stages, stage_list_problems
 
 __all__ = [
+    "CONFIRMATION_NOTE",
     "DIGEST_KIND",
     "STAGE_BUILD_REJECTED",
     "STAGE_COMPONENT_UNCONNECTED",
@@ -89,6 +91,10 @@ STAGE_REASON_WORDS: Final[Mapping[str, str]] = {
 }
 #: 損切りか決済がまだ読んでいる部品の条件を外した段の注意（決定 2026-12-24、1 回目の 9）。
 STALE_NOTE: Final = "損切りか決済の元の値が古いことがあります"
+#: 注文の前の確認の条件を変えた段の注意（D45 §19.3 の 19）。
+CONFIRMATION_NOTE: Final = (
+    "注文の前の確認が取れる時点と、損切りが元の値を読む時点が、カードと違うことがあります"
+)
 #: 段の要約値の種類（戦略の中身の指紋 `StrategyRef` の `strategy_digest`。D04 §13.2。決定
 #: 2026-12-24、2 回目の 1）。格子の軸は宣言の値（各軸の先頭の値）を入れて計算する。
 DIGEST_KIND: Final = "strategy_digest"
@@ -100,6 +106,9 @@ _MARKET: Final = "market:"
 _FOUR_ROLES: Final = ("trigger", "order", "protection", "exit")
 _SIDES: Final = {"long_allowed": "買い", "short_allowed": "売り"}
 _PERMISSION: Final = "permission_from_condition"
+#: 注文の前の確認の部品と、条件を受け取る入力。
+_FILTER: Final = "condition_filter"
+_FILTER_INPUT: Final = "condition"
 #: 段でつなぎ替えてよい入力（部品の名前 → 入力の名前）: 条件をまとめる所（「すべて成り立つ」
 #: 「どれか 1 つ」）と、条件を受け取る所（「取引の許可」・注文の前の確認）だけ（人間の決定
 #: 2026-12-24、4 回目の 1 = A）。部品の版は問わない。ここに無い部品のつなぎ替えは段を外す。
@@ -107,7 +116,7 @@ _REWIRABLE: Final[Mapping[str, tuple[str, ...]]] = {
     "all_conditions": ("conditions",),
     "any_condition": ("conditions",),
     _PERMISSION: tuple(_SIDES),
-    "condition_filter": ("condition",),
+    _FILTER: (_FILTER_INPUT,),
 }
 _HEX64: Final = re.compile(r"[0-9a-f]{64}")
 
@@ -128,6 +137,8 @@ class StageDraft:
     dropped_axes: tuple[tuple[str, str], ...] = ()
     #: 外した条件の部品のうち、損切りか決済がまだ読んでいる使用箇所。
     stale_sources: tuple[str, ...] = ()
+    #: 注文の前の確認の条件がカードと違うか（注意の印）。
+    confirmation_changed: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -142,6 +153,8 @@ class StageResult:
     digest: str | None = None
     dropped_axes: tuple[tuple[str, str], ...] = ()
     stale_sources: tuple[str, ...] = ()
+    #: 注文の前の確認の条件がカードと違うか（注意の印）。
+    confirmation_changed: bool = False
     #: 段の戦略の宣言の本体と格子の軸（作れる段だけ。段を走らせる側（B-2）が使う）。
     strategy: Mapping[str, Any] | None = field(default=None, repr=False)
     axes: tuple[Axis, ...] = ()
@@ -171,6 +184,7 @@ def stages_record(results: Sequence[StageResult]) -> dict[str, Any]:
                     for instance, parameter in result.dropped_axes
                 ],
                 "stale_sources": list(result.stale_sources),
+                "confirmation_changed": result.confirmation_changed,
             }
             for result in results
         ],
@@ -271,15 +285,71 @@ def _apply(
     return strategy, added
 
 
+def _without_wiring(item: Mapping[str, Any], names: Iterable[str] | None = None) -> dict[str, Any]:
+    """使用箇所から、入力のつなぎ（`names` を渡せばその入力だけ）を除いた写し。"""
+    inputs = item.get("inputs") or {}
+    dropped = set(inputs) if names is None else set(names)
+    kept = {key: value for key, value in inputs.items() if key not in dropped}
+    return {key: value for key, value in item.items() if key != "inputs"} | {"inputs": kept}
+
+
+def _order_filter(strategy: Mapping[str, Any]) -> str | None:
+    """注文の前の確認の役割の使用箇所（条件を受け取る確認の部品でなければ `None`）。"""
+    name = next(iter(_instances(_role(strategy, "execution_filter"))), None)
+    item = _by_instance(strategy).get(name) if name is not None else None
+    return name if item is not None and item.get("component") == _FILTER else None
+
+
 def _not_entry_only(card: Mapping[str, Any], stage: Mapping[str, Any]) -> list[str]:
-    """入口・注文・損切り・決済からさかのぼった部品・つなぎ・値の、カードとの違い。"""
+    """入口・注文・損切り・決済からさかのぼった部品・つなぎ・値の、カードとの違い。
+
+    注文と損切りは注文の前の確認の結果を読むので、確認が読む条件も注文の上流に入る。確認の条件も
+    入る条件なので、そこから**だけ**着く部品は、外すこととつなぎの違いを数えない（つなぎは検査 3・4
+    が見る）。残っていれば設定の値はカードと同じこと。確認の部品そのもの・ほかの道でも読まれる部品は
+    今までどおり全部を比べる（人間の決定 2026-12-25、5 回目の 1 = A。D45 §19.3 の 17・18）。
+    """
     before, after = _by_instance(card), _by_instance(stage)
     starts = [source for role in _FOUR_ROLES for source in _role(card, role)]
-    return [
-        f"使用箇所 {name} が外れているか、つなぎか値がカードと違う"
-        for name in sorted(_instances(_upstream(before, starts)))
-        if _canonical(before.get(name)) != _canonical(after.get(name))
-    ]
+    whole = _instances(_upstream(before, starts))
+    order_filter = _order_filter(card)
+    # 確認が条件を読まないとみなしたときに着く部品 = ほかの道で読まれる部品。
+    cut = {
+        name: _without_wiring(item, (_FILTER_INPUT,)) if name == order_filter else item
+        for name, item in before.items()
+    }
+    fixed = _instances(_upstream(cut, starts))
+    problems: list[str] = []
+    for name in sorted(whole):
+        old, new = before.get(name), after.get(name)
+        if name == order_filter and old is not None and new is not None:
+            old, new = (_without_wiring(item, (_FILTER_INPUT,)) for item in (old, new))
+        elif name not in fixed:
+            if old is None or new is None:
+                continue
+            if _canonical(_without_wiring(old)) != _canonical(_without_wiring(new)):
+                problems.append(f"使用箇所 {name}（注文の前の確認の条件）の設定の値がカードと違う")
+            continue
+        if _canonical(old) != _canonical(new):
+            problems.append(f"使用箇所 {name} が外れているか、つなぎか値がカードと違う")
+    return problems
+
+
+def _confirmation_changed(card: Mapping[str, Any], stage: Mapping[str, Any]) -> bool:
+    """注文の前の確認が読む条件（さかのぼった全部）が、カードと違うか。
+
+    違えば、確認が取れる時点と、損切りが元の値を読む時点が変わりうる（注意の印。D45 §19.3 の 19）。
+    """
+    name = _order_filter(card)
+    if name is None:
+        return False
+
+    def read(strategy: Mapping[str, Any]) -> str:
+        components = _by_instance(strategy)
+        starts = _sources(components[name], _FILTER_INPUT)
+        found = sorted(_instances(_upstream(components, starts)))
+        return _canonical([starts, [components.get(each) for each in found]])
+
+    return read(card) != read(stage)
 
 
 def _fixed_value(
@@ -474,6 +544,7 @@ def draft_stages(
                     (axis.instance, axis.parameter) for axis in axes if axis.instance not in kept
                 ),
                 _stale_sources(card, built),
+                _confirmation_changed(card, built),
             )
         )
     return tuple(drafts)

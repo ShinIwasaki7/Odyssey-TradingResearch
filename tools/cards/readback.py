@@ -105,6 +105,7 @@ from tools.ops.hypothesis_cards.card import (
 from tools.ops.hypothesis_cards.repo import CARD_PLACES, HYPOTHESES_DIR, ToolFailure
 from tools.ops.hypothesis_cards.stage_format import Stage
 from tools.ops.hypothesis_cards.stages import (
+    CONFIRMATION_NOTE,
     STAGE_REASON_WORDS,
     STALE_NOTE,
     StageFileError,
@@ -815,7 +816,9 @@ def _stage_check_words(stage: StageResult) -> str:
     head = f"段 {stage.number}「{stage.name}」: "
     if stage.reason is not None:
         return f"{head}作れません（{STAGE_REASON_WORDS[stage.reason]}）"
-    return f"{head}作れます" + (f"（注意: {STALE_NOTE}）" if stage.stale_sources else "")
+    notes = [STALE_NOTE] if stage.stale_sources else []
+    notes += [CONFIRMATION_NOTE] if stage.confirmation_changed else []
+    return f"{head}作れます" + "".join(f"（注意: {note}）" for note in notes)
 
 
 def load_stage_file(repo_root: Path, card_id: str) -> bytes | None:

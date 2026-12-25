@@ -470,6 +470,7 @@ _STAGES_COPY: Final = mapping(
                     "digest": nullable(HEX64),
                     "dropped_axes": sequence(mapping({"instance": NAME, "parameter": NAME})),
                     "stale_sources": sequence(NAME),
+                    "confirmation_changed": _boolean,
                 }
             ),
             minimum=1,
