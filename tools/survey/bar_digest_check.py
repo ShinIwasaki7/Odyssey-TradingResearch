@@ -12,7 +12,8 @@
   比べる（バックテストの読み込みと承認が使う ``require_matching_partition_content``）。
 - **出す物**: 道具のコミット、未コミットの直しの有無、snapshot の置き場と識別子、通貨ごとの合否、
   照らしたファイルの数だけ。**値は出さない**: ダイジェストの計算には価格とスプレッドの列も読むので、
-  読む途中の例外の文（値を含みうる）は出さず、例外の型の名前だけを出す。
+  読む途中の例外の文（値を含みうる）は出さず、例外の型の名前だけを出す。読んでいる間に外部の部品が
+  標準出力・標準エラーに直接書く文も捨てる（``_silenced``）。
 - **終了コード**: 8 通貨すべてが記録と同じなら 0、1 つでも違う・読めない・止めたなら 1（引数の
   誤りは 2）。途中で外れても、残りの通貨を確かめてから終わる。外れた後にどうするかは人間に問う。
 
@@ -26,8 +27,10 @@
 from __future__ import annotations
 
 import argparse
+import os
 import sys
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
@@ -61,6 +64,36 @@ class PairCheck:
     problem: str | None
     #: snapshot の根からの partition のファイルのパス（選ぶ前に止まれば ``None``）。
     file: str | None
+
+
+@contextmanager
+def _silenced() -> Iterator[None]:
+    """この間に標準出力・標準エラーへ書かれた物を、すべて捨てる。
+
+    外部の部品（polars の Rust のコードなど）は、``sys.stderr`` を通さずに書くことがあるので、
+    ``sys`` の 2 つのほかに、ファイル記述子 1 と 2 の行き先も替える。途中でプロセスごと落ちても、
+    文は端末に出ない。
+    """
+    streams = (sys.stdout, sys.stderr)
+    for stream in streams:
+        stream.flush()
+    saved = [(fd, os.dup(fd)) for fd in (1, 2)]
+    try:
+        with (
+            open(os.devnull, "w", encoding="utf-8") as sink,
+            redirect_stdout(sink),
+            redirect_stderr(sink),
+        ):
+            for fd, _copy in saved:
+                os.dup2(sink.fileno(), fd)
+            yield
+    finally:
+        # 前からの書き口を直接持つ物（ログなど）がためた文も、行き先を戻す前に捨てる。
+        for stream in streams:
+            stream.flush()
+        for fd, copy in saved:
+            os.dup2(copy, fd)
+            os.close(copy)
 
 
 def check_pair(store: ParquetSnapshotStore, pair: str, mt5_table_sha256: str) -> PairCheck:
@@ -122,7 +155,9 @@ def _run(snapshots_root: Path, log: Callable[[str], None]) -> bool:
     store = ParquetSnapshotStore(root=snapshots_root)
     results: list[PairCheck] = []
     for pair in st.PAIRS:
-        results.append(check_pair(store, pair, mt5_table.sha256))
+        with _silenced():
+            result = check_pair(store, pair, mt5_table.sha256)
+        results.append(result)
         log(_line(results[-1]))
     passed = sum(1 for r in results if r.problem is None)
     log(f"照らしたファイル: {len(results)} 個のうち {sum(r.compared for r in results)} 個")

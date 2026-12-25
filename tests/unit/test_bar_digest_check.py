@@ -7,6 +7,8 @@ snapshot と 1 分足は開かない。確かめること: 合否と終了コー
 
 from __future__ import annotations
 
+import os
+import sys
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import datetime, timedelta
@@ -315,6 +317,37 @@ def test_an_internal_stop_of_the_file_library_is_reported_as_unreadable(
     code, out = _run(snapshots, capfd, caplog)
     assert code == 1
     assert out.count("1 分足のファイルが読めない（PanicException）") == 8
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_text_written_straight_to_the_terminal_while_reading_is_discarded(
+    snapshots: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capfd: pytest.CaptureFixture[str],
+    caplog: pytest.LogCaptureFixture,
+    fails: bool,
+) -> None:
+    """外部の部品が Python を通さずに書く文も出ない。その前後の道具の行は欠けない。"""
+    original = pl.read_parquet
+
+    def noisy(*args: Any, **kwargs: Any) -> Any:
+        os.write(1, f"native {OPEN}\n".encode())
+        os.write(2, f"native {SPREAD}\n".encode())
+        print(f"buffered {CLOSE}")
+        print(f"buffered {CLOSE}", file=sys.stderr)
+        if fails:
+            raise pl.exceptions.PanicException(f"value {OPEN}")
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(pl, "read_parquet", noisy)
+    code, out = _run(snapshots, capfd, caplog)
+    assert code == (1 if fails else 0)
+    assert "native" not in out
+    assert "buffered" not in out
+    lines = out.splitlines()
+    assert len(lines) == 13
+    assert [line.split(":")[0] for line in lines[3:11]] == list(st.PAIRS)
+    assert lines[12].startswith("結果: ")
 
 
 @pytest.mark.parametrize(
