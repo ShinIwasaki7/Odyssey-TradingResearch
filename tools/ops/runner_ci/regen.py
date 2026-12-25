@@ -13,6 +13,9 @@
 生成の道具は PR の時点の main の道具を使う（D25 §3.4 の 3）。定型 PR は `tools/`・`src/` を
 変えられない（検査 3）ので、CI が取り出した merge のコミットの道具は main の道具と同じである。
 
+段の一覧を持つカード（書式の版 4）の版 1 は、段も作り直し、注記の `stages`（段ごとの要約値と検査の
+結果）と一致することを確かめる（D45 §19）。段の一覧の無いカードの注記に `stages` があれば落とす。
+
 比較の基準の事前登録（枝 `runner/baseline-<基準の実験>`。D45 実装 A-2）は、カードの代わりに注記の
 鍵と基準の定義から `tools.ops.baselines.prereg.regenerate_from_note` で作り直して比べる（注記の形・
 注記の SHA-256 の並び・先頭の生成の印も当てる）。
@@ -24,8 +27,12 @@ from collections.abc import Mapping
 from typing import Final, Protocol
 
 from tools.ops.baselines import prereg as baselines
+from tools.ops.hypothesis_cards.card import CardFormatError
 from tools.ops.hypothesis_cards.generate import regenerate
 from tools.ops.hypothesis_cards.repo import ToolFailure
+from tools.ops.hypothesis_cards.screening import preregistered_stages
+from tools.ops.hypothesis_cards.stage_format import STAGES_KEY
+from tools.ops.hypothesis_cards.stages import stages_record
 from tools.ops.runner_ci.model import (
     ChangeStatus,
     CheckInput,
@@ -116,6 +123,22 @@ def _check_baseline(given: CheckInput, baseline: str) -> CheckResult:
     return result(4, NAME, problems)
 
 
+def _stage_problems(
+    head: Snapshot, card: bytes, note: Mapping[str, object], note_path: str
+) -> list[str]:
+    """注記の段ごとの要約値と検査の結果が、カードから作り直した値と同じか（D45 §19）。"""
+    data = load("card.yaml", card).data
+    if data is None or STAGES_KEY not in data:
+        return [f"{note_path}: 段の一覧の無いカードに `stages` がある"] if "stages" in note else []
+    try:
+        results = preregistered_stages(head, card)
+    except (ToolFailure, CardFormatError) as exc:
+        return [f"{note_path}: カードから段を作り直せない: {exc}"]
+    if results is None or note.get("stages") != stages_record(results):
+        return [f"{note_path}: `stages` が、カードから作り直した段の要約値・検査の結果と違う"]
+    return []
+
+
 def check_regeneration(
     given: CheckInput, routine: Routine | list[str] | None, regenerator: Regenerator | None
 ) -> CheckResult:
@@ -149,6 +172,8 @@ def check_regeneration(
         change_bytes = given.head.read(f"research/loops/{card}/change_v{version}.yaml")
         if change_bytes is None or note.get("change_sha256") != sha256_hex(change_bytes):
             problems.append(f"{note_path}: `change_sha256` が変更の提案の SHA-256 と違う")
+    if version == 1:
+        problems += _stage_problems(given.head, card_bytes, note, note_path)
     listed = note.get("generated")
     recorded = {
         item.get("path"): item.get("sha256")

@@ -7,6 +7,9 @@
 - カード `research/hypotheses/{queue,taken,done}/<カード>.yaml`: D25 §3.1 の項目・型・語彙（書式の版
   1 と、版 1 ＋ 人間の原文 `request` の版 2。版 2 は人間の口だけ。D30 §3.2）。戦略の
   宣言の中身（部品・接続）と格子の試行の数は、取り出しの後の機械の検査（D25 §3.5。PR 7）が見る。
+  書式の版 4 は版 3 ＋ 段の一覧か、段を書けない理由（D45 §19）。
+- 段の一覧の別のファイル `research/hypotheses/stages/<カード>.yaml`（固定済みの押し目の戦略の 1 枚
+  だけ。D45 §9・§19）: 形の誤りと、固定済みのカードの SHA-256 との一致。
 - 終わり方 `research/hypotheses/done/<カード>.outcome.yaml`、事前登録の注記 `prereg_v<版>.yaml`、
   変更の提案 `change_v<版>.yaml`（D25 §3.9）、実行記録 `run_v<版>.yaml`、一巡の報告 `report.yaml`:
   D25 §2.3 の中身の説明から本 PR が置いた形（本 PR の仮置き。書き手は PR 7・PR 8a）。
@@ -42,11 +45,30 @@ from tools.ops.hypothesis_cards.card import (
     RATIONALE_KEYS,
     RATIONALE_SCHEMA_VERSION,
     REQUEST_SCHEMA_VERSION,
+    STAGES_SCHEMA_VERSION,
     rationale_overlaps,
     rule_numbers_outside,
     unreadable_digits,
 )
-from tools.ops.runner_ci.model import ChangeStatus, CheckInput, CheckResult, Status, result
+from tools.ops.hypothesis_cards.stage_format import (
+    NO_STAGES_KEY,
+    STAGES_KEY,
+    stage_field_problems,
+    stage_list_problems,
+)
+from tools.ops.hypothesis_cards.stages import (
+    DIGEST_KIND,
+    STAGE_FILE_CARDS,
+    STAGE_REASON_WORDS,
+)
+from tools.ops.runner_ci.model import (
+    ChangeStatus,
+    CheckInput,
+    CheckResult,
+    Status,
+    result,
+    sha256_hex,
+)
 
 HYPOTHESES: Final = "research/hypotheses/"
 LOOPS: Final = "research/loops/"
@@ -61,6 +83,7 @@ _CARD_PATH_RE: Final = re.compile(
 _OUTCOME_PATH_RE: Final = re.compile(
     rf"^research/hypotheses/done/(?P<card>{CARD_ID})\.outcome\.yaml$"
 )
+_STAGES_PATH_RE: Final = re.compile(rf"^research/hypotheses/stages/(?P<card>{CARD_ID})\.yaml$")
 _LOOP_PATH_RE: Final = re.compile(
     rf"^research/loops/(?P<card>{CARD_ID})/"
     r"(?:(?P<kind>prereg|change|run)_v(?P<version>[1-9][0-9]*)|(?P<report>report))\.yaml$"
@@ -90,7 +113,7 @@ _PLACE_DIRECTORIES: Final = frozenset(
     {
         "research/hypotheses",
         "research/loops",
-        *(f"research/hypotheses/{place}" for place in ("queue", "taken", "done")),
+        *(f"research/hypotheses/{place}" for place in ("queue", "taken", "done", "stages")),
     }
 )
 
@@ -107,6 +130,7 @@ def experiment_id_of(card: str, symbol: str) -> str:
 class RecordKind(Enum):
     CARD = "カード"
     OUTCOME = "終わり方"
+    STAGES = "段の一覧"
     PREREG = "事前登録の注記"
     CHANGE = "変更の提案"
     RUN = "実行記録"
@@ -129,6 +153,8 @@ def record_path(path: str) -> RecordPath | None:
         return RecordPath(RecordKind.CARD, card["card"], None, card["place"])
     if (outcome := _OUTCOME_PATH_RE.fullmatch(path)) is not None:
         return RecordPath(RecordKind.OUTCOME, outcome["card"], None, "done")
+    if (stages := _STAGES_PATH_RE.fullmatch(path)) is not None:
+        return RecordPath(RecordKind.STAGES, stages["card"], None, "stages")
     if (loop := _LOOP_PATH_RE.fullmatch(path)) is not None:
         if loop["report"]:
             return RecordPath(RecordKind.REPORT, loop["card"], None, None)
@@ -303,10 +329,11 @@ _STRATEGY: Final = mapping(
 
 
 def card_version(value: object, where: str) -> list[str]:
-    """カードの書式の版（D30 §3.2、D30 の仮置き 21〜23、D47 §3.2）: 版 1〜3。
+    """カードの書式の版（D30 §3.2、D30 の仮置き 21〜23、D47 §3.2、D45 §19）: 版 1〜4。
 
     版 2 = 版 1 ＋ `request`（人間が書いた日本語の原文。必須）で、人間の口だけ。版 3 = 版 1 ＋
-    理由の欄 ＋ 種類の札（＋ 人間の口は `request`、AI の口は任意の発想の識別子）。版の値は仮説
+    理由の欄 ＋ 種類の札（＋ 人間の口は `request`、AI の口は任意の発想の識別子）。版 4 = 版 3 ＋
+    段の一覧か、段を書けない理由。版の値は仮説
     カードの道具（`card.py`）と同じものを使う。
     """
     if isinstance(value, bool) or value not in CARD_SCHEMA_VERSIONS:
@@ -348,20 +375,35 @@ _V3_FIELDS: Final[dict[str, Check]] = {
     "rationale": mapping({key: text for key in RATIONALE_KEYS}),
     "idea_kind": one_of(*IDEA_KINDS),
 }
+_V3_AI_OPTIONAL: Final[dict[str, Check]] = {
+    **_CARD_OPTIONAL,
+    "idea_id": pattern(IDEA_ID_PATTERN, "発想の識別子（英小文字・数字・-）"),
+}
 _CARD_V3_HUMAN: Final = mapping({**_V3_FIELDS, "request": text}, _CARD_OPTIONAL)
-_CARD_V3_AI: Final = mapping(
-    _V3_FIELDS,
-    {**_CARD_OPTIONAL, "idea_id": pattern(IDEA_ID_PATTERN, "発想の識別子（英小文字・数字・-）")},
-)
+_CARD_V3_AI: Final = mapping(_V3_FIELDS, _V3_AI_OPTIONAL)
+
+
+def _anything(value: object, where: str) -> list[str]:
+    return []
+
+
+#: 版 4 の項目（段の一覧か、段を書けない理由。D45 §19）。中身は `stage_field_problems` が見る。
+_V4_OPTIONAL: Final[dict[str, Check]] = {STAGES_KEY: _anything, NO_STAGES_KEY: _anything}
+_CARD_V4_HUMAN: Final = mapping({**_V3_FIELDS, "request": text}, {**_CARD_OPTIONAL, **_V4_OPTIONAL})
+_CARD_V4_AI: Final = mapping(_V3_FIELDS, {**_V3_AI_OPTIONAL, **_V4_OPTIONAL})
 
 
 def card_shape(value: object, where: str) -> list[str]:
-    """カードの書式（版 1〜3）。版 1 に `request` があれば書式に無い項目、版 2 で無ければ必須の
+    """カードの書式（版 1〜4）。版 1 に `request` があれば書式に無い項目、版 2 で無ければ必須の
     項目が無い、版 2 の AI の口は落とす（D30 §3.2、仮置き 21〜23）。版 3 は人間の口が `request`
-    必須、AI の口は `request` を書けず `idea_id` が任意（D47 §3.2）。"""
+    必須、AI の口は `request` を書けず `idea_id` が任意（D47 §3.2）。版 4 は版 3 に段の欄を
+    足したもの（D45 §19）。"""
     if not isinstance(value, dict):
         return _CARD_V1(value, where)
     version = value.get("schema_version")
+    if not isinstance(version, bool) and version == STAGES_SCHEMA_VERSION:
+        shape = _CARD_V4_HUMAN if value.get("mouth") == "human" else _CARD_V4_AI
+        return shape(value, where) + [f"{where}: {item}" for item in stage_field_problems(value)]
     if not isinstance(version, bool) and version == RATIONALE_SCHEMA_VERSION:
         if value.get("mouth") == "human":
             return _CARD_V3_HUMAN(value, where)
@@ -414,6 +456,27 @@ _SCREENING_COPY: Final = mapping(
         ),
     }
 )
+#: 版 1 の事前登録の注記の、段ごとの要約値と検査の結果（D45 §19）。値の一致は検査 4 が作り直して
+#: 比べる。
+_STAGES_COPY: Final = mapping(
+    {
+        "digest_kind": equals(DIGEST_KIND),
+        "items": sequence(
+            mapping(
+                {
+                    "number": integer(0, 2),
+                    "strategy_id": pattern(_EXPERIMENT_ID_RE, "段の戦略の識別子"),
+                    "reason": nullable(one_of(*STAGE_REASON_WORDS)),
+                    "digest": nullable(HEX64),
+                    "dropped_axes": sequence(mapping({"instance": NAME, "parameter": NAME})),
+                    "stale_sources": sequence(NAME),
+                    "confirmation_changed": _boolean,
+                }
+            ),
+            minimum=1,
+        ),
+    }
+)
 PREREG: Final = mapping(
     {
         "schema_version": equals(1),
@@ -436,7 +499,21 @@ PREREG: Final = mapping(
             }
         ),
     },
-    {"screening": _SCREENING_COPY},
+    {"screening": _SCREENING_COPY, "stages": _STAGES_COPY},
+)
+
+
+def _stage_list(value: object, where: str) -> list[str]:
+    return [f"{where}: {problem}" for problem in stage_list_problems(value)]
+
+
+STAGES: Final = mapping(
+    {
+        "schema_version": equals(1),
+        "card": one_of(*STAGE_FILE_CARDS),
+        "card_sha256": HEX64,
+        "stages": _stage_list,
+    }
 )
 CHANGE: Final = mapping(
     {
@@ -493,6 +570,7 @@ REPORT: Final = mapping(
 _SHAPES: Final = {
     RecordKind.CARD: CARD,
     RecordKind.OUTCOME: OUTCOME,
+    RecordKind.STAGES: STAGES,
     RecordKind.PREREG: PREREG,
     RecordKind.CHANGE: CHANGE,
     RecordKind.RUN: RUN,
@@ -576,6 +654,25 @@ def new_cards(given: CheckInput) -> frozenset[str]:
     return frozenset(found)
 
 
+def early_stage_cards(given: CheckInput) -> frozenset[str]:
+    """この PR で足した・書き換えた待ち行列のカードのパス（版 4 をまだ受け取らない間だけ）。
+
+    取り出しは版 1〜4 を受けるので、待ち行列のカードを版 4 に書き換える道もここで閉じる（押し目の
+    実例が走り終わるまで版 4 は受け取らない。D45 §19 の決定 B1-10）。ほかの版の書き換えの扱いは
+    変えない。求める版が 4 になれば、この決まりは当たらない。
+    """
+    if LATEST_SCHEMA_VERSION >= STAGES_SCHEMA_VERSION:
+        return frozenset()
+    return frozenset(
+        change.path
+        for change in given.changes
+        if change.status is not ChangeStatus.DELETED
+        and (where := record_path(change.path)) is not None
+        and where.kind is RecordKind.CARD
+        and where.place == "queue"
+    )
+
+
 # --- 検査 5: 記録の書式 -------------------------------------------------------------
 
 FORMAT_NAME: Final = "記録の書式（カードと research/loops/ の記録）"
@@ -601,9 +698,18 @@ def _cross_checks(given: CheckInput, record: Record) -> list[str]:
                 f"{record.path}: 新しく足すカードは書式の版 {LATEST_SCHEMA_VERSION}（理由の欄と"
                 "種類の札を持つ版。D47 §3.2）"
             )
+        if data.get("schema_version") == STAGES_SCHEMA_VERSION and record.path in early_stage_cards(
+            given
+        ):
+            errors.append(
+                f"{record.path}: 書式の版 {STAGES_SCHEMA_VERSION} のカードは、押し目の実例が"
+                "走り終わるまで待ち行列に置けない（書き換えも同じ。D45 §19）"
+            )
         return errors
     if data.get("card") != where.card:
         errors.append(f"{record.path}: `card` が置き場のカードと違う")
+    if where.kind is RecordKind.STAGES:
+        errors += _stage_file_card(given, record.path, where.card, data)
     if where.kind in {RecordKind.PREREG, RecordKind.RUN} and data.get("version") != where.version:
         errors.append(f"{record.path}: `version` がファイル名の版と違う")
     if where.kind is RecordKind.CHANGE:
@@ -615,6 +721,8 @@ def _cross_checks(given: CheckInput, record: Record) -> list[str]:
     if where.kind is RecordKind.PREREG:
         if (data.get("change_sha256") is None) != (where.version == 1):
             errors.append(f"{record.path}: `change_sha256` は版 1 で null、版 2 からは必須")
+        if "stages" in data and where.version != 1:
+            errors.append(f"{record.path}: `stages` は版 1 の注記だけ（D45 §4.4）")
     if where.kind in {RecordKind.PREREG, RecordKind.RUN}:
         located = head_card(given, where.card)
         symbol = None if located is None or located[1] is None else located[1].get("symbol")
@@ -626,6 +734,19 @@ def _cross_checks(given: CheckInput, record: Record) -> list[str]:
             errors.append(
                 f"{record.path}: `experiment_id` がカードから作る識別子と違う（D25 §3.2）"
             )
+    return errors
+
+
+def _stage_file_card(given: CheckInput, path: str, card: str, data: Mapping[str, Any]) -> list[str]:
+    """段の一覧の別のファイルが、固定済みのカードのバイト列と、段の欄の無い書式の版を指すか。"""
+    located = head_card(given, card)
+    if located is None or located[0] not in {"taken", "done"}:
+        return [f"{path}: 固定済み（taken/ か done/）のカード {card} が無い"]
+    errors: list[str] = []
+    if data.get("card_sha256") != sha256_hex(located[2]):
+        errors.append(f"{path}: `card_sha256` がカードのバイト列の SHA-256 と違う")
+    if (located[1] or {}).get("schema_version") == STAGES_SCHEMA_VERSION:
+        errors.append(f"{path}: 段の欄を持つカードに、別のファイルの段の一覧は書けない")
     return errors
 
 
@@ -698,6 +819,11 @@ def _free_texts(kind: RecordKind, data: Mapping[str, Any]) -> Iterator[tuple[str
         if isinstance(rationale, dict):
             for key in RATIONALE_KEYS:
                 yield f"rationale.{key}", rationale.get(key)
+        # 版 4 の段の名前・理由と、段を書けない理由（D45 §4.2 の 4）。
+        yield NO_STAGES_KEY, data.get(NO_STAGES_KEY)
+        yield from _stage_texts(data)
+    elif kind is RecordKind.STAGES:
+        yield from _stage_texts(data)
     elif kind is RecordKind.CHANGE:
         yield "reason", data.get("reason")
         yield "prediction", data.get("prediction")
@@ -709,6 +835,14 @@ def _free_texts(kind: RecordKind, data: Mapping[str, Any]) -> Iterator[tuple[str
                 items = body.get(key)
                 for index, item in enumerate(items if isinstance(items, list) else []):
                     yield f"text.{key}[{index}]", item
+
+
+def _stage_texts(data: Mapping[str, Any]) -> Iterator[tuple[str, object]]:
+    stages = data.get(STAGES_KEY)
+    for index, stage in enumerate(stages if isinstance(stages, list) else []):
+        if isinstance(stage, dict):
+            yield f"{STAGES_KEY}[{index}].name", stage.get("name")
+            yield f"{STAGES_KEY}[{index}].reason", stage.get("reason")
 
 
 def _rule_numbers(path: str, data: Mapping[str, Any]) -> list[str]:

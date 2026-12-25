@@ -33,6 +33,11 @@
    細かい説明の行も、設計書の番号や英字の項目名を外した画面の言葉にする（D43 §9.3。決定 21。
    `_DETAIL_WORDS`）。検査の道具の文と `check` コマンドの出力は変えない。
 
+段の一覧（D45 §4.2・§19）: 書式の版 4 のカードと、段の別のファイル
+（`research/hypotheses/stages/<カード>.yaml`）のある固定済みのカードには、章 5 の後に章
+「段の一覧」を出す。段の名前・理由と、カードの戦略からの差（操作の並び）を言葉にしたもの。段の欄も別のファイルも
+無いカードのページは変わらない。
+
 使い方（リポジトリの根で）::
 
     uv run python -m tools.cards.readback research/hypotheses/queue/<カード>.yaml
@@ -98,9 +103,19 @@ from tools.ops.hypothesis_cards.card import (
     strategy_values,
 )
 from tools.ops.hypothesis_cards.repo import CARD_PLACES, HYPOTHESES_DIR, ToolFailure
+from tools.ops.hypothesis_cards.stage_format import Stage
+from tools.ops.hypothesis_cards.stages import (
+    CONFIRMATION_NOTE,
+    STAGE_REASON_WORDS,
+    STALE_NOTE,
+    StageFileError,
+    StageResult,
+    parse_stage_file,
+    stage_file_path,
+)
 from tools.ops.research_runner.figure_store import GAVE_UP, RESULTS, RUNNING, FigureStore
 from tools.viewer import style
-from tools.viewer.names import card_strategy_name
+from tools.viewer.names import card_strategy_name, describe_ref
 
 __all__ = [
     "CARDS_DIR",
@@ -120,6 +135,7 @@ __all__ = [
     "figure_status_reason",
     "figures_section",
     "load_figure",
+    "load_stage_file",
     "main",
     "page_bar",
     "rule_numbers",
@@ -485,6 +501,82 @@ def _value(value: object) -> str:
     return str(value)
 
 
+#: 段の別のファイルを読めないときの 1 文。
+STAGE_FILE_UNREADABLE: Final = "段の一覧のファイルを読めないか、このカードのものでない。"
+
+
+def _stage_operation(operation: Mapping[str, object], names: Mapping[str, str]) -> str:
+    """段の操作 1 つを言葉にする（部品の短い名前と使用箇所の名前）。"""
+
+    def called(instance: object) -> str:
+        name = names.get(str(instance))
+        return f"「{name}」（{instance}）" if name else f"{instance}"
+
+    def source(value: object) -> str:
+        text = str(value)
+        if text.startswith("output:"):
+            instance, _, port = text[len("output:") :].partition(".")
+            return f"{called(instance)}の出力 {port}"
+        return describe_ref(text)
+
+    kind = operation["op"]
+    if kind == "remove_component":
+        return f"{called(operation['instance'])}を外す"
+    if kind == "rewire_input":
+        sources = operation["sources"]
+        listed = "、".join(source(item) for item in sources) if isinstance(sources, tuple) else ""
+        return f"{called(operation['instance'])}の入力 {operation['input']} を {listed} につなぐ"
+    if kind == "set_parameter":
+        value = operation["value"]
+        written = _value(value["value"]) if isinstance(value, Mapping) else ""
+        return f"{called(operation['instance'])}の {operation['parameter']} を {written} にする"
+    component = operation["component"]
+    instance = component["instance_id"] if isinstance(component, Mapping) else ""
+    return f"いつも成り立つ条件（{instance}）を足す"
+
+
+def _stages_html(card: Card, text: StrategyText, stage_file: bytes | None) -> str:
+    """章「段の一覧」（D45 §19）。段の欄も別のファイルも無いカードは空文字列。"""
+    stages: tuple[Stage, ...] | None = card.stages
+    body = ""
+    if card.no_stages_reason is not None:
+        body = f"<p>段は無い。理由: {_esc(card.no_stages_reason)}</p>"
+    elif stages is None and stage_file is not None:
+        try:
+            listed = parse_stage_file(stage_file)
+        except StageFileError:
+            listed = None
+        if (
+            listed is None
+            or listed.card_id != card.card_id
+            or listed.card_sha256 != card_sha256(card.raw)
+        ):
+            body = f"<p class='missing'>{_esc(STAGE_FILE_UNREADABLE)}</p>"
+        else:
+            stages = listed.stages
+    if stages is not None:
+        components = [item for _, items in text.roles for item in items] + list(text.unreached)
+        names = {item.instance: item.name for item in components if item.name is not None}
+        rows = "".join(
+            f"<tr><td>{number}</td><td>{_esc(stage.name)}</td><td>{_esc(stage.reason)}</td><td><ul>"
+            + "".join(f"<li>{_esc(_stage_operation(op, names))}</li>" for op in stage.operations)
+            + "</ul></td></tr>"
+            for number, stage in enumerate(stages)
+        )
+        body = (
+            "<table><thead><tr><th>段</th><th>名前</th><th>理由</th>"
+            f"<th>カードの戦略からの差</th></tr></thead><tbody>{rows}</tbody></table>"
+        )
+    if not body:
+        return ""
+    return (
+        "<section id='stages'><h2>段の一覧（入る条件を減らした、より単純な戦略）</h2>"
+        "<p class='muted'>部品を 1 つずつ足すと何が変わるかを比べるための戦略。単純な段から順に"
+        f"並ぶ。名前と理由は、カードを書いた者が結果を見る前に書いた文。判定には使わない。</p>{body}"
+        "</section>"
+    )
+
+
 #: 章 6 の「なぜ儲かるはずか」の見出しと、理由の欄の無いカードの 1 文（D47 §3.5・§10）。
 REASON_HEADING: Final = (
     "なぜ儲かるはずか（理由の欄と種類の札。結果を見る前に書いた文。判定には使わない）"
@@ -645,6 +737,7 @@ def card_page(
     check: tuple[str, ...] | None = None,
     figures: str = "",
     bar: str | None = None,
+    stage_file: bytes | None = None,
 ) -> str:
     """カード 1 枚の詳しい説明の HTML（同じ入力から同じバイト列）。
 
@@ -678,6 +771,7 @@ def card_page(
             _grid_html(card),
             "<section id='wiring'><h2>5. 配線の図</h2><div class='wiring-wrap'>"
             f"{wiring_svg(card.strategy, catalog=catalog)}</div></section>",
+            _stages_html(card, text, stage_file),
             _texts_html(card),
             _numbers_html(card, check),
         ]
@@ -697,20 +791,40 @@ def build(
     check: tuple[str, ...] | None = None,
     figure: FigureInput | None = None,
     bar: str | None = None,
+    stage_file: bytes | None = None,
 ) -> Readback:
     """カードのバイト列から詳しい説明を作る（書式に合わなければ `CardFormatError`）。
 
     `figure` は規則の模式図の材料（`load_figure`）。`None` は台本が無いのと同じ。`bar` は上の帯
-    （`page_bar`。`None` は行き先の無い帯）。
+    （`page_bar`。`None` は行き先の無い帯）。`stage_file` は固定済みのカードの段の一覧の別の
+    ファイル（`load_stage_file`。無ければ `None`）。
     """
     card = parse_card(raw, path=path)
     text = describe_strategy(card.strategy, axes=_axes(card), catalog=catalog)
     figures = figures_section(raw, figure or FigureInput(), card_id=card.card_id, catalog=catalog)
-    page = card_page(card, text, catalog=catalog, check=check, figures=figures, bar=bar)
+    page = card_page(
+        card, text, catalog=catalog, check=check, figures=figures, bar=bar, stage_file=stage_file
+    )
     return Readback(card, text, page)
 
 
 # --- コマンド ----------------------------------------------------------------------------------
+
+
+def _stage_check_words(stage: StageResult) -> str:
+    """段 1 つの検査の結果（作れない段があっても、カードは合格のまま。D45 §19）。"""
+    head = f"段 {stage.number}「{stage.name}」: "
+    if stage.reason is not None:
+        return f"{head}作れません（{STAGE_REASON_WORDS[stage.reason]}）"
+    notes = [STALE_NOTE] if stage.stale_sources else []
+    notes += [CONFIRMATION_NOTE] if stage.confirmation_changed else []
+    return f"{head}作れます" + "".join(f"（注意: {note}）" for note in notes)
+
+
+def load_stage_file(repo_root: Path, card_id: str) -> bytes | None:
+    """固定済みのカードの段の一覧の別のファイル（ふつうのファイルが無ければ `None`）。"""
+    path = repo_root / stage_file_path(card_id)
+    return path.read_bytes() if path.is_file() and not path.is_symlink() else None
 
 
 def _screen_checker(repo_root: Path) -> Checker:
@@ -731,7 +845,7 @@ def _screen_checker(repo_root: Path) -> Checker:
             return (f"検査を呼べなかった（{_CHECK_TOOL_FAILURE}: {exc}）",)
         reason = result.reason
         if reason is None:
-            return ("合格",)
+            return ("合格", *(_stage_check_words(stage) for stage in result.stages or ()))
         return (
             f"不合格: {_CHECK_REASON_WORDS.get(reason, reason)}",
             *(_detail_words(problem) for problem in result.problems),
@@ -819,7 +933,12 @@ def _one(card_path: Path, out: Path | None, args: argparse.Namespace) -> int:
     out_dir = (out.parent if out is not None else args.runs_root / CARDS_DIR).resolve()
     try:
         readback = build(
-            raw, path=card_path.name, check=check, figure=figure, bar=_bar_for(out_dir)
+            raw,
+            path=card_path.name,
+            check=check,
+            figure=figure,
+            bar=_bar_for(out_dir),
+            stage_file=load_stage_file(args.repo_root, _card_id_of_file(card_path)),
         )
     except CardFormatError as exc:
         print(f"カードが書式に合わない（CARD_FORMAT）: {card_path}", file=sys.stderr)
@@ -857,7 +976,15 @@ def _all(args: argparse.Namespace) -> int:
             check = checker(raw, relative) if checker is not None else None
             figure = load_figure(figures_dir, _card_id_of_file(path))
             try:
-                readback = build(raw, path=path.name, check=check, figure=figure, bar=bar)
+                stage_file = load_stage_file(args.repo_root, _card_id_of_file(path))
+                readback = build(
+                    raw,
+                    path=path.name,
+                    check=check,
+                    figure=figure,
+                    bar=bar,
+                    stage_file=stage_file,
+                )
             except CardFormatError as exc:
                 unreadable += 1
                 print(

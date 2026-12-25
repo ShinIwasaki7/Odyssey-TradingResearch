@@ -47,7 +47,7 @@ from tools.ops.hypothesis_cards.card import (
     CARD_ID_PATTERN,
     IDEA_ID_PATTERN,
     IDEA_KINDS,
-    RATIONALE_SCHEMA_VERSION,
+    RATIONALE_SCHEMA_VERSIONS,
     has_digit,
 )
 from tools.ops.hypothesis_cards.normalize import NormalizationError, rule_digest
@@ -166,8 +166,8 @@ def _light_card(raw: bytes) -> dict[str, Any] | None:
 def ai_kind_cards(view: RepoView) -> tuple[KindCard, ...]:
     """`view` の待ち行列・取り出し済み・終わりの、種類の札を持つ AI の口のカード（識別子の順）。
 
-    数えるのは、ファイル名が AI の口のカードの識別子で、`mouth: ai`・書式の版 3・種類の札が語彙の
-    中のものだけ。人間の口・版 1・2・読めないカード・終わり方の別ファイルは飛ばす。
+    数えるのは、ファイル名が AI の口のカードの識別子で、`mouth: ai`・書式の版 3 か 4・種類の札が
+    語彙の中のものだけ。人間の口・版 1・2・読めないカード・終わり方の別ファイルは飛ばす。
     """
     found: dict[str, KindCard] = {}
     for place in CARD_PLACES:
@@ -185,7 +185,7 @@ def ai_kind_cards(view: RepoView) -> tuple[KindCard, ...]:
             if data is None or data.get("mouth") != "ai":
                 continue
             version = data.get("schema_version")
-            if isinstance(version, bool) or version != RATIONALE_SCHEMA_VERSION:
+            if isinstance(version, bool) or version not in RATIONALE_SCHEMA_VERSIONS:
                 continue
             kind = data.get("idea_kind")
             if not isinstance(kind, str) or kind not in IDEA_KINDS:

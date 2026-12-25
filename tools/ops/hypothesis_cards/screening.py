@@ -30,12 +30,18 @@
 つながない部品（5b）・履歴窓・試行 4〜6・既出の規則（同じカードの前の版を除く）を
 `CHANGE_OUT_OF_RULES`、生成・読込・コンパイル・複雑さを `CHANGE_PREREG_REJECTED` で
 落とす（どれも停止の型。第3.5節の注記）。
+
+**段の一覧**（書式の版 4 のカード。D45 §19）は、カードが 1〜7・5b を通った後に
+`build_stages` で当てる。作れない段があってもカードは合格のままで、結果は
+`Screening.stages` と版 1 の事前登録の注記に残す。
 """
 
 from __future__ import annotations
 
-from collections.abc import Collection, Mapping
-from dataclasses import dataclass, field
+import hashlib
+import itertools
+from collections.abc import Collection, Mapping, Sequence
+from dataclasses import dataclass, field, replace
 from graphlib import CycleError, TopologicalSorter
 from pathlib import Path
 from typing import Any, Final
@@ -47,6 +53,7 @@ from odyssey_fx.app.config.experiment_v2 import (
 )
 from odyssey_fx.app.config.loader import ConfigError, load_yaml_mapping
 from odyssey_fx.app.config.research_policy import load_research_policy_registry, verify_registered
+from odyssey_fx.app.config.strategy_file import load_strategy_file
 from odyssey_fx.app.config.strategy_parts import ComponentModel
 from odyssey_fx.common.errors import KernelValueError
 from odyssey_fx.evaluation.domain.metrics import METRIC_SET_VERSIONS
@@ -55,12 +62,13 @@ from odyssey_fx.evaluation.domain.research_policy import (
     check_trial_count,
     measure_complexity,
 )
-from odyssey_fx.evaluation.domain.search import enumerate_assignments
+from odyssey_fx.evaluation.domain.search import ParameterAssignment, enumerate_assignments
 from odyssey_fx.evaluation.domain.status import CheckOutcome
 from odyssey_fx.strategy.catalog.initial import INITIAL_CATALOG
 from odyssey_fx.strategy.catalog.registry import ContractKey
 from odyssey_fx.strategy.compiler.compiled import CompiledStrategy, CompileSucceeded
 from odyssey_fx.strategy.compiler.validate import compile_strategy
+from odyssey_fx.strategy.declarations.definition import StrategyDefinition
 from odyssey_fx.strategy.declarations.refs import RuntimeTarget
 from tools.ops.hypothesis_cards.card import Card, CardFormatError, parse_card
 from tools.ops.hypothesis_cards.changes import (
@@ -72,6 +80,7 @@ from tools.ops.hypothesis_cards.changes import (
     apply_change,
     parse_change,
 )
+from tools.ops.hypothesis_cards.emit import dump_document
 from tools.ops.hypothesis_cards.frozen import thaw
 from tools.ops.hypothesis_cards.generate import (
     Preregistration,
@@ -92,6 +101,17 @@ from tools.ops.hypothesis_cards.repo import (
     RepoView,
     ToolFailure,
 )
+from tools.ops.hypothesis_cards.stage_format import Stage
+from tools.ops.hypothesis_cards.stages import (
+    STAGE_BUILD_REJECTED,
+    STAGE_COMPONENT_UNCONNECTED,
+    STAGE_COMPONENT_UNKNOWN,
+    STAGE_HISTORY_TOO_LONG,
+    StageDraft,
+    StageFile,
+    StageResult,
+    draft_stages,
+)
 
 __all__ = [
     "CARD_COMPONENT_UNCONNECTED",
@@ -107,8 +127,11 @@ __all__ = [
     "ChangeScreening",
     "Screening",
     "Verification",
+    "build_stages",
     "check_change",
+    "frozen_card_stages",
     "known_rule_digests",
+    "preregistered_stages",
     "screen_card",
     "verify_preregistration",
 ]
@@ -152,6 +175,35 @@ def _read_text(view: RepoView, extra: Mapping[str, bytes], path: str) -> str:
     if raw is None:
         raise ToolFailure(f"{path} が無い")
     return raw.decode("utf-8")
+
+
+def _compile_trials(
+    strategy: StrategyDefinition, assignments: Sequence[ParameterAssignment], loaded: ExperimentV2
+) -> tuple[list[str], list[CompiledStrategy]]:
+    """割当ごとにコンパイルし、複雑さを研究ポリシーの上限と比べる（食い違いと、通った試行）。"""
+    timeframes = {
+        definition.ref: definition for definition in loaded.environment.timeframe_defs.values()
+    }
+    problems: list[str] = []
+    compiled: list[CompiledStrategy] = []
+    for index, assignment in enumerate(assignments):
+        try:
+            outcome = compile_strategy(
+                trial_strategy(strategy, assignment), INITIAL_CATALOG, timeframes
+            )
+        except KernelValueError as exc:
+            problems.append(f"試行 {index} の宣言を組み立てられない: {exc}")
+            continue
+        if not isinstance(outcome, CompileSucceeded):
+            problems.append(f"試行 {index} がコンパイルに通らない")
+            continue
+        profiles, unmeasured, causes = complexity_profiles(outcome.compiled, INITIAL_CATALOG)
+        measures = measure_complexity(profiles, unmeasured_outputs=unmeasured)
+        result = check_complexity(measures, loaded.policy.limits, unmeasured_causes=causes)
+        if result.outcome is not CheckOutcome.PASSED:
+            problems.append(f"試行 {index} の複雑さが上限の外（事前検査 P6）")
+        compiled.append(outcome.compiled)
+    return problems, compiled
 
 
 def verify_preregistration(view: RepoView, prereg: Preregistration) -> Verification:
@@ -211,30 +263,9 @@ def verify_preregistration(view: RepoView, prereg: Preregistration) -> Verificat
             loaded=loaded,
         )
     assignments = enumerate_assignments(search.plan)
-    timeframes = {
-        definition.ref: definition for definition in loaded.environment.timeframe_defs.values()
-    }
-    compiled: list[CompiledStrategy] = []
-    rejected = 0
-    for index, assignment in enumerate(assignments):
-        try:
-            outcome = compile_strategy(
-                trial_strategy(loaded.body.strategy, assignment), INITIAL_CATALOG, timeframes
-            )
-        except KernelValueError as exc:
-            problems.append(f"試行 {index} の宣言を組み立てられない: {exc}")
-            rejected += 1
-            continue
-        if not isinstance(outcome, CompileSucceeded):
-            problems.append(f"試行 {index} がコンパイルに通らない")
-            rejected += 1
-            continue
-        profiles, unmeasured, causes = complexity_profiles(outcome.compiled, INITIAL_CATALOG)
-        measures = measure_complexity(profiles, unmeasured_outputs=unmeasured)
-        result = check_complexity(measures, loaded.policy.limits, unmeasured_causes=causes)
-        if result.outcome is not CheckOutcome.PASSED:
-            problems.append(f"試行 {index} の複雑さが上限の外（事前検査 P6）")
-        compiled.append(outcome.compiled)
+    found, compiled = _compile_trials(loaded.body.strategy, assignments, loaded)
+    problems += found
+    rejected = len(assignments) - len(compiled)
     return Verification(
         problems=tuple(problems),
         trial_count=len(assignments),
@@ -500,6 +531,99 @@ def _identifier_collisions(card: Card, view: RepoView, path: str | None) -> list
     return problems
 
 
+# --- 段の一覧（D45 §19） ------------------------------------------------------------------
+
+
+def _stage_result(draft: StageDraft, loaded: ExperimentV2) -> StageResult:
+    """検査 1〜5（`stages`）を通った段に、部品・つながり・履歴窓・組み立て・複雑さを当てる。"""
+
+    def rejected(reason: str, problems: Sequence[str]) -> StageResult:
+        return StageResult(draft.number, draft.name, draft.strategy_id, reason, tuple(problems))
+
+    if draft.reason is not None or draft.strategy is None:
+        return rejected(draft.reason or STAGE_BUILD_REJECTED, draft.problems)
+    if unknown := _unknown_components(draft.strategy):
+        return rejected(STAGE_COMPONENT_UNKNOWN, unknown)
+    if unconnected := _unconnected_components(draft.strategy):
+        return rejected(STAGE_COMPONENT_UNCONNECTED, unconnected)
+    document = {"schema_version": 1, "strategy_id": draft.strategy_id, "version": 1}
+    text = dump_document(document | thaw(draft.strategy)).decode("utf-8")
+    try:
+        definition = load_strategy_file(
+            Path(f"{draft.strategy_id}.yaml"),
+            INITIAL_CATALOG,
+            loaded.environment.timeframe_defs,
+            text=text,
+        )
+    except (ConfigError, KernelValueError) as exc:
+        return rejected(STAGE_BUILD_REJECTED, [f"読込に通らない: {exc}"])
+    assert loaded.search is not None  # noqa: S101 - 呼び出し側が確かめた
+    kept = {axis.instance for axis in draft.axes}
+    axes = [axis for axis in loaded.search.plan.axes if axis.instance_id in kept]
+    # 先頭の割当は、どの軸も先頭の値（カードの宣言の値）。軸が残らなければ割当は 1 つ（値なし）。
+    assignments = [
+        ParameterAssignment(
+            tuple(
+                (axis.instance_id, axis.parameter, value)
+                for axis, value in zip(axes, combination, strict=True)
+            )
+        )
+        for combination in itertools.product(*(axis.values for axis in axes))
+    ]
+    problems, compiled = _compile_trials(definition, assignments, loaded)
+    history = _history_problems(Verification((), compiled=tuple(compiled), loaded=loaded))
+    if history:
+        return rejected(STAGE_HISTORY_TOO_LONG, history)
+    if problems:
+        return rejected(STAGE_BUILD_REJECTED, problems)
+    return StageResult(
+        draft.number,
+        draft.name,
+        draft.strategy_id,
+        None,
+        digest=compiled[0].strategy_ref.digest.hex,
+        dropped_axes=draft.dropped_axes,
+        stale_sources=draft.stale_sources,
+        confirmation_changed=draft.confirmation_changed,
+        strategy=draft.strategy,
+        axes=draft.axes,
+    )
+
+
+def build_stages(
+    card: Card, stages: Sequence[Stage], verification: Verification
+) -> tuple[StageResult, ...]:
+    """段の一覧をカードの版 1 の戦略に当て、段ごとの要約値と検査の結果を返す。
+
+    `verification` はカードの版 1 の生成物の読込とコンパイルの結果（通っていなければ道具の失敗）。
+    """
+    loaded = verification.loaded
+    if not verification.passed or loaded is None or loaded.search is None:
+        raise ToolFailure("カードの版 1 の生成物が読込とコンパイルに通らないので、段を作れない")
+    drafts = draft_stages(card.strategy, card.axes, stages, experiment_id=card.experiment_id)
+    return tuple(_stage_result(draft, loaded) for draft in drafts)
+
+
+def _verified(view: RepoView, raw: bytes) -> Verification:
+    return verify_preregistration(view, generate(view, card=raw, version=1, changes={}))
+
+
+def preregistered_stages(view: RepoView, raw: bytes) -> tuple[StageResult, ...] | None:
+    """カードの段を作り直す（CI の検査 4。段の一覧の無いカードは `None`）。"""
+    card = parse_card(raw)
+    return None if card.stages is None else build_stages(card, card.stages, _verified(view, raw))
+
+
+def frozen_card_stages(view: RepoView, raw: bytes, listed: StageFile) -> tuple[StageResult, ...]:
+    """固定済みのカードの段を、別のファイルの一覧から作る（カードの中身が違えば道具の失敗）。"""
+    card = parse_card(raw)
+    if card.card_id != listed.card_id or hashlib.sha256(raw).hexdigest() != listed.card_sha256:
+        raise ToolFailure("段の一覧のファイルの `card`・`card_sha256` がカードと違う")
+    if card.stages is not None or card.no_stages_reason is not None:
+        raise ToolFailure("段の欄を持つカードに、別のファイルの段の一覧は使わない")
+    return build_stages(card, listed.stages, _verified(view, raw))
+
+
 # --- カードの検査 -----------------------------------------------------------------------
 
 
@@ -514,6 +638,8 @@ class Screening:
     verification: Verification | None = None
     #: 重なりの照合から外した出どころと理由（読めない・正規化できない既出の宣言やカード）。
     notes: tuple[str, ...] = ()
+    #: 段の検査の結果（段の一覧を持つ合格のカードだけ。作れない段があっても合格のまま）。
+    stages: tuple[StageResult, ...] | None = None
 
     @property
     def passed(self) -> bool:
@@ -580,7 +706,10 @@ def screen_card(
     )
     if rejected:
         return Screening(CARD_PREREG_REJECTED, rejected, card, prereg, verification, notes)
-    return Screening(None, (), card, prereg, verification, notes)
+    stages = None if card.stages is None else build_stages(card, card.stages, verification)
+    return Screening(
+        None, (), card, replace(prereg, stages=stages), verification, notes, stages=stages
+    )
 
 
 # --- 変更の提案の検査 ---------------------------------------------------------------------

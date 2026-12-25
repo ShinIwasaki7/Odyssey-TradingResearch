@@ -19,6 +19,7 @@ __all__ = [
     "HYPOTHESES_DIR",
     "LOOPS_DIR",
     "POLICY_DIR",
+    "STAGES_DIR",
     "STRATEGIES_DIR",
     "SYMBOLS_DIR",
     "TEMPLATES_DIR",
@@ -32,6 +33,8 @@ __all__ = [
 #: カードの置き場（D23 §5.2、D25 §3.3）。待ち・実行中・終わり。
 HYPOTHESES_DIR: Final = "research/hypotheses"
 CARD_PLACES: Final = ("queue", "taken", "done")
+#: 固定済みのカードの段の一覧の別のファイルの置き場（`<カードの識別子>.yaml`。D45 §9・§19）。
+STAGES_DIR: Final = f"{HYPOTHESES_DIR}/stages"
 #: 一巡の記録の置き場（事前登録の注記・変更の提案・実行記録・一巡の報告。D25 §2.3）。
 LOOPS_DIR: Final = "research/loops"
 #: 生成した事前登録の置き場（既存と同じ。D25 の仮置き 8）。
