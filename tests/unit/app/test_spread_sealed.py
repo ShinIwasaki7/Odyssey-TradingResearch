@@ -370,7 +370,16 @@ def test_unapproved_and_candidate_set_partitions_are_not_used(
 
 @pytest.mark.parametrize(
     "case",
-    ["unapproved", "year", "form", "own_missing", "negative", "symbol_file", "correction_file"],
+    [
+        "unapproved",
+        "other_tool",
+        "year",
+        "form",
+        "own_missing",
+        "negative",
+        "symbol_file",
+        "correction_file",
+    ],
 )
 def test_an_unusable_base_is_refused_before_reading(
     repo: SpreadRepo, monkeypatch: pytest.MonkeyPatch, case: str
@@ -378,6 +387,11 @@ def test_an_unusable_base_is_refused_before_reading(
     shutil.rmtree(repo.tables / repo.base)
     if case == "unapproved":
         base = write_base(repo.root, approved=False)
+    elif case == "other_tool":
+        # 研究期間の道具を直した後に残っている、直す前の道具で作った表の版（人工）。
+        tool = repo.root / "another_tool.py"
+        tool.write_text("# 数え方の違う道具（作り話）\n", encoding="utf-8")
+        base = write_base(repo.root, research_tool=tool)
     elif case == "year":
         base = write_base(repo.root, split="year")
     elif case == "form":

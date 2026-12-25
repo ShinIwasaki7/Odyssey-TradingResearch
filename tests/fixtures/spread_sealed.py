@@ -198,6 +198,7 @@ def write_base(
     form: str = "ratio_global",
     own: Sequence[str] = OWN,
     correction_change: Callable[[dict[str, Any]], None] | None = None,
+    research_tool: Path = REPO_ROOT / "tools" / "survey" / "spread_table.py",
 ) -> str:
     """人工の研究期間だけの表の版（補正の値のファイルつき）を書き、識別子を返す。"""
     kinds = sp.KIND_SETS["5"]
@@ -225,6 +226,7 @@ def write_base(
             for symbol in SYMBOLS
         },
         "tick_files": {symbol: [] for symbol in own},
+        "tool_sha256": hashlib.sha256(research_tool.read_bytes()).hexdigest(),
     }
     identity = sp.identity_material(rows, partitions, params, inputs)
     version = sp.version_id(identity)

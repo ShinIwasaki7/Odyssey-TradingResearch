@@ -8,10 +8,12 @@ from pathlib import Path
 
 import pytest
 
+from odyssey_fx.app import spread_approval
 from odyssey_fx.app.cli.main import main
 from odyssey_fx.app.spread_approval import SpreadApprovalRefused, approve_sealed_spread
-from odyssey_fx.app.spread_sealed import accept_sealed_spread
+from odyssey_fx.app.spread_sealed import SPREAD_SEALED_TOOL, accept_sealed_spread
 from odyssey_fx.marketdata.adapters.spread_table_store import load_spread_table
+from odyssey_fx.marketdata.domain.quality_access import ToolRef
 from odyssey_fx.marketdata.domain.spread_table import SpreadTable, SpreadTableRef
 from tests.fixtures.spread_sealed import SYMBOLS, SpreadRepo, build_repo
 from tests.fixtures.swap_sealed import fixed_ids, fixed_now
@@ -143,6 +145,19 @@ def test_the_approval_is_written_once(successor: tuple[SpreadRepo, str]) -> None
     with pytest.raises(SpreadApprovalRefused, match="already approved"):
         approve_sealed_spread(repo_root=repo.root, version=version, by="二人目", now=fixed_now)
     assert repo.manifest(version)["approval"]["by"] == "一人目"
+
+
+def test_a_successor_of_another_tool_version_is_not_approved(
+    successor: tuple[SpreadRepo, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """道具の版を上げた後に、前の版で作った未承認の後継の版が残っている場面。"""
+    repo, version = successor
+    before = (repo.tables / version / "manifest.json").read_bytes()
+    raised = ToolRef(name=SPREAD_SEALED_TOOL.name, version="2")
+    monkeypatch.setattr(spread_approval, "SPREAD_SEALED_TOOL", raised)
+    with pytest.raises(SpreadApprovalRefused, match="another version of the ingestion tool"):
+        approve_sealed_spread(repo_root=repo.root, version=version, by="試験", now=fixed_now)
+    assert (repo.tables / version / "manifest.json").read_bytes() == before
 
 
 def test_only_a_successor_with_a_named_approver_is_accepted(

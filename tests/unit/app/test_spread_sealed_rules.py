@@ -7,6 +7,14 @@
    （`configs/quality_checks/oanda_spread_sealed_accept.yaml`）の版を上げ、下の `PINNED_VERSION` と
    ハッシュを直す。許可の定義は、人間が PR の merge で承認し直す。
 2. **動きが同じ直し**（注釈・整理）: 下のハッシュだけを直し、動きが同じと言える理由を PR に書く。
+
+研究期間の表の道具（`tools/survey/spread_table.py`）を直したときも落ちる。数え方の比べの試験
+（`test_spread_sealed.py`）を新しい道具で通してから、`COMPARED_BY_VERSION` と
+`app/spread_sealed.py` の `COMPARED_RESEARCH_TOOLS` を直す（5 回目の答え 2 = A）:
+
+- 動きが同じ直し: 今の版の行に、新しい道具のハッシュを足す。前の道具で作った表も使える。
+- 道具の版を上げる直し: 新しい版の行を作り、新しい道具のハッシュだけを書く。前の版の行のハッシュは
+  1 つも写さない（写すと落ちる）。直す前の道具で作った表は、作り直すまで取り込めない。
 """
 
 from __future__ import annotations
@@ -21,7 +29,9 @@ import pytest
 from odyssey_fx.app import spread_sealed as wiring
 from odyssey_fx.common import trading_slot
 from odyssey_fx.marketdata.application import spread_sealed_intake
+from odyssey_fx.marketdata.domain import access, calendar
 from odyssey_fx.marketdata.domain import spread_sealed as record
+from tools.survey import spread_table as research_tool
 
 #: ハッシュを固定したときの道具の版。
 PINNED_VERSION: Final = "1"
@@ -32,10 +42,38 @@ PINNED: Final[tuple[tuple[ModuleType, str], ...]] = (
     # 必要な日数の式と、合否の記録の形。
     (record, "6a8e8251603ae36c675a59b329ded6866dc7b0efbdc824e5aea9c67679f1afd9"),
     # 分け方・補正の倍率・価格の刻みの選び方。
-    (wiring, "b1bfb0d1bd842282fc2aa64ac02a4f8c4fb5b08d06600c319058dc0bddf53f68"),
+    (wiring, "ca02c2acc2449dda835823d7be188ba6b867c95a02e636c08aa8adaeeb5b631b"),
+    # 封印の期間の最初の週と、取引週の区切り。
+    (access, "2c02171fd72f977291ddfc7d34879efa5e925a6776d5cdd3cf544166bdec3a59"),
+    # 開場の時間。
+    (calendar, "f20c6184c0847f019df7c8aab9a8235ec9c9430d428e6bac0b242112555d6af4"),
     # 時刻からマスを決める関数（研究期間の表の道具とエンジンも使う）。
     (trading_slot, "7389b7f4602f1a90d947219585c7d2579ae0e7b81e0cdbfb87a01912341cf2dc"),
 )
+
+#: 取り込みの道具の版ごとの、数え方を比べ済みの研究期間の道具の SHA-256。前の版の行は消さない。
+COMPARED_BY_VERSION: Final[dict[str, frozenset[str]]] = {
+    "1": frozenset({"5de87d61b364740763c9edc97a9c89bf0cc04cf76b058d3de776b660d41fa40f"}),
+}
+
+
+def test_the_research_tool_of_today_has_been_compared() -> None:
+    assert research_tool.__file__ is not None
+    today = hashlib.sha256(Path(research_tool.__file__).read_bytes()).hexdigest()
+    assert today in wiring.COMPARED_RESEARCH_TOOLS, __doc__
+    assert COMPARED_BY_VERSION[PINNED_VERSION] == wiring.COMPARED_RESEARCH_TOOLS, __doc__
+
+
+def carried_over(compared: dict[str, frozenset[str]]) -> set[str]:
+    """2 つ以上の版の行にあるハッシュ（前の版の規則で作った表を、新しい規則に通してしまう物）。"""
+    listed = [found for row in compared.values() for found in row]
+    return {found for found in listed if listed.count(found) > 1}
+
+
+def test_a_new_tool_version_never_accepts_a_table_of_the_old_rules() -> None:
+    assert not carried_over(COMPARED_BY_VERSION), __doc__
+    # 人工: 両方の道具を直して版を上げたのに、前の道具のハッシュを残した場合は見つかる。
+    assert carried_over({"1": frozenset({"old"}), "2": frozenset({"old", "new"})}) == {"old"}
 
 
 def test_the_pinned_version_is_the_version_of_the_tool() -> None:

@@ -265,12 +265,15 @@ def discard_version(staging: Path) -> None:
     shutil.rmtree(staging, ignore_errors=True)
 
 
-def approve_successor(tables_root: Path, version: str, approval: Mapping[str, Any]) -> Path:
+def approve_successor(
+    tables_root: Path, version: str, approval: Mapping[str, Any], *, tool: tuple[str, str]
+) -> Path:
     """後継の版のファイルを記録と照らし、通ったときだけ承認の欄を書く（manifest の置き場を返す）。
 
     確かめること: 識別の材料から計算し直した識別子、研究の期間の部分（`table.csv` の行から
     作り直す）、補正の値のファイルのハッシュ、`sealed/` のファイルの集合とハッシュ。
-    承認は 1 回だけ。系列のファイルの中身は解釈しない。
+    作った道具の名前と版が `tool`（今の道具）と違う版は承認しない（古い規則の合否を承認済みに
+    しない）。承認は 1 回だけ。系列のファイルの中身は解釈しない。
     外れたら `SealedSpreadStop`（通貨・週は書かない）。
     """
     directory = Path(tables_root) / version
@@ -290,6 +293,10 @@ def approve_successor(tables_root: Path, version: str, approval: Mapping[str, An
         ) from None
     if part is None:
         raise SealedSpreadStop("the version has no ingested sealed part; it is not a successor")
+    if (part.tool, part.tool_version) != tool:
+        raise SealedSpreadStop(
+            "the version was built by another version of the ingestion tool; build it again"
+        )
     if manifest.get("approval") is not None:
         raise SealedSpreadStop("the version is already approved; the approval is written once")
     read_recorded_file(directory, manifest.get("correction"))

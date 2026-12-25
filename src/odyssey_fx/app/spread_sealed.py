@@ -8,9 +8,9 @@
 手順（fail-closed。ADR-0036 第7項）:
 
 1. **読む前の照合**（封印の partition を 1 つも開かない）: 元の版が承認済みで封印の部分が未取り込
-   み、分け方が全期間 1 つ、補正が決定どおりの形（倍率・全体で 1 つ・通貨ごと）で補正の値のファイル
-   のハッシュが合う、銘柄の設定が元の版を作ったときと同じ、標準の組の承認済みの partition が封印の
-   期間の最初の週から 8 通貨で抜けなくそろう。
+   み、元の版を作った道具が数え方を比べ済みの物で、分け方が全期間 1 つ、補正が決定どおりの形（倍
+   率・全体で 1 つ・通貨ごと）で補正の値のファイルのハッシュが合う、銘柄の設定が元の版を作ったとき
+   と同じ、標準の組の承認済みの partition が封印の期間の最初の週から 8 通貨で抜けなくそろう。
 2. **許可**: 許可の定義 `oanda_spread_sealed_accept` の下で、閲覧の記録の開始の行を書いてから読む。
    必要な日数の設定・カレンダー・窓の設定の 1 バイトでも変われば、関所は許可を出さない。
 3. **道具**（許可の下）: 系列と合否を作り、後継の版を組み立ての途中の置き場に書く。日数が足りない通
@@ -97,6 +97,7 @@ from odyssey_fx.marketdata.domain.spread_table import (
 from odyssey_fx.marketdata.domain.time_rule import TimeRuleVariant
 
 __all__ = [
+    "COMPARED_RESEARCH_TOOLS",
     "SPREAD_SEALED_CALENDAR_PATH",
     "SPREAD_SEALED_CONFIG_FILES",
     "SPREAD_SEALED_OUTPUT_KINDS",
@@ -112,6 +113,12 @@ __all__ = [
 #: 許可の定義も直す（D50 第6.3.1節）。
 #: 規則のコードのハッシュは tests/unit/app/test_spread_sealed_rules.py が固定する。
 SPREAD_SEALED_TOOL: Final = ToolRef(name="oanda_spread_sealed_accept", version="1")
+#: 数え方を比べ済みの、研究期間の表の道具（`tools/survey/spread_table.py`）の SHA-256。
+#: 元の表の版を作った道具がこの中に無ければ、封印を読む前に止める（確認ページ 5 回目の
+#: 答え 2 = A）。直し方の決まりは tests/unit/app/test_spread_sealed_rules.py と D50 第6.3.1節。
+COMPARED_RESEARCH_TOOLS: Final = frozenset(
+    {"5de87d61b364740763c9edc97a9c89bf0cc04cf76b058d3de776b660d41fa40f"}
+)
 #: 封印の期間のカレンダー（`fx_ny17_oanda` 版 2。確認ページ 1 回目の軽い a）。
 SPREAD_SEALED_CALENDAR_PATH: Final = Path("configs") / "calendars" / "fx_ny17_oanda_v2.yaml"
 SPREAD_SEALED_CALENDAR: Final = ("fx_ny17_oanda", 2)
@@ -216,6 +223,11 @@ def _load_base(tables_root: Path, base: str) -> _Base:
         )
     if set(table.symbols) != set(_SYMBOLS):
         raise SpreadSealedRefused("元の表の版が 8 通貨をちょうど持っていない")
+    if identity.get("inputs", {}).get("tool_sha256") not in COMPARED_RESEARCH_TOOLS:
+        raise SpreadSealedRefused(
+            "元の表の版を作った道具が、数え方を比べ済みの道具と違う。封印の期間の数え方が研究期間と"
+            "同じと言えないので止めた（D50 第6.3.1節の B3）"
+        )
     if any(partition.period_split != "all" for partition in table.partitions.values()):
         raise SpreadSealedRefused(
             "元の表の版に、期間を年ごとに分けた通貨がある。封印の期間の年は研究期間の表の分け方では"

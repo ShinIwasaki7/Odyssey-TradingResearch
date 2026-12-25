@@ -5,6 +5,8 @@
 の欄を書く。最後に効かせるのは、その manifest を載せた PR の人間の merge（形はスワップの値の版の承
 認と同じ。D29 第3.9.5節）。
 
+作った道具の版が今の道具の版と違う後継の版は承認しない。
+
 系列のファイルは有無とハッシュだけを照らし、**中身を解釈しない・表示しない**。合わないときも、どの
 通貨のどの週かは出さない（ADR-0037 第9項の 2026-12-24 の注記）。承認の後に壊れた分は、読む側（PR
 8）でも確かめる。
@@ -18,6 +20,7 @@ from pathlib import Path
 
 from odyssey_fx.app._clock import now_utc
 from odyssey_fx.app.config.loader import ConfigError
+from odyssey_fx.app.spread_sealed import SPREAD_SEALED_TOOL
 from odyssey_fx.common.time import UtcTime
 from odyssey_fx.marketdata.adapters.spread_table_store import approve_successor
 from odyssey_fx.marketdata.domain.errors import SealedSpreadStop
@@ -52,7 +55,12 @@ def approve_sealed_spread(
     tables_root = Path(repo_root) / "data" / "spread_tables"
     approval = {"by": by.strip(), "at_utc": str(now()), "comment": comment}
     try:
-        manifest = approve_successor(tables_root, version, approval)
+        manifest = approve_successor(
+            tables_root,
+            version,
+            approval,
+            tool=(SPREAD_SEALED_TOOL.name, SPREAD_SEALED_TOOL.version),
+        )
     except SealedSpreadStop as stopped:
         raise SpreadApprovalRefused(f"承認しない（何も書いていない）: {stopped}") from None
     return SpreadApproved(version_id=version, by=by.strip(), manifest=manifest)
