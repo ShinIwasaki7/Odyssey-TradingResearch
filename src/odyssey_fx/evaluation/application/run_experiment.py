@@ -128,6 +128,7 @@ from odyssey_fx.evaluation.domain.search import (
     TrainUnitEvaluation,
     TrialLedgerBinding,
     TrialLedgerEntry,
+    TrialLedgerEntryV3,
     TrialLedgerEvent,
     TrialLedgerLine,
     TrialPhase,
@@ -145,6 +146,7 @@ from odyssey_fx.evaluation.domain.search import (
     finished_entry,
     has_finished_line,
     last_digest,
+    ledger_kind_of_names,
     lineage_of,
     next_execution,
     select_trial,
@@ -1102,7 +1104,7 @@ class RunExperiment:
             if isinstance(built, str):
                 raise TrialLedgerStop(f"{built}; {stopped}")
             written = built
-        entry = TrialLedgerEntry(
+        entry = TrialLedgerEntryV3(
             schema_version=TRIAL_LEDGER_SCHEMA_VERSION,
             event=TrialLedgerEvent.STARTED,
             experiment_id=manifest.experiment_id,
@@ -1122,6 +1124,9 @@ class RunExperiment:
             verdict=None,
             frequency_class=None,
             results=None,
+            kind=ledger_kind_of_names(manifest.experiment_name, manifest.strategy_ref.strategy_id),
+            screening_result=None,
+            screening_artifact_digest=None,
         )
         line = TrialLedgerLine.of(entry, last_digest(contents.lines))
         self._append(line, stopped)

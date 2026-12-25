@@ -13,7 +13,7 @@ T02 の人工データを受け入れた作業場に候補の組の snapshot を
 - 区間の run は終わり方 `CLOSE_ALL`・初期残高は実験設定の初期残高で、独立口座の run と別の
   `run_id` になる（D13-23 (a)）。区間の終わりの費用を引いた後の資産は残高 + 仮に閉じた損益
   （方式 (ii)。仮置き 28・45）。
-- 結末記録は組ごとの結果と組の判定、試行台帳は形式版 2 の 2 行（組ごとの比較の前提・結末の行の
+- 結末記録は組ごとの結果と組の判定、試行台帳は形式版 3 の 2 行（組ごとの比較の前提・結末の行の
   組ごとの結果）。
 - 同じ版の再実行は区間の run を再利用する（仮置き 26）。
 - `experiment reproduce` は単位・選定・区間を照合して `REPRODUCED`（D13-25 (a)、仮置き 57）。
@@ -71,6 +71,8 @@ from odyssey_fx.evaluation.domain.search import (
     TRIAL_LEDGER_SCHEMA_VERSION,
     CandidateStatus,
     FoldSelection,
+    LedgerRowKind,
+    TrialLedgerEntryV3,
     TrialLedgerEvent,
     TrialPhase,
     TrialUnitKey,
@@ -204,11 +206,15 @@ def test_the_outcome_holds_both_variants_and_the_combined_verdict(setup: _Setup)
     assert search.combined.verdict is search.verdict
 
 
-def test_the_ledger_rows_are_of_version_two(setup: _Setup) -> None:
+def test_the_ledger_rows_are_of_version_three(setup: _Setup) -> None:
     contents = read_trial_ledger_file(setup.workspace.repo / "research" / "trial_ledger.jsonl")
     assert isinstance(contents, TrialLedgerContents), contents
     started, finished = (line.entry for line in contents.lines[:2])
-    assert started.schema_version == TRIAL_LEDGER_SCHEMA_VERSION == 2
+    assert started.schema_version == TRIAL_LEDGER_SCHEMA_VERSION == 3
+    # これから書く本番の実験の行にも種類の欄が付く（人間の決定 2026-12-24。D46 の決定 D46-R1）。
+    assert isinstance(started, TrialLedgerEntryV3) and isinstance(finished, TrialLedgerEntryV3)
+    assert started.kind is finished.kind is LedgerRowKind.SEARCH
+    assert finished.screening_result is None and finished.screening_artifact_digest is None
     assert started.event is TrialLedgerEvent.STARTED and finished.event is TrialLedgerEvent.FINISHED
     for variant, basis in started.basis.items():
         assert basis.variant is variant

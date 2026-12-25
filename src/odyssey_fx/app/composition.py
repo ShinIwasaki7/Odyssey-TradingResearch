@@ -94,6 +94,7 @@ from odyssey_fx.common.refs import (
     LockDigest,
     PolicyRef,
     SnapshotRef,
+    StrategyRef,
 )
 from odyssey_fx.common.refs import run_id as run_id_of
 from odyssey_fx.common.symbol import Symbol, SymbolSpec, SymbolSpecRef
@@ -185,6 +186,7 @@ from odyssey_fx.evaluation.domain.research_policy import (
     search_complexity,
 )
 from odyssey_fx.evaluation.domain.search import (
+    SCREENING_EXPERIMENT_PREFIX,
     ComparisonBasis,
     EvaluationStandardV5,
     ParameterAssignment,
@@ -289,6 +291,7 @@ from odyssey_fx.marketdata.domain.time_label_correction import (
     correction_rule_of,
     verify_correction_weeks,
 )
+from odyssey_fx.marketdata.domain.time_rule import TimeRuleTableRef
 from odyssey_fx.marketdata.domain.timeframe_def import TimeframeDefinition
 from odyssey_fx.strategy.catalog.initial import INITIAL_CATALOG
 from odyssey_fx.strategy.catalog.registry import ComponentRegistry, ContractKey
@@ -1865,6 +1868,17 @@ def _distinct(items: Sequence[str]) -> tuple[str, ...]:
     return tuple(dict.fromkeys(items))
 
 
+def _research_policy_ref(loaded: ExperimentV2) -> PolicyRef:
+    """実験設定が指す研究ポリシーの版の参照。"""
+    policy = loaded.policy
+    return PolicyRef(
+        policy_kind="research",
+        policy_id=policy.policy_id,
+        version=policy.version,
+        digest=policy.digest,
+    )
+
+
 def build_search_manifest(
     loaded: ExperimentV2,
     inputs: Paired[SnapshotInputs],
@@ -1929,12 +1943,7 @@ def build_search_manifest(
         experiment_version=experiment.version,
         schema_version=EXPERIMENT_SCHEMA_VERSION,
         hypothesis=loaded.hypothesis,
-        research_policy_ref=PolicyRef(
-            policy_kind="research",
-            policy_id=policy.policy_id,
-            version=policy.version,
-            digest=policy.digest,
-        ),
+        research_policy_ref=_research_policy_ref(loaded),
         metric_set_version=loaded.metric_set_version,
         search_plan=search.plan,
         split=search.split,
@@ -2232,24 +2241,86 @@ def comparison_basis(
     ダイジェストを足す（実装 PR の仮置き 61）。経路の区間の run は使わない。コンパイルが通った
     試行が無ければ `None`（その実験は事前検査 P6 で止まり、台帳に書かない）。
     """
-    if not any(trial.run_configs for trial in prepared.trials):
+    manifest = prepared.manifest
+
+    def table_ref_of(variant: Variant) -> TimeRuleTableRef | None:
+        observation = Mt5Observation.from_snapshot(inputs.of(variant).snapshot)
+        return None if observation is None else observation.table_ref
+
+    return _basis_of_trials(
+        prepared.trials,
+        refs=refs,
+        research_policy_ref=manifest.research_policy_ref,
+        metric_set_version=manifest.metric_set_version,
+        strategy_ref=manifest.strategy_ref,
+        environment=(prepared.code_digest, prepared.lock_digest, prepared.env_digest),
+        table_ref_of=table_ref_of,
+    )
+
+
+def screening_comparison_basis(
+    loaded: ExperimentV2,
+    trials: Sequence[PreparedTrial],
+    *,
+    refs: tuple[SymbolSpecRef, str, tuple[TimeframeRef, ...]],
+    environment: tuple[CodeDigest, LockDigest, EnvDigest],
+    snapshots_root: Path,
+) -> Paired[ComparisonBasis] | None:
+    """前さばきの台帳の行の比較の前提（D46 の決定 D46-Q3。両方の組に本当の前提を書く）。
+
+    値の作り方は本番の `comparison_basis` と同じ。時刻の規則の表の参照は、組の snapshot の目録
+    （manifest）だけを読んで取る（候補の組の足は開かない。候補の組は走らせない）。環境の要約値は
+    前さばきを走らせた時点の値。
+    """
+    search = loaded.search
+    if search is None:  # pragma: no cover - 前さばきは探索の実験だけを受ける
+        raise ConfigError("前さばきの比較の前提は探索の実験だけが持つ")
+    store = snapshot_store(snapshots_root)
+
+    def table_ref_of(variant: Variant) -> TimeRuleTableRef | None:
+        manifest = store.read_manifest(str(search.snapshots.of(variant).snapshot_id))
+        mt5 = manifest.conversion.mt5
+        return None if mt5 is None else mt5.time_rule_table
+
+    return _basis_of_trials(
+        trials,
+        refs=refs,
+        research_policy_ref=_research_policy_ref(loaded),
+        metric_set_version=loaded.metric_set_version,
+        strategy_ref=strategy_ref_for(loaded.body.strategy),
+        environment=environment,
+        table_ref_of=table_ref_of,
+    )
+
+
+def _basis_of_trials(
+    trials: Sequence[PreparedTrial],
+    *,
+    refs: tuple[SymbolSpecRef, str, tuple[TimeframeRef, ...]],
+    research_policy_ref: PolicyRef,
+    metric_set_version: int,
+    strategy_ref: StrategyRef,
+    environment: tuple[CodeDigest, LockDigest, EnvDigest],
+    table_ref_of: Callable[[Variant], TimeRuleTableRef | None],
+) -> Paired[ComparisonBasis] | None:
+    """組ごとの比較の前提の本体（コンパイルが通った試行が無ければ `None`）。"""
+    if not any(trial.run_configs for trial in trials):
         return None
     symbol_spec_ref, calendar_ref, timeframe_refs = refs
-    manifest = prepared.manifest
+    code, lock, env = environment
 
     def basis_of(variant: Variant) -> ComparisonBasis:
         config = next(
             config
-            for trial in prepared.trials
+            for trial in trials
             for unit, config in trial.run_configs
             if unit.variant is variant
         )
-        observation = Mt5Observation.from_snapshot(inputs.of(variant).snapshot)
         return ComparisonBasis(
-            research_policy_ref=manifest.research_policy_ref,
-            metric_set_version=manifest.metric_set_version,
+            research_policy_ref=research_policy_ref,
+            metric_set_version=metric_set_version,
             snapshot_ref=config.snapshot_ref,
-            strategy_ref=manifest.strategy_ref,
+            strategy_ref=strategy_ref,
             execution_series=config.execution_series,
             seed=config.seed,
             account=config.account,
@@ -2261,11 +2332,11 @@ def comparison_basis(
             symbol_spec_ref=symbol_spec_ref,
             calendar_ref=calendar_ref,
             timeframe_def_refs=timeframe_refs,
-            code_digest=prepared.code_digest,
-            lock_digest=prepared.lock_digest,
-            env_digest=prepared.env_digest,
+            code_digest=code,
+            lock_digest=lock,
+            env_digest=env,
             variant=variant,
-            time_rule_table_ref=None if observation is None else observation.table_ref,
+            time_rule_table_ref=table_ref_of(variant),
             run_end=config.run_end,
         )
 
@@ -3043,6 +3114,12 @@ def run_search_experiment(
     実行中の印のロックを取り（取れなければ何も書かずに `ExecutionLocked`。順番のときも取る。D26
     仮置き 11）、束縛の記録の後に読んだ両組の足を手放してから組ごとの子を起こす。結果は変わらない。
     """
+    if loaded.body.experiment_id.startswith(SCREENING_EXPERIMENT_PREFIX):
+        # 試行台帳の行の種類を名前の頭で確かめるので、本番の実験は前さばきの頭を使えない。
+        raise ConfigError(
+            f"実験設定の `id` の頭 `{SCREENING_EXPERIMENT_PREFIX}` は前さばきの台帳の行のために"
+            f"予約している（D46 第6.3節）: {loaded.body.experiment_id}"
+        )
     mode = variant_mode
     if mode is VariantMode.PARALLEL:
         shortfall = parallel_memory_shortfall()

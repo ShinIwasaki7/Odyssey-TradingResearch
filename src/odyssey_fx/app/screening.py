@@ -14,15 +14,20 @@
    （決定 D46-8 (a)、§11.1 の S-7。実装 PR 2 の仮置き 2）。`runs/<run_id>/` には何も残さない。
 5. 1 分足と 1 時間足を、D44 の 1 分足の読み口（区間の制限つき）で前さばきの期間だけ読み、比べる。
 6. `--out` に `screening.md` と `screening.json` を新しく書く（既にあれば何も書かずに止める）。
+7. 最初の run の前に試行台帳へ開始の行を、`screening.json` を書いた後に終わりの行を足す（D46
+   第6.3節。人間の決定 2026-12-24）。どちらかを書けなければ `TrialLedgerStop`（前さばきの失敗）。
+   コンパイルが通った試行が無いときは、run をせず区間を見ないので行を書かない。
 
-前さばきは探索の実験の記録票・試行台帳・選定・判定・結果のダイジェストのどれにも触れない
-（D46 §3.8 の 4）。
+前さばきは探索の実験の記録票・本番の実験の台帳の行・選定・判定・結果のダイジェストのどれにも
+触れない（D46 §3.8 の 4）。
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import resource
+import secrets
 import shutil
 import sys
 import tempfile
@@ -54,15 +59,28 @@ from odyssey_fx.app.composition import (
     env_digest,
     git_state,
     lock_digest,
+    recompute_experiment_id,
+    screening_comparison_basis,
+    trial_ledger_place,
 )
 from odyssey_fx.app.config import ConfigError
 from odyssey_fx.app.config.experiment_v2 import ExperimentV2
 from odyssey_fx.backtest.trace.manifest import config_digest_of
 from odyssey_fx.backtest.trace.result import RunStatus
+from odyssey_fx.common.refs import ContentDigest
 from odyssey_fx.common.refs import run_id as run_id_of
 from odyssey_fx.common.symbol import SymbolSpec
-from odyssey_fx.evaluation.adapters.fs_store import FileSystemResultRepository
+from odyssey_fx.evaluation.adapters.fs_store import (
+    FileSystemExperimentStore,
+    FileSystemResultRepository,
+)
 from odyssey_fx.evaluation.adapters.screening_artifact import write_screening
+from odyssey_fx.evaluation.application.screening_ledger import (
+    ScreeningLedgerFacts,
+    finish_screening,
+    screening_ledger_result,
+    start_screening,
+)
 from odyssey_fx.evaluation.application.screening_stage import (
     HOURLY_TIMEFRAME_ID,
     ScreeningArtifact,
@@ -75,6 +93,7 @@ from odyssey_fx.evaluation.application.screening_stage import (
 from odyssey_fx.evaluation.domain.screening_moves import screening_period
 from odyssey_fx.evaluation.domain.search import (
     ParameterAssignment,
+    TrialLedgerLine,
     TrialPhase,
     enumerate_assignments,
 )
@@ -108,6 +127,8 @@ class ScreeningOutcome:
     markdown_path: Path
     elapsed_seconds: float
     peak_memory_bytes: int
+    #: 試行台帳の実行番号（行を書かなかったとき、つまり run を作れる試行が無いときは `None`）。
+    ledger_execution: int | None
 
 
 def _assignment_text(assignment: ParameterAssignment) -> str:
@@ -174,7 +195,8 @@ def run_screening(
     `loaded` は版 1 の探索の実験設定（事前登録で main に入ったもの）。`card_id` はカードの識別子
     （乱数の種の材料。決定 D46-P8）。`attempt` と `launch_id` は実行器の試みの番号と起動の記録の
     識別子（成果物に写す。D46 §8.2）。`out_dir` に成果物が既にあれば何も走らせずに
-    `FileExistsError`。
+    `FileExistsError`。試行台帳の行を書けなければ `TrialLedgerStop`（開始の行なら run を 1 つも
+    始めていない。終わりの行なら成果物は `out_dir` に残るが、使わない）。
     """
     started = time.monotonic()
     search = loaded.search
@@ -216,24 +238,61 @@ def run_screening(
         _swap_tables_root(snapshots_root, swap_tables_root).parent / SPREAD_TABLES_DIRECTORY_NAME,
     )
     timeframes = {definition.ref: definition for definition in environment.timeframe_defs.values()}
+    prepared_trials = [
+        _prepare_trial(
+            index=index,
+            assignment=assignment,
+            search=search,
+            loaded=loaded,
+            timeframes=timeframes,
+            registry=registry,
+            refs=refs,
+            environment=(code, lock, env),
+        )
+        for index, assignment in enumerate(enumerate_assignments(search.plan))
+    ]
+    basis = screening_comparison_basis(
+        loaded,
+        prepared_trials,
+        refs=refs,
+        environment=(code, lock, env),
+        snapshots_root=snapshots_root,
+    )
+    ledger = FileSystemExperimentStore(
+        root=out_dir,
+        experiment_name=experiment.experiment_id,
+        experiment_version=experiment.version,
+        identity_of=recompute_experiment_id,
+        repo_root=repo_root,
+        trial_ledger=trial_ledger_place(repo_root),
+    )
+    line: TrialLedgerLine | None = None
 
     with _output_place(out_dir):
+        if basis is not None:
+            # 記録できない実行で区間を見ない（D09 §10.10、決定 D46-Q5・D46-Q8）: 最初の run の前。
+            line = start_screening(
+                ledger,
+                ScreeningLedgerFacts(
+                    experiment_name=experiment.experiment_id,
+                    experiment_version=experiment.version,
+                    screening_version=screening_version,
+                    strategy_id=basis.standard.strategy_ref.strategy_id,
+                    basis=basis,
+                    plan=search.plan,
+                    period=period,
+                    final_holdout=search.final_holdout,
+                    purpose=search.standard.purpose,
+                ),
+                execution_nonce=secrets.token_hex(16),
+            )
         work_root = Path(tempfile.mkdtemp(prefix=_WORK_PREFIX, dir=out_dir))
         trials: list[TrialSignals] = []
         rejected: list[int] = []
         unavailable: str | None = None
         try:
-            for index, assignment in enumerate(enumerate_assignments(search.plan)):
-                prepared = _prepare_trial(
-                    index=index,
-                    assignment=assignment,
-                    search=search,
-                    loaded=loaded,
-                    timeframes=timeframes,
-                    registry=registry,
-                    refs=refs,
-                    environment=(code, lock, env),
-                )
+            for prepared in prepared_trials:
+                index = prepared.plan.trial_index
                 if prepared.compiled is None:
                     rejected.append(index)
                     continue
@@ -298,7 +357,7 @@ def run_screening(
                 trials.append(
                     TrialSignals(
                         trial_index=index,
-                        assignment=_assignment_text(assignment),
+                        assignment=_assignment_text(prepared.plan.assignment),
                         run_id=run_id,
                         signals=read,
                     )
@@ -342,10 +401,20 @@ def run_screening(
                 hour_source=hour_source,
             )
         json_path, markdown_path = write_screening(out_dir, artifact)
+        if line is not None:
+            finish_screening(
+                ledger,
+                line,
+                result=screening_ledger_result(artifact),
+                artifact_digest=ContentDigest.sha256(
+                    hashlib.sha256(json_path.read_bytes()).hexdigest()
+                ),
+            )
     return ScreeningOutcome(
         artifact=artifact,
         json_path=json_path,
         markdown_path=markdown_path,
         elapsed_seconds=time.monotonic() - started,
         peak_memory_bytes=_peak_memory_bytes(),
+        ledger_execution=None if line is None else line.entry.execution,
     )

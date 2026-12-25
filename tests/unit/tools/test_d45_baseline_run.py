@@ -28,8 +28,15 @@ from typing import Any
 
 import pytest
 
+from odyssey_fx.common.canonical import encode
 from odyssey_fx.evaluation.domain.adoption_review import ledger_tally
-from tests.fixtures.evaluation.trial_ledger import chain, finished, started
+from odyssey_fx.evaluation.domain.search import LedgerRowKind
+from tests.fixtures.evaluation.trial_ledger import (
+    chain,
+    finished,
+    screening_started,
+    started,
+)
 from tests.fixtures.hypothesis_cards import REPO_ROOT, card_bytes, card_data
 from tests.fixtures.research_runner import Rig, make_rig
 from tests.unit.tools.test_research_runner_cloud_flow import FakeMachines
@@ -306,6 +313,7 @@ def test_baseline_rows_are_their_own_kind_in_the_display_and_not_in_the_card_dis
         started("base", nonce="2" * 32),
         experiment_name="baseline_breakout_both_h1_gbpusd_p6_d1_0123abcd",
         strategy_id="baseline_breakout_both_h1_gbpusd",
+        kind=LedgerRowKind.BASELINE,
     )
     lines = chain([baseline, finished(baseline), card])
     kinds = [
@@ -320,6 +328,11 @@ def test_baseline_rows_are_their_own_kind_in_the_display_and_not_in_the_card_dis
         for line in lines
     ]
     assert kinds == [prereg.ROW_KIND_BASELINE, prereg.ROW_KIND_BASELINE, prereg.ROW_KIND_SEARCH]
+    # 形式の版 3 の行は種類の欄を読む（D46 第6.3節の決定 D46-R1）。
+    assert {kind.value for kind in LedgerRowKind} == set(prereg.ROW_KIND_NAMES)
+    screened = json.loads(encode(screening_started("card")))
+    assert prereg.ledger_row_kind({"entry": screened}) == prereg.ROW_KIND_SCREENING
+    assert prereg.ledger_row_kind(json.loads(encode(started("card")))) == prereg.ROW_KIND_SEARCH
     tally = ledger_tally(lines, lines[-1])
     assert (tally.overlapping_executions, tally.overlapping_trials) == (2, 8)  # 表示に入る
     assert (tally.lineage_executions, tally.lineage_trials) == (1, 4)  # カードの系譜に入らない

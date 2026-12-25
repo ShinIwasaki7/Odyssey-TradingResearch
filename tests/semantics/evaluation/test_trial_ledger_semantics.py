@@ -19,11 +19,14 @@ from __future__ import annotations
 import json
 from collections.abc import Sequence
 from dataclasses import replace
+from datetime import timedelta
 from pathlib import Path
+from typing import Any
 
 import pytest
 
-from odyssey_fx.common.canonical import digest
+from odyssey_fx.common.canonical import digest, encode
+from odyssey_fx.common.time import Interval
 from odyssey_fx.evaluation.adapters import fs_store
 from odyssey_fx.evaluation.adapters.fs_store import (
     TRIAL_LEDGER_LOCK_PATH,
@@ -40,22 +43,38 @@ from odyssey_fx.evaluation.application.ports import (
 )
 from odyssey_fx.evaluation.domain.experiment import ExperimentStatus
 from odyssey_fx.evaluation.domain.search import (
+    LedgerRowKind,
+    ParameterAxis,
+    ScreeningLedgerResult,
+    SearchPlan,
+    SearchPlanKind,
     SearchVerdict,
     StandardPurpose,
     TrialLedgerBinding,
     TrialLedgerDefect,
+    TrialLedgerEntry,
+    TrialLedgerEntryV3,
     TrialLedgerEvent,
     TrialLedgerLine,
+    count_prior_executions,
+    finished_screening_entry,
     last_digest,
+    ledger_kind,
+    ledger_kind_of_names,
     next_execution,
+    screening_ledger_experiment_id,
+    screening_result_of,
     unmatched_binding,
 )
+from odyssey_fx.strategy.declarations.specs import IntValue
 from tests.fixtures.evaluation.trial_ledger import (
     chain,
     experiment_id,
     finished,
     ledger_path,
+    screening_started,
     started,
+    version_2,
     with_nonce,
     write_ledger,
 )
@@ -206,8 +225,6 @@ def _entry_invalid(tmp_path: Path) -> list[TrialLedgerLine | bytes]:
         "entry": raw,
         "prev": good[-1].digest.hex,
     }
-    from odyssey_fx.common.canonical import encode
-
     return [*good, encode(bad) + b"\n"]
 
 
@@ -391,8 +408,6 @@ def test_28_the_pending_versions_themselves_pass_and_do_not_block_each_other() -
 
 def _write_binding(path: Path, binding: TrialLedgerBinding) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    from odyssey_fx.common.canonical import encode
-
     path.write_text(json.dumps(json.loads(encode(binding))), encoding="utf-8")
 
 
@@ -445,3 +460,137 @@ def test_20_a_verdict_made_by_step_4_for_its_purpose_passes_l10(tmp_path: Path) 
     write_ledger(tmp_path, lines)
     contents = _read(tmp_path)
     assert last_digest(contents.lines) == lines[-1].digest
+
+
+# --- 行の形式版 3 と前さばきの行（D46 第6.3節。人間の決定 2026-12-24）--------------------------
+
+
+def _screening_finished(
+    result: ScreeningLedgerResult = ScreeningLedgerResult.DISPLAY_ONLY,
+) -> TrialLedgerEntryV3:
+    return finished_screening_entry(
+        screening_started("a"), result=result, artifact_digest=digest("screening.json")
+    )
+
+
+def test_version_2_lines_are_read_as_written_and_counted_with_version_3_lines(
+    tmp_path: Path,
+) -> None:
+    """版 2 の行は版 2 の形のまま読み、バイトも要約値も変えない。版 3 の行を同じ鎖に足せる。"""
+    old = version_2(started("a"))
+    kept = chain([old, version_2(finished(started("a")))])
+    path = write_ledger(tmp_path, kept)
+    before = path.read_bytes()
+    added = chain([screening_started("a"), started("a", 2)], prev=kept[-1].digest)
+    for line in added:
+        assert append_trial_ledger_file(tmp_path, line) == line
+    assert path.read_bytes().startswith(before)
+    contents = _read(tmp_path)
+    assert contents.lines == (*kept, *added)
+    assert type(contents.lines[0].entry) is TrialLedgerEntry
+    assert b'"kind"' not in before
+    assert next_execution(contents.lines, experiment_id("a")) == 3
+    counts = count_prior_executions(contents.lines, added[-1])
+    assert [item.kind for item in counts.same_strategy] == [
+        LedgerRowKind.SEARCH,
+        LedgerRowKind.SCREENING,
+    ]
+
+
+@pytest.mark.parametrize("version", [1, 4, True, "3", None])
+def test_an_unknown_row_version_is_entry_invalid(tmp_path: Path, version: object) -> None:
+    raw = json.loads(ledger_line_bytes(chain([started("a")])[0]))["entry"]
+    raw["schema_version"] = version
+    body = {"digest": digest({"entry": raw, "prev": None}).hex, "entry": raw, "prev": None}
+    write_ledger(tmp_path, [encode(body) + b"\n"])
+    assert _failure(tmp_path).kind is TrialLedgerDefect.ENTRY_INVALID
+
+
+def test_the_kind_of_a_row_comes_from_the_column_or_the_old_names() -> None:
+    named = replace(started("a"), experiment_name="baseline_x", kind=LedgerRowKind.BASELINE)
+    assert ledger_kind(version_2(started("a"))) is LedgerRowKind.SEARCH
+    assert ledger_kind(version_2(named)) is LedgerRowKind.BASELINE
+    # 版 2 の行に前さばきは無い（名前が偶然同じ頭でも探索と読む）。
+    assert ledger_kind(version_2(screening_started("a"))) is LedgerRowKind.SEARCH
+    assert ledger_kind(screening_started("a")) is LedgerRowKind.SCREENING
+    assert ledger_kind_of_names("exp", "baseline_ema") is LedgerRowKind.BASELINE
+
+
+@pytest.mark.parametrize("result", list(ScreeningLedgerResult))
+def test_a_screening_with_any_of_the_five_results_is_read_back(
+    tmp_path: Path, result: ScreeningLedgerResult
+) -> None:
+    lines = chain([screening_started("a"), _screening_finished(result)])
+    write_ledger(tmp_path, lines)
+    assert _read(tmp_path).lines == tuple(lines)
+    assert screening_result_of(lines[1]) is result and screening_result_of(lines[0]) is None
+
+
+def _screening_shapes() -> dict[str, list[TrialLedgerEntry]]:
+    opening, closing = screening_started("a"), _screening_finished()
+    judged = finished(started("a"))
+    assert isinstance(judged, TrialLedgerEntryV3)
+    return {
+        "a kind that the names do not give": [replace(opening, kind=LedgerRowKind.SEARCH)],
+        "a name that the kind does not give": [replace(started("a"), kind=LedgerRowKind.SCREENING)],
+        "a baseline name of another kind": [replace(started("a"), experiment_name="baseline_x")],
+        "a start with a result": [
+            replace(opening, screening_result=ScreeningLedgerResult.DISPLAY_ONLY)
+        ],
+        "a finish without a result": [opening, replace(closing, screening_result=None)],
+        "a finish without the digest": [opening, replace(closing, screening_artifact_digest=None)],
+        "a finish with a verdict": [opening, replace(closing, verdict=SearchVerdict.INCOMPLETE)],
+        "a finish with paired results": [opening, replace(closing, results=judged.results)],
+        "a finish without the status": [opening, replace(closing, status=None)],
+        "a search with a screening result": [
+            started("a"),
+            replace(judged, screening_result=ScreeningLedgerResult.PASS),
+        ],
+    }
+
+
+@pytest.mark.parametrize("case", list(_screening_shapes()))
+def test_the_shape_of_a_screening_row_is_checked_by_l5(tmp_path: Path, case: str) -> None:
+    entries = _screening_shapes()[case]
+    write_ledger(tmp_path, chain(entries))
+    failure = _failure(tmp_path)
+    assert (failure.kind, failure.line_number) == (TrialLedgerDefect.EVENT_SHAPE, len(entries))
+
+
+def test_the_finish_of_a_screening_keeps_the_items_of_its_start(tmp_path: Path) -> None:
+    """L9 は前さばきの行にも同じに当たる（変わってよいのは状態・結果・要約値だけ）。"""
+    lines = chain([screening_started("a"), replace(_screening_finished(), trial_count=5)])
+    write_ledger(tmp_path, lines)
+    assert _failure(tmp_path).kind is TrialLedgerDefect.INVARIANT_MISMATCH
+    mixed = chain([version_2(started("a")), finished(started("a"))])
+    write_ledger(tmp_path, mixed)
+    assert _failure(tmp_path).kind is TrialLedgerDefect.INVARIANT_MISMATCH
+
+
+def test_the_screening_identity_depends_on_its_five_materials() -> None:
+    interval = started("a").validation_intervals[0]
+    later = Interval(start=interval.start, end=interval.end + timedelta(days=1))
+    plan = SearchPlan(kind=SearchPlanKind.NONE, axes=(), max_trials=1)
+    grid = SearchPlan(
+        kind=SearchPlanKind.GRID,
+        axes=(ParameterAxis("ema", "period", (IntValue(10), IntValue(20))),),
+        max_trials=2,
+    )
+    base: dict[str, Any] = {
+        "experiment_name": "exp",
+        "experiment_version": 1,
+        "screening_version": 1,
+        "plan": plan,
+        "period": interval,
+    }
+    same = screening_ledger_experiment_id(**base)
+    assert same == screening_ledger_experiment_id(**base)
+    changes: list[dict[str, Any]] = [
+        {"experiment_name": "other"},
+        {"experiment_version": 2},
+        {"screening_version": 2},
+        {"plan": grid},
+        {"period": later},
+    ]
+    ids = {screening_ledger_experiment_id(**{**base, **change}) for change in changes}
+    assert len(ids) == len(changes) and same not in ids

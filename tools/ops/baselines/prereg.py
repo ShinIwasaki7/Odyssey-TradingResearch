@@ -54,6 +54,8 @@ __all__ = [
     "EXPERIMENT_PREFIX",
     "RECORDS_DIR",
     "ROW_KIND_BASELINE",
+    "ROW_KIND_NAMES",
+    "ROW_KIND_SCREENING",
     "ROW_KIND_SEARCH",
     "BaselineKey",
     "BaselinePrereg",
@@ -115,22 +117,36 @@ def is_baseline_experiment(name: str) -> bool:
 
 # --- 試行台帳の行の種類（決定 D45-9、仮置き A2-Q3。D46 の S-9 と形をそろえる） ------------
 
-#: 台帳の行の種類（表示の名前）。今の探索の実験の行と、比較の基準の行。段の比較（D45 B 群）と
-#: 前さばき（D46）の行は、それぞれの実装 PR が同じ形で頭と名前を足す。
+#: 台帳の行の種類（表示の名前）。今の探索の実験の行・比較の基準の行・前さばき（D46）の行。段の比較
+#: （D45 B 群）の行は、その実装 PR が種類を足す。
 ROW_KIND_SEARCH: Final = "探索"
 ROW_KIND_BASELINE: Final = "基準"
+ROW_KIND_SCREENING: Final = "前さばき"
+#: 形式の版 3 の行の種類の欄 `kind` の値と表示の名前（`evaluation.domain.search.LedgerRowKind` の
+#: 値の写し。試験が同じことを確かめる）。
+ROW_KIND_NAMES: Final[Mapping[str, str]] = {
+    "SEARCH": ROW_KIND_SEARCH,
+    "BASELINE": ROW_KIND_BASELINE,
+    "SCREENING": ROW_KIND_SCREENING,
+}
 
 
 def ledger_row_kind(row: Mapping[str, Any]) -> str:
     """試行台帳の 1 行（`{entry, prev, digest}` か `entry` そのもの）の種類（仮置き A2-Q3）。
 
-    行の形（形式の版 2）は変えず、実験の識別子（`experiment_name`）か戦略の識別子（`strategy_id`）
-    の予約した頭で決める（基準は `baseline_`）。累計の表示（同じ検証区間と重なる実行の数と試行の数。
-    D09 §10.10）は種類によらず数え、カードの割り引きの試行の数（その実験の試行だけ）には、別の実験
-    である基準の行は初めから入らない（決定 D45-9）。
+    形式の版 3 の行は種類の欄 `kind` を読む（人間の決定 2026-12-24。D46 の決定 D46-R1）。もう
+    書いてある形式の版 2 の行は、実験の識別子（`experiment_name`）か戦略の識別子（`strategy_id`）
+    の予約した頭で決める（基準は `baseline_`。決定 D46-R7）。
+
+    累計の表示（同じ検証区間と重なる実行の数と試行の数。D09 §10.10）は種類によらず数え、カードの
+    割り引きの試行の数（その実験の試行だけ）には、別の実験である基準の行は初めから入らない
+    （決定 D45-9）。
     """
     entry = row.get("entry")
     body = entry if isinstance(entry, Mapping) else row
+    kind = body.get("kind")
+    if isinstance(kind, str) and kind in ROW_KIND_NAMES:
+        return ROW_KIND_NAMES[kind]
     names = (body.get("experiment_name"), body.get("strategy_id"))
     if any(isinstance(name, str) and is_baseline_experiment(name) for name in names):
         return ROW_KIND_BASELINE
