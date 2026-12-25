@@ -235,6 +235,37 @@ def test_a_disabled_setting_goes_to_waiting_and_a_later_change_is_not_applied(
     assert rig.card(A)["screening"]["config"]["sha256"] == hashlib.sha256(OFF).hexdigest()
 
 
+def test_the_shipped_setting_screens_a_card_and_never_drops_it(tmp_path: Path) -> None:
+    """出荷の設定のファイルそのもの（D46 第0.12節）: 版 1 の前に前さばきを走らせ、終わったら
+    カードを落とさずに版 1 を起動する（表示だけ。決定 D46-1 (a)）。"""
+    rig = make_rig(tmp_path)
+    shipped = (Path(__file__).resolve().parents[3] / SCREENING_CONFIG_PATH).read_bytes()
+    rig.world.put_on_main({SCREENING_CONFIG_PATH: shipped, _queue(A): card_bytes(FIRST)})
+    _until(rig, "CS2")
+    assert len(_screen_commands(rig)) == 1 and rig.wrapper.launched == []
+    _finish(rig)
+    rig.step()
+    assert _phase(rig) == "C4" and len(rig.wrapper.launched) == 1
+    assert rig.card(A)["reasons"] == [] and _notices(rig) == []
+
+
+def test_turning_it_off_keeps_the_taken_card_and_skips_the_next_one(tmp_path: Path) -> None:
+    """切り方（D46 §8.2・第0.12節）: 無効に戻しても、有効のときに取り出したカードには前さばきを
+    走らせ、その後に取り出すカードには走らせない。"""
+    rig = make_rig(tmp_path)
+    rig.world.put_on_main({SCREENING_CONFIG_PATH: CONFIG, _queue(A): card_bytes(FIRST)})
+    rig.step()  # 有効のときに A を取り出す
+    assert _screen_commands(rig) == []
+    rig.world.put_on_main({SCREENING_CONFIG_PATH: OFF, _queue(B): card_bytes(SECOND)})
+    _until(rig, "CS2")
+    assert len(_screen_commands(rig)) == 1  # A は前さばきを受ける
+    # A を終えた形にして、B を取り出せるようにする（人工の状態の書き換え）。
+    _edit_card(rig, A, phase="C14", procs={})
+    _until(rig, "C4", card=B)
+    assert rig.card(B)["screening"]["config"]["sha256"] == hashlib.sha256(OFF).hexdigest()
+    assert len(_screen_commands(rig)) == 1 and len(rig.wrapper.launched) == 1
+
+
 def test_a_digest_that_does_not_match_is_a_tool_failure_before_the_state_moves(
     rig: Rig, monkeypatch: pytest.MonkeyPatch
 ) -> None:
