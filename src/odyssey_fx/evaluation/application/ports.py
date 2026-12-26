@@ -689,13 +689,16 @@ class HoldoutAccessLog(Protocol):
         message: str,
         *,
         restore_on_reject: bool = False,
+        restore_to: Mapping[str, bytes | None] | None = None,
         confirm_unknown: bool = False,
     ) -> str | None:
         """`paths` だけを commit し、origin の既定ブランチへ push する（ADR-0014 の手順 (2)(3)）。
 
         成功したら commit の識別子、commit する変更が無ければ `None` を返す。push に失敗したら
         commit を取り消して止める（部分的な commit を残さない）。`restore_on_reject` なら追記した
-        ファイルもコミット済みの内容に戻す（仮置き R2-2）。`confirm_unknown` なら push の失敗の後に
+        ファイルもコミット済みの内容に戻す（仮置き R2-2）。`restore_to`（道 → 追記の前の中身。
+        無かったファイルは `None`）を一緒に渡せば、コミット済みの内容の代わりにその中身に戻し、
+        追記の前からあった未コミットの行を残す。`confirm_unknown` なら push の失敗の後に
         origin に尋ね直し、届いていれば成功、尋ねられなければ `PushOutcomeUnknown`。
         """
         ...

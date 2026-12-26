@@ -112,6 +112,14 @@ def _origin_head(origin: Path) -> str:
     return _git(origin, "rev-parse", "refs/heads/main")
 
 
+def _refuse(hook: Path) -> Path:
+    """git の hook で断る（人工）。origin の `pre-receive` は push を、手元の `pre-commit` は
+    commit を断る。消せば通る。"""
+    hook.write_text("#!/bin/sh\nexit 1\n")
+    hook.chmod(0o755)
+    return hook
+
+
 # --- 人工の封印の snapshot（モジュールで 1 回作る）-------------------------------------------
 
 
@@ -437,13 +445,58 @@ def test_a_pending_sealed_snapshot_in_the_range_stops(
     assert _snapshot_bytes(repo) == before
 
 
+def test_a_pending_snapshot_that_a_human_set_aside_is_not_a_target(
+    sealed_base: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """人間が `_pending/_failed/<暫定の識別子>.<n>/` へ退避した暫定 snapshot は対象にならない。
+
+    ADR-0036 第7項。退避した中身（`SEALED` で始めた partition）が違反の範囲に重なっていても、
+    乾式実行も本番も止まらない。
+    """
+    repo, origin = _sealed_repo(sealed_base, tmp_path)
+    accept_id = _access_ids(repo)[0]
+    copy = next((repo / "docs" / "data" / "sealed").iterdir()) / "manifest.json"
+    assert _accept(repo, copy, variant="candidate") == 0
+    (directory,) = _pending(repo)
+    failed = directory.parent / "_failed"
+    failed.mkdir()
+    directory.rename(failed / f"{directory.name}.1")
+    before = _snapshot_bytes(repo)
+    capsys.readouterr()
+    assert _judge(repo, accept_id, "--dry-run") == 0
+    assert _snapshot_bytes(repo) == before
+    assert _judge(repo, accept_id) == 0
+    printed = capsys.readouterr().out
+    assert "失敗" not in printed
+    assert "消費の記録: この回に 5 / 5 件追記した" in printed
+    assert _git(repo, "rev-parse", "HEAD") == _origin_head(origin)
+    kept = {name: data for name, data in _snapshot_bytes(repo).items() if "/_failed/" in name}
+    assert kept == {name: data for name, data in before.items() if "/_failed/" in name} != {}
+
+
+@pytest.mark.parametrize("name", ["_other", "failed"])
+def test_any_other_unreadable_pending_directory_still_stops(
+    sealed_base: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str], name: str
+) -> None:
+    """除くのは退避先の名前だけ。ほかの読めないディレクトリは「確かめられない」で止める。"""
+    repo, _ = _sealed_repo(sealed_base, tmp_path)
+    accept_id = _access_ids(repo)[0]
+    (repo / "data" / "snapshots" / "_pending" / name).mkdir(parents=True)
+    before = _snapshot_bytes(repo)
+    capsys.readouterr()
+    assert _judge(repo, accept_id) == 1
+    printed = capsys.readouterr().out
+    assert "失敗（state）" in printed and f"the pending snapshot {name} cannot be read" in printed
+    assert _snapshot_bytes(repo) == before
+
+
 # --- 途中で止まったとき（部分的な commit を残さない・やり直し）----------------------------------
 
 
 def test_a_rejected_push_restores_the_appended_lines_and_a_retry_starts_over(
     sealed_base: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """push が断られたら commit を取り消し、追記も commit 済みの内容に戻す（最終検証と同じ）。"""
+    """push が断られたら commit を取り消し、追記も戻す（最終検証と同じ）。"""
     repo, origin = _sealed_repo(sealed_base, tmp_path)
     accept_id = _access_ids(repo)[0]
     head = _git(repo, "rev-parse", "HEAD")
@@ -455,7 +508,7 @@ def test_a_rejected_push_restores_the_appended_lines_and_a_retry_starts_over(
     assert _judge(repo, accept_id) == 1
     printed = capsys.readouterr().out
     assert "失敗（push）" in printed and "commit: なし" in printed
-    assert "restored to the committed content" in printed
+    assert "restored to their content before this run" in printed
     assert "commit 済みの内容に戻した（origin には何も届いていない" in printed
     assert _git(repo, "rev-parse", "HEAD") == head == _origin_head(origin)  # commit は残らない
     assert _git(repo, "diff", "--cached", "--name-only") == ""
@@ -473,6 +526,61 @@ def test_a_rejected_push_restores_the_appended_lines_and_a_retry_starts_over(
     assert len(lines) == 5
     assert {json.loads(line)["permit_id"] for line in lines} == {judgments[0].row_id}
     assert _git(repo, "rev-parse", "HEAD") == _origin_head(origin) != head
+    assert _git(repo, "status", "--porcelain") == ""
+
+
+def test_a_rejected_push_keeps_the_lines_that_were_there_before_the_run(
+    sealed_base: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """戻すのはこの回の追記だけ。前からあった未 commit の行（閲覧の開始の行）は残る（ADR-0035）。
+
+    判定の対象の閲覧の開始の行がまだ commit されていないので、消えるとやり直せない。
+    """
+    repo, origin = _sealed_repo(sealed_base, tmp_path)
+    _retroactive_start(repo, "usdjpy-audit", "USDJPY")
+    assert "quality_access_log.jsonl" in _git(repo, "status", "--porcelain")  # 未 commit
+    head = _git(repo, "rev-parse", "HEAD")
+    before = _snapshot_bytes(repo)
+    hook = _refuse(origin / "hooks" / "pre-receive")
+    capsys.readouterr()
+    assert _judge(repo, "usdjpy-audit") == 1
+    printed = capsys.readouterr().out
+    assert "失敗（push）" in printed and "commit: なし" in printed
+    assert _snapshot_bytes(repo) == before
+    assert "usdjpy-audit" in _access_ids(repo)
+    assert _git(repo, "rev-parse", "HEAD") == head == _origin_head(origin)  # commit は残らない
+    assert _git(repo, "diff", "--cached", "--name-only") == ""
+    hook.unlink()
+    assert _judge(repo, "usdjpy-audit") == 0  # 開始の行が残っているので、やり直せる
+    printed = capsys.readouterr().out
+    assert "判定の行: この回に追記した" in printed
+    assert "消費の記録: この回に 5 / 5 件追記した" in printed
+    assert _git(repo, "rev-parse", "HEAD") == _origin_head(origin) != head
+    assert _git(repo, "status", "--porcelain") == ""
+
+
+def test_a_rejected_push_keeps_the_rows_of_an_earlier_run_that_was_not_committed(
+    sealed_base: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """commit の前に止まった回の行は、やり直しの push が断られても残り、次のやり直しに入る。"""
+    repo, origin = _sealed_repo(sealed_base, tmp_path)
+    accept_id = _access_ids(repo)[0]
+    commits = _refuse(repo / ".git" / "hooks" / "pre-commit")
+    assert _judge(repo, accept_id) == 1  # 判定の行と消費の記録が作業木に残る
+    commits.unlink()
+    before = _snapshot_bytes(repo)
+    pushes = _refuse(origin / "hooks" / "pre-receive")
+    capsys.readouterr()
+    assert _judge(repo, accept_id) == 1
+    assert "失敗（push）" in capsys.readouterr().out
+    assert _snapshot_bytes(repo) == before
+    pushes.unlink()
+    assert _judge(repo, accept_id) == 0
+    assert "既にあったので追記しなかった（やり直し）" in capsys.readouterr().out
+    judgments = [row for row in _rows(repo).rows if isinstance(row, QualityAccessJudgment)]
+    lines = (_final(repo) / "access_log.jsonl").read_text().splitlines()
+    assert len(judgments) == 1 and len(lines) == 5
+    assert _git(repo, "rev-parse", "HEAD") == _origin_head(origin)
     assert _git(repo, "status", "--porcelain") == ""
 
 

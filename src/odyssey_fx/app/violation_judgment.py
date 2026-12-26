@@ -21,9 +21,10 @@ origin の状態をすべて確かめる。途中で止まったときは、ど�
 部分的な commit を残さない。公開は最終検証（`app.final_validation` の段 4）と同じ方式にそろえる
 （PR #117 の仮置き 3 への人間の決定「最終検証側にそろえる」。2026-11-02）:
 
-- push が断られたら、commit を取り消し、追記した判定の行と消費の記録も commit 済みの内容に戻す
-  （origin に届いていない行は記録ではない。D09 §9.10.2・仮置き R2-2。`restore_on_reject`）。
-  やり直しは判定の行の追記から始め直す。
+- push が断られたら、commit を取り消し、追記した判定の行と消費の記録も戻す（origin に届いて
+  いない行は記録ではない。D09 §9.10.2・仮置き R2-2。`restore_on_reject`）。戻す先は、最初の
+  追記の前に控えた中身（`restore_to`）で、コマンドの前からあった未 commit の行（品質確認の閲覧の
+  記録、commit の前に止まった回の追記）は残す。やり直しは判定の行の追記から始め直す。
 - push の結果が分からないとき（応答が途切れた）は、origin に尋ね直す（`confirm_unknown`）。
   届いていれば成功、届いていなければ断られたときと同じ扱い、尋ねられなければ commit を手元に
   残して止め、origin に届いたかを人間が確かめる。
@@ -39,7 +40,7 @@ origin の状態をすべて確かめる。途中で止まったときは、ど�
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Final
@@ -86,6 +87,10 @@ __all__ = [
 #: 消費の行の理由（版 1 の `reason`。D09 §9.10.4。版 0 の時代は `purpose` の頭に書いた）。
 CONSUMPTION_PURPOSE: Final = ConsumptionReason.VIOLATION_JUDGMENT.value
 
+#: 人間が受入れのやり直しの前に暫定 snapshot を退避する置き場の名前（`_pending/` の下。
+#: ADR-0036 第7項。退避した暫定 snapshot は分類・確定・承認の対象にならない）。
+_SET_ASIDE_DIRECTORY: Final = "_failed"
+
 
 @dataclass(slots=True)
 class JudgmentProgress:
@@ -104,7 +109,7 @@ class JudgmentProgress:
     differing: tuple[str, ...] = ()
     written_snapshots: list[str] = field(default_factory=list)
     commit: str | None = None
-    #: push が断られ、この回の追記（判定の行と消費の記録）を commit 済みの内容に戻した。
+    #: push が断られ、この回の追記（判定の行と消費の記録）を、追記の前の中身に戻した。
     restored: bool = False
     #: push の結果が分からない（`commit` は手元にあり、origin に届いたかは人間が確かめる）。
     push_outcome_unknown: bool = False
@@ -137,7 +142,11 @@ class JudgmentPlan:
 
 
 def _pending_sealed_covered(snapshots_root: Path, scopes: Sequence[ViolationScope]) -> int:
-    """暫定 snapshot（`_pending/`）の `SEALED` で始めた partition のうち、違反の範囲に重なる数。"""
+    """暫定 snapshot（`_pending/`）の `SEALED` で始めた partition のうち、違反の範囲に重なる数。
+
+    人間が退避した暫定 snapshot（`_pending/_failed/`）は対象にしない（ADR-0036 第7項）。ほかの
+    読めないディレクトリは「確かめられない」で止める。
+    """
     root = Path(snapshots_root)
     pending = root / PENDING_DIRECTORY
     if not pending.is_dir():
@@ -145,6 +154,8 @@ def _pending_sealed_covered(snapshots_root: Path, scopes: Sequence[ViolationScop
     store = ParquetSnapshotStore(root=root)
     count = 0
     for directory in sorted(path for path in pending.iterdir() if path.is_dir()):
+        if directory.name == _SET_ASIDE_DIRECTORY:
+            continue
         try:
             manifest = store.read_manifest(f"{PENDING_DIRECTORY}/{directory.name}")
         except Exception as exc:  # noqa: BLE001 - どの失敗も「確かめられない」に倒す
@@ -305,6 +316,22 @@ def _relative(repo_root: Path, path: Path, progress: JudgmentProgress) -> str:
         ) from exc
 
 
+def _contents(
+    root: Path, paths: Sequence[str], progress: JudgmentProgress
+) -> Mapping[str, bytes | None]:
+    """`paths` の今の中身（無いファイルは `None`）。push が断られたら、ここへ戻す。"""
+    contents: dict[str, bytes | None] = {}
+    for rel in paths:
+        path = root / rel
+        try:
+            contents[rel] = path.read_bytes() if path.is_file() else None
+        except OSError as exc:
+            raise ViolationJudgmentStopped(
+                "base", f"{rel} cannot be read before anything is appended: {exc}", progress
+            ) from exc
+    return contents
+
+
 def _message(plan: JudgmentPlan, consumed_now: int) -> str:
     judgment = plan.judgment
     conditions = ",".join(str(item) for item in sorted(judgment.violated_conditions))
@@ -372,6 +399,7 @@ def judge_violation(
         log.require_published_base(paths)
     except HoldoutAccessLogStop as stop:
         raise ViolationJudgmentStopped(stop.stage, stop.detail, progress) from stop
+    before = _contents(root, paths, progress)
     if plan.existing:
         progress.judgment_appended = False
     else:
@@ -412,6 +440,7 @@ def judge_violation(
             paths,
             _message(plan, progress.consumed_now),
             restore_on_reject=True,
+            restore_to=before,
             confirm_unknown=True,
         )
     except PushOutcomeUnknown as unknown:

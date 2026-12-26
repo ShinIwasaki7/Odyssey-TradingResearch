@@ -21,6 +21,8 @@
    しない）。push が断られたら commit を取り消す。`restore_on_reject` なら追記したファイルも
    コミット済みの内容に戻す（origin に届いていない行は記録ではない。仮置き R2-2）。最終検証と
    後からの違反の判定の管理コマンドの両方が使う（PR #117 の仮置き 3 への人間の決定）。
+   違反の判定は、追記の前からあった未コミットの行を許すので、戻す先に追記の前の中身
+   （`restore_to`）を渡し、その行を残す（ADR-0035。戻すのは追記した行だけ）。
    push の結果が分からないとき（`confirm_unknown`）は、もう一度 origin の先頭を尋ね、消費の
    commit があれば成功、無ければ拒否と同じ扱い、尋ねられなければ `PushOutcomeUnknown`。
 
@@ -33,7 +35,7 @@ from __future__ import annotations
 import json
 import re
 import subprocess
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Final
 
@@ -401,17 +403,22 @@ class GitHoldoutAccessLog:
             )
         return self._relative(path)
 
-    def restore(self, paths: Sequence[str]) -> None:
-        """`paths` の作業木をコミット済みの内容に戻す（先頭に無いファイルは消す。仮置き R2-2）。"""
+    def restore(
+        self, paths: Sequence[str], *, contents: Mapping[str, bytes | None] | None = None
+    ) -> None:
+        """`paths` の作業木をコミット済みの内容に戻す（先頭に無いファイルは消す。仮置き R2-2）。
+
+        `contents`（道 → 中身。無かったファイルは `None`）を渡せば、その中身に戻す。
+        """
         base = self._base or self._head("restore")
         for rel in paths:
-            committed = self._blob(base, rel)
+            content = self._blob(base, rel) if contents is None else contents[rel]
             target = self._root / rel
             try:
-                if committed is None:
+                if content is None:
                     target.unlink(missing_ok=True)
                 else:
-                    target.write_bytes(committed)
+                    target.write_bytes(content)
             except OSError as exc:
                 raise HoldoutAccessLogStop("restore", f"{rel} cannot be restored: {exc}") from exc
 
@@ -426,6 +433,7 @@ class GitHoldoutAccessLog:
         message: str,
         *,
         restore_on_reject: bool = False,
+        restore_to: Mapping[str, bytes | None] | None = None,
         confirm_unknown: bool = False,
     ) -> str | None:
         """`paths` だけを commit し、origin の既定ブランチへ push する（強制しない）。"""
@@ -465,8 +473,12 @@ class GitHoldoutAccessLog:
                     return commit
             self._undo(commit, base, present)
             if restore_on_reject:
-                self.restore(present)
-                kept = "the appended lines were restored to the committed content"
+                self.restore(present, contents=restore_to)
+                kept = (
+                    "the appended lines were restored to the committed content"
+                    if restore_to is None
+                    else "the files were restored to their content before this run"
+                )
             else:
                 kept = "the appended lines stay in the working tree"
             raise HoldoutAccessLogStop(
