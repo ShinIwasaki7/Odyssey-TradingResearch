@@ -371,10 +371,12 @@ class AsOfView:
         """指定した足（D03 §6.2）。`available_at > at` なら不可視。"""
         _require_utc(at, "bar")
         _require_utc(bar_start, "bar")
-        if self._is_no_record(series, bar_start) and self._scheduled_end_passed(
-            series, bar_start, at
-        ):
-            return MissingInput(MissingInputReason.WARMUP_INSUFFICIENT)
+        if self._is_no_record(series, bar_start):
+            if self._scheduled_end_passed(series, bar_start, at):
+                return MissingInput(MissingInputReason.WARMUP_INSUFFICIENT)
+            # まだ公開されていない無記録の足は、未公開の足と同じ答え（未来を読まない。D03 §15.7）。
+            self._bars().require_series(series)
+            return MissingInput(MissingInputReason.INPUT_MISSING_OR_INVALID)
         self._bars().require_covered(series, bar_start)
         found = self._first_visible(series, bar_start, at)
         if found is not None:
@@ -512,15 +514,16 @@ class AsOfView:
                     return MissingInput(MissingInputReason.INPUT_MISSING_OR_INVALID)
                 if bars_view.starts_before_data(series, interval.start):
                     return MissingInput(MissingInputReason.WARMUP_INSUFFICIENT)
-                if self._is_no_record(series, interval.start) and self._scheduled_end_passed(
-                    series, interval.start, at
-                ):
-                    # その足より古い足へ遡って返さない（D03 §15.7）。
-                    return MissingInput(MissingInputReason.WARMUP_INSUFFICIENT)
-                bars_view.require_covered(series, interval.start)
-                found = visibility.last_visible(interval.start, at)
-                if found is not None:
-                    return found
+                if self._is_no_record(series, interval.start):
+                    if self._scheduled_end_passed(series, interval.start, at):
+                        # その足より古い足へ遡って返さない（D03 §15.7）。
+                        return MissingInput(MissingInputReason.WARMUP_INSUFFICIENT)
+                    # まだ公開されていない無記録の足は、未公開の足と同じく 1 本手前へ進む。
+                else:
+                    bars_view.require_covered(series, interval.start)
+                    found = visibility.last_visible(interval.start, at)
+                    if found is not None:
+                        return found
             probe = definition.boundaries(probe - timedelta(microseconds=1)).start
         return MissingInput(MissingInputReason.INPUT_MISSING_OR_INVALID)  # pragma: no cover
 
