@@ -4392,6 +4392,18 @@ class Runner:
 
     # C9 確かめ中（T22〜T25）
 
+    def _note_empty_prereg(self, ctx: _Context, card: CardState) -> None:
+        """関門の不合格の原因が、事前登録のコミットの控えの空なら、ログと出来事の記録に 1 行ずつ
+        残す（決定 D46-U37。棄却は変えない。知らせの issue は出さない）。"""
+        empty = [v for v in range(1, card.version + 1) if not card.prereg_commits.get(str(v))]
+        if not empty:
+            return
+        self.events.add(ctx.now, "gate_prereg_missing", card=card.card_id, versions=empty)
+        shown = "・".join(str(version) for version in empty)
+        ctx.notes.append(
+            f"{card.card_id}: 関門の不合格の原因: 事前登録のコミットの控えが空（版 {shown}）"
+        )
+
     def _c9_verify(self, ctx: _Context, card: CardState) -> None:
         if "gate" not in card.checks:
             if card.repro is None:
@@ -4428,6 +4440,7 @@ class Runner:
         if not all(ok for _, ok in card.checks["gate"]):
             self._reject(ctx, card, "GATE_FAILED", source="taken")
             self.events.add(ctx.now, "gate_fail", card=card.card_id)
+            self._note_empty_prereg(ctx, card)
             return
         if "verifier" not in card.checks:
             poll = self._worker(ctx, card, "verifier")

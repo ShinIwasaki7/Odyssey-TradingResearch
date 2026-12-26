@@ -9,7 +9,9 @@ from typing import Any, Final
 
 import pytest
 
+from tests.fixtures.git_origin import git, isolate_git, publish_repo
 from tools.ops.hypothesis_cards.repo import DictView, ToolFailure
+from tools.ops.research_runner.adapters import LocalGit
 from tools.ops.research_runner.gate import NOT_INDEPENDENT_NOTE, LocalGate
 from tools.ops.research_runner.ports import (
     CommandNotAllowed,
@@ -134,6 +136,39 @@ def test_a_missing_record_commit_fails_item_1_but_a_git_failure_is_raised(world:
     assert dict(check(CommitMissing("人工の失敗")).items)[1] is False
     with pytest.raises(ToolFailure, match="人工の失敗"):
         check(ToolFailure("人工の失敗"))
+
+
+def test_only_a_missing_record_commit_is_a_rejection(
+    world: _World, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """本物の git で: 記録票のコミットだけが履歴に無ければ不合格（決定 D46-U29）。事前登録の側が
+    無ければ（両方が無いときを含む）不合格にせず道具の失敗（決定 D46-U33）。控えが空なら、git に
+    聞かずに不合格（決定 D46-U35）。"""
+    isolate_git(monkeypatch, tmp_path / "home")
+    repo = tmp_path / "git"
+    repo.mkdir()
+    (repo / "artificial.txt").write_text("x", encoding="utf-8")
+    publish_repo(repo, tmp_path / "origin")
+    adapter = LocalGit(repo, tmp_path / "exec")
+    present, absent = git(repo, "rev-parse", "HEAD"), "1" * 40
+
+    def item_1(prereg: str, record: str) -> bool:
+        base = world.repo / "runs" / "experiments" / EXPERIMENT / "v1"
+        (base / "experiment_manifest.json").write_text(
+            json.dumps({"git_commit": record, "git_dirty": False}), encoding="utf-8"
+        )
+        world.commands.clear()
+        gate = world.gate()
+        gate.is_ancestor = adapter.is_ancestor_checked
+        inputs = _inputs(versions=(1,), prereg_commits={"1": prereg})
+        return dict(gate.check(inputs).items)[1]
+
+    assert item_1(present, present) is True
+    assert item_1(present, absent) is False
+    assert item_1("", present) is False
+    for record in (present, absent):
+        with pytest.raises(ToolFailure):
+            item_1(absent, record)
 
 
 def test_a_dirty_tree_fails_item_1(world: _World) -> None:
