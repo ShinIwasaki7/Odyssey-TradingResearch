@@ -1,6 +1,6 @@
 """検査 1: 3 つの台帳の読込の検査と、台帳と封印の記録が追記だけであること（D25 §6.3 の 1。関門
 AU3 の「壊した台帳・途中を書き換えた台帳で CI が落ちる試験」）。人工の台帳と記録で確かめ、本物の
-台帳は合否だけを見る。"""
+台帳と記録は合否だけを見る。"""
 
 from __future__ import annotations
 
@@ -20,11 +20,12 @@ from tests.fixtures.runner_ci import (
     trial_ledger,
 )
 from tools.ops.runner_ci.ledgers import LEDGERS, check_ledgers
-from tools.ops.runner_ci.model import CheckResult, Status
+from tools.ops.runner_ci.model import CheckInput, CheckResult, GitSnapshot, Status
 
 pytestmark = pytest.mark.repo_inputs(
     "research/adoption_reviews.jsonl",
     "research/final_validations.jsonl",
+    "research/quality_access_log.jsonl",
     "research/trial_ledger.jsonl",
 )
 
@@ -165,6 +166,31 @@ def test_a_sealed_log_may_only_grow(
     assert place in problem
     # 出力はパスと行番号だけで、行の中身を出さない。
     assert "row-" not in "".join(checked.messages)
+
+
+@both_logs
+@pytest.mark.parametrize("rows", [pytest.param(1, id="append"), pytest.param(0, id="new-file")])
+def test_a_torn_tail_in_a_sealed_log_fails(tmp_path: Path, path: str, rows: int) -> None:
+    """書きかけを入れると、断片を切り詰めてから書く次の正しい追記が「追記だけ」に当たって落ちる。"""
+    torn = log_rows(rows) + log_rows(1)[:-1]
+    checked = _check_logs(tmp_path, {path: log_rows(rows)} if rows else {}, {path: torn})
+    assert checked.status is Status.FAIL
+    (problem,) = [message for message in checked.messages if path in message]
+    assert "TORN_TAIL" in problem
+    assert "row-" not in "".join(checked.messages)
+    # 変わっていない記録の末尾は見ない（関係の無い PR まで落とさない）。
+    assert _check_logs(tmp_path, {path: torn}, {path: torn}).status is Status.PASS
+
+
+def test_the_real_sealed_logs_pass_the_checks() -> None:
+    """本物の封印の記録は、合否だけを見る（基点の無い入力にして、どの記録も末尾まで確かめる）。
+
+    落ちたときの表示に中身が出ないように、中身を試験の変数に持たない。出るのはパスと種類だけ。
+    """
+    head = GitSnapshot(REPO_ROOT, "HEAD")
+    assert head.list(QUALITY_LOG) == (QUALITY_LOG,)
+    given = CheckInput(base=None, head=head, changes=(), pull_request=None)
+    assert check_ledgers(given).status is Status.PASS
 
 
 def test_the_log_of_every_snapshot_is_checked(tmp_path: Path) -> None:

@@ -16,6 +16,7 @@
 - 品質確認の閲覧の記録 `research/quality_access_log.jsonl`（ADR-0035 第4項）。
 
 こちらは、基点にあるファイルが残っていることも確かめる。新しいファイルは許す。行の形は読まない。
+末尾の書きかけは、上と同じ理由で落とす（基点から変わった記録と、新しい記録だけを見る）。
 
 出力には食い違いの種類とパスと行番号だけを書く（行の中身・判定の値を書かない）。
 """
@@ -38,6 +39,7 @@ from odyssey_fx.marketdata.adapters.quality_access_log_store import QUALITY_ACCE
 from tools.ops.runner_ci.model import CheckInput, CheckResult, Snapshot, result
 
 NAME: Final = "台帳（3 つの台帳の読込の検査と、台帳と封印の記録が追記だけであること）"
+_TORN_TAIL: Final = "TORN_TAIL（末尾に改行で終わらない断片）"
 
 
 def _line(number: int | None) -> str:
@@ -48,14 +50,14 @@ def _trial(data: bytes) -> str | None:
     read = parse_trial_ledger_bytes(data)
     if isinstance(read, TrialLedgerReadFailure):
         return f"{read.kind.value}{_line(read.line_number)}"
-    return "TORN_TAIL（末尾に改行で終わらない断片）" if read.torn_tail else None
+    return _TORN_TAIL if read.torn_tail else None
 
 
 def _review(data: bytes) -> str | None:
     read = parse_review_ledger_bytes(data)
     if isinstance(read, ReviewLedgerReadFailure):
         return f"{read.kind.value}{_line(read.line_number)}"
-    return "TORN_TAIL（末尾に改行で終わらない断片）" if read.torn_tail else None
+    return _TORN_TAIL if read.torn_tail else None
 
 
 def _final(data: bytes) -> str | None:
@@ -86,29 +88,37 @@ def _first_difference_line(base: bytes, head: bytes) -> int:
     return base.count(b"\n", 0, index) + 1
 
 
-def _sealed_logs(base: Snapshot) -> list[tuple[str, str]]:
-    """基点にある封印の記録（人が読む名前, パス）。"""
-    consumed = filter(_CONSUMPTION_LOG.fullmatch, base.list(_SNAPSHOTS))
-    viewed = base.list(QUALITY_ACCESS_LOG_PATH.as_posix())
-    return [("消費の記録", path) for path in consumed] + [
-        ("品質確認の閲覧の記録", path) for path in viewed
-    ]
+def _sealed_logs(snapshot: Snapshot) -> dict[str, str]:
+    """その時点にある封印の記録（パス → 人が読む名前）。"""
+    logs = {
+        path: "消費の記録" for path in snapshot.list(_SNAPSHOTS) if _CONSUMPTION_LOG.fullmatch(path)
+    }
+    viewed = QUALITY_ACCESS_LOG_PATH.as_posix()
+    if viewed in snapshot.list(viewed):
+        logs[viewed] = "品質確認の閲覧の記録"
+    return logs
 
 
-def _sealed_log_problems(base: Snapshot, head: Snapshot) -> list[str]:
-    """基点にある封印の記録が、先頭にも残り、基点の中身で始まること（新しいファイルは見ない）。"""
+def _sealed_log_problems(base: Snapshot | None, head: Snapshot) -> list[str]:
+    """基点にある封印の記録が残り、基点の中身で始まること。変わった記録の末尾が書きかけでないこと。
+
+    末尾は、基点と違う記録（新しい記録を含む）だけを見る。関係の無い PR まで落とさないためである。
+    """
+    recorded = {} if base is None else _sealed_logs(base)
     problems: list[str] = []
-    for label, path in _sealed_logs(base):
-        before, data = base.read(path), head.read(path)
-        if before is None or data is None:
-            problems.append(
-                f"{label} {path}: 基点にある記録が消えているか、読めない（消してはならない）"
-            )
-        elif not data.startswith(before):
+    for path, label in (recorded | _sealed_logs(head)).items():
+        before = None if base is None else base.read(path)
+        data = head.read(path)
+        if data is None or (before is None and path in recorded):
+            problems.append(f"{label} {path}: 記録が消えているか、読めない（消してはならない）")
+            continue
+        if before is not None and not data.startswith(before):
             problems.append(
                 f"{label} {path}: 基点の記録がこの版の記録の先頭と一致しない"
                 f"（行 {_first_difference_line(before, data)} から違う。追記だけでない）"
             )
+        if data != before and data and not data.endswith(b"\n"):
+            problems.append(f"{label} {path}: {_TORN_TAIL}")
     return problems
 
 
@@ -139,8 +149,9 @@ def check_ledgers(given: CheckInput) -> CheckResult:
                 f"{label} {path}: 基点の台帳がこの版の台帳の先頭と一致しない"
                 f"（行 {_first_difference_line(before, data)} から違う。追記だけでない）"
             )
-    if given.base is not None:
-        problems += _sealed_log_problems(given.base, given.head)
+    if given.base is None:
+        notes.append("封印の記録: 基点が無い push なので、追記だけの確かめは当てない")
+    problems += _sealed_log_problems(given.base, given.head)
     notes.append(
         "試行台帳の成果物からの逆照合 L11 は CI では当てない（実行器がコミットの前に当てる）"
     )
