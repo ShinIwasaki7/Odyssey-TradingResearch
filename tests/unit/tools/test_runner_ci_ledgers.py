@@ -1,5 +1,6 @@
-"""検査 1: 3 つの台帳の読込の検査と追記だけ（D25 §6.3 の 1。関門 AU3 の「壊した台帳・途中を
-書き換えた台帳で CI が落ちる試験」）。人工の台帳で確かめ、本物の台帳は合否だけを見る。"""
+"""検査 1: 3 つの台帳の読込の検査と、台帳と封印の記録が追記だけであること（D25 §6.3 の 1。関門
+AU3 の「壊した台帳・途中を書き換えた台帳で CI が落ちる試験」）。人工の台帳と記録で確かめ、本物の
+台帳は合否だけを見る。"""
 
 from __future__ import annotations
 
@@ -7,9 +8,19 @@ from pathlib import Path
 
 import pytest
 
-from tests.fixtures.runner_ci import FINAL, REVIEW, TRIAL, ledgers, make_input, trial_ledger
+from tests.fixtures.runner_ci import (
+    CONSUMPTION_LOG,
+    FINAL,
+    QUALITY_LOG,
+    REVIEW,
+    TRIAL,
+    ledgers,
+    log_rows,
+    make_input,
+    trial_ledger,
+)
 from tools.ops.runner_ci.ledgers import LEDGERS, check_ledgers
-from tools.ops.runner_ci.model import Status
+from tools.ops.runner_ci.model import CheckResult, Status
 
 pytestmark = pytest.mark.repo_inputs(
     "research/adoption_reviews.jsonl",
@@ -113,3 +124,53 @@ def test_messages_do_not_carry_ledger_contents(tmp_path: Path) -> None:
     checked = check_ledgers(make_input(base, head))
     assert checked.status is Status.FAIL
     assert not any("DEFERRED" in message or "PROCEED" in message for message in checked.messages)
+
+
+# --- 封印したデータの記録（D25 §6.3 の【2026-12-27 注記】）-------------------------------------
+
+both_logs = pytest.mark.parametrize("path", [CONSUMPTION_LOG, QUALITY_LOG])
+
+
+def _check_logs(tmp_path: Path, base: dict[str, bytes], head: dict[str, bytes]) -> CheckResult:
+    """台帳は変えずに、記録だけを `base` から `head` に変えた入力を確かめる。"""
+    same = ledgers(tmp_path)
+    return check_ledgers(make_input(same | base, same | head))
+
+
+@both_logs
+def test_appending_to_a_sealed_log_or_adding_a_new_one_passes(tmp_path: Path, path: str) -> None:
+    before = {path: log_rows(2)}
+    assert _check_logs(tmp_path, before, {path: log_rows(3)}).status is Status.PASS
+    assert _check_logs(tmp_path, before, before).status is Status.PASS
+    assert _check_logs(tmp_path, {}, before).status is Status.PASS
+
+
+@both_logs
+@pytest.mark.parametrize(
+    ("changed", "place"),
+    [
+        pytest.param(None, "消えている", id="deleted-file"),
+        pytest.param(log_rows(2), "行 3", id="deleted-last-line"),
+        pytest.param(b"", "行 1", id="emptied-file"),
+        pytest.param(log_rows(3).replace(b"row-2", b"row-9"), "行 2", id="rewritten-line"),
+        pytest.param(log_rows(4).replace(log_rows(1), b"", 1), "行 1", id="deleted-first-line"),
+    ],
+)
+def test_a_sealed_log_may_only_grow(
+    tmp_path: Path, path: str, changed: bytes | None, place: str
+) -> None:
+    checked = _check_logs(tmp_path, {path: log_rows(3)}, {} if changed is None else {path: changed})
+    assert checked.status is Status.FAIL
+    (problem,) = [message for message in checked.messages if path in message]
+    assert place in problem
+    # 出力はパスと行番号だけで、行の中身を出さない。
+    assert "row-" not in "".join(checked.messages)
+
+
+def test_the_log_of_every_snapshot_is_checked(tmp_path: Path) -> None:
+    other = CONSUMPTION_LOG.replace("s-artificial", "s-other")
+    base = {CONSUMPTION_LOG: log_rows(1), other: log_rows(1)}
+    checked = _check_logs(tmp_path, base, {CONSUMPTION_LOG: log_rows(1)})
+    assert checked.status is Status.FAIL
+    assert [message for message in checked.messages if CONSUMPTION_LOG in message] == []
+    assert len([message for message in checked.messages if other in message]) == 1

@@ -14,7 +14,15 @@ import pytest
 import yaml
 
 from tests.fixtures.git_origin import isolate_git
-from tests.fixtures.runner_ci import CARD_ID, TRIAL, card_bytes, ledgers, trial_ledger
+from tests.fixtures.runner_ci import (
+    CARD_ID,
+    CONSUMPTION_LOG,
+    TRIAL,
+    card_bytes,
+    ledgers,
+    log_rows,
+    trial_ledger,
+)
 from tools.ops.runner_ci.cli import input_from_event, main
 from tools.ops.runner_ci.model import GitSnapshot, git_changes, merge_base
 
@@ -271,6 +279,34 @@ def test_a_routine_pr_on_the_latest_main_keeps_the_same_input(repo: Path, tmp_pa
     before = merge_base(repo, start, merged)  # 直す前の計算
     assert isinstance(given.base, GitSnapshot) and given.base.rev == before == start
     assert given.changes == git_changes(repo, before, merged)
+
+
+def test_reverting_the_commit_that_recorded_a_consumption_fails(
+    repo: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """消費の記録を足したコミットを丸ごと取り消す変更は、PR でも main への push でも落とす。"""
+    start = _commit(repo, ledgers(tmp_path / "l"), "base")
+    consumed = _commit(repo, {CONSUMPTION_LOG: log_rows(1)}, "consume")
+
+    def check(event_name: str, payload: Mapping[str, object]) -> int:
+        event = _event(tmp_path, payload)
+        return main(["--repo", str(repo), "--event-name", event_name, "--event-path", event])
+
+    # 記録を足した push は通る。
+    assert check("push", {"before": start}) == 0
+    _git(repo, "checkout", "-q", "-b", "fix/x")
+    _git(repo, "revert", "--no-edit", consumed)
+    reverted = _git(repo, "rev-parse", "HEAD")
+    merged = _github_merge(repo, consumed, "fix/x")
+    assert not (repo / CONSUMPTION_LOG).exists()
+    capsys.readouterr()
+    request = {"base": {"sha": start}, "head": {"ref": "fix/x"}, "title": "x", "body": ""}
+    assert check("pull_request", {"pull_request": request}) == 1
+    output = capsys.readouterr().out
+    assert CONSUMPTION_LOG in output and "消えている" in output and "row-" not in output
+    for head in (merged, reverted):
+        _git(repo, "checkout", "-q", head)
+        assert check("push", {"before": consumed}) == 1
 
 
 def test_the_workflow_runs_the_trusted_copy_of_the_checks() -> None:

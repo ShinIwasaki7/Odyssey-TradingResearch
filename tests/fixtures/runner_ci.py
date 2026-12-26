@@ -37,6 +37,8 @@ from tools.ops.runner_ci.routine import FIXED_SENTENCE
 TRIAL: Final = "research/trial_ledger.jsonl"
 REVIEW: Final = "research/adoption_reviews.jsonl"
 FINAL: Final = "research/final_validations.jsonl"
+CONSUMPTION_LOG: Final = "data/snapshots/s-artificial/access_log.jsonl"
+QUALITY_LOG: Final = "research/quality_access_log.jsonl"
 CARD_ID: Final = "a-20261120-ema-pullback"
 HUMAN_CARD_ID: Final = "h-20261120-ema-pullback"
 EXPERIMENT: Final = experiment_id_of(CARD_ID, "EURUSD")
@@ -102,6 +104,11 @@ def ledgers(tmp: Path, trial: int = 2, review: int = 1, final: int = 1) -> dict[
         REVIEW: review_ledger(review),
         FINAL: final_ledger(tmp, final),
     }
+
+
+def log_rows(count: int) -> bytes:
+    """人工の封印の記録（`count` 行）。中身が出力に出たら分かるように、印 `row-<番号>` を持つ。"""
+    return b"".join(b'{"row_id":"row-%d"}\n' % number for number in range(1, count + 1))
 
 
 # --- カードと記録 ------------------------------------------------------------------
