@@ -329,6 +329,74 @@ def test_transition_7_other_opportunities_close_when_the_setting_says_so() -> No
     assert closed[0].counterpart == OpportunityId(1)
 
 
+def _notices(*accepted: bool) -> PublicationBatch:
+    """同じ `step` に届く受付結果の通知（取引機会 1 から順に、受け付けられたか）。"""
+    return PublicationBatch(
+        batch_id=EventId(99),
+        decision_time=UtcTime.from_components(2026, 1, 6, 9, 0),
+        phases=BACKTEST_PHASES,
+        admissions=tuple(
+            AdmissionNotice(
+                opportunity_id=OpportunityId(seq), attempt_id=AttemptId(seq), accepted=item
+            )
+            for seq, item in enumerate(accepted, start=1)
+        ),
+    )
+
+
+@pytest.mark.parametrize(
+    ("accepted", "closer"),
+    [((True, True), 1), ((True, False), 1), ((False, True), 2)],
+    ids=["both-accepted", "second-rejected", "first-rejected"],
+)
+def test_own_notices_are_applied_before_the_other_opportunities_are_closed(
+    accepted: tuple[bool, bool], closer: int
+) -> None:
+    """D05 §7.2（R1-D05-1）: 自分の注文の通知を先に全件当て、他の機会を閉じるのはその後。
+
+    同じ `step` に 2 件の通知が届いても構造エラーで止まらず、2 件とも自分の注文の結果で終わる
+    （「他の受付で閉じた」にならない）。通知の無い 3 件目だけが、受け付けられた注文の機会
+    （2 件とも受け付けられたら、先に届いた方）によって閉じる。
+    """
+    bars = _bars([*FIRE_REARM_FIRE, ("149.900", "149.800"), ("150.200", "150.200")])
+    evaluator = _evaluator(bars, max_active=3, on_order_accepted=OnOrderAccepted.CLOSE_OTHERS)
+    for batch_id, index in enumerate(range(-5, 0), start=1):
+        evaluator.step(_close_batch(bars, index, batch_id))
+    waiting = [item for item in evaluator.state.opportunities if item.is_active]
+    assert [item.state for item in waiting] == [OpportunityState.ORDER_PENDING] * 3
+
+    result = evaluator.step(_notices(*accepted))
+
+    own = {
+        True: ReasonCode.FULFILLED_BY_ORDER_ACCEPTANCE,
+        False: ReasonCode.ORDER_ATTEMPT_REJECTED,
+    }
+    assert [
+        (item.opportunity_id.seq, item.reason and item.reason.code, item.attempt_id)
+        for item in result.transitions
+    ] == [
+        (1, own[accepted[0]], AttemptId(1)),
+        (2, own[accepted[1]], AttemptId(2)),
+        (3, ReasonCode.CLOSED_BY_ORDER_ACCEPTANCE, None),
+    ]
+    assert [item.counterpart for item in result.transitions] == [None, None, OpportunityId(closer)]
+    assert not [item for item in evaluator.state.opportunities if item.is_active]
+
+
+def test_two_notices_leave_the_other_opportunities_open_when_the_setting_keeps_them() -> None:
+    """他の機会を残す設定なら、通知の届いた 2 件だけが終わり、3 件目は残る（D05 §7.2.1 の O20）。"""
+    bars = _bars([*FIRE_REARM_FIRE, ("149.900", "149.800"), ("150.200", "150.200")])
+    evaluator = _evaluator(bars, max_active=3, on_order_accepted=OnOrderAccepted.KEEP_OTHERS)
+    for batch_id, index in enumerate(range(-5, 0), start=1):
+        evaluator.step(_close_batch(bars, index, batch_id))
+
+    result = evaluator.step(_notices(True, True))
+
+    assert [item.opportunity_id.seq for item in result.transitions] == [1, 2]
+    left = [item for item in evaluator.state.opportunities if item.is_active]
+    assert [item.opportunity_id.seq for item in left] == [3]
+
+
 # --- 遷移8: 条件の崩れ -------------------------------------------------------
 
 

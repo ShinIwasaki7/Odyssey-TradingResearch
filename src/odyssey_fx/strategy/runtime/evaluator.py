@@ -746,7 +746,11 @@ class _StepRun:
     # --- 受付結果の適用（遷移5〜7） ----------------------------------------
 
     def _apply_admissions(self) -> None:
-        """受付結果の通知を次の `step` の入口で適用する（D05 §7.2 の遷移5〜7、v1.3）。"""
+        """受付結果の通知を次の `step` の入口で適用する（D05 §7.2 の遷移5〜7、v1.3）。
+
+        自分の注文の通知（遷移5・6）を届いた順に全件当ててから、他の機会を閉じる（遷移7）。
+        同じ `step` に 2 件以上届いても、通知の届いた機会を他の受付で閉じない（R1-D05-1）。
+        """
         for notice in self._batch.admissions:
             lifecycle = self._lifecycles.get(notice.opportunity_id)
             if lifecycle is None:
@@ -769,6 +773,7 @@ class _StepRun:
                 PHASE_POST_FILL_EVALUATION,
                 attempt_id=notice.attempt_id,
             )
+        for notice in self._batch.admissions:
             if notice.accepted:
                 self._close_others(notice)
 
