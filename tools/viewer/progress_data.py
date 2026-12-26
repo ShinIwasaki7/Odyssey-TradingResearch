@@ -1,9 +1,10 @@
 """進行状況の画面の材料（D41 §3.3・§3.5・§3.6）。
 
-- **読むもの**: 実行器の状態（`runs/runner/state/`。全体・カード・場所の記録）・出来事の記録の
-  `card_finished` の時刻とカード・待ち行列のカードの名前と通貨・最近終わったカードの通貨（状態に
-  無いときだけ `done/` のカードの `symbol`。D43 §11.2 の P6）・枠と上限の設定。状態の読み口
-  （`StateStore`・`PlaceStore`）を import して使い、状態のファイルには書かない（読むだけ）。
+- **読むもの**: 実行器の状態（`runs/runner/state/`。全体・カード・場所の記録・比較の基準の記録）・
+  出来事の記録の `card_finished` の時刻とカード・待ち行列のカードの名前と通貨・最近終わったカードの
+  通貨（状態に無いときだけ `done/` のカードの `symbol`。D43 §11.2 の P6）・枠と上限の設定。状態の
+  読み口（`StateStore`・`PlaceStore`・`BaselineStore`）を import して使い、状態のファイルには
+  書かない（読むだけ）。比較の基準は Mac の枠の数にだけ入れ、行は出さない（D41 §3.2 の 3）。
 - **計算の見込み**（D43 §7.2、仮置き 28・29、実装 PR 3）: 外の仕事の記録
   （`runs/runner/state/cloud/jobs/`。`JobStore`。成績を持たない）と計算機の設定
   （`configs/runner/compute.yaml` の単価と月の上限）を読み、今月（UTC）の数え（`month_spend`。
@@ -43,6 +44,7 @@ from odyssey_fx.app.config.loader import ConfigError, load_yaml_mapping
 from tools.cards.readback import is_card_file_name
 from tools.ops.hypothesis_cards.card import MOUTHS
 from tools.ops.hypothesis_cards.repo import DirView, ToolFailure
+from tools.ops.research_runner.baseline_state import BaselinePhase, BaselineStore
 from tools.ops.research_runner.cloud import (
     JobRecord,
     JobStore,
@@ -384,7 +386,8 @@ class RunnerSummary:
     #: 控えていなければ `None`）と、新しい計算が実行記録の PR を待っているか（D33 の決定 23）。
     merge_hold: str | None
     launch_waits_record: bool
-    mac_slots_used: int
+    #: Mac で使っている枠の数（比較の基準の記録を読めず数えられなければ `None`）。
+    mac_slots_used: int | None
     mac_slots_max: int
     #: AWS で稼働中の計算機の台数（外の仕事の記録を読めず数えられなければ `None`）。
     aws_machines: int | None
@@ -530,6 +533,24 @@ def _place(places: PlaceStore, card_id: str) -> str | None:
         return places.place_of(card_id)
     except ToolFailure:
         return None
+
+
+def _baseline_slots(store: StateStore, places: PlaceStore) -> int | None:
+    """走っている比較の基準（D45 §5.2 の表 2-B の B1）が使う Mac の枠の数。
+
+    基準の試みはカードの並び（`state.cards`）に入らないが、実行器はカードと同じに枠を数える
+    （`_load_baselines`・`_used`。D25 §4.4 の 2026-12-18 の注記）。記録を読めなければ `None`。
+    """
+    slots = 0
+    try:
+        for record in BaselineStore(store.root / "baselines").all():
+            running = record.phase_enum is BaselinePhase.B1
+            if running and store.card_path(record.experiment_id).is_file():
+                attempt = store.load_card(record.experiment_id)
+                slots += _mac_slots(attempt, _place(places, attempt.card_id))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+    return slots
 
 
 def _elapsed(card: CardState, seen: Seen | None, now: datetime) -> tuple[timedelta | None, bool]:
@@ -723,6 +744,7 @@ def collect(paths: Paths, now: datetime, book: SeenBook | None) -> tuple[Snapsho
             running.append(_row(card, place, new_book.cards.get(card_id), now))
         elif _screened_out(card):
             screened_out.add(card_id)
+    baseline_slots = _baseline_slots(store, places)
     intake, machines_max, problem = _settings(paths, mouths, compute, compute_problem)
     summary = RunnerSummary(
         last_step=datetime.fromtimestamp(store.global_path.stat().st_mtime, tz=now.tzinfo),
@@ -731,7 +753,7 @@ def collect(paths: Paths, now: datetime, book: SeenBook | None) -> tuple[Snapsho
         aws_launch_reasons=tuple(sorted({item.reason for item in state.aws_launch_reasons()})),
         merge_hold=state.merge_hold(),
         launch_waits_record=state.exec_pr is not None,
-        mac_slots_used=slots,
+        mac_slots_used=None if baseline_slots is None else slots + baseline_slots,
         mac_slots_max=MAX_SLOTS,
         aws_machines=_aws_machines(jobs),
         aws_machines_max=machines_max,

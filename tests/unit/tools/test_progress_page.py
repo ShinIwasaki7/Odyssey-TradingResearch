@@ -12,11 +12,20 @@ from collections.abc import Sequence
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
+from typing import cast
 
 import pytest
 
+from tools.ops.research_runner.baseline_state import (
+    BASELINE_MOUTH,
+    BaselineRecord,
+    BaselineStore,
+)
 from tools.ops.research_runner.cloud import JobRecord, JobStore, job_id_for, plan_launch
 from tools.ops.research_runner.compute import PlaceStore, load_compute
+from tools.ops.research_runner.runner import Paths as RunnerPaths
+from tools.ops.research_runner.runner import Ports, Runner, _Context
 from tools.ops.research_runner.state import (
     CardState,
     GlobalState,
@@ -96,6 +105,30 @@ def _write_jobs(repo: Path, *jobs: tuple[str, str, str]) -> JobStore:
     for card_id, kind, state in jobs:
         store.save(JobRecord(job_id_for(card_id, kind, 1, 1), card_id, kind, 1, 1, state=state))
     return store
+
+
+def _write_place(store: StateStore, card_id: str, place: str) -> None:
+    """場所の記録を書く（`broken` は読めない中身）。"""
+    places = PlaceStore(store.root / "cloud")
+    if place != "broken":
+        places.fix(card_id, place, format_time(NOW))
+        return
+    path = places.root / "places" / f"{card_id}.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("{", encoding="utf-8")
+
+
+#: 比較の基準（D45）の実験の識別子（人工）。
+BASELINE = "baseline_breakout_both_h1_usdjpy_p6_d1_0123abcd"
+
+
+def _write_baseline(
+    store: StateStore, phase: str, *, record: str = "B1", place: str = "mac", **fields: object
+) -> None:
+    """比較の基準の記録（表 2-B の行 `record`）と、その試みの状態・場所の記録を書く。"""
+    store.save_card(_card(BASELINE, phase, mouth=BASELINE_MOUTH, **fields))
+    _write_place(store, BASELINE, place)
+    BaselineStore(store.root / "baselines").save(BaselineRecord(BASELINE, {}, phase=record))
 
 
 def _queue_card(repo: Path, card_id: str, symbol: str) -> None:
@@ -287,6 +320,20 @@ def _fact(page: str, name: str) -> str:
     return found.group(1)
 
 
+def _runner_slots(repo: Path) -> int:
+    """同じ状態のファイルを実行器が読んだときに数える、使っている Mac の枠の数。"""
+    runner = Runner(
+        RunnerPaths(repo=repo, exec_worktree=repo / "exec", snapshots=repo / "snapshots"),
+        cast(Ports, SimpleNamespace(stores=None)),  # 数えるだけなので、外の口は使わない
+    )
+    state = runner.store.load_global()
+    assert state is not None
+    cards = {card_id: runner.store.load_card(card_id) for card_id in state.cards}
+    ctx = _Context(state=state, cards=cards, now=NOW, origin="0" * 40)
+    runner._load_baselines(ctx)
+    return runner._used(ctx)[0]
+
+
 def test_aws_machines_count_the_review_and_the_reproduction(tmp_path: Path) -> None:
     """審査と再現の計算機も数え、実行器が計算機の上限を判定する数と同じになる。"""
     card = "h-20261201-review"
@@ -380,10 +427,86 @@ def test_mac_slots_count_a_card_with_an_unreadable_place(
     """場所の記録が壊れたカードは、終わりでなければ Mac の枠 1 つと数える（実行器の `_used` と
     同じ。D40 §8.7 の D2 a。実行器の側の表は `test_research_runner_place_unreadable.py`）。"""
     card = "h-20261201-broken"
-    store = _write_state(tmp_path, [_card(card, phase, run=run)], places={card: "aws"})
-    (store.root / "cloud" / "places" / f"{card}.json").write_text("{", encoding="utf-8")
+    store = _write_state(tmp_path, [_card(card, phase, run=run)])
+    _write_place(store, card, "broken")
     snapshot, _ = collect(Paths(tmp_path), NOW, None)
     assert snapshot.runner is not None and snapshot.runner.mac_slots_used == slots
+    assert _runner_slots(tmp_path) == slots
+
+
+@pytest.mark.parametrize(
+    ("phase", "slots", "place", "record", "used"),
+    [
+        ("C4", 2, "mac", "B1", 2),  # 並列で走っている
+        ("C5", 1, "mac", "B1", 1),  # 順番で走っている（一時停止中も枠を使う）
+        ("C3", None, "mac", "B1", 0),  # 起動待ち
+        ("C3", None, "broken", "B1", 1),  # 場所の記録を読めない
+        ("C4", 0, "aws", "B1", 0),  # AWS で走っている
+        ("C4", 2, "mac", "B3", 0),  # 失敗した（前の試みの状態だけが残っている）
+    ],
+)
+@pytest.mark.parametrize("card_slots", [0, 1])
+def test_mac_slots_count_the_running_baseline_like_the_runner(
+    tmp_path: Path,
+    phase: str,
+    slots: int | None,
+    place: str,
+    record: str,
+    used: int,
+    card_slots: int,
+) -> None:
+    """走っている比較の基準（B1）の枠も、同じ状態を読んだ実行器と同じに数える（D25 §4.4 の
+    2026-12-18 の注記）。カードが走っているときは足す。"""
+    launched = {"launched_at": format_time(NOW)}
+    cards = [_card("h-20261201-run", "C4", run={**launched, "slots": 1})] * card_slots
+    store = _write_state(tmp_path, cards)
+    run = None if slots is None else {**launched, "slots": slots}
+    _write_baseline(store, phase, record=record, place=place, run=run)
+    snapshot, _ = collect(Paths(tmp_path), NOW, None)
+    assert snapshot.runner is not None
+    assert snapshot.runner.mac_slots_used == _runner_slots(tmp_path)
+    assert _runner_slots(tmp_path) == used + card_slots  # 比べる相手が 0 のままでない
+
+
+def test_a_baseline_fills_the_slots_without_a_row(tmp_path: Path) -> None:
+    """基準の枠と計算機は数に入るが、行は出さない（2 / 2 でも動いているカードは 0 枚）。"""
+    store = _write_state(tmp_path, [])
+    _write_baseline(store, "C4", run={"launched_at": format_time(NOW), "slots": 2})
+    _store_settings(tmp_path, None, bucket=None, machines=3)
+    _write_jobs(tmp_path, ("baseline_breakout_both_h1_gbpusd_p6_d1_0123abcd", "run", "J2"))
+    snapshot, _ = collect(Paths(tmp_path), NOW, None)
+    assert snapshot.running == () and snapshot.stopped == ()
+    page = render(snapshot, results_href=None, issue_base=None)
+    assert _fact(page, "Mac で計算中") == "<dd>2 / 2</dd>"
+    assert _fact(page, "AWS で稼働中の計算機") == "<dd>1 / 3 台</dd>"
+    assert "baseline_" not in page
+
+
+@pytest.mark.parametrize(
+    ("name", "broken"),
+    [
+        (f"{BASELINE}.json", "{"),
+        (f"{BASELINE}.json", "[]"),
+        (f"{BASELINE}.json", f'{{"experiment_id": "{BASELINE}", "key": {{}}, "phase": "B9"}}'),
+        (f"cards/{BASELINE}.json", "{"),
+        (f"cards/{BASELINE}.json", f'{{"card_id": "{BASELINE}", "mouth": "x", "phase": "C99"}}'),
+        (f"cards/{BASELINE}.json", f'{{"card_id": "{BASELINE}", "mouth": "x", "run": [1]}}'),
+    ],
+)
+def test_unreadable_baseline_records_do_not_stop_the_page(
+    tmp_path: Path, name: str, broken: str
+) -> None:
+    """比較の基準の記録か試みの状態を読めなければ、Mac の欄にだけ赤で「数えられません」と出し、
+    画面は書く（5 分ごとの処理を落とさない）。"""
+    store = _write_state(tmp_path, [])
+    _write_baseline(store, "C4", run={"launched_at": format_time(NOW), "slots": 2})
+    _store_settings(tmp_path, None, bucket=None)
+    (store.root / "baselines" / name).write_text(broken, encoding="utf-8")
+    assert tick(tmp_path, now=NOW, git=_git(), rebuild=_FakeRebuild()) == 0
+    page = Paths(tmp_path).page.read_text(encoding="utf-8")
+    shown = "<dd class=warn>数えられません（記録を読めない）</dd>"
+    assert _fact(page, "Mac で計算中") == shown
+    assert _fact(page, "AWS で稼働中の計算機") == "<dd>0 / 1 台</dd>"
 
 
 # --- 画面 ---------------------------------------------------------------------------
