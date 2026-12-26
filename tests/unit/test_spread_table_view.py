@@ -98,6 +98,26 @@ def _edit(directory: Path, change: Change) -> None:
     path.write_text(json.dumps(manifest), encoding="utf-8")
 
 
+def _hashes(directory: Path) -> dict[str, str]:
+    """今ある 3 ファイルのハッシュ（無いファイルは、形だけ合う作り話のハッシュ）。"""
+    names = ("manifest.json", sp.TABLE_FILE, st.CORRECTION_FILE)
+    return {
+        name: _sha((directory / name).read_bytes()) if (directory / name).is_file() else "0" * 64
+        for name in names
+    }
+
+
+def _args(tables: Path, version: str, out: Path, record: dict[str, str] | None = None) -> list[str]:
+    """命令の引数。`record` は走りの控えのハッシュ（無ければ今あるファイルのハッシュ）。"""
+    expected = record or _hashes(tables / version)
+    return [
+        *("--tables-root", str(tables), "--version", version, "--out-dir", str(out)),
+        *("--manifest-sha256", expected["manifest.json"]),
+        *("--table-sha256", expected[sp.TABLE_FILE]),
+        *("--correction-sha256", expected[st.CORRECTION_FILE]),
+    ]
+
+
 def _snapshot(root: Path) -> dict[str, bytes]:
     return {str(p.relative_to(root)): p.read_bytes() for p in root.rglob("*") if p.is_file()}
 
@@ -108,20 +128,13 @@ def run(
 ) -> Callable[..., tuple[int, str]]:
     """道具を走らせる。目印の値が出力に出ないことと、表の置き場が変わらないことを毎回確かめる。"""
 
-    def call(version: str, out: Path | None = None) -> tuple[int, str]:
+    def call(
+        version: str, out: Path | None = None, record: dict[str, str] | None = None
+    ) -> tuple[int, str]:
         tables = tmp_path / "tables"
         before = _snapshot(tables)
         capfd.readouterr()
-        code = view.main(
-            [
-                "--tables-root",
-                str(tables),
-                "--version",
-                version,
-                "--out-dir",
-                str(out or tmp_path / "view"),
-            ]
-        )
+        code = view.main(_args(tables, version, out or tmp_path / "view", record))
         stdout, stderr = capfd.readouterr()
         for sentinel in SENTINELS:
             assert sentinel not in stdout + stderr + caplog.text
@@ -161,7 +174,7 @@ def test_values_go_to_the_html_and_only_facts_go_to_the_terminal(
         ),
         "通貨の数: 8、行の数: 3840",
         f"HTML: {path}",
-        "結果: 合格（ハッシュが記録と同じ表から HTML を作った）",
+        "結果: 合格（ハッシュが記録とも走りの控えとも同じ表から HTML を作った）",
     ]
     html = path.read_text(encoding="utf-8")
     assert path.stat().st_mode & 0o777 == 0o600
@@ -223,7 +236,9 @@ def test_a_table_split_by_year_has_one_chart_per_year(tmp_path: Path, run: Run) 
 
 def test_the_height_of_a_point_follows_its_value(tmp_path: Path, run: Run) -> None:
     version = _write(tmp_path / "tables")
-    table = view.load_verified(tmp_path / "tables", version).table
+    table = view.load_verified(
+        tmp_path / "tables", version, _hashes(tmp_path / "tables" / version)
+    ).table
     chart = view._chart(table, "EURJPY", "all", Decimal(SPIKE))
     found = re.search(r'points="([^"]+)"', chart)
     assert found is not None
@@ -288,6 +303,70 @@ def test_a_file_that_differs_from_its_record_stops_before_any_value_is_read(
     assert code == 1
     assert f"{name} が読めないか、ハッシュが記録と違う" in out
     assert parsed == []
+
+
+@pytest.mark.parametrize("name", ["manifest.json", "table.csv", "correction.json"])
+def test_a_file_that_differs_from_the_run_record_stops_before_any_value_is_read(
+    tmp_path: Path, run: Run, parsed: list[str], name: str
+) -> None:
+    """版の中の記録とは合っていても、走りの控えのハッシュと違えば描かない。"""
+    version = _write(tmp_path / "tables")
+    record = {**_hashes(tmp_path / "tables" / version), name: "f" * 64}
+    code, out = run(version, record=record)
+    assert code == 1
+    assert f"{name} のハッシュが、渡した走りの控えのハッシュと違う" in out
+    assert parsed == []
+
+
+def test_a_correction_changed_together_with_its_record_stops(
+    tmp_path: Path, run: Run, parsed: list[str]
+) -> None:
+    """補正の値と記録が一緒に書き換わると識別子では分からないが、走りの控えで止まる。"""
+    version = _write(tmp_path / "tables")
+    directory = tmp_path / "tables" / version
+    record = _hashes(directory)
+    body = (directory / "correction.json").read_bytes().replace(OWN.encode(), b"3/1")
+    (directory / "correction.json").write_bytes(body)
+    _edit(directory, lambda manifest: manifest["correction"].update(sha256=_sha(body)))
+    code, out = run(version, record=record)
+    assert code == 1
+    assert "走りの控えのハッシュと違う" in out
+    assert parsed == []
+
+
+def test_after_the_approval_the_hash_of_the_approved_record_is_passed(
+    tmp_path: Path, run: Run
+) -> None:
+    """承認の欄を埋めると記録のハッシュだけが変わる。承認済みの記録のハッシュなら通る。"""
+    version = _write(tmp_path / "tables")
+    directory = tmp_path / "tables" / version
+    before = _hashes(directory)
+    approval = {"by": "人工", "at_utc": "2026-12-20T00:00:00Z"}
+    _edit(directory, lambda manifest: manifest.update(approval=approval))
+    code, out = run(version, record=before)
+    assert code == 1
+    assert "manifest.json のハッシュが、渡した走りの控えのハッシュと違う" in out
+    after = _hashes(directory)
+    assert {name for name in before if before[name] != after[name]} == {"manifest.json"}
+    assert run(version, record=after)[0] == 0
+
+
+@pytest.mark.parametrize("name", ["manifest.json", "table.csv", "correction.json"])
+def test_a_malformed_hash_of_the_run_record_stops(tmp_path: Path, run: Run, name: str) -> None:
+    version = _write(tmp_path / "tables")
+    record = {**_hashes(tmp_path / "tables" / version), name: "ABC"}
+    code, out = run(version, record=record)
+    assert code == 1
+    assert f"{name} の控えのハッシュは、小文字の 16 進 64 文字で渡す" in out
+
+
+@pytest.mark.parametrize("name", ["--manifest-sha256", "--table-sha256", "--correction-sha256"])
+def test_the_hashes_of_the_run_record_cannot_be_left_out(tmp_path: Path, name: str) -> None:
+    args = _args(tmp_path / "tables", "a" * 64, tmp_path / "view")
+    at = args.index(name)
+    with pytest.raises(SystemExit) as stopped:
+        view.main(args[:at] + args[at + 2 :])
+    assert stopped.value.code == 2
 
 
 def _other_id(manifest: dict[str, Any]) -> None:
@@ -456,16 +535,7 @@ def test_an_existing_html_is_not_overwritten(tmp_path: Path, run: Run) -> None:
     version = _write(tmp_path / "tables")
     assert run(version)[0] == 0
     before = _snapshot(tmp_path / "view")
-    code = view.main(
-        [
-            "--tables-root",
-            str(tmp_path / "tables"),
-            "--version",
-            version,
-            "--out-dir",
-            str(tmp_path / "view"),
-        ]
-    )
+    code = view.main(_args(tmp_path / "tables", version, tmp_path / "view"))
     assert code == 1
     assert _snapshot(tmp_path / "view") == before
 
