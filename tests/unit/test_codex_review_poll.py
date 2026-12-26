@@ -236,6 +236,7 @@ def test_waits_through_the_running_summary_until_the_review_arrives(
 
     def review_arrives(seconds: float) -> None:
         waits.append(seconds)
+        assert len(waits) == 1, "返事が届いたのに待ち続けている"
         payloads["/issues/1/comments"] = [[_summary("completed"), RECEIPT]]
 
     monkeypatch.setattr(time, "sleep", review_arrives)
@@ -263,6 +264,7 @@ def test_waits_through_the_environment_notice_until_the_review_arrives(
 
     def review_arrives(seconds: float) -> None:
         waits.append(seconds)
+        assert len(waits) == 1, "返事が届いたのに待ち続けている"
         payloads["/issues/1/comments"] = [[notice, RECEIPT]]
 
     monkeypatch.setattr(time, "sleep", review_arrives)
@@ -350,3 +352,29 @@ def test_a_review_that_quotes_these_texts_is_still_a_response(
     )
     assert exit_code == poll.EXIT_OK
     assert json.loads(capsys.readouterr().out)["status"] == "responded"
+
+
+#: Codex の失敗の知らせ（本物の書き出し）。レビューの結果ではない。
+FAILURE = _issue_comment(
+    "2026-09-18T12:00:34Z",
+    "Codex Review: Something went wrong. Try again later by commenting “@codex review”.\n\n"
+    "```\nFailed to set up container\n```\n",
+)
+
+
+@pytest.mark.parametrize("others", [[], [_summary("failed")]])
+def test_a_failure_notice_ends_the_wait(
+    others: list[dict[str, Any]],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """失敗の知らせだけでも、20 分待たずに `responded` で返し、`items` に知らせだけを入れる。"""
+    _install_fake_gh(monkeypatch, {"/issues/1/comments": [[*others, FAILURE]]})
+
+    exit_code = poll.main(
+        ["--pr", "1", "--since", "2026-09-18T12:00:00Z", "--once", "--repo", "owner/repo"]
+    )
+    assert exit_code == poll.EXIT_OK
+    result = json.loads(capsys.readouterr().out)
+    assert result["status"] == "responded"
+    assert [item["body"] for item in result["items"]] == [FAILURE["body"]]
