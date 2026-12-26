@@ -46,7 +46,8 @@ import re
 import shutil
 import signal
 import stat
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from contextlib import contextmanager, suppress
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -387,6 +388,10 @@ from tools.ops.research_runner.store import (
 from tools.ops.research_runner.texts import (
     CLOCK_END,
     CLOCK_WAIT,
+    EXEC_SEND_NOTICE_INTRO,
+    EXEC_SEND_NOTICE_TITLE,
+    LAUNCH_GIT_NOTICE_INTRO,
+    LAUNCH_GIT_NOTICE_TITLE,
     MAIN_CI_FAILED_TITLE,
     MAIN_CI_WAIT_TITLE,
     MIRROR_TITLE,
@@ -406,6 +411,8 @@ from tools.ops.research_runner.texts import (
     SCREENING_CONFIG_NOTICE_TITLE,
     SCREENING_NOTICE_INTRO,
     SCREENING_NOTICE_TITLE,
+    SCREENING_STUCK_NOTICE_INTRO,
+    SCREENING_STUCK_NOTICE_TITLE,
     STOP_LABEL,
     STRAY_TITLE,
     WEEKLY_LABEL,
@@ -445,6 +452,7 @@ from tools.ops.research_runner.texts import (
     repro_take_added,
     repro_take_refused,
     screening_notice_line,
+    since_line,
     stall_lines,
     stall_question,
     stray_body,
@@ -505,6 +513,12 @@ STALL_END_AFTER: Final = timedelta(minutes=30)
 #: 待ちの時計の上限: 必須の検査に待ち・実行中があると初めて読んでから（D33 の決定 10「90 分で
 #: 同じ止まりに入れる（推奨）」、仮置き 14）。
 STALL_WAIT_AFTER: Final = timedelta(minutes=90)
+#: 続いている失敗・待ちを、答えの要らない知らせにするまでの長さ（起動の前の git の失敗・終わらない
+#: 前さばき・台帳の PR を送れない待ち。D46 第0.13節の決定 D46-U3〜D46-U5）。
+WAIT_NOTICE_AFTER: Final = timedelta(hours=2)
+#: `GlobalState.waiting_since` の鍵（知らせの控えの名前も同じ）。
+_LAUNCH_GIT: Final = "launch_git"
+_EXEC_SEND: Final = "exec_send"
 #: カードの段の外の PR（実行記録・発想役のカード）で、検査の走らせ直しが道具の失敗で続いたとき、
 #: 「1 回やった」とみなすまでの歩の数（後片付けの PR の仮置き。カードの段の T4 と同じ「1 回やり
 #: 直して、2 回目で諦める」）。
@@ -598,6 +612,11 @@ class Paths:
     def notices_dir(self) -> Path:
         """答えを求めない知らせの issue の控え（知らせの種類ごとに 1 つ。`_notice_once`）。"""
         return self.state_dir / "notices"
+
+    @property
+    def step_failing_path(self) -> Path:
+        """想定した失敗で 1 歩が終わり続けた始まりの時刻の控え（`step_failure`）。"""
+        return self.state_dir / "step_failing.json"
 
     @property
     def deleted_dir(self) -> Path:
@@ -708,6 +727,11 @@ class _BaselineCopyFailed:
     detail: str
 
 
+class _LaunchGitFailed(ToolFailure):
+    """起動の前の git の操作が失敗した（決定 D46-U3。ほかの道具の失敗と分けて、続いた時間を
+    数える）。"""
+
+
 class _AnswerUnsettled(Exception):
     """人間の答えを当て終えられなかった（GitHub に書けない）。状態は変えていないので、次の 1 歩で
     同じ答えを当て直す（`_answers`）。"""
@@ -762,6 +786,8 @@ class _Context:
     sealed_left: set[str] = field(default_factory=set)
     #: この 1 歩で場所の記録を読めなかったカード（知らせの行は 1 歩に 1 回。D40 §8.7 の D2 a）。
     place_unread: set[str] = field(default_factory=set)
+    #: この 1 歩で、起動の前の git の操作が通った（続いた失敗の時計を消す。決定 D46-U3）。
+    launch_git_ok: bool = False
     #: 比較の基準の記録（基準の実験の識別子 → 記録。D45 §5.2 の表 2-B、実装 A-2）。B1 の記録の
     #: 試みの状態（口 `baseline` の `CardState`）は `cards` に入れ、カードと同じ段の道を通す。
     baselines: dict[str, BaselineRecord] = field(default_factory=dict)
@@ -978,6 +1004,32 @@ class Runner:
         else:
             issue = self._create_issue(title=title, body=f"{intro}\n\n{line}\n", label=NOTICE_LABEL)
         write_json(path, {"issue": issue, "written": sorted(written | {key})})
+
+    def _notice_long_wait(
+        self,
+        ctx: _Context,
+        *,
+        since: str,
+        name: str,
+        title: str,
+        intro: str,
+        key: str,
+        card: str | None = None,
+    ) -> None:
+        """`since` から `WAIT_NOTICE_AFTER` 以上続いていれば、答えを求めない知らせを 1 回書く（同じ
+        続きは `key` で二度書かない）。GitHub に書けなければ次の 1 歩でやり直す。"""
+        if ctx.now - parse_time(since) < WAIT_NOTICE_AFTER:
+            return
+        try:
+            self._notice_once(
+                name=name,
+                title=title,
+                intro=intro,
+                key=key,
+                line=since_line(since=since, at=format_time(ctx.now), card=card),
+            )
+        except ToolFailure as exc:
+            ctx.notes.append(f"続いている失敗を知らせの issue に書けない（次の 1 歩で）: {exc}")
 
     def _active(self, ctx: _Context) -> list[CardState]:
         return [
@@ -2801,6 +2853,9 @@ class Runner:
           （6 時間まで前さばき中のまま 1 歩ごとに書き直し、超えたら道具の失敗でカードを止める。
           D37 §5.3.5。決定 D46-M2 = A）。どちらも状態を変える前に起きるので、前さばきは走らせ
           直さない（止まりの答えの後は前さばき中に戻り、同じ試みの成果物を書き直す）。
+
+        手元のファイル（Mac のカードの写し・AWS のカードの計画）を書けなければ `OSError`。呼び手
+        （`_screening_done`）が道具の失敗にする（決定 D46-U1）。
         """
         target = self.stores.version_dir(card.card_id, card.experiment, 1)
         if target.local_path() is not None:
@@ -2808,7 +2863,7 @@ class Runner:
             for name in (ARTIFACT_JSON, ARTIFACT_MD):
                 source = attempt_dir / name
                 if source.is_file():
-                    shutil.copyfile(source, base / name)
+                    _copy_whole(source, base / name)
             return
         files: dict[str, bytes] = {}
         for name in (ARTIFACT_JSON, ARTIFACT_MD):
@@ -2848,20 +2903,35 @@ class Runner:
             card.screening = {"config": None, "attempts": 0, "failures": []}
             self._skip_screening(ctx, card, "前さばきの記録が状態に無い", key="no-record")
             return
+        failures = info.get("failures") or []
+        if len(failures) >= 2:
+            # 起動できなかった 2 回目の後、前さばきなしで進む知らせを書けていない: 起動し直さずに
+            # 知らせから続ける（決定 D46-L10・D46-U1）。
+            last = failures[-1]
+            self._skip_screening(
+                ctx, card, _failed_twice(len(failures), last["detail"]), key=str(last["attempt"])
+            )
+            return
         if not self._exec_ready(ctx):
             return
         prereg = card.prereg_commits.get("1")
-        head = self.ports.git.exec_head()
+        with self._launch_git(ctx):
+            head = self.ports.git.exec_head()
         if prereg and not self.ports.git.is_ancestor(prereg, head):
             return
         attempt = int(info.get("attempts", 0)) + 1
         attempts = self._screening_base(card) / ATTEMPTS_DIR
         directory = attempts / str(attempt)
-        while (directory / LAUNCH_RECORD).exists():
-            # 状態に数えていない試みの置き場が残っている（状態の巻き戻しなど）: 読まずに次の番号へ
-            # （同じ置き場で起こさない。止めない）。
-            attempt += 1
-            directory = attempts / str(attempt)
+        try:
+            while (directory / LAUNCH_RECORD).exists():
+                # 状態に数えていない試みの置き場が残っている（状態の巻き戻しなど）: 読まずに次の
+                # 番号へ（同じ置き場で起こさない。止めない）。
+                attempt += 1
+                directory = attempts / str(attempt)
+        except OSError as exc:
+            info.update(attempts=attempt, attempt=attempt)
+            self._screening_not_launched(ctx, card, exc)
+            return
         now = format_time(ctx.now)
         launch_id = launch_record_id(card.card_id, attempt, now)
         command = [
@@ -2900,6 +2970,7 @@ class Runner:
             launch_commit=head,
             stopping=False,
         )
+        info.pop("stopping_since", None)
         card.procs["screening"] = {
             "attempt": attempt,
             "started_at": now,
@@ -2911,11 +2982,34 @@ class Runner:
         }
         self.store.save_card(card)
         record = {"launch_id": launch_id, "attempt": attempt, "card": card.card_id, "at": now}
-        if create_launch_record(directory, record):
-            pid = self.ports.procs.spawn(command, cwd=self.paths.exec_worktree, state_dir=directory)
+        pid = None
+        try:
+            if create_launch_record(directory, record):
+                pid = self.ports.procs.spawn(
+                    command, cwd=self.paths.exec_worktree, state_dir=directory
+                )
+        except OSError as exc:
+            self._screening_not_launched(ctx, card, exc)
+            return
+        if pid is not None:
             card.procs["screening"]["pid"] = pid
-            complete_launch_record(directory, pid)
+            try:
+                complete_launch_record(directory, pid)
+            except OSError as exc:
+                # 前さばきはもう走っている: 失敗に数えず、状態に残した PID で見張りを続ける（記録の
+                # PID は、状態を保存する前に実行器が止まったときの控え。包みの `pid.txt` もある。
+                # D46 第0.13節の仮置き 1）。
+                ctx.notes.append(
+                    f"{card.card_id}: 前さばきの起動の記録に PID を書き足せない（見張りは続ける）: "
+                    f"{exc}"
+                )
         self._adopt_screening(ctx, card)
+
+    def _screening_not_launched(self, ctx: _Context, card: CardState, exc: OSError) -> None:
+        """起動の記録を作れない・包みを起こせない（決定 D46-U1）: プロセスは走っていないので、起動の
+        途中の印を消し、前さばきの失敗に数える（1 回やり直し、2 回目で前さばきなしで進む）。"""
+        card.procs.pop("screening", None)
+        self._screening_failed(ctx, card, f"起動できない（{type(exc).__name__}）")
 
     def _adopt_screening(self, ctx: _Context, card: CardState) -> None:
         """起動した前さばきを状態に入れる（CS1 → CS2。TS2 の後半）。"""
@@ -2993,6 +3087,17 @@ class Runner:
         確かめ直し、居なくなったら es2 と同じに扱う）。"""
         info = card.screening if card.screening is not None else {}
         if info.get("stopping"):
+            # 強制終了はせずに待ち続け、2 時間たったら知らせを 1 回書く（決定 D46-U4）。
+            since = str(info.setdefault("stopping_since", format_time(ctx.now)))
+            self._notice_long_wait(
+                ctx,
+                since=since,
+                name="screening_stuck",
+                title=SCREENING_STUCK_NOTICE_TITLE,
+                intro=SCREENING_STUCK_NOTICE_INTRO,
+                key=f"{card.card_id}:{proc.get('attempt')}",
+                card=card.card_id,
+            )
             return
         elapsed = (ctx.now - parse_time(str(proc["started_at"]))).total_seconds()
         if elapsed <= int(info.get("limit_seconds") or 0):
@@ -3012,6 +3117,7 @@ class Runner:
         self.ports.procs.signal_group(pid, signal.SIGTERM)
         self.ports.procs.signal_group(pid, signal.SIGCONT)
         info["stopping"] = True
+        info["stopping_since"] = format_time(ctx.now)
         ctx.notes.append(f"{card.card_id}: 前さばきが時間の上限を超えたので止めた")
 
     def _screening_done(
@@ -3026,7 +3132,25 @@ class Runner:
         if isinstance(record, dict):
             settings_at(self.ports.git.snapshot(str(record["commit"])), record)
         proc = card.procs.get("screening") or {}
-        self._place_screening_result(card, directory)
+        try:
+            self._place_screening_result(card, directory)
+        except OSError as exc:
+            # 結果を手元に書けない（決定 D46-U1）: 1 回やり直し、2 回目でこのカードだけを止めて
+            # 問う。段は前さばき中のままなので、答えの後は同じ試みの成果物を書き直す。
+            kind = type(exc).__name__
+            if self._retry_or_stop(
+                ctx,
+                card,
+                "TOOL_FAILURE",
+                detail=f"前さばきの結果を手元に書けない（{kind}）",
+                appendix=(
+                    f"前さばきは終わったが、その結果を手元のディスクに書けなかった（失敗の種類 "
+                    f"{kind}）。空きと権限を直してから答えると、計算はやり直さずに同じ結果を"
+                    "書き直す。",
+                ),
+            ):
+                ctx.notes.append(f"{card.card_id}: 前さばきの結果を書けない（やり直す）: {exc}")
+            return
         seconds, peak = read_measure(directory)
         if seconds is None:
             # コマンドの 1 行が無ければ、包みの起動から終わりまでの時刻の差（壁時計）で残す。
@@ -3081,9 +3205,7 @@ class Runner:
             )
             ctx.notes.append(f"{card.card_id}: 前さばきが失敗した（やり直す）: {detail}")
             return
-        self._skip_screening(
-            ctx, card, f"前さばきが {len(failures)} 回失敗（最後: {detail}）", key=str(attempt)
-        )
+        self._skip_screening(ctx, card, _failed_twice(len(failures), detail), key=str(attempt))
 
     def _skip_screening(self, ctx: _Context, card: CardState, detail: str, *, key: str) -> None:
         """前さばきなしで起動待ちへ進める（TS7 と、前さばきを起動できないとき。決定 D46-P14）。
@@ -6132,6 +6254,26 @@ class Runner:
                 # 段の外なので、走らせ直しの道具の失敗は 2 歩で諦める（`_rerun_once`）。
                 self._ci_failed(ctx, card, number, give_up=True)
             return
+        try:
+            self._send_waiting_exec(ctx)
+        except ToolFailure:
+            if state.exec_sending is not None or state.exec_queue:
+                # 送る物があるのに送れない: 待ち続けたまま、2 時間続いたら知らせる（決定 D46-U4）。
+                since = state.waiting_since.setdefault(_EXEC_SEND, format_time(ctx.now))
+                self._notice_long_wait(
+                    ctx,
+                    since=since,
+                    name=_EXEC_SEND,
+                    title=EXEC_SEND_NOTICE_TITLE,
+                    intro=EXEC_SEND_NOTICE_INTRO,
+                    key=since,
+                )
+            raise
+        state.waiting_since.pop(_EXEC_SEND, None)
+
+    def _send_waiting_exec(self, ctx: _Context) -> None:
+        """待っている実行記録をコミットして送る（途中で止まった物は続きから）。"""
+        state = ctx.state
         if state.exec_sending is not None and state.exec_sending.get("commit") is None:
             # コミットの直前に印を書いた後に止まった: コミットが出来ていれば（先頭が印の前の先頭の
             # 子で、origin に無い）それを送る。出来ていなければ印を外し、要求から作り直す。
@@ -6159,6 +6301,8 @@ class Runner:
             if request in state.exec_queue:
                 state.exec_queue.remove(request)
             return
+        if self._ledger_rewritten(ctx):
+            return
         self._request_screening_rows(ctx)
         while state.exec_queue:
             request = state.exec_queue[0]
@@ -6179,6 +6323,36 @@ class Runner:
             self._exec_merged(ctx, card, request)
             self._advance(ctx, card)
         self._retry_left_ledger(ctx)
+
+    def _ledger_rewritten(self, ctx: _Context) -> bool:
+        """手元の試行台帳が、git にある台帳の続きでない（もう git にある部分が書き換わった）なら、
+        見つけた歩で全体を `LEDGER_CHECK_FAILED` で止めて問う（決定 D46-U6。S3 の台帳との食い違いと
+        同じ理由。D37 の仮置き 21）。
+
+        コミットの前のすべての道（前さばきの行・run の記録・止めている間の送り直し
+        `_retry_left_ledger`）の手前で確かめるので、書き換わった台帳はどの道でも送られない。正しい
+        中身に戻すのは人間で、戻れば送り直しと自動の確かめ（`_auto_checks`）で止まりが外れる。残った
+        行を送るカードとして、いちばん新しいカードの名前を理由に残す。"""
+        git = self.ports.git
+        if not self._ledger_quiet() or TRIAL_LEDGER not in git.exec_dirty_paths():
+            return False
+        local = self._exec_file(TRIAL_LEDGER) or b""
+        committed = git.snapshot(git.exec_head()).read(TRIAL_LEDGER) or b""
+        if local.startswith(committed):
+            return False
+        cards = self._ordered(ctx)
+        self._stop_global(
+            ctx,
+            "LEDGER_CHECK_FAILED",
+            "手元の試行台帳の、もう git にある部分が書き換わっている",
+            card=cards[-1].card_id if cards else None,
+            appendix=(
+                "手元の試行台帳（実行用の作業木 .claude/worktrees/runner-exec の "
+                f"{TRIAL_LEDGER}）の、もう git にある部分が書き換わっている。台帳は送っていない。"
+                "正しい中身に戻すと、自動で外れる。",
+            ),
+        )
+        return True
 
     def _request_screening_rows(self, ctx: _Context) -> None:
         """前さばきの行がまだ git に無く、走っている重い処理が無いとき、すぐ「台帳の行だけ」の実行
@@ -6202,8 +6376,6 @@ class Runner:
             return
         local = self._exec_file(TRIAL_LEDGER) or b""
         committed = git.snapshot(git.exec_head()).read(TRIAL_LEDGER) or b""
-        if not local.startswith(committed):
-            return  # 追記だけでない: 台帳の確かめと CI の検査に任せる（ここでは送らない）
         names = screening_experiments(local[len(committed) :])
         if not names:
             return
@@ -6542,12 +6714,46 @@ class Runner:
         return queue
 
     def _schedule(self, ctx: _Context) -> None:
+        """空きを起動待ちに渡す。
+
+        起動の前の git の操作の失敗は、カードを止めずに次の 1 歩でやり直し、2 時間続いたら
+        知らせを 1 回書く（決定 D46-U3。その歩の後ろの起動をしないことは変えない）。
+        時計を消すのは、git の操作が通ったときと、Mac の起動を待つ物が無くなったとき。
+        """
         if self._stopped(ctx):
             return
-        mac_blocked = False
+        clocks = ctx.state.waiting_since
+        try:
+            waiting = self._launch_waiting(ctx)
+        except _LaunchGitFailed:
+            since = clocks.setdefault(_LAUNCH_GIT, format_time(ctx.now))
+            self._notice_long_wait(
+                ctx,
+                since=since,
+                name=_LAUNCH_GIT,
+                title=LAUNCH_GIT_NOTICE_TITLE,
+                intro=LAUNCH_GIT_NOTICE_INTRO,
+                key=since,
+            )
+            raise
+        if ctx.launch_git_ok or not waiting:
+            clocks.pop(_LAUNCH_GIT, None)
+
+    @contextmanager
+    def _launch_git(self, ctx: _Context) -> Iterator[None]:
+        """起動の前の git の操作（失敗を `_LaunchGitFailed` にして、続いた時間を数える）。"""
+        try:
+            yield
+        except ToolFailure as exc:
+            raise _LaunchGitFailed(str(exc)) from exc
+        ctx.launch_git_ok = True
+
+    def _launch_waiting(self, ctx: _Context) -> bool:
+        """起動の順に起動する。Mac で起動を待つ物が 1 つでもあれば `True`。"""
+        waiting = mac_blocked = False
         for card, kind in self._launch_queue(ctx):
             if self._stopped(ctx):
-                return
+                return waiting
             place = self._place(ctx, card)
             if place is None:
                 # 場所の記録を読めない: Mac にも AWS にも倒さず起動しない（知らせの行は `_place`）。
@@ -6570,6 +6776,7 @@ class Runner:
                 except ToolFailure as exc:
                     self._tool_failure(ctx, card, str(exc))
                 continue
+            waiting = True
             if mac_blocked:
                 continue
             used, heavy = self._used(ctx)
@@ -6607,15 +6814,22 @@ class Runner:
                 self._launch_final(ctx, card)
             else:
                 self._launch_reproduce(ctx, card, plan.slots, plan.mode or SERIAL)
+        return waiting
 
     def _exec_ready(self, ctx: _Context) -> bool:
-        """起動の前の確かめの 2・3（未コミットの台帳の行・ロック・早送り）。"""
-        git = self.ports.git
+        """起動の前の確かめの 2・3（未コミットの台帳の行・ロック・早送り）。git の操作の失敗は
+        `_LaunchGitFailed`。"""
         if not self._ledger_quiet():
             return False
         if ctx.state.exec_sending is not None:
             # 実行記録のコミットか送信の途中: 先頭を早送りしない（送信待ちのコミットを見失わない）。
             return False
+        with self._launch_git(ctx):
+            return self._exec_worktree_ready(ctx)
+
+    def _exec_worktree_ready(self, ctx: _Context) -> bool:
+        """`_exec_ready` のうち、実行用の作業木の git を使う部分。"""
+        git = self.ports.git
         dirty = [path for path in git.exec_dirty_paths() if path in _LEDGER_FILES]
         running = self._heavy_cards(ctx)
         if dirty:
@@ -6853,7 +7067,8 @@ class Runner:
         if not self._exec_ready(ctx):
             return
         prereg = card.prereg_commits.get(str(card.version))
-        head = self.ports.git.exec_head()
+        with self._launch_git(ctx):
+            head = self.ports.git.exec_head()
         if prereg and not self.ports.git.is_ancestor(prereg, head):
             return
         if not self._mac_data_ready(ctx, card, card.version):
@@ -6977,12 +7192,13 @@ class Runner:
             ctx.notes.append(f"{card.card_id}: ほかのカードの最終検証の写しが片づくのを待つ")
             return
         git = self.ports.git
-        checkout = git.main_checkout()
-        ready = checkout.clean and checkout.branch == "main"
-        if ready and checkout.head != ctx.origin:
-            ready = git.is_ancestor(checkout.head, ctx.origin)
-            if ready:
-                git.main_fast_forward(ctx.origin)
+        with self._launch_git(ctx):
+            checkout = git.main_checkout()
+            ready = checkout.clean and checkout.branch == "main"
+            if ready and checkout.head != ctx.origin:
+                ready = git.is_ancestor(checkout.head, ctx.origin)
+                if ready:
+                    git.main_fast_forward(ctx.origin)
         if not ready:
             since = card.main_wait_since or format_time(ctx.now)
             card.main_wait_since = since
@@ -10991,6 +11207,23 @@ def _first_run_limit(trials: int) -> int:
     仮置き 36）。起こすとき（`_launch_cloud`）と取り出しの予算の空きの見込み（D40 §3.1.2 の b）が
     同じ値を使う。"""
     return 2 * estimate_seconds(trials, mode=PARALLEL)
+
+
+def _copy_whole(source: Path, target: Path) -> None:
+    """一時名に写してから置き換える（途中で書けなくなっても、書きかけの結果を残さない）。"""
+    tmp = target.with_name(f".{target.name}.tmp")
+    try:
+        shutil.copyfile(source, tmp)
+        os.replace(tmp, target)
+    except OSError:
+        with suppress(OSError):
+            tmp.unlink(missing_ok=True)
+        raise
+
+
+def _failed_twice(count: int, detail: object) -> str:
+    """前さばきなしで進める知らせの理由の文（決定 D46-P14）。"""
+    return f"前さばきが {count} 回失敗（最後: {detail}）"
 
 
 def _write_bytes(path: Path, data: bytes) -> None:

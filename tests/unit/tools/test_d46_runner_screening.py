@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import shutil
 import signal
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -47,7 +48,9 @@ from tests.fixtures.hypothesis_cards import card_bytes, card_data
 from tests.fixtures.research_runner import (
     CARD_ID,
     TRIAL,
+    FakeGit,
     FakeIssue,
+    FakeProcs,
     Rig,
     make_rig,
     open_global_reasons,
@@ -59,7 +62,9 @@ from tests.unit.tools.test_research_runner_cloud_flow import (
     _aws_world,
 )
 from tools.ops.hypothesis_cards.generate import experiment_path
+from tools.ops.hypothesis_cards.repo import ToolFailure
 from tools.ops.research_runner import ledger_rows
+from tools.ops.research_runner import runner as runner_module
 from tools.ops.research_runner.commands import ALLOWED_EXPERIMENT_COMMANDS
 from tools.ops.research_runner.resources import screening_estimate_seconds
 from tools.ops.research_runner.runner import Runner
@@ -67,6 +72,13 @@ from tools.ops.research_runner.screening import (
     ARTIFACT_SCHEMA,
     LAUNCH_RECORD,
     SCREENING_CONFIG_PATH,
+)
+from tools.ops.research_runner.step_failure import StepFailures
+from tools.ops.research_runner.texts import (
+    EXEC_SEND_NOTICE_TITLE,
+    LAUNCH_GIT_NOTICE_TITLE,
+    SCREENING_STUCK_NOTICE_TITLE,
+    STEP_FAILED_NOTICE_TITLE,
 )
 
 pytestmark = pytest.mark.repo_inputs(
@@ -587,7 +599,6 @@ def test_the_failure_notice_is_retried_when_github_fails(
     _finish(rig, 1, artifact=False)
     rig.step()
     _finish(rig, 1, attempt=2, artifact=False)
-    from tools.ops.hypothesis_cards.repo import ToolFailure
 
     def refuse(self: Runner, **_: Any) -> None:
         raise ToolFailure("試験: GitHub に届かない")
@@ -800,6 +811,311 @@ def test_a_leftover_attempt_directory_is_skipped(rig: Rig, monkeypatch: pytest.M
     card = rig.card(A)
     assert card["phase"] == "CS2" and card["procs"]["screening"]["attempt"] == 2
     assert card["reasons"] == []
+
+
+# --- 知らせを出さずに落ち続ける・待ち続ける道（D46 第0.13節の決定 D46-U1〜D46-U6） ---
+
+
+def _stop_question(rig: Rig) -> FakeIssue:
+    return rig.world.issue_for("TOOL_FAILURE")
+
+
+def test_a_launch_record_that_cannot_be_written_goes_on_without_screening(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """起動の記録を書けない: 1 歩を落とさず、2 回目で前さばきなしで進む（決定 D46-U1）。"""
+    with _no_launch(monkeypatch):
+        _until(rig, "CS1")
+    base = _base(rig)
+    base.parent.mkdir(parents=True, exist_ok=True)
+    base.write_bytes(b"")  # 置き場の名前にファイルがある: フォルダを作れない
+    rig.step()
+    card = rig.card(A)
+    assert card["phase"] == "CS1" and card["procs"] == {} and _notices(rig) == []
+    assert card["screening"]["failures"][0]["detail"].startswith("起動できない（")
+    rig.step()
+    card = rig.card(A)
+    assert card["phase"] == "C3" and card["screening"]["skipped"]["attempts"] == 2
+    assert card["reasons"] == [] and rig.state()["reasons"] == []
+    assert _screen_commands(rig) == []
+    (notice,) = _notices(rig)
+    assert "2 回失敗" in notice.body and str(base) not in notice.body
+
+
+def test_one_failed_launch_is_retried_and_a_half_written_record_is_not_adopted(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with _no_launch(monkeypatch):
+        _until(rig, "CS1")
+
+    def half(directory: Path, data: Any) -> bool:
+        directory.mkdir(parents=True)
+        (directory / LAUNCH_RECORD).write_bytes(b"")
+        raise OSError(28, "No space left on device")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(runner_module, "create_launch_record", half)
+        rig.step()
+    assert _phase(rig) == "CS1" and _screen_commands(rig) == []
+    rig.step()
+    card = rig.card(A)
+    assert card["phase"] == "CS2" and card["procs"]["screening"]["attempt"] == 2
+    assert len(card["screening"]["failures"]) == 1 and _notices(rig) == []
+
+
+def test_after_two_failed_launches_only_the_notice_is_retried(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """2 回目の知らせを GitHub に書けない間は待ち、書けた歩で進む（起動し直さない。L10）。"""
+    with _no_launch(monkeypatch):
+        _until(rig, "CS1")
+
+    def refuse(*_: Any, **__: Any) -> None:
+        raise PermissionError(13, "人工の失敗")
+
+    def unreachable(self: Runner, **_: Any) -> None:
+        raise ToolFailure("試験: GitHub に届かない")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(runner_module, "create_launch_record", refuse)
+        rig.step()
+        patch.setattr(Runner, "_notice_once", unreachable)
+        rig.step()
+        assert _phase(rig) == "CS1"
+    with monkeypatch.context() as patch:
+        patch.setattr(Runner, "_notice_once", unreachable)
+        rig.step()
+    assert _phase(rig) == "CS1" and _screen_commands(rig) == []
+    rig.step()
+    card = rig.card(A)
+    assert card["phase"] == "C3" and card["screening"]["skipped"]["attempts"] == 2
+    assert _screen_commands(rig) == [] and len(_notices(rig)) == 1
+
+
+def test_a_pid_that_cannot_be_recorded_keeps_the_running_screening(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """起動の後に PID を書き足せない: 走っている前さばきを見張り続ける（第0.13節の仮置き 1）。"""
+
+    def refuse(*_: Any) -> None:
+        raise PermissionError(13, "人工の失敗")
+
+    monkeypatch.setattr(runner_module, "complete_launch_record", refuse)
+    _until(rig, "CS2")
+    card = rig.card(A)
+    assert isinstance(card["procs"]["screening"]["pid"], int)
+    assert card["screening"]["failures"] == [] and len(_screen_commands(rig)) == 1
+    _finish(rig)
+    rig.step()
+    assert _phase(rig) == "C4" and rig.card(A)["screening"]["result"]["attempt"] == 1
+
+
+def test_a_result_that_cannot_be_copied_stops_only_that_card(rig: Rig) -> None:
+    """Mac の結果を写せない: 2 回目でカードだけを止めて問い、「1」で同じ結果を写し直す。"""
+    _until(rig, "CS2")
+    blocked = _base(rig) / "screening.json"
+    blocked.mkdir()  # 写し先の名前にフォルダがある: 置き換えられない
+    _finish(rig)
+    rig.step()
+    assert _phase(rig) == "CS2" and rig.card(A)["reasons"] == []
+    rig.step()
+    card = rig.card(A)
+    assert card["phase"] == "C13" and card["return_phase"] == "CS2"
+    assert [item["reason"] for item in card["reasons"]] == ["TOOL_FAILURE"]
+    assert rig.state()["reasons"] == []  # 全体は止まらない
+    assert sorted(path.name for path in _base(rig).iterdir()) == [
+        "attempts",
+        "screening.json",
+    ]  # 書きかけを残さない
+    question = _stop_question(rig)
+    assert "前さばきは終わったが" in question.body and str(blocked) not in question.body
+    blocked.rmdir()
+    rig.world.answer(question.number, "1")
+    rig.step()
+    card = rig.card(A)
+    assert card["phase"] == "C4" and card["screening"]["result"]["attempt"] == 1
+    assert len(_screen_commands(rig)) == 1 and blocked.is_file()
+
+
+def test_a_plan_that_cannot_be_written_stops_only_the_aws_card(tmp_path: Path) -> None:
+    """AWS の結果を送る前の計画を手元に書けない: 同じく 2 回目でカードを止めて問う。"""
+    world = _aws_screening(tmp_path)
+    rig = world.rig
+    plans = rig.paths.cloud_dir / "reflect"
+    if plans.exists():
+        shutil.rmtree(plans)
+    plans.parent.mkdir(parents=True, exist_ok=True)
+    plans.write_bytes(b"")
+    _finish(rig, card=CARD_ID, directory=_aws_attempt(world))
+    rig.step()
+    assert world.phase() == "CS2" and world.reasons() == []
+    rig.step()
+    assert world.phase() == "C13" and world.reasons() == ["TOOL_FAILURE"]
+    assert memory_store(world.client).read(f"{_s3_screening(world)}/screening.json") is None
+    plans.unlink()
+    rig.world.answer(_stop_question(rig).number, "1")
+    rig.step()
+    assert world.phase() in {"C3", "C4"} and world.reasons() == []
+    assert memory_store(world.client).read(f"{_s3_screening(world)}/screening.json") is not None
+
+
+def _broken_git(*_: Any) -> tuple[str, ...]:
+    raise ToolFailure("git status が失敗した: 試験の文")
+
+
+def _titled(rig: Rig, title: str) -> list[FakeIssue]:
+    return [issue for issue in _notices(rig) if issue.title == title]
+
+
+def test_git_failures_before_a_launch_are_noticed_after_two_hours(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """起動の前の git の失敗: カードは止めず、2 時間で知らせを 1 件、直れば進む（決定 D46-U3）。"""
+    with _no_launch(monkeypatch):
+        _until(rig, "CS1")
+    with monkeypatch.context() as patch:
+        patch.setattr(FakeGit, "exec_dirty_paths", _broken_git)
+        rig.step()
+        since = rig.state()["waiting_since"]["launch_git"]
+        rig.step(minutes=115)
+        assert _notices(rig) == []
+        rig.step()
+        rig.step()
+        (notice,) = _titled(rig, LAUNCH_GIT_NOTICE_TITLE)
+        assert since in notice.body and "試験の文" not in notice.body and notice.comments == []
+        notice.closed = True  # 人間が閉じても、同じ続きでは作り直さない
+        rig.step()
+        assert len(_notices(rig)) == 1
+        card = rig.card(A)
+        assert card["phase"] == "CS1" and card["reasons"] == [] and card["retries"] == {}
+        assert rig.state()["reasons"] == [] and _screen_commands(rig) == []
+    rig.step()
+    assert _phase(rig) == "CS2" and rig.state()["waiting_since"] == {}
+
+
+def test_a_git_success_restarts_the_clock(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    with _no_launch(monkeypatch):
+        _until(rig, "CS1")
+    monkeypatch.setattr(rig.system, "disk", 100 * 1000**3)
+    for _ in range(2):
+        with monkeypatch.context() as patch:
+            patch.setattr(FakeGit, "exec_dirty_paths", _broken_git)
+            rig.step()
+            rig.step(minutes=110)
+        # 起動はしないが、起動の前の git の操作は通る歩を 1 つはさむ。
+        with monkeypatch.context() as patch:
+            patch.setattr(FakeGit, "is_ancestor", lambda self, first, second: False)
+            rig.step()
+        assert rig.state()["waiting_since"] == {} and _phase(rig) == "CS1"
+    assert _notices(rig) == []
+
+
+def test_a_screening_that_ignores_the_signal_is_noticed_after_two_hours(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """合図の後も終わらない前さばき: 強制終了せず、2 時間で知らせを 1 件（決定 D46-U4）。"""
+    _until(rig, "CS2")
+    pid = int(rig.card(A)["procs"]["screening"]["pid"])
+    monkeypatch.setattr(
+        FakeProcs, "signal_group", lambda self, group, sign: self.signals.append((group, sign))
+    )
+    rig.clock.advance(seconds=int(rig.card(A)["screening"]["limit_seconds"]))
+    rig.step()
+    sent = list(rig.procs.signals)
+    rig.step(minutes=115)
+    assert _notices(rig) == []
+    rig.step()
+    rig.step()
+    (notice,) = _titled(rig, SCREENING_STUCK_NOTICE_TITLE)
+    assert A in notice.body and notice.comments == []
+    assert rig.procs.signals == sent and _phase(rig) == "CS2"  # 合図は増えない・待ち続ける
+    rig.procs.alive_pids.discard(pid)  # 人間が手で終わらせた
+    rig.step()
+    card = rig.card(A)
+    assert card["procs"]["screening"]["attempt"] == 2 and "stopping_since" not in card["screening"]
+
+
+def test_rows_that_cannot_be_sent_are_noticed_after_two_hours(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """台帳の PR を送れない: 送り直し続け、2 時間で知らせを 1 件、直れば進む（決定 D46-U4）。"""
+    _until(rig, "CS2")
+    _append_screening_rows(rig, str(rig.card(A)["experiment"]), finish=True)
+    _finish(rig)
+
+    def refuse(self: FakeGit) -> None:
+        raise ToolFailure("git push が失敗した: 試験の文")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(FakeGit, "exec_push", refuse)
+        rig.step()
+        assert "exec_send" in rig.state()["waiting_since"]
+        rig.step(minutes=115)
+        assert _notices(rig) == []
+        rig.step()
+        rig.step()
+        (notice,) = _titled(rig, EXEC_SEND_NOTICE_TITLE)
+        assert notice.comments == [] and "試験の文" not in notice.body
+        assert _phase(rig) == "C3" and rig.wrapper.launched == []
+        assert rig.state()["reasons"] == [] and rig.card(A)["reasons"] == []
+    _until(rig, "C4")
+    assert rig.state()["waiting_since"] == {}
+
+
+def test_a_rewritten_ledger_stops_everything_and_is_released_after_the_repair(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """手元の台帳の、git にある部分が書き換わった: 見つけた歩で全体を止めて問い、直れば残った行を
+    送って自動で外れる（決定 D46-U6）。"""
+    path = rig.world.exec_dir / TRIAL
+    with _no_launch(monkeypatch):
+        _until(rig, "CS1")
+        good = _append_screening_rows(rig, "c_an_older_card", finish=True)
+        rig.step()
+        rig.step()
+        assert rig.state()["exec_pr"] is None
+        more = _with_screening_rows(good, "c_another_card", finish=True)
+        path.write_bytes(b"x" + more[1:])  # 古い行の 1 文字が変わった
+        rig.step()
+        question = rig.world.issue_for("LEDGER_CHECK_FAILED")
+        assert "書き換わっている" in question.body
+        (item,) = rig.state()["reasons"]
+        assert item["reason"] == "LEDGER_CHECK_FAILED" and item["card"] == A
+        sent = len(_exec_pulls(rig))
+        rig.step()  # 止めている間の送り直しも、続きでない台帳は送らない
+        assert len(_exec_pulls(rig)) == sent and rig.state()["exec_queue"] == []
+        assert not question.closed
+        path.write_bytes(more)  # 人間が正しい中身に戻した
+        for _ in range(4):
+            rig.step()
+        assert rig.world.files(rig.world.main)[TRIAL] == more
+        assert question.closed and rig.state()["reasons"] == []
+
+
+def test_a_rewritten_ledger_is_not_committed_while_something_runs(rig: Rig) -> None:
+    """重い処理が走っている間の道でも、コミットの前に同じ確かめで止める（決定 D46-U6）。"""
+    _until(rig, "CS2")
+    rows = _append_screening_rows(rig, str(rig.card(A)["experiment"]), finish=True)
+    _finish(rig)
+    _until(rig, "C4")
+    assert rig.world.files(rig.world.main)[TRIAL].startswith(rows)
+    path = rig.world.exec_dir / TRIAL
+    data = path.read_bytes()
+    path.write_bytes(b"x" + data[1:])
+    head = rig.world.exec_head
+    rig.step()
+    assert [item["reason"] for item in rig.state()["reasons"]] == ["LEDGER_CHECK_FAILED"]
+    assert rig.world.exec_head == head and _phase(rig) == "C4"  # 走っている計算は止めない
+
+
+def test_the_step_failure_notice_is_not_closed_by_the_next_step(rig: Rig) -> None:
+    """手元の控えを使わずに作った知らせを、次の 1 歩が「状態に無い issue」として閉じない。"""
+    failures = StepFailures(rig.paths.step_failing_path, rig.github, rig.clock.now)
+    failures.unexpected(OSError(28, "人工の失敗"))
+    rig.step()
+    rig.step()
+    (notice,) = _titled(rig, STEP_FAILED_NOTICE_TITLE)
+    assert not notice.closed
 
 
 # --- 小さな約束 ---

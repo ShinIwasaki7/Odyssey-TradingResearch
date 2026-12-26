@@ -131,5 +131,9 @@
     },
     "noted": 11,
     "wait_issue": 120
+  },
+  "waiting_since": {
+    "launch_git": "2026-12-03T04:00:00Z",
+    "exec_send": "2026-12-03T04:05:00Z"
   }
 }

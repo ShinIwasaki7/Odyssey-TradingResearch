@@ -8,7 +8,9 @@
     uv run python -m tools.ops.research_runner reset-streaks --repo <主の作業木> --kind ci
     uv run python -m tools.ops.research_runner figures-reset <カード> --repo <主の作業木>
 
-- `step`: 「1 歩進める」。別の「1 歩」が走っていれば何もせずに終わる。
+- `step`: 「1 歩進める」。別の「1 歩」が走っていれば何もせずに終わる。想定していない失敗で落ちた
+  とき（すぐ）と、想定した失敗（道具の失敗）で終わることが 1 時間続いたときは、答えの要らない
+  知らせの issue を書く（`step_failure`。D25 §2.4 の 2026-12-26 の注記）。
 - `status`: 全体とカードの状態（段・版・実行の場所・未解除の理由の識別子）と、失敗の種類ごとの
   連続の数・落ちたと数えた発想役のカードの PR の番号を表示する（成績の数値は持たない）。
 - `launchd-plist`: launchd の利用者のエージェントの定義の例を標準出力に書く（登録はしない。
@@ -69,6 +71,7 @@ from tools.ops.research_runner.gate import LocalGate
 from tools.ops.research_runner.runner import CloudPorts, Paths, Ports, Runner
 from tools.ops.research_runner.runs import WrapperProcess
 from tools.ops.research_runner.state import FAILURE_KINDS, StateStore
+from tools.ops.research_runner.step_failure import StepFailures
 from tools.ops.research_runner.store import (
     LocalStore,
     S3Store,
@@ -451,11 +454,24 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
     exec_worktree = (args.exec_worktree or repo / EXEC_WORKTREE).resolve()
     snapshots = (args.snapshots or repo / "data" / "snapshots").resolve()
+    failures = StepFailures(
+        path=Paths(repo=repo, exec_worktree=exec_worktree, snapshots=snapshots).step_failing_path,
+        github=GhGitHub(repo),
+        now=SystemClock().now,
+    )
     try:
         outcome = build_runner(repo, exec_worktree, snapshots).step()
     except ToolFailure as exc:
         print(f"道具の失敗: {exc}", file=sys.stderr)
+        failures.expected(exc)
         return 2
+    except Exception as exc:
+        # 想定していない失敗: 答えの要らない知らせを書き、今までどおり失敗として終わる
+        # （決定 D46-U2）。
+        failures.unexpected(exc)
+        raise
+    if outcome.ran:
+        failures.progressed()
     for note in outcome.notes:
         print(note)
     return 0
