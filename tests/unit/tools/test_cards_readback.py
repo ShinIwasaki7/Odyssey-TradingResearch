@@ -1,8 +1,9 @@
 """カードの読み戻し（D30 §4、実装 PR 5。受入テスト R1・R3〜R6）と、トレードの図が使う
 「Entry の条件」「Exit の条件」の機械の文の試験。
 
-人工のカードだけを使う（`tests.fixtures.hypothesis_cards` の既定のカードと、それを書き換えた
-カード）。値は書式を示すための仮の値で、成績を見て選んでいない。本物のカード・run は読まない。
+人工のカードを使う（`tests.fixtures.hypothesis_cards` の既定のカードと、それを書き換えた
+カード）。値は書式を示すための仮の値で、成績を見て選んでいない。本物のカードは、既存の文が変わら
+ないことを確かめる 1 枚だけを読む（規則だけ）。run は読まない。
 """
 
 from __future__ import annotations
@@ -17,7 +18,13 @@ import pytest
 
 from odyssey_fx.strategy.catalog.initial import INITIAL_CATALOG
 from odyssey_fx.strategy.catalog.registry import ComponentRegistry, build_registry
-from tests.fixtures.hypothesis_cards import REQUEST_TEXT, card_bytes, card_data, with_request
+from tests.fixtures.hypothesis_cards import (
+    REPO_ROOT,
+    REQUEST_TEXT,
+    card_bytes,
+    card_data,
+    with_request,
+)
 from tools.cards import readback
 from tools.cards.readback import build, main, rule_numbers
 from tools.cards.sentences import MISSING_MARK, describe_strategy, entry_exit_conditions
@@ -196,6 +203,64 @@ def test_confirmation_market_state_and_validity_are_entry_conditions() -> None:
     assert entry["order"] == (
         "【入る前の確認】 で確認が取れたら、【入る合図】 の通貨と向きで成行の注文を出す"
     )
+
+
+def _trend_validity_card(*outputs: str) -> dict[str, Any]:
+    """取引機会を有効に保つ条件が、ダウ理論のトレンド（出力が 3 つ）を見る人工のカード。"""
+    data = _confirmed_card()
+    h1 = "GBPUSD/1h/bid"
+    data["strategy"]["components"].append(
+        {
+            "instance_id": "trend",
+            "component": "dow_trend",
+            "component_version": 1,
+            "inputs": {
+                "highs": [f"market:{h1}:HIGH"],
+                "lows": [f"market:{h1}:LOW"],
+                "closes": [f"market:{h1}:CLOSE"],
+            },
+            "parameters": {
+                "strength": {"type": "INT", "value": 3},
+                "window_bars": {"type": "INT", "value": 180},
+                "direction": {"type": "STR", "value": "UP"},
+            },
+            "triggers": [{"name": "h1", "when": "bar_close", "series": h1}],
+        }
+    )
+    validity = data["strategy"]["opportunity_validity"]
+    (binding,) = validity["bindings"]
+    validity["bindings"] = [{**binding, "source": f"trend.{output}"} for output in outputs]
+    return data
+
+
+def test_a_validity_condition_names_the_output_it_watches() -> None:
+    """出力が 2 つ以上ある部品は、どの出力を見るかを入力と同じ形で書く（D30 §4.2）。
+
+    書かないと、「上昇が成り立つか」を見る条件と「押し安値を割っていないか」を見る条件が、同じ文に
+    読める。
+    """
+    text = describe_strategy(_strategy(_trend_validity_card("condition", "key_level_intact")))
+    assert text.problems == ()
+    (component,) = [part.text for part in text.unreached if part.instance == "trend"]
+    rest = "を確認のたびと注文を出す直前に読み直し、成り立っていなければ取引機会を終わらせる"
+    up, intact = [line.text for line in text.conditions.entry if line.key == "validity"]
+    assert up.startswith(f"「{component}」のうち「UP では上昇が成り立つか: ")
+    assert up.endswith(f"」 {rest}")
+    assert intact == (
+        f"「{component}」のうち「守っている押し安値（DOWN では戻り高値）を終値で割って"
+        f"（上抜けて）いないか」 {rest}"
+    )
+
+
+def test_the_validity_sentence_of_the_existing_card_is_unchanged() -> None:
+    """この条件を持つ既存のカードは 1 枚で、見る部品の出力は 1 つ。文は 1 文字も変わらない。"""
+    path = REPO_ROOT / "research/hypotheses/done/h-20261117-daily-up-dip-turn.yaml"
+    text = describe_strategy(parse_card(path.read_bytes()).strategy)
+    assert [line.text for line in text.conditions.entry if line.key == "validity"] == [
+        "「日足の終値（USDJPY bid） と 「日足の終値（USDJPY bid） の指数移動平均（期間 20 本、"
+        "直近 60 本から計算）」 を比べて GT（左が右より大きい） が成り立つ」 "
+        "を確認のたびと注文を出す直前に読み直し、成り立っていなければ取引機会を終わらせる"
+    ]
 
 
 def test_the_deadline_bar_or_time_is_not_a_confirmation_chance() -> None:

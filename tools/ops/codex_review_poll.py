@@ -6,8 +6,11 @@
 出力（stdout, JSON）と終了コード:
 
 - 応答あり: ``{"status": "responded", "items": [...]}`` / exit 0
+- 利用上限の知らせだけが届いた: ``{"status": "rate_limited", "items": [...]}`` / exit 0
 - 無応答（timeout）: ``{"status": "timeout", ...}`` / exit 2
 - `gh` の失敗: ``{"status": "error", ...}`` / exit 1
+
+Codex が PR に 1 つ置く「まとめ」のコメント（`SUMMARY_MARKER`）は応答に数えない。
 
 標準ライブラリのみを使う。レビューの方針そのものは docs/pr_review_policy.md を参照。
 """
@@ -38,6 +41,16 @@ CODEX_LOGINS: frozenset[str] = frozenset(
 #: allowlist に加えて要求する account type（GitHub App / bot であること）。
 #: 同名の人間アカウントによるなりすましを防ぐ。
 CODEX_ACCOUNT_TYPE = "bot"
+
+#: Codex が PR に 1 つだけ置く「まとめ」のコメントの書き出しの印。
+#:
+#: 1 巡目のレビューを始めた直後に「実行中」として投稿され、以後は同じコメントが「完了」「失敗」に
+#: 書き換えられる。指摘・「指摘なし」・利用上限の知らせは、どれも別の投稿で届く。応答に数えると、
+#: 1 巡目だけ、本物のレビューが届く前に exit 0 してしまう。どの状態のまとめも応答に数えない。
+SUMMARY_MARKER = "<!-- codex-pull-request-review-summary"
+
+#: 利用上限の知らせの書き出し（この後に「for code reviews」が付く形と付かない形がある）。
+RATE_LIMIT_PREFIX = "You have reached your Codex usage limits"
 
 #: 本文から P0 / P1 / P2 タグを抽出する。最も重い（数字の小さい）ものを採る。
 PRIORITY_PATTERN = re.compile(r"\bP([012])\b")
@@ -144,12 +157,22 @@ def is_codex_author(entry: dict[str, Any]) -> bool:
     return account_type in ("", CODEX_ACCOUNT_TYPE)
 
 
+def is_summary_comment(channel: str, body: str) -> bool:
+    """Codex の「まとめ」のコメントか（実行中・完了・失敗のどれでも。応答ではない）。"""
+    return channel == "issue_comment" and body.startswith(SUMMARY_MARKER)
+
+
+def is_rate_limit_notice(channel: str, body: str) -> bool:
+    """Codex の利用上限の知らせか（レビューの結果ではない）。"""
+    return channel == "issue_comment" and body.startswith(RATE_LIMIT_PREFIX)
+
+
 def collect_items(
     repo: str,
     pr: int,
     since: datetime,
 ) -> list[dict[str, Any]]:
-    """3チャネルを横断して、`since` 以降の Codex 投稿を集める。"""
+    """3チャネルを横断して、`since` 以降の Codex 投稿を集める（まとめのコメントは除く）。"""
     items: list[dict[str, Any]] = []
     for channel, path_template in CHANNELS:
         for entry in fetch_channel(repo, pr, path_template):
@@ -163,6 +186,8 @@ def collect_items(
             if created_at < since:
                 continue
             body = str(entry.get("body") or "")
+            if is_summary_comment(channel, body):
+                continue
             items.append(
                 {
                     "channel": channel,
@@ -217,7 +242,10 @@ def main(argv: list[str] | None = None) -> int:
             polls += 1
             items = collect_items(repo, args.pr, since)
             if items:
-                print(json.dumps({"status": "responded", "items": items}, ensure_ascii=False))
+                # 利用上限の知らせしか無ければ、レビューは行われていない。
+                limited = all(is_rate_limit_notice(i["channel"], i["body"]) for i in items)
+                status = "rate_limited" if limited else "responded"
+                print(json.dumps({"status": status, "items": items}, ensure_ascii=False))
                 return EXIT_OK
             if args.once or time.monotonic() >= deadline:
                 break

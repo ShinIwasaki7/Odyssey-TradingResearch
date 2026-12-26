@@ -36,7 +36,7 @@ Codex 応答の取得は [tools/ops/codex_review_poll.py](../../../tools/ops/cod
        --pr <PR#> --since <投稿時刻> --interval 240 --timeout 1200
    ```
 
-   exit 0 = 応答あり（JSON）、1 = gh の失敗（報告して停止）、
+   exit 0 = 応答あり（JSON。`status: rate_limited` なら利用上限なので手順 8 へ）、1 = gh の失敗（報告して停止）、
    2 = 20分無応答（「Codex 未応答（GitHub App 未設定の可能性）」として報告し、待たない）。
    動作確認だけしたいときは `--once`。→ 方針文書 §4 の終了コード表
 6. **指摘を分類する**（対象内 / 対象外 / 不採用 → 対象内に P0 / P1 / P2）。3分類とも PR コメントに残し、

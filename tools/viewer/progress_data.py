@@ -9,6 +9,7 @@
   （`configs/runner/compute.yaml` の単価と月の上限）を読み、今月（UTC）の数え（`month_spend`。
   月の上限の判定と同じ数え）とカードごとの使った分（`job_cost` の 1 つ目の合計）を出す。数えの
   式は実行器の `cloud.py` のものをそのまま使う（ここでは数え直さない）。記録には書かない。
+  AWS で稼働中の計算機の台数（D41 §3.2 の 3）も、1 回で読んだ同じ記録から数える。
 - **実際の請求**（D43 §7.1・§7.3、実装 PR 4）: 請求の記録（`runs/viewer/aws_bill.json`。
   `tools.viewer.aws_bill` が 1 日 1 回書く）を読み、実際の請求と月末の請求見込みの 2 つの箱の形
   （`aws_bill.bill_view`）にする。ここでは AWS を呼ばない（呼ぶのは `progress_page.tick`）。
@@ -31,7 +32,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-from collections.abc import Callable, Collection, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -42,7 +43,14 @@ from odyssey_fx.app.config.loader import ConfigError, load_yaml_mapping
 from tools.cards.readback import is_card_file_name
 from tools.ops.hypothesis_cards.card import MOUTHS
 from tools.ops.hypothesis_cards.repo import DirView, ToolFailure
-from tools.ops.research_runner.cloud import JobStore, MonthSpend, job_cost, month_of, month_spend
+from tools.ops.research_runner.cloud import (
+    JobRecord,
+    JobStore,
+    MonthSpend,
+    job_cost,
+    month_of,
+    month_spend,
+)
 from tools.ops.research_runner.compute import (
     PLACE_AWS,
     ComputeSettings,
@@ -378,7 +386,8 @@ class RunnerSummary:
     launch_waits_record: bool
     mac_slots_used: int
     mac_slots_max: int
-    aws_machines: int
+    #: AWS で稼働中の計算機の台数（外の仕事の記録を読めず数えられなければ `None`）。
+    aws_machines: int | None
     aws_machines_max: int | None
     intake: tuple[Intake, ...]
     #: 枠と上限の設定を読めなかったときの 1 文（読めれば `None`）。
@@ -496,12 +505,12 @@ def _finished_detail(
     return Finished(item.card_id, item.at, symbol, place, item.card_id in screened_out)
 
 
-def _aws_running(card: CardState, place: str | None) -> bool:
-    return place == PLACE_AWS and card.phase_enum in {CardPhase.C4, CardPhase.C5}
-
-
 def _mac_slots(card: CardState, place: str | None) -> int:
-    """実行器の `_used` と同じ数え方の、カード 1 枚の Mac の枠の数。"""
+    """実行器の `_used` と同じ数え方の、カード 1 枚の Mac の枠の数。
+
+    場所の記録を読めないカード（`place` が `None`）は、run が走っていなくても、終わり（C14）で
+    なければ枠 1 つと数える（D40 §8.7 の D2 a）。
+    """
     used = 0
     run = card.run or {}
     if place != PLACE_AWS and (
@@ -509,6 +518,8 @@ def _mac_slots(card: CardState, place: str | None) -> int:
         or (run.get("launched_at") and not run.get("finished") and card.ending is not None)
     ):
         used += int(run.get("slots", 1))
+    elif place is None and card.phase_enum is not CardPhase.C14:
+        used += 1
     for proc in card.procs.values():
         used += int(proc.get("slots", 0) or 0)
     return used
@@ -596,13 +607,37 @@ def _settings(
     return intake, machines, "。".join(problems) or None
 
 
-def _costs(paths: Paths, now: datetime, compute: ComputeSettings | None) -> Costs:
+def _jobs(paths: Paths) -> list[JobRecord] | None:
+    """全部の外の仕事の記録（1 つでも読めなければ `None`）。1 回の作り直しで 1 度だけ読む。"""
+    try:
+        return JobStore(paths.cloud).all()
+    except ToolFailure:
+        return None
+
+
+def _aws_machines(records: Sequence[JobRecord] | None) -> int | None:
+    """AWS で稼働中の計算機の台数（D41 §3.2 の 3）。数えられなければ `None`。
+
+    実行器が計算機の上限を判定するときと同じ数え（`plan_launch`。動いている外の仕事 1 つを
+    1 台）。最初の run だけでなく、審査・再現・報告の計算機も入る。
+    """
+    if records is None:
+        return None
+    try:
+        return sum(1 for record in records if record.active)
+    except TypeError:  # 状態の欄が文字でない（壊れた記録）。
+        return None
+
+
+def _costs(
+    records: Sequence[JobRecord] | None, now: datetime, compute: ComputeSettings | None
+) -> Costs:
     """計算の見込み（D43 §7.2、仮置き 28・29）。`compute` が `None` なら設定を読めない。
 
     今月の数えは `month_spend(全部の外の仕事の記録, month=month_of(now), now, 単価)`（月の上限の
     判定と同じ数え）。カードごとの計算費用は、そのカードの外の仕事の記録の `job_cost` の使った分の
-    合計（残りの予約は足さない。仮置き 29）。読めない記録が 1 つでもあれば、どちらも数えられない
-    （どのカードの記録かが分からないため）。
+    合計（残りの予約は足さない。仮置き 29）。読めない記録が 1 つでもあれば（`records` が
+    `None`）、どちらも数えられない（どのカードの記録かが分からないため）。
     """
     month = month_of(now)
     if compute is None:
@@ -610,21 +645,22 @@ def _costs(paths: Paths, now: datetime, compute: ComputeSettings | None) -> Cost
     aws = compute.aws
     shown = aws is not None and aws.research_bucket is not None
     budget = None if aws is None else aws.monthly_budget_usd
+    unreadable = Costs(shown, month, None, budget, COSTS_UNREADABLE_RECORDS, None)
+    if records is None:
+        return unreadable
+    if aws is None:
+        # AWS の設定（単価）が無い。外の仕事の記録が無ければ費用は 0、あれば数えられない。
+        if records:
+            return Costs(shown, month, None, None, COSTS_UNREADABLE_SETTINGS, None)
+        return Costs(shown, month, None, None, None, {})
     try:
-        records = JobStore(paths.cloud).all()
-        if aws is None:
-            # AWS の設定（単価）が無い。外の仕事の記録が無ければ費用は 0、あれば数えられない。
-            if records:
-                return Costs(shown, month, None, None, COSTS_UNREADABLE_SETTINGS, None)
-            return Costs(shown, month, None, None, None, {})
         spend = month_spend(records, month=month, now=now, prices=aws.prices)
         by_card: dict[str, float] = {}
         for record in records:
             used, _ = job_cost(record, now, aws.prices)
             by_card[record.card_id] = by_card.get(record.card_id, 0.0) + used
-    except (ToolFailure, ValueError, TypeError):
-        # 記録が読めない・時刻の形が違う（`parse_time` の `ValueError`）。
-        return Costs(shown, month, None, budget, COSTS_UNREADABLE_RECORDS, None)
+    except (ValueError, TypeError):  # 時刻の形が違う（`parse_time` の `ValueError`）。
+        return unreadable
     return Costs(shown, month, spend, budget, None, by_card)
 
 
@@ -635,7 +671,8 @@ def collect(paths: Paths, now: datetime, book: SeenBook | None) -> tuple[Snapsho
     finished = _finished(paths)
     places = PlaceStore(paths.cloud)
     compute, compute_problem = _compute(paths)
-    costs = _costs(paths, now, compute)
+    jobs = _jobs(paths)
+    costs = _costs(jobs, now, compute)
     bill = bill_view(load_record(paths.bill), now)
     try:
         state = store.load_global()
@@ -664,7 +701,7 @@ def collect(paths: Paths, now: datetime, book: SeenBook | None) -> tuple[Snapsho
     running: list[CardRow] = []
     stopped: list[CardRow] = []
     waiting: list[Queued] = []
-    slots = machines = 0
+    slots = 0
     mouths: list[str] = []
     known_cards: dict[str, tuple[str, str | None]] = {}
     screened_out: set[str] = set()
@@ -677,7 +714,6 @@ def collect(paths: Paths, now: datetime, book: SeenBook | None) -> tuple[Snapsho
             running.append(_unreadable_row(card_id, place))
             continue
         slots += _mac_slots(card, place)
-        machines += int(_aws_running(card, place))
         phase = card.phase_enum
         if phase is CardPhase.C0:
             waiting.append(Queued(card_id, card.symbol))
@@ -697,7 +733,7 @@ def collect(paths: Paths, now: datetime, book: SeenBook | None) -> tuple[Snapsho
         launch_waits_record=state.exec_pr is not None,
         mac_slots_used=slots,
         mac_slots_max=MAX_SLOTS,
-        aws_machines=machines,
+        aws_machines=_aws_machines(jobs),
         aws_machines_max=machines_max,
         intake=intake,
         settings_problem=problem,
