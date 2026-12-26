@@ -27,9 +27,8 @@ concurrency:
 # まとめ役だけで、ほかの全部のジョブを待つ。ジョブを足したら、まとめ役の needs と env にも足す
 # （忘れると tests/unit/tools/test_research_runner_main_ci.py が落ちる）。
 #
-# 使う部品（uses）は 40 桁のコミットで、uv は版の番号で固定し、いつ走っても同じ道具で確かめる。uv の版は、手元の
-# Mac と AWS の計算機（tools/cloud/aws/odyssey_foundation.yaml の UvVersion の既定）にそろえる。上げるときは
-# ledger.yml も一緒に上げる（tests/architecture/test_build_and_ci_pins.py が確かめる）。
+# 使う部品（uses）は 40 桁のコミットで、uv は 1 つの正確な版で固定し、いつ走っても同じ道具で確かめる。上げるときは
+# PR で、ledger.yml も一緒に直す（tests/architecture/test_build_and_ci_pins.py が確かめる）。
 jobs:
   # 全部の実行か絞った実行かと、使う台の番号を、1 回だけ決める（D52 の仮置き 41）。台ごとに決めると、
   # 途中でラベルが付いたときに読みが割れ、どの台も走らせないテストが黙って出る。
@@ -51,7 +50,7 @@ jobs:
       - name: Set up uv
         uses: astral-sh/setup-uv@bec219d24cd3e171d82865faccec33120bb574f4 # v10.1.0
         with:
-          version: "0.11.24"
+          version: "0.14.0"
           enable-cache: true
 
       - name: Install Python 3.12.13
@@ -91,7 +90,7 @@ jobs:
       - name: Set up uv
         uses: astral-sh/setup-uv@bec219d24cd3e171d82865faccec33120bb574f4 # v10.1.0
         with:
-          version: "0.11.24"
+          version: "0.14.0"
           enable-cache: true
 
       - name: Install Python 3.12.13
@@ -136,7 +135,7 @@ jobs:
       - name: Set up uv
         uses: astral-sh/setup-uv@bec219d24cd3e171d82865faccec33120bb574f4 # v10.1.0
         with:
-          version: "0.11.24"
+          version: "0.14.0"
           enable-cache: true
 
       - name: Install Python 3.12.13

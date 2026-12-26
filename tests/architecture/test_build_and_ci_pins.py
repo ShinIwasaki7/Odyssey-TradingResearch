@@ -1,4 +1,6 @@
-"""組み立ての道具と、CI が使う部品・uv の版が固定されていること（ADR-0020、D02 §9.4、D08 §12）。
+"""組み立ての道具と、CI が使う部品・uv の版が固定されていること。
+
+決めは D01 §11・D02 §9.4・D08 §12 の【2026-12-27 注記】にある。
 
 `uv.lock` が固定するのは、実行と開発に使う部品だけである。このリポジトリ自身を組み立てる道具
 （`[build-system]`）と、CI が取り込む部品・uv は固定しないので、書いた所で版を決めておかないと、同じ
@@ -19,7 +21,6 @@ import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 WORKFLOWS = sorted((REPO_ROOT / ".github" / "workflows").glob("*.y*ml"))
-FOUNDATION = REPO_ROOT / "tools" / "cloud" / "aws" / "odyssey_foundation.yaml"
 
 #: 組み立ての道具（hatchling）、それが引く部品、uv が `src/` を直接指す形で入れるときに要る部品。
 BUILD_TOOLS = {
@@ -81,13 +82,19 @@ def test_every_ci_part_is_pinned_to_one_commit() -> None:
     assert {part: len(found) for part, found in commits.items()} == dict.fromkeys(commits, 1)
 
 
-@each_workflow
-def test_ci_uses_the_same_uv_as_the_aws_machine(path: Path) -> None:
-    foundation = yaml.safe_load(FOUNDATION.read_text(encoding="utf-8"))
-    expected = foundation["Parameters"]["UvVersion"]["Default"]
-    setups = [step for step in _steps(path) if "astral-sh/setup-uv@" in step.get("uses", "")]
-    assert setups
-    assert [step["with"].get("version") for step in setups] == [expected] * len(setups)
+def test_every_ci_step_uses_the_same_exact_uv() -> None:
+    """uv を入れる段は、どれも同じ 1 つの正確な版（`1.2.3` の形）を使う。"""
+    setups = [
+        (path.name, str(step.get("with", {}).get("version")))
+        for path in WORKFLOWS
+        for step in _steps(path)
+        if "/setup-uv@" in step.get("uses", "")
+    ]
+    assert {name for name, _ in setups} == {path.name for path in WORKFLOWS}
+    versions = {version for _, version in setups}
+    assert len(versions) == 1, setups
+    (version,) = versions
+    assert re.fullmatch(r"\d+\.\d+\.\d+", version), version
 
 
 @each_workflow
