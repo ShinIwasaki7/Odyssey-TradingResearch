@@ -24,7 +24,9 @@ origin の状態をすべて確かめる。途中で止まったときは、ど�
 - push が断られたら、commit を取り消し、追記した判定の行と消費の記録も戻す（origin に届いて
   いない行は記録ではない。D09 §9.10.2・仮置き R2-2。`restore_on_reject`）。戻す先は、最初の
   追記の前に控えた中身（`restore_to`）で、コマンドの前からあった未 commit の行（品質確認の閲覧の
-  記録、commit の前に止まった回の追記）は残す。やり直しは判定の行の追記から始め直す。
+  記録、commit の前に止まった回の追記）は残す。この戻し先は、ADR-0035 の 2026-11-02 の追補の文
+  「commit 済みの内容へ戻す」と違う（D09 §9.10.13 の 2026-12-27 の注記）。やり直しは判定の行の
+  追記から始め直す。前の回の判定の行が残っているときは、その行を使って続きから始める。
 - push の結果が分からないとき（応答が途切れた）は、origin に尋ね直す（`confirm_unknown`）。
   届いていれば成功、届いていなければ断られたときと同じ扱い、尋ねられなければ commit を手元に
   残して止め、origin に届いたかを人間が確かめる。
@@ -144,8 +146,9 @@ class JudgmentPlan:
 def _pending_sealed_covered(snapshots_root: Path, scopes: Sequence[ViolationScope]) -> int:
     """暫定 snapshot（`_pending/`）の `SEALED` で始めた partition のうち、違反の範囲に重なる数。
 
-    人間が退避した暫定 snapshot（`_pending/_failed/`）は対象にしない（ADR-0036 第7項）。ほかの
-    読めないディレクトリは「確かめられない」で止める。
+    人間が退避した暫定 snapshot（`_pending/_failed/`）は対象にしない（ADR-0036 第7項の「分類・確定・
+    承認の対象にならない」に合わせた扱い。第7項は違反の判定を挙げていない）。ほかの読めない
+    ディレクトリは「確かめられない」で止める。
     """
     root = Path(snapshots_root)
     pending = root / PENDING_DIRECTORY

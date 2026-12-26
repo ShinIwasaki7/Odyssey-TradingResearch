@@ -450,8 +450,8 @@ def test_a_pending_snapshot_that_a_human_set_aside_is_not_a_target(
 ) -> None:
     """人間が `_pending/_failed/<暫定の識別子>.<n>/` へ退避した暫定 snapshot は対象にならない。
 
-    ADR-0036 第7項。退避した中身（`SEALED` で始めた partition）が違反の範囲に重なっていても、
-    乾式実行も本番も止まらない。
+    置き場の名前は ADR-0036 第7項。退避した中身（`SEALED` で始めた partition）が違反の範囲に重なって
+    いても、乾式実行も本番も止まらない。
     """
     repo, origin = _sealed_repo(sealed_base, tmp_path)
     accept_id = _access_ids(repo)[0]
@@ -532,9 +532,10 @@ def test_a_rejected_push_restores_the_appended_lines_and_a_retry_starts_over(
 def test_a_rejected_push_keeps_the_lines_that_were_there_before_the_run(
     sealed_base: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """戻すのはこの回の追記だけ。前からあった未 commit の行（閲覧の開始の行）は残る（ADR-0035）。
+    """戻すのはこの回の追記だけ。前からあった未 commit の行（閲覧の開始の行）は残る。
 
-    判定の対象の閲覧の開始の行がまだ commit されていないので、消えるとやり直せない。
+    判定の対象の閲覧の開始の行がまだ commit されていないので、消えるとやり直せない（D09
+    §9.10.13 の 2026-12-27 の注記）。
     """
     repo, origin = _sealed_repo(sealed_base, tmp_path)
     _retroactive_start(repo, "usdjpy-audit", "USDJPY")
