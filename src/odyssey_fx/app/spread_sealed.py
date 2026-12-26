@@ -5,6 +5,14 @@
 規則は `marketdata`（`spread_sealed_intake`）が持ち、ここは設定・元の版・snapshot・関所（ADR-0036）
 をつなぐだけ。形はスワップの封印の部分（`app.swap_sealed`。D29 第3.9節）と同じ。
 
+**3 つの場所**（v0.22。封印の取り込みの走りの前の確認ページの答え）:
+
+- `repo_root`: 設定・許可の定義・閲覧の記録。走らせたコードと同じ作業フォルダに限る。
+- `material_root`: 封印の 1 分足（`data/snapshots`）と元の表の版（`data/spread_tables`）。
+  値も記録もここから読み、何も書かない。
+- `successor_root`: 後継の版を書く、版管理の外の新しいフォルダ。版管理のフォルダの中か、もうある
+  フォルダを指したら、読む前（閲覧の記録の開始の行より前）に断る。正式の置き場には書かない。
+
 手順（fail-closed。ADR-0036 第7項）:
 
 1. **読む前の照合**（封印の partition を 1 つも開かない）: 元の版が承認済みで封印の部分が未取り込
@@ -16,7 +24,10 @@
    必要な日数の設定・カレンダー・窓の設定の 1 バイトでも変われば、関所は許可を出さない。
 3. **道具**（許可の下）: 系列と合否を作り、後継の版を組み立ての途中の置き場に書く。日数が足りない通
    貨があっても止めず、合否に「足りない」と書く（確認ページ 2 回目の答え 3 = A）。
-4. **終了の行**を書けたときだけ、最終の名前（`data/spread_tables/<後継の版の識別子>/`）に移す。
+4. **終了の行**を書けたときだけ、最終の名前（`<successor_root>/<後継の版の識別子>/`）に移す。
+
+走らせたコードのコミットは、後継の版の記録の外側の欄 `built_from` に書く（識別の材料に入れない。形は
+研究期間の表と同じ）。読めなければ、封印を読む前に止める。
 
 消費の記録は書かない（決定 P14）。合否は**最終検証の分だけ**で、前向き検証には使わない。
 
@@ -29,7 +40,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import subprocess
 from collections.abc import Callable, Mapping, Sequence
+from contextlib import suppress
 from dataclasses import dataclass
 from decimal import Decimal
 from fractions import Fraction
@@ -98,6 +111,7 @@ from odyssey_fx.marketdata.domain.spread_table import (
 from odyssey_fx.marketdata.domain.time_rule import TimeRuleVariant
 
 __all__ = [
+    "CODE_ROOT",
     "COMPARED_RESEARCH_TOOLS",
     "SPREAD_SEALED_CALENDAR_PATH",
     "SPREAD_SEALED_CONFIG_FILES",
@@ -106,6 +120,7 @@ __all__ = [
     "SealedSpreadAccepted",
     "SpreadSealedRefused",
     "accept_sealed_spread",
+    "require_outside_git",
     "research_code_digest",
     "spread_sealed_config_digest",
 ]
@@ -145,6 +160,10 @@ SPREAD_SEALED_OUTPUT_KINDS: Final = frozenset(
 #: 確認ページ 2 回目の 3・4）。これ以外の形の表の版からは作らない。
 _CORRECTION_FORM: Final = "ratio_global"
 _CORRECTION_POOLING: Final = "per_pair"
+
+#: このコードのある作業フォルダ（コミットを読む所）と、依存を固定するファイル。
+CODE_ROOT: Final = Path(__file__).resolve().parents[3]
+_LOCK_FILE: Final = "uv.lock"
 
 _SYMBOLS: Final = tuple(sorted(str(symbol) for symbol in SEALED_INTAKE_SYMBOLS))
 _SCOPE_NOTE: Final = (
@@ -216,6 +235,51 @@ def research_code_digest(inputs: Mapping[str, Any]) -> str | None:
         {"tool_sha256": tool, "shared_code_sha256": shared}, sort_keys=True, separators=(",", ":")
     )
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def require_outside_git(folder: Path) -> Path:
+    """版管理のフォルダの中を断る（まだ無いフォルダは、ある所まで上って見る）。"""
+    resolved = Path(folder).resolve()
+    if any((parent / ".git").exists() for parent in (resolved, *resolved.parents)):
+        raise SpreadSealedRefused(
+            "後継の版の置き場が、版管理のフォルダの中にある。作業フォルダの外の新しいフォルダにする"
+        )
+    return resolved
+
+
+def _new_place(successor_root: Path) -> Path:
+    """後継の版を書く置き場（まだ無いフォルダだけ。前の走りの残りに混ぜない）。"""
+    place = require_outside_git(successor_root)
+    if place.exists() or Path(successor_root).is_symlink():
+        raise SpreadSealedRefused(
+            "後継の版の置き場がもうある。走りごとに、まだ無いフォルダを渡す（何も書いていない）"
+        )
+    return place
+
+
+def _built_from(code_root: Path) -> dict[str, Any]:
+    """走らせたコードのコミットなどの手がかり（記録だけ。研究期間の表の `built_from` と同じ形）。
+
+    読めなければ、封印を読む前に止める。版管理に入っていないファイルは、直しの有無に数えない。
+    """
+
+    def git(*args: str) -> str:
+        return subprocess.run(
+            ["git", *args], cwd=code_root, capture_output=True, text=True, check=True
+        ).stdout.strip()
+
+    try:
+        commit = git("rev-parse", "HEAD")
+        changed = bool(git("status", "--porcelain", "--untracked-files=no"))
+    except (OSError, subprocess.CalledProcessError):
+        raise SpreadSealedRefused(
+            "走らせたコードのコミットが読めない。後継の版の記録に残せないので、読む前に止めた"
+        ) from None
+    return {
+        "git_commit": commit,
+        "uncommitted_changes": changed,
+        "dependency_lock": {"path": _LOCK_FILE, "sha256": _sha256(code_root / _LOCK_FILE)},
+    }
 
 
 def _load_base(tables_root: Path, base: str) -> _Base:
@@ -413,6 +477,7 @@ def _manifest(
     weeks: Sequence[Sequence[MinutePartition]],
     build: SealedSeriesBuild,
     access_id: str,
+    built_from: Mapping[str, Any],
 ) -> dict[str, Any]:
     """後継の版の manifest（版管理で追う。値・日数・行の数を含めない）。"""
     return {
@@ -436,6 +501,8 @@ def _manifest(
             "snapshots": sorted({item.snapshot_id for week in weeks for item in week}),
             "quality_access_id": access_id,
         },
+        # 識別の材料の外の手がかり（コミットだけが違っても、識別子は変わらない）。
+        "built_from": built_from,
         # 後継の版の承認で人間が埋める（承認前の表の版は run が読めない）。
         "approval": None,
     }
@@ -444,22 +511,33 @@ def _manifest(
 def accept_sealed_spread(
     *,
     repo_root: Path,
+    material_root: Path,
+    successor_root: Path,
     base: str,
     now: Callable[[], UtcTime] | None = None,
     new_id: Callable[[], str] | None = None,
+    code_root: Path | None = None,
 ) -> SealedSpreadAccepted:
-    """封印の部分を足した後継の版（確定・未承認）を書く（モジュールの説明文の手順）。
+    """封印の部分を足した後継の版（確定・未承認）を書く（モジュールの説明文の手順と 3 つの場所）。
 
     読む前の照合に外れたら `SpreadSealedRefused` か `SealedSpreadStop`、許可が出ない・記録に失敗した
     ときは `QualityCheckRefused`、読み始めた後に止めたら `SealedSpreadStop`。どれも何も書かない。
     """
     root = Path(repo_root)
-    tables_root = root / "data" / "spread_tables"
-    snapshots_root = root / "data" / "snapshots"
+    code = CODE_ROOT if code_root is None else Path(code_root)
+    tables_root = Path(material_root) / "data" / "spread_tables"
+    snapshots_root = Path(material_root) / "data" / "snapshots"
     try:
         SpreadTableRef(version_id=base, research_part_digest=base)
     except KernelValueError:
         raise SpreadSealedRefused("--base は表の版の識別子（16 進 64 文字）で渡すこと") from None
+    place = _new_place(successor_root)
+    if root.resolve() != code.resolve():
+        raise SpreadSealedRefused(
+            "設定と閲覧の記録のフォルダが、走らせたコードの作業フォルダと違う。コードと設定のコミットが"
+            "そろうように、同じ作業フォルダで走らせる"
+        )
+    built_from = _built_from(code)
     required = load_sealed_required_days(root / SEALED_REQUIRED_DAYS_PATH)
     calendar = _calendar(root)
     window = _window(root)
@@ -501,14 +579,14 @@ def accept_sealed_spread(
     def stage(permit: QualityReadPermit, build: SealedSeriesBuild) -> SealedSpreadAccepted:
         identity = successor_identity(found.identity, build.part)
         successor = version_id(identity)
-        manifest = _manifest(found, successor, identity, weeks, build, permit.access_id)
+        manifest = _manifest(found, successor, identity, weeks, build, permit.access_id, built_from)
         files = {
             TABLE_FILE: read_recorded_file(found.directory, found.manifest["table"]),
             found.manifest["correction"]["file"]: found.correction,
             "manifest.json": _json_bytes(manifest),
             **{item.entry.relative_path: item.data for item in build.files},
         }
-        staged.append(stage_version(tables_root, successor, files))
+        staged.append(stage_version(place, successor, files))
         return SealedSpreadAccepted(
             version_id=successor,
             research_part_digest=identity["research_part_digest"],
@@ -518,9 +596,16 @@ def accept_sealed_spread(
             first=weeks[0][0].period.start,
             last=weeks[-1][0].period.end,
             sufficient=build.part.final_sufficiency(),
-            directory=tables_root / successor,
+            directory=place / successor,
         )
 
+    try:
+        # 開始の行より前に作る。作れない置き場のために、封印を無駄に読まない。
+        place.mkdir(mode=0o700)
+    except OSError as error:
+        raise SpreadSealedRefused(
+            f"後継の版の置き場を作れない（{type(error).__name__}）。親のフォルダは先に作る"
+        ) from None
     try:
         if now is None or new_id is None:
             result = run_quality_check(repository_root=root, request=request, tool=tool)
@@ -528,10 +613,13 @@ def accept_sealed_spread(
             result = run_quality_check(
                 repository_root=root, request=request, tool=tool, now=now, new_id=new_id
             )
+        publish_version(staged[0], result.directory)
     except BaseException:
-        # 道具が止まった・終了の行を書けなかったときは、組み立てた置き場を消し結果を出さない。
+        # 道具が止まった・終了の行を書けなかった・最終の名前に移せなかったときは、組み立てた置き場を
+        # 消し、結果を出さない。
         for staging in staged:
             discard_version(staging)
+        with suppress(OSError):
+            place.rmdir()  # 空のときだけ消える
         raise
-    publish_version(staged[0], result.directory)
     return result

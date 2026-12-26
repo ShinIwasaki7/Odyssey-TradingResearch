@@ -6,11 +6,14 @@
 from __future__ import annotations
 
 import csv
+import ctypes
 import io
 import json
+import os
 import re
 import shutil
 import subprocess
+import sys
 from collections.abc import Callable, Sequence
 from datetime import date, datetime
 from decimal import Decimal
@@ -46,7 +49,10 @@ from odyssey_fx.app.spread_sealed import (
 from odyssey_fx.evaluation.domain.quality_permit import QualityPermitRefusal, QualityTargetKind
 from odyssey_fx.marketdata.adapters import spread_table_store
 from odyssey_fx.marketdata.adapters.parquet_store import ParquetSnapshotStore
-from odyssey_fx.marketdata.adapters.quality_access_log_store import QUALITY_ACCESS_LOCK_PATH
+from odyssey_fx.marketdata.adapters.quality_access_log_store import (
+    QUALITY_ACCESS_LOCK_PATH,
+    QUALITY_ACCESS_LOG_PATH,
+)
 from odyssey_fx.marketdata.adapters.spread_table_store import load_spread_table
 from odyssey_fx.marketdata.application import spread_sealed_intake
 from odyssey_fx.marketdata.domain.bar import Bar
@@ -72,6 +78,7 @@ from tests.fixtures.spread_sealed import (
     write_sealed_snapshot,
 )
 from tests.fixtures.swap_sealed import fixed_ids, fixed_now
+from tools.survey import sealed_run_lines
 from tools.survey import spread_table as research_tool
 
 
@@ -81,16 +88,31 @@ def template(tmp_path_factory: pytest.TempPathFactory) -> SpreadRepo:
 
 
 @pytest.fixture
-def repo(template: SpreadRepo, tmp_path: Path) -> SpreadRepo:
+def repo(template: SpreadRepo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SpreadRepo:
     root = tmp_path / "repo"
+    monkeypatch.setattr(module, "CODE_ROOT", root)  # コマンドの入口から走らせる試験のため
     shutil.copytree(template.root, root)
     return SpreadRepo(root=root, base=template.base)
 
 
-def _accept(repo: SpreadRepo, base: str | None = None) -> SealedSpreadAccepted:
+def _accept(
+    repo: SpreadRepo, base: str | None = None, place: Path | None = None
+) -> SealedSpreadAccepted:
     return accept_sealed_spread(
-        repo_root=repo.root, base=base or repo.base, now=fixed_now, new_id=fixed_ids()
+        repo_root=repo.root,
+        material_root=repo.root,
+        successor_root=place or repo.place,
+        base=base or repo.base,
+        now=fixed_now,
+        new_id=fixed_ids(),
+        code_root=repo.root,
     )
+
+
+def _argv(repo: SpreadRepo, place: Path | None = None) -> list[str]:
+    roots = ["--material-root", str(repo.root), "--repo-root", str(repo.root)]
+    where = ["--successor-root", str(place or repo.place)]
+    return ["spread", "accept-sealed", "--base", repo.base, *roots, *where]
 
 
 def _forbid_reads(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -126,7 +148,7 @@ def test_the_successor_keeps_the_research_part_and_holds_a_file_per_pair_and_wee
     assert part is not None
     assert part.symbols == SYMBOLS
     assert len(part.files) == result.files == len(SYMBOLS) * len(periods())
-    directory = repo.tables / result.version_id
+    directory = repo.directory(result.version_id)
     written = {
         path.relative_to(directory).as_posix()
         for path in (directory / "sealed").rglob("*")
@@ -224,7 +246,7 @@ def test_the_series_and_the_verdicts_agree_with_the_research_tool(
             expected = all(c.observed_days >= REQUIRED for c in counts.values() if c.required)
             assert rows[index].sufficient is expected
             seen.add(expected)
-            path = repo.tables / result.version_id / files[index].relative_path
+            path = repo.directory(result.version_id) / files[index].relative_path
             for line in csv.DictReader(io.StringIO(path.read_text(encoding="utf-8"))):
                 series[(line["start_date"], int(line["slot"]))] = Fraction(line["value"])
         point = Fraction("0.001") if symbol == "USDJPY" else Fraction("0.00001")
@@ -309,7 +331,7 @@ def test_a_sparse_week_and_a_week_without_records_are_not_gaps(repo: SpreadRepo)
     write_sealed_snapshot(repo.root, "EURUSD", weeks, spread_of=spread_of)
     result = _accept(repo)
     assert result.files == len(SYMBOLS) * len(weeks)
-    directory = repo.tables / result.version_id / "sealed" / "EURUSD" / "FORWARD_HOLDOUT"
+    directory = repo.directory(result.version_id) / "sealed" / "EURUSD" / "FORWARD_HOLDOUT"
     rows = [len(path.read_text().splitlines()) - 1 for path in sorted(directory.iterdir())]
     assert rows[0] == 0 and rows[1] == 4  # 記録の無い週と、15 分 4 つだけの週
 
@@ -438,9 +460,10 @@ def test_a_successor_cannot_be_the_base_of_another_successor(repo: SpreadRepo) -
     version = _accept(repo).version_id
     payload = repo.manifest(version)
     payload["approval"] = {"by": "人工の承認者", "at_utc": "2026-12-25T00:00:00Z"}
+    shutil.copytree(repo.place / version, repo.tables / version)
     (repo.tables / version / "manifest.json").write_text(json.dumps(payload), encoding="utf-8")
-    with pytest.raises(SpreadSealedRefused, match="もうある"):
-        _accept(repo, version)
+    with pytest.raises(SpreadSealedRefused, match="封印の部分がもうある"):
+        _accept(repo, version, repo.root.with_name("another_place"))
 
 
 def test_without_a_definition_nothing_is_read_or_written(
@@ -523,17 +546,17 @@ def test_a_failed_move_to_the_final_name_leaves_nothing(
 
 
 def _tracked_text(repo: SpreadRepo, version: str) -> str:
-    return (repo.tables / version / "manifest.json").read_text(encoding="utf-8")
+    return (repo.directory(version) / "manifest.json").read_text(encoding="utf-8")
 
 
 def test_no_output_carries_a_value_a_day_or_a_row_count(
     repo: SpreadRepo, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    code = main(["spread", "accept-sealed", "--base", repo.base, "--repo-root", str(repo.root)])
+    code = main(_argv(repo))
     captured = capsys.readouterr()
     assert code == 0, captured.out + captured.err
     (version,) = [item for item in repo.versions() if item != repo.base]
-    series = sorted((repo.tables / version / "sealed").rglob("*.csv"))
+    series = sorted((repo.directory(version) / "sealed").rglob("*.csv"))
     lines = [line for path in series for line in path.read_text().splitlines()[1:]]
     values = {line.split(",")[2] for line in lines}
     days = {line.split(",")[0] for line in lines}
@@ -572,6 +595,7 @@ def test_no_output_carries_a_value_a_day_or_a_row_count(
     assert day_counts & {REQUIRED, REQUIRED + 1}  # 数え方が空でないことの確かめ
     for symbol in SYMBOLS:
         assert f"{symbol}: 足りる" in captured.out
+    _assert_only_fixed_lines(captured.out + captured.err)
 
 
 def _integers(value: object) -> set[int]:
@@ -589,7 +613,7 @@ def test_a_stop_after_reading_withholds_foreign_exception_messages(
         raise ValueError(f"row 12 on 2024-01-09: {MARKER_POINTS}")
 
     monkeypatch.setattr(ParquetSnapshotStore, "read_partition", leak)
-    code = main(["spread", "accept-sealed", "--base", repo.base, "--repo-root", str(repo.root)])
+    code = main(_argv(repo))
     captured = capsys.readouterr()
     text = captured.out + captured.err
     assert code == 1 and "ValueError" in text
@@ -666,6 +690,198 @@ def test_a_partition_that_differs_from_its_manifest_stops(
     assert repo.versions() == [repo.base]
 
 
+# --- 画面に出る文の守りと、3 つの場所（D50 v0.22） -----------------------------------------
+
+
+def _write_everywhere() -> None:
+    """外部の部品が画面に書く 4 つの道で、目印の値を書く。"""
+    text = f"row 12 on 2024-01-09: {MARKER_POINTS}"
+    print(text)
+    print(text, file=sys.stderr)
+    os.write(1, text.encode())
+    os.write(2, text.encode())
+    ctypes.CDLL(None).printf(text.encode() + b"\n")  # C の出口にためる
+
+
+def _shown(capfd: pytest.CaptureFixture[str]) -> str:
+    ctypes.CDLL(None).fflush(None)  # プロセスの終わりに C の出口から出る文も数える
+    captured = capfd.readouterr()
+    return captured.out + captured.err
+
+
+def _assert_only_fixed_lines(text: str) -> None:
+    kept, others = sealed_run_lines.split_lines(text.encode("utf-8"))
+    assert kept and not others, text
+
+
+def test_text_written_while_reading_never_reaches_the_screen(
+    repo: SpreadRepo, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]
+) -> None:
+    original = ParquetSnapshotStore.read_partition
+
+    def noisy(self: ParquetSnapshotStore, *args: object) -> Sequence[Bar]:
+        _write_everywhere()
+        return original(self, *args)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(ParquetSnapshotStore, "read_partition", noisy)
+    assert main(_argv(repo)) == 0
+    text = _shown(capfd)
+    assert str(MARKER_POINTS) not in text and "2024-01-09" not in text and "row 12" not in text
+    _assert_only_fixed_lines(text)
+    print("戻った")
+    assert _shown(capfd) == "戻った\n"  # 守りの後は、画面に出る
+
+
+@pytest.mark.parametrize(
+    "error", [pl.exceptions.PanicException, KeyboardInterrupt, SystemExit, ValueError]
+)
+def test_a_sudden_stop_while_reading_shows_only_its_kind(
+    repo: SpreadRepo,
+    monkeypatch: pytest.MonkeyPatch,
+    capfd: pytest.CaptureFixture[str],
+    error: type[BaseException],
+) -> None:
+    """`Exception` の下に無い停止（外部の部品の内部の異常など）も、値の無い文になる。"""
+
+    def leak(*_args: object, **_kwargs: object) -> Sequence[object]:
+        _write_everywhere()
+        raise error(f"row 12 on 2024-01-09: {MARKER_POINTS}")
+
+    monkeypatch.setattr(ParquetSnapshotStore, "read_partition", leak)
+    assert main(_argv(repo)) == 1
+    text = _shown(capfd)
+    assert error.__name__ in text
+    for where in (text, repo.access_log()):
+        assert not [mark for mark in (str(MARKER_POINTS), "2024-01-09", "row 12") if mark in where]
+    _assert_only_fixed_lines(text)
+    assert json.loads(repo.access_log().splitlines()[-1])["result"] == "STOPPED"
+    assert not repo.place.exists()
+
+
+def test_a_refusal_of_the_gate_shows_only_its_kind(
+    repo: SpreadRepo, capfd: pytest.CaptureFixture[str]
+) -> None:
+    (repo.root / QUALITY_ACCESS_LOCK_PATH).write_text("held\n", encoding="utf-8")
+    assert main(_argv(repo)) == 1
+    text = _shown(capfd)
+    assert "RECORD_FAILED" in text
+    _assert_only_fixed_lines(text)
+
+
+def test_the_place_argument_is_required(repo: SpreadRepo) -> None:
+    argv = _argv(repo)
+    for name in ("--successor-root", "--material-root"):
+        at = argv.index(name)
+        with pytest.raises(SystemExit) as caught:
+            main([*argv[:at], *argv[at + 2 :]])
+        assert caught.value.code == 2
+    assert repo.access_log() == ""
+
+
+@pytest.mark.parametrize("case", ["official", "work_tree", "existing", "link", "no_parent"])
+def test_an_unusable_place_is_refused_before_the_start_row(
+    repo: SpreadRepo,
+    monkeypatch: pytest.MonkeyPatch,
+    capfd: pytest.CaptureFixture[str],
+    case: str,
+) -> None:
+    place = repo.root.with_name("other")
+    if case == "official":
+        place = repo.tables
+    elif case == "work_tree":  # 作業木の `.git` はファイル
+        place.mkdir()
+        (place / ".git").write_text("gitdir: elsewhere\n", encoding="utf-8")
+        place = place / "new" / "tables"
+    elif case == "existing":
+        place.mkdir()
+    elif case == "link":
+        place.symlink_to(repo.root.with_name("nowhere"))
+    else:
+        place = place / "tables"
+    _forbid_reads(monkeypatch)
+    assert main(_argv(repo, place)) == 1
+    text = _shown(capfd)
+    assert "始めなかった" in text
+    _assert_only_fixed_lines(text)
+    assert repo.access_log() == ""
+    assert repo.versions() == [repo.base]
+
+
+def test_the_settings_and_the_materials_come_from_their_own_folders(
+    repo: SpreadRepo, tmp_path: Path
+) -> None:
+    """設定と閲覧の記録は走りの作業フォルダ、1 分足と元の表は材料のフォルダ（読むだけ）。"""
+    materials = tmp_path / "materials"
+    materials.mkdir()
+    shutil.move(repo.root / "data", materials / "data")
+    before = {p: p.read_bytes() for p in materials.rglob("*") if p.is_file()}
+    result = accept_sealed_spread(
+        repo_root=repo.root,
+        material_root=materials,
+        successor_root=repo.place,
+        base=repo.base,
+        now=fixed_now,
+        new_id=fixed_ids(),
+        code_root=repo.root,
+    )
+    assert result.directory == repo.place / result.version_id and result.directory.is_dir()
+    assert repo.place.stat().st_mode & 0o777 == 0o700  # 開けるのは本人だけ
+    assert {p: p.read_bytes() for p in materials.rglob("*") if p.is_file()} == before
+    assert len(repo.access_log().splitlines()) == 2
+
+
+def test_the_settings_must_come_from_the_folder_of_the_code(
+    repo: SpreadRepo, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(module, "CODE_ROOT", tmp_path)
+    _forbid_reads(monkeypatch)
+    with pytest.raises(SpreadSealedRefused, match="作業フォルダと違う"):
+        accept_sealed_spread(
+            repo_root=repo.root,
+            material_root=repo.root,
+            successor_root=repo.place,
+            base=repo.base,
+        )
+    assert repo.access_log() == "" and not repo.place.exists()
+
+
+def test_the_commit_is_recorded_outside_the_identity(repo: SpreadRepo, tmp_path: Path) -> None:
+    def head() -> str:
+        argv = ["git", "rev-parse", "HEAD"]
+        run = subprocess.run(argv, cwd=repo.root, capture_output=True, text=True, check=True)
+        return run.stdout.strip()
+
+    first = _accept(repo)
+    manifest = repo.manifest(first.version_id)
+    clue = manifest["built_from"]
+    assert (clue["git_commit"], clue["uncommitted_changes"]) == (head(), False)
+    assert set(clue) == set(research_tool.built_from(REPO_ROOT))  # 研究期間の表と同じ形
+    assert "built_from" not in manifest["identity"]
+    # コミットと、コミットしていない直しの有無が違っても、識別子は同じ。
+    commit = ["-c", "user.name=a", "-c", "user.email=a@example.invalid", "-c"]
+    commit += ["commit.gpgsign=false", "commit", "--quiet", "--allow-empty", "-m", "artificial"]
+    subprocess.run(["git", *commit], cwd=repo.root, check=True, capture_output=True)
+    (repo.root / "uv.lock").write_text("# 人工の直し\n", encoding="utf-8")
+    (repo.root / QUALITY_ACCESS_LOG_PATH).write_bytes(b"")  # 人工の識別子が 1 回目と重なるため
+    second = _accept(repo, place=tmp_path / "second")
+    path = tmp_path / "second" / second.version_id / "manifest.json"
+    changed = json.loads(path.read_text(encoding="utf-8"))["built_from"]
+    assert second.version_id == first.version_id
+    assert (changed["git_commit"], changed["uncommitted_changes"]) == (head(), True)
+    assert changed["git_commit"] != clue["git_commit"]
+
+
+@pytest.mark.parametrize("missing", [".git", "uv.lock"])
+def test_an_unknown_commit_stops_before_reading(
+    repo: SpreadRepo, monkeypatch: pytest.MonkeyPatch, missing: str
+) -> None:
+    (repo.root / missing).rename(repo.root.with_name("moved"))
+    _forbid_reads(monkeypatch)
+    with pytest.raises(SpreadSealedRefused, match="読めない"):
+        _accept(repo)
+    assert repo.access_log() == "" and not repo.place.exists()
+
+
 # --- 研究の run は封印の部分を開かない（B5） ----------------------------------------------
 
 
@@ -673,10 +889,10 @@ def test_the_research_reader_never_opens_the_sealed_files(repo: SpreadRepo) -> N
     version = _accept(repo).version_id
     payload = repo.manifest(version)
     payload["approval"] = {"by": "人工の承認者", "at_utc": "2026-12-25T00:00:00Z"}
-    (repo.tables / version / "manifest.json").write_text(json.dumps(payload), encoding="utf-8")
-    shutil.rmtree(repo.tables / version / "sealed")
+    (repo.directory(version) / "manifest.json").write_text(json.dumps(payload), encoding="utf-8")
+    shutil.rmtree(repo.directory(version) / "sealed")
     table = load_spread_table(
-        repo.tables,
+        repo.place,
         SpreadTableRef(version_id=version, research_part_digest=payload["research_part_digest"]),
     )
     assert isinstance(table, SpreadTable)

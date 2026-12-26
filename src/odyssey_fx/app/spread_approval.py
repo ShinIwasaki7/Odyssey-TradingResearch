@@ -5,6 +5,10 @@
 の欄を書く。最後に効かせるのは、その manifest を載せた PR の人間の merge（形はスワップの値の版の承
 認と同じ。D29 第3.9.5節）。
 
+**承認するのは、版管理の外の仮の置き場にある版だけ**（D50 v0.22。走りの前の確認ページ 2 回目の
+2 = A）。置き場は `successor_root` で渡す。正式の置き場には、この承認を載せた PR の merge の後に写す
+ので、版管理のフォルダの中の置き場は断る。
+
 作った道具の版が今の道具の版と違う後継の版は承認しない。
 
 系列のファイルは有無とハッシュだけを照らし、**中身を解釈しない・表示しない**。合わないときも、どの
@@ -20,7 +24,11 @@ from pathlib import Path
 
 from odyssey_fx.app._clock import now_utc
 from odyssey_fx.app.config.loader import ConfigError
-from odyssey_fx.app.spread_sealed import SPREAD_SEALED_TOOL
+from odyssey_fx.app.spread_sealed import (
+    SPREAD_SEALED_TOOL,
+    SpreadSealedRefused,
+    require_outside_git,
+)
 from odyssey_fx.common.time import UtcTime
 from odyssey_fx.marketdata.adapters.spread_table_store import approve_successor
 from odyssey_fx.marketdata.domain.errors import SealedSpreadStop
@@ -43,7 +51,7 @@ class SpreadApproved:
 
 def approve_sealed_spread(
     *,
-    repo_root: Path,
+    successor_root: Path,
     version: str,
     by: str,
     comment: str | None = None,
@@ -52,7 +60,10 @@ def approve_sealed_spread(
     """後継の版のファイルを確かめ、通ったときだけ承認の欄を書く。"""
     if not by.strip():
         raise SpreadApprovalRefused("--by（承認した人の名前）が空")
-    tables_root = Path(repo_root) / "data" / "spread_tables"
+    try:
+        tables_root = require_outside_git(successor_root)
+    except SpreadSealedRefused as refused:
+        raise SpreadApprovalRefused(f"承認しない（何も書いていない）: {refused}") from None
     approval = {"by": by.strip(), "at_utc": str(now()), "comment": comment}
     try:
         manifest = approve_successor(

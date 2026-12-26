@@ -13,6 +13,7 @@ from __future__ import annotations
 import hashlib
 import json
 import shutil
+import subprocess
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
@@ -279,11 +280,23 @@ class SpreadRepo:
     def tables(self) -> Path:
         return self.root / "data" / "spread_tables"
 
+    @property
+    def place(self) -> Path:
+        """後継の版の仮の置き場（版管理の外。取り込みが作るまで無い）。"""
+        return self.root.with_name(f"{self.root.name}_place")
+
+    def directory(self, version: str) -> Path:
+        """版の置き場（仮の置き場にあればそちら、無ければ元の表の置き場）。"""
+        built = self.place / version
+        return built if built.is_dir() else self.tables / version
+
     def versions(self) -> list[str]:
-        return sorted(path.name for path in self.tables.iterdir())
+        """元の表の置き場と仮の置き場にあるフォルダの名前（組み立ての途中の物も含む）。"""
+        places = [place for place in (self.tables, self.place) if place.is_dir()]
+        return sorted(path.name for place in places for path in place.iterdir())
 
     def manifest(self, version: str) -> dict[str, Any]:
-        text = (self.tables / version / "manifest.json").read_text(encoding="utf-8")
+        text = (self.directory(version) / "manifest.json").read_text(encoding="utf-8")
         payload: dict[str, Any] = json.loads(text)
         return payload
 
@@ -324,6 +337,18 @@ def write_configs(root: Path) -> None:
     (root / QUALITY_ACCESS_LOG_PATH).write_bytes(b"")
 
 
+def commit_configs(root: Path) -> None:
+    """設定と人工の `uv.lock` だけを版管理に入れる（取り込みがコミットを記録に残すため）。"""
+    (root / "uv.lock").write_text("# 人工\n", encoding="utf-8")
+    identity = ["-c", "user.name=artificial", "-c", "user.email=artificial@example.invalid"]
+    for args in (
+        ["init", "--quiet"],
+        ["add", "configs", "uv.lock"],
+        [*identity, "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "artificial"],
+    ):
+        subprocess.run(["git", *args], cwd=root, check=True, capture_output=True)
+
+
 def build_repo(root: Path, *, spread_of: SpreadOf = constant, weeks: int = WEEKS) -> SpreadRepo:
     """8 通貨の封印の 1 分足と承認済みの元の版を置いた一時のリポジトリ。"""
     write_configs(root)
@@ -331,4 +356,5 @@ def build_repo(root: Path, *, spread_of: SpreadOf = constant, weeks: int = WEEKS
         write_sealed_snapshot(root, symbol, periods(weeks), spread_of=spread_of)
     repo = SpreadRepo(root=root, base=write_base(root))
     repo.write_definition()
+    commit_configs(root)
     return repo

@@ -2542,6 +2542,36 @@
         },
         {
           "option_strings": [
+            "--material-root"
+          ],
+          "dest": "material_root",
+          "action": "_StoreAction",
+          "required": true,
+          "default": null,
+          "const": null,
+          "type": "Path",
+          "nargs": null,
+          "choices": null,
+          "metavar": null,
+          "help": "封印の 1 分足と元の表の版があるフォルダ（主の作業フォルダ。読むだけ）"
+        },
+        {
+          "option_strings": [
+            "--successor-root"
+          ],
+          "dest": "successor_root",
+          "action": "_StoreAction",
+          "required": true,
+          "default": null,
+          "const": null,
+          "type": "Path",
+          "nargs": null,
+          "choices": null,
+          "metavar": null,
+          "help": "後継の版を書く仮の置き場（版管理の外の、まだ無いフォルダ。親は先に作る）"
+        },
+        {
+          "option_strings": [
             "--repo-root"
           ],
           "dest": "repo_root",
@@ -2553,7 +2583,7 @@
           "nargs": null,
           "choices": null,
           "metavar": null,
-          "help": "リポジトリの位置（設定・snapshot・表の版・閲覧の記録の基点）"
+          "help": "設定と閲覧の記録のフォルダ（走らせるコードと同じ作業フォルダに限る）"
         }
       ],
       "mutually_exclusive": []
@@ -2618,18 +2648,18 @@
         },
         {
           "option_strings": [
-            "--repo-root"
+            "--successor-root"
           ],
-          "dest": "repo_root",
+          "dest": "successor_root",
           "action": "_StoreAction",
-          "required": false,
-          "default": "Path('.')",
+          "required": true,
+          "default": null,
           "const": null,
           "type": "Path",
           "nargs": null,
           "choices": null,
           "metavar": null,
-          "help": "リポジトリの位置（表の版の基点）"
+          "help": "後継の版がある仮の置き場（版管理の外。取り込みに渡した物と同じ）"
         }
       ],
       "mutually_exclusive": []
