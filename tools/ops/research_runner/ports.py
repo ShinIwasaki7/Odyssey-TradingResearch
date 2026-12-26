@@ -158,8 +158,9 @@ class GitHub(Protocol):
     """PR・issue の操作（`gh`）。管理者の権限で検査を飛ばす merge はしない（D25 §6.4）。自動 merge
     も指定しない（D33 の決定 1）。
 
-    読むコメントと issue は、リポジトリの持ち主が書いた物だけ。使う PR と検査の実行は、この
-    リポジトリの枝の物だけ（D25 §4.7・§6.4 の 2026-12-27 の注記。選び方は `github_rows`）。
+    読むコメントと issue は、リポジトリの持ち主が書いた物だけ。使う PR は、このリポジトリの枝の
+    物だけ。走らせ直す検査の実行は、持ち主が始めた、このリポジトリの枝の物だけ（D25 §4.7・
+    §6.4 の 2026-12-27 の注記。選び方は `github_rows`）。
     """
 
     def create_pr(self, *, branch: str, title: str, body: str) -> int:
@@ -194,8 +195,8 @@ class GitHub(Protocol):
         ...
 
     def rerun_checks(self, number: int) -> None:
-        """PR の枝の直近 5 本の実行（このリポジトリの枝の物だけ）のうち、落ちた物を走らせ直す。
-        1 本も無ければ `ToolFailure`。"""
+        """PR の枝の直近 5 本の実行（持ち主が始めた、このリポジトリの枝の物だけ）のうち、落ちた
+        物を走らせ直す。1 本も無ければ `ToolFailure`。"""
         ...
 
     def close_pr(self, number: int) -> None: ...
