@@ -43,6 +43,7 @@ from decimal import ROUND_CEILING, Decimal
 from fractions import Fraction
 from html import escape
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any, Final
 
 from odyssey_fx.app import spread_sealed
@@ -82,6 +83,11 @@ class VerifiedTable:
     #: ファイルの名前 → SHA-256。
     hashes: Mapping[str, str]
     approved: bool
+
+    def __post_init__(self) -> None:
+        # 渡された写像の写しを、読み取り専用にして持つ（照らした後に中身を書き換えられない）。
+        object.__setattr__(self, "ratios", MappingProxyType(dict(self.ratios)))
+        object.__setattr__(self, "hashes", MappingProxyType(dict(self.hashes)))
 
     @property
     def rows(self) -> int:

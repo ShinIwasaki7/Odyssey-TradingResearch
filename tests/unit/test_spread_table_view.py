@@ -12,6 +12,7 @@ import json
 import re
 from collections.abc import Callable
 from decimal import Decimal
+from fractions import Fraction
 from pathlib import Path
 from typing import Any, Final
 
@@ -259,6 +260,26 @@ def test_the_axis_starts_at_zero_and_covers_the_top(top: str, limit: str, count:
     end, ticks = view._axis(Decimal(top))
     assert (end, len(ticks)) == (Decimal(limit), count)
     assert ticks[0] == 0 and ticks[-1] == end
+
+
+def test_a_verified_table_cannot_be_changed_after_the_check(tmp_path: Path) -> None:
+    """照らした後に、元の辞書を変えても描く中身は変わらず、公開した写像は書き換えられない。"""
+    version = _write(tmp_path / "tables")
+    loaded = view.load_verified(
+        tmp_path / "tables", version, _hashes(tmp_path / "tables" / version)
+    )
+    ratios, hashes = dict(loaded.ratios), dict(loaded.hashes)
+    verified = view.VerifiedTable(loaded.table, ratios, loaded.own, hashes, loaded.approved)
+    before = view.render(verified)
+    ratios["USDJPY"] = Fraction(1)
+    hashes["table.csv"] = "0" * 64
+    assert view.render(verified) == before == view.render(loaded)
+    for held in (loaded, verified):
+        for mapping in (held.ratios, held.hashes, held.table.cells, held.table.partitions):
+            changeable: Any = mapping
+            with pytest.raises(TypeError):
+                changeable[next(iter(mapping))] = None
+        assert isinstance(held.own, frozenset)
 
 
 # --- 照らしが外れた・読めない -----------------------------------------------------------------
