@@ -176,7 +176,7 @@ class LocalGate:
             return self.is_ancestor(prereg, commit)
         except CommitMissing:
             # git は動いていて、記録票のコミットだけが手元の履歴に無い: 今までどおり、読めない・
-            # 無い物として不合格（D46 第0.13節の仮置き 20）。
+            # 無い物として不合格（決定 D46-U29）。
             return False
 
     def _item2(self, inputs: GateInputs, ledger: bytes | None) -> bool:

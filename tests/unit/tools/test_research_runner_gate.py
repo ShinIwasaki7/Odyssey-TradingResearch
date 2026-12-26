@@ -119,8 +119,8 @@ def test_a_dirty_or_unrelated_record_fails_item_1(world: _World) -> None:
 
 
 def test_a_missing_record_commit_fails_item_1_but_a_git_failure_is_raised(world: _World) -> None:
-    """記録票のコミットだけが履歴に無ければ今までどおり不合格（仮置き 20）、git 自体の失敗は不合格に
-    せず道具の失敗（決定 D46-U28）。"""
+    """記録票のコミットだけが履歴に無ければ今までどおり不合格（決定 D46-U29）、git 自体の失敗は
+    不合格にせず道具の失敗（決定 D46-U28）。"""
 
     def check(error: ToolFailure) -> GateResult:
         def ancestor(first: str, second: str) -> bool:

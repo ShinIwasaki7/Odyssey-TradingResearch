@@ -989,6 +989,31 @@ def _review_world(tmp_path: Path) -> tuple[AwsWorld, str]:
     return world, job
 
 
+def test_an_ancestor_check_failure_before_an_aws_review_stops_only_that_card(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """AWS の審査の起動の前に「祖先か」を見る git が失敗: 本番の起動と同じに 1 回やり直し、2 回目で
+    カードを止めて問う（決定 D46-U32）。答えの後は審査を起こす。"""
+    world = _aws_card(tmp_path, "C10", reservations=["review"], checks={"gate_passed": True})
+    world.rig.world.put_on_main({"docs/artificial.md": b"x"})  # 作業木を最新にする確かめを通す
+
+    def broken(self: FakeGit, first: str, second: str) -> bool:
+        raise ToolFailure("git merge-base が失敗した: 人工の文")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(FakeGit, "is_ancestor_checked", broken)
+        world.rig.step()
+        assert world.phase() == "C10" and world.reasons() == []
+        world.rig.step()
+        assert world.phase() == "C13" and world.reasons() == ["TOOL_FAILURE"]
+        assert world.rig.card(CARD_ID)["return_phase"] == "C10" and _launched_jobs(world) == []
+        assert world.rig.state()["waiting_since"] == {} and world.rig.state()["reasons"] == []
+    world.rig.world.answer(world.rig.world.issue_for("TOOL_FAILURE").number, "1")
+    for _ in range(2):
+        world.rig.step()
+    assert _launched_jobs(world) == [f"{CARD_ID}-review-v2-a1"]
+
+
 def test_a_timed_out_review_stops_without_an_automatic_retry(tmp_path: Path) -> None:
     """時間の上限で消えた審査は、結果として読まず、自動でやり直さずに `REVIEW_FAILED` で止めて
     問う（人間の決定 2026-12-07）。"""
