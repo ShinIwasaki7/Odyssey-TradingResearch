@@ -46,6 +46,15 @@ __all__ = [
     "SCREENING_CONFIG_NOTICE_TITLE",
     "SCREENING_NOTICE_INTRO",
     "SCREENING_NOTICE_TITLE",
+    "SCREENING_STUCK_NOTICE_INTRO",
+    "SCREENING_STUCK_NOTICE_TITLE",
+    "STEP_FAILED_NOTICE_TITLE",
+    "EXEC_SEND_NOTICE_INTRO",
+    "EXEC_SEND_NOTICE_TITLE",
+    "LAUNCH_GIT_NOTICE_INTRO",
+    "LAUNCH_GIT_NOTICE_TITLE",
+    "since_line",
+    "step_failed_body",
     "STRAY_TITLE",
     "PR_KIND_NAMES",
     "PullText",
@@ -1038,6 +1047,67 @@ def weekly_body(*, start: str, end: str, counts: WeeklyCounts) -> str:
     if counts.four_weeks:
         lines.append("前の関所の答えから 4 週が経った")
     return "\n".join(lines) + "\n"
+
+
+#: 実行器の 1 歩が進まない知らせ（D25 §2.4 の 2026-12-26 の注記、D46 第0.13節の決定 D46-U2。
+#: 答えを求めない。ラベルは `NOTICE_LABEL`）。ほかの知らせと違い、手元の控えを使わずに書く
+#: （`step_failure`）。
+STEP_FAILED_NOTICE_TITLE: Final = "[runner] 知らせ: 実行器の 1 歩が進まない"
+#: 起動の前の git の操作の失敗が 2 時間続いた知らせ（決定 D46-U3）。
+LAUNCH_GIT_NOTICE_TITLE: Final = "[runner] 知らせ: 起動の前の git の操作が失敗し続けている"
+LAUNCH_GIT_NOTICE_INTRO: Final = (
+    "実行器が Mac の計算（前さばき・バックテストなど）を起動する前に、手元の git で台帳の行が残って"
+    "いないかを見て、作業木を最新にする操作が、2 時間続けて失敗した知らせ（設計書 D46 の第0.13節・"
+    "D25 の第4.4節）。カードは止めず、1 歩ごとにやり直している。失敗が続く間、Mac の新しい計算は"
+    "始まらない。原因が消えれば、答えなしで進む。見る所は、実行器のログ"
+    "（runs/runner/log/launchd.out.log）と、実行用の作業木（.claude/worktrees/runner-exec）の"
+    " git の様子（ロックのファイルが残っていないかなど）。答えは要らない（実行器はこの issue の"
+    "コメントを読まない）。直ったら人間が閉じる。同じ 1 回の失敗の続きには 1 回だけ書く。開いて"
+    "いる間に別の続きが起きたら同じ issue に追記し、閉じた後なら新しい issue を作る。"
+)
+#: 時間の上限で止めた前さばきが、止める合図の後も 2 時間終わらない知らせ（決定 D46-U4）。
+SCREENING_STUCK_NOTICE_TITLE: Final = "[runner] 知らせ: 止める合図の後も終わらない前さばき"
+SCREENING_STUCK_NOTICE_INTRO: Final = (
+    "時間の上限（見積りの 2 倍）を超えた前さばき（設計書 D46）に、実行器が終わりの合図を送ったが、"
+    "2 時間たっても終わらない知らせ（D46 の第0.13節・第8.3節）。実行器は強制終了をせず、終わった"
+    "ことを確かめるまで待っている。その間、次のカードは取り出されず、Mac の枠を 1 つ使い続ける。"
+    "お願い: その処理を手で終わらせる（処理の番号は runs/runner/state/cards/<カード>.json の"
+    " procs.screening.pid）。終わると、次の 1 歩で前さばきの失敗に数えて先へ進む。答えは要らない"
+    "（実行器はこの issue のコメントを読まない）。直ったら人間が閉じる。開いている間は同じ issue に"
+    "追記し、閉じた後に新しく起きたら新しい issue を作る。成績の数値・判定の値は書かない。"
+)
+#: 台帳の行を main に入れる実行記録の PR を 2 時間送れない知らせ（決定 D46-U4）。
+EXEC_SEND_NOTICE_TITLE: Final = "[runner] 知らせ: 台帳の PR を送れない"
+EXEC_SEND_NOTICE_INTRO: Final = (
+    "試行台帳などの行を main に入れる実行記録の PR（枝 runner/exec）を、2 時間続けて送れない知らせ"
+    "（設計書 D46 の第0.13節・D25 の第6.1節。コミット・push・PR の作成などのどれかの操作が失敗して"
+    "いる）。カードは止めず、1 歩ごとに送り直している。送れるまで、Mac の新しい計算は始まらない。"
+    "見る所は、実行器のログ（runs/runner/log/launchd.out.log）。原因が消えれば、答えなしで進む。"
+    "答えは要らない（実行器はこの issue のコメントを読まない）。直ったら人間が閉じる。同じ 1 回の"
+    "失敗の続きには 1 回だけ書く。開いている間に別の続きが起きたら同じ issue に追記し、閉じた後なら"
+    "新しい issue を作る。成績の数値・判定の値は書かない。"
+)
+
+
+def step_failed_body(*, what: str, at: str) -> str:
+    """1 歩が進まない知らせの本文（時刻と失敗の種類だけ。例外の文・成績は書かない）。"""
+    return (
+        "研究の実行器の 1 歩（Mac が 5 分ごとに起こす 1 回の処理）が、最後まで進まずに終わった"
+        "知らせ（設計書 D25 の第2.4節・D46 の第0.13節）。直るまで次の 1 歩も同じ所で終わり、"
+        "カードが進まないことがある。\n\n"
+        f"- 失敗の種類: {what}\n"
+        f"- 時刻: {at}\n"
+        "- 見る所: 実行器のログ（runs/runner/log/launchd.err.log）。Mac のディスクの空きと権限、"
+        "実行用の作業木（.claude/worktrees/runner-exec）、git と GitHub への接続。\n"
+        "- お願い: 原因を直し、この issue を閉じる。開いている間は、同じ題の知らせを増やさない。\n"
+        "\n答えは要らない（実行器はこの issue のコメントを読まない）。\n"
+    )
+
+
+def since_line(*, since: str, at: str, card: str | None = None) -> str:
+    """続いている失敗・待ちの知らせの 1 行（カードの名前と時刻だけ）。"""
+    head = "" if card is None else f"カード {card}・"
+    return f"- {head}{since} から続いている・{at}"
 
 
 def screening_notice_line(*, card: str, detail: str, at: str) -> str:

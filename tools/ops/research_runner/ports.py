@@ -35,6 +35,7 @@ __all__ = [
     "Git",
     "GitHub",
     "IdeatorOutput",
+    "CommitMissing",
     "IssueGone",
     "MainCheckout",
     "MainRun",
@@ -207,6 +208,11 @@ class GitHub(Protocol):
         ...
 
 
+class CommitMissing(ToolFailure):
+    """git は動いていて、調べる相手のコミットだけが手元の履歴に無い（コミットの名前でないときを
+    含む。`Git.is_ancestor_checked`）。受け分けない呼び手には、ほかの git の失敗と同じ。"""
+
+
 class IssueGone(ToolFailure):
     """GitHub がその issue は無い（消された・移された）と答えた（後片付けの PR。止まりの issue
     なら、実行器は同じ問いを新しい issue で出し直す。人間の決定「新しい issue で問い直す
@@ -261,7 +267,15 @@ class Git(Protocol):
         """
         ...
 
-    def is_ancestor(self, ancestor: str, descendant: str) -> bool: ...
+    def is_ancestor(self, ancestor: str, descendant: str) -> bool:
+        """祖先か。**git 自体の失敗も「祖先でない」と読む。新しく使わない**（`is_ancestor_checked`
+        を使う。残る 7 か所を直す PR で消す。D46 第0.13節の「残る道」）。"""
+        ...
+
+    def is_ancestor_checked(self, ancestor: str, descendant: str) -> bool:
+        """祖先か。git 自体の失敗は `ToolFailure`（「祖先でない」と分ける。決定 D46-U27）。
+        `descendant` だけが手元の履歴に無い・コミットの名前でないときは `CommitMissing`。"""
+        ...
 
     def changed_paths(self, base: str, head: str) -> tuple[str, ...]: ...
 
