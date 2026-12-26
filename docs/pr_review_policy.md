@@ -355,8 +355,11 @@ poller の終了コード:
 | 1 | `gh` の失敗（未認証、PR 不在など） | §4.6 契機F。原因を報告して状態11 で停止（推測で進めない） |
 | 2 | timeout（`status: timeout`） | §4.6 契機F。「Codex 未応答（GitHub App 未設定の可能性）」として報告し、それ以上待たない |
 
-- **【2026-12-27 注記（ブランチ `fix/viewer-readback-poll` の軽い仮置き 3。この形のまま進める）】exit 0 の `status` は 2 つある**。`responded` はレビューの応答（契機A〜D）、`rate_limited` は届いたのが利用上限の知らせだけのとき（契機E。待たずに Claude レーンへ。§4.4）。
-  Codex が PR に 1 つ置く「まとめ」のコメント（`Codex Review Summary`。実行中・完了・失敗と書き換わる）は、どの状態でも応答に数えない。指摘・「指摘なし」・利用上限の知らせは、どれも別の投稿で届くためである。まとめのほかに何も届かなければ timeout になる。
+- **【2026-12-27 注記（ブランチ `fix/viewer-readback-poll` の軽い仮置き 3。この形のまま進める）】exit 0 の `status` は 2 つある**。`rate_limited` は、届いたのが利用上限の知らせだけのとき（契機E。待たずに Claude レーンへ。§4.4）。`responded` はそれ以外で、ふつうはレビューの応答（契機A〜D）である。
+  **`responded` でも、Codex の失敗の知らせ（`Codex Review: Something went wrong` で始まる）はレビューの応答ではない**。巡に数えず、依頼し直す。
+  次の 2 つのコメントは応答に数えず、待ち続ける。ほかに何も届かなければ timeout になる。
+  - Codex が PR に 1 つ置く「まとめ」（`Codex Review Summary`。実行中・完了・失敗と書き換わる。どの状態でも）。指摘・「指摘なし」・利用上限の知らせは、どれも別の投稿で届く。
+  - 環境の案内（`To use Codex here, [create an environment` で始まる）。`@codex` を含む別のコメントや PR の作成に付くもので、レビューの依頼への返事ではない。
 
 Claude レーン（`tools/ops/claude_review.py`）の終了コード:
 

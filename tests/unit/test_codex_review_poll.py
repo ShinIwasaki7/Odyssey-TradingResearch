@@ -54,6 +54,12 @@ LIMIT_TEXTS = (
     "[Codex usage dashboard](https://example.invalid/usage).",
 )
 
+#: Codex の環境の案内（本物の文）。レビューの依頼への返事ではない。
+ENVIRONMENT_TEXT = (
+    "To use Codex here, [create an environment for this repo]"
+    "(https://chatgpt.com/codex/cloud/settings/environments)."
+)
+
 #: login に "codex" を含むだけの別アカウント。応答として数えてはならない。
 IMPERSONATOR_PAYLOAD = [
     [
@@ -246,6 +252,51 @@ def test_waits_through_the_running_summary_until_the_review_arrives(
     assert [item["body"] for item in result["items"]] == [RECEIPT["body"]]
 
 
+def test_waits_through_the_environment_notice_until_the_review_arrives(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """依頼と返事の間に環境の案内が届いても待ち続け、返事だけを返す。"""
+    notice = _issue_comment("2026-09-18T12:00:11Z", ENVIRONMENT_TEXT)
+    payloads: dict[str, list[Any]] = {"/issues/1/comments": [[notice]]}
+    _install_fake_gh(monkeypatch, payloads)
+    waits: list[float] = []
+
+    def review_arrives(seconds: float) -> None:
+        waits.append(seconds)
+        payloads["/issues/1/comments"] = [[notice, RECEIPT]]
+
+    monkeypatch.setattr(time, "sleep", review_arrives)
+
+    exit_code = poll.main(
+        ["--pr", "1", "--since", "2026-09-18T12:00:00Z", "--repo", "owner/repo"]
+        + ["--interval", "240", "--timeout", "1200"]
+    )
+    assert exit_code == poll.EXIT_OK
+    assert waits == [240]
+
+    result = json.loads(capsys.readouterr().out)
+    assert result["status"] == "responded"
+    assert [item["body"] for item in result["items"]] == [RECEIPT["body"]]
+
+
+def test_a_usage_limit_notice_next_to_the_environment_notice_is_rate_limited(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """環境の案内が一緒に届いても、レビューの応答と取り違えない。"""
+    limited = _issue_comment("2026-09-18T12:00:31Z", LIMIT_TEXTS[0])
+    notice = _issue_comment("2026-09-18T12:00:40Z", ENVIRONMENT_TEXT)
+    _install_fake_gh(monkeypatch, {"/issues/1/comments": [[limited, notice]]})
+
+    exit_code = poll.main(
+        ["--pr", "1", "--since", "2026-09-18T12:00:00Z", "--once", "--repo", "owner/repo"]
+    )
+    assert exit_code == poll.EXIT_OK
+
+    result = json.loads(capsys.readouterr().out)
+    assert result["status"] == "rate_limited"
+    assert [item["body"] for item in result["items"]] == [LIMIT_TEXTS[0]]
+
+
 @pytest.mark.parametrize("text", LIMIT_TEXTS)
 def test_a_usage_limit_notice_has_its_own_status(
     text: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
@@ -286,11 +337,11 @@ def test_a_review_next_to_a_usage_limit_notice_is_a_response(
     assert len(result["items"]) == 2
 
 
-@pytest.mark.parametrize("body", [LIMIT_TEXTS[0], _summary("running")["body"]])
+@pytest.mark.parametrize("body", [LIMIT_TEXTS[0], ENVIRONMENT_TEXT, _summary("running")["body"]])
 def test_a_review_that_quotes_these_texts_is_still_a_response(
     body: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """まとめと利用上限の知らせは PR のコメントで届く。同じ字で始まるレビューは応答に数える。"""
+    """まとめと 2 つの知らせは PR のコメントで届く。同じ字で始まるレビューは応答に数える。"""
     review = {**REVIEWS_PAYLOAD[0][0], "body": body}
     _install_fake_gh(monkeypatch, {"/reviews": [[review]]})
 

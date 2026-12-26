@@ -5,12 +5,13 @@
 
 出力（stdout, JSON）と終了コード:
 
-- 応答あり: ``{"status": "responded", "items": [...]}`` / exit 0
+- 応答あり: ``{"status": "responded", "items": [...]}`` / exit 0（Codex の失敗の知らせもこれ）
 - 利用上限の知らせだけが届いた: ``{"status": "rate_limited", "items": [...]}`` / exit 0
 - 無応答（timeout）: ``{"status": "timeout", ...}`` / exit 2
 - `gh` の失敗: ``{"status": "error", ...}`` / exit 1
 
-Codex が PR に 1 つ置く「まとめ」のコメント（`SUMMARY_MARKER`）は応答に数えない。
+Codex が PR に 1 つ置く「まとめ」のコメント（`SUMMARY_MARKER`）と、環境の案内
+（`ENVIRONMENT_PREFIX`）は応答に数えず、待ち続ける。
 
 標準ライブラリのみを使う。レビューの方針そのものは docs/pr_review_policy.md を参照。
 """
@@ -48,6 +49,10 @@ CODEX_ACCOUNT_TYPE = "bot"
 #: 書き換えられる。指摘・「指摘なし」・利用上限の知らせは、どれも別の投稿で届く。応答に数えると、
 #: 1 巡目だけ、本物のレビューが届く前に exit 0 してしまう。どの状態のまとめも応答に数えない。
 SUMMARY_MARKER = "<!-- codex-pull-request-review-summary"
+
+#: 環境の案内の書き出し。`@codex` を含む別のコメントや PR の作成に付くもので、レビューの依頼への
+#: 返事ではない（依頼と返事の間に届くことがある）。
+ENVIRONMENT_PREFIX = "To use Codex here, [create an environment"
 
 #: 利用上限の知らせの書き出し（この後に「for code reviews」が付く形と付かない形がある）。
 RATE_LIMIT_PREFIX = "You have reached your Codex usage limits"
@@ -162,6 +167,11 @@ def is_summary_comment(channel: str, body: str) -> bool:
     return channel == "issue_comment" and body.startswith(SUMMARY_MARKER)
 
 
+def is_environment_notice(channel: str, body: str) -> bool:
+    """Codex の環境の案内か（レビューの依頼への応答ではない）。"""
+    return channel == "issue_comment" and body.startswith(ENVIRONMENT_PREFIX)
+
+
 def is_rate_limit_notice(channel: str, body: str) -> bool:
     """Codex の利用上限の知らせか（レビューの結果ではない）。"""
     return channel == "issue_comment" and body.startswith(RATE_LIMIT_PREFIX)
@@ -172,7 +182,7 @@ def collect_items(
     pr: int,
     since: datetime,
 ) -> list[dict[str, Any]]:
-    """3チャネルを横断して、`since` 以降の Codex 投稿を集める（まとめのコメントは除く）。"""
+    """3チャネルを横断して、`since` 以降の Codex 投稿を集める（まとめと環境の案内は除く）。"""
     items: list[dict[str, Any]] = []
     for channel, path_template in CHANNELS:
         for entry in fetch_channel(repo, pr, path_template):
@@ -186,7 +196,7 @@ def collect_items(
             if created_at < since:
                 continue
             body = str(entry.get("body") or "")
-            if is_summary_comment(channel, body):
+            if is_summary_comment(channel, body) or is_environment_notice(channel, body):
                 continue
             items.append(
                 {
