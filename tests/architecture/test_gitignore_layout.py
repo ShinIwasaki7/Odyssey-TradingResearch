@@ -1,4 +1,4 @@
-"""`.gitignore` のデータ配置規則の挙動検査（D01 §10.2・§13、ADR-0013、ADR-0014）。
+"""`.gitignore` のデータ配置規則と、鍵の規則の挙動検査（D01 §10.2・§13、ADR-0013、ADR-0014）。
 
 規則そのものを読むのではなく `git check-ignore` に判定させる。再包含（`!`）は
 「親ディレクトリを除外すると中身を復活できない」という順序依存があり、規則の
@@ -31,6 +31,9 @@ from pathlib import Path
 import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+
+#: 版管理の対象にする `data/` の置き場。ここに無い置き場は、丸ごと git 管理外。
+DATA_PLACES = {"raw", "snapshots", "spread_tables", "swap_discrepancy", "swap_tables"}
 
 #: git 管理外であるべきパス。原データ・snapshot 実体・実行成果物。
 IGNORED_PATHS = [
@@ -83,6 +86,29 @@ IGNORED_PATHS = [
     "data/swap_discrepancy/stray.txt",
     "data/raw/bis_cbpol/2026-12-02/WS_CBPOL_D.csv",
     "data/raw/tfx_click365/2026-12-02/2017.csv",
+    # 知らない置き場と、`data/` の直下のファイル（中身の名前が追跡するものと同じでも入れない）。
+    "data/new_place/prices.csv",
+    "data/new_place/v1/manifest.json",
+    "data/prices.csv",
+    "data/manifest.json",
+]
+
+#: 鍵・接続の情報・手元だけの設定。git 管理外であるべきパス。
+SECRET_PATHS = [
+    ".env",
+    ".env.local",
+    "tools/cloud/.env.production",
+    "odyssey.pem",
+    "tools/cloud/aws/odyssey.pem",
+    "configs/odyssey.key",
+    "id_rsa",
+    "docs/id_rsa.pub",
+    "credentials.json",
+    "configs/credentials_oanda.json",
+    ".claude/settings.local.json",
+    # 戻す規則（`!`）のある置き場の中でも入れない。
+    "docs/runs/credentials.json",
+    f"data/spread_tables/{'e' * 64}/credentials.json",
 ]
 
 #: スワップのズレの測定で追跡するファイル（値を含まない manifest と統計だけの report.json。
@@ -168,10 +194,38 @@ def _is_ignored(path: str) -> bool:
     return pattern is not None and not pattern.startswith("!")
 
 
+def _ls_files(*args: str) -> list[str]:
+    result = subprocess.run(
+        ["git", "ls-files", *args], cwd=REPO_ROOT, capture_output=True, text=True, check=True
+    )
+    return result.stdout.splitlines()
+
+
 @pytest.mark.parametrize("path", IGNORED_PATHS)
 def test_data_and_run_artifacts_are_ignored(path: str) -> None:
     """原データ・snapshot 実体・実行成果物は git 管理外（ADR-0013）。"""
     assert _is_ignored(path), f"{path} は git 管理外でなければならない"
+
+
+@pytest.mark.parametrize("path", SECRET_PATHS)
+def test_keys_and_local_settings_are_ignored(path: str) -> None:
+    assert _is_ignored(path), f"{path} は git 管理外でなければならない"
+
+
+def test_only_the_known_data_places_can_be_tracked() -> None:
+    """`data/` の下で戻す置き場は `DATA_PLACES` だけで、追跡しているファイルもその中だけにある。"""
+    rules = (REPO_ROOT / ".gitignore").read_text(encoding="utf-8").splitlines()
+    assert "/data/*" in rules
+    assert {match[1] for rule in rules if (match := re.fullmatch(r"!/data/(\w+)/", rule))} == (
+        DATA_PLACES
+    )
+    tracked = _ls_files("--", "data")
+    assert {path.split("/")[1] for path in tracked} <= DATA_PLACES
+
+
+def test_no_tracked_file_is_ignored() -> None:
+    """既に追跡しているファイルは、規則で 1 つも外れない（手元だけの除外の設定は見ない）。"""
+    assert _ls_files("--cached", "--ignored", "--exclude-per-directory=.gitignore") == []
 
 
 @pytest.mark.parametrize(
