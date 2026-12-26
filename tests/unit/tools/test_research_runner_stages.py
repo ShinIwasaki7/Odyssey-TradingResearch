@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import json
 import signal
 from pathlib import Path
 from typing import Any
@@ -12,7 +13,7 @@ from typing import Any
 import pytest
 
 from tests.fixtures.hypothesis_cards import card_bytes, card_data
-from tests.fixtures.research_runner import FINAL, REVIEW, Rig, make_rig
+from tests.fixtures.research_runner import FINAL, REVIEW, FakeGate, Rig, make_rig
 from tests.fixtures.runner_ci import final_ledger, review_ledger
 from tools.ops.hypothesis_cards.repo import ToolFailure
 from tools.ops.research_runner.ports import (
@@ -84,6 +85,58 @@ def test_the_gate_failure_rejects_the_card(rig: Rig) -> None:
     assert _phase(rig) == "C14"
     assert rig.card(CARD_ID)["outcome"] == "GATE_FAILED"
     assert rig.world.routine()[0].ci_ok, rig.world.routine()[0].ci_messages
+
+
+def _gate_events(rig: Rig) -> list[dict[str, Any]]:
+    lines = rig.paths.events_path.read_text(encoding="utf-8").splitlines()
+    return [item for item in map(json.loads, lines) if item["kind"].startswith("gate_")]
+
+
+@pytest.mark.parametrize("commits", [{}, {"1": "a" * 40, "2": ""}, {"1": "a" * 40, "2": "b" * 40}])
+def test_an_empty_prereg_record_is_named_when_the_gate_rejects(
+    rig: Rig, commits: dict[str, str]
+) -> None:
+    """控えが空で棄却したら、原因をログと出来事の記録に 1 行ずつ残す（決定 D46-U37）。棄却・数え・
+    問いは変えず、知らせの issue は出さない。空でなければ何も足さない。"""
+    _inject(rig, "C9", place="taken", prereg_commits=commits)
+    rig.gate.passed = False
+    notes = rig.step()
+    card = rig.card(CARD_ID)
+    assert card["phase"] == "C14" and card["outcome"] == "GATE_FAILED" and card["reasons"] == []
+    assert rig.state()["reject_streak"] == 1
+    empty = [version for version in (1, 2) if not commits.get(str(version))]
+    events = _gate_events(rig)
+    assert [item["kind"] for item in events] == ["gate_fail"] + ["gate_prereg_missing"] * bool(
+        empty
+    )
+    assert not empty or events[1]["versions"] == empty
+    assert sum("控えが空" in note for note in notes) == bool(empty)
+    assert not [issue for issue in rig.world.issues.values() if issue.label == "runner-notice"]
+
+
+def test_a_git_failure_in_the_gate_asks_instead_of_rejecting(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """関門の git 自体の失敗: 1 回やり直し、2 回目でカードを止めて問う（棄却しない。決定 D46-U28）。
+    「1」と答えると、関門の確かめからやり直す。"""
+    _inject(rig, "C9", place="taken")
+    before = rig.state()["reject_streak"]
+
+    def broken(self: FakeGate, inputs: Any) -> Any:
+        raise ToolFailure("git merge-base が失敗した: 人工の文")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(FakeGate, "check", broken)
+        rig.step()
+        assert _phase(rig) == "C9" and rig.card(CARD_ID)["reasons"] == []
+        rig.step()
+    card = rig.card(CARD_ID)
+    assert card["phase"] == "C13" and card["return_phase"] == "C9" and card["outcome"] is None
+    assert [item["reason"] for item in card["reasons"]] == ["TOOL_FAILURE"]
+    assert rig.state()["reject_streak"] == before
+    rig.world.answer(rig.world.issue_for("TOOL_FAILURE").number, "1")
+    rig.step()
+    assert _phase(rig) != "C13" and rig.gate.calls >= 1
 
 
 def test_the_verifier_rewrites_once_then_rejects(rig: Rig) -> None:

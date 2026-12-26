@@ -27,6 +27,9 @@ EVENT_KINDS: Final = frozenset(
         "run_paused",
         "gate_pass",
         "gate_fail",
+        # 関門の不合格の原因が、事前登録のコミットの控えの空だった（カードの識別子と版だけ。
+        # `gate_fail` に足して書く。件数に数えない。決定 D46-U37）。
+        "gate_prereg_missing",
         "entrance_pass",
         "entrance_fail",
         "review_advance",

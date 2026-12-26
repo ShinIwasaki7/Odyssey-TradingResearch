@@ -25,6 +25,7 @@ from tests.fixtures.research_runner import (
     QUEUE,
     RAW,
     TRIAL,
+    FakeGit,
     Rig,
     _inject,
     make_rig,
@@ -33,6 +34,7 @@ from tests.fixtures.research_runner import (
 from tests.fixtures.research_store import BUCKET, MemoryS3, memory_store
 from tests.fixtures.runner_ci import review_ledger, trial_ledger
 from tools.ops.hypothesis_cards.generate import experiment_path
+from tools.ops.hypothesis_cards.repo import ToolFailure
 from tools.ops.research_runner.bundle import REVIEW_LEDGER
 from tools.ops.research_runner.cloud import (
     CloudUnavailable,
@@ -361,6 +363,32 @@ def test_an_aws_run_launches_one_machine_and_comes_back_through_the_ledger(
     assert world.rig.card(CARD_ID)["executions"]["1"]["execution"] == 1
     # S3 の台帳の新しい行が実行用の作業木に写った（D37 §5.4.3）
     assert (world.rig.world.exec_dir / TRIAL).read_bytes() == trial_ledger(2)
+
+
+def test_an_ancestor_check_failure_stops_only_the_aws_card(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """AWS の本番の起動の前に「祖先か」を見る git が失敗: 1 回やり直し、2 回目でカードを止めて問う
+    （AWS の起動の道具の失敗と同じ。決定 D46-U24）。答えの後は起動する。"""
+    world = _aws_world(tmp_path)
+
+    def broken(self: FakeGit, first: str, second: str) -> bool:
+        raise ToolFailure("git merge-base が失敗した: 人工の文")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(FakeGit, "is_ancestor_checked", broken)
+        for _ in range(8):
+            world.rig.step()
+            if world.rig.state()["cards"] and world.phase() == "C13":
+                break
+        assert world.phase() == "C13" and world.reasons() == ["TOOL_FAILURE"]
+        assert world.rig.card(CARD_ID)["return_phase"] == "C3"
+        assert world.machines.launched == [] and world.rig.state()["waiting_since"] == {}
+        assert world.rig.state()["reasons"] == []
+    world.rig.world.answer(world.rig.world.issue_for("TOOL_FAILURE").number, "1")
+    for _ in range(2):
+        world.rig.step()
+    assert world.phase() == "C4" and len(world.machines.launched) == 1
 
 
 def test_mac_slots_and_memory_do_not_hold_back_an_aws_run(tmp_path: Path) -> None:
@@ -959,6 +987,31 @@ def _review_world(tmp_path: Path) -> tuple[AwsWorld, str]:
     job = f"{CARD_ID}-review-v2-a1"
     assert _launched_jobs(world) == [job]
     return world, job
+
+
+def test_an_ancestor_check_failure_before_an_aws_review_stops_only_that_card(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """AWS の審査の起動の前に「祖先か」を見る git が失敗: 本番の起動と同じに 1 回やり直し、2 回目で
+    カードを止めて問う（決定 D46-U32）。答えの後は審査を起こす。"""
+    world = _aws_card(tmp_path, "C10", reservations=["review"], checks={"gate_passed": True})
+    world.rig.world.put_on_main({"docs/artificial.md": b"x"})  # 作業木を最新にする確かめを通す
+
+    def broken(self: FakeGit, first: str, second: str) -> bool:
+        raise ToolFailure("git merge-base が失敗した: 人工の文")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(FakeGit, "is_ancestor_checked", broken)
+        world.rig.step()
+        assert world.phase() == "C10" and world.reasons() == []
+        world.rig.step()
+        assert world.phase() == "C13" and world.reasons() == ["TOOL_FAILURE"]
+        assert world.rig.card(CARD_ID)["return_phase"] == "C10" and _launched_jobs(world) == []
+        assert world.rig.state()["waiting_since"] == {} and world.rig.state()["reasons"] == []
+    world.rig.world.answer(world.rig.world.issue_for("TOOL_FAILURE").number, "1")
+    for _ in range(2):
+        world.rig.step()
+    assert _launched_jobs(world) == [f"{CARD_ID}-review-v2-a1"]
 
 
 def test_a_timed_out_review_stops_without_an_automatic_retry(tmp_path: Path) -> None:

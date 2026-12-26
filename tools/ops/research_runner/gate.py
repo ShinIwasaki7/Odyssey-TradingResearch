@@ -5,6 +5,8 @@ D22 の関門 X1〜X3・X5 の形のうち、見た成績の範囲の項目を�
 
 1. 全版の事前登録の merge のコミットが、その版の記録票の `git_commit` の祖先で、`git_dirty` が偽。
    読むのは実行器の状態の merge のコミットと、記録票 `experiment_manifest.json` の 2 つの項目だけ。
+   git 自体が失敗したときは不合格にせず `ToolFailure`（決定 D46-U25・D46-U28。
+   事前登録のコミットの側が手元の履歴に無いときも同じ。決定 D46-U33）。
 2. 台帳に全版の開始と結末の行があり、改善の版の系譜が前の版を指し、変更の種類が 1 つで、理由の
    文のダイジェストがある。読むのは試行台帳の行の種類と系譜の識別子だけ
    （`ledger_rows.lineage_of_execution`）。
@@ -35,7 +37,12 @@ from tools.ops.hypothesis_cards.repo import RepoView
 from tools.ops.research_runner.bundle import TRIAL_LEDGER as TRIAL_LEDGER
 from tools.ops.research_runner.commands import unlisted_command
 from tools.ops.research_runner.ledger_rows import lineage_of_execution
-from tools.ops.research_runner.ports import CommandNotAllowed, GateInputs, GateResult
+from tools.ops.research_runner.ports import (
+    CommandNotAllowed,
+    CommitMissing,
+    GateInputs,
+    GateResult,
+)
 from tools.ops.research_runner.store import (
     LocalStore,
     StoreUnavailable,
@@ -95,6 +102,7 @@ class LocalGate:
     repo: Path
     exec_worktree: Path
     view: Callable[[], RepoView]
+    #: `Git.is_ancestor_checked`（git 自体の失敗は `ToolFailure`）。
     is_ancestor: Callable[[str, str], bool]
     #: レポートの作り直しを走らせるコマンドの頭。
     odyssey: tuple[str, ...] = ODYSSEY
@@ -165,7 +173,12 @@ class LocalGate:
         commit, dirty = data.get("git_commit"), data.get("git_dirty")
         if not isinstance(commit, str) or not commit or dirty is not False:
             return False
-        return self.is_ancestor(prereg, commit)
+        try:
+            return self.is_ancestor(prereg, commit)
+        except CommitMissing:
+            # git は動いていて、記録票のコミットだけが手元の履歴に無い: 今までどおり、読めない・
+            # 無い物として不合格（決定 D46-U29）。
+            return False
 
     def _item2(self, inputs: GateInputs, ledger: bytes | None) -> bool:
         previous: tuple[str, int] | None = None

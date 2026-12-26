@@ -42,6 +42,7 @@ ADDED_GLOBAL_FIELDS = (
     "notice_issue",
     "merge_stalled_prs",
     "main_ci",
+    "waiting_since",
 )
 ADDED_REASON_FIELDS = ("hold", "variant")
 #: カードの状態に後で足された項目（前さばきの記録。D46 実装 PR 4）。

@@ -423,6 +423,9 @@ class FakeGit:
             return False
         return ancestor in self.world.ancestors(descendant)
 
+    def is_ancestor_checked(self, ancestor: str, descendant: str) -> bool:
+        return self.is_ancestor(ancestor, descendant)
+
     def changed_paths(self, base: str, head: str) -> tuple[str, ...]:
         return tuple(
             change.path for change in _changes(self.world.files(base), self.world.files(head))

@@ -303,6 +303,10 @@ class GlobalState:
     #: 原因の実行）・`noted`（落ちの知らせに書き終えた実行の番号）・`wait_issue`（長い待ちの知らせの
     #: issue。閉じられるまで持つ）。空なら、まだ 1 度も読んでいない（merge は頼まない）。
     main_ci: dict[str, Any] = field(default_factory=dict)
+    #: 失敗・待ちの種類 → 続き始めた時刻（D46 第0.13節の決定 D46-U3・D46-U4）: `launch_git`
+    #: （起動の前の git の操作の失敗）・`exec_send`（台帳の PR を送れない）。成功したら外す。
+    #: 前さばきの「止める合図の後も終わらない」の時刻は、カードの `screening` の `stopping_since`。
+    waiting_since: dict[str, str] = field(default_factory=dict)
 
     @property
     def phase(self) -> GlobalPhase:
