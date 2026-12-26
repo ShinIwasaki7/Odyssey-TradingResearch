@@ -60,6 +60,7 @@ __all__ = [
     "PublicationKind",
     "Publication",
     "ScheduledBoundary",
+    "allowed_coverage",
     "bar_event_times",
     "build_feed",
     "build_publication_log",
@@ -299,7 +300,7 @@ def _extended_by_unrecorded_ends(
     return Interval(start=start, end=end)
 
 
-def _allowed_coverage(
+def allowed_coverage(
     snapshot: ReadableSnapshot,
     allowed_partitions: frozenset[PartitionId],
     boundaries: AccessBoundaries = INITIAL_ACCESS_BOUNDARIES,
@@ -313,7 +314,8 @@ def _allowed_coverage(
     MT5 経路（D03 §15.6 の 4）では、作られた足の範囲の外にも snapshot の範囲の中の無記録の足
     （作られない足）がありうるので、partition ごとに、取得済みで無記録と確認でき閲覧が許可された
     端まで覆いを広げる（`_extended_by_unrecorded_ends`。D12-113）。`boundaries` は受入れで
-    partition を分けたときと同じアクセス分類の境界。
+    partition を分けたときと同じアクセス分類の境界。as-of ビューも、公開前の無記録の足が読むことを
+    許した期間の中かをこの計算で決める（`AsOfView`。D03 §6.1・§15.7）。
     """
     by_series: dict[SeriesId, list[Interval]] = {}
     for partition_id in allowed_partitions:
@@ -359,7 +361,7 @@ def _require_run_interval_inside_allowed(
     区間を封印期間に取れば、封印期間の判断が動き出す。区間の検査は構築時に行い、通らない
     要求は `HoldoutAccessViolation`（構造エラー）で止める（D03 §6.1）。
     """
-    coverage = _allowed_coverage(snapshot, allowed_partitions, boundaries, final_sources)
+    coverage = allowed_coverage(snapshot, allowed_partitions, boundaries, final_sources)
     if not coverage:
         raise HoldoutAccessViolation(
             "no partition was granted to this feed; there is no period it may cover (D03 §6.1)"

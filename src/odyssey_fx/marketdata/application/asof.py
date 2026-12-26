@@ -30,6 +30,7 @@ from odyssey_fx.common.money import Price
 from odyssey_fx.common.reason import MissingInputReason
 from odyssey_fx.common.time import Interval, UtcTime
 from odyssey_fx.marketdata.application.mt5_observation import Mt5Observation
+from odyssey_fx.marketdata.application.publication import allowed_coverage
 from odyssey_fx.marketdata.application.snapshot_access import (
     FinalSources,
     PartitionedBars,
@@ -37,6 +38,7 @@ from odyssey_fx.marketdata.application.snapshot_access import (
     readable_surface,
     require_readable_snapshot,
 )
+from odyssey_fx.marketdata.domain.access import INITIAL_ACCESS_BOUNDARIES, AccessBoundaries
 from odyssey_fx.marketdata.domain.bar import Bar, BarKey
 from odyssey_fx.marketdata.domain.calendar import TradingCalendar
 from odyssey_fx.marketdata.domain.errors import MarketDataValueError
@@ -176,6 +178,9 @@ class AsOfView:
     #: の 4、要決定 R2-3 (a)）。研究履歴の partition は `snapshot` から、並びの partition は
     #: ここから読む。`None`（既定）なら封印の区分の partition は許可集合に入らない。
     final_sources: FinalSources | None = None
+    #: 受入れが partition を分けたときのアクセス分類の境界。公開フィードの `access_boundaries` と
+    #: 同じ物（既定も同じ）で、読むことを許した期間を決めるのに使う（D12-113）。
+    access_boundaries: AccessBoundaries = INITIAL_ACCESS_BOUNDARIES
     _recorded_at: Mapping[BarKey, UtcTime] = field(
         init=False, repr=False, compare=False, default_factory=dict
     )
@@ -184,6 +189,9 @@ class AsOfView:
         init=False, repr=False, compare=False, default_factory=dict
     )
     _no_record: Mapping[SeriesId, frozenset[UtcTime]] = field(
+        init=False, repr=False, compare=False, default_factory=dict
+    )
+    _coverage: dict[SeriesId, tuple[Interval, ...]] = field(
         init=False, repr=False, compare=False, default_factory=dict
     )
 
@@ -296,6 +304,29 @@ class AsOfView:
             return False
         return self._schedule(series).scheduled_at(interval.end) <= at
 
+    def _require_permitted(self, series: SeriesId, bar_start: UtcTime) -> None:
+        """公開前の無記録の足が、読むことを許した期間の外なら、範囲の検査で止める（D03 §6.1）。
+
+        期間は公開フィードと同じ計算で決め、最初に要るときに 1 度だけ求める。足の所属は `bar_end` で
+        決まる（D03 §3.8）ので足の終わりまで見る（期間の境目ちょうどに終わる足は外）。
+        """
+        if not self._coverage:
+            self._coverage.update(
+                allowed_coverage(
+                    self.snapshot,
+                    self.allowed_partitions,
+                    self.access_boundaries,
+                    self.final_sources,
+                )
+            )
+        schedule = self._schedule(series)
+        bar = schedule.timeframe_def.expected_interval(schedule.calendar, bar_start)
+        spans = self._coverage.get(series, ())
+        if bar is None or not any(
+            span.start <= bar.start and bar.end <= span.end for span in spans
+        ):
+            self._bars().require_covered(series, bar_start)
+
     def _series_visibility(self, series: SeriesId) -> _SeriesVisibility:
         """系列の足と利用可能時刻の索引（系列ごとに初回の読み取りで1度だけ作る）。
 
@@ -372,10 +403,11 @@ class AsOfView:
         _require_utc(at, "bar")
         _require_utc(bar_start, "bar")
         if self._is_no_record(series, bar_start):
+            self._bars().require_series(series)
             if self._scheduled_end_passed(series, bar_start, at):
                 return MissingInput(MissingInputReason.WARMUP_INSUFFICIENT)
             # まだ公開されていない無記録の足は、未公開の足と同じ答え（未来を読まない。D03 §15.7）。
-            self._bars().require_series(series)
+            self._require_permitted(series, bar_start)
             return MissingInput(MissingInputReason.INPUT_MISSING_OR_INVALID)
         self._bars().require_covered(series, bar_start)
         found = self._first_visible(series, bar_start, at)
@@ -519,6 +551,7 @@ class AsOfView:
                         # その足より古い足へ遡って返さない（D03 §15.7）。
                         return MissingInput(MissingInputReason.WARMUP_INSUFFICIENT)
                     # まだ公開されていない無記録の足は、未公開の足と同じく 1 本手前へ進む。
+                    self._require_permitted(series, interval.start)
                 else:
                     bars_view.require_covered(series, interval.start)
                     found = visibility.last_visible(interval.start, at)

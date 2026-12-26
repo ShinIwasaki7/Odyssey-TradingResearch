@@ -177,6 +177,7 @@ def run_mt5(
         allowed_partitions=allowed,
         schedules=schedules,
         partition_bars=partition_bars,
+        access_boundaries=BOUNDARIES,
     )
     runtime = StrategyEvaluator(
         compiled=compiled,

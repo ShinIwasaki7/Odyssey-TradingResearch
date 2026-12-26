@@ -500,34 +500,60 @@ def test_the_unrecorded_tail_is_cut_at_the_permitted_period(tmp_path: Path) -> N
         )
 
 
-@pytest.fixture(scope="module")
-def tails(
-    tmp_path_factory: pytest.TempPathFactory,
-) -> dict[bool, tuple[PendingSnapshot, ReadableSnapshot]]:
-    """末尾（2026-01-30 の 12:00Z から）に記録がある世界（`True`）と無い世界（`False`）。"""
+#: 研究履歴の終わりが末尾の途中（15:00Z）にある境界。足の所属は終わりの時刻で決まるので、
+#: 14:00Z に始まり 15:00Z ちょうどに終わる 1 時間足から後ろが封印の期間になる。
+CUT = AccessBoundaries(
+    research_until=_t("2026-01-30T15:00:00Z"), holdout_until=_t("2027-01-01T00:00:00Z")
+)
+#: 末尾に記録がある世界（`True`）と無い世界（`False`）。違うのは 2026-01-30 の 12:00Z からだけ。
+Worlds = dict[bool, tuple[PendingSnapshot, ReadableSnapshot]]
+
+
+def _worlds(factory: pytest.TempPathFactory, boundaries: AccessBoundaries) -> Worlds:
     return {
-        recorded: _tail_snapshot(tmp_path_factory.mktemp("tail"), recorded=recorded)
+        recorded: _tail_snapshot(factory.mktemp("tail"), boundaries, recorded=recorded)
         for recorded in (True, False)
     }
 
 
+@pytest.fixture(scope="module")
+def tails(tmp_path_factory: pytest.TempPathFactory) -> Worlds:
+    """2 つの世界。末尾まで全部が研究履歴。"""
+    return _worlds(tmp_path_factory, m5.BOUNDARIES)
+
+
+@pytest.fixture(scope="module")
+def cut_tails(tmp_path_factory: pytest.TempPathFactory) -> Worlds:
+    """2 つの世界。末尾の途中（`CUT`）から後ろは封印の期間。"""
+    return _worlds(tmp_path_factory, CUT)
+
+
 def _tail_view(
-    pending: PendingSnapshot, snapshot: ReadableSnapshot, *, without: SeriesId | None = None
+    pending: PendingSnapshot,
+    snapshot: ReadableSnapshot,
+    *,
+    boundaries: AccessBoundaries = m5.BOUNDARIES,
+    without: SeriesId | None = None,
 ) -> AsOfView:
-    """1 時間足の公開が足の終わりの 3 時間後（足の長さより遅い）のビュー。"""
+    """研究履歴だけを許したビュー。1 時間足の公開は足の終わりの 3 時間後（足の長さより遅い）。"""
     schedules = _schedules(snapshot)
     schedules[HOURLY] = replace(schedules[HOURLY], normal_publication_delay=timedelta(hours=3))
-    granted = {key: bars for key, bars in pending.partition_bars.items() if key.series != without}
+    granted = {
+        key: bars
+        for key, bars in pending.partition_bars.items()
+        if key.access_class is AccessClass.RESEARCH_HISTORY and key.series != without
+    }
     return AsOfView(
         snapshot=snapshot,
         allowed_partitions=frozenset(granted),
         schedules=schedules,
         partition_bars=granted,
+        access_boundaries=boundaries,
     )
 
 
 def test_an_unpublished_no_record_bar_at_the_tail_reads_like_an_unpublished_bar(
-    tails: dict[bool, tuple[PendingSnapshot, ReadableSnapshot]],
+    tails: Worlds,
 ) -> None:
     """D03 §15.7: 予定の公開時刻より前の無記録の足は、まだ公開されていない足と同じに扱う。
 
@@ -563,62 +589,114 @@ def test_an_unpublished_no_record_bar_at_the_tail_reads_like_an_unpublished_bar(
     assert found == warmup
 
 
-def test_an_unrecorded_tail_cannot_be_told_apart_before_its_publication(
-    tails: dict[bool, tuple[PendingSnapshot, ReadableSnapshot]],
-) -> None:
+TAIL_STARTS = tuple(_t(f"2026-01-30T{hour:02d}:00:00Z") for hour in range(8, 22))
+TAIL_WINDOWS = (BarsWindow(1), BarsWindow(4), AsOfDurationWindow(timedelta(hours=5)))
+#: 12:00Z の足の予定の公開時刻。2 つの世界で違う足のうち、最も早く公開される時刻。
+TAIL_PUBLISHED = _t("2026-01-30T16:00:00Z")
+BEYOND = _t("2026-02-02T01:00:00Z")  # どちらの世界でも読める範囲の外
+
+
+def _answers(reads: Sequence[Callable[[], object]]) -> list[object]:
+    """読み取りの答え（構造エラーなら、その種類）。"""
+    out: list[object] = []
+    for read in reads:
+        try:
+            out.append(read())
+        except (HoldoutAccessViolation, MarketDataValueError) as error:
+            out.append(type(error))
+    return out
+
+
+def _single_bar_answers(view: AsOfView, at: UtcTime) -> list[object]:
+    """足を 1 本指定する読み取り（`bar`）と、1 本手前へさかのぼる読み取り
+    （`previous_available`）の答え。"""
+    reads: list[Callable[[], object]] = []
+    for start in (*TAIL_STARTS, BEYOND):
+        reads.append(partial(view.bar, HOURLY, start, at))
+        for window in TAIL_WINDOWS:
+            reads.append(partial(view.previous_available, HOURLY, start, at, max_lookback=window))
+    return _answers(reads)
+
+
+def _window_answers(view: AsOfView, at: UtcTime) -> list[object]:
+    """最新足の読み取りと、履歴の窓の読み取りの答え。"""
+    reads: list[Callable[[], object]] = [partial(view.latest_available, HOURLY, at)]
+    for window in TAIL_WINDOWS:
+        for offset in (0, 2):
+            reads.append(partial(view.history, HOURLY, window, at, end_offset_bars=offset))
+        for start in (*TAIL_STARTS, BEYOND):
+            reads.append(partial(view.history_ending_at, HOURLY, window, start, at))
+    return _answers(reads)
+
+
+def _moments_before_publication() -> tuple[UtcTime, ...]:
+    """09:00Z から 30 分ごとと、最初の公開の直前。"""
+    first = _t("2026-01-30T09:00:00Z")
+    return (
+        *(first + timedelta(minutes=30) * step for step in range(14)),
+        TAIL_PUBLISHED - timedelta(microseconds=1),
+    )
+
+
+def test_an_unrecorded_tail_cannot_be_told_apart_before_its_publication(tails: Worlds) -> None:
     """先読みが無いこと（D03 §6.2・§15.7）: 末尾に記録がある世界と無い世界を比べる。
 
-    12:00Z までは同じデータなので、12:00Z の足の予定の公開時刻（16:00Z）より前は、どの読み取りの
-    答えも（構造エラーになる読み取りも含めて）2 つの世界で同じになる。違いが出るのは公開の後だけ。
+    12:00Z までは同じデータなので、12:00Z の足の予定の公開時刻（16:00Z）より前は、末尾まで全部を
+    許したビューなら、どの読み取りの答えも（構造エラーになる物も含めて）2 つの世界で同じになる。
+    違いが出るのは公開の後だけ。
     """
     views = [_tail_view(*tails[True]), _tail_view(*tails[False])]
-    starts = [_t(f"2026-01-30T{hour:02d}:00:00Z") for hour in range(8, 22)]
-    outside = _t("2026-02-02T01:00:00Z")  # どちらの世界でも読める範囲の外
-    windows = (BarsWindow(1), BarsWindow(4), AsOfDurationWindow(timedelta(hours=5)))
-
-    def answer(read: Callable[[], object]) -> object:
-        try:
-            return read()
-        except (HoldoutAccessViolation, MarketDataValueError) as error:
-            return type(error)
-
-    def answers(view: AsOfView, at: UtcTime) -> list[object]:
-        reads: list[Callable[[], object]] = [partial(view.latest_available, HOURLY, at)]
-        for start in (*starts, outside):
-            reads.append(partial(view.bar, HOURLY, start, at))
-            for window in windows:
-                reads.append(
-                    partial(view.previous_available, HOURLY, start, at, max_lookback=window)
-                )
-                reads.append(partial(view.history_ending_at, HOURLY, window, start, at))
-        for window in windows:
-            for offset in (0, 2):
-                reads.append(partial(view.history, HOURLY, window, at, end_offset_bars=offset))
-        return [answer(read) for read in reads]
-
-    published = _t("2026-01-30T16:00:00Z")
-    at = _t("2026-01-30T09:00:00Z")
-    while at < published:
-        assert answers(views[0], at) == answers(views[1], at), at
-        at = at + timedelta(minutes=30)
-    last = published - timedelta(microseconds=1)
-    assert answers(views[0], last) == answers(views[1], last)
-    assert answers(views[0], published) != answers(views[1], published)
+    for at in _moments_before_publication():
+        assert _single_bar_answers(views[0], at) == _single_bar_answers(views[1], at), at
+        assert _window_answers(views[0], at) == _window_answers(views[1], at), at
+    after = [_single_bar_answers(view, TAIL_PUBLISHED) for view in views]
+    assert after[0] != after[1]
     for view in views:  # 範囲の外の足は、今までどおり構造エラーで止める
         with pytest.raises(HoldoutAccessViolation):
-            view.bar(HOURLY, outside, last)
+            view.bar(HOURLY, BEYOND, _moments_before_publication()[-1])
 
 
-def test_an_unpublished_no_record_bar_of_a_series_that_is_not_allowed_still_stops(
-    tails: dict[bool, tuple[PendingSnapshot, ReadableSnapshot]],
+def test_an_unpublished_no_record_bar_outside_the_permitted_period_still_stops(
+    cut_tails: Worlds,
 ) -> None:
-    """許可していない系列は、無記録の足でも読ませない（D03 §6.1。`history` と同じ）。"""
+    """D03 §6.1・§15.6（D12-113）: 許した期間の外の足は、公開前の無記録の足でも読ませない。
+
+    研究履歴だけを許したビューで、足の終わりが境目（15:00Z）以後の足は、`bar` でも、
+    `previous_available` がそこを通るときも、範囲の違反で止まる。期間の中の足（12:00Z・13:00Z）は
+    まだ公開されていない足と同じ答え。末尾に記録がある世界と無い世界で、公開の前の答えは同じ。
+    """
+    views = [_tail_view(*cut_tails[recorded], boundaries=CUT) for recorded in (True, False)]
+    at = _t("2026-01-30T15:30:00Z")
+    for view in views:
+        for hour in (12, 13):
+            assert view.bar(HOURLY, _t(f"2026-01-30T{hour}:00:00Z"), at) == MissingInput(
+                MissingInputReason.INPUT_MISSING_OR_INVALID
+            )
+        found = view.previous_available(
+            HOURLY, _t("2026-01-30T14:00:00Z"), at, max_lookback=BarsWindow(5)
+        )
+        assert isinstance(found, Bar) and found.bar_start == _t("2026-01-30T11:00:00Z")
+        for hour in (14, 15, 19):
+            start = _t(f"2026-01-30T{hour}:00:00Z")
+            with pytest.raises(HoldoutAccessViolation):
+                view.bar(HOURLY, start, at)
+            with pytest.raises(HoldoutAccessViolation):
+                view.previous_available(
+                    HOURLY, start + timedelta(hours=1), at, max_lookback=BarsWindow(5)
+                )
+    for at in _moments_before_publication():
+        assert _single_bar_answers(views[0], at) == _single_bar_answers(views[1], at), at
+
+
+def test_a_no_record_bar_of_a_series_that_is_not_allowed_still_stops(tails: Worlds) -> None:
+    """許可していない系列は、無記録の足でも、公開の前も後も読ませない（D03 §6.1）。"""
     view = _tail_view(*tails[False], without=HOURLY)
-    at, start = _t("2026-01-30T15:30:00Z"), _t("2026-01-30T14:00:00Z")
-    with pytest.raises(HoldoutAccessViolation):
-        view.bar(HOURLY, start, at)
-    with pytest.raises(HoldoutAccessViolation):
-        view.previous_available(HOURLY, start, at, max_lookback=BarsWindow(5))
+    start = _t("2026-01-30T14:00:00Z")
+    for at in (_t("2026-01-30T15:30:00Z"), _t("2026-01-30T18:00:00Z")):  # 公開は 18:00Z
+        with pytest.raises(HoldoutAccessViolation):
+            view.bar(HOURLY, start, at)
+        with pytest.raises(HoldoutAccessViolation):
+            view.previous_available(HOURLY, start, at, max_lookback=BarsWindow(5))
 
 
 _SPECS = (
