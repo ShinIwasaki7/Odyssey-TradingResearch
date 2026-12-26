@@ -649,10 +649,9 @@ def _rerun_world(
         if args[:2] == ("pr", "view"):
             return json.dumps({"headRefName": "runner/prereg-h-20261120-card-v1"})
         branch = "runner/prereg-h-20261120-card-v1"
-        path = f"repos/{{owner}}/{{repo}}/actions/runs?branch={branch}&per_page=100"
-        assert args == ("api", "--paginate", "--slurp", path)
-        # ページごとの応答の並び（`--slurp`）。
-        return json.dumps([{"workflow_runs": runs[:3]}, {"workflow_runs": runs[3:]}])
+        query = f"branch={branch}&actor={{owner}}&per_page=100"
+        assert args == ("api", f"repos/{{owner}}/{{repo}}/actions/runs?{query}")
+        return json.dumps({"workflow_runs": runs})
 
     def fake_run(
         args: list[str], *, cwd: Path | None = None, **_: object
@@ -763,6 +762,10 @@ def test_pr_status_reads_the_newest_run_of_each_check(
         "isCrossRepository": False,
         "mergeCommit": None,
         "closedAt": None,
+        "headRefOid": "c" * 40,
+        "headRefName": "runner/prereg-h-20261120-card-v1",
+        "autoMergeRequest": None,
+        "mergeStateStatus": "CLEAN",
         "statusCheckRollup": [
             _ledger("2026-11-25T10:35:35Z", "CANCELLED"),
             _ledger("2026-11-25T10:35:42Z", "SUCCESS"),

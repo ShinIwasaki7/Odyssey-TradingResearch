@@ -42,7 +42,12 @@ from tools.ops.research_runner.adapters import (
 )
 from tools.ops.research_runner.cloud import LedgerSource
 from tools.ops.research_runner.compute import COMPUTE_PATH
-from tools.ops.research_runner.github_rows import own_pulls, owner_comments, owner_issues
+from tools.ops.research_runner.github_rows import (
+    own_pulls,
+    owner_comments,
+    owner_issues,
+    recent_own_runs,
+)
 from tools.ops.research_runner.intake import INTAKE_PATH
 from tools.ops.research_runner.ports import (
     Binding,
@@ -132,13 +137,15 @@ class FakePr:
     #: フォーク（ほかのリポジトリ）の枝か・向き先の枝。
     fork: bool = False
     target: str = "main"
+    #: 枝の名前で引いた検査の実行の、枝のあるリポジトリの番号（1 がこのリポジトリ。新しい順）。
+    run_repositories: tuple[int, ...] = (1,)
 
     def row(self) -> dict[str, Any]:
         """GitHub の PR の一覧の 1 行（実行器が読む欄だけ）。"""
         return {
             "number": self.number,
-            "head": {"repo": {"id": 2 if self.fork else 1}},
-            "base": {"repo": {"id": 1}},
+            "head": {"ref": self.branch, "repo": {"id": 2 if self.fork else 1}},
+            "base": {"ref": self.target, "repo": {"id": 1}},
         }
 
 
@@ -570,7 +577,7 @@ class FakeGitHub:
             for pr in world.prs.values()
             if (pr.branch, pr.target, pr.state) == (branch, "main", PrState.OPEN)
         ]
-        existing = own_pulls(pr.row() for pr in opened)
+        existing = own_pulls((pr.row() for pr in opened), branch)
         if existing:
             return existing[0]
         # GitHub は、同じ枝から同じ向き先の 2 本目と、main に無いコミットを持たない枝を断る。
@@ -653,6 +660,9 @@ class FakeGitHub:
 
     def rerun_checks(self, number: int) -> None:
         pr = self.world.prs[number]
+        here = {"id": 1}
+        rows = [{"head_repository": {"id": one}, "repository": here} for one in pr.run_repositories]
+        recent_own_runs(rows)  # 1 本も無ければ道具の失敗
         pr.reruns += 1
         if pr.forced_fail:
             pr.forced_fail -= 1

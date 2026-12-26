@@ -26,7 +26,7 @@ import sys
 import tarfile
 import tempfile
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import Enum
@@ -98,6 +98,8 @@ _OWNED_BRANCHES: Final = ("runner/", "candidate-fix/")
 _CODE_ROOT: Final = Path(__file__).resolve().parents[3]
 _PR_URL: Final = re.compile(r"/pull/([0-9]+)\s*$")
 _ISSUE_URL: Final = re.compile(r"/issues/([0-9]+)\s*$")
+#: JSON の逆スラッシュと、その次の 1 文字（必ず組で読む）。
+_ESCAPE: Final = re.compile(r"\\(.)", re.DOTALL)
 
 
 class SystemClock:
@@ -131,6 +133,18 @@ def _ok(completed: subprocess.CompletedProcess[bytes], what: str) -> str:
     if completed.returncode != 0:
         raise ToolFailure(f"{what} が失敗した: {completed.stderr.decode(errors='replace').strip()}")
     return completed.stdout.decode("utf-8").strip()
+
+
+def _read[T](what: str, call: Callable[[], str], choose: Callable[[Any], T]) -> T:
+    """`gh` の応答（`call` が返す JSON）から、要る物を `choose` で選ぶ。読めない応答と、欄の欠けた
+    応答は `ToolFailure`。"""
+    try:
+        # `gh` が制御文字を置き換えた応答には、JSON に無い書き方 `\^` が混ざることがある。読む前に
+        # 直す。
+        text = _ESCAPE.sub(lambda pair: r"\\^" if pair[1] == "^" else pair[0], call())
+        return choose(json.loads(text))
+    except (ValueError, KeyError, TypeError, AttributeError) as exc:
+        raise ToolFailure(f"{what}の形が違う: {type(exc).__name__}: {exc}") from exc
 
 
 @dataclass(frozen=True, slots=True)
@@ -631,6 +645,27 @@ def issue_gone(completed: subprocess.CompletedProcess[bytes], repository_url: st
     return str(found["repository_url"]).rstrip("/").lower() != repository_url.rstrip("/").lower()
 
 
+def _pull_status(number: int, data: Mapping[str, Any]) -> PullStatus:
+    """PR の様子（`gh pr view --json` の応答）。このリポジトリの枝の PR でなければ
+    `ToolFailure`。"""
+    if data["isCrossRepository"] is not False:
+        raise ToolFailure(f"PR #{number} は、このリポジトリの枝の PR ではない")
+    rollup = data["statusCheckRollup"] or []
+    merge = data["mergeCommit"] or {}
+    closed = data["closedAt"]
+    return PullStatus(
+        state=PrState(str(data["state"])),
+        checks=checks_from_rollup(rollup),
+        merge_commit=merge.get("oid") if isinstance(merge, dict) else None,
+        closed_at=str(closed).replace(".000", "") if closed else None,
+        head=str(data["headRefOid"]) if data["headRefOid"] else None,
+        branch=str(data["headRefName"]) if data["headRefName"] else None,
+        required=required_checks_from_rollup(rollup),
+        auto_merge=bool(data["autoMergeRequest"]),
+        merge_state=str(data["mergeStateStatus"]) if data["mergeStateStatus"] else None,
+    )
+
+
 def _main_run(item: Mapping[str, Any]) -> MainRun:
     """実行の一覧の 1 行。欄が欠けている・空なら `KeyError`・`ValueError`（読めない一覧として扱う。
     終わったのに結論が空の行も、合格とも落ちとも読まない）。"""
@@ -665,7 +700,11 @@ class GhGitHub:
 
     def create_pr(self, *, branch: str, title: str, body: str) -> int:
         path = f"repos/{{owner}}/{{repo}}/pulls?head={{owner}}:{branch}&base=main&state=open"
-        existing = own_pulls(json.loads(self._gh("api", path)))
+        existing = _read(
+            f"枝 {branch} の PR の一覧",
+            lambda: self._gh("api", path),
+            lambda rows: own_pulls(rows, branch),
+        )
         if existing:
             # 前の 1 歩が PR を作った後に止まった: 同じ枝の開いた PR を使う（本文は作り直さない）。
             return existing[0]
@@ -690,32 +729,17 @@ class GhGitHub:
     def pr_status(self, number: int) -> PullStatus:
         # 1 回の読みで、状態・head・枝・検査の一覧・自動 merge の指定・merge の可否の表示を読む
         # （同じ応答から読むので食い違わない。D33 §3.1）。
-        data = json.loads(
-            self._gh(
+        return _read(
+            f"PR #{number} の様子",
+            lambda: self._gh(
                 "pr",
                 "view",
                 str(number),
                 "--json",
                 "state,mergeCommit,closedAt,statusCheckRollup,headRefOid,headRefName,"
                 "autoMergeRequest,mergeStateStatus,isCrossRepository",
-            )
-        )
-        if data.get("isCrossRepository") is not False:
-            raise ToolFailure(f"PR #{number} は、このリポジトリの枝の PR ではない")
-        state = PrState(str(data.get("state", "OPEN")))
-        rollup = data.get("statusCheckRollup") or []
-        merge = data.get("mergeCommit") or {}
-        closed = data.get("closedAt")
-        return PullStatus(
-            state=state,
-            checks=checks_from_rollup(rollup),
-            merge_commit=merge.get("oid") if isinstance(merge, dict) else None,
-            closed_at=str(closed).replace(".000", "") if closed else None,
-            head=str(data["headRefOid"]) if data.get("headRefOid") else None,
-            branch=str(data["headRefName"]) if data.get("headRefName") else None,
-            required=required_checks_from_rollup(rollup),
-            auto_merge=bool(data.get("autoMergeRequest")),
-            merge_state=str(data["mergeStateStatus"]) if data.get("mergeStateStatus") else None,
+            ),
+            lambda data: _pull_status(number, data),
         )
 
     def request_merge(self, number: int, head: str) -> str | None:
@@ -759,28 +783,28 @@ class GhGitHub:
         return found
 
     def main_runs(self) -> tuple[MainRun, ...]:
-        out = self._gh(
-            "run",
-            "list",
-            "--workflow",
-            "ci.yml",
-            "--branch",
-            "main",
-            "--event",
-            "push",
-            "--json",
-            "databaseId,number,headSha,status,conclusion,createdAt,updatedAt,url",
-            "-L",
-            "50",
+        return _read(
+            "main の実行の一覧",
+            lambda: self._gh(
+                "run",
+                "list",
+                "--workflow",
+                "ci.yml",
+                "--branch",
+                "main",
+                "--event",
+                "push",
+                "--json",
+                "databaseId,number,headSha,status,conclusion,createdAt,updatedAt,url",
+                "-L",
+                "50",
+            ),
+            lambda rows: tuple(_main_run(item) for item in rows),
         )
-        try:
-            return tuple(_main_run(item) for item in json.loads(out))
-        except (ValueError, KeyError, TypeError, AttributeError) as exc:
-            raise ToolFailure(f"main の実行の一覧の形が違う: {type(exc).__name__}: {exc}") from exc
 
     def rerun_checks(self, number: int) -> None:
-        """PR の枝の直近の実行（このリポジトリの枝で走った物だけ）のうち、合格でも取り消しでも
-        ない終わった実行を走らせ直す。
+        """PR の枝の直近の実行（持ち主のアカウントが始めた、このリポジトリの枝の物だけ）のうち、
+        合格でも取り消しでもない終わった実行を走らせ直す。
 
         対象は、結論が合格（`success`・`neutral`・`skipped`）でも取り消し（`cancelled`。後の実行に
         置き換えられた実行）でもなく、空（まだ終わっていない）でもない実行すべて（`failure` に
@@ -791,20 +815,27 @@ class GhGitHub:
         決まる。2 回目の落ちは今までどおり `CI_FAILED`）。接続の失敗・時間切れ・サーバー側の
         失敗・`gh` が無いなど、拒否と判定できない失敗は、直す前と同じく道具の失敗
         （人間の決定「副作用を直してから merge（推奨）」。2026-12-02）。直近の実行の一覧が読め
-        ないときも今までどおり道具の失敗。
+        ないときと、1 本も無いときも道具の失敗。
         """
-        branch = json.loads(self._gh("pr", "view", str(number), "--json", "headRefName"))[
-            "headRefName"
-        ]
-        path = f"repos/{{owner}}/{{repo}}/actions/runs?branch={branch}&per_page=100"
-        pages = json.loads(self._gh("api", "--paginate", "--slurp", path))
-        for item in recent_own_runs(run for page in pages for run in page["workflow_runs"]):
-            conclusion = str(item.get("conclusion") or "").upper()
-            if conclusion in _PENDING_CONCLUSIONS or conclusion in _NOT_RERUN_CONCLUSIONS:
-                continue
-            number = int(item["id"])
-            completed = _run(["gh", "run", "rerun", str(number), "--failed"], cwd=self.repo)
-            if not rerun_refused(number, completed):
+        branch = _read(
+            f"PR #{number} の枝の名前",
+            lambda: self._gh("pr", "view", str(number), "--json", "headRefName"),
+            lambda data: str(data["headRefName"]),
+        )
+        path = f"repos/{{owner}}/{{repo}}/actions/runs?branch={branch}&actor={{owner}}&per_page=100"
+        failed = _read(
+            f"枝 {branch} の実行の一覧",
+            lambda: self._gh("api", path),
+            lambda data: [
+                int(run["id"])
+                for run in recent_own_runs(data["workflow_runs"])
+                if str(run["conclusion"] or "").upper()
+                not in _PENDING_CONCLUSIONS | _NOT_RERUN_CONCLUSIONS
+            ],
+        )
+        for run in failed:
+            completed = _run(["gh", "run", "rerun", str(run), "--failed"], cwd=self.repo)
+            if not rerun_refused(run, completed):
                 _ok(completed, "gh run rerun")
 
     def close_pr(self, number: int) -> None:
@@ -840,9 +871,12 @@ class GhGitHub:
             print(f"issue #{number} に鍵をかけられない: {reason}", file=sys.stderr)
 
     def open_issues(self, title: str) -> tuple[int, ...]:
-        path = "repos/{owner}/{repo}/issues?state=open&per_page=100"
-        pages = json.loads(self._gh("api", "--paginate", "--slurp", path))
-        return owner_issues((row for page in pages for row in page), title)
+        path = "repos/{owner}/{repo}/issues?creator={owner}&state=open&per_page=100"
+        return _read(
+            "issue の一覧",
+            lambda: self._gh("api", "--paginate", "--slurp", path),
+            lambda pages: owner_issues((row for page in pages for row in page), title),
+        )
 
     def comment(self, number: int, body: str) -> None:
         self._gh("issue", "comment", str(number), "--body-file", "-", stdin=body.encode("utf-8"))
@@ -857,7 +891,9 @@ class GhGitHub:
         )
         if completed.returncode != 0 and self._issue_gone(number):
             raise IssueGone(f"issue #{number} は無い（消された・移された）")
-        return owner_comments(json.loads(_ok(completed, "gh api")))
+        return _read(
+            f"issue #{number} のコメント", lambda: _ok(completed, "gh api"), owner_comments
+        )
 
     def close_issue(self, number: int) -> None:
         """issue を閉じる。閉じられず、GitHub がその issue は無い（消された・移された）と答えたとき

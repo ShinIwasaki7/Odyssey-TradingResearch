@@ -194,7 +194,8 @@ class GitHub(Protocol):
         ...
 
     def rerun_checks(self, number: int) -> None:
-        """PR の枝の直近 5 本の実行のうち、落ちた物を走らせ直す。"""
+        """PR の枝の直近 5 本の実行（このリポジトリの枝の物だけ）のうち、落ちた物を走らせ直す。
+        1 本も無ければ `ToolFailure`。"""
         ...
 
     def close_pr(self, number: int) -> None: ...

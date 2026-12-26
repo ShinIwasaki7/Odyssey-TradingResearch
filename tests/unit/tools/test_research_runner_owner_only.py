@@ -7,6 +7,8 @@
 
 from __future__ import annotations
 
+import json
+import subprocess
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
@@ -26,13 +28,20 @@ from tests.fixtures.research_runner import (
     _kill,
     make_rig,
 )
-from tests.unit.tools.test_research_runner_merge import _calls, _phase, _prereg, _reasons
-from tests.unit.tools.test_research_runner_stall import CARD_PHASE, KINDS, _place, _steps
+from tests.unit.tools.test_research_runner_merge import (
+    _calls,
+    _fix_pr,
+    _phase,
+    _prereg,
+    _reasons,
+)
+from tests.unit.tools.test_research_runner_stall import KINDS, _place, _state, _steps
 from tools.ops.hypothesis_cards.repo import ToolFailure
+from tools.ops.research_runner import adapters
 from tools.ops.research_runner.baseline_state import BaselineRecord, BaselineStore
 from tools.ops.research_runner.ports import PrState
 from tools.ops.research_runner.runner import Runner
-from tools.ops.research_runner.state import StateStore
+from tools.ops.research_runner.state import StateStore, format_time
 from tools.ops.research_runner.step_failure import StepFailures
 from tools.ops.research_runner.texts import NOTICE_LABEL, STEP_FAILED_NOTICE_TITLE
 
@@ -160,6 +169,63 @@ def test_only_a_stop_word_written_by_the_owner_stops(
     assert _phase(rig) == ("C3" if everything else "C13")
 
 
+# --- 直してから読むコメントが 1 件混ざっていても、1 歩は最後まで進み、持ち主の書き込みが効く ------
+
+
+@pytest.fixture
+def raw_comments(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    """コメントだけは、`gh` の応答の文字列を本物の読み口（`GhGitHub.comments`）で読む。本文の `@`
+    は、JSON に無い書き方 `\\^` で届く。"""
+
+    def run(args: list[str], **_: object) -> subprocess.CompletedProcess[bytes]:
+        assert args[:3] == ["gh", "api", "--paginate"] and args[3].endswith("/comments")
+        issue = rig.world.issues[int(args[3].split("/")[-2])]
+        out = json.dumps([one.row() for one in issue.comments]).replace("@", r"\^")
+        return subprocess.CompletedProcess(args, 0, out.encode(), b"")
+
+    monkeypatch.setattr(adapters, "_run", run)
+    monkeypatch.setattr(rig.github, "comments", adapters.GhGitHub(rig.paths.repo).comments)
+
+
+def _step_to_the_end(rig: Rig) -> None:
+    rig.step()
+    assert rig.state()["last_step_at"] == format_time(rig.clock.now())
+
+
+MIXED = pytest.mark.parametrize("mark", ["NONE", "OWNER"], ids=["ほかの人の物", "持ち主の物"])
+
+
+@pytest.mark.usefixtures("raw_comments")
+@MIXED
+@ASKED
+def test_a_number_works_next_to_a_comment_that_is_fixed_before_reading(
+    rig: Rig, place: str, mark: str
+) -> None:
+    ask, seen, before, after = QUESTIONS[place]
+    issue = ask(rig)
+    rig.world.answer(issue.number, "@ 1", association=mark)
+    _step_to_the_end(rig)
+    assert seen(rig) == before and not issue.closed
+    rig.world.answer(issue.number, "2")
+    _step_to_the_end(rig)
+    assert seen(rig) == after and issue.closed
+
+
+@pytest.mark.usefixtures("raw_comments")
+@MIXED
+def test_a_stop_word_works_next_to_a_comment_that_is_fixed_before_reading(
+    rig: Rig, mark: str
+) -> None:
+    rig.step()
+    weekly = _weekly(rig)
+    rig.world.answer(weekly.number, "@ 止めて", association=mark)
+    _step_to_the_end(rig)
+    assert _global_reasons(rig) == []
+    rig.world.answer(weekly.number, "止めて")
+    _step_to_the_end(rig)
+    assert _global_reasons(rig) == ["HUMAN_PAUSE"]
+
+
 # --- 読んだ印: 印のコメントが一覧に無くても、その後を読み、二度は読まない -------------------------
 
 
@@ -271,20 +337,43 @@ def test_the_runner_finds_its_pr_again_after_a_crash(
 
 
 @pytest.mark.parametrize("state", [PrState.OPEN, PrState.CLOSED, PrState.MERGED])
-@pytest.mark.parametrize("kind", KINDS)
+@pytest.mark.parametrize("kind", [*KINDS, "fix"])
 def test_a_known_pr_from_another_repository_is_a_tool_failure(
     rig: Rig, kind: str, state: PrState
 ) -> None:
-    """開いている・閉じられた・merge されたのどれとも読まない（merge も頼まない）。"""
-    pull = _place(rig, kind)
+    """開いている・閉じられた・merge されたのどれとも読まない（merge も頼まない）。`fix` は関所 1 の
+    PR で、最終検証の予約も「人間が断った」も付かない。"""
+    pull = _fix_pr(rig) if kind == "fix" else _place(rig, kind)
     pull.merge_refusal, pull.fork, pull.state = None, True, state
     _steps(rig, 2)
     assert _calls(rig, pull.number) == [] and pull.state is state
-    if kind in CARD_PHASE:  # 1 回やり直して、だめなら止めて問う（今までの道具の失敗と同じ）
-        assert _phase(rig) == "C13" and _reasons(rig) == {"TOOL_FAILURE"}
-    else:  # 次の 1 歩でまた読む
+    if kind in {"exec", "cards"}:  # 次の 1 歩でまた読む（止まらず、問いも出ない）
         assert rig.state()[f"{kind}_pr"]["number"] == pull.number
-        assert _global_reasons(rig) == []
+        assert _global_reasons(rig) == [] and _reasons(rig) == set()
+    else:  # 1 回やり直して、だめなら止めて問う（今までの道具の失敗と同じ）
+        card = rig.card(CARD_ID)
+        assert _phase(rig) == "C13" and _reasons(rig) == {"TOOL_FAILURE"}
+        assert card["reservations"] == [] and card["outcome"] is None
+
+
+@pytest.mark.parametrize("runs", [(), (2, 2)], ids=["実行が無い", "ほかのリポジトリの実行だけ"])
+@pytest.mark.parametrize("kind", ["prereg", "exec", "cards"])
+def test_a_rerun_is_counted_only_when_a_run_of_this_repository_exists(
+    rig: Rig, kind: str, runs: tuple[int, ...]
+) -> None:
+    def counted() -> bool:
+        marks = rig.state()["cards_pr"] if kind == "cards" else rig.card(CARD_ID)["retries"]
+        return f"CI_FAILED:{pull.number}" in marks
+
+    pull = _place(rig, kind)
+    pull.merge_refusal, pull.forced_fail, pull.run_repositories = None, 1, runs
+    rig.step()
+    assert pull.reruns == 0 and not counted()
+    pull.run_repositories = (*runs, 1)
+    rig.step()
+    assert pull.reruns == 1 and counted()
+    rig.step()
+    assert _state(pull) is PrState.MERGED
 
 
 # --- 同じ題の issue・同じ週の要約: 持ち主の物だけを数える -----------------------------------------
