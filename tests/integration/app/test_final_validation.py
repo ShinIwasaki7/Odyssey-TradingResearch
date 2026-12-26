@@ -102,6 +102,7 @@ def _run(
     mode: FinalMode = FinalMode.APPLY,
     facts: CandidateFacts | None = None,
     log: GitHoldoutAccessLog | None = None,
+    by: str = "人工の実行者",
 ) -> FinalValidationOutcome:
     chosen = facts or ws.facts()
     return final_validate(
@@ -111,7 +112,7 @@ def _run(
             repo_root=ws.repo,
             snapshots_root=ws.snapshots,
             out_root=ws.repo,
-            by="人工の実行者",
+            by=by,
             mode=mode,
         ),
         candidates=_Candidates(chosen),
@@ -811,6 +812,25 @@ def test_16_the_dry_run_prints_counts_only_and_writes_nothing(ws: FinalWorkspace
     assert any("[2024-01-01T00:00:00Z, " in line for line in outcome.lines)
     assert "run:standard" not in runner.calls
     _no_price(outcome)
+
+
+# --- 引数の誤り（何も書かない）---------------------------------------------------------------
+
+
+def test_an_empty_actor_name_stops_before_anything_is_written(ws: FinalWorkspace) -> None:
+    """実行者の名前が空なら、どの起動の形でも終了コード 2 で止め、ロックも残さない。
+
+    候補の固定のコマンド（`experiment fix`）の入口と同じ検査。正しい名前でやり直せば進める。
+    """
+    before = _snapshot(ws)
+    for mode in FinalMode:
+        for by in ("", " \t"):
+            runner = FakeRunner(research=ws.research)
+            outcome = _run(ws, runner, mode=mode, by=by)
+            assert (outcome.exit_code, outcome.reason) == (EXIT_READ_ERROR, None), (mode, by)
+            assert "`--by`" in outcome.detail and outcome.lines == [] and runner.calls == []
+            assert _snapshot(ws) == before
+    assert _run(ws).exit_code == EXIT_OK
 
 
 # --- 本番の結線と CLI ---------------------------------------------------------------------

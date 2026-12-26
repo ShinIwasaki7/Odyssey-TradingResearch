@@ -870,6 +870,9 @@ def final_validate(
     """最終検証の 5 段を行う（D09 §9.10.2）。結果の終了コードと表示の行を返す。"""
     lines: list[str] = []
     try:
+        if not request.by.strip():
+            # 候補の固定のコマンドと同じ入口の検査。ロックを作る前に止める。
+            raise _Stop(EXIT_READ_ERROR, None, "`--by` が空である")
         return _final_validate(
             request,
             candidates=candidates or ExperimentCandidates(request.repo_root),
