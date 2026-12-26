@@ -83,6 +83,8 @@ NON_REASON_LITERALS = frozenset(
         "CANCELLED",
         "COMPLETED",
         "EXPECTED",
+        # GitHub の書き手の印（リポジトリの持ち主）。
+        "OWNER",
         # 環境変数の名前。
         "CLAUDECODE",
         "CLAUDE_CODE_DISABLE_AUTO_MEMORY",

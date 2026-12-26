@@ -15,6 +15,7 @@ import sys
 import time
 from collections.abc import Mapping
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -625,9 +626,20 @@ def test_the_ci_failed_reading_and_the_merge_reading_split_conclusions_alike(
     assert dict(required_checks_from_rollup(rollup))[CI] is expected[checks_from_rollup(rollup)]
 
 
+def _run_row(number: int, conclusion: str, *, repository: int = 1) -> dict[str, Any]:
+    """検査の実行の一覧（REST の応答）の 1 行。`repository` は枝のあるリポジトリの番号（1 が
+    このリポジトリ）。"""
+    return {
+        "id": number,
+        "conclusion": conclusion or None,
+        "head_repository": {"id": repository},
+        "repository": {"id": 1},
+    }
+
+
 def _rerun_world(
     monkeypatch: pytest.MonkeyPatch,
-    runs: list[dict[str, object]],
+    runs: list[dict[str, Any]],
     answers: Mapping[str, tuple[int, str]] | None = None,
 ) -> list[list[str]]:
     """`answers` は実行の番号 → `gh run rerun` の（終了コード, 標準エラー）。無ければ成功。"""
@@ -636,8 +648,11 @@ def _rerun_world(
     def fake_gh(self: GhGitHub, *args: str, stdin: bytes | None = None) -> str:
         if args[:2] == ("pr", "view"):
             return json.dumps({"headRefName": "runner/prereg-h-20261120-card-v1"})
-        assert args[:2] == ("run", "list")
-        return json.dumps(runs)
+        branch = "runner/prereg-h-20261120-card-v1"
+        path = f"repos/{{owner}}/{{repo}}/actions/runs?branch={branch}&per_page=100"
+        assert args == ("api", "--paginate", "--slurp", path)
+        # ページごとの応答の並び（`--slurp`）。
+        return json.dumps([{"workflow_runs": runs[:3]}, {"workflow_runs": runs[3:]}])
 
     def fake_run(
         args: list[str], *, cwd: Path | None = None, **_: object
@@ -666,15 +681,27 @@ def test_rerun_covers_every_finished_run_that_is_not_passed_or_cancelled(
         "action_required",
         "stale",
     ]
-    runs: list[dict[str, object]] = [
-        {"databaseId": 100 + index, "conclusion": conclusion}
-        for index, conclusion in enumerate(conclusions)
-    ]
-    reruns = _rerun_world(monkeypatch, runs)
+    runs = [_run_row(100 + index, conclusion) for index, conclusion in enumerate(conclusions)]
+    reruns = _rerun_world(monkeypatch, runs[:5])  # 1 回に見るのは直近 5 本
+    GhGitHub(tmp_path).rerun_checks(210)
+    assert reruns == []
+    reruns = _rerun_world(monkeypatch, runs[5:])
     GhGitHub(tmp_path).rerun_checks(210)
     assert reruns == [
         ["gh", "run", "rerun", str(number), "--failed"] for number in (105, 106, 107, 108, 109)
     ]
+
+
+def test_rerun_looks_at_the_latest_five_runs_of_this_repository(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """ほかのリポジトリの同じ名前の枝の実行は、走らせ直さず、5 本にも数えない。"""
+    others = [_run_row(number, "failure", repository=2) for number in range(200, 206)]
+    gone = {**_run_row(210, "failure"), "head_repository": None}  # 消えたリポジトリ
+    own = [_run_row(number, "failure") for number in range(100, 106)]
+    reruns = _rerun_world(monkeypatch, [*others, own[0], gone, *own[1:]])
+    GhGitHub(tmp_path).rerun_checks(210)
+    assert [args[3] for args in reruns] == ["100", "101", "102", "103", "104"]
 
 
 # `gh` が GitHub の 403 を返す形（cli/cli v2.92.0 の `rerunRun`）と、ほかの失敗の形。
@@ -699,10 +726,7 @@ _NOT_REFUSED = [
 def test_a_rerun_clearly_refused_by_github_is_ignored(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    runs: list[dict[str, object]] = [
-        {"databaseId": 1, "conclusion": "action_required"},
-        {"databaseId": 2, "conclusion": "failure"},
-    ]
+    runs = [_run_row(1, "action_required"), _run_row(2, "failure")]
     reruns = _rerun_world(monkeypatch, runs, {"1": (1, _REFUSED.format(n=1))})
     GhGitHub(tmp_path).rerun_checks(210)  # 例外にしない（次の歩の読みで決まる）
     assert [args[3] for args in reruns] == ["1", "2"]
@@ -712,7 +736,7 @@ def test_a_rerun_clearly_refused_by_github_is_ignored(
 def test_a_rerun_failure_that_is_not_a_clear_refusal_is_a_tool_failure(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stderr: str
 ) -> None:
-    runs: list[dict[str, object]] = [{"databaseId": 7, "conclusion": "failure"}]
+    runs = [_run_row(7, "failure")]
     _rerun_world(monkeypatch, runs, {"7": (1 if stderr else 127, stderr.format(n=7))})
     with pytest.raises(ToolFailure, match="gh run rerun"):
         GhGitHub(tmp_path).rerun_checks(210)
@@ -736,6 +760,7 @@ def test_pr_status_reads_the_newest_run_of_each_check(
 ) -> None:
     answer = {
         "state": "OPEN",
+        "isCrossRepository": False,
         "mergeCommit": None,
         "closedAt": None,
         "statusCheckRollup": [
@@ -754,7 +779,8 @@ def test_pr_status_reads_the_newest_run_of_each_check(
     status = GhGitHub(tmp_path).pr_status(210)
     assert status.state is PrState.OPEN
     assert status.checks is Checks.PASS
-    # 1 回の読みで head・枝・自動 merge の指定・merge の可否の表示も読む（D33 §3.1）。
+    # 1 回の読みで head・枝・自動 merge の指定・merge の可否の表示・枝のあるリポジトリも読む
+    # （D33 §3.1）。
     assert calls == [
         (
             "pr",
@@ -762,7 +788,7 @@ def test_pr_status_reads_the_newest_run_of_each_check(
             "210",
             "--json",
             "state,mergeCommit,closedAt,statusCheckRollup,headRefOid,headRefName,"
-            "autoMergeRequest,mergeStateStatus",
+            "autoMergeRequest,mergeStateStatus,isCrossRepository",
         )
     ]
 
@@ -834,6 +860,7 @@ def test_pr_status_reads_head_branch_and_the_merge_display(
 ) -> None:
     answer = {
         "state": "OPEN",
+        "isCrossRepository": False,
         "mergeCommit": None,
         "closedAt": None,
         "headRefOid": "c" * 40,
@@ -1026,7 +1053,8 @@ def test_reading_the_comments_of_a_missing_issue_says_it_is_gone(
     with pytest.raises(ToolFailure) as caught:
         github.comments(12)
     assert not isinstance(caught.value, IssueGone)
-    body = [{"id": 7, "body": "1", "created_at": "2026-12-02T00:00:00Z"}]
+    at = "2026-12-02T00:00:00Z"
+    body = [{"id": 7, "body": "1", "created_at": at, "author_association": "OWNER"}]
     answers["comments"] = _done(0, out=json.dumps(body))
     (comment,) = github.comments(12)
     assert (comment.identifier, comment.body) == ("7", "1")

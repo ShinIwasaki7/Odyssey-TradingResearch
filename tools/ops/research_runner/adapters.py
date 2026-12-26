@@ -4,7 +4,8 @@
   枝を書くのは `runner/`・`candidate-fix/` だけ。管理者の権限で検査を飛ばす merge はしない。
 - `gh`: PR の作成・様子・merge の頼み（merge のコミットの方式。読んだ head と同じときだけ。
   自動 merge は指定しない。D33 の決定 1・2）・main の規則の評価の記録の読み・issue の問いと
-  コメント。
+  コメント。読むコメントと issue は持ち主の物、PR と検査の実行はこのリポジトリの枝の物だけ
+  （`github_rows`）。
 - プロセス: 切り離した処理は新しいセッション（プロセスグループの先頭）で起動する。
 - 再現だけの作業木（D56 §4.2）: 元のコミットを鍵つきで取り出し、終わったら `--force` なしで消す。
 - 作業役の起動と出力の検査は `workers`、関門の機械の項目は `gate`（PR 8b の 2 本目）。
@@ -38,6 +39,12 @@ from tools.ops.hypothesis_cards.queue import first_seen_any_place, first_seen_ti
 from tools.ops.hypothesis_cards.repo import RepoView, ToolFailure
 from tools.ops.hypothesis_cards.screening import Verification
 from tools.ops.research_runner.detached import command_line
+from tools.ops.research_runner.github_rows import (
+    own_pulls,
+    owner_comments,
+    owner_issues,
+    recent_own_runs,
+)
 from tools.ops.research_runner.ports import (
     Binding,
     Checks,
@@ -358,7 +365,7 @@ class LocalGit:
 # （人間の決定「(b)(c) 検査の読み方 = 両方直す（推奨）」の (c)。2026-12-02）。
 _PASSED_CONCLUSIONS: Final = frozenset({"SUCCESS", "NEUTRAL", "SKIPPED"})
 _PENDING_CONCLUSIONS: Final = frozenset({"", "PENDING", "EXPECTED"})
-# 走らせ直さない結論（合格 3 種と、後の実行に置き換えられた取り消し）。`gh run list` の結論は
+# 走らせ直さない結論（合格 3 種と、後の実行に置き換えられた取り消し）。実行の一覧の結論は
 # 小文字なので大文字にそろえて比べる。
 _NOT_RERUN_CONCLUSIONS: Final = _PASSED_CONCLUSIONS | {"CANCELLED"}
 # GitHub がその実行の走らせ直しをはっきり拒んだときの `gh run rerun` の標準エラーの形。`gh` は
@@ -657,12 +664,11 @@ class GhGitHub:
         return _ok(_run(["gh", *args], cwd=self.repo, stdin=stdin), f"gh {' '.join(args[:2])}")
 
     def create_pr(self, *, branch: str, title: str, body: str) -> int:
-        existing = json.loads(
-            self._gh("pr", "list", "--head", branch, "--state", "open", "--json", "number")
-        )
+        path = f"repos/{{owner}}/{{repo}}/pulls?head={{owner}}:{branch}&base=main&state=open"
+        existing = own_pulls(json.loads(self._gh("api", path)))
         if existing:
             # 前の 1 歩が PR を作った後に止まった: 同じ枝の開いた PR を使う（本文は作り直さない）。
-            return int(existing[0]["number"])
+            return existing[0]
         out = self._gh(
             "pr",
             "create",
@@ -691,9 +697,11 @@ class GhGitHub:
                 str(number),
                 "--json",
                 "state,mergeCommit,closedAt,statusCheckRollup,headRefOid,headRefName,"
-                "autoMergeRequest,mergeStateStatus",
+                "autoMergeRequest,mergeStateStatus,isCrossRepository",
             )
         )
+        if data.get("isCrossRepository") is not False:
+            raise ToolFailure(f"PR #{number} は、このリポジトリの枝の PR ではない")
         state = PrState(str(data.get("state", "OPEN")))
         rollup = data.get("statusCheckRollup") or []
         merge = data.get("mergeCommit") or {}
@@ -771,7 +779,8 @@ class GhGitHub:
             raise ToolFailure(f"main の実行の一覧の形が違う: {type(exc).__name__}: {exc}") from exc
 
     def rerun_checks(self, number: int) -> None:
-        """PR の枝の直近の実行のうち、合格でも取り消しでもない終わった実行を走らせ直す。
+        """PR の枝の直近の実行（このリポジトリの枝で走った物だけ）のうち、合格でも取り消しでも
+        ない終わった実行を走らせ直す。
 
         対象は、結論が合格（`success`・`neutral`・`skipped`）でも取り消し（`cancelled`。後の実行に
         置き換えられた実行）でもなく、空（まだ終わっていない）でもない実行すべて（`failure` に
@@ -787,16 +796,13 @@ class GhGitHub:
         branch = json.loads(self._gh("pr", "view", str(number), "--json", "headRefName"))[
             "headRefName"
         ]
-        runs = json.loads(
-            self._gh(
-                "run", "list", "--branch", branch, "--json", "databaseId,conclusion", "-L", "5"
-            )
-        )
-        for item in runs:
+        path = f"repos/{{owner}}/{{repo}}/actions/runs?branch={branch}&per_page=100"
+        pages = json.loads(self._gh("api", "--paginate", "--slurp", path))
+        for item in recent_own_runs(run for page in pages for run in page["workflow_runs"]):
             conclusion = str(item.get("conclusion") or "").upper()
             if conclusion in _PENDING_CONCLUSIONS or conclusion in _NOT_RERUN_CONCLUSIONS:
                 continue
-            number = int(item["databaseId"])
+            number = int(item["id"])
             completed = _run(["gh", "run", "rerun", str(number), "--failed"], cwd=self.repo)
             if not rerun_refused(number, completed):
                 _ok(completed, "gh run rerun")
@@ -821,43 +827,37 @@ class GhGitHub:
         matched = _ISSUE_URL.search(out)
         if matched is None:
             raise ToolFailure("gh issue create の出力から issue の番号を読めない")
-        return int(matched.group(1))
+        number = int(matched.group(1))
+        self._lock_issue(number)
+        return number
+
+    def _lock_issue(self, number: int) -> None:
+        """作った issue に鍵をかける。かけられなくても issue は使うので、失敗は標準エラーのログに
+        書くだけにする。"""
+        completed = _run(["gh", "issue", "lock", str(number)], cwd=self.repo)
+        if completed.returncode != 0:
+            reason = completed.stderr.decode("utf-8", "replace").strip()
+            print(f"issue #{number} に鍵をかけられない: {reason}", file=sys.stderr)
 
     def open_issues(self, title: str) -> tuple[int, ...]:
-        data = json.loads(
-            self._gh(
-                "issue",
-                "list",
-                "--state",
-                "open",
-                "--search",
-                f'"{title}" in:title',
-                "--limit",
-                "100",
-                "--json",
-                "number,title",
-            )
-        )
-        return tuple(int(item["number"]) for item in data if item.get("title") == title)
+        path = "repos/{owner}/{repo}/issues?state=open&per_page=100"
+        pages = json.loads(self._gh("api", "--paginate", "--slurp", path))
+        return owner_issues((row for page in pages for row in page), title)
 
     def comment(self, number: int, body: str) -> None:
         self._gh("issue", "comment", str(number), "--body-file", "-", stdin=body.encode("utf-8"))
 
     def comments(self, number: int) -> tuple[Comment, ...]:
-        """issue のコメント。GitHub がその issue は無い（消された・移された）と答えたときは
-        `IssueGone`（実行器は止まりの問いを新しい issue で出し直す。人間の決定「新しい issue で
-        問い直す（推奨）」）。ほかの読めない失敗は今までどおり `ToolFailure`。"""
+        """持ち主が issue に書いたコメント。GitHub がその issue は無い（消された・移された）と
+        答えたときは `IssueGone`（実行器は止まりの問いを新しい issue で出し直す。人間の決定
+        「新しい issue で問い直す（推奨）」）。ほかの読めない失敗は今までどおり `ToolFailure`。"""
         completed = _run(
             ["gh", "api", "--paginate", f"repos/{{owner}}/{{repo}}/issues/{number}/comments"],
             cwd=self.repo,
         )
         if completed.returncode != 0 and self._issue_gone(number):
             raise IssueGone(f"issue #{number} は無い（消された・移された）")
-        data = json.loads(_ok(completed, "gh api"))
-        return tuple(
-            Comment(str(item["id"]), str(item.get("body") or ""), str(item["created_at"]))
-            for item in data
-        )
+        return owner_comments(json.loads(_ok(completed, "gh api")))
 
     def close_issue(self, number: int) -> None:
         """issue を閉じる。閉じられず、GitHub がその issue は無い（消された・移された）と答えたとき
