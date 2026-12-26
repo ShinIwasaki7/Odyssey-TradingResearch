@@ -650,13 +650,14 @@ def _header(snapshot: Snapshot, notes: Sequence[str]) -> str:
             facts.append(("merge", text, runner.merge_hold == MAIN_CI_HALT))
         facts.append(("Mac で計算中", f"{runner.mac_slots_used} / {runner.mac_slots_max}", False))
         if runner.aws_machines_max is not None:
-            facts.append(
-                (
-                    "AWS で稼働中の計算機",
-                    f"{runner.aws_machines} / {runner.aws_machines_max} 台",
-                    False,
-                )
+            # 外の仕事の記録を読めないときは数を出さない（費用の箱と同じ言葉。D43 §7.2）。
+            counted = runner.aws_machines is not None
+            text = (
+                f"{runner.aws_machines} / {runner.aws_machines_max} 台"
+                if counted
+                else "数えられません（記録を読めない）"
             )
+            facts.append(("AWS で稼働中の計算機", text, not counted))
         facts.extend(_intake_facts(runner.intake))
         if runner.settings_problem:
             facts.append(("設定", runner.settings_problem, True))

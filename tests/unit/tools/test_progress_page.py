@@ -6,14 +6,17 @@
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 from collections.abc import Sequence
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
 
-from tools.ops.research_runner.compute import PlaceStore
+from tools.ops.research_runner.cloud import JobRecord, JobStore, job_id_for, plan_launch
+from tools.ops.research_runner.compute import PlaceStore, load_compute
 from tools.ops.research_runner.state import (
     CardState,
     GlobalState,
@@ -85,6 +88,14 @@ def _card(card_id: str, phase: str, **fields: object) -> CardState:
     for key, value in fields.items():
         setattr(card, key, value)
     return card
+
+
+def _write_jobs(repo: Path, *jobs: tuple[str, str, str]) -> JobStore:
+    """外の仕事の記録（カード・処理の種類・状態）を書く。"""
+    store = JobStore(repo / "runs" / "runner" / "state" / "cloud")
+    for card_id, kind, state in jobs:
+        store.save(JobRecord(job_id_for(card_id, kind, 1, 1), card_id, kind, 1, 1, state=state))
+    return store
 
 
 def _queue_card(repo: Path, card_id: str, symbol: str) -> None:
@@ -196,6 +207,7 @@ def test_collect_sorts_cards_into_sections(tmp_path: Path) -> None:
         _card("h-20261201-done", "C14"),
     ]
     _write_state(tmp_path, cards, places={"h-20261201-running": "aws"})
+    _write_jobs(tmp_path, ("h-20261201-running", "run", "J2"))
     _queue_card(tmp_path, "h-20261205-queued", "GBPUSD")
     (tmp_path / "runs" / "runner" / "state" / "cards" / "h-20261201-broken.json").write_text(
         "{", encoding="utf-8"
@@ -263,6 +275,115 @@ def test_finished_cards_ignore_outcome_and_keep_latest_five(tmp_path: Path) -> N
     ]
     page = render(snapshot, results_href=None, issue_base=None)
     assert "SECRET_OUTCOME" not in page
+
+
+# --- 枠と計算機の数（D41 §3.2 の 3） ---------------------------------------------------
+
+
+def _fact(page: str, name: str) -> str:
+    """見出しの下の事実の欄の 1 つの値。"""
+    found = re.search(f"<dt>{re.escape(name)}</dt>(<dd.*?</dd>)", page)
+    assert found is not None, name
+    return found.group(1)
+
+
+def test_aws_machines_count_the_review_and_the_reproduction(tmp_path: Path) -> None:
+    """審査と再現の計算機も数え、実行器が計算機の上限を判定する数と同じになる。"""
+    card = "h-20261201-review"
+    _write_state(tmp_path, [_card(card, "C10")], places={card: "aws"})
+    _store_settings(tmp_path, None, bucket=None, machines=3)
+    jobs = _write_jobs(
+        tmp_path, (card, "run", "J5"), (card, "review", "J2"), (card, "reproduce", "J1")
+    )
+    snapshot, _ = collect(Paths(tmp_path), NOW, None)
+    assert snapshot.runner is not None and snapshot.runner.aws_machines == 2
+    page = render(snapshot, results_href=None, issue_base=None)
+    assert _fact(page, "AWS で稼働中の計算機") == "<dd>2 / 3 台</dd>"
+
+    aws = load_compute(Paths(tmp_path).compute).aws
+    assert aws is not None
+    for limit, blocked_by in ((2, "machines"), (3, None)):
+        plan = plan_launch(
+            jobs.all(),
+            kind="run",
+            disk_gib=0,
+            time_limit_seconds=0,
+            now=NOW,
+            settings=replace(aws, max_machines=limit),
+        )
+        assert plan.blocked_by == blocked_by
+
+
+@pytest.mark.parametrize(
+    ("state", "machines"),
+    [("J0", 1), ("J1", 1), ("J2", 1), ("J3", 0), ("J4", 0), ("J5", 0)],
+)
+def test_aws_machines_follow_the_job_records(tmp_path: Path, state: str, machines: int) -> None:
+    """数えるのは外の仕事の記録（起こす前の印〜走っている）で、カードの段ではない。"""
+    card = "h-20261201-run"
+    _write_state(tmp_path, [_card(card, "C4")], places={card: "aws"})
+    _write_jobs(tmp_path, (card, "run", state))
+    snapshot, _ = collect(Paths(tmp_path), NOW, None)
+    assert snapshot.runner is not None and snapshot.runner.aws_machines == machines
+
+
+@pytest.mark.parametrize(
+    "broken",
+    [
+        "{",
+        '{"job_id": "x", "card_id": "x", "kind": "run", "version": 1, "attempt": 1, "state": []}',
+    ],
+)
+def test_unreadable_job_records_are_not_shown_as_a_number(tmp_path: Path, broken: str) -> None:
+    """外の仕事の記録を 1 つでも読めなければ、台数を出さず、赤で「数えられません」と出す。"""
+    card = "h-20261201-run"
+    _write_state(tmp_path, [_card(card, "C4")], places={card: "aws"})
+    _store_settings(tmp_path, None, bucket=None)
+    jobs = _write_jobs(tmp_path, (card, "run", "J2"))
+    (jobs.root / "jobs" / "broken.json").write_text(broken, encoding="utf-8")
+    snapshot, _ = collect(Paths(tmp_path), NOW, None)
+    assert snapshot.runner is not None and snapshot.runner.aws_machines is None
+    page = render(snapshot, results_href=None, issue_base=None)
+    shown = _fact(page, "AWS で稼働中の計算機")
+    assert shown == "<dd class=warn>数えられません（記録を読めない）</dd>"
+    assert "いま動いているカード" in page  # ほかの欄は出る
+
+
+def test_job_records_are_read_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """台数と計算の見込みは、1 回で読んだ同じ記録から数える。"""
+    _write_state(tmp_path, [])
+    reads: list[Path] = []
+
+    def read(store: JobStore) -> list[JobRecord]:
+        reads.append(store.root)
+        return []
+
+    monkeypatch.setattr(JobStore, "all", read)
+    snapshot, _ = collect(Paths(tmp_path), NOW, None)
+    assert snapshot.runner is not None and snapshot.costs is not None
+    assert len(reads) == 1
+
+
+@pytest.mark.parametrize(
+    ("phase", "run", "slots"),
+    [
+        ("C13", {}, 1),
+        ("C3", {}, 1),
+        ("C14", {}, 0),
+        # run が走っているカードは、今までどおり run の枠の数だけ（1 つ多く数えない）。
+        ("C4", {"launched_at": format_time(NOW), "slots": 2}, 2),
+    ],
+)
+def test_mac_slots_count_a_card_with_an_unreadable_place(
+    tmp_path: Path, phase: str, run: dict[str, object], slots: int
+) -> None:
+    """場所の記録が壊れたカードは、終わりでなければ Mac の枠 1 つと数える（実行器の `_used` と
+    同じ。D40 §8.7 の D2 a。実行器の側の表は `test_research_runner_place_unreadable.py`）。"""
+    card = "h-20261201-broken"
+    store = _write_state(tmp_path, [_card(card, phase, run=run)], places={card: "aws"})
+    (store.root / "cloud" / "places" / f"{card}.json").write_text("{", encoding="utf-8")
+    snapshot, _ = collect(Paths(tmp_path), NOW, None)
+    assert snapshot.runner is not None and snapshot.runner.mac_slots_used == slots
 
 
 # --- 画面 ---------------------------------------------------------------------------
@@ -490,7 +611,9 @@ def test_broken_compute_settings_keep_intake_caps(tmp_path: Path) -> None:
 FETCHED = "2026-12-14T01:00:00Z"
 
 
-def _store_settings(repo: Path, root: Path | None, *, bucket: str | None = "test-research") -> None:
+def _store_settings(
+    repo: Path, root: Path | None, *, bucket: str | None = "test-research", machines: int = 1
+) -> None:
     """計算機の設定（`configs/runner/compute.yaml`）に研究の置き場と写しの根を書く（人工の値）。"""
     configs = repo / "configs" / "runner"
     configs.mkdir(parents=True, exist_ok=True)
@@ -498,7 +621,7 @@ def _store_settings(repo: Path, root: Path | None, *, bucket: str | None = "test
     (configs / "compute.yaml").write_text(
         "schema_version: 1\nplace: mac\naws:\n"
         f"  research_bucket: {bucket or 'null'}\n  profile: null\n"
-        "  launch_template: test-template\n  max_machines: 1\n  max_reviews: 1\n"
+        f"  launch_template: test-template\n  max_machines: {machines}\n  max_reviews: 1\n"
         "  monthly_budget_usd: 1\n  prices_usd:\n    instance_hour: 0.1\n"
         "    disk_gb_month: 0.1\n    public_ip_hour: 0.1\n    storage_month: 0\n"
         f"  workcopy_root: {workcopy}\n",
