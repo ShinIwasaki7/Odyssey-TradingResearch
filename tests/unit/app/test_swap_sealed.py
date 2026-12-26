@@ -303,6 +303,25 @@ def test_without_an_end_row_no_successor_is_published(
     assert len(repo.access_log().splitlines()) == 1  # 開始の行だけ
 
 
+def test_a_successor_that_cannot_be_moved_leaves_no_staging_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """最終の名前へ移せなければ、途中の置き場を消し、元の例外のまま止まる（仮置き 175【決定】）。"""
+    repo = sealed_repo(tmp_path)
+
+    def refuse(source: Path, target: Path) -> None:
+        assert (Path(source) / "sealed").is_dir()  # 封印の部分まで組み立ててある
+        raise OSError(f"synthetic: {Path(target).name}")
+
+    monkeypatch.setattr("os.rename", refuse)
+    with pytest.raises(OSError, match="synthetic: "):
+        _accept(repo)
+    rows = [json.loads(line) for line in repo.access_log().splitlines()]
+    assert [row.get("result") for row in rows] == [None, "COMPLETED"]  # 移すのは終了の行の後
+    assert _versions(repo) == [repo.base]
+    assert not any(p.name.startswith(".staging") for p in repo.tables.iterdir())
+
+
 # --- W6 値を出さない ------------------------------------------------------------------------------
 
 

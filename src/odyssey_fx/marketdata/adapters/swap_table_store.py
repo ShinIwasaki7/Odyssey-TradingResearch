@@ -323,11 +323,18 @@ def stage_sealed_successor(tables_root: Path, version: str, *, files: Mapping[st
 
 
 def publish_staged(staging: Path, final: Path) -> None:
-    """組み立てた置き場を最終の名前に移す。既にあれば失敗（上書きしない）。"""
+    """組み立てた置き場を最終の名前に移す。既にあれば失敗（上書きしない）。
+
+    移せなかったときは、組み立てた置き場（封印の部分を含む）を残さない（D29 仮置き 175）。
+    """
     if final.exists():
         discard_staged(staging)
         raise SealedSwapStop(f"the swap table version {final.name} already exists")
-    os.rename(staging, final)
+    try:
+        os.rename(staging, final)
+    except BaseException:
+        discard_staged(staging)
+        raise
 
 
 def discard_staged(staging: Path) -> None:
