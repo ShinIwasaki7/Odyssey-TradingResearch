@@ -895,7 +895,7 @@ def test_after_two_failed_launches_only_the_notice_is_retried(
 def test_a_pid_that_cannot_be_recorded_keeps_the_running_screening(
     rig: Rig, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """起動の後に PID を書き足せない: 走っている前さばきを見張り続ける（第0.13節の仮置き 1）。"""
+    """起動の後に PID を書き足せない: 走っている前さばきを見張り続ける（決定 D46-U10）。"""
 
     def refuse(*_: Any) -> None:
         raise PermissionError(13, "人工の失敗")
@@ -1004,10 +1004,56 @@ def test_a_git_success_restarts_the_clock(rig: Rig, monkeypatch: pytest.MonkeyPa
             rig.step(minutes=110)
         # 起動はしないが、起動の前の git の操作は通る歩を 1 つはさむ。
         with monkeypatch.context() as patch:
-            patch.setattr(FakeGit, "is_ancestor", lambda self, first, second: False)
+            patch.setattr(FakeGit, "is_ancestor_checked", lambda self, first, second: False)
             rig.step()
         assert rig.state()["waiting_since"] == {} and _phase(rig) == "CS1"
     assert _notices(rig) == []
+
+
+def _broken_ancestor(*_: Any) -> bool:
+    raise ToolFailure("git merge-base が失敗した: 試験の文")
+
+
+@pytest.mark.parametrize("phase", ["CS1", "C3"])
+def test_only_the_ancestor_check_failing_before_a_launch_is_noticed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, phase: str
+) -> None:
+    """「祖先か」を見る操作だけが失敗し続けても、黙って待たない（Mac の前さばきと本番の起動。
+    決定 D46-U21）。ほかの git の操作は通る。"""
+    rig = make_rig(tmp_path)
+    config = CONFIG if phase == "CS1" else OFF
+    rig.world.put_on_main({SCREENING_CONFIG_PATH: config, _queue(A): card_bytes(FIRST)})
+    with _no_launch(monkeypatch):
+        _until(rig, phase)
+    with monkeypatch.context() as patch:
+        patch.setattr(FakeGit, "is_ancestor_checked", _broken_ancestor)
+        rig.step()
+        rig.step(minutes=115)
+        assert _notices(rig) == []
+        rig.step()
+        (notice,) = _titled(rig, LAUNCH_GIT_NOTICE_TITLE)
+        assert "試験の文" not in notice.body
+        card = rig.card(A)
+        assert card["phase"] == phase and card["reasons"] == [] and card["retries"] == {}
+        assert _screen_commands(rig) == [] and rig.wrapper.launched == []
+    _until(rig, "CS2" if phase == "CS1" else "C4")
+    assert rig.state()["waiting_since"] == {}
+
+
+@pytest.mark.parametrize("phase", ["CS1", "C3"])
+def test_the_ancestor_check_of_the_prereg_is_also_inside_the_clock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, phase: str
+) -> None:
+    """作業木を最新にする確かめが通った後の、事前登録の確かめだけの失敗も同じに数える。"""
+    rig = make_rig(tmp_path)
+    config = CONFIG if phase == "CS1" else OFF
+    rig.world.put_on_main({SCREENING_CONFIG_PATH: config, _queue(A): card_bytes(FIRST)})
+    with _no_launch(monkeypatch):
+        _until(rig, phase)
+    monkeypatch.setattr(Runner, "_exec_ready", lambda self, ctx: True)
+    monkeypatch.setattr(FakeGit, "is_ancestor_checked", _broken_ancestor)
+    rig.step()
+    assert "launch_git" in rig.state()["waiting_since"] and _phase(rig) == phase
 
 
 def test_a_screening_that_ignores_the_signal_is_noticed_after_two_hours(
@@ -1146,7 +1192,7 @@ def test_an_unfinished_append_is_not_a_rewrite(rig: Rig, monkeypatch: pytest.Mon
 def test_a_step_that_does_not_try_git_restarts_the_clock(
     rig: Rig, monkeypatch: pytest.MonkeyPatch, why: str
 ) -> None:
-    """git を試さなかった歩があれば「続いた」と数えず、次の失敗から数え直す（仮置き 10）。"""
+    """git を試さなかった歩があれば「続いた」と数えず、次の失敗から数え直す（決定 D46-U19）。"""
     with _no_launch(monkeypatch):
         _until(rig, "CS1")
     monkeypatch.setattr(FakeGit, "exec_dirty_paths", _broken_git)

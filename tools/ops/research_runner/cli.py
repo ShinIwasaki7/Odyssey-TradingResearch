@@ -207,7 +207,7 @@ def build_runner(repo: Path, exec_worktree: Path, snapshots: Path) -> Runner:
             repo=repo,
             exec_worktree=exec_worktree,
             view=view,
-            is_ancestor=git.is_ancestor,
+            is_ancestor=git.is_ancestor_checked,
             stores=stores,
         ),
         stores=stores,

@@ -32,7 +32,13 @@ from tools.ops.research_runner.adapters import (
     rerun_refused,
 )
 from tools.ops.research_runner.detached import main as detached_main
-from tools.ops.research_runner.ports import Checks, PrState, PullStatus, RequiredCheck
+from tools.ops.research_runner.ports import (
+    Checks,
+    CommitMissing,
+    PrState,
+    PullStatus,
+    RequiredCheck,
+)
 
 TRIAL = "research/trial_ledger.jsonl"
 
@@ -75,6 +81,26 @@ def test_commit_files_builds_a_commit_without_touching_the_worktree(local: Local
         "research/hypotheses/taken/h-20261120-card.yaml",
     )
     assert local.is_ancestor(base, commit) and not local.is_ancestor(commit, base)
+    assert local.is_ancestor_checked(base, commit)
+    assert not local.is_ancestor_checked(commit, base)
+
+
+def test_a_git_failure_is_not_read_as_not_an_ancestor(local: LocalGit, tmp_path: Path) -> None:
+    """「祖先でない」・調べる相手が無い・git 自体の失敗の 3 つを分ける（決定 D46-U27）。"""
+    base, absent = local.origin_main(), "1" * 40
+    tree = git(local.repo, "rev-parse", "HEAD^{tree}")
+    for name in (absent, "not-a-commit", tree):
+        with pytest.raises(CommitMissing):
+            local.is_ancestor_checked(base, name)
+        assert not local.is_ancestor(base, name)  # 前からある操作の読み方は変えない
+    # 祖先の側（実行器が自分で merge したコミット）が無いのは、履歴の側の異常。
+    broken = LocalGit(tmp_path / "not-a-repository", tmp_path / "exec")
+    cases = ((local, absent, base), (local, absent, absent), (broken, base, base))
+    for adapter, first, second in cases:
+        with pytest.raises(ToolFailure) as caught:
+            adapter.is_ancestor_checked(first, second)
+        assert not isinstance(caught.value, CommitMissing)
+        assert not adapter.is_ancestor(first, second)
 
 
 def test_only_runner_branches_are_pushed(local: LocalGit) -> None:

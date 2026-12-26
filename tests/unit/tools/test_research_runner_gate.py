@@ -9,9 +9,14 @@ from typing import Any, Final
 
 import pytest
 
-from tools.ops.hypothesis_cards.repo import DictView
+from tools.ops.hypothesis_cards.repo import DictView, ToolFailure
 from tools.ops.research_runner.gate import NOT_INDEPENDENT_NOTE, LocalGate
-from tools.ops.research_runner.ports import CommandNotAllowed, GateInputs
+from tools.ops.research_runner.ports import (
+    CommandNotAllowed,
+    CommitMissing,
+    GateInputs,
+    GateResult,
+)
 
 EXPERIMENT: Final = "c_h20261120_dual_ema_gbpusd"
 RECORD_1: Final = "1" * 32
@@ -111,6 +116,24 @@ def test_all_items_pass(world: _World) -> None:
 def test_a_dirty_or_unrelated_record_fails_item_1(world: _World) -> None:
     world.ancestors.discard(("p2", "g2"))
     assert _items(world)[1] is False
+
+
+def test_a_missing_record_commit_fails_item_1_but_a_git_failure_is_raised(world: _World) -> None:
+    """記録票のコミットだけが履歴に無ければ今までどおり不合格（仮置き 20）、git 自体の失敗は不合格に
+    せず道具の失敗（決定 D46-U28）。"""
+
+    def check(error: ToolFailure) -> GateResult:
+        def ancestor(first: str, second: str) -> bool:
+            raise error
+
+        gate = world.gate()
+        gate.is_ancestor = ancestor
+        world.commands.clear()
+        return gate.check(_inputs())
+
+    assert dict(check(CommitMissing("人工の失敗")).items)[1] is False
+    with pytest.raises(ToolFailure, match="人工の失敗"):
+        check(ToolFailure("人工の失敗"))
 
 
 def test_a_dirty_tree_fails_item_1(world: _World) -> None:

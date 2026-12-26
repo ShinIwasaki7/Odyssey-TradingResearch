@@ -2915,8 +2915,8 @@ class Runner:
         prereg = card.prereg_commits.get("1")
         with self._launch_git():
             head = self.ports.git.exec_head()
-        if prereg and not self.ports.git.is_ancestor(prereg, head):
-            return
+            if prereg and not self.ports.git.is_ancestor_checked(prereg, head):
+                return
         attempt = int(info.get("attempts", 0)) + 1
         attempts = self._screening_base(card) / ATTEMPTS_DIR
         directory = attempts / str(attempt)
@@ -2996,7 +2996,7 @@ class Runner:
             except OSError as exc:
                 # 前さばきはもう走っている: 失敗に数えず、状態に残した PID で見張りを続ける（記録の
                 # PID は、状態を保存する前に実行器が止まったときの控え。包みの `pid.txt` もある。
-                # D46 第0.13節の仮置き 1）。
+                # 決定 D46-U10）。
                 ctx.notes.append(
                     f"{card.card_id}: 前さばきの起動の記録に PID を書き足せない（見張りは続ける）: "
                     f"{exc}"
@@ -6720,7 +6720,7 @@ class Runner:
         起動の前の git の操作の失敗は、カードを止めずに次の 1 歩でやり直し、2 時間続いたら
         知らせを 1 回書く（決定 D46-U3。その歩の後ろの起動をしないことは変えない）。
         時計は、git の操作が失敗しなかった歩（通った・試さなかった・全体の停止中）で消し、次の失敗
-        から数え直す（D46 第0.13節の仮置き 10）。
+        から数え直す（決定 D46-U19）。
         """
         clocks = ctx.state.waiting_since
         since = clocks.pop(_LAUNCH_GIT, None)
@@ -6845,7 +6845,7 @@ class Runner:
         head = git.exec_head()
         if head == ctx.origin:
             return True
-        if not git.is_ancestor(head, ctx.origin):
+        if not git.is_ancestor_checked(head, ctx.origin):
             return False
         # 走っている run があるときの差分の確かめ（D25 §4.4 の 4）は Mac のカードにだけ当てる
         # （AWS の計算機はそれぞれ自分の写しで走る。D37 の仮置き 46）。場所の記録を読めないカードは
@@ -7068,8 +7068,8 @@ class Runner:
         prereg = card.prereg_commits.get(str(card.version))
         with self._launch_git():
             head = self.ports.git.exec_head()
-        if prereg and not self.ports.git.is_ancestor(prereg, head):
-            return
+            if prereg and not self.ports.git.is_ancestor_checked(prereg, head):
+                return
         if not self._mac_data_ready(ctx, card, card.version):
             return
         version_dir = self.paths.version_dir(card.experiment, card.version)
@@ -7848,7 +7848,7 @@ class Runner:
         if retry_after and ctx.now < parse_time(str(retry_after)):
             return
         prereg = card.prereg_commits.get(str(card.version))
-        if prereg and not self.ports.git.is_ancestor(prereg, ctx.origin):
+        if prereg and not self.ports.git.is_ancestor_checked(prereg, ctx.origin):
             return  # 使うコミット（origin/main）が事前登録の merge を含むまで待つ
         if self.ports.ledger is None:
             self._tool_failure(ctx, card, "試行台帳の置き場の宣言が S3 でない（D37 §5.7 の (1)）")

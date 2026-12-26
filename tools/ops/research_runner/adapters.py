@@ -42,6 +42,7 @@ from tools.ops.research_runner.ports import (
     Binding,
     Checks,
     Comment,
+    CommitMissing,
     IssueGone,
     MainCheckout,
     MainRun,
@@ -171,10 +172,32 @@ class LocalGit:
         return first_seen_any_place(self.repo, ref, card_ids)
 
     def is_ancestor(self, ancestor: str, descendant: str) -> bool:
-        completed = _run(
+        return self._merge_base(ancestor, descendant).returncode == 0
+
+    def is_ancestor_checked(self, ancestor: str, descendant: str) -> bool:
+        completed = self._merge_base(ancestor, descendant)
+        # git の約束: 0 = 祖先、1 = 祖先でない、ほか = 失敗。
+        if completed.returncode in (0, 1):
+            return completed.returncode == 0
+        if self._is_commit(ancestor) is True and self._is_commit(descendant) is False:
+            raise CommitMissing(f"コミットが手元の履歴に無い: {descendant}")
+        detail = completed.stderr.decode(errors="replace").strip()
+        raise ToolFailure(f"git merge-base が失敗した: {detail}")
+
+    def _merge_base(self, ancestor: str, descendant: str) -> subprocess.CompletedProcess[bytes]:
+        return _run(
             ["git", "-C", str(self.repo), "merge-base", "--is-ancestor", ancestor, descendant]
         )
-        return completed.returncode == 0
+
+    def _is_commit(self, name: str) -> bool | None:
+        """手元の履歴にあるコミットか。git が答えられなければ `None`（無いとは読まない）。"""
+        completed = _run(
+            ["git", "-C", str(self.repo), "cat-file", "--batch-check=%(objecttype)"],
+            stdin=f"{name}\n".encode(),
+        )
+        if completed.returncode != 0:
+            return None
+        return completed.stdout.decode("utf-8", "replace").strip() == "commit"
 
     def changed_paths(self, base: str, head: str) -> tuple[str, ...]:
         out = self._git("diff", "--name-only", "--no-renames", base, head)
