@@ -375,7 +375,7 @@ def test_rows_that_cannot_be_read_stop_even_when_the_hash_matches(tmp_path: Path
     _edit(directory, lambda manifest: manifest["table"].update(sha256=_sha(body)))
     code, out = run(version)
     assert code == 1
-    assert "表を読むコードが table.csv を断った" in out
+    assert "表を読むコードが、記録か table.csv を断った" in out
 
 
 @pytest.mark.parametrize(
@@ -390,6 +390,18 @@ def test_a_correction_that_cannot_be_read_stops(tmp_path: Path, run: Run, body: 
     code, out = run(version)
     assert code == 1
     assert "補正の値を読むコードが correction.json を断った" in out
+
+
+@pytest.mark.parametrize("approval", [{}, {"by": SPIKE}, {"by": " ", "at_utc": "x"}, "", False])
+def test_a_malformed_approval_is_refused_like_a_run_does(
+    tmp_path: Path, run: Run, parsed: list[str], approval: Any
+) -> None:
+    """形の崩れた承認の欄を「承認済み」とは出さず、run が読む口と同じく断る。"""
+    code, out = run(_write(tmp_path / "tables", approval=approval))
+    assert code == 1
+    assert "表を読むコードが、記録か table.csv を断った" in out
+    assert "承認済み" not in out
+    assert parsed == []
 
 
 def test_a_table_without_all_eight_pairs_stops(tmp_path: Path, run: Run) -> None:

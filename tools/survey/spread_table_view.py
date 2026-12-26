@@ -117,11 +117,13 @@ def load_verified(tables_root: Path, version: str) -> VerifiedTable:
                 f"{name} が読めないか、ハッシュが記録と違う（{type(error).__name__}）"
             ) from None
     try:
-        # run が読む口と同じ確かめ。承認の欄だけは求めない（人間が見るのは承認の前）。
-        table = store._load(directory, ref, require_approval=False)
+        # run が読む口と同じ確かめ。承認の欄が空の版だけは、欄を求めない（人間が見るのは承認の前）。
+        # 欄に何か入っていれば、run と同じ形の確かめを通す（崩れた欄を「承認済み」と出さない）。
+        approved = manifest.get("approval") is not None
+        table = store._load(directory, ref, require_approval=approved)
     except Exception as error:  # noqa: BLE001 - 文を出さない置き換えのため、すべて受ける
         raise ViewRefused(
-            f"表を読むコードが {sp.TABLE_FILE} を断った（{type(error).__name__}）"
+            f"表を読むコードが、記録か {sp.TABLE_FILE} を断った（{type(error).__name__}）"
         ) from None
     if set(table.symbols) != set(st.PAIRS):
         raise ViewRefused("表の版が、決めた 8 通貨をちょうど持っていない")
@@ -134,7 +136,7 @@ def load_verified(tables_root: Path, version: str) -> VerifiedTable:
         ) from None
     hashes = {name: hashlib.sha256(body).hexdigest() for name, body in recorded.items()}
     hashes["manifest.json"] = hashlib.sha256(manifest_bytes).hexdigest()
-    return VerifiedTable(table, ratios, own, hashes, manifest.get("approval") is not None)
+    return VerifiedTable(table, ratios, own, hashes, approved)
 
 
 # --- 描く -------------------------------------------------------------------------------------
