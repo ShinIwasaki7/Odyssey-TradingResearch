@@ -1108,6 +1108,65 @@ def test_a_rewritten_ledger_is_not_committed_while_something_runs(rig: Rig) -> N
     assert rig.world.exec_head == head and _phase(rig) == "C4"  # 走っている計算は止めない
 
 
+@pytest.mark.parametrize("damage", ["cut", "emptied"])
+def test_a_ledger_cut_in_the_middle_of_a_line_stops_everything(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch, damage: str
+) -> None:
+    """git にある部分が行の途中で切れた（末尾が改行でない）・空になったときも、見つけた歩で全体を
+    止めて問い、正しい中身に戻ると自動で外れる（決定 D46-U6）。"""
+    path = rig.world.exec_dir / TRIAL
+    with _no_launch(monkeypatch):
+        _until(rig, "CS1")
+        good = _append_screening_rows(rig, "c_an_older_card", finish=True)
+        rig.step()
+        rig.step()
+        path.write_bytes(good[:-20] if damage == "cut" else b"")
+        rig.step()
+        question = rig.world.issue_for("LEDGER_CHECK_FAILED")
+        assert "書き換わっている" in question.body
+        path.write_bytes(good)
+        rig.step()
+        assert question.closed and rig.state()["reasons"] == []
+
+
+def test_an_unfinished_append_is_not_a_rewrite(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    """git にある部分がそのままで、足した行だけが途中なら、書き換わりとは読まない。"""
+    path = rig.world.exec_dir / TRIAL
+    with _no_launch(monkeypatch):
+        _until(rig, "CS1")
+        good = _append_screening_rows(rig, "c_an_older_card", finish=True)
+        rig.step()
+        rig.step()
+        path.write_bytes(good + b'{"half":')
+        rig.step()
+        assert rig.state()["reasons"] == []
+
+
+@pytest.mark.parametrize("why", ["lock", "slots", "stopped"])
+def test_a_step_that_does_not_try_git_restarts_the_clock(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch, why: str
+) -> None:
+    """git を試さなかった歩があれば「続いた」と数えず、次の失敗から数え直す（仮置き 10）。"""
+    with _no_launch(monkeypatch):
+        _until(rig, "CS1")
+    monkeypatch.setattr(FakeGit, "exec_dirty_paths", _broken_git)
+    rig.step()
+    assert "launch_git" in rig.state()["waiting_since"]
+    lock = rig.world.exec_dir / "research" / "trial_ledger.lock"
+    with monkeypatch.context() as patch:
+        if why == "lock":
+            lock.write_text("", encoding="utf-8")
+        elif why == "slots":
+            patch.setattr(Runner, "_used", lambda self, ctx: (2, 2))
+        else:
+            patch.setattr(Runner, "_stopped", lambda self, ctx: True)
+        rig.step()
+        assert rig.state()["waiting_since"] == {}
+    lock.unlink(missing_ok=True)
+    rig.step(minutes=180)
+    assert "launch_git" in rig.state()["waiting_since"] and _notices(rig) == []
+
+
 def test_the_step_failure_notice_is_not_closed_by_the_next_step(rig: Rig) -> None:
     """手元の控えを使わずに作った知らせを、次の 1 歩が「状態に無い issue」として閉じない。"""
     failures = StepFailures(rig.paths.step_failing_path, rig.github, rig.clock.now)

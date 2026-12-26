@@ -786,8 +786,6 @@ class _Context:
     sealed_left: set[str] = field(default_factory=set)
     #: この 1 歩で場所の記録を読めなかったカード（知らせの行は 1 歩に 1 回。D40 §8.7 の D2 a）。
     place_unread: set[str] = field(default_factory=set)
-    #: この 1 歩で、起動の前の git の操作が通った（続いた失敗の時計を消す。決定 D46-U3）。
-    launch_git_ok: bool = False
     #: 比較の基準の記録（基準の実験の識別子 → 記録。D45 §5.2 の表 2-B、実装 A-2）。B1 の記録の
     #: 試みの状態（口 `baseline` の `CardState`）は `cards` に入れ、カードと同じ段の道を通す。
     baselines: dict[str, BaselineRecord] = field(default_factory=dict)
@@ -2915,7 +2913,7 @@ class Runner:
         if not self._exec_ready(ctx):
             return
         prereg = card.prereg_commits.get("1")
-        with self._launch_git(ctx):
+        with self._launch_git():
             head = self.ports.git.exec_head()
         if prereg and not self.ports.git.is_ancestor(prereg, head):
             return
@@ -6334,7 +6332,10 @@ class Runner:
         中身に戻すのは人間で、戻れば送り直しと自動の確かめ（`_auto_checks`）で止まりが外れる。残った
         行を送るカードとして、いちばん新しいカードの名前を理由に残す。"""
         git = self.ports.git
-        if not self._ledger_quiet() or TRIAL_LEDGER not in git.exec_dirty_paths():
+        if any((self.paths.exec_worktree / lock).exists() for lock in LEDGER_LOCKS):
+            return False  # 書き手が書いている（残ったロックは `_watch_ledger_lock` が見る）
+        # 末尾が改行かは条件にしない: git にある部分が行の途中で切れた台帳も、続きでない。
+        if TRIAL_LEDGER not in git.exec_dirty_paths():
             return False
         local = self._exec_file(TRIAL_LEDGER) or b""
         committed = git.snapshot(git.exec_head()).read(TRIAL_LEDGER) or b""
@@ -6718,15 +6719,17 @@ class Runner:
 
         起動の前の git の操作の失敗は、カードを止めずに次の 1 歩でやり直し、2 時間続いたら
         知らせを 1 回書く（決定 D46-U3。その歩の後ろの起動をしないことは変えない）。
-        時計を消すのは、git の操作が通ったときと、Mac の起動を待つ物が無くなったとき。
+        時計は、git の操作が失敗しなかった歩（通った・試さなかった・全体の停止中）で消し、次の失敗
+        から数え直す（D46 第0.13節の仮置き 10）。
         """
+        clocks = ctx.state.waiting_since
+        since = clocks.pop(_LAUNCH_GIT, None)
         if self._stopped(ctx):
             return
-        clocks = ctx.state.waiting_since
         try:
-            waiting = self._launch_waiting(ctx)
+            self._launch_waiting(ctx)
         except _LaunchGitFailed:
-            since = clocks.setdefault(_LAUNCH_GIT, format_time(ctx.now))
+            since = clocks[_LAUNCH_GIT] = since or format_time(ctx.now)
             self._notice_long_wait(
                 ctx,
                 since=since,
@@ -6736,24 +6739,22 @@ class Runner:
                 key=since,
             )
             raise
-        if ctx.launch_git_ok or not waiting:
-            clocks.pop(_LAUNCH_GIT, None)
 
+    @staticmethod
     @contextmanager
-    def _launch_git(self, ctx: _Context) -> Iterator[None]:
+    def _launch_git() -> Iterator[None]:
         """起動の前の git の操作（失敗を `_LaunchGitFailed` にして、続いた時間を数える）。"""
         try:
             yield
         except ToolFailure as exc:
             raise _LaunchGitFailed(str(exc)) from exc
-        ctx.launch_git_ok = True
 
-    def _launch_waiting(self, ctx: _Context) -> bool:
-        """起動の順に起動する。Mac で起動を待つ物が 1 つでもあれば `True`。"""
-        waiting = mac_blocked = False
+    def _launch_waiting(self, ctx: _Context) -> None:
+        """起動の順に起動する。"""
+        mac_blocked = False
         for card, kind in self._launch_queue(ctx):
             if self._stopped(ctx):
-                return waiting
+                return
             place = self._place(ctx, card)
             if place is None:
                 # 場所の記録を読めない: Mac にも AWS にも倒さず起動しない（知らせの行は `_place`）。
@@ -6776,7 +6777,6 @@ class Runner:
                 except ToolFailure as exc:
                     self._tool_failure(ctx, card, str(exc))
                 continue
-            waiting = True
             if mac_blocked:
                 continue
             used, heavy = self._used(ctx)
@@ -6814,7 +6814,6 @@ class Runner:
                 self._launch_final(ctx, card)
             else:
                 self._launch_reproduce(ctx, card, plan.slots, plan.mode or SERIAL)
-        return waiting
 
     def _exec_ready(self, ctx: _Context) -> bool:
         """起動の前の確かめの 2・3（未コミットの台帳の行・ロック・早送り）。git の操作の失敗は
@@ -6824,7 +6823,7 @@ class Runner:
         if ctx.state.exec_sending is not None:
             # 実行記録のコミットか送信の途中: 先頭を早送りしない（送信待ちのコミットを見失わない）。
             return False
-        with self._launch_git(ctx):
+        with self._launch_git():
             return self._exec_worktree_ready(ctx)
 
     def _exec_worktree_ready(self, ctx: _Context) -> bool:
@@ -7067,7 +7066,7 @@ class Runner:
         if not self._exec_ready(ctx):
             return
         prereg = card.prereg_commits.get(str(card.version))
-        with self._launch_git(ctx):
+        with self._launch_git():
             head = self.ports.git.exec_head()
         if prereg and not self.ports.git.is_ancestor(prereg, head):
             return
@@ -7192,7 +7191,7 @@ class Runner:
             ctx.notes.append(f"{card.card_id}: ほかのカードの最終検証の写しが片づくのを待つ")
             return
         git = self.ports.git
-        with self._launch_git(ctx):
+        with self._launch_git():
             checkout = git.main_checkout()
             ready = checkout.clean and checkout.branch == "main"
             if ready and checkout.head != ctx.origin:
