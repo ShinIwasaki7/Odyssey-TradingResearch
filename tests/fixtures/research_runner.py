@@ -30,8 +30,15 @@ import yaml
 
 from tests.fixtures.hypothesis_cards import card_bytes, card_data, install_policy_v5, workspace
 from tests.fixtures.runner_ci import trial_ledger
+from tools.ops.baselines.prereg import EXPERIMENT_PREFIX
 from tools.ops.hypothesis_cards.generate import PreregChecks
-from tools.ops.hypothesis_cards.repo import DirView, OverlayView, RepoView, ToolFailure
+from tools.ops.hypothesis_cards.repo import (
+    EXPERIMENTS_DIR,
+    DirView,
+    OverlayView,
+    RepoView,
+    ToolFailure,
+)
 from tools.ops.hypothesis_cards.screening import Verification
 from tools.ops.research_runner.adapters import (
     REQUIRED_CHECKS,
@@ -192,6 +199,10 @@ class World:
         # 「定義なし」（基準を作らない。A-2 の前の動き）から始める。基準を確かめる試験は
         # `put_on_main` で main に定義を置く。
         shutil.rmtree(self.workspace / "configs" / "baselines", ignore_errors=True)
+        # 本物の基準の事前登録（実行器の定型 PR が足す `baseline_` で始まる実験設定）も写さない。
+        # 写すと、本物の基準が 1 本でも入った後は「基準がまだ無い」から始める試験が成り立たない。
+        for baseline in (self.workspace / EXPERIMENTS_DIR).glob(f"{EXPERIMENT_PREFIX}*.yaml"):
+            baseline.unlink()
         # 前さばきの設定（D46。実装 PR 4 で実行器が読む）も、リポジトリの値を写さず「設定なし」
         # （前さばきをしない。実装 PR 4 の前の動き）から始める。前さばきを確かめる試験は
         # `put_on_main` で main に設定を置く。
