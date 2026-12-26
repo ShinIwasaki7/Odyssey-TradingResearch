@@ -87,7 +87,13 @@ research/final_validations.lock
 .env*
 *.pem
 *.key
+*.p12
+*.pfx
+*.ppk
 id_rsa*
+id_ed25519*
+id_ecdsa*
+id_dsa*
 credentials*.json
 .claude/settings.local.json
 
