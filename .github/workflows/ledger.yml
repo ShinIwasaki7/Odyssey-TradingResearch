@@ -42,7 +42,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Check out the commit under check (input only)
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # 基点（PR の基点、push の before）の台帳をバイト単位で比べるため、履歴を取る。
           fetch-depth: 0
@@ -74,8 +74,9 @@ jobs:
           fi
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@v10.1.0
+        uses: astral-sh/setup-uv@bec219d24cd3e171d82865faccec33120bb574f4 # v10.1.0
         with:
+          version: "0.11.24"
           enable-cache: true
 
       - name: Install Python 3.12.13
@@ -90,7 +91,7 @@ jobs:
         env:
           EVENT_NAME: ${{ github.event_name }}
         run: >-
-          uv run python -m tools.ops.runner_ci
+          uv run --frozen python -m tools.ops.runner_ci
           --repo "$GITHUB_WORKSPACE/pr"
           --event-name "$EVENT_NAME"
           --event-path "$GITHUB_EVENT_PATH"

@@ -11,6 +11,10 @@ on:
     branches: [main]
   pull_request:
 
+# この CI はリポジトリを読むだけなので、GitHub から受け取る権限も読み取りだけにする。
+permissions:
+  contents: read
+
 # 取り消しは PR の実行だけ（同じ PR の新しい実行が、走っている古い実行を取り消す）。main への push の
 # 実行は次の push で取り消さない（D52 の決定 11）。main で実行中の 1 本は最後まで走り、待ちは
 # いちばん新しい 1 本だけが残る（古い待ちは GitHub が取り消す）。
@@ -22,6 +26,10 @@ concurrency:
 # 全部の実行では 3 つ、絞った実行では 1 つ）・まとめ役（checks）。必須の検査の名前を持つのは
 # まとめ役だけで、ほかの全部のジョブを待つ。ジョブを足したら、まとめ役の needs と env にも足す
 # （忘れると tests/unit/tools/test_research_runner_main_ci.py が落ちる）。
+#
+# 使う部品（uses）は 40 桁のコミットで、uv は版の番号で固定し、いつ走っても同じ道具で確かめる。uv の版は、手元の
+# Mac と AWS の計算機（tools/cloud/aws/odyssey_foundation.yaml の UvVersion の既定）にそろえる。上げるときは
+# ledger.yml も一緒に上げる（tests/architecture/test_build_and_ci_pins.py が確かめる）。
 jobs:
   # 全部の実行か絞った実行かと、使う台の番号を、1 回だけ決める（D52 の仮置き 41）。台ごとに決めると、
   # 途中でラベルが付いたときに読みが割れ、どの台も走らせないテストが黙って出る。
@@ -36,13 +44,14 @@ jobs:
     steps:
       # 取り出しは 2 世代。変更の一覧を、merge 用のコミットの最初の親（HEAD^1）との差分で取るため。
       - name: Check out
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 2
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@v10.1.0
+        uses: astral-sh/setup-uv@bec219d24cd3e171d82865faccec33120bb574f4 # v10.1.0
         with:
+          version: "0.11.24"
           enable-cache: true
 
       - name: Install Python 3.12.13
@@ -77,30 +86,33 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Check out
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@v10.1.0
+        uses: astral-sh/setup-uv@bec219d24cd3e171d82865faccec33120bb574f4 # v10.1.0
         with:
+          version: "0.11.24"
           enable-cache: true
 
       - name: Install Python 3.12.13
         run: uv python install 3.12.13
 
+      # 依存の固定のファイル（uv.lock）が pyproject.toml と合っていなければ、ここで落とす（D02 第9.4節）。
+      # 後の段の uv run は --frozen を付け、確かめた uv.lock と環境のまま走らせる。
       - name: Sync dependencies
-        run: uv sync --frozen
+        run: uv sync --locked
 
       - name: ruff check
-        run: uv run ruff check .
+        run: uv run --frozen ruff check .
 
       - name: ruff format --check
-        run: uv run ruff format --check .
+        run: uv run --frozen ruff format --check .
 
       - name: mypy
-        run: uv run mypy
+        run: uv run --frozen mypy
 
       - name: import contracts
-        run: uv run lint-imports
+        run: uv run --frozen lint-imports
 
   # 1 台が落ちても、ほかの台は止めない（1 回で全部の落ちが分かるように。D52 の仮置き 43）。
   tests:
@@ -117,13 +129,14 @@ jobs:
       # その main から変わっていないことを試験が比べるため（D49 §8.2 の仮置き 1 = B。
       # tests/unit/strategy/test_component_guards.py）。検査の後に main が進んでも答えは変わらない。
       - name: Check out
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 2
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@v10.1.0
+        uses: astral-sh/setup-uv@bec219d24cd3e171d82865faccec33120bb574f4 # v10.1.0
         with:
+          version: "0.11.24"
           enable-cache: true
 
       - name: Install Python 3.12.13
