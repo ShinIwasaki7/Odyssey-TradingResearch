@@ -519,23 +519,28 @@ positional arguments:
 options:
   -h, --help            show this help message and exit
 ===== odyssey-fx spread accept-sealed --help =====
-usage: odyssey-fx spread accept-sealed [-h] --base BASE
-                                       [--repo-root REPO_ROOT]
+usage: odyssey-fx spread accept-sealed [-h] --base BASE --material-root
+                                       MATERIAL_ROOT --successor-root
+                                       SUCCESSOR_ROOT [--repo-root REPO_ROOT]
 
 options:
   -h, --help            show this help message and exit
   --base BASE           承認済みの元の表の版の識別子
+  --material-root MATERIAL_ROOT
+                        封印の 1 分足と元の表の版があるフォルダ（主の作業フォルダ。読むだけ）
+  --successor-root SUCCESSOR_ROOT
+                        後継の版を書く仮の置き場（版管理の外の、まだ無いフォルダ。親は先に作る）
   --repo-root REPO_ROOT
-                        リポジトリの位置（設定・snapshot・表の版・閲覧の記録の基点）
+                        設定と閲覧の記録のフォルダ（走らせるコードと同じ作業フォルダに限る）
 ===== odyssey-fx spread approve-sealed --help =====
 usage: odyssey-fx spread approve-sealed [-h] --id ID --by BY
-                                        [--comment COMMENT]
-                                        [--repo-root REPO_ROOT]
+                                        [--comment COMMENT] --successor-root
+                                        SUCCESSOR_ROOT
 
 options:
   -h, --help            show this help message and exit
   --id ID               後継の版の識別子
   --by BY               承認した人の名前
   --comment COMMENT     承認の記録に残す文
-  --repo-root REPO_ROOT
-                        リポジトリの位置（表の版の基点）
+  --successor-root SUCCESSOR_ROOT
+                        後継の版がある仮の置き場（版管理の外。取り込みに渡した物と同じ）
