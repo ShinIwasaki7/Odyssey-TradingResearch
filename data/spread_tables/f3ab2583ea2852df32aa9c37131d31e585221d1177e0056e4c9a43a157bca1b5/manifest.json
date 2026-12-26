@@ -1,0 +1,405 @@
+{
+ "approval": {
+  "at_utc": "2026-12-26T05:57:16Z",
+  "by": "ShinIwasaki7",
+  "comment": null
+ },
+ "built_from": {
+  "dependency_lock": {
+   "path": "uv.lock",
+   "sha256": "078c24d7aaf992bd765ead48f707637a4c7cc7df51f5e5b17286de170656dcd4"
+  },
+  "git_commit": "c87539d7e695fb9014222bb482c6817ee14be4e1",
+  "uncommitted_changes": false
+ },
+ "correction": {
+  "file": "correction.json",
+  "sha256": "704439b044cc622c18d0fe1102f4ac0c7f68e03d93b0f0fb4ebf96032e5ed533"
+ },
+ "id": "f3ab2583ea2852df32aa9c37131d31e585221d1177e0056e4c9a43a157bca1b5",
+ "identity": {
+  "inputs": {
+   "calendar": {
+    "path": "configs/calendars/fx_ny17_oanda_v1.yaml",
+    "sha256": "a9da0d9ae6b3246b5bb67757a7b6cb4ac50e5a012c96a5c4a075bc1148a79b96"
+   },
+   "mt5_snapshots": {
+    "AUDJPY": "dc411b9ec1054b073d0c610d74bad27a6801d85c9b46f76ff0a0ac705dc36843",
+    "AUDUSD": "07362e2223e99b24030b61433c0cc6a78c1a34cbbe9708e1cc04adb744bfe75d",
+    "EURJPY": "db6cf465bcfd40ff250bdd70c254fbde3dd3c1c42d538f4b731456f21fc0380d",
+    "EURUSD": "4e6eb8d40df023685b6b0739bd202d132c97997de68e8d55f0b4114c89bb917b",
+    "GBPJPY": "455d1d38f924f2711aea51eebea7d5d8d24708505e64c7085c7b099333fa5188",
+    "GBPUSD": "b9ca3a2142bf7c498c5b0b1fb803c0c44df6938dad76a11bd6203e9667437f6e",
+    "USDCHF": "1139abd01c3d1f1d4c564e5f123e4a979b42b8ed8ae1fc8b15b0d27752472298",
+    "USDJPY": "ecaaf53fcdedbc1977184b390c36e2714c658829341eed3ec5d71588d3bfc622"
+   },
+   "shared_code_sha256": {
+    "src/odyssey_fx/app/config/calendars.py": "88fa14776330e1d6dbdb2b4fb51d6e4a003ebbb5ecb316ae1b699216291eef3e",
+    "src/odyssey_fx/app/config/symbols.py": "5fe9758eca28a84d7b3e72fc9cfae6c8a537542be4ad9f584c88388929ea840c",
+    "src/odyssey_fx/app/config/time_rules.py": "4aa9c1518016cf7f055278ffa74a84c0a345de6763927324ce8e7ba07d200671",
+    "src/odyssey_fx/common/trading_slot.py": "7389b7f4602f1a90d947219585c7d2579ae0e7b81e0cdbfb87a01912341cf2dc",
+    "src/odyssey_fx/marketdata/domain/calendar.py": "f20c6184c0847f019df7c8aab9a8235ec9c9430d428e6bac0b242112555d6af4",
+    "src/odyssey_fx/marketdata/domain/time_rule.py": "32c4162676a74ce2c899c3fd2c519af5d87d1ca33062cff6a332dd9f98825059",
+    "tools/survey/tick_time_table.py": "cd1b55570fa5fffa625a3d0ab0dcff2dea2f91a26729560c33e3c1983434e25b"
+   },
+   "symbols": {
+    "AUDJPY": "efb18254c1b234a61bda86a118baed00edbf007ab9950bde83ca22861166ca5f",
+    "AUDUSD": "b688f6bc9564154f3ba607f94f39a76b6180307dd12864f0947be34b3ae6953a",
+    "EURJPY": "56b519c9f53d61157d968d86157f9db6382dbe40d399a87b01f474f138032037",
+    "EURUSD": "abe65382291053fa4fc7e63ba38d259683a415f6e0c43034f40b01804a4f4bf5",
+    "GBPJPY": "832170f54b93b7956c42831bb48792185e4018126feef53a92648405e59a12b6",
+    "GBPUSD": "28ed29da631fc6f496e7b435eea4af5c168d35e8240e7f7640a599231ccd61ae",
+    "USDCHF": "b0fc3aa054b5358a22e3a12d4bce88b2aeadf6d5a328b0eb6c6a60529cedd122",
+    "USDJPY": "9c26bf178552c852f8232a90f621375d9fe0704d5129467825572d11ad4a8566"
+   },
+   "tick_files": {
+    "EURJPY": [
+     {
+      "file": "EURJPY/ticks_EURJPY-oj5k_2019-03.csv",
+      "sha256": "fbfc7dc6dec9505bb4c95118cfcc74c63b7e5f72c7bc4db4e98a37956759f80e"
+     }
+    ],
+    "EURUSD": [
+     {
+      "file": "EURUSD/ticks_EURUSD-oj5k_2019-03.csv",
+      "sha256": "3cdb8eaa56f15269eef62d8e5ce3a1c70741a70d20051f5fb98bddbd98cc4e26"
+     }
+    ],
+    "GBPJPY": [
+     {
+      "file": "GBPJPY/ticks_GBPJPY-oj5k_2019-03.csv",
+      "sha256": "66834f31e4e11ccea93ef5a04db19ff47128978d3a072493433bf42fbc484ea0"
+     }
+    ],
+    "USDJPY": [
+     {
+      "file": "USDJPY/ticks_USDJPY-oj5k_2017-03.csv",
+      "sha256": "e81a25e40df1132bac238be51dc53935d9a401eae14c61ba9b9ec64e52ec7f56"
+     },
+     {
+      "file": "USDJPY/ticks_USDJPY-oj5k_2019-03.csv",
+      "sha256": "9ae0fe4de82a5ba2e97cab6450194f0afe29793b92f5ba87ab47d55284448ef2"
+     },
+     {
+      "file": "USDJPY/ticks_USDJPY-oj5k_2023-03.csv",
+      "sha256": "1c65012d9997e065250c2f35e05350464738ebd2f87d0462aa667724f26ed6d8"
+     }
+    ]
+   },
+   "tick_time_table": {
+    "id": "oanda_tick_csv_time_rules",
+    "sha256": "8609b163b371baecfd4235045b77e5ec25fa01ed765e89c3a82efa27bca0b3c6",
+    "version": 1
+   },
+   "tool_sha256": "191ff8cf520d99372eb668ec0785aa498173a1338f581ef1dac4a107cf4a0c90"
+  },
+  "params": {
+   "correction_form": "ratio_global",
+   "correction_key": "kind_slot",
+   "correction_min_days": 22,
+   "correction_pooling": "per_pair",
+   "delta": "11/200",
+   "n": 331,
+   "p": "1/2",
+   "ratio_aggregation": "day_mean_ratio",
+   "representative": "first",
+   "z": "2"
+  },
+  "partitions": {
+   "AUDJPY": {
+    "kind_set": "5",
+    "period_split": "all"
+   },
+   "AUDUSD": {
+    "kind_set": "5",
+    "period_split": "all"
+   },
+   "EURJPY": {
+    "kind_set": "5",
+    "period_split": "all"
+   },
+   "EURUSD": {
+    "kind_set": "5",
+    "period_split": "all"
+   },
+   "GBPJPY": {
+    "kind_set": "5",
+    "period_split": "all"
+   },
+   "GBPUSD": {
+    "kind_set": "5",
+    "period_split": "all"
+   },
+   "USDCHF": {
+    "kind_set": "5",
+    "period_split": "all"
+   },
+   "USDJPY": {
+    "kind_set": "5",
+    "period_split": "all"
+   }
+  },
+  "research_part_digest": "17e6dd7852a88f1baf0d5d4693008a3aeb4d3d65689ae3ca7579ea547abf1175",
+  "rows": 3840,
+  "schema": "odyssey.spread_table.identity.v1",
+  "sealed_part": {
+   "status": "NOT_INGESTED"
+  }
+ },
+ "research_part_digest": "17e6dd7852a88f1baf0d5d4693008a3aeb4d3d65689ae3ca7579ea547abf1175",
+ "schema": "odyssey.spread_table.manifest.v1",
+ "summary": {
+  "correction_material": {
+   "5": {
+    "keys_with_material": 1,
+    "max_days": 126,
+    "min_days": 126,
+    "needed_keys": 5,
+    "short_keys": 0
+   }
+  },
+  "pairs": {
+   "AUDJPY": {
+    "cell_days_by_material": {
+     "both": 0,
+     "column": 174054,
+     "tick": 0
+    },
+    "cells": 480,
+    "counts": {
+     "before_research_not_used": 0,
+     "column_minutes": 2604948,
+     "missing_calendar_closed": 0,
+     "missing_negative_column": 0,
+     "missing_no_tick": 0,
+     "observed_day_slots": 174054,
+     "overlap_minutes": 0,
+     "records": 2604948,
+     "tick_minutes": 0
+    },
+    "partition": {
+     "kinds": "5",
+     "period": "all"
+    },
+    "weeks": {}
+   },
+   "AUDUSD": {
+    "cell_days_by_material": {
+     "both": 0,
+     "column": 174071,
+     "tick": 0
+    },
+    "cells": 480,
+    "counts": {
+     "before_research_not_used": 0,
+     "column_minutes": 2597759,
+     "missing_calendar_closed": 0,
+     "missing_negative_column": 0,
+     "missing_no_tick": 0,
+     "observed_day_slots": 174071,
+     "overlap_minutes": 0,
+     "records": 2597759,
+     "tick_minutes": 0
+    },
+    "partition": {
+     "kinds": "5",
+     "period": "all"
+    },
+    "weeks": {}
+   },
+   "EURJPY": {
+    "cell_days_by_material": {
+     "both": 0,
+     "column": 172024,
+     "tick": 2032
+    },
+    "cells": 480,
+    "counts": {
+     "before_research_not_used": 0,
+     "column_minutes": 2572913,
+     "missing_calendar_closed": 0,
+     "missing_negative_column": 0,
+     "missing_no_tick": 1,
+     "observed_day_slots": 174056,
+     "overlap_minutes": 30466,
+     "records": 2603380,
+     "tick_minutes": 30466
+    },
+    "partition": {
+     "kinds": "5",
+     "period": "all"
+    },
+    "ticks": {
+     "files_not_opened": [],
+     "other_weeks_not_used": 0,
+     "outside_file_coverage": 0,
+     "outside_research_not_used": 0,
+     "used": 7563239
+    },
+    "weeks": {
+     "tick_weeks_assumed_same": 2,
+     "tick_weeks_confirmed": 3,
+     "weeks_with_ticks_but_column": 0
+    }
+   },
+   "EURUSD": {
+    "cell_days_by_material": {
+     "both": 0,
+     "column": 172040,
+     "tick": 2032
+    },
+    "cells": 480,
+    "counts": {
+     "before_research_not_used": 0,
+     "column_minutes": 2569169,
+     "missing_calendar_closed": 0,
+     "missing_negative_column": 0,
+     "missing_no_tick": 0,
+     "observed_day_slots": 174072,
+     "overlap_minutes": 30467,
+     "records": 2599636,
+     "tick_minutes": 30467
+    },
+    "partition": {
+     "kinds": "5",
+     "period": "all"
+    },
+    "ticks": {
+     "files_not_opened": [],
+     "other_weeks_not_used": 0,
+     "outside_file_coverage": 0,
+     "outside_research_not_used": 0,
+     "used": 4927677
+    },
+    "weeks": {
+     "tick_weeks_assumed_same": 2,
+     "tick_weeks_confirmed": 3,
+     "weeks_with_ticks_but_column": 0
+    }
+   },
+   "GBPJPY": {
+    "cell_days_by_material": {
+     "both": 0,
+     "column": 171968,
+     "tick": 2032
+    },
+    "cells": 480,
+    "counts": {
+     "before_research_not_used": 0,
+     "column_minutes": 2573391,
+     "missing_calendar_closed": 0,
+     "missing_negative_column": 0,
+     "missing_no_tick": 7,
+     "observed_day_slots": 174000,
+     "overlap_minutes": 30461,
+     "records": 2603859,
+     "tick_minutes": 30461
+    },
+    "partition": {
+     "kinds": "5",
+     "period": "all"
+    },
+    "ticks": {
+     "files_not_opened": [],
+     "other_weeks_not_used": 0,
+     "outside_file_coverage": 0,
+     "outside_research_not_used": 0,
+     "used": 17125123
+    },
+    "weeks": {
+     "tick_weeks_assumed_same": 2,
+     "tick_weeks_confirmed": 3,
+     "weeks_with_ticks_but_column": 0
+    }
+   },
+   "GBPUSD": {
+    "cell_days_by_material": {
+     "both": 0,
+     "column": 174070,
+     "tick": 0
+    },
+    "cells": 480,
+    "counts": {
+     "before_research_not_used": 0,
+     "column_minutes": 2597096,
+     "missing_calendar_closed": 0,
+     "missing_negative_column": 0,
+     "missing_no_tick": 0,
+     "observed_day_slots": 174070,
+     "overlap_minutes": 0,
+     "records": 2597096,
+     "tick_minutes": 0
+    },
+    "partition": {
+     "kinds": "5",
+     "period": "all"
+    },
+    "weeks": {}
+   },
+   "USDCHF": {
+    "cell_days_by_material": {
+     "both": 0,
+     "column": 174071,
+     "tick": 0
+    },
+    "cells": 480,
+    "counts": {
+     "before_research_not_used": 0,
+     "column_minutes": 2591528,
+     "missing_calendar_closed": 0,
+     "missing_negative_column": 0,
+     "missing_no_tick": 0,
+     "observed_day_slots": 174071,
+     "overlap_minutes": 0,
+     "records": 2591528,
+     "tick_minutes": 0
+    },
+    "partition": {
+     "kinds": "5",
+     "period": "all"
+    },
+    "weeks": {}
+   },
+   "USDJPY": {
+    "cell_days_by_material": {
+     "both": 0,
+     "column": 168580,
+     "tick": 5488
+    },
+    "cells": 480,
+    "counts": {
+     "before_research_not_used": 0,
+     "column_minutes": 2519815,
+     "missing_calendar_closed": 0,
+     "missing_negative_column": 0,
+     "missing_no_tick": 1,
+     "observed_day_slots": 174068,
+     "overlap_minutes": 82207,
+     "records": 2602023,
+     "tick_minutes": 82207
+    },
+    "partition": {
+     "kinds": "5",
+     "period": "all"
+    },
+    "ticks": {
+     "files_not_opened": [],
+     "other_weeks_not_used": 3904612,
+     "outside_file_coverage": 0,
+     "outside_research_not_used": 0,
+     "used": 19371683
+    },
+    "weeks": {
+     "tick_weeks_assumed_same": 8,
+     "tick_weeks_confirmed": 5,
+     "weeks_with_ticks_but_column": 2
+    }
+   }
+  }
+ },
+ "table": {
+  "file": "table.csv",
+  "rows": 3840,
+  "sha256": "0efb1a70024a5274be8999d780f0ed0a94b736979aac5ce8c54c3c8298a97575"
+ }
+}
