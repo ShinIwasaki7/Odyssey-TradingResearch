@@ -1,1 +1,1 @@
-{"permissions": {"deny": ["Bash(gh issue comment:*)", "Read(//Users/sanchez/odyssey_d50_spread/**/sealed/**)", "Read(//Users/sanchez/Desktop/Odyssey-TradingResearch/data/spread_tables/**/sealed/**)"]}}
+{"permissions": {"deny": ["Bash(gh issue comment:*)", "Read(//Users/sanchez/odyssey_d50_spread/**/sealed/**)", "Read(//Users/sanchez/odyssey_d50_spread/**/screen.txt)","Read(//Users/sanchez/Desktop/Odyssey-TradingResearch/data/spread_tables/**/sealed/**)"]}}
