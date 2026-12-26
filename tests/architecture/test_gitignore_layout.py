@@ -23,6 +23,7 @@
 
 from __future__ import annotations
 
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -68,6 +69,12 @@ IGNORED_PATHS = [
     f"data/swap_tables/{'e' * 64}/sealed/USDJPY/HOLDOUT_SINCE_2024/20240101T0000Z.csv",
     f"data/swap_tables/{'e' * 64}/sealed/AUDUSD/FORWARD_HOLDOUT/20261101T2200Z.csv",
     f"data/swap_tables/.staging-{'e' * 64}-1/sealed/USDJPY/HOLDOUT_SINCE_2024/20240101T0000Z.csv",
+    # 幅の表の版の値の表・補正の値・封印の部分の系列・組み立ての途中の置き場（D50 第6.1節・決定
+    # P8・P9）。版管理しない。
+    f"data/spread_tables/{'e' * 64}/table.csv",
+    f"data/spread_tables/{'e' * 64}/correction.json",
+    f"data/spread_tables/{'e' * 64}/sealed/USDJPY/HOLDOUT_SINCE_2024/20240101T0000Z.csv",
+    f"data/spread_tables/.staging-{'e' * 64}/manifest.json",
     # スワップのズレの測定の正規化した入力の表・人間が見る結果のページ・組み立ての途中の置き場
     # （D29 仮置き 72、D29-18 (a)）。版管理しない。BIS・くりっく 365 の原ファイルも版管理しない。
     f"data/swap_discrepancy/inputs/bis/{'e' * 64}/table.csv",
@@ -92,6 +99,11 @@ SWAP_DISCREPANCY_TRACKED_PATHS = [
 SWAP_TABLE_TRACKED_PATHS = [
     f"data/swap_tables/{'e' * 64}/manifest.json",
     f"data/swap_tables/{'e' * 64}/check_report.json",
+]
+
+#: 幅の表の版で追跡するファイル（値を含まない manifest だけ。D50 第6.1節・決定 P8・P9）。
+SPREAD_TABLE_TRACKED_PATHS = [
+    f"data/spread_tables/{'e' * 64}/manifest.json",
 ]
 
 #: 補充分で追跡するファイル（補充の manifest と検証記録。ADR-0013 2026-10-01 改訂）。
@@ -169,6 +181,7 @@ def test_data_and_run_artifacts_are_ignored(path: str) -> None:
         *REFILL_TRACKED_PATHS,
         *SWAP_TABLE_TRACKED_PATHS,
         *SWAP_DISCREPANCY_TRACKED_PATHS,
+        *SPREAD_TABLE_TRACKED_PATHS,
     ],
 )
 def test_snapshot_manifest_reports_and_access_log_are_not_ignored(path: str) -> None:
@@ -208,6 +221,38 @@ def test_the_quality_access_log_is_tracked_and_placed() -> None:
     """
     assert not _is_ignored("research/quality_access_log.jsonl")
     assert (REPO_ROOT / "research" / "quality_access_log.jsonl").is_file()
+
+
+def _is_spread_table_record(path: str) -> bool:
+    """幅の表の版の記録（`data/spread_tables/<表の版の識別子>/manifest.json`）だけを通す。"""
+    parts = Path(path).parts
+    return (
+        path.startswith("data/spread_tables/")
+        and len(parts) == 4
+        and re.fullmatch(r"[0-9a-f]{64}", parts[2]) is not None
+        and parts[3] == "manifest.json"
+    )
+
+
+@pytest.mark.parametrize("path", SPREAD_TABLE_TRACKED_PATHS)
+def test_the_spread_table_record_may_be_tracked(path: str) -> None:
+    """幅の表の版の記録は、追跡されていてよい（D50 第6.1節・決定 P8）。"""
+    assert _is_spread_table_record(path)
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        *(path for path in IGNORED_PATHS if path.startswith("data/spread_tables/")),
+        f"data/spread_tables/{'e' * 64}/other.json",
+        f"data/spread_tables/{'e' * 64}/sealed/manifest.json",
+        "data/spread_tables/manifest.json",
+        "data/spread_tables/not-an-identifier/manifest.json",
+    ],
+)
+def test_other_spread_table_files_must_not_be_tracked(path: str) -> None:
+    """値のファイル・ほかの名前・ほかの深さは、強制追加されていれば見張りが落とす（決定 P9）。"""
+    assert not _is_spread_table_record(path)
 
 
 def test_no_ignored_data_artifact_is_actually_tracked() -> None:
@@ -260,6 +305,7 @@ def test_no_ignored_data_artifact_is_actually_tracked() -> None:
                 and Path(path).name in discrepancy_names
             )
         )
+        and not _is_spread_table_record(path)
     ]
     assert not unexpected, (
         f"data/ と runs/ で追跡してよいのは確定 snapshot の {sorted(TRACKED_NAMES)} だけ。"
