@@ -616,6 +616,14 @@ def _intake_facts(intake: Sequence[Intake]) -> list[tuple[str, str, bool]]:
     return facts
 
 
+def _used_fact(name: str, used: int | None, limit: int, unit: str = "") -> tuple[str, str, bool]:
+    """「使っている数 / 上限」の事実の欄。記録を読めず数えられない（`None`）なら、数を出さず赤で
+    そう出す（費用の箱と同じ言葉。D43 §7.2）。"""
+    if used is None:
+        return name, "数えられません（記録を読めない）", True
+    return name, f"{used} / {limit}{unit}", False
+
+
 def _header(snapshot: Snapshot, notes: Sequence[str]) -> str:
     """見出しと事実の欄（D43 §9 の言葉。画面の更新の時刻は上の帯の右端へ移した）。"""
     now = snapshot.now
@@ -648,13 +656,14 @@ def _header(snapshot: Snapshot, notes: Sequence[str]) -> str:
                 runner.merge_hold, launch_waits_record=runner.launch_waits_record
             )
             facts.append(("merge", text, runner.merge_hold == MAIN_CI_HALT))
-        facts.append(("Mac で計算中", f"{runner.mac_slots_used} / {runner.mac_slots_max}", False))
+        facts.append(_used_fact("Mac で計算中", runner.mac_slots_used, runner.mac_slots_max))
         if runner.aws_machines_max is not None:
             facts.append(
-                (
+                _used_fact(
                     "AWS で稼働中の計算機",
-                    f"{runner.aws_machines} / {runner.aws_machines_max} 台",
-                    False,
+                    runner.aws_machines,
+                    runner.aws_machines_max,
+                    " 台",
                 )
             )
         facts.extend(_intake_facts(runner.intake))

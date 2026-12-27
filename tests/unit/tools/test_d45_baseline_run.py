@@ -31,13 +31,14 @@ import pytest
 from odyssey_fx.common.canonical import encode
 from odyssey_fx.evaluation.domain.adoption_review import ledger_tally
 from odyssey_fx.evaluation.domain.search import LedgerRowKind
+from tests.fixtures import hypothesis_cards
 from tests.fixtures.evaluation.trial_ledger import (
     chain,
     finished,
     screening_started,
     started,
 )
-from tests.fixtures.hypothesis_cards import REPO_ROOT, card_bytes, card_data
+from tests.fixtures.hypothesis_cards import REPO_ROOT, card_bytes, card_data, workspace
 from tests.fixtures.research_runner import Rig, make_rig
 from tests.unit.tools.test_research_runner_cloud_flow import FakeMachines
 from tests.unit.tools.test_research_runner_intake_placement import (
@@ -156,6 +157,32 @@ def test_without_a_definition_cards_are_taken_as_before(tmp_path: Path) -> None:
     made.step()
     assert made.state()["cards"] == [FIRST["id"]]
     assert not (made.paths.state_dir / "baselines").exists()
+
+
+def test_a_baseline_already_in_the_repository_is_not_copied_into_the_world(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """本物の基準の事前登録がリポジトリに入った後も、人工の世界は「基準がまだ無い」から始まる。
+
+    そうでないと、基準の事前登録の定型 PR が、入れようとする実験設定のせいでこのファイルの試験に
+    落ちる。リポジトリの代わりに、同じ通貨の基準の実験設定を 1 つ足した写しから世界を作る。
+    """
+    repo = workspace(tmp_path / "repo")
+    view = DirView(repo)
+    key = prereg.key_for(view, "GBPUSD")
+    assert key is not None
+    for path, data in prereg.generate_baseline(view, key).files.items():
+        (repo / path).write_bytes(data)
+    monkeypatch.setattr(hypothesis_cards, "REPO_ROOT", repo)
+    made = make_rig(tmp_path / "world")
+    made.world.put_on_main({DEFINITION: DEFINITION_BYTES, **_queue(FIRST)})
+    assert _baseline_id(made) == key.experiment_id
+    made.step()
+    assert _record(made)["phase"] == "B1"
+    assert [pr.title for pr in made.world.routine()] == [
+        f"[runner] 事前登録 {key.experiment_id} v1"
+    ]
+    _assert_ci_passed(made)
 
 
 def test_the_first_card_of_a_currency_is_taken_after_its_baseline_launches(rig: Rig) -> None:
