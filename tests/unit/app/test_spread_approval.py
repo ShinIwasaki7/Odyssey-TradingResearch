@@ -25,7 +25,13 @@ SERIES = "sealed/USDJPY/FORWARD_HOLDOUT/20240114T2200Z.csv"
 def template(tmp_path_factory: pytest.TempPathFactory) -> tuple[SpreadRepo, str]:
     repo = build_repo(tmp_path_factory.mktemp("spread_approval") / "repo", weeks=3)
     result = accept_sealed_spread(
-        repo_root=repo.root, base=repo.base, now=fixed_now, new_id=fixed_ids()
+        repo_root=repo.root,
+        material_root=repo.root,
+        successor_root=repo.place,
+        base=repo.base,
+        now=fixed_now,
+        new_id=fixed_ids(),
+        code_root=repo.root,
     )
     return repo, result.version_id
 
@@ -33,8 +39,10 @@ def template(tmp_path_factory: pytest.TempPathFactory) -> tuple[SpreadRepo, str]
 @pytest.fixture
 def successor(template: tuple[SpreadRepo, str], tmp_path: Path) -> tuple[SpreadRepo, str]:
     repo, version = template
-    shutil.copytree(repo.tables, tmp_path / "repo" / "data" / "spread_tables")
-    return SpreadRepo(root=tmp_path / "repo", base=repo.base), version
+    copy = SpreadRepo(root=tmp_path / "repo", base=repo.base)
+    shutil.copytree(repo.tables, copy.tables)
+    shutil.copytree(repo.place, copy.place)
+    return copy, version
 
 
 def test_a_complete_successor_is_approved_and_can_be_read(
@@ -43,7 +51,7 @@ def test_a_complete_successor_is_approved_and_can_be_read(
     repo, version = successor
     before = repo.manifest(version)
     argv = ["spread", "approve-sealed", "--id", version, "--by", "人工の承認者"]
-    code = main([*argv, "--comment", "試験", "--repo-root", str(repo.root)])
+    code = main([*argv, "--comment", "試験", "--successor-root", str(repo.place)])
     assert code == 0, capsys.readouterr()
     after = repo.manifest(version)
     approval = after.pop("approval")
@@ -52,8 +60,8 @@ def test_a_complete_successor_is_approved_and_can_be_read(
     assert before.pop("approval") is None
     assert after == before  # 承認の欄のほかは変わらない（識別子も同じ）
     ref = SpreadTableRef(version_id=version, research_part_digest=after["research_part_digest"])
-    assert isinstance(load_spread_table(repo.tables, ref), SpreadTable)
-    assert not list((repo.tables / version).glob(".manifest-*"))
+    assert isinstance(load_spread_table(repo.place, ref), SpreadTable)
+    assert not list((repo.place / version).glob(".manifest-*"))
 
 
 @pytest.mark.parametrize(
@@ -74,7 +82,7 @@ def test_a_successor_that_differs_from_its_record_is_not_approved(
     successor: tuple[SpreadRepo, str], capsys: pytest.CaptureFixture[str], case: str
 ) -> None:
     repo, version = successor
-    directory = repo.tables / version
+    directory = repo.place / version
     path = directory / SERIES
     if case == "changed":
         path.write_bytes(path.read_bytes() + b"\n")
@@ -101,7 +109,7 @@ def test_a_successor_that_differs_from_its_record_is_not_approved(
     before = (directory / "manifest.json").read_bytes()
     code = main(
         ["spread", "approve-sealed", "--id", version, "--by", "試験"]
-        + ["--repo-root", str(repo.root)]
+        + ["--successor-root", str(repo.place)]
     )
     captured = capsys.readouterr()
     text = captured.out + captured.err
@@ -117,7 +125,7 @@ def test_a_failed_write_keeps_the_original_manifest(
     successor: tuple[SpreadRepo, str], monkeypatch: pytest.MonkeyPatch, step: str
 ) -> None:
     repo, version = successor
-    path = repo.tables / version / "manifest.json"
+    path = repo.place / version / "manifest.json"
     before = path.read_bytes()
 
     def partial(self: Path, data: bytes) -> int:
@@ -133,7 +141,7 @@ def test_a_failed_write_keeps_the_original_manifest(
     else:
         monkeypatch.setattr("os.replace", fail)
     with pytest.raises(OSError):
-        approve_sealed_spread(repo_root=repo.root, version=version, by="試験", now=fixed_now)
+        approve_sealed_spread(successor_root=repo.place, version=version, by="試験", now=fixed_now)
     monkeypatch.undo()
     assert path.read_bytes() == before
     assert not list(path.parent.glob(".manifest-*"))
@@ -141,9 +149,11 @@ def test_a_failed_write_keeps_the_original_manifest(
 
 def test_the_approval_is_written_once(successor: tuple[SpreadRepo, str]) -> None:
     repo, version = successor
-    approve_sealed_spread(repo_root=repo.root, version=version, by="一人目", now=fixed_now)
+    approve_sealed_spread(successor_root=repo.place, version=version, by="一人目", now=fixed_now)
     with pytest.raises(SpreadApprovalRefused, match="already approved"):
-        approve_sealed_spread(repo_root=repo.root, version=version, by="二人目", now=fixed_now)
+        approve_sealed_spread(
+            successor_root=repo.place, version=version, by="二人目", now=fixed_now
+        )
     assert repo.manifest(version)["approval"]["by"] == "一人目"
 
 
@@ -152,12 +162,12 @@ def test_a_successor_of_another_tool_version_is_not_approved(
 ) -> None:
     """道具の版を上げた後に、前の版で作った未承認の後継の版が残っている場面。"""
     repo, version = successor
-    before = (repo.tables / version / "manifest.json").read_bytes()
+    before = (repo.place / version / "manifest.json").read_bytes()
     raised = ToolRef(name=SPREAD_SEALED_TOOL.name, version="2")
     monkeypatch.setattr(spread_approval, "SPREAD_SEALED_TOOL", raised)
     with pytest.raises(SpreadApprovalRefused, match="another version of the ingestion tool"):
-        approve_sealed_spread(repo_root=repo.root, version=version, by="試験", now=fixed_now)
-    assert (repo.tables / version / "manifest.json").read_bytes() == before
+        approve_sealed_spread(successor_root=repo.place, version=version, by="試験", now=fixed_now)
+    assert (repo.place / version / "manifest.json").read_bytes() == before
 
 
 def test_only_a_successor_with_a_named_approver_is_accepted(
@@ -165,10 +175,29 @@ def test_only_a_successor_with_a_named_approver_is_accepted(
 ) -> None:
     repo, version = successor
     with pytest.raises(SpreadApprovalRefused, match="--by"):
-        approve_sealed_spread(repo_root=repo.root, version=version, by=" ")
+        approve_sealed_spread(successor_root=repo.place, version=version, by=" ")
+    # 研究期間だけの元の表の版を、仮の置き場に置いた場面。
+    shutil.copytree(repo.tables / repo.base, repo.place / repo.base)
     with pytest.raises(SpreadApprovalRefused, match="not a successor"):
-        approve_sealed_spread(repo_root=repo.root, version=repo.base, by="試験")
+        approve_sealed_spread(successor_root=repo.place, version=repo.base, by="試験")
     for unknown in ("0" * 64, "not-a-version"):
         with pytest.raises(SpreadApprovalRefused):
-            approve_sealed_spread(repo_root=repo.root, version=unknown, by="試験")
+            approve_sealed_spread(successor_root=repo.place, version=unknown, by="試験")
     assert repo.manifest(version)["approval"] is None
+
+
+def test_a_place_inside_a_git_work_tree_is_not_approved(successor: tuple[SpreadRepo, str]) -> None:
+    """正式の置き場（版管理のフォルダの中）の版には、承認の欄を書かない。"""
+    repo, version = successor
+    (repo.root / ".git").mkdir()
+    shutil.copytree(repo.place / version, repo.tables / version)
+    with pytest.raises(SpreadApprovalRefused, match="版管理のフォルダの中"):
+        approve_sealed_spread(successor_root=repo.tables, version=version, by="試験")
+    manifest = json.loads((repo.tables / version / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["approval"] is None
+
+
+def test_the_approval_command_needs_the_place(successor: tuple[SpreadRepo, str]) -> None:
+    with pytest.raises(SystemExit) as caught:
+        main(["spread", "approve-sealed", "--id", successor[1], "--by", "試験"])
+    assert caught.value.code == 2

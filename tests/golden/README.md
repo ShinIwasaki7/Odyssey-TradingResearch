@@ -14,6 +14,8 @@ PR 1-1。幅の表を使う run の 1 本は D50 の実装 PR 3）。比べる�
 
 ## 更新の記録
 
+- 2026-12-26（D50 v0.22。封印の取り込みの道具を直す PR）: `cli/expected/surface.json` と `cli/expected/help.txt` を取り直した。差分は 2 つのコマンドの引数だけ: `spread accept-sealed` に必ず要る引数 `--material-root`・`--successor-root` が増え、`--repo-root` の説明が変わった。`spread approve-sealed` の `--repo-root` が、必ず要る `--successor-root` に替わった（走りの前の確認ページ 1 回目の 2 = B、2 回目の 1〜3 = A）。ほかのコマンドの引数と help は変わっていない。
+
 - 2026-12-24（D50 の実装 PR 7。幅の表の封印の部分の取り込み）: `cli/expected/surface.json` と `cli/expected/help.txt` を取り直した。差分は、コマンド `spread accept-sealed`・`spread approve-sealed` とそのまとまり `spread` が増えたことだけ（D50 第0.3節の PR 7 の 1 回目の軽い c・3 回目の 4）。ほかのコマンドの引数と help は変わっていない。
 
 - 2026-12-21（D50 の実装 PR 4。評価の側）: `experiment/expected/artifact_tree_table.json`（幅の表を使う run）だけを
