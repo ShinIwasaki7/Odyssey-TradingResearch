@@ -371,7 +371,7 @@ Reason(code: ReasonCode, detail: ReasonDetail | None)
 
 ## 付録 A: 確認ページ「直しの PR で決めること（1 回目）」への人間の返信のうち、PR #639（ブランチ `fix/ci-and-build-pins`）の項目の行の原文（2026-12-27。司令塔の控えのファイルから、行を一字も変えずに写した）
 
-控えのファイル `~/odyssey_decision_pages/2026-12-27_fix_prs/answers_2026-12-27_verbatim.md` から写した。このページには、ほかの PR の項目もある。ここには、この PR の項目の行だけを写し、控えの行と一字も違わないことを機械で確かめた。この写し方は、このページへの返信だけの決まりである（人間の決定 2026-12-27。PR #642 の仮置き 7 = A。原文は [D25](D25_research_runner_and_queue.md) の付録 E）。
+控えのファイル `~/odyssey_decision_pages/2026-12-27_fix_prs/answers_2026-12-27_verbatim.md` から写した。このページには、ほかの PR の項目もある。ここには、この PR の項目の行だけを写し、控えの行と一字も違わないことを機械で確かめた。この写し方は、このページへの返信だけの決まりである（人間の決定 2026-12-27。PR #642 の仮置き 7 = A。原文は [D25](D25_research_runner_and_queue.md) の付録 E、決まりの注記は [D51](D51_decision_page.md) 第11.2節）。
 
 - ページ: 直しの PR で決めること（1 回目）
 - URL: https://claude.ai/artifact/6yHCRFjXUxMbCQ24k9eQGs
