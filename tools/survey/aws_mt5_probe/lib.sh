@@ -24,7 +24,7 @@ readonly PROBE_VCPUS=2                               # t3.medium の vCPU の数
 readonly PROBE_ROOT_GB=60                             # gp3、終了時に削除。上限 60 GB（人間の第 10 回の決定）。拡張しない
 readonly PROBE_AMI_NAME_PATTERN="Windows_Server-2022-English-Full-Base-*"
 readonly PROBE_SSM_ROLE="odyssey-mt5-probe-ssm-role"  # 人間が作る（付録 K-1）。インスタンスプロファイルも同名
-readonly PROBE_RDP_CIDR="${PROBE_RDP_CIDR:-126.221.39.9/32}"   # 人間の IP（司令塔が伝えた値）
+readonly PROBE_RDP_CIDR="${PROBE_RDP_CIDR:-}"          # 人間の IP/32（動かすときに渡す。初めの値は無い。起動の前に require_rdp_cidr で確かめる）
 # 作業上限は起動の種類（PROBE_RUN_KIND。下の「起動の種類」）ごとに決める。全期間取得（fullfetch）は付録 K-16.6
 # （人間の第 18 回の決定「案のとおり」）の値。前回（最後の調査。付録 K-10.3）は 2 時間 30 分・2 時間・1 時間 30 分、
 # その前（付録 K-8・K-9）は 4 時間 30 分・4 時間・3 時間だった。
@@ -182,6 +182,14 @@ tag_filter() { printf 'Name=tag:%s,Values=%s' "$PROBE_TAG_KEY" "$PROBE_TAG_VALUE
 require_profile() {
   aws configure list-profiles 2>/dev/null | grep -qx "$PROBE_PROFILE" \
     || die "プロファイル ${PROBE_PROFILE} が無い（付録 K-1 の人間の事前作業が済んでいない）"
+}
+
+# RDP の受信を許す人間の IP（PROBE_RDP_CIDR）が、1 つの IPv4 の形（x.x.x.x/32）で渡されていることを確かめる。
+# 使うのは起動（10_launch.sh）だけなので、lib.sh を読み込んだ時点では止めない。片付け（90）と見張り（95）は、
+# 番号を渡さなくても動く（渡し忘れで、課金の続くインスタンスを消せなくなることを防ぐ）。番号は表示しない。
+require_rdp_cidr() {
+  [[ "$PROBE_RDP_CIDR" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}/32$ ]] \
+    || die "PROBE_RDP_CIDR が無いか、形が違う。RDP でつなぐ人間の IP を x.x.x.x/32 の形で渡す（例: PROBE_RDP_CIDR=<人間の IP>/32 tools/survey/aws_mt5_probe/10_launch.sh）"
 }
 
 # --- 状態（インスタンス ID・起動の時刻など。秘密情報は書かない） -------------------------

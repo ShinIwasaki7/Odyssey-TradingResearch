@@ -9,7 +9,7 @@ SSM（AWS Systems Manager。インスタンスの中でコマンドを実行す�
 | スクリプト | 課金 | すること |
 |---|---|---|
 | `00_check.sh` | なし | プロファイルの確認、AMI の特定、人間の事前作業（SSM 用のロール・Budgets）の確認、起動の権限の試し（EC2 の `--dry-run`）、費用の再見積 |
-| `10_launch.sh --execute` | **始まる** | セキュリティグループ（RDP を人間の IP だけ）・キーペアを作り、t3.medium を 1 台起動。司令塔の「起動してよい」の後だけ |
+| `10_launch.sh --execute` | **始まる** | セキュリティグループ（RDP を人間の IP だけ）・キーペアを作り、t3.medium を 1 台起動。司令塔の「起動してよい」の後だけ。RDP でつなぐ人間の IP は、`PROBE_RDP_CIDR=<人間の IP>/32` をコマンドの前に付けて渡す（渡さなければ止まる） |
 | `95_deadline_guard.sh` | — | 起動から 4 時間（全期間取得。前回の最後の調査は 2 時間）で `90_teardown.sh --execute` を実行する見張り（Mac で裏で動かす） |
 | `20_prepare.sh --execute` | 続く | 実行のたびに Windows の中の自動の停止を起動 + 4 時間 30 分に予約し直す（再起動で消えた予約を戻す）。Python 3.12.10・MetaTrader5 5.0.6231・AWS CLI v2（2.38.1。既に入っていれば入れない）を入れ、試験の道具を `C:\probe\` に置く。RDP の接続先とパスワードの出し方を表示 |
 | （人間） | 続く | RDP で接続し、OANDA のマイページから MT5 の端末を入れてログインし、チャートを閉じ、RDP を「切断」する（付録 K-2） |
@@ -28,7 +28,8 @@ SSM（AWS Systems Manager。インスタンスの中でコマンドを実行す�
 
 - AWS CLI は `lib.sh` の `aws_p` でだけ呼び、プロファイル `odyssey-mt5-probe`・リージョン `ap-northeast-1` に固定する。環境変数の認証情報は消してから呼ぶ。認証情報のファイルは読まない。
 - 作るものにはタグ `Project=odyssey-mt5-probe` と、`odyssey-mt5-probe` を含む名前を付ける。消すのはこのタグのものだけ。
-- 構成: t3.medium、CPU クレジットは起動の種類で決まる（全期間取得などは標準、封印の取得 `sealed-bulk`・`sealed-periodic` だけ無制限。下の「CPU クレジットの方式」）、gp3 60 GB（終了時に削除。上限。拡張しない）、Elastic IP なし、IMDSv2 必須、受信は RDP を人間の IP（`PROBE_RDP_CIDR`、既定 126.221.39.9/32）からだけ、シャットダウンの動作は停止、Windows の中で 4 時間 30 分後に自動の停止（`PROBE_SHUTDOWN_SECONDS`）。
+- 構成: t3.medium、CPU クレジットは起動の種類で決まる（全期間取得などは標準、封印の取得 `sealed-bulk`・`sealed-periodic` だけ無制限。下の「CPU クレジットの方式」）、gp3 60 GB（終了時に削除。上限。拡張しない）、Elastic IP なし、IMDSv2 必須、受信は RDP を人間の IP（`PROBE_RDP_CIDR`、人間の IP/32）からだけ、シャットダウンの動作は停止、Windows の中で 4 時間 30 分後に自動の停止（`PROBE_SHUTDOWN_SECONDS`）。
+- RDP の接続元（`PROBE_RDP_CIDR`）: 既定は無い。動かすときに、今の番号を渡す。使うのは `10_launch.sh` だけで、渡さないか `x.x.x.x/32` の形でなければ、表示だけのときも AWS を呼ぶ前に止まる。ほかのスクリプトは、渡さなくても動く（渡し忘れで、片付け `90_teardown.sh` と見張り `95_deadline_guard.sh` が止まることを防ぐ）。
 - 作業上限（全期間取得。付録 K-16.6。人間の第 18 回の決定「案のとおり」）: 起動から 2 時間 30 分で要求を打ち切り（`FULL_TIME_LIMIT_SECONDS`。`38_full_fetch.sh` と道具の `--stop-at-epoch` が止まる）、4 時間で終了（`PROBE_DEADLINE_SECONDS`。`check_deadline` と `95_deadline_guard.sh`）、要求 750（`FULL_MAX_REQUESTS`。道具が manifest で前の回から通して数える）。終了の時刻を過ぎたら `90_teardown.sh` と `45_collect_s3.sh` 以外は動かない。前回（最後の調査。付録 K-10.3）の値は 1 時間 30 分・2 時間・2 時間 30 分だった。
 - 起動の種類は `PROBE_RUN_KIND=fullfetch`（`lib.sh`）。この起動では一覧の外の要求を出す段（`30_run_probe.sh`・`35_time_survey.sh`・`36_sync_trigger.sh`）と最後の調査（`37_final_survey.sh`）は動かない（`forbid_in_final_run`・状態の `RUN_KIND`）。
 - 回収（SSM の出力で受け取る zip と、S3 から受け取るファイル）の合計は 1 GB まで（`PROBE_COLLECT_LIMIT_BYTES`。送信の上限のうち道具で数えられる分。RDP の通信は数えられない）。
@@ -100,7 +101,7 @@ SSM（AWS Systems Manager。インスタンスの中でコマンドを実行す�
 要求は USDJPY の 1 分足だけ、2017・2019 年の 9 区間（一覧は `mt5_api_probe.py` の `FINAL_STAGE`）。上限 12（残り 3 は取り寄せの空振りのやり直しだけ）。2024 年以降は道具が拒む。価格はメモリの中で比べ、保存するのは足の時刻と差の統計だけ。
 
 1. 起動の前（課金なし）: `00_check.sh`。見積は想定 約 0.16・上限 約 0.41 米ドル。必要なら配布 CSV の参照を先に作る: `.venv/bin/python -m tools.survey.mt5_time_survey final-ref --out data/raw/oanda_mt5_probe/_k10/final_ref.json.gz`（置いてあれば `37` が使う。無ければ `37` の初回に作る。置き場は `K10_REF` で変えられる）。
-2. 司令塔の「起動してよい」の後: `10_launch.sh --execute` → `95_deadline_guard.sh` を裏で起動 → `20_prepare.sh --execute`。
+2. 司令塔の「起動してよい」の後: `PROBE_RDP_CIDR=<人間の IP>/32 10_launch.sh --execute` → `95_deadline_guard.sh` を裏で起動 → `20_prepare.sh --execute`。
 3. 人間の作業（付録 K-10.4）: 最大バー数を一度別の値にしてから Unlimited に戻し、「ファイル」→「終了」で再起動。「表示」→「銘柄」→ `USDJPY.cl` →「バー」で M1・2017.01.01〜2019.12.31 を Request。「limited by charts settings」が出ないことを確かめ、RDP を「切断」。
 4. 取り寄せの確認を兼ねて 1 区間だけ: `37_final_survey.sh --only K10-USDJPY-W2017-03-05 --execute`。0 本なら司令塔に報告する（他の区間で確かめない）。
 5. 残りの 8 区間: `37_final_survey.sh --remaining --execute`（4 で 1 本以上返った場合）。0 本の区間が残れば `37_final_survey.sh --redo-empty --execute`（上限 12 の残りの内だけ）。
@@ -138,7 +139,7 @@ SSM（AWS Systems Manager。インスタンスの中でコマンドを実行す�
 ### 作業役の手順
 
 1. 起動の前（課金なし）: `00_check.sh`。S3 の権限は、起動の後の最初のバケットの作成（`38` の初回）で確かめる（起動の前にバケットは作らない）。
-2. 司令塔の「起動してよい」の後: `10_launch.sh --execute` → `95_deadline_guard.sh` を裏で起動 → `20_prepare.sh --execute`（新しい道具の SHA-256 を Windows で確かめる）→ 人間に RDP の合図。〔起動・準備 20〜30 分〕
+2. 司令塔の「起動してよい」の後: `PROBE_RDP_CIDR=<人間の IP>/32 10_launch.sh --execute` → `95_deadline_guard.sh` を裏で起動 → `20_prepare.sh --execute`（新しい道具の SHA-256 を Windows で確かめる）→ 人間に RDP の合図。〔起動・準備 20〜30 分〕
 3. 人間の「切断した」の後: `38_full_fetch.sh --pairs USDJPY --execute`（取り寄せの確認を兼ねて 1 通貨だけ。バケットを作り、Windows に S3 の道具（AWS CLI か AWS Tools for PowerShell）があるかを先に確かめる）。最初の月が 0 本なら止まるので、他の通貨で確かめずに司令塔に報告する。
 4. 残りの 7 通貨: `38_full_fetch.sh --pairs EURJPY,EURUSD,GBPJPY,USDCHF,AUDJPY,GBPUSD,AUDUSD --execute`。通貨ごとに取得 → S3 に置く → `45_collect_s3.sh <通貨> --execute` で Mac に回収・照合する。〔取得は想定 約 11 分（45 分で打ち切り）、回収は 5〜30 分〕
 5. 0 本の月が残れば `38_full_fetch.sh --redo-empty --execute`（上限 750 の内だけ）。打ち切り（起動から 2 時間 30 分）・上限に達したら要求を出さず、その時点の分で閉じる。
@@ -255,7 +256,7 @@ D03 §16.5（運用手順の案。PR #109 で人間が決めた要決定 S2b-1�
    origin との照合は R4 で足す。PR #111 の要決定 D「(a) R4 で照合を足す（推奨）」）。S3・S4a・S4b が merge 済み、表とカレンダー（2024 年以降）が承認済みで期間を覆う、
    許可の定義が merge 済みであることを確かめる。計画を作る（`sealed_fetch_plan`）。`00_check.sh` で見積りを出す（9 の起動の種類ごとの行が「上限 … の内」であること。7 の起動の権限が CPU クレジットの標準・無制限とも「あり」であること）。
 2. 司令塔が go を問う（上の「いつ」の表の「添えるもの」）。回答の原文を記録する。
-3. go の後: `PROBE_RUN_KIND=sealed-bulk 10_launch.sh --execute` → `95_deadline_guard.sh` を裏で起動 →
+3. go の後: `PROBE_RUN_KIND=sealed-bulk PROBE_RDP_CIDR=<人間の IP>/32 10_launch.sh --execute` → `95_deadline_guard.sh` を裏で起動 →
    `20_prepare.sh --execute` → 人間に RDP の合図。
 4. 人間（RDP。約 15〜30 分）: 端末にログインし、最大バー数を一度別の値にしてから Unlimited に戻して再起動する。
    **「表示」→「銘柄」→「バー」の Request は 2023 年以前の範囲だけで行う**（PR #109 の要決定 S2b-8 (a)。2024 年

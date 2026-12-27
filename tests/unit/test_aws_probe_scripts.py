@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import ipaddress
 import json
 import os
 import re
@@ -39,6 +40,8 @@ SCRIPTS = ROOT / "tools" / "survey" / "aws_mt5_probe"
 BUCKET = "odyssey-mt5-probe-2026-10-16-abcd1234"
 BUCKET_RE = re.compile(r"^odyssey-mt5-probe-2026-10-16-[a-z0-9]{8}$")
 MSI_SHA256 = "ad07f9acd855f48ad016e63b2f0b4f87783c1b6524b86e966f4a6d21d01f524a"
+# 起動（10_launch.sh）に渡す RDP の接続元の見本（文書の例に使うために予約された番号。RFC 5737）
+RDP_CIDR = "203.0.113.25/32"
 
 needs_bash = pytest.mark.skipif(shutil.which("bash") is None, reason="bash が無い")
 
@@ -82,7 +85,7 @@ elif args[0] == "ec2":
     elif cmd == "ec2 describe-instance-credit-specifications":
         print(sc.get("credits_applied") or (d / "credits").read_text())
     else:
-        # 10_launch.sh の読み取りと作成の応答（他のスクリプトは使わない）
+        # 10_launch.sh の読み取りと作成の応答（最後の 1 つだけは 90_teardown.sh）
         print({
             "ec2 describe-images": "ami-0fake",
             "ec2 describe-vpcs": "vpc-0fake",
@@ -90,6 +93,8 @@ elif args[0] == "ec2":
             "ec2 describe-subnets": "subnet-0fake",
             "ec2 create-security-group": "sg-0fake",
             "ec2 create-key-pair": "fake-key-material",
+            # 片付け（90_teardown.sh）が探す、動いている機械
+            "ec2 describe-instances": sc.get("instances", ""),
         }.get(cmd, ""))
 elif cmd == "s3api create-bucket":
     print("{}")
@@ -161,6 +166,8 @@ def _env(tmp_path: Path, scenario: dict[str, object]) -> dict[str, str]:
     (tmp_path / "home").mkdir()
     env = dict(os.environ)
     env.pop("MT5_INSTALLER_URL", None)
+    # 起動（_launch）だけが渡す。ほかの台本は、渡さなくても動くことを同時に確かめる
+    env.pop("PROBE_RDP_CIDR", None)
     env.update(
         PATH=f"{bin_dir}:{env['PATH']}",
         HOME=str(tmp_path / "home"),
@@ -1088,10 +1095,16 @@ _CREDITS = [
 
 
 def _launch(
-    tmp_path: Path, kind: str, args: list[str], scenario: dict[str, object] | None = None
+    tmp_path: Path,
+    kind: str,
+    args: list[str],
+    scenario: dict[str, object] | None = None,
+    rdp_cidr: str | None = RDP_CIDR,
 ) -> subprocess.CompletedProcess[str]:
     env = _env(tmp_path, scenario or {})
     env["PROBE_RUN_KIND"] = kind
+    if rdp_cidr is not None:
+        env["PROBE_RDP_CIDR"] = rdp_cidr
     return _run("10_launch.sh", args, env)
 
 
@@ -1181,3 +1194,78 @@ def test_state_credit_mode_is_read_only_from_the_state_file(tmp_path: Path) -> N
     r = _lib(env, 'load_state; echo "[${CPU_CREDITS:-}]"')
     assert r.returncode == 0, r.stderr
     assert r.stdout.strip() == "[]"
+
+
+# --- RDP の接続元（PROBE_RDP_CIDR）は、渡さなければ起動しない（人間の決定 2026-12-27） ---
+
+
+@needs_bash
+@pytest.mark.parametrize("args", [[], ["--execute"]], ids=["dry_run", "execute"])
+@pytest.mark.parametrize(
+    "rdp_cidr",
+    [
+        pytest.param(None, id="not_passed"),
+        pytest.param("", id="empty"),
+        pytest.param("203.0.113.25", id="without_the_32"),
+        pytest.param("203.0.113.0/24", id="a_range"),
+        pytest.param("0.0.0.0/0", id="everyone"),
+        pytest.param("operator.example/32", id="a_name"),
+    ],
+)
+def test_launch_without_one_rdp_address_stops_before_any_aws_call(
+    tmp_path: Path, rdp_cidr: str | None, args: list[str]
+) -> None:
+    r = _launch(tmp_path, "sealed-periodic", args, rdp_cidr=rdp_cidr)
+    assert r.returncode == 1, r.stderr
+    assert _calls(tmp_path) == []
+    assert not (_state_dir(tmp_path) / "state.env").exists()
+    # 何を渡せばよいかを 1 行で言う
+    assert r.stdout == ""
+    assert len(r.stderr.splitlines()) == 1, r.stderr
+    assert "停止: PROBE_RDP_CIDR" in r.stderr and "x.x.x.x/32 の形で渡す" in r.stderr
+
+
+@needs_bash
+def test_launch_opens_rdp_only_to_the_address_that_was_passed(tmp_path: Path) -> None:
+    r = _launch(tmp_path, "sealed-periodic", ["--execute"])
+    assert r.returncode == 0, r.stderr
+    assert f"受信: RDP（TCP 3389）を {RDP_CIDR} からだけ" in r.stderr
+    opened = [c for c in _calls(tmp_path) if c[:2] == ["ec2", "authorize-security-group-ingress"]]
+    assert len(opened) == 1
+    permissions = opened[0][opened[0].index("--ip-permissions") + 1]
+    assert re.findall(r"CidrIp=([^,]*)", permissions) == [RDP_CIDR]
+
+
+@needs_bash
+def test_the_guard_still_terminates_the_machine_without_the_rdp_address(tmp_path: Path) -> None:
+    # 番号の渡し忘れで、課金の続く機械を消せなくなることが無いこと。
+    # 終了の時刻（起動 + 3 時間）を過ぎた起動で、見張り（95）が片付け（90）を最後まで進める。
+    env = _env(tmp_path, {"instances": "i-0123"})
+    _write_sealed_state(tmp_path, int(datetime.now(tz=UTC).timestamp()) - 4 * 3600)
+    r = _run("95_deadline_guard.sh", [], env)
+    assert r.returncode == 0, r.stderr
+    terminated = [c for c in _calls(tmp_path) if c[:2] == ["ec2", "terminate-instances"]]
+    assert [c[c.index("--instance-ids") + 1] for c in terminated] == ["i-0123"]
+    assert "== 残りの確認" in r.stdout
+    assert not (_state_dir(tmp_path) / "state.env").exists()
+    assert any(_state_dir(tmp_path).glob("state.env.done-*"))
+
+
+def _is_public_ipv4(text: str) -> bool:
+    try:
+        return ipaddress.IPv4Address(text).is_global
+    except ValueError:
+        return False
+
+
+def test_the_probe_folder_holds_no_public_ip_address() -> None:
+    # 台本と使い方の説明に、公開の IPv4 を書かない（番号は動かすときに渡す）。
+    # 落ちたときも、番号そのものは出さない（CI のログはだれでも読める）。
+    found = [
+        f"{path.name}:{number}"
+        for path in sorted(SCRIPTS.iterdir())
+        if path.suffix in {".sh", ".md", ".json"}
+        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1)
+        if any(_is_public_ipv4(m) for m in re.findall(r"\b(?:\d{1,3}\.){3}\d{1,3}\b", line))
+    ]
+    assert found == []

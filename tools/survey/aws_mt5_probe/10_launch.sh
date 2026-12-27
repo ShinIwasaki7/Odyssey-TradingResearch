@@ -2,10 +2,12 @@
 # 段階 B（課金が始まる）: セキュリティグループ・キーペアを作り、t3.medium の Windows を 1 台起動する。
 # 司令塔の「起動してよい」の後にだけ --execute を付けて実行する。--execute が無ければ表示だけ。
 #
-# 使い方: tools/survey/aws_mt5_probe/10_launch.sh            # 何をするかを表示するだけ
-#         tools/survey/aws_mt5_probe/10_launch.sh --execute  # 起動する（課金が始まる）
+# 使い方（どちらも、RDP でつなぐ人間の IP を PROBE_RDP_CIDR で渡す。渡さなければ、AWS を呼ぶ前に止まる）:
+#   PROBE_RDP_CIDR=<人間の IP>/32 tools/survey/aws_mt5_probe/10_launch.sh            # 何をするかを表示するだけ
+#   PROBE_RDP_CIDR=<人間の IP>/32 tools/survey/aws_mt5_probe/10_launch.sh --execute  # 起動する（課金が始まる）
 source "$(dirname "$0")/lib.sh"
 parse_execute_flag "$@"
+require_rdp_cidr
 require_profile
 
 [[ -f "$STATE_FILE" ]] && grep -q '^INSTANCE_ID=' "$STATE_FILE" \
