@@ -27,7 +27,8 @@ fail-closed に行う（ADR-0035 第3項の「書き手と経路」。PR #110 �
   追記の前に控えた中身（`restore_to`）で、コマンドの前からあった未 commit の行（品質確認の閲覧の
   記録、commit の前に止まった回の追記）は残す（ADR-0035 の 2026-12-27 の追補。2026-11-02 の追補の
   「commit 済みの内容へ戻す」を改めた）。やり直しは判定の行の追記から始め直す。前の回の判定の行が
-  残っているときは、その行を使って続きから始める。
+  残っているときは、その行を使って続きから始める。取り消しが最後まで終わらなければ、「戻した」と
+  言わずに、手元に残っていることがあると伝える（`undo_failed`）。
 - push の結果が分からないとき（応答が途切れた）は、origin に尋ね直す（`confirm_unknown`）。
   届いていれば成功、届いていなければ断られたときと同じ扱い、尋ねられなければ commit を手元に
   残して止め、origin に届いたかを人間が確かめる。
@@ -115,6 +116,8 @@ class JudgmentProgress:
     commit: str | None = None
     #: push が断られ、この回の追記（判定の行と消費の記録）を、追記の前の中身に戻した。
     restored: bool = False
+    #: push が断られ、その取り消しも最後まで終わらなかった（この回の行や commit が残りうる）。
+    undo_failed: bool = False
     #: push の結果が分からない（`commit` は手元にあり、origin に届いたかは人間が確かめる）。
     push_outcome_unknown: bool = False
 
@@ -188,16 +191,24 @@ def _set_aside_overlaps(snapshots_root: Path, scopes: Sequence[ViolationScope]) 
 
     「重なる `SEALED` があれば止める」は、よけた物にも当てる（ADR-0035 の 2026-12-27 の追補。
     PR #640 の仮置き 2 への人間の決定 B）。中身の一覧（`manifest.json`）を読めない物は、重なると
-    みなす（受入れは一覧を最後に書くので、途中で止まった取り込みには一覧が無い）。よけた物は
+    みなす（受入れは一覧を最後に書くので、途中で止まった取り込みには一覧が無い）。よける置き場
+    そのものを開けないときも、何があるか分からないので同じ。よけた物は
     `_failed/<暫定の識別子>.<n>/`（ADR-0036 第7項）だが、名前の形では選ばず、直下のフォルダと
-    リンクを全部見る。ふつうのファイル（macOS が作る `.DS_Store` など）は取り込みではない。
+    リンク（指す先がファイルでも、無くても）を全部見る。ふつうのファイル（macOS が作る
+    `.DS_Store` など。1 つに固めた取り込みも）は見ない（PR #640 の仮置き 5 への人間の決定）。
     """
     folder = Path(snapshots_root) / PENDING_DIRECTORY / _SET_ASIDE_DIRECTORY
-    if not folder.is_dir():
-        return ()
+    try:
+        if not folder.is_symlink() and not folder.exists():
+            return ()
+        entries = sorted(
+            path for path in folder.iterdir() if path.is_symlink() or not path.is_file()
+        )
+    except OSError as exc:
+        return (f"{folder}（置き場を読めない（{type(exc).__name__}）ので、重なるとみなした）",)
     store = ParquetSnapshotStore(root=Path(snapshots_root))
     found: list[str] = []
-    for entry in sorted(path for path in folder.iterdir() if not path.is_file()):
+    for entry in entries:
         try:
             manifest = store.read_manifest(
                 f"{PENDING_DIRECTORY}/{_SET_ASIDE_DIRECTORY}/{entry.name}"
@@ -310,6 +321,13 @@ def plan_judgment(
             f" log cannot be read): {unknown}",
             progress,
         )
+    to_consume = tuple(item for item in covered if item.partition.state is HoldoutState.SEALED)
+    snapshots = tuple(sorted({item.snapshot_id for item in covered}))
+    # この先で止まっても、画面の件数が止まった理由と食い違わないよう、数えた物を先に入れておく。
+    progress.covered = len(covered)
+    progress.already_consumed = len(covered) - len(to_consume)
+    progress.to_consume = len(to_consume)
+    progress.snapshots = snapshots
     if pending:
         raise ViolationJudgmentStopped(
             "pending",
@@ -349,14 +367,13 @@ def plan_judgment(
             " partitions in their range; run this command for those accesses first",
             progress,
         )
-    to_consume = tuple(item for item in covered if item.partition.state is HoldoutState.SEALED)
     return JudgmentPlan(
         judgment=judgment,
         existing=existing is not None,
         differing=differing,
         covered=covered,
         to_consume=to_consume,
-        snapshots=tuple(sorted({item.snapshot_id for item in covered})),
+        snapshots=snapshots,
         publish_snapshots=tuple(sorted(publish)),
     )
 
@@ -436,12 +453,14 @@ def judge_violation(
         snapshots=plan.snapshots,
         differing=plan.differing,
     )
+    # push が断られたときは、この並びの順に戻す。判定の行のファイルが最後なので、途中で止まっても、
+    # 残った消費の記録が指す判定の行は残っていて、やり直しはその続きになる。
     paths = [
-        QUALITY_ACCESS_LOG_PATH.as_posix(),
         *(
             _relative(root, Path(snapshots_root) / snapshot / "access_log.jsonl", progress)
             for snapshot in plan.publish_snapshots
         ),
+        QUALITY_ACCESS_LOG_PATH.as_posix(),
     ]
     if (root / QUALITY_ACCESS_LOCK_PATH).exists():
         raise ViolationJudgmentStopped(
@@ -504,7 +523,11 @@ def judge_violation(
         raise ViolationJudgmentStopped(unknown.stage, unknown.detail, progress) from unknown
     except HoldoutAccessLogStop as stop:
         progress.commit = stop.commit
-        # 最終検証と同じ見分け方（段 4）: push の段で commit が無ければ、断られて追記を戻した。
-        progress.restored = stop.stage == "push" and stop.commit is None
+        # 「戻した」と言うのは、戻した側（`publish`）が印を付けたときだけ（段から推し量らない）。
+        progress.restored = stop.restored
+        # 印が無いまま、push の後の段（push・restore）で止まった: 取り消しが最後まで終わっていない。
+        progress.undo_failed = (
+            stop.commit is None and stop.stage in ("push", "restore") and not stop.restored
+        )
         raise ViolationJudgmentStopped(stop.stage, stop.detail, progress) from stop
     return progress

@@ -640,16 +640,22 @@ class QualityAccessLog(Protocol):
 class HoldoutAccessLogStop(Exception):
     """消費の記録の追記・commit・push を止めた（`HoldoutAccessLog`。fail-closed）。
 
-    `stage` は止まった段（`base`（origin の確認）・`append`（追記）・`commit`・`push`）。
+    `stage` は止まった段（`base`（origin の確認）・`append`（追記）・`commit`・`push`・
+    `restore`（書き戻し））。
     `detail` は人間が読む理由（件数・識別子・git の終了コードだけ。価格を含まない）。
     `commit` は push が origin に届いた後に止まったときの commit の識別子（それ以外は `None`）。
+    `restored` は、push が断られた後に commit を取り消し、追記したファイルも戻し終えたときだけ
+    `True`（`publish` の `restore_on_reject`）。取り消しが最後まで終わらなければ `False` のまま。
     """
 
-    def __init__(self, stage: str, detail: str, *, commit: str | None = None) -> None:
+    def __init__(
+        self, stage: str, detail: str, *, commit: str | None = None, restored: bool = False
+    ) -> None:
         super().__init__(f"{stage}: {detail}")
         self.stage = stage
         self.detail = detail
         self.commit = commit
+        self.restored = restored
 
 
 class PushOutcomeUnknown(HoldoutAccessLogStop):
@@ -698,8 +704,10 @@ class HoldoutAccessLog(Protocol):
         commit を取り消して止める（部分的な commit を残さない）。`restore_on_reject` なら追記した
         ファイルもコミット済みの内容に戻す（仮置き R2-2）。`restore_to`（道 → 追記の前の中身。
         無かったファイルは `None`）を一緒に渡せば、コミット済みの内容の代わりにその中身に戻し、
-        追記の前からあった未コミットの行を残す。`confirm_unknown` なら push の失敗の後に
-        origin に尋ね直し、届いていれば成功、尋ねられなければ `PushOutcomeUnknown`。
+        追記の前からあった未コミットの行を残す。戻す順は `paths` の順で、戻し終えたときだけ、
+        送出する `HoldoutAccessLogStop` の `restored` を `True` にする。`confirm_unknown` なら
+        push の失敗の後に origin に尋ね直し、届いていれば成功、尋ねられなければ
+        `PushOutcomeUnknown`。
         """
         ...
 

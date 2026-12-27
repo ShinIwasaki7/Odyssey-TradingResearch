@@ -2453,7 +2453,9 @@ def _judgment_progress_lines(progress: JudgmentProgress) -> list[str]:
         None: "追記していない",
     }[progress.judgment_appended]
     written = ", ".join(progress.written_snapshots) or "なし"
-    if progress.commit is None:
+    if progress.undo_failed:
+        commit = "分からない（取り消しが最後まで終わらなかった）"
+    elif progress.commit is None:
         commit = "なし"
     elif progress.push_outcome_unknown:
         commit = (
@@ -2477,6 +2479,15 @@ def _judgment_progress_lines(progress: JudgmentProgress) -> list[str]:
         if progress.restored
         else []
     )
+    left = (
+        [
+            "push が断られ、その取り消しも最後まで終わらなかった。この回に足した行や commit が"
+            "手元に残っていることがある（origin には何も届いていない）。次にすること: 止まった"
+            "原因を除き、`git status` と `git log` で残った物を確かめてから、やり直す"
+        ]
+        if progress.undo_failed
+        else []
+    )
     differing = (
         [f"既にある判定の行と入力が違う項目（既にある行を使った）: {', '.join(progress.differing)}"]
         if progress.differing
@@ -2491,6 +2502,7 @@ def _judgment_progress_lines(progress: JudgmentProgress) -> list[str]:
         f"（追記した snapshot: {written}）",
         f"commit: {commit}",
         *restored,
+        *left,
     ]
 
 

@@ -12,6 +12,7 @@ ADR-0035 第3項（判定の行・違反の範囲・消費の記録・commit と
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 from collections.abc import Iterator
@@ -67,6 +68,14 @@ ROOT = Path(__file__).resolve().parents[3]
 JUDGED_AT = "2026-11-20T03:00:00Z"
 #: 人工の価格（画面出力・記録に現れないことを確かめる印）。
 PRICES = tuple(spec[2] for spec in SPECS.values())
+#: 何も書かずに止まったときも、画面の件数は本当の重なりを出す（確定済みの snapshot 1 つ・5 系列）。
+STOPPED_COUNTS = (
+    "違反の範囲に重なる封印の partition: 5（snapshot 1）。うち既に使用済み: 0\n"
+    "消費の記録: この回に 0 / 5 件追記した（追記した snapshot: なし）\n"
+)
+NOT_ROOT = pytest.mark.skipif(
+    not hasattr(os, "geteuid") or os.geteuid() == 0, reason="root には権限の妨げが効かない"
+)
 
 
 # --- 一時の git リポジトリ ---------------------------------------------------------------
@@ -120,10 +129,10 @@ def _origin_head(origin: Path) -> str:
     return _git(origin, "rev-parse", "refs/heads/main")
 
 
-def _refuse(hook: Path) -> Path:
+def _refuse(hook: Path, first: str = ":") -> Path:
     """git の hook で断る（人工）。origin の `pre-receive` は push を、手元の `pre-commit` は
-    commit を断る。消せば通る。"""
-    hook.write_text("#!/bin/sh\nexit 1\n")
+    commit を断る。消せば通る。`first` は、断る直前に起こす出来事（sh の命令）。"""
+    hook.write_text(f"#!/bin/sh\n{first}\nexit 1\n")
     hook.chmod(0o755)
     return hook
 
@@ -449,7 +458,8 @@ def test_a_pending_sealed_snapshot_in_the_range_stops(
     before = _snapshot_bytes(repo)
     capsys.readouterr()
     assert _judge(repo, accept_id) == 1
-    assert "失敗（pending）" in capsys.readouterr().out
+    printed = capsys.readouterr().out
+    assert "失敗（pending）" in printed and STOPPED_COUNTS in printed
     assert _snapshot_bytes(repo) == before
 
 
@@ -528,6 +538,7 @@ def test_a_set_aside_snapshot_in_the_range_stops_until_it_is_moved_out(
         printed = capsys.readouterr().out
         assert "失敗（pending）" in printed and "判定の行: 追記していない" in printed
         assert f"{aside}（重なる SEALED の partition: 5）" in printed
+        assert STOPPED_COUNTS in printed  # 上の行の件数と、画面の中で食い違わない
         assert f"消さずに {repo / 'data' / 'snapshots'} の外" in printed
         _no_price(printed)
         assert _snapshot_bytes(repo) == before
@@ -536,6 +547,9 @@ def test_a_set_aside_snapshot_in_the_range_stops_until_it_is_moved_out(
     assert _judge(repo, accept_id) == 0
     assert "消費の記録: この回に 5 / 5 件追記した" in capsys.readouterr().out
     assert _git(repo, "rev-parse", "HEAD") == _origin_head(origin) != head
+    (tmp_path / "examined").rename(aside)  # よけた所へ戻せばまた止まり、使用済みの件数も出る
+    assert _judge(repo, accept_id) == 1
+    assert "partition: 5（snapshot 1）。うち既に使用済み: 5\n" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("case", ["another symbol", "another week", "already consumed"])
@@ -564,7 +578,9 @@ def test_a_set_aside_snapshot_outside_the_range_does_not_stop(
     assert (aside / "manifest.json").read_bytes() == kept  # よけた物には触らない
 
 
-@pytest.mark.parametrize("case", ["no manifest", "broken", "altered", "dangling link"])
+@pytest.mark.parametrize(
+    "case", ["no manifest", "broken", "altered", "dangling link", "link to a file"]
+)
 def test_a_set_aside_snapshot_that_cannot_be_read_counts_as_overlapping(
     sealed_base: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str], case: str
 ) -> None:
@@ -582,9 +598,12 @@ def test_a_set_aside_snapshot_that_cannot_be_read_counts_as_overlapping(
         listing.write_text(json.dumps(payload), encoding="utf-8")
     else:
         listing.unlink()  # 受入れは一覧を最後に書くので、途中で止まった取り込みには無い
-        if case == "dangling link":
+        if case != "no manifest":  # リンクは、指す先がファイルでも、無くても見る
+            target = tmp_path / "target"
+            if case == "link to a file":
+                target.write_bytes(b"\0")
             aside.rmdir()
-            aside.symlink_to(tmp_path / "nowhere")
+            aside.symlink_to(target)
     before, head = _snapshot_bytes(repo), _git(repo, "rev-parse", "HEAD")
     for extra in (("--dry-run",), ()):
         capsys.readouterr()
@@ -594,6 +613,47 @@ def test_a_set_aside_snapshot_that_cannot_be_read_counts_as_overlapping(
         assert f"{aside}（中身の一覧 manifest.json を読めない" in printed
         assert "重なるとみなした" in printed and "消さずに" in printed
         assert _snapshot_bytes(repo) == before
+    assert _git(repo, "rev-parse", "HEAD") == head == _origin_head(origin)
+
+
+@pytest.mark.parametrize(
+    ("case", "error"),
+    [
+        pytest.param("closed", "PermissionError", marks=NOT_ROOT),
+        pytest.param("names only", "PermissionError", marks=NOT_ROOT),
+        ("dangling link", "FileNotFoundError"),
+        ("a file", "NotADirectoryError"),
+    ],
+)
+def test_a_set_aside_folder_that_cannot_be_read_counts_as_overlapping(
+    sealed_base: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str], case: str, error: str
+) -> None:
+    """よける置き場そのものを読めないときも、重なるとみなして止める（中に何があるか分からない）。"""
+    repo, origin = _sealed_repo(sealed_base, tmp_path)
+    _retroactive_start(repo, "eurusd-audit", "EURUSD")
+    folder = _put_aside(repo, "a.1", market.series()).parent  # USDJPY（読めれば重ならない）
+    assert _judge(repo, "eurusd-audit", "--dry-run") == 0
+    if error != "PermissionError":
+        shutil.rmtree(folder)
+        if case == "a file":
+            folder.write_bytes(b"\0")
+        else:
+            folder.symlink_to(tmp_path / "nowhere")
+    before, head = _snapshot_bytes(repo), _git(repo, "rev-parse", "HEAD")
+    if error == "PermissionError":
+        folder.chmod(0 if case == "closed" else 0o444)
+    try:
+        for extra in (("--dry-run",), ()):
+            capsys.readouterr()
+            assert _judge(repo, "eurusd-audit", *extra) == 1
+            printed = capsys.readouterr().out
+            assert "失敗（pending）" in printed and "判定の行: 追記していない" in printed
+            assert f"  - {folder}（置き場を読めない（{error}）ので、重なるとみなした）\n" in printed
+            assert "消さずに" in printed
+    finally:
+        if error == "PermissionError":
+            folder.chmod(0o755)
+    assert _snapshot_bytes(repo) == before
     assert _git(repo, "rev-parse", "HEAD") == head == _origin_head(origin)
 
 
@@ -733,6 +793,87 @@ def test_a_rejected_push_keeps_the_rows_of_an_earlier_run_that_was_not_committed
     lines = (_final(repo) / "access_log.jsonl").read_text().splitlines()
     assert len(judgments) == 1 and len(lines) == 5
     assert _git(repo, "rev-parse", "HEAD") == _origin_head(origin)
+    assert _git(repo, "status", "--porcelain") == ""
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["index lock", "ref lock", pytest.param("read-only folder", marks=NOT_ROOT), "HEAD moved"],
+)
+def test_a_rejected_push_that_is_not_fully_undone_is_not_reported_as_restored(
+    sealed_base: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str], case: str
+) -> None:
+    """取り消しが最後まで終わらなければ、「戻した」と言わずに、残っていることがあると伝える。
+
+    push が断られる直前に、手元の取り消しを妨げる出来事を起こす: git の 2 種類のロックが残る・
+    消費の記録の置き場に書けない・別の commit が上に積まれる。
+    """
+    repo, origin = _sealed_repo(sealed_base, tmp_path)
+    accept_id = _access_ids(repo)[0]
+    head = _git(repo, "rev-parse", "HEAD")
+    before = _snapshot_bytes(repo)
+    final = _final(repo)
+    another = (  # hook の中の git は origin を指しているので、その向きを外してから手元で打つ
+        "unset $(git rev-parse --local-env-vars) GIT_QUARANTINE_PATH\n"
+        f"git -C '{repo}' commit --quiet --allow-empty -m another"
+    )
+    happened = {
+        "index lock": f": > '{repo}/.git/index.lock'",
+        "ref lock": f": > '{repo}/.git/refs/heads/main.lock'",
+        "read-only folder": f"chmod 555 '{final}'",
+        "HEAD moved": another,
+    }
+    _refuse(origin / "hooks" / "pre-receive", happened[case])
+    capsys.readouterr()
+    try:
+        assert _judge(repo, accept_id) == 1
+    finally:
+        final.chmod(0o755)
+    printed = capsys.readouterr().out
+    assert _origin_head(origin) == head
+    after = (_git(repo, "rev-parse", "HEAD"), _snapshot_bytes(repo))
+    assert after != (head, before)  # 始める前の状態に戻っていない
+    stage = "restore" if case == "read-only folder" else "push"
+    assert f"失敗（{stage}）" in printed
+    assert "始める前の中身に戻した" not in printed and "commit: なし" not in printed
+    assert "commit: 分からない（取り消しが最後まで終わらなかった）" in printed
+    assert "手元に残っていることがある（origin には何も届いていない）" in printed
+    assert "`git status` と `git log` で残った物を確かめてから、やり直す" in printed
+    assert "the local commit was undone" not in printed
+    _no_price(printed)
+
+
+@pytest.mark.parametrize("case", ["index lock", pytest.param("read-only folder", marks=NOT_ROOT)])
+def test_a_retry_after_an_unfinished_undo_publishes_the_rows_that_were_left(
+    sealed_base: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str], case: str
+) -> None:
+    """止まった原因を除いてやり直せば、残った行の続きになる（画面の案内のとおり）。
+
+    書き戻しの途中で止まっても、公開される消費の記録は、同じ記録にある判定の行を指す。
+    """
+    repo, origin = _sealed_repo(sealed_base, tmp_path)
+    accept_id = _access_ids(repo)[0]
+    head = _git(repo, "rev-parse", "HEAD")
+    final = _final(repo)
+    lock = repo / ".git" / "index.lock"
+    blocked = f": > '{lock}'" if case == "index lock" else f"chmod 555 '{final}'"
+    hook = _refuse(origin / "hooks" / "pre-receive", blocked)
+    try:
+        assert _judge(repo, accept_id) == 1
+    finally:
+        final.chmod(0o755)
+    assert _git(repo, "rev-parse", "HEAD") == head  # commit は取り消され、足した行だけが残った
+    assert len((final / "access_log.jsonl").read_text().splitlines()) == 5
+    lock.unlink(missing_ok=True)
+    hook.unlink()
+    capsys.readouterr()
+    assert _judge(repo, accept_id) == 0
+    assert "既にあったので追記しなかった（やり直し）" in capsys.readouterr().out
+    judgments = [row for row in _rows(repo).rows if isinstance(row, QualityAccessJudgment)]
+    lines = (final / "access_log.jsonl").read_text().splitlines()
+    assert {json.loads(line)["permit_id"] for line in lines} == {judgments[0].row_id}
+    assert len(judgments) == 1 and len(lines) == 5
+    assert _git(repo, "rev-parse", "HEAD") == _origin_head(origin) != head
     assert _git(repo, "status", "--porcelain") == ""
 
 

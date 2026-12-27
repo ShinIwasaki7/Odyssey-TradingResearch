@@ -473,7 +473,7 @@ class GitHoldoutAccessLog:
                     ) from stop
                 if reached:
                     return commit
-            self._undo(commit, base, present)
+            undone = self._undo(commit, base, present)
             if restore_on_reject:
                 self.restore(present, contents=restore_to)
                 kept = (
@@ -483,10 +483,16 @@ class GitHoldoutAccessLog:
                 )
             else:
                 kept = "the appended lines stay in the working tree"
+            state = (
+                "the local commit was undone"
+                if undone
+                else f"the local commit {commit[:12]} was not undone, because HEAD moved"
+            )
             raise HoldoutAccessLogStop(
                 "push",
-                f"{stop.detail}; the local commit was undone ({kept}). Derive the state again"
-                " before retrying (ADR-0014)",
+                f"{stop.detail}; {state} ({kept}). Derive the state again before retrying"
+                " (ADR-0014)",
+                restored=restore_on_reject and undone,
             ) from stop
         # push は成功した。ここから先の失敗では commit を取り消さない（origin に届いている）。
         # 確かめは「origin の先頭が push した commit を含む（祖先）」（D09 仮置き R4b-14。push の
@@ -506,15 +512,17 @@ class GitHoldoutAccessLog:
             )
         return commit
 
-    def _undo(self, commit: str, base: str, paths: Sequence[str]) -> None:
-        """push できなかった commit を取り消す（作業木は変えない）。
+    def _undo(self, commit: str, base: str, paths: Sequence[str]) -> bool:
+        """push できなかった commit を取り消す（作業木は変えない）。取り消したら真。
 
         先頭を `base` に戻し、この commit のファイルだけを index から外す（他に index に置かれた
-        変更には触れない）。
+        変更には触れない）。push の間に先頭が動いていれば（別の commit が積まれた）、何もせず偽。
         """
-        if self._head("push") == commit:
-            self._git("push", "reset", "--soft", "--quiet", base)
-            self._git("push", "reset", "--quiet", base, "--", *paths)
+        if self._head("push") != commit:
+            return False
+        self._git("push", "reset", "--soft", "--quiet", base)
+        self._git("push", "reset", "--quiet", base, "--", *paths)
+        return True
 
 
 def _pending(rel: str, prefix: str) -> bool:
