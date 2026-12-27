@@ -479,9 +479,13 @@ class _Describer:
         for binding in _sequence(validity.get("bindings")):
             source = str(_mapping(binding).get("source"))
             mode = str(_mapping(binding).get("mode"))
-            instance = source.partition(".")[0]
+            instance, _, output = source.partition(".")
             if instance in self.components:
                 subject = f"「{self.sentence(instance)}」"
+                # 出力が 2 つ以上ある部品は、どの出力を見るかを入力と同じ形で書く（D30 §4.2）。
+                part = self.output_part(instance, output)
+                if part is not None:
+                    subject += f"のうち「{part}」"
             else:
                 self._problem(f"取引機会を有効に保つ条件 {source}: その部品が戦略に無い")
                 subject = f"〔戦略に無い部品 {instance}〕"
