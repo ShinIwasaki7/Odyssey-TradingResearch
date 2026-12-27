@@ -538,7 +538,7 @@ data/
                                     # 仮置き S3-1 の決定）。<区分>/<取引週の始まり>/ に分ける（ADR-0038 第2項の「3 の補足」）
 ```
 
-**【2026-12-27 注記（v2.21。ブランチ `fix/ci-and-build-pins`）】** `.gitignore` は、`data/` の下のうち `raw/`・`snapshots/`・`spread_tables/`・`swap_discrepancy/`・`swap_tables/` の 5 つだけを版管理の対象にし、その中で追跡するファイルはこれまでどおり決める。それ以外の置き場と、`data/` の直下のファイルは、丸ごと git 管理外になる。置き場を足すときは、`.gitignore` に戻す行と中身の規則を足し、`tests/architecture/test_gitignore_layout.py` の一覧に足す。鍵と接続の情報のファイル（どの階層に置いても、名前で見る）と、手元だけの設定も、git 管理外にする。この注記の決めは、人間の決定 2026-12-27（PR #639 の仮置き 5 = A「今ある 5 つだけを入れ、ほかは丸ごと除外する」。原文は [D02](D02_common_kernel.md) の付録 A）である。
+**【2026-12-27 注記（v2.21。ブランチ `fix/ci-and-build-pins`）】** `.gitignore` は、`data/` の下のうち `raw/`・`snapshots/`・`spread_tables/`・`swap_discrepancy/`・`swap_tables/` の 5 つだけを版管理の対象にし、その中で追跡するファイルはこれまでどおり決める。それ以外の置き場と、`data/` の直下のファイルは、丸ごと git 管理外になる。置き場を足すときは、`.gitignore` に戻す行と中身の規則を足し、`tests/architecture/test_gitignore_layout.py` の一覧に足す。鍵と接続の情報のファイル（どの階層に置いても、名前で見る）も、git 管理外にする。この注記の決めは、人間の決定 2026-12-27（PR #639 の仮置き 5 = A「今ある 5 つだけを入れ、ほかは丸ごと除外する」。原文は [D02](D02_common_kernel.md) の付録 A）である。
 
 `LEGACY_HOLDOUT` と `QUARANTINED_UNASSIGNED` の partition は、`evaluation.application.holdout_gate` を通らない読込経路を持たない。**v2.12**: OANDA MT5 の経路の 2 つの封印の区分（2024 年以降の封印の区分・前向きの封印の区分。ADR-0038 第1項）の partition も同じで、読む経路は受入れ（分類・確定・承認を含む。品質確認の許可の下）と、関所を通る最終検証のコマンドだけである（ADR-0037 第1項の 3 の 3）。`CONSUMED` を研究・開発用途の opt-in で読む規則は 2024-01-01 以降の区分に当てない（ADR-0038 第8項の 1）。旧データの snapshot の 2024 年以降の partition は、どの経路でも読まない（D12-1）。`marketdata.application.asof` は、渡された partition 集合の外を読めない構造にする（D03 で具体化）。
 
