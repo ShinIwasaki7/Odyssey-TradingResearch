@@ -183,13 +183,15 @@ def test_a_torn_tail_in_a_sealed_log_fails(tmp_path: Path, path: str, rows: int)
 
 
 def test_the_real_sealed_logs_pass_the_checks() -> None:
-    """本物の封印の記録は、合否だけを見る（基点の無い入力にして、どの記録も末尾まで確かめる）。
+    """本物の封印の記録を何も変えなければ通ること（合否だけを見る）。
 
+    基点と先頭を同じにして、末尾の書きかけはここでは見ない。main に書きかけが残っているときに、
+    関係の無い PR までこの試験で落とさないためである（書きかけは、それを足す変更で検査が落とす）。
     落ちたときの表示に中身が出ないように、中身を試験の変数に持たない。出るのはパスと種類だけ。
     """
     head = GitSnapshot(REPO_ROOT, "HEAD")
     assert head.list(QUALITY_LOG) == (QUALITY_LOG,)
-    given = CheckInput(base=None, head=head, changes=(), pull_request=None)
+    given = CheckInput(base=head, head=head, changes=(), pull_request=None)
     assert check_ledgers(given).status is Status.PASS
 
 

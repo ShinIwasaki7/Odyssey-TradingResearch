@@ -17,6 +17,7 @@ from tests.fixtures.git_origin import isolate_git
 from tests.fixtures.runner_ci import (
     CARD_ID,
     CONSUMPTION_LOG,
+    QUALITY_LOG,
     TRIAL,
     card_bytes,
     ledgers,
@@ -307,6 +308,25 @@ def test_reverting_the_commit_that_recorded_a_consumption_fails(
     for head in (merged, reverted):
         _git(repo, "checkout", "-q", head)
         assert check("push", {"before": consumed}) == 1
+
+
+@pytest.mark.parametrize("path", [CONSUMPTION_LOG, QUALITY_LOG])
+def test_a_torn_tail_left_on_main_does_not_stop_unrelated_changes(
+    repo: Path, tmp_path: Path, path: str
+) -> None:
+    """書きかけの末尾が main に残っていても、その記録を変えない変更は、PR でも push でも通す。"""
+    start = _commit(repo, {**ledgers(tmp_path / "l"), path: log_rows(2)[:-1]}, "base")
+    _git(repo, "checkout", "-q", "-b", "docs/x")
+    _commit(repo, {"docs/design/D99.md": b"# d99\n"}, "design")
+    _github_merge(repo, start, "docs/x")
+    request = {"base": {"sha": start}, "head": {"ref": "docs/x"}, "title": "x", "body": ""}
+    events: dict[str, Mapping[str, object]] = {
+        "pull_request": {"pull_request": request},
+        "push": {"before": start},
+    }
+    for name, payload in events.items():
+        event = _event(tmp_path, payload)
+        assert main(["--repo", str(repo), "--event-name", name, "--event-path", event]) == 0
 
 
 def test_the_workflow_runs_the_trusted_copy_of_the_checks() -> None:
