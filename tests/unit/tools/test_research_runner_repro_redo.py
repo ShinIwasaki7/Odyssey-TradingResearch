@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import shutil
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -1154,11 +1154,45 @@ def test_the_addition_is_recognised_after_a_line_ending_change(
     place.rig.step()
     issue = place.issue
     issue.comments = [
-        Comment(one.identifier, one.body.replace("\n", "\r\n") + "\r\n", one.created_at)
-        for one in issue.comments
+        replace(one, body=one.body.replace("\n", "\r\n") + "\r\n") for one in issue.comments
     ]
     reasons = StateStore(place.rig.paths.state_dir).load_card(CARD_ID).reasons
     reasons[0].variant = REPRO_ENV
     _set_card(place.rig, reasons=reasons)
     place.rig.step()
     assert _variant(place) == REPRO_REDO and len(place.written()) == 1
+
+
+@pytest.mark.parametrize("mark", ["COLLABORATOR", "NONE", None])
+def test_the_same_text_by_someone_else_is_not_the_addition(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mark: str | None
+) -> None:
+    """持ち主でない書き手（`None` は印の無い行）の同じ文があっても、実行器は自分で書き足す。"""
+    place = _stopped(tmp_path, monkeypatch, "mac", "pr1")
+    place.rig.step()
+    issue = place.issue
+    issue.comments = [replace(one, association=mark) for one in issue.comments]
+    reasons = StateStore(place.rig.paths.state_dir).load_card(CARD_ID).reasons
+    reasons[0].variant = REPRO_ENV
+    _set_card(place.rig, reasons=reasons)
+    place.rig.step()
+    assert _variant(place) == REPRO_REDO
+    assert [one.association for one in issue.comments] == [mark, "OWNER"]
+
+
+def test_the_third_answer_is_read_after_the_marked_comment_was_deleted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """書き足しの後の「3」は、読んだ印のコメントが消えていても、答えとして読む。"""
+    place = _stopped(tmp_path, monkeypatch, "mac", "pr1")
+    place.rig.step()
+    issue = place.issue
+    place.answer("3")
+    memo = place.rig.world.answer(issue.number, "見ました")
+    # 書き足しは届いたが、答えの組の印を保存できず、答え 2 つのまま最後まで読んだ形。
+    reasons = StateStore(place.rig.paths.state_dir).load_card(CARD_ID).reasons
+    reasons[0].variant, reasons[0].seen_comment = REPRO_ENV, memo.identifier
+    _set_card(place.rig, reasons=reasons)
+    issue.comments.remove(memo)
+    place.rig.step()
+    assert place.outs() == ["", "/redo-1"] and issue.closed

@@ -761,7 +761,7 @@ def test_stop_while_screening_runs_is_refused_with_one_line(rig: Rig) -> None:
     rig.world.answer(weekly.number, f"止めて {A}")
     rig.step()
     assert _phase(rig) == "CS2" and rig.card(A)["reasons"] == []
-    replies = [comment.body for comment in weekly.comments if comment.identifier.startswith("r")]
+    replies = [comment.body for comment in weekly.comments if comment.by_runner]
     assert any("前さばきが走っている" in body for body in replies), replies
 
 
