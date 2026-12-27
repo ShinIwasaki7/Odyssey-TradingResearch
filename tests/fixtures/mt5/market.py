@@ -26,6 +26,8 @@ from odyssey_fx.common.time import Interval, UtcTime
 from odyssey_fx.common.timeframe import TimeframeRef
 from odyssey_fx.marketdata.application.acceptance import PendingSnapshot, approve, finalize
 from odyssey_fx.marketdata.application.mt5_acceptance import (
+    InitialStateOf,
+    Mt5Boundaries,
     Mt5FetchEntry,
     Mt5RawRow,
     Mt5ReadFile,
@@ -224,12 +226,15 @@ def build_pending(
     months: Sequence[MonthSpec],
     *,
     variant: TimeRuleVariant = TimeRuleVariant.STANDARD,
-    boundaries: AccessBoundaries | None = None,
+    boundaries: Mt5Boundaries | None = None,
     symbol: Symbol = USDJPY,
+    initial_state_of: InitialStateOf | None = None,
 ) -> PendingSnapshot:
     """人工の取得記録と行から MT5 経路の暫定 snapshot を作る（本番の受入れの関数を呼ぶ）。
 
     `symbol` で通貨ペアを替えられる（既定は USDJPY。換算の受入テストの複数の通貨ペア）。
+    `initial_state_of` は、封印の区分の partition の初期状態の決め方（本番では封印の取り込み
+    だけが渡す。既定の `None` は研究期間の受入れと同じで、封印の区分の足があれば止まる）。
     """
     boundaries = BOUNDARIES if boundaries is None else boundaries
     entries: list[Mt5FetchEntry] = []
@@ -278,6 +283,7 @@ def build_pending(
         boundaries=boundaries,
         basis_declaration=BasisDeclaration(value=PriceBasis.BID, verified=False),
         code_version="synthetic",
+        initial_state_of=initial_state_of,
     )
     # 研究期間の受入れ（`data accept-mt5`）と同じく、品質確認の許可を要しなかったと記録する
     # （ADR-0036 第7項。分類・承認がこの項目を確かめる）。

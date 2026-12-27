@@ -2462,10 +2462,17 @@ def _judgment_progress_lines(progress: JudgmentProgress) -> list[str]:
         )
     else:
         commit = f"{progress.commit}（origin の既定ブランチへ push した）"
+    # 判定の行も、この回に足したときだけ取り消す。前の回の行があれば残り、やり直しで使う。
+    retry = (
+        "やり直しは判定の行の追記から始め直す"
+        if progress.judgment_appended
+        else "前の回の判定の行が残っているので、やり直しはその続きから始める"
+    )
     restored = (
         [
-            "push が断られたので、この回の追記（判定の行と消費の記録）を commit 済みの内容に"
-            "戻した（origin には何も届いていない。やり直しは判定の行の追記から始め直す）"
+            "push が断られたので、この回の追記を取り消し、記録をこのコマンドを始める前の中身に"
+            "戻した（origin には何も届いていない。前からあった行は、commit していない物も残って"
+            f"いる。{retry}）"
         ]
         if progress.restored
         else []

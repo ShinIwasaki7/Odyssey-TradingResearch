@@ -237,7 +237,7 @@ def test_research_bars_from_2024_never_become_a_sealed_partition(tmp_path: Path)
                 market.calendar(),
                 table,
                 [m5.MonthSpec(2026, 1, rows)],
-                boundaries=boundaries,  # type: ignore[arg-type]
+                boundaries=boundaries,
             )
 
 

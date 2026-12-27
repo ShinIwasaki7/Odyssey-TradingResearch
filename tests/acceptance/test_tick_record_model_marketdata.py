@@ -28,6 +28,7 @@ from odyssey_fx.marketdata.adapters.parquet_store import ParquetSnapshotStore
 from odyssey_fx.marketdata.application.acceptance import PendingSnapshot
 from odyssey_fx.marketdata.application.asof import AsOfView, BarsWindow, MissingInput
 from odyssey_fx.marketdata.application.asof import DurationWindow as AsOfDurationWindow
+from odyssey_fx.marketdata.application.mt5_acceptance import Mt5Boundaries
 from odyssey_fx.marketdata.application.mt5_observation import Mt5Observation
 from odyssey_fx.marketdata.application.publication import (
     PublicationKind,
@@ -35,10 +36,16 @@ from odyssey_fx.marketdata.application.publication import (
     build_publication_log,
 )
 from odyssey_fx.marketdata.application.read_readiness import ReadReset, read_resets
-from odyssey_fx.marketdata.application.snapshot_access import ReadableSnapshot
-from odyssey_fx.marketdata.domain.access import AccessBoundaries, AccessClass
+from odyssey_fx.marketdata.application.snapshot_access import FinalSources, ReadableSnapshot
+from odyssey_fx.marketdata.domain.access import (
+    AccessBoundaries,
+    AccessClass,
+    HoldoutState,
+    SealedAccessBoundaries,
+)
 from odyssey_fx.marketdata.domain.bar import Bar
 from odyssey_fx.marketdata.domain.errors import HoldoutAccessViolation, MarketDataValueError
+from odyssey_fx.marketdata.domain.final_grant import FinalReadGrant, GrantedRead
 from odyssey_fx.marketdata.domain.integrity import CheckKind
 from odyssey_fx.marketdata.domain.readiness import (
     ReadKind,
@@ -52,7 +59,7 @@ from odyssey_fx.marketdata.domain.schedule import (
     SeriesSchedule,
 )
 from odyssey_fx.marketdata.domain.series import SeriesId
-from odyssey_fx.marketdata.domain.snapshot import PartitionId
+from odyssey_fx.marketdata.domain.snapshot import PartitionId, SealedInitialState
 from odyssey_fx.strategy.compiler.compiled import ResolvedMarketSource
 from odyssey_fx.strategy.declarations.read_spec import BarsWindow as ReadBarsWindow
 from odyssey_fx.strategy.declarations.read_spec import DurationWindow
@@ -424,17 +431,26 @@ def test_c2_history_reset_ready_bar_is_found_after_the_run(tmp_path: Path) -> No
     assert {row.ready_at for row in rows} == {_t("2026-01-22T19:00:00Z")}
 
 
+def _not_used_yet(partition_id: PartitionId) -> SealedInitialState:
+    """封印の区分の partition は、まだ使っていない状態で始める（研究履歴だけなら呼ばれない）。"""
+    return SealedInitialState(partition_id=partition_id, state=HoldoutState.SEALED)
+
+
 def _tail_snapshot(
-    tmp_path: Path, boundaries: AccessBoundaries | None = None, *, recorded: bool = False
+    tmp_path: Path,
+    boundaries: Mt5Boundaries | None = None,
+    *,
+    recorded: bool = False,
+    start: str = "2026-01-26T22:00:00Z",
 ) -> tuple[PendingSnapshot, ReadableSnapshot]:
     """2026-01-30 の 12:00Z から閉場までが無記録（末尾の足が作られない）。2 月は取得不足。
 
-    `recorded` なら、その区間にも記録がある（他は同じ）。
+    `recorded` なら、その区間にも記録がある（他は同じ）。記録は `start` から始まる。
     """
     table = m5.write_rule_files(tmp_path)
     rows = m5.minute_rows(
         CALENDAR,
-        _span("2026-01-26T22:00:00Z", "2026-01-30T22:00:00Z"),
+        _span(start, "2026-01-30T22:00:00Z"),
         unrecorded=() if recorded else (_span("2026-01-30T12:00:00Z", "2026-01-30T22:00:00Z"),),
     )
     pending = m5.build_pending(
@@ -442,6 +458,7 @@ def _tail_snapshot(
         table,
         [m5.MonthSpec(2026, 1, rows), m5.MonthSpec(2026, 2, (), status="failed")],
         boundaries=boundaries,
+        initial_state_of=_not_used_yet,
     )
     return pending, m5.readable(pending)
 
@@ -528,6 +545,13 @@ def cut_tails(tmp_path_factory: pytest.TempPathFactory) -> Worlds:
     return _worlds(tmp_path_factory, CUT)
 
 
+def _late_schedules(snapshot: ReadableSnapshot) -> dict[SeriesId, SeriesSchedule]:
+    """1 時間足の公開は足の終わりの 3 時間後（足の長さより遅い）。"""
+    schedules = _schedules(snapshot)
+    schedules[HOURLY] = replace(schedules[HOURLY], normal_publication_delay=timedelta(hours=3))
+    return schedules
+
+
 def _tail_view(
     pending: PendingSnapshot,
     snapshot: ReadableSnapshot,
@@ -535,9 +559,7 @@ def _tail_view(
     boundaries: AccessBoundaries = m5.BOUNDARIES,
     without: SeriesId | None = None,
 ) -> AsOfView:
-    """研究履歴だけを許したビュー。1 時間足の公開は足の終わりの 3 時間後（足の長さより遅い）。"""
-    schedules = _schedules(snapshot)
-    schedules[HOURLY] = replace(schedules[HOURLY], normal_publication_delay=timedelta(hours=3))
+    """研究履歴だけを許したビュー。"""
     granted = {
         key: bars
         for key, bars in pending.partition_bars.items()
@@ -546,7 +568,7 @@ def _tail_view(
     return AsOfView(
         snapshot=snapshot,
         allowed_partitions=frozenset(granted),
-        schedules=schedules,
+        schedules=_late_schedules(snapshot),
         partition_bars=granted,
         access_boundaries=boundaries,
     )
@@ -686,6 +708,90 @@ def test_an_unpublished_no_record_bar_outside_the_permitted_period_still_stops(
                 )
     for at in _moments_before_publication():
         assert _single_bar_answers(views[0], at) == _single_bar_answers(views[1], at), at
+
+
+#: 最終検証の形の人工データ。封印の区分の取引週は 2 つで、末尾の無記録は後の週に入る。
+SEALED = SealedAccessBoundaries(acquisition_start=_t("2026-02-01T22:00:00Z"))
+EARLIER_WEEK = _t("2026-01-18T22:00:00Z")
+TAIL_WEEK = _t("2026-01-25T22:00:00Z")
+
+
+def _final_view(
+    research: tuple[PendingSnapshot, ReadableSnapshot],
+    sealed: tuple[PendingSnapshot, ReadableSnapshot],
+    week: UtcTime,
+) -> AsOfView:
+    """最終検証の run と同じ形のビュー（研究の期間と、許可の並びが指す封印の 1 週を許す）。"""
+    pending, snapshot = sealed
+    granted = sorted(
+        (key for key in pending.partition_bars if key.period_start == week),
+        key=lambda key: str(key.series),
+    )
+    name = str(snapshot.snapshot_id)
+    bars = {
+        **research[0].partition_bars,
+        **{key: pending.partition_bars[key] for key in granted},
+    }
+    return AsOfView(
+        snapshot=research[1],
+        allowed_partitions=frozenset(bars),
+        schedules=_late_schedules(research[1]),
+        partition_bars=bars,
+        final_sources=FinalSources(
+            grant=FinalReadGrant(
+                permit_id="p" * 32, reads=tuple(GrantedRead(name, key) for key in granted)
+            ),
+            snapshots={name: snapshot},
+        ),
+    )
+
+
+def test_an_unpublished_no_record_bar_in_a_granted_sealed_week_reads_like_an_unpublished_bar(
+    tmp_path_factory: pytest.TempPathFactory,
+) -> None:
+    """D03 §6.1・§15.7: 封印の週を許可の並びで許す形（最終検証の run だけが使う）でも同じ。
+
+    許した期間は、研究の期間と封印の週の 2 つに離れている。末尾の無記録の足は後の期間に入るので、
+    公開の前は、末尾に記録がある世界と無い世界で答えが同じ（まだ公開されていない足の答え）。
+    許したのが前の週だけなら、末尾の足は、どちらの世界でも範囲の違反で止まる。
+    """
+    folder = tmp_path_factory.mktemp("research")
+    table = m5.write_rule_files(folder, coverage=("2023-11-30", "2024-03-01"))
+    rows = m5.minute_rows(CALENDAR, _span("2023-12-27T22:00:00Z", "2023-12-29T22:00:00Z"))
+    pending = m5.build_pending(CALENDAR, table, [m5.MonthSpec(2023, 12, rows)], boundaries=SEALED)
+    research = (pending, m5.readable(pending))
+    worlds = [
+        _tail_snapshot(
+            tmp_path_factory.mktemp("sealed"),
+            SEALED,
+            recorded=recorded,
+            start="2026-01-22T22:00:00Z",
+        )
+        for recorded in (True, False)
+    ]
+    at, first = _t("2026-01-30T15:30:00Z"), _t("2026-01-30T12:00:00Z")
+
+    views = [_final_view(research, world, TAIL_WEEK) for world in worlds]
+    for view in views:
+        assert view.bar(HOURLY, first, at) == MissingInput(
+            MissingInputReason.INPUT_MISSING_OR_INVALID
+        )
+        found = view.previous_available(
+            HOURLY, first + timedelta(hours=2), at, max_lookback=BarsWindow(5)
+        )
+        assert isinstance(found, Bar) and found.bar_start == _t("2026-01-30T11:00:00Z")
+    for moment in _moments_before_publication():
+        answers = [_single_bar_answers(view, moment) for view in views]
+        assert answers[0] == answers[1], moment
+
+    for world in worlds:
+        view = _final_view(research, world, EARLIER_WEEK)
+        with pytest.raises(HoldoutAccessViolation):
+            view.bar(HOURLY, first, at)
+        with pytest.raises(HoldoutAccessViolation):
+            view.previous_available(
+                HOURLY, first + timedelta(hours=1), at, max_lookback=BarsWindow(5)
+            )
 
 
 def test_a_no_record_bar_of_a_series_that_is_not_allowed_still_stops(tails: Worlds) -> None:

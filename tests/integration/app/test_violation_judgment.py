@@ -655,7 +655,8 @@ def test_a_rejected_push_restores_the_appended_lines_and_a_retry_starts_over(
     printed = capsys.readouterr().out
     assert "失敗（push）" in printed and "commit: なし" in printed
     assert "restored to their content before this run" in printed
-    assert "commit 済みの内容に戻した（origin には何も届いていない" in printed
+    assert "記録をこのコマンドを始める前の中身に戻した（origin には何も届いていない" in printed
+    assert "やり直しは判定の行の追記から始め直す" in printed
     assert _git(repo, "rev-parse", "HEAD") == head == _origin_head(origin)  # commit は残らない
     assert _git(repo, "diff", "--cached", "--name-only") == ""
     assert _git(repo, "status", "--porcelain") == ""  # 追記は残らない
@@ -719,7 +720,11 @@ def test_a_rejected_push_keeps_the_rows_of_an_earlier_run_that_was_not_committed
     pushes = _refuse(origin / "hooks" / "pre-receive")
     capsys.readouterr()
     assert _judge(repo, accept_id) == 1
-    assert "失敗（push）" in capsys.readouterr().out
+    printed = capsys.readouterr().out
+    assert "失敗（push）" in printed
+    assert "前からあった行は、commit していない物も残っている" in printed
+    assert "前の回の判定の行が残っているので、やり直しはその続きから始める" in printed
+    assert "判定の行の追記から始め直す" not in printed
     assert _snapshot_bytes(repo) == before
     pushes.unlink()
     assert _judge(repo, accept_id) == 0
@@ -781,7 +786,7 @@ def test_a_cut_push_response_that_did_not_reach_origin_is_a_rejection(
     assert _judge(repo, accept_id) == 1
     printed = capsys.readouterr().out
     assert "失敗（push）" in printed and "commit: なし" in printed
-    assert "commit 済みの内容に戻した" in printed
+    assert "このコマンドを始める前の中身に戻した" in printed
     assert _git(repo, "rev-parse", "HEAD") == head == _origin_head(origin)
     assert _git(repo, "status", "--porcelain") == ""
     assert _snapshot_bytes(repo) == before
@@ -806,7 +811,7 @@ def test_a_cut_push_response_that_cannot_be_checked_keeps_the_local_commit(
     assert "失敗（push）" in printed and "cannot be asked" in printed
     assert "lock" not in printed  # 違反判定コマンドは公開の時点でロックを持たない
     assert f"commit: {local}（push の結果が分からない。手元に残した" in printed
-    assert "commit 済みの内容に戻した" not in printed
+    assert "始める前の中身に戻した" not in printed
     assert _git(repo, "status", "--porcelain") == ""  # 追記は手元の commit に入っている
     assert len((_final(repo) / "access_log.jsonl").read_text().splitlines()) == 5
     _no_price(printed)
