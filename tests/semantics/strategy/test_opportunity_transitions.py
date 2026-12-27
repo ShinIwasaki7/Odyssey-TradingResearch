@@ -400,6 +400,16 @@ def test_own_notices_are_applied_before_the_other_opportunities_are_closed(
     assert not [item for item in evaluator.state.opportunities if item.is_active]
 
 
+def test_the_first_notice_to_arrive_closes_the_others_not_the_lowest_number() -> None:
+    """D05 §7.2（PR #640 の仮置き 3 = A）: 相手は番号の若い方ではなく、先に届いた方。"""
+    evaluator = _one_open_and_two_pending(OnOrderAccepted.CLOSE_OTHERS)
+
+    result = evaluator.step(_notices((3, True), (2, True)))
+
+    assert result.transitions[-1].opportunity_id == OpportunityId(1)
+    assert result.transitions[-1].counterpart == OpportunityId(3)
+
+
 def test_two_notices_leave_the_other_opportunities_open_when_the_setting_keeps_them() -> None:
     """他の機会を残す設定なら、通知の届いた 2 件だけが終わり、機会 1 は残る（D05 §7.2.1 O20）。"""
     evaluator = _one_open_and_two_pending(OnOrderAccepted.KEEP_OTHERS)
