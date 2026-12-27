@@ -1,4 +1,4 @@
-"""`.gitignore` のデータ配置規則の挙動検査（D01 §10.2・§13、ADR-0013、ADR-0014）。
+"""`.gitignore` のデータ配置規則と、鍵の規則の挙動検査（D01 §10.2・§13、ADR-0013、ADR-0014）。
 
 規則そのものを読むのではなく `git check-ignore` に判定させる。再包含（`!`）は
 「親ディレクトリを除外すると中身を復活できない」という順序依存があり、規則の
@@ -31,6 +31,9 @@ from pathlib import Path
 import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+
+#: 版管理の対象にする `data/` の置き場。ここに無い置き場は、丸ごと git 管理外。
+DATA_PLACES = {"raw", "snapshots", "spread_tables", "swap_discrepancy", "swap_tables"}
 
 #: git 管理外であるべきパス。原データ・snapshot 実体・実行成果物。
 IGNORED_PATHS = [
@@ -83,6 +86,36 @@ IGNORED_PATHS = [
     "data/swap_discrepancy/stray.txt",
     "data/raw/bis_cbpol/2026-12-02/WS_CBPOL_D.csv",
     "data/raw/tfx_click365/2026-12-02/2017.csv",
+    # 知らない置き場と、`data/` の直下のファイル（中身の名前が追跡するものと同じでも入れない）。
+    "data/new_place/prices.csv",
+    "data/new_place/v1/manifest.json",
+    "data/prices.csv",
+    "data/manifest.json",
+]
+
+#: 鍵・接続の情報。git 管理外であるべきパス。
+SECRET_PATHS = [
+    ".env",
+    ".env.local",
+    "tools/cloud/.env.production",
+    "odyssey.pem",
+    "tools/cloud/aws/odyssey.pem",
+    "configs/odyssey.key",
+    "odyssey.p12",
+    "configs/odyssey.pfx",
+    "tools/cloud/aws/odyssey.ppk",
+    "id_rsa",
+    "docs/id_rsa.pub",
+    "id_ed25519",
+    "docs/id_ed25519.pub",
+    "id_ecdsa",
+    "tools/cloud/id_ecdsa_sk",
+    "id_dsa",
+    "credentials.json",
+    "configs/credentials_oanda.json",
+    # 戻す規則（`!`）のある置き場の中でも入れない。
+    "docs/runs/credentials.json",
+    f"data/spread_tables/{'e' * 64}/credentials.json",
 ]
 
 #: スワップのズレの測定で追跡するファイル（値を含まない manifest と統計だけの report.json。
@@ -168,10 +201,98 @@ def _is_ignored(path: str) -> bool:
     return pattern is not None and not pattern.startswith("!")
 
 
+def _ls_files(*args: str) -> list[str]:
+    result = subprocess.run(
+        ["git", "ls-files", *args], cwd=REPO_ROOT, capture_output=True, text=True, check=True
+    )
+    return result.stdout.splitlines()
+
+
 @pytest.mark.parametrize("path", IGNORED_PATHS)
 def test_data_and_run_artifacts_are_ignored(path: str) -> None:
     """原データ・snapshot 実体・実行成果物は git 管理外（ADR-0013）。"""
     assert _is_ignored(path), f"{path} は git 管理外でなければならない"
+
+
+@pytest.mark.parametrize("path", SECRET_PATHS)
+def test_keys_are_ignored(path: str) -> None:
+    assert _is_ignored(path), f"{path} は git 管理外でなければならない"
+
+
+def _opens_another_data_place(rule: str) -> bool:
+    """戻す規則（`!`）が、`data/` の下の、`DATA_PLACES` の外に届きうるか。
+
+    途中に `/` の無い規則（`!new_place/`・`!*.csv`）と、最初の名前が決まらない規則（`!**/x/`）は、
+    `data/` と書いていなくても、その下の名前に当たる。`data/` の外だけを指す規則は縛らない。
+    """
+    if not rule.startswith("!"):
+        return False
+    first, _, rest = rule[1:].removeprefix("/").partition("/")
+    from_the_root = rule.startswith("!/") or rest != ""
+    if from_the_root and re.fullmatch(r"[\w.-]+", first) and first.casefold() != "data":
+        return False
+    return first != "data" or rest.split("/")[0] not in DATA_PLACES
+
+
+def test_only_the_known_data_places_can_be_tracked() -> None:
+    """`data/` の下で戻す置き場は `DATA_PLACES` だけで、追跡しているファイルもその中だけにある。"""
+    rules = (REPO_ROOT / ".gitignore").read_text(encoding="utf-8").splitlines()
+    assert "/data/*" in rules
+    assert {f"!/data/{place}/" for place in DATA_PLACES} <= set(rules)
+    assert [rule for rule in rules if _opens_another_data_place(rule)] == []
+    tracked = _ls_files("--", "data")
+    assert {path.split("/")[1] for path in tracked} <= DATA_PLACES
+
+
+@pytest.mark.parametrize(
+    ("rule", "opens"),
+    [
+        ("!/data/new_place/", True),
+        ("!/data/new-place/", True),
+        ("!/data/v1.0/", True),
+        ("!data/new_place/", True),
+        ("!/data/new_place", True),
+        ("!/data/list.csv", True),
+        ("!/data/*/", True),
+        ("!/data*/new_place/", True),
+        ("!/Data/new_place/", True),
+        ("!new_place/", True),
+        ("!**/new_place/", True),
+        ("!*.csv", True),
+        ("!/new_place/", False),
+        ("!docs/new_place/", False),
+    ],
+)
+def test_a_rule_that_opens_another_data_place_is_found(
+    tmp_path: Path, rule: str, opens: bool
+) -> None:
+    """戻す規則の書き方によらず、git が `data/` の下で見つけるようになる規則に、上の判定も気づく。
+
+    `.gitignore` の複製に規則を 1 行足し、一時リポジトリで git 自身に列挙させて比べる。
+    """
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    rules = (REPO_ROOT / ".gitignore").read_text(encoding="utf-8")
+    (tmp_path / ".gitignore").write_text(f"{rules}{rule}\n", encoding="utf-8")
+    for name in ("new_place/x.csv", "new-place/x.csv", "v1.0/x.csv", "list.csv"):
+        probe = tmp_path / "data" / name
+        probe.parent.mkdir(parents=True, exist_ok=True)
+        probe.touch()
+    # 大文字と小文字を分けない環境（macOS）だけで開く書き方も、どの環境でも確かめる。
+    command = ["git", "-c", "core.ignorecase=true", "ls-files", "--others"]
+    result = subprocess.run(
+        [*command, "--exclude-per-directory=.gitignore", "--", "data"],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert (result.stdout != "") is opens
+    assert _opens_another_data_place(rule) is opens
+
+
+def test_no_tracked_file_is_ignored() -> None:
+    """既に追跡しているファイルは、規則で 1 つも外れない（手元だけの除外の設定は見ない）。"""
+    assert _ls_files("--cached", "--ignored", "--exclude-per-directory=.gitignore") == []
 
 
 @pytest.mark.parametrize(
