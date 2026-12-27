@@ -15,6 +15,8 @@ import json
 import shutil
 import subprocess
 from collections.abc import Iterator
+from dataclasses import replace
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
@@ -40,7 +42,13 @@ from odyssey_fx.marketdata.domain.quality_access import (
     RawFileTarget,
     ToolRef,
 )
-from odyssey_fx.marketdata.domain.snapshot import LegacyAccessRecord, LegacyObservation
+from odyssey_fx.marketdata.domain.series import SeriesId
+from odyssey_fx.marketdata.domain.snapshot import (
+    LegacyAccessRecord,
+    LegacyObservation,
+    SealedInitialState,
+    SeriesManifest,
+)
 from tests.fixtures.git_origin import isolate_git
 from tests.fixtures.synthetic import market
 from tests.fixtures.synthetic import snapshots as synthetic
@@ -445,40 +453,11 @@ def test_a_pending_sealed_snapshot_in_the_range_stops(
     assert _snapshot_bytes(repo) == before
 
 
-def test_a_pending_snapshot_that_a_human_set_aside_is_not_a_target(
-    sealed_base: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """人間が `_pending/_failed/<暫定の識別子>.<n>/` へ退避した暫定 snapshot は対象にならない。
-
-    置き場の名前は ADR-0036 第7項。退避した中身（`SEALED` で始めた partition）が違反の範囲に重なって
-    いても、乾式実行も本番も止まらない。
-    """
-    repo, origin = _sealed_repo(sealed_base, tmp_path)
-    accept_id = _access_ids(repo)[0]
-    copy = next((repo / "docs" / "data" / "sealed").iterdir()) / "manifest.json"
-    assert _accept(repo, copy, variant="candidate") == 0
-    (directory,) = _pending(repo)
-    failed = directory.parent / "_failed"
-    failed.mkdir()
-    directory.rename(failed / f"{directory.name}.1")
-    before = _snapshot_bytes(repo)
-    capsys.readouterr()
-    assert _judge(repo, accept_id, "--dry-run") == 0
-    assert _snapshot_bytes(repo) == before
-    assert _judge(repo, accept_id) == 0
-    printed = capsys.readouterr().out
-    assert "失敗" not in printed
-    assert "消費の記録: この回に 5 / 5 件追記した" in printed
-    assert _git(repo, "rev-parse", "HEAD") == _origin_head(origin)
-    kept = {name: data for name, data in _snapshot_bytes(repo).items() if "/_failed/" in name}
-    assert kept == {name: data for name, data in before.items() if "/_failed/" in name} != {}
-
-
 @pytest.mark.parametrize("name", ["_other", "failed"])
 def test_any_other_unreadable_pending_directory_still_stops(
     sealed_base: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str], name: str
 ) -> None:
-    """除くのは退避先の名前だけ。ほかの読めないディレクトリは「確かめられない」で止める。"""
+    """別に見るのは `_failed/` だけ。ほかの読めないディレクトリは「確かめられない」で止める。"""
     repo, _ = _sealed_repo(sealed_base, tmp_path)
     accept_id = _access_ids(repo)[0]
     (repo / "data" / "snapshots" / "_pending" / name).mkdir(parents=True)
@@ -488,6 +467,173 @@ def test_any_other_unreadable_pending_directory_still_stops(
     printed = capsys.readouterr().out
     assert "失敗（state）" in printed and f"the pending snapshot {name} cannot be read" in printed
     assert _snapshot_bytes(repo) == before
+
+
+# --- よけておいた取り込み（`_pending/_failed/`。ADR-0035 の 2026-12-27 の追補）--------------------
+
+
+def _put_aside(
+    repo: Path,
+    name: str,
+    series: SeriesId,
+    week: UtcTime = synthetic.SEALED_WEEK,
+    state: HoldoutState = HoldoutState.SEALED,
+) -> Path:
+    """よけておいた取り込み（人工。封印の partition 1 つの一覧だけ）を `_failed/<name>/` に置く。"""
+    record = synthetic.partition(series, AccessClass.FORWARD_HOLDOUT)
+    partition_id = replace(record.partition_id, period_start=week)
+    manifest = synthetic.manifest(
+        partitions=(replace(record, partition_id=partition_id),),
+        series_records=(
+            SeriesManifest(
+                series_id=series,
+                covered_interval=synthetic.COVERED,
+                bar_count=record.bar_count,
+                partitions=(partition_id,),
+            ),
+        ),
+        sealed_initial_states=(
+            SealedInitialState(
+                partition_id=partition_id,
+                state=state,
+                reasons=() if state is HoldoutState.SEALED else ("VIOLATION_JUDGMENT",),
+            ),
+        ),
+    )
+    snapshots = repo / "data" / "snapshots"
+    ParquetSnapshotStore(root=snapshots).write_manifest(f"_pending/_failed/{name}", manifest)
+    return snapshots / "_pending" / "_failed" / name
+
+
+def test_a_set_aside_snapshot_in_the_range_stops_until_it_is_moved_out(
+    sealed_base: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """人間が `_failed/<暫定の識別子>.<n>/`（ADR-0036 第7項）へよけた物も、範囲に重なれば止める。
+
+    乾式実行も本番も、何も書かずに止まる。止まった文は、どれがよけた物かと、次にすること（消さずに
+    置き場の外へ移す）を言う。そのとおり移せば、続きから動く。
+    """
+    repo, origin = _sealed_repo(sealed_base, tmp_path)
+    accept_id = _access_ids(repo)[0]
+    copy = next((repo / "docs" / "data" / "sealed").iterdir()) / "manifest.json"
+    assert _accept(repo, copy, variant="candidate") == 0
+    (directory,) = _pending(repo)
+    aside = directory.parent / "_failed" / f"{directory.name}.1"
+    aside.parent.mkdir()
+    directory.rename(aside)
+    before, head = _snapshot_bytes(repo), _git(repo, "rev-parse", "HEAD")
+    for extra in (("--dry-run",), ()):
+        capsys.readouterr()
+        assert _judge(repo, accept_id, *extra) == 1
+        printed = capsys.readouterr().out
+        assert "失敗（pending）" in printed and "判定の行: 追記していない" in printed
+        assert f"{aside}（重なる SEALED の partition: 5）" in printed
+        assert f"消さずに {repo / 'data' / 'snapshots'} の外" in printed
+        _no_price(printed)
+        assert _snapshot_bytes(repo) == before
+    assert _git(repo, "rev-parse", "HEAD") == head == _origin_head(origin)
+    aside.rename(tmp_path / "examined")
+    assert _judge(repo, accept_id) == 0
+    assert "消費の記録: この回に 5 / 5 件追記した" in capsys.readouterr().out
+    assert _git(repo, "rev-parse", "HEAD") == _origin_head(origin) != head
+
+
+@pytest.mark.parametrize("case", ["another symbol", "another week", "already consumed"])
+def test_a_set_aside_snapshot_outside_the_range_does_not_stop(
+    sealed_base: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str], case: str
+) -> None:
+    """よけた物の中身の一覧を見て、`SEALED` の partition が範囲に重ならなければ、止めずに進む。"""
+    repo, origin = _sealed_repo(sealed_base, tmp_path)
+    judged = existing_sealed_partitions(repo / "data" / "snapshots")[0].partition_id
+    week = judged.period_start
+    assert week is not None
+    access_id = _access_ids(repo)[1]  # 分類の閲覧（対象は partition。同じ系列・重なる期間だけ）
+    if case == "another symbol":
+        aside = _put_aside(repo, "a.1", market.series(Symbol("EURUSD")), week)
+    elif case == "another week":
+        aside = _put_aside(repo, "a.1", judged.series, UtcTime(week.value + timedelta(days=7)))
+    else:
+        aside = _put_aside(repo, "a.1", judged.series, week, HoldoutState.CONSUMED)
+    kept = (aside / "manifest.json").read_bytes()
+    capsys.readouterr()
+    assert _judge(repo, access_id, "--dry-run") == 0
+    assert _judge(repo, access_id) == 0
+    printed = capsys.readouterr().out
+    assert "失敗" not in printed and "消費の記録: この回に 5 / 5 件追記した" in printed
+    assert _git(repo, "rev-parse", "HEAD") == _origin_head(origin)
+    assert (aside / "manifest.json").read_bytes() == kept  # よけた物には触らない
+
+
+@pytest.mark.parametrize("case", ["no manifest", "broken", "altered", "dangling link"])
+def test_a_set_aside_snapshot_that_cannot_be_read_counts_as_overlapping(
+    sealed_base: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str], case: str
+) -> None:
+    """一覧を読めない物は、重なるとみなして止める（読めれば重ならない、別の銘柄の違反で確かめる）。"""
+    repo, origin = _sealed_repo(sealed_base, tmp_path)
+    _retroactive_start(repo, "eurusd-audit", "EURUSD")
+    aside = _put_aside(repo, "a.1", market.series())  # USDJPY（一覧を読めれば重ならない）
+    assert _judge(repo, "eurusd-audit", "--dry-run") == 0
+    listing = aside / "manifest.json"
+    if case == "broken":
+        listing.write_text("{broken\n", encoding="utf-8")
+    elif case == "altered":
+        payload = json.loads(listing.read_text(encoding="utf-8"))
+        payload["snapshot_id"] = "0" * 64
+        listing.write_text(json.dumps(payload), encoding="utf-8")
+    else:
+        listing.unlink()  # 受入れは一覧を最後に書くので、途中で止まった取り込みには無い
+        if case == "dangling link":
+            aside.rmdir()
+            aside.symlink_to(tmp_path / "nowhere")
+    before, head = _snapshot_bytes(repo), _git(repo, "rev-parse", "HEAD")
+    for extra in (("--dry-run",), ()):
+        capsys.readouterr()
+        assert _judge(repo, "eurusd-audit", *extra) == 1
+        printed = capsys.readouterr().out
+        assert "失敗（pending）" in printed and "判定の行: 追記していない" in printed
+        assert f"{aside}（中身の一覧 manifest.json を読めない" in printed
+        assert "重なるとみなした" in printed and "消さずに" in printed
+        assert _snapshot_bytes(repo) == before
+    assert _git(repo, "rev-parse", "HEAD") == head == _origin_head(origin)
+
+
+def test_only_the_set_aside_snapshots_in_the_range_are_named(
+    sealed_base: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """よけた物を 1 つずつ見て、重なる物と読めない物だけを文に並べる（重ならない物は出さない）。"""
+    repo, _ = _sealed_repo(sealed_base, tmp_path)
+    judged = existing_sealed_partitions(repo / "data" / "snapshots")[0].partition_id
+    week = judged.period_start
+    assert week is not None
+    later = UtcTime(week.value + timedelta(days=7))
+    overlapping = _put_aside(repo, "a.1", judged.series, week)
+    outside = _put_aside(repo, "b.1", judged.series, later)
+    unreadable = outside.parent / "c.2"
+    unreadable.mkdir()
+    before = _snapshot_bytes(repo)
+    capsys.readouterr()
+    assert _judge(repo, _access_ids(repo)[1]) == 1
+    printed = capsys.readouterr().out
+    assert f"  - {overlapping}（重なる SEALED の partition: 1）\n" in printed
+    assert f"  - {unreadable}（中身の一覧" in printed
+    assert str(outside) not in printed
+    assert _snapshot_bytes(repo) == before
+
+
+@pytest.mark.parametrize("name", [None, ".DS_Store"])
+def test_a_set_aside_folder_without_snapshots_does_not_stop(
+    sealed_base: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str], name: str | None
+) -> None:
+    """よけた物が無ければ止まらない（空の置き場も、macOS が作るふつうのファイルだけの置き場も）。"""
+    repo, origin = _sealed_repo(sealed_base, tmp_path)
+    folder = repo / "data" / "snapshots" / "_pending" / "_failed"
+    folder.mkdir(parents=True)
+    if name is not None:
+        (folder / name).write_bytes(b"\0")
+    capsys.readouterr()
+    assert _judge(repo, _access_ids(repo)[0]) == 0
+    assert "消費の記録: この回に 5 / 5 件追記した" in capsys.readouterr().out
+    assert _git(repo, "rev-parse", "HEAD") == _origin_head(origin)
 
 
 # --- 途中で止まったとき（部分的な commit を残さない・やり直し）----------------------------------

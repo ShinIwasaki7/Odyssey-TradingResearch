@@ -16,10 +16,11 @@ fail-closed に行う（ADR-0035 第3項の「書き手と経路」。PR #110 �
 3. 変更したファイルだけを commit し、origin の既定ブランチへ push する（ADR-0014 の消費遷移の
    直列化。ADR-0038 第8項の 3）。
 
-書き込みを始める前に、記録の読込・閲覧の開始の行・partition の状態・暫定 snapshot・ロック・
-origin の状態をすべて確かめる。途中で止まったときは、どこまで進んだかを件数と識別子だけで返し、
-部分的な commit を残さない。公開は最終検証（`app.final_validation` の段 4）と同じ方式にそろえる
-（PR #117 の仮置き 3 への人間の決定「最終検証側にそろえる」。2026-11-02）:
+書き込みを始める前に、記録の読込・閲覧の開始の行・partition の状態・暫定 snapshot（人間が
+`_pending/_failed/` へよけておいた物を含む）・ロック・origin の状態をすべて確かめる。途中で
+止まったときは、どこまで進んだかを件数と識別子だけで返し、部分的な commit を残さない。公開は
+最終検証（`app.final_validation` の段 4）と同じ方式にそろえる（PR #117 の仮置き 3 への人間の
+決定「最終検証側にそろえる」。2026-11-02）:
 
 - push が断られたら、commit を取り消し、追記した判定の行と消費の記録も戻す（origin に届いて
   いない行は記録ではない。D09 §9.10.2・仮置き R2-2。`restore_on_reject`）。戻す先は、最初の
@@ -76,6 +77,7 @@ from odyssey_fx.marketdata.domain.quality_access import (
     violation_scopes,
 )
 from odyssey_fx.marketdata.domain.sealed_state import ViolationScope
+from odyssey_fx.marketdata.domain.snapshot import SnapshotManifest
 
 __all__ = [
     "CONSUMPTION_PURPOSE",
@@ -89,8 +91,8 @@ __all__ = [
 #: 消費の行の理由（版 1 の `reason`。D09 §9.10.4。版 0 の時代は `purpose` の頭に書いた）。
 CONSUMPTION_PURPOSE: Final = ConsumptionReason.VIOLATION_JUDGMENT.value
 
-#: 人間が受入れのやり直しの前に暫定 snapshot を退避する置き場の名前（`_pending/` の下。
-#: ADR-0036 第7項。退避した暫定 snapshot は分類・確定・承認の対象にならない）。
+#: 人間が受入れのやり直しの前に暫定 snapshot を退避する（よける）置き場の名前（`_pending/` の下。
+#: ADR-0036 第7項。よけた物は分類・確定・承認の対象にならないが、違反の判定は中身の一覧も見る）。
 _SET_ASIDE_DIRECTORY: Final = "_failed"
 
 
@@ -143,11 +145,23 @@ class JudgmentPlan:
     publish_snapshots: tuple[str, ...] = ()
 
 
+def _sealed_covered(manifest: SnapshotManifest, scopes: Sequence[ViolationScope]) -> int:
+    """中身の一覧（manifest）の `SEALED` で始めた partition のうち、違反の範囲に重なる数。
+
+    数えるのは、受入れが初期状態を書いた OANDA MT5 の経路の封印の区分だけ（旧データの経路の
+    取り込みは数えない）。
+    """
+    return sum(
+        item.state is HoldoutState.SEALED
+        and any(scope.covers(item.partition_id) for scope in scopes)
+        for item in manifest.sealed_initial_states
+    )
+
+
 def _pending_sealed_covered(snapshots_root: Path, scopes: Sequence[ViolationScope]) -> int:
     """暫定 snapshot（`_pending/`）の `SEALED` で始めた partition のうち、違反の範囲に重なる数。
 
-    人間が退避した暫定 snapshot（`_pending/_failed/`）は対象にしない（ADR-0036 第7項の「分類・確定・
-    承認の対象にならない」に合わせた扱い。第7項は違反の判定を挙げていない）。ほかの読めない
+    人間がよけておいた物（`_pending/_failed/`）は `_set_aside_overlaps` が見る。ほかの読めない
     ディレクトリは「確かめられない」で止める。
     """
     root = Path(snapshots_root)
@@ -165,12 +179,39 @@ def _pending_sealed_covered(snapshots_root: Path, scopes: Sequence[ViolationScop
             raise HoldoutStateUnknown(
                 f"the pending snapshot {directory.name} cannot be read ({type(exc).__name__})"
             ) from exc
-        for item in manifest.sealed_initial_states:
-            if item.state is HoldoutState.SEALED and any(
-                scope.covers(item.partition_id) for scope in scopes
-            ):
-                count += 1
+        count += _sealed_covered(manifest, scopes)
     return count
+
+
+def _set_aside_overlaps(snapshots_root: Path, scopes: Sequence[ViolationScope]) -> tuple[str, ...]:
+    """よけておいた取り込み（`_pending/_failed/`）のうち、違反の範囲に重なる物（パスと理由）。
+
+    「重なる `SEALED` があれば止める」は、よけた物にも当てる（ADR-0035 の 2026-12-27 の追補。
+    PR #640 の仮置き 2 への人間の決定 B）。中身の一覧（`manifest.json`）を読めない物は、重なると
+    みなす（受入れは一覧を最後に書くので、途中で止まった取り込みには一覧が無い）。よけた物は
+    `_failed/<暫定の識別子>.<n>/`（ADR-0036 第7項）だが、名前の形では選ばず、直下のフォルダと
+    リンクを全部見る。ふつうのファイル（macOS が作る `.DS_Store` など）は取り込みではない。
+    """
+    folder = Path(snapshots_root) / PENDING_DIRECTORY / _SET_ASIDE_DIRECTORY
+    if not folder.is_dir():
+        return ()
+    store = ParquetSnapshotStore(root=Path(snapshots_root))
+    found: list[str] = []
+    for entry in sorted(path for path in folder.iterdir() if not path.is_file()):
+        try:
+            manifest = store.read_manifest(
+                f"{PENDING_DIRECTORY}/{_SET_ASIDE_DIRECTORY}/{entry.name}"
+            )
+        except Exception as exc:  # noqa: BLE001 - どの失敗も「重なるとみなす」に倒す
+            found.append(
+                f"{entry}（中身の一覧 manifest.json を読めない（{type(exc).__name__}）ので、"
+                "重なるとみなした）"
+            )
+            continue
+        count = _sealed_covered(manifest, scopes)
+        if count:
+            found.append(f"{entry}（重なる SEALED の partition: {count}）")
+    return tuple(found)
 
 
 def plan_judgment(
@@ -251,6 +292,7 @@ def plan_judgment(
     try:
         partitions = snapshot_sealed_partitions(Path(snapshots_root), legacy=True)
         pending = _pending_sealed_covered(Path(snapshots_root), scopes)
+        set_aside = _set_aside_overlaps(Path(snapshots_root), scopes)
     except HoldoutStateUnknown as exc:
         raise ViolationJudgmentStopped("state", str(exc), progress) from exc
     covered = tuple(
@@ -272,9 +314,19 @@ def plan_judgment(
         raise ViolationJudgmentStopped(
             "pending",
             f"{pending} SEALED partitions of pending snapshots (_pending/) overlap the violation;"
-            " finalize or discard those snapshots first, then run this command again",
+            " finalize or discard those snapshots first, then run this command again"
+            " (one set aside under _pending/_failed/ is checked too)",
             progress,
         )
+    if set_aside:
+        lines = (
+            "よけておいた取り込み（_pending/_failed/）が違反の範囲に重なるので、何も書かずに止めた"
+            "（ADR-0035 第3項、ADR-0036 第7項）",
+            *(f"  - {item}" for item in set_aside),
+            f"次にすること: 調べ終えたら、消さずに {snapshots_root} の外（版管理に入らない場所）へ"
+            "移してから、もう一度動かす",
+        )
+        raise ViolationJudgmentStopped("pending", "\n".join(lines), progress)
     # 他の閲覧の判定の行: その範囲に `SEALED` が残っていれば、その閲覧のやり直しを先にする
     # （判定の行だけが消費の記録なしに origin へ出ないようにする）。範囲の snapshot の消費の記録は、
     # 品質確認の閲覧の記録と一緒に commit する（前の回の未 commit の消費の記録を置き去りにしない）。
