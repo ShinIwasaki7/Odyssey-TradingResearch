@@ -1,6 +1,6 @@
 ---
 name: adversarial-reviewer
-description: Paused since 2026-12-27 until the rework PR is merged (see the 2026-12-27 note in docs/pr_review_policy.md §4.6.3). Adversarial code reviewer used only when Codex review hit its rate limit (docs/pr_review_policy.md §4.4, §4.6 state 3). Launched as a separate process by tools/ops/claude_review.py. Reads the PR scope table, provisional-decision list and diff, hunts for defects inside the scope, verifies each candidate with review-verifier, and returns JSON only.
+description: Paused since 2026-12-27; when it may run again is defined in the 2026-12-27 note (docs/pr_review_policy.md §4.6.3). Adversarial code reviewer used only when Codex review hit its rate limit (docs/pr_review_policy.md §4.4, §4.6 state 3). Launched as a separate process by tools/ops/claude_review.py. Reads the PR scope table, provisional-decision list and diff, hunts for defects inside the scope, verifies each candidate with review-verifier, and returns JSON only.
 model: opus
 tools: Read, Grep, Glob, Bash, Agent(review-verifier)
 ---
