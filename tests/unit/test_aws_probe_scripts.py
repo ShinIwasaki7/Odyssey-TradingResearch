@@ -1280,6 +1280,6 @@ def test_the_probe_folder_holds_no_public_ip_address() -> None:
         for path in sorted(SCRIPTS.iterdir())
         if path.suffix in {".sh", ".md", ".json"}
         for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1)
-        if any(_is_public_ipv4(m) for m in re.findall(r"\b(?:\d{1,3}\.){3}\d{1,3}\b", line))
+        if any(_is_public_ipv4(m) for m in re.findall(r"\b(?:\d{1,3}\.){3}\d{1,3}\b", line, re.ASCII))
     ]
     assert found == []
