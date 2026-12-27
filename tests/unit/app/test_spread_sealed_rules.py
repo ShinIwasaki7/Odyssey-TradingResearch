@@ -45,7 +45,7 @@ PINNED: Final[tuple[tuple[ModuleType, str], ...]] = (
     # 必要な日数の式と、合否の記録の形。
     (record, "6a8e8251603ae36c675a59b329ded6866dc7b0efbdc824e5aea9c67679f1afd9"),
     # 分け方・補正の倍率・価格の刻みの選び方。
-    (wiring, "30d91e440780743880744ca3e52da52d18097ee11758c5e74f2901fba62df7e9"),
+    (wiring, "8026fb6af17f0cdde185b73c0ddcd1602056d4f64674ed417d90de60db011bbd"),
     # 封印の期間の最初の週と、取引週の区切り。
     (access, "2c02171fd72f977291ddfc7d34879efa5e925a6776d5cdd3cf544166bdec3a59"),
     # 開場の時間。
