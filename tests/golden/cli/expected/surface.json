@@ -2283,7 +2283,8 @@
         "dest": "gate_command",
         "required": true,
         "names": [
-          "judge-violation"
+          "judge-violation",
+          "judge-no-violation"
         ]
       },
       "arguments": [],
@@ -2410,6 +2411,97 @@
           "choices": null,
           "metavar": null,
           "help": "何も書かず、git も動かさず、判定の行と重なる partition の数だけを出す"
+        }
+      ],
+      "mutually_exclusive": []
+    },
+    {
+      "path": [
+        "gate",
+        "judge-no-violation"
+      ],
+      "prog": "odyssey-fx gate judge-no-violation",
+      "help": "封印の閲覧を違反でないと判定した事実を、品質確認の閲覧の記録に 1 行足す（commit も push もしない。main へは PR で入れる。ADR-0035 の追補 2026-12-27）",
+      "description": null,
+      "defaults": {
+        "command": "gate_judge_no_violation"
+      },
+      "subcommands": null,
+      "arguments": [
+        {
+          "option_strings": [
+            "--access-id"
+          ],
+          "dest": "access_id",
+          "action": "_StoreAction",
+          "required": true,
+          "default": null,
+          "const": null,
+          "type": null,
+          "nargs": null,
+          "choices": null,
+          "metavar": null,
+          "help": "違反でないと判定した閲覧の識別子"
+        },
+        {
+          "option_strings": [
+            "--by"
+          ],
+          "dest": "by",
+          "action": "_StoreAction",
+          "required": true,
+          "default": null,
+          "const": null,
+          "type": null,
+          "nargs": null,
+          "choices": null,
+          "metavar": null,
+          "help": "判定者"
+        },
+        {
+          "option_strings": [
+            "--judged-at"
+          ],
+          "dest": "judged_at",
+          "action": "_StoreAction",
+          "required": true,
+          "default": null,
+          "const": null,
+          "type": null,
+          "nargs": null,
+          "choices": null,
+          "metavar": null,
+          "help": "判定の日時（UTC。例 2026-10-29T12:00:00Z）"
+        },
+        {
+          "option_strings": [
+            "--repo-root"
+          ],
+          "dest": "repo_root",
+          "action": "_StoreAction",
+          "required": false,
+          "default": "Path('.')",
+          "const": null,
+          "type": "Path",
+          "nargs": null,
+          "choices": null,
+          "metavar": null,
+          "help": "行を足す作業フォルダの根（既定は現在のディレクトリ）"
+        },
+        {
+          "option_strings": [
+            "--dry-run"
+          ],
+          "dest": "dry_run",
+          "action": "_StoreTrueAction",
+          "required": false,
+          "default": false,
+          "const": true,
+          "type": null,
+          "nargs": 0,
+          "choices": null,
+          "metavar": null,
+          "help": "確かめだけを行い、何も書かない"
         }
       ],
       "mutually_exclusive": []

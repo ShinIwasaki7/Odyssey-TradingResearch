@@ -37,6 +37,7 @@ from odyssey_fx.marketdata.domain.quality_access import (
     QualityAccessJudgment,
     QualityAccessLogContents,
     QualityAccessLogFailure,
+    QualityAccessNoViolation,
     QualityAccessResult,
     QualityAccessStart,
     QualityCheckKind,
@@ -108,6 +109,15 @@ def _judgment(access: str = "a1", row: str | None = None) -> QualityAccessJudgme
     )
 
 
+def _no_violation(access: str = "a1", row: str | None = None) -> QualityAccessNoViolation:
+    return QualityAccessNoViolation(
+        row_id=row or f"{access}-n",
+        access_id=access,
+        judged_at=T("2030-01-20T00:00:00Z"),
+        judged_by="human",
+    )
+
+
 def _repo(tmp_path: Path, *rows: object, raw: bytes = b"") -> Path:
     (tmp_path / "research").mkdir()
     data = b"".join(quality_access_line_bytes(row) for row in rows) + raw  # type: ignore[arg-type]
@@ -141,8 +151,26 @@ def test_a_judgment_names_only_the_conditions_1_3_6() -> None:
         replace(_judgment(), violated_conditions=frozenset({2}))
 
 
+def test_the_rows_written_before_the_fourth_kind_keep_their_bytes() -> None:
+    # 今ある 3 種類の行の形と版は変えない（ADR-0035 の追補 2026-12-27 の 1・7）。
+    assert quality_access_line_bytes(_judgment()) == (
+        b'{"access_id":"a1","judged_at":"2030-02-01T00:00:00Z","judged_by":"human",'
+        b'"row_id":"a1-j","row_kind":"JUDGMENT","schema_version":1,"violated_conditions":[1]}\n'
+    )
+    assert quality_access_line_bytes(_no_violation()) == (
+        b'{"access_id":"a1","judged_at":"2030-01-20T00:00:00Z","judged_by":"human",'
+        b'"row_id":"a1-n","row_kind":"NO_VIOLATION","schema_version":1}\n'
+    )
+
+
+def test_a_no_violation_row_has_no_other_field() -> None:
+    payload = {**row_payload(_no_violation()), "reason": "text"}
+    with pytest.raises(MarketDataValueError, match="exactly the keys"):
+        row_from_payload(payload)
+
+
 def test_every_row_kind_survives_the_round_trip() -> None:
-    for row in (_start(), _end(), _judgment()):
+    for row in (_start(), _end(), _judgment(), _no_violation()):
         payload = json.loads(json.dumps(row_payload(row)))
         assert row_from_payload(payload) == row
 
@@ -163,6 +191,18 @@ def test_every_row_kind_survives_the_round_trip() -> None:
             (_start(), _end(record_kind=QualityRecordKind.RETROACTIVE)),
             QualityLogDefect.RECORD_KIND_MISMATCH,
             2,
+        ),
+        ((_no_violation(),), QualityLogDefect.NO_VIOLATION_WITHOUT_START, 1),
+        (
+            (_start(), _no_violation(), _no_violation(row="other")),
+            QualityLogDefect.DUPLICATE_NO_VIOLATION,
+            3,
+        ),
+        # 仮置き: 違反の行が先に並んだファイルの読み方は未定なので、止める側に倒す。
+        (
+            (_start(), _judgment(), _no_violation()),
+            QualityLogDefect.NO_VIOLATION_AFTER_JUDGMENT,
+            3,
         ),
     ],
 )
@@ -190,6 +230,16 @@ def test_violation_scopes_follow_the_judged_targets() -> None:
     assert raw_scope.series is None and raw_scope.symbol == Symbol("USDJPY")
     assert raw_scope.period is None  # 原ファイルの期間が分からないので封印の区分の全体
     assert partition_scope.series == M1 and partition_scope.period == SEALED_PERIOD
+
+
+def test_a_no_violation_row_makes_no_scope_and_a_later_judgment_wins() -> None:
+    cleared = (_start(), _end(), _no_violation())
+    assert quality_log_defect(cleared) is None
+    assert violation_scopes(cleared) == ()
+    assert completed_access_ids(cleared) == {"a1"}
+    judged = (*cleared, _judgment())
+    assert quality_log_defect(judged) is None
+    assert violation_scopes(judged) == violation_scopes((_start(), _end(), _judgment()))
 
 
 # --- 記録のファイル（ADR-0035 第4項の 5）------------------------------------------------

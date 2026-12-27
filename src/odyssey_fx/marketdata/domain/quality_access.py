@@ -15,8 +15,11 @@
 - **終了の行**（`QualityAccessEnd`）: 読み取りの後に書く。結果（完了・途中で停止）と記録の種別。
 - **判定の行**（`QualityAccessJudgment`）: 後から人間が品質確認の条件違反と判定した事実
   （ADR-0035 第3項。第 3 の種別）。
+- **「違反でない」の行**（`QualityAccessNoViolation`）: 人間が、疑いのあった閲覧を違反でないと
+  判定した事実（ADR-0035 の追補 2026-12-27。第 4 の種別）。封印の状態も違反の範囲も変えない。
+  この行を読んで動きを変えるプログラムは無い（読込の検査が並びを確かめるだけ）。
 
-2 行を結ぶのは閲覧の識別子（`access_id`）だけで、各行は自分の行の識別子（`row_id`）を持つ。
+開始の行と終了の行を結ぶのは閲覧の識別子（`access_id`）だけで、各行は自分の行の識別子（`row_id`）を持つ。
 読込が構造の誤りとして止める条件は `quality_log_defect`。
 
 **読み取りの許可の値**（`QualityReadPermit`）は、関所（`evaluation.application.holdout_gate`）が
@@ -56,6 +59,7 @@ __all__ = [
     "QualityAccessJudgment",
     "QualityAccessLogContents",
     "QualityAccessLogFailure",
+    "QualityAccessNoViolation",
     "QualityLogAppendRefusal",
     "QualityLogAppendRefused",
     "QualityAccessResult",
@@ -403,7 +407,30 @@ class QualityAccessJudgment:
         _require_text(self.judged_by, "QualityAccessJudgment.judged_by")
 
 
-QualityAccessRow = QualityAccessStart | QualityAccessEnd | QualityAccessJudgment
+@dataclass(frozen=True, slots=True)
+class QualityAccessNoViolation:
+    """「違反でない」の行（人間が違反でないと判定した事実。ADR-0035 の追補 2026-12-27）。
+
+    欄は、どの閲覧か・いつ・だれが、の 3 つと行の識別子だけ。理由の欄は無い（値が消せない記録に
+    入る道を作らないため）。
+    """
+
+    row_id: str
+    access_id: str
+    judged_at: UtcTime
+    judged_by: str
+
+    def __post_init__(self) -> None:
+        _require_text(self.row_id, "QualityAccessNoViolation.row_id")
+        _require_text(self.access_id, "QualityAccessNoViolation.access_id")
+        if not isinstance(self.judged_at, UtcTime):
+            raise MarketDataValueError("QualityAccessNoViolation.judged_at must be a UtcTime")
+        _require_text(self.judged_by, "QualityAccessNoViolation.judged_by")
+
+
+QualityAccessRow = (
+    QualityAccessStart | QualityAccessEnd | QualityAccessJudgment | QualityAccessNoViolation
+)
 
 
 class QualityLogDefect(Enum):
@@ -427,6 +454,12 @@ class QualityLogDefect(Enum):
     JUDGMENT_WITHOUT_START = "JUDGMENT_WITHOUT_START"
     #: 同じ閲覧の識別子の判定の行が 2 行以上。
     DUPLICATE_JUDGMENT = "DUPLICATE_JUDGMENT"
+    #: 開始の行の無い「違反でない」の行。
+    NO_VIOLATION_WITHOUT_START = "NO_VIOLATION_WITHOUT_START"
+    #: 同じ閲覧の識別子の「違反でない」の行が 2 行以上。
+    DUPLICATE_NO_VIOLATION = "DUPLICATE_NO_VIOLATION"
+    #: 違反の判定の行の後に「違反でない」の行がある（逆の順だけを許す）。
+    NO_VIOLATION_AFTER_JUDGMENT = "NO_VIOLATION_AFTER_JUDGMENT"
     #: 同じ閲覧の開始の行と終了の行で記録の種別が違う。
     RECORD_KIND_MISMATCH = "RECORD_KIND_MISMATCH"
 
@@ -440,7 +473,13 @@ class QualityAccessLogContents:
 
     def __post_init__(self) -> None:
         if not isinstance(self.rows, tuple) or not all(
-            isinstance(row, QualityAccessStart | QualityAccessEnd | QualityAccessJudgment)
+            isinstance(
+                row,
+                QualityAccessStart
+                | QualityAccessEnd
+                | QualityAccessJudgment
+                | QualityAccessNoViolation,
+            )
             for row in self.rows
         ):
             raise MarketDataValueError("QualityAccessLogContents.rows must be a tuple of rows")
@@ -503,6 +542,33 @@ class QualityLogAppendRefused:
             )
 
 
+def _no_violation_defect(
+    access: str, *, started: bool, judged: bool, repeated: bool
+) -> tuple[QualityLogDefect, str] | None:
+    """「違反でない」の行の並びの誤り（ADR-0035 の追補 2026-12-27 の 3）。
+
+    「違反でない」の後に違反の行を足すことは許し、逆は許さない。**違反の行が先に並んだファイルの
+    読み方（2 つの作業フォルダの行が合流したときなど）は人間がまだ決めていない**ので、一番きつい
+    側に倒し、構造の誤りとして止める（この PR の仮置き 3。違う答えなら `judged` の枝だけを直す）。
+    """
+    if not started:
+        return (
+            QualityLogDefect.NO_VIOLATION_WITHOUT_START,
+            f"the no-violation row of access {access!r} has no start row before it",
+        )
+    if judged:
+        return (
+            QualityLogDefect.NO_VIOLATION_AFTER_JUDGMENT,
+            f"access {access!r} has a no-violation row after its judgment row",
+        )
+    if repeated:
+        return (
+            QualityLogDefect.DUPLICATE_NO_VIOLATION,
+            f"access {access!r} has a second no-violation row",
+        )
+    return None
+
+
 def quality_log_defect(
     rows: Sequence[QualityAccessRow],
 ) -> tuple[QualityLogDefect, int, str] | None:
@@ -510,12 +576,14 @@ def quality_log_defect(
 
     ADR-0035 第4項の 6 の読込の検査: 行の識別子の重複、同じ閲覧の識別子の開始の行・終了の行・
     判定の行が 2 行以上、開始の行の無い終了の行・判定の行、開始の行と終了の行の記録の種別の
-    食い違い。行番号は 1 始まり（記録のファイルの行の番号と同じ）。
+    食い違い。「違反でない」の行の誤りは `_no_violation_defect`。行番号は 1 始まり
+    （記録のファイルの行の番号と同じ）。
     """
     row_ids: set[str] = set()
     starts: dict[str, QualityAccessStart] = {}
     ends: set[str] = set()
     judgments: set[str] = set()
+    no_violations: set[str] = set()
     for number, row in enumerate(rows, start=1):
         if row.row_id in row_ids:
             return QualityLogDefect.DUPLICATE_ROW_ID, number, f"row id {row.row_id!r} repeats"
@@ -551,7 +619,7 @@ def quality_log_defect(
                     f" {row.record_kind.value} at the end",
                 )
             ends.add(access)
-        else:
+        elif isinstance(row, QualityAccessJudgment):
             if access not in starts:
                 return (
                     QualityLogDefect.JUDGMENT_WITHOUT_START,
@@ -565,6 +633,16 @@ def quality_log_defect(
                     f"access {access!r} has a second judgment row",
                 )
             judgments.add(access)
+        else:
+            found = _no_violation_defect(
+                access,
+                started=access in starts,
+                judged=access in judgments,
+                repeated=access in no_violations,
+            )
+            if found is not None:
+                return found[0], number, found[1]
+            no_violations.add(access)
     return None
 
 
