@@ -29,7 +29,8 @@ SSM（AWS Systems Manager。インスタンスの中でコマンドを実行す�
 - AWS CLI は `lib.sh` の `aws_p` でだけ呼び、プロファイル `odyssey-mt5-probe`・リージョン `ap-northeast-1` に固定する。環境変数の認証情報は消してから呼ぶ。認証情報のファイルは読まない。
 - 作るものにはタグ `Project=odyssey-mt5-probe` と、`odyssey-mt5-probe` を含む名前を付ける。消すのはこのタグのものだけ。
 - 構成: t3.medium、CPU クレジットは起動の種類で決まる（全期間取得などは標準、封印の取得 `sealed-bulk`・`sealed-periodic` だけ無制限。下の「CPU クレジットの方式」）、gp3 60 GB（終了時に削除。上限。拡張しない）、Elastic IP なし、IMDSv2 必須、受信は RDP を人間の IP（`PROBE_RDP_CIDR`、人間の IP/32）からだけ、シャットダウンの動作は停止、Windows の中で 4 時間 30 分後に自動の停止（`PROBE_SHUTDOWN_SECONDS`）。
-- RDP の接続元（`PROBE_RDP_CIDR`）: 既定は無い。動かすときに、今の番号を渡す。使うのは `10_launch.sh` だけで、渡さないか `x.x.x.x/32` の形でなければ、表示だけのときも AWS を呼ぶ前に止まる。ほかのスクリプトは、渡さなくても動く（渡し忘れで、片付け `90_teardown.sh` と見張り `95_deadline_guard.sh` が止まることを防ぐ）。
+- RDP の接続元（`PROBE_RDP_CIDR`）: 既定は無い。動かすときに、今の番号を渡す。使うのは `10_launch.sh` だけで、渡さないか `x.x.x.x/32`（`x` は 0〜255）の形でなければ、表示だけのときも AWS を呼ぶ前に止まる。ほかのスクリプトは、渡さなくても動く（渡し忘れで、片付け `90_teardown.sh` と見張り `95_deadline_guard.sh` が止まることを防ぐ）。
+- 接続元の番号の聞き方と書き方（スクリプトは確かめない。司令塔と運用役が守る）: go を問うときに、RDP でつなぐ場所の今の番号も人間に聞く。外から見える番号（D12 §11.5.3 の手順 8 の「マイ IP」）で、`192.168.` や `10.` で始まる家の中の番号ではつながらない。go の回答とは別の 1 通で受け取る（go の回答の原文は PR の本文に写すため。D03 §16.5.9）。取得の記録・PR の本文・コミットの文には番号を書かず、「人間の IP」とだけ書く（起動の計画の表示には番号が出るので、写すときに替える）。
 - 作業上限（全期間取得。付録 K-16.6。人間の第 18 回の決定「案のとおり」）: 起動から 2 時間 30 分で要求を打ち切り（`FULL_TIME_LIMIT_SECONDS`。`38_full_fetch.sh` と道具の `--stop-at-epoch` が止まる）、4 時間で終了（`PROBE_DEADLINE_SECONDS`。`check_deadline` と `95_deadline_guard.sh`）、要求 750（`FULL_MAX_REQUESTS`。道具が manifest で前の回から通して数える）。終了の時刻を過ぎたら `90_teardown.sh` と `45_collect_s3.sh` 以外は動かない。前回（最後の調査。付録 K-10.3）の値は 1 時間 30 分・2 時間・2 時間 30 分だった。
 - 起動の種類は `PROBE_RUN_KIND=fullfetch`（`lib.sh`）。この起動では一覧の外の要求を出す段（`30_run_probe.sh`・`35_time_survey.sh`・`36_sync_trigger.sh`）と最後の調査（`37_final_survey.sh`）は動かない（`forbid_in_final_run`・状態の `RUN_KIND`）。
 - 回収（SSM の出力で受け取る zip と、S3 から受け取るファイル）の合計は 1 GB まで（`PROBE_COLLECT_LIMIT_BYTES`。送信の上限のうち道具で数えられる分。RDP の通信は数えられない）。
@@ -255,7 +256,7 @@ D03 §16.5（運用手順の案。PR #109 で人間が決めた要決定 S2b-1�
 1. 起動の前（課金なし）: Mac の作業木を main に合わせる（`git pull`。受入れは作業木の消費の記録から初期状態を導く。
    origin との照合は R4 で足す。PR #111 の要決定 D「(a) R4 で照合を足す（推奨）」）。S3・S4a・S4b が merge 済み、表とカレンダー（2024 年以降）が承認済みで期間を覆う、
    許可の定義が merge 済みであることを確かめる。計画を作る（`sealed_fetch_plan`）。`00_check.sh` で見積りを出す（9 の起動の種類ごとの行が「上限 … の内」であること。7 の起動の権限が CPU クレジットの標準・無制限とも「あり」であること）。
-2. 司令塔が go を問う（上の「いつ」の表の「添えるもの」）。回答の原文を記録する。
+2. 司令塔が go を問う（上の「いつ」の表の「添えるもの」）。回答の原文を記録する。RDP の接続元の番号も、このときに別の 1 通で受け取る（上の「守ること」の「接続元の番号の聞き方と書き方」）。
 3. go の後: `PROBE_RUN_KIND=sealed-bulk PROBE_RDP_CIDR=<人間の IP>/32 10_launch.sh --execute` → `95_deadline_guard.sh` を裏で起動 →
    `20_prepare.sh --execute` → 人間に RDP の合図。
 4. 人間（RDP。約 15〜30 分）: 端末にログインし、最大バー数を一度別の値にしてから Unlimited に戻して再起動する。

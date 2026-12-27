@@ -1210,6 +1210,8 @@ def test_state_credit_mode_is_read_only_from_the_state_file(tmp_path: Path) -> N
         pytest.param("203.0.113.0/24", id="a_range"),
         pytest.param("0.0.0.0/0", id="everyone"),
         pytest.param("operator.example/32", id="a_name"),
+        pytest.param("203.0.113.256/32", id="over_255"),
+        pytest.param("203.0.113.25/32,198.51.100.7/32", id="two_addresses"),
     ],
 )
 def test_launch_without_one_rdp_address_stops_before_any_aws_call(
@@ -1223,6 +1225,18 @@ def test_launch_without_one_rdp_address_stops_before_any_aws_call(
     assert r.stdout == ""
     assert len(r.stderr.splitlines()) == 1, r.stderr
     assert "停止: PROBE_RDP_CIDR" in r.stderr and "x.x.x.x/32 の形で渡す" in r.stderr
+    # 渡された値は出さない
+    if rdp_cidr:
+        assert rdp_cidr not in r.stderr
+
+
+@needs_bash
+def test_the_rdp_address_check_accepts_every_number_up_to_255(tmp_path: Path) -> None:
+    # 数の大きさの確かめ（0〜255）が、正しい番号を断らないこと（桁の変わり目と区切りの所）
+    env = _env(tmp_path, {})
+    for n in (0, 9, 10, 99, 100, 199, 200, 249, 250, 255):
+        r = _lib({**env, "PROBE_RDP_CIDR": f"203.0.113.{n}/32"}, "require_rdp_cidr")
+        assert r.returncode == 0, f"{n}: {r.stderr}"
 
 
 @needs_bash
