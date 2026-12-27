@@ -156,11 +156,20 @@ class Comment:
 
 class GitHub(Protocol):
     """PR・issue の操作（`gh`）。管理者の権限で検査を飛ばす merge はしない（D25 §6.4）。自動 merge
-    も指定しない（D33 の決定 1）。"""
+    も指定しない（D33 の決定 1）。
 
-    def create_pr(self, *, branch: str, title: str, body: str) -> int: ...
+    読むコメントと issue は、リポジトリの持ち主が書いた物だけ。使う PR は、このリポジトリの枝の
+    物だけ。走らせ直す検査の実行は、持ち主が始めた、このリポジトリの枝の物だけ（D25 §4.7・
+    §6.4 の 2026-12-27 の注記。選び方は `github_rows`）。
+    """
 
-    def pr_status(self, number: int) -> PullStatus: ...
+    def create_pr(self, *, branch: str, title: str, body: str) -> int:
+        """枝 `branch` から main 向きに開いている PR があればその番号、無ければ作った PR の番号。"""
+        ...
+
+    def pr_status(self, number: int) -> PullStatus:
+        """PR の様子。このリポジトリの枝の PR でなければ `ToolFailure`。"""
+        ...
 
     def request_merge(self, number: int, head: str) -> str | None:
         """merge のコミットの方式で、読んだ head と同じときだけ merge を頼む
@@ -185,21 +194,27 @@ class GitHub(Protocol):
         時刻などの欄が欠けた一覧は `ToolFailure`（D33 第14.5節・第14.6節の k5）。"""
         ...
 
-    def rerun_checks(self, number: int) -> None: ...
+    def rerun_checks(self, number: int) -> None:
+        """PR の枝の直近 5 本の実行（持ち主が始めた、このリポジトリの枝の物だけ）のうち、落ちた
+        物を走らせ直す。1 本も無ければ `ToolFailure`。"""
+        ...
 
     def close_pr(self, number: int) -> None: ...
 
-    def create_issue(self, *, title: str, body: str, label: str) -> int: ...
+    def create_issue(self, *, title: str, body: str, label: str) -> int:
+        """作った issue の番号。作った直後に鍵をかける（かけられなくても番号を返す）。"""
+        ...
 
     def open_issues(self, title: str) -> tuple[int, ...]:
-        """題が `title` と同じ開いた issue の番号（作った直後に止まった issue を見つける）。"""
+        """持ち主が作った、題が `title` と同じ開いた issue の番号（作った直後に止まった issue を
+        見つける）。"""
         ...
 
     def comment(self, number: int, body: str) -> None: ...
 
     def comments(self, number: int) -> tuple[Comment, ...]:
-        """issue のコメント（書かれた順）。GitHub がその issue は無い（消された・移された）と
-        答えたら `IssueGone`、ほかの読めない失敗は `ToolFailure`。"""
+        """持ち主が issue に書いたコメント（書かれた順）。GitHub がその issue は無い（消された・
+        移された）と答えたら `IssueGone`、ほかの読めない失敗は `ToolFailure`。"""
         ...
 
     def close_issue(self, number: int) -> None:

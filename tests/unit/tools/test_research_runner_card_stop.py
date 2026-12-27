@@ -96,7 +96,7 @@ def _replies(rig: Rig) -> list[str]:
     return [
         comment.body
         for comment in _weekly(rig).comments
-        if comment.identifier.startswith("r") and not comment.body.startswith("週: ")
+        if comment.by_runner and not comment.body.startswith("週: ")
     ]
 
 

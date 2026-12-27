@@ -10,6 +10,8 @@
   実行器が merge を頼む（`request_merge`）と、読んだ head が PR の head と同じで検査が合格なら
   merge のコミットの方式で main に入る（D33 の決定 1・2）。規則の評価の記録は、merge ごとに
   `World.rule_result`（既定 `pass`）を残す。
+- コメントと issue の行は、GitHub が付ける書き手の印（`author_association`。既定は持ち主）を持つ。
+  実行器が読む物は、本物の口と同じ関数（`github_rows`）で選ぶ。
 - 台帳の行・カード・記録はすべて人工の値（成績・判定の値・価格を読まない・書かない）。
 """
 
@@ -30,8 +32,15 @@ import yaml
 
 from tests.fixtures.hypothesis_cards import card_bytes, card_data, install_policy_v5, workspace
 from tests.fixtures.runner_ci import trial_ledger
+from tools.ops.baselines.prereg import EXPERIMENT_PREFIX
 from tools.ops.hypothesis_cards.generate import PreregChecks
-from tools.ops.hypothesis_cards.repo import DirView, OverlayView, RepoView, ToolFailure
+from tools.ops.hypothesis_cards.repo import (
+    EXPERIMENTS_DIR,
+    DirView,
+    OverlayView,
+    RepoView,
+    ToolFailure,
+)
 from tools.ops.hypothesis_cards.screening import Verification
 from tools.ops.research_runner.adapters import (
     REQUIRED_CHECKS,
@@ -40,6 +49,12 @@ from tools.ops.research_runner.adapters import (
 )
 from tools.ops.research_runner.cloud import LedgerSource
 from tools.ops.research_runner.compute import COMPUTE_PATH
+from tools.ops.research_runner.github_rows import (
+    own_pulls,
+    owner_comments,
+    owner_issues,
+    recent_own_runs,
+)
 from tools.ops.research_runner.intake import INTAKE_PATH
 from tools.ops.research_runner.ports import (
     Binding,
@@ -126,6 +141,37 @@ class FakePr:
     rollup: list[dict[str, Any]] | None = None
     #: merge の頼みを GitHub が拒む文（`None` なら受ける）。
     merge_refusal: str | None = None
+    #: フォーク（ほかのリポジトリ）の枝か・向き先の枝。
+    fork: bool = False
+    target: str = "main"
+    #: 枝の名前で引いた検査の実行の、枝のあるリポジトリの番号（1 がこのリポジトリ。新しい順）。
+    run_repositories: tuple[int, ...] = (1,)
+
+    def row(self) -> dict[str, Any]:
+        """GitHub の PR の一覧の 1 行（実行器が読む欄だけ）。"""
+        return {
+            "number": self.number,
+            "head": {"ref": self.branch, "repo": {"id": 2 if self.fork else 1}},
+            "base": {"ref": self.target, "repo": {"id": 1}},
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class FakeComment:
+    """issue のコメント 1 つ。"""
+
+    identifier: str
+    body: str
+    created_at: str
+    #: 書き手の印（`None` は印の無い行）。
+    association: str | None = "OWNER"
+    #: 実行器が書いたか（試験が人間の書き込みと分けるための印。GitHub の応答には無い）。
+    by_runner: bool = False
+
+    def row(self) -> dict[str, Any]:
+        """GitHub のコメントの一覧の 1 行（実行器が読む欄だけ）。"""
+        fields = {"id": int(self.identifier), "body": self.body, "created_at": self.created_at}
+        return _marked(fields, self.association)
 
 
 @dataclass
@@ -134,8 +180,18 @@ class FakeIssue:
     title: str
     body: str
     label: str
-    comments: list[Comment] = field(default_factory=list)
+    comments: list[FakeComment] = field(default_factory=list)
     closed: bool = False
+    #: 書き手の印（`None` は印の無い行）。
+    association: str | None = "OWNER"
+
+    def row(self) -> dict[str, Any]:
+        """GitHub の issue の一覧の 1 行（実行器が読む欄だけ）。"""
+        return _marked({"number": self.number, "title": self.title}, self.association)
+
+
+def _marked(fields: dict[str, Any], association: str | None) -> dict[str, Any]:
+    return fields if association is None else {**fields, "author_association": association}
 
 
 @dataclass
@@ -192,6 +248,10 @@ class World:
         # 「定義なし」（基準を作らない。A-2 の前の動き）から始める。基準を確かめる試験は
         # `put_on_main` で main に定義を置く。
         shutil.rmtree(self.workspace / "configs" / "baselines", ignore_errors=True)
+        # 本物の基準の事前登録（実行器の定型 PR が足す `baseline_` で始まる実験設定）も写さない。
+        # 写すと、本物の基準が 1 本でも入った後は「基準がまだ無い」から始める試験が成り立たない。
+        for baseline in (self.workspace / EXPERIMENTS_DIR).glob(f"{EXPERIMENT_PREFIX}*.yaml"):
+            baseline.unlink()
         # 前さばきの設定（D46。実装 PR 4 で実行器が読む）も、リポジトリの値を写さず「設定なし」
         # （前さばきをしない。実装 PR 4 の前の動き）から始める。前さばきを確かめる試験は
         # `put_on_main` で main に設定を置く。
@@ -297,6 +357,15 @@ class World:
         self.prs[number] = pr
         return number
 
+    def push(self, branch: str, commit: str) -> None:
+        """枝を `commit` に置く。その枝の開いた PR は head が変わり、検査が始めから走る。"""
+        self.branches[branch] = commit
+        for pr in self.prs.values():
+            if (pr.branch, pr.fork, pr.state) == (branch, False, PrState.OPEN):
+                if pr.commit != commit:
+                    pr.commit, pr.created_at = commit, self.clock.now()
+                    self.ci(pr)
+
     def merge_base(self, first: str, second: str) -> str:
         common = self.ancestors(first) & self.ancestors(second)
         return max(common)  # 識別子は作った順の番号
@@ -364,11 +433,13 @@ class World:
         """人間が issue を消した・別のリポジトリへ移した（GitHub は「無い」と答える）。"""
         self.gone_issues.add(number)
 
-    def answer(self, issue: int, body: str) -> None:
-        item = self.issues[issue]
-        item.comments.append(
-            Comment(f"c{next(self.counter)}", body, self.clock.now().strftime("%Y-%m-%dT%H:%M:%SZ"))
+    def answer(self, issue: int, body: str, *, association: str | None = "OWNER") -> FakeComment:
+        """人が issue に書く（既定は持ち主）。識別子は GitHub と同じく増えていく整数。"""
+        written = FakeComment(
+            str(next(self.counter)), body, format_time(self.clock.now()), association
         )
+        self.issues[issue].comments.append(written)
+        return written
 
     def issue_for(self, reason: str) -> FakeIssue:
         found = [issue for issue in self.open_issues() if f" {reason} " in issue.title]
@@ -394,7 +465,7 @@ class FakeGit:
 
     def push_branch(self, commit: str, branch: str) -> None:
         assert branch.startswith(("runner/", "candidate-fix/")), branch
-        self.world.branches[branch] = commit
+        self.world.push(branch, commit)
 
     def first_seen_times(self, ref: str, card_ids: Sequence[str]) -> dict[str, int]:
         return {
@@ -460,7 +531,7 @@ class FakeGit:
         self.world.exec_head = self.world.commits[self.world.exec_head].parents[0]
 
     def exec_push(self) -> None:
-        self.world.branches["runner/exec"] = self.world.exec_head
+        self.world.push("runner/exec", self.world.exec_head)
 
     def exec_untracked(self, prefix: str) -> tuple[str, ...]:
         root = self.world.exec_dir
@@ -511,12 +582,28 @@ class FakeGitHub:
     world: World
 
     def create_pr(self, *, branch: str, title: str, body: str) -> int:
-        number = self.world.open_pr(branch, title, body)
-        self.world.ci(self.world.prs[number])
+        world = self.world
+        opened = [
+            pr
+            for pr in world.prs.values()
+            if (pr.branch, pr.target, pr.state) == (branch, "main", PrState.OPEN)
+        ]
+        existing = own_pulls((pr.row() for pr in opened), branch)
+        if existing:
+            return existing[0]
+        # GitHub は、同じ枝から同じ向き先の 2 本目と、main に無いコミットを持たない枝を断る。
+        if any(not pr.fork for pr in opened):
+            raise ToolFailure(f"gh pr create: a pull request for branch {branch} already exists")
+        if world.branches[branch] in world.ancestors(world.main):
+            raise ToolFailure(f"gh pr create: No commits between main and {branch}")
+        number = world.open_pr(branch, title, body)
+        world.ci(world.prs[number])
         return number
 
     def pr_status(self, number: int) -> PullStatus:
         pr = self.world.prs[number]
+        if pr.fork:
+            raise ToolFailure(f"PR #{number} は、このリポジトリの枝の PR ではない")
         running = pr.created_at == self.world.clock.now() and pr.state is PrState.OPEN
         passing = pr.ci_ok and pr.forced_fail == 0
         if running:
@@ -584,6 +671,9 @@ class FakeGitHub:
 
     def rerun_checks(self, number: int) -> None:
         pr = self.world.prs[number]
+        here = {"id": 1}
+        rows = [{"head_repository": {"id": one}, "repository": here} for one in pr.run_repositories]
+        recent_own_runs(rows)  # 1 本も無ければ道具の失敗
         pr.reruns += 1
         if pr.forced_fail:
             pr.forced_fail -= 1
@@ -597,21 +687,18 @@ class FakeGitHub:
         return number
 
     def open_issues(self, title: str) -> tuple[int, ...]:
-        return tuple(
-            issue.number
-            for issue in self.world.issues.values()
-            if issue.title == title and not issue.closed
-        )
+        rows = [issue.row() for issue in self.world.issues.values() if not issue.closed]
+        return owner_issues(rows, title)
 
     def comment(self, number: int, body: str) -> None:
         self.world.issues[number].comments.append(
-            Comment(f"r{next(self.world.counter)}", body, "2026-11-24T00:00:00Z")
+            FakeComment(str(next(self.world.counter)), body, "2026-11-24T00:00:00Z", by_runner=True)
         )
 
     def comments(self, number: int) -> tuple[Comment, ...]:
         if number in self.world.gone_issues:
             raise IssueGone(f"issue #{number} は無い")
-        return tuple(self.world.issues[number].comments)
+        return owner_comments(one.row() for one in self.world.issues[number].comments)
 
     def close_issue(self, number: int) -> None:
         # 無い issue は閉じたのと同じ（人間の決定「issue が無ければ閉じたとみなす（推奨）」）。
