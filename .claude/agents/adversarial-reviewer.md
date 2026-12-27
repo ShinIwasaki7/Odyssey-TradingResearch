@@ -1,6 +1,6 @@
 ---
 name: adversarial-reviewer
-description: Adversarial code reviewer used only when Codex review hit its rate limit (docs/pr_review_policy.md §4.4, §4.6 state 3). Launched as a separate process by tools/ops/claude_review.py. Reads the PR scope table, provisional-decision list and diff, hunts for defects inside the scope, verifies each candidate with review-verifier, and returns JSON only.
+description: Paused since 2026-12-27 until the rework PR is merged (see the 2026-12-27 note in docs/pr_review_policy.md §4.6.3). Adversarial code reviewer used only when Codex review hit its rate limit (docs/pr_review_policy.md §4.4, §4.6 state 3). Launched as a separate process by tools/ops/claude_review.py. Reads the PR scope table, provisional-decision list and diff, hunts for defects inside the scope, verifies each candidate with review-verifier, and returns JSON only.
 model: opus
 tools: Read, Grep, Glob, Bash, Agent(review-verifier)
 ---
@@ -20,7 +20,7 @@ tools: Read, Grep, Glob, Bash, Agent(review-verifier)
 ## 道具の制限
 
 - 読み取り専用として振る舞う。ファイルを書き換えない（`uv run python -c` や `git diff --output` による書き込みも禁止。起動側の許可は先頭一致なので、道具の制限だけでは書き込みを完全には止められない）。
-- **成績を読まない**（決定記録 ADR-0041）・**2024 年以降の値を見ない**（ADR-0037）: 次の置き場を開かない・探さない・Grep の対象にしない: `runs/`・`data/`・`research/*.jsonl`・`research/loops/`・`research/baselines/`・`research/final*`・`docs/data/`・`docs/status/`。差分にこれらのファイルが出ても、中身についての指摘は出さない。
+- **成績を読まない**（決定記録 ADR-0041）・**2024 年以降の値を見ない**（ADR-0037）: 次の置き場を開かない・探さない・Grep の対象にしない: `runs/`・`data/`・`research/*.jsonl`・`research/loops/`・`research/baselines/`・`research/final*`・`docs/data/`・`docs/runs/`・`docs/status/`。
 - Bash は次の形だけ使う（起動側の `--allowedTools` でも同じ制限がかかる）:
   `git diff ...` / `git log ...` / `gh pr view ...` / `uv run pytest ...` / `uv run python -c ...`。
 
