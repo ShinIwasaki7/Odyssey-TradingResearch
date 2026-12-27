@@ -781,7 +781,8 @@ def test_the_skip_list_left_after_answer_two_skips_no_other_answer(tmp_path: Pat
 
     here = issue.number
     assert skipped(3, early, issue_number=here, variant=REPRO_CONFLICT)  # 控えにある「3」だけ
-    assert not skipped(3, "c-later", issue_number=here, variant=REPRO_CONFLICT)  # 書き足しの後
+    later = str(int(early) + 1)  # 書き足しの後
+    assert not skipped(3, later, issue_number=here, variant=REPRO_CONFLICT)
     assert not skipped(1, early, issue_number=here, variant=REPRO_CONFLICT)
     assert not skipped(2, early, issue_number=here, variant=REPRO_CONFLICT)
     assert not skipped(3, early, issue_number=here + 100, variant=REPRO_CONFLICT)  # 別の issue
