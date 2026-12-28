@@ -125,6 +125,8 @@ D01 §7.2 の一覧のうち、段階2で作るものと作らないものを分
 
 D01 §7.2 の一覧をそのまま使い、モジュールの追加・分割はしない。段階2で中身が最小になるモジュール（`conversion.py` は換算率1の恒等換算だけ、`spread.py` は固定 spread だけ）も、置き場所を先に決めておく方が、段階3で式を足すときに層をまたぐ移動が起きない。
 
+**【2026-12-28 注記（D65 の PR 3）】** `trace` に `hierarchy_summary.py`（階層の検査の全件を、件数と照合値に畳む）を足した（D65 第4.6節）。
+
 ## 3. 本書が定義する型の一覧【提案】
 
 本文に出る型名を、区分（enum / `kind` タグ付き union / レコード / `Protocol` / 定数）とフィールドまで一覧する。**この表にない型名を本文で使わない**。節を足すときは必ずこの表も更新する。D02・D03・D04・D05 が定義した型はそのまま使い、ここには載せない。上位設計書 §4.7.15 が既にフィールドを確定した `OrderRequest` / `AcceptedOrder` / `FillRecord` / `RiskReservation` の4型は、**本書が埋める補助型だけ**をここに載せる。
@@ -186,7 +188,7 @@ D01 §7.2 の一覧をそのまま使い、モジュールの追加・分割は�
 | `FinalSummaries` | `trace.result` | レコード | `realized: Money` / `equity_with_mtm: Money` / `hypothetical_closed: Money` / `cost_breakdown: Mapping[CostKind, Money]` | §10.3 |
 | `RunStatus` | `trace.result` | enum | `COMPLETED` / `FAILED_DATA_ERROR` / `FAILED_CAPABILITY` | §9.4・§10.4 |
 | `HierarchyCheckResult` | `domain.policies` | レコード | `check: str` / `passed: bool` / `parent_series: SeriesId` / `child_series: SeriesId \| None` / `parent_bar: BarKey \| None` / `child_bar: BarKey \| None` / `expected_interval: Interval \| None` / `child_intervals: tuple[Interval, ...]` / `coverage_gaps: tuple[Interval, ...]` / `coverage_overlaps: tuple[Interval, ...]` / `expected_boundary: UtcTime \| None` / `observed_boundary: UtcTime \| None` / `expected_basis: PriceBasis \| None` / `observed_basis: PriceBasis \| None` / `expected_available_at: UtcTime \| None` / `observed_available_at: UtcTime \| None` | §7.4 |
-| `DataCapabilityReport` | `trace.manifest` | レコード | `compiled_match: bool` / `integrity: IntegrityReport` / `hierarchy_checks: tuple[HierarchyCheckResult, ...]` / `runnable: bool` / `reason: Reason \| None` | §7.5・§10.5 |
+| `DataCapabilityReport` | `trace.manifest` | レコード | `compiled_match: bool` / `integrity: IntegrityReport` / `hierarchy_checks: tuple[HierarchyCheckResult, ...]` / `runnable: bool` / `reason: Reason \| None`。**【2026-12-28 注記（D65 の PR 3）】** `hierarchy_checks` は、件数と照合値 `hierarchy_summary: HierarchySummary` と、不合格の記録 `hierarchy_failures: tuple[HierarchyCheckResult, ...]` に替えた（D65 第4.6節）。`trace.hierarchy_summary` に置いた型は 3 つ: `HierarchySummary`（`levels: tuple[HierarchyLevelSummary, ...]` / `digest: ContentDigest`）、`HierarchyLevelSummary`（足の組 1 つ。`parent_series: str` / `child_series: str` / `checks: tuple[HierarchyCheckCount, ...]` / `parent_bars: int` / `first_parent_bar: str` / `last_parent_bar: str` / `child_bars: int`）、`HierarchyCheckCount`（検査の種類 1 つ。`check: str` / `count: int` / `passed: int`） | §7.5・§10.5 |
 | `RunManifest` | `trace.manifest` | レコード | 第9.3節の項目 | §9.3 |
 | `BacktestResult` | `trace.result` | レコード | 第9.4節の項目 | §9.4 |
 | `TraceSink` | `application.ports` | Protocol | `write(table: TraceTable, rows: tuple[object, ...]) -> None` | §9.1 |
@@ -608,6 +610,8 @@ D05 §7.2 の遷移5〜7 は、エンジンからの `AdmissionNotice` を次の
 
 **適合検査**（run 開始前。結果は `HierarchyCheckResult` として `DataCapabilityReport.hierarchy_checks` に残す）。検査が比べるのは区間・価格基準・足境界・利用可能時刻であり、金額でも比率でもないため、リスク審査の `RiskCheckResult`（`limit` と `observed` が `Money \| Decimal`）を流用せず専用の型を置く【提案】。流用すると不一致の実値を型どおり記録できず、架空の数値を入れるか診断を捨てることになる。
 
+**【2026-12-28 注記（D65 の PR 3）】** 検査は今までどおり 1 本ごとに全件走らせる。残すのは、全件の件数と照合値（`hierarchy_summary`）と、不合格の記録の全部（`hierarchy_failures`）で、合格の記録は 1 件ずつ残さない（D65 の決定 1・2）。
+
 | # | 検査 | 不合格のとき |
 |---|---|---|
 | 1 | 隣り合う階層で、下位足が上位足の区間を**完全に被覆**する（区間の和が親の区間に等しく、隙間も食み出しもない） | 実行不可 |
@@ -832,6 +836,7 @@ D05 §7.2 の遷移5〜7 は、エンジンからの `AdmissionNotice` を次の
 
   読み戻しは `Decimal(文字列)` で厳密に往復する（D07 §4.3 の `ColumnValueKind` による解釈がこれに当たる）。**この表記を使うのは数値の単一の列だけ**で、理由の型付き詳細（`*_detail`）と可変長の入れ子の列は、復号せずに文字列のまま比べる列なので**正規化エンコードのまま**にする。**不採用**: すべての列を正規化エンコードにする案（同じ値が常に同じ文字列になる利点はあるが、価格表を人が読めず、紙上トレースとの突き合わせが手作業でできない）、列ごとに固定のスケールを決める案（`149.500` のように桁数を揃えられるが、率や比のように刻みを持たない列のスケールを一般に定義できず、規則が列ごとの例外表になる）。
 - **可変長の入れ子（`market_refs` / `conversion_paths` / `checks` / `hierarchy_checks` など、レコードの `tuple`）は、要素ごとに D02 §9.3 の正規化エンコード文字列にし、その文字列の `list` 列として保存する**【提案】。要素数が行ごとに変わるため固定の列へ開けず、かといって落とすと診断の実値が消える。ID の `tuple`（`output_ids` など）は `__str__` の `list` 列とする。正規化エンコードを使うのは、同じ内容から常に同じ文字列が出て再現性の比較ができるためである。**不採用**: 子表へ分ける案（表が15を超え、D07 が開く表が増える）、JSON 文字列にする案（`Decimal` の表現が正規化エンコードと二重になる）。
+  - **【2026-12-28 注記（D65 の PR 3）】** 例の `hierarchy_checks` は `hierarchy_failures`（不合格の記録）と読む。文字列の作り方は変えない。件数の照合値も、合格・不合格の全件の同じ文字列から作る。
 - **入れ子・複合・区分タグ付き union の列名の規則**【合意済み】（Q14 決定、選択肢1）。上の3例（`ProcessingPoint` / `Reason` / `Money`）は、いずれも次の規則1 の適用である。D07 §4.2 が読む列名は、この3件でちょうど確定する。
 
   1. **行そのものの型のフィールドには接頭辞を付けず、入れ子は `<フィールド名>_` を接頭辞として再帰的に開く**。`Position.opened_at`（`ProcessingPoint`）は `opened_at_time` / `opened_at_phase` / `opened_at_sequence`、`Position.realized`（`Money`）は `realized_amount` / `realized_currency`、`AttemptRejected.reason`（`Reason`）は `reason_code` / `reason_detail` になる。2段の入れ子も同じで、`AcceptedOrder.terms.reference_quote.price` は `terms_reference_quote_price` である。
@@ -926,7 +931,7 @@ JSON。項目は次のとおり【合意済み】全体計画 §5.4.5 を具体�
 | ポリシー | `risk_policy_ref`、`execution_policy_ref`（`entry_delay_bars`・Δ・有効時間・`resolution_hierarchy`・`reference_quote_source` を含む）、`cost_model_ref`（`swap_modeled=False`）、`conversion_policy_ref`（`pivot_currency`・`max_observation_skew`）、`delay_scenario_ref`、`symbol_spec_ref`、`calendar_ref`、`timeframe_def_refs` |
 | 実行の構造 | `BACKTEST_PHASES` のフェーズ集合（D02 §3.3 の要求）、`IdAllocator.snapshot()`（D02 §7.3） |
 | 足内競合 | `resolution_hierarchy`、`UNRESOLVED_SL_PRIORITY` の件数と割合（ADR-0030） |
-| 能力検査 | **`DataCapabilityReport` の全体**（`compiled_match`、`IntegrityReport`、`HierarchyCheckResult` の全件、`runnable`、`reason`、v1.15 で足した `sources`（出所の内訳））。要約に畳まない |
+| 能力検査 | **`DataCapabilityReport` の全体**（`compiled_match`、`IntegrityReport`、`HierarchyCheckResult` の全件、`runnable`、`reason`、v1.15 で足した `sources`（出所の内訳））。要約に畳まない。**【2026-12-28 注記（D65 の PR 3）】** `HierarchyCheckResult` の全件は、件数と照合値（`hierarchy_summary`）と不合格の全部（`hierarchy_failures`）に替えた（D65 の決定 1・2、第4.6節）。報告に書式の番号 `schema_version`（2）を足し、番号の無い報告は、全件を持つ古い書式として読む。ほかの項目は、今までどおり要約に畳まない |
 | 診断 | **`warnings`（文章の列）**。理由コードの語彙に当てはまらない診断をここに残す |
 | 状態 | `RunStatus`、失敗時の `Reason` |
 
@@ -966,7 +971,7 @@ JSON。項目は次のとおり【合意済み】全体計画 §5.4.5 を具体�
 | `swap_modeled: bool` | 常に `False`（ADR-0029）。D07 がユーザーへの明記に使う |
 | `swap_assumed_count: int \| None`（v1.24 案） | 仮定付きの値を使った付与の件数の合計（理由は持たない。仮置き 24【決定】）。スワップを計上する run だけが持ち、計上しない run は `None` で `result.json` にキーを書かない。**v1.24 案**: `swap_modeled` は「常に `False`」ではなく、値の版の参照を持つ run で `True`（第20.7節） |
 | `unresolved_intrabar_count: int` | `UNRESOLVED_SL_PRIORITY` の件数（ADR-0030） |
-| `capability_report: DataCapabilityReport` | 能力検査の全結果。`status` が `FAILED_CAPABILITY` の run では trace 表が空になりうるため、結果 DTO からも直接読めるようにする |
+| `capability_report: DataCapabilityReport` | 能力検査の全結果。`status` が `FAILED_CAPABILITY` の run では trace 表が空になりうるため、結果 DTO からも直接読めるようにする。**【2026-12-28 注記（D65 の PR 3）】** 階層の検査の合格の記録は、件数と照合値だけになった（第9.3節の注記）。run manifest と同じ中身を持つことは変えない |
 | `trade_count` / `opportunity_count` | 完了取引数と生成された取引機会の総数（`status` の検証と手計算の照合に使う最小の件数） |
 
 **資産推移（balance と equity の系列）を結果 DTO に持たせない**【提案】（v1.1）。`LEDGER_SNAPSHOTS`（表14）が各判断時点の `balance` と `equity` を全件持っており、そこから導いた系列を DTO にも置くと、同じ推移が2つの経路で読めて正本がどちらか決める規則がもう1つ要る。要素の型も定義できていなかった。**不採用**: 要素の型を定義して2項目を残す案（読む側が表14 と DTO のどちらを使ってもよくなり、最大ドローダウンの算出元が実装ごとに分かれる）。
@@ -990,7 +995,7 @@ JSON。項目は次のとおり【合意済み】全体計画 §5.4.5 を具体�
 | 実行の出どころのダイジェスト `code_digest`（`CodeDigest`）・`lock_digest`（`LockDigest`）・`env_digest`（`EnvDigest`） | `app` が算出して実行ユースケースへ必須の入力として渡す（§9.3【確定】、D02 §9.4、ADR-0006） | `RunId` の入力（§9.3）。`code_digest` は D07 が評価 manifest の `run_code_digest` へ写す（D07 §8.3） | run manifest の識別の群（§9.3） | run manifest は run に1件 |
 | git commit と dirty 状態 | `app` が実行の出どころとして渡す（§9.3【確定】） | 識別子には含めない（§9.3、ADR-0006） | run manifest の識別の群（§9.3） | run manifest は run に1件 |
 | run の状態 `RunStatus` と失敗時の `Reason` | エンジン。能力検査の不合格で `FAILED_CAPABILITY`、停止判定・データ末尾・最終評価価格の欠如で `FAILED_DATA_ERROR`、それ以外は `COMPLETED`（§4.2・§10.3〜§10.5。第10.6節の表） | `BacktestResult.status`（§9.4）→ D07 が評価の状態 `REJECTED` を決める（D07 §10.1） | run manifest の状態の群（§9.3） | run manifest は run に1件 |
-| 能力検査の結果 `DataCapabilityReport` | 実行前のデータ能力検査（§10.5） | `BacktestResult.capability_report`（§9.4） | run manifest の能力検査の群に**全体のまま**（§9.3・§10.5 の手順6） | run manifest は run に1件 |
+| 能力検査の結果 `DataCapabilityReport` | 実行前のデータ能力検査（§10.5） | `BacktestResult.capability_report`（§9.4） | run manifest の能力検査の群に**全体のまま**（§9.3・§10.5 の手順6）。**【2026-12-28 注記（D65 の PR 3）】** 階層の検査の合格の記録だけは、件数と照合値（第9.3節の注記） | run manifest は run に1件 |
 | 末尾3集計 `FinalSummaries` | run_end の手順の後に計算（§10.3）。`status` が `COMPLETED` のときだけ作る | `BacktestResult.summaries` → D07 の整合検査 C5・指標（D07 §10.2） | `ResultWriter` が run manifest と一緒に保存する `BacktestResult` の `summaries`（D01 §4、§3 の `ResultWriter.write`、§9.4）。別プロセスの評価は保存したものを読む（D07 §10.2 の C5）。保存先は `runs/<run_id>/result.json`（JSON。第9.1節、v1.11【確定】、R1-D06-3） | `run_id`（run に1件） |
 | 件数 `trade_count` / `opportunity_count`・`unresolved_intrabar_count`・`swap_modeled` | エンジンが run の終わりに数える（§9.4）。`swap_modeled` は常に `False`（ADR-0029） | `BacktestResult` → D07 の整合検査 C3・C6 と評価 manifest（D07 §8.3・§10.2） | `UNRESOLVED_SL_PRIORITY` の件数と割合は run manifest の足内競合の群（§9.3）。他は `ResultWriter` が保存する `BacktestResult` の項目（D01 §4、§9.4。ファイルは `runs/<run_id>/result.json`、§9.1） | `run_id`（run manifest・`BacktestResult` とも run に1件） |
 | 判断履歴の表のパス `trace_tables` | `TraceSink` の実装が書き出す（§9.1） | `BacktestResult.trace_tables` → D07 の `ResultRepository.read_table`（§9.4、D07 §4.3） | `runs/<run_id>/` の Parquet（§9.1） | `TraceTable` の列挙値 |
@@ -1120,6 +1125,7 @@ run 開始前に必須で行い、`DataCapabilityReport` を残す【合意済�
 4. 解像度階層の適合検査（第7.4節の検査1〜5）を行う。
 5. 既知の欠損・無効値・末尾不足があれば**開始前に失敗**させる（`status = FAILED_CAPABILITY`）。検査結果は戦略へ渡さず、欠損付近だけを取引対象から外すこともしない。
 6. `DataCapabilityReport` を**全体のまま** run manifest と `BacktestResult.capability_report` に保存する（第9.3節・第9.4節）。合格・不合格のどちらでも保存し、不合格の個別結果を落とさない。
+   **【2026-12-28 注記（D65 の PR 3）】** 階層の検査だけは、始めてよいかを決めた後で、合格の記録を件数と照合値に畳んで保存する（D65 第4.6節）。合格・不合格のどちらでも保存することと、不合格の個別結果を落とさないことは変えない。第10.6節・第18.9節の 1・第19.8節・第19.9節の「全体のまま」も、この読み方とする。
 
 公開遅延シナリオは元データの欠損とは区別する【合意済み】同節。
 
@@ -1426,6 +1432,7 @@ T01 が「本書の範囲では追えない」と記録したもの（検証戦�
    - 「run 区間の最初の予定の執行足が実データにあること」は、MT5 経路では「run 区間に取得不足が無いこと」と読む（最初の執行足が無記録の足であることは正当にありうるため）。**run 区間の予定の執行足がすべて全分無記録で、作られた足が 0 本でも、取得不足が無ければ実行可能**とする（実行するものが無いだけで、run 区間全体が休場のときと同じ扱い。第10.5節の手順 2）。
 3. **手順 2c（追加。時刻の規則の表）**: snapshot の manifest の時刻の規則の表の SHA-256 が、承認済みの表の一覧（`docs/design/time_rules/approved_time_rule_tables.yaml`。D03 §15.9）に無いか、一覧の行の `revoked` が null でなければ（承認を取り消した表）実行不可（D12-48「run は承認済みハッシュの表しか受け付けない」）。一覧は run の開始の時に読み、run manifest の能力検査の群に一覧の SHA-256 を記録だけとして残す（識別子に入れない。第18.10節）。
 4. **手順 6 の報告に足す項目**（全体のまま保存。合格・不合格のどちらでも）: 系列ごと（執行系列・階層の各段・戦略が読む系列）に、run 区間（読む系列は履歴の分を含む）の無記録の分数、無記録の区間の数と最長（分と区間）、時間足ごとの部分観測の足の数・無記録の足の数・被覆率の最小値、取得不足の区間（あれば）、時刻の規則の表の識別・版・SHA-256・変換の組、区分の印ごとの日数（確認済み／仮定付き（同じ）／仮定付き（違う））。価格は載せない。
+   **【2026-12-28 注記（D65 の PR 3）】** ここで足した被覆の項目は、今までどおり全部を保存する。畳むのは、階層の検査の合格の記録だけである（第10.5節の手順 6 の注記）。
 
 5. **全分無記録の執行足の後の「最新の執行足の終値」**（Y2（D12-91）= (a)。第 20 回の決定。D12 §0.1.27）: 直前の執行足が全分無記録なら、最後に記録のある分の終値を、その観測時刻（1 分足の開始時刻）とともに使う。当てる用途は、建玉の評価価格（口座の記録）、run の末尾の最終評価価格、受付の参照価格（第6.4節の手順 3 の `EXECUTION_SERIES_LAST_CLOSE`。許容不利約定幅 Δ の基準）、損切り水準の更新の検査の参照価格（第8.3節）。**約定には使わない**（約定は第18.4節）。第6.4節の「鮮度は執行足 1 本分以内」は、MT5 経路では観測時刻の記録（`terms_reference_quote_observed_at` など）に置き換える。
 

@@ -14,12 +14,13 @@ PR 1-1。幅の表を使う run の 1 本は D50 の実装 PR 3）。比べる�
 
 ## 更新の記録
 
+- 2026-12-28（D65 の実装 PR 3。階層の検査の合格の記録を、件数と照合値に替える。D65 の仮置き 14 = A）: `experiment/expected/` の `artifact_tree_plain.json`・`artifact_tree_swap.json`・`artifact_tree_table.json` の、記録票 `manifest.json` と結果 `result.json` のダイジェスト（3 場面・計 6 つ）だけを取り直した。差分の種類は 1 つだけ: 2 つのファイルの能力検査の報告 `capability_report` から、検査の全件 `hierarchy_checks` が無くなり、書式の番号 `schema_version`・件数と照合値 `hierarchy_summary`・不合格の記録 `hierarchy_failures` の 3 項目が増えた。変更の前（266a819e）と後のプログラムで 3 場面を走らせて比べ、報告のこの 4 項目を除く全部の値と並びが同じこと、ほかの全ファイルのダイジェストが同じことを確かめた。増えた・無くなったファイルは無く、探索の期待値（`search/`）を含むほかの期待値は変えていない。
 - 2026-12-27（D50 v0.28。閲覧の記録に「違反でない」の行を足す PR）: `cli/expected/surface.json` と `cli/expected/help.txt` を取り直した。差分は、コマンド `gate judge-no-violation` が増えたことと、それに伴うまとまり `gate` の一覧と字下げだけ（1 回目の確認ページの 1 = A・軽い a）。葉のコマンドの数は 24 から 25。ほかのコマンドの引数と help は変わっていない。
 
 - 2026-12-28（D50 の実装 PR 8。最終検証が幅を読む口）: `cli/expected/surface.json` と `cli/expected/help.txt` を直した。差分は、`experiment fix` と `experiment fix-check` の説明の「固定の前の確かめ（8 項目）」が「（9 項目）」になったことだけ（確認ページ 1 回目の 9 = A。D09 第9.11.10節の項目 9）。引数・終了コード・ほかのコマンドの説明は変わっていない。
 - 2026-12-28（D65 の実装 PR 1。バックテストの高速化の守り。D65 第5.5節の表の 1〜3 行目）: 新しい場面の期待値を 3 つ足した。**取り直しではない**（既存の期待値は 1 つも変えていない）。どれも、計算の直しを入れる前のプログラム（main 68613aba）で取った。
   - `experiment/expected/artifact_tree_pullback.json`（部品 16 の戦略の run。33 ファイル）と `artifact_tree_history_resets.json`（表22 `HISTORY_RESETS` に行が出る run。33 ファイル）。比べる試験は `tests/integration/app/test_artifact_tree_identity_guard.py`。
-  - `search/expected_mt5/search_tree.json`（1 分足・無記録の足・2 試行 × 2 fold、標準と候補でデータの版が違う探索。バックテスト 14 本と版のディレクトリの 469 ファイル、試行台帳）。比べる試験は `tests/integration/app/test_search_tree_identity_mt5.py`。
+  - `search/expected_mt5/search_tree.json`（1 分足・無記録の足・2 試行 × 2 fold、標準と候補でデータの版が違う探索。バックテスト 14 本と版のディレクトリの 469 ファイル、試行台帳）。比べる試験は `tests/integration/app/test_search_tree_identity_mt5.py`。前のプログラムは時刻の規則の一覧を今いるフォルダから読んでいたので、人工の作業場へ移ってから取った。
   - バックテストごとの記録票 `manifest.json` と結果 `result.json` は中身を固定せず、あることだけを `not compared (D65 5.5)` の印で固定した。D65 の実装 PR 3 がこの 2 つの書式を変えるときに、取り直すファイルを今ある 3 場面の 6 つだけに保つため（D65 第5.5節）。
 
 - 2026-12-26（D50 v0.22。封印の取り込みの道具を直す PR）: `cli/expected/surface.json` と `cli/expected/help.txt` を取り直した。差分は 2 つのコマンドの引数だけ: `spread accept-sealed` に必ず要る引数 `--material-root`・`--successor-root` が増え、`--repo-root` の説明が変わった。`spread approve-sealed` の `--repo-root` が、必ず要る `--successor-root` に替わった（走りの前の確認ページ 1 回目の 2 = B、2 回目の 1〜3 = A）。ほかのコマンドの引数と help は変わっていない。

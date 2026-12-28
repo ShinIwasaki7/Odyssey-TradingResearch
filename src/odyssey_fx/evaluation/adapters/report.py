@@ -501,9 +501,8 @@ def _capability_lines(run_manifest: RunManifest) -> list[str]:
             )
         )
         lines.append("")
-    failed_levels = [check for check in report.hierarchy_checks if not check.passed]
-    if failed_levels:
-        lines.append(f"- 下位足の階層の検査で合格でないもの: {len(failed_levels)} 件")
+    if report.hierarchy_failures:
+        lines.append(f"- 下位足の階層の検査で合格でないもの: {len(report.hierarchy_failures)} 件")
     if report.diagnostics:
         lines.append("- 不合格の理由（能力検査の診断）:")
         lines.extend(f"  - {item}" for item in report.diagnostics)

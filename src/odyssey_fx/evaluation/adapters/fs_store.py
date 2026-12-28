@@ -38,6 +38,12 @@ from odyssey_fx.backtest.domain.policies import (
     RunConfig,
     RunEndMode,
 )
+from odyssey_fx.backtest.trace.hierarchy_summary import (
+    HierarchyCheckCount,
+    HierarchyLevelSummary,
+    HierarchySummary,
+    summarize_hierarchy_checks,
+)
 from odyssey_fx.backtest.trace.manifest import (
     ConversionCapability,
     ConversionLegCapability,
@@ -827,7 +833,7 @@ class FileSystemResultWriter:
             json.dumps(manifest_payload, ensure_ascii=False, indent=2) + "\n",
             encoding="utf-8",
         )
-        # 能力検査の結果は manifest と結果の両方に全体のまま入れる（D06 §9.4）。両方が同じ報告
+        # 能力検査の結果は manifest と結果の両方に入れる（D06 §9.4）。両方が同じ報告
         # （同じオブジェクト）なら、manifest 用に作った正規化エンコードの文字列をそのまま結果にも
         # 使う（D26 §2.1 の 1）。別の報告なら従来どおり結果の側でも作る。
         capability = (
@@ -844,9 +850,8 @@ class FileSystemResultWriter:
 def _manifest_payload(manifest: RunManifest) -> dict[str, Any]:
     """run manifest の7群を JSON へ落とす（D06 §9.3）。
 
-    能力検査の結果は**全体のまま**入れる（要約に畳まない）。入れ子のレコードは D02 §9.3 の
-    正規化エンコード文字列にし、外部ツールが同じ文字列からダイジェストを再計算できるように
-    する。
+    入れ子のレコードは D02 §9.3 の正規化エンコード文字列にし、外部ツールが同じ文字列から
+    ダイジェストを再計算できるようにする。
     """
     return {
         "run_id": str(manifest.run_id),
@@ -982,19 +987,27 @@ def _coverage_of(
     )
 
 
-def _capability_payload(report: DataCapabilityReport) -> dict[str, Any]:
-    """データ能力検査の結果を**全体のまま** JSON へ落とす（D06 §9.3 の能力検査の群）。
+#: 能力検査の報告の書式の番号（D65 第4.6節）。番号の無い報告は、階層の検査の全件を
+#: `hierarchy_checks` に持つ古い書式。
+_CAPABILITY_SCHEMA_VERSION: Final = 2
 
-    要約に畳まず、合格・不合格のどちらでも個別の結果を残す。run manifest と結果 DTO の
-    両方が同じ内容を持つのは、`FAILED_CAPABILITY` の run では判断履歴の表が空になりうる
-    ため、結果からも直接読めるようにするという D06 §9.4 の要求による。
+
+def _capability_payload(report: DataCapabilityReport) -> dict[str, Any]:
+    """データ能力検査の結果を JSON へ落とす（D06 §9.3 の能力検査の群）。
+
+    合格・不合格のどちらでも残し、不合格の個別結果を落とさない。階層の検査の合格の記録だけは、
+    件数と照合値に畳んである（D65 第4.6節）。run manifest と結果 DTO の両方が同じ内容を持つのは、
+    `FAILED_CAPABILITY` の run では判断履歴の表が空になりうるため、結果からも直接読めるように
+    するという D06 §9.4 の要求による。
     """
     payload: dict[str, Any] = {
+        "schema_version": _CAPABILITY_SCHEMA_VERSION,
         "compiled_match": report.compiled_match,
         "runnable": report.runnable,
         "reason": None if report.reason is None else report.reason.code.value,
         "integrity": [canonical_text(result) for result in report.integrity.results],
-        "hierarchy_checks": [canonical_text(check) for check in report.hierarchy_checks],
+        "hierarchy_summary": _hierarchy_summary_payload(report.hierarchy_summary),
+        "hierarchy_failures": [canonical_text(check) for check in report.hierarchy_failures],
         "diagnostics": list(report.diagnostics),
         "coverage": _coverage_payload(report.coverage),
     }
@@ -1003,6 +1016,54 @@ def _capability_payload(report: DataCapabilityReport) -> dict[str, Any]:
     if report.conversion is not None:
         payload["conversion"] = _conversion_payload(report.conversion)
     return payload
+
+
+def _hierarchy_summary_payload(summary: HierarchySummary) -> dict[str, Any]:
+    """階層の検査の件数と照合値（D65 第4.6節）。"""
+    return {
+        "levels": [
+            {
+                "parent_series": level.parent_series,
+                "child_series": level.child_series,
+                "checks": [
+                    {"check": item.check, "count": item.count, "passed": item.passed}
+                    for item in level.checks
+                ],
+                "parent_bars": level.parent_bars,
+                "first_parent_bar": level.first_parent_bar,
+                "last_parent_bar": level.last_parent_bar,
+                "child_bars": level.child_bars,
+            }
+            for level in summary.levels
+        ],
+        "digest": summary.digest.hex,
+    }
+
+
+def _hierarchy_summary_of(payload: Mapping[str, Any]) -> HierarchySummary:
+    label = "hierarchy_summary"
+    return HierarchySummary(
+        levels=tuple(
+            HierarchyLevelSummary(
+                parent_series=_str_of(level["parent_series"], f"{label}.parent_series"),
+                child_series=_str_of(level["child_series"], f"{label}.child_series"),
+                checks=tuple(
+                    HierarchyCheckCount(
+                        check=_str_of(item["check"], f"{label}.check"),
+                        count=_int_of(item["count"], f"{label}.count"),
+                        passed=_int_of(item["passed"], f"{label}.passed"),
+                    )
+                    for item in level["checks"]
+                ),
+                parent_bars=_int_of(level["parent_bars"], f"{label}.parent_bars"),
+                first_parent_bar=_str_of(level["first_parent_bar"], f"{label}.first_parent_bar"),
+                last_parent_bar=_str_of(level["last_parent_bar"], f"{label}.last_parent_bar"),
+                child_bars=_int_of(level["child_bars"], f"{label}.child_bars"),
+            )
+            for level in payload["levels"]
+        ),
+        digest=_digest_of(payload["digest"], f"{label}.digest"),
+    )
 
 
 def _conversion_payload(report: ConversionCapability) -> dict[str, Any]:
@@ -1287,9 +1348,31 @@ def _hierarchy_check_of(text: str, timeframes: Mapping[str, TimeframeRef]) -> Hi
     )
 
 
+def _hierarchy_of(
+    payload: Mapping[str, Any], timeframes: Mapping[str, TimeframeRef]
+) -> tuple[HierarchySummary, tuple[HierarchyCheckResult, ...]]:
+    """階層の検査の件数・照合値と、不合格の記録（D65 第4.6節）。
+
+    書式の番号の無い報告は、検査の全件を持つ古い書式として読み、書くときと同じ関数で畳む。合格の
+    記録は型に戻さない。知らない番号は、古い書式と読み替えずに拒否する。
+    """
+    if "schema_version" not in payload:
+        checks = _list_of(payload["hierarchy_checks"], "capability_report.hierarchy_checks")
+        summary, failed = summarize_hierarchy_checks(checks)
+        texts = [checks[position] for position in failed]
+    else:
+        version = _int_of(payload["schema_version"], "capability_report.schema_version")
+        if version != _CAPABILITY_SCHEMA_VERSION:
+            raise KernelValueError(f"unknown capability_report.schema_version {version}")
+        summary = _hierarchy_summary_of(payload["hierarchy_summary"])
+        texts = _list_of(payload["hierarchy_failures"], "capability_report.hierarchy_failures")
+    return summary, tuple(_hierarchy_check_of(text, timeframes) for text in texts)
+
+
 def _capability_report_of(
     payload: Mapping[str, Any], timeframes: Mapping[str, TimeframeRef]
 ) -> DataCapabilityReport:
+    hierarchy_summary, hierarchy_failures = _hierarchy_of(payload, timeframes)
     return DataCapabilityReport(
         compiled_match=bool(payload["compiled_match"]),
         integrity=IntegrityReport(
@@ -1297,9 +1380,8 @@ def _capability_report_of(
                 _check_result_of(item, timeframes) for item in payload.get("integrity", ())
             )
         ),
-        hierarchy_checks=tuple(
-            _hierarchy_check_of(item, timeframes) for item in payload.get("hierarchy_checks", ())
-        ),
+        hierarchy_summary=hierarchy_summary,
+        hierarchy_failures=hierarchy_failures,
         runnable=bool(payload["runnable"]),
         reason=_reason_of(payload.get("reason")),
         diagnostics=tuple(payload.get("diagnostics", ())),

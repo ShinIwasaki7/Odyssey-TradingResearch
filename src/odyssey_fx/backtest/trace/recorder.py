@@ -742,12 +742,12 @@ def _list_item(item: Any) -> object:
     return scalar if isinstance(scalar, str) else str(scalar)
 
 
-def flatten(row: object, prefix: str = "") -> dict[str, object]:
+def flatten(row: object) -> dict[str, object]:
     """1行を列の辞書へ開く（D06 §9.1 の規則1）。"""
     if not is_dataclass(row) or isinstance(row, type):
         raise KernelValueError(f"flatten requires a dataclass row, got {row!r}")
     columns: dict[str, object] = {}
-    _plan(type(row), prefix).write(columns, row)
+    _plan(type(row)).write(columns, row)
     return columns
 
 
@@ -792,18 +792,13 @@ class CompositeRow:
 
 
 def column_names(
-    row_type: type,
-    *,
-    secondaries: Sequence[tuple[str, type]] = (),
-    variants: Sequence[type] = (),
+    row_type: type, *, secondaries: Sequence[tuple[str, type]] = ()
 ) -> tuple[str, ...]:
     """その表の列名（行が1件も無くても表の形を保つために使う）。
 
     値を持たない `None` の行を開いたときの列と同じ並びになる。平坦化の規則が「その行の
     変種に無い列は `None`」と定めているので、行ごとに列が増減することはない。
     """
-    if variants:
-        return tuple(_union_kinds([_plan(variant, variant=True) for variant in variants], ""))
     return tuple(column_kinds(row_type, secondaries=secondaries))
 
 

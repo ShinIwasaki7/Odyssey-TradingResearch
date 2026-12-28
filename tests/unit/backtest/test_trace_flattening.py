@@ -31,8 +31,8 @@ import odyssey_fx
 from odyssey_fx.backtest.admission.admission import AttemptAccepted, AttemptRejected
 from odyssey_fx.backtest.admission.risk_assessment import RiskAssessment
 from odyssey_fx.backtest.domain.fills import FillRecord
-from odyssey_fx.backtest.domain.policies import ConversionPath
-from odyssey_fx.backtest.execution.protection_hits import IntrabarResolution
+from odyssey_fx.backtest.domain.policies import ConversionPath, ResolutionHierarchy
+from odyssey_fx.backtest.execution.protection_hits import IntrabarResolution, hierarchy_checks
 from odyssey_fx.backtest.portfolio.ledger import LedgerSnapshot
 from odyssey_fx.backtest.trace import recorder
 from odyssey_fx.backtest.trace.manifest import config_mapping
@@ -65,8 +65,14 @@ from odyssey_fx.strategy.runtime.requests import (
     SubstitutedInput,
 )
 from odyssey_fx.strategy.runtime.waiting import WaitEvent
-from tests.fixtures.backtest.harness import run_backtest
+from tests.fixtures.backtest.harness import (
+    EXECUTION_SERIES,
+    FakeIntrabarSeries,
+    bars,
+    run_backtest,
+)
 from tests.fixtures.backtest.paths import CONFLICT_BAR, RUN_INTERVAL, execution_bars, signal_bars
+from tests.fixtures.synthetic.market import USDJPY, series
 
 # --- 前の書き方の写し ---------------------------------------------------------
 
@@ -217,11 +223,10 @@ class _Before:
         return hasattr(cls, "canonical_str") or issubclass(cls, (Price, PriceOffset, Quantity))
 
     @classmethod
-    def flatten(cls, row: object, prefix: str = "") -> dict[str, object]:
+    def flatten(cls, row: object) -> dict[str, object]:
         columns: dict[str, object] = {}
         for field_name, hint in recorder._hints(type(row)).items():
-            name = recorder._join(prefix, field_name)
-            columns.update(cls._expand(hint, getattr(row, field_name), name))
+            columns.update(cls._expand(hint, getattr(row, field_name), field_name))
         return columns
 
     @classmethod
@@ -567,7 +572,9 @@ def test_every_table_has_a_row_shape() -> None:
     """比べる行の形は全部の表にあり、その列は、書き出す表の列と名前も並びも一致する。"""
     assert set(_SHAPES) == set(TraceTable)
     for table, shape in _SHAPES.items():
-        names = column_names(shape.primary, secondaries=shape.parts, variants=shape.variants)
+        names = _Before.column_names(
+            shape.primary, secondaries=shape.parts, variants=shape.variants
+        )
         costs = tuple(
             name
             for name in table_columns(table)
@@ -617,9 +624,9 @@ def test_the_columns_and_their_kinds_are_as_before() -> None:
         assert list(table_column_kinds(table).items()) == list(
             _Before.table_column_kinds(table).items()
         )
-        assert column_names(
-            shape.primary, secondaries=shape.parts, variants=shape.variants
-        ) == _Before.column_names(shape.primary, secondaries=shape.parts, variants=shape.variants)
+        assert column_names(shape.primary, secondaries=shape.parts) == _Before.column_names(
+            shape.primary, secondaries=shape.parts
+        )
         assert list(column_kinds(shape.primary, secondaries=shape.parts).items()) == list(
             _Before.column_kinds(shape.primary, secondaries=shape.parts).items()
         )
@@ -629,7 +636,7 @@ def test_the_columns_and_their_kinds_are_as_before() -> None:
 
 
 def test_every_record_of_the_package_flattens_as_before() -> None:
-    """`odyssey_fx` の全部のレコードを、行としても、接頭辞つきでも、前と同じ列へ開く。
+    """`odyssey_fx` の全部のレコードを、行としても、複合表の従の型としても、前と同じ列へ開く。
 
     注釈を解決できない型は行にならない（どちらの書き方も `NameError`）。その型では、値の側の誤りを
     混ぜない（列の手順を先に決めるので、2つの誤りが重なったときに先に出る方が前と違う）。
@@ -637,9 +644,13 @@ def test_every_record_of_the_package_flattens_as_before() -> None:
     for seed, cls in enumerate(_package_records()):
         is_row = _outcome(_Before.column_names, cls)[0] == "ok"
         maker = _Maker(seed, broken_every=40 if is_row else None)
-        for prefix in ("", "", "p"):
+        for _ in range(2):
             row = maker.record(cls)
-            assert _outcome(flatten, row, prefix) == _outcome(_Before.flatten, row, prefix), cls
+            assert _outcome(flatten, row) == _outcome(_Before.flatten, row), cls
+        composite = CompositeRow(
+            primary=_Nested(b=None, a=None), parts=(("p", cls, maker.record(cls)),)
+        )
+        assert _outcome(flatten_row, composite) == _outcome(_Before.flatten_row, composite), cls
 
 
 def _engine_rows() -> Iterator[object]:
@@ -725,11 +736,21 @@ def test_the_run_configuration_is_written_as_before() -> None:
     manifest = run_backtest(
         signal_bars=signal_bars(), execution_bars=execution_bars(), run_interval=RUN_INTERVAL
     ).manifest
+    # 最初の親の足 3 本だけを覆う子の足（合格と不合格の両方の記録が出る）。
+    child = series(USDJPY, "5m")
+    price = ("150", "150", "150", "150")
+    children = bars(child, execution_bars()[0].bar_start, timedelta(minutes=5), [price] * 9)
+    checks = hierarchy_checks(
+        ResolutionHierarchy(levels=(EXECUTION_SERIES, child)),
+        execution_bars(),
+        FakeIntrabarSeries({child: children}).bars_in,
+    )
+    assert {check.passed for check in checks} == {True, False}
     for value in (
         config_mapping(manifest.config),
         manifest.symbol_spec_ref,
         *manifest.capability_report.integrity.results,
-        *manifest.capability_report.hierarchy_checks,
+        *checks,
     ):
         assert canonical_text(value) == _Before.canonical_text(value)
 

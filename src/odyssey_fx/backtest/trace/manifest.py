@@ -1,8 +1,8 @@
 """run manifest と実行前のデータ能力検査の結果（D06 §9.3・§10.5）。
 
 manifest は JSON で保存する（ADR-0027）。識別・入力・ポリシー・実行の構造・足内競合・
-能力検査・状態の7群を持ち、**能力検査の結果は全体のまま**入れる（要約に畳まない）。
-合格・不合格のどちらでも保存し、不合格の個別結果を落とさない。
+能力検査・状態の7群を持つ。能力検査の結果は合格・不合格のどちらでも保存し、不合格の個別結果を
+落とさない。階層の検査だけは、合格の記録を件数と照合値に畳む（D65 第4節の決定 1・2）。
 
 `ConfigDigest` の対象は「識別」を除く入力とポリシーの群である。口座仕様を入力群に含めるのは、
 初期残高だけを変えた実行が数量・損益・資産推移をすべて変えるのに、含めないと同じ
@@ -21,6 +21,7 @@ from odyssey_fx.backtest.domain.policies import (
     RunConfig,
     RunEndMode,
 )
+from odyssey_fx.backtest.trace.hierarchy_summary import HierarchySummary
 from odyssey_fx.common.canonical import digest
 from odyssey_fx.common.errors import KernelValueError
 from odyssey_fx.common.ids import RunId
@@ -133,15 +134,17 @@ class ResumptionCounts:
 class DataCapabilityReport:
     """実行前のデータ能力検査の結果（D06 §10.5）。
 
-    **置き場所の差異**: D06 §3 の型表は `engine` としているが、この報告は run manifest と
-    `BacktestResult` の項目でもある（D06 §9.3・§9.4）。`trace` は `engine` を import
-    できないため（D01 §3.3 の層順序）、manifest 側に置いてエンジンが参照する。項目は
-    D06 §10.5 のままで、内容の差異はない。
+    run manifest と `BacktestResult` の項目でもある（D06 §9.3・§9.4）。`trace` は `engine` を
+    import できないため（D01 §3.3 の層順序）、ここに置いてエンジンが参照する。
+
+    階層の検査（D06 §7.4）は、全件の件数と照合値（`hierarchy_summary`）と、不合格の記録の全部
+    （`hierarchy_failures`）を持つ。合格の記録は 1 件ずつ持たない（D65 第4.6節）。
     """
 
     compiled_match: bool
     integrity: IntegrityReport
-    hierarchy_checks: tuple[HierarchyCheckResult, ...] = ()
+    hierarchy_summary: HierarchySummary = field(default_factory=HierarchySummary)
+    hierarchy_failures: tuple[HierarchyCheckResult, ...] = ()
     runnable: bool = True
     reason: Reason | None = None
     diagnostics: tuple[str, ...] = ()
@@ -168,8 +171,21 @@ class DataCapabilityReport:
             )
         if not isinstance(self.integrity, IntegrityReport):
             raise KernelValueError("DataCapabilityReport.integrity must be an IntegrityReport")
-        if not isinstance(self.hierarchy_checks, tuple):
-            raise KernelValueError("DataCapabilityReport.hierarchy_checks must be a tuple")
+        if not isinstance(self.hierarchy_summary, HierarchySummary):
+            raise KernelValueError(
+                "DataCapabilityReport.hierarchy_summary must be a HierarchySummary"
+            )
+        if not isinstance(self.hierarchy_failures, tuple) or any(
+            check.passed for check in self.hierarchy_failures
+        ):
+            raise KernelValueError(
+                "DataCapabilityReport.hierarchy_failures must be a tuple of failed checks"
+            )
+        if len(self.hierarchy_failures) != self.hierarchy_summary.failed:
+            raise KernelValueError(
+                f"the hierarchy summary counts {self.hierarchy_summary.failed} failed checks but"
+                f" {len(self.hierarchy_failures)} are kept; every failure must be kept (D65 §4.5)"
+            )
         if not isinstance(self.runnable, bool):
             raise KernelValueError("DataCapabilityReport.runnable must be a bool")
         if self.runnable and self.reason is not None:
@@ -180,7 +196,7 @@ class DataCapabilityReport:
             raise KernelValueError(
                 "a capability report that blocks the run must say why (D06 §10.5)"
             )
-        if not self.runnable and not self.diagnostics and not self.hierarchy_checks:
+        if not self.runnable and not self.diagnostics and not self.hierarchy_failures:
             raise KernelValueError(
                 "a capability report that blocks the run must keep the individual findings;"
                 " a bare reason code cannot explain why the run was refused (D06 §10.5 の手順6)"
