@@ -89,7 +89,7 @@ PAGE_FIELDS: Final = frozenset(
     {"name", "title", "lead", "search", "current_label", "other_label", "comment_label"}
 )
 # 版 4 で足す最上位と page の欄（D66 第5.2節）。版 1〜3 に書けば「知らない欄」。
-TOP_FIELDS_V4: Final = TOP_FIELDS | frozenset({"applied"})
+TOP_FIELDS_V4: Final = TOP_FIELDS | frozenset({"applied", "withdrawn"})
 PAGE_FIELDS_V4: Final = PAGE_FIELDS | frozenset({"stage", "count", "over_reason"})
 STAGE_START: Final = "start"
 STAGE_MERGE: Final = "merge"
@@ -162,6 +162,9 @@ DOUBT: Final = "doubt"
 LIGHT_MARKS: Final = (SPLIT, DOUBT)
 APPLIED_FIELDS: Final = frozenset({"items"})
 APPLIED_ITEM_FIELDS: Final = frozenset({"standard", "title"})
+# 評価役に条件に当たるとされ、変えるのをやめて承認済みの決まりのままに戻した仮決定。
+WITHDRAWN_FIELDS: Final = frozenset({"items"})
+WITHDRAWN_ITEM_FIELDS: Final = frozenset({"title", "note"})
 NOTES_FIELDS: Final = frozenset({"sources", "unverified"})
 FIGURE_FIELDS: Final = {
     "flow": frozenset({"kind", "caption", "steps"}),
@@ -881,6 +884,30 @@ class _Checker:
                 )
             self.text(item, "title", where, required=True)
 
+    def withdrawn(self, data: dict[str, Any], light_items: list[Any]) -> None:
+        """版 4 の、取りやめて承認済みの決まりのままに戻した仮決定（D66 第5.2節）。"""
+        if "withdrawn" not in data:
+            return
+        withdrawn = self.obj(data["withdrawn"], "withdrawn")
+        if withdrawn is None:
+            return
+        self.unknown(withdrawn, WITHDRAWN_FIELDS, "withdrawn")
+        items = self.items(withdrawn, "items", "withdrawn", required=True)
+        if withdrawn.get("items") == []:
+            self.add("withdrawn: items は 1 件以上（取りやめた物が無ければ withdrawn を書かない）")
+        seen = [i.get("title") for i in light_items if isinstance(i, dict)]
+        for i, raw in enumerate(items, 1):
+            where = f"取りやめた仮決定 {i}"
+            item = self.obj(raw, where)
+            if item is None:
+                continue
+            self.unknown(item, WITHDRAWN_ITEM_FIELDS, where)
+            title = self.text(item, "title", where, required=True)
+            self.text(item, "note", where, required=True)
+            if title is not None and title in seen:
+                self.add(f"{where}: 題 {_show(title)} が仮決定にも残っているか、重なっている")
+            seen.append(title)
+
     def notes(self, data: dict[str, Any]) -> None:
         if "notes" not in data:
             return
@@ -942,6 +969,7 @@ class _Checker:
             )
         if self.v4:
             self.applied(data)
+            self.withdrawn(data, light_items)
         if "next" in data:
             self.figure(data["next"], "この後の進め方の図")
         self.notes(data)
@@ -1525,6 +1553,17 @@ def _render_applied(applied: dict[str, Any]) -> str:
     )
 
 
+def _render_withdrawn(withdrawn: dict[str, Any]) -> str:
+    """版 4: 取りやめて承認済みの決まりのままにした物。閉じた折りたたみで、答えを求めない。"""
+    items = withdrawn["items"]
+    rows = "".join(f"<li><b>{inline(it['title'])}:</b> {inline(it['note'])}</li>" for it in items)
+    return (
+        f'<details class="applied"><summary>変えるのをやめ、承認済みの決まりのままにした物 '
+        f"{len(items)} 件（答えは要りません）</summary>"
+        f'<ul class="plain small">{rows}</ul></details>'
+    )
+
+
 def _render_round(page: dict[str, Any]) -> str:
     """版 4: いつの・何回目の確認か（D66 第5.2節）。"""
     line = f"この PR の確認: {page['count']} 回目（{STAGES[page['stage']]}）"
@@ -1645,6 +1684,8 @@ def render(data: dict[str, Any]) -> str:
         out.append("</section>")
     if data.get("applied"):
         out.append(_render_applied(data["applied"]))
+    if data.get("withdrawn"):
+        out.append(_render_withdrawn(data["withdrawn"]))
 
     if data.get("next"):
         out.append('<section aria-labelledby="next"><h2 id="next">この後の進め方</h2>')
@@ -2309,10 +2350,14 @@ def _review_problems(draft: dict[str, Any], review: _ReviewV4, raw: dict[str, An
     problems: list[str] = []
     answers = {entry["key"]: entry for entry in raw["light_review"]}
     to_raise = [light for light in review.lights if answers[light["key"]]["conditions"]]
-    if len(to_raise) != len(review.raised):
+    passed = {light["title"] for light in to_raise}
+    dropped = [w["title"] for w in draft.get("withdrawn", {}).get("items", [])]
+    withdrawn = [title for title in dropped if title in passed]
+    if len(to_raise) != len(review.raised) + len(withdrawn):
         problems.append(
             f"評価役が条件に当たるとした仮決定は {len(to_raise)} 件、下書きの上げた項目"
-            f"（unevaluated が {RAISED}）は {len(review.raised)} 件で、数が違う"
+            f"（unevaluated が {RAISED}）は {len(review.raised)} 件・取りやめた物（withdrawn）は "
+            f"{len(withdrawn)} 件で、数が違う"
             + "".join(f"／{light['title']}" for light in to_raise)
         )
     questions = [q for q in raw["missing"] if q["conditions"]] if review.search else []
@@ -2390,7 +2435,9 @@ def _merge_notes_v4(
         f"確かめた仮決定 {len(review.lights)} 件）。",
         f"抜けた問いの探索: {'した' if review.search else 'していない'}。",
         f"割れた数: 個別に問う項目 {split_items} 件・仮決定 {len(split)} 件。",
-        f"仮決定から上げた数: {len(to_raise)} 件。",
+        f"条件に当たるとされた仮決定: {len(to_raise)} 件（個別に問う項目に上げた "
+        f"{len(review.raised)} 件・取りやめて承認済みの決まりのままにした "
+        f"{len(to_raise) - len(review.raised)} 件）。",
         *(f" - {light['title']}（{answers[light['key']]['why']}）" for light in to_raise),
         f"抜けた問いから足した数: {len(review.added)} 件。",
     ]

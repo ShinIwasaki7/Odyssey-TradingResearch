@@ -2163,6 +2163,17 @@ V4_FAILING: Final[list[tuple[str, Callable[[Data], object], str]]] = [
     ("applied-bool", _set((*_APPLIED, "standard"), True), "standard は既定の基準の番号"),
     ("applied-title", _delete((*_APPLIED, "title")), "title が無い"),
     ("applied-unknown", _set((*_APPLIED, "note"), "x"), "知らない欄 'note'"),
+    ("withdrawn-empty", _set(("withdrawn",), {"items": []}), "items は 1 件以上"),
+    (
+        "withdrawn-no-note",
+        _set(("withdrawn",), {"items": [{"title": "やめた物"}]}),
+        "note が無い",
+    ),
+    (
+        "withdrawn-twice",
+        _set(("withdrawn",), {"items": [{"title": "やめた物", "note": "x"}] * 2}),
+        "重なっている",
+    ),
     ("none", lambda d: (d.pop("heavy_groups"), d.pop("light")), "決める項目が 1 件も無い"),
 ]
 
@@ -2553,6 +2564,14 @@ def _raise_a(draft: Data) -> None:
     _rekey(draft)
 
 
+def _withdraw_a(draft: Data) -> None:
+    """条件に当たるとされた仮決定 a を取りやめ、承認済みの決まりのままにする。"""
+    lights = draft["light"]["items"]
+    lights[:] = [i for i in lights if i["title"] != "迷った物（3）"]
+    draft["withdrawn"] = {"items": [{"title": "迷った物（3）", "note": "前の決まりのまま。"}]}
+    _rekey(draft)
+
+
 def _add_question(draft: Data) -> None:
     draft["heavy_groups"][0]["items"].append(_late("added", "消す時期（6）"))
 
@@ -2592,7 +2611,7 @@ def test_merge_v4_marks_the_reviewed_items(tmp_path: Path) -> None:
     text = "\n".join(notes)
     assert "抜けた問いの探索: した。" in text
     assert "割れた数: 個別に問う項目 0 件・仮決定 0 件。" in text
-    assert "仮決定から上げた数: 0 件。" in text
+    assert "条件に当たるとされた仮決定: 0 件" in text
     assert "抜けた問いから足した数: 0 件。" in text
     assert "評価役が見ていない仮決定: 0 件。" in text
 
@@ -2624,7 +2643,7 @@ def test_merge_v4_passes_raised_and_added_items(tmp_path: Path) -> None:
     assert [i.get("unevaluated") for i in items] == [None, None, "raised", "added"]
     assert items[2] == _late("raised", "迷った物（3）")
     text = "\n".join(notes)
-    assert "仮決定から上げた数: 1 件。" in text
+    assert "条件に当たるとされた仮決定: 1 件（個別に問う項目に上げた 1 件" in text
     assert "迷った物（3）（承認済みの決まりを逆にする。）" in text
     assert "抜けた問いから足した数: 1 件。" in text
     assert "消す時期（決めていない）→ 個別に問う項目" in text
@@ -2717,6 +2736,28 @@ def test_merge_v4_stops(
     with pytest.raises(decision_page.StageError, match=re.escape(expected)):
         _merge_v4(tmp_path, evaluation_v3(*reviews, missing=missing), *fixes)
     assert not (_place(tmp_path) / f"data_{PLACE}_1.json").exists()
+
+
+def test_merge_v4_passes_a_withdrawn_item(tmp_path: Path) -> None:
+    """条件に当たるとされた物は、個別に問う代わりに、取りやめて元の決まりに戻せる。"""
+    ev = evaluation_v3(_review("a", **_RAISE_A), _review("b", **_SPLIT_B))
+    merged, notes = _merge_v4(tmp_path, ev, _withdraw_a, _fix_split_b)
+    assert merged["withdrawn"]["items"][0]["title"] == "迷った物（3）"
+    assert "取りやめて承認済みの決まりのままにした 1 件" in "\n".join(notes)
+    page = decision_page.render(merged)
+    block = page[page.index("変えるのをやめ") : page.index("</details>")]
+    assert "迷った物（3）" in block
+    assert "<input" not in block
+
+
+def test_merge_v4_does_not_count_an_unrelated_withdrawn_item(tmp_path: Path) -> None:
+    def other(draft: Data) -> None:
+        _withdraw_a(draft)
+        draft["withdrawn"]["items"][0]["title"] = "渡していない物"
+
+    ev = evaluation_v3(_review("a", **_RAISE_A), _review("b", **_SPLIT_B))
+    with pytest.raises(decision_page.StageError, match="取りやめた物（withdrawn）は 0 件"):
+        _merge_v4(tmp_path, ev, other, _fix_split_b)
 
 
 def test_merge_v4_lists_every_mismatch(tmp_path: Path) -> None:
