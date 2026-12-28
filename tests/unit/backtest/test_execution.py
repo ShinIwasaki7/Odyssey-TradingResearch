@@ -220,10 +220,12 @@ def test_a_conflict_is_resolved_by_the_first_child_that_touches_one_side() -> No
 def test_the_hierarchy_checks_pass_for_a_complete_cover() -> None:
     """D06 §7.4 の検査1〜4: 被覆・価格基準・足境界・利用可能時刻。"""
     parent = _parent("151.300", "149.400")
-    results = hierarchy_checks(
-        ResolutionHierarchy(levels=(EXECUTION_SERIES, CHILD_SERIES)),
-        (parent,),
-        _children().bars_in,
+    results = tuple(
+        hierarchy_checks(
+            ResolutionHierarchy(levels=(EXECUTION_SERIES, CHILD_SERIES)),
+            (parent,),
+            _children().bars_in,
+        )
     )
 
     assert [result.check for result in results] == [
@@ -247,13 +249,12 @@ def test_a_gap_in_the_children_fails_the_coverage_check() -> None:
             )
         }
     )
-    results = hierarchy_checks(
+    coverage, *_ = hierarchy_checks(
         ResolutionHierarchy(levels=(EXECUTION_SERIES, CHILD_SERIES)),
         (_parent("151.300", "149.400"),),
         partial.bars_in,
     )
 
-    coverage = results[0]
     assert not coverage.passed
     assert coverage.coverage_gaps == (
         Interval(start=MOMENT + timedelta(minutes=5), end=MOMENT + timedelta(minutes=15)),
@@ -262,7 +263,9 @@ def test_a_gap_in_the_children_fails_the_coverage_check() -> None:
 
 def test_a_hierarchy_of_one_level_runs_no_child_checks() -> None:
     """D06 §7.4: 検査1〜4 は下位足が宣言されている場合にだけ走る。"""
-    assert hierarchy_checks(ResolutionHierarchy(levels=(EXECUTION_SERIES,)), (), None) == ()
+    parent = _parent("151.300", "149.400")
+    one_level = ResolutionHierarchy(levels=(EXECUTION_SERIES,))
+    assert not list(hierarchy_checks(one_level, (parent,), _children().bars_in))
 
 
 def test_a_gap_below_the_stop_is_detected() -> None:

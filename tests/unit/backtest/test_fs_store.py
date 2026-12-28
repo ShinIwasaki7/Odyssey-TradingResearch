@@ -13,6 +13,7 @@ JSON として書かれること、十進数が文字列列のまま保存され
 from __future__ import annotations
 
 import json
+from collections.abc import Sequence
 from dataclasses import replace
 from pathlib import Path
 
@@ -290,6 +291,40 @@ def test_an_empty_table_keeps_its_columns(tmp_path: Path) -> None:
     assert frame.height == 0
     assert list(frame.columns) == list(table_columns(TraceTable.FILLS))
     assert "cost_commission_amount" in frame.columns
+
+
+def _write_at_once(path: Path, table: TraceTable, rows: Sequence[object]) -> None:
+    """全部の行を一度に列へ開いて書く。"""
+    flattened = [{"run_id": "RUN", **flatten_row(row)} for row in rows]
+    kinds = table_column_kinds(table)
+    pl.DataFrame(
+        {name: [row[name] for row in flattened] for name in kinds},
+        schema={name: fs_store._dtype_of(kind) for name, kind in kinds.items()},
+    ).write_parquet(path)
+
+
+def test_a_large_table_has_the_same_bytes_as_one_written_at_once(tmp_path: Path) -> None:
+    """行は 5,000 行ずつ表へ移すが、書いたファイルは、全部の行を一度に移した物と 1 バイトも違わない
+    （D67 第3.2節の 2）。
+
+    受付の表は、文字列・整数・真偽・並びの列を全部持つ。注文の出来事の表は、小分けの表をつながずに
+    書くとバイト列が変わる大きさ（polars 1.44 では約 9 万行から）にして、つなぐことを見張る。
+    """
+    output = run_backtest(
+        signal_bars=signal_bars(), execution_bars=execution_bars(), run_interval=RUN_INTERVAL
+    )
+    tables = {
+        table: output.rows(table) * (size // len(output.rows(table)) + 1)
+        for table, size in ((TraceTable.RISK_ASSESSMENTS, 5_000), (TraceTable.ORDER_EVENTS, 95_000))
+    }
+    sink = FileSystemTraceSink(root=tmp_path, run_id="RUN")
+    for table, rows in tables.items():
+        sink.write(table, rows)
+        written = run_directory(tmp_path, "RUN") / f"{table.value}.parquet"
+        at_once = tmp_path / f"{table.value}.parquet"
+        _write_at_once(at_once, table, rows)
+        assert pl.scan_parquet(written).select(pl.len()).collect().item() == len(rows) > 5_000
+        assert written.read_bytes() == at_once.read_bytes(), table.value
 
 
 def test_the_declared_columns_match_the_real_rows(tmp_path: Path) -> None:

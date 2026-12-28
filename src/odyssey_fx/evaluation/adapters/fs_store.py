@@ -785,16 +785,28 @@ class FileSystemTraceSink:
             self._reserved = True
         directory = run_directory(self.root, self.run_id)
         run_id = str(self.run_id)
-        flattened = [{"run_id": run_id, **flatten_row(row)} for row in rows]
-        columns = _columns(flattened, table_columns(table))
         kinds = table_column_kinds(table)
-        frame = pl.DataFrame(
-            columns,
-            schema={name: _dtype_of(kinds.get(name, "string")) for name in columns},
-            strict=False,
-        )
+        # 全部の行を一度に列の辞書へ開くと、行そのものの数倍のメモリが要る（D67 第3.2節の 2）。
+        frames = []
+        for start in range(0, max(len(rows), 1), _TRACE_ROWS):  # 0 行の表も 1 回は通す
+            chunk = rows[start : start + _TRACE_ROWS]
+            columns = _columns(
+                [{"run_id": run_id, **flatten_row(row)} for row in chunk], table_columns(table)
+            )
+            frames.append(
+                pl.DataFrame(
+                    columns,
+                    schema={name: _dtype_of(kinds.get(name, "string")) for name in columns},
+                    strict=False,
+                )
+            )
+        # つながずに書くと、大きい表でファイルのバイト列が変わる。
+        frame = pl.concat(frames, how="diagonal", rechunk=True)
         frame.write_parquet(directory / f"{table.value}.parquet")
 
+
+#: 判断履歴の表を書くとき、一度に列へ開く行の数。
+_TRACE_ROWS: Final = 5_000
 
 #: 列の物理的な型（`backtest.trace.recorder` が宣言した名前から引く）。
 _DTYPES: Mapping[str, pl.DataType] = {
