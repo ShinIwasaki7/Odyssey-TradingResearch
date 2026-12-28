@@ -90,7 +90,7 @@ PAGE_FIELDS: Final = frozenset(
 )
 # 版 4 で足す最上位と page の欄（D66 第5.2節）。版 1〜3 に書けば「知らない欄」。
 TOP_FIELDS_V4: Final = TOP_FIELDS | frozenset({"applied", "withdrawn"})
-PAGE_FIELDS_V4: Final = PAGE_FIELDS | frozenset({"stage", "count", "over_reason"})
+PAGE_FIELDS_V4: Final = PAGE_FIELDS | frozenset({"stage", "count", "over_reason", "reverted"})
 STAGE_START: Final = "start"
 STAGE_MERGE: Final = "merge"
 STAGE_MIDWAY: Final = "midway"
@@ -219,6 +219,7 @@ class _Checker:
         self.v3 = False  # 版 3 か版 4（版 3 の検査を当てる）
         self.v4 = False
         self.stage: str | None = None  # 版 4 の page.stage（読めたときだけ）
+        self.reverted = False  # 版 4 の page.reverted（方針 §6.6 の「すぐ戻す条件」）
         self.unevaluated: set[str] = set()  # ページに出た unevaluated の値（検査 40）
 
     def add(self, message: str) -> None:
@@ -449,7 +450,8 @@ class _Checker:
             self._round(page)
 
     def _round(self, page: dict[str, Any]) -> None:
-        """版 4 の、いつの・何回目の確認か（D66 第5.2節の stage・count・over_reason）。"""
+        """版 4 の、いつの・何回目の確認か（D66 第5.2節の stage・count・over_reason・reverted）。"""
+        self.reverted = self.flag(page, "reverted", "page")
         stage = self.text(page, "stage", "page", required=True)
         if stage is not None and stage not in STAGES:
             self.add(f"page: stage は {' / '.join(STAGES)} のどれか（今は {_show(stage)}）")
@@ -586,6 +588,9 @@ class _Checker:
             self.add(f"{where}: conditions が無い（当たる条件の番号。方針 §6.1）")
             return
         value = item["conditions"]
+        if self.reverted and value == []:
+            # すぐ戻す条件が働いている間は、条件に当たらない物も個別に問う（方針 §6.6）。
+            return
         if not condition_numbers_ok(value) or not value or value != sorted(value):
             self.add(
                 f"{where}: conditions は当たる条件の番号（1〜{len(CONDITIONS)} の整数）を、"
@@ -1483,11 +1488,14 @@ def _render_heavy(
     )
 
 
+# 当たる条件の無い項目の札（page.reverted のページにだけ出る）。
+NO_CONDITION: Final = "当たる条件は無い（すべて個別に問う期間）"
+
+
 def _render_conditions(item: dict[str, Any]) -> str:
     """版 4: 当たる条件の短い名前の札（D66 第5.2節）。"""
-    pills = "".join(
-        f'<span class="pill cond">{esc(CONDITIONS[n])}</span>' for n in item["conditions"]
-    )
+    names = [CONDITIONS[n] for n in item["conditions"]] or [NO_CONDITION]
+    pills = "".join(f'<span class="pill cond">{esc(name)}</span>' for name in names)
     return f'<div class="conds"><span>個別に問う条件:</span>{pills}</div>'
 
 

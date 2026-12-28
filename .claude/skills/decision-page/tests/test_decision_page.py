@@ -2738,6 +2738,21 @@ def test_merge_v4_stops(
     assert not (_place(tmp_path) / f"data_{PLACE}_1.json").exists()
 
 
+def test_v4_items_without_a_condition_need_the_reverted_page() -> None:
+    """すぐ戻す条件が働いている間だけ、当たる条件の無い項目を個別に問える（方針 §6.6）。"""
+    data = draft_v4()
+    item = data["heavy_groups"][0]["items"][0]
+    item["conditions"] = []
+    assert any("conditions は当たる条件の番号" in e for e in decision_page.check(data))
+    data["page"]["reverted"] = True
+    assert decision_page.check(data) == []
+    assert decision_page.NO_CONDITION in decision_page.render(data)
+    item["conditions"] = [7]
+    assert any("conditions は当たる条件の番号" in e for e in decision_page.check(data))
+    data["page"]["reverted"] = "yes"
+    assert any("reverted は true か false" in e for e in decision_page.check(data))
+
+
 def test_merge_v4_passes_a_withdrawn_item(tmp_path: Path) -> None:
     """条件に当たるとされた物は、個別に問う代わりに、取りやめて元の決まりに戻せる。"""
     ev = evaluation_v3(_review("a", **_RAISE_A), _review("b", **_SPLIT_B))
