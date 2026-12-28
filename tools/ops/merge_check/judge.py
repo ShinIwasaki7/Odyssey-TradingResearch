@@ -215,12 +215,13 @@ def _reservation(entries: Sequence[Entry], now: datetime) -> Reservation | Probl
     return booked
 
 
-def _rounds(entries: Sequence[Entry]) -> list[IndependentReview]:
-    """独立レビューの巡ごとの分類を、巡を初めて書いた順に。
+def _serious(record: IndependentReview) -> int:
+    return record.p0 + record.p1
 
-    番号とコミットの両方が同じ記録は、同じ巡の書き直しとして、新しい方の中身を元の順の所で読む
-    （前の巡を後から書き直しても、後の巡の指摘は隠れない）。番号が同じでもコミットが違えば別の巡。
-    """
+
+def _rounds(entries: Sequence[Entry]) -> list[IndependentReview]:
+    """独立レビューの巡ごとの分類を、初めて書いた順に。番号とコミットの両方が同じ記録は、同じ巡の
+    書き直しとして、新しい方の中身を元の順の所で読む。"""
     found: dict[tuple[int, str], IndependentReview] = {}
     for entry in entries:
         if isinstance(entry.record, IndependentReview):
@@ -228,24 +229,37 @@ def _rounds(entries: Sequence[Entry]) -> list[IndependentReview]:
     return list(found.values())
 
 
-def _independent_problem(rounds: Sequence[IndependentReview]) -> Problem | None:
-    """独立レビューが、重大な指摘 0 件の巡で終わっていなければ、その理由。
+def _closing_round(rounds: Sequence[IndependentReview]) -> IndependentReview | None:
+    """独立レビューを終わらせた、重大な指摘 0 件の巡（いちばん後の物）。無ければ `None`。
 
-    読むのは最後の巡。別の巡で重大な指摘が出たのと同じコミットを見た 0 件は、直しを見ていない
-    （方針 §4.6 の規則5）。
+    重大な指摘が出た巡のどれと比べても、後に書かれ、番号が大きく、別のコミットを見ていなければ
+    ならない。前の巡の書き直しも、直す前の版への遅れた応答も、終わりの巡にならない（方針 §4.6 の
+    規則5）。記録の順と番号が食い違うときは、終わっていない側に倒す。
     """
-    *earlier, final = rounds
-    serious = final.p0 + final.p1
-    if serious:
-        return Problem(Row.OTHER, f"重大な指摘が {serious} 件ある")
-    if any(record.head == final.head and record.p0 + record.p1 > 0 for record in earlier):
-        return Problem(
-            Row.RECORD,
-            "0 件の巡が見たのは、前の巡で重大な指摘が出たのと同じコミットで、直しを見ていない"
-            "（直した版のレビューを通す。本文や範囲だけを直してコミットが同じなら、"
-            "そのことを添えて人間に問う）",
-        )
+    for place in range(len(rounds) - 1, -1, -1):
+        clean = rounds[place]
+        if not _serious(clean) and all(
+            other < place and record.round < clean.round and record.head != clean.head
+            for other, record in enumerate(rounds)
+            if _serious(record)
+        ):
+            return clean
     return None
+
+
+def _independent_problem(rounds: Sequence[IndependentReview]) -> Problem | None:
+    """独立レビューが、重大な指摘 0 件の巡で終わっていなければ、その理由（条件 4）。"""
+    if _closing_round(rounds) is not None:
+        return None
+    if _serious(rounds[-1]):
+        return Problem(Row.OTHER, f"重大な指摘が {_serious(rounds[-1])} 件ある")
+    found = "・".join(str(record.round) for record in rounds if _serious(record))
+    return Problem(
+        Row.RECORD,
+        f"重大な指摘が出た巡（第 {found} 巡）の後に、直した版を見た 0 件の巡が無い（巡の番号は"
+        " PR の通し番号で書く。レビューが済んでいて書き漏れたなら書く。済んでいないなら、先に直した版の"
+        "レビューを通す。本文や範囲だけを直してコミットが同じなら、そのことを添えて人間に問う）",
+    )
 
 
 def _review_problem(
@@ -258,10 +272,10 @@ def _review_problem(
 ) -> Problem | None:
     """そのレビューが終わっていなければ、その理由（条件 4・5）。
 
-    独立レビューは、最後の巡の重大な指摘が 0 件なら、見たコミットが最終の形と違ってもよい（その後の
-    直しでは依頼し直さない。方針 §4.6 の規則4）。設計適合レビューは、いちばん新しい記録が最終の形を
-    見ていて、見た仮置きの番号も `labels`（今の一覧。読めなければ
-    `None`）と同じでなければならない。番号が違うときの行が `other_list`。
+    独立レビューは、重大な指摘 0 件の巡で終わっていれば、見たコミットが最終の形と違ってもよい
+    （その後の直しでは依頼し直さない。方針 §4.6 の規則4）。設計適合レビューは、いちばん新しい
+    記録が最終の形を見ていて、見た仮置きの番号も `labels`（今の一覧。読めなければ `None`）と同じで
+    なければならない。番号が違うときの行が `other_list`。
     """
     row = Row.RECORD
     last = _latest(entries, kind)
@@ -291,11 +305,11 @@ def _review_problem(
 
 def _pushed_since(entries: Sequence[Entry], head: str) -> list[str]:
     """独立レビューの後に push があれば、司令塔が確かめること（道具は push の中身を読まない）。"""
-    rounds = _rounds(entries)
-    if not rounds or rounds[-1].head == head:
+    closing = _closing_round(_rounds(entries))
+    if closing is None or closing.head == head:
         return []
     return [
-        f"独立レビューが見たのは {rounds[-1].head}。次の 2 つを司令塔が確かめる: "
+        f"独立レビューが見たのは {closing.head}。次の 2 つを司令塔が確かめる: "
         "(1) それが、依頼した時の版への応答だった。(2) その後の push が直しだけで、範囲の変更と、"
         "人間の答えによる作り直しが無い。どちらかが違えば、独立レビューをやり直す"
     ]

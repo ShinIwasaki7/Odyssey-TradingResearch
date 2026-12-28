@@ -287,8 +287,14 @@ def _record(
         return Cancellation(args.at, reason), []
     head = _full_commit(github, args.pr, args.head)
     if args.command == "review":
-        lane = Lane(args.lane)
-        return IndependentReview(head, lane, args.round, args.p0, args.p1, args.p2), []
+        review = IndependentReview(head, Lane(args.lane), args.round, args.p0, args.p1, args.p2)
+        again = any(
+            isinstance(entry.record, IndependentReview)
+            and (entry.record.round, entry.record.head) == (review.round, review.head)
+            for entry in read_entries(github.comments(args.pr), github.login())
+        )
+        text = "同じ番号・同じコミットの記録があるので、その巡の書き直しとして読む"
+        return review, [f"{text}（新しい巡なら、次の番号で書く）"] if again else []
     labels = split_labels(args.provisional)
     if set(labels) != set(parse_provisional(pull.body).all):
         raise _Refused(

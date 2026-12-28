@@ -6,6 +6,7 @@ GitHub には触れない。応答はすべて作り物で、`gh` を呼ぶ所�
 
 from __future__ import annotations
 
+import itertools
 import json
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
@@ -15,6 +16,7 @@ from typing import Any
 import pytest
 
 from tools.ops.merge_check import cli
+from tools.ops.merge_check import judge as judge_module
 from tools.ops.merge_check.github import Pull, Unreadable
 from tools.ops.merge_check.judge import MainRule, Report, Row, Scene, judge
 from tools.ops.merge_check.records import (
@@ -22,8 +24,10 @@ from tools.ops.merge_check.records import (
     CancelReason,
     Comment,
     ConformanceReview,
+    Entry,
     FormatError,
     IndependentReview,
+    Kind,
     Lane,
     ProvisionalList,
     Record,
@@ -624,6 +628,57 @@ def test_a_reused_round_number_does_not_hide_a_finding_on_a_new_commit() -> None
     ]
     report = run(FakeGitHub(listed=listed), Scene.ORDINARY)
     assert (report.row, failed(report)) == (Row.OTHER, {4})
+
+
+def test_correcting_the_commit_of_an_earlier_round_does_not_hide_a_later_finding() -> None:
+    listed = [
+        comment(independent("c" * 40), hours(5)),
+        comment(independent(p1=1, number=2), hours(4)),
+        comment(independent(OLD), hours(3)),
+        comment(conformance(), hours(2)),
+    ]
+    report = run(FakeGitHub(listed=listed), Scene.ORDINARY)
+    assert (report.row, failed(report)) == (Row.RECORD, {4})
+
+
+def test_every_pass_has_a_clean_round_after_every_serious_one() -> None:
+    """記録を 4 つまで並べたすべての形で、通るのは、重大な指摘の巡のどれよりも後・番号も上・別の
+    コミットの 0 件の巡があるときだけ（同じ番号・同じコミットは、新しい方の中身を元の所で読む）。"""
+    choices = [(number, head, p1) for number in (1, 2, 3) for head in (OLD, HEAD) for p1 in (0, 1)]
+    passed = 0
+    for length in (1, 2, 3, 4):
+        for rows in itertools.product(choices, repeat=length):
+            last = {(number, head): p1 for number, head, p1 in rows}
+            order = list(dict.fromkeys((number, head) for number, head, _ in rows))
+            serious = [key for key in order if last[key]]
+            clean = [key for key in order if not last[key]]
+            expected = any(
+                all(
+                    order.index(bad) < order.index(good) and bad[0] < good[0] and bad[1] != good[1]
+                    for bad in serious
+                )
+                for good in clean
+            )
+            at = hours(1)
+            rounds = judge_module._rounds(
+                [
+                    Entry(at, at, Kind.INDEPENDENT, independent(head, p1=p1, number=number))
+                    for number, head, p1 in rows
+                ]
+            )
+            assert (judge_module._independent_problem(rounds) is None) is expected, rows
+            passed += expected
+    assert passed
+
+
+def test_writing_the_same_round_again_is_said(capsys: pytest.CaptureFixture[str]) -> None:
+    args = ["review", "--pr", str(NUMBER), "--head", HEAD, "--lane", "codex", "--round", "1"]
+    counts = ["--p0", "0", "--p1", "0", "--p2", "0"]
+    assert call(FakeGitHub(), *args, *counts) == 0
+    assert "書き直しとして読む" in capsys.readouterr().out
+    args[-1] = "2"
+    assert call(FakeGitHub(), *args, *counts) == 0
+    assert "書き直しとして読む" not in capsys.readouterr().out
 
 
 def test_rewriting_an_earlier_round_does_not_hide_a_later_finding() -> None:
