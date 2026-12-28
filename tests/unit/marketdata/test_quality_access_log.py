@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Sequence
 from dataclasses import replace
 from pathlib import Path
 
@@ -39,6 +40,7 @@ from odyssey_fx.marketdata.domain.quality_access import (
     QualityAccessLogFailure,
     QualityAccessNoViolation,
     QualityAccessResult,
+    QualityAccessRow,
     QualityAccessStart,
     QualityCheckKind,
     QualityLogAppendRefusal,
@@ -426,6 +428,77 @@ def test_the_store_refuses_a_sealed_partition_before_opening_any_file(tmp_path: 
 # --- 版管理の記録（監査 PR #76 の後からの記録。ADR-0035 第5項）---------------------------
 
 
+def _require_live_accesses(later: Sequence[QualityAccessRow]) -> None:
+    """監査の 2 行より後の行の確かめ（本物の記録の試験と、人工の行の試験の両方から呼ぶ）。
+
+    終了の行には、それより前に同じ閲覧の開始の行が要り、どちらも 1 つの閲覧に 1 行まで。終了の行の
+    無い開始の行は「結果不明」として残る記録なので通す（ADR-0035 第4項の 6。取り込みが強制終了
+    した走りの記録）。
+    """
+    starts: set[str] = set()
+    ends: set[str] = set()
+    for row in later:
+        # 判定の行と「違反でない」の行は記録の種別を持たないので、開始の行と終了の行だけを見る。
+        if not isinstance(row, QualityAccessStart | QualityAccessEnd):
+            continue
+        assert row.record_kind is QualityRecordKind.LIVE, "後から記録した行"
+        if isinstance(row, QualityAccessStart):
+            assert row.access_id not in starts, "開始の行の重なり"
+            starts.add(row.access_id)
+        else:
+            assert row.access_id in starts, "開始の行の無い終了の行"
+            assert row.access_id not in ends, "終了の行の重なり"
+            ends.add(row.access_id)
+
+
+@pytest.mark.parametrize(
+    "later",
+    [
+        pytest.param((), id="no-later-row"),
+        pytest.param((_start(), _end(), _start("a2"), _end("a2")), id="every-access-ended"),
+        pytest.param((_start(), _end(), _start("a2")), id="killed-run-at-the-tail"),
+        pytest.param((_start(), _start("a2"), _end("a2")), id="killed-run-then-a-retry"),
+        pytest.param(
+            (_start(), _end(), _judgment(), _start("a2"), _no_violation("a2")),
+            id="judged-rows-are-not-counted",
+        ),
+    ],
+)
+def test_later_rows_pass_with_or_without_an_end_row(
+    tmp_path: Path, later: tuple[QualityAccessRow, ...]
+) -> None:
+    # 記録だけの PR と同じに、監査の 2 行の後ろに足したファイルを読んでから確かめる。
+    audit = (
+        _start("audit", record_kind=QualityRecordKind.RETROACTIVE),
+        _end("audit", record_kind=QualityRecordKind.RETROACTIVE),
+    )
+    contents = read_quality_access_log_file(
+        _repo(tmp_path, *audit, *later) / QUALITY_ACCESS_LOG_PATH
+    )
+    assert isinstance(contents, QualityAccessLogContents)
+    assert contents.rows[2:] == later
+    _require_live_accesses(contents.rows[2:])
+
+
+@pytest.mark.parametrize(
+    ("later", "reason"),
+    [
+        ((_end(),), "開始の行の無い終了の行"),
+        ((_start(), _end("a2")), "開始の行の無い終了の行"),
+        ((_end(), _start()), "開始の行の無い終了の行"),
+        ((_no_violation(), _judgment(), _end()), "開始の行の無い終了の行"),
+        ((_start(), _start(row="other")), "開始の行の重なり"),
+        ((_start(), _end(), _end(row="other")), "終了の行の重なり"),
+        ((_start(record_kind=QualityRecordKind.RETROACTIVE),), "後から記録した行"),
+    ],
+)
+def test_later_rows_with_an_orphan_or_repeated_row_are_refused(
+    later: tuple[QualityAccessRow, ...], reason: str
+) -> None:
+    with pytest.raises(AssertionError, match=reason):
+        _require_live_accesses(later)
+
+
 def test_the_committed_log_begins_with_the_retroactive_audit_access() -> None:
     # 版管理の記録は追記専用（D01 §10.4）。先頭の 2 行は監査の後からの記録で、それより後は関所が
     # その場で書いた行（封印の取り込みの受入れなど。S5a の記録 PR から）だけ。
@@ -433,13 +506,7 @@ def test_the_committed_log_begins_with_the_retroactive_audit_access() -> None:
     assert isinstance(contents, QualityAccessLogContents)
     assert not contents.torn_tail
     start, end, *later = contents.rows
-    # 判定の行（ADR-0035 第3項）は記録の種別を持たないので、開始の行と終了の行だけを見る。
-    paired = [row for row in later if isinstance(row, QualityAccessStart | QualityAccessEnd)]
-    assert all(row.record_kind is QualityRecordKind.LIVE for row in paired)
-    later_starts = {row.access_id for row in paired if isinstance(row, QualityAccessStart)}
-    later_ends = {row.access_id for row in paired if isinstance(row, QualityAccessEnd)}
-    assert later_starts == later_ends
-    assert len(paired) == 2 * len(later_starts)
+    _require_live_accesses(later)
     assert isinstance(start, QualityAccessStart) and isinstance(end, QualityAccessEnd)
     assert start.access_id == end.access_id
     assert start.record_kind is end.record_kind is QualityRecordKind.RETROACTIVE
