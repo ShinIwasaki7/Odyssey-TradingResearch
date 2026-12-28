@@ -13,11 +13,13 @@
 
 読み取りの状態が変わるのは、期待される最新足が変わる時刻（足の終わり）、無記録の足の予定の
 公開時刻（公開記録があればその時刻）、作られた足が見えるようになる時刻だけなので、その時刻を
-順に評価する。
+順にたどる。準備不足でない間は、次の無記録の足が窓に入りうる時刻まで評価を飛ばす（飛ばしてよい
+理由は `_Reader.next_risk_at`。D65 第3.1節の 5）。
 """
 
 from __future__ import annotations
 
+from bisect import bisect_left
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import timedelta
@@ -51,6 +53,8 @@ class _State:
     culprits: tuple[UtcTime, ...]
     readable: bool
     base: UtcTime | None
+    #: 窓の一番古い足。基準の足か窓が決まらない時刻では `None`。
+    oldest: UtcTime | None
 
 
 class _Reader:
@@ -70,6 +74,11 @@ class _Reader:
         self.no_record = no_record
         self.published = published
         self.data_start = bars[0].bar_start
+        #: 無記録の足の（開始, 終わり）の列（古い順）。
+        self.no_record_spans = sorted(
+            ((start, end) for start in no_record if (end := self._end(start)) is not None),
+            key=lambda span: span[0].value,
+        )
 
     def _key(self, start: UtcTime) -> BarKey:
         return BarKey(series=self.schedule.series, bar_start=start)
@@ -121,8 +130,9 @@ class _Reader:
     def state(self, at: UtcTime) -> _State:
         base = self.schedule.expected_latest_bar_start(at)
         if base is None:
-            return _State(culprits=(), readable=False, base=None)
+            return _State(culprits=(), readable=False, base=None, oldest=None)
         wanted, before_data = self.needed(base)
+        oldest = wanted[-1] if wanted else None
         checked = wanted if self.spec.kind is ReadKind.LATEST else (base, *wanted)
         culprits = tuple(
             sorted(
@@ -137,11 +147,32 @@ class _Reader:
             )
         )
         if culprits or before_data or not wanted:
-            return _State(culprits=culprits, readable=False, base=base)
+            return _State(culprits=culprits, readable=False, base=base, oldest=oldest)
         readable = all(
             (visible := self.visible_at(start)) is not None and visible <= at for start in wanted
         )
-        return _State(culprits=(), readable=readable, base=base)
+        return _State(culprits=(), readable=readable, base=base, oldest=oldest)
+
+    def next_risk_at(self, state: _State) -> UtcTime | None:
+        """準備不足が次に始まりうる一番早い時刻（もう始まらなければ `None`）。
+
+        `state` は準備不足でない時刻の状態。その後の時刻に準備不足の理由になる無記録の足は、
+        次の 2 つを両方満たす。
+
+        - `state` の窓の一番古い足以後に始まる。時刻が進むと基準の足は新しい側にしか動かず、
+          窓は基準の足から決まった本数か経過時間だけさかのぼるので、窓の古い端も新しい側に
+          しか動かない。窓が決まらない時刻（`oldest` が `None`）では古い端が分からないので、
+          データの開始以後とだけ言える（`state` が、それより前の足を理由に数えない）。
+        - その時刻までに終わっている。基準の足は終わった足から選び、窓の足は基準の足以前。
+
+        だから、1 つ目を満たす無記録の足のうち一番古い物の終わりより前に、準備不足は始まらない。
+        """
+        first = bisect_left(
+            self.no_record_spans,
+            (self.data_start if state.oldest is None else state.oldest).value,
+            key=lambda span: span[0].value,
+        )
+        return self.no_record_spans[first][1] if first < len(self.no_record_spans) else None
 
 
 def _event_times(reader: _Reader, lo: UtcTime, hi: UtcTime) -> list[UtcTime]:
@@ -200,8 +231,7 @@ def read_resets(
         return ()
     reader = _Reader(schedule, spec, bars, no_record, published or {})
     data_end = max(
-        [bars[-1].bar_end]
-        + [end for start in no_record if (end := reader._end(start)) is not None],
+        [bars[-1].bar_end] + [end for _, end in reader.no_record_spans],
         key=lambda value: value.value,
     )
     last_moment = max(
@@ -222,7 +252,13 @@ def read_resets(
     out: list[ReadReset] = []
     first_seen: dict[UtcTime, UtcTime] = {}
     in_run = False
+    next_risk_at: UtcTime | None = lo
     for at in _chunked_events(reader, lo, last_moment):
+        if not in_run:
+            if next_risk_at is None or at > run_interval.end:
+                break  # この後に始まる準備不足は無いか、run の終わりより後なので行にならない。
+            if at < next_risk_at:
+                continue
         state = reader.state(at)
         if state.culprits:
             in_run = True
@@ -241,8 +277,8 @@ def read_resets(
                 )
             first_seen = {}
             in_run = False
-        if not in_run and at > run_interval.end:
-            break
+        if not in_run:
+            next_risk_at = reader.next_risk_at(state)
     for culprit, since in first_seen.items():
         out.append(
             ReadReset(

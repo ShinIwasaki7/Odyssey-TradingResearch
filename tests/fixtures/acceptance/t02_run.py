@@ -319,5 +319,9 @@ def evaluate_case(case: T02Case, root: Path) -> EvaluationReport:
     result = repository.read_result(output.result.run_id)
     assert isinstance(result, BacktestResult), result
     return EvaluateRun(evaluation_code_digest=CODE_DIGEST).evaluate(
-        result, repository, METRIC_SET_VERSION, market.calendar()
+        result,
+        repository.read_manifest(result.run_id),
+        repository,
+        METRIC_SET_VERSION,
+        market.calendar(),
     )

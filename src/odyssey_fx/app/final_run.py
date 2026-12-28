@@ -762,11 +762,11 @@ class RecordedFinalRunner:
             planned.config, planned.compiled
         )
         repository = FileSystemResultRepository(root=self._out_root)
+        manifest = repository.read_manifest(result.run_id)
         report = EvaluateRun(evaluation_code_digest=code).evaluate(
-            result, repository, record.manifest.metric_set_version, planned.calendar
+            result, manifest, repository, record.manifest.metric_set_version, planned.calendar
         )
         repository.write_evaluation(report, report.rows)
-        manifest = repository.read_manifest(result.run_id)
         if not isinstance(manifest, RunManifest):
             raise KernelValueError("the run manifest of the final-validation run cannot be read")
         summary = _summary(

@@ -8,13 +8,23 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from typing import Any
 
-from odyssey_fx.backtest.trace.result import RunStatus
+import pytest
+
+from odyssey_fx.backtest.trace.manifest import RunManifest
+from odyssey_fx.backtest.trace.result import BacktestResult, RunStatus
 from odyssey_fx.common.canonical import digest
 from odyssey_fx.common.ids import RunId
 from odyssey_fx.common.refs import ConfigDigest
+from odyssey_fx.evaluation.application.evaluate_run import EvaluationReport
 from odyssey_fx.evaluation.application.manifest import run_evaluation_id
-from odyssey_fx.evaluation.application.ports import EvaluationReadFailure, StoredEvaluation
+from odyssey_fx.evaluation.application.ports import (
+    EvaluationReadFailure,
+    ManifestReadFailure,
+    ResultReadFailure,
+    StoredEvaluation,
+)
 from odyssey_fx.evaluation.application.run_experiment import (
     ExperimentRefusal,
     RefusalKind,
@@ -23,7 +33,11 @@ from odyssey_fx.evaluation.application.run_experiment import (
 )
 from odyssey_fx.evaluation.domain.experiment import ExperimentOutcome, ExperimentStatus
 from odyssey_fx.evaluation.domain.research_policy import PolicyCheck
-from odyssey_fx.evaluation.domain.status import CheckOutcome, EvaluationStatus
+from odyssey_fx.evaluation.domain.status import (
+    CHECK_RUN_MANIFEST_READABLE,
+    CheckOutcome,
+    EvaluationStatus,
+)
 from tests.fixtures.evaluation import traces
 from tests.fixtures.evaluation.experiments import Workbench, make_manifest
 
@@ -201,6 +215,81 @@ def test_an_unreadable_run_manifest_after_the_run_is_not_counted_as_passed() -> 
         if item.check is PolicyCheck.RUN_MATCHES_PREREGISTRATION
     )
     assert p4.outcome is CheckOutcome.UNREADABLE
+
+
+@pytest.mark.parametrize("failure", [None, "manifest.json is broken"])
+def test_the_run_manifest_is_read_once_and_the_same_read_reaches_c11_and_p4(
+    failure: str | None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """run の直後に記録票を 1 回だけ読み、評価の C11 と検査 P4 に同じ値を渡す（D65 §3.2 の 7）。
+
+    2 回目からは違う答えを返す置き場にして、どちらかが読み直せば答えが変わるようにしてある。
+    """
+    bench = Workbench()
+    first = (
+        bench.run_manifest
+        if failure is None
+        else ManifestReadFailure(run_id=bench.run_manifest.run_id, detail=failure)
+    )
+    later = ManifestReadFailure(run_id=bench.run_manifest.run_id, detail="read again")
+    reads: list[RunId] = []
+
+    def read_manifest(run_id: RunId) -> RunManifest | ManifestReadFailure:
+        reads.append(run_id)
+        return first if len(reads) == 1 else later
+
+    evaluated: list[EvaluationReport] = []
+    write = bench.repository.write_evaluation
+
+    def write_evaluation(report: EvaluationReport, rows: Any) -> None:
+        evaluated.append(report)
+        write(report, rows)
+
+    monkeypatch.setattr(bench.repository, "read_manifest", read_manifest)
+    monkeypatch.setattr(bench.repository, "write_evaluation", write_evaluation)
+    outcome = bench.use_case.execute(bench.prepared(make_manifest()))
+
+    assert isinstance(outcome, ExperimentOutcome)
+    assert reads == [bench.run_manifest.run_id]
+    (report,) = evaluated
+    (c11,) = (item for item in report.checks if item.check == CHECK_RUN_MANIFEST_READABLE)
+    (p4,) = (
+        item
+        for item in outcome.outcome_checks
+        if item.check is PolicyCheck.RUN_MATCHES_PREREGISTRATION
+    )
+    if failure is None:
+        assert (c11.outcome, p4.outcome) == (CheckOutcome.PASSED, CheckOutcome.PASSED)
+        assert outcome.status is ExperimentStatus.COMPLETED
+    else:
+        assert (c11.outcome, p4.outcome) == (CheckOutcome.FAILED, CheckOutcome.UNREADABLE)
+        assert c11.observed == failure and failure in p4.observed
+        assert outcome.status is ExperimentStatus.FAILED_POST_RUN_CHECK
+
+
+def test_a_reused_run_is_not_read_again_after_the_check_that_found_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """再利用する run の記録票は、保存の前の確かめで読んだ値を使い回す（評価が無くても）。"""
+    bench = Workbench()
+    _completed(bench)
+    bench.repository.evaluations.clear()
+    reads: list[str] = []
+    read_manifest, read_result = bench.repository.read_manifest, bench.repository.read_result
+
+    def manifest(run_id: RunId) -> RunManifest | ManifestReadFailure:
+        reads.append("manifest")
+        return read_manifest(run_id)
+
+    def result(run_id: RunId) -> BacktestResult | ResultReadFailure:
+        reads.append("result")
+        return read_result(run_id)
+
+    monkeypatch.setattr(bench.repository, "read_manifest", manifest)
+    monkeypatch.setattr(bench.repository, "read_result", result)
+    outcome = _completed(bench)
+    assert outcome.run_reused is True
+    assert reads == ["manifest", "result"]
 
 
 def test_a_run_that_did_not_complete_still_completes_the_experiment() -> None:

@@ -3,7 +3,8 @@
 入力は4つである（D07 §4.1。Q1 決定の3つに、段階4 の Q8 決定で取引カレンダーを足した）。
 
 1. `BacktestResult`（引数）
-2. `RunManifest`（`ResultRepository.read_manifest`。読めなければ `ManifestReadFailure`）
+2. `RunManifest`（引数。呼び出し側が `ResultRepository.read_manifest` で 1 回だけ読んだ値。
+   読めなければ `ManifestReadFailure`。D65 §3.2 の 7）
 3. 判断履歴の9表（`ResultRepository.read_table`）
 4. 取引カレンダー（引数。run manifest の `calendar_ref` と一致することを C10 で確かめる）
 
@@ -148,6 +149,7 @@ __all__ = [
     "EvaluationReport",
     "calendar_ref_text",
     "equity_points",
+    "equity_points_with",
     "equity_series",
     "input_tables_for",
     "DiagnosticTradeFacts",
@@ -927,7 +929,7 @@ _TRADE_LINK_COLUMNS: Final[tuple[tuple[TraceTable, str], ...]] = (
 
 
 class EvaluateRun:
-    """`evaluate(result, repository, metric_set_version, calendar) -> EvaluationReport`（D07 §3）。
+    """`evaluate(result, manifest_read, repository, metric_set_version, calendar)`（D07 §3）。
 
     **具体クラス**である（D07 §3 v1.3、2026-09-22 の人間の決定）。評価を差し替える側は
     居らず（`app` が唯一の合成点）、実装は1つである。
@@ -952,22 +954,29 @@ class EvaluateRun:
     def evaluate(
         self,
         result: BacktestResult,
+        manifest_read: RunManifest | ManifestReadFailure,
         repository: ResultRepository,
         metric_set_version: int,
         calendar: TradingCalendar,
     ) -> EvaluationReport:
-        """判断履歴を読み、指標・集計・診断・整合検査・状態を作る（D07 §4〜§10）。"""
+        """判断履歴を読み、指標・集計・診断・整合検査・状態を作る（D07 §4〜§10）。
+
+        `manifest_read` は、呼び出し側が `repository.read_manifest(result.run_id)` で読んだ値で
+        ある。読めなかったこともそのまま渡す（整合検査 C11 の不合格として残す）。呼び出し側が
+        読むのは、同じ run の後の確かめ（検査 P4）にも同じ値を渡し、同じファイルを 2 度読まない
+        ためである（D65 §3.2 の 7）。**保存したファイルを読まずに、手元の run manifest を渡さない**
+        （書いたファイルが読めるかの検査が無くなる。D65 §3.3）。
+        """
         if not isinstance(result, BacktestResult):
             raise KernelValueError("EvaluateRun.evaluate requires a BacktestResult")
         if not isinstance(calendar, TradingCalendar):
             raise KernelValueError("EvaluateRun.evaluate requires a TradingCalendar (D07 §4.1)")
         metric_ids = metric_ids_of(metric_set_version)
-        read = repository.read_manifest(result.run_id)
-        if isinstance(read, ManifestReadFailure):
+        if isinstance(manifest_read, ManifestReadFailure):
             manifest: RunManifest | None = None
-            manifest_failure: ManifestReadFailure | None = read
-        elif isinstance(read, RunManifest):
-            manifest = read
+            manifest_failure: ManifestReadFailure | None = manifest_read
+        elif isinstance(manifest_read, RunManifest):
+            manifest = manifest_read
             manifest_failure = None
         else:
             raise KernelValueError(
@@ -2556,11 +2565,18 @@ def equity_points(
     read = repository.read_manifest(run_id)
     if not isinstance(read, RunManifest):
         return f"the run manifest of {run_id} cannot be read"
+    return equity_points_with(repository, run_id, read)
+
+
+def equity_points_with(
+    repository: ResultRepository, run_id: RunId, manifest: RunManifest
+) -> tuple[tuple[UtcTime, Decimal], ...] | str:
+    """`equity_points` と同じ。読み終えた run manifest を受け取る（D65 §3.2 の 8）。"""
     table = TraceTable.LEDGER_SNAPSHOTS
     rows = _Rows(repository.read_table(run_id, table, COLUMN_SPECS[table]), COLUMN_SPECS[table])
     if not rows.usable:
         return f"the ledger snapshots of {run_id} cannot be read"
-    phases = {phase.name: phase for phase in read.phases.ordered()}
+    phases = {phase.name: phase for phase in manifest.phases.ordered()}
     try:
         snapshots = _ordered_snapshots({table: rows}, phases)
     except (KernelValueError, KeyError, ValueError, TypeError) as exc:

@@ -112,7 +112,7 @@ def _evaluate(output: RunOutput, root: Path) -> EvaluationReport:
     result = repository.read_result(output.result.run_id)
     assert isinstance(result, BacktestResult), result
     report = EvaluateRun(evaluation_code_digest=_CODE).evaluate(
-        result, repository, METRIC_SET_VERSION, CALENDAR
+        result, repository.read_manifest(result.run_id), repository, METRIC_SET_VERSION, CALENDAR
     )
     repository.write_evaluation(report, report.rows)
     return report
@@ -293,7 +293,7 @@ def test_a_modelled_run_without_its_swap_table_is_not_evaluated_as_complete(
     result = repository.read_result(swap.manifest.run_id)
     assert isinstance(result, BacktestResult)
     report = EvaluateRun(evaluation_code_digest=_CODE).evaluate(
-        result, repository, METRIC_SET_VERSION, CALENDAR
+        result, repository.read_manifest(result.run_id), repository, METRIC_SET_VERSION, CALENDAR
     )
     assert report.status is EvaluationStatus.FAILED
     assert report.trades == ()
@@ -310,7 +310,7 @@ def test_a_swap_row_of_another_run_fails_the_run_id_check(tmp_path: Path) -> Non
     result = repository.read_result(swap.manifest.run_id)
     assert isinstance(result, BacktestResult)
     report = EvaluateRun(evaluation_code_digest=_CODE).evaluate(
-        result, repository, METRIC_SET_VERSION, CALENDAR
+        result, repository.read_manifest(result.run_id), repository, METRIC_SET_VERSION, CALENDAR
     )
     assert report.status is EvaluationStatus.FAILED
     (check,) = [item for item in report.checks if "f" * 64 in item.observed]
@@ -335,7 +335,11 @@ def test_a_result_and_manifest_that_disagree_on_swap_are_refused(tmp_path: Path)
     )
     with pytest.raises(KernelValueError, match="disagree on whether the run modelled swap"):
         EvaluateRun(evaluation_code_digest=_CODE).evaluate(
-            forged, repository, METRIC_SET_VERSION, CALENDAR
+            forged,
+            repository.read_manifest(forged.run_id),
+            repository,
+            METRIC_SET_VERSION,
+            CALENDAR,
         )
 
 

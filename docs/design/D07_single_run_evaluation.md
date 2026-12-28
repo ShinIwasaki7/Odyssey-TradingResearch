@@ -179,7 +179,7 @@ D01 §7.2 の一覧のうち、段階2で作るものと後続で作るものを
 | `EvaluationManifest` | `application.manifest` | レコード | `run_evaluation_id: RunEvaluationId` / `run_id: RunId` / `run_manifest_ref: ContentDigest` / `metric_set_version: int` / `evaluation_code_digest: CodeDigest`（Q5 で「持たせない」が選ばれた場合は項目ごと外す） / `run_code_digest: CodeDigest` / `run_status: RunStatus` / `run_failure_reason: Reason \| None` / `account_currency: CurrencyCode` / `swap_modeled: bool` / `status: EvaluationStatus` / `result_digest: ContentDigest` / `input_tables: tuple[TraceTable, ...]` / `fatal_failure_count: int` / `warning_failure_count: int` | §8.3・§9.2・§10.1 |
 | `EvaluationReport` | `application.evaluate_run` | レコード | `manifest: EvaluationManifest` / `status: EvaluationStatus` / `metrics: tuple[MetricRecord, ...]` / `categories: tuple[CategoryCount, ...]` / `trades: tuple[TradeRecord, ...]` / `fill_diagnostics: tuple[FillDiagnostic, ...]` / `checks: tuple[ConsistencyCheckResult, ...]` | §8.1・§10.1 |
 | `ResultRepository` | `application.ports` | Protocol | `read_manifest(run_id: RunId) -> RunManifest` / `read_table(run_id: RunId, table: TraceTable, columns: tuple[TraceColumnSpec, ...]) -> TableReadResult` / `write_evaluation(report: EvaluationReport, rows: Mapping[EvaluationTable, tuple[object, ...]]) -> None` | §4.3・§8.2 |
-| `EvaluateRun` | `application.evaluate_run` | 具体クラス（v1.3） | `evaluate(result: BacktestResult, repository: ResultRepository, metric_set_version: int) -> EvaluationReport`。構築時に評価コードのダイジェストを受け取る | §4.1 |
+| `EvaluateRun` | `application.evaluate_run` | 具体クラス（v1.3） | `evaluate(result: BacktestResult, repository: ResultRepository, metric_set_version: int) -> EvaluationReport`。構築時に評価コードのダイジェストを受け取る。**【2026-12-28 注記（D65 の PR 1）】** 引数に、読み終えた run manifest を足した（下の v2.0 の表の注記） | §4.1 |
 
 **`EvaluateRun` は `Protocol` ではなく具体クラスである**【確定】（v1.3、2026-09-22 の人間の決定）。評価を差し替える側が居らず（合成が唯一の結線点）、実装は1つだからである。D06 の実行の使用箇所（`RunBacktest`）と同じ形に揃えた。操作の名前と引数は上表の宣言どおりである。評価コードのダイジェストだけは構築時に受け取る。パッケージのソース内容を読むのは入出力であり、`application` は入出力を持たないためである（第9.2節）。
 
@@ -198,7 +198,7 @@ D01 §7.2 の一覧のうち、段階2で作るものと後続で作るものを
 | `ManifestReadFailure` | `application.ports` | レコード | `run_id: RunId` / `detail: str`（読めなかった理由。正規化エンコード文字列） | §10.1.1 |
 | `ResultRepository` | `application.ports` | Protocol | 段階2 の操作のうち `read_manifest(run_id: RunId) -> RunManifest \| ManifestReadFailure` に改める（ファイルが無い・壊れているときに例外にしない）。**`read_result(run_id: RunId) -> BacktestResult \| ResultReadFailure` を足す**（`runs/<run_id>/result.json` を読む。第4.1節の v2.0 段落） | §4.1・§10.1.1・§19.6 |
 | `ResultReadFailure` | `application.ports` | レコード | `run_id: RunId` / `detail: str`（読めなかった理由。正規化エンコード文字列）。`ManifestReadFailure` と同じ形 | §4.1 |
-| `EvaluateRun` | `application.evaluate_run` | 具体クラス | `evaluate(result: BacktestResult, repository: ResultRepository, metric_set_version: int, calendar: TradingCalendar) -> EvaluationReport`（Q8 決定）。カレンダーの渡し方は第4.1節 | §4.1・§5.5 |
+| `EvaluateRun` | `application.evaluate_run` | 具体クラス | `evaluate(result: BacktestResult, repository: ResultRepository, metric_set_version: int, calendar: TradingCalendar) -> EvaluationReport`（Q8 決定）。カレンダーの渡し方は第4.1節。**【2026-12-28 注記（D65 の PR 1）】** `result` の次に必須の引数 `manifest_read: RunManifest \| ManifestReadFailure` を足した。呼び出し側が `ResultRepository.read_manifest` で 1 回だけ読んだ値（読めなかったことも含む）を渡し、評価は run manifest を読まない（[D65](D65_backtest_speed_stage1.md) §3.2 の 7・仮置き 3） | §4.1・§5.5 |
 | `CheckOutcome` | `domain.status` | enum | `PASSED` / `FAILED` / `UNREADABLE`。整合検査と研究ポリシーの検査が共有する | §10.4・§20.3 |
 | `ExperimentStatus` | `domain.experiment` | enum | `COMPLETED` / `REJECTED_BY_POLICY` / `FAILED_POST_RUN_CHECK` | §19.4 |
 | `ResolvedFile` | `domain.experiment` | レコード | `role: str` / `text: str` / `sha256: str` | §19.2 |
@@ -276,7 +276,7 @@ D01 §7.2 の一覧のうち、段階2で作るものと後続で作るものを
 | # | 入力 | 渡し方 | 正本 |
 |---|---|---|---|
 | 1 | `BacktestResult` | 引数（`BacktestRunner` ポートの戻り値、または `ResultRepository` が読んだ値） | D06 §9.4 |
-| 2 | `RunManifest` | `ResultRepository.read_manifest(run_id)` | D06 §9.3 |
+| 2 | `RunManifest` | `ResultRepository.read_manifest(run_id)`。**【2026-12-28 注記（D65 の PR 1）】** 呼び出し側がこの操作で 1 回だけ読み、読んだ値か `ManifestReadFailure` を引数で渡す。`RunExperiment` は、同じ値を run の後の検査 P4（第20.3節）にも渡す（同じファイルを 2 度読まない）。手元の run manifest を、ファイルを読まずに渡すことはしない（書いたファイルが読めるかの検査 C11 を保つため。[D65](D65_backtest_speed_stage1.md) §3.2 の 7・§3.3）。検査 C11・P4 と、評価の結果・`result_digest` は変えていない | D06 §9.3 |
 | 3 | trace の9表 | `ResultRepository.read_table(...)`。読む表と列は第4.2節 | D06 §9.2 |
 
 - **評価は run を実行し直さない**【合意済み】全体計画 §5.5。単一 run の実行は `BacktestRunner` ポート（D01 §4）の仕事であり、本書の `evaluate` は実行済みの結果だけを受け取る。
@@ -1277,6 +1277,8 @@ complexity_limits:
 
 **`--repo-root`**【確定】（v2.4、2026-09-28 の人間の決定。実装 PR 3（PR #47）の仮置き 7）。手順2 の現在の環境の lock ダイジェストの算出には `uv.lock` の場所が要るので、`experiment reproduce` は `--repo-root`（既定は現在のディレクトリ）を受ける。読むのは `uv.lock` と git の状態だけで、設定ファイルは読まない（上の「別プロセス」の定義は変わらない）。**不採用**: インストール済みパッケージの位置から `uv.lock` を探す案（配布の形によって見つからない）。
 
+**【2026-12-28 注記】** MT5 経路の snapshot の run（D06 第18節）をやり直すときは、`--repo-root` の下から、承認済みの時刻の規則の表の一覧と、その一覧が指す表のファイルも読む（実行前の能力検査。D06 §18.9 の 3）。単一の実験の再現は前からこの動きで、探索の実験の再現は今のディレクトリの下を読んでいた（不具合。2026-12-28 に直した）。基点が `--repo-root` であることは、この一覧を読むほかのコマンド（`experiment run`（単一・探索の順番・並列）・`experiment screen`・`experiment review` など）でも同じである。最終検証のコマンドは、2024 年以降の表の別の一覧（`approved_time_rule_tables_sealed.yaml`。D03 §16.2.3）を、同じく `--repo-root` の下から読む（PR #653 の仮置き 1。2026-12-28、人間が一覧を見て「このまま」で確定）。上の【確定】の文の「読むのは `uv.lock` と git の状態だけ」は、MT5 経路の run ではこの注記のとおり読み替える。
+
 ### 21.2 再現の手順【提案】
 
 `odyssey-fx experiment reproduce --experiment-dir <runs/experiments/<id>/v<版>> --snapshots <基点> --out <別の出力の基点>` は次の順に行う。
@@ -1463,6 +1465,7 @@ complexity_limits:
 | v2.20（案） | スワップの計上の設計 [D29](D29_swap_accrual_design.md) の実装 PR 4（評価の側）: 第29節を新設（取引の記録の swap の 3 列、評価 manifest の swap の 2 項目と `swap_modeled` の検査の置き換え、表23 を読むこと、注記 `SWAP_ASSUMED_PERIOD`、画面・診断・レポートの表示、仮置き S4-1〜S4-6）。第5.5節・第7.2節・第7.3節・第8.3節に注記。計上しない run の評価は変えていない | 実装 PR `feat/swap-accrual-evaluation`（人間の merge で承認） |
 | 2026-12-03 の注記（版は上げない） | 研究ポリシー第 6 版の実装 PR 6-2（[D34](D34_research_policy_v6.md) §14 の改訂依頼）: 第29.7節の表の後に、`run` の画面の値の版の識別子（64 桁）と、探索の実験のレポートの診断のスワップの行を run ごとの印で出すこと（取引 0 件の行・混ざるときの注記）の注記を足した。計上しない run の画面・診断・評価は変えていない | 実装 PR 6-2（人間の merge で承認） |
 | 2026-12-19 の注記（版は上げない） | 比較の基準の設計 D45 の実装 A-3b（PR #513。D45 §17.2 の決定 A3b-3 = B）: 第18.2節の箇条の末尾に、実験設定の任意の項目 `baseline_definition` の行を注記で足した。表の他の行・規則・識別の入力の決まり（第19.2節）は変えていない。前からある任意の項目 `favored_regimes`・`swap_table` の行は別の小さい PR で足す | 実装 PR `feat/d45-a3b-prereg-baseline-version`（人間の merge で承認） |
+| 2026-12-28 の注記（版は上げない） | バックテストの高速化 第1段（[D65](D65_backtest_speed_stage1.md) §3.2 の 7・§9）の PR 1: 第3節の `EvaluateRun` の 2 つの行と第4.1節の入力 2 に、run manifest を呼び出し側が 1 回だけ読んで引数で渡すことの注記を足した。指標・整合検査・`result_digest`・書かれるファイルは変えていない | D65 の実装 PR 1（人間の merge で承認） |
 
 ## 28. 配布 tick 記録を再現するモデルでの単一 run の評価（v2.12 案。2026-10-17）
 

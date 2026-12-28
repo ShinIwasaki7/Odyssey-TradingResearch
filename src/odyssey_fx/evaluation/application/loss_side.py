@@ -35,6 +35,7 @@ from odyssey_fx.common.time import Interval, UtcTime
 from odyssey_fx.evaluation.application.evaluate_run import (
     SegmentTradeFacts,
     equity_points,
+    equity_points_with,
     segment_trade_facts,
 )
 from odyssey_fx.evaluation.application.ports import ResultRepository
@@ -207,7 +208,7 @@ def run_daily_returns(
     manifest = repository.read_manifest(run_id)
     if not isinstance(manifest, RunManifest):
         raise KernelValueError(f"the run manifest of {run_id} cannot be read (D24 §4)")
-    points = equity_points(repository, run_id)
+    points = equity_points_with(repository, run_id, manifest)
     if isinstance(points, str):
         raise KernelValueError(f"{points} (D24 §4)")
     return _returns_of(

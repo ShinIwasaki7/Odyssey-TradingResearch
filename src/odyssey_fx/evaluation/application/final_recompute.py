@@ -170,7 +170,7 @@ class _Research:
             if not isinstance(result, BacktestResult):
                 raise _Mismatch(f"{label}: the result of {run_id} cannot be read")
             report = self.evaluator.evaluate(
-                result, self.repository, self.manifest.metric_set_version, self.calendar
+                result, manifest, self.repository, self.manifest.metric_set_version, self.calendar
             )
             cached = _Evaluated(
                 result=result,

@@ -17,6 +17,9 @@
 from __future__ import annotations
 
 import json
+import random
+from collections import Counter
+from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -25,6 +28,8 @@ from typing import Any
 import pytest
 
 from odyssey_fx.app.cli import summary
+from odyssey_fx.backtest.domain.policies import RunConfig
+from odyssey_fx.backtest.trace.manifest import RunManifest
 from odyssey_fx.backtest.trace.result import BacktestResult, SpreadMaterialCounts
 from odyssey_fx.common.errors import KernelValueError
 from odyssey_fx.common.refs import CodeDigest, ContentDigest
@@ -41,8 +46,12 @@ from odyssey_fx.evaluation.adapters.report import (
     spread_material_note,
 )
 from odyssey_fx.evaluation.adapters.search_report import _spread_table_basis_lines
+from odyssey_fx.evaluation.application import run_experiment
 from odyssey_fx.evaluation.application.evaluate_run import EvaluateRun, EvaluationReport
 from odyssey_fx.evaluation.application.manifest import METRIC_SET_VERSION
+from odyssey_fx.evaluation.application.ports import ManifestReadFailure
+from odyssey_fx.evaluation.domain.experiment import SpreadTableMark
+from odyssey_fx.marketdata.domain.spread_table import SpreadTableRef
 from tests.fixtures.backtest.harness import CALENDAR, RunOutput
 from tests.unit.backtest.test_time_table_spread import _FIFTEEN, _REF, DECISION, _run, _table
 
@@ -58,7 +67,7 @@ def _evaluate(output: RunOutput, root: Path) -> EvaluationReport:
     result = repository.read_result(output.result.run_id)
     assert isinstance(result, BacktestResult), result
     report = EvaluateRun(evaluation_code_digest=_CODE).evaluate(
-        result, repository, METRIC_SET_VERSION, CALENDAR
+        result, repository.read_manifest(result.run_id), repository, METRIC_SET_VERSION, CALENDAR
     )
     repository.write_evaluation(report, report.rows)
     return report
@@ -202,7 +211,6 @@ def test_the_outcome_mark_is_written_only_for_a_table_version() -> None:
         experiment_outcome_from_payload,
         experiment_outcome_payload,
     )
-    from odyssey_fx.evaluation.domain.experiment import SpreadTableMark
     from tests.unit.evaluation.test_fs_store_roundtrip import _single_outcome
 
     plain = _single_outcome()
@@ -257,22 +265,95 @@ def test_the_run_writes_the_materials_only_when_it_read_the_table() -> None:
     assert unreadable.spread_table_materials is None
 
 
-def test_the_search_mark_sums_the_table_runs_of_the_version() -> None:
-    from odyssey_fx.evaluation.application.run_experiment import RunExperiment
+def _reference_mark(
+    results: Mapping[int, object], manifests: Mapping[int, object], units: Sequence[int]
+) -> SpreadTableMark | None:
+    """直す前の算法の写し（D65 の PR 1 より前の `RunExperiment._search_spread_mark`）。
 
+    版の終わりに、単位の run の結果と記録票を読み直して足す。`units` は単位ごとの run の番号。
+    """
+    total = 0
+    versions: set[str] = set()
+    for unit in units:
+        result = results[unit]
+        if not isinstance(result, BacktestResult) or result.spread_table_fill_count is None:
+            continue
+        total += result.spread_table_fill_count
+        manifest = manifests[unit]
+        if isinstance(manifest, RunManifest) and manifest.config.spread_table_ref is not None:
+            versions.add(manifest.config.spread_table_ref.version_id)
+    if not versions:
+        return None
+    if len(versions) != 1:
+        raise KernelValueError(f"used {len(versions)} spread table versions")
+    (version_id,) = versions
+    return SpreadTableMark(version_id=version_id, fill_count=total)
+
+
+def _carried_mark(
+    results: Mapping[int, BacktestResult], configs: Mapping[int, RunConfig], units: Sequence[int]
+) -> SpreadTableMark | None:
+    """今の算法: 単位が終わるたびに持ち回った件数と表の版から作る（ファイルは読まない）。"""
+    uses = [run_experiment._spread_table_use(results[unit], configs[unit]) for unit in units]
+    return run_experiment._search_spread_mark([use for use in uses if use is not None])
+
+
+def test_the_search_mark_equals_the_mark_read_back_from_every_file() -> None:
+    """結末記録の印は、版の終わりに全部のファイルを読み直して数えた印と同じ（D65 §3.2 の 6）。
+
+    固定の幅の run・件数 0 の run・2 つの表の版の混在・同じ run を共有する単位を、乱数で混ぜた
+    500 通りで比べる（ファイルはすべて読める場合。読めない場合は下の試験）。
+    """
     exit_at = DECISION + 2 * _FIFTEEN
-    outputs = [_run(_table(), take_profit_at=exit_at), _run(None, take_profit_at=exit_at)]
-    by_id = {output.result.run_id: output for output in outputs}
-    repository = SimpleNamespace(
-        read_result=lambda run_id: by_id[run_id].result,
-        read_manifest=lambda run_id: by_id[run_id].manifest,
-    )
-    use_case: Any = SimpleNamespace(_repository=repository)
-    records: list[Any] = [SimpleNamespace(run_id=output.result.run_id) for output in outputs]
-    mark = RunExperiment._search_spread_mark(use_case, [records[0], records[0], records[1]])
-    assert mark is not None
-    assert (mark.version_id, mark.fill_count) == (_REF.version_id, 2)
-    assert RunExperiment._search_spread_mark(use_case, [records[1]]) is None
+    table, fixed = _run(_table(), take_profit_at=exit_at), _run(None, take_profit_at=exit_at)
+    second = SpreadTableRef(version_id="c" * 64, research_part_digest="d" * 64)
+    other = _run(_table(ref=second), take_profit_at=exit_at)
+    kinds: dict[str, RunOutput] = {"fixed": fixed, "table": table, "other": other}
+    seen: Counter[str] = Counter()
+    draw = random.Random(65)
+    for _ in range(500):
+        chosen = draw.choices(tuple(kinds), weights=(4, 10, draw.choice((0, 1))), k=6)
+        results = {
+            run: kinds[kind].result
+            if kind == "fixed"
+            else replace(kinds[kind].result, spread_table_fill_count=draw.randrange(4))
+            for run, kind in enumerate(chosen)
+        }
+        manifests = {run: kinds[kind].manifest for run, kind in enumerate(chosen)}
+        configs = {run: manifest.config for run, manifest in manifests.items()}
+        units = [draw.randrange(len(chosen)) for _ in range(draw.randrange(12))]
+        try:
+            expected = _reference_mark(results, manifests, units)
+        except KernelValueError:
+            with pytest.raises(KernelValueError, match="used 2 spread table versions"):
+                _carried_mark(results, configs, units)
+            seen["mixed"] += 1
+            continue
+        assert _carried_mark(results, configs, units) == expected
+        seen["none" if expected is None else "mark"] += 1
+    assert min(seen[name] for name in ("mixed", "none", "mark")) >= 20, seen
+
+
+def test_the_search_mark_counts_a_shared_run_once_per_unit() -> None:
+    """同じ run を共有する 2 つの単位の件数は 2 度数える（手で数えた値）。"""
+    use = run_experiment._SpreadTableUse(fill_count=3, version_id=_REF.version_id)
+    mark = run_experiment._search_spread_mark([use, use])
+    assert mark == SpreadTableMark(version_id=_REF.version_id, fill_count=6)
+    assert run_experiment._search_spread_mark([]) is None
+
+
+def test_the_search_mark_does_not_need_a_readable_manifest() -> None:
+    """書いた記録票が 1 つも読めなくても、件数と表の版は残る（D65 §3.2 の 6）。
+
+    件数は手元の結果から、表の版は run に渡した設定から取る。前の算法は、表の版を記録票から
+    読み直していたので、印ごと消えた。
+    """
+    table = _run(_table(), take_profit_at=DECISION + 2 * _FIFTEEN)
+    results = {0: replace(table.result, spread_table_fill_count=2)}
+    broken = {0: ManifestReadFailure(run_id=table.result.run_id, detail="broken")}
+    assert _reference_mark(results, broken, [0]) is None
+    mark = _carried_mark(results, {0: table.manifest.config}, [0])
+    assert mark == SpreadTableMark(version_id=_REF.version_id, fill_count=2)
 
 
 def _write_evaluation(root: Path, seed: str, payload: dict[str, object]) -> SimpleNamespace:

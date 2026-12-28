@@ -1816,19 +1816,22 @@ class FileSystemResultRepository:
         `table_present=False`、要求した列のうち表に無いものは `missing_columns` に入れ、
         `rows` は空にする。読み出しの時点では例外にしない（評価は「なぜ評価できなかったか」を
         残すのが仕事であり、ここで落ちると理由が残らない）。
+
+        開くのは要求した列だけで、**要求しない列の破損には気づかない**（D65 §3.2 の 9）。
         """
         names = tuple(spec.column for spec in columns)
         kinds = tuple(spec.value_kind for spec in columns)
         path = run_directory(self.root, run_id) / f"{table.value}.parquet"
         if not path.is_file():
             return TableReadResult(table=table, table_present=False)
-        frame = pl.read_parquet(path)
-        missing = tuple(name for name in names if name not in frame.columns)
+        written = pl.read_parquet_schema(path)
+        # 足りない列があっても、要求した列のうちある物は開く（壊れていれば読取りの例外が先に出る）。
+        frame = pl.read_parquet(path, columns=[name for name in names if name in written])
+        missing = tuple(name for name in names if name not in written)
         if missing:
             return TableReadResult(table=table, table_present=True, missing_columns=missing)
-        selected = frame.select(list(names))
         rows: list[tuple[str | None, ...]] = []
-        for record in selected.iter_rows():
+        for record in frame.select(list(names)).iter_rows():
             rows.append(
                 tuple(
                     _list_column(value)

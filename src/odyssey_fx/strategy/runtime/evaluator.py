@@ -164,6 +164,7 @@ from odyssey_fx.strategy.runtime.ports import (
     AdmissionNotice,
     HistoryWindowView,
     MarketDataView,
+    MissingInputView,
     OutputSink,
     PublicationBatch,
     ResolvedBarsWindow,
@@ -255,6 +256,15 @@ _Target = OpportunityId | PositionId | None
 #: 分けるのは、確認の追い越しが「同じ機会に新しい対象足の要求を作る」ことだからである
 #: （D05 §7.7）。別の機会の要求が押しのける側になると、追い越しの連鎖が機会をまたいでしまう。
 _LatestRequests = Mapping[tuple[str, SeriesId, _Target], tuple[BarKey, RequestId]]
+
+#: 1回の評価の中で読んだ市場データの履歴窓（D65 §3.5「同じ窓を 1 回だけ読む形」）。
+#:
+#: 鍵は「同じ窓」を決める4つ、系列・窓（種類と長さ）・末尾から除く本数・基準の足の開始時刻で
+#: ある。基準の足は待機から再開した評価が固定した足で、固定した足が無ければ `None`。固定した
+#: 足から読む窓と、期待される最新足から読む窓は、同じ窓とみなさない。
+_WindowReads = dict[
+    tuple[SeriesId, HistoryWindowView, int, UtcTime | None], tuple[Bar, ...] | MissingInputView
+]
 
 
 @dataclass(frozen=True, slots=True)
@@ -1741,15 +1751,21 @@ class _StepRun:
         delivered: Mapping[str, tuple[OutputRecord[object], ...]],
         resumed: WaitingRequest | None,
     ) -> _Resolution:
-        """入力を解決する（D05 §6.3）。待機から再開した評価は固定した足で読み直す（§6.8）。"""
+        """入力を解決する（D05 §6.3）。待機から再開した評価は固定した足で読み直す（§6.8）。
+
+        高値・安値・終値のように同じ窓の別の項目を読む入力が並ぶので、読んだ窓をこの呼び出しの
+        間だけ `reads` に持ち、2つ目からは読み直さない。呼び出しが終われば捨てるので、古い足が
+        次の評価に混ざる道は無い（D65 §3.5）。
+        """
         resolution = _Resolution()
+        reads: _WindowReads = {}
         for input_name, plan in component.input_plans.items():
             read_spec = plan.read_spec
             pinned = None if resumed is None else resumed.pinned_bars.get(input_name)
             if isinstance(read_spec, LatestAvailable):
                 self._resolve_latest(plan, read_spec, pinned, resolution)
             elif isinstance(read_spec, HistoryWindow):
-                self._resolve_history(plan, read_spec, request, pinned, resolution)
+                self._resolve_history(plan, read_spec, request, pinned, reads, resolution)
             elif isinstance(read_spec, DeliveredEvent):
                 self._resolve_delivered(plan, delivered, resumed, resolution)
             elif isinstance(read_spec, CurrentContext):
@@ -1844,6 +1860,7 @@ class _StepRun:
         read_spec: HistoryWindow,
         request: EvaluationRequest,
         pinned: BarKey | None,
+        reads: _WindowReads,
         resolution: _Resolution,
     ) -> None:
         name = plan.input_name
@@ -1856,22 +1873,13 @@ class _StepRun:
                     resolution, name, index, source, MissingInputReason.INPUT_MISSING_OR_INVALID
                 )
                 continue
-            window = _history_window_view(plan.resolved_window, name)
-            if pinned is not None:
-                bars = self._market_data.history_ending_at(
-                    source.series,
-                    window,
-                    pinned.bar_start,
-                    self._now,
-                    end_offset_bars=read_spec.exclude_latest_bars,
-                )
-            else:
-                bars = self._market_data.history(
-                    source.series,
-                    window,
-                    self._now,
-                    end_offset_bars=read_spec.exclude_latest_bars,
-                )
+            bars = self._read_window(
+                source.series,
+                _history_window_view(plan.resolved_window, name),
+                read_spec.exclude_latest_bars,
+                None if pinned is None else pinned.bar_start,
+                reads,
+            )
             if not isinstance(bars, tuple):
                 self._miss(resolution, name, index, source, _missing_reason(bars))
                 continue
@@ -1883,6 +1891,27 @@ class _StepRun:
                 self._miss(resolution, name, index, source, MissingInputReason.MAX_AGE_EXCEEDED)
                 continue
             self._add(resolution, name, index, ValueWindow(samples=samples))
+
+    def _read_window(
+        self,
+        series: SeriesId,
+        window: HistoryWindowView,
+        end_offset_bars: int,
+        base_bar_start: UtcTime | None,
+        reads: _WindowReads,
+    ) -> tuple[Bar, ...] | MissingInputView:
+        """市場データの履歴窓を読む。この評価でもう読んだ窓なら、読んだ物（欠損も）を返す。"""
+        key = (series, window, end_offset_bars, base_bar_start)
+        if key not in reads:
+            if base_bar_start is not None:
+                reads[key] = self._market_data.history_ending_at(
+                    series, window, base_bar_start, self._now, end_offset_bars=end_offset_bars
+                )
+            else:
+                reads[key] = self._market_data.history(
+                    series, window, self._now, end_offset_bars=end_offset_bars
+                )
+        return reads[key]
 
     def _resolve_output_history(
         self,
