@@ -13,12 +13,12 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable, Mapping
 from datetime import date
-from decimal import Decimal
+from decimal import Decimal, localcontext
 from fractions import Fraction
 from typing import Final
 
 from odyssey_fx.common.errors import KernelValueError
-from odyssey_fx.common.money import decimal_from_int
+from odyssey_fx.common.money import decimal_from_int, kernel_context
 from odyssey_fx.common.trading_slot import TradingSlot, kind_of
 from odyssey_fx.marketdata.domain.errors import SealedSpreadStop
 from odyssey_fx.marketdata.domain.spread_sealed import SERIES_COLUMNS
@@ -77,5 +77,10 @@ def cell_values(
 
 
 def _rounded(value: Fraction, digits: int) -> Decimal:
-    """小数 `digits` 桁に偶数丸めする（文脈に頼らない整数の計算。研究期間の表の道具と同じ）。"""
-    return decimal_from_int(round(value * Fraction(10) ** digits)).scaleb(-digits)
+    """小数 `digits` 桁に偶数丸めする（整数の計算。研究期間の表の道具と同じ）。
+
+    `scaleb` は呼び出し元の Decimal の文脈の精度で丸め直すので、固定の文脈の中で行う（D02 §4.1）。
+    """
+    scaled = decimal_from_int(round(value * Fraction(10) ** digits))
+    with localcontext(kernel_context()):
+        return scaled.scaleb(-digits)

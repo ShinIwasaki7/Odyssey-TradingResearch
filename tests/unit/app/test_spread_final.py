@@ -8,8 +8,8 @@ from __future__ import annotations
 import json
 import shutil
 from collections.abc import Callable
-from datetime import datetime, timedelta
-from decimal import Decimal
+from datetime import date, datetime, timedelta
+from decimal import ROUND_UP, Context, Decimal, localcontext
 from fractions import Fraction
 from pathlib import Path
 
@@ -32,6 +32,7 @@ from odyssey_fx.app.spread_final import (
 from odyssey_fx.common.symbol import Symbol
 from odyssey_fx.common.time import UtcTime
 from odyssey_fx.common.timeframe import TimeframeRef
+from odyssey_fx.common.trading_slot import TradingSlot
 from odyssey_fx.evaluation.domain.final_validation import FinalReason
 from odyssey_fx.marketdata.adapters.spread_final_store import (
     SpreadWeekKey,
@@ -469,6 +470,20 @@ def test_the_granted_weeks_give_the_values_of_the_research_tool(
         for cell, values in expected.items()
     }
     assert spread_sealed_series.TABLE_EXTRA_DIGITS == research_tool.VALUE_EXTRA_DIGITS
+
+
+def test_the_values_do_not_depend_on_the_decimal_context_of_the_caller() -> None:
+    """呼び出し元の Decimal の精度を下げても、丸め方を変えても、同じ値になる（人工の値）。"""
+    rows = {TradingSlot(date(2030, 1, 7), 3): Fraction(3123456, 100000000)}
+
+    def values() -> dict[tuple[str, int], Decimal]:
+        return spread_sealed_series.cell_values([rows], kind_set="5", point=POINT)
+
+    expected = {("mon", 3): Decimal("0.0312346")}
+    assert values() == expected
+    for context in (Context(prec=3), Context(prec=1, rounding=ROUND_UP)):
+        with localcontext(context):
+            assert values() == expected
 
 
 def test_each_period_uses_its_own_part_of_the_table(case: _Case) -> None:
