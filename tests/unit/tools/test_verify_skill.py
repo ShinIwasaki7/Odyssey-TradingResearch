@@ -64,6 +64,14 @@ def test_all_four_static_checks_are_run() -> None:
         assert f" uv run {command} &" in skill
 
 
+def test_every_command_block_sets_its_output_folder() -> None:
+    # 別々の呼び出しで打つので、`$O` を使う命令のまとまりは、その中で `O` を決める。
+    blocks = re.findall(r"^```\n(.*?)^```", _skill(), re.DOTALL | re.MULTILINE)
+    using = [block for block in blocks if "$O" in block]
+    assert len(using) == 2
+    assert all(block.startswith("O=<O>") for block in using)
+
+
 def test_files_the_skill_points_to_exist() -> None:
     skill = _skill()
     for path in (

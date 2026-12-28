@@ -16,7 +16,7 @@ description: Use this skill in Odyssey-TradingResearch before committing a chang
 
 ## 2. 変えた所のテストを選ぶ
 
-変えたファイル（`git diff --name-only origin/main` と `git status --short`）ごとに、次を合わせる。
+変えたファイル（`git diff --name-only origin/main...HEAD` と、まだコミットしていない `git status --short`）ごとに、次を合わせる（決まりの正本は方針 §4）。
 
 - 足した・直したテストのファイル。
 - 変えたモジュールを読み込むテスト。名前で探す。`--include` は引用符で囲む（zsh は囲まないと落ちる）:
@@ -29,7 +29,7 @@ description: Use this skill in Odyssey-TradingResearch before committing a chang
 - 変えたモジュールと同じ名前のフォルダの単体テスト。
 - 文書・Skill・作業役の定義・設定を変えたら、そのファイルの名前で同じように探す（文面を確かめるテストがある）。
 
-1 つも見つからなければ、間接に届くテストを道具に聞く。数が多ければ、変えた所の振る舞いを直接見る物だけを選ぶ:
+1 つも見つからなければ、間接に届くテストを道具に聞き、その中から、変えた所の振る舞いを見る物を選ぶ:
 
 ```
 uv run python -c "import sys; from pathlib import Path; from tools.ci.reach import ReachGraph as G; p = sys.argv[1]; print(*sorted(G(Path.cwd(), [p]).tests_reaching(p)), sep='\n')" <変えたファイル>
@@ -54,6 +54,7 @@ run guard2 uv run pytest -q tests/integration/app/test_search_artifact_identity.
 wait
 ```
 
+- 変えた所のテストが 0 件なら、`run changed` の行を消す（ファイルを渡さない `pytest` は、全部のテストを走らせてしまう）。
 - 全部で約 1 分半（2026-12-28 の実測）。mypy だけは、控えの無い 1 回目に数分かかることがある。
 - 落ちたら `$O/<名前>.txt` を読み、直してから、落ちた物と変えた所のテストだけをやり直す。
 - 変えていない所が落ちたら、直す前に main の CI の結果（`gh run list --branch main --workflow CI --limit 3`）を見る。
@@ -67,11 +68,13 @@ wait
 |---|---|
 | 研究の画面（`tools/viewer/`・`tools/cards/`） | 下の命令で、架空のデータの画面を作って画像を見る。見比べる見本は `docs/design/D43_mockup/` |
 | 確認ページ（Skill `decision-page` の道具・ひな形） | `examples/` のデータを `<O>` に組み立てて画像を見る |
-| コマンド・道具 | 変えた命令を、`<O>` に置いた架空の材料で 1 回打ち、終了コードと出力を見る。誤った入力も 1 つ試す |
+| コマンド・道具（手元で完結する物） | 変えた命令を、`<O>` に置いた架空の材料で 1 回打ち、終了コードと出力を見る。誤った入力も 1 つ試す |
+| 外に出る道具（GitHub への書き込み・merge・ネットからの取得・`claude` の起動） | **打たない**。偽物の返事を使うテストで確かめる |
 | 研究の実行器・AWS・launchd | **動かさない**。`tests/fixtures/research_runner.py` を使うテストだけで確かめる |
 | 計算（`src/`） | 変えた所のテストで、期待の値を手で計算できる小さな例を見る |
 
 ```
+O=<O>
 uv run python -m tools.viewer.demo_screens --out "$O/screens"
 perl -e 'alarm 40; exec @ARGV' "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" \
   --headless=new --disable-gpu --no-first-run --hide-scrollbars --user-data-dir="$O/chrome" \
