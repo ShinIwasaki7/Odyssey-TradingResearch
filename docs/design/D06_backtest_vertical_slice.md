@@ -125,6 +125,8 @@ D01 §7.2 の一覧のうち、段階2で作るものと作らないものを分
 
 D01 §7.2 の一覧をそのまま使い、モジュールの追加・分割はしない。段階2で中身が最小になるモジュール（`conversion.py` は換算率1の恒等換算だけ、`spread.py` は固定 spread だけ）も、置き場所を先に決めておく方が、段階3で式を足すときに層をまたぐ移動が起きない。
 
+**【2026-12-28 注記（D65 の PR 3）】** `trace` に `hierarchy_summary.py`（階層の検査の全件を、件数と照合値に畳む）を足した（D65 第4.6節）。
+
 ## 3. 本書が定義する型の一覧【提案】
 
 本文に出る型名を、区分（enum / `kind` タグ付き union / レコード / `Protocol` / 定数）とフィールドまで一覧する。**この表にない型名を本文で使わない**。節を足すときは必ずこの表も更新する。D02・D03・D04・D05 が定義した型はそのまま使い、ここには載せない。上位設計書 §4.7.15 が既にフィールドを確定した `OrderRequest` / `AcceptedOrder` / `FillRecord` / `RiskReservation` の4型は、**本書が埋める補助型だけ**をここに載せる。
@@ -186,7 +188,7 @@ D01 §7.2 の一覧をそのまま使い、モジュールの追加・分割は�
 | `FinalSummaries` | `trace.result` | レコード | `realized: Money` / `equity_with_mtm: Money` / `hypothetical_closed: Money` / `cost_breakdown: Mapping[CostKind, Money]` | §10.3 |
 | `RunStatus` | `trace.result` | enum | `COMPLETED` / `FAILED_DATA_ERROR` / `FAILED_CAPABILITY` | §9.4・§10.4 |
 | `HierarchyCheckResult` | `domain.policies` | レコード | `check: str` / `passed: bool` / `parent_series: SeriesId` / `child_series: SeriesId \| None` / `parent_bar: BarKey \| None` / `child_bar: BarKey \| None` / `expected_interval: Interval \| None` / `child_intervals: tuple[Interval, ...]` / `coverage_gaps: tuple[Interval, ...]` / `coverage_overlaps: tuple[Interval, ...]` / `expected_boundary: UtcTime \| None` / `observed_boundary: UtcTime \| None` / `expected_basis: PriceBasis \| None` / `observed_basis: PriceBasis \| None` / `expected_available_at: UtcTime \| None` / `observed_available_at: UtcTime \| None` | §7.4 |
-| `DataCapabilityReport` | `trace.manifest` | レコード | `compiled_match: bool` / `integrity: IntegrityReport` / `hierarchy_checks: tuple[HierarchyCheckResult, ...]` / `runnable: bool` / `reason: Reason \| None`。**【2026-12-28 注記（D65 の PR 3）】** `hierarchy_checks` は、件数と照合値 `hierarchy_summary: HierarchySummary`（`trace.hierarchy_summary`）と、不合格の記録 `hierarchy_failures: tuple[HierarchyCheckResult, ...]` に替えた（D65 第4.6節） | §7.5・§10.5 |
+| `DataCapabilityReport` | `trace.manifest` | レコード | `compiled_match: bool` / `integrity: IntegrityReport` / `hierarchy_checks: tuple[HierarchyCheckResult, ...]` / `runnable: bool` / `reason: Reason \| None`。**【2026-12-28 注記（D65 の PR 3）】** `hierarchy_checks` は、件数と照合値 `hierarchy_summary: HierarchySummary` と、不合格の記録 `hierarchy_failures: tuple[HierarchyCheckResult, ...]` に替えた（D65 第4.6節）。`trace.hierarchy_summary` に置いた型は 3 つ: `HierarchySummary`（`levels: tuple[HierarchyLevelSummary, ...]` / `digest: ContentDigest`）、`HierarchyLevelSummary`（足の組 1 つ。`parent_series: str` / `child_series: str` / `checks: tuple[HierarchyCheckCount, ...]` / `parent_bars: int` / `first_parent_bar: str` / `last_parent_bar: str` / `child_bars: int`）、`HierarchyCheckCount`（検査の種類 1 つ。`check: str` / `count: int` / `passed: int`） | §7.5・§10.5 |
 | `RunManifest` | `trace.manifest` | レコード | 第9.3節の項目 | §9.3 |
 | `BacktestResult` | `trace.result` | レコード | 第9.4節の項目 | §9.4 |
 | `TraceSink` | `application.ports` | Protocol | `write(table: TraceTable, rows: tuple[object, ...]) -> None` | §9.1 |

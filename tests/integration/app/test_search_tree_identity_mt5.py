@@ -17,7 +17,7 @@
 
 **比べないファイル**: バックテストごとの記録票 `runs/<run_id>/manifest.json` と結果
 `runs/<run_id>/result.json` は、固定値とは中身を比べず、あることだけを確かめる（理由は
-`test_artifact_tree_identity_guard.py` と同じ。D65 の実装 PR 3 が書式を変えるため）。並列の実行と
+`test_artifact_tree_identity_guard.py` と同じ。D65 の実装 PR 3 が書式を変えたため）。並列の実行と
 比べるときは、この 2 つも含めて全ファイルのバイト列を比べる。
 
 期待値の取り直しの決まりは `test_artifact_tree_identity_guard.py` と同じ。
