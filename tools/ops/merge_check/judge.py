@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from enum import Enum
@@ -215,30 +215,30 @@ def _reservation(entries: Sequence[Entry], now: datetime) -> Reservation | Probl
     return booked
 
 
-def _rounds(entries: Sequence[Entry]) -> dict[int, IndependentReview]:
-    """独立レビューの巡ごとの分類。同じ巡を書き直したら、新しい方だけを読む。"""
-    return {
-        entry.record.round: entry.record
-        for entry in entries
-        if isinstance(entry.record, IndependentReview)
-    }
+def _rounds(entries: Sequence[Entry]) -> list[IndependentReview]:
+    """独立レビューの巡ごとの分類を、巡を初めて書いた順に。
+
+    番号とコミットの両方が同じ記録は、同じ巡の書き直しとして、新しい方の中身を元の順の所で読む
+    （前の巡を後から書き直しても、後の巡の指摘は隠れない）。番号が同じでもコミットが違えば別の巡。
+    """
+    found: dict[tuple[int, str], IndependentReview] = {}
+    for entry in entries:
+        if isinstance(entry.record, IndependentReview):
+            found[entry.record.round, entry.record.head] = entry.record
+    return list(found.values())
 
 
-def _independent_problem(rounds: Mapping[int, IndependentReview]) -> Problem | None:
+def _independent_problem(rounds: Sequence[IndependentReview]) -> Problem | None:
     """独立レビューが、重大な指摘 0 件の巡で終わっていなければ、その理由。
 
-    読むのは番号が最大の巡（前の巡の分類を後から書き直しても、後の巡の指摘は隠れない）。別の巡で
-    重大な指摘が出たのと同じコミットを見た 0 件は、直しを見ていない（方針 §4.6 の規則5）。
+    読むのは最後の巡。別の巡で重大な指摘が出たのと同じコミットを見た 0 件は、直しを見ていない
+    （方針 §4.6 の規則5）。
     """
-    final = rounds[max(rounds)]
+    *earlier, final = rounds
     serious = final.p0 + final.p1
     if serious:
         return Problem(Row.OTHER, f"重大な指摘が {serious} 件ある")
-    if any(
-        record.head == final.head and record.p0 + record.p1 > 0
-        for record in rounds.values()
-        if record is not final
-    ):
+    if any(record.head == final.head and record.p0 + record.p1 > 0 for record in earlier):
         return Problem(
             Row.RECORD,
             "0 件の巡が見たのは、前の巡で重大な指摘が出たのと同じコミットで、直しを見ていない"
@@ -292,10 +292,10 @@ def _review_problem(
 def _pushed_since(entries: Sequence[Entry], head: str) -> list[str]:
     """独立レビューの後に push があれば、司令塔が確かめること（道具は push の中身を読まない）。"""
     rounds = _rounds(entries)
-    if not rounds or rounds[max(rounds)].head == head:
+    if not rounds or rounds[-1].head == head:
         return []
     return [
-        f"独立レビューが見たのは {rounds[max(rounds)].head}。次の 2 つを司令塔が確かめる: "
+        f"独立レビューが見たのは {rounds[-1].head}。次の 2 つを司令塔が確かめる: "
         "(1) それが、依頼した時の版への応答だった。(2) その後の push が直しだけで、範囲の変更と、"
         "人間の答えによる作り直しが無い。どちらかが違えば、独立レビューをやり直す"
     ]

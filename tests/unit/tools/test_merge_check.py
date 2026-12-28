@@ -614,6 +614,18 @@ def test_a_clean_round_must_have_seen_the_fix(second: IndependentReview, row: Ro
     assert run(FakeGitHub(listed=listed), Scene.ORDINARY).row is row
 
 
+def test_a_reused_round_number_does_not_hide_a_finding_on_a_new_commit() -> None:
+    """作り直しの後に番号を 1 から付け直しても、別のコミットを見た巡は新しい巡として読む。"""
+    listed = [
+        comment(independent("c" * 40, p1=1), hours(5)),
+        comment(independent(OLD, number=2), hours(4)),
+        comment(independent(p1=1), hours(3)),
+        comment(conformance(), hours(2)),
+    ]
+    report = run(FakeGitHub(listed=listed), Scene.ORDINARY)
+    assert (report.row, failed(report)) == (Row.OTHER, {4})
+
+
 def test_rewriting_an_earlier_round_does_not_hide_a_later_finding() -> None:
     listed = [
         comment(independent(OLD, p1=1), hours(5)),
