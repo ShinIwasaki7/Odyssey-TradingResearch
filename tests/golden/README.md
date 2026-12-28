@@ -14,6 +14,8 @@ PR 1-1。幅の表を使う run の 1 本は D50 の実装 PR 3）。比べる�
 
 ## 更新の記録
 
+- 2026-12-28（D65 の実装 PR 3。階層の検査の合格の記録を、件数と照合値に替える。D65 の仮置き 14 = A）: `experiment/expected/` の `artifact_tree_plain.json`・`artifact_tree_swap.json`・`artifact_tree_table.json` の、記録票 `manifest.json` と結果 `result.json` のダイジェスト（3 場面・計 6 つ）だけを取り直した。差分の種類は 1 つだけ: 2 つのファイルの能力検査の報告 `capability_report` から、検査の全件 `hierarchy_checks` が無くなり、書式の番号 `schema_version`・件数と照合値 `hierarchy_summary`・不合格の記録 `hierarchy_failures` の 3 項目が増えた。変更の前（266a819e）と後のプログラムで 3 場面を走らせて比べ、報告のこの 4 項目を除く全部の値と並びが同じこと、ほかの全ファイルのダイジェストが同じことを確かめた。増えた・無くなったファイルは無く、探索の期待値（`search/`）を含むほかの期待値は変えていない。
+  - 下の「2026-12-28（D65 の実装 PR 1…）」への書き足し: 探索の期待値 `search/expected_mt5` は、前のプログラム（68613aba）が時刻の規則の一覧を今いるフォルダから読んでいたので、人工の作業場へ移ってから取った。
 - 2026-12-27（D50 v0.28。閲覧の記録に「違反でない」の行を足す PR）: `cli/expected/surface.json` と `cli/expected/help.txt` を取り直した。差分は、コマンド `gate judge-no-violation` が増えたことと、それに伴うまとまり `gate` の一覧と字下げだけ（1 回目の確認ページの 1 = A・軽い a）。葉のコマンドの数は 24 から 25。ほかのコマンドの引数と help は変わっていない。
 
 - 2026-12-28（D50 の実装 PR 8。最終検証が幅を読む口）: `cli/expected/surface.json` と `cli/expected/help.txt` を直した。差分は、`experiment fix` と `experiment fix-check` の説明の「固定の前の確かめ（8 項目）」が「（9 項目）」になったことだけ（確認ページ 1 回目の 9 = A。D09 第9.11.10節の項目 9）。引数・終了コード・ほかのコマンドの説明は変わっていない。
