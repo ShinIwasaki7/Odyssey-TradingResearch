@@ -2,7 +2,7 @@
 
 Skill `decision-page` の第9節・第10節の詳細。設計は D51 第20節と D66 第5節・第6節。何を・いつ問うかは PR レビューの方針 第6節。
 
-**版 3 で作った置き場の続きの回**は、版 3 のまま前の手順で終える: `git show 082bfa97:.claude/skills/decision-page/reference/evaluation.md`（依頼の文は `assets/eval_task_v2.md`）。新しい置き場は版 4 で作る。
+**版 3 で作った置き場の続きの回**と、**部品の仕様票の go**（D49。新しい置き場でも）は、版 3 のまま前の手順で作る: `git show 082bfa97:.claude/skills/decision-page/reference/evaluation.md`（依頼の文は `assets/eval_task_v2.md`）。新しい置き場は版 4 で作る。
 
 ## 1. 評価の段
 

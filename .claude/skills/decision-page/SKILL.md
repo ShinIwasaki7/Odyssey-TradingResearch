@@ -15,7 +15,7 @@ description: Use this skill in Odyssey-TradingResearch whenever Claude asks the 
 
 ## 1. 使う場面と、問い方の選び方
 
-使うのは、方針 §6.2 の**始める前の確認**と **merge の前の確認**、途中で止まる例外。短い聞き返し・実行器の issue・merge だけの問いには使わない。部品の仕様票の go（D49）は、方針 第6節の外だが、問う形は本 Skill のページを使う。
+使うのは、方針 §6.2 の**始める前の確認**と **merge の前の確認**、途中で止まる例外。短い聞き返し・実行器の issue・merge だけの問いには使わない。部品の仕様票の go（D49）は、方針 第6節の外なので、版 3 のページと前の手順で問う（`reference/evaluation.md` の先頭）。
 
 問う前に、次を確かめる。1 つでも「いいえ」なら、まだ問わない。
 

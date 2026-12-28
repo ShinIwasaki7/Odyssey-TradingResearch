@@ -2848,6 +2848,13 @@ def test_merge_v4_with_only_provisional_items(tmp_path: Path) -> None:
     assert "確かめた仮決定 2 件" in notes[0]
 
 
+def test_merge_v4_accepts_a_long_reason_that_is_not_shown(tmp_path: Path) -> None:
+    """ページに出ない理由の長さで、答えを丸ごと捨てない（PR #655 で 1 回起きた）。"""
+    ev = evaluation_v3(_review("a", why="一。二。三。" + "あ" * 200), _review("b", **_SPLIT_B))
+    merged, _ = _merge_v4(tmp_path, ev, _fix_split_b)
+    assert all(i["reviewed"] for i in merged["light"]["items"])
+
+
 @pytest.mark.parametrize("name", ["mode.json", "light_items.json"])
 def test_merge_v4_needs_the_sent_copies(tmp_path: Path, name: str) -> None:
     source, eval_dir = _blind_v4(tmp_path, draft_v4(), search=True)
@@ -2885,8 +2892,8 @@ def _first_review(**fields: object) -> Callable[[Data], None]:
         (_first_review(better="勧める案"), "better は"),
         (_first_review(agree=False), "better は"),
         (_first_review(why=" "), "why は空でない文"),
-        (_first_review(why="あ" * 201), "200 字以内"),
-        (_first_review(why="一。二。三。"), "1〜2 文で書く"),
+        (_first_review(agree=False, better="勧める案", why="あ" * 201), "200 字以内"),
+        (_first_review(agree=False, better="勧める案", why="一。二。三。"), "1〜2 文で書く"),
         (_first_review(conditions=[7]), "conditions は"),
         (_first_review(conditions=None), "conditions は"),
         (_first_review(conditions=[[1]]), "conditions は"),

@@ -2119,9 +2119,14 @@ def _check_light_review(raw: object, light_keys: set[str]) -> list[str]:
                 errors,
             )
         why = entry["why"]
-        if _need(isinstance(why, str) and bool(why.strip()), f"{where}: why は空でない文", errors):
-            errors += [f"{where}: why は {p}" for p in sentence_problems(why, EVAL_VIEW_MAX, 2)]
         _need_conditions(entry["conditions"], where, errors)
+        said = _need(
+            isinstance(why, str) and bool(why.strip()), f"{where}: why は空でない文", errors
+        )
+        # ページに出るのは、割れた物の why だけ（view に写す）。
+        # ほかの文の長さで、答えを丸ごと捨てない。
+        if said and agree is False and not entry["conditions"]:
+            errors += [f"{where}: why は {p}" for p in sentence_problems(why, EVAL_VIEW_MAX, 2)]
     absent = sorted(light_keys - set(seen))
     _need(not absent, f"評価: 渡した仮決定の答えが無い: {'・'.join(absent)}", errors)
     return errors
