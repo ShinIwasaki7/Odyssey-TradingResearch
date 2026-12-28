@@ -61,8 +61,8 @@ Codex 応答の取得は [tools/ops/codex_review_poll.py](../../../tools/ops/cod
 
 ## 規律
 
-- 4 の依頼から 7 の再依頼までのループは、**巡数によらず、承認停止なしで自走する**。
-  止めて確認を取るのは **merge の前だけ**（CLAUDE.md）。
+- 4 の依頼から 7 の再依頼までのループは、**4 巡までは承認停止なしで自走する**。
+  ふつうに止めて確認を取るのは **merge の前だけ**（CLAUDE.md。ほかに止まる場面は方針文書 §4.5）。
 - **人間の答えの無い merge はしない**。merge 可否は人間が判断する。操作をするのは司令塔だけで、
   作業役は merge しない。→ 方針文書 §7.1
 - 3チャネル（review / inline comment / issue comment）の照会は poller が正本。

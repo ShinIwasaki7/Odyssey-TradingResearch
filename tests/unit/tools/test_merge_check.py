@@ -67,8 +67,10 @@ def reservation(
     return Reservation(received, head, provisional)
 
 
-def independent(head: str = HEAD, *, p0: int = 0, p1: int = 0, p2: int = 0) -> IndependentReview:
-    return IndependentReview(head, Lane.CODEX, 1, p0, p1, p2)
+def independent(
+    head: str = HEAD, *, p0: int = 0, p1: int = 0, p2: int = 0, number: int = 1
+) -> IndependentReview:
+    return IndependentReview(head, Lane.CODEX, number, p0, p1, p2)
 
 
 def conformance(
@@ -596,6 +598,23 @@ def test_serious_findings_need_another_round_even_after_they_are_fixed() -> None
 
 
 @pytest.mark.parametrize(
+    ("second", "row"),
+    [
+        (independent(OLD, number=2), Row.RECORD),  # 直す前の版をもう一度見た 0 件
+        (independent(HEAD, number=2), Row.READY),  # 直した版を見た 0 件
+        (independent(OLD, number=1), Row.READY),  # 同じ巡の分類の書き直し
+    ],
+)
+def test_a_clean_round_must_have_seen_the_fix(second: IndependentReview, row: Row) -> None:
+    listed = [
+        comment(independent(OLD, p1=1), hours(4)),
+        comment(second, hours(3)),
+        comment(conformance(), hours(2)),
+    ]
+    assert run(FakeGitHub(listed=listed), Scene.ORDINARY).row is row
+
+
+@pytest.mark.parametrize(
     ("record", "number"),
     [
         (independent(p0=1), 4),
@@ -865,7 +884,7 @@ CANCELLED = comment(Cancellation(hours(0.5), CancelReason.HUMAN), hours(0.5))
 FAILED_CI = replace(PULL, checks=(check(CI, "FAILURE"), check(LEDGER)))
 RUNNING_CI = replace(PULL, checks=(check(CI, "", status="IN_PROGRESS"), check(LEDGER)))
 ASK = "落ちた条件を添えて merge を問う"
-FIX_FIRST = "先に直して push し、レビューを通し直してから merge を問う"
+FIX_FIRST = "先に直して push し、設計適合レビューをやり直してから merge を問う"
 MAIN_BLOCKS = "main が直るまで merge を問わない"
 
 

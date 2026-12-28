@@ -215,6 +215,21 @@ def _reservation(entries: Sequence[Entry], now: datetime) -> Reservation | Probl
     return booked
 
 
+def _saw_unfixed_commit(entries: Sequence[Entry], clean: IndependentReview) -> bool:
+    """重大な指摘 0 件の巡が、別の巡で重大な指摘が出たコミットを見ているか（直す前の版への、遅れた
+    応答。方針 §4.6 の規則5）。同じ巡の書き直しは、新しい方だけを読む。"""
+    rounds = {
+        entry.record.round: entry.record
+        for entry in entries
+        if isinstance(entry.record, IndependentReview)
+    }
+    return any(
+        record.head == clean.head and record.p0 + record.p1 > 0
+        for number, record in rounds.items()
+        if number != clean.round
+    )
+
+
 def _review_problem(
     entries: Sequence[Entry],
     kind: Kind,
@@ -240,8 +255,12 @@ def _review_problem(
         record = last.record
         if isinstance(record, IndependentReview):
             serious = record.p0 + record.p1
-            return Problem(Row.OTHER, f"重大な指摘が {serious} 件ある") if serious else None
-        if record.head != head:
+            if serious:
+                return Problem(Row.OTHER, f"重大な指摘が {serious} 件ある")
+            if not _saw_unfixed_commit(entries, record):
+                return None
+            why = "0 件の巡が見たのは、前の巡で重大な指摘が出たのと同じコミットで、直しを見ていない"
+        elif record.head != head:
             why = "いちばん新しい分類の記録が、最終の形とは別のコミットを見ている"
         elif labels is None:
             why = "今の仮置きの一覧を読めないので、見た一覧と比べられない"
