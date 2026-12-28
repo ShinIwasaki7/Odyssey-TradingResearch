@@ -49,6 +49,7 @@ from odyssey_fx.app.final_validation import (
     EXIT_REFUSED,
     CandidateFacts,
     ExperimentCandidates,
+    FinalMode,
     FinalValidationOutcome,
     FinalValidationRequest,
     final_validate,
@@ -754,7 +755,26 @@ def _swap_successor(tmp_path: Path, last: date) -> tuple[Path, SwapTableRef]:
     )
 
 
-def _point(repo: Path, version: str) -> None:
+def _point(root: Path, tables: Path, version: str) -> None:
+    """指し示しと後継の版の記録を、写しの main に入れる（最終検証は main と照らす）。"""
+    repo = root / "repo"
+    record = repo / "data" / "swap_tables" / version / "manifest.json"
+    record.parent.mkdir(parents=True)
+    shutil.copyfile(tables / version / "manifest.json", record)
+    _write_pointer(repo, version)
+    _publish(root)
+
+
+def _publish(root: Path) -> None:
+    from tests.fixtures.git_origin import git
+
+    repo, home = root / "repo", root / "githome"
+    git(repo, "add", "-A", home=home)
+    git(repo, "commit", "--quiet", "-m", "successor", home=home, date=str(T_FIX))
+    git(repo, "push", "--quiet", "origin", "main", home=home)
+
+
+def _write_pointer(repo: Path, version: str) -> None:
     path = repo / SEALED_SUCCESSOR_PATH
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(
@@ -797,7 +817,10 @@ def _swap_validate(
         )
 
 
-@pytest.mark.parametrize("case", ["no_pointer", "ends_early", "other_digest"])
+@pytest.mark.parametrize(
+    "case",
+    ["no_pointer", "ends_early", "other_digest", "pointer_not_on_main", "record_not_on_main"],
+)
 def test_w9_a_swap_candidate_stops_before_any_seal_is_used(
     env: _Env, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
 ) -> None:
@@ -807,7 +830,13 @@ def test_w9_a_swap_candidate_stops_before_any_seal_is_used(
     root, directory = _pristine_copy(env, tmp_path, "swap")
     tables, successor = _swap_successor(tmp_path / "swap_repo", date(2024, 1, 26))
     if case != "no_pointer":
-        _point(root / "repo", successor.version_id)
+        _point(root, tables, successor.version_id)
+    if case == "pointer_not_on_main":
+        # 手元だけの書き換え（コミットしていない別の版の指し示し）。
+        _write_pointer(root / "repo", "c" * 64)
+    elif case == "record_not_on_main":
+        manifest = tables / successor.version_id / "manifest.json"
+        manifest.write_text(manifest.read_text(encoding="utf-8") + "\n", encoding="utf-8")
     record_ref = (
         SwapTableRef(version_id=successor.version_id, research_part_digest="0" * 64)
         if case == "other_digest"
@@ -824,6 +853,8 @@ def test_w9_a_swap_candidate_stops_before_any_seal_is_used(
         "no_pointer": "pointer cannot be read",
         "ends_early": "仮置き 160 の (3)",
         "other_digest": "仮置き 160 の (2)",
+        "pointer_not_on_main": "differs from the default branch",
+        "record_not_on_main": "differs from the default branch",
     }[case]
     assert expected in outcome.detail
     assert _tree(root / "repo", root / "origin.git", root / "out") == before
@@ -831,33 +862,236 @@ def test_w9_a_swap_candidate_stops_before_any_seal_is_used(
     assert not (root / "final_out").exists()
 
 
-def test_a_spread_table_candidate_stops_before_any_seal_is_used(
-    env: _Env, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """幅の表を使う候補は、最終検証の読む口（D50 の実装 PR 8）ができるまで、段 2（封印を開く前）で
-    止まり（終了コード 7）、消費の記録・控え・台帳・run のどれも書かない（D50 の実装 PR 3 の確認
-    ページの答え 問い 3 = A）。表の版の参照は人工の識別子。"""
-    from odyssey_fx.app import final_run as module
-    from odyssey_fx.marketdata.domain.spread_table import SpreadTableRef
+# --- 幅の表を使う候補の最終検証（D50 第6.3.1節の B6・B7・P13・P15。実装 PR 8）---
+#
+# スワップと同じく、最終検証の run の設定にだけ人工の表の版の参照を足して模す。後継の版は、取り込み
+# を通さずに、この作業場の 13 週の USDJPY の系列を直接書いた物（`tests/fixtures/spread_final.py`。
+# **人工データ**）。読んだ 1 分足と main の照らしは、作業場に 1 分足が無いので、人工の値を返す関数に
+# 替える（本物の計算は `tests/unit/app/test_spread_final.py` が受け持つ）。
 
-    ref = SpreadTableRef(version_id="7" * 64, research_part_digest="8" * 64)
+
+@pytest.fixture(scope="module")
+def spread_base(tmp_path_factory: pytest.TempPathFactory) -> Any:
+    from tests.fixtures.spread_sealed import SpreadRepo, write_base, write_configs
+
+    root = tmp_path_factory.mktemp("final-spread")
+    write_configs(root)
+    return SpreadRepo(root=root, base=write_base(root))
+
+
+#: この作業場の封印の人工の snapshot のカレンダー（run のカレンダー）。
+_RUN_CALENDAR = synthetic.CONVERSION
+
+
+def _spread_case(
+    env: _Env,
+    spread_base: Any,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    weeks: slice = slice(None),
+    sufficient: dict[int, bool] | None = None,
+    calendar: tuple[str, int] | None = None,
+) -> tuple[Path, Path, Path, Any]:
+    """作業場の写し・版のディレクトリ・表の置き場・後継の版の参照（記録は main にある）。"""
+    from odyssey_fx.app import final_run as module
+    from odyssey_fx.app import spread_final
+    from odyssey_fx.app.config.spread_sealed import SEALED_REQUIRED_DAYS_PATH
+    from tests.fixtures.spread_final import ARTIFICIAL_SOURCE, handmade_successor, point_to
+
     root, directory = _pristine_copy(env, tmp_path, "spread")
+    tables = tmp_path / "spread_tables"
+    shutil.copytree(spread_base.tables, tables)
+    repo = root / "repo"
+    (repo / SEALED_REQUIRED_DAYS_PATH).parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(spread_base.root / SEALED_REQUIRED_DAYS_PATH, repo / SEALED_REQUIRED_DAYS_PATH)
+    placed = [
+        (
+            "HOLDOUT_SINCE_2024" if period.end <= ACQUISITION_START else "FORWARD_HOLDOUT",
+            period,
+        )
+        for period in _weeks()
+    ]
+    ref = handmade_successor(
+        tables,
+        spread_base.base,
+        repo,
+        placed[weeks],
+        sufficient=sufficient,
+        calendar=calendar or (_RUN_CALENDAR.calendar_id, _RUN_CALENDAR.calendar_version),
+    )
+    record = repo / "data" / "spread_tables" / ref.version_id / "manifest.json"
+    record.parent.mkdir(parents=True)
+    shutil.copyfile(tables / ref.version_id / "manifest.json", record)
+    point_to(repo, ref.version_id)
+    _publish(root)
+    # 記録票は元の版（別の識別子・同じ研究期間の部分）を指す。
+    used = replace(ref, version_id=spread_base.base)
     real = module.__dict__["_unit_run_config"]
 
     def unit(experiment: Any, compiled: Any, interval: Interval) -> Any:
         config = real(experiment, compiled, interval)
-        return config if interval.start < WINDOW_START else replace(config, spread_table_ref=ref)
+        return config if interval.start < WINDOW_START else replace(config, spread_table_ref=used)
 
     monkeypatch.setattr(module, "_unit_run_config", unit)
+    monkeypatch.setattr(spread_final, "_main_source_digest", lambda log, part: ARTIFICIAL_SOURCE)
+    return root, directory, tables, ref
+
+
+def _spread_validate(
+    root: Path,
+    directory: Path,
+    facts: CandidateFacts,
+    tables: Path,
+    mode: FinalMode = FinalMode.APPLY,
+) -> FinalValidationOutcome:
+    repo = root / "repo"
+    with pytest.MonkeyPatch.context() as patch:
+        isolate_git(patch, root / "githome")
+        return final_validate(
+            FinalValidationRequest(
+                experiment_dir=directory,
+                execution=1,
+                repo_root=repo,
+                snapshots_root=repo / "data" / "snapshots",
+                out_root=root / "final_out",
+                by="人工の実行者",
+                mode=mode,
+            ),
+            candidates=_Candidates(facts),
+            runner=RecordedFinalRunner(
+                repo_root=repo,
+                snapshots_root=repo / "data" / "snapshots",
+                out_root=root / "final_out",
+                spread_tables_root=tables,
+            ),
+        )
+
+
+def test_the_fixation_reads_the_table_reference_and_the_pair_from_the_record(
+    env: _Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """固定の前の確かめの項目 9 が見る物は、記録票の本文から読む（本番の読む口）。"""
+    from odyssey_fx.app import final_run as module
+    from odyssey_fx.app.candidate_fixation import ExperimentFixSource
+    from odyssey_fx.marketdata.domain.spread_table import SpreadTableRef
+
+    source = ExperimentFixSource(env.workspace.repo)
+    assert source.read(env.directory, 1).spread is None  # 固定の幅の候補
+    ref = SpreadTableRef(version_id="7" * 64, research_part_digest="8" * 64)
+    real = module.recorded_experiment
+
+    def with_table(manifest: Any) -> Any:
+        loaded = real(manifest)
+        return replace(loaded, body=loaded.body.with_spread_table(ref))
+
+    monkeypatch.setattr(module, "recorded_experiment", with_table)
+    spread = source.read(env.directory, 1).spread
+    assert spread is not None and (spread.ref, spread.symbol) == (ref, "USDJPY")
+
+
+def _series_file(tables: Path, version: str, index: int) -> Path:
+    return sorted((tables / version / "sealed").rglob("*.csv"), key=lambda path: path.name)[index]
+
+
+@pytest.mark.parametrize(
+    ("case", "reason", "text"),
+    [
+        ("short", FinalReason.SPREAD_DAYS_INSUFFICIENT, "理由: 日数が足りない。通貨ペア: USDJPY"),
+        ("behind", FinalReason.SPREAD_SEALED_PART_MISSING, "理由: 取り込みが届いていない。通貨"),
+        ("local_pointer", FinalReason.SPREAD_SEALED_PART_MISSING, "main と違う"),
+        ("broken", FinalReason.SPREAD_SEALED_PART_MISSING, "系列のファイルが記録と合わない"),
+        ("calendar", FinalReason.SPREAD_SEALED_PART_MISSING, "カレンダーの版が、run の物と違う"),
+    ],
+)
+def test_a_spread_table_candidate_stops_before_any_seal_is_used(
+    env: _Env,
+    spread_base: Any,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    case: str,
+    reason: FinalReason,
+    text: str,
+) -> None:
+    """後継の版が使えなければ段 2 で止まり（終了コード 7）、消費の記録・控え・台帳・run のどれも
+    書かない。画面には、理由と選べる 2 つを出す。"""
+    root, directory, tables, ref = _spread_case(
+        env,
+        spread_base,
+        tmp_path,
+        monkeypatch,
+        weeks=slice(0, -1) if case == "behind" else slice(None),
+        sufficient={len(_weeks()) - 1: False} if case == "short" else None,
+        calendar=("artificial", 9) if case == "calendar" else None,
+    )
+    if case == "local_pointer":
+        path = root / "repo" / "configs/spread/sealed_successor.yaml"
+        path.write_text(path.read_text(encoding="utf-8") + "# 手元だけ\n", encoding="utf-8")
+    elif case == "broken":
+        _series_file(tables, ref.version_id, 3).write_bytes(b"broken")
     before = _tree(root / "repo", root / "origin.git", root / "out")
-    outcome = _validate_copy(root, directory, env.facts)
-    assert (outcome.exit_code, outcome.reason) == (
-        EXIT_REFUSED,
-        FinalReason.DATA_CAPABILITY_NOT_MET,
-    ), (outcome.detail, outcome.lines)
-    assert ref.version_id in outcome.detail and "D50 PR 8" in outcome.detail
+    outcome = _spread_validate(root, directory, env.facts, tables)
+    assert (outcome.exit_code, outcome.reason) == (EXIT_REFUSED, reason), outcome.detail
+    assert any(text in line for line in outcome.lines), outcome.lines
+    assert "止めました。封印は開いていません。" in outcome.lines
+    assert sum(line.startswith(("1. ", "2. ", "3. ")) for line in outcome.lines) == 2
     assert _tree(root / "repo", root / "origin.git", root / "out") == before
     assert not final_directory(directory, 1).exists()
+    assert not (root / "final_out").exists()
+
+
+def test_a_spread_table_candidate_runs_with_the_successor_and_the_granted_weeks(
+    env: _Env, spread_base: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """通れば、run の設定は後継の版を指し（予測 RunId に入る）、封印の期間の幅は許可の週の系列から
+    付く。記録とレポートには、研究期間の部分の件数と決まった文だけが出る（v0.10 の注記）。"""
+    root, directory, tables, ref = _spread_case(env, spread_base, tmp_path, monkeypatch)
+    outcome = _spread_validate(root, directory, env.facts, tables)
+    assert outcome.exit_code == EXIT_OK, (outcome.detail, outcome.lines)
+    record = json.loads((final_directory(directory, 1) / "final_evaluation.json").read_text())
+    report = (final_directory(directory, 1) / "report.md").read_text(encoding="utf-8")
+    assert "件数は出さない" in report and ref.version_id in report
+    assert len(record["spread_table_notes"]) == 4
+    repository = FileSystemResultRepository(root=root / "final_out")
+    for variant in VARIANTS:
+        run_hex = record["variants"][variant.value]["run_id"]
+        manifest = repository.read_manifest(RunId(ContentDigest.sha256(run_hex)))
+        assert isinstance(manifest, RunManifest), manifest
+        assert manifest.config.spread_table_ref == ref
+        result = json.loads(
+            (root / "final_out" / "runs" / run_hex / "result.json").read_text(encoding="utf-8")
+        )
+        assert result["spread_table_fill_count"] >= 1
+        # 人工の研究期間の表は 1 マス 1 日（列だけ）。封印の期間の分は足されない。
+        assert result["spread_table_materials"] == {"tick": 0, "column": 5 * 96, "both": 0}
+
+
+def test_a_retry_after_the_seal_does_not_say_the_seal_is_closed(
+    env: _Env, spread_base: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """封印を使った後のやり直しで照らしが外れたら、今の決まりのまま断る。同じ中身に戻せば通る。"""
+    from odyssey_fx.app import final_run as module
+
+    root, directory, tables, ref = _spread_case(env, spread_base, tmp_path, monkeypatch)
+    real = module.__dict__["_run_use_case"]
+
+    def fail(*_args: object, **_kwargs: object) -> None:
+        raise RuntimeError("人工の停電")
+
+    monkeypatch.setattr(module, "_run_use_case", fail)
+    first = _spread_validate(root, directory, env.facts, tables)
+    assert first.reason is FinalReason.FINAL_RUN_FAILED
+    monkeypatch.setattr(module, "_run_use_case", real)
+    target = _series_file(tables, ref.version_id, 0)
+    body = target.read_bytes()
+    target.write_bytes(b"broken")
+    refused = _spread_validate(root, directory, env.facts, tables, FinalMode.RESUME)
+    assert refused.reason is FinalReason.RESUME_NOT_ALLOWED, refused.detail
+    shown = "\n".join([*refused.lines, refused.detail])
+    assert "封印は開いていません" not in shown and "取り下げる" not in shown
+    target.write_bytes(body)
+    again = _spread_validate(root, directory, env.facts, tables, FinalMode.RESUME)
+    assert again.exit_code == EXIT_OK, (again.detail, again.lines)
 
 
 def test_w8_a_swap_candidate_runs_with_the_successor_and_reads_only_the_granted_weeks(
@@ -873,7 +1107,7 @@ def test_w8_a_swap_candidate_runs_with_the_successor_and_reads_only_the_granted_
 
     root, directory = _pristine_copy(env, tmp_path, "swap")
     tables, successor = _swap_successor(tmp_path / "swap_repo", date(2024, 4, 5))
-    _point(root / "repo", successor.version_id)
+    _point(root, tables, successor.version_id)
     _swap_candidate(monkeypatch, successor)
     # 計上する run の費用モデル（6-1 が実験設定から入れる `swap_modeled=True`）を模す。実行の本体は
     # 参照と `swap_modeled` の組を揃えて持つ（PR 6-1 の検査）ので、参照も run の設定から写す。

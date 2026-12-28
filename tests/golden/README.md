@@ -16,6 +16,7 @@ PR 1-1。幅の表を使う run の 1 本は D50 の実装 PR 3）。比べる�
 
 - 2026-12-27（D50 v0.28。閲覧の記録に「違反でない」の行を足す PR）: `cli/expected/surface.json` と `cli/expected/help.txt` を取り直した。差分は、コマンド `gate judge-no-violation` が増えたことと、それに伴うまとまり `gate` の一覧と字下げだけ（1 回目の確認ページの 1 = A・軽い a）。葉のコマンドの数は 24 から 25。ほかのコマンドの引数と help は変わっていない。
 
+- 2026-12-28（D50 の実装 PR 8。最終検証が幅を読む口）: `cli/expected/surface.json` と `cli/expected/help.txt` を直した。差分は、`experiment fix` と `experiment fix-check` の説明の「固定の前の確かめ（8 項目）」が「（9 項目）」になったことだけ（確認ページ 1 回目の 9 = A。D09 第9.11.10節の項目 9）。引数・終了コード・ほかのコマンドの説明は変わっていない。
 - 2026-12-28（D65 の実装 PR 1。バックテストの高速化の守り。D65 第5.5節の表の 1〜3 行目）: 新しい場面の期待値を 3 つ足した。**取り直しではない**（既存の期待値は 1 つも変えていない）。どれも、計算の直しを入れる前のプログラム（main 68613aba）で取った。
   - `experiment/expected/artifact_tree_pullback.json`（部品 16 の戦略の run。33 ファイル）と `artifact_tree_history_resets.json`（表22 `HISTORY_RESETS` に行が出る run。33 ファイル）。比べる試験は `tests/integration/app/test_artifact_tree_identity_guard.py`。
   - `search/expected_mt5/search_tree.json`（1 分足・無記録の足・2 試行 × 2 fold、標準と候補でデータの版が違う探索。バックテスト 14 本と版のディレクトリの 469 ファイル、試行台帳）。比べる試験は `tests/integration/app/test_search_tree_identity_mt5.py`。

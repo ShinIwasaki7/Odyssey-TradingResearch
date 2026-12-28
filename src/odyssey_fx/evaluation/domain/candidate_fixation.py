@@ -12,10 +12,10 @@
   `S` は固定時点より後の最初のニューヨークの日曜 17:00（ちょうど境目なら次の境目）、`E` は
   `S + L` 以後の最初の取引週の境目。
 - **予約を解く条件**（決定 74＝要決定 F1-D (a)）: 最終検証の台帳の行から機械的に導く。
-- **固定の前の確かめ**（D09 §9.11.10 の 8 項目）の結果の型と、合否の合わせ方（項目 6 の窓の長さ
+- **固定の前の確かめ**（D09 §9.11.10 の 9 項目）の結果の型と、合否の合わせ方（項目 6 の窓の長さ
   だけが外れたときは固定の延期。D15-15 (a)、D25 §6.5 の 3）。外れた理由が「審査の順で先の候補の
   最終検証が終わっていない」だけ（項目 6 と、その候補の予約による項目 7）のときも延期（人間の
-  決定 210）。
+  決定 210）。項目 9（幅の表の日数。D50 の実装 PR 8）が、待てば解けうる理由だけで外れたときも延期。
 
 どの値も成績・価格を含まない（日数・件数の下限・確率・時刻・理由の識別子だけ）。頻度 `r` と取引の
 件数は計算の入力にだけ使い、結果の型には持たない（仮置き F1-5）。
@@ -44,6 +44,7 @@ from odyssey_fx.marketdata.domain.access import (
 __all__ = [
     "DEFERRABLE_REASONS",
     "DEFERRABLE_RESERVATION_REASONS",
+    "DEFERRABLE_SPREAD_REASONS",
     "FixCheckItem",
     "FixCheckOutcome",
     "FixCheckReason",
@@ -245,7 +246,7 @@ def reservation_released(
 
 
 class FixCheckItem(Enum):
-    """固定の前の確かめの 8 項目（D09 §9.11.10 の表の番号）。"""
+    """固定の前の確かめの 9 項目（D09 §9.11.10 の表の番号）。"""
 
     REVIEW_PROCEEDED = 1
     NO_OTHER_VALID_FIX = 2
@@ -255,6 +256,8 @@ class FixCheckItem(Enum):
     WINDOW_LONG_ENOUGH = 6
     RESERVATIONS_ENDED = 7
     FORMAT_AND_DIGESTS = 8
+    #: 幅の表を使う候補の、後継の版の記録と執行の通貨の日数の合否（D50 の実装 PR 8）。
+    SPREAD_DAYS_SUFFICIENT = 9
 
 
 class FixCheckReason(Enum):
@@ -292,6 +295,14 @@ class FixCheckReason(Enum):
     RECORD_PATH_MISMATCH = "RECORD_PATH_MISMATCH"
     DIGEST_MISMATCH = "DIGEST_MISMATCH"
     INPUT_NOT_ON_ORIGIN = "INPUT_NOT_ON_ORIGIN"
+    # 項目 9（延期できるもの）
+    SPREAD_DAYS_INSUFFICIENT = "SPREAD_DAYS_INSUFFICIENT"
+    SPREAD_INTAKE_NOT_REACHED = "SPREAD_INTAKE_NOT_REACHED"
+    # 項目 9（延期できないもの）: 待っても合否の行ができない・記録の不備
+    SPREAD_WINDOW_START_DIFFERS = "SPREAD_WINDOW_START_DIFFERS"
+    SPREAD_RECORD_NOT_CONFIRMED = "SPREAD_RECORD_NOT_CONFIRMED"
+    SPREAD_RULES_DIFFER = "SPREAD_RULES_DIFFER"
+    SPREAD_SOURCE_DIFFERS = "SPREAD_SOURCE_DIFFERS"
 
 
 #: 項目 6 のうち、待てば解けうるので固定の延期にする理由（D15-15 (a)、D25 §6.5 の 3）。
@@ -307,10 +318,17 @@ DEFERRABLE_REASONS: Final = frozenset(
 #: いないだけなら、待てば解ける（機械で回復できる止まり方は関所を作らない。決定 188 と同じ考え）。
 DEFERRABLE_RESERVATION_REASONS: Final = frozenset({FixCheckReason.EARLIER_CANDIDATE_PENDING})
 
+#: 項目 9 のうち、固定の延期にする理由（D50 の実装 PR 8 の確認ページ 1 回目の答え 4 = A）。日数の不
+#: 足は週が増えれば、取り込みの届く週は取り込みをやり直せば解ける。
+DEFERRABLE_SPREAD_REASONS: Final = frozenset(
+    {FixCheckReason.SPREAD_DAYS_INSUFFICIENT, FixCheckReason.SPREAD_INTAKE_NOT_REACHED}
+)
+
 #: 項目ごとの延期にする理由（ここに無い項目が外れたら固定しない）。
 _DEFERRABLE_BY_ITEM: Final[dict[FixCheckItem, frozenset[FixCheckReason]]] = {
     FixCheckItem.WINDOW_LONG_ENOUGH: DEFERRABLE_REASONS,
     FixCheckItem.RESERVATIONS_ENDED: DEFERRABLE_RESERVATION_REASONS,
+    FixCheckItem.SPREAD_DAYS_SUFFICIENT: DEFERRABLE_SPREAD_REASONS,
 }
 
 
@@ -318,14 +336,20 @@ _DEFERRABLE_BY_ITEM: Final[dict[FixCheckItem, frozenset[FixCheckReason]]] = {
 class FixCheckOutcome:
     """1 つの項目の確かめの結果（理由が空なら合格）。
 
-    `detail` は人間が読む説明（日数・件数・識別子だけ）。
+    `detail` は人間が読む説明（日数・件数・識別子だけ）。`looked` が偽なのは、見る材料がまだ無くて
+    見ていない項目（項目 9 だけ。D50 の実装 PR 8 の確認ページ 2 回目の答え 7 = A）。外れに数えない。
     """
 
     item: FixCheckItem
     reasons: tuple[FixCheckReason, ...]
     detail: str = ""
+    looked: bool = True
 
     def __post_init__(self) -> None:
+        if not self.looked and (
+            self.reasons or self.item is not FixCheckItem.SPREAD_DAYS_SUFFICIENT
+        ):
+            raise KernelValueError("only item 9 may be left unlooked, and without reasons")
         if not isinstance(self.item, FixCheckItem):
             raise KernelValueError("FixCheckOutcome.item must be a FixCheckItem")
         if not isinstance(self.reasons, tuple) or not all(
@@ -339,11 +363,12 @@ class FixCheckOutcome:
 
     @property
     def passed(self) -> bool:
-        return not self.reasons
+        """見て合格したか（見ていない項目は合格でも外れでもない）。"""
+        return self.looked and not self.reasons
 
 
 class FixVerdict(Enum):
-    """8 項目の合わせ方（D09 §9.11.10 の表の「外れたとき」）。"""
+    """9 項目の合わせ方（D09 §9.11.10 の表の「外れたとき」）。"""
 
     #: すべて合格（固定の記録を作ってよい）。
     PASSED = "PASSED"
@@ -355,16 +380,19 @@ class FixVerdict(Enum):
 
 
 def fix_verdict(outcomes: Sequence[FixCheckOutcome]) -> FixVerdict:
-    """8 項目の結果から合否を決める。8 項目がそろっていなければ構造の誤り。
+    """9 項目の結果から合否を決める。9 項目がそろっていなければ構造の誤り。
 
     外れた項目のどれもが、その項目の延期にする理由だけで外れたときに延期（項目 6 は
-    `DEFERRABLE_REASONS`、項目 7 は `DEFERRABLE_RESERVATION_REASONS`。決定 210）。他の理由が
-    1 つでも混じれば固定しない。
+    `DEFERRABLE_REASONS`、項目 7 は `DEFERRABLE_RESERVATION_REASONS`。決定 210。項目 9 は
+    `DEFERRABLE_SPREAD_REASONS`）。他の理由が 1 つでも混じれば固定しない。見ていない項目は外れに
+    数えないが、**見ていないまま合格にはしない**（ほかの項目がすべて合格なら構造の誤り）。
     """
     if sorted(item.item.value for item in outcomes) != [item.value for item in FixCheckItem]:
-        raise KernelValueError("fix_verdict requires exactly one outcome for each of the 8 items")
-    failed = [item for item in outcomes if not item.passed]
+        raise KernelValueError("fix_verdict requires exactly one outcome for each of the 9 items")
+    failed = [item for item in outcomes if item.reasons]
     if not failed:
+        if not all(item.looked for item in outcomes):
+            raise KernelValueError("item 9 was not looked at although every other item passed")
         return FixVerdict.PASSED
     if all(
         all(reason in _DEFERRABLE_BY_ITEM.get(item.item, frozenset()) for reason in item.reasons)

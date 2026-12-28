@@ -7,9 +7,9 @@ GitHub Actions では出来事のファイルから読む::
 
 - `pull_request`: 先頭は取り出した merge のコミット（`HEAD`）、基点はその最初の親（最新の基点の
   枝。`pull_request_base`）。merge のコミットでなければ `pull_request.base.sha` と先頭の合流の基点。
-  枝・題・本文・自動 merge の指定は出来事のファイルから読む。検査 1〜8 を当てる。
+  枝・題・本文・自動 merge の指定は出来事のファイルから読む。検査 1〜9 を当てる。
 - `push`（main）: 基点は `before`（新しい枝で基点が無ければ追記だけの確かめは当てない）、先頭は
-  `HEAD`。検査 1 だけを当てる（2〜8 は PR の検査）。
+  `HEAD`。検査 1 だけを当てる（2〜9 は PR の検査）。
 
 手元では `--base <コミット> --head <コミット>`（と、PR として確かめるなら `--branch`・`--title`・
 `--body-file`・`--auto-merge`）を渡す。
@@ -49,6 +49,7 @@ from tools.ops.runner_ci.routine import (
     check_paths,
     parse_routine,
 )
+from tools.ops.runner_ci.switching import check_switching
 
 _NO_COMMIT: Final = "0" * 40
 _PR_ONLY: Final = (
@@ -59,6 +60,7 @@ _PR_ONLY: Final = (
     (6, "自由文に数字が無い"),
     (7, "定型 PR の題と本文の型"),
     (8, "自動 merge の守り"),
+    (9, "後継の版の切り替えの時期"),
 )
 
 
@@ -67,7 +69,7 @@ class InputError(ValueError):
 
 
 def run_checks(given: CheckInput, regenerator: Regenerator | None = None) -> list[CheckResult]:
-    """検査 1〜8 を順に当てる（PR でなければ検査 1 だけ）。"""
+    """検査 1〜9 を順に当てる（PR でなければ検査 1 だけ）。"""
     results = [check_ledgers(given)]
     pr = given.pull_request
     if pr is None:
@@ -88,6 +90,7 @@ def run_checks(given: CheckInput, regenerator: Regenerator | None = None) -> lis
     ]
     results += others
     results.append(check_auto_merge(given, pr, routine, others))
+    results.append(check_switching(given))
     return results
 
 
@@ -169,7 +172,7 @@ def input_from_arguments(arguments: argparse.Namespace) -> CheckInput:
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python -m tools.ops.runner_ci",
-        description="台帳と定型 PR の CI の段（D25 §6.3 の 8 項目）",
+        description="台帳と定型 PR の CI の段（D25 §6.3 の検査）",
     )
     parser.add_argument("--repo", default=".", help="リポジトリの根")
     parser.add_argument("--event-name", help="GITHUB_EVENT_NAME（pull_request / push）")

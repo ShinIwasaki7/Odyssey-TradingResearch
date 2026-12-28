@@ -2004,7 +2004,7 @@
         "fix"
       ],
       "prog": "odyssey-fx experiment fix",
-      "help": "採用審査で「進める」になった候補の固定の前の確かめ（8 項目）を行い、通れば固定の記録を作業木に書く（commit・PR・merge はしない。D09 §9.11.10）",
+      "help": "採用審査で「進める」になった候補の固定の前の確かめ（9 項目）を行い、通れば固定の記録を作業木に書く（commit・PR・merge はしない。D09 §9.11.10）",
       "description": null,
       "defaults": {
         "command": "experiment_fix"
@@ -2125,7 +2125,7 @@
         "fix-check"
       ],
       "prog": "odyssey-fx experiment fix-check",
-      "help": "作業木の既存の固定の記録に固定の前の確かめ（8 項目）を当て直す（何も書かない）",
+      "help": "作業木の既存の固定の記録に固定の前の確かめ（9 項目）を当て直す（何も書かない）",
       "description": null,
       "defaults": {
         "command": "experiment_fix_check"

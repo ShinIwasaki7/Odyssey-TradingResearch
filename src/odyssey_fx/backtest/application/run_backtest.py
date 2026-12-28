@@ -574,9 +574,9 @@ class RunBacktest:
     ) -> SpreadMaterialCounts | None:
         """幅の表の材料ごとの件数（D50 第6.1節。実装 PR 4 の確認ページ 2 回目の答え 3 = B）。
 
-        表を読めた表を使う run だけ。執行の通貨の全部のマスの和（PR 4 の仮置き 14）。表を使う run は
-        研究期間の表だけを読む（表を使う最終検証は封印を開く前に止まる。PR 3 の問い 3 = A）ので、
-        封印の期間の件数は入らない（PR 4 の仮置き 12）。
+        表を読めた表を使う run だけ。執行の通貨の全部のマスの和（PR 4 の仮置き 14）。最終検証の run
+        でも研究期間の部分だけを数え、封印の期間の件数は入れない（PR 4 の仮置き 12。表の封印の期間の
+        部分は件数を持たない）。
         """
         table = self._spread_table
         if fill_count is None or not isinstance(table, SpreadTable):

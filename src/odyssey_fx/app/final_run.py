@@ -32,6 +32,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
 from datetime import timedelta
+from decimal import Decimal
 from functools import partial
 from pathlib import Path
 from typing import Final
@@ -71,7 +72,17 @@ from odyssey_fx.app.final_validation import (
     FinalRunPlan,
     FinalRunPreparation,
 )
+from odyssey_fx.app.holdout_access_log import GitHoldoutAccessLog
 from odyssey_fx.app.mt5_run import reads_start, strategy_reads
+from odyssey_fx.app.spread_final import (
+    SPREAD_TABLES_DIRECTORY,
+    SpreadStop,
+    SpreadStopKind,
+    confirm_days,
+    confirm_successor,
+    same_as_main,
+    spread_refusal,
+)
 from odyssey_fx.backtest.application.run_backtest import ConversionSupply
 from odyssey_fx.backtest.domain.policies import RunConfig, RunEndMode
 from odyssey_fx.backtest.trace.manifest import RunManifest, config_digest_of
@@ -93,6 +104,7 @@ from odyssey_fx.evaluation.adapters.fs_store import (
     read_unit_records,
     run_directory,
 )
+from odyssey_fx.evaluation.adapters.report import final_spread_lines
 from odyssey_fx.evaluation.application.evaluate_run import (
     EvaluateRun,
     equity_points,
@@ -120,6 +132,12 @@ from odyssey_fx.evaluation.domain.search import ValidationRuleV5
 from odyssey_fx.evaluation.domain.status import EvaluationStatus
 from odyssey_fx.evaluation.domain.variant import VARIANTS, Paired, Variant
 from odyssey_fx.marketdata.adapters.parquet_store import ParquetSnapshotStore
+from odyssey_fx.marketdata.adapters.spread_final_store import (
+    granted_spread_weeks,
+    load_final_spread_table,
+    series_files_problem,
+)
+from odyssey_fx.marketdata.adapters.spread_table_store import load_spread_table
 from odyssey_fx.marketdata.adapters.swap_table_store import (
     final_successor_problems,
     granted_swap_partitions,
@@ -141,13 +159,18 @@ from odyssey_fx.marketdata.domain.publication_log import PublicationLog
 from odyssey_fx.marketdata.domain.schedule import SeriesSchedule
 from odyssey_fx.marketdata.domain.series import SeriesId
 from odyssey_fx.marketdata.domain.snapshot import PartitionId, SnapshotManifest
+from odyssey_fx.marketdata.domain.spread_table import (
+    SpreadTable,
+    SpreadTableRef,
+    SpreadTableUnavailable,
+)
 from odyssey_fx.marketdata.domain.swap_table import SwapTable, SwapTableRef, SwapTableUnavailable
 from odyssey_fx.marketdata.domain.timeframe_def import TimeframeDefinition
 from odyssey_fx.strategy.catalog.initial import INITIAL_CATALOG
 from odyssey_fx.strategy.compiler.compiled import CompiledStrategy, CompileSucceeded
 from odyssey_fx.strategy.compiler.validate import compile_strategy
 
-__all__ = ["CALENDARS_DIRECTORY", "RecordedFinalRunner"]
+__all__ = ["CALENDARS_DIRECTORY", "RecordedFinalRunner", "recorded_experiment"]
 
 #: 封印の snapshot のカレンダーのファイルの置き場（`<id>_v<版>.yaml`。番号付きの仮置き）。
 CALENDARS_DIRECTORY: Final = Path("configs") / "calendars"
@@ -185,6 +208,16 @@ class _Planned:
     @property
     def run_id(self) -> str:
         return str(self.run_key)
+
+
+def recorded_experiment(manifest: ExperimentManifest) -> ExperimentV2:
+    """記録票の本文から実験設定を読み直す（候補を固定する前の確かめも使う）。"""
+    return experiment_v2_from_texts(
+        {role: manifest.file(role).text for role in TEXT_ROLES},
+        {item.role.removeprefix("symbol:"): item.text for item in manifest.symbol_files()},
+        registry=INITIAL_CATALOG,
+        metric_set_versions=METRIC_SET_VERSIONS,
+    )
 
 
 class _Segments:
@@ -225,7 +258,9 @@ class RecordedFinalRunner:
     `snapshots_root` は snapshot の基点、`out_root` は最終検証の run と評価の成果物の基点
     （`<out_root>/runs/<run_id>/`）、`repo_root` は封印のカレンダー・承認済みの表の一覧と lock・
     スワップの後継の値の版の指し示し（`configs/swap/sealed_successor.yaml`）を読むリポジトリの根。
-    `swap_tables_root` はスワップの値の版の置き場（既定は `<repo_root>/data/swap_tables`）。
+    `swap_tables_root` はスワップの値の版の置き場（既定は `<repo_root>/data/swap_tables`）、
+    `spread_tables_root` は幅の表の版の置き場（既定は `<repo_root>/data/spread_tables`）。`log` は
+    指し示しと後継の版の記録を main と照らすための git の口（省けば、要るときに作って取得する）。
     """
 
     def __init__(
@@ -235,6 +270,8 @@ class RecordedFinalRunner:
         snapshots_root: Path,
         out_root: Path,
         swap_tables_root: Path | None = None,
+        spread_tables_root: Path | None = None,
+        log: GitHoldoutAccessLog | None = None,
     ) -> None:
         self._repo_root = Path(repo_root)
         self._snapshots_root = Path(snapshots_root)
@@ -244,9 +281,23 @@ class RecordedFinalRunner:
             if swap_tables_root is None
             else Path(swap_tables_root)
         )
+        self._spread_tables_root = (
+            self._repo_root / SPREAD_TABLES_DIRECTORY
+            if spread_tables_root is None
+            else Path(spread_tables_root)
+        )
+        self._log = log
         self._records: dict[Path, _Record] = {}
         self._compiled: dict[tuple[Path, int], CompiledStrategy] = {}
         self._planned: dict[Variant, _Planned] = {}
+
+    def _main(self) -> GitHoldoutAccessLog:
+        """main（origin の既定ブランチ）を読む口。渡されていなければ作り、取得してから返す。"""
+        if self._log is None:
+            log = GitHoldoutAccessLog(self._repo_root, self._snapshots_root)
+            log.fetch_origin()
+            self._log = log
+        return self._log
 
     # --- 記録票 ----------------------------------------------------------------------------
 
@@ -259,12 +310,7 @@ class RecordedFinalRunner:
         outcome = read_experiment_outcome(key)
         if outcome is None:
             raise ConfigError(f"{experiment_dir} に結末記録が無い")
-        loaded = experiment_v2_from_texts(
-            {role: manifest.file(role).text for role in TEXT_ROLES},
-            {item.role.removeprefix("symbol:"): item.text for item in manifest.symbol_files()},
-            registry=INITIAL_CATALOG,
-            metric_set_versions=METRIC_SET_VERSIONS,
-        )
+        loaded = recorded_experiment(manifest)
         environment = loaded.environment
         spec = environment.symbol_specs.get(loaded.body.execution_series.symbol)
         if spec is None:
@@ -399,19 +445,19 @@ class RecordedFinalRunner:
         for variant in VARIANTS:
             compiled = self._compile(experiment_dir, record, preparation.final_trials.of(variant))
             base = _unit_run_config(record.loaded.body_of(variant), compiled, interval)
-            # 幅の表を使う候補は、最終検証の読む口（D50 の実装 PR 8。後継の版の指し示しと、封印を
-            # 開く前の守り B7・P15）ができるまで、封印を開く前に止める（D50 の実装 PR 3 の確認
-            # ページの答え 問い 3 = A、第11.1節の (1) の 17）。何も書かない。
-            if base.spread_table_ref is not None:
-                return _refusal(
-                    FinalReason.DATA_CAPABILITY_NOT_MET,
-                    f"the candidate uses the spread table {base.spread_table_ref.version_id}; the"
-                    " final validation of a spread-table candidate waits for the sealed-period"
-                    " reading of the spread table (D50 PR 8), so the seal is not opened",
+            # 幅の表を使う候補は、指し示しのファイルが指す後継の版を、封印を開く前に確かめてから参照
+            # する（D50 第6.3.1節の B6・B7・P15。スワップと同じ形）。参照は予測 `RunId` に入る。
+            spread_ref = base.spread_table_ref
+            if spread_ref is not None:
+                confirmed = self._spread_successor(
+                    spread_ref, window, variant, str(base.execution_series.symbol), calendar
                 )
+                if isinstance(confirmed, WindowRefusal):
+                    return confirmed
+                spread_ref = confirmed
             # スワップを計上する候補（記録票の run の設定が値の版の参照を持つ）は、指し示しの
-            # ファイルが指す後継の版を、封印を開く前に manifest だけで確かめてから参照する
-            # （D29 §3.9.7、仮置き 160）。参照は予測 `ConfigDigest`・予測 `RunId` の材料に入る。
+            # ファイルが指す後継の版を、封印を開く前に確かめてから参照する（D29 §3.9.7、仮置き
+            # 160 と 2026-12-28 の改訂）。参照は予測 `ConfigDigest`・予測 `RunId` の材料に入る。
             swap_ref = base.swap_table_ref
             if swap_ref is not None:
                 successor = self._swap_successor(
@@ -430,6 +476,7 @@ class RecordedFinalRunner:
                 run_end=RunEndMode.CLOSE_ALL,
                 sealed_reads=window.reads.of(variant),
                 swap_table_ref=swap_ref,
+                spread_table_ref=spread_ref,
             )
             digest = config_digest_of(
                 config,
@@ -528,6 +575,52 @@ class RecordedFinalRunner:
             )
         return calendar
 
+    def _spread_successor(
+        self,
+        record_ref: SpreadTableRef,
+        window: FinalWindow,
+        variant: Variant,
+        symbol: str,
+        calendar: TradingCalendar,
+    ) -> SpreadTableRef | WindowRefusal:
+        """最終検証が使う幅の表の後継の版の参照（D50 第6.3.1節の B7。封印を開く前）。
+
+        記録（`app.spread_final`）→ 日数の合否 → 研究期間の部分の表 → run が読む予定の系列のファイル
+        のハッシュ、の順に確かめる。系列のファイルは、計画の段で決めた並びの執行の通貨の週だけに触れ、
+        中身を解釈しない（ADR-0046 第2項の 7 の 2026-12-28 の注記）。
+        """
+        found = confirm_successor(
+            self._repo_root, self._spread_tables_root, self._main(), record_ref
+        )
+        if isinstance(found, SpreadStop):
+            return spread_refusal(found)
+        if (found.part.calendar_id, found.part.calendar_version) != (
+            calendar.id,
+            calendar.version,
+        ):
+            # 開場の時間が違うと、合否が見ていないマスを run が要ることがある。
+            return spread_refusal(
+                SpreadStop(
+                    SpreadStopKind.RULES,
+                    f"後継の版 {found.ref.version_id} のカレンダーの版が、run の物と違う",
+                )
+            )
+        weeks = granted_spread_weeks(
+            window.reads.of(variant), symbol, exclude={item for _, item in window.conversion}
+        )
+        stop = confirm_days(found.part, symbol, weeks)
+        if stop is not None:
+            return spread_refusal(stop)
+        research = load_spread_table(self._spread_tables_root, found.ref)
+        if isinstance(research, SpreadTableUnavailable):
+            return spread_refusal(SpreadStop(SpreadStopKind.FILES, research.cause))
+        problem = series_files_problem(
+            self._spread_tables_root / found.ref.version_id, found.part, weeks
+        )
+        if problem is not None:
+            return spread_refusal(SpreadStop(SpreadStopKind.FILES, problem))
+        return found.ref
+
     def _swap_successor(
         self,
         record_ref: SwapTableRef,
@@ -539,11 +632,13 @@ class RecordedFinalRunner:
     ) -> SwapTableRef | WindowRefusal:
         """最終検証が使う後継の値の版の参照（D29-26 (a)【決定】、仮置き 160。封印を開く前）。
 
-        指し示しのファイルが指す版を、manifest と置き場の有無だけで確かめる: (1) 承認済み、
+        指し示しのファイルと、それが指す版の manifest が main と 1 字も違わないこと（D50 の実装 PR
+        8 の確認ページ 2 回目の答え 6 = A）を確かめてから、次を確かめる: (1) 承認済み、
         (2) 研究の期間の部分のダイジェストが記録票の値の版の参照（研究ポリシー第 6 版が固定する
         値）と同じ、(3) 封印の部分の最後の日が run 区間の最後の日替わりの日付以後。あわせて、この
         組の並びの執行の通貨ペアの週（換算用にだけ読む partition を除く）の封印のスワップの
-        partition が記録され、置き場にあること。満たさなければ `SWAP_SEALED_PART_MISSING`（終了
+        partition が記録され、置き場にあり、ハッシュが合うこと（中身は解釈しない。同じページ 3 回目
+        の答え 4 = A）。満たさなければ `SWAP_SEALED_PART_MISSING`（終了
         コード 7。何も書かない）。
         """
         try:
@@ -552,6 +647,17 @@ class RecordedFinalRunner:
             return _refusal(
                 FinalReason.SWAP_SEALED_PART_MISSING,
                 f"the swap successor pointer cannot be read: {exc} (D29-26 (a))",
+            )
+        record = Path(successor) / "manifest.json"
+        if not same_as_main(
+            self._main(), SEALED_SUCCESSOR_PATH, self._repo_root / SEALED_SUCCESSOR_PATH
+        ) or not same_as_main(
+            self._main(), SWAP_TABLES_DIRECTORY / record, self._swap_tables_root / record
+        ):
+            return _refusal(
+                FinalReason.SWAP_SEALED_PART_MISSING,
+                f"the swap successor pointer or the record of {successor} differs from the default"
+                " branch of origin (D29 §3.9.7)",
             )
         ends = trading_day_ends(calendar, interval)
         if ends is None:
@@ -689,7 +795,11 @@ class RecordedFinalRunner:
                 observation=observation,
             ),
         )
-        experiment = record.loaded.body_of(variant).with_run_interval(planned.config.run_interval)
+        body = record.loaded.body_of(variant)
+        if planned.config.spread_table_ref is not None:
+            body = body.with_spread_table(planned.config.spread_table_ref)
+        experiment = body.with_run_interval(planned.config.run_interval)
+        spec = environment.symbol_specs[experiment.execution_series.symbol]
         verified = VerifiedPartitionBars(
             inputs.snapshot,
             inputs.allowed_partitions,
@@ -733,8 +843,8 @@ class RecordedFinalRunner:
             approved_list=SEALED_APPROVED_TABLES,
             conversion=None if conversion is None else conversion(verified),
             swap_table=self._swap_table(planned, grant, conversion_reads),
+            spread_table=self._spread_table(planned, grant, conversion_reads, spec.price_tick),
         )
-        spec = environment.symbol_specs[experiment.execution_series.symbol]
         code, lock, env = code_digest(), lock_digest(self._repo_root), env_digest()
         commit, dirty = git_state(self._repo_root)
         run_plan = _RunPlan(
@@ -785,6 +895,35 @@ class RecordedFinalRunner:
             config_digest=manifest.config_digest.digest.hex,
             metric_set_version=report.manifest.metric_set_version,
             summary=summary,
+            spread_lines=()
+            if planned.config.spread_table_ref is None
+            else final_spread_lines(
+                planned.config.spread_table_ref.version_id, result.spread_table_materials
+            ),
+        )
+
+    def _spread_table(
+        self,
+        planned: _Planned,
+        grant: FinalReadGrant,
+        conversion_reads: frozenset[PartitionId] | set[PartitionId],
+        point: Decimal,
+    ) -> SpreadTable | SpreadTableUnavailable | None:
+        """幅の表を使う run が読む表（D50 第6.3節の P13。固定の幅の run は `None`）。
+
+        研究期間の時刻は後継の版の研究期間の部分から、封印の期間の時刻は、関所の許可の並びの執行の通貨
+        の週の系列だけをその場で集計した値から引く。
+        """
+        ref = planned.config.spread_table_ref
+        if ref is None:
+            return None
+        return load_final_spread_table(
+            self._spread_tables_root,
+            ref,
+            grant,
+            symbol=str(planned.config.execution_series.symbol),
+            point=point,
+            exclude=conversion_reads,
         )
 
     def _swap_table(

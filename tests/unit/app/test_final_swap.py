@@ -8,9 +8,9 @@
   partition の週のファイルは開かない。許可を渡さない読み取りは何も開かずに拒む。1 バイト違う
   ファイル・記録に無い週は読めない（理由に値・日付を書かない）。
 - W9 版の選び方: 指し示しのファイルの読込と、計画の段の確かめ（(1) 承認済み・(2) 研究の期間の部分の
-  ダイジェスト・(3) 封印の部分の最後の日、と置き場の有無）。どれかを満たさなければ理由を返し、封印
-  のファイルを開かない（最終検証の手順の中で封印の利用の記録が増えないことは
-  `tests/integration/app/test_final_run.py`）。
+  ダイジェスト・(3) 封印の部分の最後の日、置き場の有無、使う週のファイルのハッシュ。中身は解釈
+  しない。D50 の実装 PR 8 の確認ページ 3 回目の答え 4 = A）。どれかを満たさなければ理由を返す（最終
+  検証の手順の中で封印の利用の記録が増えないことは`tests/integration/app/test_final_run.py`）。
 """
 
 from __future__ import annotations
@@ -363,12 +363,28 @@ def _problems(
     )
 
 
-def test_w9_an_approved_successor_that_covers_the_window_passes_without_opening_seals(
+def test_w9_an_approved_successor_that_covers_the_window_passes_reading_only_the_used_files(
     successor: _Successor, opened: list[str]
 ) -> None:
     assert _problems(successor) is None
     assert _problems(successor, last=None) is None
-    assert opened == []
+    # ハッシュを照らすのは、run が読む通貨ペアと週のファイルだけ。
+    assert set(opened) == {_file("USDJPY", WEEK_A), _file("USDJPY", WEEK_D)}
+
+
+def test_w9_a_broken_file_is_refused_before_the_seal_and_only_if_it_is_used(
+    successor: _Successor, tmp_path: Path
+) -> None:
+    copy = successor.copy(tmp_path / "tables")
+    directory = copy.tables / copy.version
+    (directory / _file("USDJPY", WEEK_B)).write_bytes(b"broken")
+    (directory / _file("EURUSD", WEEK_A)).write_bytes(b"broken")
+    assert _problems(copy) is None
+    (directory / _file("USDJPY", WEEK_D)).write_bytes(b"broken")
+    problem = _problems(copy)
+    assert problem is not None and "does not match its recorded SHA-256" in problem
+    assert "USDJPY" not in problem
+    _no_values(problem)
 
 
 @pytest.mark.parametrize(

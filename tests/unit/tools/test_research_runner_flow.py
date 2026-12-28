@@ -187,7 +187,7 @@ def test_a_human_card_goes_through_the_whole_loop(rig: Rig) -> None:
     record = rig.world.exec_dir / "research/candidate_fixes" / ("a" * 64) / "1" / "1.yaml"
     record.parent.mkdir(parents=True)
     record.write_text("schema_version: 1\n", encoding="utf-8")
-    rig.procs.finish("fix", 0, output="固定の前の確かめ: 8 項目 合格\n")
+    rig.procs.finish("fix", 0, output="固定の前の確かめ: 9 項目 合格\n")
     assert fix["command"][5] == "fix"
     rig.step()  # 関所 1 の PR（定型でない。自動 merge を付けない）
     fix_pr = [pr for pr in rig.world.prs.values() if pr.branch.startswith("candidate-fix/")]

@@ -88,11 +88,15 @@ def spread_table_reasons(
     blocks = _needed_blocks(config.run_interval, calendar, bars)
     no_period: list[UtcTime] = []
     no_cell: list[UtcTime] = []
+    sealed_gap = False
     for moment in blocks:
         if spread_table.period_at(symbol, moment) is None:
             no_period.append(moment)
         elif spread_table.cell_at(symbol, moment) is None:
-            no_cell.append(moment)
+            if spread_table.in_sealed_part(symbol, moment):
+                sealed_gap = True
+            else:
+                no_cell.append(moment)
     if no_period:
         reasons.append(
             f"{len(no_period)} spread cells of the run fall outside the periods of the spread"
@@ -102,6 +106,12 @@ def spread_table_reasons(
         reasons.append(
             f"{len(no_cell)} spread cells of the run have no value in the spread table"
             f" {spread_table.ref.version_id} (first: {no_cell[0]}) (D50 §4.3 (4))"
+        )
+    if sealed_gap:
+        # 封印の期間の欠けは、数も時刻も書かない（D50 第6.3.1節の B4）。
+        reasons.append(
+            "the sealed part of the spread table"
+            f" {spread_table.ref.version_id} lacks a value the run needs (D50 §4.3 (4), §6.3.1 B4)"
         )
     return tuple(reasons)
 
