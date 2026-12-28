@@ -27,7 +27,7 @@ import pytest
 import yaml
 
 from tests.fixtures.assembled_runner import assembled_steps
-from tests.fixtures.research_runner import Rig, make_rig, origin_manifest
+from tests.fixtures.research_runner import Rig, make_rig, origin_outcome
 from tests.fixtures.research_store import BUCKET, MemoryS3, memory_store
 from tools.ops.hypothesis_cards.repo import ToolFailure
 from tools.ops.research_runner import cli
@@ -40,7 +40,7 @@ from tools.ops.research_runner.compute import (
     parse_compute,
 )
 from tools.ops.research_runner.ports import RunIdsUnreadable
-from tools.ops.research_runner.repro import MANIFEST_FILE
+from tools.ops.research_runner.repro import OUTCOME_FILE
 from tools.ops.research_runner.runner import _Context
 from tools.ops.research_runner.state import (
     CardState,
@@ -1005,8 +1005,8 @@ def test_a_binding_record_mismatch_before_the_switch_stops_this_card(
 
 
 def _with_origin(world: World) -> dict[str, bytes]:
-    """計算中の版の中身に、再現の起動の前に読む元の計算の記録票を足した物（D56 §4.1）。"""
-    return {**RUNNING, MANIFEST_FILE: origin_manifest(world.rig.world.main)}
+    """計算中の版の中身に、再現の起動の前に読む元の計算の結末の記録を足した物（D56 §4.1）。"""
+    return {**RUNNING, OUTCOME_FILE: origin_outcome(world.rig.world.main)}
 
 
 def test_a_card_with_a_pending_reproduction_does_not_switch(

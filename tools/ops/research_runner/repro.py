@@ -2,8 +2,10 @@
 
 実行器の本体（`runner.py`）が使う、状態を持たない部品だけを置く。
 
-- **元のコミット**（D56 §4.1）: 版 1 の計算の記録票（`experiment_manifest.json`）から、コミット・
-  未コミットの変更の印・プログラムと依存の要約値だけを読む（`read_origin`）。
+- **元のコミット**（D56 §4.1、D65 §5.2）: 版 1 の計算の結末の記録（`experiment_outcome.json`）から、
+  コミット・未コミットの変更の印・プログラムと依存の要約値だけを読む（`read_origin`）。再現のコマンドが
+  いまのプログラムと比べる相手と同じ記録である。記録票（`experiment_manifest.json`）は、走らせ直しても
+  最初の起動の物が残るので使わない。
 - **終わり方の読み方**（D56 §5.7 の表が正本）: 終了コードと、再現の報告 `reproduction.json` の
   `verdict` の 1 項目だけから決める（`parse_verdict`・`classify_end`）。照合の行は読まない。
 - **出力のフォルダ**（D56 §6.2）: 前の報告か計算の写しが残る `v1/` には書かず、`redo-<n>/` に書く
@@ -45,7 +47,7 @@ __all__ = [
     "swap_table_missing",
 ]
 
-#: 版 1 の計算の記録票の名前（版のフォルダの直下。D07 §19.2）。
+#: 版 1 の計算の記録票の名前（版のフォルダの直下。D07 §19.2）。やり直す前に、名前だけを見る。
 MANIFEST_FILE: Final = "experiment_manifest.json"
 #: 版 1 の計算の結末の記録の名前と、探索の記録のフォルダの名前（版のフォルダの直下。D56 §6.1）。
 OUTCOME_FILE: Final = "experiment_outcome.json"
@@ -77,12 +79,12 @@ _DIGEST: Final = re.compile(r"[0-9a-f]{64}")
 _OUT_MARK: Final = "{out}/"
 
 
-# --- 元の計算の記録票（D56 §4.1） -----------------------------------------------------------
+# --- 元の計算の結末の記録（D56 §4.1、D65 §5.2） ---------------------------------------------
 
 
 @dataclass(frozen=True, slots=True)
 class Origin:
-    """元の計算の記録票のうち、再現の起動の前に使う項目。"""
+    """元の計算の結末の記録のうち、再現の起動の前に使う項目。"""
 
     commit: str | None
     dirty: bool
@@ -95,15 +97,15 @@ class Origin:
 
 
 def read_origin(raw: bytes | None) -> Origin:
-    """記録票の中身から元のコミットなどを読む。無い・読めなければ `ToolFailure`。"""
+    """結末の記録の中身から元のコミットなどを読む。無い・読めなければ `ToolFailure`。"""
     if raw is None:
-        raise ToolFailure(f"元の計算の記録票（{MANIFEST_FILE}）が無い")
+        raise ToolFailure(f"元の計算の結末の記録（{OUTCOME_FILE}）が無い")
     try:
         data: Any = json.loads(raw)
     except ValueError as exc:
-        raise ToolFailure(f"元の計算の記録票（{MANIFEST_FILE}）を読めない") from exc
+        raise ToolFailure(f"元の計算の結末の記録（{OUTCOME_FILE}）を読めない") from exc
     if not isinstance(data, dict):
-        raise ToolFailure(f"元の計算の記録票（{MANIFEST_FILE}）が対応表でない")
+        raise ToolFailure(f"元の計算の結末の記録（{OUTCOME_FILE}）が対応表でない")
     commit, dirty = data.get("git_commit"), data.get("git_dirty")
     code, lock = data.get("code_digest"), data.get("lock_digest")
     if (
@@ -112,7 +114,7 @@ def read_origin(raw: bytes | None) -> Origin:
         or not (isinstance(code, str) and _DIGEST.fullmatch(code))
         or not (isinstance(lock, str) and _DIGEST.fullmatch(lock))
     ):
-        raise ToolFailure(f"元の計算の記録票（{MANIFEST_FILE}）の項目の形が違う")
+        raise ToolFailure(f"元の計算の結末の記録（{OUTCOME_FILE}）の項目の形が違う")
     return Origin(commit, dirty, code, lock)
 
 

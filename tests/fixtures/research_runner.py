@@ -76,7 +76,7 @@ from tools.ops.research_runner.ports import (
     WorkerUnavailable,
     WrapperContract,
 )
-from tools.ops.research_runner.repro import MANIFEST_FILE, REPRO_JOB_FLOOR
+from tools.ops.research_runner.repro import MANIFEST_FILE, OUTCOME_FILE, REPRO_JOB_FLOOR
 from tools.ops.research_runner.runner import CloudPorts, Paths, Ports, Runner
 from tools.ops.research_runner.screening import SCREENING_CONFIG_PATH
 from tools.ops.research_runner.state import CardState, GlobalState, StateStore, format_time
@@ -98,10 +98,13 @@ QUEUE = f"research/hypotheses/queue/{CARD_ID}.yaml"
 RAW = card_bytes(card_data())
 #: 偽の git が、どのコミットについても答えるプログラムと依存の一覧の要約値（人工の値）。
 SOURCE = SourceDigests(code="c" * 64, lock="d" * 64)
+#: 名前があることだけを見る記録の中身（読めば、元のコミットが無いので失敗する）。
+NAME_ONLY = b"{}"
 
 
-def origin_manifest(commit: str | None, **changes: Any) -> bytes:
-    """元の計算の記録票の人工の写し（実行器が再現の起動の前に読む項目だけ。D56 §4.1）。"""
+def origin_outcome(commit: str | None, **changes: Any) -> bytes:
+    """元の計算の結末の記録の人工の写し（実行器が再現の起動の前に読む項目だけ。D56 §4.1 の
+    2026-12-28 の注記）。"""
     data = {
         "git_commit": commit,
         "git_dirty": False,
@@ -858,7 +861,8 @@ class FakeWrapper:
             self.world.clock.now().strftime("%Y-%m-%dT%H:%M:%SZ") + "\n", encoding="utf-8"
         )
         if code == 0:
-            (version_dir / MANIFEST_FILE).write_bytes(origin_manifest(item["commit"]))
+            (version_dir / MANIFEST_FILE).write_bytes(NAME_ONLY)
+            (version_dir / OUTCOME_FILE).write_bytes(origin_outcome(item["commit"]))
         (version_dir / "exit_code.txt").write_text(f"{code}\n", encoding="utf-8")
         for pid in item["pids"]:
             self.procs.alive_pids.discard(pid)
@@ -1079,7 +1083,8 @@ def open_global_reasons(rig: Rig, *identifiers: str) -> None:
 
 def _inject(rig: Rig, phase: str, **fields: Any) -> None:
     """カードを done/ に置いた main と、`phase` の状態のファイルを作る（版 2・再現は一致）。
-    再現がまだの形なら、版 1 の元の計算の記録票も置く。"""
+    再現がまだの形なら、版 1 の元の計算の記録も置く（記録票は名前だけ、元のコミットは結末の
+    記録）。"""
     rig.world.put_on_main({f"research/hypotheses/done/{CARD_ID}.yaml": RAW, QUEUE: None})
     store = StateStore(rig.paths.state_dir)
     card = CardState(
@@ -1099,5 +1104,6 @@ def _inject(rig: Rig, phase: str, **fields: Any) -> None:
     if card.repro is None:
         version_dir = rig.paths.version_dir(EXPERIMENT, 1)
         version_dir.mkdir(parents=True, exist_ok=True)
-        (version_dir / MANIFEST_FILE).write_bytes(origin_manifest(rig.world.main))
+        (version_dir / MANIFEST_FILE).write_bytes(NAME_ONLY)
+        (version_dir / OUTCOME_FILE).write_bytes(origin_outcome(rig.world.main))
     store.save_global(GlobalState(boot_id="boot-1", cards=[CARD_ID], weekly_last_week="2026-11-16"))

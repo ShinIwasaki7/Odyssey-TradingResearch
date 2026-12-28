@@ -5388,12 +5388,12 @@ class Runner:
     # --- 再現の起動の前（D56 §4.1・§4.2・§6.2） -------------------------------------------
 
     def _repro_commit(self, ctx: _Context, card: CardState) -> str | None:
-        """元の計算のコミット（版 1 の記録票から読み、起動の前の確かめに通ったもの）。走らせられ
-        なければ止まり・知らせ・やり直しを済ませて `None`（D56 §4.1、§5.7 の行 12・13）。止まりの
-        問いの issue を書けなければ予約を残し、次の 1 歩で確かめ直す。"""
+        """元の計算のコミット（版 1 の結末の記録から読み、起動の前の確かめに通ったもの）。
+        走らせられなければ止まり・知らせ・やり直しを済ませて `None`（D56 §4.1、§5.7 の行 12・13）。
+        止まりの問いの issue を書けなければ予約を残し、次の 1 歩で確かめ直す。"""
         aws = self._aws(card)
         try:
-            origin = read_origin(self._cloud_version_dir(card, 1).read(MANIFEST_FILE))
+            origin = read_origin(self._cloud_version_dir(card, 1).read(OUTCOME_FILE))
             problems = self._repro_problems(ctx, origin, aws=aws)
         except (StoreUnavailable, CloudUnavailable) as exc:
             if aws:
@@ -5440,9 +5440,10 @@ class Runner:
         return problems
 
     def _repro_not_ready(self, ctx: _Context, card: CardState, detail: str) -> None:
-        """作業木を作れない・取り寄せの失敗・記録票を読めない（D56 §5.7 の行 13）: 予約を残して
-        1 回だけ次の 1 歩でやり直し、2 回目は道具の失敗で問う（問いの issue を書けなければ予約を
-        残し、次の 1 歩で用意からやり直す）。終わったカードはやり直さず、予約を外して知らせる。"""
+        """作業木を作れない・取り寄せの失敗・結末の記録を読めない（D56 §5.7 の行 13）: 予約を
+        残して 1 回だけ次の 1 歩でやり直し、2 回目は道具の失敗で問う（問いの issue を書けなければ
+        予約を残し、次の 1 歩で用意からやり直す）。終わったカードはやり直さず、予約を外して
+        知らせる。"""
         if _finished(card):
             self._notice_unlaunched(ctx, card, detail)
             return
@@ -5730,8 +5731,8 @@ class Runner:
             ]
             if not searched:
                 problems.append(f"元の計算の探索の記録（{SEARCH_DIR}/）が無い")
-            if MANIFEST_FILE in names:
-                origin = read_origin(version_dir.read(MANIFEST_FILE))
+            if OUTCOME_FILE in names:
+                origin = read_origin(version_dir.read(OUTCOME_FILE))
                 problems += self._repro_problems(ctx, origin, aws=aws)
             snapshots, swaps = self._experiment_inputs(ctx, card, 1)
             if aws:
