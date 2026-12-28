@@ -412,7 +412,7 @@ def build_parser() -> argparse.ArgumentParser:
     cancel.add_argument("--reason", choices=[item.code for item in CancelReason], required=True)
     review = writer("review", "独立レビュー 1 巡の分類の記録を書く")
     review.add_argument("--lane", choices=[lane.value for lane in Lane], required=True)
-    review.add_argument("--round", type=_count, required=True, help="第何巡か")
+    review.add_argument("--round", type=_count, required=True, help="PR の通しで第何巡か")
     counts(review)
     conformance = writer("conformance", "設計適合レビューの分類の記録を書く")
     counts(conformance)

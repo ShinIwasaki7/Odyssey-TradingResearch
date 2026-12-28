@@ -614,6 +614,17 @@ def test_a_clean_round_must_have_seen_the_fix(second: IndependentReview, row: Ro
     assert run(FakeGitHub(listed=listed), Scene.ORDINARY).row is row
 
 
+def test_rewriting_an_earlier_round_does_not_hide_a_later_finding() -> None:
+    listed = [
+        comment(independent(OLD, p1=1), hours(5)),
+        comment(independent(p1=1, number=2), hours(4)),
+        comment(independent(OLD), hours(3)),
+        comment(conformance(), hours(2)),
+    ]
+    report = run(FakeGitHub(listed=listed), Scene.ORDINARY)
+    assert (report.row, failed(report)) == (Row.OTHER, {4})
+
+
 @pytest.mark.parametrize(
     ("record", "number"),
     [

@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Collection, Iterable, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from enum import Enum
@@ -215,19 +215,37 @@ def _reservation(entries: Sequence[Entry], now: datetime) -> Reservation | Probl
     return booked
 
 
-def _saw_unfixed_commit(entries: Sequence[Entry], clean: IndependentReview) -> bool:
-    """重大な指摘 0 件の巡が、別の巡で重大な指摘が出たコミットを見ているか（直す前の版への、遅れた
-    応答。方針 §4.6 の規則5）。同じ巡の書き直しは、新しい方だけを読む。"""
-    rounds = {
+def _rounds(entries: Sequence[Entry]) -> dict[int, IndependentReview]:
+    """独立レビューの巡ごとの分類。同じ巡を書き直したら、新しい方だけを読む。"""
+    return {
         entry.record.round: entry.record
         for entry in entries
         if isinstance(entry.record, IndependentReview)
     }
-    return any(
-        record.head == clean.head and record.p0 + record.p1 > 0
-        for number, record in rounds.items()
-        if number != clean.round
-    )
+
+
+def _independent_problem(rounds: Mapping[int, IndependentReview]) -> Problem | None:
+    """独立レビューが、重大な指摘 0 件の巡で終わっていなければ、その理由。
+
+    読むのは番号が最大の巡（前の巡の分類を後から書き直しても、後の巡の指摘は隠れない）。別の巡で
+    重大な指摘が出たのと同じコミットを見た 0 件は、直しを見ていない（方針 §4.6 の規則5）。
+    """
+    final = rounds[max(rounds)]
+    serious = final.p0 + final.p1
+    if serious:
+        return Problem(Row.OTHER, f"重大な指摘が {serious} 件ある")
+    if any(
+        record.head == final.head and record.p0 + record.p1 > 0
+        for record in rounds.values()
+        if record is not final
+    ):
+        return Problem(
+            Row.RECORD,
+            "0 件の巡が見たのは、前の巡で重大な指摘が出たのと同じコミットで、直しを見ていない"
+            "（直した版のレビューを通す。本文や範囲だけを直してコミットが同じなら、"
+            "そのことを添えて人間に問う）",
+        )
+    return None
 
 
 def _review_problem(
@@ -240,9 +258,9 @@ def _review_problem(
 ) -> Problem | None:
     """そのレビューが終わっていなければ、その理由（条件 4・5）。
 
-    見るのは、渡した記録の中でいちばん新しい 1 件。独立レビューは、重大な指摘が 0 件なら、見た
-    コミットが最終の形と違ってもよい（その後の直しでは依頼し直さない。方針 §4.6 の規則4）。
-    設計適合レビューは、最終の形を見ていて、見た仮置きの番号も `labels`（今の一覧。読めなければ
+    独立レビューは、最後の巡の重大な指摘が 0 件なら、見たコミットが最終の形と違ってもよい（その後の
+    直しでは依頼し直さない。方針 §4.6 の規則4）。設計適合レビューは、いちばん新しい記録が最終の形を
+    見ていて、見た仮置きの番号も `labels`（今の一覧。読めなければ
     `None`）と同じでなければならない。番号が違うときの行が `other_list`。
     """
     row = Row.RECORD
@@ -251,16 +269,11 @@ def _review_problem(
         why = "分類の記録が PR に無い"
     elif last.record is None:
         why = f"分類の記録を読めない。{last.problem}"
-    elif isinstance(last.record, IndependentReview | ConformanceReview):
+    elif isinstance(last.record, IndependentReview):
+        return _independent_problem(_rounds(entries))
+    elif isinstance(last.record, ConformanceReview):
         record = last.record
-        if isinstance(record, IndependentReview):
-            serious = record.p0 + record.p1
-            if serious:
-                return Problem(Row.OTHER, f"重大な指摘が {serious} 件ある")
-            if not _saw_unfixed_commit(entries, record):
-                return None
-            why = "0 件の巡が見たのは、前の巡で重大な指摘が出たのと同じコミットで、直しを見ていない"
-        elif record.head != head:
+        if record.head != head:
             why = "いちばん新しい分類の記録が、最終の形とは別のコミットを見ている"
         elif labels is None:
             why = "今の仮置きの一覧を読めないので、見た一覧と比べられない"
@@ -278,12 +291,13 @@ def _review_problem(
 
 def _pushed_since(entries: Sequence[Entry], head: str) -> list[str]:
     """独立レビューの後に push があれば、司令塔が確かめること（道具は push の中身を読まない）。"""
-    last = _latest(entries, Kind.INDEPENDENT)
-    if last is None or not isinstance(last.record, IndependentReview) or last.record.head == head:
+    rounds = _rounds(entries)
+    if not rounds or rounds[max(rounds)].head == head:
         return []
     return [
-        f"独立レビューが見たのは {last.record.head}。その後の push が直しだけで、範囲の変更と、"
-        "人間の答えによる作り直しが無いことを、司令塔が確かめる（あれば独立レビューをやり直す）"
+        f"独立レビューが見たのは {rounds[max(rounds)].head}。次の 2 つを司令塔が確かめる: "
+        "(1) それが、依頼した時の版への応答だった。(2) その後の push が直しだけで、範囲の変更と、"
+        "人間の答えによる作り直しが無い。どちらかが違えば、独立レビューをやり直す"
     ]
 
 
