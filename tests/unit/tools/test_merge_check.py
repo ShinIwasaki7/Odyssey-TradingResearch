@@ -6,6 +6,7 @@ GitHub には触れない。応答はすべて作り物で、`gh` を呼ぶ所�
 
 from __future__ import annotations
 
+import itertools
 import json
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
@@ -15,6 +16,7 @@ from typing import Any
 import pytest
 
 from tools.ops.merge_check import cli
+from tools.ops.merge_check import judge as judge_module
 from tools.ops.merge_check.github import Pull, Unreadable
 from tools.ops.merge_check.judge import MainRule, Report, Row, Scene, judge
 from tools.ops.merge_check.records import (
@@ -22,8 +24,10 @@ from tools.ops.merge_check.records import (
     CancelReason,
     Comment,
     ConformanceReview,
+    Entry,
     FormatError,
     IndependentReview,
+    Kind,
     Lane,
     ProvisionalList,
     Record,
@@ -67,8 +71,10 @@ def reservation(
     return Reservation(received, head, provisional)
 
 
-def independent(head: str = HEAD, *, p0: int = 0, p1: int = 0, p2: int = 0) -> IndependentReview:
-    return IndependentReview(head, Lane.CODEX, 1, p0, p1, p2)
+def independent(
+    head: str = HEAD, *, p0: int = 0, p1: int = 0, p2: int = 0, number: int = 1
+) -> IndependentReview:
+    return IndependentReview(head, Lane.CODEX, number, p0, p1, p2)
 
 
 def conformance(
@@ -560,14 +566,130 @@ def test_provisional_line_round_trips(items: ProvisionalList) -> None:
 # --- 条件 4・5: 2 つのレビュー --------------------------------------------------------------
 
 
-@pytest.mark.parametrize(("codex", "design", "number"), [(OLD, HEAD, 4), (HEAD, OLD, 5)])
-def test_a_review_of_an_older_commit_does_not_count(codex: str, design: str, number: int) -> None:
+def test_a_conformance_review_of_an_older_commit_does_not_count() -> None:
+    listed = [comment(independent(), hours(3)), comment(conformance(OLD), hours(2))]
+    report = run(FakeGitHub(listed=listed), Scene.ORDINARY)
+    assert (report.row, failed(report)) == (Row.RECORD, {5})
+
+
+@pytest.mark.parametrize("scene", list(Scene))
+def test_fixes_after_a_clean_independent_review_do_not_need_another_round(scene: Scene) -> None:
+    """重大な指摘 0 件の後の直しでは、独立レビューをやり直さない（方針 §4.6 の規則4）。直しだけかは
+    道具に分からないので、司令塔が確かめることとして出す。"""
     listed = [
-        comment(independent(codex), hours(3)),
-        comment(conformance(design), hours(2)),
+        comment(independent(OLD), hours(4)),
+        comment(conformance(OLD, p1=1, fixes=1), hours(3)),
+        comment(conformance(), hours(2)),
+        comment(reservation(), hours(1)),
+    ]
+    report = run(FakeGitHub(listed=listed), scene)
+    assert report.row is Row.READY
+    (note,) = next(item.notes for item in report.conditions if item.number == 4)
+    assert OLD in note
+    assert "司令塔が確かめる" in note
+
+
+def test_nothing_is_left_to_check_when_the_independent_review_saw_the_final_commit() -> None:
+    report = run(FakeGitHub(), Scene.ORDINARY)
+    assert next(item.notes for item in report.conditions if item.number == 4) == ()
+
+
+def test_serious_findings_need_another_round_even_after_they_are_fixed() -> None:
+    """重大な指摘が 1 件でもあれば、直した後にもう 1 巡が要る。"""
+    listed = [comment(independent(OLD, p1=1), hours(3)), comment(conformance(), hours(2))]
+    report = run(FakeGitHub(listed=listed), Scene.ORDINARY)
+    assert (report.row, failed(report)) == (Row.OTHER, {4})
+
+
+@pytest.mark.parametrize(
+    ("second", "row"),
+    [
+        (independent(OLD, number=2), Row.RECORD),  # 直す前の版をもう一度見た 0 件
+        (independent(HEAD, number=2), Row.READY),  # 直した版を見た 0 件
+        (independent(OLD, number=1), Row.READY),  # 同じ巡の分類の書き直し
+    ],
+)
+def test_a_clean_round_must_have_seen_the_fix(second: IndependentReview, row: Row) -> None:
+    listed = [
+        comment(independent(OLD, p1=1), hours(4)),
+        comment(second, hours(3)),
+        comment(conformance(), hours(2)),
+    ]
+    assert run(FakeGitHub(listed=listed), Scene.ORDINARY).row is row
+
+
+def test_a_reused_round_number_does_not_hide_a_finding_on_a_new_commit() -> None:
+    """作り直しの後に番号を 1 から付け直しても、別のコミットを見た巡は新しい巡として読む。"""
+    listed = [
+        comment(independent("c" * 40, p1=1), hours(5)),
+        comment(independent(OLD, number=2), hours(4)),
+        comment(independent(p1=1), hours(3)),
+        comment(conformance(), hours(2)),
     ]
     report = run(FakeGitHub(listed=listed), Scene.ORDINARY)
-    assert (report.row, failed(report)) == (Row.RECORD, {number})
+    assert (report.row, failed(report)) == (Row.OTHER, {4})
+
+
+def test_correcting_the_commit_of_an_earlier_round_does_not_hide_a_later_finding() -> None:
+    listed = [
+        comment(independent("c" * 40), hours(5)),
+        comment(independent(p1=1, number=2), hours(4)),
+        comment(independent(OLD), hours(3)),
+        comment(conformance(), hours(2)),
+    ]
+    report = run(FakeGitHub(listed=listed), Scene.ORDINARY)
+    assert (report.row, failed(report)) == (Row.RECORD, {4})
+
+
+def test_every_pass_has_a_clean_round_after_every_serious_one() -> None:
+    """記録を 4 つまで並べたすべての形で、通るのは、重大な指摘の巡のどれよりも後・番号も上・別の
+    コミットの 0 件の巡があるときだけ（同じ番号・同じコミットは、新しい方の中身を元の所で読む）。"""
+    choices = [(number, head, p1) for number in (1, 2, 3) for head in (OLD, HEAD) for p1 in (0, 1)]
+    passed = 0
+    for length in (1, 2, 3, 4):
+        for rows in itertools.product(choices, repeat=length):
+            last = {(number, head): p1 for number, head, p1 in rows}
+            order = list(dict.fromkeys((number, head) for number, head, _ in rows))
+            serious = [key for key in order if last[key]]
+            clean = [key for key in order if not last[key]]
+            expected = any(
+                all(
+                    order.index(bad) < order.index(good) and bad[0] < good[0] and bad[1] != good[1]
+                    for bad in serious
+                )
+                for good in clean
+            )
+            at = hours(1)
+            rounds = judge_module._rounds(
+                [
+                    Entry(at, at, Kind.INDEPENDENT, independent(head, p1=p1, number=number))
+                    for number, head, p1 in rows
+                ]
+            )
+            assert (judge_module._independent_problem(rounds) is None) is expected, rows
+            passed += expected
+    assert passed
+
+
+def test_writing_the_same_round_again_is_said(capsys: pytest.CaptureFixture[str]) -> None:
+    args = ["review", "--pr", str(NUMBER), "--head", HEAD, "--lane", "codex", "--round", "1"]
+    counts = ["--p0", "0", "--p1", "0", "--p2", "0"]
+    assert call(FakeGitHub(), *args, *counts) == 0
+    assert "書き直しとして読む" in capsys.readouterr().out
+    args[-1] = "2"
+    assert call(FakeGitHub(), *args, *counts) == 0
+    assert "書き直しとして読む" not in capsys.readouterr().out
+
+
+def test_rewriting_an_earlier_round_does_not_hide_a_later_finding() -> None:
+    listed = [
+        comment(independent(OLD, p1=1), hours(5)),
+        comment(independent(p1=1, number=2), hours(4)),
+        comment(independent(OLD), hours(3)),
+        comment(conformance(), hours(2)),
+    ]
+    report = run(FakeGitHub(listed=listed), Scene.ORDINARY)
+    assert (report.row, failed(report)) == (Row.OTHER, {4})
 
 
 @pytest.mark.parametrize(
@@ -840,7 +962,7 @@ CANCELLED = comment(Cancellation(hours(0.5), CancelReason.HUMAN), hours(0.5))
 FAILED_CI = replace(PULL, checks=(check(CI, "FAILURE"), check(LEDGER)))
 RUNNING_CI = replace(PULL, checks=(check(CI, "", status="IN_PROGRESS"), check(LEDGER)))
 ASK = "落ちた条件を添えて merge を問う"
-FIX_FIRST = "先に直して push し、レビューを通し直してから merge を問う"
+FIX_FIRST = "先に直して push し、設計適合レビューをやり直してから merge を問う"
 MAIN_BLOCKS = "main が直るまで merge を問わない"
 
 
