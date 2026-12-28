@@ -134,10 +134,8 @@ class ResumptionCounts:
 class DataCapabilityReport:
     """実行前のデータ能力検査の結果（D06 §10.5）。
 
-    **置き場所の差異**: D06 §3 の型表は `engine` としているが、この報告は run manifest と
-    `BacktestResult` の項目でもある（D06 §9.3・§9.4）。`trace` は `engine` を import
-    できないため（D01 §3.3 の層順序）、manifest 側に置いてエンジンが参照する。項目は
-    D06 §10.5 のままで、内容の差異はない。
+    run manifest と `BacktestResult` の項目でもある（D06 §9.3・§9.4）。`trace` は `engine` を
+    import できないため（D01 §3.3 の層順序）、ここに置いてエンジンが参照する。
 
     階層の検査（D06 §7.4）は、全件の件数と照合値（`hierarchy_summary`）と、不合格の記録の全部
     （`hierarchy_failures`）を持つ。合格の記録は 1 件ずつ持たない（D65 第4.6節）。

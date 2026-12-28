@@ -340,6 +340,37 @@ def test_a_record_that_lost_a_failure_is_unreadable(
     _assert_unreadable(tmp_path, output)
 
 
+@pytest.mark.parametrize(
+    "counts", [{"passed": True}, {"count": 2.0}, {"passed": "1"}], ids=["bool", "float", "text"]
+)
+def test_a_count_that_is_not_an_integer_is_unreadable(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, counts: dict[str, object]
+) -> None:
+    """合格数が 1 の行の `true` のように、計算では合う値も読まない。"""
+    output = _run(monkeypatch, children=5)
+    directory = _write(tmp_path, output)
+    payload = _payload(directory)
+    coverage = payload["hierarchy_summary"]["levels"][0]["checks"][0]
+    assert (coverage["count"], coverage["passed"]) == (2, 1)
+    coverage.update(counts)
+    _replace_payload(directory, payload)
+    _assert_unreadable(tmp_path, output)
+
+
+def test_a_passed_check_among_the_failures_is_unreadable(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """不合格の記録の欄に、合格の記録が混ざった記録は読まない。"""
+    output = _run(monkeypatch, children=5)
+    directory = _write(tmp_path, output)
+    payload = _payload(directory)
+    first = payload["hierarchy_failures"][0]
+    payload["hierarchy_failures"][0] = first.replace('"passed":false', '"passed":true')
+    assert payload["hierarchy_failures"][0] != first
+    _replace_payload(directory, payload)
+    _assert_unreadable(tmp_path, output)
+
+
 def test_passed_checks_do_not_explain_why_a_run_was_refused(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
