@@ -2499,7 +2499,7 @@ def _run_gate_judge_no_violation(args: argparse.Namespace, out: _Writer) -> int:
     out.line(f"  判定の日時: {row.judged_at}")
     out.line(f"  判定者: {row.judged_by}")
     if not args.dry_run:
-        out.line("  次: 閲覧の記録だけの PR で main に入れる（commit も push もしていない）")
+        out.line("  次: 人間が commit と push をし、PR で main に入れる（まだどちらもしていない）")
     return _EXIT_OK
 
 

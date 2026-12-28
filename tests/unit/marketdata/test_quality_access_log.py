@@ -198,12 +198,6 @@ def test_every_row_kind_survives_the_round_trip() -> None:
             QualityLogDefect.DUPLICATE_NO_VIOLATION,
             3,
         ),
-        # 仮置き: 違反の行が先に並んだファイルの読み方は未定なので、止める側に倒す。
-        (
-            (_start(), _judgment(), _no_violation()),
-            QualityLogDefect.NO_VIOLATION_AFTER_JUDGMENT,
-            3,
-        ),
     ],
 )
 def test_the_reader_stops_on_every_structural_error(
@@ -240,6 +234,26 @@ def test_a_no_violation_row_makes_no_scope_and_a_later_judgment_wins() -> None:
     judged = (*cleared, _judgment())
     assert quality_log_defect(judged) is None
     assert violation_scopes(judged) == violation_scopes((_start(), _end(), _judgment()))
+
+
+def test_a_merged_log_with_the_judgment_first_is_read_and_the_violation_wins(
+    tmp_path: Path,
+) -> None:
+    # 2 つの作業フォルダの行が合流した形。読むときは止めず、違反の行だけが効く。
+    merged = (_start(), _end(), _judgment(), _no_violation())
+    contents = read_quality_access_log_file(_repo(tmp_path, *merged) / QUALITY_ACCESS_LOG_PATH)
+    assert isinstance(contents, QualityAccessLogContents)
+    assert contents.rows == merged
+    assert violation_scopes(merged) == violation_scopes(merged[:3]) != ()
+
+
+def test_a_no_violation_row_is_never_appended_after_the_judgment(tmp_path: Path) -> None:
+    repo = _repo(tmp_path, _start(), _end(), _judgment())
+    before = (repo / QUALITY_ACCESS_LOG_PATH).read_bytes()
+    refused = append_quality_access_row(repo, _no_violation())
+    assert isinstance(refused, QualityLogAppendRefused)
+    assert refused.kind is QualityLogAppendRefusal.ROW_REFUSED
+    assert (repo / QUALITY_ACCESS_LOG_PATH).read_bytes() == before
 
 
 # --- 記録のファイル（ADR-0035 第4項の 5）------------------------------------------------

@@ -42,6 +42,7 @@ from odyssey_fx.marketdata.domain.quality_access import (
     QualityRecordKind,
     RawFileTarget,
     ToolRef,
+    completed_access_ids,
 )
 from tests.integration.app.test_violation_judgment import (
     _access_ids,
@@ -141,7 +142,7 @@ def test_the_row_is_appended_to_the_given_log_only_and_read_back(
         "  閲覧の識別子: a1",
         f"  判定の日時: {JUDGED_AT}",
         "  判定者: 架空の判定者",
-        "  次: 閲覧の記録だけの PR で main に入れる（commit も push もしていない）",
+        "  次: 人間が commit と push をし、PR で main に入れる（まだどちらもしていない）",
     ]
 
 
@@ -168,6 +169,26 @@ RESEARCH = replace(
 
 
 @pytest.mark.parametrize(
+    "rows",
+    [
+        (START,),  # 「終了」の行が無い（強制終了など）
+        (START, STOPPED),
+        (replace(START, tool=SWAP_SEALED_TOOL), END),
+        (replace(START, classes=frozenset({AccessClass.FORWARD_HOLDOUT})), END),
+    ],
+)
+def test_any_sealed_intake_can_be_cleared_and_its_result_stays(
+    tmp_path: Path, rows: tuple[QualityAccessRow, ...]
+) -> None:
+    repo = _log_repo(tmp_path, *rows)
+    assert _clear(repo) == 0
+    after = _rows(repo).rows
+    assert after[:-1] == rows  # 「終了」の行は増えず、結果も変わらない
+    assert isinstance(after[-1], QualityAccessNoViolation)
+    assert completed_access_ids(after) == completed_access_ids(rows)
+
+
+@pytest.mark.parametrize(
     ("rows", "reason", "code"),
     [
         ((), "「開始」の行が", None),
@@ -176,22 +197,18 @@ RESEARCH = replace(
         ((START, END, JUDGMENT), "違反の行がある", None),
         ((START, END, CLEARED), "既にある", None),
         ((START, END, CLEARED, JUDGMENT), "違反の行がある", None),
-        # 仮置き: 人間がまだ決めていない閲覧は、すべて断る。
-        ((START,), "まだ決めていない", "NO_END"),
-        ((START, STOPPED), "まだ決めていない", "STOPPED"),
-        ((replace(START, tool=SWAP_SEALED_TOOL), END), "まだ決めていない", "SWAP"),
         (
             (AUDIT, replace(END, record_kind=QualityRecordKind.RETROACTIVE)),
-            "まだ決めていない",
-            "RETROACTIVE",
+            "後から記録した監査",
+            None,
         ),
         (
-            (replace(START, check_kind=QualityCheckKind.GAP_LIST), END),
-            "まだ決めていない",
-            "OTHER_ACCESS",
+            (replace(START, classes=frozenset({AccessClass.LEGACY_HOLDOUT})), END),
+            "封印の取り込みの閲覧ではない",
+            None,
         ),
-        # 仮置き: 違反の行の後に「違反でない」の行が並んだ記録は、誤りとして止める。
-        ((START, END, JUDGMENT, CLEARED), "並びに誤り", "NO_VIOLATION_AFTER_JUDGMENT"),
+        ((START, END, JUDGMENT, CLEARED), "違反の行がある", None),
+        ((START, CLEARED, replace(CLEARED, row_id="n2")), "並びに誤り", "DUPLICATE_NO_VIOLATION"),
     ],
 )
 def test_a_refusal_writes_nothing_and_prints_only_fixed_text(

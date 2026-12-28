@@ -74,6 +74,7 @@ __all__ = [
     "RawFileTarget",
     "ToolRef",
     "completed_access_ids",
+    "no_violation_refused",
     "quality_log_defect",
     "violation_scopes",
 ]
@@ -458,8 +459,6 @@ class QualityLogDefect(Enum):
     NO_VIOLATION_WITHOUT_START = "NO_VIOLATION_WITHOUT_START"
     #: 同じ閲覧の識別子の「違反でない」の行が 2 行以上。
     DUPLICATE_NO_VIOLATION = "DUPLICATE_NO_VIOLATION"
-    #: 違反の判定の行の後に「違反でない」の行がある（逆の順だけを許す）。
-    NO_VIOLATION_AFTER_JUDGMENT = "NO_VIOLATION_AFTER_JUDGMENT"
     #: 同じ閲覧の開始の行と終了の行で記録の種別が違う。
     RECORD_KIND_MISMATCH = "RECORD_KIND_MISMATCH"
 
@@ -543,23 +542,18 @@ class QualityLogAppendRefused:
 
 
 def _no_violation_defect(
-    access: str, *, started: bool, judged: bool, repeated: bool
+    access: str, *, started: bool, repeated: bool
 ) -> tuple[QualityLogDefect, str] | None:
     """「違反でない」の行の並びの誤り（ADR-0035 の追補 2026-12-27 の 3）。
 
-    「違反でない」の後に違反の行を足すことは許し、逆は許さない。**違反の行が先に並んだファイルの
-    読み方（2 つの作業フォルダの行が合流したときなど）は人間がまだ決めていない**ので、一番きつい
-    側に倒し、構造の誤りとして止める（この PR の仮置き 3。違う答えなら `judged` の枝だけを直す）。
+    違反の行の後に「違反でない」の行が並んでいても誤りにしない（2 つの作業フォルダの行が合流すると
+    起きうる。行は消せないので、止めると直す道が無い）。違反の範囲は違反の行だけから作るので、並びに
+    関係なく、いつも違反が勝つ。足すときの断りは `no_violation_refused`。
     """
     if not started:
         return (
             QualityLogDefect.NO_VIOLATION_WITHOUT_START,
             f"the no-violation row of access {access!r} has no start row before it",
-        )
-    if judged:
-        return (
-            QualityLogDefect.NO_VIOLATION_AFTER_JUDGMENT,
-            f"access {access!r} has a no-violation row after its judgment row",
         )
     if repeated:
         return (
@@ -567,6 +561,13 @@ def _no_violation_defect(
             f"access {access!r} has a second no-violation row",
         )
     return None
+
+
+def no_violation_refused(rows: Sequence[QualityAccessRow], row: QualityAccessRow) -> bool:
+    """違反の行がある閲覧に「違反でない」の行を足そうとしているか（足すときだけ断る）。"""
+    return isinstance(row, QualityAccessNoViolation) and any(
+        isinstance(item, QualityAccessJudgment) and item.access_id == row.access_id for item in rows
+    )
 
 
 def quality_log_defect(
@@ -637,7 +638,6 @@ def quality_log_defect(
             found = _no_violation_defect(
                 access,
                 started=access in starts,
-                judged=access in judgments,
                 repeated=access in no_violations,
             )
             if found is not None:

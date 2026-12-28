@@ -34,6 +34,7 @@ from odyssey_fx.marketdata.domain.quality_access import (
     QualityLogAppendRefusal,
     QualityLogAppendRefused,
     QualityLogDefect,
+    no_violation_refused,
     quality_log_defect,
 )
 
@@ -200,6 +201,11 @@ def append_quality_access_row(
             return QualityLogAppendRefused(
                 kind=QualityLogAppendRefusal.ROW_REFUSED,
                 detail=f"the new row would make the log invalid ({found[0].value}): {found[2]}",
+            )
+        if no_violation_refused(contents.rows, row):
+            return QualityLogAppendRefused(
+                kind=QualityLogAppendRefusal.ROW_REFUSED,
+                detail="a no-violation row cannot follow the judgment row of the same access",
             )
         data = path.read_bytes()
         keep = data.rfind(b"\n") + 1 if contents.torn_tail else len(data)
