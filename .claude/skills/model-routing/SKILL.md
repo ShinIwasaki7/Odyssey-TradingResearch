@@ -66,7 +66,7 @@ description: Use this skill whenever work is delegated to a subagent, a child se
 - 成果物: PR #<n>（ブランチ名）/ 変更ファイル数
 - 検証: ruff / mypy / lint-imports の合否、手元で走らせたテストの範囲（ファイル名）と合否、CI の合否
 - Codex: 巡数、残 P2 の件数、仮置き事項（あれば1行ずつ）
-- 確認ページのデータ（仮置きか設計の選択があるとき）: <パス>（検査: 合格 / 不合格）。形は Skill `decision-page`
+- 人間への問い（仮置きか設計の選択があるとき）: <パス>（チャットの一覧 / 確認ページのデータ。ページは検査: 合格 / 不合格）。形は Skill `decision-page`
 - 要決定（あれば）: 何を決めるか1行 / 選択肢（推奨を先頭、最大3つ）/ 各選択肢の影響1行
 - 次に着手可能な作業: 1行
 ```
