@@ -71,7 +71,7 @@ class CancelReason(Enum):
     `text` は記録に書く文。"""
 
     HUMAN = ("human", "人間が取り消した")
-    DIFFERENT_ANSWER = ("different-answer", "推奨か、仮に作ってある形と違う答えを選んだ項目がある")
+    DIFFERENT_ANSWER = ("different-answer", "今作ってある形と違う答えを選んだ項目がある")
     LIST_CHANGED = ("list-changed", "仮置きの一覧が変わった（増えた・消えた）")
     DESIGN_DECISION = ("design-decision", "承認済みの設計を変える判断が要る")
     SAFETY_VALVE = ("safety-valve", "安全弁に当たったか、代わりのレビューも失敗した")
