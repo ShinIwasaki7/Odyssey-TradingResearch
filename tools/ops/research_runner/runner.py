@@ -7249,6 +7249,8 @@ class Runner:
             "--by",
             RUNNER_BY,
         ]
+        # 起動の前に、控えの確かめに通ったことと時刻を残す（後で違反と分かったときの跡）。
+        self.events.add(ctx.now, "pending_judgment_clear", card=card.card_id, version=card.version)
         card.reservations.remove("final")
         self._spawn(
             ctx,

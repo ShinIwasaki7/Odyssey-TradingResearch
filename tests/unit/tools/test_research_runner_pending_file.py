@@ -5,6 +5,7 @@ D50 §5.5）。控えはどれも一時フォルダの人工のファイルで�
 from __future__ import annotations
 
 import contextlib
+import json
 import os
 from pathlib import Path
 
@@ -40,6 +41,12 @@ def _line(state: str, access: str = "access-1") -> str:
 
 def _reasons(rig: Rig) -> set[str]:
     return {item["reason"] for item in rig.card(CARD_ID)["reasons"]}
+
+
+def _passed(rig: Rig) -> list[dict[str, object]]:
+    path = rig.paths.events_path
+    lines = path.read_text(encoding="utf-8").splitlines() if path.is_file() else []
+    return [item for item in map(json.loads, lines) if item["kind"] == "pending_judgment_clear"]
 
 
 def _launched(rig: Rig) -> bool:
@@ -155,6 +162,9 @@ def test_the_final_validation_starts_when_the_file_is_clear(rig: Rig) -> None:
     rig.pending_file.write_text(_line(DONE), encoding="utf-8")
     rig.step()
     assert _launched(rig) and _reasons(rig) == set()
+    # 通った跡は、時刻・カード・版だけ（控えの中身は書かない）。
+    (passed,) = _passed(rig)
+    assert set(passed) == {"at", "kind", "card", "version"} and passed["card"] == CARD_ID
 
 
 @pytest.mark.parametrize("case", ["pending", "violation", "missing", "unreadable", "malformed"])
@@ -171,7 +181,7 @@ def test_the_runner_stops_and_asks_instead_of_starting(rig: Rig, case: str) -> N
     card = rig.card(CARD_ID)
     assert not _launched(rig)
     assert card["phase"] == "C13" and _reasons(rig) == {REASON}
-    assert "final" not in card["reservations"]
+    assert "final" not in card["reservations"] and _passed(rig) == []
     issue = rig.world.issue_for(REASON)
     assert "判定待ちの控え: " in issue.body
     assert "access-1" not in issue.body and str(path) not in issue.body
@@ -265,5 +275,5 @@ def test_a_row_written_while_the_copy_is_fetched_stops_and_removes_the_copy(
         assert not _launched(rig) and _sealed_on_mac(world) == []
     rig.step()
     assert not _launched(rig) and _reasons(rig) == {REASON}
-    assert _sealed_on_mac(world) == []
+    assert _sealed_on_mac(world) == [] and _passed(rig) == []
     assert not (rig.paths.cloud_dir / "final_copy" / f"{CARD_ID}.json").exists()
