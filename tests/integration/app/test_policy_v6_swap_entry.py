@@ -491,7 +491,7 @@ def test_pv6_7_a_parallel_child_rebuilds_the_swap_table_from_its_task(
         refs=parts.refs,
         snapshots_root=setup.snapshots,
         artifacts_root=tmp_path / "out",
-        repo_root=None,
+        repo_root=setup.repo,
         swap_tables_root=tables,
     )
     seen: list[Any] = []
