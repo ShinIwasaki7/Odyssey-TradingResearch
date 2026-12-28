@@ -27,7 +27,8 @@ from tools.ops.hypothesis_cards.card import LATEST_SCHEMA_VERSION
 
 REPO_ROOT: Final = Path(__file__).resolve().parents[3]
 DEFINITION: Final = REPO_ROOT / ".claude" / "agents" / "card-writer.md"
-LAUNCH_SKILL: Final = REPO_ROOT / ".claude" / "skills" / "write-card" / "SKILL.md"
+SKILLS: Final = REPO_ROOT / ".claude" / "skills"
+LAUNCH_SKILL: Final = SKILLS / "write-card" / "SKILL.md"
 
 #: D30 §3.1 の道具（Read・Glob・Grep・Write と、`check` の 1 コマンドだけを許す Bash）。
 TOOLS: Final = {"Read", "Glob", "Grep", "Write", "Bash"}
@@ -126,6 +127,12 @@ def test_the_check_command_is_the_cards_tool_check(tmp_path: Path) -> None:
     assert f"`{CHECK} research/hypotheses/queue/<カードの識別子>.yaml`" in body
     # `check` は道具の副命令で、カードが無ければ入力の誤り（終了コード 2）を返す。
     assert cli.main(["--repo", str(tmp_path), "check", "missing.yaml"]) == 2
+
+
+def test_model_routing_points_to_the_launch_skill() -> None:
+    text = (SKILLS / "model-routing" / "SKILL.md").read_text(encoding="utf-8")
+    section = text[text.index("### 1.2 ") : text.index("### 1.3 ")]
+    assert "`card-writer`" in section and "Skill `write-card`" in section
 
 
 def test_the_launch_skill_lists_the_writer_and_its_command() -> None:

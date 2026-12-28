@@ -26,7 +26,8 @@ from tools.ops.knowledge.summary import KNOWLEDGE_DIR
 REPO_ROOT: Final = Path(__file__).resolve().parents[3]
 AGENTS: Final = REPO_ROOT / ".claude" / "agents"
 DEFINITION: Final = AGENTS / "knowledge-writer.md"
-LAUNCH_SKILL: Final = REPO_ROOT / ".claude" / "skills" / "write-knowledge" / "SKILL.md"
+SKILLS: Final = REPO_ROOT / ".claude" / "skills"
+LAUNCH_SKILL: Final = SKILLS / "write-knowledge" / "SKILL.md"
 
 TOOLS: Final = {"Read", "Glob", "Grep", "Write", "Bash"}
 CHECK: Final = "uv run python -m tools.ops.knowledge check"
@@ -111,6 +112,12 @@ def test_the_check_command_is_the_knowledge_tool_check(tmp_path: Path) -> None:
     assert f"`{CHECK}`" in body
     # `check` は道具の副命令で、要約が 0 本の置き場は合格（終了コード 0）。
     assert cli.main(["--repo", str(tmp_path), "check"]) == 0
+
+
+def test_model_routing_points_to_the_launch_skill() -> None:
+    text = (SKILLS / "model-routing" / "SKILL.md").read_text(encoding="utf-8")
+    section = text[text.index("### 1.3 ") : text.index("\n## 2.")]
+    assert "`knowledge-writer`" in section and "Skill `write-knowledge`" in section
 
 
 def test_the_launch_skill_lists_the_writer_and_its_command() -> None:
