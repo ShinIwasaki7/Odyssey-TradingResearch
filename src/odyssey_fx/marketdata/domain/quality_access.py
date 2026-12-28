@@ -457,8 +457,6 @@ class QualityLogDefect(Enum):
     DUPLICATE_JUDGMENT = "DUPLICATE_JUDGMENT"
     #: 開始の行の無い「違反でない」の行。
     NO_VIOLATION_WITHOUT_START = "NO_VIOLATION_WITHOUT_START"
-    #: 同じ閲覧の識別子の「違反でない」の行が 2 行以上。
-    DUPLICATE_NO_VIOLATION = "DUPLICATE_NO_VIOLATION"
     #: 同じ閲覧の開始の行と終了の行で記録の種別が違う。
     RECORD_KIND_MISMATCH = "RECORD_KIND_MISMATCH"
 
@@ -541,32 +539,15 @@ class QualityLogAppendRefused:
             )
 
 
-def _no_violation_defect(
-    access: str, *, started: bool, repeated: bool
-) -> tuple[QualityLogDefect, str] | None:
-    """「違反でない」の行の並びの誤り（ADR-0035 の追補 2026-12-27 の 3）。
-
-    違反の行の後に「違反でない」の行が並んでいても誤りにしない（2 つの作業フォルダの行が合流すると
-    起きうる。行は消せないので、止めると直す道が無い）。違反の範囲は違反の行だけから作るので、並びに
-    関係なく、いつも違反が勝つ。足すときの断りは `no_violation_refused`。
-    """
-    if not started:
-        return (
-            QualityLogDefect.NO_VIOLATION_WITHOUT_START,
-            f"the no-violation row of access {access!r} has no start row before it",
-        )
-    if repeated:
-        return (
-            QualityLogDefect.DUPLICATE_NO_VIOLATION,
-            f"access {access!r} has a second no-violation row",
-        )
-    return None
-
-
 def no_violation_refused(rows: Sequence[QualityAccessRow], row: QualityAccessRow) -> bool:
-    """違反の行がある閲覧に「違反でない」の行を足そうとしているか（足すときだけ断る）。"""
+    """「違反でない」の行を足せないか（足すときだけ断る。ADR-0035 の追補 2026-12-27 の 3）。
+
+    同じ閲覧に違反の行か「違反でない」の行が既にあれば断る。
+    """
     return isinstance(row, QualityAccessNoViolation) and any(
-        isinstance(item, QualityAccessJudgment) and item.access_id == row.access_id for item in rows
+        isinstance(item, QualityAccessJudgment | QualityAccessNoViolation)
+        and item.access_id == row.access_id
+        for item in rows
     )
 
 
@@ -577,14 +558,17 @@ def quality_log_defect(
 
     ADR-0035 第4項の 6 の読込の検査: 行の識別子の重複、同じ閲覧の識別子の開始の行・終了の行・
     判定の行が 2 行以上、開始の行の無い終了の行・判定の行、開始の行と終了の行の記録の種別の
-    食い違い。「違反でない」の行の誤りは `_no_violation_defect`。行番号は 1 始まり
-    （記録のファイルの行の番号と同じ）。
+    食い違い。行番号は 1 始まり（記録のファイルの行の番号と同じ）。
+
+    「違反でない」の行は、開始の行が無いときだけ誤りにする。2 つの作業フォルダの行が合流すると、
+    違反の行の後に並んだり、同じ閲覧に 2 行になったりするが、行は消せず、止めると直す道が無いので、
+    止めずに読む。2 行は 1 行と同じ意味で、違反の行があれば並びに関係なく違反が勝つ（違反の範囲は
+    違反の行だけから作る）。足すときの断りは `no_violation_refused`。
     """
     row_ids: set[str] = set()
     starts: dict[str, QualityAccessStart] = {}
     ends: set[str] = set()
     judgments: set[str] = set()
-    no_violations: set[str] = set()
     for number, row in enumerate(rows, start=1):
         if row.row_id in row_ids:
             return QualityLogDefect.DUPLICATE_ROW_ID, number, f"row id {row.row_id!r} repeats"
@@ -635,14 +619,12 @@ def quality_log_defect(
                 )
             judgments.add(access)
         else:
-            found = _no_violation_defect(
-                access,
-                started=access in starts,
-                repeated=access in no_violations,
-            )
-            if found is not None:
-                return found[0], number, found[1]
-            no_violations.add(access)
+            if access not in starts:
+                return (
+                    QualityLogDefect.NO_VIOLATION_WITHOUT_START,
+                    number,
+                    f"the no-violation row of access {access!r} has no start row before it",
+                )
     return None
 
 

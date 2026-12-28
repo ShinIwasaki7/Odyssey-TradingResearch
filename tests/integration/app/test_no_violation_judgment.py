@@ -208,7 +208,8 @@ def test_any_sealed_intake_can_be_cleared_and_its_result_stays(
             None,
         ),
         ((START, END, JUDGMENT, CLEARED), "違反の行がある", None),
-        ((START, CLEARED, replace(CLEARED, row_id="n2")), "並びに誤り", "DUPLICATE_NO_VIOLATION"),
+        ((START, CLEARED, replace(CLEARED, row_id="n2")), "既にある", None),
+        ((CLEARED, START), "並びに誤り", "NO_VIOLATION_WITHOUT_START"),
     ],
 )
 def test_a_refusal_writes_nothing_and_prints_only_fixed_text(

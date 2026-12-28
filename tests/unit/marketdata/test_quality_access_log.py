@@ -193,11 +193,6 @@ def test_every_row_kind_survives_the_round_trip() -> None:
             2,
         ),
         ((_no_violation(),), QualityLogDefect.NO_VIOLATION_WITHOUT_START, 1),
-        (
-            (_start(), _no_violation(), _no_violation(row="other")),
-            QualityLogDefect.DUPLICATE_NO_VIOLATION,
-            3,
-        ),
     ],
 )
 def test_the_reader_stops_on_every_structural_error(
@@ -247,10 +242,30 @@ def test_a_merged_log_with_the_judgment_first_is_read_and_the_violation_wins(
     assert violation_scopes(merged) == violation_scopes(merged[:3]) != ()
 
 
-def test_a_no_violation_row_is_never_appended_after_the_judgment(tmp_path: Path) -> None:
-    repo = _repo(tmp_path, _start(), _end(), _judgment())
+def test_two_merged_no_violation_rows_are_read_as_one_and_a_judgment_can_follow(
+    tmp_path: Path,
+) -> None:
+    merged = (_start(), _end(), _no_violation(), _no_violation(row="other"))
+    repo = _repo(tmp_path, *merged)
+    contents = read_quality_access_log_file(repo / QUALITY_ACCESS_LOG_PATH)
+    assert isinstance(contents, QualityAccessLogContents)
+    assert contents.rows == merged
+    assert violation_scopes(merged) == ()
+    assert completed_access_ids(merged) == {"a1"}
+    # 後で違反と分かったときに、違反の行を足す道がふさがらない。
+    assert append_quality_access_row(repo, _judgment()) == _judgment()
+    assert violation_scopes((*merged, _judgment())) == violation_scopes(
+        (_start(), _end(), _judgment())
+    )
+
+
+@pytest.mark.parametrize("present", [_judgment(), _no_violation()])
+def test_a_no_violation_row_is_never_appended_to_a_judged_access(
+    tmp_path: Path, present: QualityAccessJudgment | QualityAccessNoViolation
+) -> None:
+    repo = _repo(tmp_path, _start(), _end(), present)
     before = (repo / QUALITY_ACCESS_LOG_PATH).read_bytes()
-    refused = append_quality_access_row(repo, _no_violation())
+    refused = append_quality_access_row(repo, _no_violation(row="other"))
     assert isinstance(refused, QualityLogAppendRefused)
     assert refused.kind is QualityLogAppendRefusal.ROW_REFUSED
     assert (repo / QUALITY_ACCESS_LOG_PATH).read_bytes() == before

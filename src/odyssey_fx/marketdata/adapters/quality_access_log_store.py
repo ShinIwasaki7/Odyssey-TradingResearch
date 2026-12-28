@@ -205,7 +205,7 @@ def append_quality_access_row(
         if no_violation_refused(contents.rows, row):
             return QualityLogAppendRefused(
                 kind=QualityLogAppendRefusal.ROW_REFUSED,
-                detail="a no-violation row cannot follow the judgment row of the same access",
+                detail="the access already has a judgment row or a no-violation row",
             )
         data = path.read_bytes()
         keep = data.rfind(b"\n") + 1 if contents.torn_tail else len(data)
