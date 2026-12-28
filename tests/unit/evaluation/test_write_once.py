@@ -40,7 +40,11 @@ def _report() -> EvaluationReport:
     repository = traces.repository_for(manifest=manifest)
     result = traces.result_for(manifest)
     return EvaluateRun(evaluation_code_digest=manifest.code_digest).evaluate(
-        result, repository, METRIC_SET_VERSION, traces.CALENDAR
+        result,
+        repository.read_manifest(result.run_id),
+        repository,
+        METRIC_SET_VERSION,
+        traces.CALENDAR,
     )
 
 

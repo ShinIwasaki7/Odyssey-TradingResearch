@@ -56,7 +56,7 @@ def _report() -> tuple[EvaluationReport, str]:
     repository = traces.repository_for(manifest=manifest)
     result = traces.result_for(manifest)
     report = EvaluateRun(evaluation_code_digest=_CODE_DIGEST).evaluate(
-        result, repository, METRIC_SET_VERSION, traces.CALENDAR
+        result, manifest, repository, METRIC_SET_VERSION, traces.CALENDAR
     )
     return report, str(manifest.run_id)
 

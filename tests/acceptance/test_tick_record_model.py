@@ -514,7 +514,7 @@ def _evaluate(output: Mt5RunOutput, root: Path) -> EvaluationReport:
     result = repository.read_result(output.result.run_id)
     assert isinstance(result, BacktestResult)
     return EvaluateRun(evaluation_code_digest=CODE_DIGEST).evaluate(
-        result, repository, METRIC_SET_VERSION, CALENDAR
+        result, repository.read_manifest(result.run_id), repository, METRIC_SET_VERSION, CALENDAR
     )
 
 

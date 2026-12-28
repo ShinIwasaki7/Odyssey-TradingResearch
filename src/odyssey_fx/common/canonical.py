@@ -18,6 +18,10 @@
   `tuple` / `list` は配列、`Mapping` はオブジェクト、`set` は拒否（順序が定まらない）。
 - `None` は `null`。それ以外の型は `KernelValueError`。
 
+規則は型だけで決まるので、型ごとの規則を返す `text_rule` に1か所で書き、`encode` はそれを
+毎回引く。**引いた規則は本モジュールでは覚えない**（`common` に可変の物を置かない。D02 第1節の
+2）。何度も使う側（判断履歴の記録）は、`text_rule` を通して自分の側で覚える（D65 第3.5節）。
+
 本モジュールは `common` の他モジュールを import しない（`errors` を除く）。型の判定は
 構造的に行い、`refs` / `time` / `ids` からの循環 import を避ける。
 """
@@ -25,13 +29,14 @@
 from __future__ import annotations
 
 import hashlib
-import json
 import math
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import fields, is_dataclass
 from decimal import Decimal
 from enum import Enum
+from json.encoder import encode_basestring
 from pathlib import Path
+from types import NoneType
 from typing import TYPE_CHECKING, Any, Final, Protocol, runtime_checkable
 
 from odyssey_fx.common.errors import KernelValueError
@@ -48,6 +53,7 @@ __all__ = [
     "encode_decimal",
     "env_digest_input",
     "lock_digest_hex",
+    "text_rule",
 ]
 
 #: 初版で使うハッシュ関数（D02 §9.1）。
@@ -123,12 +129,21 @@ def _encode_str(value: str) -> str:
 
     エスケープ規則を自前で書くと標準の JSON エンコーダと細部（`\\b`・`\\f`・`0x7f` の扱い）
     が食い違い、manifest から外部ツールがダイジェストを再計算したときに一致しなくなる。
-    D02 §9.3 が求める「JSON 互換のテキスト」を保証するため、標準ライブラリに委ねる。
+    D02 §9.3 が求める「JSON 互換のテキスト」を保証するため、標準ライブラリに委ねる。呼ぶのは
+    `json.dumps(value, ensure_ascii=False)` が文字列に使う関数そのものである。
     """
-    return json.dumps(value, ensure_ascii=False)
+    return encode_basestring(value)
 
 
-def _encode_mapping(value: Mapping[Any, Any]) -> str:
+def _encode_scalar(value: CanonicalScalar) -> str:
+    """`canonical_str()` の文字列リテラル（`UtcTime`・ID 型など、D02 §9.3）。"""
+    text = value.canonical_str()
+    if not isinstance(text, str):  # pragma: no cover - 実装側で保証する
+        raise KernelValueError("canonical_str() must return a str")
+    return _encode_str(text)
+
+
+def _encode_mapping(value: Mapping[Any, Any], child: Callable[[Any], str]) -> str:
     """キーを Unicode コードポイント順に整列したオブジェクト（D02 §9.3）。"""
     items: list[tuple[str, Any]] = []
     for key, item in value.items():
@@ -136,58 +151,68 @@ def _encode_mapping(value: Mapping[Any, Any]) -> str:
             raise KernelValueError(f"canonical mapping keys must be str, got {type(key).__name__}")
         items.append((key, item))
     items.sort(key=lambda pair: pair[0])
-    seen: set[str] = set()
-    for key, _ in items:
-        if key in seen:  # pragma: no cover - Mapping はキー重複を持たない
-            raise KernelValueError(f"duplicate canonical mapping key: {key!r}")
-        seen.add(key)
-    body = ",".join(f"{_encode_str(key)}:{_to_text(item)}" for key, item in items)
+    body = ",".join([f"{_encode_str(key)}:{child(item)}" for key, item in items])
     return f"{{{body}}}"
 
 
-def _encode_sequence(value: Sequence[Any]) -> str:
-    return "[" + ",".join(_to_text(item) for item in value) + "]"
+def _encode_sequence(value: Sequence[Any], child: Callable[[Any], str]) -> str:
+    return "[" + ",".join([child(item) for item in value]) + "]"
 
 
-def _encode_dataclass(value: Any) -> str:
-    """dataclass はフィールド名をキーとする mapping（型名は含めない、D02 §9.3）。"""
-    payload = {field.name: getattr(value, field.name) for field in fields(value)}
-    return _encode_mapping(payload)
+def _dataclass_rule(cls: Any, child: Callable[[Any], str]) -> Callable[[Any], str]:
+    """dataclass はフィールド名をキーとする mapping（型名は含めない、D02 §9.3）。
+
+    キーの並びと文字列は型だけで決まるので、規則を引くときに1回だけ作る。
+    """
+    keyed = [(f"{_encode_str(name)}:", name) for name in sorted(item.name for item in fields(cls))]
+
+    def encode_fields(value: Any) -> str:
+        return "{" + ",".join([key + child(getattr(value, name)) for key, name in keyed]) + "}"
+
+    return encode_fields
+
+
+def text_rule(cls: type, child: Callable[[Any], str]) -> Callable[[Any], str]:
+    """型 `cls` の値を符号化する D02 §9.3 の規則。
+
+    `child` は、入れ子の中の値（`Mapping` の値・配列の要素・dataclass のフィールド）を符号化する
+    関数である。規則は `child` のほかに何も参照せず、型が同じなら同じなので、呼び出し側が型ごとに
+    覚えて使い回せる。D02 §9.3 に規則の無い型は `KernelValueError`。
+    """
+    # `NoneType` と `bool` は `int` より先に判定する（`bool` は `int` の派生型）。
+    if cls is NoneType:
+        return lambda value: "null"
+    if issubclass(cls, bool):
+        return lambda value: "true" if value else "false"
+    if issubclass(cls, Enum):
+        # `value` は入れ子の中の値ではなく、その列挙の書き方そのものなので `child` を通さない。
+        return lambda value: _to_text(value.value)
+    if issubclass(cls, Decimal):
+        return lambda value: _encode_str(encode_decimal(value))
+    if issubclass(cls, int):
+        return str
+    if issubclass(cls, float):
+        return _encode_float
+    if issubclass(cls, str):
+        return _encode_str
+    if issubclass(cls, (set, frozenset)):
+        raise KernelValueError("cannot canonically encode a set (its order is undefined)")
+    # dataclass の一般規則より先に、`canonical_str()` を持つ型（`UtcTime`・ID 型・
+    # `Symbol`・`CurrencyCode`・`TimeframeRef`）を文字列として符号化する。
+    if issubclass(cls, CanonicalScalar):
+        return _encode_scalar
+    if issubclass(cls, Mapping):
+        return lambda value: _encode_mapping(value, child)
+    if issubclass(cls, (tuple, list)):
+        return lambda value: _encode_sequence(value, child)
+    if is_dataclass(cls):
+        return _dataclass_rule(cls, child)
+    raise KernelValueError(f"cannot canonically encode a value of type {cls.__name__}")
 
 
 def _to_text(value: Any) -> str:
     """D02 §9.3 の規則に従って1つの値をテキストへ符号化する。"""
-    # `None` と `bool` は `int` より先に判定する（`bool` は `int` の派生型）。
-    if value is None:
-        return "null"
-    if isinstance(value, bool):
-        return "true" if value else "false"
-    if isinstance(value, Enum):
-        return _to_text(value.value)
-    if isinstance(value, Decimal):
-        return _encode_str(encode_decimal(value))
-    if isinstance(value, int):
-        return str(value)
-    if isinstance(value, float):
-        return _encode_float(value)
-    if isinstance(value, str):
-        return _encode_str(value)
-    if isinstance(value, (set, frozenset)):
-        raise KernelValueError("cannot canonically encode a set (its order is undefined)")
-    # dataclass の一般規則より先に、`canonical_str()` を持つ型（`UtcTime`・ID 型・
-    # `Symbol`・`CurrencyCode`・`TimeframeRef`）を文字列として符号化する。
-    if isinstance(value, CanonicalScalar):
-        text = value.canonical_str()
-        if not isinstance(text, str):  # pragma: no cover - 実装側で保証する
-            raise KernelValueError("canonical_str() must return a str")
-        return _encode_str(text)
-    if isinstance(value, Mapping):
-        return _encode_mapping(value)
-    if isinstance(value, (tuple, list)):
-        return _encode_sequence(value)
-    if is_dataclass(value) and not isinstance(value, type):
-        return _encode_dataclass(value)
-    raise KernelValueError(f"cannot canonically encode a value of type {type(value).__name__}")
+    return text_rule(type(value), _to_text)(value)
 
 
 def encode(obj: Any) -> bytes:

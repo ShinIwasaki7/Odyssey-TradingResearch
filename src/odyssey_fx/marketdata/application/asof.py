@@ -532,7 +532,19 @@ class AsOfView:
         at: UtcTime,
         end_offset_bars: int,
     ) -> tuple[Bar, ...] | MissingInput:
-        """基準の足から窓を切る（`history` と `history_ending_at` に共通の手順）。"""
+        """基準の足から窓を切る（`history` と `history_ending_at` に共通の手順）。
+
+        無記録の足が無い窓では、足ごとの検査を窓の両端の 1 本ずつで済ませる（D65 第3.1節の 1）。
+        窓の足は新しい順に並び（同じ時刻が続くことはあっても、新しい側へは戻らない）、2 つの
+        検査はどちらも 1 つの時刻との大小だけで決まるので、全部の足を調べたのと同じ答えになる。
+
+        - データの開始前か（`PartitionedBars.starts_before_data`）は「最初の足の開始より前か」。
+          一番古い足が開始前でなければ、それより新しい足も開始前でない。
+        - 読んでよい範囲か（`PartitionedBars.require_covered`）は「最初の足の開始より前か、最後の
+          足の終わり以後か」。前の半分は上で済んでいる。後の半分は、一番新しい足が最後の足の
+          終わりより前なら、それより古い足も前である。一番新しい足が範囲の外なら、新しい順に
+          調べても最初に当たるのはその足なので、構造エラーの型も文言も同じになる。
+        """
         schedule = self._schedule(series)
         selected = window_starts(schedule, window, base_start, end_offset_bars)
         if selected is None:
@@ -542,7 +554,10 @@ class AsOfView:
         wanted: tuple[UtcTime, ...] = selected
 
         bars_view = self._bars()
-        for start in wanted:
+        no_record = self._no_record.get(series)
+        # 無記録の足を含む窓だけは、理由の決まる順を変えないために全部の足を順に調べる。
+        has_no_record = no_record is not None and not no_record.isdisjoint(wanted)
+        for start in wanted if has_no_record else wanted[-1:]:
             # データ開始前に及ぶ窓は助走不足。分類の境界を越える要求（構造エラー）とは
             # 区別する（上位設計書 §4.3.10）。
             if bars_view.starts_before_data(series, start):
@@ -551,7 +566,7 @@ class AsOfView:
             # 予定の公開時刻より前は、未公開の足と同じく入力不足のまま（未来を読まない）。
             if self._is_no_record(series, start) and self._scheduled_end_passed(series, start, at):
                 return MissingInput(MissingInputReason.WARMUP_INSUFFICIENT)
-        for start in wanted:
+        for start in wanted if has_no_record else wanted[:1]:
             if self._is_no_record(series, start):
                 # まだ公開されていない無記録の足。snapshot の範囲の中なので構造エラーにしない。
                 return MissingInput(MissingInputReason.INPUT_MISSING_OR_INVALID)

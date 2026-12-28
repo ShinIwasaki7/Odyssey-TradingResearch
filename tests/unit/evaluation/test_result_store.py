@@ -208,7 +208,9 @@ def test_the_evaluation_is_saved_under_the_run_and_its_identifier(
     assert isinstance(result, BacktestResult), result
     report = EvaluateRun(
         evaluation_code_digest=output.manifest.code_digest  # type: ignore[attr-defined]
-    ).evaluate(result, repository, METRIC_SET_VERSION, CALENDAR)
+    ).evaluate(
+        result, repository.read_manifest(result.run_id), repository, METRIC_SET_VERSION, CALENDAR
+    )
     repository.write_evaluation(report, report.rows)
 
     directory = evaluation_directory(root, result.run_id, report.manifest.run_evaluation_id)
@@ -227,7 +229,11 @@ def test_every_evaluation_table_keeps_its_columns_when_empty(tmp_path: Path) -> 
     repository = traces.repository_for(manifest=manifest)
     result = traces.result_for(manifest, status=RunStatus.FAILED_DATA_ERROR, with_summaries=False)
     report = EvaluateRun(evaluation_code_digest=manifest.code_digest).evaluate(
-        result, repository, METRIC_SET_VERSION, traces.CALENDAR
+        result,
+        repository.read_manifest(result.run_id),
+        repository,
+        METRIC_SET_VERSION,
+        traces.CALENDAR,
     )
     assert report.status is EvaluationStatus.REJECTED
 
@@ -265,7 +271,11 @@ def test_writing_rows_that_differ_from_the_report_is_refused(tmp_path: Path) -> 
     repository = traces.repository_for(manifest=manifest)
     result = traces.result_for(manifest)
     report = EvaluateRun(evaluation_code_digest=manifest.code_digest).evaluate(
-        result, repository, METRIC_SET_VERSION, traces.CALENDAR
+        result,
+        repository.read_manifest(result.run_id),
+        repository,
+        METRIC_SET_VERSION,
+        traces.CALENDAR,
     )
     tampered = dict(report.rows)
     tampered[EvaluationTable.METRICS] = ()
@@ -327,7 +337,9 @@ def test_replacing_a_run_also_clears_its_evaluations(saved_run: tuple[Path, obje
     assert isinstance(result, BacktestResult), result
     report = EvaluateRun(
         evaluation_code_digest=output.manifest.code_digest  # type: ignore[attr-defined]
-    ).evaluate(result, repository, METRIC_SET_VERSION, CALENDAR)
+    ).evaluate(
+        result, repository.read_manifest(result.run_id), repository, METRIC_SET_VERSION, CALENDAR
+    )
     repository.write_evaluation(report, report.rows)
     evaluations = run_directory(root, result.run_id) / "eval"
     assert list(evaluations.iterdir()), "評価の成果物が保存されていない"

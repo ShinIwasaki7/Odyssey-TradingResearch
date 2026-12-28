@@ -57,7 +57,13 @@ _CODE_DIGEST = CodeDigest(digest=ContentDigest.sha256("b" * 64))
 def _evaluate(repository: traces.FakeRepository, **result_options: object) -> EvaluationReport:
     result = traces.result_for(repository.manifest, **result_options)  # type: ignore[arg-type]
     use_case = EvaluateRun(evaluation_code_digest=_CODE_DIGEST)
-    return use_case.evaluate(result, repository, METRIC_SET_VERSION, traces.CALENDAR)
+    return use_case.evaluate(
+        result,
+        repository.read_manifest(result.run_id),
+        repository,
+        METRIC_SET_VERSION,
+        traces.CALENDAR,
+    )
 
 
 def _value(report: EvaluationReport, metric_id: MetricId) -> object:
@@ -113,7 +119,7 @@ def test_metric_set_v3_adds_the_rate_peak_drawdown_last() -> None:
     repository = traces.repository_for()
     result = traces.result_for(repository.manifest)
     report = EvaluateRun(evaluation_code_digest=_CODE_DIGEST).evaluate(
-        result, repository, 3, traces.CALENDAR
+        result, repository.read_manifest(result.run_id), repository, 3, traces.CALENDAR
     )
     assert [record.metric_id for record in report.metrics] == list(metric_ids_of(3))
     peak = next(
@@ -306,7 +312,11 @@ def test_a_losing_trade_after_the_entry_commission_is_a_loss() -> None:
         ),
     )
     report = EvaluateRun(evaluation_code_digest=_CODE_DIGEST).evaluate(
-        result, repository, METRIC_SET_VERSION, traces.CALENDAR
+        result,
+        repository.read_manifest(result.run_id),
+        repository,
+        METRIC_SET_VERSION,
+        traces.CALENDAR,
     )
     assert report.status is EvaluationStatus.COMPLETED, report.checks
     trade = report.trades[0]
@@ -676,8 +686,12 @@ def test_the_evaluation_identifier_changes_with_the_metric_set_version() -> None
     result = traces.result_for(repository.manifest)
     use_case = EvaluateRun(evaluation_code_digest=_CODE_DIGEST)
     # 実装が持つ版は 2 と 3（2026-10-21 改訂。D07 §5.6）。
-    first = use_case.evaluate(result, repository, 2, traces.CALENDAR)
-    second = use_case.evaluate(result, repository, 3, traces.CALENDAR)
+    first = use_case.evaluate(
+        result, repository.read_manifest(result.run_id), repository, 2, traces.CALENDAR
+    )
+    second = use_case.evaluate(
+        result, repository.read_manifest(result.run_id), repository, 3, traces.CALENDAR
+    )
     assert first.manifest.run_evaluation_id != second.manifest.run_evaluation_id
 
 
@@ -686,11 +700,19 @@ def test_the_evaluation_identifier_changes_with_the_evaluating_code() -> None:
     repository = traces.repository_for()
     result = traces.result_for(repository.manifest)
     first = EvaluateRun(evaluation_code_digest=_CODE_DIGEST).evaluate(
-        result, repository, METRIC_SET_VERSION, traces.CALENDAR
+        result,
+        repository.read_manifest(result.run_id),
+        repository,
+        METRIC_SET_VERSION,
+        traces.CALENDAR,
     )
     other = CodeDigest(digest=ContentDigest.sha256("c" * 64))
     second = EvaluateRun(evaluation_code_digest=other).evaluate(
-        result, repository, METRIC_SET_VERSION, traces.CALENDAR
+        result,
+        repository.read_manifest(result.run_id),
+        repository,
+        METRIC_SET_VERSION,
+        traces.CALENDAR,
     )
     assert first.manifest.run_evaluation_id != second.manifest.run_evaluation_id
     assert first.manifest.result_digest == second.manifest.result_digest
@@ -1403,7 +1425,7 @@ def test_a_calendar_that_the_run_did_not_use_fails_the_evaluation() -> None:
     result = traces.result_for(repository.manifest)
     other = market.calendar(version=2)
     report = EvaluateRun(evaluation_code_digest=_CODE_DIGEST).evaluate(
-        result, repository, METRIC_SET_VERSION, other
+        result, repository.read_manifest(result.run_id), repository, METRIC_SET_VERSION, other
     )
     assert report.status is EvaluationStatus.FAILED
     assert report.metrics == ()
@@ -1425,7 +1447,19 @@ def test_the_evaluation_identifier_changes_with_the_calendar() -> None:
     repository = traces.repository_for()
     result = traces.result_for(repository.manifest)
     use_case = EvaluateRun(evaluation_code_digest=_CODE_DIGEST)
-    first = use_case.evaluate(result, repository, METRIC_SET_VERSION, traces.CALENDAR)
-    second = use_case.evaluate(result, repository, METRIC_SET_VERSION, market.calendar(version=2))
+    first = use_case.evaluate(
+        result,
+        repository.read_manifest(result.run_id),
+        repository,
+        METRIC_SET_VERSION,
+        traces.CALENDAR,
+    )
+    second = use_case.evaluate(
+        result,
+        repository.read_manifest(result.run_id),
+        repository,
+        METRIC_SET_VERSION,
+        market.calendar(version=2),
+    )
     assert first.manifest.run_evaluation_id != second.manifest.run_evaluation_id
     assert first.manifest.calendar_ref == ("fx_ny17", 1)

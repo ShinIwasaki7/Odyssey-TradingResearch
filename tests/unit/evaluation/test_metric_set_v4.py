@@ -78,7 +78,7 @@ def _evaluate_v4(*, open_loss: bool = False) -> EvaluationReport:
             ),
         )
     return EvaluateRun(evaluation_code_digest=_CODE_DIGEST).evaluate(
-        result, repository, 4, traces.CALENDAR
+        result, repository.read_manifest(result.run_id), repository, 4, traces.CALENDAR
     )
 
 
