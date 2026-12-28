@@ -1,1 +1,37 @@
-{"permissions": {"deny": ["Bash(gh issue comment:*)", "Read(//Users/sanchez/odyssey_d50_spread/**/sealed/**)", "Read(//Users/sanchez/odyssey_d50_spread/**/screen.txt)","Read(//Users/sanchez/Desktop/Odyssey-TradingResearch/data/spread_tables/**/sealed/**)"]}}
+{
+  "permissions": {
+    "deny": [
+      "Bash(gh issue comment:*)",
+      "Read(//Users/sanchez/odyssey_d50_spread/**/sealed/**)",
+      "Read(//Users/sanchez/odyssey_d50_spread/**/screen.txt)",
+      "Read(//Users/sanchez/Desktop/Odyssey-TradingResearch/data/spread_tables/**/sealed/**)",
+      "Bash(git reset --hard*)",
+      "Bash(git -C * reset --hard*)",
+      "Bash(git clean *)",
+      "Bash(git -C * clean *)",
+      "Bash(git stash drop *)",
+      "Bash(git stash clear *)",
+      "Bash(git -C * stash drop*)",
+      "Bash(git -C * stash clear*)",
+      "Bash(git worktree remove *--force*)",
+      "Bash(git worktree remove -f*)",
+      "Bash(git worktree remove * -f*)",
+      "Bash(git -C * worktree remove *--force*)",
+      "Bash(git -C * worktree remove *-f *)",
+      "Bash(git push *--force)",
+      "Bash(git push *--force *)",
+      "Bash(git push -f *)",
+      "Bash(git push * -f)",
+      "Bash(git push * -f *)",
+      "Bash(git push * +*)",
+      "Bash(git -C * push *--force)",
+      "Bash(git -C * push *--force *)",
+      "Bash(git push *--force-with-lease* main)",
+      "Bash(git push *--force-with-lease*:main)",
+      "Bash(codex exec *)",
+      "Bash(curl *oanda.jp*)",
+      "WebFetch(domain:oanda.jp)",
+      "WebFetch(domain:*.oanda.jp)"
+    ]
+  }
+}
