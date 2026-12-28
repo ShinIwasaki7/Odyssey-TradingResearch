@@ -40,6 +40,7 @@ from typing import Final
 
 from odyssey_fx.app.composition import (
     SPREAD_TABLES_DIRECTORY_NAME,
+    BarSurfaces,
     SnapshotInputs,
     _MinuteReadParts,
     _OneVariant,
@@ -48,6 +49,7 @@ from odyssey_fx.app.composition import (
     _PerVariant,
     _prepare_trial,
     _publication_log,
+    _research_surfaces,
     _run_use_case,
     _RunPlan,
     _search_refs,
@@ -290,6 +292,9 @@ def run_screening(
         trials: list[TrialSignals] = []
         rejected: list[int] = []
         unavailable: str | None = None
+        # 足から作った読み取りの面。最初の run で 1 回だけ作り、全部の試行の run に渡す
+        # （D65 第3.2節の 10）。
+        surfaces: BarSurfaces | None = None
         try:
             for prepared in prepared_trials:
                 index = prepared.plan.trial_index
@@ -343,7 +348,11 @@ def run_screening(
                     f"前さばき: 試行 {index} の run を走らせる（{period.start}〜{period.end}）",
                 )
                 try:
-                    result = _run_use_case(plan, work, replace=False).run(config, prepared.compiled)
+                    if surfaces is None:
+                        surfaces = _research_surfaces(plan)
+                    result = _run_use_case(plan, surfaces, work, replace=False).run(
+                        config, prepared.compiled
+                    )
                     read = (
                         entry_signals(FileSystemResultRepository(root=work), run_id)
                         if result.status is RunStatus.COMPLETED
@@ -365,6 +374,7 @@ def run_screening(
                 )
         finally:
             shutil.rmtree(work_root, ignore_errors=True)
+        surfaces = None  # run は終わった。合図の比べは 1 分足の読み口だけを使う。
 
         parts: _MinuteReadParts = _ScreeningParts(
             inputs=_OneVariant(SCREENING_VARIANT, inputs), spec=spec

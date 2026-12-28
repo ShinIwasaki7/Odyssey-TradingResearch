@@ -879,7 +879,7 @@ def test_w8_a_swap_candidate_runs_with_the_successor_and_reads_only_the_granted_
     # 参照と `swap_modeled` の組を揃えて持つ（PR 6-1 の検査）ので、参照も run の設定から写す。
     real_use = module.__dict__["_run_use_case"]
 
-    def use(plan: Any, artifacts_root: Path, *, replace: bool) -> Any:
+    def use(plan: Any, surfaces: Any, artifacts_root: Path, *, replace: bool) -> Any:
         experiment = plan.experiment
         cost = dataclasses.replace(experiment.cost_model, swap_modeled=True)
         patched = dataclasses.replace(
@@ -888,7 +888,7 @@ def test_w8_a_swap_candidate_runs_with_the_successor_and_reads_only_the_granted_
                 experiment, cost_model=cost, swap_table_ref=plan.config.swap_table_ref
             ),
         )
-        return real_use(patched, artifacts_root, replace=replace)
+        return real_use(patched, surfaces, artifacts_root, replace=replace)
 
     monkeypatch.setattr(module, "_run_use_case", use)
     opened: set[str] = set()

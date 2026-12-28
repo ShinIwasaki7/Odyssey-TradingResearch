@@ -37,7 +37,8 @@ from pathlib import Path
 from typing import Final
 
 from odyssey_fx.app.composition import (
-    ReadSurfaces,
+    BarSurfaces,
+    FinalInputs,
     SnapshotInputs,
     _original_root,
     _require_matching_calendar,
@@ -709,26 +710,24 @@ class RecordedFinalRunner:
                 final_sources=sources,
             )
         )
-        surfaces = ReadSurfaces(
-            verified=verified,
-            market_data=AsOfView(
-                snapshot=inputs.snapshot,
-                allowed_partitions=inputs.allowed_partitions,
-                schedules=schedules,
-                partition_bars=verified,
-                publication_log=publication_log,
-                final_sources=sources,
-            ),
-            execution_view=ExecutionSeriesView(
-                snapshot=inputs.snapshot,
-                series=experiment.execution_series,
-                allowed_partitions=inputs.allowed_partitions,
-                partition_bars=verified,
-                schedule=schedules[experiment.execution_series],
-                final_sources=sources,
-            ),
+        market_data = AsOfView(
+            snapshot=inputs.snapshot,
+            allowed_partitions=inputs.allowed_partitions,
+            schedules=schedules,
+            partition_bars=verified,
+            publication_log=publication_log,
+            final_sources=sources,
+        )
+        execution_view = ExecutionSeriesView(
+            snapshot=inputs.snapshot,
+            series=experiment.execution_series,
+            allowed_partitions=inputs.allowed_partitions,
+            partition_bars=verified,
+            schedule=schedules[experiment.execution_series],
+            final_sources=sources,
+        )
+        final = FinalInputs(
             feed=partial(build_feed, final_sources=sources),
-            observation=observation,
             integrity=merged,
             approved_list=SEALED_APPROVED_TABLES,
             conversion=None if conversion is None else conversion(verified),
@@ -756,9 +755,16 @@ class RecordedFinalRunner:
             git_dirty=dirty,
             publication_log=publication_log,
             repo_root=self._repo_root,
-            surfaces=surfaces,
+            final=final,
         )
-        result = _run_use_case(run_plan, self._out_root, replace=False).run(
+        surfaces = BarSurfaces.of(
+            verified=verified,
+            market_data=market_data,
+            execution_view=execution_view,
+            observation=observation,
+            levels=experiment.execution_policy.resolution_hierarchy.levels,
+        )
+        result = _run_use_case(run_plan, surfaces, self._out_root, replace=False).run(
             planned.config, planned.compiled
         )
         repository = FileSystemResultRepository(root=self._out_root)

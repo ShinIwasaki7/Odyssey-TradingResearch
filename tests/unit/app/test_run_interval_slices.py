@@ -1,0 +1,285 @@
+"""run の区間に要る足だけを切り出しても、全部の足を調べたのと答えが同じこと（D65 第3.2節の 10）。
+
+直す前は、公開フィード・公開の記録（表20）・被覆の報告・換算の脚の 1 分足のどれも、run ごとに
+系列の全部の足を先頭から調べるか、全部の足の索引を作っていた。その手順をこのファイルに参照実装
+として残し、種を固定した乱数で作った人工の足と区間で、答えと並びが 1 つも違わないことを確かめる。
+
+入力には、切り出しの端で食い違いやすい形を混ぜる。
+
+- 週末をまたぐ。足が欠ける（1 本・続けて何本も）。最初の観測が足の始まりより遅い。
+- 公開が遅れる: 系列の全部・1 本だけ何日も・記録がある足と無い足の混ざり・通常の公開予定の遅れ。
+- run の区間の端が、足の始まり・終わり・公開の時刻とちょうど同じ・足の途中・週末の中。
+"""
+
+from __future__ import annotations
+
+import random
+from collections.abc import Mapping
+from dataclasses import replace
+from datetime import timedelta
+from typing import Final
+
+import pytest
+
+from odyssey_fx.app.conversion import _MinuteBars
+from odyssey_fx.app.mt5_run import _series_report, publication_rows
+from odyssey_fx.common.time import Interval, UtcTime
+from odyssey_fx.marketdata.application.mt5_observation import Mt5Observation
+from odyssey_fx.marketdata.application.publication import (
+    EVENT_ORDER,
+    ExecutionBarComplete,
+    ExecutionOpen,
+    Publication,
+    PublicationEvent,
+    PublicationKind,
+    ScheduledBoundary,
+    bar_event_times,
+    bars_in_reach,
+    build_feed,
+    scheduled_boundary_intervals,
+)
+from odyssey_fx.marketdata.application.snapshot_access import VerifiedPartitionBars
+from odyssey_fx.marketdata.domain.access import AccessClass
+from odyssey_fx.marketdata.domain.bar import Bar, BarCoverage, BarKey
+from odyssey_fx.marketdata.domain.integrity import IntegrityReport
+from odyssey_fx.marketdata.domain.publication_log import PublicationLog, PublicationRecord
+from odyssey_fx.marketdata.domain.schedule import SeriesSchedule
+from odyssey_fx.marketdata.domain.series import SeriesId
+from odyssey_fx.marketdata.domain.snapshot import PartitionId
+from odyssey_fx.marketdata.domain.time_rule import TimeRuleTableRef, TimeRuleVariant
+from tests.fixtures.backtest.conversion import CONVERSION_SNAPSHOT, minute_series
+from tests.fixtures.mt5 import market as m5
+from tests.fixtures.synthetic import market, snapshots
+
+CALENDAR: Final = market.calendar()
+TICK: Final = timedelta(microseconds=1)
+#: 足を作る区間（週末を 2 回またぐ）。
+SPAN: Final = Interval(
+    start=UtcTime.parse("2026-01-06T22:00:00Z"), end=UtcTime.parse("2026-01-20T22:00:00Z")
+)
+EXECUTION: Final = market.series(timeframe_id="15m")
+NAMES: Final = ("15m", "1h", "4h_ny17", "1d_ny17")
+TABLE: Final = TimeRuleTableRef(
+    table_id="synthetic", version=1, sha256="a" * 64, variant=TimeRuleVariant.STANDARD
+)
+
+
+def _bars(rng: random.Random, timeframe_id: str) -> tuple[Bar, ...]:
+    """欠けと、最初の観測が遅い足を混ぜた系列の足。"""
+    definition = m5.TIMEFRAME_DEFS[timeframe_id]
+    every = market.make_bars(market.series(timeframe_id=timeframe_id), definition, CALENDAR, SPAN)
+    # 端の足は残す（どの系列の partition も、run の区間を覆えるようにする）。
+    lost = set(rng.sample(range(1, len(every) - 1), len(every) // 12))
+    hole = rng.randrange(1, len(every) - 4)
+    lost.update(range(hole, hole + 3))
+    made: list[Bar] = []
+    for index, bar in enumerate(every):
+        if index in lost:
+            continue
+        if rng.random() < 0.3:
+            minutes = int((bar.bar_end - bar.bar_start) / timedelta(minutes=1))
+            first = rng.choice((0, 1, minutes // 2, minutes - 1))
+            coverage = BarCoverage(
+                expected_minutes=minutes,
+                recorded_minutes=rng.randint(1, minutes - first),
+                first_observed_at=bar.bar_start + timedelta(minutes=first),
+                last_observed_at=bar.bar_end - timedelta(minutes=1),
+                time_rule_row=1,
+            )
+            bar = replace(bar, coverage=coverage)
+        made.append(bar)
+    return tuple(made)
+
+
+def _log(rng: random.Random, bars_of: Mapping[SeriesId, tuple[Bar, ...]]) -> PublicationLog | None:
+    """公開記録（無い・空・一部の足だけ・全部の足）。遅れは 0 から数日まで。"""
+    share = rng.choice((None, 0.0, 0.05, 0.5, 1.0))
+    if share is None:
+        return None
+    records: list[PublicationRecord] = []
+    for series, bars in bars_of.items():
+        scheduled = _schedules(timedelta(0))[series].scheduled_at
+        common = rng.choice((timedelta(0), timedelta(minutes=2), timedelta(hours=3)))
+        for bar in bars:
+            if rng.random() < share:
+                late = timedelta(days=rng.randint(1, 6)) if rng.random() < 0.02 else common
+                at = scheduled(bar.bar_end)
+                records.append(PublicationRecord(bar.key, bar.bar_end, at, at + late))
+    return PublicationLog(records=tuple(records))
+
+
+def _schedules(delay: timedelta) -> dict[SeriesId, SeriesSchedule]:
+    return {
+        market.series(timeframe_id=name): SeriesSchedule(
+            series=market.series(timeframe_id=name),
+            timeframe_def=m5.TIMEFRAME_DEFS[name],
+            calendar=CALENDAR,
+            normal_publication_delay=delay,
+        )
+        for name in NAMES
+    }
+
+
+def _full_walk(
+    bars_of: Mapping[SeriesId, tuple[Bar, ...]],
+    schedules: Mapping[SeriesId, SeriesSchedule],
+    run: Interval,
+    published: Mapping[BarKey, UtcTime],
+    internal: frozenset[SeriesId],
+) -> tuple[PublicationEvent, ...]:
+    """直す前の `build_feed` の写し: 系列の全部の足を調べてイベントを作り、並べる。"""
+    events: list[PublicationEvent] = []
+    for series in sorted(bars_of, key=str):
+        if series in internal:
+            continue
+        for expected in scheduled_boundary_intervals(schedules[series], run):
+            events.append(ScheduledBoundary(series, BarKey(series, expected.start), expected.end))
+    for series in sorted(bars_of, key=str):
+        if series in internal:
+            continue
+        for bar in bars_of[series]:
+            recorded = published.get(bar.key)
+            for kind, moment in bar_event_times(
+                bar_end=bar.bar_end,
+                first_observed_at=bar.first_observed_at,
+                available_at=recorded
+                if recorded is not None
+                else schedules[series].scheduled_at(bar.bar_end),
+                run_interval=run,
+                is_execution=series == EXECUTION,
+            ):
+                if kind is PublicationKind.EXECUTION_BAR_COMPLETE:
+                    events.append(ExecutionBarComplete(series, bar.key, moment))
+                elif kind is PublicationKind.PUBLICATION:
+                    events.append(Publication(series, bar.key, moment))
+                else:
+                    events.append(ExecutionOpen(series, bar.key, moment))
+    return tuple(
+        sorted(
+            events,
+            key=lambda event: (
+                event.at.value,
+                EVENT_ORDER.index(event.kind),
+                (
+                    str(event.series.symbol),
+                    -int(schedules[event.series].timeframe_def.nominal_length.total_seconds()),
+                    event.series.basis.value,
+                ),
+                str(event.bar_key.bar_start),
+            ),
+        )
+    )
+
+
+def _edge(
+    rng: random.Random,
+    bars_of: Mapping[SeriesId, tuple[Bar, ...]],
+    published: Mapping[BarKey, UtcTime],
+) -> UtcTime:
+    """run の区間の端の候補: 足の始まり・終わり・公開の時刻のちょうど・そのすぐ隣・週末の中。"""
+    if rng.random() < 0.1:
+        return UtcTime.parse("2026-01-10T12:00:00Z")
+    bar = rng.choice(bars_of[rng.choice(tuple(bars_of))])
+    moment = rng.choice(
+        (bar.bar_start, bar.bar_end, bar.first_observed_at, published.get(bar.key, bar.bar_end))
+    )
+    return moment + rng.choice((timedelta(0), timedelta(0), TICK, -TICK))
+
+
+@pytest.mark.parametrize("seed", range(3))
+def test_the_feed_and_its_rows_equal_the_full_walk(seed: int) -> None:
+    rng = random.Random(f"D65-feed-{seed}")
+    bars_of = {market.series(timeframe_id=name): _bars(rng, name) for name in NAMES}
+    partition_bars = {
+        PartitionId(series=series, access_class=AccessClass.RESEARCH_HISTORY): bars
+        for series, bars in bars_of.items()
+    }
+    allowed = frozenset(partition_bars)
+    snapshot = snapshots.readable_for(partition_bars)
+    verified = VerifiedPartitionBars(snapshot, allowed, partition_bars, label="test")
+    by_key = {bar.key: bar for bars in bars_of.values() for bar in bars}
+    earliest = max(bars[0].bar_start for bars in bars_of.values())
+    latest = min(bars[-1].bar_end for bars in bars_of.values())
+    late = sliced_away = runs = 0
+    while runs < 15:
+        log = _log(rng, bars_of)
+        published = {} if log is None else {item.bar_key: item.available_at for item in log.records}
+        ends = sorted((_edge(rng, bars_of, published), _edge(rng, bars_of, published)))
+        # 両端がデータの端にちょうど合う区間も混ぜる。
+        start = earliest if rng.random() < 0.1 else ends[0]
+        end = latest if rng.random() < 0.1 else ends[1]
+        if not (earliest <= start < end <= latest):
+            continue
+        runs += 1
+        run = Interval(start=start, end=end)
+        # 公開記録の時刻は予定より前にならないので、通常の遅れは記録の無い run にだけ当てる。
+        delay = rng.choice((timedelta(0), timedelta(minutes=7))) if log is None else timedelta(0)
+        schedules = _schedules(delay)
+        internal = frozenset(rng.sample(sorted(bars_of, key=str), rng.choice((0, 0, 1))))
+        expected = _full_walk(bars_of, schedules, run, published, internal)
+        feed = build_feed(
+            snapshot,
+            allowed,
+            verified,
+            schedules,
+            run,
+            execution_series=frozenset({EXECUTION}),
+            publication_log=log,
+            internal_series=internal,
+        )
+        assert feed.events == expected, (run, delay, internal)
+        sliced = {
+            series: bars_in_reach(bars, schedules[series], run, log)
+            for series, bars in bars_of.items()
+            if series not in internal
+        }
+        in_reach = {bar.key: bar for bars in sliced.values() for bar in bars}
+        rows = publication_rows(feed, by_key, schedules, run)
+        assert publication_rows(feed, in_reach, schedules, run) == rows
+        late += sum(row.available_at > row.scheduled_at and row.bar_end < start for row in rows)
+        sliced_away += len(by_key) - len(in_reach)
+    # 区間の前に終わって中で公開される足と、切り出しで外した足が、どちらも入力に出ていること。
+    assert late > 0 and sliced_away > 0
+
+
+def test_the_coverage_report_equals_the_report_of_the_filtered_bars() -> None:
+    """被覆の報告は、区間の中に始まる足だけを渡したときと同じ（直す前の選び方の写しと比べる）。"""
+    rng = random.Random("D65-coverage")
+    observation = Mt5Observation.from_report(IntegrityReport(), TABLE)
+    minute = market.series(timeframe_id="1m")
+    partial = 0
+    for name in NAMES:
+        series = market.series(timeframe_id=name)
+        bars = _bars(rng, name)
+        for _ in range(40):
+            ends = sorted((_edge(rng, {series: bars}, {}), _edge(rng, {series: bars}, {})))
+            if ends[0] == ends[1]:
+                continue
+            interval = Interval(start=ends[0], end=ends[1])
+            wanted = [bar for bar in bars if interval.start <= bar.bar_start < interval.end]
+            report = _series_report(observation, series, minute, interval, bars)
+            assert report == _series_report(observation, series, minute, interval, wanted)
+            assert report.partial_bars == sum(
+                bar.coverage is not None and not bar.coverage.is_fully_observed for bar in wanted
+            )
+            partial += report.partial_bars
+    assert partial > 0
+
+
+def test_the_conversion_minute_equals_the_last_bar_of_a_full_walk() -> None:
+    """換算の脚の足: 終わりが時刻以下の最後の 1 分足（全件を後ろから調べた答えと同じ）。"""
+    rng = random.Random("D65-minutes")
+    span = Interval(
+        start=UtcTime.parse("2026-01-09T20:00:00Z"), end=UtcTime.parse("2026-01-11T23:00:00Z")
+    )
+    series = minute_series(market.USDJPY)
+    every = market.make_bars(series, m5.TF_1M, CALENDAR, span)
+    bars = tuple(bar for bar in every if rng.random() < 0.7)
+    minutes = _MinuteBars(series=series, snapshot_ref=CONVERSION_SNAPSHOT, bars=bars)
+    moments = [span.start - timedelta(hours=1), span.start, span.end + timedelta(days=2)]
+    for bar in rng.sample(every, 60):
+        moments += [bar.bar_end, bar.bar_end + timedelta(seconds=30), bar.bar_end - TICK]
+    for moment in moments:
+        expected = next((bar for bar in reversed(bars) if bar.bar_end <= moment), None)
+        assert minutes.last_ending_by(moment) is expected
+    assert _MinuteBars(series, CONVERSION_SNAPSHOT, ()).last_ending_by(span.end) is None

@@ -8,11 +8,13 @@
 
 from __future__ import annotations
 
+from bisect import bisect_left
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import timedelta
 from fractions import Fraction
 from pathlib import Path
+from types import MappingProxyType
 
 from odyssey_fx.app.config.time_rules import (
     approved_list_sha256,
@@ -28,7 +30,7 @@ from odyssey_fx.backtest.trace.recorder import HistoryResetRow, PublicationRow
 from odyssey_fx.common.time import Interval, UtcTime
 from odyssey_fx.marketdata.application.mt5_observation import Mt5MinuteView, Mt5Observation
 from odyssey_fx.marketdata.application.publication import PublicationKind
-from odyssey_fx.marketdata.application.read_readiness import read_resets
+from odyssey_fx.marketdata.application.read_readiness import SeriesReadTimes, read_resets
 from odyssey_fx.marketdata.domain.bar import Bar, BarKey
 from odyssey_fx.marketdata.domain.calendar import TradingCalendar
 from odyssey_fx.marketdata.domain.errors import MarketDataValueError
@@ -47,6 +49,7 @@ from odyssey_fx.strategy.declarations.read_spec import (
 
 __all__ = [
     "DEFAULT_APPROVED_LIST",
+    "Mt5BarParts",
     "Mt5RunParts",
     "build_mt5_run_parts",
     "publication_rows",
@@ -62,13 +65,62 @@ _MINUTE_TIMEFRAME = "1m"
 
 
 @dataclass(frozen=True, slots=True)
-class Mt5RunParts:
-    """MT5 経路の run の結線の部品。"""
+class Mt5BarParts:
+    """MT5 経路の足と観測だけから決まる部品（run の区間と戦略によらない。組ごとに 1 回だけ作る。
+    D65 第3.2節の 10）。"""
 
+    #: 執行系列の銘柄の 1 分足と、無記録の分の索引（`minutes.observation`）。
     minutes: Mt5MinuteView
+    #: 無記録の足がある系列ごとの、足が読めるようになる時刻（表22 の材料）。
+    read_times: Mapping[SeriesId, SeriesReadTimes]
+
+    @classmethod
+    def of(
+        cls,
+        *,
+        observation: Mt5Observation,
+        execution_series: SeriesId,
+        schedules: Mapping[SeriesId, SeriesSchedule],
+        bars_of: Mapping[SeriesId, tuple[Bar, ...]],
+        publication_log: PublicationLog,
+    ) -> Mt5BarParts:
+        """観測の索引と系列ごとの足（時刻順）から作る（D06 §18.2・§18.10）。"""
+        minute_candidates = [
+            series
+            for series in schedules
+            if series.symbol == execution_series.symbol
+            and series.timeframe.id == _MINUTE_TIMEFRAME
+            and series.basis == execution_series.basis
+        ]
+        if len(minute_candidates) != 1:
+            raise MarketDataValueError(
+                f"an MT5 snapshot must carry one 1m series for {execution_series.symbol}"
+                " (D06 §18.2)"
+            )
+        minute_series = minute_candidates[0]
+        return cls(
+            minutes=Mt5MinuteView(
+                observation=observation,
+                minute_series=minute_series,
+                bars=bars_of.get(minute_series, ()),
+            ),
+            read_times=MappingProxyType(
+                {
+                    series: SeriesReadTimes.of(schedule, bars, no_record, publication_log.times)
+                    for series, no_record in observation.no_record.items()
+                    if (schedule := schedules.get(series)) is not None
+                    and (bars := bars_of.get(series, ()))
+                }
+            ),
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class Mt5RunParts:
+    """MT5 経路の run 1 本の結線の部品。"""
+
     capability: Mt5Capability
     history_resets: tuple[HistoryResetRow, ...]
-    minute_series: SeriesId
     #: 公開フィードで戦略へ配送しない系列（D12-111: 戦略が 1 分足を宣言していなければ 1
     #: 分足を止める）。
     internal_series: frozenset[SeriesId] = frozenset()
@@ -196,12 +248,9 @@ def strategy_reads(compiled: CompiledStrategy) -> dict[SeriesId, set[int | timed
 
 
 def _history_reset_rows(
-    observation: Mt5Observation,
+    read_times: Mapping[SeriesId, SeriesReadTimes],
     compiled: CompiledStrategy,
-    schedules: Mapping[SeriesId, SeriesSchedule],
-    bars_of: Mapping[SeriesId, tuple[Bar, ...]],
     run_interval: Interval,
-    published: Mapping[BarKey, UtcTime] | None = None,
 ) -> tuple[HistoryResetRow, ...]:
     """表22（D06 §18.10、D12-112・D12-119・D12-127）。
 
@@ -211,13 +260,11 @@ def _history_reset_rows(
     """
     rows: list[HistoryResetRow] = []
     for series, specs in sorted(strategy_windows(compiled).items(), key=lambda item: str(item[0])):
-        schedule = schedules.get(series)
-        bars = bars_of.get(series, ())
-        no_record = observation.no_record.get(series, frozenset())
-        if schedule is None or not bars or not no_record:
+        times = read_times.get(series)
+        if times is None:
             continue
         for spec in sorted(specs, key=lambda item: item.sort_key()):
-            for reset in read_resets(schedule, spec, bars, no_record, run_interval, published):
+            for reset in read_resets(times, spec, run_interval):
                 rows.append(
                     HistoryResetRow(
                         series=series,
@@ -290,7 +337,9 @@ def _series_report(
     runs = observation.unrecorded_in(minute_series, interval)
     lengths = [int((run.end - run.start) / timedelta(minutes=1)) for run in runs]
     longest_index = max(range(len(runs)), key=lambda index: lengths[index], default=None)
-    in_range = [bar for bar in bars if interval.start <= bar.bar_start < interval.end]
+    first = bisect_left(bars, interval.start, key=lambda bar: bar.bar_start)
+    after = bisect_left(bars, interval.end, lo=first, key=lambda bar: bar.bar_start)
+    in_range = bars[first:after]
     partial = [
         bar for bar in in_range if bar.coverage is not None and not bar.coverage.is_fully_observed
     ]
@@ -372,8 +421,8 @@ def _load_table(
 
 
 def build_mt5_run_parts(
+    made: Mt5BarParts,
     *,
-    observation: Mt5Observation,
     compiled: CompiledStrategy,
     execution_series: SeriesId,
     hierarchy: Sequence[SeriesId],
@@ -383,21 +432,13 @@ def build_mt5_run_parts(
     run_interval: Interval,
     repo_root: Path,
     approved_list: Path = DEFAULT_APPROVED_LIST,
-    publication_log: PublicationLog | None = None,
 ) -> Mt5RunParts:
-    """MT5 経路の run の部品を組み立てる（D06 §18.2・§18.9・§18.10）。"""
-    minute_candidates = [
-        series
-        for series in schedules
-        if series.symbol == execution_series.symbol
-        and series.timeframe.id == _MINUTE_TIMEFRAME
-        and series.basis == execution_series.basis
-    ]
-    if len(minute_candidates) != 1:
-        raise MarketDataValueError(
-            f"an MT5 snapshot must carry one 1m series for {execution_series.symbol} (D06 §18.2)"
-        )
-    minute_series = minute_candidates[0]
+    """MT5 経路の run 1 本の部品を組み立てる（D06 §18.2・§18.9・§18.10）。
+
+    `made` と `bars_of`（系列ごとの足。時刻順）は組の全部の run で同じ物を渡す。
+    """
+    observation = made.minutes.observation
+    minute_series = made.minutes.minute_series
     approved_path = repo_root / approved_list
     table, approved = _load_table(repo_root, approved_path, observation.table_ref)
     reports: list[SeriesCoverageReport] = []
@@ -445,23 +486,8 @@ def build_mt5_run_parts(
     )
     excused = _excused(observation, minute_series, calendar)
     return Mt5RunParts(
-        minutes=Mt5MinuteView(
-            observation=observation,
-            minute_series=minute_series,
-            bars=bars_of.get(minute_series, ()),
-        ),
         capability=Mt5Capability(coverage=coverage, excused=excused),
-        history_resets=_history_reset_rows(
-            observation,
-            compiled,
-            schedules,
-            bars_of,
-            run_interval,
-            published=None
-            if publication_log is None
-            else {record.bar_key: record.available_at for record in publication_log.records},
-        ),
-        minute_series=minute_series,
+        history_resets=_history_reset_rows(made.read_times, compiled, run_interval),
         # D12-111 (a): 戦略が 1 分足を宣言していなければ止め、宣言していれば公開する（D06 §18.2）。
         internal_series=frozenset() if minute_series in reads else frozenset({minute_series}),
     )

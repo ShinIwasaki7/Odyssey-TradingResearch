@@ -12,7 +12,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from odyssey_fx.app.mt5_run import build_mt5_run_parts, publication_rows
+from odyssey_fx.app.mt5_run import Mt5BarParts, build_mt5_run_parts, publication_rows
 from odyssey_fx.backtest.application.run_backtest import RunBacktest
 from odyssey_fx.backtest.domain.policies import ExecutionPolicy, ResolutionHierarchy, RunConfig
 from odyssey_fx.backtest.engine.loop import EngineContext, TraceOutputSink
@@ -30,6 +30,7 @@ from odyssey_fx.marketdata.application.publication import PublicationFeed, build
 from odyssey_fx.marketdata.application.snapshot_access import ReadableSnapshot
 from odyssey_fx.marketdata.domain.bar import Bar
 from odyssey_fx.marketdata.domain.calendar import TradingCalendar
+from odyssey_fx.marketdata.domain.publication_log import PublicationLog
 from odyssey_fx.marketdata.domain.schedule import SeriesSchedule
 from odyssey_fx.marketdata.domain.series import SeriesId
 from odyssey_fx.marketdata.domain.swap_table import SwapTable, SwapTableUnavailable
@@ -121,8 +122,15 @@ def run_mt5(
     observation = Mt5Observation.from_snapshot(snapshot)
     assert observation is not None
     hierarchy = (EXECUTION_SERIES, MINUTE_SERIES)
-    parts = build_mt5_run_parts(
+    made = Mt5BarParts.of(
         observation=observation,
+        execution_series=EXECUTION_SERIES,
+        schedules=schedules,
+        bars_of=bars_of,
+        publication_log=PublicationLog(),
+    )
+    parts = build_mt5_run_parts(
+        made,
         compiled=compiled,
         execution_series=EXECUTION_SERIES,
         hierarchy=hierarchy,
@@ -231,7 +239,7 @@ def run_mt5(
         git_dirty=False,
         timeframe_refs=MT5_TIMEFRAME_REFS,
         intrabar_series=FakeIntrabarSeries({level: bars_of.get(level, ()) for level in hierarchy}),
-        minutes=parts.minutes,
+        minutes=made.minutes,
         mt5_capability=parts.capability,
         publication_rows=published,
         history_resets=parts.history_resets,

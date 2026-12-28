@@ -57,7 +57,12 @@ from odyssey_fx.app.conversion import (
     require_conversion_pairing,
 )
 from odyssey_fx.app.final_pending import pending_final_validation
-from odyssey_fx.app.mt5_run import DEFAULT_APPROVED_LIST, build_mt5_run_parts, publication_rows
+from odyssey_fx.app.mt5_run import (
+    DEFAULT_APPROVED_LIST,
+    Mt5BarParts,
+    build_mt5_run_parts,
+    publication_rows,
+)
 from odyssey_fx.app.parallel_search import (
     ExecutionLock,
     ExecutionLocked,
@@ -225,6 +230,7 @@ from odyssey_fx.marketdata.application.mt5_observation import Mt5Observation
 from odyssey_fx.marketdata.application.ports import RawBarSource, SnapshotStore
 from odyssey_fx.marketdata.application.publication import (
     PublicationFeed,
+    bars_in_reach,
     build_feed,
     build_publication_log,
 )
@@ -1038,13 +1044,13 @@ class _RunPlan:
     #: リポジトリの基点（MT5 経路の run が承認済みの時刻の規則の表の一覧を読む。D06 §18.9 の 3）。
     #: 既定は置かない（渡し忘れると、今のディレクトリの別の一覧を黙って読む）。
     repo_root: Path
-    #: 読み取りの面を外から渡す口（`None` なら `inputs` から組み立てる。`ReadSurfaces`）。
-    surfaces: ReadSurfaces | None = None
+    #: 最終検証の run だけが渡す物（研究の run は `None`）。最終検証の run の目印でもある。
+    final: FinalInputs | None = None
     #: 換算の snapshot の入力一式（決済通貨が口座通貨と違う run だけ。D06 v1.20 案 §19.2）。
     conversion_inputs: SnapshotInputs | None = None
     #: スワップを計上する研究の run が読む値の版（実験設定の `swap_table` が指す版を置き場から
     #: 読んだもの。読めなければ `SwapTableUnavailable` で、エンジンが run の失敗にする。計上しない
-    #: run は `None`。D34 §5.2、仮置き 8【決定】）。最終検証の run は `surfaces.swap_table` を使う。
+    #: run は `None`。D34 §5.2、仮置き 8【決定】）。最終検証の run は `final.swap_table` を使う。
     swap_table: SwapTable | SwapTableUnavailable | None = None
     #: 幅の表を使う研究の run が読む表の版（run の設定の表の版の参照が指す版を置き場から読んだもの。
     #: 読めなければ `SpreadTableUnavailable` で、実行前の能力検査が実行不可にする。固定の幅の run は
@@ -1106,27 +1112,118 @@ def _swap_table_of(
 
 
 @dataclass(frozen=True, slots=True)
-class ReadSurfaces:
-    """run の読み取りの面を外から渡す口（R4b。研究の run は使わない）。
+class BarSurfaces:
+    """足から作った読み取りの面（D65 第3.2節の 10、仮置き 8【決定】）。
 
-    最終検証の run（`app.final_run`）は、記録票の snapshot と関所の許可の並びが指す snapshot から
-    照合済みの足・as-of ビュー・執行系列ビュー・公開フィードの組み立てを作って渡す（D09 §9.10.3 の
-    4、D06 v1.18 案 §3）。`observation`・`integrity`・`approved_list` は MT5 の観測・能力検査に渡す
-    検査報告・承認済みの時刻の規則の表の一覧（R4b の番号付きの仮置き）。
+    中身は組（読む snapshot・許可された partition・公開記録・執行系列・解像度階層）だけから決まり、
+    run の区間・試行・口座によらない。組ごとに 1 回だけ作り、その組の全部の run に引数で渡す。
+    封印の許可を入れる欄は無い（最終検証の run だけの物は `FinalInputs`。最終検証の run のビューが
+    自分の中に持つ許可の並びは、今までどおり `app.final_run` だけが渡す）。
+
+    **使い回してよい理由**: どの部品も、run の前と後で答えが変わらない。
+
+    - `verified`: 照合を通した足の写し。付け替えられない。系列ごとに並べた面（`readable_for`）は、
+      作った後に最初に要るときに 1 度だけ作るが、答えは足と許可集合だけで決まる。
+    - `market_data`: 不変。系列ごとの索引（`_visibility`）だけは、run がその系列を初めて読むときに
+      1 度だけ足される。答えは足・公開予定・公開記録だけで決まり、読んだ時刻によらない（失敗した
+      索引は残らない）。窓の開始時刻の覚え書き（`window_starts`。D26 §2.2 の 3）は、使い回す前から
+      プロセスで 1 つで、時間足の定義とカレンダーだけで決まる。
+    - `execution_view`・`intrabar`・`mt5`: 不変。索引は構築時に全部作る。
+    - `bars_of`: 読み取り専用の対応表と、足の組（`tuple`）。
     """
 
     verified: VerifiedPartitionBars
     market_data: AsOfView
     execution_view: ExecutionSeriesView
+    #: 公開予定を持つ系列ごとの足（時刻順。`verified` から並べ直さずに引いた物）。
+    bars_of: Mapping[SeriesId, tuple[Bar, ...]]
+    #: 下位足の供給（解像度階層が 1 段なら `None`）。
+    intrabar: _IntrabarBars | None
+    #: MT5 経路の 1 分足の面と、表22 の材料（HistData の経路では `None`。D06 §18.1）。
+    mt5: Mt5BarParts | None
+
+    @classmethod
+    def of(
+        cls,
+        *,
+        verified: VerifiedPartitionBars,
+        market_data: AsOfView,
+        execution_view: ExecutionSeriesView,
+        observation: Mt5Observation | None,
+        levels: Sequence[SeriesId],
+    ) -> BarSurfaces:
+        """照合済みの足とビューから、残りの面と索引を作る。`levels` は解像度階層。"""
+        schedules = market_data.schedules
+        surface = readable_surface(verified, market_data.allowed_partitions)
+        bars_of = {series: surface.bars_or_empty(series) for series in schedules}
+        return cls(
+            verified=verified,
+            market_data=market_data,
+            execution_view=execution_view,
+            bars_of=MappingProxyType(bars_of),
+            mt5=None
+            if observation is None
+            else Mt5BarParts.of(
+                observation=observation,
+                execution_series=execution_view.series,
+                schedules=schedules,
+                bars_of=bars_of,
+                publication_log=market_data.publication_log,
+            ),
+            intrabar=None
+            if len(levels) < 2
+            else _IntrabarBars(bars={level: surface.bars_or_empty(level) for level in levels}),
+        )
+
+
+def _research_surfaces(plan: _RunPlan) -> BarSurfaces:
+    """研究の run の、足から作った読み取りの面（封印の許可は渡さない）。
+
+    計画のうち、組で決まる物（入力一式・公開記録・執行系列・解像度階層）だけを使う。
+
+    読み取りの関門の内容照合はここで 1 度だけ行い、全部の読み取り経路で共有する
+    （`SnapshotInputs.verified_bars`）。照合の失敗の時機を変えないために、run の計画の時ではなく、
+    最初の run の直前に呼ぶ。
+    """
+    inputs = plan.inputs
+    execution_series = plan.experiment.execution_series
+    verified = inputs.verified_bars("AsOfView")
+    return BarSurfaces.of(
+        verified=verified,
+        market_data=AsOfView(
+            snapshot=inputs.snapshot,
+            allowed_partitions=inputs.allowed_partitions,
+            schedules=inputs.schedules,
+            partition_bars=verified,
+            publication_log=plan.publication_log,
+        ),
+        execution_view=ExecutionSeriesView(
+            snapshot=inputs.snapshot,
+            series=execution_series,
+            allowed_partitions=inputs.allowed_partitions,
+            partition_bars=verified,
+            schedule=inputs.schedules[execution_series],
+        ),
+        observation=Mt5Observation.from_snapshot(inputs.snapshot),
+        levels=plan.experiment.execution_policy.resolution_hierarchy.levels,
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class FinalInputs:
+    """最終検証の run（`app.final_run`）だけが渡す物（R4b の番号付きの仮置き）。"""
+
+    #: 公開フィードの組み立て（関所の許可の並びを渡した `build_feed`。D09 §9.10.3 の 4）。
     feed: Callable[..., PublicationFeed]
-    observation: Mt5Observation | None
+    #: 能力検査に渡す検査報告（研究履歴と封印の snapshot の分を合わせたもの）。
     integrity: IntegrityReport
-    approved_list: Path = DEFAULT_APPROVED_LIST
-    #: 換算の脚の供給（決済通貨が口座通貨と違う最終検証の run だけ。D06 v1.20 案 §19.14）。
-    conversion: ConversionSupply | None = None
-    #: スワップを計上する最終検証の run が読む値の版（後継の版の研究の期間の行と、関所の許可の週の
-    #: 封印の行。D29 §3.9.7。計上しない run は `None`）。
-    swap_table: SwapTable | SwapTableUnavailable | None = None
+    #: 承認済みの時刻の規則の表の一覧。
+    approved_list: Path
+    #: 換算の脚の供給（決済通貨が口座通貨と違う run だけ。D06 v1.20 案 §19.14）。
+    conversion: ConversionSupply | None
+    #: スワップを計上する run が読む値の版（後継の版の研究の期間の行と、関所の許可の週の封印の行。
+    #: D29 §3.9.7。計上しない run は `None`）。
+    swap_table: SwapTable | SwapTableUnavailable | None
 
 
 def _plan_run(
@@ -1275,10 +1372,10 @@ def open_conversion_inputs(
     )
 
 
-def _conversion_supply(plan: _RunPlan, verified: VerifiedPartitionBars) -> ConversionSupply | None:
+def _conversion_supply(plan: _RunPlan, surfaces: BarSurfaces) -> ConversionSupply | None:
     """run の換算の脚の供給（D06 v1.20 案 §19.3・§19.4）。換算の snapshot が無ければ `None`。"""
-    if plan.surfaces is not None:
-        return plan.surfaces.conversion
+    if plan.final is not None:
+        return plan.final.conversion
     conversion = plan.conversion_inputs
     if conversion is None:
         return None
@@ -1291,7 +1388,8 @@ def _conversion_supply(plan: _RunPlan, verified: VerifiedPartitionBars) -> Conve
         execution=ConversionSource(
             snapshot=inputs.snapshot,
             allowed_partitions=inputs.allowed_partitions,
-            partition_bars=verified,
+            partition_bars=surfaces.verified,
+            observation=None if surfaces.mt5 is None else surfaces.mt5.minutes.observation,
         ),
         conversion=ConversionSource(
             snapshot=conversion.snapshot,
@@ -1302,102 +1400,78 @@ def _conversion_supply(plan: _RunPlan, verified: VerifiedPartitionBars) -> Conve
     )
 
 
-def _run_use_case(plan: _RunPlan, artifacts_root: Path, *, replace: bool) -> RunBacktest:
-    """計画から実行ユースケースを結線する（1回の run ごとに作り直す。状態を持つため）。"""
+def _run_use_case(
+    plan: _RunPlan, surfaces: BarSurfaces, artifacts_root: Path, *, replace: bool
+) -> RunBacktest:
+    """計画と、足から作った読み取りの面から、実行ユースケースを結線する。
+
+    状態を持つ物（戦略ランタイム・記録の受け口・採番）は 1 回の run ごとに作り直す。`surfaces` は
+    組の全部の run で同じ物を渡してよい（`BarSurfaces`）。
+    """
     experiment = plan.experiment
     inputs = plan.inputs
-    # 戦略ランタイムへは as-of ビューをそのまま渡す（D05 §6.3 v1.4、D03 §6.2 v1.5）。
-    # 履歴窓は受け口が構造だけを要求するので、合成が層をまたいで言い換える必要はない。
-    # 読み取りの関門の内容照合は run の中で1度だけ行い、3つの読み取り経路で共有する
-    # （`SnapshotInputs.verified_bars`）。照合の条件と失敗の型・文言は変わらない。
-    surfaces = plan.surfaces
-    verified = inputs.verified_bars("AsOfView") if surfaces is None else surfaces.verified
-    market_data = (
-        AsOfView(
-            snapshot=inputs.snapshot,
-            allowed_partitions=inputs.allowed_partitions,
-            schedules=inputs.schedules,
-            partition_bars=verified,
-            publication_log=plan.publication_log,
-        )
-        if surfaces is None
-        else surfaces.market_data
-    )
-    execution_view = (
-        ExecutionSeriesView(
-            snapshot=inputs.snapshot,
-            series=experiment.execution_series,
-            allowed_partitions=inputs.allowed_partitions,
-            partition_bars=verified,
-            schedule=inputs.schedules[experiment.execution_series],
-        )
-        if surfaces is None
-        else surfaces.execution_view
-    )
-    levels = experiment.execution_policy.resolution_hierarchy.levels
-    # 系列ごとの足は、as-of ビューが関門を通した写しから1度だけ作った読み取り面を使い回す
-    # （`inputs.bars_of` と同じ足・同じ並び。呼ぶたびに全 partition の足を並べ直さない）。
-    surface = readable_surface(verified, inputs.allowed_partitions)
-    bars_of = {series: surface.bars_or_empty(series) for series in inputs.schedules}
-    # MT5 経路の snapshot なら、約定の側の 1 分足のビュー・被覆の報告・表22 を組み立てる
-    # （D06 §18.2・§18.9・§18.10）。HistData の経路では何も足さない（D06 §18.1）。
-    observation = (
-        Mt5Observation.from_snapshot(inputs.snapshot) if surfaces is None else surfaces.observation
-    )
+    final = plan.final
+    # MT5 経路の snapshot なら、被覆の報告・表22 を組み立てる（D06 §18.2・§18.9・§18.10）。
+    # HistData の経路では何も足さない（D06 §18.1）。
     mt5_parts = (
         None
-        if observation is None
+        if surfaces.mt5 is None
         else build_mt5_run_parts(
-            observation=observation,
+            surfaces.mt5,
             compiled=plan.compiled,
             execution_series=experiment.execution_series,
-            hierarchy=levels,
+            hierarchy=experiment.execution_policy.resolution_hierarchy.levels,
             schedules=inputs.schedules,
-            bars_of=bars_of,
+            bars_of=surfaces.bars_of,
             calendar=plan.calendar,
             run_interval=experiment.run_interval,
             repo_root=plan.repo_root,
-            approved_list=DEFAULT_APPROVED_LIST if surfaces is None else surfaces.approved_list,
-            publication_log=plan.publication_log,
+            approved_list=DEFAULT_APPROVED_LIST if final is None else final.approved_list,
         )
     )
+    internal_series = frozenset() if mt5_parts is None else mt5_parts.internal_series
     # 取得不足のある MT5 経路の run は能力検査で止まる（D06 §18.9 の 2）。取得不足の区間へは公開
     # フィードの覆いを広げない（D12-113）ので、フィードは組み立てず空にする（実行しない）。
     feed = (
         PublicationFeed(events=())
         if mt5_parts is not None and mt5_parts.has_shortfall
-        else (build_feed if surfaces is None else surfaces.feed)(
+        else (build_feed if final is None else final.feed)(
             inputs.snapshot,
             inputs.allowed_partitions,
-            verified,
+            surfaces.verified,
             inputs.schedules,
             experiment.run_interval,
             execution_series=frozenset({experiment.execution_series}),
             publication_log=plan.publication_log,
-            internal_series=frozenset() if mt5_parts is None else mt5_parts.internal_series,
+            internal_series=internal_series,
             # 受入れ（`data accept-mt5`・`data accept`）が partition を分けたときと同じ境界
             # （D12-113）。
             access_boundaries=INITIAL_ACCESS_BOUNDARIES,
         )
     )
+    # 公開された足は、フィードと同じ切り出しの中にある（全部の足の索引を run ごとに作らない）。
     published = publication_rows(
         feed,
-        {bar.key: bar for bars in bars_of.values() for bar in bars},
+        {
+            bar.key: bar
+            for series, bars in surfaces.bars_of.items()
+            if series not in internal_series
+            for bar in bars_in_reach(
+                bars, inputs.schedules[series], experiment.run_interval, plan.publication_log
+            )
+        },
         inputs.schedules,
         experiment.run_interval,
-    )
-    intrabar = (
-        None
-        if len(levels) < 2
-        else _IntrabarBars(bars={level: surface.bars_or_empty(level) for level in levels})
     )
     allocator = IdAllocator(plan.run_id)
     output_sink = TraceOutputSink()
     context = EngineContext(experiment.account)
+    # 戦略ランタイムへは as-of ビューをそのまま渡す（D05 §6.3 v1.4、D03 §6.2 v1.5）。
+    # 履歴窓は受け口が構造だけを要求するので、合成が層をまたいで言い換える必要はない。
     runtime = StrategyEvaluator(
         compiled=plan.compiled,
         registry=INITIAL_CATALOG,
-        market_data=market_data,
+        market_data=surfaces.market_data,
         context=context,
         sink=output_sink,
         allocator=allocator,
@@ -1408,7 +1482,7 @@ def _run_use_case(plan: _RunPlan, artifacts_root: Path, *, replace: bool) -> Run
         output_sink=output_sink,
         allocator=allocator,
         feed=feed,
-        execution_series=execution_view,
+        execution_series=surfaces.execution_view,
         calendar=plan.calendar,
         risk_policy=experiment.risk_policy,
         execution_policy=experiment.execution_policy,
@@ -1417,7 +1491,7 @@ def _run_use_case(plan: _RunPlan, artifacts_root: Path, *, replace: bool) -> Run
         symbol_spec=plan.spec,
         symbol_spec_ref=plan.symbol_spec_ref,
         calendar_ref=plan.calendar_ref,
-        integrity=inputs.snapshot.report if surfaces is None else surfaces.integrity,
+        integrity=inputs.snapshot.report if final is None else final.integrity,
         trace_sink=FileSystemTraceSink(root=artifacts_root, run_id=plan.run_id, replace=replace),
         result_writer=FileSystemResultWriter(root=artifacts_root),
         code_digest=plan.code,
@@ -1425,18 +1499,24 @@ def _run_use_case(plan: _RunPlan, artifacts_root: Path, *, replace: bool) -> Run
         env_digest=plan.environment,
         git_commit=plan.git_commit,
         git_dirty=plan.git_dirty,
-        intrabar_series=intrabar,
+        intrabar_series=surfaces.intrabar,
         timeframe_refs=plan.timeframe_refs,
-        minutes=None if mt5_parts is None else mt5_parts.minutes,
+        minutes=None if surfaces.mt5 is None else surfaces.mt5.minutes,
         mt5_capability=None if mt5_parts is None else mt5_parts.capability,
         publication_rows=published,
         history_resets=() if mt5_parts is None else mt5_parts.history_resets,
-        conversion=_conversion_supply(plan, verified),
-        swap_table=plan.swap_table if surfaces is None else surfaces.swap_table,
-        # 最終検証の run（`surfaces` を渡す run）の表の扱いは、最終検証の扱いの答えの後に決める
-        # （D50 の PR 3 の確認ページの問い 3）。
-        spread_table=plan.spread_table if surfaces is None else None,
+        conversion=_conversion_supply(plan, surfaces),
+        swap_table=plan.swap_table if final is None else final.swap_table,
+        # 最終検証の run の表の扱いは、最終検証の扱いの答えの後に決める（D50 の PR 3 の確認ページの
+        # 問い 3）。
+        spread_table=plan.spread_table if final is None else None,
     )
+
+
+def _single_run(plan: _RunPlan, artifacts_root: Path, *, replace: bool) -> BacktestResult:
+    """1 本だけの run（単一の実験と `run` コマンド）。読み取りの面も、この 1 本のために作る。"""
+    use_case = _run_use_case(plan, _research_surfaces(plan), artifacts_root, replace=replace)
+    return use_case.run(plan.config, plan.compiled)
 
 
 def execute_run(
@@ -1475,7 +1555,7 @@ def execute_run(
         # 保存先が既にあれば、run を始める前に何も書かずに失敗する（D06 §10.6、R4）。
         # 書き出しの直前にもう一度、作ること自体で確かめる（`reserve_run_directory`）。
         require_run_directory_absent(artifacts_root, plan.run_id)
-    result = _run_use_case(plan, artifacts_root, replace=replace).run(plan.config, plan.compiled)
+    result = _single_run(plan, artifacts_root, replace=replace)
     return RunOutcome(
         result=result,
         run_id=plan.run_id,
@@ -1568,7 +1648,7 @@ class _PlannedRunner:
             raise KernelValueError(
                 "the runner only runs the configuration it was planned for (D07 §19.4)"
             )
-        return _run_use_case(self.plan, self.artifacts_root, replace=False).run(config, compiled)
+        return _single_run(self.plan, self.artifacts_root, replace=False)
 
 
 def complexity_profiles(
@@ -2359,6 +2439,10 @@ class _SearchRunner:
     `RunConfig`（`_SegmentPlanner` が登録する）だけを run する（D07 §19.4、D09 §10.2、D13 §4.7）。
     組は `RunConfig.snapshot_ref` で決まり、区間の run は口座の初期残高と終わり方も違う。
     置換の指示を持たない（常に「存在すれば失敗」で書く。D07 §19.6 の手順4）。
+
+    足から作った読み取りの面（`BarSurfaces`）は、組の最初の run で 1 回だけ作り、その組の全部の run
+    に渡す（D65 第3.2節の 10・第4.6節）。持つのは 1 つの組の分だけで、次の組の最初の run の前か、
+    探索・再現・審査の終わりに手放す。並列のときの親は run をしないので、作らない（D26 §3.3）。
     """
 
     loaded: ExperimentV2
@@ -2372,6 +2456,19 @@ class _SearchRunner:
     #: 幅の表を使う実験が読む表の版（両組・全単位・経路の区間で同じ。固定の幅の実験は `None`。
     #: D50 第4.3節）。
     spread_table: SpreadTable | SpreadTableUnavailable | None = None
+    #: いま走らせている組と、その組の読み取りの面。
+    _held: tuple[Variant, BarSurfaces] | None = field(default=None, init=False, repr=False)
+
+    def release(self) -> None:
+        """持っている読み取りの面を手放す（組の仕事は終わった）。"""
+        self._held = None
+
+    def _surfaces_of(self, variant: Variant, plan: _RunPlan) -> BarSurfaces:
+        if self._held is None or self._held[0] is not variant:
+            # 前の組の分は、次の組の分を作る前に手放す（2 つの組の分を同時に持たない）。
+            self.release()
+            self._held = (variant, _research_surfaces(plan))
+        return self._held[1]
 
     def variant_of(self, config: RunConfig) -> Variant:
         search = self.loaded.search
@@ -2430,7 +2527,10 @@ class _SearchRunner:
             swap_table=self.swap_table,
             spread_table=self.spread_table,
         )
-        return _run_use_case(plan, self.artifacts_root, replace=False).run(config, compiled)
+        surfaces = self._surfaces_of(variant, plan)
+        return _run_use_case(plan, surfaces, self.artifacts_root, replace=False).run(
+            config, compiled
+        )
 
 
 @dataclass(slots=True)
@@ -3297,6 +3397,8 @@ def _run_search_locked(
             baseline_root=baseline_root,
         ),
     )
+    if isinstance(runner, _SearchRunner):
+        runner.release()  # 最後の組の仕事が終わった。レポートを書く間は持たない。
     report: Path | None = None
     report_error: str | None = None
     if isinstance(result, ExperimentOutcome):
@@ -3676,7 +3778,7 @@ def reproduce_experiment(
 
     # 手順4: 別の基点で run と評価を行う。
     require_run_directory_absent(out_root, plan.run_id)
-    result = _run_use_case(plan, out_root, replace=False).run(plan.config, plan.compiled)
+    result = _single_run(plan, out_root, replace=False)
     repository = FileSystemResultRepository(root=out_root)
     evaluation = EvaluateRun(evaluation_code_digest=plan.code).evaluate(
         result,

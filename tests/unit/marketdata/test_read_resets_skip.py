@@ -25,6 +25,7 @@ import pytest
 from odyssey_fx.common.time import Interval, UtcTime
 from odyssey_fx.marketdata.application.read_readiness import (
     ReadReset,
+    SeriesReadTimes,
     _chunked_events,
     _Reader,
     read_resets,
@@ -74,18 +75,27 @@ def _every_moment(
     """直す前の手順の写し: 状態が変わりうる時刻の全部で、読み取りの状態を評価する。"""
     if not bars or not no_record:
         return ()
-    reader = _Reader(schedule, spec, bars, no_record, published)
-    data_end = max(
-        [bars[-1].bar_end]
-        + [end for start in no_record if (end := reader._end(start)) is not None],
-        key=lambda value: value.value,
-    )
+
+    def end_of(start: UtcTime) -> UtcTime:
+        interval = schedule.timeframe_def.expected_interval(schedule.calendar, start)
+        assert interval is not None
+        return interval.end
+
+    def published_at(key: BarKey, end: UtcTime) -> UtcTime:
+        """公開記録の時刻か、無ければ予定の公開時刻（人工の足の `available_at` は足の終わり）。"""
+        recorded = published.get(key)
+        return schedule.scheduled_at(end) if recorded is None else recorded
+
+    data_end = max(bars[-1].bar_end, *map(end_of, no_record), key=lambda value: value.value)
     last_moment = max(
         [schedule.scheduled_at(data_end)]
-        + [reader.publication_at(start) for start in no_record]
-        + [visible for bar in bars if (visible := reader.visible_at(bar.bar_start)) is not None],
+        + [published_at(BarKey(schedule.series, start), end_of(start)) for start in no_record]
+        + [published_at(bar.key, bar.bar_end) for bar in bars],
         key=lambda value: value.value,
     )
+    times = SeriesReadTimes.of(schedule, bars, no_record, published)
+    assert times.last_moment == last_moment
+    reader = _Reader(times, spec)
     lo = run_interval.start
     span = timedelta(days=7)
     while lo > reader.data_start:
@@ -124,6 +134,19 @@ def _every_moment(
             key=lambda item: item.no_record_bar_start.value,
         )
     )
+
+
+def _rows(
+    schedule: SeriesSchedule,
+    spec: ReadWindowSpec,
+    bars: tuple[Bar, ...],
+    no_record: frozenset[UtcTime],
+    run_interval: Interval,
+    published: dict[BarKey, UtcTime],
+) -> tuple[ReadReset, ...]:
+    """本番の手順（`_every_moment` と同じ引数）。"""
+    times = SeriesReadTimes.of(schedule, bars, no_record, published)
+    return read_resets(times, spec, run_interval)
 
 
 def _spec(rng: random.Random, length: timedelta) -> ReadWindowSpec:
@@ -176,7 +199,7 @@ def test_rows_match_the_evaluation_of_every_moment(timeframe_id: str) -> None:
         spec = _spec(rng, length)
         arguments = (schedule, spec, bars, frozenset(no_record), run, published)
         expected = _every_moment(*arguments)
-        assert read_resets(*arguments) == expected, (spec, run, sorted(map(str, no_record)))
+        assert _rows(*arguments) == expected, (spec, run, sorted(map(str, no_record)))
         rows += len(expected)
     # 行の出ない入力ばかりを比べていないこと。
     assert rows > cases
@@ -197,7 +220,7 @@ def _resets(
     series = market.series(timeframe_id=timeframe_id)
     schedule = SeriesSchedule(series=series, timeframe_def=definition, calendar=CALENDAR)
     bars = market.make_bars(series, definition, CALENDAR, span, skip_starts=[no_record])
-    return read_resets(schedule, spec, bars, frozenset({no_record}), span, published)
+    return _rows(schedule, spec, bars, frozenset({no_record}), span, published or {})
 
 
 def test_a_no_record_bar_that_re_enters_the_window_makes_two_rows() -> None:
@@ -261,7 +284,7 @@ def test_a_no_record_bar_still_waiting_for_its_publication_is_not_skipped() -> N
         _span(f"{day}00:00:00Z", f"{day}19:00:00Z"),
         published,
     )
-    rows = read_resets(*arguments)
+    rows = _rows(*arguments)
     assert [(row.no_record_bar_start, row.insufficient_from) for row in rows] == [
         (hole, _utc(f"{day}13:00:00Z"))
     ]

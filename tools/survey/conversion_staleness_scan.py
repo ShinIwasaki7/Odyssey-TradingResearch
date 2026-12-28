@@ -344,7 +344,7 @@ def scan_points(times: PairTimes, points: Iterable[UtcTime]) -> dict[str, Any]:
         count += 1
         observed: list[UtcTime] = []
         for starts in legs:
-            index = last_minute_index(starts, moment)
+            index = last_minute_index(starts, moment, lambda start: start)
             if index < 0:
                 break
             observed.append(starts[index])

@@ -176,9 +176,6 @@ class AsOfView:
     #: の 4、要決定 R2-3 (a)）。研究履歴の partition は `snapshot` から、並びの partition は
     #: ここから読む。`None`（既定）なら封印の区分の partition は許可集合に入らない。
     final_sources: FinalSources | None = None
-    _recorded_at: Mapping[BarKey, UtcTime] = field(
-        init=False, repr=False, compare=False, default_factory=dict
-    )
     _readable: PartitionedBars = field(init=False, repr=False, compare=False)
     _visibility: dict[SeriesId, _SeriesVisibility] = field(
         init=False, repr=False, compare=False, default_factory=dict
@@ -206,16 +203,6 @@ class AsOfView:
         # 防げばよい。
         object.__setattr__(self, "partition_bars", frozen)
         object.__setattr__(self, "schedules", MappingProxyType(dict(self.schedules)))
-        # 実現した公開時刻を足の自然キーで引く索引を1度だけ作る。判断時点ごとに窓の足すべての
-        # 公開時刻を引くので、記録の列を先頭から探すと run 全体で足の本数の2乗に比例する
-        # 時間がかかる。索引は `publication_log` から決まる派生値で、比較の対象にしない。
-        object.__setattr__(
-            self,
-            "_recorded_at",
-            MappingProxyType(
-                {record.bar_key: record.available_at for record in self.publication_log.records}
-            ),
-        )
         # 読み取り面（系列ごとに時刻順へ並べた足）も1度だけ作る。`partition_bars` と
         # `allowed_partitions` は上で固定したので、呼び出しごとに作り直しても同じものになる。
         # 作り直すと、1回の読み取りのたびに許可された全 partition の足を並べ直すことになる。
@@ -272,7 +259,7 @@ class AsOfView:
         設定の誤りなので構造エラーで拒否する。
         """
         scheduled = self._schedule(bar.series).scheduled_at(bar.bar_end)
-        recorded = self._recorded_at.get(bar.key)
+        recorded = self.publication_log.available_at(bar.key)
         if recorded is None:
             return max(bar.available_at, scheduled, key=lambda value: value.value)
         if recorded < scheduled:
@@ -287,7 +274,7 @@ class AsOfView:
         §15.7）。"""
         # 遅延シナリオを当てた公開時刻（公開記録）があればそれを使う（D03
         # §15.7「遅延シナリオ込み」）。
-        recorded = self._recorded_at.get(BarKey(series=series, bar_start=bar_start))
+        recorded = self.publication_log.available_at(BarKey(series=series, bar_start=bar_start))
         if recorded is not None:
             return recorded <= at
         definition = self._schedule(series).timeframe_def
