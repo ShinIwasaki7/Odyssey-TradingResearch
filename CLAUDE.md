@@ -6,7 +6,7 @@ FX 戦略研究基盤（Python 3.12、import 名 `odyssey_fx`）。
 
 - Python は必ず `uv run python` で走らせる。シェルの `python3` は、`.python-version` の版が pyenv に無いので落ちる。
 - 静的検査は 4 つ: `uv run ruff check .` / `uv run ruff format --check .` / `uv run mypy` / `uv run lint-imports`。mypy だけは数分かかることがあるので、ほかの確かめと並べて走らせる。
-- 手元で走らせるテストは、変えた所のテストと見張りのテストだけ。全部のテストは CI に任せる（選び方・命令・例外の 3 つの場面は `docs/pr_review_policy.md` §4 の 2026-12-24 の注記）。
+- 手元で走らせるテストは、変えた所のテストと見張りのテストだけ。全部のテストは CI に任せる（選び方と例外の 3 つの場面の正本は `docs/pr_review_policy.md` §4 の 2026-12-24 の注記）。手順と、並べて走らせる命令は Skill `verify`。
 - 配置・完了の定義・してはいけないことの正本は `AGENTS.md`。本ファイルがあると自動では読まれないので、コードを変える前に「Repository expectations」を読む。
 
 ## 絶対ルール
