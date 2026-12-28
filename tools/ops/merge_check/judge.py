@@ -256,9 +256,10 @@ def _independent_problem(rounds: Sequence[IndependentReview]) -> Problem | None:
     found = "・".join(str(record.round) for record in rounds if _serious(record))
     return Problem(
         Row.RECORD,
-        f"重大な指摘が出た巡（第 {found} 巡）の後に、直した版を見た 0 件の巡が無い（巡の番号は"
-        " PR の通し番号で書く。レビューが済んでいて書き漏れたなら書く。済んでいないなら、先に直した版の"
-        "レビューを通す。本文や範囲だけを直してコミットが同じなら、そのことを添えて人間に問う）",
+        f"重大な指摘が出た巡（第 {found} 巡）の後に、直した版を見た 0 件の巡が無い"
+        "（巡の番号は PR の通し番号で書く。レビューが済んでいて書き漏れたなら書く。"
+        "済んでいないなら、先に直した版のレビューを通す。本文や範囲だけを直してコミットが同じなら、"
+        "そのことを添えて人間に問う）",
     )
 
 
