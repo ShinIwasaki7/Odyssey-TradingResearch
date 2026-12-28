@@ -13,11 +13,13 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from tests.fixtures.evaluation.experiments import make_manifest
 from tests.fixtures.research_runner import (
     CARD_ID,
     EXPERIMENT,
@@ -27,9 +29,10 @@ from tests.fixtures.research_runner import (
     Rig,
     _inject,
     make_rig,
-    origin_manifest,
+    origin_outcome,
 )
 from tests.fixtures.research_store import MemoryS3
+from tests.unit.evaluation.test_experiment_records import _outcome, _store
 from tests.unit.tools.test_research_runner_cloud_flow import (
     AwsWorld,
     _aws_card,
@@ -73,6 +76,7 @@ from tools.ops.research_runner.reasons import (
 )
 from tools.ops.research_runner.repro import (
     MANIFEST_FILE,
+    OUTCOME_FILE,
     EndKind,
     classify_end,
     job_out,
@@ -112,7 +116,7 @@ def rig(tmp_path: Path) -> Rig:
 
 
 def _wanted(rig: Rig, phase: str = "C7", **fields: Any) -> None:
-    """再現を待つ Mac のカード（版 1 の記録票あり）。"""
+    """再現を待つ Mac のカード（版 1 の結末の記録あり）。"""
     if phase == "C14":  # 終わったカードには照合が予約を戻さないので、残った予約から始める
         fields = {"outcome": "GATE_FAILED", "reservations": ["reproduce"], **fields}
     _inject(rig, phase, checks={"repro_wanted": True}, repro=None, **fields)
@@ -148,7 +152,7 @@ def _end(rig: Rig, code: int | None, verdict: str | None) -> None:
 
 
 def _origin(rig: Rig, raw: bytes | None) -> None:
-    path = rig.paths.version_dir(EXPERIMENT, 1) / MANIFEST_FILE
+    path = rig.paths.version_dir(EXPERIMENT, 1) / OUTCOME_FILE
     if raw is None:
         path.unlink()
     else:
@@ -191,10 +195,10 @@ def test_the_job_output_folder_comes_from_its_arguments() -> None:
         b"{",
         b"[]",
         b"{}",
-        origin_manifest("a" * 40, git_dirty=None),
-        origin_manifest("a" * 40, code_digest="短い"),
-        origin_manifest("a" * 40, lock_digest=None),
-        origin_manifest("a" * 40, git_commit=1),
+        origin_outcome("a" * 40, git_dirty=None),
+        origin_outcome("a" * 40, code_digest="短い"),
+        origin_outcome("a" * 40, lock_digest=None),
+        origin_outcome("a" * 40, git_commit=1),
     ],
 )
 def test_an_unreadable_origin_record_is_a_tool_failure(raw: bytes | None) -> None:
@@ -239,7 +243,7 @@ def test_a_mac_reproduction_runs_in_a_worktree_of_the_origin_commit(rig: Rig) ->
 def test_an_aws_reproduction_checks_out_the_origin_commit(tmp_path: Path) -> None:
     world = _aws_card(tmp_path, "C7", checks={"repro_wanted": True}, repro=None)
     origin = world.rig.world.main
-    world.put(f"runs/experiments/{EXPERIMENT}/v1/{MANIFEST_FILE}", origin_manifest(origin))
+    world.put(f"runs/experiments/{EXPERIMENT}/v1/{OUTCOME_FILE}", origin_outcome(origin))
     world.rig.world.put_on_main({"src/odyssey_fx/new.py": b"x"})
     world.rig.step()
     assert _launched_jobs(world) == [FIRST_JOB]
@@ -249,27 +253,78 @@ def test_an_aws_reproduction_checks_out_the_origin_commit(tmp_path: Path) -> Non
     assert world.rig.world.repro_trees == {}  # AWS のカードは Mac に作業木を作らない
 
 
+FIRST_COMMIT, RERUN_COMMIT = "a" * 40, "b" * 40
+
+
+def test_a_rerun_leaves_its_program_only_in_the_outcome_record(tmp_path: Path) -> None:
+    """本物の書き手で、走らせ直した版 1 の 2 つの記録を作る（D65 §5.2）。記録票は最初の起動の物が
+    残り、結末の記録は走らせ直した物になる。再現のコマンドが比べる相手は結末の記録なので、元の
+    コミットもそこから読む。"""
+    store = _store(tmp_path)
+    first = replace(make_manifest(), git_commit=FIRST_COMMIT, git_dirty=False)
+    store.save_manifest(first)  # 最初の起動は、結末を書く前に止まった
+    store.save_manifest(replace(first, git_commit=RERUN_COMMIT))
+    outcome = _outcome(experiment_id=first.experiment_id, git_commit=RERUN_COMMIT, git_dirty=False)
+    store.write_outcome(outcome)
+    saved = json.loads((store.directory / MANIFEST_FILE).read_bytes())
+    assert saved["git_commit"] == FIRST_COMMIT
+    origin = read_origin((store.directory / OUTCOME_FILE).read_bytes())
+    assert (origin.commit, origin.dirty) == (RERUN_COMMIT, False)
+    assert origin.code_digest == outcome.code_digest.digest.hex
+    assert origin.lock_digest == outcome.lock_digest.digest.hex
+
+
+@pytest.mark.parametrize("where", ["mac", "aws"])
+def test_a_rerun_version_is_reproduced_with_the_program_of_the_rerun(
+    tmp_path: Path, where: str
+) -> None:
+    """最初の起動の後に main が変わり、走らせ直した版 1（D65 §5.2）。記録票の古いコミットで走らせ
+    ると、再現のコマンドが必ず環境違いにする。"""
+    if where == "mac":
+        rig = make_rig(tmp_path)
+        _wanted(rig)
+    else:
+        world = _aws_card(tmp_path, "C7", checks={"repro_wanted": True}, repro=None)
+        rig = world.rig
+    first = rig.world.main
+    rig.world.sources[first] = SourceDigests("e" * 64, "f" * 64)
+    old = origin_outcome(first, code_digest="e" * 64, lock_digest="f" * 64)  # 項目の名前は同じ
+    rerun = rig.world.put_on_main({"src/odyssey_fx/new.py": b"x"})
+    assert rerun != first
+    if where == "mac":
+        (rig.paths.version_dir(EXPERIMENT, 1) / MANIFEST_FILE).write_bytes(old)
+        _origin(rig, origin_outcome(rerun))
+        rig.step()
+        assert rig.world.repro_trees == {TREE: rerun} and len(_spawns(rig)) == 1
+    else:
+        world.put(f"runs/experiments/{EXPERIMENT}/v1/{MANIFEST_FILE}", old)
+        world.put(f"runs/experiments/{EXPERIMENT}/v1/{OUTCOME_FILE}", origin_outcome(rerun))
+        rig.step()
+        assert world.job(FIRST_JOB)["commit"] == rerun
+    assert _reasons(rig) == []
+
+
 # --- 起動の前の確かめ（D56 §4.1、§5.7 の行 12） -----
 
 
 def _break_origin(rig: Rig, how: str) -> tuple[bytes, str]:
-    """落ちる記録票の中身と、止まりの細部に出る言葉。"""
+    """落ちる結末の記録の中身と、止まりの細部に出る言葉。"""
     main = rig.world.main
     if how == "dirty":
-        return origin_manifest(main, git_dirty=True), "未コミットの変更"
+        return origin_outcome(main, git_dirty=True), "未コミットの変更"
     if how == "no-commit":
-        return origin_manifest(None), "40 桁の識別子でない"
+        return origin_outcome(None), "40 桁の識別子でない"
     if how == "short":
-        return origin_manifest(main[:12]), "40 桁の識別子でない"
+        return origin_outcome(main[:12]), "40 桁の識別子でない"
     if how == "not-on-main":
         aside = rig.world.derive(main, {"x": b"x"})
-        return origin_manifest(aside), "main の履歴に無い"
+        return origin_outcome(aside), "main の履歴に無い"
     if how == "code":
         rig.world.sources[main] = SourceDigests("e" * 64, "d" * 64)
-        return origin_manifest(main), "プログラムの要約値"
+        return origin_outcome(main), "プログラムの要約値"
     assert how == "lock"
     rig.world.sources[main] = SourceDigests("c" * 64, "e" * 64)
-    return origin_manifest(main), "uv.lock"
+    return origin_outcome(main), "uv.lock"
 
 
 CHECKS = ["dirty", "no-commit", "short", "not-on-main", "code", "lock"]
@@ -298,10 +353,10 @@ def test_a_failed_check_starts_no_machine(tmp_path: Path, how: str) -> None:
     main = world.rig.world.main
     if how == "floor":  # 係が版のフォルダを書き戻していたころのコミット（D56 §4.4、仮置き 12）
         world.rig.world.before_repro_floor.add(main)
-        raw, said = origin_manifest(main), "PR #405"
+        raw, said = origin_outcome(main), "PR #405"
     else:
         raw, said = _break_origin(world.rig, how)
-    world.put(f"runs/experiments/{EXPERIMENT}/v1/{MANIFEST_FILE}", raw)
+    world.put(f"runs/experiments/{EXPERIMENT}/v1/{OUTCOME_FILE}", raw)
     for _ in range(3):
         world.rig.step()
     card = world.rig.card(CARD_ID)
@@ -332,7 +387,7 @@ def test_a_launch_that_cannot_be_prepared_is_retried_once(rig: Rig, how: str) ->
 
 def test_an_aws_card_without_an_origin_record_is_retried_once(tmp_path: Path) -> None:
     world = _aws_card(tmp_path, "C7", checks={"repro_wanted": True}, repro=None)
-    world.put(f"runs/experiments/{EXPERIMENT}/v1/{MANIFEST_FILE}", b"{")
+    world.put(f"runs/experiments/{EXPERIMENT}/v1/{OUTCOME_FILE}", b"{")
     world.rig.step()
     assert world.reasons() == []
     world.rig.step()
@@ -785,9 +840,9 @@ def test_an_unwritten_stop_does_not_hold_the_launch_of_the_other_cards(
     _origin(rig, _break_origin(rig, "dirty")[0])
     experiment = "c_other_gbpusd"
     _put_card(rig, OTHER, "C7", None, experiment=experiment, reservations=["reproduce"])
-    path = rig.paths.version_dir(experiment, 1) / MANIFEST_FILE
+    path = rig.paths.version_dir(experiment, 1) / OUTCOME_FILE
     path.parent.mkdir(parents=True)
-    path.write_bytes(origin_manifest(rig.world.main))
+    path.write_bytes(origin_outcome(rig.world.main))
     _steps_without_issues(rig, monkeypatch, 1, lambda: None)
     (launched,) = _spawns(rig)
     assert experiment in _option(launched["command"], "--experiment-dir")
@@ -886,8 +941,8 @@ def test_an_aws_stop_before_the_launch_waits_for_its_issue(
     main = world.rig.world.main
     if how == "floor":
         world.rig.world.before_repro_floor.add(main)
-    raw = {"dirty": origin_manifest(main, git_dirty=True), "floor": origin_manifest(main)}
-    world.put(f"runs/experiments/{EXPERIMENT}/v1/{MANIFEST_FILE}", raw.get(how, b"{"))
+    raw = {"dirty": origin_outcome(main, git_dirty=True), "floor": origin_outcome(main)}
+    world.put(f"runs/experiments/{EXPERIMENT}/v1/{OUTCOME_FILE}", raw.get(how, b"{"))
     if how == "broken":
         world.rig.step()  # 1 回目はやり直し
 
@@ -1574,9 +1629,9 @@ def test_an_end_of_the_reproduction_survives_failed_writes(
         rig.step()
     else:
         main = rig.world.main
-        raw = origin_manifest(main, git_dirty=True) if row == "12" else b"{"
+        raw = origin_outcome(main, git_dirty=True) if row == "12" else b"{"
         if aws:
-            world.put(f"runs/experiments/{EXPERIMENT}/v1/{MANIFEST_FILE}", raw)
+            world.put(f"runs/experiments/{EXPERIMENT}/v1/{OUTCOME_FILE}", raw)
         else:
             _origin(rig, raw)
         _set_card(rig, reservations=["reproduce"])
@@ -1744,12 +1799,12 @@ def test_a_finished_aws_cards_reproduction_that_does_not_launch_is_noticed(
 ) -> None:
     """行 12・13: Mac と同じく、計算機を起こさず、止めて問わず、予約を外して知らせる。"""
     world = _finished_aws(tmp_path)
-    key = f"runs/experiments/{EXPERIMENT}/v1/{MANIFEST_FILE}"
+    key = f"runs/experiments/{EXPERIMENT}/v1/{OUTCOME_FILE}"
     if how == "missing":
         del world.client.objects[key]
     elif how == "floor":
         world.rig.world.before_repro_floor.add(world.rig.world.main)
-        world.put(key, origin_manifest(world.rig.world.main))
+        world.put(key, origin_outcome(world.rig.world.main))
     else:
         world.put(key, b"{" if how == "broken" else _break_origin(world.rig, how)[0])
     number = _done_pr(world.rig) if done_pr else None
