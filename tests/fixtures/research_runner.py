@@ -1083,7 +1083,8 @@ def open_global_reasons(rig: Rig, *identifiers: str) -> None:
 
 def _inject(rig: Rig, phase: str, **fields: Any) -> None:
     """カードを done/ に置いた main と、`phase` の状態のファイルを作る（版 2・再現は一致）。
-    再現がまだの形なら、版 1 の元の計算の記録票も置く。"""
+    再現がまだの形なら、版 1 の元の計算の記録も置く（記録票は名前だけ、元のコミットは結末の
+    記録）。"""
     rig.world.put_on_main({f"research/hypotheses/done/{CARD_ID}.yaml": RAW, QUEUE: None})
     store = StateStore(rig.paths.state_dir)
     card = CardState(
