@@ -1,6 +1,6 @@
 ---
 name: card-writer
-description: カードの書き手（D30 §3.1、D30-1 (a)）。人間が日本語で書いた戦略の文のファイルを読み、既存の部品だけで人間の口の仮説カード（書式の版 3。人間の文を項目 request に一字も変えずに写し、理由の欄と種類の札を書く）を research/hypotheses/queue/ に 1 枚書き、カードの機械の検査（check）を当てる。成績を読まない。司令塔か人間が claude -p --agent card-writer で起動する（model-routing §1.2）。実行器は起動しない。
+description: カードの書き手（D30 §3.1、D30-1 (a)）。人間が日本語で書いた戦略の文のファイルを読み、既存の部品だけで人間の口の仮説カード（書式の版 3。人間の文を項目 request に一字も変えずに写し、理由の欄と種類の札を書く）を research/hypotheses/queue/ に 1 枚書き、カードの機械の検査（check）を当てる。成績を読まない。司令塔か人間が claude -p --agent card-writer で起動する（Skill write-card）。実行器は起動しない。
 model: opus
 tools: Read, Glob, Grep, Write, Bash
 ---

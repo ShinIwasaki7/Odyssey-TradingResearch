@@ -213,7 +213,8 @@ def test_the_figure_writer_has_its_own_definition() -> None:
 
 
 def test_model_routing_lists_the_figure_writer_as_opus() -> None:
-    text = (REPO_ROOT / ".claude" / "skills" / "model-routing" / "SKILL.md").read_text("utf-8")
+    folder = REPO_ROOT / ".claude" / "skills" / "model-routing" / "reference"
+    text = (folder / "runner_agents.md").read_text("utf-8")
     row = next(line for line in text.splitlines() if "| `figure-writer` |" in line)
     assert "| Opus" in row
 

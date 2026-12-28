@@ -6,7 +6,7 @@ D47 §4.3・§4.5（決定 D47-3・D47-P7）、実装 PR 2。
   検査の 1 コマンドの Bash）。
 - 本文に、成績を読まない・渡されたファイルだけ・ネットにつながない・2024 年以降を書かない・
   1 ファイルだけ・検査の 1 コマンドだけの文がある。
-- 本文の検査のコマンドが要約集の道具の `check` の形と、`model-routing` §1.3 の起動のコマンドの
+- 本文の検査のコマンドが要約集の道具の `check` の形と、Skill `write-knowledge` の起動のコマンドの
   Bash の許可と同じ。書き込みの許可が `research/knowledge/` だけ。
 - 発想役の指示文に、束の `knowledge/` と、要約を使ったら `inspiration` と `read_scope` に挙げる
   方針がある。
@@ -26,7 +26,8 @@ from tools.ops.knowledge.summary import KNOWLEDGE_DIR
 REPO_ROOT: Final = Path(__file__).resolve().parents[3]
 AGENTS: Final = REPO_ROOT / ".claude" / "agents"
 DEFINITION: Final = AGENTS / "knowledge-writer.md"
-MODEL_ROUTING: Final = REPO_ROOT / ".claude" / "skills" / "model-routing" / "SKILL.md"
+SKILLS: Final = REPO_ROOT / ".claude" / "skills"
+LAUNCH_SKILL: Final = SKILLS / "write-knowledge" / "SKILL.md"
 
 TOOLS: Final = {"Read", "Glob", "Grep", "Write", "Bash"}
 CHECK: Final = "uv run python -m tools.ops.knowledge check"
@@ -72,10 +73,8 @@ def _definition(path: Path) -> tuple[dict[str, Any], str]:
     return front, matched["body"]
 
 
-def _section_1_3() -> str:
-    text = MODEL_ROUTING.read_text(encoding="utf-8")
-    start = text.index("### 1.3 ")
-    return text[start : text.index("\n## 2.", start)]
+def _launch_skill() -> str:
+    return LAUNCH_SKILL.read_text(encoding="utf-8")
 
 
 def test_front_matter_matches_the_design() -> None:
@@ -115,11 +114,17 @@ def test_the_check_command_is_the_knowledge_tool_check(tmp_path: Path) -> None:
     assert cli.main(["--repo", str(tmp_path), "check"]) == 0
 
 
-def test_model_routing_lists_the_writer_and_its_launch_command() -> None:
+def test_model_routing_points_to_the_launch_skill() -> None:
+    text = (SKILLS / "model-routing" / "SKILL.md").read_text(encoding="utf-8")
+    section = text[text.index("### 1.3 ") : text.index("\n## 2.")]
+    assert "`knowledge-writer`" in section and "Skill `write-knowledge`" in section
+
+
+def test_the_launch_skill_lists_the_writer_and_its_command() -> None:
     front, _ = _definition(DEFINITION)
-    section = _section_1_3()
+    section = _launch_skill()
     row = next((line for line in section.splitlines() if "| `knowledge-writer` |" in line), None)
-    assert row is not None, "model-routing §1.3 に knowledge-writer の行が無い"
+    assert row is not None, "Skill write-knowledge に knowledge-writer の行が無い"
     assert "| Opus |" in row
     assert "--agent knowledge-writer" in section
     assert "--permission-mode dontAsk" in section
