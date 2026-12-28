@@ -758,6 +758,26 @@ _ROWS: Final = (
         ),
     ),
     Reason(
+        "PENDING_JUDGMENT_NOT_CLEAR",
+        Scope.CARD,
+        Recovery.STOP,
+        "最終検証を始める前に、封印したデータの閲覧の判定待ちの控えを確かめたら、判定の済んでいない"
+        "行があるか、控えが無いか読めなかった。最終検証は始めていない。止めたままにするか",
+        (
+            Option(
+                "止めたまま（推奨）",
+                "閲覧の判定が済んで控えが「済み」になる（または控えを直す）まで、最終検証を始めない",
+                Action.KEEP,
+            ),
+            Option(
+                "確かめをやり直す",
+                "控えをもう一度確かめ、止まる物が無ければ最終検証を始める。あれば、また止まって問う",
+                Action.RECHECK,
+            ),
+            Option("このカードを終える", "最終検証の前だけ選べる。カードを終える", Action.END_CARD),
+        ),
+    ),
+    Reason(
         "FINAL_VALIDATION_FAILED",
         Scope.CARD,
         Recovery.STOP,
