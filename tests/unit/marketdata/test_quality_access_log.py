@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Sequence
 from dataclasses import replace
 from pathlib import Path
 
@@ -37,7 +38,9 @@ from odyssey_fx.marketdata.domain.quality_access import (
     QualityAccessJudgment,
     QualityAccessLogContents,
     QualityAccessLogFailure,
+    QualityAccessNoViolation,
     QualityAccessResult,
+    QualityAccessRow,
     QualityAccessStart,
     QualityCheckKind,
     QualityLogAppendRefusal,
@@ -108,6 +111,15 @@ def _judgment(access: str = "a1", row: str | None = None) -> QualityAccessJudgme
     )
 
 
+def _no_violation(access: str = "a1", row: str | None = None) -> QualityAccessNoViolation:
+    return QualityAccessNoViolation(
+        row_id=row or f"{access}-n",
+        access_id=access,
+        judged_at=T("2030-01-20T00:00:00Z"),
+        judged_by="human",
+    )
+
+
 def _repo(tmp_path: Path, *rows: object, raw: bytes = b"") -> Path:
     (tmp_path / "research").mkdir()
     data = b"".join(quality_access_line_bytes(row) for row in rows) + raw  # type: ignore[arg-type]
@@ -141,8 +153,26 @@ def test_a_judgment_names_only_the_conditions_1_3_6() -> None:
         replace(_judgment(), violated_conditions=frozenset({2}))
 
 
+def test_the_rows_written_before_the_fourth_kind_keep_their_bytes() -> None:
+    # 今ある 3 種類の行の形と版は変えない（ADR-0035 の追補 2026-12-27 の 1・7）。
+    assert quality_access_line_bytes(_judgment()) == (
+        b'{"access_id":"a1","judged_at":"2030-02-01T00:00:00Z","judged_by":"human",'
+        b'"row_id":"a1-j","row_kind":"JUDGMENT","schema_version":1,"violated_conditions":[1]}\n'
+    )
+    assert quality_access_line_bytes(_no_violation()) == (
+        b'{"access_id":"a1","judged_at":"2030-01-20T00:00:00Z","judged_by":"human",'
+        b'"row_id":"a1-n","row_kind":"NO_VIOLATION","schema_version":1}\n'
+    )
+
+
+def test_a_no_violation_row_has_no_other_field() -> None:
+    payload = {**row_payload(_no_violation()), "reason": "text"}
+    with pytest.raises(MarketDataValueError, match="exactly the keys"):
+        row_from_payload(payload)
+
+
 def test_every_row_kind_survives_the_round_trip() -> None:
-    for row in (_start(), _end(), _judgment()):
+    for row in (_start(), _end(), _judgment(), _no_violation()):
         payload = json.loads(json.dumps(row_payload(row)))
         assert row_from_payload(payload) == row
 
@@ -164,6 +194,7 @@ def test_every_row_kind_survives_the_round_trip() -> None:
             QualityLogDefect.RECORD_KIND_MISMATCH,
             2,
         ),
+        ((_no_violation(),), QualityLogDefect.NO_VIOLATION_WITHOUT_START, 1),
     ],
 )
 def test_the_reader_stops_on_every_structural_error(
@@ -190,6 +221,56 @@ def test_violation_scopes_follow_the_judged_targets() -> None:
     assert raw_scope.series is None and raw_scope.symbol == Symbol("USDJPY")
     assert raw_scope.period is None  # 原ファイルの期間が分からないので封印の区分の全体
     assert partition_scope.series == M1 and partition_scope.period == SEALED_PERIOD
+
+
+def test_a_no_violation_row_makes_no_scope_and_a_later_judgment_wins() -> None:
+    cleared = (_start(), _end(), _no_violation())
+    assert quality_log_defect(cleared) is None
+    assert violation_scopes(cleared) == ()
+    assert completed_access_ids(cleared) == {"a1"}
+    judged = (*cleared, _judgment())
+    assert quality_log_defect(judged) is None
+    assert violation_scopes(judged) == violation_scopes((_start(), _end(), _judgment()))
+
+
+def test_a_merged_log_with_the_judgment_first_is_read_and_the_violation_wins(
+    tmp_path: Path,
+) -> None:
+    # 2 つの作業フォルダの行が合流した形。読むときは止めず、違反の行だけが効く。
+    merged = (_start(), _end(), _judgment(), _no_violation())
+    contents = read_quality_access_log_file(_repo(tmp_path, *merged) / QUALITY_ACCESS_LOG_PATH)
+    assert isinstance(contents, QualityAccessLogContents)
+    assert contents.rows == merged
+    assert violation_scopes(merged) == violation_scopes(merged[:3]) != ()
+
+
+def test_two_merged_no_violation_rows_are_read_as_one_and_a_judgment_can_follow(
+    tmp_path: Path,
+) -> None:
+    merged = (_start(), _end(), _no_violation(), _no_violation(row="other"))
+    repo = _repo(tmp_path, *merged)
+    contents = read_quality_access_log_file(repo / QUALITY_ACCESS_LOG_PATH)
+    assert isinstance(contents, QualityAccessLogContents)
+    assert contents.rows == merged
+    assert violation_scopes(merged) == ()
+    assert completed_access_ids(merged) == {"a1"}
+    # 後で違反と分かったときに、違反の行を足す道がふさがらない。
+    assert append_quality_access_row(repo, _judgment()) == _judgment()
+    assert violation_scopes((*merged, _judgment())) == violation_scopes(
+        (_start(), _end(), _judgment())
+    )
+
+
+@pytest.mark.parametrize("present", [_judgment(), _no_violation()])
+def test_a_no_violation_row_is_never_appended_to_a_judged_access(
+    tmp_path: Path, present: QualityAccessJudgment | QualityAccessNoViolation
+) -> None:
+    repo = _repo(tmp_path, _start(), _end(), present)
+    before = (repo / QUALITY_ACCESS_LOG_PATH).read_bytes()
+    refused = append_quality_access_row(repo, _no_violation(row="other"))
+    assert isinstance(refused, QualityLogAppendRefused)
+    assert refused.kind is QualityLogAppendRefusal.ROW_REFUSED
+    assert (repo / QUALITY_ACCESS_LOG_PATH).read_bytes() == before
 
 
 # --- 記録のファイル（ADR-0035 第4項の 5）------------------------------------------------
@@ -347,6 +428,77 @@ def test_the_store_refuses_a_sealed_partition_before_opening_any_file(tmp_path: 
 # --- 版管理の記録（監査 PR #76 の後からの記録。ADR-0035 第5項）---------------------------
 
 
+def _require_live_accesses(later: Sequence[QualityAccessRow]) -> None:
+    """監査の 2 行より後の行の確かめ（本物の記録の試験と、人工の行の試験の両方から呼ぶ）。
+
+    終了の行には、それより前に同じ閲覧の開始の行が要り、どちらも 1 つの閲覧に 1 行まで。終了の行の
+    無い開始の行は「結果不明」として残る記録なので通す（ADR-0035 第4項の 6。取り込みが強制終了
+    した走りの記録）。
+    """
+    starts: set[str] = set()
+    ends: set[str] = set()
+    for row in later:
+        # 判定の行と「違反でない」の行は記録の種別を持たないので、開始の行と終了の行だけを見る。
+        if not isinstance(row, QualityAccessStart | QualityAccessEnd):
+            continue
+        assert row.record_kind is QualityRecordKind.LIVE, "後から記録した行"
+        if isinstance(row, QualityAccessStart):
+            assert row.access_id not in starts, "開始の行の重なり"
+            starts.add(row.access_id)
+        else:
+            assert row.access_id in starts, "開始の行の無い終了の行"
+            assert row.access_id not in ends, "終了の行の重なり"
+            ends.add(row.access_id)
+
+
+@pytest.mark.parametrize(
+    "later",
+    [
+        pytest.param((), id="no-later-row"),
+        pytest.param((_start(), _end(), _start("a2"), _end("a2")), id="every-access-ended"),
+        pytest.param((_start(), _end(), _start("a2")), id="killed-run-at-the-tail"),
+        pytest.param((_start(), _start("a2"), _end("a2")), id="killed-run-then-a-retry"),
+        pytest.param(
+            (_start(), _end(), _judgment(), _start("a2"), _no_violation("a2")),
+            id="judged-rows-are-not-counted",
+        ),
+    ],
+)
+def test_later_rows_pass_with_or_without_an_end_row(
+    tmp_path: Path, later: tuple[QualityAccessRow, ...]
+) -> None:
+    # 記録だけの PR と同じに、監査の 2 行の後ろに足したファイルを読んでから確かめる。
+    audit = (
+        _start("audit", record_kind=QualityRecordKind.RETROACTIVE),
+        _end("audit", record_kind=QualityRecordKind.RETROACTIVE),
+    )
+    contents = read_quality_access_log_file(
+        _repo(tmp_path, *audit, *later) / QUALITY_ACCESS_LOG_PATH
+    )
+    assert isinstance(contents, QualityAccessLogContents)
+    assert contents.rows[2:] == later
+    _require_live_accesses(contents.rows[2:])
+
+
+@pytest.mark.parametrize(
+    ("later", "reason"),
+    [
+        ((_end(),), "開始の行の無い終了の行"),
+        ((_start(), _end("a2")), "開始の行の無い終了の行"),
+        ((_end(), _start()), "開始の行の無い終了の行"),
+        ((_no_violation(), _judgment(), _end()), "開始の行の無い終了の行"),
+        ((_start(), _start(row="other")), "開始の行の重なり"),
+        ((_start(), _end(), _end(row="other")), "終了の行の重なり"),
+        ((_start(record_kind=QualityRecordKind.RETROACTIVE),), "後から記録した行"),
+    ],
+)
+def test_later_rows_with_an_orphan_or_repeated_row_are_refused(
+    later: tuple[QualityAccessRow, ...], reason: str
+) -> None:
+    with pytest.raises(AssertionError, match=reason):
+        _require_live_accesses(later)
+
+
 def test_the_committed_log_begins_with_the_retroactive_audit_access() -> None:
     # 版管理の記録は追記専用（D01 §10.4）。先頭の 2 行は監査の後からの記録で、それより後は関所が
     # その場で書いた行（封印の取り込みの受入れなど。S5a の記録 PR から）だけ。
@@ -354,13 +506,7 @@ def test_the_committed_log_begins_with_the_retroactive_audit_access() -> None:
     assert isinstance(contents, QualityAccessLogContents)
     assert not contents.torn_tail
     start, end, *later = contents.rows
-    # 判定の行（ADR-0035 第3項）は記録の種別を持たないので、開始の行と終了の行だけを見る。
-    paired = [row for row in later if isinstance(row, QualityAccessStart | QualityAccessEnd)]
-    assert all(row.record_kind is QualityRecordKind.LIVE for row in paired)
-    later_starts = {row.access_id for row in paired if isinstance(row, QualityAccessStart)}
-    later_ends = {row.access_id for row in paired if isinstance(row, QualityAccessEnd)}
-    assert later_starts == later_ends
-    assert len(paired) == 2 * len(later_starts)
+    _require_live_accesses(later)
     assert isinstance(start, QualityAccessStart) and isinstance(end, QualityAccessEnd)
     assert start.access_id == end.access_id
     assert start.record_kind is end.record_kind is QualityRecordKind.RETROACTIVE

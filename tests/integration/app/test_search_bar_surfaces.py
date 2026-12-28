@@ -9,7 +9,9 @@
 - 並列の実行では、親は 1 つも作らない（親は子を起こす前に足を手放す。D26 §3.3）。
 - 後の区間で使った面を前の区間のバックテストに使っても、作りたての面と保存物が 1 バイトも違わない。
 - 短い区間のバックテストの結線は、系列の全部の足を読まない（読んだ本数を数える）。
-- 研究のバックテストの面に、封印の許可を入れる欄も、許可も無い（D65 の仮置き 8【決定】）。
+- 研究のバックテストの面に、封印の許可を入れる欄も、許可も無い（D65 の仮置き 8【決定】）。許可が
+  通りうる 4 つの道（ビュー 2 つ・照合済みの足・公開フィードの組み立て）を、走らせた全部の
+  バックテストで見る。
 
 場面は、標準と候補で足の値も無記録の足も違う小さな探索（`tests/fixtures/mt5/guard_scenes.py` の
 `build_search`）。保存物そのものは `test_search_tree_identity_mt5.py` が固定値と比べる。
@@ -40,6 +42,7 @@ from odyssey_fx.evaluation.domain.variant import VARIANTS, Variant
 from odyssey_fx.marketdata.application import publication
 from odyssey_fx.marketdata.application.asof import AsOfView, ExecutionSeriesView
 from odyssey_fx.marketdata.application.snapshot_access import FinalSources
+from odyssey_fx.marketdata.domain.access import AccessClass
 from odyssey_fx.marketdata.domain.final_grant import FinalReadGrant
 from odyssey_fx.marketdata.domain.series import SeriesId
 from odyssey_fx.strategy.compiler.compiled import CompiledStrategy
@@ -70,6 +73,8 @@ class _Builds:
         self.made: list[str] = []
         #: バックテストが読む snapshot（走った順）。
         self.runs: list[str] = []
+        #: 組み立てた公開フィードの数。
+        self.feeds = 0
         self._parts: list[weakref.ref[Any]] = []
 
     def add(self, plan: Any, surfaces: composition.BarSurfaces) -> None:
@@ -110,11 +115,21 @@ def builds(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Builds]:
         return surfaces
 
     def wired(plan: Any, surfaces: composition.BarSurfaces, *args: Any, **kwargs: Any) -> Any:
-        assert surfaces.verified.verified_for(plan.inputs.snapshot, plan.inputs.allowed_partitions)
+        # 最終検証だけの物を持たず、足は許可なしで照合した研究の期間の物だけ。
+        allowed = plan.inputs.allowed_partitions
+        assert plan.final is None
+        assert surfaces.verified.verified_for(plan.inputs.snapshot, allowed)
+        assert {item.access_class for item in allowed} == {AccessClass.RESEARCH_HISTORY}
         seen.runs.append(str(plan.inputs.snapshot.snapshot_id))
         return wire(plan, surfaces, *args, **kwargs)
 
+    def feed(*args: Any, **kwargs: Any) -> Any:
+        assert "final_sources" not in kwargs, "研究の公開フィードに封印の許可を渡した"
+        seen.feeds += 1
+        return publication.build_feed(*args, **kwargs)
+
     for name, value in (
+        ("build_feed", feed),
         ("BarSurfaces", _Surfaces),
         ("AsOfView", _View),
         ("ExecutionSeriesView", _Execution),
@@ -194,7 +209,7 @@ def test_a_serial_search_builds_once_per_variant_and_lets_go(
     scene.workspace.empty_ledger()
     scenes.run_command(scene.workspace.run_argv(tmp_path / "out", "serial"))
     assert builds.made == scene.pair
-    assert len(builds.runs) > 2 * len(VARIANTS)
+    assert builds.feeds == len(builds.runs) > 2 * len(VARIANTS)
     assert held == [0], "レポートを書く時に、最後の組の面が残っている"
     assert builds.alive == 0
 

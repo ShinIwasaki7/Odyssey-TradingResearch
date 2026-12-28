@@ -1219,6 +1219,9 @@ class FinalInputs:
     #: スワップを計上する run が読む値の版（後継の版の研究の期間の行と、関所の許可の週の封印の行。
     #: D29 §3.9.7。計上しない run は `None`）。
     swap_table: SwapTable | SwapTableUnavailable | None
+    #: 幅の表を使う run が読む表（後継の版の研究期間の部分と、関所の許可の週から集計した封印の期間の
+    #: 部分。D50 第6.3節の P13。固定の幅の run は `None`）。
+    spread_table: SpreadTable | SpreadTableUnavailable | None
 
 
 def _plan_run(
@@ -1502,9 +1505,7 @@ def _run_use_case(
         history_resets=() if mt5_parts is None else mt5_parts.history_resets,
         conversion=_conversion_supply(plan, surfaces),
         swap_table=plan.swap_table if final is None else final.swap_table,
-        # 最終検証の計画は表を持たない（表を使う候補は、`app.final_run` が封印を開く前に止める。
-        # D50 の PR 3 の確認ページの問い 3）。
-        spread_table=plan.spread_table,
+        spread_table=plan.spread_table if final is None else final.spread_table,
     )
 
 

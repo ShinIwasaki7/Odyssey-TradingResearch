@@ -29,6 +29,9 @@ run が読む側（D50 第11節の PR 2。エンジンが使うのは PR 3）:
 - `SpreadTable`: 承認済みの表の版を読み込んだもの。マスの鍵で値を引く口（`cell`）と、時刻で
   値を引く口（`cell_at`。D50 の実装 PR 3）を持つ。時刻からマスを決める関数は `common` の
   `trading_slot`（第11.1節の (2) の 3）。
+- `SealedSpreadCells`: 最終検証の run だけが足す、封印の期間（2024-01-01 以降）の部分。許可の週の
+  系列からその場で集計した値で、材料の件数を持たない（D50 第6.3節の P13・第6.3.1節の v0.10 の
+  注記）。研究の run の表には無い。
 - `SpreadTableUnavailable`: 表の版が無い・承認前・識別子と中身が合わないなど、読めなかった
   こと（理由の文に値を書かない）。
 """
@@ -45,7 +48,7 @@ from typing import Any, Final
 from odyssey_fx.common.canonical import digest
 from odyssey_fx.common.errors import KernelValueError
 from odyssey_fx.common.money import decimal_from_str
-from odyssey_fx.common.time import UtcTime
+from odyssey_fx.common.time import Interval, UtcTime
 from odyssey_fx.common.trading_slot import kind_of, period_of, trading_slot_of
 
 __all__ = [
@@ -60,6 +63,7 @@ __all__ = [
     "SLOTS_PER_DAY",
     "TABLE_COLUMNS",
     "TABLE_FILE",
+    "SealedSpreadCells",
     "SpreadCell",
     "SpreadTable",
     "SpreadTableRef",
@@ -360,17 +364,48 @@ class SpreadCell:
 
 
 @dataclass(frozen=True, slots=True)
+class SealedSpreadCells:
+    """最終検証の run の、封印の期間の部分（1 通貨。D50 第6.3節の P13。実装 PR 8）。
+
+    `period` は許可の週がつながった区間、`values` は `(曜日の種類, 15 分の区分)` から価格の単位の
+    幅への写像。材料の件数は持たない（出さない。第6.3.1節の v0.10 の注記）。値は表示しない。
+    """
+
+    symbol: str
+    period: Interval
+    values: Mapping[tuple[str, int], Decimal] = field(repr=False)
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.symbol, str) or not _SYMBOL.fullmatch(self.symbol):
+            raise KernelValueError("SealedSpreadCells.symbol must be a currency pair name")
+        if not isinstance(self.period, Interval) or _in_research_period(self.period.start):
+            raise KernelValueError("SealedSpreadCells.period must lie after the research period")
+        object.__setattr__(self, "values", MappingProxyType(dict(self.values)))
+        if not self.values or not all(
+            isinstance(value, Decimal) and value.is_finite() and value >= 0
+            for value in self.values.values()
+        ):
+            raise KernelValueError("SealedSpreadCells.values must be finite Decimals >= 0")
+
+    def covers(self, symbol: str, moment: UtcTime) -> bool:
+        return symbol == self.symbol and self.period.start <= moment < self.period.end
+
+
+@dataclass(frozen=True, slots=True)
 class SpreadTable:
     """承認済みの表の版を読み込んだもの（D50 第6.1節）。
 
     `partitions` は通貨ペアから分け方、`cells` は `(通貨ペア, 期間, 曜日の種類, 区分)` から
     マスへの写像。値を埋めない（無いマスは `cell` が `None` を返す。どの時刻のマスを引くかと、
     無いときの扱いはエンジンの PR 3 が決める。D50 第4.3節の能力検査 (4)）。
+    `sealed` は最終検証の run だけが持つ封印の期間の部分（実装 PR 8）。研究期間の時刻は `cells`、
+    封印の期間の時刻は `sealed` から引く。
     """
 
     ref: SpreadTableRef
     partitions: Mapping[str, SymbolPartition]
     cells: Mapping[tuple[str, str, str, int], SpreadCell] = field(repr=False)
+    sealed: SealedSpreadCells | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.ref, SpreadTableRef):
@@ -396,6 +431,17 @@ class SpreadTable:
             for key, cell in self.cells.items()
         ]
         _check_rows(rows, self.partitions)
+        if self.sealed is not None:
+            chosen = self.partitions.get(self.sealed.symbol)
+            # 封印の期間の分け方は、期間 1 つと、研究期間の表の曜日の種類（PR 7 の 1 回目の 3 =
+            # A）。
+            if chosen is None or chosen.period_split != "all":
+                raise KernelValueError("the sealed part needs an undivided-period partition")
+            kinds = KIND_SETS[chosen.kind_set]
+            if not all(
+                kind in kinds and 0 <= slot < SLOTS_PER_DAY for kind, slot in self.sealed.values
+            ):
+                raise KernelValueError("a sealed cell does not fit the partition")
 
     @property
     def symbols(self) -> tuple[str, ...]:
@@ -405,7 +451,8 @@ class SpreadTable:
         """通貨の全部のマスの、材料ごとの観測のある取引日の数の和（tick だけ・列だけ・両方）。
 
         マスと取引日の組の数で、値ではない（決定 P9 の「件数」。D50 第6.1節の仮定の中身の書き分け。
-        実装 PR 4 の確認ページ 2 回目の答え 3 = B）。表に無い通貨は 0。
+        実装 PR 4 の確認ページ 2 回目の答え 3 = B）。表に無い通貨は 0。封印の期間の部分は数えない
+        （件数を持たない。第6.3.1節の v0.10 の注記）。
         """
         tick = column = both = 0
         for key, cell in self.cells.items():
@@ -419,13 +466,20 @@ class SpreadTable:
         """マスの幅（無ければ `None`。値を埋めない）。"""
         return self.cells.get((symbol, period, kind, slot))
 
+    def in_sealed_part(self, symbol: str, moment: UtcTime) -> bool:
+        """時刻が、封印の期間の部分から引く時刻か（研究の run の表ではいつも偽）。"""
+        return self.sealed is not None and self.sealed.covers(symbol, moment)
+
     def period_at(self, symbol: str, moment: UtcTime) -> str | None:
         """時刻が入る期間の名前（表が覆わない時刻・通貨は `None`。D50 第4.3節の能力検査 (2)）。
 
         研究期間の表が覆うのは、UTC の研究期間（`RESEARCH_PERIOD`）の中の時刻だけ（表を作る道具が
         材料を研究期間で切るのと同じ。D50 第5.4節の段 3）。年ごとの分け方では、さらに取引日の名前の
-        年が研究期間の年であること（D50 の実装 PR 3 の仮置き）。
+        年が研究期間の年であること（D50 の実装 PR 3 の仮置き）。最終検証の run では、許可の週の時刻
+        も覆う（期間は 1 つだけ）。
         """
+        if self.in_sealed_part(symbol, moment):
+            return "all"
         partition = self.partitions.get(symbol)
         if partition is None or not _in_research_period(moment):
             return None
@@ -445,6 +499,10 @@ class SpreadTable:
         kind = kind_of(self.partitions[symbol].kind_set, slot)
         if kind is None:
             return None
+        if self.sealed is not None and self.sealed.covers(symbol, moment):
+            value = self.sealed.values.get((kind, slot.slot))
+            # 封印の期間の件数は持たないので 0 と書く（どこにも出さない）。
+            return None if value is None else SpreadCell(value, 0, 0, 0)
         return self.cell(symbol, period, kind, slot.slot)
 
 

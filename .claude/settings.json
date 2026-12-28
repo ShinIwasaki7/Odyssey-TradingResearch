@@ -2,6 +2,13 @@
   "permissions": {
     "deny": [
       "Bash(gh issue comment:*)",
+      "Bash(*gate judge-no-violation*)",
+      "Bash(*gate judge-violation*)",
+      "Read(//Users/sanchez/odyssey_d50_spread/**/table.csv)",
+      "Read(//Users/sanchez/odyssey_d50_spread/**/correction.json)",
+      "Read(//Users/sanchez/odyssey_d50_spread/**/view/**)",
+      "Read(//Users/sanchez/Desktop/Odyssey-TradingResearch/data/spread_tables/**/table.csv)",
+      "Read(//Users/sanchez/Desktop/Odyssey-TradingResearch/data/spread_tables/**/correction.json)",
       "Read(//Users/sanchez/odyssey_d50_spread/**/sealed/**)",
       "Read(//Users/sanchez/odyssey_d50_spread/**/screen.txt)",
       "Read(//Users/sanchez/Desktop/Odyssey-TradingResearch/data/spread_tables/**/sealed/**)",

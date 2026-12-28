@@ -31,8 +31,11 @@ CLI ライブラリは段階2まで標準の `argparse` を使う（ADR-0028）�
   判定した閲覧について、判定の行を品質確認の閲覧の記録に追記し、違反の範囲に重なる封印の区分の
   `SEALED` の partition に消費の記録を追記して、commit・origin の既定ブランチへ push する
   （ADR-0035 第3項。`--dry-run` は何も書かない）。
+- `odyssey-fx gate judge-no-violation`（D50。人間だけが使う管理コマンド）: 違反でないと判定した
+  封印の閲覧について、「違反でない」の行を品質確認の閲覧の記録に 1 行足す。commit も push もせず、
+  封印の状態を変えない（ADR-0035 の追補 2026-12-27）。
 - `odyssey-fx experiment fix` / `fix-check` / `fix-show`（順 11 の PR 4c）: 採用審査で「進める」に
-  なった候補の固定の前の確かめ（D09 §9.11.10 の 8 項目）を行い、通れば固定の記録
+  なった候補の固定の前の確かめ（D09 §9.11.10 の 9 項目）を行い、通れば固定の記録
   `research/candidate_fixes/<experiment_id>/<execution>/<fix_no>.yaml` を作業木に書く。終了コード
   0 = 合格、8 = 固定の延期（窓の長さだけ）、7 = 固定しない、2 = 読込の誤り、1 = 書けなかった。
   申告は求めない（決定 150）。
@@ -664,14 +667,14 @@ def _add_fix_parsers(
     fix = experiment.add_parser(
         "fix",
         help=(
-            "採用審査で「進める」になった候補の固定の前の確かめ（8 項目）を行い、通れば固定の記録を"
+            "採用審査で「進める」になった候補の固定の前の確かめ（9 項目）を行い、通れば固定の記録を"
             "作業木に書く（commit・PR・merge はしない。D09 §9.11.10）"
         ),
     )
     fix.set_defaults(command="experiment_fix")
     check = experiment.add_parser(
         "fix-check",
-        help="作業木の既存の固定の記録に固定の前の確かめ（8 項目）を当て直す（何も書かない）",
+        help="作業木の既存の固定の記録に固定の前の確かめ（9 項目）を当て直す（何も書かない）",
     )
     check.set_defaults(command="experiment_fix_check")
     for parser in (fix, check):
@@ -769,6 +772,26 @@ def _add_gate_parsers(top: argparse._SubParsersAction[argparse.ArgumentParser]) 
         action="store_true",
         help="何も書かず、git も動かさず、判定の行と重なる partition の数だけを出す",
     )
+    clear = gate.add_parser(
+        "judge-no-violation",
+        help=(
+            "封印の閲覧を違反でないと判定した事実を、品質確認の閲覧の記録に 1 行足す（commit も"
+            " push もしない。main へは PR で入れる。ADR-0035 の追補 2026-12-27）"
+        ),
+    )
+    clear.set_defaults(command="gate_judge_no_violation")
+    clear.add_argument("--access-id", required=True, help="違反でないと判定した閲覧の識別子")
+    clear.add_argument("--by", required=True, help="判定者")
+    clear.add_argument(
+        "--judged-at", required=True, help="判定の日時（UTC。例 2026-10-29T12:00:00Z）"
+    )
+    clear.add_argument(
+        "--repo-root",
+        type=Path,
+        default=Path("."),
+        help="行を足す作業フォルダの根（既定は現在のディレクトリ）",
+    )
+    clear.add_argument("--dry-run", action="store_true", help="確かめだけを行い、何も書かない")
 
 
 def _add_swap_parsers(top: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
@@ -2445,6 +2468,41 @@ def _run_gate_judge_violation(args: argparse.Namespace, out: _Writer) -> int:
     return _EXIT_OK
 
 
+def _run_gate_judge_no_violation(args: argparse.Namespace, out: _Writer) -> int:
+    """「違反でない」の行を閲覧の記録に 1 行足す（人間だけが使う管理コマンド）。
+
+    出力は、決まった文と、識別子・時刻・名前だけ（ADR-0035 の追補 2026-12-27 の軽い b）。例外の文も
+    記録の中身も写さない。断ったら終了コード 1。
+    """
+    from odyssey_fx.app import no_violation_judgment as judging  # 使うときだけ読み込む
+
+    try:
+        row = judging.judge_no_violation(
+            repo_root=args.repo_root,
+            access_id=args.access_id,
+            judged_by=args.by,
+            judged_at=args.judged_at,
+            dry_run=args.dry_run,
+        )
+    except judging.NoViolationRefused as refused:
+        out.line("「違反でない」の行を足せなかった")
+        out.line(f"  理由: {refused.reason.value}")
+        if refused.code is not None:
+            out.line(f"  種類: {refused.code}")
+        return _EXIT_FAILED
+    if args.dry_run:
+        out.line("乾式実行: 何も書いていない。足せる行の中身は次のとおり")
+    else:
+        out.line("「違反でない」の行を 1 行足した（封印の状態は変わらない）")
+        out.line(f"  行の識別子: {row.row_id}")
+    out.line(f"  閲覧の識別子: {row.access_id}")
+    out.line(f"  判定の日時: {row.judged_at}")
+    out.line(f"  判定者: {row.judged_by}")
+    if not args.dry_run:
+        out.line("  次: 人間が commit と push をし、PR で main に入れる（まだどちらもしていない）")
+    return _EXIT_OK
+
+
 def _judgment_progress_lines(progress: JudgmentProgress) -> list[str]:
     """管理コマンドの進み具合（件数・識別子だけ）。"""
     judgment = {
@@ -2642,6 +2700,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "experiment_fix_check": _run_experiment_fix,
         "experiment_fix_show": _run_experiment_fix_show,
         "gate_judge_violation": _run_gate_judge_violation,
+        "gate_judge_no_violation": _run_gate_judge_no_violation,
         "swap_accept_sealed": _run_swap_accept_sealed,
         "spread_accept_sealed": _run_spread_accept_sealed,
         "spread_approve_sealed": _run_spread_approve_sealed,

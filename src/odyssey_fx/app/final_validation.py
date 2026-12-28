@@ -190,6 +190,7 @@ __all__ = [
     "FinalRunner",
     "FinalValidationOutcome",
     "FinalValidationRequest",
+    "approved_manifests_at_origin",
     "derive_window",
     "final_validate",
     "review_lines_at_origin",
@@ -486,6 +487,9 @@ class FinalRunOutput:
     config_digest: str
     metric_set_version: int
     summary: FinalRunSummary
+    #: 幅の表を使う run の、仮定付きの印の行（最終検証の記録と `report.md` に書く。両組で同じ。
+    #: D50 第6.3.1節の B8）。
+    spread_lines: tuple[str, ...] = ()
 
 
 class FinalRunner(Protocol):
@@ -870,11 +874,12 @@ def final_validate(
     """最終検証の 5 段を行う（D09 §9.10.2）。結果の終了コードと表示の行を返す。"""
     lines: list[str] = []
     try:
+        chosen = log or GitHoldoutAccessLog(request.repo_root, request.snapshots_root)
         return _final_validate(
             request,
             candidates=candidates or ExperimentCandidates(request.repo_root),
-            runner=runner or _recorded_runner(request),
-            log=log or GitHoldoutAccessLog(request.repo_root, request.snapshots_root),
+            runner=runner or _recorded_runner(request, chosen),
+            log=chosen,
             now=now,
             new_id=new_id,
             lines=lines,
@@ -897,7 +902,7 @@ def final_validate(
         )
 
 
-def _recorded_runner(request: FinalValidationRequest) -> FinalRunner:
+def _recorded_runner(request: FinalValidationRequest, log: GitHoldoutAccessLog) -> FinalRunner:
     """本番の最終検証の run（`app.final_run`。R4b。循環を避けて使う時点で読み込む）。"""
     from odyssey_fx.app.final_run import RecordedFinalRunner  # noqa: PLC0415
 
@@ -905,6 +910,7 @@ def _recorded_runner(request: FinalValidationRequest) -> FinalRunner:
         repo_root=request.repo_root,
         snapshots_root=request.snapshots_root,
         out_root=request.out_root,
+        log=log,
     )
 
 
@@ -1624,6 +1630,21 @@ def sealed_facts_at_origin(log: GitHoldoutAccessLog) -> list[SealedPartitionFact
         return WindowRefusal(stop.reason or FinalReason.CONSUMPTION_LOG_BROKEN, stop.detail)
 
 
+def approved_manifests_at_origin(
+    log: GitHoldoutAccessLog,
+) -> dict[str, SnapshotManifest] | WindowRefusal:
+    """origin の既定ブランチ上の承認済みの snapshot の manifest（価格を読まない）。
+
+    読めない記録があれば `WindowRefusal`。幅の表の後継の版が読んだ 1 分足を照らすのに使う（D50 の
+    実装 PR 8）。
+    """
+    try:
+        found = _origin_snapshots(log)
+    except _Stop as stop:
+        return WindowRefusal(stop.reason or FinalReason.CONSUMPTION_LOG_BROKEN, stop.detail)
+    return {name: item.manifest for name, item in found.items() if item.manifest.is_approved}
+
+
 def _before_permit(
     ctx: _Context, runner: FinalRunner, fixation: ResolvedFix, resume_permit: str | None = None
 ) -> tuple[FinalEvaluationPermit, FinalRunPlan]:
@@ -1693,6 +1714,9 @@ def _before_permit(
     # (g) run の予測
     plan = runner.plan(facts, window, prepared)
     if isinstance(plan, WindowRefusal):
+        if resume_permit is None:
+            # やり直しでは封印を使用済みなので、「封印は開いていない」「取り下げる」を出さない。
+            ctx.lines.extend(plan.screen)
         raise _refuse(plan)
     existing = [path for path in plan.run_directories if path.exists()]
     if existing and resume_permit is None:
@@ -2040,6 +2064,12 @@ def _publish_and_evaluate(
                 **ctx.extras,
                 "resume_count": attempt - 1,
                 "resume_failures": list(earlier_failures),
+                # 幅の表を使う候補だけ（固定の幅の候補の記録の形は変えない）。
+                **(
+                    {"spread_table_notes": list(outputs.standard.spread_lines)}
+                    if outputs.standard.spread_lines
+                    else {}
+                ),
             },
         )
         record_sha = write_json_once(ctx.final_dir / FINAL_EVALUATION_FILE, record)
@@ -2299,6 +2329,9 @@ def _report_text(record: Mapping[str, Any]) -> str:
             f"- 研究期間だけの条件（最終検証では当てない。結果を作らない）: {'、'.join(names)}"
         )
         lines.append("- 値は final_evaluation.json に書く（局面の表は出さない）")
+    if record.get("spread_table_notes"):
+        lines.extend(["", "## スプレッドの幅の表（仮定付き。D50 第6.3.1節）", ""])
+        lines.extend(f"- {note}" for note in record["spread_table_notes"])
     lines.append("")
     lines.append("最終検証の結果も、実運用で利益が出ることの証明ではない（D09 §9.9 の規則 4）。")
     return "\n".join(lines) + "\n"

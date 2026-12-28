@@ -28,6 +28,7 @@ from odyssey_fx.marketdata.domain.quality_access import (
     PartitionTarget,
     QualityAccessEnd,
     QualityAccessJudgment,
+    QualityAccessNoViolation,
     QualityAccessResult,
     QualityAccessRow,
     QualityAccessStart,
@@ -49,12 +50,13 @@ __all__ = [
     "row_payload",
 ]
 
-#: 行の形の版。
+#: 行の形の版。「違反でない」の行を足しても 1 のまま（ADR-0035 の追補 2026-12-27 の 7）。
 QUALITY_ACCESS_LOG_SCHEMA_VERSION: Final = 1
 
 _START: Final = "START"
 _END: Final = "END"
 _JUDGMENT: Final = "JUDGMENT"
+_NO_VIOLATION: Final = "NO_VIOLATION"
 
 
 def require_partition_read_allowed(
@@ -174,6 +176,15 @@ def row_payload(row: QualityAccessRow) -> Mapping[str, Any]:
             "schema_version": QUALITY_ACCESS_LOG_SCHEMA_VERSION,
             "violated_conditions": sorted(row.violated_conditions),
         }
+    if isinstance(row, QualityAccessNoViolation):
+        return {
+            "access_id": row.access_id,
+            "judged_at": str(row.judged_at),
+            "judged_by": row.judged_by,
+            "row_id": row.row_id,
+            "row_kind": _NO_VIOLATION,
+            "schema_version": QUALITY_ACCESS_LOG_SCHEMA_VERSION,
+        }
     raise MarketDataValueError("row_payload requires a quality access row")
 
 
@@ -216,6 +227,7 @@ _JUDGMENT_KEYS: Final = frozenset(
         "violated_conditions",
     }
 )
+_NO_VIOLATION_KEYS: Final = _JUDGMENT_KEYS - {"violated_conditions"}
 
 
 def _mapping(value: object, label: str, keys: frozenset[str] | None = None) -> Mapping[str, Any]:
@@ -361,4 +373,14 @@ def row_from_payload(payload: object) -> QualityAccessRow:
             judged_at=UtcTime.parse(_text(item["judged_at"], "judged_at")),
             judged_by=_text(item["judged_by"], "judged_by"),
         )
-    raise MarketDataValueError(f"row_kind must be START, END or JUDGMENT, got {kind!r}")
+    if kind == _NO_VIOLATION:
+        _mapping(item, "no-violation row", _NO_VIOLATION_KEYS)
+        return QualityAccessNoViolation(
+            row_id=_text(item["row_id"], "row_id"),
+            access_id=_text(item["access_id"], "access_id"),
+            judged_at=UtcTime.parse(_text(item["judged_at"], "judged_at")),
+            judged_by=_text(item["judged_by"], "judged_by"),
+        )
+    raise MarketDataValueError(
+        f"row_kind must be START, END, JUDGMENT or NO_VIOLATION, got {kind!r}"
+    )

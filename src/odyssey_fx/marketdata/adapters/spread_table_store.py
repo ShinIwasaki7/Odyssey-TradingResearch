@@ -18,8 +18,8 @@
    作り直すと、同じ値になる（行が分け方に合わない・同じマスが 2 行あるときも読めない）。
 
 封印の部分を足した後継の版（D50 第6.3.1節の B6。実装 PR 7）も、研究期間の部分は同じ口で読める。
-**この読む口は `sealed/` の下を開かない**（B5。封印の部分を読むのは最終検証の run だけで、
-その口は PR 8）。
+**この読む口は `sealed/` の下を開かない**（B5。封印の部分を読むのは最終検証だけで、その口は
+`spread_final_store`）。
 後継の版を書く口（`stage_version`・`publish_version`・`discard_version`）と、ファイルを確かめて承認の
 欄を書く口（`approve_successor`）も本モジュールに置く。
 """
@@ -86,8 +86,8 @@ def load_spread_table(
         )
 
 
-def _load(directory: Path, ref: SpreadTableRef, *, require_approval: bool = True) -> SpreadTable:
-    manifest = _manifest(directory, ref)
+def _identity(manifest: dict[str, Any], ref: SpreadTableRef) -> dict[str, Any]:
+    """識別の材料（識別子と研究期間の部分のダイジェストが参照と合うこと）。"""
     identity = manifest.get("identity")
     if not isinstance(identity, dict) or identity.get("schema") != IDENTITY_SCHEMA:
         raise _Refused(f"the manifest of {ref.version_id} has no identity material")
@@ -101,6 +101,13 @@ def _load(directory: Path, ref: SpreadTableRef, *, require_approval: bool = True
             f"the research-period digest of {ref.version_id} differs from the reference"
             " (D50 §6.1, 決定 P8)"
         )
+    return identity
+
+
+def _load(directory: Path, ref: SpreadTableRef, *, require_approval: bool = True) -> SpreadTable:
+    manifest = _manifest(directory, ref)
+    identity = _identity(manifest, ref)
+    research = ref.research_part_digest
     if require_approval:
         _require_approval(manifest.get("approval"), ref)
     partitions = _partitions_of(identity, ref)

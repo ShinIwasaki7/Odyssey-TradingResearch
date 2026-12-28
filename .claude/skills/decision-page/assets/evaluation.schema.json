@@ -1,10 +1,11 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "確認ページの評価役の答え（版 1 は D51 第20.6節、版 2 は第21.5節）",
-  "description": "版 2 の下書きの評価は版 1 で、版 3 の下書きの評価は版 2 で返す。版 1 の形は過去の評価のフォルダを読むために残す。",
+  "title": "確認ページの評価役の答え（版 1 は D51 第20.6節、版 2 は第21.5節、版 3 は D66 第5.3節）",
+  "description": "版 2 の下書きの評価は版 1 で、版 3 の下書きの評価は版 2 で、版 4 の下書きの評価は版 3 で返す。版 1 の形は過去の評価のフォルダを読むために残す。",
   "oneOf": [
     { "$ref": "#/$defs/answer_v1" },
-    { "$ref": "#/$defs/answer_v2" }
+    { "$ref": "#/$defs/answer_v2" },
+    { "$ref": "#/$defs/answer_v3" }
   ],
   "$defs": {
     "answer_v1": {
@@ -42,6 +43,51 @@
         "facts": { "$ref": "#/$defs/facts" },
         "opened": { "$ref": "#/$defs/opened" }
       }
+    },
+    "answer_v3": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["format_version", "items", "light_review", "missing", "facts", "opened"],
+      "properties": {
+        "format_version": { "const": 3 },
+        "items": { "type": "array", "items": { "$ref": "#/$defs/item_v2" } },
+        "light_review": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["key", "agree", "better", "why", "conditions"],
+            "properties": {
+              "key": { "type": "string" },
+              "agree": { "type": "boolean" },
+              "better": { "type": "string" },
+              "why": { "type": "string", "minLength": 1, "maxLength": 200 },
+              "conditions": { "$ref": "#/$defs/conditions" }
+            }
+          }
+        },
+        "missing": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["title", "why", "conditions"],
+            "properties": {
+              "title": { "type": "string", "minLength": 1 },
+              "why": { "type": "string", "minLength": 1 },
+              "conditions": { "$ref": "#/$defs/conditions" }
+            }
+          }
+        },
+        "facts": { "$ref": "#/$defs/facts" },
+        "opened": { "$ref": "#/$defs/opened" }
+      }
+    },
+    "conditions": {
+      "description": "当たる条件の番号（docs/pr_review_policy.md §6.1 の 1〜6）。当たらなければ空の並び。",
+      "type": "array",
+      "uniqueItems": true,
+      "items": { "type": "integer", "minimum": 1, "maximum": 6 }
     },
     "item_v1": {
       "type": "object",

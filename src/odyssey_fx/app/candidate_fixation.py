@@ -2,26 +2,27 @@
 
 順 11 の PR 4c（人間の決定 189。D25 §2.1・§6.5・§8、D23 §8）。採用審査（D16）が
 「進める」になった研究候補について、**固定の前の機械的な確かめ**（D09 §9.11.10 の
-8 項目）を行い、通れば**固定の記録**（D09 §9.11.3・§9.11.12 の 2）を作る。置き場は
+9 項目）を行い、通れば**固定の記録**（D09 §9.11.3・§9.11.12 の 2）を作る。置き場は
 `research/candidate_fixes/<experiment_id>/<execution>/<fix_no>.yaml`。固定時点 `T_fix` は、
 人間がその記録の PR を merge した時刻（main の first-parent の履歴で記録を初めて含んだ
 コミットの committer の時刻。仮置き F1-3。関所 1）で、記録には書かない。
 
 - **作る**（`experiment fix`）: 審査台帳の「進める」の行・試行台帳・記録票・審査の数値の
-  記録（頻度 `r` の材料）・登録簿から固定の記録の値を組み立て、8 項目を確かめ、すべて
+  記録（頻度 `r` の材料）・登録簿から固定の記録の値を組み立て、9 項目を確かめ、すべて
   通れば作業木に書く（「存在すれば失敗」）。commit・PR・merge はしない（PR は実行器が
   作り、merge は人間。D25 §6.5）。`--dry-run` は確かめだけで何も書かない。
 - **確かめ直す**（`experiment fix-check`）: 作業木の既存の固定の記録（merge の前の PR の
-  枝の上のもの）に 8 項目を当て直す（他の記録が先に main に入ったとき。D09 §9.11.10）。
+  枝の上のもの）に 9 項目を当て直す（他の記録が先に main に入ったとき。D09 §9.11.10）。
 - **読む**（`experiment fix-show`）: origin の既定ブランチ上の有効な固定の記録と、そこから
   導く固定時点・開始 `S`・前向きの期間 `[S, E)` を出す（何も書かない）。
 
 **終了コード**（実行器が呼ぶ入口。D25 §4.1 の T32・§6.5 の 3・4）:
 
-- 0 = 8 項目すべて合格（`fix` は記録を書いた）。
+- 0 = 9 項目すべて合格（`fix` は記録を書いた）。
 - 8 = 項目 6（窓の長さ）だけが、待てば解けうる理由で外れた（固定の延期。何も書かない）。
   外れた理由が「審査の順で先の候補の最終検証が終わっていない」だけ（項目 6 と、その候補の
-  予約による項目 7）のときも 8（人間の決定 210）。
+  予約による項目 7）のときも 8（人間の決定 210）。項目 9（幅の表の日数）が「日数が足りない」か
+  「取り込みが届いていない」で外れたときも、ほかの外れが延期の理由だけなら 8（D50 の実装 PR 8）。
 - 7 = それ以外の外れ（固定しない。何も書かない）。
 - 2 = 引数・記録・台帳・登録簿の読込の誤りと、origin に届かないこと（何も書かない）。
 - 1 = 記録を書けなかった。
@@ -30,7 +31,8 @@
 **申告は無い**（決定 150、ADR-0045）: 研究の外の相場の申告のファイルを入力にも資格にも
 使わない。**読むもの**は版管理の台帳・登録簿・規則のファイル・固定の記録、snapshot の
 manifest と承認の記録、消費の記録、最終検証の台帳、審査の数値の記録のうち `r` の材料
-だけで、partition の足（価格）は読まない。**出力は日数・partition と週の数・合否・理由の
+と、幅の表の後継の版の記録（`manifest.json`。日数の合否）だけで、partition の足（価格）と幅の系列は
+読まない。**出力は日数・partition と週の数・合否・理由の
 識別子だけ**で、`r` と取引の件数は出さない（仮置き F1-5）。前向き検証の申請（F-6）は
 入れない（D23 §1.5 の注記）。
 """
@@ -93,6 +95,14 @@ from odyssey_fx.app.final_validation_records import (
     read_final_ledger,
 )
 from odyssey_fx.app.holdout_access_log import GitHoldoutAccessLog
+from odyssey_fx.app.spread_final import (
+    SPREAD_TABLES_DIRECTORY,
+    SpreadStop,
+    SpreadStopKind,
+    SpreadSuccessor,
+    confirm_days,
+    confirm_successor,
+)
 from odyssey_fx.common.canonical import digest
 from odyssey_fx.common.errors import KernelValueError
 from odyssey_fx.common.ids import ExperimentId
@@ -120,6 +130,7 @@ from odyssey_fx.evaluation.domain.candidate_fixation import (
     frequency_per_365_days,
     required_length_days,
 )
+from odyssey_fx.evaluation.domain.experiment import ExperimentManifest
 from odyssey_fx.evaluation.domain.final_validation import (
     CONVERSION_TIMEFRAME,
     FinalReason,
@@ -144,7 +155,9 @@ from odyssey_fx.evaluation.domain.search import (
     started_line_of,
 )
 from odyssey_fx.evaluation.domain.variant import VARIANTS, Paired
+from odyssey_fx.marketdata.adapters.spread_final_store import granted_spread_weeks
 from odyssey_fx.marketdata.domain.series import PriceBasis
+from odyssey_fx.marketdata.domain.spread_table import SpreadTableRef
 
 __all__ = [
     "EXIT_DEFERRED",
@@ -159,6 +172,7 @@ __all__ = [
     "FixRequest",
     "FixShowOutcome",
     "FixSource",
+    "SpreadUse",
     "fix_candidate",
     "show_fix",
 ]
@@ -197,6 +211,14 @@ class FixRequest:
 
 
 @dataclass(frozen=True, slots=True)
+class SpreadUse:
+    """幅の表を使う候補の、表の版の参照と執行の通貨（項目 9 が見る物）。"""
+
+    ref: SpreadTableRef
+    symbol: str
+
+
+@dataclass(frozen=True, slots=True)
 class FixFacts:
     """固定に使う候補の事実（記録票と結末記録から。価格・指標の値・取引の件数を含まない）。
 
@@ -206,6 +228,8 @@ class FixFacts:
     candidate: CandidateFacts
     record_sheet_digest: ContentDigest
     trials: Mapping[int, FixedTrialPin]
+    #: 幅の表を使う候補の、記録票の表の版の参照と執行の通貨（固定の幅の候補は `None`）。
+    spread: SpreadUse | None = None
 
 
 class FixSource(Protocol):
@@ -238,7 +262,22 @@ class ExperimentFixSource:
             for trial in manifest.trials
             if trial.compiled_ref is not None
         }
-        return FixFacts(candidate=facts, record_sheet_digest=sheet, trials=trials)
+        return FixFacts(
+            candidate=facts,
+            record_sheet_digest=sheet,
+            trials=trials,
+            spread=_spread_use(manifest),
+        )
+
+
+def _spread_use(manifest: ExperimentManifest) -> SpreadUse | None:
+    """記録票の本文から、幅の表の版の参照と執行の通貨を読む。"""
+    from odyssey_fx.app.final_run import recorded_experiment  # noqa: PLC0415 - 使う時に読む
+
+    body = recorded_experiment(manifest).body
+    if body.spread_table_ref is None:
+        return None
+    return SpreadUse(ref=body.spread_table_ref, symbol=str(body.execution_series.symbol))
 
 
 @dataclass(slots=True)
@@ -292,6 +331,8 @@ class _Inputs:
     runner: FinalRunner
     lines: list[str]
     window_lines: list[str] = field(default_factory=list)
+    #: 項目 6 が導いた使える窓（決まらなければ `None`。項目 9 が見る）。
+    window: FinalWindow | None = None
 
     @property
     def experiment_hex(self) -> str:
@@ -605,7 +646,7 @@ def _build(inputs: _Inputs) -> tuple[CandidateFix, str] | FixCheckOutcome:
     return record, rel
 
 
-# --- 8 項目（D09 §9.11.10）---------------------------------------------------------------
+# --- 9 項目（D09 §9.11.10）---------------------------------------------------------------
 
 
 def _outcome(
@@ -854,6 +895,7 @@ def _check_window(
             FinalReason.WINDOW_SHORTER_THAN_L: FixCheckReason.WINDOW_SHORTER_THAN_L,
         }.get(derived.reason, FixCheckReason.WINDOW_NOT_DERIVABLE)
         return _outcome(item, [reason], derived.reason.value)
+    inputs.window = derived
     inputs.window_lines.extend(_window_lines(derived, record.length_days))
     scored = derived.scoring.end - derived.scoring.start
     detail = (
@@ -958,6 +1000,46 @@ def _check_format(inputs: _Inputs, record: CandidateFix, rel: str, text: str) ->
     return _outcome(item, reasons)
 
 
+_SPREAD_REASONS: Final[Mapping[SpreadStopKind, FixCheckReason]] = {
+    SpreadStopKind.RECORD: FixCheckReason.SPREAD_RECORD_NOT_CONFIRMED,
+    SpreadStopKind.RULES: FixCheckReason.SPREAD_RULES_DIFFER,
+    SpreadStopKind.SOURCE: FixCheckReason.SPREAD_SOURCE_DIFFERS,
+    SpreadStopKind.OTHER_START: FixCheckReason.SPREAD_WINDOW_START_DIFFERS,
+    SpreadStopKind.NOT_REACHED: FixCheckReason.SPREAD_INTAKE_NOT_REACHED,
+    SpreadStopKind.INSUFFICIENT: FixCheckReason.SPREAD_DAYS_INSUFFICIENT,
+}
+
+
+def _check_spread(inputs: _Inputs) -> FixCheckOutcome:
+    """項目 9: 幅の表の後継の版の記録と、使える窓の日数の合否（D50 の実装 PR 8）。
+
+    版管理の記録だけを見る（系列のファイルは開かない）。固定の幅の候補はいつも合格。窓が決まらなけれ
+    ば見ない（項目 6 が外れているので、見ないまま固定することは無い）。
+    """
+    item = FixCheckItem.SPREAD_DAYS_SUFFICIENT
+    use = inputs.facts.spread
+    if use is None:
+        return _outcome(item, [], "幅の表を使わない候補")
+    window = inputs.window
+    if window is None:
+        return FixCheckOutcome(item, (), "使える区間が決まらない", looked=False)
+    root = Path(inputs.request.repo_root)
+    found = confirm_successor(root, root / SPREAD_TABLES_DIRECTORY, inputs.log, use.ref)
+    stop = found if isinstance(found, SpreadStop) else None
+    if isinstance(found, SpreadSuccessor):
+        for variant in VARIANTS:
+            weeks = granted_spread_weeks(
+                window.reads.of(variant),
+                use.symbol,
+                exclude={partition for _, partition in window.conversion},
+            )
+            stop = stop or confirm_days(found.part, use.symbol, weeks)
+    if stop is None:
+        return _outcome(item, [], f"通貨ペア: {use.symbol}")
+    follow = "" if stop.next_step is None else f"。{stop.next_step}"
+    return _outcome(item, [_SPREAD_REASONS[stop.kind]], f"{stop.text}{follow}")
+
+
 def _check_all(
     inputs: _Inputs, record: CandidateFix, rel: str, text: str
 ) -> tuple[FixCheckOutcome, ...]:
@@ -977,6 +1059,7 @@ def _check_all(
         _check_window(inputs, record, reservations, pending),
         _check_reservations(reservations, inputs.now, pending),
         _check_format(inputs, record, rel, text),
+        _check_spread(inputs),
     )
 
 
@@ -992,7 +1075,9 @@ _VERDICT_EXIT: Final[Mapping[FixVerdict, int]] = {
 def _item_line(outcome: FixCheckOutcome) -> str:
     head = f"項目 {outcome.item.value}（{outcome.item.name}）: "
     result = (
-        "合格"
+        "見ていない"
+        if not outcome.looked
+        else "合格"
         if outcome.passed
         else "不合格（" + "・".join(r.value for r in outcome.reasons) + "）"
     )
@@ -1006,6 +1091,11 @@ def _not_passed_line(verdict: FixVerdict, outcomes: Sequence[FixCheckOutcome]) -
         return (
             "固定を延期する（審査の順で先の候補の最終検証が終わっていない。決定 210。"
             "その候補の最終検証が終わった後に確かめ直す）。何も書いていない"
+        )
+    if any(item.item is FixCheckItem.SPREAD_DAYS_SUFFICIENT and item.reasons for item in outcomes):
+        return (
+            "固定を延期する（項目 9 の幅の日数か取り込みが、使える窓の終わりまで足りない。取得・"
+            "取り込みと、使う版の切り替えの後に確かめ直す）。何も書いていない"
         )
     return (
         "固定を延期する（項目 6 の窓の長さだけが外れた。次の定期取得の承認の後に確かめ直す）。"
@@ -1126,7 +1216,7 @@ def _fix(inputs: _Inputs) -> FixOutcome:
             "（commit・PR は実行器、merge は人間。merge の時刻が固定時点）"
         )
     else:
-        lines.append("8 項目すべて合格。何も書いていない")
+        lines.append("9 項目すべて合格。何も書いていない")
     return outcome
 
 
