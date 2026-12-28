@@ -332,6 +332,7 @@ def run_screening(
                     git_commit=commit,
                     git_dirty=dirty,
                     publication_log=publication_log,
+                    repo_root=repo_root,
                     conversion_inputs=conversion,
                     swap_table=swap_table,
                     spread_table=spread_table,
