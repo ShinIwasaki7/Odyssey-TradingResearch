@@ -29,7 +29,7 @@ from odyssey_fx.marketdata.application.asof import (
     window_starts,
 )
 from odyssey_fx.marketdata.application.mt5_observation import Mt5Observation
-from odyssey_fx.marketdata.application.read_readiness import read_resets
+from odyssey_fx.marketdata.application.read_readiness import SeriesReadTimes, read_resets
 from odyssey_fx.marketdata.domain.bar import Bar
 from odyssey_fx.marketdata.domain.readiness import ReadKind, ReadWindowSpec
 from odyssey_fx.marketdata.domain.schedule import SeriesSchedule
@@ -252,7 +252,8 @@ def _snapshot_answers(tmp_path: Path) -> list[object]:
         no_record = observation.no_record.get(series, frozenset())
         for spec in SPECS:
             for run in RUNS:
-                rows_of = partial(read_resets, schedules[series], spec, bars, no_record, run)
+                times = SeriesReadTimes.of(schedules[series], bars, no_record)
+                rows_of = partial(read_resets, times, spec, run)
                 answers.append((str(series), spec.sort_key(), run, _answer(rows_of)))
     return answers
 

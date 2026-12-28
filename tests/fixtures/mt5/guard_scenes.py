@@ -167,8 +167,13 @@ _RESETS_UNRECORDED: Final = (
 _RESETS_DELAYS: Final = ((61, "150m"), (62, "150m"))
 
 
-def build_history_resets(root: Path) -> Mt5Workspace:
-    """1 時間足が 1 本まるごと無記録の足と、遅れて届く足がある、検証戦略 A の作業場。"""
+def build_history_resets(
+    root: Path, delays: Sequence[tuple[int, str]] = _RESETS_DELAYS
+) -> Mt5Workspace:
+    """1 時間足が 1 本まるごと無記録の足と、遅れて届く足がある、検証戦略 A の作業場。
+
+    `delays` は、遅れて届く 1 時間足の番号と遅れ。
+    """
     workspace = build_mt5_workspace(
         root,
         data=pp.data_for(_RESETS_PATH),
@@ -180,7 +185,7 @@ def build_history_resets(root: Path) -> Mt5Workspace:
     rules = "".join(
         '    - {kind: "INJECTED_BAR_DELAY", series: "USDJPY/1h/bid",'
         f' bar_start: "{_STARTS[hour]}", delay: "{delay}"}}\n'
-        for hour, delay in _RESETS_DELAYS
+        for hour, delay in delays
     )
     _edit(
         workspace.experiment,

@@ -10,8 +10,10 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, field
 from datetime import timedelta
+from types import MappingProxyType
 
 from odyssey_fx.common.time import UtcTime
 from odyssey_fx.marketdata.domain.bar import BarKey
@@ -63,9 +65,16 @@ class PublicationLog:
 
     構築時に足の自然キーで整列し、重複を拒否する。記録順（シミュレーションの処理順）が
     保存内容に影響しないようにするため。
+
+    `times` と `longest_delay` は `records` から構築時に 1 度だけ作る索引で、比較の対象にしない。
+    読む側（as-of ビュー・公開フィード・表22）が、run ごとに記録の全件から作り直さないために持つ。
     """
 
     records: tuple[PublicationRecord, ...] = ()
+    #: 足の自然キーから、実現した公開時刻を引く索引。
+    times: Mapping[BarKey, UtcTime] = field(init=False, repr=False, compare=False)
+    #: 足の終わりから実現した公開までの、一番長い時間（記録が無ければ 0）。
+    longest_delay: timedelta = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         if not isinstance(self.records, tuple):
@@ -83,10 +92,11 @@ class PublicationLog:
         normalized = tuple(sorted(self.records, key=lambda record: record.sort_key()))
         if normalized != self.records:
             object.__setattr__(self, "records", normalized)
+        times = {record.bar_key: record.available_at for record in self.records}
+        object.__setattr__(self, "times", MappingProxyType(times))
+        longest = max((r.available_at - r.bar_end for r in self.records), default=timedelta(0))
+        object.__setattr__(self, "longest_delay", longest)
 
     def available_at(self, bar_key: BarKey) -> UtcTime | None:
         """その足の実際の公開時刻（記録がなければ `None`）。"""
-        for record in self.records:
-            if record.bar_key == bar_key:
-                return record.available_at
-        return None
+        return self.times.get(bar_key)

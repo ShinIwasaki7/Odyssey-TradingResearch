@@ -53,7 +53,7 @@ from odyssey_fx.app.mt5 import (
 )
 from odyssey_fx.common.symbol import Symbol
 from odyssey_fx.common.time import Interval, UtcTime
-from odyssey_fx.marketdata.application.read_readiness import read_resets
+from odyssey_fx.marketdata.application.read_readiness import SeriesReadTimes, read_resets
 from odyssey_fx.marketdata.domain.access import INITIAL_ACCESS_BOUNDARIES
 from odyssey_fx.marketdata.domain.bar import Bar
 from odyssey_fx.marketdata.domain.integrity import CheckKind
@@ -554,7 +554,7 @@ def _compare_resets(
         series=daily, timeframe_def=rules.timeframe_defs[DAILY], calendar=rules.calendar
     )
     spec = ReadWindowSpec(kind=ReadKind.BARS, bars=window)
-    mine = read_resets(schedule, spec, bars, no_record, scope)
+    mine = read_resets(SeriesReadTimes.of(schedule, bars, no_record), spec, scope)
     tool_by_day = {row["not_ready_from_utc"]: row for row in tool_rows}
     out: list[dict[str, Any]] = []
     for reset in mine:

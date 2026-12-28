@@ -126,21 +126,18 @@ def require_conversion_pairing(
 
 @dataclass(frozen=True, slots=True)
 class _MinuteBars:
-    """1 通貨ペアの 1 分足（開始時刻の昇順）と、それを読む snapshot。"""
+    """1 通貨ペアの 1 分足（開始時刻の昇順。読み取り面が並べてある）と、それを読む snapshot。
+
+    供給は run ごとに組み立てるので、全部の足の索引は持たない（D65 第3.2節の 10）。
+    """
 
     series: SeriesId
     snapshot_ref: SnapshotRef
     bars: tuple[Bar, ...]
-    _starts: tuple[UtcTime, ...] = field(init=False, repr=False, compare=False)
-
-    def __post_init__(self) -> None:
-        ordered = tuple(sorted(self.bars, key=lambda bar: bar.bar_start.value))
-        object.__setattr__(self, "bars", ordered)
-        object.__setattr__(self, "_starts", tuple(bar.bar_start for bar in ordered))
 
     def last_ending_by(self, moment: UtcTime) -> Bar | None:
         """終わりが `moment` 以下の最後の記録のある 1 分足。"""
-        index = last_minute_index(self._starts, moment)
+        index = last_minute_index(self.bars, moment, lambda bar: bar.bar_start)
         while index >= 0:
             bar = self.bars[index]
             if bar.bar_end <= moment:

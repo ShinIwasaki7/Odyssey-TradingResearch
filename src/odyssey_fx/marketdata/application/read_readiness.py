@@ -23,6 +23,7 @@ from bisect import bisect_left
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import timedelta
+from types import MappingProxyType
 
 from odyssey_fx.common.time import Interval, UtcTime
 from odyssey_fx.marketdata.application.asof import BarsWindow, DurationWindow, window_starts
@@ -30,7 +31,7 @@ from odyssey_fx.marketdata.domain.bar import Bar, BarKey
 from odyssey_fx.marketdata.domain.readiness import ReadKind, ReadWindowSpec
 from odyssey_fx.marketdata.domain.schedule import SeriesSchedule
 
-__all__ = ["ReadReset", "read_resets"]
+__all__ = ["ReadReset", "SeriesReadTimes", "read_resets"]
 
 _TINY = timedelta(microseconds=1)
 
@@ -57,58 +58,99 @@ class _State:
     oldest: UtcTime | None
 
 
+def _expected_end(schedule: SeriesSchedule, start: UtcTime) -> UtcTime | None:
+    interval = schedule.timeframe_def.expected_interval(schedule.calendar, start)
+    return None if interval is None else interval.end
+
+
+def _no_record_publication(
+    schedule: SeriesSchedule, start: UtcTime, published: Mapping[BarKey, UtcTime]
+) -> UtcTime:
+    """無記録の足の予定の公開時刻（公開記録があればその時刻。D03 §15.7）。"""
+    recorded = published.get(BarKey(series=schedule.series, bar_start=start))
+    if recorded is not None:
+        return recorded
+    end = _expected_end(schedule, start)
+    assert end is not None  # noqa: S101 - 期待足の開始だけを渡す
+    return schedule.scheduled_at(end)
+
+
+def _visible_from(
+    schedule: SeriesSchedule, bar: Bar, published: Mapping[BarKey, UtcTime]
+) -> UtcTime:
+    """作られた足が見えるようになる時刻（as-of ビューの `_available_at`）。"""
+    recorded = published.get(bar.key)
+    if recorded is not None:
+        return recorded
+    scheduled = schedule.scheduled_at(bar.bar_end)
+    return max(bar.available_at, scheduled, key=lambda value: value.value)
+
+
+@dataclass(frozen=True, slots=True)
+class SeriesReadTimes:
+    """1 系列の全部の足が、いつ読めるようになるか（無記録の足がある系列だけに作る）。
+
+    足と公開の時刻だけから決まり、run の区間にも読み取りの窓にもよらない。組ごとに 1 回だけ作り、
+    その組の全部の run の表22 の計算（`read_resets`）に渡す（D65 第3.2節の 10）。
+    """
+
+    schedule: SeriesSchedule
+    data_start: UtcTime
+    #: 作られた足の開始 → その足が見えるようになる時刻。
+    visible: Mapping[UtcTime, UtcTime]
+    #: 全分無記録の足の開始 → その足の予定の公開時刻。
+    no_record: Mapping[UtcTime, UtcTime]
+    #: 無記録の足の（開始, 終わり）の列（古い順）。
+    no_record_spans: tuple[tuple[UtcTime, UtcTime], ...]
+    #: 読み取りの状態が変わりうる最後の時刻。
+    last_moment: UtcTime
+
+    @classmethod
+    def of(
+        cls,
+        schedule: SeriesSchedule,
+        bars: Sequence[Bar],
+        no_record: frozenset[UtcTime],
+        published: Mapping[BarKey, UtcTime] = MappingProxyType({}),
+    ) -> SeriesReadTimes:
+        """`bars` は系列の作られた足（時刻順。1 本以上）、`no_record` は全分無記録の足の開始
+        （1 つ以上）、`published` は公開記録の時刻（遅延シナリオが無ければ空）。"""
+        spans = sorted(
+            (
+                (start, end)
+                for start in no_record
+                if (end := _expected_end(schedule, start)) is not None
+            ),
+            key=lambda span: span[0].value,
+        )
+        data_end = max(
+            [bars[-1].bar_end] + [end for _, end in spans], key=lambda value: value.value
+        )
+        visible = {bar.bar_start: _visible_from(schedule, bar, published) for bar in bars}
+        hidden = {start: _no_record_publication(schedule, start, published) for start in no_record}
+        return cls(
+            schedule=schedule,
+            data_start=bars[0].bar_start,
+            visible=MappingProxyType(visible),
+            no_record=MappingProxyType(hidden),
+            no_record_spans=tuple(spans),
+            last_moment=max(
+                schedule.scheduled_at(data_end),
+                *hidden.values(),
+                *visible.values(),
+                key=lambda value: value.value,
+            ),
+        )
+
+
 class _Reader:
     """1 系列 × 1 窓の読み取りの条件（as-of ビューの `history`・`latest_available` と同じ）。"""
 
-    def __init__(
-        self,
-        schedule: SeriesSchedule,
-        spec: ReadWindowSpec,
-        bars: Sequence[Bar],
-        no_record: frozenset[UtcTime],
-        published: Mapping[BarKey, UtcTime],
-    ) -> None:
-        self.schedule = schedule
+    def __init__(self, times: SeriesReadTimes, spec: ReadWindowSpec) -> None:
+        self.times = times
+        self.schedule = times.schedule
+        self.data_start = times.data_start
         self.spec = spec
-        self.built = {bar.bar_start: bar for bar in bars}
-        self.no_record = no_record
-        self.published = published
-        self.data_start = bars[0].bar_start
-        #: 無記録の足の（開始, 終わり）の列（古い順）。
-        self.no_record_spans = sorted(
-            ((start, end) for start in no_record if (end := self._end(start)) is not None),
-            key=lambda span: span[0].value,
-        )
-
-    def _key(self, start: UtcTime) -> BarKey:
-        return BarKey(series=self.schedule.series, bar_start=start)
-
-    def _end(self, start: UtcTime) -> UtcTime | None:
-        interval = self.schedule.timeframe_def.expected_interval(self.schedule.calendar, start)
-        return None if interval is None else interval.end
-
-    def passed(self, start: UtcTime, at: UtcTime) -> bool:
-        """無記録の足の予定の公開時刻（公開記録があればその時刻）が `at` 以前か（D03 §15.7）。"""
-        return self.publication_at(start) <= at
-
-    def publication_at(self, start: UtcTime) -> UtcTime:
-        recorded = self.published.get(self._key(start))
-        if recorded is not None:
-            return recorded
-        end = self._end(start)
-        assert end is not None  # noqa: S101 - 期待足の開始だけを渡す
-        return self.schedule.scheduled_at(end)
-
-    def visible_at(self, start: UtcTime) -> UtcTime | None:
-        """作られた足が見えるようになる時刻（as-of ビューの `_available_at`）。"""
-        bar = self.built.get(start)
-        if bar is None:
-            return None
-        recorded = self.published.get(bar.key)
-        if recorded is not None:
-            return recorded
-        scheduled = self.schedule.scheduled_at(bar.bar_end)
-        return max(bar.available_at, scheduled, key=lambda value: value.value)
 
     def needed(self, base: UtcTime) -> tuple[tuple[UtcTime, ...], bool]:
         """基準の足から読む足（新しい順）と、窓がデータの開始前に及ぶか。"""
@@ -140,8 +182,8 @@ class _Reader:
                     start
                     for start in checked
                     if start >= self.data_start
-                    and start in self.no_record
-                    and self.passed(start, at)
+                    and (published_at := self.times.no_record.get(start)) is not None
+                    and published_at <= at
                 },
                 key=lambda value: value.value,
             )
@@ -149,7 +191,8 @@ class _Reader:
         if culprits or before_data or not wanted:
             return _State(culprits=culprits, readable=False, base=base, oldest=oldest)
         readable = all(
-            (visible := self.visible_at(start)) is not None and visible <= at for start in wanted
+            (visible := self.times.visible.get(start)) is not None and visible <= at
+            for start in wanted
         )
         return _State(culprits=(), readable=readable, base=base, oldest=oldest)
 
@@ -167,12 +210,13 @@ class _Reader:
 
         だから、1 つ目を満たす無記録の足のうち一番古い物の終わりより前に、準備不足は始まらない。
         """
+        spans = self.times.no_record_spans
         first = bisect_left(
-            self.no_record_spans,
+            spans,
             (self.data_start if state.oldest is None else state.oldest).value,
             key=lambda span: span[0].value,
         )
-        return self.no_record_spans[first][1] if first < len(self.no_record_spans) else None
+        return spans[first][1] if first < len(spans) else None
 
 
 def _event_times(reader: _Reader, lo: UtcTime, hi: UtcTime) -> list[UtcTime]:
@@ -182,16 +226,13 @@ def _event_times(reader: _Reader, lo: UtcTime, hi: UtcTime) -> list[UtcTime]:
     for start in schedule.calendar.expected_bar_starts(
         schedule.timeframe_def, Interval(start=lo - timedelta(days=7), end=hi)
     ):
-        end = reader._end(start)
-        if end is None:  # pragma: no cover - 期待足には区間がある
-            continue
-        candidates = [end]
-        if start in reader.no_record:
-            candidates.append(reader.publication_at(start))
-        visible = reader.visible_at(start)
-        if visible is not None:
-            candidates.append(visible)
-        times.update(moment for moment in candidates if lo <= moment <= hi)
+        end = _expected_end(schedule, start)
+        candidates = (
+            end,
+            reader.times.no_record.get(start),
+            reader.times.visible.get(start),
+        )
+        times.update(moment for moment in candidates if moment is not None and lo <= moment <= hi)
     return sorted(times, key=lambda value: value.value)
 
 
@@ -213,33 +254,15 @@ def _chunked_events(reader: _Reader, lo: UtcTime, hi: UtcTime) -> Iterator[UtcTi
 
 
 def read_resets(
-    schedule: SeriesSchedule,
-    spec: ReadWindowSpec,
-    bars: Sequence[Bar],
-    no_record: frozenset[UtcTime],
-    run_interval: Interval,
-    published: Mapping[BarKey, UtcTime] | None = None,
+    times: SeriesReadTimes, spec: ReadWindowSpec, run_interval: Interval
 ) -> tuple[ReadReset, ...]:
     """1 系列 × 1 窓の表22 の行（D06 §18.10、D12-127）。
 
     run の準備に効く行だけを返す: 準備不足になる時刻が run の終わり以前で、復帰する時刻が run の
     始まりより後（または snapshot の終わりまで復帰しない）もの。run の開始前に起きて run の中まで
-    影響するものも含める（D12-119）。`bars` は系列の作られた足（時刻順）、`no_record` は全分無記録の
-    足の開始。
+    影響するものも含める（D12-119）。
     """
-    if not bars or not no_record:
-        return ()
-    reader = _Reader(schedule, spec, bars, no_record, published or {})
-    data_end = max(
-        [bars[-1].bar_end] + [end for _, end in reader.no_record_spans],
-        key=lambda value: value.value,
-    )
-    last_moment = max(
-        [schedule.scheduled_at(data_end)]
-        + [reader.publication_at(start) for start in no_record]
-        + [visible for bar in bars if (visible := reader.visible_at(bar.bar_start)) is not None],
-        key=lambda value: value.value,
-    )
+    reader = _Reader(times, spec)
     # 開始: run の始まりで準備不足の途中なら、その準備不足が始まった所まで遡る。
     lo = run_interval.start
     span = timedelta(days=7)
@@ -253,7 +276,7 @@ def read_resets(
     first_seen: dict[UtcTime, UtcTime] = {}
     in_run = False
     next_risk_at: UtcTime | None = lo
-    for at in _chunked_events(reader, lo, last_moment):
+    for at in _chunked_events(reader, lo, times.last_moment):
         if not in_run:
             if next_risk_at is None or at > run_interval.end:
                 break  # この後に始まる準備不足は無いか、run の終わりより後なので行にならない。

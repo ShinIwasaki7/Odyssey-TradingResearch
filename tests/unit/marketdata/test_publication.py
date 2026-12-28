@@ -33,6 +33,7 @@ from odyssey_fx.marketdata.domain.errors import (
     PartitionContentMismatch,
 )
 from odyssey_fx.marketdata.domain.integrity import IntegrityReport
+from odyssey_fx.marketdata.domain.publication_log import PublicationLog, PublicationRecord
 from odyssey_fx.marketdata.domain.schedule import (
     DelayScenario,
     FixedSeriesDelay,
@@ -454,3 +455,20 @@ def test_bars_of_an_unallowed_partition_are_not_published() -> None:
     )
     published = {event.series for event in feed.of_kind(PublicationKind.PUBLICATION)}
     assert published == {HOURLY}
+
+
+def test_the_log_answers_from_an_index_made_once() -> None:
+    """公開記録は、足ごとの時刻と一番長い遅れを構築時に持ち、比較は記録の列だけで行う。"""
+    bars = _bars(HOURLY, market.TF_1H)[:3]
+    late = (timedelta(minutes=5), timedelta(hours=9), timedelta(0))
+    records = tuple(
+        PublicationRecord(bar.key, bar.bar_end, bar.bar_end, bar.bar_end + delay)
+        for bar, delay in zip(bars[1:], late, strict=False)
+    )
+    log = PublicationLog(records=records[::-1])
+    assert log == PublicationLog(records=records)
+    assert dict(log.times) == {record.bar_key: record.available_at for record in records}
+    assert log.available_at(bars[1].key) == bars[1].bar_end + timedelta(minutes=5)
+    assert log.available_at(bars[0].key) is None
+    assert log.longest_delay == timedelta(hours=9)
+    assert (dict(PublicationLog().times), PublicationLog().longest_delay) == ({}, timedelta(0))

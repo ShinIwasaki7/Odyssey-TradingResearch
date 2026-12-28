@@ -25,6 +25,7 @@
 
 from __future__ import annotations
 
+from bisect import bisect_left
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import timedelta
@@ -61,6 +62,7 @@ __all__ = [
     "Publication",
     "ScheduledBoundary",
     "bar_event_times",
+    "bars_in_reach",
     "build_feed",
     "build_publication_log",
     "scheduled_boundary_intervals",
@@ -443,6 +445,30 @@ def bar_event_times(
     return tuple(events)
 
 
+def bars_in_reach(
+    bars: Sequence[Bar],
+    schedule: SeriesSchedule,
+    run_interval: Interval,
+    publication_log: PublicationLog | None,
+) -> Sequence[Bar]:
+    """実行区間の中に公開イベントを出しうる足だけを切り出す（D65 第3.2節の 10）。
+
+    `bars` は 1 系列の足で、始まりの昇順に並び、足どうしは重ならない（読み取り面が並べ、重複と
+    整列の外れた足のある snapshot は読み取りの関門が拒む。D03 §3.9）。だから終わりも昇順である。
+    切り出しの外の足は、`bar_event_times` に渡してもイベントを 1 つも出さない。
+
+    - 始まりが区間の終わり以後の足: 終わりと公開は始まりより後で、始値は区間の終端を含まない。
+    - 終わりから一番長い遅れの後でも、区間の始まりより前の足: 公開は、足の終わりから通常の遅延か、
+      公開記録の時刻で起きる。どちらも、2 つのうち長い方の遅れより後にはならない。
+    """
+    delay = schedule.normal_publication_delay
+    if publication_log is not None:
+        delay = max(delay, publication_log.longest_delay)
+    low = bisect_left(bars, -delay, key=lambda bar: bar.bar_end - run_interval.start)
+    high = bisect_left(bars, run_interval.end, lo=low, key=lambda bar: bar.bar_start)
+    return bars[low:high]
+
+
 def _no_record_intervals(
     snapshot: ReadableSnapshot, series: SeriesId, final_sources: FinalSources | None = None
 ) -> tuple[Interval, ...]:
@@ -596,12 +622,6 @@ def build_feed(
     )
 
     events: list[PublicationEvent] = []
-    # 実現した公開時刻の索引（足ごとに記録の列を先頭から探さない）。
-    recorded_at = (
-        {}
-        if publication_log is None
-        else {record.bar_key: record.available_at for record in publication_log.records}
-    )
 
     # 予定境界は公開予定から導く（データ到着と独立、D03 §7.1）。ただし出すのは**許可
     # partition を持つ系列**に限る。実行区間に足の終了時刻が入るものを拾うため、区間の
@@ -628,8 +648,10 @@ def build_feed(
         if schedule is None:
             raise MarketDataValueError(f"no publication schedule was supplied for {series}")
         is_execution = series in execution_series
-        for bar in readable.bars_or_empty(series):
-            recorded = recorded_at.get(bar.key)
+        for bar in bars_in_reach(
+            readable.bars_or_empty(series), schedule, run_interval, publication_log
+        ):
+            recorded = None if publication_log is None else publication_log.available_at(bar.key)
             available = recorded if recorded is not None else schedule.scheduled_at(bar.bar_end)
 
             for kind, moment in bar_event_times(

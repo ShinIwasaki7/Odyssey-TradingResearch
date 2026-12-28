@@ -20,7 +20,7 @@ from pathlib import Path
 
 import pytest
 
-from odyssey_fx.app.mt5_run import build_mt5_run_parts, strategy_reads
+from odyssey_fx.app.mt5_run import Mt5BarParts, build_mt5_run_parts, strategy_reads
 from odyssey_fx.common.reason import MissingInputReason
 from odyssey_fx.common.time import Interval, UtcTime
 from odyssey_fx.marketdata.adapters.parquet_store import ParquetSnapshotStore
@@ -33,12 +33,13 @@ from odyssey_fx.marketdata.application.publication import (
     build_feed,
     build_publication_log,
 )
-from odyssey_fx.marketdata.application.read_readiness import ReadReset, read_resets
+from odyssey_fx.marketdata.application.read_readiness import ReadReset, SeriesReadTimes, read_resets
 from odyssey_fx.marketdata.application.snapshot_access import ReadableSnapshot
 from odyssey_fx.marketdata.domain.access import AccessBoundaries, AccessClass
 from odyssey_fx.marketdata.domain.bar import Bar
 from odyssey_fx.marketdata.domain.errors import HoldoutAccessViolation
 from odyssey_fx.marketdata.domain.integrity import CheckKind
+from odyssey_fx.marketdata.domain.publication_log import PublicationLog
 from odyssey_fx.marketdata.domain.readiness import (
     ReadKind,
     ReadWindowSpec,
@@ -112,6 +113,19 @@ def _bars_of(pending: PendingSnapshot) -> Mapping[SeriesId, tuple[Bar, ...]]:
     for partition_id, bars in pending.partition_bars.items():
         out[partition_id.series] = tuple(sorted(bars, key=lambda bar: bar.bar_start.value))
     return out
+
+
+def _bar_parts(pending: PendingSnapshot, snapshot: ReadableSnapshot) -> Mt5BarParts:
+    """足と観測だけから決まる部品（`app.composition.BarSurfaces` が組ごとに 1 回だけ作る物）。"""
+    observation = Mt5Observation.from_snapshot(snapshot)
+    assert observation is not None
+    return Mt5BarParts.of(
+        observation=observation,
+        execution_series=EXECUTION_SERIES,
+        schedules=_schedules(snapshot),
+        bars_of=_bars_of(pending),
+        publication_log=PublicationLog(),
+    )
 
 
 def test_c1_partial_daily_bar_is_built_with_coverage_and_survives_the_partition(
@@ -206,10 +220,8 @@ def test_c2_the_run_records_history_resets_and_keeps_going(tmp_path: Path) -> No
     24 本の後、01-22 の 21 本目
     `[01-22 18:00Z, 19:00Z)` の公開 19:00Z に整う。"""
     pending, snapshot = _snapshot(tmp_path)
-    observation = Mt5Observation.from_snapshot(snapshot)
-    assert observation is not None
     parts = build_mt5_run_parts(
-        observation=observation,
+        _bar_parts(pending, snapshot),
         compiled=compiled_strategy(),
         execution_series=EXECUTION_SERIES,
         hierarchy=(EXECUTION_SERIES,),
@@ -376,11 +388,9 @@ def test_an_execution_series_read_by_the_strategy_is_checked_over_its_history(
     その系列の
     報告と取得不足の照合の区間は run 区間だけでなく、窓が遡る履歴の分を含む。"""
     pending, snapshot = _snapshot(tmp_path)
-    observation = Mt5Observation.from_snapshot(snapshot)
-    assert observation is not None
     run = _span("2026-01-22T00:00:00Z", "2026-01-22T06:00:00Z")
     parts = build_mt5_run_parts(
-        observation=observation,
+        _bar_parts(pending, snapshot),
         compiled=compiled_strategy(),
         execution_series=HOURLY,
         hierarchy=(HOURLY,),
@@ -401,10 +411,8 @@ def test_c2_history_reset_ready_bar_is_found_after_the_run(tmp_path: Path) -> No
     の終わりより後でも snapshot の
     中にあればその足と公開時刻（run が 01-22 12:00Z に終わっても 01-22 19:00Z）。空にしない。"""
     pending, snapshot = _snapshot(tmp_path)
-    observation = Mt5Observation.from_snapshot(snapshot)
-    assert observation is not None
     parts = build_mt5_run_parts(
-        observation=observation,
+        _bar_parts(pending, snapshot),
         compiled=compiled_strategy(),
         execution_series=EXECUTION_SERIES,
         hierarchy=(EXECUTION_SERIES,),
@@ -587,13 +595,10 @@ def test_history_resets_match_the_runtime_reads(
     view = _view(pending, snapshot)
     observation = Mt5Observation.from_snapshot(snapshot)
     assert observation is not None
-    rows = read_resets(
-        _schedules(snapshot)[HOURLY],
-        spec,
-        _bars_of(pending)[HOURLY],
-        observation.no_record[HOURLY],
-        run,
+    times = SeriesReadTimes.of(
+        _schedules(snapshot)[HOURLY], _bars_of(pending)[HOURLY], observation.no_record[HOURLY]
     )
+    rows = read_resets(times, spec, run)
     assert rows
     _assert_rows_match_reads(view, spec, rows, run)
 
@@ -602,8 +607,6 @@ def test_history_resets_cover_duration_window_reads_in_the_run(tmp_path: Path) -
     """D12-112（第 4 巡の指摘）: 経過時間の窓だけで読む系列も表22・run manifest の件数に載る。
     経過時間は本数に換算せず `window_duration` に持つ（D12-127）。"""
     pending, snapshot = _snapshot(tmp_path)
-    observation = Mt5Observation.from_snapshot(snapshot)
-    assert observation is not None
     compiled = compiled_strategy()
     component = compiled.components[0]
     changed_plans = {}
@@ -619,7 +622,7 @@ def test_history_resets_cover_duration_window_reads_in_the_run(tmp_path: Path) -
         components=(replace(component, input_plans=changed_plans), *compiled.components[1:]),
     )
     parts = build_mt5_run_parts(
-        observation=observation,
+        _bar_parts(pending, snapshot),
         compiled=changed,
         execution_series=EXECUTION_SERIES,
         hierarchy=(EXECUTION_SERIES,),
@@ -655,13 +658,10 @@ def test_one_no_record_bar_can_make_two_insufficient_periods(tmp_path: Path) -> 
     assert observation is not None
     spec = ReadWindowSpec(kind=ReadKind.BARS, bars=3, exclude_latest_bars=2)
     run = _span("2026-01-08T06:00:00Z", "2026-01-09T00:00:00Z")
-    rows = read_resets(
-        _schedules(snapshot)[HOURLY],
-        spec,
-        _bars_of(pending)[HOURLY],
-        observation.no_record[HOURLY],
-        run,
+    times = SeriesReadTimes.of(
+        _schedules(snapshot)[HOURLY], _bars_of(pending)[HOURLY], observation.no_record[HOURLY]
     )
+    rows = read_resets(times, spec, run)
     assert [(row.no_record_bar_start, row.insufficient_from, row.ready_at) for row in rows] == [
         (_t("2026-01-08T10:00:00Z"), _t("2026-01-08T11:00:00Z"), _t("2026-01-08T12:00:00Z")),
         (_t("2026-01-08T10:00:00Z"), _t("2026-01-08T13:00:00Z"), _t("2026-01-08T16:00:00Z")),

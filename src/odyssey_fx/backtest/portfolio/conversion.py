@@ -37,7 +37,7 @@ v1.22 案 §19.5、仮置き C4-6）。渡されない run（取引の通貨ペ�
 from __future__ import annotations
 
 import bisect
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import timedelta
 from decimal import Decimal, localcontext
@@ -193,13 +193,16 @@ def _spans(recorded: RecordedMinutes | None) -> RecordedMinuteSpans | None:
     return None if recorded is None else _BarSpans(recorded)
 
 
-def last_minute_index(starts: Sequence[UtcTime], moment: UtcTime) -> int:
-    """記録のある 1 分足の開始（昇順）のうち、終わりが `moment` 以下の最後の足の位置（D06 §19.4）。
+def last_minute_index[MinuteT](
+    minutes: Sequence[MinuteT], moment: UtcTime, start_of: Callable[[MinuteT], UtcTime]
+) -> int:
+    """記録のある 1 分足（開始の昇順）のうち、終わりが `moment` 以下の最後の足の位置（D06 §19.4）。
 
     1 分足の終わりは開始の 1 分後なので、開始が `moment − 1 分` 以下の最後の足。無ければ −1。
     換算の脚の供給（`app.conversion`）と古さとずれの集計の道具が同じ関数で脚の観測を引く。
+    `start_of` は、並びの要素から開始の時刻を取り出す（足の並びも、時刻だけの並びも渡せる）。
     """
-    return bisect.bisect_right(starts, moment - _MINUTE) - 1
+    return bisect.bisect_right(minutes, moment - _MINUTE, key=start_of) - 1
 
 
 def identity_path(at: UtcTime) -> ConversionPath:
