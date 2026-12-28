@@ -71,7 +71,7 @@ from odyssey_fx.evaluation.adapters.review_store import (
     read_review_ledger_file,
     write_review_record,
 )
-from odyssey_fx.evaluation.application.evaluate_run import EvaluateRun, equity_points
+from odyssey_fx.evaluation.application.evaluate_run import EvaluateRun, equity_points_with
 from odyssey_fx.evaluation.application.ports import TrialLedgerReadFailure
 from odyssey_fx.evaluation.domain.adoption_review import (
     ADOPTION_REVIEW_SCHEMA_VERSION,
@@ -404,7 +404,7 @@ def _selection_returns(
     manifest = repository.read_manifest(run_id)
     if not isinstance(manifest, RunManifest):
         return None
-    points = equity_points(repository, run_id)
+    points = equity_points_with(repository, run_id, manifest)
     if isinstance(points, str):
         return None
     ends = trading_day_ends(calendar, manifest.config.run_interval)

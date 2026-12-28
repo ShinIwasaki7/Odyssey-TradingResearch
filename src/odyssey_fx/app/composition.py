@@ -1036,7 +1036,8 @@ class _RunPlan:
     git_dirty: bool
     publication_log: PublicationLog
     #: リポジトリの基点（MT5 経路の run が承認済みの時刻の規則の表の一覧を読む。D06 §18.9 の 3）。
-    repo_root: Path = Path(".")
+    #: 既定は置かない（渡し忘れると、今のディレクトリの別の一覧を黙って読む）。
+    repo_root: Path
     #: 読み取りの面を外から渡す口（`None` なら `inputs` から組み立てる。`ReadSurfaces`）。
     surfaces: ReadSurfaces | None = None
     #: 換算の snapshot の入力一式（決済通貨が口座通貨と違う run だけ。D06 v1.20 案 §19.2）。
@@ -2073,6 +2074,8 @@ class _SearchParts:
     inputs: _PerVariant[SnapshotInputs]
     spec: SymbolSpec
     refs: tuple[SymbolSpecRef, str, tuple[TimeframeRef, ...]]
+    #: リポジトリの基点（単位の run が承認済みの時刻の規則の表の一覧を読む。D06 §18.9 の 3）。
+    repo_root: Path
     #: 組ごとの換算の snapshot の入力一式（決済通貨が口座通貨と違う実験だけ。D06 §19.2）。
     conversion_inputs: _PerVariant[SnapshotInputs] | None = None
 
@@ -2227,6 +2230,7 @@ def _prepare_search(
         inputs=inputs,
         spec=spec,
         refs=refs,
+        repo_root=repo_root,
         conversion_inputs=conversion_inputs,
     )
 
@@ -2419,6 +2423,7 @@ class _SearchRunner:
             git_commit=prepared.git_commit,
             git_dirty=prepared.git_dirty,
             publication_log=self.publication_logs.of(variant),
+            repo_root=self.parts.repo_root,
             conversion_inputs=None
             if self.parts.conversion_inputs is None
             else self.parts.conversion_inputs.of(variant),
@@ -2880,7 +2885,7 @@ class _SearchTask:
     refs: tuple[SymbolSpecRef, str, tuple[TimeframeRef, ...]]
     snapshots_root: Path
     artifacts_root: Path
-    repo_root: Path | None
+    repo_root: Path
     #: スワップの値の版の置き場（子が値の版を読み直す。D34 §5.3）。
     swap_tables_root: Path
 
@@ -2928,6 +2933,7 @@ def _child_parts(work: _VariantWork) -> _SearchParts:
         inputs=_OneVariant(work.variant, inputs),
         spec=task.spec,
         refs=task.refs,
+        repo_root=task.repo_root,
         conversion_inputs=conversion,
     )
 
@@ -2961,7 +2967,8 @@ def _child_use_case(work: _VariantWork, runner: _SearchRunner) -> RunExperiment:
             experiment_name=manifest.experiment_name,
             experiment_version=manifest.experiment_version,
             identity_of=recompute_experiment_id,
-            repo_root=task.repo_root,
+            # 再現は試行台帳を使わないので、順番の再現と同じく保存に基点を渡さない。
+            repo_root=task.repo_root if work.recorded is None else None,
         ),
         runner=runner,
         repository=FileSystemResultRepository(root=task.artifacts_root),
@@ -3819,7 +3826,7 @@ def _reproduce_search(
             refs=parts.refs,
             snapshots_root=snapshots_root,
             artifacts_root=out_root,
-            repo_root=None,
+            repo_root=repo_root,
             swap_tables_root=swap_tables_root,
         )
         held = _HeldParts(parts)

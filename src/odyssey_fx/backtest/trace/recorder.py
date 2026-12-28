@@ -386,9 +386,6 @@ class SubstitutionOwner:
 # --- 平坦化 -----------------------------------------------------------------
 
 
-#: 単一の列へ落とす型（`canonical_str()` を持つ型はこの表を引かずに文字列化する）。
-_SCALAR_TYPES: Final = (Decimal, str, bool, int)
-
 #: 固定小数で書ける長さの上限（符号を含む文字数）。段階2 の値（価格・数量・金額・率）は
 #: いずれも 30 文字に満たない。これを超える大きさは人が読む表記にならないので、黙って
 #: 別の表記へ落とさずに書き出しを失敗させる（D06 §9.1）。
@@ -645,13 +642,7 @@ def _writer(annotation: Any, name: str, kinds: dict[str, str]) -> _ColumnWriter:
     if variants:
         plans = {variant: _build_plan(variant, name, True) for variant in variants}
         _mark(kinds, _union_kinds(plans.values(), name))
-        return lambda columns, value: _write_union(
-            columns,
-            value,
-            name,
-            plans.values(),
-            lambda cls: plans.get(cls) or _build_plan(cls, name, True),
-        )
+        return lambda columns, value: _write_union(columns, value, name, plans)
 
     if typing.get_origin(inner) in (tuple, list, Sequence):
         _mark(kinds, {name: "list"})
@@ -700,20 +691,17 @@ def _union_kinds(variants: Iterable[_ColumnPlan], name: str) -> dict[str, str]:
 
 
 def _write_union(
-    columns: dict[str, object],
-    value: object | None,
-    name: str,
-    variants: Iterable[_ColumnPlan],
-    plan_of: Callable[[type], _ColumnPlan],
+    columns: dict[str, object], value: object | None, name: str, plans: Mapping[type, _ColumnPlan]
 ) -> None:
     """区分タグ付き union の値を列へ書く（その行の変種に無い列は `None`。D06 §9.1 の規則2）。"""
     kind = _join(name, "kind")
     columns[kind] = None
-    for variant in variants:
-        variant.write(columns, None)
+    for plan in plans.values():
+        plan.write(columns, None)
     if value is not None:
-        columns[kind] = _scalar_column(getattr(value, "kind", type(value).__name__))
-        plan_of(type(value)).write(columns, value)
+        cls = type(value)
+        columns[kind] = _scalar_column(getattr(value, "kind", cls.__name__))
+        (plans.get(cls) or _build_plan(cls, name, True)).write(columns, value)
 
 
 def _mark(kinds: dict[str, str], added: Mapping[str, str]) -> None:
@@ -740,7 +728,7 @@ def _is_nested_record(annotation: Any) -> bool:
         isinstance(annotation, type)
         and is_dataclass(annotation)
         and not hasattr(annotation, "canonical_str")
-        and not issubclass(annotation, (*_SCALAR_TYPES, Enum, Price, PriceOffset, Quantity))
+        and not issubclass(annotation, (Price, PriceOffset, Quantity))
     )
 
 
@@ -770,13 +758,7 @@ def flatten_union(row: object, variants: Sequence[type]) -> dict[str, object]:
     全変種のフィールドの和集合とし、その行の変種に無い列は `None` にする（表5）。
     """
     columns: dict[str, object] = {}
-    _write_union(
-        columns,
-        row,
-        "",
-        [_plan(variant, variant=True) for variant in variants],
-        lambda cls: _plan(cls, variant=True),
-    )
+    _write_union(columns, row, "", {cls: _plan(cls, variant=True) for cls in variants})
     return columns
 
 

@@ -423,12 +423,11 @@ class TrialLedgerStop(Exception):
 class _SpreadTableUse:
     """run 1 本が幅の表で幅を付けた約定の件数と、表の版（結末記録の印の材料。D65 §3.2 の 6）。
 
-    件数は run の結果、表の版は run manifest の設定から取る。`version_id` は、run manifest が
-    読めなければ `None`（件数だけを足す）。
+    件数は run の結果、表の版は run に渡した設定から取る（書いたファイルが読めなくても残る）。
     """
 
     fill_count: int
-    version_id: str | None
+    version_id: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -1560,6 +1559,7 @@ class RunExperiment:
                 f" {unit.phase.value} trial {unit.trial_index}) cannot be reused any more:"
                 f" {checked} (D09 §10.5)"
             )
+        config = trial.run_config(unit)
         if checked is not None:
             result = checked.result
             read: RunManifest | ManifestReadFailure = checked.manifest
@@ -1568,7 +1568,7 @@ class RunExperiment:
             compiled = trial.compiled
             if compiled is None:  # pragma: no cover - コンパイル拒否の試行は単位を持たない
                 raise KernelValueError("a trial rejected by the compiler has no unit to run")
-            result = self._runner.run(trial.run_config(unit), compiled)
+            result = self._runner.run(config, compiled)
             if not isinstance(result, BacktestResult):
                 raise KernelValueError("BacktestRunner.run must return a BacktestResult")
             read = self._repository.read_manifest(result.run_id)
@@ -1593,7 +1593,7 @@ class RunExperiment:
         )
         self._store.write_trial_run(record)
         return _UnitResult(
-            record=record, metrics=evaluated.metrics, spread=_spread_table_use(result, read)
+            record=record, metrics=evaluated.metrics, spread=_spread_table_use(result, config)
         )
 
     def _evaluate_unit(
@@ -1849,9 +1849,8 @@ class RunExperiment:
             ),
             verdict=verdict,
         )
-        return row, _UnitResult(
-            record=rerun_record, metrics=evaluated.metrics, spread=_spread_table_use(result, read)
-        )
+        # 再現は結末記録を書かないので、幅の表の件数は持ち回らない。
+        return row, _UnitResult(record=rerun_record, metrics=evaluated.metrics, spread=None)
 
     def _reproduce_path(
         self,
@@ -1890,7 +1889,9 @@ class RunExperiment:
             start = record.segment_starts.get(segment.segment_index)
             saved = record.segment_ends.get(segment.segment_index)
             row = concluded.get(segment.segment_index)
-            result, _, evaluated = rerun(plan.config, compiled, plan.expected_run_id)
+            result, read, evaluated = rerun(plan.config, compiled, plan.expected_run_id)
+            # 区間は run manifest を使わない。1 本ごとに大きいので、次の区間まで持ち越さない。
+            del read
             summaries = result.summaries
             settled: Money | None = None
             if summaries is not None and evaluated.status is EvaluationStatus.COMPLETED:
@@ -2080,6 +2081,7 @@ class RunExperiment:
                             " move the evaluation directory away (D07 §19.6, D09 §10.5)"
                         ),
                     )
+                del checked  # 確かめるだけ。読んだ物は大きいので、次の単位まで持ち越さない。
         return None
 
     def _inspect_existing(
@@ -2447,17 +2449,10 @@ def _hex(value: object) -> str | None:
     return str(value)
 
 
-def _spread_table_use(
-    result: BacktestResult, read: RunManifest | ManifestReadFailure
-) -> _SpreadTableUse | None:
+def _spread_table_use(result: BacktestResult, config: RunConfig) -> _SpreadTableUse | None:
     """幅の表を使った run（件数を持つ run）の、結末記録の印の材料。固定の幅の run は `None`。"""
-    if result.spread_table_fill_count is None:
-        return None
-    ref = read.config.spread_table_ref if isinstance(read, RunManifest) else None
-    return _SpreadTableUse(
-        fill_count=result.spread_table_fill_count,
-        version_id=None if ref is None else ref.version_id,
-    )
+    count, ref = result.spread_table_fill_count, config.spread_table_ref
+    return None if count is None or ref is None else _SpreadTableUse(count, ref.version_id)
 
 
 def _search_spread_mark(uses: Sequence[_SpreadTableUse]) -> SpreadTableMark | None:
@@ -2468,7 +2463,7 @@ def _search_spread_mark(uses: Sequence[_SpreadTableUse]) -> SpreadTableMark | No
     共有する単位の分も 1 つずつ数える。表を使った run が無ければ `None`（固定の幅の版の結末記録は
     変えない）。材料は 1 本終わるたびに持ち回った値で、ファイルは読まない（D65 §3.2 の 6）。
     """
-    versions = {use.version_id for use in uses if use.version_id is not None}
+    versions = {use.version_id for use in uses}
     if not versions:
         return None
     if len(versions) != 1:

@@ -22,9 +22,6 @@
 
 期待値の取り直しの決まりは `test_artifact_tree_identity_guard.py` と同じ。
 
-**今のディレクトリ**: 探索のバックテストは、時刻の規則の承認済みの一覧を `--repo-root` ではなく
-今のディレクトリの下から読む（`_RunPlan.repo_root` の既定）。だから作業場へ移ってから走らせる。
-
 人工データだけを使う（実価格・成績は読まない。値の中身は比べず、ダイジェストと行数だけを見る）。
 """
 
@@ -97,7 +94,6 @@ def fixed(tmp_path_factory: pytest.TempPathFactory) -> Iterator[pytest.MonkeyPat
 def searched(fixed: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory) -> _Searched:
     root = tmp_path_factory.mktemp("guard-search")
     workspace = scenes.build_search(root)
-    fixed.chdir(workspace.repo)
     out, serial = root / "out", root / "serial"
     scenes.run_command(workspace.run_argv(out, "serial"))
     # 並列の実行を同じ置き場で走らせるために移す（保存物に置き場の違いを出さない）。

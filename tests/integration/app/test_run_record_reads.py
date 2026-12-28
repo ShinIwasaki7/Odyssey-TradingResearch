@@ -11,7 +11,9 @@ T02 の人工の作業場に、人工の幅の表の版を書く第 7 版の形�
    経路の区間の run の件数は入らない（D50 の実装 PR 4 の仮置き 15）。固定の幅の版は印を持たない。
 2. 版の終わりに、単位の結果のファイルが壊れていても件数は減らない（前の算法は黙って少なく数えた）。
 3. 記録票（`read_manifest`）と結果（`read_result`）を読む回数の上限。単一の実験と、探索の実験の
-   単位ごと。回数が増える変更はここで落ちる。
+   単位ごとと、再現。回数が増える変更はここで落ちる。
+4. 読んだ記録票を、次の run まで持ち越さないこと。本物の記録票は 1 本ごとに大きく、溜めると再現と
+   走らせ直しのメモリが足りなくなる。
 
 T02 の人工データは 2015 年なので、幅の表が覆う期間の検査だけを外す（`_covered`。並列の子にも同じ
 差し替えを当てる）。**人工データだけ**: 表の値・スワップの値・価格はすべて作り話で、成績の値は
@@ -20,6 +22,7 @@ T02 の人工データは 2015 年なので、幅の表が覆う期間の検査�
 
 from __future__ import annotations
 
+import gc
 import hashlib
 import io
 import json
@@ -28,7 +31,7 @@ import shutil
 from collections import Counter
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import redirect_stderr, redirect_stdout
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Final
 
@@ -47,9 +50,11 @@ from odyssey_fx.evaluation.adapters.fs_store import (
     read_path_records,
     read_unit_records,
 )
+from odyssey_fx.evaluation.application import run_experiment
 from odyssey_fx.evaluation.application.run_experiment import VariantRun
+from odyssey_fx.evaluation.domain import search
 from odyssey_fx.evaluation.domain.experiment import SpreadTableMark
-from odyssey_fx.evaluation.domain.search import TrialPhase, TrialRunRecord
+from odyssey_fx.evaluation.domain.search import FoldSelection, TrialPhase, TrialRunRecord
 from odyssey_fx.evaluation.domain.variant import VARIANTS
 from odyssey_fx.marketdata.domain import spread_table
 from tests.fixtures.evaluation.research_policies import (
@@ -412,3 +417,74 @@ def test_a_single_experiment_reads_its_manifest_once_and_the_report_once(
     assert {run_id.hex: count for run_id, count in reads.manifests.items()} == {
         outcome["run_id"]: 2
     }
+
+
+# --- 4: 記録票を持ち越さない ----------------------------------------------------------------------
+
+
+def _alive_manifests() -> int:
+    """いまメモリにある、読んだ記録票の数。"""
+    gc.collect()
+    return sum(type(item) is RunManifest for item in gc.get_objects())
+
+
+def test_a_reproduction_and_a_rerun_keep_no_manifest_of_an_earlier_run(
+    bench: _Bench, reads: _Reads, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """再現は記録票を 1 本につき 1 回だけ読み、次の run を始める時には 1 つも残っていない。
+
+    選定の区間だけは、日次の収益率の 1 回が加わる。走らせる前の全単位の確かめも、読んだ記録票を
+    次の単位へ持ち越さない。
+
+    選んだ試行を fold ごとに変えて、経路の区間を組ごとに 2 本にする（区間が 1 本だと、前の区間の
+    記録票が残っていても見えない）。
+    """
+    select = search.select_trial
+
+    def alternating(fold_index: int, *rest: Any) -> FoldSelection:
+        return replace(select(fold_index, *rest), selected_trial_index=fold_index % 2)
+
+    for module in (run_experiment, search):  # 選ぶ側と、選定記録を作り直して確かめる側
+        monkeypatch.setattr(module, "select_trial", alternating)
+    experiment = bench.table_experiment
+    out = bench.root / "out-two-segments"
+    bench.run(experiment, out, "--variant-mode", "serial")
+    segments = _segment_run_ids(out, experiment)
+    assert len(segments) == 2 * len(VARIANTS)
+
+    before = _alive_manifests()
+    alive: list[int] = []
+    run = composition._SearchRunner.run
+
+    def counted(self: Any, *args: Any) -> BacktestResult:
+        alive.append(_alive_manifests() - before)
+        return run(self, *args)
+
+    monkeypatch.setattr(composition._SearchRunner, "run", counted)
+    reads.manifests.clear()
+    reads.results.clear()
+    argv = ["experiment", "reproduce", "--experiment-dir", str(_directory(out, experiment))]
+    argv += ["--snapshots", str(bench.setup.snapshots), "--out", str(bench.root / "out-again")]
+    argv += ["--repo-root", str(bench.setup.repo), "--variant-mode", "serial"]
+    shown = io.StringIO()
+    with redirect_stdout(shown), redirect_stderr(shown):
+        code = main(argv)
+    assert code == 0, shown.getvalue()
+    assert alive and set(alive) == {0}
+    records = _unit_records(out, experiment)
+    trains = sum(record.unit.phase is TrialPhase.TRAIN for record in records)
+    assert sum(reads.manifests.values()) <= len(records) + len(segments) + trains
+    assert not reads.results
+
+    # 同じ版の再実行の、走らせる前の全単位の確かめ: 前の単位の記録票は、次を読む時には無い。
+    read_manifest = FileSystemResultRepository.read_manifest
+    held: list[int] = []
+
+    def watched(self: FileSystemResultRepository, run_id: RunId) -> object:
+        held.append(_alive_manifests() - before)
+        return read_manifest(self, run_id)
+
+    monkeypatch.setattr(FileSystemResultRepository, "read_manifest", watched)
+    bench.run(experiment, out, "--variant-mode", "serial")
+    checked = len({record.run_id for record in records})
+    assert set(held[:checked]) == {0}
