@@ -26,12 +26,12 @@
           changed.push(k + " を変える" + (how ? "（" + how + "）" : ""));
         }
       });
-      lines.push("軽い確認: " + (changed.length ? changed.join("、") + "、残りはこのまま" : "すべてこのまま"));
+      lines.push("__LIGHT__: " + (changed.length ? changed.join("、") + "、残りはこのまま" : "すべてこのまま"));
     }
     var all = val("all-note");
     if (all) { lines.push("全体へのコメント: " + all); }
     var n = CFG.heavy.length;
-    prog.textContent = n === 0 ? "軽い確認だけです" : (done === n ? "重い " + n + " 件をすべて選びました" : "重い " + n + " 件中 " + done + " 件 選択済み");
+    prog.textContent = n === 0 ? "__LIGHT__だけです" : (done === n ? "__HEAVY__ " + n + " 件をすべて選びました" : "__HEAVY__ " + n + " 件中 " + done + " 件 選択済み");
     return lines.join("\n");
   }
   function refresh() { out.textContent = build(); note.textContent = ""; }
