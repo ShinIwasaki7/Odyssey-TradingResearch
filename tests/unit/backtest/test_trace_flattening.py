@@ -77,10 +77,6 @@ from tests.fixtures.synthetic.market import USDJPY, series
 # --- 前の書き方の写し ---------------------------------------------------------
 
 
-#: 型の注釈（前の書き方の写しが、値ごとに引く）。
-_hints: Final[Callable[[type], Mapping[str, Any]]] = cache(typing.get_type_hints)
-
-
 class _Before:
     """行ごと・値ごとに型を調べ直していた、前の書き方（2026-12-28 の main の写し）。
 
@@ -161,14 +157,14 @@ class _Before:
             columns: dict[str, object] = {join(name, "kind"): None}
             mark(join(name, "kind"), "string")
             for variant in variants:
-                for field_name, hint in _hints(variant).items():
+                for field_name, hint in recorder._hints(variant).items():
                     if field_name != "kind":
                         columns.update(cls._expand(hint, None, join(name, field_name), kinds))
             if value is not None:
                 columns[join(name, "kind")] = cls._scalar(
                     getattr(value, "kind", type(value).__name__)
                 )
-                for field_name, hint in _hints(type(value)).items():
+                for field_name, hint in recorder._hints(type(value)).items():
                     if field_name != "kind":
                         child = getattr(value, field_name)
                         columns.update(cls._expand(hint, child, join(name, field_name), kinds))
@@ -206,7 +202,7 @@ class _Before:
 
         if isinstance(inner, type) and is_dataclass(inner) and not cls._is_scalar_record(inner):
             columns = {}
-            for field_name, hint in _hints(inner).items():
+            for field_name, hint in recorder._hints(inner).items():
                 child = None if value is None else getattr(value, field_name)
                 columns.update(cls._expand(hint, child, join(name, field_name), kinds))
             return columns
@@ -229,7 +225,7 @@ class _Before:
     @classmethod
     def flatten(cls, row: object) -> dict[str, object]:
         columns: dict[str, object] = {}
-        for field_name, hint in _hints(type(row)).items():
+        for field_name, hint in recorder._hints(type(row)).items():
             columns.update(cls._expand(hint, getattr(row, field_name), field_name))
         return columns
 
@@ -243,18 +239,18 @@ class _Before:
         if row.variants:
             columns = {"kind": None}
             for variant in row.variants:
-                for field_name, hint in _hints(variant).items():
+                for field_name, hint in recorder._hints(variant).items():
                     if field_name != "kind":
                         columns.update(cls._expand(hint, None, field_name))
             columns["kind"] = cls._scalar(getattr(row.primary, "kind", type(row.primary).__name__))
-            for field_name, hint in _hints(type(row.primary)).items():
+            for field_name, hint in recorder._hints(type(row.primary)).items():
                 if field_name != "kind":
                     child = getattr(row.primary, field_name)
                     columns.update(cls._expand(hint, child, field_name))
             return columns
         columns = cls.flatten(row.primary)
         for prefix, part_type, value in row.parts:
-            for field_name, hint in _hints(part_type).items():
+            for field_name, hint in recorder._hints(part_type).items():
                 child = None if value is None else getattr(value, field_name)
                 columns.update(cls._expand(hint, child, recorder._join(prefix, field_name)))
         return columns
@@ -271,12 +267,12 @@ class _Before:
         if variants:
             columns["kind"] = None
             for variant in variants:
-                for field_name, hint in _hints(variant).items():
+                for field_name, hint in recorder._hints(variant).items():
                     if field_name != "kind":
                         columns.update(cls._expand(hint, None, field_name))
             return tuple(columns)
         for prefix, part_type in (("", row_type), *secondaries):
-            for field_name, hint in _hints(part_type).items():
+            for field_name, hint in recorder._hints(part_type).items():
                 columns.update(cls._expand(hint, None, recorder._join(prefix, field_name)))
         return tuple(columns)
 
@@ -286,7 +282,7 @@ class _Before:
     ) -> dict[str, str]:
         kinds: dict[str, str] = {}
         for prefix, part_type in (("", row_type), *secondaries):
-            for field_name, hint in _hints(part_type).items():
+            for field_name, hint in recorder._hints(part_type).items():
                 cls._expand(hint, None, recorder._join(prefix, field_name), kinds)
         names = cls.column_names(row_type, secondaries=secondaries)
         return {name: kinds.get(name, "string") for name in names}
@@ -688,6 +684,7 @@ def test_the_list_columns_are_not_shared_between_rows() -> None:
 def test_what_is_remembered_is_bounded_by_the_types() -> None:
     """覚えるのは型ごとの決まりだけで、行の数では増えない（D65 第3.5節）。"""
     remembered = (
+        recorder._RESOLVED_HINTS,
         recorder._TEXT_RULES,
         recorder._COLUMN_RULES,
         recorder._COLUMN_PLANS,

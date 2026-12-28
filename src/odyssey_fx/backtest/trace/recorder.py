@@ -419,8 +419,29 @@ def _variants(annotation: Any) -> tuple[type, ...]:
     return ()
 
 
-#: 型ごとに決めた正規化エンコードの規則（`_text` の覚え書き。型ごとに1つなので、数は型の数で
-#: 頭打ちになる。D65 第3.5節）。
+#: 型ごとに解決した注釈（`_hints` の覚え書き）。
+_RESOLVED_HINTS: dict[type, Mapping[str, Any]] = {}
+
+
+def _hints(cls: type) -> Mapping[str, Any]:
+    """型の注釈を解決した結果（型ごとに 1 回だけ求める。D26 §2.1 の 2）。
+
+    判断履歴の表の各行で同じ型を調べ直すと、`typing.get_type_hints` が文字列の注釈を毎回
+    評価し直す。型の定義は実行中に変わらないので、答えは毎回同じである。
+
+    働きは `functools.cache` と同じで、型を鍵にした辞書で書いている（`functools.cache` の型の
+    定義では、`type(value)` を渡す呼び出しが mypy の検査を通らないため）。覚えた辞書を呼び出し側が
+    書き換えられないよう、読み取り専用の写しで返す。解決できない注釈の例外は覚えず、毎回送出する。
+    """
+    cached = _RESOLVED_HINTS.get(cls)
+    if cached is None:
+        cached = types.MappingProxyType(typing.get_type_hints(cls))
+        _RESOLVED_HINTS[cls] = cached
+    return cached
+
+
+#: 型ごとに決めた正規化エンコードの規則（`_text` の覚え書き。`_RESOLVED_HINTS` と同じ扱いで、
+#: 型ごとに1つなので数は型の数で頭打ちになる。D65 第3.5節）。
 _TEXT_RULES: dict[type, Callable[[Any], str]] = {}
 
 
@@ -589,14 +610,14 @@ def _build_plan(cls: type, prefix: str, variant: bool) -> _ColumnPlan:
     kinds: dict[str, str] = {}
     writers = tuple(
         (field_name, _writer(hint, _join(prefix, field_name), kinds))
-        for field_name, hint in typing.get_type_hints(cls).items()
+        for field_name, hint in _hints(cls).items()
         if not (variant and field_name == "kind")
     )
     return _ColumnPlan(types.MappingProxyType(kinds), writers)
 
 
 #: 行の型ごとに決めた列の手順と、その手順を作ったときの接頭辞・変種かどうか（`_plan` の覚え書き。
-#: `_TEXT_RULES` と同じ扱い）。
+#: `_RESOLVED_HINTS` と同じ扱いで、型ごとに1つなので数は型の数で頭打ちになる。D65 第3.5節）。
 _COLUMN_PLANS: dict[type, tuple[str, bool, _ColumnPlan]] = {}
 
 
