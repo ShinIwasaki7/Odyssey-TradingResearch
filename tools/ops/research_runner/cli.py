@@ -68,6 +68,7 @@ from tools.ops.research_runner.compute import (
 from tools.ops.research_runner.figure_store import FigureStore, reset_figure
 from tools.ops.research_runner.final_copy import S3Downloader, final_reader
 from tools.ops.research_runner.gate import LocalGate
+from tools.ops.research_runner.pending import default_pending_file
 from tools.ops.research_runner.runner import CloudPorts, Paths, Ports, Runner
 from tools.ops.research_runner.runs import WrapperProcess
 from tools.ops.research_runner.state import FAILURE_KINDS, StateStore
@@ -180,7 +181,12 @@ def origin_settings(
 
 
 def build_runner(repo: Path, exec_worktree: Path, snapshots: Path) -> Runner:
-    paths = Paths(repo=repo, exec_worktree=exec_worktree, snapshots=snapshots)
+    paths = Paths(
+        repo=repo,
+        exec_worktree=exec_worktree,
+        snapshots=snapshots,
+        pending_file=default_pending_file(),
+    )
     git = LocalGit(repo, exec_worktree)
     clock = SystemClock()
     procs = LocalProcesses()

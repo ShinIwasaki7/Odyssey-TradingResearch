@@ -35,6 +35,9 @@ EVENT_KINDS: Final = frozenset(
         "review_advance",
         "review_not",
         "review_deferred",
+        # 最終検証の起動の直前の、判定待ちの控えの確かめに通った（カードの識別子と版だけ。控えの
+        # 中身は書かない。件数に数えない。D25 §6.5 の 2026-12-28 の注記）。
+        "pending_judgment_clear",
         "stop_new",
         # main の実行の見張り（D33 第14.9節）: 止まり `MAIN_CI_FAILED` が外れた・待ちに入った。
         "main_ci_released",

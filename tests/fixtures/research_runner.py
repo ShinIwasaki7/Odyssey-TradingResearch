@@ -982,7 +982,13 @@ class Rig:
             repo=self.world.repo,
             exec_worktree=self.world.exec_dir,
             snapshots=self.world.repo / "data" / "snapshots",
+            pending_file=self.pending_file,
         )
+
+    @property
+    def pending_file(self) -> Path:
+        """人工の判定待ちの控え（本物の `~/odyssey_d50_seen/` は読まない）。"""
+        return self.world.repo.parent / "seen" / "pending_judgments.md"
 
     def runner(self) -> Runner:
         ports = Ports(
@@ -1022,7 +1028,7 @@ def make_rig(root: Path) -> Rig:
     clock = FakeClock()
     world = World(root, clock)
     procs = FakeProcs(world)
-    return Rig(
+    rig = Rig(
         world=world,
         clock=clock,
         procs=procs,
@@ -1033,6 +1039,10 @@ def make_rig(root: Path) -> Rig:
         gate=FakeGate(),
         github=FakeGitHub(world),
     )
+    # 行の無い控えを先に置く（D50 §5.5。無いことは異常で、最終検証が始まらない）。
+    rig.pending_file.parent.mkdir(parents=True, exist_ok=True)
+    rig.pending_file.touch()
+    return rig
 
 
 # --- 回復・ディスク・merge の試験が共有する補助（D35 の PR 2-3） ---------------------------------

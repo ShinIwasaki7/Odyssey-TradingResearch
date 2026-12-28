@@ -255,6 +255,7 @@ from tools.ops.research_runner.main_ci import (
     read_runs,
     record_of,
 )
+from tools.ops.research_runner.pending import pending_problems
 from tools.ops.research_runner.placement import (
     REASON_AWS_LANE_BUSY,
     REASON_FIXED,
@@ -586,6 +587,9 @@ class Paths:
     repo: Path
     exec_worktree: Path
     snapshots: Path
+    #: 封印の閲覧の判定待ちの控え（最終検証の起動の直前に確かめる。`pending`）。渡し忘れ（`None`）は
+    #: 「確かめられない」として止める。
+    pending_file: Path | None = None
 
     @property
     def runner_dir(self) -> Path:
@@ -2230,7 +2234,7 @@ class Runner:
             card.procs.pop("fix", None)
             card.main_wait_since = None
             if (
-                identifier == "MAIN_CHECKOUT_NOT_READY"
+                identifier in {"MAIN_CHECKOUT_NOT_READY", "PENDING_JUDGMENT_NOT_CLEAR"}
                 and not card.checks.get("final_merged")
                 and card.procs.get("final") is None
                 and "final" not in card.reservations
@@ -7213,6 +7217,9 @@ class Runner:
             card.reservations.remove("final")
             self._stop_card(ctx, card, "REVIEW_NEEDS_DECLARATION", "最終検証も申告を求める")
             return
+        # 封印のデータの写しを取ってくる前に確かめる（Mac のカードは、この後すぐ起動する）。
+        if not self._pending_judgments_clear(ctx, card):
+            return
         _, execution = self._execution(card)
         experiment_dir = self.paths.version_dir(card.experiment, card.version)
         if self._aws(card):
@@ -7222,6 +7229,9 @@ class Runner:
             if opened is None:
                 return
             experiment_dir = opened
+            # 写しを取ってくるのに時間がかかるので、起動の直前にもう一度確かめる。
+            if not self._pending_judgments_clear(ctx, card, copied=True):
+                return
         command = [
             *self.ports.odyssey,
             "experiment",
@@ -7239,6 +7249,14 @@ class Runner:
             "--by",
             RUNNER_BY,
         ]
+        # 起動の前に、控えの確かめに通ったことを残す（後で違反と分かったときの跡）。封印の写しを
+        # 取ってくるのに時間がかかるので、時刻は歩の始まり（`ctx.now`）でなく、確かめた時。
+        self.events.add(
+            self.ports.clock.now(),
+            "pending_judgment_clear",
+            card=card.card_id,
+            version=card.version,
+        )
         card.reservations.remove("final")
         self._spawn(
             ctx,
@@ -7250,15 +7268,39 @@ class Runner:
             marks=self._disk_marks(card, "final"),
         )
         if self._aws(card) and "final" not in card.procs:
-            # 起動しなかった（許可の一覧の外。`COST_RISK`）: 取ってきた写しをすぐ消す。
-            # 消せなければ控えを残し、次の 1 歩の片づけ（`_sweep_final_copies`）がやり直す。
-            try:
-                discard_copy(self._final_copy_record(card.card_id), self._final_work_parent())
-            except ToolFailure as exc:
-                self._note_diagnosis(ctx, card, exc)
-                ctx.notes.append(
-                    f"{card.card_id}: 起動しなかった最終検証の写しを消せない（次の 1 歩）: {exc}"
-                )
+            # 起動しなかった（許可の一覧の外。`COST_RISK`）
+            self._discard_unlaunched_copy(ctx, card)
+
+    def _pending_judgments_clear(
+        self, ctx: _Context, card: CardState, *, copied: bool = False
+    ) -> bool:
+        """封印の閲覧の判定待ちの控えに、最終検証を止める物が無いか（D25 §6.5 の 2026-12-28 の注記、
+        D50 §5.5）。止まる状態がある・控えが無い・読めないなら、予約を外してカードを止めて問う。
+
+        やり直しや待ちはしない（自動では外れない）。人間の答え「確かめをやり直す」の後も、起動の
+        たびにここを通る。`copied` は封印の写しを取ってきた後の確かめで、問いを書けなくても写しが
+        残らないよう、問う前に消す。"""
+        problems = pending_problems(self.paths.pending_file)
+        if not problems:
+            return True
+        if copied:
+            self._discard_unlaunched_copy(ctx, card)
+        card.reservations.remove("final")
+        self._stop_card(
+            ctx, card, "PENDING_JUDGMENT_NOT_CLEAR", "／".join(problems), appendix=problems
+        )
+        return False
+
+    def _discard_unlaunched_copy(self, ctx: _Context, card: CardState) -> None:
+        """起動しなかった最終検証の、取ってきた写しをすぐ消す。消せなければ控えを残し、次の 1 歩の
+        片づけ（`_sweep_final_copies`）がやり直す。"""
+        try:
+            discard_copy(self._final_copy_record(card.card_id), self._final_work_parent())
+        except ToolFailure as exc:
+            self._note_diagnosis(ctx, card, exc)
+            ctx.notes.append(
+                f"{card.card_id}: 起動しなかった最終検証の写しを消せない（次の 1 歩）: {exc}"
+            )
 
     def _launch_reproduce(self, ctx: _Context, card: CardState, slots: int, mode: str) -> None:
         """元の実験の再現。探索の run と同じく、空きが 2 つなら並列、1 つなら順番を要求する
