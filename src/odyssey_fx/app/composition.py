@@ -247,7 +247,6 @@ from odyssey_fx.marketdata.application.refill_plan import (
     load_raw_bars,
 )
 from odyssey_fx.marketdata.application.snapshot_access import (
-    PartitionedBars,
     ReadableSnapshot,
     VerifiedPartitionBars,
     readable_surface,
@@ -854,10 +853,6 @@ class SnapshotInputs:
     _verified: VerifiedPartitionBars | None = field(
         default=None, init=False, repr=False, compare=False
     )
-
-    def bars_of(self, series: SeriesId) -> tuple[Bar, ...]:
-        """許可された partition にあるその系列の足（無ければ空）。"""
-        return PartitionedBars(self.partition_bars, self.allowed_partitions).bars_or_empty(series)
 
     def verified_bars(self, label: str) -> VerifiedPartitionBars:
         """読み取りの関門を通した足の写し（D03 §3.7.1・§6.1）。
@@ -1507,9 +1502,9 @@ def _run_use_case(
         history_resets=() if mt5_parts is None else mt5_parts.history_resets,
         conversion=_conversion_supply(plan, surfaces),
         swap_table=plan.swap_table if final is None else final.swap_table,
-        # 最終検証の run の表の扱いは、最終検証の扱いの答えの後に決める（D50 の PR 3 の確認ページの
-        # 問い 3）。
-        spread_table=plan.spread_table if final is None else None,
+        # 最終検証の計画は表を持たない（表を使う候補は、`app.final_run` が封印を開く前に止める。
+        # D50 の PR 3 の確認ページの問い 3）。
+        spread_table=plan.spread_table,
     )
 
 

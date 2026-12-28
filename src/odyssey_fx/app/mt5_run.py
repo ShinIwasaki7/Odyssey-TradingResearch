@@ -154,8 +154,11 @@ def publication_rows(
         if not (run_interval.start <= event.at <= run_interval.end):
             continue
         bar = bars.get(event.bar_key)
-        if bar is None:  # pragma: no cover - 公開は実在する足からだけ出る
-            continue
+        if bar is None:
+            # 公開は実在する足からだけ出る。無ければ、渡した足の切り出しがフィードと食い違っている。
+            raise MarketDataValueError(
+                f"the feed publishes a bar that was not handed over: {event.bar_key} (D06 §18.10)"
+            )
         coverage = bar.coverage
         rows.append(
             PublicationRow(

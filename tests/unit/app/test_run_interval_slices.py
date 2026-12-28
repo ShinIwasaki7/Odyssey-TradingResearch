@@ -7,8 +7,11 @@
 入力には、切り出しの端で食い違いやすい形を混ぜる。
 
 - 週末をまたぐ。足が欠ける（1 本・続けて何本も）。最初の観測が足の始まりより遅い。
-- 公開が遅れる: 系列の全部・1 本だけ何日も・記録がある足と無い足の混ざり・通常の公開予定の遅れ。
+- 公開が遅れる: 系列の全部・1 本だけ何日も・記録がある足と無い足の混ざり・通常の公開予定の遅れ
+  （公開記録の遅れと重なるときも）。
 - run の区間の端が、足の始まり・終わり・公開の時刻とちょうど同じ・足の途中・週末の中。
+
+答えが同じだけでは、全件の走査へ戻っても気づけない。だから、短い区間で足を読む回数も数える。
 """
 
 from __future__ import annotations
@@ -41,6 +44,7 @@ from odyssey_fx.marketdata.application.publication import (
 from odyssey_fx.marketdata.application.snapshot_access import VerifiedPartitionBars
 from odyssey_fx.marketdata.domain.access import AccessClass
 from odyssey_fx.marketdata.domain.bar import Bar, BarCoverage, BarKey
+from odyssey_fx.marketdata.domain.errors import MarketDataValueError
 from odyssey_fx.marketdata.domain.integrity import IntegrityReport
 from odyssey_fx.marketdata.domain.publication_log import PublicationLog, PublicationRecord
 from odyssey_fx.marketdata.domain.schedule import SeriesSchedule
@@ -50,6 +54,7 @@ from odyssey_fx.marketdata.domain.time_rule import TimeRuleTableRef, TimeRuleVar
 from tests.fixtures.backtest.conversion import CONVERSION_SNAPSHOT, minute_series
 from tests.fixtures.mt5 import market as m5
 from tests.fixtures.synthetic import market, snapshots
+from tests.fixtures.synthetic.counted import CountedBars
 
 CALENDAR: Final = market.calendar()
 TICK: Final = timedelta(microseconds=1)
@@ -91,14 +96,18 @@ def _bars(rng: random.Random, timeframe_id: str) -> tuple[Bar, ...]:
     return tuple(made)
 
 
-def _log(rng: random.Random, bars_of: Mapping[SeriesId, tuple[Bar, ...]]) -> PublicationLog | None:
-    """公開記録（無い・空・一部の足だけ・全部の足）。遅れは 0 から数日まで。"""
+def _log(
+    rng: random.Random,
+    bars_of: Mapping[SeriesId, tuple[Bar, ...]],
+    schedules: Mapping[SeriesId, SeriesSchedule],
+) -> PublicationLog | None:
+    """公開記録（無い・空・一部の足だけ・全部の足）。予定の公開からの遅れは 0 から数日まで。"""
     share = rng.choice((None, 0.0, 0.05, 0.5, 1.0))
     if share is None:
         return None
     records: list[PublicationRecord] = []
     for series, bars in bars_of.items():
-        scheduled = _schedules(timedelta(0))[series].scheduled_at
+        scheduled = schedules[series].scheduled_at
         common = rng.choice((timedelta(0), timedelta(minutes=2), timedelta(hours=3)))
         for bar in bars:
             if rng.random() < share:
@@ -200,9 +209,11 @@ def test_the_feed_and_its_rows_equal_the_full_walk(seed: int) -> None:
     by_key = {bar.key: bar for bars in bars_of.values() for bar in bars}
     earliest = max(bars[0].bar_start for bars in bars_of.values())
     latest = min(bars[-1].bar_end for bars in bars_of.values())
-    late = sliced_away = runs = 0
+    late = late_twice = sliced_away = runs = 0
     while runs < 15:
-        log = _log(rng, bars_of)
+        delay = rng.choice((timedelta(0), timedelta(minutes=7), timedelta(hours=1)))
+        schedules = _schedules(delay)
+        log = _log(rng, bars_of, schedules)
         published = {} if log is None else {item.bar_key: item.available_at for item in log.records}
         ends = sorted((_edge(rng, bars_of, published), _edge(rng, bars_of, published)))
         # 両端がデータの端にちょうど合う区間も混ぜる。
@@ -212,9 +223,6 @@ def test_the_feed_and_its_rows_equal_the_full_walk(seed: int) -> None:
             continue
         runs += 1
         run = Interval(start=start, end=end)
-        # 公開記録の時刻は予定より前にならないので、通常の遅れは記録の無い run にだけ当てる。
-        delay = rng.choice((timedelta(0), timedelta(minutes=7))) if log is None else timedelta(0)
-        schedules = _schedules(delay)
         internal = frozenset(rng.sample(sorted(bars_of, key=str), rng.choice((0, 0, 1))))
         expected = _full_walk(bars_of, schedules, run, published, internal)
         feed = build_feed(
@@ -236,10 +244,51 @@ def test_the_feed_and_its_rows_equal_the_full_walk(seed: int) -> None:
         in_reach = {bar.key: bar for bars in sliced.values() for bar in bars}
         rows = publication_rows(feed, by_key, schedules, run)
         assert publication_rows(feed, in_reach, schedules, run) == rows
-        late += sum(row.available_at > row.scheduled_at and row.bar_end < start for row in rows)
+        before = [
+            row for row in rows if row.bar_end < start and row.available_at > row.scheduled_at
+        ]
+        late += len(before)
+        late_twice += len(before) if delay else 0
         sliced_away += len(by_key) - len(in_reach)
-    # 区間の前に終わって中で公開される足と、切り出しで外した足が、どちらも入力に出ていること。
-    assert late > 0 and sliced_away > 0
+    # 区間の前に終わって中で公開される足（通常の遅れと公開記録の遅れが重なる物も）と、切り出しで
+    # 外した足が、どれも入力に出ていること。
+    assert late > 0 and late_twice > 0 and sliced_away > 0
+
+
+def test_a_recorded_delay_on_top_of_the_normal_delay_stays_in_reach() -> None:
+    """一番長い遅れは、予定の公開からではなく、足の終わりから数える。
+
+    1 時間足の通常の遅れが 1 時間、公開記録の遅れがさらに 1 時間なら、公開は足の終わりの 2 時間後。
+    12 時から始まる区間には、9 時に始まり 10 時に終わる足の公開（12 時ちょうど）が入る。
+    """
+    hour = timedelta(hours=1)
+    series = market.series(timeframe_id="1h")
+    schedule = _schedules(hour)[series]
+    bars = market.make_bars(series, m5.TIMEFRAME_DEFS["1h"], CALENDAR, SPAN)
+    log = PublicationLog(
+        records=tuple(
+            PublicationRecord(bar.key, bar.bar_end, bar.bar_end + hour, bar.bar_end + 2 * hour)
+            for bar in bars
+        )
+    )
+    assert log.longest_delay == 2 * hour
+    noon = UtcTime.parse("2026-01-08T12:00:00Z")
+    sliced = bars_in_reach(bars, schedule, Interval(start=noon, end=noon + 6 * hour), log)
+    assert [bar.bar_start for bar in sliced] == [noon + n * hour for n in range(-3, 6)]
+
+
+def test_a_publication_without_its_bar_is_an_error() -> None:
+    """フィードと足の切り出しが食い違ったら、行を黙って落とさずに止まる。"""
+    series = market.series(timeframe_id="1h")
+    schedules = _schedules(timedelta(0))
+    bar = _bars(random.Random("D65-missing"), "1h")[10]
+    run = Interval(start=bar.bar_start, end=bar.bar_end)
+    feed = [Publication(series, bar.key, bar.bar_end)]
+    assert [row.bar_key for row in publication_rows(feed, {bar.key: bar}, schedules, run)] == [
+        bar.key
+    ]
+    with pytest.raises(MarketDataValueError, match="was not handed over"):
+        publication_rows(feed, {}, schedules, run)
 
 
 def test_the_coverage_report_equals_the_report_of_the_filtered_bars() -> None:
@@ -283,3 +332,25 @@ def test_the_conversion_minute_equals_the_last_bar_of_a_full_walk() -> None:
         expected = next((bar for bar in reversed(bars) if bar.bar_end <= moment), None)
         assert minutes.last_ending_by(moment) is expected
     assert _MinuteBars(series, CONVERSION_SNAPSHOT, ()).last_ending_by(span.end) is None
+
+
+def test_a_short_run_reads_only_the_bars_it_needs() -> None:
+    """被覆の報告と換算の脚は、系列の全部の足を読まない（二分探索の分と、要る足だけ）。
+
+    公開フィードと、バックテスト 1 本の結線の全体は `test_search_bar_surfaces.py` が数える。
+    """
+    series = minute_series(market.USDJPY)
+    span = Interval(start=SPAN.start, end=SPAN.start + timedelta(days=2))
+    bars = CountedBars(market.make_bars(series, m5.TF_1M, CALENDAR, span))
+    assert len(bars) == 2 * 24 * 60
+    searched = 2 * len(bars).bit_length()
+
+    day = Interval(start=span.start + timedelta(hours=30), end=span.start + timedelta(hours=31))
+    observation = Mt5Observation.from_report(IntegrityReport(), TABLE)
+    _series_report(observation, series, series, day, bars)
+    assert 60 <= bars.reads <= 60 + searched
+
+    bars.reads = 0
+    minutes = _MinuteBars(series=series, snapshot_ref=CONVERSION_SNAPSHOT, bars=bars)
+    assert minutes.last_ending_by(day.start) is not None
+    assert 0 < bars.reads <= searched

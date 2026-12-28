@@ -8,6 +8,7 @@
   止めておくので、回収を待たないと消えない持ち方も見つかる）。
 - 並列の実行では、親は 1 つも作らない（親は子を起こす前に足を手放す。D26 §3.3）。
 - 後の区間で使った面を前の区間のバックテストに使っても、作りたての面と保存物が 1 バイトも違わない。
+- 短い区間のバックテストの結線は、系列の全部の足を読まない（読んだ本数を数える）。
 - 研究のバックテストの面に、封印の許可を入れる欄も、許可も無い（D65 の仮置き 8【決定】）。
 
 場面は、標準と候補で足の値も無記録の足も違う小さな探索（`tests/fixtures/mt5/guard_scenes.py` の
@@ -24,6 +25,7 @@ import hashlib
 import typing
 import weakref
 from collections.abc import Iterator
+from datetime import timedelta
 from pathlib import Path
 from typing import Any, Final
 
@@ -31,15 +33,18 @@ import pytest
 
 from odyssey_fx.app import composition, parallel_search, screening
 from odyssey_fx.backtest.domain.policies import RunConfig
+from odyssey_fx.common.time import Interval
 from odyssey_fx.evaluation.adapters.fs_store import read_experiment_manifest
-from odyssey_fx.evaluation.adapters.search_report import write_search_report
 from odyssey_fx.evaluation.domain.search import TrialPhase
 from odyssey_fx.evaluation.domain.variant import VARIANTS, Variant
+from odyssey_fx.marketdata.application import publication
 from odyssey_fx.marketdata.application.asof import AsOfView, ExecutionSeriesView
 from odyssey_fx.marketdata.application.snapshot_access import FinalSources
 from odyssey_fx.marketdata.domain.final_grant import FinalReadGrant
+from odyssey_fx.marketdata.domain.series import SeriesId
 from odyssey_fx.strategy.compiler.compiled import CompiledStrategy
 from tests.fixtures.mt5 import guard_scenes as scenes
+from tests.fixtures.synthetic.counted import CountedBars
 
 _VERSION: Final = Path("runs/experiments") / scenes.SEARCH_EXPERIMENT_ID / "v1"
 
@@ -79,6 +84,18 @@ class _Builds:
     def alive(self) -> int:
         """まだ残っている面の部品の数。"""
         return sum(part() is not None for part in self._parts)
+
+    def watch(self, monkeypatch: pytest.MonkeyPatch, module: Any, name: str) -> list[int]:
+        """`module` の関数 `name` が呼ばれるたびに、残っている面の部品の数を書き足す並び。"""
+        held: list[int] = []
+        call = getattr(module, name)
+
+        def watched(*args: Any, **kwargs: Any) -> Any:
+            held.append(self.alive)
+            return call(*args, **kwargs)
+
+        monkeypatch.setattr(module, name, watched)
+        return held
 
 
 @pytest.fixture
@@ -173,13 +190,7 @@ def test_the_parallel_parent_builds_nothing_and_the_children_run(scene: _Scene) 
 def test_a_serial_search_builds_once_per_variant_and_lets_go(
     scene: _Scene, builds: _Builds, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    held: list[int] = []
-
-    def written(*args: Any, **kwargs: Any) -> Any:
-        held.append(builds.alive)
-        return write_search_report(*args, **kwargs)
-
-    monkeypatch.setattr(composition, "write_search_report", written)
+    held = builds.watch(monkeypatch, composition, "write_search_report")
     scene.workspace.empty_ledger()
     scenes.run_command(scene.workspace.run_argv(tmp_path / "out", "serial"))
     assert builds.made == scene.pair
@@ -200,13 +211,19 @@ def test_a_serial_reproduction_builds_once_per_variant_and_lets_go(
 
 
 def test_a_screening_builds_once_for_all_trials_and_lets_go(
-    scene: _Scene, builds: _Builds, tmp_path: Path
+    scene: _Scene, builds: _Builds, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    held = builds.watch(monkeypatch, screening, "screen_card")
     argv = ["experiment", "screen", "--experiment", str(scene.workspace.experiment)]
     scenes.run_command([*argv, *scene.common(tmp_path / "screen"), "--card", "c_test_surfaces"])
     assert builds.made == [scene.workspace.standard]
     assert builds.runs == [scene.workspace.standard] * 2
+    assert held == [0], "合図を比べる時に、バックテストの面が残っている"
     assert builds.alive == 0
+
+
+def _length(interval: Interval) -> timedelta:
+    return interval.end - interval.start
 
 
 def _units(
@@ -267,6 +284,53 @@ def test_surfaces_that_served_a_later_interval_write_the_same_bytes(
     written = _tree(tmp_path / "shared")
     assert len(written) > 20 * len(units)
     assert written == _tree(tmp_path / "fresh")
+
+
+def test_the_wiring_of_a_short_run_does_not_walk_all_bars(
+    scene: _Scene, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """1 本の結線で読む足は、系列の足の一部だけ（全件の走査へ戻ると、出力は同じまま遅くなる）。
+
+    数えるのは 2 つ。面の足の並び（公開した足の表・被覆の報告）から取り出した本数と、公開フィードが
+    イベントを調べた足の本数。
+    """
+    counted: dict[SeriesId, CountedBars] = {}
+    examined: list[object] = []
+    make, times = composition._research_surfaces, publication.bar_event_times
+
+    def made(plan: Any) -> composition.BarSurfaces:
+        surfaces = make(plan)
+        bars_of = {series: CountedBars(bars) for series, bars in surfaces.bars_of.items()}
+        counted.update(bars_of)
+        return dataclasses.replace(surfaces, bars_of=bars_of)
+
+    def examine(**kwargs: Any) -> Any:
+        examined.append(kwargs["bar_end"])
+        return times(**kwargs)
+
+    class _Wired(Exception):
+        """結線が終わった（バックテストは走らせない）。"""
+
+    def stop(*args: Any, **kwargs: Any) -> None:
+        raise _Wired
+
+    monkeypatch.setattr(composition, "_research_surfaces", made)
+    monkeypatch.setattr(publication, "bar_event_times", examine)
+    monkeypatch.setattr(composition, "RunBacktest", stop)
+    wiring = scene.wiring(tmp_path)
+    config, compiled = min(
+        _units(wiring, Variant.STANDARD), key=lambda unit: _length(unit[0].run_interval)
+    )
+    with pytest.raises(_Wired):
+        wiring.runner.run(config, compiled)
+    # 足は 7 日分、区間は 1 日。全件を 1 回でも調べれば、読んだ本数は系列の本数以上になる。
+    assert _length(config.run_interval) == timedelta(days=1)
+    long = {series: bars for series, bars in counted.items() if len(bars) >= 100}
+    assert {series.timeframe.id for series in long} == {"1m", "15m", "1h"}
+    for series, bars in long.items():
+        assert 0 < bars.reads < 0.75 * len(bars), series
+    delivered = sum(len(bars) for series, bars in counted.items() if series.timeframe.id != "1m")
+    assert 0 < len(examined) < 0.25 * delivered
 
 
 def test_the_bar_surfaces_have_no_field_for_a_sealed_permit() -> None:

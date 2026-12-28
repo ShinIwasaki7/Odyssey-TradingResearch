@@ -11,6 +11,10 @@
 2. `history_resets`: 1 時間足が 1 本まるごと無記録の足と、遅れて届く足がある検証戦略 A。表22 に
    行が出る。守る物は D65 第3.1節の 5（と、窓に無記録の足があるときの 1）。
 
+2 には、バックテストの始まりより前に終わり、遅れて中で公開される足がある形も 1 つ足した。これは
+固定値を持たず、公開した足の表（表20 `PUBLICATIONS`）の行を、手で数えた足と比べる（D65 第3.2節の
+10 の切り出しの守り）。
+
 **比べないファイル**: バックテストごとの記録票 `runs/<run_id>/manifest.json` と結果
 `runs/<run_id>/result.json` は、中身を比べず、あることだけを確かめる。この 2 つには階層の検査の
 合格の記録が入り、D65 の実装 PR 3 が書式を変える。固定値を取り直すファイルを、今ある 3 場面の
@@ -27,6 +31,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import Final
 
@@ -36,6 +41,7 @@ import pytest
 from tests.fixtures.mt5 import guard_scenes as scenes
 from tests.fixtures.mt5.workspace import Mt5Workspace
 from tests.fixtures.strategy import pullback_path as pp
+from tests.fixtures.synthetic import market
 from tests.integration.app.test_artifact_tree_identity import GOLDEN, artifact_tree
 
 
@@ -147,3 +153,25 @@ def test_the_history_reset_table_has_rows(history_resets: _Ran) -> None:
     assert history_resets.table("FILLS").height > 0
     assert history_resets.table("INTRABAR_RESOLUTIONS").height > 0
     assert history_resets.table("RESUMPTIONS").height > 0
+
+
+def test_bars_that_end_before_the_run_and_publish_inside_it_are_in_the_table(
+    tmp_path: Path,
+) -> None:
+    """公開した足の表は、始まりより前に終わって遅れて届く足も 1 本ずつ持つ。
+
+    バックテストの区間は 1 時間足の 40 番（2025-12-09T14:00Z）の始まりから 149 番の終わりまで。
+    36 番（10 時の足）を 26 時間、38 番（12 時の足）を 4 時間遅らせる。
+    """
+    build = partial(scenes.build_history_resets, delays=((36, "1560m"), (38, "240m")))
+    table = _run(build, tmp_path).table("PUBLICATIONS")
+    hourly = table.filter(pl.col("bar_key_series") == "USDJPY/1h/bid")
+    late = hourly.filter(pl.col("available_at") > pl.col("scheduled_at"))
+    assert set(late.select("bar_key_bar_start", "available_at").rows()) == {
+        ("2025-12-09T10:00:00Z", "2025-12-10T13:00:00Z"),
+        ("2025-12-09T12:00:00Z", "2025-12-09T17:00:00Z"),
+    }
+    # 39 番は、始まりちょうどに公開される。無記録の 60・61・119・148 番は公開されない。
+    published = {36, 38, *range(39, 150)} - {60, 61, 119, 148}
+    starts = pp.hour_starts(market.calendar())
+    assert sorted(hourly["bar_key_bar_start"]) == sorted(str(starts[hour]) for hour in published)
