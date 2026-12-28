@@ -560,14 +560,39 @@ def test_provisional_line_round_trips(items: ProvisionalList) -> None:
 # --- 条件 4・5: 2 つのレビュー --------------------------------------------------------------
 
 
-@pytest.mark.parametrize(("codex", "design", "number"), [(OLD, HEAD, 4), (HEAD, OLD, 5)])
-def test_a_review_of_an_older_commit_does_not_count(codex: str, design: str, number: int) -> None:
-    listed = [
-        comment(independent(codex), hours(3)),
-        comment(conformance(design), hours(2)),
-    ]
+def test_a_conformance_review_of_an_older_commit_does_not_count() -> None:
+    listed = [comment(independent(), hours(3)), comment(conformance(OLD), hours(2))]
     report = run(FakeGitHub(listed=listed), Scene.ORDINARY)
-    assert (report.row, failed(report)) == (Row.RECORD, {number})
+    assert (report.row, failed(report)) == (Row.RECORD, {5})
+
+
+@pytest.mark.parametrize("scene", list(Scene))
+def test_fixes_after_a_clean_independent_review_do_not_need_another_round(scene: Scene) -> None:
+    """重大な指摘 0 件の後の直しでは、独立レビューをやり直さない（方針 §4.6 の規則4）。直しだけかは
+    道具に分からないので、司令塔が確かめることとして出す。"""
+    listed = [
+        comment(independent(OLD), hours(4)),
+        comment(conformance(OLD, p1=1, fixes=1), hours(3)),
+        comment(conformance(), hours(2)),
+        comment(reservation(), hours(1)),
+    ]
+    report = run(FakeGitHub(listed=listed), scene)
+    assert report.row is Row.READY
+    (note,) = next(item.notes for item in report.conditions if item.number == 4)
+    assert OLD in note
+    assert "司令塔が確かめる" in note
+
+
+def test_nothing_is_left_to_check_when_the_independent_review_saw_the_final_commit() -> None:
+    report = run(FakeGitHub(), Scene.ORDINARY)
+    assert next(item.notes for item in report.conditions if item.number == 4) == ()
+
+
+def test_serious_findings_need_another_round_even_after_they_are_fixed() -> None:
+    """重大な指摘が 1 件でもあれば、直した後にもう 1 巡が要る。"""
+    listed = [comment(independent(OLD, p1=1), hours(3)), comment(conformance(), hours(2))]
+    report = run(FakeGitHub(listed=listed), Scene.ORDINARY)
+    assert (report.row, failed(report)) == (Row.OTHER, {4})
 
 
 @pytest.mark.parametrize(

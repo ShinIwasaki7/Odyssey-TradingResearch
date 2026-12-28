@@ -223,10 +223,12 @@ def _review_problem(
     *,
     other_list: Row = Row.LIST_CHANGED,
 ) -> Problem | None:
-    """そのレビューが、最終の形に対して直しなしで終わっていなければ、その理由（条件 4・5）。
+    """そのレビューが終わっていなければ、その理由（条件 4・5）。
 
-    見るのは、渡した記録の中でいちばん新しい 1 件。設計適合レビューは、見た仮置きの番号も `labels`
-    （今の一覧。読めなければ `None`）と同じでなければならない。違うときの行が `other_list`。
+    見るのは、渡した記録の中でいちばん新しい 1 件。独立レビューは、重大な指摘が 0 件なら、見た
+    コミットが最終の形と違ってもよい（その後の直しでは依頼し直さない。方針 §4.6 の規則4）。
+    設計適合レビューは、最終の形を見ていて、見た仮置きの番号も `labels`（今の一覧。読めなければ
+    `None`）と同じでなければならない。番号が違うときの行が `other_list`。
     """
     row = Row.RECORD
     last = _latest(entries, kind)
@@ -236,11 +238,11 @@ def _review_problem(
         why = f"分類の記録を読めない。{last.problem}"
     elif isinstance(last.record, IndependentReview | ConformanceReview):
         record = last.record
-        if record.head != head:
-            why = "いちばん新しい分類の記録が、最終の形とは別のコミットを見ている"
-        elif isinstance(record, IndependentReview):
+        if isinstance(record, IndependentReview):
             serious = record.p0 + record.p1
             return Problem(Row.OTHER, f"重大な指摘が {serious} 件ある") if serious else None
+        if record.head != head:
+            why = "いちばん新しい分類の記録が、最終の形とは別のコミットを見ている"
         elif labels is None:
             why = "今の仮置きの一覧を読めないので、見た一覧と比べられない"
         elif set(record.provisional) != set(labels):
@@ -255,6 +257,17 @@ def _review_problem(
     return Problem(row, f"{why}（{hint}）")
 
 
+def _pushed_since(entries: Sequence[Entry], head: str) -> list[str]:
+    """独立レビューの後に push があれば、司令塔が確かめること（道具は push の中身を読まない）。"""
+    last = _latest(entries, Kind.INDEPENDENT)
+    if last is None or not isinstance(last.record, IndependentReview) or last.record.head == head:
+        return []
+    return [
+        f"独立レビューが見たのは {last.record.head}。その後の push が直しだけで、範囲の変更と、"
+        "人間の答えによる作り直しが無いことを、司令塔が確かめる（あれば独立レビューをやり直す）"
+    ]
+
+
 # --- 条件 ------------------------------------------------------------------------------
 
 _TITLES: Final = {
@@ -262,7 +275,7 @@ _TITLES: Final = {
     1: "予約があり、取り消されておらず、受けてから 24 時間以内",
     2: "予約の対象にしない PR に当たらない",
     3: "人間が決めていない仮置きが 0 件",
-    4: "独立レビューが、最終の形に対して重大な指摘 0 件で終わっている",
+    4: "独立レビューが、重大な指摘 0 件の巡で終わっている",
     5: "設計適合レビューが、最終の形で新しい直しを生んでいない",
     6: "必須の検査 2 つが最終の形で合格し、main とぶつかっていない",
     7: "main の全部のテストが落ちていない",
@@ -322,8 +335,8 @@ def check_reservable(
     ):
         return None
     return (
-        f"{'と'.join(kinds)}を変える PR は、予約の対象にしない（最終の形に対する 2 つのレビューの"
-        "記録より後に受けた答えだけを使える）"
+        f"{'と'.join(kinds)}を変える PR は、予約の対象にしない（2 つのレビューが終わった記録より"
+        "後に、最終の形に対して受けた答えだけを使える）"
     )
 
 
@@ -565,7 +578,11 @@ def judge(
         one,
         two,
         three,
-        _condition(4, [] if independent is None else [independent]),
+        _condition(
+            4,
+            [] if independent is None else [independent],
+            _pushed_since(entries, pull.head) if independent is None else (),
+        ),
         _condition(5, [] if conformance is None else [conformance]),
         checks,
         seven,
