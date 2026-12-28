@@ -5,6 +5,7 @@
 - 並列の命令が、正本の 2026-12-22 の注記と同じ。
 - 静的検査 4 つがそろっている。
 - 命令の中の道具と、案内するファイルがある。
+- 名前が `verify` のままで、Claude が自分から使える（Claude Code がコミットの前に促す条件）。
 """
 
 from __future__ import annotations
@@ -39,6 +40,13 @@ def _guards_in_policy() -> set[str]:
 def _guards_in_skill() -> set[str]:
     lines = [line for line in _skill().splitlines() if line.startswith("run guard")]
     return {path for line in lines for path in _TEST_PATH.findall(line)}
+
+
+def test_claude_code_asks_for_this_skill_before_commits() -> None:
+    # この名前で、Claude が自分から使える設定のときだけ、コミットの前に使うよう促される。
+    front = _skill().split("---\n")[1]
+    assert "name: verify\n" in front
+    assert "disable-model-invocation" not in front
 
 
 def test_guard_tests_match_the_policy() -> None:

@@ -7,6 +7,8 @@ description: Use this skill in Odyssey-TradingResearch before committing a chang
 
 変えた物が動くことを、手元で確かめる手順。走らせる物の正本は [PR レビューの方針](../../../docs/pr_review_policy.md) §4 の 2026-12-24 の注記。**全部のテストは走らせない**（push すれば CI が走らせる）。
 
+**この Skill の名前は変えない**（人間の決定 2026-12-28）。Claude Code は `verify` という名前のプロジェクト Skill があるとき、文書とテストだけの変更を除き、コミットの前に使うよう Claude に伝える（[公式の説明](https://code.claude.com/docs/en/skills)）。別の名前にすると、この働きが無くなる。
+
 ## 1. どこまで走らせるか
 
 | 場面 | 走らせる物 |
