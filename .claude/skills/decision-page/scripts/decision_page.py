@@ -2374,11 +2374,12 @@ def _review_problems(draft: dict[str, Any], review: _ReviewV4, raw: dict[str, An
             + "".join(f"／{light['title']}" for light in to_raise)
         )
     questions = [q for q in raw["missing"] if q["conditions"]] if review.search else []
-    if len(questions) != len(review.added):
+    settled = [q for q in questions if q["title"] in dropped]
+    if len(questions) != len(review.added) + len(settled):
         problems.append(
             f"条件に当たる抜けた問いは {len(questions)} 件、下書きの足した項目"
-            f"（unevaluated が {ADDED}）は {len(review.added)} 件で、数が違う"
-            + "".join(f"／{q['title']}" for q in questions)
+            f"（unevaluated が {ADDED}）は {len(review.added)} 件・取りやめた物（withdrawn）は "
+            f"{len(settled)} 件で、数が違う" + "".join(f"／{q['title']}" for q in questions)
         )
     now = {item["title"]: item for item in _light_items(draft)}
     for light in review.lights:

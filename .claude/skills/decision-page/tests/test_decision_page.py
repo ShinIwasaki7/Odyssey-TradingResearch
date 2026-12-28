@@ -2765,6 +2765,18 @@ def test_merge_v4_passes_a_withdrawn_item(tmp_path: Path) -> None:
     assert "<input" not in block
 
 
+def test_merge_v4_passes_a_question_settled_by_the_approved_rule(tmp_path: Path) -> None:
+    """条件に当たる抜けた問いも、承認済みの決まりのままにすれば、個別に問わなくてよい。"""
+
+    def settle(draft: Data) -> None:
+        note = "承認済みの決まりのままにした。"
+        draft["withdrawn"] = {"items": [{"title": "消す時期", "note": note}]}
+
+    ev = evaluation_v3(_review("a"), _review("b", **_SPLIT_B), missing=[_question("消す時期", 1)])
+    merged, _ = _merge_v4(tmp_path, ev, settle, _fix_split_b)
+    assert [w["title"] for w in merged["withdrawn"]["items"]] == ["消す時期"]
+
+
 def test_merge_v4_does_not_count_an_unrelated_withdrawn_item(tmp_path: Path) -> None:
     def other(draft: Data) -> None:
         _withdraw_a(draft)
