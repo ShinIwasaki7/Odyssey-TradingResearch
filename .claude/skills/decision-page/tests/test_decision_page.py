@@ -2058,7 +2058,7 @@ def test_skill_launch_command_matches_the_definition() -> None:
 def test_skill_body_stays_short_and_points_to_the_references() -> None:
     skill = (SKILL_DIR / "SKILL.md").read_text(encoding="utf-8")
     # 会話の圧縮の後に残るのは先頭の 5,000 トークンだけ（D51 第4.3節の 2026-12-28 の注記）。
-    # 2026-12-28 の実測は 6,253 字で 4,869 トークン。上限を上げる前に、トークン数を測り直す。
+    # 2026-12-28 の実測は 6,271 字で 4,884 トークン。上限を上げる前に、トークン数を測り直す。
     assert len(skill) <= 6300
     for path in sorted((SKILL_DIR / "reference").glob("*.md")):
         assert f"(reference/{path.name})" in skill

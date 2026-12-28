@@ -722,7 +722,7 @@ description: Use this skill in Odyssey-TradingResearch whenever Claude asks the 
 
 ### 4.3 SKILL.md の本文の章立て（字句は実装の PR #493）
 
-**【2026-12-28 注記】**本文を短くし（会話の圧縮の後に残るのが先頭の 5,000 トークンだけのため。実測で 15,379 → 4,869 トークン）、項目の書き方・回をまたぐ比べ方の細部・ひな形を直すとき・例は `reference/items.md`、評価の段と 2 つの控えは `reference/evaluation.md` に分けた。本書が「Skill の第9節・第10節」と指す中身は `reference/evaluation.md` にある。使っていない 2 つは Skill から外した: Codex の段の動かし方（第20.8節に残る）と、版 2 の下書きの続きの手順（仮置き 86。最後の回は 2026-12-20。前の文は `git show 99defc0b:.claude/skills/decision-page/SKILL.md`）。道具・ひな形・データの形は変えていない。
+**【2026-12-28 注記】**本文を短くし（会話の圧縮の後に残るのが先頭の 5,000 トークンだけのため。実測で 15,379 → 4,884 トークン）、項目の書き方・回をまたぐ比べ方の細部・ひな形を直すとき・例は `reference/items.md`、評価の段と 2 つの控えは `reference/evaluation.md` に分けた。本書が「Skill の第9節・第10節」と指す中身は `reference/evaluation.md` にある。使っていない 2 つは、文を写さず行き先だけを書いた: Codex の段の動かし方（第20.8節に残る）と、版 2 の回の続きの手順（仮置き 86 = A の決まりは変えない。版 2 のページは 2026-12-20 が最後。文は `git show 99defc0b:.claude/skills/decision-page/SKILL.md` の第9節）。道具・ひな形・データの形は変えていない。
 
 1. 使う場面と使わない場面（第1節）。
 2. 手順（チェックリスト）: 材料を集める → データを書く（`reference/data_format.md`）→ `check` → 直す（通るまで）→ 組み立てる → 公開する → 返信を原文で控える → 作業役へ控えのパスで渡す。
@@ -2999,7 +2999,7 @@ v0.3.2 と比べて弱くなる所（答えの組み合わせから出る物）:
 | ファイル | 変えること | 【見積もり】 |
 |---|---|---|
 | `scripts/decision_page.py` | 版 3 の受け入れと欄・検査 36〜41（第21.4節）、評価の答えの版 2 の読み取り（第21.5節）、`--merge` の版 3（第21.3節。78 = A）、組み立ての札と行（第21.6節。79 = C の札を含む）。`--blind` は受ける版に 3 を足すだけ。版 1・版 2 の道は変えない | 約 2 時間 30 分 |
-| `assets/page.css` | 割れない項目の注、評価役の理由の行、評価役の指摘の箇条書き、新しい札（呼んでいない・上げた・特に重要）の見た目。Skill 第8節のとおり公式のデザイン用 Skill（`frontend-design:frontend-design`）を使う | 約 40 分 |
+| `assets/page.css` | 割れない項目の注、評価役の理由の行、評価役の指摘の箇条書き、新しい札（呼んでいない・上げた・特に重要）の見た目。Skill 第8節（2026-12-28 から `reference/items.md` 第6節）のとおり公式のデザイン用 Skill（`frontend-design:frontend-design`）を使う | 約 40 分 |
 | `assets/eval_task.md` | 第21.5節（版 3 の下書き用） | 約 15 分 |
 | `assets/eval_task_v1.md`（新規） | 今の `assets/eval_task.md` を一字も変えずに写した物（版 2 の下書き用。評価の答えの版 1 を求める）。第21.5節 | 約 5 分 |
 | `assets/evaluation.schema.json` | 版 2 の形を足す（第21.5節）。版 1 の形は残す（過去の評価のフォルダを読むため） | 約 15 分 |
