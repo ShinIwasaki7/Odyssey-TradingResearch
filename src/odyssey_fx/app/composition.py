@@ -1515,7 +1515,9 @@ def evaluate_saved_run(
         # 結果 DTO は評価の入力1そのものなので、読めなければ評価を始めない（D07 §4.1 (a)）。
         return result
     use_case = EvaluateRun(evaluation_code_digest=code_digest())
-    report = use_case.evaluate(result, repository, metric_set_version, calendar)
+    report = use_case.evaluate(
+        result, repository.read_manifest(run_id), repository, metric_set_version, calendar
+    )
     repository.write_evaluation(report, report.rows)
     return EvaluationOutcome(
         report=report,
@@ -3670,7 +3672,11 @@ def reproduce_experiment(
     result = _run_use_case(plan, out_root, replace=False).run(plan.config, plan.compiled)
     repository = FileSystemResultRepository(root=out_root)
     evaluation = EvaluateRun(evaluation_code_digest=plan.code).evaluate(
-        result, repository, manifest.metric_set_version, plan.calendar
+        result,
+        repository.read_manifest(result.run_id),
+        repository,
+        manifest.metric_set_version,
+        plan.calendar,
     )
     repository.write_evaluation(evaluation, evaluation.rows)
 

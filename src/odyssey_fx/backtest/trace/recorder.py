@@ -35,12 +35,12 @@ from __future__ import annotations
 
 import types
 import typing
-from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, fields, is_dataclass
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass, is_dataclass
 from datetime import timedelta
 from decimal import Decimal
 from enum import Enum
-from typing import Any, Final, Protocol, runtime_checkable
+from typing import Any, Final
 
 from odyssey_fx.backtest.domain.events import OrderEvent
 from odyssey_fx.backtest.domain.fills import CostKind, FillRecord
@@ -52,7 +52,7 @@ from odyssey_fx.backtest.domain.positions import (
     RiskMeasurement,
 )
 from odyssey_fx.backtest.domain.reservations import ReservationState, RiskReservation
-from odyssey_fx.common.canonical import encode
+from odyssey_fx.common.canonical import CanonicalScalar, text_rule
 from odyssey_fx.common.errors import KernelValueError
 from odyssey_fx.common.ids import (
     AttemptId,
@@ -386,13 +386,6 @@ class SubstitutionOwner:
 # --- 平坦化 -----------------------------------------------------------------
 
 
-@runtime_checkable
-class _CanonicalScalar(Protocol):
-    """`canonical_str()` を持つ値（ID 型・`UtcTime`・`SeriesId` など）。"""
-
-    def canonical_str(self) -> str: ...
-
-
 #: 単一の列へ落とす型（`canonical_str()` を持つ型はこの表を引かずに文字列化する）。
 _SCALAR_TYPES: Final = (Decimal, str, bool, int)
 
@@ -450,33 +443,43 @@ def _hints(cls: type) -> Mapping[str, Any]:
     return cached
 
 
+#: 型ごとに決めた正規化エンコードの規則（`_text` の覚え書き。`_RESOLVED_HINTS` と同じ扱いで、
+#: 型ごとに1つなので数は型の数で頭打ちになる。D65 第3.5節）。
+_TEXT_RULES: dict[type, Callable[[Any], str]] = {}
+
+
 def canonical_text(value: object) -> str:
     """1つのレコードを D02 §9.3 の正規化エンコード文字列にする（D06 §9.1）。
 
-    `timedelta` は D02 §9.3 の対象型に無いため、**秒数の十進文字列**として符号化してから
-    渡す。段階2で `timedelta` を持つのは換算経路のずれ（`ConversionPath.skew`）だけで、
-    値の取りうる範囲も符号化の規則も1か所で閉じている。
+    規則は `common` の `text_rule` の物をそのまま使い、D02 §9.3 の対象型に無い `timedelta` の
+    規則だけをここで足す（**秒数の十進文字列**。D06 §9.1）。`common` の `encode` と `digest` は
+    期間を拒んだままである。段階2で `timedelta` を持つのは換算経路のずれ
+    （`ConversionPath.skew`）だけで、値の取りうる範囲も符号化の規則も1か所で閉じている。
+
+    UTF-8 を往復させるのは、UTF-8 で書けない文字列（片割れのサロゲート）を `encode` と同じく
+    ここで止めるためである。
     """
-    return encode(_canonical_payload(value)).decode("utf-8")
+    return _text(value).encode("utf-8").decode("utf-8")
 
 
-def _canonical_payload(value: object) -> Any:
-    """正規化エンコードへ渡せる形（`timedelta` だけを文字列へ落とす）。"""
-    if isinstance(value, timedelta):
-        return f"{value.total_seconds():.6f}"
-    if isinstance(value, (tuple, list)):
-        return [_canonical_payload(item) for item in value]
-    if isinstance(value, Mapping):
-        return {key: _canonical_payload(item) for key, item in value.items()}
-    if (
-        is_dataclass(value)
-        and not isinstance(value, type)
-        and not isinstance(value, _CanonicalScalar)
-    ):
-        return {
-            field.name: _canonical_payload(getattr(value, field.name)) for field in fields(value)
-        }
-    return value
+def _text(value: Any) -> str:
+    """1つの値の正規化エンコード（入れ子の中の値にも使う）。規則は型ごとに1回だけ決める。"""
+    cls = type(value)
+    rule = _TEXT_RULES.get(cls)
+    if rule is None:
+        rule = _seconds_literal if issubclass(cls, timedelta) else text_rule(cls, _text)
+        _TEXT_RULES[cls] = rule
+    return rule(value)
+
+
+def _seconds(value: timedelta) -> str:
+    """期間の書き方（秒数の十進文字列。D06 §9.1）。"""
+    return f"{value.total_seconds():.6f}"
+
+
+def _seconds_literal(value: timedelta) -> str:
+    """レコードの中の期間（秒数の十進文字列を、文字列リテラルとして書く）。"""
+    return _text(_seconds(value))
 
 
 def plain_decimal(value: Decimal) -> str:
@@ -533,138 +536,217 @@ def plain_decimal(value: Decimal) -> str:
     return f"-{body}" if sign else body
 
 
+#: 型ごとに決めた単一の列の書き方（`_scalar_column` の覚え書き。`_TEXT_RULES` と同じ扱い）。
+_COLUMN_RULES: dict[type, Callable[[Any], object]] = {}
+
+
 def _scalar_column(value: object) -> object:
-    """単一の列に入れる値へ落とす。"""
-    if value is None:
-        return None
-    if isinstance(value, bool):
-        return value
-    if isinstance(value, Price):
-        return plain_decimal(value.value)
-    if isinstance(value, PriceOffset):
-        return plain_decimal(value.value)
-    if isinstance(value, Quantity):
-        return plain_decimal(value.units)
-    if isinstance(value, Decimal):
-        return plain_decimal(value)
-    if isinstance(value, Enum):
-        return value.value
-    if isinstance(value, timedelta):
-        return f"{value.total_seconds():.6f}"
-    if isinstance(value, int):
-        return value
-    if isinstance(value, str):
-        return value
-    if isinstance(value, _CanonicalScalar):
-        return value.canonical_str()
-    if is_dataclass(value) and not isinstance(value, type):
+    """単一の列に入れる値へ落とす。書き方は型ごとに1回だけ決める。"""
+    cls = type(value)
+    rule = _COLUMN_RULES.get(cls)
+    if rule is None:
+        rule = _column_rule(cls)
+        _COLUMN_RULES[cls] = rule
+    return rule(value)
+
+
+def _column_rule(cls: type) -> Callable[[Any], object]:
+    """型 `cls` の値を単一の列に入れるときの書き方。"""
+    if issubclass(cls, (types.NoneType, bool)):
+        return _unchanged
+    if issubclass(cls, (Price, PriceOffset)):
+        return lambda value: plain_decimal(value.value)
+    if issubclass(cls, Quantity):
+        return lambda value: plain_decimal(value.units)
+    if issubclass(cls, Decimal):
+        return plain_decimal
+    if issubclass(cls, Enum):
+        return lambda value: value.value
+    if issubclass(cls, timedelta):
+        return _seconds
+    if issubclass(cls, (int, str)):
+        return _unchanged
+    if issubclass(cls, CanonicalScalar):
+        return lambda value: value.canonical_str()
+    if is_dataclass(cls):
         # 型が注釈から決まらない値（出力記録の中身など）。正規化エンコードにしておけば、
         # 同じ内容から常に同じ文字列になり、再実行の判断履歴を文字列のまま比べられる。
-        return canonical_text(value)
-    return str(value)
+        return canonical_text
+    return str
 
 
-def _expand(
-    annotation: Any, value: object, name: str, kinds: dict[str, str] | None = None
-) -> dict[str, object]:
-    """1つのフィールドを列へ開く（値が `None` でも列の集合は変わらない）。
+def _unchanged(value: object) -> object:
+    return value
 
-    `kinds` を渡すと、各列の**物理的な型**（`string` / `int` / `bool` / `list`）も一緒に
-    記録する。行が1件も無い表でも、行のある表と同じ型で書けるようにするためである。
+
+#: 1つの値を、決めてある名前の列へ書く処理。
+_ColumnWriter = Callable[[dict[str, object], Any], None]
+
+
+@dataclass(frozen=True, slots=True)
+class _ColumnPlan:
+    """1つの型のフィールドを列へ開く手順（列の名前と物理的な型と、値の書き方）。
+
+    列の名前・並び・物理的な型は型の注釈だけで決まり、行の値では変わらない。値の型で書き方が
+    分かれるのは、理由・処理の順番・区分タグ付き union だけで、それは書くときに見分ける。
+
+    - `kinds`: 列の名前から物理的な型（`string` / `int` / `bool` / `list`）。並びは列の並び。
+      行が1件も無い表でも、行のある表と同じ型で書けるようにするために持つ。
+    - `writers`: フィールドの名前と、その値を列へ書く処理。
     """
+
+    kinds: Mapping[str, str]
+    writers: tuple[tuple[str, _ColumnWriter], ...]
+
+    def write(self, columns: dict[str, object], record: object | None) -> None:
+        """レコードの各フィールドを列へ書く（レコードが `None` でも列の集合は変わらない）。"""
+        for field_name, write_field in self.writers:
+            write_field(columns, None if record is None else getattr(record, field_name))
+
+
+def _build_plan(cls: type, prefix: str, variant: bool) -> _ColumnPlan:
+    """型 `cls` のフィールドを `<prefix>_` の列へ開く手順を作る（入れ子の型の手順も中に含む）。
+
+    `variant` は区分タグ付き union の変種として開くとき。区分の列は union の側が書くので、変種の
+    `kind` は開かない（D06 §9.1 の規則2）。
+    """
+    kinds: dict[str, str] = {}
+    writers = tuple(
+        (field_name, _writer(hint, _join(prefix, field_name), kinds))
+        for field_name, hint in _hints(cls).items()
+        if not (variant and field_name == "kind")
+    )
+    return _ColumnPlan(types.MappingProxyType(kinds), writers)
+
+
+#: 行の型ごとに決めた列の手順と、その手順を作ったときの接頭辞・変種かどうか（`_plan` の覚え書き。
+#: `_RESOLVED_HINTS` と同じ扱いで、型ごとに1つなので数は型の数で頭打ちになる。D65 第3.5節）。
+_COLUMN_PLANS: dict[type, tuple[str, bool, _ColumnPlan]] = {}
+
+
+def _plan(cls: type, prefix: str = "", *, variant: bool = False) -> _ColumnPlan:
+    """行（複合表の従の型と、行そのものが union である表の変種を含む）の型の、列の手順。
+
+    1つの型は、いつも同じ接頭辞で同じ表に現れるので、型ごとに1回だけ作れば足りる。別の接頭辞で
+    呼ばれたら作り直す（答えは変わらない）。
+    """
+    held = _COLUMN_PLANS.get(cls)
+    if held is None or held[:2] != (prefix, variant):
+        held = (prefix, variant, _build_plan(cls, prefix, variant))
+        _COLUMN_PLANS[cls] = held
+    return held[2]
+
+
+def _writer(annotation: Any, name: str, kinds: dict[str, str]) -> _ColumnWriter:
+    """1つのフィールドの値を列へ書く処理を作り、その列の物理的な型を `kinds` へ控える。"""
     _, inner = _is_optional(annotation)
 
     variants = _variants(inner)
     if variants:
-        columns: dict[str, object] = {_join(name, "kind"): None}
-        _mark(kinds, _join(name, "kind"), "string")
-        for variant in variants:
-            for field_name, hint in _hints(variant).items():
-                if field_name == "kind":
-                    continue
-                columns.update(_expand(hint, None, _join(name, field_name), kinds))
-        if value is not None:
-            columns[_join(name, "kind")] = _scalar_column(
-                getattr(value, "kind", type(value).__name__)
-            )
-            for field_name, hint in _hints(type(value)).items():
-                if field_name == "kind":
-                    continue
-                columns.update(
-                    _expand(hint, getattr(value, field_name), _join(name, field_name), kinds)
-                )
-        return columns
-
-    origin = typing.get_origin(inner)
-    if origin in (tuple, list, Sequence):
-        items: tuple[object, ...] = (
-            () if value is None else tuple(value)  # type: ignore[arg-type]
+        plans = {variant: _build_plan(variant, name, True) for variant in variants}
+        _mark(kinds, _union_kinds(plans.values(), name))
+        return lambda columns, value: _write_union(
+            columns,
+            value,
+            name,
+            plans.values(),
+            lambda cls: plans.get(cls) or _build_plan(cls, name, True),
         )
-        _mark(kinds, name, "list")
-        return {name: [_list_item(item) for item in items]}
 
-    if inner is Reason or (isinstance(value, Reason)):
+    if typing.get_origin(inner) in (tuple, list, Sequence):
+        _mark(kinds, {name: "list"})
+
+        def write_list(columns: dict[str, object], value: Any) -> None:
+            columns[name] = [] if value is None else [_list_item(item) for item in value]
+
+        return write_list
+
+    code, detail = _join(name, "code"), _join(name, "detail")
+
+    def write_reason(columns: dict[str, object], value: Any) -> None:
         reason = value if isinstance(value, Reason) else None
-        _mark(kinds, _join(name, "code"), "string")
-        _mark(kinds, _join(name, "detail"), "string")
-        return {
-            _join(name, "code"): None if reason is None else reason.code.value,
-            _join(name, "detail"): (
-                None if reason is None or reason.detail is None else canonical_text(reason.detail)
-            ),
-        }
+        columns[code] = None if reason is None else reason.code.value
+        columns[detail] = (
+            None if reason is None or reason.detail is None else canonical_text(reason.detail)
+        )
 
-    if inner is PhaseRank or isinstance(value, PhaseRank):
-        _mark(kinds, name, "string")
-        return {name: None if value is None else str(value)}
+    if inner is Reason:
+        _mark(kinds, {code: "string", detail: "string"})
+        return write_reason
 
-    if isinstance(inner, type) and issubclass(inner, _SCALAR_TYPES):
-        _mark(kinds, name, _scalar_kind(inner))
-        return {name: _scalar_column(value)}
+    is_phase = inner is PhaseRank
+    nested = _build_plan(inner, name, False) if not is_phase and _is_nested_record(inner) else None
+    _mark(kinds, {name: _scalar_kind(inner)} if nested is None else nested.kinds)
 
-    if isinstance(inner, type) and issubclass(inner, Enum):
-        _mark(kinds, name, "string")
-        return {name: None if value is None else _scalar_column(value)}
+    def write_value(columns: dict[str, object], value: Any) -> None:
+        if isinstance(value, Reason):
+            write_reason(columns, value)
+        elif value is not None and (is_phase or isinstance(value, PhaseRank)):
+            columns[name] = str(value)
+        elif nested is None:
+            columns[name] = _scalar_column(value)
+        else:
+            nested.write(columns, value)
 
-    if isinstance(inner, type) and is_dataclass(inner) and not _is_scalar_record(inner):
-        columns = {}
-        for field_name, hint in _hints(inner).items():
-            child = None if value is None else getattr(value, field_name)
-            columns.update(_expand(hint, child, _join(name, field_name), kinds))
-        return columns
-
-    _mark(kinds, name, "string")
-    return {name: _scalar_column(value)}
+    return write_value
 
 
-def _mark(kinds: dict[str, str] | None, name: str, kind: str) -> None:
+def _union_kinds(variants: Iterable[_ColumnPlan], name: str) -> dict[str, str]:
+    """区分タグ付き union の列（区分の列と、全変種のフィールドの列の和集合）。"""
+    kinds = {_join(name, "kind"): "string"}
+    for variant in variants:
+        _mark(kinds, variant.kinds)
+    return kinds
+
+
+def _write_union(
+    columns: dict[str, object],
+    value: object | None,
+    name: str,
+    variants: Iterable[_ColumnPlan],
+    plan_of: Callable[[type], _ColumnPlan],
+) -> None:
+    """区分タグ付き union の値を列へ書く（その行の変種に無い列は `None`。D06 §9.1 の規則2）。"""
+    kind = _join(name, "kind")
+    columns[kind] = None
+    for variant in variants:
+        variant.write(columns, None)
+    if value is not None:
+        columns[kind] = _scalar_column(getattr(value, "kind", type(value).__name__))
+        plan_of(type(value)).write(columns, value)
+
+
+def _mark(kinds: dict[str, str], added: Mapping[str, str]) -> None:
     """列の物理的な型を控える（既に控えてあれば上書きしない）。"""
-    if kinds is not None:
+    for name, kind in added.items():
         kinds.setdefault(name, kind)
 
 
-def _scalar_kind(inner: type) -> str:
+def _scalar_kind(annotation: Any) -> str:
     """単一の列の物理的な型。`Decimal` は文字列で保存する（ADR-0012）。"""
-    if issubclass(inner, bool):
-        return "bool"
-    if issubclass(inner, int):
-        return "int"
+    if isinstance(annotation, type) and issubclass(annotation, int):
+        return "bool" if issubclass(annotation, bool) else "int"
     return "string"
 
 
-def _is_scalar_record(cls: type) -> bool:
-    """単一の列にするレコード。
+def _is_nested_record(annotation: Any) -> bool:
+    """フィールドごとの列へ開くレコードか。
 
-    `canonical_str()` を持つ型（ID 型・`UtcTime`・`SeriesId` など）と、`Decimal` 1つを
-    包んだ価格・数量の型がこれに当たる。D06 §9.1 は「`Decimal` と `Price` と `Quantity` は
+    `canonical_str()` を持つ型（ID 型・`UtcTime`・`SeriesId` など）と、`Decimal` 1つを包んだ
+    価格・数量の型は、開かずに単一の列にする。D06 §9.1 は「`Decimal` と `Price` と `Quantity` は
     文字列」と定めており、`Price.value` のような内部のフィールド名を列名に出さない。
     """
-    return hasattr(cls, "canonical_str") or issubclass(cls, (Price, PriceOffset, Quantity))
+    return (
+        isinstance(annotation, type)
+        and is_dataclass(annotation)
+        and not hasattr(annotation, "canonical_str")
+        and not issubclass(annotation, (*_SCALAR_TYPES, Enum, Price, PriceOffset, Quantity))
+    )
 
 
-def _list_item(item: object) -> object:
+def _list_item(item: Any) -> object:
     """可変長の入れ子の1要素（レコードは正規化エンコード文字列、ID は `__str__`）。"""
-    if isinstance(item, _CanonicalScalar):
+    if hasattr(type(item), "canonical_str"):
         return item.canonical_str()
     if is_dataclass(item) and not isinstance(item, type):
         return canonical_text(item)
@@ -677,8 +759,7 @@ def flatten(row: object, prefix: str = "") -> dict[str, object]:
     if not is_dataclass(row) or isinstance(row, type):
         raise KernelValueError(f"flatten requires a dataclass row, got {row!r}")
     columns: dict[str, object] = {}
-    for field_name, hint in _hints(type(row)).items():
-        columns.update(_expand(hint, getattr(row, field_name), _join(prefix, field_name)))
+    _plan(type(row), prefix).write(columns, row)
     return columns
 
 
@@ -688,17 +769,14 @@ def flatten_union(row: object, variants: Sequence[type]) -> dict[str, object]:
     接頭辞が付かないので、区分の列は `kind`、変種のフィールドは接頭辞なしで並ぶ。列は
     全変種のフィールドの和集合とし、その行の変種に無い列は `None` にする（表5）。
     """
-    columns: dict[str, object] = {"kind": None}
-    for variant in variants:
-        for field_name, hint in _hints(variant).items():
-            if field_name == "kind":
-                continue
-            columns.update(_expand(hint, None, field_name))
-    columns["kind"] = _scalar_column(getattr(row, "kind", type(row).__name__))
-    for field_name, hint in _hints(type(row)).items():
-        if field_name == "kind":
-            continue
-        columns.update(_expand(hint, getattr(row, field_name), field_name))
+    columns: dict[str, object] = {}
+    _write_union(
+        columns,
+        row,
+        "",
+        [_plan(variant, variant=True) for variant in variants],
+        lambda cls: _plan(cls, variant=True),
+    )
     return columns
 
 
@@ -712,9 +790,7 @@ def flatten_composite(
     """
     columns = flatten(primary)
     for prefix, secondary_type, value in secondaries:
-        for field_name, hint in _hints(secondary_type).items():
-            child = None if value is None else getattr(value, field_name)
-            columns.update(_expand(hint, child, _join(prefix, field_name)))
+        _plan(secondary_type, prefix).write(columns, value)
     return columns
 
 
@@ -745,20 +821,8 @@ def column_names(
     変種に無い列は `None`」と定めているので、行ごとに列が増減することはない。
     """
     if variants:
-        columns: dict[str, object] = {"kind": None}
-        for variant in variants:
-            for field_name, hint in _hints(variant).items():
-                if field_name == "kind":
-                    continue
-                columns.update(_expand(hint, None, field_name))
-        return tuple(columns)
-    columns = {}
-    for field_name, hint in _hints(row_type).items():
-        columns.update(_expand(hint, None, field_name))
-    for prefix, secondary_type in secondaries:
-        for field_name, hint in _hints(secondary_type).items():
-            columns.update(_expand(hint, None, _join(prefix, field_name)))
-    return tuple(columns)
+        return tuple(_union_kinds([_plan(variant, variant=True) for variant in variants], ""))
+    return tuple(column_kinds(row_type, secondaries=secondaries))
 
 
 def column_kinds(row_type: type, *, secondaries: Sequence[tuple[str, type]] = ()) -> dict[str, str]:
@@ -767,15 +831,10 @@ def column_kinds(row_type: type, *, secondaries: Sequence[tuple[str, type]] = ()
     `column_names` と対になる。行が1件も無い表でも、行のある表と同じ型で書けるように
     するために使う（列の型が行の有無で変わると、両方を読み込むときに食い違う）。
     """
-    kinds: dict[str, str] = {}
-    for field_name, hint in _hints(row_type).items():
-        _expand(hint, None, field_name, kinds)
+    kinds = dict(_plan(row_type).kinds)
     for prefix, secondary_type in secondaries:
-        for field_name, hint in _hints(secondary_type).items():
-            _expand(hint, None, _join(prefix, field_name), kinds)
-    return {
-        name: kinds.get(name, "string") for name in column_names(row_type, secondaries=secondaries)
-    }
+        _mark(kinds, _plan(secondary_type, prefix).kinds)
+    return kinds
 
 
 def flatten_row(row: object) -> dict[str, object]:
@@ -1074,12 +1133,7 @@ def table_column_kinds(table: TraceTable) -> Mapping[str, str]:
         declared = _BORROWED_KINDS.get(table, {})
         return {name: declared.get(name, "string") for name in names}
     row_type, secondaries = _TABLE_TYPES[table]
-    kinds: dict[str, str] = {}
-    for field_name, hint in _hints(row_type).items():
-        _expand(hint, None, field_name, kinds)
-    for prefix, secondary_type in secondaries:
-        for field_name, hint in _hints(secondary_type).items():
-            _expand(hint, None, _join(prefix, field_name), kinds)
+    kinds = column_kinds(row_type, secondaries=secondaries)
     return {name: kinds.get(name, "string") for name in names}
 
 

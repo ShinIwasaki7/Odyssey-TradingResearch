@@ -14,6 +14,11 @@ PR 1-1。幅の表を使う run の 1 本は D50 の実装 PR 3）。比べる�
 
 ## 更新の記録
 
+- 2026-12-28（D65 の実装 PR 1。バックテストの高速化の守り。D65 第5.5節の表の 1〜3 行目）: 新しい場面の期待値を 3 つ足した。**取り直しではない**（既存の期待値は 1 つも変えていない）。どれも、計算の直しを入れる前のプログラム（main 68613aba）で取った。
+  - `experiment/expected/artifact_tree_pullback.json`（部品 16 の戦略の run。33 ファイル）と `artifact_tree_history_resets.json`（表22 `HISTORY_RESETS` に行が出る run。33 ファイル）。比べる試験は `tests/integration/app/test_artifact_tree_identity_guard.py`。
+  - `search/expected_mt5/search_tree.json`（1 分足・無記録の足・2 試行 × 2 fold、標準と候補でデータの版が違う探索。バックテスト 14 本と版のディレクトリの 469 ファイル、試行台帳）。比べる試験は `tests/integration/app/test_search_tree_identity_mt5.py`。
+  - バックテストごとの記録票 `manifest.json` と結果 `result.json` は中身を固定せず、あることだけを `not compared (D65 5.5)` の印で固定した。D65 の実装 PR 3 がこの 2 つの書式を変えるときに、取り直すファイルを今ある 3 場面の 6 つだけに保つため（D65 第5.5節）。
+
 - 2026-12-26（D50 v0.22。封印の取り込みの道具を直す PR）: `cli/expected/surface.json` と `cli/expected/help.txt` を取り直した。差分は 2 つのコマンドの引数だけ: `spread accept-sealed` に必ず要る引数 `--material-root`・`--successor-root` が増え、`--repo-root` の説明が変わった。`spread approve-sealed` の `--repo-root` が、必ず要る `--successor-root` に替わった（走りの前の確認ページ 1 回目の 2 = B、2 回目の 1〜3 = A）。ほかのコマンドの引数と help は変わっていない。
 
 - 2026-12-24（D50 の実装 PR 7。幅の表の封印の部分の取り込み）: `cli/expected/surface.json` と `cli/expected/help.txt` を取り直した。差分は、コマンド `spread accept-sealed`・`spread approve-sealed` とそのまとまり `spread` が増えたことだけ（D50 第0.3節の PR 7 の 1 回目の軽い c・3 回目の 4）。ほかのコマンドの引数と help は変わっていない。

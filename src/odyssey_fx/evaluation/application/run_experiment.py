@@ -402,6 +402,8 @@ class _Reuse:
     """記録票の保存の前に確かめた、既存の成果物の再利用（D07 §19.6 の手順2）。"""
 
     result: BacktestResult
+    #: 一致を確かめるために読んだ run manifest（評価と検査 P4 に渡し、読み直さない）。
+    manifest: RunManifest
     evaluation: StoredEvaluation | None
     #: 再利用する評価の指標（探索の単位だけが読む。D07 v2.11 §19.6、D09 §17.7.4 の2）。
     #: 単一実行の経路と、評価が無い（これから評価する）ときは `None`。
@@ -418,11 +420,25 @@ class TrialLedgerStop(Exception):
 
 
 @dataclass(frozen=True, slots=True)
+class _SpreadTableUse:
+    """run 1 本が幅の表で幅を付けた約定の件数と、表の版（結末記録の印の材料。D65 §3.2 の 6）。
+
+    件数は run の結果、表の版は run manifest の設定から取る。`version_id` は、run manifest が
+    読めなければ `None`（件数だけを足す）。
+    """
+
+    fill_count: int
+    version_id: str | None
+
+
+@dataclass(frozen=True, slots=True)
 class _UnitResult:
-    """単位1つの実行の結果（試行記録と、選定・判定に渡す評価の指標）。"""
+    """単位1つの実行の結果（試行記録・選定と判定に渡す評価の指標・幅の表の件数）。"""
 
     record: TrialRunRecord
     metrics: tuple[MetricRecord, ...]
+    #: 幅の表を使った run だけが持つ（固定の幅の run は `None`）。
+    spread: _SpreadTableUse | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -434,6 +450,10 @@ class _Evaluated:
     result_digest: ContentDigest
     metric_set_version: int
     metrics: tuple[MetricRecord, ...]
+
+
+#: 再現で走らせ直した run 1 本の、結果・読んだ run manifest・評価。
+type _Rerun = tuple[BacktestResult, RunManifest | ManifestReadFailure, _Evaluated]
 
 
 @dataclass(frozen=True, slots=True)
@@ -463,6 +483,9 @@ class _FoldsRun:
     selections: tuple[FoldSelection, ...]
     records: tuple[TrialRunRecord, ...]
     metrics: dict[TrialUnitKey, tuple[MetricRecord, ...]]
+    #: 幅の表を使った単位の件数と表の版（`records` の順。経路の区間の run は含めない。D50 の
+    #: 実装 PR 4 の仮置き 15）。並列のときも、親は子から受け取ったこの値だけから件数を足す。
+    spreads: tuple[_SpreadTableUse, ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -626,10 +649,13 @@ class RunExperiment:
         # 記録済み → 実行済み。
         if reuse is not None:
             result = reuse.result
+            read: RunManifest | ManifestReadFailure = reuse.manifest
         else:
             result = self._runner.run(prepared.run_config, prepared.compiled)
             if not isinstance(result, BacktestResult):
                 raise KernelValueError("BacktestRunner.run must return a BacktestResult")
+            # 書いた run manifest は 1 回だけ読み、評価（C11）と検査 P4 に渡す（D65 §3.2 の 7）。
+            read = self._repository.read_manifest(result.run_id)
 
         # 実行済み → 評価済み。
         if reuse is not None and reuse.evaluation is not None:
@@ -639,7 +665,7 @@ class RunExperiment:
             result_digest = stored.result_digest
             evaluated_version = stored.metric_set_version
         else:
-            report = self._evaluate(prepared, result)
+            report = self._evaluate(prepared, result, read)
             evaluation_id = report.manifest.run_evaluation_id
             evaluation_status = report.status
             result_digest = report.manifest.result_digest
@@ -647,7 +673,7 @@ class RunExperiment:
 
         # 評価済み: 事後検査 P4・P5。
         post = (
-            self._run_matches(prepared, result),
+            _run_matches(prepared.expected_config_digest, prepared.expected_run_id, result, read),
             check_evaluation_rule(manifest.metric_set_version, evaluated_version),
         )
         checks = (preregistration, *post)
@@ -855,8 +881,8 @@ class RunExperiment:
             regimes=tuple(regimes),
             trade_diagnostics=tuple(diagnostics),
             baseline_comparison=comparisons,
-            spread_table=self._search_spread_mark(
-                [record for variant in VARIANTS for record in runs[variant].folds.records]
+            spread_table=_search_spread_mark(
+                [use for variant in VARIANTS for use in runs[variant].folds.spreads]
             ),
         )
         self._store.write_outcome(outcome)
@@ -1210,6 +1236,7 @@ class RunExperiment:
         selections: list[FoldSelection] = []
         records: list[TrialRunRecord] = []
         metrics: dict[TrialUnitKey, tuple[MetricRecord, ...]] = {}
+        spreads: list[_SpreadTableUse | None] = []
         for fold in split.folds:
             train_units: list[TrainUnitEvaluation] = []
             for trial in prepared.trials:
@@ -1238,6 +1265,7 @@ class RunExperiment:
                 done = self._run_unit(prepared, trial, unit, cache)
                 records.append(done.record)
                 metrics[unit] = done.metrics
+                spreads.append(done.spread)
                 train_units.append(_train_unit(done))
                 boundary()
             # 選定区間の結果だけから選び、検証区間の単位より前に選定記録を保存する（D09 §7.5）。
@@ -1256,6 +1284,7 @@ class RunExperiment:
                 done = self._run_unit(prepared, chosen, unit, cache)
                 records.append(done.record)
                 metrics[unit] = done.metrics
+                spreads.append(done.spread)
                 validation = _validation_unit(done)
                 boundary()
             evidence.append(
@@ -1271,6 +1300,7 @@ class RunExperiment:
             selections=tuple(selections),
             records=tuple(records),
             metrics=metrics,
+            spreads=tuple(use for use in spreads if use is not None),
         )
 
     def _run_path(
@@ -1455,24 +1485,17 @@ class RunExperiment:
             )
         if checked is not None:
             result = checked.result
+            read: RunManifest | ManifestReadFailure = checked.manifest
             reused = True
         else:
             result = self._runner.run(config, compiled)
             if not isinstance(result, BacktestResult):
                 raise KernelValueError("BacktestRunner.run must return a BacktestResult")
+            read = self._repository.read_manifest(result.run_id)
             reused = False
-        evaluated = self._evaluate_unit(prepared, result, checked, cache)
-        read = self._repository.read_manifest(result.run_id)
+        evaluated = self._evaluate_unit(prepared, result, read, checked, cache)
         post = (
-            check_run_matches(
-                expected_config_digest_hex=plan.config_digest.digest.hex,
-                expected_run_id_hex=plan.expected_run_id.hex,
-                observed_config_digest_hex=(
-                    read.config_digest.digest.hex if isinstance(read, RunManifest) else None
-                ),
-                observed_run_id_hex=result.run_id.hex,
-                manifest_detail=None if isinstance(read, RunManifest) else read.detail,
-            ),
+            _run_matches(plan.config_digest, plan.expected_run_id, result, read),
             check_evaluation_rule(version, evaluated.metric_set_version),
         )
         summaries = result.summaries
@@ -1539,6 +1562,7 @@ class RunExperiment:
             )
         if checked is not None:
             result = checked.result
+            read: RunManifest | ManifestReadFailure = checked.manifest
             reused = True
         else:
             compiled = trial.compiled
@@ -1547,19 +1571,11 @@ class RunExperiment:
             result = self._runner.run(trial.run_config(unit), compiled)
             if not isinstance(result, BacktestResult):
                 raise KernelValueError("BacktestRunner.run must return a BacktestResult")
+            read = self._repository.read_manifest(result.run_id)
             reused = False
-        evaluated = self._evaluate_unit(prepared, result, checked, cache)
-        read = self._repository.read_manifest(result.run_id)
+        evaluated = self._evaluate_unit(prepared, result, read, checked, cache)
         post = (
-            check_run_matches(
-                expected_config_digest_hex=expected_digest.digest.hex,
-                expected_run_id_hex=expected_run_id.hex,
-                observed_config_digest_hex=(
-                    read.config_digest.digest.hex if isinstance(read, RunManifest) else None
-                ),
-                observed_run_id_hex=result.run_id.hex,
-                manifest_detail=None if isinstance(read, RunManifest) else read.detail,
-            ),
+            _run_matches(expected_digest, expected_run_id, result, read),
             check_evaluation_rule(version, evaluated.metric_set_version),
         )
         record = TrialRunRecord(
@@ -1576,12 +1592,15 @@ class RunExperiment:
             outcome_checks=post,
         )
         self._store.write_trial_run(record)
-        return _UnitResult(record=record, metrics=evaluated.metrics)
+        return _UnitResult(
+            record=record, metrics=evaluated.metrics, spread=_spread_table_use(result, read)
+        )
 
     def _evaluate_unit(
         self,
         prepared: PreparedSearch,
         result: BacktestResult,
+        read: RunManifest | ManifestReadFailure,
         reuse: _Reuse | None,
         cache: dict[RunId, _Evaluated],
     ) -> _Evaluated:
@@ -1620,7 +1639,11 @@ class RunExperiment:
             )
         else:
             report = self._evaluator.evaluate(
-                result, self._repository, prepared.manifest.metric_set_version, prepared.calendar
+                result,
+                read,
+                self._repository,
+                prepared.manifest.metric_set_version,
+                prepared.calendar,
             )
             self._repository.write_evaluation(report, report.rows)
             evaluated = _Evaluated(
@@ -1685,16 +1708,16 @@ class RunExperiment:
         rows: list[ReproductionRow] = []
         boundary()
 
-        def rerun(
-            config: RunConfig, compiled: CompiledStrategy, run_id: RunId
-        ) -> tuple[BacktestResult, _Evaluated]:
+        def rerun(config: RunConfig, compiled: CompiledStrategy, run_id: RunId) -> _Rerun:
             result = results.get(run_id)
             if result is None:
                 result = self._runner.run(config, compiled)
                 if not isinstance(result, BacktestResult):
                     raise KernelValueError("BacktestRunner.run must return a BacktestResult")
                 results[result.run_id] = result
-            return result, self._evaluate_unit(prepared, result, None, cache)
+            # run manifest は 1 本ごとに大きいので、版の全部の run の分を持ち続けない。
+            read = self._repository.read_manifest(result.run_id)
+            return result, read, self._evaluate_unit(prepared, result, read, None, cache)
 
         for variant in variants:
             record = recorded[variant]
@@ -1777,7 +1800,7 @@ class RunExperiment:
         trial: PreparedTrial,
         unit: TrialUnitKey,
         record: RecordedSearch,
-        rerun: Callable[[RunConfig, CompiledStrategy, RunId], tuple[BacktestResult, _Evaluated]],
+        rerun: Callable[[RunConfig, CompiledStrategy, RunId], _Rerun],
         version: int,
     ) -> tuple[ReproductionRow, _UnitResult]:
         """単位 1 つをやり直して試行記録と照合する（手順 3〜5 を単位ごとに。仮置き 57）。"""
@@ -1785,19 +1808,10 @@ class RunExperiment:
         if compiled is None:  # pragma: no cover - 呼び出し側が分ける
             raise KernelValueError("a trial rejected by the compiler has no unit to run")
         expected_run_id = trial.expected_run_id(unit)
-        result, evaluated = rerun(trial.run_config(unit), compiled, expected_run_id)
+        result, read, evaluated = rerun(trial.run_config(unit), compiled, expected_run_id)
         saved = record.runs.get(unit)
-        read = self._repository.read_manifest(result.run_id)
         post = (
-            check_run_matches(
-                expected_config_digest_hex=trial.plan.expected_config_digest(unit).digest.hex,
-                expected_run_id_hex=expected_run_id.hex,
-                observed_config_digest_hex=(
-                    read.config_digest.digest.hex if isinstance(read, RunManifest) else None
-                ),
-                observed_run_id_hex=result.run_id.hex,
-                manifest_detail=None if isinstance(read, RunManifest) else read.detail,
-            ),
+            _run_matches(trial.plan.expected_config_digest(unit), expected_run_id, result, read),
             check_evaluation_rule(version, evaluated.metric_set_version),
         )
         rerun_record = TrialRunRecord(
@@ -1835,7 +1849,9 @@ class RunExperiment:
             ),
             verdict=verdict,
         )
-        return row, _UnitResult(record=rerun_record, metrics=evaluated.metrics)
+        return row, _UnitResult(
+            record=rerun_record, metrics=evaluated.metrics, spread=_spread_table_use(result, read)
+        )
 
     def _reproduce_path(
         self,
@@ -1845,7 +1861,7 @@ class RunExperiment:
         selections: list[int | None],
         record: RecordedSearch,
         planner: SegmentPlanner,
-        rerun: Callable[[RunConfig, CompiledStrategy, RunId], tuple[BacktestResult, _Evaluated]],
+        rerun: Callable[[RunConfig, CompiledStrategy, RunId], _Rerun],
         boundary: Callable[[], None] = _no_boundary,
     ) -> list[ReproductionRow]:
         """経路の区間を区間 0 から順にやり直し、残高を計算し直して照合する（仮置き 20）。
@@ -1874,7 +1890,7 @@ class RunExperiment:
             start = record.segment_starts.get(segment.segment_index)
             saved = record.segment_ends.get(segment.segment_index)
             row = concluded.get(segment.segment_index)
-            result, evaluated = rerun(plan.config, compiled, plan.expected_run_id)
+            result, _, evaluated = rerun(plan.config, compiled, plan.expected_run_id)
             summaries = result.summaries
             settled: Money | None = None
             if summaries is not None and evaluated.status is EvaluationStatus.COMPLETED:
@@ -1969,33 +1985,6 @@ class RunExperiment:
                 )
             )
         return rows
-
-    def _search_spread_mark(self, records: Sequence[TrialRunRecord]) -> SpreadTableMark | None:
-        """探索の実験の版の結末記録の仮定付きの印（D50 第14.4節。2 回目の答え 2 = A）。
-
-        版の単位の run（試行 × fold × 区間。経路の区間の run は含めない）の、表で幅を付けた約定の
-        件数の合計（PR 4 の仮置き 15。確認ページ 3 回目で確定）。表を使った run が無ければ
-        `None`（固定の幅の版の結末記録は変えない）。表の版は run manifest の設定から読む。
-        """
-        total = 0
-        versions: set[str] = set()
-        for record in records:
-            result = self._repository.read_result(record.run_id)
-            if not isinstance(result, BacktestResult) or result.spread_table_fill_count is None:
-                continue
-            total += result.spread_table_fill_count
-            manifest = self._repository.read_manifest(record.run_id)
-            if isinstance(manifest, RunManifest) and manifest.config.spread_table_ref is not None:
-                versions.add(manifest.config.spread_table_ref.version_id)
-        if not versions:
-            return None
-        if len(versions) != 1:
-            raise KernelValueError(
-                f"the unit runs of one version used {len(versions)} spread table versions; one"
-                " experiment configuration names one table (D50 §6.1)"
-            )
-        (version_id,) = versions
-        return SpreadTableMark(version_id=version_id, fill_count=total)
 
     @staticmethod
     def _search_outcome(
@@ -2159,7 +2148,7 @@ class RunExperiment:
                     "ResultRepository.read_evaluation_metrics returned an unexpected value"
                 )
             metrics = read
-        return _Reuse(result=result, evaluation=stored, metrics=metrics)
+        return _Reuse(result=result, manifest=manifest, evaluation=stored, metrics=metrics)
 
     @staticmethod
     def _conflict(prepared: PreparedExperiment, reason: str) -> ExperimentRefusal:
@@ -2174,38 +2163,23 @@ class RunExperiment:
             ),
         )
 
-    # --- 評価と事後検査 ---------------------------------------------------------
+    # --- 評価と結末記録 ---------------------------------------------------------
 
-    def _evaluate(self, prepared: PreparedExperiment, result: BacktestResult) -> EvaluationReport:
+    def _evaluate(
+        self,
+        prepared: PreparedExperiment,
+        result: BacktestResult,
+        read: RunManifest | ManifestReadFailure,
+    ) -> EvaluationReport:
         report = self._evaluator.evaluate(
             result,
+            read,
             self._repository,
             prepared.manifest.metric_set_version,
             prepared.calendar,
         )
         self._repository.write_evaluation(report, report.rows)
         return report
-
-    def _run_matches(
-        self, prepared: PreparedExperiment, result: BacktestResult
-    ) -> PolicyCheckResult:
-        """P4: run manifest の `ConfigDigest` と実際の `run_id` が予測どおりか。"""
-        read = self._repository.read_manifest(result.run_id)
-        observed_digest: str | None
-        detail: str | None
-        if isinstance(read, RunManifest):
-            observed_digest = read.config_digest.digest.hex
-            detail = None
-        else:
-            observed_digest = None
-            detail = read.detail
-        return check_run_matches(
-            expected_config_digest_hex=prepared.expected_config_digest.digest.hex,
-            expected_run_id_hex=prepared.expected_run_id.hex,
-            observed_config_digest_hex=observed_digest,
-            observed_run_id_hex=result.run_id.hex,
-            manifest_detail=detail,
-        )
 
     @staticmethod
     def _outcome(
@@ -2240,6 +2214,27 @@ class RunExperiment:
             failed_checks=() if status is ExperimentStatus.COMPLETED else failed_checks(failed),
             spread_table=_single_spread_mark(prepared, result),
         )
+
+
+def _run_matches(
+    expected_digest: ConfigDigest,
+    expected_run_id: RunId,
+    result: BacktestResult,
+    read: RunManifest | ManifestReadFailure,
+) -> PolicyCheckResult:
+    """P4: run manifest の `ConfigDigest` と実際の `run_id` が予測どおりか（読めなければ不合格）。
+
+    `read` は、評価に渡したのと同じ読み取りの結果である（読み直さない。D65 §3.2 の 7）。
+    """
+    return check_run_matches(
+        expected_config_digest_hex=expected_digest.digest.hex,
+        expected_run_id_hex=expected_run_id.hex,
+        observed_config_digest_hex=(
+            read.config_digest.digest.hex if isinstance(read, RunManifest) else None
+        ),
+        observed_run_id_hex=result.run_id.hex,
+        manifest_detail=None if isinstance(read, RunManifest) else read.detail,
+    )
 
 
 def _unit_fields(done: _UnitResult) -> dict[str, object]:
@@ -2450,6 +2445,39 @@ def _hex(value: object) -> str | None:
     if isinstance(value, ContentDigest):
         return value.hex
     return str(value)
+
+
+def _spread_table_use(
+    result: BacktestResult, read: RunManifest | ManifestReadFailure
+) -> _SpreadTableUse | None:
+    """幅の表を使った run（件数を持つ run）の、結末記録の印の材料。固定の幅の run は `None`。"""
+    if result.spread_table_fill_count is None:
+        return None
+    ref = read.config.spread_table_ref if isinstance(read, RunManifest) else None
+    return _SpreadTableUse(
+        fill_count=result.spread_table_fill_count,
+        version_id=None if ref is None else ref.version_id,
+    )
+
+
+def _search_spread_mark(uses: Sequence[_SpreadTableUse]) -> SpreadTableMark | None:
+    """探索の実験の版の結末記録の仮定付きの印（D50 第14.4節。2 回目の答え 2 = A）。
+
+    版の単位の run（試行 × fold × 区間。経路の区間の run は含めない）の、表で幅を付けた約定の
+    件数の合計（PR 4 の仮置き 15。確認ページ 3 回目で確定）。件数は単位ごとに足すので、同じ run を
+    共有する単位の分も 1 つずつ数える。表を使った run が無ければ `None`（固定の幅の版の結末記録は
+    変えない）。材料は 1 本終わるたびに持ち回った値で、ファイルは読まない（D65 §3.2 の 6）。
+    """
+    versions = {use.version_id for use in uses if use.version_id is not None}
+    if not versions:
+        return None
+    if len(versions) != 1:
+        raise KernelValueError(
+            f"the unit runs of one version used {len(versions)} spread table versions; one"
+            " experiment configuration names one table (D50 §6.1)"
+        )
+    (version_id,) = versions
+    return SpreadTableMark(version_id=version_id, fill_count=sum(use.fill_count for use in uses))
 
 
 def _single_spread_mark(

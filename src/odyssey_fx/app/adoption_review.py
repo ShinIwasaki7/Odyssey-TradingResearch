@@ -358,7 +358,7 @@ def _fixed_run(
         return _FoldRun(unit.fold_index, result.run_id, reused, None, None, "post-run check")
     if result.status is not RunStatus.COMPLETED:
         return _FoldRun(unit.fold_index, result.run_id, reused, None, None, "run not completed")
-    report = evaluator.evaluate(result, repository, version, calendar)
+    report = evaluator.evaluate(result, read_manifest, repository, version, calendar)
     if not reused:
         repository.write_evaluation(report, report.rows)
     if report.status is not EvaluationStatus.COMPLETED:
