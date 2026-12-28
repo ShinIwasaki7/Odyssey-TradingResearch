@@ -7,6 +7,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
@@ -25,6 +26,7 @@ from tools.ops.research_runner.pending import (
 )
 from tools.ops.research_runner.reasons import Action, options_for
 from tools.ops.research_runner.runner import Paths
+from tools.ops.research_runner.state import parse_time
 
 pytestmark = pytest.mark.repo_inputs(
     "docs/data/oanda_mt5_full_fetch_2026-10-16/",
@@ -249,8 +251,9 @@ def test_an_aws_card_is_stopped_before_the_sealed_copy_is_fetched(tmp_path: Path
 
 
 @pytest.mark.parametrize("github_down", [False, True])
-def test_a_row_written_while_the_copy_is_fetched_stops_and_removes_the_copy(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, github_down: bool
+@pytest.mark.parametrize("case", ["pending", "missing", "unreadable"])
+def test_a_change_while_the_copy_is_fetched_stops_and_removes_the_copy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, github_down: bool, case: str
 ) -> None:
     world, _, _ = _final_world(tmp_path)
     rig = world.rig
@@ -259,7 +262,12 @@ def test_a_row_written_while_the_copy_is_fetched_stops_and_removes_the_copy(
     def slow(*args: object, **kwargs: object) -> Path:
         opened: Path = real(*args, **kwargs)  # type: ignore[arg-type]
         assert _sealed_on_mac(world)
-        rig.pending_file.write_text(_line(PENDING), encoding="utf-8")
+        if case == "pending":
+            rig.pending_file.write_text(_line(PENDING), encoding="utf-8")
+        elif case == "missing":
+            rig.pending_file.unlink(missing_ok=True)
+        else:
+            rig.pending_file.write_bytes(b"\xff")
         return opened
 
     monkeypatch.setattr(runner_module, "open_copy", slow)
@@ -277,3 +285,47 @@ def test_a_row_written_while_the_copy_is_fetched_stops_and_removes_the_copy(
     assert not _launched(rig) and _reasons(rig) == {REASON}
     assert _sealed_on_mac(world) == [] and _passed(rig) == []
     assert not (rig.paths.cloud_dir / "final_copy" / f"{CARD_ID}.json").exists()
+
+
+def test_the_trace_has_the_time_of_the_check_not_of_the_step(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """写しを取ってくるのに 40 分かかったら、跡の時刻は取ってきた後の確かめの時刻。"""
+    world, _, _ = _final_world(tmp_path)
+    rig = world.rig
+    real = final_copy.open_copy
+
+    def slow(*args: object, **kwargs: object) -> Path:
+        opened: Path = real(*args, **kwargs)  # type: ignore[arg-type]
+        rig.clock.advance(minutes=40)
+        return opened
+
+    monkeypatch.setattr(runner_module, "open_copy", slow)
+    before = rig.clock.now()
+    rig.step(minutes=5)
+    assert _launched(rig)
+    (passed,) = _passed(rig)
+    assert parse_time(str(passed["at"])) == before + timedelta(minutes=45)
+
+
+@pytest.mark.parametrize("fixed", [False, True])
+def test_a_step_that_cannot_write_the_question_checks_again_in_the_next_step(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch, fixed: bool
+) -> None:
+    """問いの issue を書けない歩では起動せず、止まりも残らない。次の歩で確かめ直し、まだ止まる物が
+    あれば問い、無ければ始める（ほかの止まりと同じ作り）。"""
+
+    def down(self: FakeGitHub, *, title: str, body: str, label: str) -> int:
+        raise ToolFailure("偽物: GitHub に届かない")
+
+    rig.pending_file.write_text(_line(PENDING), encoding="utf-8")
+    with monkeypatch.context() as patch:
+        patch.setattr(FakeGitHub, "create_issue", down)
+        with contextlib.suppress(ToolFailure):
+            rig.step()
+    assert not _launched(rig) and _reasons(rig) == set()
+    if fixed:
+        rig.pending_file.write_text(_line(DONE), encoding="utf-8")
+    rig.step()
+    assert _launched(rig) == fixed
+    assert _reasons(rig) == (set() if fixed else {REASON})
