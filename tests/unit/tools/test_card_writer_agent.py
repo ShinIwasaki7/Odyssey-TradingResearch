@@ -6,9 +6,9 @@ D30 の実装 PR 6。
   Bash）。
 - 本文に、成績を読まない・人間の文を一字も変えない・既存の部品だけ・書けないときと問いの
   返し方の文がある。
-- 本文の機械の検査のコマンドが、カードの道具の `check` の形と、`model-routing` §1.2 の起動の
+- 本文の機械の検査のコマンドが、カードの道具の `check` の形と、Skill `write-card` の起動の
   コマンドの Bash の許可と同じ。
-- `model-routing` §1.2 の行のモデルと起動のコマンドの道具が定義と同じ。
+- Skill `write-card` の行のモデルと起動のコマンドの道具が定義と同じ。
 - 手順の `request` の照らし合わせの 1 行が、人工のカードで一致・不一致を見分ける。
 """
 
@@ -27,7 +27,7 @@ from tools.ops.hypothesis_cards.card import LATEST_SCHEMA_VERSION
 
 REPO_ROOT: Final = Path(__file__).resolve().parents[3]
 DEFINITION: Final = REPO_ROOT / ".claude" / "agents" / "card-writer.md"
-MODEL_ROUTING: Final = REPO_ROOT / ".claude" / "skills" / "model-routing" / "SKILL.md"
+LAUNCH_SKILL: Final = REPO_ROOT / ".claude" / "skills" / "write-card" / "SKILL.md"
 
 #: D30 §3.1 の道具（Read・Glob・Grep・Write と、`check` の 1 コマンドだけを許す Bash）。
 TOOLS: Final = {"Read", "Glob", "Grep", "Write", "Bash"}
@@ -80,10 +80,8 @@ def _definition() -> tuple[dict[str, Any], str]:
     return front, matched["body"]
 
 
-def _section_1_2() -> str:
-    text = MODEL_ROUTING.read_text(encoding="utf-8")
-    start = text.index("### 1.2 ")
-    return text[start : text.index("\n## 2.", start)]
+def _launch_skill() -> str:
+    return LAUNCH_SKILL.read_text(encoding="utf-8")
 
 
 def test_front_matter_matches_the_design() -> None:
@@ -120,7 +118,7 @@ def test_the_definition_names_the_output_and_the_report() -> None:
     # 新しく書くときは既存のカードを上書きしない（Codex 1 巡目）。起動した側も git で確かめる。
     assert "既にあるファイルを上書きしない" in body
     assert "`research/hypotheses/*/<カードの識別子>.yaml`" in body
-    assert "git status --porcelain research/hypotheses" in _section_1_2()
+    assert "git status --porcelain research/hypotheses" in _launch_skill()
 
 
 def test_the_check_command_is_the_cards_tool_check(tmp_path: Path) -> None:
@@ -130,11 +128,11 @@ def test_the_check_command_is_the_cards_tool_check(tmp_path: Path) -> None:
     assert cli.main(["--repo", str(tmp_path), "check", "missing.yaml"]) == 2
 
 
-def test_model_routing_lists_the_writer_and_its_launch_command() -> None:
+def test_the_launch_skill_lists_the_writer_and_its_command() -> None:
     front, _ = _definition()
-    section = _section_1_2()
+    section = _launch_skill()
     row = next((line for line in section.splitlines() if "| `card-writer` |" in line), None)
-    assert row is not None, "model-routing §1.2 に card-writer の行が無い"
+    assert row is not None, "Skill write-card に card-writer の行が無い"
     assert "| Opus |" in row
     assert "--agent card-writer" in section
     assert "--permission-mode dontAsk" in section
@@ -157,8 +155,8 @@ def test_model_routing_lists_the_writer_and_its_launch_command() -> None:
 
 
 def _comparison_code() -> str:
-    matched = re.search(r'uv run python -c "(?P<code>[^"]+)"', _section_1_2())
-    assert matched is not None, "model-routing §1.2 に request の照らし合わせの 1 行が無い"
+    matched = re.search(r'uv run python -c "(?P<code>[^"]+)"', _launch_skill())
+    assert matched is not None, "Skill write-card に request の照らし合わせの 1 行が無い"
     return matched["code"]
 
 
