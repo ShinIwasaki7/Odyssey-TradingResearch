@@ -144,6 +144,12 @@ class FinalReason(Enum):
     #: ダイジェストが同じ・封印の部分の最後の日が区間の最後の日替わり以後、のどれかを満たさない
     #: （D29 仮置き 160、D34 第9.2節の案の名前）。封印を開く前に止める。
     SWAP_SEALED_PART_MISSING = "SWAP_SEALED_PART_MISSING"
+    #: 幅の表を使う候補の最終検証で、指し示しのファイル（`configs/spread/sealed_successor.yaml`）が
+    #: 指す後継の版が使えない（承認の記録・道具の版と規則・1 分足の記録・系列のファイル・取り込みの
+    #: 届く週のどれか。D50 第6.3.1節の B7。実装 PR 8）。封印を開く前に止める。
+    SPREAD_SEALED_PART_MISSING = "SPREAD_SEALED_PART_MISSING"
+    #: 同じ候補の、執行の通貨の幅の日数が足りない（決定 P15）。封印を開く前に止める。
+    SPREAD_DAYS_INSUFFICIENT = "SPREAD_DAYS_INSUFFICIENT"
     RECOMPUTATION_MISMATCH = "RECOMPUTATION_MISMATCH"
     P2F_NOT_PASSED = "P2F_NOT_PASSED"
     OUTPUT_NOT_EMPTY = "OUTPUT_NOT_EMPTY"
@@ -295,10 +301,14 @@ class SealedPartitionFact:
 
 @dataclass(frozen=True, slots=True)
 class WindowRefusal:
-    """窓を導けない（消費の前に止める）。`reason` と人間が読む `detail`（件数・時刻だけ）。"""
+    """窓を導けない（消費の前に止める）。`reason` と人間が読む `detail`（件数・時刻だけ）。
+
+    `screen` は、最初の申請で止まったときにだけ画面に足す行（選べる物など。やり直しでは出さない）。
+    """
 
     reason: FinalReason
     detail: str
+    screen: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

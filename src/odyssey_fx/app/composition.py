@@ -1127,6 +1127,9 @@ class ReadSurfaces:
     #: スワップを計上する最終検証の run が読む値の版（後継の版の研究の期間の行と、関所の許可の週の
     #: 封印の行。D29 §3.9.7。計上しない run は `None`）。
     swap_table: SwapTable | SwapTableUnavailable | None = None
+    #: 幅の表を使う最終検証の run が読む表（後継の版の研究期間の部分と、関所の許可の週から集計した
+    #: 封印の期間の部分。D50 第6.3節の P13。固定の幅の run は `None`）。
+    spread_table: SpreadTable | SpreadTableUnavailable | None = None
 
 
 def _plan_run(
@@ -1433,9 +1436,7 @@ def _run_use_case(plan: _RunPlan, artifacts_root: Path, *, replace: bool) -> Run
         history_resets=() if mt5_parts is None else mt5_parts.history_resets,
         conversion=_conversion_supply(plan, verified),
         swap_table=plan.swap_table if surfaces is None else surfaces.swap_table,
-        # 最終検証の run（`surfaces` を渡す run）の表の扱いは、最終検証の扱いの答えの後に決める
-        # （D50 の PR 3 の確認ページの問い 3）。
-        spread_table=plan.spread_table if surfaces is None else None,
+        spread_table=plan.spread_table if surfaces is None else surfaces.spread_table,
     )
 
 

@@ -10,7 +10,7 @@ manifest だけの人工の形、origin は一時ディレクトリの bare リ�
   （merge のコミット）。main に入った後に変わった記録は読込で拒否する。開始と期間の終わりの計算の
   細部（夏時間の切替の週・境目ちょうど）は
   `tests/unit/evaluation/test_candidate_fixation_rules.py`。
-- F-5: 固定の前の確かめの項目 1〜8 の合否（人工の台帳と manifest）と、終了コード（0・7・8・2）。
+- F-5: 固定の前の確かめの項目 1〜9 の合否（人工の台帳と manifest）と、終了コード（0・7・8・2）。
 
 頻度 `r` と取引の件数は人工の値で、出力に現れないことも確かめる。
 """
@@ -20,12 +20,15 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import shutil
 from dataclasses import replace
 from decimal import Decimal
 from pathlib import Path
+from typing import Any
 
 import pytest
 
+from odyssey_fx.app import candidate_fixation, spread_final
 from odyssey_fx.app.candidate_fixation import (
     EXIT_DEFERRED,
     EXIT_OK,
@@ -35,11 +38,13 @@ from odyssey_fx.app.candidate_fixation import (
     FixMode,
     FixOutcome,
     FixRequest,
+    SpreadUse,
     fix_candidate,
     show_fix,
 )
 from odyssey_fx.app.cli.main import main
 from odyssey_fx.app.config.candidate_fix import candidate_fix_text, load_candidate_fix
+from odyssey_fx.app.config.spread_sealed import SEALED_REQUIRED_DAYS_PATH
 from odyssey_fx.app.final_validation import CandidateFacts
 from odyssey_fx.app.final_validation_records import append_ledger_row, candidate_payload
 from odyssey_fx.common.canonical import digest
@@ -67,8 +72,17 @@ from odyssey_fx.evaluation.domain.search import (
 from odyssey_fx.evaluation.domain.variant import Paired
 from tests.fixtures.evaluation import trial_ledger
 from tests.fixtures.evaluation.adoption_review import review_entry, review_lines
-from tests.fixtures.final_validation import FakeRunner, FinalWorkspace, build_workspace
+from tests.fixtures.final_validation import (
+    ACQUISITION_START,
+    SERIES,
+    FakeRunner,
+    FinalWorkspace,
+    build_workspace,
+    weeks,
+)
 from tests.fixtures.git_origin import git, isolate_git
+from tests.fixtures.spread_final import ARTIFICIAL_SOURCE, handmade_successor, point_to
+from tests.fixtures.spread_sealed import SpreadRepo, write_base, write_configs
 
 pytestmark = pytest.mark.repo_inputs("docs/design/time_rules/")
 
@@ -248,6 +262,7 @@ def _fix(
     supersede: bool = False,
     runner: FakeRunner | None = None,
     now: UtcTime = _NOW,
+    spread: SpreadUse | None = None,
 ) -> FixOutcome:
     chosen = key or ws.key
     return fix_candidate(
@@ -261,7 +276,7 @@ def _fix(
             supersede=supersede,
             record=record,
         ),
-        source=_Source(_facts(ws, chosen)),
+        source=_Source(replace(_facts(ws, chosen), spread=spread)),
         runner=runner or FakeRunner(research=ws.research),
         now=lambda: now,
     )
@@ -318,7 +333,7 @@ def _merge(ws: FinalWorkspace, rel: str, when: str) -> str:
     return ws.git("rev-parse", "HEAD")
 
 
-# --- F-5: 8 項目がすべて合格して記録を書く --------------------------------------------------
+# --- F-5: 9 項目がすべて合格して記録を書く --------------------------------------------------
 
 
 def test_f5_all_eight_items_pass_and_the_record_is_written(tmp_path: Path) -> None:
@@ -764,6 +779,148 @@ def test_d210_an_earlier_pending_candidate_with_another_reason_is_refused(
     }
     assert any("固定しない" in line for line in outcome.lines)
     assert not outcome.written
+
+
+# --- 項目 9: 幅の表の後継の版の記録と日数の合否（D50 の実装 PR 8）---------------------------
+
+
+@pytest.fixture(scope="module")
+def spread_base(tmp_path_factory: pytest.TempPathFactory) -> SpreadRepo:
+    """人工の研究期間の表の版と、必要な日数の設定。"""
+    root = tmp_path_factory.mktemp("fix-spread")
+    write_configs(root)
+    return SpreadRepo(root=root, base=write_base(root))
+
+
+def _use_table(
+    ws: FinalWorkspace,
+    base: SpreadRepo,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    ingested: int | None = None,
+    sufficient: bool = True,
+) -> SpreadUse:
+    """main に、人工の後継の版の**記録だけ**と指し示しを置く（値の表も系列も作業場に無い）。"""
+    periods = weeks()[:ingested]
+    placed = [
+        (
+            "HOLDOUT_SINCE_2024" if item.end <= ACQUISITION_START else "FORWARD_HOLDOUT",
+            item,
+        )
+        for item in periods
+    ]
+    symbol = str(SERIES.symbol)
+    ref = handmade_successor(
+        base.tables,
+        base.base,
+        base.root,
+        placed,
+        symbol=symbol,
+        sufficient={len(placed) - 1: sufficient},
+    )
+    record = Path("data") / "spread_tables" / ref.version_id / "manifest.json"
+    (ws.repo / record).parent.mkdir(parents=True)
+    shutil.copyfile(base.root / record, ws.repo / record)
+    (ws.repo / SEALED_REQUIRED_DAYS_PATH).parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(base.root / SEALED_REQUIRED_DAYS_PATH, ws.repo / SEALED_REQUIRED_DAYS_PATH)
+    point_to(ws.repo, ref.version_id)
+    ws.commit_and_push("the artificial successor")
+    # この作業場に 1 分足は無いので、main との照らしは人工の値にする（計算の試験は
+    # `tests/unit/app/test_spread_final.py`）。
+    monkeypatch.setattr(spread_final, "_main_source_digest", lambda log, part: ARTIFICIAL_SOURCE)
+    return SpreadUse(ref=replace(ref, version_id=base.base), symbol=symbol)
+
+
+def _item_9(outcome: FixOutcome) -> str:
+    (line,) = [line for line in outcome.lines if line.startswith("項目 9")]
+    return line
+
+
+def test_item_9_always_passes_for_a_fixed_spread_candidate(tmp_path: Path) -> None:
+    ws, _ = _workspace(tmp_path)
+    outcome = _fix(ws)
+    assert outcome.exit_code == EXIT_OK
+    assert "合格" in _item_9(outcome) and "幅の表を使わない候補" in _item_9(outcome)
+
+
+def test_item_9_passes_from_the_record_alone(
+    tmp_path: Path, spread_base: SpreadRepo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ws, _ = _workspace(tmp_path)
+    outcome = _fix(ws, spread=_use_table(ws, spread_base, monkeypatch))
+    assert (outcome.exit_code, outcome.written) == (EXIT_OK, True), outcome.lines
+
+
+@pytest.mark.parametrize(
+    ("ingested", "sufficient", "reason"),
+    [
+        (None, False, FixCheckReason.SPREAD_DAYS_INSUFFICIENT),
+        (10, True, FixCheckReason.SPREAD_INTAKE_NOT_REACHED),
+    ],
+)
+def test_item_9_defers_when_waiting_can_solve_it(
+    tmp_path: Path,
+    spread_base: SpreadRepo,
+    monkeypatch: pytest.MonkeyPatch,
+    ingested: int | None,
+    sufficient: bool,
+    reason: FixCheckReason,
+) -> None:
+    ws, _ = _workspace(tmp_path)
+    use = _use_table(ws, spread_base, monkeypatch, ingested=ingested, sufficient=sufficient)
+    outcome = _fix(ws, spread=use)
+    assert (outcome.exit_code, outcome.verdict) == (EXIT_DEFERRED, FixVerdict.DEFERRED)
+    assert _reasons(outcome) == {9: (reason.value,)}
+    assert not outcome.written
+    assert any("項目 9 の幅の日数か取り込み" in line for line in outcome.lines)
+
+
+def test_item_9_refuses_a_window_that_starts_later(
+    tmp_path: Path, spread_base: SpreadRepo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """先の候補が封印を使った後の区間は、合否の行が無い。待っても解けないので固定しない。"""
+    ws, _ = _workspace(tmp_path, trades=_MANY_TRADES)
+    use = _use_table(ws, spread_base, monkeypatch)
+    real: Any = candidate_fixation.__dict__["derive_window"]
+
+    def later(*args: Any, **kwargs: Any) -> Any:
+        window = real(*args, **kwargs)
+        first = window.consumption.start
+        reads = window.reads.map(
+            lambda _, items: tuple(
+                item for item in items if item.partition_id.period_start != first
+            )
+        )
+        return replace(window, reads=reads)
+
+    monkeypatch.setattr(candidate_fixation, "derive_window", later)
+    outcome = _fix(ws, spread=use)
+    assert (outcome.exit_code, outcome.verdict) == (EXIT_REFUSED, FixVerdict.REFUSED)
+    assert _reasons(outcome) == {9: (FixCheckReason.SPREAD_WINDOW_START_DIFFERS.value,)}
+    assert "D50 第0.3節" in _item_9(outcome)
+
+
+def test_item_9_refuses_a_record_that_is_not_on_main(
+    tmp_path: Path, spread_base: SpreadRepo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ws, _ = _workspace(tmp_path)
+    use = _use_table(ws, spread_base, monkeypatch)
+    point_to(ws.repo, "c" * 64)
+    outcome = _fix(ws, spread=use)
+    assert outcome.exit_code == EXIT_REFUSED
+    assert _reasons(outcome) == {9: (FixCheckReason.SPREAD_RECORD_NOT_CONFIRMED.value,)}
+    assert "確かめをやり直す" in _item_9(outcome)
+
+
+def test_item_9_is_not_looked_at_while_an_earlier_candidate_is_pending(
+    tmp_path: Path, spread_base: SpreadRepo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ws, _ = _workspace(tmp_path, names=("early", "cand"))
+    use = _use_table(ws, spread_base, monkeypatch)
+    outcome = _fix(ws, spread=use)
+    assert outcome.exit_code == EXIT_DEFERRED
+    assert _reasons(outcome) == {6: (FixCheckReason.EARLIER_CANDIDATE_PENDING.value,)}
+    assert "見ていない" in _item_9(outcome) and "区間が決まらない" in _item_9(outcome)
 
 
 def test_f5_item_8_a_tampered_or_unreadable_record_is_refused(tmp_path: Path) -> None:

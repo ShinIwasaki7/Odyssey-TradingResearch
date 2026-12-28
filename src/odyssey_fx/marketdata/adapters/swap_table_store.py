@@ -30,8 +30,9 @@
 並びに入った価格の partition と同じ通貨ペア・区分・週のファイルだけを開き、並びに無い週・別の
 通貨ペア・換算用にだけ読む partition の週のファイルは開かない。許可を渡さない読み取りは何も開か
 ずに拒む。スワップの partition は状態を持たず、消費の記録も書かない（D29-15 (a)）。最終検証の
-計画の段の確かめ（`final_successor_problems`）は manifest と置き場の有無だけを見て、封印の部分の
-ファイルを開かない。
+計画の段の確かめ（`final_successor_problems`）は、manifest と、run が読む予定の週のファイルの有無と
+ハッシュだけを見る。ファイルの中身は解釈しない（2026-12-28 の改訂。D50 の実装 PR 8 の確認ページ 3 回
+目の答え 4 = A。仮置き 160 の「有無だけ」を改めた）。
 """
 
 from __future__ import annotations
@@ -455,13 +456,13 @@ def final_successor_problems(
 ) -> str | None:
     """最終検証が使う後継の版の確かめ（計画の段。封印を開く前。仮置き 160【決定】）。
 
-    `manifest.json`（値を含まない）と置き場の有無だけで、(1) 承認済み、(2) 研究の期間の部分の
+    `manifest.json`（値を含まない）で、(1) 承認済み、(2) 研究の期間の部分の
     ダイジェストが `research_part_digest`（記録票の値の版の参照。研究ポリシー第 6 版が固定する値）
     と同じ、(3) 封印の部分の最後の日が `required_last_date`（最終検証の区間の最後の日替わりの日付）
     以後、を確かめる。あわせて、`partitions`（許可の並びが読ませる週）の封印の partition が識別の
-    材料に記録され、`table.csv` とそのファイルが置き場にあることを確かめる（ファイルは開かない。
-    実行の場所に置き場が無いときに封印を失敗で消費しないため）。満たさない理由を返す（値を含めない）。
-    満たせば `None`。
+    材料に記録され、`table.csv` とそのファイルが置き場にあり、封印の partition のハッシュが記録と同
+    じことを確かめる（中身は解釈しない。壊れたファイルのために封印を失敗で消費しないため）。満たさない
+    理由を返す（値を含めない）。満たせば `None`。
     """
     directory = Path(tables_root) / version
     manifest_path = directory / "manifest.json"
@@ -516,9 +517,10 @@ def final_successor_problems(
             f" {required_last_date.isoformat()} of the final-validation window"
             " (D29 仮置き 160 の (3))"
         )
-    # 許可の並びが読ませる週の封印の partition と置き場（開かない）
+    # 許可の並びが読ませる週の封印の partition と置き場
     recorded = {
-        (entry.symbol, entry.access_class, entry.week_start) for entry in ingested.partitions
+        (entry.symbol, entry.access_class, entry.week_start): entry.sha256
+        for entry in ingested.partitions
     }
     wanted = sorted(set(partitions))
     missing = [key for key in wanted if key not in recorded]
@@ -539,6 +541,16 @@ def final_successor_problems(
             f"{len(absent)} sealed swap partition file(s) of {version} are not present here"
             f" (first: {_relative(absent[0])})"
         )
+    try:
+        same = all(
+            hashlib.sha256((directory / _relative(key)).read_bytes()).hexdigest() == recorded[key]
+            for key in wanted
+        )
+    except OSError as error:
+        return f"a sealed swap partition file of {version} cannot be read ({type(error).__name__})"
+    if not same:
+        # どの通貨と週のファイルかは書かない（幅の表と同じ）。
+        return f"a sealed swap partition file of {version} does not match its recorded SHA-256"
     return None
 
 

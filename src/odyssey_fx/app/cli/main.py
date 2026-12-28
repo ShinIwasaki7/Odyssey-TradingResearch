@@ -35,7 +35,7 @@ CLI ライブラリは段階2まで標準の `argparse` を使う（ADR-0028）�
   封印の閲覧について、「違反でない」の行を品質確認の閲覧の記録に 1 行足す。commit も push もせず、
   封印の状態を変えない（ADR-0035 の追補 2026-12-27）。
 - `odyssey-fx experiment fix` / `fix-check` / `fix-show`（順 11 の PR 4c）: 採用審査で「進める」に
-  なった候補の固定の前の確かめ（D09 §9.11.10 の 8 項目）を行い、通れば固定の記録
+  なった候補の固定の前の確かめ（D09 §9.11.10 の 9 項目）を行い、通れば固定の記録
   `research/candidate_fixes/<experiment_id>/<execution>/<fix_no>.yaml` を作業木に書く。終了コード
   0 = 合格、8 = 固定の延期（窓の長さだけ）、7 = 固定しない、2 = 読込の誤り、1 = 書けなかった。
   申告は求めない（決定 150）。
@@ -667,14 +667,14 @@ def _add_fix_parsers(
     fix = experiment.add_parser(
         "fix",
         help=(
-            "採用審査で「進める」になった候補の固定の前の確かめ（8 項目）を行い、通れば固定の記録を"
+            "採用審査で「進める」になった候補の固定の前の確かめ（9 項目）を行い、通れば固定の記録を"
             "作業木に書く（commit・PR・merge はしない。D09 §9.11.10）"
         ),
     )
     fix.set_defaults(command="experiment_fix")
     check = experiment.add_parser(
         "fix-check",
-        help="作業木の既存の固定の記録に固定の前の確かめ（8 項目）を当て直す（何も書かない）",
+        help="作業木の既存の固定の記録に固定の前の確かめ（9 項目）を当て直す（何も書かない）",
     )
     check.set_defaults(command="experiment_fix_check")
     for parser in (fix, check):

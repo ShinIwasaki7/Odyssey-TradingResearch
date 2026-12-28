@@ -34,6 +34,7 @@ import polars as pl
 
 from odyssey_fx.backtest.trace.manifest import RunManifest
 from odyssey_fx.backtest.trace.recorder import column_names
+from odyssey_fx.backtest.trace.result import SpreadMaterialCounts
 from odyssey_fx.common.errors import KernelValueError
 from odyssey_fx.common.money import decimal_from_str, kernel_context
 from odyssey_fx.common.refs import CompiledStrategyRef, ConfigDigest, ContentDigest
@@ -800,11 +801,34 @@ def spread_material_note(materials: object, *, absent: str = SPREAD_MATERIALS_AB
     )
 
 
+#: 最終検証の run の、封印の期間の部分の材料の文（件数は出さない。D50 第6.3.1節の v0.10 の注記）。
+SPREAD_SEALED_MATERIAL_NOTE: Final = (
+    "封印の期間の部分は、8 通貨とも 1 分足のスプレッドの列（補正つき）から作った。件数は出さない。"
+)
+
 #: 固定の幅の結果と並べて比べない旨（D50 の PR 3 の仮置き 21 = B。研究ポリシーの版によらず出す）。
 SPREAD_TABLE_COMPARE_NOTE: Final = (
     "固定の幅で走った結果（研究ポリシー第 6 版以前の固定の幅など）とは費用の前提が違うので、"
     "並べて比べない。"
 )
+
+
+def final_spread_lines(version_id: str, materials: SpreadMaterialCounts | None) -> tuple[str, ...]:
+    """最終検証の組の run の、幅の表の仮定付きの印の行（D50 第6.3.1節の B8・v0.10 の注記）。
+
+    件数は研究期間の部分だけ（`materials`。封印の期間の件数は持たない）。
+    """
+    counts = (
+        None
+        if materials is None
+        else {"tick": materials.tick, "column": materials.column, "both": materials.both}
+    )
+    return (
+        f"幅: 時刻と曜日で変わる幅の表（表の版 {_code(version_id)}）",
+        f"研究期間の部分: {spread_material_note(counts)}",
+        SPREAD_SEALED_MATERIAL_NOTE,
+        SPREAD_TABLE_COMPARE_NOTE,
+    )
 
 
 def _spread_table_lines(inputs: _Inputs) -> list[str]:

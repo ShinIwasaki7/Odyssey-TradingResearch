@@ -323,6 +323,15 @@ class RunBody:
             self, swap_table_ref=ref, cost_model=replace(self.cost_model, swap_modeled=True)
         )
 
+    def with_spread_table(self, ref: SpreadTableRef) -> RunBody:
+        """幅の表の版を差し替えた実行の本体（参照と、費用モデルの幅を揃えて替える。最終検証の後継の
+        版。D50 第6.3.1節の B6、実装 PR 8）。"""
+        return replace(
+            self,
+            spread_table_ref=ref,
+            cost_model=replace(self.cost_model, spread_model=TimeTableSpread(ref=ref)),
+        )
+
 
 def _require_swap_pairing(ref: SwapTableRef | None, cost_model: CostModel, owner: str) -> None:
     """値の版の参照と費用モデルの計上の印が揃っていること（D34 §5.2、仮置き 8【決定】。`RunBacktest`

@@ -15,6 +15,7 @@ import pytest
 from odyssey_fx.common.errors import KernelValueError
 from odyssey_fx.common.time import Interval
 from odyssey_fx.evaluation.domain.candidate_fixation import (
+    DEFERRABLE_SPREAD_REASONS,
     FixCheckItem,
     FixCheckOutcome,
     FixCheckReason,
@@ -222,6 +223,37 @@ def test_the_verdict_defers_only_when_item_6_alone_fails_with_a_deferrable_reaso
     assert fix_verdict(both) is FixVerdict.REFUSED
     with pytest.raises(KernelValueError):
         fix_verdict(_all()[:7])
+
+
+def test_item_9_defers_only_for_the_reasons_that_waiting_solves() -> None:
+    for reason in FixCheckReason:
+        if not reason.name.startswith("SPREAD_"):
+            continue
+        waits = reason in DEFERRABLE_SPREAD_REASONS
+        assert waits == (reason.name in ("SPREAD_DAYS_INSUFFICIENT", "SPREAD_INTAKE_NOT_REACHED"))
+        # 先の候補を待つ理由と重なっても、どちらも延期の理由なら延期のまま。
+        both = _all(
+            WINDOW_LONG_ENOUGH=(FixCheckReason.EARLIER_CANDIDATE_PENDING,),
+            SPREAD_DAYS_SUFFICIENT=(reason,),
+        )
+        assert fix_verdict(both) is (FixVerdict.DEFERRED if waits else FixVerdict.REFUSED)
+
+
+def test_an_unlooked_item_9_neither_fails_nor_passes() -> None:
+    unlooked = FixCheckOutcome(FixCheckItem.SPREAD_DAYS_SUFFICIENT, (), looked=False)
+    assert not unlooked.passed
+    waiting = _all(WINDOW_LONG_ENOUGH=(FixCheckReason.EARLIER_CANDIDATE_PENDING,))[:-1]
+    assert fix_verdict([*waiting, unlooked]) is FixVerdict.DEFERRED
+    with pytest.raises(KernelValueError):  # 見ないまま合格にはしない
+        fix_verdict([*_all()[:-1], unlooked])
+    with pytest.raises(KernelValueError):  # ほかの項目は必ず見る
+        FixCheckOutcome(FixCheckItem.WINDOW_LONG_ENOUGH, (), looked=False)
+    with pytest.raises(KernelValueError):
+        FixCheckOutcome(
+            FixCheckItem.SPREAD_DAYS_SUFFICIENT,
+            (FixCheckReason.SPREAD_DAYS_INSUFFICIENT,),
+            looked=False,
+        )
 
 
 def test_the_verdict_defers_when_only_an_earlier_pending_candidate_blocks_items_6_and_7() -> None:
