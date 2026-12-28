@@ -227,8 +227,8 @@ def test_the_cost_columns_are_split_by_kind(tmp_path: Path) -> None:
     assert "costs" in fills.columns
 
 
-def test_the_manifest_keeps_the_capability_report_whole(tmp_path: Path) -> None:
-    """D06 §9.3: 能力検査の結果を要約に畳まない。"""
+def test_the_manifest_keeps_the_capability_report(tmp_path: Path) -> None:
+    """D06 §9.3: run manifest は能力検査の結果と、処理の順の一覧を持つ。"""
     _, directory = _write(tmp_path)
 
     manifest = json.loads((directory / "manifest.json").read_text(encoding="utf-8"))

@@ -152,8 +152,8 @@ def test_no_order_is_placed_while_the_warmup_is_incomplete() -> None:
     assert output.result.trade_count == 0
 
 
-def test_the_run_manifest_keeps_the_capability_report_whole() -> None:
-    """D06 §9.3・§10.5: 能力検査の結果は要約に畳まず全体のまま保存する。"""
+def test_the_run_manifest_and_the_result_share_the_capability_report() -> None:
+    """D06 §9.3・§9.4・§10.5: 能力検査の結果は、run manifest と結果の両方が同じ物を持つ。"""
     output = run_backtest(
         signal_bars=signal_bars(),
         execution_bars=execution_bars(),
@@ -251,7 +251,8 @@ def test_a_declared_child_level_without_a_series_blocks_the_run() -> None:
     )
 
     assert report.runnable is False
-    assert report.hierarchy_checks == ()
+    assert report.hierarchy_summary.levels == ()
+    assert report.hierarchy_failures == ()
 
 
 def test_the_hierarchy_checks_run_against_the_parent_bars() -> None:
@@ -289,8 +290,11 @@ def test_the_hierarchy_checks_run_against_the_parent_bars() -> None:
         intrabar_series=intrabar,
     )
 
-    assert report.hierarchy_checks != ()
-    assert any(check.check == "coverage" and not check.passed for check in report.hierarchy_checks)
+    (level,) = report.hierarchy_summary.levels
+    assert level.parent_bars == sum(
+        RUN_INTERVAL.start <= bar.bar_start < RUN_INTERVAL.end for bar in execution_bars()
+    )
+    assert any(check.check == "coverage" for check in report.hierarchy_failures)
     assert report.runnable is False
 
 

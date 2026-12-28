@@ -31,8 +31,8 @@ import odyssey_fx
 from odyssey_fx.backtest.admission.admission import AttemptAccepted, AttemptRejected
 from odyssey_fx.backtest.admission.risk_assessment import RiskAssessment
 from odyssey_fx.backtest.domain.fills import FillRecord
-from odyssey_fx.backtest.domain.policies import ConversionPath
-from odyssey_fx.backtest.execution.protection_hits import IntrabarResolution
+from odyssey_fx.backtest.domain.policies import ConversionPath, ResolutionHierarchy
+from odyssey_fx.backtest.execution.protection_hits import IntrabarResolution, hierarchy_checks
 from odyssey_fx.backtest.portfolio.ledger import LedgerSnapshot
 from odyssey_fx.backtest.trace import recorder
 from odyssey_fx.backtest.trace.manifest import config_mapping
@@ -65,8 +65,14 @@ from odyssey_fx.strategy.runtime.requests import (
     SubstitutedInput,
 )
 from odyssey_fx.strategy.runtime.waiting import WaitEvent
-from tests.fixtures.backtest.harness import run_backtest
+from tests.fixtures.backtest.harness import (
+    EXECUTION_SERIES,
+    FakeIntrabarSeries,
+    bars,
+    run_backtest,
+)
 from tests.fixtures.backtest.paths import CONFLICT_BAR, RUN_INTERVAL, execution_bars, signal_bars
+from tests.fixtures.synthetic.market import USDJPY, series
 
 # --- 前の書き方の写し ---------------------------------------------------------
 
@@ -733,11 +739,21 @@ def test_the_run_configuration_is_written_as_before() -> None:
     manifest = run_backtest(
         signal_bars=signal_bars(), execution_bars=execution_bars(), run_interval=RUN_INTERVAL
     ).manifest
+    # 最初の親の足 3 本だけを覆う子の足（合格と不合格の両方の記録が出る）。
+    child = series(USDJPY, "5m")
+    price = ("150", "150", "150", "150")
+    children = bars(child, execution_bars()[0].bar_start, timedelta(minutes=5), [price] * 9)
+    checks = hierarchy_checks(
+        ResolutionHierarchy(levels=(EXECUTION_SERIES, child)),
+        execution_bars(),
+        FakeIntrabarSeries({child: children}).bars_in,
+    )
+    assert {check.passed for check in checks} == {True, False}
     for value in (
         config_mapping(manifest.config),
         manifest.symbol_spec_ref,
         *manifest.capability_report.integrity.results,
-        *manifest.capability_report.hierarchy_checks,
+        *checks,
     ):
         assert canonical_text(value) == _Before.canonical_text(value)
 

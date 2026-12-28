@@ -47,6 +47,7 @@ from odyssey_fx.backtest.engine.loop import (
 from odyssey_fx.backtest.engine.phases import BACKTEST_PHASES
 from odyssey_fx.backtest.execution.protection_hits import ExcusedSpans, hierarchy_checks
 from odyssey_fx.backtest.portfolio.conversion import ConversionQuotes, resolve_route
+from odyssey_fx.backtest.trace.hierarchy_summary import summarize_hierarchy_checks
 from odyssey_fx.backtest.trace.manifest import (
     ConversionCapability,
     ConversionLegCapability,
@@ -60,6 +61,7 @@ from odyssey_fx.backtest.trace.recorder import (
     HistoryResetRow,
     PublicationRow,
     TraceTable,
+    canonical_text,
     trace_tables_for,
 )
 from odyssey_fx.backtest.trace.result import BacktestResult, RunStatus, SpreadMaterialCounts
@@ -150,7 +152,7 @@ def capability_report(
     minutes: MinuteObservation | None = None,
 ) -> DataCapabilityReport:
     """実行前のデータ能力検査（D06 §10.5、MT5 経路は §18.9）。合格・
-    不合格のどちらでも全体を保存する。
+    不合格のどちらでも保存する（階層の検査の合格の記録は、件数と照合値に畳む。D65 第4.6節）。
 
     MT5 経路（`mt5` を渡したとき）の読み方（D06 §18.9）:
 
@@ -274,10 +276,14 @@ def capability_report(
         )
     )
     runnable = not reasons
+    # 階層の検査の全件を畳むのは、始めてよいかを決めた後（D65 第4.6節）。検査が不合格だけを返す形に
+    # すると、全部合格の run が、上の「足が無い」に当たって止まってしまう。
+    hierarchy_summary, failed = summarize_hierarchy_checks(canonical_text(item) for item in checks)
     return DataCapabilityReport(
         compiled_match=compiled_match,
         integrity=integrity,
-        hierarchy_checks=checks,
+        hierarchy_summary=hierarchy_summary,
+        hierarchy_failures=tuple(checks[position] for position in failed),
         runnable=runnable,
         reason=None if runnable else Reason(ReasonCode.DATA_ERROR),
         diagnostics=tuple(reasons),
