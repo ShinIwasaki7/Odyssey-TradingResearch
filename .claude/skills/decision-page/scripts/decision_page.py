@@ -2358,6 +2358,16 @@ def _condition_text(numbers: Sequence[int]) -> str:
     return "・".join(f"{n} {CONDITIONS[n]}" for n in numbers)
 
 
+def _questions_to_ask(
+    draft: dict[str, Any], review: _ReviewV4, raw: dict[str, Any]
+) -> list[dict[str, Any]]:
+    """個別に問う抜けた問い: 条件に当たる物。すぐ戻す条件が働いている間（reverted）は全部。"""
+    if not review.search:
+        return []
+    everything = draft["page"].get("reverted", False)
+    return [q for q in raw["missing"] if everything or q["conditions"]]
+
+
 def _review_problems(draft: dict[str, Any], review: _ReviewV4, raw: dict[str, Any]) -> list[str]:
     """上げ忘れ・足し忘れ・割れの直し忘れ・材料の違い（D66 第5.4節の 2・3）。"""
     problems: list[str] = []
@@ -2373,11 +2383,11 @@ def _review_problems(draft: dict[str, Any], review: _ReviewV4, raw: dict[str, An
             f"{len(withdrawn)} 件で、数が違う"
             + "".join(f"／{light['title']}" for light in to_raise)
         )
-    questions = [q for q in raw["missing"] if q["conditions"]] if review.search else []
+    questions = _questions_to_ask(draft, review, raw)
     settled = [q for q in questions if q["title"] in dropped]
     if len(questions) != len(review.added) + len(settled):
         problems.append(
-            f"条件に当たる抜けた問いは {len(questions)} 件、下書きの足した項目"
+            f"個別に問う抜けた問いは {len(questions)} 件、下書きの足した項目"
             f"（unevaluated が {ADDED}）は {len(review.added)} 件・取りやめた物（withdrawn）は "
             f"{len(settled)} 件で、数が違う" + "".join(f"／{q['title']}" for q in questions)
         )
@@ -2444,6 +2454,8 @@ def _merge_notes_v4(
         if not answers[light["key"]]["agree"] and not answers[light["key"]]["conditions"]
     ]
     unseen = [item for item in _light_items(merged) if not item.get("reviewed")]
+    asked = _questions_to_ask(merged, review, raw)
+    dropped = {w["title"] for w in merged.get("withdrawn", {}).get("items", [])}
     notes = [
         f"{output} を書きました（評価役が推奨を決めた個別に問う項目 {len(review.items)} 件、"
         f"確かめた仮決定 {len(review.lights)} 件）。",
@@ -2457,7 +2469,11 @@ def _merge_notes_v4(
     ]
     if review.search:
         for question in raw["missing"]:
-            where = "個別に問う項目" if question["conditions"] else "仮決定として一覧に入れる"
+            where = "仮決定として一覧に入れる"
+            if question["title"] in dropped:
+                where = "取りやめ（承認済みの決まりのまま）"
+            elif question in asked:
+                where = "個別に問う項目"
             notes.append(f" - {question['title']}（{question['why']}）→ {where}")
     elif raw["missing"]:
         notes.append(

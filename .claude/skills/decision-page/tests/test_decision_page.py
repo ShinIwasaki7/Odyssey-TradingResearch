@@ -2697,8 +2697,8 @@ _RAISE_A: Final = {"conditions": [2], "why": "承認済みの決まりを逆に�
         ),
         ([_review("a"), _review("b")], [], [_raise_a], "は 0 件、下書きの上げた項目"),
         # 足し忘れ・頼まれていないのに足した
-        ([], [_question("消す時期", 1)], [], "条件に当たる抜けた問いは 1 件"),
-        ([], [_question("消す時期")], [_add_question], "条件に当たる抜けた問いは 0 件"),
+        ([], [_question("消す時期", 1)], [], "個別に問う抜けた問いは 1 件"),
+        ([], [_question("消す時期")], [_add_question], "個別に問う抜けた問いは 0 件"),
         # 割れの直し忘れ
         ([_review("a"), _review("b", **_SPLIT_B)], [], [], "mark: split が無い"),
         ([_review("a"), _review("b", **_SPLIT_B)], [], [_mark_b_only], "渡した時のまま"),
@@ -2773,8 +2773,24 @@ def test_merge_v4_passes_a_question_settled_by_the_approved_rule(tmp_path: Path)
         draft["withdrawn"] = {"items": [{"title": "消す時期", "note": note}]}
 
     ev = evaluation_v3(_review("a"), _review("b", **_SPLIT_B), missing=[_question("消す時期", 1)])
-    merged, _ = _merge_v4(tmp_path, ev, settle, _fix_split_b)
+    merged, notes = _merge_v4(tmp_path, ev, settle, _fix_split_b)
     assert [w["title"] for w in merged["withdrawn"]["items"]] == ["消す時期"]
+    assert any("消す時期" in n and "取りやめ" in n for n in notes)
+
+
+def test_merge_v4_asks_every_question_while_reverted(tmp_path: Path) -> None:
+    """すぐ戻す条件が働いている間は、条件に当たらない抜けた問いも個別に問う（方針 §6.6）。"""
+
+    def add(draft: Data) -> None:
+        _add_question(draft)
+        draft["heavy_groups"][0]["items"][-1]["conditions"] = []
+
+    draft = draft_v4()
+    draft["page"]["reverted"] = True
+    ev = evaluation_v3(_review("a"), _review("b", **_SPLIT_B), missing=[_question("消す時期")])
+    merged, notes = _merge_v4(tmp_path, ev, add, _fix_split_b, draft=draft)
+    assert merged["heavy_groups"][0]["items"][-1]["unevaluated"] == "added"
+    assert any("消す時期" in n and "個別に問う項目" in n for n in notes)
 
 
 def test_merge_v4_does_not_count_an_unrelated_withdrawn_item(tmp_path: Path) -> None:
@@ -2811,7 +2827,7 @@ def test_merge_v4_does_not_use_questions_from_a_run_without_search(tmp_path: Pat
 
 def test_merge_v4_refuses_questions_added_from_a_run_without_search(tmp_path: Path) -> None:
     ev = evaluation_v3(missing=[_question("消す時期", 1)])
-    with pytest.raises(decision_page.StageError, match="条件に当たる抜けた問いは 0 件"):
+    with pytest.raises(decision_page.StageError, match="個別に問う抜けた問いは 0 件"):
         _merge_v4(tmp_path, ev, _add_question, search=False)
 
 
