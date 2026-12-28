@@ -3,7 +3,7 @@
 - 定義が 3 つあり、前置き（名前・説明・モデル・道具）が D25 §5.1・§5.2 のとおり。
 - 実行器が起動する役の名前（`runner.py` の `_worker` の呼び出し）が、どれかの定義に当たる。
 - 各定義に、プロジェクトの絶対の制約の文と、D25 §5.1 の出力のファイルがある。
-- `model-routing` の作業役の表（§1.1）のモデルが定義と同じ。
+- `model-routing` の作業役の表（§1.1 が指す `reference/runner_agents.md`）のモデルが定義と同じ。
 """
 
 from __future__ import annotations
@@ -20,6 +20,7 @@ REPO_ROOT: Final = Path(__file__).resolve().parents[3]
 AGENTS_DIR: Final = REPO_ROOT / ".claude" / "agents"
 RUNNER: Final = REPO_ROOT / "tools" / "ops" / "research_runner" / "runner.py"
 MODEL_ROUTING: Final = REPO_ROOT / ".claude" / "skills" / "model-routing" / "SKILL.md"
+RUNNER_AGENTS: Final = MODEL_ROUTING.parent / "reference" / "runner_agents.md"
 
 #: D25 §5.1 の表（定義の名前 → モデル）。確かめ役は Sonnet（D25 の仮置き 16）。
 MODELS: Final = {"ideator": "opus", "analyst": "opus", "verifier": "sonnet"}
@@ -151,12 +152,15 @@ def test_the_analyst_writes_the_missing_component_in_the_runner_s_words() -> Non
 
 
 def test_model_routing_lists_the_workers_with_the_same_models() -> None:
-    text = MODEL_ROUTING.read_text(encoding="utf-8")
-    assert "### 1.1 実行器が起動する作業役" in text
+    skill = MODEL_ROUTING.read_text(encoding="utf-8")
+    assert "### 1.1 実行器が起動する作業役" in skill
+    assert "reference/runner_agents.md" in skill
+    text = RUNNER_AGENTS.read_text(encoding="utf-8")
     label = {"opus": "Opus", "sonnet": "Sonnet"}
     for name, model in MODELS.items():
         row = next((line for line in text.splitlines() if f"| `{name}` |" in line), None)
-        assert row is not None, f"model-routing §1.1 に {name} の行が無い"
+        assert row is not None, f"runner_agents.md に {name} の行が無い"
         assert f"| {label[model]}" in row
     # 図の書き手（D41 §4.5）を足して 4 つ（行の確かめは test_research_runner_figures）。
     assert "司令塔はこの 4 つを起動しない" in text
+    assert "司令塔はこの 4 つを起動しない" in skill

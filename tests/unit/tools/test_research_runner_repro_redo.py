@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import shutil
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -25,7 +25,7 @@ from tests.fixtures.research_runner import (
     _Crash,
     _kill,
     make_rig,
-    origin_manifest,
+    origin_outcome,
 )
 from tests.unit.tools.test_research_runner_cloud_flow import (
     EXPERIMENT_CONFIG,
@@ -54,7 +54,7 @@ from tools.ops.hypothesis_cards.generate import experiment_path
 from tools.ops.hypothesis_cards.repo import ToolFailure
 from tools.ops.research_runner.ports import Comment
 from tools.ops.research_runner.reasons import REPRO_ENV, REPRO_REDO, Action
-from tools.ops.research_runner.repro import MANIFEST_FILE
+from tools.ops.research_runner.repro import MANIFEST_FILE, OUTCOME_FILE
 from tools.ops.research_runner.runner import REPRO_SKIP_KEY, Runner
 from tools.ops.research_runner.state import StateStore
 
@@ -115,7 +115,7 @@ class Place:
 
     def inputs(self) -> None:
         """やり直す前の確かめ（D56 §6.1）が見る物を、名前だけ置く。"""
-        self.put("experiment_outcome.json")
+        self.put(MANIFEST_FILE)
         self.put("search/part.json")
         if self.aws is None:
             _place_local_data(
@@ -260,7 +260,7 @@ def test_a_redone_reproduction_runs_the_origin_program(
 ) -> None:
     place = _stopped(tmp_path, monkeypatch, where, "old")
     origin = place.rig.world.main
-    place.put(MANIFEST_FILE, origin_manifest(origin))
+    place.put(OUTCOME_FILE, origin_outcome(origin))
     place.rig.world.put_on_main({"src/odyssey_fx/new.py": b"x"})
     place.rig.step()
     place.answer("3")
@@ -433,12 +433,12 @@ def test_a_failed_check_before_the_launch_is_never_told(
     checks = {"repro_wanted": True}
     if where == "aws":
         world = _aws_card(tmp_path, "C7", checks=checks, repro=None)
-        world.put(f"{V1}/{MANIFEST_FILE}", origin_manifest(world.rig.world.main, git_dirty=True))
+        world.put(f"{V1}/{OUTCOME_FILE}", origin_outcome(world.rig.world.main, git_dirty=True))
         place = Place(world.rig, world)
     else:
         rig = make_rig(tmp_path)
         _wanted(rig)
-        _origin(rig, origin_manifest(rig.world.main, git_dirty=True))
+        _origin(rig, origin_outcome(rig.world.main, git_dirty=True))
         place = Place(rig, None)
     place.rig.step()
     assert _reasons(place.rig) == ["REPRO_ENV_MISMATCH"]
@@ -471,7 +471,7 @@ def test_the_report_of_an_earlier_attempt_does_not_add_the_answer(
 #: 欠けた物（消す名前）と、理由の文に出る言葉。`runs/` は AWS だけが要る。
 MISSING = {
     "manifest": (f"{V1}/{MANIFEST_FILE}", MANIFEST_FILE),
-    "outcome": (f"{V1}/experiment_outcome.json", "experiment_outcome.json"),
+    "outcome": (f"{V1}/{OUTCOME_FILE}", OUTCOME_FILE),
     "search": (f"{V1}/search", "探索の記録"),
     "snapshot": (f"data/snapshots/{SNAPSHOTS[1]}/manifest.json", SNAPSHOTS[1]),
     "history": (f"data/snapshots/{SNAPSHOTS[0]}/GBPUSD_1h_bid", SNAPSHOTS[0]),
@@ -505,7 +505,7 @@ def test_the_redo_is_not_applied_when_something_is_missing(
         assert after[name] == before[name]
     assert len(place.outs()) == 1
     place.inputs()
-    place.put(MANIFEST_FILE, origin_manifest(place.rig.world.main))
+    place.put(OUTCOME_FILE, origin_outcome(place.rig.world.main))
     place.answer("3")  # 直した後にもう一度書けば当たる
     place.rig.step()
     assert place.outs() == ["", "/redo-1"]
@@ -516,11 +516,11 @@ def test_the_redo_applies_the_launch_checks_first(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, where: str
 ) -> None:
     place = _stopped(tmp_path, monkeypatch, where)
-    place.put(MANIFEST_FILE, origin_manifest(place.rig.world.main, git_dirty=True))
+    place.put(OUTCOME_FILE, origin_outcome(place.rig.world.main, git_dirty=True))
     place.answer("3")
     place.rig.step()
     assert "未コミットの変更" in place.written()[0] and len(place.outs()) == 1
-    place.put(MANIFEST_FILE, b"{")
+    place.put(OUTCOME_FILE, b"{")
     place.answer("3")
     place.rig.step()
     assert "確かめられない" in place.written()[1] and len(place.outs()) == 1
@@ -1154,11 +1154,45 @@ def test_the_addition_is_recognised_after_a_line_ending_change(
     place.rig.step()
     issue = place.issue
     issue.comments = [
-        Comment(one.identifier, one.body.replace("\n", "\r\n") + "\r\n", one.created_at)
-        for one in issue.comments
+        replace(one, body=one.body.replace("\n", "\r\n") + "\r\n") for one in issue.comments
     ]
     reasons = StateStore(place.rig.paths.state_dir).load_card(CARD_ID).reasons
     reasons[0].variant = REPRO_ENV
     _set_card(place.rig, reasons=reasons)
     place.rig.step()
     assert _variant(place) == REPRO_REDO and len(place.written()) == 1
+
+
+@pytest.mark.parametrize("mark", ["COLLABORATOR", "NONE", None])
+def test_the_same_text_by_someone_else_is_not_the_addition(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mark: str | None
+) -> None:
+    """持ち主でない書き手（`None` は印の無い行）の同じ文があっても、実行器は自分で書き足す。"""
+    place = _stopped(tmp_path, monkeypatch, "mac", "pr1")
+    place.rig.step()
+    issue = place.issue
+    issue.comments = [replace(one, association=mark) for one in issue.comments]
+    reasons = StateStore(place.rig.paths.state_dir).load_card(CARD_ID).reasons
+    reasons[0].variant = REPRO_ENV
+    _set_card(place.rig, reasons=reasons)
+    place.rig.step()
+    assert _variant(place) == REPRO_REDO
+    assert [one.association for one in issue.comments] == [mark, "OWNER"]
+
+
+def test_the_third_answer_is_read_after_the_marked_comment_was_deleted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """書き足しの後の「3」は、読んだ印のコメントが消えていても、答えとして読む。"""
+    place = _stopped(tmp_path, monkeypatch, "mac", "pr1")
+    place.rig.step()
+    issue = place.issue
+    place.answer("3")
+    memo = place.rig.world.answer(issue.number, "見ました")
+    # 書き足しは届いたが、答えの組の印を保存できず、答え 2 つのまま最後まで読んだ形。
+    reasons = StateStore(place.rig.paths.state_dir).load_card(CARD_ID).reasons
+    reasons[0].variant, reasons[0].seen_comment = REPRO_ENV, memo.identifier
+    _set_card(place.rig, reasons=reasons)
+    issue.comments.remove(memo)
+    place.rig.step()
+    assert place.outs() == ["", "/redo-1"] and issue.closed

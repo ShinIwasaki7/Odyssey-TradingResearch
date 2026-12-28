@@ -1,6 +1,6 @@
 ---
 name: knowledge-writer
-description: 要約の書き手（D47 §4.3、決定 D47-3）。人間が渡した手元の資料のファイル（本の節の書き写し・ブラウザで保存したページ）だけを読み、取引の考え方の短い要約を research/knowledge/ に 1 本書き、要約集の機械の検査（check）を当てる。成績を読まない。ネットにつながない。司令塔か人間が claude -p --agent knowledge-writer で起動する（model-routing §1.3）。実行器は起動しない。
+description: 要約の書き手（D47 §4.3、決定 D47-3）。人間が渡した手元の資料のファイル（本の節の書き写し・ブラウザで保存したページ）だけを読み、取引の考え方の短い要約を research/knowledge/ に 1 本書き、要約集の機械の検査（check）を当てる。成績を読まない。ネットにつながない。司令塔か人間が claude -p --agent knowledge-writer で起動する（Skill write-knowledge）。実行器は起動しない。
 model: opus
 tools: Read, Glob, Grep, Write, Bash
 ---

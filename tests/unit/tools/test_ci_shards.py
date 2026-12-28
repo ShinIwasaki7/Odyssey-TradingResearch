@@ -318,10 +318,10 @@ def test_the_previous_commit_is_checked_out(job: str) -> None:
 def test_the_static_checks_are_the_same_four() -> None:
     runs = [step["run"] for step in _jobs()["static"]["steps"] if "run" in step]
     assert runs[-4:] == [
-        "uv run ruff check .",
-        "uv run ruff format --check .",
-        "uv run mypy",
-        "uv run lint-imports",
+        "uv run --frozen ruff check .",
+        "uv run --frozen ruff format --check .",
+        "uv run --frozen mypy",
+        "uv run --frozen lint-imports",
     ]
 
 

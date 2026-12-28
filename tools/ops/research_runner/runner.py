@@ -220,6 +220,7 @@ from tools.ops.research_runner.final_copy import (
     sealed_places,
     session_name,
 )
+from tools.ops.research_runner.github_rows import comments_after
 from tools.ops.research_runner.ideas import (
     DISCARD_CHECK_FAILED,
     UNWRITABLE_DIR,
@@ -2010,11 +2011,7 @@ class Runner:
             self._reask_gone(ctx, item, card)
             return []
         found: list[tuple[str, int, str]] = []
-        passed = item.seen_comment is None
-        for comment in listed:
-            if not passed:
-                passed = comment.identifier == item.seen_comment
-                continue
+        for comment in comments_after(listed, item.seen_comment):
             number = parse_answer(comment.body, choices=choices)
             if number is not None:
                 found.append((comment.identifier, number, comment.created_at))
@@ -2381,17 +2378,13 @@ class Runner:
         state = ctx.state
         if state.weekly_issue is None:
             return
-        passed = state.weekly_seen_comment is None
         try:
             listed = self.ports.github.comments(state.weekly_issue)
         except IssueGone:
             # 週の要約の issue は止まりの問いではないので出し直さない（「止めて」は無いと読む。
             # 次の週の要約は今の作りのまま。後片付けの PR の仮置き）。
             return
-        for comment in listed:
-            if not passed:
-                passed = comment.identifier == state.weekly_seen_comment
-                continue
+        for comment in comments_after(listed, state.weekly_seen_comment):
             state.weekly_seen_comment = comment.identifier
             if comment.body.strip() == "止めて":
                 state.last_human_answer_at = comment.created_at
@@ -5395,12 +5388,12 @@ class Runner:
     # --- 再現の起動の前（D56 §4.1・§4.2・§6.2） -------------------------------------------
 
     def _repro_commit(self, ctx: _Context, card: CardState) -> str | None:
-        """元の計算のコミット（版 1 の記録票から読み、起動の前の確かめに通ったもの）。走らせられ
-        なければ止まり・知らせ・やり直しを済ませて `None`（D56 §4.1、§5.7 の行 12・13）。止まりの
-        問いの issue を書けなければ予約を残し、次の 1 歩で確かめ直す。"""
+        """元の計算のコミット（版 1 の結末の記録から読み、起動の前の確かめに通ったもの）。
+        走らせられなければ止まり・知らせ・やり直しを済ませて `None`（D56 §4.1、§5.7 の行 12・13）。
+        止まりの問いの issue を書けなければ予約を残し、次の 1 歩で確かめ直す。"""
         aws = self._aws(card)
         try:
-            origin = read_origin(self._cloud_version_dir(card, 1).read(MANIFEST_FILE))
+            origin = read_origin(self._cloud_version_dir(card, 1).read(OUTCOME_FILE))
             problems = self._repro_problems(ctx, origin, aws=aws)
         except (StoreUnavailable, CloudUnavailable) as exc:
             if aws:
@@ -5447,9 +5440,10 @@ class Runner:
         return problems
 
     def _repro_not_ready(self, ctx: _Context, card: CardState, detail: str) -> None:
-        """作業木を作れない・取り寄せの失敗・記録票を読めない（D56 §5.7 の行 13）: 予約を残して
-        1 回だけ次の 1 歩でやり直し、2 回目は道具の失敗で問う（問いの issue を書けなければ予約を
-        残し、次の 1 歩で用意からやり直す）。終わったカードはやり直さず、予約を外して知らせる。"""
+        """作業木を作れない・取り寄せの失敗・結末の記録を読めない（D56 §5.7 の行 13）: 予約を
+        残して 1 回だけ次の 1 歩でやり直し、2 回目は道具の失敗で問う（問いの issue を書けなければ
+        予約を残し、次の 1 歩で用意からやり直す）。終わったカードはやり直さず、予約を外して
+        知らせる。"""
         if _finished(card):
             self._notice_unlaunched(ctx, card, detail)
             return
@@ -5600,6 +5594,7 @@ class Runner:
             return False
         try:
             listed = self.ports.github.comments(item.issue)
+            unread = {one.identifier for one in comments_after(listed, item.seen_comment)}
         except ToolFailure as exc:
             ctx.notes.append(f"止まりの issue #{item.issue} を読めない（次の 1 歩）: {exc}")
             return False
@@ -5614,7 +5609,7 @@ class Runner:
             "issue": item.issue,
             "comments": [names[at] for at in range(end) if numbers[at] == 3],
         }
-        read = names.index(item.seen_comment) if item.seen_comment in names else -1
+        read = max((at for at, name in enumerate(names) if name not in unread), default=-1)
         after = next((at for at in range(end, len(names)) if numbers[at] == 3), None)
         if after is not None and after <= read:
             item.seen_comment = names[after - 1]
@@ -5714,15 +5709,10 @@ class Runner:
         if item.issue is None:
             return False
         try:
-            listed = self.ports.github.comments(item.issue)
+            later = comments_after(self.ports.github.comments(item.issue), item.seen_comment)
         except ToolFailure as exc:
             raise _AnswerUnsettled(f"止まりの issue #{item.issue} を読めない: {exc}") from exc
-        passed = False
-        for one in listed:
-            if passed and one.body.split() == text.split():
-                return True
-            passed = passed or one.identifier == item.seen_comment
-        return False
+        return any(one.body.split() == text.split() for one in later)
 
     def _redo_problems(self, ctx: _Context, card: CardState) -> list[str]:
         """再現をやり直す前の確かめ（D56 §6.1）で足りなかった点（空ならやり直してよい）。元の計算の
@@ -5741,8 +5731,8 @@ class Runner:
             ]
             if not searched:
                 problems.append(f"元の計算の探索の記録（{SEARCH_DIR}/）が無い")
-            if MANIFEST_FILE in names:
-                origin = read_origin(version_dir.read(MANIFEST_FILE))
+            if OUTCOME_FILE in names:
+                origin = read_origin(version_dir.read(OUTCOME_FILE))
                 problems += self._repro_problems(ctx, origin, aws=aws)
             snapshots, swaps = self._experiment_inputs(ctx, card, 1)
             if aws:
@@ -10045,11 +10035,7 @@ class Runner:
             # 問いの issue が無い（消された・移された）: 同じ問いを新しい issue で出し直す。
             self._baseline_ask_safely(ctx, record)
             return
-        passed = record.seen_comment is None
-        for comment in listed:
-            if not passed:
-                passed = comment.identifier == record.seen_comment
-                continue
+        for comment in comments_after(listed, record.seen_comment):
             number = parse_answer(comment.body, choices=2)
             if number is None:
                 record.seen_comment = comment.identifier

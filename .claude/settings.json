@@ -1,1 +1,45 @@
-{"permissions": {"deny": ["Bash(gh issue comment:*)", "Bash(*gate judge-no-violation*)","Read(//Users/sanchez/odyssey_d50_spread/**/sealed/**)", "Read(//Users/sanchez/odyssey_d50_spread/**/screen.txt)","Read(//Users/sanchez/Desktop/Odyssey-TradingResearch/data/spread_tables/**/sealed/**)"]}}
+{
+  "permissions": {
+    "deny": [
+      "Bash(gh issue comment:*)",
+      "Bash(*gate judge-no-violation*)",
+      "Read(//Users/sanchez/odyssey_d50_spread/**/sealed/**)",
+      "Read(//Users/sanchez/odyssey_d50_spread/**/screen.txt)",
+      "Read(//Users/sanchez/Desktop/Odyssey-TradingResearch/data/spread_tables/**/sealed/**)",
+      "Bash(git reset *--hard*)",
+      "Bash(git clean *)",
+      "Bash(git stash drop*)",
+      "Bash(git stash clear*)",
+      "Bash(git worktree remove *--force*)",
+      "Bash(git worktree remove -f*)",
+      "Bash(git worktree remove * -f*)",
+      "Bash(git push *--force*)",
+      "Bash(git push *--mirror*)",
+      "Bash(git push -f*)",
+      "Bash(git push * -f*)",
+      "Bash(git push -uf*)",
+      "Bash(git push * -uf*)",
+      "Bash(git push * +*)",
+      "Bash(git -C * reset *--hard*)",
+      "Bash(git -C * clean -*)",
+      "Bash(git -C * clean * -*)",
+      "Bash(git -C * stash drop*)",
+      "Bash(git -C * stash clear*)",
+      "Bash(git -C * worktree remove *--force*)",
+      "Bash(git -C * worktree remove -f*)",
+      "Bash(git -C * worktree remove * -f*)",
+      "Bash(git -C * push *--force*)",
+      "Bash(git -C * push *--mirror*)",
+      "Bash(git -C * push -f*)",
+      "Bash(git -C * push * -f*)",
+      "Bash(git -C * push -uf*)",
+      "Bash(git -C * push * -uf*)",
+      "Bash(git -C * push * +*)",
+      "Bash(codex exec *)",
+      "Bash(codex * exec *)",
+      "Bash(curl *oanda.jp*)",
+      "WebFetch(domain:oanda.jp)",
+      "WebFetch(domain:*.oanda.jp)"
+    ]
+  }
+}

@@ -458,7 +458,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--round",
         type=int,
         required=True,
-        help="number of this round (rounds counted so far + 1; policy section 4.4)",
+        help="number of this round, counted through the whole PR (policy sections 4.4 and 7.1)",
     )
     parser.add_argument(
         "--base-dir",

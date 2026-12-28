@@ -235,6 +235,24 @@ def test_a_card_stopped_by_ci_resumes_when_its_fixed_pr_is_merged_by_the_runner(
     assert _phase(rig) in {"C3", "C4"}
 
 
+def test_a_card_stopped_by_ci_resumes_when_a_fix_commit_on_its_pr_passes(rig: Rig) -> None:
+    """受入の確かめ 9（D33 第11節）: 止まった PR の枝に直しのコミットが載り、検査が合格したら、
+    実行器はその head で merge を頼み、merge で `CI_FAILED` が外れる。"""
+    pull = _prereg(rig)
+    pull.ci_ok = False
+    rig.step()
+    rig.step()
+    assert _phase(rig) == "C13" and _reasons(rig) == {"CI_FAILED"}
+    fixed = rig.world.derive(pull.commit, {"x/fix.txt": b"x"})
+    rig.world.push(pull.branch, fixed)
+    pull.ci_ok = True
+    rig.step()
+    assert _calls(rig, pull.number) == [fixed]
+    assert pull.state is PrState.MERGED
+    assert _reasons(rig) == set()
+    assert _phase(rig) in {"C3", "C4"}
+
+
 def test_a_reopened_pr_is_never_asked_but_a_human_merge_still_resumes(rig: Rig) -> None:
     """決定 12: 人間が閉じて開き直した PR には、合格しても頼まない。人間が手で merge すれば
     `CI_FAILED` は外れる。"""

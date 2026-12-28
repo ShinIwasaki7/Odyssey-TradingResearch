@@ -2026,8 +2026,12 @@ def test_evaluator_definition_matches_the_design() -> None:
     assert "依頼の文の返す物の例" in body
 
 
+def _evaluation_reference() -> str:
+    return (SKILL_DIR / "reference" / "evaluation.md").read_text(encoding="utf-8")
+
+
 def test_skill_launch_command_matches_the_definition() -> None:
-    skill = (SKILL_DIR / "SKILL.md").read_text(encoding="utf-8")
+    skill = _evaluation_reference()
     assert "--agent decision-evaluator" in skill
     assert "CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 CLAUDE_CODE_DISABLE_CLAUDE_MDS=1" in skill
     tools = re.search(r'--tools "(?P<tools>[^"]+)"', skill)
@@ -2051,19 +2055,34 @@ def test_skill_launch_command_matches_the_definition() -> None:
         assert rule in rules
 
 
+def test_skill_body_stays_short_and_points_to_the_references() -> None:
+    skill = (SKILL_DIR / "SKILL.md").read_text(encoding="utf-8")
+    # 会話の圧縮の後に残るのは先頭の 5,000 トークンだけ（D51 第4.3節の 2026-12-28 の注記）。
+    # 2026-12-28 の実測は 6,271 字で 4,884 トークン。上限を上げる前に、トークン数を測り直す。
+    assert len(skill) <= 6300
+    for path in sorted((SKILL_DIR / "reference").glob("*.md")):
+        assert f"(reference/{path.name})" in skill
+    # ほかの文書が番号で指す節（方針 §6.1 の第1節・第5節、評価役の定義の第9節）。
+    assert "## 1. 使う場面と、問い方の選び方" in skill
+    assert "## 5. 重い・軽いの分け方" in skill
+    assert "## 9. 評価の段" in skill
+
+
 def test_skill_describes_the_v3_steps() -> None:
     skill = (SKILL_DIR / "SKILL.md").read_text(encoding="utf-8")
-    assert len(skill.splitlines()) <= 500
+    evaluation = _evaluation_reference()
+    items = (SKILL_DIR / "reference" / "items.md").read_text(encoding="utf-8")
     # 評価役を呼ぶかは司令塔が数え、呼ばないページは印を手で足して検査する（D51 第21.7節）。
     assert '"unevaluated": "not_called"' in skill
-    assert '{"items": []}' in skill
-    # 下書きの版で依頼の文のひな形を選ぶ（第21.5節）。
-    assert "assets/eval_task_v1.md" in skill
-    assert "draft_<回>_fixed.json" in skill
-    assert "evaluator_usage.md" in skill
+    assert '"unevaluated": "not_called"' in evaluation
+    assert '{"items": []}' in evaluation
+    assert "assets/eval_task.md" in evaluation
+    assert "draft_<回>_fixed.json" in evaluation
+    assert "draft_<回>_fixed.json" in items
+    assert "evaluator_usage.md" in evaluation
     # 消した文（第21.9節）。
     for removed in ("重い項目が 0 件の回も通す", "その項目だけ評価役にもう 1 回渡す"):
-        assert removed not in skill
+        assert removed not in skill + evaluation + items
 
 
 def test_new_examples_cover_the_v3_states() -> None:

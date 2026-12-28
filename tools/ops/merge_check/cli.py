@@ -116,7 +116,7 @@ _NEXT: Final[dict[Row, tuple[int, str, str]]] = {
 }
 #: 予約の行に当たったとき、同時に起きていることに合わせた次の動き（D54 の仮置き 56）。
 _FIX_FIRST: Final = (
-    "先に直して push し、レビューを通し直してから merge を問う"
+    "先に直して push し、設計適合レビューをやり直してから merge を問う"
     "（変更と関わりの無い偶然の CI の失敗だと確かめられたら、push せずに走らせ直し、"
     "合格を見てから問う）"
 )
@@ -287,8 +287,14 @@ def _record(
         return Cancellation(args.at, reason), []
     head = _full_commit(github, args.pr, args.head)
     if args.command == "review":
-        lane = Lane(args.lane)
-        return IndependentReview(head, lane, args.round, args.p0, args.p1, args.p2), []
+        review = IndependentReview(head, Lane(args.lane), args.round, args.p0, args.p1, args.p2)
+        again = any(
+            isinstance(entry.record, IndependentReview)
+            and (entry.record.round, entry.record.head) == (review.round, review.head)
+            for entry in read_entries(github.comments(args.pr), github.login())
+        )
+        text = "同じ番号・同じコミットの記録があるので、その巡の書き直しとして読む"
+        return review, [f"{text}（新しい巡なら、次の番号で書く）"] if again else []
     labels = split_labels(args.provisional)
     if set(labels) != set(parse_provisional(pull.body).all):
         raise _Refused(
@@ -412,7 +418,7 @@ def build_parser() -> argparse.ArgumentParser:
     cancel.add_argument("--reason", choices=[item.code for item in CancelReason], required=True)
     review = writer("review", "独立レビュー 1 巡の分類の記録を書く")
     review.add_argument("--lane", choices=[lane.value for lane in Lane], required=True)
-    review.add_argument("--round", type=_count, required=True, help="第何巡か")
+    review.add_argument("--round", type=_count, required=True, help="PR の通しで第何巡か")
     counts(review)
     conformance = writer("conformance", "設計適合レビューの分類の記録を書く")
     counts(conformance)

@@ -1,5 +1,18 @@
 [build-system]
-requires = ["hatchling"]
+# このリポジトリ自身を組み立てる道具（ADR-0020）。uv.lock は組み立ての道具を固定しないので、道具と、それが引く
+# 部品を、ここで 1 つずつ `==` で固定する（editables は、uv が src/ を直接指す形で入れるときに要る）。
+# 固定しないと、組み立てのたびにその時点の最新版が選ばれる。版を上げるときは 7 つまとめて見直す（選ばれる版は
+# `uv sync --frozen -v` の `Selecting:` の行に出る）。組み立ての間だけの環境に入るもので、実行の環境には入らない
+# ので、run の識別子は変わらない（D02 §9.4）。
+requires = [
+    "hatchling==1.33.0",
+    "editables==0.6",
+    "packaging==26.4",
+    "pathspec==1.1.1",
+    "pluggy==1.7.0",
+    "tomlkit==0.15.3",
+    "trove-classifiers==2026.9.21.13",
+]
 build-backend = "hatchling.build"
 
 [project]
