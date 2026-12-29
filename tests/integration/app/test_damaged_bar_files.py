@@ -32,6 +32,7 @@ from odyssey_fx.app.parallel_search import EXECUTION_LOCK_FILE
 from odyssey_fx.common.errors import KernelValueError
 from odyssey_fx.evaluation.adapters.fs_store import read_experiment_manifest, read_trial_ledger_file
 from odyssey_fx.evaluation.application.ports import TrialLedgerContents
+from odyssey_fx.evaluation.application.search_stages import PathPart
 from odyssey_fx.evaluation.domain.metrics import METRIC_SET_VERSIONS
 from odyssey_fx.evaluation.domain.variant import Variant
 from odyssey_fx.marketdata.adapters.parquet_store import ParquetSnapshotStore
@@ -97,7 +98,7 @@ def scene(tmp_path_factory: pytest.TempPathFactory) -> Iterator[_Scene]:
     root = tmp_path_factory.mktemp("damaged-bars")
     with scenes.fixed_fingerprints() as patch:
         patch.setattr(parallel_search, "free_memory_bytes", lambda: 1 << 50)
-        workspace = scenes.build_search(root)
+        workspace = scenes.build_search(root, lengths=scenes.PARALLEL_LENGTHS)
         scenes.run_command(workspace.run_argv(root / "finished", "parallel"))
         yield _Scene(workspace=workspace, finished=root / "finished" / _VERSION)
 
@@ -207,7 +208,7 @@ def _prepared(scene: _Scene) -> tuple[ExperimentV2, composition._SearchParts]:
     )
 
 
-def test_a_variant_child_opens_only_its_own_snapshot_without_checking_it_again(
+def test_a_stage_child_opens_only_its_own_snapshot_without_checking_it_again(
     scene: _Scene, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     loaded, parts = _prepared(scene)
@@ -225,10 +226,12 @@ def test_a_variant_child_opens_only_its_own_snapshot_without_checking_it_again(
         repo_root=scene.workspace.repo,
         swap_tables_root=tmp_path,
     )
-    work = composition._VariantWork(task=task, prepared=parts.prepared, variant=Variant.CANDIDATE)
+    given = composition._StageInput(
+        task=task, prepared=parts.prepared, variant=Variant.CANDIDATE, part=PathPart(selections=())
+    )
     with no_bar_reads():
         runner, _ = composition._search_wiring(
-            loaded, composition._child_parts(work), tmp_path, tmp_path
+            loaded, composition._child_parts(given), tmp_path, tmp_path
         )
         held = runner.current.of(Variant.CANDIDATE)
         assert str(held.inputs.snapshot.snapshot_id) == scene.workspace.candidate
@@ -310,7 +313,7 @@ def test_a_file_that_changes_after_the_check_stops_the_variant_that_reads_it(
     command: str,
     kind: str,
 ) -> None:
-    """候補の組の足だけが使えなくなる。1 本ずつの探索は、標準の組の計算を終えてから止まる。"""
+    """候補の組の足だけが使えなくなる。順番でも並列でも、標準の組の計算を終えてから止まる。"""
     candidate = scene.workspace.candidate
     _damaged_after_the_check(
         monkeypatch, lambda: damaged(candidate, kind), composition, "_prepare_search"
@@ -323,8 +326,7 @@ def test_a_file_that_changes_after_the_check_stops_the_variant_that_reads_it(
     assert scene.events() == ([] if command.startswith("reproduce") else ["STARTED"])
     files = _written(out)
     assert not [name for name in files if name.endswith(("outcome.json", "reproduction.json"))]
-    if command.endswith("serial"):
-        assert [name for name in files if name.endswith("/result.json")]
+    assert [name for name in files if name.endswith("/result.json")]
 
 
 @pytest.mark.parametrize("kind", _LATE)

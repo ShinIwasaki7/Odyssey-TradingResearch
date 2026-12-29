@@ -63,14 +63,14 @@ from odyssey_fx.app.mt5_run import (
     publication_rows,
 )
 from odyssey_fx.app.parallel_search import (
+    ChildJob,
     ExecutionLock,
     ExecutionLocked,
-    ParallelVariantsFailed,
-    VariantJob,
+    ParallelRunFailed,
     VariantMode,
     execution_lock,
     parallel_memory_shortfall,
-    run_variant_jobs,
+    run_jobs,
 )
 from odyssey_fx.app.parallel_search import dumps as parallel_dumps
 from odyssey_fx.app.parallel_search import loads as parallel_loads
@@ -139,7 +139,6 @@ from odyssey_fx.evaluation.adapters.search_report import ledger_listing, write_s
 from odyssey_fx.evaluation.application.evaluate_run import EvaluateRun, EvaluationReport
 from odyssey_fx.evaluation.application.manifest import METRIC_SET_VERSION
 from odyssey_fx.evaluation.application.ports import (
-    BacktestRunner,
     DailyBarsUnavailable,
     MinuteBars,
     MinuteBarsUnavailable,
@@ -148,24 +147,43 @@ from odyssey_fx.evaluation.application.ports import (
     TrialLedgerContents,
     TrialLedgerReadFailure,
 )
+from odyssey_fx.evaluation.application.prepared_search import PreparedSearch, PreparedTrial
+from odyssey_fx.evaluation.application.reproduction import (
+    RecordedSearch,
+    ReproducedUnit,
+    ReproductionReport,
+    ReproductionRow,
+    ReproductionVerdict,
+    SearchReproduction,
+    judge_reproduction,
+    overall_reproduction,
+    reproduce_search,
+)
 from odyssey_fx.evaluation.application.run_experiment import (
     ExperimentRefusal,
     LineageRequest,
     PreparedExperiment,
-    PreparedSearch,
-    PreparedTrial,
-    RecordedSearch,
     RefusalKind,
-    ReproductionReport,
-    ReproductionRow,
-    ReproductionVerdict,
     RunExperiment,
-    StageTiming,
     TrialLedgerStop,
-    VariantRun,
-    judge_reproduction,
-    overall_reproduction,
 )
+from odyssey_fx.evaluation.application.search_execution import (
+    ExecutedPath,
+    SearchExecution,
+    StageTiming,
+)
+from odyssey_fx.evaluation.application.search_stages import (
+    Boundary,
+    StagePart,
+    StagesInOrder,
+    StagesInTwo,
+    TrainingPart,
+    ValidationPart,
+    VariantStages,
+    run_part,
+    training_is_revalidated,
+)
+from odyssey_fx.evaluation.application.unit_runs import RunEvaluations, UnitResult
 from odyssey_fx.evaluation.domain.errors import ArtifactAlreadyExists
 from odyssey_fx.evaluation.domain.experiment import (
     EXPERIMENT_SCHEMA_VERSION,
@@ -173,6 +191,7 @@ from odyssey_fx.evaluation.domain.experiment import (
     ExperimentManifest,
     ExperimentOutcome,
     ResolvedFile,
+    TradeDiagnosticsDigest,
     experiment_id_of,
     file_sha256,
     require_experiment_name,
@@ -207,6 +226,7 @@ from odyssey_fx.evaluation.domain.search import (
     trial_units,
     unmatched_binding,
 )
+from odyssey_fx.evaluation.domain.splits import SplitSpec
 from odyssey_fx.evaluation.domain.trade_excursions import require_minute_window
 from odyssey_fx.evaluation.domain.variant import Paired, Variant
 from odyssey_fx.marketdata.adapters.csv_source import CsvRawBarSource
@@ -323,7 +343,7 @@ __all__ = [
     "EvaluationOutcome",
     "ExecutionLocked",
     "ExperimentRunOutcome",
-    "ParallelVariantsFailed",
+    "ParallelRunFailed",
     "ReproductionOutcome",
     "ReviewRunWiring",
     "RunOutcome",
@@ -3061,22 +3081,87 @@ def _minute_bars_of(
     )
 
 
-# --- 組ごとの並列の実行（D26 §3。改善 2）------------------------------------------------------
+def _stage_notice(text: str) -> None:
+    """取引の診断の段の時間と成果物の大きさの 1 行を標準エラーに出す（D44 §7.3）。
+
+    Voyager Research Engine はこの行を実行の記録（`output.log`）から読む（成績の値は含まない）。
+    """
+    sys.stderr.write(text + "\n")
+    sys.stderr.flush()
 
 
-class _ParentRunsNoUnit:
-    """並列の実行の親の runner（`BacktestRunner`）。親は単位を走らせない（D26 §3.2）。"""
+#: 取引の診断の段の時間の計測（D44 §7.3）。時計は合成（`app`）だけが読む（D01 §2.2 規則 2）。
+_STAGE_TIMING: Final = StageTiming(clock=time.perf_counter, notice=_stage_notice)
 
-    def run(self, config: RunConfig, compiled: CompiledStrategy) -> BacktestResult:
-        del config, compiled
-        raise KernelValueError(
-            "the parent of a parallel search runs no unit; the variant children run them (D26 §3.2)"
-        )
+
+def _run_evaluations(parts: _SearchParts, artifacts_root: Path) -> RunEvaluations:
+    return RunEvaluations(
+        repository=FileSystemResultRepository(root=artifacts_root),
+        evaluator=EvaluateRun(evaluation_code_digest=parts.prepared.code_digest),
+    )
+
+
+def _execution_work(
+    parts: _SearchParts,
+    runner: _SearchRunner,
+    planner: _SegmentPlanner,
+    store: FileSystemExperimentStore,
+) -> SearchExecution:
+    """探索の実行の、計算の段の中身（順番の実行と、並列の子が使う）。"""
+    return SearchExecution(
+        prepared=parts.prepared,
+        store=store,
+        runner=runner,
+        runs=_run_evaluations(parts, runner.artifacts_root),
+        segments=planner,
+        daily_bars=_daily_bars_of(runner.loaded, parts, runner),
+        minute_bars=_minute_bars_of(runner.loaded, parts, runner),
+        stage_timing=_STAGE_TIMING,
+    )
+
+
+def _reproduction_work(
+    parts: _SearchParts,
+    runner: _SearchRunner,
+    planner: _SegmentPlanner,
+    recorded: Mapping[Variant, RecordedSearch],
+) -> SearchReproduction:
+    """再現の、計算の段の中身（順番の再現と、並列の子が使う）。"""
+    return SearchReproduction(
+        prepared=parts.prepared,
+        runner=runner,
+        runs=_run_evaluations(parts, runner.artifacts_root),
+        segments=planner,
+        recorded=recorded,
+    )
+
+
+# --- 計算の段を 2 つの子に分ける（D26 §3、D68 第3.2節）--------------------------------------------
+
+
+def _splits_into_children(
+    mode: VariantMode, split: SplitSpec, notify: Callable[[str], None] | None
+) -> bool:
+    """1 つの組の中を 2 つの子に分けるか（D26 §3.4 の S0。何も書く前に 1 回だけ確かめる）。
+
+    並列を頼まれても、できない理由があれば表示して、順番に切り替える。
+    """
+    if mode is VariantMode.SERIAL:
+        return False
+    reason = (
+        "検証の期間が、別の期間の設定を選ぶ区間とちょうど同じなので、1 つのプロセスで順番に"
+        "実行する（並列では、同じ計算をどちらが使い回したかの記録が変わる。D68 第3.2節の 4）"
+        if training_is_revalidated(split)
+        else parallel_memory_shortfall()
+    )
+    if reason is not None:
+        _notify(notify, reason)
+    return reason is None
 
 
 @dataclass(frozen=True, slots=True)
 class _SearchTask:
-    """組の子へ渡す、実験に共通の入力（足は持たない。D26 §3.5 の「子の入力」）。
+    """子へ渡す、実験に共通の入力（足は持たない。D26 §3.5 の「子の入力」）。
 
     `artifacts_root` は子が run と評価の成果物を書く基点（再現では別の基点）。
     """
@@ -3092,34 +3177,34 @@ class _SearchTask:
 
 
 @dataclass(frozen=True, slots=True)
-class _VariantWork:
-    """組の子 1 つの入力。`recorded` は再現のときの組の保存済みの記録（D26 §3.2 の 6）。"""
+class _StageInput:
+    """子 1 つの入力。`recorded` は再現のときの、その組の保存済みの記録（D26 §3.2 の 6）。"""
 
     task: _SearchTask
     prepared: PreparedSearch
     variant: Variant
+    part: StagePart
     recorded: RecordedSearch | None = None
 
 
-def _child_parts(work: _VariantWork) -> _SearchParts:
+def _child_parts(given: _StageInput) -> _SearchParts:
     """子が自分の組の読み取り面を組み立て直す（D26 §3.4 の子の表の K0）。"""
-    task = work.task
+    task, variant = given.task, given.variant
     loaded = task.loaded
     search = loaded.search
     if search is None:  # pragma: no cover - 親が探索の実験だけを渡す
-        raise KernelValueError("a variant child requires a search experiment")
-    inputs = _open_variant_inputs(loaded, task.snapshots_root, work.variant)
+        raise KernelValueError("a stage child requires a search experiment")
+    inputs = _open_variant_inputs(loaded, task.snapshots_root, variant)
     conversion = (
         None
         if search.conversion_snapshots is None
         else _OneVariant(
-            work.variant,
-            _open_variant_conversion(loaded, task.snapshots_root, work.variant, inputs),
+            variant, _open_variant_conversion(loaded, task.snapshots_root, variant, inputs)
         )
     )
     return _SearchParts(
-        prepared=work.prepared,
-        inputs=_OneVariant(work.variant, inputs),
+        prepared=given.prepared,
+        inputs=_OneVariant(variant, inputs),
         spec=task.spec,
         refs=task.refs,
         repo_root=task.repo_root,
@@ -3127,121 +3212,74 @@ def _child_parts(work: _VariantWork) -> _SearchParts:
     )
 
 
-def _load_work(payload: bytes) -> _VariantWork:
-    work = parallel_loads(payload)
-    if not isinstance(work, _VariantWork):
-        raise KernelValueError("a variant child was given an unexpected input")
-    return work
-
-
-def _stage_notice(text: str) -> None:
-    """取引の診断の段の時間と成果物の大きさの 1 行を標準エラーに出す（D44 §7.3）。
-
-    実行器はこの行を実行の記録（`output.log`）から読む（成績の値は含まない）。
-    """
-    sys.stderr.write(text + "\n")
-    sys.stderr.flush()
-
-
-#: 取引の診断の段の時間の計測（D44 §7.3）。時計は合成（`app`）だけが読む（D01 §2.2 規則 2）。
-_STAGE_TIMING: Final = StageTiming(clock=time.perf_counter, notice=_stage_notice)
-
-
-def _child_use_case(work: _VariantWork, runner: _SearchRunner) -> RunExperiment:
-    task = work.task
-    manifest = work.prepared.manifest
-    return RunExperiment(
-        store=FileSystemExperimentStore(
+def search_stage_work(payload: bytes, boundary: Boundary) -> object:
+    """子の仕事: 1 つの組の、計算の段の分担 1 つ（実行と再現の両方）。"""
+    given = parallel_loads(payload)
+    if not isinstance(given, _StageInput):
+        raise KernelValueError("a stage child was given an unexpected input")
+    task, manifest = given.task, given.prepared.manifest
+    parts = _child_parts(given)
+    runner, planner = _search_wiring(task.loaded, parts, task.artifacts_root, task.swap_tables_root)
+    work: SearchExecution | SearchReproduction
+    if given.recorded is None:
+        store = FileSystemExperimentStore(
             root=task.artifacts_root,
             experiment_name=manifest.experiment_name,
             experiment_version=manifest.experiment_version,
             identity_of=recompute_experiment_id,
-            # 再現は試行台帳を使わないので、順番の再現と同じく保存に基点を渡さない。
-            repo_root=task.repo_root if work.recorded is None else None,
-        ),
-        runner=runner,
-        repository=FileSystemResultRepository(root=task.artifacts_root),
-        evaluator=EvaluateRun(evaluation_code_digest=work.prepared.code_digest),
-        stage_timing=_STAGE_TIMING,
-    )
+            repo_root=task.repo_root,
+        )
+        work = _execution_work(parts, runner, planner, store)
+    else:
+        work = _reproduction_work(parts, runner, planner, {given.variant: given.recorded})
+    return run_part(work, given.prepared, given.variant, given.part, boundary)
 
 
-def search_variant_work(payload: bytes, boundary: Callable[[], None]) -> VariantRun:
-    """探索の実験の組の子の仕事: 自分の組の全 fold・経路・局面の成果物（D26 §3.2 の 2・3）。"""
-    work = _load_work(payload)
-    parts = _child_parts(work)
-    runner, planner = _search_wiring(
-        work.task.loaded,
-        parts,
-        work.task.artifacts_root,
-        work.task.swap_tables_root,
-    )
-    return _child_use_case(work, runner).execute_variant(
-        work.prepared,
-        work.variant,
-        segments=planner,
-        daily_bars=_daily_bars_of(work.task.loaded, parts, runner),
-        boundary=boundary,
-        minute_bars=_minute_bars_of(work.task.loaded, parts, runner),
-    )
+#: 画面の文に出す組の名前。
+_VARIANT_LABELS: Final[Mapping[Variant, str]] = {
+    Variant.STANDARD: "標準の組",
+    Variant.CANDIDATE: "候補の組",
+}
 
 
-def reproduce_variant_work(
-    payload: bytes, boundary: Callable[[], None]
-) -> tuple[ReproductionRow, ...]:
-    """再現の組の子の仕事: 自分の組の単位・選定・経路の区間をやり直して照合する（D26-3 (a)）。"""
-    work = _load_work(payload)
-    if work.recorded is None:
-        raise KernelValueError("a reproduction child needs the recorded search of its variant")
-    parts = _child_parts(work)
-    runner, planner = _search_wiring(
-        work.task.loaded,
-        parts,
-        work.task.artifacts_root,
-        work.task.swap_tables_root,
-    )
-    return _child_use_case(work, runner).reproduce_variant(
-        work.prepared, work.variant, work.recorded, planner, boundary=boundary
-    )
+def _part_label(variant: Variant, part: StagePart, place: int) -> str:
+    """画面の文に出す、子の仕事の名前。"""
+    if isinstance(part, TrainingPart):
+        name = f"設定を選ぶ区間（{place + 1} つ目）"
+    else:
+        name = "検証" if isinstance(part, ValidationPart) else "連続口座の検証経路"
+    return f"{_VARIANT_LABELS[variant]}の{name}"
 
 
-@dataclass(slots=True)
-class _ParallelSearch:
-    """`SearchVariants`（D26 §3.2）: 束縛の記録の後に、組ごとの子を起こす。"""
+@dataclass(frozen=True, slots=True)
+class _StageChildren:
+    """`PartRunner`: 段の分担ごとに子を 1 つずつ起こす。"""
 
     task: _SearchTask
+    prepared: PreparedSearch
     lock: ExecutionLock
     notify: Callable[[str], None] | None
+    #: 再現のときの、組ごとの保存済みの記録。
+    recorded: Mapping[Variant, RecordedSearch] | None = None
 
-    def run_variants(self, prepared: PreparedSearch) -> Paired[VariantRun]:
-        jobs = Paired.build(
-            lambda variant: VariantJob(
-                variant=variant,
-                work=search_variant_work,
+    def run_parts(self, variant: Variant, parts: Sequence[StagePart]) -> tuple[object, ...]:
+        jobs = [
+            ChildJob(
+                label=_part_label(variant, part, place),
+                work=search_stage_work,
                 payload=parallel_dumps(
-                    _VariantWork(task=self.task, prepared=prepared, variant=variant)
+                    _StageInput(
+                        task=self.task,
+                        prepared=self.prepared,
+                        variant=variant,
+                        part=part,
+                        recorded=None if self.recorded is None else self.recorded[variant],
+                    )
                 ),
             )
-        )
-        returned = run_variant_jobs(jobs, lock=self.lock, notify=self.notify)
-        return returned.map(lambda variant, value: _variant_run(variant, value))
-
-
-def _variant_run(variant: Variant, value: object) -> VariantRun:
-    if not isinstance(value, VariantRun):
-        raise KernelValueError(f"the {variant.value} variant child returned {type(value).__name__}")
-    return value
-
-
-def _variant_rows(variant: Variant, value: object) -> tuple[ReproductionRow, ...]:
-    """再現の組の子が返した照合の行（組の名前で受け取り、取り違えたら構造エラー。D26 §3.5）。"""
-    if not isinstance(value, tuple) or not all(
-        isinstance(row, ReproductionRow) and row.variant is variant for row in value
-    ):
-        raise KernelValueError(
-            f"the {variant.value} reproduction child returned rows of another shape or variant"
-        )
-    return value
+            for place, part in enumerate(parts)
+        ]
+        return run_jobs(jobs, lock=self.lock, notify=self.notify)
 
 
 def _lineage_request(
@@ -3302,7 +3340,7 @@ def run_search_experiment(
     合成は結線だけを行う: 準備（両組の snapshot・試行の列挙・コンパイル・記録票）、組ごとの
     比較の前提、系譜、実行ごとの乱数（`execution_nonce`。128 ビット。D09 §10.12.1 の W3）、試行
     台帳を置くリポジトリの根、成果物の基点と走らせている版のディレクトリ（逆照合 L11 に使う）、
-    経路の区間の設定の組み立てを `RunExperiment.execute_search` へ渡す。台帳が読めない・追記が
+    計算の段の進め方を `RunExperiment.execute_search` へ渡す。台帳が読めない・追記が
     断られたときは `TrialLedgerStop`（終了コード 1）が上がる。
 
     結末記録を書いた実行（`REJECTED_BY_POLICY` を含む）は、最後に探索の実験のレポート
@@ -3312,10 +3350,10 @@ def run_search_experiment(
     そのままでレポートを書かず、原因を `report_error` に入れて返す（CLI が終了コード 1 にする。
     D09 §11.4。§17.7.5 の8）。
 
-    **組の走らせ方**（D26 §3。改善 2）: `variant_mode` が `PARALLEL` なら、まず空きメモリを確かめ
-    （D26 §3.4 の S0。足りなければ今の順番へ切り替えて `notify` に表示する）、版のディレクトリの
-    実行中の印のロックを取り（取れなければ何も書かずに `ExecutionLocked`。順番のときも取る。D26
-    仮置き 11）、束縛の記録の後に組ごとの子を起こす。結果は変わらない。
+    **実行方法**（D26 §3、D68 第3.2節）: `variant_mode` が `PARALLEL` なら、何も書く前に、1 つの組の
+    中を 2 つの子に分けてよいかを確かめる（`_splits_into_children`。よくなければ順番に切り替える）。
+    版のディレクトリの実行中の印のロックを取り（取れなければ何も書かずに `ExecutionLocked`。順番の
+    ときも取る。D26 仮置き 11）、束縛の記録の後に、計算の段ごとに子を起こす。結果は変わらない。
     """
     if loaded.body.experiment_id.startswith(SCREENING_EXPERIMENT_PREFIX):
         # 試行台帳の行の種類を名前の頭で確かめるので、本番の実験は前さばきの頭を使えない。
@@ -3323,12 +3361,9 @@ def run_search_experiment(
             f"実験設定の `id` の頭 `{SCREENING_EXPERIMENT_PREFIX}` は前さばきの台帳の行のために"
             f"予約している（D46 第6.3節）: {loaded.body.experiment_id}"
         )
-    mode = variant_mode
-    if mode is VariantMode.PARALLEL:
-        shortfall = parallel_memory_shortfall()
-        if shortfall is not None:
-            _notify(notify, shortfall)
-            mode = VariantMode.SERIAL
+    if loaded.search is None:
+        raise ConfigError("run_search_experiment は探索の実験だけを受ける")
+    split_up = _splits_into_children(variant_mode, loaded.search.split, notify)
     try:
         require_experiment_name(loaded.body.experiment_id)
     except KernelValueError as exc:
@@ -3338,14 +3373,18 @@ def run_search_experiment(
         experiment_directory(artifacts_root, loaded.body.experiment_id, loaded.body.version),
     )
     with execution_lock(directory) as lock:
-        if mode is VariantMode.PARALLEL:
-            _notify(notify, "組（標準・候補）を 2 つの子プロセスで並列に走らせる（D26 §3）")
+        if split_up:
+            _notify(
+                notify,
+                "標準の組 → 候補の組の順に、1 つの組の計算を 2 つの子プロセスで並列に実行する"
+                "（D68 第3.2節）",
+            )
         return _run_search_locked(
             loaded=loaded,
             snapshots_root=snapshots_root,
             artifacts_root=artifacts_root,
             repo_root=repo_root,
-            parallel=None if mode is VariantMode.SERIAL else (lock, notify),
+            parallel=(lock, notify) if split_up else None,
             swap_tables_root=_swap_tables_root(snapshots_root, swap_tables_root),
             baseline_root=baseline_root,
         )
@@ -3423,20 +3462,15 @@ def _run_search_locked(
         )
     lineage = _lineage_request(loaded, store)
     basis = comparison_basis(prepared, parts.refs, parts.inputs)
-    runner: BacktestRunner
-    planner: _SegmentPlanner | None = None
-    daily_bars: _SearchDailyBars | None = None
-    minute_bars: _SearchMinuteBars | None = None
-    variants: _ParallelSearch | None = None
+    runner: _SearchRunner | None = None
+    stages: VariantStages[UnitResult, TradeDiagnosticsDigest, ExecutedPath]
     if parallel is None:
         runner, planner = _search_wiring(loaded, parts, artifacts_root, swap_tables_root)
-        daily_bars = _daily_bars_of(loaded, parts, runner)
-        minute_bars = _minute_bars_of(loaded, parts, runner)
+        stages = StagesInOrder(_execution_work(parts, runner, planner, store))
     else:
         lock, notify = parallel
-        # 親は単位を走らせない（組の単位・経路は子が走らせる。D26 §3.2）ので、足を読まない。
-        runner = _ParentRunsNoUnit()
-        variants = _ParallelSearch(
+        # 親は単位も経路も実行しない（子が実行する）ので、足を読まない。
+        children = _StageChildren(
             task=_SearchTask(
                 loaded=loaded,
                 spec=parts.spec,
@@ -3446,15 +3480,15 @@ def _run_search_locked(
                 repo_root=repo_root,
                 swap_tables_root=swap_tables_root,
             ),
+            prepared=prepared,
             lock=lock,
             notify=notify,
         )
+        stages = StagesInTwo(parts=children, record_selection=store.write_selection)
     use_case = RunExperiment(
         store=store,
-        runner=runner,
         repository=FileSystemResultRepository(root=artifacts_root),
         evaluator=EvaluateRun(evaluation_code_digest=prepared.code_digest),
-        stage_timing=_STAGE_TIMING,
     )
     result = use_case.execute_search(
         prepared,
@@ -3462,11 +3496,8 @@ def _run_search_locked(
         execution_nonce=secrets.token_hex(16),
         out_base=str(artifacts_root),
         running=store.directory.relative_to(artifacts_root).as_posix(),
-        segments=planner,
+        stages=stages,
         lineage=lineage,
-        daily_bars=daily_bars,
-        variants=variants,
-        minute_bars=minute_bars,
         # 基準との比べ（D45 §7.1、実装 A-3）。基準の実験そのものには `None`（比べを作らない）。
         # 鍵の基準の定義の版は事前登録の時点の版（実験設定の `baseline_definition`。D45 §5.2、
         # 実装 A-3b）。`baseline_root` があれば基準の実験はその根の下で探す（D45 第18節）。
@@ -3479,7 +3510,7 @@ def _run_search_locked(
             baseline_root=baseline_root,
         ),
     )
-    if isinstance(runner, _SearchRunner):
+    if runner is not None:
         runner.release()  # 最後の組の仕事が終わった。レポートを書く間は持たない。
     report: Path | None = None
     report_error: str | None = None
@@ -3727,7 +3758,7 @@ def reproduce_experiment(
     `swap_tables_root` はスワップの値の版の置き場（省くと `--snapshots` の親の下の
     `swap_tables`。D34 §5.3）。値の版の参照は記録票の実験設定の本文から取る。
 
-    探索の実験は `variant_mode` で組の走らせ方を選ぶ（D26-3 (a)。既定は今の順番）。探索の実験の
+    探索の実験は `variant_mode` で実行方法を選ぶ（D26-3 (a)。既定は今の順番）。探索の実験の
     再現は、元の版のディレクトリの実行中の印のロックを取ってからやり直す（D26 仮置き 11）。
 
     受け取るのは実験の版のディレクトリ・snapshot の基点・出力の基点（と、現在の環境の lock を
@@ -3757,20 +3788,18 @@ def reproduce_experiment(
     except KernelValueError as exc:
         raise ConfigError(f"記録票か結末記録を読めない: {exc}") from exc
     if manifest.is_search:
-        mode = variant_mode
         concluded = None if outcome is None else outcome.search
         if concluded is not None and concluded.variants.candidate is None:
-            _notify(notify, "この版は候補の組を走らせていないので、標準の組だけを、順番で再現する")
-            # 並列は組ごとに 1 つの子なので、1 組だけなら順番と同じになる。
-            mode = VariantMode.SERIAL
-        if mode is VariantMode.PARALLEL:
-            shortfall = parallel_memory_shortfall()
-            if shortfall is not None:
-                _notify(notify, shortfall)
-                mode = VariantMode.SERIAL
+            _notify(notify, "この版は候補の組を実行していないので、標準の組だけを再現する")
+        if not isinstance(manifest.split, SplitSpec):  # pragma: no cover - 記録票が検査済み
+            raise ConfigError(f"{experiment_dir} の記録票は期間分割を持たない")
+        split_up = _splits_into_children(variant_mode, manifest.split, notify)
         with execution_lock(experiment_dir) as lock:
-            if mode is VariantMode.PARALLEL:
-                _notify(notify, "組（標準・候補）を 2 つの子プロセスで並列に再現する（D26-3 (a)）")
+            if split_up:
+                _notify(
+                    notify,
+                    "1 つの組の計算を 2 つの子プロセスで並列に再現する（D68 第3.2節）",
+                )
             return _reproduce_search(
                 experiment_dir=experiment_dir,
                 manifest=manifest,
@@ -3778,7 +3807,7 @@ def reproduce_experiment(
                 snapshots_root=snapshots_root,
                 out_root=out_root,
                 repo_root=repo_root,
-                parallel=None if mode is VariantMode.SERIAL else (lock, notify),
+                parallel=(lock, notify) if split_up else None,
                 swap_tables_root=_swap_tables_root(snapshots_root, swap_tables_root),
             )
     if outcome is None:
@@ -3906,9 +3935,8 @@ def _reproduce_search(
     """探索の実験の別プロセスでの再現（D07 §21 の 2026-10-21 改訂。D13-25 (a)、仮置き 20、
     実装 PR の仮置き 57）。
 
-    `parallel` を渡すと、組ごとの子が自分の組の単位・選定・経路の区間を今と同じ順でやり直し、
-    照合の行を親へ返す。親は両組がそろってから標準 → 候補の順に行をつなぎ、今と同じ再現の記録を
-    書く（D26 §3.2 の 6）。
+    `parallel` を渡すと、実行と同じ分け方（D68 第3.2節）で、計算の段ごとに 2 つの子がやり直して
+    照合の行を親へ返す。親は順番の再現と同じ並びの行と、同じ再現の記録を書く。
 
     手順1（記録票の改変・取り違え）と手順2（環境）は実験全体に 1 回当て、手順3〜5 を独立口座の
     単位・選定・経路の区間ごとに当てる。全体の判定は今の 5 値で、全行が一致すれば `REPRODUCED`
@@ -3992,50 +4020,33 @@ def _reproduce_search(
         recorded = search.variants.map(recorded_of)
     except KernelValueError as exc:
         raise ConfigError(f"探索の記録を読めない: {exc}") from exc
+    runner: _SearchRunner | None = None
+    stages: VariantStages[ReproducedUnit, None, tuple[ReproductionRow, ...]]
     if parallel is None:
         runner, planner = _search_wiring(loaded, parts, out_root, swap_tables_root)
-        use_case = RunExperiment(
-            store=FileSystemExperimentStore(
-                root=out_root,
-                experiment_name=manifest.experiment_name,
-                experiment_version=manifest.experiment_version,
-                identity_of=recompute_experiment_id,
-            ),
-            runner=runner,
-            repository=FileSystemResultRepository(root=out_root),
-            evaluator=EvaluateRun(evaluation_code_digest=prepared.code_digest),
-        )
-        rows = use_case.reproduce_search(rebuilt, recorded, planner)
-        runner.release()
+        stages = StagesInOrder(_reproduction_work(parts, runner, planner, dict(recorded.items())))
     else:
         lock, notify = parallel
-        task = _SearchTask(
-            loaded=loaded,
-            spec=parts.spec,
-            refs=parts.refs,
-            snapshots_root=snapshots_root,
-            artifacts_root=out_root,
-            repo_root=repo_root,
-            swap_tables_root=swap_tables_root,
+        children = _StageChildren(
+            task=_SearchTask(
+                loaded=loaded,
+                spec=parts.spec,
+                refs=parts.refs,
+                snapshots_root=snapshots_root,
+                artifacts_root=out_root,
+                repo_root=repo_root,
+                swap_tables_root=swap_tables_root,
+            ),
+            prepared=rebuilt,
+            lock=lock,
+            notify=notify,
+            recorded=dict(recorded.items()),
         )
-        jobs = Paired.build(
-            lambda variant: VariantJob(
-                variant=variant,
-                work=reproduce_variant_work,
-                payload=parallel_dumps(
-                    _VariantWork(
-                        task=task,
-                        prepared=rebuilt,
-                        variant=variant,
-                        recorded=recorded.of(variant),
-                    )
-                ),
-            )
-        )
-        returned = run_variant_jobs(jobs, lock=lock, notify=notify)
-        rows = tuple(
-            row for variant, value in returned.items() for row in _variant_rows(variant, value)
-        )
+        # 再現は選定記録を書かない（照合の行にする）。
+        stages = StagesInTwo(parts=children, record_selection=lambda variant, selection: None)
+    rows = reproduce_search(rebuilt, recorded, stages)
+    if runner is not None:
+        runner.release()
     detail = (
         "re-ran every recorded unit and path segment in a separate artifacts root and compared"
         " run_id, result_digest, the selections and the passed balances"

@@ -942,7 +942,12 @@ def test_18_experiment_run_never_takes_the_final_permit_nor_calls_the_gate() -> 
     )
     assert probe.stdout.strip() == "[]"
     root = Path(__file__).resolve().parents[3] / "src" / "odyssey_fx"
-    for module in ("app/composition.py", "evaluation/application/run_experiment.py"):
+    for module in (
+        "app/composition.py",
+        "evaluation/application/run_experiment.py",
+        "evaluation/application/search_execution.py",
+        "evaluation/application/reproduction.py",
+    ):
         text = (root / module).read_text(encoding="utf-8")
         assert "final_sources" not in text and "FinalReadGrant" not in text
 
