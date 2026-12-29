@@ -502,20 +502,30 @@ def test_the_premise_note_is_right_under_the_heading_of_the_diagnostics_tab(
         assert "diag-cost" not in others
 
 
+#: 組の単位の run の評価の記録（人工）: 表を使った run・固定の幅の run・形が違って読めない記録。
+_GROUP_RUNS: dict[str, tuple[object, ...]] = {
+    "table": demo_diagnostics._UNIT_RUNS["table"],
+    "fixed": ({},),
+    "unreadable": ([],),
+}
+
+
 @pytest.mark.parametrize(
     "spreads",
     [
-        ("table", "fixed"),  # 仮決定 9: 組ごとに前提が分かれる
+        # 仮決定 9: 片方の組の実行が全部「表」、もう片方が全部「固定の幅」。
+        ("table", "fixed"),
         ("fixed", "table"),
-        ("fixed", "fixed"),  # 仮決定 10: 両方の組の評価の記録を読めない（レポートの文は固定の幅）
+        # 仮決定 10: 実行はあるが、どちらの組も評価の記録を 1 つも読めない。
+        ("unreadable", "unreadable"),
     ],
 )
-def test_the_note_stays_time_varying_when_the_report_differs_by_group(
-    tmp_path: Path, spreads: tuple[str, str]
+def test_the_note_stays_time_varying_when_a_group_has_the_fixed_width_sentence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, spreads: tuple[str, str]
 ) -> None:
-    """注記は結末記録と実験設定で決まり、レポートの文は組ごとの実行で決まる（D48 第9.6節の仮決定
-    9・10）。10 の「読めない組は固定の幅の文で、印の段が無い」は
-    `tests/unit/evaluation/test_spread_table_evaluation.py` が見る。"""
+    """注記は結末記録と実験設定で決まるので、固定の幅の文が出る組があっても「時刻で変わる幅」のまま。
+    レポートの文は組ごとの評価の記録で決まる（D48 第9.6節の仮決定 9・10）。"""
+    monkeypatch.setattr(demo_diagnostics, "_UNIT_RUNS", _GROUP_RUNS)
     directory = write_run(tmp_path, 1, [20, 50])
     premise, section = ["", "## 7. 比較の前提"], ["", "## 9. 診断（判定に使わない）", ""]
     digests = {}
@@ -545,7 +555,7 @@ def test_the_note_stays_time_varying_when_the_report_differs_by_group(
     assert len(groups) == 2
     for group, spread in zip(groups, spreads, strict=True):
         assert (_TABLE_SENTENCE in group) is (spread == "table")
-        assert (_FIXED_SENTENCE in group) is (spread == "fixed")
+        assert (_FIXED_SENTENCE in group) is (spread != "table")
 
 
 def test_a_fixed_width_version_has_no_premise_note(tmp_path: Path) -> None:
