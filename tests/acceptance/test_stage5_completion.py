@@ -379,8 +379,8 @@ def _stopped_copy(completed: _Run, workspace: T02Workspace, root: Path) -> tuple
     標準の組の fold 0 の選定区間の試行 1 の開始記録の後で止まった状態: 結末記録・レポート・
     集約表・選定記録・fold 0 の検証区間と fold 1 の記録・経路の区間の記録を消し（組の中は全 fold の
     後に経路。候補の組は、標準の組が満たさないので始めから無い）、fold 0 の
-    試行 1 の試行記録だけを消す（開始記録は残す）。台帳は別のリポジトリの根へ、この実行の開始の
-    行までを写す。
+    試行 1 の試行記録だけを消す（開始記録は残す）。台帳は別のリポジトリのルートディレクトリへ、
+    この実行の開始の行までを写す。
     """
     artifacts = root / "artifacts"
     for entry in (completed.artifacts / "runs").iterdir():

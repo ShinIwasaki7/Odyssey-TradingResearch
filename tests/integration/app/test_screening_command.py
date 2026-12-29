@@ -182,7 +182,7 @@ def setup(tmp_path_factory: pytest.TempPathFactory) -> _Setup:
         patch.setattr(t02_workspace, "sealed_raw_bars", lambda: trending_bars(sealed()))
         workspace = build_workspace(root)
         candidate = accept_candidate(workspace, root / "candidate")
-    install_policy_v3(workspace.repo)
+    install_policy_v3(workspace.repo, meets=True)
     ledger = workspace.repo / "research" / "trial_ledger.jsonl"
     ledger.parent.mkdir(parents=True, exist_ok=True)
     ledger.write_bytes(b"")
@@ -288,6 +288,7 @@ def test_a_screening_beforehand_changes_no_search_result(setup: _Setup) -> None:
     for variant in VARIANTS:
         _, before = read_unit_records(_version(setup.plain), variant)
         _, after = read_unit_records(_version(setup.screened), variant)
+        assert before  # どちらの組も計算している
         assert {key: (item.run_id, item.result_digest) for key, item in after.items()} == {
             key: (item.run_id, item.result_digest) for key, item in before.items()
         }
