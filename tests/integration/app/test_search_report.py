@@ -62,7 +62,7 @@ from odyssey_fx.evaluation.adapters.fs_store import (
 )
 from odyssey_fx.evaluation.adapters.screening_artifact import write_screening
 from odyssey_fx.evaluation.adapters.search_report import SEARCH_REPORT_HEADINGS
-from odyssey_fx.evaluation.application import run_experiment
+from odyssey_fx.evaluation.application import search_execution
 from odyssey_fx.evaluation.application.manifest import RunEvaluationId
 from odyssey_fx.evaluation.application.screening_stage import unavailable_screening
 from odyssey_fx.evaluation.domain import research_policy
@@ -866,7 +866,7 @@ def test_a_unit_failing_a_post_run_check_is_listed_first(
     def failing(expected: int, observed: int) -> Any:
         return original(expected, observed + 1)
 
-    monkeypatch.setattr(run_experiment, "check_evaluation_rule", failing)
+    monkeypatch.setattr(search_execution, "check_evaluation_rule", failing)
     out = _seeded(base, tmp_path)
     code, output = _run(workspace, out, "postrun")
     assert code == 4, output

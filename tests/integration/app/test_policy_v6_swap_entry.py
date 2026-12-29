@@ -51,6 +51,9 @@ from odyssey_fx.evaluation.adapters.fs_store import (
     FileSystemResultRepository,
     read_experiment_manifest,
 )
+from odyssey_fx.evaluation.application.reproduction import SearchReproduction
+from odyssey_fx.evaluation.application.search_execution import SearchExecution
+from odyssey_fx.evaluation.application.search_stages import PathPart
 from odyssey_fx.evaluation.domain.metrics import METRIC_SET_VERSIONS
 from odyssey_fx.evaluation.domain.variant import VARIANTS
 from odyssey_fx.marketdata.domain.swap_table import (
@@ -473,9 +476,9 @@ def test_pv6_7_the_review_wiring_reads_the_swap_table(
 def test_pv6_7_a_parallel_child_rebuilds_the_swap_table_from_its_task(
     setup: _Setup, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, work: str
 ) -> None:
-    """並列の組の子（`search_variant_work`・`reproduce_variant_work`）は、親から渡された置き場
-    （`_SearchTask.swap_tables_root`。子の入力の写しを通す）から値の版を読み直す。子の仕事の後半
-    （run と記録）は差し替え、子が組み立てた runner だけを確かめる（同じプロセスで動かす）。"""
+    """並列の子（`search_stage_work`）は、親から渡された保存先（`_SearchTask.swap_tables_root`。子の
+    入力の写しを通す）から値の版を読み直す。子の仕事の後半（計算と記録）は差し替え、子が組み立てた
+    runner だけを確かめる（同じプロセスで動かす）。"""
     loaded = _load(_search(setup, f"parallel_{work}"), setup.repo)
     parts = composition._prepare_search(
         loaded=loaded,
@@ -495,36 +498,23 @@ def test_pv6_7_a_parallel_child_rebuilds_the_swap_table_from_its_task(
         swap_tables_root=tables,
     )
     seen: list[Any] = []
-
-    class _Stub:
-        def execute_variant(self, *args: Any, **kwargs: Any) -> str:
-            return "done"
-
-        def reproduce_variant(self, *args: Any, **kwargs: Any) -> tuple[()]:
-            return ()
-
-    def use_case(child: Any, runner: Any) -> _Stub:
-        seen.append(runner)
-        return _Stub()
-
-    monkeypatch.setattr(composition, "_child_use_case", use_case)
-    monkeypatch.setattr(composition, "_daily_bars_of", lambda *args: None)
+    monkeypatch.setattr(composition, "run_part", lambda stage_work, *rest: seen.append(stage_work))
     for variant in VARIANTS:
         payload = parallel_dumps(
-            composition._VariantWork(
+            composition._StageInput(
                 task=task,
                 prepared=parts.prepared,
                 variant=variant,
+                part=PathPart(selections=()),
                 recorded=None if work == "search" else object(),  # type: ignore[arg-type]
             )
         )
-        if work == "search":
-            composition.search_variant_work(payload, lambda: None)
-        else:
-            composition.reproduce_variant_work(payload, lambda: None)
-    assert len(seen) == len(VARIANTS)
-    for runner in seen:
-        assert isinstance(runner.swap_table, SwapTable) and runner.swap_table.ref == setup.ref
+        composition.search_stage_work(payload, lambda: None)
+    expected = SearchExecution if work == "search" else SearchReproduction
+    assert [type(item) for item in seen] == [expected] * len(VARIANTS)
+    for item in seen:
+        table = item.runner.swap_table
+        assert isinstance(table, SwapTable) and table.ref == setup.ref
 
 
 # --- PV6-6・PV6-9: 単一実行の実験と値の版の置き場 ------------------------------------------------

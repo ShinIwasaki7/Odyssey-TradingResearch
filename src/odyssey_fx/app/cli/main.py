@@ -97,10 +97,8 @@ from odyssey_fx.common.time import Interval, UtcTime
 from odyssey_fx.evaluation.adapters.report import ReportWrite
 from odyssey_fx.evaluation.application.manifest import METRIC_SET_VERSION
 from odyssey_fx.evaluation.application.ports import ResultReadFailure
-from odyssey_fx.evaluation.application.run_experiment import (
-    ExperimentRefusal,
-    ReproductionVerdict,
-)
+from odyssey_fx.evaluation.application.reproduction import ReproductionVerdict
+from odyssey_fx.evaluation.application.run_experiment import ExperimentRefusal
 from odyssey_fx.evaluation.domain.adoption_review import (
     ReviewReason,
     ReviewResult,
@@ -2733,11 +2731,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         sys.stderr.write(f"失敗: {exc}\n")
         return _EXIT_FAILED
     except composition.ExecutionLocked as exc:
-        # 同じ版の実行（かその組の子）がまだ動いている。何も書かずに拒否する（D26 仮置き 11）。
+        # 同じ版の実行（かその子）がまだ動いている。何も書かずに拒否する（D26 仮置き 11）。
         sys.stderr.write(f"拒否: {exc}\n")
         return _EXIT_EXECUTION_LOCKED
-    except composition.ParallelVariantsFailed as exc:
-        # 並列の実行で組の子が失敗・停止した（D26 §3.4 の S6。表に無い失敗。終了コード 1）。
+    except composition.ParallelRunFailed as exc:
+        # 並列の実行で子が失敗・停止した（D26 §3.4 の S6。表に無い失敗。終了コード 1）。
         sys.stderr.write(f"失敗: {exc}\n")
         return _EXIT_FAILED
     except (ConfigError, KernelValueError, FileNotFoundError, ValueError) as exc:

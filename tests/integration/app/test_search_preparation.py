@@ -34,11 +34,8 @@ from odyssey_fx.evaluation.adapters.fs_store import (
 )
 from odyssey_fx.evaluation.application.evaluate_run import EvaluateRun
 from odyssey_fx.evaluation.application.manifest import METRIC_SET_VERSION
-from odyssey_fx.evaluation.application.run_experiment import (
-    PreparedSearch,
-    RefusalKind,
-    RunExperiment,
-)
+from odyssey_fx.evaluation.application.prepared_search import PreparedSearch
+from odyssey_fx.evaluation.application.run_experiment import RefusalKind, RunExperiment
 from odyssey_fx.evaluation.domain.research_policy import PolicyCheck
 from odyssey_fx.evaluation.domain.search import TrialPhase, TrialUnitKey
 from odyssey_fx.evaluation.domain.status import CheckOutcome
@@ -254,11 +251,6 @@ def test_the_trials_compile_against_the_given_registry(workspace: T02Workspace) 
     )
 
 
-class _NoRunner:
-    def run(self, config: object, compiled: object) -> object:  # pragma: no cover - 呼ばれない
-        raise AssertionError("the existing-artifact check must not run anything")
-
-
 def _use_case(artifacts: Path, prepared: PreparedSearch) -> RunExperiment:
     return RunExperiment(
         store=FileSystemExperimentStore(
@@ -267,7 +259,6 @@ def _use_case(artifacts: Path, prepared: PreparedSearch) -> RunExperiment:
             experiment_version=prepared.manifest.experiment_version,
             identity_of=composition.recompute_experiment_id,
         ),
-        runner=_NoRunner(),  # type: ignore[arg-type]
         repository=FileSystemResultRepository(root=artifacts),
         evaluator=EvaluateRun(evaluation_code_digest=prepared.code_digest),
     )

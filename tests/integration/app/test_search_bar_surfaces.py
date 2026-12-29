@@ -185,7 +185,7 @@ def scene(tmp_path_factory: pytest.TempPathFactory) -> Iterator[_Scene]:
     """探索を並列で 1 回通した場面。親が面を作ったら、その場で失敗する。"""
     root = tmp_path_factory.mktemp("bar-surfaces")
     with scenes.fixed_fingerprints() as patch:
-        workspace = scenes.build_search(root)
+        workspace = scenes.build_search(root, lengths=scenes.PARALLEL_LENGTHS)
         out = root / "parallel"
         with pytest.MonkeyPatch.context() as parent:
 
@@ -312,7 +312,7 @@ def _length(interval: Interval) -> timedelta:
 def _units(
     wiring: composition.ReviewRunWiring, variant: Variant, phase: TrialPhase | None = None
 ) -> list[tuple[RunConfig, CompiledStrategy]]:
-    """組の単位の設定（試行 → 区間の順）。同じ設定（前の fold の検証と次の選定）は 1 つにする。"""
+    """組の単位の設定（試行 → 区間の順）。（同じ設定は 1 つにする）。"""
     found: dict[RunConfig, CompiledStrategy] = {}
     for trial in wiring.prepared.trials:
         assert trial.compiled is not None
@@ -355,7 +355,7 @@ def test_surfaces_that_served_a_later_interval_write_the_same_bytes(
     units = sorted(
         _units(shared, variant), key=lambda unit: unit[0].run_interval.start.value, reverse=True
     )
-    assert len({config.run_interval for config, _ in units}) == 3
+    assert len({config.run_interval for config, _ in units}) == 6
     for config, compiled in units:
         shared.runner.run(config, compiled)
     assert len(builds.made) == 1
@@ -407,8 +407,8 @@ def test_the_wiring_of_a_short_run_does_not_walk_all_bars(
     )
     with pytest.raises(_Wired):
         wiring.runner.run(config, compiled)
-    # 足は 7 日分、区間は 1 日。全件を 1 回でも調べれば、読んだ本数は系列の本数以上になる。
-    assert _length(config.run_interval) == timedelta(days=1)
+    # 足は 7 日分、区間は 6 時間。全件を 1 回でも調べれば、読んだ本数は系列の本数以上になる。
+    assert _length(config.run_interval) == timedelta(hours=6)
     long = {series: bars for series, bars in counted.items() if len(bars) >= 100}
     assert {series.timeframe.id for series in long} == {"1m", "15m", "1h"}
     for series, bars in long.items():

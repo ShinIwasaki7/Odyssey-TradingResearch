@@ -1,8 +1,8 @@
-"""探索の実験の標準と候補の組を 2 つの子プロセスで同時に実行する仕組み（D26 §3。改善 2）。
+"""探索の実験の計算の段を、2 つの子プロセスに分けて実行する仕組み（D26 §3、D68 第3.2節）。
 
-本モジュールは**プロセスの起こし方・待ち方・止め方**だけを持つ（業務の規則は持たない）。組の中で
-何をどの順に実行するかは `RunExperiment.execute_variant`・`reproduce_variant` が決め、子に何を
-渡すかは合成（`app.composition`）が決める。
+本モジュールは**プロセスの起こし方・待ち方・止め方**だけを持つ（業務の規則は持たない）。何を 2 つに
+分けるかは計算の段の部品（`evaluation.application.search_stages`）が決め、子に何を渡すかは合成
+（`app.composition`）が決める。
 
 - **方式**（D26-2 (a)）: `VariantMode`。コマンドの引数の既定は今の順番（`SERIAL`）。
 - **空きメモリの検査**（D26 §3.3、仮置き 5。親の状態 S0）: `parallel_memory_shortfall`。足りない・
@@ -11,7 +11,8 @@
   ディレクトリの `execution.lock` に OS の排他ロック（`flock`）をかけ、子はそのロックを持った
   ファイル記述子を引き継ぐ。ロックは親と全部の子が終わるまで外れない（OS がプロセスの終わりで
   外す）。取れなければ `ExecutionLocked`（コマンドは何も書かずに専用の終了コードで終わる）。
-- **親の状態機械**（D26 §3.4 の親の表。S1a〜S3）: `run_variant_jobs`。
+- **親の状態機械**（D26 §3.4 の親の表。S1a〜S3）: `run_jobs`。段ごとに 1 回ずつ呼ぶ（1 回の実行で
+  何回呼んでもよい。呼び終わると、子も合図の受け手も残らない）。
 - **子の状態機械**（D26 §3.4 の子の表。K0〜K3）: `_child_main`。単位の境目の検査は
   `_Boundary`（中断の信号 → 停止の指示・親の消滅 → 残りの有無、の順）。
 
@@ -33,7 +34,7 @@ import subprocess
 import sys
 import threading
 import traceback
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from enum import Enum
@@ -45,28 +46,30 @@ from pathlib import Path
 from types import FrameType, MappingProxyType
 from typing import Any, Final, TextIO
 
-from odyssey_fx.evaluation.application.run_experiment import VariantStopped
-from odyssey_fx.evaluation.domain.variant import VARIANTS, Paired, Variant
+from odyssey_fx.evaluation.application.search_stages import StageStopped
 
 __all__ = [
     "EXECUTION_LOCK_FILE",
     "PARALLEL_MEMORY_BYTES",
+    "ChildJob",
     "ExecutionLock",
     "ExecutionLocked",
-    "ParallelVariantsFailed",
-    "VariantJob",
+    "ParallelRunFailed",
     "VariantMode",
     "dumps",
     "execution_lock",
     "free_memory_bytes",
     "loads",
     "parallel_memory_shortfall",
-    "run_variant_jobs",
+    "run_jobs",
 ]
 
 
 class VariantMode(Enum):
-    """組の実行方法（D26-2 (a)。`experiment run`・`experiment reproduce` の引数）。"""
+    """探索の実験の実行方法（D26-2 (a)。`experiment run`・`experiment reproduce` の引数）。
+
+    どちらも標準の組 → 候補の組の順。`PARALLEL` は、1 つの組の中を 2 つの子に分ける（D68 第3.2節）。
+    """
 
     SERIAL = "serial"
     PARALLEL = "parallel"
@@ -154,13 +157,13 @@ def parallel_memory_shortfall(required: int = PARALLEL_MEMORY_BYTES) -> str | No
     free = free_memory_bytes()
     if free is None:
         return (
-            "空きメモリを確かめられないので、組を順番に実行する（D26 §3.3。並列には"
+            "空きメモリを確かめられないので、1 つのプロセスで順番に実行する（D26 §3.3。並列には"
             f" {required / _GIB:.1f} GiB が要る）"
         )
     if free < required:
         return (
             f"空きメモリが足りない（空き {free / _GIB:.1f} GiB、並列には {required / _GIB:.1f} GiB"
-            " が要る）ので、組を順番に実行する（D26 §3.3）"
+            " が要る）ので、1 つのプロセスで順番に実行する（D26 §3.3）"
         )
     return None
 
@@ -200,8 +203,8 @@ def execution_lock(directory: Path) -> Iterator[ExecutionLock]:
     except BlockingIOError:
         os.close(fd)
         raise ExecutionLocked(
-            f"{path} is locked: an execution of this experiment version (or one of its variant"
-            " child processes) is still running; nothing was written. Wait until it stops at a"
+            f"{path} is locked: an execution of this experiment version (or one of its child"
+            " processes) is still running; nothing was written. Wait until it stops at a"
             " unit boundary, then run again (D26 仮置き 11, §3.8 の 3)"
         ) from None
     except BaseException:
@@ -244,18 +247,19 @@ def loads(data: bytes) -> Any:
 
 
 @dataclass(frozen=True, slots=True)
-class VariantJob:
-    """子 1 つの仕事。`work(payload, boundary)` が組の結果を返す（D26 §3.5 の「子の入力」）。
+class ChildJob:
+    """子 1 つの仕事。`work(payload, boundary)` が結果を返す（D26 §3.5 の「子の入力」）。
 
     `work` はモジュールの関数（子で名前から読み込む）、`payload` は `dumps` で直列化した入力。
+    `label` は画面の文に出す仕事の名前（例: 標準の組の検証）。
     """
 
-    variant: Variant
+    label: str
     work: Callable[[bytes, Callable[[], None]], object]
     payload: bytes
 
 
-class _ParentGone(VariantStopped):
+class _ParentGone(StageStopped):
     """親のプロセスが居ない（子の表の F3）。返す相手が居ないので何も返さずに終わる。"""
 
 
@@ -268,7 +272,7 @@ class _Boundary:
 
     def __call__(self) -> None:
         if self.stop.is_set():
-            raise VariantStopped("the parent asked this variant to stop at a unit boundary")
+            raise StageStopped("the parent asked this child to stop at a unit boundary")
         if os.getppid() != self.parent_pid:
             raise _ParentGone("the parent process is gone")
 
@@ -302,7 +306,7 @@ def _send(conn: Connection, message: tuple[str, object]) -> None:
 
 
 def _child_main(
-    job: VariantJob, conn: Connection, stop: Event, parent_pid: int, lock_fd: int | None
+    job: ChildJob, conn: Connection, stop: Event, parent_pid: int, lock_fd: int | None
 ) -> None:
     """子の入口（K0 から始まる）。`lock_fd` は引き継いだロックの記述子（持っているだけでよい）。"""
     del lock_fd  # 開いたまま持つ（プロセスが終わると OS が閉じ、ロックが外れる）
@@ -314,7 +318,7 @@ def _child_main(
         result = job.work(job.payload, boundary)
     except _ParentGone:
         return
-    except VariantStopped:
+    except StageStopped:
         _send(conn, ("stopped", None))
         return
     except KeyboardInterrupt:
@@ -343,7 +347,7 @@ def _describe(exc: BaseException) -> str:
 # --- 親（D26 §3.4 の親の表）------------------------------------------------------------
 
 
-class ParallelVariantsFailed(Exception):
+class ParallelRunFailed(Exception):
     """並列の実行が、子の失敗・停止・起動の失敗で終わった（親の状態 S6。終了コード 1）。
 
     送出するのは、起動できた子がすべて終わったことを確かめた後だけである。結末記録も台帳の
@@ -361,7 +365,7 @@ class _Interrupted(BaseException):
 
 @dataclass(slots=True)
 class _Child:
-    variant: Variant
+    label: str
     process: SpawnProcess
     conn: Connection
     message: tuple[str, object] | None = None
@@ -371,12 +375,12 @@ class _Child:
 
 #: 子を起こす関数（テストで起動の失敗を起こすために差し替える。親の表の E13）。
 ChildStarter = Callable[
-    [SpawnContext, VariantJob, Event, int | None], tuple[SpawnProcess, Connection]
+    [SpawnContext, ChildJob, Event, int | None], tuple[SpawnProcess, Connection]
 ]
 
 
 def start_child(
-    context: SpawnContext, job: VariantJob, stop: Event, lock_fd: int | None
+    context: SpawnContext, job: ChildJob, stop: Event, lock_fd: int | None
 ) -> tuple[SpawnProcess, Connection]:
     """子を 1 つ起こす（`spawn`。親と同じプロセスグループ）。"""
     receiver, sender = context.Pipe(duplex=False)
@@ -384,7 +388,7 @@ def start_child(
     process = context.Process(
         target=_child_main,
         args=(job, sender, stop, os.getpid(), inherited),
-        name=f"odyssey-fx-{job.variant.value}",
+        name="odyssey-fx-child",
         daemon=False,
     )
     try:
@@ -401,7 +405,7 @@ class _Parent:
     stop: Event
     notify: Callable[[str], None]
     arrivals: _Arrivals
-    children: dict[Variant, _Child] = field(default_factory=dict)
+    children: list[_Child] = field(default_factory=list)
     failures: list[str] = field(default_factory=list)
 
     def fail(self, text: str) -> None:
@@ -425,9 +429,9 @@ class _Parent:
         child.conn.close()
         kind, value = child.message
         if kind == "error":
-            self.fail(f"{child.variant.value} の組の子が例外で終わった: {value}")
+            self.fail(f"{child.label}の子が例外で終わった: {value}")
         elif kind == "stopped":
-            self.notify(f"{child.variant.value} の組の子は次の単位を始めずに止まった")
+            self.notify(f"{child.label}の子は次の単位を始めずに止まった")
 
     def finish(self, child: _Child) -> None:
         """子のプロセスの終わり（E3・E4・E5・E7 のどれか）。"""
@@ -440,13 +444,12 @@ class _Parent:
             child.conn.close()
         if child.message is None:
             self.fail(
-                f"{child.variant.value} の組の子が結果を返さずに終わった（終了コード"
-                f" {child.process.exitcode}）"
+                f"{child.label}の子が結果を返さずに終わった（終了コード {child.process.exitcode}）"
             )
 
     def poll_started(self) -> None:
         """起動中（S1a）に、起こした子から既に届いた知らせを読む（待たない）。"""
-        for child in self.children.values():
+        for child in self.children:
             if child.finished:
                 continue
             if not child.closed and child.conn.poll():
@@ -457,7 +460,7 @@ class _Parent:
     def wait(self) -> None:
         """起こした子がすべて終わるまで待つ（S1・S2・S3）。"""
         while True:
-            alive = [child for child in self.children.values() if not child.finished]
+            alive = [child for child in self.children if not child.finished]
             if not alive:
                 return
             waits: list[Any] = [child.process.sentinel for child in alive]
@@ -482,18 +485,18 @@ class _Parent:
         self._close_and_join()
 
     def _close_and_join(self) -> None:
-        for child in self.children.values():
+        for child in self.children:
             if not child.closed:
                 child.closed = True
                 child.conn.close()
-        for child in self.children.values():
+        for child in self.children:
             if not child.finished:
                 child.process.join()
                 child.finished = True
 
     def interrupt(self, signum: int) -> None:
         """人間の中断（E6）: 動いている子に同じ中断を送り、終わりを待つ（境目を待たない）。"""
-        for child in self.children.values():
+        for child in self.children:
             if child.finished or child.process.pid is None:
                 continue
             try:
@@ -518,7 +521,7 @@ def _hold_further_interrupts() -> None:
     保留（`pthread_sigmask`）は呼んだスレッドにしか効かず、親に別のスレッドがあると OS は合図を
     そちらへ届ける。受け手は必ず主スレッドで動くので、受け手の側を差し替える。Python の外で決めた
     受け手（`getsignal` が None）は戻せないので差し替えない。呼ぶ前の受け手には
-    `run_variant_jobs` の終わりで戻す。
+    `run_jobs` の終わりで戻す。
     """
     for signum in _INTERRUPTS:
         if signal.getsignal(signum) is not None:
@@ -647,26 +650,23 @@ def _end_on_interrupt(parent: _Parent, stopped: _Interrupted | KeyboardInterrupt
         signal.raise_signal(signal.SIGTERM)
 
 
-def run_variant_jobs(
-    jobs: Paired[VariantJob],
+def run_jobs(
+    jobs: Sequence[ChildJob],
     *,
     lock: ExecutionLock | None,
     notify: Callable[[str], None] | None = None,
     starter: ChildStarter = start_child,
-) -> Paired[object]:
-    """両組の子を起こし、両方の結果を組の順で返す（D26 §3.4 の親の表の S1a〜S3）。
+) -> tuple[object, ...]:
+    """仕事ごとに子を起こし、全部の結果を仕事の順で返す（D26 §3.4 の親の表の S1a〜S3）。
 
-    - 子は標準 → 候補の順に 1 つずつ起こす（S1a）。起動に失敗したら（E13）、または起動中に届いた
-      失敗（E4・E5）があれば、残りを起こさない。
+    - 子は渡された順に 1 つずつ起こす（S1a）。起動に失敗したら（E13）、または起動中に届いた失敗
+      （E4・E5）があれば、残りを起こさない。
     - 子の例外（E4）・結果も例外も返さない終わり（E5）・起動の失敗（E13）を受けたら、動いている子に
-      「境目で止める」を指示し（S3）、すべての子が終わるのを待って `ParallelVariantsFailed`（S6）。
+      「境目で止める」を指示し（S3）、すべての子が終わるのを待って `ParallelRunFailed`（S6）。
     - 親が `SIGINT`（Ctrl-C）か `SIGTERM` を受けたら（E6）、動いている子に同じ中断を送り、終わりを
       待ってから、同じ中断で親も終わる（`KeyboardInterrupt` を送出するか、`SIGTERM` で終わる）。
-    - 両方の子が結果を返したときだけ、結果を返す（→ S4。終端の書き込みは呼び出し側）。
+    - 全部の子が結果を返したときだけ、結果を返す（続きは呼び出し側）。
     """
-    for variant, job in jobs.items():
-        if job.variant is not variant:
-            raise ValueError(f"the job for {variant.value} names {job.variant.value}")
     shown = notify if notify is not None else _stderr_line
     context = multiprocessing.get_context("spawn")
     previous_sigint = signal.getsignal(signal.SIGINT)
@@ -688,7 +688,7 @@ def run_variant_jobs(
             signal.signal(signal.SIGTERM, arrivals.handle)
             if callable(previous_sigint):
                 signal.signal(signal.SIGINT, arrivals.handle)
-            for variant, job in jobs.items():
+            for job in jobs:
                 parent.poll_started()
                 if parent.failures:
                     break
@@ -711,9 +711,9 @@ def run_variant_jobs(
                     try:
                         process, conn = starter(context, job, parent.stop, lock_fd)
                     except Exception as exc:  # noqa: BLE001 - 起動の失敗（E13）
-                        parent.fail(f"{variant.value} の組の子を起動できなかった: {exc}")
+                        parent.fail(f"{job.label}の子を起動できなかった: {exc}")
                         break
-                    parent.children[variant] = _Child(variant=variant, process=process, conn=conn)
+                    parent.children.append(_Child(label=job.label, process=process, conn=conn))
                 finally:
                     # 保留を外す（保留していた合図はここで記録される）→ 受け手を戻す → 記録した
                     # 合図を種類ごとに 1 回ずつ出し直す（戻した受け手が、届いた順で最初の合図の
@@ -770,20 +770,17 @@ def run_variant_jobs(
     for late_signum in late:  # 例外で抜けるときは、ここに来ない（その例外で終わる）
         signal.raise_signal(late_signum)
     if parent.failures:
-        raise ParallelVariantsFailed(
+        raise ParallelRunFailed(
             "the parallel execution stopped: "
             + " / ".join(parent.failures)
             + " (D26 §3.4。結末記録と試行台帳の結末の行は書いていない)"
         )
-    results: dict[Variant, object] = {}
-    for variant in VARIANTS:
-        child = parent.children.get(variant)
-        if child is None or child.message is None or child.message[0] != "ok":
-            raise ParallelVariantsFailed(
-                f"the {variant.value} variant returned no result (D26 §3.4)"
-            )
-        results[variant] = child.message[1]
-    return Paired(standard=results[Variant.STANDARD], candidate=results[Variant.CANDIDATE])
+    results: list[object] = []
+    for child in parent.children:
+        if child.message is None or child.message[0] != "ok":
+            raise ParallelRunFailed(f"{child.label}の子が結果を返さなかった（D26 §3.4）")
+        results.append(child.message[1])
+    return tuple(results)
 
 
 def _stderr_line(text: str, stream: TextIO | None = None) -> None:
