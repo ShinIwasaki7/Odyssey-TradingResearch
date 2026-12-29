@@ -155,7 +155,7 @@ def setup(tmp_path_factory: pytest.TempPathFactory) -> _Setup:
         patch.setattr(t02_workspace, "sealed_raw_bars", lambda: trending_bars(sealed()))
         workspace = build_workspace(root)
         candidate = accept_candidate(workspace, root / "candidate")
-    install_policy_v3(workspace.repo)
+    install_policy_v3(workspace.repo, meets=True)
     ledger = workspace.repo / "research" / "trial_ledger.jsonl"
     ledger.parent.mkdir(parents=True, exist_ok=True)
     ledger.write_bytes(b"")

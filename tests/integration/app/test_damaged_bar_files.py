@@ -98,7 +98,7 @@ def scene(tmp_path_factory: pytest.TempPathFactory) -> Iterator[_Scene]:
     root = tmp_path_factory.mktemp("damaged-bars")
     with scenes.fixed_fingerprints() as patch:
         patch.setattr(parallel_search, "free_memory_bytes", lambda: 1 << 50)
-        workspace = scenes.build_search(root, lengths=scenes.PARALLEL_LENGTHS)
+        workspace = scenes.build_search(root, lengths=scenes.PARALLEL_LENGTHS, meets=True)
         scenes.run_command(workspace.run_argv(root / "finished", "parallel"))
         yield _Scene(workspace=workspace, finished=root / "finished" / _VERSION)
 

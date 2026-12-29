@@ -68,7 +68,8 @@ __all__ = [
 class VariantMode(Enum):
     """探索の実験の実行方法（D26-2 (a)。`experiment run`・`experiment reproduce` の引数）。
 
-    どちらも標準の組 → 候補の組の順。`PARALLEL` は、1 つの組の中を 2 つの子に分ける（D68 第3.2節）。
+    どちらも標準の組 → 必要なら候補の組の順。`PARALLEL` は、1 つの組の中を 2 つの子に分ける
+    （D68 第3.2節）。
     """
 
     SERIAL = "serial"

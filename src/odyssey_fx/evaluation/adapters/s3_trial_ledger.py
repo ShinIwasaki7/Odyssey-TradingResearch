@@ -10,7 +10,8 @@ prev}` の正規化エンコード＋改行）と読込の検査（L1〜L10）�
 1. 物と ETag を読む。物が無ければ（最新が削除の印の場合も） `READ_FAILED`（`FILE_MISSING`）。
    台帳は追記で作らない（W2）。ロックの物は作らない（仮置き 40。`LOCKED` は出ない）。
 2. 読んだ中身に読込の検査を当てる。読めなければ `READ_FAILED`。
-3. 末尾のダイジェストが `line.prev` と違えば `TAIL_CHANGED`。
+3. 末尾のダイジェストが `line.prev` と違えば `TAIL_CHANGED`。足した後の中身が読込の検査に
+   合わなければ `LINE_INVALID`（何も書かない）。
 4. 読んだ中身（末尾の書きかけは切り詰める）＋ 1 行を、**読んだときの ETag と同じなら**という条件
    （`If-Match`）で物ごと書く。条件つきの書き込みが、ロックと末尾の照合の 2 つの役をする。
 5. 書けなかったときは読み直す。読み直した行の中にこの行があれば成功（応答が届かなかっただけ。
@@ -31,7 +32,7 @@ from botocore.exceptions import BotoCoreError, ClientError
 
 from odyssey_fx.common.errors import KernelValueError
 from odyssey_fx.common.refs import ContentDigest
-from odyssey_fx.evaluation.adapters.fs_store import ledger_line_bytes, parse_trial_ledger_bytes
+from odyssey_fx.evaluation.adapters.fs_store import ledger_bytes_with, parse_trial_ledger_bytes
 from odyssey_fx.evaluation.application.ports import (
     TrialLedgerAppendRefused,
     TrialLedgerContents,
@@ -213,12 +214,14 @@ class S3TrialLedger:
         tail = last_digest(contents.lines)
         if tail != line.prev:
             return _tail_changed(tail)
-        keep = data[: data.rfind(b"\n") + 1] if contents.torn_tail else data
+        after = ledger_bytes_with(data, line)
+        if isinstance(after, TrialLedgerAppendRefused):
+            return after
         try:
             self._s3().put_object(
                 Bucket=self._bucket,
                 Key=self._key,
-                Body=keep + ledger_line_bytes(line),
+                Body=after,
                 IfMatch=etag,
             )
         except ClientError as exc:

@@ -43,6 +43,7 @@ import difflib
 import json
 import re
 from collections.abc import Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -117,13 +118,20 @@ def trending_bars(made: Mapping[SeriesId, Sequence[Bar]]) -> dict[SeriesId, tupl
 # --- 観測 -------------------------------------------------------------------------------------
 
 
-def _observe_trending(root: Path) -> dict[str, _Observed]:
-    """作業場の素の足を `trending_bars` に差し替えて、PR 1-2 の全場面を通して観測する。"""
+@contextmanager
+def trending_workspaces() -> Iterator[None]:
+    """この中で組み立てる T02 の作業場の素の足を、`trending_bars` に差し替える。"""
     sealed = t02_workspace.sealed_raw_bars
     with pytest.MonkeyPatch.context() as patch:
         # 作業場の組み立てが読む名前を差し替える（名前が無くなれば setattr が落ちる）。
         patch.setattr(t02_workspace, "raw_bars", lambda: trending_bars(raw_bars()))
         patch.setattr(t02_workspace, "sealed_raw_bars", lambda: trending_bars(sealed()))
+        yield
+
+
+def _observe_trending(root: Path) -> dict[str, _Observed]:
+    """作業場の素の足を `trending_bars` に差し替えて、PR 1-2 の全場面を通して観測する。"""
+    with trending_workspaces():
         return _observe_all(root)
 
 
@@ -228,10 +236,9 @@ def test_the_golden_has_trades_in_the_validation_folds(name: str) -> None:
     """(1) 期待値の報告で、fold ごとの検証区間の取引件数が 1 件以上、合計 2 件以上。"""
     rows = list(_rows_after(_golden_text(f"search_{name}_report.md"), _FOLD_HEADER))
     assert rows, name
-    # 標準の組と候補の組の 2 つの表の行（fold 0・1 が 1 行ずつ）。取引が無い fold は「無取引」。
+    # 標準の組の表の行（fold 0・1 が 1 行ずつ）。取引が無い fold は「無取引」。
     counts = [int(row[2]) if row[2].isdigit() else 0 for row in rows]
-    assert len(counts) == 4 and min(counts) >= 1, (name, counts)
-    assert counts[0] + counts[1] >= 2 and counts[2] + counts[3] >= 2, (name, counts)
+    assert len(counts) == 2 and min(counts) >= 1 and sum(counts) >= 2, (name, counts)
 
 
 @pytest.mark.parametrize("name", TRADING)

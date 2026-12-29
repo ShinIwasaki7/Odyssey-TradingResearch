@@ -42,6 +42,7 @@ from odyssey_fx.evaluation.domain.search import (
     SCREENING_EXPERIMENT_PREFIX,
     LedgerRowKind,
     ScreeningLedgerResult,
+    TrialLedgerEntry,
     finished_screening_entry,
     last_digest,
     next_execution,
@@ -419,7 +420,7 @@ def _with_screening_rows(before: bytes, experiment: str, *, finish: bool) -> byt
         screening_started("runner", next_execution(read.lines, identifier)),
         experiment_name=f"screening_{experiment}",
     )
-    entries = [opening]
+    entries: list[TrialLedgerEntry] = [opening]
     if finish:
         entries.append(
             finished_screening_entry(

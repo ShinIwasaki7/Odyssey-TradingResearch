@@ -3377,8 +3377,8 @@ def run_search_experiment(
         if split_up:
             _notify(
                 notify,
-                "標準の組 → 候補の組の順に、1 つの組の計算を 2 つの子プロセスで並列に実行する"
-                "（D68 第3.2節）",
+                "標準の組 → 必要なら候補の組の順に、1 つの組の計算を 2 つの子プロセスで並列に"
+                "実行する（D68 第3.2節）",
             )
         return _run_search_locked(
             loaded=loaded,

@@ -8,7 +8,8 @@ T02 の人工データの作業場で、同じ実験を順番と並列で実行�
 1. 順番と並列で、`runs/` 配下の全ファイル（`search/`・結末記録・レポート・run と評価の成果物）の
    バイト列と、試行台帳の行が一致する（実行ごとの乱数の文字列は固定する）。研究ポリシー版 5 の
    実験では、子が書く局面の成果物も一致する。選べる設定が無い期間がある版も一致する（指標が条件に
-   届かない場面と、計算の検査に合格しない場面）。
+   届かない場面と、計算の検査に合格しない場面）。候補の組を計算しない版（標準の組が満たさない版。
+   D68 §3.1）も一致する。
 2. `experiment reproduce` でも 1. と同じ一致（D26-3 (a)）。
 3. 終わりの書き込みの失敗（結末の行・レポート）と、同じ版の実行中の印のロックが取れないとき。
 4. 空きメモリが足りないときと、検証の区間が別の期間の選定の区間と同じ版は、順番で実行し、
@@ -52,8 +53,11 @@ from odyssey_fx.evaluation.adapters.fs_store import (
 from odyssey_fx.evaluation.application.ports import TrialLedgerContents
 from odyssey_fx.evaluation.application.run_experiment import RunExperiment, TrialLedgerStop
 from odyssey_fx.evaluation.application.search_stages import training_parts
+from odyssey_fx.evaluation.domain.experiment import ExperimentStatus
 from odyssey_fx.evaluation.domain.metrics import METRIC_SET_VERSIONS
 from odyssey_fx.evaluation.domain.search import (
+    LEDGER_BASELINE_PREFIX,
+    CandidateStatus,
     FoldSelection,
     TrialLedgerEvent,
     TrialPhase,
@@ -113,11 +117,21 @@ class _Workspace:
 
 
 def _workspace(
-    root: Path, *, policy_version: int, split: str = SPLIT, selection: str | None = None
+    root: Path,
+    *,
+    policy_version: int,
+    both: bool,
+    split: str = SPLIT,
+    selection: str | None = None,
 ) -> _Workspace:
+    """探索の実験の作業場。この人工データでは、標準の組は条件を満たさない。
+
+    `both` なら比較の基準の実験にする（名前の頭 `baseline_`。判定によらず、必ず両方の組を計算する。
+    D68 §3.1 の 4）。
+    """
     workspace = build_workspace(root)
     candidate = accept_candidate(workspace, root / "candidate")
-    name = f"par_v{policy_version}"
+    name = f"{LEDGER_BASELINE_PREFIX if both else ''}par_v{policy_version}"
     replace: dict[str, str | None] = {"split": split}
     if policy_version >= 5:
         replace["regimes"] = SHORT_REGIMES
@@ -143,12 +157,12 @@ def _workspace(
 
 @pytest.fixture(scope="module")
 def v3(tmp_path_factory: pytest.TempPathFactory) -> _Workspace:
-    return _workspace(tmp_path_factory.mktemp("parallel-v3"), policy_version=3)
+    return _workspace(tmp_path_factory.mktemp("parallel-v3"), policy_version=3, both=True)
 
 
 @pytest.fixture(scope="module")
 def v5(tmp_path_factory: pytest.TempPathFactory) -> _Workspace:
-    return _workspace(tmp_path_factory.mktemp("parallel-v5"), policy_version=5)
+    return _workspace(tmp_path_factory.mktemp("parallel-v5"), policy_version=5, both=True)
 
 
 @pytest.fixture(autouse=True)
@@ -273,11 +287,29 @@ def test_the_children_write_the_same_regime_artifacts(v5: _Workspace) -> None:
     )
 
 
-def test_a_version_without_a_selectable_trial_writes_the_same_bytes(tmp_path: Path) -> None:
+def test_a_version_that_does_not_need_the_candidate_writes_the_same_bytes(tmp_path: Path) -> None:
+    """標準の組が満たさない版: 候補の組の計算もファイルも無く、結末記録と台帳の欄が空になる。"""
+    setup = _workspace(tmp_path, policy_version=5, both=False)
+    tree, out = _same_bytes_in_both_modes(setup)
+    assert [path for path in tree if Variant.CANDIDATE.value in path] == []
+    outcome = read_experiment_outcome(setup.directory(out))
+    assert outcome is not None and outcome.search is not None
+    assert outcome.search.variants.candidate is None
+    assert outcome.search.verdict is outcome.search.variants.standard.verdict
+    contents = read_trial_ledger_file(setup.ledger)
+    assert isinstance(contents, TrialLedgerContents), contents
+    results = contents.lines[-1].entry.results
+    assert results is not None and results.variants.candidate is None
+
+
+@pytest.mark.parametrize("both", [False, True])
+def test_a_version_without_a_selectable_trial_writes_the_same_bytes(
+    tmp_path: Path, both: bool
+) -> None:
     """どの期間でも設定を選べない版（指標が条件に届かない）: 検証も経路も実行せずに終わる。"""
-    setup = _workspace(tmp_path, policy_version=5, selection=NO_CANDIDATE)
+    setup = _workspace(tmp_path, policy_version=5, both=both, selection=NO_CANDIDATE)
     _, out = _same_bytes_in_both_modes(setup)
-    for variant in Variant:
+    for variant in Variant if both else (Variant.STANDARD,):
         assert {item.selected_trial_index for item in _selections(setup, out, variant)} == {None}
         assert read_path_records(setup.directory(out), variant) == ({}, {})
 
@@ -285,14 +317,25 @@ def test_a_version_without_a_selectable_trial_writes_the_same_bytes(tmp_path: Pa
 def test_a_version_whose_units_fail_their_check_writes_the_same_bytes(
     v5: _Workspace, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """計算が検査に合格しない版: 同じく設定を選べず、終わり方は終了コード 4（順番と同じ）。"""
+    """計算が検査に合格しない版: 同じく設定を選べず、終わり方は終了コード 4（順番と同じ）。
+    候補の組の不合格も、選定記録・台帳・レポートに標準の組と同じ形で残る。"""
     fault = search_faults.Fault(place="", variant="standard", how="failed check")
     search_faults.install(monkeypatch, fault)
     setup = dataclasses.replace(v5, root=v5.root / "failed-check")
     setup.root.mkdir()
     _, out = _same_bytes_in_both_modes(setup, expected_code=4)
-    for variant in Variant:
-        assert {item.selected_trial_index for item in _selections(setup, out, variant)} == {None}
+    contents = read_trial_ledger_file(setup.ledger)
+    assert isinstance(contents, TrialLedgerContents), contents
+    results = contents.lines[-1].entry.results
+    assert results is not None and results.variants.candidate is not None
+    report = (setup.directory(out) / "report.md").read_text(encoding="utf-8")
+    for variant, result in results.variants.items():
+        selections = _selections(setup, out, variant)
+        assert {item.selected_trial_index for item in selections} == {None}
+        reasons = {entry[2] for item in selections for entry in item.inputs}
+        assert reasons == {CandidateStatus.EXCLUDED_POST_RUN_CHECK}
+        assert result.status is ExperimentStatus.FAILED_POST_RUN_CHECK
+        assert f"| {variant.value} f0_TRAIN_t0 | evaluation_rule_matches | FAILED |" in report
 
 
 def test_the_two_children_of_a_stage_never_share_a_run(v3: _Workspace) -> None:
@@ -372,7 +415,7 @@ def test_a_version_that_revalidates_a_training_interval_runs_in_the_serial_order
     tmp_path: Path,
 ) -> None:
     """検証の区間が別の期間の選定の区間と同じ版は、実行も再現も順番になる（D68 第3.2節の 4）。"""
-    setup = _workspace(tmp_path, policy_version=3, split=TWO_FOLD_SPLIT)
+    setup = _workspace(tmp_path, policy_version=3, both=True, split=TWO_FOLD_SPLIT)
     out = tmp_path / "out"
     code, output = _run(setup, out, "parallel")
     assert code == 0, output

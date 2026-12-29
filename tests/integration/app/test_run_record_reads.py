@@ -185,7 +185,8 @@ def _bench(root: Path, split: str) -> _Bench:
         setup=setup,
         root=root,
         table=table,
-        table_experiment=_two_trials(_search(setup, "reads_table", table=table)),
+        # 比較の基準の名前にして、両方の組を計算させる（標準の組は条件を満たさない）。
+        table_experiment=_two_trials(_search(setup, "baseline_reads_table", table=table)),
         fixed_experiment=_two_trials(_search(setup, "reads_fixed", policy_version=6)),
     )
 

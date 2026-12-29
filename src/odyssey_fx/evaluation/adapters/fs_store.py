@@ -417,6 +417,7 @@ __all__ = [
     "read_trade_diagnostics",
     "trade_diagnostics_name",
     "regimes_name",
+    "ledger_bytes_with",
     "ledger_entry_of",
     "ledger_line_bytes",
     "manifest_from_payload",
@@ -5055,6 +5056,26 @@ def parse_trial_ledger_bytes(data: bytes) -> TrialLedgerContents | TrialLedgerRe
     return TrialLedgerContents(lines=tuple(lines), torn_tail=bool(fragment))
 
 
+def ledger_bytes_with(data: bytes, line: TrialLedgerLine) -> bytes | TrialLedgerAppendRefused:
+    """台帳の中身に 1 行を足した後の中身（末尾の書きかけは切り詰める）。まだ書かない。
+
+    足した後の中身に読込の検査を当て、合わなければ断る。書いた行は後で消せないので、次の読込で
+    台帳全体を止める行を、書く前に見つける。
+    """
+    after = data[: data.rfind(b"\n") + 1] + ledger_line_bytes(line)
+    checked = parse_trial_ledger_bytes(after)
+    if isinstance(checked, TrialLedgerReadFailure):
+        return TrialLedgerAppendRefused(
+            kind=TrialLedgerRefusal.LINE_INVALID,
+            read_failure=None,
+            detail=(
+                "the new line would make the ledger unreadable"
+                f" ({checked.kind.value}: {checked.detail}); nothing was written"
+            ),
+        )
+    return after
+
+
 def _append_bytes(path: Path, keep: int, data: bytes) -> None:
     """末尾の書きかけを切り詰め（`keep` バイトまで戻す）、行全体を1回で書いて同期する。
 
@@ -5079,7 +5100,8 @@ def append_trial_ledger_file(
 
     (1) 台帳が無ければロックも作らずに `READ_FAILED`。あればロックを排他的に作る（できなければ
     `LOCKED`）。(2) ロックの下で読み直して検査し、(3) 最後の完全な行の `digest` と `line.prev` を
-    照合し（違えば `TAIL_CHANGED`）、(4) 末尾の書きかけを切り詰め、(5) 行を1回で書いて同期し、
+    照合し（違えば `TAIL_CHANGED`）、足した後の中身に読込の検査を当て（合わなければ
+    `LINE_INVALID`）、(4) 末尾の書きかけを切り詰め、(5) 行を1回で書いて同期し、
     (6) ロックを消す。断るとき（(1) を除く）もロックを消してから返す。
     """
     if line.digest != ledger_line_digest(line.entry, line.prev):
@@ -5120,11 +5142,12 @@ def append_trial_ledger_file(
                     f" {None if tail is None else tail.hex}); nothing was written"
                 ),
             )
-        keep = len(path.read_bytes())
-        if contents.torn_tail:
-            keep = path.read_bytes().rfind(b"\n") + 1
+        after = ledger_bytes_with(path.read_bytes(), line)
+        if isinstance(after, TrialLedgerAppendRefused):
+            return after
+        added = ledger_line_bytes(line)
         try:
-            _append_bytes(path, keep, ledger_line_bytes(line))
+            _append_bytes(path, len(after) - len(added), added)
         except OSError as exc:
             return TrialLedgerAppendRefused(
                 kind=TrialLedgerRefusal.WRITE_FAILED,

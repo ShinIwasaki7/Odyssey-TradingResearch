@@ -151,7 +151,7 @@ __all__ = [
     "SELECTABLE_METRIC_KINDS",
     "TRIAL_LEDGER_SCHEMA_VERSION",
     "TRIAL_LEDGER_SCHEMA_VERSION_2",
-    "TRIAL_LEDGER_SCHEMA_VERSION_4",
+    "TRIAL_LEDGER_SCHEMA_VERSION_3",
     "AggregateCondition",
     "CandidateStatus",
     "ChangeKind",
@@ -232,6 +232,7 @@ __all__ = [
     "binding_mismatch",
     "build_search_outcome",
     "build_variant_outcome",
+    "candidate_is_needed",
     "candidate_status",
     "combine_verdicts",
     "compile_rejections_of",
@@ -3518,12 +3519,13 @@ def build_variant_outcome(
 
 def build_search_outcome(
     standard: VariantOutcome,
-    candidate: VariantOutcome,
+    candidate: VariantOutcome | None,
     ledger_execution: int,
 ) -> SearchOutcome:
-    """両組の結果から結末記録の探索の項目を作る（組の判定は `combine_verdicts`。D09 §7.12）。
+    """組ごとの結果から結末記録の探索の項目を作る（組の判定は `combine_verdicts`。D09 §7.12）。
 
-    `ledger_execution` は試行台帳の実行番号（1 以上）で、呼び出し側が採番してから渡す。
+    `candidate` は、候補の組を実行していなければ `None`（D68 §3.3）。`ledger_execution` は試行台帳の
+    実行番号（1 以上）で、呼び出し側が採番してから渡す。
     """
     return SearchOutcome(
         variants=RunVariants(standard=standard, candidate=candidate),
@@ -3802,13 +3804,13 @@ class TrialLedgerEvent(Enum):
 #: L4 で止める。改訂 PR の仮置き 42 (a)）。もう書いてある版 2 の行は、版 2 の形のまま読む
 #: （人間の決定 2026-12-24。D46 の決定 D46-R7）。新しく書く行には使わない。
 TRIAL_LEDGER_SCHEMA_VERSION_2: Final = 2
-#: これから書く行の形式版（人間の決定 2026-12-24。D46 の決定 D46-Q4・D46-R1）。版 2 の全項目に、
-#: 行の種類・事前スクリーニングの結果・事前スクリーニングの結果のファイルの要約値を足した
-#: （`TrialLedgerEntryV3`）。
-TRIAL_LEDGER_SCHEMA_VERSION: Final = 3
-#: 実行していない候補の組の結果を空にできる行の形式版（D68 の決定 D68-2 = A）。項目は版 3 と同じ。
-#: 読むだけで、書き始めるのは D68 §5.1 の順 3。
-TRIAL_LEDGER_SCHEMA_VERSION_4: Final = 4
+#: 版 2 の全項目に、行の種類・事前スクリーニングの結果・事前スクリーニングの結果のファイルの
+#: ハッシュ値を足した行の形式版（人間の決定 2026-12-24。D46 の決定 D46-Q4・D46-R1）。
+#: もう書いてある行を読むためだけに残す。
+TRIAL_LEDGER_SCHEMA_VERSION_3: Final = 3
+#: これから書く行の形式版（D68 の決定 D68-2 = A）。項目は版 3 と同じで、実行していない候補の組の
+#: 結果を空にできる（`TrialLedgerEntryV4`）。
+TRIAL_LEDGER_SCHEMA_VERSION: Final = 4
 
 
 class LedgerRowKind(Enum):
@@ -3994,7 +3996,7 @@ class TrialLedgerEntry:
     食い違いが「型に合わない（L4）」として報告され、種類が分からなくなる（D09 §10.12.2）。
 
     この型そのものは形式版 2 の行である（もう書いてある行を、書いたときの形のまま読む）。
-    これから書く行は `TrialLedgerEntryV3`。
+    これから書く行は `TrialLedgerEntryV4`。
     """
 
     schema_version: int
@@ -4119,17 +4121,26 @@ class TrialLedgerEntryV4(TrialLedgerEntryV3):
 LEDGER_ENTRY_TYPES: Final[Mapping[int, type[TrialLedgerEntry]]] = MappingProxyType(
     {
         TRIAL_LEDGER_SCHEMA_VERSION_2: TrialLedgerEntry,
-        TRIAL_LEDGER_SCHEMA_VERSION: TrialLedgerEntryV3,
-        TRIAL_LEDGER_SCHEMA_VERSION_4: TrialLedgerEntryV4,
+        TRIAL_LEDGER_SCHEMA_VERSION_3: TrialLedgerEntryV3,
+        TRIAL_LEDGER_SCHEMA_VERSION: TrialLedgerEntryV4,
     }
 )
+
+
+def candidate_is_needed(kind: LedgerRowKind, standard: SearchVerdict) -> bool:
+    """標準の組の判定の後に、候補の組も計算するか（D68 §3.1 の 4、§8 の仮決定 5）。
+
+    標準の組が「満たす」（機構の確認で条件をすべて満たしたときを含む）か、比較の基準の実験なら
+    計算する。ほかは、候補の組の結果によらず版の判定が「満たす」にならないので計算しない。
+    """
+    return kind is LedgerRowKind.BASELINE or standard in _MET_VERDICTS
 
 
 def ledger_kind(entry: TrialLedgerEntry) -> LedgerRowKind:
     """行の種類。形式版 3 以上は欄から、形式版 2 は名前の頭から読む（決定 D46-R7）。
 
-    形式版 2 の行に事前スクリーニングは無い（事前スクリーニングの行は版 3 でだけ書く）ので、版 2 の
-    行の名前が `screening_` で始まっていても探索（か基準）として読む。
+    形式版 2 の行に事前スクリーニングは無い（事前スクリーニングの行は版 3 以上でだけ書く）ので、
+    版 2 の行の名前が `screening_` で始まっていても探索（か基準）として読む。
     """
     if isinstance(entry, TrialLedgerEntryV3):
         return entry.kind

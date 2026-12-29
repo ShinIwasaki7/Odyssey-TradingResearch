@@ -54,6 +54,7 @@ __all__ = [
     "TEST_VALIDATION_V5",
     "TEST_VALIDATION_V5_GROUPS",
     "append_registry_entry",
+    "meeting_lines",
     "policy_v3_text",
     "write_policy",
 ]
@@ -290,6 +291,26 @@ TEST_REGIMES: Final = (
     "    volatility: {atr_bars: 20, median_window_bars: 250}\n"
     "    label_at: LATEST_AVAILABLE_DAILY_BAR_AT_ENTRY"
 )
+
+
+def meeting_lines(version: int) -> dict[str, str]:
+    """計算が全部終わった版なら必ず「満たす」になる、`policy_v3_text` の `replace` の値。
+
+    標準の組が「満たす」の版だけが候補の組も計算する（D68 §3.1）ので、両組の記録を使うテストが
+    指す。人工データの成績によらないように、条件の線と取引の件数の下限だけを緩める。
+    """
+    validation = TEST_VALIDATION_V5 if version >= 5 else DEFAULT_STANDARD_LINES["validation"]
+    return {
+        "validation": validation.replace(
+            'statistic: MEDIAN, comparator: GE, threshold: "0"',
+            'statistic: MEDIAN, comparator: GE, threshold: "-1"',
+        ).replace('min_probability: "0.95"', 'min_probability: "0.01"'),
+        "sufficiency": (
+            "  sufficiency:\n    classes:\n"
+            '      - {name: ALL, min_train_trades_per_365d: "0",'
+            " min_validation_trades_per_fold: 0, min_validation_trades_total: 0}"
+        ),
+    }
 
 
 def policy_v3_text(

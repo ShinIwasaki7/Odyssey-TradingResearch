@@ -53,7 +53,11 @@ from odyssey_fx.evaluation.application.ports import (
     TrialLedgerReadFailure,
     TrialLedgerRefusal,
 )
-from odyssey_fx.evaluation.domain.search import TrialLedgerDefect, TrialLedgerLine
+from odyssey_fx.evaluation.domain.search import (
+    SearchVerdict,
+    TrialLedgerDefect,
+    TrialLedgerLine,
+)
 from tests.fixtures.evaluation.fake_s3 import (
     BUCKET,
     KEY,
@@ -69,6 +73,7 @@ from tests.fixtures.evaluation.trial_ledger import (
     ledger_path,
     started,
     with_nonce,
+    without_candidate,
     write_ledger,
 )
 
@@ -120,12 +125,18 @@ def _bytes(lines: list[TrialLedgerLine]) -> bytes:
 _NEXT = TrialLedgerLine.of(finished(B), LINES[-1].digest)
 _FIRST = TrialLedgerLine.of(A, None)
 _BROKEN = chain([A])[0], TrialLedgerLine.of(B, None)
+#: 書くと、次の読込から台帳全体が読めなくなる行（「満たす」なのに候補の組の結果が無い）。
+_UNREADABLE = TrialLedgerLine.of(
+    without_candidate(finished(B, verdict=SearchVerdict.MET_IN_MECHANISM_CHECK)), LINES[-1].digest
+)
 
 CASES = (
     Case("空の台帳に最初の行", b"", _FIRST),
     Case("3 行の台帳に末尾が合う行", _bytes(LINES), _NEXT),
     Case("3 行の台帳に古い末尾の行（TAIL_CHANGED）", _bytes(LINES), TrialLedgerLine.of(B, None)),
     Case("末尾に書きかけ（切り詰めてから足す）", _bytes(LINES) + b'{"digest":"ab', _NEXT),
+    Case("読込の検査に合わない行（LINE_INVALID）", _bytes(LINES), _UNREADABLE),
+    Case("同じ、末尾に書きかけ（切り詰めもしない）", _bytes(LINES) + b'{"digest":"ab', _UNREADABLE),
     Case("壊れた行（LINE_CORRUPT）", _bytes(LINES[:1]) + b"garbage\n", _NEXT),
     Case("鎖が切れている（CHAIN_BROKEN）", _bytes(list(_BROKEN)), _NEXT),
     Case("台帳が無い（FILE_MISSING）", None, _FIRST),
@@ -173,6 +184,17 @@ def test_the_file_and_the_s3_ledger_agree_on_reads_refusals_and_bytes(
     if isinstance(s3_appended, TrialLedgerAppendRefused):
         # 断ったときは何も書かない（版も増えない）。
         assert len(target.versions) == 1
+
+
+def test_a_line_that_would_make_the_ledger_unreadable_is_refused_with_the_reason() -> None:
+    """書いた行は後で消せないので、読込の検査に合わない行は、書く前に理由を出して断る。"""
+    target = FakeLedgerObject(_bytes(LINES))
+    refused = _ledger(target).append(_UNREADABLE)
+    assert isinstance(refused, TrialLedgerAppendRefused)
+    assert refused.kind is TrialLedgerRefusal.LINE_INVALID and refused.read_failure is None
+    assert "EVENT_SHAPE" in refused.detail and "the results of the candidate" in refused.detail
+    assert target.data == _bytes(LINES)
+    assert _ledger(target).append(_NEXT) == _NEXT
 
 
 def test_the_s3_ledger_never_reports_locked() -> None:

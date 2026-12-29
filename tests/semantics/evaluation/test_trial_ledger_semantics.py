@@ -17,7 +17,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
@@ -77,7 +77,7 @@ from tests.fixtures.evaluation.trial_ledger import (
     screening_started,
     started,
     version_2,
-    version_4,
+    version_3,
     with_nonce,
     without_candidate,
     write_ledger,
@@ -478,12 +478,14 @@ def _screening_finished(
     )
 
 
-def test_version_2_lines_are_read_as_written_and_counted_with_version_3_lines(
-    tmp_path: Path,
+@pytest.mark.parametrize("written", [version_2, version_3])
+def test_old_lines_are_read_as_written_and_counted_with_the_new_lines(
+    tmp_path: Path, written: Callable[[TrialLedgerEntry], TrialLedgerEntry]
 ) -> None:
-    """版 2 の行は版 2 の形のまま読み、バイトも要約値も変えない。版 3 の行を同じ鎖に足せる。"""
-    old = version_2(started("a"))
-    kept = chain([old, version_2(finished(started("a")))])
+    """版 2・3 の行は書いたときの形のまま読み、バイトもハッシュ値も変えない。いま書く形の行を
+    同じ鎖に足せる。"""
+    old = written(started("a"))
+    kept = chain([old, written(finished(started("a")))])
     path = write_ledger(tmp_path, kept)
     before = path.read_bytes()
     added = chain([screening_started("a"), started("a", 2)], prev=kept[-1].digest)
@@ -492,8 +494,8 @@ def test_version_2_lines_are_read_as_written_and_counted_with_version_3_lines(
     assert path.read_bytes().startswith(before)
     contents = _read(tmp_path)
     assert contents.lines == (*kept, *added)
-    assert type(contents.lines[0].entry) is TrialLedgerEntry
-    assert b'"kind"' not in before
+    assert type(contents.lines[0].entry) is type(old)
+    assert (b'"kind"' in before) is (written is version_3)
     assert next_execution(contents.lines, experiment_id("a")) == 3
     counts = count_prior_executions(contents.lines, added[-1])
     assert [item.kind for item in counts.same_strategy] == [
@@ -568,14 +570,14 @@ def test_the_shape_of_a_screening_row_is_checked_by_l5(tmp_path: Path, case: str
 def test_version_4_lines_are_read_with_and_without_the_candidate(tmp_path: Path) -> None:
     """版 2・3・4 の行を同じ鎖で読む。版 4 の終わりの行は、候補の組の結果があっても無くてもよい。
     CI の台帳の検査も同じ読み口なので通る。"""
-    first, second = version_4(started("b")), version_4(started("b", 2))
+    first, second = started("b"), started("b", 2)
     lines = chain(
         [
             version_2(started("a")),
-            started("a", 2),
-            finished(started("a", 2)),
+            version_3(started("a", 2)),
+            version_3(finished(started("a", 2))),
             first,
-            version_4(finished(first)),
+            finished(first),
             second,
             without_candidate(finished(second)),
         ]
@@ -597,12 +599,10 @@ def test_version_4_lines_are_read_with_and_without_the_candidate(tmp_path: Path)
 
 
 def _refused_without_candidate() -> dict[str, list[TrialLedgerEntry]]:
-    opening = version_4(started("a", purpose=StandardPurpose.STANDARD))
-    checked = version_4(started("a"))
-    baseline = replace(
-        version_4(started("a")), experiment_name="baseline_x", kind=LedgerRowKind.BASELINE
-    )
-    named = replace(version_4(started("a")), strategy_id="baseline_x", kind=LedgerRowKind.BASELINE)
+    opening = started("a", purpose=StandardPurpose.STANDARD)
+    checked = started("a")
+    baseline = replace(started("a"), experiment_name="baseline_x", kind=LedgerRowKind.BASELINE)
+    named = replace(started("a"), strategy_id="baseline_x", kind=LedgerRowKind.BASELINE)
     old = without_candidate(finished(started("a")))
     assert old.results is not None
     short = without_candidate(finished(opening))
@@ -619,8 +619,8 @@ def _refused_without_candidate() -> dict[str, list[TrialLedgerEntry]]:
         "a baseline experiment": [baseline, without_candidate(finished(baseline))],
         "a baseline strategy": [named, without_candidate(finished(named))],
         "a version 3 line": [
-            started("a"),
-            replace(finished(started("a")), results=old.results),
+            version_3(started("a")),
+            replace(version_3(finished(started("a"))), results=old.results),
         ],
         "a version 2 line": [
             version_2(started("a")),
@@ -652,14 +652,12 @@ def test_a_baseline_with_both_variants_and_the_basis_of_both_are_still_required(
     tmp_path: Path,
 ) -> None:
     """比較の基準の版 4 の行は両組そろえば読める。比較の前提は、実行していない組の分も要る。"""
-    opening = replace(
-        version_4(started("a")), experiment_name="baseline_x", kind=LedgerRowKind.BASELINE
-    )
+    opening = replace(started("a"), experiment_name="baseline_x", kind=LedgerRowKind.BASELINE)
     lines = chain([opening, finished(opening)])
     write_ledger(tmp_path, lines)
     assert _read(tmp_path).lines == tuple(lines)
 
-    raw = json.loads(ledger_line_bytes(chain([version_4(started("a"))])[0]))["entry"]
+    raw = json.loads(ledger_line_bytes(chain([started("a")])[0]))["entry"]
     raw["basis"]["candidate"] = None
     body = {"digest": digest({"entry": raw, "prev": None}).hex, "entry": raw, "prev": None}
     write_ledger(tmp_path, [encode(body) + b"\n"])

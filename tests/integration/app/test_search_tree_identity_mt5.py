@@ -12,6 +12,10 @@
   後の区間まで進んだ状態が次のバックテストに残る間違いも出る（fold を 1 つに減らさない理由）。
 - 標準と候補で、足の値も無記録の足も違う snapshot。
 
+場面は 2 つある（D68 §3.1）。`below` は標準の組が条件を満たさない版で、候補の組を計算しない。
+`meets` は標準の組が条件をすべて満たす版で、両方の組を計算する。`meets` の期待値は、いつも両方の組を
+計算していたプログラム（main bc64e933）で取り、試行台帳の行の形式版だけを今の版にした物。
+
 比べる物は、`--out` の下の全ファイル（バックテスト・評価・版のディレクトリ）と試行台帳。比べ方は
 `test_search_artifact_identity.py` と同じ。
 
@@ -46,7 +50,7 @@ from odyssey_fx.evaluation.domain.variant import VARIANTS, Variant
 from tests.fixtures.mt5 import guard_scenes as scenes
 from tests.integration.app.test_search_artifact_identity import FIXED_NONCE_BYTE, artifact_tree
 
-GOLDEN: Final = Path(__file__).resolve().parents[2] / "golden/search/expected_mt5/search_tree.json"
+GOLDEN: Final = Path(__file__).resolve().parents[2] / "golden/search/expected_mt5"
 _LEDGER: Final = "research/trial_ledger.jsonl"
 
 
@@ -67,6 +71,7 @@ class _Searched:
     out: Path
     serial: Path
     ledger: bytes
+    golden: Path
 
     def run_directory(self, variant: Variant, unit: TrialUnitKey) -> Path:
         records = read_unit_records(self.version_directory, variant)[1]
@@ -90,24 +95,45 @@ def fixed(tmp_path_factory: pytest.TempPathFactory) -> Iterator[pytest.MonkeyPat
         yield patch
 
 
-@pytest.fixture(scope="module")
-def searched(fixed: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory) -> _Searched:
-    root = tmp_path_factory.mktemp("guard-search")
-    workspace = scenes.build_search(root)
+def _searched(root: Path, *, meets: bool) -> _Searched:
+    workspace = scenes.build_search(root, meets=meets)
     out, serial = root / "out", root / "serial"
     scenes.run_command(workspace.run_argv(out, "serial"))
     # 並列を頼んだ実行を同じ保存先で実行するために移す（保存物に保存先の違いを出さない）。
     out.rename(serial)
     return _Searched(
-        workspace=workspace, out=out, serial=serial, ledger=workspace.ledger.read_bytes()
+        workspace=workspace,
+        out=out,
+        serial=serial,
+        ledger=workspace.ledger.read_bytes(),
+        golden=GOLDEN / ("search_tree_meets.json" if meets else "search_tree.json"),
     )
+
+
+@pytest.fixture(scope="module")
+def below(fixed: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory) -> _Searched:
+    """標準の組が条件を満たさない版。"""
+    return _searched(tmp_path_factory.mktemp("guard-search"), meets=False)
+
+
+@pytest.fixture(scope="module")
+def meets(fixed: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory) -> _Searched:
+    """標準の組が条件をすべて満たす版。"""
+    return _searched(tmp_path_factory.mktemp("guard-search-meets"), meets=True)
+
+
+@pytest.fixture(params=["below", "meets"])
+def searched(request: pytest.FixtureRequest) -> _Searched:
+    found = request.getfixturevalue(request.param)
+    assert isinstance(found, _Searched)
+    return found
 
 
 def test_the_search_writes_the_same_files_as_the_golden(searched: _Searched) -> None:
     observed = scenes.without_run_records(artifact_tree(searched.serial))
     assert list(observed.values()).count(scenes.NOT_COMPARED) == 2 * len(searched.run_directories)
     observed[_LEDGER] = hashlib.sha256(searched.ledger).hexdigest()
-    difference = scenes.tree_difference(observed, GOLDEN)
+    difference = scenes.tree_difference(observed, searched.golden)
     if difference is not None:
         pytest.fail(difference)
 
@@ -125,12 +151,22 @@ def test_every_backtest_of_the_search_reads_missing_bars_and_some_trade(
     assert fills > 0
 
 
-def test_the_two_variants_read_different_bars(searched: _Searched) -> None:
+def test_only_the_version_that_meets_the_conditions_runs_the_candidate(
+    below: _Searched, meets: _Searched
+) -> None:
+    """候補の組の計算とファイルは、標準の組が満たす版だけにある。標準の組の計算は同じ物。"""
+    candidate = f"*{Variant.CANDIDATE.value}*"
+    assert list(below.version_directory.rglob(candidate)) == []
+    assert list(meets.version_directory.rglob(candidate))
+    standard = {path.name for path in below.run_directories}
+    assert standard < {path.name for path in meets.run_directories}
+
+
+def test_the_two_variants_read_different_bars(meets: _Searched) -> None:
     """標準と候補の同じ単位（2 試行 × 2 fold と検証）の公開記録が違う（組の取り違えに気づける）。"""
-    assert searched.workspace.standard != searched.workspace.candidate
+    assert meets.workspace.standard != meets.workspace.candidate
     units = {
-        variant: set(read_unit_records(searched.version_directory, variant)[1])
-        for variant in VARIANTS
+        variant: set(read_unit_records(meets.version_directory, variant)[1]) for variant in VARIANTS
     }
     keys = {
         variant: {(unit.fold_index, unit.phase, unit.trial_index) for unit in found}
@@ -143,7 +179,7 @@ def test_the_two_variants_read_different_bars(searched: _Searched) -> None:
     for fold, phase, trial in train:
         tables = [
             pl.read_parquet(
-                searched.run_directory(
+                meets.run_directory(
                     variant,
                     TrialUnitKey(variant=variant, fold_index=fold, phase=phase, trial_index=trial),
                 )
@@ -154,9 +190,9 @@ def test_the_two_variants_read_different_bars(searched: _Searched) -> None:
         assert not tables[0].equals(tables[1])
 
 
-@pytest.mark.parametrize("symbol", ["USDJPY", "EURUSD"])
+@pytest.mark.parametrize(("symbol", "meets"), [("USDJPY", False), ("EURUSD", True)])
 def test_the_parallel_search_writes_the_same_bytes_as_the_serial_one(
-    fixed: pytest.MonkeyPatch, tmp_path: Path, symbol: str
+    fixed: pytest.MonkeyPatch, tmp_path: Path, symbol: str, meets: bool
 ) -> None:
     """2 つの子プロセスに分けても、全ファイル（記録票と結果も）と試行台帳のバイト列が同じ。
 
@@ -164,9 +200,9 @@ def test_the_parallel_search_writes_the_same_bytes_as_the_serial_one(
     場面では、子が円に直すための足も読み、遅れて届く足もある（D68 第5.2節）。
     """
     if symbol == "USDJPY":
-        workspace = scenes.build_search(tmp_path, lengths=scenes.PARALLEL_LENGTHS)
+        workspace = scenes.build_search(tmp_path, lengths=scenes.PARALLEL_LENGTHS, meets=meets)
     else:
-        workspace = scenes.build_converted_search(tmp_path)
+        workspace = scenes.build_converted_search(tmp_path, meets=meets)
     out, serial = tmp_path / "out", tmp_path / "serial"
     scenes.run_command(workspace.run_argv(out, "serial"))
     ledger = workspace.ledger.read_bytes()
@@ -190,11 +226,11 @@ def test_the_parallel_search_writes_the_same_bytes_as_the_serial_one(
     assert len(fills) == 3 and sum(fills) > 0
 
 
-def test_a_search_that_revalidates_a_training_interval_is_not_split(searched: _Searched) -> None:
+def test_a_search_that_revalidates_a_training_interval_is_not_split(below: _Searched) -> None:
     """検証の区間が別の fold の選定の区間と同じ版は、並列を頼んでも順番で実行される。"""
-    searched.workspace.empty_ledger()
-    output = scenes.run_command(searched.workspace.run_argv(searched.out, "parallel"))
+    below.workspace.empty_ledger()
+    output = scenes.run_command(below.workspace.run_argv(below.out, "parallel"))
     assert "1 つのプロセスで順番に実行する" in output
     assert "2 つの子プロセスで並列に実行する" not in output
-    assert _bytes_of(searched.out) == _bytes_of(searched.serial)
-    assert searched.workspace.ledger.read_bytes() == searched.ledger
+    assert _bytes_of(below.out) == _bytes_of(below.serial)
+    assert below.workspace.ledger.read_bytes() == below.ledger

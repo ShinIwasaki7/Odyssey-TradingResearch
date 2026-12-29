@@ -23,8 +23,8 @@ origin にして、本番の最終検証の run（`app.final_run.RecordedFinalRu
   検査で落ちる。スワップの値の読み方は `tests/unit/app/test_final_swap.py` が両方の区分の週で
   受け持つ。
 
-人工データの探索は判定が「満たす」にならないので、候補の事実（判定の値）だけを人工の
-`MEETS_STANDARD` にする（`_Candidates`）。再計算は記録された結末記録と照合する（書き換えない）。
+探索は、条件の線を緩めた研究ポリシー（`meeting_lines`）で両方の組が本当に「満たす」になる。候補の
+事実は、その記録から読んだ物を使う。再計算は記録された結末記録と照合する。
 """
 
 from __future__ import annotations
@@ -72,7 +72,7 @@ from odyssey_fx.evaluation.adapters.fs_store import FileSystemResultRepository
 from odyssey_fx.evaluation.application.ports import ColumnValueKind, TraceColumnSpec
 from odyssey_fx.evaluation.domain.final_validation import WINDOW_START, FinalReason
 from odyssey_fx.evaluation.domain.search import SearchVerdict
-from odyssey_fx.evaluation.domain.variant import VARIANTS, Paired, RunVariants, Variant
+from odyssey_fx.evaluation.domain.variant import VARIANTS, Paired, Variant
 from odyssey_fx.marketdata.adapters.parquet_store import ParquetSnapshotStore
 from odyssey_fx.marketdata.application.partition_digest import partition_digest_hex
 from odyssey_fx.marketdata.domain.access import (
@@ -98,6 +98,7 @@ from tests.fixtures.acceptance.t02_workspace import T02Workspace, build_workspac
 from tests.fixtures.evaluation.research_policies import (
     TEST_BASIS,
     append_registry_entry,
+    meeting_lines,
     policy_v3_text,
     write_policy,
 )
@@ -261,6 +262,7 @@ def env(tmp_path_factory: pytest.TempPathFactory) -> Iterator[_Env]:
         text = policy_v3_text(
             version=3,
             replace={
+                **meeting_lines(3),
                 "split": _SPLIT,
                 "purpose": "  purpose: STANDARD",
                 "basis": basis,
@@ -303,16 +305,9 @@ def env(tmp_path_factory: pytest.TempPathFactory) -> Iterator[_Env]:
             == 0
         )
         directory = out / "runs/experiments/final_case/v1"
-        recorded = ExperimentCandidates(repo).read(directory, 1)
-        facts = replace(
-            recorded,
-            completed=True,
-            verdicts=RunVariants(
-                standard=SearchVerdict.MEETS_STANDARD, candidate=SearchVerdict.MEETS_STANDARD
-            ),
-            combined=SearchVerdict.MEETS_STANDARD,
-        )
-        trials = Paired.build(lambda variant: _int(recorded.final_trials.of(variant)))
+        facts = ExperimentCandidates(repo).read(directory, 1)
+        assert facts.completed and facts.combined is SearchVerdict.MEETS_STANDARD
+        trials = Paired.build(lambda variant: _int(facts.final_trials.of(variant)))
         snapshots = repo / "data" / "snapshots"
         research = {
             item.series_id.timeframe.id: item.series_id
@@ -685,6 +680,49 @@ def _validate_copy(root: Path, directory: Path, facts: CandidateFacts) -> FinalV
                 out_root=root / "final_out",
             ),
         )
+
+
+def test_a_version_that_meets_goes_from_the_review_to_the_final_validation(
+    env: _Env, tmp_path: Path
+) -> None:
+    """D68 第5.2節: 本当に「満たす」になった版が、本物の採用審査 → 候補の固定 → 研究履歴の再計算 →
+    最終検証を、人工の審査の行も固定の記録も使わずに、最後まで通る。"""
+    from odyssey_fx.app.candidate_fixation import FixRequest, fix_candidate
+    from odyssey_fx.app.cli.main import main
+    from tests.fixtures.evaluation.adoption_review import install_version_1_rules
+    from tests.fixtures.git_origin import git
+
+    root, directory = _pristine_copy(env, tmp_path, "chain")
+    repo, home = root / "repo", root / "githome"
+    snapshots = repo / "data" / "snapshots"
+    (repo / "research" / "adoption_reviews.jsonl").write_bytes(b"")
+    shutil.rmtree(repo / "research" / "candidate_fixes")
+    install_version_1_rules(repo)
+    key = env.facts.key
+    argv = ["experiment", "review", "--experiment-id", key.experiment_id, "--execution", "1"]
+    argv += ["--repo-root", str(repo), "--experiment-dir", str(directory)]
+    assert main([*argv, "--snapshots", str(snapshots), "--out", str(root / "out")]) == 0
+    with pytest.MonkeyPatch.context() as patch:
+        isolate_git(patch, home)
+        publish_repo(repo, root / "origin.git", home=home, date="2024-04-01T00:00:00Z")
+        fixed = fix_candidate(
+            FixRequest(
+                experiment_dir=directory,
+                execution=1,
+                repo_root=repo,
+                snapshots_root=snapshots,
+                by="人工の記録者",
+            ),
+            now=lambda: T_FIX,
+        )
+        assert fixed.exit_code == EXIT_OK, (fixed.detail, fixed.lines)
+        git(repo, "add", "-A", home=home)
+        git(repo, "commit", "--quiet", "-m", "fix", home=home, date=str(T_FIX))
+        git(repo, "push", "--quiet", "origin", "main", home=home)
+    facts = ExperimentCandidates(repo).read(directory, 1)
+    outcome = _validate_copy(root, directory, facts)
+    assert outcome.exit_code == EXIT_OK, (outcome.detail, outcome.lines)
+    assert (final_directory(directory, 1) / "final_evaluation.json").is_file()
 
 
 def test_fv5_t4_t7_a_v5_candidate_runs_as_a_v4_one_and_judges_the_run_trades(
@@ -1381,10 +1419,10 @@ def conv_env(tmp_path_factory: pytest.TempPathFactory) -> Iterator[_ConvEnv]:
         text = policy_v3_text(
             version=3,
             replace={
+                **meeting_lines(3),  # この人工データでは検証の区間に取引が無い
                 "split": _SPLIT,
                 "purpose": "  purpose: STANDARD",
                 "basis": basis,
-                "sufficiency": _SUFFICIENCY,
                 "comparison_basis": TEST_COMPARISON_BASIS.replace("USDJPY", "EURUSD"),
             },
         )
@@ -1444,18 +1482,11 @@ def conv_env(tmp_path_factory: pytest.TempPathFactory) -> Iterator[_ConvEnv]:
         )
         assert code == 0
         directory = out / "runs/experiments/final_conv/v1"
-        recorded = ExperimentCandidates(repo).read(directory, 1)
-        assert recorded.conversion_snapshots == research["USDJPY"]
-        assert recorded.conversion_symbols == frozenset({"USDJPY"})
-        facts = replace(
-            recorded,
-            completed=True,
-            verdicts=RunVariants(
-                standard=SearchVerdict.MEETS_STANDARD, candidate=SearchVerdict.MEETS_STANDARD
-            ),
-            combined=SearchVerdict.MEETS_STANDARD,
-        )
-        trials = Paired.build(lambda variant: _int(recorded.final_trials.of(variant)))
+        facts = ExperimentCandidates(repo).read(directory, 1)
+        assert facts.conversion_snapshots == research["USDJPY"]
+        assert facts.conversion_symbols == frozenset({"USDJPY"})
+        assert facts.completed and facts.combined is SearchVerdict.MEETS_STANDARD
+        trials = Paired.build(lambda variant: _int(facts.final_trials.of(variant)))
         sealed = _sealed_set(snapshots)
         window_config(repo, merge_time=_MERGE_TIME)
         rules_digest = forward_rules_config(repo, min_days=_LENGTH_DAYS)

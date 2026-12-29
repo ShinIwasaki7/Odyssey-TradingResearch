@@ -1,7 +1,8 @@
 """計算の段の途中で止まった探索の実験の、終わり方と再実行（人工データ。D68 第4.1節の表）。
 
 場面は `test_search_parallel_variants.py` と同じ T02 の人工データの作業場（研究ポリシー版 5 の形。
-2 fold・両組・経路あり）。並列の実行を、段ごとに決まった時点で止める（ツールは
+2 fold・経路あり。両方の組を計算する比較の基準の版。標準の組が満たさず、候補の組を計算しない版も
+2 か所で止める）。並列の実行を、段ごとに決まった時点で止める（ツールは
 `tests/fixtures/evaluation/search_faults.py`）: 子の例外・子が消えた・子を起こせない・親の書き込みの
 失敗・判定の材料を読めない・Ctrl-C・終了の合図・親だけの強制終了。
 
@@ -62,17 +63,32 @@ type _Computed = dict[
 
 @pytest.fixture(scope="module")
 def v5(tmp_path_factory: pytest.TempPathFactory) -> _Workspace:
-    return _workspace(tmp_path_factory.mktemp("stage-faults"), policy_version=5)
+    return _workspace(tmp_path_factory.mktemp("stage-faults"), policy_version=5, both=True)
+
+
+@pytest.fixture(scope="module")
+def below(tmp_path_factory: pytest.TempPathFactory) -> _Workspace:
+    """標準の組が満たさないので、候補の組を計算しない版。"""
+    return _workspace(tmp_path_factory.mktemp("stage-faults-below"), policy_version=5, both=False)
+
+
+def _finished(setup: _Workspace) -> _Computed:
+    """何も起きなかった順番の実行の、計算の結果。"""
+    out = setup.root / "out-undisturbed"
+    setup.ledger.write_bytes(b"")
+    code, output = _run(setup, out, "serial")
+    assert code == 0, output
+    return _computed(setup, out)
 
 
 @pytest.fixture(scope="module")
 def undisturbed(v5: _Workspace) -> _Computed:
-    """何も起きなかった順番の実行の、計算の結果。"""
-    out = v5.root / "out-undisturbed"
-    v5.ledger.write_bytes(b"")
-    code, output = _run(v5, out, "serial")
-    assert code == 0, output
-    return _computed(v5, out)
+    return _finished(v5)
+
+
+@pytest.fixture(scope="module")
+def undisturbed_below(below: _Workspace) -> _Computed:
+    return _finished(below)
 
 
 def _computed(setup: _Workspace, out: Path) -> _Computed:
@@ -204,6 +220,32 @@ def test_an_interrupt_in_any_stage_ends_the_children_and_a_rerun_finishes(
     _wait_unlocked(v5.directory(out))
     _assert_interrupted(v5, out, selected)
     _assert_rerun_finishes(v5, out, undisturbed, monkeypatch)
+
+
+@pytest.mark.parametrize(
+    ("place", "how"),
+    [("judgement", "raise"), ("judgement", "SIGKILL"), ("outcome", "SIGTERM")],
+)
+def test_a_version_that_skips_the_candidate_is_finished_by_a_rerun(
+    below: _Workspace,
+    undisturbed_below: _Computed,
+    monkeypatch: pytest.MonkeyPatch,
+    place: str,
+    how: str,
+) -> None:
+    """候補の組へ進まないことは記録に残さないので、再実行が、残った計算から同じ判定にもう一度着く。"""
+    assert undisturbed_below[Variant.CANDIDATE] == ({}, {}, {})
+    out = below.root / f"out-{place}-{how}"
+    below.ledger.write_bytes(b"")
+    if how == "raise":
+        search_faults.install(monkeypatch, search_faults.Fault(place, "standard", how))
+        with pytest.raises(OSError, match="injected failure"):
+            _run(below, out, "parallel")
+    else:
+        _run_interrupted_parent(below, out, place, how)
+        _wait_unlocked(below.directory(out))
+    _assert_interrupted(below, out, (2, 0))
+    _assert_rerun_finishes(below, out, undisturbed_below, monkeypatch)
 
 
 @pytest.mark.parametrize(
