@@ -10,6 +10,8 @@
   書式の版 4 は版 3 ＋ 段の一覧か、段を書けない理由（D45 §19）。
 - 段の一覧の別のファイル `research/hypotheses/stages/<カード>.yaml`（固定済みの押し目の戦略の 1 枚
   だけ。D45 §9・§19）: 形の誤りと、固定済みのカードの SHA-256 との一致。
+- その段の要約値の記録 `research/hypotheses/stages/<カード>.digests.yaml`（D45 §20.2）: 形と、
+  カード・段の一覧の SHA-256 との一致。要約値は検査 4 が作り直して比べる。
 - 終わり方 `research/hypotheses/done/<カード>.outcome.yaml`、事前登録の注記 `prereg_v<版>.yaml`、
   変更の提案 `change_v<版>.yaml`（D25 §3.9）、実行記録 `run_v<版>.yaml`、一巡の報告 `report.yaml`:
   D25 §2.3 の中身の説明から本 PR が置いた形（本 PR の仮置き。書き手は PR 7・PR 8a）。
@@ -60,6 +62,7 @@ from tools.ops.hypothesis_cards.stages import (
     DIGEST_KIND,
     STAGE_FILE_CARDS,
     STAGE_REASON_WORDS,
+    stage_file_path,
 )
 from tools.ops.runner_ci.model import (
     ChangeStatus,
@@ -84,6 +87,9 @@ _OUTCOME_PATH_RE: Final = re.compile(
     rf"^research/hypotheses/done/(?P<card>{CARD_ID})\.outcome\.yaml$"
 )
 _STAGES_PATH_RE: Final = re.compile(rf"^research/hypotheses/stages/(?P<card>{CARD_ID})\.yaml$")
+_STAGE_DIGESTS_PATH_RE: Final = re.compile(
+    rf"^research/hypotheses/stages/(?P<card>{CARD_ID})\.digests\.yaml$"
+)
 _LOOP_PATH_RE: Final = re.compile(
     rf"^research/loops/(?P<card>{CARD_ID})/"
     r"(?:(?P<kind>prereg|change|run)_v(?P<version>[1-9][0-9]*)|(?P<report>report))\.yaml$"
@@ -131,6 +137,7 @@ class RecordKind(Enum):
     CARD = "カード"
     OUTCOME = "終わり方"
     STAGES = "段の一覧"
+    STAGE_DIGESTS = "段の要約値の記録"
     PREREG = "事前登録の注記"
     CHANGE = "変更の提案"
     RUN = "実行記録"
@@ -155,6 +162,8 @@ def record_path(path: str) -> RecordPath | None:
         return RecordPath(RecordKind.OUTCOME, outcome["card"], None, "done")
     if (stages := _STAGES_PATH_RE.fullmatch(path)) is not None:
         return RecordPath(RecordKind.STAGES, stages["card"], None, "stages")
+    if (digests := _STAGE_DIGESTS_PATH_RE.fullmatch(path)) is not None:
+        return RecordPath(RecordKind.STAGE_DIGESTS, digests["card"], None, "stages")
     if (loop := _LOOP_PATH_RE.fullmatch(path)) is not None:
         if loop["report"]:
             return RecordPath(RecordKind.REPORT, loop["card"], None, None)
@@ -515,6 +524,15 @@ STAGES: Final = mapping(
         "stages": _stage_list,
     }
 )
+STAGE_DIGESTS: Final = mapping(
+    {
+        "schema_version": equals(1),
+        "card": one_of(*STAGE_FILE_CARDS),
+        "card_sha256": HEX64,
+        "stages_sha256": HEX64,
+        "stages": _STAGES_COPY,
+    }
+)
 CHANGE: Final = mapping(
     {
         "schema_version": equals(1),
@@ -571,6 +589,7 @@ _SHAPES: Final = {
     RecordKind.CARD: CARD,
     RecordKind.OUTCOME: OUTCOME,
     RecordKind.STAGES: STAGES,
+    RecordKind.STAGE_DIGESTS: STAGE_DIGESTS,
     RecordKind.PREREG: PREREG,
     RecordKind.CHANGE: CHANGE,
     RecordKind.RUN: RUN,
@@ -708,8 +727,12 @@ def _cross_checks(given: CheckInput, record: Record) -> list[str]:
         return errors
     if data.get("card") != where.card:
         errors.append(f"{record.path}: `card` が保存先のカードと違う")
-    if where.kind is RecordKind.STAGES:
+    if where.kind in {RecordKind.STAGES, RecordKind.STAGE_DIGESTS}:
         errors += _stage_file_card(given, record.path, where.card, data)
+    if where.kind is RecordKind.STAGE_DIGESTS:
+        listed = given.head.read(stage_file_path(where.card))
+        if listed is None or data.get("stages_sha256") != sha256_hex(listed):
+            errors.append(f"{record.path}: `stages_sha256` が段の一覧のファイルの SHA-256 と違う")
     if where.kind in {RecordKind.PREREG, RecordKind.RUN} and data.get("version") != where.version:
         errors.append(f"{record.path}: `version` がファイル名の版と違う")
     if where.kind is RecordKind.CHANGE:
@@ -738,7 +761,7 @@ def _cross_checks(given: CheckInput, record: Record) -> list[str]:
 
 
 def _stage_file_card(given: CheckInput, path: str, card: str, data: Mapping[str, Any]) -> list[str]:
-    """段の一覧の別のファイルが、固定済みのカードのバイト列と、段の欄の無い書式の版を指すか。"""
+    """段の一覧の別のファイルか要約値の記録が、固定済みのカードのバイト列と、段の欄の無い書式の版を指すか。"""
     located = head_card(given, card)
     if located is None or located[0] not in {"taken", "done"}:
         return [f"{path}: 固定済み（taken/ か done/）のカード {card} が無い"]

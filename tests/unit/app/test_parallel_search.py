@@ -113,19 +113,17 @@ def test_vm_stat_free_inactive_and_speculative_pages_are_counted() -> None:
         (PARALLEL_MEMORY_BYTES, None),
     ],
 )
-def test_parallel_needs_two_children_and_the_released_parent(
+def test_parallel_needs_two_children_and_the_parent(
     monkeypatch: pytest.MonkeyPatch, free: int | None, expected: str | None
 ) -> None:
-    """S0: 空きが「組 1 つ × 2 + 手放した後の親」に足りなければ順番へ（D26 §3.3、仮置き 5）。"""
+    """S0: 空きが「組 1 つ × 2 + 親」に足りなければ順番へ（D26 §3.3、仮置き 5。値は D67 §3.5）。"""
     monkeypatch.setattr(parallel_search, "free_memory_bytes", lambda: free)
     shortfall = parallel_memory_shortfall()
     if expected is None:
         assert shortfall is None
     else:
         assert shortfall is not None and expected in shortfall and "順番" in shortfall
-    assert PARALLEL_MEMORY_BYTES == 2 * parallel_search.CHILD_PEAK_BYTES + (
-        parallel_search.PARENT_PEAK_BYTES
-    )
+    assert round(PARALLEL_MEMORY_BYTES / 1024**3, 1) == 4.9  # 2.26 × 2 + 0.31 の切り上げ
 
 
 def test_the_execution_lock_refuses_a_second_holder(tmp_path: Path) -> None:

@@ -19,11 +19,13 @@
    見つけない。
 5. カードや前の段とまったく同じ段でない（`STAGE_SAME_AS_OTHER`）。
 
-固定済みのカードの段の別のファイル（`research/hypotheses/stages/<カード>.yaml`）の読み方もここに置く。
+固定済みのカードの段の別のファイル（`research/hypotheses/stages/<カード>.yaml`）と、その隣の要約値の記録
+（`<カード>.digests.yaml`。D45 §20.2）の形もここに置く。
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from collections.abc import Iterable, Mapping, Sequence
@@ -62,6 +64,9 @@ __all__ = [
     "StageFileError",
     "StageResult",
     "draft_stages",
+    "frozen_stages_record",
+    "registered_problem",
+    "stage_digests_path",
     "parse_stage_file",
     "stage_file_path",
     "stage_strategy_id",
@@ -189,6 +194,28 @@ def stages_record(results: Sequence[StageResult]) -> dict[str, Any]:
             for result in results
         ],
     }
+
+
+def registered_problem(result: StageResult, registered: object) -> str | None:
+    """作り直した段が、事前登録の記録 `registered`（`stages_record` の形）と違えば、その理由の文。
+
+    比べるのは、番号・識別子・作れない理由・要約値・使わない軸。注意の印は比べない（段の戦略は
+    変わらず、印の付け方の直しで段を捨てないため）。記録に段が無い・記録が読めないのも違う扱い。
+    """
+    keys = ("number", "strategy_id", "reason", "digest", "dropped_axes")
+    listed = registered.get("items") if isinstance(registered, Mapping) else None
+    if not isinstance(registered, Mapping) or registered.get("digest_kind") != DIGEST_KIND:
+        return "事前登録の記録に段の要約値が無いか、要約値の種類が違う"
+    found = [
+        item
+        for item in (listed if isinstance(listed, list) else [])
+        if isinstance(item, Mapping) and item.get("number") == result.number
+    ]
+    if len(found) != 1:
+        return f"事前登録の記録に、段 {result.number} がちょうど 1 つ無い"
+    built = stages_record([result])["items"][0]
+    different = [key for key in keys if found[0].get(key) != built[key]]
+    return f"事前登録と違う（{'・'.join(different)}）" if different else None
 
 
 # --- 戦略の宣言のたどり方 ----------------------------------------------------------------
@@ -574,6 +601,27 @@ class StageFile:
 
 def stage_file_path(card_id: str) -> str:
     return f"{STAGES_DIR}/{card_id}.yaml"
+
+
+def stage_digests_path(card_id: str) -> str:
+    """固定済みのカードの段の要約値の記録（段の一覧のファイルの隣。D45 §20.2）。"""
+    return f"{STAGES_DIR}/{card_id}.digests.yaml"
+
+
+def frozen_stages_record(
+    listed: StageFile, raw: bytes, results: Sequence[StageResult]
+) -> dict[str, Any]:
+    """固定済みのカードの段の要約値の記録の中身（`raw` は段の一覧のファイルのバイト列）。
+
+    `stages` は、ほかのカードの事前登録の注記の項目 `stages` と同じ形。文と成績は入れない。
+    """
+    return {
+        "schema_version": 1,
+        "card": listed.card_id,
+        "card_sha256": listed.card_sha256,
+        "stages_sha256": hashlib.sha256(raw).hexdigest(),
+        "stages": stages_record(results),
+    }
 
 
 def parse_stage_file(raw: bytes, *, path: str | None = None) -> StageFile:

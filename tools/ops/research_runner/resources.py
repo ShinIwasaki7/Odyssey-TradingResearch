@@ -4,7 +4,7 @@
   数え、順番を要求したものと再現・審査・最終検証は 1 つと数える（D26 の決定「① (a)、」）。
 - **並列の条件**（仮置き 37）: 並列の実験（探索の run と再現）は、走っている重い処理が 0 のときだけ
   起動する。1 つ走っていれば順番（1 つ）で、空きメモリ 8 GiB 以上のときだけ起動する。並列を要求した
-  run の中の空きメモリの確かめ（main 4c947a8 の実物で子 4.6 GiB × 2 ＋ 親 0.8 GiB = 10.0 GiB。
+  run の中の空きメモリの確かめ（4.9 GiB。D67 第3.5節。
   足りなければ run が順番に切り替える）は run の側が行い、実行器は要求した方式で枠を数える
   （D26 の仮置き 6）。実行器は並列のメモリの値を持たない。
 - **空きメモリ**（仮置き 18）: `vm_stat` の free・inactive・speculative のページの合計。
@@ -33,6 +33,7 @@ __all__ = [
     "SlotPlan",
     "estimate_seconds",
     "screening_estimate_seconds",
+    "stage_estimate_seconds",
     "free_memory_from_vm_stat",
     "plan_slots",
 ]
@@ -73,6 +74,17 @@ def screening_estimate_seconds(trials: int) -> int:
     if trials < 1:
         raise ValueError("試行の数は 1 以上")
     return int(trials * SCREENING_DAYS * _SECONDS_PER_DAY)
+
+
+def stage_estimate_seconds(variants: int) -> int:
+    """軽い形の段 1 つの見積り（秒。成績を使わずに決まる。D45 §20.2、仮決定 h）。
+
+    探索の run の式（仮置き 17）の日数を、段の分（組ごとに検証区間と経路の日数だけ。選定区間は
+    実行しない）に替えた、順番に実行する前提の値。上限はこの 2 倍。`variants` は実行する組の数
+    （1 か 2）。まだどこからも使わない（使うのは段を Voyager Research Engine につなぐ PR）。"""
+    if variants not in {1, _VARIANTS}:
+        raise ValueError(f"組の数は 1 か {_VARIANTS}")
+    return int(variants * _FIXED_DAYS * _SECONDS_PER_DAY)
 
 
 @dataclass(frozen=True, slots=True)

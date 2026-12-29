@@ -15,6 +15,8 @@
 
 段の一覧を持つカード（書式の版 4）の版 1 は、段も作り直し、注記の `stages`（段ごとの要約値と検査の
 結果）と一致することを確かめる（D45 §19）。段の一覧の無いカードの注記に `stages` があれば落とす。
+固定済みの押し目の戦略の段の要約値の記録（`<カード>.digests.yaml`）を足す PR でも、段の一覧から
+作り直して一致を確かめる（D45 §20.2。定型 PR ではない）。
 
 比較の基準の事前登録（ブランチ `runner/baseline-<基準の実験>`。D45 実装 A-2）は、カードの代わりに
 注記の鍵と基準の定義から `tools.ops.baselines.prereg.regenerate_from_note` で作り直して比べる（注記
@@ -30,9 +32,9 @@ from tools.ops.baselines import prereg as baselines
 from tools.ops.hypothesis_cards.card import CardFormatError
 from tools.ops.hypothesis_cards.generate import regenerate
 from tools.ops.hypothesis_cards.repo import ToolFailure
-from tools.ops.hypothesis_cards.screening import preregistered_stages
+from tools.ops.hypothesis_cards.screening import preregistered_stages, rebuild_frozen_stages
 from tools.ops.hypothesis_cards.stage_format import STAGES_KEY
-from tools.ops.hypothesis_cards.stages import stages_record
+from tools.ops.hypothesis_cards.stages import StageFileError, stages_record
 from tools.ops.runner_ci.model import (
     ChangeStatus,
     CheckInput,
@@ -42,7 +44,7 @@ from tools.ops.runner_ci.model import (
     result,
     sha256_hex,
 )
-from tools.ops.runner_ci.records import card_path, load
+from tools.ops.runner_ci.records import RecordKind, card_path, load, record_path
 from tools.ops.runner_ci.routine import Form, Routine
 
 NAME: Final = "作り直しの一致（カードから生成物を作り直してバイト単位で一致）"
@@ -139,11 +141,40 @@ def _stage_problems(
     return []
 
 
+def _check_stage_digests(given: CheckInput) -> CheckResult | None:
+    """足された段の要約値の記録が、段の一覧から作り直した値と同じか（無ければ `None`）。
+
+    形と、カード・段の一覧の SHA-256 との一致は検査 5 が見る。
+    """
+    paths = [
+        (change.path, where.card)
+        for change in given.changes
+        if change.status is not ChangeStatus.DELETED
+        and (where := record_path(change.path)) is not None
+        and where.kind is RecordKind.STAGE_DIGESTS
+    ]
+    if not paths:
+        return None
+    problems: list[str] = []
+    for path, card in paths:
+        data = load(path, given.head.read(path) or b"").data
+        try:
+            rebuilt = rebuild_frozen_stages(given.head, card)
+        except (ToolFailure, StageFileError, CardFormatError) as exc:
+            problems.append(f"{path}: 段の一覧から作り直せない: {exc}")
+            continue
+        if data != rebuilt.record:
+            problems.append(f"{path}: 段の一覧から作り直した要約値・検査の結果と違う")
+    return result(4, NAME, problems)
+
+
 def check_regeneration(
     given: CheckInput, routine: Routine | list[str] | None, regenerator: Regenerator | None
 ) -> CheckResult:
     if isinstance(routine, Routine) and routine.form is Form.BASELINE and routine.baseline:
         return _check_baseline(given, routine.baseline)
+    if routine is None and (digests := _check_stage_digests(given)) is not None:
+        return digests
     if not isinstance(routine, Routine) or routine.form is not Form.PREREG:
         return CheckResult(4, NAME, Status.NOT_APPLICABLE, ("事前登録の定型 PR だけに当てる",))
     card, version = routine.card, routine.version
