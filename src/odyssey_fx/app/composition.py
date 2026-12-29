@@ -251,6 +251,7 @@ from odyssey_fx.marketdata.application.snapshot_access import (
     ReadableSnapshot,
     VerifiedPartitionBars,
     readable_surface,
+    require_allowed_partitions,
 )
 from odyssey_fx.marketdata.domain.access import (
     INITIAL_ACCESS_BOUNDARIES,
@@ -912,6 +913,7 @@ class ConversionInputs:
         """
         found = self._closes.get(series)
         if found is None:
+            require_allowed_partitions(self.snapshot, self.allowed_partitions)
             records = _readable_records(self, series)
             found = self.store.read_minute_closes(str(self.snapshot.snapshot_id), records)
             self._closes[series] = found

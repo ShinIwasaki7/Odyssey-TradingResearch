@@ -38,8 +38,9 @@ from odyssey_fx.common.symbol import Symbol
 from odyssey_fx.common.time import Interval, UtcTime
 from odyssey_fx.marketdata.adapters.parquet_store import ParquetSnapshotStore
 from odyssey_fx.marketdata.application.snapshot_access import ReadableSnapshot, readable_surface
-from odyssey_fx.marketdata.domain.access import AccessClass
+from odyssey_fx.marketdata.domain.access import OANDA_SEALED_CLASSES, AccessClass
 from odyssey_fx.marketdata.domain.bar import Bar
+from odyssey_fx.marketdata.domain.errors import HoldoutAccessViolation, MarketDataValueError
 from odyssey_fx.marketdata.domain.snapshot import PartitionId
 from tests.fixtures.backtest.conversion import (
     CONVERSION_POLICY,
@@ -199,3 +200,40 @@ def test_the_minute_closes_are_read_once_and_only_for_the_allowed_partitions(
     assert allowed.minute_closes(partition.series) is closes
     refused = ConversionInputs(snapshot=snapshot, allowed_partitions=frozenset(), store=store)
     assert len(refused.minute_closes(partition.series)) == 0
+
+
+@pytest.mark.parametrize(
+    ("access_class", "error"),
+    [
+        (AccessClass.QUARANTINED_UNASSIGNED, HoldoutAccessViolation),
+        (AccessClass.LEGACY_HOLDOUT, HoldoutAccessViolation),
+        *((sealed, HoldoutAccessViolation) for sealed in sorted(OANDA_SEALED_CLASSES, key=str)),
+        (None, MarketDataValueError),
+    ],
+)
+def test_a_partition_no_view_may_read_stops_the_minute_closes_before_any_file(
+    tmp_path: Path, access_class: AccessClass | None, error: type[Exception]
+) -> None:
+    """足に直して読む経路の関門と同じ締め出しを、足を作らない読み口も通る（D03 §6.1）。"""
+    store = ParquetSnapshotStore(root=tmp_path)
+    partition, snapshot = _stored(store, minute_rates(USDJPY, _SPAN, "150.000"))
+    intruder = (
+        PartitionId(series=minute_series(EURUSD), access_class=AccessClass.RESEARCH_HISTORY)
+        if access_class is None  # 目録に無い partition
+        else PartitionId(
+            series=partition.series,
+            access_class=access_class,
+            period_start=(
+                UtcTime.parse("2024-01-07T22:00:00Z")
+                if access_class in OANDA_SEALED_CLASSES  # 取引週で切る区分
+                else None
+            ),
+        )
+    )
+    inputs = ConversionInputs(
+        snapshot=snapshot,
+        allowed_partitions=frozenset({partition, intruder}),
+        store=ParquetSnapshotStore(root=tmp_path / "nothing-here"),
+    )
+    with pytest.raises(error, match="granted to a view|not recorded in the snapshot manifest"):
+        inputs.minute_closes(partition.series)
