@@ -1,7 +1,7 @@
 """テストファイルごとの秒を、ログに出す pytest の部品（D52 第3.5.4節）。
 
 引数 `--file-times` があるときだけ、リポジトリの直下の conftest.py が主のプロセスに足す。時間の表
-（`tools/ci/test_times.tsv`）を作り直す道具（`tools/ci/shards.py`）が、この行を読む。
+（`tools/ci/test_times.tsv`）を作り直すツール（`tools/ci/shards.py`）が、この行を読む。
 """
 
 from __future__ import annotations

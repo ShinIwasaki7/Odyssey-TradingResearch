@@ -1,11 +1,11 @@
 name: CI
 
-# 枝への push では main だけで走らせる（人間の決定 2026-12-02「絞り込み + 止まりの検知（推奨）」の
-# 絞り込み。D25 §6.4 の【2026-12-02 注記】）。main 以外の枝は PR（pull_request）でだけ走る。
-# 枝の指定なしの push と pull_request の両方で起動すると、取り消しの組（下の concurrency。push は
-# refs/heads/<枝>、PR は refs/pull/<番号>/merge）が別れて、PR の 1 回の push で同じ名前の検査が
-# 2 本走り、push 側の古い失敗が PR の merge を止めることがあった（通しの確かめの PR #210）。
-# PR の無い枝では CI は走らない。
+# ブランチへの push では main だけで実行する（人間の決定 2026-12-02「絞り込み + 止まりの検知（推奨）」の
+# 絞り込み。D25 §6.4 の【2026-12-02 注記】）。main 以外のブランチは PR（pull_request）でだけ実行される。
+# ブランチの指定なしの push と pull_request の両方で起動すると、取り消しの組（下の concurrency。push は
+# refs/heads/<ブランチ>、PR は refs/pull/<番号>/merge）が別れて、PR の 1 回の push で同じ名前の検査が
+# 2 本走り、push 側の古い失敗が PR の merge を止めることがあった（通しの検証の PR #210）。
+# PR の無いブランチでは CI は実行されない。
 on:
   push:
     branches: [main]
@@ -15,8 +15,8 @@ on:
 permissions:
   contents: read
 
-# 取り消しは PR の実行だけ（同じ PR の新しい実行が、走っている古い実行を取り消す）。main への push の
-# 実行は次の push で取り消さない（D52 の決定 11）。main で実行中の 1 本は最後まで走り、待ちは
+# 取り消しは PR の実行だけ（同じ PR の新しい実行が、実行中の古い実行を取り消す）。main への push の
+# 実行は次の push で取り消さない（D52 の決定 11）。main で実行中の 1 本は最後まで実行され、待ちは
 # いちばん新しい 1 本だけが残る（古い待ちは GitHub が取り消す）。
 concurrency:
   group: ci-${{ github.ref }}
@@ -27,11 +27,11 @@ concurrency:
 # まとめ役だけで、ほかの全部のジョブを待つ。ジョブを足したら、まとめ役の needs と env にも足す
 # （忘れると tests/unit/tools/test_research_runner_main_ci.py が落ちる）。
 #
-# 使う部品（uses）は 40 桁のコミットで、uv は 1 つの正確な版で固定し、いつ走っても同じ道具で確かめる。上げるときは
+# 使う部品（uses）は 40 桁のコミットで、uv は 1 つの正確な版で固定し、いつ実行されても同じツールで確かめる。上げるときは
 # PR で、ledger.yml も一緒に直す（tests/architecture/test_build_and_ci_pins.py が確かめる）。
 jobs:
   # 全部の実行か絞った実行かと、使う台の番号を、1 回だけ決める（D52 の仮置き 41）。台ごとに決めると、
-  # 途中でラベルが付いたときに読みが割れ、どの台も走らせないテストが黙って出る。
+  # 途中でラベルが付いたときに読みが割れ、どの台も実行しないテストが黙って出る。
   scope:
     name: scope
     runs-on: ubuntu-latest
@@ -56,11 +56,11 @@ jobs:
       - name: Install Python 3.12.13
         run: uv python install 3.12.13
 
-      # 文書だけの PR、research/ だけを変える実行器の定型 PR、道具だけの PR では、テストを絞る
+      # 文書だけの PR、research/ だけを変える Voyager Research Engine の定型 PR、道具だけの PR では、テストを絞る
       # （D52 第4節）。main への push、ラベル ci-full の付いた PR、ラベルを読めなかった PR は、必ず
       # 全部の実行にする。ラベルは PR を開いた後に付くので、出来事の中身ではなく、その時点のものを
-      # 問い合わせて読む（D52 の仮置き 23）。ラベルを後から付けたら、全部のジョブを走らせ直す（落ちた
-      # ジョブだけの走らせ直しでは、この係の前の回の答えが使われる）。
+      # 問い合わせて読む（D52 の仮置き 23）。ラベルを後から付けたら、全部のジョブを実行し直す（落ちた
+      # ジョブだけの実行し直しでは、この係の前の回の答えが使われる）。
       - name: decide
         id: decide
         env:
@@ -79,7 +79,7 @@ jobs:
           fi
           uv run --no-project --python 3.12.13 python -m tools.ci.shards scope "$scope"
 
-  # テストを待たせず、同時に走らせる（D52 の仮置き 42）。
+  # テストを待たせず、同時に実行する（D52 の仮置き 42）。
   static:
     name: lint / types / imports
     runs-on: ubuntu-latest
@@ -97,7 +97,7 @@ jobs:
         run: uv python install 3.12.13
 
       # 依存の固定のファイル（uv.lock）が pyproject.toml と合っていなければ、ここで落とす（D02 第9.4節）。
-      # 後の段の uv run は --frozen を付け、確かめた uv.lock と環境のまま走らせる。
+      # 後の段の uv run は --frozen を付け、確かめた uv.lock と環境のまま実行する。
       - name: Sync dependencies
         run: uv sync --locked
 
@@ -125,7 +125,7 @@ jobs:
     steps:
       # 取り出しは 2 世代。PR では、取り出す merge 用のコミットの最初の親が「PR を重ねる先の
       # main」になる（main への push では 1 つ前の main）。部品の契約の指紋の固定の一覧の今ある行が
-      # その main から変わっていないことを試験が比べるため（D49 §8.2 の仮置き 1 = B。
+      # その main から変わっていないことをテストが比べるため（D49 §8.2 の仮置き 1 = B。
       # tests/unit/strategy/test_component_guards.py）。検査の後に main が進んでも答えは変わらない。
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -144,7 +144,7 @@ jobs:
       - name: Sync dependencies
         run: uv sync --frozen
 
-      # 台の中では 4 並列で走らせる（D52 第3節）。並列の道具（pytest-xdist・execnet）は CI のこの段だけで
+      # 台の中では 4 並列で実行する（D52 第3節）。並列のツール（pytest-xdist・execnet）は CI のこの段だけで
       # 重ね、uv.lock と開発用の依存には足さない（足すと以後の run の識別子がすべて変わる。D52 の
       # 決定 1）。配り方はファイル単位（loadfile）。働き手の数 4 は機械の CPU の数に合わせた固定の値
       # なので、CPU の数と種類を毎回ログに出す（種類で速さが大きく違う。D52 第2.11節）。
@@ -152,7 +152,7 @@ jobs:
       # この台のファイルは、時間の表（tools/ci/test_times.tsv）から計算する。どの台も同じコミットの同じ
       # 表を使うので、割り当ては食い違わない。絞る引数は、範囲を決める係が「絞る」と言ったときだけ
       # 渡す。pytest の中（リポジトリの直下の conftest.py）で同じ規則をもう一度当て、判定に失敗したら、
-      # この台のファイルを全部走らせる。
+      # この台のファイルを全部実行する。
       - name: pytest
         env:
           NARROW: ${{ needs.scope.outputs.narrow }}
@@ -168,8 +168,8 @@ jobs:
           uv run --frozen python -m tools.ci.shards files --shard "$SHARD" --count "$SHARD_COUNT" > "$RUNNER_TEMP/files.txt"
           uv run --frozen --with pytest-xdist==3.9.0 --with execnet==2.1.2 pytest -n 4 --dist loadfile --durations=25 --file-times "${narrow[@]}" "@$RUNNER_TEMP/files.txt"
 
-  # 必須の検査の名前を持つ、まとめ役。必ず走らせ（always）、待つ相手の結果が 1 つ残らず success の
-  # ときだけ合格にする。飛ばされた検査は、GitHub も実行器も合格に数えるため（D52 第3.5.5節）。途中で
+  # 必須の検査の名前を持つ、まとめ役。必ず実行し（always）、待つ相手の結果が 1 つ残らず success の
+  # ときだけ合格にする。飛ばされた検査は、GitHub も Voyager Research Engine も合格に数えるため（D52 第3.5.5節）。途中で
   # 取り消された実行でも落ちにする（D52 の決定 40）。取り出しも環境づくりもせず、短く終わらせる。
   checks:
     name: lint / types / imports / tests

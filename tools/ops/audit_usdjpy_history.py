@@ -21,7 +21,7 @@
 封印期間（2024〜2025）と未割当の期間（2026）は時刻の有無だけを数える。snapshot の partition の
 実体（Parquet）は読まない。戦略の成績（``runs/``）は読まない。
 
-実行（リポジトリの根で）::
+実行（リポジトリのルートディレクトリで）::
 
     uv run python -m tools.ops.audit_usdjpy_history --data-root <data ディレクトリ> \
         --out-dir docs/data/audit_usdjpy_2026-10
@@ -74,7 +74,7 @@ RESEARCH_END = int(datetime(2024, 1, 1, tzinfo=UTC).timestamp())
 Span = tuple[int, int]
 
 
-# --- 小さな道具 ------------------------------------------------------------------
+# --- 小さなツール ------------------------------------------------------------------
 
 
 def iso(epoch: int) -> str:

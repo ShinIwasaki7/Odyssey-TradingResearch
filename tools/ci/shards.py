@@ -1,9 +1,9 @@
-"""テストファイルを、台（同時に走らせる機械）に配る道具（D52 第3.5節）。
+"""テストファイルを、台（同時に実行する機械）に配るツール（D52 第3.5節）。
 
 `ci.yml` が呼ぶ::
 
     python -m tools.ci.shards scope --full=<理由>                    # 範囲を決める係（必ず全部）
-    python -m tools.ci.shards scope --narrow-to-changes=<基点>:<枝>  # 範囲を決める係（規則で）
+    python -m tools.ci.shards scope --narrow-to-changes=<基点>:<ブランチ> # 範囲を決める係（規則で）
     python -m tools.ci.shards files --shard 2 --count 3              # 台 2 のファイルの一覧
 
 時間の表の作り直し（D52 第3.5.4節）。main の合格した全部の実行 1 回分のログを読ませる::
@@ -11,7 +11,7 @@
     gh run view <実行の番号> --log > run.log
     uv run python -m tools.ci.shards update-times run.log
 
-標準のライブラリだけを使う（範囲を決める係は、依存を入れずに走らせる）。
+標準のライブラリだけを使う（範囲を決める係は、依存を入れずに実行する）。
 """
 
 from __future__ import annotations
@@ -157,7 +157,7 @@ def _scope(root: Path, full: str | None, option: str | None) -> None:
 
 
 def _files(root: Path, shard: int, count: int) -> None:
-    """この台のファイルを標準出力に、配り方の控えを標準エラー出力に書く。"""
+    """この台のファイルを標準出力に、配り方のログを標準エラー出力に書く。"""
     files, times = suite_files(root), read_times(root)
     if not 1 <= shard <= count:
         raise ShardError(f"台の番号が範囲の外: {shard}/{count}")
