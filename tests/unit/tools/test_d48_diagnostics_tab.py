@@ -502,6 +502,52 @@ def test_the_premise_note_is_right_under_the_heading_of_the_diagnostics_tab(
         assert "diag-cost" not in others
 
 
+@pytest.mark.parametrize(
+    "spreads",
+    [
+        ("table", "fixed"),  # 仮決定 9: 組ごとに前提が分かれる
+        ("fixed", "table"),
+        ("fixed", "fixed"),  # 仮決定 10: 両方の組の評価の記録を読めない（レポートの文は固定の幅）
+    ],
+)
+def test_the_note_stays_time_varying_when_the_report_differs_by_group(
+    tmp_path: Path, spreads: tuple[str, str]
+) -> None:
+    """注記は結末記録と実験設定で決まり、レポートの文は組ごとの実行で決まる（D48 第9.6節の仮決定
+    9・10）。10 の「読めない組は固定の幅の文で、印の段が無い」は
+    `tests/unit/evaluation/test_spread_table_evaluation.py` が見る。"""
+    directory = write_run(tmp_path, 1, [20, 50])
+    premise, section = ["", "## 7. 比較の前提"], ["", "## 9. 診断（判定に使わない）", ""]
+    digests = {}
+    for variant, spread in zip((STANDARD, CANDIDATE), spreads, strict=True):
+        report = build_report(_losing_book(), variant=variant)
+        digests[variant] = write_report(directory, report)
+        lines, basis = demo_diagnostics._report_lines(report, spread)
+        label = f"### {'標準' if variant is STANDARD else '候補'}の組（{variant.value}）"
+        premise.extend(["", label, *basis])
+        section.extend([label, "", "#### 取引の診断（判定に使わない）", "", *lines, ""])
+    demo_diagnostics._use_spread_table(directory)
+    path = directory / "experiment_outcome.json"
+    outcome = json.loads(path.read_text(encoding="utf-8"))
+    outcome["trade_diagnostics"] = outcome_with(digests)["trade_diagnostics"]
+    mark = demo_diagnostics._DEMO_TABLE["version_id"]
+    outcome["spread_table"] = {"version_id": mark, "fill_count": 1}
+    path.write_text(json.dumps(outcome), encoding="utf-8")
+    (directory / "report.md").write_text(
+        REPORT + "\n".join([*premise, *section]) + "\n", encoding="utf-8"
+    )
+    run_viewer(tmp_path)
+    (version,) = _page_data(strategy_page_text(tmp_path, "synthetic_cross"))["versions"]
+    tab = version["diagnostics"]
+    assert tab.count('<div class="diag-cost">') == 1
+    assert f'<div class="diag-cost"><b>{_PREMISE_TITLES["spread_table"]}</b>' in tab
+    groups = tab.split('id="diag-fold-candidate"')
+    assert len(groups) == 2
+    for group, spread in zip(groups, spreads, strict=True):
+        assert (_TABLE_SENTENCE in group) is (spread == "table")
+        assert (_FIXED_SENTENCE in group) is (spread == "fixed")
+
+
 def test_a_fixed_width_version_has_no_premise_note(tmp_path: Path) -> None:
     _diagnosed_run(tmp_path)
     run_viewer(tmp_path)

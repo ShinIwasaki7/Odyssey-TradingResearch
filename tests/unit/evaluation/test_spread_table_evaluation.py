@@ -431,6 +431,34 @@ def test_the_cost_premise_sentence_follows_the_runs_of_the_variant(tmp_path: Pat
     assert sentence({"a": table, "b": fixed}) == new + "。固定の幅の実行も混ざっている"
 
 
+@pytest.mark.parametrize("saved", [None, "{", "[]"])
+def test_a_variant_without_a_readable_evaluation_keeps_the_fixed_sentence(
+    tmp_path: Path, saved: str | None
+) -> None:
+    """実行はあるが評価の記録を 1 つも読めない組（無い・壊れている・形が違う）は、固定の幅の文の
+    ままで、「7. 比較の前提」の印も出ない（D48 第9.6節の仮決定 10）。"""
+    from odyssey_fx.evaluation.adapters.search_report import _trade_diagnostics_lines
+    from odyssey_fx.evaluation.domain.variant import Variant
+    from tests.unit.tools.d48_diagnostics_fixture import Trade, build_report
+
+    record = _write_evaluation(tmp_path, "7", {"spread_table_fill_count": 1})
+    (path,) = tmp_path.rglob("evaluation.json")
+    if saved is None:
+        path.unlink()
+    else:
+        path.write_text(saved, encoding="utf-8")
+    inputs: Any = SimpleNamespace(
+        stopped=False,
+        trade_diagnostics=build_report([Trade(100)] * 30, variant=Variant.STANDARD),
+        artifacts_root=tmp_path,
+        runs={"a": record},
+    )
+    text = "\n".join(_trade_diagnostics_lines(inputs))
+    assert "費用はペアごとの固定値で、時間帯で変わる費用は入っていない" in text
+    assert "幅の表の値（仮定付き）" not in text
+    assert _spread_table_basis_lines(inputs) == []
+
+
 def test_the_screen_recognizes_the_mixed_line_of_the_report(tmp_path: Path) -> None:
     """研究の画面が混ざる版を見分ける行は、レポートの書き手の行と同じ字句（D48 第9.6節の e）。"""
     from odyssey_fx.evaluation.adapters.search_report import SEARCH_REPORT_HEADINGS
