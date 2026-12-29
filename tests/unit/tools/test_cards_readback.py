@@ -794,7 +794,7 @@ def test_the_machine_check_is_not_run_unless_asked(
     chapter = plain.split("<h3>機械の検査の結果</h3>", 1)[1].split("</section>", 1)[0]
     assert chapter == (
         "<p class='muted'>未実行（このページは、ふだんは機械の検査を当てずに作ります。"
-        "カードを取り出すときに、研究の実行基盤が同じ検査を当てます）</p>"
+        "カードを取り出すときに、Voyager Research Engine が同じ検査を当てます）</p>"
     )
     assert "--check" not in plain and "check" not in chapter and "理由の識別子" not in plain
 
@@ -865,7 +865,7 @@ def test_the_machine_check_shows_reasons_in_words(
     assert checker(b"", None) == ("合格",)
     answers["now"] = ToolFailure("人工の道具の文")
     assert checker(b"", None) == (
-        "検査を呼べなかった（検査の道具か環境の失敗で、カードの中身の不合格ではありません: "
+        "検査を呼べなかった（検査のツールか環境の失敗で、カードの中身の不合格ではありません: "
         "人工の道具の文）",
     )
 

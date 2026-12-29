@@ -1,4 +1,4 @@
-"""規則の模式図を描く道具（D41 §4.3）。SVG を直接書き、依存を足さない。
+"""規則の模式図を描くツール（D41 §4.3）。SVG を直接書き、依存を足さない。
 
 台本（`tools.cards.figure_script` の形。検査に通ったもの）から、3 つの図（市場の状態・入る
 合図・出口）を描く。**AI を呼ばない**。同じ台本からはいつも同じバイト列を書く。
@@ -11,18 +11,19 @@
 - 色は役割で固定する（D41 §4.1。カードごとに変えない）: 山 = 赤、谷 = 緑、損切り = 赤の破線、
   利確 = 緑の破線、入る = 緑の ▲、出る = 灰の ▼、帯 = 黄の薄い塗り、番号の丸 = 紺。
 - 出力（仮置き 24）: `figures_html` が 3 つの図と番号つきの説明の HTML の断片を返す（ファイルを
-  書かない）。読み戻しの道具（実装 PR 4）が呼び、読み戻しのページに埋め込む。断片の見た目は
+  書かない）。読み戻しのツール（実装 PR 4）が呼び、読み戻しのページに埋め込む。断片の見た目は
   `FIGURES_CSS`（画面の群の色の決まり `tools.viewer.style` の変数を使う）。
 
-使い方（リポジトリの根で）::
+使い方（リポジトリのルートディレクトリで）::
 
     uv run python -m tools.cards.figures check <台本> --card <カード>
     uv run python -m tools.cards.figures render <台本> --card <カード> --out <HTML>
 
-- `check`: 機械の検査（実行器と同じ関数。既定はカードから SHA-256 を入れてから検査する
-  （図の書き手・実行器の受け取りと同じ）。`--as-stored` は台本の値のまま比べる（読み戻しと同じ））。
+- `check`: 機械の検査（Voyager Research Engine と同じ関数。既定はカードから SHA-256 を入れてから
+  検査する（図の書き手・Voyager Research Engine の受け取りと同じ）。`--as-stored` は
+  台本の値のまま比べる（読み戻しと同じ））。
   標準出力は合否と、落ちた項目の名前と理由だけ。
-- `render`: 検査に通った台本から見本の HTML を書く（実装と試験で使う。架空のデータだけ）。
+- `render`: 検査に通った台本から見本の HTML を書く（実装とテストで使う。架空のデータだけ）。
 - 終了コード: 0 = 合格（`render` は書けた）、1 = 検査に落ちた、2 = 入力の誤り（ファイルが無い・
   読めない・`render` の出力先が既にある。既にあるファイルは上書きしない）。
 """
@@ -71,7 +72,7 @@ ABSENT_LABEL: Final = "条件なし"
 #: 図の大きさ（D41 §4.1「どの図も同じ高さ（見本 v2 で約 300 の目盛り）」）。
 WIDTH: Final = 820
 HEIGHT: Final = 300
-#: 足を並べる幅（右の残りは横線などの名前の置き場）。
+#: 足を並べる幅（右の残りは横線などの名前を書く場所）。
 _PLOT_W: Final = 700
 _TOP: Final = 30
 _BOTTOM: Final = 24
@@ -545,7 +546,7 @@ def main(argv: list[str] | None = None) -> int:
                 help="台本の card_sha256 をそのまま比べる（読み戻しと同じ）",
             )
         else:
-            command.add_argument("--out", type=Path, required=True, help="見本の HTML の置き場")
+            command.add_argument("--out", type=Path, required=True, help="見本の HTML の保存先")
     args = parser.parse_args(argv)
     script_raw, card_raw = _read(args.script), _read(args.card)
     if script_raw is None or card_raw is None:

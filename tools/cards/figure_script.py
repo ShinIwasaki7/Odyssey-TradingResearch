@@ -1,7 +1,8 @@
 """規則の模式図の台本（D41 §4.2）の形と、機械の検査（D41 §4.4）。
 
-台本は 1 枚のカードに 1 つの YAML。図の書き手（AI の作業役。実装 PR 3）が書き、ここの検査に
-通ったものだけを、決まった描く道具（`tools.cards.figures`）が SVG にする。**AI を呼ばない**。
+台本は 1 枚のカードに 1 つの YAML。図の書き手（AI のエージェント。実装 PR 3）が書き、ここの
+検査に通ったものだけを、決まった描くツール（`tools.cards.figures`）が SVG にする。**AI を
+呼ばない**。
 
 台本の形（版 1。項目の名前は D41 が実装 PR 2 に委ねた細部。PR 本文の仮置き）::
 
@@ -25,9 +26,9 @@
 - 目盛り（仮置き 11）: 時間は足の番号（0 から）、値は 0〜100 の抽象の目盛り。日付・時刻・
   実在の価格・金額を書く項目は無い。
 - 検査（`check`）は同じ関数を 3 か所で使う（D41 §4.4）: (1) 図の書き手の `./bin/check`、
-  (2) 実行器の受け取り、(3) 読み戻しが描く前。(1)・(2) は `fill_sha=True` でカードから計算した
-  SHA-256 を入れてから（書き手の値は捨てて）検査し、(3) は `fill_sha=False` で台本の値と今の
-  カードを比べる。
+  (2) Voyager Research Engine の受け取り、(3) 読み戻しが描く前。(1)・(2) は `fill_sha=True` で
+  カードから計算した SHA-256 を入れてから（書き手の値は捨てて）検査し、(3) は
+  `fill_sha=False` で台本の値と今のカードを比べる。
 - 検査が読むのはカードと台本と部品のカタログ（成績ではない）。出すのは落ちた項目の名前と理由
   だけで、成績・実在の値を含まない（D41 §4.5.1 の 4）。
 """
@@ -130,7 +131,7 @@ MARK_FIELDS: Final[Mapping[str, tuple[frozenset[str], frozenset[str]]]] = {
     "shade": (frozenset({"start", "end", "tone"}), frozenset({"label"})),
     # 階段の線（引き上げる損切りなど）。
     "stairs": (frozenset({"points"}), frozenset({"label", "style"})),
-    # 平均の線。値動きから描く道具が計算する。期間は部品のパラメータの値（数の照らし合わせ）。
+    # 平均の線。値動きから描くツールが計算する。期間は部品のパラメータの値（数の照らし合わせ）。
     "average": (frozenset({"period", "method"}), frozenset({"label"})),
     # 入る点（▲。`side: short` なら ▼）・出る点（灰の ▼。`side: short` なら ▲）。
     "entry": (frozenset({"at", "value"}), frozenset({"side"})),
@@ -295,8 +296,9 @@ class CheckResult:
     """検査の結果。`script` は形が読めたときの台本（`fill_sha` なら SHA-256 を入れた後のもの）。
 
     `error` は、想定外の誤りを不合格の 1 件にまとめたとき（「台本を検査できない（TypeError）」
-    など）の誤りの詳細（traceback の文）。実行器の記録にだけ残し、人に見せる文（読み戻し・
-    進行状況の画面・図の書き手への 2 回目の材料）には使わない（D41 実装 PR 3 の仮置き）。
+    など）の誤りの詳細（traceback の文）。Voyager Research Engine の記録にだけ残し、人に見せる
+    文（読み戻し・進行状況の画面・図の書き手への 2 回目の材料）には使わない（D41 実装 PR 3 の
+    仮置き）。
     """
 
     failures: tuple[Failure, ...]
@@ -641,11 +643,11 @@ def _axes(card: Card) -> dict[tuple[str, str], tuple[object, ...]]:
 def card_sentences(card: Card, *, catalog: ComponentRegistry = INITIAL_CATALOG) -> tuple[str, ...]:
     """カード 1 枚から作る機械の文（読み戻しの章 1〜3 と同じ関数。D41 の仮置き 22）。
 
-    図の書き手の読む束の `sentences.md`（実装 PR 3）と、数の照らし合わせ（仮置き 19 の (2)）が
-    同じ文を使う。入れるのは文の本体だけ（「Entry の条件」「Exit の条件」・役割ごとの部品の文と
-    言い換え・役割に届かない部品の文・待ち方と期限・取引機会を有効に保つ条件・同時の数）。部品の
-    カタログのパラメータの説明の文は入れない（カタログの説明の数が照らし合わせを緩めないように。
-    PR 本文の仮置き）。
+    図の書き手のエージェント入力用ディレクトリの `sentences.md`（実装 PR 3）と、数の照らし合わせ
+    （仮置き 19 の (2)）が同じ文を使う。入れるのは文の本体だけ（「Entry の条件」
+    「Exit の条件」・役割ごとの部品の文と言い換え・役割に届かない部品の文・待ち方と期限・
+    取引機会を有効に保つ条件・同時の数）。部品のカタログのパラメータの説明の文は入れない（カタログの
+    説明の数が照らし合わせを緩めないように。PR 本文の仮置き）。
     """
     out = [
         sentence for _, lines in card_sentence_sections(card, catalog=catalog) for sentence in lines
@@ -657,8 +659,8 @@ def card_sentence_sections(
     card: Card, *, catalog: ComponentRegistry = INITIAL_CATALOG
 ) -> tuple[tuple[str, tuple[str, ...]], ...]:
     """`card_sentences` と同じ文を、見出しごと（Entry と Exit の条件・待ち方・役割ごと・役割に
-    届かない部品）に分けたもの。図の書き手の束の `sentences.md`（役割ごとの機械の文。D41 の
-    仮置き 22）が使う。文の集まりは `card_sentences` と同じ。"""
+    届かない部品）に分けたもの。図の書き手のエージェント入力用ディレクトリの `sentences.md`
+    （役割ごとの機械の文。D41 の仮置き 22）が使う。文の集まりは `card_sentences` と同じ。"""
     text = describe_strategy(card.strategy, axes=_axes(card), catalog=catalog)
 
     def lines(*items: Line | ComponentText) -> tuple[str, ...]:
@@ -946,11 +948,12 @@ def check(
     """台本の機械の検査（D41 §4.4）。1 つでも落ちたら `ok` が偽。
 
     例外で止まらない: カード・台本の読み込みと検査の途中の想定外の誤り（YAML の値の組み立ての
-    誤りを含む）は、すべて不合格の 1 件として返す（実行器の受け取りが止まらないように）。
+    誤りを含む）は、すべて不合格の 1 件として返す（Voyager Research Engine の受け取りが
+    止まらないように）。
 
-    `fill_sha=True`（図の書き手の `./bin/check`・実行器の受け取り）は、カードから計算した
-    SHA-256 を台本に入れてから検査する（書き手が書いた値は捨てる）。`fill_sha=False`（読み戻し）
-    は台本の値と今のカードを比べる。台本のファイルは書き換えない。
+    `fill_sha=True`（図の書き手の `./bin/check`・Voyager Research Engine の受け取り）は、カード
+    から計算した SHA-256 を台本に入れてから検査する（書き手が書いた値は捨てる）。
+    `fill_sha=False`（読み戻し）は台本の値と今のカードを比べる。台本のファイルは書き換えない。
     """
     try:
         card = parse_card(card_raw)
@@ -988,5 +991,6 @@ def check(
 
 
 def _trace(exc: BaseException) -> str:
-    """想定外の誤りの詳細（traceback の文。`CheckResult.error`。実行器の記録にだけ残す）。"""
+    """想定外の誤りの詳細（traceback の文。`CheckResult.error`。Voyager Research Engine の記録に
+    だけ残す）。"""
     return "".join(traceback.format_exception(exc))

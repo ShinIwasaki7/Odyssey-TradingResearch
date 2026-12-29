@@ -536,7 +536,7 @@ def test_p4_demo_page_has_the_three_boxes_in_the_mockup_order(demo: Path) -> Non
     assert _plain(_boxes(page)) == [
         ("実際の請求（12/13 まで）", "$11.82", "s"),
         ("月末の請求見込み", "$19.50", "s"),
-        ("実行基盤の計算（いま）", "$8.10", "s"),
+        ("Voyager Research Engine の計算（いま）", "$8.10", "s"),
     ]
     assert "AWS の請求データ。1 日 1 回取得" in page and "AWS が出す月末の予測" in page
 
@@ -564,7 +564,8 @@ def test_p4_six_unavailable_displays_in_the_demo(
 ) -> None:
     page = (demo / "variants" / f"{name}.html").read_text(encoding="utf-8")
     boxes = _plain(_boxes(page))
-    assert [box[0] for box in boxes] == [actual[0], "月末の請求見込み", "実行基盤の計算（いま）"]
+    engine = "Voyager Research Engine の計算（いま）"
+    assert [box[0] for box in boxes] == [actual[0], "月末の請求見込み", engine]
     assert (boxes[0][1], boxes[1][1]) == (actual[1], forecast[0])
     for text in (actual[2], forecast[1]):
         if text is not None:
@@ -590,7 +591,7 @@ def test_render_without_bill_material_shows_only_the_compute_box(tmp_path: Path)
     world = demo_screens._world(tmp_path / "w", NOW)
     snapshot, _ = collect(Paths(world), NOW, None)
     page = render(replace(snapshot, bill=None), results_href=None, issue_base=None)
-    assert [box[0] for box in _boxes(page)] == ["実行基盤の計算（いま）"]
+    assert [box[0] for box in _boxes(page)] == ["Voyager Research Engine の計算（いま）"]
 
 
 # --- 5 分ごとの処理からの呼び出し（偽物の口。D43 §7.3.1） ----------------------------------------
