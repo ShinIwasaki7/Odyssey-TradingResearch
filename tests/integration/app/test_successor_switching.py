@@ -143,7 +143,7 @@ def test_the_three_differences_are_written_from_the_two_records(
     assert len(first) == 3 and all("前の版は無い" in line for line in first)
     assert successor_differences.main([*argv, "--before", before]) == 0
     assert capsys.readouterr().out.splitlines() == [
-        "- 道具の版: oanda_spread_sealed_accept 1 → oanda_spread_sealed_accept 1（同じ）",
+        "- ツールの版: oanda_spread_sealed_accept 1 → oanda_spread_sealed_accept 1（同じ）",
         "- 必要な日数: 4 → 4（同じ）",
         f"- 元の表の版: {base} → {base}（同じ）",
     ]

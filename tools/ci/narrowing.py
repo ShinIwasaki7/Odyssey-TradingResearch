@@ -1,8 +1,9 @@
 """変更の範囲でテストを絞る規則（D52 第4.1節・第4.2節・第4.10節）。
 
-変更のパスの一覧と PR の枝の名前から、全部の実行か絞った実行かを決める。絞った実行では、構造の
-テストと、入力の申告が変更のパスに当たるテストファイルだけを走らせる。道具（`tools/`）だけの PR
-では、変えたファイルに届くテストファイルも走らせる（`tools/ci/reach.py`）。迷ったら全部の実行にする。
+変更のパスの一覧と PR のブランチの名前から、全部の実行か絞った実行かを決める。絞った実行では、構造の
+テストと、入力の申告が変更のパスに当たるテストファイルだけを実行する。ツール（`tools/`）だけの PR
+では、変えたファイルに届くテストファイルも実行する（`tools/ci/reach.py`）。迷ったら全部の
+実行にする。
 
 main への push とラベル `ci-full` の付いた PR では、`ci.yml` がこの規則を当てない（必ず全部の実行に
 なる）。
@@ -19,18 +20,19 @@ from pathlib import Path
 from tools.ci.reach import ReachGraph, is_test_file
 from tools.ci.repo_inputs import covers
 
-#: `research/` だけを変える定型 PR も絞るか（D52 の決定 2）。実行器の止まり `MAIN_CI_FAILED`（実装
-#: PR 4）が main に入ったので、実装 PR 3b で True にした（仮置き 19）。切り替えはこの 1 か所。
+#: `research/` だけを変える定型 PR も絞るか（D52 の決定 2）。Voyager Research Engine の止まり
+#: `MAIN_CI_FAILED`（実装 PR 4）が main に入ったので、実装 PR 3b で True にした（仮置き 19）。
+#: 切り替えはこの 1 か所。
 NARROW_ROUTINE_RESEARCH = True
 
-#: 道具だけの PR も絞るか（D52 の決定 17、仮置き 34）。偽にすれば全部の実行に戻る。切り替えはこの
+#: ツールだけの PR も絞るか（D52 の決定 17、仮置き 34）。偽にすれば全部の実行に戻る。切り替えはこの
 #: 1 か所。
 NARROW_TOOLS_ONLY = True
 
-#: 絞った実行でも必ず走らせるテストの置き場（構造のテスト）。
+#: 絞った実行でも必ず実行するテストの場所（構造のテスト）。
 ALWAYS_RUN = "tests/architecture/"
 
-#: 実行器が作る定型 PR の枝の名前の始まり（D52 の仮置き 21）。
+#: Voyager Research Engine が作る定型 PR のブランチの名前の始まり（D52 の仮置き 21）。
 _ROUTINE_BRANCH = "runner/"
 
 
@@ -38,8 +40,8 @@ _ROUTINE_BRANCH = "runner/"
 class Decision:
     """絞るかどうかと、その理由（D52 第4.1節の表のどの行か）。
 
-    `unrelated` は、道具だけの PR で、変えたどのファイルにも届かないと分かったテストファイル。ほかの
-    PR では None（届くかどうかを見ない）。
+    `unrelated` は、ツールだけの PR で、変えたどのファイルにも届かないと分かったテストファイル。
+    ほかの PR では None（届くかどうかを見ない）。
     """
 
     narrow: bool
@@ -48,7 +50,7 @@ class Decision:
 
 
 def plan(root: Path, changed: Sequence[str] | None, branch: str) -> Decision:
-    """PR の実行を絞るかを決め、道具だけの PR なら、外してよいテストファイルまで求める。
+    """PR の実行を絞るかを決め、ツールだけの PR なら、外してよいテストファイルまで求める。
 
     求められないとき（構文を読めないファイル、読み出しの失敗、途中の例外）は全部の実行にする
     （D52 第4.10.3節）。
@@ -63,11 +65,13 @@ def plan(root: Path, changed: Sequence[str] | None, branch: str) -> Decision:
 
 
 def _with_reach(root: Path, changed: Sequence[str], decision: Decision) -> Decision:
-    """道具だけの PR の、リポジトリの中身を読んで決まる分（D52 第4.10.1節・第4.10.3節）。"""
+    """ツールだけの PR の、リポジトリの中身を読んで決まる分（D52 第4.10.1節・第4.10.3節）。"""
     graph = ReachGraph(root, changed)
     used = sorted(graph.runner_tools().intersection(changed))
     if used:
-        return Decision(False, f"実行器の本体が import する道具を変えた: {used[0]}")
+        return Decision(
+            False, f"Voyager Research Engine の本体が import するツールを変えた: {used[0]}"
+        )
     related: set[str] = set()
     for path in changed:
         # 文書を読むテストは申告で選ぶ。消したテストファイルには、届くテストが無くてよい。
@@ -81,15 +85,16 @@ def _with_reach(root: Path, changed: Sequence[str], decision: Decision) -> Decis
 
 
 def decide(changed: Sequence[str] | None, branch: str) -> Decision:
-    """変えたパスと枝の名前だけで決まる行。`changed` の None は、変更の一覧が取れなかったこと。
+    """変えたパスとブランチの名前だけで決まる行。`changed` の None は、変更の一覧が
+    取れなかったこと。
 
-    上の行から順に当てる（D52 第4.1節の表と同じ並び）。道具だけの PR の行は、ここではパスの条件
+    上の行から順に当てる（D52 第4.1節の表と同じ並び）。ツールだけの PR の行は、ここではパスの条件
     だけを見る。外してよいテストファイルはまだ分からないので空にして返し、`plan` が求める。
     """
     if not changed:
         return Decision(False, "変更の一覧が空か、取れない")
     if not branch:
-        return Decision(False, "PR の枝の名前が取れない")
+        return Decision(False, "PR のブランチの名前が取れない")
     if all(path.startswith("docs/") for path in changed):
         return Decision(True, "すべてのパスが docs/ の下")
     in_research = [path.startswith("research/") for path in changed]
@@ -110,14 +115,14 @@ def decide(changed: Sequence[str] | None, branch: str) -> Decision:
 
 
 def _not_tools_only(changed: Sequence[str]) -> str | None:
-    """パスだけで分かる、道具だけの PR ではない理由（D52 第4.10.1節の表）。当たれば None。"""
+    """パスだけで分かる、ツールだけの PR ではない理由（D52 第4.10.1節の表）。当たれば None。"""
     for path in changed:
         if path.startswith("docs/"):
             continue
         if not path.startswith(("tools/", "tests/")):
             return f"docs/・tools/・tests/ の外のパスを含む: {path}"
         if path.startswith("tools/ops/"):
-            return f"実行器の道具（tools/ops/）を変えた: {path}"
+            return f"Voyager Research Engine のツール（tools/ops/）を変えた: {path}"
         if path.startswith("tools/ci/"):
             return f"絞る仕組み（tools/ci/）を変えた: {path}"
         if not path.endswith(".py"):
@@ -142,9 +147,9 @@ def is_selected(
     changed: Sequence[str],
     unrelated: frozenset[str] | None = None,
 ) -> bool:
-    """絞った実行で、このテストファイルを走らせるか（D52 第4.2節・第4.10.2節）。
+    """絞った実行で、このテストファイルを実行するか（D52 第4.2節・第4.10.2節）。
 
-    道具だけの PR で外すのは、届かないと分かったテストファイルだけ（知らないファイルは走らせる）。
+    ツールだけの PR で外すのは、届かないと分かったテストファイルだけ（知らないファイルは実行する）。
     """
     return (
         test_file.startswith(ALWAYS_RUN)

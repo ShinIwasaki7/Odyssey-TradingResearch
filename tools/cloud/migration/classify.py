@@ -1,14 +1,14 @@
-"""移す道具の振り分け（D37 §6.3、仮置き 32）。**ファイルの中身を開かない。**
+"""移すツールの振り分け（D37 §6.3、仮置き 32）。**ファイルの中身を開かない。**
 
-手元のファイル（リポジトリの根からの相対の名前。`/` 区切り）ごとに、研究の置き場のどこへ写すか
-（研究の場所か、封印の場所 `sealed/` か）を、**名前・場所・版の manifest の区分だけ**で決める。
-決められないものは `sealed/` へ送る（迷ったら固い側。仮置き 32）。
+手元のファイル（リポジトリのルートディレクトリからの相対の名前。`/` 区切り）ごとに、研究の
+保存先のどこへ写すか（研究の場所か、封印の場所 `sealed/` か）を、**名前・場所・版の manifest の
+区分だけ**で決める。決められないものは `sealed/` へ送る（迷ったら固い側。仮置き 32）。
 
 規則（上から順に当て、最初に合ったもの。規則の名前は一覧と報告に書く）:
 
-- `runner-state`: `runs/runner/` の下 → 移さない（実行器の状態。D37 §6.3）。
+- `runner-state`: `runs/runner/` の下 → 移さない（Voyager Research Engine の状態。D37 §6.3）。
 - `final-run`: 最終検証の計算の詳細 → 移さない（Mac に残す。D37 §6.4 の C）。最終検証の run の
-  置き場 `runs/<run_id>/`（run の識別子は `final/<実行>/permit.json` の `predicted` と
+  保存先 `runs/<run_id>/`（run の識別子は `final/<実行>/permit.json` の `predicted` と
   `final_evaluation.json` の `variants` の `run_id` だけを読んで知る）と、途中で失敗した試みの退避
   `final/<実行>/attempts/` の下。最終検証の結果の記録（`final/<実行>/` のほかのファイル）は移す。
 - `runs`: ほかの `runs/` の下 → 研究の場所の同じ名前。
@@ -44,10 +44,10 @@
 
 価格や値のファイルは開かない。
 
-最終検証の run の識別子（D37 §6.4 の C）: `runs/experiments/` の下の `final/<実行>/` ごとに、控え
-`permit.json` と最終検証の記録 `final_evaluation.json` を読み、**run の識別子（16 進 64 文字）だけを
-取り出す**（ほかの項目は使わない・出さない・一覧に写さない）。読めない・形が想定と違う・リンクが
-ある場合は、黙って移さずに `ClassifyError` で止める（下見の段で止まる）。
+最終検証の run の識別子（D37 §6.4 の C）: `runs/experiments/` の下の `final/<実行>/` ごとに、許可の
+記録 `permit.json` と最終検証の記録 `final_evaluation.json` を読み、**run の識別子（16 進 64 文字）
+だけを取り出す**（ほかの項目は使わない・出さない・一覧に写さない）。読めない・形が想定と違う・リンク
+がある場合は、黙って移さずに `ClassifyError` で止める（下見の段で止まる）。
 """
 
 from __future__ import annotations
@@ -91,9 +91,9 @@ __all__ = [
     "validate_relative",
 ]
 
-#: 研究の場所（研究の置き場の `data/`・`runs/`）。
+#: 研究の場所（研究の保存先の `data/`・`runs/`）。
 RESEARCH: Final = "research"
-#: 封印の場所（研究の置き場の `sealed/`。D37 §4.3・§4.4）。
+#: 封印の場所（研究の保存先の `sealed/`。D37 §4.3・§4.4）。
 SEALED: Final = "sealed"
 #: 封印の場所の物の名前の頭。
 SEALED_PREFIX: Final = "sealed/"
@@ -122,19 +122,20 @@ RESEARCH_LAST_YEAR: Final = 2023
 #: 研究期間の取得と確かめられている OANDA MT5 の取得の日（D03 §15・D17 の事実の表: 要求は
 #: API の時刻で 2017-01-01〜2024-01-01（排他）、8 通貨 × 84 か月の月のファイル）。
 RESEARCH_MT5_FETCHES: Final = frozenset({"2026-10-16"})
-#: `runs/` の直下で run の置き場でない名前（版のディレクトリ・再現・実行器の状態）。
+#: `runs/` の直下で run の保存先でない名前（版のディレクトリ・再現・Voyager Research Engine の
+#: 状態）。
 RUN_SIDE_DIRS: Final = frozenset({"experiments", "reproductions", "runner"})
 #: 最終検証の計算の詳細を移さない規則の名前（D37 §6.4 の C）。
 FINAL_RUN_RULE: Final = "final-run"
 #: 幅の表の版の補正の値を移さない規則の名前（D37 §6.5.1）。
 SPREAD_CORRECTION_RULE: Final = "spread-correction"
-#: 最終検証の記録の置き場の名前（`odyssey_fx.app.final_pending` と同じ値。試験で照らす）。
+#: 最終検証の記録の保存先の名前（`odyssey_fx.app.final_pending` と同じ値。テストで照らす）。
 FINAL_DIRECTORY: Final = "final"
-#: 最終検証の控え（run の識別子は `predicted.<組>.run_id`。値を含まない）。
+#: 最終検証の許可の記録（run の識別子は `predicted.<組>.run_id`。値を含まない）。
 PERMIT_FILE: Final = "permit.json"
 #: 最終検証の記録（run の識別子は `variants.<組>.run_id`。ほかの項目は読まない）。
 FINAL_EVALUATION_FILE: Final = "final_evaluation.json"
-#: やり直しで退けた前の試みの途中の run の置き場（`final/<実行>/attempts/<n>/runs/`）。
+#: やり直しで退けた前の試みの途中の run の保存先（`final/<実行>/attempts/<n>/runs/`）。
 ATTEMPTS_DIRECTORY: Final = "attempts"
 
 _HEX64: Final = re.compile(r"[0-9a-f]{64}")
@@ -150,7 +151,7 @@ class ClassifyError(ValueError):
 
 @dataclass(frozen=True, slots=True)
 class Route:
-    """1 つの置き先（場所・研究の置き場の物の名前・当てた規則）。"""
+    """1 つの置き先（場所・研究の保存先の物の名前・当てた規則）。"""
 
     area: str
     key: str
@@ -182,7 +183,7 @@ class RouteFacts:
     """振り分けに使う手元の事実（スワップの版の判定と、最終検証の run の判定）。
 
     `reread` は、最終検証の run の見分けを手元から読み直した事実を返す関数（見分けを 1 回の走査で
-    覚える `local_facts` が持つ）。`None` は、問われるたびにいまの状態で答える事実（試験の注入）。
+    覚える `local_facts` が持つ）。`None` は、問われるたびにいまの状態で答える事実（テストの注入）。
     """
 
     swap_table: SwapTableReader
@@ -196,7 +197,8 @@ class RouteFacts:
 
 
 def validate_relative(name: str) -> tuple[str, ...]:
-    """リポジトリの根からの相対の名前を部分に分ける（空・絶対・`.`・`..` は `ClassifyError`）。"""
+    """リポジトリのルートディレクトリからの相対の名前を部分に分ける（空・絶対・`.`・`..` は
+    `ClassifyError`）。"""
     parts = tuple(name.split("/"))
     if not name or name.startswith("/") or any(part in ("", ".", "..") for part in parts):
         raise ClassifyError(f"相対の名前として扱えない: {name!r}")
@@ -330,12 +332,13 @@ def _final_attempt_detail(parts: tuple[str, ...]) -> bool:
 
 
 def final_run_ids(root: Path) -> frozenset[str]:
-    """`runs/experiments/` の下の最終検証の run の識別子（控えと記録の `run_id` だけを読む）。
+    """`runs/experiments/` の下の最終検証の run の識別子（許可の記録と最終検証の記録の `run_id`
+    だけを読む）。
 
     `final` という名前のディレクトリの子（実行の番号）ごとに、`permit.json` の `predicted` と
     `final_evaluation.json` の `variants` の各組の `run_id` を集める。ほかの項目は使わない。
-    読めない・形が想定と違う（番号でない実行・識別子が 16 進 64 文字でない・リンク・控えも記録も
-    無いのに退避がある）ときは `ClassifyError`（黙って移さない。D37 §6.4 の C）。
+    読めない・形が想定と違う（番号でない実行・識別子が 16 進 64 文字でない・リンク・許可の記録も
+    最終検証の記録も無いのに退避がある）ときは `ClassifyError`（黙って移さない。D37 §6.4 の C）。
     """
     name = "runs/experiments"
     base = local_file(root, name)
@@ -384,7 +387,9 @@ def _final_execution_ids(root: Path, execution: Path) -> set[str]:
             ids |= _run_ids_of(path, field, f"{where}/{file}")
     attempts = execution / ATTEMPTS_DIRECTORY
     if not found and (attempts.exists() or attempts.is_symlink()):
-        raise ClassifyError(f"最終検証の控えも記録も無いのに試みの退避がある: {where}")
+        raise ClassifyError(
+            f"最終検証の許可の記録も最終検証の記録も無いのに試みの退避がある: {where}"
+        )
     return ids
 
 
@@ -423,7 +428,7 @@ def final_run_reader(root: Path) -> FinalRunReader:
 
 
 def local_facts(root: Path) -> RouteFacts:
-    """手元の作業木から振り分けの事実を読む関数の組（読むのは必要になったときだけ）。"""
+    """手元の worktree から振り分けの事実を読む関数の組（読むのは必要になったときだけ）。"""
     return RouteFacts(
         swap_table=swap_table_reader(root),
         final_run=final_run_reader(root),
@@ -443,7 +448,7 @@ def _both(name: str, rule: str) -> tuple[Route, ...]:
 def classify(name: str, *, facts: RouteFacts) -> tuple[Route, ...] | Skip:
     """1 つのファイルの置き先（1 つか 2 つ）か、移さない理由を返す。中身は開かない。
 
-    振り分けの規則の唯一の置き場（一覧を作る・読む・上げる直前の判定し直しが、みなこれを呼ぶ）。
+    振り分けの規則を書く唯一の場所（一覧を作る・読む・上げる直前の判定し直しが、みなこれを呼ぶ）。
     """
     parts = validate_relative(name)
     top = parts[0]
@@ -451,7 +456,7 @@ def classify(name: str, *, facts: RouteFacts) -> tuple[Route, ...] | Skip:
         if len(parts) < 2:
             raise ClassifyError(f"runs/ の下のファイルでない: {name!r}")
         if parts[1] == "runner":
-            return Skip("runner-state", "実行器の状態（移さない。D37 §6.3）")
+            return Skip("runner-state", "Voyager Research Engine の状態（移さない。D37 §6.3）")
         if _final_attempt_detail(parts) or (
             len(parts) >= 3 and parts[1] not in RUN_SIDE_DIRS and facts.final_run(parts[1])
         ):
@@ -492,9 +497,9 @@ def _swap(name: str, parts: tuple[str, ...], swap_table: SwapTableReader) -> tup
 
 def _spread(name: str, parts: tuple[str, ...], check: SpreadTableCheck) -> tuple[Route, ...] | Skip:
     # data/spread_tables/<id>/<file>。渡せない物は sealed/ にも送らずに止める（D37 §6.5.1）。
-    # 綴りだけが違う置き場の名前も、「決められない物」ではなく誤りとして止める。
+    # 綴りだけが違う保存先の名前も、「決められない物」ではなく誤りとして止める。
     if parts[1] != "spread_tables" or len(parts) != 4 or not _HEX64.fullmatch(parts[2]):
-        raise ClassifyError("幅の表の置き場の中に、渡してよい版の形でない物がある（移さない）")
+        raise ClassifyError("幅の表の保存先の中に、渡してよい版の形でない物がある（移さない）")
     check(parts[2])
     if left_in_group(name):
         return Skip(SPREAD_CORRECTION_RULE, "幅の表の補正の値（研究の計算は読まない。D37 §6.5.1）")

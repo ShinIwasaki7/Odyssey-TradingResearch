@@ -1,6 +1,6 @@
 """補充の後の「残存欠落と実行可能な連続期間」の報告を作る（D03 §14.14 の段 10・11、§14.15）。
 
-報告の置き場は ``docs/data/research_history_gaps.md``（RF-9 の決定。新しい snapshot の内容に
+報告の保存先は ``docs/data/research_history_gaps.md``（RF-9 の決定。新しい snapshot の内容に
 書き直し、旧 snapshot の数字は比較の表と旧 snapshot の CSV に残す）。本スクリプトは、その書き
 直しの材料になる報告の本文（Markdown）と、残存欠落の区間ごとの CSV を作る。文書そのものは人が
 書き直す（本スクリプトは文書を上書きしない）。
@@ -15,8 +15,8 @@
 - **前後関係は参照関係で決める**: 記録 X が記録 Y より前とみなすのは、X の補充分が Y の入力
   snapshot に（重ねた補充を辿って）含まれるときだけ。補充分の数や識別子の並びで 1 つを選ばない。
   比較できない記録が残れば併記する。
-- **自動収集**: 補充の置き場から、入力 snapshot を問わず計画と補充分をすべて集め、足ごとに
-  突き合わせる（2026-10-01 の人間の決定「R4 は置き場の全計画」）。置き場の中に読めないものが
+- **自動収集**: 補充の保存先から、入力 snapshot を問わず計画と補充分をすべて集め、足ごとに
+  突き合わせる（2026-10-01 の人間の決定「R4 は置き場の全計画」）。保存先の中に読めないものが
   あって網羅性を確かめられなければ、どの記録も無い足を「対象だが計画・試行されていない」と
   せず「理由未確定」とする。
 - **件数の表示**: 理由ごとに件数の列を分け、複数の理由を含む区間を 1 つの理由として数えない。
@@ -71,8 +71,8 @@ v1.22 の追記（D03 §14.7.1・§14.15 の書式の 2。2026-10-09 の人間�
 
 出力（報告と CSV）は「存在すれば失敗」: 出力先にどちらかが既にあれば、どちらも書かずに止める。
 
-実行はリポジトリの根で ``uv run python -m tools.ops.refill_report …``（``tools`` パッケージとして
-import するため、ファイルのパスを直接渡す形では動かない）。
+実行はリポジトリのルートディレクトリで ``uv run python -m tools.ops.refill_report …``（``tools``
+パッケージとして import するため、ファイルのパスを直接渡す形では動かない）。
 """
 
 from __future__ import annotations
@@ -288,7 +288,7 @@ def extend_chain(
 ) -> list[str]:
     """集めた記録の入力 snapshot についても、補充分の参照を辿った集合を ``chain`` に足す。
 
-    R4 は置き場の全計画を集めるので、新 snapshot の祖先でない snapshot を入力にした記録も
+    R4 は保存先の全計画を集めるので、新 snapshot の祖先でない snapshot を入力にした記録も
     ある。その前後関係（R3）を確かめるために辿る。読めなければ止めずに、網羅性を確かめられ
     ない理由として返す（その記録の前後を確かめられないため）。
     """
@@ -368,7 +368,7 @@ class Record:
 
 @dataclass
 class Collection:
-    """補充の置き場から集めた記録と、網羅性を確かめられなかった理由。"""
+    """補充の保存先から集めた記録と、網羅性を確かめられなかった理由。"""
 
     records: list[Record]
     problems: list[str]
@@ -667,16 +667,16 @@ def collect_records(
     in_snapshot: frozenset[str],
     new_rule: TimeLabelCorrectionRule | None = None,
 ) -> Collection:
-    """置き場にある計画・補充分の記録を、入力 snapshot を問わずすべて集める（R4）。
+    """保存先にある計画・補充分の記録を、入力 snapshot を問わずすべて集める（R4）。
 
     集めて検算するのは本体（``survey_refill_store``）。記録の入力 snapshot の参照も辿って
-    ``chain`` に足す（R3 の前後関係のため。足ごとの突き合わせは ``bar_states``）。置き場その
+    ``chain`` に足す（R3 の前後関係のため。足ごとの突き合わせは ``bar_states``）。保存先その
     ものや記録の入力 snapshot が読めなければ、網羅性を確かめられないとする。
     """
     try:
         inventory = survey_refill_store(store)
     except (MarketDataError, OSError) as exc:
-        return Collection([], [f"補充の置き場が読めない: {exc}"])
+        return Collection([], [f"補充の保存先が読めない: {exc}"])
     inputs = {item.manifest.snapshot_id for item in inventory.refills} | {
         item.plan.snapshot_id for item in inventory.plans
     }
@@ -1219,19 +1219,19 @@ def render_report(
         "",
     ]
     lines.append(
-        f"補充の置き場の自動収集: 計画 {collection.plan_count} 件・補充分"
-        f" {collection.refill_count} 件（入力 snapshot を問わず置き場のすべて）。"
+        f"補充の保存先の自動収集: 計画 {collection.plan_count} 件・補充分"
+        f" {collection.refill_count} 件（入力 snapshot を問わず保存先のすべて）。"
         + (
-            "置き場の中はすべて読めた（網羅性を確かめた）。"
+            "保存先の中はすべて読めた（網羅性を確かめた）。"
             if collection.complete
-            else "置き場に読めないものがあり網羅性を確かめられないので、どの記録も無い足は"
+            else "保存先に読めないものがあり網羅性を確かめられないので、どの記録も無い足は"
             "「理由未確定」とした:"
         )
     )
     lines += [f"- {problem}" for problem in collection.problems]
     lines += [
         "",
-        "人間が消した作業ディレクトリ（`_work/<plan_id>/`）の計画は置き場から分からないので、"
+        "人間が消した作業ディレクトリ（`_work/<plan_id>/`）の計画は保存先から分からないので、"
         "この収集に入らない。",
         "",
     ]

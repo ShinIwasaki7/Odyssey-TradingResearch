@@ -1,7 +1,7 @@
-"""前さばきを後から当てる相手と、当てられるかの確かめ（決定 D46-N2・D46-N13）。
+"""事前スクリーニングを後から当てる相手と、当てられるかの検査（決定 D46-N2・D46-N13）。
 
 `done/` のカードごとに、事前登録した版 1 の実験設定をそのまま読む（書き直さない）。設定が読めない・
-前さばきの期間が違う・価格データが無いカードは「当てられない」とし、理由の区分を付ける。
+事前スクリーニングの期間が違う・価格データが無いカードは「当てられない」とし、理由の区分を付ける。
 """
 
 from __future__ import annotations
@@ -40,16 +40,16 @@ __all__ = [
     "runner_result",
 ]
 
-#: 後から当てた結果の置き場（版の置き場の外。決定 D46-N1）。
+#: 後から当てた結果の保存先（版の保存先の外。決定 D46-N1）。
 BACKFILL_DIR: Final = "runs/screening_backfill"
-#: 前さばきの期間（最初の選定区間。決定 D46-3）の始まりと終わりの日付。
+#: 事前スクリーニングの期間（最初の選定区間。決定 D46-3）の始まりと終わりの日付。
 PERIOD_DATES: Final = ("2017-03-25", "2019-03-23")
 
 # 「当てられない」の理由の区分（件数の表に出す文。カードの名前と値を含めない）。
 BAD_CARD: Final = "カードのファイルを読めない"
 NO_CONFIG: Final = "版 1 の実験設定が無い"
 BAD_CONFIG: Final = "版 1 の実験設定を読めない"
-OTHER_PERIOD: Final = "前さばきの期間が違う"
+OTHER_PERIOD: Final = "事前スクリーニングの期間が違う"
 NO_PRICES: Final = "価格データが手元に無い"
 
 
@@ -63,7 +63,7 @@ class Target:
 
 @dataclass(frozen=True, slots=True)
 class Setting:
-    """版 1 の実験設定から読んだこと。`problem` が `None` なら前さばきを当てられる。
+    """版 1 の実験設定から読んだこと。`problem` が `None` なら事前スクリーニングを当てられる。
 
     `policy_version` は研究ポリシーの版（件数の表の行。読めなければ `None`）。
     """
@@ -159,7 +159,8 @@ def read_result(path: Path, experiment: str) -> DecodedScreening | None:
 
 
 def _result_roots(repo: Path) -> tuple[Path, ...]:
-    """版の置き場を持つ根: 手元と、研究の置き場の作業用の写し（設定にあるときだけ）。"""
+    """版の保存先を持つルートディレクトリ: 手元と、研究の保存先の作業用の写し（設定にあるときだ
+    け）。"""
     try:
         aws = load_compute(repo / "configs" / "runner" / "compute.yaml").aws
     except (ToolFailure, OSError, ValueError):
@@ -170,7 +171,8 @@ def _result_roots(repo: Path) -> tuple[Path, ...]:
 
 
 def runner_result(repo: Path, experiment: str) -> DecodedScreening | None:
-    """実行器が前さばきを走らせたカードの結果（版の置き場。読むだけ）。無ければ `None`。"""
+    """Voyager Research Engine が事前スクリーニングを実行したカードの結果（版の保存先。読むだけ）。
+    無ければ `None`。"""
     relative = Path("runs/experiments") / experiment / "v1" / SCREENING_DIR / ARTIFACT_JSON
     for root in _result_roots(repo):
         found = read_result(root / relative, experiment)

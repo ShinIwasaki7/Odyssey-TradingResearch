@@ -1,24 +1,24 @@
 """検査 4: 作り直しの一致（D25 §3.4 の 3、§6.3 の 4。D25-2 (a)、決定 172）。
 
 事前登録の定型 PR で足された・変わった生成物（戦略の宣言・実験設定）を、カード（と変更の提案）から
-生成の道具で作り直し、バイト単位で一致することを確かめる。
+生成のツールで作り直し、バイト単位で一致することを確かめる。
 
-**生成の道具は順 11 の PR 7（#189）の `tools.ops.hypothesis_cards.generate.regenerate`**で、
+**生成のツールは順 11 の PR 7（#189）の `tools.ops.hypothesis_cards.generate.regenerate`**で、
 `REGENERATOR` に差し込んで有効にした（D25 §8 の PR 6 の行の「PR 7 の後に有効にする」。PR 6 の
-仮置き 11 の「未有効の間は通さない」を解いた）。`REGENERATOR` が `None` の間（試験で渡さない
-とき）は、生成物を含む事前登録の定型 PR を通さない側に倒すのは変わらない。生成の道具が無くても
+仮置き 11 の「未有効の間は通さない」を解いた）。`REGENERATOR` が `None` の間（テストで渡さない
+とき）は、生成物を含む事前登録の定型 PR を通さない側に倒すのは変わらない。生成のツールが無くても
 確かめられる部分（注記に書いたカード・変更の提案・生成物の SHA-256 と、生成物の先頭の生成の印）も
 当てる。
 
-生成の道具は PR の時点の main の道具を使う（D25 §3.4 の 3）。定型 PR は `tools/`・`src/` を
-変えられない（検査 3）ので、CI が取り出した merge のコミットの道具は main の道具と同じである。
+生成のツールは PR の時点の main のツールを使う（D25 §3.4 の 3）。定型 PR は `tools/`・`src/` を
+変えられない（検査 3）ので、CI が取り出した merge のコミットのツールは main のツールと同じである。
 
 段の一覧を持つカード（書式の版 4）の版 1 は、段も作り直し、注記の `stages`（段ごとの要約値と検査の
 結果）と一致することを確かめる（D45 §19）。段の一覧の無いカードの注記に `stages` があれば落とす。
 
-比較の基準の事前登録（枝 `runner/baseline-<基準の実験>`。D45 実装 A-2）は、カードの代わりに注記の
-鍵と基準の定義から `tools.ops.baselines.prereg.regenerate_from_note` で作り直して比べる（注記の形・
-注記の SHA-256 の並び・先頭の生成の印も当てる）。
+比較の基準の事前登録（ブランチ `runner/baseline-<基準の実験>`。D45 実装 A-2）は、カードの代わりに
+注記の鍵と基準の定義から `tools.ops.baselines.prereg.regenerate_from_note` で作り直して比べる（注記
+の形・注記の SHA-256 の並び・先頭の生成の印も当てる）。
 """
 
 from __future__ import annotations
@@ -47,11 +47,11 @@ from tools.ops.runner_ci.routine import Form, Routine
 
 NAME: Final = "作り直しの一致（カードから生成物を作り直してバイト単位で一致）"
 GENERATED_PREFIXES: Final = ("configs/strategies/", "configs/experiments/")
-NOT_ENABLED: Final = "生成の道具が渡されていない（未有効。生成物を含む事前登録の PR は通さない）"
+NOT_ENABLED: Final = "生成のツールが渡されていない（未有効。生成物を含む事前登録の PR は通さない）"
 
 
 class Regenerator(Protocol):
-    """カード（と変更の提案）から生成物を作り直す道具（PR 7 が実装する）。"""
+    """カード（と変更の提案）から生成物を作り直すツール（PR 7 が実装する）。"""
 
     def __call__(
         self, *, card: bytes, change: bytes | None, version: int, head: Snapshot
@@ -60,7 +60,7 @@ class Regenerator(Protocol):
         ...
 
 
-#: 生成の道具（順 11 の PR 7。仮説カードから事前登録を作り直す）。
+#: 生成のツール（順 11 の PR 7。仮説カードから事前登録を作り直す）。
 REGENERATOR: Final[Regenerator | None] = regenerate
 
 
@@ -89,7 +89,7 @@ def _check_baseline(given: CheckInput, baseline: str) -> CheckResult:
         return result(4, NAME, [str(exc)])
     problems: list[str] = []
     if note["experiment_id"] != baseline:
-        problems.append(f"{path}: `experiment_id` が枝の基準の実験と違う")
+        problems.append(f"{path}: `experiment_id` がブランチの基準の実験と違う")
     listed = note["generated"]
     recorded = {
         item.get("path"): item.get("sha256")
@@ -147,7 +147,7 @@ def check_regeneration(
     if not isinstance(routine, Routine) or routine.form is not Form.PREREG:
         return CheckResult(4, NAME, Status.NOT_APPLICABLE, ("事前登録の定型 PR だけに当てる",))
     card, version = routine.card, routine.version
-    assert card is not None and version is not None  # noqa: S101 - 事前登録の枝は両方を持つ
+    assert card is not None and version is not None  # noqa: S101 - 事前登録のブランチは両方を持つ
     generated = {
         change.path
         for change in given.changes

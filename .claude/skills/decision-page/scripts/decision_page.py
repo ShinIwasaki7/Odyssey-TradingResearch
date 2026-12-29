@@ -1,11 +1,11 @@
 """確認ページの中身のデータ（JSON）を検査し、決まった形の 1 枚の HTML に組み立てる（D51 第6節）。
 
-使い方（作業木の根から）:
+使い方（worktree のルートディレクトリから）:
 
     uv run python .claude/skills/decision-page/scripts/decision_page.py --check <データ.json>
     uv run python .claude/skills/decision-page/scripts/decision_page.py <データ.json> <出力.html>
     uv run python .claude/skills/decision-page/scripts/decision_page.py \
-        --blind <下書き.json> <評価のフォルダ> [--search | --no-search] [--answers <控え.md> ...]
+        --blind <下書き.json> <評価のフォルダ> [--search | --no-search] [--answers <記録.md> ...]
     uv run python .claude/skills/decision-page/scripts/decision_page.py \
         --merge <下書き.json> <評価のフォルダ> <データ.json> \
         [--codex-skipped <理由>] [--codex-skipped-item <短い名前>=<理由> ...]
@@ -19,7 +19,7 @@
 - 見た目は `assets/page.css`、動きは `assets/page.js`・`assets/hot.js` を読み込んで HTML に
   埋め込む。出力は外のファイルを読み込まない 1 つの HTML。
 - データの欄の名前・型・必須・取りうる値の正本は D51 第5節。検査の一覧は D51 第6.1節。
-- `--blind`・`--merge`・`--scan` は評価役（書いた本人とは別の Claude）と Codex の段の道具
+- `--blind`・`--merge`・`--scan` は評価担当（書いた本人とは別の Claude）と Codex の段のツール
   （D51 第6.2節・第20.5節・第20.7節・第20.8節）。
 - 版 4 のデータ・`--search`／`--no-search`・版 4 の合わせ方の正本は D66 第5節。版 1〜3 の
   振る舞いと HTML は、版 4 を足しても変えない（版 4 だけの見た目は `assets/page_v4.css`）。
@@ -127,7 +127,7 @@ CONDITIONS: Final = {
     5: "今ある操作の権限を広げる",
     6: "作り直しに半日より長くかかる",
 }
-# 既定の基準の名前。正本は `docs/pr_review_policy.md` §6.3 の表（試験が表と突き合わせる）。
+# 既定の基準の名前。正本は `docs/pr_review_policy.md` §6.3 の表（テストが表と突き合わせる）。
 STANDARDS: Final = {
     1: "文書の直し方",
     2: "読めない・確かめられないとき（本線）",
@@ -162,7 +162,7 @@ DOUBT: Final = "doubt"
 LIGHT_MARKS: Final = (SPLIT, DOUBT)
 APPLIED_FIELDS: Final = frozenset({"items"})
 APPLIED_ITEM_FIELDS: Final = frozenset({"standard", "title"})
-# 評価役に条件に当たるとされ、変えるのをやめて承認済みの決まりのままに戻した仮決定。
+# 評価担当に条件に当たるとされ、変えるのをやめて承認済みの決まりのままに戻した仮決定。
 WITHDRAWN_FIELDS: Final = frozenset({"items"})
 WITHDRAWN_ITEM_FIELDS: Final = frozenset({"title", "note"})
 NOTES_FIELDS: Final = frozenset({"sources", "unverified"})
@@ -225,7 +225,7 @@ class _Checker:
     def add(self, message: str) -> None:
         self.errors.append(message)
 
-    # --- 型の小さな道具 ---
+    # --- 型の小さな補助関数 ---
 
     def obj(self, value: object, where: str) -> dict[str, Any] | None:
         if isinstance(value, dict):
@@ -712,7 +712,7 @@ class _Checker:
                 if value == NOT_CALLED and critical:
                     self.add(
                         f"{where}: unevaluated が not_called の項目は critical を真にしない"
-                        "（特に重要の印があれば評価役を呼ぶ）"
+                        "（特に重要の印があれば評価担当を呼ぶ）"
                     )
 
     def _codex(
@@ -845,7 +845,7 @@ class _Checker:
         if "mark" in item and not (isinstance(mark, str) and mark in LIGHT_MARKS):
             self.add(f"{where}: mark は {' / '.join(LIGHT_MARKS)} のどれか（今は {_show(mark)}）")
         if mark == SPLIT and "view" not in item:
-            self.add(f"{where}: view が無い（mark が {SPLIT} のとき要る。評価役の理由）")
+            self.add(f"{where}: view が無い（mark が {SPLIT} のとき要る。評価担当の理由）")
         if mark != SPLIT and "view" in item:
             self.add(f"{where}: view は mark が {SPLIT} のときだけ書く")
         self.text(item, "view", where, required="view" in item)
@@ -962,7 +962,7 @@ class _Checker:
         self.context(data)
         self.heavy(data)
         if set(UNEVALUATED) <= self.unevaluated:
-            # 40. 上げる項目は評価役を呼んだページにしか出ない（第5.4節）。
+            # 40. 上げる項目は評価担当を呼んだページにしか出ない（第5.4節）。
             self.add("unevaluated の not_called と raised を 1 ページに一緒に書かない")
         light_items = self.light(data)
         if self.heavy_count == 0 and not light_items:
@@ -1292,8 +1292,8 @@ def _render_figure(fig: dict[str, Any], counter: _Counter, other: str, words: _W
 
 
 JUDGED_BY: Final = {
-    "evaluator": "推奨を決めたのは: 別の Claude（評価役）",
-    "writer": "推奨を決めたのは: 案を書いた Claude（評価役は動かなかった）",
+    "evaluator": "推奨を決めたのは: 別の Claude（評価担当）",
+    "writer": "推奨を決めたのは: 案を書いた Claude（評価担当は動かなかった）",
 }
 
 
@@ -1340,43 +1340,45 @@ def _codex_lines(item: dict[str, Any], rec_key: str) -> list[str]:
 
 
 # 版 3 の札と注の字句（D51 第21.6節。第20.18節・第20.26節の案の文と、仮置き 79 の C の説明）。
-AGREED: Final = "推奨は、案を書いた Claude と評価役（別の Claude）で同じ"
+AGREED: Final = "推奨は、案を書いた Claude と評価担当（別の Claude）で同じ"
 UNEVALUATED_BY: Final = {
     NOT_CALLED: (
-        "推奨を決めたのは: 案を書いた Claude（評価役は呼んでいない。重い項目が 2 件以下のページ）"
+        "推奨を決めたのは: 案を書いた Claude（評価担当は呼んでいない。重い項目が 2 件以下のページ）"
     ),
     RAISED: (
-        "評価役が軽い項目から上げた。推奨は案を書いた Claude（評価役は上げた後の形を見ていない）"
+        "評価担当が軽い項目から上げた。"
+        "推奨は案を書いた Claude（評価担当は上げた後の形を見ていない）"
     ),
 }
 # 版 4 の札（D66 第5.2節の raised・added）。
 UNEVALUATED_BY_V4: Final = {
     RAISED: (
-        "評価役が仮決定から上げた。推奨は案を書いた Claude（評価役は上げた後の形を見ていない）"
+        "評価担当が仮決定から上げた。推奨は案を書いた Claude（評価担当は上げた後の形を見ていない）"
     ),
     ADDED: (
-        "評価役が挙げた、抜けていた問い。"
-        "推奨は案を書いた Claude（評価役は項目にした後の形を見ていない）"
+        "評価担当が挙げた、抜けていた問い。"
+        "推奨は案を書いた Claude（評価担当は項目にした後の形を見ていない）"
     ),
 }
 RAISED_CRITICAL: Final = (
-    "特に重要（設計の根本を変える項目）。評価役に見せたいときは、この項目のコメントに書いてください"
+    "特に重要（設計の根本を変える項目）。"
+    "評価担当に見せたいときは、この項目のコメントに書いてください"
 )
 AUTHORED_NOTE: Final = "比較表と推奨の理由は案を書いた Claude が書いた"
 
 
 def _agreed(item: dict[str, Any], rec_key: str) -> bool:
-    """版 3 の割れない項目か（評価役が推奨を決め、案を書いた人の推奨と同じ）。"""
+    """版 3 の割れない項目か（評価担当が推奨を決め、案を書いた人の推奨と同じ）。"""
     return item.get("rec_by") == "evaluator" and str(item.get("writer_rec")) == rec_key
 
 
 def _render_findings(item: dict[str, Any]) -> str:
-    """評価役の指摘を一字も変えずに 1 件 1 行で全部出す（仮置き 68・81・82 = A）。"""
+    """評価担当の指摘を一字も変えずに 1 件 1 行で全部出す（仮置き 68・81・82 = A）。"""
     findings = item.get("eval_findings")
     if not findings:
         return ""
     rows = "".join(f"<li>{inline(f)}</li>" for f in findings)
-    return f'<div class="findings"><b>評価役の指摘:</b><ul>{rows}</ul></div>'
+    return f'<div class="findings"><b>評価担当の指摘:</b><ul>{rows}</ul></div>'
 
 
 def _render_judges_v3(
@@ -1386,18 +1388,18 @@ def _render_judges_v3(
     rec_by = item.get("rec_by")
     unevaluated = item.get("unevaluated")
     if rec_by == "writer" and unevaluated in unevaluated_by:
-        # 評価を受けていない項目は札だけ（反対意見・評価役の理由・指摘の行は出ない）。
+        # 評価を受けていない項目は札だけ（反対意見・評価担当の理由・指摘の行は出ない）。
         lines = [f'<span class="by unseen">{esc(unevaluated_by[unevaluated])}</span>']
         if unevaluated in UNEVALUATED_V4 and item.get("critical"):
             lines.append(f'<span class="by crit">{esc(RAISED_CRITICAL)}</span>')
         return f'<div class="judges">{"".join(lines)}</div>'
     if rec_by != "evaluator":
-        # 評価役が動かなかった項目は今のまま（第21.6節の表の最後の行）。
+        # 評価担当が動かなかった項目は今のまま（第21.6節の表の最後の行）。
         return _render_judges(item, rec_key)
     parts: list[str] = []
     agreed = _agreed(item, rec_key)
     if agreed:
-        parts.append(f'<p class="evalview"><b>評価役の理由:</b> {inline(item["eval_view"])}</p>')
+        parts.append(f'<p class="evalview"><b>評価担当の理由:</b> {inline(item["eval_view"])}</p>')
     parts.append(f'<p class="against"><b>一番強い反対意見:</b> {inline(item["against"])}</p>')
     parts.append(_render_findings(item))
     if agreed:
@@ -1501,10 +1503,10 @@ def _render_conditions(item: dict[str, Any]) -> str:
 
 # 版 4 の仮決定の札（方針 §6.4 の「割れた」「迷った」と、D66 第5.2節の「評価役は見ていない」）。
 LIGHT_MARK_PILLS: Final = {
-    SPLIT: "割れた: 評価役の案に直した",
+    SPLIT: "割れた: 評価担当の案に直した",
     DOUBT: "迷った: 個別に問う条件に当たるか",
 }
-UNREVIEWED: Final = "評価役は見ていない"
+UNREVIEWED: Final = "評価担当は見ていない"
 
 
 def _light_body(it: dict[str, Any]) -> str:
@@ -1515,7 +1517,7 @@ def _light_body(it: dict[str, Any]) -> str:
 
 
 def _light_body_v4(it: dict[str, Any]) -> str:
-    """版 4 の仮決定の中身: 題・札・決めた中身と理由・評価役の理由・ほかの案。"""
+    """版 4 の仮決定の中身: 題・札・決めた中身と理由・評価担当の理由・ほかの案。"""
     mark = it.get("mark")
     pills = f'<span class="pill {mark}">{esc(LIGHT_MARK_PILLS[mark])}</span>' if mark else ""
     if not it.get("reviewed"):
@@ -1525,7 +1527,7 @@ def _light_body_v4(it: dict[str, Any]) -> str:
         parts.append(f'<span class="marks">{pills}</span>')
     parts.append(f'<span class="small">{inline(it["note"])}</span>')
     if mark == SPLIT:
-        parts.append(f'<span class="evalview"><b>評価役の理由:</b> {inline(it["view"])}</span>')
+        parts.append(f'<span class="evalview"><b>評価担当の理由:</b> {inline(it["view"])}</span>')
     alts = "／".join(inline(alt) for alt in it["alts"])
     parts.append(f'<span class="muted small">ほかの案: {alts}</span>')
     return f'<span class="body">{"".join(parts)}</span>'
@@ -1616,7 +1618,7 @@ def _render_context(
 
 # ---------- ページ ----------
 
-DEFAULT_OTHER_LABEL: Final = "Claude と道具の番"
+DEFAULT_OTHER_LABEL: Final = "Claude とツールの番"
 DEFAULT_CURRENT_LABEL: Final = "今の実装"
 DEFAULT_COMMENT_LABEL: Final = "全体へのコメント（任意）"
 
@@ -1746,14 +1748,14 @@ def render(data: dict[str, Any]) -> str:
 
 # ---------- 評価の段（D51 第20節） ----------
 
-# 評価役に渡す重い項目の欄（第20.5節）。ほかの欄（rec・compare・reason・weight・writer_view・
+# 評価担当に渡す重い項目の欄（第20.5節）。ほかの欄（rec・compare・reason・weight・writer_view・
 # critical など）とページの外の文は渡さない。
 BLIND_ITEM_FIELDS: Final = ("short", "title", "now", "example", "figure")
 BLIND_OPTION_FIELDS: Final = ("key", "label", "sub", "current")
-# 評価のフォルダの in/ に道具が書くファイル。人間の答えの控えの写しはこの名前を使えない。
+# 評価のフォルダの in/ にツールが書くファイル。人間の答えの記録の写しはこの名前を使えない。
 IN_FILES: Final = ("items.json", "light_titles.json", "task.md")
 IN_FILES_V4: Final = ("items.json", "light_items.json", "mode.json", "task.md")
-# 版 4 で評価役に渡す仮決定の欄（D66 第5.3節）。書いた人の印（mark）は渡さない。
+# 版 4 で評価担当に渡す仮決定の欄（D66 第5.3節）。書いた人の印（mark）は渡さない。
 BLIND_LIGHT_FIELDS: Final = ("key", "title", "note", "alts")
 PAREN_OPEN: Final = "（("
 PAREN_CLOSE: Final = "）)"
@@ -1783,7 +1785,7 @@ def strip_section_refs(text: str) -> str:
 
 
 def blind_item(item: dict[str, Any]) -> dict[str, Any]:
-    """重い項目から、評価役に渡す形を作る（消した後の形。並びは混ぜる前のまま）。"""
+    """重い項目から、評価担当に渡す形を作る（消した後の形。並びは混ぜる前のまま）。"""
     out: dict[str, Any] = {k: copy.deepcopy(item[k]) for k in BLIND_ITEM_FIELDS if k in item}
     options = []
     for option in item["options"]:
@@ -1809,7 +1811,7 @@ def _heavy_items(data: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def _sent_items(draft: dict[str, Any]) -> list[dict[str, Any]]:
-    """評価役に渡す重い項目（書いた人の推奨のままの項目）。前の回の評価を写した項目は渡さない。"""
+    """評価担当に渡す重い項目（書いた人の推奨のままの項目）。前の回の評価を写した項目は渡さない。"""
     return [item for item in _heavy_items(draft) if item.get("rec_by") == "writer"]
 
 
@@ -1834,12 +1836,12 @@ def _load_draft(path: Path) -> dict[str, Any]:
     shorts = [item["short"] for item in _sent_items(data)]
     duplicated = sorted({s for s in shorts if shorts.count(s) > 1})
     if duplicated:
-        raise StageError(f"評価役に渡す項目の short が重なっている: {'・'.join(duplicated)}")
+        raise StageError(f"評価担当に渡す項目の short が重なっている: {'・'.join(duplicated)}")
     return data
 
 
 def _quote_lines(paths: Sequence[Path]) -> list[str]:
-    """人間の答えの控えのうち、引用の行（`> ` で始まる行）だけ（第20.8節の動かし方の 1）。"""
+    """人間の答えの記録のうち、引用の行（`> ` で始まる行）だけ（第20.8節の動かし方の 1）。"""
     lines: list[str] = []
     for path in paths:
         text = path.read_text(encoding="utf-8")
@@ -1857,7 +1859,7 @@ def _codex_prompt(items: list[dict[str, Any]], quotes: list[str]) -> str:
 
 
 def codex_dir_for(eval_dir: Path) -> Path:
-    """Codex の材料のフォルダ `<評価のフォルダ>_codex`（第20.4節の置き場の表）。"""
+    """Codex の材料のフォルダ `<評価のフォルダ>_codex`（第20.4節の保存先の表）。"""
     return eval_dir.with_name(eval_dir.name + "_codex")
 
 
@@ -1872,12 +1874,12 @@ def _light_items(data: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def blind_light(item: dict[str, Any]) -> dict[str, Any]:
-    """版 4 の仮決定から、評価役に渡す形を作る（D66 第5.3節）。"""
+    """版 4 の仮決定から、評価担当に渡す形を作る（D66 第5.3節）。"""
     return {k: copy.deepcopy(item[k]) for k in BLIND_LIGHT_FIELDS}
 
 
 def _place_name(draft_path: Path) -> str:
-    """下書きのある置き場のフォルダの名前（1 つの PR に 1 つ。D66 第5.3節）。"""
+    """下書きのある保存先のフォルダの名前（1 つの PR に 1 つ。D66 第5.3節）。"""
     return draft_path.resolve().parent.name
 
 
@@ -1893,31 +1895,31 @@ def _check_search_mode(draft: dict[str, Any], search: bool | None) -> None:
 
 
 def _check_eval_folder_v4(draft_path: Path, eval_dir: Path, *, search: bool) -> None:
-    """評価のフォルダの名前と、探索が 1 つの置き場で 1 回までであること（D66 第5.3節）。"""
+    """評価のフォルダの名前と、探索が 1 つの保存先で 1 回までであること（D66 第5.3節）。"""
     place = _place_name(draft_path)
     prefix = f"{place}_"
     folder = eval_dir.resolve()
     if not folder.name.startswith(prefix) or folder.name == prefix:
         raise StageError(
-            f"評価のフォルダの名前 {folder.name} は、置き場のフォルダの名前 {prefix} で始める"
+            f"評価のフォルダの名前 {folder.name} は、保存先のフォルダの名前 {prefix} で始める"
             "（探索が 1 回だけかを、この名前で確かめるため。D66 第5.3節）"
         )
     if not search or not folder.parent.is_dir():
         return
     for sibling in sorted(folder.parent.iterdir()):
         path = sibling / "sent" / "mode.json"
-        # 控えの無いフォルダは、版 3 までの評価のフォルダ（探索の回に数えない）。
+        # 記録の無いフォルダは、版 3 までの評価のフォルダ（探索の回に数えない）。
         if not sibling.name.startswith(prefix) or not path.exists():
             continue
         mode, load_error = _load(path)
         searched = mode.get("search") if isinstance(mode, dict) else None
         if load_error is not None or not isinstance(searched, bool):
-            raise StageError(f"探索したかの控え {path} を読めないので、2 回目かを確かめられない")
-        # 名前の頭が同じだけの別の置き場（`a` と `a_b`）の探索は数えない。
+            raise StageError(f"探索したかの記録 {path} を読めないので、2 回目かを確かめられない")
+        # 名前の頭が同じだけの別の保存先（`a` と `a_b`）の探索は数えない。
         assert isinstance(mode, dict)  # noqa: S101 — searched が真偽なら物
         if searched and mode.get("place", place) == place:
             raise StageError(
-                f"抜けた問いの探索は、この置き場でもう済んでいる（{sibling}）。"
+                f"抜けた問いの探索は、この保存先でもう済んでいる（{sibling}）。"
                 "1 つの PR で 1 回までなので、--no-search で渡す（D66 第5.3節、方針 §6.4）"
             )
 
@@ -1930,7 +1932,7 @@ def blind(
     *,
     search: bool | None = None,
 ) -> list[str]:
-    """`--blind`: 下書きから、評価役に渡す物を評価のフォルダの in/ に書く（第6.2節・第20.5節）。
+    """`--blind`: 下書きから、評価担当に渡す物を評価のフォルダの in/ に書く（第6.2節・第20.5節）。
 
     版 4 では search（抜けた問いを探す回か）が要り、仮決定の中身と mode.json も渡す
     （D66 第5.3節）。書いたファイルの一覧を返す。止めるときは StageError（何も書かない）。
@@ -1947,9 +1949,9 @@ def blind(
     names = [p.name for p in answers]
     for path in answers:
         if not path.is_file():
-            raise StageError(f"人間の答えの控え {path} が無い")
+            raise StageError(f"人間の答えの記録 {path} が無い")
         if path.name in (IN_FILES_V4 if v4 else IN_FILES) or names.count(path.name) > 1:
-            raise StageError(f"人間の答えの控えの名前 {path.name} が in/ の中で重なる")
+            raise StageError(f"人間の答えの記録の名前 {path.name} が in/ の中で重なる")
     sent = [blind_item(item) for item in _sent_items(draft)]
     critical_shorts = {item["short"] for item in _sent_items(draft) if item.get("critical")}
     shuffled = [_shuffled(item, rng) for item in sent]
@@ -1957,7 +1959,7 @@ def blind(
         light = [blind_light(it) for it in _light_items(draft) if not it.get("reviewed")]
         if not sent and not light:
             raise StageError(
-                "評価役に渡す物が 1 件も無い（個別に問う項目も仮決定も、もう評価を受けている）"
+                "評価担当に渡す物が 1 件も無い（個別に問う項目も仮決定も、もう評価を受けている）"
             )
     else:
         light = [{"key": it["key"], "title": it["title"]} for it in _light_items(draft)]
@@ -1977,7 +1979,7 @@ def blind(
     written += [str(in_dir / p.name) for p in answers]
     written.append(str(eval_dir / "sent" / "items.json"))
     if v4:
-        # 控えの mode.json にだけ、置き場の名前を足す（別の置き場の探索と見分けるため）。
+        # `sent/` の mode.json にだけ、保存先の名前を足す（別の保存先の探索と見分けるため）。
         _write_json(in_dir / "mode.json", {"search": search})
         _write_json(eval_dir / "sent" / light_name, {"items": light})
         _write_json(
@@ -2024,11 +2026,11 @@ def _texts_ok(value: object) -> bool:
 def _check_evaluation(
     raw: object, sent: dict[str, dict[str, Any]], light_keys: set[str], expected: int = 1
 ) -> list[str]:
-    """評価役の答えを確かめる。落ちた点の並びを返す。
+    """評価担当の答えを確かめる。落ちた点の並びを返す。
 
     expected は求める答えの版。版 2 の下書きでは 1（第20.6節の形）、版 3 の下書きでは 2
     （第21.5節の形）、版 4 の下書きでは 3（D66 第5.3節の形。light_keys は渡した仮決定の記号）。
-    版の取り違えも落ちた点にする（「評価役の答えの形が違う」で止める）。
+    版の取り違えも落ちた点にする（「評価担当の答えの形が違う」で止める）。
     """
     errors: list[str] = []
     if not _need(isinstance(raw, dict), "評価: 物（{...}）で書く", errors):
@@ -2257,7 +2259,7 @@ def _codex_answers(
     shorts = [e.get("short") for e in items if isinstance(e, dict)]
     duplicated = sorted({s for s in shorts if isinstance(s, str) and shorts.count(s) > 1})
     if duplicated:
-        # 同じ項目の答えが 2 つあれば、どちらを出すかを道具が黙って選ばない（Codex 2 巡目）。
+        # 同じ項目の答えが 2 つあれば、どちらを出すかをツールが黙って選ばない（Codex 2 巡目）。
         return {}, [f"Codex の答え: 同じ項目の答えが 2 つ以上ある: {'・'.join(duplicated)}"]
     for entry in items:
         short_value = entry.get("short") if isinstance(entry, dict) else None
@@ -2275,21 +2277,21 @@ def _codex_answers(
 
 
 def _passed_light_keys(eval_dir: Path) -> set[str]:
-    """評価役に渡した軽い項目の記号（`in/light_titles.json`。D51 第21.3節の `--merge` の 4）。
+    """評価担当に渡した軽い項目の記号（`in/light_titles.json`。D51 第21.3節の `--merge` の 4）。
 
     書き直しで軽い項目を重い項目に移すと、下書きの軽い項目の記号が詰まるので、
-    `light_raise` の記号は渡した控えで確かめる。
+    `light_raise` の記号は渡した記録で確かめる。
     """
     path = eval_dir / "in" / "light_titles.json"
     raw, load_error = _load(path)
     entries = raw.get("items") if isinstance(raw, dict) else None
     if load_error is not None or not isinstance(entries, list):
-        raise StageError(f"評価役に渡した軽い項目の題 {path} を読めない")
+        raise StageError(f"評価担当に渡した軽い項目の題 {path} を読めない")
     return {e["key"] for e in entries if isinstance(e, dict) and isinstance(e.get("key"), str)}
 
 
 def _merge_targets(draft: dict[str, Any]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """評価役に渡した項目と、評価役が上げて書いた人が重い項目にした項目（D51 第21.3節）。
+    """評価担当に渡した項目と、評価担当が上げて書いた人が重い項目にした項目（D51 第21.3節）。
 
     版 2 の下書きは v0.3.2 のまま（rec_by が writer の項目を全部渡した項目と見る。
     上げた項目は無い）。版 3 の下書きでは、unevaluated の無い rec_by writer の項目が渡した項目、
@@ -2302,7 +2304,7 @@ def _merge_targets(draft: dict[str, Any]) -> tuple[list[dict[str, Any]], list[di
     not_called = [item["short"] for item in items if item.get("unevaluated") == NOT_CALLED]
     if not_called:
         raise StageError(
-            "評価役を呼ばないページの項目（unevaluated が not_called）がある: "
+            "評価担当を呼ばないページの項目（unevaluated が not_called）がある: "
             + "・".join(not_called)
             + "。呼ばないページは --merge を通さない（D51 第21.3節・第21.7節）"
         )
@@ -2317,7 +2319,7 @@ class _ReviewV4:
     """版 4 の合わせ方に要る物（D66 第5.4節）。"""
 
     search: bool
-    lights: list[dict[str, Any]]  # 渡した仮決定（控えの写し）
+    lights: list[dict[str, Any]]  # 渡した仮決定（記録の写し）
     items: list[dict[str, Any]]  # 渡した個別に問う項目と、渡したはずの項目（下書きの物）
     raised: list[dict[str, Any]]  # 渡していない「仮決定から上げた」項目
     added: list[dict[str, Any]]  # 渡していない「抜けた問いから足した」項目
@@ -2328,7 +2330,7 @@ def _review_v4(draft: dict[str, Any], sent: dict[str, Any], eval_dir: Path) -> _
     mode, mode_error = _load(folder / "mode.json")
     search = mode.get("search") if isinstance(mode, dict) else None
     if mode_error is not None or not isinstance(search, bool):
-        raise StageError(f"探索したかの控え {folder / 'mode.json'} を読めない")
+        raise StageError(f"探索したかの記録 {folder / 'mode.json'} を読めない")
     raw, light_error = _load(folder / "light_items.json")
     lights = raw.get("items") if isinstance(raw, dict) else None
     if (
@@ -2341,9 +2343,9 @@ def _review_v4(draft: dict[str, Any], sent: dict[str, Any], eval_dir: Path) -> _
             for e in lights
         )
     ):
-        raise StageError(f"渡した仮決定の控え {folder / 'light_items.json'} を読めない")
+        raise StageError(f"渡した仮決定の記録 {folder / 'light_items.json'} を読めない")
     writer = _sent_items(draft)
-    # 印（unevaluated）のある項目のうち、控えに無い物だけが、評価の後に足した項目。
+    # 印（unevaluated）のある項目のうち、記録に無い物だけが、評価の後に足した項目。
     late = [item for item in writer if "unevaluated" in item and item["short"] not in sent]
     return _ReviewV4(
         search=search,
@@ -2378,7 +2380,7 @@ def _review_problems(draft: dict[str, Any], review: _ReviewV4, raw: dict[str, An
     withdrawn = [title for title in dropped if title in passed]
     if len(to_raise) != len(review.raised) + len(withdrawn):
         problems.append(
-            f"評価役が条件に当たるとした仮決定は {len(to_raise)} 件、下書きの上げた項目"
+            f"評価担当が条件に当たるとした仮決定は {len(to_raise)} 件、下書きの上げた項目"
             f"（unevaluated が {RAISED}）は {len(review.raised)} 件・取りやめた物（withdrawn）は "
             f"{len(withdrawn)} 件で、数が違う"
             + "".join(f"／{light['title']}" for light in to_raise)
@@ -2403,7 +2405,7 @@ def _review_problems(draft: dict[str, Any], review: _ReviewV4, raw: dict[str, An
             continue
         if item is None:
             problems.append(
-                f"評価役に渡した仮決定「{title}」が下書きに無い"
+                f"評価担当に渡した仮決定「{title}」が下書きに無い"
                 "（題は、評価の前と後を突き合わせる目印なので変えない）"
             )
             continue
@@ -2413,24 +2415,25 @@ def _review_problems(draft: dict[str, Any], review: _ReviewV4, raw: dict[str, An
                 problems.append(f"「{title}」は割れていないのに、mark が {SPLIT}")
             if not same:
                 problems.append(
-                    f"評価役に渡した材料と、今の仮決定「{title}」の中身が違う。"
-                    "直した物は、直した後の中身で評価役にもう一度渡す"
+                    f"評価担当に渡した材料と、今の仮決定「{title}」の中身が違う。"
+                    "直した物は、直した後の中身で評価担当にもう一度渡す"
                 )
         elif item.get("mark") != SPLIT:
             problems.append(
-                f"割れた仮決定「{title}」に mark: {SPLIT} が無い。評価役の案に直して印を付ける"
-                f"（評価役の案: {answer['better']}）"
+                f"割れた仮決定「{title}」に mark: {SPLIT} が無い。評価担当の案に直して印を付ける"
+                f"（評価担当の案: {answer['better']}）"
             )
         elif same:
             problems.append(
                 f"割れた仮決定「{title}」は、印だけで中身（note・alts）が渡した時のまま。"
-                f"評価役の案に直す（評価役の案: {answer['better']}）"
+                f"評価担当の案に直す（評価担当の案: {answer['better']}）"
             )
     return problems
 
 
 def _merge_lights_v4(merged: dict[str, Any], review: _ReviewV4, raw: dict[str, Any]) -> None:
-    """評価役が見た仮決定に reviewed を付け、割れた物に評価役の理由を写す（D66 第5.4節の 3・4）。"""
+    """評価担当が見た仮決定に reviewed を付け、割れた物に評価担当の理由を写す（D66 第5.4節の
+    3・4）。"""
     answers = {entry["key"]: entry for entry in raw["light_review"]}
     seen = {light["title"]: answers[light["key"]] for light in review.lights}
     for item in _light_items(merged):
@@ -2457,7 +2460,7 @@ def _merge_notes_v4(
     asked = _questions_to_ask(merged, review, raw)
     dropped = {w["title"] for w in merged.get("withdrawn", {}).get("items", [])}
     notes = [
-        f"{output} を書きました（評価役が推奨を決めた個別に問う項目 {len(review.items)} 件、"
+        f"{output} を書きました（評価担当が推奨を決めた個別に問う項目 {len(review.items)} 件、"
         f"確かめた仮決定 {len(review.lights)} 件）。",
         f"抜けた問いの探索: {'した' if review.search else 'していない'}。",
         f"割れた数: 個別に問う項目 {split_items} 件・仮決定 {len(split)} 件。",
@@ -2479,18 +2482,18 @@ def _merge_notes_v4(
         notes.append(
             f"探索をしない回なのに、抜けた問いが {len(raw['missing'])} 件返った。使わない。"
         )
-    notes.append(f"評価役が見ていない仮決定: {len(unseen)} 件。")
+    notes.append(f"評価担当が見ていない仮決定: {len(unseen)} 件。")
     late = len(review.raised) + len(review.added)
     if late:
         notes.append(
-            f"上げた・足した項目 {late} 件は、評価役が見ていない札で出る。人間に見せる前に、"
-            "--no-search でもう 1 回だけ評価役に見せてよい。"
+            f"上げた・足した項目 {late} 件は、評価担当が見ていない札で出る。人間に見せる前に、"
+            "--no-search でもう 1 回だけ評価担当に見せてよい。"
         )
     return notes
 
 
 def _evaluator_compare(item: dict[str, Any], ev: dict[str, Any]) -> list[dict[str, Any]]:
-    """評価役の比較表を、下書きの選択肢の並びに戻す（第20.7節の 1）。"""
+    """評価担当の比較表を、下書きの選択肢の並びに戻す（第20.7節の 1）。"""
     order = [o["key"] for o in item["options"]]
     return [
         {
@@ -2516,11 +2519,11 @@ def merge(
 ) -> list[str]:
     """`--merge`: 下書きと評価を合わせてページのデータを書く（第6.2節・第20.7節・第21.3節）。
 
-    版 2 の下書きは v0.3.2 のまま（評価の答えの版 1。渡した項目を全部評価役の物にする）。
-    版 3 の下書きは評価の答えの版 2 を読み、割れた項目だけ評価役の比較表と理由にし、
-    割れない項目は書いた人の物と評価役の推す理由（eval_view）にする（第20.18節の 1〜8）。
+    版 2 の下書きは v0.3.2 のまま（評価の答えの版 1。渡した項目を全部評価担当の物にする）。
+    版 3 の下書きは評価の答えの版 2 を読み、割れた項目だけ評価担当の比較表と理由にし、
+    割れない項目は書いた人の物と評価担当の推す理由（eval_view）にする（第20.18節の 1〜8）。
     版 4 の下書きは評価の答えの版 3 を読み、個別に問う項目は版 3 と同じに合わせ、仮決定の
-    確かめと、上げ忘れ・足し忘れ・割れの直し忘れの止まりを足す（D66 第5.4節）。
+    検査と、上げ忘れ・足し忘れ・割れの直し忘れの止まりを足す（D66 第5.4節）。
     人間と司令塔に見せる知らせの並びを返す。止めるときは StageError（何も書かない）。
     """
     draft = _load_draft(draft_path)
@@ -2532,7 +2535,7 @@ def merge(
     sent_raw, load_error = _load(eval_dir / "sent" / "items.json")
     sent_items = sent_raw.get("items") if isinstance(sent_raw, dict) else None
     if load_error is not None or not isinstance(sent_items, list):
-        raise StageError(f"渡した材料の控え {eval_dir / 'sent' / 'items.json'} を読めない")
+        raise StageError(f"渡した材料の記録 {eval_dir / 'sent' / 'items.json'} を読めない")
     sent = {s["short"]: s for s in sent_items if isinstance(s, dict) and "short" in s}
     review = _review_v4(draft, sent, eval_dir) if v4 else None
     if review is not None:
@@ -2547,13 +2550,14 @@ def merge(
     )
     if changed:
         raise StageError(
-            "評価役に渡した材料と、今の下書きの項目が違う: "
+            "評価担当に渡した材料と、今の下書きの項目が違う: "
             + "・".join(changed)
-            + "。直した項目は、直した後の材料で評価役（と Codex）にもう一度渡す（D51 第20.7節の 7）"
+            + "。直した項目は、直した後の材料で評価担当（と Codex）にもう一度渡す"
+            "（D51 第20.7節の 7）"
         )
     raw, load_error = _load(eval_dir / "out" / "evaluation.json")
     if load_error is not None:
-        raise StageError(f"評価役の答え: {load_error}")
+        raise StageError(f"評価担当の答え: {load_error}")
     if review is not None:
         light_keys = {light["key"] for light in review.lights}
     elif v3:
@@ -2563,20 +2567,20 @@ def merge(
     expected = EVAL_V3 if v4 else EVAL_V2 if v3 else EVAL_V1
     errors = _check_evaluation(raw, sent, light_keys, expected)
     if errors:
-        raise StageError("評価役の答えの形が違う:\n" + "\n".join(f" - {e}" for e in errors))
+        raise StageError("評価担当の答えの形が違う:\n" + "\n".join(f" - {e}" for e in errors))
     assert isinstance(raw, dict)  # noqa: S101
     if review is not None:
         problems = _review_problems(draft, review, raw)
         if problems:
             raise StageError(
-                "評価役の答えと、直した下書きが合わない（D66 第5.4節）:\n"
+                "評価担当の答えと、直した下書きが合わない（D66 第5.4節）:\n"
                 + "\n".join(f" - {p}" for p in problems)
             )
     elif v3 and len(raised) != len(raw["light_raise"]):
         # 78 = A: 少なければ上げた項目を重い項目にしていない（誰も下げない決まり）、
-        # 多ければ評価役が上げていない項目に印を付けた（渡していない項目を通してしまう）。
+        # 多ければ評価担当が上げていない項目に印を付けた（渡していない項目を通してしまう）。
         raise StageError(
-            f"評価役が上げた軽い項目は {len(raw['light_raise'])} 件、下書きの上げた項目"
+            f"評価担当が上げた軽い項目は {len(raw['light_raise'])} 件、下書きの上げた項目"
             f"（unevaluated が raised）は {len(raised)} 件で、数が違う（D51 第21.3節の 3）"
         )
     evaluation = {e["short"]: e for e in raw["items"]}
@@ -2623,7 +2627,7 @@ def merge(
         item["writer_rec"] = writer_rec
         item["against"] = ev["against"]
         if not v3 or not same:
-            # 版 2 は全部の項目、版 3 は割れた項目だけ、評価役の比較表・理由・重い理由にする。
+            # 版 2 は全部の項目、版 3 は割れた項目だけ、評価担当の比較表・理由・重い理由にする。
             item["compare"] = _evaluator_compare(item, ev)
             item["reason"] = ev["reason"]
             if not v4:
@@ -2634,7 +2638,7 @@ def merge(
             if v3:
                 item["eval_view"] = ev["view"]
         if v3 and ev["findings"]:
-            # 評価役の指摘は一字も変えずに全部写す（仮置き 62・68・81・82 = A）。
+            # 評価担当の指摘は一字も変えずに全部写す（仮置き 62・68・81・82 = A）。
             item["eval_findings"] = list(ev["findings"])
         if short in critical:
             item["critical"] = True
@@ -2663,13 +2667,15 @@ def merge(
     if review is not None:
         notes = _merge_notes_v4(output, merged, review, raw, split_items)
     else:
-        notes = [f"{output} を書きました（評価役が推奨を決めた重い項目 {len(writer_items)} 件）。"]
+        notes = [
+            f"{output} を書きました（評価担当が推奨を決めた重い項目 {len(writer_items)} 件）。"
+        ]
         for entry in raw["light_raise"]:
-            notes.append(f"評価役が重い側へ上げた軽い項目: {entry['key']}（{entry['why']}）")
+            notes.append(f"評価担当が重い側へ上げた軽い項目: {entry['key']}（{entry['why']}）")
     if v3 and review is None:
         notes.append(
             f"上げた項目 {len(raised)} 件は、書いた人の推奨のまま"
-            "「評価役は上げた後の形を見ていない」の札で出る。"
+            "「評価担当は上げた後の形を見ていない」の札で出る。"
         )
         for question in raw["missing"]:
             notes.append(
@@ -2677,17 +2683,21 @@ def merge(
                 f"{question['title']}（{question['why']}）"
             )
     if v3 and finding_count:
-        notes.append(f"評価役の指摘 {finding_count} 件を、ページの「評価役の指摘」の行に写した。")
+        notes.append(
+            f"評価担当の指摘 {finding_count} 件を、ページの「評価担当の指摘」の行に写した。"
+        )
     elif finding_count:
-        notes.append(f"評価役の指摘 {finding_count} 件を読む（out/evaluation.json の findings）。")
+        notes.append(
+            f"評価担当の指摘 {finding_count} 件を読む（out/evaluation.json の findings）。"
+        )
     notes.append(
-        f"評価役が開いたファイル {len(raw['opened'])} 件を見て、読まない場所が無いか確かめる。"
+        f"評価担当が開いたファイル {len(raw['opened'])} 件を見て、読まない場所が無いか確かめる。"
     )
     return notes
 
 
 # Codex に送ってはいけない物の機械の手がかり（第20.8節の表）。成績の数値と 2024 年以降の値は
-# 道具では見分けられないので、司令塔が目で確かめる。
+# ツールでは見分けられないので、司令塔が目で確かめる。
 SCAN_MARKERS: Final = (
     ("/Users/", re.compile(r"/Users/")),
     ("~/", re.compile(r"~/")),
@@ -2776,7 +2786,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     mode.add_argument(
         "--blind",
         action="store_true",
-        help="評価役に渡す物を書く（<下書き.json> <評価のフォルダ>）",
+        help="評価担当に渡す物を書く（<下書き.json> <評価のフォルダ>）",
     )
     mode.add_argument(
         "--merge",
@@ -2792,7 +2802,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         type=Path,
         action="append",
         default=[],
-        help="--blind: 評価のフォルダに写す人間の答えの控え（何度でも書ける）",
+        help="--blind: 評価のフォルダに写す人間の答えの記録（何度でも書ける）",
     )
     search = parser.add_mutually_exclusive_group()
     search.add_argument(
@@ -2800,7 +2810,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         dest="search",
         action="store_const",
         const=True,
-        help="--blind（版 4）: 抜けた問いも探してもらう。1 つの置き場で 1 回まで",
+        help="--blind（版 4）: 抜けた問いも探してもらう。1 つの保存先で 1 回まで",
     )
     search.add_argument(
         "--no-search",

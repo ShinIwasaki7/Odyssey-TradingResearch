@@ -1,14 +1,15 @@
-"""検査 2（枝の名前と種類）・3（許されたパスだけ）・7（題と本文の型）・8（自動 merge の守り）。
+"""検査 2（ブランチの名前と種類）・3（許されたパスだけ）・7（題と本文の型）・8（自動 merge の
+守り）。
 
-D25 §6.2 の表（定型 PR の種類・枝・足す・変えるファイル・本文の型）と §6.3 の 2・3・7・8。
-枝が `runner/` で始まる PR を定型 PR として扱う。枝の形・題の形・本文の行の形は本 PR の仮置き
-（D25 §6.2 の字句を機械で読める形にしたもの）。
+D25 §6.2 の表（定型 PR の種類・ブランチ・足す・変えるファイル・本文の型）と §6.3 の 2・3・7・8。
+ブランチが `runner/` で始まる PR を定型 PR として扱う。ブランチの形・題の形・本文の行の形は本 PR の
+仮置き（D25 §6.2 の字句を機械で読める形にしたもの）。
 
 比較の基準（D45 §5.2、実装 A-2 の通知 A2-N2）の定型 PR を 2 つ足した: 基準の実験の事前登録
-（枝 `runner/baseline-<基準の実験>`、題 `[runner] 事前登録 <基準の実験> v1`。実験設定と注記
-`research/baselines/<基準の実験>/prereg.yaml` だけ）と、基準の実験の実行記録（枝 `runner/exec`、
-題 `[runner] 実行記録 <基準の実験> v1`。台帳の追記と `research/baselines/<基準の実験>/run.yaml`
-だけ）。
+（ブランチ `runner/baseline-<基準の実験>`、題 `[runner] 事前登録 <基準の実験> v1`。実験設定と注記
+`research/baselines/<基準の実験>/prereg.yaml` だけ）と、基準の実験の実行記録（ブランチ
+`runner/exec`、題 `[runner] 実行記録 <基準の実験> v1`。台帳の追記と
+`research/baselines/<基準の実験>/run.yaml` だけ）。
 基準の実験の識別子は `baseline_` で始まる（カードの識別子の形とは重ならない）。
 """
 
@@ -45,7 +46,7 @@ from tools.ops.runner_ci.records import (
 
 RUNNER_PREFIX: Final = "runner/"
 CANDIDATE_FIXES: Final = "research/candidate_fixes/"
-#: この段の設定と道具（定型 PR に入れない。入れると検査を自分で書き換えられる）。
+#: この段の設定とツール（定型 PR に入れない。入れると検査を自分で書き換えられる）。
 CI_GUARD: Final = (".github/", "tools/ops/runner_ci/")
 LEDGER_PATHS: Final = (
     "research/trial_ledger.jsonl",
@@ -65,7 +66,7 @@ class Kind(Enum):
 
 
 class Form(Enum):
-    """枝の形（D25 §6.2 の「枝」の列）。"""
+    """ブランチの形（D25 §6.2 の「枝」の列）。"""
 
     PREREG = "runner/prereg-<カード>-v<版>"
     CARDS = "runner/cards-<時刻>"
@@ -112,7 +113,7 @@ _BASELINE_TITLE: Final = re.compile(
 
 @dataclass(frozen=True, slots=True)
 class Routine:
-    """読めた定型 PR（枝と題が整合したもの）。"""
+    """読めた定型 PR（ブランチと題が整合したもの）。"""
 
     form: Form
     kind: Kind
@@ -124,7 +125,7 @@ class Routine:
 
 
 def parse_routine(pr: PullRequest) -> Routine | list[str] | None:
-    """枝と題を読む。定型でなければ `None`、定型の枝だが読めなければ理由の並び。"""
+    """ブランチと題を読む。定型でなければ `None`、定型のブランチだが読めなければ理由の並び。"""
     if not pr.branch.startswith(RUNNER_PREFIX):
         return None
     found = next(
@@ -136,18 +137,21 @@ def parse_routine(pr: PullRequest) -> Routine | list[str] | None:
         None,
     )
     if found is None:
-        return [f"枝 {pr.branch} は `runner/` で始まるが、定型 PR の枝の形（D25 §6.2）でない"]
+        return [
+            f"ブランチ {pr.branch} は `runner/` で始まるが、"
+            "定型 PR のブランチの形（D25 §6.2）でない"
+        ]
     form, branch = found
     baseline = _BASELINE_TITLE.fullmatch(pr.title)
     if form is Form.BASELINE:
         if baseline is None or baseline["kind"] != Kind.PREREG.value:
             return [f"題が `[runner] 事前登録 {branch['baseline']} v1` でない"]
         if baseline["baseline"] != branch["baseline"]:
-            return ["題の基準の実験が枝のものと違う"]
+            return ["題の基準の実験がブランチのものと違う"]
         return Routine(form, Kind.PREREG, None, 1, baseline=baseline["baseline"])
     if form is Form.EXEC and baseline is not None:
         if baseline["kind"] != Kind.EXEC.value:
-            return ["題の種類が枝の種類「実行記録」と違う"]
+            return ["題の種類がブランチの種類「実行記録」と違う"]
         return Routine(form, Kind.EXEC, None, 1, baseline=baseline["baseline"])
     if form is Form.CARDS:
         title = _CARDS_TITLE.fullmatch(pr.title)
@@ -160,13 +164,13 @@ def parse_routine(pr: PullRequest) -> Routine | list[str] | None:
     kind, card, version = Kind(matched["kind"]), matched["card"], int(matched["version"])
     problems: list[str] = []
     if kind is not _KIND_OF[form]:
-        problems.append(f"題の種類「{kind.value}」が枝の種類「{_KIND_OF[form].value}」と違う")
+        problems.append(f"題の種類「{kind.value}」がブランチの種類「{_KIND_OF[form].value}」と違う")
     if form in {Form.PREREG, Form.REPORT} and card != branch["card"]:
-        problems.append("題のカードの識別子が枝のものと違う")
+        problems.append("題のカードの識別子がブランチのものと違う")
     if form is Form.PREREG and version != int(branch["version"]):
-        problems.append("題の版が枝の版と違う")
+        problems.append("題の版がブランチの版と違う")
     if form is not Form.REPORT and version == 0:
-        problems.append("版 0 は一巡の報告（版を走らせずに終えたカード）だけ")
+        problems.append("版 0 は一巡の報告（版を実行せずに終えたカード）だけ")
     if problems:
         return problems
     experiment = branch["experiment"] if form is Form.FINAL else None
@@ -175,7 +179,7 @@ def parse_routine(pr: PullRequest) -> Routine | list[str] | None:
 
 # --- 検査 2 ----------------------------------------------------------------------
 
-BRANCH_NAME: Final = "枝の名前と種類（runner/ の枝は定型 PR）"
+BRANCH_NAME: Final = "ブランチの名前と種類（runner/ のブランチは定型 PR）"
 
 
 def check_branch(pr: PullRequest, routine: Routine | list[str] | None) -> CheckResult:
@@ -190,12 +194,12 @@ def check_branch(pr: PullRequest, routine: Routine | list[str] | None) -> CheckR
 
 # --- 検査 3 ----------------------------------------------------------------------
 
-PATHS_NAME: Final = "許されたパスだけ（D25 §6.2 の表とカードの置き場の規則）"
+PATHS_NAME: Final = "許されたパスだけ（D25 §6.2 の表とカードの保存先の規則）"
 
 
 @dataclass(frozen=True, slots=True)
 class CardMove:
-    """カードの置き場の移動（同じ名前のファイルの、削除と、中身が同じ追加の組）。"""
+    """カードの保存先の移動（同じ名前のファイルの、削除と、中身が同じ追加の組）。"""
 
     card: str
     source: str
@@ -281,7 +285,7 @@ def _baseline_paths(given: CheckInput, routine: Routine) -> list[str]:
                 f"{path}: 候補の固定の記録は定型 PR に入れない（人間が merge する関所 1）"
             )
         elif path.startswith(CI_GUARD):
-            problems.append(f"{path}: CI の設定と CI の道具は定型 PR に入れない")
+            problems.append(f"{path}: CI の設定と CI のツールは定型 PR に入れない")
         elif path not in allowed:
             problems.append(f"{path}: この種類の定型 PR（比較の基準）に許されたパスでない")
         elif change.status is ChangeStatus.DELETED:
@@ -346,7 +350,7 @@ def _routine_paths(given: CheckInput, routine: Routine) -> list[str]:
             required.append(f"{loops}change_v{version}.yaml")
         experiment = _experiment_id(given, card)
         if experiment is not None:
-            # 実験設定の置き場は版 1 が `<実験>.yaml`、改善の版 n が `<実験>_v<n>.yaml`（順 11 の
+            # 実験設定の保存先は版 1 が `<実験>.yaml`、改善の版 n が `<実験>_v<n>.yaml`（順 11 の
             # PR 7 の `generate.experiment_path`。PR 8a で合わせた）。
             suffix = "" if version == 1 else f"_v{version}"
             allowed.add(f"configs/experiments/{experiment}{suffix}.yaml")
@@ -373,7 +377,7 @@ def _routine_paths(given: CheckInput, routine: Routine) -> list[str]:
                 f"{path}: 候補の固定の記録は定型 PR に入れない（人間が merge する関所 1）"
             )
         elif path.startswith(CI_GUARD):
-            problems.append(f"{path}: CI の設定と CI の道具は定型 PR に入れない")
+            problems.append(f"{path}: CI の設定と CI のツールは定型 PR に入れない")
         elif path not in allowed:
             problems.append(f"{path}: この種類の定型 PR に許されたパスでない")
         elif change.status is ChangeStatus.DELETED and path not in sources:
@@ -388,7 +392,9 @@ def _routine_paths(given: CheckInput, routine: Routine) -> list[str]:
 
 def check_paths(given: CheckInput, routine: Routine | list[str] | None) -> CheckResult:
     if isinstance(routine, list):
-        return result(3, PATHS_NAME, ["定型 PR の枝・題が読めないので、許されたパスを決められない"])
+        return result(
+            3, PATHS_NAME, ["定型 PR のブランチ・題が読めないので、許されたパスを決められない"]
+        )
     if routine is None:
         return result(3, PATHS_NAME, _non_routine_paths(given), ("定型でない PR のカードの規則",))
     return result(3, PATHS_NAME, _routine_paths(given, routine))
@@ -496,7 +502,7 @@ def _experiment_value(given: CheckInput, routine: Routine, value: str) -> list[s
     if _EXPERIMENT.fullmatch(value) is None:
         return ["本文の「実験」が実験の識別子の形でない"]
     if routine.form is Form.FINAL and value != routine.final_experiment:
-        return ["本文の「実験」が枝の実験と違う"]
+        return ["本文の「実験」がブランチの実験と違う"]
     if routine.baseline is not None:
         # 基準の実験は、識別子そのものが実験の識別子（通知 A2-N1）。
         return [] if value == routine.baseline else ["本文の「実験」が題の基準の実験と違う"]

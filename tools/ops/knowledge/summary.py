@@ -1,19 +1,19 @@
 """外部知識の要約の書式と量の検査（D47 §4.1・§4.2・§4.4・§4.5、実装 PR 2）。
 
-置き場は版管理の中の `research/knowledge/`（決定 D47-P7）。1 本 1 ファイルで、名前は
-`<識別子>.md`（識別子は `k-` で始まる）。置き場には要約のほかに `README.md`（置き場の説明と書式の
-型紙）と `.gitkeep` だけを置ける。元の資料のファイル（本の写し・保存したページ）は置かない。
+保存先は版管理の中の `research/knowledge/`（決定 D47-P7）。1 本 1 ファイルで、名前は
+`<識別子>.md`（識別子は `k-` で始まる）。保存先には要約のほかに `README.md`（保存先の説明と書式の
+テンプレート）と `.gitkeep` だけを置ける。元の資料のファイル（本の写し・保存したページ）は置かない。
 
 1 本のファイルは、`---` の行で囲んだ前付け（YAML）と、本文の 3 つの節（`## 要点`・`## 仕組み`・
 `## 当てはまらない条件`。この順）からなる。前付けの項目（D47 §4.1 の表。字句は本 PR の仮置き）:
 
 - `id`: 識別子（ファイル名と同じ）。`title`: 題。
 - `source`: 出典。`author`（著者）・`title`（資料の題）・`publisher`（出版元か掲載先）・
-  `year`（発行年。整数）・`section`（章や節）・任意の `url`（文字として書く。道具はつながない）。
+  `year`（発行年。整数）・`section`（章や節）・任意の `url`（文字として書く。ツールはつながない）。
 - `acquisition`: 入手の仕方。`OWN_BOOK`（人間が持っている本）・`SAVED_FILE`（人間がブラウザで
   保存したファイル）・`HUMAN_EXCERPT`（人間が書き写した抜粋）。
-- `terms_check`: 利用条件の確かめ。`status`（`CONFIRMED` 人間が確かめた／`UNCONFIRMED` 未確認）と
-  `note`（何を確かめたか）。
+- `terms_check`: 利用条件を確かめたか。`status`（`CONFIRMED` 人間が確かめた／`UNCONFIRMED` 未確認）
+  と `note`（何を確かめたか）。
 - `idea_kinds`: 対応する種類（カードの種類の札の語彙の 1 つ以上。D47 §5.1）。
 - `buildable`: 今の部品で書けるか。`status`（`YES` 書ける・`NO` 書けない）と、`NO` なら `missing`
   （足りない部品を普通のトレードの言葉で）。一部だけ書ける資料は `NO` と足りない部品の文で表す
@@ -65,18 +65,20 @@ __all__ = [
     "later_year_words",
 ]
 
-#: 要約集の置き場（版管理の中。決定 D47-P7）。
+#: 要約集の保存先（版管理の中。決定 D47-P7）。
 KNOWLEDGE_DIR: Final = "research/knowledge"
 #: 要約の識別子（`k-` と英小文字・数字・`-` の 3〜40 字。本 PR の仮置き）。
 SUMMARY_ID: Final = re.compile(r"k-[a-z0-9][a-z0-9-]{2,39}")
-#: 版管理の中の要約のパス（実行器が発想役の束に写すのはこの形のファイルだけ）。
+#: 版管理の中の要約のパス（Voyager Research Engine が発想役のエージェント入力用ディレクトリに
+#: 写すのはこの形のファイルだけ）。
 SUMMARY_PATH: Final = re.compile(rf"{KNOWLEDGE_DIR}/(?P<id>{SUMMARY_ID.pattern})\.md")
-#: 置き場に置いてよい、要約でないファイル（置き場の説明と書式の型紙・空の印）。束には写さない。
+#: 保存先に置いてよい、要約でないファイル（保存先の説明と書式のテンプレート・空の印）。
+#: エージェント入力用ディレクトリには写さない。
 PLACE_FILES: Final = frozenset({"README.md", ".gitkeep"})
 
 #: 発行年の上限（決定 D47-4: 発行が 2023 年以前の資料だけ）。
 LATEST_YEAR: Final = 2023
-#: 発行年の下限（形の確かめ。年でない数を弾くための値で、資料の古さの基準ではない）。
+#: 発行年の下限（形の検査。年でない数を弾くための値で、資料の古さの基準ではない）。
 EARLIEST_YEAR: Final = 1800
 #: 量の上限（決定 D47-P8。発想役が一度に読む量を抑える出発点の値で、根拠から導いた値ではない）。
 MAX_CHARS: Final = 2000
@@ -89,7 +91,7 @@ ACQUISITIONS: Final[Mapping[str, str]] = {
     "SAVED_FILE": "人間がブラウザで保存したファイル",
     "HUMAN_EXCERPT": "人間が書き写した抜粋",
 }
-#: 利用条件の確かめ（D47 §4.1）。`UNCONFIRMED` は書けるが、検査で不合格（承認しない）。
+#: 利用条件を確かめたか（D47 §4.1）。`UNCONFIRMED` は書けるが、検査で不合格（承認しない）。
 TERMS: Final[Mapping[str, str]] = {
     "CONFIRMED": "人間が確かめた",
     "UNCONFIRMED": "未確認",
@@ -312,9 +314,13 @@ def check_summary(name: str, text: str) -> list[str]:
         return [f"ファイル名が `k-<英小文字・数字・->.md` の形でない（{name!r}）"]
     problems: list[str] = []
     if "sealed" in name:
-        # 実行器の束の守りは名前に `sealed` を含むものを封印データとして止める（D25 §5.2）。
-        # その名前の要約が main に入ると発想役の束を作れなくなるので、先に落とす。
-        problems.append("ファイル名に `sealed` を含む（束の守りが封印データの名前として止める）")
+        # Voyager Research Engine のエージェント入力用ディレクトリの守りは名前に `sealed` を
+        # 含むものを封印データとして止める（D25 §5.2）。その名前の要約が main に入ると発想役の
+        # エージェント入力用ディレクトリを作れなくなるので、先に落とす。
+        problems.append(
+            "ファイル名に `sealed` を含む（エージェント入力用ディレクトリの守りが封印データの"
+            "名前として止める）"
+        )
     # 手で保存したファイルの改行（CRLF・CR）と先頭の BOM は、区切りと見出しの判定の前にそろえる
     # （Codex 3 巡目）。字数はファイルのまま数える（発想役が読むバイト列の量のため）。
     normalized = text.removeprefix("﻿").replace("\r\n", "\n").replace("\r", "\n")
@@ -336,7 +342,7 @@ def check_summary(name: str, text: str) -> list[str]:
 
 @dataclass(frozen=True, slots=True)
 class PlaceResult:
-    """置き場の検査の結果。`problems` はファイルごと、`overall` は置き場の全体の食い違い。"""
+    """保存先の検査の結果。`problems` はファイルごと、`overall` は保存先の全体の食い違い。"""
 
     summaries: int
     total_chars: int
@@ -349,19 +355,19 @@ class PlaceResult:
 
 
 def check_place(directory: Path) -> PlaceResult:
-    """置き場のディレクトリ（`research/knowledge/`）の全部を検査する。無ければ 0 本で合格。"""
+    """保存先のディレクトリ（`research/knowledge/`）の全部を検査する。無ければ 0 本で合格。"""
     problems: dict[str, tuple[str, ...]] = {}
     overall: list[str] = []
     summaries = 0
     total = 0
     if directory.is_symlink() or (directory.exists() and not directory.is_dir()):
-        return PlaceResult(0, 0, {}, ("置き場がディレクトリでない",))
+        return PlaceResult(0, 0, {}, ("保存先がディレクトリでない",))
     if not directory.exists():
         return PlaceResult(0, 0, {}, ())
     for path in sorted(directory.iterdir(), key=lambda item: item.name):
         name = path.name
         if path.is_symlink() or not path.is_file():
-            problems[name] = ("置き場にファイルでないもの（ディレクトリ・リンク）がある",)
+            problems[name] = ("保存先にファイルでないもの（ディレクトリ・リンク）がある",)
             continue
         if name in PLACE_FILES:
             continue

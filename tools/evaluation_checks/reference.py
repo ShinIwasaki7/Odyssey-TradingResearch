@@ -1,4 +1,4 @@
-"""前の実行との照合（D31-8 = (a)。格子の一部だけを走らせたとき、前の実行にもある組が同じ結果に
+"""前の実行との照合（D31-8 = (a)。格子の一部だけを実行したとき、前の実行にもある組が同じ結果に
 なるかを確かめる。すべて人工の値）。
 
 照合は組ごとの判定の列のハッシュ（D31 §6.1）で行う。次の 2 つがそろうときだけ比べる:
@@ -9,7 +9,7 @@
 どちらかが違う組は「比べられない」とし、一致とも不一致とも書かない。前の実行に無い組（足した組）は
 照合の一覧に入れない。
 
-前の実行の置き場として読むのは `summary.json` と `config.yaml` の 2 つだけで、`runs/`・
+前の実行の保存先として読むのは `summary.json` と `config.yaml` の 2 つだけで、`runs/`・
 `research/`・`data/` の下は読まない（本物の成績を読まない守り。D31 §6.2）。
 """
 
@@ -38,7 +38,8 @@ __all__ = [
     "load_reference",
 ]
 
-#: 前の実行として読まない置き場（リポジトリの根からの相対。本物の成果物・台帳・データ）。
+#: 前の実行として読まない保存先（リポジトリのルートディレクトリからの相対。本物の
+#: 成果物・台帳・データ）。
 FORBIDDEN_REFERENCE_ROOTS: Final = (Path("runs"), Path("research"), Path("data"))
 
 #: 照合の状態。
@@ -51,12 +52,12 @@ _RUN_KEYS: Final = ("base_seed", "replicates_per_scenario", "policy")
 
 
 class ReferenceLocationError(ValueError):
-    """前の実行の置き場が本物の成果物・台帳・データの置き場の下にある。"""
+    """前の実行の保存先が本物の成果物・台帳・データの保存先の下にある。"""
 
 
 @dataclass(frozen=True, slots=True)
 class ReferenceRun:
-    """読んだ前の実行（置き場・設定・要約）。"""
+    """読んだ前の実行（保存先・設定・要約）。"""
 
     path: Path
     config: Mapping[str, Any]
@@ -76,7 +77,7 @@ def load_reference(path: Path, repo_root: Path) -> ReferenceRun:
     for forbidden in FORBIDDEN_REFERENCE_ROOTS:
         if _is_within(resolved, (root / forbidden).resolve()):
             raise ReferenceLocationError(
-                f"前の実行の置き場 {resolved} は {forbidden.as_posix()}/ の下にある。"
+                f"前の実行の保存先 {resolved} は {forbidden.as_posix()}/ の下にある。"
                 "見分ける力の検査の照合は本物の成果物・台帳・データを読まない（D31 §6.2）"
             )
     config = _mapping(

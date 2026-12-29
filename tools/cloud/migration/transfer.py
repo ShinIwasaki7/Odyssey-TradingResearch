@@ -5,9 +5,9 @@
 
 上げ込み（`upload`）:
 
-0. 置き場を呼ぶ前に、一覧の置き先を振り分けの規則で判定し直し（D37 §6.4 の A）、まとまりの手元の
+0. 保存先を呼ぶ前に、一覧の置き先を振り分けの規則で判定し直し（D37 §6.4 の A）、まとまりの手元の
    ファイルの集まりが一覧と同じかを確かめる（7・B）。違えば何も上げずに止まる。
-1. 一覧の物の名前の接頭辞ごとに、研究の置き場の一覧を読む（在る物を知る）。
+1. 一覧の物の名前の接頭辞ごとに、研究の保存先の一覧を読む（在る物を知る）。
 2. 一覧そのものを `migration/<日時>/inventory.json` に置く（既に同じ物があれば飛ばす。違う物が
    あれば止まる）。
 3. 一覧の順に、ファイルを「無ければ作る」で上げる。**上げる直前に、その行の置き先を振り分けの規則で
@@ -18,7 +18,7 @@
 4. 手元のファイルが一覧を作った後に変わっていたら上げない（`changed`。一覧を作り直す）。
 5. まとまり（`runs/<run_id>/`・snapshot・スワップの版）の中で上げられなかった物があれば、その
    まとまりの完成の印（`manifest.json`・`evaluation.json`）を上げない（`held`）。
-6. 置き場に届かない失敗は、そこで止まる（同じ一覧で走らせ直すと、上げ済みの物は飛ばして続きから）。
+6. 保存先に届かない失敗は、そこで止まる（同じ一覧で実行し直すと、上げ済みの物は飛ばして続きから）。
 
 照合（`verify`）: 一覧の各行について、物が在ること・大きさ・付記の SHA-256・**読み直して数えた
 SHA-256** が一覧と同じかを確かめる。読み直したバイト列は数えるだけで、手元に書かない。全部の行が
@@ -149,10 +149,10 @@ def upload(
     out: TextIO,
     clock: Clock = time.monotonic,
 ) -> UploadResult:
-    """一覧の順に上げる。何も消さない。置き場に届かなければ `StoreError` で止まる。
+    """一覧の順に上げる。何も消さない。保存先に届かなければ `StoreError` で止まる。
 
     置き先が振り分けの規則と食い違えば `RouteMismatch`、まとまりの手元が一覧と違えば
-    `InventoryError` で止まる（置き場を呼ぶ前と、各行を上げる直前に確かめる）。
+    `InventoryError` で止まる（保存先を呼ぶ前と、各行を上げる直前に確かめる）。
     """
     check_routes(inventory, facts)
     check_local(inventory, root)
@@ -246,7 +246,7 @@ class VerifyResult:
 
     statuses: dict[str, str] = field(default_factory=dict)
     deletable: list[str] = field(default_factory=list)
-    #: 置き場とは合ったが、手元のファイルがいま一覧と違う（無い・リンク・大きさか SHA-256 が違う）。
+    #: 保存先とは合ったが、手元のファイルがいま一覧と違う（無い・リンク・大きさか SHA-256 が違う）。
     local_changed: list[str] = field(default_factory=list)
 
     def counts(self) -> dict[str, int]:
@@ -260,11 +260,11 @@ class VerifyResult:
 
 
 def verify(inventory: Inventory, root: Path, store: MigrationStore, *, out: TextIO) -> VerifyResult:
-    """一覧の各行を研究の置き場と照らす。何も書かない・消さない。
+    """一覧の各行を研究の保存先と照らす。何も書かない・消さない。
 
-    消してよい一覧には、置き場の全部の行が `ok` で、手元に残すものでなく、**手元のファイルが
+    消してよい一覧には、保存先の全部の行が `ok` で、手元に残すものでなく、**手元のファイルが
     いまも一覧と同じ**（大きさと SHA-256 を数え直す）ものだけを入れる。一覧を作った後に手元が
-    変わったファイルを消すと、置き場に無い新しい中身を失うため。
+    変わったファイルを消すと、保存先に無い新しい中身を失うため。
     """
     check_names(inventory, root)
     result = VerifyResult()
@@ -422,5 +422,5 @@ def speedtest(
     )
     seconds = clock() - started
     if not created:
-        raise StoreError(f"{key} が既にある（時刻を変えて走らせ直す）")
+        raise StoreError(f"{key} が既にある（時刻を変えて実行し直す）")
     return SpeedResult(key=key, size=size, seconds=seconds)

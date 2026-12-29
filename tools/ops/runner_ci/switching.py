@@ -82,4 +82,4 @@ def check_switching(given: CheckInput) -> CheckResult:
                 "失敗として閉じ、その台帳の行を main に入れれば進める"
             ],
         )
-    return result(9, NAME, [], ["該当なし（merge の直前に、この検査を走らせ直す）"])
+    return result(9, NAME, [], ["該当なし（merge の直前に、この検査を実行し直す）"])

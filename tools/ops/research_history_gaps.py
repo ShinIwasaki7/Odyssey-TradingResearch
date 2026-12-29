@@ -293,7 +293,7 @@ class RawSourceMismatch(RuntimeError):
 
 #: manifest の ``sources`` の ``path`` が原データの基点からの相対になる接頭辞（D03 §3.7）。
 RAW_ROOT_PREFIX = "data/raw/market/"
-#: 補充した足のファイルの置き場（D03 §14.11）。時刻ラベルの補正はここのファイルに当てない。
+#: 補充した足のファイルの保存先（D03 §14.11）。時刻ラベルの補正はここのファイルに当てない。
 REFILL_ROOT_PREFIX = "data/raw/market/refill/"
 
 
@@ -362,7 +362,7 @@ def load_raw_timestamps(
 
     ファイルの sha256 と行数（見出しを除く）が manifest の記録と一致しなければ
     ``RawSourceMismatch`` を送出する。同じ系列の記録が複数（原ファイルと補充した足のファイル）
-    あれば、すべてを検査して合わせる。``correction`` があれば原ファイル（補充分の置き場の外）の
+    あれば、すべてを検査して合わせる。``correction`` があれば原ファイル（補充分の保存先の外）の
     対象の系列の行に補正を当て、当てた本数が manifest の記録と一致しなければ
     ``RawSourceMismatch`` を送出する（D03 §4 の v1.19）。
     """
@@ -592,7 +592,7 @@ def main(argv: list[str] | None = None) -> int:
         type=Path,
         default=Path("data/raw/market"),
         help=(
-            "原 CSV の置き場。ディレクトリが無ければ原データでの確認列を空にする。"
+            "原 CSV の保存先。ディレクトリが無ければ原データでの確認列を空にする。"
             "あれば 20 ファイルすべてが manifest の sources と一致することを要求する"
         ),
     )

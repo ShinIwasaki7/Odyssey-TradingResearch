@@ -1,10 +1,10 @@
 """研究ポリシー第 4 版の事前確認: 換算の古さとずれの集計（D18 §4.2、決定 37 の作業）。
 
-換算が要る通貨（GBPUSD・AUDUSD・USDCHF。道具の照合用に EURUSD）× 承認済みの 2 組について、
+換算が要る通貨（GBPUSD・AUDUSD・USDCHF。ツールの照合用に EURUSD）× 承認済みの 2 組について、
 建玉を持っていれば換算の上限（30 分。D06 v1.23 §19.5）で run が止まりうる時点が研究期間に
-あるかを、**戦略を走らせず、価格を読まずに**数える。
+あるかを、**戦略を実行せず、価格を読まずに**数える。
 
-**数え方は本番の実装を呼ぶ**（D18 の仮置き 9。計算を道具の側で別に書かない）:
+**数え方は本番の実装を呼ぶ**（D18 の仮置き 9。計算をツールの側で別に書かない）:
 
 - 脚の経路: `backtest.portfolio.conversion.resolve_route`（D06 §19.3）。
 - 脚の観測（終わりが処理点以下の最後の記録のある 1 分足）: `last_minute_index`（換算の脚の供給
@@ -18,7 +18,7 @@
   `mid_bar_resumption_minutes`）、判断時点の列挙（エンジンの `decision_times`）。建玉の有無に
   よらず数える（建玉の無いときに再開の分だけの判断時点を飛ばす規則は当てない。上限側の数）。
 - 処理点の集合 (2)（参考の上限側の集合）: 取引カレンダーの営業時間の中のすべての分の境目
-  （セッションの始まりと終わりを含む）と run の終わり。(1) を見落としなく覆う（道具が確かめる）。
+  （セッションの始まりと終わりを含む）と run の終わり。(1) を見落としなく覆う（ツールが確かめる）。
 
 **読むのは時刻の列だけ**: 承認済みの snapshot の研究履歴の partition（`RESEARCH_HISTORY`）から、
 執行の snapshot の 15 分足・1 時間足・4 時間足・日足の `bar_start`・`bar_end`・
@@ -28,7 +28,7 @@
 ファイルを開く前に止める（`ScanRefused`。RP4-17）。出すのは件数・時刻・長さ（分）・ハッシュ・
 処理時間だけで、価格・率は出さない。
 
-使い方（リポジトリの根で）::
+使い方（リポジトリのルートディレクトリで）::
 
     uv run --frozen python -m tools.survey.conversion_staleness_scan \\
         --snapshots <本体>/data/snapshots \\
@@ -104,7 +104,7 @@ _RESEARCH_UNTIL: Final = SEALED_RESEARCH_UNTIL
 _MINUTE_TIMEFRAME: Final = "1m"
 
 #: 第 4 版の basis（`configs/policies/research/research_policy_v4.yaml`）の snapshot の組。
-#: 道具の照合用の EURUSD を先に置く。
+#: ツールの照合用の EURUSD を先に置く。
 PAIRS: Final[Mapping[str, Mapping[str, str]]] = {
     "EURUSD": {
         "standard": "4e6eb8d40df023685b6b0739bd202d132c97997de68e8d55f0b4114c89bb917b",
@@ -130,9 +130,9 @@ CONVERSION: Final[Mapping[str, str]] = {
 CALENDAR_FILE: Final = Path("configs/calendars/fx_ny17_oanda_v1.yaml")
 TIMEFRAMES_FILE: Final = Path("configs/calendars/timeframes_v2.yaml")
 
-#: 道具の照合の基準（D18 §4.2）: EURUSD の機構確認の記録 `docs/data/step7_mechanism_check/README.md`
-#: 第 8.7 節の「新しい測り方で止まりうる時間帯の目安」（両方の組とも 3 区間、17〜19 分）と、第 9 節
-#: の「上限 30 分では 0」。
+#: ツールの照合の基準（D18 §4.2）: EURUSD の機構確認の記録
+#: `docs/data/step7_mechanism_check/README.md` 第 8.7 節の「新しい測り方で止まりうる時間帯の目安」
+#: （両方の組とも 3 区間、17〜19 分）と、第 9 節の「上限 30 分では 0」。
 CROSSCHECK_DATES: Final = ("2020-10-25", "2021-07-18", "2021-09-26")
 CROSSCHECK_MINUTES: Final = (17, 19)
 
@@ -592,7 +592,7 @@ def _git_commit(repo_root: Path) -> str:
 
 
 def _git_dirty(repo_root: Path) -> bool:
-    """コード・道具・設定に未コミットの変更があるか（記録の出どころを確かめるため）。"""
+    """コード・ツール・設定に未コミットの変更があるか（記録の出どころを確かめるため）。"""
     completed = subprocess.run(  # noqa: S603 - 固定の引数
         ["git", "-C", str(repo_root), "status", "--porcelain", "--", "src", "tools", "configs"],  # noqa: S607
         check=True,
@@ -605,7 +605,9 @@ def _git_dirty(repo_root: Path) -> bool:
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=(__doc__ or "").split("\n", 1)[0])
     parser.add_argument("--snapshots", required=True, help="snapshot の基点（data/snapshots）")
-    parser.add_argument("--repo-root", default=".", help="リポジトリの根（設定ファイルを読む）")
+    parser.add_argument(
+        "--repo-root", default=".", help="リポジトリのルートディレクトリ（設定ファイルを読む）"
+    )
     parser.add_argument("--out", required=True, help="scan.json の出力先")
     parser.add_argument("--workers", type=int, default=4, help="並べるプロセスの数")
     parser.add_argument("--pairs", nargs="*", default=list(PAIRS), help="対象の通貨ペア")

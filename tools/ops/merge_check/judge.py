@@ -1,4 +1,4 @@
-"""条件 1〜7 の合否（方針 §7.1）と、確かめの結果の表（方針 §4.6.3）のどの行に当たるか。
+"""条件 1〜7 の合否（方針 §7.1）と、検査の結果の表（方針 §4.6.3）のどの行に当たるか。
 
 読めない物は `Unreadable` のまま呼び手に渡す（合格にも不合格にもしない）。推測で補わない。
 """
@@ -49,9 +49,9 @@ __all__ = [
 LIFETIME: Final = timedelta(hours=24)
 #: 手元の時計と GitHub の時計のずれとして許す長さ。
 _CLOCK_SLACK: Final = timedelta(minutes=5)
-#: この道具を当てない PR の枝（D54 第1節・第3.3節）。
+#: このツールを当てない PR のブランチ（D54 第1節・第3.3節）。
 _OUTSIDE: Final = {
-    "runner/": "研究の実行器が作る定型 PR",
+    "runner/": "Voyager Research Engine が作る定型 PR",
     "candidate-fix/": "候補の固定の記録の PR",
 }
 #: 予約の対象にしない PR が変えるパス（D54-8）。
@@ -66,7 +66,7 @@ _RANGE_LINE: Final = re.compile(r"^\S+ テストの範囲: (全部の実行|絞�
 
 
 class Scene(Enum):
-    """道具を当てる場面（方針 §7.1）。"""
+    """ツールを当てる場面（方針 §7.1）。"""
 
     RESERVATION = "reservation"
     ORDINARY = "ordinary"
@@ -83,14 +83,14 @@ class MainRule:
 
 
 class Row(Enum):
-    """確かめの結果。並びは、2 つ以上に当たるときに先に取る順。
+    """検査の結果。並びは、2 つ以上に当たるときに先に取る順。
 
     `CI_FAILED` から `OTHER` までは方針 §4.6.3 の表の行。その前の 3 つは、表を当てる状態（予約の印が
     ある状態12）に居ないと分かったとき（当てない PR、仮置きの一覧が変わった契機H2、予約が無効に
     なった契機L）で、表の行より先に取る。
     """
 
-    NOT_COVERED = "この道具を当てない PR"
+    NOT_COVERED = "このツールを当てない PR"
     LIST_CHANGED = "仮置きの一覧が変わった"
     LAPSED = "予約が有効でない"
     CI_FAILED = "CI が落ちた"
@@ -164,7 +164,7 @@ def needs_newer_reply(earlier: Iterable[Entry], received_at: datetime) -> str | 
     """`received_at` に受けた返信では予約を書けない（使えない）なら、その理由。
 
     同じ返信で予約を書き直せると、予約の後に起きた変化を「予約の時からあった」ことにできてしまう。
-    そこで、前の予約より新しく、無効・取り消しの記録よりも後に受けた返信だけを使う。例外は、道具の
+    そこで、前の予約より新しく、無効・取り消しの記録よりも後に受けた返信だけを使う。例外は、ツールの
     書いた物でない（編集もされていない）予約の記録が前にあるときだけで、その書式の誤りは直せる。
     """
     for entry in earlier:
@@ -305,7 +305,7 @@ def _review_problem(
 
 
 def _pushed_since(entries: Sequence[Entry], head: str) -> list[str]:
-    """独立レビューの後に push があれば、司令塔が確かめること（道具は push の中身を読まない）。"""
+    """独立レビューの後に push があれば、司令塔が確かめること（ツールは push の中身を読まない）。"""
     closing = _closing_round(_rounds(entries))
     if closing is None or closing.head == head:
         return []
@@ -319,7 +319,7 @@ def _pushed_since(entries: Sequence[Entry], head: str) -> list[str]:
 # --- 条件 ------------------------------------------------------------------------------
 
 _TITLES: Final = {
-    0: "この道具を当ててよい PR（開いている・main 向け・下書きでない）",
+    0: "このツールを当ててよい PR（開いている・main 向け・下書きでない）",
     1: "予約があり、取り消されておらず、受けてから 24 時間以内",
     2: "予約の対象にしない PR に当たらない",
     3: "人間が決めていない仮置きが 0 件",
@@ -341,7 +341,8 @@ def _not_applied(number: int) -> Condition:
 
 
 def outside(branch: str) -> str | None:
-    """この道具を当てない PR なら、その種類（実行器の定型 PR・候補の固定の記録の PR）。"""
+    """このツールを当てない PR なら、その種類（Voyager Research Engine の定型 PR・候補の固定の記録の
+    PR）。"""
     return next((what for prefix, what in _OUTSIDE.items() if branch.startswith(prefix)), None)
 
 
@@ -531,7 +532,7 @@ def _fixes_main(github: GitHub, pull: Pull, checks: Condition) -> Condition:
     if not _passed(checks):
         problems.append(_PASS_FIRST)
     elif not _ran_everything(github, pull):
-        text = f"テストを絞った実行だった（ラベル {_FULL_LABEL} を付け、全部のジョブを走らせ直す）"
+        text = f"テストを絞った実行だった（ラベル {_FULL_LABEL} を付け、全部のジョブを実行し直す）"
         problems.append(Problem(Row.RECORD, text))
     return _condition(
         7,
@@ -581,7 +582,9 @@ def judge(
     first = github.pull(number)
     kind = outside(first.branch)
     if kind is not None:
-        text = f"{kind}（枝 {first.branch}）には、この道具を当てない。今の別の決まりで進める"
+        text = (
+            f"{kind}（ブランチ {first.branch}）には、このツールを当てない。今の別の決まりで進める"
+        )
         return Report(scene, first.head, (_condition(0, [Problem(Row.NOT_COVERED, text)]),))
     author = github.login()
     entries = read_entries(github.comments(number), author)

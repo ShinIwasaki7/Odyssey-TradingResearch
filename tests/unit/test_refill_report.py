@@ -641,7 +641,7 @@ def test_a_rejected_plan_on_a_snapshot_outside_the_ancestry_is_collected(
     # 照合の時間の原データ（人工の値。出所 histdata）は配信元の値の差になる（v1.19）。
     assert row["states"] == rr.SOURCE_DIFFERENCE
     assert row["basis_plan_ids"] == scene.plan_c
-    assert "置き場の中はすべて読めた" in scene.report()
+    assert "保存先の中はすべて読めた" in scene.report()
 
 
 def test_an_unreadable_input_snapshot_of_a_record_leaves_coverage_unknown(
@@ -977,7 +977,7 @@ def test_the_report_has_the_five_sections_and_no_prices(tmp_path: Path) -> None:
     assert not report.startswith("# 【下書き】")
     assert f"`{scene.refill_a}`" in report
     assert "計画 1 件・補充分 1 件" in report
-    assert "置き場の中はすべて読めた" in report
+    assert "保存先の中はすべて読めた" in report
     short = f"`{scene.refill_a[:12]}…`"
     assert f"| {short} | USDJPY/15m/bid | 8 | 4 | 4 | HOUR_NOT_FETCHED 4 |" in report
     assert f"| {short} | USDJPY/1h/bid | 2 | 1 | 1 | HOUR_NOT_FETCHED 1 |" in report
