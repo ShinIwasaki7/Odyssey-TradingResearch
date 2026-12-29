@@ -84,12 +84,15 @@ uv run python .claude/skills/decision-page/scripts/confirmation_log.py <命令> 
 |---|---|
 | 問うた直後（ページもチャットも） | `ask --topic <件> --pr <番号> --stage start\|merge\|midway\|other --individual <個別に問う項目の数> --provisional <仮決定の数>` |
 | 返事を控えた直後 | `answer --topic <件> --changed-individual <違う答えの数> --changed-provisional <変えられた仮決定の数>` |
+| 言葉の選び方の変更だと見た物を、人間が「外してよい」と答えたとき（数えから外す） | `reclassify --topic <件> --items <数> --name "<番号> <短い名前>" …（件数と同じ数だけ） --reason wording --source <フォルダ>/answers_….md` |
+| 外した物を、人間が「数える」と答えたとき | `recount --topic <件> --items <数> --name "<外した時と同じ名前>" … --source <フォルダ>/answers_….md` |
 | 仮決定の変更を直して push した後 | `rework --topic <件> --items <件数> --minutes <分>` |
 | レビューが「不要な確認」と指摘したとき | `unneeded --topic <件> --items <数>` |
 | main に入った不具合の原因が仮決定だったとき | `defect --topic <件>` |
 | merge の後・見直しのとき | `summary` |
 
 - `other` は、上限に数えない問い（安全弁・代替レビューの失敗）。同じ時に出したページとチャットは、合わせて 1 回だけ `ask` を書く。返事の前に問い直した分は、1 回の返事待ちとして数える。
+- **言葉の選び方の変更**（方針 §6.6 の 2026-12-29 の注記）は、「すぐ戻す条件」の「人間が変えた物」に数えない。`--changed-provisional` には、それも含めた全部の数を書く。**司令塔の判断だけでは外さない**: 外す物の番号と短い名前を次の確認で見せ、人間が「外してよい」と答えた物だけを `reclassify` で外す。`--source` は、その答えの記録（ファイル名は `answers_` で始める）で、`~/odyssey_decision_pages/` からの相対のパス（無ければ書かずに断る）。`--name` は PR 本文の仮置きの番号と 40 字以内の短い名前で、人間の言葉や問いの文は書かない。この 2 つの命令は、記録のファイルではなく、隣の `confirmation_log_reclassify.jsonl` に書く（記録のファイルに新しい種類の行を足すと、別の worktree の前の版のスクリプトが止まるため）。前の版の `summary` は外した分を引かないので、判定は、この命令がある版で見る。`summary` は、外した件数・名前・理由・人間の答えの記録のパスと、外さないときの割合を必ず出す。
 - `summary` が「すぐ戻す条件」に当たると出したら、方針 §6.6 のとおり、次の PR から仮決定をすべて個別に問う項目として扱う（ページの `page.reverted` を `true` にする。条件に当たらない物の `conditions` は `[]`、`weight` は「すぐ戻す条件が働いている間なので、個別に問う」。条件に当たる物は、今までどおり番号を書く）。
 
 **使用量の記録**（`~/odyssey_decision_pages/evaluator_usage.md`）: 評価担当を起動するたびに（やり直しと失敗を含む）1 行足す。列は今のまま（日付・ページの名前と回・評価のフォルダ・始まり・何回目の起動か・渡した項目・成否・掛かった時間・やり取りの数・入力 3 つ・出力・目安の額・拒まれた呼び出し・書き直しの回数）。「渡した項目」に、探索つきか探索なしかを書く。
