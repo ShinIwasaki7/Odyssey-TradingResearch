@@ -3451,7 +3451,7 @@ class Runner:
     def _workcopy_root(self) -> Path:
         root = self.stores.workcopy_root
         if root is None:
-            raise ToolFailure("研究の保存先の作業用の写しのルートディレクトリが決まっていない")
+            raise ToolFailure("研究の置き場の作業用の写しの根が決まっていない")
         return root
 
     def _ledger_out(self) -> Path:
@@ -4469,7 +4469,7 @@ class Runner:
         card.checks.pop("verifier", None)
         card.phase = CardPhase.C9.name
 
-    # C9 検証中（T22〜T25）
+    # C9 報告の検査中（T22〜T25）
 
     def _note_empty_prereg(self, ctx: _Context, card: CardState) -> None:
         """関門の不合格の原因が、事前登録のコミットの記録の空なら、ログと出来事の記録に 1 行ずつ
@@ -7564,7 +7564,7 @@ class Runner:
     def _cloud(self) -> CloudPorts:
         if self.ports.cloud is None or self.stores.remote is None:
             raise ToolFailure(
-                "AWS のカードだが、Voyager Research Engine に AWS の口か研究の保存先が無い"
+                "AWS のカードだが、実行器に AWS の口か研究の置き場が無い"
                 "（configs/runner/compute.yaml の aws.research_bucket）"
             )
         return self.ports.cloud
@@ -7573,7 +7573,7 @@ class Runner:
         self._cloud()
         remote = self.stores.remote
         if remote is None:  # `_cloud` が検査済み（型のため）
-            raise ToolFailure("研究の保存先が無い")
+            raise ToolFailure("研究の置き場が無い")
         return remote
 
     def _run_job(self, card: CardState) -> JobRecord | None:
