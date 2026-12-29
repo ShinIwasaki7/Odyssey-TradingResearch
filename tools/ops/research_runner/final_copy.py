@@ -240,7 +240,8 @@ class WorkcopyOnOtherDisk(ToolFailure):
             "メインの worktree と別のディスクを指している。最終検証のやり直しで、最終検証の"
             "コマンドがメインの worktree の run の詳細を作業用の写しへ名前の付け替えで退けるので、"
             "別のディスクでは失敗する。最終検証は始めていない（何も取ってきていない）。"
-            "aws.workcopy_root を主のworktree と同じディスクの場所に直す PR を merge してから答える"
+            "aws.workcopy_root をメインの worktree と同じディスクの場所に直す PR を merge してから"
+            "答える"
         )
 
 
