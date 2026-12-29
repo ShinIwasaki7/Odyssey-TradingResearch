@@ -1,8 +1,8 @@
 """幅の表の版を AWS に渡してよいかの判定（D37 §6.5.1。規則はここの 1 か所）。
 
 渡してよいのは、研究期間だけの承認済みの版の `manifest.json`（版の記録）と `table.csv`（値の
-ファイル）だけ。2024 年以降の部分を持つ後継の版は、写す道具・実行器・手で 1 本出す道具・計算機の
-係のどれも、この判定で断る。
+ファイル）だけ。2024 年以降の部分を持つ後継の版は、写すツール・Voyager Research Engine・手で 1 本出
+すツール・計算機の係のどれも、この判定で断る。
 
 **値のファイルの中身は解釈しない**（SHA-256 を数えるだけ）。理由の文には識別子・ファイルの名前だけを
 書き、値も、封印の部分の週や通貨の名前も書かない（D50 の決定 P9）。
@@ -42,7 +42,7 @@ __all__ = [
     "transferable_table_sha256",
 ]
 
-#: 幅の表の版の置き場（リポジトリの根からも、研究の置き場でも同じ名前）。
+#: 幅の表の版の保存先（リポジトリのルートディレクトリからも、研究の保存先でも同じ名前）。
 SPREAD_TABLES_PREFIX: Final = "data/spread_tables/"
 #: 版の記録（版管理の中。値を含まない）。
 MANIFEST_FILE: Final = "manifest.json"
@@ -50,7 +50,7 @@ MANIFEST_FILE: Final = "manifest.json"
 TRANSFER_FILES: Final = frozenset({MANIFEST_FILE, TABLE_FILE})
 #: 補正の値。研究の計算は読まないので渡さない（`tools/survey/spread_table.py` の同じ名前）。
 CORRECTION_FILE: Final = "correction.json"
-#: 研究ポリシーのファイルの置き場（リポジトリの根から）。
+#: 研究ポリシーのファイルの保存先（リポジトリのルートディレクトリから）。
 POLICIES_DIRECTORY: Final = Path("configs") / "policies" / "research"
 
 _HEX64: Final = re.compile(r"[0-9a-f]{64}")
@@ -130,7 +130,7 @@ def require_transfer_names(version: str, names: Iterable[str]) -> None:
 
 
 def require_local_version(directory: Path) -> None:
-    """手元の版のフォルダ（名前が識別子）が、丸ごと渡してよい版か（写す道具の判定）。"""
+    """手元の版のフォルダ（名前が識別子）が、丸ごと渡してよい版か（写すツールの判定）。"""
     version = directory.name
     try:
         entries = list(directory.iterdir())
@@ -157,7 +157,7 @@ def _correction(path: Path) -> bool:
 
 
 def local_table_problem(directory: Path) -> str | None:
-    """手元の版の記録と値のファイルがそろい、SHA-256 が合うか（Mac の起動の前の確かめ。§6.5.4）。
+    """手元の版の記録と値のファイルがそろい、SHA-256 が合うか（Mac の起動の前の検査。§6.5.4）。
 
     足りない点の短い文を返す（合えば `None`）。渡してよい版かは見ない（Mac の外に出さないため）。
     """
@@ -178,7 +178,7 @@ def local_table_problem(directory: Path) -> str | None:
 def experiment_spread_tables(config: Mapping[Any, Any]) -> tuple[str, ...]:
     """実験設定が使う幅の表の版（最上位の `spread_table`。書いていなければ空）。
 
-    書いてあるのに版の識別子が読めなければ `SpreadTransferRefused`（表なしで走らせない）。
+    書いてあるのに版の識別子が読めなければ `SpreadTransferRefused`（表なしで実行しない）。
     """
     if "spread_table" not in config:
         return ()

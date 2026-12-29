@@ -1,11 +1,11 @@
-"""足りない部品の一覧の道具のコマンド（D49 §5.5、実装 PR 2 の選択 10）。
+"""足りない部品の一覧のツールのコマンド（D49 §5.5、実装 PR 2 の選択 10）。
 
-使い方（リポジトリの根で）::
+使い方（リポジトリのルートディレクトリで）::
 
     uv run python -m tools.ops.components check
     uv run python -m tools.ops.components page --as-of 2026-12-21 <出力の HTML>
 
-- `check`: 正本 `docs/components/requests.yaml` を検査し、合否と食い違いを表示する（CI の試験と
+- `check`: 正本 `docs/components/requests.yaml` を検査し、合否と食い違いを表示する（CI のテストと
   同じ関数）。
 - `page`: 正本を検査し、通ったときだけ一覧のページの HTML を 1 ファイル書く。`--as-of` は
   見出しの週を決める日付（同じ正本と同じ日付から同じ HTML）。出力先に既にファイルがあれば

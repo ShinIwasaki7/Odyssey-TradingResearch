@@ -1,6 +1,6 @@
-"""置き場のパス（D29 §6.3.3・§6.3.4、仮置き 63・64・65・69）。
+"""保存先のパス（D29 §6.3.3・§6.3.4、仮置き 63・64・65・69）。
 
-書き込みの関数（一度書いたら変えない・途中で止まっても半端なファイルを残さない）は、取り込みの道具の
+書き込みの関数（一度書いたら変えない・途中で止まっても半端なファイルを残さない）は、取り込みのツールの
 `tools.ops.swap_ingest.store` のものを使う（同じ守り）。
 """
 
@@ -20,7 +20,7 @@ SOURCES: Final = ("bis", "tfx")
 
 @dataclass(frozen=True, slots=True)
 class Layout:
-    """置き場。`repo` はリポジトリの根、`data_root` は `data`。"""
+    """保存先。`repo` はリポジトリのルートディレクトリ、`data_root` は `data`。"""
 
     repo: Path
     data_root: Path
@@ -55,7 +55,7 @@ class Layout:
         return self.discrepancy() / "measure" / measure_id
 
     def staging(self) -> Path:
-        """組み立ての途中の置き場。
+        """組み立ての途中の保存先。
 
         版管理の外（`.gitignore` の `data/swap_discrepancy/_staging/`）。
         """
@@ -68,7 +68,7 @@ class Layout:
         return self.data_root / "snapshots"
 
     def relative(self, path: Path) -> str:
-        """リポジトリの根からの相対パス（記録に書く形）。根の外なら絶対パス。"""
+        """リポジトリのルートディレクトリからの相対パス（記録に書く形）。ルートディレクトリの外なら絶対パス。"""
         try:
             return path.resolve().relative_to(self.repo.resolve()).as_posix()
         except ValueError:

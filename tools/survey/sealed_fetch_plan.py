@@ -4,7 +4,7 @@
 ``configs/acquisition/oanda_mt5_m1_sealed_window.yaml`` からだけ読む（``app.config.sealed_window``。
 読込が取得の開始時点を merge のコミットの時刻からの計算と照合する）。窓の境目は、2024 年以降の
 時刻の規則の表（``oanda_mt5_time_rules_sealed`` 版 1。承認済みの一覧と照合して読む）の**標準の組**で
-API の時刻に直す（PR #109 の仮置き S2b-9）。作った計画は Windows の道具
+API の時刻に直す（PR #109 の仮置き S2b-9）。作った計画は Windows のツール
 （``mt5_api_probe.py sealedfetch``）が同じ窓の設定のファイルと照らしてから使う。データは読まない・
 要求しない（AWS も使わない）。
 
@@ -300,7 +300,7 @@ def build_plan(
     after: UtcTime | None = None,
     run_at: UtcTime,
 ) -> SealedPlan:
-    """窓の設定と表から計画を作り、道具の側と同じ検査（``check_sealed_request``）を通す。"""
+    """窓の設定と表から計画を作り、ツールの側と同じ検査（``check_sealed_request``）を通す。"""
     window_path = repo_root / SEALED_WINDOW_PATH
     window = load_sealed_window(window_path)
     tool_window = read_sealed_window(window_path)

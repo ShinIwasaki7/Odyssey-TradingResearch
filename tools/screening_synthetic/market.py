@@ -5,12 +5,12 @@
 
 - 1 分足は bid の系列として作る（価格は点 = 0.001 の整数）。土曜と日曜（UTC）は足を作らない
   （市場が閉じている）。1 分の値動きは `MarketParams` の式（時間帯ごとの振れ・振れの大きい時期・
-  時間帯の向きの偏り・続く流れ）。乱数は前さばきの核と同じ SplitMix64 の列（`DrawSequence`）から
-  引き、正規分布に近い乱数は 16 ビットの一様な値 4 つの和で作る（浮動小数点の四則と平方根だけで、
-  計算機によらず同じ並みになる）。
-- 1 時間足は 1 分足をまとめて作り、ATR は本物の前さばきと同じ `HourlyAtr.build`（直近 14 本の
-  真の値幅の単純平均。決定 D46-J3）で作る。時刻 t の ATR は、t までに公開済み（終わりが t 以前）の
-  1 時間足だけで作る（D46 §3.8 の 2）。
+  時間帯の向きの偏り・続く流れ）。乱数は事前スクリーニングの核と同じ SplitMix64 の列
+  （`DrawSequence`）から引き、正規分布に近い乱数は 16 ビットの一様な値 4 つの和で作る（浮動小数点の
+  四則と平方根だけで、計算機によらず同じ並みになる）。
+- 1 時間足は 1 分足をまとめて作り、ATR は本物の事前スクリーニングと同じ `HourlyAtr.build`（直近 14
+  本の真の値幅の単純平均。決定 D46-J3）で作る。時刻 t の ATR は、t までに公開済み（終わりが t 以前）
+  の 1 時間足だけで作る（D46 §3.8 の 2）。
 - 候補の時刻（決定 D46-P6）: 足のある分の始まりのうち、24 時間後が期間の終わり以前で、ATR が
   決まる（0 より大きい）時刻。
 - 値動き（決定 D46-P3・D46-4、決定 D46-I2）: 起点は判断時刻ちょうどに始まる 1 分足の始値から作る
@@ -195,9 +195,9 @@ class SyntheticMarket:
     def _hourly_atr(self) -> list[Decimal | None]:
         """時 k の足までを使った ATR（点の十進数）。
 
-        本物の前さばきと同じ `HourlyAtr.build`（直近 14 本の真の値幅の単純平均。決定 D46-J3・
-        D46-P5）で作る（同じ定義を 2 か所に書かない）。足の無い時は前の値を持ち越す。決まらなければ
-        `None`。
+        本物の事前スクリーニングと同じ `HourlyAtr.build`（直近 14 本の真の値幅の単純平均。
+        決定 D46-J3・D46-P5）で作る（同じ定義を 2 か所に書かない）。足の無い時は前の値を持ち越す。
+        決まらなければ`None`。
         """
         bars = self.hourly_bars()
         atr = HourlyAtr.build(
@@ -310,7 +310,7 @@ class SyntheticMarket:
         )
 
     def candidate_pool(self) -> CandidatePool:
-        """前さばきの核の候補のプール（段の境は候補の ATR から。決定 D46-P5・P6）。"""
+        """事前スクリーニングの核の候補のプール（段の境は候補の ATR から。決定 D46-P5・P6）。"""
         items = []
         for index in self.candidate_indexes():
             atr = self.atr_points(index)
@@ -320,7 +320,7 @@ class SyntheticMarket:
         return candidate_pool(self.period, items)
 
     def measure(self) -> Callable[[UtcTime, OrderSide], CandidateMoves]:
-        """前さばきの核に渡す候補の値動きの関数（価格の単位）。"""
+        """事前スクリーニングの核に渡す候補の値動きの関数（価格の単位）。"""
 
         def measure(moment: UtcTime, side: OrderSide) -> CandidateMoves:
             index = self.index_of(moment)

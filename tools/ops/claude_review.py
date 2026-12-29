@@ -8,7 +8,7 @@
 3. PR 本文から「レビュー対象範囲」と「仮置き」の節だけを抜き出してプロンプトを組み立てる
    （作者の説明文や作業セッションの会話は渡さない）。
 4. ``claude -p --agent adversarial-reviewer`` を別プロセスで起動する。権限の確認で止まらないよう
-   ``--permission-mode dontAsk`` とし、``--allowedTools`` で読み取り系の道具に絞る
+   ``--permission-mode dontAsk`` とし、``--allowedTools`` で読み取り系のツールに絞る
    （限界は ALLOWED_TOOLS の注記）。
 5. 結果の JSON を解析し、``[claude-review 第<巡番号>巡] head <sha>`` の見出しで PR にコメントする。
 
@@ -37,10 +37,10 @@ AGENT_NAME = "adversarial-reviewer"
 AUTHOR = "claude-adversarial-reviewer"
 CHANNEL = "claude_review"
 
-#: claude に見せる道具（組み込みの道具の集合から、これ以外を外す）。
+#: claude に見せるツール（組み込みのツールの集合から、これ以外を外す）。
 AVAILABLE_TOOLS = "Read,Grep,Glob,Bash,Agent"
 
-#: 確認なしで許可する道具。Bash は読み取り・限定テストの形だけ。
+#: 確認なしで許可するツール。Bash は読み取り・限定テストの形だけ。
 #: ``--permission-mode dontAsk`` と組み合わせ、ここに無い呼び出しは確認を出さずに拒否させる。
 #: 限界: Bash の許可は先頭一致なので、``uv run python -c`` の任意コードや
 #: ``git diff --output=<file>`` による書き込みまでは止められない（完全な読み取り専用ではない）。

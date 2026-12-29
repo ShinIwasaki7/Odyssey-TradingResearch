@@ -1,32 +1,34 @@
-"""仕事の書式 `jobs/<仕事の識別子>/job.json` と、仕事の置き場の中の名前（D37 §5.1 の 4）。
+"""仕事の書式 `jobs/<仕事の識別子>/job.json` と、仕事の保存先の中の名前（D37 §5.1 の 4）。
 
-仕事の書式は Mac（実行器、または手で 1 本出す道具 `tools.cloud.one_job`）が書き、計算機の係が読む。
-中身は、処理の種類・コミット・走らせるコマンドの引数・取ってくる物の一覧・時間の上限で、成績は
+仕事の書式は Mac（Voyager Research Engine、または手で 1 本出すツール `tools.cloud.one_job`）が書き、
+計算機の係が読む。
+中身は、処理の種類・コミット・実行するコマンドの引数・取ってくる物の一覧・時間の上限で、成績は
 入らない。書式の版は 1（本 PR の仮置き）。知らない項目があれば読まない（書き手と読み手の食い違いを
 黙って通さない）。
 
 **引数の置き換え**: コマンドの引数の中の `{repo}`（計算機の上のリポジトリの取り出し）・`{out}`
 （成果物の基点。この下に `runs/` を作る）・`{snapshots}`（snapshot の基点 `data/snapshots`）は、
 計算機の上の作業用の写しのパスに置き換える（D37 §5.1 の 4「置き場のパスは計算機の上の作業用の写しの
-パスに置き換える」）。台帳の置き場は宣言のファイルで決まるので引数に入れない（仮置き 63）。
+パスに置き換える」）。台帳の保存先は宣言のファイルで決まるので引数に入れない（仮置き 63）。
 
-**成果物の置き先**（本 PR の仮置き）: `output_prefix` が空なら研究の置き場の正本（`runs/…`）に
+**成果物の置き先**（本 PR の仮置き）: `output_prefix` が空なら研究の保存先の正本（`runs/…`）に
 反映する。`jobs/<仕事の識別子>/out/` なら、その下に同じ形で置く（正本に触れない。本物のデータの
-確かめ（D37 §8.2）のように、結果を Mac に取ってきて比べるだけの仕事に使う）。
+検証（D37 §8.2）のように、結果を Mac に取ってきて比べるだけの仕事に使う）。
 
 **書式の版**: 版 1 は下の `_KEYS` の項目だけ。版 2 は版 1 の項目に `baseline`（基準の実験。
 D45 第18節、人間の決定 2026-12-19）を足したもので、探索の実行（`kind` が `run`）だけが持てる。
-実行器は仕事を作る時点で渡す基準の実験を決め、その一覧のダイジェストで止める。基準の実験を渡さない
-仕事は今までどおり版 1 で書く（`job_payload` は版 1 の仕事を今と同じバイトで書く）。知らない版は
-読まない。版 3 は、幅の表を使う実験の仕事だけの版（D37 §6.5.2）: 版 1 の項目の `inputs` に
-`spread_tables`（1 つ以上の版の識別子）を、最上位に `baseline`（無ければ `null`）を足す。幅の表を
-使わない仕事は版 1・版 2 のまま。版 3 を知らない古い計算機の係は、表なしで走らずに止まる。
+Voyager Research Engine は仕事を作る時点で渡す基準の実験を決め、その一覧のダイジェストで止める。
+基準の実験を渡さない仕事は今までどおり版 1 で書く（`job_payload` は版 1 の仕事を今と同じバイトで書
+く）。知らない版は読まない。版 3 は、幅の表を使う実験の仕事だけの版（D37 §6.5.2）: 版 1 の項目の
+`inputs` に `spread_tables`（1 つ以上の版の識別子）を、最上位に `baseline`（無ければ `null`）を
+足す。幅の表を使わない仕事は版 1・版 2 のまま。版 3 を知らない古い計算機の係は、
+表なしで実行されずに止まる。
 
-**基準の実験の置き場**: `baseline.source_prefix` が空なら研究の置き場の正本
+**基準の実験の保存先**: `baseline.source_prefix` が空なら研究の保存先の正本
 （`runs/experiments/<基準の実験>/v1/` と `runs/<run の識別子>/`）。Mac から一度だけ上げた正本でない
 共有の写しなら `runs/shared-baselines/<基準の実験>/<一覧のダイジェスト>/` で、その下に同じ形
 （`runs/experiments/<基準の実験>/v1/…`・`runs/<run の識別子>/…`）で置く（人間の決定
-2026-12-20。仕事の置き場 `jobs/` ではなく研究の置き場の `runs/` の下に置く）。正本の版の
+2026-12-20。仕事の保存先 `jobs/` ではなく研究の保存先の `runs/` の下に置く）。正本の版の
 ディレクトリは `runs/experiments/` の下、run の詳細は `runs/<16 進 64 文字>/` の下だけなので、
 `runs/shared-baselines/` の下の物を正本の実験や run の詳細と取り違えない。
 """
@@ -80,24 +82,25 @@ SCHEMA_VERSION_SPREAD: Final = 3
 
 _VERSIONS: Final = (SCHEMA_VERSION, SCHEMA_VERSION_BASELINE, SCHEMA_VERSION_SPREAD)
 
-#: 仕事の識別子の形（起動の手順の `OdysseyJobId` の確かめと同じ。D37 の仮置き 16）。
+#: 仕事の識別子の形（起動の手順の `OdysseyJobId` の検査と同じ。D37 の仮置き 16）。
 JOB_ID: Final = re.compile(r"[A-Za-z0-9._-]{1,128}")
-#: コミットの形（40 桁の 16 進。起動の手順の `OdysseyCommit` の確かめと同じ）。
+#: コミットの形（40 桁の 16 進。起動の手順の `OdysseyCommit` の検査と同じ）。
 COMMIT: Final = re.compile(r"[0-9a-f]{40}")
 #: snapshot の識別子・run の識別子（16 進 64 文字）。
 HEX64: Final = re.compile(r"[0-9a-f]{64}")
 #: スワップの値の版の名前（`data/swap_tables/<値の版>/` のディレクトリの名前）。
 SWAP_TABLE_VERSION: Final = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 
-#: 処理の種類と、走らせる `odyssey-fx experiment` の部分命令（D37 §5.1 の 4）。
+#: 処理の種類と、実行する `odyssey-fx experiment` の部分命令（D37 §5.1 の 4）。
 JOB_KINDS: Final[Mapping[str, str]] = {
     "run": "run",
     "reproduce": "reproduce",
     "review": "review",
     "report": "report",
 }
-#: 図の段（トレードの図）を走らせてよい処理の種類（探索の実行だけ。D37 §5.2 の手順 6）。図の段は
-#: 止めた（D41 §5 の 3・4）: 実行器は `charts` に偽だけを書き、計算機の係は真でも図を作らない。
+#: 図の段（トレードの図）を実行してよい処理の種類（探索の実行だけ。D37 §5.2 の手順 6）。図の段は
+#: 止めた（D41 §5 の 3・4）: Voyager Research Engine は `charts` に偽だけを書き、
+#: 計算機の係は真でも図を作らない。
 #: 項目と形の検査は、前に書いた仕事の書式との互換のために残す。
 CHARTS_KINDS: Final = frozenset({"run"})
 
@@ -109,13 +112,13 @@ _LEFTOVER: Final = re.compile(r"\{[A-Za-z_]+\}")
 _TIME_LIMIT_RANGE: Final = (60, 7 * 24 * 3600)
 #: 基準の実験を渡してよい処理の種類（探索の実行だけ。D45 第18節）。
 _BASELINE_KINDS: Final = frozenset({"run"})
-#: Mac から一度だけ上げる、基準の実験の正本でない共有の写しの置き場（上の説明）。
+#: Mac から一度だけ上げる、基準の実験の正本でない共有の写しの保存先（上の説明）。
 SHARED_BASELINES_PREFIX: Final = "runs/shared-baselines/"
 
 #: 計算機のディスクの大きさ（GiB。型板の 30 GB 〜 権限の上限 200 GB。D37 の仮置き 6）。
 _DISK_RANGE: Final = (30, 200)
 
-#: 仕事の置き場（`jobs/<id>/`）の中の物の名前（D37 §5.1・§5.2）。
+#: 仕事の保存先（`jobs/<id>/`）の中の物の名前（D37 §5.1・§5.2）。
 JOB_FILE: Final = "job.json"
 STARTED_FILE: Final = "started.json"
 DONE_FILE: Final = "done.json"
@@ -151,7 +154,7 @@ class JobError(ValueError):
 
 
 def job_key(job_id: str, name: str) -> str:
-    """研究の置き場の中の `jobs/<仕事の識別子>/<名前>`。"""
+    """研究の保存先の中の `jobs/<仕事の識別子>/<名前>`。"""
     return f"jobs/{job_id}/{name}"
 
 
@@ -200,7 +203,7 @@ class VersionDirSpec:
         return PurePosixPath("runs", "experiments", self.experiment, f"v{self.version}")
 
     def remote_prefix(self, output_prefix: str) -> str:
-        """研究の置き場の中の接頭辞（末尾は `/`）。"""
+        """研究の保存先の中の接頭辞（末尾は `/`）。"""
         return f"{output_prefix}{self.relative}/"
 
 
@@ -208,7 +211,7 @@ class VersionDirSpec:
 class BaselineSpec:
     """探索の実行に渡す基準の実験（D45 第18節）。
 
-    `source_prefix` は置き場の接頭辞（空なら研究の置き場の正本、そうでなければ
+    `source_prefix` は保存先の接頭辞（空なら研究の保存先の正本、そうでなければ
     `shared_baseline_prefix(experiment, listing_digest)`）。`listing_digest` は版のディレクトリ
     （`runs/experiments/<実験>/v1/`）の一覧のダイジェスト（`listing_digest` と同じ形）。`runs` は
     一緒に取ってくる run の詳細の識別子。
@@ -225,11 +228,11 @@ class BaselineSpec:
         return PurePosixPath("runs", "experiments", self.experiment, "v1")
 
     def remote_prefix(self) -> str:
-        """置き場の中の版のディレクトリの接頭辞（末尾は `/`）。"""
+        """保存先の中の版のディレクトリの接頭辞（末尾は `/`）。"""
         return f"{self.source_prefix}{self.relative}/"
 
     def run_prefix(self, run_id: str) -> str:
-        """置き場の中の run の詳細の接頭辞（末尾は `/`）。"""
+        """保存先の中の run の詳細の接頭辞（末尾は `/`）。"""
         return f"{self.source_prefix}runs/{run_id}/"
 
 
@@ -467,6 +470,6 @@ def job_payload(spec: JobSpec) -> dict[str, Any]:
 
 
 def validate_spec(spec: JobSpec) -> JobSpec:
-    """書き手が組み立てた仕事を、読み手と同じ確かめに通す（往復して同じものを返す）。"""
+    """書き手が組み立てた仕事を、読み手と同じ検査に通す（往復して同じものを返す）。"""
     data = json.dumps(job_payload(spec), ensure_ascii=False).encode("utf-8")
     return parse_job(data, expected_job_id=spec.job_id)
