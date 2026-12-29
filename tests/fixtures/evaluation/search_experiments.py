@@ -1,10 +1,11 @@
-"""探索の実験設定と試験用の研究ポリシー版 3 をテストの中のリポジトリの根に作る（D09 §5.6・§13）。
+"""探索の実験設定とテスト用の研究ポリシー版 3 をテストの中のリポジトリのルートディレクトリに作る
+（D09 §5.6・§13）。
 
 探索の実験設定は、同梱の検証戦略 B の単一実行の実験設定（`strategy_b_t02_none.yaml`）を複製し、
 D09 §5.6 の「次の実験の始め方」のとおり `id`・研究ポリシーの版・`search_plan`・`split`・
 `final_holdout` だけを書き換え、`run_interval` を外して作る（区間は fold が持つ）。
 
-試験用の研究ポリシー版 3 は `research_policies.policy_v3_text` の期間分割だけを差し替え、T02 の
+テスト用の研究ポリシー版 3 は `research_policies.policy_v3_text` の期間分割だけを差し替え、T02 の
 人工データの 12 日（2015-01-04T22:00Z〜2015-01-16T22:00Z）を選定区間 4 日・検証区間 4 日の
 2 fold に分ける（fold 0 = 選定 [0,4) 日・検証 [4,8) 日、fold 1 = 選定 [4,8) 日・検証 [8,12) 日。
 fold 0 の検証区間と fold 1 の選定区間が同じ区間になる。D09 §6.2）。**テスト用であり研究
@@ -37,10 +38,10 @@ __all__ = [
     "write_search_experiment",
 ]
 
-#: 複製の元にする単一実行の実験設定（リポジトリの根からの相対パス）。
+#: 複製の元にする単一実行の実験設定（リポジトリのルートディレクトリからの相対パス）。
 BASE_EXPERIMENT: Final = "configs/experiments/strategy_b_t02_none.yaml"
 
-#: 2 fold の期間分割（試験用。`policy_v3_text` の `split` の行を差し替える）。
+#: 2 fold の期間分割（テスト用。`policy_v3_text` の `split` の行を差し替える）。
 TWO_FOLD_SPLIT: Final = (
     "  split:\n"
     '    range: {start: "2015-01-04T22:00:00Z", end: "2015-01-16T22:00:00Z"}\n'
@@ -76,7 +77,7 @@ _SNAPSHOT_LINE: Final = re.compile(r'^snapshot: "([0-9a-f]{64})"\n', re.MULTILIN
 def install_policy_v3(
     repo: Path, *, version: int = 3, split: str = TWO_FOLD_SPLIT, trials: int = 100
 ) -> None:
-    """作業場に試験用の研究ポリシー版 3 を書き、作業場の登録簿に1行足す（D09 §10.9）。"""
+    """作業場にテスト用の研究ポリシー版 3 を書き、作業場の登録簿に1行足す（D09 §10.9）。"""
     text = policy_v3_text(version=version, trials=trials, replace={"split": split})
     write_policy(repo, "research_policy", version, text)
     append_registry_entry(repo, "research_policy", version)
@@ -142,7 +143,7 @@ def write_search_experiment(
 
     `metric_set_version` を省くと元の実験設定の指標集合の版（2）のまま。ただし研究ポリシーの版 5
     以上を指す実験は指標集合 4 を使う（D24 §8.1 の検査 E11）ので、`policy_version` が 5 以上なら
-    4 にする（試験用の版 5 以上は第 5 版の形。`research_policies.policy_v3_text`）。
+    4 にする（テスト用の版 5 以上は第 5 版の形。`research_policies.policy_v3_text`）。
     """
     if metric_set_version is None and policy_version >= 5:
         metric_set_version = 4
@@ -173,7 +174,8 @@ def write_search_experiment(
     return path
 
 
-# --- 探索の実験を T02 の作業場で走らせる補助（D35 の PR 2-3。2 つの試験に同じ本体で複製されていた）
+# --- 探索の実験を T02 の作業場で実行する補助（D35 の PR 2-3。
+# 2 つのテストに同じ本体で複製されていた）
 
 
 def _call(argv: list[str]) -> tuple[int, str]:

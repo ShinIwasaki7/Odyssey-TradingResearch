@@ -1,7 +1,7 @@
-"""スワップのズレの測定の道具の試験の人工データ（D29 §6.3.7、仮置き 71）。
+"""スワップのズレの測定のツールのテストの人工データ（D29 §6.3.7、仮置き 71）。
 
-値・日付・商品名はすべて試験のための人工のもので、実際の金利・スワップ・価格と一致させない。実物の
-ファイルは使わず、試験の中で一時ディレクトリに作る。HTTP は偽物の `transport` だけで、どこにも接続
+値・日付・商品名はすべてテストのための人工のもので、実際の金利・スワップ・価格と一致させない。実物の
+ファイルは使わず、テストの中で一時ディレクトリに作る。HTTP は偽物の `transport` だけで、どこにも接続
 しない。
 """
 
@@ -50,13 +50,13 @@ RATE_MARKER = "7.654321"
 TFX_MARKER = "43.21987"
 PRICE_MARKER = "123.456789"
 SEALED_MARKER = "98.76543"
-#: 試験の測定の期間（短くする。区分の境目を中に置く）。
+#: テストの測定の期間（短くする。区分の境目を中に置く）。
 MEASURE = {"start": "2019-04-01", "assumed_period_end": "2019-04-05", "end": "2019-04-19"}
 
 
 @dataclass
 class Workspace:
-    """一時ディレクトリの中のリポジトリの形（設定・カレンダー・置き場）と標準出力の控え。"""
+    """一時ディレクトリの中のリポジトリの形（設定・カレンダー・保存先）と標準出力の記録。"""
 
     root: Path
     layout: Layout
@@ -131,7 +131,7 @@ def bis_csv(
         "XM": "0",
     }
     # 単位の列（UNIT_MEASURE）は設定の bis.unit_column / unit_expected（符号 368）に合わせる。
-    # 4 欄で書かれた extra_lines には同じ単位を足す（欄の数が違う行は試験の意図どおりそのまま）。
+    # 4 欄で書かれた extra_lines には同じ単位を足す（欄の数が違う行はテストの意図どおりそのまま）。
     lines = ["FREQ,REF_AREA,TIME_PERIOD,OBS_VALUE,UNIT_MEASURE"]
     day = first
     while day <= last:
@@ -144,7 +144,7 @@ def bis_csv(
 
 @dataclass
 class FakeTransport:
-    """偽物の HTTP（呼ばれた URL と見出しを控える。どこにも接続しない）。"""
+    """偽物の HTTP（呼ばれた URL と見出しを記録する。どこにも接続しない）。"""
 
     result: HttpResult
     calls: list[tuple[str, dict[str, str], float]] = field(default_factory=list)
@@ -173,7 +173,7 @@ def tfx_year_csv(
 ) -> bytes:
     """人工のくりっく 365 の 1 年の CSV。`values` が無ければ、その年の 1 月 4
     日の行を通貨ペアごとに 1 つ。`preamble` は見出しの前に置く 1 行（実物の形は
-    `period_line(year)`。控えの第66節）。"""
+    `period_line(year)`。記録の第66節）。"""
     lines = [header] if preamble is None else [preamble, header]
     if values is None:
         values = {(date(year, 1, 4), s): "1" for s in SYMBOLS}
@@ -190,7 +190,7 @@ def period_line(year: int, *, tilde: str = "～") -> str:
     return f"期間指定,{year}/01/01{tilde}{year}/12/31"
 
 
-#: 実物の CSV の 2 行目の前置きの形（「通貨ペア」と、引用符で囲んだ 1 欄の並び。控えの第68節）。
+#: 実物の CSV の 2 行目の前置きの形（「通貨ペア」と、引用符で囲んだ 1 欄の並び。記録の第68節）。
 PAIRS_LINE = '通貨ペア,"USD/JPY,EUR/JPY,GBP/JPY,AUD/JPY"'
 
 
@@ -217,7 +217,8 @@ def write_tfx_files(directory: Path, contents: Mapping[int, bytes] | None = None
 def write_swap_table(
     data_root: Path, rows: Iterable[TableRow], *, approved: bool = True
 ) -> SwapTableRef:
-    """人工の値の版を `data/swap_tables/<識別子>/` に書く（取り込みの道具と同じ識別子の作り方）。"""
+    """人工の値の版を `data/swap_tables/<識別子>/` に書く
+    （取り込みのツールと同じ識別子の作り方）。"""
     materialized = list(rows)
     symbol_map = {s: s for s in SYMBOLS}
     identity = identity_material(

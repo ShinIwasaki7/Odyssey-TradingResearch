@@ -1,11 +1,12 @@
-"""外部知識の要約集の検査の試験（D47 §4.1・§4.2・§4.4・§4.5、実装 PR 2）。
+"""外部知識の要約集の検査のテスト（D47 §4.1・§4.2・§4.4・§4.5、実装 PR 2）。
 
 すべて架空の要約（作り話の本・著者・市場）と一時ディレクトリで試す。成績・`runs/` を読まない。
 
-- 書式: 前付けの項目と語彙・識別子とファイル名・本文の 3 つの節（決まり 1 つにつき試験 1 つ以上）。
+- 書式: 前付けの項目と語彙・識別子とファイル名・本文の 3 つの節
+  （決まり 1 つにつきテスト 1 つ以上）。
 - 禁じられた中身: 発行年が 2023 年より後・2024〜2099 年の年の語・本文の数字・利用条件が未確認。
 - 量: 1 本 2,000 字・全体 20 本・合計 30,000 字（決定 D47-P8）。
-- 置き場: 要約でないファイル（元の資料の写し）・ディレクトリを落とす。README と `.gitkeep` は
+- 保存先: 要約でないファイル（元の資料の写し）・ディレクトリを落とす。README と `.gitkeep` は
   数えない。
 - 版管理の中の要約集（`research/knowledge/`）が検査に合格する（CI の守り）。
 - コマンドの終了コード。
@@ -159,7 +160,7 @@ def test_a_date_like_value_is_read_as_text_without_an_exception() -> None:
     ],
 )
 def test_a_broken_front_matter_is_a_problem_not_an_exception(front: str, tmp_path: Path) -> None:
-    # どんな前付けでも、検査は例外で止まらず食い違いを返す。置き場の検査も最後まで進む。
+    # どんな前付けでも、検査は例外で止まらず食い違いを返す。保存先の検査も最後まで進む。
     text = f"---\n{front}\n---\n{_body()}"
     assert check_summary(NAME, text)
     place = _place(tmp_path, {NAME: text, "k-demo-beta.md": _text(_with(id="k-demo-beta"))})
@@ -200,13 +201,13 @@ def test_a_summary_saved_with_other_line_ends_or_a_bom_passes(saved: Any) -> Non
 
 
 def test_the_summaries_in_the_repository_pass_the_check() -> None:
-    # CI の守り（D47 §4.4・決定 D47-P8）: 版管理の要約集が検査に通らなければ、この試験で落ちる。
+    # CI の守り（D47 §4.4・決定 D47-P8）: 版管理の要約集が検査に通らなければ、このテストで落ちる。
     result = check_place(REPO_ROOT / KNOWLEDGE_DIR)
     assert result.passed, (result.problems, result.overall)
 
 
 def test_the_template_in_the_place_readme_passes_the_check() -> None:
-    # 型紙（README の囲みの中の架空の要約）が、そのまま検査に通る形であること。
+    # テンプレート（README の囲みの中の架空の要約）が、そのまま検査に通る形であること。
     readme = (REPO_ROOT / KNOWLEDGE_DIR / "README.md").read_text(encoding="utf-8")
     start = readme.index("```markdown\n") + len("```markdown\n")
     template = readme[start : readme.index("\n```\n", start) + 1]
@@ -262,7 +263,8 @@ def test_a_file_name_outside_the_pattern_fails(name: str) -> None:
 
 
 def test_a_name_the_bundle_guard_treats_as_sealed_fails() -> None:
-    # 束の守り（`forbidden_reason`）は `sealed` を含む名前を写さずに止めるので、検査で先に落とす。
+    # エージェント入力用ディレクトリの守り（`forbidden_reason`）は `sealed` を含む名前を
+    # 写さずに止めるので、検査で先に落とす。
     from tools.ops.research_runner.bundle import forbidden_reason
 
     name = "k-sealed-bid.md"
@@ -465,7 +467,7 @@ def test_the_total_characters_are_capped(tmp_path: Path) -> None:
     assert not result.passed and any("合計の字数" in p for p in result.overall)
 
 
-# --- 置き場（決定 D47-P7） -----------------------------------------------------------------
+# --- 保存先（決定 D47-P7） -----------------------------------------------------------------
 
 
 def test_the_readme_and_gitkeep_are_not_counted(tmp_path: Path) -> None:

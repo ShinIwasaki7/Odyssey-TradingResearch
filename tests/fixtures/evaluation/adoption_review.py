@@ -48,7 +48,7 @@ __all__ = [
 ]
 
 REPO_ROOT: Final = Path(__file__).resolve().parents[3]
-#: 版管理の審査の規則の置き場（リポジトリの根からの相対パス）。
+#: 版管理の審査の規則の保存先（リポジトリのルートディレクトリからの相対パス）。
 RULES_DIRECTORY: Final = Path("configs/policies/adoption_review")
 #: 登録簿の要素の行の書き出し（版 1 の要素だけを残すときに見分ける）。
 _ENTRY_PREFIX: Final = "  - {id: adoption_review, version: "
@@ -60,7 +60,7 @@ def install_version_1_rules(repo: Path) -> Path:
     版管理の登録簿の版 2 以上の要素は、実リポジトリの試行台帳の行を `effective_after` に持つ
     （R1-10 (a)）。人工の試行台帳にその行は無いので、そのまま写すと当てる版を決められない
     （登録簿の誤り）。人工の作業場では版 1 だけから始め、版 2 はテストが人工の台帳の行で登録する。
-    置き場（`<repo>/configs/policies/adoption_review`）を返す。
+    保存先（`<repo>/configs/policies/adoption_review`）を返す。
     """
     source = REPO_ROOT / RULES_DIRECTORY
     target = Path(repo) / RULES_DIRECTORY
@@ -96,7 +96,8 @@ def review_entry(
 ) -> AdoptionReviewEntry:
     """審査台帳の 1 行（人工の値。数値は持たない）。
 
-    項目 `declaration` の既定は、人間の決定 150（ADR-0045）の後に道具が書く `NOT_ASKED`。決定 150 の
+    項目 `declaration` の既定は、人間の決定 150（ADR-0045）の後にツールが書く `NOT_ASKED`。
+    決定 150 の
     前の行は `declaration` と `reasons` を渡して作る。
     """
     reasons = (

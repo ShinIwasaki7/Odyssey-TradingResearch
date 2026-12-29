@@ -1,7 +1,8 @@
 """試行台帳の行と台帳のファイルをテストの中で組み立てる（D09 §10.12、§13 の v0.3 の意味論テスト）。
 
-台帳はテストの中のリポジトリの根に作り、ロック・途中停止・合流は、ファイルを直接組み立てて
-作る（実データも git も使わない。D09 §13）。行の値は人工のもので、比較の前提は形だけを満たす。
+台帳はテストの中のリポジトリのルートディレクトリに作り、ロック・途中停止・合流は、
+ファイルを直接組み立てて作る（実データも git も使わない。D09 §13）。
+行の値は人工のもので、比較の前提は形だけを満たす。
 """
 
 from __future__ import annotations
@@ -159,7 +160,8 @@ def started(
 
 
 def screening_started(name: str = "a", execution: int = 1) -> TrialLedgerEntryV3:
-    """前さばきの開始の行（本番の実験 `exp_<name>` の前さばき。識別子は本番と別）。"""
+    """事前スクリーニングの開始の行（本番の実験 `exp_<name>` の事前スクリーニング。
+    識別子は本番と別）。"""
     return replace(
         started(name, execution),
         experiment_id=experiment_id(f"screening {name}"),
@@ -169,7 +171,7 @@ def screening_started(name: str = "a", execution: int = 1) -> TrialLedgerEntryV3
 
 
 def version_2(entry: TrialLedgerEntry) -> TrialLedgerEntry:
-    """同じ中身の形式版 2 の行（もう書いてある行の形。種類と前さばきの欄が無い）。"""
+    """同じ中身の形式版 2 の行（もう書いてある行の形。種類と事前スクリーニングの欄が無い）。"""
     values = {name: getattr(entry, name) for name in TrialLedgerEntry.__dataclass_fields__}
     return TrialLedgerEntry(**{**values, "schema_version": TRIAL_LEDGER_SCHEMA_VERSION_2})
 
@@ -248,7 +250,7 @@ def with_nonce(entry: TrialLedgerEntry, nonce: str) -> TrialLedgerEntry:
     return replace(entry, execution_nonce=nonce)
 
 
-# --- 採用審査の試験が共有する補助（D35 の PR 2-3。3 つの試験に同じ本体で複製されていた） ---------
+# --- 採用審査のテストが共有する補助（D35 の PR 2-3。3 つのテストに同じ本体で複製されていた） -----
 
 
 def _trial_lines(repo: Path) -> tuple[TrialLedgerLine, ...]:

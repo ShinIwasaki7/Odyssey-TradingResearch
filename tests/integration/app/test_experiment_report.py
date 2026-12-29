@@ -79,7 +79,8 @@ def workspace(tmp_path_factory: pytest.TempPathFactory) -> T02Workspace:
 
 @pytest.fixture(scope="module")
 def completed(workspace: T02Workspace, tmp_path_factory: pytest.TempPathFactory) -> Path:
-    """`experiment run` を1回通した成果物の根（書き換えない。書き換えるテストは写してから）。"""
+    """`experiment run` を1回通した成果物のルートディレクトリ
+    （書き換えない。書き換えるテストは写してから）。"""
     artifacts = tmp_path_factory.mktemp("report-artifacts")
     code, output, error = _invoke(_run_argv(workspace, artifacts))
     assert code == 0, output + error
@@ -253,7 +254,8 @@ def test_rerunning_the_same_version_keeps_the_report_with_the_outcome(
 def test_a_directory_outside_the_experiment_layout_is_an_argument_error(
     completed: Path, tmp_path: Path
 ) -> None:
-    """`runs/experiments/<名前>/v<版>` の形でない場所は終了コード 2（成果物の根を引けない）。"""
+    """`runs/experiments/<名前>/v<版>` の形でない場所は終了コード 2
+    （成果物のルートディレクトリを引けない）。"""
     directory = tmp_path / "loose"
     directory.mkdir()
     shutil.copy(completed / _VERSION_DIR / EXPERIMENT_MANIFEST_FILE, directory)
@@ -288,7 +290,7 @@ def test_a_linked_version_directory_is_not_written_through(completed: Path, tmp_
 def test_a_broken_link_is_refused_as_a_link_not_as_a_missing_directory(tmp_path: Path) -> None:
     """版のディレクトリがリンク切れでも、無いとは扱わず、リンクとして終了コード 1 で拒否する。
 
-    リンク切れは存在しないように見えるので、存在の確かめ（終了コード 2）を先にすると
+    リンク切れは存在しないように見えるので、存在の検査（終了コード 2）を先にすると
     リンクの境界（D07 §19.1・§22.2）に届かない（PR #48 の Codex 第2系列の第2巡）。
     """
     parent = tmp_path / "linked/runs/experiments/strategy_b_t02_d1_2s"
@@ -308,7 +310,8 @@ def test_run_artifacts_behind_a_link_are_not_read(
 ) -> None:
     """`runs/<run_id>/` や `eval/` がリンクなら、中身が整合していても読まずに採用不可にする。
 
-    成果物の根より下のリンクは辿らない（D06 §9.1、R4。PR #48 の Codex 第2系列の第4巡）。
+    成果物のルートディレクトリより下のリンクは辿らない
+    （D06 §9.1、R4。PR #48 の Codex 第2系列の第4巡）。
     """
     directory = _copy(completed, tmp_path)
     outcome = json.loads((directory / EXPERIMENT_OUTCOME_FILE).read_text(encoding="utf-8"))

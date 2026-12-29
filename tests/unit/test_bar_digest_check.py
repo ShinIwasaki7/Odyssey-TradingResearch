@@ -1,7 +1,7 @@
-"""1 分足の中身を保存データの記録と照らす道具（D50 第5.5節。`tools/survey/bar_digest_check.py`）。
+"""1 分足の中身を保存データの記録と照らすツール（D50 第5.5節。`tools/survey/bar_digest_check.py`）。
 
 人工のデータだけを使う（一時フォルダに、作り話の値の 1 分足の snapshot を 8 通貨ぶん書く）。本物の
-snapshot と 1 分足は開かない。確かめること: 合否と終了コード、表の道具と同じ partition だけを読む
+snapshot と 1 分足は開かない。確かめること: 合否と終了コード、表のツールと同じ partition だけを読む
 こと、2024 年以降と研究履歴でない区分を開く前に止めること、どの場面でも目印の値が出力に出ないこと。
 """
 
@@ -131,7 +131,7 @@ def _write_snapshot(
 
 @pytest.fixture
 def snapshots(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """8 通貨の人工の snapshot の置き場（表の道具の一覧を、その識別子に差し替える）。"""
+    """8 通貨の人工の snapshot の保存先のフォルダ（表のツールの一覧を、その識別子に差し替える）。"""
     root = tmp_path / "snapshots"
     monkeypatch.setattr(st, "MT5_SNAPSHOTS", {p: _write_snapshot(root, p) for p in st.PAIRS})
     return root
@@ -139,7 +139,7 @@ def snapshots(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 @pytest.fixture
 def opened(monkeypatch: pytest.MonkeyPatch) -> list[Path]:
-    """開いた partition のファイル（道具の読み口と、表の道具の読み口の両方）。"""
+    """開いた partition のファイル（ツールの読み口と、表のツールの読み口の両方）。"""
     paths: list[Path] = []
 
     def spy(name: str) -> None:
@@ -172,7 +172,7 @@ def _change(path: Path, column: str, value: str) -> None:
 def _run(
     root: Path, capfd: pytest.CaptureFixture[str], caplog: pytest.LogCaptureFixture
 ) -> tuple[int, str]:
-    """道具を走らせ、終了コードと標準出力を返す。目印の値がどこにも出ないことを毎回確かめる。"""
+    """ツールを実行し、終了コードと標準出力を返す。目印の値がどこにも出ないことを毎回確かめる。"""
     capfd.readouterr()
     code = check.main(["--snapshots", str(root)])
     out, err = capfd.readouterr()
@@ -278,7 +278,7 @@ def test_an_unreadable_bar_fails_without_showing_its_value(
 
 
 def test_the_swallowed_error_really_carries_a_value(snapshots: Path) -> None:
-    """上の試験が空振りでないことの確かめ: 読む口の例外の文には、スプレッドの値が入る。"""
+    """上のテストが空振りでないことの検証: 読む口の例外の文には、スプレッドの値が入る。"""
     _change(_file(snapshots, "GBPUSD"), "negative_spread", "true")
     store = ParquetSnapshotStore(root=snapshots)
     snapshot_id = st.MT5_SNAPSHOTS["GBPUSD"]
@@ -327,7 +327,7 @@ def test_text_written_straight_to_the_terminal_while_reading_is_discarded(
     caplog: pytest.LogCaptureFixture,
     fails: bool,
 ) -> None:
-    """外部の部品が Python を通さずに書く文も出ない。その前後の道具の行は欠けない。"""
+    """外部の部品が Python を通さずに書く文も出ない。その前後のツールの行は欠けない。"""
     original = pl.scan_parquet
 
     def noisy(*args: Any, **kwargs: Any) -> Any:

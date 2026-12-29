@@ -1,10 +1,12 @@
 """人間が起動待ちのカード 1 枚を、他のカードを止めずに終える仕組み（D38）を人工の世界で確かめる。
 
-週の要約の issue に「止めて <カードの識別子>」と書くと、実行器はそのカードだけを止めて
+週の要約の issue に「止めて <カードの識別子>」と書くと、
+Voyager Research Engine はそのカードだけを止めて
 （C13。理由 `HUMAN_CARD_STOP`）問いの issue を立て、答え「1」で今の「このカードを終える」（T41）の
 動きでカードを `done/` に移す（D38 の決定 1〜3・仮置き 2〜8）。
 
-本物の run・GitHub・作業役・`runs/` には触れない（`tests.fixtures.research_runner`）。カード・台帳の
+本物の run・GitHub・エージェント・`runs/` には触れない（`tests.fixtures.research_runner`）。
+カード・台帳の
 行はすべて人工の値で、成績の数値・判定の値は扱わない。
 """
 
@@ -73,7 +75,7 @@ def _no_launch(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 
 
 def _edit_card(rig: Rig, card: str, **fields: Any) -> None:
-    """状態のファイルの項目を書き換える（試験の場面を作るためだけ）。"""
+    """状態のファイルの項目を書き換える（テストの場面を作るためだけ）。"""
     path = rig.paths.state_dir / "cards" / f"{card}.json"
     data = json.loads(path.read_text(encoding="utf-8"))
     data.update(fields)
@@ -92,7 +94,7 @@ def _write(rig: Rig, body: str) -> None:
 
 
 def _replies(rig: Rig) -> list[str]:
-    """週の要約の issue への実行器の返し（週の要約の本文を除く）。"""
+    """週の要約の issue への Voyager Research Engine の返し（週の要約の本文を除く）。"""
     return [
         comment.body
         for comment in _weekly(rig).comments
@@ -352,7 +354,7 @@ def test_an_already_stopped_card_is_answered_with_its_question(
         _assert_refused_once(
             rig, f"止めて {A}", f"{A} は既に受け付けた。問い #{own.number} に答える"
         )
-    # ほかの理由の止まり（起動の道具の失敗 2 回で TOOL_FAILURE）。
+    # ほかの理由の止まり（起動のツールの失敗 2 回で TOOL_FAILURE）。
     rig2 = make_rig(tmp_path / "other")
     rig2.world.put_on_main({_queue(A): card_bytes(FIRST)})
     rig2.wrapper.refuse = True
@@ -428,8 +430,8 @@ def _change() -> bytes:
 def test_a_waiting_version_two_is_refused_while_its_reproduction_runs(
     rig: Rig, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """版 2 の起動待ちで再現が走っている間は受け付けず、再現が終わった後は受け付けて終える
-    （終わり方の記録の最後の版は、事前登録だけで走っていない版 2。D38 §5.7）。"""
+    """版 2 の起動待ちで再現が実行されている間は受け付けず、再現が終わった後は受け付けて終える
+    （終わり方の記録の最後の版は、事前登録だけで実行されていない版 2。D38 §5.7）。"""
     rig.workers.add("analyst_change", ChangeOutput("CHANGE", _change(), "analysis/memo.md", MEMO))
     _until(rig, "C4")
     rig.wrapper.finish(0, 0, lines=2)
@@ -496,7 +498,8 @@ def test_a_global_and_a_card_stop_in_the_same_step_both_apply(
 
 
 def test_a_failed_reply_is_not_retried(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
-    """返しを書けなくても実行器の 1 歩は止めない（読んだ印は進むので、同じコメントに返し
+    """返しを書けなくても Voyager Research Engine の 1 歩は止めない
+    （読んだ印は進むので、同じコメントに返し
     直さない）。"""
     from tests.fixtures.research_runner import FakeGitHub
 
@@ -601,7 +604,7 @@ def test_answer_three_returns_an_analysis_card_to_the_analysis(rig: Rig) -> None
 def test_an_analysis_card_is_refused_while_something_runs(
     rig: Rig, mark: str, expected: str
 ) -> None:
-    """走っている分析役・再現は途中で止めない。受け付けずに理由を返す。"""
+    """実行中の分析役・再現は途中で止めない。受け付けずに理由を返す。"""
     rig.workers.hold.add("analyst_change")
     _until(rig, "C4")
     rig.wrapper.finish(0, 0, lines=2)

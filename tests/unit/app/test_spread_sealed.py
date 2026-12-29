@@ -1,4 +1,4 @@
-"""幅の表の封印の部分の取り込みの試験（D50 第6.3節・第11節の PR 7）。
+"""幅の表の封印の部分の取り込みのテスト（D50 第6.3節・第11節の PR 7）。
 
 材料はすべて人工（`tests/fixtures/spread_sealed.py`）。本物の封印の 1 分足・表の版は読まない。
 """
@@ -90,7 +90,7 @@ def template(tmp_path_factory: pytest.TempPathFactory) -> SpreadRepo:
 @pytest.fixture
 def repo(template: SpreadRepo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SpreadRepo:
     root = tmp_path / "repo"
-    monkeypatch.setattr(module, "CODE_ROOT", root)  # コマンドの入口から走らせる試験のため
+    monkeypatch.setattr(module, "CODE_ROOT", root)  # コマンドの入口から実行するテストのため
     shutil.copytree(template.root, root)
     return SpreadRepo(root=root, base=template.base)
 
@@ -202,7 +202,7 @@ def _uneven(_symbol: str, moment: datetime) -> int | None:
 def test_the_series_and_the_verdicts_agree_with_the_research_tool(
     template: SpreadRepo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """研究期間の表の道具と同じ数え方・同じ日ごとの平均になる（人工の材料。第6.3.1節の B3）。"""
+    """研究期間の表のツールと同じ数え方・同じ日ごとの平均になる（人工の材料。第6.3.1節の B3）。"""
     root = tmp_path / "repo"
     shutil.copytree(template.root, root)
     shutil.rmtree(root / "data" / "snapshots")
@@ -413,15 +413,15 @@ def test_an_unusable_base_is_refused_before_reading(
     if case == "unapproved":
         base = write_base(repo.root, approved=False)
     elif case == "other_tool":
-        # 研究期間の道具を直した後に残っている、直す前の道具で作った表の版（人工）。
+        # 研究期間のツールを直した後に残っている、直す前のツールで作った表の版（人工）。
         base = write_base(repo.root, code={**research_tool.code_hashes(), "tool_sha256": "a" * 64})
     elif case.startswith("other_shared:"):
-        # 道具は同じで、値を決める共通のコードの 1 つだけが違うときに作った表の版（人工）。
+        # ツールは同じで、値を決める共通のコードの 1 つだけが違うときに作った表の版（人工）。
         code = research_tool.code_hashes()
         code["shared_code_sha256"][case.removeprefix("other_shared:")] = "a" * 64
         base = write_base(repo.root, code=code)
     elif case == "no_shared_code":
-        # 共通のコードを記録に残す前の道具の形（人工）。
+        # 共通のコードを記録に残す前のツールの形（人工）。
         base = write_base(
             repo.root, code={"tool_sha256": research_tool.code_hashes()["tool_sha256"]}
         )
@@ -539,7 +539,7 @@ def test_a_failed_move_to_the_final_name_leaves_nothing(
     monkeypatch.setattr("os.rename", fail)
     with pytest.raises(OSError):
         _accept(repo)
-    assert repo.versions() == [repo.base]  # 組み立ての途中の置き場も残らない
+    assert repo.versions() == [repo.base]  # 組み立ての途中の保存先も残らない
 
 
 # --- 値も件数も出さない（第6.3.1節の B4・決定 P15） ----------------------------------------
@@ -580,7 +580,7 @@ def test_no_output_carries_a_value_a_day_or_a_row_count(
     numbers = _integers(json.loads(outputs["manifest"])["sealed_part"])
     numbers |= _integers(json.loads(outputs["manifest"])["identity"]["sealed_part"])
     assert numbers == {len(series), REQUIRED, 2}  # ファイルの数・必要な日数・カレンダーの版
-    # 画面に出る整数はファイルの数だけ（識別子・時刻・置き場の中の数字は数えない）。
+    # 画面に出る整数はファイルの数だけ（識別子・時刻・保存先の中の数字は数えない）。
     shown = outputs["stdout"].replace(str(repo.root), "")
     assert {int(text) for text in re.findall(r"(?<![\w./:-])\d+(?![\w./:-])", shown)} == {
         len(series)
@@ -592,7 +592,7 @@ def test_no_output_carries_a_value_a_day_or_a_row_count(
         assert not found & row_counts, where
     assert logged == set()
     assert not {len(series)} & day_counts
-    assert day_counts & {REQUIRED, REQUIRED + 1}  # 数え方が空でないことの確かめ
+    assert day_counts & {REQUIRED, REQUIRED + 1}  # 数え方が空でないことの検査
     for symbol in SYMBOLS:
         assert f"{symbol}: 足りる" in captured.out
     _assert_only_fixed_lines(captured.out + captured.err)
@@ -788,7 +788,7 @@ def test_an_unusable_place_is_refused_before_the_start_row(
     place = repo.root.with_name("other")
     if case == "official":
         place = repo.tables
-    elif case == "work_tree":  # 作業木の `.git` はファイル
+    elif case == "work_tree":  # worktree の `.git` はファイル
         place.mkdir()
         (place / ".git").write_text("gitdir: elsewhere\n", encoding="utf-8")
         place = place / "new" / "tables"
@@ -810,7 +810,7 @@ def test_an_unusable_place_is_refused_before_the_start_row(
 def test_the_settings_and_the_materials_come_from_their_own_folders(
     repo: SpreadRepo, tmp_path: Path
 ) -> None:
-    """設定と閲覧の記録は走りの作業フォルダ、1 分足と元の表は材料のフォルダ（読むだけ）。"""
+    """設定と閲覧の記録は実行の作業フォルダ、1 分足と元の表は材料のフォルダ（読むだけ）。"""
     materials = tmp_path / "materials"
     materials.mkdir()
     shutil.move(repo.root / "data", materials / "data")

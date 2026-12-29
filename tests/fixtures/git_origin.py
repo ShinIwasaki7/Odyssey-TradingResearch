@@ -66,9 +66,9 @@ def git(repo: Path, *args: str, home: Path | None = None, date: str | None = Non
 def publish_repo(
     repo: Path, origin: Path, *, home: Path | None = None, date: str | None = None
 ) -> Path:
-    """`repo` を git の作業木にし、bare の `origin` を作って main を push する。
+    """`repo` を git の worktree にし、bare の `origin` を作って main を push する。
 
-    `repo` が既に git の作業木（写したもの）なら、その `.git` を捨てて作り直す。`date` は最初の
+    `repo` が既に git の worktree（写したもの）なら、その `.git` を捨てて作り直す。`date` は最初の
     コミットの時刻（そのコミットに含まれる固定の記録の固定時点になる）。
     """
     if (repo / ".git").exists():

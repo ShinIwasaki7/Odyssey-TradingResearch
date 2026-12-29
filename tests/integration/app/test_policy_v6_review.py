@@ -1,8 +1,8 @@
 """研究ポリシー第 6 版の実験を採用審査の規則 版 3 で審査する経路と run の画面（D34 §5.4・§7・
 §12 の PV6-11・PV6-12・PV6-14。実装 PR 6-2）。
 
-作業場は `test_policy_v6_swap_entry.py` と同じ（T02 の作業場・試験用の第 5 版の形と第 6 版の形・
-人工の値の版。`build_setup`）。審査の規則 版 3 は**この試験の作業場の中だけ**に、版管理の版 2 の
+作業場は `test_policy_v6_swap_entry.py` と同じ（T02 の作業場・テスト用の第 5 版の形と第 6 版の形・
+人工の値の版。`build_setup`）。審査の規則 版 3 は**このテストの作業場の中だけ**に、版管理の版 2 の
 写しで行 3 だけを `FITS_WHEN_MODELED` にしたファイルと登録簿の 1 行で置く（効き始めの行を作業場の
 人工の試行台帳に合わせるため。値は登録の PR 6-3 で版管理に足した版 3 と同じ）。
 
@@ -75,8 +75,8 @@ _SWAP_V2: Final = "swap_rollover: {rule: ANY_CROSSING}"
 @dataclass(frozen=True, slots=True)
 class _Env:
     setup: _Setup
-    #: 実行ごとの成果物の根（記録票の束縛はその実行を指す。CT-19 と同じく実行 1 の根を写して
-    #: 実行 2 を走らせる）。
+    #: 実行ごとの成果物のルートディレクトリ（記録票の束縛はその実行を指す。CT-19 と同じく
+    #: 実行 1 のルートディレクトリを写して実行 2 を実行する）。
     outs: dict[int, Path]
     experiment_id: ExperimentId
     ledger: bytes
@@ -108,7 +108,7 @@ def _run_search(setup: _Setup, experiment: Path, out: Path) -> None:
 
 
 def _register_v3(repo: Path) -> None:
-    """試験の作業場の中だけに、規則の版 3（版 2 の写しで行 3 だけ `FITS_WHEN_MODELED`）を、人工の
+    """テストの作業場の中だけに、規則の版 3（版 2 の写しで行 3 だけ `FITS_WHEN_MODELED`）を、人工の
     試行台帳の今の末尾の行の後から効く版として登録する（版 2 は登録しない。版 1 の次が版 3）。"""
     text = (REPO_ROOT / _RULES / "adoption_review_v2.yaml").read_text(encoding="utf-8")
     assert text.count("\nversion: 2\n") == 1 and text.count(_SWAP_V2) == 1
@@ -131,7 +131,7 @@ def _register_v3(repo: Path) -> None:
 
 @pytest.fixture(scope="module")
 def env(tmp_path_factory: pytest.TempPathFactory) -> _Env:
-    """計上する探索の実験を 2 回走らせる。1 回目の後に版 3 を登録するので、実行 1 には版 1、
+    """計上する探索の実験を 2 回実行する。1 回目の後に版 3 を登録するので、実行 1 には版 1、
     実行 2 には版 3 が当たる（R1-10 (a)。CT-19 と同じ当て方）。"""
     setup = build_setup(tmp_path_factory.mktemp("policy-v6-review"))
     install_version_1_rules(setup.repo)
@@ -155,7 +155,7 @@ def env(tmp_path_factory: pytest.TempPathFactory) -> _Env:
 
 @pytest.fixture(autouse=True)
 def restore(request: pytest.FixtureRequest) -> Iterator[None]:
-    """審査の試験は同じ出発点（判定を書き換えた試行台帳・空の審査台帳）から始める。"""
+    """審査のテストは同じ出発点（判定を書き換えた試行台帳・空の審査台帳）から始める。"""
     if "env" not in request.fixturenames:
         yield
         return
@@ -266,8 +266,9 @@ def test_pv6_14_the_run_screen_shows_the_whole_swap_version_id(env: _Env, tmp_pa
 
 
 def test_the_review_fixture_has_the_values_of_the_committed_rules_version_3() -> None:
-    """試験の作業場の版 3（版 2 の写しで行 3 だけ `FITS_WHEN_MODELED`）は、登録の PR 6-3 で版管理に
-    足した版 3 と同じ解決済みの値（同じダイジェスト）。この試験は登録した版 3 を当てている。"""
+    """テストの作業場の版 3（版 2 の写しで行 3 だけ `FITS_WHEN_MODELED`）は、登録の PR 6-3 で
+    版管理に足した版 3 と同じ解決済みの値（同じダイジェスト）。
+    このテストは登録した版 3 を当てている。"""
     text = (REPO_ROOT / _RULES / "adoption_review_v2.yaml").read_text(encoding="utf-8")
     text = text.replace("\nversion: 2\n", "\nversion: 3\n").replace(
         _SWAP_V2, "swap_rollover: {rule: FITS_WHEN_MODELED}"

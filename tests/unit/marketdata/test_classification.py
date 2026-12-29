@@ -64,8 +64,8 @@ MONDAY_10Z = Interval(
 MISSING = Interval(
     start=UtcTime.parse("2022-01-10T12:00:00Z"), end=UtcTime.parse("2022-01-10T13:00:00Z")
 )
-#: この試験の暫定 snapshot は1時間足だけを持つので、再実行でも上位足は作らない。上位足を
-#: 含む経路（再実行が上位足の欠落を新たに報告する場合）は CLI の統合試験が扱う。
+#: このテストの暫定 snapshot は1時間足だけを持つので、再実行でも上位足は作らない。上位足を
+#: 含む経路（再実行が上位足の欠落を新たに報告する場合）は CLI の統合テストが扱う。
 AGGREGATION_TARGETS: tuple[tuple[str, str], ...] = ()
 
 

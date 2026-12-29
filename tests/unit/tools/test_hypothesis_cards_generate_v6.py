@@ -1,13 +1,13 @@
-"""生成の道具が研究ポリシー第 6 版の比較の前提を写す（D34 §10、§12 の PV6-15、仮置き 15。
+"""生成のツールが研究ポリシー第 6 版の比較の前提を写す（D34 §10、§12 の PV6-15、仮置き 15。
 実装 PR 6-1）。
 
 - 登録簿の用途 `STANDARD` の最大の版が第 6 版の形（比較の前提に `swap` を持つ）なら、実験設定に
   `swap_table: {version_id, research_part_digest}` を `snapshots`（と `conversion_snapshots`）の
   後に書き、手数料は比較の前提の 0 を写す。生成物は照合 C1〜C8 を通る。
-- 最大の版が第 5 版なら、生成物は 6-1 の前の main（4073d37）の道具と同じバイト列（生成の印の行を
+- 最大の版が第 5 版なら、生成物は 6-1 の前の main（4073d37）のツールと同じバイト列（生成の印の行を
   除く）。固定値は 4073d37 の木で同じ作業場とカードから記録した。
 
-第 6 版は試験用（作業場の中だけ。本物の第 5 版の本文から版の番号・手数料・`swap` だけを変えた
+第 6 版はテスト用（作業場の中だけ。本物の第 5 版の本文から版の番号・手数料・`swap` だけを変えた
 もの。値の版の識別子は人工の値）。snapshot も値の版も成績も読まない。
 """
 
@@ -37,7 +37,7 @@ pytestmark = pytest.mark.repo_inputs(
     "docs/design/time_rules/",
 )
 
-#: 生成物の本文（生成の印の行を除く）の SHA-256。4073d37 の道具で記録した（モジュールの説明）。
+#: 生成物の本文（生成の印の行を除く）の SHA-256。4073d37 のツールで記録した（モジュールの説明）。
 V5_BODIES: Final = {
     "configs/experiments/c_h20261120_dual_ema_gbpusd.yaml": (
         "1cdb9e50ef912ca51a6327d11e362e9ab267396cde20436751958597d578cc69"
@@ -52,14 +52,14 @@ V5_BODIES: Final = {
         "9b03080919ccccdd206b27783634f480b9e7eb08b1d15ffe5aea7316d4585975"
     ),
 }
-#: 試験用の第 6 版の値の版の参照（人工の値）。
+#: テスト用の第 6 版の値の版の参照（人工の値）。
 SWAP_REF: Final = SwapTableRef(version_id="5" * 64, research_part_digest="6" * 64)
 _POLICY_V5: Final = "configs/policies/research/research_policy_v5.yaml"
 _POLICY_V6: Final = "configs/policies/research/research_policy_v6.yaml"
 
 
 def _registry_up_to_5(root: Path) -> None:
-    """作業場の登録簿を版 5 までにする（第 6 版の登録の後もこの試験の前提を保つ）。"""
+    """作業場の登録簿を版 5 までにする（第 6 版の登録の後もこのテストの前提を保つ）。"""
     registry = research_policy_registry_path(root)
     lines = registry.read_text(encoding="utf-8").splitlines(keepends=True)
     kept = [
@@ -76,7 +76,7 @@ def _over_5(line: str) -> bool:
 
 
 def _install_test_v6(root: Path) -> None:
-    """試験用の第 6 版（本物の第 5 版の本文の版の番号・手数料・`swap` だけを変えたもの）。"""
+    """テスト用の第 6 版（本物の第 5 版の本文の版の番号・手数料・`swap` だけを変えたもの）。"""
     text = (root / _POLICY_V5).read_text(encoding="utf-8")
     replacements = (
         ("\nversion: 5\n", "\nversion: 6\n"),

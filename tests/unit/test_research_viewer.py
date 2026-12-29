@@ -338,8 +338,8 @@ def test_change_html_shows_lineage_and_changed_axis(tmp_path: Path) -> None:
 
 
 def test_main_shows_when_the_work_copy_was_fetched(tmp_path: Path) -> None:
-    """研究の置き場の作業用の写しから作った画面は、取ってきた時刻を上の帯の右端に埋め込む（D37
-    仮置き 53、D43 の仮置き 10）。写しの控えが無い（手元の `runs/`）ときは埋め込まない。"""
+    """研究の保存先の作業用の写しから作った画面は、取ってきた時刻を上の帯の右端に埋め込む（D37
+    仮置き 53、D43 の仮置き 10）。写しの記録が無い（手元の `runs/`）ときは埋め込まない。"""
     make_fixture(tmp_path)
     out = tmp_path / "runs" / "viewer" / "index.html"
     strategy = tmp_path / "runs" / "viewer" / "strategies" / "synthetic_cross.html"
@@ -468,7 +468,8 @@ def test_u1_the_strategy_tab_links_the_details_page_once_without_reading_it(
         assert "カードの一覧" not in strategy and "cards/index.html" not in strategy
         assert "作り方" not in strategy  # あるときは作り方を出さない
     assert "<iframe" not in page
-    # 相対パスは戦略のページの置き場（runs/viewer/strategies/）から詳しい説明のページに当たる。
+    # 相対パスは戦略のページの保存先のフォルダ（runs/viewer/strategies/）から
+    # 詳しい説明のページに当たる。
     strategies = tmp_path / "runs" / "viewer" / "strategies"
     assert (strategies / f"../cards/{CARD_ID}.html").resolve().is_file()
 
@@ -488,7 +489,7 @@ def test_u1_a_missing_details_page_is_grey_with_a_closed_command(tmp_path: Path)
     view = rv.collect(tmp_path, tmp_path)[0].versions[0]
     present = rv.readback_link(view.card_id, view.readback_file, None)
     assert "詳しい説明 ↗" in present and "作り方" not in present
-    assert f"href='cards/{CARD_ID}.html'" in present  # 既定の置き場（runs/viewer/）から
+    assert f"href='cards/{CARD_ID}.html'" in present  # 既定の保存先（runs/viewer/）から
     # カードから作った名前でない実験には「詳しい説明 ↗」を出さず、ルールと図の代わりに 1 文
     # （D43 の仮置き 21、照合表 S10）。
     other = rv.strategy_html(by_name["synthetic_cross"].versions[0])
@@ -719,9 +720,9 @@ def test_v1_the_viewer_opens_no_parquet_run_folder_or_chart_page(
 # --- 実験設定の `search_plan` の取りうる形（本物の書き手で書いた記録票） ---------------------
 #
 # 研究の画面は記録票の `resolved_files` の実験設定の本文（設定ファイルをそのまま写したもの）を読む。
-# `search_plan` は、探索の実験では対応表（カードからは生成の道具が書く）、単一実行の実験では文字列
+# `search_plan` は、探索の実験では対応表（カードからは生成のツールが書く）、単一実行の実験では文字列
 # `NONE`、書式 v1 の実験設定では項目が無い（`app.config.experiment_v2`）。手で書いた対応表だけの
-# 試験では、文字列の形で画面全体が落ちるのを見逃した。
+# テストでは、文字列の形で画面全体が落ちるのを見逃した。
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -748,7 +749,7 @@ def write_real_manifest(
 
 
 def strategy_texts(root: Path, name: str) -> list[str]:
-    """版ごとの「戦略」の欄。画面の道具を通して（落ちないこと）から、同じ関数で作る（動作確認の
+    """版ごとの「戦略」の欄。画面のツールを通して（落ちないこと）から、同じ関数で作る（動作確認の
     実験は画面に出ないため。D43 §4.4）。"""
     run_viewer_at(root)
     (exp,) = (e for e in rv.collect(root, root / "empty_repo") if e.name == name)
@@ -850,7 +851,7 @@ def test_odd_axes_are_skipped_without_breaking_the_tables(plan: object) -> None:
 # --- 判定の節で出さない注記（D30-15、D30 §13.3。2026-12-02 夜の人間の指示）-----------------
 
 #: レポートの書き手（`search_report.py`）が判定の節に書く、画面に出さない注記 5 つの全文。書き手の
-#: 定数から取るので、書き手の字句が変わると下の試験が落ちる（画面の書き出しを直す合図）。
+#: 定数から取るので、書き手の字句が変わると下のテストが落ちる（画面の書き出しを直す合図）。
 _WRITER_HIDDEN = (
     f"{writer._FIXED_NOTES[StandardPurpose.STANDARD]}。",
     f"{writer._NOT_INDEPENDENT_NOTE}。",
@@ -998,8 +999,9 @@ def _bar(html_text: str) -> str:
 
 
 def _store_world(tmp_path: Path) -> tuple[Path, Path, Path]:
-    """主の作業木（カード 1 枚・手元の画面・進行状況の画面）と、偽の作業用の写し（カードから
-    作った名前の実験の版 2 つと取ってきた時刻の控え）。写しの画面の置き場の根を返す。"""
+    """主の worktree（カード 1 枚・手元の画面・進行状況の画面）と、偽の作業用の写し（カードから
+    作った名前の実験の版 2 つと取ってきた時刻の記録）。
+    写しの画面の保存先のルートディレクトリを返す。"""
     repo, store = tmp_path / "repo", tmp_path / "store"
     places = repo / "research" / "hypotheses" / "queue"
     places.mkdir(parents=True)
@@ -1036,7 +1038,7 @@ def test_d41_store_screen_links_reach_its_readback_and_versions(tmp_path: Path) 
     page = out.read_text(encoding="utf-8")
     strategies = out.parent / "strategies"
 
-    # 版のディレクトリは写しから読む（主の作業木には `runs/experiments/` が無い）。
+    # 版のディレクトリは写しから読む（主の worktree には `runs/experiments/` が無い）。
     versions = page_versions(out_root)
     assert [v["version"] for v in versions] == [1, 2]
     assert "data-fetched='2026-12-14T01:02:03Z'" in page
@@ -1045,7 +1047,7 @@ def test_d41_store_screen_links_reach_its_readback_and_versions(tmp_path: Path) 
     card_page = (cards / f"{CARD_ID}.html").resolve()
     assert (strategies / links["詳しい説明 ↗"]).resolve() == card_page
     assert sorted(links) == ["詳しい説明 ↗"]
-    # 上の帯: 進行状況の画面は主の作業木の runs/viewer/、戦略と結果は今の画面（写しの画面）。
+    # 上の帯: 進行状況の画面は主の worktree の runs/viewer/、戦略と結果は今の画面（写しの画面）。
     row = _bar(page)
     nav = _hrefs(row)
     viewer = repo / "runs" / "viewer"
@@ -1122,7 +1124,7 @@ def test_d41_the_local_card_page_points_its_bar_at_the_store_screen(tmp_path: Pa
 
 def test_d41_without_readback_root_the_screen_is_unchanged(tmp_path: Path) -> None:
     """`--readback-root` を渡さないときは、今と同じく `--runs-root` の下で読み戻しを探す。渡した
-    根が `--runs-root` と同じなら同じ画面になる。"""
+    ルートディレクトリが `--runs-root` と同じなら同じ画面になる。"""
     write_card_run(tmp_path, 1)
     write_readback(tmp_path)
     write_card_index(tmp_path)
@@ -1131,7 +1133,7 @@ def test_d41_without_readback_root_the_screen_is_unchanged(tmp_path: Path) -> No
     assert default == same
     (item,) = default.strategies
     assert item.readback_file == tmp_path / "runs" / "viewer" / "cards" / f"{CARD_ID}.html"
-    # 別の根を渡したときだけ、そちらで探す（手元の読み戻しは見ない）。
+    # 別のルートディレクトリを渡したときだけ、そちらで探す（手元の読み戻しは見ない）。
     other = rv.collect(tmp_path, tmp_path, tmp_path / "elsewhere")
     assert other[0].versions[0].readback_file is None
     (elsewhere,) = rv.collect_screen(tmp_path, tmp_path, tmp_path / "elsewhere").strategies

@@ -1,12 +1,13 @@
-"""場所の記録を読めないカードがあるときの実行器（D40 §8.7 の D2 a。人間の決定 2026-12-13「問い 1
+"""場所の記録を読めないカードがあるときの Voyager Research Engine（D40 §8.7 の D2 a。
+人間の決定 2026-12-13「問い 1
 は a 両方」）。
 
 場所の記録（`runs/runner/state/cloud/places/<カード>.json`）を読めないカードは、Mac の枠にも AWS の
 台数にも 1 つ使っていると多めに数え、片づけでは消さず、起動もしない。1 枚の読めない記録で 1 歩の段
-（片づけ・起動・取り出し）を道具の失敗にせず、ディスクが下限を割っていればディスク不足の止まり
+（片づけ・起動・取り出し）をツールの失敗にせず、ディスクが下限を割っていればディスク不足の止まり
 （`DISK_LOW`）が立ち、ほかのカードの起動と取り出しは続く。読める記録の動きは変えない。
 
-データはすべて人工（成績・判定の値を読まない・書かない）。AWS を呼ばない（計算機・置き場の口は
+データはすべて人工（成績・判定の値を読まない・書かない）。AWS を呼ばない（計算機・保存先の口は
 偽物）。
 """
 
@@ -68,7 +69,7 @@ def _unread_notes(notes: tuple[str, ...], card_id: str = BROKEN) -> list[str]:
 
 
 def _failures(notes: tuple[str, ...]) -> list[str]:
-    """段の道具の失敗の知らせ（1 歩の段が場所の記録の読みで落ちたら出る）。"""
+    """段のツールの失敗の知らせ（1 歩の段が場所の記録の読みで落ちたら出る）。"""
     return [note for note in notes if note.startswith("道具の失敗")]
 
 
@@ -121,7 +122,7 @@ def _disk_world(rig: Rig, phase: str) -> Path:
 
 @pytest.mark.parametrize("phase", ["C14", "C13"])
 def test_a_step_with_an_unreadable_place_record_raises_disk_low(tmp_path: Path, phase: str) -> None:
-    """読めない記録 1 枚 ＋ 空きが下限より下: 片づけ・起動・取り出しのどの段も道具の失敗にならず、
+    """読めない記録 1 枚 ＋ 空きが下限より下: 片づけ・起動・取り出しのどの段もツールの失敗にならず、
     ディスク不足の止まりが立つ。読めないカードの run の詳細は消えない（読めれば片づけの対象の
     C14 でも）。知らせの行は 1 歩に 1 回。"""
     rig = make_rig(tmp_path)
@@ -138,7 +139,7 @@ def test_a_step_with_an_unreadable_place_record_raises_disk_low(tmp_path: Path, 
 def test_the_disk_low_stop_is_released_by_the_check_with_an_unreadable_record(
     tmp_path: Path,
 ) -> None:
-    """止まりの自動の解除の確かめ（起動の前の確かめと同じ式）も、読めない記録で 1 歩を
+    """止まりの自動の解除の検査（起動の前の検査と同じ式）も、読めない記録で 1 歩を
     落とさない。"""
     rig = make_rig(tmp_path)
     _disk_world(rig, "C13")
@@ -165,14 +166,15 @@ def test_other_cards_still_launch_and_the_unreadable_card_does_not(tmp_path: Pat
     notes = rig.step()
     assert "review" in rig.card(WAITING)["procs"]
     assert not rig.wrapper.launched
-    assert rig.card(BROKEN)["phase"] in {"C3", "C13"}  # 自分の段では、いまどおりの道具の失敗
+    assert rig.card(BROKEN)["phase"] in {"C3", "C13"}  # 自分の段では、いまどおりのツールの失敗
     assert _unread_notes(notes)
 
 
 def test_the_intake_continues_with_an_unreadable_record_under_auto(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """`place: auto`（組み立てた実行器を通す）: 読めない記録のカードがあっても取り出しは続き、
+    """`place: auto`（組み立てた Voyager Research Engine を通す）: 読めない記録のカードがあっても
+    取り出しは続き、
     振り分けの入力で AWS の進行中にも Mac の使っている枠にも 1 つと数える。"""
     world = _aws_world(tmp_path)
     rig = world.rig
@@ -242,8 +244,8 @@ def test_an_unreadable_record_fills_the_last_mac_slot_under_place_mac(
 def test_the_mac_slots_count_an_unreadable_record_once(
     tmp_path: Path, place: str | None, phase: str, slots: int
 ) -> None:
-    """走っていないカード: 読める記録（AWS・Mac・記録なし）は枠を使わない（いまのまま）。読めない
-    記録は終わり（C14）でなければ枠 1 つ。重い処理には数えない（ディスク不足の止まりを
+    """実行されていないカード: 読める記録（AWS・Mac・記録なし）は枠を使わない（いまのまま）。
+    読めない記録は終わり（C14）でなければ枠 1 つ。重い処理には数えない（ディスク不足の止まりを
     待たせない）。"""
     rig = make_rig(tmp_path)
     _save(rig, _card(BROKEN, EXP_BROKEN, 1, phase=phase))
@@ -255,7 +257,7 @@ def test_the_mac_slots_count_an_unreadable_record_once(
 
 
 def test_a_running_unreadable_card_counts_like_a_mac_run(tmp_path: Path) -> None:
-    """走っている run を持つ読めない記録のカードは、Mac の run と同じに数える（枠・重い処理・
+    """実行中の run を持つ読めない記録のカードは、Mac の run と同じに数える（枠・重い処理・
     ディスクの残りの見込み）。"""
     rig = make_rig(tmp_path)
     run = {"version": 1, "launched_at": format_time(START), "slots": 2, "disk_estimate": 4 * GB}
@@ -332,7 +334,7 @@ def test_an_answer_on_an_unreadable_card_does_not_fail_the_step(
 
 
 def _running_broken(rig: Rig) -> None:
-    """起動済みで終わっていない run を持つカード（C4。場所の記録は試験が決める。人工）。"""
+    """起動済みで終わっていない run を持つカード（C4。場所の記録はテストが決める。人工）。"""
     run = {
         "version": 1,
         "version_dir": str(rig.paths.version_dir(EXP_BROKEN, 1)),
@@ -344,7 +346,7 @@ def _running_broken(rig: Rig) -> None:
 
 
 def test_the_ledger_lock_watch_counts_an_unreadable_run_as_alive(tmp_path: Path) -> None:
-    """台帳のロックの見張り（`_writer_alive`）: 読めない記録の走っている run は「書きうる処理が
+    """台帳のロックの見張り（`_writer_alive`）: 読めない記録の実行中の run は「書きうる処理が
     生きている」と数える（失敗しない）。読める Mac の記録なら、いまどおり印のプロセスを見る。"""
     rig = make_rig(tmp_path)
     _running_broken(rig)
@@ -357,9 +359,9 @@ def test_the_ledger_lock_watch_counts_an_unreadable_run_as_alive(tmp_path: Path)
 
 
 def test_the_launch_check_applies_the_mac_diff_check_to_an_unreadable_run(tmp_path: Path) -> None:
-    """起動の前の確かめ 4（`_exec_ready`）: 走っている run を持つ読めない記録のカードは Mac の側に
+    """起動の前の検査 4（`_exec_ready`）: 実行中の run を持つ読めない記録のカードは Mac の側に
     数え、`origin/main` に事前登録以外の変更があれば起動しない（止める側）。読める AWS の記録なら
-    いまどおり確かめを当てない。"""
+    いまどおり検査を当てない。"""
     rig = make_rig(tmp_path)
     _running_broken(rig)
     rig.world.put_on_main({"docs/changed.md": b"x"})
@@ -375,7 +377,7 @@ def test_an_unreachable_error_on_an_unreadable_card_is_a_mac_tool_failure(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """S3・EC2 に届かない例外の受け手（`_advance`）: 読めない記録のカードは、いまの Mac のカード
-    と同じ道具の失敗にする（受け手の中で失敗しない。AWS の 6 時間の待ちにしない）。"""
+    と同じツールの失敗にする（受け手の中で失敗しない。AWS の 6 時間の待ちにしない）。"""
     rig = make_rig(tmp_path)
     _save(rig, _card(BROKEN, EXP_BROKEN, 1, phase="C3", review=None, gate=False, repro=None))
     _break(rig)
@@ -410,13 +412,14 @@ def test_an_unreachable_error_on_an_unreadable_card_is_a_mac_tool_failure(
 def test_a_stuck_record_of_an_unreadable_card_holds_mac_launches_but_disk_low_still_rises(
     tmp_path: Path, stuck: bool, low_disk: bool
 ) -> None:
-    """読めない記録のカードの実行記録が送りの待ち行列の先頭にあると、送り（`_exec_flow` →
-    `_commit_exec`）は版のディレクトリの置き場を選べずに段の道具の失敗になり続け、台帳の行は
-    未コミットのまま残る。その間、起動の前の確かめ（`_exec_ready`）が偽なので、Mac のカードの
+    """読めない記録のカードの実行記録が送りのキューの先頭にあると、送り（`_exec_flow` →
+    `_commit_exec`）は版のディレクトリの保存先を選べずに段のツールの失敗になり続け、台帳の行は
+    未コミットのまま残る。その間、起動の前の検査（`_exec_ready`）が偽なので、Mac のカードの
     新しい起動（ここでは審査）も待つ。ディスク不足の止まりは立つ（人間の決定 2026-12-13 の
     確認 9「このまま認め、設計書と PR に正しく書く」。実行記録の順は変えない）。"""
     rig = make_rig(tmp_path)
-    # 研究の置き場のある実行器と同じく、版のディレクトリの置き場を場所の記録で選ぶ（置き場は
+    # 研究の保存先のある Voyager Research Engine と同じく、
+    # 版のディレクトリの保存先を場所の記録で選ぶ（保存先は
     # 偽物。試行台帳は手元のまま）。
     places = PlaceStore(rig.paths.cloud_dir)
     rig.stores = VersionStores(
@@ -514,7 +517,7 @@ def test_a_notice_that_cannot_be_written_never_fails_the_step(
 
 
 def test_a_record_that_breaks_again_after_a_fix_is_noticed_again(tmp_path: Path) -> None:
-    """読める記録に直ったカードは控えから外れ、また読めなくなったら新しく 1 行書く（開いている
+    """読める記録に直ったカードは記録から外れ、また読めなくなったら新しく 1 行書く（開いている
     issue に追記）。"""
     rig = make_rig(tmp_path)
     _save(rig, _broken("C13"))
@@ -531,7 +534,7 @@ def test_a_record_that_breaks_again_after_a_fix_is_noticed_again(tmp_path: Path)
 
 
 def _notice_keys(rig: Rig) -> list[str]:
-    """知らせの控え（`runs/runner/state/notices/place_unreadable.json`）の書き終えた鍵。"""
+    """知らせの記録（`runs/runner/state/notices/place_unreadable.json`）の書き終えた鍵。"""
     path = rig.paths.notices_dir / "place_unreadable.json"
     if not path.is_file():
         return []
@@ -541,7 +544,7 @@ def _notice_keys(rig: Rig) -> list[str]:
 def test_a_comment_that_cannot_be_written_is_retried_next_step(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """題の issue が開いていて追記（コメント）に失敗する 1 歩: 1 歩は落ちず、控えは進まず、次の
+    """題の issue が開いていて追記（コメント）に失敗する 1 歩: 1 歩は落ちず、記録は進まず、次の
     1 歩でやり直して 1 行だけ書く。"""
     rig = make_rig(tmp_path)
     second = _card("h-20261125-broken-2", "c_h20261125_broken_2_usdjpy", 1, phase="C14")
@@ -610,7 +613,7 @@ def test_da4p1_decision_1_a_finished_card_with_an_unreadable_record_is_noticed(
     tmp_path: Path,
 ) -> None:
     """DA4P1 の決定 1（人間の決定 2026-12-14「追加の確認は 1」= すべてのカードを知らせる）を守る
-    試験: 終わったカード（C14）の場所の記録が読めなくても、1 歩の終わりに読み直して知らせる
+    テスト: 終わったカード（C14）の場所の記録が読めなくても、1 歩の終わりに読み直して知らせる
     （その 1 歩の段でそのカードを読んだかに依らない）。"""
     rig = make_rig(tmp_path)
     _save(rig, _broken("C14"))
@@ -623,14 +626,14 @@ def test_da4p1_decision_1_a_finished_card_with_an_unreadable_record_is_noticed(
 def test_a_notice_record_that_cannot_be_saved_fails_the_step_and_is_retried(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """実装の注（人間に示していない）: 新しく作った知らせの issue を控えに書けない 1 歩
+    """実装の注（人間に示していない）: 新しく作った知らせの issue を記録に書けない 1 歩
     （`OSError`）は失敗で終わる。同じ 1 歩の段で立てたディスク不足の止まりは、段ごとの保存で
-    残る。次の 1 歩の初めに、控えに入らなかった知らせの issue を閉じ、新しく作り直す（開いた
+    残る。次の 1 歩の初めに、記録に入らなかった知らせの issue を閉じ、新しく作り直す（開いた
     知らせの issue は 1 つ）。"""
     rig = make_rig(tmp_path)
     _disk_world(rig, "C13")
     rig.system.disk = 10 * GB
-    original = write_json  # 実行器が使う関数と同じもの
+    original = write_json  # Voyager Research Engine が使う関数と同じもの
 
     def refuse(path: Path, data: Any) -> None:
         if Path(path).name == "place_unreadable.json":

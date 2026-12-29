@@ -1,4 +1,4 @@
-"""移す道具（`tools/cloud/migration/`）の試験の材料: 偽物の S3 の client と人工のファイル。
+"""移すツール（`tools/cloud/migration/`）のテストの材料: 偽物の S3 の client と人工のファイル。
 
 偽物の client は、移す係の役割の振る舞いを真似る（D37 §4.4）:
 
@@ -230,9 +230,10 @@ def write_final_execution(
     permit_ids: Mapping[str, str] | None = None,
     evaluation_ids: Mapping[str, str] | None = None,
 ) -> Path:
-    """人工の最終検証の控えと記録（run の識別子だけ。値を含まない）を書き、実行の場所を返す。
+    """人工の最終検証の許可の記録と最終検証の記録（run の識別子だけ。値を含まない）を書き、
+    実行の場所を返す。
 
-    形は `odyssey_fx.app.final_validation` の控え（`predicted.<組>.run_id`）と記録
+    形は `odyssey_fx.app.final_validation` の許可の記録（`predicted.<組>.run_id`）と記録
     （`variants.<組>.run_id`）に合わせる。ほかの項目は人工の印だけ。
     """
     execution_dir = root.joinpath(*version_dir.split("/"), "final", execution)

@@ -178,7 +178,7 @@ BREAK_TIME = _end(A.marks["break_key"])
 
 
 def test_the_hand_made_levels_have_the_designed_shape() -> None:
-    """値動きの作りの確かめ（部品を使わない）: 上昇の山と谷・帯・4 時間足の区切り。"""
+    """値動きの作りの検査（部品を使わない）: 上昇の山と谷・帯・4 時間足の区切り。"""
     assert L9 < L10 < L11 < L12 and H10 < H11 < H12
     assert H13 < H12  # 13 回目は山が切り下がる
     assert L12 - L11 == Decimal("0.004")

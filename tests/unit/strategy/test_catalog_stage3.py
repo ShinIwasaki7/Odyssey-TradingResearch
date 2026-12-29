@@ -575,7 +575,7 @@ STAGE3_REGISTRATIONS = (
 )
 
 
-#: D36 で足した登録（D36 §4。計算規則の試験は `test_catalog_d36_exits.py` と
+#: D36 で足した登録（D36 §4。計算規則のテストは `test_catalog_d36_exits.py` と
 #: `test_swing_points.py`・`test_dow_fib.py`）。
 D36_REGISTRATIONS = (
     buffered_level.REGISTRATION,
@@ -585,7 +585,7 @@ D36_REGISTRATIONS = (
     fib.REGISTRATION,
 )
 
-#: D45 で足した両方の向きの版（D45 §5.1.1。計算規則の試験は `test_both_sides_parts.py`）。
+#: D45 で足した両方の向きの版（D45 §5.1.1。計算規則のテストは `test_both_sides_parts.py`）。
 D45_REGISTRATIONS = (
     extreme_both.REGISTRATION_V2,
     breakout_both.REGISTRATION_V3,

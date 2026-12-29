@@ -1,6 +1,6 @@
-"""同じ版の最終検証の申請が状態 B・C かの確かめ（D09 仮置き R2-29 の (1)・R4b-9）。
+"""同じ版の最終検証の申請が状態 B・C かの検査（D09 仮置き R2-29 の (1)・R4b-9）。
 
-`experiment run` が記録票の保存の前に呼ぶ。手元の `final/` と作業木の最終検証の台帳だけを見る。
+`experiment run` が記録票の保存の前に呼ぶ。手元の `final/` と worktree の最終検証の台帳だけを見る。
 """
 
 from __future__ import annotations

@@ -1,7 +1,7 @@
-"""比較の基準の実験を、その通貨の最初のカードの取り出しの前に走らせる（D45 §5.2 の表 2-B、
+"""比較の基準の実験を、その通貨の最初のカードの取り出しの前に実行する（D45 §5.2 の表 2-B、
 実装 A-2）。
 
-決まり 1 つにつき試験 1 つ:
+決まり 1 つにつきテスト 1 つ:
 
 1. カードが来た通貨だけ・最初のカードの取り出しの前（基準の起動の後にカードを取り出す）。
 2. 1 通貨 1 本（同じ鍵の基準は作り直さない）と、作り直しの条件（鍵の 4 つのどれかが変われば新しい
@@ -11,8 +11,9 @@
    全体の失敗の連続の数えに入れない）。見積りの 2 倍を超えたら中断として数える。事前登録の PR が
    検査に 2 回落ちたら失敗として数え、PR を閉じる。
 5. 場所はカードと同じ自動（AWS を優先し、月の予算の枠が足りなければ Mac）。予算の数えに入る。
-6. 枠を渡す順は、前さばき（D46。いまは空）→ 起動待ちのカード → 基準。
-7. 実行器の定型 PR（基準の事前登録・実行記録）は CI の段の検査 1〜8 を本物のまま通る。
+6. 枠を渡す順は、事前スクリーニング（D46。いまは空）→ 起動待ちのカード → 基準。
+7. Voyager Research Engine の定型 PR（基準の事前登録・実行記録）は CI の段の検査 1〜8 を本物の
+   まま通る。
 
 本物の run・GitHub・AWS は使わない（`tests.fixtures.research_runner` の人工の世界）。成績の数値・
 判定の値は扱わない（台帳の行・記録はすべて人工）。
@@ -111,7 +112,7 @@ def _steps_until(rig: Rig, done: Callable[[], bool], *, limit: int = 8) -> None:
 
 
 def _running(rig: Rig, *, baseline: bool) -> list[int]:
-    """走っている（プロセスが生きている）包みの起動の番号（基準のものか、カードのものか）。"""
+    """実行中の（プロセスが生きている）包みの起動の番号（基準のものか、カードのものか）。"""
     experiment = _baseline_id(rig)
     return [
         index
@@ -122,7 +123,7 @@ def _running(rig: Rig, *, baseline: bool) -> list[int]:
 
 
 def _launched_baseline(rig: Rig) -> int:
-    """基準の run が起動するまで進め、走っている基準の起動の番号を返す。"""
+    """基準の run が起動するまで進め、実行中の基準の起動の番号を返す。"""
     _steps_until(rig, lambda: bool(_running(rig, baseline=True)))
     return _running(rig, baseline=True)[-1]
 
@@ -132,7 +133,7 @@ def _finish_baseline(rig: Rig, code: int = 0) -> None:
 
 
 def _finish_cards(rig: Rig) -> None:
-    """走っているカードの run と元の実験の再現を終える（Mac の枠を空ける。カードは分析役の段で
+    """実行中のカードの run と元の実験の再現を終える（Mac の枠を空ける。カードは分析役の段で
     待つ）。"""
     for index in _running(rig, baseline=False):
         rig.wrapper.finish(index, 0, lines=2)
@@ -151,7 +152,7 @@ def _assert_ci_passed(rig: Rig) -> None:
 
 
 def test_without_a_definition_cards_are_taken_as_before(tmp_path: Path) -> None:
-    """定義が無ければ基準を作らない（A-2 の前の動き。既存の試験の世界）。"""
+    """定義が無ければ基準を作らない（A-2 の前の動き。既存のテストの世界）。"""
     made = make_rig(tmp_path)
     made.world.put_on_main(_queue(FIRST))
     made.step()
@@ -164,7 +165,7 @@ def test_a_baseline_already_in_the_repository_is_not_copied_into_the_world(
 ) -> None:
     """本物の基準の事前登録がリポジトリに入った後も、人工の世界は「基準がまだ無い」から始まる。
 
-    そうでないと、基準の事前登録の定型 PR が、入れようとする実験設定のせいでこのファイルの試験に
+    そうでないと、基準の事前登録の定型 PR が、入れようとする実験設定のせいでこのファイルのテストに
     落ちる。リポジトリの代わりに、同じ通貨の基準の実験設定を 1 つ足した写しから世界を作る。
     """
     repo = workspace(tmp_path / "repo")
@@ -200,14 +201,14 @@ def test_the_first_card_of_a_currency_is_taken_after_its_baseline_launches(rig: 
     assert rig.wrapper.launched[index]["experiment"] == f"configs/experiments/{experiment}.yaml"
     assert _attempt(rig)["phase"] == "C4"
     # 起動の後は取り出してよい（基準の終わりは待たない。表 2-B の B1 × F1）。ただし Mac では、
-    # ほかに何も走っていないと基準が枠を 2 つ使う（並列。今の決まり）ので、枠が空くまで待つ。
+    # ほかに何も実行されていないと基準が枠を 2 つ使う（並列。今の決まり）ので、枠が空くまで待つ。
     assert _attempt(rig)["run"]["slots"] == 2
     assert rig.state()["cards"] == []
     rig.wrapper.finish(index, 0, lines=2)
     rig.step()
     assert _attempt(rig)["phase"] in {"C6", "C14"}
     assert rig.state()["cards"] == [FIRST["id"]]
-    # カードの並び・研究の画面の読みに基準は入らない（状態の置き場が別）。
+    # カードの並び・研究の画面の読みに基準は入らない（状態の保存先が別）。
     assert not (rig.paths.state_dir / "cards" / f"{experiment}.json").exists()
 
 
@@ -278,7 +279,7 @@ def _view_with(path: str, data: bytes) -> OverlayView:
 
 
 def test_the_key_changes_with_its_four_parts_but_not_with_the_code() -> None:
-    """鍵の 4 つ（通貨・研究ポリシーの版・snapshot の組・定義の版）で識別子が変わり、道具の
+    """鍵の 4 つ（通貨・研究ポリシーの版・snapshot の組・定義の版）で識別子が変わり、ツールの
     ダイジェスト（コードの版）では変わらない（仮置き 8 の決定、通知 A2-N1）。"""
     view = DirView(REPO_ROOT)
     key = prereg.key_for(view, "GBPUSD")
@@ -291,7 +292,7 @@ def test_the_key_changes_with_its_four_parts_but_not_with_the_code() -> None:
     assert replace(key, candidate_snapshot="2" * 64).experiment_id != base
     assert replace(key, definition_version=2).experiment_id != base
     assert base.startswith("baseline_breakout_both_h1_gbpusd_p")
-    # コードの版は鍵に入らない: 生成の道具のダイジェストは識別子を変えない。
+    # コードの版は鍵に入らない: 生成のツールのダイジェストは識別子を変えない。
     generated = prereg.generate_baseline(view, key)
     assert generated.experiment_id == base
     assert generated.generator_digest not in base
@@ -388,7 +389,7 @@ def test_a_failed_baseline_waits_for_the_next_card_then_retries_once(rig: Rig) -
     # 前の試みが終わった後の取り出しで、1 枚目のカードは取り出した（基準の失敗でカードを止めない）。
     _steps_until(rig, lambda: bool(_running(rig, baseline=False)))
     _finish_cards(rig)
-    # 次にこの通貨のカードを取り出す番で、1 回だけ作り直す（事前登録は main にあるので走らせ直す）。
+    # 次にこの通貨のカードを取り出す番で、1 回だけ作り直す（事前登録は main にあるので実行し直す）。
     rig.world.put_on_main(_queue(SECOND))
     _steps_until(rig, lambda: bool(_running(rig, baseline=True)))
     assert _record(rig)["attempts"] == 2
@@ -526,8 +527,8 @@ def test_an_aws_baseline_is_counted_in_the_monthly_budget(
 def test_slots_go_to_screening_then_waiting_cards_then_baselines(
     rig: Rig, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """前さばき（D46 の PR 4 が入れる。いまは空）→ 起動待ちのカード → 基準（仮置き A2-Q6 と人間の
-    決定「Mac の枠は前さばきを基準より先に渡す」）。"""
+    """事前スクリーニング（D46 の PR 4 が入れる。いまは空）→ 起動待ちのカード → 基準（仮置き A2-Q6
+    と人間の決定「Mac の枠は前さばきを基準より先に渡す」）。"""
     runner = rig.runner()
     card = CardState(
         card_id=str(FIRST["id"]), mouth="human", phase="C3", taken_at="2026-11-24T01:00:00Z"
@@ -605,11 +606,11 @@ def test_a_baseline_pr_cannot_carry_other_paths(rig: Rig) -> None:
     assert any("baseline_extra_v1.yaml" in message for message in paths.messages)
 
 
-# --- 8. 表示と置き場 ----------------------------------------------------------------------------
+# --- 8. 表示と保存先 ----------------------------------------------------------------------------
 
 
 def test_the_state_prefix_is_the_baseline_prefix() -> None:
-    """状態の置き場の道具が写して持つ頭と、基準の識別子の頭が同じ。"""
+    """状態の保存先のツールが写して持つ頭と、基準の識別子の頭が同じ。"""
     from tools.ops.research_runner.state import BASELINE_STATE_PREFIX
 
     assert BASELINE_STATE_PREFIX == prereg.EXPERIMENT_PREFIX

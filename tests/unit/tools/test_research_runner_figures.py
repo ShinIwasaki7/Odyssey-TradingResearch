@@ -1,8 +1,10 @@
-"""図の書き手（D41 §4.5・§4.5.1・§4.8 の表 2-4、仮置き 13・22・25〜28。実装 PR 3）の試験。
+"""図の書き手（D41 §4.5・§4.5.1・§4.8 の表 2-4、仮置き 13・22・25〜28。実装 PR 3）のテスト。
 
 人工のカード（`tests.fixtures.hypothesis_cards` の既定のカード）と、人工の台本（`test_card_figures`
-の `_script`。値動きはすべて架空）と、一時ディレクトリの実行器の状態だけを使う。本物の `claude` は
-起動しない（作業役は偽物）。検査の起動口 `bin/check` だけは、この Python で本物を走らせる。
+の `_script`。値動きはすべて架空）と、一時ディレクトリの Voyager Research Engine の状態だけを使う。
+本物の `claude` は
+起動しない（エージェントは偽物）。検査のエントリーポイント `bin/check`
+だけは、この Python で本物を実行する。
 """
 
 from __future__ import annotations
@@ -165,7 +167,8 @@ def workers(tmp_path: Path) -> tuple[ClaudeWorkers, _Procs]:
     procs = _Procs()
     view = DictView(_files())
     bundles = tmp_path / "outside" / "bundles"
-    # 試験の一時ディレクトリは git の作業木の外（束の置き場の確かめが通る前提を確かめる）。
+    # テストの一時ディレクトリは git の worktree の外（エージェント入力用ディレクトリ
+    # の保存先の検査が通る前提を確かめる）。
     assert inside_git_worktree(bundles) is None
     return (
         ClaudeWorkers(
@@ -235,7 +238,7 @@ def test_the_launch_allows_only_the_check_launcher_as_a_command(
     assert allowed == ["Read(./**)", "Edit(./out/**)", "Bash(./bin/check)"]
     bundle = runner_workers.bundle_dir(request)
     assert spawned["cwd"] == bundle
-    # 起動の文に、カードと出力と検査の起動口を書く（成績を書かない）。
+    # 起動の文に、カードと出力と検査のエントリーポイントを書く（成績を書かない）。
     prompt = command[command.index("-p") + 1]
     assert CARD_ID in prompt and "out/figure.yaml" in prompt and "./bin/check" in prompt
     # git と gh を拒む（人間の決定 2026-12-14）。
@@ -270,12 +273,12 @@ def test_the_figure_bundle_lives_outside_any_repository(
     assert runner_workers.runs not in bundle.parents
     runner_workers.launch(request)
     assert inside_git_worktree(bundle) is None
-    # 作業役の状態（終了コード・控え）は今のまま `runs/runner/workers/` の下。
+    # エージェントの状態（終了コード・ログ）は今のまま `runs/runner/workers/` の下。
     assert runner_workers.state_dir(request).parent == runner_workers.runs / "runner" / "workers"
-    # 既定の置き場はリポジトリの外（研究の置き場の作業用の写しとも別）。
+    # 既定の保存先はリポジトリの外（研究の保存先の作業用の写しとも別）。
     assert REPO_ROOT not in FIGURE_BUNDLES.parents
     assert FIGURE_BUNDLES.name == "odyssey-runner-bundles"
-    # ほかの役の束は今のまま `runs/` の下。
+    # ほかの役のエージェント入力用ディレクトリは今のまま `runs/` の下。
     other = WorkerRequest(role="verifier", attempt=1, card_id=CARD_ID, version=1)
     assert runner_workers.runs in runner_workers.bundle_dir(other).parents
 
@@ -377,7 +380,7 @@ def test_the_figure_plan_rejects_anything_outside_the_list() -> None:
     ):
         with pytest.raises(BundleOutOfScope):
             check_plan(BundlePlan(scope, (*plan.entries, extra)))
-    # 別のカードのファイル・実行できない起動口・実行できるほかのファイルも落ちる。
+    # 別のカードのファイル・実行できないエントリーポイント・実行できるほかのファイルも落ちる。
     other = Entry(FIGURE_CARD, "repo:research/hypotheses/done/h-20261121-other.yaml", b"")
     swapped = tuple(other if item.dest == FIGURE_CARD else item for item in plan.entries)
     with pytest.raises(BundleOutOfScope):
@@ -400,7 +403,7 @@ def test_other_roles_cannot_carry_an_executable_file() -> None:
 
 
 def _run_check(bundle: Path) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(  # noqa: S603 - 束の中の起動口（試験が作ったもの）
+    return subprocess.run(  # noqa: S603 - テストが作ったエントリーポイント
         ["./bin/check"],
         cwd=bundle,
         capture_output=True,
@@ -494,7 +497,8 @@ def test_rewriting_the_check_launcher_is_a_boundary_breach(
 def test_an_unexpected_check_error_keeps_the_trace_in_the_runner_log_only(
     workers: tuple[ClaudeWorkers, _Procs], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """検査の想定外の誤り（PR 2 のレビューの P2 の持ち越し）: 詳細は作業役の状態の置き場だけ。"""
+    """検査の想定外の誤り（PR 2 のレビューの P2 の持ち越し）:
+    詳細はエージェントの状態の保存先だけ。"""
     runner_workers, procs = workers
     request = _request()
     runner_workers.launch(request)
@@ -562,7 +566,7 @@ def test_the_previous_text_names_failed_items_without_values() -> None:
     assert "機械の検査に落ちた" in text and "数の照らし合わせ" in text
 
 
-# --- 実行器の流れ（人工のカードと作業役の偽物）-------------------------------------------------
+# --- Voyager Research Engine の流れ（人工のカードとエージェントの偽物） ---------------------------
 
 
 @pytest.fixture
@@ -634,7 +638,7 @@ def test_two_failures_give_up_without_stopping_the_runner(rig: Rig) -> None:
     )
     rig.workers.add(FIGURE_ROLE, status=WorkerStatus.FAILED, reason="時間切れ（上限 60 分）")
     rig.step()
-    # 1 回目の失敗を見た 1 歩で、ほかの作業役が空いていれば 2 回目を起動する。
+    # 1 回目の失敗を見た 1 歩で、ほかのエージェントが空いていれば 2 回目を起動する。
     rig.step()
     record = _record(rig)
     assert (record["state"], record["attempts"]) == (RUNNING, 2)
@@ -700,7 +704,8 @@ def test_a_usage_limit_is_not_counted_and_stops_everything(rig: Rig) -> None:
 
 
 def test_a_usage_limit_on_the_second_attempt_keeps_the_first_failure(rig: Rig) -> None:
-    """2 回目が利用上限で戻っても、起動し直す 2 回目の束に 1 回目の失敗の中身が入る。"""
+    """2 回目が利用上限で戻っても、起動し直す 2 回目のエージェント入力用ディレクトリに
+    1 回目の失敗の中身が入る。"""
     failures = (("numbers", "数の照らし合わせ: 入る合図の図の文 1: カードに無い数 7"),)
     rig.workers.add(
         FIGURE_ROLE,
@@ -757,7 +762,7 @@ def test_a_bundle_outside_the_list_stops_without_counting(
 
 
 def test_the_figure_writer_waits_while_another_worker_runs(rig: Rig) -> None:
-    """作業役は同時に 1 つまで（D25 §4.4）。図の書き手は空いているときだけ（仮置き 25）。"""
+    """エージェントは同時に 1 つまで（D25 §4.4）。図の書き手は空いているときだけ（仮置き 25）。"""
     running = {"role": "ideator", "attempt": 1, "started_at": "2026-11-24T01:00:00Z", "extra": {}}
     StateStore(rig.paths.state_dir).save_global(
         GlobalState(
@@ -789,7 +794,7 @@ def test_a_running_figure_writer_holds_the_other_workers(rig: Rig) -> None:
     rig.workers.hold.update({FIGURE_ROLE, "ideator"})
     rig.step()
     assert [item.role for item in rig.workers.launched] == [FIGURE_ROLE]
-    # 発想役のきっかけ（人間の答えの 1 回）ができても、図の書き手が走っている間は起動しない。
+    # 発想役のきっかけ（人間の答えの 1 回）ができても、図の書き手が実行されている間は起動しない。
     state = store.load_global()
     assert state is not None
     state.ideator["extra"] = 1
@@ -866,7 +871,7 @@ def test_figures_reset_rejects_a_name_outside_the_place(
     assert "消すものが無い" in capsys.readouterr().out
 
 
-# --- 台本の書き方（束の `rules/figure_script_guide.md`）---------------------------------------
+# --- 台本の書き方（エージェント入力用ディレクトリの `rules/figure_script_guide.md`） --------------
 
 
 def test_the_guide_names_every_mark_kind_and_field() -> None:

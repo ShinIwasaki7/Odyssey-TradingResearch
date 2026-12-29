@@ -1,4 +1,4 @@
-"""版のディレクトリの反映の規則の試験（D37 §5.3.3、仮置き 52、§10 の 2「控えと同じ・違う →
+"""版のディレクトリの反映の規則のテスト（D37 §5.3.3、仮置き 52、§10 の 2「控えと同じ・違う →
 `VERSION_DIR_CONFLICT`」）。AWS を呼ばない。手元のディレクトリと偽物の S3 の両方に同じ表を当てる。
 中身は人工の文字列だけ。
 """
@@ -102,7 +102,7 @@ def test_the_plan_writes_marks_last_and_never_reflects_the_console_log(tmp_path:
 
 
 def _retired_search(tmp_path: Path, target: VersionDir) -> tuple[Path, ReflectPlan]:
-    """走らせ直しの退避で `search/` を `search.1/` へ移し、新しい束縛の記録を作る前に終わった姿。"""
+    """実行し直しの退避で `search/` を `search.1/` へ移し、新しい束縛の記録を作る前に終わった姿。"""
     for name, data in {
         "search/ledger_execution.json": b"old binding",
         "search/units.parquet": b"old units",
@@ -246,7 +246,7 @@ def test_a_plan_for_another_version_dir_is_refused(tmp_path: Path) -> None:
         apply_plan(other, plan, lambda key: b"")
 
 
-# --- Mac の実行器の書き込み（分析メモ・比較表）と退避 ----------------------------------------
+# --- Mac の Voyager Research Engine の書き込み（分析メモ・比較表）と退避 --------------------------
 
 
 @IMPLEMENTATIONS
@@ -264,7 +264,7 @@ def test_reflect_files_writes_and_removes_its_plan(make: Maker, tmp_path: Path) 
 
 
 class _Cut:
-    """`write` か `delete` を決まった回で失敗させる置き場（ほかの操作はそのまま渡す）。"""
+    """`write` か `delete` を決まった回で失敗させる保存先（ほかの操作はそのまま渡す）。"""
 
     def __init__(self, inner: ObjectStore, *, write_at: int = 0, delete_at: int = 0) -> None:
         self._inner = inner
@@ -345,7 +345,7 @@ def test_reflect_moves_onto_a_foreign_object_is_a_conflict(make: Maker, tmp_path
 
 
 def test_the_baseline_does_not_follow_later_changes_of_the_given_mapping() -> None:
-    """控えは作るときに複製して読み取り専用にする（計画の後に呼び手の辞書が変わっても、比べる基準が
+    """記録は作るときに複製して読み取り専用にする（計画の後に呼び手の辞書が変わっても、比べる基準が
     変わらない。Codex の取り込み後 3 巡目の指摘）。"""
     given: dict[str, tuple[str, str | None]] = {"a.txt": ('"e1"', "1" * 64)}
     baseline = Baseline(given)

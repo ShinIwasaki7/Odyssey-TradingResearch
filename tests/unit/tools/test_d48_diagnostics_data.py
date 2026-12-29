@@ -1,8 +1,8 @@
-"""D48 の実装 PR 1 の試験（研究の画面の「診断」のタブの材料の読み口と控え）。
+"""D48 の実装 PR 1 のテスト（研究の画面の「診断」のタブの材料の読み口とキャッシュ）。
 
 すべて人工の値（`tests/unit/tools/d48_diagnostics_fixture.py` が一時のフォルダに書く架空の診断の
 ファイルと結末記録）。本物の `runs/`・版のディレクトリ・画面は開かない（D48 §8.4）。D48 §9.1 の
-実装 PR 1 の試験の列をここで確かめる。
+実装 PR 1 のテストの列をここで確かめる。
 """
 
 from __future__ import annotations
@@ -153,7 +153,7 @@ def test_the_count_guard_follows_the_evaluation_side_at_29_and_30(tmp_path: Path
     outcome_enough = _write(tmp_path / "enough", build_report(enough))
     shown = _read(tmp_path / "enough", outcome_enough).of(STANDARD).summary
     assert shown is not None and shown.costs.gross_mean_r.shown is True
-    assert MIN_SEGMENT_TRADES == 30  # 試験の 29・30 の前提（画面は 30 を持たない）
+    assert MIN_SEGMENT_TRADES == 30  # テストの 29・30 の前提（画面は 30 を持たない）
 
 
 def test_a_missing_075_threshold_gives_no_value_instead_of_failing(
@@ -248,7 +248,7 @@ def test_a_version_before_the_diagnostics_has_one_sentence(tmp_path: Path) -> No
 def test_a_candidate_variant_that_was_not_run_is_not_called_old_or_unreadable(
     tmp_path: Path, readable: bool
 ) -> None:
-    """D68 §3.3: 候補の組の欄が空の結末記録は「走らせていない」。診断の欄が壊れていても同じ。"""
+    """D68 §3.3: 候補の組の欄が空の結末記録は「実行していない」。診断の欄が壊れていても同じ。"""
     digest = write_report(tmp_path, build_report(_losing_book()))
     outcome = outcome_with({STANDARD: digest})
     if not readable:
@@ -338,7 +338,7 @@ def test_a_file_that_cannot_be_opened_is_unreadable_only_for_its_variant(
     assert broken.state is DiagnosticsState.UNREADABLE
     assert broken.reason is not None and str(tmp_path) not in broken.reason
     cache.save()
-    assert cache.misses == 1  # 開けない組は控えを引かず、控えにも入れない
+    assert cache.misses == 1  # 開けない組はキャッシュを引かず、キャッシュにも入れない
     entries = json.loads(cache_path(tmp_path / "viewer").read_text(encoding="utf-8"))["entries"]
     assert [name.split("\n")[1] for name in entries] == [STANDARD.value]
 
@@ -491,7 +491,7 @@ def test_each_variant_picks_with_its_own_values(tmp_path: Path) -> None:
     assert [item.key for item in picks[CANDIDATE].worst] == [OrderSide.BUY.value]
 
 
-# --- 控え（前提の決定 12。D48 §7.2 の E5a・E5b・E7）----------------------------------------------
+# --- キャッシュ（前提の決定 12。D48 §7.2 の E5a・E5b・E7）----------------------------------------
 
 
 def _forbid_reading(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -569,7 +569,8 @@ def test_a_broken_cache_is_ignored(tmp_path: Path, monkeypatch: pytest.MonkeyPat
 
 
 def test_a_cache_that_cannot_be_written_does_not_stop_the_screen(tmp_path: Path) -> None:
-    """控えの置き場に書けない（フォルダの代わりにファイルがある）: 控えを書かずに続ける。"""
+    """キャッシュの保存先に書けない（フォルダの代わりにファイルがある）: キャッシュを書かずに
+    続ける。"""
     version = tmp_path / "v1"
     outcome = _write(version, build_report(_losing_book()))
     (tmp_path / "viewer").write_text("a file, not a folder", encoding="utf-8")
@@ -586,7 +587,7 @@ def test_a_cache_that_cannot_be_written_does_not_stop_the_screen(tmp_path: Path)
 def test_the_cache_key_carries_the_evaluation_side_versions(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """件数の下限・形の版・診断の版・控えの形の版のどれかが変われば、控えを使わない。"""
+    """件数の下限・形の版・診断の版・キャッシュの形の版のどれかが変われば、キャッシュを使わない。"""
     version = tmp_path / "v1"
     outcome = _write(version, build_report(_losing_book()))
     path = cache_path(tmp_path / "viewer")
@@ -626,7 +627,7 @@ def test_the_saved_cache_keeps_only_the_versions_of_this_rebuild(tmp_path: Path)
 def test_a_long_rebuild_writes_the_cache_on_the_way_and_keeps_old_entries(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """作り直しが途中で止められても、読んだ分は控えに残る（まだ引いていない前の項目も残す）。"""
+    """作り直しが途中で止められても、読んだ分はキャッシュに残る（まだ引いていない前の項目も残す）。"""
     outcomes = {
         name: _write(tmp_path / name, build_report(_losing_book())) for name in ("v1", "v2")
     }
@@ -634,11 +635,11 @@ def test_a_long_rebuild_writes_the_cache_on_the_way_and_keeps_old_entries(
     first = DiagnosticsCache(path)
     _read(tmp_path / "v1", outcomes["v1"], first)
     first.save()
-    # v1 の控えがある状態で、v2 だけを読み直す回。読むたびに 1 分たつ時計で、途中で書く。
+    # v1 のキャッシュがある状態で、v2 だけを読み直す回。読むたびに 1 分たつ時計で、途中で書く。
     ticks = iter(range(0, 6000, 60))
     cache = DiagnosticsCache(path, clock=lambda: float(next(ticks)))
     _read(tmp_path / "v2", outcomes["v2"], cache)
-    # `save` を呼ばずに止められた: 途中の控えに v1 と v2 の両方がある。
+    # `save` を呼ばずに止められた: 途中のキャッシュに v1 と v2 の両方がある。
     names = json.loads(path.read_text(encoding="utf-8"))["entries"]
     assert sorted(Path(name.split("\n")[0]).name for name in names) == ["v1", "v2"]
     _forbid_reading(monkeypatch)
@@ -649,7 +650,7 @@ def test_a_long_rebuild_writes_the_cache_on_the_way_and_keeps_old_entries(
 
 # --- 層の決まり（D48 §8.2）---------------------------------------------------------------------
 
-#: 画面の道具が評価の側から import してよい名前（読み口・型・照合・定数だけ）。
+#: 画面のツールが評価の側から import してよい名前（読み口・型・照合・定数だけ）。
 _ALLOWED = {
     "SpreadTableMark",
     "KernelValueError",

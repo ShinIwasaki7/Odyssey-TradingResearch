@@ -1,7 +1,8 @@
-"""終わったカードに前さばきを後から当てる道具（D46 §7.3・§10.3、実装 PR 5）。
+"""終わったカードに事前スクリーニングを後から当てるツール（D46 §7.3・§10.3、実装 PR 5）。
 
-すべて人工: 一時の作業場に `configs/` の写しと人工のカード・人工の台帳の行・偽の前さばきのコマンドを
-置き、道具の入口 `main` から動かす。本物のカード・価格データ・試行台帳・`runs/` は開かない。
+すべて人工: 一時の作業場に `configs/` の写しと人工のカード・人工の台帳の行・偽の事前スクリーニングの
+コマンドを
+置き、ツールの入口 `main` から動かす。本物のカード・価格データ・試行台帳・`runs/` は開かない。
 """
 
 from __future__ import annotations
@@ -44,7 +45,7 @@ RAW: Final = card_bytes(card_data())
 CARD: Final = parse_card(RAW)
 EXPERIMENT: Final = CARD.experiment_id
 GIB: Final = 1024**3
-#: 偽の前さばきのコマンド: 用意した結果に試みの番号と起動の識別子を入れて `--out` に書く。
+#: 偽の事前スクリーニングのコマンド: 用意した結果に試みの番号と起動の識別子を入れて `--out` に書く。
 FAKE: Final = """
 import json, os, sys, time
 from pathlib import Path
@@ -207,7 +208,7 @@ def _finished(verdict: object, *, version: object = 1, name: object = EXPERIMENT
     }
 
 
-# --- 走らせる --------------------------------------------------------------------------
+# --- 実行する --------------------------------------------------------------------------
 
 
 def test_a_finished_card_is_screened_once_outside_its_version(bench: Bench) -> None:
@@ -215,7 +216,7 @@ def test_a_finished_card_is_screened_once_outside_its_version(bench: Bench) -> N
     assert bench.calls == ["ok"]
     names = sorted(path.name for path in bench.place.iterdir())
     assert names == ["attempts", "record.json", "screening.json", "screening.md"]
-    # 版の置き場には何も作らない（決定 D46-N1）。
+    # 版の保存先には何も作らない（決定 D46-N1）。
     assert not (bench.root / "runs" / "experiments").exists()
     record = json.loads((bench.place / "record.json").read_text(encoding="utf-8"))
     assert (record["state"], record["seconds"], record["max_rss_bytes"]) == ("DONE", 120.0, 2 * GIB)
@@ -285,7 +286,7 @@ def test_a_card_the_runner_already_screened_is_skipped(
     assert bench.calls == []
 
 
-# --- 相手選びと設定の確かめ -----------------------------------------------------------------
+# --- 相手選びと設定の検査 -----------------------------------------------------------------
 
 
 def _config(bench: Bench) -> Path:
@@ -418,7 +419,7 @@ def test_no_finished_cards_is_not_an_error(
     assert code == 0 and "終わったカード: 0 枚" in text
 
 
-# --- 始める前の確かめ -----------------------------------------------------------------------
+# --- 始める前の検査 -----------------------------------------------------------------------
 
 
 def _card(phase: str, **fields: Any) -> CardState:
@@ -553,7 +554,7 @@ def test_the_table_counts_cards_by_line_and_verdict(
     assert sum(int(_cells(text, "合計", name)[-1]) for name in ("落ちる", "通る")) == 1
     assert sum(line.startswith("| 版 ") for line in text.splitlines()) == 4
     assert "中央値 2.0 分" in text and "2.0 GiB" in text
-    # 「満たす」のほかの列は、候補の組を走らせていない版では決め方が違う（D68 §3.3 の注記）。
+    # 「満たす」のほかの列は、候補の組を実行していない版では決め方が違う（D68 §3.3 の注記）。
     assert "「満たす」のほかの判定は、版によって決め方が少し違う（" in text
 
 

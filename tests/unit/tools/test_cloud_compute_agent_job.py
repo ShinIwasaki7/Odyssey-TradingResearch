@@ -207,7 +207,7 @@ def test_shared_baseline_prefix() -> None:
             _baseline(source_prefix=f"runs/shared-baselines/{BASE}/{'0' * 64}/"),
             "source_prefix",
         ),
-        # 前の置き場（仕事の置き場の下。人間の決定 2026-12-20 で `runs/` の下に移した）は読まない
+        # 前の保存先（仕事の保存先の下。人間の決定 2026-12-20 で `runs/` の下に移した）は読まない
         (
             _baseline(source_prefix=f"jobs/shared-baselines/{BASE}/{BASE_DIGEST}/"),
             "source_prefix",

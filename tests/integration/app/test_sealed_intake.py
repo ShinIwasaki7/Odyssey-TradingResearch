@@ -47,7 +47,7 @@ pytestmark = pytest.mark.repo_inputs("docs/design/counting_rules/", "docs/design
 
 ROOT = Path(__file__).resolve().parents[3]
 FETCH_DATE = "2026-11-14"
-#: 人工の価格（取得の道具と受入れの画面出力・記録に現れないことを確かめる印）。
+#: 人工の価格（取得のツールと受入れの画面出力・記録に現れないことを確かめる印）。
 PRICE = "157.4321"
 #: 通貨ごとの人工の銘柄仕様（`point`・`digits`）と人工の価格（S4b。桁の違いを含む。7 通貨は刻みの
 #: 上の値）。銘柄仕様の値は銘柄の設定（`configs/symbols/`）の価格の刻みと同じにする（検査 3 が合格
@@ -146,10 +146,10 @@ class FakeMt5:
 
 
 def _repo(tmp_path: Path) -> Path:
-    """一時のリポジトリ（git の作業木と、一時ディレクトリの bare の origin。D09 §9.8）。
+    """一時のリポジトリ（git の worktree と、一時ディレクトリの bare の origin。D09 §9.8）。
 
     受入れは既にある snapshot の消費の記録を origin の既定ブランチと照らす（D09 §9.10.13 の 3）
-    ので、作業木を origin へ push しておく。実際の origin には触れない。
+    ので、worktree を origin へ push しておく。実際の origin には触れない。
     """
     repo = tmp_path / "repo"
     for rel in COPIED:
@@ -172,7 +172,7 @@ def _push_log(repo: Path, snapshot: Path) -> None:
 def test_an_unpublished_consumption_log_stops_the_intake_before_reading(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """作業木の消費の記録が origin と違えば受入れを始めない（D09 §9.10.11 の 20・§9.10.13）。"""
+    """worktree の消費の記録が origin と違えば受入れを始めない（D09 §9.10.11 の 20・§9.10.13）。"""
     repo = _repo(tmp_path)
     copy = _fetch(repo, tmp_path)
     assert _accept(repo, copy) == 0
@@ -196,7 +196,7 @@ def test_an_unpublished_consumption_log_stops_the_intake_before_reading(
     assert "differs from origin/main" in capsys.readouterr().err
     assert len(_log(repo).rows) == before  # 閲覧の記録の開始の行も書いていない（読んでいない）
     assert _pending(repo) == []
-    # origin にだけあって作業木に無い記録も止める。
+    # origin にだけあって worktree に無い記録も止める。
     _push_log(repo, final)
     git(repo, "reset", "--quiet", "--hard", "HEAD~1")
     assert not (final / "access_log.jsonl").exists()
@@ -760,9 +760,9 @@ def test_the_research_acceptance_refuses_the_sealed_raw_directory(
     research_copy = repo / f"docs/data/oanda_mt5_full_fetch_{FETCH_DATE}/manifest.json"
     research_copy.parent.mkdir(parents=True)
     shutil.copy(repo / "data/raw/oanda_mt5_sealed" / FETCH_DATE / "manifest.json", research_copy)
-    # 確認済みハッシュの一覧（D03 §17.7）に載せても、封印の置き場の下は読まない（A1-8 の
+    # 確認済みハッシュの一覧（D03 §17.7）に載せても、封印の保存先の下は読まない（A1-8 の
     # 「順 6 の代わりの仕組みも続けて当てる」）。一覧は封印の取得記録のファイルを研究期間の
-    # 正規の置き場の名前で載せた人工のもの。
+    # 正規の保存先の名前で載せた人工のもの。
     record = repo / "data/raw/oanda_mt5_sealed" / FETCH_DATE / "manifest.json"
     rows = "".join(
         f"  - {{location: data/raw/oanda_mt5/{FETCH_DATE}/{entry.file}, symbol: {entry.symbol},"

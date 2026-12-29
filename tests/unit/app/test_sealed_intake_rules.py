@@ -241,7 +241,7 @@ def test_research_bars_from_2024_never_become_a_sealed_partition(tmp_path: Path)
             )
 
 
-# --- 原ファイルの読み取りの確かめ（ADR-0036 第8項・第9項の 3）---------------------------------
+# --- 原ファイルの読み取りの検査（ADR-0036 第8項・第9項の 3）---------------------------------
 
 
 def _entry(requested_to: str) -> Mt5FetchEntry:

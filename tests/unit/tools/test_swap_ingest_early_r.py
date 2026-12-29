@@ -1,6 +1,6 @@
-"""R の値を足した値の版を作る段 `early-r` の試験（D29 §6.4.9 の V1〜V12）。
+"""R の値を足した値の版を作る段 `early-r` のテスト（D29 §6.4.9 の V1〜V12）。
 
-値・日付・金利・価格はすべて試験のための人工のもので、実際の金利・スワップ・価格と一致させない。
+値・日付・金利・価格はすべてテストのための人工のもので、実際の金利・スワップ・価格と一致させない。
 BIS は偽物の `transport`、価格は偽物の読み方、既存の値の版は人工の承認済みの値の版。
 どこにも接続しない。
 
@@ -106,7 +106,7 @@ def _write_base(
     method: str = EARLY_PERIOD_UNSELECTED,
     approved: bool = True,
 ) -> str:
-    """人工の既存の値の版（取り込みの道具と同じ識別子の作り方）。"""
+    """人工の既存の値の版（取り込みのツールと同じ識別子の作り方）。"""
     identity = identity_material(
         rows,
         source_sha256=source * 64,
@@ -366,7 +366,7 @@ def test_the_hand_example_of_the_design() -> None:
 
 
 def test_v3_a_price_that_cannot_be_filled_stops_without_a_version(tmp_path: Path) -> None:
-    """その日にも前の取引日にも足が無ければ、埋めずに止める（控えの第81節。仮置き 144）。"""
+    """その日にも前の取引日にも足が無ければ、埋めずに止める（記録の第81節。仮置き 144）。"""
     ws, layout, base, bis_input = _setup(tmp_path)
     missing_day = date(2018, 1, 10)
     drop = frozenset({("USDJPY", missing_day), ("USDJPY", date(2018, 1, 9))})
@@ -562,7 +562,7 @@ def test_the_command_refuses_incomplete_snapshots_and_writes_nothing(tmp_path: P
     assert _versions(layout, base) == []
 
 
-# --- 近い値で埋める（控えの第81節。D29 仮置き 143〜146） -------------------------------------
+# --- 近い値で埋める（記録の第81節。D29 仮置き 143〜146） -------------------------------------
 
 
 def _filled_version(

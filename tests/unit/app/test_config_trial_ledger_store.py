@@ -1,4 +1,4 @@
-"""試行台帳の置き場の宣言 `configs/ledger/trial_ledger_store.yaml`（D37 §5.4、仮置き 41・63）。"""
+"""試行台帳の保存先の宣言 `configs/ledger/trial_ledger_store.yaml`（D37 §5.4、仮置き 41・63）。"""
 
 from __future__ import annotations
 
@@ -28,9 +28,9 @@ def _declare(root: Path, text: str) -> Path:
 
 
 def test_the_real_declaration_is_the_s3_ledger_place(monkeypatch: pytest.MonkeyPatch) -> None:
-    """実の宣言は台帳の置き場（S3）を指す（D37 §5.4.5 の手順 4、§5.4.5.1 の L1・L2）。
+    """実の宣言は台帳の保存先（S3）を指す（D37 §5.4.5 の手順 4、§5.4.5.1 の L1・L2）。
 
-    置き場の口を作るだけでは AWS を呼ばない（client は最初に使うときに作る）ことも確かめる。
+    保存先の口を作るだけでは AWS を呼ばない（client は最初に使うときに作る）ことも確かめる。
     """
     declaration = load_trial_ledger_store(REPO_ROOT)
     assert declaration == TrialLedgerStoreDeclaration(

@@ -324,7 +324,8 @@ def test_an_outcome_of_another_experiment_is_refused(tmp_path: Path) -> None:
 
 
 def test_a_linked_version_directory_is_not_written_through(tmp_path: Path) -> None:
-    """根の下の要素がリンクなら、リンク先に書かずに失敗する（R4 と同じ境界。D06 §9.1）。"""
+    """ルートディレクトリの下の要素がリンクなら、リンク先に書かずに失敗する
+    （R4 と同じ境界。D06 §9.1）。"""
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir()
     experiments = tmp_path / "out/runs/experiments/strategy_a_t01"

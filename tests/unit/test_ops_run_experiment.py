@@ -1,6 +1,6 @@
 """実行の包み（tools/ops/run_experiment.py。D14 §2.3.1）のテスト。
 
-`experiment run` と研究の画面の道具は、偽物のコマンド（小さな Python の 1 行）に差し替える。
+`experiment run` と研究の画面のツールは、偽物のコマンド（小さな Python の 1 行）に差し替える。
 実データ・snapshot・成績には触れない。
 """
 
@@ -55,7 +55,7 @@ def _fake(
         "build_run_command",
         lambda plan: _py(f"import sys; print('run output'); sys.exit({run_exit})"),
     )
-    # 画面の道具は、走った時点で `charts/` があったか（図の段が走ったか）を印に書く。
+    # 画面のツールは、実行した時点で `charts/` があったか（図の段が実行されたか）を印に書く。
     monkeypatch.setattr(
         re_mod,
         "build_viewer_command",
@@ -82,7 +82,7 @@ def test_foreground_writes_every_file_and_returns_run_exit_code(
     assert (out / "exit_code.txt").read_text() == "0\n"
     assert (out / "console.log").read_text() == "run output\n"
     assert (out / "viewer_exit_code.txt").read_text() == "0\n"
-    assert marker.read_text() == "False"  # 図の段は走らない（D41 §5 の 2）
+    assert marker.read_text() == "False"  # 図の段は実行されない（D41 §5 の 2）
     assert not (out / "charts").exists()
     launch = json.loads((out / "launch.json").read_text())
     assert launch["experiment"] == EXPERIMENT
@@ -139,8 +139,9 @@ def test_refuses_when_launch_json_exists(
 def test_an_existing_screening_directory_does_not_block_the_launch(
     dirs: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """前さばき（D46）が版 1 の run より先に版の置き場の `screening/` を作っても、包みは拒否せず、
-    その中身に触れない（決定 D46-P17・D46-L2。置き場を直す PR の仮置き）。"""
+    """事前スクリーニング（D46）が版 1 の run より先に版の保存先の `screening/` を作っても、
+    包みは拒否せず、
+    その中身に触れない（決定 D46-P17・D46-L2。保存先を直す PR の仮置き）。"""
     repo, worktree = dirs
     _fake(monkeypatch, tmp_path, run_exit=0, viewer_exit=0)
     screening = _version_dir(repo) / "screening"
@@ -287,12 +288,13 @@ def test_run_command_matches_the_recorded_form(dirs: tuple[Path, Path]) -> None:
     assert command[command.index("--snapshots") + 1] == str(repo.resolve() / "data" / "snapshots")
     viewer = re_mod.build_viewer_command(plan)
     assert viewer[-1] == "--open"
-    # カード・台本・研究の実行基盤の状態は主の作業木から読む（D43 実装 PR 2）。
+    # カード・台本・Voyager Research Engine の状態は、
+    # ふだん `git pull` を実行しているリポジトリのフォルダから読む（D43 実装 PR 2）。
     assert viewer[viewer.index("--main-root") + 1] == str(plan.repo)
     assert viewer[viewer.index("--repo-root") + 1] == str(plan.worktree)
 
 
-# --- 組の走らせ方とプロセスグループ（D26 §3.8 の 1・2、§7 の D14 §2.3.1 の行。PR-B）-----------
+# --- 組の実行の仕方とプロセスグループ（D26 §3.8 の 1・2、§7 の D14 §2.3.1 の行。PR-B）-----------
 
 
 def test_variant_mode_defaults_to_parallel_and_is_recorded_in_launch_json(
@@ -369,7 +371,8 @@ def test_the_run_leads_its_own_process_group_outside_the_launcher(
 def test_the_wrapper_builds_no_charts_and_the_chart_tool_is_gone(
     dirs: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch, tmp_path: Path, run_exit: int
 ) -> None:
-    """包みは run の終わり方によらず図を作らない。図の段の関数と図の道具は消した（戻すときは git の
+    """包みは run の終わり方によらず図を作らない。図の段の関数と
+    図のツールは消した（戻すときは git の
     履歴から戻す）。"""
     repo, worktree = dirs
     marker = _fake(monkeypatch, tmp_path, run_exit=run_exit, viewer_exit=0)

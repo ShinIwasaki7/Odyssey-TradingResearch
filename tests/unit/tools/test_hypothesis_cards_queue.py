@@ -1,4 +1,4 @@
-"""置き場と移動・取り出しの順番・AI のカードの上限と、小さなコマンドの試験。
+"""保存先と移動・取り出しの順番・AI のカードの上限と、小さなコマンドのテスト。
 
 設計は D25 §3.3・§3.6・§3.7（決定 151・153、仮置き 5）。git の履歴はテストの中の一時の
 リポジトリで作る。"""
@@ -139,7 +139,8 @@ def _add(repo: Path, card_id: str, when: int) -> None:
 
 
 def test_first_seen_times_follow_the_first_parent_history(tmp_path: Path) -> None:
-    """枝で先に足しても、main に merge した時刻が鍵になる（first-parent の履歴。仮置き 5）。"""
+    """ブランチで先に足しても、main に merge した時刻が鍵になる
+    （first-parent の履歴。仮置き 5）。"""
     repo = tmp_path / "repo"
     repo.mkdir()
     _git(repo, "init", "-q")
@@ -165,7 +166,8 @@ def test_first_seen_times_follow_the_first_parent_history(tmp_path: Path) -> Non
 
 
 def test_first_seen_any_place_keeps_the_queue_time_after_moves(tmp_path: Path) -> None:
-    """D47 §5.3 の 2: 取り出し済み・終わりに移ったカードも、待ち行列に初めて現れた時刻が鍵。"""
+    """D47 §5.3 の 2: 取り出し済み・終わりに移ったカードも、
+    仮説カードキューに初めて現れた時刻が鍵。"""
     repo = tmp_path / "repo"
     repo.mkdir()
     _git(repo, "init", "-q")
@@ -188,7 +190,7 @@ def test_the_check_command_reports_pass_and_rejection(
     root = workspace(tmp_path)
     good = root / card_path("queue", "h-20261120-dual-ema")
     good.parent.mkdir(parents=True)
-    # カードを置く前の確かめなので、新しく足すカードの書式の版 3 で書く（D47 §3.2）。
+    # カードを置く前の検査なので、新しく足すカードの書式の版 3 で書く（D47 §3.2）。
     good.write_bytes(card_bytes(with_rationale(card_data())))
     assert cli.main(["--repo", str(root), "check", str(good)]) == 0
     assert "合格" in capsys.readouterr().out

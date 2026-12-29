@@ -1,6 +1,8 @@
-"""実行器の一巡の通し（D25 §2.1 の段 1〜9、表 2-1 の主な遷移）を人工の世界で確かめる。
+"""Voyager Research Engine の一巡の通し（D25 §2.1 の段 1〜9、表 2-1 の主な遷移）
+を人工の世界で確かめる。
 
-本物の run・GitHub・作業役は使わない（`tests.fixtures.research_runner`）。実行器が作った定型 PR には
+本物の run・GitHub・エージェントは使わない（`tests.fixtures.research_runner`）。
+Voyager Research Engine が作った定型 PR には
 CI の段（`tools.ops.runner_ci`）の検査 1〜8 を本物のまま当て、全部が通ることを確かめる。
 成績の数値・判定の値は扱わない（台帳の行・記録はすべて人工）。
 """
@@ -128,7 +130,7 @@ def _run_version(rig: Rig, version: int) -> None:
 
 
 def test_a_human_card_goes_through_the_whole_loop(rig: Rig) -> None:
-    """取り出し → 事前登録 → 実行 → 記録 → 改善 2 回 → 報告 → 確かめ → 審査 → 関所 1 → 最終検証。"""
+    """取り出し → 事前登録 → 実行 → 記録 → 改善 2 回 → 報告 → 検証 → 審査 → 関所 1 → 最終検証。"""
     workers = rig.workers
     workers.add("analyst_change", _analysis(FIRST))
     workers.add("analyst_change", _analysis(SECOND))
@@ -139,7 +141,8 @@ def test_a_human_card_goes_through_the_whole_loop(rig: Rig) -> None:
     assert _phase(rig) == "C2"
     prereg = rig.world.routine()[0]
     assert prereg.branch == f"runner/prereg-{CARD_ID}-v1"
-    # 自動 merge は指定しない。merge は検査の合格を読んだ次の 1 歩で実行器が頼む（D33 の決定 1）。
+    # 自動 merge は指定しない。merge は検査の合格を読んだ次の 1 歩で
+    # Voyager Research Engine が頼む（D33 の決定 1）。
     assert not prereg.auto
     assert rig.world.merge_calls == []
     _assert_ci_passed(rig)
@@ -172,7 +175,7 @@ def test_a_human_card_goes_through_the_whole_loop(rig: Rig) -> None:
     _until(rig, "C2")  # 版 2 の記録の merge → 分析役 → 版 3 の事前登録
     assert rig.card(CARD_ID)["version"] == 3
     _run_version(rig, 3)
-    _until(rig, "C10")  # T15・T21・T22: 版 3 の記録 → 報告 → 確かめ → 一巡の報告の PR
+    _until(rig, "C10")  # T15・T21・T22: 版 3 の記録 → 報告 → 検証 → 一巡の報告の PR
     report = [pr for pr in rig.world.routine() if pr.branch == f"runner/report-{CARD_ID}"]
     assert report and report[0].title == f"[runner] 一巡の報告 {CARD_ID} v3"
     _assert_ci_passed(rig)
@@ -181,7 +184,7 @@ def test_a_human_card_goes_through_the_whole_loop(rig: Rig) -> None:
 
     _until(rig, "C10")
     rig.procs.finish("review", 0)  # 審査が「進める」（行は人工の世界では足さない）
-    _until(rig, "C11")  # T28: C11 → 固定の前の確かめを起動
+    _until(rig, "C11")  # T28: C11 → 固定の前の検査を起動
     rig.step()
     fix = rig.procs.by_kind("fix")
     record = rig.world.exec_dir / "research/candidate_fixes" / ("a" * 64) / "1" / "1.yaml"
@@ -196,13 +199,13 @@ def test_a_human_card_goes_through_the_whole_loop(rig: Rig) -> None:
     assert not record.exists()
     rig.world.merge(fix_pr[0].number)  # 人間の merge（関所 1）
 
-    _until(rig, "C12")  # T33・T35: 最終検証を主の作業木で起動
+    _until(rig, "C12")  # T33・T35: 最終検証を主の worktree で起動
     rig.step()
     final = rig.procs.by_kind("final-validate")
     assert final["cwd"] == rig.world.repo
     (rig.world.repo / FINAL).write_bytes(final_ledger(rig.world.repo / "tmp", 1))
     rig.procs.finish("final-validate", 0)
-    _until(rig, "C14")  # 最終検証の台帳の行の定型 PR → merge → 主の作業木を戻して早送り
+    _until(rig, "C14")  # 最終検証の台帳の行の定型 PR → merge → 主の worktree を戻して早送り
     final_pr = [pr for pr in rig.world.routine() if pr.branch.startswith("runner/final-")]
     assert final_pr and final_pr[0].branch == f"runner/final-{EXPERIMENT}-1"
     _assert_ci_passed(rig)
@@ -230,7 +233,7 @@ def test_the_wrapper_before_pr_b_stops_everything_without_launching(rig: Rig) ->
 
 
 def test_resuming_a_global_stop_keeps_it_until_the_preconditions_hold(rig: Rig) -> None:
-    """前提がそろわない間は、「再開」の答えでも全体の停止を外さない（安全側の確かめを飛ばさない）。"""
+    """前提がそろわない間は、「再開」の答えでも全体の停止を外さない（安全側の検査を飛ばさない）。"""
     rig.wrapper.ready = False
     rig.step()
     issue = rig.world.issue_for("TOOL_FAILURE")
@@ -280,7 +283,8 @@ def test_a_committed_run_record_is_sent_after_a_failed_push(
 
 
 class _Crash(BaseException):
-    """実行器のプロセスが途中で止まった（停電・強制終了の代わり。`ToolFailure` ではない）。"""
+    """Voyager Research Engine のプロセスが途中で止まった（停電・強制終了の代わり。
+    `ToolFailure` ではない）。"""
 
 
 def test_the_run_record_pr_body_is_made_from_the_committed_files(
@@ -315,7 +319,8 @@ def test_the_run_record_pr_body_is_made_from_the_committed_files(
 def test_a_run_record_committed_just_before_the_runner_stopped_is_sent(
     rig: Rig, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """実行記録をコミットした直後（送信待ちの印を書く前）に実行器が止まっても、次の 1 歩は
+    """実行記録をコミットした直後（送信待ちの印を書く前）に Voyager Research Engine が止まっても、
+    次の 1 歩は
     そのコミットを送る（merge 済みと取り違えず、コミットし直さない）。"""
     from tests.fixtures.research_runner import FakeGit
 
@@ -343,7 +348,8 @@ def test_a_run_record_committed_just_before_the_runner_stopped_is_sent(
 def test_a_run_launched_just_before_the_runner_stopped_is_adopted(
     rig: Rig, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """包みが run を起動した直後（状態を保存する前）に実行器が止まっても、次の 1 歩は包みの
+    """包みが run を起動した直後（状態を保存する前）に Voyager Research Engine が止まっても、
+    次の 1 歩は包みの
     `launch.json` からその run を引き取り、起動し直さない（枠も数える）。"""
     from tests.fixtures.research_runner import FakeWrapper
 
@@ -566,7 +572,7 @@ def test_ci_failure_reruns_once_then_stops_and_resolves_on_merge(rig: Rig) -> No
     rig.step()
     pr = rig.world.routine()[0]
     pr.forced_fail = 2
-    rig.step()  # 1 回目: 走らせ直す
+    rig.step()  # 1 回目: 実行し直す
     assert pr.reruns == 1 and _phase(rig) == "C2"
     rig.step()  # 2 回目: 停止
     assert _phase(rig) == "C13"
@@ -681,7 +687,7 @@ def test_low_disk_stops_everything_after_trying_to_delete(rig: Rig) -> None:
     rig.step()
     assert _phase(rig) == "C3"
     assert rig.world.issue_for("DISK_LOW")
-    # 解除は起動の前の確かめと同じ式（25 GB ＋ 先頭の待ちの見込み。D32 の仮置き 19）。
+    # 解除は起動の前の検査と同じ式（25 GB ＋ 先頭の待ちの見込み。D32 の仮置き 19）。
     need = 25 * 1000**3 + 4 * 1000**3 * int(rig.card(CARD_ID)["trial_counts"]["1"])
     rig.system.disk = need - 1
     rig.step()
@@ -699,9 +705,9 @@ def test_the_ideator_fills_an_empty_queue_or_stops(tmp_path: Path) -> None:
     from tools.ops.research_runner.ports import IdeatorOutput
 
     rig.workers.add("ideator", IdeatorOutput((card_bytes(ai),), ("ledger/trial_ledger.jsonl",)))
-    rig.step()  # 待ち行列が空 → 発想役を 1 回だけ起動
+    rig.step()  # 仮説カードキューが空 → 発想役を 1 回だけ起動
     assert [request.role for request in rig.workers.launched] == ["ideator"]
-    rig.step()  # 出力のカードを機械の検査に当て、AI の口の定型 PR で待ち行列に入れる
+    rig.step()  # 出力のカードを機械の検査に当て、AI の口の定型 PR で仮説カードキューに入れる
     cards = [pr for pr in rig.world.routine() if pr.branch.startswith("runner/cards-")]
     assert len(cards) == 1
     _assert_ci_passed(rig)
@@ -711,7 +717,8 @@ def test_the_ideator_fills_an_empty_queue_or_stops(tmp_path: Path) -> None:
 
 def test_the_ideator_cards_must_be_version_3_without_an_idea_id(tmp_path: Path) -> None:
     """D47 §3.2（決定 D47-P3）: 発想役のカードは新しく足すカードなので版 3 だけを受け取る。発想の
-    識別子は実行器が付ける項目なので、発想役が書いたカードは捨てる（D47 §6.2）。"""
+    識別子は Voyager Research Engine が付ける項目なので、発想役が書いたカードは捨てる
+    （D47 §6.2）。"""
     rig = make_rig(tmp_path)
     old = card_data(mouth="ai", title="ai-old-format", symbol="AUDUSD")
     with_id = with_rationale(card_data(mouth="ai", title="ai-with-idea", symbol="EURUSD"))
@@ -747,7 +754,7 @@ def test_the_ideator_writing_nothing_on_an_empty_queue_stops(tmp_path: Path) -> 
     rig.step()
     assert rig.world.issue_for("QUEUE_EMPTY")
     rig.world.put_on_main({QUEUE: card_bytes(card_data())})
-    rig.step()  # 自動: 待ち行列にカードが入れば外す
+    rig.step()  # 自動: 仮説カードキューにカードが入れば外す
     assert rig.state()["reasons"] == []
 
 
@@ -873,7 +880,7 @@ def test_a_deleted_stop_issue_is_asked_again_with_the_missing_component(rig: Rig
     again = rig.world.issue_for("AMBIGUOUS_RULE")
     assert again.number != first.number
     assert "分析役の理由: NEEDS_COMPONENT\n足りない部品: 時刻で取引を許す条件\n" in again.body
-    # 答えて止まりが外れたら、控えも消える（次の止まりに前の文が混ざらない）。
+    # 答えて止まりが外れたら、記録も消える（次の止まりに前の文が混ざらない）。
     rig.world.answer(again.number, "2")
     _until(rig, "C2")
     assert "missing_component" not in rig.card(CARD_ID)["checks"]
@@ -883,7 +890,7 @@ def test_a_deleted_stop_issue_is_asked_again_with_the_missing_component(rig: Rig
 def test_an_old_state_without_the_kept_text_is_asked_again_without_it(
     rig: Rig, kept: object
 ) -> None:
-    """控えの鍵が無い古い状態（PR 2 の前に止まったカード）や、文字列でない控えも落ちずに読め、
+    """記録の鍵が無い古い状態（PR 2 の前に止まったカード）や、文字列でない記録も落ちずに読め、
     問い直しは理由の行だけになる。"""
     rig.workers.add("analyst_change", _needs_component("時刻で取引を許す条件"))
     _launch(rig)

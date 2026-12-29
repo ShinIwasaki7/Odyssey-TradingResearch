@@ -1,4 +1,4 @@
-"""手で 1 本出す道具（D37 §12 の順 3、§8.2）。EC2 は Stubber、置き場は偽物（AWS を呼ばない）。"""
+"""手で 1 本出すツール（D37 §12 の順 3、§8.2）。EC2 は Stubber、保存先は偽物（AWS を呼ばない）。"""
 
 from __future__ import annotations
 
@@ -135,7 +135,7 @@ def _spec(repo: tuple[Path, str]) -> Any:
 
 
 def test_build_job_still_writes_format_version_1(repo: tuple[Path, str]) -> None:
-    """手で 1 本出す道具は基準の実験を渡さないので、仕事の書式は版 1 のまま（D45 第18節）。"""
+    """手で 1 本出すツールは基準の実験を渡さないので、仕事の書式は版 1 のまま（D45 第18節）。"""
     spec = _spec(repo)
     assert spec.baseline is None
     payload = json.loads(one_job._job_bytes(spec))

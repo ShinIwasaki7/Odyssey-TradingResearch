@@ -124,7 +124,7 @@ def series(
     return SeriesId(symbol=symbol, timeframe=TimeframeRef(timeframe_id, 1), basis=basis)
 
 
-# 文字列から価格と時刻を作る短い補助（多くの試験に同じ本体で複製されていた。D35 の PR 2-3）。
+# 文字列から価格と時刻を作る短い補助（多くのテストに同じ本体で複製されていた。D35 の PR 2-3）。
 
 
 def _price(text: str) -> Price:

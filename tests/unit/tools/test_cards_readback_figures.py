@@ -1,8 +1,8 @@
-"""読み戻しに出す規則の模式図（D41 §4.6・表 2-2、仮置き 24。D41 実装 PR 4）の試験。
+"""読み戻しに出す規則の模式図（D41 §4.6・表 2-2、仮置き 24。D41 実装 PR 4）のテスト。
 
-人工のカード（`tests.fixtures.hypothesis_cards` の既定のカード）と、描く道具の試験と同じ人工の
+人工のカード（`tests.fixtures.hypothesis_cards` の既定のカード）と、描くツールのテストと同じ人工の
 台本（`tests.unit.tools.test_card_figures._script`）だけを使う。台本の値動きは架空（足の番号と
-0〜100 の目盛り）。本物のカード・台本・実行器の置き場は読まない。
+0〜100 の目盛り）。本物のカード・台本・Voyager Research Engine の保存先は読まない。
 """
 
 from __future__ import annotations
@@ -74,7 +74,7 @@ def _card() -> bytes:
 
 
 def _stored(script: dict[str, Any] | None = None, card: bytes | None = None) -> bytes:
-    """実行器が置いた形の台本（カードの SHA-256 が入っている）。"""
+    """Voyager Research Engine が置いた形の台本（カードの SHA-256 が入っている）。"""
     data = copy.deepcopy(script if script is not None else _script())
     data["card_sha256"] = card_sha256(card if card is not None else _card())
     return _dump(data)
@@ -97,7 +97,7 @@ def test_a_stored_script_that_passes_is_drawn_before_the_first_chapter() -> None
     # 最初の章（ひとことで）の前、見出しの後。
     assert page.index("</header>") < page.index("<section id='figures'>")
     assert page.index("<section id='figures'>") < page.index("<section id='summary'>")
-    # 図の見た目（描く道具の CSS）と、読み戻しの色の名前への当てはめがある。
+    # 図の見た目（描くツールの CSS）と、読み戻しの色の名前への当てはめがある。
     assert FIGURES_CSS.strip().splitlines()[0] in page
     assert "#figures { --sub: var(--muted); --rail: var(--line); }" in page
 
@@ -180,7 +180,8 @@ def test_a_script_for_another_card_or_without_the_sha_fails_the_card_item() -> N
     other["card"] = "h-20261120-other-card"
     section = _section(build(_card(), figure=FigureInput(script=_stored(other))).html)
     assert "検査に落ちた: カードとの一致" in section
-    # 実行器が SHA-256 を入れていない台本（図の書き手の出力のまま）は不一致でなく不合格。
+    # Voyager Research Engine が SHA-256 を入れていない台本（図の書き手の出力のまま）
+    # は不一致でなく不合格。
     section = _section(build(_card(), figure=FigureInput(script=_dump(_script()))).html)
     assert "検査に落ちた:" in section and "カードとの一致" in section
 
@@ -233,7 +234,7 @@ def test_the_status_hook_is_used_only_when_there_is_no_script(
 
 
 def _record(figures: Path, state: str, *, attempts: int = 1, result: str | None = None) -> None:
-    """実行器と同じ書き手（`FigureStore.save`）で人工の図の作成の記録を置く。"""
+    """Voyager Research Engine と同じ書き手（`FigureStore.save`）で人工の図の作成の記録を置く。"""
     FigureStore(figures).save(
         FigureRecord(
             card=CARD_ID,
@@ -288,7 +289,8 @@ def test_a_gave_up_record_whose_result_is_not_a_string_says_unknown(tmp_path: Pa
 def test_other_records_without_a_script_say_the_figure_is_waiting(
     tmp_path: Path, state: str, attempts: int
 ) -> None:
-    """やり直しを待つ（要る・試み 0 と 1）と、できたのに台本が無い（実行器は「要る」とみなす）。"""
+    """やり直しを待つ（要る・試み 0 と 1）と、できたのに台本が無い（Voyager Research Engine は
+    「要る」とみなす）。"""
     _record(tmp_path, state, attempts=attempts)
     assert readback.figure_status_reason(tmp_path, CARD_ID) is None
     assert _shown(tmp_path) == f"<h2>規則の図</h2>{WAITING}"
@@ -396,7 +398,7 @@ def test_the_command_reads_the_record_next_to_the_scripts(tmp_path: Path) -> Non
 
 
 def test_all_reads_scripts_from_the_default_place_under_the_repo_root(tmp_path: Path) -> None:
-    """`--all` の既定の台本の置き場は `<repo-root>/runs/runner/figures`（D41 の仮置き 10・24）。"""
+    """`--all` の既定の台本の保存先は `<repo-root>/runs/runner/figures`（D41 の仮置き 10・24）。"""
     queue = tmp_path / "research/hypotheses/queue"
     queue.mkdir(parents=True)
     (queue / f"{CARD_ID}.yaml").write_bytes(_card())

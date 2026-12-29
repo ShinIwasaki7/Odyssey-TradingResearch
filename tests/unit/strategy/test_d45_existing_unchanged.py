@@ -7,14 +7,16 @@
    同じ。全部が、新しい版を除いたカタログでも同じ結果にコンパイルされる（コンパイル済みの指紋が同じ）。
 3. 今ある戦略の宣言の読み戻しの機械の文が、新しい版を除いたカタログで作った文と同じ。どれも
    新しい版を使っていない。
-4. 実行器が発想役と図の書き手の束に入れる部品の一覧（`catalog/components.json`）には、新しい 4 つの
+4. Voyager Research Engine が発想役と図の書き手のエージェント入力用ディレクトリに入れる部品の一覧
+   （`catalog/components.json`）には、新しい 4 つの版が載り、
+   今ある登録の行は足す前と同じ数だけある。
    版が載り、今ある登録の行は足す前と同じ数だけある。
 
 値はすべて固定の指紋で、成績は読まない。
 
-D49 §5.4 で、全登録と今ある戦略の宣言に当たる共通の守りの試験（`test_component_guards.py`・
-`test_existing_strategies_guard.py`）を足した。この試験は D45 の版を足したときの確かめとして
-残し、件数だけは数えない（全部の登録の一覧は共通の試験の固定の一覧が守る。通知 6）。
+D49 §5.4 で、全登録と今ある戦略の宣言に当たる共通の守りのテスト（`test_component_guards.py`・
+`test_existing_strategies_guard.py`）を足した。このテストは D45 の版を足したときの検査として
+残し、件数だけは数えない（全部の登録の一覧は共通のテストの固定の一覧が守る。通知 6）。
 """
 
 from __future__ import annotations
@@ -215,7 +217,8 @@ def test_every_existing_readback_text_is_unchanged(name: str) -> None:
 
 
 def test_the_bundle_catalog_lists_the_new_versions_next_to_the_old_rows() -> None:
-    """件数は数えない。束の一覧に全登録が 1 行ずつ載ることは、共通の守りの試験
+    """件数は数えない。エージェント入力用ディレクトリの一覧に全登録が 1 行ずつ載ることは、
+    共通の守りのテスト
     （`test_component_guards.py`）が確かめる（D49 §5.4・通知 6）。"""
     document = json.loads(catalog_document())
     rows = {(item["name"], item["version"]) for item in document["components"]}

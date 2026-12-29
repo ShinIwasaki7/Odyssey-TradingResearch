@@ -117,7 +117,7 @@ def write_rule_files(
     `pairs` を渡すと表の対象の通貨ペアをそれに替える（換算の受入テストの複数の通貨ペア。既定の
     `None` は USDJPY だけで、既存の固定値テストの表の本文を変えない）。`coverage` を渡すと表の
     対象の期間（`from`・`to`。既定は 2025-11-30〜2026-03-01）をそれに替える（研究期間の人工データ。
-    古さとずれの集計の道具のテスト。D18 §6 の RP4-15）。
+    古さとずれの集計のツールのテスト。D18 §6 の RP4-15）。
     """
     table_path = root / TABLE_FILE
     table_path.parent.mkdir(parents=True, exist_ok=True)

@@ -1,7 +1,7 @@
-"""口ごとの取り出しの上限（人間の決定 256、D27 §4.6 と仮置き 20〜23）の試験。
+"""口ごとの取り出しの上限（人間の決定 256、D27 §4.6 と仮置き 20〜23）のテスト。
 
-人工の世界（`tests.fixtures.research_runner`。偽の git・GitHub・作業役）だけを使う。本物の run・
-`claude`・`gh` は起動しない。成績の数値は扱わない。
+人工の世界（`tests.fixtures.research_runner`。偽の git・GitHub・エージェント）だけを使う。
+本物の run・`claude`・`gh` は起動しない。成績の数値は扱わない。
 """
 
 from __future__ import annotations
@@ -111,7 +111,7 @@ def test_a_broken_config_is_a_tool_failure_not_no_limit(text: bytes) -> None:
 def test_the_repository_config_has_the_values_decided_on_2026_12_29() -> None:
     """リポジトリの設定は人間の決定（2026-12-29 の答え。研究ポリシー第 7 版の登録の前の間、新しい
     カードを取り出さない。D25 §3.7 の注記）の値（人間・AI とも 1 枚）で読める。登録の後に、
-    上限なしへ戻す PR でこの試験も戻す。"""
+    上限なしへ戻す PR でこのテストも戻す。"""
     raw = (REPO_ROOT / INTAKE_PATH).read_bytes()
     assert mouth_limits(DictView({INTAKE_PATH: raw})) == MouthLimits({"human": 1, "ai": 1})
 
@@ -189,14 +189,15 @@ def test_raising_the_limit_takes_the_next_card_of_that_mouth(tmp_path: Path) -> 
 
 
 class _Crash(BaseException):
-    """実行器のプロセスが途中で止まった（停電・強制終了の代わり）。"""
+    """Voyager Research Engine のプロセスが途中で止まった（停電・強制終了の代わり）。"""
 
 
 @pytest.mark.parametrize("limited", [True, False])
 def test_a_restart_after_a_crash_does_not_take_beyond_the_limit(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, limited: bool
 ) -> None:
-    """取り出した直後（検査の途中）に実行器が止まり、起動し直しても、数は状態から数えるので
+    """取り出した直後（検査の途中）に Voyager Research Engine が止まり、起動し直しても、
+    数は状態から数えるので
     上限を超えて取り出さない（上限なしなら、同じ流れで次のカードを取り出す: 対照）。"""
     rig = make_rig(tmp_path)
     if limited:
@@ -253,11 +254,11 @@ def test_a_broken_config_neither_takes_nor_ideates(tmp_path: Path, text: bytes) 
     assert _taken(rig) == [card_id]
 
 
-# --- 発想役（D25 §3.7 の注記）と QUEUE_EMPTY（D25 §4.6 の注記） -----------------------------------
+# --- 発想役（D25 §3.7 の注記）と QUEUE_EMPTY（D25 §4.6 の注記） ---------------------------------
 
 
 def _ai_card_done(rig: Rig, ideator: dict[str, Any]) -> str:
-    """AI の口のカード 1 枚を取り出し終えた（C14）状態を置く（待ち行列は空）。"""
+    """AI の口のカード 1 枚を取り出し終えた（C14）状態を置く（仮説カードキューは空）。"""
     card_id, raw = _card(mouth="ai", title="ai-card", symbol="EURUSD")
     rig.world.put_on_main({f"research/hypotheses/done/{card_id}.yaml": raw})
     store = StateStore(rig.paths.state_dir)
@@ -285,7 +286,8 @@ def _ai_card_done(rig: Rig, ideator: dict[str, Any]) -> str:
 def test_the_ideator_is_not_launched_while_the_ai_mouth_is_full(
     tmp_path: Path, trigger: str
 ) -> None:
-    """AI の口が上限に達している間は、`done/` の後の 1 回も、待ち行列が空のときの 1 回も発想役を
+    """AI の口が上限に達している間は、`done/` の後の 1 回も、仮説カードキューが空のときの 1 回も
+    発想役を
     起動せず、`QUEUE_EMPTY` で止めない（D27 の仮置き 22）。上限を上げれば、残したきっかけで
     起動する。"""
     rig = make_rig(tmp_path)
@@ -318,8 +320,9 @@ def test_without_a_config_the_same_state_launches_the_ideator(tmp_path: Path) ->
 def test_an_ideator_finishing_after_the_ai_mouth_filled_does_not_stop(
     tmp_path: Path, config: str
 ) -> None:
-    """走っている間に AI の口が上限に達した発想役が何も書かずに終わっても、`QUEUE_EMPTY` で止めない
-    （上限なしなら止まる: 対照）。設定が壊れていても終わりは読み（カードの作業役を待たせない）、
+    """実行されている間に AI の口が上限に達した発想役が何も書かずに終わっても、`QUEUE_EMPTY` で
+    止めない（上限なしなら止まる: 対照）。
+    設定が壊れていても終わりは読み（カードのエージェントを待たせない）、
     止まりを足さない。"""
     rig = make_rig(tmp_path)
     if config == "limited":
@@ -335,7 +338,8 @@ def test_an_ideator_finishing_after_the_ai_mouth_filled_does_not_stop(
     assert "running" not in rig.state()["ideator"]
     if config == "none":
         return
-    # 止まりを足さなかった代わりに、待ち行列が空のときの 1 回を戻した: 上限を上げる（設定を直す）と
+    # 止まりを足さなかった代わりに、仮説カードキューが空のときの 1 回を戻した:
+    # 上限を上げる（設定を直す）と
     # 発想役を起動し直し、書けなければそのとき `QUEUE_EMPTY` で止まる（Codex 1 巡目の指摘 1）。
     assert "queue_empty_used" not in rig.state()["ideator"]
     rig.step()

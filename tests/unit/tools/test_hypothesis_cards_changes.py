@@ -1,4 +1,5 @@
-"""改善の変更の提案の検査と適用（D25 §3.9、決定 102・103、仮置き 6・12）の試験。人工の提案だけ。"""
+"""改善の変更の提案の検査と適用（D25 §3.9、決定 102・103、仮置き 6・12）のテスト。
+人工の提案だけ。"""
 
 from __future__ import annotations
 
@@ -272,7 +273,7 @@ def test_a_non_change_decision_passes_without_generation() -> None:
 
 
 def test_a_non_finite_value_in_a_proposal_is_out_of_rules() -> None:
-    """生成物に書けない値（`.nan`）は規則の外（道具の失敗にしない。Codex 3 巡目の指摘）。"""
+    """生成物に書けない値（`.nan`）は規則の外（ツールの失敗にしない。Codex 3 巡目の指摘）。"""
     raw = dump_document(_proposal())
     assert b"[60, 80]" in raw
     with pytest.raises(ChangeRejected) as caught:

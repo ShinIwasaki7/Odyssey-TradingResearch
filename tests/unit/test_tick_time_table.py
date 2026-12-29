@@ -1,4 +1,4 @@
-"""tick の CSV 用の時刻の規則の表の道具（D50 第5.2.1節）の単体テスト。
+"""tick の CSV 用の時刻の規則の表のツール（D50 第5.2.1節）の単体テスト。
 
 人工のデータだけを使う（値は架空）。
 """
@@ -434,7 +434,7 @@ def test_end_to_end_table_is_loadable_and_resumes_from_the_work_record(tmp_path:
     assert c["USDJPY"]["2019"]["confirmed"] == 3
     assert c["EURUSD"]["2019"]["confirmed"] == 0
     assert c["EURUSD"]["2019"]["assumed_with_ticks"] == 0
-    # 表は MT5 の表と同じ読込で読める（承認済みの一覧は試験の中だけの人工のもの）。
+    # 表は MT5 の表と同じ読込で読める（承認済みの一覧はテストの中だけの人工のもの）。
     table_path = tmp_path / "table.yaml"
     sha = hashlib.sha256(table_path.read_bytes()).hexdigest()
     assert sha == summary["table_sha256"]

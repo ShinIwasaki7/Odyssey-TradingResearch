@@ -1,4 +1,5 @@
-"""実行器が、持ち主の書き込みとこのリポジトリの枝の PR だけで動くことの試験（D25 §4.7・§6.4 の
+"""Voyager Research Engine が、持ち主の書き込みとこのリポジトリのブランチの PR
+だけで動くことのテスト（D25 §4.7・§6.4 の
 2026-12-27 の注記）。
 
 人工の世界（`tests.fixtures.research_runner`）だけで確かめる。本物の GitHub・origin・`runs/` には
@@ -127,7 +128,7 @@ QUESTIONS: dict[str, tuple[Callable[[Rig], FakeIssue], Callable[[Rig], object], 
 ASKED = pytest.mark.parametrize("place", QUESTIONS)
 
 
-# --- コメント: 持ち主の答えだけが実行器を動かす ---------------------------------------------------
+# --- コメント: 持ち主の答えだけが Voyager Research Engine を動かす --------------------------------
 
 
 @OTHERS
@@ -283,14 +284,14 @@ def test_a_mark_that_is_not_a_number_fails_the_step_instead_of_skipping(rig: Rig
     assert _global_reasons(rig) == [] and rig.state()["weekly_seen_comment"] == "c12"
 
 
-# --- PR: このリポジトリの枝・main 向きの物だけを使う ----------------------------------------------
+# --- PR: このリポジトリのブランチ・main 向きの物だけを使う ----------------------------------------
 
 
 PREREG = f"runner/prereg-{CARD_ID}-v1"
 
 
 def _other_pr(rig: Rig, **fields: Any) -> FakePr:
-    """枝の名前が事前登録の PR と同じ、開いた別の PR。"""
+    """ブランチの名前が事前登録の PR と同じ、開いた別の PR。"""
     world = rig.world
     number = next(world.numbers)
     commit = world.derive(world.main, {"x/other.txt": b"x"})
@@ -317,7 +318,7 @@ def test_a_pr_with_only_the_same_branch_name_is_not_used(rig: Rig, fields: dict[
 def test_the_runner_finds_its_pr_again_after_a_crash(
     rig: Rig, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """PR を作った直後に止まった後は、同じ枝の開いた PR を使う（2 本目は GitHub が断る）。"""
+    """PR を作った直後に止まった後は、同じブランチの開いた PR を使う（2 本目は GitHub が断る）。"""
     other = _other_pr(rig, fork=True)
     create = FakeGitHub.create_pr
     with _kill(monkeypatch) as kill:
@@ -350,7 +351,7 @@ def test_a_known_pr_from_another_repository_is_a_tool_failure(
     if kind in {"exec", "cards"}:  # 次の 1 歩でまた読む（止まらず、問いも出ない）
         assert rig.state()[f"{kind}_pr"]["number"] == pull.number
         assert _global_reasons(rig) == [] and _reasons(rig) == set()
-    else:  # 1 回やり直して、だめなら止めて問う（今までの道具の失敗と同じ）
+    else:  # 1 回やり直して、だめなら止めて問う（今までのツールの失敗と同じ）
         card = rig.card(CARD_ID)
         assert _phase(rig) == "C13" and _reasons(rig) == {"TOOL_FAILURE"}
         assert card["reservations"] == [] and card["outcome"] is None

@@ -1,4 +1,4 @@
-"""受け取りの段と、通信の経路を持たないことの試験（D29 §3.8.7 の T1〜T3。人工データだけ）。"""
+"""受け取りの段と、通信の経路を持たないことのテスト（D29 §3.8.7 の T1〜T3。人工データだけ）。"""
 
 from __future__ import annotations
 
@@ -179,7 +179,7 @@ _NETWORK_ROOTS = {
 
 
 def test_the_tool_sources_import_no_network_module() -> None:
-    """道具のソースは通信のモジュールを import しない（直接の import の検査）。"""
+    """ツールのソースは通信のモジュールを import しない（直接の import の検査）。"""
     package = REPO_ROOT / "tools" / "ops" / "swap_ingest"
     found: list[str] = []
     for path in sorted(package.glob("*.py")):
@@ -199,7 +199,7 @@ def test_importing_the_tool_loads_no_network_client_module() -> None:
 
     `socket` と `urllib.parse` は除く。`socket` は標準ライブラリの `email.utils` が読み込み、それ
     を `importlib.metadata`（`pydantic` が使う。取引カレンダーの読込で読み込まれる）が読み込むため、
-    道具によらず読み込まれる。`urllib.parse` は文字列の処理だけで通信しない。代わりに、下の試験
+    ツールによらず読み込まれる。`urllib.parse` は文字列の処理だけで通信しない。代わりに、下のテスト
     で `socket.socket` を使えなくして 3 つの段を通す。
     """
     code = "import sys, tools.ops.swap_ingest.cli\nprint('\\n'.join(sorted(sys.modules)))\n"
@@ -214,7 +214,7 @@ def test_importing_the_tool_loads_no_network_client_module() -> None:
         or name == "_ssl"
     )
     assert clients == []
-    assert "tools.ops.swap_ingest.stages" in loaded  # 検査が空振りしていないことの確かめ
+    assert "tools.ops.swap_ingest.stages" in loaded  # 上の検査が空振りしていないことを確かめる
 
 
 def test_all_stages_run_with_sockets_disabled(

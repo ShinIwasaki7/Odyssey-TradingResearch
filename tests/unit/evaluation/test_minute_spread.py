@@ -1,10 +1,12 @@
-"""評価の側の時刻で変わる幅（D50 第8.1節・第8.3節、決定 P10・P11。実装 PR 4）の試験。
+"""評価の側の時刻で変わる幅（D50 第8.1節・第8.3節、決定 P10・P11。実装 PR 4）のテスト。
 
-取引の診断（D44）と前さばき（D46）が、幅の表を使う run では各 1 分足の始まりの時刻のマスの幅で
+取引の診断（D44）と事前スクリーニング（D46）が、幅の表を使う run では各 1 分足の始まりの時刻の
+マスの幅で
 決済する側・入る側の価格を作ること、売りの最大含み益・最大含み損を足ごとに幅を足してから極値で
 取ること（D50 第8.3節の架空の例）、固定の幅の run の値が変わらないことを確かめる。
 
-価格・幅・表の値はすべて試験のための人工の値で、実際のスプレッドでも本物の結果でもない（D50 第8.3節
+価格・幅・表の値はすべてテストのための人工の値で、実際のスプレッドでも本物の結果でもない
+（D50 第8.3節
 の架空の例の数を使う）。
 """
 
@@ -198,7 +200,7 @@ def test_a_spread_that_is_neither_fixed_nor_looked_up_by_time_is_refused() -> No
         _sell(object())  # type: ignore[arg-type]
 
 
-# --- 前さばき（D46。決定 P11）------------------------------------------------------------------
+# --- 事前スクリーニング（D46。決定 P11）-----------------------------------------------------------
 
 _PERIOD: Final = Interval(
     UtcTime.parse("2023-01-09T00:00:00Z"), UtcTime.parse("2023-01-14T00:00:00Z")
@@ -259,7 +261,8 @@ def test_a_screening_with_the_same_spread_everywhere_matches_the_fixed_spread() 
         stop_loss=None,
         atr=None,
     )
-    assert fixed.start_spread is None  # 固定の幅の run は前さばきの段が渡す幅を使う（今と同じ）
+    # 固定の幅の run は事前スクリーニングの段が渡す幅を使う（今と同じ）
+    assert fixed.start_spread is None
     assert replace(table, start_spread=None) == fixed
 
 

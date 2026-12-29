@@ -1,11 +1,11 @@
-"""マスを決める common の関数の試験（D50 第4.2節。実装 PR 3 の完了の条件）。
+"""マスを決める common の関数のテスト（D50 第4.2節。実装 PR 3 の完了の条件）。
 
-PR 1 の確認ページの 2 回目の答え 9 = C で足した完了の条件: 表を作る道具（`tools/survey/
+PR 1 の確認ページの 2 回目の答え 9 = C で足した完了の条件: 表を作るツール（`tools/survey/
 spread_table.py`）のマスの関数を common の関数に切り替え、**切り替えの前後で、境目の分（日曜 17 時
-ちょうど・夏時間の切替の週・短縮のセッション）のマスが変わらない**ことを確かめる。道具の同じ境目の
-試験（`tests/unit/test_spread_table.py`）を common の関数に当て、切り替えの前の道具の計算（下の
-`_before`。PR 1 の道具の式をそのまま写した物）と、時刻を細かく並べて全部一致することを確かめる。
-時刻だけの試験で、価格・幅の値は使わない。
+ちょうど・夏時間の切替の週・短縮のセッション）のマスが変わらない**ことを確かめる。ツールの同じ境目の
+テスト（`tests/unit/test_spread_table.py`）を common の関数に当て、切り替えの前のツールの計算（下の
+`_before`。PR 1 のツールの式をそのまま写した物）と、時刻を細かく並べて全部一致することを確かめる。
+時刻だけのテストで、価格・幅の値は使わない。
 """
 
 from __future__ import annotations
@@ -40,7 +40,7 @@ def _utc(seconds: int) -> UtcTime:
 
 
 def _before(utc_seconds: int) -> tuple[date, int]:
-    """切り替えの前の道具の `slot_of` の式（PR 1。#514 の道具のまま写した）。"""
+    """切り替えの前のツールの `slot_of` の式（PR 1。#514 のツールのまま写した）。"""
     local = datetime.fromtimestamp(utc_seconds, _NEW_YORK).replace(tzinfo=None)
     shifted = local - timedelta(hours=17, minutes=0)
     return shifted.date(), (shifted.hour * 60 + shifted.minute) // 15
@@ -103,7 +103,7 @@ def test_every_minute_keeps_its_cell_across_the_switch(
         expected = _before(minute)
         assert (common.start_date, common.slot) == expected
         assert (st.slot_of(minute).start_date, st.slot_of(minute).slot) == expected
-        # 道具の列の計算（polars。common の関数を区切りごとに引く。軽い確認 問い 7）も同じマス。
+        # ツールの列の計算（polars。common の関数を区切りごとに引く。軽い確認 問い 7）も同じマス。
         assert (start_date, slot, weekday) == (*expected, common.start_weekday)
 
 

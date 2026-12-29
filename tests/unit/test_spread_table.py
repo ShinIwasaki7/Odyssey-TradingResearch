@@ -1,7 +1,7 @@
-"""幅の表を作る道具（D50 第5節・第11節の PR 1）の単体テスト。
+"""幅の表を作るツール（D50 第5節・第11節の PR 1）の単体テスト。
 
 人工のデータだけを使う（値はすべて架空。本物の tick の CSV と 1 分足は開かない）。
-期待値は手計算で、各試験の注釈に計算を書いた。
+期待値は手計算で、各テストの注釈に計算を書いた。
 """
 
 from __future__ import annotations
@@ -549,7 +549,7 @@ def _toy_inputs() -> st.Inputs:
 def _build(
     inputs: st.Inputs, params: st.BuildParams, out_dir: Path, tables: Path
 ) -> dict[str, Any]:
-    # 記録と系列は out_dir の下の別々のフォルダ。表の版の置き場はそれらの外（呼ぶ側が渡す）。
+    # 記録と系列は out_dir の下の別々のフォルダ。表の版の保存先はそれらの外（呼ぶ側が渡す）。
     return st.build(inputs, params, out_dir / "record", tables, out_dir / "series")
 
 
@@ -559,7 +559,7 @@ def _version_dir(tables: Path) -> Path:
 
 
 def _rows(tables: Path) -> list[sp.TableRow]:
-    """作った表の版の値の表（人工の値。試験だけが読む）。"""
+    """作った表の版の値の表（人工の値。テストだけが読む）。"""
     return sp.rows_from_csv((_version_dir(tables) / sp.TABLE_FILE).read_text(encoding="utf-8"))
 
 
@@ -682,7 +682,7 @@ def test_build_with_the_per_pair_pooling_and_the_slot_key(tmp_path: Path) -> Non
 
 def test_survey_writes_counts_only(tmp_path: Path) -> None:
     summary = st.survey(_toy_inputs(), tmp_path)
-    # 件数だけの走りの記録にも、何から作ったかの手がかりが残る。
+    # 件数だけの実行の記録にも、何から作ったかの手がかりが残る。
     written = json.loads((tmp_path / "survey.json").read_text(encoding="utf-8"))
     assert written["built_from"] == {"git_commit": "人工のコミット"}
     cands = summary["pairs"]["USDJPY"]["candidates"]
@@ -828,7 +828,7 @@ def test_tables_root_must_be_outside_the_record_and_series_folders(tmp_path: Pat
 
 
 def test_built_table_version_is_read_by_the_store_after_approval(tmp_path: Path) -> None:
-    # 道具が書く表の版（D50 の実装 PR 2 の形）を、run が読む口で読めること。承認前は読めない。
+    # ツールが書く表の版（D50 の実装 PR 2 の形）を、run が読む口で読めること。承認前は読めない。
     tables = tmp_path / "tables"
     manifest = _build(
         _toy_inputs(), _params("diff_global", Fraction(3, 4)), tmp_path / "out", tables

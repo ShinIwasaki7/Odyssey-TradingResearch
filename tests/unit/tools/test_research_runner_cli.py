@@ -1,7 +1,7 @@
-"""実行器のコマンド `launchd-plist` の試験（定義の検索の道筋 PATH）。
+"""Voyager Research Engine のコマンド `launchd-plist` のテスト（定義の検索の道筋 PATH）。
 
 launchd の既定の PATH には `uv`・`gh`・`claude` が無いので、定義は `EnvironmentVariables` の
-`PATH` を持つ（通しの確かめの手入れ 1 件目）。
+`PATH` を持つ（通しの検証の手入れ 1 件目）。
 """
 
 from __future__ import annotations

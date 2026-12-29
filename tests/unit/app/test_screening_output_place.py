@@ -1,7 +1,8 @@
-"""前さばきのコマンドの入口の守り（D46 実装 PR 2）: 版 1 だけを受ける・空の置き場を残さない。
+"""事前スクリーニングのコマンドの入口の守り（D46 実装 PR 2）: 版 1 だけを受ける・
+空の保存先を残さない。
 
-前さばきが構造エラー（期間の外を読もうとした）やエンジンの例外で止まると、成果物を書く前に抜ける。
-このコマンドが作った置き場が空なら消し、前からあった置き場と中身のある置き場は消さない。
+事前スクリーニングが構造エラー（期間の外を読もうとした）やエンジンの例外で止まると、成果物を書く前に抜ける。
+このコマンドが作った保存先が空なら消し、前からあった保存先と中身のある保存先は消さない。
 """
 
 from __future__ import annotations
@@ -21,7 +22,7 @@ def test_a_stop_midway_removes_only_an_empty_place_it_created(tmp_path: Path) ->
         assert created.is_dir()
         raise MinuteWindowViolation("outside the research period")
     assert not created.exists()
-    # 前からあった置き場は、空でも消さない。
+    # 前からあった保存先は、空でも消さない。
     existing = tmp_path / "existing"
     existing.mkdir()
     with pytest.raises(RuntimeError), _output_place(existing):
@@ -36,7 +37,8 @@ def test_a_stop_midway_removes_only_an_empty_place_it_created(tmp_path: Path) ->
 
 
 def test_only_the_first_version_is_screened() -> None:
-    """改善の版（版 2・3）は前さばきに当てない（決定 D46-P10）。snapshot を開く前に拒否する。"""
+    """改善の版（版 2・3）は事前スクリーニングに当てない（決定 D46-P10）。
+    snapshot を開く前に拒否する。"""
     require_first_version(1)
     for version in (2, 3):
         with pytest.raises(ConfigError, match="版 1 の実験設定だけ"):

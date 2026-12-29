@@ -1,6 +1,7 @@
-"""進行状況の画面と 5 分ごとの処理（D41 §3、実装 PR 1）の試験。
+"""進行状況の画面と 5 分ごとの処理（D41 §3、実装 PR 1）のテスト。
 
-実行器の状態はすべて人工のもの（tmp_path に書く）。本物の `runs/` は開かない（D41 §8）。
+Voyager Research Engine の状態はすべて人工のもの（tmp_path に書く）。
+本物の `runs/` は開かない（D41 §8）。
 """
 
 from __future__ import annotations
@@ -162,7 +163,7 @@ def test_seen_same_pair_keeps_time_and_new_pair_restarts() -> None:
     )
     assert after.cards["h-20261201-aaa"].since == format_time(earlier)
     # 段が変わった・同じ段のまま版が替わった: 今の時刻で数え直す。
-    # 道具は 5 分前に動いたので目安でない。
+    # ツールは 5 分前に動いたので目安でない。
     assert after.cards["h-20261201-bbb"] == Seen(1, "C6", format_time(NOW), rough=False)
     assert after.cards["h-20261201-ccc"] == Seen(2, "C4", format_time(NOW), rough=False)
 
@@ -321,7 +322,8 @@ def _fact(page: str, name: str) -> str:
 
 
 def _runner_slots(repo: Path) -> int:
-    """同じ状態のファイルを実行器が読んだときに数える、使っている Mac の枠の数。"""
+    """同じ状態のファイルを Voyager Research Engine が読んだときに数える、
+    使っている Mac の枠の数。"""
     runner = Runner(
         RunnerPaths(repo=repo, exec_worktree=repo / "exec", snapshots=repo / "snapshots"),
         cast(Ports, SimpleNamespace(stores=None)),  # 数えるだけなので、外の口は使わない
@@ -335,7 +337,7 @@ def _runner_slots(repo: Path) -> int:
 
 
 def test_aws_machines_count_the_review_and_the_reproduction(tmp_path: Path) -> None:
-    """審査と再現の計算機も数え、実行器が計算機の上限を判定する数と同じになる。"""
+    """審査と再現の計算機も数え、Voyager Research Engine の上限の判定と同じ数になる。"""
     card = "h-20261201-review"
     _write_state(tmp_path, [_card(card, "C10")], places={card: "aws"})
     _store_settings(tmp_path, None, bucket=None, machines=3)
@@ -366,7 +368,7 @@ def test_aws_machines_count_the_review_and_the_reproduction(tmp_path: Path) -> N
     [("J0", 1), ("J1", 1), ("J2", 1), ("J3", 0), ("J4", 0), ("J5", 0)],
 )
 def test_aws_machines_follow_the_job_records(tmp_path: Path, state: str, machines: int) -> None:
-    """数えるのは外の仕事の記録（起こす前の印〜走っている）で、カードの段ではない。"""
+    """数えるのは外の仕事の記録（起こす前の印〜実行中）で、カードの段ではない。"""
     card = "h-20261201-run"
     _write_state(tmp_path, [_card(card, "C4")], places={card: "aws"})
     _write_jobs(tmp_path, (card, "run", state))
@@ -417,15 +419,17 @@ def test_job_records_are_read_once(tmp_path: Path, monkeypatch: pytest.MonkeyPat
         ("C13", {}, 1),
         ("C3", {}, 1),
         ("C14", {}, 0),
-        # run が走っているカードは、今までどおり run の枠の数だけ（1 つ多く数えない）。
+        # run が実行中のカードは、今までどおり run の枠の数だけ（1 つ多く数えない）。
         ("C4", {"launched_at": format_time(NOW), "slots": 2}, 2),
     ],
 )
 def test_mac_slots_count_a_card_with_an_unreadable_place(
     tmp_path: Path, phase: str, run: dict[str, object], slots: int
 ) -> None:
-    """場所の記録が壊れたカードは、終わりでなければ Mac の枠 1 つと数える（実行器の `_used` と
-    同じ。D40 §8.7 の D2 a。実行器の側の表は `test_research_runner_place_unreadable.py`）。"""
+    """場所の記録が壊れたカードは、終わりでなければ Mac の枠 1 つと数える
+    （Voyager Research Engine の `_used` と
+    同じ。D40 §8.7 の D2 a。
+    Voyager Research Engine の側の表は `test_research_runner_place_unreadable.py`）。"""
     card = "h-20261201-broken"
     store = _write_state(tmp_path, [_card(card, phase, run=run)])
     _write_place(store, card, "broken")
@@ -437,11 +441,11 @@ def test_mac_slots_count_a_card_with_an_unreadable_place(
 @pytest.mark.parametrize(
     ("phase", "slots", "place", "record", "used"),
     [
-        ("C4", 2, "mac", "B1", 2),  # 並列で走っている
-        ("C5", 1, "mac", "B1", 1),  # 順番で走っている（一時停止中も枠を使う）
+        ("C4", 2, "mac", "B1", 2),  # 並列で実行中
+        ("C5", 1, "mac", "B1", 1),  # 順番で実行中（一時停止中も枠を使う）
         ("C3", None, "mac", "B1", 0),  # 起動待ち
         ("C3", None, "broken", "B1", 1),  # 場所の記録を読めない
-        ("C4", 0, "aws", "B1", 0),  # AWS で走っている
+        ("C4", 0, "aws", "B1", 0),  # AWS で実行中
         ("C4", 2, "mac", "B3", 0),  # 失敗した（前の試みの状態だけが残っている）
     ],
 )
@@ -455,8 +459,9 @@ def test_mac_slots_count_the_running_baseline_like_the_runner(
     used: int,
     card_slots: int,
 ) -> None:
-    """走っている比較の基準（B1）の枠も、同じ状態を読んだ実行器と同じに数える（D25 §4.4 の
-    2026-12-18 の注記）。カードが走っているときは足す。"""
+    """実行中の比較の基準（B1）の枠も、同じ状態を読んだ Voyager Research Engine と同じに数える
+    （D25 §4.4 の
+    2026-12-18 の注記）。カードが実行中のときは足す。"""
     launched = {"launched_at": format_time(NOW)}
     cards = [_card("h-20261201-run", "C4", run={**launched, "slots": 1})] * card_slots
     store = _write_state(tmp_path, cards)
@@ -729,7 +734,7 @@ def test_broken_compute_settings_keep_intake_caps(tmp_path: Path) -> None:
 
 # --- 写しの画面（D41 §3.4・§6、仮置き 14 の (2)・16・23。実装 PR 5） --------------------------
 #
-# 作業用の写しは tmp_path の中の偽物（取ってきた時刻の控えだけ）。本物の写しは開かない（D41 §8）。
+# 作業用の写しは tmp_path の中の偽物（取ってきた時刻の記録だけ）。本物の写しは開かない（D41 §8）。
 
 FETCHED = "2026-12-14T01:00:00Z"
 
@@ -737,7 +742,8 @@ FETCHED = "2026-12-14T01:00:00Z"
 def _store_settings(
     repo: Path, root: Path | None, *, bucket: str | None = "test-research", machines: int = 1
 ) -> None:
-    """計算機の設定（`configs/runner/compute.yaml`）に研究の置き場と写しの根を書く（人工の値）。"""
+    """計算機の設定（`configs/runner/compute.yaml`）に研究の保存先と写しのルートディレクトリを書く
+    （人工の値）。"""
     configs = repo / "configs" / "runner"
     configs.mkdir(parents=True, exist_ok=True)
     workcopy = "null" if root is None else f'"{root}"'
@@ -792,7 +798,7 @@ def test_store_root_follows_the_settings(tmp_path: Path) -> None:
     _store_settings(tmp_path, root)
     assert store_root(tmp_path) == root
     _store_settings(tmp_path, None, bucket=None)
-    assert store_root(tmp_path) is None  # 研究の置き場が無い: 写しの画面は作らない
+    assert store_root(tmp_path) is None  # 研究の保存先が無い: 写しの画面は作らない
     (tmp_path / "configs" / "runner" / "compute.yaml").write_text("schema_version: 1\n")
     with pytest.raises(FingerprintError):
         store_root(tmp_path)
@@ -800,7 +806,7 @@ def test_store_root_follows_the_settings(tmp_path: Path) -> None:
 
 def test_fingerprint_store_follows_fetch_time_cards_head_and_pages(tmp_path: Path) -> None:
     root = tmp_path / "copy"
-    with pytest.raises(FingerprintError):  # まだ取ってきていない（控えが無い）
+    with pytest.raises(FingerprintError):  # まだ取ってきていない（記録が無い）
         fingerprint_store(tmp_path, root, _git().head)
     _fetched(root)
     base = fingerprint_store(tmp_path, root, _git().head)
@@ -882,7 +888,7 @@ def test_tick_builds_the_store_screen_with_the_store_arguments(tmp_path: Path) -
     assert (paths.store_viewer / "index.html").read_text() == "new store page"
     assert not (paths.store_viewer / "index.next.html").exists()
     assert paths.fingerprint_store.is_file() and paths.fingerprint_local.is_file()
-    # 写しの中には何も書かない（控えのほかに無い）。
+    # 写しの中には何も書かない（記録のほかに無い）。
     assert [item.name for item in root.iterdir()] == [".workcopy.json"]
     # 進行状況の画面の上の帯は、1 つの研究の画面（写しの画面）を指し、手元の画面を出さない
     # （D41 §6、D43 §3.1）。カードの一覧のタブは無い（D43 §6.2）。
@@ -906,7 +912,8 @@ def test_tick_judges_the_two_screens_separately(tmp_path: Path) -> None:
     tick(tmp_path, now=NOW + timedelta(minutes=10), git=_git(), rebuild=rebuild)
     assert (rebuild.count("local"), rebuild.count("store")) == (4, 4)  # どちらも同じ: 作らない
 
-    _fetched(root, "2026-12-14T01:10:00Z")  # 実行器が写しを取ってきた: 写しの画面だけ
+    # Voyager Research Engine が写しを取ってきた: 写しの画面だけ
+    _fetched(root, "2026-12-14T01:10:00Z")
     tick(tmp_path, now=NOW + timedelta(minutes=15), git=_git(), rebuild=rebuild)
     assert (rebuild.count("local"), rebuild.count("store")) == (4, 6)
 
@@ -918,7 +925,7 @@ def test_tick_judges_the_two_screens_separately(tmp_path: Path) -> None:
 
 
 def _ready(tmp_path: Path) -> Path:
-    """進行状況の画面が既にある主の作業木（行き来の行の作り直しを試験から外す）。"""
+    """進行状況の画面が既にある主の worktree（行き来の行の作り直しをテストから外す）。"""
     _write_state(tmp_path, [])
     root = tmp_path / "copy"
     _store_settings(tmp_path, root)

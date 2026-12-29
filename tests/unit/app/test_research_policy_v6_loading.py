@@ -1,8 +1,9 @@
 """研究ポリシーの版 6 の読込の型と読込時の検査 E13（研究ポリシー第 6 版の設計 D34 §3・§4.1・§6、
 §12 の受入テスト PV6-2・PV6-5。実装 PR 6-1）。
 
-- 第 6 版のファイルと登録簿の行はこの PR に入れない（D34 §13.1、登録は 6-3）。試験用の研究ポリシーと
-  登録簿（テストの中のリポジトリの根。`tests/fixtures/evaluation/research_policies.py`）で確かめる。
+- 第 6 版のファイルと登録簿の行はこの PR に入れない（D34 §13.1、登録は 6-3）。
+  テスト用の研究ポリシーと登録簿（テストの中のリポジトリのルートディレクトリ。`tests/fixtures/evaluation/research_policies.py`）で
+  確かめる。
   値の版の識別子は人工の値で、本物の値の版を指さない。
 - 版 1〜5 のファイル・ダイジェスト・登録簿の行と、版 5 を指す既存の実験設定の読込は変わらない
   （PV6-5。記録票の識別子と予測 `ConfigDigest` の固定値は
@@ -254,5 +255,5 @@ def test_pv6_5_the_existing_experiments_on_v5_load_without_swaps(path: Path) -> 
 
 
 def test_pv6_5_there_are_existing_experiments_on_v5() -> None:
-    """上の試験が空振りしないこと（第 5 版を指す実験設定がリポジトリにある）。"""
+    """上のテストが空振りしないこと（第 5 版を指す実験設定がリポジトリにある）。"""
     assert EXISTING_V5

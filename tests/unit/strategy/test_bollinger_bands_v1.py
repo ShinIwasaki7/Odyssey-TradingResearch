@@ -1,7 +1,7 @@
 """ボリンジャーバンド `bollinger_bands` v1 の手計算と性質。
 
 手計算の値は仕様票 `docs/components/bollinger_bands_v1.md` の第10節（人工の例）をそのまま使う。
-先読み・決定論・NumPy・契約の指紋は、全登録に当たる共通の守りの試験（`test_component_guards.py`）が
+先読み・決定論・NumPy・契約の指紋は、全登録に当たる共通の守りのテスト（`test_component_guards.py`）が
 見る。
 """
 

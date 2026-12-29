@@ -1,14 +1,14 @@
-"""カードの書き手の定義（`.claude/agents/card-writer.md`）と起動の手順の形の試験。
+"""カードの書き手の定義（`.claude/agents/card-writer.md`）と起動の手順の形のテスト。
 
 D30 の実装 PR 6。
 
-- 前置き（名前・説明・モデル・道具）が D30 §3.1 のとおり（道具は Read・Glob・Grep・Write と
+- 前置き（名前・説明・モデル・ツール）が D30 §3.1 のとおり（ツールは Read・Glob・Grep・Write と
   Bash）。
 - 本文に、成績を読まない・人間の文を一字も変えない・既存の部品だけ・書けないときと問いの
   返し方の文がある。
-- 本文の機械の検査のコマンドが、カードの道具の `check` の形と、Skill `write-card` の起動の
+- 本文の機械の検査のコマンドが、カードのツールの `check` の形と、Skill `write-card` の起動の
   コマンドの Bash の許可と同じ。
-- Skill `write-card` の行のモデルと起動のコマンドの道具が定義と同じ。
+- Skill `write-card` の行のモデルと起動のコマンドのツールが定義と同じ。
 - 手順の `request` の照らし合わせの 1 行が、人工のカードで一致・不一致を見分ける。
 """
 
@@ -30,7 +30,7 @@ DEFINITION: Final = REPO_ROOT / ".claude" / "agents" / "card-writer.md"
 SKILLS: Final = REPO_ROOT / ".claude" / "skills"
 LAUNCH_SKILL: Final = SKILLS / "write-card" / "SKILL.md"
 
-#: D30 §3.1 の道具（Read・Glob・Grep・Write と、`check` の 1 コマンドだけを許す Bash）。
+#: D30 §3.1 のツール（Read・Glob・Grep・Write と、`check` の 1 コマンドだけを許す Bash）。
 TOOLS: Final = {"Read", "Glob", "Grep", "Write", "Bash"}
 #: 書き手が当てる機械の検査（`tools/ops/hypothesis_cards/cli.py` の使い方の形）。
 CHECK: Final = "uv run python -m tools.ops.hypothesis_cards check"
@@ -49,7 +49,7 @@ CONSTRAINTS: Final = (
     "settings と CLAUDE.md を編集しない",
     "安全・権限の拒否を迂回しない",
 )
-#: 読まない置き場（D30 §3.1 の「書き手が読まないもの」）。
+#: 読まない保存先（D30 §3.1 の「書き手が読まないもの」）。
 FORBIDDEN_READS: Final = (
     "`runs/`",
     "`research/loops/`",
@@ -59,7 +59,7 @@ FORBIDDEN_READS: Final = (
     "`*.jsonl`",
     "`configs/strategies/*_v2.yaml` 以降",
 )
-#: 起動のコマンドで拒否する読み取り（上の置き場のうち作業場所の中にあるもの）。
+#: 起動のコマンドで拒否する読み取り（上の保存先のうち作業場所の中にあるもの）。
 DENIED_READS: Final = (
     "Read(./runs/**)",
     "Read(./data/**)",
@@ -125,7 +125,7 @@ def test_the_definition_names_the_output_and_the_report() -> None:
 def test_the_check_command_is_the_cards_tool_check(tmp_path: Path) -> None:
     _, body = _definition()
     assert f"`{CHECK} research/hypotheses/queue/<カードの識別子>.yaml`" in body
-    # `check` は道具の副命令で、カードが無ければ入力の誤り（終了コード 2）を返す。
+    # `check` はツールの副命令で、カードが無ければ入力の誤り（終了コード 2）を返す。
     assert cli.main(["--repo", str(tmp_path), "check", "missing.yaml"]) == 2
 
 
@@ -182,7 +182,7 @@ def test_the_request_comparison_tells_verbatim_from_edited(tmp_path: Path) -> No
     code = _comparison_code()
 
     def run(card: Path) -> int:
-        return subprocess.run(  # noqa: S603 - 試験が自分で組んだ引数だけを渡す
+        return subprocess.run(  # noqa: S603 - テストが自分で組んだ引数だけを渡す
             [sys.executable, "-c", code, str(card), str(request)], check=False
         ).returncode
 

@@ -204,7 +204,7 @@ def test_k1_wait_resumes_and_closes_the_wait_notice(rig: Rig) -> None:
     ]
 
 
-@pytest.mark.parametrize("number", [CAUSE, CAUSE + 1])  # 走らせ直しの合格・新しい実行の合格
+@pytest.mark.parametrize("number", [CAUSE, CAUSE + 1])  # 実行し直しの合格・新しい実行の合格
 def test_k1_halt_is_released_by_the_cause_or_a_newer_run(rig: Rig, number: int) -> None:
     _seed(rig, "halt", waiting=True)  # 閉じられずに残った待ちの知らせも片づける
     _runs(rig, _run(rig, number))
@@ -261,7 +261,7 @@ def test_k2_wait_halts_and_closes_the_wait_notice(rig: Rig) -> None:
 
 def test_k2_halt_adds_a_line_only_for_a_newer_failure(rig: Rig) -> None:
     _seed(rig, "halt")
-    for number in (CAUSE - 1, CAUSE):  # 小さい番号・同じ番号（走らせ直しも落ちた）は変化なし
+    for number in (CAUSE - 1, CAUSE):  # 小さい番号・同じ番号（実行し直しも落ちた）は変化なし
         _runs(rig, _run(rig, number, "failure"))
         rig.step()
         _unchanged(rig, "halt")
@@ -340,7 +340,7 @@ def test_k5_unreadable_list(rig: Rig, before: str) -> None:
     assert rig.state()["failure_streaks"] == {}
 
 
-# --- k6・k7: 走っている・取り消された・原因の走らせ直し --------------------
+# --- k6・k7: 実行中の・取り消された・原因の実行し直し --------------------
 
 
 @pytest.mark.parametrize("before", ["pass", "wait", "halt"])
@@ -358,7 +358,7 @@ def test_k6_running_and_cancelled_runs_are_skipped(rig: Rig, before: str) -> Non
 
 
 def test_k7_the_cause_run_is_rerun(rig: Rig) -> None:
-    """原因の実行の走らせ直しの間、前の合格が読めても外さない。通す・待つには原因の実行が無い
+    """原因の実行の実行し直しの間、前の合格が読めても外さない。通す・待つには原因の実行が無い
     （`_expect` が `cause` の欄で確かめる）。"""
     _seed(rig, "halt")
     before = _run(rig, CAUSE - 1)
@@ -428,7 +428,7 @@ def test_k8_after_a_quiet_time_only_the_first_pr_of_the_step_is_asked(rig: Rig) 
 
 @pytest.mark.parametrize("before", ["pass", "wait", "halt"])
 def test_k9_a_failure_found_after_the_request(rig: Rig, before: str) -> None:
-    """入った PR は戻さず後の確かめを続け、拒まれた PR は頼み直さない。"""
+    """入った PR は戻さず後の検証を続け、拒まれた PR は頼み直さない。"""
     entered = _willing(rig)
     _seed(rig, "pass")
     _runs(rig, _run(rig, 9))
@@ -839,7 +839,7 @@ def test_answer_two_during_a_hold_says_why_nothing_is_asked(rig: Rig, kind: str)
 
 
 def test_a_merge_seen_during_a_hold_is_still_verified(rig: Rig) -> None:
-    """頼んだ記録が控えの間も残るので、控えている間に見つけた merge も後の確かめに回る。"""
+    """頼んだ記録が控えの間も残るので、控えている間に見つけた merge も後の検証に回る。"""
     pull = _place(rig, "cards")
     state = _load(rig)
     state.merge_requests = {str(pull.number): {"count": 1, "accepted": pull.commit}}
@@ -981,7 +981,7 @@ def test_a_failed_or_malformed_list_is_a_tool_failure(
 def test_the_required_check_waits_for_every_other_job_of_the_ci_workflow() -> None:
     """実行の結論 = この検査の結論、と読むための前提（D33 第14.4節の 1、D52 第3.5.7節）。
 
-    必須の検査の名前を持つのはまとめ役の 1 つだけで、必ず走り、ほかの全部のジョブを待って、その
+    必須の検査の名前を持つのはまとめ役の 1 つだけで、必ず実行され、ほかの全部のジョブを待って、その
     全部の結果を読む。ジョブを足して待ちに入れ忘れたら落ちる。
     """
     jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]
@@ -993,6 +993,6 @@ def test_the_required_check_waits_for_every_other_job_of_the_ci_workflow() -> No
     assert set(job["needs"]) == others and len(job["needs"]) == len(others)
     (step,) = job["steps"]
     for key in others:
-        # 名前つきで渡し、命令の中でも見る（値を見る命令は test_ci_shards.py が走らせて確かめる）。
+        # 名前つきで渡し、命令の中でも見る（値を見る命令は test_ci_shards.py が実行して確かめる）。
         assert step["env"][key.upper()] == f"${{{{ needs.{key}.result }}}}"
         assert f'"{key}=${key.upper()}"' in step["run"]

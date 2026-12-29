@@ -582,7 +582,7 @@ def test_rp5_16_the_v5_judgement_modules_never_read_regimes() -> None:
     確率（`domain.deflated_downside`・`domain.normal_distribution`）、経路の取引の集合の要約
     （`domain.path`）、材料の組み立て（`application.loss_side`・`application.evaluate_run` の
     `run_trade_material`）。局面のモジュール（`domain.regimes`・`application.regimes`）の名前に合わせ、
-    import は部分文字列 `regime` で見る。PR 4-3 の局面の試験と同じ基準（RP5-16）。
+    import は部分文字列 `regime` で見る。PR 4-3 の局面のテストと同じ基準（RP5-16）。
     """
     import ast
     import inspect

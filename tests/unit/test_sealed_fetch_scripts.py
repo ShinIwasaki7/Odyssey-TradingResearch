@@ -1,7 +1,7 @@
-"""封印の取得のスクリプト（`39_sealed_fetch.sh`・起動の種類・回収の置き場）の分岐。
+"""封印の取得のスクリプト（`39_sealed_fetch.sh`・起動の種類・回収の保存先）の分岐。
 
 AWS にはつながない。偽の ``aws``（`test_aws_probe_scripts.py` と同じもの）を ``PATH`` の先頭に
-置いて動かす。スクリプトと道具は一時のリポジトリに写し、窓の設定は人工の値（取得の開始時点を
+置いて動かす。スクリプトとツールは一時のリポジトリに写し、窓の設定は人工の値（取得の開始時点を
 過去の 2025-11-02 にした窓）を置く（本物の取得の開始時点 2026-11-01 はテストの実行時点より後で、
 窓の検査「要求の時点より前だけ」で止まるため）。確かめること: 計画が窓の設定と合わなければ AWS を
 1 度も呼ばずに止まる、起動の種類が封印の取得でなければ止まる、dry-run は何も作らない、--execute は
@@ -47,7 +47,7 @@ acquisition_start_basis:
 
 
 def _repo(tmp_path: Path) -> Path:
-    """スクリプトと道具と人工の窓の設定を一時のリポジトリに写す。"""
+    """スクリプトとツールと人工の窓の設定を一時のリポジトリに写す。"""
     repo = tmp_path / "repo"
     shutil.copytree(SCRIPTS, repo / "tools" / "survey" / "aws_mt5_probe")
     shutil.copy(Path(probe.__file__), repo / "tools" / "survey" / "mt5_api_probe.py")

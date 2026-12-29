@@ -1,7 +1,8 @@
 """D47 実装 PR 4: 兄弟のカードの受け取り（組の名前・空き・兄弟の決まり・発想の識別子）。
 
-各試験は D47 の文と 1 対 1 に対応する（試験の名前の上の注に節を書く。§11.5 は実装 PR 4 の決定）。
-カードはすべて人工で、値は架空。成績は扱わない。研究の画面の表の試験は
+各テストは D47 の文と 1 対 1 に対応する（テストの名前の上の注に節を書く。
+§11.5 は実装 PR 4 の決定）。
+カードはすべて人工で、値は架空。成績は扱わない。研究の画面の表のテストは
 `tests/unit/tools/test_d47_sibling_table.py`。
 """
 
@@ -88,7 +89,8 @@ def _data(
 
 
 def _check(raw: bytes, accepted: Mapping[str, bytes]) -> tuple[str, bytes] | None:
-    """実行器の第3.5節の 1〜6 の代わり（人工）。組の欄が外れていることも確かめる。"""
+    """Voyager Research Engine の第3.5節の 1〜6 の代わり（人工）。
+    組の欄が外れていることも確かめる。"""
     data = yaml.safe_load(raw.decode("utf-8"))
     assert GROUP_FIELD not in data
     if data["inspiration"] == "落とす印" or data["id"] in accepted:
@@ -145,7 +147,8 @@ def test_strip_group_keeps_everything_else() -> None:
     assert strip_group(_card("solo")) is None
 
 
-# D47 §6.2: 実行器が付ける発想の識別子を 1 行足す（ここでは書式の検査の形の人工の値）。
+# D47 §6.2: Voyager Research Engine が付ける発想の識別子を 1 行足す（ここでは書式の検査の形の人工の
+# 値）。
 def test_with_idea_id_adds_one_line() -> None:
     raw = _card("pair-a")
     added = with_idea_id(raw, "idea-example-g1")
@@ -268,7 +271,7 @@ def test_plan_two_groups() -> None:
     assert plan.reasons == {DISCARD_OVER_CAPACITY: 1}
 
 
-# --- 実行器の受け取り（D25 §5.3 の 5。人工の実行器の世界） ---
+# --- Voyager Research Engine の受け取り（D25 §5.3 の 5。人工の Voyager Research Engine の世界） ---
 
 _IDEA = re.compile(r"ideator-[0-9]{8}t[0-9]{6}z-g1")
 _LEDGER = ("ledger/trial_ledger.jsonl",)

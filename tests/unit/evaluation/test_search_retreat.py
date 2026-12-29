@@ -116,7 +116,7 @@ def test_an_unreadable_marker_stops_without_moving_anything(tmp_path: Path, text
     ],
 )
 def test_the_unit_record_name_and_the_key_map_one_to_one(unit: TrialUnitKey) -> None:
-    """組は置き場（`search/<組>/units/`）で、名前は組の中の鍵（2026-10-21 改訂。仮置き 47）。"""
+    """組は保存先（`search/<組>/units/`）で、名前は組の中の鍵（2026-10-21 改訂。仮置き 47）。"""
     assert unit_of_name(unit_name(unit), unit.variant) == unit
 
 
