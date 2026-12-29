@@ -1,4 +1,4 @@
-"""くりっく 365 の CSV の前置きの 2 行「期間指定」→「通貨ペア」（控えの第66節・第69節、U17）。
+"""くりっく 365 の CSV の前置きの 2 行「期間指定」→「通貨ペア」（記録の第66節・第69節、U17）。
 
 実物の CSV は 1 行目が「期間指定」とその年の期間、2 行目が「通貨ペア」と引用符で囲んだ並びで、
 見出しは 3 行目。前置きはこの 2 行の形だけを許し、期間が 1 月 1 日〜12 月 31 日の 1 年で、取引日の
@@ -125,7 +125,7 @@ def test_seven_files_with_the_preamble_are_received_and_pass_the_check(tmp_path:
     files = manifest["files"]
     assert isinstance(files, list)
     assert [f["year"] for f in files] == list(YEARS)
-    # 通貨ペアの並びは記録に書くだけ（クロス通貨が並びに無くても失敗にしない。控えの第69節）
+    # 通貨ペアの並びは記録に書くだけ（クロス通貨が並びに無くても失敗にしない。記録の第69節）
     assert all(f["listed_pairs"] == LISTED for f in files)
     assert manifest["symbols_without_rows"] == []
     for year in YEARS:
@@ -147,7 +147,7 @@ def _period_only(text: str) -> str:
 
 
 _BROKEN: dict[str, tuple[bytes, str]] = {
-    # 期間（控えの第66節）
+    # 期間（記録の第66節）
     "the period year differs from the trade dates": (
         tfx_year_csv(2019, preamble=real_preamble(2018)),
         "'2018/01/01～2018/12/31' の年と、取引日の年 2019 が合わない",
@@ -183,7 +183,7 @@ _BROKEN: dict[str, tuple[bytes, str]] = {
         tfx_year_csv(2019, preamble=_period_only("期間指定,2019/01/01～2019/12/31,x")),
         "欄は 2 つであること",
     ),
-    # 前置きの形（控えの第69節）
+    # 前置きの形（記録の第69節）
     "only the period line": (
         tfx_year_csv(2019, preamble=period_line(2019)),
         "の 2 行の形でない",

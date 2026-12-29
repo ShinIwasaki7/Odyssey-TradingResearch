@@ -98,20 +98,28 @@
 
 ## 5. 古い呼び名が残っている場所
 
-人間が決めた語（第1節・第2節）に、まだ置き換えていない場所。プログラムやテストが文字列を読んでいるか、設計文書の写しなので、文だけを変えられない。置き換えるには、コードの変更を含む別の PR が要る。この表は主な場所だけを並べている。全部の場所と件数は、別の PR を作る前に洗い出す。
+人間が決めた語（第1節・第2節）に、まだ置き換えていない場所。プログラムやテストが文字列を読んでいる、ハッシュ値が固定されている、設計文書の写しである、ほかの変更と一緒に直す必要がある、のいずれかの理由で残っている。この表は主な場所だけを並べている。全部の場所と件数は、置き換える PR を作る前に洗い出す。
 
 | 場所 | 残っている呼び名 |
 |---|---|
-| Skill `decision-page`（本体・`reference/`・ツール・テスト・ページに出る文） | 作業役、評価役、道具、控え、置き場、試験、根。本体には文字数の上限のテストがあり、`reference/data_format.md` は設計文書 D51 の写し |
-| `.claude/agents/` のエージェントの定義 | 実行器、束、道具、評価役 など。Voyager Research Engine の動きと、定義の文を読むテストに関わる |
-| ツールとテストの中のメッセージ・コメント（研究の画面の `tools/viewer/`・`tools/cards/` は、次の 2 行の文だけ） | 道具（CI の出力「道具だけの PR」）、実行器、実装役、安全弁、前さばき など |
-| 研究の画面に出る文の一部 | 前さばき（見出し「前さばき（判定に使わない）」はレポートの文と対。進行状況の段の名前「前さばき待ち」「前さばき中」は `tools/ops/research_runner/state.py` の文）、束（「同じ発想の作り方」の表の定義の文。`ideator` の定義と対） |
-| `tools/cards/figure_script_guide.md`（図の書き手が読む、台本の書き方） | 束、実行器、道具、走らせる。`figure-writer` の定義と一緒に置き換える |
-| `docs/components/`（`README.md` と、部品の仕様票） | 型紙、実装役、作業役、置き場、控え、道具、試験、待ち行列 |
-| ルートディレクトリの `README.md` | 実行器、待ち行列、道具 |
-| `configs/` のコメントと、`.github/workflows/` | 実行器、道具、待ち行列 など |
-| 方針文書 | 名詞の「確かめ」（手順の名前「merge の前の確かめ」のほかに 3 か所）。かぎ括弧で引用した、設計文書と人間の言葉の中の呼び名 |
+| `src/`（コメント・docstring・画面の文） | 置き場、道具、走らせる、根、前さばき、確かめ（名詞）など。別の PR で置き換える |
+| `tools/ops/research_runner/` | 実行器、道具、走らせる、置き場、作業役、束、前さばき など。issue の題のようにプログラムが後で読む文字列を含む |
+| `tools/ops/hypothesis_cards/`、`tools/ops/baselines/` | 道具、走らせる、実行器 など。生成の道具のハッシュ値と、生成する YAML の文が変わる |
+| プログラムが読む・出す文字列（`tools/ops/merge_check/records.py`、`tools/ops/runner_ci/routine.py`、`tools/ci/narrowing.py`、`tools/viewer/research_viewer.py` の見出し、`.github/workflows/ledger.yml` の出力 など） | 道具、安全弁、実行器、前さばき、控え など。それを引用しているコメント・docstring・テストも、そのまま引用している |
+| `.claude/agents/` のエージェントの定義と、`tools/cards/figure_script_guide.md` | 実行器、束、道具、走らせる、評価役 など。Voyager Research Engine の動きと、定義の文を読むテストに関わる |
+| Skill `decision-page` の設計文書の写し（`reference/data_format.md`）と固定の見本（`assets/eval_task_v1.md`・`v2.md`、`examples/` の一部） | 作業役、評価役、道具、控え、置き場 など |
+| 承認済みの部品の仕様票（`docs/components/*_v1.md`） | 型紙、控え、道具、試験 など |
+| ハッシュ値がテストに固定されたファイル（`tests/unit/app/test_spread_sealed_rules.py` が並べる 12 個）と、記録にハッシュ値が残る `configs/`・取得と調査のツール（`tools/survey/`） | 置き場、道具、走らせる、控え、実行器 など |
+| `tests/` の文字列（期待の文字列、`pytest.param` の `id`、`assert` のメッセージ、架空のデータの文） | 置き場、道具、走らせる など。テストの中身に当たるので、コメントの置き換えでは変えていない |
+| 下の一覧のテストとフィクスチャのコメント・docstring、`tests/golden/` | 置き場、道具、試験 など |
+| ルートディレクトリの `README.md` の、設計文書の題を引く行と、`configs/runner/workers.yaml` の引用 | 実行器、待ち行列、作業役 |
+| 方針文書の、かぎ括弧で引用した設計文書と人間の言葉、CI の出力「道具だけの PR」の引用 | 道具 など |
 | 既存の設計文書（`docs/design/`）と決定記録（`docs/decisions/`） | すべて。書き換えない（人間の決定 2026-12-29） |
+
+コメント・docstring を残したテストのファイル（2026-12-29 の時点。後の PR で置き換える）:
+
+- `src/` の画面の文や出力と一緒に直すもの: `tests/acceptance/test_stage5_completion.py`、`tests/fixtures/acceptance/t02_workspace.py`、`tests/fixtures/evaluation/adoption_review.py`、`tests/fixtures/evaluation/search_experiments.py`、`tests/fixtures/mt5/workspace.py`、`tests/integration/app/test_screening_command.py`、`tests/integration/app/test_search_baseline_comparison.py`、`tests/integration/app/test_search_report.py`、`tests/integration/app/test_spread_table_screens.py`、`tests/unit/app/test_baseline_source.py`、`tests/unit/app/test_config_forward_validation.py`、`tests/unit/app/test_spread_final.py`、`tests/unit/app/test_stage4_classification_files.py`、`tests/unit/evaluation/test_screening_artifact.py`、`tests/unit/evaluation/test_spread_table_evaluation.py`、`tests/unit/evaluation/test_trade_excursions.py`、`tests/unit/tools/test_d46_runner_screening_parts.py`、`tests/unit/tools/test_d46_screening_display.py`
+- 開いていた別の PR が変えていたもの: `tests/integration/app/test_experiment_review_entrance.py`（#665）、`tests/unit/app/test_config_research_policy.py`（#665）、`tests/unit/app/test_research_policy_v5_loading.py`（#665）、`tests/unit/app/test_research_policy_v6_file.py`（#665）、`tests/unit/tools/test_d45_stages.py`（#690）、`tests/unit/tools/test_hypothesis_cards_generate.py`（#665）、`tests/unit/tools/test_hypothesis_cards_runner_ci.py`（#665）、`tests/unit/tools/test_hypothesis_cards_screening.py`（#665）、`tests/unit/tools/test_research_runner_stages.py`（#665）
 
 ## 6. 定義が計算結果を変える用語
 

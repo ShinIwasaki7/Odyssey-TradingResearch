@@ -1,23 +1,23 @@
-"""封印の幅の取り込みの規則のコードを、道具の版に結ぶ試験（D50 第6.3.1節）。
+"""封印の幅の取り込みの規則のコードを、ツールの版に結ぶテスト（D50 第6.3.1節）。
 
-この試験が落ちたら、規則のコードが変わっている。次のどちらかをする:
+このテストが落ちたら、規則のコードが変わっている。次のどちらかをする:
 
-1. **マスの数え方・欠けの扱い・補正の当て方など、合否か系列が変わる直し**: 道具の版
+1. **マスの数え方・欠けの扱い・補正の当て方など、合否か系列が変わる直し**: ツールの版
    （`app/spread_sealed.py` の `SPREAD_SEALED_TOOL`）と許可の定義
    （`configs/quality_checks/oanda_spread_sealed_accept.yaml`）の版を上げ、下の `PINNED_VERSION` と
    ハッシュを直す。許可の定義は、人間が PR の merge で承認し直す。
 2. **動きが同じ直し**（注釈・整理）: 下のハッシュだけを直し、動きが同じと言える理由を PR に書く。
 
-研究期間の表の道具（`tools/survey/spread_table.py`）か、値を決める共通のコード 7 ファイル
-（その道具の `SHARED_CODE`）のどれかを直したときも落ちる。数え方の比べの試験
+研究期間の表のツール（`tools/survey/spread_table.py`）か、値を決める共通のコード 7 ファイル
+（そのツールの `SHARED_CODE`）のどれかを直したときも落ちる。数え方の比べのテスト
 （`test_spread_sealed.py`）を新しいコードで通してから、`COMPARED_BY_VERSION` と
 `app/spread_sealed.py` の `COMPARED_RESEARCH_TOOLS` を直す（PR 7 の 5 回目の答え 2 = A と、「表の
-記録に共通のコードを残すか」の答え = A）。道具と 7 ファイルのハッシュをまとめた 1 組を単位にする:
+記録に共通のコードを残すか」の答え = A）。ツールと 7 ファイルのハッシュをまとめた 1 組を単位にする:
 
 - 動きが同じ直し: 今の版の行に、新しい組を足す（前の組は消さない）。前の組で作った表も使える。
-- 道具の版を上げる直し: 新しい版の行を作り、新しい組だけを書く。前の版の行の組は 1 つも写さない
+- ツールの版を上げる直し: 新しい版の行を作り、新しい組だけを書く。前の版の行の組は 1 つも写さない
   （写すと落ちる）。直す前の組で作った表は、作り直すまで取り込めない。取り込みの側だけの直しで版を
-  上げたときは組が変わらないので、研究期間の道具のファイルに規則の版を書き足して新しい組にする。
+  上げたときは組が変わらないので、研究期間のツールのファイルに規則の版を書き足して新しい組にする。
 """
 
 from __future__ import annotations
@@ -36,7 +36,7 @@ from odyssey_fx.marketdata.domain import access, calendar
 from odyssey_fx.marketdata.domain import spread_sealed as record
 from tools.survey import spread_table as research_tool
 
-#: ハッシュを固定したときの道具の版。
+#: ハッシュを固定したときのツールの版。
 PINNED_VERSION: Final = "1"
 #: 規則のコードのファイルと SHA-256。
 PINNED: Final[tuple[tuple[ModuleType, str], ...]] = (
@@ -50,11 +50,11 @@ PINNED: Final[tuple[tuple[ModuleType, str], ...]] = (
     (access, "2c02171fd72f977291ddfc7d34879efa5e925a6776d5cdd3cf544166bdec3a59"),
     # 開場の時間。
     (calendar, "f20c6184c0847f019df7c8aab9a8235ec9c9430d428e6bac0b242112555d6af4"),
-    # 時刻からマスを決める関数（研究期間の表の道具とエンジンも使う）。
+    # 時刻からマスを決める関数（研究期間の表のツールとエンジンも使う）。
     (trading_slot, "7389b7f4602f1a90d947219585c7d2579ae0e7b81e0cdbfb87a01912341cf2dc"),
 )
 
-#: 取り込みの道具の版ごとの、数え方を比べ済みの組（研究期間の道具と共通のコード 7 ファイルの
+#: 取り込みのツールの版ごとの、数え方を比べ済みの組（研究期間のツールと共通のコード 7 ファイルの
 #: SHA-256）。前の版の行は消さない。
 COMPARED_BY_VERSION: Final[dict[str, tuple[dict[str, Any], ...]]] = {
     "1": (
@@ -116,7 +116,7 @@ def test_the_research_code_of_today_has_been_compared() -> None:
 
 
 def test_the_shared_code_of_the_record_is_the_seven_files_the_human_was_told() -> None:
-    # 名前と、道具が実際に読み込んだファイルが同じ（別のファイルのハッシュを残さない）。
+    # 名前と、ツールが実際に読み込んだファイルが同じ（別のファイルのハッシュを残さない）。
     root = Path(__file__).resolve().parents[3]
     assert set(research_tool.SHARED_CODE) == {
         "tools/survey/tick_time_table.py",
@@ -160,7 +160,7 @@ def carried_over(compared: dict[str, frozenset[str]]) -> set[str]:
 def test_a_new_tool_version_never_accepts_a_table_of_the_old_rules() -> None:
     compared = {version: digests(rows) for version, rows in COMPARED_BY_VERSION.items()}
     assert not carried_over(compared), __doc__
-    # 人工: 両方の道具を直して版を上げたのに、前の組を残した場合は見つかる。
+    # 人工: 両方のツールを直して版を上げたのに、前の組を残した場合は見つかる。
     assert carried_over({"1": frozenset({"old"}), "2": frozenset({"old", "new"})}) == {"old"}
 
 

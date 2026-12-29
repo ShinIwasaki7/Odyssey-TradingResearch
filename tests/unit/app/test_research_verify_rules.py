@@ -87,9 +87,9 @@ def test_the_research_definition_file_matches_the_fixed_files_of_today() -> None
 
 
 def test_the_whole_definition_directory_loads_with_the_research_definition() -> None:
-    """研究履歴の定義を足しても、置き場の定義の全体（封印の 2 つを含む）が読込の誤りにならない。
+    """研究履歴の定義を足しても、保存先の定義の全体（封印の 2 つを含む）が読込の誤りにならない。
 
-    関所（`app.quality_check`）は置き場の全体を読んで作るので、1 つでも誤りなら
+    関所（`app.quality_check`）は保存先の全体を読んで作るので、1 つでも誤りなら
     封印の取り込みも止まる。
     """
     definitions = load_quality_check_definitions(ROOT / QUALITY_CHECKS_DIRECTORY)

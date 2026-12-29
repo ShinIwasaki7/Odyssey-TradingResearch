@@ -1,7 +1,7 @@
 """単純移動平均 `sma` v1 の手計算と性質（仕様票 `docs/components/sma_v1.md`）。
 
 手計算の値は仕様票の第10節（人工の例）をそのまま使う。先読み・決定論・NumPy・契約の指紋は、全登録に
-当たる共通の守りの試験（`test_component_guards.py`）が見る。
+当たる共通の守りのテスト（`test_component_guards.py`）が見る。
 """
 
 from __future__ import annotations

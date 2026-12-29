@@ -1,7 +1,7 @@
 """最終検証の本番の run を人工データで通す（D09 v0.6 案 §9.10.14・§9.10.11 の 1。R4b）。
 
 T02 の人工データの作業場（`tests/fixtures/acceptance/t02_workspace.py`）で検証戦略 B の 2 試行の
-探索の実験を 1 回走らせ（研究履歴の成果物）、2024 年以降の封印の区分の partition を持つ人工の
+探索の実験を 1 回実行し（研究履歴の成果物）、2024 年以降の封印の区分の partition を持つ人工の
 snapshot（標準・候補の 2 組。足は、取引が起きる人工の値の表 `tests/fixtures/final_trades.py`
 から作る。D55 第3節。**実データではない**。D09 §9.8 の例外）を置き、一時の bare リポジトリを
 origin にして、本番の最終検証の run（`app.final_run.RecordedFinalRunner`）で段 1〜段 5 を通す。
@@ -18,9 +18,9 @@ origin にして、本番の最終検証の run（`app.final_run.RecordedFinalRu
   テスト（`test_swap_accrual.py`・`test_final_validation_v5.py`）が守る。
 - **前の区分の守りの受け持ち**（D55 の決定 6）: 取引があるのは、封印の 2 つの区分のうち後の区分
   （取得の開始の後）だけである。前の区分の足の読み落としは、形によって受け持つ所が違う。run に
-  渡し忘れる形と 0 本で読む形は、道具が止まり、終了コード 0 の確かめで落ちる。戦略にだけ見えない
+  渡し忘れる形と 0 本で読む形は、ツールが止まり、終了コード 0 の検査で落ちる。戦略にだけ見えない
   形は、日足の平均に要る 60 本（約半分が前の区分にある）がそろわず取引が 0 件になり、「1 件以上」の
-  確かめで落ちる。スワップの値の読み方は `tests/unit/app/test_final_swap.py` が両方の区分の週で
+  検査で落ちる。スワップの値の読み方は `tests/unit/app/test_final_swap.py` が両方の区分の週で
   受け持つ。
 
 人工データの探索は判定が「満たす」にならないので、候補の事実（判定の値）だけを人工の
@@ -151,8 +151,8 @@ class _Env:
     out: Path
     home: Path
     clean: Path
-    #: 作業場の全部（作業木・origin・研究履歴の成果物）の手つかずの写し。最終検証を本番の run で
-    #: 通す試験を、ほかの試験の消費・台帳の行と混ぜずに動かすために使う（`_pristine_copy`）。
+    #: 作業場の全部（worktree・origin・研究履歴の成果物）の手つかずの写し。最終検証を本番の run で
+    #: 通すテストを、ほかのテストの消費・台帳の行と混ぜずに動かすために使う（`_pristine_copy`）。
     pristine: Path
 
 
@@ -402,7 +402,7 @@ class _FinishedRun:
 
 @pytest.fixture(scope="module")
 def v4_run(env: _Env, tmp_path_factory: pytest.TempPathFactory) -> _FinishedRun:
-    """版 4 以下の候補の最終検証を 1 回だけ走らせた結果（D52 §3.4.2）。
+    """版 4 以下の候補の最終検証を 1 回だけ実行した結果（D52 §3.4.2）。
 
     受入テスト 1 と、版 5 の候補の比べのテスト（版 4 の側）が同じ結果を読む。
     """
@@ -417,12 +417,12 @@ def _int(value: int | None) -> int:
     return value
 
 
-# --- 取引が起きていることの確かめ（D55 第4節。決定 3・4・7・10）--------------------------------
+# --- 取引が起きていることの検査（D55 第4節。決定 3・4・7・10）--------------------------------
 #
 # 封印した期間の人工の足（`tests/fixtures/final_trades.py`）は、どの run でも、完了した取引と、
 # 期間の終わりに残って仮決済になる建玉を起こす。件数と「額が 0 でないか」だけを見る。
 #
-# **額を記録に出さない**（決定 10）: 額は下の読み取りの関数の中で真偽に変え、確かめの文（assert）は
+# **額を記録に出さない**（決定 10）: 額は下の読み取りの関数の中で真偽に変え、検査の文（assert）は
 # テストの本体に、件数・真偽の変数と、どの額かの名前だけで書く。額を引数に受け取る関数を作らない
 # （pytest は落ちた関数の引数を記録に出す）。落ちたときの調べも、件数と 0 かどうかで行う。
 
@@ -644,11 +644,12 @@ def test_the_research_bars_are_read_before_the_sealed_ones(env: _Env, v4_run: _F
 #
 # 研究履歴の成果物は版 3 の実験のまま、候補の事実の評価基準だけを人工の版 5（`v5_standard()`）に
 # 差し替えて、判定と記録の側を本番の run の成果物で通す（**人工データ**）。作業場の手つかずの
-# 写しで動かし、ほかの試験の消費・台帳の行と混ぜない。
+# 写しで動かし、ほかのテストの消費・台帳の行と混ぜない。
 
 
 def _pristine_copy(env: _Env, tmp_path: Path, name: str) -> tuple[Path, Path]:
-    """作業場の写し（作業木と origin）を作り、写しの作業木が写しの origin を指すようにする。"""
+    """作業場の写し（worktree と origin）を作り、写しの worktree が写しの origin を
+    指すようにする。"""
     from tests.fixtures.git_origin import git
 
     root = tmp_path / name
@@ -748,7 +749,7 @@ def test_fv5_t4_t7_a_v5_candidate_runs_as_a_v4_one_and_judges_the_run_trades(
 # 記録票の run の設定が値の版の参照を持つ（スワップを計上する）候補は、実験設定の入口（D34 の
 # 実装 PR 6-1）がまだ無いので、最終検証の run の設定を作る関数（`final_run._unit_run_config`）に
 # 人工の参照を足して模す（研究履歴の区間の再計算（段 2 (f)）は今のまま）。値の版は封印の部分の
-# 取り込みの試験と同じ人工のリポジトリ（`tests/fixtures/swap_sealed.py`）で作った後継の版
+# 取り込みのテストと同じ人工のリポジトリ（`tests/fixtures/swap_sealed.py`）で作った後継の版
 # （**人工データ**）。
 
 
@@ -835,7 +836,7 @@ def _write_pointer(repo: Path, version: str) -> None:
 
 
 def _tree(*roots: Path) -> dict[str, str]:
-    """作業木（`.git` を除く）・origin・成果物のファイルのハッシュ（何も書かない確かめ）。"""
+    """worktree（`.git` を除く）・origin・成果物のファイルのハッシュ（何も書かない検査）。"""
     out: dict[str, str] = {}
     for root in roots:
         for path in sorted(root.rglob("*")):
@@ -877,8 +878,8 @@ def test_w9_a_swap_candidate_stops_before_any_seal_is_used(
     env: _Env, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
 ) -> None:
     """W9: 指し示しのファイルが無い・後継の版の封印の部分が窓の最後の日替わりより前に終わる・研究の
-    期間の部分のダイジェストが違う → 段 2 で止まり（終了コード 7）、消費の記録・控え・台帳・run の
-    どれも書かない（封印の利用の記録が増えない）。"""
+    期間の部分のダイジェストが違う → 段 2 で止まり（終了コード 7）、消費の記録・許可の記録・
+    台帳・run のどれも書かない（封印の利用の記録が増えない）。"""
     root, directory = _pristine_copy(env, tmp_path, "swap")
     tables, successor = _swap_successor(tmp_path / "swap_repo", date(2024, 1, 26))
     if case != "no_pointer":
@@ -945,7 +946,7 @@ def _spread_case(
     sufficient: dict[int, bool] | None = None,
     calendar: tuple[str, int] | None = None,
 ) -> tuple[Path, Path, Path, Any]:
-    """作業場の写し・版のディレクトリ・表の置き場・後継の版の参照（記録は main にある）。"""
+    """作業場の写し・版のディレクトリ・表の保存先・後継の版の参照（記録は main にある）。"""
     from odyssey_fx.app import final_run as module
     from odyssey_fx.app import spread_final
     from odyssey_fx.app.config.spread_sealed import SEALED_REQUIRED_DAYS_PATH
@@ -1023,7 +1024,7 @@ def _spread_validate(
 def test_the_fixation_reads_the_table_reference_and_the_pair_from_the_record(
     env: _Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """固定の前の確かめの項目 9 が見る物は、記録票の本文から読む（本番の読む口）。"""
+    """固定の前の検査の項目 9 が見る物は、記録票の本文から読む（本番の読む口）。"""
     from odyssey_fx.app import final_run as module
     from odyssey_fx.app.candidate_fixation import ExperimentFixSource
     from odyssey_fx.marketdata.domain.spread_table import SpreadTableRef
@@ -1065,8 +1066,8 @@ def test_a_spread_table_candidate_stops_before_any_seal_is_used(
     reason: FinalReason,
     text: str,
 ) -> None:
-    """後継の版が使えなければ段 2 で止まり（終了コード 7）、消費の記録・控え・台帳・run のどれも
-    書かない。画面には、理由と選べる 2 つを出す。"""
+    """後継の版が使えなければ段 2 で止まり（終了コード 7）、消費の記録・許可の記録・台帳・
+    run のどれも書かない。画面には、理由と選べる 2 つを出す。"""
     root, directory, tables, ref = _spread_case(
         env,
         spread_base,
@@ -1152,7 +1153,7 @@ def test_w8_a_swap_candidate_runs_with_the_successor_and_reads_only_the_granted_
     """W8: 計上する候補の run の設定は後継の版を指し（予測 RunId に入る）、段 5 は関所の許可の並びの
     執行の通貨ペアの週の封印のスワップの partition だけを、同じ許可の下で読む。
 
-    候補は研究ポリシーの版 5 を指す（D55 の決定 4。スワップ込みの損益の和の確かめが働き、和が
+    候補は研究ポリシーの版 5 を指す（D55 の決定 4。スワップ込みの損益の和の検査が働き、和が
     合わなければ構造エラーで止まって終了コード 0 にならない）。採点の区間の長さは差し替えず、
     製品の値のまま使う（区間は 1 つになる）。"""
     from odyssey_fx.app import final_run as module
@@ -1223,7 +1224,7 @@ def test_w8_a_swap_candidate_runs_with_the_successor_and_reads_only_the_granted_
 # --- CT-22・CT-23・CT-25・CT-27: 円以外の決済通貨の候補の本番の run（D06 §19.14） ---------------
 #
 # EURUSD（決済通貨は米ドル）の探索の実験を、研究期間の OANDA MT5 の経路の人工の snapshot（EURUSD
-# と、換算の snapshot の USDJPY。両組）で 1 回走らせ、封印の人工の snapshot（EURUSD と USDJPY の
+# と、換算の snapshot の USDJPY。両組）で 1 回実行し、封印の人工の snapshot（EURUSD と USDJPY の
 # 1 分足。両組）を置く（`tests/fixtures/final_conversion.py`。**人工データ**）。作業場は 1 回だけ
 # 作り、各テストは写しで動かす（写しの origin を指し直す）。
 
@@ -1471,7 +1472,7 @@ def conv_env(tmp_path_factory: pytest.TempPathFactory) -> Iterator[_ConvEnv]:
 
 
 def _conv_copy(env: _ConvEnv, tmp_path: Path) -> _ConvCopy:
-    """作業場を写し、写しの作業木が写しの origin を指すようにする。"""
+    """作業場を写し、写しの worktree が写しの origin を指すようにする。"""
     root = tmp_path / "copy"
     shutil.copytree(env.base, root, symlinks=True)
     copy = _ConvCopy(root=root, facts=env.facts)
@@ -1503,8 +1504,8 @@ def test_ct22_ct23_the_sealed_reads_carry_the_usdjpy_leg_and_the_prediction_matc
 ) -> None:
     """CT-22: その組の `RunConfig` の並びに EURUSD と USDJPY の partition が入り、換算の snapshot は
     記録票のその組の研究期間の USDJPY。予測 `RunId` が実際の run と一致する（P4F）。CT-23 の本番の
-    run の側: 換算用の読み取りの行・控え・台帳の別の項目、状態は SEALED のまま。円に直した記録の
-    観測の時刻は、封印の期間に入る。"""
+    run の側: 換算用の読み取りの行・許可の記録・台帳の別の項目、状態は SEALED のまま。
+    円に直した記録の観測の時刻は、封印の期間に入る。"""
     from odyssey_fx.app.sealed_intake import parse_consumption_bytes
     from odyssey_fx.marketdata.domain.consumption_log import ParsedAccessLog
     from tests.fixtures import final_conversion as fc

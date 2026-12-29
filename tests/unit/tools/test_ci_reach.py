@@ -1,8 +1,8 @@
 """変えたファイルに届くテストの求め方（D52 第4.10.3節、第6.5節の 1・2）。
 
-道具のパスと名前は、人工の木でも本物のリポジトリの見本でも、`§` を `tools` に読み替えて書く。その
-まま書くと、文字の中の名前としてたどられ、このファイルがその道具に届くテストに数えられる
-（`test_ci_narrowing.py` の頭の説明と同じ理由）。本物のテストファイルの名前も、そこから道具へ
+ツールのパスと名前は、人工の木でも本物のリポジトリの見本でも、`§` を `tools` に読み替えて書く。その
+まま書くと、文字の中の名前としてたどられ、このファイルがそのツールに届くテストに数えられる
+（`test_ci_narrowing.py` の頭の説明と同じ理由）。本物のテストファイルの名前も、そこからツールへ
 たどられるので、同じく組み立てて書く。
 """
 
@@ -81,7 +81,7 @@ def _reaches(root: Path, target: str, *changed: str) -> set[str]:
         # (d) Python でないファイルを通す
         'X = "§/run.sh"\n',
         'X = ROOT / "§" / "run.sh"\n',
-        # 台本だけがある置き場を指す（D52 の仮置き 38）
+        # 台本だけがある保存先のフォルダを指す（D52 の仮置き 38）
         'X = "§/scripts/"\n',
         'X = ROOT / "§" / "scripts"\n',
     ],
@@ -237,7 +237,7 @@ def test_a_file_with_broken_syntax_stops_the_narrowing(tmp_path: Path) -> None:
         ReachGraph(_tree(tmp_path, {"§/a.py": "def broken(:\n"}), ())
 
 
-# --- 実行器の本体が import する外の道具（第4.10.1節） -----------------------------------------
+# --- Voyager Research Engine の本体が import する外のツール（第4.10.1節） ------------------
 
 
 def test_runner_tools_follow_imports_only(tmp_path: Path) -> None:
@@ -316,7 +316,7 @@ def test_the_runner_tools_of_the_repository(real: ReachGraph) -> None:
     assert _tool("§/viewer/names.py") in tools  # その先の部品
     assert _tool("§/cards/figure_script.py") in tools  # 関数の中の import
     assert _tool("§/cloud/compute_agent/__init__.py") in tools
-    # 別のプログラムとして起動するだけの道具は足さない（D52 の決定 31）。
+    # 別のプログラムとして起動するだけのツールは足さない（D52 の決定 31）。
     assert _tool("§/cards/figures.py") not in tools
     assert _tool("§/viewer/research_viewer.py") not in tools
     assert _tool("§/cloud/compute_agent/__main__.py") not in tools
@@ -331,13 +331,13 @@ def test_unrelated_tests_are_left_out(real: ReachGraph) -> None:
 
 
 def test_a_tool_without_tests_is_reached_by_none() -> None:
-    """全部の道具を指す文字がどこかに入ると、「どのテストも届かない」の守りが働かなくなる。"""
+    """全部のツールを指す文字がどこかに入ると、「どのテストも届かない」の守りが働かなくなる。"""
     nobody = _tool("§/no_test_names_this.py")
     assert ReachGraph(REPO_ROOT, [nobody]).tests_reaching(nobody) == set()
 
 
 def test_the_tests_of_the_narrowing_do_not_count_as_tests_of_other_tools(real: ReachGraph) -> None:
-    """判定のテストは、見本に挙げる道具を実行しない。届くと数えると、同じ守りが働かなくなる。"""
+    """判定のテストは、見本に挙げるツールを実行しない。届くと数えると、同じ守りが働かなくなる。"""
     names = ("narrowing", "reach", "shards")
     narrowing_tests = {f"tests/unit/tools/test_ci_{name}.py" for name in names}
     assert narrowing_tests <= real.tests

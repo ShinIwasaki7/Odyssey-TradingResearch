@@ -466,7 +466,8 @@ def test_an_unreadable_manifest_detail_carries_no_absolute_path(
 def test_a_run_reached_through_a_link_is_not_read(
     saved_run: tuple[Path, object], tmp_path: Path, linked: str
 ) -> None:
-    """根の下の run（または `eval`）がリンクなら、結果を「読めない」と返す（R4、D07 §19.6）。
+    """ルートディレクトリの下の run（または `eval`）がリンクなら、結果を「読めない」と返す
+    （R4、D07 §19.6）。
 
     その run の評価の書き込みはリンクの検査で必ず止まるので、読めたことにして再利用の対象に
     選ぶと、記録票を保存した後に失敗する（PR #47 第2巡）。

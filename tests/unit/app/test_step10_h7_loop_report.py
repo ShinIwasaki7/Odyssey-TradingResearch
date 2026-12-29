@@ -190,7 +190,7 @@ def test_the_ledger_tally_matches_section_5_7() -> None:
 
 
 def test_every_hash_in_section_5_4_is_a_full_sha256() -> None:
-    """第 5.4 節の置き場の表は 3 行で、SHA-256 の列は 64 桁の小文字の 16 進。"""
+    """第 5.4 節の保存先の表は 3 行で、SHA-256 の列は 64 桁の小文字の 16 進。"""
     rows = [
         line
         for line in _section(5).splitlines()

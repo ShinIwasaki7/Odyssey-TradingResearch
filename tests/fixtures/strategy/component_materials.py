@@ -1,4 +1,4 @@
-"""部品ごとの守りの試験の材料（D49 §5.4 の 1・§8.1 の 1、決定 D49-P4）。
+"""部品ごとの守りのテストの材料（D49 §5.4 の 1・§8.1 の 1、決定 D49-P4）。
 
 カタログの登録 1 件につき材料を 1 つ置く。**部品を足す PR は、同じ PR でここに材料を 1 つ
 足す**（材料の無い登録は `test_component_guards.py` が落とす）。
@@ -349,7 +349,7 @@ def _stop_on_opportunity(series: Sequence[GuardBar], t: int) -> ResolvedInputs |
 
 
 def _stop_on_confirmation(series: Sequence[GuardBar], t: int) -> ResolvedInputs | None:
-    """ストップロス（v2）: 合図の足で配送された確かめの結果と、今の安値（水準）。"""
+    """ストップロス（v2）: 合図の足で配送された後続確認の結果と、今の安値（水準）。"""
     if not _signal_bar(series, t):
         return None
     return ResolvedInputs(
@@ -381,7 +381,7 @@ def _market_v1(series: Sequence[GuardBar], t: int) -> ResolvedInputs | None:
 
 
 def _market_v2(series: Sequence[GuardBar], t: int) -> ResolvedInputs | None:
-    """成行注文（v2）: 確かめの結果の配送と、1 本前の取引機会（今の文脈）。"""
+    """成行注文（v2）: 後続確認の結果の配送と、1 本前の取引機会（今の文脈）。"""
     if not _signal_bar(series, t):
         return None
     return ResolvedInputs(

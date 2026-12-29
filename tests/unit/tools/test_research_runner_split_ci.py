@@ -1,5 +1,5 @@
 """本体の CI のジョブが分かれた後の、検査の読み方と時計（D33 第15節。D52 の決定 38・42〜46・48、
-仮置き 53・54。D52 の実装 PR 7）の試験。
+仮置き 53・54。D52 の実装 PR 7）のテスト。
 
 検査の一覧は、3 台に分けた形を本物の GitHub で試した計測（PR #601・#606。D52 第2.12節・第2.13節）で
 読めた一覧と同じ形の作り物で、本物の GitHub には触れない（`gh` は呼ばない）。「受入 n」は D33
@@ -95,7 +95,7 @@ def _split(run: int, minute: int, shards: tuple[str, ...], summary: str | None) 
 RUNNING = ("IN_PROGRESS",) * 3
 PASSED = ("SUCCESS",) * 3
 CANCELLED = ("CANCELLED",) * 3
-#: 1 台が先に落ち、ほかの台が走っている（計測の 20:02:53 の形）。
+#: 1 台が先に落ち、ほかの台が実行中（計測の 20:02:53 の形）。
 ONE_DOWN = _split(FIRST, 18, ("FAILURE", "IN_PROGRESS", "IN_PROGRESS"), None)
 #: 閉じて開き直した PR の 1 本目（取り消し。まとめ役は落ち。計測の 00:20:16 の形）。
 REPLACED = _split(FIRST, 18, CANCELLED, "FAILURE")
@@ -172,7 +172,7 @@ _CELLS: list[tuple[str, str, list[Row], bool, str | None]] = [
 def test_every_cell_of_the_table_decides_the_reading_and_the_clock(
     rig: Rig, body: list[Row], failed: bool, clock: str | None, ledger: list[Row]
 ) -> None:
-    """落ちと読むます目だけで走らせ直し、時計は表のとおり。どのますでも、必須の検査 2 つが合格と
+    """落ちと読むます目だけで実行し直し、時計は表のとおり。どのますでも、必須の検査 2 つが合格と
     読めたときのほかは merge を頼まない。"""
     pull = _show(rig, [*body, *ledger])
     rig.step()
@@ -194,7 +194,7 @@ def test_the_summary_is_pending_while_the_shards_run_and_missing_before_they_sta
     for summary in (None, "QUEUED", "IN_PROGRESS"):
         finished = [*_split(FIRST, 18, ("FAILURE", *PASSED[1:]), summary), ledger]
         assert _read(finished)[:2] == (Checks.PENDING, RequiredCheck.PENDING), summary
-    # 走らせ直しを頼んだ直後の約 5 秒は、本体の CI の行が 1 つも無い（「起動していない」）。
+    # 実行し直しを頼んだ直後の約 5 秒は、本体の CI の行が 1 つも無い（「起動していない」）。
     assert _read([ledger])[1:] == (RequiredCheck.MISSING, RequiredCheck.READY)
 
 
@@ -214,7 +214,7 @@ def test_another_workflow_that_failed_is_read_without_waiting() -> None:
         assert checks_from_rollup([*ONE_DOWN, _ledger("SUCCESS"), row]) is Checks.FAIL
 
 
-# --- 受入 2: 1 台が先に落ちても、走らせ直しの 1 回を空振りで使わない ------------------------------
+# --- 受入 2: 1 台が先に落ちても、実行し直しの 1 回を空振りで使わない ------------------------------
 
 
 def test_one_failed_shard_is_rerun_once_only_after_the_run_ends(rig: Rig) -> None:
@@ -225,7 +225,7 @@ def test_one_failed_shard_is_rerun_once_only_after_the_run_ends(rig: Rig) -> Non
     pull.rollup = ended
     rig.step()
     assert pull.reruns == 1 and _reasons(rig) == set()
-    # 走らせ直しの間は、前の回の落ちた台もまとめ役も一覧に無い（計測の 20:16:49 の形）。
+    # 実行し直しの間は、前の回の落ちた台もまとめ役も一覧に無い（計測の 20:16:49 の形）。
     pull.rollup = [
         *_split(FIRST, 18, ("SUCCESS", "SUCCESS"), None),
         _row("tests (3/3)", "IN_PROGRESS", "00:30:43", FIRST),
@@ -248,7 +248,7 @@ def test_an_old_failure_is_not_read_while_the_second_run_is_running(rig: Rig) ->
 
 
 def test_an_older_run_rerun_after_the_second_run_passed_is_the_newest(rig: Rig) -> None:
-    """2 本目が合格した後に 1 本目を走らせ直している: 始まりの時刻がいちばん新しい行は 1 本目の物。
+    """2 本目が合格した後に 1 本目を実行し直している: 始まりの時刻がいちばん新しい行は 1 本目の物。
     1 台が先に落ちても「まだ」（実行の識別子の大きさでは決めない）。"""
     pull = _show(
         rig,

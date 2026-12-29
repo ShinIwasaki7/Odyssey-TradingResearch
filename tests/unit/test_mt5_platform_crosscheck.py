@@ -1,4 +1,4 @@
-"""実データの突き合わせの道具の比べ方（D12 §11.13 の 15）。道具の側は PR #85 の最終集計の形。"""
+"""実データの突き合わせのツールの比べ方（D12 §11.13 の 15）。ツールの側は PR #85 の最終集計の形。"""
 
 from __future__ import annotations
 
@@ -43,7 +43,7 @@ def _day(start: str, end: str, bar_class: str, recorded: int) -> _PlatformDay:
 
 
 def test_a_day_only_on_the_tool_side_is_a_mismatch() -> None:
-    """道具の側にだけある取引日も出力し、不一致にする（両方向の比較）。全分無記録の日は観測の時刻・
+    """ツールの側にだけある取引日も出力し、不一致にする（両方向の比較）。全分無記録の日は観測の時刻・
     表の行を持たない（比べない）。"""
     platform = {
         "2018-12-26T22:00Z": _day("2018-12-26T22:00Z", "2018-12-27T22:00Z", "fully_observed", 1440),
@@ -86,7 +86,7 @@ def test_a_different_last_observation_or_table_row_is_a_mismatch() -> None:
 
 
 def test_no_record_bars_are_compared_both_ways_inside_the_scope() -> None:
-    """全分無記録の足は時間足ごとに両方向で比べ、比べた範囲の外の道具の行は数えない。"""
+    """全分無記録の足は時間足ごとに両方向で比べ、比べた範囲の外のツールの行は数えない。"""
     scope = Interval(
         start=UtcTime.parse("2022-12-25T22:00:00Z"), end=UtcTime.parse("2022-12-27T22:00:00Z")
     )

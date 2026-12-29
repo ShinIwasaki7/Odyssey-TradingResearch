@@ -252,7 +252,7 @@ def test_a_rebuild_after_a_gap_carries_only_what_it_cannot_find_again(
 
 
 def test_the_property_helpers_agree_on_a_tiny_series() -> None:
-    """答え合わせ自体の確かめ: 足 1 が山、足 2 が谷（N = 1）。"""
+    """答え合わせ自体の検証: 足 1 が山、足 2 が谷（N = 1）。"""
     highs = [price(v) for v in (1, 3, 2, 4)]
     lows = [price(v) for v in (0, 2, 0, 3)]
     expected = oracle(highs, lows, first=0, t=3, strength=1)

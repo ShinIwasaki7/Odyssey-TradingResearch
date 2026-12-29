@@ -1,7 +1,7 @@
 """値としきい値の比較 `threshold_compare` v1 の手計算と性質。
 
 仕様票は `docs/components/threshold_compare_v1.md`。手計算の値は仕様票の第10節（人工の例）をそのまま
-使う。先読み・決定論・NumPy・契約の指紋は、全登録に当たる共通の守りの試験
+使う。先読み・決定論・NumPy・契約の指紋は、全登録に当たる共通の守りのテスト
 （`test_component_guards.py`）が見る。
 """
 

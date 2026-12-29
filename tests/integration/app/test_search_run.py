@@ -1,7 +1,7 @@
 """探索の実験の実行と記録（D09 §4.1・§10.3〜§10.8・§10.12・§11。段階5 実装 PR 4）。
 
 T02 の人工データを受け入れて承認した作業場（`tests/fixtures/acceptance/t02_workspace.py`）に、
-試験用の研究ポリシー版 3（2 fold。テスト用であり研究ポリシーではない）・空の試行台帳
+テスト用の研究ポリシー版 3（2 fold。テスト用であり研究ポリシーではない）・空の試行台帳
 （`research/trial_ledger.jsonl`）・探索の実験設定（検証戦略 B の2軸 × 2値。4 試行とも
 コンパイルが通る）を置き、`odyssey-fx experiment run` を同じプロセスで呼ぶ。
 
@@ -24,7 +24,7 @@ T02 の人工データを受け入れて承認した作業場（`tests/fixtures/
   なれば中断（終了コード 1）。
 
 最後まで通す実行は1回だけ行って複数のテストで確かめる（`full`）。ほかのテストは、その実行が
-作った run と評価の成果物（`runs/<run_id>/`）を成果物の基点へ写してから走らせる（同じ設定の
+作った run と評価の成果物（`runs/<run_id>/`）を成果物の基点へ写してから実行する（同じ設定の
 単位は既存の成果物を再利用する。D07 §19.6）。実験の記録・台帳はテストごとに別である。
 """
 
@@ -114,7 +114,7 @@ _NO_CANDIDATE = (
 
 @pytest.fixture(scope="module")
 def workspace(tmp_path_factory: pytest.TempPathFactory) -> T02Workspace:
-    """試験用の研究ポリシー版 3（2 fold）・版 4（試行数の上限 3）・版 5（足切りを通らない）。"""
+    """テスト用の研究ポリシー版 3（2 fold）・版 4（試行数の上限 3）・版 5（足切りを通らない）。"""
     root = tmp_path_factory.mktemp("t02-search-run")
     built = build_workspace(root)
     # 探索の実験は標準・候補の両組の snapshot を書く（2026-10-21 改訂。D13-15 (a)）。
@@ -276,7 +276,7 @@ def test_a_full_search_records_every_unit_selection_table_outcome_and_two_ledger
     search = outcome.search
     assert search is not None and search.ledger_execution == 1
 
-    # 1 回の実行で標準・候補の両組を評価し、記録は組ごとの置き場 `search/<組>/` に置く
+    # 1 回の実行で標準・候補の両組を評価し、記録は組ごとの保存先 `search/<組>/` に置く
     # （2026-10-21 改訂。D13-15 (a)、実装 PR の仮置き 47）。
     run_ids: dict[Variant, set[RunId]] = {}
     for variant in VARIANTS:
@@ -540,10 +540,10 @@ def test_l11_a_discarded_execution_stops_other_experiments_until_it_is_re_run(
 ) -> None:
     """数え直し待ち（Q38・Q39。#27〜#29）。
 
-    実験 A を走らせた後に台帳を空へ戻す（合流の衝突を片方の側だけ残して解消した状態）と、A の
+    実験 A を実行した後に台帳を空へ戻す（合流の衝突を片方の側だけ残して解消した状態）と、A の
     束縛の記録が台帳と合わず A は数え直し待ちになる。ほかの実験 B は採番の読込で止まり（終了
     コード 1）、A の再実行は通る。再実行が退避の後・開始の行の前で止まっても（ロック）A は
-    数え直し待ちのまま。A を数え直すと B が走れる。
+    数え直し待ちのまま。A を数え直すと B が実行できる。
     """
     tmp_path = _seeded(full, tmp_path)
     a = _experiment(workspace, "pending_a")
@@ -1078,12 +1078,12 @@ def test_metrics_that_become_unreadable_during_the_search_interrupt_it(
     assert [line.entry.event for line in _ledger(workspace)] == [TrialLedgerEvent.STARTED]
 
 
-# --- 試行台帳の置き場が S3 のとき（D37 §5.4・§10 の 1、仮置き 41・63）-------------------------
+# --- 試行台帳の保存先が S3 のとき（D37 §5.4・§10 の 1、仮置き 41・63）-------------------------
 
 
 @pytest.fixture
 def s3_declared(workspace: T02Workspace) -> Iterator[Path]:
-    """作業場の台帳の置き場の宣言を S3 にする（試験の後に消して手元のファイルへ戻す）。"""
+    """作業場の台帳の保存先の宣言を S3 にする（テストの後に消して手元のファイルへ戻す）。"""
     path = workspace.repo / TRIAL_LEDGER_STORE_PATH
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(
@@ -1135,8 +1135,8 @@ def test_with_an_s3_ledger_the_search_writes_the_same_lines_to_s3_and_leaves_the
     s3_declared: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """宣言が S3 の間、`experiment run` は台帳の置き場の物に開始と結末の行を書き、手元のファイル
-    は読みも書きもしない。行は手元のファイルで走らせたときと同じ（識別子と乱数を除く）。"""
+    """宣言が S3 の間、`experiment run` は台帳の保存先の物に開始と結末の行を書き、手元のファイル
+    は読みも書きもしない。行は手元のファイルで実行したときと同じ（識別子と乱数を除く）。"""
     fake = _fake_s3(monkeypatch)
     out = _seeded(full, tmp_path)
 

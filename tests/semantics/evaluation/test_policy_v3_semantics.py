@@ -12,7 +12,8 @@
 
 探索の実験（`search_plan: GRID`）の読込は後続の実装 PR が足すので、#9 は同じ版を指す2つの実験
 設定から読んだ評価基準の期間分割の標準規則で fold を生成して比べる（fold の生成の入力は標準規則
-だけ。D09 §6.1）。試験用の版 3 と登録簿はテストの中のリポジトリの根に作る（D09 §10.9・§13）。
+だけ。D09 §6.1）。テスト用の版 3 と登録簿はテストの中のリポジトリの
+ルートディレクトリに作る（D09 §10.9・§13）。
 """
 
 from __future__ import annotations
@@ -48,7 +49,7 @@ _EXPERIMENTS = (
 
 
 def _workspace(root: Path) -> Path:
-    """正本の設定を写し、試験用の版 3 を置いて作業場の登録簿に載せる。"""
+    """正本の設定を写し、テスト用の版 3 を置いて作業場の登録簿に載せる。"""
     for relative in (
         "configs/calendars/fx_ny17_v1.yaml",
         "configs/calendars/timeframes_v1.yaml",
@@ -166,7 +167,7 @@ def test_17_the_current_version_is_the_largest_standard_one(tmp_path: Path) -> N
         policy_v3_text(version=4, replace={"purpose": "  purpose: STANDARD"}),
     )
     append_registry_entry(root, "research_policy", 4)
-    # 版 5（機構確認用）を足す前の現行の版。足した後も同じ（下の最後の確かめ）。
+    # 版 5（機構確認用）を足す前の現行の版。足した後も同じ（下の最後の検査）。
     assert current_standard_version(load_research_policy_registry(registry), "research_policy") == 4
     write_policy(root, "research_policy", 5, policy_v3_text(version=5))
     append_registry_entry(root, "research_policy", 5)

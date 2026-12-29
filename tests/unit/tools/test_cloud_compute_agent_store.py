@@ -1,4 +1,4 @@
-"""研究の置き場の口（S3 の実装）。botocore の Stubber で要求の中身を確かめる（AWS を呼ばない）。"""
+"""研究の保存先の口（S3 の実装）。botocore の Stubber で要求の中身を確かめる（AWS を呼ばない）。"""
 
 from __future__ import annotations
 

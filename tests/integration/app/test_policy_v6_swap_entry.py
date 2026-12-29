@@ -3,22 +3,23 @@ PV6-3〜PV6-10。実装 PR 6-1）。
 
 - PV6-3・PV6-4: 照合 C8（第 6 版を指す探索の実験の `swap_table` は必須で、比較の前提と一致する。
   第 5 版の形の版を指す探索の実験には書けない）。
-- PV6-5: 第 5 版の形の試験用の版を指す探索の実験の記録票の識別子と、全単位の予測 `ConfigDigest` が、
-  6-1 の前の main（4073d37）で同じ組み立てから記録した固定値と一致する（計上しない実験の識別子は
-  変わらない。run の識別子・判断履歴・結果のダイジェストの固定値は `test_mt5_run_identity.py`）。
+- PV6-5: 第 5 版の形のテスト用の版を指す探索の実験の記録票の識別子と、全単位の予測
+  `ConfigDigest` が、6-1 の前の main（4073d37）で同じ組み立てから記録した固定値と一致する
+  （計上しない実験の識別子は変わらない。
+  run の識別子・判断履歴・結果のダイジェストの固定値は `test_mt5_run_identity.py`）。
 - PV6-6: 単一実行の実験に `swap_table` を書けば計上し（表 23 を書く）、書かなければ今と同じ。2 つの
   `RunId` は違う。
 - PV6-7: 計上する探索の実験の run を作る経路（探索の単位・経路の区間・再現・採用審査の固定した試行の
   結線・並列の子の結線・MT5 の経路の単一の run）で、値の版の参照・費用モデルの計上の印・読んだ値の版
   が揃う。
 - PV6-8: 手数料 0 の第 6 版の実験が照合 C4 を通り、run が完走する。
-- PV6-9: 値の版の置き場の既定（`--snapshots` の親の下の `swap_tables`）と `--swap-tables` の上書き。
-  置き場に無い版は run の失敗。
+- PV6-9: 値の版の保存先の既定（`--snapshots` の親の下の `swap_tables`）と `--swap-tables` の上書き。
+  保存先に無い版は run の失敗。
 - PV6-10: 最終検証の run の設定（`_unit_run_config`）が実験設定の値の版の参照を持つ（PR #285 の
-  計画の段の確かめが働く前提。確かめそのものの試験は `test_final_run.py` の W9）。
+  計画の段の検査が働く前提。検査そのもののテストは `test_final_run.py` の W9）。
 
-**人工データだけ**: T02・MT5 の人工の snapshot と、試験の中で作る人工の値の版（値はすべて `1`。
-取り込みの道具と同じ識別子の計算で組み立て、作業場の置き場に書く）。本物の値の版も
+**人工データだけ**: T02・MT5 の人工の snapshot と、テストの中で作る人工の値の版（値はすべて `1`。
+取り込みのツールと同じ識別子の計算で組み立て、作業場の保存先に書く）。本物の値の版も
 `data/swap_tables` も読まない。
 """
 
@@ -110,7 +111,7 @@ def _cli(argv: list[str]) -> tuple[int, str]:
 
 
 def write_swap_version(tables_root: Path, first: date, last: date) -> SwapTableRef:
-    """人工の承認済みの値の版を `tables_root` に書く（取り込みの道具と同じ識別子の計算）。
+    """人工の承認済みの値の版を `tables_root` に書く（取り込みのツールと同じ識別子の計算）。
 
     `first`〜`last` の毎日、USDJPY の買い・売りとも値 1（仮定付きでない）。作り方は「R」。
     """
@@ -164,9 +165,9 @@ class _Setup:
 
 
 def build_setup(root: Path) -> _Setup:
-    """T02 の作業場に、用途が共通基準の判定の試験用の版 5（第 5 版の形）と版 6（第 6 版の形。
-    比較の前提の `swap` は作業場の置き場に書いた人工の値の版）を足したもの（実装 PR 6-2 の
-    試験 `test_policy_v6_review.py` も同じ作業場を使う）。"""
+    """T02 の作業場に、用途が共通基準の判定のテスト用の版 5（第 5 版の形）と版 6（第 6 版の形。
+    比較の前提の `swap` は作業場の保存先に書いた人工の値の版）を足したもの（実装 PR 6-2 の
+    テスト `test_policy_v6_review.py` も同じ作業場を使う）。"""
     patch = pytest.MonkeyPatch()
     patch.setattr(composition, "code_version", lambda: FIXED_CODE_VERSION)
     try:
@@ -366,9 +367,10 @@ class _Searched:
 
 @pytest.fixture(scope="module")
 def searched(setup: _Setup, tmp_path_factory: pytest.TempPathFactory) -> _Searched:
-    """計上する探索の実験を `experiment run`（順番）で 1 回通す（置き場は既定）。
+    """計上する探索の実験を `experiment run`（順番）で 1 回通す（保存先は既定）。
 
-    最終検証と同じ単位の `RunConfig` の組み立て（`_unit_run_config`）の結果も控える（PV6-10）。
+    最終検証と同じ単位の `RunConfig` の組み立て（`_unit_run_config`）の結果も
+    記録しておく（PV6-10）。
     """
     out = tmp_path_factory.mktemp("v6-search")
     path = _search(setup, "swap_search")
@@ -419,8 +421,8 @@ def test_pv6_7_every_unit_and_path_run_of_a_v6_search_models_swaps(
 def test_pv6_10_the_final_run_config_carries_the_reference_of_the_entry(
     setup: _Setup, searched: _Searched
 ) -> None:
-    """最終検証の run の設定も同じ `_unit_run_config` で作るので、PR #285 の計画の段の確かめ
-    （`base.swap_table_ref` があれば後継の版を確かめる）が実験設定から効く（控えの第97節）。"""
+    """最終検証の run の設定も同じ `_unit_run_config` で作るので、PR #285 の計画の段の検査
+    （`base.swap_table_ref` があれば後継の版を確かめる）が実験設定から効く（記録の第97節）。"""
     assert searched.unit_configs
     assert {config.swap_table_ref for config in searched.unit_configs} == {setup.ref}
 
@@ -473,7 +475,7 @@ def test_pv6_7_the_review_wiring_reads_the_swap_table(
 def test_pv6_7_a_parallel_child_rebuilds_the_swap_table_from_its_task(
     setup: _Setup, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, work: str
 ) -> None:
-    """並列の組の子（`search_variant_work`・`reproduce_variant_work`）は、親から渡された置き場
+    """並列の組の子（`search_variant_work`・`reproduce_variant_work`）は、親から渡された保存先
     （`_SearchTask.swap_tables_root`。子の入力の写しを通す）から値の版を読み直す。子の仕事の後半
     （run と記録）は差し替え、子が組み立てた runner だけを確かめる（同じプロセスで動かす）。"""
     loaded = _load(_search(setup, f"parallel_{work}"), setup.repo)
@@ -527,7 +529,7 @@ def test_pv6_7_a_parallel_child_rebuilds_the_swap_table_from_its_task(
         assert isinstance(runner.swap_table, SwapTable) and runner.swap_table.ref == setup.ref
 
 
-# --- PV6-6・PV6-9: 単一実行の実験と値の版の置き場 ------------------------------------------------
+# --- PV6-6・PV6-9: 単一実行の実験と値の版の保存先 ------------------------------------------------
 
 
 def _single(setup: _Setup, name: str, *, swap: bool) -> Path:

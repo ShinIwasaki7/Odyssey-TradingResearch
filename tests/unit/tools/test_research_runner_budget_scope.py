@@ -7,9 +7,9 @@
 - 何が止まり何が続くか（D40 §3.3.1 の表の全行）を、予算の止まりだけ・全体の停止だけ・両方の 3 つで
   当てる。
 - `status` と週の要約は「AWS の起動」の止まりを分けて出す。翌月の 1 日（UTC）に自動で外れる。
-- 組み立てた実行器（`cli.build_runner`）を通す流れ（D40 §8.3 の流れ (3)・(4)）。
+- 組み立てた Voyager Research Engine（`cli.build_runner`）を通す流れ（D40 §8.3 の流れ (3)・(4)）。
 
-データはすべて人工。AWS を呼ばない（計算機・置き場・台帳の口は偽物）。
+データはすべて人工。AWS を呼ばない（計算機・保存先・台帳の口は偽物）。
 """
 
 from __future__ import annotations
@@ -72,7 +72,7 @@ pytestmark = pytest.mark.repo_inputs(
 BUDGET = ("CLOUD_BUDGET",)
 PAUSE = ("HUMAN_PAUSE",)
 BOTH = ("CLOUD_BUDGET", "HUMAN_PAUSE")
-#: 止まりの組 → 「AWS の起動」以外（Mac のカード・作業役・発想役・取り出し）が続くか。
+#: 止まりの組 → 「AWS の起動」以外（Mac のカード・エージェント・発想役・取り出し）が続くか。
 STOPS = [
     pytest.param(BUDGET, True, id="budget-only"),
     pytest.param(PAUSE, False, id="global-only"),
@@ -168,7 +168,7 @@ def test_row_new_aws_machines_never_start(
     tmp_path: Path, kind: str, stops: tuple[str, ...], goes_on: bool | None
 ) -> None:
     """行 1: AWS の計算機を新しく起こす（探索・再現・審査・関門のレポート）は、どの止まりでも
-    止まる（止まりが無ければ起きることも当てて、試験の世界が正しいことを確かめる）。"""
+    止まる（止まりが無ければ起きることも当てて、テストの世界が正しいことを確かめる）。"""
     world = _aws_world_for(tmp_path, kind)
     open_global_reasons(world.rig, *stops)
     world.rig.step()
@@ -211,7 +211,7 @@ def test_row_a_waiting_aws_card_does_not_even_prepare_its_launch(
 def test_row_running_aws_machines_go_on(
     tmp_path: Path, stops: tuple[str, ...], goes_on: bool
 ) -> None:
-    """行 2: 走っている AWS の計算機は、どの止まりでも最後まで走り、終わりを拾う。"""
+    """行 2: 実行中の AWS の計算機は、どの止まりでも最後まで実行され、終わりを拾う。"""
     world = _aws_world(tmp_path)
     _to_c4(world)
     open_global_reasons(world.rig, *stops)
@@ -284,7 +284,7 @@ def test_row_intake_with_place_aws_stops_for_any_stop(
 
 
 def _place_mac_yaml() -> bytes:
-    """研究の置き場と AWS の口はあるが、取り出すカードを Mac に固定する設定（人工）。"""
+    """研究の保存先と AWS の口はあるが、取り出すカードを Mac に固定する設定（人工）。"""
     data = yaml.safe_load(_aws_yaml())
     data["place"] = "mac"
     return yaml.safe_dump(data).encode("utf-8")
@@ -312,7 +312,7 @@ def test_row_intake_with_place_mac_goes_on_under_the_budget_stop(
 def test_row_workers_start_unless_the_whole_runner_stops(
     tmp_path: Path, stops: tuple[str, ...], goes_on: bool
 ) -> None:
-    """行 5: 作業役（分析役）の起動は、予算の止まりだけなら続く。"""
+    """行 5: エージェント（分析役）の起動は、予算の止まりだけなら続く。"""
     rig = make_rig(tmp_path)
     _inject(rig, "C7")
     open_global_reasons(rig, *stops)
@@ -325,8 +325,8 @@ def test_row_workers_start_unless_the_whole_runner_stops(
 def test_row_the_ideator_starts_unless_the_whole_runner_stops(
     tmp_path: Path, stops: tuple[str, ...], goes_on: bool
 ) -> None:
-    """行 6: 発想役の起動（待ち行列が空のきっかけ）は、予算の止まりだけなら続く。"""
-    rig = make_rig(tmp_path)  # 待ち行列は空
+    """行 6: 発想役の起動（仮説カードキューが空のきっかけ）は、予算の止まりだけなら続く。"""
+    rig = make_rig(tmp_path)  # 仮説カードキューは空
     rig.workers.add("ideator", IdeatorOutput((), ()))
     open_global_reasons(rig, *stops)
     rig.step()
@@ -350,7 +350,7 @@ def test_row_card_watching_and_routine_prs_go_on(
 
 @pytest.mark.parametrize(("stops", "goes_on"), STOPS)
 def test_row_the_ledger_copy_goes_on(tmp_path: Path, stops: tuple[str, ...], goes_on: bool) -> None:
-    """行 7: 試行台帳の写し（S3 の台帳の新しい行を実行用の作業木へ）は、どの止まりでも続く。"""
+    """行 7: 試行台帳の写し（S3 の台帳の新しい行を実行用の worktree へ）は、どの止まりでも続く。"""
     world = _aws_world(tmp_path)
     open_global_reasons(world.rig, *stops)
     world.ledger.data = trial_ledger(2)
@@ -362,7 +362,7 @@ def test_row_the_ledger_copy_goes_on(tmp_path: Path, stops: tuple[str, ...], goe
 def test_row_the_final_validation_of_an_aws_card_runs_on_the_mac(
     tmp_path: Path, stops: tuple[str, ...], goes_on: bool
 ) -> None:
-    """行 8: AWS のカードの最終検証（Mac で走る。決定 14）は、予算の止まりだけなら続く。"""
+    """行 8: AWS のカードの最終検証（Mac で実行する。決定 14）は、予算の止まりだけなら続く。"""
     world, _, _ = _final_world(tmp_path)
     open_global_reasons(world.rig, *stops)
     world.rig.step()
@@ -377,7 +377,7 @@ HOLDER = "h-20261120-ledger-holder"
 
 
 def _hold(rig: Rig, kind: str) -> None:
-    """自動の確かめで外れない形で、全体の並びに `LEDGER_CHECK_FAILED`（カードと全体）か
+    """自動の検査で外れない形で、全体の並びに `LEDGER_CHECK_FAILED`（カードと全体）か
     `MERGE_STALLED`（PR に合わせる）を足し、予算の止まりも足す（人工）。"""
     store = StateStore(rig.paths.state_dir)
     state = store.load_global() or GlobalState(boot_id="boot-1", weekly_last_week="2026-11-16")
@@ -600,17 +600,19 @@ def test_the_weekly_line_is_unchanged_without_an_aws_launch_stop() -> None:
     assert "、答え待ち 2（うち AWS の起動だけの止まり 1。" in loud
 
 
-# --- 組み立てた実行器を通す流れ（D40 §8.3 の流れ (3)・(4)） -------------------------------------
+# --- 組み立てた Voyager Research Engine を通す流れ（D40 §8.3 の流れ (3)・(4)） -------------------
 #
-# `cli.build_runner` の配線（研究の置き場の口・AWS の口・台帳の口）をそのまま使い、git・GitHub・
-# 起動・作業役などの口だけを試験の偽物に替える。AWS は呼ばない（計算機の口・置き場の client・
+# `cli.build_runner` の配線（研究の保存先の口・AWS の口・台帳の口）をそのまま使い、git・GitHub・
+# 起動・エージェントなどの口だけをテストの偽物に替える。AWS は呼ばない
+# （計算機の口・保存先の client・
 # 台帳の口は偽物）。
 
 MAC_CARD = "h-20261120-mac-side"
 
 
 def _assembled(world: AwsWorld, monkeypatch: pytest.MonkeyPatch, budget: list[int]) -> Any:
-    """1 歩ごとに `cli.build_runner` で実行器を組み立てて 1 歩進める関数を返す。`budget` の
+    """1 歩ごとに `cli.build_runner` で Voyager Research Engine を組み立てて 1 歩進める関数を返す。
+    `budget` の
     最後の値を月の上限にした設定を `origin/main` の設定として渡す（人間の上限の PR の代わり）。"""
     rig = world.rig
 

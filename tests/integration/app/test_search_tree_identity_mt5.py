@@ -2,13 +2,13 @@
 （D65 第5.5節の表の 3 行目。高速化の守り）。
 
 組（標準・候補）ごとに 1 回だけ作った読み取りの部品を、同じ組の全部のバックテストで使い回す直し
-（D65 第3.2節の 10）を守る。今ある探索の試験の人工データは 15 分足までで、2 つの組の足の値も同じ
+（D65 第3.2節の 10）を守る。今ある探索のテストの人工データは 15 分足までで、2 つの組の足の値も同じ
 なので、組を取り違えても・前のバックテストの状態が残っても、気づけない。この場面
 （`tests/fixtures/mt5/guard_scenes.py` の `build_search`）は次の全部を持つ。
 
 - 1 分足から作った snapshot（MT5 経路）と、執行足の中を解く 1 分足の階層。
 - 1 本まるごと無記録の足（どのバックテストでも、表22 に行が出る）。
-- 2 試行 × 2 fold と、連続口座の検証経路。経路は、最後の fold の後に前の区間へ戻って走るので、
+- 2 試行 × 2 fold と、連続口座の検証経路。経路は、最後の fold の後に前の区間へ戻って実行されるので、
   後の区間まで進んだ状態が次のバックテストに残る間違いも出る（fold を 1 つに減らさない理由）。
 - 標準と候補で、足の値も無記録の足も違う snapshot。
 
@@ -96,7 +96,7 @@ def searched(fixed: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory
     workspace = scenes.build_search(root)
     out, serial = root / "out", root / "serial"
     scenes.run_command(workspace.run_argv(out, "serial"))
-    # 並列の実行を同じ置き場で走らせるために移す（保存物に置き場の違いを出さない）。
+    # 並列の実行を同じ保存先で実行するために移す（保存物に保存先の違いを出さない）。
     out.rename(serial)
     return _Searched(
         workspace=workspace, out=out, serial=serial, ledger=workspace.ledger.read_bytes()

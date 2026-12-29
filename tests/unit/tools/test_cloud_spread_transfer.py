@@ -1,7 +1,7 @@
-"""幅の表の版を AWS に渡す仕組み（D37 §6.5）。人工の表と偽物の置き場だけで試す。
+"""幅の表の版を AWS に渡す仕組み（D37 §6.5）。人工の表と偽物の保存先だけで試す。
 
-**2024 年以降の部分を持つ後継の版は、写す道具・計算機の係・手で 1 本出す道具のどれでも扱えない**
-ことを確かめる（実行器の道は `test_research_runner_spread_tables.py`）。
+**2024 年以降の部分を持つ後継の版は、写すツール・計算機の係・手で 1 本出すツールのどれでも扱えない**
+ことを確かめる（Voyager Research Engine の道は `test_research_runner_spread_tables.py`）。
 """
 
 from __future__ import annotations
@@ -144,7 +144,7 @@ def test_an_unreadable_spread_table_in_a_config_is_not_read_as_absent(written: o
         spread_transfer.experiment_spread_tables({"spread_table": written})
 
 
-# --- 写す道具 ----------------------------------------------------------------------------------
+# --- 写すツール ----------------------------------------------------------------------------------
 
 
 def test_the_migration_tool_sends_only_the_record_and_the_values(tables: Tables) -> None:
@@ -168,7 +168,7 @@ def test_the_migration_tool_sends_only_the_record_and_the_values(tables: Tables)
 
 @pytest.mark.parametrize("whole", [False, True])
 def test_the_migration_tool_refuses_the_successor(tables: Tables, whole: bool) -> None:
-    """後継の版は、研究ポリシーが固定していても、置き場ごと指定しても、一覧に入らない
+    """後継の版は、研究ポリシーが固定していても、保存先ごと指定しても、一覧に入らない
     （`sealed/` にも送らない）。"""
     tables.pin(tables.research, tables.successor)
     source = "data/spread_tables" if whole else tables.source(tables.successor)
@@ -279,7 +279,7 @@ def _agent_setup(tmp_path: Path, tables: Tables, ref: sp.SpreadTableRef, **optio
 def _refused(setup: Setup) -> str:
     """準備の失敗で終わり、コマンドを起動せず、表を残していないこと。理由を返す。"""
     assert setup.agent().run() == agents.EXIT_PREPARE_FAILED
-    assert not setup.env_dump.exists()  # 偽のコマンドが走れば書く
+    assert not setup.env_dump.exists()  # 偽のコマンドが実行されれば書く
     left = setup.tmp / "work" / "data" / "spread_tables"
     assert not left.exists() or not any(left.iterdir())
     return str(json.loads(setup.store.text(f"jobs/{JOB}/prepare_failed.json"))["reason"])
@@ -336,7 +336,8 @@ def test_the_agent_stops_before_the_command(
 
 
 def test_an_old_job_without_the_table_does_not_start(tmp_path: Path, tables: Tables) -> None:
-    """幅の表を知らない古い実行器が書いた仕事（版 1）では、表なしで走らせない。"""
+    """幅の表を知らない古い Voyager Research Engine が書いた仕事（版 1）では、
+    表なしで実行しない。"""
     setup = _agent_setup(tmp_path, tables, tables.research)
     setup.put_job(setup.spec())
     assert json.loads(setup.store.text(f"jobs/{JOB}/job.json"))["schema_version"] == 1
@@ -356,7 +357,7 @@ def test_the_agent_reads_the_experiment_named_in_the_arguments(tmp_path: Path) -
     assert "absent.yaml を読めない" in _refused(setup)
 
 
-# --- 手で 1 本出す道具 -------------------------------------------------------------------------
+# --- 手で 1 本出すツール -------------------------------------------------------------------------
 
 
 def _commit(tables: Tables, ref: sp.SpreadTableRef) -> str:

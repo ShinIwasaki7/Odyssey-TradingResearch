@@ -114,7 +114,7 @@ from tests.fixtures.strategy.strategy_b import (
 STRATEGY_A_COMPILED_DIGEST = "83bd61486c71366200419a965cc072fb305aafde9f56fc1fc032cb225c4a2b2e"
 
 
-# --- 共有の道具 ---------------------------------------------------------------
+# --- 共有のツール ---------------------------------------------------------------
 
 
 def _compile(
@@ -341,7 +341,7 @@ def test_failing_the_run_on_a_missing_recheck_is_now_accepted() -> None:
 
 
 def _compare_with_left(on_missing: object, version: int) -> ComponentRegistration:
-    """`price_compare` の左入力の欠損方針だけを差し替えた試験用の契約を登録する。"""
+    """`price_compare` の左入力の欠損方針だけを差し替えたテスト用の契約を登録する。"""
     contract = replace(
         compare.CONTRACT,
         version=version,
@@ -372,7 +372,7 @@ def test_going_back_on_a_market_data_latest_read_is_accepted() -> None:
 
 
 def _go_back_by_parameter(version: int) -> ComponentRegistration:
-    """左入力の遡りの上限をパラメータ参照（`go_back_bars`）で書いた試験用の契約を登録する。"""
+    """左入力の遡りの上限をパラメータ参照（`go_back_bars`）で書いたテスト用の契約を登録する。"""
     registration = _compare_with_left(
         UsePrevious(
             max_lookback=BarsWindow(ParameterRef("go_back_bars")),
@@ -380,7 +380,7 @@ def _go_back_by_parameter(version: int) -> ComponentRegistration:
         ),
         version=version,
     )
-    # 説明はパラメータと名前が一致しなければならない（D30 §4.2）ので、試験用の契約では外す。
+    # 説明はパラメータと名前が一致しなければならない（D30 §4.2）ので、テスト用の契約では外す。
     contract = replace(
         registration.contract,
         description=None,
@@ -545,7 +545,7 @@ def test_a_confirmation_component_must_state_the_start_bar() -> None:
 
 def test_a_confirmation_contract_must_declare_the_start_bar() -> None:
     """検査 a: 契約が `include_start_bar` を持たない確認部品は `ROLE_MISMATCH`。"""
-    # 説明はパラメータと名前が一致しなければならない（D30 §4.2）ので、試験用の契約では外す。
+    # 説明はパラメータと名前が一致しなければならない（D30 §4.2）ので、テスト用の契約では外す。
     contract = replace(condition_filter.CONTRACT, version=92, parameters={}, description=None)
     registration = replace(condition_filter.REGISTRATION, contract=contract)
     definition = _swap(
@@ -661,7 +661,7 @@ def test_a_market_data_wait_on_two_series_is_not_checked_by_h() -> None:
 
 
 def _permission_from_opportunity() -> ComponentRegistration:
-    """取引機会の配送から取引許可を出す試験用の部品（市場状態が取引機会の下流になる）。"""
+    """取引機会の配送から取引許可を出すテスト用の部品（市場状態が取引機会の下流になる）。"""
 
     def evaluate(
         inputs: ResolvedInputsView, parameters: Mapping[str, ResolvedParameterView]

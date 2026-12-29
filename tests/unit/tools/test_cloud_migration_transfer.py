@@ -351,7 +351,7 @@ def test_list_prefixes_are_few_and_allowed() -> None:
 def test_store_refuses_operations_outside_the_list() -> None:
     store = MigrationStore(bucket="b", client=FakeS3(bucket="b"))
     with pytest.raises(StoreError):
-        store._call("delete_object", Key="x")  # noqa: SLF001 - 一覧の外を断ることの確かめ
+        store._call("delete_object", Key="x")  # noqa: SLF001 - 一覧の外を断ることの検証
     assert {"delete_object", "delete_objects", "copy_object"}.isdisjoint(ALLOWED_S3_OPERATIONS)
 
 
@@ -364,7 +364,7 @@ def _stubbed() -> tuple[Any, Stubber]:
         "s3",
         region_name="ap-northeast-1",
         aws_access_key_id="testing",
-        aws_secret_access_key="testing",  # noqa: S106 - 試験の偽の値
+        aws_secret_access_key="testing",  # noqa: S106 - テストの偽の値
     )
     return client, Stubber(client)
 
@@ -534,7 +534,7 @@ def test_profile_wins_over_environment_keys(
 
 
 def test_verify_keeps_locally_changed_files_out_of_deletable(tmp_path: Path) -> None:
-    # Codex 1 巡目: 置き場は一覧と合っても、手元が後から変わったファイルを消してよい一覧に入れない
+    # Codex 1 巡目: 保存先は一覧と合っても、手元が後から変わったファイルを消してよい一覧に入れない
     artificial_tree(tmp_path)
     inventory = _inventory(tmp_path)
     fake = FakeS3()
@@ -563,7 +563,7 @@ def test_upload_refuses_files_behind_an_ancestor_symlink(tmp_path: Path) -> None
     run_dir.rename(moved)
     run_dir.symlink_to(moved, target_is_directory=True)
     fake = FakeS3()
-    # まとまりの手元の確かめ（D37 §6.4 の 7・B）で、置き場を呼ぶ前に止まる
+    # まとまりの手元の検査（D37 §6.4 の 7・B）で、保存先を呼ぶ前に止まる
     with pytest.raises(InventoryError):
         upload(
             inventory,
@@ -612,16 +612,16 @@ def test_route_is_judged_again_right_before_each_put(tmp_path: Path) -> None:
             facts=facts,
             out=out,
         )
-    # 置き場を呼ぶ前の判定は通り、上げる直前の判定で止まった（研究の場所に上げていない）
+    # 保存先を呼ぶ前の判定は通り、上げる直前の判定で止まった（研究の場所に上げていない）
     assert f"data/swap_tables/{SWAP_ID}/table.csv" not in fake.objects
     assert f"data/swap_tables/{SWAP_ID}/manifest.json" not in fake.objects
     assert "stopped\t" in out.getvalue()
-    # 止まる前の物（snapshot）は上がっている（走らせ直しで続きから）
+    # 止まる前の物（snapshot）は上がっている（実行し直しで続きから）
     assert f"data/snapshots/{SNAPSHOT_ID}/manifest.json" in fake.objects
 
 
 class _FinalAppearsOnFirstPut(FakeS3):
-    """最初の書き込み（一覧の記録）の後に、人工の最終検証の控え（run の識別子だけ）が現れる。"""
+    """最初の書き込み（一覧の記録）の後に、人工の最終検証の記録（run の識別子だけ）が現れる。"""
 
     def __init__(self, root: Path, run_id: str) -> None:
         super().__init__()
@@ -635,7 +635,7 @@ class _FinalAppearsOnFirstPut(FakeS3):
 
 
 def test_final_run_is_judged_again_right_before_its_group_is_put(tmp_path: Path) -> None:
-    # 上げ込みの途中で最終検証の控えが現れたら、その run の詳細は上げずに止まる（D37 §6.4 の A・C）
+    # 上げ込みの途中で最終検証の記録が現れたら、その run の詳細は上げずに止まる（D37 §6.4 の A・C）
     artificial_tree(tmp_path)
     run_id = "f" * 64
     write_file(tmp_path, f"runs/{run_id}/manifest.json", b'{"artificial": "run manifest"}')
@@ -683,7 +683,7 @@ def test_upload_refuses_a_tampered_inventory_before_calling_s3(tmp_path: Path) -
 
 def test_existence_comes_from_listing_and_403_is_never_read_as_absent(tmp_path: Path) -> None:
     # 移す係は s3:prefix の条件つきの一覧の権限しか無く、無い物の頭は 404 でなく 403 になる。
-    # 道具は一覧に無い物の頭を読まない（偽物は無い物の頭に 403 を返すので、読めば StoreError）。
+    # ツールは一覧に無い物の頭を読まない（偽物は無い物の頭に 403 を返すので、読めば StoreError）。
     artificial_tree(tmp_path)
     inventory = _inventory(tmp_path)
     fake = FakeS3()

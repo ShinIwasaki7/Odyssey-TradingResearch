@@ -1,10 +1,11 @@
-"""D48 の実装 PR 2 の試験（研究の画面の戦略のページの「診断」のタブ）。
+"""D48 の実装 PR 2 のテスト（研究の画面の戦略のページの「診断」のタブ）。
 
 すべて人工のデータ（`d48_diagnostics_fixture` の架空の取引、`tools.viewer.demo_diagnostics` の
-架空の取引、試験の固定の期待値のレポート `tests/golden/search/expected*/`）。本物の `runs/`・版の
-ディレクトリ・控えは開かない（D48 §8.4）。決まった決まり 1 つにつき試験 1 つ（赤い文字の範囲・
-同じ値の並び・選べる区分が足りない・読めないときの文・控えが無いときも画面が出る・5 分の決まり
-（控えで読み直さない））と、D48 §9.2 の照合表 G1〜G10 を確かめる。
+架空の取引、テストの固定の期待値のレポート `tests/golden/search/expected*/`）。本物の `runs/`・版の
+ディレクトリ・キャッシュは開かない（D48 §8.4）。決まった決まり 1 つにつきテスト 1 つ
+（赤い文字の範囲・
+同じ値の並び・選べる区分が足りない・読めないときの文・キャッシュが無いときも画面が出る・5 分の決まり
+（キャッシュで読み直さない））と、D48 §9.2 の照合表 G1〜G10 を確かめる。
 
 ページの中のスクリプトは、node があるときだけ、最小の作り物の DOM の上で動かす（無ければ飛ばす）。
 """
@@ -114,11 +115,11 @@ def _detail_part(tab: str) -> str:
     return tab.split('<h3 class="diag-h3">細かい表</h3>', 1)[1]
 
 
-# --- 候補の組を走らせていない版（D68 §3.3）--------------------------------------------------------
+# --- 候補の組を実行していない版（D68 §3.3）--------------------------------------------------------
 
 
 def test_a_candidate_variant_that_was_not_run_is_said_so_everywhere(tmp_path: Path) -> None:
-    """件数の行・要点の表・細かい表のどれも「走らせていない」と出し、無い表や古い版へ案内しない。
+    """件数の行・要点の表・細かい表のどれも「実行していない」と出し、無い表や古い版へ案内しない。
     標準の組は今までどおり。"""
     directory, outcome = _version(tmp_path, build_report(_losing_book()))
     outcome["search"] = {"variants": {"standard": {}, "candidate": None}}
@@ -286,7 +287,7 @@ def test_the_caveat_counts_m_and_n_per_group(tmp_path: Path) -> None:
 
 
 def test_an_unreadable_group_shows_its_reason_in_its_column_without_paths(tmp_path: Path) -> None:
-    """片方の組だけ読めない版は、その組の列だけに理由の文。置き場のパスは出さない。"""
+    """片方の組だけ読めない版は、その組の列だけに理由の文。保存先のパスは出さない。"""
     directory, outcome = _version(
         tmp_path, build_report(_losing_book()), build_report(_losing_book(), variant=CANDIDATE)
     )
@@ -501,7 +502,7 @@ def test_the_premise_note_is_right_under_the_heading_of_the_diagnostics_tab(
     tmp_path: Path, state: str
 ) -> None:
     """レポートの書き手の本物の行から作った人工の版で、注記・細かい表の文・範囲（診断のタブだけ）を
-    見る（D48 第9.6節の 1・a・c・d・e）。控えを使う 2 回目の作り直しでも同じ。"""
+    見る（D48 第9.6節の 1・a・c・d・e）。キャッシュを使う 2 回目の作り直しでも同じ。"""
     demo_diagnostics.add_diagnostics(write_run(tmp_path, 1, [20, 50]), state)
     for _ in range(2):
         run_viewer(tmp_path)
@@ -600,8 +601,8 @@ def test_a_tab_with_only_a_reason_has_no_premise_note(tmp_path: Path, premise: C
 def test_the_viewer_rebuilds_from_the_cache_without_reading_again(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """5 分の決まり（前提の決定 12・16、第9.4節の P7）: 画面のコマンドは控えを画面のフォルダに書き、
-    次の作り直しは鍵が同じ版の診断のファイルを読み直さない（普段の作り直しは 1 秒未満）。"""
+    """5 分の決まり（前提の決定 12・16、第9.4節の P7）: 画面のコマンドはキャッシュを画面のフォルダに
+    書き、次の作り直しは鍵が同じ版の診断のファイルを読み直さない（普段の作り直しは 1 秒未満）。"""
     _diagnosed_run(tmp_path)
     run_viewer(tmp_path)
     cache = cache_path(tmp_path / "runs" / "viewer")
@@ -620,7 +621,7 @@ def test_the_viewer_rebuilds_from_the_cache_without_reading_again(
 
 @pytest.mark.parametrize("broken", ["{", "not json", '{"cache_format": 99, "entries": {}}'])
 def test_the_page_appears_without_a_usable_cache(tmp_path: Path, broken: str) -> None:
-    """控えが無い・壊れている・形の版が違うときは読み直すだけで、画面を止めない（D48 §7.2 の
+    """キャッシュが無い・壊れている・形の版が違うときは読み直すだけで、画面を止めない（D48 §7.2 の
     E7）。"""
     _diagnosed_run(tmp_path)
     viewer = tmp_path / "runs" / "viewer"
@@ -635,7 +636,7 @@ def test_the_page_appears_without_a_usable_cache(tmp_path: Path, broken: str) ->
 def test_the_page_appears_when_the_cache_cannot_be_written(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """控えを書けないとき（書く権限が無いなど）も、書かずに画面を作る（第9.4節の P4）。"""
+    """キャッシュを書けないとき（書く権限が無いなど）も、書かずに画面を作る（第9.4節の P4）。"""
     _diagnosed_run(tmp_path)
 
     def refuse(*_: object, **__: object) -> tuple[int, str]:
@@ -731,7 +732,7 @@ def test_the_diagnostics_tab_opens_from_the_url_and_the_open_link_moves(tmp_path
     # 最初に開くのは「戦略」（D43 の決定 4）。
     first = _run_page(tmp_path, page, "#v1")
     assert first["active"] == "戦略"
-    # `#v1/diagnostics` で「診断」を開き、中身は画面の道具が作った HTML。
+    # `#v1/diagnostics` で「診断」を開き、中身は画面のツールが作った HTML。
     opened = _run_page(tmp_path, page, "#v1/diagnostics", click="t4")
     assert opened["active"] == "診断"
     assert opened["pane"] == data["versions"][0]["diagnostics"]

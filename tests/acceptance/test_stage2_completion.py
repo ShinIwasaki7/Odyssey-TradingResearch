@@ -351,7 +351,7 @@ def test_the_profit_metrics_carry_the_swap_caveat(artifacts: Artifacts) -> None:
 
 
 def test_the_saved_artifacts_are_where_the_design_says(artifacts: Artifacts) -> None:
-    """成果物の置き場所が `runs/<run_id>/eval/<評価 ID>/` である（D07 §8.2、Q4 決定）。"""
+    """成果物の保存先が `runs/<run_id>/eval/<評価 ID>/` である（D07 §8.2、Q4 決定）。"""
     directory = artifacts.evaluation_directory
     assert directory.parent.name == "eval"
     assert directory.parent.parent.name == artifacts.run_id
@@ -369,8 +369,8 @@ def test_running_again_into_the_same_place_refuses_to_overwrite(
     同じ完全入力の再実行は同じ実行の識別子になるので、`runs/<run_id>/` が既にあることは
     ふつうに起こる。黙って上書きすると、再現性の成果物が消える。
 
-    成果物の基点は**この試験専用に作る**。通しで作った成果物を書き換えると、他の試験が
-    読む内容がこの試験の実行順に左右される。
+    成果物の基点は**このテスト専用に作る**。通しで作った成果物を書き換えると、他のテストが
+    読む内容がこのテストの実行順に左右される。
     """
     root = tmp_path / "artifacts"
     assert main(run_argv(artifacts.repo, root)) == 0

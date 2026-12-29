@@ -1,4 +1,4 @@
-"""版のディレクトリの反映（D37 §5.3.3、仮置き 52）。偽物の置き場で試す（AWS を呼ばない）。"""
+"""版のディレクトリの反映（D37 §5.3.3、仮置き 52）。偽物の保存先で試す（AWS を呼ばない）。"""
 
 from __future__ import annotations
 
@@ -25,7 +25,7 @@ def _sha(data: bytes) -> str:
 
 
 def _setup(tmp_path: Path) -> tuple[FakeObjectStore, Path, dict[str, Baseline]]:
-    """正本に 3 つの物、作業用の写しにその写し（控えつき）。"""
+    """正本に 3 つの物、作業用の写しにその写し（記録つき）。"""
     store = FakeObjectStore()
     local = tmp_path / "vd"
     baseline: dict[str, Baseline] = {}

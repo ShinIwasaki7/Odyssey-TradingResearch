@@ -3,7 +3,7 @@
 
 - 答え 3 を書き足す止まりと、足さない止まり（D56 §5.5・§6.4）。書き足しより前の「3」は読まない。
 - 答え 3 の後の値（§5.3）と、2 回続けてのやり直し（§5.6・§6.2）。
-- 当てる前の確かめ（§6.1）: 欠けた物があれば当てずに理由を書く。
+- 当てる前の検査（§6.1）: 欠けた物があれば当てずに理由を書く。
 - 書く順番ごとの穴: 書けない・途中で落ちる・同じ答えを 2 回当てる・「終える」と重なる、の表。
 """
 
@@ -77,7 +77,7 @@ SHAPES = ("now", "pr1", "old")
 
 @dataclass
 class Place:
-    """Mac か AWS の、版 1 の再現を待つカード 1 枚の世界（両方の試験で同じ書き方をするため）。"""
+    """Mac か AWS の、版 1 の再現を待つカード 1 枚の世界（両方のテストで同じ書き方をするため）。"""
 
     rig: Rig
     aws: AwsWorld | None
@@ -96,7 +96,7 @@ class Place:
         return [_option(command, "--out").removeprefix(root) for command in commands]
 
     def end(self, code: int, verdict: str | None) -> None:
-        """今走っている再現を終える（報告はその起動の出力のフォルダに置く）。"""
+        """今実行中の再現を終える（報告はその起動の出力のフォルダに置く）。"""
         if self.aws is None:
             _end(self.rig, code, verdict)
             return
@@ -114,7 +114,7 @@ class Place:
         path.write_bytes(data)
 
     def inputs(self) -> None:
-        """やり直す前の確かめ（D56 §6.1）が見る物を、名前だけ置く。"""
+        """やり直す前の検査（D56 §6.1）が見る物を、名前だけ置く。"""
         self.put(MANIFEST_FILE)
         self.put("search/part.json")
         if self.aws is None:
@@ -130,7 +130,7 @@ class Place:
         self.aws.put(f"runs/{RUN}/manifest.json", b"{}")
 
     def drop(self, key: str) -> None:
-        """研究の置き場の物か、手元の物を消す（`key` は両方で同じ相対の名前）。"""
+        """研究の保存先の物か、手元の物を消す（`key` は両方で同じ相対の名前）。"""
         if self.aws is not None:
             for name in [name for name in self.aws.client.objects if name.startswith(key)]:
                 del self.aws.client.objects[name]
@@ -158,12 +158,12 @@ class Place:
         self.rig.world.answer(self.issue.number, body)
 
     def written(self) -> list[str]:
-        """実行器が問いの issue に書いた文（人間の答えの番号を除く）。"""
+        """Voyager Research Engine が問いの issue に書いた文（人間の答えの番号を除く）。"""
         return [one.body for one in self.issue.comments if not one.body.strip().isdigit()]
 
 
 def _place(tmp_path: Path, where: str, monkeypatch: pytest.MonkeyPatch) -> Place:
-    """再現が走っている世界。"""
+    """再現が実行されている世界。"""
     if where == "aws":
         world = _aws(tmp_path)
         monkeypatch.setattr(world.rig.evaluation, "run_ids", lambda _: (RUN,))
@@ -180,7 +180,7 @@ def _place(tmp_path: Path, where: str, monkeypatch: pytest.MonkeyPatch) -> Place
 
 
 def _reshape(place: Place, shape: str, *, code: int = 6) -> None:
-    """今の形の止まりを、前の実行器が立てた形に直す。"""
+    """今の形の止まりを、前の Voyager Research Engine が立てた形に直す。"""
     if shape == "now":
         return
     issue = place.issue
@@ -225,7 +225,7 @@ def test_the_reproduction_is_redone_twice_in_new_folders(
     place = _stopped(tmp_path, monkeypatch, where, shape)
     rig = place.rig
     rig.step()  # 前の形には、この 1 歩で答え 3 が書き足される
-    # 前の回の数え・待ち・控えが残っている形（答え 3 が消す。待ちが残れば起動しない）。
+    # 前の回の数え・待ち・記録が残っている形（答え 3 が消す。待ちが残れば起動しない）。
     checks = place.card["checks"]
     checks["repro_retry_after"] = "2099-01-01T00:00:00Z"
     checks.setdefault(REPRO_SKIP_KEY, {"issue": 1, "comments": []})
@@ -276,7 +276,7 @@ def test_a_redone_reproduction_runs_the_origin_program(
 def test_a_real_mismatch_after_the_redo_offers_no_more_redo(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, where: str
 ) -> None:
-    """決定 4: 計算をして結果が違えば、そこで終わる（一致するまで走らせ直す道にならない）。"""
+    """決定 4: 計算をして結果が違えば、そこで終わる（一致するまで実行し直す道にならない）。"""
     place = _stopped(tmp_path, monkeypatch, where)
     place.answer("3")
     place.rig.step()
@@ -429,7 +429,7 @@ def test_a_timed_out_reproduction_is_not_told_even_with_an_environment_report(
 def test_a_failed_check_before_the_launch_is_never_told(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, where: str
 ) -> None:
-    """起動の前の確かめに落ちた止まりには足さない（やり直しても直らない。決定 8）。"""
+    """起動の前の検査に落ちた止まりには足さない（やり直しても直らない。決定 8）。"""
     checks = {"repro_wanted": True}
     if where == "aws":
         world = _aws_card(tmp_path, "C7", checks=checks, repro=None)
@@ -466,7 +466,7 @@ def test_the_report_of_an_earlier_attempt_does_not_add_the_answer(
     assert place.written() == [] and _variant(place) is None
 
 
-# --- 当てる前の確かめ（§6.1。テスト 6） -----
+# --- 当てる前の検査（§6.1。テスト 6） -----
 
 #: 欠けた物（消す名前）と、理由の文に出る言葉。`runs/` は AWS だけが要る。
 MISSING = {
@@ -581,7 +581,8 @@ def test_the_addition_waits_until_it_can_be_written(
 def test_an_addition_whose_mark_was_not_saved_is_not_written_twice(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, shape: str, how: str
 ) -> None:
-    """issue には書けたのに、印を保存できなかった（実行器が止まった・返事が届かなかった）。"""
+    """issue には書けたのに、印を保存できなかった（Voyager Research Engine が止まった・返事が
+    届かなかった）。"""
     place = _stopped(tmp_path, monkeypatch, "mac", shape)
     place.answer("3")
     original = FakeGitHub.comment
@@ -684,7 +685,8 @@ def test_an_answer_right_after_an_unconfirmed_addition_is_not_lost(
     how: str,
     bodies: tuple[str, ...],
 ) -> None:
-    """書き足しが届いたかを実行器が知らない間に書かれた「3」も、印が付いた 1 歩で当たる。"""
+    """書き足しが届いたかを Voyager Research Engine が知らない間に書かれた「3」も、印が付いた 1 歩で
+    当たる。"""
     place = _stopped(tmp_path, monkeypatch, "mac", shape)
     issue = place.issue
     place.answer("3")  # 書き足しより前の「3」
@@ -1167,7 +1169,8 @@ def test_the_addition_is_recognised_after_a_line_ending_change(
 def test_the_same_text_by_someone_else_is_not_the_addition(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mark: str | None
 ) -> None:
-    """持ち主でない書き手（`None` は印の無い行）の同じ文があっても、実行器は自分で書き足す。"""
+    """持ち主でない書き手（`None` は印の無い行）の同じ文があっても、Voyager Research Engine は自分で
+    書き足す。"""
     place = _stopped(tmp_path, monkeypatch, "mac", "pr1")
     place.rig.step()
     issue = place.issue

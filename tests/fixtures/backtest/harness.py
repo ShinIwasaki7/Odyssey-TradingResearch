@@ -342,7 +342,7 @@ def compiled_strategy(definition: StrategyDefinition | None = None) -> CompiledS
 
 @dataclass(frozen=True, slots=True)
 class RunSetup:
-    """まだ走らせていない run 一式（実行前の検査を確かめるテストが使う）。"""
+    """まだ実行していない run 一式（実行前の検査を確かめるテストが使う）。"""
 
     use_case: RunBacktest
     config: RunConfig
@@ -382,7 +382,7 @@ def build_run(
 
     `context` を渡すと、エンジンと戦略ランタイムが共有する実行コンテキストを差し替えられる。
     台帳の差し替えを1回ずつ観測するテスト（D06 §4.4 の確定単位）と、受付を経由しない注文を
-    台帳に置いてから走らせる表現可能性のテスト（D08 §6.2）が使う。
+    台帳に置いてから実行する表現可能性のテスト（D08 §6.2）が使う。
 
     `swap_table` を渡すと、スワップを計上する run になる（D29。設定に値の版の参照を入れ、費用
     モデルを `swap_modeled=True` にする）。渡さなければ今までと同じ計上しない run。

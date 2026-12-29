@@ -1,4 +1,4 @@
-"""カードごとの実行の場所の設定と固定（D37 §5.7、仮置き 34・62、実装 PR 6）の試験。"""
+"""カードごとの実行の場所の設定と固定（D37 §5.7、仮置き 34・62、実装 PR 6）のテスト。"""
 
 from __future__ import annotations
 
@@ -28,9 +28,10 @@ REPO = Path(__file__).resolve().parents[3]
 SHIPPED: dict[str, Any] = yaml.safe_load((REPO / COMPUTE_PATH).read_text(encoding="utf-8"))
 #: S3 のバケットの名前の形（3〜63 字の小文字・数字・`-`。`compute.py` の検査と同じ形）。
 BUCKET_NAME = re.compile(r"[a-z0-9][a-z0-9-]{1,61}[a-z0-9]")
-#: 出荷ファイルの研究の置き場の名前（D37 §5.7.1 の S1。2026-12-10 に人間が決定）。
+#: 出荷ファイルの研究の保存先の名前（D37 §5.7.1 の S1。2026-12-10 に人間が決定）。
 SHIPPED_BUCKET = "odyssey-research-bucket"
-#: 出荷ファイルの作業用の写しの根 `~/.cache/odyssey-research-store` を展開した道（仮置き 53）。
+#: 出荷ファイルの作業用の写しのルートディレクトリ `~/.cache/odyssey-research-store`
+#: を展開した道（仮置き 53）。
 SHIPPED_WORKCOPY_ROOT = Path.home() / ".cache" / "odyssey-research-store"
 
 
@@ -45,7 +46,7 @@ def _without_new_items(data: dict[str, Any]) -> dict[str, Any]:
 
 
 def _mac() -> dict[str, Any]:
-    """出荷ファイルの写しを、切り替えの前の形（`place: mac`・研究の置き場なし・
+    """出荷ファイルの写しを、切り替えの前の形（`place: mac`・研究の保存先なし・
     D40 の新しい項目なし）に置き換えた設定。"""
     data = _without_new_items(SHIPPED)
     data["place"] = "mac"
@@ -53,14 +54,16 @@ def _mac() -> dict[str, Any]:
     return data
 
 
-#: 試験の中の Mac の設定（下の試験の土台。出荷ファイルの place・研究の置き場に依らない）。
+#: テストの中の Mac の設定（下のテストの土台。出荷ファイルの place・研究の保存先に依らない）。
 MAC: dict[str, Any] = _mac()
 
 
 def test_the_shipped_file_is_auto_with_the_mirror_and_keeps_the_human_numbers() -> None:
     """出荷ファイルは `place: auto`・振り分けの決まり `aws_first`・Mac の結果の写しが真（D40 §8.2 の
-    実装 PR 5。D40 §3.2・§8.7 の PR1-1・§4）で、研究の置き場の名前は人間の決めた値（D37 §5.7.1 の
-    S1）で形にも合う。作業用の写しの根は展開した道。台数 3・審査 1・月 50 ドルは人間の決定
+    実装 PR 5。D40 §3.2・§8.7 の PR1-1・§4）で、研究の保存先の名前
+    は人間の決めた値（D37 §5.7.1 の
+    S1）で形にも合う。作業用の写しのルートディレクトリは展開した道。
+    台数 3・審査 1・月 50 ドルは人間の決定
     （決定 11・12）、単価は D37 §9（仮置き 29）のまま。"""
     settings = load_compute(REPO / COMPUTE_PATH)
     assert settings.place == "auto"
@@ -146,7 +149,7 @@ def test_the_place_is_fixed_once_and_unknown_cards_are_on_the_mac(tmp_path: Path
 def test_the_cloud_ports_are_built_only_with_a_research_bucket(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """研究の置き場の名前が空なら口を作らない（いまの動き）。作っても AWS は呼ばない。"""
+    """研究の保存先の名前が空なら口を作らない（いまの動き）。作っても AWS は呼ばない。"""
     paths = Paths(repo=tmp_path, exec_worktree=tmp_path / "exec", snapshots=tmp_path / "s")
     assert cloud_ports(parse_compute(MAC), paths) == (None, None)
     stores, cloud = cloud_ports(
@@ -174,7 +177,7 @@ def test_the_cloud_ports_are_built_only_with_a_research_bucket(
 
 
 def test_the_settings_follow_origin_main_not_the_exec_worktree(tmp_path: Path) -> None:
-    """設定の PR を merge しただけで切り替わる（実行用の作業木が古くても。Codex 7 巡目）。"""
+    """設定の PR を merge しただけで切り替わる（実行用の worktree が古くても。Codex 7 巡目）。"""
     origin = tmp_path / "origin"
     (origin / COMPUTE_PATH).parent.mkdir(parents=True)
     (origin / COMPUTE_PATH).write_text(
@@ -186,7 +189,7 @@ def test_the_settings_follow_origin_main_not_the_exec_worktree(tmp_path: Path) -
         "schema_version: 1\nstore: s3\ns3:\n  bucket: odyssey-ledger\n  profile: odyssey-runner\n",
         encoding="utf-8",
     )
-    stale = tmp_path / "exec"  # 実行用の作業木（設定の PR の前のまま。ファイルが無い）
+    stale = tmp_path / "exec"  # 実行用の worktree（設定の PR の前のまま。ファイルが無い）
     settings, source = origin_settings(lambda: DirView(origin), stale)
     assert settings.place == "aws" and settings.research_bucket == "odyssey-research"
     assert source is not None
@@ -195,7 +198,7 @@ def test_the_settings_follow_origin_main_not_the_exec_worktree(tmp_path: Path) -
         raise ToolFailure("origin/main を読めない")
 
     settings, source = origin_settings(broken, REPO)
-    # 読めなければ実行用の作業木（ここではリポジトリ）から（実の宣言は S3。D37 §5.4.5 の手順 4）
+    # 読めなければ実行用の worktree（ここではリポジトリ）から（実の宣言は S3。D37 §5.4.5 の手順 4）
     assert settings == load_compute(REPO / COMPUTE_PATH)
     assert isinstance(source, S3LedgerSource) and source.bucket == "odyssey-ledger-bucket"
 
@@ -204,7 +207,7 @@ def test_the_settings_follow_origin_main_not_the_exec_worktree(tmp_path: Path) -
 
 
 def _auto(**changes: Any) -> dict[str, Any]:
-    """`place: auto` の設定（研究の置き場あり・決まり `aws_first`）。"""
+    """`place: auto` の設定（研究の保存先あり・決まり `aws_first`）。"""
     base: dict[str, Any] = {
         "place": "auto",
         "research_bucket": "odyssey-research",
@@ -256,7 +259,8 @@ def test_auto_reads_the_rule_and_needs_a_research_bucket() -> None:
     ],
 )
 def test_a_broken_auto_item_under_auto_is_a_tool_failure_and_never_the_mac(auto: object) -> None:
-    """`place: auto` で項目 `auto` の形が違えば道具の失敗（D37 §5.8.1 の 1。`mac` に倒さない）。"""
+    """`place: auto` で項目 `auto` の形が違えばツールの失敗（D37 §5.8.1 の 1。
+    `mac` に倒さない）。"""
     with pytest.raises(ToolFailure, match="auto"):
         parse_compute(_with(place="auto", research_bucket="odyssey-research", auto=auto))
 
@@ -291,7 +295,7 @@ def test_auto_is_never_a_fixed_place_of_a_card(tmp_path: Path) -> None:
 
 
 def test_the_auto_setting_from_origin_main_builds_the_cloud_ports(tmp_path: Path) -> None:
-    """`place: auto` は研究の置き場の名前が必須なので、口の組み立ては `aws` と同じ
+    """`place: auto` は研究の保存先の名前が必須なので、口の組み立ては `aws` と同じ
     （作るだけで AWS は呼ばない）。"""
     origin = tmp_path / "origin"
     (origin / COMPUTE_PATH).parent.mkdir(parents=True)

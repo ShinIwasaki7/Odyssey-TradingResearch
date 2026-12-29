@@ -1,6 +1,6 @@
 """関所の品質確認専用の許可（ADR-0036、D11 §10 の受入条件 25）。人工データだけを使う。
 
-確かめること: 許可の範囲外（道具・版・設定・区分・期間・対象）は許可を出さない、記録の失敗で
+確かめること: 許可の範囲外（ツール・版・設定・区分・期間・対象）は許可を出さない、記録の失敗で
 読み取りを始めない、品質確認の記録で封印の状態（消費の記録）を変えない、隔離の区分は許可が
 あっても読めない、最終評価の許可は実装しない（呼ばれたら拒否する）。
 """
@@ -181,7 +181,7 @@ def test_finishing_writes_the_end_row(tmp_path: Path) -> None:
             replace(REQUEST, targets=(replace(RAW, symbol=None),)),
             QualityPermitRefusal.OUTSIDE_DEFINITION,
         ),
-        # 旧データの CSV など、封印の原ファイルの置き場の外のファイル（ADR-0036 第4項）。
+        # 旧データの CSV など、封印の原ファイルの保存先のフォルダの外のファイル（ADR-0036 第4項）。
         (
             replace(
                 REQUEST, targets=(replace(RAW, location="data/raw/market/USDJPY_1h_merged.csv"),)
@@ -205,7 +205,7 @@ def test_finishing_writes_the_end_row(tmp_path: Path) -> None:
             ),
             QualityPermitRefusal.OUTSIDE_DEFINITION,
         ),
-        # 置き場の通貨と対象の銘柄が食い違う。
+        # 保存先の通貨と対象の銘柄が食い違う。
         (
             replace(
                 REQUEST,

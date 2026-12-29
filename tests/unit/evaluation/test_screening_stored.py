@@ -1,4 +1,5 @@
-"""前さばきの結果の読み取り（D46 実装 PR 5。`read_stored_screening`・`decode_screening`）。
+"""事前スクリーニングの結果の読み取り（D46 実装 PR 5。
+`read_stored_screening`・`decode_screening`）。
 
 人工の相場と人工の合図の成果物だけを使う。形の違うファイルで落ちず、決まった理由の文か
 `KernelValueError` になることを確かめる。
@@ -137,7 +138,7 @@ def test_unreadable_bytes_are_one_kind_of_error(raw: bytes) -> None:
 
 def test_no_files_mean_no_section(card: ScreeningArtifact, tmp_path: Path) -> None:
     assert _read(tmp_path, card) is None
-    # 失敗した試みの置き場だけが残る版も「結果が無い」。
+    # 失敗した試みの保存先だけが残る版も「結果が無い」。
     (tmp_path / "screening" / "attempts" / "1").mkdir(parents=True)
     assert _read(tmp_path, card) is None
 

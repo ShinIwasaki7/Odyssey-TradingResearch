@@ -17,7 +17,7 @@
 | 登録の検査・パラメータの関係（窓と N、浅い比率 < 深い比率） | 7・8 |
 
 無作為の列での答え合わせ・先読みが無いこと・追いつき・合流・作り直しは
-`tests/property/strategy/test_dow_fib_properties.py`、ランタイムを通す試験は
+`tests/property/strategy/test_dow_fib_properties.py`、ランタイムを通すテストは
 `tests/semantics/strategy/test_dow_fib_runtime.py`。
 """
 
@@ -115,7 +115,7 @@ def _trend(step: Step) -> tuple[bool, bool, Price | None]:
 
 
 def _mirror(rows: Sequence[Row]) -> tuple[Row, ...]:
-    """値を 202 で折り返した列（高値と安値が入れ替わる。売りの向きの試験に使う）。"""
+    """値を 202 で折り返した列（高値と安値が入れ替わる。売りの向きのテストに使う）。"""
     flip = decimal_from_str("202")
 
     def reflect(text: str) -> str:

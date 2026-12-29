@@ -1,7 +1,7 @@
 """run の記録票と結果のファイルを読み直さないこと（D65 §3.2 の 6〜8・§5.5。PR 1）。
 
 T02 の人工の作業場に、人工の幅の表の版を書く第 7 版の形の研究ポリシーを足し、2 試行の探索の実験を
-本物のコマンドで走らせて比べる（標準と候補でデータの版が違う）。
+本物のコマンドで実行して比べる（標準と候補でデータの版が違う）。
 
 確かめること:
 
@@ -13,7 +13,7 @@ T02 の人工の作業場に、人工の幅の表の版を書く第 7 版の形�
 3. 記録票（`read_manifest`）と結果（`read_result`）を読む回数の上限。単一の実験と、探索の実験の
    単位ごとと、再現。回数が増える変更はここで落ちる。
 4. 読んだ記録票を、次の run まで持ち越さないこと。本物の記録票は 1 本ごとに大きく、溜めると再現と
-   走らせ直しのメモリが足りなくなる。
+   再実行のメモリが足りなくなる。
 
 T02 の人工データは 2015 年なので、幅の表が覆う期間の検査だけを外す（`_covered`。並列の子にも同じ
 差し替えを当てる）。**人工データだけ**: 表の値・スワップの値・価格はすべて作り話で、成績の値は
@@ -198,8 +198,8 @@ def _fixed_environment(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture(scope="module")
 def serial(bench: _Bench) -> Path:
-    """表を使う探索を順番に 1 回走らせた成果物。置き場は `out-table` で走らせてから移す（並列の
-    実行を同じ置き場で走らせて、バイト列を比べるため）。"""
+    """表を使う探索を順番に 1 回実行した成果物。保存先は `out-table` で実行してから移す（並列の
+    実行を同じ保存先で実行して、バイト列を比べるため）。"""
     out = bench.root / "out-table"
     with pytest.MonkeyPatch.context() as patch:
         _fix_environment(patch)
@@ -382,7 +382,7 @@ def test_a_fixed_spread_search_has_no_mark_and_reads_each_unit_within_the_limit(
     assert {record.unit.phase for record in records} == set(TrialPhase)
     units = Counter(record.run_id for record in records)
     for run_id, count in units.items():
-        # 1 つの単位が記録票を読むのは、run の直後（か再利用の確かめ）の 1 回と、選定の区間なら
+        # 1 つの単位が記録票を読むのは、run の直後（か再利用の検査）の 1 回と、選定の区間なら
         # 日次の収益率、検証の区間なら取引の診断の 1 回だけ。
         assert reads.manifests[run_id] <= 2 * count
         # 結果を読むのは、前の単位の run を再利用する単位だけ（版の終わりには読み直さない）。
@@ -393,7 +393,7 @@ def test_a_fixed_spread_search_has_no_mark_and_reads_each_unit_within_the_limit(
         assert reads.manifests[run_id] <= SEGMENT_LIMIT
         assert reads.results[run_id] == 0
 
-    # 同じ版の再実行: 保存の前の確かめの 1 回と、単位ごとの上の回数だけ。
+    # 同じ版の再実行: 保存の前の検査の 1 回と、単位ごとの上の回数だけ。
     reads.manifests.clear()
     reads.results.clear()
     bench.run(experiment, out, "--variant-mode", "serial")
@@ -433,7 +433,7 @@ def test_a_reproduction_and_a_rerun_keep_no_manifest_of_an_earlier_run(
 ) -> None:
     """再現は記録票を 1 本につき 1 回だけ読み、次の run を始める時には 1 つも残っていない。
 
-    選定の区間だけは、日次の収益率の 1 回が加わる。走らせる前の全単位の確かめも、読んだ記録票を
+    選定の区間だけは、日次の収益率の 1 回が加わる。実行する前の全単位の検査も、読んだ記録票を
     次の単位へ持ち越さない。
 
     選んだ試行を fold ごとに変えて、経路の区間を組ごとに 2 本にする（区間が 1 本だと、前の区間の
@@ -476,7 +476,7 @@ def test_a_reproduction_and_a_rerun_keep_no_manifest_of_an_earlier_run(
     assert sum(reads.manifests.values()) <= len(records) + len(segments) + trains
     assert not reads.results
 
-    # 同じ版の再実行の、走らせる前の全単位の確かめ: 前の単位の記録票は、次を読む時には無い。
+    # 同じ版の再実行の、実行する前の全単位の検査: 前の単位の記録票は、次を読む時には無い。
     read_manifest = FileSystemResultRepository.read_manifest
     held: list[int] = []
 

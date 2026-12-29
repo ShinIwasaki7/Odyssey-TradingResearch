@@ -63,7 +63,7 @@ def _table_text(ref: SpreadTableRef) -> str:
 
 @pytest.fixture(scope="module")
 def setup(tmp_path_factory: pytest.TempPathFactory) -> Iterator[_Setup]:
-    """第 6 版の形の作業場（`test_policy_v6_swap_entry.build_setup`）に、版 7 の形の試験用の版
+    """第 6 版の形の作業場（`test_policy_v6_swap_entry.build_setup`）に、版 7 の形のテスト用の版
     （USDJPY に人工の表の版を書いた版）を足す。"""
     built = build_setup(tmp_path_factory.mktemp("spread-table-entry"))
     repo = built.repo

@@ -56,9 +56,9 @@ class _StubSource:
 
 
 class _StubStore:
-    """snapshot の保存ポートの代役。構成の試験では書き出しも読み出しも行わない。
+    """snapshot の保存ポートの代役。構成のテストでは書き出しも読み出しも行わない。
 
-    ポート（`SnapshotStore`）の形をそのまま満たす。呼ばれたら失敗するので、構成の試験が
+    ポート（`SnapshotStore`）の形をそのまま満たす。呼ばれたら失敗するので、構成のテストが
     知らないうちに入出力へ踏み込んでいれば、その場で分かる。
     """
 
@@ -169,7 +169,7 @@ def test_a_row_with_an_undeclared_source_is_rejected() -> None:
 
 
 def test_a_row_with_a_declared_source_is_accepted() -> None:
-    """宣言にある出所の行は受け入れる（上の試験が空虚でないことの確認）。"""
+    """宣言にある出所の行は受け入れる（上のテストが空虚でないことの確認）。"""
     row: RawRow = {
         "timestamp": "2022-01-06 10:00:00+00:00",
         "open": "150.0",

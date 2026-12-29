@@ -1,17 +1,18 @@
 """探索の固定値を、取引が起きる人工データで強める（D35 §4.3 の PR 1-5。PR 1-2 の固定値の薄さへの
 決定 A）。
 
-PR 1-2 の試験（`test_search_artifact_identity.py`）の人工データ（T02 の値）では、取引が全体で 1 件
+PR 1-2 のテスト（`test_search_artifact_identity.py`）の人工データ（T02 の値）では、取引が全体で 1 件
 しか起きず、検証区間の取引が 0 件で、損益の金額は 0 しか出ず、スワップの計上は 0 の形だけが固定
-されていた。本試験は、**PR 1-2 の場面と期待値を残したまま**、同じ場面を、取引が起きる人工の
+されていた。本テストは、**PR 1-2 の場面と期待値を残したまま**、同じ場面を、取引が起きる人工の
 価格表（`trending_bars`）で通した固定値を足す。期待値は `tests/golden/search/expected_trending/`
 （ファイル名は PR 1-2 と同じ `search_<場面>.json` と `search_<場面>_report.md`）。
 
 固定の仕組み（場面・比べ方・差し替えた値と外した値の一覧）は PR 1-2 の決定のままで、場面の実行と
-観測は PR 1-2 の試験の `_observe_all` をそのまま使う（`SUBSTITUTED`・`EXCLUDED` も同じ）。違うのは、
-作業場が受け入れる素の足の 4 本値だけである。作業場の組み立て（`t02_workspace.build_workspace` と
-`install_candidate`）が読む素の足の関数 `raw_bars`・`sealed_raw_bars` を、観測の間だけ
-`trending_bars` を当てた版に差し替える。足の区間・系列・出来高・利用可能時刻・来歴は T02 の足の
+観測は PR 1-2 のテストの `_observe_all` をそのまま使う（`SUBSTITUTED`・`EXCLUDED` も同じ）。
+違うのは、作業場が受け入れる素の足の 4 本値だけである。作業場の組み立て
+（`t02_workspace.build_workspace` と `install_candidate`）が読む素の足の関数
+`raw_bars`・`sealed_raw_bars` を、観測の間だけ `trending_bars` を当てた版に差し替える。
+足の区間・系列・出来高・利用可能時刻・来歴は T02 の足の
 まま（区間の数も同じ）で、4 本値だけが変わる。
 
 人工の価格表（`trending_bars`）:
@@ -23,7 +24,7 @@ PR 1-2 の試験（`test_search_artifact_identity.py`）の人工データ（T02
 
 この形で、検証戦略 B は毎日の最初の 1 時間足で前日の高値を上抜けて入り、ひげの日に損切りで出る。
 ひげの直前に入った取引は負け、前のひげの翌日に入って取引日の終わり（NY17）をまたいだ取引は勝ち
-（スワップを計上する場面では 0 でないスワップが付く）になる。値の意味は試験の対象ではなく、強めた
+（スワップを計上する場面では 0 でないスワップが付く）になる。値の意味はテストの対象ではなく、強めた
 固定値に次の 3 つが入っていることを、**期待値のファイルの中の件数と有無**で確かめる（D35 の PR 1-5
 の完了条件）:
 
@@ -132,7 +133,7 @@ def observed(tmp_path_factory: pytest.TempPathFactory) -> dict[str, _Observed]:
 
 
 def test_the_price_table_has_dips_and_keeps_the_t02_intervals() -> None:
-    """人工の価格表が T02 の足の区間を保ち、ひげの足を持つ（場面の前提の確かめ）。"""
+    """人工の価格表が T02 の足の区間を保ち、ひげの足を持つ（場面の前提の検査）。"""
     made = raw_bars()
     priced = trending_bars(made)
     for series in RAW_SERIES:

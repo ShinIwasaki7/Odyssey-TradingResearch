@@ -1,4 +1,4 @@
-"""試行台帳の S3 の置き場（D37 §5.4・§10 の 1、仮置き 38〜41・59）。
+"""試行台帳の S3 の保存先（D37 §5.4・§10 の 1、仮置き 38〜41・59）。
 
 AWS を呼ばない。要求の中身（物の名前・条件つきの書き込みの `IfMatch`・書くバイト）と応答の扱い
 （ETag・412・404）は `botocore` の Stubber で、状態のある振る舞い（2 つの書き手の並び・応答が
@@ -6,7 +6,7 @@ AWS を呼ばない。要求の中身（物の名前・条件つきの書き込�
 
 確かめること（D37 §10 の 1）:
 
-- 同じバイトの台帳に対して、手元のファイルの置き場と S3 の置き場が、読込の結果・断る理由の種類・
+- 同じバイトの台帳に対して、手元のファイルの保存先と S3 の保存先が、読込の結果・断る理由の種類・
   書いた後のバイトで一致する（同じ入力の表で両方に当てる）。
 - 2 つの書き手が同じ末尾を読んでから書く順を入れ替えた全部の並びで、成功は 1 つだけで、もう 1 つは
   何も書かずに `TAIL_CHANGED`。
@@ -75,7 +75,7 @@ from tests.fixtures.evaluation.trial_ledger import (
 
 @pytest.fixture(autouse=True)
 def no_local_aws_settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    """手元の AWS の設定（`~/.aws/`）と環境変数の認証を読まない（試験は AWS を呼ばない）。"""
+    """手元の AWS の設定（`~/.aws/`）と環境変数の認証を読まない（テストは AWS を呼ばない）。"""
     for name in (
         "AWS_PROFILE",
         "AWS_DEFAULT_PROFILE",
@@ -101,7 +101,7 @@ A, B = started("a"), started("b")
 LINES = chain([A, finished(A), B])
 
 
-# --- 手元のファイルと S3 の置き場が同じ入力で同じ結果になる（D37 §10 の 1）---------------------
+# --- 手元のファイルと S3 の保存先が同じ入力で同じ結果になる（D37 §10 の 1）---------------------
 
 
 @dataclass(frozen=True)
@@ -138,7 +138,7 @@ def _shape(
     | TrialLedgerLine
     | TrialLedgerAppendRefused,
 ) -> object:
-    """置き場によって変わる説明の文字を除いた結果の形。"""
+    """保存先によって変わる説明の文字を除いた結果の形。"""
     if isinstance(value, TrialLedgerReadFailure):
         return ("read failure", value.kind, value.line_number)
     if isinstance(value, TrialLedgerAppendRefused):
@@ -374,11 +374,11 @@ def test_a_client_that_cannot_be_made_is_unreadable_and_nothing_is_written() -> 
     assert appended.read_failure.kind is TrialLedgerDefect.FILE_UNREADABLE
 
 
-# --- 保存（ExperimentStore）の台帳の操作が S3 の置き場へ向く -------------------------------------
+# --- 保存（ExperimentStore）の台帳の操作が S3 の保存先へ向く -------------------------------------
 
 
 def test_the_experiment_store_routes_only_the_ledger_to_the_s3_place(tmp_path: Path) -> None:
-    """S3 の置き場を渡した保存は、手元の台帳のファイルを読みも書きもしない（仮置き 41）。"""
+    """S3 の保存先を渡した保存は、手元の台帳のファイルを読みも書きもしない（仮置き 41）。"""
     repo = tmp_path / "repo"
     local = write_ledger(repo, [])
     target = FakeLedgerObject(b"")
@@ -397,7 +397,7 @@ def test_the_experiment_store_routes_only_the_ledger_to_the_s3_place(tmp_path: P
     assert contents.lines == (_FIRST,)
     assert target.data == ledger_line_bytes(_FIRST)
     assert local.read_bytes() == b""
-    # 手元のファイルが無くても S3 の置き場で読み書きする。
+    # 手元のファイルが無くても S3 の保存先で読み書きする。
     local.unlink()
     assert isinstance(store.read_trial_ledger(), TrialLedgerContents)
 

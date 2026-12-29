@@ -1,6 +1,6 @@
 """1 歩が進まない知らせ（`step_failure` と `cli.main` の `step`。D46 第0.13節の決定 D46-U2）。
 
-偽の GitHub と一時の置き場だけを使う。本物の `gh`・git・`runs/` には触れない。
+偽の GitHub と一時の保存先だけを使う。本物の `gh`・git・`runs/` には触れない。
 """
 
 from __future__ import annotations
@@ -42,7 +42,7 @@ class Issues:
 
 @dataclass
 class World:
-    """`cli.main(["step"])` を、偽の実行器・GitHub・時計で呼ぶ。"""
+    """`cli.main(["step"])` を、偽の Voyager Research Engine・GitHub・時計で呼ぶ。"""
 
     root: Path
     issues: Issues = field(default_factory=Issues)
@@ -133,7 +133,7 @@ def test_a_finished_step_resets_the_clock_and_a_busy_one_does_not(world: World) 
 
 
 def test_a_clock_that_cannot_be_written_does_not_change_the_result(world: World) -> None:
-    (world.root / "runs").write_bytes(b"")  # 控えのフォルダを作れない
+    (world.root / "runs").write_bytes(b"")  # 記録のフォルダを作れない
     fail = _raise(ToolFailure("人工の失敗"))
     assert world.step(fail) == 2 and world.step(fail, minutes=120) == 2
     assert world.issues.created == []

@@ -1,7 +1,7 @@
 """リポジトリにある生成物（仮説カードと比較の基準の事前登録）の読込と全試行のコンパイル。
 
 設計は D25 §6.3 の 4。CI の検査 4（PR 6）は作り直しのバイト単位の一致だけを確かめ、全生成物の
-読込と全試行のコンパイルはこの試験が確かめる。
+読込と全試行のコンパイルはこのテストが確かめる。
 
 - 生成の印（先頭の行の `# generated-by: research_runner`）を持つ実験設定をすべて、
   `experiment run` と同じ読込（`load_experiment_v2`。照合 C1〜C7・登録簿・前提のファイルの
@@ -12,7 +12,8 @@
   持たない（D45 第15.2節の A2-N1・A2-N3）。
 - 生成の印を持つ戦略の宣言は、どれかの生成した実験設定から指されていること。
 
-まだ生成物が無いあいだは、見つけた件数が 0 であることだけを確かめる（試験が空振りしても落ちない）。
+まだ生成物が無いあいだは、見つけた件数が 0 であることだけを確かめる
+（テストが空振りしても落ちない）。
 snapshot も成績も読まない。
 """
 
@@ -109,8 +110,9 @@ def test_every_generated_experiment_loads_and_every_trial_compiles(path: Path) -
 
 
 def test_a_generated_baseline_passes_the_same_checks(tmp_path: Path) -> None:
-    """比較の基準の事前登録（D45 §5.2）を人工で 1 つ作り、リポジトリに入ったときと同じ確かめに
-    通す（実行器が基準の定型 PR を出したときに、上の 2 つの試験が落ちないこと）。"""
+    """比較の基準の事前登録（D45 §5.2）を人工で 1 つ作り、リポジトリに入ったときと同じ検査に
+    通す（Voyager Research Engine が基準の定型 PR を出したときに、
+    上の 2 つのテストが落ちないこと）。"""
     view = DirView(REPO_ROOT)
     key = prereg.key_for(view, "GBPUSD")
     assert key is not None

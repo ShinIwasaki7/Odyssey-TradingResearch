@@ -1,13 +1,15 @@
-"""組み立てた実行器（`cli.build_runner`）を通す流れの試験の補助（D40 §8.3）。
+"""組み立てた Voyager Research Engine（`cli.build_runner`）を通す流れのテストの補助（D40 §8.3）。
 
-`cli.build_runner` の配線（研究の置き場の口・AWS の口・台帳の口と、作業役の口・関門の口に渡す
-置き場の口）をそのまま使い、git・GitHub・起動・作業役・関門などの口だけを試験の偽物（`Rig`）に
-替えて 1 歩を進める。偽物に替える前に、組み立てが作業役の口（`ClaudeWorkers`）と関門の口
-（`LocalGate`）に実行器と同じ置き場の口を渡していることを確かめる（PR #354 の配線の抜けの型を
-流れの試験で見つけるため）。AWS は呼ばない（置き場の client・計算機の口・台帳の口は偽物を渡す）。
+`cli.build_runner` の配線（研究の保存先の口・AWS の口・台帳の口と、エージェントの口・関門の口に
+渡す保存先の口）をそのまま使い、git・GitHub・起動・エージェント・関門などの口だけを
+テストの偽物（`Rig`）に替えて 1 歩を進める。偽物に替える前に、
+組み立てがエージェントの口（`ClaudeWorkers`）と関門の口（`LocalGate`）に
+Voyager Research Engine と同じ保存先の口を渡していることを確かめる
+（PR #354 の配線の抜けの型を流れのテストで見つけるため）。AWS は呼ばない
+（保存先の client・計算機の口・台帳の口は偽物を渡す）。
 
 D40 の実装 PR 2 の `tests/unit/tools/test_research_runner_budget_scope.py` の `_assembled` と同じ
-やり方を、ほかの流れの試験からも使えるようにしたもの。
+やり方を、ほかの流れのテストからも使えるようにしたもの。
 """
 
 from __future__ import annotations
@@ -39,10 +41,10 @@ def assembled_steps(
     machines: Machines,
     ledger: LedgerSource | None = None,
 ) -> Callable[..., tuple[str, ...]]:
-    """1 歩ごとに `cli.build_runner` で実行器を組み立てて 1 歩進める関数を返す。
+    """1 歩ごとに `cli.build_runner` で Voyager Research Engine を組み立てて 1 歩進める関数を返す。
 
-    `settings` は `origin/main` の設定の代わり（1 歩ごとに呼ぶ）。`client` は研究の置き場の S3 の
-    client の偽物、`machines` は計算機の口の偽物、`ledger` は試行台帳の置き場の口の偽物。
+    `settings` は `origin/main` の設定の代わり（1 歩ごとに呼ぶ）。`client` は研究の保存先の S3 の
+    client の偽物、`machines` は計算機の口の偽物、`ledger` は試行台帳の保存先の口の偽物。
     """
     monkeypatch.setattr(cli, "origin_settings", lambda view, exec_worktree: (settings(), ledger))
     monkeypatch.setattr(cli, "research_store_client", lambda *, profile: client)

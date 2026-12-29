@@ -1,7 +1,7 @@
-"""標準と候補の組を 2 つの子プロセスで並列に走らせる探索の実験の結合試験（人工データ。D26 §3.6）。
+"""標準と候補の組を 2 つの子プロセスで並列に実行する探索の実験の結合テスト（人工データ。D26 §3.6）。
 
 T02 の人工データの作業場（`test_search_v3_path.py` と同じ。2 fold・両組・経路あり）で、同じ実験を
-順番と並列で走らせて比べる。
+順番と並列で実行して比べる。
 
 確かめること（D26 §3.6 の番号）:
 
@@ -13,7 +13,7 @@ T02 の人工データの作業場（`test_search_v3_path.py` と同じ。2 fold
    同じ版の実行中の印のロックが取れない（E11。専用の終了コード、何も書かない）。子だけの遷移
    （E5・E13・E6・F3）は `tests/unit/app/test_parallel_search.py`。
 3. 同じ版の再実行で、止まる前に終わった単位が再利用される（`run_reused`）。
-4. 空きメモリが足りないとき、今の順番で走り、その旨を表示する（S0 + E2）。
+4. 空きメモリが足りないとき、今の順番で実行し、その旨を表示する（S0 + E2）。
 5. `experiment reproduce` でも 1. と同じ一致（D26-3 (a)）。
 
 人工データだけを使う（実価格・成績の値は確かめない。バイト列・件数・識別子・構造だけを見る）。
@@ -63,7 +63,7 @@ ONE_TRIAL: Final = (
     "    - {instance: m15_ema, parameter: period, values: [10]}\n"
     "    - {instance: stop_level, parameter: lookback, values: [10]}"
 )
-#: 局面の窓を人工データに合わせて短くした試験用の値（`test_search_v5_regimes.py` と同じ）。
+#: 局面の窓を人工データに合わせて短くしたテスト用の値（`test_search_v5_regimes.py` と同じ）。
 SHORT_REGIMES: Final = (
     "  regimes:\n"
     "    role: DISPLAY_ONLY\n"
@@ -194,7 +194,7 @@ def _ledger_events(setup: _Workspace) -> list[TrialLedgerEvent]:
 
 
 def _same_bytes_in_both_modes(setup: _Workspace) -> tuple[dict[str, str], Path]:
-    """順番 → 並列の順に同じ置き場で走らせ、両方の成果物の木（相対パス → SHA-256）を比べる。"""
+    """順番 → 並列の順に同じ保存先で実行し、両方の成果物の木（相対パス → SHA-256）を比べる。"""
     out = setup.root / "out-compare"
     setup.ledger.write_bytes(b"")
     code, output = _run(setup, out, "serial")

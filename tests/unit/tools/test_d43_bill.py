@@ -1,4 +1,4 @@
-"""研究の画面の見直し D43 の実装 PR 4 の試験（AWS の実際の請求を進行状況の画面に出す）。
+"""研究の画面の見直し D43 の実装 PR 4 のテスト（AWS の実際の請求を進行状況の画面に出す）。
 
 照合表（D43 §11.2）の P4 の「実際の請求（M/D まで）」「月末の請求見込み」の 2 つの箱と、取れない
 ときの 6 つの表示（§7.1 の表）・優先の順（仮置き 34）・呼ぶ時機（仮置き 33）・問い合わせの期間
@@ -49,7 +49,7 @@ _NOTE_DENIED = "AWS 側で、請求を読む権限の設定が要ります（手
 
 @dataclass
 class FakeSource:
-    """偽物の請求の口（呼ばれた期間を控える）。値か `BillFailure` を返す。"""
+    """偽物の請求の口（呼ばれた期間を記録する）。値か `BillFailure` を返す。"""
 
     actual_usd: float | BillFailure = 11.82
     forecast_usd: float | None | BillFailure = 7.68
@@ -70,7 +70,7 @@ class FakeSource:
 
 @dataclass
 class FakeClient:
-    """偽物の boto3 の Cost Explorer の client（要求を控え、決めた応答か誤りを返す）。"""
+    """偽物の boto3 の Cost Explorer の client（要求を記録し、決めた応答か誤りを返す）。"""
 
     usage: Any = None
     forecast: Any = None
@@ -435,7 +435,7 @@ def test_row2_denied_keeps_this_months_value_in_red() -> None:
 
 def test_denied_note_points_to_the_readme_section_without_design_numbers() -> None:
     """権限が無いときの文は設計書の番号を出さず、手順書の H を指す（D43 §9。2026-12-16 の人間の
-    決定）。指した見出しが手順書にあること・手順書の確かめの段が同じ文を引くことも見る。"""
+    決定）。指した見出しが手順書にあること・手順書の検査の段が同じ文を引くことも見る。"""
     view = bill_view(BillRecord(last_attempt_at=_t(NOW), last_error=ERROR_DENIED), NOW)
     assert view.actual.note == _NOTE_DENIED
     assert "D43" not in _NOTE_DENIED and "第" not in _NOTE_DENIED and "節" not in _NOTE_DENIED
@@ -612,7 +612,7 @@ def _rebuild(command: Sequence[str], cwd: Path) -> tuple[int, str]:
 
 @dataclass
 class Factory:
-    """偽物の口を作る関数（渡されたプロファイルの名前を控える）。"""
+    """偽物の口を作る関数（渡されたプロファイルの名前を記録する）。"""
 
     source: FakeSource | None = None
     profiles: list[str | None] = field(default_factory=list)
@@ -628,7 +628,7 @@ class Factory:
 
 
 def _aws_world(root: Path) -> Path:
-    """見本の世界（架空の研究の置き場あり）から請求の記録を消したもの。"""
+    """見本の世界（架空の研究の保存先あり）から請求の記録を消したもの。"""
     world = demo_screens._world(root, NOW)
     Paths(world).bill.unlink()
     return world
@@ -692,7 +692,7 @@ def test_tick_does_not_ask_without_aws_settings(tmp_path: Path) -> None:
 
 
 def test_tick_without_a_factory_never_asks(tmp_path: Path) -> None:
-    """試験の既定（`bill` を渡さない）では問い合わせず、記録も書かない。"""
+    """テストの既定（`bill` を渡さない）では問い合わせず、記録も書かない。"""
     world = _aws_world(tmp_path / "w")
     assert tick(world, now=NOW, git=_git(), rebuild=_rebuild) == 0
     assert not Paths(world).bill.exists()

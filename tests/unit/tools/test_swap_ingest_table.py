@@ -1,4 +1,4 @@
-"""値の版の識別子と承認の試験（D29 §3.8.7 の T9・T12、D29-16 (a)【決定】の固定値。人工データ）。
+"""値の版の識別子と承認のテスト（D29 §3.8.7 の T9・T12、D29-16 (a)【決定】の固定値。人工データ）。
 
 形と識別子の計算は PR 3 で `tools/ops/swap_ingest/table.py` から
 `odyssey_fx.marketdata.domain.swap_table` へ移した。下の固定値（`FIXED_RESEARCH_PART_DIGEST`・
@@ -214,7 +214,7 @@ def test_approval_of_an_unknown_version_fails(tmp_path: Path) -> None:
     assert approve(ws.layout, version="../x", by="tester", comment=None, now=NOW, out=print) == 2
 
 
-# --- 封印の部分のハッシュは受け取ったままのバイト列から（仮置き 56【決定】の読み。控えの第39節）
+# --- 封印の部分のハッシュは受け取ったままのバイト列から（仮置き 56【決定】の読み。記録の第39節）
 
 
 def _csv_with_newlines(newline: str, *, trailing: bool) -> tuple[bytes, bytes]:

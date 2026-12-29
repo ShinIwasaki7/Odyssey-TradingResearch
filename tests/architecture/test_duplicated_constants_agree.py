@@ -1,16 +1,16 @@
 """別々に定義された同じ値・同じ意味の定数の組が等しいこと（D35 §4.3 の PR 1-1 の 2。付録 A の
 ARCH-5・OPS-3・APP-3・ARCH-11・SWAP-6）。
 
-D35 の段階 3（定数を 1 か所に。PR 3-1）で寄せる前の守りで、寄せた後も残す。組ごとに、置き場の
+D35 の段階 3（定数を 1 か所に。PR 3-1）で寄せる前の守りで、寄せた後も残す。組ごとに、書く場所の
 すべてで値が等しいことと、いまの値を固定する（寄せても値は変えない。D35 §1.4 の 1）。統合しない
 組（`ODYSSEY`・`VERSION_MANIFEST_SCHEMA`・原ファイルの名前・`SEALED_FROM`）も等しいことだけを
 固定する。
 
 定数の名前が同じでも値か型が違うもの（`run_experiment.EXIT_REFUSED` = 2、`cli/main.py` の
 `_EXIT_REFUSED` = 5、もとの `tools/viewer/trade_charts.py` の `SEALED_FROM` の `datetime` 型
-（D41 の実装 PR 5 で道具ごと消した）、
+（D41 の実装 PR 5 でツールごと消した）、
 `app/parallel_search.py` の列挙型の `PARALLEL`・`SERIAL`）は組に入れない（D35 の仮置き 11 と
-§4.3 の表）。1 回限りの道具の定数も入れない（D35 §4.3 の PR 1-1 の「やらないこと」）。
+§4.3 の表）。1 回限りのツールの定数も入れない（D35 §4.3 の PR 1-1 の「やらないこと」）。
 """
 
 from __future__ import annotations
@@ -88,7 +88,7 @@ def _option_default(parser: argparse.ArgumentParser, option: str) -> object:
 
 @dataclass(frozen=True)
 class Group:
-    """等しいはずの定数の組（`places` は「置き場の名前」と値の対）。"""
+    """等しいはずの定数の組（`places` は「書く場所の名前」と値の対）。"""
 
     name: str
     expected: object
@@ -373,7 +373,7 @@ def _removed_by_probe(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> set[st
         seen.append(kwargs["env"])
         return subprocess.CompletedProcess(list(command), 0, stdout=b"")
 
-    # `probe` は `subprocess.run` をモジュールの属性として呼ぶ（差し替えはこの試験の中だけ）。
+    # `probe` は `subprocess.run` をモジュールの属性として呼ぶ（差し替えはこのテストの中だけ）。
     monkeypatch.setattr(subprocess, "run", fake)
     probe._launch_real(["claude"], tmp_path, {})
     (env,) = seen
@@ -383,7 +383,8 @@ def _removed_by_probe(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> set[st
 def test_both_launchers_remove_the_same_session_mark_from_the_child_environment(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """`claude_review.run_claude` と実行器の `probe._launch_real` が外す環境変数が同じ。"""
+    """`claude_review.run_claude` と Voyager Research Engine の `probe._launch_real` が
+    外す環境変数が同じ。"""
     monkeypatch.setenv("CLAUDECODE", "1")
     by_review = _removed_by_claude_review(monkeypatch, tmp_path)
     by_probe = _removed_by_probe(monkeypatch, tmp_path)

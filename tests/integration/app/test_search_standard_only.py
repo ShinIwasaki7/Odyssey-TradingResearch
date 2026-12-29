@@ -1,7 +1,7 @@
-"""候補の組を走らせていない版を、読む側が止まらずに読み、正しい文を出すこと（D68 §3.3・§5.2）。
+"""候補の組を実行していない版を、読む側が止まらずに読み、正しい文を出すこと（D68 §3.3・§5.2）。
 
 製品のコードは D68 §5.1 の順 3 まで、この形を書かない。人工の探索の実験（研究ポリシーの版 5 の形。
-1 試行 × 2 fold。局面・取引の診断・基準との比べの成果物を持つ）を 1 回走らせ、候補の組の記録を
+1 試行 × 2 fold。局面・取引の診断・基準との比べの成果物を持つ）を 1 回実行し、候補の組の記録を
 取り除いた物（`tests/fixtures/evaluation/standard_only.py`）を読ませる。値はすべて人工のもの。
 """
 
@@ -32,7 +32,7 @@ from tests.integration.app.test_search_parallel_variants import _Workspace as Wo
 from tools.viewer import research_viewer as rv
 
 NOT_RUN = "標準の組が満たさなかったので、走らせていない"
-#: 両組を走らせた版だけで、標準の組の診断の節に出る文。
+#: 両組を実行した版だけで、標準の組の診断の節に出る文。
 OTHER_TABLE = "もう 1 つの組にも同じ表がある。"
 
 
@@ -87,7 +87,7 @@ def test_the_report_says_the_candidate_was_not_run_and_keeps_the_standard(
     alone: _StandardOnly,
 ) -> None:
     """候補の組の節は 1 行だけ。組の判定に「標準の組だけで決めた」を添え、標準の組の本文は、
-    もう 1 つの組の表に触れる 1 文が無いことのほかは、両組を走らせたときと同じ。"""
+    もう 1 つの組の表に触れる 1 文が無いことのほかは、両組を実行したときと同じ。"""
     text = (alone.directory / "report.md").read_text(encoding="utf-8")
     assert [line for line in text.splitlines() if line.startswith("## ")] == list(
         SEARCH_REPORT_HEADINGS

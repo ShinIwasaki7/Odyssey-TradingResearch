@@ -1,4 +1,4 @@
-"""幅の表を人間が見る HTML を作る道具（D50 第5.5節。`tools/survey/spread_table_view.py`）。
+"""幅の表を人間が見る HTML を作るツール（D50 第5.5節。`tools/survey/spread_table_view.py`）。
 
 人工の表だけを使う（値・倍率・日数はすべて作り話。一時フォルダに書く）。本物の表の版と
 `data/spread_tables` は開かない。確かめること: 値が HTML に出て、標準出力・標準エラー・ログ・例外の
@@ -50,7 +50,7 @@ def _write(
     approval: Any = None,
     correction: bytes | None = None,
 ) -> str:
-    """表の道具と同じ形・同じ識別子の計算で、人工の表の版を書く。"""
+    """表のツールと同じ形・同じ識別子の計算で、人工の表の版を書く。"""
     rows = [
         _row(symbol, period, kind, slot)
         for symbol in symbols
@@ -109,7 +109,7 @@ def _hashes(directory: Path) -> dict[str, str]:
 
 
 def _args(tables: Path, version: str, out: Path, record: dict[str, str] | None = None) -> list[str]:
-    """命令の引数。`record` は走りの控えのハッシュ（無ければ今あるファイルのハッシュ）。"""
+    """命令の引数。`record` は実行の記録のハッシュ（無ければ今あるファイルのハッシュ）。"""
     expected = record or _hashes(tables / version)
     return [
         *("--tables-root", str(tables), "--version", version, "--out-dir", str(out)),
@@ -127,7 +127,7 @@ def _snapshot(root: Path) -> dict[str, bytes]:
 def run(
     tmp_path: Path, capfd: pytest.CaptureFixture[str], caplog: pytest.LogCaptureFixture
 ) -> Callable[..., tuple[int, str]]:
-    """道具を走らせる。目印の値が出力に出ないことと、表の置き場が変わらないことを毎回確かめる。"""
+    """ツールを実行する。目印の値が出力に出ないことと、表の保存先が変わらないことを毎回確かめる。"""
 
     def call(
         version: str, out: Path | None = None, record: dict[str, str] | None = None
@@ -330,7 +330,7 @@ def test_a_file_that_differs_from_its_record_stops_before_any_value_is_read(
 def test_a_file_that_differs_from_the_run_record_stops_before_any_value_is_read(
     tmp_path: Path, run: Run, parsed: list[str], name: str
 ) -> None:
-    """版の中の記録とは合っていても、走りの控えのハッシュと違えば描かない。"""
+    """版の中の記録とは合っていても、実行の記録のハッシュと違えば描かない。"""
     version = _write(tmp_path / "tables")
     record = {**_hashes(tmp_path / "tables" / version), name: "f" * 64}
     code, out = run(version, record=record)
@@ -342,7 +342,7 @@ def test_a_file_that_differs_from_the_run_record_stops_before_any_value_is_read(
 def test_a_correction_changed_together_with_its_record_stops(
     tmp_path: Path, run: Run, parsed: list[str]
 ) -> None:
-    """補正の値と記録が一緒に書き換わると識別子では分からないが、走りの控えで止まる。"""
+    """補正の値と記録が一緒に書き換わると識別子では分からないが、実行の記録で止まる。"""
     version = _write(tmp_path / "tables")
     directory = tmp_path / "tables" / version
     record = _hashes(directory)
@@ -531,7 +531,7 @@ def test_the_text_of_an_unexpected_error_is_never_shown(
 
 @pytest.mark.parametrize("kind", ["folder", "file"])
 def test_a_place_inside_a_git_work_tree_is_refused(tmp_path: Path, run: Run, kind: str) -> None:
-    """`.git` がフォルダの作業フォルダも、ファイルの作業木（worktree）も断る。"""
+    """`.git` がフォルダの作業フォルダも、ファイルの worktree も断る。"""
     version = _write(tmp_path / "tables")
     tree = tmp_path / "tree"
     tree.mkdir()

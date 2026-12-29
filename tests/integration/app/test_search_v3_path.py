@@ -2,8 +2,9 @@
 2026-10-21 改訂。順 4 の実装 PR）。
 
 T02 の人工データを受け入れた作業場に候補の組の snapshot を足し（評価範囲の中は同じ値で、延ばした
-週だけが違う）、試験用の研究ポリシー版 3（2 fold。機構の確認）を指す探索の実験を 1 試行で走らせる。
-1 試行なので両 fold で同じ試行が選ばれ、連続口座の検証経路は 2 つの fold の検証区間をつないだ
+週だけが違う）、テスト用の研究ポリシー版 3（2 fold。機構の確認）を指す探索の実験を 1 試行で
+実行する。1 試行なので両 fold で同じ試行が選ばれ、連続口座の検証経路は
+2 つの fold の検証区間をつないだ
 1 区間（1 本の run）になる（D13-22 (a)）。
 
 確かめること:
@@ -513,7 +514,7 @@ def test_a_cash_segment_balance_is_compared_with_the_outcome(
 def test_a_capital_loss_does_not_run_the_later_segments(
     setup: _Setup, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """資金喪失の区間の後ろの区間は走らせない（仮置き 29。試行が変わる 2 区間の計画で確かめる）。"""
+    """資金喪失の区間の後ろの区間は実行しない（仮置き 29。試行が変わる 2 区間の計画で確かめる）。"""
     ran: list[int] = []
     summary = _path(setup, monkeypatch, (0, 1), {0: "0", 1: "1050000"}, ran)
     assert ran == [0]
@@ -524,7 +525,7 @@ def test_a_capital_loss_does_not_run_the_later_segments(
 def test_the_balance_passes_to_the_next_trial_across_real_segment_runs(
     setup: _Setup, tmp_path: Path
 ) -> None:
-    """試行が変わる境目（2 区間）を実際の区間の run で走らせ、区間 0 の終わりの費用を引いた後の
+    """試行が変わる境目（2 区間）を実際の区間の run で実行し、区間 0 の終わりの費用を引いた後の
     資産が区間 1 の初期残高になる（D13 §4.5・§4.6 の表 3。仮置き 28）。選定は与える。"""
     experiment = write_search_experiment(
         setup.workspace.repo,
@@ -587,7 +588,7 @@ def test_the_balance_passes_to_the_next_trial_across_real_segment_runs(
 def test_a_failed_segment_stops_the_path_as_incomplete(
     setup: _Setup, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """区間の run が失敗すれば判定できないで終え、後ろの区間は走らせない（仮置き 16）。"""
+    """区間の run が失敗すれば判定できないで終え、後ろの区間は実行しない（仮置き 16）。"""
     summary = _path(setup, monkeypatch, (0, None), {0: None})
     assert summary.end is PathEnd.INCOMPLETE and summary.end_segment == 0
     assert len(summary.segments) == 1 and summary.metrics == ()

@@ -246,7 +246,7 @@ class PerInputStepRun(_StepRun):
             self._add(resolution, name, index, ValueWindow(samples=samples))
 
 
-# --- 入力解決だけを動かす道具 -----------------------------------------------------------
+# --- 入力解決だけを動かすツール -----------------------------------------------------------
 
 
 def _allocator() -> IdAllocator:
@@ -515,7 +515,7 @@ def test_another_evaluation_reads_the_window_again() -> None:
     assert first.elements == second.elements
 
 
-# --- 4. 戦略を通した確かめ（待機と再開を含む）------------------------------------------------
+# --- 4. 戦略を通した検証（待機と再開を含む）------------------------------------------------
 
 #: 遅れる足（11:00 からの1時間足）と、終わる時刻・届く時刻。届く前に次の足が終わる。
 LATE_START = UtcTime.parse("2015-01-12T11:00:00Z")
@@ -532,7 +532,7 @@ _KEEP_WAITING = WaitForInput(
 
 
 def _waiting_atr(seen: list[ResolvedInputs]) -> ComponentRegistration:
-    """欠けた窓を待つ `atr`。部品が受け取った入力を `seen` に控える。"""
+    """欠けた窓を待つ `atr`。部品が受け取った入力を `seen` に記録する。"""
 
     def spy(inputs: ResolvedInputs, parameters: object) -> ComponentOutputs:
         seen.append(inputs)
