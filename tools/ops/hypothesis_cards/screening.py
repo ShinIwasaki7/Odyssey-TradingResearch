@@ -23,6 +23,8 @@
   （`tools/cards/sentences.py`。役割からだけ辿る）とは数え方が違う。
   接続そのものが壊れた戦略には当てず、7 で落とす（仮置き 40）。
   戦略のコンパイラには置かない（第3.5.1節の 4）。
+- 6 の相手から外れるのは、取り下げの一覧に載って終わったカードと、その実験の宣言だけ。それも、同じ
+  内容の人間の口のカードを調べるときに限る（`withdrawn`。D38 第13節）。
 - 型板・研究ポリシー・既存の宣言が読めないなど、カードの中身でない原因は `ToolFailure` を投げる
   （棄却にしない。`TOOL_FAILURE`）。
 
@@ -112,6 +114,7 @@ from tools.ops.hypothesis_cards.stages import (
     StageResult,
     draft_stages,
 )
+from tools.ops.hypothesis_cards.withdrawn import Released, released_for
 
 __all__ = [
     "CARD_COMPONENT_UNCONNECTED",
@@ -427,13 +430,18 @@ class KnownRules:
 
 
 def known_rule_digests(
-    view: RepoView, *, exclude_card: str | None = None, exclude_experiment: str | None = None
+    view: RepoView,
+    *,
+    exclude_card: str | None = None,
+    exclude_experiment: str | None = None,
+    released: Released | None = None,
 ) -> KnownRules:
     """既出の規則（第3.5節の 6）。
 
     `configs/strategies/` の全宣言と、`taken/`・`done/` の全カードの戦略。`exclude_card` の
     カードと、`exclude_experiment` の実験の戦略の宣言（`<識別子>_v<版>.yaml`）は除く（改善の版の
-    検査で、同じカードの前の版に当てないため）。
+    検査で、同じカードの前の版に当てないため）。`released` の取り下げたカードと、その版 1 と
+    同じ規則の宣言も除く（D38 第13節）。
 
     読めない・正規化できない出どころ（書式で棄却されて `done/` に入ったカードなど）は照合から外し、
     `skipped` に理由を残す。道具の失敗にしない（D25 §3.5 の `TOOL_FAILURE` は道具と環境の失敗だけ。
@@ -441,6 +449,8 @@ def known_rule_digests(
     """
     found: dict[str, list[str]] = {}
     skipped: list[str] = []
+    without = released or Released()
+    cards = without.cards | ({exclude_card} if exclude_card is not None else set())
 
     def add(body: object, path: str) -> None:
         if not isinstance(body, Mapping):
@@ -451,7 +461,8 @@ def known_rule_digests(
         except NormalizationError as exc:
             skipped.append(f"{path}: 正規化できない（{exc}）")
             return
-        found.setdefault(digest, []).append(path)
+        if not without.covers(path, digest):
+            found.setdefault(digest, []).append(path)
 
     for path in view.list(f"{STRATEGIES_DIR}/"):
         if not path.endswith(".yaml"):
@@ -463,7 +474,7 @@ def known_rule_digests(
         for path in view.list(f"{HYPOTHESES_DIR}/{place}/"):
             if not path.endswith(".yaml") or path.endswith(".outcome.yaml"):
                 continue
-            if exclude_card is not None and Path(path).name == f"{exclude_card}.yaml":
+            if Path(path).stem in cards:
                 continue
             card = _load(view, path, skipped)
             if card is not None:
@@ -492,24 +503,30 @@ class _Overlap:
     skipped: tuple[str, ...]
 
 
-def _duplicates(
-    body: Mapping[str, Any], view: RepoView, *, card_id: str, experiment_id: str, own: bool
-) -> _Overlap:
+def _duplicates(body: Mapping[str, Any], view: RepoView, *, card: Card, own: bool) -> _Overlap:
     """重なりの照合。自分の戦略が正規化できない（配線が壊れている）なら `own_failure` に理由を
-    書いて照合しない（検査 7 の読込・コンパイルの不合格として扱う）。"""
+    書いて照合しない（検査 7 の読込・コンパイルの不合格として扱う）。`card` は変更を当てる前の
+    カード（取り下げたカードと同じ内容かは、版 1 の戦略と格子で見る。D38 第13節）。"""
     try:
         digest = rule_digest(body)
     except NormalizationError as exc:
         return _Overlap((), f"戦略の接続が成り立たない（{exc}）", ())
+    released = released_for(view, card)
     known = known_rule_digests(
         view,
-        exclude_card=card_id if own else None,
-        exclude_experiment=experiment_id if own else None,
+        exclude_card=card.card_id if own else None,
+        exclude_experiment=card.experiment_id if own else None,
+        released=released,
     )
+    problems = tuple(f"既出の規則と同じ（{path}）" for path in known.digests.get(digest, ()))
+    if released.problem is None:
+        return _Overlap(problems, None, known.skipped)
+    # 一覧を使えないことは、重なりで落ちたときに理由の並びにも出す（出し直しのカードが、外れる
+    # はずの相手に当たったのかを人間が見分けられるように）。
     return _Overlap(
-        tuple(f"既出の規則と同じ（{path}）" for path in known.digests.get(digest, ())),
+        (*problems, released.problem) if problems else (),
         None,
-        known.skipped,
+        (*known.skipped, released.problem),
     )
 
 
@@ -695,9 +712,7 @@ def screen_card(
     unconnected = _unconnected_components(card.strategy)
     if unconnected:
         return Screening(CARD_COMPONENT_UNCONNECTED, tuple(unconnected), card, prereg, verification)
-    overlap = _duplicates(
-        thaw(card.strategy), view, card_id=card.card_id, experiment_id=card.experiment_id, own=False
-    )
+    overlap = _duplicates(thaw(card.strategy), view, card=card, own=False)
     notes = overlap.skipped
     if overlap.problems:
         return Screening(CARD_DUPLICATE_RULE, overlap.problems, card, prereg, verification, notes)
@@ -781,13 +796,7 @@ def check_change(
     prereg = generate(view, card=card, version=parsed.to_version, changes=materials)
     verification = verify_preregistration(view, prereg)
     problems = _history_problems(verification)
-    overlap = _duplicates(
-        thaw(after.strategy),
-        view,
-        card_id=parsed_card.card_id,
-        experiment_id=parsed_card.experiment_id,
-        own=True,
-    )
+    overlap = _duplicates(thaw(after.strategy), view, card=parsed_card, own=True)
     problems += overlap.problems
     notes = overlap.skipped
     if problems:
