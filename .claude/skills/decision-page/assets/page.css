@@ -125,7 +125,7 @@ table.cmp thead .rec { color: var(--accent); }
 .mk { font-weight: 700; font-size: 1.05rem; margin-right: 4px; }
 .reason { border-left: 3px solid var(--accent); padding-left: 12px; }
 .reason b { color: var(--accent); }
-/* 評価役の段（D51 第20.9節）: 反対意見は推奨の理由と対にして注意の色の線、誰が決めたかは小さな文の束 */
+/* 評価担当の段（D51 第20.9節）: 反対意見は推奨の理由と対にして注意の色の線、誰が決めたかは小さな文のまとまり */
 .against { border-left: 3px solid var(--warn); padding-left: 12px; }
 .against b { color: var(--warn); }
 .judges { display: flex; flex-direction: column; gap: 4px; font-size: 0.9rem; color: var(--muted); padding-left: 15px; }
@@ -138,8 +138,8 @@ table.cmp thead .rec { color: var(--accent); }
 .judges .by.unseen { background: transparent; color: var(--ink); box-shadow: none; border: 1px dashed var(--muted); }
 .judges .by.crit { background: var(--warn-soft); color: var(--warn); box-shadow: inset 0 0 0 1px var(--warn); }
 .judges .by.unseen, .judges .by.crit { border-radius: 10px; }
-/* 割れない項目の注（比較表と推奨の理由は書いた人の物）と、評価役の推す理由・指摘。
-   推奨の理由（緑の線）・反対意見（注意の線）と並ぶので、評価役の文は細い灰の線でそろえる。 */
+/* 割れない項目の注（比較表と推奨の理由は書いた人の物）と、評価担当の推す理由・指摘。
+   推奨の理由（緑の線）・反対意見（注意の線）と並ぶので、評価担当の文は細い灰の線でそろえる。 */
 .authored { font-size: 0.85rem; color: var(--muted); padding-left: 15px; }
 .evalview, .findings { border-left: 3px solid var(--line); padding-left: 12px; }
 .findings { display: flex; flex-direction: column; gap: 2px; font-size: 0.94rem; }

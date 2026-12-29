@@ -1,7 +1,7 @@
 """変えたファイルに「届く」テストファイルを、リポジトリを読むだけで求める（D52 第4.10.3節）。
 
-各テストファイルから、import の文と、文字の中の道具の名前・パスをたどる。どれも走らせずに求める
-ので、実行中に組み立てた名前や、読み込んだ道具の置き場から組み立てたパスはたどれない（同節の
+各テストファイルから、import の文と、文字の中のツールの名前・パスをたどる。どれも実行せずに求める
+ので、実行中に組み立てた名前や、読み込んだツールの場所から組み立てたパスはたどれない（同節の
 「限界」）。
 
 たどる単位は、リポジトリの直下からの相対パスである。`/` で終わるものはディレクトリで、その下の
@@ -21,18 +21,18 @@ from pathlib import Path, PurePosixPath
 _TEST_AREAS = ("tests/", ".claude/skills/")
 _AREAS = ("tools", "tests", "src", ".claude/skills")
 
-#: import の名前を解く場所（リポジトリの直下と、製品コードの置き場）。
+#: import の名前を解く場所（リポジトリの直下と、製品コードの場所）。
 _IMPORT_ROOTS = ("", "src/")
 
-#: 実行器の本体と、定型 PR の検査（第4.10.1節）。
+#: Voyager Research Engine の本体と、定型 PR の検査（第4.10.1節）。
 _RUNNER = ("tools/ops/research_runner/", "tools/ops/runner_ci/")
 
 #: 絞る仕組み。ここの文字は判定の規則と、テストを台に配る時間の表なので、たどらない（たどると
-#: 全部の道具と全部のテストに届く）。
+#: 全部のツールと全部のテストに届く）。
 _NARROWING = "tools/ci/"
 _ROOT_CONFTEST = "conftest.py"
 
-#: 文字の中の、道具とテストの名前（`tools.a.b`）とパス（`tools/a/b.py`）。
+#: 文字の中の、ツールとテストの名前（`tools.a.b`）とパス（`tools/a/b.py`）。
 _REFERENCE = re.compile(r"(?<![\w.])(tools|tests)(?:\.([\w.]*)|/([\w./-]*))", re.ASCII)
 
 #: つないだパスの中の、文字ではない部分の代わり（どの名前にも当たらない）。
@@ -71,11 +71,12 @@ class ReachGraph:
         self._check_root_conftest()
 
     def runner_tools(self) -> frozenset[str]:
-        """実行器の本体が import する、`tools/ops/` の外の道具とその先の部品（決定 24・30）。"""
+        """Voyager Research Engine の本体が import する、`tools/ops/` の外のツールとその先の
+        部品（決定 24・30）。"""
         starts = [path for path in self._existing if path.startswith(_RUNNER)]
         for area in _RUNNER:
             if not any(path.startswith(area) for path in starts):
-                raise ReachError(f"実行器の本体が見つからない: {area}")
+                raise ReachError(f"Voyager Research Engine の本体が見つからない: {area}")
         return frozenset(
             path
             for path in self._closure(starts, (self._imports,))
@@ -118,10 +119,11 @@ class ReachGraph:
         return {target: frozenset(sources) for target, sources in backward.items()}
 
     def _check_root_conftest(self) -> None:
-        """直下の `conftest.py` は全部のテストに効くので、絞る仕組みの外の道具を使わせない。
+        """直下の `conftest.py` は全部のテストに効くので、絞る仕組みの外のツールを使わせない。
 
         `tools/__init__.py` は、絞る仕組みを import すれば必ず読まれる入れ物なので除く。これを変える
-        PR は、実行器の本体が import する物（`runner_tools`）として全部の実行になる。
+        PR は、Voyager Research Engine の本体が import する物（`runner_tools`）として全部の
+        実行になる。
         """
         if not (self._root / _ROOT_CONFTEST).is_file():
             return
@@ -132,7 +134,7 @@ class ReachGraph:
                 and not path.startswith(_NARROWING)
                 and path != "tools/__init__.py"
             ):
-                raise ReachError(f"直下の conftest.py が、絞る仕組みの外の道具に届く: {path}")
+                raise ReachError(f"直下の conftest.py が、絞る仕組みの外のツールに届く: {path}")
 
     # --- 1 つの Python のファイルを読む ---------------------------------------------------------
 
@@ -160,7 +162,7 @@ class ReachGraph:
                     yield candidate
 
     def _import(self, source: str, parts: list[str]) -> set[str]:
-        """`import a.b.c` の届く先。`a` がリポジトリの中に無ければ空（外の道具）。"""
+        """`import a.b.c` の届く先。`a` がリポジトリの中に無ければ空（外のツール）。"""
         found: set[str] = set()
         for base in _IMPORT_ROOTS:
             place, rest = self._walk(base, parts)
@@ -227,10 +229,11 @@ class ReachGraph:
         return f"{place}/" if place in self._dirs else place
 
     def _mentioned(self, text: str) -> Iterator[str]:
-        """文字の中の道具の名前とパスの届く先。`tests/` は Python のファイル 1 つの名指しだけ。
+        """文字の中のツールの名前とパスの届く先。`tests/` は Python のファイル 1 つの名指しだけ。
 
-        `tools.txt` のように、`tools.` のすぐ後ろが `tools/` の中のどれの名前でもないものは、道具の
-        名前ではないとみなす。`tools.` で終わる文字は、続きを実行中に足すので、全部の道具に届く。
+        `tools.txt` のように、`tools.` のすぐ後ろが `tools/` の中のどれの名前でもないものは、
+        ツールの名前ではないとみなす。`tools.` で終わる文字は、続きを実行中に足すので、全部の
+        ツールに届く。
         """
         for match in _REFERENCE.finditer(text):
             area, name, path = match.groups()

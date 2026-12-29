@@ -1,8 +1,8 @@
-"""Mac から AWS の計算機に 1 つの仕事を出して、結果を取ってくる道具（D37 §12 の順 3、§8.2）。
+"""Mac から AWS の計算機に 1 つの仕事を出して、結果を取ってくるツール（D37 §12 の順 3、§8.2）。
 
-実行器（`tools/ops/research_runner/`）を通さない。**人間が go の後に手で使う**（AI の作業役は
-使わない）。用途は、本物のデータで「機械が変わっても結果が同じか」を 1 本で確かめること
-（D37 §8.2。台帳を書かない単一の実行）。
+Voyager Research Engine（`tools/ops/research_runner/`）を通さない。**人間が go の後に手で使う**（AI
+のエージェントは使わない）。用途は、本物のデータで「機械が変わっても結果が同じか」を 1 本で
+確かめること（D37 §8.2。台帳を書かない単一の実行）。
 
 部分命令:
 
@@ -14,27 +14,27 @@
 
 守ること（本 PR の仮置き）:
 
-- 成果物の置き先は必ず `jobs/<id>/out/`（研究の置き場の正本 `runs/` に触れない）。
+- 成果物の置き先は必ず `jobs/<id>/out/`（研究の保存先の正本 `runs/` に触れない）。
 - 同じ仕事の識別子の物が既に `jobs/<id>/` にあれば出さない（識別子の使い回しをしない）。
 - 使うコミットは手元の `origin/main` に含まれるもの（計算機が公開のリポジトリから取り出せる）。
-- 呼ぶ AWS の操作は `ALLOWED_EC2_OPERATIONS` と、置き場の口の `ALLOWED_S3_OPERATIONS` だけ
-  （試験で固定する）。名乗りは実行器専用の利用者のプロファイル（既定 `odyssey-runner`。D37 §4.4。
-  環境変数の鍵は使わない）。
+- 呼ぶ AWS の操作は `ALLOWED_EC2_OPERATIONS` と、保存先の口の `ALLOWED_S3_OPERATIONS` だけ
+  （テストで固定する）。名乗りは Voyager Research Engine 専用の利用者のプロファイル（既定
+  `odyssey-runner`。D37 §4.4。環境変数の鍵は使わない）。
 - 成績を出さない（`done.json` の結末・終了コード・反映の数・食い違いと失敗の種類・台帳の前後の
   比べの状態だけを出す）。
 
-研究の置き場の名前は、計算機の目印のタグ `OdysseyResearchBucket` で計算機の係に渡す（起動の型板は
-置き場の名前を渡さないため。本 PR の仮置き）。
+研究の保存先の名前は、計算機の目印のタグ `OdysseyResearchBucket` で計算機の係に渡す（起動の型板は
+保存先の名前を渡さないため。本 PR の仮置き）。
 
-使い方（リポジトリの作業木の中で）::
+使い方（リポジトリの worktree の中で）::
 
-    uv run --frozen python -m tools.cloud.one_job submit --bucket <研究の置き場> \\
+    uv run --frozen python -m tools.cloud.one_job submit --bucket <研究の保存先> \\
         --job-id <識別子> --commit <40 桁> \\
         --experiment configs/experiments/strategy_a_usdjpy_mt5_standard.yaml \\
         --snapshot <snapshot の識別子> --time-limit-hours 2
     # 下見を確かめた後に、同じ引数に --go を足して出す
-    uv run --frozen python -m tools.cloud.one_job status --bucket <研究の置き場> --job-id <識別子>
-    uv run --frozen python -m tools.cloud.one_job fetch --bucket <研究の置き場> --job-id <識別子> \\
+    uv run --frozen python -m tools.cloud.one_job status --bucket <研究の保存先> --job-id <識別子>
+    uv run --frozen python -m tools.cloud.one_job fetch --bucket <研究の保存先> --job-id <識別子> \\
         --dest <リポジトリの外の空のディレクトリ>
 """
 
@@ -110,28 +110,28 @@ __all__ = [
     "terminate",
 ]
 
-#: 実行器専用の利用者のプロファイルの名前（D37 §4.4、型板の README の手順 16）。
+#: Voyager Research Engine 専用の利用者のプロファイルの名前（D37 §4.4、型板の README の手順 16）。
 DEFAULT_PROFILE: Final = "odyssey-runner"
 #: 計算機の起動の型板の名前（型板 `ComputeLaunchTemplate`）。
 LAUNCH_TEMPLATE: Final = "odyssey-compute"
 #: 起こす計算機の目印（型板の権限の `aws:RequestTag/Project`）。
 PROJECT_TAG: Final = ("Project", "odyssey-compute")
-#: この道具が呼ぶ EC2 の操作（試験で固定する）。
+#: このツールが呼ぶ EC2 の操作（テストで固定する）。
 ALLOWED_EC2_OPERATIONS: Final = frozenset(
     {"run_instances", "describe_instances", "terminate_instances"}
 )
-#: 型板のディスクの名前（Ubuntu の像の根のディスク）。
+#: 型板のディスクの名前（Ubuntu の像のルートディスク）。
 ROOT_DEVICE: Final = "/dev/sda1"
 #: 終わっていない計算機の状態（消す対象）。
 _LIVE_STATES: Final = ("pending", "running", "stopping", "stopped")
 #: 重複よけの値の長さの上限（EC2 の ClientToken は 64 文字まで）。
 _CLIENT_TOKEN_MAX: Final = 64
-#: 手元の取ってきた仕事の記録の置き場（`--dest` の下）。
+#: 手元の取ってきた仕事の記録の保存先（`--dest` の下）。
 JOB_RECORDS_DIR: Final = "_job"
 
 
 class OneJobError(Exception):
-    """道具が先に進めない（何も呼ばずに、または途中で止まる）。"""
+    """ツールが先に進めない（何も呼ばずに、または途中で止まる）。"""
 
 
 @dataclass(frozen=True, slots=True)
@@ -224,10 +224,10 @@ def check_commit(repo: Path, commit: str) -> None:
 
 
 def build_job(request: SubmitRequest, *, experiment_id: str, version: int) -> JobSpec:
-    """仕事の書式を組み立て、計算機の係と同じ確かめに通す（成り立たなければ `OneJobError`）。
+    """仕事の書式を組み立て、計算機の係と同じ検証に通す（成り立たなければ `OneJobError`）。
 
     処理の種類は探索でない単一の実行（`experiment run`）。成果物の置き先は `jobs/<id>/out/`
-    （正本に触れない）で、版のディレクトリはそこでは空から始まる。図の段は走らせない。
+    （正本に触れない）で、版のディレクトリはそこでは空から始まる。図の段は実行しない。
     """
     for snapshot in request.snapshots:
         if not HEX64.fullmatch(snapshot):
@@ -481,7 +481,7 @@ def _parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command", required=True)
 
     def common(command: argparse.ArgumentParser) -> None:
-        command.add_argument("--bucket", required=True, help="研究の置き場（バケット）の名前")
+        command.add_argument("--bucket", required=True, help="研究の保存先（バケット）の名前")
         command.add_argument("--job-id", required=True, help="仕事の識別子（英数字と ._-）")
         command.add_argument(
             "--profile",
@@ -492,7 +492,9 @@ def _parser() -> argparse.ArgumentParser:
     submit_cmd = sub.add_parser("submit", help="仕事を出す（--go が無ければ下見だけ）")
     common(submit_cmd)
     submit_cmd.add_argument("--commit", required=True, help="使うコミット（40 桁）")
-    submit_cmd.add_argument("--experiment", required=True, help="実験設定（リポジトリの根から）")
+    submit_cmd.add_argument(
+        "--experiment", required=True, help="実験設定（リポジトリのルートディレクトリから）"
+    )
     submit_cmd.add_argument(
         "--snapshot", action="append", default=[], help="要る snapshot の識別子（複数可）"
     )

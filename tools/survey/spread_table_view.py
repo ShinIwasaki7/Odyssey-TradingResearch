@@ -1,32 +1,32 @@
-"""研究期間の幅の表を、人間が手元のブラウザで見る HTML 1 枚にするだけの道具（D50 第5.5節）。
+"""研究期間の幅の表を、人間が手元のブラウザで見る HTML 1 枚にするだけのツール（D50 第5.5節）。
 
 表の値を見るのは人間だけ（決定 P9）。人間が表を承認する前に、折れ線と一覧で値を確かめるために使う
 （表の承認の前の確認ページの答え: 1 回目の 1 = A・2 回目の 2 = A・3 回目の 2 = B。原文は D50 付録
 AG〜AI）。
-**本物の表に走らせるのは、人間の別の go の後だけ**。
+**本物の表に対して実行するのは、人間の別の go の後だけ**。
 
 - **読む物**: 命令で名指しした識別子の表の版 1 つ（``manifest.json``・``table.csv``・
   ``correction.json``）。承認の前でも後でも読める。表を読むコードと補正の値を読むコードは、前から
   ある物をそのまま呼ぶ（run が読む口と、封印の取り込みの口）。
 - **描く前の照らし**: 名指しの識別子と記録、記録の識別の材料から計算し直した識別子、2 つの値の
-  ファイルの SHA-256 と記録、3 つのファイルの SHA-256 と命令で渡した走りの控えのハッシュ。どれかが
+  ファイルの SHA-256 と記録、3 つのファイルの SHA-256 と命令で渡した実行のログのハッシュ。どれかが
   違えば、値を解釈せずに止まる。承認の欄を埋めると記録のハッシュが変わるので、承認の後の版では
   承認済みの記録のハッシュを渡す。封印の部分（2024 年以降）を足した後継の版は、値のファイルを
   開く前に止める。
 - **HTML の中身**: 通貨ごとに、時刻の順の折れ線・値の一覧（材料になった日数の 3 列つき）・補正の値。
   今の固定の幅は出さない。外の物は何も読み込まない（スクリプトも無い）。
-- **値は HTML の外に出さない**: 標準出力に出すのは、道具のコミット・識別子・ハッシュ・件数・HTML の
-  場所・合否だけ。例外の文は値を含みうるので出さず、型の名前だけを出す。
-- **書く場所**: ``--out-dir`` の下の新しいファイル 1 つ。git の作業木の中と、表の置き場の中には
+- **値は HTML の外に出さない**: 標準出力に出すのは、ツールのコミット・識別子・ハッシュ・件数・HTML
+  の場所・合否だけ。例外の文は値を含みうるので出さず、型の名前だけを出す。
+- **書く場所**: ``--out-dir`` の下の新しいファイル 1 つ。git の worktree の中と、表の保存先の中には
   書かない。同じ名前があれば止まる。表と記録は変えない。
 - **終了コード**: HTML を書けたら 0、止まったら 1、引数の誤りは 2。
 
-実行（作業木の根で。人間の go の後だけ）::
+実行（worktree のルートディレクトリで。人間の go の後だけ）::
 
     uv run --frozen python -m tools.survey.spread_table_view \
-        --tables-root <表の置き場> --version <表の版の識別子> --out-dir <作業木の外のフォルダ> \
-        --manifest-sha256 <控えのハッシュ> --table-sha256 <控えのハッシュ> \
-        --correction-sha256 <控えのハッシュ>
+        --tables-root <表の保存先> --version <表の版の識別子> --out-dir <worktree の外のフォルダ> \
+        --manifest-sha256 <ログにあるハッシュ> --table-sha256 <ログにあるハッシュ> \
+        --correction-sha256 <ログにあるハッシュ>
 """
 
 from __future__ import annotations
@@ -56,7 +56,7 @@ __all__ = ["ViewRefused", "VerifiedTable", "load_verified", "main", "render"]
 REPO_ROOT: Final = Path(__file__).resolve().parents[2]
 _HEX64: Final = re.compile(r"[0-9a-f]{64}")
 _MANIFEST: Final = "manifest.json"
-#: 走りの控えのハッシュと照らす 3 つのファイル。
+#: 実行のログのハッシュと照らす 3 つのファイル。
 _FILES: Final = (_MANIFEST, sp.TABLE_FILE, st.CORRECTION_FILE)
 
 #: 図の寸法（SVG の座標）。1 マスは横 ``_STEP``。
@@ -98,15 +98,17 @@ class VerifiedTable:
 
 
 def load_verified(tables_root: Path, version: str, expected: Mapping[str, str]) -> VerifiedTable:
-    """名指しの表の版を、記録と走りの控えに照らしてから読む。合わなければ ``ViewRefused``。
+    """名指しの表の版を、記録と実行のログに照らしてから読む。合わなければ ``ViewRefused``。
 
-    ``expected`` は、走りの控えにあるハッシュ（ファイルの名前 → SHA-256。``_FILES`` の 3 つ）。
+    ``expected`` は、実行のログにあるハッシュ（ファイルの名前 → SHA-256。``_FILES`` の 3 つ）。
     """
     if not _HEX64.fullmatch(version):
         raise ViewRefused("表の版の識別子は、小文字の 16 進 64 文字で渡す")
     for name in _FILES:
         if not _HEX64.fullmatch(expected[name]):
-            raise ViewRefused(f"{name} の控えのハッシュは、小文字の 16 進 64 文字で渡す")
+            raise ViewRefused(
+                f"{name} のハッシュ（実行のログの値）は、小文字の 16 進 64 文字で渡す"
+            )
     directory = tables_root / version
     try:
         manifest_bytes = (directory / _MANIFEST).read_bytes()
@@ -144,8 +146,8 @@ def load_verified(tables_root: Path, version: str, expected: Mapping[str, str]) 
         hashes[name] = hashlib.sha256(recorded[name]).hexdigest()
         _require_expected(name, hashes, expected)
     try:
-        # run が読む口と同じ確かめ。承認の欄が空の版だけは、欄を求めない（人間が見るのは承認の前）。
-        # 欄に何か入っていれば、run と同じ形の確かめを通す（崩れた欄を「承認済み」と出さない）。
+        # run が読む口と同じ検査。承認の欄が空の版だけは、欄を求めない（人間が見るのは承認の前）。
+        # 欄に何か入っていれば、run と同じ形の検査を通す（崩れた欄を「承認済み」と出さない）。
         approved = manifest.get("approval") is not None
         table = store._load(directory, ref, require_approval=approved)
     except Exception as error:  # noqa: BLE001 - 文を出さない置き換えのため、すべて受ける
@@ -166,7 +168,7 @@ def load_verified(tables_root: Path, version: str, expected: Mapping[str, str]) 
 
 def _require_expected(name: str, hashes: Mapping[str, str], expected: Mapping[str, str]) -> None:
     if hashes[name] != expected[name]:
-        raise ViewRefused(f"{name} のハッシュが、渡した走りの控えのハッシュと違う")
+        raise ViewRefused(f"{name} のハッシュが、渡した実行のログのハッシュと違う")
 
 
 # --- 描く -------------------------------------------------------------------------------------
@@ -336,7 +338,7 @@ def render(view: VerifiedTable) -> str:
         f"<p>表の版の識別子: <code>{version}</code>（{'承認済み' if view.approved else '承認の前'}"
         f"・{len(view.table.symbols)} 通貨・{view.rows} 行）</p>"
         "<p>描く前に、識別子と 2 つの値のファイルのハッシュが記録と同じこと、"
-        "3 つのファイルのハッシュが、命令で渡した走りの控えと同じことを確かめました。</p>"
+        "3 つのファイルのハッシュが、命令で渡した実行のログと同じことを確かめました。</p>"
         f"{hashes}"
         '<p class="sub">図の横は、ニューヨーク時刻 17 時に始まる取引日を、週の初めから順に並べた'
         "もの。縦の線が日替わり。線の上に重ねると、その 15 分の値と材料の日数が出る。日数は、幅を"
@@ -351,13 +353,15 @@ def render(view: VerifiedTable) -> str:
 
 
 def _check_out_dir(out_dir: Path, tables_root: Path) -> Path:
-    """git の作業木の中と、表の置き場の中を断る（まだ無いフォルダは、ある所まで上って見る）。"""
+    """git の worktree の中と、表の保存先の中を断る（まだ無いフォルダは、ある所まで上って見る）。"""
     resolved = out_dir.resolve()
     for folder in (resolved, *resolved.parents):
         if (folder / ".git").exists():
-            raise ViewRefused("HTML の出力先が git の作業木の中にある。作業木の外のフォルダにする")
+            raise ViewRefused(
+                "HTML の出力先が git の worktree の中にある。worktree の外のフォルダにする"
+            )
         if folder.exists() and tables_root.exists() and folder.samefile(tables_root):
-            raise ViewRefused("HTML の出力先が表の置き場の中にある。別のフォルダにする")
+            raise ViewRefused("HTML の出力先が表の保存先の中にある。別のフォルダにする")
     return resolved
 
 
@@ -380,7 +384,7 @@ def _write_new(path: Path, text: str) -> None:
 
 def _run(args: argparse.Namespace, log: Callable[[str], None]) -> None:
     clue: Mapping[str, Any] = st.built_from(REPO_ROOT)
-    log(f"道具のコミット: {clue['git_commit']}")
+    log(f"ツールのコミット: {clue['git_commit']}")
     log(f"未コミットの直し: {'あり' if clue['uncommitted_changes'] else 'なし'}")
     out_dir = _check_out_dir(args.out_dir, args.tables_root)
     expected = {
@@ -404,7 +408,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--version", required=True)
     parser.add_argument("--out-dir", type=Path, required=True)
     for name in ("--manifest-sha256", "--table-sha256", "--correction-sha256"):
-        parser.add_argument(name, required=True, help="走りの控えにあるハッシュ")
+        parser.add_argument(name, required=True, help="実行のログにあるハッシュ")
     args = parser.parse_args(argv)
     try:
         _run(args, lambda text: print(text, flush=True))
@@ -415,7 +419,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         # 例外の文には値が入りうるので、型の名前だけを出す。
         print(f"結果: 不合格（HTML を作れなかった: {type(error).__name__}）", flush=True)
         return 1
-    print("結果: 合格（ハッシュが記録とも走りの控えとも同じ表から HTML を作った）", flush=True)
+    print("結果: 合格（ハッシュが記録とも実行のログとも同じ表から HTML を作った）", flush=True)
     return 0
 
 

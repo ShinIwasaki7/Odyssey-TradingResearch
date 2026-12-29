@@ -1,4 +1,4 @@
-"""移す道具が研究の置き場（S3）を呼ぶ口（D37 §6.2）。
+"""移すツールが研究の保存先（S3）を呼ぶ口（D37 §6.2）。
 
 名乗りは移す係の役割 `odyssey-migrator`（型板 `MigratorRole`。D37 §4.4）。名乗りの元の鍵は、
 この役割を名乗ることだけができる移す係専用の利用者 `odyssey-migrator-user`（型板 `MigratorUser`。
@@ -6,7 +6,7 @@ D37 §6.4 の 2「案 1」）のもので、管理者の鍵を使わない。役
 近づくと boto3 がプロファイルの設定（`role_arn`・`source_profile`）でその利用者の鍵から自動で
 名乗り直す。この役割は `sealed/`・`data/`・`runs/`・`migration/` に書くと読み直し（照合）と、
 途中で切れた分割の上げ込みの取り消しだけができ、**消せない**。この口も消す操作を持たない。
-呼ぶ S3 の操作は `ALLOWED_S3_OPERATIONS` の 8 つだけで、試験（botocore の Stubber）で固定する
+呼ぶ S3 の操作は `ALLOWED_S3_OPERATIONS` の 8 つだけで、テスト（botocore の Stubber）で固定する
 （D37 の仮置き 59・61 と同じ考え方）。
 
 - 書く物には、中身の SHA-256 を物の付記（`x-amz-meta-sha256`）として持たせ、S3 にも SHA-256 の
@@ -19,7 +19,7 @@ D37 §6.4 の 2「案 1」）のもので、管理者の鍵を使わない。役
   持たないので、無い物の頭を読むと 404 でなく 403 が返る（無いと区別できない）。頭は、一覧に
   あった物だけに読む。
 
-計算機の係の置き場の口（実装 PR 3 の `tools/cloud/compute_agent/store.py`）と形の近い部分があるが、
+計算機の係の保存先の口（実装 PR 3 の `tools/cloud/compute_agent/store.py`）と形の近い部分があるが、
 この PR では写さない（後でまとめる。PR 本文の仮置き）。
 """
 
@@ -58,7 +58,7 @@ SHA256_METADATA: Final = "sha256"
 PART_SIZE: Final = 16 * 1024 * 1024
 #: 分割の数の上限（S3 の上限）。1 ファイル 160 GiB まで。
 MAX_PARTS: Final = 10_000
-#: この口が呼ぶ S3 の操作（試験で固定する）。消す・写す・決まりを変える操作は無い。
+#: この口が呼ぶ S3 の操作（テストで固定する）。消す・写す・決まりを変える操作は無い。
 ALLOWED_S3_OPERATIONS: Final = frozenset(
     {
         "list_objects_v2",
@@ -77,7 +77,7 @@ _CONDITION_FAILED: Final = frozenset({"PreconditionFailed", "ConditionalRequestC
 
 
 class StoreError(Exception):
-    """置き場に届かない・断られた（同じ一覧でやり直してよい）。"""
+    """保存先に届かない・断られた（同じ一覧でやり直してよい）。"""
 
 
 class LocalChanged(Exception):
@@ -135,7 +135,7 @@ def _b64(digest: bytes) -> str:
 
 
 class MigrationStore:
-    """研究の置き場の S3 の口（boto3 の client を受け取る）。"""
+    """研究の保存先の S3 の口（boto3 の client を受け取る）。"""
 
     __slots__ = ("_bucket", "_client")
 
@@ -149,7 +149,7 @@ class MigrationStore:
 
     def _call(self, operation: str, **request: Any) -> Any:
         if operation not in ALLOWED_S3_OPERATIONS:
-            raise StoreError(f"この道具が呼ばない操作: {operation}")
+            raise StoreError(f"このツールが呼ばない操作: {operation}")
         return getattr(self._client, operation)(Bucket=self._bucket, **request)
 
     def list(self, prefix: str) -> dict[str, int]:
@@ -329,7 +329,7 @@ class MigrationStore:
         return True
 
     def _abort(self, key: str, upload_id: str) -> None:
-        # 取り消せなくても、研究の置き場の規則が 7 日で消す（`abort-incomplete-multipart-7d`）。
+        # 取り消せなくても、研究の保存先の規則が 7 日で消す（`abort-incomplete-multipart-7d`）。
         try:
             self._call("abort_multipart_upload", Key=key, UploadId=upload_id)
         except (ClientError, BotoCoreError, OSError):

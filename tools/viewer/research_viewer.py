@@ -1,45 +1,45 @@
 """研究の画面（戦略と結果）: 一覧のページと、戦略ごとの戦略のページ（戦略・結果・診断・版の比較）を
 書く。
 
-2026-10-27 の人間の指示（設計書は作らず、画面を見ながら直す）による表示の道具で、成果物から
+2026-10-27 の人間の指示（設計書は作らず、画面を見ながら直す）による表示のツールで、成果物から
 作る表示であり正本ではない。正本は実験の版のディレクトリの記録票・結末記録・`report.md`。
 2026-12-14 の人間の決定で、一覧のページ → 戦略のページの形にした（D43 §5、実装 PR 2）。
 
 - **読むもの**: `<runs-root>/runs/experiments/<名前>/v<版>/` の記録票（`experiment_manifest.json`。
   実行のときの実験設定と戦略宣言の全文を持つ）・結末記録（`experiment_outcome.json`）・レポート
-  （`report.md`）・実行の包みが書く時刻と終了コードのファイル。まだ走らせていない版は
+  （`report.md`）・実行の包みが書く時刻と終了コードのファイル。まだ実行していない版は
   `<repo-root>/configs/experiments/` の実験設定（書式 v2）から、戦略の内容だけを出す。加えて
-  （D43 §10）、主の作業木 `<main-root>`（`--main-root`。既定は `--repo-root`。実行の包みは実験の
-  worktree を `--repo-root` に渡すので主の作業木を別に渡す）のカード（`research/hypotheses/` の
-  `queue/`・`taken/`・`done/`）・
-  規則の図の台本と図の作成の記録（`runs/runner/figures/`）・研究の実行基盤の状態の段の名前と通貨
-  （`runs/runner/state/`。読むだけ。`tools.viewer.card_states`）。終わり方の記録
-  （`*.outcome.yaml`）・台帳・詳しい説明のページの HTML は開かない。
+  （D43 §10）、メインの worktree `<main-root>`（`--main-root`。既定は `--repo-root`。実行の包みは
+  実験の worktree を `--repo-root` に渡すので、メインの worktree を別に渡す）のカード
+  （`research/hypotheses/` の `queue/`・`taken/`・`done/`）・規則の図の台本と図の作成の記録
+  （`runs/runner/figures/`）・Voyager Research Engine の状態の段の名前と通貨（`runs/runner/state/`。
+  読むだけ。`tools.viewer.card_states`）。終わり方の記録（`*.outcome.yaml`）・台帳・詳しい説明の
+  ページの HTML は開かない。
 - **計算し直さない**: 成績の数値は `report.md` を変換して出すだけで、成果物の表（Parquet）は
   開かない（Parquet を開くのは `report.py` と `fs_store` だけ。D01 §5・ADR-0025）。
 - **診断の材料**（D48 §8。実装 PR 1 で材料の読み口、実装 PR 2 でタブと画面への組み込み）: 戦略の
   ページの「診断」のタブの材料は `tools.viewer.diagnostics_data` が作り、タブの HTML は
   `tools.viewer.diagnostics_tab` が作る。レポートのある版だけ、版のディレクトリの診断のファイル
   （`search/trade_diagnostics_<組>.json`）を評価の読み口（`fs_store.read_trade_diagnostics`）で
-  読み、結末記録のダイジェストと照合する。読んだ材料の控えは画面のフォルダ（`--out` のフォルダ）の
-  `diagnostics_cache.json`（git 管理外）に置く。細かい表は `report.md` の「9. 診断」の組ごとの
-  小見出し「取引の診断（判定に使わない）」を切り出して使う（画面で表を作り直さない）。
+  読み、結末記録のダイジェストと照合する。読んだ材料のキャッシュは画面のフォルダ（`--out` の
+  フォルダ）の `diagnostics_cache.json`（git 管理外）に置く。細かい表は `report.md` の「9. 診断」の
+  組ごとの小見出し「取引の診断（判定に使わない）」を切り出して使う（画面で表を作り直さない）。
 - **出力**（D43 §5.1、仮置き 12・24）: 一覧のページ `<runs-root>/runs/viewer/index.html`
   （`--out`）と、その隣の `strategies/<実験の名前>.html`（戦略ごとに 1 枚。git 管理外）。戦略の
   ページはまず `strategies.next/` に全部書いてから `strategies/` と置き換える（消えた戦略の
   ファイルを残さない）。5 分ごとの処理は `--strategies-next` で書きかけのフォルダを渡し、
-  一覧のページと一緒に自分で置き換える。強制終了で残った書きかけ（この道具がプロセス番号を
+  一覧のページと一緒に自分で置き換える。強制終了で残った書きかけ（このツールがプロセス番号を
   入れて作った名前で、そのプロセスがもう無いもの）は、次の公開のときに錠の中で消す
   （`sweep_leftovers`。D43 §5.1 の v0.13 の注記）。CSS と JS は埋め込み、外部へ通信しない。
-  標準出力には置き場と件数だけを出し、成績の数値を出さない。
-- **読み戻しを探す根**（`--readback-root`。D41 の仮置き 16、実装 PR 5）: 詳しい説明（読み戻し）の
-  ファイルの有無は `<readback-root>/runs/viewer/cards/` で見る。既定は `--runs-root` と同じ。
-  作業用の写しから作る写しの画面は、5 分ごとの処理（`tools.viewer.progress_page`）が
-  `--runs-root <写しの根> --readback-root runs/viewer_store --out
-  runs/viewer_store/runs/viewer/index.next.html` で作る（写しの中には書かない）。リンクはページの
-  フォルダからの相対で作る。
+  標準出力には保存先と件数だけを出し、成績の数値を出さない。
+- **読み戻しを探すルートディレクトリ**（`--readback-root`。D41 の仮置き 16、実装 PR 5）: 詳しい説明
+  （読み戻し）のファイルの有無は `<readback-root>/runs/viewer/cards/` で見る。既定は `--runs-root`
+  と同じ。作業用の写しから作る写しの画面は、5 分ごとの処理（`tools.viewer.progress_page`）が
+  `--runs-root <写しのルートディレクトリ> --readback-root runs/viewer_store --out
+  runs/viewer_store/runs/viewer/index.next.html`
+  で作る（写しの中には書かない）。リンクはページのフォルダからの相対で作る。
 
-使い方（run の後に実行役が走らせる。D14 §2.3 の 5）::
+使い方（run の後に実行役が実行する。D14 §2.3 の 5）::
 
     uv run python -m tools.viewer.research_viewer \
         --runs-root <リポジトリ> --repo-root <worktree> --open
@@ -51,7 +51,7 @@
 2. 一覧に出す未実行の版: 既に実行のある実験名の、未実行の版だけ（新しい仮説の事前登録だけの実験は、
    最初の run まで出ない）。**D43 により（2026-12-14）**: カード（待ち・進行中・終わった）の実験の
    名前の事前登録の版も出す。待ち・進行中のカードは版が無くても一覧の行と戦略のページになる
-   （D43 §5.3、仮置き 23）。カードからでも走らせた版からでもない事前登録だけの実験は今のまま出ない。
+   （D43 §5.3、仮置き 23）。カードからでも実行した版からでもない事前登録だけの実験は今のまま出ない。
 3. 判定の印: 組の判定（結末記録の `search.combined.verdict`）だけ。両組で割れたら「両組で判定が
    割れた」を足す（一覧では判定の文の後ろに「（両組で割れた）」。D43 の仮置き 16）。色は満たす=緑、
    満たさない=赤、証拠不足・判定できない=橙。
@@ -73,8 +73,9 @@
 通貨・正式な識別子の部分一致）・絞り込み（通貨・立案者・状態と判定）・並び順・20 件ごとのページ送り
 をページの中のスクリプトで行う。条件は URL の `#` と `sessionStorage` に残す。動作確認の実験
 （`search_plan` が格子の探索でない実験。`names.is_research_experiment`）は出さない（D43 §4.4）。
-行の状態は、実行基盤の状態の段（C1〜C13 → 進行中、C0 → 待ち）・カードの置き場（`queue/` → 待ち）・
-最新の判定の順で決め、状態が読めなければカードの置き場から決めて件数の行に注記を出す。
+行の状態は、Voyager Research Engine の状態の段（C1〜C13 → 進行中、C0 → 待ち）・カードの保存先
+（`queue/` → 待ち）・最新の判定の順で決め、状態が読めなければカードの保存先から決めて件数の行に
+注記を出す。
 
 画面ごとの目的と粒度（D30 §13・D30-10〜D30-14 (a)、実装 PR 8。PR #260 の作り直し）は保つ: 詳細は
 別窓のページ（詳しい説明）か閉じた折りたたみに置き、ほかのページの中身は読まずにファイルの
@@ -91,14 +92,15 @@
   判定の言葉・印は付けず、色は要点と枠の中の負の値の赤い文字だけ（前提の決定 7）。スプレッドを
   時刻で変わる幅の表で計算した版だけ、見出しのすぐ下に費用の前提の注記を出す（D48 第9.6節）。
 - **「戦略」**（D43 §5.4.1 の 6、仮置き 19〜22。D30-10 (a)・D41-3 (b) を置き換え）: 上から ルール
-  （カードの `rule`）→ 規則の図（詳しい説明の道具と同じ `readback.figures_section`。3 つを横に並べ、
-  幅が 1,100px 未満なら縦に積む）と注記（版 2 以降は「ルールと図は版 1 のカードのもの」）→
+  （カードの `rule`）→ 規則の図（詳しい説明のツールと同じ `readback.figures_section`。3 つを横に
+  並べ、幅が 1,100px 未満なら縦に積む）と注記（版 2 以降は「ルールと図は版 1 のカードのもの」）→
   「詳しい説明 ↗」（別窓。このタブから外へのリンクはこれ 1 つ。無ければ灰色と閉じた作り方）→ 閉じた
   折りたたみ「仮説」「前の版からの変更の要点」（版 1 は「探索する軸」）「詳しい中身」（戦略の説明・
-  部品の組み合わせと役割・実験の条件と 2 つの全文・実行の記録を今の順で。D30 の仮置き 39）。
-  カードの無い実験は「ルール」と「規則の図」の代わりに 1 文（仮置き 21）、カードがまだ主の作業木に
-  無いときも 1 文（仮置き 38）。折りたたみ「仮説」の下には、カードの種類の札と理由の欄（なぜ儲かる
-  はずか）を出す（D47 §3.5、決定 D47-1。版 1・2 のカードは「理由の欄が無い」。判定には使わない）。
+  部品の組み合わせと役割・実験の条件と 2 つの全文・実行の記録を今の順で。D30 の仮置き 39）。カードの
+  無い実験は「ルール」と「規則の図」の代わりに 1 文（仮置き 21）、カードがまだメインの worktree に
+  無いときも 1 文（仮置き 38）。折りたたみ「仮説」の下には、カードの種類の札と理由の欄
+  （なぜ儲かるはずか）を出す（D47 §3.5、決定 D47-1。版 1・2 のカードは「理由の欄が無い」。判定には
+  使わない）。
 - **「結果」**（D30-12 (a)・D30-13 (a)）: 報告の最初の 2 節（今の報告では「1. 判定」「2. 判定の
   理由」。見出しの字句では決めない。D30 の仮置き 44）を開き、その下に 3 節目からを閉じた
   折りたたみで並べる。「すべて開く／閉じる」は残す。図は出さない（D41 §4.6）。
@@ -179,7 +181,7 @@ from tools.viewer.names import (
     is_research_experiment,
 )
 
-# 研究の画面の名前で呼ぶ道具と試験のために、names の関数をそのまま公開する（D43 §5.4.2）。
+# 研究の画面の名前で呼ぶツールとテストのために、names の関数をそのまま公開する（D43 §5.4.2）。
 from tools.viewer.names import card_id_of_experiment as card_id_of_experiment
 from tools.viewer.names import describe_ref as describe_ref
 from tools.viewer.names import timeframe_name as timeframe_name
@@ -232,7 +234,7 @@ ROLE_NAMES: Mapping[str, str] = {
     "exit": "出口（利確など）",
 }
 
-#: 読み戻しの置き場（`<readback-root>`（既定は `<runs-root>`）からの相対。
+#: 読み戻しの保存先（`<readback-root>`（既定は `<runs-root>`）からの相対。
 #: `tools.cards.readback.CARDS_DIR` と同じ）。
 READBACK_DIR = "runs/viewer/cards"
 #: 「結果」で開いて出す報告の節の数（報告の最初の 2 節。D30 の仮置き 44）。
@@ -256,7 +258,7 @@ class RunFacts:
 
 @dataclass(frozen=True, slots=True)
 class VersionView:
-    """1 つの版。`report` は走らせていない版では `None`。"""
+    """1 つの版。`report` は実行していない版では `None`。"""
 
     name: str
     version: int
@@ -274,7 +276,7 @@ class VersionView:
     #: カードの識別子（カードから作った名前の実験だけ）と、読み戻しの HTML（あるときだけ）。
     card_id: str | None = None
     readback_file: Path | None = None
-    #: 版のフォルダ（走らせた版だけ）。
+    #: 版のフォルダ（実行した版だけ）。
     directory: Path | None = None
     #: 「診断」のタブの中身（レポートのある版だけ。D48 §3.3。`tools.viewer.diagnostics_tab`）。
     diagnostics_html: str = ""
@@ -282,7 +284,7 @@ class VersionView:
     #: 「同じ発想の作り方」の表の向きだけに使う（D47 §6.4、§11.5 の PR4-5。
     #: `tools.viewer.siblings`）。
     net_signs: tuple[int | None, ...] | None = None
-    #: 候補の組を走らせていない版か（標準の組が満たさなかった版。D68 §3.3）。
+    #: 候補の組を実行していない版か（標準の組が満たさなかった版。D68 §3.3）。
     candidate_not_run: bool = False
 
 
@@ -327,11 +329,12 @@ _HIDDEN_PREAMBLE_PREFIX = "<p>保存済みの成果物"
 
 
 #: 「結果」の判定の節（報告の最初の節）に出さない注記の箇条の書き出し（2026-12-02 夜の人間の指示
-#: 「判定における下記記述は不要なので削除してください」。D30-15、D30 §13.3）。`report.md` と
-#: その書き手（`search_report.py`）は変えない（D09・D13 が「レポートに出す」と決めた文で、実行器の
-#: 関門も読む）。画面に写すときだけ出さない。書き出しは書き手の定数の先頭と同じ字句で、数（4.8 年
-#: など）と、満たす・満たさないで変わる部分の手前で切る。書き手の字句が変わったら試験が落ちる
-#: （`tests/unit/test_research_viewer.py` と `tests/integration/app/test_search_report.py`）。
+#: 「判定における下記記述は不要なので削除してください」。D30-15、D30 §13.3）。`report.md` とその
+#: 書き手（`search_report.py`）は変えない（D09・D13 が「レポートに出す」と決めた文で、Voyager
+#: Research Engine の関門も読む）。画面に写すときだけ出さない。書き出しは書き手の定数の先頭と
+#: 同じ字句で、数（4.8 年など）と、満たす・満たさないで変わる部分の手前で切る。書き手の字句が
+#: 変わったらテストが落ちる（`tests/unit/test_research_viewer.py` と
+#: `tests/integration/app/test_search_report.py`）。
 HIDDEN_VERDICT_NOTES: tuple[str, ...] = (
     # 判定の直後の定型の注記（用途が共通基準の判定のときの文。`_FIXED_NOTES[STANDARD]`）。
     # 用途が機構の確認のときの文（「この判定は仕組みの動作を確かめたもので…」）は出す。
@@ -388,7 +391,8 @@ def _run_version(directory: Path, diagnostics_cache: DiagnosticsCache | None = N
     """実行した（または実行を始めた）版を、版のディレクトリから読む。
 
     レポートのある版（「診断」のタブを押せる版。D48 の前提の決定 4）だけ、診断のファイルを読んで
-    「診断」のタブの中身を作る（`diagnostics_cache` は読んだ材料の控え。D48 の前提の決定 12）。
+    「診断」のタブの中身を作る（`diagnostics_cache` は読んだ材料のキャッシュ。D48 の前提の
+    決定 12）。
     """
     manifest_path = directory / "experiment_manifest.json"
     try:
@@ -494,14 +498,17 @@ def net_signs(outcome: Mapping[str, Any]) -> tuple[int | None, ...]:
     return tuple(found)
 
 
-#: 前さばきで終えた版の状態の文（D46 §9.2、決定 D46-P22）。
-SCREENED_OUT_LABEL = "前さばきで終えた（未実行）"
+#: 事前スクリーニングで終えた版の状態の文（D46 §9.2、決定 D46-P22）。
+SCREENED_OUT_LABEL = "事前スクリーニングで終えた（未実行）"
+#: `src/` の `screening.md`・レポートの見出しと同じ字句にそろえている（呼び名は `src/` の
+#: 文と一緒に直す）。
 _SCREENING_SECTION = "## 前さばき（判定に使わない）"
 
 
 def _screened_out_report(directory: Path, name: str) -> Document | None:
-    """前さばきで落ちた版 1 の「結果」（`screening.md`。決定 D46-P22・D46-N8）。落ちていなければ
-    `None`。呼ぶ側が、カードが終わっていることと、版 1 が走っていないことを先に確かめる。"""
+    """事前スクリーニングで落ちた版 1 の「結果」（`screening.md`。決定 D46-P22・D46-N8）。落ちて
+    いなければ `None`。呼ぶ側が、カードが終わっていることと、版 1 を実行していないことを先に
+    確かめる。"""
     place = directory / SCREENING_DIR
     try:
         if not is_dropped((place / ARTIFACT_JSON).read_bytes(), name):
@@ -511,7 +518,7 @@ def _screened_out_report(directory: Path, name: str) -> Document | None:
     try:
         lines = (place / ARTIFACT_MD).read_text(encoding="utf-8").splitlines()
     except (OSError, UnicodeDecodeError):
-        lines = ["", "前さばきの結果を表示できない（`screening.md` を読めない）。"]
+        lines = ["", "事前スクリーニングの結果を表示できない（`screening.md` を読めない）。"]
     if lines and lines[0].startswith("# "):
         lines = lines[1:]
     # 1 つの節にまとめて出すので、中の見出しを 1 段下げる。
@@ -526,9 +533,9 @@ def _registered_versions(
     experiments_root: Path,
     ended: Collection[str],
 ) -> list[VersionView]:
-    """まだ走らせていない版（実験設定だけがある版）を集める。対象は `names` の実験だけ（既に実行の
-    ある実験名と、カードの実験の名前）。`ended` は終わったカードの実験の名前で、版 1 が前さばきで
-    落ちていれば「結果」に前さばきの表を出す（D46 §9.2）。"""
+    """まだ実行していない版（実験設定だけがある版）を集める。対象は `names` の実験だけ（既に実行の
+    ある実験名と、カードの実験の名前）。`ended` は終わったカードの実験の名前で、版 1 が事前
+    スクリーニングで落ちていれば「結果」に事前スクリーニングの表を出す（D46 §9.2）。"""
     found: list[VersionView] = []
     for path in sorted((repo_root / "configs" / "experiments").glob("*.yaml")):
         text = path.read_text(encoding="utf-8")
@@ -590,12 +597,12 @@ def collect(
 ) -> list[ExperimentView]:
     """実験の一覧を、名前の順・版の順に集める。読み戻しの有無は `readback_root`（既定は
     `runs_root`。D41 の仮置き 16）の下の `runs/viewer/cards/` で見る（`cards_dir` を渡せばそこ。
-    見本を作るコマンドが使う）。`diagnostics_cache` は「診断」のタブの材料の控え（D48 §8.3。
-    `None` なら控えを使わずに毎回読む）。
+    見本を作るコマンドが使う）。`diagnostics_cache` は「診断」のタブの材料のキャッシュ
+    （D48 §8.3。`None` ならキャッシュを使わずに毎回読む）。
 
-    事前登録だけの版は、走らせた版のある実験と、`also` の名前の実験（待ち・進行中・終わったカードの
-    実験の名前。D43 §5.3 の (b)・(c)）の分を集める。`ended` は終わったカードの実験の名前（前さばきで
-    終えた版の「結果」に使う。D46 §9.2）。
+    事前登録だけの版は、実行した版のある実験と、`also` の名前の実験（待ち・進行中・終わったカードの
+    実験の名前。D43 §5.3 の (b)・(c)）の分を集める。`ended` は終わったカードの実験の名前（事前
+    スクリーニングで終えた版の「結果」に使う。D46 §9.2）。
     """
     where = cards_dir or (readback_root or runs_root) / READBACK_DIR
     experiments: dict[str, ExperimentView] = {}
@@ -1063,12 +1070,12 @@ def _yaml_details(title: str, text: str) -> str:
 
 
 READBACK_COMMAND = (
-    "uv run python -m tools.cards.readback --all --repo-root <リポジトリ> --runs-root <置き場>"
+    "uv run python -m tools.cards.readback --all --repo-root <リポジトリ> --runs-root <保存先>"
 )
 
 #: 戦略タブの決まった文（D43 §5.4.1・§5.4.2、仮置き 19・21・38）。
 NO_CARD_TEXT = "この戦略はカードより前の実験で、ルールの文と規則の図はない"
-CARD_NOT_HERE_TEXT = "カードがまだ手元に無い（主の作業木を main に進めると出る）"
+CARD_NOT_HERE_TEXT = "カードがまだ手元に無い（メインの worktree を main に進めると出る）"
 CARD_UNREADABLE_TEXT = "カードを読めない（書式に合わない）。ルールの文と規則の図を出せない"
 FIGURE_NOTE = "図は架空の値動きの上の模式図。"
 LATER_VERSION_NOTE = (
@@ -1080,7 +1087,7 @@ LINK_NOTE = "条件の全文・部品・数値の対応。このタブから外�
 def _relative_href(path: Path, out_dir: Path | None, default: Path) -> str:
     """ページの HTML から `path` への相対のリンク。
 
-    `out_dir` はページを書くフォルダ。`None` なら研究の画面の既定の置き場（`runs/viewer/`）から
+    `out_dir` はページを書くフォルダ。`None` なら研究の画面の既定の保存先（`runs/viewer/`）から
     見た `default` を使う（ファイルの有無だけを見た後に、パスの文字だけで作る）。
     """
     if out_dir is None:
@@ -1095,7 +1102,7 @@ def _how_to(command: str) -> str:
 
 @dataclass(frozen=True, slots=True)
 class CardInfo:
-    """主の作業木のカード 1 枚（`research/hypotheses/` の 3 つの置き場。D43 §5.4.2）。
+    """メインの worktree のカード 1 枚（`research/hypotheses/` の 3 つの保存先。D43 §5.4.2）。
 
     `raw`・`rule` は書式に合わないカードでは `None`（通貨はゆるく読んだ値。読めなければ空）。
     """
@@ -1125,7 +1132,7 @@ def _sentence(text: str) -> RuleFigures:
 def rule_figures(card_id: str | None, card: CardInfo | None, figures_dir: Path) -> RuleFigures:
     """戦略タブの「ルール」（カードの `rule`）と「規則の図」（D43 §5.4、仮置き 19〜21・26・38）。
 
-    図は詳しい説明の道具と同じ関数（`readback.figures_section`・`load_figure`）で、カードの
+    図は詳しい説明のツールと同じ関数（`readback.figures_section`・`load_figure`）で、カードの
     バイト列と台本と図の作成の記録から作る。詳しい説明のページの HTML は読まない。
     """
     if card_id is None:
@@ -1422,7 +1429,7 @@ def verdict_badge(view: VersionView) -> str:
 
 # --- 戦略と結果: 一覧の行（D43 §5.3、仮置き 14〜17） --------------------------------------------
 
-#: 戦略のページの置き場（一覧のページの隣）と、作り直しの書きかけの名前（D43 §5.1、仮置き 24）。
+#: 戦略のページの保存先（一覧のページの隣）と、作り直しの書きかけの名前（D43 §5.1、仮置き 24）。
 STRATEGIES_DIR = "strategies"
 STRATEGIES_NEXT = "strategies.next"
 #: 一覧の 1 ページの行数（D43 §5.2.1 の 8。limit = 20、offset = (p − 1) × 20）。
@@ -1454,15 +1461,16 @@ STATE_LABELS: Mapping[str, str] = {
 ALWAYS_STATES = ("ok", "ng", "warn", STATE_RUNNING, STATE_WAITING)
 #: 両組で判定が割れた版の判定の文の後ろの添え書き（仮置き 16）。
 SPLIT_NOTE = "（両組で割れた）"
-#: 実行基盤の状態が読めず、カードの置き場から決めたときの件数の行の後ろの注記（D43 §5.3）。
-FALLBACK_NOTE = "進行中かどうかはカードの置き場から決めた"
+#: Voyager Research Engine の状態が読めず、カードの保存先から決めたときの件数の行の後ろの注記
+#: （D43 §5.3）。
+FALLBACK_NOTE = "進行中かどうかはカードの保存先から決めた"
 #: 版の数・終わった日が無いときの印。
 DASH = "–"
 
 
 @dataclass(frozen=True, slots=True)
 class Strategy:
-    """一覧の 1 行と戦略のページ 1 枚（実験の名前ごと）。`versions` は走らせた版と事前登録だけの
+    """一覧の 1 行と戦略のページ 1 枚（実験の名前ごと）。`versions` は実行した版と事前登録だけの
     版。"""
 
     experiment: str
@@ -1493,10 +1501,11 @@ def _loose_symbol(raw: bytes) -> str:
 
 
 def read_cards(repo_root: Path) -> dict[str, CardInfo]:
-    """主の作業木の `research/hypotheses/` の 3 つの置き場のカード（D43 §5.3 の (b)・§5.4.2）。
+    """メインの worktree の `research/hypotheses/` の 3 つの保存先のカード（D43 §5.3 の (b)・
+    §5.4.2）。
 
     ふつうのファイルの `<カードの識別子>.yaml` だけを読む（終わり方の記録 `*.outcome.yaml` は
-    読まない。D43 §10）。同じカードが 2 か所にあれば後の置き場（`taken/` → `done/`）を使う。
+    読まない。D43 §10）。同じカードが 2 か所にあれば後の保存先（`taken/` → `done/`）を使う。
     """
     found: dict[str, CardInfo] = {}
     for place in CARD_PLACES:
@@ -1523,8 +1532,8 @@ def read_cards(repo_root: Path) -> dict[str, CardInfo]:
 def card_experiments(
     cards: Mapping[str, CardInfo], runner: Mapping[str, RunnerCard] | None
 ) -> dict[str, str]:
-    """カードの実験の名前 → カードの識別子（カードの置き場と実行基盤の状態の両方から。通貨が
-    分からないカードは名前を作れないので入れない）。"""
+    """カードの実験の名前 → カードの識別子（カードの保存先と Voyager Research Engine の状態の
+    両方から。通貨が分からないカードは名前を作れないので入れない）。"""
     found: dict[str, str] = {}
     symbols: dict[str, str] = {card_id: card.symbol for card_id, card in cards.items()}
     for card_id, item in (runner or {}).items():
@@ -1572,7 +1581,7 @@ def _series_pair(versions: Sequence[VersionView]) -> str | None:
 
 
 def _latest_verdict(versions: Sequence[VersionView]) -> VersionView | None:
-    """走らせた版のうち番号が最も大きく、判定のある版（仮置き 14）。"""
+    """実行した版のうち番号が最も大きく、判定のある版（仮置き 14）。"""
     judged = [view for view in versions if view.verdict is not None]
     return max(judged, key=lambda view: view.version) if judged else None
 
@@ -1589,11 +1598,12 @@ def build_strategies(
     runner: Mapping[str, RunnerCard] | None,
     cards_dir: Path,
 ) -> tuple[list[Strategy], bool]:
-    """一覧の行と戦略のページの材料（D43 §5.3 の表）。2 つ目は、カードの置き場から進行中かどうかを
-    決めた行があるか（実行基盤の状態が読めないとき。件数の行の注記）。
+    """一覧の行と戦略のページの材料（D43 §5.3 の表）。2 つ目は、カードの保存先から進行中かどうかを
+    決めた行があるか（Voyager Research Engine の状態が読めないとき。件数の行の注記）。
 
-    行の状態は上から: 進行中（実行基盤の状態の段が C1〜C13）→ 待ち（`queue/` にあり状態に無い、
-    または C0）→ 最新の判定 → 結果なし。状態が読めなければ `taken/` → 進行中、`queue/` → 待ち。
+    行の状態は上から: 進行中（Voyager Research Engine の状態の段が C1〜C13）→ 待ち（`queue/` に
+    あり状態に無い、または C0）→ 最新の判定 → 結果なし。状態が読めなければ `taken/` →
+    進行中、`queue/` → 待ち。
     """
     by_name = {exp.name: exp for exp in experiments}
     from_cards = card_experiments(cards, runner)
@@ -1763,7 +1773,7 @@ def screens_row(
     iso, stale_text = _fetched_parts(fetched)
     title = f"作成 {generated_at}" if generated_at else None
     if title is not None and iso is not None:
-        title += f"。{stale_text}（研究の置き場から取ってきた時刻）"
+        title += f"。{stale_text}（研究の保存先から取得した時刻）"
     extra: dict[str, Any] = {"right": right, "right_title": title}
     if iso is not None:
         extra |= {"fetched": iso, "fetched_text": stale_text}
@@ -1962,13 +1972,13 @@ def publish_lock(screen_dir: Path) -> Iterator[None]:
 
 
 def _staging_prefix() -> str:
-    """道具を単独で走らせたときの戦略のページの書きかけのフォルダの名前の頭
+    """ツールを単独で実行したときの戦略のページの書きかけのフォルダの名前の頭
     （`strategies.next.<プロセス番号>.<一時の名前>/`）。"""
     return f"{STRATEGIES_NEXT}.{os.getpid()}."
 
 
 def _temp_page(out: Path) -> Path:
-    """道具を単独で走らせたときの一覧のページの書きかけ（`.<一覧の名前>.<プロセス番号>.tmp`）。"""
+    """ツールを単独で実行したときの一覧のページの書きかけ（`.<一覧の名前>.<プロセス番号>.tmp`）。"""
     return out.with_name(f".{out.name}.{os.getpid()}.tmp")
 
 
@@ -1992,10 +2002,10 @@ def _process_ended(pid: int) -> bool:
 
 
 def sweep_leftovers(screen_dir: Path, page_name: str = SCREEN_PAGE) -> list[str]:
-    """強制終了された研究の画面の道具が画面のフォルダに残した書きかけを消し、消した名前を返す
+    """強制終了された研究の画面のツールが画面のフォルダに残した書きかけを消し、消した名前を返す
     （PR #414 の設計適合レビューの軽い指摘。D43 §5.1 の v0.13 の注記）。
 
-    消すのは、この道具がプロセス番号を入れて作る次の 3 つの名前に合い、かつそのプロセスが
+    消すのは、このツールがプロセス番号を入れて作る次の 3 つの名前に合い、かつそのプロセスが
     もう無いと確かめられたものだけ: 戦略のページの書きかけのフォルダ
     `strategies.next.<番号>.<一時の名前>/`・退けた前のフォルダ `strategies.old.<番号>/`・一覧の
     ページの書きかけ `.<page_name>.<番号>.tmp`。5 分ごとの処理の `strategies.next/` と
@@ -2043,7 +2053,7 @@ def replace_dir(new: Path, final: Path) -> None:
 
 @dataclass(frozen=True, slots=True)
 class Screen:
-    """戦略と結果の材料（一覧の行と、カードの置き場から決めた行があるか）。"""
+    """戦略と結果の材料（一覧の行と、カードの保存先から決めた行があるか）。"""
 
     strategies: list[Strategy]
     fallback: bool
@@ -2058,11 +2068,11 @@ def collect_screen(
     main_root: Path | None = None,
     diagnostics_cache: DiagnosticsCache | None = None,
 ) -> Screen:
-    """版のディレクトリ・事前登録の実験設定・カード・実行基盤の状態から、戦略と結果の材料を集める
-    （D43 §5.3、§10 の「開くもの」）。詳しい説明の有無は `<readback-root>/runs/viewer/cards/`
-    （`cards_dir` を渡せばそこ）で見る。カードと実行基盤の状態は主の作業木 `main_root`（既定は
-    `repo_root`。実行の包みは実験の worktree を `repo_root` に渡すので、主の作業木を別に渡す）
-    から読む。"""
+    """版のディレクトリ・事前登録の実験設定・カード・Voyager Research Engine の状態から、戦略と
+    結果の材料を集める（D43 §5.3、§10 の「開くもの」）。詳しい説明の有無は
+    `<readback-root>/runs/viewer/cards/`（`cards_dir` を渡せばそこ）で見る。カードと Voyager
+    Research Engine の状態はメインの worktree `main_root`（既定は `repo_root`。実行の包みは
+    実験の worktree を `repo_root` に渡すので、メインの worktree を別に渡す）から読む。"""
     main = main_root or repo_root
     cards = read_cards(main)
     runner = runner_cards(main / "runs" / "runner" / "state")
@@ -2103,8 +2113,8 @@ def write_screen(
     5 分ごとの処理の `strategies.next/` と重ならない）に全部書く。
     `strategies_next` を渡さないときは書き終えた後に `strategies/` と置き換える。渡したとき
     （5 分ごとの処理）は置き換えない（呼ぶ側が一覧のページと一緒に置き換える）。リンクはどちらでも
-    最後の置き場（`strategies/`）から見た相対で作る。置き換える前に、錠の中で、強制終了された
-    この道具の書きかけを消す（`sweep_leftovers`）。
+    最後の保存先（`strategies/`）から見た相対で作る。置き換える前に、錠の中で、強制終了された
+    このツールの書きかけを消す（`sweep_leftovers`）。
     """
     screen_dir = out.parent
     if strategies_next is None:
@@ -2163,7 +2173,7 @@ def main(argv: list[str] | None = None) -> int:
         "--runs-root",
         type=Path,
         default=Path("."),
-        help="`experiment run --out` に渡した置き場（その下の runs/experiments/ を読む）",
+        help="`experiment run --out` に渡した保存先（その下の runs/experiments/ を読む）",
     )
     parser.add_argument(
         "--repo-root",
@@ -2175,13 +2185,15 @@ def main(argv: list[str] | None = None) -> int:
         "--main-root",
         type=Path,
         default=None,
-        help="カード・規則の図の台本・研究の実行基盤の状態を読む主の作業木（既定: --repo-root）",
+        help="カード・規則の図の台本・Voyager Research Engine の状態を読むメインの worktree"
+        "（既定: --repo-root）",
     )
     parser.add_argument(
         "--readback-root",
         type=Path,
         default=None,
-        help="読み戻しを探す根（その下の runs/viewer/cards/ を見る。既定: --runs-root と同じ）",
+        help="読み戻しを探すルートディレクトリ（その下の runs/viewer/cards/ を見る。"
+        "既定: --runs-root と同じ）",
     )
     parser.add_argument(
         "--out", type=Path, help="一覧のページの HTML（既定: <runs-root>/runs/viewer/index.html）"
@@ -2196,8 +2208,9 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     out = args.out or args.runs_root / "runs" / "viewer" / "index.html"
-    # 「診断」のタブの材料の控え（D48 §8.3・第9.4節の P4。画面のフォルダの直下。手元の画面と写しの
-    # 画面で別のファイル）。読み直しが長いときは途中でも書き、最後にこの回に使った項目だけを書く。
+    # 「診断」のタブの材料のキャッシュ（D48 §8.3・第9.4節の P4。画面のフォルダの直下。手元の画面と
+    # 写しの画面で別のファイル）。読み直しが長いときは途中でも書き、最後にこの回に使った
+    # 項目だけを書く。
     diagnostics_cache = DiagnosticsCache(cache_path(out.parent))
     try:
         screen = collect_screen(
@@ -2214,8 +2227,8 @@ def main(argv: list[str] | None = None) -> int:
     out.parent.mkdir(parents=True, exist_ok=True)
     now = datetime.now(UTC)
     generated_at = now.astimezone().strftime("%Y-%m-%d %H:%M")
-    # 研究の置き場（S3）の作業用の写しから作った画面は、取ってきた時刻を上の帯に埋め込む（D37 の
-    # 仮置き 53、D43 の仮置き 10。置き場に届かないときは最後に取ってきた写しで作るため）。
+    # 研究の保存先（S3）の作業用の写しから作った画面は、取ってきた時刻を上の帯に埋め込む（D37 の
+    # 仮置き 53、D43 の仮置き 10。保存先に届かないときは最後に取ってきた写しで作るため）。
     fetched = fetched_at(args.runs_root)
     pages = write_screen(
         screen,
@@ -2227,7 +2240,7 @@ def main(argv: list[str] | None = None) -> int:
         strategies_next=args.strategies_next,
     )
     count = sum(len(item.versions) for item in screen.strategies)
-    # 成績の数値は出さない（置き場と件数だけ）。
+    # 成績の数値は出さない（保存先と件数だけ）。
     print(
         f"研究の画面を書き出した: {out.resolve()}（戦略 {len(screen.strategies)} 件・"
         f"版 {count} 件・"
@@ -2772,7 +2785,7 @@ _STRATEGY_SCRIPT = """(() => {
       ${sectionsHtml(head, 0, true)}${sectionsHtml(rest, head.length, false)}`;
   }
 
-  // 「診断」のタブ（D48 §3.3）。中身は画面の道具が作った HTML。「表を開く」は、組の細かい表の
+  // 「診断」のタブ（D48 §3.3）。中身は画面のツールが作った HTML。「表を開く」は、組の細かい表の
   // 閉じた折りたたみを開いて、その表の見出しへ移る（決定 D48-4）。その表がある組を標準の組・
   // 候補の組の順に探し、どちらの組にも表が無いときだけ、最初にある組の折りたたみへ移る。
   function renderDiagnostics(pane, ver) {

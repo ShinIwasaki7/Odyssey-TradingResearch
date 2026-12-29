@@ -1,10 +1,11 @@
 """幅の表の後継の版を切り替える PR の本文に貼る、前後の違いの 3 行を書き出す（D50 の実装 PR 8）。
 
-使い方（リポジトリの根で。版管理の記録 `manifest.json` だけを読む。値の表も系列も開かない）::
+使い方（リポジトリのルートディレクトリで。版管理の記録 `manifest.json` だけを読む。値の表も系列も
+開かない）::
 
     uv run python -m tools.ops.successor_differences --after <新しい版> [--before <前の版>]
 
-`--before` を省くのは、最初の切り替えだけ。出すのは道具の版・必要な日数・元の表の版（確認ページ
+`--before` を省くのは、最初の切り替えだけ。出すのはツールの版・必要な日数・元の表の版（確認ページ
 3 回目の軽い c）。違ってよいかは、切り替えの PR を merge する人間が見て決める。
 """
 
@@ -43,7 +44,7 @@ def facts_of(tables_root: Path, version: str) -> dict[str, str]:
     if part is None or not same:
         raise Unreadable(f"版 {version} は後継の版の記録ではない")
     return {
-        "道具の版": f"{part.tool} {part.tool_version}",
+        "ツールの版": f"{part.tool} {part.tool_version}",
         "必要な日数": str(part.required.days),
         "元の表の版": base,
     }

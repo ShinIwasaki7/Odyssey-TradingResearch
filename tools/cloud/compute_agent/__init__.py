@@ -4,15 +4,15 @@ AWS の計算機の上で、起動の手順（起動の型板の user-data）が
 
     uv run --frozen python -m tools.cloud.compute_agent --job-id <仕事の識別子>
 
-研究の置き場の名前は、計算機の目印のタグ `OdysseyResearchBucket` から読む（IMDSv2）。名乗りは
+研究の保存先の名前は、計算機の目印のタグ `OdysseyResearchBucket` から読む（IMDSv2）。名乗りは
 計算機の役割（鍵を置かない）。手順は `agent` の説明（D37 §5.2 の手順 1〜8）。
 
 | モジュール | 中身 |
 |---|---|
-| `job` | 仕事の書式 `jobs/<id>/job.json` と仕事の置き場の名前、一覧のダイジェスト |
-| `store` | 研究の置き場（S3）の物の読み書きの小さな口（boto3） |
+| `job` | 仕事の書式 `jobs/<id>/job.json` と仕事の保存先の名前、一覧のダイジェスト |
+| `store` | 研究の保存先（S3）の物の読み書きの小さな口（boto3） |
 | `system` | 計算機（Linux）の上の操作: 時計・起動の時刻・電源を切る予約・IMDSv2 |
-| `reflect` | 版のディレクトリの反映（D37 §5.3.3。実装 PR 5 の置き場の口への差し替え口） |
+| `reflect` | 版のディレクトリの反映（D37 §5.3.3。実装 PR 5 の保存先の口への差し替え口） |
 | `upload` | run の詳細の上げ込み（上書きしない 3 つの場合）とほかの成果物 |
 | `agent` | 手順 1〜8 |
 """
@@ -32,7 +32,7 @@ DEFAULT_WORK = Path("/opt/odyssey/work")
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python -m tools.cloud.compute_agent",
-        description="AWS の計算機の上で 1 つの仕事を走らせる（D37 §5.2）",
+        description="AWS の計算機の上で 1 つの仕事を実行する（D37 §5.2）",
     )
     parser.add_argument("--job-id", required=True, help="仕事の識別子（目印のタグ OdysseyJobId）")
     parser.add_argument(
@@ -65,7 +65,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         bucket = system.tag(BUCKET_TAG)
     except SystemError_ as exc:
-        print(f"研究の置き場の名前（タグ {BUCKET_TAG}）を読めない: {exc}", file=sys.stderr)
+        print(f"研究の保存先の名前（タグ {BUCKET_TAG}）を読めない: {exc}", file=sys.stderr)
         return EXIT_NO_MARKER
     if not BUCKET_NAME.fullmatch(bucket):
         print(f"タグ {BUCKET_TAG} の値がバケットの名前でない: {bucket!r}", file=sys.stderr)
@@ -77,7 +77,7 @@ def main(argv: list[str] | None = None) -> int:
         store=store,
         system=system,
         paths=AgentPaths(repo=args.repo.resolve(), work=args.work.resolve()),
-        # 台帳の置き場の台帳の物を前後で読む（D37 §5.2.1 の 12。計算機の役割の読む権限）。
+        # 台帳の保存先の台帳の物を前後で読む（D37 §5.2.1 の 12。計算機の役割の読む権限）。
         ledger_store=lambda name: S3ObjectStore(bucket=name, client=client),
     )
     return agent.run()

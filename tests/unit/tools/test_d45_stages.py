@@ -824,7 +824,7 @@ def test_a_queued_card_may_not_become_version_4_and_other_edits_are_judged_as_be
         assert failed(data, data | {"prediction": "横ばいで取引が減る"}) == {}
         rewritten = failed(data, _pullback(mouth="human"))
         assert set(rewritten) == {5}
-        assert any("待ち行列に置けない" in message for message in rewritten[5])
+        assert any("仮説カードキューに置けない" in message for message in rewritten[5])
 
 
 #: この PR の前の道具（main db91fe59）が、同じ入力から書いた注記の全文。

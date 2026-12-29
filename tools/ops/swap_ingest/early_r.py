@@ -1,9 +1,8 @@
 """2017-01〜2019-03 の R の値を足した値の版を作る段（`early-r`。D29 §6.4。実装 PR 5b）。
 
-人間は控えの第77節で、2017-01〜2019-03 の値の作り方に R（政策金利の差から計算）を選び、控えの第78節
-で D29-22 (a)（通貨ペア × 売買ごとに測った上乗せを引く）・D29-23 (a)（新しい値の版を 1 つ
-作る）と仮置き
-118〜133 を決めた。
+人間は答えの記録の第77節で、2017-01〜2019-03 の値の作り方に R（政策金利の差から計算）を選び、
+答えの記録の第78節で D29-22 (a)（通貨ペア × 売買ごとに測った上乗せを引く）・D29-23 (a)（新しい
+値の版を 1 つ作る）と仮置き 118〜133 を決めた。
 
 段の流れ（D29 §6.4.3）:
 
@@ -18,13 +17,13 @@
 5. 既存の値の版の行をそのまま引き継ぎ（E5）、R の行を足した新しい値の版（確定・未承認）を書く。
    検査 7 の上限（E6）と、買い・売りがどちらも正の行（E7）は警告だけ。検査 8 は R の部分に当てない。
 
-R の式・日数・金利の読み方・価格の読み方は、ズレの測定の道具の関数をそのまま使う（仮置き 118。
+R の式・日数・金利の読み方・価格の読み方は、ズレの測定のツールの関数をそのまま使う（仮置き 118。
 式を 2 か所に書かない）。値はどの出力（標準出力・検査の報告・manifest）にも出さない。値は
 `table.csv`（版管理の外）だけに書く。検査の報告に出すのは件数・日付・通貨ペア・売買と、統計（上乗せ
 の年率・上乗せを引いた後の差の中央値と符号の一致率。仮置き 127）だけ。
 
 終了コード: 0 = 値の版を作った、1 = 検査で止まった（報告を `_failed/` に書いた）、2 = 入力・設定・
-道具の誤り（何も書かない）。
+ツールの誤り（何も書かない）。
 """
 
 from __future__ import annotations
@@ -120,7 +119,7 @@ _TOP_KEYS: Final = frozenset(
 _HEX64: Final = re.compile(r"[0-9a-f]{64}")
 _DISPLAY: Final = Decimal("0.0001")
 _HALF: Final = Decimal("0.5")
-#: R の行の穴を近い値で埋める規則（控えの第81節「近い値で埋める (Recommended)」。
+#: R の行の穴を近い値で埋める規則（人間の答えの記録の第81節「近い値で埋める (Recommended)」。
 #: D29 仮置き 143〜145）。
 GAP_FILL_RULE: Final = "nearest_value_v1"
 #: 価格を前の取引日の値で埋めるとき、遡る取引日の数の上限（D29 仮置き 144）。
@@ -130,7 +129,7 @@ FILL_RATE_FIRST: Final = "rate_first_published"
 FILL_PRICE_SAME_DAY: Final = "price_same_trading_day_bar"
 FILL_PRICE_PREVIOUS_DAY: Final = "price_previous_trading_day"
 
-#: 通貨ペアの 1 分足（bid）の時刻と終値を返す関数（試験の差し替え口。
+#: 通貨ペアの 1 分足（bid）の時刻と終値を返す関数（テストの差し替え口。
 #: 既定は承認済みの価格の版を読む）。
 MinuteBarsFor = Callable[[str], MinuteCloses]
 #: 期間ごとの表で、作り方を選ぶまで値の無い行の状態（`period_table()` の最初の行）。
@@ -209,7 +208,7 @@ def load_early_r_config(path: Path) -> EarlyRConfig:
     if isinstance(version, bool) or not isinstance(version, int) or version < 1:
         raise _fail(path, "version は 1 以上の整数であること")
     if payload["method"] != METHOD_R:
-        raise _fail(path, f"method は {METHOD_R!r} であること（控えの第77節）")
+        raise _fail(path, f"method は {METHOD_R!r} であること（人間の答えの記録の第77節）")
     early_start, early_end = _period(payload["early_period"], path, "early_period")
     if (early_start, early_end) != (EARLY_PERIOD_FIRST, EARLY_PERIOD_LAST):
         raise _fail(
@@ -264,7 +263,7 @@ def _rates_on(inputs: _Inputs, symbol: str, day: date) -> tuple[Decimal | None, 
 
 
 def _r(inputs: _Inputs, symbol: str, side: str, day: date, markup: Decimal) -> Decimal | None:
-    """上乗せ `markup`（年率 %）を引いた R の値（作れなければ `None`）。式は測定の道具のもの。"""
+    """上乗せ `markup`（年率 %）を引いた R の値（作れなければ `None`）。式は測定のツールのもの。"""
     price = inputs.prices.get((symbol, day))
     base_rate, quote_rate = _rates_on(inputs, symbol, day)
     if price is None or base_rate is None or quote_rate is None:
@@ -288,7 +287,7 @@ def _r_from(
     base_rate: Decimal,
     quote_rate: Decimal,
 ) -> Decimal:
-    """与えた価格と金利での R の値（式は測定の道具のもの。埋めた値を使う R の行のため）。"""
+    """与えた価格と金利での R の値（式は測定のツールのもの。埋めた値を使う R の行のため）。"""
     return r_value(
         side=side,
         price=price,
@@ -299,7 +298,7 @@ def _r_from(
     )
 
 
-# --- R の行の穴を近い値で埋める（控えの第81節） ---------------------------------------
+# --- R の行の穴を近い値で埋める（人間の答えの記録の第81節） ---------------------------------------
 # R の期間の行だけに使う。上乗せと当てはまりの計算には使わない。
 
 
@@ -705,10 +704,10 @@ def early_r(
 ) -> int:
     """段 `early-r`: R の値を足した新しい値の版（確定・未承認）を書く（D29 §6.4.3 の段 1）。
 
-    `minute_bars` は試験の差し替え口。`None` なら承認済みの価格の版の 1 分足を読む
+    `minute_bars` はテストの差し替え口。`None` なら承認済みの価格の版の 1 分足を読む
     （測定と同じ守り）。上乗せと当てはまりの価格は測定と同じ読み方（NY17 時の前
     `price_window_minutes` 分の中の最後の足）。
-    R の期間の価格の穴だけを近い値で埋める（控えの第81節）。
+    R の期間の価格の穴だけを近い値で埋める（人間の答えの記録の第81節）。
     """
     try:
         config = load_early_r_config(config_path)
@@ -834,7 +833,8 @@ def early_r(
         )
         return _write_failed(layout, base, failed_key, report, out)
 
-    # R の行（仮置き 120・123〜125。穴は近い値で埋める。控えの第81節・仮置き 143〜145）。
+    # R の行（仮置き 120・123〜125。穴は近い値で埋める。人間の答えの記録の第81節・仮置き
+    # 143〜145）。
     r_rows: list[TableRow] = []
     missing: list[dict[str, str]] = []
     filled: list[dict[str, Any]] = []
@@ -1009,7 +1009,7 @@ def early_r(
         out(f"同じ識別子の値の版が既にある: {layout.relative(final)}。何も書いていない")
         return 2
     out(f"値の版を作った（確定・未承認。作り方 R）: {vid}")
-    out(f"  置き場: {layout.relative(final)}")
+    out(f"  保存先: {layout.relative(final)}")
     out(f"  研究の期間の部分のダイジェスト: {new_identity['research_part_digest']}")
     out(
         f"  R の行 {len(r_rows)}"

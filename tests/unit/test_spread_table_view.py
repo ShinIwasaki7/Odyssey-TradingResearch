@@ -165,7 +165,7 @@ def test_values_go_to_the_html_and_only_facts_go_to_the_terminal(
     directory = tmp_path / "tables" / version
     path = tmp_path.resolve() / "view" / f"spread_table_{version}.html"
     lines = out.splitlines()
-    assert lines[0] == f"道具のコミット: {st.built_from(REPO)['git_commit']}"
+    assert lines[0] == f"ツールのコミット: {st.built_from(REPO)['git_commit']}"
     assert lines[1].startswith("未コミットの直し: ")
     assert lines[2:] == [
         f"表の版の識別子: {version}（{state}）",
@@ -175,7 +175,7 @@ def test_values_go_to_the_html_and_only_facts_go_to_the_terminal(
         ),
         "通貨の数: 8、行の数: 3840",
         f"HTML: {path}",
-        "結果: 合格（ハッシュが記録とも走りの控えとも同じ表から HTML を作った）",
+        "結果: 合格（ハッシュが記録とも実行のログとも同じ表から HTML を作った）",
     ]
     html = path.read_text(encoding="utf-8")
     assert path.stat().st_mode & 0o777 == 0o600
@@ -335,7 +335,7 @@ def test_a_file_that_differs_from_the_run_record_stops_before_any_value_is_read(
     record = {**_hashes(tmp_path / "tables" / version), name: "f" * 64}
     code, out = run(version, record=record)
     assert code == 1
-    assert f"{name} のハッシュが、渡した走りの控えのハッシュと違う" in out
+    assert f"{name} のハッシュが、渡した実行のログのハッシュと違う" in out
     assert parsed == []
 
 
@@ -351,7 +351,7 @@ def test_a_correction_changed_together_with_its_record_stops(
     _edit(directory, lambda manifest: manifest["correction"].update(sha256=_sha(body)))
     code, out = run(version, record=record)
     assert code == 1
-    assert "走りの控えのハッシュと違う" in out
+    assert "実行のログのハッシュと違う" in out
     assert parsed == []
 
 
@@ -366,7 +366,7 @@ def test_after_the_approval_the_hash_of_the_approved_record_is_passed(
     _edit(directory, lambda manifest: manifest.update(approval=approval))
     code, out = run(version, record=before)
     assert code == 1
-    assert "manifest.json のハッシュが、渡した走りの控えのハッシュと違う" in out
+    assert "manifest.json のハッシュが、渡した実行のログのハッシュと違う" in out
     after = _hashes(directory)
     assert {name for name in before if before[name] != after[name]} == {"manifest.json"}
     assert run(version, record=after)[0] == 0
@@ -378,7 +378,7 @@ def test_a_malformed_hash_of_the_run_record_stops(tmp_path: Path, run: Run, name
     record = {**_hashes(tmp_path / "tables" / version), name: "ABC"}
     code, out = run(version, record=record)
     assert code == 1
-    assert f"{name} の控えのハッシュは、小文字の 16 進 64 文字で渡す" in out
+    assert f"{name} のハッシュ（実行のログの値）は、小文字の 16 進 64 文字で渡す" in out
 
 
 @pytest.mark.parametrize("name", ["--manifest-sha256", "--table-sha256", "--correction-sha256"])
@@ -541,7 +541,7 @@ def test_a_place_inside_a_git_work_tree_is_refused(tmp_path: Path, run: Run, kin
         (tree / ".git").write_text("gitdir: 人工\n", encoding="utf-8")
     code, out = run(version, tree / "a" / "b")
     assert code == 1
-    assert "git の作業木の中" in out
+    assert "git の worktree の中" in out
     assert not (tree / "a").exists()
 
 
@@ -549,7 +549,7 @@ def test_a_place_inside_the_tables_is_refused(tmp_path: Path, run: Run) -> None:
     version = _write(tmp_path / "tables")
     code, out = run(version, tmp_path / "tables" / version)
     assert code == 1
-    assert "表の置き場の中" in out
+    assert "表の保存先の中" in out
 
 
 def test_an_existing_html_is_not_overwritten(tmp_path: Path, run: Run) -> None:

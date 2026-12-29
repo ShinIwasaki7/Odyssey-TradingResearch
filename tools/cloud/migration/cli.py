@@ -1,4 +1,4 @@
-"""移す道具の入口（`python -m tools.cloud.migration <部分命令>`）。
+"""移すツールの入口（`python -m tools.cloud.migration <部分命令>`）。
 
 部分命令:
 
@@ -11,12 +11,12 @@
   ``--go`` には
   ``--provider-terms-confirmed``（データの提供元の保存の条件を人間が読んで「よい」と確かめた印。
   D37 §6.1 の 1）が要る。
-- ``verify``: 研究の置き場と一覧を照らし、消してよい手元のファイルの一覧を書く。``--go`` が
+- ``verify``: 研究の保存先と一覧を照らし、消してよい手元のファイルの一覧を書く。``--go`` が
   無ければ下見だけ。
 
-終了コード: 0 = すべて済んだ（下見を含む）、1 = 上げられない・合わない物がある・置き場に届かない、
+終了コード: 0 = すべて済んだ（下見を含む）、1 = 上げられない・合わない物がある・保存先に届かない、
 2 = 引数・一覧・前提の誤り（ふつうは何も呼ばない。上げる直前の置き先の判定し直しで止まったときは、
-それより前の物は上がっている。一覧を作り直して走らせ直す）。
+それより前の物は上がっている。一覧を作り直して実行し直す）。
 
 **手元のファイルを消さない。** AWS を呼ぶのは ``--go`` のときだけ。
 """
@@ -69,9 +69,9 @@ __all__ = ["main"]
 _MIB: Final = 1024 * 1024
 _GIB: Final = 1024 * _MIB
 
-#: `--go` のときだけ呼ぶ、S3 の client を作る関数（試験で偽物に差し替える）。
+#: `--go` のときだけ呼ぶ、S3 の client を作る関数（テストで偽物に差し替える）。
 ClientFactory = Callable[[str], Any]
-#: 版管理のファイルの一覧を返す関数（試験で差し替える）。
+#: 版管理のファイルの一覧を返す関数（テストで差し替える）。
 TrackedReader = Callable[[Path], frozenset[str]]
 
 
@@ -80,7 +80,7 @@ def _default_client(profile: str) -> Any:
 
 
 def git_tracked(root: Path) -> frozenset[str]:
-    """`root` の作業木で版管理されている `data/`・`runs/` の下のファイル（手元に残す）。"""
+    """`root` の worktree で版管理されている `data/`・`runs/` の下のファイル（手元に残す）。"""
     completed = subprocess.run(  # noqa: S603 - 決まった引数の git だけ
         ["git", "-C", str(root), "ls-files", "-z", "--", "data", "runs"],  # noqa: S607
         capture_output=True,
@@ -130,7 +130,7 @@ def _cmd_plan(args: argparse.Namespace, out: TextIO, tracked_reader: TrackedRead
         tracked = tracked_reader(root)
     except (OSError, subprocess.CalledProcessError) as exc:
         raise InventoryError(
-            f"版管理のファイルの一覧を読めない（--root が作業木か）: {exc}"
+            f"版管理のファイルの一覧を読めない（--root が worktree か）: {exc}"
         ) from exc
     inventory = build_inventory(
         root,
@@ -213,7 +213,7 @@ def _cmd_upload(args: argparse.Namespace, out: TextIO, client_factory: ClientFac
     if not result.complete:
         out.write("上げられなかった物がある（上の行の conflict・changed・held を見る）\n")
         return 1
-    out.write("全部が置き場にある。次は verify\n")
+    out.write("全部が保存先にある。次は verify\n")
     return 0
 
 
@@ -246,33 +246,38 @@ def _cmd_verify(args: argparse.Namespace, out: TextIO, client_factory: ClientFac
     key = save_verify_record(store, inventory, data, now=now)
     counts = result.counts()
     out.write("結果: " + "、".join(f"{name} {count}" for name, count in counts.items()) + "\n")
-    out.write(f"報告: {report_path}（置き場の写し {key}）\n")
+    out.write(f"報告: {report_path}（保存先の写し {key}）\n")
     out.write(f"消してよい手元のファイル: {len(result.deletable)} 件（{deletable_path}）\n")
     if result.local_changed:
         out.write(
             f"手元が一覧と違うため消してよい一覧に入れなかった: {len(result.local_changed)} 件"
             "（一覧を作り直して上げ直す）\n"
         )
-    out.write("道具は何も消していない。消すのは一覧を見た人間が名前で行う\n")
+    out.write("ツールは何も消していない。消すのは一覧を見た人間が名前で行う\n")
     return 0 if result.complete and not result.local_changed else 1
 
 
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python -m tools.cloud.migration",
-        description="価格データと runs/ を研究の置き場（S3）へ移す道具（D37 §6）。手元は消さない。",
+        description="価格データと runs/ を研究の保存先（S3）へ移すツール（D37 §6）。"
+        "手元は消さない。",
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
     plan = sub.add_parser("plan", help="移すものの一覧を作る（AWS を呼ばない）")
-    plan.add_argument("--root", required=True, help="リポジトリの根（主の作業木）")
+    plan.add_argument(
+        "--root",
+        required=True,
+        help="リポジトリのルートディレクトリ（ふだん `git pull` を実行しているフォルダ）",
+    )
     plan.add_argument(
         "--out", required=True, help="一覧を書くファイル（リポジトリの外。上書きしない）"
     )
     plan.add_argument("sources", nargs="+", help="移すもの（data/・runs/ の下の相対の名前）")
 
     def aws_args(command: argparse.ArgumentParser) -> None:
-        command.add_argument("--bucket", required=True, help="研究の置き場の名前")
+        command.add_argument("--bucket", required=True, help="研究の保存先の名前")
         command.add_argument(
             "--profile",
             default=DEFAULT_PROFILE,
@@ -288,18 +293,20 @@ def _parser() -> argparse.ArgumentParser:
     up = sub.add_parser("upload", help="一覧のとおりに上げる")
     aws_args(up)
     up.add_argument("--inventory", required=True, help="plan が書いた一覧")
-    up.add_argument("--root", required=True, help="リポジトリの根（plan と同じ）")
+    up.add_argument("--root", required=True, help="リポジトリのルートディレクトリ（plan と同じ）")
     up.add_argument(
         "--provider-terms-confirmed",
         action="store_true",
         help="データの提供元の保存の条件を人間が読んで「よい」と確かめた（--go に要る）",
     )
 
-    check = sub.add_parser("verify", help="置き場と一覧を照らす（読み直して SHA-256 を数える）")
+    check = sub.add_parser("verify", help="保存先と一覧を照らす（読み直して SHA-256 を数える）")
     aws_args(check)
     check.add_argument("--inventory", required=True, help="plan が書いた一覧")
     check.add_argument(
-        "--root", required=True, help="リポジトリの根（手元が一覧と同じかを数え直す）"
+        "--root",
+        required=True,
+        help="リポジトリのルートディレクトリ（手元が一覧と同じかを数え直す）",
     )
     check.add_argument("--report", required=True, help="照合の報告を書くファイル（上書きしない）")
     return parser
@@ -326,6 +333,6 @@ def main(
         stream.write(f"誤り: {exc}\n")
         return 2
     except StoreError as exc:
-        stream.write(f"置き場に届かない・断られた: {exc}\n")
-        stream.write("同じ引数で走らせ直すと、済んだ物は飛ばして続きから進む\n")
+        stream.write(f"保存先に届かない・断られた: {exc}\n")
+        stream.write("同じ引数で実行し直すと、済んだ物は飛ばして続きから進む\n")
         return 1

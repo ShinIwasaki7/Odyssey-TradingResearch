@@ -67,7 +67,7 @@ __all__ = [
     "read_requests",
 ]
 
-#: 正本の置き場（リポジトリの根から。決定 D49-4）。
+#: 正本の保存先（リポジトリのルートディレクトリから。決定 D49-4）。
 REQUESTS_PATH: Final = "docs/components/requests.yaml"
 #: 自由文の長さの上限（文字。発想役の書けない種類の文・分析役の部品の文と同じ値）。
 TEXT_LIMIT: Final = 200
@@ -96,7 +96,7 @@ SOURCES: Final[Mapping[str, str]] = {
     "card_writer": "カードの書き手",
     "analyst": "分析役",
     "human": "人間",
-    "implementer": "実装役",
+    "implementer": "実装担当",
 }
 
 _ID: Final = re.compile(r"R-[0-9]{4}")
@@ -393,7 +393,7 @@ def parse_requests(text: str, *, name: str = REQUESTS_PATH) -> tuple[RequestList
 
 
 def read_requests(repo: Path) -> tuple[RequestList | None, list[str]]:
-    """リポジトリの根から正本を読み、検査する。"""
+    """リポジトリのルートディレクトリから正本を読み、検査する。"""
     path = repo / REQUESTS_PATH
     if not path.is_file():
         return None, [f"{REQUESTS_PATH} が無い"]

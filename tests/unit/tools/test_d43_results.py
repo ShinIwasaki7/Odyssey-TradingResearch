@@ -442,7 +442,7 @@ def test_r7_a_runner_card_without_a_card_file_still_makes_a_row(tmp_path: Path) 
 
 def test_r13_the_fallback_note_and_rows(demo: Path) -> None:
     page = _read(demo / "variants" / "results_fallback" / "index.html")
-    assert "<span class='muted'>進行中かどうかはカードの置き場から決めた</span>" in page
+    assert "<span class='muted'>進行中かどうかはカードの保存先から決めた</span>" in page
     rows = {row["id"]: row["st"] for row in _index(demo, "variants/results_fallback")["rows"]}
     assert rows["c_a20261210_ema_pullback_usdjpy"] == "run"  # taken/
     assert rows["c_h20261212_range_breakout_gbpjpy"] == "wait"  # queue/
