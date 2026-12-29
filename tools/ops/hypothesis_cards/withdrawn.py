@@ -5,8 +5,8 @@
 
 - 一覧は `configs/runner/withdrawn_cards.yaml`。人間が PR の merge で承認する（定型 PR が変えられる
   置き場の外）。ファイルが無ければ、取り下げたカードは無い。
-- 相手から外すのは、一覧に載り、かつ一巡の報告の前に人間が途中で終えた（`ended_midway`）カードと、
-  その実験の戦略の宣言。両方を一緒に外す（片方だけ残ると、残った方に当たって落ちる）。
+- 相手から外すのは、一覧に載り、かつ報告の PR を出す前に人間が途中で終えた（`ended_midway`）
+  カードと、その実験の戦略の宣言。両方を一緒に外す（片方だけ残ると、残った方に当たって落ちる）。
 - 宣言は、そのカードの版 1 と同じ規則の物だけを外す（`Released.covers`）。値だけを変えた改善の版は
   版 1 と同じ規則なので外れ、部品・つなぎ方を変えた改善の版は相手のまま残る。
 - 外すのは、**同じ内容の人間の口のカード**を調べるときだけ（戦略と格子が、取り下げたカードと
@@ -32,6 +32,7 @@ from tools.ops.hypothesis_cards.card import (
     parse_card,
 )
 from tools.ops.hypothesis_cards.frozen import thaw
+from tools.ops.hypothesis_cards.generate import run_record_path
 from tools.ops.hypothesis_cards.normalize import NormalizationError, rule_digest
 from tools.ops.hypothesis_cards.repo import (
     HYPOTHESES_DIR,
@@ -41,7 +42,8 @@ from tools.ops.hypothesis_cards.repo import (
 )
 
 __all__ = [
-    "ENDED_MIDWAY_REASONS",
+    "ENDED_ANYTIME_REASONS",
+    "ENDED_BEFORE_REPORT_REASONS",
     "WITHDRAWN_PATH",
     "Released",
     "WithdrawnCard",
@@ -53,21 +55,25 @@ __all__ = [
 
 #: 取り下げの一覧の置き場。
 WITHDRAWN_PATH: Final = "configs/runner/withdrawn_cards.yaml"
-#: 一巡の報告の前の止まりに、人間が「このカードを終える」と答えたときの、終わり方の記録の `reason`
-#: （止まりの理由の名前。実行器の `reasons.REASONS` との一致は試験で確かめる）。機械の検査の棄却・
-#: 一巡の報告・審査・関門の不合格で終わったカードの名前は入れない。
-ENDED_MIDWAY_REASONS: Final = frozenset(
+#: 終わり方の名前だけで「報告の PR を出す前に人間が終えた」と分かる止まりの理由。人間の「止めて」は
+#: 起動待ち・前さばき待ち・分析中だけで受け付ける。再現が合わないカードは関門を通れないので、
+#: 報告の PR を出す段に進めない（D38 第13.2節）。
+ENDED_BEFORE_REPORT_REASONS: Final = frozenset(
+    {"HUMAN_CARD_STOP", "REPRO_ENV_MISMATCH", "REPRO_MISMATCH"}
+)
+#: 報告の PR を出した後にも起きうる（か、起きないと名前だけでは言い切れない）止まりの理由。名前の
+#: ほかに、報告の PR を出せなかった印（`_never_reported`）が要る。
+#: 2 つを合わせた並びと、実行器の `reasons.REASONS` との一致は試験で確かめる。機械の検査の棄却・
+#: 一巡の報告・審査・関門の不合格で終わったカードの名前は、どちらにも入れない。
+ENDED_ANYTIME_REASONS: Final = frozenset(
     {
         "AMBIGUOUS_RULE",
         "CHANGE_OUT_OF_RULES",
         "CHANGE_PREREG_REJECTED",
         "CI_FAILED",
         "CONVERSION_STALE",
-        "HUMAN_CARD_STOP",
         "LEDGER_CHECK_FAILED",
         "MERGE_STALLED",
-        "REPRO_ENV_MISMATCH",
-        "REPRO_MISMATCH",
         "RUN_ARTIFACT_CONFLICT",
         "RUN_FAILED",
         "RUN_OVER_ESTIMATE",
@@ -183,9 +189,21 @@ def _taken_path(card_id: str) -> str:
     return f"{HYPOTHESES_DIR}/taken/{card_id}.yaml"
 
 
+def _never_reported(view: RepoView, card_id: str, last_version: object) -> bool:
+    """最後の版の様子から、報告の PR を出す段に進んでいないと言い切れるか。
+
+    - 最後の版が 1: 報告を書く段に入れるのは版 2 からなので、進んでいない。
+    - 最後の版の実行記録が無い: 分析の段より前（記録が main に入ってから分析に進む）。
+    どちらでもなければ、進んでいないとは言い切れない（`False`）。"""
+    if isinstance(last_version, bool) or not isinstance(last_version, int) or last_version < 0:
+        return False
+    return last_version == 1 or view.read(run_record_path(card_id, last_version)) is None
+
+
 def ended_midway(view: RepoView, card_id: str) -> bool:
-    """一巡の報告の前に、人間が途中で終えたカードか（終わり方の記録の `reason` で見る）。まだ途中の
-    カード・ほかの終わり方・記録を読めないときは `False`。"""
+    """報告の PR を出す前（終わり方が「報告済み」になる前）に、人間が途中で終えたカードか。
+    終わり方の記録の理由と最後の版で見る。まだ途中のカード・ほかの終わり方・印を読めないか、言い切れない
+    ときは `False`。"""
     if view.read(_done_path(card_id)) is None or view.read(_taken_path(card_id)) is not None:
         return False
     path = f"{HYPOTHESES_DIR}/done/{card_id}.outcome.yaml"
@@ -197,8 +215,12 @@ def ended_midway(view: RepoView, card_id: str) -> bool:
     except (ConfigError, UnicodeDecodeError):
         return False
     reason = data.get("reason")
-    return (
-        data.get("card") == card_id and isinstance(reason, str) and reason in ENDED_MIDWAY_REASONS
+    if data.get("card") != card_id or not isinstance(reason, str):
+        return False
+    if reason in ENDED_BEFORE_REPORT_REASONS:
+        return True
+    return reason in ENDED_ANYTIME_REASONS and _never_reported(
+        view, card_id, data.get("last_version")
     )
 
 

@@ -21,7 +21,7 @@ from tests.fixtures.hypothesis_cards import (
 from tools.ops.hypothesis_cards.card import parse_card
 from tools.ops.hypothesis_cards.changes import CHANGE_OUT_OF_RULES
 from tools.ops.hypothesis_cards.emit import dump_document
-from tools.ops.hypothesis_cards.generate import change_path, generate
+from tools.ops.hypothesis_cards.generate import change_path, generate, run_record_path
 from tools.ops.hypothesis_cards.queue import outcome_bytes
 from tools.ops.hypothesis_cards.repo import DictView, DirView, OverlayView, ToolFailure
 from tools.ops.hypothesis_cards.screening import (
@@ -31,8 +31,10 @@ from tools.ops.hypothesis_cards.screening import (
     screen_card,
 )
 from tools.ops.hypothesis_cards.withdrawn import (
-    ENDED_MIDWAY_REASONS,
+    ENDED_ANYTIME_REASONS,
+    ENDED_BEFORE_REPORT_REASONS,
     WITHDRAWN_PATH,
+    ended_midway,
     listing_problems,
     released_for,
     withdrawn_cards,
@@ -62,13 +64,14 @@ def _world(
     place: str = "done",
     listing: bytes | None = None,
     reason: str = "HUMAN_CARD_STOP",
+    last: int = 1,
     extra: dict[str, bytes] | None = None,
 ) -> OverlayView:
     """人工の古いカード（`place`）と、その版 1 の生成物と、取り下げの一覧を重ねた時点。"""
     generated = generate(VIEW, card=OLD_RAW, version=1, changes={}).files
     files = {f"research/hypotheses/{place}/{OLD_ID}.yaml": OLD_RAW, **generated, **(extra or {})}
     if place == "done":
-        files[OUTCOME] = outcome_bytes(OLD_ID, reason=reason, at=ENDED_AT, last_version=1)
+        files[OUTCOME] = outcome_bytes(OLD_ID, reason=reason, at=ENDED_AT, last_version=last)
     files[WITHDRAWN_PATH] = _listing(OLD_ID) if listing is None else listing
     return OverlayView(VIEW, files)
 
@@ -262,6 +265,58 @@ def test_a_card_that_ended_in_another_way_still_blocks(reason: str) -> None:
     assert len(listing_problems(DictView({}), view)) == 1
 
 
+def _recorded(version: int) -> dict[str, bytes]:
+    """最後の版の実行記録が main にある世界に足すファイル。"""
+    experiment = parse_card(OLD_RAW).experiment_id
+    return {run_record_path(OLD_ID, version): run_record(OLD_ID, experiment, version)}
+
+
+@pytest.mark.parametrize("reason", sorted(ENDED_ANYTIME_REASONS))
+@pytest.mark.parametrize("last", [2, 3])
+def test_a_common_stop_that_may_follow_the_report_still_blocks(reason: str, last: int) -> None:
+    """報告の後にも起きる理由の名前だけでは、報告の前に終えたと言い切れない（版 2 以上で、最後の版の
+    実行記録がある）。相手から外さず、一覧に足す PR も CI が落とす。"""
+    view = _world(reason=reason, last=last, extra=_recorded(last))
+    assert not ended_midway(view, OLD_ID)
+    assert len(listing_problems(DictView({}), view)) == 1
+
+
+def test_a_reported_card_with_a_common_stop_falls_as_a_duplicate() -> None:
+    view = _world(reason="TOOL_FAILURE", last=2, extra=_recorded(2))
+    result = screen_card(view, card_bytes(_again()))
+    assert result.reason == CARD_DUPLICATE_RULE and len(result.problems) == 2
+
+
+@pytest.mark.parametrize("reason", sorted(ENDED_BEFORE_REPORT_REASONS))
+def test_a_stop_that_cannot_follow_the_report_releases_at_any_version(reason: str) -> None:
+    """人間の「止めて」と再現の不一致は、版 2 の実行記録があっても報告の PR の前と分かる。"""
+    view = _world(reason=reason, last=2, extra=_recorded(2))
+    assert ended_midway(view, OLD_ID) and listing_problems(DictView({}), view) == []
+
+
+@pytest.mark.parametrize("reason", sorted(ENDED_ANYTIME_REASONS))
+def test_a_common_stop_releases_when_the_report_was_out_of_reach(reason: str) -> None:
+    # 版 1（実行記録があっても、報告を書く段には入れない）と、最後の版の実行記録が無い版 2。
+    assert ended_midway(_world(reason=reason, last=1, extra=_recorded(1)), OLD_ID)
+    assert ended_midway(_world(reason=reason, last=2, extra=_recorded(1)), OLD_ID)
+
+
+def test_the_release_through_a_common_stop_reaches_the_duplicate_check() -> None:
+    view = _world(reason="TOOL_FAILURE", last=1, extra=_recorded(1))
+    result = screen_card(view, card_bytes(_again()))
+    assert result.passed, result.problems
+
+
+@pytest.mark.parametrize("value", ["true", '"1"', "-1", "null", "1.0"])
+def test_an_unreadable_last_version_does_not_release(value: str) -> None:
+    raw = outcome_bytes(OLD_ID, reason="TOOL_FAILURE", at=ENDED_AT, last_version=1)
+    assert b"last_version: 1" in raw
+    changed = raw.replace(b"last_version: 1", f"last_version: {value}".encode())
+    assert not ended_midway(OverlayView(_world(), {OUTCOME: changed}), OLD_ID)
+    gone = raw.replace(b"last_version: 1\n", b"")
+    assert not ended_midway(OverlayView(_world(), {OUTCOME: gone}), OLD_ID)
+
+
 def test_a_card_without_an_ending_record_still_blocks() -> None:
     broken = _world(extra={})
     for raw in (b"x: [", outcome_bytes("a-20261220-x", reason="RUN_FAILED", at="", last_version=1)):
@@ -288,7 +343,8 @@ def test_the_midway_reasons_are_the_stops_a_human_can_end_before_the_report() ->
         "MAIN_CHECKOUT_NOT_READY",
         "PENDING_JUDGMENT_NOT_CLEAR",
     }
-    assert endable - after_the_analysis == ENDED_MIDWAY_REASONS
+    assert not ENDED_BEFORE_REPORT_REASONS & ENDED_ANYTIME_REASONS
+    assert endable - after_the_analysis == ENDED_BEFORE_REPORT_REASONS | ENDED_ANYTIME_REASONS
 
 
 def test_the_ci_checks_only_the_added_lines() -> None:
