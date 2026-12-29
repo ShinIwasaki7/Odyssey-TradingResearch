@@ -54,17 +54,10 @@ class Log:
         return self.run(*argv, *([] if pr is None else ["--pr", pr]))
 
     def answer(
-        self,
-        at: str,
-        *,
-        topic: str = TOPIC,
-        individual: int = 0,
-        provisional: int = 0,
-        wording: int = 0,
+        self, at: str, *, topic: str = TOPIC, individual: int = 0, provisional: int = 0
     ) -> int:
         argv: list[object] = ["answer", "--topic", topic, "--at", at]
         argv += ["--changed-individual", individual, "--changed-provisional", provisional]
-        argv += ["--changed-provisional-wording", wording] if wording else []
         return self.run(*argv)
 
     def move(self, command: str, items: int, *, topic: str = TOPIC, source: str = SOURCE) -> int:
@@ -76,6 +69,11 @@ class Log:
         if not self.path.exists():
             return []
         return [json.loads(line) for line in self.path.read_text(encoding="utf-8").splitlines()]
+
+    @property
+    def side(self) -> Path:
+        """数えから外す・戻す行のファイル。名前を変えると、もう書いた行が読まれなくなる。"""
+        return self.path.with_name("confirmation_log_reclassify.jsonl")
 
     def summary(self, topic: str | None = None) -> str:
         return "\n".join(confirmation_log.summary(self.path, topic))
@@ -386,15 +384,16 @@ def wording_log(log: Log) -> Log:
 
 
 def test_reclassify_takes_wording_out_of_the_revert_rate(wording_log: Log) -> None:
-    before = wording_log.path.read_text(encoding="utf-8")
+    before = wording_log.path.read_bytes()
     assert "**当たる**。仮決定 40 件のうち、人間が変えた物が 11 件（27.5%）" in (
         wording_log.summary()
     )
     assert "数えから外した物" not in wording_log.summary()
+    assert not wording_log.side.exists()
     assert wording_log.move("reclassify", 10) == 0
-    # 前の行は書き換えず、1 行足すだけ。
-    assert wording_log.path.read_text(encoding="utf-8").startswith(before)
-    assert wording_log.records()[-1] == {
+    # 記録のファイルには触れず、隣のファイルに 1 行足すだけ。
+    assert wording_log.path.read_bytes() == before
+    assert json.loads(wording_log.side.read_text(encoding="utf-8")) == {
         "kind": "reclassify",
         "topic": TOPIC,
         "at": "2026-12-28 18:00",
@@ -408,7 +407,7 @@ def test_reclassify_takes_wording_out_of_the_revert_rate(wording_log: Log) -> No
     assert "変えた物 11 件（うち言葉の選び方の変更 10 件）" in text
     assert "数えから外した物: 10 件（理由: 言葉の選び方の変更" in text
     assert "外さなければ、変えた物 11 件・27.5%" in text
-    assert f"- {TOPIC}: 10 件。後から外した 10 件の元になった答え {SOURCE}" in text
+    assert f"- {TOPIC}: 10 件。外した 10 件の元になった答え {SOURCE}" in text
 
 
 def test_what_is_left_can_still_hit(wording_log: Log) -> None:
@@ -416,16 +415,6 @@ def test_what_is_left_can_still_hit(wording_log: Log) -> None:
     text = wording_log.summary()
     assert "**当たる**。仮決定 40 件のうち、人間が変えた物が 3 件（7.5%）" in text
     assert "数えから外した物: 8 件" in text
-
-
-def test_answer_can_separate_wording_at_once(log: Log) -> None:
-    log.ask("2026-12-28 10:00", provisional=20)
-    assert log.answer("2026-12-28 10:10", provisional=3, wording=2) == 0
-    assert log.records()[-1]["changed_provisional"] == 3
-    assert log.records()[-1]["changed_provisional_wording"] == 2
-    text = log.summary()
-    assert "当たらない（仮決定 20 件のうち、変えた物 1 件・5.0%）" in text
-    assert "数えから外した物: 2 件" in text
 
 
 def test_recount_puts_wording_back(wording_log: Log) -> None:
@@ -448,17 +437,14 @@ def test_wording_more_than_changed_is_refused(
     wording_log: Log, capsys: pytest.CaptureFixture[str]
 ) -> None:
     wording_log.move("reclassify", 10)
-    wording_log.ask("2026-12-28 11:00", provisional=5)
-    before = wording_log.path.read_bytes()
+    before = wording_log.side.read_bytes()
     capsys.readouterr()
-    assert wording_log.answer("2026-12-28 11:10", provisional=1, wording=2) == 1
-    assert "人間が変えた仮決定の数（1 件）より多い" in capsys.readouterr().out
-    assert wording_log.answer("2026-12-28 11:10", provisional=1, wording=-1) == 1
     assert wording_log.move("reclassify", 2) == 1
     assert "今数えている物（1 件）より多い" in capsys.readouterr().out
     assert wording_log.move("reclassify", 0) == 1
     assert wording_log.move("reclassify", 1, topic="unknown") == 1
-    assert wording_log.path.read_bytes() == before
+    assert "問うた記録（ask）が無い" in capsys.readouterr().out
+    assert wording_log.side.read_bytes() == before
 
 
 @pytest.mark.parametrize(
@@ -473,12 +459,13 @@ def test_wording_more_than_changed_is_refused(
 def test_moving_needs_the_answer_of_the_human(
     wording_log: Log, capsys: pytest.CaptureFixture[str], source: str, expected: str
 ) -> None:
-    before = wording_log.path.read_bytes()
+    wording_log.move("reclassify", 1)
+    before = wording_log.side.read_bytes()
     capsys.readouterr()
     for command in ("reclassify", "recount"):
         assert wording_log.move(command, 1, source=source) == 1
-    assert expected in capsys.readouterr().out
-    assert wording_log.path.read_bytes() == before
+        assert expected in capsys.readouterr().out
+    assert wording_log.side.read_bytes() == before
 
 
 def test_wording_is_the_only_reason(wording_log: Log) -> None:
@@ -487,9 +474,83 @@ def test_wording_is_the_only_reason(wording_log: Log) -> None:
         with pytest.raises(SystemExit):
             wording_log.run(*argv, *extra)
     row = {"kind": "reclassify", "topic": TOPIC, "at": "2026-12-28 11:00", "items": 1}
-    problem = confirmation_log.record_problem({**row, "reason": "design", "source": SOURCE})
+    problem = confirmation_log.record_problem(
+        {**row, "reason": "design", "source": SOURCE}, confirmation_log.SIDE_KINDS
+    )
     assert problem is not None
     assert "wording" in problem
+
+
+# 2026-12-28 の版（PR #655）のスクリプトが読める行の欄の全部。これより多くても少なくても止まる。
+# 別の worktree の前の版が同じ記録のファイルを読み書きするので、今の版の都合で書き換えない。
+OLD_FIELDS: Final = {
+    "ask": {"kind", "topic", "at", "stage", "individual", "provisional", "pr"},
+    "answer": {"kind", "topic", "at", "changed_individual", "changed_provisional"},
+    "rework": {"kind", "topic", "at", "items", "minutes"},
+    "unneeded": {"kind", "topic", "at", "items"},
+    "defect": {"kind", "topic", "at", "pr"},
+}
+
+
+def test_the_old_script_can_still_read_the_log(wording_log: Log) -> None:
+    wording_log.run("rework", "--topic", TOPIC, "--items", 1, "--minutes", 5)
+    assert wording_log.move("reclassify", 10) == 0
+    assert wording_log.move("recount", 1) == 0
+    wording_log.ask("2026-12-28 11:00", individual=1, provisional=1, pr=1)
+    wording_log.answer("2026-12-28 11:10", provisional=1)
+    wording_log.run("unneeded", "--topic", TOPIC, "--items", 1)
+    wording_log.run("defect", "--topic", TOPIC)
+    records = wording_log.records()
+    assert {record["kind"] for record in records} == set(OLD_FIELDS)
+    for record in records:
+        assert set(record) == OLD_FIELDS[record["kind"]]
+    assert len(wording_log.side.read_text(encoding="utf-8").splitlines()) == 2
+
+
+@pytest.mark.parametrize(
+    ("line", "expected"),
+    [
+        ("{", "JSON として読めない"),
+        (json.dumps({"kind": "defect", "topic": TOPIC, "at": "2026-12-28 11:00", "pr": 1}), "種類"),
+        (
+            json.dumps(
+                {
+                    "kind": "recount",
+                    "topic": "unknown",
+                    "at": "2026-12-28 11:00",
+                    "items": 1,
+                    "source": SOURCE,
+                }
+            ),
+            "「unknown」には、問うた記録（ask）が無い",
+        ),
+    ],
+)
+def test_a_bad_side_file_stops_the_totals_but_not_the_log(
+    wording_log: Log, capsys: pytest.CaptureFixture[str], line: str, expected: str
+) -> None:
+    wording_log.move("reclassify", 10)
+    with wording_log.side.open("a", encoding="utf-8") as handle:
+        handle.write(line + "\n")
+    before = wording_log.side.read_bytes()
+    capsys.readouterr()
+    assert wording_log.run("summary") == 1
+    out = capsys.readouterr().out
+    assert "合計は出していません" in out
+    assert "confirmation_log_reclassify.jsonl" in out
+    assert "2 行目" in out
+    assert expected in out
+    assert wording_log.move("reclassify", 1) == 1
+    assert wording_log.side.read_bytes() == before
+    # 共有の記録への書き足しは、隣のファイルの誤りでは止めない。
+    assert wording_log.ask("2026-12-28 11:00") == 0
+
+
+def test_side_rows_in_the_log_are_refused(wording_log: Log) -> None:
+    wording_log.move("reclassify", 10)
+    with wording_log.path.open("a", encoding="utf-8") as handle:
+        handle.write(wording_log.side.read_text(encoding="utf-8"))
+    assert wording_log.run("summary") == 1
 
 
 # ---------- 読めない行 ----------

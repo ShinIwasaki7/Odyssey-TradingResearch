@@ -5,8 +5,7 @@
     uv run python .claude/skills/decision-page/scripts/confirmation_log.py \
         ask --topic <件> --stage start|merge|midway|other --individual <数> --provisional <数> \
         [--pr <番号>] [--at "YYYY-MM-DD HH:MM"]
-    … answer --topic <件> [--changed-individual <数>] [--changed-provisional <数>]
-        [--changed-provisional-wording <数>] [--at …]
+    … answer --topic <件> [--changed-individual <数>] [--changed-provisional <数>] [--at …]
     … rework --topic <件> --items <数> --minutes <分>
     … unneeded --topic <件> --items <数> [--at …]
     … defect --topic <件> [--pr <番号>]
@@ -18,10 +17,11 @@
   （リポジトリの外。どの命令でも `--log` で変えられる）。人間の言葉・問いの文・成績は書かない。
 - 時刻は日本時間の分まで。省けば今の時刻。
 - `ask` の無い `answer`・時刻の逆転・負の数などは、書かずに断る（終了コード 1）。
-- 言葉の選び方の変更（方針 §6.6）は「すぐ戻す条件」の「人間が変えた物」に数えない。返事と同時に
-  分かれば `answer` の欄（`--changed-provisional` の内数）に、もう書いた返事の分は `reclassify` に
-  書く。`recount` は、外した物を数えに戻す。前の行は書き換えない。外した件数は、
-  `summary` に必ず出る。
+- 言葉の選び方の変更（方針 §6.6）は「すぐ戻す条件」の「人間が変えた物」に数えない。`answer` に
+  全部の数を書いた後、`reclassify` で外す。`recount` は、外した物を数えに戻す。この 2 つの行は、
+  記録の隣の別のファイル（`confirmation_log_reclassify.jsonl`）にだけ書く。記録のファイルは、別の
+  worktree の前の版のスクリプトも読み書きするので、前の版が知らない種類の行や欄を入れない。
+  外した件数は、`summary` に必ず出る。
 - 読めない行が 1 つでもあれば、合計を出さず、書き足しもせずに止まる（終了コード 1）。
 - 標準ライブラリだけを使う。`odyssey_fx` を import しない。
 """
@@ -81,10 +81,9 @@ OTHER_FIELDS: Final[Mapping[str, tuple[str, ...]]] = {
     "reclassify": ("reason", "source"),
     "recount": ("source",),
 }
-# 無くてもよい数の欄。無ければ 0 と読む（前に書いた行には無い）。0 件なら書かない。
-OPTIONAL_FIELDS: Final[Mapping[str, tuple[str, ...]]] = {
-    "answer": ("changed_provisional_wording",),
-}
+# 隣の別のファイルにだけ書く種類。記録のファイルに入れると、前の版のスクリプトが止まる。
+SIDE_KINDS: Final = frozenset({"reclassify", "recount"})
+LOG_KINDS: Final = frozenset(COUNT_FIELDS) - SIDE_KINDS
 
 Record = dict[str, Any]
 
@@ -116,7 +115,7 @@ class Topic:
     changed_individual: int = 0
     changed_provisional: int = 0
     wording: int = 0  # 変えた仮決定のうち、言葉の選び方の変更として数えから外した数
-    wording_sources: list[str] = field(default_factory=list)  # 後から外した・戻した記録の短い文
+    wording_sources: list[str] = field(default_factory=list)  # 外した・戻した記録の短い文
     unneeded: int = 0
     rework_items: int = 0
     rework_minutes: int = 0
@@ -177,17 +176,17 @@ def _count_ok(value: object, least: int = 0) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and least <= value <= NUMBER_MAX
 
 
-def record_problem(raw: object) -> str | None:
-    """記録 1 件の形の誤り。正しければ None。"""
+def record_problem(raw: object, kinds: frozenset[str]) -> str | None:
+    """記録 1 件の形の誤り。正しければ None。`kinds` は、そのファイルに書いてよい種類。"""
     if not isinstance(raw, dict):
         return "物（{...}）でない"
     kind = raw.get("kind")
-    if not isinstance(kind, str) or kind not in COUNT_FIELDS:
-        return f"種類（kind）は {' / '.join(COUNT_FIELDS)} のどれか"
+    if not isinstance(kind, str) or kind not in kinds:
+        names = " / ".join(name for name in COUNT_FIELDS if name in kinds)
+        return f"このファイルの種類（kind）は {names} のどれか"
     counts = COUNT_FIELDS[kind]
     expected = COMMON_FIELDS | set(counts) | set(OTHER_FIELDS.get(kind, ()))
-    optional = OPTIONAL_FIELDS.get(kind, ())
-    if set(raw) - set(optional) != expected:
+    if set(raw) != expected:
         return f"{kind} の欄は {'・'.join(sorted(expected))}"
     topic, at = raw["topic"], raw["at"]
     if not isinstance(topic, str) or not TOPIC_FORM.fullmatch(topic):
@@ -204,7 +203,7 @@ def record_problem(raw: object) -> str | None:
         isinstance(raw["source"], str) and SOURCE_FORM.fullmatch(raw["source"])
     ):
         return "人間の答えの記録（source）は <フォルダ>/answers_….md で書く"
-    for name in (*counts, *(name for name in optional if name in raw)):
+    for name in counts:
         # 直した物・不要な確認は、0 件なら書く物が無い。
         least = 1 if name == "items" else 0
         if not _count_ok(raw[name], least):
@@ -259,12 +258,6 @@ def _apply_answer(topic: Topic, record: Record, at: datetime) -> str | None:
         asked = sum(ask[name] for ask in topic.waiting)
         if record[f"changed_{name}"] > asked:
             return f"違う答えの数が、問うた{label}の数（{asked} 件）より多い"
-    wording = record.get("changed_provisional_wording", 0)
-    if wording > record["changed_provisional"]:
-        return (
-            "言葉の選び方の変更の数が、人間が変えた仮決定の数"
-            f"（{record['changed_provisional']} 件）より多い"
-        )
     # 返事待ちは、初めに問うた時刻から次の返事まで。返事の前に問い直しても、二重に数えない。
     begin = parse_at(topic.waiting[0]["at"])
     assert begin is not None  # noqa: S101
@@ -275,7 +268,6 @@ def _apply_answer(topic: Topic, record: Record, at: datetime) -> str | None:
     topic.waiting = []
     topic.changed_individual += record["changed_individual"]
     topic.changed_provisional += record["changed_provisional"]
-    topic.wording += wording
     return None
 
 
@@ -304,9 +296,7 @@ def _apply_reclassify(topic: Topic, record: Record, at: datetime) -> str | None:
             f"（{topic.counted_provisional} 件）より多い"
         )
     topic.wording += record["items"]
-    topic.wording_sources.append(
-        f"後から外した {record['items']} 件の元になった答え {record['source']}"
-    )
+    topic.wording_sources.append(f"外した {record['items']} 件の元になった答え {record['source']}")
     return None
 
 
@@ -334,17 +324,22 @@ _APPLY: Final = {
 # ---------- ファイル ----------
 
 
-def _parse_line(line: str) -> tuple[Record | None, str | None]:
+def side_path(path: Path) -> Path:
+    """数えから外す・戻す行を書く、記録のファイルの隣のファイル。"""
+    return path.with_name(f"{path.stem}_reclassify{path.suffix}")
+
+
+def _parse_line(line: str, kinds: frozenset[str]) -> tuple[Record | None, str | None]:
     try:
         raw = json.loads(line)
     except (ValueError, RecursionError):
         return None, "JSON として読めない"
-    problem = record_problem(raw)
+    problem = record_problem(raw, kinds)
     return (raw, None) if problem is None else (None, problem)
 
 
-def read_log(path: Path) -> tuple[dict[str, Topic], bool]:
-    """記録を頭からたどる。返すのは、件ごとの今の姿と、最後の行が改行で終わっているか。
+def follow(path: Path, topics: dict[str, Topic], kinds: frozenset[str]) -> bool:
+    """ファイルを頭からたどり、`topics` に足す。返すのは、最後の行が改行で終わっているか。
 
     読めない行・つじつまの合わない行が 1 つでもあれば、全部を並べて LogError（既定の基準2）。
     """
@@ -352,12 +347,11 @@ def read_log(path: Path) -> tuple[dict[str, Topic], bool]:
         text = path.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError) as exc:
         raise LogError(f"記録のファイル {path} を読めない: {exc}") from exc
-    topics: dict[str, Topic] = {}
     problems: list[str] = []
     lines = text.split("\n")
     ends = lines[-1] == ""
     for number, line in enumerate(lines[:-1] if ends else lines, 1):
-        record, problem = _parse_line(line)
+        record, problem = _parse_line(line, kinds)
         if record is not None:
             problem = apply(topics, record)
         if problem is not None:
@@ -367,12 +361,14 @@ def read_log(path: Path) -> tuple[dict[str, Topic], bool]:
             f"記録のファイル {path} に、読めない行が {len(problems)} つある。"
             "直すまで、合計を出さず、書き足しもしない:\n" + "\n".join(problems)
         )
-    return topics, ends
+    return ends
 
 
 def write(path: Path, record: Record, now: datetime) -> Topic:
     """記録を 1 件確かめて書き足す。断るときは LogError（何も書かない）。"""
-    problem = record_problem(record)
+    side = record["kind"] in SIDE_KINDS
+    kinds = SIDE_KINDS if side else LOG_KINDS
+    problem = record_problem(record, kinds)
     if problem is not None:
         raise LogError(problem)
     at = parse_at(record["at"])
@@ -382,9 +378,14 @@ def write(path: Path, record: Record, now: datetime) -> Topic:
     topics: dict[str, Topic] = {}
     ends = True
     if path.exists():
-        topics, ends = read_log(path)
+        ends = follow(path, topics, LOG_KINDS)
     elif not path.parent.is_dir():
         raise LogError(f"記録の置き場 {path.parent} が無い")
+    target = path
+    if side:
+        # 記録のファイルには触れない。隣のファイルが壊れていても、ask や answer は書ける。
+        target = side_path(path)
+        ends = follow(target, topics, SIDE_KINDS) if target.exists() else True
     problem = apply(topics, record)
     if problem is not None:
         raise LogError(problem)
@@ -393,10 +394,10 @@ def write(path: Path, record: Record, now: datetime) -> Topic:
         raise LogError(f"人間の答えの記録 {path.parent / source} が無い")
     line = json.dumps(record, ensure_ascii=False, sort_keys=True) + "\n"
     try:
-        with path.open("a", encoding="utf-8") as handle:
+        with target.open("a", encoding="utf-8") as handle:
             handle.write(line if ends else "\n" + line)
     except OSError as exc:
-        raise LogError(f"記録のファイル {path} に書けない: {exc}") from exc
+        raise LogError(f"記録のファイル {target} に書けない: {exc}") from exc
     return topics[record["topic"]]
 
 
@@ -525,9 +526,13 @@ def _judgement_lines(topics: Sequence[Topic]) -> list[str]:
 
 def summary(path: Path, name: str | None = None) -> list[str]:
     """まとめの行。読めない行があれば LogError（合計を出さない）。"""
-    topics, _ = read_log(path)
+    topics: dict[str, Topic] = {}
+    follow(path, topics, LOG_KINDS)
     if not topics:
         raise LogError(f"記録のファイル {path} に、記録が 1 件も無い")
+    side = side_path(path)
+    if side.exists():
+        follow(side, topics, SIDE_KINDS)
     if name is not None and name not in topics:
         raise LogError(f"「{name}」の記録が無い（ある物: {'・'.join(topics)}）")
     shown = list(topics.values()) if name is None else [topics[name]]
@@ -575,12 +580,6 @@ def _parser() -> argparse.ArgumentParser:
         "--changed-individual", type=int, default=0, help="個別に問う項目で、今の形と違う答えの数"
     )
     answer.add_argument("--changed-provisional", type=int, default=0, help="人間が変えた仮決定の数")
-    answer.add_argument(
-        "--changed-provisional-wording",
-        type=int,
-        default=0,
-        help="そのうち、言葉の選び方だけの変更の数（方針 §6.6。迷えば入れない）",
-    )
     rework = command("rework", "変えられた仮決定を直して push した後に書く")
     rework.add_argument("--items", type=int, required=True, help="直した仮決定の数")
     rework.add_argument("--minutes", type=int, required=True, help="直しにかかった分")
@@ -590,7 +589,7 @@ def _parser() -> argparse.ArgumentParser:
     source_help = "人間の答えの記録。効果の記録と同じ保存先からの <フォルダ>/answers_….md"
     reclassify = command(
         "reclassify",
-        "もう書いた返事の仮決定の変更を、言葉の選び方の変更として数えから外すときに書く",
+        "answer に書いた仮決定の変更を、言葉の選び方の変更として数えから外すときに書く",
         at=True,
     )
     reclassify.add_argument("--items", type=int, required=True, help="数えから外す数")
@@ -607,14 +606,11 @@ def _record(args: argparse.Namespace, now: datetime) -> Record:
     kind: str = args.kind
     names = (*COUNT_FIELDS[kind], *OTHER_FIELDS.get(kind, ()))
     given = getattr(args, "at", None)
-    # 0 件の欄は書かない（この欄を知らない前の版でも、読める行のままにする）。
-    optional = {n: v for n in OPTIONAL_FIELDS.get(kind, ()) if (v := getattr(args, n)) != 0}
     return {
         "kind": kind,
         "topic": args.topic,
         "at": now.strftime(AT_FORMAT) if given is None else given,
         **{name: getattr(args, name) for name in names},
-        **optional,
     }
 
 
