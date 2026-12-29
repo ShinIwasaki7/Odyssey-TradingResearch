@@ -63,7 +63,8 @@ __all__ = [
 TAB_KEY: Final = "diagnostics"
 
 #: 細かい表を切り出す小見出しの文字（レポートの書き手 `search_report.py` の小見出しと同じ字句。
-#: 字句が変わったら `tests/unit/tools/test_d48_diagnostics_tab.py` の固定の期待値の試験が落ちる）。
+#: 字句が変わったら `tests/unit/tools/test_d48_diagnostics_tab.py` の固定の期待値のテストが
+#: 落ちる）。
 DETAIL_HEADING: Final = "取引の診断（判定に使わない）"
 #: 細かい表のある節（レポートの `## ` の見出しの書き出し）。
 _DIAGNOSIS_SECTION: Final = "9. 診断"
@@ -659,7 +660,7 @@ def _basis(diagnostics: VersionDiagnostics) -> str:
         f'<p class="diag-basis">対象: 各 fold で選ばれた試行の、検証区間の完了取引 — {counts}。'
         f"{excluded}R = エントリーのときの、エントリー価格から最初のストップロスまでの損失の"
         "見込みの額。損益を「最初に取ったリスクの何倍か」でそろえた値です。2 つの組は、日足の"
-        "区切りなど時刻の扱いの仮説だけが違う走らせ方です。</p>"
+        "区切りなど時刻の扱いの仮説だけが違う実行です。</p>"
     )
 
 

@@ -1,24 +1,25 @@
 """仮説カードの読み戻し（D30 §4、実装 PR 5）: カードから機械的に日本語の説明と配線の図を作る。
 
 人間はカードの YAML を読まずに、この画面だけでカードを確かめる。**AI を呼ばない**。同じカード
-からはいつも同じバイト列の HTML を作る（時刻などを埋め込まない。試験 R1）。
+からはいつも同じバイト列の HTML を作る（時刻などを埋め込まない。テスト R1）。
 
 章立て（D30 §4.3。上から読む順）:
 
 0. 規則の図（D41 §4.6、仮置き 24。D41 実装 PR 4）: 最初の章の前（`#figures`）に、規則の模式図
-   3 つ（市場の状態・入る合図・出口）と番号つきの説明を出す。図の中身（台本）は AI の作業役（図の
-   書き手）が書き、実行器が `<figures-dir>/<カード>.figure.yaml` に置く。ここでは台本を描く前に
-   機械の検査（`tools.cards.figure_script.check`。台本の `card_sha256` は書き換えず、今のカードと
-   比べる）に通し、通ったものだけを決まった描く道具（`tools.cards.figures`）で SVG にする。描けない
-   ときは理由の 1 文を出す（D41 表 2-2）: 台本が無い → 「図はまだ無い（作成を待っている）」、
-   台本の後にカードが変わった → 「カードが台本の後に変わった。作り直しを待っている」、検査に
-   落ちた → 「検査に落ちた: <落ちた項目の名前>」。台本が無いときは、図の作成の記録（実行器が
-   書く `<カード>.status.json`。D41 の仮置き 27。読み方は実装 PR 3 の
-   `tools.ops.research_runner.figure_store`）に応じて、作成中 → 「図を作っている」、諦めた →
-   「図を作るのを諦めた（理由: <理由の言葉>）。作り直すには、主の作業木で次のコマンドを打つ: …
-   figures-reset <カード>」（D43 §9 の決定 16・17）、それ以外（記録が無い・やり直しを
-   待つ・読めない記録）→ 「図はまだ無い（作成を待っている）」（D41 §4.6・表 2-2 の「台本が無い」の
-   行・表 2-4）。台本があるときは記録を見ず、台本の状態（一致・不一致・検査に落ちた）だけで決める。
+   3 つ（市場の状態・入る合図・出口）と番号つきの説明を出す。図の中身（台本）は AI のエージェント
+   （図の書き手）が書き、Voyager Research Engine が `<figures-dir>/<カード>.figure.yaml` に置く。
+   ここでは台本を描く前に機械の検査（`tools.cards.figure_script.check`。台本の `card_sha256` は
+   書き換えず、今のカードと比べる）に通し、通ったものだけを決まった描くツール
+   （`tools.cards.figures`）で SVG にする。描けないときは理由の 1 文を出す（D41 表 2-2）: 台本が
+   無い → 「図はまだ無い（作成を待っている）」、台本の後にカードが変わった → 「カードが台本の後に
+   変わった。作り直しを待っている」、検査に落ちた → 「検査に落ちた: <落ちた項目の名前>」。台本が
+   無いときは、図の作成の記録（Voyager Research Engine が書く `<カード>.status.json`。D41 の仮置き
+   27。読み方は実装 PR 3 の `tools.ops.research_runner.figure_store`）に応じて、作成中 → 「図を
+   作っている」、諦めた → 「図を作るのを諦めた（理由: <理由の言葉>）。作り直すには、メインの
+   worktree で次のコマンドを実行する: … figures-reset <カード>」（D43 §9 の決定 16・17）、それ以外
+   （記録が無い・やり直しを待つ・読めない記録）→ 「図はまだ無い（作成を待っている）」（D41 §4.6・
+   表 2-2 の「台本が無い」の行・表 2-4）。台本があるときは記録を見ず、台本の状態（一致・不一致・
+   検査に落ちた）だけで決める。
 1. ひとことで: 部品の短い名前の並び・通貨・向き・時間足と、「Entry の条件」「Exit の条件」。
 2. 役割ごとの文: 役割の部品から配線を遡り、部品ごとの文とパラメータの説明。交差を見る部品は
    決まった言い換えを並べる（仮置き 12）。
@@ -31,19 +32,19 @@
 7. `rule` の数の対応（§4.4）と機械の検査の結果（`--check` のときだけ呼ぶ。既定は「未実行」）。
    不合格の理由は識別子でなく言葉で出す（D43 §9.2 の決定 18・19。`_CHECK_REASON_WORDS`）。その下の
    細かい説明の行も、設計書の番号や英字の項目名を外した画面の言葉にする（D43 §9.3。決定 21。
-   `_DETAIL_WORDS`）。検査の道具の文と `check` コマンドの出力は変えない。
+   `_DETAIL_WORDS`）。検査のツールの文と `check` コマンドの出力は変えない。
 
 段の一覧（D45 §4.2・§19）: 書式の版 4 のカードと、段の別のファイル
 （`research/hypotheses/stages/<カード>.yaml`）のある固定済みのカードには、章 5 の後に章
 「段の一覧」を出す。段の名前・理由と、カードの戦略からの差（操作の並び）を言葉にしたもの。段の欄も別のファイルも
 無いカードのページは変わらない。
 
-使い方（リポジトリの根で）::
+使い方（リポジトリのルートディレクトリで）::
 
     uv run python -m tools.cards.readback research/hypotheses/queue/<カード>.yaml
-    uv run python -m tools.cards.readback --all --runs-root <置き場>
+    uv run python -m tools.cards.readback --all --runs-root <保存先>
 
-- 台本の置き場: `--figures-dir`（既定は `<repo-root>/runs/runner/figures`。D41 の仮置き 10・24）。
+- 台本の保存先: `--figures-dir`（既定は `<repo-root>/runs/runner/figures`。D41 の仮置き 10・24）。
   台本は読むだけで書き換えない。同じカードと同じ台本からは同じバイト列（R1）。
 - 出力: 既定は `<runs-root>/runs/viewer/cards/<カード>.html`（git 管理外。仮置き 10）。
   `--all` は `<repo-root>/research/hypotheses/` の `queue/`・`taken/`・`done/` の全カードを書く。
@@ -58,11 +59,11 @@
   D43 の仮置き 10）。戻る用のリンク（「← カードの一覧へ戻る」「← 研究の画面へ戻る」とタブを閉じる
   スクリプト）は置かない（D43 の決定 10）。
 - **カードの一覧のページはやめた**（D43 §6.2、仮置き 31）: `--all` は一覧のページ
-  （`cards/index.html`）を書かず、前に書いたそのファイルがあれば消す（道具が自分で書いた出力だけを
-  消す）。標準出力（置き場と件数）は今のまま。
+  （`cards/index.html`）を書かず、前に書いたそのファイルがあれば消す（ツールが自分で書いた出力
+  だけを消す）。標準出力（保存先と件数）は今のまま。
 - 終了コード: 0 = 作れた、1 = 説明が無い部品（カタログに無い部品を含む）がある（推測の文は
   書かない。仮置き 11）、2 = 入力の誤り（カードが無い・書式に合わない）。
-- 標準出力は置き場と件数だけ。カードと部品の説明だけを読み、成績を読まない（ADR-0041 第2項。
+- 標準出力は保存先と件数だけ。カードと部品の説明だけを読み、成績を読まない（ADR-0041 第2項。
   読み戻しは誰が開いてもよい。D30 §6）。
 """
 
@@ -141,13 +142,13 @@ __all__ = [
     "rule_numbers",
 ]
 
-#: 読み戻しの置き場（`<runs-root>` からの相対。研究の画面 `runs/viewer/index.html` の隣）。
+#: 読み戻しの保存先（`<runs-root>` からの相対。研究の画面 `runs/viewer/index.html` の隣）。
 CARDS_DIR: Final = "runs/viewer/cards"
 _NUMBER: Final = re.compile(r"[0-9]+(?:\.[0-9]+)?")
 #: やめたカードの一覧のページ（`--all` が前に書いたもの。今は書かず、あれば消す。D43 §6.2）。
 OLD_INDEX_FILE: Final = "index.html"
-#: 規則の模式図の台本の置き場（`<repo-root>` からの相対。実行器が置く。D41 の仮置き 10）と、
-#: 台本のファイル名の末尾（`<カード>.figure.yaml`）。
+#: 規則の模式図の台本の保存先（`<repo-root>` からの相対。Voyager Research Engine が置く。D41 の
+#: 仮置き 10）と、台本のファイル名の末尾（`<カード>.figure.yaml`）。
 FIGURES_DIR: Final = "runs/runner/figures"
 FIGURE_SUFFIX: Final = ".figure.yaml"
 #: 図を描けないときに図の場所に出す理由の 1 文（D41 §4.6・表 2-2）。
@@ -160,12 +161,13 @@ FIGURE_RUNNING: Final = "図を作っている"
 #: 何が起きたか（理由の言葉）と、人間が次に打つコマンド（そのカードの識別子入り。手順は
 #: `tools/ops/research_runner/cli.py` の `figures-reset`。D41 の仮置き 28）を書く。
 FIGURE_GAVE_UP: Final = (
-    "図を作るのを諦めた（理由: {reason}）。作り直すには、主の作業木で次のコマンドを打つ: "
-    "uv run python -m tools.ops.research_runner figures-reset {card}"
+    "図を作るのを諦めた（理由: {reason}）。作り直すには、メインの worktree で次のコマンドを"
+    "実行する: uv run python -m tools.ops.research_runner figures-reset {card}"
 )
 #: 諦めた記録の結果の識別子（`figure_store.RESULTS` の鍵）を画面に出す言葉。言葉は
-#: `figure_store.RESULTS` の説明に合わせ、画面の言葉（「実行器」→「研究の実行基盤」、作業役 →
-#: 「AI の図の書き手」。D43 §9・仮置き 18）にした。鍵は `RESULTS` と同じ（試験で確かめる）。
+#: `figure_store.RESULTS` の説明に合わせ、画面の言葉（プログラムの名前は「Voyager Research
+#: Engine」、エージェントは「AI の図の書き手」。D43 §9・仮置き 18 と、人間の決定 2026-12-29）に
+#: した。鍵は `RESULTS` と同じ（テストで確かめる）。
 _GAVE_UP_WORDS: Final = {
     "FIGURE_DONE": "できた",
     "FIGURE_CHECK_FAILED": "台本が機械の検査に落ちた",
@@ -173,7 +175,9 @@ _GAVE_UP_WORDS: Final = {
     "FIGURE_WORKER_FAILED": (
         "AI の図の書き手が台本を出さずに終わった（時間切れ・回数の上限・出力の形など）"
     ),
-    "FIGURE_WORKER_LOST": "AI の図の書き手が結果を残さずに消えた（研究の実行基盤の再起動など）",
+    "FIGURE_WORKER_LOST": (
+        "AI の図の書き手が結果を残さずに消えた（Voyager Research Engine の再起動など）"
+    ),
     "FIGURE_BOUNDARY_BROKEN": "AI の図の書き手の後に、読むだけのはずの材料の写しが変わっていた",
     "FIGURE_LAUNCH_FAILED": "AI の図の書き手を起動できなかった",
 }
@@ -183,20 +187,21 @@ _SHA256_FORM: Final = re.compile(r"[0-9a-f]{64}")
 
 
 #: 検査を当てずに作ったとき（`--check` なし。ふだんの画面）の文（D43 §9.2 の決定 19）。コマンドの
-#: 名前と「理由の識別子」の語を出さない。後半は、研究の実行基盤がカードを取り出した直後に同じ
-#: 検査（`screen_card`。`research_runner/runner.py` の `_c1_screen`、D25 §3.5）を当てる事実。
+#: 名前と「理由の識別子」の語を出さない。後半は、Voyager Research Engine がカードを取り出した
+#: 直後に同じ検査（`screen_card`。`research_runner/runner.py` の `_c1_screen`、D25 §3.5）を
+#: 当てる事実。
 _CHECK_NOT_RUN: Final = (
     "未実行（このページは、ふだんは機械の検査を当てずに作ります。カードを取り出すときに、"
-    "研究の実行基盤が同じ検査を当てます）"
+    "Voyager Research Engine が同じ検査を当てます）"
 )
 
 #: カードの機械の検査（`tools.ops.hypothesis_cards.screening.screen_card`。D25 §3.5 の検査
 #: 1〜7・5b）の不合格の理由の識別子を、7 章の「不合格: …」に出す言葉（D43 §9.2 の決定 18・19）。
 #: 言葉は D25 §3.5 の表の検査の文に合わせ、決定 17 の決まり（識別子を添えない・「です・ます」で
-#: 文末の「。」なし）にそろえた。鍵は `screening` の `CARD_*` と同じ（試験で確かめる。
-#: 理由が足されたら試験が落ちる）。
+#: 文末の「。」なし）にそろえた。鍵は `screening` の `CARD_*` と同じ（テストで確かめる。
+#: 理由が足されたらテストが落ちる）。
 #: 表に無い理由は識別子のまま出す。60 本と 4〜6 は `history.HISTORY_LIMIT_DAILY_BARS` と
-#: `screening.GRID_TRIALS` の値（試験で照らす）。
+#: `screening.GRID_TRIALS` の値（テストで照らす）。
 _CHECK_REASON_WORDS: Final = {
     "CARD_FORMAT": (
         "カードの書き方が決まりに合わないか、同じ識別子のカード・実験・戦略が既にあります"
@@ -219,24 +224,24 @@ _CHECK_REASON_WORDS: Final = {
         "戦略の部品の接続が成り立ちません"
     ),
 }
-#: 検査の道具や環境が失敗して検査を呼べなかったとき（`ToolFailure`）の括弧の中の言葉（D43 §9.2 の
-#: 決定 18・19）。道具の文（例外の文）はこの後ろに今までどおり付ける。
-_CHECK_TOOL_FAILURE: Final = "検査の道具か環境の失敗で、カードの中身の不合格ではありません"
+#: 検査のツールや環境が失敗して検査を呼べなかったとき（`ToolFailure`）の括弧の中の言葉（D43 §9.2 の
+#: 決定 18・19）。ツールの文（例外の文）はこの後ろに今までどおり付ける。
+_CHECK_TOOL_FAILURE: Final = "検査のツールか環境の失敗で、カードの中身の不合格ではありません"
 
-#: 7 章の細かい説明の行（検査の道具が返す `problems`。「不合格: …」の行の下に 1 行ずつ）に出る文の
-#: 型（検査の道具の元の文。`{名前}` は道具が埋める所）→ 画面に出す文（D43 §9.3。決定 21）。
+#: 7 章の細かい説明の行（検査のツールが返す `problems`。「不合格: …」の行の下に 1 行ずつ）に出る
+#: 文の型（検査のツールの元の文。`{名前}` はツールが埋める所）→ 画面に出す文（D43 §9.3。決定 21）。
 #:
 #: 7 章に出うるのは、書式の検査（検査 1。`card.py`）を通ったカードの、検査 1 の同じ識別子の照合と
 #: 検査 2〜7・5b（`screening.py`）と、戦略の接続の文（`normalize.py`。「戦略の接続が成り立たない
-#: （…）」の括弧の中）の文だけ（書式に合わないカードは、詳しい説明の道具がページを作らない。
+#: （…）」の括弧の中）の文だけ（書式に合わないカードは、詳しい説明のツールがページを作らない。
 #: `build`）。そのうち設計書・決定・仮置き・事前検査の番号や、英字の状態名・項目名を含む文だけを
 #: 表に置き、決定 17 の決まり（「です・ます」・文末の「。」なし・番号を出さない）にそろえる。数・
 #: パス・使用箇所の名前など文の中身は変えない。カードを直すときに要る英字の項目名と値
 #: （`reaches_floor`・`UNLIKELY` など）は、言葉の後ろの括弧に添える。`{inner}` はこの表をもう一度
-#: 当て、ほかは道具の値のまま入れる。
+#: 当て、ほかはツールの値のまま入れる。
 #: 内部の名前を含まない文と表に無い文は、元の文のまま出す（動きを変えない）。元の文の型がすべて
-#: 表か「そのまま」にあることは試験が照らす（道具の文が変わったら試験が落ちる）。検査の道具の文と
-#: `check` コマンドの出力は変えない。
+#: 表か「そのまま」にあることはテストが照らす（ツールの文が変わったらテストが落ちる）。検査の
+#: ツールの文と `check` コマンドの出力は変えない。
 _DETAIL_WORDS: Final[tuple[tuple[str, str], ...]] = (
     # --- 検査 3〜7・5b（`screening.py`） ---
     (
@@ -273,7 +278,7 @@ _PLACEHOLDER: Final = re.compile(r"\{([a-z]+)\}")
 
 
 def _detail_pattern(source: str) -> re.Pattern[str]:
-    """元の文の型（`{名前}` の所に道具が値を埋める）を、文の全体に当てる正規表現にする。"""
+    """元の文の型（`{名前}` の所にツールが値を埋める）を、文の全体に当てる正規表現にする。"""
     parts = _PLACEHOLDER.split(source)
     return re.compile(
         "".join(
@@ -288,7 +293,7 @@ _DETAIL_RULES: Final = tuple((_detail_pattern(source), screen) for source, scree
 
 
 def _detail_words(problem: str) -> str:
-    """検査の道具が返す細かい説明の 1 行を、画面の言葉にする（D43 §9.3。決定 21）。
+    """検査のツールが返す細かい説明の 1 行を、画面の言葉にする（D43 §9.3。決定 21）。
 
     表（`_DETAIL_WORDS`）の型に当たらない文は、元の文のまま返す（動きを変えない）。
     """
@@ -344,7 +349,7 @@ def _axes(card: Card) -> dict[tuple[str, str], tuple[object, ...]]:
 
 
 def card_conditions(card: Card, *, catalog: ComponentRegistry = INITIAL_CATALOG) -> ConditionTexts:
-    """章 1 の「Entry の条件」「Exit の条件」と同じ文（トレードの図の規則の欄が使う。試験 R7）。
+    """章 1 の「Entry の条件」「Exit の条件」と同じ文（トレードの図の規則の欄が使う。テスト R7）。
 
     読み戻しと同じ入力（カードの戦略と格子の軸）から同じ関数で作るので、図と読み戻しで文が
     食い違わない。図の側で文を作り足さない。
@@ -705,9 +710,9 @@ def figures_section(
             body = _figure_reason(FIGURE_FAILED.format(items=items or ITEM_LABELS["form"]))
         else:
             body = (
-                "<p class='note'>この章の図と説明の文は、AI の作業役（図の書き手）が書いた台本を、"
-                "機械の検査に通してから決まった道具が描いた。値動きはすべて架空（足の番号と "
-                "0〜100 の目盛り）で、実在の値を使っていない。</p>"
+                "<p class='note'>この章の図と説明の文は、AI のエージェント（図の書き手）が"
+                "書いた台本を、機械の検査に通してから決まったツールが描いた。値動きはすべて架空"
+                "（足の番号と 0〜100 の目盛り）で、実在の値を使っていない。</p>"
                 f"{figures_html(script, absent_label=absent_label)}"
             )
     return f"<section id='figures'><h2>規則の図</h2>{body}</section>"
@@ -761,7 +766,7 @@ def card_page(
             f"書式の版 {card.schema_version}</p>"
             "<p class='note'>この画面の 1〜5 の文と図は、カードと部品の説明から機械が作った"
             "（AI は書いていない）。同じカードからは同じ文が出る。章の前の「規則の図」だけは、"
-            "AI の作業役が書いた台本を機械の検査に通してから描いた。</p>"
+            "AI のエージェントが書いた台本を機械の検査に通してから描いた。</p>"
             f"{problems}</header>",
             figures,
             _summary_html(card, text),
@@ -831,8 +836,8 @@ def _screen_checker(repo_root: Path) -> Checker:
     """`check` コマンドと同じ検査（D25 §3.5 の検査 1〜7・5b）を当てる関数。
 
     不合格の理由は識別子でなく言葉（`_CHECK_REASON_WORDS`。表に無ければ識別子のまま）で出し、
-    検査の道具が返す細かい説明（`problems`）はその後ろに、画面の言葉（`_DETAIL_WORDS`。D43 §9.3。
-    表に無い文は元の文のまま）にして並べる。検査を呼べなかったときも
+    検査のツールが返す細かい説明（`problems`）はその後ろに、画面の言葉（`_DETAIL_WORDS`。
+    D43 §9.3。表に無い文は元の文のまま）にして並べる。検査を呼べなかったときも
     識別子（`TOOL_FAILURE`）を出さない（D43 §9.2 の決定 18・19）。検査そのものと合否は変えない。
     """
     from tools.ops.hypothesis_cards.repo import DirView, ToolFailure
@@ -857,14 +862,15 @@ def _screen_checker(repo_root: Path) -> Checker:
 def figure_status_reason(figures_dir: Path, card_id: str) -> str | None:
     """図の作成の記録から、台本が無いときの理由の 1 文を作る（D41 §4.6・表 2-2・表 2-4）。
 
-    記録（実行器が書く `<figures-dir>/<カード>.status.json`。D41 の仮置き 27）は実装 PR 3 の
-    `FigureStore.load` で読む（ここで別の形を作らない）。作成中（`running`）→ 「図を作っている」、
-    諦めた（`gave_up`）→ 「図を作るのを諦めた（理由: <最後の試みの結果の言葉>）。作り直すには、
-    主の作業木で次のコマンドを打つ: uv run python -m tools.ops.research_runner figures-reset
-    <カード>」（言葉は `_GAVE_UP_WORDS`。識別子が `RESULTS` に無ければ「不明」）。それ以外
-    （記録が無い・やり直しを待つ `needed`・できた `done` なのに台本が無い）と、読めない・形の
-    違う記録・置き場がディレクトリでない・カードの識別子が置き場の名前でないときは `None`（読み
-    戻しは「図はまだ無い（作成を待っている）」を出す）。読み戻しを止めない（例外を外へ出さない）。
+    記録（Voyager Research Engine が書く `<figures-dir>/<カード>.status.json`。D41 の仮置き 27）は
+    実装 PR 3 の `FigureStore.load` で読む（ここで別の形を作らない）。作成中（`running`）→
+    「図を作っている」、諦めた（`gave_up`）→ 「図を作るのを諦めた（理由: <最後の試みの結果の
+    言葉>）。作り直すには、メインの worktree で次のコマンドを実行する: uv run python -m
+    tools.ops.research_runner figures-reset <カード>」（言葉は `_GAVE_UP_WORDS`。識別子が `RESULTS`
+    に無ければ「不明」）。それ以外（記録が無い・やり直しを待つ `needed`・できた `done` なのに台本が
+    無い）と、読めない・形の違う記録・保存先がディレクトリでない・カードの識別子が保存先の名前で
+    ないときは `None`（読み戻しは「図はまだ無い（作成を待っている）」を出す）。読み戻しを
+    止めない（例外を外へ出さない）。
     """
     try:
         record = FigureStore(figures_dir).load(card_id)
@@ -1017,22 +1023,25 @@ def main(argv: list[str] | None = None) -> int:
         description="仮説カードの読み戻し（機械の文と配線の図。D30 §4）",
     )
     parser.add_argument("card", type=Path, nargs="?", help="カードの YAML")
-    parser.add_argument("--all", action="store_true", help="置き場の全カードの詳しい説明を作る")
+    parser.add_argument("--all", action="store_true", help="保存先の全カードの詳しい説明を作る")
     parser.add_argument("--out", type=Path, help="出力の HTML（カード 1 枚のときだけ）")
     parser.add_argument(
         "--runs-root",
         type=Path,
         default=Path("."),
-        help="出力の置き場の根（その下の runs/viewer/cards/ に書く）",
+        help="出力の保存先のルートディレクトリ（その下の runs/viewer/cards/ に書く）",
     )
     parser.add_argument(
-        "--repo-root", type=Path, default=Path("."), help="カードの置き場を持つリポジトリの根"
+        "--repo-root",
+        type=Path,
+        default=Path("."),
+        help="カードの保存先を持つリポジトリのルートディレクトリ",
     )
     parser.add_argument(
         "--figures-dir",
         type=Path,
         default=None,
-        help="規則の模式図の台本の置き場（既定: <repo-root>/runs/runner/figures。D41 の仮置き 24）",
+        help="規則の模式図の台本の保存先（既定: <repo-root>/runs/runner/figures。D41 の仮置き 24）",
     )
     parser.add_argument(
         "--check", action="store_true", help="機械の検査（check と同じ）を当てて章 7 に出す"

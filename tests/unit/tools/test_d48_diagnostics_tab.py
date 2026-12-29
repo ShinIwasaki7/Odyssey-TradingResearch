@@ -315,7 +315,7 @@ def test_both_groups_absent_in_the_same_way_give_one_sentence(tmp_path: Path) ->
     assert "この版は途中で止まったので、取引の診断はありません。" in stopped
     assert "diag-summary" not in stopped
     before = tab_html(2, read_version_diagnostics(tmp_path, {"search": {}}), {})
-    assert "取引の診断を作るようになる前に走った版です" in before
+    assert "取引の診断を作るようになる前に実行した版です" in before
     assert "diag-summary" not in before
     # 片方だけ出せなかった版は 1 文にせず、その組の列に理由の文。
     directory, outcome = _version(

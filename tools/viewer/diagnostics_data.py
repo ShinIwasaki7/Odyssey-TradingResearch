@@ -1,4 +1,4 @@
-"""研究の画面の「診断」のタブの材料（D48 §4・§7・§8。実装 PR 1: 材料の読み口と控え）。
+"""研究の画面の「診断」のタブの材料（D48 §4・§7・§8。実装 PR 1: 材料の読み口とキャッシュ）。
 
 戦略のページの「診断」のタブ（D48 §3。タブそのものは実装 PR 2）に出す、版ごと・組ごとの**要点の
 値**と、**一番良い・悪い区分**と、診断が**無い・読めない理由**を作る。判定に使わない表示である
@@ -6,7 +6,7 @@
 
 - **読むもの**（D48 §8.1、前提の決定 11）: 版のディレクトリの診断のファイル
   （`search/trade_diagnostics_<組>.json`）を、評価の読み口 `fs_store.read_trade_diagnostics` で
-  読み、結末記録（`experiment_outcome.json`。研究の画面の道具が既に読んでいる中身を受け取る）の
+  読み、結末記録（`experiment_outcome.json`。研究の画面のツールが既に読んでいる中身を受け取る）の
   診断のダイジェストと照合する。照合の決まりはレポートの書き手（`search_report.py` の
   `_trade_diagnostics_of`）と同じ。独自の読み手を作らず、`report.md` の文からも値を取り出さない。
 - **呼ぶ評価の名前は読み口と型と照合だけ**（D48 §8.2）: 書く口（`write_trade_diagnostics`）・
@@ -22,19 +22,19 @@
   選ぶ。平均（R）を出せる区分（R が決まる取引が下限以上）だけが対象。同じ値はすべて出す。対象が
   2 つ未満なら選ばない。
 - **無い・読めない理由**（D48 §7.1、前提の決定 10）: 組ごとに決める。途中で止まった（結末記録が
-  無い）・実装の前に走った・読めない（記録と合わない）・出せなかった・一部だけある・候補の組を
-  走らせていない（D68 §3.3）。理由の文に置き場のパスを出さない。
-- **控え**（D48 §8.3、前提の決定 12）: 読む時間を抑えるため、版ごと・組ごとの材料の小さな控えを
-  画面のフォルダ（`runs/viewer/` か写しの画面の `runs/viewer_store/runs/viewer/`。版管理の外）の
-  `diagnostics_cache.json` に置く。鍵は「版のディレクトリ・組・記録のダイジェスト・診断のファイルの
-  有無とバイト列の SHA-256・控えの形の版・診断のファイルの形の版・診断の版・件数の下限」で、鍵が
-  すべて同じときだけ控えを使う。作り直しのたびにファイルの有無と SHA-256 を確かめる。控えが無い・
-  壊れているときは読み直すだけで、画面を止めない（D48 §7.2 の E7）。読めて記録と合った組だけを
-  控え、読み直しが長いときは途中でも書く（D48 §9.4 の仮置き P5・P7）。控えには成績の値が入るので、
-  版管理・司令塔や人間向けの文書に出さない（ADR-0041）。
+  無い）・実装の前に実行した・読めない（記録と合わない）・出せなかった・一部だけある・候補の組を
+  実行していない（D68 §3.3）。理由の文に保存先のパスを出さない。
+- **キャッシュ**（D48 §8.3、前提の決定 12）: 読む時間を抑えるため、版ごと・組ごとの材料の
+  小さなキャッシュを画面のフォルダ（`runs/viewer/` か写しの画面の `runs/viewer_store/runs/viewer/`。
+  版管理の外）の `diagnostics_cache.json` に置く。鍵は「版のディレクトリ・組・記録のダイジェスト・
+  診断のファイルの有無とバイト列の SHA-256・キャッシュの形の版・診断のファイルの形の版・診断の版・
+  件数の下限」で、鍵がすべて同じときだけキャッシュを使う。作り直しのたびにファイルの有無と SHA-256
+  を確かめる。キャッシュが無い・壊れているときは読み直すだけで、画面を止めない（D48 §7.2 の E7）。
+  読めて記録と合った組だけをキャッシュに入れ、読み直しが長いときは途中でも書く（D48 §9.4 の仮置き
+  P5・P7）。キャッシュには成績の値が入るので、版管理・司令塔や人間向けの文書に出さない（ADR-0041）。
 - **費用の前提**（D48 第9.6節）: 版が固定の幅で計算したか、時刻で変わる幅の表で計算したかを、結末
   記録の印・実験設定の欄・レポートの「混ざっている」の行の有無から決める（`cost_premise`）。値は
-  読まず、控えにも入れない。
+  読まず、キャッシュにも入れない。
 """
 
 from __future__ import annotations
@@ -105,13 +105,14 @@ __all__ = [
     "read_version_diagnostics",
 ]
 
-#: 控えのファイルの名前（画面のフォルダの直下。手元の画面と写しの画面で別のファイル）。
+#: キャッシュのファイルの名前（画面のフォルダの直下。手元の画面と写しの画面で別のファイル）。
 CACHE_FILE: Final = "diagnostics_cache.json"
 
-#: 控えの形の版（D48 の前提の決定 12）。要点の行の定義（このモジュールが写す値）を変えたら上げる。
+#: キャッシュの形の版（D48 の前提の決定 12）。要点の行の定義（このモジュールが写す値）を変えたら
+#: 上げる。
 CACHE_FORMAT_VERSION: Final = 1
 
-#: 読み直しが続くときに、控えを途中で書く間隔（秒）。研究の画面の作り直しは 1 回 240 秒で
+#: 読み直しが続くときに、キャッシュを途中で書く間隔（秒）。研究の画面の作り直しは 1 回 240 秒で
 #: 止められる（`progress_page.REBUILD_TIMEOUT_SECONDS`）ので、止められても読んだ分を次の回に使う。
 CHECKPOINT_SECONDS: Final = 30.0
 
@@ -145,13 +146,13 @@ class DiagnosticsState(Enum):
 
     #: T1 途中で止まった（結末記録が無い）。
     STOPPED = "STOPPED"
-    #: T2 取引の診断を作るようになる前に走った版（記録にダイジェストが無く、ファイルも無い）。
+    #: T2 取引の診断を作るようになる前に実行した版（記録にダイジェストが無く、ファイルも無い）。
     BEFORE = "BEFORE"
     #: T4 読めない・記録と合わない。
     UNREADABLE = "UNREADABLE"
     #: T5 出せなかった（ファイルの中で「出せない（理由）」）。
     UNAVAILABLE = "UNAVAILABLE"
-    #: 候補の組を走らせていない（標準の組が満たさなかった版。D68 §3.3）。
+    #: 候補の組を実行していない（標準の組が満たさなかった版。D68 §3.3）。
     NOT_RUN = "NOT_RUN"
     #: T3 要点を出す（一部の表だけ無いこともある。`Missing`）。
     AVAILABLE = "AVAILABLE"
@@ -288,7 +289,7 @@ class DiagnosticsSummary:
 _STATE_MESSAGES: Final[Mapping[DiagnosticsState, str]] = {
     DiagnosticsState.STOPPED: "この版は途中で止まったので、取引の診断はありません。",
     DiagnosticsState.BEFORE: (
-        "この版は、取引の診断を作るようになる前に走った版です。過去の版の診断は作り直しません"
+        "この版は、取引の診断を作るようになる前に実行した版です。過去の版の診断は作り直しません"
         "（人間の決定）。判定と『結果』は変わりません。"
     ),
     DiagnosticsState.UNREADABLE: (
@@ -357,7 +358,7 @@ class CostPremise(Enum):
 
 #: レポートの「7. 比較の前提」の節と、混ざっている版だけに出る行（レポートの書き手
 #: `search_report._spread_table_basis_lines` と同じ字句。字句が変わったら
-#: `tests/unit/evaluation/test_spread_table_evaluation.py` の試験が落ちる）。本数は読まない。
+#: `tests/unit/evaluation/test_spread_table_evaluation.py` のテストが落ちる）。本数は読まない。
 _BASIS_SECTION: Final = "## 7. 比較の前提"
 _MIXED_LINE: Final = re.compile(
     r"- 表を使った run \d+ 本と、固定の幅の run \d+ 本が混ざっている"
@@ -415,7 +416,7 @@ def cost_premise(
     return CostPremise.MIXED if mixed else CostPremise.TIME_TABLE
 
 
-# --- 理由の文（置き場のパスを出さない。D48 §7.1）-------------------------------------------------
+# --- 理由の文（保存先のパスを出さない。D48 §7.1）-------------------------------------------------
 
 #: 読めない・記録と合わない理由（D48 §7.1 の「読めない・記録と合わない」の行と §7.2 の T4）。
 REASON_FILE_MISSING: Final = "記録にダイジェストがあるのに、ファイルが無い"
@@ -567,18 +568,18 @@ def _from_report(variant: Variant, report: TradeDiagnosticsReport) -> VariantDia
     return VariantDiagnostics(variant, DiagnosticsState.AVAILABLE, summary=_summary(report))
 
 
-# --- 控え（前提の決定 12）---------------------------------------------------------------------
+# --- キャッシュ（前提の決定 12）---------------------------------------------------------------
 
 
 def cache_path(screen_dir: Path) -> Path:
-    """画面のフォルダ（一覧のページ `index.html` のフォルダ）の控えのファイル。"""
+    """画面のフォルダ（一覧のページ `index.html` のフォルダ）のキャッシュのファイル。"""
     return screen_dir / CACHE_FILE
 
 
 def _cache_key(
     directory: Path, variant: Variant, recorded: str | None, file_sha256: str | None
 ) -> dict[str, Any]:
-    """控えの鍵（前提の決定 12）。版は評価の側の定数から取る（数を直書きしない）。"""
+    """キャッシュの鍵（前提の決定 12）。版は評価の側の定数から取る（数を直書きしない）。"""
     return {
         "directory": str(directory.absolute()),
         "variant": variant.value,
@@ -822,16 +823,16 @@ def _value_of(variant: Variant, payload: Mapping[str, Any]) -> VariantDiagnostic
     )
 
 
-#: 控えの中身が思った形でないときの例外（読めない控えは使わない。D48 §7.2 の E7）。
+#: キャッシュの中身が思った形でないときの例外（読めないキャッシュは使わない。D48 §7.2 の E7）。
 _CACHE_ERRORS: Final = (KeyError, TypeError, ValueError, AttributeError, InvalidOperation)
 
 
 class DiagnosticsCache:
-    """版ごと・組ごとの材料の控え（前提の決定 12）。
+    """版ごと・組ごとの材料のキャッシュ（前提の決定 12）。
 
-    `path` が `None` なら控えを使わない（毎回読む）。控えのファイルが無い・壊れているときは空の
-    控えから始める（画面を止めない。D48 §7.2 の E7）。`save` は、この作り直しで使った（引いた・
-    足した）項目だけを書く（消えた版の項目を残さない）。
+    `path` が `None` ならキャッシュを使わない（毎回読む）。キャッシュのファイルが無い・壊れている
+    ときは空のキャッシュから始める（画面を止めない。D48 §7.2 の E7）。`save` は、この作り直しで
+    使った（引いた・足した）項目だけを書く（消えた版の項目を残さない）。
     """
 
     def __init__(self, path: Path | None, *, clock: Callable[[], float] = time.monotonic) -> None:
@@ -872,11 +873,11 @@ class DiagnosticsCache:
         return value
 
     def store(self, key: Mapping[str, Any], value: VariantDiagnostics) -> None:
-        """材料を控えに足す。
+        """材料をキャッシュに足す。
 
-        前に書いてから `CHECKPOINT_SECONDS` 秒たっていれば、途中の控えを書く（作り直しが時間の
-        上限で止められても、読んだ分を次の回に使える）。途中の控えは、まだ引いていない前の項目も
-        残す（消えた版の項目を除くのは最後の `save` だけ）。
+        前に書いてから `CHECKPOINT_SECONDS` 秒たっていれば、途中のキャッシュを書く（作り直しが
+        時間の上限で止められても、読んだ分を次の回に使える）。途中のキャッシュは、まだ引いていない
+        前の項目も残す（消えた版の項目を除くのは最後の `save` だけ）。
         """
         self._used[_entry_name(key)] = {"key": dict(key), "value": _value_payload(value)}
         if self.path is not None and self._clock() - self._last_write >= CHECKPOINT_SECONDS:
@@ -889,9 +890,9 @@ class DiagnosticsCache:
     def _write(self, entries: Mapping[str, Any]) -> None:
         """一時の名前に書いてから置き換える。
 
-        書けない（フォルダに書く権限が無い・ディスクが一杯など）ときは控えを書かずに続ける。控えは
-        読む時間を抑えるためだけのもので、書けなくても画面は作れる（次の回は読み直すだけ。D48 §7.2
-        の E7 と同じ扱い）。
+        書けない（フォルダに書く権限が無い・ディスクが一杯など）ときはキャッシュを書かずに続ける。
+        キャッシュは読む時間を抑えるためだけのもので、書けなくても画面は作れる（次の回は
+        読み直すだけ。D48 §7.2 の E7 と同じ扱い）。
         """
         if self.path is None:
             return
@@ -947,7 +948,7 @@ def _recorded_digests(outcome: Mapping[str, Any]) -> dict[str, str] | None:
 
 
 def candidate_not_run(outcome: Mapping[str, Any]) -> bool:
-    """結末記録の候補の組の欄が空（走らせていない。D68 §3.3）か。欄そのものが無い記録には当て
+    """結末記録の候補の組の欄が空（実行していない。D68 §3.3）か。欄そのものが無い記録には当て
     ない。"""
     search = outcome.get("search")
     variants = search.get("variants") if isinstance(search, Mapping) else None
@@ -959,8 +960,8 @@ def candidate_not_run(outcome: Mapping[str, Any]) -> bool:
 def _file_sha256(path: Path) -> str | None:
     """診断のファイルのバイト列の SHA-256。読めなければ `None`（無い・権限が無い・ディレクトリ）。
 
-    読めないときは控えを使わずに評価の読み口へ進め、その組だけを「読めない」にする（D48 §7.1 の
-    組ごとの決まり。もう片方の組の材料は返す）。
+    読めないときはキャッシュを使わずに評価の読み口へ進め、その組だけを「読めない」にする
+    （D48 §7.1 の組ごとの決まり。もう片方の組の材料は返す）。
     """
     try:
         return hashlib.sha256(path.read_bytes()).hexdigest()
@@ -1000,7 +1001,8 @@ def _read_variant(
     if trade_diagnostics_digest(report).hex != recorded:
         return VariantDiagnostics(variant, DiagnosticsState.UNREADABLE, reason=REASON_MISMATCH)
     found = _from_report(variant, report)
-    # 記録と合った材料だけを控える。読む間にファイルが替わったら控えない（次の作り直しで読み直す）。
+    # 記録と合った材料だけをキャッシュに入れる。読む間にファイルが替わったら入れない（次の作り
+    # 直しで読み直す）。
     if before is not None and _file_sha256(path) == before:
         cache.store(key, found)
     return found

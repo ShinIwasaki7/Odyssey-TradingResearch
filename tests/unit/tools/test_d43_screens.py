@@ -181,7 +181,8 @@ def test_p1_the_top_bar_is_the_same_on_every_page(demo: Path) -> None:
 
 def test_p2_p7_the_progress_page_uses_the_new_words(demo: Path) -> None:
     page = _read(demo / "progress.html")
-    for word in ("研究の実行基盤は動いています", "最後に動いた時刻", "Mac で計算中", "0 / 2"):
+    running = "Voyager Research Engine は動いています"
+    for word in (running, "最後に動いた時刻", "Mac で計算中", "0 / 2"):
         assert word in page
     assert "AWS で稼働中の計算機</dt><dd>1 / 3 台" in page
     for word in ("満杯", "実行器", "1 歩", "口", "取り出し", "この画面の更新", "待ち行列"):
@@ -215,10 +216,10 @@ def test_p2_p7_the_progress_page_uses_the_new_words(demo: Path) -> None:
 
 def test_p3_the_four_headlines(demo: Path) -> None:
     headlines = {
-        "runner_paused": "研究の実行基盤は全体の停止中です",
-        "runner_stale": "研究の実行基盤が 15 分動いていません",
-        "runner_missing": "研究の実行基盤の状態はまだありません",
-        "runner_unreadable": "研究の実行基盤の状態を読めません",
+        "runner_paused": "Voyager Research Engine は全体の停止中です",
+        "runner_stale": "Voyager Research Engine が 15 分動いていません",
+        "runner_missing": "Voyager Research Engine の状態はまだありません",
+        "runner_unreadable": "Voyager Research Engine の状態を読めません",
     }
     for name, headline in headlines.items():
         page = _read(demo / "variants" / f"{name}.html")
@@ -283,7 +284,7 @@ def test_d_the_gave_up_figure_says_what_happened_and_what_to_type(demo: Path) ->
     page = _read(demo / "variants" / "figure_gave_up" / f"{card}.html")
     assert (
         "<p class='figure-reason'>図を作るのを諦めた（理由: 台本が機械の検査に落ちた）。"
-        "作り直すには、主の作業木で次のコマンドを打つ: "
+        "作り直すには、メインの worktree で次のコマンドを実行する: "
         f"uv run python -m tools.ops.research_runner figures-reset {card}</p>"
     ) in page
     assert "FIGURE_CHECK_FAILED" not in page
@@ -306,7 +307,8 @@ def test_d_the_machine_check_result_is_shown_in_words(demo: Path) -> None:
     unavailable = _read(demo / "variants" / "card_check_unavailable" / f"{card}.html")
     chapter = unavailable.split("<h3>機械の検査の結果</h3>", 1)[1].split("</section>", 1)[0]
     assert chapter.startswith(
-        "<ul><li>検査を呼べなかった（検査の道具か環境の失敗で、カードの中身の不合格ではありません: "
+        "<ul><li>検査を呼べなかった（検査のツールか環境の失敗で、"
+        "カードの中身の不合格ではありません: "
     )
     for page in (failed, unavailable):
         assert "TOOL_FAILURE" not in page
@@ -315,7 +317,7 @@ def test_d_the_machine_check_result_is_shown_in_words(demo: Path) -> None:
     usual = _read(demo / "cards" / f"{card}.html")
     chapter = usual.split("<h3>機械の検査の結果</h3>", 1)[1].split("</section>", 1)[0]
     assert chapter == f"<p class='muted'>{readback._CHECK_NOT_RUN}</p>"
-    assert "研究の実行基盤が同じ検査を当てます" in chapter
+    assert "Voyager Research Engine が同じ検査を当てます" in chapter
     assert "--check" not in usual and "理由の識別子" not in usual
 
 
