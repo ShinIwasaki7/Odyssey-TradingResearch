@@ -855,17 +855,93 @@ merge の決まりは pr_review_policy §7。
 | 19 | 時刻・曜日の部品を使うカードの待ち（決定 D50-9）は、登録の時点で解ける。操作は要らない（第9.2節の v0.40 の注） |
 | 20 | 第 7 版の `PROFIT_FACTOR` 1.2 の注記は、新しい理由を言い切らない。第 6 版の理由は当たらない・1.2 は方針の仮の値のまま・見直しは第 8 版、の 3 つを書き、固定の滑りと仮定付きの表は、残る弱さの事実として添える |
 
-この PR で新しく置いた仮決定（merge で確定）:
+この PR で新しく置いた仮決定（merge で確定。23〜25 は、機構確認の結果を見る前に決めた）:
 
 | 番号 | 決めた中身 |
 |---|---|
 | 仮置き 21 | 効き始めの印は、登録簿に**仮の値**を入れておく（今の main の写しの末尾の行から計算した値）。7 のとおり、途中のカードが終わった後に計算し直して置き換える。印の行を後のコミットに回す形にしないのは、取り違えて先に merge されたとき、第 7 版の実験に版 3 の規則（固定の幅の検査）が当たるため。仮の印のまま merge されても、印が手前にずれるだけで、間の行は固定の幅の実験なので、版 4 でも版 3 と同じ検査になり、審査の結果は変わらない。ただし、その間に始まった実行の**審査の記録に残る規則の版は 4 になり**、登録簿の行は後で直せない。よって、merge の直前の確かめは省けない |
 | 仮置き 22 | 機構確認の設定の指標集合は、前の版と同じ版 2 のままにする。成績を見ない確かめで、変えるのを費用と研究ポリシーの版だけにするため |
+| 仮置き 23 | **「機構確認が通った」の式**。順 7 の機構確認の式（D17 第3節の G4）をそのまま使う: (1) 計算 4 本と再現 4 本の終了コードが 0 で、計算の結末が 4 本とも `COMPLETED`、再現の判定が 4 本とも `REPRODUCED`。(2) 照合の道具の出力に下の式を当てた終了コードが 0（4 本とも、完走（判定 1 の a）・整合（判定 3 の全体）・再現（判定 3 の c）が `PASS`）。判定 1 の全体は使わない。判定 1 の c は道具が必ず「確認不能」とするので、全体は合格になりえないため。判定 1 の残りの部分・判定 2・判定 4 は、前例と同じく記録するが、式には入れない。前例には、これらが不合格（`FAIL`）だったときの扱いが書かれていないので、1 つでも `FAIL` か読めない物があれば、式が通っていても「通った」とせず、止めて人間に伺う。確認不能（`UNVERIFIABLE`）は、理由を添えて記録するだけにする |
+| 仮置き 24 | **スワップと幅の表が使われたことを確かめるか**。確かめる。機構確認の設定の仮説の文は、この 2 つの機構の確認と書いているが、照合の道具は見ないため。4 本それぞれで、次の 3 つを機械で比べ、真偽だけを出す: スワップを計上した印が真、スワップの表と幅の表の参照が設定と同じ、幅の表で幅を付けた約定の件数が 0 より大きい。件数は出さず、書かない。4 本とも全部が真のときだけ「通った」とし、1 つでも偽か読めなければ、止めて人間に伺う。道具は変えず、下の 1 回きりの命令で行う。この確かめで分かるのは、スワップの表を使う設定で走ったことまでで、付与が 1 回以上あったかは見ない |
+| 仮置き 25 | **`docs/data/` に置く記録に写す物**。フォルダは `docs/data/d50_policy_v7_mechanism_check/`、ファイルは `README.md` と `record.json`。照合の道具の出力（`checks.json`）はそのまま置かない。取引に由来する件数が入るため。10 の「件数」は、走らせた本数・検査の数・足と準備のやり直しの数を指すと読む（確認ページの文は、何の件数かを書いていない）。写す欄は下の一覧だけで、手で写さず機械で選ぶ。元の `checks.json` はリポジトリの外に残し、その SHA-256 を記録に書く |
 
 - **実行器を再開してよい条件（18）**。再開は、どちらも人間が行う。司令塔は一覧で見せて伺う:
   - 1 回目（途中のカードのため）: 新しい取り出しを止める PR が main に入った後。
   - 2 回目（登録の後）: 次が全部済んでから、この順で。(1) 第 7 版の登録。(2) AWS に幅の表を渡す PR と、本物の写し。(3) 後継の版の指し示しの PR。(4) 診断のタブの注記の PR。(5) 取り出しの上限を戻す PR。(6) 主の作業フォルダを最新の main にする。
   - 比較の基準の古い 5 通貨の問いは、登録の後に、人間が「作らずに置く」と答えて閉じる。再開の条件にはしない。
+- **機構確認の手順（仮置き 23〜25 と、6・9・10 の形。結果を見る前に決めた）**。`<外>` はリポジトリの外の新しいフォルダ、`<主>` は主の作業フォルダ。先に `<外>/log` を作り、1 本ずつ順に走らせる:
+  1. **計算と再現**: 名前は `a_standard`・`a_candidate`・`b_standard`・`b_candidate` の 4 つ。再現の出力は、1 本ごとに別のフォルダにする（同じ場所には書けない）。画面の文はファイルに受け、開かない。見るのは終了コードと処理時間だけ。設定は探索なしの単一実行なので、試行台帳（AWS の正本）は読みも書きもしない:
+
+     ```
+     uv run odyssey-fx experiment run --experiment configs/experiments/strategy_a_eurusd_mt5_standard_v3.yaml \
+         --snapshots <主>/data/snapshots --out <外>/run > <外>/log/a_standard_run.txt 2>&1
+     uv run odyssey-fx experiment reproduce --experiment-dir <外>/run/runs/experiments/strategy_a_eurusd_mt5_standard/v3 \
+         --snapshots <主>/data/snapshots --out <外>/repro/a_standard > <外>/log/a_standard_repro.txt 2>&1
+     ```
+
+  2. **照合**（`tools/survey/mt5_single_run_checks.py`。価格・数量・損益の列は開かない）。順 2 の集計に EURUSD の行があるかは、開いて確かめていない。走らせる時に道具が確かめる（行が無ければ、判定 4 が `FAIL` になる）:
+
+     ```
+     uv run python -m tools.survey.mt5_single_run_checks \
+         --experiment a_standard=<外>/run/runs/experiments/strategy_a_eurusd_mt5_standard/v3 \
+         --experiment a_candidate=<外>/run/runs/experiments/strategy_a_eurusd_mt5_candidate/v3 \
+         --experiment b_standard=<外>/run/runs/experiments/strategy_b_eurusd_mt5_standard/v3 \
+         --experiment b_candidate=<外>/run/runs/experiments/strategy_b_eurusd_mt5_candidate/v3 \
+         --reproduction a_standard=<外>/repro/a_standard --reproduction a_candidate=<外>/repro/a_candidate \
+         --reproduction b_standard=<外>/repro/b_standard --reproduction b_candidate=<外>/repro/b_candidate \
+         --pair-b b_standard b_candidate \
+         --differences docs/data/full_period_feasibility/candidate_differences.csv \
+         --snapshots <主>/data/snapshots --calendar configs/calendars/fx_ny17_oanda_v1.yaml \
+         --out <外>/checks.json
+     ```
+
+     道具の終了コードは、読めない入力の有無だけを表し、合否ではない（1 なら止めて伺う）。画面に出るのは判定ごとの結果だけ。
+  3. **式**（仮置き 23 の (2)。D17 の式を一字も変えずに、ファイルの場所だけを替えた）:
+
+     ```
+     uv run python -I -c "import json,sys; r=json.load(open(sys.argv[1]))['runs']; ok=len(r)==4 and all(v['check_1_history_reset_scoring']['parts']['a_completed']=='PASS' and v['check_3_integrity']['result']=='PASS' and v['check_3_integrity']['parts']['c_reproduced']=='PASS' for v in r.values()); sys.exit(0 if ok else 1)" <外>/checks.json
+     ```
+
+  4. **スワップと幅の表の確かめ**（仮置き 24）。出すのは、名前ごとの真偽 4 つだけ。走らせる前に、人工のファイルで 1 回試し、4 つとも真になる場面と、それぞれが偽になる場面を見る:
+
+     ```
+     uv run python - <外>/run <<'PY'
+     import json, sys, yaml
+     from pathlib import Path
+     root, ok = Path(sys.argv[1]) / "runs", True
+     for s in "ab":
+         for v in ("standard", "candidate"):
+             name, out = f"strategy_{s}_eurusd_mt5_{v}", {}
+             try:
+                 want = yaml.safe_load(Path(f"configs/experiments/{name}_v3.yaml").read_text("utf-8"))
+                 end = json.loads((root / "experiments" / name / "v3/experiment_outcome.json").read_text("utf-8"))
+                 path = root / end["run_id"] / "eval" / end["run_evaluation_id"] / "evaluation.json"
+                 got = json.loads(path.read_text("utf-8"))
+                 count = got.get("spread_table_fill_count")
+                 out = {
+                     "swap_modeled": got.get("swap_modeled") is True,
+                     "swap_table_matches": got.get("swap_table_ref") == want["swap_table"],
+                     "spread_table_matches": got.get("spread_table_ref") == want["spread_table"],
+                     "spread_table_used": type(count) is int and count > 0,
+                 }
+             except Exception as exc:
+                 print(name, "読めない", type(exc).__name__)
+             ok = ok and len(out) == 4 and all(out.values())
+             print(name, json.dumps(out))
+     sys.exit(0 if ok else 1)
+     PY
+     ```
+
+  5. **記録に写す欄**（仮置き 25。ここに無い欄は写さない）:
+     - 道具と全体: `tool`・`tool_sha256`・`elapsed_seconds`、`checks.json` の SHA-256、3 と 4 の終了コード、4 の真偽。走らせたコミット、設定 4 本の SHA-256、8 本の終了コードと処理時間、計算の結末、再現の判定。
+     - 1 本ごと: `run_id`・`snapshot_id`・`pair`・`run_interval`・`read_errors`・`missing_fields_on_load`。
+     - 判定 1: `result`・`parts`、`detail` の `table22_rows`・`target_rows`・`target_series`・`periods`・`history_resets_match_manifest`・`history_reset_minutes_total`・`c_unverifiable_reason`・`unverifiable_reason`。
+     - 判定 2: `result`・`parts`・`detail` の全部（準備不足の見送りと、やり直しの期間の数。取引の数ではない）。
+     - 判定 3: `result`・`parts`・`detail` の全部（検査の数・ハッシュ・識別子）。
+     - 判定 4: `result`・`parts`・`detail` の全部（日足の本数と取引日）、`calendar_sha256`・`differences_sha256`。
+     - **写さない欄**: 判定 1 の `detail` のうち、建玉と注文の件数の 8 つ（`continuing_positions`・`continuing_orders`・`ended_at_period_start`・`canceled_or_expired_at_period_start`・`positions_with_unknown_close_cause`・`close_orders_judged_by_positions`・`filled_orders_at_period_start`・`orders_with_unknown_end`）。
+     - どの判定でも、`invalid_fields` が「表.列」ごとの行数を持つ形のときは、名前だけを写し、行数は写さない（建玉と注文の表の行数が入りうるため）。
+- **前の機構確認の記録【事実】**: 設定の版 2 は、換算の古さの上限を 30 分に延ばした版（D17 の C5）で、スワップは入っていない。スワップを足した時の機構確認（D29 の PR 7）の記録は、設計書とコミットの題には**見つからない**。`docs/data/` は開いていないので、行われたかは確かめられない。
 - **終えたカードの考えは、同じ規則・同じ通貨では出し直せない【事実】**: 終えたカードとの重なりの検査（D25 第3.5節の 6、D38 第6.2節）は、研究ポリシーの版を見ない。第 6 版で終わったカードと同じ規則を第 7 版で試すには、規則を変えた別のカードにするか、重なりの検査の決まりを変える必要がある。決まりを変えるかは決めていない。
 - **後継の版を正式の置き場に写した【事実】**（第5.5節の v0.22 の注記の 6）: 後継の版は、PR #662 の merge（2026-12-29 07:55 JST）で承認された。写しの go は 08:02 に受け取り（原文は付録 BX）、主の作業フォルダを b19100e2 に進めてから、08:03 に写した。終了コード 0、写した後の確かめは「合格」（全ファイルのハッシュを、版の記録と仮の置き場の両方と照らした）。仮の置き場の物は消していない。値のファイルと系列は開いていない。
 - **この PR に入れない物**: 機構確認の計算と記録（レビューの後に、この PR に足す）、取り出しの上限・AWS に渡す仕組み・後継の版の指し示し・診断のタブの注記（それぞれ別の PR）。
@@ -2071,6 +2147,7 @@ v0.3 の最後の洗い出し（2026-12-18）で、本書のまだ決まって�
 | v0.40 案（同じ版の注記） | 2026-12-29 | 同じ PR（#665）。評価役がコードで確かめた事実を、仮置き 21 に足した: 仮の印のまま merge されると、審査の結果は変わらないが、記録に残る規則の版は 4 になる。決めた中身は変えていない |
 | v0.40 案（同じ版の注記 2） | 2026-12-29 | 同じ PR（#665）。設計適合レビュー 1 回目の指摘を直した: merge の前の条件に、最終検証の台帳の行を待つことと実行器が止まっていることを足し、機構確認の go が 1 回分であること、AWS の命令をだれが打つかも伺うことを書いた。あわせて、確認ページの文にあって表に無かった 4 点を足した: 止まっている 5 枚は人間が 1 枚ずつ答える、診断のタブの注記は第 7 版の最初の結果が出る前に入れる、空きディスクが足りなければ人間に空けてもらう、比較の基準の答えを待ったままでも登録する。人間の答えと控えの文に合わせただけで、新しい条件は足していない |
 | v0.40 案（同じ版の注記 3） | 2026-12-29 | 同じ PR（#665）。設計適合レビュー 2 回目の軽い指摘で、状態の行の merge の前の条件に、規則 版 4 の効き始めの印の計算し直しと直前の確かめ（第0.3節の 7・仮置き 21 にある決まり）を足し、4 つにそろえた。D28 の注記も同じにした。決めた中身は変えていない |
+| v0.40 案（同じ版の注記 4） | 2026-12-29 | 同じ PR（#665）。機構確認を走らせる前に、照合の道具の調べで決まっていないと分かった 3 点を、仮置き 23〜25 として足した: 合否の式、スワップと幅の表が使われたことの確かめ、記録に写す欄。機構確認の手順（命令と写す欄）と、スワップの機構確認の記録が見つからないことを第0.3節に書いた。計算はまだ走らせていない。コード・設定は変えていない |
 
 ### 14.4 表 3: 値の伝播表
 
