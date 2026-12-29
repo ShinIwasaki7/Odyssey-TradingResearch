@@ -12,7 +12,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from enum import Enum
 
@@ -218,42 +218,39 @@ def resolve_intrabar(
 def hierarchy_checks(
     hierarchy: ResolutionHierarchy,
     parent_bars: tuple[Bar, ...],
-    child_bars: ChildBars | None = None,
+    child_bars: ChildBars,
     excused: ExcusedSpans | None = None,
-) -> tuple[HierarchyCheckResult, ...]:
+) -> Iterator[HierarchyCheckResult]:
     """階層の適合検査1〜4（D06 §7.4）。検査5（存在）は完全性検査の結果から作る。
 
-    検査は「下位足が宣言されている場合」にだけ走る。階層が1段なら空の組を返す。
+    1件ずつ検査して返す。run 1本で数十万件になるので、全件は抱えない（D67 第3.2節の 1）。
+    検査は「下位足が宣言されている場合」にだけ走る。階層が1段なら1件も返さない。
 
     `excused` を渡すと（MT5 経路。D06 §18.2）、検査 1（被覆）は親の区間のうち子の足が無い区間から
     無記録の分と休場の分を除いて欠けを数え、検査 3（足境界）は子の足が親の区間の中に収まることを
     見る（始まり・終わりの分が無記録でも合格）。
     """
-    if len(hierarchy.levels) < 2 or child_bars is None:
-        return ()
-    results: list[HierarchyCheckResult] = []
     # 1段ぶん降りるたびに、いま調べた子足が次の段の親足になる。渡された親足だけを毎回
     # 走査すると、2段目より下の組（levels[1] と levels[2] など）の検査が1件も走らない。
     current = tuple(bar for bar in parent_bars if bar.series == hierarchy.levels[0])
-    for level in range(len(hierarchy.levels) - 1):
+    last_level = len(hierarchy.levels) - 2
+    for level in range(last_level + 1):
         parent_series = hierarchy.levels[level]
         child_series = hierarchy.levels[level + 1]
         next_parents: list[Bar] = []
         for parent in current:
             children = child_bars(child_series, parent.interval)
             allowed = () if excused is None else excused(child_series, parent.interval)
-            results.extend(
-                _checks_for_parent(
-                    parent_series,
-                    child_series,
-                    parent,
-                    children,
-                    excused=allowed if excused is not None else None,
-                )
+            yield from _checks_for_parent(
+                parent_series,
+                child_series,
+                parent,
+                children,
+                excused=allowed if excused is not None else None,
             )
-            next_parents.extend(children)
+            if level < last_level:
+                next_parents.extend(children)
         current = tuple(next_parents)
-    return tuple(results)
 
 
 def _checks_for_parent(
