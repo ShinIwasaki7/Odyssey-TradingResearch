@@ -1,6 +1,7 @@
 """最終検証が幅の表の後継の版を確かめて読む口（D50 第6.3.1節の B6・B7・P13・P15。実装 PR 8）。
 
-材料はすべて人工（値・日付・識別子は作り話）。本物の封印のデータ・表・閲覧の記録は読まない。
+材料は人工（値・日付・識別子は作り話）。本物の封印のデータ・表・閲覧の記録は読まない。例外は、版管理
+の指し示しのファイルと、それが指す版の記録（`manifest.json`）を確かめる 2 件だけ。
 """
 
 from __future__ import annotations
@@ -22,6 +23,7 @@ from odyssey_fx.app.config.spread_sealed import SEALED_REQUIRED_DAYS_PATH
 from odyssey_fx.app.config.spread_successor import SPREAD_SUCCESSOR_PATH, load_spread_successor
 from odyssey_fx.app.holdout_access_log import GitHoldoutAccessLog
 from odyssey_fx.app.spread_final import (
+    SPREAD_TABLES_DIRECTORY,
     SpreadStop,
     SpreadStopKind,
     SpreadSuccessor,
@@ -38,6 +40,7 @@ from odyssey_fx.marketdata.adapters.spread_final_store import (
     SpreadWeekKey,
     granted_spread_weeks,
     load_final_spread_table,
+    read_successor_record,
     series_files_problem,
 )
 from odyssey_fx.marketdata.domain import spread_sealed_series
@@ -62,10 +65,17 @@ from tests.fixtures.spread_sealed import (
     periods,
     write_sealed_snapshot,
 )
+from tools.ops.successor_differences import facts_of
 from tools.survey import spread_table as research_tool
 
 WEEKS = 6
 POINT = Decimal("0.001")
+REPO_ROOT = Path(__file__).resolve().parents[3]
+#: 版管理の指し示しが指す後継の版（承認の記録は PR #662）。
+APPROVED_SUCCESSOR = "314a67f5f6085122dbf048fb7e6f335551ce0c8969a6561346514d5d80bf524a"
+#: 研究ポリシー第 7 版が固定する研究期間の表の版と、その研究期間の部分のダイジェスト。
+RESEARCH_VERSION = "f3ab2583ea2852df32aa9c37131d31e585221d1177e0056e4c9a43a157bca1b5"
+RESEARCH_PART_DIGEST = "17e6dd7852a88f1baf0d5d4693008a3aeb4d3d65689ae3ca7579ea547abf1175"
 
 
 def _uneven(symbol: str, moment: datetime) -> int | None:
@@ -186,6 +196,25 @@ def test_a_missing_or_malformed_pointer_is_a_config_error(tmp_path: Path, text: 
 def test_the_pointer_names_one_version(tmp_path: Path) -> None:
     point_to(tmp_path, "a" * 64)
     assert load_spread_successor(tmp_path / SPREAD_SUCCESSOR_PATH) == "a" * 64
+
+
+def test_the_pointer_of_the_repository_names_the_approved_successor() -> None:
+    """版管理の指し示しのファイル（人間が merge で承認する。D50 第6.3.1節の B6）。"""
+    assert load_spread_successor(REPO_ROOT / SPREAD_SUCCESSOR_PATH) == APPROVED_SUCCESSOR
+
+
+def test_the_record_of_the_version_the_repository_points_to_is_an_approved_successor() -> None:
+    """版の記録だけで見る。値の表・系列は開かず、週・通貨・件数は、落ちたときの文にも出さない。
+
+    `read_successor_record` が、識別子・承認・研究期間のダイジェスト・封印の部分の有無を確かめる
+    （1 つでも外れれば例外）。
+    """
+    version = load_spread_successor(REPO_ROOT / SPREAD_SUCCESSOR_PATH)
+    tables = REPO_ROOT / SPREAD_TABLES_DIRECTORY
+    read_successor_record(
+        tables, SpreadTableRef(version_id=version, research_part_digest=RESEARCH_PART_DIGEST)
+    )
+    assert facts_of(tables, version)["元の表の版"] == RESEARCH_VERSION
 
 
 # --- 記録の照らし（版管理の記録だけ）----------------------------------------------------------
