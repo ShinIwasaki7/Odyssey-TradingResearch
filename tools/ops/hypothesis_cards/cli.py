@@ -16,11 +16,11 @@
   まま**（終了コード 0）で、固定の前に書き手が直せるように知らせるだけ（D45 §19）。
 - `check-stages`: 固定済みのカードの段の別のファイル（D45 §9）を読み、段ごとの結果を表示する。
 - `record-stages`: 固定済みのカードの段の要約値と検査の結果を、段の一覧の隣の
-  `<カード>.digests.yaml` に新しく書く（D45 §20.2。既にあれば書かない）。段を走らせる前に、人間の
+  `<カード>.digests.yaml` に新しく書く（D45 §20.2。既にあれば書かない）。段を実行する前に、人間の
   merge で main に入れる。
 - `write-stage`: 固定済みのカードの段 1 つを作り直し、要約値を事前登録の記録（段の欄のあるカードは
   版 1 の注記、別のファイルのカードは上の記録）と比べ、同じなら戦略の宣言のファイルを `--out` に
-  新しく書く（D45 §20.2）。段は走らせない。作れない段と、事前登録と違う段は書かずに 1 で終わる。
+  新しく書く（D45 §20.2）。段は実行しない。作れない段と、事前登録と違う段は書かずに 1 で終わる。
 - `order`: 待ち行列のカードを取り出す順に、口と識別子を表示する（決定 151、仮置き 5）。
 
 終了コード: 0 = 合格（`order` は表示できた）、1 = 不合格（棄却の型）、2 = 入力・道具の誤り。
@@ -151,7 +151,7 @@ def _record_stages(repo: Path, card_id: str) -> int:
 
 
 def _registered_stages(view: DirView, card_id: str) -> tuple[Sequence[StageResult], object]:
-    """作り直した段の並びと、事前登録の記録の `stages`（記録が無ければ道具の失敗）。"""
+    """作り直した段の並びと、事前登録の記録の `stages`（記録が無ければツールの失敗）。"""
     results = preregistered_stages(view, frozen_card(view, card_id))
     if results is not None:
         path = f"{LOOPS_DIR}/{card_id}/prereg_v1.yaml"

@@ -559,7 +559,7 @@ def _identifier_collisions(card: Card, view: RepoView, path: str | None) -> list
 
 
 def stage_strategy_file(strategy_id: str, strategy: Mapping[str, Any]) -> bytes:
-    """段の戦略を戦略の宣言のファイルの形にしたバイト列（要約値の計算と、走らせる時に使う）。"""
+    """段の戦略を戦略の宣言のファイルの形にしたバイト列（要約値の計算と、実行する時に使う）。"""
     document = {"schema_version": 1, "strategy_id": strategy_id, "version": 1}
     return dump_document(document | thaw(strategy))
 
@@ -662,7 +662,7 @@ class FrozenStages:
 
 
 def frozen_card(view: RepoView, card_id: str) -> bytes:
-    """固定済み（`taken/`・`done/`）のカードのバイト列（無ければ道具の失敗）。"""
+    """固定済み（`taken/`・`done/`）のカードのバイト列（無ければツールの失敗）。"""
     for place in ("taken", "done"):
         if (raw := view.read(f"{HYPOTHESES_DIR}/{place}/{card_id}.yaml")) is not None:
             return raw

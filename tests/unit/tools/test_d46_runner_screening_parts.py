@@ -204,7 +204,7 @@ def test_the_prereg_note_format_accepts_the_screening_copy() -> None:
 
 
 def test_the_stage_estimate_counts_the_checks_and_the_path_only() -> None:
-    """段 1 つは、組ごとに検証区間 1,743 日と経路 1,743 日（選定区間は走らせない。D45 §20.2）。"""
+    """段 1 つは、組ごとに検証区間 1,743 日と経路 1,743 日（選定区間は実行しない。D45 §20.2）。"""
     assert stage_estimate_seconds(1) == int(3486 * 1.40)
     assert stage_estimate_seconds(2) == int(2 * 3486 * 1.40)
     # 探索の run の見積りから、選定区間の分（試行 1 つにつき 5 × 728 日）を除いた値と同じ。

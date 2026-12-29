@@ -1035,7 +1035,7 @@ DIGESTS_PATH = stage_digests_path(FROZEN_ID)
 
 
 def _frozen_tree(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """固定済みのカード（人工）と段の一覧だけを置いたリポジトリの根。"""
+    """固定済みのカード（人工）と段の一覧だけを置いたリポジトリのルートディレクトリ。"""
     raw = _frozen_card()
     root = tmp_path / "repo"
     for path, body in {

@@ -2,7 +2,7 @@
 
 段は入る条件を外すので、条件が守っていた「損切りの元の値が新しいこと」も外れる。押し目の戦略の配線
 （`tests/fixtures/strategy/pullback_path.py`。窓を小さくした宣言）から入る条件を全部外した段 0 を、
-本番の道具（`draft_stages`）で作り、人工の 1 分足から run の記録まで通す。
+本番のツール（`draft_stages`）で作り、人工の 1 分足から run の記録まで通す。
 
 値動きは、15 分足の戻り高値の上抜け（入る合図）を 3 回作る:
 
@@ -84,7 +84,7 @@ def _signal(name: str) -> UtcTime:
 
 @pytest.fixture(scope="module")
 def run_from(tmp_path_factory: pytest.TempPathFactory) -> Callable[[int], Mt5RunOutput]:
-    """段 0 を、1 時間足の番号 `first` から値動きの終わりの前まで走らせる。"""
+    """段 0 を、1 時間足の番号 `first` から値動きの終わりの前まで実行する。"""
     root = tmp_path_factory.mktemp("stage_stop")
     table = m5.write_rule_files(root)
     rows = m5.minute_rows(CALENDAR, pp.data_for(PATH), prices=pp.minute_prices(CALENDAR, PATH))

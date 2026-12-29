@@ -1,4 +1,4 @@
-"""段を軽い形で走らせる計画と、結果のファイル（D45 §20。実装 B-2 の 1 回目）。
+"""段を軽い形で実行する計画と、結果のファイル（D45 §20。実装 B-2 の 1 回目）。
 
 最初の版の記録は人工の値で組み立てる（成績も snapshot も読まない）。fold 5 つで、カードが選んだ
 試行は 0・0・1・なし・1。試行 0 と 1 は軸 `trend.period` だけが違い、段はその軸の部品を外す。
@@ -267,7 +267,7 @@ def test_a_card_whose_path_stopped_has_no_stage() -> None:
 
 
 def test_a_card_that_lost_its_capital_still_has_stages() -> None:
-    """資金を失って途中で終わった経路は終端している。段は自分の経路を走らせる。"""
+    """資金を失って途中で終わった経路は終端している。段は自分の経路を実行する。"""
     lost = _outcome(standard_side=_variant(Variant.STANDARD, end=PathEnd.CAPITAL_LOST))
     assert isinstance(_plan(lost), StagePlan)
 
@@ -289,7 +289,7 @@ def test_a_version_that_selected_nothing_has_no_stage() -> None:
     refused = _plan(empty)
     assert isinstance(refused, StageRefusal)
     assert refused.reason is StageRefusalReason.NOTHING_SELECTED
-    # 片方の組だけが何も選べなかった版は走らせる（その組は全部の期間を休む）。
+    # 片方の組だけが何も選べなかった版は実行する（その組は全部の期間を休む）。
     one = _plan(_outcome(candidate_side=_variant(Variant.CANDIDATE, nothing)))
     assert isinstance(one, StagePlan)
     assert one.variants[1].validations == ()

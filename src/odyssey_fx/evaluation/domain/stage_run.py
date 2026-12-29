@@ -1,11 +1,11 @@
-"""段の比べの段を、軽い形で走らせるための計画と結果の型（D45 §4.5・§20。実装 B-2 の 1 回目）。
+"""段の比べの段を、軽い形で実行するための計画と結果の型（D45 §4.5・§20。実装 B-2 の 1 回目）。
 
 段は、カードの戦略から入る条件だけを減らした戦略。軽い形は、カードの最初の版が fold ごとに選んだ
-試行の設定をそのまま使い、選び直しをせずに、検証区間の run と経路の run だけを走らせる
+試行の設定をそのまま使い、選び直しをせずに、検証区間の run と経路の run だけを実行する
 （決定 D45-5）。ここは純粋関数と記録の型だけを持つ。run の実行（検証区間と経路の計算につなぐ部分）は
 まだ無い（D45 §20.3。高速化の第3段の PR 1 の merge の後に足す）。
 
-- **走らせる組**は、最初の版が走らせた組だけ（決定 B2-2）。
+- **実行する組**は、最初の版が実行した組だけ（決定 B2-2）。
 - **経路の区切り**は、カードが選んだ試行の番号で決める（決定 B2-4）。段が軸を外して 2 つの試行が
   同じ設定になっても、カードが区切った所で区切る。
 - **選んだ試行が無い fold** は、カードと同じに休む（決定 B2-19）。全部の組の全部の fold で選んだ
@@ -13,7 +13,7 @@
 - **選んだ試行の番号**は結末の記録から読み、選定の記録と同じかを確かめる（仮決定 e）。
 
 結果は判定・選定・審査の入口のどれにも使わない（決定 D45-8）。判定の関数はこのモジュールの型を
-受け取らない（試験 `test_stage_run_not_judged.py`）。
+受け取らない（テスト `test_stage_run_not_judged.py`）。
 """
 
 from __future__ import annotations
@@ -70,9 +70,9 @@ MAX_STAGES: Final = 3
 
 @dataclass(frozen=True, slots=True)
 class StageRow:
-    """比べの表の行: 段（番号は 0 から）か、走らせ直したカードの行（番号は `None`。決定 B2-1）。
+    """比べの表の行: 段（番号は 0 から）か、実行し直したカードの行（番号は `None`。決定 B2-1）。
 
-    カードの行を走らせ直すのは、固定済みの押し目の戦略だけ。最初の版の記録とは別の名前で置く
+    カードの行を実行し直すのは、固定済みの押し目の戦略だけ。最初の版の記録とは別の名前で置く
     （仮決定 m）。
     """
 
@@ -88,28 +88,28 @@ class StageRow:
 
     @property
     def name(self) -> str:
-        """結果の置き場の名前。"""
+        """結果の保存先の名前。"""
         return "card_rerun" if self.number is None else f"stage{self.number}"
 
 
-#: 走らせ直したカードの行。
+#: 実行し直したカードの行。
 CARD_RERUN: Final = StageRow(None)
 
 
 class StageRefusalReason(Enum):
-    """最初の版の記録から分かる、段を走らせない理由。どれも表では「出せない（理由）」。"""
+    """最初の版の記録から分かる、段を実行しない理由。どれも表では「出せない（理由）」。"""
 
     #: 結末の記録に組の結果が無い、完了でない、または経路が途中で止まった組がある。
     CARD_PATH_NOT_FINISHED = "CARD_PATH_NOT_FINISHED"
     #: 結末の記録と選定の記録が違うか、選定の記録が足りない（仮決定 e）。
     SELECTION_RECORDS_DIFFER = "SELECTION_RECORDS_DIFFER"
-    #: 走らせた全部の組の全部の fold で、選んだ試行が無い（決定 B2-19）。
+    #: 実行した全部の組の全部の fold で、選んだ試行が無い（決定 B2-19）。
     NOTHING_SELECTED = "NOTHING_SELECTED"
 
 
 @dataclass(frozen=True, slots=True)
 class StageRefusal:
-    """段を走らせないこと（`detail` は人に見せる文。成績の値は入れない）。"""
+    """段を実行しないこと（`detail` は人に見せる文。成績の値は入れない）。"""
 
     reason: StageRefusalReason
     detail: str
@@ -150,7 +150,7 @@ class StageVariantPlan:
     """組 1 つの計画（検証区間の run と、経路の区間）。
 
     `selected[k]` は、カードが fold k で選んだ試行の番号（選べなかった fold は `None`）。
-    `validations` は走らせる検証区間 `(fold の番号, 試行の番号, 区間)`、`segments` は経路の区間、
+    `validations` は実行する検証区間 `(fold の番号, 試行の番号, 区間)`、`segments` は経路の区間、
     `assignments` は使う試行の番号ごとの、段に入れる設定の値。
     """
 
@@ -168,7 +168,7 @@ class StageVariantPlan:
 
 @dataclass(frozen=True, slots=True)
 class StagePlan:
-    """段 1 つの計画（最初の版が走らせた組だけを、組の順に持つ）。"""
+    """段 1 つの計画（最初の版が実行した組だけを、組の順に持つ）。"""
 
     variants: tuple[StageVariantPlan, ...]
 
@@ -225,11 +225,11 @@ def plan_stage(
     trials: Sequence[TrialPlan],
     dropped_axes: Collection[tuple[str, str]],
 ) -> StagePlan | StageRefusal:
-    """最初の版の記録から、段 1 つの計画を作る（走らせられなければ理由を返す）。
+    """最初の版の記録から、段 1 つの計画を作る（実行できなければ理由を返す）。
 
     `outcome` は最初の版の結末の記録、`recorded` は組ごとの選定の記録（fold の番号 → 記録）、
     `folds`・`trials` は記録票の値、`dropped_axes` は段が外した軸（事前登録の記録の値）。
-    走らせ直すカードの行は、外す軸が無い計画になる。
+    実行し直すカードの行は、外す軸が無い計画になる。
     """
     if outcome.status is not ExperimentStatus.COMPLETED or outcome.search is None:
         return StageRefusal(StageRefusalReason.CARD_PATH_NOT_FINISHED, "最初の版が完了していない")
@@ -334,10 +334,10 @@ class StageRunResult:
     """段 1 つの結果（結果のファイルの中身。D45 §20.2）。
 
     - `experiment_id`: カードの最初の版の実験。
-    - `card_outcome`: 使った最初の版の結末の記録のファイルの SHA-256。最初の版が走らせ直されて
+    - `card_outcome`: 使った最初の版の結末の記録のファイルの SHA-256。最初の版が実行し直されて
       値が変われば、この結果は使わない（仮決定 k）。
     - `strategy_digest`: 段の戦略の要約値（事前登録の記録と比べた値。決定 B1-3・B1-16）。
-    - `program`: この結果を作ったプログラム・依存・環境（後から走らせ直すため。仮決定 b）。
+    - `program`: この結果を作ったプログラム・依存・環境（後から実行し直すため。仮決定 b）。
     """
 
     experiment_id: ExperimentId
