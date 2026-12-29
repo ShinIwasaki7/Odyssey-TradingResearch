@@ -218,7 +218,7 @@ def resolve_intrabar(
 def hierarchy_checks(
     hierarchy: ResolutionHierarchy,
     parent_bars: tuple[Bar, ...],
-    child_bars: ChildBars | None = None,
+    child_bars: ChildBars,
     excused: ExcusedSpans | None = None,
 ) -> Iterator[HierarchyCheckResult]:
     """階層の適合検査1〜4（D06 §7.4）。検査5（存在）は完全性検査の結果から作る。
@@ -230,8 +230,6 @@ def hierarchy_checks(
     無記録の分と休場の分を除いて欠けを数え、検査 3（足境界）は子の足が親の区間の中に収まることを
     見る（始まり・終わりの分が無記録でも合格）。
     """
-    if len(hierarchy.levels) < 2 or child_bars is None:
-        return
     # 1段ぶん降りるたびに、いま調べた子足が次の段の親足になる。渡された親足だけを毎回
     # 走査すると、2段目より下の組（levels[1] と levels[2] など）の検査が1件も走らない。
     current = tuple(bar for bar in parent_bars if bar.series == hierarchy.levels[0])

@@ -17,7 +17,8 @@ from typing import Any, Final
 
 import pytest
 
-from odyssey_fx.backtest.domain.policies import ResolutionHierarchy
+from odyssey_fx.backtest.application import run_backtest as run_backtest_module
+from odyssey_fx.backtest.domain.policies import HierarchyCheckResult, ResolutionHierarchy
 from odyssey_fx.backtest.execution.protection_hits import hierarchy_checks
 from odyssey_fx.backtest.trace.hierarchy_summary import (
     HierarchyCheckCount,
@@ -245,25 +246,38 @@ def test_each_pair_of_levels_is_counted_but_the_digest_is_one() -> None:
     assert summary.failed == 2
 
 
-def test_the_checks_read_the_children_of_one_parent_at_a_time() -> None:
-    """検査は 1 件ずつ返す。最初の 1 件を受け取ったとき、読んだ子の足は最初の親の分だけ。"""
-    series_bars = FakeIntrabarSeries({FIVE_MINUTES: _flat(FIVE_MINUTES, 5, 6)})
-    read: list[Interval] = []
+def test_the_checks_of_one_parent_are_counted_before_the_next_children_are_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """親の足 1 本ごとに、子の足を読み、検査の 4 件を数えてから、次の親へ進む（D67 第3.2節の 1）。
 
-    def bars_in(target: SeriesId, interval: Interval) -> tuple[Bar, ...]:
-        read.append(interval)
-        return series_bars.bars_in(target, interval)
+    検査する側か受け取る側が全件を抱えても、出力は同じで、崩れるのはこの順番だけである。
+    """
+    log: list[object] = []
+    bars_in = FakeIntrabarSeries.bars_in
 
-    parents = _flat(EXECUTION_SERIES, 15, 2)
-    hierarchy = ResolutionHierarchy(levels=(EXECUTION_SERIES, FIVE_MINUTES))
-    checks = hierarchy_checks(hierarchy, parents, bars_in)
+    def read(self: FakeIntrabarSeries, target: SeriesId, interval: Interval) -> tuple[Bar, ...]:
+        log.append((target, interval))
+        return bars_in(self, target, interval)
 
-    first = next(checks)
+    def text_of(check: HierarchyCheckResult) -> str:
+        log.append(check.check)
+        return canonical_text(check)
 
-    assert first.parent_bar == parents[0].key
-    assert read == [parents[0].interval]
-    assert len(list(checks)) == 7
-    assert read == [parent.interval for parent in parents]
+    monkeypatch.setattr(FakeIntrabarSeries, "bars_in", read)
+    monkeypatch.setattr(run_backtest_module, "canonical_text", text_of)
+
+    _run(monkeypatch, children=5)  # 不合格の run は計算を始めないので、読むのは検査だけ
+
+    kinds = ("coverage", "price_basis", "bar_boundary", "available_at")
+    first, second = (parent.interval for parent in _flat(EXECUTION_SERIES, 15, 2))
+    assert log == [
+        (EXECUTION_SERIES, HALF_HOUR),
+        (FIVE_MINUTES, first),
+        *kinds,
+        (FIVE_MINUTES, second),
+        *kinds,
+    ]
 
 
 def test_a_run_without_checks_has_no_counts_and_the_digest_of_nothing(tmp_path: Path) -> None:
