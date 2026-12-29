@@ -540,3 +540,78 @@ def test_an_ended_card_still_counts_toward_the_mouth_cap(
     )
     rig.step()
     assert rig.state()["cards"] == [A, B]
+
+
+# --- 8. 分析中のカード（D38 第13節） ---
+
+
+def _analysis_during_the_pause(rig: Rig) -> None:
+    """全体の停止の間に版 1 の run が終わり、分析役も再現も起動していない分析中（C7）に置く。"""
+    _until(rig, "C4")
+    _write(rig, "止めて")
+    rig.step()
+    rig.wrapper.finish(0, 0, lines=2)
+    _until(rig, "C7")
+    rig.step()
+    card = rig.card(A)
+    assert card["phase"] == "C7"
+    assert "worker" not in card["procs"] and "reproduce" not in card["procs"]
+
+
+def test_an_analysis_card_is_stopped_and_ended_during_the_global_pause(rig: Rig) -> None:
+    _analysis_during_the_pause(rig)
+    launched = len(rig.workers.launched)
+    _write(rig, f"止めて {A}")
+    rig.step()
+    card = rig.card(A)
+    assert card["phase"] == "C13" and card["return_phase"] == "C7"
+    assert [item["reason"] for item in card["reasons"]] == ["HUMAN_CARD_STOP"]
+    issue = rig.world.issue_for("HUMAN_CARD_STOP")
+    assert "C7 分析中" in issue.body and _replies(rig) == []
+    rig.world.answer(issue.number, "1")
+    rig.step()
+    card = rig.card(A)
+    assert card["phase"] == "C14" and card["outcome"] == "HUMAN_CARD_STOP" and issue.closed
+    rig.step()  # 全体の停止の間も、終わりの定型 PR は CI の合格で main に入る
+    files = rig.world.files(rig.world.main)
+    assert f"research/hypotheses/done/{A}.outcome.yaml" in files
+    assert f"research/hypotheses/taken/{A}.yaml" not in files
+    assert f"research/loops/{A}/run_v1.yaml" in files  # 実行記録は消えない
+    assert len(rig.workers.launched) == launched and len(rig.wrapper.launched) == 1
+    assert [item["reason"] for item in rig.state()["reasons"]] == ["HUMAN_PAUSE"]
+
+
+def test_answer_three_returns_an_analysis_card_to_the_analysis(rig: Rig) -> None:
+    _analysis_during_the_pause(rig)
+    _write(rig, f"止めて {A}")
+    rig.step()
+    rig.world.answer(rig.world.issue_for("HUMAN_CARD_STOP").number, "3")
+    rig.step()
+    card = rig.card(A)
+    assert card["phase"] == "C7" and card["reasons"] == [] and card["return_phase"] is None
+
+
+@pytest.mark.parametrize(
+    ("mark", "expected"),
+    [
+        ("worker", "は分析役が走っている。終わってからもう一度書く"),
+        ("reproduce", "は再現の途中。終わってからもう一度書く"),
+    ],
+)
+def test_an_analysis_card_is_refused_while_something_runs(
+    rig: Rig, mark: str, expected: str
+) -> None:
+    """走っている分析役・再現は途中で止めない。受け付けずに理由を返す。"""
+    rig.workers.hold.add("analyst_change")
+    _until(rig, "C4")
+    rig.wrapper.finish(0, 0, lines=2)
+    _until(rig, "C7")
+    rig.step()
+    procs = rig.card(A)["procs"]
+    assert "worker" in procs and "reproduce" in procs
+    if mark == "worker":  # 再現だけが先に終わった場面
+        rig.procs.finish("reproduce", 0)
+        rig.step()
+        assert "reproduce" not in rig.card(A)["procs"]
+    _assert_refused_once(rig, f"止めて {A}", f"{A} {expected}")
+    assert _phase(rig) == "C7" and "worker" in rig.card(A)["procs"]

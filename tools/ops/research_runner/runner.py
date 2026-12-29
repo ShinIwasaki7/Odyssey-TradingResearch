@@ -2410,6 +2410,7 @@ class Runner:
         起動待ち（C3）で、そのカードの再現が走っておらず run の起動の途中の印も無ければ、その
         カードだけを止めて問う（T42 → C13。理由 `HUMAN_CARD_STOP`。D38 の決定 2）。前さばき待ち
         （CS1）も、前さばきの起動の途中の印が無ければ同じに止めて問う（TS8。決定 D46-P16）。
+        分析中（C7）も、再現と分析役が走っていなければ同じに止めて問う（T43。D38 第13節）。
         全体の停止の間も受け付ける（D38 の仮置き 7）。受け付けないときは状態を変えず、週の要約の
         issue に理由を 1 行返す（D38 の仮置き 3。読んだ印は呼び出し側が進めたので、同じコメントには
         1 回だけ）。
@@ -2441,6 +2442,16 @@ class Runner:
             # 問う（TS8。止まる前の段は CS1）。
             if card.procs.get("screening") is not None:
                 reply = f"{card_id} は前さばきの起動の途中。終わってからもう一度書く"
+            else:
+                self._stop_card(ctx, card, "HUMAN_CARD_STOP", "週の要約の issue の「止めて」")
+                return
+        elif _phase(card) is CardPhase.C7:
+            # 分析中（D38 第13節）: 走っている物は途中で止めない。無ければ止めて問う
+            # （T43。止まる前の段は C7）。
+            if card.procs.get("reproduce") is not None:
+                reply = f"{card_id} は再現の途中。終わってからもう一度書く"
+            elif card.procs.get("worker") is not None:
+                reply = f"{card_id} は分析役が走っている。終わってからもう一度書く"
             else:
                 self._stop_card(ctx, card, "HUMAN_CARD_STOP", "週の要約の issue の「止めて」")
                 return
