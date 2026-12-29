@@ -22,6 +22,8 @@ snapshot・origin は置かない（審査は封印を読まない）。
 - 円に直すための snapshot の足のファイルが壊れていても、取引する通貨のファイルと同じく、台帳に
   書く前の準備で止まる（D67 第3.1節の 3。探索・再現・前さばき・事前登録の確かめ・採用審査。単一の
   実験は `test_conversion_snapshot_pairing.py`）。
+- 円に直すための snapshot からは足を作らず、1 分足の開始の時刻と終値だけを、組ごとに 1 度読む。
+  準備の後に替わったファイルは、そこで見つかる（D67 第3.3節）。
 - どちらでも、審査の中の固定した試行の再実行（換算の snapshot を使う円以外の run）は最後まで走る
   （行 3 の日またぎが `UNDETERMINED` でないことで、再実行が失敗せずに完走したことを示す。
   run が失敗すれば行 2・行 3 は `UNDETERMINED`。D16 §7.2）。
@@ -40,9 +42,11 @@ from collections.abc import Iterator, Sequence
 from contextlib import redirect_stderr, redirect_stdout
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import pytest
 
+from odyssey_fx.app import composition
 from odyssey_fx.app.cli.main import main
 from odyssey_fx.app.config.adoption_review import load_adoption_review_rules
 from odyssey_fx.app.config.experiment_v2 import load_experiment_v2
@@ -90,7 +94,7 @@ from tests.fixtures.evaluation.search_experiments import (
 from tests.fixtures.evaluation.trial_ledger import _promote, _trial_lines
 from tests.fixtures.synthetic import market
 from tests.fixtures.synthetic.bar_reads import BarReads, no_bar_reads, watched_bar_reads
-from tests.fixtures.synthetic.damaged_bars import damaging
+from tests.fixtures.synthetic.damaged_bars import damage, damaging
 from tools.ops.hypothesis_cards.repo import ToolFailure
 from tools.ops.hypothesis_cards.screening import Verification
 from tools.ops.research_runner.adapters import LocalEvaluation
@@ -130,9 +134,9 @@ class _Env:
     experiment: Path
     experiment_id: ExperimentId
     ledger: bytes
-    #: 探索 1 回が読んだ足の記録と、終わった後に残っていた足の本数。
+    #: 探索 1 回が読んだ足と換算の 1 分足の記録と、終わった後に残っていた数（足・換算の並び）。
     reads: BarReads
-    bars_left: int
+    left: tuple[int, int]
 
 
 def _cli(args: Sequence[str]) -> tuple[int, str, str]:
@@ -251,7 +255,7 @@ def env(tmp_path_factory: pytest.TempPathFactory) -> _Env:
     out = root / "out"
     with watched_bar_reads() as reads:
         _run(repo, experiment, out)
-        bars_left = reads.held
+        left = (reads.held, reads.held_closes)
     target = _trial_lines(repo)[-1].entry.experiment_id
     _promote(repo, target, 1)
     return _Env(
@@ -262,7 +266,7 @@ def env(tmp_path_factory: pytest.TempPathFactory) -> _Env:
         experiment_id=target,
         ledger=(repo / TRIAL_LEDGER_PATH).read_bytes(),
         reads=reads,
-        bars_left=bars_left,
+        left=left,
     )
 
 
@@ -352,15 +356,15 @@ _FITS = (FitOutcome.FITS, ())
 
 
 def test_a_search_with_conversion_holds_the_bars_of_one_variant_at_a_time(env: _Env) -> None:
-    """円に直すための足も、組を移るときに、取引する通貨の足と一緒に手放す（D67 第3.1節の 4）。"""
+    """円に直すための 1 分足は、足にせずに組ごとに 1 度だけ読み、組を移るときに、取引する通貨の足と
+    一緒に手放す（D67 第3.1節の 4・第3.3節）。"""
     manifest = read_experiment_manifest(env.directory)
     traded, conversion = manifest.snapshot_id, manifest.conversion_snapshot_id
     assert isinstance(traded, Paired) and isinstance(conversion, Paired)
-    assert env.reads.snapshots() == [
-        str(snapshot.of(variant)) for variant in VARIANTS for snapshot in (traded, conversion)
-    ]
+    assert env.reads.snapshots() == [str(traded.of(variant)) for variant in VARIANTS]
     assert env.reads.held_before(str(traded.candidate)) == 0
-    assert env.bars_left == 0
+    assert env.reads.closes == [(str(conversion.of(variant)), 0) for variant in VARIANTS]
+    assert env.left == (0, 0)
 
 
 def _conversion_file(env: _Env, variant: Variant) -> Path:
@@ -433,6 +437,63 @@ def test_a_damaged_conversion_file_leaves_the_review_of_both_variants_undetermin
         standard=FloorOutcome.UNDETERMINED, candidate=FloorOutcome.UNDETERMINED
     )
     assert f"注意: 審査に要るファイルを使えない: the bar file {path} cannot be used" in stderr
+
+
+def _damaged_after_the_check(patch: pytest.MonkeyPatch, path: Path) -> None:
+    """準備の照合が終わった後に、換算のファイルの行を 1 つ減らす。"""
+    prepare = composition._prepare_search
+
+    def changed(**arguments: Any) -> Any:
+        parts = prepare(**arguments)
+        damage(path, "a row is missing")
+        return parts
+
+    patch.setattr(composition, "_prepare_search", changed)
+
+
+@pytest.fixture
+def candidate_file(env: _Env) -> Iterator[Path]:
+    """候補の組の換算のファイル。試験の終わりに、始めの中身へ戻す。"""
+    path = _conversion_file(env, Variant.CANDIDATE)
+    data = path.read_bytes()
+    yield path
+    path.write_bytes(data)
+
+
+def test_a_conversion_file_that_changes_after_the_check_stops_the_search_at_its_variant(
+    env: _Env, candidate_file: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """標準の組の計算を終えてから止まり、台帳には「開始」の行だけが残る。"""
+    _damaged_after_the_check(monkeypatch, candidate_file)
+    argv = ["experiment", "run", "--experiment", str(env.experiment)]
+    argv += ["--snapshots", str(env.repo / "data/snapshots"), "--repo-root", str(env.repo)]
+    code, _, shown = _cli([*argv, "--out", str(tmp_path / "out")])
+    assert code == 1, shown
+    assert f"失敗: the bar file {candidate_file} cannot be used: MarketDataValueError: " in shown
+    assert "the manifest records" in shown
+    events = [line.entry.event.value for line in _trial_lines(env.repo)]
+    assert events[-1] == "STARTED" and len(events) == env.ledger.count(b"\n") + 1
+    assert list((tmp_path / "out/runs").glob("*/result.json"))
+    assert not list((tmp_path / "out").rglob("outcome.json"))
+
+
+def test_a_conversion_file_that_changes_after_the_check_leaves_its_own_variant_undetermined(
+    env: _Env, candidate_file: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    out = tmp_path / "out"
+    shutil.copytree(env.out, out, symlinks=True)
+    for run in (out / "runs").iterdir():
+        if run.name != "experiments":
+            shutil.rmtree(run)  # 保存済みの run を使い回さずに、走らせ直させる
+    _damaged_after_the_check(monkeypatch, candidate_file)
+    code, stdout, stderr = _review(env, out=out)
+    assert code == 7, stdout + stderr
+    (entry,) = _reviews(env)
+    floors = entry.evidence_floor.outcomes
+    assert floors.standard is not FloorOutcome.UNDETERMINED
+    assert floors.candidate is FloorOutcome.UNDETERMINED
+    # 5 つの区間が同じ理由で落ちても、画面には 1 回だけ出す。
+    assert stderr.count(f"the bar file {candidate_file} cannot be used") == 1
 
 
 def test_ct19_version_1_needs_conversion_for_a_usd_settled_candidate(env: _Env) -> None:
