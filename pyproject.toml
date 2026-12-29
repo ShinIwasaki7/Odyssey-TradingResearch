@@ -1,5 +1,5 @@
 [build-system]
-# このリポジトリ自身を組み立てる道具（ADR-0020）。uv.lock は組み立ての道具を固定しないので、道具と、それが引く
+# このリポジトリ自身を組み立てるツール（ADR-0020）。uv.lock は組み立てのツールを固定しないので、ツールと、それが引く
 # 部品を、ここで 1 つずつ `==` で固定する（editables は、uv が src/ を直接指す形で入れるときに要る）。
 # 固定しないと、組み立てのたびにその時点の最新版が選ばれる。版を上げるときは 7 つまとめて見直す（選ばれる版は
 # `uv sync --frozen -v` の `Selecting:` の行に出る）。組み立ての間だけの環境に入るもので、実行の環境には入らない
@@ -26,7 +26,7 @@ readme = "README.md"
 # 使用は marketdata.adapters / evaluation.adapters / app に限り、契約 F5a が機械検査する。
 # pydantic / pyyaml: 設定ファイルの検証と安全な読込（ADR-0018）。使用は app.config だけで、
 # 契約 F5c が app 配下全体からの直接 import を禁じて機械検査する（ADR-0026）。
-# boto3: 試行台帳の S3 の置き場（D37 §5.4・§5.9、決定 20）。`src/` の中で使えるのは
+# boto3: 試行台帳の S3 の保存先（D37 §5.4・§5.9、決定 20）。`src/` の中で使えるのは
 # evaluation.adapters だけで、契約 F5d が機械検査する（D37 の仮置き 58）。`tools/` は対象外。
 # 足すと lock と環境の要約値が変わり、以後の run の識別子が変わる（D37 §5.9 の 1）。
 dependencies = [
@@ -65,16 +65,16 @@ target-version = "py312"
 src = [".", "src", "tests", "tools"]
 
 [tool.ruff.lint]
-# BLE001（広い例外の捕捉）と S101（assert）は製品コードと道具（src/・tools/）に当てる
+# BLE001（広い例外の捕捉）と S101（assert）は製品コードとツール（src/・tools/）に当てる
 # （D35 の決定 2）。意図した箇所は理由つきの `# noqa: BLE001` / `# noqa: S101` で残す。
 select = ["E", "F", "I", "B", "UP", "BLE001", "S101"]
 
 [tool.ruff.lint.per-file-ignores]
 # テストの assert は検査そのもの。2 規則の対象は src/ と tools/ だけ（D35 の仮置き 10）。
 "tests/**" = ["BLE001", "S101"]
-# Skill に同梱する試験も、tests/ と同じく 2 規則を外す（D51 第14節）。
+# Skill に同梱するテストも、tests/ と同じく 2 規則を外す（D51 第14節）。
 ".claude/skills/*/tests/**" = ["BLE001", "S101"]
-# 1 回限りの道具は手を入れない（D35 の決定 4）。mt5_api_probe.py は配備物のハッシュが
+# 1 回限りのツールは手を入れない（D35 の決定 4）。mt5_api_probe.py は配備物のハッシュが
 # 変わるので 1 字も変えない。注記を足さずにファイルごとに外す（D35 の仮置き 10）。
 "tools/ops/refill_report.py" = ["S101"]
 "tools/survey/mt5_api_probe.py" = ["S101"]
@@ -91,7 +91,7 @@ strict = true
 mypy_path = "src"
 # `packages` と `files` は排他なので、tests/ と tools/ も対象にするため files を使う。
 # 製品コードの対象は src/odyssey_fx（= packages = ["odyssey_fx"] と同じ範囲）。
-# .claude/skills は Skill に同梱した道具と試験（D51 第14節）。.claude/worktrees は含めない。
+# .claude/skills は Skill に同梱したツールとテスト（D51 第14節）。.claude/worktrees は含めない。
 files = ["conftest.py", "src/odyssey_fx", "tests", "tools", ".claude/skills"]
 
 # boto3 / botocore は型の情報を持たない（py.typed が無い）。型の stub の依存は足さず
@@ -104,7 +104,7 @@ ignore_missing_imports = true
 # --- pytest -----------------------------------------------------------------
 
 [tool.pytest.ini_options]
-# .claude/skills は Skill に同梱した試験（D51 第14節）。.claude/worktrees は含めない。
+# .claude/skills は Skill に同梱したテスト（D51 第14節）。.claude/worktrees は含めない。
 testpaths = ["tests", ".claude/skills"]
 # tools/ の運用スクリプトを `tools.ops.<module>` として import するため。
 pythonpath = ["."]

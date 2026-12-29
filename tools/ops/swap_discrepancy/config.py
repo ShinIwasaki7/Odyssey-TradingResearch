@@ -79,7 +79,7 @@ _TFX_KEYS = frozenset({"columns", "product_map", "attribution", "terms"})
 
 
 class DiscrepancyConfigError(Exception):
-    """設定のファイルの誤り（道具の誤り。終了コード 2）。"""
+    """設定のファイルの誤り（ツールの誤り。終了コード 2）。"""
 
 
 @dataclass(frozen=True, slots=True)

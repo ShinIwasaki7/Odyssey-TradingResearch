@@ -248,7 +248,7 @@ from odyssey_fx.evaluation.domain.trade_widths import (
     WidthStatus,
     condition_setting,
 )
-from odyssey_fx.evaluation.domain.variant import VARIANTS, Paired, Variant
+from odyssey_fx.evaluation.domain.variant import VARIANTS, RunVariants, Variant
 from odyssey_fx.marketdata.domain.calendar import TradingCalendar
 from odyssey_fx.marketdata.domain.integrity import CheckKind
 
@@ -728,7 +728,7 @@ class _Inputs:
 
     @property
     def whole(self) -> SearchOutcome | None:
-        """結末記録の探索の項目（両組と組の判定）。"""
+        """結末記録の探索の項目（組ごとの結果と組の判定）。"""
         return None if self.outcome is None else self.outcome.search
 
     @property
@@ -753,6 +753,9 @@ _VARIANT_LABELS: Final[Mapping[Variant, str]] = {
     Variant.STANDARD: "標準の組（standard）",
     Variant.CANDIDATE: "候補の組（candidate）",
 }
+
+#: 走らせていない候補の組の欄と節に出す文（D68 §3.3）。
+_CANDIDATE_NOT_RUN: Final = "標準の組が満たさなかったので、走らせていない"
 
 _PROFITABILITY_NAMES: Final[Mapping[ProfitabilityAxis, str]] = {
     ProfitabilityAxis.MET: "条件を満たす側",
@@ -822,9 +825,9 @@ def _combined_hold_text(hold: bool | None) -> str:
 
 @dataclass(frozen=True, slots=True)
 class _Report:
-    """レポート全体の材料（組ごとの材料と、組をまたぐ値）。"""
+    """レポート全体の材料（走らせた組ごとの材料と、組をまたぐ値）。"""
 
-    variants: Paired[_Inputs]
+    variants: RunVariants[_Inputs]
 
     @property
     def first(self) -> _Inputs:
@@ -1086,15 +1089,23 @@ def _combined_lines(report: _Report) -> list[str]:
         lines.append("- 組の判定: なし（探索を行っていないので判定は無い。「満たさない」ではない）")
     else:
         combined = whole.combined
-        tail = "（組の間で割れた）" if combined.split else ""
+        if whole.variants.candidate is None:
+            tail = "（標準の組だけで決めた）"
+            hold = "値なし（候補の組を走らせていない。標準の組の保留の印を参照）"
+        else:
+            tail = "（組の間で割れた）" if combined.split else ""
+            hold = _combined_hold_text(combined.hold)
         lines.append(f"- 組の判定: {_verdict_text(combined.verdict, whole.purpose)}{tail}")
         if combined.verdict is SearchVerdict.INSUFFICIENT_EVIDENCE:
-            lines.append(f"- 組の保留の印: {_combined_hold_text(combined.hold)}")
-        for variant, outcome_of in whole.variants.items():
-            lines.append(
-                f"- {_VARIANT_LABELS[variant]}の判定:"
-                f" {_verdict_text(outcome_of.verdict, outcome_of.purpose)}"
+            lines.append(f"- 組の保留の印: {hold}")
+        for variant in VARIANTS:
+            outcome_of = whole.variants.of(variant)
+            text = (
+                _CANDIDATE_NOT_RUN
+                if outcome_of is None
+                else _verdict_text(outcome_of.verdict, outcome_of.purpose)
             )
+            lines.append(f"- {_VARIANT_LABELS[variant]}の判定: {text}")
     lines.append(
         f"- 研究ポリシー: {_code(policy.policy_id)} 版 {policy.version}（{inputs.standing}）"
     )
@@ -2079,8 +2090,8 @@ def _basis_material_note(found: _SpreadTableRuns) -> str:
 
 
 def version_spread_fill_total(report: _Report) -> int:
-    """版の単位の run（両組の試行 × fold × 区間。経路の区間の run は含めない）の、表で幅を付けた
-    約定の件数の和（D50 の実装 PR 4 の確認ページ 3 回目の軽い確認 a の数え方。5 回目の答え
+    """版の単位の run（走らせた組の試行 × fold × 区間。経路の区間の run は含めない）の、表で幅を
+    付けた約定の件数の和（D50 の実装 PR 4 の確認ページ 3 回目の軽い確認 a の数え方。5 回目の答え
     21 = A）。
     """
     return sum(_spread_table_runs(item).fill_total for _, item in report.variants.items())
@@ -2907,7 +2918,9 @@ def _diagnosis_lines(inputs: _Inputs) -> list[str]:
     lines.extend(["", _INDEPENDENT_RUN_NOTE])
     # 取引の診断は局面の小見出しの前に置く（D44 §6.1、見本 `D44_mockup/diagnostics_sample.html`）。
     lines.extend(["", "### 取引の診断（判定に使わない）", ""])
-    lines.extend(_trade_diagnostics_lines(inputs))
+    whole = inputs.whole
+    candidate_ran = whole is None or whole.variants.candidate is not None
+    lines.extend(_trade_diagnostics_lines(inputs, candidate_ran=candidate_ran))
     # 基準との比べは取引の診断の後、局面の前に置く（D45 §7.1、仮置き 7 の決定。実装 A-3）。
     lines.extend(["", "### 基準との比べ（判定に使わない）", ""])
     lines.extend(_baseline_lines(inputs))
@@ -2985,10 +2998,11 @@ def _cost_premise_note(found: _SpreadTableRuns) -> str:
     return note + "。固定の幅の実行も混ざっている" if found.fixed_runs else note
 
 
-def _trade_diagnostics_lines(inputs: _Inputs) -> list[str]:
+def _trade_diagnostics_lines(inputs: _Inputs, *, candidate_ran: bool = True) -> list[str]:
     """順9 の小見出し「取引の診断（判定に使わない）」の本文（D44 §3.3 の 1・§5.3・§6.1）。
 
-    保存済みの成果物を写すだけで、計算し直さない（D44 §6.1）。
+    保存済みの成果物を写すだけで、計算し直さない（D44 §6.1）。`candidate_ran` は候補の組も
+    走らせた版か（偽なら、もう 1 つの組の表に触れない。D68 §3.3）。
     """
     lines = [_TRADE_DIAGNOSTICS_NOTE + "。", ""]
     absent = _trade_diagnostics_absent(inputs)
@@ -3074,7 +3088,7 @@ def _trade_diagnostics_lines(inputs: _Inputs) -> list[str]:
         f"損益。{_cost_premise_note(spread_runs)}"
     )
     lines.extend(_excursion_lines(report.excursions, table=table))
-    lines.extend(_segment_and_funnel_lines(report))
+    lines.extend(_segment_and_funnel_lines(report, candidate_ran=candidate_ran))
     lines.extend(_width_lines(report.widths, missing_old=report.schema_version < 4))
     return lines
 
@@ -3384,7 +3398,7 @@ def _segment_missing(report: TradeDiagnosticsReport) -> str | None:
     return None
 
 
-def _segment_and_funnel_lines(report: TradeDiagnosticsReport) -> list[str]:
+def _segment_and_funnel_lines(report: TradeDiagnosticsReport, *, candidate_ran: bool) -> list[str]:
     """項目 5・6・7・8・9 の表（D44 §3.3 の 5〜9・§5.3。見本は `D44_mockup/`）。
 
     保存済みの成果物を写すだけで、計算し直さない（D44 §6.1）。区分の表の下に、並べた区分の数を
@@ -3423,13 +3437,14 @@ def _segment_and_funnel_lines(report: TradeDiagnosticsReport) -> list[str]:
     lines.extend(found)
     counted[SegmentKind.WEEKDAY] = count
     total = sum(counted.values())
+    other = "もう 1 つの組にも同じ表がある。" if candidate_ran else ""
     lines.extend(
         [
             "",
             f"- この組の表 5・6・7・9 に並べた区分は計 {total} 個（時間帯"
             f" {counted[SegmentKind.SESSION]}・決済の理由 {counted[SegmentKind.CLOSE_CAUSE]}・向き"
-            f" {counted[SegmentKind.SIDE]}・曜日 {counted[SegmentKind.WEEKDAY]}）。もう 1 つの組"
-            "にも同じ表がある。区分が多いほど、たまたま良い・悪い区分が 1 つ以上見つかりやすい。"
+            f" {counted[SegmentKind.SIDE]}・曜日 {counted[SegmentKind.WEEKDAY]}）。{other}"
+            "区分が多いほど、たまたま良い・悪い区分が 1 つ以上見つかりやすい。"
             "偶然かどうかは研究期間の中では決められず、封印した期間の最終検証で初めて分かる（D44"
             " §5.3・§5.4）",
         ]
@@ -4143,11 +4158,15 @@ def _regimes_of(
 
 
 def _variant_block(report: _Report, body: Callable[[_Inputs], list[str]]) -> list[str]:
-    """組ごとに出す節の本文（組の名前の見出しの下に、組の本文。中の見出しは 1 段下げる）。"""
+    """組ごとに出す節の本文（組の名前の見出しの下に、組の本文。中の見出しは 1 段下げる）。
+
+    走らせていない候補の組は、本文の代わりにその旨の 1 行だけを出す（D68 §3.3）。
+    """
     lines: list[str] = []
-    for variant, inputs in report.variants.items():
+    for variant in VARIANTS:
+        inputs = report.variants.of(variant)
         lines.extend([f"### {_VARIANT_LABELS[variant]}", ""])
-        for line in body(inputs):
+        for line in [f"{_CANDIDATE_NOT_RUN}。"] if inputs is None else body(inputs):
             lines.append("#" + line if line.startswith("### ") else line)
         lines.append("")
     return lines
@@ -4170,6 +4189,13 @@ def _render(report: _Report) -> str:
         _ledger_lines(inputs),
         _variant_block(report, _diagnosis_lines),
     )
+    scope = (
+        "標準の組が満たさなかったので、候補の組は走らせていない。順 1 の組の判定は、標準の組だけで"
+        "決めた（D68 §3.3）。"
+        if report.variants.candidate is None
+        else "1 回の実行で標準・候補の両組を評価し、順 1 に組の判定、順 2〜7・9 は組ごとに出す"
+        "（D09 §11.5 の2026-10-21 改訂。改訂 PR の仮置き 41 (a)）。"
+    )
     sections: list[list[str]] = [
         [
             f"# 実験レポート: {manifest.experiment_name} 版 {manifest.experiment_version}",
@@ -4177,9 +4203,7 @@ def _render(report: _Report) -> str:
             "保存済みの成果物だけから作った表示である（記録票・結末記録・探索の記録・評価と run の"
             "成果物と、試行台帳・研究ポリシーの版の登録簿。D09 §11.5、D07 §22）。正本はそれらの"
             "成果物であり、このファイルは結果のダイジェストに入らない。比率は小数第6位まで、期間は"
-            "日・時間・分・秒の単位を明示して表示する（保存値は丸めていない）。1 回の実行で標準・"
-            "候補の両組を評価し、順 1 に組の判定、順 2〜7・9 は組ごとに出す（D09 §11.5 の"
-            "2026-10-21 改訂。改訂 PR の仮置き 41 (a)）。",
+            f"日・時間・分・秒の単位を明示して表示する（保存値は丸めていない）。{scope}",
         ]
     ]
     for heading, body in zip(SEARCH_REPORT_HEADINGS, bodies, strict=True):
@@ -4303,12 +4327,13 @@ def build_search_report(
         experiment_version=manifest.experiment_version,
     )
 
+    ran = None if outcome is None or outcome.search is None else outcome.search.variants
+
     def inputs_of(variant: Variant) -> _Inputs:
         starts, runs = records[variant]
-        if outcome is not None and outcome.search is not None:
-            selections = {
-                item.fold_index: item for item in outcome.search.variants.of(variant).selections
-            }
+        concluded = None if ran is None else ran.of(variant)
+        if concluded is not None:
+            selections = {item.fold_index: item for item in concluded.selections}
         else:
             selections = read_selections(directory, variant)
         segment_starts, segment_ends = read_path_records(directory, variant)
@@ -4357,7 +4382,15 @@ def build_search_report(
             screening=screening if variant is Variant.STANDARD else None,
         )
 
-    report = _Report(variants=Paired.build(inputs_of))
+    # 途中で止まった版と事前検査で止めた版（結果が無い）は、両組の進み具合を出す。
+    report = _Report(
+        variants=RunVariants(
+            standard=inputs_of(Variant.STANDARD),
+            candidate=None
+            if ran is not None and ran.candidate is None
+            else inputs_of(Variant.CANDIDATE),
+        )
+    )
     for _, inputs in report.variants.items():
         if inputs.stopped:
             _derived_statuses(
@@ -4473,8 +4506,10 @@ def ledger_listing(
                 if results.split:
                     verdict += "（組の間で割れた）"
                 per_standard, per_candidate = (
-                    f"{_ledger_verdict_text(item.verdict)}（{item.frequency_class or 'なし'}）"
-                    for _, item in results.variants.items()
+                    "走らせていない"
+                    if item is None
+                    else f"{_ledger_verdict_text(item.verdict)}（{item.frequency_class or 'なし'}）"
+                    for item in (results.variants.standard, results.variants.candidate)
                 )
             cells = [
                 ("*" if reference[name] != value else "") + value

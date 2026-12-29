@@ -2097,10 +2097,14 @@ def _run_experiment_run(args: argparse.Namespace, out: _Writer) -> int:
         out.line(f"別プロセスで再現するには `{command}` を実行すること")
     search = result.search
     if search is not None:
-        out.line(f"判定: {search.verdict.value}（評価基準の用途: {search.purpose.value}）")
+        candidate_ran = search.variants.candidate is not None
+        basis = "" if candidate_ran else "。標準の組だけで決めた"
+        out.line(f"判定: {search.verdict.value}（評価基準の用途: {search.purpose.value}{basis}）")
         # 組の判定の内訳（2026-10-21 改訂。D09 §7.12）。
         for variant, item in search.variants.items():
             out.line(f"  {variant.value} の組の判定: {item.verdict.value}")
+        if not candidate_ran:
+            out.line("  候補の組: 走らせていない（標準の組が満たさなかったため）")
         out.line(f"試行台帳の実行番号: {search.ledger_execution}")
         if result.failed_checks:
             out.line("事後検査に合格しなかった単位がある（どの単位かは試行記録にある。D09 §10.8）")

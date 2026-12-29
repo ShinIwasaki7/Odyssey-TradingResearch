@@ -108,7 +108,7 @@ ReadColumns = Callable[[Path, Sequence[str]], Mapping[str, Sequence[str]]]
 
 
 def _read_parquet_columns(path: Path, columns: Sequence[str]) -> Mapping[str, Sequence[str]]:
-    import polars as pl  # 読む時にだけ読み込む（試験と測定以外の段で読み込まない）
+    import polars as pl  # 読む時にだけ読み込む（テストと測定以外の段で読み込まない）
 
     frame = pl.read_parquet(path, columns=list(columns))
     return {name: [str(v) for v in frame.get_column(name).to_list()] for name in columns}

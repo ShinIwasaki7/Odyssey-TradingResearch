@@ -292,7 +292,7 @@ def test_a_full_search_records_every_unit_selection_table_outcome_and_two_ledger
                 _unit(fold, TrialPhase.VALIDATION, selection.selected_trial_index, variant)
             )
         assert set(starts) == set(runs) == expected_units
-        result = search.variants.of(variant)
+        result = dict(search.variants.items())[variant]
         assert sum(count for _, count in result.trial_counts) == len(expected_units)
         assert result.selections == tuple(selections[fold] for fold in (0, 1))
         for record in runs.values():
@@ -342,7 +342,7 @@ def test_a_full_search_records_every_unit_selection_table_outcome_and_two_ledger
     results = lines[1].entry.results
     assert results is not None
     for variant, item in results.variants.items():
-        assert item.verdict is search.variants.of(variant).verdict
+        assert item.verdict is dict(search.variants.items())[variant].verdict
     binding = read_ledger_binding(directory)
     assert binding is not None
     assert (binding.execution, binding.started_line_digest) == (1, lines[0].digest)
@@ -898,7 +898,7 @@ def test_24_the_finished_line_copies_the_started_line(full: _Full) -> None:
     results = closing.entry.results
     assert results is not None
     for variant, item in results.variants.items():
-        frequency = outcome.search.variants.of(variant).frequency
+        frequency = dict(outcome.search.variants.items())[variant].frequency
         assert item.frequency_class == (None if frequency is None else frequency.class_name)
     restored = replace(
         closing.entry,

@@ -1,16 +1,16 @@
 """比較の基準の実験をカードの run に渡すための小さな部品（D45 第18節、人間の決定 2026-12-19・
 2026-12-20）。
 
-研究の実行器（`tools.ops.research_runner.runner`）と、Mac で走った基準の実験を研究の置き場の
-共有の写しへ上げる部品（`tools.ops.baselines.share`。実行器が 1 歩ごとに少しずつ呼ぶ）が同じ決まりを
-使うために、ここにまとめる。仮置きの番号は D45 第18.3節と同じ:
+Voyager Research Engine（`tools.ops.research_runner.runner`）と、Mac で実行された基準の実験を研究の
+保存先の共有の写しへ上げる部品（`tools.ops.baselines.share`。Voyager Research Engine が 1 歩ごとに少
+しずつ呼ぶ）が同じ決まりを使うために、ここにまとめる。仮置きの番号は D45 第18.3節と同じ:
 
-- **仮置き A3a-1 共有の写しの置き場**（人間の決定 2026-12-20 = C）: `shared_baseline_prefix` の
-  接頭辞（研究の置き場の `runs/shared-baselines/<基準の実験>/<一覧のダイジェスト>/`）の下に、
+- **仮置き A3a-1 共有の写しの保存先**（人間の決定 2026-12-20 = C）: `shared_baseline_prefix` の
+  接頭辞（研究の保存先の `runs/shared-baselines/<基準の実験>/<一覧のダイジェスト>/`）の下に、
   `runs/experiments/<基準の実験>/v1/…`（手元の版のディレクトリの `console.log` を除く全部）と
   `runs/<run の識別子>/…`（経路の区間の run）を置き、最後に完了の印 `complete.json`
-  （`experiment`・`listing_digest`・`runs`・`objects`・`finished_at_utc`）を書く。書くのは実行器の
-  1 歩の上げる段だけで、誰も消さない。
+  （`experiment`・`listing_digest`・`runs`・`objects`・`finished_at_utc`）を書く。
+  書くのは Voyager Research Engine の1 歩の上げる段だけで、誰も消さない。
 - **仮置き A3a-4 手元の一覧のダイジェスト**: 手元の版のディレクトリの普通のファイル（リンク・
   ファイルでない物は飛ばし、名前が `console.log` の物は除く）の名前と SHA-256 から、計算機の係と
   同じ `listing_digest` で作る（`local_listing`）。
@@ -102,9 +102,9 @@ def _is_int(value: object) -> bool:
 def local_listing(local: LocalStore, experiment: str) -> dict[str, str]:
     """手元の基準の実験の版のディレクトリの一覧（版のディレクトリからの相対の名前 → SHA-256）。
 
-    `local` はリポジトリの根の手元の置き場。リンク・ファイルでない物は飛ばし（`LocalStore.list`）、
-    名前が `console.log` の物は除く（反映しない物と同じ。D45 第18節の仮置き A3a-1・A3a-4）。版の
-    ディレクトリが無ければ空。
+    `local` はリポジトリのルートディレクトリの手元の保存先。リンク・ファイルでない物は飛ばし
+    （`LocalStore.list`）、名前が `console.log` の物は除く（反映しない物と同じ。
+    D45 第18節の仮置き A3a-1・A3a-4）。版のディレクトリが無ければ空。
     """
     prefix = version_prefix(experiment, BASELINE_VERSION)
     found: dict[str, str] = {}
@@ -119,7 +119,7 @@ def local_listing(local: LocalStore, experiment: str) -> dict[str, str]:
 
 
 def complete_key(experiment: str, digest: str) -> str:
-    """共有の写しの完了の印の置き場（仮置き A3a-1）。"""
+    """共有の写しの完了の印の保存先（仮置き A3a-1）。"""
     return f"{shared_baseline_prefix(experiment, digest)}{COMPLETE_FILE}"
 
 

@@ -511,7 +511,10 @@ def _minimum_trades(
     results = accepted.finished.entry.results
     if standard is None or results is None:
         return None, "the research policy has no evaluation standard"
-    name = results.variants.of(variant).frequency_class
+    result = results.variants.of(variant)
+    if result is None:  # pragma: no cover - 「満たす」の行は両組の結果を持つ（台帳の読込の検査）
+        return None, "the ledger line has no result of this variant"
+    name = result.frequency_class
     found = next((item for item in standard.sufficiency.classes if item.name == name), None)
     if found is None:
         return None, f"the frequency class {name!r} is not in the research policy"

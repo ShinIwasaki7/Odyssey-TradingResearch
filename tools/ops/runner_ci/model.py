@@ -39,7 +39,7 @@ class Snapshot(Protocol):
 
 @dataclass(frozen=True, slots=True)
 class DictSnapshot:
-    """試験用の、辞書で持つ時点。"""
+    """テスト用の、辞書で持つ時点。"""
 
     files: Mapping[str, bytes] = field(default_factory=dict)
 
@@ -64,7 +64,7 @@ def _git(repo: Path, *args: str) -> subprocess.CompletedProcess[bytes]:
 
 @dataclass(frozen=True, slots=True)
 class GitSnapshot:
-    """git のコミットの時点（作業木は読まない）。"""
+    """git のコミットの時点（worktree は読まない）。"""
 
     repo: Path
     rev: str
@@ -102,7 +102,7 @@ def merge_base(repo: Path, first: str, second: str) -> str:
 def merge_first_parent(repo: Path, rev: str) -> str | None:
     """merge のコミット（親が 2 つ）なら最初の親、そうでなければ `None`。
 
-    GitHub の `refs/pull/<n>/merge` では最初の親が基点の枝の先頭、2 番目が PR の先頭である。
+    GitHub の `refs/pull/<n>/merge` では最初の親が基点のブランチの先頭、2 番目が PR の先頭である。
     """
     completed = _git(repo, "rev-list", "--parents", "-n", "1", rev)
     if completed.returncode != 0:
@@ -146,7 +146,7 @@ class PullRequest:
 
 @dataclass(frozen=True, slots=True)
 class CheckInput:
-    """検査の入力。`base` が `None` なのは基点の無い push（新しい枝）だけ。"""
+    """検査の入力。`base` が `None` なのは基点の無い push（新しいブランチ）だけ。"""
 
     base: Snapshot | None
     head: Snapshot

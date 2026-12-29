@@ -122,8 +122,8 @@ def is_baseline_experiment(name: str) -> bool:
 ROW_KIND_SEARCH: Final = "探索"
 ROW_KIND_BASELINE: Final = "基準"
 ROW_KIND_SCREENING: Final = "前さばき"
-#: 形式の版 3 の行の種類の欄 `kind` の値と表示の名前（`evaluation.domain.search.LedgerRowKind` の
-#: 値の写し。試験が同じことを確かめる）。
+#: 形式の版 3 以上の行の種類の欄 `kind` の値と表示の名前（`evaluation.domain.search.LedgerRowKind`
+#: の値の写し。試験が同じことを確かめる）。
 ROW_KIND_NAMES: Final[Mapping[str, str]] = {
     "SEARCH": ROW_KIND_SEARCH,
     "BASELINE": ROW_KIND_BASELINE,
@@ -134,7 +134,7 @@ ROW_KIND_NAMES: Final[Mapping[str, str]] = {
 def ledger_row_kind(row: Mapping[str, Any]) -> str:
     """試行台帳の 1 行（`{entry, prev, digest}` か `entry` そのもの）の種類（仮置き A2-Q3）。
 
-    形式の版 3 の行は種類の欄 `kind` を読む（人間の決定 2026-12-24。D46 の決定 D46-R1）。もう
+    形式の版 3 以上の行は種類の欄 `kind` を読む（人間の決定 2026-12-24。D46 の決定 D46-R1）。もう
     書いてある形式の版 2 の行は、実験の識別子（`experiment_name`）か戦略の識別子（`strategy_id`）
     の予約した頭で決める（基準は `baseline_`。決定 D46-R7）。
 

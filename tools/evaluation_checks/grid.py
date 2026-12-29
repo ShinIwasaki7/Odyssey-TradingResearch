@@ -59,7 +59,7 @@ __all__ = [
 
 
 class Mode(Enum):
-    """走らせ方（D31-6 = (a)）。値は各組の繰り返しの回数（D31 の仮置き 4）。"""
+    """実行の仕方（D31-6 = (a)）。値は各組の繰り返しの回数（D31 の仮置き 4）。"""
 
     PILOT = 200
     PRODUCTION = 1000
@@ -147,7 +147,7 @@ _STRONG_EDGE_TOKEN: Final = "s0.3"
 _STRONG_FREQUENCY: Final = Decimal("50")
 _STRONG_TRIALS: Final = 6
 
-#: D31 v0.4 の本番の実行が走らせた組の数（格子の前から数える。この組の定義と番号は変えない）。
+#: D31 v0.4 の本番で実行した組の数（格子の前から数える。この組の定義と番号は変えない）。
 V04_SCENARIO_COUNT: Final = 35
 
 

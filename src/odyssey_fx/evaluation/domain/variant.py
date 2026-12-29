@@ -16,7 +16,7 @@ from typing import Final
 
 from odyssey_fx.common.errors import KernelValueError
 
-__all__ = ["VARIANTS", "Paired", "Variant"]
+__all__ = ["VARIANTS", "Paired", "RunVariants", "Variant"]
 
 
 class Variant(Enum):
@@ -70,3 +70,47 @@ class Paired[ValueT]:
         standard = function(Variant.STANDARD)
         candidate = function(Variant.CANDIDATE)
         return Paired(standard=standard, candidate=candidate)
+
+
+@dataclass(frozen=True, slots=True)
+class RunVariants[ValueT]:
+    """走らせた組の値。標準の組は必ずあり、候補の組は走らせていなければ `None`（D68 §3.3）。
+
+    正規化エンコードは `Paired` と同じ形で、走らせていない候補の組の欄が `null` になる。いつも両組
+    そろう値（比較の前提・snapshot など）は `Paired` で持つ。
+    """
+
+    standard: ValueT
+    candidate: ValueT | None
+
+    def of(self, variant: Variant) -> ValueT | None:
+        """組の値（走らせていない候補の組は `None`）。"""
+        if variant is Variant.STANDARD:
+            return self.standard
+        if variant is Variant.CANDIDATE:
+            return self.candidate
+        raise KernelValueError(f"unknown variant {variant!r}")
+
+    def items(self) -> tuple[tuple[Variant, ValueT], ...]:
+        """走らせた組だけの `(組, 値)` を組の順（標準 → 候補）に。"""
+        standard = (Variant.STANDARD, self.standard)
+        if self.candidate is None:
+            return (standard,)
+        return (standard, (Variant.CANDIDATE, self.candidate))
+
+    def require(self, value_type: type, label: str) -> None:
+        """走らせた組の値の型を確かめる（違えば `KernelValueError`）。"""
+        for variant, value in self.items():
+            if not isinstance(value, value_type):
+                raise KernelValueError(
+                    f"{label}.{variant.value} must be a {value_type.__name__}, got {value!r}"
+                )
+
+    def map[OtherT](self, function: Callable[[Variant, ValueT], OtherT]) -> RunVariants[OtherT]:
+        """走らせた組ごとに関数を当てた値。"""
+        return RunVariants(
+            standard=function(Variant.STANDARD, self.standard),
+            candidate=None
+            if self.candidate is None
+            else function(Variant.CANDIDATE, self.candidate),
+        )

@@ -244,6 +244,31 @@ def test_a_version_before_the_diagnostics_has_one_sentence(tmp_path: Path) -> No
     assert found.shared_message is not None and "作り直しません" in found.shared_message
 
 
+@pytest.mark.parametrize("readable", [True, False])
+def test_a_candidate_variant_that_was_not_run_is_not_called_old_or_unreadable(
+    tmp_path: Path, readable: bool
+) -> None:
+    """D68 §3.3: 候補の組の欄が空の結末記録は「走らせていない」。診断の欄が壊れていても同じ。"""
+    digest = write_report(tmp_path, build_report(_losing_book()))
+    outcome = outcome_with({STANDARD: digest})
+    if not readable:
+        outcome["trade_diagnostics"] = "broken"
+    outcome["search"] = {"variants": {"standard": {}, "candidate": None}}
+    found = _read(tmp_path, outcome)
+    assert found.of(STANDARD).state is (
+        DiagnosticsState.AVAILABLE if readable else DiagnosticsState.UNREADABLE
+    )
+    candidate = found.of(CANDIDATE)
+    assert candidate.state is DiagnosticsState.NOT_RUN
+    assert candidate.message == "標準の組が満たさなかったので、候補の組は走らせていません。"
+    assert found.shared_message is None
+
+
+@pytest.mark.parametrize("search", [None, {}, {"variants": None}, {"variants": {"standard": {}}}])
+def test_an_outcome_without_the_candidate_field_is_not_called_not_run(search: Any) -> None:
+    assert not diagnostics_data.candidate_not_run({"search": search})
+
+
 def test_states_are_decided_per_variant(tmp_path: Path) -> None:
     """標準の組は要点、候補の組は記録にダイジェストがあるのにファイルが無い。"""
     digest = write_report(tmp_path, build_report(_losing_book()))

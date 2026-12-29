@@ -4,6 +4,8 @@
   の列の形と、空の partition。1 度に読む行の数によらない）。
 - 壊れたファイルは、どの壊れ方でも、どのファイルが・なぜ使えないかを書いた例外 1 つで止まる。
 - 引いたときに読む対応表は、作るときも、壊れたファイルの扱いも、同じ決まりに従う。
+- 換算の脚のために読む 1 分足の開始の時刻と終値は、足から取った物と同じで、読みながら同じ照合を行う
+  （D67 第3.3節）。
 - 封印の区分の partition は、許可が無ければファイルを開かない。
 
 人工の足だけを使う。
@@ -11,6 +13,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Final
 
@@ -34,6 +37,7 @@ from odyssey_fx.marketdata.domain.errors import HoldoutAccessViolation, Partitio
 from odyssey_fx.marketdata.domain.snapshot import PartitionId, PartitionRecord
 from tests.fixtures.mt5 import market as m5
 from tests.fixtures.synthetic import market
+from tests.fixtures.synthetic.bar_reads import no_bar_reads
 from tests.fixtures.synthetic.counted import CountedBars
 from tests.fixtures.synthetic.damaged_bars import DAMAGES, damage
 
@@ -51,7 +55,9 @@ def shapes(tmp_path_factory: pytest.TempPathFactory) -> dict[str, tuple[Bar, ...
     """保存形式の列の形ごとの足（HistData 経路・MT5 経路の上位足・MT5 経路の 1 分足）。"""
     rules = m5.write_rule_files(tmp_path_factory.mktemp("rules"))
     start = UtcTime.parse("2026-01-06T10:00:00Z")
-    rows = m5.minute_rows(CALENDAR, WINDOW, spreads={start: -2})
+    # 4 本値がどれも違う足を 1 本置く（別の列の値と取り違えれば分かるように）。
+    prices = {start: ("150.010", "150.040", "149.980", "150.020")}
+    rows = m5.minute_rows(CALENDAR, WINDOW, prices=prices, spreads={start: -2})
     pending = m5.build_pending(CALENDAR, rules, [m5.MonthSpec(2026, 1, rows)])
     by_timeframe = {
         partition.series.timeframe.id: tuple(bars)
@@ -108,6 +114,36 @@ def test_the_stored_text_has_the_count_and_digest_of_the_bars(
     assert store.read_partition(DIRECTORY, record.partition_id) == bars
 
 
+@pytest.mark.parametrize("rows_at_once", [7, 20_000])
+def test_the_minute_closes_are_the_times_and_closes_of_the_bars(
+    minute: Stored, monkeypatch: pytest.MonkeyPatch, rows_at_once: int
+) -> None:
+    store, record, bars = minute
+    monkeypatch.setattr(parquet_store, "_READ_ROWS", rows_at_once)
+    with no_bar_reads():
+        closes = store.read_minute_closes(DIRECTORY, [record])
+    assert len(closes) == len(bars)
+    for position, bar in enumerate(bars):
+        found = closes[position]
+        assert (found.bar_start, found.bar_end, found.close) == (
+            bar.bar_start,
+            bar.bar_end,
+            bar.close,
+        )
+        assert str(found.close) == str(bar.close)
+    assert len(store.read_minute_closes(DIRECTORY, [])) == 0
+
+
+def test_a_bar_that_does_not_last_one_minute_has_no_minute_close(
+    tmp_path: Path, shapes: dict[str, tuple[Bar, ...]]
+) -> None:
+    """終わりの時刻は持たないので、1 分でない足を黙って 1 分足として読まない。"""
+    store, record, _ = _store(tmp_path, shapes["plain"])
+    store.require_recorded_file(DIRECTORY, record)
+    with pytest.raises(PartitionFileDamaged, match="does not last one minute"):
+        store.read_minute_closes(DIRECTORY, [record])
+
+
 def test_an_empty_partition_matches_its_record(tmp_path: Path) -> None:
     partition = PartitionId(series=market.series(), access_class=AccessClass.RESEARCH_HISTORY)
     store = ParquetSnapshotStore(root=tmp_path)
@@ -131,18 +167,29 @@ _REASONS: Final = {
 }
 
 
+def _check(store: ParquetSnapshotStore, record: PartitionRecord) -> None:
+    store.require_recorded_file(DIRECTORY, record)
+
+
+def _read_closes(store: ParquetSnapshotStore, record: PartitionRecord) -> None:
+    store.read_minute_closes(DIRECTORY, [record])
+
+
+@pytest.mark.parametrize("use", [_check, _read_closes])
 @pytest.mark.parametrize("kind", DAMAGES)
-def test_a_damaged_file_is_named_with_the_reason(minute: Stored, kind: str) -> None:
+def test_a_damaged_file_is_named_with_the_reason(
+    minute: Stored, kind: str, use: Callable[[ParquetSnapshotStore, PartitionRecord], None]
+) -> None:
     store, record, _ = minute
     path = store.partition_file(DIRECTORY, record.partition_id)
     damage(path, kind)
     if kind == "missing":
         with pytest.raises(FileNotFoundError) as missing:
-            store.require_recorded_file(DIRECTORY, record)
+            use(store, record)
         assert str(path) in str(missing.value)
         return
     with pytest.raises(PartitionFileDamaged, match=_REASONS[kind]) as damaged:
-        store.require_recorded_file(DIRECTORY, record)
+        use(store, record)
     assert str(path) in str(damaged.value)
 
 
@@ -230,6 +277,8 @@ def test_a_sealed_partition_is_refused_before_its_file_is_opened(tmp_path: Path)
     record = PartitionRecord(sealed, WINDOW, 1, ContentDigest.sha256("0" * 64))
     with pytest.raises(HoldoutAccessViolation, match="no permit was given"):
         store.require_recorded_file(DIRECTORY, record)
+    with pytest.raises(HoldoutAccessViolation, match="no permit was given"):
+        store.read_minute_closes(DIRECTORY, [record])
     with pytest.raises(HoldoutAccessViolation, match="no permit was given"):
         store.bars_on_demand(DIRECTORY, [sealed])[sealed]
 
