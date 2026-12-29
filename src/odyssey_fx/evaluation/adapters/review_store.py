@@ -82,10 +82,10 @@ __all__ = [
     "write_review_record",
 ]
 
-#: 審査台帳とロックの置き場（リポジトリの根からの相対パス。D16 §10.1・§10.2）。
+#: 審査台帳とロックの保存先（リポジトリのルートディレクトリからの相対パス。D16 §10.1・§10.2）。
 ADOPTION_REVIEW_LEDGER_PATH: Final = Path("research") / "adoption_reviews.jsonl"
 ADOPTION_REVIEW_LOCK_PATH: Final = Path("research") / "adoption_reviews.lock"
-#: 数値の記録の置き場（実験の版のディレクトリの下。D16 §10.1・§10.4）。
+#: 数値の記録の保存先（実験の版のディレクトリの下。D16 §10.1・§10.4）。
 REVIEW_DIRECTORY: Final = "review"
 REVIEW_RECORD_FILE: Final = "review_record.json"
 REVIEW_MARKDOWN_FILE: Final = "review.md"
@@ -496,8 +496,8 @@ def write_review_record(
 ) -> tuple[Path, ContentDigest]:
     """数値の記録を `<版のディレクトリ>/review/<乱数>/` に「存在すれば失敗」で書く。
 
-    返すのは置き場と `review_record.json` のバイト列の SHA-256（審査台帳の
-    `numeric_record_digest`）。置き場が既にあれば `FileExistsError`（前の置き場を上書きしない）。
+    返すのは保存先と `review_record.json` のバイト列の SHA-256（審査台帳の
+    `numeric_record_digest`）。保存先が既にあれば `FileExistsError`（前の保存先を上書きしない）。
     """
     ensure_experiment_directory(artifacts_root, version_directory)
     review = version_directory / REVIEW_DIRECTORY

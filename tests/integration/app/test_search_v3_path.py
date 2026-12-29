@@ -51,14 +51,13 @@ from odyssey_fx.evaluation.adapters.fs_store import (
     read_trial_ledger_file,
     read_unit_records,
 )
-from odyssey_fx.evaluation.application import run_experiment
+from odyssey_fx.evaluation.application import search_execution
 from odyssey_fx.evaluation.application.evaluate_run import EvaluateRun
 from odyssey_fx.evaluation.application.ports import TrialLedgerContents
-from odyssey_fx.evaluation.application.run_experiment import (
-    PreparedSearch,
-    RecordedSearch,
-    RunExperiment,
-)
+from odyssey_fx.evaluation.application.prepared_search import PreparedSearch
+from odyssey_fx.evaluation.application.reproduction import RecordedSearch, SearchReproduction
+from odyssey_fx.evaluation.application.search_execution import SearchExecution
+from odyssey_fx.evaluation.application.unit_runs import RunEvaluations
 from odyssey_fx.evaluation.domain.metrics import METRIC_SET_VERSIONS, MetricId, RatioValue
 from odyssey_fx.evaluation.domain.path import (
     PathEnd,
@@ -78,7 +77,6 @@ from odyssey_fx.evaluation.domain.search import (
     TrialPhase,
     TrialUnitKey,
 )
-from odyssey_fx.evaluation.domain.splits import SplitSpec
 from odyssey_fx.evaluation.domain.status import EvaluationStatus
 from odyssey_fx.evaluation.domain.variant import VARIANTS, Variant
 from odyssey_fx.strategy.catalog.initial import INITIAL_CATALOG
@@ -366,40 +364,32 @@ def _path(
     )
 
     def fake_segment(
-        self: RunExperiment,
-        prepared_: PreparedSearch,
-        variant: Variant,
-        segment: PlannedSegment,
-        balance: Money,
-        planner: object,
-        cache: object,
+        self: SearchExecution, variant: Variant, segment: PlannedSegment, balance: Money
     ) -> PathSegmentEnd:
         if ran is not None:
             ran.append(segment.segment_index)
         value = settled[segment.segment_index]
         key = PathSegmentKey(variant=variant, segment_index=segment.segment_index)
         if value is None:
-            return _segment_end(prepared_, key, None, status=RunStatus.FAILED_DATA_ERROR)
-        return _segment_end(prepared_, key, value)
+            return _segment_end(prepared, key, None, status=RunStatus.FAILED_DATA_ERROR)
+        return _segment_end(prepared, key, value)
 
-    monkeypatch.setattr(RunExperiment, "_run_segment", fake_segment)
+    monkeypatch.setattr(SearchExecution, "_run_segment", fake_segment)
     monkeypatch.setattr(
-        run_experiment, "equity_series", lambda repository, run_id: (Decimal("1000000"),)
+        search_execution, "equity_series", lambda repository, run_id: (Decimal("1000000"),)
     )
-    use_case = RunExperiment(
+    work = SearchExecution(
+        prepared=prepared,
         store=object(),  # type: ignore[arg-type]
         runner=object(),  # type: ignore[arg-type]
-        repository=object(),  # type: ignore[arg-type]
-        evaluator=EvaluateRun(evaluation_code_digest=prepared.code_digest),
+        runs=RunEvaluations(
+            repository=object(),  # type: ignore[arg-type]
+            evaluator=EvaluateRun(evaluation_code_digest=prepared.code_digest),
+        ),
+        segments=object(),  # type: ignore[arg-type]
     )
-    run = use_case._run_path(
-        prepared,
-        Variant.STANDARD,
-        tuple(_selection(fold, trial) for fold, trial in enumerate(selections)),
-        object(),  # type: ignore[arg-type]
-        {},
-    )
-    return run.summary
+    chosen = [_selection(fold, trial) for fold, trial in enumerate(selections)]
+    return work.run_path(Variant.STANDARD, chosen, lambda: None).run.summary
 
 
 def test_a_fold_without_a_candidate_is_a_cash_segment(
@@ -466,14 +456,6 @@ def test_a_cash_segment_balance_is_compared_with_the_outcome(
         snapshots_root=setup.workspace.repo / "data/snapshots",
         repo_root=setup.workspace.repo,
     )
-    split = prepared.manifest.split
-    assert isinstance(split, SplitSpec)
-    use_case = RunExperiment(
-        store=object(),  # type: ignore[arg-type]
-        runner=object(),  # type: ignore[arg-type]
-        repository=object(),  # type: ignore[arg-type]
-        evaluator=EvaluateRun(evaluation_code_digest=prepared.code_digest),
-    )
 
     def reproduce(path: PathSummary) -> list[tuple[str, str]]:
         record = RecordedSearch(
@@ -484,15 +466,15 @@ def test_a_cash_segment_balance_is_compared_with_the_outcome(
             outcome_selections={},
             outcome_path=path,
         )
-        rows = use_case._reproduce_path(
-            prepared,
-            Variant.STANDARD,
-            split,
-            [None, None],
-            record,
-            object(),  # type: ignore[arg-type]
-            object(),  # type: ignore[arg-type]
+        work = SearchReproduction(
+            prepared=prepared,
+            runner=object(),  # type: ignore[arg-type]
+            runs=object(),  # type: ignore[arg-type]
+            segments=object(),  # type: ignore[arg-type]
+            recorded={Variant.STANDARD: record},
         )
+        chosen = [_selection(0, None), _selection(1, None)]
+        rows = work.run_path(Variant.STANDARD, chosen, lambda: None)
         return [(row.key, row.verdict.value) for row in rows]
 
     assert reproduce(summary) == [("s0", "REPRODUCED"), ("s1", "REPRODUCED"), ("end", "REPRODUCED")]
@@ -553,20 +535,15 @@ def test_the_balance_passes_to_the_next_trial_across_real_segment_runs(
     runner, planner = composition._search_wiring(
         loaded, parts, out, setup.workspace.repo / "data/swap_tables"
     )
-    use_case = RunExperiment(
-        store=FileSystemExperimentStore(
-            root=out,
-            experiment_name=prepared.manifest.experiment_name,
-            experiment_version=prepared.manifest.experiment_version,
-            identity_of=composition.recompute_experiment_id,
-        ),
-        runner=runner,
-        repository=FileSystemResultRepository(root=out),
-        evaluator=EvaluateRun(evaluation_code_digest=prepared.code_digest),
+    store = FileSystemExperimentStore(
+        root=out,
+        experiment_name=prepared.manifest.experiment_name,
+        experiment_version=prepared.manifest.experiment_version,
+        identity_of=composition.recompute_experiment_id,
     )
-    run = use_case._run_path(
-        prepared, Variant.STANDARD, (_selection(0, 0), _selection(1, 1)), planner, {}
-    )
+    work = composition._execution_work(parts, runner, planner, store)
+    chosen = [_selection(0, 0), _selection(1, 1)]
+    run = work.run_path(Variant.STANDARD, chosen, lambda: None).run
     summary = run.summary
     assert summary.end is PathEnd.COMPLETED
     assert [row.trial_index for row in summary.segments] == [0, 1]

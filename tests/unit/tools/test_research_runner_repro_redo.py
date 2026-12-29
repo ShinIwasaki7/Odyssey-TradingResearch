@@ -1169,7 +1169,8 @@ def test_the_addition_is_recognised_after_a_line_ending_change(
 def test_the_same_text_by_someone_else_is_not_the_addition(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mark: str | None
 ) -> None:
-    """持ち主でない書き手（`None` は印の無い行）の同じ文があっても、Voyager Research Engine は自分で
+    """持ち主でない書き手（`None` は印の無い行）の同じ文があっても、
+    Voyager Research Engine は自分で
     書き足す。"""
     place = _stopped(tmp_path, monkeypatch, "mac", "pr1")
     place.rig.step()

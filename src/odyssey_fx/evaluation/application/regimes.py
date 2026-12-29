@@ -118,7 +118,7 @@ def path_regime_report(
     局面を付けるのは経路の区間（検証の区間）の取引と取引日だけ（仮置き 11）。日足は snapshot の
     最初の日足から経路の終わりまで読む。経路が区間の run の失敗で終わった（`INCOMPLETE`）なら、
     経路の純損益が定まらないので「出せない」にする。資金喪失（`CAPITAL_LOST`）で終わった経路は、
-    走った区間までの取引と取引日に付ける。
+    実行した区間までの取引と取引日に付ける。
     """
     initial = summary.segments[0].initial_balance if summary.segments else None
 

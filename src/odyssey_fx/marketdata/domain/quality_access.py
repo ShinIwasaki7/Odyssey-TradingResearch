@@ -1,7 +1,7 @@
 """品質確認の閲覧の記録の行と、読み取りの許可の値（ADR-0035 第4項、ADR-0036 第9項）。
 
 2024 年以降の区分（封印の区分と隔離の区分。`PROTECTED_CLASSES`）の品質確認の閲覧は、
-リポジトリの根の `research/quality_access_log.jsonl` に 1 行 1 JSON で必ず記録する
+リポジトリのルートディレクトリの `research/quality_access_log.jsonl` に 1 行 1 JSON で必ず記録する
 （ADR-0035 第4項の 5）。研究期間の原ファイルの確認の読み取り（研究履歴の区分だけ。
 `RESEARCH_QUALITY_CLASSES`。ADR-0040 第1項・第3項の 2、D03 §17.4）も同じファイルに同じ行の形で
 書く。研究履歴の区分の行は封印の区分の行と混ぜない（1 行の区分は研究履歴だけか 2024 年以降の
@@ -10,7 +10,7 @@
 
 1 回の閲覧は 2 行で記録する（ADR-0035 第4項の 6）。
 
-- **開始の行**（`QualityAccessStart`）: 読み取りの前に書く。日時・道具と版・区分と期間・
+- **開始の行**（`QualityAccessStart`）: 読み取りの前に書く。日時・ツールと版・区分と期間・
   出力の種類（決定の 4 項目）と、許可の識別子・対象・品質確認の種類・記録の種別。
 - **終了の行**（`QualityAccessEnd`）: 読み取りの後に書く。結果（完了・途中で停止）と記録の種別。
 - **判定の行**（`QualityAccessJudgment`）: 後から人間が品質確認の条件違反と判定した事実
@@ -24,7 +24,7 @@
 
 **読み取りの許可の値**（`QualityReadPermit`）は、関所（`evaluation.application.holdout_gate`）が
 品質確認の許可と開始の行の記録に成功した後に作り、`app` の品質確認専用の入口が `marketdata`
-の受入れ・品質確認の道具に渡す（ADR-0036 第9項の 2）。`marketdata` は、この値が覆わない 2024 年
+の受入れ・品質確認のツールに渡す（ADR-0036 第9項の 2）。`marketdata` は、この値が覆わない 2024 年
 以降の partition を読まない。
 """
 
@@ -172,7 +172,7 @@ def _require_text(value: object, label: str) -> None:
 
 @dataclass(frozen=True, slots=True)
 class ToolRef:
-    """品質確認の道具と版（ADR-0036 第4項）。"""
+    """品質確認のツールと版（ADR-0036 第4項）。"""
 
     name: str
     version: str
@@ -237,7 +237,7 @@ class PartitionTarget:
 
 @dataclass(frozen=True, slots=True)
 class RawFileTarget:
-    """対象の原ファイル（置き場とハッシュ。ADR-0035 第4項の 6）。
+    """対象の原ファイル（保存先とハッシュ。ADR-0035 第4項の 6）。
 
     `sha256` はファイル全体の SHA-256（小文字の 16 進 64 文字）。後から記録した行
     （`RETROACTIVE`）だけは、ハッシュが記録に無いとき `None` を許す（`QualityAccessStart`）。
@@ -629,7 +629,7 @@ def quality_log_defect(
 
 
 def completed_access_ids(rows: Sequence[QualityAccessRow]) -> frozenset[str]:
-    """「完了」の終了の行がある閲覧の識別子（ADR-0036 第7項の暫定 snapshot の確かめ）。"""
+    """「完了」の終了の行がある閲覧の識別子（ADR-0036 第7項の暫定 snapshot の検査）。"""
     return frozenset(
         row.access_id
         for row in rows
@@ -649,7 +649,7 @@ def violation_scopes(rows: Sequence[QualityAccessRow]) -> tuple[ViolationScope, 
     研究履歴の区分の閲覧（研究期間の原ファイルの確認の読み取り）は違反の範囲に入れない
     （ADR-0040 第3項の 3。A1-10）。確認の読み取りが 2024 年以降の行に当たった閲覧の扱いは
     人間が決める（同第3項の 4。A1-6）ので、そのような閲覧に判定の行があれば範囲を導かずに
-    `MarketDataValueError` で止める（作業役も本関数も扱いを決めない）。
+    `MarketDataValueError` で止める（AI も本関数も扱いを決めない）。
     """
     defect = quality_log_defect(rows)
     if defect is not None:
@@ -747,7 +747,7 @@ class QualityReadPermit:
         )
 
     def covers_raw_file(self, location: str, sha256: str) -> bool:
-        """この許可が原ファイル（置き場とハッシュの両方が一致するもの）を覆うか。"""
+        """この許可が原ファイル（保存先とハッシュの両方が一致するもの）を覆うか。"""
         return any(
             isinstance(target, RawFileTarget)
             and target.location == location

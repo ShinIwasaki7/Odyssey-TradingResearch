@@ -1,6 +1,6 @@
 """候補の固定の記録（YAML）の書き出しと読込（D09 §9.11.12 の 2。順 11 の PR 4c）。
 
-置き場は `research/candidate_fixes/<experiment_id>/<execution>/<fix_no>.yaml`（仮置き F1-2。
+保存先は `research/candidate_fixes/<experiment_id>/<execution>/<fix_no>.yaml`（仮置き F1-2。
 D25 §6.3 の検査 8 がこのパスを見る）。項目はすべて必須（`derived_from` と `supersedes` は
 `null` を許す）。
 
@@ -9,7 +9,7 @@ D25 §6.3 の検査 8 がこのパスを見る）。項目はすべて必須（`
   書き方と同じ）だけで、キーの順は D09 §9.11.12 の 2 の表の順に固定する（同じ値なら同じ
   バイト列）。
 - **読込** `load_candidate_fix`: 本文を読み、型と型だけで決まる検査（`CandidateFix`）を当て、
-  置き場のパス（実験の識別子・実行番号・`fix_no`）と中身が一致することを確かめる。どの誤りも
+  保存先のパス（実験の識別子・実行番号・`fix_no`）と中身が一致することを確かめる。どの誤りも
   構造の誤り（`ConfigError`）。
 
 固定の記録には `T_fix`・`S`・`W`・`S'`・`E` を書かない（D09 §9.11.3・§9.11.6）。頻度 `r` と
@@ -110,7 +110,7 @@ class _FixModel(StrictModel):
 
 
 def candidate_fix_relative_path(experiment_id: ExperimentId, execution: int, fix_no: int) -> str:
-    """固定の記録のリポジトリの根からの相対パス（`/` 区切り）。"""
+    """固定の記録のリポジトリのルートディレクトリからの相対パス（`/` 区切り）。"""
     return (
         PurePosixPath(CANDIDATE_FIXES_DIRECTORY.as_posix())
         / experiment_id.hex
@@ -120,7 +120,7 @@ def candidate_fix_relative_path(experiment_id: ExperimentId, execution: int, fix
 
 
 def parse_candidate_fix_path(rel: str) -> CandidateFixId | None:
-    """相対パスから固定の記録の識別子を読む（置き場の形でなければ `None`）。"""
+    """相対パスから固定の記録の識別子を読む（保存先の形でなければ `None`）。"""
     parts = PurePosixPath(rel).parts
     prefix = PurePosixPath(CANDIDATE_FIXES_DIRECTORY.as_posix()).parts
     if len(parts) != len(prefix) + 3 or parts[: len(prefix)] != prefix:
@@ -218,16 +218,17 @@ def _experiment(text: str, label: str) -> ExperimentId:
 
 
 def load_candidate_fix(rel: str, *, text: str) -> CandidateFix:
-    """固定の記録の本文を読む（D09 §9.11.12 の 2。置き場のパスと中身の一致も確かめる）。
+    """固定の記録の本文を読む（D09 §9.11.12 の 2。保存先のパスと中身の一致も確かめる）。
 
-    `rel` はリポジトリの根からの相対パス（`research/candidate_fixes/<id>/<実行>/<fix_no>.yaml`）。
-    形が違う・項目の欠け・知らない項目・型の誤り・パスと中身の不一致は `ConfigError`。
+    `rel` はリポジトリのルートディレクトリからの相対パス
+    （`research/candidate_fixes/<id>/<実行>/<fix_no>.yaml`）。形が違う・項目の欠け・知らない
+    項目・型の誤り・パスと中身の不一致は `ConfigError`。
     """
     path = Path(rel)
     expected = parse_candidate_fix_path(rel)
     if expected is None:
         raise ConfigError(
-            f"{rel} は固定の記録の置き場 {CANDIDATE_FIXES_DIRECTORY.as_posix()}/<experiment_id>/"
+            f"{rel} は固定の記録の保存先 {CANDIDATE_FIXES_DIRECTORY.as_posix()}/<experiment_id>/"
             "<execution>/<fix_no>.yaml の形ではない（仮置き F1-2）"
         )
     payload = load_yaml_mapping(path, text=text)
@@ -275,7 +276,7 @@ def load_candidate_fix(rel: str, *, text: str) -> CandidateFix:
         raise ConfigError(f"{rel}: 固定の記録として成立しない: {exc}") from exc
     if record.fix_id != expected:
         raise ConfigError(
-            f"{rel}: 置き場のパスが指す ({expected.experiment_id.hex}, {expected.execution},"
+            f"{rel}: 保存先のパスが指す ({expected.experiment_id.hex}, {expected.execution},"
             f" {expected.fix_no}) と中身の ({record.candidate.experiment_id.hex},"
             f" {record.candidate.execution}, {record.fix_no}) が違う（D09 §9.11.12 の 2）"
         )

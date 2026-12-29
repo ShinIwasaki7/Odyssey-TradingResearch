@@ -11,10 +11,10 @@
 - **表示の桁**: 比率は小数第6位まで `ROUND_HALF_EVEN` で表示し、金額は保存値をそのまま出す。
   保存値は変えない（D07 §5.1 の Q2 決定: 表示の桁は報告の関心）。
 
-run と評価の成果物は、実験の版のディレクトリと同じ成果物の根（`<根>/runs/<run_id>/`）から
-読む。読めない成果物は例外にせず「読めない」とレポートに書く（読めないこと自体が説明の対象で
-ある）。記録票が読めないとき、結末記録があるのに読めないときだけ `KernelValueError` で止める
-（何の実験のレポートかを決められないため）。
+run と評価の成果物は、実験の版のディレクトリと同じ成果物のルートディレクトリ
+（`<ルートディレクトリ>/runs/<run_id>/`）から読む。読めない成果物は例外にせず「読めない」とレポート
+に書く（読めないこと自体が説明の対象である）。記録票が読めないとき、結末記録があるのに
+読めないときだけ `KernelValueError` で止める（何の実験のレポートかを決められないため）。
 
 Parquet を開くのはこのモジュールと `fs_store` だけである（D01 §5・ADR-0025）。
 """
@@ -217,9 +217,9 @@ def _evaluation_mismatch(manifest: Mapping[str, Any], outcome: ExperimentOutcome
 def _linked_element(root: Path, parts: tuple[str, ...]) -> str | None:
     """`runs/` より下の経路の要素のうち、リンク（リンク切れを含む）の最初のものを返す。
 
-    成果物の根 `runs/` より下のリンクは辿らない（D06 §9.1、R4。PR #48 の Codex 第2系列の
-    第4巡）。リンク越しに読んだ成果物を「読めた」とすると、別の場所の成果物で「採用可」を出す。
-    返す文は `runs/` からの相対の経路で、絶対パスを入れない。
+    成果物のルートディレクトリ `runs/` より下のリンクは辿らない（D06 §9.1、R4。PR #48 の Codex
+    第2系列の第4巡）。リンク越しに読んだ成果物を「読めた」とすると、別の場所の成果物で「採用可」を
+    出す。返す文は `runs/` からの相対の経路で、絶対パスを入れない。
     """
     current = Path(root) / "runs"
     for index, part in enumerate(parts):
@@ -245,7 +245,10 @@ def _read_evaluation(root: Path, outcome: ExperimentOutcome) -> _Evaluation | st
     for name in ("evaluation.json", *(f"{table.value}.parquet" for table in _TABLE_ROW_TYPES)):
         linked = linked or _linked_element(root, (run_id, "eval", run_evaluation_id, name))
     if linked is not None:
-        return f"{linked} がシンボリックリンクである（成果物の根より下のリンクは辿らない。R4）"
+        return (
+            f"{linked} がシンボリックリンクである"
+            "（成果物のルートディレクトリより下のリンクは辿らない。R4）"
+        )
     if not directory.is_dir():
         return f"{relative}/ が無い（またはディレクトリではない）"
     try:
@@ -264,7 +267,7 @@ def _read_evaluation(root: Path, outcome: ExperimentOutcome) -> _Evaluation | st
                 if linked is not None:
                     return (
                         f"{linked} がシンボリックリンクである"
-                        "（成果物の根より下のリンクは辿らない。R4）"
+                        "（成果物のルートディレクトリより下のリンクは辿らない。R4）"
                     )
             path = directory / f"{table.value}.parquet"
             present = pl.read_parquet_schema(path)
@@ -281,12 +284,15 @@ def _read_evaluation(root: Path, outcome: ExperimentOutcome) -> _Evaluation | st
 
 def _read_run_manifest(root: Path, outcome: ExperimentOutcome) -> RunManifest | str:
     """結末記録が指す run manifest を読む。読めない・別の run のものなら理由を返す。"""
-    if outcome.run_id is None:  # pragma: no cover - 呼び出し側で確かめ済み
+    if outcome.run_id is None:  # pragma: no cover - 呼び出し側で検査済み
         raise KernelValueError("the outcome has no run to read")
     run_id = outcome.run_id
     linked = _linked_element(root, (run_id.hex, "manifest.json"))
     if linked is not None:
-        return f"{linked} がシンボリックリンクである（成果物の根より下のリンクは辿らない。R4）"
+        return (
+            f"{linked} がシンボリックリンクである"
+            "（成果物のルートディレクトリより下のリンクは辿らない。R4）"
+        )
     read = FileSystemResultRepository(root=Path(root)).read_manifest(run_id)
     if isinstance(read, ManifestReadFailure):
         return f"runs/{run_id}/manifest.json を読めない: {read.detail}"
@@ -301,7 +307,7 @@ def _read_run_manifest(root: Path, outcome: ExperimentOutcome) -> RunManifest | 
     return read
 
 
-# --- 表示の小道具 ---------------------------------------------------------------
+# --- 表示の補助関数 ---------------------------------------------------------------
 
 
 def _code(text: object) -> str:
@@ -999,9 +1005,9 @@ def _identity_lines(inputs: _Inputs) -> list[str]:
         command = (
             "odyssey-fx experiment reproduce --experiment-dir "
             f"{inputs.experiment_dir_text} --snapshots <snapshot の基点>"
-            " --out <別の出力の基点> --repo-root <リポジトリの根>"
+            " --out <別の出力の基点> --repo-root <リポジトリのルートディレクトリ>"
         )
-        lines.append(f"再現のコマンド（成果物の根で実行する）: `{command}`")
+        lines.append(f"再現のコマンド（成果物のルートディレクトリで実行する）: `{command}`")
     else:
         lines.append(
             "再現のコマンド: 再現する結果（run と評価）が無いので無い（D07 §21.2 の手順1）。"
@@ -1034,8 +1040,9 @@ def _render(inputs: _Inputs) -> str:
 def build_report(experiment_dir: Path, artifacts_root: Path) -> str:
     """実験の版のディレクトリの保存済み成果物からレポートの本文を作る（D07 §22.1）。
 
-    `artifacts_root` は run と評価の成果物の根（`<根>/runs/<run_id>/` の `<根>`）。記録票が
-    読めないとき、結末記録があるのに読めないときは `KernelValueError`。
+    `artifacts_root` は run と評価の成果物のルートディレクトリ
+    （`<ルートディレクトリ>/runs/<run_id>/` の `<ルートディレクトリ>`）。記録票が読めないとき、
+    結末記録があるのに読めないときは `KernelValueError`。
     """
     directory = Path(experiment_dir)
     manifest = read_experiment_manifest(directory)

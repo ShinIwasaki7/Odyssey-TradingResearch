@@ -5,17 +5,17 @@
 の決定）。ADR-0014 の「消費遷移の直列化」（ADR-0038 第8項の 3 が引き継ぐ）の手順を、次の操作で
 行う。
 
-1. **origin の確かめ**: origin の既定ブランチの名前を origin に尋ね（`ls-remote --symref`）、取得
+1. **origin の検査**: origin の既定ブランチの名前を origin に尋ね（`ls-remote --symref`）、取得
    する（`.git` の中だけを書く）。
    - `require_published_base`（後からの違反の判定の管理コマンド。PR #114）: 手元の既定ブランチの
-     先頭が origin の先頭と同じことと、commit するファイルの作業木の内容が手元の先頭の内容の後ろに
-     行を足しただけであること（追記・commit の途中で止まった回の追記をやり直しに含める）。
-   - `require_clean_base`（最終検証の段 2 (a)。D09 §9.10.2）: 作業木が既定ブランチの上にあり、
+     先頭が origin の先頭と同じことと、commit するファイルの worktree の内容が手元の先頭の内容の
+     後ろに行を足しただけであること（追記・commit の途中で止まった回の追記をやり直しに含める）。
+   - `require_clean_base`（最終検証の段 2 (a)。D09 §9.10.2）: worktree が既定ブランチの上にあり、
      先頭が origin の先頭と同じで（仮置き R2-20）、消費の対象を持つ snapshot の manifest が先頭に
-     あり、その消費の記録が無視されず、作業木の内容が先頭の内容と同じ（追記が無い）こと。
+     あり、その消費の記録が無視されず、worktree の内容が先頭の内容と同じ（追記が無い）こと。
    - `require_logs_match_origin`（受入れの初期状態の例外 2。D09 §9.10.13 の 3、仮置き R2-16）:
      origin の先頭が手元の先頭の祖先（origin に知らない追記が無い）で、すべての確定済みの
-     snapshot の消費の記録の作業木の内容が origin の既定ブランチ上の内容と同じこと。
+     snapshot の消費の記録の worktree の内容が origin の既定ブランチ上の内容と同じこと。
 2. **追記**: `append_row` が版 1 の消費の行（D09 §9.10.4）を 1 行追記し、読み直して一致を確かめる。
 3. **公開**: `publish` が渡したファイルだけを commit し、origin の既定ブランチへ push する（強制
    しない）。push が断られたら commit を取り消す。`restore_on_reject` なら追記したファイルも
@@ -24,8 +24,8 @@
    push の結果が分からないとき（`confirm_unknown`）は、もう一度 origin の先頭を尋ね、消費の
    commit があれば成功、無ければ拒否と同じ扱い、尋ねられなければ `PushOutcomeUnknown`。
 
-git は `git -C <リポジトリの根>` の子プロセスで動かす。出力は commit の識別子・終了コード・
-ファイルの相対パスだけを人間に渡す（価格を扱わない）。
+git は `git -C <リポジトリのルートディレクトリ>` の子プロセスで動かす。出力は commit の識別子・終了
+コード・ファイルの相対パスだけを人間に渡す（価格を扱わない）。
 """
 
 from __future__ import annotations
@@ -50,14 +50,15 @@ __all__ = ["ACCESS_LOG_FILE", "REMOTE", "GitHoldoutAccessLog"]
 ACCESS_LOG_FILE: Final = "access_log.jsonl"
 #: snapshot の manifest のファイル名（D03 §3.7）。
 MANIFEST_FILE: Final = "manifest.json"
-#: `git check-ignore -v` の 1 行（`<規則の置き場>:<行>:<規則>\t<道>`）。
+#: `git check-ignore -v` の 1 行（`<規則のファイル>:<行>:<規則>\t<道>`）。
 _CHECK_IGNORE_LINE: Final = re.compile(r"^(?P<source>.*?):(?P<line>\d+):(?P<pattern>[^\t]*)\t")
 #: push 先のリモート（ADR-0014 の「origin への push を compare-and-set とする」）。
 REMOTE: Final = "origin"
 
 
 class GitHoldoutAccessLog:
-    """`HoldoutAccessLog` の実装（`repo_root` の git の作業木と `snapshots_root` の消費の記録）。
+    """`HoldoutAccessLog` の実装（`repo_root` の git の worktree と `snapshots_root` の消費の
+    記録）。
 
     `snapshots_root` は `repo_root` の中に無ければならない（commit するファイルの相対パスを作る
     ため）。
@@ -156,7 +157,7 @@ class GitHoldoutAccessLog:
     # --- 読み取り（最終検証の段 1・段 2、受入れの例外 2）----------------------------------
 
     def snapshots_relative(self) -> str:
-        """snapshot の基点のリポジトリの根からの相対パス。"""
+        """snapshot の基点のリポジトリのルートディレクトリからの相対パス。"""
         return self._relative(self._snapshots)
 
     def fetch_origin(self) -> tuple[str, str]:
@@ -215,10 +216,11 @@ class GitHoldoutAccessLog:
             return False
         return None
 
-    # --- origin の確かめ -------------------------------------------------------------------
+    # --- origin の検査 ---------------------------------------------------------------------
 
     def require_published_base(self, paths: Sequence[str]) -> None:
-        """origin に知らない追記が無いことと、作業木が追記だけであることを確かめる（PR #114）。"""
+        """origin に知らない追記が無いことと、worktree が追記だけであることを
+        確かめる（PR #114）。"""
         branch, remote = self._fetched()
         self._require_on_branch(branch)
         head = self._head("base")
@@ -237,7 +239,7 @@ class GitHoldoutAccessLog:
         """最終検証の段 2 (a)（D09 §9.10.2、仮置き R2-20）。成功したら先頭の commit を返す。
 
         `logs` は消費の対象を持つ snapshot の消費の記録、`manifests` はその manifest（リポジトリの
-        根からの相対パス）。どれかが違えば `HoldoutAccessLogStop`（何も書かない）。
+        ルートディレクトリからの相対パス）。どれかが違えば `HoldoutAccessLogStop`（何も書かない）。
         """
         branch = self._branch
         remote = self._remote
@@ -284,7 +286,7 @@ class GitHoldoutAccessLog:
         """受入れの初期状態の例外 2 の照合（D09 §9.10.13 の 3、ADR-0038 第3項の 3）。
 
         origin の先頭が手元の先頭の祖先で（origin に知らない追記が無い）、確定済みの snapshot の
-        消費の記録（作業木と origin の既定ブランチの和）の内容が両方で同じこと。違えば・確かめ
+        消費の記録（worktree と origin の既定ブランチの和）の内容が両方で同じこと。違えば・確かめ
         られなければ `HoldoutAccessLogStop`（受入れを始めない）。
         """
         branch, remote = self._fetched()
@@ -327,9 +329,10 @@ class GitHoldoutAccessLog:
             )
 
     def _require_append_only(self, rel: str) -> None:
-        """作業木の `rel` が「HEAD の内容 + 追記」であること（HEAD に無ければ、無視されないこと）。
+        """worktree の `rel` が「HEAD の内容 + 追記」であること（HEAD に無ければ、
+        無視されないこと）。
 
-        HEAD にある記録が作業木から消えていれば止める（消えた記録を空の履歴と読んで、新しい
+        HEAD にある記録が worktree から消えていれば止める（消えた記録を空の履歴と読んで、新しい
         ファイルで履歴を置き換えて commit しないため）。
         """
         self._require_not_ignored(rel)
@@ -402,7 +405,8 @@ class GitHoldoutAccessLog:
         return self._relative(path)
 
     def restore(self, paths: Sequence[str]) -> None:
-        """`paths` の作業木をコミット済みの内容に戻す（先頭に無いファイルは消す。仮置き R2-2）。"""
+        """`paths` の worktree をコミット済みの内容に戻す
+        （先頭に無いファイルは消す。仮置き R2-2）。"""
         base = self._base or self._head("restore")
         for rel in paths:
             committed = self._blob(base, rel)
@@ -440,7 +444,7 @@ class GitHoldoutAccessLog:
         self._git("commit", "add", "--", *present)
         staged = self._run("diff", "--cached", "--quiet", "--", *present)
         if staged.returncode == 0:
-            return None  # 作業木は既に commit 済みの内容と同じ（やり直しで残りが無い）
+            return None  # worktree は既に commit 済みの内容と同じ（やり直しで残りが無い）
         try:
             self._git("commit", "commit", "--quiet", "-m", message, "--", *present)
         except HoldoutAccessLogStop:
@@ -475,7 +479,7 @@ class GitHoldoutAccessLog:
                 " before retrying (ADR-0014)",
             ) from stop
         # push は成功した。ここから先の失敗では commit を取り消さない（origin に届いている）。
-        # 確かめは「origin の先頭が push した commit を含む（祖先）」（D09 仮置き R4b-14。push の
+        # 検査は「origin の先頭が push した commit を含む（祖先）」（D09 仮置き R4b-14。push の
         # 結果が分からないときの判定と同じ基準。間に別の push が積まれても人間の回復に回さない）。
         reached = self.has_commit_at_origin(commit)
         if reached is None:
@@ -493,7 +497,7 @@ class GitHoldoutAccessLog:
         return commit
 
     def _undo(self, commit: str, base: str, paths: Sequence[str]) -> None:
-        """push できなかった commit を取り消す（作業木は変えない）。
+        """push できなかった commit を取り消す（worktree は変えない）。
 
         先頭を `base` に戻し、この commit のファイルだけを index から外す（他に index に置かれた
         変更には触れない）。

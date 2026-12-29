@@ -70,7 +70,7 @@ from odyssey_fx.evaluation.adapters.fs_store import (
     evaluation_directory,
     read_unit_records,
 )
-from odyssey_fx.evaluation.application import run_experiment
+from odyssey_fx.evaluation.application import search_execution
 from odyssey_fx.evaluation.application.manifest import TRADE_SWAP_COLUMNS, RunEvaluationId
 from odyssey_fx.evaluation.domain import research_policy
 from odyssey_fx.evaluation.domain.research_policy import PolicyCheckResult
@@ -380,7 +380,7 @@ def _observe_all(root: Path) -> dict[str, _Observed]:
             directory = _version(out, name)
             with pytest.MonkeyPatch.context() as local:
                 if name == "post_run_failed":
-                    local.setattr(run_experiment, "check_evaluation_rule", _failing_rule)
+                    local.setattr(search_execution, "check_evaluation_rule", _failing_rule)
                 if name == "interrupted":
                     local.setattr(composition, "FileSystemExperimentStore", _StoppingStore)
                     with pytest.raises(_Stopped):

@@ -1,4 +1,4 @@
-"""組ごとの並列の実行の親と子の状態機械のテスト（D26 §3.4 の親の表・子の表、§3.6 の 2）。
+"""2 つの子に分ける実行の、親と子の状態機械のテスト（D26 §3.4 の親の表・子の表、§3.6 の 2）。
 
 子の仕事は `tests.fixtures.evaluation.parallel_jobs` の小さな関数に差し替える（本物の探索の
 実験は結合テスト `tests/integration/app/test_search_parallel_variants.py`）。親が合図を受ける場合
@@ -29,36 +29,35 @@ from odyssey_fx.app import parallel_search
 from odyssey_fx.app.parallel_search import (
     EXECUTION_LOCK_FILE,
     PARALLEL_MEMORY_BYTES,
+    ChildJob,
     ExecutionLocked,
-    ParallelVariantsFailed,
-    VariantJob,
+    ParallelRunFailed,
     dumps,
     execution_lock,
     loads,
     parallel_memory_shortfall,
     parse_vm_stat,
-    run_variant_jobs,
+    run_jobs,
     start_child,
 )
-from odyssey_fx.evaluation.domain.variant import Paired, Variant
 from tests.fixtures.evaluation import parallel_jobs
+from tests.fixtures.evaluation.parallel_jobs import FIRST, NAMES, SECOND
 
 Work = Callable[[bytes, Callable[[], None]], object]
 REPO = Path(__file__).resolve().parents[3]
 
 
-def _jobs(tmp_path: Path, standard: Work, candidate: Work, **options: object) -> Paired[VariantJob]:
-    def job(variant: Variant) -> VariantJob:
-        work = standard if variant is Variant.STANDARD else candidate
+def _jobs(tmp_path: Path, first: Work, second: Work, **options: object) -> tuple[ChildJob, ...]:
+    def job(name: str, work: Work) -> ChildJob:
         payload: dict[str, object] = {
-            "pid_file": str(tmp_path / f"{variant.value}.pid"),
-            "count_file": str(tmp_path / f"{variant.value}.count"),
-            "value": f"{variant.value}-result",
+            "pid_file": str(tmp_path / f"{name}.pid"),
+            "count_file": str(tmp_path / f"{name}.count"),
+            "value": f"{name}-result",
             **options,
         }
-        return VariantJob(variant=variant, work=work, payload=dumps(payload))
+        return ChildJob(label=name, work=work, payload=dumps(payload))
 
-    return Paired.build(job)
+    return job(FIRST, first), job(SECOND, second)
 
 
 def _alive(pid: int) -> bool:
@@ -69,15 +68,17 @@ def _alive(pid: int) -> bool:
     return True
 
 
-def _pid(tmp_path: Path, variant: Variant) -> int:
-    return int((tmp_path / f"{variant.value}.pid").read_text(encoding="ascii"))
+def _pid(tmp_path: Path, name: str) -> int:
+    return int((tmp_path / f"{name}.pid").read_text(encoding="ascii"))
 
 
-def _run(jobs: Paired[VariantJob], **kwargs: Any) -> tuple[Paired[object] | None, list[str], str]:
+def _run(
+    jobs: tuple[ChildJob, ...], **kwargs: Any
+) -> tuple[tuple[object, ...] | None, list[str], str]:
     shown: list[str] = []
     try:
-        result = run_variant_jobs(jobs, lock=None, notify=shown.append, **kwargs)
-    except ParallelVariantsFailed as exc:
+        result = run_jobs(jobs, lock=None, notify=shown.append, **kwargs)
+    except ParallelRunFailed as exc:
         return None, shown, str(exc)
     return result, shown, ""
 
@@ -116,7 +117,7 @@ def test_vm_stat_free_inactive_and_speculative_pages_are_counted() -> None:
 def test_parallel_needs_two_children_and_the_parent(
     monkeypatch: pytest.MonkeyPatch, free: int | None, expected: str | None
 ) -> None:
-    """S0: 空きが「組 1 つ × 2 + 親」に足りなければ順番へ（D26 §3.3、仮置き 5。値は D67 §3.5）。"""
+    """S0: 空きが「子 1 つ × 2 + 親」に足りなければ順番へ（D26 §3.3、仮置き 5。値は D67 §3.5）。"""
     monkeypatch.setattr(parallel_search, "free_memory_bytes", lambda: free)
     shortfall = parallel_memory_shortfall()
     if expected is None:
@@ -146,9 +147,7 @@ def test_a_child_keeps_the_inherited_lock_after_the_parent_lets_go(tmp_path: Pat
         context = multiprocessing.get_context("spawn")
         stop = context.Event()
         payload = dumps({"pid_file": str(tmp_path / "child.pid"), "timeout": 30})
-        job = VariantJob(
-            variant=Variant.STANDARD, work=parallel_jobs.wait_for_stop, payload=payload
-        )
+        job = ChildJob(label=FIRST, work=parallel_jobs.wait_for_stop, payload=payload)
         process, conn = start_child(context, job, stop, lock.fd)
     try:
         deadline = time.monotonic() + 30
@@ -169,12 +168,12 @@ def test_a_child_keeps_the_inherited_lock_after_the_parent_lets_go(tmp_path: Pat
 # --- 親の表（S1a〜S3 と E3・E4・E5・E7・E13）---------------------------------------------
 
 
-def test_both_children_return_their_results_in_variant_order(tmp_path: Path) -> None:
-    """S1 → S2 → S4: 両方の結果が組の順にそろう。子は残らない。"""
+def test_both_children_return_their_results_in_the_given_order(tmp_path: Path) -> None:
+    """S1 → S2 → S4: 両方の結果が、渡した仕事の順にそろう。子は残らない。"""
     result, _, _ = _run(_jobs(tmp_path, parallel_jobs.return_value, parallel_jobs.return_value))
-    assert result == Paired(standard="standard-result", candidate="candidate-result")
-    for variant in Variant:
-        assert not _alive(_pid(tmp_path, variant))
+    assert result == ("first-result", "second-result")
+    for name in NAMES:
+        assert not _alive(_pid(tmp_path, name))
 
 
 def test_an_exception_in_one_child_stops_the_other_at_a_unit_boundary(tmp_path: Path) -> None:
@@ -183,27 +182,27 @@ def test_an_exception_in_one_child_stops_the_other_at_a_unit_boundary(tmp_path: 
         _jobs(tmp_path, parallel_jobs.wait_for_stop, parallel_jobs.raise_now)
     )
     assert result is None
-    assert "candidate の組の子が例外で終わった" in failure
+    assert "secondの子が例外で終わった" in failure
     assert "injected failure (test)" in failure
-    assert any("standard の組の子は次の単位を始めずに止まった" in line for line in shown)
-    assert not _alive(_pid(tmp_path, Variant.STANDARD))
+    assert any("firstの子は次の単位を始めずに止まった" in line for line in shown)
+    assert not _alive(_pid(tmp_path, FIRST))
 
 
 def test_an_exception_after_the_other_child_succeeded_ends_the_execution(tmp_path: Path) -> None:
-    """S2 + E4 → S6: 止める相手が居ない。成功した組の結果は使わない。"""
+    """S2 + E4 → S6: 止める相手が居ない。成功した子の結果は使わない。"""
     result, _, failure = _run(
         _jobs(tmp_path, parallel_jobs.return_value, parallel_jobs.raise_later, delay=0.5)
     )
     assert result is None
-    assert "candidate の組の子が例外で終わった" in failure
+    assert "secondの子が例外で終わった" in failure
 
 
 def test_a_child_that_vanishes_stops_the_other(tmp_path: Path) -> None:
     """S1 + E5 → S3 → S6: 結果も例外も返さずに消えた子は終了コードを表示する。"""
     result, _, failure = _run(_jobs(tmp_path, parallel_jobs.exit_hard, parallel_jobs.wait_for_stop))
     assert result is None
-    assert "standard の組の子が結果を返さずに終わった（終了コード 3）" in failure
-    assert not _alive(_pid(tmp_path, Variant.CANDIDATE))
+    assert "firstの子が結果を返さずに終わった（終了コード 3）" in failure
+    assert not _alive(_pid(tmp_path, SECOND))
 
 
 def test_a_result_that_arrives_while_stopping_is_not_used(tmp_path: Path) -> None:
@@ -212,16 +211,16 @@ def test_a_result_that_arrives_while_stopping_is_not_used(tmp_path: Path) -> Non
         _jobs(tmp_path, parallel_jobs.ignore_stop_and_return, parallel_jobs.raise_now, delay=1.0)
     )
     assert result is None
-    assert "candidate" in failure
+    assert SECOND in failure
 
 
 def test_a_failed_launch_of_the_second_child_stops_the_first(tmp_path: Path) -> None:
     """S1a + E13 → S3 → S6: 2 つ目の子を起こせなければ、起こした子を境目で止める。"""
 
     def starter(
-        context: SpawnContext, job: VariantJob, stop: Event, lock_fd: int | None
+        context: SpawnContext, job: ChildJob, stop: Event, lock_fd: int | None
     ) -> tuple[SpawnProcess, Connection]:
-        if job.variant is Variant.CANDIDATE:
+        if job.label == SECOND:
             raise OSError("no more processes (test)")
         return start_child(context, job, stop, lock_fd)
 
@@ -229,21 +228,21 @@ def test_a_failed_launch_of_the_second_child_stops_the_first(tmp_path: Path) -> 
         _jobs(tmp_path, parallel_jobs.wait_for_stop, parallel_jobs.return_value), starter=starter
     )
     assert result is None
-    assert "candidate の組の子を起動できなかった: no more processes (test)" in failure
-    assert not (tmp_path / "candidate.pid").exists()
-    assert not _alive(_pid(tmp_path, Variant.STANDARD))
+    assert "secondの子を起動できなかった: no more processes (test)" in failure
+    assert not (tmp_path / f"{SECOND}.pid").exists()
+    assert not _alive(_pid(tmp_path, FIRST))
 
 
 def test_a_child_that_fails_at_once_is_noticed_before_the_second_launch(tmp_path: Path) -> None:
     """S1a + E4: 起動中に届いた失敗があれば、残りの子を起こさない。"""
-    started: list[Variant] = []
+    started: list[str] = []
 
     def starter(
-        context: SpawnContext, job: VariantJob, stop: Event, lock_fd: int | None
+        context: SpawnContext, job: ChildJob, stop: Event, lock_fd: int | None
     ) -> tuple[SpawnProcess, Connection]:
         process, conn = start_child(context, job, stop, lock_fd)
-        started.append(job.variant)
-        if job.variant is Variant.STANDARD:
+        started.append(job.label)
+        if job.label == FIRST:
             process.join(30)  # 最初の子が失敗し終えてから次の起動に進む
         return process, conn
 
@@ -251,8 +250,8 @@ def test_a_child_that_fails_at_once_is_noticed_before_the_second_launch(tmp_path
         _jobs(tmp_path, parallel_jobs.raise_now, parallel_jobs.return_value), starter=starter
     )
     assert result is None
-    assert started == [Variant.STANDARD]
-    assert "standard の組の子が例外で終わった" in failure
+    assert started == [FIRST]
+    assert "firstの子が例外で終わった" in failure
 
 
 def test_an_interrupt_right_after_a_launch_still_stops_that_child(tmp_path: Path) -> None:
@@ -260,7 +259,7 @@ def test_an_interrupt_right_after_a_launch_still_stops_that_child(tmp_path: Path
     launched: list[SpawnProcess] = []
 
     def starter(
-        context: SpawnContext, job: VariantJob, stop: Event, lock_fd: int | None
+        context: SpawnContext, job: ChildJob, stop: Event, lock_fd: int | None
     ) -> tuple[SpawnProcess, Connection]:
         process, conn = start_child(context, job, stop, lock_fd)
         launched.append(process)
@@ -270,7 +269,7 @@ def test_an_interrupt_right_after_a_launch_still_stops_that_child(tmp_path: Path
         return process, conn
 
     with pytest.raises(KeyboardInterrupt):
-        run_variant_jobs(
+        run_jobs(
             _jobs(tmp_path, parallel_jobs.wait_for_stop, parallel_jobs.wait_for_stop),
             lock=None,
             notify=lambda text: None,
@@ -304,7 +303,7 @@ def test_an_interrupt_taken_by_another_thread_during_a_launch_still_stops_that_c
     helper.start()
 
     def starter(
-        context: SpawnContext, job: VariantJob, stop: Event, lock_fd: int | None
+        context: SpawnContext, job: ChildJob, stop: Event, lock_fd: int | None
     ) -> tuple[SpawnProcess, Connection]:
         process, conn = start_child(context, job, stop, lock_fd)
         launched.append(process)
@@ -316,7 +315,7 @@ def test_an_interrupt_taken_by_another_thread_during_a_launch_still_stops_that_c
 
     try:
         with pytest.raises(KeyboardInterrupt):
-            run_variant_jobs(
+            run_jobs(
                 _jobs(tmp_path, parallel_jobs.wait_for_stop, parallel_jobs.wait_for_stop),
                 lock=None,
                 notify=lambda text: None,
@@ -364,7 +363,7 @@ def _harness(tmp_path: Path, *arguments: str, module: str = _HARNESS) -> subproc
     process = _spawn_parent(tmp_path, module, *arguments)
     deadline = time.monotonic() + 60
     while time.monotonic() < deadline:
-        if all((tmp_path / f"{variant.value}.pid").exists() for variant in Variant):
+        if all((tmp_path / f"{name}.pid").exists() for name in NAMES):
             return process
         if process.poll() is not None:
             break
@@ -373,7 +372,7 @@ def _harness(tmp_path: Path, *arguments: str, module: str = _HARNESS) -> subproc
     raise AssertionError("the harness did not start both children")
 
 
-def _wait_gone(pids: Mapping[Variant, int], seconds: float = 30) -> None:
+def _wait_gone(pids: Mapping[str, int], seconds: float = 30) -> None:
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
         if not any(_alive(pid) for pid in pids.values()):
@@ -386,7 +385,7 @@ def _wait_gone(pids: Mapping[Variant, int], seconds: float = 30) -> None:
 def test_a_human_interrupt_is_passed_to_both_children(tmp_path: Path, signum: int) -> None:
     """S1 + E6 → S6: 親は両方の子に同じ中断を送り、子が終わってから同じ中断で終わる。"""
     process = _harness(tmp_path, "wait_for_stop")
-    pids = {variant: _pid(tmp_path, variant) for variant in Variant}
+    pids = {name: _pid(tmp_path, name) for name in NAMES}
     process.send_signal(signum)
     code = process.wait(60)
     assert code != 0
@@ -401,24 +400,24 @@ def test_a_human_interrupt_is_passed_to_both_children(tmp_path: Path, signum: in
 def test_an_interrupt_while_stopping_does_not_wait_for_the_boundary(tmp_path: Path) -> None:
     """S3 + E6 → S6: 境目で止めている途中の人間の中断は、境目を待たずに子を止める。
 
-    標準の組の子は止める指示を見ずに 30 秒眠る（境目まで長い単位の代わり）。候補の組の子の
+    1 つ目の子は止める指示を見ずに 30 秒眠る（境目まで長い単位の代わり）。2 つ目の子の
     例外で親は S3 に入り、そこへ `SIGTERM` を送ると、親は 30 秒を待たずに終わる。
     """
     process = _harness(tmp_path, "ignore_stop_and_return", "raise_now", "30")
-    standard = _pid(tmp_path, Variant.STANDARD)
-    _wait_gone({Variant.CANDIDATE: _pid(tmp_path, Variant.CANDIDATE)})
-    time.sleep(0.5)  # 親が候補の組の子の失敗を受けて S3 に入るまで
+    first = _pid(tmp_path, FIRST)
+    _wait_gone({SECOND: _pid(tmp_path, SECOND)})
+    time.sleep(0.5)  # 親が 2 つ目の子の失敗を受けて S3 に入るまで
     started = time.monotonic()
     process.send_signal(signal.SIGTERM)
     assert process.wait(60) == -signal.SIGTERM
     assert time.monotonic() - started < 15
-    assert not _alive(standard)
+    assert not _alive(first)
 
 
 def test_a_second_interrupt_while_waiting_still_ends_the_children_first(tmp_path: Path) -> None:
     """E6 の後、子の終わりを待つ間に重ねて届いた中断でも、親は子を残して終わらない。"""
     process = _harness(tmp_path, "wait_for_stop")
-    pids = {variant: _pid(tmp_path, variant) for variant in Variant}
+    pids = {name: _pid(tmp_path, name) for name in NAMES}
     process.send_signal(signal.SIGTERM)
     process.send_signal(signal.SIGTERM)
     assert process.wait(60) == -signal.SIGTERM
@@ -440,7 +439,7 @@ def test_a_second_interrupt_after_the_first_was_taken_ends_like_the_first(
     決まった時点で自分に送る（`parallel_second_interrupt`）。待つ秒数は落ちたときの上限である。
     """
     process = _harness(tmp_path, when, str(int(first)), str(int(second)), module=_SECOND_INTERRUPT)
-    pids = {variant: _pid(tmp_path, variant) for variant in Variant}
+    pids = {name: _pid(tmp_path, name) for name in NAMES}
     try:
         process.send_signal(first)
         assert process.wait(60) == -first
@@ -488,13 +487,13 @@ def _ends_by_itself(tmp_path: Path, *arguments: str) -> int:
 
 
 @pytest.mark.parametrize("sigint", ["ignored", "handled"])
-@pytest.mark.parametrize("launching", list(Variant))
+@pytest.mark.parametrize("launching", NAMES)
 def test_a_sigint_that_does_not_interrupt_does_not_hide_a_sigterm_during_a_launch(
-    tmp_path: Path, launching: Variant, sigint: str
+    tmp_path: Path, launching: str, sigint: str
 ) -> None:
     """S1a + E6: 子の起動中に、中断にならない `SIGINT` が先に届いても、続く `SIGTERM` で終わる。"""
     signums = (str(int(signal.SIGINT)), str(int(signal.SIGTERM)))
-    code = _ends_by_itself(tmp_path, f"launching_{launching.value}", *signums, sigint)
+    code = _ends_by_itself(tmp_path, f"launching_{launching}", *signums, sigint)
     assert code == -signal.SIGTERM
 
 
@@ -528,7 +527,7 @@ def test_nothing_is_left_in_the_parent_after_the_children_end(
     monkeypatch.setattr(parallel_search._Arrivals, "open", remember)
 
     def starter(
-        context: SpawnContext, job: VariantJob, stop: Event, lock_fd: int | None
+        context: SpawnContext, job: ChildJob, stop: Event, lock_fd: int | None
     ) -> tuple[SpawnProcess, Connection]:
         started = start_child(context, job, stop, lock_fd)
         if ending == "interrupt":
@@ -646,18 +645,18 @@ def test_a_call_from_another_thread_is_refused_before_anything_is_changed(tmp_pa
     assert not list(tmp_path.iterdir())
 
 
-@pytest.mark.parametrize("launching", list(Variant))
+@pytest.mark.parametrize("launching", NAMES)
 def test_a_callers_handler_that_does_not_interrupt_keeps_the_children_running(
-    tmp_path: Path, launching: Variant
+    tmp_path: Path, launching: str
 ) -> None:
     """呼ぶ前の `SIGINT` の受け手が中断しないものなら、受け手を 1 回呼ぶだけで、子を止めない。"""
     taken: list[int] = []
 
     def starter(
-        context: SpawnContext, job: VariantJob, stop: Event, lock_fd: int | None
+        context: SpawnContext, job: ChildJob, stop: Event, lock_fd: int | None
     ) -> tuple[SpawnProcess, Connection]:
         started = start_child(context, job, stop, lock_fd)
-        if job.variant is launching:
+        if job.label == launching:
             signal.raise_signal(signal.SIGINT)
         return started
 
@@ -669,14 +668,14 @@ def test_a_callers_handler_that_does_not_interrupt_keeps_the_children_running(
         )
     finally:
         signal.signal(signal.SIGINT, previous)
-    assert result == Paired(standard="standard-result", candidate="candidate-result")
+    assert result == ("first-result", "second-result")
     assert taken == [signal.SIGINT]
 
 
 def test_children_stop_at_a_boundary_when_the_parent_is_killed(tmp_path: Path) -> None:
     """子の表の K2 + F3: 親が強制終了されたら、子は次の境目で何も返さずに終わる。"""
     process = _harness(tmp_path, "wait_for_stop")
-    pids = {variant: _pid(tmp_path, variant) for variant in Variant}
+    pids = {name: _pid(tmp_path, name) for name in NAMES}
     process.send_signal(signal.SIGKILL)
     process.wait(60)
     _wait_gone(pids)
@@ -687,7 +686,7 @@ def test_children_stop_at_a_boundary_when_the_parent_is_killed(tmp_path: Path) -
 def test_the_lock_stays_until_the_orphaned_children_end(tmp_path: Path) -> None:
     """仮置き 11: 親が強制終了された後も、子が残る間は同じ版の実行を拒否する。"""
     process = _harness(tmp_path, "ignore_stop_and_return")
-    pids = {variant: _pid(tmp_path, variant) for variant in Variant}
+    pids = {name: _pid(tmp_path, name) for name in NAMES}
     process.send_signal(signal.SIGKILL)
     process.wait(60)
     if any(_alive(pid) for pid in pids.values()):

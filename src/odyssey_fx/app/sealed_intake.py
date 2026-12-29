@@ -8,10 +8,10 @@
 - **受入れ**（`accept_sealed`）: 8 通貨のどれも同じ規則（D03 §16.3.2。順 6 の S4b）。読む前に
   取得記録の銘柄仕様を銘柄の設定と照らし（検査 3。`require_symbol_spec_matches`）、承認済みの許可の
   定義 `oanda_mt5_sealed_accept`（原ファイルが対象）
-  の下で、取得記録の原ファイル（置き場とハッシュ）だけを読み（`read_symbol_files` が読む前に
+  の下で、取得記録の原ファイル（保存先とハッシュ）だけを読み（`read_symbol_files` が読む前に
   `covers_raw_file` で確かめる）、取引週の partition を作り、初期状態（ADR-0038 第3項）と閲覧の
   識別子・「品質確認の許可を要したか」（ADR-0036 第7項）を暫定 manifest に記録する。暫定 snapshot は
-  道具の中で書く（終了の行に失敗しても調査のために残る。PR #80 の仮置き 18）。
+  ツールの中で書く（終了の行に失敗しても調査のために残る。PR #80 の仮置き 18）。
 - **分類・承認**（`finalize_request`・`require_acceptance_completed`）: 封印の区分の partition を
   読む分類・確定・承認は、承認済みの許可の定義 `oanda_mt5_sealed_finalize`（partition が対象）の
   下で行う（ADR-0037 第1項の 3 の 3「受入れ（分類・確定・承認を含む）」）。どちらも、受入れの
@@ -138,14 +138,15 @@ __all__ = [
     "snapshot_sealed_partitions",
 ]
 
-#: 封印の取り込みの受入れの道具（許可の定義 `configs/quality_checks/oanda_mt5_sealed_accept.yaml`。
-#: 対象は原ファイル。1 つの道具に承認済みの版は 1 つ。PR #110 の仮置き S3-9）。
+#: 封印の取り込みの受入れのツール（許可の定義
+#: `configs/quality_checks/oanda_mt5_sealed_accept.yaml`。対象は原ファイル。1 つのツールに承認済みの
+#: 版は 1 つ。PR #110 の仮置き S3-9）。
 SEALED_ACCEPT_TOOL: Final = ToolRef(name="oanda_mt5_sealed_accept", version="1")
-#: 封印の取り込みの分類・確定・承認の道具（許可の定義 `oanda_mt5_sealed_finalize.yaml`。対象は
+#: 封印の取り込みの分類・確定・承認のツール（許可の定義 `oanda_mt5_sealed_finalize.yaml`。対象は
 #: partition。ADR-0037 第1項の 3 の 3 の「受入れ（分類・確定・承認を含む）」）。
 SEALED_FINALIZE_TOOL: Final = ToolRef(name="oanda_mt5_sealed_finalize", version="1")
 
-#: 取得の道具が書く取得記録の種類（`tools/survey/mt5_api_probe.py` の `SEALED_KIND`）。
+#: 取得のツールが書く取得記録の種類（`tools/survey/mt5_api_probe.py` の `SEALED_KIND`）。
 SEALED_FETCH_KIND: Final = "oanda_mt5_sealed_fetch"
 
 #: 許可の定義の「設定のダイジェスト」の対象（固定したファイル。D03 §16.3.1 の検査 1）。数え方の
@@ -158,7 +159,7 @@ SEALED_CONFIG_FILES: Final = (
 )
 
 
-#: 銘柄の設定の置き場（D02 §5.2。D03 §16.3.1 の検査 3 が取得記録と照合する）。研究と共有する
+#: 銘柄の設定の保存先（D02 §5.2。D03 §16.3.1 の検査 3 が取得記録と照合する）。研究と共有する
 #: 設定なので、本経路のために書き換えない（研究の実験の記録が本文を持つため）。
 SYMBOL_SPECS_DIR: Final = Path("configs/symbols")
 
@@ -176,7 +177,7 @@ class SealedDataError(Mt5AcceptanceFailed):
     """封印のデータを読む・変換する処理の途中の例外（元の文は出さない。値を含みうるため）。"""
 
 
-#: 文が件数・時刻・種別・置き場・ハッシュだけで、値を含まない例外（本基盤が封印の経路で送出する
+#: 文が件数・時刻・種別・保存先・ハッシュだけで、値を含まない例外（本基盤が封印の経路で送出する
 #: もの）。これ以外の例外は、封印のデータを読んだ後では文を出さない（D03 §16.4）。
 _VALUE_FREE_ERRORS: Final = (
     ConfigError,
@@ -218,7 +219,7 @@ def _rules_files(rules: Mt5Rules) -> list[Path]:
 def sealed_config_digest(repo_root: Path, rules: Mt5Rules | None = None) -> str:
     """許可の定義の設定のダイジェスト。
 
-    固定したファイルの置き場と SHA-256 の正規化 JSON の SHA-256。
+    固定したファイルの保存先と SHA-256 の正規化 JSON の SHA-256。
 
     1 バイトでも変われば値が変わり、許可の定義（人間が merge で承認したもの）と一致しなくなる
     （ADR-0036 第4項）。
@@ -233,9 +234,9 @@ def sealed_config_digest(repo_root: Path, rules: Mt5Rules | None = None) -> str:
 
 
 def sealed_raw_location(fetch_date: str) -> str:
-    """封印の原ファイルの取得日の置き場（リポジトリの根からの POSIX 相対パス）。"""
+    """封印の原ファイルの取得日の保存先（リポジトリのルートディレクトリからの POSIX 相対パス）。"""
     if not fetch_date or "/" in fetch_date or fetch_date in (".", "..") or "\\" in fetch_date:
-        raise SealedIntakeRefused(f"取得日 {fetch_date!r} は置き場の名前として使えない")
+        raise SealedIntakeRefused(f"取得日 {fetch_date!r} は保存先の名前として使えない")
     return "/".join((*SEALED_RAW_ROOT, fetch_date))
 
 
@@ -260,7 +261,7 @@ def _violations(repo_root: Path) -> tuple[ViolationScope, ...]:
 def read_consumption_log(
     snapshots_root: Path, snapshot_id: str, manifest: SnapshotManifest
 ) -> ParsedAccessLog | AccessLogReadFailure:
-    """作業木の snapshot の消費の記録を読み、構造の誤りを確かめる（D09 §9.10.4 の「読込」）。
+    """worktree の snapshot の消費の記録を読み、構造の誤りを確かめる（D09 §9.10.4 の「読込」）。
 
     ファイルが無ければ空の記録。読めない・構造の誤りがあれば `AccessLogReadFailure`。
     """
@@ -275,7 +276,8 @@ def read_consumption_log(
 def parse_consumption_bytes(
     data: bytes, manifest: SnapshotManifest
 ) -> ParsedAccessLog | AccessLogReadFailure:
-    """消費の記録の内容（作業木か origin の既定ブランチのもの）を snapshot の manifest で読む。"""
+    """消費の記録の内容（worktree か origin の既定ブランチのもの）を snapshot の
+    manifest で読む。"""
     partitions = frozenset(str(record.partition_id) for record in manifest.partitions)
     sealed = frozenset(
         str(record.partition_id)
@@ -315,10 +317,10 @@ def snapshot_sealed_partitions(
 ) -> list[SnapshotSealedPartition]:
     """確定済みの snapshot の封印の区分の partition とその状態を、snapshot ごとに返す。
 
-    OANDA MT5 の経路の snapshot は、manifest の初期状態（ADR-0038 第3項）と作業木の消費の記録から
-    導く。`legacy` が真なら、旧データの snapshot の `LEGACY_HOLDOUT` の partition も、旧基盤の
-    履歴（`legacy_access`）の初期状態（ADR-0014）と消費の記録から導いて含める（後から品質確認の
-    条件違反と判定した閲覧の消費の対象。ADR-0035 第3項の「封印の区分」は第0項の 3 で
+    OANDA MT5 の経路の snapshot は、manifest の初期状態（ADR-0038 第3項）と worktree の消費の
+    記録から導く。`legacy` が真なら、旧データの snapshot の `LEGACY_HOLDOUT` の partition も、
+    旧基盤の履歴（`legacy_access`）の初期状態（ADR-0014）と消費の記録から導いて含める（後から
+    品質確認の条件違反と判定した閲覧の消費の対象。ADR-0035 第3項の「封印の区分」は第0項の 3 で
     `LEGACY_HOLDOUT` を含む）。
     受入れの初期状態の例外 2 は旧データの snapshot を数えない（ADR-0038 第3項の 3）ので、
     `existing_sealed_partitions` は `legacy` を偽で呼ぶ。
@@ -381,7 +383,7 @@ def snapshot_sealed_partitions(
 
 
 def require_consumption_logs_on_origin(repo_root: Path, snapshots_root: Path) -> None:
-    """作業木の消費の記録が origin の既定ブランチ上と同じことを確かめる（ADR-0038 第3項の 3）。
+    """worktree の消費の記録が origin の既定ブランチ上と同じことを確かめる（ADR-0038 第3項の 3）。
 
     最終検証の段 2 (a) と同じ部品（`GitHoldoutAccessLog`）を使う（D09 §9.10.13 の 3、仮置き
     R2-16）。origin に到達できない・リポジトリでない・食い違うときは `HoldoutStateUnknown`
@@ -405,7 +407,7 @@ def existing_sealed_partitions(snapshots_root: Path) -> list[ExistingSealedParti
 
     確定済みの snapshot（`data/snapshots/<snapshot_id>/`）を全部読む。暫定・退避（`_pending/`）は
     消費されないので数えない。manifest が読めない snapshot があれば、封印の区分を持つかどうかも
-    分からないので `HoldoutStateUnknown`（受入れを始めない）。消費の記録は作業木のものを読む。
+    分からないので `HoldoutStateUnknown`（受入れを始めない）。消費の記録は worktree のものを読む。
     origin の既定ブランチとの照合は、受入れが呼ぶ前に `require_consumption_logs_on_origin` で
     行う（D09 §9.10.13 の 3。R4）。
     """
@@ -433,12 +435,12 @@ def initial_state_provider(
 
 @dataclass(frozen=True, slots=True)
 class SealedAcceptance:
-    """封印の取り込みの受入れの結果（暫定 snapshot と、それを書いた置き場）。"""
+    """封印の取り込みの受入れの結果（暫定 snapshot と、それを書いた保存先）。"""
 
     pending: PendingSnapshot
     directory: str
     raw_location: str
-    #: 検査 3（銘柄の検査）で照合した銘柄の設定の置き場（合格したものだけがここに来る）。
+    #: 検査 3（銘柄の検査）で照合した銘柄の設定の保存先（合格したものだけがここに来る）。
     symbol_spec: str
 
 
@@ -534,7 +536,7 @@ def require_symbol_spec_matches(
 
     取得記録（価格を含まない）と設定だけを見るので、原ファイルを読む前に確かめる。食い違えば
     何も読まず・書かずに止める。文は項目の名前だけ（値は設定と取得記録の銘柄仕様で、価格では
-    ないが、出力を合否に限るため出さない）。照合に使った銘柄の設定の置き場を返す。
+    ないが、出力を合否に限るため出さない）。照合に使った銘柄の設定の保存先を返す。
     """
     path = SYMBOL_SPECS_DIR / f"{symbol}.yaml"
     full = Path(repo_root) / path
@@ -644,7 +646,7 @@ def accept_sealed(
 ) -> SealedAcceptance:
     """封印の取り込みの受入れ（1 通貨 × 1 組。取得の回 × 通貨 × 組で 1 つの snapshot。S2b-5 (a)）。
 
-    `write` は暫定 snapshot を `_pending/<provisional_id>` に書き、その置き場を返す（道具の中で
+    `write` は暫定 snapshot を `_pending/<provisional_id>` に書き、その保存先を返す（ツールの中で
     呼ぶ。PR #80 の仮置き 18）。許可が出ない・記録に失敗したときは何も読まずに
     `QualityCheckRefused` を送出する。
     """
@@ -700,7 +702,7 @@ def accept_sealed(
     spec_path = require_symbol_spec_matches(record, symbol, root, datasource)
 
     # 初期状態の材料は読み取りの前にそろえる（読めなければ始めない。ADR-0038 第3項の 2・3）。
-    # 既にある partition の状態を導く前に、作業木の消費の記録が origin の既定ブランチ上の記録と
+    # 既にある partition の状態を導く前に、worktree の消費の記録が origin の既定ブランチ上の記録と
     # 同じことを確かめる（D09 §9.10.13 の 3、仮置き R2-16。最終検証の段 2 (a) と同じ部品）。
     # 重なりうる既にある partition の状態が導けないときも、原ファイルを読む前に止める。
     require_consumption_logs_on_origin(root, snapshots_root)

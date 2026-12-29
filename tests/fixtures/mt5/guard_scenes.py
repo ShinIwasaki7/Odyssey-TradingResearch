@@ -7,7 +7,7 @@
 - `build_history_resets`: 検証戦略 A の単一の実験。1 時間足が 1 本まるごと無記録の足を 5 か所・
   6 本置き、準備のやり直しの表（表22 `HISTORY_RESETS`）に行が出る。
 - `build_search`: 検証戦略 B の小さな探索（2 試行 × 2 fold）。標準の組と候補の組で snapshot の
-  中身が違う。
+  中身が違う。`build_converted_search` は、その EURUSD の形（円に直す足と、遅れて届く足がある）。
 
 無記録の足を窓の中に置くのは、窓の読み取りと表22 の計算の直し（D65 第3.1節の 1・2・5）が、
 「無記録の足が無い窓」と「ある窓」で道を分けるためである。どちらの道も通る場面にしてある。
@@ -23,7 +23,7 @@ import re
 import shutil
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager, redirect_stderr, redirect_stdout
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import timedelta
 from functools import partial
 from pathlib import Path
@@ -42,6 +42,7 @@ from tests.fixtures.evaluation.search_experiments import (
     install_policy_v3,
     write_search_experiment,
 )
+from tests.fixtures.mt5 import conversion_workspace as conversion
 from tests.fixtures.mt5 import market as m5
 from tests.fixtures.mt5.workspace import REPO_ROOT, Mt5Workspace, build_mt5_workspace
 from tests.fixtures.strategy import pullback_path as pp
@@ -53,6 +54,8 @@ __all__ = [
     "SearchWorkspace",
     "build_history_resets",
     "build_pullback",
+    "PARALLEL_LENGTHS",
+    "build_converted_search",
     "build_search",
     "first_search_hour",
     "fixed_fingerprints",
@@ -215,6 +218,8 @@ _SEARCH_DAYS: Final = 3
 #: 無記録の分（評価範囲の始まりからの 1 時間足の番号と分）。−12 = 範囲の始まりより前から効く、
 #: 14 の 2 分 = 1 日目の建玉がある間の再開、39 = 2 日目の建玉がある間に 1 本まるごと無くなる。
 _SEARCH_HOLES: Final = ((-12, 0, 60), (14, 34, 36), (39, 0, 60))
+#: 人工の時刻の規則の表の対象の期間。
+_SEARCH_COVERAGE: Final = ("2022-11-27", "2023-01-29")
 
 
 def first_search_hour(hour: int) -> UtcTime:
@@ -268,7 +273,12 @@ class SearchWorkspace:
 
 
 def _search_snapshot(
-    root: Path, path: pp.PricePath, *, hours_earlier: int, variant: TimeRuleVariant
+    root: Path,
+    path: pp.PricePath,
+    *,
+    hours_earlier: int,
+    variant: TimeRuleVariant,
+    rule_pairs: tuple[str, ...] | None,
 ) -> Mt5Workspace:
     """探索の組 1 つぶんの snapshot を受け入れて承認した作業場。"""
     starts = _SEARCH_STARTS
@@ -279,28 +289,57 @@ def _search_snapshot(
             root,
             data=Interval(start=starts[_SEARCH_DATA], end=starts[len(path.hours)]),
             run=Interval(start=starts[first], end=starts[first + _SEARCH_DAYS * _DAY_HOURS]),
-            unrecorded=tuple(
-                _part_of_hour(starts, first + hour - hours_earlier, start, end)
-                for hour, start, end in _SEARCH_HOLES
-            ),
+            unrecorded=_search_unrecorded(hours_earlier),
             prices=_prices(path, _SEARCH_SHIFT),
-            rule_coverage=("2022-11-27", "2023-01-29"),
+            rule_coverage=_SEARCH_COVERAGE,
+            rule_pairs=rule_pairs,
         )
 
 
-def build_search(root: Path) -> SearchWorkspace:
+def _search_unrecorded(hours_earlier: int) -> tuple[Interval, ...]:
+    return tuple(
+        _part_of_hour(_SEARCH_STARTS, _SEARCH_FIRST + hour - hours_earlier, start, end)
+        for hour, start, end in _SEARCH_HOLES
+    )
+
+
+def _an_hour_earlier(path: pp.PricePath) -> pp.PricePath:
+    """同じ値動きを 1 時間早めたもの（候補の組の足）。"""
+    return pp.PricePath(hours=[*path.hours[1:], _DOWN])
+
+
+#: 並列で実行する場面の、選定の区間と検証の区間の長さ（端数の fold を入れて 3 fold）。`build_search`
+#: の既定は、検証の区間が別の fold の選定の区間と同じなので、
+#: 並列を頼んでも順番で実行される（D68 第3.2節
+#: の 4）。既定の 2 つの検証の区間はそのまま残り、閉じた取引がある。
+PARALLEL_LENGTHS: Final = ("18h", "1d")
+
+
+def build_search(
+    root: Path,
+    *,
+    lengths: tuple[str, str] = ("1d", "1d"),
+    rule_pairs: tuple[str, ...] | None = None,
+) -> SearchWorkspace:
     """探索の作業場。候補の組の足は、標準の組と同じ値動きを 1 時間早めたもの。
 
     時刻の規則の候補（同じ記録を 1 時間ずらして読む）をまねる。値も無記録の足も変わるので、
     片方の組の足をもう片方で使うと、必ず保存物が変わる。
     """
     path = _search_path()
-    earlier = pp.PricePath(hours=[*path.hours[1:], _DOWN])
     standard = _search_snapshot(
-        root / "standard", path, hours_earlier=0, variant=TimeRuleVariant.STANDARD
+        root / "standard",
+        path,
+        hours_earlier=0,
+        variant=TimeRuleVariant.STANDARD,
+        rule_pairs=rule_pairs,
     )
     candidate = _search_snapshot(
-        root / "candidate", earlier, hours_earlier=1, variant=TimeRuleVariant.CANDIDATE
+        root / "candidate",
+        _an_hour_earlier(path),
+        hours_earlier=1,
+        variant=TimeRuleVariant.CANDIDATE,
+        rule_pairs=rule_pairs,
     )
     repo = standard.repo
     shutil.copytree(
@@ -324,13 +363,14 @@ def build_search(root: Path) -> SearchWorkspace:
         (levels, f'{levels}  - "USDJPY/1m/bid"\n'),
     )
     start = _SEARCH_STARTS[_SEARCH_FIRST]
+    train, validation = lengths
     install_policy_v3(
         repo,
         split=(
             "  split:\n"
             f'    range: {{start: "{start}", end: "{start + timedelta(days=_SEARCH_DAYS)}"}}\n'
-            '    train_length: "1d"\n'
-            '    validation_length: "1d"\n'
+            f'    train_length: "{train}"\n'
+            f'    validation_length: "{validation}"\n'
             "    window: ROLLING\n"
             '    purge: "0s"\n'
             "    partial_fold: AT_START\n"
@@ -353,6 +393,64 @@ def build_search(root: Path) -> SearchWorkspace:
     workspace.ledger.parent.mkdir(parents=True)
     workspace.empty_ledger()
     return workspace
+
+
+#: 円建てでない場面で、遅れて届く 1 時間足（評価範囲の始まりからの番号）と遅れ。
+_CONVERTED_DELAYS: Final = ((9, "30m"), (10, "75m"), (33, "45m"), (34, "90m"), (58, "50m"))
+
+
+def build_converted_search(root: Path) -> SearchWorkspace:
+    """`build_search` と同じ値動きの EURUSD を取引し、USDJPY の足で円に直す探索の作業場。
+
+    値は 1/100（1.5 前後）で、1 時間足が 5 本、遅れて届く。期間の分け方は、並列で実行できる
+    `PARALLEL_LENGTHS`。円に直すための snapshot は、`build_search` の 2 つの組の物を使う。
+    """
+    yen = build_search(root, lengths=PARALLEL_LENGTHS, rule_pairs=conversion.RULE_PAIRS)
+    path = _search_path()
+    data = Interval(start=_SEARCH_STARTS[_SEARCH_DATA], end=_SEARCH_STARTS[len(path.hours)])
+    traded = [
+        conversion.accept_snapshot(
+            yen.repo,
+            conversion.EURUSD,
+            variant,
+            conversion.scaled_prices(_prices(prices, _SEARCH_SHIFT)),
+            _search_unrecorded(hours_earlier),
+            data=data,
+            rule_coverage=_SEARCH_COVERAGE,
+        )
+        for variant, prices, hours_earlier in (
+            (TimeRuleVariant.STANDARD, path, 0),
+            (TimeRuleVariant.CANDIDATE, _an_hour_earlier(path), 1),
+        )
+    ]
+    symbol = "configs/symbols/EURUSD.yaml"
+    (yen.repo / symbol).write_bytes((REPO_ROOT / symbol).read_bytes())
+    for file in (yen.repo / "configs/strategies/strategy_b_v1.yaml", yen.experiment):
+        file.write_text(
+            file.read_text(encoding="utf-8").replace("USDJPY", "EURUSD"), encoding="utf-8"
+        )
+    evaluation = "evaluation: {metric_set_version: 2}\n"
+    rules = "".join(
+        '    - {kind: "INJECTED_BAR_DELAY", series: "EURUSD/1h/bid",'
+        f' bar_start: "{first_search_hour(hour)}", delay: "{delay}"}}\n'
+        for hour, delay in _CONVERTED_DELAYS
+    )
+    _edit(
+        yen.experiment,
+        (yen.standard, traded[0]),
+        (yen.candidate, traded[1]),
+        ('EURUSD: "0.05"', 'EURUSD: "0.0005"'),
+        ('entry_slippage: "0.01"', 'entry_slippage: "0.0001"'),
+        ('close_slippage: "0.01"', 'close_slippage: "0.0001"'),
+        ('spread_offset: "0.02"', 'spread_offset: "0.0002"'),
+        (
+            evaluation,
+            f'conversion_snapshots:\n  standard: "{yen.standard}"\n'
+            f'  candidate: "{yen.candidate}"\n'
+            f'delay_scenario:\n  id: "h1_late"\n  version: 1\n  rules:\n{rules}{evaluation}',
+        ),
+    )
+    return replace(yen, standard=traded[0], candidate=traded[1])
 
 
 # --- コマンドの実行 ----------------------------------------------------------------------------

@@ -18,9 +18,9 @@
 読まない。表が覆わない暦日の行（表の検査 T2 の外）も、UTC に直せず 2024 年より前と言えないので、
 同じくその場で止める（`TIME_RULE_NOT_COVERED`。表 版 1 は API の暦日 2024-01-01 以降を覆わない
 ので、2024 年以降の行はまずこの形で現れる）。どちらも呼び出し側が「途中で停止」の終了の行を書き、
-置き場と SHA-256 だけを人間に報告する。
+保存先と SHA-256 だけを人間に報告する。
 
-**出力**（ADR-0040 第1項の 5）: ファイルごとの置き場・SHA-256・合否と、不合格の理由の種類の名前、
+**出力**（ADR-0040 第1項の 5）: ファイルごとの保存先・SHA-256・合否と、不合格の理由の種類の名前、
 合格と不合格の数だけ。時刻・区間・価格は結果に入れない（読んだ時刻は判定にだけ使い、保持しない）。
 
 application は I/O を持たない（D01 §2）。ファイルを読むのは adapters
@@ -107,7 +107,7 @@ class MonthTimes:
 
 @dataclass(frozen=True, slots=True)
 class RawFileVerdict:
-    """1 ファイルの合否（置き場・銘柄・SHA-256・不合格の理由の種類）。"""
+    """1 ファイルの合否（保存先・銘柄・SHA-256・不合格の理由の種類）。"""
 
     location: str
     symbol: Symbol
@@ -219,9 +219,9 @@ def verify_raw_files(
 ) -> RawVerification:
     """1 通貨のファイルを順に確かめる（取得記録の順。モジュールの説明文の 2）。
 
-    `locations` は要求の識別 → 置き場（リポジトリの根からの正規の置き場）。`open_times` は
-    adapters の読み取り（品質確認の許可の値が覆うことを確かめてから展開する）。止まる理由に
-    当たったら、残りのファイルを開かずに返す。
+    `locations` は要求の識別 → 保存先（リポジトリのルートディレクトリからの正規の保存先）。
+    `open_times` は adapters の読み取り（品質確認の許可の値が覆うことを確かめてから展開する）。
+    止まる理由に当たったら、残りのファイルを開かずに返す。
     """
     if any(entry.symbol != symbol for entry in entries):
         raise MarketDataValueError("verify_raw_files reads the files of one symbol")

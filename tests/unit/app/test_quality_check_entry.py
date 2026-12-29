@@ -323,6 +323,8 @@ def test_importing_the_quality_entry_never_loads_a_strategy_runner_or_a_run_asse
         "odyssey_fx.backtest.application",
         "odyssey_fx.strategy.runtime",
         "odyssey_fx.evaluation.application.run_experiment",
+        "odyssey_fx.evaluation.application.search_execution",
+        "odyssey_fx.evaluation.application.reproduction",
         "odyssey_fx.evaluation.application.evaluate_run",
     )
     assert sorted(name for name in loaded if name.startswith(runners)) == []

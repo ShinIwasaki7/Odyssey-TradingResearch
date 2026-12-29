@@ -1,8 +1,8 @@
-"""前さばきの段の組み立て（D46 §3.1 の 2〜5、§3.2、§9.1。実装 PR 2。判定に使わない）。
+"""事前スクリーニングの段の組み立て（D46 §3.1 の 2〜5、§3.2、§9.1。実装 PR 2。判定に使わない）。
 
-合成（`app.screening`）が試行ごとに最初の選定区間の普通の run を走らせ、その判断履歴から合図を
+合成（`app.screening`）が試行ごとに最初の選定区間の普通の run を実行し、その判断履歴から合図を
 読んだ後（`entry_signals`）、ここが 1 分足と 1 時間足を読み口から読み、実装 PR 1 の計算の
-核（`evaluation.domain.screening`）を呼んで、カード 1 枚の前さばきの成果物の中身
+核（`evaluation.domain.screening`）を呼んで、カード 1 枚の事前スクリーニングの成果物の中身
 （`ScreeningArtifact`）を組み立てる（`screen_card`）。値の計算は domain の純粋関数
 （`screening`・`screening_moves`）が行い、ここは材料を集めるだけである。
 
@@ -13,14 +13,15 @@
   同時保持の上限で終わった発火は注文の要求の表に行を持たないので、取引機会の遷移の表（表3）を
   結ばなくても入らない。
 - **読み口**: 1 分足と 1 時間足は、D44 の 1 分足の読み口（`MinuteBarSource`。区間の制限つき）で、
-  前さばきの期間だけを読む（`bounds` も `window` も前さばきの期間。§3.8 の 3）。
+  事前スクリーニングの期間だけを読む（`bounds` も `window` も事前スクリーニングの期間。§3.8 の 3）。
 - **出せない（理由）**: 読み口が読めない（系列が無いなど）・判断履歴が読めない・値が解釈できない
   ときは、成果物に理由だけを書く（判定は変わらない。D44 §6.2 の E3・E4 と同じ扱い）。**読みの制限の
-  外への要求**（前さばきの期間の外・研究期間の外・封印の partition）は捕まえず、構造エラーのまま
-  止める（D46 §3.8 の 3）。
+  外への要求**（事前スクリーニングの期間の外・研究期間の外・封印の partition）は捕まえず、構造エラー
+  のまま止める（D46 §3.8 の 3）。
 
-前さばきは判定・選定・戦略に使わない（D46 §3.8 の 4・5）。本モジュールの結果は前さばきの成果物
-にだけ入り、探索の実験の記録票・選定・判定・`run_id`・結果のダイジェストのどれの入力にもならない。
+事前スクリーニングは判定・選定・戦略に使わない（D46 §3.8 の 4・5）。本モジュールの結果は事前
+スクリーニングの成果物にだけ入り、探索の実験の記録票・選定・判定・`run_id`・結果のダイジェスト
+のどれの入力にもならない。
 """
 
 from __future__ import annotations
@@ -156,11 +157,11 @@ def entry_signals(repository: ResultRepository, run_id: RunId) -> tuple[EntrySig
 
 @dataclass(frozen=True, slots=True)
 class TrialSignals:
-    """試行 1 つの前さばきの run から読んだ合図（合成が組み立てる）。
+    """試行 1 つの事前スクリーニングの run から読んだ合図（合成が組み立てる）。
 
-    `assignment` は試行のパラメータ割当の表示（例: `m15_ema.period=10`）、`run_id` は前さばきの
-    run の識別子（探索の実験の同じ単位の run と同じ設定なので同じ識別子になる。成果物は
-    `runs/<run_id>/` に残さない。§11.1 の S-7）。
+    `assignment` は試行のパラメータ割当の表示（例: `m15_ema.period=10`）、`run_id` は事前
+    スクリーニングの run の識別子（探索の実験の同じ単位の run と同じ設定なので同じ識別子になる。
+    成果物は `runs/<run_id>/` に残さない。§11.1 の S-7）。
     """
 
     trial_index: int
@@ -190,9 +191,9 @@ class ScreeningTrialFacts:
     """成果物の試行ごとの付記（計算の核の `TrialScreening` に無い、合図の取り出しの件数）。
 
     - `entry_request_count`: 判断履歴の新規エントリーの要求の行の数（合図の数。D46 §11 の PR 2 の
-      試験「合図の数が判断履歴の注文の要求の数と一致」）。
-    - `outside_period_count`: そのうち判断時刻が前さばきの期間の外（期間の終わりちょうど。run の
-      終わりの処理点）の要求の数。比べに入れない（実装 PR 2 の仮置き 3）。
+      テスト「合図の数が判断履歴の注文の要求の数と一致」）。
+    - `outside_period_count`: そのうち判断時刻が事前スクリーニングの期間の外（期間の終わりちょうど。
+      run の終わりの処理点）の要求の数。比べに入れない（実装 PR 2 の仮置き 3）。
     """
 
     trial_index: int
@@ -214,12 +215,12 @@ class ScreeningTrialFacts:
 
 @dataclass(frozen=True, slots=True)
 class ScreeningArtifact:
-    """カード 1 枚の前さばきの成果物の中身（`screening.json`・`screening.md`。D46 §9.1）。
+    """カード 1 枚の事前スクリーニングの成果物の中身（`screening.json`・`screening.md`。D46 §9.1）。
 
     `result` か `unavailable_reason` のどちらか片方だけを持つ（出せたときは結果、出せないときは
-    理由）。合図ごとの値は持たない（決定 D46-I10）。`attempt` と `launch_id` は実行器が渡す試みの
-    番号と起動の記録の識別子（D46 §8.2。手で走らせたときは `None`）。`rejected_trials` はコンパイル
-    が拒否して run を作らなかった試行の番号。
+    理由）。合図ごとの値は持たない（決定 D46-I10）。`attempt` と `launch_id` は
+    Voyager Research Engine が渡す試みの番号と起動の記録の識別子（D46 §8.2。手で実行したときは
+    `None`）。`rejected_trials` はコンパイルが拒否して run を作らなかった試行の番号。
     """
 
     card_id: str
@@ -302,7 +303,7 @@ class ScreeningArtifact:
 
 @dataclass(frozen=True, slots=True)
 class ScreeningMeta:
-    """成果物の見出しの値（カード・実験・前さばきの版・試み・組・期間）。"""
+    """成果物の見出しの値（カード・実験・事前スクリーニングの版・試み・組・期間）。"""
 
     card_id: str
     experiment_name: str
@@ -350,7 +351,8 @@ def unavailable_screening(
     reason: str,
     permutation_count: int = PERMUTATION_COUNT,
 ) -> ScreeningArtifact:
-    """理由だけの成果物（前さばきの run から合図を読めなかったときなど。判定は変わらない）。"""
+    """理由だけの成果物（事前スクリーニングの run から合図を読めなかったときなど。判定は
+    変わらない）。"""
     return _artifact(
         meta,
         permutation_count=permutation_count,
@@ -371,10 +373,10 @@ def screen_card(
     hour_source: MinuteBarSource,
     permutation_count: int = PERMUTATION_COUNT,
 ) -> ScreeningArtifact:
-    """カード 1 枚の前さばきを組み立てる（D46 §3.1 の 3〜5、§3.3・§3.4・§3.6）。
+    """カード 1 枚の事前スクリーニングを組み立てる（D46 §3.1 の 3〜5、§3.3・§3.4・§3.6）。
 
     1. 1 分足（`minute_source`）と 1 時間足（`hour_source`。時間足 `1h` を読む同じ形の読み口）を、
-       前さばきの期間だけ読む。
+       事前スクリーニングの期間だけ読む。
     2. 1 分足の帯・1 時間足の ATR・ランダムな時刻の候補のプールを作る（候補はカードの全試行で
        同じ）。
     3. 試行ごとに、期間の中の合図を測り（`measure_signal`）、乱数の種（決定 D46-P8。実験の識別子は

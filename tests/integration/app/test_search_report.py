@@ -2,7 +2,7 @@
 
 D09 §11.5（9 見出しの書式）・§10.4（途中で止まった実行）・§10.12.3（束縛の照合 R1〜R7）・
 §11.3 の6（「退避中」の印）・§11.4（終了コード。Q37 の登録簿）を、T02 の人工データの作業場で
-確かめる。作業場・試験用の研究ポリシー版 3（2 fold。用途は機構の確認。**テスト用であり研究
+確かめる。作業場・テスト用の研究ポリシー版 3（2 fold。用途は機構の確認。**テスト用であり研究
 ポリシーではない**）・探索の実験設定の作り方は `tests/integration/app/test_search_run.py` と同じ。
 
 確かめること（D08 §7.4 の行の番号を括弧に書いた）:
@@ -26,9 +26,9 @@ D09 §11.5（9 見出しの書式）・§10.4（途中で止まった実行）�
 - 「退避中」の印がある版は終了コード 2。`experiment reproduce` は探索の実験も再現する（2026-10-21
   改訂。D13-25 (a)）。結末記録の無い（途中で止まった）実験は終了コード 2。
 
-最後まで通す実行は1回だけ行い（`base`）、ほかのテストはその成果物を写した基点で走らせる
+最後まで通す実行は1回だけ行い（`base`）、ほかのテストはその成果物を写した基点で実行する
 （同じ設定の単位は既存の run と評価を再利用する。D07 §19.6）。台帳と登録簿は、レポートだけを
-読むテストでは作業場の写し（別のリポジトリの根）を使い、作業場の台帳を壊さない。
+読むテストでは作業場の写し（別のリポジトリのルートディレクトリ）を使い、作業場の台帳を壊さない。
 """
 
 from __future__ import annotations
@@ -62,7 +62,7 @@ from odyssey_fx.evaluation.adapters.fs_store import (
 )
 from odyssey_fx.evaluation.adapters.screening_artifact import write_screening
 from odyssey_fx.evaluation.adapters.search_report import SEARCH_REPORT_HEADINGS
-from odyssey_fx.evaluation.application import run_experiment
+from odyssey_fx.evaluation.application import search_execution
 from odyssey_fx.evaluation.application.manifest import RunEvaluationId
 from odyssey_fx.evaluation.application.screening_stage import unavailable_screening
 from odyssey_fx.evaluation.domain import research_policy
@@ -110,7 +110,7 @@ _MECHANISM_PURPOSE = "用途: 機構の確認（共通基準の判定ではな�
 
 @pytest.fixture(scope="module")
 def workspace(tmp_path_factory: pytest.TempPathFactory) -> T02Workspace:
-    """試験用の研究ポリシー版 3（機構の確認）・版 4（試行数の上限 3）・版 5（共通基準の判定。
+    """テスト用の研究ポリシー版 3（機構の確認）・版 4（試行数の上限 3）・版 5（共通基準の判定。
     スワップを書かない第 5 版の形）。
 
     探索の実験は両組の snapshot を書く（2026-10-21 改訂）。用途が共通基準の判定の版 5 は、前提の
@@ -189,7 +189,7 @@ def _run_derived(
     execution: int,
     policy_version: int = 3,
 ) -> tuple[int, str]:
-    """系譜（`lineage`）で `origin` の実行 `execution` を指す探索の実験を走らせる（D13 §7.1）。"""
+    """系譜（`lineage`）で `origin` の実行 `execution` を指す探索の実験を実行する（D13 §7.1）。"""
     experiment = write_search_experiment(
         workspace.repo,
         f"{name}.yaml",
@@ -255,7 +255,7 @@ def base(workspace: T02Workspace, tmp_path_factory: pytest.TempPathFactory) -> _
 
 
 def _repo_copy(workspace: T02Workspace, tmp_path: Path, ledger: bytes) -> Path:
-    """登録簿と台帳だけを持つ別のリポジトリの根（レポートが読むのはこの2つだけ）。"""
+    """登録簿と台帳だけを持つ別のリポジトリのルートディレクトリ（レポートが読むのはこの2つだけ）。"""
     repo = tmp_path / "repo"
     (repo / _REGISTRY).parent.mkdir(parents=True)
     shutil.copy(workspace.repo / _REGISTRY, repo / _REGISTRY)
@@ -866,7 +866,7 @@ def test_a_unit_failing_a_post_run_check_is_listed_first(
     def failing(expected: int, observed: int) -> Any:
         return original(expected, observed + 1)
 
-    monkeypatch.setattr(run_experiment, "check_evaluation_rule", failing)
+    monkeypatch.setattr(search_execution, "check_evaluation_rule", failing)
     out = _seeded(base, tmp_path)
     code, output = _run(workspace, out, "postrun")
     assert code == 4, output
@@ -928,12 +928,12 @@ def test_reproduce_refuses_a_search_experiment_without_an_outcome(
     assert not (target / "reproduction.json").exists()
 
 
-# --- 試行台帳の置き場が S3 のとき（D37 §5.4.1、人間の決定 2026-12-06 の控え §49）---------------
+# --- 試行台帳の保存先が S3 のとき（D37 §5.4.1、人間の決定 2026-12-06 の記録 §49）---------------
 
 
 @pytest.fixture
 def s3_declared(workspace: T02Workspace) -> Iterator[Path]:
-    """作業場の台帳の置き場の宣言を S3 にする（試験の後に消して手元のファイルへ戻す）。"""
+    """作業場の台帳の保存先の宣言を S3 にする（テストの後に消して手元のファイルへ戻す）。"""
     path = workspace.repo / TRIAL_LEDGER_STORE_PATH
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(
@@ -1032,7 +1032,7 @@ def test_with_an_s3_ledger_unreachable_at_the_end_the_report_says_it_cannot_read
 def test_a_v5_search_records_the_loss_side_conditions_and_shows_them(
     workspace: T02Workspace, base: _Base, tmp_path: Path
 ) -> None:
-    """試験用の版 5 で、実際の run の成果物から経路の取引の集合（恒等式つき）・近傍の
+    """テスト用の版 5 で、実際の run の成果物から経路の取引の集合（恒等式つき）・近傍の
     床・損失の集中・割り引いた確率を組み立てて結末記録に残し、レポートの順 2・3・5 に出す。
     判定の値そのもの（人工データの成績）は確かめない。"""
     out = _seeded(base, tmp_path)
@@ -1068,11 +1068,11 @@ def test_a_v5_search_records_the_loss_side_conditions_and_shows_them(
         assert heading in aggregate
 
 
-# --- 前さばきの小見出し（D46 §9.1・§9.2、実装 PR 5） -------------------------------------------
+# --- 事前スクリーニングの小見出し（D46 §9.1・§9.2、実装 PR 5） ------------------------------------
 
 
 def _screened_copy(base: _Base, tmp_path: Path) -> tuple[Path, Path]:
-    """`base` の成果物の写しと、その版の `screening/`（人工の前さばきの結果を置く所）。"""
+    """`base` の成果物の写しと、その版の `screening/`（人工の事前スクリーニングの結果を置く所）。"""
     out = tmp_path / "out"
     shutil.copytree(base.out, out)
     version = _version(out, "base")
@@ -1092,7 +1092,7 @@ def test_the_report_shows_the_screening_only_when_the_version_has_one(
     workspace: T02Workspace, base: _Base, tmp_path: Path
 ) -> None:
     repo = _repo_copy(workspace, tmp_path, base.ledger)
-    assert "前さばき" not in base.report
+    assert "前さばき" not in base.report and "事前スクリーニング" not in base.report
     version, screening = _screened_copy(base, tmp_path)
     _write_screening(screening)
     code, output = _report(version, repo)
@@ -1105,7 +1105,7 @@ def test_the_report_shows_the_screening_only_when_the_version_has_one(
     assert heading not in candidate
     section = standard.split(heading, 1)
     assert "#### 基準との比べ（判定に使わない）" in section[0]
-    assert "##### 前さばきを出せなかった" in section[1] and "人工の理由" in section[1]
+    assert "##### 事前スクリーニングを出せなかった" in section[1] and "人工の理由" in section[1]
     assert "`screening.json`" in section[1]
     # 足した行のほかは変わらない（判定・表・台帳の節は同じ）。
     kept = iter(text.splitlines())
@@ -1127,4 +1127,4 @@ def test_a_broken_screening_does_not_stop_the_report(
     code, output = _report(version, repo)
     assert code == 0, output
     text = (version / "report.md").read_text(encoding="utf-8")
-    assert "前さばきの結果を表示できない（`screening.json` の形が違う）" in text
+    assert "事前スクリーニングの結果を表示できない（`screening.json` の形が違う）" in text

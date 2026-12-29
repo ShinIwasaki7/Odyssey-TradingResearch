@@ -300,7 +300,7 @@ def judge(
     variant: Variant = Variant.STANDARD,
     loss_side: LossSideEvidence | None = None,
 ) -> VariantOutcome:
-    """組 1 つの判定（経路を渡さなければ全区間を走り終えた人工の経路で判定する）。
+    """組 1 つの判定（経路を渡さなければ全区間を実行し終えた人工の経路で判定する）。
 
     `loss_side` は研究ポリシーの版 5 以上の判定の追加の入力（版 4 以下は `None`。D24 §3・§4）。
     """

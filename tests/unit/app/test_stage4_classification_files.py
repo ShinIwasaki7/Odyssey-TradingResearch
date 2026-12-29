@@ -124,7 +124,8 @@ def test_a_new_year_closure_is_the_trading_day_ending_on_new_year() -> None:
 
 @pytest.fixture
 def decisions(monkeypatch: pytest.MonkeyPatch) -> ClassificationDecisionFile:
-    # 分類ファイルの `calendar` はリポジトリの根からの相対パスで書く（CLI の実行位置）。
+    # 分類ファイルの `calendar` はリポジトリのルートディレクトリからの相対パスで書く（CLI
+    # の実行位置）。
     monkeypatch.chdir(REPO_ROOT)
     return load_classification_decisions(CLASSIFICATION, _all_series())
 

@@ -337,7 +337,7 @@ def _runner_slots(repo: Path) -> int:
 
 
 def test_aws_machines_count_the_review_and_the_reproduction(tmp_path: Path) -> None:
-    """審査と再現の計算機も数え、Voyager Research Engine が計算機の上限を判定する数と同じになる。"""
+    """審査と再現の計算機も数え、Voyager Research Engine の上限の判定と同じ数になる。"""
     card = "h-20261201-review"
     _write_state(tmp_path, [_card(card, "C10")], places={card: "aws"})
     _store_settings(tmp_path, None, bucket=None, machines=3)

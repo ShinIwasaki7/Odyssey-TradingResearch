@@ -22,7 +22,7 @@ D26 §3.4 の E6、D26-5）。
 - ``during_launch``: 2 つ目の子を起こした後、管理表に載せる前。1 通目が届いたと書き残されたことを
   見てから 2 通目を送り、それも見てから起動を終える。計算のライブラリのスレッドは合図を保留した
   まま作り、代わりに受けて順番を残すことが無いようにする。
-- ``launching_standard``・``launching_candidate``: その組の子を起こした後、管理表に載せる前。
+- ``launching_first``・``launching_second``: その子を起こした後、管理表に載せる前。
   送り方は ``during_launch`` と同じ。子はすぐに結果を返す。
 - ``cleaning_up``: 子がすべて終わった後の片付けの中（合図を覚えるだけの受け手の間）。受け手が
   動く前に 2 通そろう。子はすぐに結果を返す。
@@ -63,8 +63,8 @@ from multiprocessing.synchronize import Event  # noqa: E402
 from typing import Any  # noqa: E402
 
 from odyssey_fx.app import parallel_search  # noqa: E402
-from odyssey_fx.evaluation.domain.variant import Variant  # noqa: E402
 from tests.fixtures.evaluation import parallel_harness  # noqa: E402
+from tests.fixtures.evaluation.parallel_jobs import SECOND  # noqa: E402
 
 
 def _other_thread(*signums: int) -> Callable[[], None]:
@@ -122,9 +122,7 @@ def _after(target: Any, name: str, action: Callable[[], None]) -> None:
     setattr(target, name, wrapper)
 
 
-def _interrupted_launch(
-    launching: Variant, first: int, second: int
-) -> parallel_search.ChildStarter:
+def _interrupted_launch(launching: str, first: int, second: int) -> parallel_search.ChildStarter:
     created: list[parallel_search._Arrivals] = []
     opened = parallel_search._Arrivals.open
 
@@ -141,10 +139,10 @@ def _interrupted_launch(
             return False
 
     def starter(
-        context: SpawnContext, job: parallel_search.VariantJob, stop: Event, lock_fd: int | None
+        context: SpawnContext, job: parallel_search.ChildJob, stop: Event, lock_fd: int | None
     ) -> tuple[SpawnProcess, Connection]:
         started = parallel_search.start_child(context, job, stop, lock_fd)
-        if job.variant is launching:
+        if job.label == launching:
             for signum in (first, second):
                 os.kill(os.getpid(), signum)
                 # 専用のスレッドが無ければ書き残されない。そのときは待つのをやめ、テストを落とす。
@@ -175,15 +173,15 @@ def main() -> int:
     elif when == "before_handler":
         _before(parallel_search._Parent, "wait", _other_thread(first, second))
     elif when == "during_launch":
-        parallel_harness.run_variant_jobs = functools.partial(  # type: ignore[attr-defined]
-            parallel_search.run_variant_jobs,
-            starter=_interrupted_launch(Variant.CANDIDATE, first, second),
+        parallel_harness.run_jobs = functools.partial(  # type: ignore[attr-defined]
+            parallel_search.run_jobs,
+            starter=_interrupted_launch(SECOND, first, second),
         )
-    elif when in ("launching_standard", "launching_candidate"):
+    elif when in ("launching_first", "launching_second"):
         work = "return_value"
-        launching = Variant(when.removeprefix("launching_"))
-        parallel_harness.run_variant_jobs = functools.partial(  # type: ignore[attr-defined]
-            parallel_search.run_variant_jobs, starter=_interrupted_launch(launching, first, second)
+        launching = when.removeprefix("launching_")
+        parallel_harness.run_jobs = functools.partial(  # type: ignore[attr-defined]
+            parallel_search.run_jobs, starter=_interrupted_launch(launching, first, second)
         )
     elif when == "cleaning_up":
         work = "return_value"

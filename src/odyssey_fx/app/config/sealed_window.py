@@ -1,6 +1,6 @@
 """封印の取得の許可の窓の設定（ADR-0037 第4項）。
 
-置き場は `configs/acquisition/oanda_mt5_m1_sealed_window.yaml`。
+保存先は `configs/acquisition/oanda_mt5_m1_sealed_window.yaml`。
 
 窓の設定は版管理の設定ファイル 1 つに書く（ADR-0037 第4項の 1。PR #108 の仮置き S2a-6）。本基盤は
 この設定から、取得を許す期間の始まり（`allowed_start`）と取得の開始時点（`acquisition_start`）を
@@ -15,7 +15,7 @@ ADR-0037 第2項の 2 の規則（`acquisition_start_after`）で計算した値
 `merge_commit`・`merge_commit_time` も書き、空のときは 3 つとも空にする。merge のコミットの
 時刻が ADR-0037 に記録した値と一致することは単体テストで確かめる（ADR-0037 第4項の 4）。
 
-`symbols` は取得の道具が要求する銘柄（改定文の 8 通貨の中）。`timeframe: M1` は MT5 の時間足の
+`symbols` は取得のツールが要求する銘柄（改定文の 8 通貨の中）。`timeframe: M1` は MT5 の時間足の
 名前（`TIMEFRAME_M1`）で、基盤の時間足の識別では `1m` に当たる。
 """
 
@@ -44,7 +44,7 @@ __all__ = [
     "load_sealed_window",
 ]
 
-#: 窓の設定の置き場（リポジトリの根からの相対パス。ADR-0037 第4項の 1）。
+#: 窓の設定の保存先（リポジトリのルートディレクトリからの相対パス。ADR-0037 第4項の 1）。
 SEALED_WINDOW_PATH: Final = Path("configs") / "acquisition" / "oanda_mt5_m1_sealed_window.yaml"
 
 #: 改定文が取得を許す 8 通貨（ADR-0037 第1項の 2 の 1）。許可の定義と同じ 1 か所の値を使う。

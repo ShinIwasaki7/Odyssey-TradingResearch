@@ -883,7 +883,7 @@ def test_the_subsection_says_why_the_widths_are_missing() -> None:
     gone = replace(report, widths=unavailable_widths("幅の近似を計算できない（試験）"))
     assert "幅の近似を出せない: 幅の近似を計算できない（試験）" in _lines(gone)
     old = replace(report, schema_version=3, diagnostics_version=1, widths=None)
-    assert "取引の診断の実装 PR 4 より前に走った版" in _lines(old)
+    assert "取引の診断の実装 PR 4 より前に実行した版" in _lines(old)
 
 
 def test_a_row_with_a_trade_that_cannot_be_approximated_says_so() -> None:

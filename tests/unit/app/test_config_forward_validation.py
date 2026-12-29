@@ -75,7 +75,7 @@ def _repo(
     registry_text: str | None = None,
     with_sealed_window: bool = True,
 ) -> Path:
-    """人工のリポジトリの根（規則のファイル・登録簿・窓の設定ファイルの写し）を作る。"""
+    """人工のリポジトリのルートディレクトリ（規則のファイル・登録簿・窓の設定ファイルの写し）を作る。"""
     rules = forward_validation_rules_path(tmp_path, 1)
     rules.parent.mkdir(parents=True)
     rules.write_text(_text() if rules_text is None else rules_text, encoding="utf-8")
@@ -185,7 +185,7 @@ def test_the_digest_ignores_how_a_value_is_written() -> None:
 
 
 def test_the_fix_record_path_follows_the_design() -> None:
-    """固定の記録の置き場（仮置き F1-2）。読込は要決定 F1-E の別の実装 PR。"""
+    """固定の記録の保存先（仮置き F1-2）。読込は要決定 F1-E の別の実装 PR。"""
     experiment_id = ExperimentId(digest("experiment"))
     path = candidate_fix_path(Path("/repo"), experiment_id, 2, 3)
     assert path == Path(f"/repo/research/candidate_fixes/{experiment_id}/2/3.yaml")

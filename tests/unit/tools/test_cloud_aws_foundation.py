@@ -180,7 +180,8 @@ def test_resources_are_exactly_the_foundation(template: dict[str, Any]) -> None:
             "AWS::EC2::LaunchTemplate",
         }
     )
-    # 利用者は移す係専用の 1 つだけ（D37 §6.4 の 2「案 1」）。Voyager Research Engine の利用者（決定
+    # 利用者は移す係専用の 1 つだけ（D37 §6.4 の 2「案 1」）。
+    # Voyager Research Engine の利用者（決定
     # 18）と、すべての鍵は人間が作る。NAT・受け入れの規則・鍵ペア・計算機そのものは作らない。
     assert [name for name, kind in types.items() if kind == "AWS::IAM::User"] == ["MigratorUser"]
     for forbidden in (

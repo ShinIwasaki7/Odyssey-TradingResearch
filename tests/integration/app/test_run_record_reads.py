@@ -50,8 +50,7 @@ from odyssey_fx.evaluation.adapters.fs_store import (
     read_path_records,
     read_unit_records,
 )
-from odyssey_fx.evaluation.application import run_experiment
-from odyssey_fx.evaluation.application.run_experiment import VariantRun
+from odyssey_fx.evaluation.application import search_stages
 from odyssey_fx.evaluation.domain import search
 from odyssey_fx.evaluation.domain.experiment import SpreadTableMark
 from odyssey_fx.evaluation.domain.search import FoldSelection, TrialPhase, TrialRunRecord
@@ -87,16 +86,20 @@ _SPLIT: Final = (
 )
 
 
+#: 並列の実行の分割。検証の区間が別の fold の選定の区間と同じ版は、並列にしない（D68 第3.2節の 4）。
+_PARALLEL_SPLIT: Final = _SPLIT.replace('validation_length: "2d"', 'validation_length: "1d"')
+
+
 def _covered(monkeypatch: pytest.MonkeyPatch) -> None:
     """幅の表が覆う期間の検査を外す（人工データは 2015 年。表の値も期間も作り話）。"""
     monkeypatch.setattr(spread_table, "_in_research_period", lambda moment: True)
 
 
-def covered_variant_work(payload: bytes, boundary: Callable[[], None]) -> VariantRun:
+def covered_stage_work(payload: bytes, boundary: Callable[[], None]) -> object:
     """並列の子の本物の仕事を、親と同じ差し替えの下で行う（子は別のプロセスなので当て直す）。"""
     with pytest.MonkeyPatch.context() as patch:
         _covered(patch)
-        return composition.search_variant_work(payload, boundary)
+        return composition.search_stage_work(payload, boundary)
 
 
 #: 経路の区間の run 1 本の記録票を読む回数の上限: run の直後の 1 回と、判断履歴を読む 7 つの処理
@@ -154,7 +157,10 @@ def _two_trials(experiment: Path) -> Path:
 
 @pytest.fixture(scope="module")
 def bench(tmp_path_factory: pytest.TempPathFactory) -> _Bench:
-    root = tmp_path_factory.mktemp("run-record-reads")
+    return _bench(tmp_path_factory.mktemp("run-record-reads"), _SPLIT)
+
+
+def _bench(root: Path, split: str) -> _Bench:
     setup = build_setup(root / "workspace")
     table = write_spread_version(setup.repo / "data/spread_tables", default="0.02")
     v6 = (setup.repo / "configs/policies/research/research_policy_v6.yaml").read_text("utf-8")
@@ -168,7 +174,7 @@ def bench(tmp_path_factory: pytest.TempPathFactory) -> _Bench:
         f' research_part_digest: "{table.research_part_digest}"}},'
     )
     replace: dict[str, str | None] = {
-        "split": _SPLIT,
+        "split": split,
         "purpose": "  purpose: STANDARD",
         "basis": "  basis:\n" + basis,
         "comparison_basis": comparison.replace(_POLICY_FIXED, written),
@@ -198,15 +204,12 @@ def _fixed_environment(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture(scope="module")
 def serial(bench: _Bench) -> Path:
-    """表を使う探索を順番に 1 回実行した成果物。保存先は `out-table` で実行してから移す（並列の
-    実行を同じ保存先で実行して、バイト列を比べるため）。"""
+    """表を使う探索を順番に 1 回実行した成果物。"""
     out = bench.root / "out-table"
     with pytest.MonkeyPatch.context() as patch:
         _fix_environment(patch)
         bench.run(bench.table_experiment, out, "--variant-mode", "serial")
-    moved = bench.root / "out-table-serial"
-    shutil.move(out, moved)
-    return moved
+    return out
 
 
 # --- 読む回数の記録 -------------------------------------------------------------------------------
@@ -320,19 +323,23 @@ def test_the_table_mark_equals_the_sum_over_the_stored_units(bench: _Bench, seri
 
 
 def test_a_parallel_execution_writes_the_same_bytes_and_a_rerun_the_same_mark(
-    bench: _Bench, serial: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    bench = _bench(tmp_path, _PARALLEL_SPLIT)
     experiment = bench.table_experiment
-    out = bench.root / "out-table"
+    out, serial = bench.root / "out-table", bench.root / "out-table-serial"
+    bench.run(experiment, out, "--variant-mode", "serial")
+    shutil.move(out, serial)
     # 並列: 子から親へ渡した値だけから数え、全ファイルのバイト列が順番と同じ。
-    monkeypatch.setattr(composition, "search_variant_work", covered_variant_work)
+    monkeypatch.setattr(composition, "search_stage_work", covered_stage_work)
     shown = bench.run(experiment, out, "--variant-mode", "parallel")
-    assert "2 つの子プロセスで並列に走らせる" in shown
+    assert "2 つの子プロセスで並列に実行する" in shown
     assert _tree(out) == _tree(serial)
     # 同じ版の再実行: 全部の単位を再利用し、保存した結果と記録票から取った件数が同じ。
     bench.run(experiment, out, "--variant-mode", "serial")
     assert all(record.run_reused for record in _unit_records(out, experiment))
     mark = _outcome(serial, experiment)["spread_table"]
+    assert mark["fill_count"] > 0
     assert _outcome(out, experiment)["spread_table"] == mark
 
 
@@ -444,7 +451,7 @@ def test_a_reproduction_and_a_rerun_keep_no_manifest_of_an_earlier_run(
     def alternating(fold_index: int, *rest: Any) -> FoldSelection:
         return replace(select(fold_index, *rest), selected_trial_index=fold_index % 2)
 
-    for module in (run_experiment, search):  # 選ぶ側と、選定記録を作り直して確かめる側
+    for module in (search_stages, search):  # 選ぶ側と、選定記録を作り直して確かめる側
         monkeypatch.setattr(module, "select_trial", alternating)
     experiment = bench.table_experiment
     out = bench.root / "out-two-segments"

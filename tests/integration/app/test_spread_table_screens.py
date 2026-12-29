@@ -122,7 +122,7 @@ def test_the_review_screen_shows_the_note_only_for_a_table_row() -> None:
     notes = [line for line in lines_of(entry) if line.startswith("注記（")]
     assert notes == [
         "注記（standard）: 行 2（固定のスプレッド）は、時刻で変わる幅の表（仮定付き。表の版 "
-        f"{_REF.version_id}）で走ったので一律に合う（表で幅を付けた約定 5 件。"
+        f"{_REF.version_id}）で実行したので一律に合う（表で幅を付けた約定 5 件。"
         "2-1・2-2 の測った値は数値の記録に残る）"
     ]
     assert not [line for line in lines_of(base) if line.startswith("注記（standard）")]

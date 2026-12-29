@@ -118,9 +118,9 @@ def test_structural_errors_stop_the_read(old: str, new: str) -> None:
 
 def test_the_path_must_match_the_contents() -> None:
     text = candidate_fix_text(_record())
-    with pytest.raises(ConfigError, match="置き場のパス"):
+    with pytest.raises(ConfigError, match="保存先のパス"):
         load_candidate_fix(candidate_fix_relative_path(_EXPERIMENT, 3, 1), text=text)
-    with pytest.raises(ConfigError, match="置き場"):
+    with pytest.raises(ConfigError, match="保存先"):
         load_candidate_fix("research/fixations/x_2.yaml", text=text)
     assert parse_candidate_fix_path("research/candidate_fixes/abc/1/1.yaml") is None
     assert parse_candidate_fix_path(f"research/candidate_fixes/{'1' * 64}/0/1.yaml") is None

@@ -31,5 +31,5 @@
   "runs/3b6e51151d9590aaee02fd8bfaa9141d860d8f9340c0c333f79881563a3e7616/result.json": "fa5d6d2271bc06b840ff7ffbccf416da0767a2b7747afac112fb7e9ebd151d0b",
   "runs/experiments/strategy_a_mt5_synthetic/v1/experiment_manifest.json": "bbcc9a0c8072b81f698687eb762e878cd85578495a1acaf4e08c84bfc8958a2d",
   "runs/experiments/strategy_a_mt5_synthetic/v1/experiment_outcome.json": "ed25afe63e628c015a942f510ff2eb8f440d0b57a1c306f29dc9fe2bb014fd31",
-  "runs/experiments/strategy_a_mt5_synthetic/v1/report.md": "979f2979dbe06395d30c8fc697c18ec69ad3a86b73cf0ee47bf384a8fe73ac7a"
+  "runs/experiments/strategy_a_mt5_synthetic/v1/report.md": "50c50ef313f1446bb8248496c5ed46b9d954f3a53e57eede523ef9c40b715035"
 }

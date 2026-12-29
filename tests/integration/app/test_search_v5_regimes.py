@@ -14,17 +14,19 @@ T02 の人工データを受け入れた作業場に候補の組の snapshot を
 - 日足の読み出しは封印・隔離の partition を読まない（読もうとすると足を読む前に止まる。RP5-15）。
 - 日足の読み出しも「いまの組」の足を使う（D67 第3.1節の 4）。
 - 局面の成果物を壊しても・局面が出せなくても、判定の値は変わらない（RP5-16）。
+- 組の結果に局面のダイジェストが無ければ、結末記録を書く前に止まる（D24 §5.2）。
 
 人工データだけを使う（実価格・成績の値は確かめない。件数・識別子・構造だけを見る）。
 """
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import shutil
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Final
+from typing import Any, Final
 
 import pytest
 
@@ -41,6 +43,7 @@ from odyssey_fx.evaluation.adapters.fs_store import (
 )
 from odyssey_fx.evaluation.adapters.search_report import build_search_report
 from odyssey_fx.evaluation.application.ports import DailyBarsUnavailable
+from odyssey_fx.evaluation.application.search_execution import ExecutedPath, SearchExecution
 from odyssey_fx.evaluation.domain.metrics import METRIC_SET_VERSIONS
 from odyssey_fx.evaluation.domain.regimes import RegimeLabel, RegimeReportStatus
 from odyssey_fx.evaluation.domain.variant import VARIANTS, Paired, Variant
@@ -290,6 +293,24 @@ def test_rp5_16_unavailable_regimes_do_not_change_the_judgement(
     report = read_regime_report(directory, Variant.STANDARD)
     assert report is not None and report.status is RegimeReportStatus.UNAVAILABLE
     assert "試験のために読めなくした" in (report.reason or "")
+
+
+def test_a_variant_without_its_regime_digest_stops_before_the_outcome(
+    setup: _Setup, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """経路の段が局面のダイジェストを返さなければ、局面の欠けた結末記録を書かずに止まる。"""
+    whole = SearchExecution.run_path
+
+    def without_regimes(self: SearchExecution, *args: Any) -> ExecutedPath:
+        return dataclasses.replace(whole(self, *args), regimes=None)
+
+    monkeypatch.setattr(SearchExecution, "run_path", without_regimes)
+    out = tmp_path / "out"
+    shutil.copytree(setup.out, out, symlinks=True)
+    code, output = _run(setup.workspace, setup.experiment, out)
+    assert code == 1, output
+    assert "the standard variant run carries no regime digest of its own" in output
+    assert read_experiment_outcome(out / "runs/experiments/v5_regimes/v1") is None
 
 
 def test_rp5_16_a_broken_regime_artifact_changes_only_the_regime_subsection(

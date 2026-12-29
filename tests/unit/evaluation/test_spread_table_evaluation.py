@@ -46,7 +46,7 @@ from odyssey_fx.evaluation.adapters.report import (
     spread_material_note,
 )
 from odyssey_fx.evaluation.adapters.search_report import _spread_table_basis_lines
-from odyssey_fx.evaluation.application import run_experiment
+from odyssey_fx.evaluation.application import run_experiment, unit_runs
 from odyssey_fx.evaluation.application.evaluate_run import EvaluateRun, EvaluationReport
 from odyssey_fx.evaluation.application.manifest import METRIC_SET_VERSION
 from odyssey_fx.evaluation.application.ports import ManifestReadFailure
@@ -174,7 +174,7 @@ def test_the_search_report_adds_the_basis_block_only_for_a_table_version(tmp_pat
         f"（表の版 `{_REF.version_id}`）で計算した。",
         "- 表で幅を付けた約定: 1 件（版の単位の run の合計。評価の記録）",
         f"- {spread_material_note({'tick': 288, 'column': 0, 'both': 0})}",
-        "- 固定の幅で走った版とは費用の前提が違うので、並べて比べない。",
+        "- 固定の幅で実行した版とは費用の前提が違うので、並べて比べない。",
     ]
     assert _spread_table_basis_lines(_unit_inputs(tmp_path / "fixed", fixed)) == []  # type: ignore[arg-type]
 
@@ -224,7 +224,7 @@ def test_the_outcome_mark_is_written_only_for_a_table_version() -> None:
         SpreadTableMark(version_id="short", fill_count=0)
 
 
-# --- 直接の試験（PR #524 の 1 巡目の小さい指摘）-----------------------------------------------
+# --- 直接のテスト（PR #524 の 1 巡目の小さい指摘）-----------------------------------------------
 
 
 def test_material_days_sums_the_cells_of_one_symbol() -> None:
@@ -294,7 +294,7 @@ def _carried_mark(
     results: Mapping[int, BacktestResult], configs: Mapping[int, RunConfig], units: Sequence[int]
 ) -> SpreadTableMark | None:
     """今の算法: 単位が終わるたびに持ち回った件数と表の版から作る（ファイルは読まない）。"""
-    uses = [run_experiment._spread_table_use(results[unit], configs[unit]) for unit in units]
+    uses = [unit_runs.spread_table_use(results[unit], configs[unit]) for unit in units]
     return run_experiment._search_spread_mark([use for use in uses if use is not None])
 
 
@@ -302,7 +302,7 @@ def test_the_search_mark_equals_the_mark_read_back_from_every_file() -> None:
     """結末記録の印は、版の終わりに全部のファイルを読み直して数えた印と同じ（D65 §3.2 の 6）。
 
     固定の幅の run・件数 0 の run・2 つの表の版の混在・同じ run を共有する単位を、乱数で混ぜた
-    500 通りで比べる（ファイルはすべて読める場合。読めない場合は下の試験）。
+    500 通りで比べる（ファイルはすべて読める場合。読めない場合は下のテスト）。
     """
     exit_at = DECISION + 2 * _FIFTEEN
     table, fixed = _run(_table(), take_profit_at=exit_at), _run(None, take_profit_at=exit_at)
@@ -336,7 +336,7 @@ def test_the_search_mark_equals_the_mark_read_back_from_every_file() -> None:
 
 def test_the_search_mark_counts_a_shared_run_once_per_unit() -> None:
     """同じ run を共有する 2 つの単位の件数は 2 度数える（手で数えた値）。"""
-    use = run_experiment._SpreadTableUse(fill_count=3, version_id=_REF.version_id)
+    use = unit_runs.SpreadTableUse(fill_count=3, version_id=_REF.version_id)
     mark = run_experiment._search_spread_mark([use, use])
     assert mark == SpreadTableMark(version_id=_REF.version_id, fill_count=6)
     assert run_experiment._search_spread_mark([]) is None

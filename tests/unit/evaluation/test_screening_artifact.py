@@ -1,4 +1,5 @@
-"""前さばきの成果物のファイル（D46 実装 PR 2。`evaluation.adapters.screening_artifact` のテスト）。
+"""事前スクリーニングの成果物のファイル（D46 実装 PR 2。`evaluation.adapters.screening_artifact`
+のテスト）。
 
 人工の相場と人工の合図だけを使う。値はすべて架空で、成績の値は確かめない（形・件数・書き方だけ）。
 
@@ -75,7 +76,7 @@ def test_an_unavailable_artifact_writes_only_its_reason() -> None:
     assert data["status"] == "UNAVAILABLE" and data["verdict"] is None
     assert data["unavailable_reason"] == "1 分足を読めない: x" and data["trials"] == []
     text = screening_markdown(artifact)
-    assert "## 前さばきを出せなかった" in text and "理由: 1 分足を読めない: x" in text
+    assert "## 事前スクリーニングを出せなかった" in text and "理由: 1 分足を読めない: x" in text
 
 
 def test_the_markdown_has_the_mockup_sections(card: ScreeningArtifact) -> None:

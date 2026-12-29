@@ -4,7 +4,7 @@
 ファイルのバイト列の SHA-256 を計算して持つ（集計の再現の記録に書く。`SnapshotId` には入れない）。
 null の項目は `None` のまま渡し、使う処理が `CountingRules.require` で止まる（既定値で埋めない）。
 
-全期間の集計の道具（`tools/survey/full_period_feasibility.py` の `load_counting_rules`）と基盤の
+全期間の集計のツール（`tools/survey/full_period_feasibility.py` の `load_counting_rules`）と基盤の
 実装が同じこの関数で同じファイルを読む（2026-10-17 の指示 3-C、D12 §11.13 の 15）。
 """
 
