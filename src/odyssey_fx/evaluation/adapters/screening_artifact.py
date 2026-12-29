@@ -277,7 +277,7 @@ def screening_markdown(artifact: ScreeningArtifact) -> str:
     result = artifact.result
     period = f"{_date(str(artifact.period.start))}〜{_date(str(artifact.period.end))}"
     lines = [
-        f"# 事前スクリーニング（判定に使わない）— {_MODE_NAMES[artifact.mode]}",
+        f"# 前さばき（判定に使わない）— {_MODE_NAMES[artifact.mode]}",
         "",
         "エントリーの合図（注文の要求まで進んだ取引機会）の後の値動きを、同じ時間帯・同じ変動の"
         "大きさの段・同じ向きのランダムな時刻の後の値動きと比べた。出口（ストップロス・利確・"

@@ -2861,8 +2861,7 @@ _INDEPENDENT_RUN_NOTE: Final = (
 
 
 def _screening_lines(inputs: _Inputs) -> list[str]:
-    """順9 の小見出し「事前スクリーニング（判定に使わない）」（D46 §9.1・§9.2、
-    決定 D46-P18・D46-N3〜N6）。
+    """順9 の小見出し「前さばき（判定に使わない）」（D46 §9.1・§9.2、決定 D46-P18・D46-N3〜N6）。
 
     結果がある版の標準の組だけに出す（無ければ何も書かない）。`screening.md` の表をそのまま写し、
     題を外して見出しの段だけを下げる。計算し直さない。
@@ -2870,7 +2869,7 @@ def _screening_lines(inputs: _Inputs) -> list[str]:
     stored = inputs.screening
     if stored is None:
         return []
-    lines = ["", "### 事前スクリーニング（判定に使わない）", ""]
+    lines = ["", "### 前さばき（判定に使わない）", ""]
     if isinstance(stored, str):
         return [*lines, f"事前スクリーニングの結果を表示できない（{stored}）"]
     lines.extend(
@@ -4104,14 +4103,14 @@ def _regime_lines(regimes: RegimeReport | str) -> list[str]:
     )
     lines.append("")
     if regimes.favored_regimes is None:
-        lines.append("- 得意な局面の検証: 宣言なし")
+        lines.append("- 得意な局面の確かめ: 宣言なし")
     elif regimes.favored is None:
-        lines.append("- 得意な局面の検証: 局面ごとの損益の表を出さないので確かめない")
+        lines.append("- 得意な局面の確かめ: 局面ごとの損益の表を出さないので確かめない")
     else:
         check = regimes.favored
         declared = "、".join(_REGIME_NAMES[label] for label in check.declared)
         lines.append(
-            f"- 得意な局面の検証（実験設定の `favored_regimes`。判定に使わない。決定 141）:"
+            f"- 得意な局面の確かめ（実験設定の `favored_regimes`。判定に使わない。決定 141）:"
             f" 宣言した局面 {declared}"
         )
         lines.append(
