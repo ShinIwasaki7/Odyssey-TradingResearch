@@ -7,6 +7,8 @@
 
 - ``training``・``validation``・``path``: 子が最初の単位（区間）を終えた後の境目。選定の区間の
   段では、期間 0 を受け持つ子だけで起こす。
+- ``writing training``・``writing path``: 同じ子が、最初のバックテストの成果物を書いている途中
+  （判断履歴の表は書いてあり、``manifest.json`` と ``result.json`` はまだ無い）。
 - ``launch training``・``launch confirmation``: その段の 2 つ目の子を起こす時。
 - ``selection``: 期間 1 の選定記録を書く前（期間 0 の分は書いてある）。
 - ``judgement``: 組の判定の材料を読む時。
@@ -38,7 +40,10 @@ import pytest
 from odyssey_fx.app import composition, parallel_search
 from odyssey_fx.app.cli.main import main
 from odyssey_fx.app.parallel_search import ChildJob, loads, run_jobs, start_child
-from odyssey_fx.evaluation.adapters.fs_store import FileSystemExperimentStore
+from odyssey_fx.evaluation.adapters.fs_store import (
+    FileSystemExperimentStore,
+    FileSystemResultWriter,
+)
 from odyssey_fx.evaluation.application import search_execution
 from odyssey_fx.evaluation.application.run_experiment import RunExperiment
 from odyssey_fx.evaluation.application.search_stages import PathPart, TrainingPart
@@ -144,23 +149,30 @@ def stage_work(payload: bytes, boundary: Callable[[], None]) -> object:
     given = loads(payload)
     part = given.part
     if isinstance(part, TrainingPart):
-        hit = fault.place == "training" and part.units[0].fold_index == 0
+        stage = "training" if part.units[0].fold_index == 0 else None
     else:
-        hit = fault.place == ("path" if isinstance(part, PathPart) else "validation")
+        stage = "path" if isinstance(part, PathPart) else "validation"
+    if stage is None or given.variant is not Variant(fault.variant):
+        return composition.search_stage_work(payload, boundary)
+
+    def strike(*_: object) -> None:
+        _act(fault.how, os.getppid())
+        # 合図は親から子へも届く。届く前（親だけの強制終了では、次の境目まで）に仕事を進めない。
+        time.sleep(ORPHANED_SECONDS if fault.how == "SIGKILL" else 30)
+
     calls = 0
 
     def watched() -> None:
         nonlocal calls
         calls += 1  # 1 回目は最初の単位の前、2 回目は最初の単位の後
-        if hit and given.variant is Variant(fault.variant) and calls == 2:
-            _act(fault.how, os.getppid())
-            if fault.how == "SIGKILL":
-                time.sleep(ORPHANED_SECONDS)
-            else:  # 合図は親から子へも届く。届く前に仕事を終えないように待つ。
-                time.sleep(30)
+        if fault.place == stage and calls == 2:
+            strike()
         boundary()
 
-    return composition.search_stage_work(payload, watched)
+    with pytest.MonkeyPatch.context() as patch:
+        if fault.place == f"writing {stage}":
+            patch.setattr(FileSystemResultWriter, "write", strike)
+        return composition.search_stage_work(payload, watched)
 
 
 if __name__ == "__main__":

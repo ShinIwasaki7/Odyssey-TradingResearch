@@ -102,6 +102,7 @@ from odyssey_fx.evaluation.domain.search import (
     TRIAL_LEDGER_SCHEMA_VERSION,
     ChangeKind,
     ComparisonBasis,
+    EvaluationStandardV5,
     LedgerResults,
     Lineage,
     LineageSource,
@@ -456,6 +457,13 @@ class RunExperiment:
         judged: dict[Variant, VariantOutcome] = {}
         for variant in VARIANTS:
             run = variant_run(stages.run(prepared, variant))
+            if isinstance(standard, EvaluationStandardV5) and run.regimes is None:
+                # 局面の無い結末記録を書かないように、ここで止める（合否には使わないので、通すと
+                # 記録が欠けたことに気づけない）。
+                raise KernelValueError(
+                    f"the {variant.value} variant run carries no regime digest of its own"
+                    " (D24 §5.2, D26 §3.8 の 4)"
+                )
             summary, evidence = self._judged_path(prepared, run)
             runs[variant] = run
             summaries[variant] = summary

@@ -9,7 +9,8 @@
 
 - 終了コード。結末記録が無く、試行台帳は始めの行だけ。選定記録の数が、止まった段のとおり。
 - 子が残らない。親だけが強制終了されたときは、子が次の境目で止まるまで、同じ版の再実行を断る。
-- 同じ版の再実行が、済んだ計算を使い回して、何も起きなかった実行と同じ計算の結果に着く。
+- 同じ版の再実行が、済んだ計算を使い回して、何も起きなかった実行と同じ計算の結果に着く。例外は、
+  バックテスト 1 本の成果物を書いている途中の中断で、書きかけのフォルダをどけるまで再実行を断る。
 
 人工データだけを使う（実価格・成績の値は確かめない。識別子・ダイジェスト・件数・構造だけを見る）。
 """
@@ -48,6 +49,10 @@ from tests.integration.app.test_search_parallel_variants import (
 )
 
 REPO: Final = Path(__file__).resolve().parents[3]
+#: 再実行も並列にする場面（段ごとに 1 つ。残りの場面の再実行は順番）。
+RERUN_IN_PARALLEL: Final = frozenset(
+    {("training", "candidate"), ("validation", "standard"), ("path", "candidate")}
+)
 #: 組ごとの、単位の結果・選定・経路の区間の結果。
 type _Computed = dict[
     Variant,
@@ -95,14 +100,20 @@ def _assert_interrupted(setup: _Workspace, out: Path, selected: tuple[int, int])
 
 
 def _assert_rerun_finishes(
-    setup: _Workspace, out: Path, undisturbed: _Computed, monkeypatch: pytest.MonkeyPatch
+    setup: _Workspace,
+    out: Path,
+    undisturbed: _Computed,
+    monkeypatch: pytest.MonkeyPatch,
+    mode: str = "serial",
 ) -> None:
     """同じ版の再実行は、済んだ計算を使い回し、何も起きなかった実行と同じ結果に着く。"""
     kept = {path.parent.name for path in out.glob("runs/*/result.json")}
+    before = _ledger_events(setup)
     monkeypatch.undo()
     search_faults.install(monkeypatch, None, nonce="cd")
-    code, output = _run(setup, out, "serial")
+    code, output = _run(setup, out, mode)
     assert code == 0, output
+    assert ("2 つの子プロセスで並列に走らせる" in output) is (mode == "parallel")
     assert _computed(setup, out) == undisturbed
     records = [
         record
@@ -113,7 +124,7 @@ def _assert_rerun_finishes(
         record.run_id.hex for record in records if record.run_id.hex in kept
     }
     assert _ledger_events(setup) == [
-        TrialLedgerEvent.STARTED,
+        *before,
         TrialLedgerEvent.STARTED,
         TrialLedgerEvent.FINISHED,
     ]
@@ -155,7 +166,8 @@ def test_a_failure_in_any_stage_leaves_an_interrupted_execution_that_a_rerun_fin
     with execution_lock(v5.directory(out)):  # 子は残っていない
         pass
     _assert_interrupted(v5, out, selected)
-    _assert_rerun_finishes(v5, out, undisturbed, monkeypatch)
+    mode = "parallel" if (place, variant) in RERUN_IN_PARALLEL else "serial"
+    _assert_rerun_finishes(v5, out, undisturbed, monkeypatch, mode)
 
 
 @pytest.mark.parametrize(
@@ -183,18 +195,7 @@ def test_an_interrupt_in_any_stage_ends_the_children_and_a_rerun_finishes(
     """人間の中断と、親だけの強制終了。子が残る間は、同じ版の再実行を断る（終了コード 10）。"""
     out = v5.root / f"out-{place}-{how}"
     v5.ledger.write_bytes(b"")
-    fault = json.dumps(dataclasses.asdict(search_faults.Fault(place, "standard", how)))
-    # 部品の名前は途中で組み立てずに書く（変更の範囲でテストを選ぶ仕組みがつなぐ。D52 第4.10.3節）。
-    parent = subprocess.run(
-        [sys.executable, "-m", "tests.fixtures.evaluation.search_faults", fault]
-        + _run_argv(v5, out, "parallel"),
-        cwd=REPO,
-        env={**os.environ, "PYTHONPATH": str(REPO)},
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        timeout=300,
-    )
-    assert parent.returncode == -signal.Signals[how]
+    _run_interrupted_parent(v5, out, place, how)
     if how == "SIGKILL" and place in ("training", "path"):  # 子は次の境目まで残る
         before = v5.ledger.read_bytes()
         code, output = _run(v5, out, "parallel")
@@ -203,6 +204,63 @@ def test_an_interrupt_in_any_stage_ends_the_children_and_a_rerun_finishes(
     _wait_unlocked(v5.directory(out))
     _assert_interrupted(v5, out, selected)
     _assert_rerun_finishes(v5, out, undisturbed, monkeypatch)
+
+
+@pytest.mark.parametrize(
+    ("stage", "selected", "refusal", "restarted"),
+    [
+        # 単位の成果物は、始めの行を書く前に確かめる（D09 第10.5節）。
+        ("training", (0, 0), 5, []),
+        # 経路の区間は、その区間へ着いた時に確かめる（D13 第4.7節）。始めの行が 1 つ増える。
+        ("path", (2, 0), 1, [TrialLedgerEvent.STARTED]),
+    ],
+)
+def test_an_interrupt_while_a_backtest_is_written_needs_the_leftover_moved_away(
+    v5: _Workspace,
+    undisturbed: _Computed,
+    monkeypatch: pytest.MonkeyPatch,
+    stage: str,
+    selected: tuple[int, int],
+    refusal: int,
+    restarted: list[TrialLedgerEvent],
+) -> None:
+    """書きかけの成果物が残り、再実行は、人がそのフォルダをどけるまで断る（D68 第4.1節の注記）。"""
+    out = v5.root / f"out-writing-{stage}"
+    v5.ledger.write_bytes(b"")
+    _run_interrupted_parent(v5, out, f"writing {stage}", "SIGINT")
+    _wait_unlocked(v5.directory(out))
+    _assert_interrupted(v5, out, selected)
+    leftover = [
+        path
+        for path in out.glob("runs/*")
+        if path.name != "experiments" and not (path / "manifest.json").exists()
+    ]
+    assert len(leftover) == 1 and any(leftover[0].iterdir())
+    for mode, nonce in (("serial", "bc"), ("parallel", "de")):
+        search_faults.install(monkeypatch, None, nonce=nonce)
+        before = _ledger_events(v5)
+        code, output = _run(v5, out, mode)
+        assert code == refusal, output
+        assert leftover[0].name in output and "cannot be reused" in output
+        assert _ledger_events(v5) == [*before, *restarted]
+    leftover[0].rename(v5.root / f"moved-{stage}")
+    _assert_rerun_finishes(v5, out, undisturbed, monkeypatch)
+
+
+def _run_interrupted_parent(setup: _Workspace, out: Path, place: str, how: str) -> None:
+    """別のプロセスで並列に実行し、`place` で親へ合図を届ける。親がその合図で終わるのを待つ。"""
+    fault = json.dumps(dataclasses.asdict(search_faults.Fault(place, "standard", how)))
+    # 部品の名前は途中で組み立てずに書く（変更の範囲でテストを選ぶ仕組みがつなぐ。D52 第4.10.3節）。
+    parent = subprocess.run(
+        [sys.executable, "-m", "tests.fixtures.evaluation.search_faults", fault]
+        + _run_argv(setup, out, "parallel"),
+        cwd=REPO,
+        env={**os.environ, "PYTHONPATH": str(REPO)},
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        timeout=300,
+    )
+    assert parent.returncode == -signal.Signals[how]
 
 
 def _wait_unlocked(directory: Path) -> None:
