@@ -47,6 +47,7 @@ from tools.viewer.diagnostics_data import (
     REASON_FILE_MISSING,
     REASON_MISMATCH,
     REASON_NO_DIGEST,
+    CostPremise,
     DiagnosticsCache,
     DiagnosticsState,
     DiagnosticsSummary,
@@ -57,6 +58,7 @@ from tools.viewer.diagnostics_data import (
     VariantDiagnostics,
     VersionDiagnostics,
     cache_path,
+    cost_premise,
     read_version_diagnostics,
 )
 
@@ -624,6 +626,7 @@ def test_a_long_rebuild_writes_the_cache_on_the_way_and_keeps_old_entries(
 
 #: 画面の道具が評価の側から import してよい名前（読み口・型・照合・定数だけ）。
 _ALLOWED = {
+    "SpreadTableMark",
     "KernelValueError",
     "ContentDigest",
     "read_trade_diagnostics",
@@ -659,3 +662,50 @@ def test_the_viewer_calls_only_the_reader_and_types_of_the_evaluation() -> None:
     assert imported <= _ALLOWED, imported - _ALLOWED
     for name in imported:
         assert not name.startswith(("write", "build", "available_", "unavailable_")), name
+
+
+# --- 費用の前提（D48 第9.6節の見分け方の表）-----------------------------------------------------
+
+_TABLE_ID = "ab" * 32
+_MARK = {"version_id": _TABLE_ID, "fill_count": 0}
+_CONFIG = {"spread_table": {"version_id": _TABLE_ID, "research_part_digest": "cd" * 32}}
+_MIXED = (
+    "## 7. 比較の前提\n\n- 表を使った run 3 本と、固定の幅の run 2 本が混ざっている"
+    "（同じ版の中で費用の前提が違う）。\n\n## 8. 試行台帳\n"
+)
+
+
+@pytest.mark.parametrize(
+    ("outcome", "experiment", "report", "expected"),
+    [
+        ({}, {}, "", CostPremise.FIXED),  # 古い記録（欄も設定も無い）
+        (None, {}, "", CostPremise.FIXED),
+        ({"spread_table": _MARK}, _CONFIG, "", CostPremise.TIME_TABLE),
+        ({"spread_table": _MARK}, _CONFIG, _MIXED, CostPremise.MIXED),
+        ({}, _CONFIG, "", CostPremise.UNKNOWN),  # 設定だけ
+        ({"spread_table": _MARK}, {}, "", CostPremise.UNKNOWN),  # 記録だけ
+        ({}, {}, _MIXED, CostPremise.UNKNOWN),  # 固定の幅なのに混ざっていると書いてある
+        ({}, _CONFIG, _MIXED, CostPremise.UNKNOWN),
+        ({"spread_table": dict(_MARK, version_id="ef" * 32)}, _CONFIG, "", CostPremise.UNKNOWN),
+        ({"spread_table": None}, {}, "", CostPremise.UNKNOWN),
+        ({"spread_table": "x"}, _CONFIG, "", CostPremise.UNKNOWN),
+        ({"spread_table": dict(_MARK, extra=1)}, _CONFIG, "", CostPremise.UNKNOWN),
+        ({"spread_table": {"version_id": _TABLE_ID}}, _CONFIG, "", CostPremise.UNKNOWN),
+        ({"spread_table": dict(_MARK, version_id="ab")}, _CONFIG, "", CostPremise.UNKNOWN),
+        ({"spread_table": dict(_MARK, version_id=1)}, _CONFIG, "", CostPremise.UNKNOWN),
+        ({"spread_table": dict(_MARK, fill_count=-1)}, _CONFIG, "", CostPremise.UNKNOWN),
+        ({"spread_table": dict(_MARK, fill_count=True)}, _CONFIG, "", CostPremise.UNKNOWN),
+        ({"spread_table": _MARK}, {"spread_table": None}, "", CostPremise.UNKNOWN),
+        ({"spread_table": _MARK}, {"spread_table": {}}, "", CostPremise.UNKNOWN),
+    ],
+)
+def test_the_cost_premise_follows_the_table(
+    outcome: Any, experiment: Any, report: str, expected: CostPremise
+) -> None:
+    assert cost_premise(outcome, experiment, report) is expected
+
+
+def test_the_mixed_line_counts_only_in_the_basis_section() -> None:
+    elsewhere = _MIXED.replace("## 7. 比較の前提", "## 1. 判定")
+    outcome = {"spread_table": _MARK}
+    assert cost_premise(outcome, _CONFIG, elsewhere) is CostPremise.TIME_TABLE

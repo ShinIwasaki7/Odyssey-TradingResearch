@@ -61,7 +61,9 @@ def test_command_args_replace_placeholders() -> None:
 @pytest.mark.parametrize(
     ("changes", "message"),
     [
-        ({"schema_version": 3}, "schema_version"),
+        ({"schema_version": 4}, "schema_version は"),
+        ({"schema_version": 3}, "版 3 の項目"),  # 版 3 は baseline（null でもよい）が要る
+        ({"schema_version": 3, "baseline": None}, "版 3 の inputs"),  # 幅の表が要る
         ({"schema_version": True}, "schema_version"),
         ({"schema_version": 2}, "版 2 の項目"),  # 版 2 は baseline が要る
         ({"job_id": "other"}, "起動の目印"),

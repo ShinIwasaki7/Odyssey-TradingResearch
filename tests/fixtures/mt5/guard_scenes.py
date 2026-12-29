@@ -54,6 +54,7 @@ __all__ = [
     "build_history_resets",
     "build_pullback",
     "build_search",
+    "first_search_hour",
     "fixed_fingerprints",
     "run_command",
     "tree_difference",
@@ -214,6 +215,11 @@ _SEARCH_DAYS: Final = 3
 #: 無記録の分（評価範囲の始まりからの 1 時間足の番号と分）。−12 = 範囲の始まりより前から効く、
 #: 14 の 2 分 = 1 日目の建玉がある間の再開、39 = 2 日目の建玉がある間に 1 本まるごと無くなる。
 _SEARCH_HOLES: Final = ((-12, 0, 60), (14, 34, 36), (39, 0, 60))
+
+
+def first_search_hour(hour: int) -> UtcTime:
+    """探索の評価範囲の始まりから数えた 1 時間足 `hour` の始まり。"""
+    return _SEARCH_STARTS[_SEARCH_FIRST + hour]
 
 
 def _search_path() -> pp.PricePath:

@@ -34,6 +34,8 @@ from tests.fixtures.mt5.conversion_workspace import (
     build_conversion_workspace,
     experiment_text,
 )
+from tests.fixtures.synthetic.bar_reads import no_bar_reads
+from tests.fixtures.synthetic.damaged_bars import damaging
 
 
 @pytest.fixture(scope="module")
@@ -185,6 +187,28 @@ def test_ct9_each_pairing_item_is_checked_and_named(workspace: ConversionWorkspa
             require_conversion_pairing(execution, manifest, **kwargs)
     with pytest.raises(ConversionSnapshotMismatch, match="calendar"):
         require_conversion_pairing(execution, conversion, **{**kwargs, "calendar_version": 7})
+
+
+# --- 足のファイルが壊れているとき（D67 第3.1節の 3）------------------------------------
+
+
+def test_a_damaged_conversion_file_stops_before_anything_is_written(
+    workspace: ConversionWorkspace, tmp_path: Path
+) -> None:
+    eurusd, usdjpy, _ = _ids(workspace)
+    text = experiment_text(
+        name="eurusd_damaged_conversion",
+        snapshot=eurusd,
+        conversion_line=f'conversion_snapshot: "{usdjpy}"\n',
+    )
+    path = workspace.snapshots_root / usdjpy / "USDJPY_1m_bid/RESEARCH_HISTORY/bars.parquet"
+    with damaging() as damage, no_bar_reads():
+        damage(path, "a row is missing")
+        code, output = _run(workspace, "eurusd_damaged_conversion", text, tmp_path / "out")
+    assert code == 1, output
+    assert f"失敗: the bar file {path} cannot be used" in output
+    assert _no_runs(tmp_path / "out")
+    assert not (tmp_path / "out/runs/experiments").exists()
 
 
 # --- CT-26・CT-17: 研究期間の run --------------------------------------------------

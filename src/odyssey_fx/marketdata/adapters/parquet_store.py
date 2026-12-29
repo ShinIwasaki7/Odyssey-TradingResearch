@@ -18,11 +18,12 @@ ADR-0025）。
 from __future__ import annotations
 
 import json
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from decimal import Decimal
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import Any, Final
 
 import polars as pl
 
@@ -33,7 +34,10 @@ from odyssey_fx.common.time import Interval, UtcTime
 from odyssey_fx.common.timeframe import TimeframeRef
 from odyssey_fx.marketdata.application.partition_digest import (
     PARTITION_COLUMNS,
+    UNIT_SEPARATOR,
     columns_for,
+    columns_named,
+    content_of_rows,
     negative_spread_text,
     partition_digest_hex,
     partition_row,
@@ -64,6 +68,7 @@ from odyssey_fx.marketdata.domain.classification import (
 from odyssey_fx.marketdata.domain.errors import (
     HoldoutAccessViolation,
     MarketDataValueError,
+    PartitionFileDamaged,
     SnapshotAlreadyExists,
     SnapshotNotApproved,
 )
@@ -611,6 +616,188 @@ def manifest_from_bytes(data: bytes, label: str) -> SnapshotManifest:
     return manifest
 
 
+#: partition の表を 1 度に読む行の数。全部の行を一度に文字列の列へ写すと、足そのものの 2 倍を超える
+#: メモリが要る（D67 第2.2節）。
+_READ_ROWS: Final = 20_000
+
+
+def _frames(path: Path) -> Iterator[pl.DataFrame]:
+    """partition の表を、行の順に `_READ_ROWS` 行ずつ読む（行が無ければ、列だけの表を 1 つ）。"""
+    table = pl.scan_parquet(path)
+    height = int(table.select(pl.len()).collect().item())
+    for start in range(0, max(height, 1), _READ_ROWS):
+        yield table.slice(start, _READ_ROWS).collect()
+
+
+def _joined_rows(path: Path) -> Iterator[list[str]]:
+    """partition の表の行を、列をつないだ文字列にして、行の順に少しずつ返す（足は作らない）。"""
+    for frame in _frames(path):
+        columns = columns_named(frame.columns)
+        if columns is None:
+            raise MarketDataValueError(f"the columns are {frame.columns}")
+        rows = frame.select(pl.concat_str(columns, separator=UNIT_SEPARATOR)).to_series()
+        if rows.null_count():
+            # 値の無い升が 1 つでもある行は、つないだ結果も「値が無い」になる。
+            raise MarketDataValueError(f"{rows.null_count()} row(s) have an empty cell")
+        yield rows.to_list()
+
+
+#: 足のファイルが壊れているときに、表を読む道具と、足に直す検査が出す例外。`PanicException` は
+#: 表を読む道具の内部の停止で、`Exception` の仲間ではない。
+_DAMAGE: Final = (
+    pl.exceptions.PolarsError,
+    pl.exceptions.PanicException,
+    OSError,
+    ValueError,
+    TypeError,
+    KeyError,
+    ArithmeticError,
+)
+
+
+@contextmanager
+def _reporting_damage(path: Path) -> Iterator[None]:
+    """足のファイルの失敗を、どのファイルが・なぜ使えないかを書いた例外 1 つにまとめる。"""
+    try:
+        yield
+    except _DAMAGE as exc:
+        raise PartitionFileDamaged(
+            f"the bar file {path} cannot be used: {type(exc).__name__}: {exc} (D03 §3.7.1)"
+        ) from exc
+
+
+def _read_bars(path: Path, series: SeriesId) -> tuple[Bar, ...]:
+    """partition の表を少しずつ読み、足に直して、開始時刻の昇順で返す。"""
+    # 同じ文字列から作る値は 1 度だけ解釈して使い回す（時刻は 1 度に読む行の中、ほかは partition
+    # の中）。足の終了時刻は次の足の開始時刻と、公開時刻は足の終了時刻と同じ文字列であることが
+    # 多く、価格・出来高・出所も繰り返し現れる。どれも不変の値なので、同じ文字列から作り直した
+    # ものと区別できない。解釈と足の構築時の検査（D03 §3.3）は従来どおり行い、最初に失敗する
+    # 行・列も変わらない（失敗した解釈は覚えないため）。
+    times: dict[str, UtcTime] = {}
+    prices: dict[str, Price] = {}
+    volumes: dict[str, Decimal] = {}
+    provenances: dict[tuple[str, str], Provenance] = {}
+
+    def utc(text: str) -> UtcTime:
+        value = times.get(text)
+        if value is None:
+            value = times[text] = UtcTime.parse(text)
+        return value
+
+    def price(text: str) -> Price:
+        value = prices.get(text)
+        if value is None:
+            value = prices[text] = Price(decimal_from_str(text))
+        return value
+
+    def volume_of(text: str) -> Decimal:
+        value = volumes.get(text)
+        if value is None:
+            value = volumes[text] = decimal_from_str(text)
+        return value
+
+    def provenance(kind: str, ref: str) -> Provenance:
+        value = provenances.get((kind, ref))
+        if value is None:
+            value = provenances[(kind, ref)] = Provenance(kind=ProvenanceKind(kind), source_ref=ref)
+        return value
+
+    columns: dict[str, list[Any]] = {}
+
+    def column(name: str) -> Sequence[Any]:
+        return columns[name] if name in columns else _MissingColumn(name)
+
+    bars: list[Bar] = []
+    for frame in _frames(path):
+        times.clear()
+        has_coverage = "expected_minutes" in frame.columns
+        has_minute = "api_time" in frame.columns
+        if has_minute and "negative_spread" not in frame.columns:
+            # D03 §15.6 の 3 v1.25: 1 分足の partition は印の列を持つ。無い partition は v1.25 より
+            # 前の形で、ダイジェストも今の算法と合わない（作り直す）。
+            raise MarketDataValueError(
+                f"{path} has no negative_spread column; 1m partitions carry it since"
+                " D03 v1.25 (D03 §15.6 の 3)"
+            )
+        # 行ごとの辞書（`iter_rows(named=True)`）を作らず、列を1度だけ Python の列へ写して行の
+        # 位置で引く。値の型は行ごとの辞書と同じで、行ごとの解釈・検査の順序と、最初に失敗する
+        # 行・列も従来と同じである（無い列は、行ごとの辞書と同じく最初に引いた所で `KeyError`）。
+        columns = {name: frame.get_column(name).to_list() for name in frame.columns}
+
+        volume_column = column("volume")
+        bar_start_column = column("bar_start")
+        bar_end_column = column("bar_end")
+        open_column = column("open")
+        high_column = column("high")
+        low_column = column("low")
+        close_column = column("close")
+        available_column = column("available_at")
+        kind_column = column("provenance_kind")
+        ref_column = column("provenance_ref")
+        if has_coverage:
+            expected_column = column("expected_minutes")
+            recorded_column = column("recorded_minutes")
+            first_column = column("first_observed_at")
+            last_column = column("last_observed_at")
+            coverage_row_column = column("time_rule_row")
+        if has_minute:
+            api_time_column = column("api_time")
+            minute_row_column = column("time_rule_row")
+            spread_column = column("spread")
+            negative_column = column("negative_spread")
+        for row in range(frame.height):
+            volume = volume_of(str(volume_column[row]))
+            coverage = (
+                BarCoverage(
+                    expected_minutes=int(expected_column[row]),
+                    recorded_minutes=int(recorded_column[row]),
+                    first_observed_at=utc(str(first_column[row])),
+                    last_observed_at=utc(str(last_column[row])),
+                    time_rule_row=int(coverage_row_column[row]),
+                )
+                if has_coverage
+                else None
+            )
+            minute = (
+                MinuteSource(
+                    api_time=int(api_time_column[row]),
+                    time_rule_row=int(minute_row_column[row]),
+                    spread=int(spread_column[row]),
+                )
+                if has_minute
+                else None
+            )
+            if minute is not None and str(negative_column[row]) != negative_spread_text(
+                minute.negative_spread
+            ):
+                # 印は spread から導くので、ダイジェストの照合だけでは印の書き換えを検出できない
+                # （ダイジェストは足から再計算した印で取る）。読み込みで突き合わせる。
+                raise MarketDataValueError(
+                    f"{path}: negative_spread {negative_column[row]!r} does not match"
+                    f" spread {minute.spread} at {bar_start_column[row]} (D03 §15.6 の 3)"
+                )
+            bars.append(
+                Bar(
+                    series=series,
+                    interval=Interval(
+                        start=utc(str(bar_start_column[row])),
+                        end=utc(str(bar_end_column[row])),
+                    ),
+                    open=price(str(open_column[row])),
+                    high=price(str(high_column[row])),
+                    low=price(str(low_column[row])),
+                    close=price(str(close_column[row])),
+                    volume=volume,
+                    available_at=utc(str(available_column[row])),
+                    provenance=provenance(str(kind_column[row]), str(ref_column[row])),
+                    coverage=coverage,
+                    minute=minute,
+                )
+            )
+    # DataFrame はここで捨てる（D01 §2.2 規則1）。
+    return tuple(sorted(bars, key=lambda bar: bar.bar_start.value))
+
+
 @dataclass(frozen=True, slots=True)
 class ParquetSnapshotStore:
     """partition の Parquet と manifest を扱う（D03 §8）。
@@ -752,6 +939,16 @@ class ParquetSnapshotStore:
         （`LEGACY_HOLDOUT`・`QUARANTINED_UNASSIGNED`）は、manifest の記録の期間を見て、どの許可でも
         読まない（ADR-0038 第8項の 1、D09 §9.10.13 の 2。分類・承認の検算の読み取りも含む）。
         """
+        path = self._readable_file(snapshot_dir, partition_id, read_permit)
+        return _read_bars(path, partition_id.series)
+
+    def _readable_file(
+        self,
+        snapshot_dir: str,
+        partition_id: PartitionId,
+        read_permit: QualityReadPermit | FinalReadGrant | None = None,
+    ) -> Path:
+        """読んでよいことを確かめてから、partition のファイルのパスを返す（ファイルは開かない）。"""
         if partition_id.access_class in LEGACY_FROZEN_CLASSES:
             try:
                 manifest = self.read_manifest(snapshot_dir)
@@ -762,137 +959,35 @@ class ParquetSnapshotStore:
                 ) from exc
             require_not_frozen_legacy(manifest, partition_id)
         require_partition_read_allowed(partition_id, read_permit, snapshot_dir)
-        path = self._snapshot_path(snapshot_dir) / partition_id.directory / _PARTITION_FILE
+        path = self.partition_file(snapshot_dir, partition_id)
         if not path.is_file():
             raise FileNotFoundError(f"partition file not found: {path}")
-        frame = pl.read_parquet(path)
-        series = partition_id.series
-        # 同じ文字列から作る値は、partition の中で1度だけ解釈して使い回す。足の終了時刻は
-        # 次の足の開始時刻と、公開時刻は足の終了時刻と同じ文字列であることが多く、価格・
-        # 出来高・出所も繰り返し現れる。どれも不変の値なので、同じ文字列から作り直したものと
-        # 区別できない。解釈と足の構築時の検査（D03 §3.3）は従来どおり行い、最初に失敗する
-        # 行・列も変わらない（失敗した解釈は覚えないため）。
-        times: dict[str, UtcTime] = {}
-        prices: dict[str, Price] = {}
-        volumes: dict[str, Decimal] = {}
-        provenances: dict[tuple[str, str], Provenance] = {}
+        return path
 
-        def utc(text: str) -> UtcTime:
-            value = times.get(text)
-            if value is None:
-                value = times[text] = UtcTime.parse(text)
-            return value
+    def require_recorded_file(self, snapshot_dir: str, record: PartitionRecord) -> None:
+        """partition のファイルの中身が manifest の記録どおりであることを、足に直さずに確かめる。
 
-        def price(text: str) -> Price:
-            value = prices.get(text)
-            if value is None:
-                value = prices[text] = Price(decimal_from_str(text))
-            return value
-
-        def volume_of(text: str) -> Decimal:
-            value = volumes.get(text)
-            if value is None:
-                value = volumes[text] = decimal_from_str(text)
-            return value
-
-        def provenance(kind: str, ref: str) -> Provenance:
-            value = provenances.get((kind, ref))
-            if value is None:
-                value = provenances[(kind, ref)] = Provenance(
-                    kind=ProvenanceKind(kind), source_ref=ref
-                )
-            return value
-
-        has_coverage = "expected_minutes" in frame.columns
-        has_minute = "api_time" in frame.columns
-        if has_minute and "negative_spread" not in frame.columns:
-            # D03 §15.6 の 3 v1.25: 1 分足の partition は印の列を持つ。無い partition は v1.25 より
-            # 前の形で、ダイジェストも今の算法と合わない（作り直す）。
-            raise MarketDataValueError(
-                f"{path} has no negative_spread column; 1m partitions carry it since"
-                " D03 v1.25 (D03 §15.6 の 3)"
-            )
-        bars: list[Bar] = []
-        # 行ごとの辞書（`iter_rows(named=True)`）を作らず、列を1度だけ Python の列へ写して行の
-        # 位置で引く。値の型は行ごとの辞書と同じで、行ごとの解釈・検査の順序と、最初に失敗する
-        # 行・列も従来と同じである（無い列は、行ごとの辞書と同じく最初に引いた所で `KeyError`）。
-        columns = {name: frame.get_column(name).to_list() for name in frame.columns}
-
-        def column(name: str) -> Sequence[Any]:
-            return columns[name] if name in columns else _MissingColumn(name)
-
-        volume_column = column("volume")
-        bar_start_column = column("bar_start")
-        bar_end_column = column("bar_end")
-        open_column = column("open")
-        high_column = column("high")
-        low_column = column("low")
-        close_column = column("close")
-        available_column = column("available_at")
-        kind_column = column("provenance_kind")
-        ref_column = column("provenance_ref")
-        if has_coverage:
-            expected_column = column("expected_minutes")
-            recorded_column = column("recorded_minutes")
-            first_column = column("first_observed_at")
-            last_column = column("last_observed_at")
-            coverage_row_column = column("time_rule_row")
-        if has_minute:
-            api_time_column = column("api_time")
-            minute_row_column = column("time_rule_row")
-            spread_column = column("spread")
-            negative_column = column("negative_spread")
-        for row in range(frame.height):
-            volume = volume_of(str(volume_column[row]))
-            coverage = (
-                BarCoverage(
-                    expected_minutes=int(expected_column[row]),
-                    recorded_minutes=int(recorded_column[row]),
-                    first_observed_at=utc(str(first_column[row])),
-                    last_observed_at=utc(str(last_column[row])),
-                    time_rule_row=int(coverage_row_column[row]),
-                )
-                if has_coverage
-                else None
-            )
-            minute = (
-                MinuteSource(
-                    api_time=int(api_time_column[row]),
-                    time_rule_row=int(minute_row_column[row]),
-                    spread=int(spread_column[row]),
-                )
-                if has_minute
-                else None
-            )
-            if minute is not None and str(negative_column[row]) != negative_spread_text(
-                minute.negative_spread
-            ):
-                # 印は spread から導くので、ダイジェストの照合だけでは印の書き換えを検出できない
-                # （ダイジェストは足から再計算した印で取る）。読み込みで突き合わせる。
+        保存された列の文字列のまま、本数と内容ダイジェストを計算して比べる（D03 §3.7.1、D67
+        第3.1節の 3）。読み取りの許可の確かめは `read_partition` と同じ（ファイルを開く前）。
+        使えないファイルは `PartitionFileDamaged`、無いファイルは `FileNotFoundError`。
+        """
+        path = self._readable_file(snapshot_dir, record.partition_id)
+        with _reporting_damage(path):
+            count, digest_hex = content_of_rows(_joined_rows(path))
+            if (count, digest_hex) != (record.bar_count, record.digest.hex):
                 raise MarketDataValueError(
-                    f"{path}: negative_spread {negative_column[row]!r} does not match"
-                    f" spread {minute.spread} at {bar_start_column[row]} (D03 §15.6 の 3)"
+                    f"it holds {count} bar(s) hashing to {digest_hex} but the manifest records"
+                    f" {record.bar_count} hashing to {record.digest.hex}"
                 )
-            bars.append(
-                Bar(
-                    series=series,
-                    interval=Interval(
-                        start=utc(str(bar_start_column[row])),
-                        end=utc(str(bar_end_column[row])),
-                    ),
-                    open=price(str(open_column[row])),
-                    high=price(str(high_column[row])),
-                    low=price(str(low_column[row])),
-                    close=price(str(close_column[row])),
-                    volume=volume,
-                    available_at=utc(str(available_column[row])),
-                    provenance=provenance(str(kind_column[row]), str(ref_column[row])),
-                    coverage=coverage,
-                    minute=minute,
-                )
-            )
-        # DataFrame はここで捨てる（D01 §2.2 規則1）。
-        return tuple(sorted(bars, key=lambda bar: bar.bar_start.value))
+
+    def bars_on_demand(
+        self, snapshot_dir: str, partitions: Iterable[PartitionId]
+    ) -> Mapping[PartitionId, tuple[Bar, ...]]:
+        """partition の足の対応表。引くたびにファイルから読み、覚えない（D67 第3.1節の 2）。
+
+        使えないファイルを引くと `PartitionFileDamaged`、無いファイルを引くと `FileNotFoundError`。
+        """
+        return _BarsOnDemand(self, snapshot_dir, tuple(partitions))
 
     def read_partition_times(
         self, snapshot_dir: str, partition_id: PartitionId, columns: Sequence[str]
@@ -910,19 +1005,7 @@ class ParquetSnapshotStore:
                 f"read_partition_times reads only the time columns {sorted(TIME_COLUMNS)};"
                 f" got {list(columns)} (D18 §4.2)"
             )
-        if partition_id.access_class in LEGACY_FROZEN_CLASSES:
-            try:
-                manifest = self.read_manifest(snapshot_dir)
-            except Exception as exc:  # noqa: BLE001 - 期間を確かめられなければ読まない
-                raise HoldoutAccessViolation(
-                    f"the period of {partition_id} cannot be confirmed from the manifest"
-                    f" ({type(exc).__name__}); it is not read (ADR-0038 第8項の 1)"
-                ) from exc
-            require_not_frozen_legacy(manifest, partition_id)
-        require_partition_read_allowed(partition_id, None, snapshot_dir)
-        path = self.partition_file(snapshot_dir, partition_id)
-        if not path.is_file():
-            raise FileNotFoundError(f"partition file not found: {path}")
+        path = self._readable_file(snapshot_dir, partition_id)
         frame = pl.read_parquet(path, columns=list(columns))
         cache: dict[str, UtcTime] = {}
 
@@ -1105,3 +1188,32 @@ class ParquetSnapshotStore:
             if line.strip():
                 entries.append({key: str(value) for key, value in json.loads(line).items()})
         return tuple(entries)
+
+
+class _BarsOnDemand(Mapping[PartitionId, tuple[Bar, ...]]):
+    """`ParquetSnapshotStore.bars_on_demand` が返す対応表。
+
+    dataclass にしない。対応表でもレコードでもある型は、記録の書き方が 1 つに決まらない。
+    """
+
+    __slots__ = ("_partitions", "_snapshot_dir", "_store")
+
+    def __init__(
+        self, store: ParquetSnapshotStore, snapshot_dir: str, partitions: tuple[PartitionId, ...]
+    ) -> None:
+        self._store = store
+        self._snapshot_dir = snapshot_dir
+        self._partitions = partitions
+
+    def __getitem__(self, partition_id: PartitionId) -> tuple[Bar, ...]:
+        if partition_id not in self._partitions:
+            raise KeyError(partition_id)
+        path = self._store._readable_file(self._snapshot_dir, partition_id)
+        with _reporting_damage(path):
+            return _read_bars(path, partition_id.series)
+
+    def __iter__(self) -> Iterator[PartitionId]:
+        return iter(self._partitions)
+
+    def __len__(self) -> int:
+        return len(self._partitions)

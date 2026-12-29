@@ -880,3 +880,48 @@ def test_an_improved_version_writes_its_own_experiment_file(
     routine = parse_routine(given.pull_request)
     result = check_paths(given, routine)
     assert (result.status is Status.PASS) is allowed, result.messages
+
+
+# --- 取り下げの一覧（D38 第13節） ------------------------------------------------------------
+
+_WITHDRAWN = "configs/runner/withdrawn_cards.yaml"
+
+
+def _withdrawing() -> bytes:
+    row = {
+        "card": CARD_ID,
+        "mouth": "ai",
+        "withdrawn_on": "2026-12-29",
+        "reason": "人工の理由",
+    }
+    return dump({"schema_version": 1, "cards": [row]})
+
+
+def test_a_human_pr_may_withdraw_only_a_card_in_progress_or_ended_midway(
+    base: dict[str, bytes],
+) -> None:
+    def check(files: Mapping[str, bytes]) -> CheckResult:
+        before = {**base, **files}
+        given = make_input(before, {**before, _WITHDRAWN: _withdrawing()}, branch="claude/withdraw")
+        return _by_number(run_checks(given))[3]
+
+    raw = card_bytes()
+    ending = f"research/hypotheses/done/{CARD_ID}.outcome.yaml"
+    midway = outcome().replace(b"FINISHED", b"REPRO_MISMATCH")
+    assert b"REPRO_MISMATCH" in midway
+    assert check({TAKEN: raw}).status is Status.PASS
+    assert check({DONE: raw, ending: midway}).status is Status.PASS
+    assert check({DONE: raw, ending: outcome()}).status is Status.FAIL
+    assert check({}).status is Status.FAIL
+
+
+def test_a_routine_pr_cannot_change_the_withdrawn_listing(base: dict[str, bytes]) -> None:
+    before = {**base, TAKEN: card_bytes()}
+    given = make_input(
+        before,
+        {**before, _WITHDRAWN: _withdrawing()},
+        branch=f"runner/report-{CARD_ID}",
+        title=f"[runner] 一巡の報告 {CARD_ID} v1",
+        kind="一巡の報告",
+    )
+    assert 3 in _failed(run_checks(given))

@@ -40,16 +40,11 @@ from typing import Final
 
 from odyssey_fx.app.composition import (
     SPREAD_TABLES_DIRECTORY_NAME,
-    BarSurfaces,
-    SnapshotInputs,
-    _MinuteReadParts,
+    _CurrentVariant,
     _OneVariant,
     _open_variant_conversion,
     _open_variant_inputs,
-    _PerVariant,
     _prepare_trial,
-    _publication_log,
-    _research_surfaces,
     _run_use_case,
     _RunPlan,
     _search_refs,
@@ -62,6 +57,7 @@ from odyssey_fx.app.composition import (
     git_state,
     lock_digest,
     recompute_experiment_id,
+    require_recorded_files,
     screening_comparison_basis,
     trial_ledger_place,
 )
@@ -71,7 +67,6 @@ from odyssey_fx.backtest.trace.manifest import config_digest_of
 from odyssey_fx.backtest.trace.result import RunStatus
 from odyssey_fx.common.refs import ContentDigest
 from odyssey_fx.common.refs import run_id as run_id_of
-from odyssey_fx.common.symbol import SymbolSpec
 from odyssey_fx.evaluation.adapters.fs_store import (
     FileSystemExperimentStore,
     FileSystemResultRepository,
@@ -110,14 +105,6 @@ SCREENING_VARIANT: Final = Variant.STANDARD
 
 #: 作業場の名前の頭（`--out` の下。合図を読んだら消す。実装 PR 2 の仮置き 2）。
 _WORK_PREFIX: Final = ".screening-work-"
-
-
-@dataclass(frozen=True, slots=True)
-class _ScreeningParts:
-    """1 分足の読み口の材料（標準の組の入力一式と銘柄仕様。`_MinuteReadParts` を満たす）。"""
-
-    inputs: _PerVariant[SnapshotInputs]
-    spec: SymbolSpec
 
 
 @dataclass(frozen=True, slots=True)
@@ -221,6 +208,16 @@ def run_screening(
         if search.conversion_snapshots is None
         else _open_variant_conversion(loaded, snapshots_root, SCREENING_VARIANT, inputs)
     )
+    for opened in (inputs, conversion):
+        if opened is not None:
+            require_recorded_files(snapshots_root, opened.snapshot)
+    current = _CurrentVariant(
+        loaded=loaded,
+        opened=_OneVariant(SCREENING_VARIANT, inputs),
+        opened_conversion=None
+        if conversion is None
+        else _OneVariant(SCREENING_VARIANT, conversion),
+    )
     spec, refs = _search_refs(loaded)
     symbol_spec_ref, calendar_ref, timeframe_refs = refs
     code = code_digest()
@@ -228,7 +225,6 @@ def run_screening(
     env = env_digest()
     commit, dirty = git_state(repo_root)
     body = loaded.body_of(SCREENING_VARIANT)
-    publication_log = _publication_log(inputs, body.with_run_interval(search.standard.split.range))
     swap_table = _swap_table_of(
         experiment.swap_table_ref, _swap_tables_root(snapshots_root, swap_tables_root)
     )
@@ -292,9 +288,7 @@ def run_screening(
         trials: list[TrialSignals] = []
         rejected: list[int] = []
         unavailable: str | None = None
-        # 足から作った読み取りの面。最初の run で 1 回だけ作り、全部の試行の run に渡す
-        # （D65 第3.2節の 10）。
-        surfaces: BarSurfaces | None = None
+        held = current.of(SCREENING_VARIANT)
         try:
             for prepared in prepared_trials:
                 index = prepared.plan.trial_index
@@ -322,7 +316,7 @@ def run_screening(
                 plan = _RunPlan(
                     experiment=replace(body.with_run_interval(period), account=config.account),
                     calendar=environment.calendar,
-                    inputs=inputs,
+                    inputs=held.inputs,
                     spec=spec,
                     compiled=prepared.compiled,
                     config=config,
@@ -336,9 +330,9 @@ def run_screening(
                     run_id=run_id,
                     git_commit=commit,
                     git_dirty=dirty,
-                    publication_log=publication_log,
+                    publication_log=held.publication_log(),
                     repo_root=repo_root,
-                    conversion_inputs=conversion,
+                    conversion_inputs=held.conversion_inputs,
                     swap_table=swap_table,
                     spread_table=spread_table,
                 )
@@ -348,9 +342,7 @@ def run_screening(
                     f"前さばき: 試行 {index} の run を走らせる（{period.start}〜{period.end}）",
                 )
                 try:
-                    if surfaces is None:
-                        surfaces = _research_surfaces(plan)
-                    result = _run_use_case(plan, surfaces, work, replace=False).run(
+                    result = _run_use_case(plan, held.surfaces(plan), work, replace=False).run(
                         config, prepared.compiled
                     )
                     read = (
@@ -374,19 +366,15 @@ def run_screening(
                 )
         finally:
             shutil.rmtree(work_root, ignore_errors=True)
-        surfaces = None  # run は終わった。合図の比べは 1 分足の読み口だけを使う。
+        held.release_surfaces()  # 合図の比べは 1 分足の読み口だけを使う。
 
-        parts: _MinuteReadParts = _ScreeningParts(
-            inputs=_OneVariant(SCREENING_VARIANT, inputs), spec=spec
-        )
-        logs = _OneVariant(SCREENING_VARIANT, publication_log)
         minute_source = _SearchMinuteBars(
-            loaded=loaded, parts=parts, publication_logs=logs, spread_table=spread_table
+            loaded=loaded, spec=spec, current=current, spread_table=spread_table
         )
         hour_source = _SearchMinuteBars(
             loaded=loaded,
-            parts=parts,
-            publication_logs=logs,
+            spec=spec,
+            current=current,
             timeframe_id=HOURLY_TIMEFRAME_ID,
             spread_table=spread_table,
         )

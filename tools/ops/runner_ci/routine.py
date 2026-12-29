@@ -22,6 +22,7 @@ from typing import Final
 
 from tools.ops.baselines.prereg import note_path as baseline_note_path
 from tools.ops.baselines.prereg import run_record_path as baseline_run_record_path
+from tools.ops.hypothesis_cards.withdrawn import WITHDRAWN_PATH, listing_problems
 from tools.ops.runner_ci.model import (
     ChangeStatus,
     CheckInput,
@@ -232,6 +233,9 @@ def _mouth(given: CheckInput, path: str) -> object:
 
 def _non_routine_paths(given: CheckInput) -> list[str]:
     problems: list[str] = []
+    if any(change.path == WITHDRAWN_PATH for change in given.changes):
+        # 取り下げの一覧（D38 第13節）: 形と、足した行のカードを確かめる。
+        problems += listing_problems(given.base, given.head)
     for change in given.changes:
         where = record_path(change.path)
         if not change.path.startswith(HYPOTHESES):

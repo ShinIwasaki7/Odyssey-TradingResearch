@@ -19,7 +19,6 @@ snapshot になる（D03 §3.7.1）。
 from __future__ import annotations
 
 import bisect
-import gc
 import platform
 import secrets
 import subprocess
@@ -261,6 +260,7 @@ from odyssey_fx.marketdata.domain.calendar import TradingCalendar
 from odyssey_fx.marketdata.domain.errors import (
     HoldoutAccessViolation,
     MarketDataValueError,
+    PartitionContentMismatch,
     RefillStoreInconsistent,
     TimeLabelCorrectionFailed,
 )
@@ -274,7 +274,7 @@ from odyssey_fx.marketdata.domain.refill import (
     require_hex_digest,
 )
 from odyssey_fx.marketdata.domain.refill_manifest import RefillFileRecord, RefillManifest
-from odyssey_fx.marketdata.domain.schedule import SeriesSchedule
+from odyssey_fx.marketdata.domain.schedule import DelayScenario, SeriesSchedule
 from odyssey_fx.marketdata.domain.series import PriceBasis, SeriesId
 from odyssey_fx.marketdata.domain.snapshot import (
     ConversionRecord,
@@ -341,6 +341,7 @@ __all__ = [
     "lock_digest",
     "now_utc",
     "open_snapshot_inputs",
+    "require_recorded_files",
     "raw_bar_source",
     "recompute_experiment_id",
     "report_experiment",
@@ -844,10 +845,12 @@ class _IntrabarBars:
 
 @dataclass(frozen=True, slots=True)
 class SnapshotInputs:
-    """承認済み snapshot から読んだ、run の入力一式（D03 §6・§7）。"""
+    """承認済み snapshot から読む、run の入力一式（D03 §6・§7）。"""
 
     snapshot: ReadableSnapshot
     allowed_partitions: frozenset[PartitionId]
+    #: 研究の run では、引くたびにファイルから読む対応表（`open_snapshot_inputs`）。足を覚えるのは
+    #: `verified_bars` だけ。
     partition_bars: Mapping[PartitionId, tuple[Bar, ...]]
     schedules: Mapping[SeriesId, SeriesSchedule]
     _verified: VerifiedPartitionBars | None = field(
@@ -863,17 +866,22 @@ class SnapshotInputs:
         snapshot・許可集合・足を受け取り、以前はそれぞれが同じ内容照合を行っていた。照合は
         最初にこれを呼んだ経路（従来と同じく、遅延シナリオがあれば公開記録の組み立て、
         なければ as-of ビューの構築）で行い、以後の経路は結果を共有する。照合の失敗は
-        従来と同じ時点・同じ型と文言で起きる。失敗した照合は覚えないので、次に呼べば同じ
-        失敗になる。`label` は照合を行う経路の名前（型の検査の失敗の文言に載る）。
+        従来と同じ時点・同じ型で起き、文言の頭に snapshot の識別子を足す（標準と候補の組は
+        partition の名前が同じなので、名前だけではどちらのファイルか分からない。D67 第4.2節）。
+        失敗した照合は覚えないので、次に呼べば同じ失敗になる。`label` は照合を行う経路の名前
+        （型の検査の失敗の文言に載る）。
         """
         cached = self._verified
         # 覚えた写しは、この入力一式の snapshot・許可集合で関門を通ったものに限って使う。
         # そうでなければ（外から差し替えられたものを含む）照合し直す。
         if cached is not None and cached.verified_for(self.snapshot, self.allowed_partitions):
             return cached
-        verified = VerifiedPartitionBars(
-            self.snapshot, self.allowed_partitions, self.partition_bars, label=label
-        )
+        try:
+            verified = VerifiedPartitionBars(
+                self.snapshot, self.allowed_partitions, self.partition_bars, label=label
+            )
+        except PartitionContentMismatch as exc:
+            raise PartitionContentMismatch(f"snapshot {self.snapshot.snapshot_id}: {exc}") from exc
         object.__setattr__(self, "_verified", verified)
         return verified
 
@@ -903,6 +911,24 @@ def _require_matching_calendar(
     )
 
 
+def require_recorded_files(snapshots_root: Path, snapshot: ReadableSnapshot) -> None:
+    """足のファイルの中身が目録どおりであることを、足に直さずに確かめる（D67 第3.1節の 3）。
+
+    探索・再現・採用審査・前さばき・事前登録の確かめ・単一の実験の**準備**で、試行台帳（単一の実験
+    では記録票）に書く前に行う。見るのは、`open_snapshot_inputs` が読める partition の全部。使えない
+    ファイルは `PartitionFileDamaged`、無いファイルは `FileNotFoundError`。並列の子（親が済ませて
+    いる）と最終検証では行わない。
+
+    使う前の照合（`SnapshotInputs.verified_bars`）は、これとは別に行う。準備の後に替わったファイルと、
+    足に直す所の誤りは、そちらで見つかる。
+    """
+    store = snapshot_store(snapshots_root)
+    snapshot_id = str(snapshot.snapshot_id)
+    for record in snapshot.manifest.partitions:
+        if record.partition_id.access_class in _READABLE_ACCESS_CLASSES:
+            store.require_recorded_file(snapshot_id, record)
+
+
 def open_snapshot_inputs(
     *,
     snapshots_root: Path,
@@ -910,15 +936,27 @@ def open_snapshot_inputs(
     calendar: TradingCalendar,
     timeframe_defs: Mapping[str, TimeframeDefinition],
 ) -> SnapshotInputs:
-    """承認済み snapshot を開き、読める partition の足と公開予定を揃える（D03 §3.7.1）。
+    """承認済み snapshot を開き、読める partition と公開予定を揃える（D03 §3.7.1）。
 
     **読めるのは研究履歴の partition だけ**である（`_READABLE_ACCESS_CLASSES`）。封印期間と
     未分類の隔離期間を許可集合へ入れないので、段階2の実行と評価は封印されたデータへ触れる
     経路を1本も持たない（D07 §14）。
+
+    **足のファイルには触らない**。足は、`partition_bars` を引いたときに読む（D67 第3.1節の 2）。
     """
     store = snapshot_store(snapshots_root)
-    snapshot = store.open_readable(snapshot_id)
+    return _snapshot_inputs(store, store.open_readable(snapshot_id), calendar, timeframe_defs)
+
+
+def _snapshot_inputs(
+    store: ParquetSnapshotStore,
+    snapshot: ReadableSnapshot,
+    calendar: TradingCalendar,
+    timeframe_defs: Mapping[str, TimeframeDefinition],
+) -> SnapshotInputs:
+    """`open_snapshot_inputs` の、目録を読んだ後の部分。"""
     manifest = snapshot.manifest
+    snapshot_id = str(snapshot.snapshot_id)
     _require_matching_calendar(manifest, calendar, snapshot_id)
     allowed = frozenset(
         record.partition_id
@@ -930,10 +968,6 @@ def open_snapshot_inputs(
             f"snapshot {snapshot_id} has no research-history partition;"
             " stage 2 reads only RESEARCH_HISTORY data (D03 §3.8)"
         )
-    partition_bars = {
-        partition_id: tuple(store.read_partition(snapshot_id, partition_id))
-        for partition_id in sorted(allowed, key=str)
-    }
     schedules: dict[SeriesId, SeriesSchedule] = {}
     for record in manifest.series:
         series = record.series_id
@@ -961,7 +995,7 @@ def open_snapshot_inputs(
     return SnapshotInputs(
         snapshot=snapshot,
         allowed_partitions=allowed,
-        partition_bars=partition_bars,
+        partition_bars=store.bars_on_demand(snapshot_id, sorted(allowed, key=str)),
         schedules=schedules,
     )
 
@@ -983,21 +1017,21 @@ def compile_experiment_strategy(
     return outcome.compiled
 
 
-def _publication_log(inputs: SnapshotInputs, experiment: ExperimentConfig) -> PublicationLog:
+def _publication_log(inputs: SnapshotInputs, scenario: DelayScenario | None) -> PublicationLog:
     """遅延シナリオを当てた実現公開時刻の記録（D07 §18.3、D03 §3.6）。
 
     遅延の計算そのものは市場データの規則（`build_publication_log` と `DelayScenario`）が持ち、
     ここは「実験設定の遅延シナリオをどの足に当てるか」を結線するだけである。当てる足は
     as-of ビュー・公開フィードと同じ、許可された partition の足である。
     """
-    if experiment.delay_scenario is None:
+    if scenario is None:
         return PublicationLog()
     return build_publication_log(
         inputs.snapshot,
         inputs.allowed_partitions,
         inputs.verified_bars("build_publication_log"),
         inputs.schedules,
-        experiment.delay_scenario,
+        scenario,
     )
 
 
@@ -1271,10 +1305,14 @@ def _plan_run(
         )
     )
 
+    for opened in (inputs, conversion_inputs):
+        if opened is not None:
+            require_recorded_files(snapshots_root, opened.snapshot)
+
     # 遅延シナリオを市場データへ当てる（D07 §18.3、D03 §3.6）。公開フィードと as-of ビューへ
     # 渡す前に、実現した公開時刻（`available_at`）を計算しておく。遅延なし（書式 v1、または
     # 書式 v2 で `delay_scenario` を書かない形）では記録を作らず、通常の公開予定を使う。
-    publication_log = _publication_log(inputs, experiment)
+    publication_log = _publication_log(inputs, experiment.delay_scenario)
 
     symbol_spec_ref = symbol_spec_ref_of(spec)
     calendar_ref = calendar_ref_of(calendar)
@@ -1353,7 +1391,8 @@ def open_conversion_inputs(
     同じく研究履歴の partition だけを読める入力一式にする（封印・隔離の partition は読まない）。
     """
     conversion_id = str(conversion_ref.snapshot_id)
-    readable = snapshot_store(snapshots_root).open_readable(conversion_id)
+    store = snapshot_store(snapshots_root)
+    readable = store.open_readable(conversion_id)
     require_conversion_pairing(
         execution.snapshot.manifest,
         readable.manifest,
@@ -1362,12 +1401,7 @@ def open_conversion_inputs(
         execution_id=str(execution.snapshot.manifest.snapshot_id()),
         conversion_id=conversion_id,
     )
-    return open_snapshot_inputs(
-        snapshots_root=snapshots_root,
-        snapshot_id=conversion_id,
-        calendar=calendar,
-        timeframe_defs=timeframe_defs,
-    )
+    return _snapshot_inputs(store, readable, calendar, timeframe_defs)
 
 
 def _conversion_supply(plan: _RunPlan, surfaces: BarSurfaces) -> ConversionSupply | None:
@@ -2165,7 +2199,8 @@ def prepare_search(
 ) -> PreparedSearch:
     """探索の実験の1回分の入力を組み立てる（D09 §4.1 の手順1・2、§10.2・§10.7）。
 
-    両組の snapshot を開き、試行を列挙し（`enumerate_assignments`）、試行ごとにコンパイルし、
+    両組の snapshot を開いて足のファイルの中身を照合し（足は作らない。`require_recorded_files`）、
+    試行を列挙し（`enumerate_assignments`）、試行ごとにコンパイルし、
     コンパイルが通った試行は両組の全 fold の選定区間と検証区間の単位の `RunConfig`・予測
     `ConfigDigest`・予測 `RunId` を作る。記録票（事前検査 P1・P2・P6・P7 を含む）を組み立てて
     `PreparedSearch` に束ねる。**run はしない**。`registry` はコンパイルと複雑性の計測の両方に
@@ -2256,6 +2291,10 @@ def _prepare_search(
             )
         )
     )
+    for opened in (inputs, conversion_inputs):
+        if opened is not None:
+            for _, item in opened.items():
+                require_recorded_files(snapshots_root, item.snapshot)
     spec, refs = _search_refs(loaded)
     code = code_digest()
     lock = lock_digest(repo_root)
@@ -2428,6 +2467,82 @@ def _basis_of_trials(
 
 
 @dataclass(slots=True)
+class _VariantBars:
+    """1 つの組の足と、足から作った物（どれも、最初に要るときに作って覚える）。
+
+    `inputs` と `conversion_inputs` は、照合済みの足の写しを自分の中に覚える
+    （`SnapshotInputs.verified_bars`）。足から作る物を新しく覚えるときは、ここに欄を足す
+    （そうすれば、組を移るときに一緒に手放される。`_CurrentVariant`）。
+    """
+
+    inputs: SnapshotInputs
+    #: 換算の snapshot の入力一式（円建ての実験は `None`）。
+    conversion_inputs: SnapshotInputs | None
+    delay_scenario: DelayScenario | None
+    _publication_log: PublicationLog | None = None
+    _surfaces: BarSurfaces | None = None
+    _minutes: dict[SeriesId, _MinuteSeries | MinuteBarsUnavailable] = field(default_factory=dict)
+
+    def publication_log(self) -> PublicationLog:
+        """公開の記録（遅延の設定が無ければ空の記録で、足は読まない）。"""
+        if self._publication_log is None:
+            self._publication_log = _publication_log(self.inputs, self.delay_scenario)
+        return self._publication_log
+
+    def surfaces(self, plan: _RunPlan) -> BarSurfaces:
+        """この組の全部のバックテストに渡す読み取りの面（D65 第3.2節の 10）。"""
+        if self._surfaces is None:
+            self._surfaces = _research_surfaces(plan)
+        return self._surfaces
+
+    def release_surfaces(self) -> None:
+        """この組のバックテストは全部終わった（照合済みの足は、まだ使うので残す）。"""
+        self._surfaces = None
+
+    def minutes(self, series: SeriesId) -> _MinuteSeries | MinuteBarsUnavailable:
+        """取引の診断が読む系列の、読み口の材料。"""
+        found = self._minutes.get(series)
+        if found is None:
+            found = self._minutes[series] = _minute_series(self, series)
+        return found
+
+
+@dataclass(slots=True)
+class _CurrentVariant:
+    """「いまの組」の足と、足から作った物を持つ、ただ 1 つの入れ物（D67 第3.1節の 4・第4.2節）。
+
+    足を読む口（バックテスト・公開の記録・局面の日足・取引の診断の 1 分足）は、どれもここから引いた
+    `_VariantBars` で読む。違う組を引くと、前の組の中身を全部手放してから移るので、2 つの組の足を
+    同時に持たない。1 つのプロセスに 1 つだけ作る。
+    """
+
+    loaded: ExperimentV2
+    #: 組ごとの、開いた snapshot（目録と公開予定。足は持たせない）。
+    opened: _PerVariant[SnapshotInputs]
+    opened_conversion: _PerVariant[SnapshotInputs] | None
+    _held: tuple[Variant, _VariantBars] | None = field(default=None, init=False, repr=False)
+
+    def of(self, variant: Variant) -> _VariantBars:
+        """組の足を読む口（同じ組なら、持っている物をそのまま返す）。"""
+        if self._held is not None and self._held[0] is variant:
+            return self._held[1]
+        # 開いた snapshot の写しに足を覚えさせるので、写しを捨てれば足も消える。
+        held = _VariantBars(
+            inputs=replace(self.opened.of(variant)),
+            conversion_inputs=None
+            if self.opened_conversion is None
+            else replace(self.opened_conversion.of(variant)),
+            delay_scenario=self.loaded.body.delay_scenario,
+        )
+        self._held = (variant, held)  # 前の組の中身は、ここで全部消える（次の組の足はまだ無い）。
+        return held
+
+    def release(self) -> None:
+        """いまの組の足と、足から作った物を全部手放す。"""
+        self._held = None
+
+
+@dataclass(slots=True)
 class _SearchRunner:
     """探索の単位と経路の区間の run を行う `BacktestRunner`（`evaluation.application.ports`）。
 
@@ -2436,15 +2551,14 @@ class _SearchRunner:
     組は `RunConfig.snapshot_ref` で決まり、区間の run は口座の初期残高と終わり方も違う。
     置換の指示を持たない（常に「存在すれば失敗」で書く。D07 §19.6 の手順4）。
 
-    足から作った読み取りの面（`BarSurfaces`）は、組の最初の run で 1 回だけ作り、その組の全部の run
-    に渡す（D65 第3.2節の 10・第4.6節）。持つのは 1 つの組の分だけで、次の組の最初の run の前か、
-    探索・再現・審査の終わりに手放す。並列のときの親は run をしないので、作らない（D26 §3.3）。
+    足と、足から作った読み取りの面（`BarSurfaces`）は `current` が持ち、組の全部の run で使い回す。
+    次の組へ移る前か、探索・再現・審査の終わりに手放す。
     """
 
     loaded: ExperimentV2
     parts: _SearchParts
     artifacts_root: Path
-    publication_logs: _PerVariant[PublicationLog]
+    current: _CurrentVariant
     planned: dict[RunConfig, CompiledStrategy]
     #: スワップを計上する実験が読む値の版（両組・全単位・経路の区間で同じ。計上しない実験は
     #: `None`。D34 §5.2、仮置き 8【決定】）。
@@ -2452,19 +2566,10 @@ class _SearchRunner:
     #: 幅の表を使う実験が読む表の版（両組・全単位・経路の区間で同じ。固定の幅の実験は `None`。
     #: D50 第4.3節）。
     spread_table: SpreadTable | SpreadTableUnavailable | None = None
-    #: いま走らせている組と、その組の読み取りの面。
-    _held: tuple[Variant, BarSurfaces] | None = field(default=None, init=False, repr=False)
 
     def release(self) -> None:
-        """持っている読み取りの面を手放す（組の仕事は終わった）。"""
-        self._held = None
-
-    def _surfaces_of(self, variant: Variant, plan: _RunPlan) -> BarSurfaces:
-        if self._held is None or self._held[0] is not variant:
-            # 前の組の分は、次の組の分を作る前に手放す（2 つの組の分を同時に持たない）。
-            self.release()
-            self._held = (variant, _research_surfaces(plan))
-        return self._held[1]
+        """持っている足と、足から作った物を手放す（組の仕事は全部終わった）。"""
+        self.current.release()
 
     def variant_of(self, config: RunConfig) -> Variant:
         search = self.loaded.search
@@ -2496,10 +2601,11 @@ class _SearchRunner:
             self.loaded.body_of(variant).with_run_interval(config.run_interval),
             account=config.account,
         )
+        held = self.current.of(variant)
         plan = _RunPlan(
             experiment=experiment,
             calendar=prepared.calendar,
-            inputs=self.parts.inputs.of(variant),
+            inputs=held.inputs,
             spec=self.parts.spec,
             compiled=compiled,
             config=config,
@@ -2515,16 +2621,13 @@ class _SearchRunner:
             ),
             git_commit=prepared.git_commit,
             git_dirty=prepared.git_dirty,
-            publication_log=self.publication_logs.of(variant),
+            publication_log=held.publication_log(),
             repo_root=self.parts.repo_root,
-            conversion_inputs=None
-            if self.parts.conversion_inputs is None
-            else self.parts.conversion_inputs.of(variant),
+            conversion_inputs=held.conversion_inputs,
             swap_table=self.swap_table,
             spread_table=self.spread_table,
         )
-        surfaces = self._surfaces_of(variant, plan)
-        return _run_use_case(plan, surfaces, self.artifacts_root, replace=False).run(
+        return _run_use_case(plan, held.surfaces(plan), self.artifacts_root, replace=False).run(
             config, compiled
         )
 
@@ -2593,14 +2696,14 @@ class _SearchDailyBars:
     """
 
     loaded: ExperimentV2
-    parts: _SearchParts
-    publication_logs: _PerVariant[PublicationLog]
+    current: _CurrentVariant
     timeframe_id: str
 
     def daily_bars(
         self, variant: Variant, until: UtcTime
     ) -> tuple[Bar, ...] | DailyBarsUnavailable:
-        inputs = self.parts.inputs.of(variant)
+        held = self.current.of(variant)
+        inputs = held.inputs
         symbol = self.loaded.body_of(variant).execution_series.symbol
         series = next(
             (
@@ -2634,7 +2737,7 @@ class _SearchDailyBars:
             allowed_partitions=inputs.allowed_partitions,
             schedules=inputs.schedules,
             partition_bars=verified,
-            publication_log=self.publication_logs.of(variant),
+            publication_log=held.publication_log(),
         )
         bars = readable_surface(verified, inputs.allowed_partitions).bars_or_empty(series)
         found = tuple(
@@ -2666,6 +2769,40 @@ class _MinuteSeries:
     partitions: tuple[PartitionRecord, ...]
     verified: VerifiedPartitionBars
     view: AsOfView
+
+
+def _minute_series(held: _VariantBars, series: SeriesId) -> _MinuteSeries | MinuteBarsUnavailable:
+    """組の 1 分足の系列の読み口の材料を組み立てる（読める partition が無ければ「読めない」）。"""
+    inputs = held.inputs
+    partitions = tuple(
+        sorted(
+            (
+                record
+                for record in inputs.snapshot.manifest.partitions
+                if record.partition_id.series == series
+                and record.partition_id in inputs.allowed_partitions
+            ),
+            key=lambda record: record.interval.start.value,
+        )
+    )
+    if not partitions:
+        return MinuteBarsUnavailable(
+            f"the snapshot has no readable partition of {series} (D44 §6.2)"
+        )
+    verified = inputs.verified_bars("MinuteBarSource")
+    return _MinuteSeries(
+        series=series,
+        calendar=inputs.schedules[series].calendar,
+        partitions=partitions,
+        verified=verified,
+        view=AsOfView(
+            snapshot=inputs.snapshot,
+            allowed_partitions=inputs.allowed_partitions,
+            schedules=inputs.schedules,
+            partition_bars=verified,
+            publication_log=held.publication_log(),
+        ),
+    )
 
 
 def _minute_start(moment: UtcTime) -> UtcTime:
@@ -2706,24 +2843,6 @@ def _unrecorded_minutes(
         gaps.append(Interval(cursor, window.end))
     found = [minute for gap in gaps for minute in _open_minutes(calendar, gap, window.end)]
     return tuple(sorted(set(found)))
-
-
-class _MinuteReadParts(Protocol):
-    """1 分足の読み口が使う材料（組ごとの snapshot の入力一式と銘柄仕様）。
-
-    探索の実験の `_SearchParts` がこの形を満たす。前さばき（D46 の実装 PR 2。`app.screening`）は
-    探索の準備（両組の snapshot を開く）をせず、標準の組の入力一式だけでこの形を作って渡す。
-    """
-
-    @property
-    def inputs(self) -> _PerVariant[SnapshotInputs]:
-        """組の snapshot の入力一式。"""
-        ...
-
-    @property
-    def spec(self) -> SymbolSpec:
-        """執行の銘柄仕様（pip の大きさ）。"""
-        ...
 
 
 def _minute_spread_of(
@@ -2775,19 +2894,20 @@ class _SearchMinuteBars:
     """
 
     loaded: ExperimentV2
-    parts: _MinuteReadParts
-    publication_logs: _PerVariant[PublicationLog]
+    #: 執行の銘柄仕様（pip の大きさ）。
+    spec: SymbolSpec
+    current: _CurrentVariant
     timeframe_id: str = _DIAGNOSTIC_MINUTE_TIMEFRAME
     #: 幅の表を使う実験が読む表の版（run と同じ置き場から読んだもの。固定の幅の実験は `None`。
     #: D50 第8.1節・第8.3節、決定 P10・P11）。読めなければ 1 分足を「読めない（理由）」にする。
     spread_table: SpreadTable | SpreadTableUnavailable | None = None
-    _series: dict[Variant, _MinuteSeries | MinuteBarsUnavailable] = field(default_factory=dict)
 
     def minute_bars(
         self, variant: Variant, bounds: Interval, window: Interval
     ) -> MinuteBars | MinuteBarsUnavailable:
         require_minute_window(bounds, window)
-        inputs = self.parts.inputs.of(variant)
+        held = self.current.of(variant)
+        inputs = held.inputs
         body = self.loaded.body_of(variant)
         series = next(
             (
@@ -2817,7 +2937,7 @@ class _SearchMinuteBars:
                 f"the minute bars [{window.start}, {window.end}) would read the partitions"
                 f" {outside} outside the research history; nothing was read (D44 §6.4, D03 §6.1)"
             )
-        loaded = self._loaded(variant, series)
+        loaded = held.minutes(series)
         if isinstance(loaded, MinuteBarsUnavailable):
             return loaded
         spread = _minute_spread_of(
@@ -2838,48 +2958,8 @@ class _SearchMinuteBars:
             unrecorded=_unrecorded_minutes(loaded.calendar, bars, window),
             published_at=loaded.view.publication_time,
             spread_model=spread,
-            pip_size=self.parts.spec.pip_size,
+            pip_size=self.spec.pip_size,
         )
-
-    def _loaded(self, variant: Variant, series: SeriesId) -> _MinuteSeries | MinuteBarsUnavailable:
-        """組の 1 分足の系列の読み口の材料（最初の要求で 1 回だけ組み立てる。足は持たない）。"""
-        cached = self._series.get(variant)
-        if cached is not None:
-            return cached
-        inputs = self.parts.inputs.of(variant)
-        partitions = tuple(
-            sorted(
-                (
-                    record
-                    for record in inputs.snapshot.manifest.partitions
-                    if record.partition_id.series == series
-                    and record.partition_id in inputs.allowed_partitions
-                ),
-                key=lambda record: record.interval.start.value,
-            )
-        )
-        made: _MinuteSeries | MinuteBarsUnavailable
-        if not partitions:
-            made = MinuteBarsUnavailable(
-                f"the snapshot has no readable partition of {series} (D44 §6.2)"
-            )
-        else:
-            verified = inputs.verified_bars("MinuteBarSource")
-            made = _MinuteSeries(
-                series=series,
-                calendar=inputs.schedules[series].calendar,
-                partitions=partitions,
-                verified=verified,
-                view=AsOfView(
-                    snapshot=inputs.snapshot,
-                    allowed_partitions=inputs.allowed_partitions,
-                    schedules=inputs.schedules,
-                    partition_bars=verified,
-                    publication_log=self.publication_logs.of(variant),
-                ),
-            )
-        self._series[variant] = made
-        return made
 
 
 def _search_wiring(
@@ -2887,33 +2967,20 @@ def _search_wiring(
     parts: _SearchParts,
     artifacts_root: Path,
     swap_tables_root: Path,
-    only: Variant | None = None,
 ) -> tuple[_SearchRunner, _SegmentPlanner]:
-    """探索の実験の runner と経路の区間の設定の組み立てを結線する。
+    """探索の実験の runner と経路の区間の設定の組み立てを結線する（足はまだ読まない）。
 
-    `only` を渡すと、その組の公開記録だけを組み立てる（並列の子。D26 §3.2 の 2）。
     スワップを計上する実験は、値の版を `swap_tables_root` から 1 回だけ読み、全単位・経路の区間の
     run に渡す（D34 §5.2）。
     """
-    search = loaded.search
-    if search is None:  # pragma: no cover - 呼び出し側が探索の実験だけを渡す
-        raise KernelValueError("the search wiring requires a search experiment")
     prepared = parts.prepared
-
-    def log_of(variant: Variant) -> PublicationLog:
-        return _publication_log(
-            parts.inputs.of(variant),
-            loaded.body_of(variant).with_run_interval(search.standard.split.range),
-        )
-
-    logs: _PerVariant[PublicationLog] = (
-        Paired.build(log_of) if only is None else _OneVariant(only, log_of(only))
-    )
     runner = _SearchRunner(
         loaded=loaded,
         parts=parts,
         artifacts_root=artifacts_root,
-        publication_logs=logs,
+        current=_CurrentVariant(
+            loaded=loaded, opened=parts.inputs, opened_conversion=parts.conversion_inputs
+        ),
         planned={
             config: trial.compiled
             for trial in prepared.trials
@@ -2938,8 +3005,7 @@ def _daily_bars_of(
         return None
     return _SearchDailyBars(
         loaded=loaded,
-        parts=parts,
-        publication_logs=runner.publication_logs,
+        current=runner.current,
         timeframe_id=_REGIME_TIMEFRAME_IDS[standard.regimes.timeframe],
     )
 
@@ -2950,8 +3016,8 @@ def _minute_bars_of(
     """取引の診断に使う 1 分足の読み出し（研究ポリシーの版によらず。D44 §6.2）。"""
     return _SearchMinuteBars(
         loaded=loaded,
-        parts=parts,
-        publication_logs=runner.publication_logs,
+        spec=parts.spec,
+        current=runner.current,
         spread_table=runner.spread_table,
     )
 
@@ -2994,18 +3060,6 @@ class _VariantWork:
     prepared: PreparedSearch
     variant: Variant
     recorded: RecordedSearch | None = None
-
-
-@dataclass(slots=True)
-class _HeldParts:
-    """親が準備で読んだ両組の足（を指す入力一式）。子を起こす前に手放す（D26 §3.3）。"""
-
-    parts: _SearchParts | None
-
-    def release(self) -> None:
-        """両組の読み込んだ足・照合の写し・それらを指す読み口への参照を手放す。"""
-        self.parts = None
-        gc.collect()
 
 
 def _child_parts(work: _VariantWork) -> _SearchParts:
@@ -3082,7 +3136,6 @@ def search_variant_work(payload: bytes, boundary: Callable[[], None]) -> Variant
         parts,
         work.task.artifacts_root,
         work.task.swap_tables_root,
-        only=work.variant,
     )
     return _child_use_case(work, runner).execute_variant(
         work.prepared,
@@ -3107,7 +3160,6 @@ def reproduce_variant_work(
         parts,
         work.task.artifacts_root,
         work.task.swap_tables_root,
-        only=work.variant,
     )
     return _child_use_case(work, runner).reproduce_variant(
         work.prepared, work.variant, work.recorded, planner, boundary=boundary
@@ -3116,15 +3168,13 @@ def reproduce_variant_work(
 
 @dataclass(slots=True)
 class _ParallelSearch:
-    """`SearchVariants`（D26 §3.2）: 束縛の記録の後に、足を手放してから組ごとの子を起こす。"""
+    """`SearchVariants`（D26 §3.2）: 束縛の記録の後に、組ごとの子を起こす。"""
 
     task: _SearchTask
-    held: _HeldParts
     lock: ExecutionLock
     notify: Callable[[str], None] | None
 
     def run_variants(self, prepared: PreparedSearch) -> Paired[VariantRun]:
-        self.held.release()
         jobs = Paired.build(
             lambda variant: VariantJob(
                 variant=variant,
@@ -3226,7 +3276,7 @@ def run_search_experiment(
     **組の走らせ方**（D26 §3。改善 2）: `variant_mode` が `PARALLEL` なら、まず空きメモリを確かめ
     （D26 §3.4 の S0。足りなければ今の順番へ切り替えて `notify` に表示する）、版のディレクトリの
     実行中の印のロックを取り（取れなければ何も書かずに `ExecutionLocked`。順番のときも取る。D26
-    仮置き 11）、束縛の記録の後に読んだ両組の足を手放してから組ごとの子を起こす。結果は変わらない。
+    仮置き 11）、束縛の記録の後に組ごとの子を起こす。結果は変わらない。
     """
     if loaded.body.experiment_id.startswith(SCREENING_EXPERIMENT_PREFIX):
         # 試行台帳の行の種類を名前の頭で確かめるので、本番の実験は前さばきの頭を使えない。
@@ -3345,8 +3395,7 @@ def _run_search_locked(
         minute_bars = _minute_bars_of(loaded, parts, runner)
     else:
         lock, notify = parallel
-        # 親は単位を走らせない（組の単位・経路は子が走らせる。D26 §3.2）。読んだ両組の足は束縛の
-        # 記録の後、子を起こす前に手放す（`_HeldParts.release`。D26 §3.3 の v0.5 の決定）。
+        # 親は単位を走らせない（組の単位・経路は子が走らせる。D26 §3.2）ので、足を読まない。
         runner = _ParentRunsNoUnit()
         variants = _ParallelSearch(
             task=_SearchTask(
@@ -3358,11 +3407,9 @@ def _run_search_locked(
                 repo_root=repo_root,
                 swap_tables_root=swap_tables_root,
             ),
-            held=_HeldParts(parts),
             lock=lock,
             notify=notify,
         )
-    del parts
     use_case = RunExperiment(
         store=store,
         runner=runner,
@@ -3817,7 +3864,7 @@ def _reproduce_search(
 
     `parallel` を渡すと、組ごとの子が自分の組の単位・選定・経路の区間を今と同じ順でやり直し、
     照合の行を親へ返す。親は両組がそろってから標準 → 候補の順に行をつなぎ、今と同じ再現の記録を
-    書く（D26 §3.2 の 6）。読んだ両組の足は子を起こす前に手放す（D26 §3.3）。
+    書く（D26 §3.2 の 6）。
 
     手順1（記録票の改変・取り違え）と手順2（環境）は実験全体に 1 回当て、手順3〜5 を独立口座の
     単位・選定・経路の区間ごとに当てる。全体の判定は今の 5 値で、全行が一致すれば `REPRODUCED`
@@ -3916,6 +3963,7 @@ def _reproduce_search(
             evaluator=EvaluateRun(evaluation_code_digest=prepared.code_digest),
         )
         rows = use_case.reproduce_search(rebuilt, recorded, planner)
+        runner.release()
     else:
         lock, notify = parallel
         task = _SearchTask(
@@ -3927,9 +3975,6 @@ def _reproduce_search(
             repo_root=repo_root,
             swap_tables_root=swap_tables_root,
         )
-        held = _HeldParts(parts)
-        del parts
-        held.release()
         jobs = Paired.build(
             lambda variant: VariantJob(
                 variant=variant,
@@ -3965,7 +4010,7 @@ class ReviewRunWiring:
     """
 
     prepared: PreparedSearch
-    runner: BacktestRunner
+    runner: _SearchRunner
 
 
 def review_run_wiring(
