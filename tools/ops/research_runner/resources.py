@@ -33,6 +33,7 @@ __all__ = [
     "SlotPlan",
     "estimate_seconds",
     "screening_estimate_seconds",
+    "stage_estimate_seconds",
     "free_memory_from_vm_stat",
     "plan_slots",
 ]
@@ -73,6 +74,17 @@ def screening_estimate_seconds(trials: int) -> int:
     if trials < 1:
         raise ValueError("試行の数は 1 以上")
     return int(trials * SCREENING_DAYS * _SECONDS_PER_DAY)
+
+
+def stage_estimate_seconds(variants: int) -> int:
+    """軽い形の段 1 つの見積り（秒。成績を使わずに決まる。D45 §20.2、仮決定 h）。
+
+    探索の run の式（仮置き 17）の日数を、段の分（組ごとに検証区間と経路の日数だけ。選定区間は
+    走らせない）に替えた、順番に走らせる前提の値。上限はこの 2 倍。`variants` は走らせる組の数
+    （1 か 2）。まだどこからも使わない（使うのは段を実行器につなぐ PR）。"""
+    if variants not in {1, _VARIANTS}:
+        raise ValueError(f"組の数は 1 か {_VARIANTS}")
+    return int(variants * _FIXED_DAYS * _SECONDS_PER_DAY)
 
 
 @dataclass(frozen=True, slots=True)
