@@ -1,21 +1,23 @@
-"""前さばきの成果物のファイル（`screening.json` と `screening.md`。D46 §9.1・§9.2。実装 PR 2）。
+"""事前スクリーニングの成果物のファイル（`screening.json` と `screening.md`。D46 §9.1・§9.2。実装
+PR 2）。
 
-- `screening.json`: 機械が読む形（実行器・レポートの書き手）。前さばきの版・期間・組・試行ごとの
-  件数・時点ごとの平均・順位・有利な向きの割合・並びの回数と乱数の種・分類、または「出せない
-  （理由）」。合図ごとの値は持たない（決定 D46-I10）。十進数は指数を使わない文字列で書き、キーは
-  並べて書く（同じ中身なら同じバイト列）。実行の時間のような毎回変わる値は書かない。
-- `screening.md`: 人と作業役が読む形（見本 `docs/design/D46_mockup/screening_sample.html` の形）。
+- `screening.json`: 機械が読む形（Voyager Research Engine・レポートの書き手）。事前スクリーニングの
+  版・期間・組・試行ごとの件数・時点ごとの平均・順位・有利な向きの割合・並びの回数と乱数の種・分類、
+  または「出せない（理由）」。合図ごとの値は持たない（決定 D46-I10）。十進数は指数を使わない文字列で
+  書き、キーは並べて書く（同じ中身なら同じバイト列）。実行の時間のような毎回変わる値は書かない。
+- `screening.md`: 人とエージェントが読む形（見本 `docs/design/D46_mockup/screening_sample.html` の
+  形）。
 
-書き方は「新しく作るだけ」で、同じ置き場に前の成果物があれば何も書かずに `FileExistsError`
-（実行器は試みごとに新しい置き場を渡す。D46 §8.2）。書きかけのファイルを読まれないよう、一時の
-名前に書いてから名前を付け替え、`screening.json` を最後に置く（`screening.json` があれば両方
-そろっている）。
+書き方は「新しく作るだけ」で、同じ保存先に前の成果物があれば何も書かずに `FileExistsError`
+（Voyager Research Engine は試みごとに新しい保存先を渡す。D46 §8.2）。書きかけのファイルを
+読まれないよう、一時の名前に書いてから名前を付け替え、`screening.json` を最後に置く
+（`screening.json` があれば両方そろっている）。
 
-値はすべて前さばきの計算（`evaluation.domain.screening`）の結果のままで、ここでは表示の形に直す
-だけである（判定に使わない。D46 §3.8 の 5）。
+値はすべて事前スクリーニングの計算（`evaluation.domain.screening`）の結果のままで、ここでは表示の
+形に直すだけである（判定に使わない。D46 §3.8 の 5）。
 
-読み取り（実装 PR 5）: 版 1 のレポートは `read_stored_screening` で版の置き場の 2 つのファイルを
-読み、表をそのまま写す（計算し直さない。決定 D46-N5）。後から当てる道具は `decode_screening` で
+読み取り（実装 PR 5）: 版 1 のレポートは `read_stored_screening` で版の保存先の 2 つのファイルを
+読み、表をそのまま写す（計算し直さない。決定 D46-N5）。後から当てるツールは `decode_screening` で
 試行ごとの結果に戻し、候補の線を当てる。どちらも、形の違うファイルで例外の種類を増やさない
 （前者は理由の文、後者は `KernelValueError`）。
 """
@@ -62,7 +64,7 @@ __all__ = [
     "write_screening",
 ]
 
-#: 版の置き場の下の前さばきの置き場の名前（決定 D46-P17）。
+#: 版の保存先の下の事前スクリーニングの保存先の名前（決定 D46-P17）。
 SCREENING_DIRECTORY: Final = "screening"
 SCREENING_JSON_NAME: Final = "screening.json"
 SCREENING_MARKDOWN_NAME: Final = "screening.md"
@@ -292,7 +294,7 @@ def screening_markdown(artifact: ScreeningArtifact) -> str:
         lines.append(f"- コンパイルが通らず run を作らなかった試行: {rejected}")
     lines += [
         f"- ランダムな並びを作った回数: {artifact.permutation_count:,} 回",
-        f"- 前さばきの版: {artifact.screening_version}",
+        f"- 事前スクリーニングの版: {artifact.screening_version}",
         f"- 扱いの形: {_MODE_NAMES[artifact.mode]}",
     ]
     if artifact.candidate_count is not None:
@@ -300,11 +302,11 @@ def screening_markdown(artifact: ScreeningArtifact) -> str:
     if result is None:
         lines += [
             "",
-            "## 前さばきを出せなかった",
+            "## 事前スクリーニングを出せなかった",
             "",
             f"理由: {artifact.unavailable_reason}",
             "",
-            "前さばきは判定に使わないので、カードの判定は変わらない。",
+            "事前スクリーニングは判定に使わないので、カードの判定は変わらない。",
         ]
         return "\n".join(lines) + "\n"
     lines += [
@@ -338,7 +340,7 @@ def screening_markdown(artifact: ScreeningArtifact) -> str:
         "## 試行ごとのまとめ",
         "",
         "| 試行 | 注文の要求 | 近い合図として外した | 変動の大きさが決まらない | 段の候補が足りない"
-        " | 比べた合図 | 前さばきの分類 | 参考: エッジ比（24 時間まで） 合図 / ランダム"
+        " | 比べた合図 | 事前スクリーニングの分類 | 参考: エッジ比（24 時間まで） 合図 / ランダム"
         " | 参考: 1 往復の費用（R） |",
         "|---|---|---|---|---|---|---|---|---|",
     ]
@@ -372,8 +374,8 @@ def screening_markdown(artifact: ScreeningArtifact) -> str:
         "## 読み方の注意",
         "",
         "- 判定に使わない。カードの判定は、今のまま全期間の探索の実験だけで決まる。",
-        "- 前さばきは入場の予測の力だけを見る。出口で利益を伸ばす戦略は、合図がランダムと同じでも"
-        "全期間で勝ちうる。",
+        "- 事前スクリーニングは入場の予測の力だけを見る。出口で利益を伸ばす戦略は、合図が"
+        "ランダムと同じでも全期間で勝ちうる。",
         f"- 期間は {period}（最初の選定区間）だけ。1 つの相場の局面に寄りうる。",
         f"- この表は {comparisons} 個の比べを並べている。比べが多いほど、偶然ランダムより上に"
         "見える比べが 1 つ以上出やすい。",
@@ -421,7 +423,7 @@ def write_screening(directory: Path, artifact: ScreeningArtifact) -> tuple[Path,
 
 @dataclass(frozen=True, slots=True)
 class StoredScreening:
-    """版の置き場の前さばきの結果（`screening.md` の文と、2 つのファイルの SHA-256）。"""
+    """版の保存先の事前スクリーニングの結果（`screening.md` の文と、2 つのファイルの SHA-256）。"""
 
     markdown: str
     json_sha256: str
@@ -571,7 +573,7 @@ def decode_screening(data: bytes) -> DecodedScreening:
 def read_stored_screening(
     version_directory: Path, *, experiment_name: str, experiment_version: int
 ) -> StoredScreening | str | None:
-    """版の置き場の前さばきの結果（決定 D46-N3・D46-N5・D46-N6）。
+    """版の保存先の事前スクリーニングの結果（決定 D46-N3・D46-N5・D46-N6）。
 
     2 つのファイルがどちらも無ければ `None`（小見出しを出さない）。片方だけ・読めない・この版の
     物でないときは理由の文を返す（レポート作りを止めない）。理由にファイルの中身とパスを写さない。

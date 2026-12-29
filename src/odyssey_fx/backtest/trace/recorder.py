@@ -635,7 +635,7 @@ def _plan(cls: type, prefix: str = "", *, variant: bool = False) -> _ColumnPlan:
 
 
 def _writer(annotation: Any, name: str, kinds: dict[str, str]) -> _ColumnWriter:
-    """1つのフィールドの値を列へ書く処理を作り、その列の物理的な型を `kinds` へ控える。"""
+    """1つのフィールドの値を列へ書く処理を作り、その列の物理的な型を `kinds` に記録する。"""
     _, inner = _is_optional(annotation)
 
     variants = _variants(inner)
@@ -705,7 +705,7 @@ def _write_union(
 
 
 def _mark(kinds: dict[str, str], added: Mapping[str, str]) -> None:
-    """列の物理的な型を控える（既に控えてあれば上書きしない）。"""
+    """列の物理的な型を記録する（既に記録してあれば上書きしない）。"""
     for name, kind in added.items():
         kinds.setdefault(name, kind)
 

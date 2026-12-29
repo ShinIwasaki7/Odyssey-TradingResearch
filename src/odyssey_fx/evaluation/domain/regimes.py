@@ -17,7 +17,7 @@
 - `RegimeLookup`: 参照時点 `t` に**公開済み**（公開時刻 `available_at` が `t` 以前）の最後の日足の
   局面を引く（D24 §5.1。D03 §6.2 の as-of の規則）。
 - `build_regime_report`: 経路の取引を入場の時点の局面に振り分け、局面ごとの損益の表・時間の割合・
-  得意な局面の確かめを組み、局面の損益の和と経路の純損益の整合を確かめる（D24 §5.3・§5.4、仮置き
+  得意な局面の検証を組み、局面の損益の和と経路の純損益の整合を確かめる（D24 §5.3・§5.4、仮置き
   14・15）。計算の丸めの差（`path.allowed_rounding_gap`。D57 §3.4）を超えて違えば、表を出さず理由を
   残す（表示は誤りを黙らない）。
 
@@ -653,7 +653,7 @@ class RegimeDayRow:
 
 @dataclass(frozen=True, slots=True)
 class FavoredRegimeCheck:
-    """得意な局面の確かめ（D24 §5.4。決定 141。事実だけで、判定に使わない）。
+    """得意な局面の検証（D24 §5.4。決定 141。事実だけで、判定に使わない）。
 
     宣言した局面の損益の合計と件数、それ以外の局面（`UNLABELED` を含む。本 PR の仮置き）の合計と
     件数、宣言した局面の合計が正か。
@@ -702,9 +702,9 @@ class RegimeReport:
     読んで表示し、計算し直さない（D09 §11.5）。判定の関数はこの型を入力に取らない（RP5-16）。
 
     - `AVAILABLE`: 日ごとの局面（`days`）・取引ごとの局面（`trades`）・局面の表（`table`。7 行）・
-      時間の割合（`day_table`。7 行）・得意な局面の確かめ（宣言があれば）を持つ。
+      時間の割合（`day_table`。7 行）・得意な局面の検証（宣言があれば）を持つ。
     - `NOT_RECONCILED`: 日ごとの局面・取引ごとの局面・時間の割合は持つが、損益の表と得意な局面の
-      確かめは持たない（`reason` に理由。額は `regime_net`・`path_net` だけに残す。D57 §5）。
+      検証は持たない（`reason` に理由。額は `regime_net`・`path_net` だけに残す。D57 §5）。
     - `UNAVAILABLE`: 理由だけを持つ。
     """
 
@@ -794,9 +794,9 @@ class RegimeReport:
         if tuple(row.label for row in self.table) != REGIME_TABLE_ORDER:
             raise KernelValueError("RegimeReport.table は 7 局面を表の順に 1 行ずつ持つ")
         if (self.favored is None) != (self.favored_regimes is None):
-            raise KernelValueError("RegimeReport: 得意な局面の確かめは宣言があるときだけ持つ")
+            raise KernelValueError("RegimeReport: 得意な局面の検証は宣言があるときだけ持つ")
         if self.favored is not None and self.favored.declared != self.favored_regimes:
-            raise KernelValueError("RegimeReport: 得意な局面の確かめは宣言と同じ局面を持つ")
+            raise KernelValueError("RegimeReport: 得意な局面の検証は宣言と同じ局面を持つ")
 
     def _check_not_reconciled(self) -> None:
         self._require_reason(True)

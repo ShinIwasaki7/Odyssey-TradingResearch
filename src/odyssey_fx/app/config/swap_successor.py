@@ -1,8 +1,8 @@
 """最終検証が使うスワップの後継の値の版の指し示し（D29-26 (a)【決定】、仮置き 160。実装 PR 2b-2）。
 
-置き場は `configs/swap/sealed_successor.yaml`（版管理）。最終検証の run が使う後継の値の版（封印の
+保存先は `configs/swap/sealed_successor.yaml`（版管理）。最終検証の run が使う後継の値の版（封印の
 部分を足した版）の識別子を 1 つだけ書き、人間が PR の merge で承認する。最終検証のコマンドはこの
-ファイルだけを読む（D29 §3.9.7）。値の版の中身の確かめ（承認済み・研究の期間の部分のダイジェスト・
+ファイルだけを読む（D29 §3.9.7）。値の版の中身の検査（承認済み・研究の期間の部分のダイジェスト・
 封印の部分の最後の日）は、最終検証の計画の段が manifest だけで行う（`app.final_run`）。
 """
 
@@ -21,7 +21,8 @@ __all__ = [
     "load_sealed_successor",
 ]
 
-#: 指し示しのファイルの置き場（リポジトリの根からの相対パス。D29-26 (a) の案の名前）。
+#: 指し示しのファイルの保存先（リポジトリのルートディレクトリからの相対パス。D29-26 (a) の案の
+#: 名前）。
 SEALED_SUCCESSOR_PATH: Final = Path("configs") / "swap" / "sealed_successor.yaml"
 #: この実装が読む形式版。
 SEALED_SUCCESSOR_SCHEMA_VERSION: Final = 1

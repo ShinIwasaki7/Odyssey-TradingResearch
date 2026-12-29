@@ -1,6 +1,6 @@
 """承認済みの幅の表の版を読む口（D50 第6.1節・決定 P8・P9。第11節の PR 2）。
 
-置き場は表を作る道具（`tools/survey/spread_table.py` の `build`）が書く
+保存先は表を作るツール（`tools/survey/spread_table.py` の `build`）が書く
 `data/spread_tables/<識別子>/` で、`manifest.json`（版管理）と `table.csv`（版管理の外）を読む。
 読めるのは承認済みの表の版だけ。形はスワップの値の版を読む口（`swap_table_store`）と同じ。
 
@@ -78,7 +78,7 @@ def load_spread_table(
     except _Refused as refused:
         return SpreadTableUnavailable(ref=ref, cause=str(refused))
     except OSError as error:
-        # 置き場のどのファイルの読み取りの失敗（権限・I/O）も、読めない表の版として返す。
+        # 保存先のどのファイルの読み取りの失敗（権限・I/O）も、読めない表の版として返す。
         return SpreadTableUnavailable(
             ref=ref,
             cause=f"the spread table version {ref.version_id} cannot be read"
@@ -140,7 +140,7 @@ def _load(directory: Path, ref: SpreadTableRef, *, require_approval: bool = True
                 for row in rows
             },
         )
-    except KernelValueError as error:  # pragma: no cover - 上の作り直しで確かめ済み
+    except KernelValueError as error:  # pragma: no cover - 上の作り直しで検査済み
         raise _Refused(f"the spread table version {ref.version_id} is malformed") from error
 
 
@@ -222,7 +222,7 @@ def _read_rows(directory: Path, manifest: dict[str, Any], ref: SpreadTableRef) -
 
 
 def read_recorded_file(directory: Path, record: object) -> bytes:
-    """表の版の置き場のファイルを、manifest の記録（`file` と `sha256`）と照らして読む。"""
+    """表の版の保存先のファイルを、manifest の記録（`file` と `sha256`）と照らして読む。"""
     if not isinstance(record, Mapping):
         raise SealedSpreadStop("the manifest of the table version lacks a file record")
     name, expected = record.get("file"), record.get("sha256")
@@ -240,7 +240,7 @@ def read_recorded_file(directory: Path, record: object) -> bytes:
 
 
 def stage_version(tables_root: Path, version: str, files: Mapping[str, bytes]) -> Path:
-    """表の版のファイル（相対パス → 中身）を組み立ての途中の置き場に書く（上書きしない）。"""
+    """表の版のファイル（相対パス → 中身）を組み立ての途中のフォルダに書く（上書きしない）。"""
     root = Path(tables_root)
     if (root / version).exists():
         raise SealedSpreadStop(f"the spread table version {version} already exists")
@@ -260,9 +260,9 @@ def stage_version(tables_root: Path, version: str, files: Mapping[str, bytes]) -
 
 
 def publish_version(staging: Path, final: Path) -> None:
-    """組み立てた置き場を最終の名前に移す。既にあれば失敗（上書きしない）。
+    """組み立てたフォルダを最終の名前に移す。既にあれば失敗（上書きしない）。
 
-    移せなかったときは、組み立てた置き場（封印の系列を含む）を残さない。
+    移せなかったときは、組み立てたフォルダ（封印の系列を含む）を残さない。
     """
     if final.exists():
         discard_version(staging)
@@ -275,18 +275,18 @@ def publish_version(staging: Path, final: Path) -> None:
 
 
 def discard_version(staging: Path) -> None:
-    """組み立ての途中の置き場を消す（結果を出さないとき）。"""
+    """組み立ての途中のフォルダを消す（結果を出さないとき）。"""
     shutil.rmtree(staging, ignore_errors=True)
 
 
 def approve_successor(
     tables_root: Path, version: str, approval: Mapping[str, Any], *, tool: tuple[str, str]
 ) -> Path:
-    """後継の版のファイルを記録と照らし、通ったときだけ承認の欄を書く（manifest の置き場を返す）。
+    """後継の版のファイルを記録と照らし、通ったときだけ承認の欄を書く（manifest の保存先を返す）。
 
     確かめること: 識別の材料から計算し直した識別子、研究の期間の部分（`table.csv` の行から
     作り直す）、補正の値のファイルのハッシュ、`sealed/` のファイルの集合とハッシュ。
-    作った道具の名前と版が `tool`（今の道具）と違う版は承認しない（古い規則の合否を承認済みに
+    作ったツールの名前と版が `tool`（今のツール）と違う版は承認しない（古い規則の合否を承認済みに
     しない）。承認は 1 回だけ。系列のファイルの中身は解釈しない。
     外れたら `SealedSpreadStop`（通貨・週は書かない）。
     """
@@ -333,7 +333,7 @@ def _require_series_files(directory: Path, part: IngestedSpreadPart) -> None:
     expected = {entry.relative_path: entry.sha256 for entry in part.files}
     root = directory / SEALED_DIRECTORY
     if root.is_symlink():
-        # `rglob` は起点のリンクを辿るので、置き場の外のファイルで通ってしまう前に止める。
+        # `rglob` は起点のリンクを辿るので、保存先の外のファイルで通ってしまう前に止める。
         raise SealedSpreadStop("the folder of the sealed part is a symbolic link")
     try:
         found = {

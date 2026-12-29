@@ -1,10 +1,10 @@
-"""最終検証が使う幅の表の後継の版の確かめ（D50 第6.3.1節の B6・B7・P15。実装 PR 8）。
+"""最終検証が使う幅の表の後継の版の検査（D50 第6.3.1節の B6・B7・P15。実装 PR 8）。
 
-同じ確かめを、候補を固定する前（項目 9）と、最終検証の計画の段（封印を開く前）で使う（確認ページ
+同じ検査を、候補を固定する前（項目 9）と、最終検証の計画の段（封印を開く前）で使う（確認ページ
 2 回目の答え 1 = A）:
 
 1. 記録（`confirm_successor`）: 指し示しと後継の版の記録が main と同じ、承認済み、研究期間の部分が
-   候補の物と同じ、道具の版と必要な日数が今の物、読んだ 1 分足が main の記録と同じ。
+   候補の物と同じ、ツールの版と必要な日数が今の物、読んだ 1 分足が main の記録と同じ。
 2. 日数の合否（`confirm_days`）: 執行の通貨だけ。
 3. 系列のファイルの有無とハッシュ（`marketdata` の `series_files_problem`）: 計画の段だけ。
 
@@ -60,7 +60,7 @@ __all__ = [
     "spread_refusal",
 ]
 
-#: 幅の表の版の置き場（リポジトリの根からの相対パス。D50 第6.1節）。
+#: 幅の表の版の保存先（リポジトリのルートディレクトリからの相対パス。D50 第6.1節）。
 SPREAD_TABLES_DIRECTORY: Final = Path("data") / "spread_tables"
 
 _MANIFEST: Final = "manifest.json"
@@ -73,7 +73,7 @@ class SpreadStopKind(Enum):
     """止まった理由の種類（値は画面に出す言葉）。"""
 
     RECORD = "承認の記録が使えない"
-    RULES = "道具の版か規則（必要な日数・カレンダー）が今の物と違う"
+    RULES = "ツールの版か規則（必要な日数・カレンダー）が今の物と違う"
     SOURCE = "読んだ 1 分足が main の記録と違う"
     FILES = "系列のファイルが記録と合わない"
     OTHER_START = "合否の行が無い（区間の始まりが封印の期間の最初の週と違う）"
@@ -156,7 +156,7 @@ def confirm_successor(
     except SealedSpreadStop as stopped:
         return SpreadStop(SpreadStopKind.RECORD, str(stopped))
     if (part.tool, part.tool_version) != (SPREAD_SEALED_TOOL.name, SPREAD_SEALED_TOOL.version):
-        return SpreadStop(SpreadStopKind.RULES, f"後継の版 {version} を作った道具の版が古い")
+        return SpreadStop(SpreadStopKind.RULES, f"後継の版 {version} を作ったツールの版が古い")
     try:
         required = load_sealed_required_days(root / SEALED_REQUIRED_DAYS_PATH)
     except ConfigError as error:

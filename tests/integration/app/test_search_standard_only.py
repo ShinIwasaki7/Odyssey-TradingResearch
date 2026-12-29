@@ -31,7 +31,7 @@ from tests.integration.app.test_search_parallel_variants import _reproduce, _run
 from tests.integration.app.test_search_parallel_variants import _Workspace as Workspace
 from tools.viewer import research_viewer as rv
 
-NOT_RUN = "標準の組が満たさなかったので、走らせていない"
+NOT_RUN = "標準の組が満たさなかったので、実行していない"
 #: 両組を走らせた版だけで、標準の組の診断の節に出る文。
 OTHER_TABLE = "もう 1 つの組にも同じ表がある。"
 
@@ -101,7 +101,7 @@ def test_the_report_says_the_candidate_was_not_run_and_keeps_the_standard(
     verdict = text.split("\n## ")[1]
     assert "（標準の組だけで決めた）" in verdict
     assert f"- 候補の組（candidate）の判定: {NOT_RUN}" in verdict
-    assert "- 組の保留の印: 値なし（候補の組を走らせていない。" in verdict
+    assert "- 組の保留の印: 値なし（候補の組を実行していない。" in verdict
     assert "組の間で割れた" not in text and "両組を評価し" not in text
     assert "最終検証に進める条件" in verdict and "満たさない（" in verdict
 
@@ -124,27 +124,33 @@ def test_the_run_screen_says_the_candidate_was_not_run(
     assert code == 0, output
     assert "。標準の組だけで決めた）" in output
     assert "  standard の組の判定: INSUFFICIENT_EVIDENCE" in output
-    assert "  候補の組: 走らせていない（標準の組が満たさなかったため）" in output
+    assert "  候補の組: 実行していない（標準の組が満たさなかったため）" in output
     assert "candidate の組の判定" not in output
 
 
 def test_the_ledger_listing_reads_the_version(alone: _StandardOnly) -> None:
     code, output = _cli(["ledger", "--out", str(alone.out)], alone.setup)
     assert code == 0, output
-    assert "| 走らせていない |" in output
+    assert "| 実行していない |" in output
 
 
-@pytest.mark.parametrize("mode", ["serial", "parallel"])
 def test_the_reproduction_runs_only_the_standard_variant(
-    alone: _StandardOnly, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, mode: str
+    alone: _StandardOnly, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """D68 §8 の仮決定 6: 標準の組だけをやり直して照らし、画面と理由の文にそう出す。"""
+    """D68 §8 の仮決定 6: 標準の組だけをやり直して照らし、画面と理由の文にそう出す。並列でも、標準の
+    組の中を 2 つの子に分けて実行し、順番と同じ記録を書く。"""
     monkeypatch.setattr(parallel_search, "free_memory_bytes", lambda: 1 << 50)
-    code, output = _reproduce(alone.setup, alone.directory, tmp_path / "again", mode)
-    assert code == 0, output
-    assert "この版は候補の組を走らせていないので、標準の組だけを、順番で再現する" in output
-    assert "標準の組だけを照らした" in output and "並列に再現する" not in output
-    report = json.loads((tmp_path / "again/reproduction.json").read_text(encoding="utf-8"))
+    reports = []
+    for mode in ("serial", "parallel"):
+        out = tmp_path / mode
+        code, output = _reproduce(alone.setup, alone.directory, out, mode)
+        assert code == 0, output
+        assert "この版は候補の組を実行していないので、標準の組だけを再現する" in output
+        assert "標準の組だけを照らした" in output
+        assert ("並列に再現する" in output) is (mode == "parallel")
+        reports.append((out / "reproduction.json").read_bytes())
+    assert reports[0] == reports[1]
+    report = json.loads(reports[0])
     assert report["verdict"] == "REPRODUCED"
     assert {row["variant"] for row in report["items"]} == {"standard"}
 

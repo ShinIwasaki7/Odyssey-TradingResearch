@@ -177,7 +177,7 @@ class JournalLine:
 
 @dataclass(frozen=True, slots=True)
 class RefillDirectory:
-    """補充の置き場の直下にある補充分のディレクトリ 1 つ（D03 §14.11・§14.12）。
+    """補充の保存先の直下にある補充分のディレクトリ 1 つ（D03 §14.11・§14.12）。
 
     完成の印 `refill_manifest.json` があれば、その `plan_id` と manifest の内容（`manifest`。
     JSON として読んだもの）を持つ。無ければ書きかけで `plan_id`・`manifest` は `None`（D03
@@ -206,18 +206,18 @@ class RefillFileStat:
 
 
 class RefillStore(Protocol):
-    """補充の置き場の読み書きポート（D01 §4 v2.9、D03 §14.11・§14.11.1）。
+    """補充の保存先の読み書きポート（D01 §4 v2.9、D03 §14.11・§14.11.1）。
 
-    補充の置き場（`data/raw/market/refill/`）の下だけを扱う。原データと snapshot には
+    補充の保存先（`data/raw/market/refill/`）の下だけを扱う。原データと snapshot には
     書かない（D03 §14.2 の原則2）。
     """
 
     def list_refills(self) -> tuple[RefillDirectory, ...]:
-        """置き場の直下の補充分のディレクトリ（`_ticks`・`_work` を除く）を名前順に返す。"""
+        """保存先の直下の補充分のディレクトリ（`_ticks`・`_work` を除く）を名前順に返す。"""
         ...
 
     def list_plans(self) -> tuple[str, ...]:
-        """作業ディレクトリの置き場 `_work/` の直下の計画の識別子（名前順。読み取り専用）。
+        """作業ディレクトリの保存先 `_work/` の直下の計画の識別子（名前順。読み取り専用）。
 
         名前が 16進 64 文字の、リンクでないディレクトリだけを返す。それ以外のものは
         `list_unexpected` が返す（報告の網羅性の確認。D03 v1.17 §14.15 の R4）。
@@ -225,9 +225,9 @@ class RefillStore(Protocol):
         ...
 
     def list_unexpected(self) -> tuple[str, ...]:
-        """置き場の直下と `_work/` の直下にある想定外のものを、置き場からの相対パスで返す。
+        """保存先の直下と `_work/` の直下にある想定外のものを、保存先からの相対パスで返す。
 
-        想定するのは、置き場の直下の補充分（16進 64 文字の名前）・`_ticks`・`_work`
+        想定するのは、保存先の直下の補充分（16進 64 文字の名前）・`_ticks`・`_work`
         （リンクでないディレクトリ）と、`_work/` の直下の計画（16進 64 文字の名前の、リンクで
         ないディレクトリ）。それ以外の名前・ファイル・シンボリックリンクを返す（D03 v1.17
         §14.15 の R4。読み取り専用）。補充分の名前のディレクトリでないものは `list_refills` が
@@ -293,7 +293,7 @@ class RefillStore(Protocol):
         ...
 
     def write_archive(self, hour: HourKey, body: bytes, provenance: ArchiveProvenance) -> str:
-        """保管場所に 1 件を置き、置き場からの相対パスを返す（W2。既にあれば食い違い）。"""
+        """保管場所に 1 件を置き、保存先からの相対パスを返す（W2。既にあれば食い違い）。"""
         ...
 
     # --- 補充分（D03 §14.11・§14.11.1。書き出し `finalize` と受入れ `accept --refill`）---

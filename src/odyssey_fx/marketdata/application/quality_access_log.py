@@ -1,10 +1,10 @@
-"""品質確認の閲覧の記録の行の符号化と、partition の読み取りの許可の確かめ（ADR-0035 第4項）。
+"""品質確認の閲覧の記録の行の符号化と、partition の読み取りの許可の検査（ADR-0035 第4項）。
 
 記録の行は 1 行 1 JSON（`research/quality_access_log.jsonl`）。本モジュールは行の型と JSON
 互換の mapping の相互変換だけを担い、ファイルの読み書き（ロック・断片の切り詰め・読み直し）は
 `marketdata.adapters.quality_access_log_store` が行う（application は I/O を持たない。D01 §2）。
 
-**partition の読み取りの許可の確かめ**（ADR-0036 第9項の 3、ADR-0037 第1項の 3 の 3）:
+**partition の読み取りの許可の検査**（ADR-0036 第9項の 3、ADR-0037 第1項の 3 の 3）:
 OANDA MT5 の経路の 2 つの封印の区分の partition は、読み取りの許可の値（`QualityReadPermit`）が
 覆うとき、または関所の最終評価の許可の並び（`FinalReadGrant`。R4）が覆うときだけ読める。値が
 無ければ読まない（研究履歴だけを読む）。旧データの snapshot の 2024 年以降の区分は

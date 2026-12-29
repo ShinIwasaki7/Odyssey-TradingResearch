@@ -402,7 +402,7 @@ def scheduled_boundary_intervals(
     """予定境界（`ScheduledBoundary`）を出す足の区間（D03 §7.1）。**時刻だけを返す**（D18 §4.2）。
 
     公開予定（時間足定義とカレンダー）が「存在すべき」とする足のうち、終わりが実行区間の中
-    （終端を含む）のもの。実在する足を見ない。公開フィードと古さとずれの集計の道具が同じ関数を
+    （終端を含む）のもの。実在する足を見ない。公開フィードと古さとずれの集計のツールが同じ関数を
     呼ぶ。
     """
     found: list[Interval] = []
@@ -430,7 +430,7 @@ def bar_event_times(
 
     執行系列の足は、終わり（`ExecutionBarComplete`。終端を含む）と最初の観測の時刻
     （`ExecutionOpen`。終端を含めない。D06 §10.1 の手順5、MT5 経路は D03 §15.5）を生む。どの足も
-    利用可能時刻（`Publication`。終端を含む）を生む。公開フィードと古さとずれの集計の道具が同じ
+    利用可能時刻（`Publication`。終端を含む）を生む。公開フィードと古さとずれの集計のツールが同じ
     関数を呼ぶ。
     """
     events: list[tuple[PublicationKind, UtcTime]] = []

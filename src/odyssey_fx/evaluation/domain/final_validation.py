@@ -145,8 +145,8 @@ class FinalReason(Enum):
     #: （D29 仮置き 160、D34 第9.2節の案の名前）。封印を開く前に止める。
     SWAP_SEALED_PART_MISSING = "SWAP_SEALED_PART_MISSING"
     #: 幅の表を使う候補の最終検証で、指し示しのファイル（`configs/spread/sealed_successor.yaml`）が
-    #: 指す後継の版が使えない（承認の記録・道具の版と規則・1 分足の記録・系列のファイル・取り込みの
-    #: 届く週のどれか。D50 第6.3.1節の B7。実装 PR 8）。封印を開く前に止める。
+    #: 指す後継の版が使えない（承認の記録・ツールの版と規則・1 分足の記録・系列のファイル・取り
+    #: 込みの届く週のどれか。D50 第6.3.1節の B7。実装 PR 8）。封印を開く前に止める。
     SPREAD_SEALED_PART_MISSING = "SPREAD_SEALED_PART_MISSING"
     #: 同じ候補の、執行の通貨の幅の日数が足りない（決定 P15）。封印を開く前に止める。
     SPREAD_DAYS_INSUFFICIENT = "SPREAD_DAYS_INSUFFICIENT"
@@ -208,7 +208,7 @@ def derive_application_state(
 ) -> ApplicationState:
     """申請の状態を導く（D09 §9.10.6。順 B → D → E → F → G → C → A）。
 
-    `record` は手元の最終検証の記録、`results` は作業木か origin の既定ブランチ上の台帳の、この
+    `record` は手元の最終検証の記録、`results` は worktree か origin の既定ブランチ上の台帳の、この
     候補の行の結果、`declared_used_for_experiment` は同じ `experiment_id` のどれかの実行の
     `DECLARED_USED` の行（D09 §9.10.10 の 6・7 の (2)。仮置き R2-29 の (2)）、`consumed_on_origin`
     はこの候補の消費の行が origin の既定ブランチ上にあること。
@@ -561,7 +561,7 @@ def derive_final_window(
 
 @dataclass(frozen=True, slots=True)
 class PredictedRun:
-    """最終検証の run の予測（段 2 (g)）。値は 16 進の文字列（控えに書く）。"""
+    """最終検証の run の予測（段 2 (g)）。値は 16 進の文字列（許可の記録に書く）。"""
 
     config_digest: str
     run_id: str

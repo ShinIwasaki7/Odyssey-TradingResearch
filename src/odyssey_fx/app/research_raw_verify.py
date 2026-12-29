@@ -14,18 +14,18 @@
 1. 読む前の照合（読まない段）: 取得記録の原本と版管理の写しの SHA-256、取得記録の状態・要求の
    終わり・最後の足の時刻（`raw_verification.pre_read_problems`）。外れたら許可を求めずに止める。
 2. 関所の許可の確認と閲覧の記録の開始の行（区分は研究履歴だけ、種類は確認の読み取り、対象は
-   その通貨のファイル（正規の置き場と取得記録の `sha256_gz`）、出力は件数・ハッシュ・合否）。
+   その通貨のファイル（正規の保存先と取得記録の `sha256_gz`）、出力は件数・ハッシュ・合否）。
 3. 読み取り（`raw_verification.verify_raw_files`）。2024 年以降の行・表が覆わない行に当たったら
    その場で止め、`ResearchVerifyStopped` を送出する（入口が「途中で停止」の終了の行を書く）。
 4. 終了の行（完了）。
 
-- **道具**: `oanda_mt5_research_raw_verify` 版 1（`odyssey-fx data verify-raw-mt5`。A1-3）。1 回の
+- **ツール**: `oanda_mt5_research_raw_verify` 版 1（`odyssey-fx data verify-raw-mt5`。A1-3）。1 回の
   実行で 1 通貨（閲覧の識別子は通貨ごとに 1 つ）。
 - **設定のダイジェスト**: 確認の読み取りが読む固定のファイル（時刻の規則の表 版 1・承認済みの表の
-  一覧・列対応の宣言 版 1）の置き場と SHA-256 の正規化 JSON の SHA-256（`research_config_digest`。
+  一覧・列対応の宣言 版 1）の保存先と SHA-256 の正規化 JSON の SHA-256（`research_config_digest`。
   封印の `sealed_config_digest` と同じ形。A1-9）。
-- **置き場**: 許可の対象と結果の置き場は正規の置き場（`data/raw/oanda_mt5/<取得日>/<file>`）。原
-  ファイルを実際に読む場所は `raw_root` で替えられる（作業木の外の本体の作業ディレクトリなど）。
+- **保存先**: 許可の対象と結果の保存先は正規の保存先（`data/raw/oanda_mt5/<取得日>/<file>`）。原
+  ファイルを実際に読む場所は `raw_root` で替えられる（worktree の外の本体の作業ディレクトリなど）。
   読んだバイト列の SHA-256 が許可の対象のハッシュと一致するものだけを展開する。
 
 出力は件数・ハッシュ・合否と不合格の理由の種類の名前だけ（ADR-0040 第1項の 5）。時刻・区間・価格を
@@ -80,8 +80,8 @@ __all__ = [
     "verify_research_raw",
 ]
 
-#: 確認の読み取りの道具（許可の定義 `configs/quality_checks/oanda_mt5_research_raw_verify.yaml`。
-#: ファイル名は道具の名前と同じ。D03 §17.5。A1-3）。
+#: 確認の読み取りのツール（許可の定義 `configs/quality_checks/oanda_mt5_research_raw_verify.yaml`。
+#: ファイル名はツールの名前と同じ。D03 §17.5。A1-3）。
 RESEARCH_VERIFY_TOOL: Final = ToolRef(name="oanda_mt5_research_raw_verify", version="1")
 
 #: 時刻の規則の表 版 1 と承認済みの表の一覧（研究期間の受入れの数え方の規則 版 1 が指すもの）。
@@ -101,7 +101,7 @@ class ResearchVerifyStopped(Exception):  # noqa: N818 - 「途中で止めた」
     """2024 年以降の行・表が覆わない行に当たって途中で止めた（`result.stopped` が真）。
 
     品質確認の入口はこの例外で「途中で停止」の終了の行を書いてから送出し直す。呼び出し側は
-    `result` の最後のファイルの置き場と SHA-256 だけを人間に報告する（ADR-0040 第3項の 4。A1-6）。
+    `result` の最後のファイルの保存先と SHA-256 だけを人間に報告する（ADR-0040 第3項の 4。A1-6）。
     """
 
     def __init__(self, verification: ResearchVerification) -> None:
@@ -124,7 +124,7 @@ class ResearchVerification:
 
 
 def research_config_digest(repo_root: Path) -> str:
-    """許可の定義の設定のダイジェスト（固定したファイルの置き場と SHA-256 の正規化 JSON の
+    """許可の定義の設定のダイジェスト（固定したファイルの保存先と SHA-256 の正規化 JSON の
     SHA-256）。1 バイトでも変われば許可の定義と一致しなくなる（ADR-0036 第4項）。"""
     root = Path(repo_root)
     files = sorted(RESEARCH_CONFIG_FILES, key=lambda path: path.as_posix())
@@ -135,7 +135,7 @@ def research_config_digest(repo_root: Path) -> str:
 
 def _canonical_prefix(root: Path, fetch_date: str) -> str:
     if not fetch_date or "/" in fetch_date or "\\" in fetch_date or fetch_date in (".", ".."):
-        raise ResearchVerifyRefused(f"取得日 {fetch_date!r} は置き場の名前として使えない")
+        raise ResearchVerifyRefused(f"取得日 {fetch_date!r} は保存先の名前として使えない")
     return f"{root.as_posix()}/{fetch_date}"
 
 

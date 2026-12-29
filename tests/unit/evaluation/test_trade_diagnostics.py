@@ -419,7 +419,7 @@ def test_the_subsection_shows_only_counts_for_29_trades() -> None:
 
 
 def test_the_subsection_says_why_there_is_no_diagnosis() -> None:
-    assert "取引の診断の実装より前に走った版" in _lines(None)
+    assert "取引の診断の実装より前に実行した版" in _lines(None)
     assert "実行が途中で止まった" in _lines(_report(3), stopped=True)
     assert "表示できない: 壊れた" in _lines("壊れた")
     unavailable = unavailable_trade_diagnostics(variant=Variant.STANDARD, reason="読めない取引")

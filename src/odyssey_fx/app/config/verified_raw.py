@@ -1,6 +1,6 @@
 """研究期間の原ファイルの確認済みハッシュの一覧の読込（ADR-0036 第8項、D03 §17.3。A1-2）。
 
-置き場は `configs/datasources/oanda_mt5_m1_verified_raw_<取得日>.yaml`（取得日ごとに 1 ファイル）。
+保存先は `configs/datasources/oanda_mt5_m1_verified_raw_<取得日>.yaml`（取得日ごとに 1 ファイル）。
 人間が PR の merge で足す（D17 の A3a）。形:
 
 ```yaml
@@ -23,7 +23,7 @@ files:
 - 項目の欠け・型の誤り（日付と時刻は文字列で書く）
 - `declared_period_end` が 2024-01-01T00:00:00Z より後
 - `location` の重複、`location` が `data/raw/oanda_mt5/<fetch_date>/<symbol>/` の下でない・
-  `..` を含む・絶対の置き場
+  `..` を含む・絶対パスの保存先
 - `sha256` が 64 桁の小文字の 16 進でない、`result` が `PASS` でない行、`symbol` が 8 通貨の外
 
 どれかに反すれば一覧全体を読み込まない
@@ -91,7 +91,7 @@ class _ListModel(StrictModel):
 
 
 def verified_raw_path(fetch_date: str) -> Path:
-    """取得日の一覧の置き場（リポジトリの根からの相対パス。D03 §17.3 の 1）。"""
+    """取得日の一覧の保存先（リポジトリのルートディレクトリからの相対パス。D03 §17.3 の 1）。"""
     if not fetch_date or "/" in fetch_date or "\\" in fetch_date or fetch_date in (".", ".."):
         raise ConfigError(f"取得日 {fetch_date!r} は一覧のファイルの名前に使えない")
     return _DIRECTORY / f"{VERIFIED_RAW_ID}_{fetch_date}.yaml"
@@ -118,7 +118,7 @@ def load_verified_raw_list(path: Path, *, fetch_date: str) -> VerifiedRawList:
             f"{path}: `fetch_date` {model.fetch_date!r} が受入れの取得日 {fetch_date!r} と違う"
         )
     if not model.verified_by.name or not model.verified_by.version:
-        raise ConfigError(f"{path}: `verified_by` は道具の名前と版")
+        raise ConfigError(f"{path}: `verified_by` はツールの名前と版")
     _require_hex64(model.fetch_manifest_sha256, "fetch_manifest_sha256", path)
     _require_hex64(model.permit_definition_sha256, "permit_definition_sha256", path)
     if not model.files:

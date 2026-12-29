@@ -38,7 +38,7 @@ from odyssey_fx.evaluation.application.evaluate_run import EvaluateRun, equity_s
 from odyssey_fx.evaluation.application.loss_side import loss_side_evidence, path_summary_v5
 from odyssey_fx.evaluation.application.manifest import RunEvaluationId
 from odyssey_fx.evaluation.application.ports import ResultRepository, StoredEvaluation
-from odyssey_fx.evaluation.application.run_experiment import segment_failure
+from odyssey_fx.evaluation.application.search_execution import segment_failure
 from odyssey_fx.evaluation.domain.experiment import (
     ExperimentManifest,
     ExperimentOutcome,

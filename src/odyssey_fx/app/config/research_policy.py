@@ -19,7 +19,7 @@
 `validation` / `sufficiency`。
 
 **版 3 以上の新しいキー**（2026-10-21 改訂。D13 §6.1・§6.4・§6.6、D09 §10.9 の改訂）: 前提の記録
-`basis`・比較の前提の固定 `comparison_basis`・端数の fold の置き場 `split.partial_fold`・連続口座の
+`basis`・比較の前提の固定 `comparison_basis`・端数の fold を置く側 `split.partial_fold`・連続口座の
 検証経路の条件 `validation.path` は**すべて必須**で、省略は読込で拒否する（既定値を置かない。仮置き
 23、改訂 PR の仮置き 36 (a)）。`split.partial_fold` の値は `AT_START` だけ。
 
@@ -200,7 +200,8 @@ __all__ = [
 #: 研究ポリシーファイルの形式版（D07 §20.2）。
 RESEARCH_POLICY_SCHEMA_VERSION: Final = 1
 
-#: 研究ポリシーファイルの置き場（リポジトリの根からの相対パス。D01 §10.1 の `policies/`）。
+#: 研究ポリシーファイルの保存先（リポジトリのルートディレクトリからの相対パス。D01 §10.1 の
+#: `policies/`）。
 RESEARCH_POLICY_DIRECTORY: Final = Path("configs/policies/research")
 
 #: 版の登録簿のファイル名（`RESEARCH_POLICY_DIRECTORY` の中。D09 §10.9）。
@@ -530,7 +531,7 @@ class _RegistryModel(StrictModel):
 def research_policy_path(repo_root: Path, policy_id: str, version: int) -> Path:
     """版参照 `{id, version}` が指すファイルの位置。
 
-    `<根>/configs/policies/research/<id>_v<版>.yaml`（D07 §20.2）。
+    `<ルートディレクトリ>/configs/policies/research/<id>_v<版>.yaml`（D07 §20.2）。
     """
     if not _POLICY_ID.fullmatch(policy_id):
         raise ConfigError(
@@ -541,7 +542,8 @@ def research_policy_path(repo_root: Path, policy_id: str, version: int) -> Path:
 
 
 def research_policy_registry_path(repo_root: Path) -> Path:
-    """版の登録簿の位置（`<根>/configs/policies/research/registry.yaml`。D09 §10.9）。"""
+    """版の登録簿の位置（`<ルートディレクトリ>/configs/policies/research/registry.yaml`。
+    D09 §10.9）。"""
     return repo_root / RESEARCH_POLICY_DIRECTORY / RESEARCH_POLICY_REGISTRY_FILE
 
 
@@ -1065,9 +1067,9 @@ def load_research_policy(
     ことを確かめる。`research_until` は研究履歴の期間境界（D03 §3.8）で、評価基準の評価範囲の
     検査（D09 §6.1 の検査6）に使う。
 
-    `repo_root`（リポジトリの根）を渡すと、版 4 以上の前提のファイルの SHA-256 と、通貨ごとの
-    費用の値の写し（D06 §19.11）を実ファイルで確かめる（D18 §3.4。RP4-7・RP4-8）。版 3 以下には
-    何もしない（版 3 の前提の SHA-256 はテストで確かめる。D13 の実装 PR の仮置き 51）。
+    `repo_root`（リポジトリのルートディレクトリ）を渡すと、版 4 以上の前提のファイルの SHA-256 と、
+    通貨ごとの費用の値の写し（D06 §19.11）を実ファイルで確かめる（D18 §3.4。RP4-7・RP4-8）。版 3
+    以下には何もしない（版 3 の前提の SHA-256 はテストで確かめる。D13 の実装 PR の仮置き 51）。
     """
     payload = load_yaml_mapping(path, text=text)
     _require_swap_by_version(payload, path)

@@ -124,7 +124,7 @@ MANIFEST_SCHEMA_VERSION = 2
 _PARTITION_FILE = "bars.parquet"
 
 #: 時刻だけの読み取り（`read_partition_times`）で読んでよい列。価格・出来高・スプレッドの列を
-#: 含めない（古さとずれの集計の道具が使う。D18 §4.2「価格の列は読まない」）。
+#: 含めない（古さとずれの集計のツールが使う。D18 §4.2「価格の列は読まない」）。
 TIME_COLUMNS: frozenset[str] = frozenset(
     {"bar_start", "bar_end", "first_observed_at", "last_observed_at"}
 )
@@ -650,8 +650,8 @@ def _joined_rows(
         yield rows.to_list()
 
 
-#: 足のファイルが壊れているときに、表を読む道具と、足に直す検査が出す例外。`PanicException` は
-#: 表を読む道具の内部の停止で、`Exception` の仲間ではない。
+#: 足のファイルが壊れているときに、表を読むツールと、足に直す検査が出す例外。`PanicException` は
+#: 表を読むツールの内部の停止で、`Exception` の仲間ではない。
 _DAMAGE: Final = (
     pl.exceptions.PolarsError,
     pl.exceptions.PanicException,
@@ -841,21 +841,22 @@ class ParquetSnapshotStore:
                 f"{snapshot_dir!r} does not name the snapshot {snapshot_id!r} it would hold;"
                 " a snapshot directory is named after its identifier (D03 §3.7.1)"
             )
-        # **リンクを解決する前に**、書き出し先そのものと、根から書き出し先の親までの要素の
-        # 種類を見る。解決後のパスを作ると、置かれたリンク（先が無いものを含む）を辿って
+        # **リンクを解決する前に**、書き出し先そのものと、ルートディレクトリから書き出し先の親までの
+        # 要素の種類を見る。解決後のパスを作ると、置かれたリンク（先が無いものを含む）を辿って
         # リンク先に作れてしまい、循環するリンクは解決の失敗（未捕捉の例外）になる。
         # 解決前に見れば、どれも「既にある／種類が違う」として型付きで止まる。
         root = Path(self.root)
-        # 根そのものは利用者が指す置き場なのでリンクでもよいが、既にあるなら（リンクの
-        # 先が）ディレクトリでなければならない。通常ファイル・先の無いリンク・循環する
+        # ルートディレクトリそのものは利用者が指す保存先なのでリンクでもよいが、既にあるなら（リンク
+        # の先が）ディレクトリでなければならない。通常ファイル・先の無いリンク・循環する
         # リンクなら、その下に snapshot は書けない。
-        # 根がまだ無いときは、根を作るときに通る最初の既存の祖先（`--out` そのもの
-        # など）を同じ条件で見る。
+        # ルートディレクトリがまだ無いときは、ルートディレクトリを作るときに通る最初の既存の祖先
+        # （`--out` そのものなど）を同じ条件で見る。
         existing = next((p for p in (root, *root.parents) if p.is_symlink() or p.exists()), None)
         if existing is not None and not existing.is_dir():
             raise self._root_not_a_directory(existing)
-        # 根の下から書き出し先の親まで（`_pending` など）は、リンクでない実ディレクトリに限る。
-        # リンクを受け入れると、根の中の別の場所へ snapshot を書いてしまう。
+        # ルートディレクトリの下から書き出し先の親まで（`_pending` など）は、リンクでない実
+        # ディレクトリに限る。リンクを受け入れると、ルートディレクトリの中の別の場所へ snapshot を
+        # 書いてしまう。
         parents: list[Path] = []
         current = root
         for part in PurePosixPath(snapshot_dir).parts[:-1]:
@@ -870,7 +871,8 @@ class ParquetSnapshotStore:
         target = root / snapshot_dir
         if target.is_symlink() or target.exists():
             raise self._already_exists(target)
-        # ここまでで根の下にリンクは無いので、解決は失敗しない。根の外を指さないことを確かめる。
+        # ここまででルートディレクトリの下にリンクは無いので、解決は失敗しない。ルートディレクトリの
+        # 外を指さないことを確かめる。
         self._snapshot_path(snapshot_dir)
         try:
             root.mkdir(parents=True, exist_ok=True)
@@ -886,7 +888,8 @@ class ParquetSnapshotStore:
 
     @staticmethod
     def _root_not_a_directory(path: Path) -> SnapshotAlreadyExists:
-        """snapshot の根（またはその最も近い既存の祖先）がディレクトリでないことの例外（R4）。"""
+        """snapshot のルートディレクトリ（またはその最も近い既存の祖先）がディレクトリでないことの
+        例外（R4）。"""
         return SnapshotAlreadyExists(
             f"{path} exists but is not a directory (or links to none); snapshots are"
             " written only under a directory, and nothing was written. Move or delete"
@@ -976,7 +979,7 @@ class ParquetSnapshotStore:
         """partition のファイルの中身が manifest の記録どおりであることを、足に直さずに確かめる。
 
         保存された列の文字列のまま、本数と内容ダイジェストを計算して比べる（D03 §3.7.1、D67
-        第3.1節の 3）。読み取りの許可の確かめは `read_partition` と同じ（ファイルを開く前）。
+        第3.1節の 3）。読み取りの許可の検査は `read_partition` と同じ（ファイルを開く前）。
         使えないファイルは `PartitionFileDamaged`、無いファイルは `FileNotFoundError`。
         """
         self._check_recorded(snapshot_dir, record)
@@ -987,7 +990,7 @@ class ParquetSnapshotStore:
         """1 分足の partition から、開始の時刻と終値だけを、渡された順に読む（D67 第3.3節）。
 
         読みながら `require_recorded_file` と同じ照合を行い、照合の値を計算したのと同じ行から取る。
-        許可の確かめと、使えないファイルの扱いも同じ。足は作らないので `Bar` の検査は通らないが、
+        許可の検査と、使えないファイルの扱いも同じ。足は作らないので `Bar` の検査は通らないが、
         照合に合う中身は、snapshot を承認するときにその検査を通った物である。
         """
         found = MinuteCloses()

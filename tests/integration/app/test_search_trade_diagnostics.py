@@ -308,7 +308,7 @@ def test_a_version_without_diagnostics_says_so(setup: _Setup, tmp_path: Path) ->
     path.write_text(json.dumps(saved, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     text = _report_of(copied, setup)
     _, diagnosis = text.split("## 9. 診断（判定に使わない）")
-    assert diagnosis.count("取引の診断の実装より前に走った版") == 2
+    assert diagnosis.count("取引の診断の実装より前に実行した版") == 2
 
 
 def test_unavailable_diagnostics_do_not_change_the_judgement(

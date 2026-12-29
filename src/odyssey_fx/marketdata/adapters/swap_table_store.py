@@ -1,6 +1,6 @@
 """承認済みのスワップの値の版を読む口（D29 §3.6・§3.7・§4.6 の (4)。実装 PR 3）。
 
-置き場は取り込みの道具（`tools/ops/swap_ingest/`）が書く `data/swap_tables/<識別子>/` で、
+保存先は取り込みのツール（`tools/ops/swap_ingest/`）が書く `data/swap_tables/<識別子>/` で、
 `manifest.json`（版管理）と `table.csv`（版管理の外）を読む。読めるのは承認済みの値の版だけ。
 
 読めないとき（値の版が無い・承認前・識別子と中身が合わない・表のダイジェストが合わない）は
@@ -30,7 +30,7 @@
 並びに入った価格の partition と同じ通貨ペア・区分・週のファイルだけを開き、並びに無い週・別の
 通貨ペア・換算用にだけ読む partition の週のファイルは開かない。許可を渡さない読み取りは何も開か
 ずに拒む。スワップの partition は状態を持たず、消費の記録も書かない（D29-15 (a)）。最終検証の
-計画の段の確かめ（`final_successor_problems`）は、manifest と、run が読む予定の週のファイルの有無と
+計画の段の検査（`final_successor_problems`）は、manifest と、run が読む予定の週のファイルの有無と
 ハッシュだけを見る。ファイルの中身は解釈しない（2026-12-28 の改訂。D50 の実装 PR 8 の確認ページ 3 回
 目の答え 4 = A。仮置き 160 の「有無だけ」を改めた）。
 """
@@ -99,7 +99,7 @@ def load_swap_table(tables_root: Path, ref: SwapTableRef) -> SwapTable | SwapTab
     except _Refused as refused:
         return SwapTableUnavailable(ref=ref, cause=str(refused))
     except OSError as error:
-        # 置き場のどのファイルの読み取りの失敗（権限・I/O）も、読めない値の版として返す
+        # 保存先のどのファイルの読み取りの失敗（権限・I/O）も、読めない値の版として返す
         # （run の失敗として記録できるようにする。例外で run の記録を残さずに止めない）。
         return SwapTableUnavailable(
             ref=ref, cause=f"the swap table version {ref.version_id} cannot be read: {error}"
@@ -264,8 +264,8 @@ def read_permitted_raw(
 ) -> bytes:
     """関所の品質確認の許可が覆う原ファイルだけを読む（D29 §3.9.4、ADR-0036 第9項の 2）。
 
-    許可が置き場とハッシュの両方を覆うことを**読む前に**確かめ（覆わなければ開かない）、読んだバイト
-    列の SHA-256 が記録と同じことを確かめる（違えば返さない）。文には置き場と種別だけを書く。
+    許可が保存先とハッシュの両方を覆うことを**読む前に**確かめ（覆わなければ開かない）、読んだバイト
+    列の SHA-256 が記録と同じことを確かめる（違えば返さない）。文には保存先と種別だけを書く。
     """
     if not permit.covers_raw_file(location, sha256):
         raise HoldoutAccessViolation(
@@ -300,7 +300,7 @@ def read_table_bytes(tables_root: Path, version: str, sha256: str) -> bytes:
 
 
 def stage_sealed_successor(tables_root: Path, version: str, *, files: Mapping[str, bytes]) -> Path:
-    """後継の版のファイルを組み立ての途中の置き場に書き、その置き場を返す（D29 §3.9.5）。
+    """後継の版のファイルを組み立ての途中のフォルダに書き、そのフォルダを返す（D29 §3.9.5）。
 
     `files` は値の版のディレクトリからの相対パス → 中身。同じ識別子の値の版が既にあれば書かない
     （確定済みは上書きしない。D29 §3.7）。最終の名前に移すのは `publish_staged`。
@@ -324,7 +324,7 @@ def stage_sealed_successor(tables_root: Path, version: str, *, files: Mapping[st
 
 
 def publish_staged(staging: Path, final: Path) -> None:
-    """組み立てた置き場を最終の名前に移す。既にあれば失敗（上書きしない）。"""
+    """組み立てたフォルダを最終の名前に移す。既にあれば失敗（上書きしない）。"""
     if final.exists():
         discard_staged(staging)
         raise SealedSwapStop(f"the swap table version {final.name} already exists")
@@ -332,7 +332,7 @@ def publish_staged(staging: Path, final: Path) -> None:
 
 
 def discard_staged(staging: Path) -> None:
-    """組み立ての途中の置き場を消す（結果を出さないとき。D29 §3.9.10 の W2）。"""
+    """組み立ての途中のフォルダを消す（結果を出さないとき。D29 §3.9.10 の W2）。"""
     shutil.rmtree(staging, ignore_errors=True)
 
 
@@ -341,7 +341,7 @@ def sealed_partition_problems(directory: Path, identity_sealed: object) -> str |
 
     取り込み済みなら、`sealed/` の下のファイルの集合が記録の partition と同じで、各ファイルの
     SHA-256 が記録と同じこと（D29 §3.9.5 の承認、W11）。未取り込みなら `sealed/` が無いこと。
-    合わない理由を返す（置き場と種別だけ。値を含めない）。合えば `None`。
+    合わない理由を返す（保存先と種別だけ。値を含めない）。合えば `None`。
     """
     try:
         ingested = sealed_part_of(identity_sealed)
@@ -454,13 +454,13 @@ def final_successor_problems(
     required_last_date: date | None,
     partitions: Iterable[SwapPartitionKey],
 ) -> str | None:
-    """最終検証が使う後継の版の確かめ（計画の段。封印を開く前。仮置き 160【決定】）。
+    """最終検証が使う後継の版の検査（計画の段。封印を開く前。仮置き 160【決定】）。
 
     `manifest.json`（値を含まない）で、(1) 承認済み、(2) 研究の期間の部分の
     ダイジェストが `research_part_digest`（記録票の値の版の参照。研究ポリシー第 6 版が固定する値）
     と同じ、(3) 封印の部分の最後の日が `required_last_date`（最終検証の区間の最後の日替わりの日付）
     以後、を確かめる。あわせて、`partitions`（許可の並びが読ませる週）の封印の partition が識別の
-    材料に記録され、`table.csv` とそのファイルが置き場にあり、封印の partition のハッシュが記録と同
+    材料に記録され、`table.csv` とそのファイルが保存先にあり、封印の partition のハッシュが記録と同
     じことを確かめる（中身は解釈しない。壊れたファイルのために封印を失敗で消費しないため）。満たさない
     理由を返す（値を含めない）。満たせば `None`。
     """
@@ -517,7 +517,7 @@ def final_successor_problems(
             f" {required_last_date.isoformat()} of the final-validation window"
             " (D29 仮置き 160 の (3))"
         )
-    # 許可の並びが読ませる週の封印の partition と置き場
+    # 許可の並びが読ませる週の封印の partition と保存先
     recorded = {
         (entry.symbol, entry.access_class, entry.week_start): entry.sha256
         for entry in ingested.partitions
@@ -566,7 +566,7 @@ def load_final_swap_table(
 
     `grant` は関所の最終評価の許可の並び（価格の partition を読ませるのと同じ許可）。許可が無ければ
     何も開かずに `HoldoutAccessViolation`。研究の期間の行は後継の版の `table.csv` から研究の run の
-    読む口と同じ確かめで読み（`load_swap_table`）、封印の行は許可の並びの `symbol` の区分と週の
+    読む口と同じ検査で読み（`load_swap_table`）、封印の行は許可の並びの `symbol` の区分と週の
     ファイルだけを、識別の材料のハッシュと行の数と照らしてから読む（仮置き 159）。並びに無い週・別の
     通貨ペア・`exclude`（換算用にだけ読む partition）の週のファイルは開かない。消費の記録は書かない
     （D29-15 (a)）。読めないときは `SwapTableUnavailable`（理由の文に値・日付・行番号を書かない）。
@@ -603,7 +603,7 @@ def _load_final(
     try:
         manifest = json.loads((directory / "manifest.json").read_text(encoding="utf-8"))
         identity = manifest["identity"]
-        # 読み直した識別の材料も識別子と合うこと（`_load` の確かめの後に書き換わっていない）。
+        # 読み直した識別の材料も識別子と合うこと（`_load` の検査の後に書き換わっていない）。
         if version_id(identity) != ref.version_id:
             raise _Refused(
                 f"the manifest of {ref.version_id} does not hash to its identifier (D29 §3.6)"
@@ -643,7 +643,7 @@ def _read_sealed_partition(
 ) -> list[TableRow]:
     """封印の partition の 1 ファイル（ハッシュと行の数を識別の材料と照らす）。
 
-    理由の文には置き場と種別だけを書く（行番号・日付・値・形を書かない。仮置き 155【決定】）。
+    理由の文には保存先と種別だけを書く（行番号・日付・値・形を書かない。仮置き 155【決定】）。
     """
     where = f"{entry.relative_path} of {ref.version_id}"
     path = directory / entry.relative_path

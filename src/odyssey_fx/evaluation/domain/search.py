@@ -2191,7 +2191,7 @@ class CombinedVerdict:
     `split` は「組の間で割れた」（両組とも判定が出て片方だけが満たす）とき `True`。`hold` は組の
     保留の印で、組の判定が「証拠不足」でなければ `None`。「証拠不足」のときは `True`（保留）・
     `False`（保留にしない）・`None`（値なし。収益性を判定できない組がある（要決定 3）か、候補の組を
-    走らせていない（D68 §8 の仮決定 4））。
+    実行していない（D68 §8 の仮決定 4））。
     """
 
     verdict: SearchVerdict
@@ -2246,7 +2246,7 @@ def _combined_hold(items: Sequence[VariantOutcome]) -> bool | None:
 def combine_verdicts(standard: VariantOutcome, candidate: VariantOutcome | None) -> CombinedVerdict:
     """組の判定（D09 §7.12 の順。最初に当てはまるもの）。
 
-    0. 候補の組を走らせていない（`None`。D68 §3.3）→ 標準の組の区分のまま。割れたとはせず、組の
+    0. 候補の組を実行していない（`None`。D68 §3.3）→ 標準の組の区分のまま。割れたとはせず、組の
        保留の印は値なし。標準の組が「満たす」なら、候補の組の結果が要るので構造エラー。
 
     1. どちらかの組が「判定できない」→ 判定できない。
@@ -2310,7 +2310,7 @@ def _require_verdict_purpose(verdict: SearchVerdict, purpose: StandardPurpose) -
 class SearchOutcome:
     """結末記録の探索の項目（D09 §3・§10.6。2026-10-21 改訂: 組ごとの値と組の判定を持つ）。
 
-    `variants` は組ごとの値（`VariantOutcome`。走らせていない候補の組は `None`。D68 §3.3）、
+    `variants` は組ごとの値（`VariantOutcome`。実行していない候補の組は `None`。D68 §3.3）、
     `combined` は組の判定（1 実行に 1 つ。D09 §7.12）、`ledger_execution` は試行台帳の実行番号、
     `purpose` は評価基準の用途。
     """
@@ -2455,7 +2455,7 @@ def grid_neighbors(plan: SearchPlan) -> tuple[tuple[int, ...], ...]:
     return tuple(found)
 
 
-# --- 内部の小道具 -------------------------------------------------------------
+# --- 内部の補助関数 -------------------------------------------------------------
 
 
 def _ordinal(member: Enum) -> int:
@@ -3803,9 +3803,10 @@ class TrialLedgerEvent(Enum):
 #: （人間の決定 2026-12-24。D46 の決定 D46-R7）。新しく書く行には使わない。
 TRIAL_LEDGER_SCHEMA_VERSION_2: Final = 2
 #: これから書く行の形式版（人間の決定 2026-12-24。D46 の決定 D46-Q4・D46-R1）。版 2 の全項目に、
-#: 行の種類・前さばきの結果・前さばきの結果のファイルの要約値を足した（`TrialLedgerEntryV3`）。
+#: 行の種類・事前スクリーニングの結果・事前スクリーニングの結果のファイルの要約値を足した
+#: （`TrialLedgerEntryV3`）。
 TRIAL_LEDGER_SCHEMA_VERSION: Final = 3
-#: 走らせていない候補の組の結果を空にできる行の形式版（D68 の決定 D68-2 = A）。項目は版 3 と同じ。
+#: 実行していない候補の組の結果を空にできる行の形式版（D68 の決定 D68-2 = A）。項目は版 3 と同じ。
 #: 読むだけで、書き始めるのは D68 §5.1 の順 3。
 TRIAL_LEDGER_SCHEMA_VERSION_4: Final = 4
 
@@ -3817,16 +3818,16 @@ class LedgerRowKind(Enum):
     SEARCH = "SEARCH"
     #: 比較の基準の実験（名前の頭 `baseline_`。D45 §5）。
     BASELINE = "BASELINE"
-    #: 前さばき（実験の名前の頭 `screening_`。D46）。
+    #: 事前スクリーニング（実験の名前の頭 `screening_`。D46）。
     SCREENING = "SCREENING"
 
 
-#: 前さばきの行の実験の名前の頭（D46 の 1 回目の軽い確認 a）。
+#: 事前スクリーニングの行の実験の名前の頭（D46 の 1 回目の軽い確認 a）。
 SCREENING_EXPERIMENT_PREFIX: Final = "screening_"
 
 
 #: 比較の基準の実験の名前の頭（`baseline_comparison.BASELINE_EXPERIMENT_PREFIX` と同じ字。判定の
-#: 部品は比べの部品を import しないので値を写す。試験が同じことを確かめる）。
+#: 部品は比べの部品を import しないので値を写す。テストが同じことを確かめる）。
 LEDGER_BASELINE_PREFIX: Final = "baseline_"
 
 
@@ -3837,7 +3838,7 @@ def _baseline_names(experiment_name: str, strategy_id: str) -> bool:
 def ledger_kind_of_names(experiment_name: str, strategy_id: str) -> LedgerRowKind:
     """実験と戦略の名前の頭から決まる行の種類（D45 の決定 A2-Q3、D46 の軽い確認 a）。
 
-    前さばきは実験の名前の頭だけで見る（行の戦略の名前は本番と同じ。決定 D46-Q6）。
+    事前スクリーニングは実験の名前の頭だけで見る（行の戦略の名前は本番と同じ。決定 D46-Q6）。
     """
     if experiment_name.startswith(SCREENING_EXPERIMENT_PREFIX):
         return LedgerRowKind.SCREENING
@@ -3847,10 +3848,10 @@ def ledger_kind_of_names(experiment_name: str, strategy_id: str) -> LedgerRowKin
 
 
 class ScreeningLedgerResult(Enum):
-    """前さばきの終わりの行に書く結果（決定 D46-Q4・D46-R2）。
+    """事前スクリーニングの終わりの行に書く結果（決定 D46-Q4・D46-R2）。
 
     初めの 4 つは `ScreeningVerdict` と同じ値。`UNAVAILABLE`（出せない）の理由の文は台帳に書かず、
-    前さばきの結果のファイルで見る。
+    事前スクリーニングの結果のファイルで見る。
     """
 
     DISPLAY_ONLY = "DISPLAY_ONLY"
@@ -3960,7 +3961,7 @@ class VariantLedgerResult:
 class LedgerResults:
     """結末の行の組の結果（組の判定の印と組ごとの結果。実装 PR の仮置き 55）。
 
-    組の判定そのものは行の最上位の `verdict` に置く（最上位は実験の状態と組の判定）。走らせて
+    組の判定そのものは行の最上位の `verdict` に置く（最上位は実験の状態と組の判定）。実行して
     いない候補の組の結果は `None`（空でよい行かどうかは、読込の検査 L5 が見る。D68 §3.3）。
     """
 
@@ -4082,8 +4083,8 @@ class TrialLedgerEntryV3(TrialLedgerEntry):
     """形式版 3 の行（人間の決定 2026-12-24。D46 の決定 D46-Q4・D46-R1〜D46-R3）。
 
     - `kind`: 行の種類。名前の頭と食い違う行は読込の検査 L5 で止める。
-    - `screening_result`・`screening_artifact_digest`: 前さばきの終わりの行だけが持つ結果と、
-      結果のファイル `screening.json` の SHA-256。ほかの行では空。
+    - `screening_result`・`screening_artifact_digest`: 事前スクリーニングの終わりの行だけが持つ
+      結果と、結果のファイル `screening.json` の SHA-256。ほかの行では空。
     """
 
     kind: LedgerRowKind
@@ -4127,8 +4128,8 @@ LEDGER_ENTRY_TYPES: Final[Mapping[int, type[TrialLedgerEntry]]] = MappingProxyTy
 def ledger_kind(entry: TrialLedgerEntry) -> LedgerRowKind:
     """行の種類。形式版 3 以上は欄から、形式版 2 は名前の頭から読む（決定 D46-R7）。
 
-    形式版 2 の行に前さばきは無い（前さばきの行は版 3 でだけ書く）ので、版 2 の行の名前が
-    `screening_` で始まっていても探索（か基準）として読む。
+    形式版 2 の行に事前スクリーニングは無い（事前スクリーニングの行は版 3 でだけ書く）ので、版 2 の
+    行の名前が `screening_` で始まっていても探索（か基準）として読む。
     """
     if isinstance(entry, TrialLedgerEntryV3):
         return entry.kind
@@ -4145,11 +4146,11 @@ def screening_ledger_experiment_id(
     plan: SearchPlan,
     period: Interval,
 ) -> ExperimentId:
-    """前さばき専用の実験の識別子（決定 D46-Q1）。
+    """事前スクリーニング専用の実験の識別子（決定 D46-Q1）。
 
-    カードの実験の名前（頭を付ける前）・版・前さばきの版・探索の計画・見た区間から計算する。
-    同じ前さばきのやり直しは同じ識別子になり、2 回目の実行と数える。本番の識別子（記録票から
-    計算する。D07 §19.2）とは材料の形が違うので同じ値にならない。
+    カードの実験の名前（頭を付ける前）・版・事前スクリーニングの版・探索の計画・見た区間から
+    計算する。同じ事前スクリーニングのやり直しは同じ識別子になり、2 回目の実行と数える。本番の識別子
+    （記録票から計算する。D07 §19.2）とは材料の形が違うので同じ値にならない。
     """
     return ExperimentId(
         digest(
@@ -4315,7 +4316,7 @@ def _candidate_not_run_defect(entry: TrialLedgerEntry, results: LedgerResults) -
 
 
 def _screening_finish_defect(entry: TrialLedgerEntryV3) -> str | None:
-    """L5 の前さばきの終わりの行: 判定の欄は空で、結果と結果のファイルの要約値を持つ。"""
+    """L5 の事前スクリーニングの終わりの行: 判定の欄は空で、結果と結果のファイルの要約値を持つ。"""
     from odyssey_fx.evaluation.domain.experiment import ExperimentStatus
 
     if entry.status is not ExperimentStatus.COMPLETED:
@@ -4330,7 +4331,7 @@ def _screening_finish_defect(entry: TrialLedgerEntryV3) -> str | None:
 def _verdict_purpose_defect(entry: TrialLedgerEntry) -> str | None:
     """L10: 判定と用途の組が実験の判定の手順4 で作れる組か（D09 §7.3。Q33）。
 
-    組の判定（最上位の `verdict`）と、走らせた組ごとの判定の両方に当てる（実装 PR の仮置き 55）。
+    組の判定（最上位の `verdict`）と、実行した組ごとの判定の両方に当てる（実装 PR の仮置き 55）。
     """
     verdicts = [entry.verdict]
     if entry.results is not None:
@@ -4465,8 +4466,8 @@ def finished_screening_entry(
     result: ScreeningLedgerResult,
     artifact_digest: ContentDigest,
 ) -> TrialLedgerEntryV3:
-    """前さばきの終わりの行: 開始の行の項目を写し、結果と `screening.json` の要約値だけを足す
-    （決定 D46-Q4・D46-R2・D46-R3。判定の欄は空のまま）。"""
+    """事前スクリーニングの終わりの行: 開始の行の項目を写し、結果と `screening.json` の要約値だけを
+    足す（決定 D46-Q4・D46-R2・D46-R3。判定の欄は空のまま）。"""
     from odyssey_fx.evaluation.domain.experiment import ExperimentStatus
 
     if (
@@ -4541,12 +4542,13 @@ class PriorExecution:
     search_plan_digest: ContentDigest
     verdict: SearchVerdict | None
     kind: LedgerRowKind = LedgerRowKind.SEARCH
-    #: 前さばきの結果（前さばきの終わりの行があるときだけ。決定 D46-Q6 と軽い確認 d）。
+    #: 事前スクリーニングの結果（事前スクリーニングの終わりの行があるときだけ。決定 D46-Q6 と軽い
+    #: 確認 d）。
     screening_result: ScreeningLedgerResult | None = None
 
 
 def screening_result_of(line: TrialLedgerLine | None) -> ScreeningLedgerResult | None:
-    """終わりの行の前さばきの結果（行が無い・前さばきでなければ `None`）。"""
+    """終わりの行の事前スクリーニングの結果（行が無い・事前スクリーニングでなければ `None`）。"""
     entry = None if line is None else line.entry
     return entry.screening_result if isinstance(entry, TrialLedgerEntryV3) else None
 
@@ -4654,11 +4656,11 @@ def unmatched_binding(
 
     `bindings` は各実験の版の「束縛の記録がある最も新しい世代」の束縛の記録を
     `(パス, 中身か読めない理由)` で並べたもの（`ExperimentStore.read_ledger_bindings`）。パスは
-    実験の版のディレクトリのパスから始まる。`running` は走らせている実験の版のディレクトリの
+    実験の版のディレクトリのパスから始まる。`running` は実行中の実験の版のディレクトリの
     パス（`experiment run` の採番の読込のとき。`experiment ledger` では `None`）。
 
     台帳と合わない記録（読めない記録を含む）がある版を**数え直し待ち**と呼ぶ。数え直し待ちが
-    無ければ `None`。走らせている版自身が数え直し待ちなら、ほかの版が数え直し待ちでも `None`
+    無ければ `None`。実行中の版自身が数え直し待ちなら、ほかの版が数え直し待ちでも `None`
     （その版の再実行だけを通す）。それ以外は、パスの辞書順で最初の数え直し待ちを
     `(パス, 理由)` で返す。
     """
@@ -4691,8 +4693,8 @@ def lineage_of(
 
     `viewed_before` は、元の実行の開始の行の検証区間と、その行の系譜の `viewed_before` の和
     （元の実行の側を先に、重複を除く）。元の実行の開始の行が台帳に無ければ理由の文字列を返す
-    （台帳にある実行だけを指せる。読込で確かめた後に台帳が変わった場合）。前さばきの行は元の
-    実行にできないので、同じく理由の文字列を返す（人間の決定 2026-12-25。D46 の決定 D46-T1）。
+    （台帳にある実行だけを指せる。読込で確かめた後に台帳が変わった場合）。事前スクリーニングの行は
+    元の実行にできないので、同じく理由の文字列を返す（人間の決定 2026-12-25。D46 の決定 D46-T1）。
     """
     if derived_from is None:
         return Lineage(

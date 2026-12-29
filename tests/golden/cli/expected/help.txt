@@ -86,11 +86,11 @@ options:
   --fetch-date FETCH_DATE
                         取得日（例 2026-10-16）
   --symbol SYMBOL       通貨（例 EURJPY）。1 回で 1 通貨
-  --raw-root RAW_ROOT   原データを実際に読む基点（既定は列対応の宣言の root。許可の対象と結果の置き場は正規の置き場
+  --raw-root RAW_ROOT   原データを実際に読む基点（既定は列対応の宣言の root。許可の対象と結果の保存先は正規の保存先
                         data/raw/oanda_mt5/<取得日>/ のまま）
   --repo-root REPO_ROOT
                         リポジトリの位置（規則・許可・記録の基点）
-  --out OUT             結果の JSON の書き出し先（置き場・ハッシュ・合否・閲覧の識別子だけ。省略可。既にあれば失敗）
+  --out OUT             結果の JSON の書き出し先（保存先・ハッシュ・合否・閲覧の識別子だけ。省略可。既にあれば失敗）
 ===== odyssey-fx data classify --help =====
 usage: odyssey-fx data classify [-h] --pending PENDING --decisions DECISIONS
                                 --timeframes TIMEFRAMES --out OUT
@@ -148,7 +148,7 @@ options:
   --symbols SYMBOLS [SYMBOLS ...]
                         絞り込む銘柄（任意。代表例の試行に使う）
   --interval START END  絞り込む区間（任意。UTC の時刻 2 つ。足の区間がこの中に収まる対象足だけを残す）
-  --out OUT             補充の置き場（data/raw/market/refill/）
+  --out OUT             補充の保存先（data/raw/market/refill/）
   --snapshots SNAPSHOTS
                         snapshot の基点（既定は data/snapshots）
   --datasource DATASOURCE
@@ -166,9 +166,9 @@ options:
   -h, --help            show this help message and exit
   --plan PLAN           取得計画の識別子（plan_id）
   --retry-failed        取得できなかった時間ファイルを取り直しの対象に戻してから取得する（D03 §14.12）
-  --out OUT             補充の置き場（data/raw/market/refill/）
+  --out OUT             補充の保存先（data/raw/market/refill/）
   --repo-root REPO_ROOT
-                        リポジトリの位置（既定は現在のディレクトリ。補充の置き場の検査に使う）
+                        リポジトリの位置（既定は現在のディレクトリ。補充の保存先の検査に使う）
 ===== odyssey-fx data refill finalize --help =====
 usage: odyssey-fx data refill finalize [-h] --plan PLAN --out OUT
                                        [--snapshots SNAPSHOTS]
@@ -179,7 +179,7 @@ usage: odyssey-fx data refill finalize [-h] --plan PLAN --out OUT
 options:
   -h, --help            show this help message and exit
   --plan PLAN           取得計画の識別子（plan_id）
-  --out OUT             補充の置き場（data/raw/market/refill/）
+  --out OUT             補充の保存先（data/raw/market/refill/）
   --snapshots SNAPSHOTS
                         snapshot の基点（既定は data/snapshots。計画の入力 snapshot を読む）
   --datasource DATASOURCE
@@ -212,7 +212,7 @@ options:
                         の実験設定のパスもここを基点に解決する（既定は現在のディレクトリ）
   --replace             同じ実行の識別子の成果物が既にある場合に置き換える（既定は失敗、ADR-0006）
   --swap-tables SWAP_TABLES
-                        スワップの値の版の置き場（data/swap_tables/）。実験設定が swap_table
+                        スワップの値の版の保存先（data/swap_tables/）。実験設定が swap_table
                         を書くときだけ読む。既定は --snapshots の親の下の swap_tables
 ===== odyssey-fx evaluate --help =====
 usage: odyssey-fx evaluate [-h] --run RUN --calendar CALENDAR [--out OUT]
@@ -233,18 +233,17 @@ usage: odyssey-fx experiment [-h]
 positional arguments:
   {run,screen,report,ledger,review,reproduce,final-validate,fix,fix-check,fix-show}
     run                 書式 v2 の実験設定から、記録票を保存してから run と評価を行う（D07 §19.4）
-    screen              版 1 の探索の実験設定から、合図の後の値動きを同じ条件のランダムな時刻と比べる前さばきを走らせ、scree
-                        ning.json と screening.md を書く（判定に使わない。D46）
+    screen              版 1 の探索の実験設定から、合図の後の値動きを同じ条件のランダムな時刻と比べる事前スクリーニングを実行し、
+                        screening.json と screening.md を書く（判定に使わない。D46）
     report              保存済みの成果物だけから実験のレポート（report.md）を作り直す（D07 §22）
     ledger              試行台帳を研究ポリシーの版ごとにまとめた一覧を出す（ファイルは書かない。D09 §11.4）
     review              探索の実験の1つの実行を採用審査し、審査台帳に1行足す（D16 §11。標準出力に数値を出さない）
     reproduce           記録票と結末記録だけから run と評価をやり直し、結果が一致するかを判定する（D07 §21）
     final-validate      選別を通った候補を封印期間で 1 回だけ確かめる（関所の最終評価の許可・消費の記録・判定。D09
                         §9.10）
-    fix                 採用審査で「進める」になった候補の固定の前の確かめ（9
-                        項目）を行い、通れば固定の記録を作業木に書く（commit・PR・merge はしない。D09
-                        §9.11.10）
-    fix-check           作業木の既存の固定の記録に固定の前の確かめ（9 項目）を当て直す（何も書かない）
+    fix                 採用審査で「進める」になった候補の固定の前の検査（9 項目）を行い、通れば固定の記録を worktree
+                        に書く（commit・PR・merge はしない。D09 §9.11.10）
+    fix-check           worktree の既存の固定の記録に固定の前の検査（9 項目）を当て直す（何も書かない）
     fix-show            origin の既定ブランチ上の有効な固定の記録と、固定時点・開始・前向きの期間を出す（何も書かない）
 
 options:
@@ -267,13 +266,14 @@ options:
   --repo-root REPO_ROOT
                         実験設定のパスを解決し、`uv.lock` と作業ツリーの状態を読むリポジトリの位置
   --variant-mode {serial,parallel}
-                        探索の実験の標準と候補の組の走らせ方。serial = 今の順番（既定）、parallel = 2
-                        つの子プロセスで同時に走らせる（空きメモリが足りなければ順番に切り替える。D26 §3）
+                        探索の実験の標準と候補の組の実行方法。serial = 今の順番（既定）、parallel = 2
+                        つの子プロセスで同時に実行する（空きメモリが足りなければ順番に切り替える。D26 §3）
   --swap-tables SWAP_TABLES
-                        スワップの値の版の置き場（data/swap_tables/）。実験設定が swap_table
+                        スワップの値の版の保存先（data/swap_tables/）。実験設定が swap_table
                         を書くときだけ読む。既定は --snapshots の親の下の swap_tables
   --baseline-root BASELINE_ROOT
-                        基準との比べで基準の実験を探す根（実行器が AWS で走った基準の使い捨ての写しを渡す。D45 第18節）
+                        基準との比べで基準の実験を探すルートディレクトリ（Voyager Research Engine が AWS
+                        で実行した基準の使い捨ての写しを渡す。D45 第18節）
 ===== odyssey-fx experiment screen --help =====
 usage: odyssey-fx experiment screen [-h] --experiment EXPERIMENT --snapshots
                                     SNAPSHOTS --out OUT --card CARD
@@ -289,19 +289,20 @@ options:
                         版 1 の探索の実験設定（YAML。書式 v2 だけ）
   --snapshots SNAPSHOTS
                         snapshot の基点（data/snapshots/）
-  --out OUT             成果物を書くディレクトリ（実行器は
+  --out OUT             成果物を書くディレクトリ（Voyager Research Engine は
                         runs/experiments/<実験>/v1/screening/attempts/<試み>/
-                        を渡す）。前さばきの run の判断履歴はこの下の一時の置き場に書き、読んだら消す
+                        を渡す）。事前スクリーニングの run の判断履歴はこの下の一時の保存先に書き、読んだら消す
   --card CARD           カードの識別子（乱数の種の材料）
   --screening-version SCREENING_VERSION
-                        前さばきの版（乱数の種の材料。既定 1。実行器は設定ファイルの値を渡す）
-  --attempt ATTEMPT     実行器の試みの番号（成果物に写す）
+                        事前スクリーニングの版（乱数の種の材料。既定 1。Voyager Research Engine
+                        は設定ファイルの値を渡す）
+  --attempt ATTEMPT     Voyager Research Engine の試みの番号（成果物に写す）
   --launch-id LAUNCH_ID
-                        実行器の起動の記録の識別子（成果物に写す）
+                        Voyager Research Engine の起動の記録の識別子（成果物に写す）
   --repo-root REPO_ROOT
                         実験設定のパスを解決し、`uv.lock` と作業ツリーの状態を読むリポジトリの位置
   --swap-tables SWAP_TABLES
-                        スワップの値の版の置き場（data/swap_tables/）。実験設定が swap_table
+                        スワップの値の版の保存先（data/swap_tables/）。実験設定が swap_table
                         を書くときだけ読む。既定は --snapshots の親の下の swap_tables
 ===== odyssey-fx experiment report --help =====
 usage: odyssey-fx experiment report [-h] --experiment-dir EXPERIMENT_DIR
@@ -312,8 +313,8 @@ options:
   --experiment-dir EXPERIMENT_DIR
                         実験の版のディレクトリ（runs/experiments/<名前>/v<版>/）
   --repo-root REPO_ROOT
-                        試行台帳と研究ポリシーの版の登録簿を読むリポジトリの根（探索の実験では必須。単一実行の実験では使わない。D0
-                        9 §11.4）
+                        試行台帳と研究ポリシーの版の登録簿を読むリポジトリのルートディレクトリ（探索の実験では必須。単一実行の実験で
+                        は使わない。D09 §11.4）
 ===== odyssey-fx experiment ledger --help =====
 usage: odyssey-fx experiment ledger [-h] --repo-root REPO_ROOT --out OUT
                                     [--strategy STRATEGY]
@@ -322,7 +323,7 @@ options:
   -h, --help            show this help message and exit
   --repo-root REPO_ROOT
                         試行台帳（research/trial_ledger.jsonl）と研究ポリシーの版の登録簿を読むリポジトリ
-                        の根
+                        のルートディレクトリ
   --out OUT             束縛の記録を集める成果物の基点（`experiment run` の --out と同じ指し方。D09
                         §10.12.2）
   --strategy STRATEGY   1つの戦略（strategy_id）に絞る
@@ -341,7 +342,7 @@ options:
   --execution EXECUTION
                         審査する試行台帳の実行番号（1 以上）
   --repo-root REPO_ROOT
-                        試行台帳・登録簿・審査の規則のファイル・審査台帳を読むリポジトリの根
+                        試行台帳・登録簿・審査の規則のファイル・審査台帳を読むリポジトリのルートディレクトリ
   --experiment-dir EXPERIMENT_DIR
                         実験の版のディレクトリ（runs/experiments/<名前>/v<版>/）。入口を通った後にだけ開く（
                         入口で拒否するときは無くてよい。仮置き 13）
@@ -350,7 +351,7 @@ options:
   --out OUT             成果物の基点（固定した試行の run と、数値の記録
                         runs/experiments/<名前>/v<版>/review/<乱数>/ を書く）
   --swap-tables SWAP_TABLES
-                        スワップの値の版の置き場（data/swap_tables/）。実験設定が swap_table
+                        スワップの値の版の保存先（data/swap_tables/）。実験設定が swap_table
                         を書くときだけ読む。既定は --snapshots の親の下の swap_tables
 ===== odyssey-fx experiment reproduce --help =====
 usage: odyssey-fx experiment reproduce [-h] --experiment-dir EXPERIMENT_DIR
@@ -369,10 +370,10 @@ options:
   --repo-root REPO_ROOT
                         現在の環境の `uv.lock` を読むリポジトリの位置（設定ファイルは読まない）
   --variant-mode {serial,parallel}
-                        探索の実験の標準と候補の組の走らせ方。serial = 今の順番（既定）、parallel = 2
-                        つの子プロセスで同時に走らせる（空きメモリが足りなければ順番に切り替える。D26 §3）
+                        探索の実験の標準と候補の組の実行方法。serial = 今の順番（既定）、parallel = 2
+                        つの子プロセスで同時に実行する（空きメモリが足りなければ順番に切り替える。D26 §3）
   --swap-tables SWAP_TABLES
-                        スワップの値の版の置き場（data/swap_tables/）。実験設定が swap_table
+                        スワップの値の版の保存先（data/swap_tables/）。実験設定が swap_table
                         を書くときだけ読む。既定は --snapshots の親の下の swap_tables
 ===== odyssey-fx experiment final-validate --help =====
 usage: odyssey-fx experiment final-validate [-h] --experiment-dir
@@ -389,7 +390,7 @@ options:
   --execution EXECUTION
                         実行番号（試行台帳の番号）
   --repo-root REPO_ROOT
-                        リポジトリの根（git の作業木）
+                        リポジトリのルートディレクトリ（git の worktree）
   --snapshots SNAPSHOTS
                         snapshot の基点（既定は <repo-
                         root>/data/snapshots。リポジトリの中に置く）
@@ -413,14 +414,14 @@ options:
   --execution EXECUTION
                         実行番号（試行台帳の番号）
   --repo-root REPO_ROOT
-                        リポジトリの根（git の作業木）
+                        リポジトリのルートディレクトリ（git の worktree）
   --snapshots SNAPSHOTS
                         snapshot の基点（既定は <repo-
                         root>/data/snapshots。リポジトリの中に置く）
   --by BY               記録者（固定の記録の fixed_by）
   --supersede           この実行の有効な固定の記録を、新しい番号の記録で置き換える（最終検証の申請の前の書き誤りの直しだけ。仮置き
                         F1-12）
-  --dry-run             確かめだけを行い、何も書かない
+  --dry-run             検査だけを行い、何も書かない
 ===== odyssey-fx experiment fix-check --help =====
 usage: odyssey-fx experiment fix-check [-h] --experiment-dir EXPERIMENT_DIR
                                        --execution EXECUTION
@@ -434,7 +435,7 @@ options:
   --execution EXECUTION
                         実行番号（試行台帳の番号）
   --repo-root REPO_ROOT
-                        リポジトリの根（git の作業木）
+                        リポジトリのルートディレクトリ（git の worktree）
   --snapshots SNAPSHOTS
                         snapshot の基点（既定は <repo-
                         root>/data/snapshots。リポジトリの中に置く）
@@ -451,7 +452,7 @@ options:
   --execution EXECUTION
                         実行番号
   --repo-root REPO_ROOT
-                        リポジトリの根（git の作業木）
+                        リポジトリのルートディレクトリ（git の worktree）
 ===== odyssey-fx gate --help =====
 usage: odyssey-fx gate [-h] {judge-violation,judge-no-violation} ...
 
@@ -481,7 +482,7 @@ options:
   --judged-at JUDGED_AT
                         判定の日時（UTC。例 2026-10-29T12:00:00Z）
   --repo-root REPO_ROOT
-                        リポジトリの位置（品質確認の閲覧の記録と git の作業木。既定は現在のディレクトリ）
+                        リポジトリの位置（品質確認の閲覧の記録と git の worktree。既定は現在のディレクトリ）
   --snapshots SNAPSHOTS
                         snapshot の基点（既定は <repo-
                         root>/data/snapshots。リポジトリの中に置く）
@@ -499,8 +500,8 @@ options:
   --judged-at JUDGED_AT
                         判定の日時（UTC。例 2026-10-29T12:00:00Z）
   --repo-root REPO_ROOT
-                        行を足す作業フォルダの根（既定は現在のディレクトリ）
-  --dry-run             確かめだけを行い、何も書かない
+                        行を足す作業フォルダのルートディレクトリ（既定は現在のディレクトリ）
+  --dry-run             検査だけを行い、何も書かない
 ===== odyssey-fx swap --help =====
 usage: odyssey-fx swap [-h] {accept-sealed} ...
 
@@ -546,9 +547,9 @@ options:
   --material-root MATERIAL_ROOT
                         封印の 1 分足と元の表の版があるフォルダ（主の作業フォルダ。読むだけ）
   --successor-root SUCCESSOR_ROOT
-                        後継の版を書く仮の置き場（版管理の外の、まだ無いフォルダ。親は先に作る）
+                        後継の版を書く仮の保存先（版管理の外の、まだ無いフォルダ。親は先に作る）
   --repo-root REPO_ROOT
-                        設定と閲覧の記録のフォルダ（走らせるコードと同じ作業フォルダに限る）
+                        設定と閲覧の記録のフォルダ（実行するコードと同じ作業フォルダに限る）
 ===== odyssey-fx spread approve-sealed --help =====
 usage: odyssey-fx spread approve-sealed [-h] --id ID --by BY
                                         [--comment COMMENT] --successor-root
@@ -560,4 +561,4 @@ options:
   --by BY               承認した人の名前
   --comment COMMENT     承認の記録に残す文
   --successor-root SUCCESSOR_ROOT
-                        後継の版がある仮の置き場（版管理の外。取り込みに渡した物と同じ）
+                        後継の版がある仮の保存先（版管理の外。取り込みに渡した物と同じ）

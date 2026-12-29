@@ -33,11 +33,21 @@ from tests.fixtures.mt5 import market as m5
 from tests.fixtures.mt5.workspace import FIXED_LOCK_TEXT, REPO_ROOT
 from tests.fixtures.synthetic import market
 
-__all__ = ["ConversionWorkspace", "build_conversion_workspace", "experiment_text"]
+__all__ = [
+    "RULE_PAIRS",
+    "ConversionWorkspace",
+    "accept_snapshot",
+    "build_conversion_workspace",
+    "experiment_text",
+    "scaled_prices",
+]
 
 EURUSD: Final = Symbol("EURUSD")
 USDCHF: Final = Symbol("USDCHF")
 USDJPY: Final = Symbol("USDJPY")
+
+#: 人工の時刻の規則の表の対象の通貨ペア。
+RULE_PAIRS: Final = ("USDJPY", "EURUSD", "USDCHF")
 
 _COPIED: Final = (
     "configs/calendars/fx_ny17_v1.yaml",
@@ -93,7 +103,9 @@ def _prices_150() -> dict[UtcTime, tuple[str, str, str, str]]:
     return prices
 
 
-def _scaled(values: Mapping[UtcTime, tuple[str, str, str, str]]) -> dict[UtcTime, tuple[str, ...]]:
+def scaled_prices(
+    values: Mapping[UtcTime, tuple[str, str, str, str]],
+) -> dict[UtcTime, tuple[str, ...]]:
     """値を 1/100 にする（EURUSD の 1.5 前後の人工の値。刻み 0.00001 の整数倍）。"""
     hundred = Decimal(100)
     return {
@@ -145,17 +157,21 @@ def _call(argv: list[str]) -> None:
 TRADED_UNRECORDED: Final = (Interval(start=_at("20:34"), end=_at("20:36")),)
 
 
-def _accept(
+def accept_snapshot(
     repo: Path,
     symbol: Symbol,
     variant: TimeRuleVariant,
     prices: Mapping,  # type: ignore[type-arg]
     unrecorded: tuple[Interval, ...] = (),
+    *,
+    data: Interval = DATA,
+    rule_coverage: tuple[str, str] | None = None,
 ) -> str:
-    table = m5.write_rule_files(repo, pairs=("USDJPY", "EURUSD", "USDCHF"))
+    """`data` の区間の人工の 1 分足を受け入れ・確定・承認し、snapshot の識別子を返す。"""
+    table = m5.write_rule_files(repo, pairs=RULE_PAIRS, coverage=rule_coverage)
     calendar = market.calendar()
-    rows = m5.minute_rows(calendar, DATA, prices=prices, unrecorded=unrecorded)
-    year, month = DATA.start.value.year, DATA.start.value.month
+    rows = m5.minute_rows(calendar, data, prices=prices, unrecorded=unrecorded)
+    year, month = data.start.value.year, data.start.value.month
     pending = m5.build_pending(
         calendar, table, [m5.MonthSpec(year, month, rows)], variant=variant, symbol=symbol
     )
@@ -220,14 +236,18 @@ def build_conversion_workspace(root: Path) -> ConversionWorkspace:
     append_registry_entry(repo, "research_policy", 1)
     yen = _prices_150()
     snapshots = {
-        ("EURUSD", TimeRuleVariant.STANDARD): _accept(
-            repo, EURUSD, TimeRuleVariant.STANDARD, _scaled(yen), TRADED_UNRECORDED
+        ("EURUSD", TimeRuleVariant.STANDARD): accept_snapshot(
+            repo, EURUSD, TimeRuleVariant.STANDARD, scaled_prices(yen), TRADED_UNRECORDED
         ),
-        ("USDCHF", TimeRuleVariant.STANDARD): _accept(
-            repo, USDCHF, TimeRuleVariant.STANDARD, _scaled(yen), TRADED_UNRECORDED
+        ("USDCHF", TimeRuleVariant.STANDARD): accept_snapshot(
+            repo, USDCHF, TimeRuleVariant.STANDARD, scaled_prices(yen), TRADED_UNRECORDED
         ),
-        ("USDJPY", TimeRuleVariant.STANDARD): _accept(repo, USDJPY, TimeRuleVariant.STANDARD, {}),
-        ("USDJPY", TimeRuleVariant.CANDIDATE): _accept(repo, USDJPY, TimeRuleVariant.CANDIDATE, {}),
+        ("USDJPY", TimeRuleVariant.STANDARD): accept_snapshot(
+            repo, USDJPY, TimeRuleVariant.STANDARD, {}
+        ),
+        ("USDJPY", TimeRuleVariant.CANDIDATE): accept_snapshot(
+            repo, USDJPY, TimeRuleVariant.CANDIDATE, {}
+        ),
     }
     return ConversionWorkspace(repo=repo, snapshots=snapshots)
 
