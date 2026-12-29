@@ -36,14 +36,17 @@ import shutil
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
+import polars as pl
 import pytest
 
+from odyssey_fx.app import final_run
 from odyssey_fx.app.config.swap_successor import SEALED_SUCCESSOR_PATH
+from odyssey_fx.app.conversion import conversion_supply
 from odyssey_fx.app.final_run import RecordedFinalRunner
 from odyssey_fx.app.final_validation import (
     EXIT_OK,
@@ -57,6 +60,7 @@ from odyssey_fx.app.final_validation import (
 )
 from odyssey_fx.app.final_validation_records import final_directory, read_final_ledger
 from odyssey_fx.app.swap_sealed import SealedSwapAccepted, accept_sealed_swap
+from odyssey_fx.backtest.application.run_backtest import ConversionSupply
 from odyssey_fx.backtest.domain.positions import PositionStatus
 from odyssey_fx.backtest.trace.manifest import RunManifest
 from odyssey_fx.backtest.trace.recorder import TraceTable
@@ -1499,13 +1503,22 @@ def test_ct22_ct23_the_sealed_reads_carry_the_usdjpy_leg_and_the_prediction_matc
 ) -> None:
     """CT-22: その組の `RunConfig` の並びに EURUSD と USDJPY の partition が入り、換算の snapshot は
     記録票のその組の研究期間の USDJPY。予測 `RunId` が実際の run と一致する（P4F）。CT-23 の本番の
-    run の側: 換算用の読み取りの行・控え・台帳の別の項目、状態は SEALED のまま。"""
+    run の側: 換算用の読み取りの行・控え・台帳の別の項目、状態は SEALED のまま。円に直した記録の
+    観測の時刻は、封印の期間に入る。"""
     from odyssey_fx.app.sealed_intake import parse_consumption_bytes
     from odyssey_fx.marketdata.domain.consumption_log import ParsedAccessLog
+    from tests.fixtures import final_conversion as fc
 
     copy = _conv_copy(conv_env, tmp_path)
     final_out = tmp_path / "final_out"
-    with _recorded_reads() as reads:
+    supplies: list[ConversionSupply] = []
+
+    def supplied(**sources: Any) -> ConversionSupply:
+        supplies.append(conversion_supply(**sources))
+        return supplies[-1]
+
+    with _recorded_reads() as reads, pytest.MonkeyPatch.context() as patch:
+        patch.setattr(final_run, "conversion_supply", supplied)
         outcome = _conv_validate(copy, final_out)
     assert outcome.exit_code == EXIT_OK, (outcome.detail, outcome.lines)
     final = final_directory(copy.directory, 1)
@@ -1519,6 +1532,17 @@ def test_ct22_ct23_the_sealed_reads_carry_the_usdjpy_leg_and_the_prediction_matc
         expected += permit["reads"][variant.value]
         expected += _research_reads(copy.snapshots, conv_env.research["USDJPY"].of(variant))
     assert reads == expected
+    # 円に直す 1 分足は、研究の期間も封印の期間も、EURUSD は取引する通貨の足から、USDJPY は換算の足
+    # から渡る（EURUSD の脚は USDCHF 型の候補だけが使うので、記録には出ない）。
+    assert len(supplies) == len(VARIANTS)
+    researched = t02_market.RUN_INTERVAL.end
+    last = (Interval(start=researched - timedelta(days=1), end=researched), fc.sealed_weeks()[-1])
+    for made in supplies:
+        for symbol, rate in ((fc.EURUSD, fc.EURUSD_RATE), (fc.USDJPY, fc.RATE)):
+            for span in last:
+                minute = made.quotes.last_minute(symbol, span.end)
+                assert minute is not None and span.contains(minute.bar_start), (symbol, span)
+                assert str(minute.close.value) == rate
     repository = FileSystemResultRepository(root=final_out)
     for variant in VARIANTS:
         block = record["variants"][variant.value]
@@ -1553,11 +1577,19 @@ def test_ct22_ct23_the_sealed_reads_carry_the_usdjpy_leg_and_the_prediction_matc
     assert row.payload["schema_version"] == 2
     assert row.payload["conversion_read_count"] == len(permit["conversion_reads"])
     for variant in VARIANTS:
-        activity = _run_activity(repository, record["variants"][variant.value]["run_id"])
+        run_hex = record["variants"][variant.value]["run_id"]
+        activity = _run_activity(repository, run_hex)
         assert activity.completed >= 1, (variant, "完了した取引が無い")
         assert activity.settled >= 1, (variant, "仮決済が無い")
         assert activity.completed_profit_nonzero, (variant, "完了した取引の損益が 0")
         assert activity.settled_profit_nonzero, (variant, "仮決済の損益が 0")
+        evidence = pl.read_parquet(final_out / "runs" / run_hex / "EVIDENCE.parquet")
+        observed = {
+            UtcTime.parse(json.loads(path)["observed_at"])
+            for paths in evidence["conversion_paths"].to_list()
+            for path in paths
+        }
+        assert observed and all(fc.SEALED.contains(moment) for moment in observed), variant
 
 
 def test_ct25_a_usdjpy_partition_of_another_acquisition_round_stops_before_consumption(

@@ -91,7 +91,6 @@ def test_ct10_a_yen_settlement_with_a_conversion_snapshot_is_refused(
         name="usdjpy_with_conversion",
         snapshot=usdjpy,
         symbol="USDJPY",
-        strategy="configs/strategies/strategy_a_v1.yaml",
         conversion_line=f'conversion_snapshot: "{usdjpy}"\n',
     )
     code, output = _run(workspace, "usdjpy_with_conversion", text, tmp_path)
@@ -330,3 +329,41 @@ def test_ct15_a_mid_bar_resumption_converts_with_the_minute_that_ended_just_befo
 
     assert observed("MARK_TO_MARKET")["2026-01-23T20:36:00Z"] == "2026-01-23T20:35:00Z"
     assert observed("FILL")["2026-01-23T20:45:00Z"] == "2026-01-23T20:44:00Z"
+
+
+def test_each_leg_of_a_two_leg_run_is_observed_on_its_own_minutes(
+    workspace: ConversionWorkspace, tmp_path: Path
+) -> None:
+    """USDCHF の run の脚は 2 本で、1 本目は取引する通貨の、2 本目は USDJPY の 1 分足から引く。
+
+    20:36 の時価評価では、USDCHF の 20:34〜20:36 が無記録なので、2 本の観測の時刻が違う。
+    """
+    text = experiment_text(
+        name="usdchf_converted",
+        snapshot=workspace.snapshots[("USDCHF", TimeRuleVariant.STANDARD)],
+        symbol="USDCHF",
+        conversion_line=f'conversion_snapshot: "{_ids(workspace)[1]}"\n',
+    )
+    code, output = _run(workspace, "usdchf_converted", text, tmp_path)
+    assert code == 0, output
+    (path,) = (tmp_path / "runs").glob("*/EVIDENCE.parquet")
+    evidence = pl.read_parquet(path)
+
+    def legs(kind: str, at: str) -> list[tuple[str, str, bool]]:
+        rows = evidence.filter(
+            (pl.col("kind") == kind) & (pl.col("at_time") == f"2026-01-23T{at}:00Z")
+        )
+        (path,) = {item for paths in rows["conversion_paths"].to_list() for item in paths}
+        return [
+            (leg["series"], leg["observed_at"][11:16], leg["inverted"])
+            for leg in json.loads(path)["legs"]
+        ]
+
+    assert legs("MARK_TO_MARKET", "20:36") == [
+        ("USDCHF/1m/bid", "20:33", True),
+        ("USDJPY/1m/bid", "20:35", False),
+    ]
+    assert legs("FILL", "20:45") == [
+        ("USDCHF/1m/bid", "20:44", True),
+        ("USDJPY/1m/bid", "20:44", False),
+    ]

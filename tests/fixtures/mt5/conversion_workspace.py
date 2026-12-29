@@ -1,8 +1,9 @@
 """換算の受入テストの作業場（D06 v1.20 案 §19.2・§19.16 の CT-9・CT-10・CT-17・CT-26）。
 
-MT5 経路の人工の 1 分足で、執行の通貨ペア（EURUSD）と換算の通貨ペア（USDJPY）の snapshot を
-受け入れ・確定・承認し、`experiment run`（`app.composition` の結線）で通す。値は人工で、実データの
-価格ではない。EURUSD の値は 1.5 前後、USDJPY は 150 前後（どちらも刻みの整数倍）。
+MT5 経路の人工の 1 分足で、執行の通貨ペア（EURUSD と USDCHF）と換算の通貨ペア（USDJPY）の
+snapshot を受け入れ・確定・承認し、`experiment run`（`app.composition` の結線）で通す。値は人工で、
+実データの価格ではない。EURUSD と USDCHF の値は同じで 1.5 前後、USDJPY は 150 前後（どれも刻みの
+整数倍）。
 
 - 時刻の規則の表は 3 通貨（USDJPY・EURUSD・USDCHF）を対象にした人工の表（既存の固定値テストの
   表とは別の本文）。
@@ -35,6 +36,7 @@ from tests.fixtures.synthetic import market
 __all__ = ["ConversionWorkspace", "build_conversion_workspace", "experiment_text"]
 
 EURUSD: Final = Symbol("EURUSD")
+USDCHF: Final = Symbol("USDCHF")
 USDJPY: Final = Symbol("USDJPY")
 
 _COPIED: Final = (
@@ -42,12 +44,16 @@ _COPIED: Final = (
     "configs/calendars/timeframes_v2.yaml",
     "configs/symbols/USDJPY.yaml",
     "configs/symbols/EURUSD.yaml",
-    "configs/strategies/strategy_a_v1.yaml",
+    "configs/symbols/USDCHF.yaml",
     "configs/policies/research/research_policy_v1.yaml",
 )
 
-#: 作業場の EURUSD の戦略（検証戦略 A の系列を EURUSD に替えた写し）。
-STRATEGY_FILE: Final = "configs/strategies/strategy_a_eurusd.yaml"
+#: 検証戦略 A と、その系列を執行の通貨ペアに替えた写し。
+_STRATEGIES: Final = {
+    "USDJPY": "configs/strategies/strategy_a_v1.yaml",
+    "EURUSD": "configs/strategies/strategy_a_eurusd.yaml",
+    "USDCHF": "configs/strategies/strategy_a_usdchf.yaml",
+}
 
 DECISION: Final = UtcTime.parse("2026-01-23T20:00:00Z")
 RUN: Final = Interval(start=DECISION, end=UtcTime.parse("2026-01-23T21:00:00Z"))
@@ -135,8 +141,8 @@ def _call(argv: list[str]) -> None:
     assert code == 0, f"{argv} exited with {code}\n{buffer.getvalue()}"
 
 
-#: EURUSD の無記録の分（執行足の途中の再開の分 20:36 を作る。CT-15。USDJPY には無記録を作らない）。
-EURUSD_UNRECORDED: Final = (Interval(start=_at("20:34"), end=_at("20:36")),)
+#: 執行の通貨ペアの無記録の分（執行足の途中の再開の分 20:36 を作る。CT-15。USDJPY には作らない）。
+TRADED_UNRECORDED: Final = (Interval(start=_at("20:34"), end=_at("20:36")),)
 
 
 def _accept(
@@ -199,20 +205,26 @@ def _accept(
 
 
 def build_conversion_workspace(root: Path) -> ConversionWorkspace:
-    """EURUSD（標準の組）・USDJPY（標準の組と候補の組）の snapshot を承認した作業場を作る。"""
+    """EURUSD・USDCHF（標準の組）と USDJPY（標準と候補の組）の snapshot を承認した作業場を作る。"""
     repo = root / "repo"
     for name in _COPIED:
         target = repo / name
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes((REPO_ROOT / name).read_bytes())
-    strategy = (REPO_ROOT / "configs/strategies/strategy_a_v1.yaml").read_text(encoding="utf-8")
-    (repo / STRATEGY_FILE).write_text(strategy.replace("USDJPY", "EURUSD"), encoding="utf-8")
+    strategy = (REPO_ROOT / _STRATEGIES["USDJPY"]).read_text(encoding="utf-8")
+    for name, file in _STRATEGIES.items():
+        target = repo / file
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(strategy.replace("USDJPY", name), encoding="utf-8")
     (repo / "uv.lock").write_text(FIXED_LOCK_TEXT, encoding="utf-8")
     append_registry_entry(repo, "research_policy", 1)
     yen = _prices_150()
     snapshots = {
         ("EURUSD", TimeRuleVariant.STANDARD): _accept(
-            repo, EURUSD, TimeRuleVariant.STANDARD, _scaled(yen), EURUSD_UNRECORDED
+            repo, EURUSD, TimeRuleVariant.STANDARD, _scaled(yen), TRADED_UNRECORDED
+        ),
+        ("USDCHF", TimeRuleVariant.STANDARD): _accept(
+            repo, USDCHF, TimeRuleVariant.STANDARD, _scaled(yen), TRADED_UNRECORDED
         ),
         ("USDJPY", TimeRuleVariant.STANDARD): _accept(repo, USDJPY, TimeRuleVariant.STANDARD, {}),
         ("USDJPY", TimeRuleVariant.CANDIDATE): _accept(repo, USDJPY, TimeRuleVariant.CANDIDATE, {}),
@@ -226,12 +238,12 @@ def experiment_text(
     snapshot: str,
     symbol: str = "EURUSD",
     conversion_line: str = "",
-    strategy: str = STRATEGY_FILE,
 ) -> str:
     """単一実行の書式 v2 の実験設定（`conversion_line` に換算の snapshot のキーを書く）。"""
-    tick = "0.0005" if symbol == "EURUSD" else "0.05"
-    slip = "0.0001" if symbol == "EURUSD" else "0.01"
-    spread = "0.0002" if symbol == "EURUSD" else "0.02"
+    yen = symbol == "USDJPY"
+    tick = "0.05" if yen else "0.0005"
+    slip = "0.01" if yen else "0.0001"
+    spread = "0.02" if yen else "0.0002"
     return f"""schema_version: 2
 
 id: {name}
@@ -241,7 +253,7 @@ hypothesis: "人工データで円以外の決済通貨の換算を通す"
 
 research_policy: {{id: "research_policy", version: 1}}
 
-strategy: "{strategy}"
+strategy: "{_STRATEGIES[symbol]}"
 
 environment:
   calendar: "configs/calendars/fx_ny17_v1.yaml"

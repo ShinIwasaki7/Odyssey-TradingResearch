@@ -155,8 +155,8 @@ class SnapshotConversionQuotes:
 
     `symbols` は経路を探す集合（執行の snapshot と換算の snapshot の系列の通貨ペアの和集合）。
     脚の足は、換算の snapshot にある通貨ペアは換算の snapshot から、執行の通貨ペア（USDCHF の
-    1 本目の脚）は執行の snapshot から、読み取りの関門を通した研究履歴の partition の 1 分足だけを
-    読む（仮置き C1-19: 執行足・参照価格を流用しない）。
+    1 本目の脚）は執行の snapshot から、許可された照合済みの 1 分足だけを読む（`ConversionSource`。
+    仮置き C1-19: 執行足・参照価格を流用しない）。
 
     `snapshots` は通貨ペアからその系列を持つ snapshot への対応で、1 分足の有無によらず持つ
     （1 分足の無い通貨ペアの脚も、能力検査の結果にどの snapshot を見たかを残す。D06 §19.8 の 1）。

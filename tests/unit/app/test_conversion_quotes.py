@@ -175,6 +175,14 @@ def test_the_minute_closes_give_the_path_of_the_bars_at_every_moment(
     found = [_path(symbol, moment, quotes) for moment in _every_moment()]
     assert found == [_path(symbol, moment, of_bars) for moment in _every_moment()]
     assert found[0] is None and found[-1] is not None
+    # 足の鍵は経路を組む所で作るので、上の 2 つが同じでも、引いた足の鍵と同じとは言えない。
+    pairs = [USDCHF, USDJPY] if symbol == USDCHF else [USDJPY]
+    for moment, path in zip(_every_moment(), found, strict=True):
+        if path is not None:
+            used = [of_bars.last_minute(pair, moment) for pair in pairs]
+            assert [(leg.series, leg.bar_key, leg.observed_at) for leg in path.legs] == [
+                (bar.series, bar.key, bar.bar_start) for bar in used if bar is not None
+            ]
     assert len({path.rate for path in found if path is not None}) > 100
 
 

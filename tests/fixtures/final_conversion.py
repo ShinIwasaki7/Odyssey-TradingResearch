@@ -8,7 +8,7 @@
   snapshot（USDJPY）は人工の一定の率の 1 分足（15 分ごとの 1 本。換算の古さ 15 分以内に収まる）。
 - **封印の snapshot**（2024 年以降の 2 つの封印の区分。取引週で切る。標準・候補）: 執行の通貨ペアは
   取引が起きる人工の値の表（`final_trades.py`。D55 第3節）の足の系列だけを EURUSD に付け替えた
-  もの、USDJPY は同じ一定の率の 1 分足（疎な足）。
+  ものと、研究期間と同じ疎な 1 分足。USDJPY は同じ一定の率の 1 分足（疎な足）。
 - 研究期間の探索の実験は `experiment run` で 1 回走らせる（研究履歴の成果物。段 2 (f) が
   計算し直す）。
 
@@ -57,6 +57,7 @@ from tests.fixtures.synthetic import snapshots as synthetic
 
 __all__ = [
     "EURUSD",
+    "EURUSD_RATE",
     "FETCH_SHA",
     "MINUTE",
     "RATE",
@@ -79,6 +80,8 @@ USDJPY: Final = market.USDJPY
 MINUTE: Final = TimeframeRef("1m", 1)
 #: 人工の USDJPY の率（実データの価格ではない）。
 RATE: Final = "150.000"
+#: 人工の EURUSD の 1 分足の値（USDJPY と取り違えれば分かるように、`RATE` と違える）。
+EURUSD_RATE: Final = "149.000"
 #: 人工の取得記録の SHA-256（同じ取得の回の印。仮置き C1-14 の照合の項目）。
 FETCH_SHA: Final = "a" * 64
 #: 人工の封印の足を作る区間（13 週。[2024-01-01, 固定時点) の取引週を覆う。`test_final_run` と同じ。
@@ -164,14 +167,17 @@ def eurusd_bars(
     }
     out = {name: _relabel(bars, EURUSD) for name, bars in made.items()}
     if minutes is not None:
-        out["1m"] = quarter_minutes(EURUSD, minutes, "149.000", calendar)
+        out["1m"] = quarter_minutes(EURUSD, minutes, EURUSD_RATE, calendar)
     return out
 
 
 def eurusd_sealed_bars() -> dict[str, tuple[Bar, ...]]:
-    """封印した期間の EURUSD の足（取引が起きる表の足の名前だけを付け替える。D55 第3.3節）。"""
-    made = sealed_bars(market.calendar(), SEALED)
-    return {name: _relabel(bars, EURUSD) for name, bars in made.items()}
+    """封印した期間の EURUSD の足（取引が起きる表の足の名前だけを付け替える。D55 第3.3節）と、疎な
+    1 分足。"""
+    calendar = market.calendar()
+    out = {name: _relabel(bars, EURUSD) for name, bars in sealed_bars(calendar, SEALED).items()}
+    out["1m"] = quarter_minutes(EURUSD, SEALED, EURUSD_RATE, calendar)
+    return out
 
 
 def _write(
