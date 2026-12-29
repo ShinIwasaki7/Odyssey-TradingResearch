@@ -69,8 +69,9 @@ def _with_reach(root: Path, changed: Sequence[str], decision: Decision) -> Decis
     graph = ReachGraph(root, changed)
     used = sorted(graph.runner_tools().intersection(changed))
     if used:
-        reason = "Voyager Research Engine の本体が import するツールを変えた"
-        return Decision(False, f"{reason}: {used[0]}")
+        return Decision(
+            False, f"Voyager Research Engine の本体が import するツールを変えた: {used[0]}"
+        )
     related: set[str] = set()
     for path in changed:
         # 文書を読むテストは申告で選ぶ。消したテストファイルには、届くテストが無くてよい。
