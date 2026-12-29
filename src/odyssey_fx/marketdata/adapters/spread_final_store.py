@@ -76,7 +76,7 @@ def read_successor_record(tables_root: Path, ref: SpreadTableRef) -> IngestedSpr
     """承認済みの後継の版の記録（`manifest.json`）だけを読み、封印の部分の記録を返す。
 
     識別子・研究期間の部分のダイジェスト（`ref`）・承認を確かめる。値の表も系列も開かない。使えなけれ
-    ば `SealedSpreadStop`（最終検証の計画の段と、候補を固定する前の確かめ。実装 PR 8）。
+    ば `SealedSpreadStop`（最終検証の計画の段と、候補を固定する前の検査。実装 PR 8）。
     """
     try:
         manifest = _manifest(Path(tables_root) / ref.version_id, ref)
@@ -141,7 +141,7 @@ def load_final_spread_table(
 ) -> SpreadTable | SpreadTableUnavailable:
     """最終検証の run の表（研究期間の部分 ＋ 許可の週から集計した封印の期間の部分）。
 
-    研究期間の部分は、後継の版の `table.csv` から研究の run と同じ口・同じ確かめで読む。`point` は執
+    研究期間の部分は、後継の版の `table.csv` から研究の run と同じ口・同じ検査で読む。`point` は執
     行の通貨の価格の刻み（表の値の桁を決める）。
     """
     if not isinstance(grant, FinalReadGrant):

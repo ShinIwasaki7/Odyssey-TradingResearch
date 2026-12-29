@@ -196,7 +196,7 @@ def test_the_report_shows_the_regimes_only_in_the_diagnosis(setup: _Setup) -> No
         "局面は判定に使わない。局面の定義は研究ポリシーの `regimes` の値で、結果を見て変えない",
         "局面ごとの損益",
         "局面の時間の割合",
-        "得意な局面の確かめ（実験設定の `favored_regimes`",
+        "得意な局面の検証（実験設定の `favored_regimes`",
         "上昇・値動き大（UP_HIGH）",
     ):
         assert expected in diagnosis, expected

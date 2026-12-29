@@ -1,25 +1,27 @@
-"""前さばきのコマンドの結線（`experiment screen`。D46 §3.1・§3.7・§9.1。実装 PR 2）。
+"""事前スクリーニングのコマンドの結線（`experiment screen`。D46 §3.1・§3.7・§9.1。実装 PR 2）。
 
-カード 1 枚の版 1 の探索の実験設定から、前さばきの成果物（`screening.json`・`screening.md`）を
-作る。**業務ロジックは持たない**（D01 §7）。ここにあるのは「どの実装をどの設定で結線するか」だけで、
-合図の読み取りと比べは `evaluation.application.screening_stage`、値の計算は
+カード 1 枚の版 1 の探索の実験設定から、事前スクリーニングの成果物
+（`screening.json`・`screening.md`）を作る。**業務ロジックは持たない**（D01 §7）。ここにあるのは
+「どの実装をどの設定で結線するか」だけで、合図の読み取りと比べは
+`evaluation.application.screening_stage`、値の計算は
 `evaluation.domain.screening`・`screening_moves` が決める。
 
-1. 前さばきの期間 = 最初の選定区間（`screening_period`。決定 D46-3）。
+1. 事前スクリーニングの期間 = 最初の選定区間（`screening_period`。決定 D46-3）。
 2. 標準の組の snapshot だけを開く（決定 D46-P11。候補の組の snapshot は開かない）。
 3. 試行ごとに、探索の実験と同じ組み立て（`_prepare_trial`）でコンパイルし、記録票に固定する単位
    （標準の組・最初の選定区間の fold・選定区間・その試行）と**同じ `RunConfig`** で普通の run を
-   走らせる（決定 D46-2 (a)。エンジン・部品・as-of の読み出しは本番と同じ）。
-4. run の判断履歴は作業場（`--out` の下の一時の置き場）に書き、合図を読んだらすぐに消す
+   実行する（決定 D46-2 (a)。エンジン・部品・as-of の読み出しは本番と同じ）。
+4. run の判断履歴は作業場（`--out` の下の一時の保存先）に書き、合図を読んだらすぐに消す
    （決定 D46-8 (a)、§11.1 の S-7。実装 PR 2 の仮置き 2）。`runs/<run_id>/` には何も残さない。
-5. 1 分足と 1 時間足を、D44 の 1 分足の読み口（区間の制限つき）で前さばきの期間だけ読み、比べる。
+5. 1 分足と 1 時間足を、D44 の 1 分足の読み口（区間の制限つき）で事前スクリーニングの期間だけ読み、
+   比べる。
 6. `--out` に `screening.md` と `screening.json` を新しく書く（既にあれば何も書かずに止める）。
 7. 最初の run の前に試行台帳へ開始の行を、`screening.json` を書いた後に終わりの行を足す（D46
-   第6.3節。人間の決定 2026-12-24）。どちらかを書けなければ `TrialLedgerStop`（前さばきの失敗）。
-   コンパイルが通った試行が無いときは、run をせず区間を見ないので行を書かない。
+   第6.3節。人間の決定 2026-12-24）。どちらかを書けなければ `TrialLedgerStop`（事前スクリーニングの
+   失敗）。コンパイルが通った試行が無いときは、run をせず区間を見ないので行を書かない。
 
-前さばきは探索の実験の記録票・本番の実験の台帳の行・選定・判定・結果のダイジェストのどれにも
-触れない（D46 §3.8 の 4）。
+事前スクリーニングは探索の実験の記録票・本番の実験の台帳の行・選定・判定・結果のダイジェスト
+のどれにも触れない（D46 §3.8 の 4）。
 """
 
 from __future__ import annotations
@@ -100,7 +102,7 @@ from odyssey_fx.strategy.catalog.registry import ComponentRegistry
 
 __all__ = ["ScreeningOutcome", "require_first_version", "run_screening"]
 
-#: 前さばきで走らせる組（決定 D46-P11）。
+#: 事前スクリーニングで実行する組（決定 D46-P11）。
 SCREENING_VARIANT: Final = Variant.STANDARD
 
 #: 作業場の名前の頭（`--out` の下。合図を読んだら消す。実装 PR 2 の仮置き 2）。
@@ -109,7 +111,7 @@ _WORK_PREFIX: Final = ".screening-work-"
 
 @dataclass(frozen=True, slots=True)
 class ScreeningOutcome:
-    """前さばきのコマンドの成果（CLI が表示に使う。成績の数値は持たない）。"""
+    """事前スクリーニングのコマンドの成果（CLI が表示に使う。成績の数値は持たない）。"""
 
     artifact: ScreeningArtifact
     json_path: Path
@@ -129,10 +131,12 @@ def _assignment_text(assignment: ParameterAssignment) -> str:
 
 
 def require_first_version(version: int) -> None:
-    """前さばきは版 1 だけに当てる（決定 D46-P10）。版 2 以上は、snapshot を開く前に拒否する。"""
+    """事前スクリーニングは版 1 だけに当てる（決定 D46-P10）。版 2 以上は、snapshot を開く前に
+    拒否する。"""
     if version != 1:
         raise ConfigError(
-            f"前さばきは版 1 の実験設定だけを受ける（決定 D46-P10）。渡された版: {version}"
+            "事前スクリーニングは版 1 の実験設定だけを受ける（決定 D46-P10）。"
+            f"渡された版: {version}"
         )
 
 
@@ -144,11 +148,11 @@ def _peak_memory_bytes() -> int:
 
 @contextmanager
 def _output_place(out_dir: Path) -> Iterator[None]:
-    """成果物の置き場を作り、途中で止まったら、ここで作った空の置き場を消す。
+    """成果物の保存先のフォルダを作り、途中で止まったら、ここで作った空のフォルダを消す。
 
-    前さばきが構造エラー（期間の外を読もうとした）やエンジンの例外で止まると、成果物を書く前に
-    抜ける。そのとき、このコマンドが作った置き場が空なら消す（空の置き場を残さない）。前からあった
-    置き場と、中身のある置き場は消さない。
+    事前スクリーニングが構造エラー（期間の外を読もうとした）やエンジンの例外で止まると、成果物を書く
+    前に抜ける。そのとき、このコマンドが作ったフォルダが空なら消す（空のフォルダを残さない）。
+    前からあったフォルダと、中身のあるフォルダは消さない。
     """
     created = not out_dir.exists()
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -179,11 +183,11 @@ def run_screening(
     registry: ComponentRegistry = INITIAL_CATALOG,
     notify: Callable[[str], None] | None = None,
 ) -> ScreeningOutcome:
-    """カード 1 枚の前さばきを走らせ、`out_dir` に成果物を書く（D46 §3.1）。
+    """カード 1 枚の事前スクリーニングを実行し、`out_dir` に成果物を書く（D46 §3.1）。
 
     `loaded` は版 1 の探索の実験設定（事前登録で main に入ったもの）。`card_id` はカードの識別子
-    （乱数の種の材料。決定 D46-P8）。`attempt` と `launch_id` は実行器の試みの番号と起動の記録の
-    識別子（成果物に写す。D46 §8.2）。`out_dir` に成果物が既にあれば何も走らせずに
+    （乱数の種の材料。決定 D46-P8）。`attempt` と `launch_id` は Voyager Research Engine の試みの
+    番号と起動の記録の識別子（成果物に写す。D46 §8.2）。`out_dir` に成果物が既にあれば何も実行せずに
     `FileExistsError`。試行台帳の行を書けなければ `TrialLedgerStop`（開始の行なら run を 1 つも
     始めていない。終わりの行なら成果物は `out_dir` に残るが、使わない）。
     """
@@ -191,7 +195,7 @@ def run_screening(
     search = loaded.search
     if search is None:
         raise ConfigError(
-            "前さばきは探索の実験（search_plan が NONE でない）だけを受ける（D46 §3.1）"
+            "事前スクリーニングは探索の実験（search_plan が NONE でない）だけを受ける（D46 §3.1）"
         )
     require_first_version(loaded.body.version)
     for name in ("screening.json", "screening.md"):
@@ -228,9 +232,9 @@ def run_screening(
     swap_table = _swap_table_of(
         experiment.swap_table_ref, _swap_tables_root(snapshots_root, swap_tables_root)
     )
-    # 幅の表を使う実験は、探索の実験の単位の run と同じ置き場（スワップの値の版の置き場と同じ
-    # 親の下）から表の版を読み、前さばきの run と 1 分足の価格に同じ表を使う（D50 第8.3節、
-    # 決定 P11）。
+    # 幅の表を使う実験は、探索の実験の単位の run と同じ保存先（スワップの値の版の保存先と同じ
+    # 親の下）から表の版を読み、事前スクリーニングの run と 1 分足の価格に同じ表を使う
+    # （D50 第8.3節、決定 P11）。
     spread_table = _spread_table_of(
         experiment.spread_table_ref,
         _swap_tables_root(snapshots_root, swap_tables_root).parent / SPREAD_TABLES_DIRECTORY_NAME,
@@ -303,7 +307,9 @@ def run_screening(
                     and unit.fold_index == first_fold.fold_index
                 )
                 if config.run_interval != period:  # pragma: no cover - 単位の区間は fold の選定区間
-                    raise ConfigError("前さばきの run の区間が最初の選定区間と違う（D46 §3.5）")
+                    raise ConfigError(
+                        "事前スクリーニングの run の区間が最初の選定区間と違う（D46 §3.5）"
+                    )
                 config_digest = config_digest_of(
                     config,
                     symbol_spec_ref=symbol_spec_ref,
@@ -339,7 +345,8 @@ def run_screening(
                 work = work_root / f"trial-{index}"
                 _notify(
                     notify,
-                    f"前さばき: 試行 {index} の run を走らせる（{period.start}〜{period.end}）",
+                    f"事前スクリーニング: 試行 {index} の run を実行する"
+                    f"（{period.start}〜{period.end}）",
                 )
                 try:
                     result = _run_use_case(plan, held.surfaces(plan), work, replace=False).run(
@@ -391,7 +398,7 @@ def run_screening(
         if unavailable is not None:
             artifact = unavailable_screening(meta, rejected_trials=rejected, reason=unavailable)
         else:
-            _notify(notify, "前さばき: 合図をランダムな時刻と比べる")
+            _notify(notify, "事前スクリーニング: 合図をランダムな時刻と比べる")
             artifact = screen_card(
                 meta,
                 trials=trials,

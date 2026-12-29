@@ -204,7 +204,7 @@ def _same_bytes_in_both_modes(setup: _Workspace) -> tuple[dict[str, str], Path]:
     setup.ledger.write_bytes(b"")
     code, output = _run(setup, out, "parallel")
     assert code == 0, output
-    assert "2 つの子プロセスで並列に走らせる" in output
+    assert "2 つの子プロセスで並列に実行する" in output
     parallel_tree = _tree(out)
     assert parallel_tree == serial_tree
     assert setup.ledger.read_bytes() == serial_ledger
@@ -270,8 +270,8 @@ def test_too_little_free_memory_falls_back_to_the_serial_order(
     v3.ledger.write_bytes(b"")
     code, output = _run(v3, out, "parallel")
     assert code == 0, output
-    assert "空きメモリが足りない" in output and "順番に走らせる" in output
-    assert "2 つの子プロセスで並列に走らせる" not in output
+    assert "空きメモリが足りない" in output and "順番に実行する" in output
+    assert "2 つの子プロセスで並列に実行する" not in output
 
 
 # --- 2: 表の遷移 -------------------------------------------------------------------------

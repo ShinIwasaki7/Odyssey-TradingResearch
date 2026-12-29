@@ -135,7 +135,8 @@ class PremiseFile:
             or ".." in self.path.split("/")
         ):
             raise KernelValueError(
-                f"前提のファイル {self.name} のパスはリポジトリの根からの相対パス: {self.path!r}"
+                f"前提のファイル {self.name} のパスはリポジトリのルートディレクトリからの相対パス:"
+                f" {self.path!r}"
             )
         if not isinstance(self.sha256, str) or not _SHA256_HEX.fullmatch(self.sha256):
             raise KernelValueError(
@@ -375,7 +376,7 @@ class PerSymbolPolicyBasis:
         return next((item.snapshots for item in self.symbols if item.symbol == symbol), None)
 
     def premise(self, name: str) -> PremiseFile:
-        """名前で前提を引く（構築時に過不足なくそろうことを確かめ済み）。"""
+        """名前で前提を引く（構築時に過不足なくそろうことを検査済み）。"""
         return next(item for item in self.premises if item.name == name)
 
 
@@ -469,8 +470,8 @@ class PerSymbolComparisonBasis:
 
 # --- 版 6 以上の形（研究ポリシー第 6 版。D34 §3・§4.1・§6、仮置き 2・5・6【決定】）---------------
 
-#: 第 6 版の比較の前提に書ける 2017-01〜2019-03 の作り方（D29-13・控えの第77節で「R」に決まった。
-#: 「未選択」は書けない。D34 の仮置き 5【決定】）。
+#: 第 6 版の比較の前提に書ける 2017-01〜2019-03 の作り方（D29-13・人間の答えの記録の第77節で「R」に
+#: 決まった。「未選択」は書けない。D34 の仮置き 5【決定】）。
 SWAP_EARLY_PERIOD_METHODS: Final[frozenset[str]] = frozenset({"R"})
 
 

@@ -186,7 +186,7 @@ def recorded_resumptions(
     """区間の中の再開の分のうち、その分に 1 分足の記録があるもの（D06 §18.4）。
 
     `recorded` は 1 分足の記録のある分の開始の集合（**時刻だけ**。D18 §4.2）。約定の側の
-    `Mt5MinuteView` と古さとずれの集計の道具が同じ関数を呼ぶ。
+    `Mt5MinuteView` と古さとずれの集計のツールが同じ関数を呼ぶ。
     """
     return tuple(
         item for item in observation.resumptions_in(series, interval) if item.minute in recorded

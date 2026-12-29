@@ -1,21 +1,21 @@
-"""試行台帳の置き場の宣言（D37 §5.4、仮置き 41・42・63）。
+"""試行台帳の保存先の宣言（D37 §5.4、仮置き 41・42・63）。
 
-置き場は `configs/ledger/trial_ledger_store.yaml`（版管理。人間の PR の merge で変える）。
-`experiment run` はこれを読んで試行台帳の置き場を選ぶ（コマンドの引数は足さない。仮置き 63）。
+保存先は `configs/ledger/trial_ledger_store.yaml`（版管理。人間の PR の merge で変える）。
+`experiment run` はこれを読んで試行台帳の保存先を選ぶ（コマンドの引数は足さない。仮置き 63）。
 
 - `store: local`: 手元のファイル `<--repo-root>/research/trial_ledger.jsonl`（いまどおり。D09
   §10.12.1）。`s3` は書かない（`null`）。
-- `store: s3`: 台帳の置き場（S3。版の保持あり）の 1 つの物 `trial_ledger.jsonl`（D37 §4.3・§5.4）。
-  `s3.bucket` に台帳の置き場のバケットの名前、`s3.profile` に名乗りのプロファイルの名前（`null`
+- `store: s3`: 台帳の保存先（S3。版の保持あり）の 1 つの物 `trial_ledger.jsonl`（D37 §4.3・§5.4）。
+  `s3.bucket` に台帳の保存先のバケットの名前、`s3.profile` に名乗りのプロファイルの名前（`null`
   なら既定の名乗りの順。計算機の役割など）を書く。**この間、手元のファイルは読みも書きもしない**
   （仮置き 41。手元に書く経路が残ると鎖が 2 本に分かれる）。
 
 切り替え（`local` → `s3`）は D37 §5.4.5 の手順で、探索の実行が 0 本のときに人間が行う
 （仮置き 42）。読むだけのコマンド（`experiment report`・`ledger`・`reproduce`・`review`）は
-宣言によらず作業木の台帳ファイル（git の写し）を読む（D37 §5.4.3 の最後）。
+宣言によらず worktree の台帳ファイル（git の写し）を読む（D37 §5.4.3 の最後）。
 
 **宣言のファイルが無いときは `local` として扱う**（実装 PR 4 の仮置き。宣言のファイルはこの読込の
-コードと同じコミットで入るので、無いのは試験の作業場だけ）。
+コードと同じコミットで入るので、無いのはテストの作業場だけ）。
 """
 
 from __future__ import annotations
@@ -37,7 +37,7 @@ __all__ = [
     "load_trial_ledger_store",
 ]
 
-#: 宣言の置き場（リポジトリの根からの相対パス。D37 の仮置き 41）。
+#: 宣言の保存先（リポジトリのルートディレクトリからの相対パス。D37 の仮置き 41）。
 TRIAL_LEDGER_STORE_PATH: Final = Path("configs") / "ledger" / "trial_ledger_store.yaml"
 
 #: この実装が読む宣言の形式版。
@@ -50,11 +50,11 @@ _PROFILE_NAME: Final = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 
 
 class TrialLedgerStoreKind(Enum):
-    """試行台帳の置き場の種類。"""
+    """試行台帳の保存先の種類。"""
 
     #: 手元のファイル `research/trial_ledger.jsonl`（D09 §10.12）。
     LOCAL = "local"
-    #: 台帳の置き場（S3）の 1 つの物（D37 §5.4）。
+    #: 台帳の保存先（S3）の 1 つの物（D37 §5.4）。
     S3 = "s3"
 
 
@@ -71,7 +71,7 @@ class _StoreModel(StrictModel):
 
 @dataclass(frozen=True, slots=True)
 class S3TrialLedgerDeclaration:
-    """台帳の置き場（S3）の宣言（D37 §4.3・§4.4）。"""
+    """台帳の保存先（S3）の宣言（D37 §4.3・§4.4）。"""
 
     bucket: str
     profile: str | None
@@ -79,14 +79,14 @@ class S3TrialLedgerDeclaration:
 
 @dataclass(frozen=True, slots=True)
 class TrialLedgerStoreDeclaration:
-    """試行台帳の置き場の宣言。`s3` は `kind` が `S3` のときだけ。"""
+    """試行台帳の保存先の宣言。`s3` は `kind` が `S3` のときだけ。"""
 
     kind: TrialLedgerStoreKind
     s3: S3TrialLedgerDeclaration | None
 
     def __post_init__(self) -> None:
         if (self.kind is TrialLedgerStoreKind.S3) != (self.s3 is not None):
-            raise ConfigError("試行台帳の置き場の宣言: `s3` は store が s3 のときだけ書く")
+            raise ConfigError("試行台帳の保存先の宣言: `s3` は store が s3 のときだけ書く")
 
 
 #: 宣言のファイルが無いときの扱い（手元のファイル。上の注記）。

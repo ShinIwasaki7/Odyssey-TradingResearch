@@ -14,6 +14,11 @@ PR 1-1。幅の表を使う run の 1 本は D50 の実装 PR 3）。比べる�
 
 ## 更新の記録
 
+- 2026-12-29（`src/` の古い呼び名を、用語辞書 `docs/glossary.md` の語に置き換える PR。人間の決定 2026-12-29）: 出力の文の呼び名だけが変わったので、36 ファイルを取り直した。違いは 3 種類だけ:
+  - `cli/expected/surface.json` と `cli/expected/help.txt`: 引数とコマンドの help の文 35 個（と、それに伴う help.txt の折り返し）。引数の名前・既定値・終了コードは変わっていない。
+  - `search/expected/` と `search/expected_trending/` の報告 `*_report.md`（14 ファイル）: 「走り終えた」→「実行し終えた」、「走らせた」→「実行した」、「得意な局面の確かめ」→「得意な局面の検証」の 3 種類。
+  - 保存物の一覧（`experiment/expected/` の 5 ファイル、`search/` の 15 ファイル）: `report.md` のダイジェスト 1 つずつ。ほかのファイルのダイジェストと試行台帳は変わっていない。
+  新しい報告の文の呼び名を元に戻すと、前の期待値の全文かダイジェストと一致することを、全部のファイルで確かめた。
 - 2026-12-28（D65 の実装 PR 3。階層の検査の合格の記録を、件数と照合値に替える。D65 の仮置き 14 = A）: `experiment/expected/` の `artifact_tree_plain.json`・`artifact_tree_swap.json`・`artifact_tree_table.json` の、記録票 `manifest.json` と結果 `result.json` のダイジェスト（3 場面・計 6 つ）だけを取り直した。差分の種類は 1 つだけ: 2 つのファイルの能力検査の報告 `capability_report` から、検査の全件 `hierarchy_checks` が無くなり、書式の番号 `schema_version`・件数と照合値 `hierarchy_summary`・不合格の記録 `hierarchy_failures` の 3 項目が増えた。変更の前（266a819e）と後のプログラムで 3 場面を走らせて比べ、報告のこの 4 項目を除く全部の値と並びが同じこと、ほかの全ファイルのダイジェストが同じことを確かめた。増えた・無くなったファイルは無く、探索の期待値（`search/`）を含むほかの期待値は変えていない。
 - 2026-12-27（D50 v0.28。閲覧の記録に「違反でない」の行を足す PR）: `cli/expected/surface.json` と `cli/expected/help.txt` を取り直した。差分は、コマンド `gate judge-no-violation` が増えたことと、それに伴うまとまり `gate` の一覧と字下げだけ（1 回目の確認ページの 1 = A・軽い a）。葉のコマンドの数は 24 から 25。ほかのコマンドの引数と help は変わっていない。
 

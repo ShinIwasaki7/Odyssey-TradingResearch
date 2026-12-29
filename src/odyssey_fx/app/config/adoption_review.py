@@ -62,7 +62,7 @@ __all__ = [
     "load_adoption_review_rules",
 ]
 
-#: 置き場（リポジトリの根からの相対パス。仮置き 10）。
+#: 保存先（リポジトリのルートディレクトリからの相対パス。仮置き 10）。
 ADOPTION_REVIEW_DIRECTORY: Final = Path("configs/policies/adoption_review")
 _REGISTRY_FILE: Final = "registry.yaml"
 #: 規則の識別（登録簿が載せてよい唯一の id。R3 の仮置き）。
@@ -144,7 +144,8 @@ class _RegistryModel(StrictModel):
 
 
 def adoption_review_rules_path(repo_root: Path, version: int) -> Path:
-    """規則のファイルの位置（`<根>/configs/policies/adoption_review/adoption_review_v<版>.yaml`）。"""
+    """規則のファイルの位置
+    （`<ルートディレクトリ>/configs/policies/adoption_review/adoption_review_v<版>.yaml`）。"""
     return Path(repo_root) / ADOPTION_REVIEW_DIRECTORY / f"{ADOPTION_REVIEW_ID}_v{version}.yaml"
 
 

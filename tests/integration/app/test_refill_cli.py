@@ -292,7 +292,7 @@ def test_refill_files_are_written_only_under_the_refill_root(
         str(repo),
     )
     assert code != 0
-    assert "補充の置き場" in capsys.readouterr().err
+    assert "補充の保存先" in capsys.readouterr().err
     assert sorted(str(path) for path in elsewhere.rglob("*")) == before
     assert (
         _run(
@@ -308,7 +308,7 @@ def test_refill_files_are_written_only_under_the_refill_root(
         )
         != 0
     )
-    assert "補充の置き場" in capsys.readouterr().err
+    assert "補充の保存先" in capsys.readouterr().err
 
 
 # --- 書き出しと受入れ（D03 §14.11・§14.12 の出来事10・12、§4 の v1.15）------------------------

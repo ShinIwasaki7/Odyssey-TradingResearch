@@ -280,8 +280,8 @@ def test_the_note_names_the_table_and_keeps_the_measured_values_in_the_record() 
 
     note = spread_table_note(_VERSION, 7)
     assert note == (
-        f"行 2（固定のスプレッド）は、時刻で変わる幅の表（仮定付き。表の版 {_VERSION}）で走ったので"
-        "一律に合う（表で幅を付けた約定 7 件。2-1・2-2 の測った値は数値の記録に残る）"
+        f"行 2（固定のスプレッド）は、時刻で変わる幅の表（仮定付き。表の版 {_VERSION}）で実行した"
+        "ので一律に合う（表で幅を付けた約定 7 件。2-1・2-2 の測った値は数値の記録に残る）"
     )
     # review.md の組の節: 行 2 が表で合った行だけに注記の行が出る（固定の幅の審査は無し）。
     rows = [

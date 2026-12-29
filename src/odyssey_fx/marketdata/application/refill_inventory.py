@@ -1,6 +1,6 @@
-"""補充の置き場を読み取り専用で調べる（D03 v1.17 §14.15 の R4、§14.11.1 の W3・W5）。
+"""補充の保存先を読み取り専用で調べる（D03 v1.17 §14.15 の R4、§14.11.1 の W3・W5）。
 
-報告（`tools/ops/refill_report.py`）が残存欠落の状態と履歴を決めるために、補充の置き場から
+報告（`tools/ops/refill_report.py`）が残存欠落の状態と履歴を決めるために、補充の保存先から
 補充分・計画・取得記録を集める。検算は書き出し（`finalize`）と受入れ（`accept --refill`）と
 **同じ本体の関数**で行う（報告の側で読み方を書き直さない）:
 
@@ -13,7 +13,7 @@
 - 不合格の行の構造的な記録（`details`）は manifest と同じ読み方（`not_built_from_payload`・
   `unreconciled_from_payload`）で読み、計画の対象足を 1 回ずつ指すことを確かめる。
 
-読めないもの・検算が合わないもの・置き場の想定外のもの（`RefillStore.list_unexpected`）は
+読めないもの・検算が合わないもの・保存先の想定外のもの（`RefillStore.list_unexpected`）は
 `problems` に残す（それが対象の計画かどうか分からないので、網羅性を確かめられない）。何も
 書かない。
 """
@@ -245,12 +245,12 @@ def _plan_record(store: RefillStore, plan_id: str, plan: RefillPlan) -> PlanReco
     )
 
 
-# --- 置き場の調査 ----------------------------------------------------------------------
+# --- 保存先の調査 ----------------------------------------------------------------------
 
 
 @dataclass(frozen=True, slots=True)
 class RefillInventory:
-    """置き場から集めた、指定した snapshot を入力にした補充分と計画（D03 §14.15 の R4）。
+    """保存先から集めた、指定した snapshot を入力にした補充分と計画（D03 §14.15 の R4）。
 
     `problems` は読めなかったもの・検算が合わなかったもの・想定外のもの。1 つでもあれば
     網羅性を確かめられない（`complete` が偽）。
@@ -262,17 +262,17 @@ class RefillInventory:
 
     @property
     def complete(self) -> bool:
-        """置き場の中をすべて読めたか（網羅性を確かめたか）。"""
+        """保存先の中をすべて読めたか（網羅性を確かめたか）。"""
         return not self.problems
 
 
 def survey_refill_store(
     store: RefillStore, snapshot_ids: Collection[str] | None = None
 ) -> RefillInventory:
-    """置き場の補充分と計画をすべて集める（読み取り専用）。
+    """保存先の補充分と計画をすべて集める（読み取り専用）。
 
     `snapshot_ids` を渡せば、そのどれかを入力にしたものだけを返す（省略すれば入力 snapshot を
-    問わずすべて。報告の規則 R4 は置き場の全計画を集める。D03 v1.17 §14.15、2026-10-01 の
+    問わずすべて。報告の規則 R4 は保存先の全計画を集める。D03 v1.17 §14.15、2026-10-01 の
     人間の決定）。
 
     補充分は `load_verified_refill`、計画は `require_plan_matches`・`read_journal`・
@@ -281,7 +281,7 @@ def survey_refill_store(
     """
     wanted = None if snapshot_ids is None else frozenset(snapshot_ids)
     problems: list[str] = [
-        f"補充の置き場に想定外のもの（補充分・_ticks・_work・計画以外の名前、ファイル、リンク）:"
+        f"補充の保存先に想定外のもの（補充分・_ticks・_work・計画以外の名前、ファイル、リンク）:"
         f" {name}"
         for name in store.list_unexpected()
     ]

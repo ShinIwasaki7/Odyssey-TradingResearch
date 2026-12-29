@@ -1,13 +1,13 @@
-"""安い前さばきの計算の核（D46 §3.3・§3.4・§3.6・§5.2・§5.3。実装 PR 1。判定に使わない）。
+"""安い事前スクリーニングの計算の核（D46 §3.3・§3.4・§3.6・§5.2・§5.3。実装 PR 1。判定に使わない）。
 
-前さばきは、カードの合図（注文の要求まで進んだ取引機会。決定 D46-P2）の後の値動きを、同じ条件の
-ランダムな時刻の後の値動きと比べる（D46 §3）。本モジュールは、その**統計の部分**だけを持つ純粋関数と
-成果物の型である。合図の取り出し（短い区間の普通の run と判断履歴の読み出し）と、1 分足からの
-値動きの測定は実装 PR 2 が行い、値動きは D44 の項目 4「入場の後の値動き」の型（`PostEntryMove`）
-で受け取る。
+事前スクリーニングは、カードの合図（注文の要求まで進んだ取引機会。決定 D46-P2）の後の値動きを、同じ
+条件のランダムな時刻の後の値動きと比べる（D46 §3）。本モジュールは、その**統計の部分**だけを持つ
+純粋関数と成果物の型である。合図の取り出し（短い区間の普通の run と判断履歴の読み出し）と、1
+分足からの値動きの測定は実装 PR 2 が行い、値動きは D44 の項目 4「入場の後の値動き」の型
+（`PostEntryMove`）で受け取る。
 
-- **乱数の種**（決定 D46-P8）: カードの識別子・実験の識別子・試行の番号・前さばきの版の正規化
-  エンコードの sha256 から決める（`screening_seed`）。
+- **乱数の種**（決定 D46-P8）: カードの識別子・実験の識別子・試行の番号・事前スクリーニングの版の
+  正規化エンコードの sha256 から決める（`screening_seed`）。
 - **乱数の列**: 種から決まる SplitMix64 の列（`DrawSequence`）。Python の版や `random` の実装に
   よらず、同じ種なら同じ列になる。
 - **そろえる 3 つ**（決定 D46-5）: 時間帯（D44 の 5 区分。`trade_segments.trading_session` を
@@ -27,7 +27,7 @@
 実装 PR で定める細部（D46 §11.1 の S-2〜S-6・S-15）は、D46 第0.5節の決定の表 3（決定
 D46-I1〜D46-I10。2026-12-17、人間）にある。
 
-**先読みの守り**（D46 §3.8）: 候補と合図は前さばきの期間の中だけで、期間が研究期間の外
+**先読みの守り**（D46 §3.8）: 候補と合図は事前スクリーニングの期間の中だけで、期間が研究期間の外
 （2024-01-01 以降）に届くとき・期間の外の候補や合図を渡されたときは、何も計算せずに構造エラー
 （D44 の `MinuteWindowViolation`）で止める。値動きを測る関数は候補の時刻だけで呼ぶ。
 
@@ -153,7 +153,7 @@ def _require_int(value: object, label: str, minimum: int) -> int:
 def screening_seed(
     *, card_id: str, experiment_id: str, trial_index: int, screening_version: int
 ) -> int:
-    """前さばきの乱数の種（決定 D46-P8）。
+    """事前スクリーニングの乱数の種（決定 D46-P8）。
 
     4 つの値の正規化エンコード（D02 §9.3）の sha256 の先頭 64 ビットを、符号なしの整数にする。
     同じ 4 つなら同じ種になり、どれか 1 つが違えば別の種になる。種は成果物に書く。
@@ -353,8 +353,8 @@ def candidate_pool(
 ) -> CandidatePool:
     """候補の時刻とその時刻の ATR から、段の境と段ごとの候補を作る（決定 D46-P5・P6）。
 
-    - `period` は前さばきの期間（最初の選定区間）。研究期間の外（2024-01-01 以降）に届くと、何も
-      計算せずに `MinuteWindowViolation`（D44 の先読みの守りと同じ構造エラー）。
+    - `period` は事前スクリーニングの期間（最初の選定区間）。研究期間の外（2024-01-01 以降）に
+      届くと、何も計算せずに `MinuteWindowViolation`（D44 の先読みの守りと同じ構造エラー）。
     - `candidates` は時刻の昇順で重ならない `(候補の時刻, その時刻に公開済みの 1 時間足の ATR)`。
       候補になれない時刻（`is_candidate_start` が偽）が混じると `MinuteWindowViolation`。
     """
@@ -406,7 +406,7 @@ def start_price(
     if not isinstance(side, OrderSide) or not isinstance(decision_time, UtcTime):
         raise KernelValueError("start_price requires an OrderSide and a UtcTime")
     require_minute_spread(spread_model, "start_price")
-    # 1 分足であることと始まりの昇順は、D44 の同じ確かめ（`require_minute_bars`）をそのまま使う。
+    # 1 分足であることと始まりの昇順は、D44 の同じ検査（`require_minute_bars`）をそのまま使う。
     require_minute_bars(bars)
     starts = [bar.bar_start for bar in bars]
     index = bisect_left(starts, decision_time)
@@ -547,7 +547,7 @@ class CandidateMoves:
     作る（D46 §3.4 の 3）ので、引いた候補の一部が測れないまま平均を作ると、並びごとに標本の数が
     変わり、順位の基準の分布が変わる。候補は 4 つの時点がすべて期間の中に入る時刻（決定
     D46-P6）なので、測れないのは 1 分足の記録の欠けなどの異常だけで、そのときは測る側（実装 PR 2）が
-    この型を作れずに止まり、前さばきは「出せない（理由）」になる。
+    この型を作れずに止まり、事前スクリーニングは「出せない（理由）」になる。
     """
 
     atr: Decimal
@@ -661,7 +661,7 @@ class HorizonScreening:
 
 @dataclass(frozen=True, slots=True)
 class TrialScreening:
-    """試行 1 つの前さばきの結果（D46 §3.3・§3.6・§9.1）。
+    """試行 1 つの事前スクリーニングの結果（D46 §3.3・§3.6・§9.1）。
 
     - 件数: 渡された合図（`signal_count`）、近い合図として外した合図（`merged_count`）、ATR が
       決まらず段の無い合図（`atr_undecided_count`）、段の候補が下限に届かず比べから外した合図
@@ -830,7 +830,7 @@ def screen_trial(
        回繰り返す。引く順は比べる合図の判断時刻の順で、種が同じなら同じ結果になる。
     4. 時点ごとに、合図の平均・ランダムの平均の中央値・順位、有利な向きの割合を出す（件数の守り）。
 
-    合図の判断時刻が前さばきの期間の外なら、何も計算せずに `MinuteWindowViolation`。
+    合図の判断時刻が事前スクリーニングの期間の外なら、何も計算せずに `MinuteWindowViolation`。
     `measure` は候補の時刻（期間の中で、24 時間後も期間の中）だけで呼ぶ。
 
     1 往復の費用（R）の幅は、合図が起点の足の幅（`ScreeningSignal.start_spread`。幅の表を使う run
@@ -1066,12 +1066,12 @@ def _sum(values: list[Decimal]) -> Decimal:
         return total
 
 
-# --- 前さばきの扱いと分類（決定 D46-1、D46 §5.2・§5.3）-------------------------------------------
+# --- 事前スクリーニングの扱いと分類（決定 D46-1、D46 §5.2・§5.3）----------------------------------
 
 
 class ScreeningMode(Enum):
-    """前さばきの扱い（決定 D46-1。今は表示だけ。値は設定 `configs/runner/screening.yaml` から
-    読む。設定の読み込みは実装 PR 4）。
+    """事前スクリーニングの扱い（決定 D46-1。今は表示だけ。値は設定 `configs/runner/screening.yaml`
+    から読む。設定の読み込みは実装 PR 4）。
     """
 
     #: 表示だけ（落とさない。線を持たない）。
@@ -1095,7 +1095,7 @@ class ScreeningLine:
 
 
 class ScreeningVerdict(Enum):
-    """カードの前さばきの分類（D46 §5.3、§9.1）。"""
+    """カードの事前スクリーニングの分類（D46 §5.3、§9.1）。"""
 
     #: 表示だけ（線がまだ無い）。
     DISPLAY_ONLY = "DISPLAY_ONLY"
@@ -1151,10 +1151,10 @@ def classify_screening(
 
 @dataclass(frozen=True, slots=True)
 class ScreeningResult:
-    """カード 1 枚の前さばきの結果（成果物 `screening.json` の中身の核。D46 §9.1）。
+    """カード 1 枚の事前スクリーニングの結果（成果物 `screening.json` の中身の核。D46 §9.1）。
 
-    前さばきの版・期間・段の境・並びの回数・扱いの形・線・試行ごとの結果（試行の番号の昇順で
-    重ならない）・試行ごとの線に当たったか（表示だけなら全部 `None`）・分類を持つ。分類と線に
+    事前スクリーニングの版・期間・段の境・並びの回数・扱いの形・線・試行ごとの結果（試行の番号の
+    昇順で重ならない）・試行ごとの線に当たったか（表示だけなら全部 `None`）・分類を持つ。分類と線に
     当たったかは、試行の結果から作り直したものと一致する。合図ごとの値は持たない（件数と表だけ。
     決定 D46-I10）。
     """
@@ -1201,7 +1201,8 @@ def build_screening(
     line: ScreeningLine | None,
     trials: Sequence[TrialScreening],
 ) -> ScreeningResult:
-    """試行ごとの結果から、カードの前さばきの結果を組む（分類と線に当たったかを付ける）。"""
+    """試行ごとの結果から、カードの事前スクリーニングの結果を組む
+    （分類と線に当たったかを付ける）。"""
     if not isinstance(pool, CandidatePool):
         raise KernelValueError("build_screening requires a CandidatePool")
     ordered = tuple(sorted(trials, key=lambda trial: trial.trial_index))

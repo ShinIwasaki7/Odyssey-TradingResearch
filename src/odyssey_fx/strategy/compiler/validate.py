@@ -2,7 +2,7 @@
 
 宣言（戦略の「形」）を、ランタイムがそのまま実行できる `CompiledStrategy` へ変換する。
 
-段は次の順に走り、**前段が失敗したら後段を実行しない**。存在しない参照の型を比較しようと
+段は次の順に実行され、**前段が失敗したら後段を実行しない**。存在しない参照の型を比較しようと
 して二次的な誤りを出さないためである。ただし**同じ段の中では全件を検査**し、まとめて返す
 （1件ずつ直す往復を減らす）。
 
@@ -1059,7 +1059,7 @@ def _resolved_max_lookback(
 def _resolve_window(
     window: BarsWindow | DurationWindow, parameters: Mapping[str, ResolvedParameter]
 ) -> BarsWindow | DurationWindow:
-    """本数のパラメータ参照を具体値へ置き換えた窓を返す。解決できることは段3 が確かめ済み。"""
+    """本数のパラメータ参照を具体値へ置き換えた窓を返す。解決できることは段3 が検査済み。"""
     if isinstance(window, BarsWindow) and isinstance(window.count, ParameterRef):
         parameter = parameters[window.count.parameter_name]
         assert isinstance(parameter.value, IntValue)  # noqa: S101 - 段3 が保証する
@@ -1636,7 +1636,7 @@ def _confirmation_plan(
     """検査 a・b で読んだ値を確認の計画にまとめる（D05 §5.3・§5.6・§7.7）。
 
     確認部品が無い戦略では `None`。ある戦略では、段2 が発注方針との整合と開始足の宣言を、
-    段3 が値の型を、段7 が確認足の系列がただ1つであることを確かめ済みである。
+    段3 が値の型を、段7 が確認足の系列がただ1つであることを検査済みである。
     """
     ref = definition.execution_filter
     if ref is None:

@@ -243,7 +243,7 @@ def test_the_command_writes_both_files_and_only_them(setup: _Setup) -> None:
     assert data["attempt"] == 1 and data["launch_id"] == "launch-test"
     assert "前さばきの時間: " in setup.screen_output and "最大メモリ: " in setup.screen_output
     text = (setup.attempt / "screening.md").read_text(encoding="utf-8")
-    assert text.startswith("# 前さばき（判定に使わない）")
+    assert text.startswith("# 事前スクリーニング（判定に使わない）")
 
 
 def test_the_signals_are_the_entry_requests_of_the_same_unit_run(setup: _Setup) -> None:
@@ -344,7 +344,7 @@ def test_the_report_and_the_listing_show_the_screening_with_its_result(setup: _S
     report = (_version(setup.plain) / "report.md").read_text(encoding="utf-8")
     assert "(a) この実行より前に同じ検証区間を見た実行: 0 件、試行の累計 0" in report
     row = next(line for line in report.splitlines() if line.startswith(f"| screening_{_NAME} |"))
-    assert row.rstrip(" |").endswith("前さばき: 表示だけ")
+    assert row.rstrip(" |").endswith("事前スクリーニング: 表示だけ")
     code, listing = _call(
         [
             "experiment",
@@ -360,7 +360,7 @@ def test_the_report_and_the_listing_show_the_screening_with_its_result(setup: _S
     listed = next(
         line for line in listing.splitlines() if line.startswith(f"| screening_{_NAME} |")
     )
-    assert "| 前さばき: 表示だけ | なし | なし |" in listed
+    assert "| 事前スクリーニング: 表示だけ | なし | なし |" in listed
 
 
 @contextmanager
@@ -529,7 +529,7 @@ def test_a_lineage_may_name_a_search_row_but_not_a_screening_row(
     with _ledger_copy(setup) as ledger:
         before = ledger.read_bytes()
         code, output = run(screening, "from_a_screening")
-        assert code == 2 and "前さばきの行である" in output, output
+        assert code == 2 and "事前スクリーニングの行である" in output, output
         assert ledger.read_bytes() == before
         assert not (tmp_path / "runs/experiments/from_a_screening/v1/search").exists()
         assert not list(tmp_path.rglob("experiment_manifest.json"))

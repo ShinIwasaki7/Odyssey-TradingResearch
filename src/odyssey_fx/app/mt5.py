@@ -4,8 +4,8 @@
 定義 版 2）を読み、互いの食い違いを確かめてから、受入れ（`marketdata.application.mt5_acceptance`）を
 結線する。業務の規則は持たない（D01 §7）。
 
-規則のファイルの置き場は数え方の規則のファイルが指す（D03 §15.12 の表）。
-全期間の集計の道具（PR-B）と
+規則のファイルの保存先は数え方の規則のファイルが指す（D03 §15.12 の表）。
+全期間の集計のツール（PR-B）と
 基盤が同じ入口（`load_mt5_rules`）で同じファイルを読むので、規則を別々に持たない（2026-10-17 の
 指示 3-C）。
 
@@ -118,7 +118,7 @@ def require_calendar_matches_derivation(
     """カレンダーのセッションの分が「版 2 のセッションの分 − 休場の定義の区間」と一致するか。
 
     D03 §15.6 の 1 の正式化の手順（版 2 と定義ファイルの和集合）を、ファイルにしたカレンダーが守って
-    いることを 1 分の単位で確かめる（道具の再集計（付録 K-14）と本番の休場が同じであることの検証。
+    いることを 1 分の単位で確かめる（ツールの再集計（付録 K-14）と本番の休場が同じであることの検証。
     D12 §11.13 の 15）。除かれた分の数を返す。
     """
 
@@ -230,8 +230,8 @@ def require_list_matches_fetch_record(
 ) -> None:
     """一覧が受入れの読む取得記録と食い違わないか（D03 §17.3 の 5）。
 
-    一覧の `fetch_manifest_sha256` が取得記録の SHA-256 と一致し、一覧の各行の置き場が取得記録の
-    ファイル（正規の置き場 `location_prefix/<file>`）で、`sha256` がそのファイルの `sha256_gz` と
+    一覧の `fetch_manifest_sha256` が取得記録の SHA-256 と一致し、一覧の各行の保存先が取得記録の
+    ファイル（正規の保存先 `location_prefix/<file>`）で、`sha256` がそのファイルの `sha256_gz` と
     一致すること。一致しなければ一覧を誤りとして止める（何も読まない。`HoldoutAccessViolation`）。
     """
     if verified.fetch_manifest_sha256 != fetch_manifest_sha256:
@@ -268,14 +268,14 @@ def accept_mt5_in_memory(
 ) -> PendingSnapshot:
     """原データから暫定 snapshot をメモリの上に作る（書き出さない。D03 §15.3 の 1〜8）。
 
-    `raw_dir` は `data/raw/oanda_mt5/<取得日>`（実際の置き場。`--raw-root` で別の場所を指せる）。
+    `raw_dir` は `data/raw/oanda_mt5/<取得日>`（実際の保存先。`--raw-root` で別の場所を指せる）。
     `docs_manifest_copy` を渡すと、版管理の写しと原本の取得記録のハッシュが一致することを確かめる
     （D03 §15.3 の 1）。`months` を渡すと、その年月（API の時刻）の要求だけで受け入れる（範囲の外は
     snapshot の外）。
 
     品質確認の許可を要しない読み取りなので、月のファイルを行に分けて読む前に確認済みハッシュの
     一覧 `verified` と照合する（D03 §17.7。`None` なら何も読まずに止まる）: 一覧が取得記録と
-    食い違わない（`require_list_matches_fetch_record`）、読むすべてのファイルの正規の置き場
+    食い違わない（`require_list_matches_fetch_record`）、読むすべてのファイルの正規の保存先
     （列対応の宣言の `root`/<取得日>/<file>。`raw_dir` に依らない）が一覧に載りハッシュが一致する
     （`require_listed_before_reading`）。読むときにも同じバイト列で照らし直す。
     """

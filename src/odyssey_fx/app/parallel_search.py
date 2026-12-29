@@ -1,18 +1,18 @@
-"""探索の実験の標準と候補の組を 2 つの子プロセスで同時に走らせる仕組み（D26 §3。改善 2）。
+"""探索の実験の標準と候補の組を 2 つの子プロセスで同時に実行する仕組み（D26 §3。改善 2）。
 
 本モジュールは**プロセスの起こし方・待ち方・止め方**だけを持つ（業務の規則は持たない）。組の中で
-何をどの順に走らせるかは `RunExperiment.execute_variant`・`reproduce_variant` が決め、子に何を
+何をどの順に実行するかは `RunExperiment.execute_variant`・`reproduce_variant` が決め、子に何を
 渡すかは合成（`app.composition`）が決める。
 
 - **方式**（D26-2 (a)）: `VariantMode`。コマンドの引数の既定は今の順番（`SERIAL`）。
-- **空きメモリの確かめ**（D26 §3.3、仮置き 5。親の状態 S0）: `parallel_memory_shortfall`。足りない・
+- **空きメモリの検査**（D26 §3.3、仮置き 5。親の状態 S0）: `parallel_memory_shortfall`。足りない・
   確かめられないときは今の順番へ切り替え、その旨を表示する。
 - **実行中の印のロック**（D26 仮置き 11・§3.8 の 3。親の状態 SP の最初）: `execution_lock`。版の
   ディレクトリの `execution.lock` に OS の排他ロック（`flock`）をかけ、子はそのロックを持った
   ファイル記述子を引き継ぐ。ロックは親と全部の子が終わるまで外れない（OS がプロセスの終わりで
   外す）。取れなければ `ExecutionLocked`（コマンドは何も書かずに専用の終了コードで終わる）。
 - **親の状態機械**（D26 §3.4 の親の表。S1a〜S3）: `run_variant_jobs`。
-- **子の状態機械**（D26 §3.4 の子の表。K0〜K3）: `_child_main`。単位の境目の確かめは
+- **子の状態機械**（D26 §3.4 の子の表。K0〜K3）: `_child_main`。単位の境目の検査は
   `_Boundary`（中断の信号 → 停止の指示・親の消滅 → 残りの有無、の順）。
 
 子は `spawn` で起こす（macOS の既定と同じ。親のメモリを引き継がない）。子は親と同じプロセス
@@ -66,7 +66,7 @@ __all__ = [
 
 
 class VariantMode(Enum):
-    """組の走らせ方（D26-2 (a)。`experiment run`・`experiment reproduce` の引数）。"""
+    """組の実行方法（D26-2 (a)。`experiment run`・`experiment reproduce` の引数）。"""
 
     SERIAL = "serial"
     PARALLEL = "parallel"
@@ -146,7 +146,7 @@ def free_memory_bytes() -> int | None:
 
 
 def parallel_memory_shortfall(required: int = PARALLEL_MEMORY_BYTES) -> str | None:
-    """並列で走らせるのに空きメモリが足りるか（D26 §3.3。S0 の E1・E2）。
+    """並列で実行するのに空きメモリが足りるか（D26 §3.3。S0 の E1・E2）。
 
     足りれば `None`、足りない・確かめられなければ表示の文（今の順番へ切り替える理由）。記録票の
     保存より前（何も書く前）に 1 回だけ呼ぶ。
@@ -154,13 +154,13 @@ def parallel_memory_shortfall(required: int = PARALLEL_MEMORY_BYTES) -> str | No
     free = free_memory_bytes()
     if free is None:
         return (
-            "空きメモリを確かめられないので、組を順番に走らせる（D26 §3.3。並列には"
+            "空きメモリを確かめられないので、組を順番に実行する（D26 §3.3。並列には"
             f" {required / _GIB:.1f} GiB が要る）"
         )
     if free < required:
         return (
             f"空きメモリが足りない（空き {free / _GIB:.1f} GiB、並列には {required / _GIB:.1f} GiB"
-            " が要る）ので、組を順番に走らせる（D26 §3.3）"
+            " が要る）ので、組を順番に実行する（D26 §3.3）"
         )
     return None
 
@@ -261,7 +261,7 @@ class _ParentGone(VariantStopped):
 
 @dataclass(frozen=True, slots=True)
 class _Boundary:
-    """単位の境目の確かめ（子の表の K2）。中断の信号は Python が先に例外にする。"""
+    """単位の境目の検査（子の表の K2）。中断の信号は Python が先に例外にする。"""
 
     stop: Event
     parent_pid: int
@@ -369,7 +369,7 @@ class _Child:
     finished: bool = False
 
 
-#: 子を起こす関数（試験で起動の失敗を起こすために差し替える。親の表の E13）。
+#: 子を起こす関数（テストで起動の失敗を起こすために差し替える。親の表の E13）。
 ChildStarter = Callable[
     [SpawnContext, VariantJob, Event, int | None], tuple[SpawnProcess, Connection]
 ]

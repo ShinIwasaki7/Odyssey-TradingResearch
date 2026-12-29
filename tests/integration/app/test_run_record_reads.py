@@ -327,7 +327,7 @@ def test_a_parallel_execution_writes_the_same_bytes_and_a_rerun_the_same_mark(
     # 並列: 子から親へ渡した値だけから数え、全ファイルのバイト列が順番と同じ。
     monkeypatch.setattr(composition, "search_variant_work", covered_variant_work)
     shown = bench.run(experiment, out, "--variant-mode", "parallel")
-    assert "2 つの子プロセスで並列に走らせる" in shown
+    assert "2 つの子プロセスで並列に実行する" in shown
     assert _tree(out) == _tree(serial)
     # 同じ版の再実行: 全部の単位を再利用し、保存した結果と記録票から取った件数が同じ。
     bench.run(experiment, out, "--variant-mode", "serial")

@@ -621,4 +621,4 @@ def test_the_subsection_says_why_the_segments_are_missing() -> None:
     old = replace(
         report, schema_version=2, diagnostics_version=1, segments=None, funnel=None, widths=None
     )
-    assert "取引の診断の実装 PR 3 より前に走った版" in _lines(old)
+    assert "取引の診断の実装 PR 3 より前に実行した版" in _lines(old)

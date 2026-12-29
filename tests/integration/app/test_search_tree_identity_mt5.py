@@ -158,6 +158,6 @@ def test_the_parallel_search_writes_the_same_bytes_as_the_serial_one(searched: _
     """組を 2 つの子プロセスに分けても、全ファイル（記録票と結果も）と試行台帳のバイト列が同じ。"""
     searched.workspace.empty_ledger()
     output = scenes.run_command(searched.workspace.run_argv(searched.out, "parallel"))
-    assert "2 つの子プロセスで並列に走らせる" in output
+    assert "2 つの子プロセスで並列に実行する" in output
     assert _bytes_of(searched.out) == _bytes_of(searched.serial)
     assert searched.workspace.ledger.read_bytes() == searched.ledger

@@ -43,7 +43,7 @@ PR 6-1）: `swap_table` を書いた実験はスワップを計上する。読�
 
 `search_plan` / `split` / `final_holdout` の語彙と拒否の正本は D09 §5・§6.1・§5.5 である。
 
-**パスはリポジトリの根からの相対パス**で書く（D07 §18.2）。読込時に実体を読む。
+**パスはリポジトリのルートディレクトリからの相対パス**で書く（D07 §18.2）。読込時に実体を読む。
 
 **`id` / `version` / `hypothesis` / `research_policy` / `evaluation` / `search_plan` / `split` /
 `final_holdout` は `ConfigDigest` に入らない**（D07 §18.2）。これらは `ExperimentConfig` に
@@ -495,18 +495,24 @@ def experiment_schema_version(path: Path) -> int:
 
 
 def _resolve_path(repo_root: Path, text: str, label: str, path: Path) -> Path:
-    """リポジトリの根からの相対パスを実体の位置へ解決する（D07 §18.2）。
+    """リポジトリのルートディレクトリからの相対パスを実体の位置へ解決する（D07 §18.2）。
 
-    絶対パスと、根の外を指すパスは拒否する。根の外を指せると、同じ設定ファイルが置き場所
-    によって別のファイルを読むことになる。
+    絶対パスと、ルートディレクトリの外を指すパスは拒否する。ルートディレクトリの外を指せると、同じ
+    設定ファイルが置き場所によって別のファイルを読むことになる。
     """
     relative = Path(text)
     if relative.is_absolute():
-        raise ConfigError(f"{path}: `{label}` はリポジトリの根からの相対パスで書くこと（{text!r}）")
+        raise ConfigError(
+            f"{path}: `{label}` はリポジトリのルートディレクトリからの相対パスで書くこと"
+            f"（{text!r}）"
+        )
     root = repo_root.resolve()
     resolved = (root / relative).resolve()
     if not resolved.is_relative_to(root):
-        raise ConfigError(f"{path}: `{label}` がリポジトリの根 {root} の外を指している（{text!r}）")
+        raise ConfigError(
+            f"{path}: `{label}` がリポジトリのルートディレクトリ {root} の外を指している"
+            f"（{text!r}）"
+        )
     if not resolved.exists():
         raise ConfigError(f"{path}: `{label}` が指す {resolved} が無い")
     return resolved
@@ -872,7 +878,7 @@ def _check_search_keys(model: _ExperimentV2Model, payload: Mapping[str, Any], pa
         if model.snapshots is None:
             raise ConfigError(
                 f"{path}: 探索の実験には `snapshots: {{standard, candidate}}` を書くこと"
-                "（片方の組だけで走らせる経路は無い。D13-15 (a)）"
+                "（片方の組だけで実行する経路は無い。D13-15 (a)）"
             )
         if "conversion_snapshot" in payload:
             raise ConfigError(
@@ -1007,7 +1013,7 @@ def standard_metrics(standard: EvaluationStandard) -> tuple[MetricId, ...]:
     """研究ポリシーの評価基準が選定・条件に使う指標（重複を含みうる。書いた順）。
 
     実験の指標集合にこれらが無ければ読込で拒否する（`_require_metric_set`）。順 11 の仮説カードの
-    生成の道具が、実験設定の `evaluation.metric_set_version` を選ぶのにも使う（D25 §3.8）。
+    生成のツールが、実験設定の `evaluation.metric_set_version` を選ぶのにも使う（D25 §3.8）。
     """
     used = [
         standard.selection.metric,
@@ -1155,10 +1161,10 @@ def _require_per_symbol_match(
 
     - C1: 執行系列の通貨が研究ポリシーの通貨にある。
     - C2: `snapshots` がその通貨の basis の組と役割ごとに一致する（2 つが異なることは用途に
-      よらず確かめ済み）。
+      よらず検査済み）。
     - C3: `conversion_snapshots` を書いた実験（円以外のペア）では、換算の snapshot の組と役割ごとに
       一致する。書くかどうかの規則（決済通貨が口座通貨と違えば必須、同じなら拒否）は
-      `resolve_run_body` が確かめ済み（D06 §19.2 の C1-3）。
+      `resolve_run_body` が検査済み（D06 §19.2 の C1-3）。
     - C4: 口座・リスク・1 単位の手数料・入場の遅延が共通の項目と一致する。
     - C5: スプレッド・入場の滑り・決済の滑りがその通貨の値と一致する。
     - C6: `adverse_fill_limits` がその通貨 1 つだけを持ち、その通貨の値と一致する。
@@ -1553,7 +1559,7 @@ def _search_setting_of(
         snapshots=snapshots,
         lineage=_lineage_of(model.lineage, path),
         # 要否の規則（決済通貨が違えば必須、同じなら拒否）は `resolve_run_body` が標準の組の値で
-        # 確かめ済み（仮置き C1-3）。
+        # 検査済み（仮置き C1-3）。
         conversion_snapshots=conversion,
         favored_regimes=_favored_regimes_of(model, standard, path),
         baseline_definition=_baseline_definition_of(model, path),

@@ -10,7 +10,8 @@
   変えない。書き込みの規則（同じなら何もしない・違えば `report.<n>.md` へ退避してから書く）は
   同じ関数（`write_report_text`）を使う。
 - **決定論**: 壁時計の時刻・絶対パスを入れない。読み出しの失敗の理由に絶対パスが含まれうる
-  ものは、成果物の根を `<成果物の根>` に置き換えて出す（D07 §22.1）。
+  ものは、成果物のルートディレクトリを `<成果物のルートディレクトリ>` に置き換えて出す
+  （D07 §22.1）。
 - 読めない表は例外にせず「読めない（理由）」と書く。ただし、同じ世代の記録が食い違う場合
   （束縛の照合の R2・R4。D09 §10.12.3）は記録を一世代として読めないので
   `SearchReportReadError`（読込の誤り。合成が終了コード 2 にする）で止める。
@@ -290,7 +291,7 @@ _VERDICT_NAMES: Final[Mapping[SearchVerdict, str]] = {
     SearchVerdict.MET_IN_MECHANISM_CHECK: "条件をすべて満たした",
 }
 
-#: 前さばきの結果の名前（初めの 4 つは `screening.md` の分類と同じ字。D46 第9.1節）。
+#: 事前スクリーニングの結果の名前（初めの 4 つは `screening.md` の分類と同じ字。D46 第9.1節）。
 _SCREENING_RESULT_NAMES: Final[Mapping[ScreeningLedgerResult, str]] = {
     ScreeningLedgerResult.DISPLAY_ONLY: "表示だけ",
     ScreeningLedgerResult.PASS: "通す",
@@ -444,10 +445,11 @@ def _ledger_verdict_text(verdict: SearchVerdict | None) -> str:
 
 
 def _screening_result_text(result: ScreeningLedgerResult | None) -> str:
-    """前さばきの行の「判定」の所に出す文（種類と結果。判定そのものは空。D46 の軽い確認 d）。"""
+    """事前スクリーニングの行の「判定」の所に出す文（種類と結果。判定そのものは空。D46 の軽い確認
+    d）。"""
     if result is None:
-        return "前さばき: 結末の行なし"
-    return f"前さばき: {_SCREENING_RESULT_NAMES[result]}"
+        return "事前スクリーニング: 結末の行なし"
+    return f"事前スクリーニング: {_SCREENING_RESULT_NAMES[result]}"
 
 
 def _fold_verdict_text(verdict: FoldVerdict, floor_breached_with_few_trades: bool) -> str:
@@ -508,7 +510,7 @@ def _scrub(text: str, roots: Sequence[Path]) -> str:
     for root in roots:
         for form in {str(Path(root).resolve()), str(Path(root).absolute()), str(root)}:
             if form and form != ".":
-                text = text.replace(form, "<成果物の根>")
+                text = text.replace(form, "<成果物のルートディレクトリ>")
     return text
 
 
@@ -719,7 +721,7 @@ class _Inputs:
     trade_diagnostics: TradeDiagnosticsReport | str | None = None
     #: 基準との比べの成果物（結末記録のダイジェストと照合済み。表示できなければ理由。D45 §7.1）。
     baseline_comparison: BaselineComparisonReport | str | None = None
-    #: 前さばきの結果（標準の組だけ。無ければ `None`、表示できなければ理由。D46 §9.1）。
+    #: 事前スクリーニングの結果（標準の組だけ。無ければ `None`、表示できなければ理由。D46 §9.1）。
     screening: StoredScreening | str | None = None
 
     @property
@@ -754,8 +756,8 @@ _VARIANT_LABELS: Final[Mapping[Variant, str]] = {
     Variant.CANDIDATE: "候補の組（candidate）",
 }
 
-#: 走らせていない候補の組の欄と節に出す文（D68 §3.3）。
-_CANDIDATE_NOT_RUN: Final = "標準の組が満たさなかったので、走らせていない"
+#: 実行していない候補の組の欄と節に出す文（D68 §3.3）。
+_CANDIDATE_NOT_RUN: Final = "標準の組が満たさなかったので、実行していない"
 
 _PROFITABILITY_NAMES: Final[Mapping[ProfitabilityAxis, str]] = {
     ProfitabilityAxis.MET: "条件を満たす側",
@@ -825,7 +827,7 @@ def _combined_hold_text(hold: bool | None) -> str:
 
 @dataclass(frozen=True, slots=True)
 class _Report:
-    """レポート全体の材料（走らせた組ごとの材料と、組をまたぐ値）。"""
+    """レポート全体の材料（実行した組ごとの材料と、組をまたぐ値）。"""
 
     variants: RunVariants[_Inputs]
 
@@ -1091,7 +1093,7 @@ def _combined_lines(report: _Report) -> list[str]:
         combined = whole.combined
         if whole.variants.candidate is None:
             tail = "（標準の組だけで決めた）"
-            hold = "値なし（候補の組を走らせていない。標準の組の保留の印を参照）"
+            hold = "値なし（候補の組を実行していない。標準の組の保留の印を参照）"
         else:
             tail = "（組の間で割れた）" if combined.split else ""
             hold = _combined_hold_text(combined.hold)
@@ -1922,7 +1924,7 @@ def _v5_overall_lines(search: VariantOutcome) -> list[str]:
 
 
 _PATH_END_NAMES: Final[Mapping[PathEnd, str]] = {
-    PathEnd.COMPLETED: "全区間を走り終えた",
+    PathEnd.COMPLETED: "全区間を実行し終えた",
     PathEnd.INCOMPLETE: "判定できない（区間の run が失敗した）",
     PathEnd.CAPITAL_LOST: "資金喪失（区間の終わりの残高が 0 以下）",
 }
@@ -2034,8 +2036,8 @@ def _spread_table_runs(inputs: _Inputs) -> _SpreadTableRuns:
     table_runs = 0
     fixed_runs = 0
     fill_total = 0
-    # 取引の診断の小見出しだけを組み立てる呼び出し（研究の画面の見本の道具と試験）は、単位の run を
-    # 持たない形の入力を渡す。その形は表を使った run の無い版（固定の幅の版）として扱う。
+    # 取引の診断の小見出しだけを組み立てる呼び出し（研究の画面の見本のツールとテスト）は、単位の run
+    # を持たない形の入力を渡す。その形は表を使った run の無い版（固定の幅の版）として扱う。
     runs: Mapping[TrialUnitKey, TrialRunRecord] = getattr(inputs, "runs", None) or {}
     for record in runs.values():
         path = (
@@ -2090,7 +2092,7 @@ def _basis_material_note(found: _SpreadTableRuns) -> str:
 
 
 def version_spread_fill_total(report: _Report) -> int:
-    """版の単位の run（走らせた組の試行 × fold × 区間。経路の区間の run は含めない）の、表で幅を
+    """版の単位の run（実行した組の試行 × fold × 区間。経路の区間の run は含めない）の、表で幅を
     付けた約定の件数の和（D50 の実装 PR 4 の確認ページ 3 回目の軽い確認 a の数え方。5 回目の答え
     21 = A）。
     """
@@ -2119,7 +2121,7 @@ def _spread_table_basis_lines(inputs: _Inputs, fill_total: int | None = None) ->
         f"- 表で幅を付けた約定: {found.fill_total if fill_total is None else fill_total} 件"
         "（版の単位の run の合計。評価の記録）",
         f"- {_basis_material_note(found)}",
-        "- 固定の幅で走った版とは費用の前提が違うので、並べて比べない。",
+        "- 固定の幅で実行した版とは費用の前提が違うので、並べて比べない。",
     ]
     if found.fixed_runs:
         lines.append(
@@ -2859,7 +2861,8 @@ _INDEPENDENT_RUN_NOTE: Final = (
 
 
 def _screening_lines(inputs: _Inputs) -> list[str]:
-    """順9 の小見出し「前さばき（判定に使わない）」（D46 §9.1・§9.2、決定 D46-P18・D46-N3〜N6）。
+    """順9 の小見出し「事前スクリーニング（判定に使わない）」（D46 §9.1・§9.2、
+    決定 D46-P18・D46-N3〜N6）。
 
     結果がある版の標準の組だけに出す（無ければ何も書かない）。`screening.md` の表をそのまま写し、
     題を外して見出しの段だけを下げる。計算し直さない。
@@ -2867,9 +2870,9 @@ def _screening_lines(inputs: _Inputs) -> list[str]:
     stored = inputs.screening
     if stored is None:
         return []
-    lines = ["", "### 前さばき（判定に使わない）", ""]
+    lines = ["", "### 事前スクリーニング（判定に使わない）", ""]
     if isinstance(stored, str):
-        return [*lines, f"前さばきの結果を表示できない（{stored}）"]
+        return [*lines, f"事前スクリーニングの結果を表示できない（{stored}）"]
     lines.extend(
         [
             f"- 結果のファイルの要約値（SHA-256）: {_code(SCREENING_JSON_NAME)}"
@@ -2924,7 +2927,7 @@ def _diagnosis_lines(inputs: _Inputs) -> list[str]:
     # 基準との比べは取引の診断の後、局面の前に置く（D45 §7.1、仮置き 7 の決定。実装 A-3）。
     lines.extend(["", "### 基準との比べ（判定に使わない）", ""])
     lines.extend(_baseline_lines(inputs))
-    # 前さばきは基準との比べの後、局面の前に置く（決定 D46-N4）。
+    # 事前スクリーニングは基準との比べの後、局面の前に置く（決定 D46-N4）。
     lines.extend(_screening_lines(inputs))
     if inputs.regimes is not None and not inputs.stopped:
         lines.extend(["", "### 局面（判定に使わない）", ""])
@@ -2966,7 +2969,7 @@ def _trade_diagnostics_absent(inputs: _Inputs) -> str | None:
         )
     if inputs.trade_diagnostics is None:
         return (
-            "この版の run には取引の診断が無い（取引の診断の実装より前に走った版。過去の版は"
+            "この版の run には取引の診断が無い（取引の診断の実装より前に実行した版。過去の版は"
             "作り直さない。D44 §8.1、決定 D44-7）"
         )
     return None
@@ -3002,7 +3005,7 @@ def _trade_diagnostics_lines(inputs: _Inputs, *, candidate_ran: bool = True) -> 
     """順9 の小見出し「取引の診断（判定に使わない）」の本文（D44 §3.3 の 1・§5.3・§6.1）。
 
     保存済みの成果物を写すだけで、計算し直さない（D44 §6.1）。`candidate_ran` は候補の組も
-    走らせた版か（偽なら、もう 1 つの組の表に触れない。D68 §3.3）。
+    実行した版か（偽なら、もう 1 つの組の表に触れない。D68 §3.3）。
     """
     lines = [_TRADE_DIAGNOSTICS_NOTE + "。", ""]
     absent = _trade_diagnostics_absent(inputs)
@@ -3169,7 +3172,7 @@ def _excursion_lines(excursions: ExcursionDiagnostics | None, *, table: bool = F
     if excursions is None:
         lines.append(
             "- この版の取引の診断には、最大含み益・最大含み損・入場の後の値動きが無い（取引の診断の"
-            "実装 PR 2 より前に走った版。過去の版は作り直さない。決定 D44-7）"
+            "実装 PR 2 より前に実行した版。過去の版は作り直さない。決定 D44-7）"
         )
         return lines
     tables = excursions.tables
@@ -3391,7 +3394,7 @@ def _segment_missing(report: TradeDiagnosticsReport) -> str | None:
     if segments is None:
         return (
             "- この版の取引の診断には、区分ごとの損益と通過件数の表が無い（取引の診断の実装 PR 3"
-            " より前に走った版。過去の版は作り直さない。決定 D44-7）"
+            " より前に実行した版。過去の版は作り直さない。決定 D44-7）"
         )
     if segments.status is SegmentStatus.UNAVAILABLE or segments.tables is None:
         return f"- 区分ごとの損益を出せない: {segments.reason}（判定は変わらない。D44 §6.2）"
@@ -3469,8 +3472,8 @@ def _funnel_lines(funnel: FunnelDiagnostics | None, *, missing_old: bool) -> lis
     lines = ["", "##### 8. 取引機会から約定までの通過件数（組の検証区間の run の和）", ""]
     if funnel is None:
         lines.append(
-            "- この版の取引の診断には、通過件数の表が無い（取引の診断の実装 PR 3 より前に走った版。"
-            "過去の版は作り直さない。決定 D44-7）"
+            "- この版の取引の診断には、通過件数の表が無い（取引の診断の実装 PR 3 より前に"
+            "実行した版。過去の版は作り直さない。決定 D44-7）"
             if missing_old
             else "- 通過件数が無い"
         )
@@ -3628,8 +3631,8 @@ def _width_lines(widths: WidthDiagnostics | None, *, missing_old: bool) -> list[
     ]
     if widths is None:
         lines.append(
-            "- この版の取引の診断には、幅の近似の表が無い（取引の診断の実装 PR 4 より前に走った版。"
-            "過去の版は作り直さない。決定 D44-7）"
+            "- この版の取引の診断には、幅の近似の表が無い（取引の診断の実装 PR 4 より前に"
+            "実行した版。過去の版は作り直さない。決定 D44-7）"
             if missing_old
             else "- 幅の近似が無い"
         )
@@ -3759,7 +3762,7 @@ def _baseline_comparison_of(
 
 #: 基準との比べの小見出しの定型の注記（D45 §5.4・§5.6・§6.3、決定 D45-7・D45-8）。
 _BASELINE_NOTE: Final = (
-    "同じ通貨・同じ期間（fold）・同じ費用とリスク量で走らせた単純なブレイクアウトの戦略（基準）と、"
+    "同じ通貨・同じ期間（fold）・同じ費用とリスク量で実行した単純なブレイクアウトの戦略（基準）と、"
     "この版を同じ組どうしで並べた表で、判定には使わない（D45 §5.6、決定 D45-8）。基準との差は"
     "「この版 − 基準」"
 )
@@ -3769,7 +3772,7 @@ _BASELINE_READING: Final = (
     "取引の少ない案は建玉の無い日が多く、相関が低く出やすい。相関が低いことは別の案である証拠に"
     "ならない。両方に建玉のある日の割合と合わせて読む",
     "基準に勝ったことは、優位性がある証拠ではない。基準は相場の流れに乗る戦略の 1 種類だけである",
-    "基準もこの版も同じ研究期間で走っている。ここでの差は独立した確認ではない（D45 §6.2）",
+    "基準もこの版も同じ研究期間で実行している。ここでの差は独立した確認ではない（D45 §6.2）",
 )
 _COMPARED_NAMES: Final[Mapping[MetricId, str]] = {
     MetricId.NET_RETURN_RATE: "純収益率",
@@ -3832,7 +3835,7 @@ def _baseline_absent(inputs: _Inputs) -> str | None:
         )
     if inputs.baseline_comparison is None:
         return (
-            "この版の run には基準との比べが無い（基準との比べの実装より前に走った版。過去の版は"
+            "この版の run には基準との比べが無い（基準との比べの実装より前に実行した版。過去の版は"
             "作り直さない。D45 §9、仮置き 16 の決定）"
         )
     return None
@@ -3906,7 +3909,7 @@ def _baseline_lines(inputs: _Inputs) -> list[str]:
     lines.extend(
         [
             "",
-            "経路は各 fold の検証区間を選ばれた試行で口座をつないで走らせた連続の資産の並び。"
+            "経路は各 fold の検証区間を選ばれた試行で口座をつないで実行した連続の資産の並び。"
             "年率化下側偏差比率は経路の取引日ごとの資産に #23 の式を当てた値、プロフィット"
             "ファクターは経路の取引の集合の勝ちの合計 ÷ 負けの合計（研究ポリシーの経路の条件と"
             "同じ値）。",
@@ -4101,14 +4104,14 @@ def _regime_lines(regimes: RegimeReport | str) -> list[str]:
     )
     lines.append("")
     if regimes.favored_regimes is None:
-        lines.append("- 得意な局面の確かめ: 宣言なし")
+        lines.append("- 得意な局面の検証: 宣言なし")
     elif regimes.favored is None:
-        lines.append("- 得意な局面の確かめ: 局面ごとの損益の表を出さないので確かめない")
+        lines.append("- 得意な局面の検証: 局面ごとの損益の表を出さないので確かめない")
     else:
         check = regimes.favored
         declared = "、".join(_REGIME_NAMES[label] for label in check.declared)
         lines.append(
-            f"- 得意な局面の確かめ（実験設定の `favored_regimes`。判定に使わない。決定 141）:"
+            f"- 得意な局面の検証（実験設定の `favored_regimes`。判定に使わない。決定 141）:"
             f" 宣言した局面 {declared}"
         )
         lines.append(
@@ -4160,7 +4163,7 @@ def _regimes_of(
 def _variant_block(report: _Report, body: Callable[[_Inputs], list[str]]) -> list[str]:
     """組ごとに出す節の本文（組の名前の見出しの下に、組の本文。中の見出しは 1 段下げる）。
 
-    走らせていない候補の組は、本文の代わりにその旨の 1 行だけを出す（D68 §3.3）。
+    実行していない候補の組は、本文の代わりにその旨の 1 行だけを出す（D68 §3.3）。
     """
     lines: list[str] = []
     for variant in VARIANTS:
@@ -4190,7 +4193,7 @@ def _render(report: _Report) -> str:
         _variant_block(report, _diagnosis_lines),
     )
     scope = (
-        "標準の組が満たさなかったので、候補の組は走らせていない。順 1 の組の判定は、標準の組だけで"
+        "標準の組が満たさなかったので、候補の組は実行していない。順 1 の組の判定は、標準の組だけで"
         "決めた（D68 §3.3）。"
         if report.variants.candidate is None
         else "1 回の実行で標準・候補の両組を評価し、順 1 に組の判定、順 2〜7・9 は組ごとに出す"
@@ -4285,14 +4288,15 @@ def build_search_report(
 ) -> str:
     """探索の実験の版のディレクトリの保存済みの成果物からレポートの本文を作る（D09 §11.5）。
 
-    `artifacts_root` は run と評価の成果物の根、`repo_root` は試行台帳を置くリポジトリの根、
-    `registry` は合成が読んで記録票の版参照と照合した研究ポリシーの版の登録簿の要素、`calendar` は
-    記録票の取引カレンダー（診断の年率化と日替わりの数え方に使う。無ければその表示を「数えられ
-    ない」にする）。`trial_ledger` は試行台帳の手元のファイルでない置き場（S3 の台帳の置き場。
-    `experiment run` の最後のレポートが、計算が台帳を書いたのと同じ置き場から読むために渡す。
-    D37 §5.4.1、人間の決定 2026-12-06）。省くと `<repo_root>/research/trial_ledger.jsonl` を読む
-    （いまどおり）。読めないときの扱いは置き場によらず同じ（照合の R5）。記録票・結末記録・探索の
-    記録が読めない・食い違うときは `KernelValueError`（R2・R4 は `SearchReportReadError`）。
+    `artifacts_root` は run と評価の成果物のルートディレクトリ、`repo_root` は試行台帳を置く
+    リポジトリのルートディレクトリ、`registry` は合成が読んで記録票の版参照と照合した研究ポリシーの
+    版の登録簿の要素、`calendar` は記録票の取引カレンダー（診断の年率化と日替わりの数え方に使う。
+    無ければその表示を「数えられない」にする）。`trial_ledger` は試行台帳の手元のファイルでない
+    保存先（S3 の台帳の保存先。`experiment run` の最後のレポートが、計算が台帳を書いたのと同じ
+    保存先から読むために渡す。D37 §5.4.1、人間の決定 2026-12-06）。省くと
+    `<repo_root>/research/trial_ledger.jsonl` を読む（いまどおり）。読めないときの扱いは
+    保存先によらず同じ（照合の R5）。記録票・結末記録・探索の記録が読めない・食い違うときは
+    `KernelValueError`（R2・R4 は `SearchReportReadError`）。
     """
     directory = Path(experiment_dir)
     root = Path(artifacts_root)
@@ -4438,8 +4442,8 @@ def ledger_listing(
     1行が1つの実行（開始の行と、同じ番号の結末の行）。まとまりは `(id, 版)` の昇順、まとまりの
     中は台帳の順。比較の前提（組ごと。2026-10-21 改訂）がまとまりの最初の行と違うセルの先頭に
     `*` を付ける。判定は組の判定と組ごとの判定・頻度区分（行の形式版 2 以上の `results`。実装 PR
-    の仮置き 55）。前さばきの行（D46 第6.3節）は、判定の所に種類と結果を出す。累計は表示する
-    だけで、実験を止めたり判定を変えたりしない（Q17 決定）。
+    の仮置き 55）。事前スクリーニングの行（D46 第6.3節）は、判定の所に種類と結果を出す。累計は
+    表示するだけで、実験を止めたり判定を変えたりしない（Q17 決定）。
     """
     lines = ["# 試行台帳の一覧", ""]
     groups: dict[tuple[str, int], list[TrialLedgerLine]] = {}
@@ -4506,7 +4510,7 @@ def ledger_listing(
                 if results.split:
                     verdict += "（組の間で割れた）"
                 per_standard, per_candidate = (
-                    "走らせていない"
+                    "実行していない"
                     if item is None
                     else f"{_ledger_verdict_text(item.verdict)}（{item.frequency_class or 'なし'}）"
                     for item in (results.variants.standard, results.variants.candidate)

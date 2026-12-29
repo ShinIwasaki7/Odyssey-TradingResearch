@@ -485,5 +485,5 @@ def test_the_recorded_raw_copy_may_be_absolute_but_must_name_the_place(
     if accepted:
         assert isinstance(_accept(repo), SealedSwapAccepted)
     else:
-        with pytest.raises(SwapSealedRefused, match="置き場"):
+        with pytest.raises(SwapSealedRefused, match="保存先"):
             _accept(repo)

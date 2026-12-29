@@ -1,8 +1,9 @@
 """取り込みの規則（`configs/swap/oanda_tokyo_v1.yaml`）の読込（D29 §3.8.3、仮置き 34【決定】）。
 
-**置き場**: 取り込みの道具の PR（PR 2）では `tools/ops/swap_ingest/rules.py` に置き、封印の部分の
-取り込みの PR（PR 2b-1。D29 §3.9.4）で、その入口（`app.swap_sealed`）も同じ規則を読むようにここへ
-移した。本体は移す前と同じで、道具は `tools/ops/swap_ingest/rules.py` の置き換えから同じ関数を使う。
+**コードの場所**: 取り込みのツールの PR（PR 2）では `tools/ops/swap_ingest/rules.py` に置き、封印の
+部分の取り込みの PR（PR 2b-1。D29 §3.9.4）で、その入口（`app.swap_sealed`）も同じ規則を
+読むようにここへ移した。本体は移す前と同じで、ツールは `tools/ops/swap_ingest/rules.py` の置き
+換えから同じ関数を使う。
 
 `symbol_map`・`check7_abs_limits`・`check8_ratio_band` は null で「未設定」を表す（D29 §3.8.6）。未
 設定のまま値の版を作ろうとすると、取り込みは失敗する（`Rules.unset_items`）。
@@ -45,7 +46,7 @@ _KNOWN_KEYS = frozenset(
 
 
 class RulesError(Exception):
-    """規則のファイルの誤り（道具の誤り。終了コード 2）。"""
+    """規則のファイルの誤り（ツールの誤り。終了コード 2）。"""
 
 
 @dataclass(frozen=True, slots=True)

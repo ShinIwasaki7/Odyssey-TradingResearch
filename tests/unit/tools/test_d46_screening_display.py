@@ -164,7 +164,7 @@ def test_the_strategy_page_shows_the_screening_as_the_result(tmp_path: Path) -> 
     version = _screen(tmp_path)
     assert version["statusLabel"] == "事前スクリーニングで終えた（未実行）"
     (section,) = version["sections"]
-    assert section["title"] == "前さばき（判定に使わない）"
+    assert section["title"] == "事前スクリーニング（判定に使わない）"
     assert "試行ごとのまとめ" in section["html"] and "架空の表" in section["html"]
     assert version["verdict"] is None
 

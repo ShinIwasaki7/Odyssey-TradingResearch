@@ -1,9 +1,9 @@
 """人間が保存したスワップの CSV の読み分け（D29 §3.3 の検査 1、§3.8.3、仮置き 39【決定】）。
 
-**置き場**: 取り込みの道具の PR（PR 2）では `tools/ops/swap_ingest/source.py` に置き、封印の
-部分の取り込みの PR（PR 2b-1。D29 §3.9.4）で、封印の部分の取り込みと同じ関数を道具も使うように
+**コードの場所**: 取り込みのツールの PR（PR 2）では `tools/ops/swap_ingest/source.py` に置き、封印の
+部分の取り込みの PR（PR 2b-1。D29 §3.9.4）で、封印の部分の取り込みと同じ関数をツールも使うように
 ここへ移した（D29-16 (a) と同じ形）。関数の本体は、封印の部分の値の列を持つかを選ぶ引数
-（`sealed_values`）を足したほかは移す前と同じで、道具（`sealed_values=False`）の結果は移す前と
+（`sealed_values`）を足したほかは移す前と同じで、ツール（`sealed_values=False`）の結果は移す前と
 同じである。
 
 1 行ずつ、まず日付の列だけを見て、研究の期間の部分（2023-12-31 以前）と封印の部分（2024-01-01 以
@@ -125,7 +125,7 @@ def parse_source(data: bytes, *, sealed_values: bool = False) -> ParsedSource:
 
     文字コードは UTF-8（先頭の BOM は許す）、改行は LF か CRLF（仮置き 39【決定】）。
     `sealed_values` が真なら、封印の部分の行の値の列を文字列のまま持つ（関所の許可の下の封印の部分の
-    取り込みだけが使う。D29 §3.9.4）。偽（道具の既定）なら持たない（移す前と同じ）。
+    取り込みだけが使う。D29 §3.9.4）。偽（ツールの既定）なら持たない（移す前と同じ）。
     """
     if data.startswith(_BOM):
         data = data[len(_BOM) :]
@@ -157,7 +157,7 @@ def parse_source(data: bytes, *, sealed_values: bool = False) -> ParsedSource:
         if trade_date >= SEALED_FROM:
             # 封印の部分: 日付と通貨ペアの列だけを読む。値の列は区切りの数だけを数え、中身は見ない。
             # ハッシュは受け取ったままのバイト列（行末の CR・LF を含む）から作る（仮置き 56【決定】
-            # の読み。控えの第39節）。
+            # の読み。人間の答えの記録の第39節）。
             ending = b"\n" if number < len(lines) or last_line_has_newline else b""
             sealed_hash.update(raw.encode("utf-8") + ending)
             if len(head) != 3 or head[2].count(",") != 1 or "\r" in line or not head[1]:

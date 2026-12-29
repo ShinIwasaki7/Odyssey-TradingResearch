@@ -2,9 +2,8 @@
 
 `configs/datasources/oanda_mt5_m1_v<版>.yaml` を読む。HistData の経路の宣言
 （`app.config.datasources`）とは形が違う（時刻の規約を表で決める、価格の 4 列だけを使う、出来高は
-不明）ので、別の読込にした（D12 §11.13 の行 2 の置き場の候補 `app/config/datasources.py` を、
-HistData の
-宣言の形を変えないために分けた）。
+不明）ので、別の読込にした（D12 §11.13 の行 2 の、コードの場所の候補
+`app/config/datasources.py` を、HistData の宣言の形を変えないために分けた）。
 """
 
 from __future__ import annotations
@@ -22,7 +21,7 @@ __all__ = ["MT5_COLUMNS", "Mt5DataSourceConfig", "load_mt5_datasource"]
 
 _SCHEMA_VERSION = 1
 
-#: 実装が読む列の並び（取得の道具が書いた見出し。D03 §15.3 の 2）。
+#: 実装が読む列の並び（取得のツールが書いた見出し。D03 §15.3 の 2）。
 MT5_COLUMNS: tuple[str, ...] = (
     "time",
     "open",

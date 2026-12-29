@@ -13,9 +13,9 @@
 
 1. 承認済みの許可の定義（`configs/quality_checks/`）を読み、関所（`HoldoutGate`）を作る。
 2. 関所が許可の確認と閲覧の記録の開始の行を行い、読み取りの許可の値を返す。返らなければ
-   道具を呼ばない（読み取りを始めない）。
-3. 道具（`marketdata` の受入れ・品質確認の処理）に読み取りの許可の値を渡して呼ぶ。
-4. 道具の終了（完了・途中で停止）を関所に渡し、終了の行を書く。書けなければ、道具の結果を
+   ツールを呼ばない（読み取りを始めない）。
+3. ツール（`marketdata` の受入れ・品質確認の処理）に読み取りの許可の値を渡して呼ぶ。
+4. ツールの終了（完了・途中で停止）を関所に渡し、終了の行を書く。書けなければ、ツールの結果を
    返さずに失敗として終わる（PR #80 の仮置き 13）。
 
 識別子（許可・閲覧・行）は乱数（128 ビット）で作り、時刻は実時計から取る（domain と
@@ -59,11 +59,11 @@ def run_quality_check[T](
     now: Callable[[], UtcTime] = _now,
     new_id: Callable[[], str] = _new_id,
 ) -> T:
-    """関所の品質確認の許可の下で道具を 1 回動かし、その結果を返す（ADR-0036 第7項）。
+    """関所の品質確認の許可の下でツールを 1 回動かし、その結果を返す（ADR-0036 第7項）。
 
-    `repository_root` はリポジトリの根（許可の定義 `configs/quality_checks/` と記録
-    `research/quality_access_log.jsonl` の置き場）。許可が出ない・記録に失敗したときは
-    `QualityCheckRefused` を送出し、道具を呼ばない。道具が例外で止まったときは「途中で停止」の
+    `repository_root` はリポジトリのルートディレクトリ（許可の定義 `configs/quality_checks/` と記録
+    `research/quality_access_log.jsonl` の保存先）。許可が出ない・記録に失敗したときは
+    `QualityCheckRefused` を送出し、ツールを呼ばない。ツールが例外で止まったときは「途中で停止」の
     終了の行を書いてから例外をそのまま送出する（終了の行も書けなければ `QualityCheckRefused`）。
     """
     root = Path(repository_root)
