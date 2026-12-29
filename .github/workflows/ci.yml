@@ -4,7 +4,7 @@ name: CI
 # 絞り込み。D25 §6.4 の【2026-12-02 注記】）。main 以外のブランチは PR（pull_request）でだけ実行される。
 # ブランチの指定なしの push と pull_request の両方で起動すると、取り消しの組（下の concurrency。push は
 # refs/heads/<ブランチ>、PR は refs/pull/<番号>/merge）が別れて、PR の 1 回の push で同じ名前の検査が
-# 2 本走り、push 側の古い失敗が PR の merge を止めることがあった（通しの検証の PR #210）。
+# 2 本実行され、push 側の古い失敗が PR の merge を止めることがあった（通しの検証の PR #210）。
 # PR の無いブランチでは CI は実行されない。
 on:
   push:

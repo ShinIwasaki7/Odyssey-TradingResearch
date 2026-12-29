@@ -147,7 +147,7 @@ _STRONG_EDGE_TOKEN: Final = "s0.3"
 _STRONG_FREQUENCY: Final = Decimal("50")
 _STRONG_TRIALS: Final = 6
 
-#: D31 v0.4 の本番の実行で回した組の数（格子の前から数える。この組の定義と番号は変えない）。
+#: D31 v0.4 の本番で実行した組の数（格子の前から数える。この組の定義と番号は変えない）。
 V04_SCENARIO_COUNT: Final = 35
 
 
