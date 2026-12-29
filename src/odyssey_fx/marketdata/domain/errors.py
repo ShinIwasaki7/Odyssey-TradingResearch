@@ -39,6 +39,7 @@ __all__ = [
     "MarketDataError",
     "MarketDataValueError",
     "PartitionContentMismatch",
+    "PartitionFileDamaged",
     "RefillAlreadyExists",
     "RefillAlreadyFinalized",
     "RefillChainIncomplete",
@@ -160,6 +161,15 @@ class PartitionContentMismatch(MarketDataValueError):
     partition の鍵が合っていても、足数・区間・内容ダイジェストのいずれかが manifest の
     記録と違えば、その足はこの snapshot の内容ではない。暫定 snapshot や別 snapshot の足を
     承認済み snapshot の内容として読ませないための検査である。
+    """
+
+
+class PartitionFileDamaged(MarketDataError):
+    """承認済み snapshot の足のファイルを使えない（D03 §3.7.1、D67 第3.1節の 3）。
+
+    途中で切れた・中身が読めない・列が違う・足として成り立たない・manifest の記録と合わない、を
+    この 1 つにまとめる（ファイルが無いときは `FileNotFoundError` のまま）。データの置き場の故障で
+    あり、実験の設定（カード）の誤りではない。文に、どのファイルが、なぜ使えないかを書く。
     """
 
 

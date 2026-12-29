@@ -46,6 +46,7 @@ from odyssey_fx.common.ids import ExperimentId
 from odyssey_fx.common.time import Interval, UtcTime
 from odyssey_fx.evaluation.adapters.fs_store import (
     TRIAL_LEDGER_PATH,
+    read_experiment_manifest,
 )
 from odyssey_fx.evaluation.adapters.review_store import (
     ADOPTION_REVIEW_LEDGER_PATH,
@@ -62,7 +63,7 @@ from odyssey_fx.evaluation.domain.adoption_review import (
     ReviewReason,
     ReviewResult,
 )
-from odyssey_fx.evaluation.domain.variant import Paired, Variant
+from odyssey_fx.evaluation.domain.variant import VARIANTS, Paired, Variant
 from odyssey_fx.marketdata.domain.time_rule import TimeRuleVariant
 from tests.fixtures import final_conversion as fc
 from tests.fixtures.acceptance import t02_market
@@ -81,6 +82,7 @@ from tests.fixtures.evaluation.search_experiments import (
 )
 from tests.fixtures.evaluation.trial_ledger import _promote, _trial_lines
 from tests.fixtures.synthetic import market
+from tests.fixtures.synthetic.bar_reads import BarReads, watched_bar_reads
 
 pytestmark = pytest.mark.repo_inputs("docs/design/time_rules/")
 
@@ -117,6 +119,9 @@ class _Env:
     experiment: Path
     experiment_id: ExperimentId
     ledger: bytes
+    #: 探索 1 回が読んだ足の記録と、終わった後に残っていた足の本数。
+    reads: BarReads
+    bars_left: int
 
 
 def _cli(args: Sequence[str]) -> tuple[int, str, str]:
@@ -233,7 +238,9 @@ def env(tmp_path_factory: pytest.TempPathFactory) -> _Env:
     repo = root / "repo"
     experiment = _write_workspace(repo)
     out = root / "out"
-    _run(repo, experiment, out)
+    with watched_bar_reads() as reads:
+        _run(repo, experiment, out)
+        bars_left = reads.held
     target = _trial_lines(repo)[-1].entry.experiment_id
     _promote(repo, target, 1)
     return _Env(
@@ -243,6 +250,8 @@ def env(tmp_path_factory: pytest.TempPathFactory) -> _Env:
         experiment=experiment,
         experiment_id=target,
         ledger=(repo / TRIAL_LEDGER_PATH).read_bytes(),
+        reads=reads,
+        bars_left=bars_left,
     )
 
 
@@ -329,6 +338,18 @@ def _register_v2(repo: Path) -> None:
 
 _NEEDS = (FitOutcome.NEEDS_CAPABILITY, (Capability.CURRENCY_CONVERSION,))
 _FITS = (FitOutcome.FITS, ())
+
+
+def test_a_search_with_conversion_holds_the_bars_of_one_variant_at_a_time(env: _Env) -> None:
+    """円に直すための足も、組を移るときに、取引する通貨の足と一緒に手放す（D67 第3.1節の 4）。"""
+    manifest = read_experiment_manifest(env.directory)
+    traded, conversion = manifest.snapshot_id, manifest.conversion_snapshot_id
+    assert isinstance(traded, Paired) and isinstance(conversion, Paired)
+    assert env.reads.snapshots() == [
+        str(snapshot.of(variant)) for variant in VARIANTS for snapshot in (traded, conversion)
+    ]
+    assert env.reads.held_before(str(traded.candidate)) == 0
+    assert env.bars_left == 0
 
 
 def test_ct19_version_1_needs_conversion_for_a_usd_settled_candidate(env: _Env) -> None:

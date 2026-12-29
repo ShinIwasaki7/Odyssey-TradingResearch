@@ -313,7 +313,7 @@ def test_an_internal_stop_of_the_file_library_is_reported_as_unreadable(
     def panic(*_args: Any, **_kwargs: Any) -> Any:
         raise pl.exceptions.PanicException(f"value {OPEN}")
 
-    monkeypatch.setattr(pl, "read_parquet", panic)
+    monkeypatch.setattr(pl, "scan_parquet", panic)
     code, out = _run(snapshots, capfd, caplog)
     assert code == 1
     assert out.count("1 分足のファイルが読めない（PanicException）") == 8
@@ -328,7 +328,7 @@ def test_text_written_straight_to_the_terminal_while_reading_is_discarded(
     fails: bool,
 ) -> None:
     """外部の部品が Python を通さずに書く文も出ない。その前後の道具の行は欠けない。"""
-    original = pl.read_parquet
+    original = pl.scan_parquet
 
     def noisy(*args: Any, **kwargs: Any) -> Any:
         os.write(1, f"native {OPEN}\n".encode())
@@ -339,7 +339,7 @@ def test_text_written_straight_to_the_terminal_while_reading_is_discarded(
             raise pl.exceptions.PanicException(f"value {OPEN}")
         return original(*args, **kwargs)
 
-    monkeypatch.setattr(pl, "read_parquet", noisy)
+    monkeypatch.setattr(pl, "scan_parquet", noisy)
     code, out = _run(snapshots, capfd, caplog)
     assert code == (1 if fails else 0)
     assert "native" not in out

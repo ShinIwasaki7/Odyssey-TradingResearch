@@ -456,7 +456,7 @@ def test_pv6_7_the_review_wiring_reads_the_swap_table(
         artifacts_root=tmp_path,
     )
     assert isinstance(wiring, composition.ReviewRunWiring), wiring
-    table = wiring.runner.swap_table  # type: ignore[attr-defined]
+    table = wiring.runner.swap_table
     assert isinstance(table, SwapTable) and table.ref == setup.ref
     missing = composition.review_run_wiring(
         manifest=read_experiment_manifest(searched.directory),
@@ -466,7 +466,7 @@ def test_pv6_7_the_review_wiring_reads_the_swap_table(
         swap_tables_root=tmp_path / "empty",
     )
     assert isinstance(missing, composition.ReviewRunWiring)
-    assert isinstance(missing.runner.swap_table, SwapTableUnavailable)  # type: ignore[attr-defined]
+    assert isinstance(missing.runner.swap_table, SwapTableUnavailable)
 
 
 @pytest.mark.parametrize("work", ["search", "reproduce"])

@@ -459,8 +459,8 @@ def _minute_source(setup: _Setup, timeframe_id: str) -> composition._SearchMinut
     )
     return composition._SearchMinuteBars(
         loaded=loaded,
-        parts=parts,
-        publication_logs=runner.publication_logs,
+        spec=parts.spec,
+        current=runner.current,
         timeframe_id=timeframe_id,
     )
 

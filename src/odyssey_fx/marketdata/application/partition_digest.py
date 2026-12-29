@@ -13,7 +13,7 @@ snapshot の足を、承認済み manifest の内容として読ませること�
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from datetime import datetime
 
 from odyssey_fx.marketdata.domain.bar import Bar
@@ -24,7 +24,10 @@ __all__ = [
     "NEGATIVE_SPREAD_FALSE",
     "NEGATIVE_SPREAD_TRUE",
     "PARTITION_COLUMNS",
+    "UNIT_SEPARATOR",
     "columns_for",
+    "columns_named",
+    "content_of_rows",
     "negative_spread_text",
     "partition_digest_hex",
     "partition_row",
@@ -77,8 +80,18 @@ def columns_for(bar: Bar) -> tuple[str, ...]:
     return PARTITION_COLUMNS
 
 
+def columns_named(names: Sequence[str]) -> tuple[str, ...] | None:
+    """保存された表の列の名前に合う、行の列の並び（3 種類の形のどれでもなければ `None`）。"""
+    shapes = (
+        PARTITION_COLUMNS,
+        PARTITION_COLUMNS + COVERAGE_COLUMNS,
+        PARTITION_COLUMNS + MINUTE_COLUMNS,
+    )
+    return next((shape for shape in shapes if sorted(shape) == sorted(names)), None)
+
+
 #: 列の区切り（ASCII の unit separator、0x1F）。価格・時刻の文字列には現れない。
-_UNIT_SEPARATOR = "\x1f"
+UNIT_SEPARATOR = "\x1f"
 
 #: 行の区切り（ASCII の record separator、0x1E）。
 _RECORD_SEPARATOR = b"\x1e"
@@ -134,6 +147,22 @@ def _row(bar: Bar, start_text: str, end_text: str, available_text: str) -> tuple
     return base
 
 
+def content_of_rows(chunks: Iterable[Sequence[str]]) -> tuple[int, str]:
+    """保存された行から、足に直さずに、本数と内容ダイジェスト（16進 64 文字）を計算する。
+
+    行は、列を `UNIT_SEPARATOR` でつないだ文字列（保存された順）。算法は `partition_digest_hex` と
+    同じで、**並べ替えだけをしない**: 書き出し（`write_partition`）が開始時刻の昇順で書くので、順の
+    違うファイルは書き出した物と違い、照合に通らなくてよい（D67 第3.1節の 3）。
+    """
+    hasher = hashlib.sha256()
+    count = 0
+    ending = _RECORD_SEPARATOR.decode("ascii")
+    for rows in chunks:
+        hasher.update(ending.join([*rows, ""]).encode("utf-8"))
+        count += len(rows)
+    return count, hasher.hexdigest()
+
+
 def partition_digest_hex(bars: Iterable[Bar]) -> str:
     """partition の足の内容ダイジェスト（16進 64 文字、D03 §3.7.1）。
 
@@ -151,7 +180,7 @@ def partition_digest_hex(bars: Iterable[Bar]) -> str:
         start_text = previous_end_text if start == previous_end else str(bar.bar_start)
         end_text = str(bar.bar_end)
         row = _row(bar, start_text, end_text, _available_text(bar, end_text))
-        hasher.update(_UNIT_SEPARATOR.join(row).encode("utf-8"))
+        hasher.update(UNIT_SEPARATOR.join(row).encode("utf-8"))
         hasher.update(_RECORD_SEPARATOR)
         previous_end = bar.bar_end.value
         previous_end_text = end_text

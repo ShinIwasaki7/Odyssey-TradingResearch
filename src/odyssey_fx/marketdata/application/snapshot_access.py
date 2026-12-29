@@ -28,6 +28,8 @@ from __future__ import annotations
 
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import FrozenInstanceError, dataclass
+from datetime import datetime
+from itertools import chain, pairwise
 from pathlib import PurePosixPath
 from types import MappingProxyType
 
@@ -61,6 +63,7 @@ __all__ = [
     "ReadableSnapshot",
     "VerifiedPartitionBars",
     "freeze_partition_bars",
+    "in_start_order",
     "readable_surface",
     "require_matching_partition_content",
     "require_not_frozen_legacy",
@@ -530,6 +533,22 @@ def require_readable_snapshot(
     return frozen
 
 
+def _start_value(bar: Bar) -> datetime:
+    return bar.interval.start.value
+
+
+def in_start_order(bars: Sequence[Bar]) -> tuple[Bar, ...]:
+    """開始の時刻の順に並べた、後から変更できない足の組。
+
+    もう並んでいる `tuple` は、写しと区別できないので、そのまま使う（派生の型は写し取る）。
+    """
+    if type(bars) is tuple and all(
+        a.interval.start.value <= b.interval.start.value for a, b in pairwise(bars)
+    ):
+        return bars
+    return tuple(sorted(bars, key=_start_value))
+
+
 def freeze_partition_bars(
     partition_bars: Mapping[PartitionId, Sequence[Bar]],
 ) -> Mapping[PartitionId, tuple[Bar, ...]]:
@@ -542,10 +561,7 @@ def freeze_partition_bars(
 
     `MappingProxyType` と `tuple` の組で返すので、返り値自体も書き換えられない。
     """
-    frozen = {
-        partition_id: tuple(sorted(bars, key=lambda bar: bar.bar_start.value))
-        for partition_id, bars in partition_bars.items()
-    }
+    frozen = {partition_id: in_start_order(bars) for partition_id, bars in partition_bars.items()}
     return MappingProxyType(frozen)
 
 
@@ -690,11 +706,11 @@ class PartitionedBars:
         partition_bars: Mapping[PartitionId, Sequence[Bar]],
         allowed_partitions: frozenset[PartitionId],
     ) -> None:
-        by_series: dict[SeriesId, list[Bar]] = {}
+        by_series: dict[SeriesId, list[Sequence[Bar]]] = {}
         for partition_id, bars in partition_bars.items():
             if partition_id not in allowed_partitions:
                 continue
-            by_series.setdefault(partition_id.series, []).extend(bars)
+            by_series.setdefault(partition_id.series, []).append(bars)
         # 読み取り面は同じ run の複数の読み取り経路で共有される（`readable_surface`）ので、
         # 構築後は付け替えも中身の差し替えもできない形で持つ（D03 §6.1）。
         object.__setattr__(
@@ -702,8 +718,8 @@ class PartitionedBars:
             "_by_series",
             MappingProxyType(
                 {
-                    series: tuple(sorted(bars, key=lambda bar: bar.bar_start.value))
-                    for series, bars in by_series.items()
+                    series: in_start_order(parts[0] if len(parts) == 1 else [*chain(*parts)])
+                    for series, parts in by_series.items()
                 }
             ),
         )

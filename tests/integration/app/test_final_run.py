@@ -34,6 +34,7 @@ import hashlib
 import json
 import shutil
 from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import date
 from decimal import Decimal
@@ -350,6 +351,38 @@ def env(tmp_path_factory: pytest.TempPathFactory) -> Iterator[_Env]:
         )
 
 
+@contextmanager
+def _recorded_reads() -> Iterator[list[str]]:
+    """この中で読んだ足の partition の並び（`<snapshot>:<partition>`。`permit.json` と同じ形）。
+
+    足に直さない照合（`require_recorded_file`）は、最終検証には当てない。呼ばれたら失敗する。
+    """
+    seen: list[str] = []
+    read = ParquetSnapshotStore.read_partition
+
+    def recorded(store: Any, snapshot: str, partition_id: Any, *args: Any, **kwargs: Any) -> Any:
+        seen.append(f"{snapshot}:{partition_id}")
+        return read(store, snapshot, partition_id, *args, **kwargs)
+
+    def refuse(*args: Any) -> None:
+        pytest.fail("最終検証が、足のファイルを足に直さずに照合した")
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(ParquetSnapshotStore, "read_partition", recorded)
+        patch.setattr(ParquetSnapshotStore, "require_recorded_file", refuse)
+        yield seen
+
+
+def _research_reads(snapshots: Path, snapshot: object) -> list[str]:
+    """snapshot の研究履歴の partition の全部（文字列の順。最終検証が読む順）。"""
+    manifest = ParquetSnapshotStore(root=snapshots).read_manifest(str(snapshot))
+    return sorted(
+        f"{snapshot}:{record.partition_id}"
+        for record in manifest.partitions
+        if record.partition_id.access_class is AccessClass.RESEARCH_HISTORY
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class _FinishedRun:
     """手つかずの写しの上で終えた最終検証（読むだけ。書き換えない）。"""
@@ -357,6 +390,8 @@ class _FinishedRun:
     root: Path
     directory: Path
     outcome: FinalValidationOutcome
+    #: 読んだ足の partition の並び（`_recorded_reads`）。
+    reads: list[str]
 
 
 @pytest.fixture(scope="module")
@@ -366,9 +401,9 @@ def v4_run(env: _Env, tmp_path_factory: pytest.TempPathFactory) -> _FinishedRun:
     受入テスト 1 と、版 5 の候補の比べのテスト（版 4 の側）が同じ結果を読む。
     """
     root, directory = _pristine_copy(env, tmp_path_factory.mktemp("final-run-v4"), "v4")
-    return _FinishedRun(
-        root=root, directory=directory, outcome=_validate_copy(root, directory, env.facts)
-    )
+    with _recorded_reads() as reads:
+        outcome = _validate_copy(root, directory, env.facts)
+    return _FinishedRun(root=root, directory=directory, outcome=outcome, reads=reads)
 
 
 def _int(value: int | None) -> int:
@@ -586,6 +621,17 @@ def test_1_the_production_run_validates_with_the_sealed_reads(v4_run: _FinishedR
         assert activity.settled >= 1, (variant, "仮決済が無い")
         assert activity.completed_profit_nonzero, (variant, "完了した取引の損益が 0")
         assert activity.settled_profit_nonzero, (variant, "仮決済の損益が 0")
+
+
+def test_the_research_bars_are_read_before_the_sealed_ones(env: _Env, v4_run: _FinishedRun) -> None:
+    """最終検証が足を読む順（D67 第3.1節の 6）: 組ごとに、研究の足の全部 → 許可の並びの封印の足。"""
+    permit = json.loads((final_directory(v4_run.directory, 1) / "permit.json").read_text())
+    snapshots = v4_run.root / "repo/data/snapshots"
+    expected: list[str] = []
+    for variant in VARIANTS:
+        expected += _research_reads(snapshots, env.facts.record_snapshots.of(variant))
+        expected += permit["reads"][variant.value]
+    assert v4_run.reads == expected
 
 
 # --- 研究ポリシー第 5 版を指す候補の本番の run（D09 §9.10.16。FV5-T4・FV5-T7）-----------------
@@ -1457,11 +1503,20 @@ def test_ct22_ct23_the_sealed_reads_carry_the_usdjpy_leg_and_the_prediction_matc
 
     copy = _conv_copy(conv_env, tmp_path)
     final_out = tmp_path / "final_out"
-    outcome = _conv_validate(copy, final_out)
+    with _recorded_reads() as reads:
+        outcome = _conv_validate(copy, final_out)
     assert outcome.exit_code == EXIT_OK, (outcome.detail, outcome.lines)
     final = final_directory(copy.directory, 1)
     record = json.loads((final / "final_evaluation.json").read_text())
     permit = json.loads((final / "permit.json").read_text())
+    # 足を読む順（D67 第3.1節の 6）: 組ごとに、EURUSD の研究の足 → 許可の並びの封印の足 →
+    # 円に直すための USDJPY の研究の足。
+    expected: list[str] = []
+    for variant in VARIANTS:
+        expected += _research_reads(copy.snapshots, conv_env.research["EURUSD"].of(variant))
+        expected += permit["reads"][variant.value]
+        expected += _research_reads(copy.snapshots, conv_env.research["USDJPY"].of(variant))
+    assert reads == expected
     repository = FileSystemResultRepository(root=final_out)
     for variant in VARIANTS:
         block = record["variants"][variant.value]

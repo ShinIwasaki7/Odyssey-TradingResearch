@@ -39,12 +39,14 @@ from typing import Any
 
 import pytest
 
+from odyssey_fx.app import composition
 from odyssey_fx.app.cli.main import main
 from odyssey_fx.app.config.adoption_review import load_adoption_review_rules
 from odyssey_fx.common.ids import ExperimentId
 from odyssey_fx.evaluation.adapters import review_store
 from odyssey_fx.evaluation.adapters.fs_store import (
     TRIAL_LEDGER_PATH,
+    read_experiment_manifest,
 )
 from odyssey_fx.evaluation.adapters.review_store import (
     ADOPTION_REVIEW_LEDGER_PATH,
@@ -60,6 +62,7 @@ from odyssey_fx.evaluation.domain.adoption_review import (
     FloorOutcome,
     ReviewResult,
 )
+from odyssey_fx.evaluation.domain.variant import VARIANTS, Paired, Variant
 from tests.fixtures.acceptance.t02_workspace import (
     T02Workspace,
     build_workspace,
@@ -74,6 +77,8 @@ from tests.fixtures.evaluation.research_policies import (
 )
 from tests.fixtures.evaluation.search_experiments import TWO_FOLD_SPLIT, write_search_experiment
 from tests.fixtures.evaluation.trial_ledger import _promote, _trial_lines
+from tests.fixtures.synthetic.bar_reads import no_bar_reads, watched_bar_reads
+from tests.fixtures.synthetic.damaged_bars import damage
 
 #: 選定 2 日・検証 2 日の 5 fold（試験用）。人工データの完了取引は 2015-01-07 にあり、fold 0 の
 #: 検証区間（2015-01-06T22:00Z〜2015-01-08T22:00Z）に入る。
@@ -325,6 +330,97 @@ def test_t6_failed_fixed_trial_runs_defer(env: _Env, tmp_path: Path) -> None:
     assert "COST_MODEL_UNDETERMINED" in stdout
     (entry,) = _reviews(env)
     assert entry.evidence_floor.outcomes.standard is FloorOutcome.UNDETERMINED
+
+
+# --- 足のファイルが壊れているとき（D67 第3.1節・D67-2）-----------------------------------------
+
+
+def _bar_file(env: _Env, variant: Variant) -> Path:
+    """組の snapshot の、執行の系列の研究履歴の足のファイル。"""
+    snapshots = read_experiment_manifest(env.directory).snapshot_id
+    assert isinstance(snapshots, Paired)
+    root = env.workspace.repo / "data/snapshots" / str(snapshots.of(variant))
+    return root / "USDJPY_15m_bid/RESEARCH_HISTORY/bars.parquet"
+
+
+@pytest.fixture
+def candidate_file(env: _Env) -> Iterator[Path]:
+    path = _bar_file(env, Variant.CANDIDATE)
+    data = path.read_bytes()
+    yield path
+    path.write_bytes(data)
+
+
+@pytest.mark.parametrize("kind", ["missing", "truncated", "a row is missing", "another price"])
+def test_a_damaged_bar_file_defers_the_review_even_when_every_run_is_saved(
+    env: _Env, candidate_file: Path, kind: str
+) -> None:
+    """保存済みの計算だけで足りる審査でも、始めに両方の組を照合する。片方が使えなければ、両方の
+    組の検査が「判定できない」になり、審査台帳に保留の行が 1 行残る。直せば、やり直せる。"""
+    good = candidate_file.read_bytes()
+    damage(candidate_file, kind)
+    with no_bar_reads():
+        code, stdout, stderr = _review(env)
+    assert code == 8, stdout + stderr
+    (entry,) = _reviews(env)
+    assert entry.result is ReviewResult.DEFERRED
+    assert {floor for _, floor in entry.evidence_floor.outcomes.items()} == {
+        FloorOutcome.UNDETERMINED
+    }
+    assert "注意: 審査に要るファイルを使えない: " in stderr and str(candidate_file) in stderr
+    assert stderr.count(str(candidate_file)) == 1
+
+    candidate_file.write_bytes(good)
+    with no_bar_reads():  # 保存済みの計算だけで足りるので、足は 1 本も作らない
+        code, stdout, stderr = _review(env)
+    assert (code, stderr) == (0, ""), stdout
+    assert [item.result for item in _reviews(env)] == [ReviewResult.DEFERRED, ReviewResult.PROCEED]
+
+
+def _without_runs(env: _Env, root: Path) -> Path:
+    """審査が固定した試行を走らせ直すように、バックテストの保存物を消した出力の写し。"""
+    out = root / "out"
+    shutil.copytree(env.out, out, symlinks=True)
+    for path in (out / "runs").iterdir():
+        if path.name != "experiments":
+            shutil.rmtree(path)
+    return out
+
+
+def test_a_bar_file_that_changes_after_the_check_defers_its_own_variant(
+    env: _Env, candidate_file: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    out = _without_runs(env, tmp_path)
+    prepare = composition._prepare_search
+
+    def changed(**arguments: Any) -> Any:
+        parts = prepare(**arguments)
+        damage(candidate_file, "another price")
+        return parts
+
+    monkeypatch.setattr(composition, "_prepare_search", changed)
+    code, stdout, stderr = _review(env, directory=out / "runs/experiments/review_case/v1", out=out)
+    assert code == 8, stdout + stderr
+    (entry,) = _reviews(env)
+    floors = entry.evidence_floor.outcomes
+    assert (floors.standard, floors.candidate) == (FloorOutcome.MET, FloorOutcome.UNDETERMINED)
+    # 5 つの区間が同じ理由で落ちても、画面には 1 回だけ出す。
+    assert stderr.count("does not match the digest recorded in the manifest") == 1
+
+
+def test_a_review_that_recomputes_holds_the_bars_of_one_variant_at_a_time(
+    env: _Env, tmp_path: Path
+) -> None:
+    out = _without_runs(env, tmp_path)
+    pair = [_bar_file(env, variant).parents[2].name for variant in VARIANTS]
+    with watched_bar_reads() as reads:
+        code, stdout, stderr = _review(
+            env, directory=out / "runs/experiments/review_case/v1", out=out
+        )
+        assert code == 0, stdout + stderr
+        assert reads.snapshots() == pair
+        assert reads.held_before(pair[1]) == 0
+        assert reads.held == 0
 
 
 # --- T7b・T7c（規則の版。仮置き 12・R1-10 (a)）--------------------------------------------
