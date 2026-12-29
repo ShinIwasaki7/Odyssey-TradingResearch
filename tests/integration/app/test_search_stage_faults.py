@@ -1,7 +1,7 @@
 """計算の段の途中で止まった探索の実験の、終わり方と再実行（人工データ。D68 第4.1節の表）。
 
 場面は `test_search_parallel_variants.py` と同じ T02 の人工データの作業場（研究ポリシー版 5 の形。
-2 fold・両組・経路あり）。並列の実行を、段ごとに決まった時点で止める（道具は
+2 fold・両組・経路あり）。並列の実行を、段ごとに決まった時点で止める（ツールは
 `tests/fixtures/evaluation/search_faults.py`）: 子の例外・子が消えた・子を起こせない・親の書き込みの
 失敗・判定の材料を読めない・Ctrl-C・終了の合図・親だけの強制終了。
 
@@ -113,7 +113,7 @@ def _assert_rerun_finishes(
     search_faults.install(monkeypatch, None, nonce="cd")
     code, output = _run(setup, out, mode)
     assert code == 0, output
-    assert ("2 つの子プロセスで並列に走らせる" in output) is (mode == "parallel")
+    assert ("2 つの子プロセスで並列に実行する" in output) is (mode == "parallel")
     assert _computed(setup, out) == undisturbed
     records = [
         record

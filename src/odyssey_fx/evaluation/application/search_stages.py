@@ -53,7 +53,7 @@ __all__ = [
     "training_parts",
 ]
 
-#: 単位の境目の確かめ（D26 §3.4 の子の表の K2）。止めるときは `StageStopped` を送出する。
+#: 単位の境目の検査（D26 §3.4 の子の表の K2）。止めるときは `StageStopped` を送出する。
 type Boundary = Callable[[], None]
 
 
@@ -62,7 +62,7 @@ class StageStopped(Exception):
 
 
 def _no_boundary() -> None:
-    """1 つのプロセスで進めるときの境目の確かめ（何もしない）。"""
+    """1 つのプロセスで進めるときの境目の検査（何もしない）。"""
 
 
 # --- 段の中身の口 ------------------------------------------------------------------------------
@@ -109,7 +109,7 @@ class StagedFold[UnitT]:
     """期間 1 つの結果。"""
 
     fold: Fold
-    #: 走らせた選定区間の単位（試行の順。コンパイルが拒否した試行は無い）。
+    #: 実行した選定区間の単位（試行の順。コンパイルが拒否した試行は無い）。
     trained: tuple[UnitT, ...]
     #: 選定の関数に渡した全部の試行の評価（コンパイルが拒否した試行は失敗として入る）。
     train_units: tuple[TrainUnitEvaluation, ...]
@@ -278,14 +278,14 @@ type StagePart = TrainingPart | ValidationPart | PathPart
 
 
 class PartRunner(Protocol):
-    """段の分担を別々のプロセスで同時に走らせる口（合成が渡す）。
+    """段の分担を別々のプロセスで同時に実行する口（合成が渡す）。
 
     全部が終わったときだけ、`run_part` の戻り値を分担の順に返す。どれかが失敗・停止したら、動いて
     いる分がすべて終わってから例外を送出する（D26-4 (a)）。
     """
 
     def run_parts(self, variant: Variant, parts: Sequence[StagePart]) -> tuple[object, ...]:
-        """組の段 1 つの分担を同時に走らせる。"""
+        """組の段 1 つの分担を同時に実行する。"""
         ...
 
 
@@ -296,7 +296,7 @@ def run_part(
     part: StagePart,
     boundary: Boundary,
 ) -> object:
-    """子の仕事: 分担 1 つを走らせる。`boundary` は始める前と、単位・区間を終えるごとに呼ぶ。"""
+    """子の仕事: 分担 1 つを実行する。`boundary` は始める前と、単位・区間を終えるごとに呼ぶ。"""
     boundary()
     if isinstance(part, TrainingPart):
         return _run_units(work, prepared, part.units, boundary)

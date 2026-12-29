@@ -145,7 +145,7 @@ def test_the_reproduction_runs_only_the_standard_variant(
         out = tmp_path / mode
         code, output = _reproduce(alone.setup, alone.directory, out, mode)
         assert code == 0, output
-        assert "この版は候補の組を走らせていないので、標準の組だけを再現する" in output
+        assert "この版は候補の組を実行していないので、標準の組だけを再現する" in output
         assert "標準の組だけを照らした" in output
         assert ("並列に再現する" in output) is (mode == "parallel")
         reports.append((out / "reproduction.json").read_bytes())

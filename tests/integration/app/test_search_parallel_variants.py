@@ -1,6 +1,6 @@
-"""1 つの組の計算を 2 つの子に分ける探索の実験の結合試験（人工データ。D68 第3.2節・第5.2節）。
+"""1 つの組の計算を 2 つの子に分ける探索の実験の結合テスト（人工データ。D68 第3.2節・第5.2節）。
 
-T02 の人工データの作業場で、同じ実験を順番と並列で走らせて比べる。期間の分け方（`SPLIT`）は、検証の
+T02 の人工データの作業場で、同じ実験を順番と並列で実行して比べる。期間の分け方（`SPLIT`）は、検証の
 区間が別の期間の選定の区間と重ならない物にする（重なる版は並列にしない。D68 第3.2節の 4）。
 
 確かめること:
@@ -85,7 +85,7 @@ SHORT_REGIMES: Final = (
     "    volatility: {atr_bars: 2, median_window_bars: 3}\n"
     "    label_at: LATEST_AVAILABLE_DAILY_BAR_AT_ENTRY"
 )
-#: 2 fold の分け方（選定 6 日・検証 3 日。並列で走らせられる）。
+#: 2 fold の分け方（選定 6 日・検証 3 日。並列で実行できる）。
 SPLIT: Final = TWO_FOLD_SPLIT.replace('train_length: "4d"', 'train_length: "6d"').replace(
     'validation_length: "4d"', 'validation_length: "3d"'
 )
@@ -273,7 +273,7 @@ def test_the_children_write_the_same_regime_artifacts(v5: _Workspace) -> None:
 
 
 def test_a_version_without_a_selectable_trial_writes_the_same_bytes(tmp_path: Path) -> None:
-    """どの期間でも設定を選べない版（指標が条件に届かない）: 検証も経路も走らせずに終わる。"""
+    """どの期間でも設定を選べない版（指標が条件に届かない）: 検証も経路も実行せずに終わる。"""
     setup = _workspace(tmp_path, policy_version=5, selection=NO_CANDIDATE)
     _, out = _same_bytes_in_both_modes(setup)
     for variant in Variant:
@@ -375,15 +375,15 @@ def test_a_version_that_revalidates_a_training_interval_runs_in_the_serial_order
     out = tmp_path / "out"
     code, output = _run(setup, out, "parallel")
     assert code == 0, output
-    assert "1 つのプロセスで順番に走らせる" in output
-    assert "2 つの子プロセスで並列に走らせる" not in output
+    assert "1 つのプロセスで順番に実行する" in output
+    assert "2 つの子プロセスで並列に実行する" not in output
     # 順番の計算では、検証が先に走り、次の期間の選定の区間が使い回す。
     _, runs = read_unit_records(setup.directory(out), Variant.STANDARD)
     reused = {(unit.fold_index, unit.phase) for unit, record in runs.items() if record.run_reused}
     assert reused == {(1, TrialPhase.TRAIN)}
     code, output = _reproduce(setup, setup.directory(out), tmp_path / "again", "parallel")
     assert code == 0, output
-    assert "1 つのプロセスで順番に走らせる" in output and "並列に再現する" not in output
+    assert "1 つのプロセスで順番に実行する" in output and "並列に再現する" not in output
     assert "判定: REPRODUCED" in output
 
 

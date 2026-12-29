@@ -1,4 +1,4 @@
-"""探索の実験の親と子の、決まった時点で失敗・中断を起こす試験の道具（D68 第4.1節の表）。
+"""探索の実験の親と子の、決まった時点で失敗・中断を起こすテストの部品（D68 第4.1節の表）。
 
 故障は `Fault`（所・組・起こし方）で表す。子で起こす物は、親が環境変数に書いた故障を、子の仕事の入口
 （`stage_work`。`composition.search_stage_work` と差し替える）が読んで起こす。
@@ -18,7 +18,7 @@
 名前（``SIGINT``・``SIGTERM``・``SIGKILL``）。``failed check`` は故障ではなく、選定の区間のバック
 テストを全部「事後検査に合格しなかった」にする（選べる設定が 1 つも無くなる）。
 
-親を別のプロセスで走らせる使い方（親が合図で終わる場合）::
+親を別のプロセスで実行する使い方（親が合図で終わる場合）::
 
     python -m tests.fixtures.evaluation.search_faults <故障の JSON> <odyssey-fx の引数>...
 """
@@ -140,7 +140,7 @@ def _failing_launch(patch: pytest.MonkeyPatch, fault: Fault) -> None:
 
 
 def stage_work(payload: bytes, boundary: Callable[[], None]) -> object:
-    """子の本物の仕事を、故障を入れて走らせる。"""
+    """子の本物の仕事を、故障を入れて実行する。"""
     fault = Fault(**json.loads(os.environ[_VARIABLE]))
     if fault.how == "failed check":
         with pytest.MonkeyPatch.context() as patch:

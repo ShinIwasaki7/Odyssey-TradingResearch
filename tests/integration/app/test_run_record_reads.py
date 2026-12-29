@@ -204,7 +204,7 @@ def _fixed_environment(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture(scope="module")
 def serial(bench: _Bench) -> Path:
-    """表を使う探索を順番に 1 回走らせた成果物。"""
+    """表を使う探索を順番に 1 回実行した成果物。"""
     out = bench.root / "out-table"
     with pytest.MonkeyPatch.context() as patch:
         _fix_environment(patch)

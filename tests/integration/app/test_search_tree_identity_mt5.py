@@ -96,7 +96,7 @@ def searched(fixed: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory
     workspace = scenes.build_search(root)
     out, serial = root / "out", root / "serial"
     scenes.run_command(workspace.run_argv(out, "serial"))
-    # 並列を頼んだ実行を同じ置き場で走らせるために移す（保存物に置き場の違いを出さない）。
+    # 並列を頼んだ実行を同じ保存先で実行するために移す（保存物に保存先の違いを出さない）。
     out.rename(serial)
     return _Searched(
         workspace=workspace, out=out, serial=serial, ledger=workspace.ledger.read_bytes()
@@ -159,7 +159,7 @@ def test_the_parallel_search_writes_the_same_bytes_as_the_serial_one(
 ) -> None:
     """2 つの子プロセスに分けても、全ファイル（記録票と結果も）と試行台帳のバイト列が同じ。
 
-    並列にしない重なり（D68 第3.2節の 4）の無い分け方で、順番と並列の両方を走らせる。
+    並列にしない重なり（D68 第3.2節の 4）の無い分け方で、順番と並列の両方を実行する。
     """
     workspace = scenes.build_search(tmp_path, lengths=scenes.PARALLEL_LENGTHS)
     out, serial = tmp_path / "out", tmp_path / "serial"
@@ -168,7 +168,7 @@ def test_the_parallel_search_writes_the_same_bytes_as_the_serial_one(
     out.rename(serial)
     workspace.empty_ledger()
     output = scenes.run_command(workspace.run_argv(out, "parallel"))
-    assert "2 つの子プロセスで並列に走らせる" in output
+    assert "2 つの子プロセスで並列に実行する" in output
     assert _bytes_of(out) == _bytes_of(serial)
     assert workspace.ledger.read_bytes() == ledger
     # 確認の対象が空でないこと: 全部のバックテストが完走し、検証の区間に約定がある。
@@ -189,7 +189,7 @@ def test_a_search_that_revalidates_a_training_interval_is_not_split(searched: _S
     """検証の区間が別の fold の選定の区間と同じ版は、並列を頼んでも順番で走る。"""
     searched.workspace.empty_ledger()
     output = scenes.run_command(searched.workspace.run_argv(searched.out, "parallel"))
-    assert "1 つのプロセスで順番に走らせる" in output
-    assert "2 つの子プロセスで並列に走らせる" not in output
+    assert "1 つのプロセスで順番に実行する" in output
+    assert "2 つの子プロセスで並列に実行する" not in output
     assert _bytes_of(searched.out) == _bytes_of(searched.serial)
     assert searched.workspace.ledger.read_bytes() == searched.ledger

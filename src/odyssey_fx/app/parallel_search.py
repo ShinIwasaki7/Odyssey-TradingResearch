@@ -1,4 +1,4 @@
-"""探索の実験の計算の段を、2 つの子プロセスに分けて走らせる仕組み（D26 §3、D68 第3.2節）。
+"""探索の実験の計算の段を、2 つの子プロセスに分けて実行する仕組み（D26 §3、D68 第3.2節）。
 
 本モジュールは**プロセスの起こし方・待ち方・止め方**だけを持つ（業務の規則は持たない）。何を 2 つに
 分けるかは計算の段の部品（`evaluation.application.search_stages`）が決め、子に何を渡すかは合成
@@ -66,7 +66,7 @@ __all__ = [
 
 
 class VariantMode(Enum):
-    """探索の実験の走らせ方（D26-2 (a)。`experiment run`・`experiment reproduce` の引数）。
+    """探索の実験の実行方法（D26-2 (a)。`experiment run`・`experiment reproduce` の引数）。
 
     どちらも標準の組 → 候補の組の順。`PARALLEL` は、1 つの組の中を 2 つの子に分ける（D68 第3.2節）。
     """
@@ -157,13 +157,13 @@ def parallel_memory_shortfall(required: int = PARALLEL_MEMORY_BYTES) -> str | No
     free = free_memory_bytes()
     if free is None:
         return (
-            "空きメモリを確かめられないので、1 つのプロセスで順番に走らせる（D26 §3.3。並列には"
+            "空きメモリを確かめられないので、1 つのプロセスで順番に実行する（D26 §3.3。並列には"
             f" {required / _GIB:.1f} GiB が要る）"
         )
     if free < required:
         return (
             f"空きメモリが足りない（空き {free / _GIB:.1f} GiB、並列には {required / _GIB:.1f} GiB"
-            " が要る）ので、1 つのプロセスで順番に走らせる（D26 §3.3）"
+            " が要る）ので、1 つのプロセスで順番に実行する（D26 §3.3）"
         )
     return None
 

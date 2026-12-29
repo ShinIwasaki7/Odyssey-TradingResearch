@@ -3084,7 +3084,7 @@ def _minute_bars_of(
 def _stage_notice(text: str) -> None:
     """取引の診断の段の時間と成果物の大きさの 1 行を標準エラーに出す（D44 §7.3）。
 
-    実行器はこの行を実行の記録（`output.log`）から読む（成績の値は含まない）。
+    Voyager Research Engine はこの行を実行の記録（`output.log`）から読む（成績の値は含まない）。
     """
     sys.stderr.write(text + "\n")
     sys.stderr.flush()
@@ -3150,7 +3150,7 @@ def _splits_into_children(
         return False
     reason = (
         "検証の期間が、別の期間の設定を選ぶ区間とちょうど同じなので、1 つのプロセスで順番に"
-        "走らせる（並列では、同じ計算をどちらが使い回したかの記録が変わる。D68 第3.2節の 4）"
+        "実行する（並列では、同じ計算をどちらが使い回したかの記録が変わる。D68 第3.2節の 4）"
         if training_is_revalidated(split)
         else parallel_memory_shortfall()
     )
@@ -3350,7 +3350,7 @@ def run_search_experiment(
     そのままでレポートを書かず、原因を `report_error` に入れて返す（CLI が終了コード 1 にする。
     D09 §11.4。§17.7.5 の8）。
 
-    **走らせ方**（D26 §3、D68 第3.2節）: `variant_mode` が `PARALLEL` なら、何も書く前に、1 つの組の
+    **実行方法**（D26 §3、D68 第3.2節）: `variant_mode` が `PARALLEL` なら、何も書く前に、1 つの組の
     中を 2 つの子に分けてよいかを確かめる（`_splits_into_children`。よくなければ順番に切り替える）。
     版のディレクトリの実行中の印のロックを取り（取れなければ何も書かずに `ExecutionLocked`。順番の
     ときも取る。D26 仮置き 11）、束縛の記録の後に、計算の段ごとに子を起こす。結果は変わらない。
@@ -3376,7 +3376,7 @@ def run_search_experiment(
         if split_up:
             _notify(
                 notify,
-                "標準の組 → 候補の組の順に、1 つの組の計算を 2 つの子プロセスで並列に走らせる"
+                "標準の組 → 候補の組の順に、1 つの組の計算を 2 つの子プロセスで並列に実行する"
                 "（D68 第3.2節）",
             )
         return _run_search_locked(
@@ -3469,7 +3469,7 @@ def _run_search_locked(
         stages = StagesInOrder(_execution_work(parts, runner, planner, store))
     else:
         lock, notify = parallel
-        # 親は単位も経路も走らせない（子が走らせる）ので、足を読まない。
+        # 親は単位も経路も実行しない（子が実行する）ので、足を読まない。
         children = _StageChildren(
             task=_SearchTask(
                 loaded=loaded,
@@ -3758,7 +3758,7 @@ def reproduce_experiment(
     `swap_tables_root` はスワップの値の版の置き場（省くと `--snapshots` の親の下の
     `swap_tables`。D34 §5.3）。値の版の参照は記録票の実験設定の本文から取る。
 
-    探索の実験は `variant_mode` で走らせ方を選ぶ（D26-3 (a)。既定は今の順番）。探索の実験の
+    探索の実験は `variant_mode` で実行方法を選ぶ（D26-3 (a)。既定は今の順番）。探索の実験の
     再現は、元の版のディレクトリの実行中の印のロックを取ってからやり直す（D26 仮置き 11）。
 
     受け取るのは実験の版のディレクトリ・snapshot の基点・出力の基点（と、現在の環境の lock を
@@ -3790,7 +3790,7 @@ def reproduce_experiment(
     if manifest.is_search:
         concluded = None if outcome is None else outcome.search
         if concluded is not None and concluded.variants.candidate is None:
-            _notify(notify, "この版は候補の組を走らせていないので、標準の組だけを再現する")
+            _notify(notify, "この版は候補の組を実行していないので、標準の組だけを再現する")
         if not isinstance(manifest.split, SplitSpec):  # pragma: no cover - 記録票が検査済み
             raise ConfigError(f"{experiment_dir} の記録票は期間分割を持たない")
         split_up = _splits_into_children(variant_mode, manifest.split, notify)

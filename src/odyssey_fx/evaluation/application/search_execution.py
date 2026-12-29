@@ -195,7 +195,7 @@ def variant_run(
 
 @dataclass(frozen=True, slots=True)
 class SearchExecution:
-    """`StageWork` の実行の側。束縛の記録を書いた後にだけ走らせる。
+    """`StageWork` の実行の側。束縛の記録を書いた後にだけ実行する。
 
     台帳・記録票・束縛の記録・集約表・結末記録は書かない（D26 §3.4 の後の注記）。
     """
@@ -328,14 +328,14 @@ class SearchExecution:
     def _run_segments(
         self, variant: Variant, selections: Sequence[FoldSelection], boundary: Boundary
     ) -> PathRun:
-        """組の連続口座の検証経路を区間 0 から順に走らせる（D13 §4.5〜§4.7 の表 2）。
+        """組の連続口座の検証経路を区間 0 から順に実行する（D13 §4.5〜§4.7 の表 2）。
 
         区間の run を 1 つ終えるごとに `boundary` を呼ぶ（D26 §3.4 の子の表の K2）。
 
         区間の列は全 fold の選定記録から決める（仮置き 11・14・15）。選んだ試行のある区間は、
         開始記録 → 既存の成果物の確認（無ければ run、一致すれば再利用、一致しない・読めなければ
         構造エラー。仮置き 26）→ 評価 → P4（開始記録と照合）・P5 → 終端の記録の順に進める。
-        区間の run が失敗すれば「判定できない」で後ろの区間は走らせず（仮置き 16）、区間の
+        区間の run が失敗すれば「判定できない」で後ろの区間は実行せず（仮置き 16）、区間の
         終わりの費用を引いた後の残高が 0 以下なら「資金喪失」で終える（仮置き 29）。
         """
         planned = plan_segments(

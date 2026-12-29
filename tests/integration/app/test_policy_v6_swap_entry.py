@@ -476,7 +476,7 @@ def test_pv6_7_the_review_wiring_reads_the_swap_table(
 def test_pv6_7_a_parallel_child_rebuilds_the_swap_table_from_its_task(
     setup: _Setup, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, work: str
 ) -> None:
-    """並列の子（`search_stage_work`）は、親から渡された置き場（`_SearchTask.swap_tables_root`。子の
+    """並列の子（`search_stage_work`）は、親から渡された保存先（`_SearchTask.swap_tables_root`。子の
     入力の写しを通す）から値の版を読み直す。子の仕事の後半（計算と記録）は差し替え、子が組み立てた
     runner だけを確かめる（同じプロセスで動かす）。"""
     loaded = _load(_search(setup, f"parallel_{work}"), setup.repo)

@@ -1,4 +1,4 @@
-"""2 つの子に分ける実行の、親と子の状態機械の試験（D26 §3.4 の親の表・子の表、§3.6 の 2）。
+"""2 つの子に分ける実行の、親と子の状態機械のテスト（D26 §3.4 の親の表・子の表、§3.6 の 2）。
 
 子の仕事は `tests.fixtures.evaluation.parallel_jobs` の小さな関数に差し替える（本物の探索の
 実験は結合試験 `tests/integration/app/test_search_parallel_variants.py`）。親が合図を受ける場合
