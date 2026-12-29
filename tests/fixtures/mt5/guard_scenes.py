@@ -53,6 +53,7 @@ __all__ = [
     "SearchWorkspace",
     "build_history_resets",
     "build_pullback",
+    "PARALLEL_LENGTHS",
     "build_search",
     "first_search_hour",
     "fixed_fingerprints",
@@ -288,7 +289,13 @@ def _search_snapshot(
         )
 
 
-def build_search(root: Path) -> SearchWorkspace:
+#: 並列で走らせる場面の、選定の区間と検証の区間の長さ（端数の fold を入れて 3 fold）。`build_search`
+#: の既定は、検証の区間が別の fold の選定の区間と同じなので、並列を頼んでも順番で走る（D68 第3.2節
+#: の 4）。既定の 2 つの検証の区間はそのまま残り、閉じた取引がある。
+PARALLEL_LENGTHS: Final = ("18h", "1d")
+
+
+def build_search(root: Path, *, lengths: tuple[str, str] = ("1d", "1d")) -> SearchWorkspace:
     """探索の作業場。候補の組の足は、標準の組と同じ値動きを 1 時間早めたもの。
 
     時刻の規則の候補（同じ記録を 1 時間ずらして読む）をまねる。値も無記録の足も変わるので、
@@ -324,13 +331,14 @@ def build_search(root: Path) -> SearchWorkspace:
         (levels, f'{levels}  - "USDJPY/1m/bid"\n'),
     )
     start = _SEARCH_STARTS[_SEARCH_FIRST]
+    train, validation = lengths
     install_policy_v3(
         repo,
         split=(
             "  split:\n"
             f'    range: {{start: "{start}", end: "{start + timedelta(days=_SEARCH_DAYS)}"}}\n'
-            '    train_length: "1d"\n'
-            '    validation_length: "1d"\n'
+            f'    train_length: "{train}"\n'
+            f'    validation_length: "{validation}"\n'
             "    window: ROLLING\n"
             '    purge: "0s"\n'
             "    partial_fold: AT_START\n"

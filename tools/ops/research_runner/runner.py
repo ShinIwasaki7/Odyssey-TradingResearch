@@ -7946,9 +7946,9 @@ class Runner:
         job_id = job_id_for(card.card_id, "run", card.version, attempt)
         record = self.jobs.load(job_id)
         if record is None:
-            # 1 台の計算機の中で 2 組を並列に走らせる（m7i.xlarge は 16 GiB で、要る空きメモリ
-            # 4.9 GiB（D67 §3.5）に足りる。本 PR の仮置き）。上限は見積りの 2 倍、上限で消えた版の
-            # 走らせ直しは「前の上限 ＋ 見積り 1 倍」（D37 の仮置き 36・37）。
+            # 1 台の計算機の中で 2 つの子に分けて並列に実行する（m7i.xlarge は 16 GiB で、要る
+            # 空きメモリ 4.9 GiB（D67 §3.5）に足りる。本 PR の仮置き）。上限は見積りの 2 倍、上限で
+            # 消えた版の走らせ直しは「前の上限 ＋ 見積り 1 倍」（D37 の仮置き 36・37）。
             estimate = estimate_seconds(trials, mode=PARALLEL)
             limit = _first_run_limit(trials)
             previous = (

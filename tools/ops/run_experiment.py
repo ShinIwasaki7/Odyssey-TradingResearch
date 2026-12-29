@@ -301,7 +301,7 @@ def execute(plan: Plan) -> int:
     with (plan.version_dir / "console.log").open("wb") as console:
         try:
             # `caffeinate` を新しいプロセスグループの先頭にする（`run_pid` = グループの番号）。
-            # `experiment run` とその組の子はこのグループに入り、包みは入らない（D26 §3.8 の 2）。
+            # `experiment run` とその子はこのグループに入り、包みは入らない（D26 §3.8 の 2）。
             process = subprocess.Popen(
                 build_run_command(plan),
                 cwd=plan.worktree,

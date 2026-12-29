@@ -25,7 +25,7 @@
   この集合は経路の `PROFIT_FACTOR`（乗算の形。判定は実装 PR 4-2）の入力である。
 
 ここは純粋関数と記録の型だけを持つ。区間の run の実行・評価・記録の保存は
-`evaluation.application.run_experiment` が行う。
+`evaluation.application.search_execution` が行う。
 """
 
 from __future__ import annotations

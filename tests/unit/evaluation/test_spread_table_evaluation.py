@@ -46,7 +46,7 @@ from odyssey_fx.evaluation.adapters.report import (
     spread_material_note,
 )
 from odyssey_fx.evaluation.adapters.search_report import _spread_table_basis_lines
-from odyssey_fx.evaluation.application import run_experiment
+from odyssey_fx.evaluation.application import run_experiment, unit_runs
 from odyssey_fx.evaluation.application.evaluate_run import EvaluateRun, EvaluationReport
 from odyssey_fx.evaluation.application.manifest import METRIC_SET_VERSION
 from odyssey_fx.evaluation.application.ports import ManifestReadFailure
@@ -294,7 +294,7 @@ def _carried_mark(
     results: Mapping[int, BacktestResult], configs: Mapping[int, RunConfig], units: Sequence[int]
 ) -> SpreadTableMark | None:
     """今の算法: 単位が終わるたびに持ち回った件数と表の版から作る（ファイルは読まない）。"""
-    uses = [run_experiment._spread_table_use(results[unit], configs[unit]) for unit in units]
+    uses = [unit_runs.spread_table_use(results[unit], configs[unit]) for unit in units]
     return run_experiment._search_spread_mark([use for use in uses if use is not None])
 
 
@@ -336,7 +336,7 @@ def test_the_search_mark_equals_the_mark_read_back_from_every_file() -> None:
 
 def test_the_search_mark_counts_a_shared_run_once_per_unit() -> None:
     """同じ run を共有する 2 つの単位の件数は 2 度数える（手で数えた値）。"""
-    use = run_experiment._SpreadTableUse(fill_count=3, version_id=_REF.version_id)
+    use = unit_runs.SpreadTableUse(fill_count=3, version_id=_REF.version_id)
     mark = run_experiment._search_spread_mark([use, use])
     assert mark == SpreadTableMark(version_id=_REF.version_id, fill_count=6)
     assert run_experiment._search_spread_mark([]) is None

@@ -134,17 +134,23 @@ def test_the_ledger_listing_reads_the_version(alone: _StandardOnly) -> None:
     assert "| 走らせていない |" in output
 
 
-@pytest.mark.parametrize("mode", ["serial", "parallel"])
 def test_the_reproduction_runs_only_the_standard_variant(
-    alone: _StandardOnly, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, mode: str
+    alone: _StandardOnly, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """D68 §8 の仮決定 6: 標準の組だけをやり直して照らし、画面と理由の文にそう出す。"""
+    """D68 §8 の仮決定 6: 標準の組だけをやり直して照らし、画面と理由の文にそう出す。並列でも、標準の
+    組の中を 2 つの子に分けて走らせ、順番と同じ記録を書く。"""
     monkeypatch.setattr(parallel_search, "free_memory_bytes", lambda: 1 << 50)
-    code, output = _reproduce(alone.setup, alone.directory, tmp_path / "again", mode)
-    assert code == 0, output
-    assert "この版は候補の組を走らせていないので、標準の組だけを、順番で再現する" in output
-    assert "標準の組だけを照らした" in output and "並列に再現する" not in output
-    report = json.loads((tmp_path / "again/reproduction.json").read_text(encoding="utf-8"))
+    reports = []
+    for mode in ("serial", "parallel"):
+        out = tmp_path / mode
+        code, output = _reproduce(alone.setup, alone.directory, out, mode)
+        assert code == 0, output
+        assert "この版は候補の組を走らせていないので、標準の組だけを再現する" in output
+        assert "標準の組だけを照らした" in output
+        assert ("並列に再現する" in output) is (mode == "parallel")
+        reports.append((out / "reproduction.json").read_bytes())
+    assert reports[0] == reports[1]
+    report = json.loads(reports[0])
     assert report["verdict"] == "REPRODUCED"
     assert {row["variant"] for row in report["items"]} == {"standard"}
 

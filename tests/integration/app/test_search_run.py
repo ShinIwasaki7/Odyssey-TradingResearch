@@ -66,7 +66,7 @@ from odyssey_fx.evaluation.adapters.fs_store import (
     read_unit_records,
     unit_name,
 )
-from odyssey_fx.evaluation.application import run_experiment
+from odyssey_fx.evaluation.application import search_execution
 from odyssey_fx.evaluation.application.evaluate_run import EvaluateRun
 from odyssey_fx.evaluation.application.manifest import RunEvaluationId
 from odyssey_fx.evaluation.application.ports import EvaluationReadFailure, TrialLedgerContents
@@ -817,7 +817,7 @@ def test_7_a_unit_failing_a_post_run_check_is_excluded_and_fails_the_search(
     def failing(expected: int, observed: int) -> Any:
         return original(expected, observed + 1)
 
-    monkeypatch.setattr(run_experiment, "check_evaluation_rule", failing)
+    monkeypatch.setattr(search_execution, "check_evaluation_rule", failing)
     out = _seeded(full, tmp_path)
     code, output = _run(workspace, out, _experiment(workspace, "postrun"))
     assert code == 4, output
