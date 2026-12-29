@@ -298,7 +298,7 @@ _STATE_MESSAGES: Final[Mapping[DiagnosticsState, str]] = {
     DiagnosticsState.UNAVAILABLE: (
         "この版の取引の診断は出せませんでした（{reason}）。判定は変わりません。"
     ),
-    DiagnosticsState.NOT_RUN: "標準の組が満たさなかったので、候補の組は走らせていません。",
+    DiagnosticsState.NOT_RUN: "標準の組が満たさなかったので、候補の組は実行していません。",
 }
 
 

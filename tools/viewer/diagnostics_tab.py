@@ -85,7 +85,7 @@ _STATE_WORDS: Final[Mapping[DiagnosticsState, str]] = {
     DiagnosticsState.BEFORE: "取引の診断の無い版",
     DiagnosticsState.UNREADABLE: "読めない",
     DiagnosticsState.UNAVAILABLE: "出せなかった",
-    DiagnosticsState.NOT_RUN: "走らせていない",
+    DiagnosticsState.NOT_RUN: "実行していない",
 }
 
 #: 一番良い・悪い区分の表の名前（区分の名前の後ろに括弧で添える）。
@@ -620,7 +620,7 @@ def _detail_part(diagnostics: VersionDiagnostics, details: Mapping[Variant, str]
         label = _GROUP_LABELS[variant]
         if diagnostics.of(variant).state is DiagnosticsState.NOT_RUN:
             folds.append(
-                f'<p class="diag-note">{label}は走らせていないので、細かい表はありません。</p>'
+                f'<p class="diag-note">{label}は実行していないので、細かい表はありません。</p>'
             )
             continue
         detail = details.get(variant)

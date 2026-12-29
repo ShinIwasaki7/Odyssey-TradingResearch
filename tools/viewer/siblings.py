@@ -86,7 +86,7 @@ NOT_RUN: Final = "判定なし（版 1 を実行せずに終わった）"
 NO_DIRECTION: Final = "向きなし"
 #: 向きなしの理由（D47 §11.5 の PR4-30）。組で割れたは `GROUPS_SPLIT`。
 NO_VALUE: Final = "向きなし（片方の組に値が無い）"
-CANDIDATE_NOT_RUN: Final = "向きなし（候補の組を走らせていない）"
+CANDIDATE_NOT_RUN: Final = "向きなし（候補の組を実行していない）"
 ZERO: Final = "向きなし（純損益が 0）"
 GROUPS_SPLIT: Final = "組で割れた（向きなし）"
 PLUS: Final = "プラス"

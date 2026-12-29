@@ -125,10 +125,10 @@ def test_a_candidate_variant_that_was_not_run_is_said_so_everywhere(tmp_path: Pa
     report = (directory / "report.md").read_text(encoding="utf-8")
     report += "### 候補の組（candidate）\n\n標準の組が満たさなかったので、走らせていない。\n"
     tab = tab_html(3, read_version_diagnostics(directory, outcome), detail_tables(report))
-    assert "標準の組 62 件・候補の組 ―（走らせていない）" in tab
-    assert tab.count("標準の組が満たさなかったので、候補の組は走らせていません。") == 1
+    assert "標準の組 62 件・候補の組 ―（実行していない）" in tab
+    assert tab.count("標準の組が満たさなかったので、候補の組は実行していません。") == 1
     detail = _detail_part(tab)
-    assert "候補の組は走らせていないので、細かい表はありません。" in detail
+    assert "候補の組は実行していないので、細かい表はありません。" in detail
     assert 'id="diag-fold-standard"' in detail and 'id="diag-fold-candidate"' not in detail
     assert "候補の組の細かい表は「結果」" not in tab and "作り直しません" not in tab
 
