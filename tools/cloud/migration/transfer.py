@@ -37,12 +37,19 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Final, TextIO
 
-from tools.cloud.migration.classify import RouteFacts, has_symlink, local_file
+from tools.cloud.migration.classify import (
+    ClassifyError,
+    RouteFacts,
+    has_symlink,
+    local_file,
+    require_exact_name,
+)
 from tools.cloud.migration.inventory import (
     Entry,
     Inventory,
     RouteMismatch,
     check_local,
+    check_names,
     check_routes,
     entry_route_matches,
     file_sha256,
@@ -198,6 +205,11 @@ def _upload_one(
         raise RouteMismatch(
             f"上げる直前の判定で置き先が一覧と違った（ここで止めた。一覧を作り直す）: {entry.path}"
         )
+    try:
+        require_exact_name(root, entry.path)
+    except ClassifyError as exc:
+        _line(out, "stopped", entry, "手元の実際の名前と違う（上げずに止まる）")
+        raise RouteMismatch(str(exc)) from exc
     path = local_file(root, entry.path)
     try:
         if has_symlink(root, entry.path) or not path.is_file() or path.stat().st_size != entry.size:
@@ -254,6 +266,7 @@ def verify(inventory: Inventory, root: Path, store: MigrationStore, *, out: Text
     いまも一覧と同じ**（大きさと SHA-256 を数え直す）ものだけを入れる。一覧を作った後に手元が
     変わったファイルを消すと、置き場に無い新しい中身を失うため。
     """
+    check_names(inventory, root)
     result = VerifyResult()
     existing = store.list_many(list_prefixes([entry.key for entry in inventory.entries]))
     for entry in inventory.entries:

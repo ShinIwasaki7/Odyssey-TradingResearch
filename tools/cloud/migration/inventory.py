@@ -17,6 +17,9 @@
 ファイルの集まりが一覧と同じかを確かめる（`check_local`）。幅の表の版の補正の値だけは、移さない物として
 まとまりに残してよい（`classify.left_in_group`。D37 §6.5.1）。
 
+名前の一致: 指定した名前（`plan`）と一覧の名前（上げる前・照合の前・各ファイルを上げる直前）が、
+手元の実際の名前と一字ずつ同じでなければ止まる（`classify.require_exact_name`）。
+
 置き先の整合（D37 §6.4 の A）: 一覧を読むとき（`load_inventory` に事実を渡したとき）と上げる前に、
 各ファイルの置き先を振り分けの規則（`classify.classify` の 1 か所）で判定し直し、一覧と食い違えば
 止める（`RouteMismatch`）。
@@ -31,9 +34,10 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from functools import cache
 from pathlib import Path
 from typing import Any, Final
 
@@ -49,6 +53,7 @@ from tools.cloud.migration.classify import (
     has_symlink,
     left_in_group,
     local_file,
+    require_exact_name,
     validate_relative,
 )
 
@@ -61,6 +66,7 @@ __all__ = [
     "Skipped",
     "build_inventory",
     "check_local",
+    "check_names",
     "check_routes",
     "entry_route_matches",
     "file_sha256",
@@ -222,6 +228,7 @@ def _normalize_source(root: Path, source: str) -> str:
         raise InventoryError(str(exc)) from exc
     if name.split("/")[0] not in ("data", "runs"):
         raise InventoryError(f"data/ か runs/ の下だけを指定できる: {source!r}")
+    _exact_name(root, name)
     group = group_of(name)
     if group is not None and name + "/" != group:
         raise InventoryError(
@@ -236,6 +243,26 @@ def _normalize_source(root: Path, source: str) -> str:
     if not path.resolve().is_relative_to(real_root):
         raise InventoryError(f"リポジトリの外を指すもの・シンボリックリンクは指定できない: {name}")
     return name
+
+
+def _exact_name(
+    root: Path, name: str, listing: Callable[[Path], Collection[str]] = os.listdir
+) -> None:
+    try:
+        require_exact_name(root, name, listing=listing)
+    except ClassifyError as exc:
+        raise InventoryError(str(exc)) from exc
+
+
+def check_names(inventory: Inventory, root: Path) -> None:
+    """一覧の全部の名前が、手元の実際の名前と一字ずつ同じか（手元に無い物は見ない）。"""
+
+    @cache
+    def listing(folder: Path) -> frozenset[str]:
+        return frozenset(os.listdir(folder))
+
+    for path in sorted({entry.path for entry in inventory.entries}):
+        _exact_name(root, path, listing)
 
 
 def _walk_failed(error: OSError) -> None:
@@ -408,8 +435,10 @@ def check_routes(inventory: Inventory, facts: RouteFacts) -> None:
 def check_local(inventory: Inventory, root: Path) -> None:
     """まとまりごとに、手元のファイルの集まりが一覧と同じか（上げる前。7・B）。
 
-    一覧に無いファイル・一覧にあって手元に無いファイル・リンクがあれば `InventoryError`。
+    一覧に無いファイル・一覧にあって手元に無いファイル・リンク・実際と違う綴りの名前があれば
+    `InventoryError`。
     """
+    check_names(inventory, root)
     listed: dict[str, set[str]] = {}
     for entry in inventory.entries:
         group = group_of(entry.path)

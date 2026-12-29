@@ -362,7 +362,8 @@ def test_the_agent_reads_the_experiment_named_in_the_arguments(tmp_path: Path) -
 def _commit(tables: Tables, ref: sp.SpreadTableRef) -> str:
     config = tables.root / "configs" / "experiments" / "exp.yaml"
     config.parent.mkdir(parents=True, exist_ok=True)
-    config.write_text(json.dumps({"spread_table": dataclasses.asdict(ref)}), encoding="utf-8")
+    content = {"id": "exp", "version": 1, "spread_table": dataclasses.asdict(ref)}
+    config.write_text(json.dumps(content), encoding="utf-8")
     git = ["git", "-C", str(tables.root), "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
     for args in (["init", "-q"], ["add", "-A"], ["commit", "-q", "-m", "x"]):
         subprocess.run([*git, *args], check=True, capture_output=True)
@@ -378,6 +379,27 @@ def test_one_job_accepts_only_the_table_of_the_experiment(tables: Tables) -> Non
     for given in ((), (tables.successor.version_id,)):
         with pytest.raises(one_job.OneJobError, match="要る物"):
             one_job.check_spread_tables(tables.root, commit, experiment, given)
+
+
+def test_submit_with_the_successor_calls_nothing(
+    tables: Tables, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`submit --go` でも、AWS の口を作る前に止まり、仕事の書式を置かない。"""
+    commit = _commit(tables, tables.successor)
+    subprocess.run(
+        ["git", "-C", str(tables.root), "update-ref", "refs/remotes/origin/main", commit],
+        check=True,
+    )
+    called: list[str] = []
+    monkeypatch.setattr(one_job, "_clients", lambda *_: called.append("clients"))
+    monkeypatch.setattr(one_job, "submit", lambda *_, **__: called.append("submit"))
+    argv = ["submit", "--bucket", "test-bucket", "--job-id", JOB, "--commit", commit]
+    argv += ["--experiment", "configs/experiments/exp.yaml", "--time-limit-hours", "1"]
+    argv += ["--spread-table", tables.successor.version_id, "--repo", str(tables.root), "--go"]
+    out = io.StringIO()
+    assert one_job.main(argv, out=out) == 1
+    assert called == [] and out.getvalue() == ""
+    assert "2024 年以降" in capsys.readouterr().err
 
 
 def test_one_job_refuses_the_successor(tables: Tables) -> None:

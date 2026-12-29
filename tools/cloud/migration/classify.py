@@ -55,7 +55,7 @@ from __future__ import annotations
 import json
 import os
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
@@ -85,6 +85,7 @@ __all__ = [
     "left_in_group",
     "local_facts",
     "local_file",
+    "require_exact_name",
     "spread_table_check",
     "swap_table_reader",
     "validate_relative",
@@ -219,6 +220,36 @@ def has_symlink(root: Path, name: str) -> bool:
         if current.is_symlink():
             return True
     return False
+
+
+def _present(path: Path) -> bool:
+    """その名前で手元の物を引けるか（リンクそのものを含む）。"""
+    return os.path.lexists(path)
+
+
+def require_exact_name(
+    root: Path, name: str, *, listing: Callable[[Path], Collection[str]] = os.listdir
+) -> None:
+    """指定の各部分が、手元の実際の名前（親のフォルダの一覧の名前）と一字ずつ同じか。
+
+    違えば `ClassifyError`。振り分けは名前の一致で決めるので、大文字小文字を区別しない
+    ファイルシステムでも、規則の名前の一致をすり抜けないため。手元に無い名前はここでは止めない
+    （呼び手の「手元に無い」の扱いのまま）。親の一覧を読めなければ止める。
+    `listing` は、同じフォルダの一覧を覚えて使い回す呼び手（`inventory.check_names`）だけが渡す。
+    """
+    current = Path(root)
+    for part in validate_relative(name):
+        try:
+            listed = part in listing(current)
+        except (FileNotFoundError, NotADirectoryError):
+            return
+        except OSError as exc:
+            raise ClassifyError(f"実際の名前を確かめられない: {name}: {exc.strerror}") from exc
+        current = current / part
+        if not listed:
+            if _present(current):
+                raise ClassifyError(f"手元の実際の名前と一字ずつ同じでない（扱わない）: {name}")
+            return
 
 
 def swap_table_reader(root: Path) -> SwapTableReader:
@@ -432,7 +463,7 @@ def classify(name: str, *, facts: RouteFacts) -> tuple[Route, ...] | Skip:
         return _snapshot(name, parts)
     if parts[1] == "swap_tables":
         return _swap(name, parts, facts.swap_table)
-    if parts[1] == "spread_tables":
+    if parts[1].casefold() == "spread_tables":
         return _spread(name, parts, facts.spread_table)
     if parts[1] == "raw":
         return _raw(name, parts)
@@ -461,7 +492,8 @@ def _swap(name: str, parts: tuple[str, ...], swap_table: SwapTableReader) -> tup
 
 def _spread(name: str, parts: tuple[str, ...], check: SpreadTableCheck) -> tuple[Route, ...] | Skip:
     # data/spread_tables/<id>/<file>。渡せない物は sealed/ にも送らずに止める（D37 §6.5.1）。
-    if len(parts) != 4 or not _HEX64.fullmatch(parts[2]):
+    # 綴りだけが違う置き場の名前も、「決められない物」ではなく誤りとして止める。
+    if parts[1] != "spread_tables" or len(parts) != 4 or not _HEX64.fullmatch(parts[2]):
         raise ClassifyError("幅の表の置き場の中に、渡してよい版の形でない物がある（移さない）")
     check(parts[2])
     if left_in_group(name):
