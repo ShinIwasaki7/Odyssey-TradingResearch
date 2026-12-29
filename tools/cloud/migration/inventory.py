@@ -9,12 +9,13 @@
 
 - `runs/<run_id>/` のまとまり: `eval/<評価の識別子>/evaluation.json` を、その後に
   `runs/<run_id>/manifest.json` を最後に。
-- `data/snapshots/<id>/`・`data/swap_tables/<id>/` のまとまり（`<id>` は 16 進 64 文字）: 直下の
-  `manifest.json` を最後に。
+- `data/snapshots/<id>/`・`data/swap_tables/<id>/`・`data/spread_tables/<id>/` のまとまり
+  （`<id>` は 16 進 64 文字）: 直下の `manifest.json` を最後に。
 
 まとまりは丸ごと移す（D37 §6.4 の 7・B）: 下見（plan）で、まとまりの一部だけの指定と、移さない物
 （シンボリックリンクなど）を含むまとまりは、一覧を作らずに止める。上げる前にも、まとまりの手元の
-ファイルの集まりが一覧と同じかを確かめる（`check_local`）。
+ファイルの集まりが一覧と同じかを確かめる（`check_local`）。幅の表の版の補正の値だけは、移さない物として
+まとまりに残してよい（`classify.left_in_group`。D37 §6.5.1）。
 
 置き先の整合（D37 §6.4 の A）: 一覧を読むとき（`load_inventory` に事実を渡したとき）と上げる前に、
 各ファイルの置き先を振り分けの規則（`classify.classify` の 1 か所）で判定し直し、一覧と食い違えば
@@ -40,11 +41,13 @@ from tools.cloud.migration.classify import (
     RESEARCH,
     RUN_SIDE_DIRS,
     SEALED,
+    SPREAD_CORRECTION_RULE,
     ClassifyError,
     RouteFacts,
     Skip,
     classify,
     has_symlink,
+    left_in_group,
     local_file,
     validate_relative,
 )
@@ -70,7 +73,7 @@ __all__ = [
 #: 一覧の書式の名前。
 SCHEMA: Final = "odyssey.d37.migration.inventory.v1"
 _CHUNK: Final = 8 * 1024 * 1024
-_KEEP_RESEARCH_PREFIXES: Final = ("data/snapshots/", "data/swap_tables/")
+_KEEP_RESEARCH_PREFIXES: Final = ("data/snapshots/", "data/swap_tables/", "data/spread_tables/")
 _HEX64_LENGTH: Final = 64
 _HEX: Final = frozenset("0123456789abcdef")
 
@@ -171,14 +174,15 @@ def _is_hex64(text: str) -> bool:
 
 
 def group_of(path: str) -> str | None:
-    """完成の印を最後に置くまとまり（`runs/<run_id>/`・snapshot・スワップの版）か `None`。"""
+    """完成の印を最後に置くまとまり（`runs/<run_id>/`・snapshot・スワップの版・幅の表の版）か
+    `None`。"""
     parts = path.split("/")
     if len(parts) >= 3 and parts[0] == "runs" and parts[1] not in RUN_SIDE_DIRS:
         return f"runs/{parts[1]}/"
     if (
         len(parts) >= 4
         and parts[0] == "data"
-        and parts[1] in ("snapshots", "swap_tables")
+        and parts[1] in ("snapshots", "swap_tables", "spread_tables")
         and _is_hex64(parts[2])
     ):
         return f"data/{parts[1]}/{parts[2]}/"
@@ -350,7 +354,12 @@ def build_inventory(
 def _refuse_incomplete_groups(paths: set[str], skipped: Sequence[Skipped]) -> None:
     """移す物と移さない物が同じまとまりに混じれば止める（完成の印を付けない。7・B）。"""
     groups = {group for group in map(group_of, paths) if group is not None}
-    mixed = sorted(item.path for item in skipped if group_of(item.path) in groups)
+    mixed = sorted(
+        item.path
+        for item in skipped
+        if group_of(item.path) in groups
+        and not (item.rule == SPREAD_CORRECTION_RULE and left_in_group(item.path))
+    )
     if mixed:
         raise InventoryError(
             f"移さない物（{len(mixed)} 件。例: {mixed[0]}）を含むまとまりがある（完成の印を"
@@ -414,7 +423,8 @@ def check_local(inventory: Inventory, root: Path) -> None:
         for rel, is_link in _walk(root, name):
             if is_link:
                 raise InventoryError(f"まとまりの中に移さない物がある（上げない）: {rel}")
-            local.add(rel)
+            if not left_in_group(rel):
+                local.add(rel)
         if local != paths:
             raise InventoryError(
                 f"まとまりの手元のファイルが一覧と違う（上げない。一覧を作り直す）: {group}"

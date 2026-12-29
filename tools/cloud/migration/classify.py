@@ -17,6 +17,11 @@
 - `snapshot-research`: `data/snapshots/<64 桁>/<系列>/RESEARCH_HISTORY/` の下 → 研究の場所。
 - `swap-research`: 研究期間だけの値の版 `data/swap_tables/<64 桁>/` の直下のファイル
   → 研究の場所。
+- `spread-research`: 研究ポリシーが固定する、研究期間だけの幅の表の版
+  `data/spread_tables/<64 桁>/` の `manifest.json` と `table.csv` → 研究の場所（D37 §6.5.1）。
+- `spread-correction`: 上の版の `correction.json`（補正の値）→ 移さない。
+- 幅の表のほかの物（2024 年以降の部分を持つ後継の版・承認前の版・知らない名前）は、`sealed/` にも
+  送らずに `ClassifyError`（一覧を作らずに止まる）。
 - `raw-mt5-research`: 研究期間の取得 `data/raw/oanda_mt5/2026-10-16/` の月のファイル
   （名前の年が 2023 以前）と、その取得の `manifest.json` → 研究の場所。
 - `default-sealed`: `data/` の下のほかすべて（snapshot のほかの区分・暫定の snapshot・
@@ -56,6 +61,8 @@ from datetime import date
 from pathlib import Path
 from typing import Final
 
+from tools.cloud import spread_transfer
+
 __all__ = [
     "FINAL_RUN_RULE",
     "RESEARCH",
@@ -63,18 +70,22 @@ __all__ = [
     "RUN_SIDE_DIRS",
     "SEALED",
     "SEALED_PREFIX",
+    "SPREAD_CORRECTION_RULE",
     "ClassifyError",
     "FinalRunReader",
     "Route",
     "RouteFacts",
     "Skip",
+    "SpreadTableCheck",
     "SwapTableReader",
     "classify",
     "final_run_ids",
     "final_run_reader",
     "has_symlink",
+    "left_in_group",
     "local_facts",
     "local_file",
+    "spread_table_check",
     "swap_table_reader",
     "validate_relative",
 ]
@@ -114,6 +125,8 @@ RESEARCH_MT5_FETCHES: Final = frozenset({"2026-10-16"})
 RUN_SIDE_DIRS: Final = frozenset({"experiments", "reproductions", "runner"})
 #: 最終検証の計算の詳細を移さない規則の名前（D37 §6.4 の C）。
 FINAL_RUN_RULE: Final = "final-run"
+#: 幅の表の版の補正の値を移さない規則の名前（D37 §6.5.1）。
+SPREAD_CORRECTION_RULE: Final = "spread-correction"
 #: 最終検証の記録の置き場の名前（`odyssey_fx.app.final_pending` と同じ値。試験で照らす）。
 FINAL_DIRECTORY: Final = "final"
 #: 最終検証の控え（run の識別子は `predicted.<組>.run_id`。値を含まない）。
@@ -155,6 +168,12 @@ class Skip:
 SwapTableReader = Callable[[str], bool]
 #: run の識別子を受け取り、最終検証の run か（読めなければ `ClassifyError`）。
 FinalRunReader = Callable[[str], bool]
+#: 幅の表の版の識別子を受け取り、渡してよい版でなければ `ClassifyError`。
+SpreadTableCheck = Callable[[str], None]
+
+
+def _refuse_spread_table(version: str) -> None:
+    raise ClassifyError(f"幅の表の版 {version} を渡してよいかを確かめる口が無い")
 
 
 @dataclass(frozen=True, slots=True)
@@ -168,6 +187,7 @@ class RouteFacts:
     swap_table: SwapTableReader
     final_run: FinalRunReader
     reread: Callable[[], RouteFacts] | None = None
+    spread_table: SpreadTableCheck = _refuse_spread_table
 
     def reread_final_runs(self) -> RouteFacts:
         """最終検証の run の見分けを読み直した事実（上げる直前の判定し直し。D37 §6.4 の A）。"""
@@ -217,6 +237,37 @@ def swap_table_reader(root: Path) -> SwapTableReader:
         return _swap_manifest_research_only(payload)
 
     return research_only
+
+
+def spread_table_check(root: Path) -> SpreadTableCheck:
+    """手元の幅の表の版が渡してよい版か（D37 §6.5.1）を、問われるたびに確かめる関数。"""
+
+    def check(version: str) -> None:
+        name = f"{spread_transfer.SPREAD_TABLES_PREFIX}{version}"
+        if has_symlink(root, name):
+            raise ClassifyError(f"{name} の途中か末尾がシンボリックリンク")
+        try:
+            spread_transfer.require_local_version(local_file(root, name))
+            pinned = version in spread_transfer.pinned_versions(root)
+        except spread_transfer.SpreadTransferRefused as exc:
+            raise ClassifyError(str(exc)) from exc
+        if not pinned:
+            raise ClassifyError(
+                f"幅の表の版 {version} を固定する研究ポリシーが手元に無い（渡さない）"
+            )
+
+    return check
+
+
+def left_in_group(path: str) -> bool:
+    """まとまりの中に残してよい、移さない物か（幅の表の版の補正の値だけ。D37 §6.5.1）。"""
+    parts = path.split("/")
+    return (
+        len(parts) == 4
+        and path.startswith(spread_transfer.SPREAD_TABLES_PREFIX)
+        and _HEX64.fullmatch(parts[2]) is not None
+        and parts[3] == spread_transfer.CORRECTION_FILE
+    )
 
 
 def _swap_manifest_research_only(payload: object) -> bool:
@@ -346,6 +397,7 @@ def local_facts(root: Path) -> RouteFacts:
         swap_table=swap_table_reader(root),
         final_run=final_run_reader(root),
         reread=lambda: local_facts(root),
+        spread_table=spread_table_check(root),
     )
 
 
@@ -380,6 +432,8 @@ def classify(name: str, *, facts: RouteFacts) -> tuple[Route, ...] | Skip:
         return _snapshot(name, parts)
     if parts[1] == "swap_tables":
         return _swap(name, parts, facts.swap_table)
+    if parts[1] == "spread_tables":
+        return _spread(name, parts, facts.spread_table)
     if parts[1] == "raw":
         return _raw(name, parts)
     return _sealed(name)
@@ -403,6 +457,18 @@ def _swap(name: str, parts: tuple[str, ...], swap_table: SwapTableReader) -> tup
     if len(parts) == 4 and _HEX64.fullmatch(parts[2]) and swap_table(parts[2]):
         return (Route(RESEARCH, name, "swap-research"),)
     return _sealed(name)
+
+
+def _spread(name: str, parts: tuple[str, ...], check: SpreadTableCheck) -> tuple[Route, ...] | Skip:
+    # data/spread_tables/<id>/<file>。渡せない物は sealed/ にも送らずに止める（D37 §6.5.1）。
+    if len(parts) != 4 or not _HEX64.fullmatch(parts[2]):
+        raise ClassifyError("幅の表の置き場の中に、渡してよい版の形でない物がある（移さない）")
+    check(parts[2])
+    if left_in_group(name):
+        return Skip(SPREAD_CORRECTION_RULE, "幅の表の補正の値（研究の計算は読まない。D37 §6.5.1）")
+    if parts[3] not in spread_transfer.TRANSFER_FILES:
+        raise ClassifyError(f"幅の表の版 {parts[2]} に渡す物でない名前がある（移さない）")
+    return (Route(RESEARCH, name, "spread-research"),)
 
 
 def _raw(name: str, parts: tuple[str, ...]) -> tuple[Route, ...]:

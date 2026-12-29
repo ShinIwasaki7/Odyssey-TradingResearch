@@ -84,6 +84,13 @@ from tools.cloud.compute_agent.store import (
     local_path,
     s3_client,
 )
+from tools.cloud.spread_transfer import (
+    MANIFEST_FILE,
+    SPREAD_TABLES_PREFIX,
+    SpreadTransferRefused,
+    experiment_spread_tables,
+    transferable_table_sha256,
+)
 
 __all__ = [
     "ALLOWED_EC2_OPERATIONS",
@@ -92,6 +99,7 @@ __all__ = [
     "OneJobError",
     "SubmitRequest",
     "build_job",
+    "check_spread_tables",
     "client_token",
     "fetch",
     "find_instances",
@@ -138,6 +146,7 @@ class SubmitRequest:
     time_limit_seconds: int
     disk_gib: int
     extra_args: tuple[str, ...] = ()
+    spread_tables: tuple[str, ...] = ()
 
 
 def client_token(job_id: str) -> str:
@@ -182,6 +191,25 @@ def experiment_identity(repo: Path, commit: str, experiment: str) -> tuple[str, 
     if not isinstance(version, int) or isinstance(version, bool) or version < 1:
         raise OneJobError(f"実験設定の version が 1 以上の整数でない: {experiment}")
     return experiment_id, version
+
+
+def check_spread_tables(
+    repo: Path, commit: str, experiment: str, spread_tables: tuple[str, ...]
+) -> None:
+    """渡す幅の表が、そのコミットの実験設定が使う物と同じで、渡してよい版か（D37 §6.5.1）。"""
+    config = yaml.safe_load(_git(repo, "show", f"{commit}:{experiment}").stdout)
+    try:
+        wanted = experiment_spread_tables(config if isinstance(config, Mapping) else {})
+        if spread_tables != wanted:
+            need = "・".join(wanted) or "なし"
+            raise OneJobError(f"--spread-table が実験設定の使う幅の表と違う（要る物: {need}）")
+        for version in wanted:
+            shown = _git(repo, "show", f"{commit}:{SPREAD_TABLES_PREFIX}{version}/{MANIFEST_FILE}")
+            if shown.returncode != 0:
+                raise OneJobError(f"コミット {commit} に幅の表の版 {version} の記録が無い")
+            transferable_table_sha256(version, shown.stdout.encode("utf-8"))
+    except SpreadTransferRefused as exc:
+        raise OneJobError(str(exc)) from exc
 
 
 def check_commit(repo: Path, commit: str) -> None:
@@ -236,6 +264,7 @@ def build_job(request: SubmitRequest, *, experiment_id: str, version: int) -> Jo
         time_limit_seconds=request.time_limit_seconds,
         charts=False,
         disk_gib=request.disk_gib,
+        spread_tables=request.spread_tables,
     )
     try:
         return validate_spec(spec)
@@ -471,6 +500,9 @@ def _parser() -> argparse.ArgumentParser:
         "--swap-table", action="append", default=[], help="要るスワップの値の版（複数可）"
     )
     submit_cmd.add_argument(
+        "--spread-table", action="append", default=[], help="要る幅の表の版（実験設定が使う物）"
+    )
+    submit_cmd.add_argument(
         "--time-limit-hours", type=float, required=True, help="コマンドの時間の上限（時間）"
     )
     submit_cmd.add_argument("--disk-gib", type=int, default=60, help="ディスク（GiB。既定 60）")
@@ -518,6 +550,8 @@ def main(argv: Sequence[str] | None = None, *, out: TextIO | None = None) -> int
             repo = args.repo.resolve()
             check_commit(repo, args.commit)
             experiment_id, version = experiment_identity(repo, args.commit, args.experiment)
+            spread_tables = tuple(args.spread_table)
+            check_spread_tables(repo, args.commit, args.experiment, spread_tables)
             spec = build_job(
                 SubmitRequest(
                     job_id=args.job_id,
@@ -528,6 +562,7 @@ def main(argv: Sequence[str] | None = None, *, out: TextIO | None = None) -> int
                     time_limit_seconds=_time_limit_seconds(args.time_limit_hours),
                     disk_gib=args.disk_gib,
                     extra_args=tuple(args.extra_args),
+                    spread_tables=spread_tables,
                 ),
                 experiment_id=experiment_id,
                 version=version,
