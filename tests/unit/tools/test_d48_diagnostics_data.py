@@ -260,7 +260,7 @@ def test_a_candidate_variant_that_was_not_run_is_not_called_old_or_unreadable(
     )
     candidate = found.of(CANDIDATE)
     assert candidate.state is DiagnosticsState.NOT_RUN
-    assert candidate.message == "標準の組が満たさなかったので、候補の組は走らせていません。"
+    assert candidate.message == "標準の組が満たさなかったので、候補の組は実行していません。"
     assert found.shared_message is None
 
 

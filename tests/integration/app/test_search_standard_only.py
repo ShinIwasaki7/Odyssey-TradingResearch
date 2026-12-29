@@ -175,6 +175,6 @@ def test_the_research_screen_shows_the_version(alone: _StandardOnly, tmp_path: P
     assert view.candidate_not_run and view.net_signs is not None and view.net_signs[1] is None
     assert view.report is not None
     assert NOT_RUN in "".join(section.html for section in view.report.sections)
-    assert "候補の組 ―（走らせていない）" in view.diagnostics_html
+    assert "候補の組 ―（実行していない）" in view.diagnostics_html
     assert "この組の表 5・6・7・9 に並べた区分" in view.diagnostics_html
     assert "もう 1 つの組" not in view.diagnostics_html

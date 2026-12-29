@@ -6,7 +6,7 @@
 - `provisional-line`: PR の本文に貼る、仮置きの行を出す（PR は変えない）。
 
 終了コード（`check`）: 0 すべてそろった ／ 1 読めない・`gh` の失敗 ／ 2 使い方の誤り ／ 3 待つ ／
-4 直してから当て直す ／ 5 不合格（merge を問い直す） ／ 6 この道具を当てない PR。
+4 直してから当て直す ／ 5 不合格（merge を問い直す） ／ 6 このツールを当てない PR。
 書く命令は、書けたら 0、書かずに止めたら 5（`gh` の失敗は 1、当てない PR は 6）。
 """
 
@@ -61,7 +61,7 @@ EXIT_FIX: Final = 4
 EXIT_FAIL: Final = 5
 EXIT_NOT_COVERED: Final = 6
 
-_FIX_CI: Final = "直して push する（変更と関わりの無い偶然の失敗と確かめられたら、走らせ直す）"
+_FIX_CI: Final = "直して push する（変更と関わりの無い偶然の失敗と確かめられたら、実行し直す）"
 _ASK_AGAIN: Final = "予約を外し（命令 cancel で記録する）、落ちた条件を添えて merge を問う"
 _REVIEW_AGAIN: Final = (
     "消えた未決定の仮置きを一覧に戻し、設計適合レビューをやり直してから、merge を問う"
@@ -107,7 +107,7 @@ _NEXT: Final[dict[Row, tuple[int, str, str]]] = {
     ),
     Row.LAPSED: (EXIT_FAIL, _ASK_AGAIN, _ASK),
     Row.OTHER: (EXIT_FAIL, _ASK_AGAIN, _ASK),
-    Row.NOT_COVERED: (EXIT_NOT_COVERED, "この道具では確かめない", "この道具では確かめない"),
+    Row.NOT_COVERED: (EXIT_NOT_COVERED, "このツールでは確かめない", "このツールでは確かめない"),
     Row.UNREADABLE: (
         EXIT_UNREADABLE,
         "合格ではない。当て直す。当て直しても読めなければ、予約を外して merge を問う",
@@ -117,7 +117,7 @@ _NEXT: Final[dict[Row, tuple[int, str, str]]] = {
 #: 予約の行に当たったとき、同時に起きていることに合わせた次の動き（D54 の仮置き 56）。
 _FIX_FIRST: Final = (
     "先に直して push し、設計適合レビューをやり直してから merge を問う"
-    "（変更と関わりの無い偶然の CI の失敗だと確かめられたら、push せずに走らせ直し、"
+    "（変更と関わりの無い偶然の CI の失敗だと確かめられたら、push せずに実行し直し、"
     "合格を見てから問う）"
 )
 _MAIN_BLOCKS: Final = "main が直るまで merge を問わない（main が落ちていて、テストを絞った PR）"
@@ -234,7 +234,7 @@ def _writable(github: GitHub, number: int) -> Pull:
     pull = github.pull(number)
     kind = outside(pull.branch)
     if kind is not None:
-        raise _Refused(f"{kind}（枝 {pull.branch}）には記録を書かない", EXIT_NOT_COVERED)
+        raise _Refused(f"{kind}（ブランチ {pull.branch}）には記録を書かない", EXIT_NOT_COVERED)
     if pull.state != "OPEN":
         raise _Refused(f"PR が開いていない（{pull.state}）", EXIT_NOT_COVERED)
     return pull

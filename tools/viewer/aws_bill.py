@@ -1,7 +1,7 @@
-"""AWS の実際の請求を 1 日 1 回取ってくる小さな道具（D43 §7.3、仮置き 33〜36、実装 PR 4）。
+"""AWS の実際の請求を 1 日 1 回取ってくる小さなツール（D43 §7.3、仮置き 33〜36、実装 PR 4）。
 
-進行状況の画面の 5 分ごとの処理（`progress_page.tick`）の中から呼ぶ。研究の実行基盤（実行器）
-からは呼ばない。AI を使わない。
+進行状況の画面の 5 分ごとの処理（`progress_page.tick`）の中から呼ぶ。Voyager Research
+Engine からは呼ばない。AI を使わない。
 
 - **呼ぶ時機**（仮置き 33。`due`）: 記録が無いとき、または「最後に成功した取得の UTC の日付が
   今日より前（成功が一度も無いときを含む）」かつ「最後の試みから 1 時間以上たった」とき。成功した
@@ -11,14 +11,15 @@
   月末までの予測は `GetCostForecast`（今日〜翌月 1 日、粒度 `MONTHLY`、指標 `UNBLENDED_COST`）。
   データが足りない予測（`DataUnavailableException`）は「予測なし」として成功に数える。
 - **AWS の口**（`CostExplorer`）: 許した操作だけを通す包み（`cloud.GuardedClient`）で
-  `get_cost_and_usage`・`get_cost_forecast` の 2 つだけを通す。窓口は `us-east-1`。鍵は研究の
-  実行基盤の利用者のプロファイル（`compute.yaml` の `aws.profile`。D43-1 (a)【決定】）。
+  `get_cost_and_usage`・`get_cost_forecast` の 2 つだけを通す。窓口は `us-east-1`。鍵は
+  Voyager Research Engine の利用者のプロファイル（`compute.yaml` の `aws.profile`。D43-1 (a)
+  【決定】）。
 - **記録**（仮置き 35）: `runs/viewer/aws_bill.json`（git 管理外）。項目は D43 §7.3.1 のとおり。
   遷移は表 2-3（D43 §7.3.4）。読めない・壊れた記録は無いものとして扱い、次の回に書き直す。
 - **画面の形**（`bill_view`。D43 §7.1 の表と優先の順、仮置き 34）: 実際の請求と月末の請求見込みの
   2 つの箱の数・小さな文・色。
 
-読むのはアカウントの費用の合計のドルだけ（成績でも市場の値でもない。D43 §10）。試験は偽物の口
+読むのはアカウントの費用の合計のドルだけ（成績でも市場の値でもない。D43 §10）。テストは偽物の口
 だけで行う（AWS を呼ばない）。
 """
 
@@ -217,7 +218,7 @@ class BillFailure(Exception):
 
 
 class CostSource(Protocol):
-    """請求の口（実物は `CostExplorer`。試験は偽物）。失敗は `BillFailure`。"""
+    """請求の口（実物は `CostExplorer`。テストは偽物）。失敗は `BillFailure`。"""
 
     def actual(self, start: date, end: date) -> float:
         """`start`〜`end`（`end` は含まない）の実際の額（ドル）。"""
@@ -346,7 +347,8 @@ def client_config() -> Any:
 
 @dataclass
 class CostExplorer:
-    """Cost Explorer の実物（boto3。名乗りは研究の実行基盤の利用者のプロファイル。D43-1 (a)）。
+    """Cost Explorer の実物（boto3。名乗りは Voyager Research Engine の利用者のプロファイル。
+    D43-1 (a)）。
 
     client は最初に呼ぶときに 1 回だけ作る（作るだけでは AWS を呼ばない）。許した 2 つの操作の
     ほかは呼ぶ前に断る（`GuardedClient`）。

@@ -1,6 +1,6 @@
-"""確認の効果の記録の道具（`scripts/confirmation_log.py`）の試験（D66 第6節、方針 §6.2・§6.6）。
+"""確認の効果の記録のツール（`scripts/confirmation_log.py`）のテスト（D66 第6節、方針 §6.2・§6.6）。
 
-本物の記録（`~/odyssey_decision_pages/`）は開かない。どの試験も `tmp_path` の下だけを使う。
+本物の記録（`~/odyssey_decision_pages/`）は開かない。どのテストも `tmp_path` の下だけを使う。
 """
 
 from __future__ import annotations
@@ -34,7 +34,7 @@ def _names(items: int, start: int = 1) -> list[str]:
 
 
 class Log:
-    """一時の場所の記録のファイルに、道具の起動の口から書く。"""
+    """一時の場所の記録のファイルに、ツールの起動の口から書く。"""
 
     def __init__(self, path: Path) -> None:
         self.path = path
@@ -173,8 +173,8 @@ def test_ask_warns_over_the_limit(log: Log, capsys: pytest.CaptureFixture[str]) 
         (["rework", "--topic", TOPIC, "--items", 1, "--minutes", -5], "minutes は 0〜"),
         (["unneeded", "--topic", TOPIC, "--items", 3], "（2 件）より多い"),
         (["defect", "--topic", TOPIC, "--pr", 0], "PR の番号"),
-        (["defect", "--topic", "問いの文を書く"], "置き場のフォルダの名前"),
-        (["defect", "--topic", "a b"], "置き場のフォルダの名前"),
+        (["defect", "--topic", "問いの文を書く"], "保存先のフォルダの名前"),
+        (["defect", "--topic", "a b"], "保存先のフォルダの名前"),
     ],
 )
 def test_refused_records_are_not_written(
@@ -216,7 +216,7 @@ def test_one_place_belongs_to_one_pr(log: Log) -> None:
 def test_place_must_exist(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     log = Log(tmp_path / "typo" / "log.jsonl")
     assert log.ask("2026-12-28 10:00") == 1
-    assert "置き場" in capsys.readouterr().out
+    assert "保存先" in capsys.readouterr().out
     assert not (tmp_path / "typo").exists()
 
 

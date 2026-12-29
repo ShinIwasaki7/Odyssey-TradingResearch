@@ -525,7 +525,7 @@ def test_render_running_page(tmp_path: Path) -> None:
         issue_base="https://github.com/owner/repo/issues/",
     )
     assert '<meta http-equiv="refresh" content="300">' in page
-    assert "研究の実行基盤は動いています" in page and "state alarm" not in page
+    assert "Voyager Research Engine は動いています" in page and "state alarm" not in page
     assert "<a class='tab' href='index.html'>戦略と結果</a>" in page
     assert "カードの一覧" not in page
     assert "class='line mac'" in page and "実行中" in page
@@ -537,12 +537,12 @@ def test_render_alarms(tmp_path: Path) -> None:
     _write_state(tmp_path, [], step_at=NOW - timedelta(minutes=20))
     snapshot, _ = collect(Paths(tmp_path), NOW, None)
     page = render(snapshot, results_href=None, issue_base=None)
-    assert "state alarm" in page and "研究の実行基盤が 15 分動いていません" in page
+    assert "state alarm" in page and "Voyager Research Engine が 15 分動いていません" in page
 
     _write_state(tmp_path, [], reasons=[OpenReason(reason="SOME_STOP")])
     snapshot, _ = collect(Paths(tmp_path), NOW, None)
     page = render(snapshot, results_href=None, issue_base=None)
-    assert "研究の実行基盤は全体の停止中です" in page and "SOME_STOP" in page
+    assert "Voyager Research Engine は全体の停止中です" in page and "SOME_STOP" in page
 
 
 def test_render_escapes_values(tmp_path: Path) -> None:
@@ -935,8 +935,8 @@ def test_store_failure_does_not_rebuild_the_local_screen(tmp_path: Path) -> None
     tick(tmp_path, now=NOW, git=_git(), rebuild=rebuild)
     assert (rebuild.count("local"), rebuild.count("store")) == (2, 2)
     assert paths.fingerprint_local.is_file() and not paths.fingerprint_store.exists()
-    assert "戦略と結果（研究の置き場の写し）の作り直しに失敗した" in paths.page.read_text()
-    assert "研究の画面（研究の置き場）の作り直しに失敗した" in paths.log.read_text()
+    assert "戦略と結果（研究の保存先の写し）の作り直しに失敗した" in paths.page.read_text()
+    assert "研究の画面（研究の保存先）の作り直しに失敗した" in paths.log.read_text()
     assert not (paths.store_viewer / "index.html").exists()
 
     tick(tmp_path, now=NOW + timedelta(minutes=5), git=_git(), rebuild=rebuild)
@@ -965,7 +965,7 @@ def test_unreadable_fetch_time_skips_only_the_store_screen(tmp_path: Path) -> No
     rebuild = _SidedRebuild()
     tick(tmp_path, now=NOW, git=_git(), rebuild=rebuild)
     assert (rebuild.count("local"), rebuild.count("store")) == (2, 0)
-    note = "戦略と結果（研究の置き場の写し）を作り直せない（入力を読めない）"
+    note = "戦略と結果（研究の保存先の写し）を作り直せない（入力を読めない）"
     assert note in paths.page.read_text()
     assert paths.fingerprint_local.is_file() and not paths.fingerprint_store.exists()
 
@@ -980,4 +980,4 @@ def test_without_store_settings_nothing_of_the_store_is_touched(tmp_path: Path) 
     assert not paths.fingerprint_store.exists() and not paths.store_out.exists()
     page = paths.page.read_text()
     # 写しの画面が無いときは、手元の画面が 1 つの研究の画面（今と同じ）。
-    assert "<a class='tab' href='index.html'>戦略と結果</a>" in page and "研究の置き場" not in page
+    assert "<a class='tab' href='index.html'>戦略と結果</a>" in page and "研究の保存先" not in page

@@ -20,10 +20,13 @@ from typing import Any
 import pytest
 
 from odyssey_fx.app.config.loader import load_yaml_mapping
+from odyssey_fx.app.config.strategy_file import load_strategy_file
 from odyssey_fx.strategy.catalog.initial import INITIAL_CATALOG
 from odyssey_fx.strategy.declarations.datatypes import CONDITION_STATE_V1
+from odyssey_fx.strategy.declarations.digest import strategy_digest
 from tests.fixtures.hypothesis_cards import REPO_ROOT, card_bytes, card_data, with_rationale
 from tests.fixtures.runner_ci import ledgers, make_input
+from tests.fixtures.synthetic.market import TIMEFRAME_DEFS
 from tools.cards import readback
 from tools.ops.hypothesis_cards import card as card_module
 from tools.ops.hypothesis_cards import cli, screening
@@ -51,6 +54,8 @@ from tools.ops.hypothesis_cards.stages import (
     StageResult,
     draft_stages,
     parse_stage_file,
+    registered_problem,
+    stage_digests_path,
     stage_file_path,
 )
 from tools.ops.research_runner.ideas import ai_kind_cards
@@ -819,7 +824,7 @@ def test_a_queued_card_may_not_become_version_4_and_other_edits_are_judged_as_be
         assert failed(data, data | {"prediction": "横ばいで取引が減る"}) == {}
         rewritten = failed(data, _pullback(mouth="human"))
         assert set(rewritten) == {5}
-        assert any("待ち行列に置けない" in message for message in rewritten[5])
+        assert any("仮説カードキューに置けない" in message for message in rewritten[5])
 
 
 #: この PR の前の道具（main db91fe59）が、同じ入力から書いた注記の全文。
@@ -1021,6 +1026,143 @@ def test_check_stages_shows_the_result(
     assert cli.main(["--repo", str(tmp_path), "check-stages", STAGE_PATH]) == 1
     target.write_bytes(_stage_file(raw + b"\n"))
     assert cli.main(["--repo", str(tmp_path), "check-stages", STAGE_PATH]) == 2
+
+
+# --- 段の要約値の記録と、段の戦略の書き出し（D45 §20.2） ----------------------------------------
+
+
+DIGESTS_PATH = stage_digests_path(FROZEN_ID)
+
+
+def _frozen_tree(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """固定済みのカード（人工）と段の一覧だけを置いたリポジトリのルートディレクトリ。"""
+    raw = _frozen_card()
+    root = tmp_path / "repo"
+    for path, body in {
+        **_configs(),
+        f"research/hypotheses/done/{FROZEN_ID}.yaml": raw,
+        STAGE_PATH: _stage_file(raw),
+    }.items():
+        target = root / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(body)
+    monkeypatch.chdir(tmp_path)
+    return root
+
+
+def _write_stage(root: Path, card: str, number: int, out: str = "stage.yaml") -> int:
+    return cli.main(
+        ["--repo", str(root), "write-stage", card, "--stage", str(number), "--out", out]
+    )
+
+
+def test_the_digests_of_the_frozen_card_are_recorded_once(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    root = _frozen_tree(tmp_path, monkeypatch)
+    assert cli.main(["--repo", str(root), "record-stages", FROZEN_ID]) == 0
+    assert capsys.readouterr().out.count("作れる（要約値 ") == 3
+    body = (root / DIGESTS_PATH).read_bytes()
+    written = load_yaml_mapping(Path("d.yaml"), text=body.decode("utf-8"))
+    raw, listed = _frozen_card(), (root / STAGE_PATH).read_bytes()
+    assert written["card_sha256"] == hashlib.sha256(raw).hexdigest()
+    assert written["stages_sha256"] == hashlib.sha256(listed).hexdigest()
+    # ほかのカードの事前登録の注記の項目 `stages` と同じ形。
+    results = screening.frozen_card_stages(VIEW, raw, parse_stage_file(listed))
+    assert written["stages"] == stages_module.stages_record(results)
+    # 名前と理由の文は写さない。
+    assert TREND["name"] not in body.decode("utf-8")
+    assert cli.main(["--repo", str(root), "record-stages", FROZEN_ID]) == 2
+    assert (root / DIGESTS_PATH).read_bytes() == body
+
+
+def test_a_stage_is_written_only_when_it_matches_the_record(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    root = _frozen_tree(tmp_path, monkeypatch)
+    out = tmp_path / "stage.yaml"
+    assert _write_stage(root, FROZEN_ID, 1) == 2  # 記録がまだ無い
+    assert cli.main(["--repo", str(root), "record-stages", FROZEN_ID]) == 0
+    assert _write_stage(root, FROZEN_ID, 3) == 2  # 段は 0 から 2
+    assert not out.exists()
+
+    assert _write_stage(root, FROZEN_ID, 1) == 0
+    definition = load_strategy_file(out, INITIAL_CATALOG, TIMEFRAME_DEFS)
+    recorded = load_yaml_mapping(root / DIGESTS_PATH)["stages"]["items"][1]
+    assert strategy_digest(definition).hex == recorded["digest"]
+    body = out.read_bytes()
+    assert _write_stage(root, FROZEN_ID, 1) == 2  # 上書きしない
+    assert out.read_bytes() == body
+
+    edited = (root / DIGESTS_PATH).read_text(encoding="utf-8")
+    (root / DIGESTS_PATH).write_text(edited.replace(recorded["digest"], "0" * 64), encoding="utf-8")
+    capsys.readouterr()
+    assert _write_stage(root, FROZEN_ID, 1, "other.yaml") == 1
+    assert "事前登録と違う（digest）" in capsys.readouterr().out
+    assert _write_stage(root, FROZEN_ID, 2, "other.yaml") == 0  # 違う段だけが落ちる
+
+
+def test_a_card_with_its_own_stages_is_matched_with_its_note(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    given = _prereg_pr(tmp_path, _pullback([BREAKOUT_ONLY, _stage("外し忘れ", *_remove("h1_atr"))]))
+    root = tmp_path / "repo"
+    for path in given.head.list("configs/") + given.head.list("research/"):
+        body = given.head.read(path)
+        assert body is not None
+        target = root / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(body)
+    monkeypatch.chdir(tmp_path)
+    # 事前登録の後の木（同じ識別子の実験が既にある）でも作り直せる。
+    assert _write_stage(root, CARD_ID, 0) == 0
+    capsys.readouterr()
+    assert _write_stage(root, CARD_ID, 1, "other.yaml") == 1
+    assert STAGE_REASON_WORDS[STAGE_NOT_ENTRY_ONLY] in capsys.readouterr().out
+    assert not (tmp_path / "other.yaml").exists()
+
+
+def test_a_record_without_the_stage_or_with_another_kind_does_not_match() -> None:
+    (stage,) = _results(_pullback([WAVE]))
+    record = stages_module.stages_record([stage])
+    assert registered_problem(stage, record) is None
+    # 注意の印は比べない（段の戦略は変わらない）。
+    marked = copy.deepcopy(record)
+    marked["items"][0]["stale_sources"] = ["h1_wave"]
+    assert registered_problem(stage, marked) is None
+    for broken in (None, {}, record | {"digest_kind": "x"}, record | {"items": []}):
+        assert registered_problem(stage, broken) is not None
+    twice = record | {"items": record["items"] * 2}
+    assert registered_problem(stage, twice) is not None
+
+
+def test_the_ci_guards_the_digests_of_the_frozen_card(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    root = _frozen_tree(tmp_path, monkeypatch)
+    assert cli.main(["--repo", str(root), "record-stages", FROZEN_ID]) == 0
+    body = (root / DIGESTS_PATH).read_bytes()
+    raw = _frozen_card()
+    card = {f"research/hypotheses/done/{FROZEN_ID}.yaml": raw}
+    base = dict(ledgers(tmp_path)) | _configs() | card
+    listed = base | {STAGE_PATH: _stage_file(raw)}
+    placed = listed | {DIGESTS_PATH: body}
+
+    def failed(start: dict[str, bytes], head: dict[str, bytes]) -> set[int]:
+        return set(_failed(make_input(start, head, branch="feat/stages")))
+
+    # 段の一覧と同じ PR でも、後の PR でも足せる。
+    assert failed(base, placed) == set()
+    assert failed(listed, placed) == set()
+    digest = load_yaml_mapping(Path("d.yaml"), text=body.decode("utf-8"))["stages"]["items"][0]
+    wrong = body.replace(digest["digest"].encode(), b"0" * 64)
+    assert failed(listed, listed | {DIGESTS_PATH: wrong}) == {4}
+    assert failed(base, base | {DIGESTS_PATH: body}) == {4, 5}  # 段の一覧が無い
+    other = base | {STAGE_PATH: _stage_file(raw, stages=[WAVE])}
+    assert failed(other, other | {DIGESTS_PATH: body}) == {4, 5}
+    # main に入った後は、変えても消しても落とす。
+    assert 3 in failed(placed, listed | {DIGESTS_PATH: wrong})
+    assert failed(placed, listed) == {3}
 
 
 def _configs() -> dict[str, bytes]:

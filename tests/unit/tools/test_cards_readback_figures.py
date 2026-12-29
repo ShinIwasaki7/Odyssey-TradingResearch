@@ -42,7 +42,7 @@ MAKING = "<p class='figure-reason'>図を作っている</p>"
 #: 諦めた記録の結果の識別子ごとの画面の言葉（D43 §9 の決定 16・17）。
 GAVE_UP_WORDS = {
     RESULT_CHECK_FAILED: "台本が機械の検査に落ちた",
-    RESULT_LOST: "AI の図の書き手が結果を残さずに消えた（研究の実行基盤の再起動など）",
+    RESULT_LOST: "AI の図の書き手が結果を残さずに消えた（Voyager Research Engine の再起動など）",
     RESULT_BOUNDARY: "AI の図の書き手の後に、読むだけのはずの材料の写しが変わっていた",
 }
 
@@ -52,7 +52,7 @@ def _gave_up(result: str) -> str:
     reason = GAVE_UP_WORDS.get(result, "不明")
     return (
         f"<p class='figure-reason'>図を作るのを諦めた（理由: {reason}）。作り直すには、"
-        "主の作業木で次のコマンドを打つ: uv run python -m tools.ops.research_runner "
+        "メインの worktree で次のコマンドを実行する: uv run python -m tools.ops.research_runner "
         f"figures-reset {CARD_ID}</p>"
     )
 
@@ -92,7 +92,7 @@ def test_a_stored_script_that_passes_is_drawn_before_the_first_chapter() -> None
     assert "<div class='rule-figs'>" in section
     assert section.count("<svg ") == 2  # 入る合図と出口（市場の状態は無い）
     assert "この戦略には市場の状態の条件が無い" in section
-    assert "AI の作業役（図の書き手）が書いた台本" in section
+    assert "AI のエージェント（図の書き手）が書いた台本" in section
     assert "figure-reason" not in section
     # 最初の章（ひとことで）の前、見出しの後。
     assert page.index("</header>") < page.index("<section id='figures'>")

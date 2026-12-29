@@ -395,7 +395,7 @@ def test_no_output_names_a_card(
     for word in (CARD.card_id, EXPERIMENT, "h-20261201-x"):
         assert word not in shown
     if step in ("ok", "fail"):
-        assert "1 / 1 枚目: 走らせる" in bench.said
+        assert "1 / 1 枚目: 実行する" in bench.said
 
 
 def test_another_period_is_not_run(bench: Bench, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -404,7 +404,9 @@ def test_another_period_is_not_run(bench: Bench, monkeypatch: pytest.MonkeyPatch
     other = Interval(UtcTime.parse("2018-01-01T00:00:00Z"), UtcTime.parse("2019-01-01T00:00:00Z"))
     monkeypatch.setattr(cards, "screening_period", lambda _folds: other)
     assert bench.run() == 0
-    assert bench.calls == [] and any("前さばきの期間が違う" in text for text in bench.said)
+    assert bench.calls == [] and any(
+        "事前スクリーニングの期間が違う" in text for text in bench.said
+    )
 
 
 def test_no_finished_cards_is_not_an_error(
@@ -441,7 +443,7 @@ def test_it_waits_while_the_runner_computes(bench: Bench, card: CardState) -> No
     bench.on_nap = lambda: (bench.state([]), None)[1]
     assert bench.run() == 0
     assert bench.naps == 1 and bench.calls == ["ok"]
-    assert "待つ: 実行器が Mac で計算している" in bench.said
+    assert "待つ: Voyager Research Engine が Mac で計算している" in bench.said
 
 
 def test_it_waits_for_memory_and_disk(bench: Bench) -> None:
@@ -472,7 +474,7 @@ def test_an_unreadable_runner_state_stops_with_one_line(
     assert bench.run() == 1
     assert bench.calls == []
     error = capsys.readouterr().err
-    assert error.startswith("止めた: 実行器の状態") and error.count("\n") == 1
+    assert error.startswith("止めた: Voyager Research Engine の状態") and error.count("\n") == 1
 
 
 @pytest.mark.parametrize("body", [None, b"{", b"[]", b'{"card_id": "h-20261201-x"}'])
@@ -656,7 +658,7 @@ def test_a_malformed_result_without_values_is_a_failure(
     (bench.fake / "result.json").write_text(json.dumps(data), encoding="utf-8")
     assert bench.run() == 0
     code, text = bench.table(capsys)
-    assert code == 0 and "- 当てられない: 前さばきが 2 回失敗した 1 枚" in text
+    assert code == 0 and "- 当てられない: 事前スクリーニングが 2 回失敗した 1 枚" in text
     assert _cells(text, "合計", "値を出せない") == ["0"] * 6
 
 

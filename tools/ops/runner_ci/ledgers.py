@@ -1,7 +1,8 @@
 """検査 1: 3 つの台帳の読込の検査と、台帳と封印の記録が追記だけであること（D25 §6.3 の 1）。
 
 - 試行台帳 `research/trial_ledger.jsonl`: 読込の検査 L0〜L10（D09 §10.12.2）。成果物を読む L11 は
-  CI で読めない `runs/` を読むので当てない（実行器がコミットの前に当てる。D25 の仮置き 20）。
+  CI で読めない `runs/` を読むので当てない（Voyager Research Engine がコミットの前に当てる。D25 の
+  仮置き 20）。
 - 審査台帳 `research/adoption_reviews.jsonl`: 同じ形の読込の検査（D16 §10.2）。
 - 最終検証の台帳 `research/final_validations.jsonl`: 行の形・正規化・鎖（D09 §9.10.5）。
 
@@ -9,7 +10,7 @@
 末尾の書きかけ（改行で終わらない断片）は、読込では失敗にしないが、版管理に入れると次の追記が
 切り詰めて「追記だけ」が崩れるので、CI では落とす（本 PR の仮置き）。
 
-追記だけの確かめ（基点の中身が、先頭の中身の始まりとバイト単位で同じ）は、封印したデータの記録にも
+追記だけの検査（基点の中身が、先頭の中身の始まりとバイト単位で同じ）は、封印したデータの記録にも
 当てる（D25 §6.3 の【2026-12-27 注記】）。
 
 - 消費の記録 `data/snapshots/*/access_log.jsonl`（ADR-0014）: 封印を解いて使った記録。
@@ -69,14 +70,14 @@ def _final(data: bytes) -> str | None:
     return None
 
 
-#: （人が読む名前, リポジトリの根からのパス, 読込の検査）。
+#: （人が読む名前, リポジトリのルートディレクトリからのパス, 読込の検査）。
 LEDGERS: Final[tuple[tuple[str, str, Callable[[bytes], str | None]], ...]] = (
     ("試行台帳", "research/trial_ledger.jsonl", _trial),
     ("審査台帳", "research/adoption_reviews.jsonl", _review),
     ("最終検証の台帳", "research/final_validations.jsonl", _final),
 )
 
-#: 消費の記録の置き場（snapshot ごとに 1 つ）と、パスの形。
+#: 消費の記録の保存先（snapshot ごとに 1 つ）と、パスの形。
 _SNAPSHOTS: Final = "data/snapshots/"
 _CONSUMPTION_LOG: Final = re.compile(rf"{_SNAPSHOTS}[^/]+/{re.escape(ACCESS_LOG_FILE)}")
 
@@ -134,7 +135,7 @@ def check_ledgers(given: CheckInput) -> CheckResult:
         if defect is not None:
             problems.append(f"{label} {path}: 読込の検査に当たった {defect}")
         if given.base is None:
-            notes.append(f"{label}: 基点が無い push なので、追記だけの確かめは当てない")
+            notes.append(f"{label}: 基点が無い push なので、追記だけの検査は当てない")
             continue
         before = given.base.read(path)
         if before is None:
@@ -150,9 +151,10 @@ def check_ledgers(given: CheckInput) -> CheckResult:
                 f"（行 {_first_difference_line(before, data)} から違う。追記だけでない）"
             )
     if given.base is None:
-        notes.append("封印の記録: 基点が無い push なので、追記だけの確かめは当てない")
+        notes.append("封印の記録: 基点が無い push なので、追記だけの検査は当てない")
     problems += _sealed_log_problems(given.base, given.head)
     notes.append(
-        "試行台帳の成果物からの逆照合 L11 は CI では当てない（実行器がコミットの前に当てる）"
+        "試行台帳の成果物からの逆照合 L11 は CI では当てない（Voyager Research Engine が"
+        "コミットの前に当てる）"
     )
     return result(1, NAME, problems, notes)

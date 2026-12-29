@@ -6,9 +6,9 @@ GitHub Actions では出来事のファイルから読む::
         --event-name "$GITHUB_EVENT_NAME" --event-path "$GITHUB_EVENT_PATH"
 
 - `pull_request`: 先頭は取り出した merge のコミット（`HEAD`）、基点はその最初の親（最新の基点の
-  枝。`pull_request_base`）。merge のコミットでなければ `pull_request.base.sha` と先頭の合流の基点。
-  枝・題・本文・自動 merge の指定は出来事のファイルから読む。検査 1〜9 を当てる。
-- `push`（main）: 基点は `before`（新しい枝で基点が無ければ追記だけの確かめは当てない）、先頭は
+  ブランチ。`pull_request_base`）。merge のコミットでなければ `pull_request.base.sha` と先頭の合流の
+  基点。ブランチ・題・本文・自動 merge の指定は出来事のファイルから読む。検査 1〜9 を当てる。
+- `push`（main）: 基点は `before`（新しいブランチで基点が無ければ追記だけの検査は当てない）、先頭は
   `HEAD`。検査 1 だけを当てる（2〜9 は PR の検査）。
 
 手元では `--base <コミット> --head <コミット>`（と、PR として確かめるなら `--branch`・`--title`・
@@ -53,7 +53,7 @@ from tools.ops.runner_ci.switching import check_switching
 
 _NO_COMMIT: Final = "0" * 40
 _PR_ONLY: Final = (
-    (2, "枝の名前と種類"),
+    (2, "ブランチの名前と種類"),
     (3, "許されたパスだけ"),
     (4, "作り直しの一致"),
     (5, "記録の書式"),
@@ -114,12 +114,12 @@ def _field(payload: Mapping[str, Any], *keys: str) -> Any:
 
 
 def pull_request_base(repo: Path, event_base_sha: str, head: str) -> str:
-    """PR の基点（PR の変更を数える起点。ワークフローが検査の道具を取り出すコミットと同じ）。
+    """PR の基点（PR の変更を数える起点。ワークフローが検査のツールを取り出すコミットと同じ）。
 
     先頭が GitHub の merge のコミットなら、その最初の親（merge のコミットを作った時点の基点の
-    枝の先頭）。出来事の `base.sha` は PR を作った時点のまま進まないことがあり、それとの合流の
-    基点を使うと、PR の後に基点の枝に入った変更まで PR の変更に数えてしまう。merge のコミットで
-    なければ（手元の確かめ）、従来どおり `base.sha` と先頭の合流の基点。
+    ブランチの先頭）。出来事の `base.sha` は PR を作った時点のまま進まないことがあり、それとの合流の
+    基点を使うと、PR の後に基点のブランチに入った変更まで PR の変更に数えてしまう。merge の
+    コミットでなければ（手元の検査）、従来どおり `base.sha` と先頭の合流の基点。
     """
     first_parent = merge_first_parent(repo, head)
     if first_parent is not None:
@@ -174,12 +174,12 @@ def _parser() -> argparse.ArgumentParser:
         prog="python -m tools.ops.runner_ci",
         description="台帳と定型 PR の CI の段（D25 §6.3 の検査）",
     )
-    parser.add_argument("--repo", default=".", help="リポジトリの根")
+    parser.add_argument("--repo", default=".", help="リポジトリのルートディレクトリ")
     parser.add_argument("--event-name", help="GITHUB_EVENT_NAME（pull_request / push）")
     parser.add_argument("--event-path", help="GITHUB_EVENT_PATH（出来事の JSON）")
     parser.add_argument("--base", help="基点のコミット（手元で確かめるとき）")
     parser.add_argument("--head", default="HEAD", help="先頭のコミット（既定 HEAD）")
-    parser.add_argument("--branch", help="PR として確かめるときの枝の名前")
+    parser.add_argument("--branch", help="PR として確かめるときのブランチの名前")
     parser.add_argument("--title", help="PR の題")
     parser.add_argument("--body-file", help="PR の本文のファイル")
     parser.add_argument("--auto-merge", action="store_true", help="自動 merge が指定されている")

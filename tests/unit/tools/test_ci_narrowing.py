@@ -41,7 +41,7 @@ TOOL = f"{TOOLS}/a.py"
         (None, "docs/x", "変更の一覧"),
         ((), "docs/x", "変更の一覧"),
         (None, "runner/exec", "変更の一覧"),
-        (("docs/a.md",), "", "枝の名前"),
+        (("docs/a.md",), "", "ブランチの名前"),
         # 5 行目: 定型 PR ではなく、research/ を含む
         (("research/a",), "candidate-fix/x", "定型 PR ではない"),
         (("docs/a.md", "research/a"), "docs/x", "定型 PR ではない"),
@@ -81,9 +81,9 @@ TOOL = f"{TOOLS}/a.py"
         *(
             (("docs/a.md", TOOL, path), "feat/x", reason)
             for path, reason in (
-                (f"{TOOLS}/ops/research_runner/a.py", "実行器の道具"),
-                (f"{TOOLS}/ops/a.py", "実行器の道具"),
-                (f"{TOOLS}/ops/a.json", "実行器の道具"),
+                (f"{TOOLS}/ops/research_runner/a.py", "Voyager Research Engine のツール"),
+                (f"{TOOLS}/ops/a.py", "Voyager Research Engine のツール"),
+                (f"{TOOLS}/ops/a.json", "Voyager Research Engine のツール"),
                 (f"{TOOLS}/ci/a.py", "絞る仕組み"),
                 (f"{TOOLS}/a.sh", "Python でない"),
                 (f"{TOOLS}/docs/a.md", "Python でない"),
@@ -362,7 +362,11 @@ def test_a_tools_only_change_runs_the_tests_that_reach_it(
 @pytest.mark.parametrize(
     ("name", "text", "reason"),
     [
-        (f"{TOOLS}/used.py", "x = 1\n", "実行器の本体が import する道具を変えた"),
+        (
+            f"{TOOLS}/used.py",
+            "x = 1\n",
+            "Voyager Research Engine の本体が import するツールを変えた",
+        ),
         (f"{TOOLS}/lonely.py", "x = 1\n", "どのテストも届かないファイルを変えた"),
         ("tests/helper.py", "x = 1\n", "どのテストも届かないファイルを変えた: tests/helper.py"),
         (f"{TOOLS}/a.py", "def broken(:\n", "届くテストを求められない: SyntaxError"),

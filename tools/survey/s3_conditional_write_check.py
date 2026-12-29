@@ -1,6 +1,6 @@
-"""S3 の条件つきの書き込みを、版の保持のある台帳の置き場で人工の物で確かめる（D37 の仮置き 39）。
+"""S3 の条件つきの書き込みを、版の保持のある台帳の保存先で人工の物で確かめる（D37 の仮置き 39）。
 
-試行台帳の S3 の置き場（`odyssey_fx.evaluation.adapters.s3_trial_ledger`。D37 §5.4）は、次の 3 つを
+試行台帳の S3 の保存先（`odyssey_fx.evaluation.adapters.s3_trial_ledger`。D37 §5.4）は、次の 3 つを
 土台にしている。どれも【一般知識】で、実装 PR 4 の最初に本物の S3 で確かめる（D37 §10 の 7）。
 
 1. 条件つきの書き込み: `If-Match`（ETag が同じなら書く。違えば 412）と `If-None-Match: *`
@@ -9,18 +9,18 @@
 3. 版の保持のあるバケットでも 1 が使えること: 古い ETag での `If-Match` は、古い版が残っていても
    412 で断られる。上書きの前の中身は古い版として残る。
 
-**この道具は人間の go の後に、人間の管理者が走らせる**（AWS の費用は数セント。D37 §10 の 7）。
+**このツールは人間の go の後に、人間の管理者が実行する**（AWS の費用は数セント。D37 §10 の 7）。
 `--execute` を付けなければ、計画を表示するだけで AWS を呼ばない。台帳の物
 （`trial_ledger.jsonl`）には触れない: 書くのは `--prefix` の下の、実行ごとに乱数で名前を付けた
 人工の物 1 つだけ（中身は価格でも成績でもない固定の文字列）。後片付け（`--cleanup`）は、この実行
-で作った物の版だけを版の識別子を指定して消す（台帳の置き場では消すのは管理者だけ。D37 §4.4）。
+で作った物の版だけを版の識別子を指定して消す（台帳の保存先では消すのは管理者だけ。D37 §4.4）。
 
 手順（人間。実装 PR 1 の型板の配備の後）:
 
 1. 計画を見る: `uv run python -m tools.survey.s3_conditional_write_check
-   --bucket <台帳の置き場> --profile <管理者のプロファイル>`
-2. 走らせる: 同じ引数に `--execute --cleanup --report <控えのパス>` を足す。
-3. 結果の JSON の `passed` が `true` なら仮置き 39 は確かめ済み。`false` なら台帳の切り替え
+   --bucket <台帳の保存先> --profile <管理者のプロファイル>`
+2. 実行する: 同じ引数に `--execute --cleanup --report <記録のパス>` を足す。
+3. 結果の JSON の `passed` が `true` なら仮置き 39 は検証済み。`false` なら台帳の切り替え
    （D37 §5.4.5）に進まず、結果を設計役に渡す（D37 §15「条件つきの書き込みが思った通りに
    動かない」）。
 
@@ -55,7 +55,7 @@ SECOND_BODY = FIRST_BODY + b'{"check":"conditional-write","step":2}\n'
 
 @dataclass
 class Step:
-    """確かめの 1 手順の結果。"""
+    """検証の 1 手順の結果。"""
 
     name: str
     expected: str
@@ -65,7 +65,7 @@ class Step:
 
 @dataclass
 class Report:
-    """確かめの結果（D37 の仮置き 39）。"""
+    """検証の結果（D37 の仮置き 39）。"""
 
     bucket: str
     key: str
@@ -193,7 +193,7 @@ def _cleanup(client: Any, bucket: str, key: str) -> list[str]:
 
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--bucket", required=True, help="台帳の置き場のバケットの名前")
+    parser.add_argument("--bucket", required=True, help="台帳の保存先のバケットの名前")
     parser.add_argument("--profile", required=True, help="人間の管理者のプロファイルの名前")
     parser.add_argument("--prefix", default=DEFAULT_PREFIX, help="人工の物を置く接頭辞")
     parser.add_argument("--execute", action="store_true", help="本物の S3 を呼ぶ（人間の go の後）")

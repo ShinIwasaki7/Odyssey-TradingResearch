@@ -189,9 +189,9 @@ def test_all_pairs_pass_and_the_output_carries_what_the_approval_pr_records(
     assert code == 0
     clue = st.built_from(REPO)
     lines = out.splitlines()
-    assert lines[0] == f"道具のコミット: {clue['git_commit']}"
+    assert lines[0] == f"ツールのコミット: {clue['git_commit']}"
     assert lines[1].startswith("未コミットの直し: ")
-    assert lines[2] == f"snapshot の置き場: {snapshots.resolve()}"
+    assert lines[2] == f"snapshot の保存先: {snapshots.resolve()}"
     assert lines[3:11] == [f"{p}: 合格（snapshot {st.MT5_SNAPSHOTS[p]}）" for p in st.PAIRS]
     assert lines[11:] == [
         "照らしたファイル: 8 個のうち 8 個",

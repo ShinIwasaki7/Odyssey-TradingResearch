@@ -127,13 +127,14 @@ def test_p4_the_compute_box_matches_the_records(demo: Path) -> None:
     """
     box = _box((demo / "progress.html").read_text(encoding="utf-8"))
     assert "<h2>今月（12 月）の AWS の費用</h2>" in box
-    assert "<div class='k'>実行基盤の計算（いま）</div>" in box
+    assert "<div class='k'>Voyager Research Engine の計算（いま）</div>" in box
     assert "<div class='v'>$8.10 <span class='cap'>/ 上限 $50</span></div>" in box
     assert "aria-label='上限の 16%'><span style='width: 16%'></span>" in box
     assert "<div class='s'>稼働時間 × 単価。5 分ごとに更新</div>" in box
-    assert "使った分 $4.30・走っている仕事の残り $1.80・置き場 $2.00" in box
+    assert "使った分 $4.30・実行中の仕事の残り $1.80・保存先 $2.00" in box
     # 実際の請求の 2 つの箱（実装 PR 4）は、この箱の前に並ぶ（試験は test_d43_bill.py）。
-    assert box.index("実際の請求") < box.index("月末の請求見込み") < box.index("実行基盤の計算")
+    engine = box.index("Voyager Research Engine の計算")
+    assert box.index("実際の請求") < box.index("月末の請求見込み") < engine
 
 
 def test_p4_box_is_the_same_count_as_the_monthly_budget_check(tmp_path: Path) -> None:
@@ -213,7 +214,7 @@ def test_month_is_utc_and_previous_month_is_left_out(tmp_path: Path) -> None:
     assert snapshot.costs is not None and snapshot.costs.month == "2026-11"
     box = _box(render(snapshot, results_href=None, issue_base=None))
     assert "<h2>今月（11 月）の AWS の費用</h2>" in box
-    assert "使った分 $3.00・走っている仕事の残り $0.00・置き場 $2.00" in box
+    assert "使った分 $3.00・実行中の仕事の残り $0.00・保存先 $2.00" in box
     # カードの計算費用は月をまたいで足す（3.00 ＋ 先々月の 1.00）。
     by_card = dict(snapshot.costs.by_card or {})
     assert by_card.keys() == {"a-20261101-x-y"}
@@ -236,7 +237,7 @@ def test_card_costs_leave_out_the_reservation(tmp_path: Path) -> None:
     )  # fmt: skip
     page = _page(tmp_path)
     assert "<span class='cost'>計算費用 $0.50（見込み）</span>" in page
-    assert "走っている仕事の残り $5.00" in _box(page)
+    assert "実行中の仕事の残り $5.00" in _box(page)
 
 
 def test_aws_card_without_records_shows_zero_dollars(tmp_path: Path) -> None:

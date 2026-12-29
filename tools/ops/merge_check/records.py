@@ -101,7 +101,7 @@ class Reservation:
 
 @dataclass(frozen=True, slots=True)
 class Cancellation:
-    """予約が無効になったこと（人間の取り消しと、道具が読めない無効の理由）。"""
+    """予約が無効になったこと（人間の取り消しと、ツールが読めない無効の理由）。"""
 
     at: datetime
     reason: CancelReason
@@ -353,7 +353,7 @@ def _entry(comment: Comment) -> Entry | None:
         record = _record(data)
     except FormatError as exc:
         return entry(None, str(exc))
-    return entry(record) if render(record) == body else entry(None, "道具の書いた文と違う")
+    return entry(record) if render(record) == body else entry(None, "ツールの書いた文と違う")
 
 
 def read_entries(comments: Iterable[Comment], author: str) -> tuple[Entry, ...]:

@@ -113,6 +113,9 @@ from tools.ops.hypothesis_cards.stages import (
     StageFile,
     StageResult,
     draft_stages,
+    frozen_stages_record,
+    parse_stage_file,
+    stage_file_path,
 )
 from tools.ops.hypothesis_cards.withdrawn import Released, released_for
 
@@ -132,9 +135,13 @@ __all__ = [
     "Verification",
     "build_stages",
     "check_change",
+    "FrozenStages",
+    "frozen_card",
     "frozen_card_stages",
+    "rebuild_frozen_stages",
     "known_rule_digests",
     "preregistered_stages",
+    "stage_strategy_file",
     "screen_card",
     "verify_preregistration",
 ]
@@ -551,6 +558,12 @@ def _identifier_collisions(card: Card, view: RepoView, path: str | None) -> list
 # --- 段の一覧（D45 §19） ------------------------------------------------------------------
 
 
+def stage_strategy_file(strategy_id: str, strategy: Mapping[str, Any]) -> bytes:
+    """段の戦略を戦略の宣言のファイルの形にしたバイト列（要約値の計算と、実行する時に使う）。"""
+    document = {"schema_version": 1, "strategy_id": strategy_id, "version": 1}
+    return dump_document(document | thaw(strategy))
+
+
 def _stage_result(draft: StageDraft, loaded: ExperimentV2) -> StageResult:
     """検査 1〜5（`stages`）を通った段に、部品・つながり・履歴窓・組み立て・複雑さを当てる。"""
 
@@ -563,8 +576,7 @@ def _stage_result(draft: StageDraft, loaded: ExperimentV2) -> StageResult:
         return rejected(STAGE_COMPONENT_UNKNOWN, unknown)
     if unconnected := _unconnected_components(draft.strategy):
         return rejected(STAGE_COMPONENT_UNCONNECTED, unconnected)
-    document = {"schema_version": 1, "strategy_id": draft.strategy_id, "version": 1}
-    text = dump_document(document | thaw(draft.strategy)).decode("utf-8")
+    text = stage_strategy_file(draft.strategy_id, draft.strategy).decode("utf-8")
     try:
         definition = load_strategy_file(
             Path(f"{draft.strategy_id}.yaml"),
@@ -639,6 +651,33 @@ def frozen_card_stages(view: RepoView, raw: bytes, listed: StageFile) -> tuple[S
     if card.stages is not None or card.no_stages_reason is not None:
         raise ToolFailure("段の欄を持つカードに、別のファイルの段の一覧は使わない")
     return build_stages(card, listed.stages, _verified(view, raw))
+
+
+@dataclass(frozen=True, slots=True)
+class FrozenStages:
+    """固定済みのカードの段を、別のファイルの一覧から作り直した結果と、要約値の記録の中身。"""
+
+    results: tuple[StageResult, ...]
+    record: Mapping[str, Any]
+
+
+def frozen_card(view: RepoView, card_id: str) -> bytes:
+    """固定済み（`taken/`・`done/`）のカードのバイト列（無ければツールの失敗）。"""
+    for place in ("taken", "done"):
+        if (raw := view.read(f"{HYPOTHESES_DIR}/{place}/{card_id}.yaml")) is not None:
+            return raw
+    raise ToolFailure(f"固定済みのカード {card_id} が無い")
+
+
+def rebuild_frozen_stages(view: RepoView, card_id: str) -> FrozenStages:
+    """`research/hypotheses/stages/<カード>.yaml` から段を作り直す（D45 §20.2）。"""
+    path = stage_file_path(card_id)
+    raw = view.read(path)
+    if raw is None:
+        raise ToolFailure(f"段の一覧のファイルが無い: {path}")
+    listed = parse_stage_file(raw, path=Path(path).name)
+    results = frozen_card_stages(view, frozen_card(view, card_id), listed)
+    return FrozenStages(results, frozen_stages_record(listed, raw, results))
 
 
 # --- カードの検査 -----------------------------------------------------------------------

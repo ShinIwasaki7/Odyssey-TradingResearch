@@ -1,10 +1,10 @@
 """回帰確認用のダイジェスト（D06 v1.20 案 §19.15。仮置き C1-12。受入テスト CT-18）。
 
-順 7 の終了条件 G1 の「既存の USDJPY の再現が一致」を、換算の実装の前と後の main で走らせた
+順 7 の終了条件 G1 の「既存の USDJPY の再現が一致」を、換算の実装の前と後の main で実行した
 2 本の run の成果物で確かめる。結果ダイジェスト（`result_digest`。D07 §9.2）は run の識別子を含み、
 run の識別子にはコードのダイジェストが入る（D07 §21.1）ので、USDJPY の計算が同じでもコードが
 変われば必ず変わる。そこで、コードが変われば必ず変わる項目を除いたダイジェストを別に作る。
-**`result_digest` の契約は変えない**（本道具は成果物を読むだけで、何も書かない）。
+**`result_digest` の契約は変えない**（本ツールは成果物を読むだけで、何も書かない）。
 
 定義（D06 §19.15 の手順 1〜5）:
 
@@ -161,7 +161,7 @@ class RegressionDigestError(Exception):
 
 @dataclass(frozen=True, slots=True)
 class RunArtifact:
-    """1 本の run の成果物の置き場と、その run 自身の識別子・ダイジェスト（手順 3a の値）。"""
+    """1 本の run の成果物の保存先と、その run 自身の識別子・ダイジェスト（手順 3a の値）。"""
 
     run_directory: Path
     evaluation_directory: Path
@@ -175,7 +175,7 @@ class RegressionComparison:
     - `compared_tables`: 手順 1 で比べた表（評価 5 表と、両方にある判断履歴の表）。
     - `dropped_columns`: 表ごとに手順 3 で除いた列（両方の run の和）。
     - `after_only_columns`: 手順 4 で後の run から除いた列（`表.列`）。
-    - `failures`: 手順 4 の確かめに落ちた列（`表.列`）。空でなければ失敗。
+    - `failures`: 手順 4 の検証に落ちた列（`表.列`）。空でなければ失敗。
     """
 
     before_digest: str
@@ -211,11 +211,11 @@ def _text_of(payload: Mapping[str, Any], key: str, path: Path) -> str:
 
 
 def locate_artifact(run_directory: Path, run_evaluation_id: str | None = None) -> RunArtifact:
-    """`runs/<run_id>/` から評価の置き場と、run 自身の識別子・ダイジェストを決める。
+    """`runs/<run_id>/` から評価の保存先と、run 自身の識別子・ダイジェストを決める。
 
     評価は `runs/<run_id>/eval/<run_evaluation_id>/`（D07 §8.2）。`run_evaluation_id` を渡さ
-    なければ、評価の置き場がちょうど 1 つのときだけそれを使う。run manifest の `run_id` と
-    ディレクトリ名、評価 manifest の `run_id`・`run_evaluation_id` と置き場が食い違えば入力の
+    なければ、評価の保存先がちょうど 1 つのときだけそれを使う。run manifest の `run_id` と
+    ディレクトリ名、評価 manifest の `run_id`・`run_evaluation_id` と保存先が食い違えば入力の
     誤り。
     """
     directory = Path(run_directory)
@@ -233,7 +233,7 @@ def locate_artifact(run_directory: Path, run_evaluation_id: str | None = None) -
         )
         if len(found) != 1:
             raise RegressionDigestError(
-                f"{evaluations} の評価の置き場が {len(found)} 個（評価の識別子を指定する）"
+                f"{evaluations} の評価の保存先が {len(found)} 個（評価の識別子を指定する）"
             )
         evaluation_directory = found[0]
     else:
@@ -244,7 +244,7 @@ def locate_artifact(run_directory: Path, run_evaluation_id: str | None = None) -
         raise RegressionDigestError(f"{evaluation_path} の run_id が run と違う")
     evaluation_id = _text_of(evaluation, "run_evaluation_id", evaluation_path)
     if evaluation_id != evaluation_directory.name:
-        raise RegressionDigestError(f"{evaluation_path} の run_evaluation_id が置き場の名前と違う")
+        raise RegressionDigestError(f"{evaluation_path} の run_evaluation_id が保存先の名前と違う")
     identifiers = {
         "run_id": run_id,
         "run_evaluation_id": evaluation_id,

@@ -162,7 +162,7 @@ def _screen(root: Path, *, place: str = "done") -> dict[str, Any]:
 def test_the_strategy_page_shows_the_screening_as_the_result(tmp_path: Path) -> None:
     _screened(tmp_path)
     version = _screen(tmp_path)
-    assert version["statusLabel"] == "前さばきで終えた（未実行）"
+    assert version["statusLabel"] == "事前スクリーニングで終えた（未実行）"
     (section,) = version["sections"]
     assert section["title"] == "前さばき（判定に使わない）"
     assert "試行ごとのまとめ" in section["html"] and "架空の表" in section["html"]
@@ -172,7 +172,7 @@ def test_the_strategy_page_shows_the_screening_as_the_result(tmp_path: Path) -> 
 def test_an_unreadable_table_is_one_line(tmp_path: Path) -> None:
     (_screened(tmp_path) / "screening" / "screening.md").write_bytes(b"\xff")
     (section,) = _screen(tmp_path)["sections"]
-    assert "前さばきの結果を表示できない" in section["html"]
+    assert "事前スクリーニングの結果を表示できない" in section["html"]
 
 
 @pytest.mark.parametrize("body", BROKEN, ids=range(len(BROKEN)))
@@ -226,7 +226,7 @@ def test_a_malformed_screening_state_does_not_break_the_page(
 
 def test_a_dropped_card_is_marked_in_the_finished_table(tmp_path: Path) -> None:
     page = _progress(tmp_path, "C14", screening={"result": {"verdict": "DROP"}})
-    assert "前さばきで終えた" in page
+    assert "事前スクリーニングで終えた" in page
 
 
 @pytest.mark.parametrize(
@@ -240,7 +240,7 @@ def test_a_dropped_card_is_marked_in_the_finished_table(tmp_path: Path) -> None:
     ],
 )
 def test_other_finished_cards_are_not_marked(tmp_path: Path, fields: dict[str, Any]) -> None:
-    assert "前さばきで終えた" not in _progress(tmp_path, "C14", **fields)
+    assert "事前スクリーニングで終えた" not in _progress(tmp_path, "C14", **fields)
 
 
 # --- 指示文 --------------------------------------------------------------------------

@@ -1,8 +1,8 @@
 """MT5 API による全期間取得（8 通貨 × 2017-01〜2023-12 の 1 分足）の計画と見積もり（付録 K-16）。
 
-Mac で実行する計算だけの道具。**AWS・MT5 の端末・配布 CSV・取得済みの価格は使わない**。
+Mac で実行する計算だけのツール。**AWS・MT5 の端末・配布 CSV・取得済みの価格は使わない**。
 入力は付録 K に記録済みの実測の数（足の本数・ファイルの大きさ・時刻・費用の単価）と、
-この道具が作る人工の 1 分足（乱数の歩み。価格の水準に意味は無い）の圧縮後の大きさだけ。
+このツールが作る人工の 1 分足（乱数の歩み。価格の水準に意味は無い）の圧縮後の大きさだけ。
 
 出すもの:
 
@@ -15,7 +15,7 @@ Mac で実行する計算だけの道具。**AWS・MT5 の端末・配布 CSV・
 単価は ``tools/survey/aws_mt5_probe/lib.sh`` の ``PRICE_*`` と ``TAX_RATE`` を読む
 （同じ値を 2 か所に書かない）。
 
-実行（リポジトリの根で）::
+実行（リポジトリのルートディレクトリで）::
 
     uv run python -m tools.survey.mt5_full_fetch_estimate            # Markdown の表
     uv run python -m tools.survey.mt5_full_fetch_estimate --json     # 同じ数の JSON
@@ -47,7 +47,7 @@ PAIRS: tuple[str, ...] = (USDJPY, *OTHER_PAIRS)
 FIRST_MONTH = (2017, 1)
 LAST_MONTH = (2023, 12)
 
-#: 1 分足 1 本の保存の列（道具の ``RATE_FIELDS`` と同じ。real_volume は FX では 0。付録 K-6.1）。
+#: 1 分足 1 本の保存の列（ツールの ``RATE_FIELDS`` と同じ。real_volume は FX では 0。付録 K-6.1）。
 SAVE_FIELDS: tuple[str, ...] = RATE_FIELDS
 
 
@@ -72,7 +72,7 @@ class Measured:
     #: 履歴の取り寄せの後の C ドライブの使用量（付録 K-9.1。60 GB の中。8 通貨の履歴を含む）。
     windows_used_gb_after_sync: float = 24.75
     volume_gb: int = 60
-    #: 道具が残りの要求を出さずに止まるディスクの空き（付録 K-8.1）。
+    #: ツールが残りの要求を出さずに止まるディスクの空き（付録 K-8.1）。
     stop_free_gb: float = 3.0
     #: 段 G の 112 要求（各 1 週、足 5,215〜7,195 本）にかかった秒
     #: （最初と最後の executed_at_utc。付録 K-9.3）。
@@ -151,7 +151,8 @@ def request_plan(pairs: Sequence[str] = PAIRS) -> list[MonthRequest]:
 def synthetic_month_csv(rows: int, digits: int, step_points: int, seed: int) -> bytes:
     """人工の 1 分足の CSV（列は ``SAVE_FIELDS``。価格は乱数の歩みで、水準に意味は無い）。
 
-    価格は道具と同じく Python の float の最短の表記で書く（``mt5_api_probe._write_rows`` と同じ）。
+    価格はツールと同じく Python の float の最短の表記で書く（``mt5_api_probe._write_rows`` と
+    同じ）。
     """
     rng = random.Random(seed)
     point = 10.0**-digits
@@ -231,7 +232,7 @@ def read_prices(lib_sh: Path = LIB_SH) -> Prices:
     )
 
 
-#: S3（東京、標準）の単価。**作業役の知識の値で、価格表との照合はしていない**
+#: S3（東京、標準）の単価。**実装担当の知識の値で、価格表との照合はしていない**
 #: （金額が小さいので見積もりに足すだけ）。
 S3_GB_MONTH = 0.025
 S3_PUT_PER_1000 = 0.0047
@@ -325,7 +326,7 @@ def estimate(m: Measured = MEASURED, prices: Prices | None = None) -> dict[str, 
     free_upper = m.volume_gb - used_upper
 
     # API の要求の時間: 段 G の実測（1 要求 0.14 秒、7,000 本前後）を本数で比例させ、書き出しの時間
-    # （gzip の CSV。作業役の見込み 1 秒あたり 10 万行）を足す。
+    # （gzip の CSV。実装担当の見込み 1 秒あたり 10 万行）を足す。
     api_sec = m.api_seconds_per_request * n_req * (m.bars_per_month_expected / 7_000)
     write_sec = rows_upper / 100_000
     api_minutes = (api_sec + write_sec) / 60
