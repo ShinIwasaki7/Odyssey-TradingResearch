@@ -75,7 +75,7 @@ def test_an_unavailable_artifact_writes_only_its_reason() -> None:
     assert data["status"] == "UNAVAILABLE" and data["verdict"] is None
     assert data["unavailable_reason"] == "1 分足を読めない: x" and data["trials"] == []
     text = screening_markdown(artifact)
-    assert "## 前さばきを出せなかった" in text and "理由: 1 分足を読めない: x" in text
+    assert "## 事前スクリーニングを出せなかった" in text and "理由: 1 分足を読めない: x" in text
 
 
 def test_the_markdown_has_the_mockup_sections(card: ScreeningArtifact) -> None:

@@ -74,9 +74,9 @@ class Paired[ValueT]:
 
 @dataclass(frozen=True, slots=True)
 class RunVariants[ValueT]:
-    """走らせた組の値。標準の組は必ずあり、候補の組は走らせていなければ `None`（D68 §3.3）。
+    """実行した組の値。標準の組は必ずあり、候補の組は実行していなければ `None`（D68 §3.3）。
 
-    正規化エンコードは `Paired` と同じ形で、走らせていない候補の組の欄が `null` になる。いつも両組
+    正規化エンコードは `Paired` と同じ形で、実行していない候補の組の欄が `null` になる。いつも両組
     そろう値（比較の前提・snapshot など）は `Paired` で持つ。
     """
 
@@ -84,7 +84,7 @@ class RunVariants[ValueT]:
     candidate: ValueT | None
 
     def of(self, variant: Variant) -> ValueT | None:
-        """組の値（走らせていない候補の組は `None`）。"""
+        """組の値（実行していない候補の組は `None`）。"""
         if variant is Variant.STANDARD:
             return self.standard
         if variant is Variant.CANDIDATE:
@@ -92,14 +92,14 @@ class RunVariants[ValueT]:
         raise KernelValueError(f"unknown variant {variant!r}")
 
     def items(self) -> tuple[tuple[Variant, ValueT], ...]:
-        """走らせた組だけの `(組, 値)` を組の順（標準 → 候補）に。"""
+        """実行した組だけの `(組, 値)` を組の順（標準 → 候補）に。"""
         standard = (Variant.STANDARD, self.standard)
         if self.candidate is None:
             return (standard,)
         return (standard, (Variant.CANDIDATE, self.candidate))
 
     def require(self, value_type: type, label: str) -> None:
-        """走らせた組の値の型を確かめる（違えば `KernelValueError`）。"""
+        """実行した組の値の型を確かめる（違えば `KernelValueError`）。"""
         for variant, value in self.items():
             if not isinstance(value, value_type):
                 raise KernelValueError(
@@ -107,7 +107,7 @@ class RunVariants[ValueT]:
                 )
 
     def map[OtherT](self, function: Callable[[Variant, ValueT], OtherT]) -> RunVariants[OtherT]:
-        """走らせた組ごとに関数を当てた値。"""
+        """実行した組ごとに関数を当てた値。"""
         return RunVariants(
             standard=function(Variant.STANDARD, self.standard),
             candidate=None

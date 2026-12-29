@@ -108,7 +108,7 @@ class SealedCheckResults:
 
 @dataclass(frozen=True, slots=True)
 class SealedPartitionFile:
-    """書き出す封印の partition の 1 ファイル（置き場とハッシュは `entry`。中身は表示しない）。"""
+    """書き出す封印の partition の 1 ファイル（保存先とハッシュは `entry`。中身は表示しない）。"""
 
     entry: SealedPartitionEntry
     data: bytes = field(repr=False)

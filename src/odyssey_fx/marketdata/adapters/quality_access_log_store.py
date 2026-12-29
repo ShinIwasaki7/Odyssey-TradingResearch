@@ -47,7 +47,7 @@ __all__ = [
     "read_quality_access_log_file",
 ]
 
-#: 記録とロックの置き場（リポジトリの根からの相対パス。D01 §10.4）。
+#: 記録とロックの保存先（リポジトリのルートディレクトリからの相対パス。D01 §10.4）。
 QUALITY_ACCESS_LOG_PATH: Final = Path("research") / "quality_access_log.jsonl"
 QUALITY_ACCESS_LOCK_PATH: Final = Path("research") / "quality_access_log.lock"
 
@@ -106,7 +106,7 @@ def read_quality_access_log_file(
 
 
 def _lock_text() -> str:
-    """ロックの中身（人間が読むためのもの。道具はこれを見て判断しない）。"""
+    """ロックの中身（人間が読むためのもの。ツールはこれを見て判断しない）。"""
     return (
         json.dumps(
             {
@@ -236,7 +236,7 @@ def append_quality_access_row(
 class QualityAccessLogFile:
     """`QualityAccessLog` ポート（`evaluation.application.ports`）の実装（`app` が結線する）。
 
-    `root` はリポジトリの根（`<root>/research/quality_access_log.jsonl`）。
+    `root` はリポジトリのルートディレクトリ（`<root>/research/quality_access_log.jsonl`）。
     """
 
     def __init__(self, root: Path) -> None:

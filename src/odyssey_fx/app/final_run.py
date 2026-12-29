@@ -14,7 +14,7 @@
 - **円以外の決済通貨の候補**（D06 v1.20 案 §19.14）: 段 2 (g) で、`RunConfig` の換算の snapshot を
   記録票のその組の換算の snapshot にし、並びに換算用の読み取りの対象（USDJPY の 1 分足）を入れる。
   研究期間の側は、換算の snapshot を記録票の snapshot と同じ組の照合（D06 §19.2）で、記録票の
-  カレンダー（版 1）と照合し、研究履歴の期間の取引セッションの確かめを換算の snapshot にも当てる
+  カレンダー（版 1）と照合し、研究履歴の期間の取引セッションの検査を換算の snapshot にも当てる
   （人間の決定 (22) (a)）。封印の側は、並びの各週の換算用の読み取りの対象と執行の通貨ペアの
   partition の snapshot の manifest を照合する（同じ組・同じ取得の回。仮置き C1-14）。段 5 では、
   換算の脚の 1 分足を、記録票の換算の snapshot（研究履歴）と並びの封印の partition から供給する。
@@ -174,9 +174,9 @@ from odyssey_fx.strategy.compiler.validate import compile_strategy
 
 __all__ = ["CALENDARS_DIRECTORY", "RecordedFinalRunner", "recorded_experiment"]
 
-#: 封印の snapshot のカレンダーのファイルの置き場（`<id>_v<版>.yaml`。番号付きの仮置き）。
+#: 封印の snapshot のカレンダーのファイルの保存先（`<id>_v<版>.yaml`。番号付きの仮置き）。
 CALENDARS_DIRECTORY: Final = Path("configs") / "calendars"
-#: スワップの値の版の置き場（`data/swap_tables/<識別子>/`。D29 §3.8.3）。
+#: スワップの値の版の保存先（`data/swap_tables/<識別子>/`。D29 §3.8.3）。
 SWAP_TABLES_DIRECTORY: Final = Path("data") / "swap_tables"
 
 _TINY: Final = timedelta(microseconds=1)
@@ -199,7 +199,7 @@ class _Record:
 
 @dataclass(frozen=True, slots=True)
 class _Planned:
-    """段 2 (g) で組み立てた組の run（段 5 が同じものを走らせる）。"""
+    """段 2 (g) で組み立てた組の run（段 5 が同じものを実行する）。"""
 
     config: RunConfig
     config_digest: ConfigDigest
@@ -213,7 +213,7 @@ class _Planned:
 
 
 def recorded_experiment(manifest: ExperimentManifest) -> ExperimentV2:
-    """記録票の本文から実験設定を読み直す（候補を固定する前の確かめも使う）。"""
+    """記録票の本文から実験設定を読み直す（候補を固定する前の検査も使う）。"""
     return experiment_v2_from_texts(
         {role: manifest.file(role).text for role in TEXT_ROLES},
         {item.role.removeprefix("symbol:"): item.text for item in manifest.symbol_files()},
@@ -259,10 +259,11 @@ class RecordedFinalRunner:
 
     `snapshots_root` は snapshot の基点、`out_root` は最終検証の run と評価の成果物の基点
     （`<out_root>/runs/<run_id>/`）、`repo_root` は封印のカレンダー・承認済みの表の一覧と lock・
-    スワップの後継の値の版の指し示し（`configs/swap/sealed_successor.yaml`）を読むリポジトリの根。
-    `swap_tables_root` はスワップの値の版の置き場（既定は `<repo_root>/data/swap_tables`）、
-    `spread_tables_root` は幅の表の版の置き場（既定は `<repo_root>/data/spread_tables`）。`log` は
-    指し示しと後継の版の記録を main と照らすための git の口（省けば、要るときに作って取得する）。
+    スワップの後継の値の版の指し示し（`configs/swap/sealed_successor.yaml`）を読むリポジトリの
+    ルートディレクトリ。`swap_tables_root` はスワップの値の版の保存先（既定は
+    `<repo_root>/data/swap_tables`）、`spread_tables_root` は幅の表の版の保存先（既定は
+    `<repo_root>/data/spread_tables`）。`log` は指し示しと後継の版の記録を main と照らすための git
+    の口（省けば、要るときに作って取得する）。
     """
 
     def __init__(
@@ -639,7 +640,7 @@ class RecordedFinalRunner:
         (2) 研究の期間の部分のダイジェストが記録票の値の版の参照（研究ポリシー第 6 版が固定する
         値）と同じ、(3) 封印の部分の最後の日が run 区間の最後の日替わりの日付以後。あわせて、この
         組の並びの執行の通貨ペアの週（換算用にだけ読む partition を除く）の封印のスワップの
-        partition が記録され、置き場にあり、ハッシュが合うこと（中身は解釈しない。同じページ 3 回目
+        partition が記録され、保存先にあり、ハッシュが合うこと（中身は解釈しない。同じページ 3 回目
         の答え 4 = A）。満たさなければ `SWAP_SEALED_PART_MISSING`（終了
         コード 7。何も書かない）。
         """
@@ -1085,13 +1086,13 @@ def _research_conversion_refusal(
     research: Mapping[Variant, SnapshotManifest],
     converting: Mapping[Variant, SnapshotManifest],
 ) -> WindowRefusal | None:
-    """研究期間の側の換算の snapshot の確かめ（D06 v1.20 案 §19.14、人間の決定 (22) (a)）。
+    """研究期間の側の換算の snapshot の検査（D06 v1.20 案 §19.14、人間の決定 (22) (a)）。
 
     組ごとに、換算の snapshot を記録票の取引する通貨ペアの snapshot と同じ組の照合（D06 §19.2 の
     6 項目）で比べる。照合の行 4 の「run に渡したカレンダー」は記録票のカレンダー（研究期間の
     snapshot の版 1）と読む。続けて、研究履歴の期間の取引セッションが記録票のカレンダーと run の
     カレンダー（封印の snapshot の版）とで同じことを、換算の snapshot にも当てる。違えば止める
-    （終了コード 7。理由の識別子は記録票の snapshot の確かめと同じ `DATA_CAPABILITY_NOT_MET`）。
+    （終了コード 7。理由の識別子は記録票の snapshot の検査と同じ `DATA_CAPABILITY_NOT_MET`）。
     """
     calendar = record.loaded.environment.calendar
     for variant, manifest in sorted(converting.items(), key=lambda pair: pair[0].value):
@@ -1353,7 +1354,7 @@ def _strategy_capability(
     (2) 使える窓のすべての取引週に、その組の並びの partition がある、(3) 戦略の窓が遡る履歴の分
     （消費する範囲の始まりより前）に、記録票の snapshot の検査報告の取得不足の区間・ERROR が
     重ならない、を確かめる。封印の snapshot の取得不足・時刻の規則の表は戦略によらない部分
-    （段 2 (e)）が消費する範囲のすべての系列について確かめ済み。
+    （段 2 (e)）が消費する範囲のすべての系列について検査済み。
     """
     body = record.loaded.body_of(variant)
     series: set[SeriesId] = set(strategy_reads(compiled))

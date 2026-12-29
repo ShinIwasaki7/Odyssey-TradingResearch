@@ -195,7 +195,7 @@ class RecordedMinuteSpans(Protocol):
     """取引の通貨ペアの記録のある 1 分足の**時刻だけ**（D18 §4.2。価格を持たない）。
 
     `minute_spans_in(interval)` は、区間に始まる記録のある 1 分足の `(開始, 終わり)`（時刻順）。
-    エンジンは `RecordedMinutes`（1 分足）をこの形に読み替えて渡し、古さとずれの集計の道具
+    エンジンは `RecordedMinutes`（1 分足）をこの形に読み替えて渡し、古さとずれの集計のツール
     （`tools/survey/conversion_staleness_scan.py`）は snapshot の時刻の列だけからこの形を作る。
     両方が同じ `session_time_between` を呼ぶので、数え方がずれない（D18 の仮置き 9）。
     """
@@ -223,7 +223,7 @@ def last_minute_index[MinuteT](
     """記録のある 1 分足（開始の昇順）のうち、終わりが `moment` 以下の最後の足の位置（D06 §19.4）。
 
     1 分足の終わりは開始の 1 分後なので、開始が `moment − 1 分` 以下の最後の足。無ければ −1。
-    換算の脚の供給（`app.conversion`）と古さとずれの集計の道具が同じ関数で脚の観測を引く。
+    換算の脚の供給（`app.conversion`）と古さとずれの集計のツールが同じ関数で脚の観測を引く。
     `start_of` は、並びの要素から開始の時刻を取り出す（足の並びも、時刻だけの並びも渡せる）。
     """
     return bisect.bisect_right(minutes, moment - _MINUTE, key=start_of) - 1

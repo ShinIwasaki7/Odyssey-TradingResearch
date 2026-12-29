@@ -152,7 +152,7 @@ def spread_table_note(version_id: str, fill_total: int) -> str:
     """
     return (
         "行 2（固定のスプレッド）は、時刻で変わる幅の表（仮定付き。表の版 "
-        f"{version_id}）で走ったので一律に合う（表で幅を付けた約定 {fill_total} 件。2-1・2-2 の"
+        f"{version_id}）で実行したので一律に合う（表で幅を付けた約定 {fill_total} 件。2-1・2-2 の"
         "測った値は数値の記録に残る）"
     )
 
@@ -224,7 +224,8 @@ def _bound_directory(
 ) -> tuple[Path, Path, ExperimentManifest]:
     """`--experiment-dir` の記録票と束縛の記録が、入口で認めた実行を指すことを確かめる。
 
-    返すのは（版のディレクトリ、元の成果物の根、記録票）。違えば `ArtifactBindingMismatch`。
+    返すのは（版のディレクトリ、元の成果物のルートディレクトリ、記録票）。違えば
+    `ArtifactBindingMismatch`。
     """
     if experiment_dir is None:
         raise ArtifactBindingMismatch(
@@ -329,10 +330,10 @@ def _fixed_run(
 ) -> _FoldRun:
     """固定した試行の 1 つの検証区間の run（既にあれば再利用）と評価（D16 §4.2 の 1〜4）。
 
-    `roots[0]` は `--out`（新しい run を書く基点）、`roots[1:]` は元の成果物の根（読むだけ）。同じ
-    `RunId` の成果物は入力が一致する（`RunId` は完全入力の識別。D02 §7.1）ので、記録票の予測
-    `ConfigDigest` との一致を確かめて再利用する。run・評価・事後検査のどれかが失敗すれば件数は
-    `None`（判定できない）。
+    `roots[0]` は `--out`（新しい run を書く基点）、`roots[1:]` は元の成果物のルートディレクトリ
+    （読むだけ）。同じ `RunId` の成果物は入力が一致する（`RunId` は完全入力の識別。D02 §7.1）ので、
+    記録票の予測 `ConfigDigest` との一致を確かめて再利用する。run・評価・事後検査のどれかが
+    失敗すれば件数は `None`（判定できない）。
     """
     prepared = wiring.prepared
     trial = prepared.trials[trial_index]
@@ -852,7 +853,7 @@ def review_experiment(
 ) -> ReviewOutcome:
     """`odyssey-fx experiment review` の 1 回（D16 §2.2・§11）。
 
-    `swap_tables_root` はスワップの値の版の置き場（省くと `--snapshots` の親の下の
+    `swap_tables_root` はスワップの値の版の保存先（省くと `--snapshots` の親の下の
     `swap_tables`。D34 §5.3）。記録票の実験設定が `swap_table` を書くときだけ読む。
     """
     repo_root = Path(repo_root)

@@ -1,7 +1,7 @@
-"""`experiment screen` のコマンド（安い前さばき。D46 §3.1・§9.1。実装 PR 2）。
+"""`experiment screen` のコマンド（安い事前スクリーニング。D46 §3.1・§9.1。実装 PR 2）。
 
 引数の定義と入口だけを持つ。結線は `app.screening`、計算は `evaluation` が持つ。標準出力には
-成果物の置き場・状態（出せた／出せない）・分類の名前だけを出し、平均・順位のような成績の値は出さない
+成果物の保存先・状態（出せた／出せない）・分類の名前だけを出し、平均・順位のような成績の値は出さない
 （ADR-0041 第2項。値は `screening.json`・`screening.md` にだけ書く）。所要時間と最大メモリは標準
 エラーに 1 行出す（D46 §3.7 の測り方）。
 """
@@ -37,12 +37,13 @@ def _positive_int(text: str) -> int:
 
 
 def add_screen_parser(experiment: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
-    """`experiment screen` の引数（D46 §3.1。実行器への組み込みは実装 PR 4）。"""
+    """`experiment screen` の引数（D46 §3.1。Voyager Research Engine への組み込みは実装 PR 4）。"""
     screen = experiment.add_parser(
         "screen",
         help=(
-            "版 1 の探索の実験設定から、合図の後の値動きを同じ条件のランダムな時刻と比べる前さばき"
-            "を走らせ、screening.json と screening.md を書く（判定に使わない。D46）"
+            "版 1 の探索の実験設定から、合図の後の値動きを同じ条件のランダムな時刻と比べる"
+            "事前スクリーニングを実行し、screening.json と screening.md を書く"
+            "（判定に使わない。D46）"
         ),
     )
     screen.set_defaults(command="experiment_screen")
@@ -57,8 +58,9 @@ def add_screen_parser(experiment: argparse._SubParsersAction[argparse.ArgumentPa
         type=Path,
         required=True,
         help=(
-            "成果物を書くディレクトリ（実行器は runs/experiments/<実験>/v1/screening/attempts/"
-            "<試み>/ を渡す）。前さばきの run の判断履歴はこの下の一時の置き場に書き、読んだら消す"
+            "成果物を書くディレクトリ（Voyager Research Engine は"
+            " runs/experiments/<実験>/v1/screening/attempts/<試み>/ を渡す）。事前スクリーニングの"
+            " run の判断履歴はこの下の一時の保存先に書き、読んだら消す"
         ),
     )
     screen.add_argument("--card", required=True, help="カードの識別子（乱数の種の材料）")
@@ -66,13 +68,21 @@ def add_screen_parser(experiment: argparse._SubParsersAction[argparse.ArgumentPa
         "--screening-version",
         type=_positive_int,
         default=1,
-        help="前さばきの版（乱数の種の材料。既定 1。実行器は設定ファイルの値を渡す）",
+        help=(
+            "事前スクリーニングの版（乱数の種の材料。既定 1。Voyager Research Engine は"
+            "設定ファイルの値を渡す）"
+        ),
     )
     screen.add_argument(
-        "--attempt", type=_positive_int, default=None, help="実行器の試みの番号（成果物に写す）"
+        "--attempt",
+        type=_positive_int,
+        default=None,
+        help="Voyager Research Engine の試みの番号（成果物に写す）",
     )
     screen.add_argument(
-        "--launch-id", default=None, help="実行器の起動の記録の識別子（成果物に写す）"
+        "--launch-id",
+        default=None,
+        help="Voyager Research Engine の起動の記録の識別子（成果物に写す）",
     )
     screen.add_argument(
         "--repo-root",
@@ -85,7 +95,7 @@ def add_screen_parser(experiment: argparse._SubParsersAction[argparse.ArgumentPa
         type=Path,
         default=None,
         help=(
-            "スワップの値の版の置き場（data/swap_tables/）。実験設定が swap_table を書くときだけ"
+            "スワップの値の版の保存先（data/swap_tables/）。実験設定が swap_table を書くときだけ"
             "読む。既定は --snapshots の親の下の swap_tables"
         ),
     )
@@ -97,10 +107,11 @@ def _notice(text: str) -> None:
 
 
 def run_experiment_screen(args: argparse.Namespace, out: _Lines) -> int:
-    """前さばきを走らせて成果物と試行台帳の行を書く。成果物が既にあれば何も走らせずに終了コード 1。
+    """事前スクリーニングを実行して成果物と試行台帳の行を書く。成果物が既にあれば何も実行せずに終了
+    コード 1。
 
     試行台帳の行を書けないとき（`TrialLedgerStop`）は `app.cli.main` が終了コード 1 にする
-    （前さばきの失敗。D46 第6.3節の決定 D46-Q8・D46-R5）。
+    （事前スクリーニングの失敗。D46 第6.3節の決定 D46-Q8・D46-R5）。
     """
     if experiment_schema_version(args.experiment) != 2:
         raise ConfigError(
@@ -130,7 +141,7 @@ def run_experiment_screen(args: argparse.Namespace, out: _Lines) -> int:
         return _EXIT_FAILED
     artifact = outcome.artifact
     result = artifact.result
-    out.line(f"前さばき: カード {artifact.card_id}（実験 {artifact.experiment_name}）")
+    out.line(f"事前スクリーニング: カード {artifact.card_id}（実験 {artifact.experiment_name}）")
     out.line(f"期間: {artifact.period.start}〜{artifact.period.end}（最初の選定区間）")
     if result is None:
         out.line("状態: 出せない（理由は screening.json と screening.md）")

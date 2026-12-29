@@ -6,10 +6,10 @@
 
 一覧は `configs/datasources/oanda_mt5_m1_verified_raw_<取得日>.yaml`（D03 §17.3 の 1。A1-2）に
 取得日ごとに 1 つ置き、人間が PR の merge で足す（D17 の A3a）。読込（`app.config.verified_raw`）が
-YAML を読み、本モジュールの型が置き場・ハッシュ・重複を構築時に確かめる。どれかに反すれば一覧全体を
+YAML を読み、本モジュールの型が保存先・ハッシュ・重複を構築時に確かめる。どれかに反すれば一覧全体を
 作らない（許可なしの読み取りは 1 つもできない。fail-closed。D03 §17.3 の 4）。
 
-一覧の行は置き場・銘柄・gzip のままの SHA-256・確認した閲覧の識別子だけを持つ（結果は `PASS` の
+一覧の行は保存先・銘柄・gzip のままの SHA-256・確認した閲覧の識別子だけを持つ（結果は `PASS` の
 行だけを載せるので型には持たない。時刻・件数・価格は書かない）。
 """
 
@@ -32,7 +32,7 @@ __all__ = [
     "research_raw_location_problem",
 ]
 
-#: 研究期間の原ファイルの置き場（`data/raw/oanda_mt5/<取得日>/<通貨>/`。D03 §15.1、ADR-0013、
+#: 研究期間の原ファイルの保存先（`data/raw/oanda_mt5/<取得日>/<通貨>/`。D03 §15.1、ADR-0013、
 #: ADR-0040 第1項の 3）。部分ごとに比べる（`oanda_mt5_sealed` を前方一致で取り違えない）。
 RESEARCH_RAW_ROOT: Final = ("data", "raw", "oanda_mt5")
 
@@ -48,10 +48,10 @@ def _is_hex64(value: object) -> bool:
 def research_raw_location_problem(
     location: str, symbol: Symbol | None, *, fetch_date: str | None = None
 ) -> str | None:
-    """置き場が `data/raw/oanda_mt5/<取得日>/<通貨>/<ファイル>` の形で、通貨の場所と銘柄が
+    """保存先が `data/raw/oanda_mt5/<取得日>/<通貨>/<ファイル>` の形で、通貨の場所と銘柄が
     一致するか（`fetch_date` を渡せばその取得日か）。合えば `None`、外れれば理由を返す。
 
-    絶対の置き場・逆斜線・`..`・`.`・空の部分を拒む（ADR-0040 第1項の 3。封印の置き場の規則と
+    絶対パスの保存先・逆斜線・`..`・`.`・空の部分を拒む（ADR-0040 第1項の 3。封印の保存先の規則と
     同じ）。
     """
     if not isinstance(location, str) or not location:
@@ -78,7 +78,7 @@ def research_raw_location_problem(
 
 @dataclass(frozen=True, slots=True)
 class VerifiedRawFile:
-    """確認済みの原ファイル 1 行（置き場・銘柄・gzip のままの SHA-256・確認した閲覧の識別子）。"""
+    """確認済みの原ファイル 1 行（保存先・銘柄・gzip のままの SHA-256・確認した閲覧の識別子）。"""
 
     location: str
     symbol: Symbol
@@ -110,7 +110,7 @@ class VerifiedRawList:
     """取得日 1 つの確認済みハッシュの一覧（D03 §17.3）。
 
     `declared_period_end` はファイルの期間の終わりの宣言（ADR-0036 第8項の条件 1。一覧の全行に
-    当たる）。2024-01-01T00:00Z より後なら作らない。`source` は一覧のファイルの置き場（誤りの
+    当たる）。2024-01-01T00:00Z より後なら作らない。`source` は一覧のファイルの保存先（誤りの
     説明に使う）。`source_sha256` は一覧のファイルの SHA-256（受入れの画面出力の照合の行に出す）。
     """
 
@@ -168,6 +168,6 @@ class VerifiedRawList:
         object.__setattr__(self, "_by_location", by_location)
 
     def sha256_of(self, location: str) -> str | None:
-        """一覧のその置き場の SHA-256（載っていなければ `None`）。"""
+        """一覧のその保存先の SHA-256（載っていなければ `None`）。"""
         item = self._by_location.get(location)
         return None if item is None else item.sha256

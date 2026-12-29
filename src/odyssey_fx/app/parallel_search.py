@@ -5,7 +5,7 @@
 （`app.composition`）が決める。
 
 - **方式**（D26-2 (a)）: `VariantMode`。コマンドの引数の既定は今の順番（`SERIAL`）。
-- **空きメモリの確かめ**（D26 §3.3、仮置き 5。親の状態 S0）: `parallel_memory_shortfall`。足りない・
+- **空きメモリの検査**（D26 §3.3、仮置き 5。親の状態 S0）: `parallel_memory_shortfall`。足りない・
   確かめられないときは今の順番へ切り替え、その旨を表示する。
 - **実行中の印のロック**（D26 仮置き 11・§3.8 の 3。親の状態 SP の最初）: `execution_lock`。版の
   ディレクトリの `execution.lock` に OS の排他ロック（`flock`）をかけ、子はそのロックを持った
@@ -13,7 +13,7 @@
   外す）。取れなければ `ExecutionLocked`（コマンドは何も書かずに専用の終了コードで終わる）。
 - **親の状態機械**（D26 §3.4 の親の表。S1a〜S3）: `run_jobs`。段ごとに 1 回ずつ呼ぶ（1 回の実行で
   何回呼んでもよい。呼び終わると、子も合図の受け手も残らない）。
-- **子の状態機械**（D26 §3.4 の子の表。K0〜K3）: `_child_main`。単位の境目の確かめは
+- **子の状態機械**（D26 §3.4 の子の表。K0〜K3）: `_child_main`。単位の境目の検査は
   `_Boundary`（中断の信号 → 停止の指示・親の消滅 → 残りの有無、の順）。
 
 子は `spawn` で起こす（macOS の既定と同じ。親のメモリを引き継がない）。子は親と同じプロセス
@@ -149,7 +149,7 @@ def free_memory_bytes() -> int | None:
 
 
 def parallel_memory_shortfall(required: int = PARALLEL_MEMORY_BYTES) -> str | None:
-    """並列で走らせるのに空きメモリが足りるか（D26 §3.3。S0 の E1・E2）。
+    """並列で実行するのに空きメモリが足りるか（D26 §3.3。S0 の E1・E2）。
 
     足りれば `None`、足りない・確かめられなければ表示の文（今の順番へ切り替える理由）。記録票の
     保存より前（何も書く前）に 1 回だけ呼ぶ。
@@ -265,7 +265,7 @@ class _ParentGone(StageStopped):
 
 @dataclass(frozen=True, slots=True)
 class _Boundary:
-    """単位の境目の確かめ（子の表の K2）。中断の信号は Python が先に例外にする。"""
+    """単位の境目の検査（子の表の K2）。中断の信号は Python が先に例外にする。"""
 
     stop: Event
     parent_pid: int
@@ -373,7 +373,7 @@ class _Child:
     finished: bool = False
 
 
-#: 子を起こす関数（試験で起動の失敗を起こすために差し替える。親の表の E13）。
+#: 子を起こす関数（テストで起動の失敗を起こすために差し替える。親の表の E13）。
 ChildStarter = Callable[
     [SpawnContext, ChildJob, Event, int | None], tuple[SpawnProcess, Connection]
 ]

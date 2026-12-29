@@ -155,7 +155,7 @@ def capability_report(
     minutes: MinuteObservation | None = None,
 ) -> DataCapabilityReport:
     """実行前のデータ能力検査（D06 §10.5、MT5 経路は §18.9）。合格・
-    不合格のどちらでも保存する（階層の検査の合格の記録は、件数と照合値に畳む。D65 第4.6節）。
+    不合格のどちらでも保存する（階層の検査の合格の記録は、件数とハッシュ値に畳む。D65 第4.6節）。
 
     MT5 経路（`mt5` を渡したとき）の読み方（D06 §18.9）:
 
@@ -252,7 +252,7 @@ def capability_report(
                 "the resolution hierarchy declares child levels but no series to scan them"
             )
         else:
-            # 親足を渡さないと検査が1件も走らず、被覆の欠けや価格基準の食い違いを
+            # 親足を渡さないと検査が1件も実行されず、被覆の欠けや価格基準の食い違いを
             # 見逃したまま実行可能と報告してしまう（D06 §7.4 の検査1〜4）。
             hierarchy_summary, hierarchy_failures = _tally(
                 hierarchy_checks(
@@ -298,7 +298,8 @@ def capability_report(
 def _tally(
     checks: Iterable[HierarchyCheckResult],
 ) -> tuple[HierarchySummary, tuple[HierarchyCheckResult, ...]]:
-    """階層の検査を 1 件ずつ数えて捨て、件数・照合値と不合格の記録だけを残す（D67 第3.2節の 1）。"""
+    """階層の検査を 1 件ずつ数えて捨て、件数・ハッシュ値と不合格の記録だけを残す（D67 第3.2節の
+    1）。"""
     failures: list[HierarchyCheckResult] = []
 
     def texts() -> Iterator[str]:

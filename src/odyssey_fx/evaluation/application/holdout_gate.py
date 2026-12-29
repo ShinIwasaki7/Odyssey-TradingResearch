@@ -8,18 +8,18 @@ S3 で実装した（`HoldoutGate`）。最終評価の許可は R4 で実装す
 
 品質確認の読み取りの手順（fail-closed。ADR-0036 第7項）:
 
-1. **許可の確認**: 要求の道具の名前と版・設定のダイジェスト・区分と期間・対象が、承認済みの
+1. **許可の確認**: 要求のツールの名前と版・設定のダイジェスト・区分と期間・対象が、承認済みの
    定義（`configs/quality_checks/`）と一致することを確かめる。
 2. **閲覧の記録**: 記録（`QualityAccessLog`）を読み、構造の誤りが無いことを確かめ、開始の行を
    追記して読み直す。どこかで失敗すれば許可を出さない（読み取りを始めない）。
 3. 読み取り（`app` の品質確認専用の入口が、本モジュールの返す読み取りの許可の値を
-   `marketdata` の道具へ渡す）。
-4. **終了の行**: 道具の終了（完了・途中で停止）を受け取り、終了の行を追記する。書けなければ
+   `marketdata` のツールへ渡す）。
+4. **終了の行**: ツールの終了（完了・途中で停止）を受け取り、終了の行を追記する。書けなければ
    失敗を返す（入口は結果を出さずに失敗として終わる。PR #80 の仮置き 13）。
 
 研究期間の原ファイルの確認の読み取り（ADR-0040。区分は研究履歴だけ）も同じ手順で許可する。
-原ファイルの置き場の根は定義の区分で決まる（研究履歴は `data/raw/oanda_mt5/`、封印の区分は
-`data/raw/oanda_mt5_sealed/`。ADR-0040 第2項の 2）。
+原ファイルの保存先のルートディレクトリは定義の区分で決まる（研究履歴は `data/raw/oanda_mt5/`、封印の
+区分は `data/raw/oanda_mt5_sealed/`。ADR-0040 第2項の 2）。
 
 消費の記録（`access_log.jsonl`）は書かない。`HoldoutState` は変わらない。品質確認の許可で
 最終評価・run・探索の実験の入力は作れない（読み取りの許可の値は as-of ビューの許可集合へ
@@ -149,15 +149,16 @@ def _target_problem(
 
 
 def _raw_location_problem(target: RawFileTarget, raw_root: tuple[str, ...]) -> str | None:
-    """原ファイルが定義の区分の原ファイルの置き場にあり、その通貨の場所にあるか。
+    """原ファイルが定義の区分の原ファイルの保存先にあり、その通貨の場所にあるか。
 
-    置き場の根は定義の区分で決まる（ADR-0040 第2項の 2。`QualityCheckDefinition.raw_root`）:
-    封印の区分なら `data/raw/oanda_mt5_sealed/<取得日>/<通貨>/<ファイル>`（D03 §16 の PR #109 の
-    仮置き S2b-6。ADR-0036 第4項）、研究履歴の区分なら `data/raw/oanda_mt5/<取得日>/<通貨>/
-    <ファイル>`（D03 §17.6 の 2、ADR-0040 第1項の 3）。置き場はパスの部分ごとに比べるので、
-    `oanda_mt5` と `oanda_mt5_sealed`・`oanda_mt5x` を取り違えない。この外のファイル（旧データの
-    CSV `data/raw/market/`、HistData の 1 分足 `data/raw/histdata/`、区分の違う置き場など）には
-    許可を出さない。
+    保存先のルートディレクトリは定義の区分で決まる（ADR-0040 第2項の 2。
+    `QualityCheckDefinition.raw_root`）: 封印の区分なら
+    `data/raw/oanda_mt5_sealed/<取得日>/<通貨>/<ファイル>`（D03 §16 の PR #109 の仮置き S2b-6。
+    ADR-0036 第4項）、研究履歴の区分なら `data/raw/oanda_mt5/<取得日>/<通貨>/<ファイル>`
+    （D03 §17.6 の 2、ADR-0040 第1項の 3）。保存先はパスの部分ごとに比べるので、`oanda_mt5` と
+    `oanda_mt5_sealed`・`oanda_mt5x` を取り違えない。この外のファイル（旧データの CSV
+    `data/raw/market/`、HistData の 1 分足 `data/raw/histdata/`、区分の違う保存先など）には許可を
+    出さない。
     """
     location = target.location
     parts = PurePosixPath(location).parts
@@ -183,7 +184,7 @@ def _swap_location_problem(target: RawFileTarget, raw_root: tuple[str, ...]) -> 
     """スワップの CSV が `data/raw/oanda_swap/<取得日>/<ファイル>` にあるか（D29 §3.9.4）。
 
     スワップの CSV は 1 本が 8 通貨を含み、通貨ごとの階層を持たない（D29 §3.2）。対象の銘柄は書か
-    ない（`symbol` は空）。置き場はパスの部分ごとに比べる（`oanda_swap` と `oanda_swapx` を取り違
+    ない（`symbol` は空）。保存先はパスの部分ごとに比べる（`oanda_swap` と `oanda_swapx` を取り違
     えない）。
     """
     location = target.location
@@ -429,11 +430,11 @@ def issue_final_evaluation_permit(
 ) -> FinalEvaluationPermit | WindowRefusal:
     """関所の最終評価の許可を発行する（D09 §9.10.2 の段 3。ADR-0036 第3項の「別の型・別の手順」）。
 
-    呼び出し側（`app.final_validation`）が段 1・段 2 の確かめ（申請の資格・origin の確かめ・
+    呼び出し側（`app.final_validation`）が段 1・段 2 の検査（申請の資格・origin の検査・
     窓の導出・出力先・能力検査・再計算・run の予測）を終えた後にだけ呼ぶ。ここでは段 2 (d)
     （消費の対象がすべて `SEALED`。`states` は origin の既定ブランチ上の消費の記録から導いた
     `(snapshot_id, partition)` の状態）を確かめ、許可の値を組み立てる。許可の発行の行は書かない
-    （仮置き R2-2）。許可は控えとロックとして手元にだけ持つ。
+    （仮置き R2-2）。許可は、許可の記録とロックとして手元にだけ持つ。
     """
     # 換算用の読み取りの対象も `SEALED` であること（`CONSUMED` は換算にも読まない。D06 v1.20 案
     # §19.14。やり直しはこの許可の換算用の読み取りの行がある partition を `SEALED` と読む。

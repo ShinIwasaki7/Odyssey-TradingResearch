@@ -9,18 +9,19 @@
 手順（fail-closed。ADR-0036 第7項）:
 
 1. **読む前の照合**（何も読まない。W3）: 元の版が承認済みで中身が識別子と合う（研究の run の読む口
-   `load_swap_table` と同じ確かめ）、封印の部分が未取り込み、取得の記録の写し
+   `load_swap_table` と同じ検査）、封印の部分が未取り込み、取得の記録の写し
    （`docs/data/oanda_swap_fetch_<取得日>/manifest.json`）の SHA-256・行の数・日付の範囲が元の版の
    記録と同じ、取り込みの規則（`configs/swap/oanda_tokyo_v1.yaml`）が元の版の規則と同じ、カレンダーが
    `fx_ny17_oanda` 版 2（仮置き 26【決定】）、窓の設定に取得の開始時点がある。
 2. **許可**: 承認済みの許可の定義 `oanda_swap_sealed_accept`（`configs/quality_checks/`）の下で、
-   原ファイル 1 本（置き場と SHA-256）だけを対象に、閲覧の記録の開始の行を書いてから読む。
-3. **道具**（許可の下）: 原ファイルを読み（許可が覆うことを読む前に確かめる）、封印の部分の行のハ
-   ッシュを元の版の記録と照らし（仮置き 151）、検査と区切り（`marketdata.application.swap_sealed_i
-   ntake`）、後継の版のファイルを組み立ての途中の置き場に書く。検査 1・2・3・10 に失敗すれば何も書
-   かない。
-4. **終了の行**を書けたときだけ、組み立てた置き場を最終の名前（`data/swap_tables/<後継の版の識別子
-   >/`）に移す。書けなければ組み立てた置き場を消し、結果を出さない（W2）。
+   原ファイル 1 本（保存先と SHA-256）だけを対象に、閲覧の記録の開始の行を書いてから読む。
+3. **ツール**（許可の下）: 原ファイルを読み（許可が覆うことを読む前に確かめる）、封印の部分の行の
+   ハッシュを元の版の記録と照らし（仮置き 151）、検査と区切り
+   （`marketdata.application.swap_sealed_intake`）、後継の版のファイルを組み立ての途中のフォルダに
+   書く。検査 1・2・3・10 に失敗すれば何も書かない。
+4. **終了の行**を書けたときだけ、組み立てたフォルダを最終の名前
+   （`data/swap_tables/<後継の版の識別子>/`）に移す。書けなければ組み立てたフォルダを消し、結果を
+   出さない（W2）。
 
 消費の記録は書かない（仮置き 157）。研究の run は後継の版の `sealed/` を開かない（
 `load_swap_table`）。
@@ -100,7 +101,7 @@ __all__ = [
     "swap_sealed_config_digest",
 ]
 
-#: 許可の定義の道具の名前と版（`configs/quality_checks/oanda_swap_sealed_accept.yaml`）。
+#: 許可の定義のツールの名前と版（`configs/quality_checks/oanda_swap_sealed_accept.yaml`）。
 SWAP_SEALED_TOOL: Final = ToolRef(name="oanda_swap_sealed_accept", version="1")
 #: 取り込みの規則（研究の期間の取り込みと同じファイル。D29 §3.8.3）。
 SWAP_RULES_PATH: Final = Path("configs") / "swap" / "oanda_tokyo_v1.yaml"
@@ -109,11 +110,11 @@ SWAP_SEALED_CALENDAR_PATH: Final = Path("configs") / "calendars" / "fx_ny17_oand
 SWAP_SEALED_CALENDAR: Final = ("fx_ny17_oanda", 2)
 #: 設定のダイジェストの材料（D29 §3.9.4。取り込みの規則・カレンダー版 2・封印の窓の設定）。
 SWAP_SEALED_CONFIG_FILES: Final = (SWAP_RULES_PATH, SWAP_SEALED_CALENDAR_PATH, SEALED_WINDOW_PATH)
-#: 原ファイルの名前（D29 §3.2。取り込みの道具の `tools/ops/swap_ingest/store.py` と同じ）。置き場
+#: 原ファイルの名前（D29 §3.2。取り込みのツールの `tools/ops/swap_ingest/store.py` と同じ）。保存先
 #: `SWAP_RAW_ROOT` は品質の許可の `SWAP_SEALED_RAW_ROOT` の import の別名（D35 の PR 3-1。別名の
 #: まま参照できるよう `__all__` に載せる）。
 SWAP_SOURCE_FILE_NAME: Final = "Tokyo-mt4-and-mt5swaps.csv"
-#: 値の版の manifest の形（取り込みの道具と同じ。`tools/ops/swap_ingest/stages.py`）。
+#: 値の版の manifest の形（取り込みのツールと同じ。`tools/ops/swap_ingest/stages.py`）。
 VERSION_MANIFEST_SCHEMA: Final = "odyssey.swap_table.manifest.v1"
 #: 封印の部分の検査の報告の形。
 SEALED_REPORT_SCHEMA: Final = "odyssey.swap_table.sealed_check_report.v1"
@@ -153,7 +154,7 @@ class SealedSwapFailed:
 
 
 def swap_raw_location(fetch_date: str) -> str:
-    """原ファイルの置き場（リポジトリの根からの POSIX 相対パス）。"""
+    """原ファイルの保存先（リポジトリのルートディレクトリからの POSIX 相対パス）。"""
     if not _FETCH_DATE.fullmatch(fetch_date):
         raise SwapSealedRefused(f"取得日 {fetch_date!r} は YYYY-MM-DD で渡すこと")
     return "/".join((*SWAP_RAW_ROOT, fetch_date, SWAP_SOURCE_FILE_NAME))
@@ -169,7 +170,7 @@ def _file_sha256(path: Path) -> str:
 def swap_sealed_config_digest(repo_root: Path) -> str:
     """許可の定義の設定のダイジェスト（D29 §3.9.4。価格の受入れと同じ形）。
 
-    固定したファイル（取り込みの規則・カレンダー版 2・封印の窓の設定）の置き場と SHA-256 の正規化
+    固定したファイル（取り込みの規則・カレンダー版 2・封印の窓の設定）の保存先と SHA-256 の正規化
     JSON の SHA-256。1 バイトでも変われば値が変わり、許可の定義（人間が merge で承認したもの）と一致
     しなくなる（ADR-0036 第4項）。
     """
@@ -238,8 +239,8 @@ def _require_fetch_record(repo_root: Path, base: _Base, fetch_date: str) -> str:
     """W3: 取得の記録の写しと元の版の記録が同じ原ファイルを指す。原ファイルの SHA-256 を返す。
 
     取得の記録の写しは封印の部分の行のハッシュを持たないので、封印の部分の行のハッシュは元の版の
-    manifest の記録（取り込みの道具が同じ原ファイルから作ったもの）と照らす（道具の中）。取得の記
-    録の写しとは、ファイル全体の SHA-256 と、封印の部分の行の数・日付の範囲を照らす（PR 2b-1 の仮
+    manifest の記録（取り込みのツールが同じ原ファイルから作ったもの）と照らす（ツールの中）。取得の
+    記録の写しとは、ファイル全体の SHA-256 と、封印の部分の行の数・日付の範囲を照らす（PR 2b-1 の仮
     置き）。
     """
     source = base.manifest.get("source")
@@ -259,15 +260,15 @@ def _require_fetch_record(repo_root: Path, base: _Base, fetch_date: str) -> str:
         raise SwapSealedRefused(
             "原ファイルの SHA-256 が、取得の記録の写しと元の版の記録とで違う（D29 仮置き 151）"
         )
-    # 受け取りの段は置き場をリポジトリの根からの相対パスで書くが、根の外に解決されたときは絶対パスで
-    # 書く（`tools/ops/swap_ingest/store.py` の `Layout.relative`）。どちらも末尾が置き場と同じなら
-    # 合う。
+    # 受け取りの段は保存先をリポジトリのルートディレクトリからの相対パスで書くが、ルートディレクトリ
+    # の外に解決されたときは絶対パスで書く（`tools/ops/swap_ingest/store.py` の
+    # `Layout.relative`）。どちらも末尾が保存先と同じなら合う。
     location = swap_raw_location(fetch_date)
     raw_copy = record.get("raw_copy")
     if not isinstance(raw_copy, str) or not (
         raw_copy == location or raw_copy.endswith("/" + location)
     ):
-        raise SwapSealedRefused(f"取得の記録の写しの原ファイルの置き場が違う: {path}")
+        raise SwapSealedRefused(f"取得の記録の写しの原ファイルの保存先が違う: {path}")
     rows = record.get("rows")
     sealed = rows.get("from_2024_01_01") if isinstance(rows, dict) else None
     keys = ("rows", "first_date", "last_date")
@@ -518,7 +519,8 @@ def accept_sealed_swap(
                 repository_root=root, request=request, tool=tool, now=now, new_id=new_id
             )
     except BaseException:
-        # 道具が止まった・終了の行を書けなかったときは、組み立てた置き場を消し結果を出さない（W2）。
+        # ツールが止まった・終了の行を書けなかったときは、組み立てたフォルダを消し結果を出さない
+        # （W2）。
         for staging in staged:
             discard_staged(staging)
         raise

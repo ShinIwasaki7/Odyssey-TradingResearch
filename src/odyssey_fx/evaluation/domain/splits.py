@@ -105,7 +105,7 @@ class SplitWindow(Enum):
 
 
 class PartialFold(Enum):
-    """端数の fold の置き場（研究ポリシーの `split.partial_fold`。2026-10-21 改訂。D13 §2.3 の
+    """端数の fold を置く側（研究ポリシーの `split.partial_fold`。2026-10-21 改訂。D13 §2.3 の
     手順 4、仮置き 4・23）。値は `AT_START`（評価範囲の始まり側に端数の fold を作る）だけで、
     端数の fold を作らない値は無い（D13-3 (a)）。"""
 
@@ -129,7 +129,7 @@ class SplitStandard:
     - `window`: `ROLLING` か `EXPANDING`。
     - `purge_seconds`: 選定区間の終わりと検証区間の始まりのあいだの空白（0 以上。検査5）。
     - `min_folds`: 生成される fold の数の下限（1 以上。検査7 の後半）。
-    - `partial_fold`: 端数の fold の置き場（2026-10-21 改訂。`AT_START` だけ。必須）。
+    - `partial_fold`: 端数の fold を置く側（2026-10-21 改訂。`AT_START` だけ。必須）。
     """
 
     range: Interval

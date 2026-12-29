@@ -16,7 +16,7 @@
   ないことを確かめる（D09 §9.11.12 の 1 の読込の検査。受入テスト F-1・F-2）。
 
 どの誤りも構造の誤り（`ConfigError`）で止まる。固定の記録（`research/candidate_fixes/`）の読込は
-`app.config.candidate_fix`（順 11 の PR 4c。ここでは置き場の位置だけを持つ）。
+`app.config.candidate_fix`（順 11 の PR 4c。ここでは保存先の位置だけを持つ）。
 成績・価格を読まない。
 """
 
@@ -82,10 +82,10 @@ __all__ = [
     "load_registered_forward_validation_rules",
 ]
 
-#: 置き場（リポジトリの根からの相対パス。仮置き F1-2）。
+#: 保存先（リポジトリのルートディレクトリからの相対パス。仮置き F1-2）。
 FORWARD_VALIDATION_DIRECTORY: Final = Path("configs/policies/forward_validation")
 _REGISTRY_FILE: Final = "registry.yaml"
-#: 固定の記録の置き場（仮置き F1-2。読込は `app.config.candidate_fix`）。
+#: 固定の記録の保存先（仮置き F1-2。読込は `app.config.candidate_fix`）。
 CANDIDATE_FIXES_DIRECTORY: Final = Path("research/candidate_fixes")
 
 _SCHEMA_VERSION: Final = 1
@@ -188,7 +188,9 @@ class LoadedForwardValidationRules:
 
 
 def forward_validation_rules_path(repo_root: Path, version: int) -> Path:
-    """規則のファイルの位置（`<根>/configs/policies/forward_validation/forward_validation_v<版>.yaml`）。"""
+    """規則のファイルの位置
+    （`<ルートディレクトリ>/configs/policies/forward_validation/forward_validation_v<版>.yaml`）。
+    """
     name = f"{FORWARD_VALIDATION_ID}_v{version}.yaml"
     return Path(repo_root) / FORWARD_VALIDATION_DIRECTORY / name
 
@@ -201,7 +203,9 @@ def forward_validation_registry_path(repo_root: Path) -> Path:
 def candidate_fix_path(
     repo_root: Path, experiment_id: ExperimentId, execution: int, fix_no: int
 ) -> Path:
-    """固定の記録の位置（`<根>/research/candidate_fixes/<experiment_id>/<execution>/<fix_no>.yaml`）。"""
+    """固定の記録の位置
+    （`<ルートディレクトリ>/research/candidate_fixes/<experiment_id>/<execution>/<fix_no>.yaml`）。
+    """
     return (
         Path(repo_root) / CANDIDATE_FIXES_DIRECTORY / str(experiment_id) / str(execution)
     ) / f"{fix_no}.yaml"

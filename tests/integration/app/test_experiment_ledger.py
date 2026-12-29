@@ -129,7 +129,7 @@ def test_the_listing_says_when_the_candidate_variant_was_not_run(tmp_path: Path)
     header = next(line for line in text.splitlines() if line.startswith("| 実験 |"))
     at = [cell.strip() for cell in header.strip("|").split("|")].index("組の判定")
     below = "共通基準を満たさない（`BELOW_STANDARD`）"
-    assert _row(text, "exp_b")[at : at + 3] == [below, f"{below}（LOW）", "走らせていない"]
+    assert _row(text, "exp_b")[at : at + 3] == [below, f"{below}（LOW）", "実行していない"]
     assert _row(text, "exp_a")[at + 1] == _row(text, "exp_a")[at + 2]
 
 

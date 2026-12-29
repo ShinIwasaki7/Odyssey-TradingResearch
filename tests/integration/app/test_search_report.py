@@ -1092,7 +1092,7 @@ def test_the_report_shows_the_screening_only_when_the_version_has_one(
     workspace: T02Workspace, base: _Base, tmp_path: Path
 ) -> None:
     repo = _repo_copy(workspace, tmp_path, base.ledger)
-    assert "前さばき" not in base.report
+    assert "前さばき" not in base.report and "事前スクリーニング" not in base.report
     version, screening = _screened_copy(base, tmp_path)
     _write_screening(screening)
     code, output = _report(version, repo)
@@ -1105,7 +1105,7 @@ def test_the_report_shows_the_screening_only_when_the_version_has_one(
     assert heading not in candidate
     section = standard.split(heading, 1)
     assert "#### 基準との比べ（判定に使わない）" in section[0]
-    assert "##### 前さばきを出せなかった" in section[1] and "人工の理由" in section[1]
+    assert "##### 事前スクリーニングを出せなかった" in section[1] and "人工の理由" in section[1]
     assert "`screening.json`" in section[1]
     # 足した行のほかは変わらない（判定・表・台帳の節は同じ）。
     kept = iter(text.splitlines())
@@ -1127,4 +1127,4 @@ def test_a_broken_screening_does_not_stop_the_report(
     code, output = _report(version, repo)
     assert code == 0, output
     text = (version / "report.md").read_text(encoding="utf-8")
-    assert "前さばきの結果を表示できない（`screening.json` の形が違う）" in text
+    assert "事前スクリーニングの結果を表示できない（`screening.json` の形が違う）" in text

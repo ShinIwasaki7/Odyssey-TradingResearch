@@ -92,7 +92,7 @@ class ConsumptionKind(Enum):
     - `CONSUMED`: 消費（この行があれば partition は `CONSUMED`）。
     - `CONVERSION_READ`: 換算用の読み取り（最終検証の許可の下で換算の脚としてだけ読んだ記録）。
       状態の導出に数えない（partition は `SEALED` のまま。決定 (21) (b)）。理由は
-      `FINAL_EVALUATION` だけ。版 1 の行の種別が `CONSUMED` だけだった読込（C2 より前の道具）は、
+      `FINAL_EVALUATION` だけ。版 1 の行の種別が `CONSUMED` だけだった読込（C2 より前のツール）は、
       この行を知らない種別として構造の誤りで止める側に倒れる（読み違えない）。
     """
 

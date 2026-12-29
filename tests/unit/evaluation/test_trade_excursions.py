@@ -595,7 +595,7 @@ def test_the_subsection_says_why_the_excursions_are_missing() -> None:
         funnel=None,
         widths=None,
     )
-    assert "取引の診断の実装 PR 2 より前に走った版" in _lines(old)
+    assert "取引の診断の実装 PR 2 より前に実行した版" in _lines(old)
 
 
 # --- application の組み立て（ポートに渡す区間・読みの制限）-----------------------------------

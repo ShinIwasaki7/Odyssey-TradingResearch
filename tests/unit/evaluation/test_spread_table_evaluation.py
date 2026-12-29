@@ -174,7 +174,7 @@ def test_the_search_report_adds_the_basis_block_only_for_a_table_version(tmp_pat
         f"（表の版 `{_REF.version_id}`）で計算した。",
         "- 表で幅を付けた約定: 1 件（版の単位の run の合計。評価の記録）",
         f"- {spread_material_note({'tick': 288, 'column': 0, 'both': 0})}",
-        "- 固定の幅で走った版とは費用の前提が違うので、並べて比べない。",
+        "- 固定の幅で実行した版とは費用の前提が違うので、並べて比べない。",
     ]
     assert _spread_table_basis_lines(_unit_inputs(tmp_path / "fixed", fixed)) == []  # type: ignore[arg-type]
 

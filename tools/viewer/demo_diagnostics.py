@@ -458,7 +458,7 @@ def add_diagnostics(directory: Path, state: str) -> None:
         section.extend([f"### {label}", ""])
         if variant not in plan.recipes:
             outcome["search"]["variants"] = {_STANDARD.value: {}, variant.value: None}
-            section.extend(["標準の組が満たさなかったので、走らせていない。", ""])
+            section.extend(["標準の組が満たさなかったので、実行していない。", ""])
             continue
         text, digest, lines, basis = _rendered(
             plan.recipes[variant], variant, plan.spread, _CANDIDATE in plan.recipes

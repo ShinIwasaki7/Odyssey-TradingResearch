@@ -17,7 +17,7 @@ from odyssey_fx.marketdata.domain.spread_sealed import PURPOSE_FINAL_VALIDATION,
 
 __all__ = ["SEALED_REQUIRED_DAYS_PATH", "load_sealed_required_days"]
 
-#: 必要な日数の設定の置き場（リポジトリの根からの相対パス）。
+#: 必要な日数の設定の保存先（リポジトリのルートディレクトリからの相対パス）。
 SEALED_REQUIRED_DAYS_PATH: Final = Path("configs") / "spread" / "sealed_required_days_v1.yaml"
 
 _SCHEMA_VERSION: Final = 1

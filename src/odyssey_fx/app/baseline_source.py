@@ -1,6 +1,7 @@
 """基準との比べで、カードの実験の鍵に当たる基準の実験を探す口（D45 §5.2・§7.1、実装 A-3）。
 
-`evaluation.application.baseline_comparison.BaselineSource` を、成果物の根（`runs/`）の上で満たす。
+`evaluation.application.baseline_comparison.BaselineSource` を、成果物のルートディレクトリ
+（`runs/`）の上で満たす。
 
 - **鍵**（D45 §5.2、仮置き 8 の決定）: 通貨・研究ポリシーの版・研究用 snapshot の組・基準の
   定義の版。カードの実験の記録票（研究ポリシーの版・組ごとの snapshot）と執行の系列の通貨から作る。
@@ -12,12 +13,13 @@
   無い（基準の定義が無い）」、定義があれば比べを作らず「出せない（事前登録の記録に版が無い）」
   （D45 §17.2 の決定 A3b-2 = B・仮置き 9 = B。現行の版で代えない）。
 - **基準の実験の識別子**: 基準の事前登録の生成と同じ形（D45 §15.2 の通知 A2-N1。
-  `tools/ops/baselines/prereg.py` の `BaselineKey.experiment_id`。試験が同じ字になることを
+  `tools/ops/baselines/prereg.py` の `BaselineKey.experiment_id`。テストが同じ字になることを
   確かめる）。
-- **探す場所**: この実験と同じ成果物の根の `experiments/<基準の実験>/v1/`（基準の実験は版 1 だけ。
-  通知 A2-N2）。鍵が完全に一致する基準とだけ比べ、別の鍵の基準で代えない（D45 §5.2）。
-  `baseline_source_for` に `baseline_root` を渡すと、その根の下で探す（Mac で走るカードに、実行器が
-  AWS で走った基準を使い捨ての写しで渡す。D45 第18節、2026-12-19 の人間の決定）。
+- **探す場所**: この実験と同じ成果物のルートディレクトリの `experiments/<基準の実験>/v1/`（基準の
+  実験は版 1 だけ。通知 A2-N2）。鍵が完全に一致する基準とだけ比べ、別の鍵の基準で代えない
+  （D45 §5.2）。`baseline_source_for` に `baseline_root` を渡すと、そのルートディレクトリの下で探す
+  （Mac で実行するカードに、Voyager Research Engine が AWS で実行した基準を使い捨ての写しで渡す。
+  D45 第18節、2026-12-19 の人間の決定）。
 - **状態**（D45 §5.2 の表 2-B の F5）: 版のディレクトリが無い・あっても記録票のファイルが無い
   （AWS の計算機は全実験の束縛の記録だけを落とすので、記録票の無いディレクトリがありうる）→ 基準が
   まだ無い（B0）、結末記録が無い → 作っている途中（B1）、結末が完了でない → 作れない（B3・B4）、
@@ -25,14 +27,14 @@
   読めない・記録票が鍵と合わない → 出せない（理由）。どれも例外を投げない（カードを止めない。
   仮置き 15 の決定）。
 - **基準の実験を渡せなかった印**（D45 第18節、人間の決定 2026-12-20）: AWS の計算機の係は、
-  仕事の書式で渡すはずの基準の実験を渡せなかった（ダイジェストの違い・run の詳細の欠け・置き場の
+  仕事の書式で渡すはずの基準の実験を渡せなかった（ダイジェストの違い・run の詳細の欠け・保存先の
   失敗・準備の枠の超過・一覧が空）とき、版のディレクトリに理由のファイル
-  （`NOT_DELIVERED_FILE`）を置く。Mac で走るカードの実行器も、AWS で走った基準の写しを決まった
-  回数だけ試しても取ってこられないとき、使い捨ての写しの根に同じ形の理由のファイルだけを置いて
-  渡す（D45 第18節の仮置き A3a-20 = B）。あれば記録票を読む前に「出せない（基準の実験を渡せ
-  なかった（理由））」を返す（「まだ無い」と区別する）。どちらの道かは理由の文が自分で言う（計算機の
-  係の理由・実行器の理由）。理由のファイルは作業用・使い捨ての写しにだけ置かれ、研究の置き場には
-  上げない。
+  （`NOT_DELIVERED_FILE`）を置く。Mac で実行するカードの Voyager Research Engine も、AWS で実行した
+  基準の写しを決まった回数だけ試しても取ってこられないとき、使い捨ての写しのルートディレクトリに同じ
+  形の理由のファイルだけを置いて渡す（D45 第18節の仮置き A3a-20 = B）。あれば記録票を読む前に
+  「出せない（基準の実験を渡せなかった（理由））」を返す（「まだ無い」と区別する）。どちらの道かは
+  理由の文が自分で言う（計算機の係の理由・Voyager Research Engine の理由）。理由のファイルは
+  作業用・使い捨ての写しにだけ置かれ、研究の保存先には上げない。
 """
 
 from __future__ import annotations
@@ -92,8 +94,8 @@ __all__ = [
 BASELINE_VERSION: Final = 1
 #: 基準の実験を渡せなかったときに、その版のディレクトリに置く理由のファイルの名前
 #: （中身は `{"schema_version": 1, "experiment": <基準の実験>, "reason": <理由>}`。上の説明）。
-#: 計算機の係（`tools.cloud.compute_agent.agent`）と実行器（`tools.ops.research_runner.runner`。
-#: D45 第18節の仮置き A3a-20 = B）もこの名前を使う。
+#: 計算機の係（`tools.cloud.compute_agent.agent`）と Voyager Research Engine
+#: （`tools.ops.research_runner.runner`。D45 第18節の仮置き A3a-20 = B）もこの名前を使う。
 NOT_DELIVERED_FILE: Final = "baseline_not_delivered.json"
 #: 理由のファイルが読めない・形が違うときの理由。
 _UNREADABLE_REASON: Final = "理由を読めない"
@@ -138,7 +140,7 @@ def _calendar_of(manifest: ExperimentManifest) -> TradingCalendar | None:
 
 
 class FileSystemBaselineSource:
-    """成果物の根の上の基準の実験を探す口（`BaselineSource` を構造的に満たす）。
+    """成果物のルートディレクトリの上の基準の実験を探す口（`BaselineSource` を構造的に満たす）。
 
     `problem` は鍵を作る前に分かった「比べられない理由」（定義が無い・定義にこの通貨が無い・定義が
     読めない）。あれば基準の実験を探さずにそれを返す。
@@ -266,8 +268,8 @@ def baseline_path_run_ids(directory: Path) -> tuple[str, ...]:
     """基準の実験の版のディレクトリから、比べの材料が読む経路の区間の run の識別子を返す。
 
     `path_profile` が資産の点と取引（`equity_points`・`segment_trade_facts`）を読む
-    `runs/<run_id>/` の run_id を、走らせた組について重複なく昇順で返す（実行器が AWS で
-    走った基準の使い捨ての写しを作るときに、写す run を決める。D45 第18節）。
+    `runs/<run_id>/` の run_id を、実行した組について重複なく昇順で返す（Voyager Research Engine が
+    AWS で実行した基準の使い捨ての写しを作るときに、写す run を決める。D45 第18節）。
 
     選び方は比べの材料の取引日の点（`baseline_comparison._days`）と同じにする: 経路が判定できない
     で終えた・区間が無い組は読まないので含めず、区間の行のうち試行の無い行（`trial_index` が
@@ -316,8 +318,9 @@ def baseline_source_for(
     （事前登録の記録に版が無い）」（現行の版で代えない。決定 A3b-2 = B・仮置き 9 = B）。
 
     `baseline_root` を渡すと、基準の実験（`runs/experiments/<基準>/v1/`）と経路の区間の run
-    （`runs/<run_id>/`）を `artifacts_root` ではなくその根の下で探す（実行器が AWS で走った基準の
-    使い捨ての写しを渡す。D45 第18節）。省くと今までどおり `artifacts_root` の下で探す。
+    （`runs/<run_id>/`）を `artifacts_root` ではなくそのルートディレクトリの下で探す
+    （Voyager Research Engine が AWS で実行した基準の使い捨ての写しを渡す。D45 第18節）。省くと
+    今までどおり `artifacts_root` の下で探す。
     """
     if manifest.experiment_name.startswith(BASELINE_EXPERIMENT_PREFIX):
         return None

@@ -2,11 +2,11 @@
 
 出典: D29 §3.6・§4、仮置き 10・25・39・45【決定】。
 
-**置き場（D29-16 (a)【決定】）**: 形と識別子の計算は、取り込みの道具の PR（PR 2）では
+**コードの場所（D29-16 (a)【決定】）**: 形と識別子の計算は、取り込みのツールの PR（PR 2）では
 `tools/ops/swap_ingest/table.py` に置き、エンジンの PR（PR 3）でここへ移した。
-道具（書く側）はこのモジュールを import し、エンジン（読む側）も同じ関数で識別子を確かめる。
+ツール（書く側）はこのモジュールを import し、エンジン（読む側）も同じ関数で識別子を確かめる。
 移す前後で、同じ人工の値の版の識別子と研究の期間の部分のダイジェストが変わらないことを、
-試験（`tests/unit/tools/test_swap_ingest_table.py` の固定値）で確かめる。
+テスト（`tests/unit/tools/test_swap_ingest_table.py` の固定値）で確かめる。
 関数の本体は移す前と同じである。
 
 - 表（`table.csv`。版管理の外）: 1 行 = 日付 × 通貨ペア × 向き。列
@@ -99,7 +99,7 @@ SEALED_DIRECTORY: Final = "sealed"
 SEALED_CLASS_NAMES: Final = frozenset({"HOLDOUT_SINCE_2024", "FORWARD_HOLDOUT"})
 
 _HEX64: Final = re.compile(r"[0-9a-f]{64}")
-#: 週の始まりの綴り（`YYYYMMDDTHHMMZ`。仮置き 152【決定】の置き場の名前）。
+#: 週の始まりの綴り（`YYYYMMDDTHHMMZ`。仮置き 152【決定】の保存先の名前）。
 _WEEK_START: Final = re.compile(r"\d{8}T\d{4}Z")
 #: 通貨ペアの綴り（基盤の銘柄名。`USDJPY` など）。
 _SYMBOL: Final = re.compile(r"[A-Z]{6}")
@@ -229,7 +229,7 @@ class SealedPartitionEntry:
 
     @property
     def relative_path(self) -> str:
-        """値の版のディレクトリからの置き場（`sealed/<通貨ペア>/<区分>/<週の始まり>.csv`）。"""
+        """値の版のディレクトリからの保存先（`sealed/<通貨ペア>/<区分>/<週の始まり>.csv`）。"""
         return f"{SEALED_DIRECTORY}/{self.symbol}/{self.access_class}/{self.week_start}.csv"
 
     def material(self) -> list[Any]:
@@ -420,7 +420,7 @@ class SwapLookupMiss(Enum):
     - `EARLY_PERIOD_UNSELECTED`: 2017-01〜2019-03 の日付で、値の版の作り方が「未選択」
       （D29 §4.6 の (1)、D29-3）。その期間の行が値の版にあっても値を使わない。
     - `BEFORE_FIRST_DATE`: 値の版の最初の日より前。
-    - `AFTER_LAST_DATE`: 値の版の最後の日より後（D29-12【決定】。値の表を取り直してから走らせる）。
+    - `AFTER_LAST_DATE`: 値の版の最後の日より後（D29-12【決定】。値の表を取り直してから実行する）。
     - `NO_ROW`: 値の版の期間の中なのに、その日付・通貨ペア・向きの行が無い（通貨ペアが値の版に無い、
       カレンダーの食い違いなど）。
     """
