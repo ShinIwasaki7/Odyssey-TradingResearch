@@ -45,7 +45,7 @@ AT_FORMAT: Final = "%Y-%m-%d %H:%M"
 AT_FORM: Final = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}")
 # 置き場のフォルダの名前だけを受ける（問いの文や人間の言葉が記録に入らないように）。
 TOPIC_FORM: Final = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
-# 人間の答えの控え。記録のファイルと同じ置き場からの相対のパスだけを受ける。
+# 人間の答えの記録。効果の記録のファイルと同じ保存先からの相対のパスだけを受ける。
 SOURCE_FORM: Final = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*/answers_[A-Za-z0-9._-]*\.md")
 WORDING: Final = "wording"  # 数えから外してよい理由は、言葉の選び方の変更の 1 種類だけ（方針 §6.6）
 NUMBER_MAX: Final = 99_999  # 打ち間違いの桁を止める上限
@@ -203,7 +203,7 @@ def record_problem(raw: object) -> str | None:
     if "source" in raw and not (
         isinstance(raw["source"], str) and SOURCE_FORM.fullmatch(raw["source"])
     ):
-        return "人間の答えの控え（source）は <置き場のフォルダ>/answers_….md で書く"
+        return "人間の答えの記録（source）は <フォルダ>/answers_….md で書く"
     for name in (*counts, *(name for name in optional if name in raw)):
         # 直した物・不要な確認は、0 件なら書く物が無い。
         least = 1 if name == "items" else 0
@@ -304,7 +304,9 @@ def _apply_reclassify(topic: Topic, record: Record, at: datetime) -> str | None:
             f"（{topic.counted_provisional} 件）より多い"
         )
     topic.wording += record["items"]
-    topic.wording_sources.append(f"後から外した {record['items']} 件の控え {record['source']}")
+    topic.wording_sources.append(
+        f"後から外した {record['items']} 件の元になった答え {record['source']}"
+    )
     return None
 
 
@@ -312,7 +314,9 @@ def _apply_recount(topic: Topic, record: Record, at: datetime) -> str | None:
     if record["items"] > topic.wording:
         return f"数えに戻す数が、数えから外した物（{topic.wording} 件）より多い"
     topic.wording -= record["items"]
-    topic.wording_sources.append(f"数えに戻した {record['items']} 件の控え {record['source']}")
+    topic.wording_sources.append(
+        f"数えに戻した {record['items']} 件の元になった答え {record['source']}"
+    )
     return None
 
 
@@ -386,7 +390,7 @@ def write(path: Path, record: Record, now: datetime) -> Topic:
         raise LogError(problem)
     source = record.get("source")
     if source is not None and not (path.parent / source).is_file():
-        raise LogError(f"人間の答えの控え {path.parent / source} が無い")
+        raise LogError(f"人間の答えの記録 {path.parent / source} が無い")
     line = json.dumps(record, ensure_ascii=False, sort_keys=True) + "\n"
     try:
         with path.open("a", encoding="utf-8") as handle:
@@ -583,7 +587,7 @@ def _parser() -> argparse.ArgumentParser:
     unneeded = command("unneeded", "レビューが「不要な確認」と指摘したときに書く", at=True)
     unneeded.add_argument("--items", type=int, required=True, help="不要な確認とされた項目の数")
     command("defect", "main に入った不具合の原因が仮決定だと分かったときに書く", pr=True)
-    source_help = "人間の答えの控え。記録と同じ置き場からの <フォルダ>/answers_….md"
+    source_help = "人間の答えの記録。効果の記録と同じ保存先からの <フォルダ>/answers_….md"
     reclassify = command(
         "reclassify",
         "もう書いた返事の仮決定の変更を、言葉の選び方の変更として数えから外すときに書く",

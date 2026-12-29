@@ -376,7 +376,7 @@ def test_review_is_due_after_ten_finished_prs(log: Log) -> None:
 
 @pytest.fixture
 def wording_log(log: Log) -> Log:
-    """40 件のうち 11 件を人間が変えた記録（27.5%）と、人間の答えの控え。"""
+    """40 件のうち 11 件を人間が変えた記録（27.5%）と、人間の答えの記録。"""
     source = log.path.parent / SOURCE
     source.parent.mkdir()
     source.write_text("架空の答え\n", encoding="utf-8")
@@ -404,11 +404,11 @@ def test_reclassify_takes_wording_out_of_the_revert_rate(wording_log: Log) -> No
     }
     text = wording_log.summary()
     assert "当たらない（仮決定 40 件のうち、変えた物 1 件・2.5%）" in text
-    # 外した件数・理由・控え・外さないときの割合を、黙って消さない。
+    # 外した件数・理由・元になった答え・外さないときの割合を、黙って消さない。
     assert "変えた物 11 件（うち言葉の選び方の変更 10 件）" in text
     assert "数えから外した物: 10 件（理由: 言葉の選び方の変更" in text
     assert "外さなければ、変えた物 11 件・27.5%" in text
-    assert f"- {TOPIC}: 10 件。後から外した 10 件の控え {SOURCE}" in text
+    assert f"- {TOPIC}: 10 件。後から外した 10 件の元になった答え {SOURCE}" in text
 
 
 def test_what_is_left_can_still_hit(wording_log: Log) -> None:
@@ -435,7 +435,7 @@ def test_recount_puts_wording_back(wording_log: Log) -> None:
     text = wording_log.summary()
     assert "**当たる**。仮決定 40 件のうち、人間が変えた物が 11 件" in text
     assert "数えから外した物: 0 件" in text
-    assert "数えに戻した 10 件の控え" in text
+    assert "数えに戻した 10 件の元になった答え" in text
 
 
 def test_wording_does_not_hide_a_defect(wording_log: Log) -> None:

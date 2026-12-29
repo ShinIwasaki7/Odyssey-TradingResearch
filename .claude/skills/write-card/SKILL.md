@@ -6,16 +6,16 @@ description: Use this skill in Odyssey-TradingResearch when the human gives a tr
 # カードの書き手を起動する（D30 §3.1、D30-1 (a)）
 
 人間が日本語で書いた戦略の文から、人間の口の仮説カード（書式の版 3。人間の文を項目 `request` にそのまま写し、理由の欄と種類の札を書く。D47 §3）を 1 枚書く役。
-**成績を読まない**（実行器が起動する発想役・分析役・確かめ役とは違う）。実行器は起動しない。
+**成績を読まない**（Voyager Research Engine が起動する発想役・分析役・確かめ役とは違う）。Voyager Research Engine は起動しない。
 
 | 役割 | 定義 | モデル | 起動する者 | やること |
 |---|---|---|---|---|
-| **カードの書き手** | `card-writer` | Opus | 司令塔か人間（実行器ではない） | 既存の部品だけでカードを `research/hypotheses/queue/` に 1 枚書き、カードの機械の検査（`check`）を当て、補ったこと・足りない部品・問いを返す |
+| **カードの書き手** | `card-writer` | Opus | 司令塔か人間（Voyager Research Engine ではない） | 既存の部品だけでカードを `research/hypotheses/queue/` に 1 枚書き、カードの機械の検査（`check`）を当て、補ったこと・足りない部品・問いを返す |
 
-起動の手順（カードは PR になるので、カードの PR のための worktree の根で行う。CLAUDE.md の隔離）:
+起動の手順（カードは PR になるので、カードの PR のための worktree のルートディレクトリで行う。CLAUDE.md の隔離）:
 
 1. 人間の文を、一字も変えずにリポジトリの外のファイル（例: scratchpad の `request.txt`。末尾は改行 1 つ）に保存する。worktree で `uv sync` を 1 回済ませる。
-2. 書き手を別プロセスで起動する（道具を `check` の 1 コマンドと `queue/` への書き込みに絞る。`<REQ>` は 1 のファイル、`<NOW>` はいまの UTC の時刻）:
+2. 書き手を別プロセスで起動する（ツールを `check` の 1 コマンドと `queue/` への書き込みに絞る。`<REQ>` は 1 のファイル、`<NOW>` はいまの UTC の時刻）:
 
    ```
    CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 CLAUDE_CODE_DISABLE_CLAUDE_MDS=1 \
