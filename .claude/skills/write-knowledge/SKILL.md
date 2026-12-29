@@ -6,11 +6,11 @@ description: Use this skill in Odyssey-TradingResearch when the human hands over
 # 要約の書き手を起動する（D47 §4.3、決定 D47-3）
 
 人間が選んで利用条件を確かめ、手元のファイルにした外部の資料（発行が 2023 年以前）から、発想役が読む外部知識の要約を
-`research/knowledge/` に 1 本書く役。**成績を読まない**・**ネットにつながない**（実行器が起動する発想役・分析役・確かめ役とは違う）。実行器は起動しない。
+`research/knowledge/` に 1 本書く役。**成績を読まない**・**ネットにつながない**（Voyager Research Engine が起動する発想役・分析役・確かめ役とは違う）。Voyager Research Engine は起動しない。
 
 | 役割 | 定義 | モデル | 起動する者 | やること |
 |---|---|---|---|---|
-| **要約の書き手** | `knowledge-writer` | Opus | 司令塔か人間（実行器ではない） | 渡された資料のファイルだけから要約を 1 本書き、要約集の機械の検査（`check`）を当て、補ったこと・気づいたことを返す |
+| **要約の書き手** | `knowledge-writer` | Opus | 司令塔か人間（Voyager Research Engine ではない） | 渡された資料のファイルだけから要約を 1 本書き、要約集の機械の検査（`check`）を当て、補ったこと・気づいたことを返す |
 
 起動の手順（要約は PR になるので、要約の PR のための worktree のルートディレクトリで行う。CLAUDE.md の隔離）:
 
@@ -34,4 +34,4 @@ description: Use this skill in Odyssey-TradingResearch when the human hands over
 4. 「要約を書いた」なら、`git status --porcelain research/knowledge` の行が 1 つだけで、書き手が返した新しいファイル（`??`）であることを確かめる
    （違えば既存のファイルを書き換えたので、`git checkout` で戻して人間に伝える）。`uv run python -m tools.ops.knowledge check` が合格であることを確かめる。
 5. 要約 1 ファイルだけを定型でない PR にする（本文に出典・利用条件を確かめた結果・補ったこと。Codex のレビューは通常の PR のまま）。
-   人間が PR で読み（1 本あたり 15〜30 分の見込み）、merge で承認する。merge した後の発想役の起動から、束の `knowledge/` に入る。
+   人間が PR で読み（1 本あたり 15〜30 分の見込み）、merge で承認する。merge した後の発想役の起動から、エージェント入力用ディレクトリの `knowledge/` に入る。

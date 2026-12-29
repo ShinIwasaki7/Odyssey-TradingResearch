@@ -1,6 +1,6 @@
 ---
 name: explain-again
-description: 直前の説明が分からなかったときに、人間が /explain-again と入力して使う。分かりにくかった表現を特定し、その表現を使わずに説明し直し、同じことが起きないようにする記録を提案する。語を指定してもよい（例 /explain-again 前さばき）。
+description: 直前の説明が分からなかったときに、人間が /explain-again と入力して使う。分かりにくかった表現を特定し、その表現を使わずに説明し直し、同じことが起きないようにする記録を提案する。語を指定してもよい（例 /explain-again 封印）。
 disable-model-invocation: true
 ---
 

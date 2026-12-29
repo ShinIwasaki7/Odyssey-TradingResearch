@@ -4,9 +4,9 @@ FX 戦略研究基盤（Python 3.12、import 名 `odyssey_fx`）。
 
 ## 実行と検証
 
-- Python は必ず `uv run python` で走らせる。シェルの `python3` は、`.python-version` の版が pyenv に無いので落ちる。
-- 静的検査は 4 つ: `uv run ruff check .` / `uv run ruff format --check .` / `uv run mypy` / `uv run lint-imports`。mypy だけは数分かかることがあるので、ほかの検査と並べて走らせる。
-- 手元で走らせるテストは、変えた所のテストと見張りのテストだけ。全部のテストは CI に任せる（選び方と例外の 3 つの場面の正本は `docs/pr_review_policy.md` §4 の 2026-12-24 の注記）。手順と、並べて走らせる命令は Skill `verify`。
+- Python は必ず `uv run python` で実行する。シェルの `python3` は、`.python-version` の版が pyenv に無いので落ちる。
+- 静的検査は 4 つ: `uv run ruff check .` / `uv run ruff format --check .` / `uv run mypy` / `uv run lint-imports`。mypy だけは数分かかることがあるので、ほかの検査と並べて実行する。
+- 手元で実行するテストは、変えた所のテストとガードテストだけ。全部のテストは CI に任せる（選び方と例外の 3 つの場面の正本は `docs/pr_review_policy.md` §4 の 2026-12-24 の注記）。手順と、並べて実行する命令は Skill `verify`。
 - 配置・完了の定義・してはいけないことの正本は `AGENTS.md`。本ファイルがあると自動では読まれないので、コードを変える前に「Repository expectations」を読む。
 
 ## 絶対ルール
@@ -27,7 +27,7 @@ FX 戦略研究基盤（Python 3.12、import 名 `odyssey_fx`）。
 複数セッションを別ブランチで安全に並行させるため、開始ブランチが何であれ、判断は二択にする: **コミットを生む → `EnterWorktree` で `.claude/worktrees/<task>` に隔離（基点は origin/main）/ read-only（質問・調査・分析・PR レビュー・相談）→ 現ディレクトリのまま**。
 
 - 完了/中断時は `ExitWorktree`（keep=再開 / remove=破棄）。PR は worktree から `gh pr create` まで完結可。
-- **Codex review ループは承認停止なしで自走すること**（push→PR→`@codex review`→ポーリング→分類→修正→再依頼）。**人間に確認するのは merge 前のみ**（例外: 研究の実行器が作る定型の PR は、Codex のレビューと人間の確認を求めず、CI の機械の検査の合格で merge する。範囲と条件は `docs/pr_review_policy.md` §2・§7 の「2026-11-15 の例外」と ADR-0043）。**終了条件・対象範囲の決め方・安全弁・利用上限の扱いは `docs/pr_review_policy.md` が正本**（§3.1 対象範囲と3分類、§4 レビューの回し方、§7 merge 前提）。手順の並びは `.claude/skills/pr-review/SKILL.md`。
+- **Codex review ループは承認停止なしで自走すること**（push→PR→`@codex review`→ポーリング→分類→修正→再依頼）。**人間に確認するのは merge 前のみ**（例外: Voyager Research Engine が作る定型の PR は、Codex のレビューと人間の確認を求めず、CI の機械の検査の合格で merge する。範囲と条件は `docs/pr_review_policy.md` §2・§7 の「2026-11-15 の例外」と ADR-0043）。**終了条件・対象範囲の決め方・レビュー回数上限・利用上限の扱いは `docs/pr_review_policy.md` が正本**（§3.1 対象範囲と3分類、§4 レビューの回し方、§7 merge 前提）。手順の並びは `.claude/skills/pr-review/SKILL.md`。
 
 ## 人間向け説明の用語ルール
 

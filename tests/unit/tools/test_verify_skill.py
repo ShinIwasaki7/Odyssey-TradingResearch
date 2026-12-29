@@ -31,7 +31,7 @@ def _skill() -> str:
 
 def _guards_in_policy() -> set[str]:
     text = POLICY.read_text(encoding="utf-8")
-    start = text.index("3. **見張りのテスト**")
+    start = text.index("3. **ガードテスト**")
     block = re.search(r"```\n(?P<body>.*?)```", text[start:], re.DOTALL)
     assert block is not None
     return set(_TEST_PATH.findall(block["body"]))
