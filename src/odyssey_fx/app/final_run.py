@@ -151,6 +151,7 @@ from odyssey_fx.marketdata.application.snapshot_access import (
     FinalSources,
     ReadableSnapshot,
     VerifiedPartitionBars,
+    readable_surface,
 )
 from odyssey_fx.marketdata.domain.bar import Bar
 from odyssey_fx.marketdata.domain.calendar import TradingCalendar, trading_day_ends
@@ -1035,14 +1036,14 @@ class RecordedFinalRunner:
             return conversion_supply(
                 execution=ConversionSource(
                     snapshot=execution.snapshot,
-                    allowed_partitions=execution.allowed_partitions,
-                    partition_bars=execution_bars,
+                    minutes_of=readable_surface(
+                        execution_bars, execution.allowed_partitions
+                    ).bars_or_empty,
                     observation=execution.observation,
                 ),
                 conversion=ConversionSource(
                     snapshot=research.snapshot,
-                    allowed_partitions=allowed,
-                    partition_bars=verified,
+                    minutes_of=readable_surface(verified, allowed).bars_or_empty,
                     observation=observation,
                 ),
                 fallback_timeframe=minute,

@@ -8,28 +8,31 @@
    能力検査の材料（`backtest.application.run_backtest.ConversionSupply`）の組み立て
 
 を持つ。業務の規則（経路・率・古さ）は `backtest.portfolio.conversion` が持つ（D01 §7）。
-読むのは承認済みの snapshot の manifest と、読み取りの関門を通した研究履歴の partition の足だけで、
-価格は記録にも理由の文にも出さない。
+読むのは承認済みの snapshot の manifest と、照合を通した 1 分足だけで（`ConversionSource`）、価格は
+記録にも理由の文にも出さない。
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from types import MappingProxyType
 
 from odyssey_fx.backtest.application.run_backtest import ConversionSupply
-from odyssey_fx.backtest.portfolio.conversion import last_minute_index
+from odyssey_fx.backtest.portfolio.conversion import (
+    IndexedMinutes,
+    ObservedMinute,
+    last_minute_index,
+)
 from odyssey_fx.common.refs import SnapshotRef
 from odyssey_fx.common.symbol import Symbol
 from odyssey_fx.common.time import Interval, UtcTime
 from odyssey_fx.common.timeframe import TimeframeRef
 from odyssey_fx.marketdata.application.mt5_observation import Mt5Observation
-from odyssey_fx.marketdata.application.snapshot_access import ReadableSnapshot, readable_surface
-from odyssey_fx.marketdata.domain.bar import Bar
+from odyssey_fx.marketdata.application.snapshot_access import ReadableSnapshot
 from odyssey_fx.marketdata.domain.errors import MarketDataValueError
 from odyssey_fx.marketdata.domain.series import PriceBasis, SeriesId
-from odyssey_fx.marketdata.domain.snapshot import PartitionId, SnapshotManifest
+from odyssey_fx.marketdata.domain.snapshot import SnapshotManifest
 
 __all__ = [
     "ConversionSnapshotMismatch",
@@ -126,16 +129,16 @@ def require_conversion_pairing(
 
 @dataclass(frozen=True, slots=True)
 class _MinuteBars:
-    """1 通貨ペアの 1 分足（開始時刻の昇順。読み取り面が並べてある）と、それを読む snapshot。
+    """1 通貨ペアの 1 分足（開始時刻の昇順）と、それを読む snapshot。
 
     供給は run ごとに組み立てるので、全部の足の索引は持たない（D65 第3.2節の 10）。
     """
 
     series: SeriesId
     snapshot_ref: SnapshotRef
-    bars: tuple[Bar, ...]
+    bars: IndexedMinutes[ObservedMinute]
 
-    def last_ending_by(self, moment: UtcTime) -> Bar | None:
+    def last_ending_by(self, moment: UtcTime) -> ObservedMinute | None:
         """終わりが `moment` 以下の最後の記録のある 1 分足。"""
         index = last_minute_index(self.bars, moment, lambda bar: bar.bar_start)
         while index >= 0:
@@ -168,7 +171,7 @@ class SnapshotConversionQuotes:
         object.__setattr__(self, "minutes", MappingProxyType(dict(self.minutes)))
         object.__setattr__(self, "snapshots", MappingProxyType(dict(self.snapshots)))
 
-    def last_minute(self, symbol: Symbol, moment: UtcTime) -> Bar | None:
+    def last_minute(self, symbol: Symbol, moment: UtcTime) -> ObservedMinute | None:
         found = self.minutes.get(symbol)
         return None if found is None else found.last_ending_by(moment)
 
@@ -190,17 +193,19 @@ class SnapshotConversionQuotes:
 
 @dataclass(frozen=True, slots=True)
 class ConversionSource:
-    """換算の脚を読む snapshot 1 つ（読み取りの関門を通した足と許可集合）。
+    """換算の脚を読む snapshot 1 つ。
+
+    `minutes_of` は、系列の、許可された照合済みの 1 分足（開始時刻の昇順。無ければ空）を返す。研究の
+    run の換算の snapshot は開始の時刻と終値だけの並びを、ほかは足の並びを渡す（D67 第3.3節）。
 
     `observation` は取得不足の区間を引く検査報告の索引（`None` なら `snapshot` の検査報告から
     作る）。最終検証の run は、研究履歴の snapshot の検査報告に、関所の許可の並びが指す封印の
-    snapshot の検査報告を合わせた索引を渡す（足は研究履歴の partition と並びの partition の両方を
-    `partition_bars` に持つ。D06 v1.20 案 §19.14）。
+    snapshot の検査報告を合わせた索引を渡す（足は研究履歴の partition と並びの partition の両方。
+    D06 v1.20 案 §19.14）。
     """
 
     snapshot: ReadableSnapshot
-    allowed_partitions: frozenset[PartitionId]
-    partition_bars: Mapping[PartitionId, Sequence[Bar]]
+    minutes_of: Callable[[SeriesId], IndexedMinutes[ObservedMinute]]
     observation: Mt5Observation | None = None
 
 
@@ -240,11 +245,10 @@ def conversion_supply(
         series = _minute_series(manifest, symbol)
         if series is None:
             continue
-        surface = readable_surface(source.partition_bars, source.allowed_partitions)
         minutes[symbol] = _MinuteBars(
             series=series,
             snapshot_ref=SnapshotRef(snapshot_id=manifest.snapshot_id()),
-            bars=surface.bars_or_empty(series),
+            bars=source.minutes_of(series),
         )
         observations[series] = (
             source.observation

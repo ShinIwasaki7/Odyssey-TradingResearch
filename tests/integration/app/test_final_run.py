@@ -355,7 +355,8 @@ def env(tmp_path_factory: pytest.TempPathFactory) -> Iterator[_Env]:
 def _recorded_reads() -> Iterator[list[str]]:
     """この中で読んだ足の partition の並び（`<snapshot>:<partition>`。`permit.json` と同じ形）。
 
-    足に直さない照合（`require_recorded_file`）は、最終検証には当てない。呼ばれたら失敗する。
+    足に直さない照合（`require_recorded_file`）と、開始の時刻と終値だけの読み方
+    （`read_minute_closes`）は、最終検証には当てない。呼ばれたら失敗する。
     """
     seen: list[str] = []
     read = ParquetSnapshotStore.read_partition
@@ -365,11 +366,12 @@ def _recorded_reads() -> Iterator[list[str]]:
         return read(store, snapshot, partition_id, *args, **kwargs)
 
     def refuse(*args: Any) -> None:
-        pytest.fail("最終検証が、足のファイルを足に直さずに照合した")
+        pytest.fail("最終検証が、足のファイルを足に直さずに読んだ")
 
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(ParquetSnapshotStore, "read_partition", recorded)
         patch.setattr(ParquetSnapshotStore, "require_recorded_file", refuse)
+        patch.setattr(ParquetSnapshotStore, "read_minute_closes", refuse)
         yield seen
 
 

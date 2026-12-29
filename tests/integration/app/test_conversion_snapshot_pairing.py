@@ -19,6 +19,7 @@ import polars as pl
 import pytest
 import yaml
 
+from odyssey_fx.app import composition
 from odyssey_fx.app.cli.main import main
 from odyssey_fx.app.config import ConfigError
 from odyssey_fx.app.config.experiment_v2 import _validated
@@ -28,6 +29,7 @@ from odyssey_fx.evaluation.adapters.fs_store import (
     EXPERIMENT_OUTCOME_FILE,
 )
 from odyssey_fx.marketdata.adapters.parquet_store import ParquetSnapshotStore
+from odyssey_fx.marketdata.application.snapshot_access import ReadableSnapshot
 from odyssey_fx.marketdata.domain.time_rule import TimeRuleVariant
 from tests.fixtures.mt5.conversion_workspace import (
     ConversionWorkspace,
@@ -209,6 +211,48 @@ def test_a_damaged_conversion_file_stops_before_anything_is_written(
     assert f"失敗: the bar file {path} cannot be used" in output
     assert _no_runs(tmp_path / "out")
     assert not (tmp_path / "out/runs/experiments").exists()
+
+
+@pytest.mark.parametrize(
+    ("kind", "reason"),
+    [
+        ("missing", "partition file not found"),
+        ("truncated", "cannot be used: ComputeError"),
+        ("a column is missing", "the columns are"),
+        ("a flipped mark", "but the manifest records"),
+        ("a row is missing", "but the manifest records"),
+        ("another price", "but the manifest records"),
+        ("an empty cell", "1 row(s) have an empty cell"),
+    ],
+)
+def test_a_conversion_file_that_changes_after_the_check_stops_the_run_with_the_reason(
+    workspace: ConversionWorkspace,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    kind: str,
+    reason: str,
+) -> None:
+    """準備の照合の後に替わったファイルは、円に直す値を読むときに見つかる（D67 第3.3節）。"""
+    eurusd, usdjpy, _ = _ids(workspace)
+    text = experiment_text(
+        name="eurusd_late_damage",
+        snapshot=eurusd,
+        conversion_line=f'conversion_snapshot: "{usdjpy}"\n',
+    )
+    path = workspace.snapshots_root / usdjpy / "USDJPY_1m_bid/RESEARCH_HISTORY/bars.parquet"
+    check = composition.require_recorded_files
+    with damaging() as damage:
+
+        def checked(root: Path, snapshot: ReadableSnapshot) -> None:
+            check(root, snapshot)
+            if str(snapshot.snapshot_id) == usdjpy:
+                damage(path, kind)
+
+        monkeypatch.setattr(composition, "require_recorded_files", checked)
+        code, output = _run(workspace, "eurusd_late_damage", text, tmp_path / "out")
+    assert code == 1, output
+    assert reason in output and str(path) in output
+    assert not list((tmp_path / "out").rglob("result.json"))
 
 
 # --- CT-26・CT-17: 研究期間の run --------------------------------------------------
