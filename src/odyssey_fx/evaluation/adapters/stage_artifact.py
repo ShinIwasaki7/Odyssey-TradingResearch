@@ -7,6 +7,8 @@
   記録が変わると、前の段の結果は引かれなくなり、新しい結果は別の名前で並ぶ（前の結果は消さない。
   仮決定 k）。
 - 新しく作るだけで、同じ名前があれば何も書かずに失敗する（R4）。最初の版の記録には触らない。
+- 書くときも読むときも、実験の識別子・組・期間ごとの試行の番号が、最初の版の結末の記録と同じことを
+  確かめる。
 - 読むときは、型から作り直した中身が元と 1 つも違わないことを確かめる。
 
 指標の値だけは正規化エンコード（D02 §9.3）に規則の無い経過時間を含むので、ここで形を決める
@@ -38,6 +40,7 @@ from odyssey_fx.evaluation.adapters.fs_store import (
     _write_new_json,
     ensure_experiment_directory,
     experiment_directory,
+    read_experiment_outcome,
 )
 from odyssey_fx.evaluation.domain.metrics import (
     AmountValue,
@@ -254,14 +257,39 @@ def _result_of(payload: object) -> StageRunResult:
     return result
 
 
+def _require_card(directory: Path, result: StageRunResult) -> None:
+    """段の結果が、今の最初の版の結末の記録に対する物かを確かめる（違えば `KernelValueError`）。
+
+    ハッシュ値が合っていても、別の実験の結果・最初の版が実行していない組の結果・最初の版が選んだ
+    試行と違う結果は、このカードの比べに使えない（決定 B2-2・B2-19、仮決定 e）。
+    """
+    if card_outcome_digest(directory) != result.card_outcome:
+        raise KernelValueError("段が使った結末の記録が、今の最初の版のものと違う")
+    outcome = read_experiment_outcome(directory)
+    if outcome is None or outcome.search is None:
+        raise KernelValueError("最初の版の結末の記録に、組の結果が無い")
+    if result.experiment_id != outcome.experiment_id:
+        raise KernelValueError(
+            f"段の結果は実験 {result.experiment_id} の物で、最初の版の実験"
+            f" {outcome.experiment_id} と違う"
+        )
+    card = [
+        (variant, [item.selected_trial_index for item in side.selections])
+        for variant, side in outcome.search.variants.items()
+    ]
+    if card != [
+        (side.variant, [fold.trial_index for fold in side.folds]) for side in result.variants
+    ]:
+        raise KernelValueError("段の結果の組か、期間ごとの試行の番号が、最初の版と違う")
+
+
 def write_stage_result(root: Path, experiment_name: str, result: StageRunResult) -> Path:
     """段の結果を新しく書き、書いた場所を返す（既にあれば何も書かずに失敗する。R4）。
 
-    最初の版の結末の記録が今も `result.card_outcome` のものであることを、書く前に確かめる。
+    今の最初の版の結末の記録に対する結果であることを、書く前に確かめる（`_require_card`）。
     """
     directory = experiment_directory(root, experiment_name, 1)
-    if card_outcome_digest(directory) != result.card_outcome:
-        raise KernelValueError("段が使った結末の記録が、今の最初の版のものと違う")
+    _require_card(directory, result)
     path = stage_result_path(directory, result.row, result.card_outcome)
     ensure_experiment_directory(root, path.parent)
     _write_new_json(path, _payload(result), "a stage result")
@@ -282,4 +310,5 @@ def read_stage_result(directory: Path, row: StageRow) -> StageRunResult | None:
         ) from exc
     if (result.row, result.card_outcome) != (row, outcome):
         raise KernelValueError(f"{path} holds the result of another stage or outcome")
+    _require_card(directory, result)
     return result

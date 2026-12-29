@@ -7,7 +7,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import replace
 from decimal import Decimal
 from pathlib import Path
@@ -19,7 +19,7 @@ import pytest
 from odyssey_fx.backtest.trace.result import RunStatus
 from odyssey_fx.common.canonical import digest
 from odyssey_fx.common.errors import KernelValueError
-from odyssey_fx.common.ids import RunId
+from odyssey_fx.common.ids import ExperimentId, RunId
 from odyssey_fx.common.money import Money
 from odyssey_fx.common.refs import (
     CodeDigest,
@@ -35,6 +35,7 @@ from odyssey_fx.evaluation.adapters.fs_store import (
     read_experiment_outcome,
 )
 from odyssey_fx.evaluation.adapters.stage_artifact import (
+    _payload,
     card_outcome_digest,
     read_stage_result,
     stage_result_path,
@@ -488,6 +489,57 @@ def test_a_rerun_of_the_card_leaves_the_old_result_unused(tmp_path: Path) -> Non
     write_stage_result(tmp_path, NAME, fresh)
     assert read_stage_result(directory, old.row) == fresh
     assert kept.is_file()
+
+
+def _other_experiment(result: StageRunResult) -> StageRunResult:
+    """同じ結末の記録のハッシュ値を持つ、別の実験の結果（中の run の記録も別の実験の物）。"""
+    other = ExperimentId(digest("another experiment"))
+
+    def moved(side: StageVariantResult) -> StageVariantResult:
+        folds = tuple(
+            fold if fold.run is None else replace(fold, run=replace(fold.run, experiment_id=other))
+            for fold in side.folds
+        )
+        segments = tuple(replace(item, experiment_id=other) for item in side.segments)
+        return replace(side, folds=folds, segments=segments)
+
+    variants = tuple(moved(side) for side in result.variants)
+    return replace(result, experiment_id=other, variants=variants)
+
+
+def _other_selection(result: StageRunResult) -> StageRunResult:
+    """最初の版と違う試行を選んだ計画から作った結果。"""
+    chosen = (0, 0, 0, None, 1)
+    plan = _plan(_outcome(_variant(Variant.STANDARD, chosen), _variant(Variant.CANDIDATE, chosen)))
+    assert isinstance(plan, StagePlan)
+    return replace(result, variants=tuple(_variant_result(item) for item in plan.variants))
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        (_other_experiment, "段の結果は実験"),
+        (_other_selection, "試行の番号が、最初の版と違う"),
+        (lambda result: replace(result, variants=result.variants[:1]), "段の結果の組か"),
+    ],
+    ids=["experiment", "selection", "variants"],
+)
+def test_a_result_of_another_card_is_neither_written_nor_read(
+    tmp_path: Path, change: Callable[[StageRunResult], StageRunResult], message: str
+) -> None:
+    directory = _write_card(tmp_path)
+    right = _result(directory)
+    wrong = change(right)
+    with pytest.raises(KernelValueError, match=message):
+        write_stage_result(tmp_path, NAME, wrong)
+    # 断ったときは何も残さないので、正しい結果は後から書ける。
+    assert not (directory / "stages").exists()
+    path = write_stage_result(tmp_path, NAME, right)
+    assert read_stage_result(directory, right.row) == right
+    # 書く側を通らずに置かれた物も、読み出しで断る。
+    path.write_text(json.dumps(_payload(wrong)), encoding="utf-8")
+    with pytest.raises(KernelValueError, match=message):
+        read_stage_result(directory, right.row)
 
 
 def test_an_edited_or_misplaced_result_is_not_read(tmp_path: Path) -> None:
