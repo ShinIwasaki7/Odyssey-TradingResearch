@@ -245,7 +245,7 @@ def test_a_search_started_elsewhere_writes_the_same_files(
     )
     assert _statuses(scene.out) == {RunStatus.COMPLETED.value}, output
     assert code == 0, output
-    assert ("2 つの子プロセスで並列に走らせる" in output) is (mode == "parallel")
+    assert ("2 つの子プロセスで並列に実行する" in output) is (mode == "parallel")
     assert _tree(scene.out) == _tree(scene.from_root)
     assert scene.ledger.read_bytes() == scene.ledger_from_root
 

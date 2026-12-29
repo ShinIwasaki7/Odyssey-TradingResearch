@@ -222,7 +222,7 @@ def _ledger_events(setup: _Workspace) -> list[TrialLedgerEvent]:
 def _same_bytes_in_both_modes(
     setup: _Workspace, expected_code: int = 0
 ) -> tuple[dict[str, str], Path]:
-    """順番 → 並列の順に同じ置き場で走らせ、両方の成果物の木（相対パス → SHA-256）を比べる。"""
+    """順番 → 並列の順に同じ保存先で実行し、両方の成果物の木（相対パス → SHA-256）を比べる。"""
     out = setup.root / "out-compare"
     setup.ledger.write_bytes(b"")
     code, output = _run(setup, out, "serial")
@@ -232,7 +232,7 @@ def _same_bytes_in_both_modes(
     setup.ledger.write_bytes(b"")
     code, output = _run(setup, out, "parallel")
     assert code == expected_code, output
-    assert "2 つの子プロセスで並列に走らせる" in output
+    assert "2 つの子プロセスで並列に実行する" in output
     parallel_tree = _tree(out)
     assert parallel_tree == serial_tree
     assert setup.ledger.read_bytes() == serial_ledger
@@ -363,8 +363,8 @@ def test_too_little_free_memory_falls_back_to_the_serial_order(
     v3.ledger.write_bytes(b"")
     code, output = _run(v3, out, "parallel")
     assert code == 0, output
-    assert "空きメモリが足りない" in output and "順番に走らせる" in output
-    assert "2 つの子プロセスで並列に走らせる" not in output
+    assert "空きメモリが足りない" in output and "順番に実行する" in output
+    assert "2 つの子プロセスで並列に実行する" not in output
 
 
 def test_a_version_that_revalidates_a_training_interval_runs_in_the_serial_order(

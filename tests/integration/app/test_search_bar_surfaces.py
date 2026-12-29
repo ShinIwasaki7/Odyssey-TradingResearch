@@ -196,7 +196,7 @@ def scene(tmp_path_factory: pytest.TempPathFactory) -> Iterator[_Scene]:
             parent.setattr(parallel_search, "free_memory_bytes", lambda: 1 << 50)
             with no_bar_reads():
                 shown = scenes.run_command(workspace.run_argv(out, "parallel"))
-        assert "2 つの子プロセスで並列に走らせる" in shown
+        assert "2 つの子プロセスで並列に実行する" in shown
         assert patch is not None
         yield _Scene(workspace=workspace, out=out)
 
