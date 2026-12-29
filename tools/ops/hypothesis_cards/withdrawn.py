@@ -9,7 +9,7 @@
   カードと、その実験の戦略の宣言。両方を一緒に外す（片方だけ残ると、残った方に当たって落ちる）。
 - 宣言は、そのカードの版 1 と同じ規則の物だけを外す（`Released.covers`）。値だけを変えた改善の版は
   版 1 と同じ規則なので外れ、部品・つなぎ方を変えた改善の版は相手のまま残る。
-- 外すのは、**同じ内容の人間の口のカード**を調べるときだけ（戦略と格子が、取り下げたカードと
+- 外すのは、**同じ内容の人間の口のカード**を調べるときだけ（通貨・戦略・格子が、取り下げたカードと
   同じ）。値を変えたカード・AI の口のカードには、今までどおり相手のまま。
 - 一覧に足した行は、定型でない PR の CI（`runner_ci.routine`）が `listing_problems` で確かめる。
 - 一覧が読めない・形が違うときは、何も外さず（今までどおりの厳しい側）、理由を返す。
@@ -247,7 +247,7 @@ def listing_problems(base: RepoView | None, head: RepoView) -> list[str]:
 
 
 def _same_content(candidate: Card, withdrawn: Card) -> bool:
-    """戦略と格子（試す値と、その順）が同じか。表題・理由の文などは見ない。"""
+    """通貨・戦略・格子（試す値と、その順）が同じか。表題・理由の文などは見ない。"""
     return (
         candidate.symbol == withdrawn.symbol
         and thaw(candidate.strategy) == thaw(withdrawn.strategy)
