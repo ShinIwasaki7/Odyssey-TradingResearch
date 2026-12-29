@@ -11,12 +11,20 @@ import hashlib
 import json
 from collections.abc import Mapping
 from decimal import Decimal
+from fractions import Fraction
 from pathlib import Path
 from typing import Final
 
 from odyssey_fx.marketdata.domain import spread_table as sp
+from odyssey_fx.marketdata.domain.spread_sealed import (
+    IngestedSpreadPart,
+    RequiredDays,
+    SeriesFileEntry,
+    SufficiencyRow,
+    successor_identity,
+)
 
-__all__ = ["write_spread_version"]
+__all__ = ["write_spread_successor", "write_spread_version"]
 
 #: 作り方の引数と材料の指紋（人工の値）。
 PARAMS: Final = {"delta": "11/200", "z": "2", "p": "1/2", "n": 331, "representative": "first"}
@@ -64,4 +72,43 @@ def write_spread_version(
         "approval": {"by": "人工の承認者", "at_utc": "2026-12-21T00:00:00Z"},
     }
     (directory / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    return ref
+
+
+def write_spread_successor(tables_root: Path, base: sp.SpreadTableRef) -> sp.SpreadTableRef:
+    """`base` に人工の封印の部分を足した、承認済みの後継の版を書く（系列の中身は印だけ）。"""
+    body = b"artificial sealed series\n"
+    entry = SeriesFileEntry(
+        symbol="USDJPY",
+        access_class="HOLDOUT_SINCE_2024",
+        week_start="20240101T0000Z",
+        sha256=hashlib.sha256(body).hexdigest(),
+    )
+    half = Fraction(1, 2)
+    part = IngestedSpreadPart(
+        tool="artificial",
+        tool_version="1",
+        calendar_id="artificial",
+        calendar_version=1,
+        required=RequiredDays(days=4, delta=half, z=Fraction(2), p=half),
+        source_digest="e" * 64,
+        files=(entry,),
+        sufficiency=(
+            SufficiencyRow(entry.symbol, entry.access_class, entry.week_start, sufficient=True),
+        ),
+    )
+    source = tables_root / base.version_id
+    manifest = json.loads((source / "manifest.json").read_text(encoding="utf-8"))
+    identity = successor_identity(manifest["identity"], part)
+    ref = sp.SpreadTableRef(
+        version_id=sp.version_id(identity), research_part_digest=base.research_part_digest
+    )
+    directory = tables_root / ref.version_id
+    series = directory / entry.relative_path
+    series.parent.mkdir(parents=True)
+    series.write_bytes(body)
+    (directory / sp.TABLE_FILE).write_bytes((source / sp.TABLE_FILE).read_bytes())
+    (directory / "manifest.json").write_text(
+        json.dumps({**manifest, "id": ref.version_id, "identity": identity}), encoding="utf-8"
+    )
     return ref

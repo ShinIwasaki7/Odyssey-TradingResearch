@@ -740,10 +740,12 @@ def test_the_run_configuration_is_written_as_before() -> None:
     child = series(USDJPY, "5m")
     price = ("150", "150", "150", "150")
     children = bars(child, execution_bars()[0].bar_start, timedelta(minutes=5), [price] * 9)
-    checks = hierarchy_checks(
-        ResolutionHierarchy(levels=(EXECUTION_SERIES, child)),
-        execution_bars(),
-        FakeIntrabarSeries({child: children}).bars_in,
+    checks = tuple(
+        hierarchy_checks(
+            ResolutionHierarchy(levels=(EXECUTION_SERIES, child)),
+            execution_bars(),
+            FakeIntrabarSeries({child: children}).bars_in,
+        )
     )
     assert {check.passed for check in checks} == {True, False}
     for value in (

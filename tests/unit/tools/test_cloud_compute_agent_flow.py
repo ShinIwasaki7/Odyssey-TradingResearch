@@ -110,7 +110,14 @@ def _git(repo: Path, *args: str) -> str:
 
 
 class Setup:
-    def __init__(self, tmp_path: Path, *, kind: str = "run", ledger_profile: str | None = None):
+    def __init__(
+        self,
+        tmp_path: Path,
+        *,
+        kind: str = "run",
+        ledger_profile: str | None = None,
+        experiment: str = "id: exp_a\nversion: 1\n",
+    ):
         self.tmp = tmp_path
         self.repo = tmp_path / "repo"
         (self.repo / "configs" / "ledger").mkdir(parents=True)
@@ -124,6 +131,10 @@ class Setup:
             (self.repo / "configs" / "ledger" / "trial_ledger_store.yaml").write_text(
                 "schema_version: 1\nstore: local\ns3: null\n", encoding="utf-8"
             )
+        (self.repo / "configs" / "experiments").mkdir()
+        (self.repo / "configs" / "experiments" / "exp_a.yaml").write_text(
+            experiment, encoding="utf-8"
+        )
         (self.repo / "research").mkdir()
         (self.repo / "research" / "trial_ledger.jsonl").write_text("", encoding="utf-8")
         _git(self.repo, "init", "-q")

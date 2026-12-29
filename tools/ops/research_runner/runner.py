@@ -51,7 +51,7 @@ from contextlib import contextmanager, suppress
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any, Final
+from typing import Any, Final, NamedTuple
 from zoneinfo import ZoneInfo
 
 import yaml
@@ -70,6 +70,14 @@ from tools.cloud.compute_agent.job import (
     validate_spec,
 )
 from tools.cloud.compute_agent.upload import RUN_MANIFEST
+from tools.cloud.spread_transfer import MANIFEST_FILE as SPREAD_MANIFEST_FILE
+from tools.cloud.spread_transfer import (
+    SPREAD_TABLES_PREFIX,
+    SpreadTransferRefused,
+    experiment_spread_tables,
+    local_table_problem,
+    transferable_table_sha256,
+)
 from tools.ops.baselines import delivery as baseline_delivery
 from tools.ops.baselines import prereg as baseline_prereg
 from tools.ops.baselines import share as baseline_share
@@ -331,6 +339,7 @@ from tools.ops.research_runner.repro import (
     parse_verdict,
     read_origin,
     snapshot_missing,
+    spread_table_missing,
     swap_table_missing,
 )
 from tools.ops.research_runner.resources import (
@@ -5738,27 +5747,18 @@ class Runner:
             if OUTCOME_FILE in names:
                 origin = read_origin(version_dir.read(OUTCOME_FILE))
                 problems += self._repro_problems(ctx, origin, aws=aws)
-            snapshots, swaps = self._experiment_inputs(ctx, card, 1)
+            inputs = self._experiment_inputs(ctx, card, 1)
             if aws:
                 runs = self._cloud_runs(card, 1) if searched else ()
-                problems += self._store_inputs_missing(snapshots, swaps, runs)
+                problems += self._store_inputs_missing(inputs, runs)
             else:
-                from odyssey_fx.app.composition import default_swap_tables_root
-
-                missing = _local_data_missing(
-                    self.paths.snapshots,
-                    default_swap_tables_root(self.paths.snapshots),
-                    snapshots,
-                    swaps,
-                )
+                missing = _local_data_missing(self.paths.snapshots, inputs)
                 problems += [f"{name} が無い" for name in missing]
         except (ToolFailure, OSError) as exc:
             problems.append(f"確かめられない: {exc}")
         return problems
 
-    def _store_inputs_missing(
-        self, snapshots: Sequence[str], swaps: Sequence[str], runs: Sequence[str]
-    ) -> list[str]:
+    def _store_inputs_missing(self, inputs: _Inputs, runs: Sequence[str]) -> list[str]:
         """研究の置き場に無い、再現の仕事の入力（計算機の係が取ってくる物。D56 §6.1）。"""
         remote = self._remote()
 
@@ -5767,19 +5767,53 @@ class Runner:
 
         problems = [
             f"研究の置き場に snapshot {name}（研究期間の区分を含む）が無い"
-            for name in snapshots
+            for name in inputs.snapshots
             if snapshot_missing(names(f"data/snapshots/{name}"))
         ]
         problems += [
             f"研究の置き場にスワップの値の版 {name} が無い"
-            for name in swaps
+            for name in inputs.swaps
             if swap_table_missing(names(f"data/swap_tables/{name}"))
         ]
+        problems += self._store_spread_missing(inputs)
         gone = [run for run in runs if remote.info(f"runs/{run}/{RUN_MANIFEST}") is None]
         if gone:
             shown = f"{len(gone)} 件。{gone[0]} など"
             problems.append(f"研究の置き場に元の計算の詳細が無い（{shown}）")
         return problems
+
+    def _store_spread_missing(self, inputs: _Inputs) -> list[str]:
+        """研究の置き場に無い幅の表の版（名前だけを見る。D37 §6.5.3）。"""
+        remote = self._remote()
+        return [
+            f"研究の置き場に幅の表の版 {name} が無い"
+            for name in inputs.spreads
+            if spread_table_missing(
+                info.key.removeprefix(f"{SPREAD_TABLES_PREFIX}{name}/")
+                for info in remote.list(f"{SPREAD_TABLES_PREFIX}{name}")
+            )
+        ]
+
+    def _require_cloud_spread_tables(self, ctx: _Context, card: CardState, version: int) -> None:
+        """AWS の仕事を作る前の、幅の表の確かめ（D37 §6.5.1・§6.5.3）。
+
+        origin/main の版の記録が渡してよい版（研究期間だけ・承認済み）の物で、研究の置き場に
+        2 つのファイルがあること。外れたら `ToolFailure`（仕事の記録も書式も作らず、計算機を
+        起こさない。そのカードの道具の失敗で、run の失敗の連続に数えない）。
+        """
+        inputs = self._experiment_inputs(ctx, card, version)
+        for name in inputs.spreads:
+            path = f"{SPREAD_TABLES_PREFIX}{name}/{SPREAD_MANIFEST_FILE}"
+            manifest = self._view(ctx).read(path)
+            if manifest is None:
+                raise ToolFailure(f"幅の表の版 {name} の記録が origin/main に無い")
+            try:
+                transferable_table_sha256(name, manifest)
+            except SpreadTransferRefused as exc:
+                raise ToolFailure(str(exc)) from exc
+        missing = self._store_spread_missing(inputs)
+        if missing:
+            raise ToolFailure(f"計算機を起こさない（{'、'.join(missing)}）")
 
     def _take_first_repro(self, ctx: _Context, card: CardState, item: OpenReason) -> bool:
         """答え 3「1 回目の再現の結果を採って続ける」（D37 §5.3.8 の決定 2・4、確認 5・6）。
@@ -7505,10 +7539,9 @@ class Runner:
         self.jobs.save(record)
         return step.effect
 
-    def _experiment_inputs(
-        self, ctx: _Context, card: CardState, version: int
-    ) -> tuple[tuple[str, ...], tuple[str, ...]]:
-        """その版の実験設定の snapshot の識別子とスワップの値の版（計算機が取ってくるもの）。"""
+    def _experiment_inputs(self, ctx: _Context, card: CardState, version: int) -> _Inputs:
+        """その版の実験設定の snapshot の識別子・スワップの値の版・幅の表の版（計算機が取ってくる
+        もの）。"""
         path = experiment_path(card.experiment, version)
         raw = self._view(ctx).read(path)
         try:
@@ -7532,7 +7565,11 @@ class Runner:
             swaps = (str(swap["version_id"]),)
         if not found:
             raise ToolFailure(f"{path} に snapshots が無い")
-        return tuple(found), swaps
+        try:
+            spreads = experiment_spread_tables(data)
+        except SpreadTransferRefused as exc:
+            raise ToolFailure(f"{path}: {exc}") from exc
+        return _Inputs(tuple(found), swaps, spreads)
 
     def _mac_data_ready(self, ctx: _Context, card: CardState, version: int) -> bool:
         """Mac のカードの起動の前のデータの確かめ（D40 §3.6、仮置き 5）。
@@ -7542,24 +7579,18 @@ class Runner:
         （いまの動き）。その版の実験設定の snapshot とスワップの値の版（AWS のカードと同じ読み方
         `_experiment_inputs`）が、評価のコマンドが読む手元の置き場（`--snapshots` と、その親の下の
         `swap_tables`）にあるかを、名前だけで見る（`_local_data_missing`。中身・値は開かない）。
+        幅の表の版は、有無と SHA-256 を見る（D37 §6.5.4）。
         無ければそのカードの道具の失敗（「Mac にデータが無い」。1 回目は次の 1 歩でやり直し、
         続けば止めて問う）で、起動しない。
         """
         if self._aws(card) or self.places.rule_of(card.card_id) is None:
             return True
-        from odyssey_fx.app.composition import default_swap_tables_root
-
         try:
-            snapshots, swaps = self._experiment_inputs(ctx, card, version)
+            inputs = self._experiment_inputs(ctx, card, version)
         except ToolFailure as exc:
             detail = f"Mac にデータがあるかを確かめられない: {exc}"
         else:
-            missing = _local_data_missing(
-                self.paths.snapshots,
-                default_swap_tables_root(self.paths.snapshots),
-                snapshots,
-                swaps,
-            )
+            missing = _local_data_missing(self.paths.snapshots, inputs)
             if not missing:
                 return True
             detail = f"Mac にデータが無い（版 {version}: {'、'.join(missing)}）"
@@ -7714,7 +7745,7 @@ class Runner:
         if remote.read(key) is not None:
             ctx.cloud_ok = True
             return record  # 仕事の書式は置き済み（作り直さない。一覧のダイジェストを変えない）
-        snapshots, swaps = self._experiment_inputs(ctx, card, version)
+        inputs = self._experiment_inputs(ctx, card, version)
         baseline = self._job_baseline(ctx, card, version) if created and kind == "run" else None
         spec = validate_spec(
             JobSpec(
@@ -7728,8 +7759,9 @@ class Runner:
                     version=version,
                     listing_digest=self._listing_digest(version_dir),
                 ),
-                snapshots=snapshots,
-                swap_tables=swaps,
+                snapshots=inputs.snapshots,
+                swap_tables=inputs.swaps,
+                spread_tables=inputs.spreads,
                 runs=tuple(runs),
                 experiment_bindings=kind == "run",
                 time_limit_seconds=limit,
@@ -7918,6 +7950,7 @@ class Runner:
             disk = _cloud_disk(trials)
             if not self._cloud_plan(ctx, card, job_id=job_id, kind="run", disk=disk, limit=limit):
                 return
+            self._require_cloud_spread_tables(ctx, card, card.version)
         else:
             estimate = record.estimate_seconds
             limit = record.time_limit_seconds
@@ -8058,6 +8091,7 @@ class Runner:
         disk = _cloud_disk(trials)
         if not self._cloud_plan(ctx, card, job_id=job_id, kind=kind, disk=disk, limit=limit):
             return False
+        self._require_cloud_spread_tables(ctx, card, version)
         card.retries[f"spawn:{name}"] = attempt
         state_dir = self.paths.proc_dir(card.card_id, name, attempt)
         if state_dir.exists():
@@ -11207,26 +11241,35 @@ _INTAKE_HOLD_TEXTS: Final = {
 _SWAP_TABLE_FILE: Final = "table.csv"
 
 
-def _local_data_missing(
-    snapshots_root: Path,
-    swap_tables_root: Path,
-    snapshots: Sequence[str],
-    swaps: Sequence[str],
-) -> list[str]:
-    """手元に無い研究期間のデータ（D40 §5.1 の 1・2、§3.6、仮置き 5）。名前だけで見る（中身・
-    値は開かない）。
+class _Inputs(NamedTuple):
+    """実験設定が読む入力の識別子（snapshot・スワップの値の版・幅の表の版）。"""
+
+    snapshots: tuple[str, ...]
+    swaps: tuple[str, ...]
+    spreads: tuple[str, ...]
+
+
+def _local_data_missing(snapshots_root: Path, inputs: _Inputs) -> list[str]:
+    """手元に無い研究期間のデータ（D40 §5.1 の 1・2、§3.6、仮置き 5）。置き場は評価のコマンドの
+    既定と同じ（snapshot の根の親の下）。名前だけで見る（中身・値は開かない。幅の表は SHA-256 も
+    数える）。
 
     - snapshot: `<snapshot>/manifest.json` があり、`<snapshot>` の下の系列のディレクトリが 1 つ
       以上あり、どの系列のディレクトリにも研究期間の区分のディレクトリ `RESEARCH_HISTORY/` が
       あること（D40 §5.1 の 1。1 つでも欠ければ無いと数える。止めて問う側）。
     - スワップの値の版: `<値の版>/` に `manifest.json` と研究期間の表 `table.csv` があること
       （D40 §5.1 の 2）。
+    - 幅の表の版: `<表の版>/` に `manifest.json` と `table.csv` があり、`table.csv` の SHA-256 が
+      記録と同じこと（D37 §6.5.4）。
     """
+    from odyssey_fx.app.composition import default_spread_tables_root, default_swap_tables_root
     from odyssey_fx.marketdata.domain.access import AccessClass
 
+    swap_tables_root = default_swap_tables_root(snapshots_root)
+    spread_tables_root = default_spread_tables_root(snapshots_root)
     research = AccessClass.RESEARCH_HISTORY.value
     missing: list[str] = []
-    for name in snapshots:
+    for name in inputs.snapshots:
         folder = snapshots_root / name
         series = [item for item in folder.iterdir() if item.is_dir()] if folder.is_dir() else []
         if (
@@ -11235,10 +11278,14 @@ def _local_data_missing(
             or not all((item / research).is_dir() for item in series)
         ):
             missing.append(f"snapshot {name}（研究期間の区分 {research} を含む）")
-    for name in swaps:
+    for name in inputs.swaps:
         folder = swap_tables_root / name
         if not (folder / "manifest.json").is_file() or not (folder / _SWAP_TABLE_FILE).is_file():
             missing.append(f"スワップの値の版 {name}")
+    for name in inputs.spreads:
+        problem = local_table_problem(spread_tables_root / name)
+        if problem is not None:
+            missing.append(f"幅の表の版 {name}（{problem}）")
     return missing
 
 

@@ -858,7 +858,8 @@ def test_the_local_data_check_looks_at_names_only(tmp_path: Path, case: str) -> 
         for item in (tables / ("b" * 64)).iterdir():
             item.unlink()
         (tables / ("b" * 64)).rmdir()
-    missing = runner_module._local_data_missing(snapshots, tables, ["a" * 64], ["b" * 64])
+    inputs = runner_module._Inputs(("a" * 64,), ("b" * 64,), ())
+    missing = runner_module._local_data_missing(snapshots, inputs)
     if case == "ok":
         assert missing == []
     elif case in {"no-table", "no-swap"}:

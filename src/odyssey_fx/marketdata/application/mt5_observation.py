@@ -17,7 +17,8 @@ from __future__ import annotations
 import bisect
 from collections.abc import Container, Mapping
 from dataclasses import dataclass, field
-from datetime import timedelta
+from datetime import datetime, timedelta
+from itertools import pairwise
 from types import MappingProxyType
 
 from odyssey_fx.common.time import Interval, UtcTime
@@ -192,52 +193,62 @@ def recorded_resumptions(
     )
 
 
+def _start_of(bar: Bar) -> datetime:
+    return bar.interval.start.value
+
+
 @dataclass(frozen=True, slots=True)
 class Mt5MinuteView:
     """執行系列の銘柄の 1 分足と無記録の分（約定の側のポート。D06 §18.3〜§18.5）。
 
     `IntrabarSeries` と同じく、許可された partition の 1 分足だけを持つ（関門は読み込み側）。
     再開の分は「無記録の区間の終わりで、その分に 1 分足があるもの」（D06 §18.4）。
+
+    足は開始の時刻の順に並べ、二分探索で引く。7 年分で約 280 万本あるので、同じ足を指す索引を別に
+    持たず、もう並んでいる足は写し直さない（D67 第3.2節の 3）。
     """
 
     observation: Mt5Observation
     minute_series: SeriesId
     bars: tuple[Bar, ...]
-    _starts: tuple[UtcTime, ...] = field(init=False, repr=False, compare=False)
-    _by_start: Mapping[UtcTime, Bar] = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
-        ordered = tuple(sorted(self.bars, key=lambda bar: bar.bar_start.value))
-        object.__setattr__(self, "bars", ordered)
-        object.__setattr__(self, "_starts", tuple(bar.bar_start for bar in ordered))
-        object.__setattr__(
-            self, "_by_start", MappingProxyType({bar.bar_start: bar for bar in ordered})
-        )
+        if any(_start_of(later) < _start_of(earlier) for earlier, later in pairwise(self.bars)):
+            object.__setattr__(self, "bars", tuple(sorted(self.bars, key=_start_of)))
+
+    def _count_before(self, moment: UtcTime) -> int:
+        """`moment` より前に始まる 1 分足の本数。"""
+        return bisect.bisect_left(self.bars, moment.value, key=_start_of)
+
+    def __contains__(self, minute: object) -> bool:
+        """その分に 1 分足の記録があるか。"""
+        return isinstance(minute, UtcTime) and self.minute_bar_at(minute) is not None
 
     def minute_bars_in(self, interval: Interval) -> tuple[Bar, ...]:
         """区間に入る記録のある 1 分足（時刻順）。"""
-        lo = bisect.bisect_left(self._starts, interval.start)
-        hi = bisect.bisect_left(self._starts, interval.end)
-        return self.bars[lo:hi]
+        return self.bars[self._count_before(interval.start) : self._count_before(interval.end)]
 
     def minute_bar_at(self, minute: UtcTime) -> Bar | None:
-        """その分の 1 分足（無ければ `None`）。"""
-        return self._by_start.get(minute)
+        """その分の 1 分足（無ければ `None`。同じ時刻の足が重なっていれば、後の足）。"""
+        index = bisect.bisect_right(self.bars, minute.value, key=_start_of) - 1
+        if index < 0 or self.bars[index].bar_start != minute:
+            return None
+        return self.bars[index]
 
     def last_bar_before(self, moment: UtcTime) -> Bar | None:
         """`moment` より前に始まる最後の 1 分足。"""
-        index = bisect.bisect_left(self._starts, moment) - 1
+        index = self._count_before(moment) - 1
         return self.bars[index] if index >= 0 else None
 
     def resumption_at(self, minute: UtcTime) -> Resumption | None:
         """`minute` が再開の分なら、その記録（1 分足がある分だけ）。"""
-        if minute not in self._by_start:
+        if minute not in self:
             return None
         return self.observation.resumption_at(self.minute_series, minute)
 
     def resumptions_in(self, interval: Interval) -> tuple[Resumption, ...]:
         """区間の中の再開の分（1 分足がある分だけ）。"""
-        return recorded_resumptions(self.observation, self.minute_series, interval, self._by_start)
+        return recorded_resumptions(self.observation, self.minute_series, interval, self)
 
     def is_unrecorded(self, minute: UtcTime) -> bool:
         """分 `minute` が無記録か。"""
