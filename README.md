@@ -79,13 +79,13 @@ adapters/app 限定を機械検査する。
 ```text
 src/odyssey_fx/   common / marketdata / strategy / backtest / evaluation / app
 tests/            unit / semantics / property / golden / integration / acceptance / architecture / fixtures
-tools/            パッケージ外の道具（src/odyssey_fx からは import しない。依存規則の契約の外）
-  ops/              リポジトリ運用（レビューの取得、研究の実行器、仮説カード、スワップの取り込みと照合 ほか）
+tools/            パッケージ外のツール（src/odyssey_fx からは import しない。依存規則の契約の外）
+  ops/              リポジトリ運用（レビューの取得、Voyager Research Engine、仮説カード、スワップの取り込みと照合 ほか）
   survey/           データ提供元・時刻の規則の調査スクリプト（D12）
   viewer/           研究の画面（実験を人間が画面で確かめる表示）
   cards/            仮説カードの読み戻し（D30 §4）
   evaluation_checks/ 評価の仕組みの見分ける力の検査（D31。人工の値だけ）
-configs/          設定ファイル（データ源・カレンダー・銘柄・実験・戦略・研究ポリシーと審査の規則・実行器・スワップ ほか）
+configs/          設定ファイル（データ源・カレンダー・銘柄・実験・戦略・研究ポリシーと審査の規則・Voyager Research Engine・スワップ ほか）
 docs/             設計文書・決定記録
 data/             原データと snapshot（実体は git 管理外。manifest.json と access_log.jsonl を追跡）
 research/         試行・審査・最終検証の台帳、品質確認の閲覧の記録、申告、仮説カードと一巡の記録（git 管理）

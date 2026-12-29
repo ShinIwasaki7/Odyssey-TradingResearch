@@ -1,23 +1,24 @@
-"""Mac で走った比較の基準の実験を、研究の置き場の共有の写しへ少しずつ上げる部品（D45 第18節）。
+"""Mac で実行された比較の基準の実験を、研究の保存先の共有の写しへ少しずつ上げる部品（D45 第18節）。
 
-人間の決定 2026-12-19（問い 1 = D）: Mac で走った基準の実験は、基準 1 つにつき一度だけ研究の
-置き場の正本でない共有の場所（名前に一覧のダイジェストを含む。`shared_baseline_prefix`）へ上げ、
+人間の決定 2026-12-19（問い 1 = D）: Mac で実行された基準の実験は、基準 1 つにつき一度だけ研究の
+保存先の正本でない共有の場所（名前に一覧のダイジェストを含む。`shared_baseline_prefix`）へ上げ、
 後の AWS の仕事が使い回す。人間の決定 2026-12-20（仮置き A3a-3 = B）: 別のプロセスを切り離して
-起動せず、研究の実行器が 1 歩ごとの手入れの中で、時間の枠（`SHARE_STEP_SECONDS`。仮の値）を
-使い切るまで物を 1 つずつ上げ、次の 1 歩で続きから上げる。
+起動せず、Voyager Research Engine が 1 歩ごとの手入れの中で、時間の枠
+（`SHARE_STEP_SECONDS`。仮の値）を使い切るまで物を 1 つずつ上げ、次の 1 歩で続きから上げる。
 
-上げる順番の記録（`PendingShare`）は実行器の状態の置き場の `baselines/share/<基準の実験>.json`
-に 1 つずつ置く（基準の実験・一覧のダイジェスト・頼んだ時刻・上げ終えた物の控え）。頼むのは
-実行器だけ（AWS のカードの取り出しの時と、AWS の探索の仕事を作る時。仮置き A3a-2）。
+上げる順番の記録（`PendingShare`）は Voyager Research Engine の状態の保存先の
+`baselines/share/<基準の実験>.json` に 1 つずつ置く（基準の実験・一覧のダイジェスト・頼んだ時刻・
+上げ終えた物の記録）。頼むのは Voyager Research Engine だけ（AWS のカードの取り出しの時と、
+AWS の探索の仕事を作る時。仮置き A3a-2）。
 
-1 歩の手順（`share_step`。置き場の形は `tools.ops.baselines.delivery`）:
+1 歩の手順（`share_step`。保存先の形は `tools.ops.baselines.delivery`）:
 
-1. 記録のダイジェストの完了の印が置き場にあれば、何もせずに「完了」。
+1. 記録のダイジェストの完了の印が保存先にあれば、何もせずに「完了」。
 2. 手元の `runs/experiments/<基準>/v1/` の結末から経路の区間の run の識別子を読む。結末が完了で
    ない（run の識別子が空）・読めない・run の詳細が手元に無いときは上げない（「上げない」）。
 3. 版のディレクトリの物（`console.log` を除く）を `<接頭辞>runs/experiments/<基準>/v1/<名前>` に、
-   各 run の詳細の物を `<接頭辞>runs/<run_id>/<名前>` に 1 つずつ上げる。控えにあって手元の大きさと
-   更新時刻が同じ物は飛ばす。置き場に同じ SHA-256 の物が既にあれば上げない（途中で止まった前の
+   各 run の詳細の物を `<接頭辞>runs/<run_id>/<名前>` に 1 つずつ上げる。記録にあって手元の大きさと
+   更新時刻が同じ物は飛ばす。保存先に同じ SHA-256 の物が既にあれば上げない（途中で止まった前の
    1 歩の続きから）。物の前ごとに時間の枠を確かめ、使い切っていればそこでやめる（「途中」）。
    上げ始めた物は枠を過ぎても上げ終える（大きさの上限は置かない。仮の決まり）。1 歩に少なくとも
    1 つは上げる（1 歩の前置きだけで枠を使い切っても止まらないように）。
@@ -25,7 +26,7 @@
    上げ直す（「やり直し」。完了の印を書かない）。
 5. 最後に完了の印 `complete.json` を書く（「完了」）。
 
-置き場に届かないときは `ToolFailure`（`StoreUnavailable`）をそのまま上げる（呼び手は控えを保存して
+保存先に届かないときは `ToolFailure`（`StoreUnavailable`）をそのまま上げる（呼び手は記録を保存して
 次の 1 歩で続ける。カードを止めず・問わない）。成績の数値を読まない・出さない（読むのは識別子・
 名前・大きさ・SHA-256 だけ）。
 """
@@ -82,7 +83,7 @@ STATUS_REFUSED: Final = "refused"
 class PendingShare:
     """上げる順番の記録 1 つ（基準の実験ごと）。
 
-    `done` は上げ終えた（か同じ中身が置き場にあった）物の控え: 置き場の物の名前 →
+    `done` は上げ終えた（か同じ中身が保存先にあった）物の記録: 保存先の物の名前 →
     `[手元の大きさ, 手元の更新時刻（ナノ秒）, SHA-256]`。
     """
 
@@ -112,7 +113,8 @@ class ShareStep:
 
 
 def pending_path(root: Path, experiment: str) -> Path:
-    """記録の置き場（`<実行器の状態>/baselines/share/<基準の実験>.json`。`root` はその親）。"""
+    """記録の保存先（`<Voyager Research Engine の状態>/baselines/share/<基準の実験>.json`。
+    `root` はその親）。"""
     return root / f"{experiment}.json"
 
 
@@ -157,7 +159,7 @@ def save_pending(path: Path, pending: PendingShare) -> None:
 def _items(
     local: LocalStore, experiment: str, target: str
 ) -> tuple[list[tuple[str, str]], tuple[str, ...]] | str:
-    """上げる物（手元の名前・置き場の名前）の並びと経路の run の識別子。上げないときは理由の文。"""
+    """上げる物（手元の名前・保存先の名前）の並びと経路の run の識別子。上げないときは理由の文。"""
     from odyssey_fx.app.baseline_source import baseline_is_complete, baseline_path_run_ids
 
     prefix = version_prefix(experiment, BASELINE_VERSION)
@@ -192,8 +194,8 @@ def share_step(
     out_of_time: Callable[[], bool],
     now: Callable[[], str],
 ) -> ShareStep:
-    """1 歩の手順 1〜5（上の説明）。`pending` の控えとダイジェストをその場で書き換える（呼び手が
-    保存する。置き場に届かず `ToolFailure` で抜けたときも、それまでの控えを保存してよい）。"""
+    """1 歩の手順 1〜5（上の説明）。`pending` の記録とダイジェストをその場で書き換える（呼び手が
+    保存する。保存先に届かず `ToolFailure` で抜けたときも、それまでの記録を保存してよい）。"""
     experiment, digest = pending.experiment, pending.digest
     raw = store.read(complete_key(experiment, digest))
     if raw is not None and parse_complete(raw, experiment=experiment, digest=digest) is not None:
@@ -247,7 +249,7 @@ def share_step(
 
 
 def _restart(local: LocalStore, pending: PendingShare) -> ShareStep:
-    """手元の一覧のダイジェストを作り直し、控えを空にして新しい接頭辞で上げ直す（手順 4）。"""
+    """手元の一覧のダイジェストを作り直し、記録を空にして新しい接頭辞で上げ直す（手順 4）。"""
     listing = local_listing(local, pending.experiment)
     if not listing:
         return ShareStep(

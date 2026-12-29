@@ -1,7 +1,7 @@
 """計算機（Linux）の上の操作の口: 時計・起動の時刻・電源を切る予約・計算機の情報・目印のタグ。
 
 計算機の係は Linux の計算機（Ubuntu 24.04）の上でだけ動く（D37 §4.2）。macOS の前提（`caffeinate`・
-`vm_stat`・`sysctl`・`open`・launchd）は使わない（D37 §11 の 1）。試験は同じ形の偽物を渡す。
+`vm_stat`・`sysctl`・`open`・launchd）は使わない（D37 §11 の 1）。テストは同じ形の偽物を渡す。
 
 - 起動の時刻は `/proc/uptime` から求める（準備 1 時間の数え始め。D37 §5.2 の手順 4）。
 - 電源を切る予約は `shutdown -h +<分>`（新しい予約は前の予約を置き換える。D37 の仮置き 27）。
@@ -30,7 +30,7 @@ class SystemError_(Exception):
 
 
 class System(Protocol):
-    """計算機の上の操作（Linux の実装と、試験の偽物が満たす）。"""
+    """計算機の上の操作（Linux の実装と、テストの偽物が満たす）。"""
 
     def now(self) -> datetime: ...
 

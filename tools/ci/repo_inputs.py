@@ -55,10 +55,10 @@ def undeclared(paths: Iterable[str], declared: Sequence[str]) -> tuple[str, ...]
 
 
 class ReadRecorder:
-    """本物のリポジトリの `docs/`・`research/` を開く・一覧する出来事を控える監査フック。
+    """本物のリポジトリの `docs/`・`research/` を開く・一覧する出来事を記録する監査フック。
 
-    控えるだけで、その場では例外を出さない（読んだ側の `except` に飲まれると落ちないため）。
-    落とすのは、控えを `drain` で受け取る側（リポジトリの直下の `conftest.py`）である。
+    記録するだけで、その場では例外を出さない（読んだ側の `except` に飲まれると落ちないため）。
+    落とすのは、記録を `drain` で受け取る側（リポジトリの直下の `conftest.py`）である。
 
     拾えないもの: 子プロセスの中の読み、存在の確認だけ（`exists`・`is_file`）、別の場所に
     作ったシンボリックリンク越しの読み。
@@ -74,7 +74,7 @@ class ReadRecorder:
         sys.addaudithook(self._hook)
 
     def drain(self) -> tuple[str, ...]:
-        """前に呼んでから控えたパスを返し、控えを空にする。一覧の読みは `/` で終わる。"""
+        """前に呼んでから記録したパスを返し、記録を空にする。一覧の読みは `/` で終わる。"""
         seen, self._seen = self._seen, set()
         return tuple(sorted(seen))
 
