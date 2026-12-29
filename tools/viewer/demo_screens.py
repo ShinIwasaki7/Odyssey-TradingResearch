@@ -22,7 +22,8 @@
 - `strategies/<実験の名前>.html`: 戦略のページ（照合表の S1〜S11）。「診断」のタブ（D48 §9.2 の
   照合表 G1〜G10）の見本は `c_a20261205_trend_reclaim_eurjpy` の版 2（両方の組に要点）と版 1
   （候補の組の件数が少ない）と、終わった戦略の 2〜5・7 件目の最新の版（一部だけ出せない・候補の組
-  だけ読めない・候補の組だけ出せなかった・両方の組が読めない・区分の平均がすべて同じ。
+  だけ読めない・候補の組だけ出せなかった・両方の組が読めない・区分の平均がすべて同じ）と、
+  9〜11 件目の最新の版（費用の前提の注記: 時刻で変わる幅・混ざる・確かめられない。D48 第9.6節。
   `DIAGNOSTICS_DEMO`）。ほかの版は「取引の診断を作るようになる前に走った版」の文を出す。値は
   すべて架空（`tools.viewer.demo_diagnostics`）。
 - `cards/<カード>.html`: 詳しい説明のページ（照合表の D1・D2）。
@@ -637,6 +638,9 @@ DIAGNOSTICS_DEMO: Final[dict[int, str]] = {
     3: "unavailable",
     4: "unreadable",
     6: "tied",
+    8: "spread_table",
+    9: "spread_mixed",
+    10: "spread_unknown",
 }
 #: 「診断」のタブの主な見本の戦略（版 2 = 両方の組に要点、版 1 = 候補の組の件数が少ない）。
 DIAGNOSTICS_MAIN: Final = "c_a20261205_trend_reclaim_eurjpy"

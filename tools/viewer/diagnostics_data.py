@@ -32,6 +32,9 @@
   壊れているときは読み直すだけで、画面を止めない（D48 §7.2 の E7）。読めて記録と合った組だけを
   控え、読み直しが長いときは途中でも書く（D48 §9.4 の仮置き P5・P7）。控えには成績の値が入るので、
   版管理・司令塔や人間向けの文書に出さない（ADR-0041）。
+- **費用の前提**（D48 第9.6節）: 版が固定の幅で計算したか、時刻で変わる幅の表で計算したかを、結末
+  記録の印・実験設定の欄・レポートの「混ざっている」の行の有無から決める（`cost_premise`）。値は
+  読まず、控えにも入れない。
 """
 
 from __future__ import annotations
@@ -39,6 +42,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import tempfile
 import time
 from collections.abc import Callable, Mapping, Sequence
@@ -55,6 +59,7 @@ from odyssey_fx.evaluation.adapters.fs_store import (
     search_directory,
     trade_diagnostics_name,
 )
+from odyssey_fx.evaluation.domain.experiment import SpreadTableMark
 from odyssey_fx.evaluation.domain.trade_diagnostics import (
     DIAGNOSTICS_VERSION,
     MIN_SEGMENT_TRADES,
@@ -82,6 +87,7 @@ __all__ = [
     "REASON_MISMATCH",
     "REASON_NO_DIGEST",
     "CostPoints",
+    "CostPremise",
     "DiagnosticsCache",
     "DiagnosticsState",
     "DiagnosticsSummary",
@@ -94,6 +100,7 @@ __all__ = [
     "VariantDiagnostics",
     "VersionDiagnostics",
     "cache_path",
+    "cost_premise",
     "read_version_diagnostics",
 ]
 
@@ -326,6 +333,82 @@ class VersionDiagnostics:
         if len(states) == 1 and states <= {DiagnosticsState.STOPPED, DiagnosticsState.BEFORE}:
             return self.variants[0].message
         return None
+
+
+# --- 費用の前提（D48 第9.6節）---------------------------------------------------------------------
+
+
+class CostPremise(Enum):
+    """版 1 つの費用の前提（D48 第9.6節の見分け方の表）。"""
+
+    #: 固定の幅。注記を出さない。
+    FIXED = "FIXED"
+    #: 時刻で変わる幅の表。
+    TIME_TABLE = "TIME_TABLE"
+    #: 表を使った実行と固定の幅の実行が混ざっている。
+    MIXED = "MIXED"
+    #: 設定と記録が食い違うか、記録の欄を読めない。
+    UNKNOWN = "UNKNOWN"
+
+
+#: レポートの「7. 比較の前提」の節と、混ざっている版だけに出る行（レポートの書き手
+#: `search_report._spread_table_basis_lines` と同じ字句。字句が変わったら
+#: `tests/unit/evaluation/test_spread_table_evaluation.py` の試験が落ちる）。本数は読まない。
+_BASIS_SECTION: Final = "## 7. 比較の前提"
+_MIXED_LINE: Final = re.compile(
+    r"- 表を使った run \d+ 本と、固定の幅の run \d+ 本が混ざっている"
+    r"（同じ版の中で費用の前提が違う）。"
+)
+
+
+def _reports_mixed_runs(report: str) -> bool:
+    in_section = False
+    for line in report.splitlines():
+        if line.startswith("## "):
+            in_section = line.rstrip() == _BASIS_SECTION
+        elif in_section and _MIXED_LINE.fullmatch(line):
+            return True
+    return False
+
+
+def _marked_table(outcome: Mapping[str, Any]) -> str | None:
+    """結末記録の印の表の版。形が違えば `KernelValueError`（検査は評価の側の型と同じ）。"""
+    if "spread_table" not in outcome:
+        return None
+    entry = outcome["spread_table"]
+    if not isinstance(entry, Mapping) or set(entry) != {"version_id", "fill_count"}:
+        raise KernelValueError("spread_table must have exactly version_id and fill_count")
+    return SpreadTableMark(
+        version_id=entry["version_id"], fill_count=entry["fill_count"]
+    ).version_id
+
+
+def _configured_table(experiment: Mapping[str, Any]) -> str | None:
+    """実験設定の最上位の `spread_table` の表の版。読めない形なら `KernelValueError`。"""
+    if "spread_table" not in experiment:
+        return None
+    entry = experiment["spread_table"]
+    version = entry.get("version_id") if isinstance(entry, Mapping) else None
+    if not isinstance(version, str):
+        raise KernelValueError("the experiment's spread_table has no version_id")
+    return version
+
+
+def cost_premise(
+    outcome: Mapping[str, Any] | None, experiment: Mapping[str, Any], report: str
+) -> CostPremise:
+    """版の費用の前提（D48 第9.6節の表）。食い違い・読めない欄は固定の幅と見なさない。"""
+    try:
+        marked = _marked_table(outcome or {})
+        configured = _configured_table(experiment)
+    except KernelValueError:
+        return CostPremise.UNKNOWN
+    mixed = _reports_mixed_runs(report)
+    if marked != configured or (marked is None and mixed):
+        return CostPremise.UNKNOWN
+    if marked is None:
+        return CostPremise.FIXED
+    return CostPremise.MIXED if mixed else CostPremise.TIME_TABLE
 
 
 # --- 理由の文（置き場のパスを出さない。D48 §7.1）-------------------------------------------------

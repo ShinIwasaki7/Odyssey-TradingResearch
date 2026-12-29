@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import functools
 import json
+import tempfile
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import timedelta
@@ -32,6 +33,8 @@ from odyssey_fx.common.money import CurrencyCode, Money
 from odyssey_fx.common.refs import ContentDigest
 from odyssey_fx.common.time import UtcTime
 from odyssey_fx.evaluation.adapters import search_report
+from odyssey_fx.evaluation.adapters.fs_store import evaluation_directory
+from odyssey_fx.evaluation.application.manifest import RunEvaluationId
 from odyssey_fx.evaluation.domain.metrics import trade_outcome
 from odyssey_fx.evaluation.domain.trade_diagnostics import (
     DIAGNOSTICS_VERSION,
@@ -294,12 +297,55 @@ def _saved_text(report: TradeDiagnosticsReport) -> str:
     return json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
 
 
-def _section_lines(report: TradeDiagnosticsReport | str | None) -> list[str]:
-    """レポートの書き手の小見出しの本文（組の見出しの下で 1 段下げる。書き手の `_variant_block`
-    と同じ下げ方）。"""
-    inputs = SimpleNamespace(stopped=False, trade_diagnostics=report)
-    lines = search_report._trade_diagnostics_lines(cast(Any, inputs))
-    return ["#" + line if line.startswith("### ") else line for line in lines]
+#: 架空の幅の表の版（本物の表の識別子ではない）。
+_DEMO_TABLE: Final = {"version_id": "ab" * 32, "research_part_digest": "cd" * 32}
+#: 架空の単位の run の評価の記録（費用の前提の種類ごと。幅の値は入らない）。
+_TABLE_RUN: Final[Mapping[str, object]] = {
+    "spread_table_ref": _DEMO_TABLE,
+    "spread_table_fill_count": 320,
+    "spread_table_materials": {"tick": 0, "column": 1200, "both": 0},
+}
+_UNIT_RUNS: Final[Mapping[str, tuple[Mapping[str, object], ...]]] = {
+    "fixed": (),
+    "table": (_TABLE_RUN,),
+    "mixed": (_TABLE_RUN, {}),
+}
+
+
+def _report_lines(
+    report: TradeDiagnosticsReport | str | None, spread: str
+) -> tuple[list[str], list[str]]:
+    """レポートの書き手の、「取引の診断」の小見出しの本文と「7. 比較の前提」の幅の表の段（どちらも
+    書き手の `_variant_block` と同じく 1 段下げる）。`spread` は `_UNIT_RUNS` の鍵。"""
+    with tempfile.TemporaryDirectory() as folder:
+        root = Path(folder)
+        runs: dict[str, object] = {}
+        for index, payload in enumerate(_UNIT_RUNS[spread], start=1):
+            run_id = RunId(ContentDigest.sha256(f"{index:x}" * 64))
+            evaluation = ContentDigest.sha256("e" * 64)
+            directory = evaluation_directory(root, run_id, RunEvaluationId(evaluation))
+            directory.mkdir(parents=True)
+            (directory / "evaluation.json").write_text(json.dumps(payload), encoding="utf-8")
+            runs[str(index)] = SimpleNamespace(run_id=run_id, run_evaluation_id=evaluation)
+        inputs = cast(
+            Any,
+            SimpleNamespace(
+                stopped=False, trade_diagnostics=report, runs=runs, artifacts_root=root
+            ),
+        )
+        parts = (
+            search_report._trade_diagnostics_lines(inputs),
+            search_report._spread_table_basis_lines(inputs),
+        )
+    lines, basis = (
+        ["#" + line if line.startswith("### ") else line for line in part] for part in parts
+    )
+    return lines, basis
+
+
+def _section_lines(report: TradeDiagnosticsReport | str | None, spread: str = "fixed") -> list[str]:
+    """レポートの書き手の「取引の診断」の小見出しの本文。"""
+    return _report_lines(report, spread)[0]
 
 
 def _tied(variant: Variant) -> TradeDiagnosticsReport:
@@ -326,11 +372,15 @@ _RECIPES: Final[Mapping[str, Callable[[Variant], TradeDiagnosticsReport]]] = {
 
 
 @functools.cache
-def _rendered(recipe: str, variant: Variant) -> tuple[str, str, tuple[str, ...]]:
+def _rendered(
+    recipe: str, variant: Variant, spread: str
+) -> tuple[str, str, tuple[str, ...], tuple[str, ...]]:
     """作り方 `recipe` の組 `variant` の、診断のファイルの文・ダイジェスト（16 進）・レポートの
-    小見出しの本文の行（同じ材料を何度も作らない。見本を作る時間を抑える）。"""
+    小見出しの本文の行・「7. 比較の前提」の幅の表の段（同じ材料を何度も作らない。見本を作る時間を
+    抑える）。"""
     report = _RECIPES[recipe](variant)
-    return _saved_text(report), trade_diagnostics_digest(report).hex, tuple(_section_lines(report))
+    lines, basis = _report_lines(report, spread)
+    return _saved_text(report), trade_diagnostics_digest(report).hex, tuple(lines), tuple(basis)
 
 
 @dataclass(frozen=True, slots=True)
@@ -342,6 +392,10 @@ class _Plan:
     tampered: tuple[Variant, ...] = ()
     #: 結末記録の欄を壊す（両方の組が読めない）。
     bad_record: bool = False
+    #: 単位の run の費用の前提（`_UNIT_RUNS` の鍵。D48 第9.6節）。
+    spread: str = "fixed"
+    #: 結末記録に幅の表の印を書かない（設定と食い違う = 確かめられない）。
+    lost_mark: bool = False
 
 
 _STANDARD, _CANDIDATE = Variant.STANDARD, Variant.CANDIDATE
@@ -353,6 +407,11 @@ _PLANS: Final[Mapping[str, _Plan]] = {
     "unavailable": _Plan({_STANDARD: "main", _CANDIDATE: "unavailable"}),
     "unreadable": _Plan({_STANDARD: "main", _CANDIDATE: "main"}, bad_record=True),
     "tied": _Plan({_STANDARD: "tied", _CANDIDATE: "tied"}),
+    "spread_table": _Plan({_STANDARD: "main", _CANDIDATE: "second"}, spread="table"),
+    "spread_mixed": _Plan({_STANDARD: "main", _CANDIDATE: "second"}, spread="mixed"),
+    "spread_unknown": _Plan(
+        {_STANDARD: "main", _CANDIDATE: "second"}, spread="table", lost_mark=True
+    ),
 }
 
 #: 見本の状態（`add_diagnostics` の `state`）と、その版の診断の表示（D48 §7.1）。
@@ -364,7 +423,22 @@ DEMO_STATES: Final[Mapping[str, str]] = {
     "unavailable": "候補の組だけ出せなかった",
     "unreadable": "両方の組が読めない（記録の欄を読めない）",
     "tied": "区分の平均がすべて同じ（同じ値の区分をすべて並べる）",
+    "spread_table": "費用は時刻で変わる幅の表（見出しの下に注記。D48 第9.6節）",
+    "spread_mixed": "表を使った実行と固定の幅の実行が混ざっている",
+    "spread_unknown": "費用の前提を確かめられない（設定と記録が食い違う）",
 }
+
+
+def _use_spread_table(directory: Path) -> None:
+    """架空の記録票の中の実験設定の最上位に、幅の表の版を足す。"""
+    path = directory / "experiment_manifest.json"
+    manifest = json.loads(path.read_text(encoding="utf-8"))
+    for item in manifest["resolved_files"]:
+        if item["role"] == "experiment":
+            item["text"] = item["text"].rstrip("\n") + (
+                f"\nspread_table: {json.dumps(_DEMO_TABLE)}\n"
+            )
+    path.write_text(json.dumps(manifest), encoding="utf-8")
 
 
 def add_diagnostics(directory: Path, state: str) -> None:
@@ -374,9 +448,10 @@ def add_diagnostics(directory: Path, state: str) -> None:
     outcome_path = directory / "experiment_outcome.json"
     outcome = json.loads(outcome_path.read_text(encoding="utf-8"))
     digests: list[dict[str, str]] = []
+    premise: list[str] = []
     section = ["", "## 9. 診断（判定に使わない）", ""]
     for variant in VARIANTS:
-        text, digest, lines = _rendered(plan.recipes[variant], variant)
+        text, digest, lines, basis = _rendered(plan.recipes[variant], variant, plan.spread)
         path = directory / "search" / f"trade_diagnostics_{variant.value}.json"
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
@@ -387,7 +462,14 @@ def add_diagnostics(directory: Path, state: str) -> None:
         section.extend([f"### {label}", "", "#### 取引の診断（判定に使わない）", ""])
         section.extend(lines)
         section.append("")
+        if basis:
+            premise.extend(["", f"### {label}", *basis])
     outcome["trade_diagnostics"] = "broken" if plan.bad_record else digests
+    if premise:
+        section = ["", "## 7. 比較の前提", *premise, *section]
+        _use_spread_table(directory)
+        if not plan.lost_mark:
+            outcome["spread_table"] = {"version_id": _DEMO_TABLE["version_id"], "fill_count": 640}
     outcome_path.write_text(json.dumps(outcome), encoding="utf-8")
     report_path = directory / "report.md"
     report_path.write_text(
