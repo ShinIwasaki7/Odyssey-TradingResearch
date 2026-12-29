@@ -24,7 +24,7 @@ D36 §6 の表の項目との対応（覚える部品・ダウ理論のトレン
 - （遅延）: 4 時間足の公開が遅れると、下位足の判断は公開の前に 4 時間足の新しい判定を使わない
   （先読みなし）。
 
-カード → 事前登録 → `experiment run` の経路と道具（図・読み戻し）は
+カード → 事前登録 → `experiment run` の経路とツール（図・読み戻し）は
 `tests/integration/app/test_h4_research_path.py`。
 
 値はすべて人工（D36 §7）。
@@ -457,7 +457,7 @@ def test_the_4h_parts_skip_until_the_missing_bar_leaves_the_window(gap: _Built) 
 
 
 def test_the_4h_comparison_reads_the_last_ema_output_while_the_ema_skips(gap: _Built) -> None:
-    """既存の規則の確かめ（D36 §2 の事実 4）: EMA が見送る回、比較は最後に出た EMA の値を読む。
+    """既存の規則の検証（D36 §2 の事実 4）: EMA が見送る回、比較は最後に出た EMA の値を読む。
 
     比較の出力の鮮度は読んだ EMA の鮮度（記録の無い足の前の確定 06:00）になり、古さが見える。
     D36 のカードの 4 時間足の判定（ダウ理論のトレンド）は 4 時間足を直接読むので、この形にならない。

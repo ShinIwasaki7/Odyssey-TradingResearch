@@ -181,7 +181,7 @@ def build_case(
     snapshot_ref: SnapshotRef | None = None,
     policy_refs: Mapping[str, PolicyRef] | None = None,
 ) -> RunOutput:
-    """そのケースで検証戦略 B の run を1回通す（呼ぶたびに新しく走らせる）。
+    """そのケースで検証戦略 B の run を1回通す（呼ぶたびに新しく実行する）。
 
     run の識別子は完全入力（遅延シナリオの参照を含む）から作る（ADR-0006）。4ケースは
     遅延シナリオの参照だけが違うので、識別子も違う。
@@ -299,7 +299,7 @@ def build_case(
 
 @cache
 def run_case(case: T02Case) -> RunOutput:
-    """`build_case` の結果を控える（同じケースを受入れテストと意味論テストで共有する）。"""
+    """`build_case` の結果をキャッシュする（同じケースを受入れテストと意味論テストで共有する）。"""
     return build_case(case)
 
 

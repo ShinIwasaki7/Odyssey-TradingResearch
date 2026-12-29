@@ -328,7 +328,7 @@ def test_load_with_facts_refuses_routes_that_differ_from_the_rules(tmp_path: Pat
         load_inventory(path, facts=None)  # 形だけなら通る
         with pytest.raises(RouteMismatch):
             load_inventory(path, facts=local_facts(root))
-    # 「移さない」もの（実行器の状態）が行にあっても止める
+    # 「移さない」もの（Voyager Research Engine の状態）が行にあっても止める
     extra = Entry(
         path="runs/runner/state/global.json",
         key="runs/runner/state/global.json",

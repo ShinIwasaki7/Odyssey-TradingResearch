@@ -19,7 +19,7 @@
   `allow_indirect_imports` を落とすと app.cli -> app.config -> yaml の正当な間接経路まで違反になる。
 - F5d（AWS の SDK の evaluation.adapters 集約。D37 §5.9 の 5、仮置き 58）の source / forbidden /
   `allow_indirect_imports` が D01 §6 のとおりであること。source から `evaluation.adapters` を
-  外さないと試行台帳の S3 の置き場が置けず、source に `app` が無いと合成の層が boto3 を直接使える。
+  外さないと試行台帳の S3 の保存先が置けず、source に `app` が無いと合成の層が boto3 を直接使える。
   `allow_indirect_imports` を落とすと app -> evaluation.adapters -> boto3 の正当な経路まで
   違反になる。
 """

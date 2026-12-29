@@ -63,7 +63,7 @@ class BarReads:
 
 
 def _snapshot_of(path: Path) -> str:
-    """`<置き場>/<snapshot>/<系列>/<区分>/bars.parquet` の snapshot。"""
+    """`<保存先のフォルダ>/<snapshot>/<系列>/<区分>/bars.parquet` の snapshot。"""
     return path.parents[2].name
 
 

@@ -205,7 +205,7 @@ def test_bars_in_another_order_are_not_the_recorded_file(minute: Stored) -> None
 def test_an_internal_stop_of_the_file_library_is_reported_as_damage(
     minute: Stored, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """表を読む道具の内部の停止は `Exception` の仲間ではないが、同じ例外にまとめる。"""
+    """表を読むツールの内部の停止は `Exception` の仲間ではないが、同じ例外にまとめる。"""
     store, record, _ = minute
 
     def stop(*args: Any, **kwargs: Any) -> Any:

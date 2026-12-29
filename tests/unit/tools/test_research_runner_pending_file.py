@@ -1,5 +1,6 @@
-"""実行器が最終検証を始める直前の、判定待ちの控えの確かめ（D25 §6.5 の 2026-12-28 の注記、
-D50 §5.5）。控えはどれも一時フォルダの人工のファイルで、本物の `~/odyssey_d50_seen/` は読まない。
+"""Voyager Research Engine が最終検証を始める直前の、判定待ちの記録の検査
+（D25 §6.5 の 2026-12-28 の注記、
+D50 §5.5）。記録はどれも一時フォルダの人工のファイルで、本物の `~/odyssey_d50_seen/` は読まない。
 """
 
 from __future__ import annotations
@@ -62,7 +63,7 @@ def rig(tmp_path: Path) -> Rig:
     return made
 
 
-# --- 控えの読み方 -----------------------------------------------------------------------
+# --- 記録の読み方 -----------------------------------------------------------------------
 
 
 @pytest.mark.parametrize(
@@ -157,14 +158,14 @@ def test_the_cli_passes_the_file_in_the_home_folder(
     assert passed[0].pending_file == expected
 
 
-# --- 実行器の動き -----------------------------------------------------------------------
+# --- Voyager Research Engine の動き ---------------------------------------------------------------
 
 
 def test_the_final_validation_starts_when_the_file_is_clear(rig: Rig) -> None:
     rig.pending_file.write_text(_line(DONE), encoding="utf-8")
     rig.step()
     assert _launched(rig) and _reasons(rig) == set()
-    # 通った跡は、時刻・カード・版だけ（控えの中身は書かない）。
+    # 通った跡は、時刻・カード・版だけ（記録の中身は書かない）。
     (passed,) = _passed(rig)
     assert set(passed) == {"at", "kind", "card", "version"} and passed["card"] == CARD_ID
 
@@ -187,7 +188,7 @@ def test_the_runner_stops_and_asks_instead_of_starting(rig: Rig, case: str) -> N
     issue = rig.world.issue_for(REASON)
     assert "判定待ちの記録: " in issue.body
     assert "access-1" not in issue.body and str(path) not in issue.body
-    # 答えが無い間は、控えが直っても自動では始めない。
+    # 答えが無い間は、記録が直っても自動では始めない。
     path.write_text("", encoding="utf-8")
     rig.step()
     assert not _launched(rig) and _reasons(rig) == {REASON}
@@ -290,7 +291,7 @@ def test_a_change_while_the_copy_is_fetched_stops_and_removes_the_copy(
 def test_the_trace_has_the_time_of_the_check_not_of_the_step(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """写しを取ってくるのに 40 分かかったら、跡の時刻は取ってきた後の確かめの時刻。"""
+    """写しを取ってくるのに 40 分かかったら、跡の時刻は取ってきた後の検査の時刻。"""
     world, _, _ = _final_world(tmp_path)
     rig = world.rig
     real = final_copy.open_copy

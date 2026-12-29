@@ -1,7 +1,7 @@
-"""安い前さばきの計算の核（D46 実装 PR 1。§3.3・§3.4・§3.6・§3.8・§5.2・§5.3 のテスト）。
+"""安い事前スクリーニングの計算の核（D46 実装 PR 1。§3.3・§3.4・§3.6・§3.8・§5.2・§5.3 のテスト）。
 
 人工の合図と人工の値動きだけを使い、値を手計算と照合する。値はすべて架空で、本物の結果ではない。
-日付は時間帯を決めるためのラベルで、2024 年以降の日付は「研究期間の外を読まない」守りの試験に
+日付は時間帯を決めるためのラベルで、2024 年以降の日付は「研究期間の外を読まない」守りのテストに
 だけ使う（値は作らない）。
 
 - 乱数の種（決定 D46-P8）と乱数の列（SplitMix64 の公開の参照値）。
@@ -83,7 +83,7 @@ def _t(text: str) -> UtcTime:
     return UtcTime.parse(text)
 
 
-#: 人工の前さばきの期間（8 週。日付は時間帯を決めるラベル）。
+#: 人工の事前スクリーニングの期間（8 週。日付は時間帯を決めるラベル）。
 PERIOD: Final = Interval(_t("2019-01-07T00:00:00Z"), _t("2019-03-04T00:00:00Z"))
 #: 人工の ATR（全候補で同じ。境は lower = upper = この値で、全部が低い段に入る）。
 ATR: Final = _d("0.1")
@@ -168,7 +168,7 @@ def _tokyo_signals(count: int, **kwargs: object) -> list[ScreeningSignal]:
     return found
 
 
-#: 人工の候補の最大含み益・最大含み損（エッジ比を見ない試験の既定）。
+#: 人工の候補の最大含み益・最大含み損（エッジ比を見ないテストの既定）。
 CANDIDATE_EXCURSION: Final = ExcursionPair(_d("0.1"), _d("0.2"))
 
 
@@ -737,7 +737,7 @@ def test_the_mode_and_the_line_must_agree() -> None:
 def test_the_artifact_holds_counts_and_tables_but_no_per_signal_values() -> None:
     """成果物は件数と表だけ（決定 D46-I10）。合図ごとの値（時刻・向き・値動き）の欄を持たない。
 
-    欄の名前の集合を固定する。合図ごとの値を足すときは、決定を改めてからこの試験を直す。
+    欄の名前の集合を固定する。合図ごとの値を足すときは、決定を改めてからこのテストを直す。
     """
     assert {item.name for item in fields(ScreeningResult)} == {
         "screening_version",

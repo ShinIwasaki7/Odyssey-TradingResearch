@@ -401,7 +401,7 @@ def test_the_aggregate_tables_keep_their_columns_and_types_with_no_rows(tmp_path
         identity_of=lambda item: item.experiment_id,
     )
     store.write_aggregate_tables(manifest, Variant.STANDARD, selections, (), {})
-    # 組ごとの置き場（2026-10-21 改訂。実装 PR の仮置き 47）。
+    # 組ごとの保存先（2026-10-21 改訂。実装 PR の仮置き 47）。
     search = store.directory / "search" / "standard"
     units = pl.read_parquet(search / "trial_units.parquet")
     assert units.height == 4

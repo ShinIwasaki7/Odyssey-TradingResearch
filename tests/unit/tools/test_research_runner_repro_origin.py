@@ -1,11 +1,11 @@
 """再現を、元の計算と同じ版のプログラムで行う（D56 の 1 本目の実装）を、人工の世界で確かめる。
 
-本物の run・GitHub・作業役・AWS は使わない。再現の作業木は偽の git が作るただのフォルダで、本物の
-`git worktree` の試験は `test_research_runner_adapters.py` にある。
+本物の run・GitHub・エージェント・AWS は使わない。再現の worktree は偽の git が作るただの
+フォルダで、本物の `git worktree` のテストは `test_research_runner_adapters.py` にある。
 
-- 元のコミットと起動の前の確かめ（D56 §4.1・§4.3・§4.4）。
+- 元のコミットと起動の前の検査（D56 §4.1・§4.3・§4.4）。
 - 終わり方と経路の表（§5.7）の全部のマスと、状態の表（§5.3）の動く欄。
-- 実行用の作業木の早送りとの関係（§4.2、§7.2）と、作業木の片づけ。
+- 実行用の worktree の早送りとの関係（§4.2、§7.2）と、worktree の片づけ。
 - 出力のフォルダの番号と、一致の後の片づけ（§6.2）。
 """
 
@@ -139,7 +139,7 @@ def _tree(rig: Rig) -> Path:
 
 
 def _end(rig: Rig, code: int | None, verdict: str | None) -> None:
-    """走っている再現を終える（`code` が `None` なら終了コードを書かずに消える）。報告は、その
+    """実行中の再現を終える（`code` が `None` なら終了コードを書かずに消える）。報告は、その
     起動の `--out` に置く。"""
     item = rig.procs.by_kind("reproduce")
     if verdict is not None:
@@ -231,13 +231,13 @@ def test_a_mac_reproduction_runs_in_a_worktree_of_the_origin_commit(rig: Rig) ->
     assert item["cwd"] == _tree(rig) == rig.world.exec_dir.parent / TREE
     command = item["command"]
     assert _option(command, "--repo-root") == str(_tree(rig))
-    # 元の版・価格データ・出力の場所は、今と同じ主の作業木の下。
+    # 元の版・価格データ・出力の場所は、今と同じ主の worktree の下。
     assert _option(command, "--experiment-dir") == str(rig.paths.version_dir(EXPERIMENT, 1))
     assert _option(command, "--out") == str(rig.world.repo / BASE)
     _end(rig, 0, "REPRODUCED")
     rig.step()
     assert rig.card(CARD_ID)["repro"] == "MATCH" and _reasons(rig) == []
-    assert not _tree(rig).exists()  # 結果を記録した同じ 1 歩で作業木を消す
+    assert not _tree(rig).exists()  # 結果を記録した同じ 1 歩で worktree を消す
 
 
 def test_an_aws_reproduction_checks_out_the_origin_commit(tmp_path: Path) -> None:
@@ -250,15 +250,15 @@ def test_an_aws_reproduction_checks_out_the_origin_commit(tmp_path: Path) -> Non
     assert world.job(FIRST_JOB)["commit"] == origin != world.rig.world.main
     spec = json.loads(world.client.objects[f"jobs/{FIRST_JOB}/job.json"][0])
     assert spec["commit"] == origin
-    assert world.rig.world.repro_trees == {}  # AWS のカードは Mac に作業木を作らない
+    assert world.rig.world.repro_trees == {}  # AWS のカードは Mac に worktree を作らない
 
 
 FIRST_COMMIT, RERUN_COMMIT = "a" * 40, "b" * 40
 
 
 def test_a_rerun_leaves_its_program_only_in_the_outcome_record(tmp_path: Path) -> None:
-    """本物の書き手で、走らせ直した版 1 の 2 つの記録を作る（D65 §5.2）。記録票は最初の起動の物が
-    残り、結末の記録は走らせ直した物になる。再現のコマンドが比べる相手は結末の記録なので、元の
+    """本物の書き手で、実行し直した版 1 の 2 つの記録を作る（D65 §5.2）。記録票は最初の起動の物が
+    残り、結末の記録は実行し直した物になる。再現のコマンドが比べる相手は結末の記録なので、元の
     コミットもそこから読む。"""
     store = _store(tmp_path)
     first = replace(make_manifest(), git_commit=FIRST_COMMIT, git_dirty=False)
@@ -278,7 +278,7 @@ def test_a_rerun_leaves_its_program_only_in_the_outcome_record(tmp_path: Path) -
 def test_a_rerun_version_is_reproduced_with_the_program_of_the_rerun(
     tmp_path: Path, where: str
 ) -> None:
-    """最初の起動の後に main が変わり、走らせ直した版 1（D65 §5.2）。記録票の古いコミットで走らせ
+    """最初の起動の後に main が変わり、実行し直した版 1（D65 §5.2）。記録票の古いコミットで実行し
     ると、再現のコマンドが必ず環境違いにする。"""
     if where == "mac":
         rig = make_rig(tmp_path)
@@ -304,7 +304,7 @@ def test_a_rerun_version_is_reproduced_with_the_program_of_the_rerun(
     assert _reasons(rig) == []
 
 
-# --- 起動の前の確かめ（D56 §4.1、§5.7 の行 12） -----
+# --- 起動の前の検査（D56 §4.1、§5.7 の行 12） -----
 
 
 def _break_origin(rig: Rig, how: str) -> tuple[bytes, str]:
@@ -450,7 +450,7 @@ def test_an_exit_code_six_without_a_readable_verdict_is_a_mismatch(
 def test_an_end_without_a_result_is_retried_once_in_a_new_folder(
     rig: Rig, code: int | None, verdict: str | None
 ) -> None:
-    """行 8b・10: 1 回だけ走らせ直し、2 回目は道具の失敗で問う。"""
+    """行 8b・10: 1 回だけ実行し直し、2 回目はツールの失敗で問う。"""
     _wanted(rig)
     rig.step()
     first = Path(_option(_spawns(rig)[0]["command"], "--out"))
@@ -485,7 +485,7 @@ def test_the_previous_report_is_never_read_as_the_verdict_of_this_run(rig: Rig) 
 
 
 def test_a_lock_refusal_waits_in_the_same_worktree(rig: Rig) -> None:
-    """行 2: 予約に戻して 15 分待つ。作業木は予約の間は残し、同じコミットなら使い直す。"""
+    """行 2: 予約に戻して 15 分待つ。worktree は予約の間は残し、同じコミットなら使い直す。"""
     _wanted(rig)
     rig.step()
     rig.procs.finish("reproduce", rig.wrapper.locked_code)
@@ -499,7 +499,7 @@ def test_a_lock_refusal_waits_in_the_same_worktree(rig: Rig) -> None:
 
 
 def _second_run_and_reproduction(rig: Rig) -> None:
-    """次の版の計算（C4）と、版 1 の再現が同時に走っている形。"""
+    """次の版の計算（C4）と、版 1 の再現が同時に実行されている形。"""
     rig.world.put_on_main({QUEUE: RAW})
     rig.workers.add("analyst_change", _analysis(FIRST_CHANGE))
     _launch(rig)
@@ -665,7 +665,7 @@ def test_a_place_conflict_does_not_read_the_report(tmp_path: Path) -> None:
 def test_an_unreachable_store_keeps_the_running_mark(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """報告を読み終えるまで「走っている」の印を消さず、不一致とも数えない（D56 §5.3）。"""
+    """報告を読み終えるまで「実行中」の印を消さず、不一致とも数えない（D56 §5.3）。"""
     from tools.ops.research_runner.store import S3Store, StoreUnavailable
 
     world = _aws(tmp_path)
@@ -706,7 +706,7 @@ def _steps_without_issues(
 
 
 def _asked_once(rig: Rig, reason: str, repro: str | None) -> None:
-    """書けるようになった後: 問いは 1 つだけで、`repro` は表どおり。道具の失敗にも数えない。"""
+    """書けるようになった後: 問いは 1 つだけで、`repro` は表どおり。ツールの失敗にも数えない。"""
     for _ in range(3):
         rig.step()
         card = rig.card(CARD_ID)
@@ -1039,7 +1039,7 @@ def test_the_end_of_a_finished_cards_reproduction(
 ) -> None:
     _wanted(rig, "C14")
     rig.step()
-    assert len(_spawns(rig)) == 1 and rig.world.repro_trees  # 元のコミットの作業木で走る
+    assert len(_spawns(rig)) == 1 and rig.world.repro_trees  # 元のコミットの worktree で実行される
     _end(rig, code, verdict)
     for _ in range(3):
         rig.step()
@@ -1267,7 +1267,7 @@ def test_a_lock_refusal_of_a_stopped_finished_card_waits_for_the_answer(rig: Rig
 
 @pytest.mark.parametrize("how", ["dirty", "missing", "checkout"])
 def test_a_stopped_finished_card_is_checked_only_after_the_answer(rig: Rig, how: str) -> None:
-    """行 12・13: 止まっている間は起動も確かめもせず、C14 に戻った後に知らせる。"""
+    """行 12・13: 止まっている間は起動も検査もせず、C14 に戻った後に知らせる。"""
     _wanted(rig, "C14")
     marks = _stop(rig)
     if how == "checkout":
@@ -1409,7 +1409,7 @@ def _ended(rig: Rig, old: int | None) -> None:
 
 
 def _stopped_running(rig: Rig, *, done_pr: bool) -> int | None:
-    """再現が走っている、停止中で戻り先が C14 のカード。"""
+    """再現が実行されている、停止中で戻り先が C14 のカード。"""
     _wanted(rig, "C14")
     rig.step()
     number = None
@@ -1474,7 +1474,7 @@ def test_a_lock_refusal_that_meets_the_answer_to_end_the_card_is_not_relaunched(
 def test_a_running_reproduction_is_still_stopped_by_the_answer_to_end_the_card(
     rig: Rig, monkeypatch: pytest.MonkeyPatch, slow: bool
 ) -> None:
-    """走っている再現を「終える」が止めた物は、終わりとして拾わない（未記録・知らせなし。D56 §5.3 の
+    """実行中の再現を「終える」が止めた物は、終わりとして拾わない（未記録・知らせなし。D56 §5.3 の
     「走っている処理を終わらせてから終わる」。今のまま）。止まるまで時間がかかっても同じ。"""
     _stopped_running(rig, done_pr=False)
     pid = int(rig.procs.by_kind("reproduce")["pid"])
@@ -1576,7 +1576,8 @@ ROW_REASONS = {
 #: 「終える」を答えられるのは、再現と関わりのない問いが開いている形だけ（問いの無い `C7`・`C14` では
 #: 答える先が無い）。`before` は再現が終わった後の最初の 1 歩の前、`after` は書けなかった 1 歩の後。
 CAN_END = ("C4", "C13-C7", "C13-C14")
-#: 書き込みの失敗の回数。どの 1 歩も、保存した状態のファイルから実行器を起こし直す（`Rig.step`）
+#: 書き込みの失敗の回数。どの 1 歩も、保存した状態のファイルから Voyager Research Engine を
+#: 起こし直す（`Rig.step`）
 #: ので、失敗の間の起こし直しはすべての組に入っている。0・1 回は代表の行だけで見る（396 組の全部は
 #: 手元で合格を見た。残した行と読み方の分かれ目が同じで、時間が長いため）。
 FAILURES = {"4": (0, 1, 2), "8b": (0, 1, 2), "12": (0, 1, 2)}
@@ -1643,7 +1644,8 @@ def test_an_end_of_the_reproduction_survives_failed_writes(
     other = shape.startswith("C13") or (shape == "C4" and ending is not None)
     if other:
         procs = rig.card(CARD_ID)["procs"]
-        procs.pop("worker", None)  # 分析役は終わった後とする（「終える」は作業役も待つ。今のまま）
+        # 分析役は終わった後とする（「終える」はエージェントも待つ。今のまま）
+        procs.pop("worker", None)
         _set_card(rig, procs=procs)
         _stop(rig, "WORKER_FAILED")
     if launched:
@@ -1675,7 +1677,7 @@ def test_an_end_of_the_reproduction_survives_failed_writes(
         rig.step()
         assert launches() == int(launched)  # (a)
     if not launched and shape.startswith("C13") and ending is None:
-        # 停止中は再現を起動しないので、起動の前の確かめもしない。止まりが外れた後に確かめて書く。
+        # 停止中は再現を起動しないので、起動の前の検査もしない。止まりが外れた後に確かめて書く。
         card = rig.card(CARD_ID)
         assert card["reservations"] == ["reproduce"] and _reasons(rig) == ["WORKER_FAILED"]
         rig.world.answer(rig.world.issue_for("WORKER_FAILED").number, "1")
@@ -1690,9 +1692,10 @@ def test_an_end_of_the_reproduction_survives_failed_writes(
     silent = (
         # 終わった AWS のカードの再現の終わりは拾わない（D56 §5.7 の表の下の文、実装の要決定 2）。
         (aws and not going and launched)
-        # 起動の前に「終える」と答えた: 予約が外れ、確かめも再現もしていない。
+        # 起動の前に「終える」と答えた: 予約が外れ、検査も再現もしていない。
         or (not launched and ending is not None)
-        # AWS の仕事が走っている（と実行器が見ている）間の「終える」が、結果を残さず止めた。
+        # AWS の仕事が実行されている（と Voyager Research Engine が見ている）間の「終える」が、
+        # 結果を残さず止めた。
         or (aws and going and launched and ending == "before" and row in {"8b", "10"} and failures)
     )
     card = rig.card(CARD_ID)
@@ -1746,7 +1749,8 @@ def _finished_aws(tmp_path: Path) -> AwsWorld:
 def test_the_end_of_a_finished_aws_cards_reproduction_is_not_picked_up(
     tmp_path: Path, how: str, verdict: str | None, during: str
 ) -> None:
-    """どの行でも、実行器は終わりを拾わず、値を変えない（止めない・やり直さない・知らせない）。
+    """どの行でも、Voyager Research Engine は終わりを拾わず、
+    値を変えない（止めない・やり直さない・知らせない）。
     終わりの PR が開いている間も、別の理由で止まっている間も同じ。"""
     world = _finished_aws(tmp_path)
     world.rig.step()
@@ -1920,11 +1924,11 @@ def test_only_the_redo_mark_adds_the_third_answer() -> None:
         assert options_for(identifier, variant=REPRO_REDO) == options_for(identifier)
 
 
-# --- 実行用の作業木の早送り（D56 §4.2・§7.2） -----
+# --- 実行用の worktree の早送り（D56 §4.2・§7.2） -----
 
 
 def _ready(rig: Rig) -> bool:
-    """実行用の作業木を早送りして起動の用意ができるか（`_exec_ready`）。"""
+    """実行用の worktree を早送りして起動の用意ができるか（`_exec_ready`）。"""
     return rig.runner()._exec_ready(_context(rig))
 
 
@@ -1942,8 +1946,8 @@ def test_a_reproduction_in_its_own_worktree_does_not_hold_the_fast_forward(
 def test_an_old_reproduction_in_the_exec_worktree_holds_the_fast_forward_until_it_ends(
     rig: Rig,
 ) -> None:
-    """この PR の前に起動した再現（作業木 `runner-repro-<カード>` が無い）は、実行用の作業木で
-    走っているので、`src` が変われば終わるまで早送りしない。"""
+    """この PR の前に起動した再現（worktree `runner-repro-<カード>` が無い）は、実行用の worktree で
+    実行されているので、`src` が変われば終わるまで早送りしない。"""
     _wanted(rig)
     rig.step()
     _tree(rig).rmdir()
@@ -1958,7 +1962,7 @@ def test_an_old_reproduction_in_the_exec_worktree_holds_the_fast_forward_until_i
     assert _ready(rig) and rig.world.exec_head == main
 
 
-# --- 作業木の片づけ（D56 §4.2） -----
+# --- worktree の片づけ（D56 §4.2） -----
 
 
 def test_leftover_worktrees_are_removed_and_a_failure_is_noted(rig: Rig) -> None:
@@ -1970,7 +1974,7 @@ def test_leftover_worktrees_are_removed_and_a_failure_is_noted(rig: Rig) -> None
     rig.world.repro_discard_error = "偽物: 消せない"
     notes = rig.step()
     assert left.is_dir() and any(left.name in note and "消せない" in note for note in notes)
-    assert _tree(rig).is_dir()  # 走っている再現の作業木には触れない
+    assert _tree(rig).is_dir()  # 実行されている再現の worktree には触れない
     rig.world.repro_discard_error = None
     rig.step()
     assert not left.exists() and other.is_dir() and rig.world.exec_dir.is_dir()

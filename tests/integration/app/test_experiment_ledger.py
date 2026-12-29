@@ -1,7 +1,7 @@
 """`odyssey-fx experiment ledger`（D09 §11.4・§10.12.2。段階5 実装 PR 5）。
 
-試行台帳・登録簿・束縛の記録はテストの中のリポジトリの根と成果物の基点に直接組み立てる（台帳の
-行は人工のもの。実データも run も使わない。D09 §13）。
+試行台帳・登録簿・束縛の記録はテストの中のリポジトリのルートディレクトリと成果物の基点に
+直接組み立てる（台帳の行は人工のもの。実データも run も使わない。D09 §13）。
 
 確かめること:
 
@@ -118,7 +118,7 @@ def test_the_listing_groups_by_policy_version_and_marks_differing_basis_cells(
 
 
 def test_the_listing_says_when_the_candidate_variant_was_not_run(tmp_path: Path) -> None:
-    """候補の組を走らせていない版の列は「走らせていない」。両組を走らせた行は変わらない（D68
+    """候補の組を実行していない版の列は「実行していない」。両組を実行した行は変わらない（D68
     §3.3）。"""
     _registry(tmp_path)
     both, alone = started("a"), version_4(started("b"))

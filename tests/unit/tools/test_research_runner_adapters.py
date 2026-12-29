@@ -1,4 +1,4 @@
-"""実行器の口の実物（git・プロセス・切り離した処理の包み）の試験。
+"""Voyager Research Engine の口の実物（git・プロセス・切り離した処理の包み）のテスト。
 
 一時の git の作業場と本物の子プロセスで確かめる。
 
@@ -94,7 +94,7 @@ def test_a_git_failure_is_not_read_as_not_an_ancestor(local: LocalGit, tmp_path:
         with pytest.raises(CommitMissing):
             local.is_ancestor_checked(base, name)
         assert not local.is_ancestor(base, name)  # 前からある操作の読み方は変えない
-    # 祖先の側（実行器が自分で merge したコミット）が無いのは、履歴の側の異常。
+    # 祖先の側（Voyager Research Engine が自分で merge したコミット）が無いのは、履歴の側の異常。
     broken = LocalGit(tmp_path / "not-a-repository", tmp_path / "exec")
     cases = ((local, absent, base), (local, absent, absent), (broken, base, base))
     for adapter, first, second in cases:
@@ -131,7 +131,7 @@ def test_the_exec_worktree_commits_only_the_ledger(local: LocalGit) -> None:
     assert local.exec_dirty_paths() == (TRIAL,)
 
 
-# --- 再現だけの作業木（D56 §4.1・§4.2） -----
+# --- 再現だけの worktree（D56 §4.1・§4.2） -----
 
 
 def _source_commit(local: LocalGit, text: bytes) -> str:
@@ -172,7 +172,7 @@ def test_a_reproduction_worktree_is_made_reused_and_made_again(local: LocalGit) 
     path = local.exec_worktree.parent / "runner-repro-h-card"
     local.repro_checkout(path, first)
     assert git(path, "rev-parse", "HEAD") == first
-    assert git(path, "rev-parse", "--abbrev-ref", "HEAD") == "HEAD"  # 枝を作らない
+    assert git(path, "rev-parse", "--abbrev-ref", "HEAD") == "HEAD"  # ブランチを作らない
     assert _locked(local, path)
     with pytest.raises(subprocess.CalledProcessError):
         git(local.repo, "worktree", "remove", str(path))  # ほかの片づけでは消えない
@@ -196,7 +196,7 @@ def test_a_reproduction_worktree_is_removed_without_force(local: LocalGit) -> No
     (path / ".venv" / "x").write_bytes(b"x")
     local.repro_discard(path)
     assert not path.exists() and str(path) not in git(local.repo, "worktree", "list")
-    # 書き換えられた作業木は消さずに残し、鍵を掛け直す。使い直しも作り直しもしない。
+    # 書き換えられた worktree は消さずに残し、鍵を掛け直す。使い直しも作り直しもしない。
     local.repro_checkout(path, commit)
     (path / "src/odyssey_fx/a.py").write_bytes(b"changed\n")
     with pytest.raises(ToolFailure):
@@ -217,7 +217,7 @@ def test_only_the_reproduction_worktrees_can_be_touched(local: LocalGit, tmp_pat
         with pytest.raises(ToolFailure):
             local.repro_checkout(path, commit)
     assert local.exec_worktree.is_dir() and local.repo.is_dir()
-    # 名前は合うが git の作業木でないフォルダは、消さずに残す。
+    # 名前は合うが git の worktree でないフォルダは、消さずに残す。
     plain = parent / "runner-repro-plain"
     plain.mkdir()
     (plain / "x").write_bytes(b"x")
@@ -297,8 +297,9 @@ def test_spawn_runs_the_command_through_the_detached_wrapper(tmp_path: Path) -> 
 
 
 def test_spawn_runs_the_command_in_a_directory_without_the_tools_package(tmp_path: Path) -> None:
-    """作業役の束（`tools/` の無いディレクトリ）でも包みが起動し、コマンドだけが束で走る
-    （Codex 2 巡目の指摘）。走らせるのは `pwd` を書くだけの小さなコマンド。"""
+    """エージェント入力用ディレクトリ（`tools/` の無いディレクトリ）でも包みが起動し、
+    コマンドだけがその中で実行される
+    （Codex 2 巡目の指摘）。実行するのは `pwd` を書くだけの小さなコマンド。"""
     procs = LocalProcesses()
     bundle = tmp_path / "bundle"
     bundle.mkdir()
@@ -405,8 +406,9 @@ def _ci(started: str, conclusion: str = "", *, status: str = "COMPLETED") -> dic
 
 
 def test_a_cancelled_run_replaced_by_a_newer_run_is_not_a_failure() -> None:
-    # 実行器が PR を開いた直後に自動 merge を有効にすると、台帳の検査の 1 本目は取り消され、
-    # 2 本目が走る（`ledger.yml` の `cancel-in-progress`）。落ちた検査は無い。
+    # Voyager Research Engine が PR を開いた直後に自動 merge を有効にすると、
+    # 台帳の検査の 1 本目は取り消され、
+    # 2 本目が実行される（`ledger.yml` の `cancel-in-progress`）。落ちた検査は無い。
     rollup = [
         _ledger("2026-11-25T10:35:35Z", "CANCELLED"),
         _ci("2026-11-25T10:35:36Z", status="IN_PROGRESS"),
@@ -627,7 +629,7 @@ def test_the_ci_failed_reading_and_the_merge_reading_split_conclusions_alike(
 
 
 def _run_row(number: int, conclusion: str, *, repository: int = 1) -> dict[str, Any]:
-    """検査の実行の一覧（REST の応答）の 1 行。`repository` は枝のあるリポジトリの番号（1 が
+    """検査の実行の一覧（REST の応答）の 1 行。`repository` はブランチのあるリポジトリの番号（1 が
     このリポジトリ）。"""
     return {
         "id": number,
@@ -673,7 +675,7 @@ def test_rerun_covers_every_finished_run_that_is_not_passed_or_cancelled(
         "neutral",
         "skipped",
         "cancelled",
-        "",  # まだ走っている
+        "",  # まだ実行中
         "failure",
         "timed_out",
         "startup_failure",
@@ -694,7 +696,7 @@ def test_rerun_covers_every_finished_run_that_is_not_passed_or_cancelled(
 def test_rerun_looks_at_the_latest_five_runs_of_this_repository(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """ほかのリポジトリの同じ名前の枝の実行は、走らせ直さず、5 本にも数えない。"""
+    """ほかのリポジトリの同じ名前のブランチの実行は、実行し直さず、5 本にも数えない。"""
     others = [_run_row(number, "failure", repository=2) for number in range(200, 206)]
     gone = {**_run_row(210, "failure"), "head_repository": None}  # 消えたリポジトリ
     own = [_run_row(number, "failure") for number in range(100, 106)]
@@ -782,7 +784,8 @@ def test_pr_status_reads_the_newest_run_of_each_check(
     status = GhGitHub(tmp_path).pr_status(210)
     assert status.state is PrState.OPEN
     assert status.checks is Checks.PASS
-    # 1 回の読みで head・枝・自動 merge の指定・merge の可否の表示・枝のあるリポジトリも読む
+    # 1 回の読みで head・ブランチ・自動 merge の指定・merge の可否の表示・
+    # ブランチのあるリポジトリも読む
     # （D33 §3.1）。
     assert calls == [
         (
@@ -1037,8 +1040,9 @@ def test_a_successful_close_reads_nothing_else(
 def test_reading_the_comments_of_a_missing_issue_says_it_is_gone(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """消された issue のコメントの読みは `IssueGone`（実行器が問いを出し直す）。接続の失敗は
-    今までどおりの道具の失敗で、`IssueGone` ではない。"""
+    """消された issue のコメントの読みは `IssueGone`（Voyager Research Engine が問いを出し直す）。
+    接続の失敗は
+    今までどおりのツールの失敗で、`IssueGone` ではない。"""
     from tools.ops.hypothesis_cards.repo import ToolFailure
     from tools.ops.research_runner.ports import IssueGone
 

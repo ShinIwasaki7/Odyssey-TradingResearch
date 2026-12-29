@@ -11,7 +11,8 @@ T02 の人工データの作業場で、同じ実験を順番と並列で実行�
    届かない場面と、計算の検査に合格しない場面）。
 2. `experiment reproduce` でも 1. と同じ一致（D26-3 (a)）。
 3. 終わりの書き込みの失敗（結末の行・レポート）と、同じ版の実行中の印のロックが取れないとき。
-4. 空きメモリが足りないときと、検証の区間が別の期間の選定の区間と同じ版は、順番で走り、その旨を表示
+4. 空きメモリが足りないときと、検証の区間が別の期間の選定の区間と同じ版は、順番で実行し、
+   その旨を表示
    する。
 5. 2 つの子が、同じ識別子の計算を持たない。
 
@@ -76,7 +77,7 @@ ONE_TRIAL: Final = (
     "    - {instance: m15_ema, parameter: period, values: [10]}\n"
     "    - {instance: stop_level, parameter: lookback, values: [10]}"
 )
-#: 局面の窓を人工データに合わせて短くした試験用の値（`test_search_v5_regimes.py` と同じ）。
+#: 局面の窓を人工データに合わせて短くしたテスト用の値（`test_search_v5_regimes.py` と同じ）。
 SHORT_REGIMES: Final = (
     "  regimes:\n"
     "    role: DISPLAY_ONLY\n"
@@ -370,14 +371,14 @@ def test_too_little_free_memory_falls_back_to_the_serial_order(
 def test_a_version_that_revalidates_a_training_interval_runs_in_the_serial_order(
     tmp_path: Path,
 ) -> None:
-    """検証の区間が別の期間の選定の区間と同じ版は、実行も再現も順番で走る（D68 第3.2節の 4）。"""
+    """検証の区間が別の期間の選定の区間と同じ版は、実行も再現も順番になる（D68 第3.2節の 4）。"""
     setup = _workspace(tmp_path, policy_version=3, split=TWO_FOLD_SPLIT)
     out = tmp_path / "out"
     code, output = _run(setup, out, "parallel")
     assert code == 0, output
     assert "1 つのプロセスで順番に実行する" in output
     assert "2 つの子プロセスで並列に実行する" not in output
-    # 順番の計算では、検証が先に走り、次の期間の選定の区間が使い回す。
+    # 順番の計算では、検証が先に実行され、次の期間の選定の区間が使い回す。
     _, runs = read_unit_records(setup.directory(out), Variant.STANDARD)
     reused = {(unit.fold_index, unit.phase) for unit, record in runs.items() if record.run_reused}
     assert reused == {(1, TrialPhase.TRAIN)}

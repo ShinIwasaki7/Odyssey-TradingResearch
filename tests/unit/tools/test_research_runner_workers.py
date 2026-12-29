@@ -1,7 +1,8 @@
-"""作業役の起動の実物と出力の検査の試験（D25 §5.1・§5.2・§5.6、決定 237）。
+"""エージェントの起動の実物と出力の検査のテスト（D25 §5.1・§5.2・§5.6、決定 237）。
 
-本物の `claude` は起動しない。起動は偽の `Processes`（コマンドを記録するだけ）で受け、作業役の
-出力は試験が束の `out/` に書く。すべて人工のファイル（一時ディレクトリ）。
+本物の `claude` は起動しない。起動は偽の `Processes`（コマンドを記録するだけ）で受け、エージェントの
+出力はテストがエージェント入力用ディレクトリの `out/` に書く。
+すべて人工のファイル（一時ディレクトリ）。
 """
 
 from __future__ import annotations
@@ -88,7 +89,7 @@ class _Clock:
 
 @dataclass
 class _Procs:
-    """偽の起動（コマンドを記録するだけ。何も走らせない）。"""
+    """偽の起動（コマンドを記録するだけ。何も実行しない）。"""
 
     alive_pids: set[int] = field(default_factory=set)
     spawned: list[dict[str, Any]] = field(default_factory=list)
@@ -229,18 +230,19 @@ def test_the_launch_uses_the_design_tools_and_the_bundle_as_cwd(
     assert command[command.index("--agent") + 1] == agent
     assert command[command.index("--permission-mode") + 1] == "dontAsk"
     assert command[command.index("--output-format") + 1] == "json"
-    # 道具は読み取りと書き込みだけ（Bash・ネットワーク・エージェントの起動は無い）。
+    # ツールは読み取りと書き込みだけ（Bash・ネットワーク・エージェントの起動は無い）。
     tools = command[command.index("--tools") + 1].split(",")
     assert tools == ["Read", "Glob", "Grep", "Write"]
     assert not [part for part in command if "Bash" in part or "WebFetch" in part]
-    # 確認なしで許すのは束の中の読み取りと out/ への書き込みだけ。
+    # 確認なしで許すのはエージェント入力用ディレクトリの中の読み取りと out/ への書き込みだけ。
     allowed = command[command.index("--allowedTools") + 1].split(",")
     assert allowed == ["Read(./**)", "Edit(./out/**)"]
     assert "--strict-mcp-config" in command
-    # 利用者の設定（束の外の読み取りの許可を含みうる）を読まない。
+    # 利用者の設定（エージェント入力用ディレクトリの外の読み取りの許可を含みうる）を読まない。
     assert command[command.index("--setting-sources") + 1] == "project"
     assert spawned["cwd"] == bundle
-    # 包みの状態（終了コード・結果の JSON）は束の外（作業役から見えない）。
+    # 包みの状態（終了コード・結果の JSON）はエージェント入力用ディレクトリの
+    # 外（エージェントから見えない）。
     assert bundle not in Path(spawned["state_dir"]).parents
     assert (bundle / ".claude" / "agents" / f"{agent}.md").is_file()
     assert (bundle / "out").is_dir()
@@ -384,7 +386,8 @@ def _add(path: Path, text: str = "x: 1\n") -> None:
     path.write_text(text, encoding="utf-8")
 
 
-#: 束の `out/` の外への手出し（書き換え・追加・削除）。どれも境目の破れ（決定 245）。
+#: エージェント入力用ディレクトリの `out/` の外への手出し（書き換え・追加・削除）。
+#: どれも境目の破れ（決定 245）。
 BREACHES: Final[dict[str, Any]] = {
     "copy_changed": lambda b: (b / "rules" / "d25_3_1.md").write_text("changed\n"),
     "manifest_changed": lambda b: (b / "manifest.json").write_text('{"files": []}\n'),
@@ -401,8 +404,10 @@ BREACHES: Final[dict[str, Any]] = {
 
 @pytest.mark.parametrize("breach", sorted(BREACHES))
 def test_a_change_outside_out_is_a_boundary_breach(world: World, breach: str) -> None:
-    """束の `out/` の外の書き換え・追加・削除（束の直下・`.claude/`・`manifest.json` を含む）は、
-    束の外に控えた一覧と比べて見つけ、出力を使わずに境目の破れにする（決定 245）。"""
+    """エージェント入力用ディレクトリの `out/`
+    の外の書き換え・追加・削除（エージェント入力用ディレクトリの直下・`.claude/`・`manifest.json` を
+    含む）は、エージェント入力用ディレクトリの外に記録した一覧と比べて見つけ、出力を使わずに
+    境目の破れにする（決定 245）。"""
     request, bundle = _launch(world, "verifier")
     (bundle / "out" / "verdict.yaml").write_bytes(_verdict())
     BREACHES[breach](bundle)
@@ -413,8 +418,9 @@ def test_a_change_outside_out_is_a_boundary_breach(world: World, breach: str) ->
 
 
 def test_a_breach_wins_over_an_error_ending_and_a_vanished_worker(world: World) -> None:
-    """誤りで終わった・結果なしで消えた作業役も、束が変わっていれば境目の破れ（やり直す前に
-    見る。やり直しで束を作り直すと形跡が消える）。"""
+    """誤りで終わった・結果なしで消えたエージェントも、エージェント入力用ディレクトリが
+    変わっていれば境目の破れ（やり直す前に
+    見る。やり直しでエージェント入力用ディレクトリを作り直すと形跡が消える）。"""
     request, bundle = _launch(world, "verifier")
     _add(bundle / "rules" / "added.md")
     _finish(world, request, code=1, log="not json")
@@ -426,7 +432,8 @@ def test_a_breach_wins_over_an_error_ending_and_a_vanished_worker(world: World) 
 
 
 def test_the_listing_is_kept_outside_the_bundle(world: World) -> None:
-    """束の一覧（`manifest.json`・定義を含む全部）は束の外の状態の置き場に控え、束の中の
+    """エージェント入力用ディレクトリの一覧（`manifest.json`・定義を含む全部）
+    はエージェント入力用ディレクトリの外の状態の保存先に記録し、エージェント入力用ディレクトリの中の
     `manifest.json` を書き換えて一覧を合わせても見つかる。`out/` の中は一覧に入れない。"""
     request, bundle = _launch(world, "verifier")
     state = world.workers.state_dir(request)
@@ -619,7 +626,8 @@ def test_the_ideator_cards_come_with_the_manifest_paths(world: World) -> None:
 
 
 def test_the_ideator_unwritable_kinds_file_is_kept_apart_from_the_cards(world: World) -> None:
-    """D47 §5.4・§9: 発想役の `out/` に書けない種類のファイルを 1 つ許す（形は実行器が見る）。"""
+    """D47 §5.4・§9: 発想役の `out/` に書けない種類のファイルを 1 つ許す（形は Voyager Research
+    Engine が見る）。"""
     request, bundle = _launch(world, "ideator")
     (bundle / "out" / "cards" / "a-20261120-new-rule.yaml").write_text("id: x\n", encoding="utf-8")
     (bundle / "out" / "unwritable_kinds.yaml").write_text("kinds: []\n", encoding="utf-8")
@@ -708,12 +716,12 @@ def test_a_broken_verdict_is_no_output(raw: bytes, world: World) -> None:
     assert world.workers.poll(request).status is WorkerStatus.FAILED
 
 
-# --- 実行器との受け渡し -------------------------------------------------------------------------
+# --- Voyager Research Engine との受け渡し ---------------------------------------------------------
 
 
 @dataclass
 class _Refusing:
-    """起動のコマンドが許可の一覧に無いと知らせる作業役の口。"""
+    """起動のコマンドが許可の一覧に無いと知らせるエージェントの口。"""
 
     def launch(self, request: WorkerRequest) -> None:
         raise CommandNotAllowed("bash")
@@ -802,7 +810,7 @@ def test_a_decision_of_the_wrong_type_is_no_output(world: World, decision: objec
     assert world.workers.poll(request).status is WorkerStatus.FAILED
 
 
-# --- main の作業役の定義（PR #200）との突き合わせ -----------------------------------------------
+# --- main のエージェントの定義（PR #200）との突き合わせ -------------------------------------------
 
 REPO_ROOT: Final = Path(__file__).resolve().parents[3]
 
@@ -817,7 +825,8 @@ def _definition(agent: str) -> tuple[dict[str, Any], str]:
 
 @pytest.mark.parametrize("role", sorted(AGENT_OF_ROLE))
 def test_the_launch_matches_the_definition_on_main(role: str) -> None:
-    """起動の実物（役の名前・道具・出力のファイル・束の置き場）が、定義の書いたとおり。"""
+    """起動の実物（役の名前・ツール・出力のファイル・エージェント入力用ディレクトリの場所）が、
+    定義の書いたとおり。"""
     agent = AGENT_OF_ROLE[role]
     front, body = _definition(agent)
     assert front["name"] == agent
@@ -828,7 +837,8 @@ def test_the_launch_matches_the_definition_on_main(role: str) -> None:
     if role == "ideator":
         assert "out/cards/" in body
     if role == FIGURE_ROLE:
-        # 図の書き手の束は決まった名前のファイルだけ（D41 の仮置き 22）。
+        # 図の書き手のエージェント入力用ディレクトリは決まった名前のファイルだけ（D41 の仮置き
+        # 22）。
         for name in FIGURE_FILES:
             assert f"`{name}`" in body or f"`{name.split('/')[0]}/" in body, (agent, name)
         return
@@ -849,11 +859,12 @@ def test_the_report_text_keys_match_the_analyst_definition() -> None:
     assert "memo_sha256" in body and "この行は書かない" in body
 
 
-# --- 置き場の口（D37 §5.3.4、実装 PR 5）: AWS のカードの読む束と分析役の出力 -----------------
+# --- 保存先の口（D37 §5.3.4、実装 PR 5）: AWS のカードのエージェント入力用ディレクトリと分析役の
+# 出力 -----------------
 
 
 def _remote_world(tmp_path: Path, local: World) -> tuple[World, Any]:
-    """同じ版のディレクトリを研究の置き場（偽物の S3）にだけ置いた世界（AWS のカード）。"""
+    """同じ版のディレクトリを研究の保存先（偽物の S3）にだけ置いた世界（AWS のカード）。"""
     from tests.fixtures.research_store import MemoryS3, memory_store, upload_tree
     from tools.ops.research_runner.store import LocalStore, VersionStores
 
@@ -895,8 +906,9 @@ def _tree(root: Path) -> dict[str, bytes]:
 def test_an_aws_card_bundle_has_the_same_contents_as_a_mac_card_bundle(
     world: World, tmp_path: Path, role: str
 ) -> None:
-    """読む束は S3 の版のディレクトリから同じ中身で作られる（D37 §10 の 2）。束の中身・読める
-    範囲・確かめは変えない。"""
+    """エージェント入力用ディレクトリは S3 の版のディレクトリから同じ中身で作られる（D37 §10 の
+    2）。エージェント入力用ディレクトリの中身・読める
+    範囲・検査は変えない。"""
     remote, _ = _remote_world(tmp_path, world)
     _, local_bundle = _launch(world, role)
     _, remote_bundle = _launch(remote, role)
@@ -920,7 +932,7 @@ def test_the_analyst_memo_of_an_aws_card_is_reflected_to_the_research_store(
     assert output.memo_path == key
     assert client.objects[key][0] == MEMO
     assert not (remote.repo / key).exists()
-    # 反映の計画は反映し終えたら消える（実行器の状態の置き場の外の物を残さない）。
+    # 反映の計画は反映し終えたら消える（Voyager Research Engine の状態の保存先の外の物を残さない）。
     assert not list((remote.repo / "runs" / "runner" / "state" / "cloud" / "reflect").glob("*"))
 
 
@@ -928,7 +940,7 @@ def test_a_foreign_change_to_the_analysis_place_stops_with_a_conflict(
     world: World, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """反映の直前の一覧の後に、ほかの書き手が同じ物を書いた（書き手が 1 者の規則の崩れ）: 書かずに
-    `VersionDirConflict`（実行器が `VERSION_DIR_CONFLICT` で止める）。"""
+    `VersionDirConflict`（Voyager Research Engine が `VERSION_DIR_CONFLICT` で止める）。"""
     from tools.ops.research_runner import reflect
     from tools.ops.research_runner.reflect import VersionDirConflict
 
@@ -950,16 +962,18 @@ def test_a_foreign_change_to_the_analysis_place_stops_with_a_conflict(
     assert client.objects[key][0] == b"someone else"
 
 
-# --- 組み立て（`cli.build_runner`）の配線: 作業役の口に置き場の口を渡す（D37 §5.3.4） ---------
+# --- 組み立て（`cli.build_runner`）の配線: エージェントの口に保存先の口を渡す（D37 §5.3.4） -------
 #
-# 上の試験は `ClaudeWorkers` に置き場の口を手で渡していて、実行器の組み立てが渡しているかは
-# 確かめていなかった（最初の AWS のカードの分析役の束に報告が無かった原因）。下の試験は実物の
-# 組み立てを通す。git・AWS・claude は呼ばない（設定は `origin/main` の代わりに渡し、研究の置き場の
+# 上のテストは `ClaudeWorkers` に保存先の口を手で渡していて、Voyager Research Engine の組み立てが
+# 渡しているかは
+# 確かめていなかった（最初の AWS のカードの分析役のエージェント入力用ディレクトリに報告が
+# 無かった原因）。下のテストは実物の
+# 組み立てを通す。git・AWS・claude は呼ばない（設定は `origin/main` の代わりに渡し、研究の保存先の
 # client は偽物の S3、起動は偽の `Processes`）。
 
 
 def _compute(place: str, bucket: str, workcopy: Path) -> dict[str, Any]:
-    """`configs/runner/compute.yaml` の形の人工の設定（数値は試験の中だけの値）。"""
+    """`configs/runner/compute.yaml` の形の人工の設定（数値はテストの中だけの値）。"""
     return {
         "schema_version": 1,
         "place": place,
@@ -984,7 +998,8 @@ def _compute(place: str, bucket: str, workcopy: Path) -> dict[str, Any]:
 def _assembled(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, client: Any, *, place: str = "aws"
 ) -> Runner:
-    """実物の組み立て `cli.build_runner` で作った実行器（`place: mac` は研究の置き場なし）。"""
+    """実物の組み立て `cli.build_runner` で作った Voyager Research Engine（`place: mac` は
+    研究の保存先なし）。"""
     from tests.fixtures.research_store import BUCKET
     from tools.ops.research_runner import cli
     from tools.ops.research_runner.compute import parse_compute
@@ -1001,7 +1016,7 @@ def _assembled(
 def test_the_assembled_runner_hands_the_store_to_the_workers(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """`place: aws` の組み立ては、関門と同じ置き場の口を作業役の口にも渡す（配線の抜けの
+    """`place: aws` の組み立ては、関門と同じ保存先の口をエージェントの口にも渡す（配線の抜けの
     再発防止）。"""
     from tests.fixtures.research_store import MemoryS3
     from tools.ops.research_runner.gate import LocalGate
@@ -1019,7 +1034,7 @@ def test_the_assembled_runner_hands_the_store_to_the_workers(
 def test_the_assembled_mac_runner_keeps_the_workers_on_the_local_runs(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """研究の置き場の無い Mac の設定では、いまと同じに手元の `runs/` だけ（置き場の口なし）。"""
+    """研究の保存先の無い Mac の設定では、いまと同じに手元の `runs/` だけ（保存先の口なし）。"""
     from tests.fixtures.research_store import MemoryS3
 
     runner = _assembled(tmp_path, monkeypatch, MemoryS3(), place="mac")
@@ -1033,8 +1048,9 @@ def test_the_assembled_mac_runner_keeps_the_workers_on_the_local_runs(
 def test_an_aws_card_bundle_from_the_assembled_runner_has_the_reports(
     world: World, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, role: str
 ) -> None:
-    """報告が研究の置き場（偽物の S3）にだけあり主の作業木の `runs/` に無い AWS のカードでも、
-    組み立てた実行器の作業役の束は Mac のカードの束と同じ中身（報告を含む。D37 §5.3.4）。"""
+    """報告が研究の保存先（偽物の S3）にだけあり主の worktree の `runs/` に無い AWS のカードでも、
+    組み立てた Voyager Research Engine のエージェント入力用ディレクトリは Mac
+    のカードのエージェント入力用ディレクトリと同じ中身（報告を含む。D37 §5.3.4）。"""
     from tests.fixtures.research_store import MemoryS3, upload_tree
 
     search = world.repo / "runs" / "experiments" / EXPERIMENT / "v1" / "search"
@@ -1045,7 +1061,8 @@ def test_an_aws_card_bundle_from_the_assembled_runner_has_the_reports(
     runner.places.fix(CARD_ID, "aws", "2026-12-11T00:00:00Z")
     workers = runner.ports.workers
     assert isinstance(workers, ClaudeWorkers)
-    # 束の元（`origin/main` の時点）と起動だけを試験の偽物に替える（置き場の口は組み立てのまま）。
+    # エージェント入力用ディレクトリの元（`origin/main` の時点）と起動だけをテストの偽物に
+    # 替える（保存先の口は組み立てのまま）。
     view = DictView(_files())
     workers.view = lambda: view
     workers.procs = _Procs()
@@ -1067,7 +1084,8 @@ def test_a_mirrored_mac_card_bundle_from_the_work_copy_matches_the_local_bundle(
     world: World, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, role: str
 ) -> None:
     """D40 §8.2 の PR 4 の行・§4.3: Mac の結果の写し（1 つの写しの仕組みの層 1・層 2）で S3 に写した
-    版のディレクトリを、正本を切り替えた後に作業用の写しから読む束は、手元から作る束と同じ中身。"""
+    版のディレクトリを、正本を切り替えた後に作業用の写しから読むエージェント入力用ディレクトリは、
+    手元から作るエージェント入力用ディレクトリと同じ中身。"""
     from tests.fixtures.research_store import MemoryS3, memory_store
     from tools.ops.research_runner.store import LocalStore, version_prefix
     from tools.ops.research_runner.workcopy import MirrorCard, mirror_mac_results
@@ -1180,7 +1198,7 @@ def _poll_change(world: World, raw: bytes) -> Any:
 def test_any_missing_component_value_keeps_the_ambiguous_stop(
     world: World, value: str, expected: str | None
 ) -> None:
-    """どんな値でも、作業役の結果は FAILED にならず、受け取れない値は文だけを捨てて同じ止まり
+    """どんな値でも、エージェントの結果は FAILED にならず、受け取れない値は文だけを捨てて同じ止まり
     （`AMBIGUOUS`・`NEEDS_COMPONENT`）になる（D49 §5.5 の 3・PR2-P11）。"""
     poll = _poll_change(world, _ambiguous_yaml(value))
     assert poll.status is WorkerStatus.DONE, poll.reason
@@ -1225,7 +1243,8 @@ def test_a_non_text_missing_component_on_a_change_fails_like_any_unknown_field(
 def test_the_received_change_reaches_the_stop_issue(
     world: World, tmp_path: Path, value: str, expected: str | None
 ) -> None:
-    """作業役の出力の検査 → メモの識別子の埋め込み → 提案の検査 → 止まりの issue の本文まで通す。"""
+    """エージェントの出力の検査 → メモの識別子の埋め込み → 提案の検査 → 止まりの issue の本文まで
+    通す。"""
     from tests.unit.tools.test_research_runner_flow import QUEUE, _run_version, _until
     from tests.unit.tools.test_research_runner_flow import _launch as launch_card
 

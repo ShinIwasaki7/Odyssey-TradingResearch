@@ -224,7 +224,7 @@ def test_the_outcome_mark_is_written_only_for_a_table_version() -> None:
         SpreadTableMark(version_id="short", fill_count=0)
 
 
-# --- 直接の試験（PR #524 の 1 巡目の小さい指摘）-----------------------------------------------
+# --- 直接のテスト（PR #524 の 1 巡目の小さい指摘）-----------------------------------------------
 
 
 def test_material_days_sums_the_cells_of_one_symbol() -> None:
@@ -302,7 +302,7 @@ def test_the_search_mark_equals_the_mark_read_back_from_every_file() -> None:
     """結末記録の印は、版の終わりに全部のファイルを読み直して数えた印と同じ（D65 §3.2 の 6）。
 
     固定の幅の run・件数 0 の run・2 つの表の版の混在・同じ run を共有する単位を、乱数で混ぜた
-    500 通りで比べる（ファイルはすべて読める場合。読めない場合は下の試験）。
+    500 通りで比べる（ファイルはすべて読める場合。読めない場合は下のテスト）。
     """
     exit_at = DECISION + 2 * _FIFTEEN
     table, fixed = _run(_table(), take_profit_at=exit_at), _run(None, take_profit_at=exit_at)

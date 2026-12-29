@@ -262,7 +262,7 @@ def test_a_gap_in_the_children_fails_the_coverage_check() -> None:
 
 
 def test_a_hierarchy_of_one_level_runs_no_child_checks() -> None:
-    """D06 §7.4: 検査1〜4 は下位足が宣言されている場合にだけ走る。"""
+    """D06 §7.4: 検査1〜4 は下位足が宣言されている場合にだけ実行される。"""
     parent = _parent("151.300", "149.400")
     one_level = ResolutionHierarchy(levels=(EXECUTION_SERIES,))
     assert not list(hierarchy_checks(one_level, (parent,), _children().bars_in))

@@ -132,7 +132,7 @@ def test_an_unimplemented_metric_set_version_is_refused(
 ) -> None:
     """式のある版だけを受ける（D07 §5.5・§9.2）。
 
-    版の番号だけを変えても評価は現在の版の式で走るので、通してしまうと「別の指標集合で
+    版の番号だけを変えても評価は現在の版の式で実行されるので、通してしまうと「別の指標集合で
     作った」と名乗る成果物ができる。実装が持つ指標集合は版 2 と版 3（2026-10-21 改訂。
     実装 PR の仮置き 53）。
     """
@@ -225,11 +225,11 @@ def test_an_unknown_experiment_schema_version_is_refused(
     assert "schema_version" in capsys.readouterr().err
 
 
-# --- 基準の根（`experiment run --baseline-root`。D45 第18節）-----------------------------------
+# --- 基準のルートディレクトリ（`experiment run --baseline-root`。D45 第18節）----------------------
 
 
 def test_the_experiment_run_command_takes_an_optional_baseline_root() -> None:
-    """省くと `None`（成果物の根の下で基準を探す。今までどおり）。"""
+    """省くと `None`（成果物のルートディレクトリの下で基準を探す。今までどおり）。"""
     base = ["experiment", "run", "--experiment", "x.yaml", "--snapshots", "data/snapshots"]
     assert build_parser().parse_args(base).baseline_root is None
     args = build_parser().parse_args([*base, "--baseline-root", "/tmp/baseline_copy"])

@@ -1,10 +1,11 @@
-"""関所の許可の定義の照合を研究期間の置き場へ広げる（D03 §17.6、ADR-0040、D17 の G2 (8)）。
+"""関所の許可の定義の照合を研究期間の保存先へ広げる（D03 §17.6、ADR-0040、D17 の G2 (8)）。
 
 人工の定義と一時ディレクトリだけを使う（原ファイルは読まない）。確かめること:
 
-- (a) 研究期間の置き場 `data/raw/oanda_mt5/<取得日>/<通貨>/` と研究履歴の区分を覆う定義で照合が
+- (a) 研究期間の保存先のフォルダ `data/raw/oanda_mt5/<取得日>/<通貨>/` と研究履歴の区分を覆う定義で
+照合が
   通り、開始の行（区分は研究履歴、種類は確認の読み取り）と終了の行が書ける。
-- (b) 置き場（封印の置き場・別の通貨の場所・`data/raw/oanda_mt5x`・`..`・絶対・逆斜線）、区分
+- (b) 保存先（封印の保存先・別の通貨の場所・`data/raw/oanda_mt5x`・`..`・絶対・逆斜線）、区分
   （研究履歴の定義で封印の区分、封印の定義で研究履歴）、期間（2024-01-01 以降を含む・2016 年より
   前）、種類（研究履歴の定義で受入れ）、出力（時刻）がずれると許可を出さず、開始の行も書かない。
 - (c) 混ぜた定義・隔離の区分を含む定義・研究履歴の定義の規則に外れる定義は作れない（読込でも拒む）。
@@ -148,7 +149,7 @@ def _rows(root: Path) -> tuple[object, ...]:
     return contents.rows
 
 
-# --- (a) 研究期間の置き場と研究履歴の区分で照合が通る ----------------------------------------
+# --- (a) 研究期間の保存先と研究履歴の区分で照合が通る ----------------------------------------
 
 
 def test_a_research_definition_permits_the_verification_read_of_research_raw_files(
@@ -176,17 +177,17 @@ def test_a_research_definition_permits_the_verification_read_of_research_raw_fil
     assert finished.result is QualityAccessResult.COMPLETED
 
 
-# --- (b) 置き場・区分・期間・種類・出力がずれると許可を出さず、開始の行も書かない -----------------
+# --- (b) 保存先・区分・期間・種類・出力がずれると許可を出さず、開始の行も書かない -----------------
 
 
 @pytest.mark.parametrize(
     "location",
     [
-        "data/raw/oanda_mt5_sealed/2026-10-16/EURJPY/EURJPY_2019-03_m1.csv.gz",  # 封印の置き場
+        "data/raw/oanda_mt5_sealed/2026-10-16/EURJPY/EURJPY_2019-03_m1.csv.gz",  # 封印の保存先
         "data/raw/oanda_mt5/2026-10-16/USDJPY/EURJPY_2019-03_m1.csv.gz",  # 別の通貨の場所
         "data/raw/oanda_mt5x/2026-10-16/EURJPY/EURJPY_2019-03_m1.csv.gz",  # 前方一致の取り違え
         "data/raw/oanda_mt5/../oanda_mt5/2026-10-16/EURJPY/a.csv.gz",  # ..
-        "/data/raw/oanda_mt5/2026-10-16/EURJPY/a.csv.gz",  # 絶対の置き場
+        "/data/raw/oanda_mt5/2026-10-16/EURJPY/a.csv.gz",  # 絶対パスの保存先
         "data\\raw\\oanda_mt5\\2026-10-16\\EURJPY\\a.csv.gz",  # 逆斜線
         "data/raw/oanda_mt5/EURJPY/a.csv.gz",  # 取得日の段が無い
         "data/raw/market/EURJPY/a.csv",  # 旧データの CSV
@@ -226,7 +227,7 @@ def test_a_research_raw_file_outside_its_location_gets_no_permit(
             replace(SEALED_REQUEST, classes=RESEARCH_QUALITY_CLASSES),
             QualityPermitRefusal.OUTSIDE_DEFINITION,
         ),
-        # 封印の定義で研究期間の置き場の原ファイルを要求する。
+        # 封印の定義で研究期間の保存先の原ファイルを要求する。
         (
             (SEALED_DEFINITION,),
             replace(SEALED_REQUEST, targets=(RAW,)),
@@ -423,7 +424,7 @@ def test_sealed_and_research_definitions_side_by_side_each_permit_their_own_requ
     )
     assert isinstance(sealed, QualityReadPermit)
     assert sealed.classes == SEALED_REQUEST.classes
-    # 道具の名前と版は定義ごとに違うので、研究の道具で封印の原ファイルは要求できない。
+    # ツールの名前と版は定義ごとに違うので、研究のツールで封印の原ファイルは要求できない。
     crossed = _begin(gate, replace(REQUEST, targets=(SEALED_RAW,)))
     assert isinstance(crossed, QualityReadRefused)
 

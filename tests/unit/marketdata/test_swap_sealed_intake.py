@@ -2,7 +2,7 @@
 
 人工の CSV だけを使う（値の列には目印の値）。第3.9.10節の W4（区切り）・W6（値を出さない。検査の失敗
 の結果と例外の文）・W10（通信）と、検査 1・2・3・10 の失敗で何も作らないこと、検査 7・9 は警告の有無
-だけを出すことを確かめる。研究の期間の検査が移す前と同じことは道具の試験（`test_swap_ingest_*.py`）。
+だけを出すことを確かめる。研究の期間の検査が移す前と同じことはツールのテスト（`test_swap_ingest_*.py`）。
 """
 
 from __future__ import annotations
@@ -198,7 +198,7 @@ def test_a_passing_build_never_shows_values_in_its_representation() -> None:
 
 
 def test_the_tool_path_keeps_no_sealed_values() -> None:
-    """道具の既定（`sealed_values=False`）は封印の部分の値の列を持たない（移す前と同じ）。"""
+    """ツールの既定（`sealed_values=False`）は封印の部分の値の列を持たない（移す前と同じ）。"""
     parsed = parse_source(csv_bytes(_rows(date(2024, 1, 2), date(2024, 1, 2))))
     assert all(row.long_text is None and row.short_text is None for row in parsed.sealed_rows)
 

@@ -1,9 +1,9 @@
-"""すべての部品に当たる共通の守りの試験の道具（D49 §5.4、決定 D49-P4。実装 PR 1）。
+"""すべての部品に当たる共通の守りのテストのツール（D49 §5.4、決定 D49-P4。実装 PR 1）。
 
-部品のカタログの全登録に、次の守りを自動で当てるための道具を置く。試験の本体は
+部品のカタログの全登録に、次の守りを自動で当てるためのツールを置く。テストの本体は
 `tests/unit/strategy/test_component_guards.py` と `test_existing_strategies_guard.py`。
 
-守り（D49 §5.4）ごとの道具:
+守り（D49 §5.4）ごとのツール:
 
 - 1 先読みが無い: 人工の足の列（`BASE_SERIES`）、足 t より後を書き換えた列
   （`rewrite_after`）、部品を足ごとに呼ぶ `run`、3 通りを比べる `lookahead_problems`。
@@ -208,7 +208,7 @@ def _make_series() -> tuple[GuardBar, ...]:
     return tuple(bars)
 
 
-#: 守りの試験が使う人工の足の列（49 本）。
+#: 守りのテストが使う人工の足の列（49 本）。
 BASE_SERIES: Final[tuple[GuardBar, ...]] = _make_series()
 
 #: 書き換えの鏡の軸（人工の価格 100 の近くを 200 − 価格 に映す）。
@@ -230,7 +230,7 @@ def rewrite_after(series: Sequence[GuardBar], t: int) -> tuple[GuardBar, ...]:
     return (*series[: t + 1], *(_mirror(bar) for bar in series[t + 1 :]))
 
 
-# --- 材料と、部品を足ごとに呼ぶ道具 ---------------------------------------------------
+# --- 材料と、部品を足ごとに呼ぶツール ---------------------------------------------------
 
 #: 足 t の評価で部品が受け取る入力を作る（`None` はその足では呼ばない）。
 InputsAt = Callable[[Sequence[GuardBar], int], ResolvedInputs | None]
@@ -238,7 +238,7 @@ InputsAt = Callable[[Sequence[GuardBar], int], ResolvedInputs | None]
 
 @dataclass(frozen=True, slots=True)
 class Material:
-    """部品 1 つの守りの試験の材料（D49 §5.4 の 1・§8.1 の 1）。
+    """部品 1 つの守りのテストの材料（D49 §5.4 の 1・§8.1 の 1）。
 
     `parameters` は解決済みのパラメータ（コンパイラが作る形）。`inputs_at` は足ごとの入力。
     """
@@ -444,7 +444,7 @@ def material_contract_problems(
 
     入力の名前と接続の数が契約のとおり、最新の値・文脈は足 t までに観測した値、履歴窓は
     契約の本数で、今の足から `exclude_latest_bars` 本を除いた足で終わる。材料が読み方を
-    写し違えると、先読みの試験が本物の入力の形を確かめないことになるため。
+    写し違えると、先読みのテストが本物の入力の形を確かめないことになるため。
     """
     contract = registration.contract
     problems: list[str] = []
@@ -486,7 +486,7 @@ def lookahead_problems(
     """時点 t より後の足を書き換えても、t までの出力（と状態）が変わらないか（D49 §5.4 の 1）。
 
     列を t で切ったもの・t より後を書き換えたもの・全部の 3 通りで足 0..t を呼び、結果が完全に
-    同じことを確かめる。全部の列で 1 度も出力が無い材料は、確かめにならないので誤りにする。
+    同じことを確かめる。全部の列で 1 度も出力が無い材料は、検証にならないので誤りにする。
     """
     last = len(series) - 1
     full = run(registration, material, series, last)
@@ -763,7 +763,7 @@ def read_base_text(
     """比べる相手の main（`comparison_base`）にあるファイルの中身を読む。
 
     main にファイルが無いときも `BaseUnreadable` で止める。一覧は main にあるので、無いのは
-    ファイルの名前や置き場が変わったときで、そのまま通すと比べずに通ってしまうため。
+    ファイルの名前や保存先が変わったときで、そのまま通すと比べずに通ってしまうため。
     """
     base = comparison_base(repo_root, upstream=upstream, environ=environ)
     shown = _git(repo_root, "show", f"{base}:{relative}")

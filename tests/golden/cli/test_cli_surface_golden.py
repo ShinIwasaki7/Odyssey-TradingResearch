@@ -1,7 +1,8 @@
 """コマンドの入口の表面の固定値（D35 §4.3 の PR 1-3 の 1・2・2b。付録 A の TEST-03・APP-5・
 SWAP-1）。
 
-リファクタリング（段階 2・3）の前後で、利用者・実行器・運用手順が読むコマンドの表面が変わらない
+リファクタリング（段階 2・3）の前後で、
+利用者・Voyager Research Engine・運用手順が読むコマンドの表面が変わらない
 ことを、固定の期待値との突合で確かめる。**今の振る舞いをそのまま固定する**（おかしく見える値も直さ
 ない。例: 同じ名前 `EXIT_REFUSED` が CLI では 5、最終検証と候補の固定では 7）。
 
@@ -12,11 +13,11 @@ SWAP-1）。
    `expected/surface.json`。
 2. 全コマンドの `--help` の出力。期待値は `expected/help.txt`（コマンドごとに見出しの行で区切る）。
 3. 終了コードの表（`cli/main.py` の `_EXIT_*`、`final_validation.py` と `candidate_fixation.py` の
-   `EXIT_*` の名前と値）。期待値は試験の中の定数。
+   `EXIT_*` の名前と値）。期待値はテストの中の定数。
 4. `swap accept-sealed` の標準出力の文と終了コード（人工の入力で 1 件。D35 §4.3 の 2b）。期待値は
-   試験の中の定数。
+   テストの中の定数。
 
-決定的にするための扱い（試験が置き換える・固定する値の一覧）:
+決定的にするための扱い（テストが置き換える・固定する値の一覧）:
 
 - help の折り返しの幅: 環境変数 `COLUMNS` を 80 に固定する（argparse は端末の幅を
   `shutil.get_terminal_size` で読む）。Python の版は `pyproject.toml` の `requires-python`
@@ -49,12 +50,12 @@ GOLDEN_DIR = Path(__file__).parent / "expected"
 HELP_COLUMNS = "80"
 
 #: 葉のコマンドの数（着手時の main c93dbb6 で `build_parser()` を辿って数えた。D35 §4.3 の 1）。
-#: D46 の実装 PR 2 で `experiment screen`（前さばき）を足して 22、D50 の実装 PR 7 で
+#: D46 の実装 PR 2 で `experiment screen`（事前スクリーニング）を足して 22、D50 の実装 PR 7 で
 #: `spread accept-sealed` と `spread approve-sealed`（幅の表の封印の部分の取り込みと承認）を
 #: 足して 24、D50 で `gate judge-no-violation`（「違反でない」の行）を足して 25。
 LEAF_COMMANDS = 25
 
-#: スワップの値の版の置き場の引数を持つ葉のコマンド（D35 §4.3 の 1。SWAP-1）。
+#: スワップの値の版の保存先の引数を持つ葉のコマンド（D35 §4.3 の 1。SWAP-1）。
 SWAP_TABLES_COMMANDS = (
     ("run",),
     ("experiment", "run"),
@@ -230,7 +231,7 @@ def test_the_leaf_commands_are_the_ones_counted_at_the_start() -> None:
     commands = surface()["commands"]
     leaves = [tuple(item["path"]) for item in commands if item["subcommands"] is None]
     assert len(leaves) == LEAF_COMMANDS
-    # 試験が 0 件だった `experiment fix-check` と、スワップの PR で増えた `swap accept-sealed`。
+    # テストが 0 件だった `experiment fix-check` と、スワップの PR で増えた `swap accept-sealed`。
     assert ("experiment", "fix-check") in leaves
     assert ("swap", "accept-sealed") in leaves
     with_swap_tables = [

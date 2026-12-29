@@ -1,7 +1,7 @@
 """今ある戦略の宣言が変わらないこと（D49 §5.4 の 3、決定 D49-P4。実装 PR 1）。
 
-D45 の専用の試験（`test_d45_existing_unchanged.py`）の戦略の行を、固定の一覧
-（`tests/fixtures/strategy/strategy_pins.txt`）を読む共通の試験にしたもの。部品を足しても、
+D45 の専用のテスト（`test_d45_existing_unchanged.py`）の戦略の行を、固定の一覧
+（`tests/fixtures/strategy/strategy_pins.txt`）を読む共通のテストにしたもの。部品を足しても、
 一覧にある戦略の宣言は 1 つも変わってはならない。
 
 1. 一覧のファイルがすべて在る（固定の対象を黙って減らさない）。
@@ -85,7 +85,7 @@ def test_the_pinned_strategy_list_keeps_every_row_of_main() -> None:
 
 
 def test_every_pinned_strategy_file_still_exists() -> None:
-    """一覧のファイルがすべて在る（一覧に無い新しい宣言は、この試験の対象にしない）。"""
+    """一覧のファイルがすべて在る（一覧に無い新しい宣言は、このテストの対象にしない）。"""
     names = {path.name for path in STRATEGIES.glob("*.yaml")}
     assert {pin.file_name for pin in PINS} <= names
 

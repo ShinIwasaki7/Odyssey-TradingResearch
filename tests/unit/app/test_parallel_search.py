@@ -1,9 +1,9 @@
 """2 つの子に分ける実行の、親と子の状態機械のテスト（D26 §3.4 の親の表・子の表、§3.6 の 2）。
 
 子の仕事は `tests.fixtures.evaluation.parallel_jobs` の小さな関数に差し替える（本物の探索の
-実験は結合試験 `tests/integration/app/test_search_parallel_variants.py`）。親が合図を受ける場合
+実験は結合テスト `tests/integration/app/test_search_parallel_variants.py`）。親が合図を受ける場合
 （E6）と親が強制終了される場合（子の表の F3）は、親を別プロセス
-（`tests.fixtures.evaluation.parallel_harness`）で走らせる。
+（`tests.fixtures.evaluation.parallel_harness`）で実行する。
 """
 
 from __future__ import annotations
@@ -286,8 +286,8 @@ def test_an_interrupt_taken_by_another_thread_during_a_launch_still_stops_that_c
     """S1a + E6: 起動中の中断の合図を親の別のスレッドが受けても、起こした子を止めて待つ。
 
     中断の保留（`pthread_sigmask`）は呼んだスレッドにしか効かない。親に別のスレッドがあると、OS は
-    合図をそちらへ届け、Python は主スレッドの次の確かめの時点で中断を出す。ここでは別のスレッドに
-    合図を直接届け、起動の関数の中（管理表に載せる前）でその確かめの時点を必ず通らせる。
+    合図をそちらへ届け、Python は主スレッドの次の検査の時点で中断を出す。ここでは別のスレッドに
+    合図を直接届け、起動の関数の中（管理表に載せる前）でその検査の時点を必ず通らせる。
     """
     launched: list[SpawnProcess] = []
     trigger = threading.Event()
@@ -327,7 +327,7 @@ def test_an_interrupt_taken_by_another_thread_during_a_launch_still_stops_that_c
     finally:
         trigger.set()
         helper.join(timeout=30)
-        for leftover in launched:  # 直す前のコードで落ちたときに子を残さない（確かめの後の片付け）
+        for leftover in launched:  # 直す前のコードで落ちたときに子を残さない（検査の後の片付け）
             if leftover.is_alive():
                 leftover.kill()
                 leftover.join()
@@ -435,7 +435,7 @@ def test_a_second_interrupt_after_the_first_was_taken_ends_like_the_first(
 ) -> None:
     """E6・D26-5: 1 通目を扱い始めた後の 2 通目は、子の止め方と親の終わり方を変えない。
 
-    上の試験は 2 通を外から続けて送るので、間の空き方が運しだいである。ここでは 2 通目を、親が
+    上のテストは 2 通を外から続けて送るので、間の空き方が運しだいである。ここでは 2 通目を、親が
     決まった時点で自分に送る（`parallel_second_interrupt`）。待つ秒数は落ちたときの上限である。
     """
     process = _harness(tmp_path, when, str(int(first)), str(int(second)), module=_SECOND_INTERRUPT)

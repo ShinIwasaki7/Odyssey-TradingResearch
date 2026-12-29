@@ -1,14 +1,14 @@
 """`odyssey-fx experiment review` を人工データの探索の実験で最後まで通す（D16 §13。T1〜T7c ほか）。
 
 T02 の人工データを受け入れて承認した作業場（`tests/fixtures/acceptance/t02_workspace.py`）に、
-試験用の研究ポリシー版 3（用途は共通基準の判定。期間分割は選定 2 日・検証 2 日の 5 fold、証拠の
+テスト用の研究ポリシー版 3（用途は共通基準の判定。期間分割は選定 2 日・検証 2 日の 5 fold、証拠の
 要件は区分 `ALL` で検証の合計の最低件数 1。**テスト用であり研究ポリシーではない**）・空の
 試行台帳と審査台帳・
-版管理の審査の規則（版 1 と登録簿の写し）を置き、検証戦略 B の 2 試行の探索の実験を 1 回走らせる。
+版管理の審査の規則（版 1 と登録簿の写し）を置き、検証戦略 B の 2 試行の探索の実験を 1 回実行する。
 
 人工データの判定は「満たす」にならないので、試行台帳の結末の行の判定だけを人工の値
 `MEETS_STANDARD`（両組。頻度区分 `ALL`）に書き換えた台帳を作る（開始の行は変えないので、成果物の
-束縛の記録はそのまま合う）。審査の道具はこの台帳と成果物から審査する。
+束縛の記録はそのまま合う）。審査のツールはこの台帳と成果物から審査する。
 
 確かめること（数値は読まない。終了コード・理由の識別子・審査台帳の行の項目の有無・ハッシュだけ）:
 
@@ -20,7 +20,7 @@ T02 の人工データを受け入れて承認した作業場（`tests/fixtures/
   `ENTRY_ALREADY_REVIEWED`。
 - T7b: 保留の後のやり直しは最初の行の規則の版（版 1）が当たり、版 1 のファイルを書き換えると
   `ENTRY_RULES_VERSION_CHANGED`。T7c: 版 2 の登録より前に開始した実行には版 1、後の実行には版 2。
-- T10・T16: 追記を断られると終了コード 1・行なし、やり直しは新しい置き場に書き前の置き場を変えない。
+- T10・T16: 追記を断られると終了コード 1・行なし、やり直しは新しい保存先に書き前の保存先を変えない。
   完全な行を書いた後の同期の失敗は記録あり。T11: 別のディレクトリは `ARTIFACT_BINDING_MISMATCH`。
 """
 
@@ -80,12 +80,12 @@ from tests.fixtures.evaluation.trial_ledger import _promote, _trial_lines
 from tests.fixtures.synthetic.bar_reads import counts_when_called, no_bar_reads, watched_bar_reads
 from tests.fixtures.synthetic.damaged_bars import DAMAGES, MINUTE_DAMAGES, damage
 
-#: 選定 2 日・検証 2 日の 5 fold（試験用）。人工データの完了取引は 2015-01-07 にあり、fold 0 の
+#: 選定 2 日・検証 2 日の 5 fold（テスト用）。人工データの完了取引は 2015-01-07 にあり、fold 0 の
 #: 検証区間（2015-01-06T22:00Z〜2015-01-08T22:00Z）に入る。
 _SPLIT = TWO_FOLD_SPLIT.replace('train_length: "4d"', 'train_length: "2d"').replace(
     'validation_length: "4d"', 'validation_length: "2d"'
 )
-#: 証拠の要件（試験用）: 区分 `ALL` だけ、検証の合計の最低件数 1。
+#: 証拠の要件（テスト用）: 区分 `ALL` だけ、検証の合計の最低件数 1。
 _SUFFICIENCY = (
     "  sufficiency:\n    classes:\n"
     '      - {name: ALL, min_train_trades_per_365d: "0", min_validation_trades_per_fold: 0,'
@@ -169,7 +169,7 @@ def env(tmp_path_factory: pytest.TempPathFactory) -> _Env:
 
 
 def _declare(repo: Path, experiment_id: ExperimentId, execution: int, used: bool) -> Path:
-    """決定 150 の前の形の申告ファイルを置く（道具が読まないことを確かめるためだけ）。"""
+    """決定 150 の前の形の申告ファイルを置く（ツールが読まないことを確かめるためだけ）。"""
     path = repo / "research/declarations" / f"{experiment_id}_{execution}.yaml"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(
@@ -380,7 +380,7 @@ def test_a_damaged_bar_file_defers_the_review_even_when_every_run_is_saved(
 
 
 def _without_runs(env: _Env, root: Path) -> Path:
-    """審査が固定した試行を走らせ直すように、バックテストの保存物を消した出力の写し。"""
+    """審査が固定した試行を実行し直すように、バックテストの保存物を消した出力の写し。"""
     out = root / "out"
     shutil.copytree(env.out, out, symlinks=True)
     for path in (out / "runs").iterdir():
@@ -556,7 +556,7 @@ def test_t16_a_refused_append_leaves_no_line_and_a_retry_writes_elsewhere(env: _
     (repo / ADOPTION_REVIEW_LOCK_PATH).unlink()
     assert _review(env)[0] == 0
     (entry,) = _reviews(env)
-    assert entry.review_nonce != first.name  # 新しい乱数の置き場（T10 の前者）
+    assert entry.review_nonce != first.name  # 新しい乱数の保存先（T10 の前者）
     assert (first / REVIEW_RECORD_FILE).read_bytes() == kept
 
 

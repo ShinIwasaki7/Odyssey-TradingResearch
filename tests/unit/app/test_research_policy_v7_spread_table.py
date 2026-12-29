@@ -4,7 +4,7 @@
 - D50 v0.8（PR #516 の確認ページ 1 回目の答え 2 = D・4 = B）: 第 7 版では全通貨が同じ 1 つの表の版を
   指す。固定の幅との混在・全通貨が固定の幅の形・通貨によって違う表の版は拒否する。
 
-- 第 7 版のファイルと登録簿の行はこの PR に入れない（登録は D50 の PR 6）。試験用の研究ポリシー
+- 第 7 版のファイルと登録簿の行はこの PR に入れない（登録は D50 の PR 6）。テスト用の研究ポリシー
   （`tests/fixtures/evaluation/research_policies.py`）で確かめる。表の版の識別子は人工の値で、本物の
   表の版を指さない。
 - 版 6 以下の形・型・正規化の形は変えない（版 6 に `spread_table` を書けば拒否する）。
@@ -37,7 +37,7 @@ from odyssey_fx.evaluation.domain.search import EvaluationStandardV5
 from odyssey_fx.marketdata.domain.spread_table import SpreadTableRef
 from tests.fixtures.evaluation.research_policies import policy_v3_text, write_policy
 
-#: 試験用の幅の表の版の参照（人工の値。本物の表の版を指さない）。
+#: テスト用の幅の表の版の参照（人工の値。本物の表の版を指さない）。
 TABLE_VERSION_ID: Final = "3" * 64
 TABLE_RESEARCH_PART_DIGEST: Final = "4" * 64
 _FIXED: Final = 'spread_offset: "0.02",'
@@ -118,7 +118,7 @@ def _costs(symbol: str, table: SpreadTableBasis | None) -> SymbolCostsV7:
 
 
 def _with_symbols(basis: PerSymbolComparisonBasisV7, *costs: SymbolCostsV7) -> None:
-    """2 通貨の第 7 版の比較の前提を型で組み立てる（試験用の研究ポリシーは 1 通貨だけのため）。"""
+    """2 通貨の第 7 版の比較の前提を型で組み立てる（テスト用の研究ポリシーは 1 通貨だけのため）。"""
     PerSymbolComparisonBasisV7(
         **{name: getattr(basis, name) for name in basis.__dataclass_fields__ if name != "symbols"},
         symbols=tuple(costs),

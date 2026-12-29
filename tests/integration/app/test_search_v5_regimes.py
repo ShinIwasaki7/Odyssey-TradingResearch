@@ -1,14 +1,14 @@
 """研究ポリシー第 5 版の局面と表示の結合テスト（人工データ。D24 §5・§9.3、実装 PR 4-3）。
 
 T02 の人工データを受け入れた作業場に候補の組の snapshot を足し（候補の組の snapshot は評価範囲の
-後ろの週が封印期間の partition。`t02_workspace.accept_candidate`）、試験用の研究ポリシー版 5
-（2 fold。局面の窓を人工データに合わせて短くした仮の値）を指す探索の実験を 1 試行で走らせる。
+後ろの週が封印期間の partition。`t02_workspace.accept_candidate`）、テスト用の研究ポリシー版 5
+（2 fold。局面の窓を人工データに合わせて短くした仮の値）を指す探索の実験を 1 試行で実行する。
 
 確かめること:
 
 - 組ごとの局面の成果物 `search/regimes_<組>.json` が書かれ、結末記録はそのダイジェストだけを持つ
   （仮置き 15）。局面の損益の和は経路の純損益と一致する（RP5-14）。
-- 得意な局面の宣言（`favored_regimes`）は記録票に入り、局面の成果物に確かめが出る（決定 141）。
+- 得意な局面の宣言（`favored_regimes`）は記録票に入り、局面の成果物に検証が出る（決定 141）。
 - レポートの順 9「診断」に小見出し「局面（判定に使わない）」が出て、判定の節（順 1〜8）には局面が
   出ない（決定 165）。
 - 日足の読み出しは封印・隔離の partition を読まない（読もうとすると足を読む前に止まる。RP5-15）。
@@ -69,7 +69,7 @@ ONE_TRIAL: Final = (
     "    - {instance: stop_level, parameter: lookback, values: [10]}"
 )
 
-#: 人工データ（約 3 週間の日足）で局面が付くように窓を短くした試験用の局面の値（研究ポリシーでは
+#: 人工データ（約 3 週間の日足）で局面が付くように窓を短くしたテスト用の局面の値（研究ポリシーでは
 #: ない。D24 §5.1 の値は本数と倍率だけなので、短い窓でも同じ式を通る）。
 SHORT_REGIMES: Final = (
     "  regimes:\n"
@@ -178,7 +178,7 @@ def test_rp5_14_the_regime_rows_add_up_to_the_path_net(setup: _Setup) -> None:
 
 
 def test_the_favored_regimes_are_recorded_and_checked(setup: _Setup) -> None:
-    """宣言は記録票の実験設定の本文（識別の入力）にあり、局面の成果物に写って確かめが出る。"""
+    """宣言は記録票の実験設定の本文（識別の入力）にあり、局面の成果物に写って検証が出る。"""
     directory = _directory(setup)
     assert (
         "favored_regimes: [UP_HIGH, UP_LOW]"

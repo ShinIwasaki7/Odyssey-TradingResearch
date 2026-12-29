@@ -5,16 +5,16 @@
 通る場面（`test_final_validation.py` の受入テスト 1 と同じ）を 1 回通し、次のファイルを期待値
 （`tests/golden/records/final_validation/`）とバイト列で比べる。
 
-- 控え `permit.json`・最終検証の記録 `final_evaluation.json`・人が読む記録 `report.md`・試みの記録
+- 記録 `permit.json`・最終検証の記録 `final_evaluation.json`・人が読む記録 `report.md`・試みの記録
   `attempts.jsonl`（`<実験の版>/final/1/` の全ファイル）
 - 最終検証の台帳 `research/final_validations.jsonl`（この申請の 1 行）
 
 **最終検証の手順の振る舞いは固定しない**（記録の中身だけ。決定 6）。手順の振る舞いは既存の
 `test_final_validation.py` が確かめている。
 
-実行ごとに変わる値は、試験の側で固定するか、比べる前に印へ置き換える（`SUBSTITUTED` に列挙する）:
+実行ごとに変わる値は、テストの側で固定するか、比べる前に印へ置き換える（`SUBSTITUTED` に列挙する）:
 
-- 現在時刻と許可の識別子（乱数）: `final_validate` の差し替え口 `now`・`new_id` に、試験の中の
+- 現在時刻と許可の識別子（乱数）: `final_validate` の差し替え口 `now`・`new_id` に、テストの中の
   固定の列を渡す。モジュールの中の名前（`_now`・`_new_id`）を差し替えないので、段階 3 で時刻と
   乱数の補助を 1 か所に寄せても効き続ける（D35 の仮置き 13・PR 3-2 の完了条件）。
 - 消費の commit の時刻: 環境変数 `GIT_COMMITTER_DATE`・`GIT_AUTHOR_DATE` で固定する。
@@ -59,13 +59,13 @@ from tests.fixtures.git_origin import isolate_git
 
 pytestmark = pytest.mark.repo_inputs("docs/design/time_rules/")
 
-#: 期待値の置き場（本 PR の仮置き）。
+#: 期待値の保存先（本 PR の仮置き）。
 GOLDEN: Final = Path(__file__).resolve().parents[2] / "golden" / "records" / "final_validation"
 
 #: 消費の commit の時刻（環境変数で固定する。人工の値で、固定時点 T_FIX より後）。
 COMMIT_DATE: Final = "2025-02-01T00:00:00Z"
 
-#: 比べる前に印へ置き換える値（印 → 何か）。値そのものは試験の中で別に確かめる。
+#: 比べる前に印へ置き換える値（印 → 何か）。値そのものはテストの中で別に確かめる。
 SUBSTITUTED: Final = {
     "<consumption-commit>": "消費の commit の識別子（作業場の木の全体で決まる）",
     "<final-evaluation-sha256>": (
@@ -138,7 +138,7 @@ def _apply(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, bytes]:
     found = {
         name: data.replace(commit.encode(), b"<consumption-commit>") for name, data in files.items()
     }
-    # 置き換えた後に、置き場の絶対パスが残っていない（期待値が一時ディレクトリに依らない）。
+    # 置き換えた後に、保存先の絶対パスが残っていない（期待値が一時ディレクトリに依らない）。
     assert not any(str(tmp_path).encode() in data for data in found.values())
     return found
 
@@ -155,7 +155,7 @@ def test_the_final_validation_records_match_the_golden_files(
 def test_the_substituted_marks_appear_where_listed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """印は列挙した値の置き場にだけ現れる（置き換えが記録の他の値を消していないことの確かめ）。"""
+    """印は列挙した値を書く場所にだけ現れる（置き換えが記録の他の値を消していないことの検査）。"""
     found = _apply(tmp_path, monkeypatch)
     marks = {
         mark: sorted(name for name, data in found.items() if mark.encode() in data)

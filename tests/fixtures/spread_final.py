@@ -1,9 +1,10 @@
-"""最終検証が幅の表を読む口の試験の、人工の後継の版（D50 の実装 PR 8）。
+"""最終検証が幅の表を読む口のテストの、人工の後継の版（D50 の実装 PR 8）。
 
-**値・日付・識別子はすべて作り話**。`approved_repo` は、封印の取り込みの試験と同じ人工のリポジトリ
-（`tests/fixtures/spread_sealed.py`）で取り込みと承認を通し、正式の置き場に写して指し示しを書いた物。
+**値・日付・識別子はすべて作り話**。`approved_repo` は、封印の取り込みのテストと同じ人工のリポジトリ
+（`tests/fixtures/spread_sealed.py`）で取り込みと承認を通し、正式の保存先に写して指し示しを
+書いた物。
 `handmade_successor` は、取り込みを通さずに、1 通貨の系列のファイルを直接書いた物（最終検証の通しの
-試験のように、8 通貨の 1 分足が無い作業場で使う）。
+テストのように、8 通貨の 1 分足が無い作業場で使う）。
 """
 
 from __future__ import annotations
@@ -54,7 +55,7 @@ def point_to(repo: Path, version: str, *, decision: str = "D50-5") -> None:
 def approved_repo(
     root: Path, *, weeks: int = 6, spread_of: SpreadOf = constant
 ) -> tuple[SpreadRepo, SpreadTableRef]:
-    """取り込み → 承認 → 正式の置き場への写し → 指し示し、まで済ませた人工のリポジトリ。"""
+    """取り込み → 承認 → 正式の保存先への写し → 指し示し、まで済ませた人工のリポジトリ。"""
     repo = build_repo(root, weeks=weeks, spread_of=spread_of)
     result = accept_sealed_spread(
         repo_root=repo.root,

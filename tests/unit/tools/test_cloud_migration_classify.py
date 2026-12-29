@@ -1,7 +1,7 @@
-"""移す道具の振り分け（D37 §6.3・§6.4、仮置き 32）。名前・場所・版の manifest だけで決まること。
+"""移すツールの振り分け（D37 §6.3・§6.4、仮置き 32）。名前・場所・版の manifest だけで決まること。
 
-最終検証の計算の詳細（D37 §6.4 の C）は、控えと記録の run の識別子だけを読んで見分ける。人工の
-控え・記録（識別子だけ。値を含まない）で試す。
+最終検証の計算の詳細（D37 §6.4 の C）は、2 種類の記録の run の識別子だけを読んで見分ける。人工の
+記録（識別子だけ。値を含まない）で試す。
 """
 
 from __future__ import annotations
@@ -300,7 +300,7 @@ def test_final_run_ids_reads_only_the_run_identifiers(tmp_path: Path) -> None:
         permit_ids={"standard": OTHER},
         evaluation_ids={"standard": OTHER, "candidate": FINAL_A},
     )
-    # 控えも記録も無い実行（段 4 の直後に止まった）は run を持たない
+    # 記録が無い実行（段 4 の直後に止まった）は run を持たない
     (tmp_path / "runs" / "experiments" / "exp-z" / "v1" / "final" / "4").mkdir(parents=True)
     assert final_run_ids(tmp_path) == frozenset({FINAL_A, FINAL_B, OTHER})
 

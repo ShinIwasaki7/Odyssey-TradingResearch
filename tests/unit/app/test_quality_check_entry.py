@@ -328,7 +328,7 @@ def test_importing_the_quality_entry_never_loads_a_strategy_runner_or_a_run_asse
         "odyssey_fx.evaluation.application.evaluate_run",
     )
     assert sorted(name for name in loaded if name.startswith(runners)) == []
-    # 説明文のとおり、型のモジュールは間接に読み込まれる（検査が空振りしていないことの確かめ）。
+    # 説明文のとおり、型のモジュールは間接に読み込まれる（検査が空振りしていないことの検証）。
     assert "odyssey_fx.app.quality_check" in loaded
     assert "odyssey_fx.evaluation.application.ports" in loaded
 

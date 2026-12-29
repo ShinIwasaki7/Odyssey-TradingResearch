@@ -1,19 +1,23 @@
-"""実行器の状態ファイルの「読む → 書く」の往復の固定値（D35 §4.3 の PR 1-3 の 4。付録 A の
+"""Voyager Research Engine の状態ファイルの「読む → 書く」の往復の固定値（D35 §4.3 の PR 1-3 の 4。
+付録 A の
 OPS-11）。
 
-実行器（`tools/ops/research_runner/`）は、全体とカードごとの状態を JSON のまま `runs/runner/state/`
+Voyager Research Engine（`tools/ops/research_runner/`）は、
+全体とカードごとの状態を JSON のまま `runs/runner/state/`
 に置き、毎回の「1 歩」で読んで書き戻す（`StateStore`）。再開の互換（古い状態ファイルを読めること）と
 書き戻しのバイト列を、2 つに分けて固定する。
 
 - (i) 今の版: 今の項目をすべて持つ人工の状態（`state/current_*.json`）を読んで書き戻すと、入力と
   同じバイト列になる。
-- (ii) 古い版: 最初の実行器（PR #193、2d15894）の `state.py` が書いた形の人工の状態
+- (ii) 古い版: 最初の Voyager Research Engine（PR #193、
+  2d15894）の `state.py` が書いた形の人工の状態
   （`state/old_*.json`。その後に足された項目が欠けている）を読むと、欠けた項目が既定値で補われて
-  書き戻しに足される（例: `"merge_requests": {}`）。入力とのバイト列の一致は求めず、今の実行器が
+  書き戻しに足される（例: `"merge_requests": {}`）。入力とのバイト列の一致は求めず、
+  今の Voyager Research Engine が
   書き戻したバイト列（`state/old_*_rewritten.json`）を期待値とし、それをもう一度読んで書き戻すと
   同じバイト列になることを確かめる。
 
-値はすべて人工のもの（識別子・時刻・件数・終了コード。成績の数値は状態に無い）。git・gh・作業役は
+値はすべて人工のもの（識別子・時刻・件数・終了コード。成績の数値は状態に無い）。git・gh・エージェントは
 使わない（`StateStore` はファイルの読み書きだけ）。
 """
 
@@ -33,7 +37,7 @@ STATE_DIR = Path(__file__).parent / "state"
 #: 状態ファイルに書かれるカードの識別子（人工）。
 CARD_ID = "a-20261120-artificial-card"
 
-#: 最初の実行器（2d15894）の後に足された項目。古い版の入力にはこれらが無い。
+#: 最初の Voyager Research Engine（2d15894）の後に足された項目。古い版の入力にはこれらが無い。
 ADDED_GLOBAL_FIELDS = (
     "ci_failed_cards_prs",
     "merge_requests",
@@ -45,7 +49,7 @@ ADDED_GLOBAL_FIELDS = (
     "waiting_since",
 )
 ADDED_REASON_FIELDS = ("hold", "variant")
-#: カードの状態に後で足された項目（前さばきの記録。D46 実装 PR 4）。
+#: カードの状態に後で足された項目（事前スクリーニングの記録。D46 実装 PR 4）。
 ADDED_CARD_FIELDS = ("screening",)
 
 
@@ -66,7 +70,7 @@ def _place(store: StateStore, kind: str) -> Path:
 
 
 def _roundtrip(tmp_path: Path, kind: str, data: bytes) -> bytes:
-    """状態ファイルを置き、今の実行器の読み口で読んで書き戻したバイト列を返す。"""
+    """状態ファイルを置き、今の Voyager Research Engine で読んで書き戻したバイト列を返す。"""
     store = StateStore(tmp_path / "state")
     path = _place(store, kind)
     path.parent.mkdir(parents=True, exist_ok=True)

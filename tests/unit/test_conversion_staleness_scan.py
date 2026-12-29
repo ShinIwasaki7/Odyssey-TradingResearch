@@ -1,4 +1,4 @@
-"""古さとずれの集計の道具の受入テスト（D18 §6 の RP4-15〜RP4-17。人工データだけ）。
+"""古さとずれの集計のツールの受入テスト（D18 §6 の RP4-15〜RP4-17。人工データだけ）。
 
 `tools/survey/conversion_staleness_scan.py`（D18 §4.2）が、
 
@@ -12,7 +12,7 @@
   列は時刻だけの読み取りで開けないこと。
 
 を確かめる。日付は研究期間（2023 年）の人工の値で、1 分足の価格は換算の実装の側（比べる相手）を
-組むためだけの人工の値である（道具は価格を受け取らない）。実データ・封印 partition は読まない。
+組むためだけの人工の値である（ツールは価格を受け取らない）。実データ・封印 partition は読まない。
 """
 
 from __future__ import annotations
@@ -90,7 +90,7 @@ def _times(
     usdjpy: Sequence[Bar],
     run: Interval,
 ) -> scan.PairTimes:
-    """取引の通貨ペアと USDJPY の 1 分足の時刻だけから、道具の入力を作る（執行足は使わない）。"""
+    """取引の通貨ペアと USDJPY の 1 分足の時刻だけから、ツールの入力を作る（執行足は使わない）。"""
     execution = SeriesId(symbol=pair, timeframe=market.TF_15M.ref, basis=PriceBasis.BID)
     traded_starts = _starts(traded)
     return scan.PairTimes(
@@ -291,7 +291,8 @@ def _engine(snapshot: Any, pending: Any) -> BacktestEngine:
 
 
 def _pair_times_of(snapshot: Any, pending: Any, usdjpy: tuple[UtcTime, ...]) -> scan.PairTimes:
-    """同じ snapshot の足から**時刻だけ**を取り出して道具の入力にする（道具は足を受け取らない）。"""
+    """同じ snapshot の足から**時刻だけ**を取り出してツールの入力にする
+    （ツールは足を受け取らない）。"""
     by_series: dict[SeriesId, list[Bar]] = {}
     for partition_id, bars in pending.partition_bars.items():
         assert partition_id.access_class is AccessClass.RESEARCH_HISTORY

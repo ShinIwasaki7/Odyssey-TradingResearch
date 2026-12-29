@@ -1,7 +1,7 @@
-"""候補の組を走らせていない版の記録を作る（D68 §3.3）。
+"""候補の組を実行していない版の記録を作る（D68 §3.3）。
 
-製品のコードは D68 §5.1 の順 3 まで、この形を書かない。読む側の試験のために、人工の実験を両組とも
-走らせた本物の出力から、候補の組の記録を取り除いて作る。
+製品のコードは D68 §5.1 の順 3 まで、この形を書かない。読む側のテストのために、人工の実験を両組とも
+実行した本物の出力から、候補の組の記録を取り除いて作る。
 """
 
 from __future__ import annotations
@@ -46,8 +46,8 @@ def outcome_payload_without_candidate(payload: dict[str, Any]) -> dict[str, Any]
 
 
 def drop_candidate(directory: Path, ledger: Path) -> ExperimentOutcome:
-    """版のディレクトリと試行台帳（この版の始めと終わりの 2 行だけ）を、候補の組を走らせていない形に
-    書き換え、読み戻した結末記録を返す。レポートは消す（作り直す側が試験の対象）。"""
+    """版のディレクトリと試行台帳（この版の始めと終わりの 2 行だけ）を、候補の組を実行していない形に
+    書き換え、読み戻した結末記録を返す。レポートは消す（作り直す側がテストの対象）。"""
     path = directory / EXPERIMENT_OUTCOME_FILE
     payload = json.loads(path.read_text(encoding="utf-8"))
     path.write_text(

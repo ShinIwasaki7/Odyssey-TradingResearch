@@ -1,4 +1,4 @@
-"""run の詳細の上げ込み（D37 §5.2 の手順 7 の (a)〜(c)、仮置き 12）。偽物の置き場で試す。"""
+"""run の詳細の上げ込み（D37 §5.2 の手順 7 の (a)〜(c)、仮置き 12）。偽物の保存先で試す。"""
 
 from __future__ import annotations
 
@@ -104,7 +104,7 @@ def test_evaluation_of_a_conflicting_body_is_not_published(tmp_path: Path) -> No
 
 def test_marker_without_digest_is_a_conflict(tmp_path: Path) -> None:
     store = FakeObjectStore()
-    store.seed(f"runs/{RUN}/manifest.json", b"{}")  # 移す道具が上げた run（付記なし）
+    store.seed(f"runs/{RUN}/manifest.json", b"{}")  # 移すツールが上げた run（付記なし）
     _write_run(tmp_path)
     result = _upload(store, tmp_path)
     assert len(result.conflicts) == 1
@@ -229,7 +229,7 @@ def test_unfinished_evaluation_is_incomplete_not_a_conflict(tmp_path: Path, cont
 
 
 def test_later_complete_rerun_is_uploaded_after_an_unfinished_one(tmp_path: Path) -> None:
-    """不完全な run を上げなければ、次の正しい走らせ直しは (a) で上がる。"""
+    """不完全な run を上げなければ、次の正しい実行し直しは (a) で上がる。"""
     store = FakeObjectStore()
     run = _write_run(tmp_path / "first")
     (run / "result.json").write_text("{", encoding="utf-8")

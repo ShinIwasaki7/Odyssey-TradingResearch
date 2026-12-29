@@ -1,4 +1,4 @@
-"""幅の表の封印の部分の取り込みの試験の、人工のリポジトリ（D50 の実装 PR 7）。
+"""幅の表の封印の部分の取り込みのテストの、人工のリポジトリ（D50 の実装 PR 7）。
 
 **値・日付・窓の設定・必要な日数はすべて作り話**（実際のスプレッドとは無関係）。本物の設定から写すのは
 カレンダーと銘柄の設定だけ。必要な日数は、短い人工の期間で「足りない」と「足りる」の両方が出るように
@@ -228,7 +228,7 @@ def write_base(
             for symbol in SYMBOLS
         },
         "tick_files": {symbol: [] for symbol in own},
-        # 今の研究期間の道具と共通のコードのハッシュ。`code` で、別の組で作った記録にする。
+        # 今の研究期間のツールと共通のコードのハッシュ。`code` で、別の組で作った記録にする。
         **(research_tool.code_hashes() if code is None else code),
     }
     identity = sp.identity_material(rows, partitions, params, inputs)
@@ -271,7 +271,7 @@ def write_base(
 
 @dataclass
 class SpreadRepo:
-    """取り込みの試験の一時のリポジトリ。"""
+    """取り込みのテストの一時のリポジトリ。"""
 
     root: Path
     base: str
@@ -282,16 +282,16 @@ class SpreadRepo:
 
     @property
     def place(self) -> Path:
-        """後継の版の仮の置き場（版管理の外。取り込みが作るまで無い）。"""
+        """後継の版の仮の保存先（版管理の外。取り込みが作るまで無い）。"""
         return self.root.with_name(f"{self.root.name}_place")
 
     def directory(self, version: str) -> Path:
-        """版の置き場（仮の置き場にあればそちら、無ければ元の表の置き場）。"""
+        """版の保存先（仮の保存先にあればそちら、無ければ元の表の保存先）。"""
         built = self.place / version
         return built if built.is_dir() else self.tables / version
 
     def versions(self) -> list[str]:
-        """元の表の置き場と仮の置き場にあるフォルダの名前（組み立ての途中の物も含む）。"""
+        """元の表の保存先と仮の保存先にあるフォルダの名前（組み立ての途中の物も含む）。"""
         places = [place for place in (self.tables, self.place) if place.is_dir()]
         return sorted(path.name for place in places for path in place.iterdir())
 

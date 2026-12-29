@@ -1,8 +1,8 @@
 """「合格なのに merge されない」止まり `MERGE_STALLED`（D33 の実装の PR 2。決定 3・4・5・9・10、
-仮置き 4・8・9・11・12・14）の試験。
+仮置き 4・8・9・11・12・14）のテスト。
 
 人工の世界（`tests.fixtures.research_runner`）だけで確かめる。本物の GitHub・origin・`runs/` には
-触れない（`gh` は呼ばない）。番号は D33 第11節の受入の確かめ方の試験の番号、「行」は D33 第3.9節の
+触れない（`gh` は呼ばない）。番号は D33 第11節の受入の確かめ方のテストの番号、「行」は D33 第3.9節の
 「PR の種類 × 出来事」の表の行。成績の数値は扱わない。
 """
 
@@ -123,7 +123,8 @@ def _inject(rig: Rig, phase: str, **fields: Any) -> None:
 
 
 def _open(rig: Rig, branch: str) -> FakePr:
-    """実行器の枝の PR を 1 本開く（検査は合格。GitHub は merge を拒む = #210 の型）。"""
+    """Voyager Research Engine のブランチの PR を 1 本開く（検査は合格。GitHub は merge を拒む =
+    #210 の型）。"""
     rig.world.branches[branch] = rig.world.derive(rig.world.main, {f"x/{branch}.txt": b"x"})
     pull = rig.world.prs[rig.world.open_pr(branch, f"[runner] {branch}", "本文")]
     pull.merge_refusal = CONFLICT
@@ -131,7 +132,7 @@ def _open(rig: Rig, branch: str) -> FakePr:
 
 
 def _place(rig: Rig, kind: str) -> FakePr:
-    """`kind` の PR を、実行器の待ちの枠に置く（第3.2節の列挙）。"""
+    """`kind` の PR を、Voyager Research Engine の待ちの枠に置く（第3.2節の列挙）。"""
     if kind in CARD_PHASE:
         _inject(rig, CARD_PHASE[kind])
     elif kind == "exec":
@@ -177,7 +178,7 @@ def _stalled_list(rig: Rig, kind: str) -> list[int]:
     return list(rig.state()["merge_stalled_prs"])
 
 
-# --- 試験 6・7・11・19: 範囲・issue の中身・答えの組は PR の種類で決まる（決定 4・5・9） ---------
+# --- テスト 6・7・11・19: 範囲・issue の中身・答えの組は PR の種類で決まる（決定 4・5・9） --------
 
 
 @pytest.mark.parametrize("kind", KINDS)
@@ -220,7 +221,8 @@ def test_a_pr_that_passes_but_is_not_merged_for_30_minutes_stops_by_its_kind(
     assert len(_stall_issues(rig)) == 1
 
 
-# --- 試験 8: 止まりの間に merge されれば外れる（誰が merge しても。仮置き 9） --------------------
+# --- テスト 8: 止まりの間に merge されれば外れる（誰が merge しても。
+# 仮置き 9） --------------------
 
 
 @pytest.mark.parametrize("who", ["runner", "human"])
@@ -230,7 +232,7 @@ def test_the_stop_is_released_when_its_pr_is_merged(rig: Rig, kind: str, who: st
     _steps(rig, STALL_STEPS)
     (issue,) = _stall_issues(rig)
     if who == "runner":
-        pull.merge_refusal = None  # 原因が直った: 次の歩で実行器の頼みが通る
+        pull.merge_refusal = None  # 原因が直った: 次の歩で Voyager Research Engine の頼みが通る
     else:
         rig.world.merge(pull.number)  # 人間が決定 8 の手順で手で merge した
     rig.step()
@@ -256,9 +258,10 @@ def test_a_failure_during_the_stop_is_written_once_and_the_stop_stays(rig: Rig, 
 
 
 def test_a_failure_of_the_ideator_pr_during_the_stop_is_rerun_then_closed(rig: Rig) -> None:
-    """第3.9節の行 6「実行器が閉じる」の升（止まりの間に CI が落ち、実行器が閉じる。PR #273 の
-    試験の不足 2）。人間の決定 (a) の後: 1 回目の落ちは検査を走らせ直して止まりはそのまま（issue に
-    1 回書く）。2 回目の落ちで閉じて手放し、`ci` に数え、並びから外れて止まりも外れる（(B)）。"""
+    """第3.9節の行 6「実行器が閉じる」の升（止まりの間に CI が落ち、
+    Voyager Research Engine が閉じる。PR #273 の
+    テストの不足 2）。人間の決定 (a) の後: 1 回目の落ちは検査を実行し直して止まりはそのまま（issue
+    に1 回書く）。2 回目の落ちで閉じて手放し、`ci` に数え、並びから外れて止まりも外れる（(B)）。"""
     pull = _place(rig, "cards")
     _steps(rig, STALL_STEPS)
     (issue,) = _stall_issues(rig)
@@ -278,11 +281,11 @@ def test_a_failure_of_the_ideator_pr_during_the_stop_is_rerun_then_closed(rig: R
     assert any("閉じられた" in c.body for c in issue.comments)
 
 
-# --- 人間の決定 (a): 発想役のカードの PR も、1 回目の落ちでは閉じずに走らせ直す ------------------
+# --- 人間の決定 (a): 発想役のカードの PR も、1 回目の落ちでは閉じずに実行し直す ------------------
 
 
 def test_an_ideator_pr_that_passes_after_one_rerun_is_merged_not_closed(rig: Rig) -> None:
-    """取り消しだけが見える瞬間のような 1 回の落ち: 閉じず、数えず、走らせ直しの合格で merge。"""
+    """取り消しだけが見える瞬間のような 1 回の落ち: 閉じず、数えず、実行し直しの合格で merge。"""
     pull = _place(rig, "cards")
     pull.merge_refusal = None
     pull.forced_fail = 1
@@ -295,7 +298,7 @@ def test_an_ideator_pr_that_passes_after_one_rerun_is_merged_not_closed(rig: Rig
 
 
 def test_an_ideator_pr_closed_by_a_human_is_not_rerun(rig: Rig) -> None:
-    """閉じられたのを見たときは走らせ直さず、今までどおりすぐ手放して数える。"""
+    """閉じられたのを見たときは実行し直さず、今までどおりすぐ手放して数える。"""
     pull = _place(rig, "cards")
     rig.github.close_pr(pull.number)
     rig.step()
@@ -303,11 +306,11 @@ def test_an_ideator_pr_closed_by_a_human_is_not_rerun(rig: Rig) -> None:
     assert rig.state()["failure_streaks"].get("ci") == 1
 
 
-# --- 人間の決定「成功したときだけ数える（推奨）」: 走らせ直しの道具の失敗は数えない --------------
+# --- 人間の決定「成功したときだけ数える（推奨）」: 実行し直しのツールの失敗は数えない -------------
 
 
 def _broken_rerun(monkeypatch: pytest.MonkeyPatch, left: list[int]) -> None:
-    """`left[0]` 回だけ走らせ直しが道具の失敗になる（接続の失敗の代わり）。"""
+    """`left[0]` 回だけ実行し直しがツールの失敗になる（接続の失敗の代わり）。"""
     from tests.fixtures.research_runner import FakeGitHub
     from tools.ops.hypothesis_cards.repo import ToolFailure
 
@@ -326,8 +329,8 @@ def _broken_rerun(monkeypatch: pytest.MonkeyPatch, left: list[int]) -> None:
 def test_a_rerun_that_fails_by_a_tool_is_tried_again_next_step(
     rig: Rig, kind: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """1 回目の落ちの走らせ直しが接続の失敗でできなかった: 「1 回やった」と数えず、次の歩で
-    もう一度試み、受け付けられた走らせ直しの合格で先へ進む（直す前は次の歩で止まっていた）。"""
+    """1 回目の落ちの実行し直しが接続の失敗でできなかった: 「1 回やった」と数えず、次の歩で
+    もう一度試み、受け付けられた実行し直しの合格で先へ進む（直す前は次の歩で止まっていた）。"""
     _broken_rerun(monkeypatch, [1])
     pull = _place(rig, kind)
     pull.merge_refusal = None
@@ -343,10 +346,10 @@ def test_a_rerun_that_fails_by_a_tool_is_tried_again_next_step(
 
 
 def test_a_rerun_refused_by_github_counts_as_done(rig: Rig) -> None:
-    """GitHub がはっきり拒んだ走らせ直しは `rerun_checks` が失敗にしない（PR #272）ので「やった」と
+    """GitHub がはっきり拒んだ実行し直しは `rerun_checks` が失敗にしない（PR #272）ので「やった」と
     数え、次の歩も落ちなら今までどおり `CI_FAILED`（拒否を繰り返し試みない）。"""
     pull = _place(rig, "prereg")
-    pull.ci_ok = False  # 偽の走らせ直しは受け付けるが、落ちは直らない（拒否と同じ結果）
+    pull.ci_ok = False  # 偽の実行し直しは受け付けるが、落ちは直らない（拒否と同じ結果）
     rig.step()
     assert pull.reruns == 1 and _reasons(rig) == set()
     rig.step()
@@ -356,7 +359,7 @@ def test_a_rerun_refused_by_github_counts_as_done(rig: Rig) -> None:
 def test_a_card_pr_rerun_that_keeps_failing_by_a_tool_stops_as_a_tool_failure(
     rig: Rig, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """試みが尽きない道は作らない: カードの PR は、カードの道具の失敗（T4。1 回やり直し、2 回目で
+    """試みが尽きない道は作らない: カードの PR は、カードのツールの失敗（T4。1 回やり直し、2 回目で
     止まる）で人間に渡る（今までどおり）。"""
     _broken_rerun(monkeypatch, [99])
     pull = _place(rig, "prereg")
@@ -371,8 +374,8 @@ def test_a_card_pr_rerun_that_keeps_failing_by_a_tool_stops_as_a_tool_failure(
 def test_an_outer_pr_rerun_that_keeps_failing_by_a_tool_gives_up_after_two_steps(
     rig: Rig, kind: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """カードの段の外の PR（実行記録・発想役のカード）は、段の道具の失敗を数えないので、走らせ
-    直しの道具の失敗が 2 歩続いたら「1 回やった」とみなし、次の歩も落ちなら直す前と同じく止まる
+    """カードの段の外の PR（実行記録・発想役のカード）は、段のツールの失敗を数えないので、実行し
+    直しのツールの失敗が 2 歩続いたら「1 回やった」とみなし、次の歩も落ちなら直す前と同じく止まる
     （実行記録はカードの `CI_FAILED`）・閉じる（発想役のカードは `ci` に数える）。"""
     _broken_rerun(monkeypatch, [99])
     pull = _place(rig, kind)
@@ -418,7 +421,8 @@ def test_a_human_close_takes_the_pr_out_of_the_stop(rig: Rig, kind: str) -> None
 def test_a_pr_reopened_between_steps_is_not_asked_but_stops_after_30_minutes(
     rig: Rig, kind: str
 ) -> None:
-    """PR #273 の残る穴: 実行器が「閉じた」を見ないまま、歩と歩の間に閉じて開き直された待ちの枠の
+    """PR #273 の残る穴: Voyager Research Engine が「閉じた」を見ないまま、
+    歩と歩の間に閉じて開き直された待ちの枠の
     PR。merge は頼まず（決定 12）、時計は進めて 30 分で `MERGE_STALLED` で人間に渡す（黙って
     待たない。頼めないので「頼んでから 1 歩」は当てない）。"""
     pull = _place(rig, kind)
@@ -438,7 +442,8 @@ def test_a_pr_reopened_between_steps_is_not_asked_but_stops_after_30_minutes(
         issue.body
     )
     assert "Voyager Research Engine が merge を頼んだ回数: 0" in issue.body
-    # 答え 2 は、選んでも実行器は merge しないと分かる文（人間の決定「答えの文を直す（推奨）」）。
+    # 答え 2 は、選んでも Voyager Research Engine は merge しないと分かる文（人間の決定
+    # 「答えの文を直す（推奨）」）。
     assert "2. 時計だけ戻す（この PR は実行器が merge しない。手で merge する）" in issue.body
     assert "確かめ直して merge を頼み直す" not in issue.body
     assert (THIRD[kind] is None) == ("\n3. " not in issue.body)  # 答えの数は変えない
@@ -449,7 +454,8 @@ def test_a_pr_reopened_between_steps_is_not_asked_but_stops_after_30_minutes(
 
 
 def test_a_pr_seen_closed_and_reopened_gets_the_stall_on_top_of_ci_failed(rig: Rig) -> None:
-    """実行器が閉じたのを 1 歩の中で見た（カードは `CI_FAILED`）後に、人間が開き直した PR も、待ちの
+    """Voyager Research Engine が閉じたのを 1 歩の中で見た（カードは `CI_FAILED`）後に、
+    人間が開き直した PR も、待ちの
     枠に残る間は時計が進み、30 分で `MERGE_STALLED` が重なる。手の merge で両方外れる。"""
     pull = _place(rig, "prereg")
     pull.merge_refusal = None
@@ -482,7 +488,8 @@ def test_answer_two_for_a_reopened_pr_only_resets_the_clock(rig: Rig) -> None:
 
 
 def test_a_global_stop_mixing_asked_and_reopened_prs_says_which_are_not_asked(rig: Rig) -> None:
-    """全体の並びに、実行器が頼む PR（実行記録）と頼まない PR（開き直された発想役のカードの PR）が
+    """全体の並びに、Voyager Research Engine が頼む PR（実行記録）と頼まない
+    PR（開き直された発想役のカードの PR）が
     混ざる: 答え 2 は「頼み直す（頼まない PR は時計だけ戻す）」の文に改める（同じ issue に番号を
     示す）。答えの数は 3 つのまま。"""
     run = _place(rig, "exec")
@@ -612,10 +619,11 @@ def test_a_pr_whose_history_cannot_be_read_is_not_asked_but_stops_after_30_minut
 
 
 def test_a_pr_dropped_by_the_runner_and_reopened_is_neither_asked_nor_stopped(rig: Rig) -> None:
-    """行 8: 落ちて実行器が閉じて手放した発想役のカードの PR を、人間が開き直した（触らない）。"""
+    """行 8: 落ちて Voyager Research Engine が閉じて手放した発想役のカードの PR を、
+    人間が開き直した（触らない）。"""
     pull = _place(rig, "cards")
     pull.forced_fail = 2
-    rig.step()  # 1 回目の落ち: 走らせ直す（人間の決定 (a)）
+    rig.step()  # 1 回目の落ち: 実行し直す（人間の決定 (a)）
     assert pull.state is PrState.OPEN and pull.reruns == 1
     rig.step()  # 2 回目の落ち: 閉じて手放す
     assert _state(pull) is PrState.CLOSED and rig.state()["ci_failed_cards_prs"] == [pull.number]
@@ -627,7 +635,7 @@ def test_a_pr_dropped_by_the_runner_and_reopened_is_neither_asked_nor_stopped(ri
 
 
 def test_the_candidate_fixation_pr_never_stops_however_long_it_waits(rig: Rig) -> None:
-    """行 7・試験 12: 関所 1 の PR は、開いたまま合格が何時間続いても止まらない。"""
+    """行 7・テスト 12: 関所 1 の PR は、開いたまま合格が何時間続いても止まらない。"""
     _inject(rig, "C11")
     rig.step()
     record = rig.world.exec_dir / "research/candidate_fixes" / ("a" * 64) / "1" / "1.yaml"
@@ -641,7 +649,7 @@ def test_the_candidate_fixation_pr_never_stops_however_long_it_waits(rig: Rig) -
     assert _stall_issues(rig) == [] and _phase(rig) == "C11"
 
 
-# --- 試験 2・3・5b: merge できると読めなくても、終わりの時計は進む（仮置き 4、決定 13） -----------
+# --- テスト 2・3・5b: merge できると読めなくても、終わりの時計は進む（仮置き 4、決定 13） ---------
 
 
 @pytest.mark.parametrize(
@@ -663,7 +671,8 @@ def test_unmergeable_reads_are_not_asked_but_stop_after_30_minutes(
     assert "Voyager Research Engine が merge を頼んだ回数: 0" in issue.body
 
 
-# --- 試験 5: 頼んでから 1 歩は止めない（眠りの後の最初の歩。仮置き 11） --------------------------
+# --- テスト 5: 頼んでから 1 歩は止めない（眠りの後の最初の歩。
+# 仮置き 11） --------------------------
 
 
 def test_after_a_sleep_the_runner_asks_once_before_it_stops(rig: Rig) -> None:
@@ -678,7 +687,7 @@ def test_after_a_sleep_the_runner_asks_once_before_it_stops(rig: Rig) -> None:
     assert len(_stall_issues(rig)) == 1
 
 
-# --- 試験 20: 2 つの時計（決定 3・10、仮置き 14） ----------------------------------------------
+# --- テスト 20: 2 つの時計（決定 3・10、仮置き 14） ----------------------------------------------
 
 
 def test_checks_that_never_finish_stop_after_90_minutes(rig: Rig) -> None:
@@ -707,7 +716,7 @@ def test_the_clock_restarts_from_zero_when_the_reading_moves(rig: Rig) -> None:
 def test_a_rerun_back_to_pending_restarts_the_clock(rig: Rig) -> None:
     pull = _place(rig, "prereg")
     _steps(rig, 5)  # 終わりの時計 20 分
-    pull.required = PENDING  # 走らせ直しで待ちに戻った
+    pull.required = PENDING  # 実行し直しで待ちに戻った
     _steps(rig, 4)
     pull.required = None
     _steps(rig, 5)  # 新しい終わりの時計 20 分（前の時計が残っていれば 65 分）
@@ -727,11 +736,11 @@ def test_a_new_head_clears_the_clock(rig: Rig) -> None:
 
 
 def test_only_the_two_required_checks_drive_the_clocks(rig: Rig) -> None:
-    """必須でない検査が走っていても、必須の 2 つが合格なら終わりの時計が進む（仮置き 4）。"""
+    """必須でない検査が実行されていても、必須の 2 つが合格なら終わりの時計が進む（仮置き 4）。"""
     pull = _place(rig, "prereg")
     pull.required = READY
     for _ in range(STALL_STEPS):
-        # その歩では、検査の一覧に必須でない検査の走っている実行がある（すべての検査の読みは
+        # その歩では、検査の一覧に必須でない検査の実行中の実行がある（すべての検査の読みは
         # 「まだ」。GitHub は merge を拒む）。
         pull.created_at = rig.clock.now() + timedelta(minutes=5)
         rig.step()
@@ -740,7 +749,8 @@ def test_only_the_two_required_checks_drive_the_clocks(rig: Rig) -> None:
 
 
 def test_answer_two_asks_again_and_reports_on_the_same_issue(rig: Rig) -> None:
-    """試験 14: 答え 2 で時計を 0 から（2 つとも消す）。また 30 分入らなければ同じ issue に追記。"""
+    """テスト 14: 答え 2 で時計を 0 から（2 つとも消す）。
+    また 30 分入らなければ同じ issue に追記。"""
     pull = _place(rig, "prereg")
     _steps(rig, STALL_STEPS)
     (issue,) = _stall_issues(rig)
@@ -754,7 +764,7 @@ def test_answer_two_asks_again_and_reports_on_the_same_issue(rig: Rig) -> None:
     assert _stall_issues(rig) == [issue] and _reasons(rig) == {"MERGE_STALLED"}
 
 
-# --- 試験 19: 答え 3 の動き（決定 9） -------------------------------------------------------------
+# --- テスト 19: 答え 3 の動き（決定 9） -----------------------------------------------------------
 
 
 @pytest.mark.parametrize("kind", ["prereg", "report"])
@@ -772,9 +782,9 @@ def test_answer_three_ends_the_card(rig: Rig, kind: str) -> None:
 
 def test_answer_three_closes_and_redoes_the_ending_pr_in_the_usual_case(rig: Rig) -> None:
     """行 3 の答え 3「終わりの PR を閉じて作り直す」を、通常の場合（元のカードの原本が main の
-    `queue/` に残っている）で作り直しまで確かめる（PR #273 の試験の不足 1）。古い PR を閉じ、
-    同じ枝に同じ中身（カードを done/ に移す）の新しい PR を作り、新しい PR は並びを引き継がずに
-    入る（第3.9節の (B)）。"""
+    `queue/` に残っている）で作り直しまで確かめる（PR #273 のテストの不足 1）。古い PR を閉じ、
+    同じブランチに同じ中身（カードを done/ に移す）の新しい PR を作り、新しい PR は並びを
+    引き継がずに入る（第3.9節の (B)）。"""
     card = CardState(
         card_id=CARD_ID,
         mouth="human",
@@ -809,7 +819,7 @@ def test_answer_three_closes_and_redoes_the_ending_pr_in_the_usual_case(rig: Rig
     assert rig.world.files(new.commit).get(done) == RAW  # 同じ中身: 原本を done/ へ
     assert QUEUE not in rig.world.files(new.commit)
     assert _reasons(rig) == set() and "merge_stalled_prs" not in rig.card(CARD_ID)["checks"]
-    _steps(rig, 2)  # 新しい PR は時計を新しく始め、合格で実行器の頼みで入る
+    _steps(rig, 2)  # 新しい PR は時計を新しく始め、合格で Voyager Research Engine の頼みで入る
     assert new.state is PrState.MERGED and rig.card(CARD_ID)["pr"] is None
     assert rig.world.files(rig.world.main).get(done) == RAW
     assert [item for item in _stall_issues(rig) if not item.closed] == []
@@ -842,7 +852,7 @@ def _global_reasons_of(state: dict[str, Any]) -> set[str]:
     return {item["reason"] for item in state["reasons"]}
 
 
-# --- 試験 6・15: 全体の止まりの並び（仮置き 12） -------------------------------------------------
+# --- テスト 6・15: 全体の止まりの並び（仮置き 12） ------------------------------------------------
 
 
 def _two_global(rig: Rig) -> tuple[FakePr, FakePr, FakeIssue]:
@@ -897,7 +907,7 @@ def test_answer_three_leaves_the_run_record_pr_and_asks_again_without_three(rig:
     assert run.state is PrState.OPEN and not again.closed
 
 
-# --- 試験 17: 実行記録の PR の送り直しで、古い番号が並びから外れる（第3.9節の (B)） ---------------
+# --- テスト 17: 実行記録の PR の送り直しで、古い番号が並びから外れる（第3.9節の (B)） -------------
 
 
 def _run_record_pr(rig: Rig) -> FakePr:
@@ -912,7 +922,7 @@ def _run_record_pr(rig: Rig) -> FakePr:
 def test_a_resent_run_record_pr_releases_the_old_number_and_starts_a_new_clock(rig: Rig) -> None:
     old = _run_record_pr(rig)
     old.forced_fail = 2
-    _steps(rig, 2)  # 落ち → 走らせ直し → また落ち: カードの CI_FAILED
+    _steps(rig, 2)  # 落ち → 実行し直し → また落ち: カードの CI_FAILED
     assert _reasons(rig) == {"CI_FAILED"}
     old.forced_fail = 0
     old.merge_refusal = CONFLICT  # 直って合格したが入らない（#210 の型）
@@ -943,10 +953,11 @@ def test_a_resent_run_record_pr_releases_the_old_number_and_starts_a_new_clock(r
 
 
 def test_a_redone_ending_pr_left_behind_by_a_manual_merge_is_handed_to_a_human(rig: Rig) -> None:
-    """終わりの PR を実行器が閉じて作り直した後、人間が古い終わりの PR を開き直して手で merge
+    """終わりの PR を Voyager Research Engine が閉じて作り直した後、人間が古い終わりの PR を
+    開き直して手で merge
     すると、新しい終わりの PR は同じファイルを別の中身で変えるので入らない（GitHub は衝突で拒む
-    見込み）。実行器は黙って待たず、30 分で `MERGE_STALLED` で人間に渡す。答え 3（閉じて作り
-    直す）では、カードが既に done/ に入っているので作り直さずに閉じて終わる。"""
+    見込み）。Voyager Research Engine は黙って待たず、30 分で `MERGE_STALLED` で人間に渡す。
+    答え 3（閉じて作り直す）では、カードが既に done/ に入っているので作り直さずに閉じて終わる。"""
     rig.step()  # 取り出して事前登録の PR
     (prereg,) = [pr for pr in rig.world.routine() if pr.branch.startswith("runner/prereg-")]
     rig.github.close_pr(prereg.number)  # 閉じられた: CI_FAILED

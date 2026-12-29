@@ -104,7 +104,7 @@ def _market(*rules: DelayRule) -> dict[SeriesId, tuple[Bar, ...]]:
 
 
 class _Run:
-    """戦略 B のランタイムを判断時点ごとに進め、各 `step` の結果を控える。"""
+    """戦略 B のランタイムを判断時点ごとに進め、各 `step` の結果を記録しておく。"""
 
     def __init__(self, *rules: DelayRule) -> None:
         self.bars = _market(*rules)

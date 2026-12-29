@@ -72,7 +72,7 @@ def _build(
     """暫定 snapshot を組み立てる（テスト用の最小の受入れ）。
 
     `calendar` を渡すとそのカレンダーで検査する。`calendar_version` は変換の記録に載せる
-    版で、カレンダーの版を上げた状態を作るために使う（休場としての分類の試験）。
+    版で、カレンダーの版を上げた状態を作るために使う（休場としての分類のテスト）。
     """
     used = CALENDAR if calendar is None else calendar
     source_bars = (

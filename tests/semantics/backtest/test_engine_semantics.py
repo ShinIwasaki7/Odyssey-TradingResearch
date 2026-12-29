@@ -256,7 +256,7 @@ def test_a_declared_child_level_without_a_series_blocks_the_run() -> None:
 
 
 def test_the_hierarchy_checks_run_against_the_parent_bars() -> None:
-    """D06 §7.4 の検査1〜4: 親足を渡さないと1件も走らない（見逃しになる）。"""
+    """D06 §7.4 の検査1〜4: 親足を渡さないと1件も実行されない（見逃しになる）。"""
     from dataclasses import replace
 
     from odyssey_fx.backtest.application.run_backtest import capability_report

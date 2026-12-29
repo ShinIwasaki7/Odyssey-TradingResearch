@@ -1,9 +1,11 @@
-"""実行器の止まり理由の文字列がすべて理由の表にあること（D35 §4.3 の PR 1-3 の 3。付録 A の
-OPS-7）。
+"""Voyager Research Engine の止まり理由の文字列がすべて理由の表にあること（D35 §4.3 の PR 1-3 の 3。
+付録 A の OPS-7）。
 
-実行器（`tools/ops/research_runner/`）は止まり理由を文字列の識別子で書き（`_stop_card(ctx, card,
+Voyager Research Engine（`tools/ops/research_runner/`）は止まり理由を文字列の識別子で
+書き（`_stop_card(ctx, card,
 "CI_FAILED")` など）、理由の表 `REASONS` を引く。綴りを誤ると、無人の実行の途中で初めて `KeyError`
-になる。そこで、実行器の全モジュールのソースを実行せずに読み（`ast`）、大文字と `_` だけの 5 文字
+になる。そこで、Voyager Research Engine の全モジュールのソースを実行せずに読み（`ast`）、
+大文字と `_` だけの 5 文字
 以上の文字列の定数（`"[A-Z_]{5,}"` の形）を集め、**理由の表に無いものが、下に名前で挙げた「止まり
 理由でない文字列」とちょうど一致する**ことを確かめる。新しい文字列を足したら、理由の表に足すか、
 下の一覧に足すかを意識して選ぶことになる。
@@ -58,7 +60,7 @@ NON_REASON_LITERALS = frozenset(
         # 比較の基準の試みの終わり方（D45 実装 A-2。止めて問わない。基準の記録の失敗の理由）。
         "BASELINE_DONE",
         "BASELINE_PREREG_REJECTED",
-        # 作業役の出力の値（分析役の判断・確かめ役の理由の識別子・境目の破れ）。
+        # エージェントの出力の値（分析役の判断・確かめ役の理由の識別子・境目の破れ）。
         "AMBIGUOUS",
         "CHANGE",
         "FINISH",
@@ -90,7 +92,7 @@ NON_REASON_LITERALS = frozenset(
         "CLAUDE_CODE_DISABLE_AUTO_MEMORY",
         "CLAUDE_CODE_DISABLE_CLAUDE_MDS",
         "GIT_INDEX_FILE",
-        # 実機の確かめの印。
+        # 実機の検証の印。
         "AGENT",
         "CANARY",
         "INSIDE",
@@ -109,12 +111,12 @@ NON_REASON_LITERALS = frozenset(
         "FIGURE_WORKER_LOST",
         "FIGURE_BOUNDARY_BROKEN",
         "FIGURE_LAUNCH_FAILED",
-        # 前さばきの成果物の状態（D46 実装 PR 2 の `screening.json` の `status`。止まり理由では
-        # ない。前さばきの失敗は止まる理由にしない（決定 D46-P14））。
+        # 事前スクリーニングの成果物の状態（D46 実装 PR 2 の `screening.json` の `status`。
+        # 止まり理由ではない。事前スクリーニングの失敗は止まる理由にしない（決定 D46-P14））。
         "AVAILABLE",
         "UNAVAILABLE",
         # 試行台帳の行の種類の欄の値「前さばき」（D46 第6.3節。止まり理由ではない。
-        # `ledger_rows` が、まだ git に無い前さばきの行を見分けるためだけに読む）。
+        # `ledger_rows` が、まだ git に無い事前スクリーニングの行を見分けるためだけに読む）。
         "SCREENING",
         # 発想役のカードを捨てた理由（D47 §9 の週の要約の行、D47 実装 PR 3。止まり理由ではない。
         # 種類の札では捨てない（決定 D47-5））。
@@ -145,7 +147,8 @@ def _all_elements(tree: ast.Module) -> set[int]:
 
 
 def upper_case_literals() -> dict[str, list[str]]:
-    """実行器の全モジュールの大文字の文字列の定数 → 現れた場所（`ファイル:行`）。"""
+    """Voyager Research Engine の全モジュールの大文字の文字列の定数 →
+    現れた場所（`ファイル:行`）。"""
     found: dict[str, list[str]] = defaultdict(list)
     for path in sorted(RUNNER_DIR.glob("*.py")):
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
@@ -181,7 +184,7 @@ def test_the_non_reason_list_does_not_hide_a_reason() -> None:
 
 
 def test_worker_failed_is_used_by_the_runner_and_is_in_the_table() -> None:
-    """名前で参照する試験が無かった `WORKER_FAILED`（OPS-7）も、本体が書き、表にある。"""
+    """名前で参照するテストが無かった `WORKER_FAILED`（OPS-7）も、本体が書き、表にある。"""
     places = upper_case_literals()["WORKER_FAILED"]
     assert any(not place.startswith("reasons.py:") for place in places), places
     assert "WORKER_FAILED" in REASONS

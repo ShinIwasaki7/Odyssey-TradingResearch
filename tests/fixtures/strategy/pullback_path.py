@@ -1,6 +1,6 @@
-"""押し目買いの戦略（D36 §8.1 の配線）と、その通しの確かめの人工の値動き（D36 §6・§7）。
+"""押し目買いの戦略（D36 §8.1 の配線）と、その通しの検証の人工の値動き（D36 §6・§7）。
 
-D36 の実装 PR 4 の後半（4b）の試験が共通で使う。戦略は D36 §8.1 の表のとおりに、新しい 5 部品
+D36 の実装 PR 4 の後半（4b）のテストが共通で使う。戦略は D36 §8.1 の表のとおりに、新しい 5 部品
 （スイングハイ・スイングロー、ダウ理論のトレンド、フィボナッチ・リトレースメント、ATR バッファ、
 トレーリングストップ（条件で手仕舞い））と既存の部品を配線した買いの 1 枚で、パラメータも §8.1 の
 値（4 時間足の窓 180 本など）のままにする。格子は D36-11 の 6 通り（4 時間足の N {3, 2} ×
@@ -90,7 +90,7 @@ H4: Final = "USDJPY/4h_ny17/bid"
 H1: Final = "USDJPY/1h/bid"
 M15: Final = "USDJPY/15m/bid"
 
-#: カードの識別子（人工。待ち行列には置かない）。
+#: カードの識別子（人工。仮説カードキューには置かない）。
 CARD_ID: Final = "h-20261204-pullback-check"
 
 #: 価格の 1 単位（値の差はこの何倍かで書く）。
@@ -253,7 +253,7 @@ def _path_edge() -> PricePath:
 
 PATH_EDGE: Final = _path_edge()
 
-#: `PATH_GAP` の試験で使う小さな窓（どれも登録の関係 `window_bars >= 4 * (2 * strength + 1)`
+#: `PATH_GAP` のテストで使う小さな窓（どれも登録の関係 `window_bars >= 4 * (2 * strength + 1)`
 #: の下限。ATR は `window_bars >= 2 * period` の下限）。欠けた足が窓から早く出るようにする。
 SMALL_WINDOWS: Final[Mapping[str, int]] = {
     "h4_trend": 28,
@@ -366,7 +366,7 @@ def _bars(series: str) -> dict[str, list[str]]:
     }
 
 
-#: 窓の本数（D36 §8.1・仮置き 15・D36-12）。開始位置の試験はこれを小さくした宣言も使う。
+#: 窓の本数（D36 §8.1・仮置き 15・D36-12）。開始位置のテストはこれを小さくした宣言も使う。
 WINDOWS: Final[Mapping[str, int]] = {
     "h4_trend": 180,
     "h1_wave": 240,
@@ -544,7 +544,7 @@ def _components(windows: Mapping[str, int]) -> list[dict[str, Any]]:
     ]
 
 
-#: D36 §8.2 の人間の文の下書き（人工の確かめ用のカードの `request` に写す。
+#: D36 §8.2 の人間の文の下書き（人工の検証用のカードの `request` に写す。
 #: 人間の口のカードではない）。
 REQUEST: Final = (
     "4 時間足でダウ理論の上昇（直近の 2 つの山と 2 つの谷がどちらも切り上がり、押し安値を終値で"
@@ -563,7 +563,7 @@ REQUEST: Final = (
 
 
 def card_data(*, windows: Mapping[str, int] = WINDOWS) -> dict[str, Any]:
-    """人工のカード（書式の版 2・人間の口）。待ち行列には置かない。"""
+    """人工のカード（書式の版 2・人間の口）。仮説カードキューには置かない。"""
     return {
         "schema_version": 2,
         "id": CARD_ID,

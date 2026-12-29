@@ -549,7 +549,7 @@ def test_a_split_keeps_the_hold_of_the_short_variant() -> None:
     assert combine_verdicts(standard_, undetermined).hold is None
 
 
-#: 候補の組を走らせないと区分が変わる 4 通り（D68 §2.2 の表）。
+#: 候補の組を実行しないと区分が変わる 4 通り（D68 §2.2 の表）。
 _CHANGED_WITHOUT_CANDIDATE = {
     (BELOW, MEETS): BELOW,
     (BELOW, NONE): BELOW,
@@ -563,7 +563,7 @@ _CHANGED_WITHOUT_CANDIDATE = {
 def test_not_running_the_candidate_never_changes_what_meets_the_standard(
     left: SearchVerdict, right: SearchVerdict
 ) -> None:
-    """D68 §2.2・§5.2: 標準の組が「満たす」の版だけ候補の組を走らせても、16 通りの「満たす」は同じ。
+    """D68 §2.2・§5.2: 標準の組が「満たす」の版だけ候補の組を実行しても、16 通りの「満たす」は同じ。
     区分が変わるのは表の 4 通りだけで、候補の組の無い版は割れず、組の保留の印は値なし。"""
     standard_ = _variant(left, hold=True if left is SHORT else None)
     candidate = replace(

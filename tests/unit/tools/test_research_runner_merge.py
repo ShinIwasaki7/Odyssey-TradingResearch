@@ -1,7 +1,8 @@
-"""実行器の merge の頼み方（D33 の実装の PR 1。決定 1・2・6・8・11・12・13）の試験。
+"""Voyager Research Engine の merge の頼み方（D33 の実装の PR 1。
+決定 1・2・6・8・11・12・13）のテスト。
 
 人工の世界（`tests.fixtures.research_runner`）だけで確かめる。本物の GitHub・origin・`runs/` には
-触れない（`gh` は呼ばない）。番号は D33 第11節の受入の確かめ方の試験の番号。成績の数値は扱わない。
+触れない（`gh` は呼ばない）。番号は D33 第11節の受入の検証方法のテストの番号。成績の数値は扱わない。
 """
 
 from __future__ import annotations
@@ -76,26 +77,26 @@ def _events(rig: Rig, kind: str) -> list[dict[str, Any]]:
     return [row for row in rows if row["kind"] == kind]
 
 
-# --- 試験 1: 自動 merge を指定せず、合格を読んだ歩で head つきで 1 回だけ頼む ---------------------
+# --- テスト 1: 自動 merge を指定せず、合格を読んだ歩で head つきで 1 回だけ頼む -------------------
 
 
 def test_the_runner_asks_once_with_the_head_it_read_and_never_sets_auto_merge(rig: Rig) -> None:
     pull = _prereg(rig)
     assert not pull.auto  # 作ったときに自動 merge を指定しない（決定 1）
-    assert rig.world.merge_calls == []  # 検査が走っている間は頼まない
+    assert rig.world.merge_calls == []  # 検査が実行されている間は頼まない
     rig.step()
     assert rig.world.merge_calls == [(pull.number, pull.commit)]  # 読んだ head で 1 回（決定 2）
     assert pull.state is PrState.MERGED
     assert _phase(rig) in {"C3", "C4"}
     asked = _events(rig, "merge_requested")
     assert [(row["pr"], row["accepted"]) for row in asked] == [(pull.number, True)]
-    # 入った後に規則の評価の記録が `pass` と読め、確かめ待ちは空（決定 1 の「後」）。
+    # 入った後に規則の評価の記録が `pass` と読め、検証待ちは空（決定 1 の「後」）。
     assert [row["pr"] for row in _events(rig, "merge_verified")] == [pull.number]
     assert rig.state()["merge_checks"] == []
     assert rig.state()["merge_requests"] == {}
 
 
-# --- 試験 2・3・21: merge できると読めなければ頼まない（決定 13） ---------------------------------
+# --- テスト 2・3・21: merge できると読めなければ頼まない（決定 13） -------------------------------
 
 
 @pytest.mark.parametrize(
@@ -103,7 +104,7 @@ def test_the_runner_asks_once_with_the_head_it_read_and_never_sets_auto_merge(ri
     [
         ((LINT, RequiredCheck.STALE_FAILURE), (LEDGER, RequiredCheck.READY)),  # #210 の型
         ((LINT, RequiredCheck.READY), (LEDGER, RequiredCheck.MISSING)),  # 起動しなかった
-        ((LINT, RequiredCheck.READY), (LEDGER, RequiredCheck.PENDING)),  # 走っている
+        ((LINT, RequiredCheck.READY), (LEDGER, RequiredCheck.PENDING)),  # 実行中
     ],
 )
 def test_no_request_while_the_required_checks_cannot_be_read_as_mergeable(
@@ -130,7 +131,7 @@ def _check_run(name: str, started: str, conclusion: str) -> dict[str, str]:
     }
 
 
-#: PR #244 の形（2026-12-01。走らせ直しの後。前の試みの取り消しは一覧に出ない。D33 §3.10 の 2）。
+#: PR #244 の形（2026-12-01。実行し直しの後。前の試みの取り消しは一覧に出ない。D33 §3.10 の 2）。
 AFTER_RERUN = [
     _check_run(LINT, "2026-12-01T08:20:04Z", "SUCCESS"),
     _check_run(LINT, "2026-12-01T08:19:58Z", "SUCCESS"),
@@ -153,7 +154,7 @@ OLD_FAILURE_LEFT = [
 def test_the_shapes_read_from_past_prs_decide_the_request(
     rig: Rig, rollup: list[dict[str, str]], asked: bool
 ) -> None:
-    """試験 21: 走らせ直しの後の形（#244）なら頼み、古い落ちが残る形（#210）なら頼まない。"""
+    """テスト 21: 実行し直しの後の形（#244）なら頼み、古い落ちが残る形（#210）なら頼まない。"""
     pull = _prereg(rig)
     pull.required = required_checks_from_rollup(rollup)
     rig.step()
@@ -161,7 +162,7 @@ def test_the_shapes_read_from_past_prs_decide_the_request(
     assert (pull.state is PrState.MERGED) is asked
 
 
-# --- 試験 4: 拒否は待ち。道具の失敗にしない（仮置き 5） -------------------------------------------
+# --- テスト 4: 拒否は待ち。ツールの失敗にしない（仮置き 5） ---------------------------------------
 
 
 def test_a_refusal_is_kept_and_the_runner_keeps_waiting(rig: Rig) -> None:
@@ -217,13 +218,13 @@ def test_the_runner_code_never_names_the_admin_or_auto_merge_flags() -> None:
     assert found == []
 
 
-# --- 試験 9・16: 止まったカードの枠の PR には頼む。固定の記録・開き直した PR には頼まない ---
+# --- テスト 9・16: 止まったカードの枠の PR には頼む。固定の記録・開き直した PR には頼まない ---
 
 
 def test_a_card_stopped_by_ci_resumes_when_its_fixed_pr_is_merged_by_the_runner(rig: Rig) -> None:
     pull = _prereg(rig)
     pull.ci_ok = False
-    rig.step()  # 1 回目: 走らせ直す
+    rig.step()  # 1 回目: 実行し直す
     rig.step()  # 2 回目: 止まる
     assert _phase(rig) == "C13" and _reasons(rig) == {"CI_FAILED"}
     assert rig.world.merge_calls == []
@@ -236,8 +237,8 @@ def test_a_card_stopped_by_ci_resumes_when_its_fixed_pr_is_merged_by_the_runner(
 
 
 def test_a_card_stopped_by_ci_resumes_when_a_fix_commit_on_its_pr_passes(rig: Rig) -> None:
-    """受入の確かめ 9（D33 第11節）: 止まった PR の枝に直しのコミットが載り、検査が合格したら、
-    実行器はその head で merge を頼み、merge で `CI_FAILED` が外れる。"""
+    """受入の検証 9（D33 第11節）: 止まった PR のブランチに直しのコミットが載り、検査が合格したら、
+    Voyager Research Engine はその head で merge を頼み、merge で `CI_FAILED` が外れる。"""
     pull = _prereg(rig)
     pull.ci_ok = False
     rig.step()
@@ -268,7 +269,7 @@ def test_a_reopened_pr_is_never_asked_but_a_human_merge_still_resumes(rig: Rig) 
     rig.world.merge(pull.number)  # 人間が決定 8 の手順で merge した
     rig.step()
     assert _reasons(rig) == set()
-    assert _events(rig, "merge_verified") == []  # 手の merge は後の確かめに回さない（仮置き 7）
+    assert _events(rig, "merge_verified") == []  # 手の merge は後の検証に回さない（仮置き 7）
 
 
 def test_a_pr_closed_and_reopened_between_two_steps_is_not_asked(rig: Rig) -> None:
@@ -305,7 +306,7 @@ def _fix_pr(rig: Rig) -> FakePr:
 
 
 def test_the_candidate_fixation_pr_is_never_asked(rig: Rig) -> None:
-    """試験 16・12: 関所 1 の PR は合格が続いても、`ci_failed_prs` に入っても頼まない。"""
+    """テスト 16・12: 関所 1 の PR は合格が続いても、`ci_failed_prs` に入っても頼まない。"""
     fix = _fix_pr(rig)
     for _ in range(4):
         rig.step()
@@ -322,7 +323,7 @@ def test_the_candidate_fixation_pr_is_never_asked(rig: Rig) -> None:
     assert fix.state is PrState.OPEN
 
 
-# --- 試験 10・22: merge の後の確かめ（決定 6・11、仮置き 6・7・15） -------------------------------
+# --- テスト 10・22: merge の後の検証（決定 6・11、仮置き 6・7・15） -------------------------------
 
 
 def test_a_bypassed_merge_stops_everything_and_no_further_merge_is_asked(rig: Rig) -> None:
@@ -353,7 +354,7 @@ def test_a_bypassed_merge_stops_everything_and_no_further_merge_is_asked(rig: Ri
 
 
 def _tracked_cards_pr(rig: Rig) -> int:
-    """発想役のカードの PR を 1 本、実行器が追っている形で置く（検査は合格）。"""
+    """発想役のカードの PR を 1 本、Voyager Research Engine が追っている形で置く（検査は合格）。"""
     rig.world.branches["runner/cards-x"] = rig.world.main
     number = rig.world.open_pr("runner/cards-x", "[runner] cards", "本文")
     state = rig.state()
@@ -396,7 +397,7 @@ def test_an_unverified_merge_holds_the_next_merge_until_it_is_settled(rig: Rig) 
 def test_a_failed_stop_issue_keeps_the_bypass_to_retry(
     rig: Rig, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Codex 1 巡目の指摘 2: 止まりの issue を作れなかったら、確かめ待ちから外さず次の 1 歩で
+    """Codex 1 巡目の指摘 2: 止まりの issue を作れなかったら、検証待ちから外さず次の 1 歩で
     もう一度止まる（止まりを失わない）。"""
     from tests.fixtures.research_runner import FakeGitHub
     from tools.ops.hypothesis_cards.repo import ToolFailure
@@ -423,13 +424,14 @@ def test_a_failed_stop_issue_keeps_the_bypass_to_retry(
 
 
 class _Crash(BaseException):
-    """実行器のプロセスが途中で止まった（`ToolFailure` ではない）。"""
+    """Voyager Research Engine のプロセスが途中で止まった（`ToolFailure` ではない）。"""
 
 
 def test_a_merge_accepted_just_before_a_crash_is_still_checked(
     rig: Rig, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Codex 1 巡目の指摘 3: GitHub が頼みを受けた直後、記録を保存する前に実行器が止まっても、
+    """Codex 1 巡目の指摘 3: GitHub が頼みを受けた直後、
+    記録を保存する前に Voyager Research Engine が止まっても、
     頼む前に保存した「頼んでいる途中」の印から、次の 1 歩でその merge を確かめる。"""
     from tests.fixtures.research_runner import FakeGitHub
 
@@ -453,7 +455,7 @@ def test_a_merge_accepted_just_before_a_crash_is_still_checked(
 
 
 def test_a_human_merge_after_a_refusal_is_not_checked(rig: Rig) -> None:
-    """拒まれた後に人間が手で merge した PR は、後の確かめに回さない（仮置き 7）。"""
+    """拒まれた後に人間が手で merge した PR は、後の検証に回さない（仮置き 7）。"""
     rig.world.rule_result = "bypass"
     pull = _prereg(rig)
     pull.merge_refusal = "Pull request is not mergeable"
@@ -479,7 +481,7 @@ def test_an_unverifiable_merge_raises_one_notice_without_stopping(rig: Rig) -> N
     assert _global_reasons(rig) == set() and _reasons(rig) == set()  # 止まらない
     assert rig.state()["merge_checks"] == []
     assert len(_events(rig, "merge_unverified")) == 1
-    # 実行器は知らせの issue のコメントを読まない（番号を書いても何も起きない）。
+    # Voyager Research Engine は知らせの issue のコメントを読まない（番号を書いても何も起きない）。
     rig.world.answer(notice.number, "1")
     rig.step()
     assert not notice.closed and _global_reasons(rig) == set()
@@ -511,7 +513,7 @@ def test_the_notice_issue_collects_lines_until_a_human_closes_it(rig: Rig) -> No
     assert rig.state()["notice_issue"] == notices[1].number
 
 
-# --- 試験 18（第3.10節の 1）: 送り直しの後に古い実行記録の PR が開き直されて merge された ---------
+# --- テスト 18（第3.10節の 1）: 送り直しの後に古い実行記録の PR が開き直されて merge された -------
 
 
 def test_a_resent_run_record_pr_whose_rows_came_in_another_way_is_not_waited_for(
@@ -582,7 +584,7 @@ def test_a_closed_resent_run_record_pr_whose_rows_came_in_another_way_is_release
     assert rig.world.merge_calls == before
 
 
-# --- 試験 13: 必須の検査の名前の定数がワークフローのジョブの名前と一致する（仮置き 2） ------------
+# --- テスト 13: 必須の検査の名前の定数がワークフローのジョブの名前と一致する（仮置き 2） ----------
 
 
 def test_the_required_check_names_match_the_workflow_job_names() -> None:

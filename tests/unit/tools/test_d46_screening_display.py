@@ -1,4 +1,5 @@
-"""前さばきの結果を見せる所（D46 §9.2、実装 PR 5）: 発想役の束・研究の画面・進行状況の画面・指示文。
+"""事前スクリーニングの結果を見せる所（D46 §9.2、
+実装 PR 5）: 発想役のエージェント入力用ディレクトリ・研究の画面・進行状況の画面・指示文。
 
 すべて人工のファイル（一時のフォルダ）。落とす線はまだ無いので、「落とす」の分類は架空の値で作る。
 """
@@ -57,7 +58,7 @@ BROKEN: Final = [
 
 
 def _screened(root: Path, body: bytes | None = None) -> Path:
-    """`root/runs` の下の、版 1 が走っていない前さばきの結果。"""
+    """`root/runs` の下の、版 1 が実行されていない事前スクリーニングの結果。"""
     version = root / "runs" / "experiments" / EXPERIMENT / "v1"
     place = version / "screening"
     place.mkdir(parents=True)
@@ -78,11 +79,11 @@ def test_other_or_broken_results_are_not_dropped(body: bytes) -> None:
     assert not is_dropped(body, EXPERIMENT)
 
 
-# --- 発想役の束 ------------------------------------------------------------------------
+# --- 発想役のエージェント入力用ディレクトリ -------------------------------------------------------
 
 
 def _bundle(root: Path, *, place: str = "done", role: str = "ideator") -> dict[str, bytes]:
-    """実際の順（計画 → 確かめ → 写す）で作った束の `reports/` の下。"""
+    """実際の順（計画 → 検査 → 写す）で作ったエージェント入力用ディレクトリの `reports/` の下。"""
     view = DictView(
         {
             f"research/hypotheses/{place}/{CARD.card_id}.yaml": RAW,

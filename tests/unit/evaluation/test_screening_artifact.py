@@ -1,4 +1,5 @@
-"""前さばきの成果物のファイル（D46 実装 PR 2。`evaluation.adapters.screening_artifact` のテスト）。
+"""事前スクリーニングの成果物のファイル（D46 実装 PR 2。`evaluation.adapters.screening_artifact`
+のテスト）。
 
 人工の相場と人工の合図だけを使う。値はすべて架空で、成績の値は確かめない（形・件数・書き方だけ）。
 

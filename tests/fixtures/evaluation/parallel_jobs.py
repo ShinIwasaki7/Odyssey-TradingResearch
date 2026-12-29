@@ -3,7 +3,7 @@
 `spawn` で起こした子は親の `sys.path` を受け継ぐので、このモジュールを読み込める。仕事の入力
 （`payload`）は `parallel_search.dumps` で直列化した対応表（`Mapping[str, object]`）。
 
-- `wait_for_stop`: 自分の PID を書き、止める指示（境目の確かめの例外）が来るまで境目を回る。
+- `wait_for_stop`: 自分の PID を書き、止める指示（境目の検査の例外）が来るまで境目を回る。
 - `raise_now`: すぐに例外を送出する（親から見て E4）。
 - `raise_later`: 少し待ってから例外を送出する。
 - `exit_hard`: 結果も例外も返さずにプロセスを終える（親から見て E5）。
@@ -35,7 +35,7 @@ def _options(payload: bytes) -> Mapping[str, Any]:
 
 
 def _write_pid(options: Mapping[str, Any]) -> None:
-    """PID を別名に書いてから置き換える（ファイルがあれば読む試験に空の中身を見せない）。"""
+    """PID を別名に書いてから置き換える（ファイルがあれば読むテストに空の中身を見せない）。"""
     path = options.get("pid_file")
     if isinstance(path, str):
         target = Path(path)

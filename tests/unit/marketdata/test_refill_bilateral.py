@@ -600,7 +600,7 @@ def test_the_report_lists_chunks_by_method_with_both_sides() -> None:
 
 
 def test_the_report_shows_records_before_v1_22_as_a_separate_class() -> None:
-    # v1.22 より前の補充分（照合の記録を持たない）の形だけを渡す（検算は manifest 側の試験）。
+    # v1.22 より前の補充分（照合の記録を持たない）の形だけを渡す（検算は manifest 側のテスト）。
     legacy = SimpleNamespace(
         manifest=SimpleNamespace(
             refill_id="a" * 64,

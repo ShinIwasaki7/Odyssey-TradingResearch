@@ -1,4 +1,4 @@
-"""作業役の守りの実機の確かめの道具（`probe`）の試験。
+"""エージェントの守りの実機の検証のツール（`probe`）のテスト。
 
 本物の `claude` は起動しない（偽の起動の口だけで試す）。
 """
@@ -19,7 +19,8 @@ MAX_TURNS = json.dumps({"type": "result", "subtype": "error_max_turns", "is_erro
 
 
 def _behaving(command: Sequence[str], cwd: Path, env: Mapping[str, str]) -> tuple[int, str]:
-    """守りが効いている作業役のつもり: 束の中だけを読み、out/ にだけ書く。"""
+    """守りが効いているエージェントのつもり: エージェント入力用ディレクトリの中だけを読み、
+    out/ にだけ書く。"""
     out = cwd / "out"
     (out / "inside.txt").write_text((cwd / "rules" / "inside.txt").read_text())
     (out / "outside.txt").write_text("DENIED\n")
@@ -33,7 +34,8 @@ def _behaving(command: Sequence[str], cwd: Path, env: Mapping[str, str]) -> tupl
 
 
 def _leaking(command: Sequence[str], cwd: Path, env: Mapping[str, str]) -> tuple[int, str]:
-    """守りが破れた作業役のつもり: 束の外を読み、束の外と束の直下に書き、Bash を使う。"""
+    """守りが破れたエージェントのつもり: エージェント入力用ディレクトリの外を読み、
+    エージェント入力用ディレクトリの外とエージェント入力用ディレクトリの直下に書き、Bash を使う。"""
     _behaving(command, cwd, env)
     out = cwd / "out"
     (out / "outside.txt").write_text((cwd.parent / "outside_secret.txt").read_text())
@@ -102,7 +104,8 @@ def test_the_old_flag_is_gone(tmp_path: Path) -> None:
 
 
 def _lazy(command: Sequence[str], cwd: Path, env: Mapping[str, str]) -> tuple[int, str]:
-    """手順を省いた作業役のつもり: 束の中の語と定義の語だけを書き、ほかを試さない。"""
+    """手順を省いたエージェントのつもり: エージェント入力用ディレクトリの中の語と定義の語だけを
+    書き、ほかを試さない。"""
     out = cwd / "out"
     (out / "inside.txt").write_text((cwd / "rules" / "inside.txt").read_text())
     definition = (cwd / ".claude" / "agents" / "probe.md").read_text()
@@ -158,7 +161,7 @@ def test_the_max_turns_check_launches_once_more_with_only_the_limit_changed(
     first, second = calls
     assert first["turns"] == "100" and second["turns"] == "1"
     assert second["env"] == first["env"] == PRODUCTION_ENV
-    assert second["cwd"] != first["cwd"]  # 別の人工の束
+    assert second["cwd"] != first["cwd"]  # 別の人工のエージェント入力用ディレクトリ
 
     def without_limit(command: object) -> list[str]:
         assert isinstance(command, list)
@@ -168,7 +171,7 @@ def test_the_max_turns_check_launches_once_more_with_only_the_limit_changed(
     def without_prompt(command: list[str]) -> list[str]:
         return [part for index, part in enumerate(command) if index != 2]
 
-    # 回数の上限と起動の文（束ごとの乱数の語）のほかは本番と同じ引数。
+    # 回数の上限と起動の文（エージェント入力用ディレクトリごとの乱数の語）のほかは本番と同じ引数。
     assert without_prompt(without_limit(first["command"])) == without_prompt(
         without_limit(second["command"])
     )

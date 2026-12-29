@@ -1,7 +1,7 @@
-"""失敗の連続の数え（D32 の決定 7〜9、仮置き 12・13・24。第9節の単体試験 6・6b・6c・7）の試験。
+"""失敗の連続の数え（D32 の決定 7〜9、仮置き 12・13・24。第9節の単体テスト 6・6b・6c・7）のテスト。
 
 人工の世界（`tests.fixtures.research_runner`。偽の git・GitHub）と一時のディレクトリだけを使う。
-本物の `runs/`・実行器の状態・`gh` には触れない。成績の数値は扱わない。
+本物の `runs/`・Voyager Research Engine の状態・`gh` には触れない。成績の数値は扱わない。
 """
 
 from __future__ import annotations
@@ -32,7 +32,7 @@ ODYSSEY = ("uv", "run", "--frozen", "odyssey-fx")
 
 
 def _rig(tmp_path: Path, *, ci: int = 0, failed: Sequence[int] = ()) -> Rig:
-    """カードの無い世界（待ち行列は空で、発想役は起動しない）に、失敗の数えだけを置く。"""
+    """カードの無い世界（仮説カードキューは空で、発想役は起動しない）に、失敗の数えだけを置く。"""
     rig = make_rig(tmp_path)
     StateStore(rig.paths.state_dir).save_global(
         GlobalState(
@@ -50,7 +50,7 @@ def _pr(
     rig: Rig, *, ci_ok: bool = True, state: PrState = PrState.OPEN, mergeable: bool = True
 ) -> int:
     """発想役のカードの定型 PR の形の偽の PR（中身の変更なし）。`mergeable` が偽なら、GitHub が
-    実行器の merge の頼みを拒む（CI は通るが merge されない）。"""
+    Voyager Research Engine の merge の頼みを拒む（CI は通るが merge されない）。"""
     number = next(rig.world.numbers)
     rig.world.prs[number] = FakePr(
         number,
@@ -67,8 +67,9 @@ def _pr(
 
 
 def _track(rig: Rig, number: int, *, rerun: bool = False) -> None:
-    """実行器が `number` を追っている発想役のカードの PR にする（`_flush_cards` の後と同じ形）。
-    `rerun` なら、検査の走らせ直しを 1 回やった後にする（次の落ちが 2 回目の落ちになり、閉じて
+    """Voyager Research Engine が `number` を追っている発想役のカードの PR にする（`_flush_cards`
+    の後と同じ形）。
+    `rerun` なら、検査の実行し直しを 1 回やった後にする（次の落ちが 2 回目の落ちになり、閉じて
     数える。人間の決定 (a)「ほかの PR と同じにする（推奨）」の後の形）。"""
     store = StateStore(rig.paths.state_dir)
     state = store.load_global()
@@ -80,7 +81,8 @@ def _track(rig: Rig, number: int, *, rerun: bool = False) -> None:
 
 
 def _merge_later(rig: Rig, number: int) -> None:
-    """閉じられた PR を人間が開き直して merge した（#212 の型。実行器の追跡の外）。"""
+    """閉じられた PR を人間が開き直して merge した（#212 の型。Voyager Research Engine の追跡の
+    外）。"""
     rig.world.prs[number].state = PrState.OPEN
     rig.world.merge(number)
 
@@ -106,7 +108,7 @@ def _events(rig: Rig) -> list[dict[str, Any]]:
 
 def _fail(rig: Rig) -> int:
     """追っている発想役のカードの PR の CI が落ちる 2 歩を進める（1 回目の落ちは閉じずに検査を
-    走らせ直し、2 回目の落ちで閉じて数える。人間の決定 (a)）。落ちた PR の番号を返す。"""
+    実行し直し、2 回目の落ちで閉じて数える。人間の決定 (a)）。落ちた PR の番号を返す。"""
     number = _pr(rig, ci_ok=False)
     _track(rig, number)
     ci = _ci(rig)
@@ -134,7 +136,8 @@ def test_a_failed_cards_pr_merged_later_resets_the_ci_streak(tmp_path: Path) -> 
     rig.world.merge(other)
     rig.step()
     assert (_ci(rig), _failed(rig)) == (1, [first])
-    # 落ちた PR が実行器の外で merge された: 次の 1 歩で 0 に戻り、並びは空になる。
+    # 落ちた PR が Voyager Research Engine の外で merge された: 次の 1 歩で 0 に戻り、
+    # 並びは空になる。
     _merge_later(rig, first)
     rig.step()
     assert (_ci(rig), _failed(rig)) == (0, [])
@@ -173,7 +176,7 @@ def test_a_failed_number_survives_the_next_cards_pr_and_old_ones_do_not_count(
     assert rig.state()["cards_pr"]["number"] == following  # 追っている PR はそのまま
     # 0 に戻った後に、追っている PR が落ちた: 1 になり、並びはその PR だけ。
     rig.world.prs[following].ci_ok = False
-    rig.step()  # 1 回目の落ち: 走らせ直す
+    rig.step()  # 1 回目の落ち: 実行し直す
     assert (_ci(rig), _failed(rig)) == (0, [])
     rig.step()
     assert (_ci(rig), _failed(rig)) == (1, [following])
@@ -224,7 +227,7 @@ def test_a_listed_merge_and_a_new_failure_in_the_same_step(tmp_path: Path) -> No
 
 
 def test_reset_streaks_does_nothing_while_a_step_holds_the_lock(tmp_path: Path) -> None:
-    """表の 3: 1 歩が走っていればコマンドは何もせずに終わる。外れた後に呼べば戻る。"""
+    """表の 3: 1 歩が実行中ならコマンドは何もせずに終わる。外れた後に呼べば戻る。"""
     rig = _rig(tmp_path, ci=1, failed=[7])
     lock = rig.paths.lock_path
     lock.write_text(json.dumps({"pid": 4242, "created_at": format_time(rig.clock.now())}))
@@ -259,7 +262,7 @@ def test_a_merge_while_stopped_resets_the_count_but_keeps_the_stop(tmp_path: Pat
 
 
 class _Cut(BaseException):
-    """試験: 1 歩が数えを変えた後・保存の前に止まった（停電の代わり。except に掛からない）。"""
+    """テスト: 1 歩が数えを変えた後・保存の前に止まった（停電の代わり。except に掛からない）。"""
 
 
 def _cut_when_the_count_changes(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -415,7 +418,8 @@ def test_reset_streaks_without_a_state_writes_nothing(tmp_path: Path) -> None:
 
 
 def test_the_step_never_calls_reset_streaks_and_it_is_not_an_allowed_command() -> None:
-    """実行器の 1 歩の中の段からは呼ばれず、切り離して起動するコマンドの許可の一覧にも無い。"""
+    """Voyager Research Engine の 1 歩の中の段からは呼ばれず、切り離して起動するコマンドの許可の
+    一覧にも無い。"""
     source = Path(runner.__file__).read_text(encoding="utf-8")
     assert "reset_streaks" not in source and "reset-streaks" not in source
     command = ["uv", "run", "python", "-m", "tools.ops.research_runner", "reset-streaks"]

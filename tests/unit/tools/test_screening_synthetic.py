@@ -1,12 +1,12 @@
-"""前さばきの良し悪しを人工のデータで測る道具（D46 §7.2、実装 PR 3）のテスト。
+"""事前スクリーニングの良し悪しを人工のデータで測るツール（D46 §7.2、実装 PR 3）のテスト。
 
 すべて人工の値（人工の値動きと人工の合図）。本物の成績・相場の値・台帳は読まない。日付は時間帯を
-決めるためのラベルで、2024 年以降の日付は「作らない」守りの試験にだけ使う（値は作らない）。
+決めるためのラベルで、2024 年以降の日付は「作らない」守りのテストにだけ使う（値は作らない）。
 
-- 道具の決定論（同じ種で同じ表。種を変えると変わる）。
+- ツールの決定論（同じ種で同じ表。種を変えると変わる）。
 - 2024 年以降の日付を作らないこと、候補の線に既定値が無いこと、出力先の守り。
 - 人工の値動き（週末に足が無い・時間帯の向きの偏り・続く流れ）と、候補の時刻（決定 D46-P6）。
-- 起点の価格が前さばきの核の `start_price` と同じ作り方であること（決定 D46-P3・D46-I2）。
+- 起点の価格が事前スクリーニングの核の `start_price` と同じ作り方であること（決定 D46-P3・D46-I2）。
 - 入場に優位性のある合図の足し方、トレーリングストップの参考の列。
 - 要約の数え方（カードの分類から 2 つの誤りの割合を数える）。
 """
@@ -67,7 +67,7 @@ LINES: Final = (Decimal("0.25"), Decimal("0.5"))
 FIXED_NOW: Final = datetime(2026, 12, 17, 0, 0, tzinfo=UTC)
 
 
-#: 試験で走らせる組（4 種類を 1 つずつ。値動きの並みは 3 種類）。
+#: テストで実行する組（4 種類を 1 つずつ。値動きの並みは 3 種類）。
 GROUPS: Final = (
     SignalGroup(GroupKind.RANDOM),
     SignalGroup(GroupKind.ENTRY_EDGE, Decimal("0.5")),
@@ -271,7 +271,7 @@ def test_the_atr_uses_only_published_hourly_bars(base_market: SyntheticMarket) -
 def test_the_atr_is_the_simple_mean_of_the_last_14_true_ranges(
     base_market: SyntheticMarket,
 ) -> None:
-    # 本物の前さばきと同じ平均の取り方（直近 14 本の真の値幅の単純平均。決定 D46-J3）。
+    # 本物の事前スクリーニングと同じ平均の取り方（直近 14 本の真の値幅の単純平均。決定 D46-J3）。
     bars = base_market.hourly_bars()
     for position in (14, 30, len(bars) - 1):
         window = bars[position - 13 : position + 1]
