@@ -549,6 +549,50 @@ def test_a_split_keeps_the_hold_of_the_short_variant() -> None:
     assert combine_verdicts(standard_, undetermined).hold is None
 
 
+#: 候補の組を走らせないと区分が変わる 4 通り（D68 §2.2 の表）。
+_CHANGED_WITHOUT_CANDIDATE = {
+    (BELOW, MEETS): BELOW,
+    (BELOW, NONE): BELOW,
+    (SHORT, BELOW): SHORT,
+    (SHORT, NONE): SHORT,
+}
+
+
+@pytest.mark.parametrize("left", [MEETS, BELOW, SHORT, NONE])
+@pytest.mark.parametrize("right", [MEETS, BELOW, SHORT, NONE])
+def test_not_running_the_candidate_never_changes_what_meets_the_standard(
+    left: SearchVerdict, right: SearchVerdict
+) -> None:
+    """D68 §2.2・§5.2: 標準の組が「満たす」の版だけ候補の組を走らせても、16 通りの「満たす」は同じ。
+    区分が変わるのは表の 4 通りだけで、候補の組の無い版は割れず、組の保留の印は値なし。"""
+    standard_ = _variant(left, hold=True if left is SHORT else None)
+    candidate = replace(
+        _variant(right, hold=True if right is SHORT else None), variant=Variant.CANDIDATE
+    )
+    before = combine_verdicts(standard_, candidate)
+    after = combine_verdicts(standard_, candidate if left is MEETS else None)
+    assert (after.verdict is MEETS) is (before.verdict is MEETS)
+    assert after.verdict is _CHANGED_WITHOUT_CANDIDATE.get((left, right), before.verdict)
+    if left is MEETS:
+        assert after == before
+    else:
+        assert (after.split, after.hold) == (False, None)
+
+
+def test_a_standard_variant_that_meets_needs_the_candidate() -> None:
+    """D68 §3.3: 標準の組が「満たす」（仕組みの確認用の「条件をすべて満たした」を含む）なら、候補の
+    組の無い結果は作れない。"""
+    met = _variant(MEETS)
+    checked = replace(
+        met,
+        verdict=SearchVerdict.MET_IN_MECHANISM_CHECK,
+        purpose=StandardPurpose.MECHANISM_CHECK,
+    )
+    for standard_ in (met, checked):
+        with pytest.raises(KernelValueError, match="候補の組の結果も要る"):
+            combine_verdicts(standard_, None)
+
+
 # --- 台帳の行の形式版 2 と系譜（D09 §10.10・§10.12 の改訂、実装 PR の仮置き 55・56）------------
 
 

@@ -65,6 +65,7 @@ __all__ = [
     "freeze_partition_bars",
     "in_start_order",
     "readable_surface",
+    "require_allowed_partitions",
     "require_matching_partition_content",
     "require_not_frozen_legacy",
     "require_readable_snapshot",
@@ -517,20 +518,41 @@ def require_readable_snapshot(
 
     if final_sources is not None and not isinstance(final_sources, FinalSources):
         raise MarketDataValueError(f"{label}.final_sources must be FinalSources or None")
+    require_allowed_partitions(snapshot, allowed_partitions, final_sources)
+    if not verified:
+        for partition_id in sorted(allowed_partitions, key=str):
+            manifest = _source_manifest(snapshot, partition_id, final_sources)
+            require_matching_partition_content(manifest, partition_id, frozen.get(partition_id, ()))
+    return frozen
+
+
+def require_allowed_partitions(
+    snapshot: ReadableSnapshot,
+    allowed_partitions: frozenset[PartitionId],
+    final_sources: FinalSources | None = None,
+) -> None:
+    """許可集合に、読んではいけない区分と、manifest に無い partition が無いことを確かめる。
+
+    足の中身は見ない。足を作らずに読む所（換算の 1 分足。D67 第3.3節）も、読む前にこれを通す。
+    """
     grant = None if final_sources is None else final_sources.grant
     _reject_quarantined(allowed_partitions)
     _reject_legacy_holdout(allowed_partitions)
     _reject_sealed_since_2024(allowed_partitions, grant)
     for partition_id in sorted(allowed_partitions, key=str):
-        source = None if final_sources is None else final_sources.manifest_of(partition_id)
-        manifest = snapshot.manifest if source is None else source
+        manifest = _source_manifest(snapshot, partition_id, final_sources)
         if manifest.partition_record(partition_id) is None:
             raise MarketDataValueError(
                 f"partition {partition_id} is not recorded in the snapshot manifest"
             )
-        if not verified:
-            require_matching_partition_content(manifest, partition_id, frozen.get(partition_id, ()))
-    return frozen
+
+
+def _source_manifest(
+    snapshot: ReadableSnapshot, partition_id: PartitionId, final_sources: FinalSources | None
+) -> SnapshotManifest:
+    """partition を照合する相手の manifest。最終評価の許可の並びにある物は、並びが指す方。"""
+    source = None if final_sources is None else final_sources.manifest_of(partition_id)
+    return snapshot.manifest if source is None else source
 
 
 def _start_value(bar: Bar) -> datetime:

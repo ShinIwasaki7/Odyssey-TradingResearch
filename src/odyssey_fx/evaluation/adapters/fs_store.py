@@ -220,7 +220,7 @@ from odyssey_fx.evaluation.domain.research_policy import (
     PolicyCheckStage,
 )
 from odyssey_fx.evaluation.domain.search import (
-    TRIAL_LEDGER_SCHEMA_VERSION,
+    LEDGER_ENTRY_TYPES,
     AggregateCondition,
     CandidateStatus,
     ChangeKind,
@@ -354,7 +354,7 @@ from odyssey_fx.evaluation.domain.trade_widths import (
     WidthRow,
     WidthStatus,
 )
-from odyssey_fx.evaluation.domain.variant import VARIANTS, Paired, Variant
+from odyssey_fx.evaluation.domain.variant import VARIANTS, Paired, RunVariants, Variant
 from odyssey_fx.marketdata.domain.access import AccessClass
 from odyssey_fx.marketdata.domain.bar import BarKey
 from odyssey_fx.marketdata.domain.final_grant import GrantedRead
@@ -2294,6 +2294,19 @@ def _paired_of[ValueT](
     )
 
 
+def _run_variants_of[ValueT](
+    payload: object, decoder: Callable[[Any], ValueT], label: str
+) -> RunVariants[ValueT]:
+    """走らせた組の写像 `{standard, candidate}` を読む（キーはちょうど 2 組。走らせていない候補の
+    組は `null`。D68 §3.3）。"""
+    item = _keys(payload, tuple(variant.value for variant in VARIANTS), label)
+    candidate = item[Variant.CANDIDATE.value]
+    return RunVariants(
+        standard=decoder(item[Variant.STANDARD.value]),
+        candidate=None if candidate is None else decoder(candidate),
+    )
+
+
 def experiment_manifest_payload(manifest: ExperimentManifest) -> dict[str, Any]:
     """記録票を JSON へ落とす（D07 §19.2 の表の項目すべて。ADR-0027）。
 
@@ -4075,7 +4088,7 @@ def _search_outcome_of(payload: object) -> SearchOutcome:
     if not isinstance(split, bool):
         raise KernelValueError("search.combined.split must be a bool")
     return SearchOutcome(
-        variants=_paired_of(item["variants"], _variant_outcome_of, "search.variants"),
+        variants=_run_variants_of(item["variants"], _variant_outcome_of, "search.variants"),
         combined=CombinedVerdict(
             verdict=SearchVerdict(combined["verdict"]),
             split=split,
@@ -4437,27 +4450,31 @@ def _ledger_results_of(payload: object) -> LedgerResults | None:
     return LedgerResults(
         split=split,
         hold=_optional_bool(item["hold"], "results.hold"),
-        variants=_paired_of(item["variants"], _variant_ledger_result_of, "results.variants"),
+        variants=_run_variants_of(item["variants"], _variant_ledger_result_of, "results.variants"),
     )
 
 
 def ledger_entry_of(payload: object) -> TrialLedgerEntry:
     """台帳の行の `entry`（正規化形の JSON の値）を型に直す（D09 §10.12.2 の L4）。
 
-    形式版 2 の行は版 2 の形（`TrialLedgerEntry`）のまま、形式版 3 の行は `TrialLedgerEntryV3` に
-    直す（D46 の決定 D46-R7。版 2 の行に欄を補わない）。未知のキー・欠けたキー・型の不一致・
-    語彙外の値・`schema_version` が 2 でも 3 でもないもの（形式版 1 の行は読込で止める。実装 PR の
-    仮置き 55）は `KernelValueError`（`ValueError` 系）。行の種類ごとの形と判定と用途の組は見ない
-    （L5・L10）。
+    行は、書いたときの形式版の型のまま読む（`LEDGER_ENTRY_TYPES`。D46 の決定 D46-R7。古い版の行に
+    欄を補わない）。未知のキー・欠けたキー・型の不一致・語彙外の値・読めない `schema_version`
+    （形式版 1 の行は読込で止める。実装 PR の仮置き 55）は `KernelValueError`（`ValueError` 系）。
+    行の種類ごとの形と判定と用途の組は見ない（L5・L10）。
     """
-    version = payload.get("schema_version") if isinstance(payload, dict) else None
-    shape = TrialLedgerEntryV3 if version == TRIAL_LEDGER_SCHEMA_VERSION else TrialLedgerEntry
+    version = _int_of(
+        payload.get("schema_version") if isinstance(payload, dict) else None,
+        "entry.schema_version",
+    )
+    shape = LEDGER_ENTRY_TYPES.get(version)
+    if shape is None:
+        raise KernelValueError(f"the ledger entry has the unknown schema_version {version}")
     item = _keys(payload, tuple(shape.__dataclass_fields__), "ledger entry")
     status = item["status"]
     verdict = item["verdict"]
     frequency_class = item["frequency_class"]
     common: dict[str, Any] = {
-        "schema_version": _int_of(version, "entry.schema_version"),
+        "schema_version": version,
         "event": TrialLedgerEvent(item["event"]),
         "experiment_id": ExperimentId(_hex_id(item["experiment_id"], "entry.experiment_id")),
         "execution": _int_of(item["execution"], "entry.execution"),
@@ -4482,11 +4499,11 @@ def ledger_entry_of(payload: object) -> TrialLedgerEntry:
         else _str_of(frequency_class, "entry.frequency_class"),
         "results": _ledger_results_of(item["results"]),
     }
-    if shape is TrialLedgerEntry:
-        return TrialLedgerEntry(**common)
+    if not issubclass(shape, TrialLedgerEntryV3):
+        return shape(**common)
     screened = item["screening_result"]
     artifact = item["screening_artifact_digest"]
-    return TrialLedgerEntryV3(
+    return shape(
         **common,
         kind=LedgerRowKind(item["kind"]),
         screening_result=None if screened is None else ScreeningLedgerResult(screened),

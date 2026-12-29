@@ -161,7 +161,7 @@ def test_rp5_14_the_regime_rows_add_up_to_the_path_net(setup: _Setup) -> None:
         report = read_regime_report(directory, variant)
         assert report is not None
         assert report.status is RegimeReportStatus.AVAILABLE, report.reason
-        path = outcome.search.variants.of(variant).path
+        path = dict(outcome.search.variants.items())[variant].path
         assert path is not None and path.final_balance is not None
         initial = path.segments[0].initial_balance
         assert report.path_net == path.final_balance - initial

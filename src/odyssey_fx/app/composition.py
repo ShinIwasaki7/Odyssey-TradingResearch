@@ -84,6 +84,7 @@ from odyssey_fx.backtest.domain.policies import (
 )
 from odyssey_fx.backtest.engine.loop import EngineContext, TraceOutputSink
 from odyssey_fx.backtest.execution.spread import RunSpread
+from odyssey_fx.backtest.portfolio.conversion import IndexedMinutes
 from odyssey_fx.backtest.trace.manifest import config_digest_of
 from odyssey_fx.backtest.trace.result import BacktestResult
 from odyssey_fx.common.canonical import digest
@@ -198,6 +199,7 @@ from odyssey_fx.evaluation.domain.search import (
     TrialPhase,
     TrialPlan,
     TrialUnitKey,
+    VariantOutcome,
     compile_rejections_of,
     enumerate_assignments,
     ledger_kind,
@@ -225,6 +227,7 @@ from odyssey_fx.marketdata.application.acceptance import (
 )
 from odyssey_fx.marketdata.application.aggregation import AGGREGATION_RULE_VERSION, aggregate
 from odyssey_fx.marketdata.application.asof import AsOfView, ExecutionSeriesView
+from odyssey_fx.marketdata.application.minute_closes import MinuteClose, MinuteCloses
 from odyssey_fx.marketdata.application.mt5_observation import Mt5Observation
 from odyssey_fx.marketdata.application.ports import RawBarSource, SnapshotStore
 from odyssey_fx.marketdata.application.publication import (
@@ -249,6 +252,7 @@ from odyssey_fx.marketdata.application.snapshot_access import (
     ReadableSnapshot,
     VerifiedPartitionBars,
     readable_surface,
+    require_allowed_partitions,
 )
 from odyssey_fx.marketdata.domain.access import (
     INITIAL_ACCESS_BOUNDARIES,
@@ -315,6 +319,7 @@ from odyssey_fx.strategy.runtime.evaluator import StrategyEvaluator
 
 __all__ = [
     "AcceptanceService",
+    "ConversionInputs",
     "EvaluationOutcome",
     "ExecutionLocked",
     "ExperimentRunOutcome",
@@ -886,6 +891,48 @@ class SnapshotInputs:
         return verified
 
 
+@dataclass(frozen=True, slots=True)
+class ConversionInputs:
+    """承認済みの換算の snapshot から読む、run の入力一式（D06 §19.2・§19.4）。
+
+    読むのは、脚に使う 1 分足の開始の時刻と終値だけで、足は作らない（D67 第3.3節）。ほかの系列の
+    ファイルは、準備の照合（`require_recorded_files`）だけが見る。
+    """
+
+    snapshot: ReadableSnapshot
+    allowed_partitions: frozenset[PartitionId]
+    store: ParquetSnapshotStore
+    _closes: dict[SeriesId, MinuteCloses] = field(
+        default_factory=dict, init=False, repr=False, compare=False
+    )
+
+    def minute_closes(self, series: SeriesId) -> IndexedMinutes[MinuteClose]:
+        """系列の、許可された 1 分足（開始時刻の昇順。無ければ空）。
+
+        最初に使うときに 1 度だけ、照合しながら読んで覚える。失敗は覚えないので、次に呼べば同じ失敗
+        になる（`SnapshotInputs.verified_bars` と同じ）。
+        """
+        found = self._closes.get(series)
+        if found is None:
+            require_allowed_partitions(self.snapshot, self.allowed_partitions)
+            records = _readable_records(self, series)
+            found = self.store.read_minute_closes(str(self.snapshot.snapshot_id), records)
+            self._closes[series] = found
+        return found
+
+
+def _readable_records(
+    inputs: SnapshotInputs | ConversionInputs, series: SeriesId
+) -> tuple[PartitionRecord, ...]:
+    """系列の、許可された partition の記録（区間の始まりの昇順）。"""
+    found = (
+        record
+        for record in inputs.snapshot.manifest.partitions
+        if record.partition_id.series == series and record.partition_id in inputs.allowed_partitions
+    )
+    return tuple(sorted(found, key=lambda record: record.interval.start.value))
+
+
 def _require_matching_calendar(
     manifest: SnapshotManifest, calendar: TradingCalendar, snapshot_id: str
 ) -> None:
@@ -919,8 +966,8 @@ def require_recorded_files(snapshots_root: Path, snapshot: ReadableSnapshot) -> 
     ファイルは `PartitionFileDamaged`、無いファイルは `FileNotFoundError`。並列の子（親が済ませて
     いる）と最終検証では行わない。
 
-    使う前の照合（`SnapshotInputs.verified_bars`）は、これとは別に行う。準備の後に替わったファイルと、
-    足に直す所の誤りは、そちらで見つかる。
+    使う前の照合（`SnapshotInputs.verified_bars`・`ConversionInputs.minute_closes`）は、これとは別に
+    行う。準備の後に替わったファイルと、足に直す所の誤りは、そちらで見つかる。
     """
     store = snapshot_store(snapshots_root)
     snapshot_id = str(snapshot.snapshot_id)
@@ -1076,7 +1123,7 @@ class _RunPlan:
     #: 最終検証の run だけが渡す物（研究の run は `None`）。最終検証の run の目印でもある。
     final: FinalInputs | None = None
     #: 換算の snapshot の入力一式（決済通貨が口座通貨と違う run だけ。D06 v1.20 案 §19.2）。
-    conversion_inputs: SnapshotInputs | None = None
+    conversion_inputs: ConversionInputs | None = None
     #: スワップを計上する研究の run が読む値の版（実験設定の `swap_table` が指す版を置き場から
     #: 読んだもの。読めなければ `SwapTableUnavailable` で、エンジンが run の失敗にする。計上しない
     #: run は `None`。D34 §5.2、仮置き 8【決定】）。最終検証の run は `final.swap_table` を使う。
@@ -1383,7 +1430,7 @@ def open_conversion_inputs(
     execution: SnapshotInputs,
     calendar: TradingCalendar,
     timeframe_defs: Mapping[str, TimeframeDefinition],
-) -> SnapshotInputs:
+) -> ConversionInputs:
     """換算の snapshot を照合してから開く（D06 v1.20 案 §19.2。仮置き C1-4）。
 
     run の保存先を作る前、足を読む前に、2 つの snapshot の manifest（価格を含まない）を照合する。
@@ -1401,7 +1448,10 @@ def open_conversion_inputs(
         execution_id=str(execution.snapshot.manifest.snapshot_id()),
         conversion_id=conversion_id,
     )
-    return _snapshot_inputs(store, readable, calendar, timeframe_defs)
+    opened = _snapshot_inputs(store, readable, calendar, timeframe_defs)
+    return ConversionInputs(
+        snapshot=opened.snapshot, allowed_partitions=opened.allowed_partitions, store=store
+    )
 
 
 def _conversion_supply(plan: _RunPlan, surfaces: BarSurfaces) -> ConversionSupply | None:
@@ -1419,14 +1469,11 @@ def _conversion_supply(plan: _RunPlan, surfaces: BarSurfaces) -> ConversionSuppl
     return conversion_supply(
         execution=ConversionSource(
             snapshot=inputs.snapshot,
-            allowed_partitions=inputs.allowed_partitions,
-            partition_bars=surfaces.verified,
+            minutes_of=readable_surface(surfaces.verified, inputs.allowed_partitions).bars_or_empty,
             observation=None if surfaces.mt5 is None else surfaces.mt5.minutes.observation,
         ),
         conversion=ConversionSource(
-            snapshot=conversion.snapshot,
-            allowed_partitions=conversion.allowed_partitions,
-            partition_bars=conversion.verified_bars("ConversionQuotes"),
+            snapshot=conversion.snapshot, minutes_of=conversion.minute_closes
         ),
         fallback_timeframe=minute,
     )
@@ -1822,7 +1869,9 @@ def build_experiment_manifest(
     return replace(draft, experiment_id=experiment_id_of(draft, loaded.values))
 
 
-def _allowed_of(inputs: SnapshotInputs, ref: SnapshotRef) -> dict[str, AccessClass]:
+def _allowed_of(
+    inputs: SnapshotInputs | ConversionInputs, ref: SnapshotRef
+) -> dict[str, AccessClass]:
     """snapshot の許可 partition の文字列からアクセス分類への対応（記録票の項目）。"""
     catalog = _SnapshotManifestCatalog(inputs.snapshot.manifest)
     access = catalog.access_classes(ref, inputs.allowed_partitions)
@@ -2001,7 +2050,7 @@ def build_search_manifest(
     measures: Sequence[ComplexityMeasures],
     unmeasured_causes: Sequence[str],
     environment: tuple[CodeDigest, LockDigest, EnvDigest, str, bool],
-    conversion_inputs: Paired[SnapshotInputs] | None = None,
+    conversion_inputs: Paired[ConversionInputs] | None = None,
 ) -> ExperimentManifest:
     """探索の実験の記録票を組み立てる（D09 §10.2）。事前検査 P1・P2・P6・P7 もここで行う。
 
@@ -2187,7 +2236,7 @@ class _SearchParts:
     #: リポジトリの基点（単位の run が承認済みの時刻の規則の表の一覧を読む。D06 §18.9 の 3）。
     repo_root: Path
     #: 組ごとの換算の snapshot の入力一式（決済通貨が口座通貨と違う実験だけ。D06 §19.2）。
-    conversion_inputs: _PerVariant[SnapshotInputs] | None = None
+    conversion_inputs: _PerVariant[ConversionInputs] | None = None
 
 
 def prepare_search(
@@ -2236,7 +2285,7 @@ def _open_variant_inputs(
 
 def _open_variant_conversion(
     loaded: ExperimentV2, snapshots_root: Path, variant: Variant, execution: SnapshotInputs
-) -> SnapshotInputs:
+) -> ConversionInputs:
     """組の換算の snapshot を開く（決済通貨が口座通貨と違う実験だけ。D06 §19.2）。"""
     search = loaded.search
     if search is None or search.conversion_snapshots is None:  # pragma: no cover
@@ -2470,14 +2519,14 @@ def _basis_of_trials(
 class _VariantBars:
     """1 つの組の足と、足から作った物（どれも、最初に要るときに作って覚える）。
 
-    `inputs` と `conversion_inputs` は、照合済みの足の写しを自分の中に覚える
-    （`SnapshotInputs.verified_bars`）。足から作る物を新しく覚えるときは、ここに欄を足す
-    （そうすれば、組を移るときに一緒に手放される。`_CurrentVariant`）。
+    `inputs` は照合済みの足の写しを、`conversion_inputs` は換算の 1 分足の値を、自分の中に覚える
+    （`SnapshotInputs.verified_bars`・`ConversionInputs.minute_closes`）。足から作る物を新しく覚える
+    ときは、ここに欄を足す（そうすれば、組を移るときに一緒に手放される。`_CurrentVariant`）。
     """
 
     inputs: SnapshotInputs
     #: 換算の snapshot の入力一式（円建ての実験は `None`）。
-    conversion_inputs: SnapshotInputs | None
+    conversion_inputs: ConversionInputs | None
     delay_scenario: DelayScenario | None
     _publication_log: PublicationLog | None = None
     _surfaces: BarSurfaces | None = None
@@ -2519,7 +2568,7 @@ class _CurrentVariant:
     loaded: ExperimentV2
     #: 組ごとの、開いた snapshot（目録と公開予定。足は持たせない）。
     opened: _PerVariant[SnapshotInputs]
-    opened_conversion: _PerVariant[SnapshotInputs] | None
+    opened_conversion: _PerVariant[ConversionInputs] | None
     _held: tuple[Variant, _VariantBars] | None = field(default=None, init=False, repr=False)
 
     def of(self, variant: Variant) -> _VariantBars:
@@ -2774,17 +2823,7 @@ class _MinuteSeries:
 def _minute_series(held: _VariantBars, series: SeriesId) -> _MinuteSeries | MinuteBarsUnavailable:
     """組の 1 分足の系列の読み口の材料を組み立てる（読める partition が無ければ「読めない」）。"""
     inputs = held.inputs
-    partitions = tuple(
-        sorted(
-            (
-                record
-                for record in inputs.snapshot.manifest.partitions
-                if record.partition_id.series == series
-                and record.partition_id in inputs.allowed_partitions
-            ),
-            key=lambda record: record.interval.start.value,
-        )
-    )
+    partitions = _readable_records(inputs, series)
     if not partitions:
         return MinuteBarsUnavailable(
             f"the snapshot has no readable partition of {series} (D44 §6.2)"
@@ -3719,6 +3758,11 @@ def reproduce_experiment(
         raise ConfigError(f"記録票か結末記録を読めない: {exc}") from exc
     if manifest.is_search:
         mode = variant_mode
+        concluded = None if outcome is None else outcome.search
+        if concluded is not None and concluded.variants.candidate is None:
+            _notify(notify, "この版は候補の組を走らせていないので、標準の組だけを、順番で再現する")
+            # 並列は組ごとに 1 つの子なので、1 組だけなら順番と同じになる。
+            mode = VariantMode.SERIAL
         if mode is VariantMode.PARALLEL:
             shortfall = parallel_memory_shortfall()
             if shortfall is not None:
@@ -3868,14 +3912,16 @@ def _reproduce_search(
 
     手順1（記録票の改変・取り違え）と手順2（環境）は実験全体に 1 回当て、手順3〜5 を独立口座の
     単位・選定・経路の区間ごとに当てる。全体の判定は今の 5 値で、全行が一致すれば `REPRODUCED`
-    （終了コード 0）、それ以外は優先順で最初の不一致（終了コード 6）。
+    （終了コード 0）、それ以外は優先順で最初の不一致（終了コード 6）。候補の組を走らせていない版は、
+    標準の組だけをやり直して照らす（D68 §8 の仮決定 6）。
     """
     if outcome is None:
         raise ConfigError(
             f"{experiment_dir} に結末記録が無い。途中で止まった実験には再現する結果が無い"
             "（D07 §21.2 の手順1）"
         )
-    if outcome.search is None:
+    search = outcome.search
+    if search is None:
         raise ConfigError(
             f"{experiment_dir} の結末記録は探索の結果を持たない（{outcome.status.value}）。"
             "再現する結果が無い（D07 §21.2 の手順1）"
@@ -3930,12 +3976,9 @@ def _reproduce_search(
     rebuilt = replace(prepared, manifest=manifest)
     parts = replace(parts, prepared=rebuilt)
 
-    def recorded_of(variant: Variant) -> RecordedSearch:
+    def recorded_of(variant: Variant, concluded: VariantOutcome) -> RecordedSearch:
         _, runs = read_unit_records(experiment_dir, variant)
         starts, ends = read_path_records(experiment_dir, variant)
-        search = outcome.search
-        assert search is not None  # noqa: S101  上で確かめた
-        concluded = search.variants.of(variant)
         return RecordedSearch(
             runs=runs,
             selections=read_selections(experiment_dir, variant),
@@ -3946,7 +3989,7 @@ def _reproduce_search(
         )
 
     try:
-        recorded = Paired.build(recorded_of)
+        recorded = search.variants.map(recorded_of)
     except KernelValueError as exc:
         raise ConfigError(f"探索の記録を読めない: {exc}") from exc
     if parallel is None:
@@ -3993,12 +4036,13 @@ def _reproduce_search(
         rows = tuple(
             row for variant, value in returned.items() for row in _variant_rows(variant, value)
         )
-    return report(
-        overall_reproduction(rows),
+    detail = (
         "re-ran every recorded unit and path segment in a separate artifacts root and compared"
-        " run_id, result_digest, the selections and the passed balances",
-        rows,
+        " run_id, result_digest, the selections and the passed balances"
     )
+    if recorded.candidate is None:
+        detail += "（候補の組は元の実験で走らせていないので、標準の組だけを照らした）"
+    return report(overall_reproduction(rows), detail, rows)
 
 
 @dataclass(frozen=True, slots=True)

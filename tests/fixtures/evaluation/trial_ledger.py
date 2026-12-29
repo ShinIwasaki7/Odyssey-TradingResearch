@@ -38,6 +38,7 @@ from odyssey_fx.evaluation.domain.experiment import ExperimentStatus
 from odyssey_fx.evaluation.domain.search import (
     TRIAL_LEDGER_SCHEMA_VERSION,
     TRIAL_LEDGER_SCHEMA_VERSION_2,
+    TRIAL_LEDGER_SCHEMA_VERSION_4,
     ComparisonBasis,
     EvidenceAxis,
     LedgerResults,
@@ -47,12 +48,13 @@ from odyssey_fx.evaluation.domain.search import (
     StandardPurpose,
     TrialLedgerEntry,
     TrialLedgerEntryV3,
+    TrialLedgerEntryV4,
     TrialLedgerEvent,
     TrialLedgerLine,
     VariantLedgerResult,
     finished_entry,
 )
-from odyssey_fx.evaluation.domain.variant import Paired, Variant
+from odyssey_fx.evaluation.domain.variant import Paired, RunVariants, Variant
 from odyssey_fx.marketdata.domain.series import PriceBasis, SeriesId
 
 __all__ = [
@@ -64,7 +66,9 @@ __all__ = [
     "screening_started",
     "started",
     "version_2",
+    "version_4",
     "with_nonce",
+    "without_candidate",
     "write_ledger",
 ]
 
@@ -170,6 +174,24 @@ def version_2(entry: TrialLedgerEntry) -> TrialLedgerEntry:
     return TrialLedgerEntry(**{**values, "schema_version": TRIAL_LEDGER_SCHEMA_VERSION_2})
 
 
+def version_4(entry: TrialLedgerEntry) -> TrialLedgerEntryV4:
+    """同じ中身の形式版 4 の行（D68 の決定 D68-2。製品のコードは D68 §5.1 の順 3 まで書かない）。"""
+    values = {name: getattr(entry, name) for name in TrialLedgerEntryV4.__dataclass_fields__}
+    return TrialLedgerEntryV4(**{**values, "schema_version": TRIAL_LEDGER_SCHEMA_VERSION_4})
+
+
+def without_candidate(entry: TrialLedgerEntry) -> TrialLedgerEntryV4:
+    """結末の行から候補の組の結果を取り除いた、形式版 4 の行（判定は標準の組のもの）。"""
+    assert entry.results is not None
+    standard = entry.results.variants.standard
+    variants = RunVariants(standard=standard, candidate=None)
+    return replace(
+        version_4(entry),
+        verdict=standard.verdict,
+        results=LedgerResults(split=False, hold=None, variants=variants),
+    )
+
+
 def finished(
     opening: TrialLedgerEntry,
     *,
@@ -190,7 +212,7 @@ def finished(
     results = LedgerResults(
         split=False,
         hold=item.hold,
-        variants=Paired(standard=item, candidate=item),
+        variants=RunVariants(standard=item, candidate=item),
     )
     return finished_entry(opening, status=status, verdict=verdict, results=results)
 

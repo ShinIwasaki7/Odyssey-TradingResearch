@@ -10227,13 +10227,14 @@ class Runner:
 
     def _aws_baseline_runs(self, version_dir: VersionDir, experiment: str) -> tuple[str, ...]:
         """AWS で走った基準の経路の区間の run の識別子（1 歩ごとの共有の作業用の写しから読む。
-        仮置き A3a-6）。結末が完了でなければ `ToolFailure`（渡さない）。完了していれば、経路の区間の
-        run が 1 本も無くても渡す（空の並び。比べの材料は run を読まずに作れる）。"""
+        仮置き A3a-6）。結末が完了でないか候補の組の結果が無ければ `ToolFailure`（渡さない）。
+        完了していれば、経路の区間の run が 1 本も無くても渡す（空の並び。比べの材料は run を
+        読まずに作れる）。"""
         from odyssey_fx.app.baseline_source import baseline_is_complete, baseline_path_run_ids
 
         working = self._working_dir(version_dir)
         if not baseline_is_complete(working):
-            raise ToolFailure(f"基準の実験 {experiment} の結末が完了でない")
+            raise ToolFailure(f"基準の実験 {experiment} の結末が完了でないか、候補の組の結果が無い")
         return baseline_path_run_ids(working)
 
     def _canonical_baseline(self, remote: ObjectStore, experiment: str) -> BaselineSpec:

@@ -755,7 +755,8 @@ def test_the_share_step_refuses_an_incomplete_baseline(
     run_ids[0] = None
     store = _bucket(tmp_path)
     result = _step(repo, _new_pending(), store)
-    assert result.status == "refused" and "完了でない" in result.detail
+    assert result.status == "refused"
+    assert "完了でないか、候補の組の結果が無い" in result.detail
     assert store.writes == []
 
 
