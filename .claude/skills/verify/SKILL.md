@@ -5,16 +5,16 @@ description: Use this skill in Odyssey-TradingResearch before committing a chang
 
 # verify
 
-変えた物が動くことを、手元で確かめる手順。走らせる物の正本は [PR レビューの方針](../../../docs/pr_review_policy.md) §4 の 2026-12-24 の注記。**全部のテストは走らせない**（push すれば CI が走らせる）。
+変えた物が動くことを、手元で確かめる手順。実行する物の正本は [PR レビューの方針](../../../docs/pr_review_policy.md) §4 の 2026-12-24 の注記。**全部のテストは実行しない**（push すれば CI が実行する）。
 
 **この Skill の名前は変えない**（人間の決定 2026-12-28）。Claude Code は `verify` という名前のプロジェクト Skill があるとき、文書とテストだけの変更を除き、コミットの前に使うよう Claude に伝える（[公式の説明](https://code.claude.com/docs/en/skills)）。別の名前にすると、この働きが無くなる。
 
-## 1. どこまで走らせるか
+## 1. どこまで実行するか
 
-| 場面 | 走らせる物 |
+| 場面 | 実行する物 |
 |---|---|
-| PR を作る前の 1 回 | 静的検査 4 つ・変えた所のテスト・見張りのテスト（第3節の全部）と、第4節の「動かして見る」 |
-| 途中のコミット・レビューの直し | 静的検査 4 つと、変えた所のテスト。`src/`・`tools/` の動きを変えたら見張りのテストも |
+| PR を作る前の 1 回 | 静的検査 4 つ・変えた所のテスト・ガードテスト（第3節の全部）と、第4節の「動かして見る」 |
+| 途中のコミット・レビューの直し | 静的検査 4 つと、変えた所のテスト。`src/`・`tools/` の動きを変えたらガードテストも |
 
 ## 2. 変えた所のテストを選ぶ
 
@@ -29,9 +29,9 @@ description: Use this skill in Odyssey-TradingResearch before committing a chang
 
   `main`・`models` のようなありふれた名前は、`cli.main` のように親の名前も付けて探す。
 - 変えたモジュールと同じ名前のフォルダの単体テスト。
-- 文書・Skill・作業役の定義・設定を変えたら、そのファイルの名前で同じように探す（文面を確かめるテストがある）。
+- 文書・Skill・エージェントの定義（`.claude/agents/`）・設定を変えたら、そのファイルの名前で同じように探す（文面を確かめるテストがある）。
 
-1 つも見つからなければ、間接に届くテストを道具に聞き、その中から、変えた所の振る舞いを見る物を選ぶ:
+1 つも見つからなければ、間接に届くテストをツールに聞き、その中から、変えた所の振る舞いを見る物を選ぶ:
 
 ```
 uv run python -c "import sys; from pathlib import Path; from tools.ci.reach import ReachGraph as G; p = sys.argv[1]; print(*sorted(G(Path.cwd(), [p]).tests_reaching(p)), sep='\n')" <変えたファイル>
@@ -39,9 +39,9 @@ uv run python -c "import sys; from pathlib import Path; from tools.ci.reach impo
 
 ファイルごとの秒は `tools/ci/test_times.tsv` にある。合わせて 1 分を超えるなら、`pytest -q` の代わりに並列の命令を使う: `uv run --frozen --with pytest-xdist==3.9.0 --with execnet==2.1.2 pytest -q -n 4 --dist loadfile`。
 
-## 3. 並べて走らせる
+## 3. 並べて実行する
 
-新しい作業木では、先に `uv sync` を 1 回。`<O>` は scratchpad の下のフォルダ。
+新しい worktree では、先に `uv sync` を 1 回。`<O>` は scratchpad の下のフォルダ。
 
 ```
 O=<O>; mkdir -p "$O"
@@ -56,8 +56,8 @@ run guard2 uv run pytest -q tests/integration/app/test_search_artifact_identity.
 wait
 ```
 
-- 変えた所のテストが 0 件なら、`run changed` の行を消す（ファイルを渡さない `pytest` は、全部のテストを走らせてしまう）。
-- 全部で約 1 分半（2026-12-28 の実測）。mypy だけは、控えの無い 1 回目に数分かかることがある。
+- 変えた所のテストが 0 件なら、`run changed` の行を消す（ファイルを渡さない `pytest` は、全部のテストを実行してしまう）。
+- 全部で約 1 分半（2026-12-28 の実測）。mypy だけは、キャッシュの無い 1 回目に数分かかることがある。
 - 落ちたら `$O/<名前>.txt` を読み、直してから、落ちた物と変えた所のテストだけをやり直す。
 - 変えていない所が落ちたら、直す前に main の CI の結果（`gh run list --branch main --workflow CI --limit 3`）を見る。
 - `tests/golden` が落ちたら、期待値を取り直さない。意図した変化かを先に確かめる（取り直しの条件は `tests/golden/README.md`）。
@@ -69,10 +69,10 @@ wait
 | 変えた物 | 見方 |
 |---|---|
 | 研究の画面（`tools/viewer/`・`tools/cards/`） | 下の命令で、架空のデータの画面を作って画像を見る。見比べる見本は `docs/design/D43_mockup/` |
-| 確認ページ（Skill `decision-page` の道具・ひな形） | `examples/` のデータを `<O>` に組み立てて画像を見る |
-| コマンド・道具（手元で完結する物） | 変えた命令を、`<O>` に置いた架空の材料で 1 回打ち、終了コードと出力を見る。誤った入力も 1 つ試す |
-| 外に出る道具（GitHub への書き込み・merge・ネットからの取得・`claude` の起動） | **打たない**。偽物の返事を使うテストで確かめる |
-| 研究の実行器・AWS・launchd | **動かさない**。`tests/fixtures/research_runner.py` を使うテストだけで確かめる |
+| 確認ページ（Skill `decision-page` のツール・ひな形） | `examples/` のデータを `<O>` に組み立てて画像を見る |
+| コマンド・ツール（手元で完結する物） | 変えた命令を、`<O>` に置いた架空の材料で 1 回打ち、終了コードと出力を見る。誤った入力も 1 つ試す |
+| 外に出るツール（GitHub への書き込み・merge・ネットからの取得・`claude` の起動） | **打たない**。偽物の返事を使うテストで確かめる |
+| Voyager Research Engine・AWS・launchd | **動かさない**。`tests/fixtures/research_runner.py` を使うテストだけで確かめる |
 | 計算（`src/`） | 変えた所のテストで、期待の値を手で計算できる小さな例を見る |
 
 ```
@@ -87,9 +87,9 @@ perl -e 'alarm 40; exec @ARGV' "/Applications/Google Chrome.app/Contents/MacOS/G
 
 ## 5. 触らない物
 
-- 成績（`runs/`・台帳・評価の結果）と 2024 年以降の値を、確かめのために開かない（ADR-0041・ADR-0037）。画面は必ず架空のデータで作る。
+- 成績（`runs/`・台帳・評価の結果）と 2024 年以降の値を、検証のために開かない（ADR-0041・ADR-0037）。画面は必ず架空のデータで作る。
 - 本物の `data/`・`research/`・`runs/` に書く命令を打たない。書き先は `<O>` にする。
 
 ## 6. 報告
 
-走らせた物とテストのファイルの名前、合否、動かして見た物を、作業の報告と PR の本文に書く。走らせていない物は「走らせていない」と書く。
+実行した物とテストのファイルの名前、合否、動かして見た物を、作業の報告と PR の本文に書く。実行していない物は「実行していない」と書く。

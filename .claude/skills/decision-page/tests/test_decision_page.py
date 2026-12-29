@@ -3137,13 +3137,13 @@ def _rec(item: Data) -> str:
 def test_model_routing_lists_the_evaluator() -> None:
     text = MODEL_ROUTING.read_text(encoding="utf-8")
     table = text[: text.index("### 1.1 ")]
-    row = next((line for line in table.splitlines() if "**評価役**" in line), None)
+    row = next((line for line in table.splitlines() if "**評価担当**" in line), None)
     assert row is not None
     assert "Fable" in row
     assert "decision-evaluator" in row
     # 呼ぶ時と、抜けた問いを探すのは 1 回だけ、推す理由の短い文と仮決定の確かめ（D66 第5.1節）。
     for words in ("コードレビューに出す前", "1 つの PR で 1 回だけ", "推す理由の短い文", "仮決定"):
         assert words in row
-    assert "確認ページの評価役（§1 の表。D51 第20.13節）だけ" in text
+    assert "確認ページの評価担当（§1 の表。D51 第20.13節）だけ" in text
     # §1.1〜§1.3 は変えない（新しい小節を足さない。仮置き 39）。
     assert "### 1.4 " not in text
