@@ -52,6 +52,7 @@ from odyssey_fx.evaluation.domain.path import (
     path_metrics,
 )
 from odyssey_fx.evaluation.domain.research_policy import (
+    PolicyCheck,
     check_evaluation_rule,
     check_preregistration,
     check_run_matches,
@@ -264,6 +265,22 @@ def test_a_card_whose_path_stopped_has_no_stage() -> None:
     again = plan_stage(rejected, {}, FOLDS, TRIALS, DROPPED)  # type: ignore[arg-type]
     assert isinstance(again, StageRefusal)
     assert again.reason is StageRefusalReason.CARD_PATH_NOT_FINISHED
+
+
+def test_a_card_that_failed_the_post_run_check_is_refused_with_its_own_reason() -> None:
+    """経路が終わっていても「出せない」。経路も途中で止まっていれば、理由は経路の方。"""
+    failed: dict[str, Any] = {
+        "status": ExperimentStatus.FAILED_POST_RUN_CHECK,
+        "failed_checks": (PolicyCheck.RUN_MATCHES_PREREGISTRATION,),
+    }
+    refused = _plan(replace(_outcome(), **failed))
+    assert isinstance(refused, StageRefusal)
+    assert refused.reason is StageRefusalReason.CARD_POST_RUN_CHECK_FAILED
+    assert "事後検査が不合格" in refused.detail
+    stopped = _outcome(candidate_side=_variant(Variant.CANDIDATE, end=PathEnd.INCOMPLETE))
+    both = _plan(replace(stopped, **failed))
+    assert isinstance(both, StageRefusal)
+    assert both.reason is StageRefusalReason.CARD_PATH_NOT_FINISHED
 
 
 def test_a_card_that_lost_its_capital_still_has_stages() -> None:

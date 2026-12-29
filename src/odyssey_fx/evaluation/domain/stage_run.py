@@ -99,8 +99,10 @@ CARD_RERUN: Final = StageRow(None)
 class StageRefusalReason(Enum):
     """最初の版の記録から分かる、段を実行しない理由。どれも表では「出せない（理由）」。"""
 
-    #: 結末の記録に組の結果が無い、完了でない、または経路が途中で止まった組がある。
+    #: 事前検査で止まって組の結果が無い、または経路が途中で止まった組がある。
     CARD_PATH_NOT_FINISHED = "CARD_PATH_NOT_FINISHED"
+    #: 全部の組の経路は終わったが、事後検査が不合格だった（D45 §20.5 の 24）。
+    CARD_POST_RUN_CHECK_FAILED = "CARD_POST_RUN_CHECK_FAILED"
     #: 結末の記録と選定の記録が違うか、選定の記録が足りない（仮決定 e）。
     SELECTION_RECORDS_DIFFER = "SELECTION_RECORDS_DIFFER"
     #: 実行した全部の組の全部の fold で、選んだ試行が無い（決定 B2-19）。
@@ -231,7 +233,8 @@ def plan_stage(
     `folds`・`trials` は記録票の値、`dropped_axes` は段が外した軸（事前登録の記録の値）。
     実行し直すカードの行は、外す軸が無い計画になる。
     """
-    if outcome.status is not ExperimentStatus.COMPLETED or outcome.search is None:
+    ended = (ExperimentStatus.COMPLETED, ExperimentStatus.FAILED_POST_RUN_CHECK)
+    if outcome.status not in ended or outcome.search is None:
         return StageRefusal(StageRefusalReason.CARD_PATH_NOT_FINISHED, "最初の版が完了していない")
     ran = outcome.search.variants.items()
     for variant, item in ran:
@@ -240,6 +243,12 @@ def plan_stage(
                 StageRefusalReason.CARD_PATH_NOT_FINISHED,
                 f"最初の版の経路が途中で止まった（組 {variant.value}）",
             )
+    if outcome.status is ExperimentStatus.FAILED_POST_RUN_CHECK:
+        return StageRefusal(
+            StageRefusalReason.CARD_POST_RUN_CHECK_FAILED,
+            "最初の版の経路は終わったが、事後検査が不合格だった",
+        )
+    for variant, item in ran:
         found = recorded.get(variant, {})
         if dict(found) != {selection.fold_index: selection for selection in item.selections}:
             return StageRefusal(
