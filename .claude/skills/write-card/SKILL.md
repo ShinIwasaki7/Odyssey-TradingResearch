@@ -12,10 +12,10 @@ description: Use this skill in Odyssey-TradingResearch when the human gives a tr
 |---|---|---|---|---|
 | **カードの書き手** | `card-writer` | Opus | 司令塔か人間（実行器ではない） | 既存の部品だけでカードを `research/hypotheses/queue/` に 1 枚書き、カードの機械の検査（`check`）を当て、補ったこと・足りない部品・問いを返す |
 
-起動の手順（カードは PR になるので、カードの PR のための worktree の根で行う。CLAUDE.md の隔離）:
+起動の手順（カードは PR になるので、カードの PR のための worktree のルートディレクトリで行う。CLAUDE.md の隔離）:
 
 1. 人間の文を、一字も変えずにリポジトリの外のファイル（例: scratchpad の `request.txt`。末尾は改行 1 つ）に保存する。worktree で `uv sync` を 1 回済ませる。
-2. 書き手を別プロセスで起動する（道具を `check` の 1 コマンドと `queue/` への書き込みに絞る。`<REQ>` は 1 のファイル、`<NOW>` はいまの UTC の時刻）:
+2. 書き手を別プロセスで起動する（ツールを `check` の 1 コマンドと `queue/` への書き込みに絞る。`<REQ>` は 1 のファイル、`<NOW>` はいまの UTC の時刻）:
 
    ```
    CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 CLAUDE_CODE_DISABLE_CLAUDE_MDS=1 \

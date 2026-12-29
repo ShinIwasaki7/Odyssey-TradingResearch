@@ -12,11 +12,11 @@ description: Use this skill in Odyssey-TradingResearch when the human hands over
 |---|---|---|---|---|
 | **要約の書き手** | `knowledge-writer` | Opus | 司令塔か人間（実行器ではない） | 渡された資料のファイルだけから要約を 1 本書き、要約集の機械の検査（`check`）を当て、補ったこと・気づいたことを返す |
 
-起動の手順（要約は PR になるので、要約の PR のための worktree の根で行う。CLAUDE.md の隔離）:
+起動の手順（要約は PR になるので、要約の PR のための worktree のルートディレクトリで行う。CLAUDE.md の隔離）:
 
 1. 人間が資料を選び、利用条件（自動の取得の禁止の有無・引用の範囲）を確かめ、手元のファイル（本の節の書き写し・ブラウザで保存したページ）にする。
    2024 年以降の値を含む資料は渡さない（ADR-0037 第7項。渡すかは人間が先に確かめる）。worktree で `uv sync` を 1 回済ませる。
-2. 書き手を別プロセスで起動する（道具を `check` の 1 コマンドと `research/knowledge/` への書き込みに絞る。`<SRC>` は資料のファイル）:
+2. 書き手を別プロセスで起動する（ツールを `check` の 1 コマンドと `research/knowledge/` への書き込みに絞る。`<SRC>` は資料のファイル）:
 
    ```
    CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 CLAUDE_CODE_DISABLE_CLAUDE_MDS=1 \

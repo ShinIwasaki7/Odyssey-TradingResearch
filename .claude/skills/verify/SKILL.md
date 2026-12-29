@@ -29,9 +29,9 @@ description: Use this skill in Odyssey-TradingResearch before committing a chang
 
   `main`・`models` のようなありふれた名前は、`cli.main` のように親の名前も付けて探す。
 - 変えたモジュールと同じ名前のフォルダの単体テスト。
-- 文書・Skill・作業役の定義・設定を変えたら、そのファイルの名前で同じように探す（文面を確かめるテストがある）。
+- 文書・Skill・サブエージェントの定義・設定を変えたら、そのファイルの名前で同じように探す（文面を確かめるテストがある）。
 
-1 つも見つからなければ、間接に届くテストを道具に聞き、その中から、変えた所の振る舞いを見る物を選ぶ:
+1 つも見つからなければ、間接に届くテストをツールに聞き、その中から、変えた所の振る舞いを見る物を選ぶ:
 
 ```
 uv run python -c "import sys; from pathlib import Path; from tools.ci.reach import ReachGraph as G; p = sys.argv[1]; print(*sorted(G(Path.cwd(), [p]).tests_reaching(p)), sep='\n')" <変えたファイル>
@@ -41,7 +41,7 @@ uv run python -c "import sys; from pathlib import Path; from tools.ci.reach impo
 
 ## 3. 並べて走らせる
 
-新しい作業木では、先に `uv sync` を 1 回。`<O>` は scratchpad の下のフォルダ。
+新しい worktree では、先に `uv sync` を 1 回。`<O>` は scratchpad の下のフォルダ。
 
 ```
 O=<O>; mkdir -p "$O"
@@ -69,9 +69,9 @@ wait
 | 変えた物 | 見方 |
 |---|---|
 | 研究の画面（`tools/viewer/`・`tools/cards/`） | 下の命令で、架空のデータの画面を作って画像を見る。見比べる見本は `docs/design/D43_mockup/` |
-| 確認ページ（Skill `decision-page` の道具・ひな形） | `examples/` のデータを `<O>` に組み立てて画像を見る |
-| コマンド・道具（手元で完結する物） | 変えた命令を、`<O>` に置いた架空の材料で 1 回打ち、終了コードと出力を見る。誤った入力も 1 つ試す |
-| 外に出る道具（GitHub への書き込み・merge・ネットからの取得・`claude` の起動） | **打たない**。偽物の返事を使うテストで確かめる |
+| 確認ページ（Skill `decision-page` のツール・ひな形） | `examples/` のデータを `<O>` に組み立てて画像を見る |
+| コマンド・ツール（手元で完結する物） | 変えた命令を、`<O>` に置いた架空の材料で 1 回打ち、終了コードと出力を見る。誤った入力も 1 つ試す |
+| 外に出るツール（GitHub への書き込み・merge・ネットからの取得・`claude` の起動） | **打たない**。偽物の返事を使うテストで確かめる |
 | 研究の実行器・AWS・launchd | **動かさない**。`tests/fixtures/research_runner.py` を使うテストだけで確かめる |
 | 計算（`src/`） | 変えた所のテストで、期待の値を手で計算できる小さな例を見る |
 
@@ -87,7 +87,7 @@ perl -e 'alarm 40; exec @ARGV' "/Applications/Google Chrome.app/Contents/MacOS/G
 
 ## 5. 触らない物
 
-- 成績（`runs/`・台帳・評価の結果）と 2024 年以降の値を、確かめのために開かない（ADR-0041・ADR-0037）。画面は必ず架空のデータで作る。
+- 成績（`runs/`・台帳・評価の結果）と 2024 年以降の値を、確認のために開かない（ADR-0041・ADR-0037）。画面は必ず架空のデータで作る。
 - 本物の `data/`・`research/`・`runs/` に書く命令を打たない。書き先は `<O>` にする。
 
 ## 6. 報告

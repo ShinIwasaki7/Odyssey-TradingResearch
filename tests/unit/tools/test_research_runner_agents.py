@@ -153,7 +153,7 @@ def test_the_analyst_writes_the_missing_component_in_the_runner_s_words() -> Non
 
 def test_model_routing_lists_the_workers_with_the_same_models() -> None:
     skill = MODEL_ROUTING.read_text(encoding="utf-8")
-    assert "### 1.1 実行器が起動する作業役" in skill
+    assert "### 1.1 実行器が起動するエージェント" in skill
     assert "reference/runner_agents.md" in skill
     text = RUNNER_AGENTS.read_text(encoding="utf-8")
     label = {"opus": "Opus", "sonnet": "Sonnet"}
