@@ -18,7 +18,9 @@
 D45 第18節、人間の決定 2026-12-19）を足したもので、探索の実行（`kind` が `run`）だけが持てる。
 実行器は仕事を作る時点で渡す基準の実験を決め、その一覧のダイジェストで止める。基準の実験を渡さない
 仕事は今までどおり版 1 で書く（`job_payload` は版 1 の仕事を今と同じバイトで書く）。知らない版は
-読まない。
+読まない。版 3 は、幅の表を使う実験の仕事だけの版（D37 §6.5.2）: 版 1 の項目の `inputs` に
+`spread_tables`（1 つ以上の版の識別子）を、最上位に `baseline`（無ければ `null`）を足す。幅の表を
+使わない仕事は版 1・版 2 のまま。版 3 を知らない古い計算機の係は、表なしで走らずに止まる。
 
 **基準の実験の置き場**: `baseline.source_prefix` が空なら研究の置き場の正本
 （`runs/experiments/<基準の実験>/v1/` と `runs/<run の識別子>/`）。Mac から一度だけ上げた正本でない
@@ -53,6 +55,7 @@ __all__ = [
     "REFLECT_PLAN_FILE",
     "SCHEMA_VERSION",
     "SCHEMA_VERSION_BASELINE",
+    "SCHEMA_VERSION_SPREAD",
     "SHARED_BASELINES_PREFIX",
     "STARTED_FILE",
     "BaselineSpec",
@@ -72,6 +75,10 @@ __all__ = [
 SCHEMA_VERSION: Final = 1
 #: 仕事の書式の版 2（版 1 の項目に `baseline` を足した仕事。D45 第18節）。
 SCHEMA_VERSION_BASELINE: Final = 2
+#: 仕事の書式の版 3（幅の表を使う実験の仕事。D37 §6.5.2）。
+SCHEMA_VERSION_SPREAD: Final = 3
+
+_VERSIONS: Final = (SCHEMA_VERSION, SCHEMA_VERSION_BASELINE, SCHEMA_VERSION_SPREAD)
 
 #: 仕事の識別子の形（起動の手順の `OdysseyJobId` の確かめと同じ。D37 の仮置き 16）。
 JOB_ID: Final = re.compile(r"[A-Za-z0-9._-]{1,128}")
@@ -131,6 +138,8 @@ _KEYS: Final = frozenset(
     }
 )
 _INPUT_KEYS: Final = frozenset({"snapshots", "swap_tables", "runs", "experiment_bindings"})
+#: 版 3 で `inputs` に足す項目。
+_SPREAD_TABLES: Final = "spread_tables"
 _VERSION_DIR_KEYS: Final = frozenset({"experiment", "version", "listing_digest"})
 #: 版 2 で足す項目と、その中の項目。
 _BASELINE: Final = "baseline"
@@ -241,8 +250,10 @@ class JobSpec:
     time_limit_seconds: int
     charts: bool
     disk_gib: int
-    #: 基準の実験（版 2 の仕事だけ。無ければ版 1。D45 第18節）。
+    #: 基準の実験（版 2 か版 3 の仕事だけ。D45 第18節）。
     baseline: BaselineSpec | None = None
+    #: 幅の表の版（あれば版 3。D37 §6.5.2）。
+    spread_tables: tuple[str, ...] = ()
 
     def command_args(self, *, repo: str, out: str, snapshots: str) -> list[str]:
         """置き換えを済ませた `odyssey-fx` の引数（上の説明）。"""
@@ -354,8 +365,8 @@ def parse_job(data: bytes, *, expected_job_id: str) -> JobSpec:
     if not isinstance(payload, dict):
         raise _fail("JSON の対応表でない")
     version = payload.get("schema_version")
-    if isinstance(version, bool) or version not in (SCHEMA_VERSION, SCHEMA_VERSION_BASELINE):
-        raise _fail(f"schema_version は {SCHEMA_VERSION} か {SCHEMA_VERSION_BASELINE}")
+    if isinstance(version, bool) or version not in _VERSIONS:
+        raise _fail(f"schema_version は {list(_VERSIONS)} のどれか")
     keys = _KEYS if version == SCHEMA_VERSION else _KEYS | {_BASELINE}
     if set(payload) != keys:
         raise _fail(f"版 {version} の項目は {sorted(keys)}（{sorted(payload)} が与えられた）")
@@ -372,14 +383,21 @@ def parse_job(data: bytes, *, expected_job_id: str) -> JobSpec:
     if output not in ("", out_prefix(job_id)):
         raise _fail(f"output_prefix は空（正本）か {out_prefix(job_id)!r}")
     inputs = payload["inputs"]
-    if not isinstance(inputs, dict) or set(inputs) != _INPUT_KEYS:
-        raise _fail(f"inputs の項目は {sorted(_INPUT_KEYS)}")
+    spread = version == SCHEMA_VERSION_SPREAD
+    input_keys = _INPUT_KEYS | {_SPREAD_TABLES} if spread else _INPUT_KEYS
+    if not isinstance(inputs, dict) or set(inputs) != input_keys:
+        raise _fail(f"版 {version} の inputs の項目は {sorted(input_keys)}")
+    spread_tables: tuple[str, ...] = ()
+    if spread:
+        spread_tables = _str_tuple(inputs[_SPREAD_TABLES], "inputs.spread_tables", HEX64)
+        if not spread_tables:
+            raise _fail("版 3 の inputs.spread_tables は 1 つ以上")
     charts = _bool(payload["charts"], "charts")
     if charts and kind not in CHARTS_KINDS:
         raise _fail("図の段（charts）は探索の実行（kind run）だけ")
     version_dir = _version_dir(payload["version_dir"])
     baseline = None
-    if version == SCHEMA_VERSION_BASELINE:
+    if version == SCHEMA_VERSION_BASELINE or (spread and payload[_BASELINE] is not None):
         if kind not in _BASELINE_KINDS:
             raise _fail("基準の実験（baseline）は探索の実行（kind run）だけ")
         baseline = _baseline(payload[_BASELINE])
@@ -402,13 +420,15 @@ def parse_job(data: bytes, *, expected_job_id: str) -> JobSpec:
         charts=charts,
         disk_gib=_int(payload["disk_gib"], "disk_gib", _DISK_RANGE),
         baseline=baseline,
+        spread_tables=spread_tables,
     )
 
 
 def job_payload(spec: JobSpec) -> dict[str, Any]:
     """仕事の書式の JSON の中身（`parse_job` の逆。書き手が使う）。
 
-    基準の実験が無ければ版 1（今と同じ項目と並び）、あれば版 2（最後に `baseline` を足す）。
+    幅の表があれば版 3。無ければ、基準の実験が無い仕事は版 1（今と同じ項目と並び）、ある仕事は
+    版 2（最後に `baseline` を足す）。
     """
     payload: dict[str, Any] = {
         "schema_version": SCHEMA_VERSION if spec.baseline is None else SCHEMA_VERSION_BASELINE,
@@ -439,6 +459,10 @@ def job_payload(spec: JobSpec) -> dict[str, Any]:
             "listing_digest": spec.baseline.listing_digest,
             "runs": list(spec.baseline.runs),
         }
+    if spec.spread_tables:
+        payload["schema_version"] = SCHEMA_VERSION_SPREAD
+        payload["inputs"][_SPREAD_TABLES] = list(spec.spread_tables)
+        payload.setdefault(_BASELINE, None)
     return payload
 
 

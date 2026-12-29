@@ -23,6 +23,7 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Any, Final
 
+from tools.cloud.spread_transfer import TRANSFER_FILES
 from tools.ops.hypothesis_cards.repo import ToolFailure
 from tools.ops.research_runner.disk import REPRO_KEEP, REPRO_RUNS, redo_number
 
@@ -44,6 +45,7 @@ __all__ = [
     "parse_verdict",
     "read_origin",
     "snapshot_missing",
+    "spread_table_missing",
     "swap_table_missing",
 ]
 
@@ -134,6 +136,11 @@ def snapshot_missing(names: Iterable[str]) -> bool:
 def swap_table_missing(names: Iterable[str]) -> bool:
     """研究の置き場のスワップの値の版（`names` は版のフォルダからの相対の名前）が足りないか。"""
     return not {"manifest.json", "table.csv"} <= set(names)
+
+
+def spread_table_missing(names: Iterable[str]) -> bool:
+    """研究の置き場の幅の表の版（`names` は版のフォルダからの相対の名前）が足りないか。"""
+    return not TRANSFER_FILES <= set(names)
 
 
 # --- 終わり方の読み方（D56 §5.7） -----------------------------------------------------------

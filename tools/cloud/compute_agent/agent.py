@@ -11,7 +11,10 @@
    上げる（準備ができた印）。
 2. 仕事の書式を読み、取り出したコミットが仕事の書式のコミットと同じことを確かめる。違えば
    `prepare_failed.json` を上げて終わる。
-4. 研究の置き場から、snapshot・スワップの値の版・版のディレクトリ（一覧のダイジェストが仕事の
+4. 先に、取り出したコミットの実験設定が使う幅の表と仕事の書式の `inputs.spread_tables` が同じかを
+   確かめる（違えば `prepare_failed`。D37 §6.5.2）。幅の表は、研究期間だけの版の 2 つのファイル
+   だけを取ってくる（§6.5.1）。
+   続けて、研究の置き場から、snapshot・スワップの値の版・版のディレクトリ（一覧のダイジェストが仕事の
    書式と同じことを確かめる）・元の run の詳細・（探索なら）全部の実験の版の束縛の記録を取って
    くる。前の版の run の詳細は取ってこない（仮置き 13）。起動から 1 時間（準備の枠）を超えたら
    `prepare_failed`。その後、仕事の書式（版 2）に基準の実験があれば、その版のディレクトリと run の
@@ -81,6 +84,8 @@ from importlib import metadata as importlib_metadata
 from pathlib import Path
 from typing import Any, Final
 
+import yaml
+
 from odyssey_fx.app.baseline_source import NOT_DELIVERED_FILE
 from odyssey_fx.app.config.loader import ConfigError
 from odyssey_fx.app.config.trial_ledger_store import (
@@ -89,6 +94,7 @@ from odyssey_fx.app.config.trial_ledger_store import (
     load_trial_ledger_store,
 )
 from odyssey_fx.evaluation.adapters.s3_trial_ledger import TRIAL_LEDGER_OBJECT_KEY
+from odyssey_fx.marketdata.domain.spread_table import TABLE_FILE
 from tools.cloud.compute_agent.job import (
     DONE_FILE,
     JOB_FILE,
@@ -121,6 +127,15 @@ from tools.cloud.compute_agent.upload import (
     upload_other_outputs,
     upload_runs,
 )
+from tools.cloud.spread_transfer import (
+    MANIFEST_FILE,
+    SPREAD_TABLES_PREFIX,
+    SpreadTransferRefused,
+    experiment_spread_tables,
+    require_transfer_names,
+    transferable_table_sha256,
+)
+from tools.ops.hypothesis_cards.generate import experiment_path
 from tools.ops.run_experiment import EXIT_NOT_STARTED, EXIT_TIMED_OUT
 
 __all__ = [
@@ -196,6 +211,8 @@ BUCKET_NAME: Final = re.compile(r"[a-z0-9][a-z0-9-]{1,61}[a-z0-9]")
 _BINDING: Final = re.compile(
     r"runs/experiments/[^/]+/v[0-9]+/search(\.[1-9][0-9]*)?/ledger_execution\.json"
 )
+#: 実験設定のファイルを渡す引数（探索の実行だけが持つ）。
+_EXPERIMENT_ARGUMENT: Final = "--experiment"
 _CONSOLE_LOG: Final = "console.log"
 _LOCAL_LEDGER: Final = Path("research") / "trial_ledger.jsonl"
 _REVIEW_LEDGER: Final = Path("research") / "adoption_reviews.jsonl"
@@ -245,6 +262,11 @@ class AgentPaths:
     @property
     def swap_tables(self) -> Path:
         return self.work / "data" / "swap_tables"
+
+    @property
+    def spread_tables(self) -> Path:
+        """幅の表の版。コマンドの既定どおり、snapshot の基点の親の下（D50 第6.1節）。"""
+        return self.work / "data" / "spread_tables"
 
     @property
     def records(self) -> Path:
@@ -525,10 +547,54 @@ class Agent:
                 raise PrepareFailed(_PREPARE_OVER)
         return count
 
+    def _require_same_spread_tables(self, job: JobSpec) -> None:
+        """実験設定が使う幅の表と、仕事の書式の一覧が同じか（D37 §6.5.2）。
+
+        書き手（実行器）が幅の表を知らない古い版でも、表なしで走り出さないための確かめ。
+        """
+        name = experiment_path(job.version_dir.experiment, job.version_dir.version)
+        if _EXPERIMENT_ARGUMENT in job.argv[:-1]:
+            name = job.argv[job.argv.index(_EXPERIMENT_ARGUMENT) + 1]
+        try:
+            config = yaml.safe_load((self.paths.repo / name).read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
+            raise PrepareFailed(f"実験設定 {name} を読めない（{type(exc).__name__}）") from exc
+        if not isinstance(config, dict):
+            raise PrepareFailed(f"実験設定 {name} が対応表でない")
+        if experiment_spread_tables(config) != job.spread_tables:
+            raise PrepareFailed(
+                f"実験設定 {name} が使う幅の表と、仕事の書式の一覧が違う（表なしでは走らせない。"
+                "D37 §6.5.2）"
+            )
+
+    def _fetch_spread_table(self, version: str, *, deadline: datetime) -> None:
+        """幅の表の版を取ってくる（D37 §6.5.1）。名前と記録を確かめてから値を取ってくる。"""
+        prefix = f"{SPREAD_TABLES_PREFIX}{version}/"
+        names = [info.key[len(prefix) :] for info in self.store.list(prefix)]
+        require_transfer_names(version, names)
+        data = self.store.read(prefix + MANIFEST_FILE)
+        if data is None:
+            raise PrepareFailed(f"幅の表の版 {version} の記録が研究の置き場に無い")
+        expected = transferable_table_sha256(version, data)
+        target = self.paths.spread_tables / version
+        try:
+            target.mkdir(parents=True, exist_ok=True)
+            (target / MANIFEST_FILE).write_bytes(data)
+            if self.store.download(prefix + TABLE_FILE, target / TABLE_FILE) != expected:
+                raise PrepareFailed(f"幅の表の版 {version} の {TABLE_FILE} が記録の SHA-256 と違う")
+            if self.system.now() > deadline:
+                raise PrepareFailed(_PREPARE_OVER)
+        except BaseException:
+            shutil.rmtree(target, ignore_errors=True)
+            raise
+
     def _fetch(self, job: JobSpec, *, deadline: datetime) -> _Fetched:
         fetched = _Fetched()
         out = self.paths.out
         try:
+            self._require_same_spread_tables(job)
+            for table in job.spread_tables:
+                self._fetch_spread_table(table, deadline=deadline)
             for snapshot in job.snapshots:
                 if not self._download_prefix(
                     f"data/snapshots/{snapshot}/",
@@ -580,7 +646,9 @@ class Agent:
                     fetched.inputs[info.key] = sha
                     if self.system.now() > deadline:
                         raise PrepareFailed(_PREPARE_OVER)
-        except (StoreError, ValueError) as exc:
+        except SpreadTransferRefused as exc:
+            raise PrepareFailed(str(exc)) from exc
+        except (StoreError, ValueError, OSError) as exc:
             raise PrepareFailed(f"入力を取ってこられない: {exc}") from exc
         if job.baseline is not None:
             fetched.baseline_delivery = self._fetch_baseline(job.baseline, fetched, deadline)
