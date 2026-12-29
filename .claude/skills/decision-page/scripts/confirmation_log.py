@@ -9,20 +9,25 @@
     … rework --topic <件> --items <数> --minutes <分>
     … unneeded --topic <件> --items <数> [--at …]
     … defect --topic <件> [--pr <番号>]
-    … reclassify --topic <件> --items <数> --reason wording --source <フォルダ>/answers_….md
-    … recount --topic <件> --items <数> --source <フォルダ>/answers_….md
+    … reclassify --topic <件> --items <数> --name "<番号> <短い名前>" [--name …] \
+        --reason wording --source <フォルダ>/answers_….md
+    … recount --topic <件> --items <数> --name "<番号> <短い名前>" [--name …] \
+        --source <フォルダ>/answers_….md
     … summary [--topic <件>]
 
 - 記録は追記だけの 1 行 1 件の JSON。置き場は `~/odyssey_decision_pages/confirmation_log.jsonl`
   （リポジトリの外。どの命令でも `--log` で変えられる）。人間の言葉・問いの文・成績は書かない。
 - 時刻は日本時間の分まで。省けば今の時刻。
 - `ask` の無い `answer`・時刻の逆転・負の数などは、書かずに断る（終了コード 1）。
-- 言葉の選び方の変更（方針 §6.6）は「すぐ戻す条件」の「人間が変えた物」に数えない。`answer` に
-  全部の数を書いた後、`reclassify` で外す。`recount` は、外した物を数えに戻す。この 2 つの行は、
-  記録の隣の別のファイル（`confirmation_log_reclassify.jsonl`）にだけ書く。記録のファイルは、別の
+- 言葉の選び方の変更（方針 §6.6）は「すぐ戻す条件」の「人間が変えた物」に数えない。`answer` には
+  全部の数を書き、人間が「外してよい」と答えた物だけを `reclassify` で外す（`--source` は、
+  その答えの記録）。`recount` は、外した物を数えに戻す。`--name` は件数と同じ数だけ書く。この 2 つの
+  行は、記録の隣の別のファイル（`confirmation_log_reclassify.jsonl`）にだけ書く。記録のファイルは、別の
   worktree の前の版のスクリプトも読み書きするので、前の版が知らない種類の行や欄を入れない。
-  外した件数は、`summary` に必ず出る。
-- 読めない行が 1 つでもあれば、合計を出さず、書き足しもせずに止まる（終了コード 1）。
+  外した件数と名前は、`summary` に必ず出る。
+- 記録のファイルに読めない行が 1 つでもあれば、合計を出さず、書き足しもせずに止まる
+  （終了コード 1）。隣のファイルの誤りは、合計と `reclassify`・`recount` だけを止める
+  （`ask` などは書ける）。
 - 標準ライブラリだけを使う。`odyssey_fx` を import しない。
 """
 
@@ -47,6 +52,8 @@ AT_FORM: Final = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}")
 TOPIC_FORM: Final = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 # 人間の答えの記録。効果の記録のファイルと同じ保存先からの相対のパスだけを受ける。
 SOURCE_FORM: Final = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*/answers_[A-Za-z0-9._-]*\.md")
+# 外した・戻した物の名前。PR 本文の仮置きの番号と、短い名前（問いの文や人間の言葉は書かない）。
+NAME_FORM: Final = re.compile(r"[0-9][0-9A-Za-z.-]* [^\s](?:[^\r\n]{0,38}[^\s])?")
 WORDING: Final = "wording"  # 数えから外してよい理由は、言葉の選び方の変更の 1 種類だけ（方針 §6.6）
 NUMBER_MAX: Final = 99_999  # 打ち間違いの桁を止める上限
 NIGHT_END: Final = time(8, 30)  # 夜は 0:00〜8:30（日本時間。方針 §6.6）
@@ -78,8 +85,8 @@ COUNT_FIELDS: Final[Mapping[str, tuple[str, ...]]] = {
 OTHER_FIELDS: Final[Mapping[str, tuple[str, ...]]] = {
     "ask": ("stage", "pr"),
     "defect": ("pr",),
-    "reclassify": ("reason", "source"),
-    "recount": ("source",),
+    "reclassify": ("names", "reason", "source"),
+    "recount": ("names", "source"),
 }
 # 隣の別のファイルにだけ書く種類。記録のファイルに入れると、前の版のスクリプトが止まる。
 SIDE_KINDS: Final = frozenset({"reclassify", "recount"})
@@ -114,7 +121,8 @@ class Topic:
     merge_answered: bool = False
     changed_individual: int = 0
     changed_provisional: int = 0
-    wording: int = 0  # 変えた仮決定のうち、言葉の選び方の変更として数えから外した数
+    # 変えた仮決定のうち、言葉の選び方の変更として数えから外した物の名前
+    wording_names: list[str] = field(default_factory=list)
     wording_sources: list[str] = field(default_factory=list)  # 外した・戻した記録の短い文
     unneeded: int = 0
     rework_items: int = 0
@@ -129,6 +137,11 @@ class Topic:
     @property
     def individual(self) -> int:
         return sum(ask["individual"] for ask in self.asks)
+
+    @property
+    def wording(self) -> int:
+        """数えから外した数。"""
+        return len(self.wording_names)
 
     @property
     def counted_provisional(self) -> int:
@@ -208,6 +221,18 @@ def record_problem(raw: object, kinds: frozenset[str]) -> str | None:
         least = 1 if name == "items" else 0
         if not _count_ok(raw[name], least):
             return f"{name} は {least}〜{NUMBER_MAX} の整数"
+    return _names_problem(raw["names"], raw["items"]) if "names" in raw else None
+
+
+def _names_problem(names: object, items: int) -> str | None:
+    if not isinstance(names, list) or not all(
+        isinstance(name, str) and NAME_FORM.fullmatch(name) for name in names
+    ):
+        return "名前（names）は「<仮置きの番号> <40 字以内の短い名前>」の並びで書く"
+    if len(set(names)) != len(names):
+        return "名前（names）が重なっている"
+    if len(names) != items:
+        return f"名前の数（{len(names)} 件）が、件数（items。{items} 件）と違う"
     return None
 
 
@@ -289,24 +314,33 @@ def _apply_defect(topic: Topic, record: Record, at: datetime) -> str | None:
     return None
 
 
+def _source_note(done: str, record: Record) -> str:
+    return (
+        f"{done} {record['items']} 件（{'・'.join(record['names'])}）"
+        f"の元になった答え {record['source']}"
+    )
+
+
 def _apply_reclassify(topic: Topic, record: Record, at: datetime) -> str | None:
     if record["items"] > topic.counted_provisional:
         return (
             "数えから外す数が、人間が変えた仮決定のうち今数えている物"
             f"（{topic.counted_provisional} 件）より多い"
         )
-    topic.wording += record["items"]
-    topic.wording_sources.append(f"外した {record['items']} 件の元になった答え {record['source']}")
+    again = [name for name in record["names"] if name in topic.wording_names]
+    if again:
+        return f"もう数えから外してある: {'・'.join(again)}"
+    topic.wording_names += record["names"]
+    topic.wording_sources.append(_source_note("外した", record))
     return None
 
 
 def _apply_recount(topic: Topic, record: Record, at: datetime) -> str | None:
-    if record["items"] > topic.wording:
-        return f"数えに戻す数が、数えから外した物（{topic.wording} 件）より多い"
-    topic.wording -= record["items"]
-    topic.wording_sources.append(
-        f"数えに戻した {record['items']} 件の元になった答え {record['source']}"
-    )
+    unknown = [name for name in record["names"] if name not in topic.wording_names]
+    if unknown:
+        return f"数えから外した物の中に無い: {'・'.join(unknown)}"
+    topic.wording_names = [n for n in topic.wording_names if n not in record["names"]]
+    topic.wording_sources.append(_source_note("数えに戻した", record))
     return None
 
 
@@ -586,17 +620,20 @@ def _parser() -> argparse.ArgumentParser:
     unneeded = command("unneeded", "レビューが「不要な確認」と指摘したときに書く", at=True)
     unneeded.add_argument("--items", type=int, required=True, help="不要な確認とされた項目の数")
     command("defect", "main に入った不具合の原因が仮決定だと分かったときに書く", pr=True)
+    name_help = "「<仮置きの番号> <短い名前>」。1 件に 1 つ、件数と同じ数だけ書く"
     source_help = "人間の答えの記録。効果の記録と同じ保存先からの <フォルダ>/answers_….md"
     reclassify = command(
         "reclassify",
-        "answer に書いた仮決定の変更を、言葉の選び方の変更として数えから外すときに書く",
+        "人間が「外してよい」と答えた、言葉の選び方の変更を、数えから外すときに書く",
         at=True,
     )
     reclassify.add_argument("--items", type=int, required=True, help="数えから外す数")
+    reclassify.add_argument("--name", dest="names", action="append", required=True, help=name_help)
     reclassify.add_argument("--reason", required=True, choices=[WORDING], help="外す理由")
     reclassify.add_argument("--source", required=True, help=source_help)
     recount = command("recount", "数えから外した物を、数えに戻すときに書く", at=True)
     recount.add_argument("--items", type=int, required=True, help="数えに戻す数")
+    recount.add_argument("--name", dest="names", action="append", required=True, help=name_help)
     recount.add_argument("--source", required=True, help=source_help)
     command("summary", "PR ごとの数と、全体の合計と、戻す条件に当たるかを出す")
     return parser

@@ -130,4 +130,4 @@ uv run python .claude/skills/decision-page/scripts/decision_page.py <データ.j
 
 ## 10. 効果の記録
 
-問うた直後・返事を控えた直後・仮決定を直した後に、`scripts/confirmation_log.py` で記録する（命令は [reference/evaluation.md](reference/evaluation.md) 第3節）。人間が変えた仮決定のうち、言葉の選び方だけの変更は分けて記録し、外した件数を次の merge の前の確認で見せる（分け方は方針 §6.6 の 2026-12-29 の注記）。merge の後に `summary` を見て、方針 §6.6 の「すぐ戻す条件」に当たれば、次の PR から前の働きに戻す。
+問うた直後・返事を控えた直後・仮決定を直した後に、`scripts/confirmation_log.py` で記録する（命令は [reference/evaluation.md](reference/evaluation.md) 第3節）。人間が変えた仮決定のうち、言葉の選び方だけの変更だと見た物は、次の確認で番号と短い名前を見せ、人間が「外してよい」と答えた物だけを数えから外す（方針 §6.6 の 2026-12-29 の注記）。merge の後に `summary` を見て、方針 §6.6 の「すぐ戻す条件」に当たれば、次の PR から前の働きに戻す。

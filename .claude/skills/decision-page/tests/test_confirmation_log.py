@@ -29,6 +29,10 @@ def _at(text: str) -> datetime:
     return parsed
 
 
+def _names(items: int, start: int = 1) -> list[str]:
+    return [f"13-{number} 語{number}" for number in range(start, start + max(items, 1))]
+
+
 class Log:
     """一時の場所の記録のファイルに、道具の起動の口から書く。"""
 
@@ -60,10 +64,21 @@ class Log:
         argv += ["--changed-individual", individual, "--changed-provisional", provisional]
         return self.run(*argv)
 
-    def move(self, command: str, items: int, *, topic: str = TOPIC, source: str = SOURCE) -> int:
-        """数えから外す（reclassify）か、数えに戻す（recount）。"""
-        reason = ["--reason", "wording"] if command == "reclassify" else []
-        return self.run(command, "--topic", topic, "--items", items, "--source", source, *reason)
+    def move(
+        self,
+        command: str,
+        items: int,
+        *,
+        names: list[str] | None = None,
+        topic: str = TOPIC,
+        source: str = SOURCE,
+    ) -> int:
+        """数えから外す（reclassify）か、数えに戻す（recount）。名前を省けば 1 番から順に付ける。"""
+        argv: list[object] = [command, "--topic", topic, "--items", items, "--source", source]
+        argv += ["--reason", "wording"] if command == "reclassify" else []
+        for name in _names(items) if names is None else names:
+            argv += ["--name", name]
+        return self.run(*argv)
 
     def records(self) -> list[dict[str, Any]]:
         if not self.path.exists():
@@ -398,6 +413,7 @@ def test_reclassify_takes_wording_out_of_the_revert_rate(wording_log: Log) -> No
         "topic": TOPIC,
         "at": "2026-12-28 18:00",
         "items": 10,
+        "names": _names(10),
         "reason": "wording",
         "source": SOURCE,
     }
@@ -407,7 +423,10 @@ def test_reclassify_takes_wording_out_of_the_revert_rate(wording_log: Log) -> No
     assert "変えた物 11 件（うち言葉の選び方の変更 10 件）" in text
     assert "数えから外した物: 10 件（理由: 言葉の選び方の変更" in text
     assert "外さなければ、変えた物 11 件・27.5%" in text
-    assert f"- {TOPIC}: 10 件。外した 10 件の元になった答え {SOURCE}" in text
+    assert (
+        f"- {TOPIC}: 10 件。外した 10 件（{'・'.join(_names(10))}）の元になった答え {SOURCE}"
+        in text
+    )
 
 
 def test_what_is_left_can_still_hit(wording_log: Log) -> None:
@@ -419,12 +438,16 @@ def test_what_is_left_can_still_hit(wording_log: Log) -> None:
 
 def test_recount_puts_wording_back(wording_log: Log) -> None:
     wording_log.move("reclassify", 10)
+    # 外した物だけを、名前で戻せる。
     assert wording_log.move("recount", 11) == 1
-    assert wording_log.move("recount", 10) == 0
+    assert wording_log.move("recount", 1, names=["13-3 語3"]) == 0
+    assert "当たらない（仮決定 40 件のうち、変えた物 2 件・5.0%）" in wording_log.summary()
+    assert "数えに戻した 1 件（13-3 語3）の元になった答え" in wording_log.summary()
+    assert wording_log.move("recount", 1, names=["13-3 語3"]) == 1
+    assert wording_log.move("recount", 9, names=[n for n in _names(10) if n != "13-3 語3"]) == 0
     text = wording_log.summary()
     assert "**当たる**。仮決定 40 件のうち、人間が変えた物が 11 件" in text
     assert "数えから外した物: 0 件" in text
-    assert "数えに戻した 10 件の元になった答え" in text
 
 
 def test_wording_does_not_hide_a_defect(wording_log: Log) -> None:
@@ -439,8 +462,10 @@ def test_wording_more_than_changed_is_refused(
     wording_log.move("reclassify", 10)
     before = wording_log.side.read_bytes()
     capsys.readouterr()
-    assert wording_log.move("reclassify", 2) == 1
+    assert wording_log.move("reclassify", 2, names=_names(2, 11)) == 1
     assert "今数えている物（1 件）より多い" in capsys.readouterr().out
+    assert wording_log.move("reclassify", 1) == 1
+    assert "もう数えから外してある: 13-1 語1" in capsys.readouterr().out
     assert wording_log.move("reclassify", 0) == 1
     assert wording_log.move("reclassify", 1, topic="unknown") == 1
     assert "問うた記録（ask）が無い" in capsys.readouterr().out
@@ -462,18 +487,47 @@ def test_moving_needs_the_answer_of_the_human(
     wording_log.move("reclassify", 1)
     before = wording_log.side.read_bytes()
     capsys.readouterr()
-    for command in ("reclassify", "recount"):
-        assert wording_log.move(command, 1, source=source) == 1
+    for command, start in (("reclassify", 2), ("recount", 1)):
+        assert wording_log.move(command, 1, names=_names(1, start), source=source) == 1
         assert expected in capsys.readouterr().out
     assert wording_log.side.read_bytes() == before
 
 
+@pytest.mark.parametrize(
+    ("items", "names", "expected"),
+    [
+        (2, ["1 語"], "名前の数（1 件）が、件数（items。2 件）と違う"),
+        (1, ["1 語", "2 語"], "名前の数（2 件）が"),
+        (2, ["1 語", "1 語"], "重なっている"),
+        (1, ["番号の無い名前"], "<仮置きの番号>"),
+        (1, ["1"], "<仮置きの番号>"),
+        (1, ["1 " + "長" * 41], "<仮置きの番号>"),
+        (1, ["1 改\n行"], "<仮置きの番号>"),
+    ],
+)
+def test_names_say_which_items_moved(
+    wording_log: Log,
+    capsys: pytest.CaptureFixture[str],
+    items: int,
+    names: list[str],
+    expected: str,
+) -> None:
+    capsys.readouterr()
+    for command in ("reclassify", "recount"):
+        assert wording_log.move(command, items, names=names) == 1
+        assert expected in capsys.readouterr().out
+    assert not wording_log.side.exists()
+    assert wording_log.move("reclassify", 1, names=["1 " + "長" * 40]) == 0
+
+
 def test_wording_is_the_only_reason(wording_log: Log) -> None:
     argv = ["reclassify", "--topic", TOPIC, "--items", "1", "--source", SOURCE]
+    argv += ["--name", "1 語"]
     for extra in ([], ["--reason", "design"]):
         with pytest.raises(SystemExit):
             wording_log.run(*argv, *extra)
     row = {"kind": "reclassify", "topic": TOPIC, "at": "2026-12-28 11:00", "items": 1}
+    row["names"] = _names(1)
     problem = confirmation_log.record_problem(
         {**row, "reason": "design", "source": SOURCE}, confirmation_log.SIDE_KINDS
     )
@@ -519,6 +573,7 @@ def test_the_old_script_can_still_read_the_log(wording_log: Log) -> None:
                     "topic": "unknown",
                     "at": "2026-12-28 11:00",
                     "items": 1,
+                    "names": ["1 語"],
                     "source": SOURCE,
                 }
             ),
@@ -540,7 +595,7 @@ def test_a_bad_side_file_stops_the_totals_but_not_the_log(
     assert "confirmation_log_reclassify.jsonl" in out
     assert "2 行目" in out
     assert expected in out
-    assert wording_log.move("reclassify", 1) == 1
+    assert wording_log.move("reclassify", 1, names=["99 別の語"]) == 1
     assert wording_log.side.read_bytes() == before
     # 共有の記録への書き足しは、隣のファイルの誤りでは止めない。
     assert wording_log.ask("2026-12-28 11:00") == 0
