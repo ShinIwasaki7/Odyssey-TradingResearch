@@ -86,6 +86,7 @@ NOT_RUN: Final = "判定なし（版 1 を走らせずに終わった）"
 NO_DIRECTION: Final = "向きなし"
 #: 向きなしの理由（D47 §11.5 の PR4-30）。組で割れたは `GROUPS_SPLIT`。
 NO_VALUE: Final = "向きなし（片方の組に値が無い）"
+CANDIDATE_NOT_RUN: Final = "向きなし（候補の組を走らせていない）"
 ZERO: Final = "向きなし（純損益が 0）"
 GROUPS_SPLIT: Final = "組で割れた（向きなし）"
 PLUS: Final = "プラス"
@@ -120,6 +121,8 @@ class Way:
     verdict_label: str | None
     signs: tuple[int | None, ...] | None
     recipe: str
+    #: 版 1 が候補の組を走らせていないか（標準の組が満たさなかった版。D68 §3.3）。
+    candidate_not_run: bool = False
 
 
 def verdict_class(verdict: str | None) -> str | None:
@@ -129,7 +132,7 @@ def verdict_class(verdict: str | None) -> str | None:
 
 def direction_of(way: Way) -> tuple[str, int | None]:
     """向きの言葉と、割れの比べに使う正負（比べに入れなければ `None`。PR4-15・PR4-16・PR4-23・
-    PR4-30）。"""
+    PR4-30）。候補の組を走らせていない版は、片方の組に値が無い版と同じ「向きなし」。"""
     if way.signs is None:
         return (NOT_YET if way.place != "done" else NO_DIRECTION), None
     signs = set(way.signs)
@@ -139,6 +142,8 @@ def direction_of(way: Way) -> tuple[str, int | None]:
         return MINUS, -1
     if {1, -1} <= signs:
         return GROUPS_SPLIT, None
+    if way.candidate_not_run:
+        return CANDIDATE_NOT_RUN, None
     if None in signs:
         return (NO_DIRECTION if signs == {None} else NO_VALUE), None
     if 0 in signs:

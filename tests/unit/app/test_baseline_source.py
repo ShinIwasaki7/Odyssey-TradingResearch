@@ -49,7 +49,7 @@ from odyssey_fx.evaluation.application.baseline_comparison import BaselineFound,
 from odyssey_fx.evaluation.domain.baseline_comparison import NO_RECORDED_VERSION, BaselineState
 from odyssey_fx.evaluation.domain.experiment import ExperimentStatus
 from odyssey_fx.evaluation.domain.path import PathEnd
-from odyssey_fx.evaluation.domain.variant import Paired, Variant
+from odyssey_fx.evaluation.domain.variant import Paired, RunVariants, Variant
 from tests.fixtures.hypothesis_cards import REPO_ROOT
 from tools.ops.baselines.prereg import key_for
 from tools.ops.hypothesis_cards.repo import DirView
@@ -209,6 +209,28 @@ def test_an_outcome_that_did_not_complete_means_not_made(
     found = _with_directory(tmp_path, monkeypatch, _manifest(_baseline_name(tmp_path)), outcome)
     assert found.state is BaselineState.NOT_MADE
     assert "FAILED_POST_RUN_CHECK" in found.detail
+
+
+def test_a_baseline_without_the_candidate_variant_cannot_be_compared(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """D68 §3.3: 基準は必ず両方の組を走らせる。候補の組の結果が無い記録は、候補の組の比べを
+    「出せない（理由）」にする（例外で止めない）。"""
+    path = SimpleNamespace(end=PathEnd.COMPLETED, segments=())
+    outcome = _ran(RunVariants(standard=SimpleNamespace(path=path), candidate=None))
+    name = _baseline_name(tmp_path)
+    monkeypatch.setattr(
+        baseline_source, "read_experiment_manifest", lambda directory: _manifest(name)
+    )
+    monkeypatch.setattr(baseline_source, "read_experiment_outcome", lambda directory: outcome)
+    directory = tmp_path / "out/runs/experiments" / name / "v1"
+    directory.mkdir(parents=True)
+    (directory / EXPERIMENT_MANIFEST_FILE).write_text("{}", encoding="utf-8")
+    found = _source(tmp_path, symbols=["USDJPY"]).lookup(Variant.CANDIDATE)
+    assert isinstance(found, BaselineMissing)
+    assert found.state is BaselineState.UNAVAILABLE
+    assert "候補の組の結果が無い" in found.detail
+    assert baseline_path_run_ids(directory) == ()
 
 
 def test_a_manifest_that_does_not_match_the_key_is_not_used(
@@ -512,13 +534,10 @@ def _rooted_source(tmp_path: Path, baseline_root: Path | None) -> FileSystemBase
 
 def _completed_baseline(monkeypatch: pytest.MonkeyPatch, name: str) -> list[Path]:
     """完了した基準の実験の読み手に差し替え、比べの材料の経路の run を読む根を記録する。"""
+    item = SimpleNamespace(path=object(), selections=())
     outcome = SimpleNamespace(
         status=ExperimentStatus.COMPLETED,
-        search=SimpleNamespace(
-            variants=SimpleNamespace(
-                of=lambda variant: SimpleNamespace(path=object(), selections=())
-            )
-        ),
+        search=SimpleNamespace(variants=RunVariants(standard=item, candidate=item)),
     )
     roots: list[Path] = []
 
@@ -584,7 +603,10 @@ def _search_outcome(paths: dict[Variant, Any], status: ExperimentStatus) -> Any:
     return SimpleNamespace(
         status=status,
         search=SimpleNamespace(
-            variants=SimpleNamespace(of=lambda variant: SimpleNamespace(path=paths[variant]))
+            variants=RunVariants(
+                standard=SimpleNamespace(path=paths[Variant.STANDARD]),
+                candidate=SimpleNamespace(path=paths[Variant.CANDIDATE]),
+            )
         ),
     )
 
@@ -661,15 +683,22 @@ def test_an_unreadable_outcome_raises(tmp_path: Path) -> None:
         baseline_path_run_ids(tmp_path)
 
 
+def _ran(variants: RunVariants[Any]) -> Any:
+    return SimpleNamespace(
+        status=ExperimentStatus.COMPLETED, search=SimpleNamespace(variants=variants)
+    )
+
+
 @pytest.mark.parametrize(
     ("outcome", "expected"),
     [
         (None, False),
         (SimpleNamespace(status=ExperimentStatus.FAILED_POST_RUN_CHECK, search=object()), False),
         (SimpleNamespace(status=ExperimentStatus.COMPLETED, search=None), False),
-        (SimpleNamespace(status=ExperimentStatus.COMPLETED, search=object()), True),
+        (_ran(RunVariants(standard=object(), candidate=object())), True),
+        (_ran(RunVariants(standard=object(), candidate=None)), False),
     ],
-    ids=["no-outcome", "not-completed", "no-search", "completed"],
+    ids=["no-outcome", "not-completed", "no-search", "completed", "no-candidate"],
 )
 def test_baseline_is_complete_follows_the_outcome(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, outcome: Any, expected: bool

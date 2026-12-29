@@ -165,6 +165,7 @@ from tools.viewer.card_states import RUNNING, UNREADABLE, WAITING, RunnerCard, r
 from tools.viewer.diagnostics_data import (
     DiagnosticsCache,
     cache_path,
+    candidate_not_run,
     cost_premise,
     read_version_diagnostics,
 )
@@ -281,6 +282,8 @@ class VersionView:
     #: 「同じ発想の作り方」の表の向きだけに使う（D47 §6.4、§11.5 の PR4-5。
     #: `tools.viewer.siblings`）。
     net_signs: tuple[int | None, ...] | None = None
+    #: 候補の組を走らせていない版か（標準の組が満たさなかった版。D68 §3.3）。
+    candidate_not_run: bool = False
 
 
 @dataclass(slots=True)
@@ -450,6 +453,7 @@ def _run_version(directory: Path, diagnostics_cache: DiagnosticsCache | None = N
         directory=directory,
         diagnostics_html=diagnostics_html,
         net_signs=None if outcome is None else net_signs(outcome),
+        candidate_not_run=outcome is not None and candidate_not_run(outcome),
     )
 
 
@@ -1668,6 +1672,7 @@ def _way(item: Strategy) -> Way:
         verdict=verdict,
         verdict_label=None if verdict is None else VERDICT_NAMES.get(verdict, verdict),
         signs=None if first is None else first.net_signs,
+        candidate_not_run=first is not None and first.candidate_not_run,
         recipe=recipe_text(item.card),
     )
 

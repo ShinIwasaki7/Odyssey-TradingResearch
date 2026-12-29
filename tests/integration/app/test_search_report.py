@@ -1042,7 +1042,7 @@ def test_a_v5_search_records_the_loss_side_conditions_and_shows_them(
     outcome = read_experiment_outcome(directory)
     assert outcome is not None and outcome.search is not None
     for variant in VARIANTS:
-        result = outcome.search.variants.of(variant)
+        result = dict(outcome.search.variants.items())[variant]
         kinds = {type(item).__name__ for item in result.condition_results}
         assert {
             "NeighborConditionResult",

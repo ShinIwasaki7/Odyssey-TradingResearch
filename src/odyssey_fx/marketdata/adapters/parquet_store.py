@@ -18,7 +18,7 @@ ADR-0025）。
 from __future__ import annotations
 
 import json
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from decimal import Decimal
@@ -32,6 +32,7 @@ from odyssey_fx.common.refs import ContentDigest
 from odyssey_fx.common.symbol import Symbol
 from odyssey_fx.common.time import Interval, UtcTime
 from odyssey_fx.common.timeframe import TimeframeRef
+from odyssey_fx.marketdata.application.minute_closes import ONE_MINUTE, MinuteCloses
 from odyssey_fx.marketdata.application.partition_digest import (
     PARTITION_COLUMNS,
     UNIT_SEPARATOR,
@@ -629,8 +630,13 @@ def _frames(path: Path) -> Iterator[pl.DataFrame]:
         yield table.slice(start, _READ_ROWS).collect()
 
 
-def _joined_rows(path: Path) -> Iterator[list[str]]:
-    """partition の表の行を、列をつないだ文字列にして、行の順に少しずつ返す（足は作らない）。"""
+def _joined_rows(
+    path: Path, take: Callable[[pl.DataFrame], None] | None = None
+) -> Iterator[list[str]]:
+    """partition の表の行を、列をつないだ文字列にして、行の順に少しずつ返す（足は作らない）。
+
+    `take` を渡すと、返すのと同じ行の表を、そこへも渡す。
+    """
     for frame in _frames(path):
         columns = columns_named(frame.columns)
         if columns is None:
@@ -639,6 +645,8 @@ def _joined_rows(path: Path) -> Iterator[list[str]]:
         if rows.null_count():
             # 値の無い升が 1 つでもある行は、つないだ結果も「値が無い」になる。
             raise MarketDataValueError(f"{rows.null_count()} row(s) have an empty cell")
+        if take is not None:
+            take(frame)
         yield rows.to_list()
 
 
@@ -971,9 +979,48 @@ class ParquetSnapshotStore:
         第3.1節の 3）。読み取りの許可の確かめは `read_partition` と同じ（ファイルを開く前）。
         使えないファイルは `PartitionFileDamaged`、無いファイルは `FileNotFoundError`。
         """
+        self._check_recorded(snapshot_dir, record)
+
+    def read_minute_closes(
+        self, snapshot_dir: str, records: Iterable[PartitionRecord]
+    ) -> MinuteCloses:
+        """1 分足の partition から、開始の時刻と終値だけを、渡された順に読む（D67 第3.3節）。
+
+        読みながら `require_recorded_file` と同じ照合を行い、照合の値を計算したのと同じ行から取る。
+        許可の確かめと、使えないファイルの扱いも同じ。足は作らないので `Bar` の検査は通らないが、
+        照合に合う中身は、snapshot を承認するときにその検査を通った物である。
+        """
+        found = MinuteCloses()
+        prices: dict[str, Price] = {}
+
+        def take(frame: pl.DataFrame) -> None:
+            starts, ends, closes = (
+                frame.get_column(name).to_list() for name in ("bar_start", "bar_end", "close")
+            )
+            times = {text: UtcTime.parse(text) for text in {*starts, *ends}}
+            for start, end, close in zip(starts, ends, closes, strict=True):
+                if times[end] - times[start] != ONE_MINUTE:
+                    # 終わりの時刻は持たず、開始の 1 分後とする。
+                    raise MarketDataValueError(f"the bar {start}..{end} does not last one minute")
+                price = prices.get(close)
+                if price is None:
+                    price = prices[close] = Price(decimal_from_str(close))
+                found.append(times[start], price)
+
+        for record in records:
+            self._check_recorded(snapshot_dir, record, take)
+        return found
+
+    def _check_recorded(
+        self,
+        snapshot_dir: str,
+        record: PartitionRecord,
+        take: Callable[[pl.DataFrame], None] | None = None,
+    ) -> None:
+        """`require_recorded_file` の本体。`take` には、照合した行の表を少しずつ渡す。"""
         path = self._readable_file(snapshot_dir, record.partition_id)
         with _reporting_damage(path):
-            count, digest_hex = content_of_rows(_joined_rows(path))
+            count, digest_hex = content_of_rows(_joined_rows(path, take))
             if (count, digest_hex) != (record.bar_count, record.digest.hex):
                 raise MarketDataValueError(
                     f"it holds {count} bar(s) hashing to {digest_hex} but the manifest records"

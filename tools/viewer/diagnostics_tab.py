@@ -84,6 +84,7 @@ _STATE_WORDS: Final[Mapping[DiagnosticsState, str]] = {
     DiagnosticsState.BEFORE: "取引の診断の無い版",
     DiagnosticsState.UNREADABLE: "読めない",
     DiagnosticsState.UNAVAILABLE: "出せなかった",
+    DiagnosticsState.NOT_RUN: "走らせていない",
 }
 
 #: 一番良い・悪い区分の表の名前（区分の名前の後ろに括弧で添える）。
@@ -612,10 +613,15 @@ def _table_range(detail: str) -> str:
     return f"（{min(numbers)}〜{max(numbers)}）"
 
 
-def _detail_part(details: Mapping[Variant, str]) -> str:
+def _detail_part(diagnostics: VersionDiagnostics, details: Mapping[Variant, str]) -> str:
     folds: list[str] = []
     for variant in VARIANTS:
         label = _GROUP_LABELS[variant]
+        if diagnostics.of(variant).state is DiagnosticsState.NOT_RUN:
+            folds.append(
+                f'<p class="diag-note">{label}は走らせていないので、細かい表はありません。</p>'
+            )
+            continue
         detail = details.get(variant)
         if detail is None:
             folds.append(
@@ -724,7 +730,7 @@ def tab_html(
         + _basis(diagnostics)
         + _summary_table(diagnostics)
         + _segment_box(diagnostics)
-        + _detail_part(details)
+        + _detail_part(diagnostics, details)
         + _TAIL
         + "</div>"
     )

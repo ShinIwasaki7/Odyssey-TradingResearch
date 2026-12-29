@@ -222,7 +222,10 @@ def test_the_comparison_does_not_change_the_judgement_or_the_runs(setup: _Setup)
     assert before.search is not None and after.search is not None
     assert before.status is after.status
     for variant in VARIANTS:
-        one, two = before.search.variants.of(variant), after.search.variants.of(variant)
+        one, two = (
+            dict(before.search.variants.items())[variant],
+            dict(after.search.variants.items())[variant],
+        )
         for item in fields(one):
             if item.name != "path":
                 assert getattr(one, item.name) == getattr(two, item.name), (variant, item.name)
@@ -305,7 +308,10 @@ def test_an_experiment_without_the_recorded_version_is_not_compared(
     assert before.status is unrecorded.status
     assert before.search.combined == unrecorded.search.combined
     for variant in VARIANTS:
-        one, two = before.search.variants.of(variant), unrecorded.search.variants.of(variant)
+        one, two = (
+            dict(before.search.variants.items())[variant],
+            dict(unrecorded.search.variants.items())[variant],
+        )
         for item in fields(one):
             if item.name != "path":
                 assert getattr(one, item.name) == getattr(two, item.name), (variant, item.name)
@@ -365,7 +371,7 @@ def test_the_path_run_ids_are_the_runs_of_the_baseline_path(setup: _Setup) -> No
     expected = {
         str(row.run_id)
         for variant in VARIANTS
-        for row in outcome.search.variants.of(variant).path.segments
+        for row in dict(outcome.search.variants.items())[variant].path.segments
         if row.trial_index is not None
     }
     found = baseline_source.baseline_path_run_ids(directory)
