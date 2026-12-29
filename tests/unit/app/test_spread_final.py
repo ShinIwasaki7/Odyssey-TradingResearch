@@ -73,7 +73,9 @@ POINT = Decimal("0.001")
 REPO_ROOT = Path(__file__).resolve().parents[3]
 #: 版管理の指し示しが指す後継の版（承認の記録は PR #662）。
 APPROVED_SUCCESSOR = "314a67f5f6085122dbf048fb7e6f335551ce0c8969a6561346514d5d80bf524a"
-#: 研究ポリシー第 7 版が固定する研究期間の表の版と、その研究期間の部分のダイジェスト。
+#: 承認済みの研究期間の表の版と、その研究期間の部分のダイジェスト（研究ポリシー第 7 版の登録の
+#: PR #665 が固定する物）。登録が main に入ったら、第 7 版のファイルから読む形に直す
+#: （D50 第6.3.1節の 2026-12-29 の注記）。
 RESEARCH_VERSION = "f3ab2583ea2852df32aa9c37131d31e585221d1177e0056e4c9a43a157bca1b5"
 RESEARCH_PART_DIGEST = "17e6dd7852a88f1baf0d5d4693008a3aeb4d3d65689ae3ca7579ea547abf1175"
 
