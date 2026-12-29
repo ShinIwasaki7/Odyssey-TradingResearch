@@ -9,30 +9,13 @@
 #   終えたカードだけ（CI が確かめる）。形が違えば、どのカードも外さない。
 # - `mouth` は元のカードの口（ai・human）。出し直しは人間の口のカードになるので、元の案がだれの物かを残す。
 # - 出し直したら、そのカードの行に `resubmitted_as: <新しいカードの識別子>` を足す（記録だけ）。
+#
+# 2026-12-29 に取り下げを決めた途中のカードは 8 枚。いま載せるのは、「止めて」で終える 3 枚だけ。再現の不一致で
+# 止まっている 5 枚は、人間が終えた後に、終えたカードだけを後の PR で足す（遅くとも、出し直しの PR まで）。
 
 schema_version: 1
 
 cards:
-  - card: a-20261215-channel-band-trail
-    mouth: ai
-    withdrawn_on: "2026-12-29"
-    reason: "研究ポリシーの切り替えの前に、実装を先に進めるため、人間が取り下げた"
-  - card: a-20261215-swing-low-reclaim
-    mouth: ai
-    withdrawn_on: "2026-12-29"
-    reason: "研究ポリシーの切り替えの前に、実装を先に進めるため、人間が取り下げた"
-  - card: a-20261222-calm-atr-break
-    mouth: ai
-    withdrawn_on: "2026-12-29"
-    reason: "研究ポリシーの切り替えの前に、実装を先に進めるため、人間が取り下げた"
-  - card: a-20261222-narrow-box-break
-    mouth: ai
-    withdrawn_on: "2026-12-29"
-    reason: "研究ポリシーの切り替えの前に、実装を先に進めるため、人間が取り下げた"
-  - card: a-20261222-daily-channel-both
-    mouth: ai
-    withdrawn_on: "2026-12-29"
-    reason: "研究ポリシーの切り替えの前に、実装を先に進めるため、人間が取り下げた"
   - card: a-20261215-channel-ema-hold-exit
     mouth: ai
     withdrawn_on: "2026-12-29"

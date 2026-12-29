@@ -95,6 +95,18 @@ def test_an_unlisted_card_still_blocks_with_both_the_card_and_the_declaration() 
     assert any("configs/strategies/" in item for item in result.problems)
 
 
+@pytest.mark.parametrize("reason", ["REPRO_MISMATCH", "REPRO_ENV_MISMATCH"])
+def test_a_card_ended_on_a_mismatch_blocks_until_it_is_listed(reason: str) -> None:
+    """再現の不一致で終えたカードも、一覧に載るまでは相手のまま。終えた後の PR で一覧に足せる。"""
+    other = "a-20261121-other-idea"
+    before = _world(reason=reason, last=2, listing=_listing(other))
+    result = screen_card(before, card_bytes(_again()))
+    assert result.reason == CARD_DUPLICATE_RULE and len(result.problems) == 2
+    after = _world(reason=reason, last=2, listing=_listing(other, OLD_ID))
+    assert listing_problems(before, after) == []
+    assert screen_card(after, card_bytes(_again())).passed
+
+
 def test_a_listed_card_that_has_not_ended_still_blocks() -> None:
     result = screen_card(_world(place="taken"), card_bytes(_again()))
     assert result.reason == CARD_DUPLICATE_RULE and len(result.problems) == 2
