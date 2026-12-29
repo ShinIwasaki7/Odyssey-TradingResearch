@@ -3722,7 +3722,7 @@ def reproduce_experiment(
         mode = variant_mode
         concluded = None if outcome is None else outcome.search
         if concluded is not None and concluded.variants.candidate is None:
-            _notify(notify, "この版は候補の組を走らせていないので、標準の組だけを再現する")
+            _notify(notify, "この版は候補の組を走らせていないので、標準の組だけを、順番で再現する")
             # 並列は組ごとに 1 つの子なので、1 組だけなら順番と同じになる。
             mode = VariantMode.SERIAL
         if mode is VariantMode.PARALLEL:

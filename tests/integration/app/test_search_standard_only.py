@@ -142,7 +142,7 @@ def test_the_reproduction_runs_only_the_standard_variant(
     monkeypatch.setattr(parallel_search, "free_memory_bytes", lambda: 1 << 50)
     code, output = _reproduce(alone.setup, alone.directory, tmp_path / "again", mode)
     assert code == 0, output
-    assert "この版は候補の組を走らせていないので、標準の組だけを再現する" in output
+    assert "この版は候補の組を走らせていないので、標準の組だけを、順番で再現する" in output
     assert "標準の組だけを照らした" in output and "並列に再現する" not in output
     report = json.loads((tmp_path / "again/reproduction.json").read_text(encoding="utf-8"))
     assert report["verdict"] == "REPRODUCED"
