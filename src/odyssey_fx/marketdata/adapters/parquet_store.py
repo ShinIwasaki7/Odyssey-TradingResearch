@@ -1190,23 +1190,30 @@ class ParquetSnapshotStore:
         return tuple(entries)
 
 
-@dataclass(frozen=True, slots=True)
 class _BarsOnDemand(Mapping[PartitionId, tuple[Bar, ...]]):
-    """`ParquetSnapshotStore.bars_on_demand` が返す対応表。"""
+    """`ParquetSnapshotStore.bars_on_demand` が返す対応表。
 
-    store: ParquetSnapshotStore
-    snapshot_dir: str
-    partitions: tuple[PartitionId, ...]
+    dataclass にしない。対応表でもレコードでもある型は、記録の書き方が 1 つに決まらない。
+    """
+
+    __slots__ = ("_partitions", "_snapshot_dir", "_store")
+
+    def __init__(
+        self, store: ParquetSnapshotStore, snapshot_dir: str, partitions: tuple[PartitionId, ...]
+    ) -> None:
+        self._store = store
+        self._snapshot_dir = snapshot_dir
+        self._partitions = partitions
 
     def __getitem__(self, partition_id: PartitionId) -> tuple[Bar, ...]:
-        if partition_id not in self.partitions:
+        if partition_id not in self._partitions:
             raise KeyError(partition_id)
-        path = self.store._readable_file(self.snapshot_dir, partition_id)
+        path = self._store._readable_file(self._snapshot_dir, partition_id)
         with _reporting_damage(path):
             return _read_bars(path, partition_id.series)
 
     def __iter__(self) -> Iterator[PartitionId]:
-        return iter(self.partitions)
+        return iter(self._partitions)
 
     def __len__(self) -> int:
-        return len(self.partitions)
+        return len(self._partitions)
