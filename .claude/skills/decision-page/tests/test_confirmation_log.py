@@ -20,6 +20,7 @@ import confirmation_log  # noqa: E402
 
 NOW: Final = datetime(2026, 12, 28, 18, 0)
 TOPIC: Final = "2026-12-28_example"
+SOURCE: Final = "2026-12-28_example/answers_2026-12-28_verbatim.md"
 
 
 def _at(text: str) -> datetime:
@@ -53,11 +54,23 @@ class Log:
         return self.run(*argv, *([] if pr is None else ["--pr", pr]))
 
     def answer(
-        self, at: str, *, topic: str = TOPIC, individual: int = 0, provisional: int = 0
+        self,
+        at: str,
+        *,
+        topic: str = TOPIC,
+        individual: int = 0,
+        provisional: int = 0,
+        wording: int = 0,
     ) -> int:
         argv: list[object] = ["answer", "--topic", topic, "--at", at]
         argv += ["--changed-individual", individual, "--changed-provisional", provisional]
+        argv += ["--changed-provisional-wording", wording] if wording else []
         return self.run(*argv)
+
+    def move(self, command: str, items: int, *, topic: str = TOPIC, source: str = SOURCE) -> int:
+        """数えから外す（reclassify）か、数えに戻す（recount）。"""
+        reason = ["--reason", "wording"] if command == "reclassify" else []
+        return self.run(command, "--topic", topic, "--items", items, "--source", source, *reason)
 
     def records(self) -> list[dict[str, Any]]:
         if not self.path.exists():
@@ -356,6 +369,127 @@ def test_review_is_due_after_ten_finished_prs(log: Log) -> None:
     assert "PR 9 本／10 本。まだ" in log.summary()
     log.answer("2026-12-28 11:05", topic="t9")
     assert "PR 10 本／10 本。**次の merge の前の確認で伺う**" in log.summary()
+
+
+# ---------- 言葉の選び方の変更（方針 §6.6 の 2026-12-29 の注記） ----------
+
+
+@pytest.fixture
+def wording_log(log: Log) -> Log:
+    """40 件のうち 11 件を人間が変えた記録（27.5%）と、人間の答えの控え。"""
+    source = log.path.parent / SOURCE
+    source.parent.mkdir()
+    source.write_text("架空の答え\n", encoding="utf-8")
+    log.ask("2026-12-28 10:00", provisional=40)
+    log.answer("2026-12-28 10:10", provisional=11)
+    return log
+
+
+def test_reclassify_takes_wording_out_of_the_revert_rate(wording_log: Log) -> None:
+    before = wording_log.path.read_text(encoding="utf-8")
+    assert "**当たる**。仮決定 40 件のうち、人間が変えた物が 11 件（27.5%）" in (
+        wording_log.summary()
+    )
+    assert "数えから外した物" not in wording_log.summary()
+    assert wording_log.move("reclassify", 10) == 0
+    # 前の行は書き換えず、1 行足すだけ。
+    assert wording_log.path.read_text(encoding="utf-8").startswith(before)
+    assert wording_log.records()[-1] == {
+        "kind": "reclassify",
+        "topic": TOPIC,
+        "at": "2026-12-28 18:00",
+        "items": 10,
+        "reason": "wording",
+        "source": SOURCE,
+    }
+    text = wording_log.summary()
+    assert "当たらない（仮決定 40 件のうち、変えた物 1 件・2.5%）" in text
+    # 外した件数・理由・控え・外さないときの割合を、黙って消さない。
+    assert "変えた物 11 件（うち言葉の選び方の変更 10 件）" in text
+    assert "数えから外した物: 10 件（理由: 言葉の選び方の変更" in text
+    assert "外さなければ、変えた物 11 件・27.5%" in text
+    assert f"- {TOPIC}: 10 件。後から外した 10 件の控え {SOURCE}" in text
+
+
+def test_what_is_left_can_still_hit(wording_log: Log) -> None:
+    assert wording_log.move("reclassify", 8) == 0
+    text = wording_log.summary()
+    assert "**当たる**。仮決定 40 件のうち、人間が変えた物が 3 件（7.5%）" in text
+    assert "数えから外した物: 8 件" in text
+
+
+def test_answer_can_separate_wording_at_once(log: Log) -> None:
+    log.ask("2026-12-28 10:00", provisional=20)
+    assert log.answer("2026-12-28 10:10", provisional=3, wording=2) == 0
+    assert log.records()[-1]["changed_provisional"] == 3
+    assert log.records()[-1]["changed_provisional_wording"] == 2
+    text = log.summary()
+    assert "当たらない（仮決定 20 件のうち、変えた物 1 件・5.0%）" in text
+    assert "数えから外した物: 2 件" in text
+
+
+def test_recount_puts_wording_back(wording_log: Log) -> None:
+    wording_log.move("reclassify", 10)
+    assert wording_log.move("recount", 11) == 1
+    assert wording_log.move("recount", 10) == 0
+    text = wording_log.summary()
+    assert "**当たる**。仮決定 40 件のうち、人間が変えた物が 11 件" in text
+    assert "数えから外した物: 0 件" in text
+    assert "数えに戻した 10 件の控え" in text
+
+
+def test_wording_does_not_hide_a_defect(wording_log: Log) -> None:
+    wording_log.move("reclassify", 11)
+    wording_log.run("defect", "--topic", TOPIC)
+    assert "**当たる**。仮決定が原因の不具合が、1 件 main に入った" in wording_log.summary()
+
+
+def test_wording_more_than_changed_is_refused(
+    wording_log: Log, capsys: pytest.CaptureFixture[str]
+) -> None:
+    wording_log.move("reclassify", 10)
+    wording_log.ask("2026-12-28 11:00", provisional=5)
+    before = wording_log.path.read_bytes()
+    capsys.readouterr()
+    assert wording_log.answer("2026-12-28 11:10", provisional=1, wording=2) == 1
+    assert "人間が変えた仮決定の数（1 件）より多い" in capsys.readouterr().out
+    assert wording_log.answer("2026-12-28 11:10", provisional=1, wording=-1) == 1
+    assert wording_log.move("reclassify", 2) == 1
+    assert "今数えている物（1 件）より多い" in capsys.readouterr().out
+    assert wording_log.move("reclassify", 0) == 1
+    assert wording_log.move("reclassify", 1, topic="unknown") == 1
+    assert wording_log.path.read_bytes() == before
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        ("2026-12-28_example/answers_missing.md", "が無い"),
+        ("2026-12-28_example/ask_1.md", "answers_"),
+        ("../answers_x.md", "answers_"),
+        ("人間が変えてよいと言った", "answers_"),
+    ],
+)
+def test_moving_needs_the_answer_of_the_human(
+    wording_log: Log, capsys: pytest.CaptureFixture[str], source: str, expected: str
+) -> None:
+    before = wording_log.path.read_bytes()
+    capsys.readouterr()
+    for command in ("reclassify", "recount"):
+        assert wording_log.move(command, 1, source=source) == 1
+    assert expected in capsys.readouterr().out
+    assert wording_log.path.read_bytes() == before
+
+
+def test_wording_is_the_only_reason(wording_log: Log) -> None:
+    argv = ["reclassify", "--topic", TOPIC, "--items", "1", "--source", SOURCE]
+    for extra in ([], ["--reason", "design"]):
+        with pytest.raises(SystemExit):
+            wording_log.run(*argv, *extra)
+    row = {"kind": "reclassify", "topic": TOPIC, "at": "2026-12-28 11:00", "items": 1}
+    problem = confirmation_log.record_problem({**row, "reason": "design", "source": SOURCE})
+    assert problem is not None
+    assert "wording" in problem
 
 
 # ---------- 読めない行 ----------
