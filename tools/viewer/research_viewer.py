@@ -88,7 +88,8 @@
   「結果」を押せる版と同じ。D48 の前提の決定 4）。
 - **「診断」**（D48 §3.3、決定 D48-1〜D48-4）: 選んだ版の負け方の要点（4 つの問いと診断の値を
   標準の組・候補の組の 2 列で）、一番良い・悪い区分の枠、組ごとの細かい表の閉じた折りたたみ。
-  判定の言葉・印は付けず、色は要点と枠の中の負の値の赤い文字だけ（前提の決定 7）。
+  判定の言葉・印は付けず、色は要点と枠の中の負の値の赤い文字だけ（前提の決定 7）。スプレッドを
+  時刻で変わる幅の表で計算した版だけ、見出しのすぐ下に費用の前提の注記を出す（D48 第9.6節）。
 - **「戦略」**（D43 §5.4.1 の 6、仮置き 19〜22。D30-10 (a)・D41-3 (b) を置き換え）: 上から ルール
   （カードの `rule`）→ 規則の図（詳しい説明の道具と同じ `readback.figures_section`。3 つを横に並べ、
   幅が 1,100px 未満なら縦に積む）と注記（版 2 以降は「ルールと図は版 1 のカードのもの」）→
@@ -161,7 +162,12 @@ from tools.ops.research_runner.screening import (
 )
 from tools.ops.research_runner.workcopy import fetched_at
 from tools.viewer.card_states import RUNNING, UNREADABLE, WAITING, RunnerCard, runner_cards
-from tools.viewer.diagnostics_data import DiagnosticsCache, cache_path, read_version_diagnostics
+from tools.viewer.diagnostics_data import (
+    DiagnosticsCache,
+    cache_path,
+    cost_premise,
+    read_version_diagnostics,
+)
 from tools.viewer.diagnostics_tab import DIAGNOSTICS_CSS, detail_tables, tab_html
 from tools.viewer.markdown_html import Document, convert
 from tools.viewer.names import (
@@ -421,7 +427,12 @@ def _run_version(directory: Path, diagnostics_cache: DiagnosticsCache | None = N
     diagnostics_html = ""
     if report_text:
         diagnostics = read_version_diagnostics(directory, outcome, diagnostics_cache)
-        diagnostics_html = tab_html(version, diagnostics, detail_tables(report_text))
+        diagnostics_html = tab_html(
+            version,
+            diagnostics,
+            detail_tables(report_text),
+            cost_premise(outcome, experiment, report_text),
+        )
     return VersionView(
         name=str(manifest.get("experiment_name") or experiment.get("id")),
         version=version,

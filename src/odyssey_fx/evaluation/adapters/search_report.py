@@ -2974,6 +2974,17 @@ def _r_reasons(report: TradeDiagnosticsReport) -> str:
     )
 
 
+def _cost_premise_note(found: _SpreadTableRuns) -> str:
+    """費用の前と後の損益の表に添える、費用の前提の文（D48 第9.6節の決定 1 と仮決定 e）。"""
+    if found.table_runs == 0:
+        return "費用はペアごとの固定値で、時間帯で変わる費用は入っていない"
+    note = (
+        "スプレッドは時刻と曜日で変わる幅の表の値（仮定付き）。スリッページはペアごとの固定値、"
+        "手数料は全ペア共通の固定値"
+    )
+    return note + "。固定の幅の実行も混ざっている" if found.fixed_runs else note
+
+
 def _trade_diagnostics_lines(inputs: _Inputs) -> list[str]:
     """順9 の小見出し「取引の診断（判定に使わない）」の本文（D44 §3.3 の 1・§5.3・§6.1）。
 
@@ -3053,13 +3064,15 @@ def _trade_diagnostics_lines(inputs: _Inputs) -> list[str]:
             f"- スワップを計上しない run の取引: {costs.swap_unmodeled_count} 件（スワップの行には"
             " 0 として足した）"
         )
+    # 幅の表を使った版は、費用の前提の文を替え（D48 第9.6節の決定 1）、説明の文の幅を「その 1 分足の
+    # 時刻のマスの幅」と書く（D50 第8.1節。実装 PR 4 の確認ページ 1 回目の軽い確認）。固定の幅の
+    # 版の文は変えない。
+    spread_runs = _spread_table_runs(inputs)
+    table = spread_runs.table_runs > 0
     lines.append(
         "- 各行は損益への寄与（費用は負、受け取ったスワップは正）で、上の 5 行の和が費用の後の"
-        "損益。費用はペアごとの固定値で、時間帯で変わる費用は入っていない"
+        f"損益。{_cost_premise_note(spread_runs)}"
     )
-    # 幅の表を使った版は、説明の文の幅を「その 1 分足の時刻のマスの幅」と書く（D50 第8.1節。実装
-    # PR 4 の確認ページ 1 回目の軽い確認）。固定の幅の版の文は変えない。
-    table = _spread_table_runs(inputs).table_runs > 0
     lines.extend(_excursion_lines(report.excursions, table=table))
     lines.extend(_segment_and_funnel_lines(report))
     lines.extend(_width_lines(report.widths, missing_old=report.schema_version < 4))

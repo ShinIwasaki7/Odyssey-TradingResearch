@@ -43,6 +43,7 @@ from tools.viewer import demo_diagnostics, diagnostics_data, diagnostics_tab
 from tools.viewer import research_viewer as rv
 from tools.viewer.diagnostics_data import (
     REASON_MISMATCH,
+    CostPremise,
     DiagnosticsState,
     PickedSegment,
     SegmentPicks,
@@ -462,6 +463,63 @@ def test_the_strategy_page_has_four_tabs_and_the_diagnostics_payload(tmp_path: P
         "1. 判定",
         "3. fold ごとの成績",
     ]
+
+
+_PREMISE_TITLES = {
+    "spread_table": "費用は時刻で変わる幅（仮定付き）",
+    "spread_mixed": "費用の前提が混ざっています",
+    "spread_unknown": "費用の前提を確かめられません",
+}
+_FIXED_SENTENCE = "費用はペアごとの固定値で、時間帯で変わる費用は入っていない"
+_TABLE_SENTENCE = (
+    "スプレッドは時刻と曜日で変わる幅の表の値（仮定付き）。スリッページはペアごとの固定値、"
+    "手数料は全ペア共通の固定値"
+)
+
+
+@pytest.mark.parametrize("state", list(_PREMISE_TITLES))
+def test_the_premise_note_is_right_under_the_heading_of_the_diagnostics_tab(
+    tmp_path: Path, state: str
+) -> None:
+    """レポートの書き手の本物の行から作った人工の版で、注記・細かい表の文・範囲（診断のタブだけ）を
+    見る（D48 第9.6節の 1・a・c・d・e）。控えを使う 2 回目の作り直しでも同じ。"""
+    demo_diagnostics.add_diagnostics(write_run(tmp_path, 1, [20, 50]), state)
+    for _ in range(2):
+        run_viewer(tmp_path)
+        page = strategy_page_text(tmp_path, "synthetic_cross")
+        (version,) = _page_data(page)["versions"]
+        tab = version["diagnostics"]
+        head, rest = tab.split("</h2>", 1)
+        assert "diag-cost" not in head
+        assert rest.startswith(f'<div class="diag-cost"><b>{_PREMISE_TITLES[state]}</b><p>')
+        assert tab.count('<div class="diag-cost">') == 1
+        assert rest.split("</p></div>", 1)[1].startswith('<p class="diag-lead">')
+        # 細かい表の文は表の版の文（両方の組）。混ざる版だけ、混ざっている旨が続く。
+        assert tab.count(_TABLE_SENTENCE) == 2 and _FIXED_SENTENCE not in tab
+        mixed = _TABLE_SENTENCE + "。固定の幅の実行も混ざっている"
+        assert tab.count(mixed) == (2 if state == "spread_mixed" else 0)
+        others = json.dumps({**version, "diagnostics": ""}, ensure_ascii=False)
+        assert "diag-cost" not in others
+
+
+def test_a_fixed_width_version_has_no_premise_note(tmp_path: Path) -> None:
+    _diagnosed_run(tmp_path)
+    run_viewer(tmp_path)
+    (version,) = _page_data(strategy_page_text(tmp_path, "synthetic_cross"))["versions"]
+    assert "diag-cost" not in version["diagnostics"]
+    assert version["diagnostics"].count(_FIXED_SENTENCE) == 2
+
+
+@pytest.mark.parametrize("premise", list(CostPremise))
+def test_a_tab_with_only_a_reason_has_no_premise_note(tmp_path: Path, premise: CostPremise) -> None:
+    """要点を出さないタブには出さない。片方の組だけ読めない版には出す（D48 第9.6節の g）。"""
+    absent: tuple[dict[str, Any] | None, ...] = (None, {"search": {}})
+    for record in absent:
+        diagnostics = read_version_diagnostics(tmp_path, record)
+        assert tab_html(1, diagnostics, {}, premise) == tab_html(1, diagnostics, {})
+    directory, outcome = _version(tmp_path, build_report(_losing_book()))
+    one_group = tab_html(1, read_version_diagnostics(directory, outcome), {}, premise)
+    assert ("diag-cost" in one_group) is (premise is not CostPremise.FIXED)
 
 
 def test_the_viewer_rebuilds_from_the_cache_without_reading_again(
