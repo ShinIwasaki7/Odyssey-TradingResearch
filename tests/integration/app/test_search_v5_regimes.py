@@ -12,6 +12,7 @@ T02 の人工データを受け入れた作業場に候補の組の snapshot を
 - レポートの順 9「診断」に小見出し「局面（判定に使わない）」が出て、判定の節（順 1〜8）には局面が
   出ない（決定 165）。
 - 日足の読み出しは封印・隔離の partition を読まない（読もうとすると足を読む前に止まる。RP5-15）。
+- 日足の読み出しも「いまの組」の足を使う（D67 第3.1節の 4）。
 - 局面の成果物を壊しても・局面が出せなくても、判定の値は変わらない（RP5-16）。
 
 人工データだけを使う（実価格・成績の値は確かめない。件数・識別子・構造だけを見る）。
@@ -42,7 +43,7 @@ from odyssey_fx.evaluation.adapters.search_report import build_search_report
 from odyssey_fx.evaluation.application.ports import DailyBarsUnavailable
 from odyssey_fx.evaluation.domain.metrics import METRIC_SET_VERSIONS
 from odyssey_fx.evaluation.domain.regimes import RegimeLabel, RegimeReportStatus
-from odyssey_fx.evaluation.domain.variant import VARIANTS, Variant
+from odyssey_fx.evaluation.domain.variant import VARIANTS, Paired, Variant
 from odyssey_fx.marketdata.domain.errors import HoldoutAccessViolation
 from odyssey_fx.strategy.catalog.initial import INITIAL_CATALOG
 from tests.fixtures.acceptance.t02_workspace import T02Workspace, accept_candidate, build_workspace
@@ -57,6 +58,7 @@ from tests.fixtures.evaluation.search_experiments import (
     _run,
     write_search_experiment,
 )
+from tests.fixtures.synthetic.bar_reads import BarReads, watched_bar_reads
 
 #: 1 試行（両軸とも値 1 つ）。両 fold で同じ試行が選ばれ、経路は 1 区間になる。
 ONE_TRIAL: Final = (
@@ -85,6 +87,9 @@ class _Setup:
     out: Path
     code: int
     output: str
+    #: 探索 1 回が読んだ足の記録と、終わった後に残っていた足の本数。
+    reads: BarReads
+    bars_left: int
 
 
 @pytest.fixture(scope="module")
@@ -112,8 +117,18 @@ def setup(tmp_path_factory: pytest.TempPathFactory) -> _Setup:
         encoding="utf-8",
     )
     out = root / "out"
-    code, output = _run(workspace, experiment, out)
-    return _Setup(workspace=workspace, experiment=experiment, out=out, code=code, output=output)
+    with watched_bar_reads() as reads:
+        code, output = _run(workspace, experiment, out)
+        bars_left = reads.held
+    return _Setup(
+        workspace=workspace,
+        experiment=experiment,
+        out=out,
+        code=code,
+        output=output,
+        reads=reads,
+        bars_left=bars_left,
+    )
 
 
 def _directory(setup: _Setup) -> Path:
@@ -208,7 +223,7 @@ def _daily_source(setup: _Setup) -> composition._SearchDailyBars:
         loaded, parts, setup.out, setup.workspace.repo / "data/swap_tables"
     )
     return composition._SearchDailyBars(
-        loaded=loaded, parts=parts, publication_logs=runner.publication_logs, timeframe_id="1d_ny17"
+        loaded=loaded, current=runner.current, timeframe_id="1d_ny17"
     )
 
 
@@ -228,6 +243,25 @@ def test_rp5_15_reading_daily_bars_into_the_sealed_partitions_stops_before_readi
     monkeypatch.setattr(composition.SnapshotInputs, "verified_bars", no_read)
     with pytest.raises(HoldoutAccessViolation, match="outside the research history"):
         source.daily_bars(Variant.CANDIDATE, UtcTime.parse("2015-01-21T22:00:00Z"))
+
+
+def test_the_daily_bars_come_from_the_bars_of_the_current_variant(
+    setup: _Setup, tmp_path: Path
+) -> None:
+    """2 回目（同じ版の再実行）は計算が全部使い回され、最初に足を読むのは局面の日足の口になる。"""
+    out = tmp_path / "out"
+    shutil.copytree(setup.out, out, symlinks=True)
+    with watched_bar_reads() as again:
+        code, output = _run(setup.workspace, setup.experiment, out)
+        assert code == 0, output
+        left = again.held
+    snapshots = read_experiment_manifest(_directory(setup)).snapshot_id
+    assert isinstance(snapshots, Paired)
+    for reads, held in ((setup.reads, setup.bars_left), (again, left)):
+        assert reads.snapshots() == [str(snapshot) for _, snapshot in snapshots.items()]
+        assert reads.held_before(str(snapshots.candidate)) == 0
+        assert len(reads.reads) == len({path for path, _ in reads.reads})
+        assert held == 0
 
 
 def test_rp5_16_unavailable_regimes_do_not_change_the_judgement(

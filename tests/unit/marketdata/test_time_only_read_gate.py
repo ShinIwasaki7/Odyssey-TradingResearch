@@ -69,7 +69,7 @@ def _stored(
 def _spoil(store: ParquetSnapshotStore, snapshot_id: str, partition_id: PartitionId) -> None:
     """partition のファイルを Parquet でないバイト列にする（開こうとすれば別の例外で落ちる）。
 
-    Parquet を開く関数の記録（`opened`）は `polars.read_parquet` だけを見るので、読み方が変わっても
+    Parquet を開く関数の記録（`opened`）は polars の 2 つの関数だけを見るので、読み方が変わっても
     「開かない」を確かめられるよう、ファイルの側でも開けば失敗するようにしておく。
     """
     path = store.partition_file(snapshot_id, partition_id)
@@ -81,13 +81,18 @@ def _spoil(store: ParquetSnapshotStore, snapshot_id: str, partition_id: Partitio
 def opened(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     """保存の部品が partition の Parquet を開いたら、そのパスを記録する。"""
     calls: list[str] = []
-    original = pl.read_parquet
 
-    def spy(source: Any, *args: Any, **kwargs: Any) -> Any:
-        calls.append(str(source))
-        return original(source, *args, **kwargs)
+    def watch(name: str) -> None:
+        original = getattr(pl, name)
 
-    monkeypatch.setattr(pl, "read_parquet", spy)  # 保存の部品は呼ぶ時に `pl.read_parquet` を引く
+        def spy(source: Any, *args: Any, **kwargs: Any) -> Any:
+            calls.append(str(source))
+            return original(source, *args, **kwargs)
+
+        monkeypatch.setattr(pl, name, spy)  # 保存の部品は、呼ぶ時に `pl` から関数を引く
+
+    watch("read_parquet")
+    watch("scan_parquet")
     return calls
 
 

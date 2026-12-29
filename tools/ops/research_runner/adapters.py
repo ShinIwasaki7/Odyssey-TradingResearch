@@ -1011,6 +1011,7 @@ class LocalEvaluation:
         from odyssey_fx.app.composition import prepare_search
         from odyssey_fx.app.config.loader import ConfigError
         from odyssey_fx.common.errors import KernelValueError
+        from odyssey_fx.marketdata.domain.errors import PartitionFileDamaged
 
         loaded = verification.loaded
         if loaded is None:
@@ -1018,10 +1019,11 @@ class LocalEvaluation:
         started = time.monotonic()
         try:
             prepare_search(loaded=loaded, snapshots_root=self.snapshots, repo_root=worktree)
+        except (PartitionFileDamaged, OSError) as exc:
+            # 足のファイルが無い・壊れているのはデータの置き場の故障で、カードの中身の理由ではない。
+            raise ToolFailure(f"準備の確かめで snapshot を開けない: {type(exc).__name__}") from exc
         except (ConfigError, KernelValueError) as exc:
             raise PrepareFailed(type(exc).__name__) from exc
-        except OSError as exc:
-            raise ToolFailure(f"準備の確かめで snapshot を開けない: {type(exc).__name__}") from exc
         seconds = int(time.monotonic() - started)
         rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
         # macOS はバイト、Linux はキロバイト。

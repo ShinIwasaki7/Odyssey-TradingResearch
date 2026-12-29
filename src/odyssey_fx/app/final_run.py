@@ -722,6 +722,7 @@ class RecordedFinalRunner:
             calendar=environment.calendar,
             timeframe_defs=environment.timeframe_defs,
         )
+        research_bars = _research_bars(store, research)
         readables: dict[str, ReadableSnapshot] = {}
         sealed_bars: dict[PartitionId, tuple[Bar, ...]] = {}
         for item in grant.reads:
@@ -757,7 +758,7 @@ class RecordedFinalRunner:
             snapshot=research.snapshot,
             allowed_partitions=allowed_research | frozenset(sealed_bars),
             partition_bars={
-                **{key: research.partition_bars[key] for key in allowed_research},
+                **{key: research_bars[key] for key in allowed_research},
                 **sealed_bars,
             },
             schedules=schedules,
@@ -987,6 +988,7 @@ class RecordedFinalRunner:
             calendar=environment.calendar,
             timeframe_defs=environment.timeframe_defs,
         )
+        research_bars = _research_bars(ParquetSnapshotStore(root=self._snapshots_root), research)
         allowed_research = (
             frozenset(item for snapshot, item in research_partitions if snapshot == conversion_id)
             & research.allowed_partitions
@@ -996,7 +998,7 @@ class RecordedFinalRunner:
             research.snapshot,
             allowed,
             {
-                **{key: research.partition_bars[key] for key in allowed_research},
+                **{key: research_bars[key] for key in allowed_research},
                 **conversion_bars,
             },
             label="ConversionQuotes",
@@ -1047,6 +1049,21 @@ class RecordedFinalRunner:
             )
 
         return supply
+
+
+def _research_bars(
+    store: ParquetSnapshotStore, research: SnapshotInputs
+) -> dict[PartitionId, tuple[Bar, ...]]:
+    """研究の期間の足を、この場で全部読む。
+
+    最終検証は、足を読む所・順番・照合・失敗の出し方を変えない（D67 第3.1節の 6）ので、使うときに
+    読む `SnapshotInputs.partition_bars` は使わない。
+    """
+    snapshot_id = str(research.snapshot.snapshot_id)
+    return {
+        partition_id: tuple(store.read_partition(snapshot_id, partition_id))
+        for partition_id in sorted(research.allowed_partitions, key=str)
+    }
 
 
 @dataclass(frozen=True, slots=True)
