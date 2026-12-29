@@ -59,11 +59,12 @@ from __future__ import annotations
 
 import itertools
 import re
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import timedelta
 from decimal import Context, Decimal, localcontext
 from enum import Enum
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Final
 
 from odyssey_fx.backtest.domain.account import AccountSpec
@@ -122,7 +123,7 @@ from odyssey_fx.evaluation.domain.policy_basis import (
 from odyssey_fx.evaluation.domain.regimes import RegimeSpec
 from odyssey_fx.evaluation.domain.splits import FinalHoldoutSpec, Fold, SplitStandard
 from odyssey_fx.evaluation.domain.status import EvaluationStatus
-from odyssey_fx.evaluation.domain.variant import VARIANTS, Paired, Variant
+from odyssey_fx.evaluation.domain.variant import VARIANTS, Paired, RunVariants, Variant
 from odyssey_fx.marketdata.domain.series import SeriesId
 from odyssey_fx.marketdata.domain.time_rule import TimeRuleTableRef
 from odyssey_fx.strategy.compiler.compiled import CompileError
@@ -150,6 +151,7 @@ __all__ = [
     "SELECTABLE_METRIC_KINDS",
     "TRIAL_LEDGER_SCHEMA_VERSION",
     "TRIAL_LEDGER_SCHEMA_VERSION_2",
+    "TRIAL_LEDGER_SCHEMA_VERSION_4",
     "AggregateCondition",
     "CandidateStatus",
     "ChangeKind",
@@ -172,6 +174,7 @@ __all__ = [
     "FrequencyAssessment",
     "FrequencyClass",
     "LEDGER_BASELINE_PREFIX",
+    "LEDGER_ENTRY_TYPES",
     "LedgerCounts",
     "LedgerResults",
     "LedgerRowKind",
@@ -210,6 +213,7 @@ __all__ = [
     "TrialLedgerDefect",
     "TrialLedgerEntry",
     "TrialLedgerEntryV3",
+    "TrialLedgerEntryV4",
     "TrialLedgerEvent",
     "TrialLedgerLine",
     "TrialPhase",
@@ -2186,7 +2190,8 @@ class CombinedVerdict:
 
     `split` は「組の間で割れた」（両組とも判定が出て片方だけが満たす）とき `True`。`hold` は組の
     保留の印で、組の判定が「証拠不足」でなければ `None`。「証拠不足」のときは `True`（保留）・
-    `False`（保留にしない）・`None`（値なし。収益性を判定できない組がある。要決定 3）。
+    `False`（保留にしない）・`None`（値なし。収益性を判定できない組がある（要決定 3）か、候補の組を
+    走らせていない（D68 §8 の仮決定 4））。
     """
 
     verdict: SearchVerdict
@@ -2238,8 +2243,11 @@ def _combined_hold(items: Sequence[VariantOutcome]) -> bool | None:
     return True
 
 
-def combine_verdicts(standard: VariantOutcome, candidate: VariantOutcome) -> CombinedVerdict:
+def combine_verdicts(standard: VariantOutcome, candidate: VariantOutcome | None) -> CombinedVerdict:
     """組の判定（D09 §7.12 の順。最初に当てはまるもの）。
+
+    0. 候補の組を走らせていない（`None`。D68 §3.3）→ 標準の組の区分のまま。割れたとはせず、組の
+       保留の印は値なし。標準の組が「満たす」なら、候補の組の結果が要るので構造エラー。
 
     1. どちらかの組が「判定できない」→ 判定できない。
     2. 両組が「満たす」（用途が機構の確認なら「機構の確認で条件をすべて満たした」）→ 満たす。
@@ -2251,10 +2259,16 @@ def combine_verdicts(standard: VariantOutcome, candidate: VariantOutcome) -> Com
     すべて保留の印を持つとき `True`。印が値なしの組があり、`False` の組が無ければ `None`（値なし。
     要決定 3、実装 PR の仮置き 72）。
     """
-    if not isinstance(standard, VariantOutcome) or not isinstance(candidate, VariantOutcome):
-        raise KernelValueError("combine_verdicts requires two VariantOutcome")
-    if standard.variant is not Variant.STANDARD or candidate.variant is not Variant.CANDIDATE:
+    if not isinstance(standard, VariantOutcome) or not isinstance(candidate, VariantOutcome | None):
+        raise KernelValueError("combine_verdicts requires VariantOutcome values")
+    if standard.variant is not Variant.STANDARD or (
+        candidate is not None and candidate.variant is not Variant.CANDIDATE
+    ):
         raise KernelValueError("combine_verdicts requires the standard and the candidate outcome")
+    if candidate is None:
+        if standard.verdict in _MET_VERDICTS:
+            raise KernelValueError("標準の組が「満たす」なら、候補の組の結果も要る（D68 §3.3）")
+        return CombinedVerdict(verdict=standard.verdict, split=False, hold=None)
     if standard.purpose is not candidate.purpose:
         raise KernelValueError("both variants are judged against the same research policy")
     pair = (standard, candidate)
@@ -2296,18 +2310,19 @@ def _require_verdict_purpose(verdict: SearchVerdict, purpose: StandardPurpose) -
 class SearchOutcome:
     """結末記録の探索の項目（D09 §3・§10.6。2026-10-21 改訂: 組ごとの値と組の判定を持つ）。
 
-    `variants` は組ごとの値（`VariantOutcome`）、`combined` は組の判定（1 実行に 1 つ。D09 §7.12）、
-    `ledger_execution` は試行台帳の実行番号、`purpose` は評価基準の用途。
+    `variants` は組ごとの値（`VariantOutcome`。走らせていない候補の組は `None`。D68 §3.3）、
+    `combined` は組の判定（1 実行に 1 つ。D09 §7.12）、`ledger_execution` は試行台帳の実行番号、
+    `purpose` は評価基準の用途。
     """
 
-    variants: Paired[VariantOutcome]
+    variants: RunVariants[VariantOutcome]
     combined: CombinedVerdict
     ledger_execution: int
     purpose: StandardPurpose
 
     def __post_init__(self) -> None:
-        if not isinstance(self.variants, Paired):
-            raise KernelValueError("SearchOutcome.variants must be Paired[VariantOutcome]")
+        if not isinstance(self.variants, RunVariants):
+            raise KernelValueError("SearchOutcome.variants must be RunVariants[VariantOutcome]")
         self.variants.require(VariantOutcome, "SearchOutcome.variants")
         for variant, item in self.variants.items():
             if item.variant is not variant:
@@ -2319,7 +2334,7 @@ class SearchOutcome:
         if any(item.purpose is not self.purpose for _, item in self.variants.items()):
             raise KernelValueError("SearchOutcome: 組の用途が実験の用途と違う")
         if self.combined != combine_verdicts(self.variants.standard, self.variants.candidate):
-            raise KernelValueError("SearchOutcome.combined は両組の判定から導いた値（D09 §7.12）")
+            raise KernelValueError("SearchOutcome.combined は組の判定から導いた値（D09 §7.12）")
         _require_ledger_execution(self.ledger_execution)
 
     @property
@@ -3503,15 +3518,17 @@ def build_variant_outcome(
 
 def build_search_outcome(
     standard: VariantOutcome,
-    candidate: VariantOutcome,
+    candidate: VariantOutcome | None,
     ledger_execution: int,
 ) -> SearchOutcome:
-    """両組の結果から結末記録の探索の項目を作る（組の判定は `combine_verdicts`。D09 §7.12）。
+    """組の結果から結末記録の探索の項目を作る（組の判定は `combine_verdicts`。D09 §7.12）。
+
+    `candidate` は、候補の組を走らせていなければ `None`（D68 §3.3）。
 
     `ledger_execution` は試行台帳の実行番号（1 以上）で、呼び出し側が採番してから渡す。
     """
     return SearchOutcome(
-        variants=Paired(standard=standard, candidate=candidate),
+        variants=RunVariants(standard=standard, candidate=candidate),
         combined=combine_verdicts(standard, candidate),
         ledger_execution=ledger_execution,
         purpose=standard.purpose,
@@ -3790,10 +3807,13 @@ TRIAL_LEDGER_SCHEMA_VERSION_2: Final = 2
 #: これから書く行の形式版（人間の決定 2026-12-24。D46 の決定 D46-Q4・D46-R1）。版 2 の全項目に、
 #: 行の種類・前さばきの結果・前さばきの結果のファイルの要約値を足した（`TrialLedgerEntryV3`）。
 TRIAL_LEDGER_SCHEMA_VERSION: Final = 3
+#: 走らせていない候補の組の結果を空にできる行の形式版（D68 の決定 D68-2 = A）。項目は版 3 と同じ。
+#: 読むだけで、書き始めるのは D68 §5.1 の順 3。
+TRIAL_LEDGER_SCHEMA_VERSION_4: Final = 4
 
 
 class LedgerRowKind(Enum):
-    """試行台帳の行の種類（形式版 3 の `kind`。D46 の決定 D46-R1、D45 の決定 D45-9）。"""
+    """試行台帳の行の種類（形式版 3 以上の `kind`。D46 の決定 D46-R1、D45 の決定 D45-9）。"""
 
     #: 探索の実験。
     SEARCH = "SEARCH"
@@ -3942,20 +3962,23 @@ class VariantLedgerResult:
 class LedgerResults:
     """結末の行の組の結果（組の判定の印と組ごとの結果。実装 PR の仮置き 55）。
 
-    組の判定そのものは行の最上位の `verdict` に置く（最上位は実験の状態と組の判定）。
+    組の判定そのものは行の最上位の `verdict` に置く（最上位は実験の状態と組の判定）。走らせて
+    いない候補の組の結果は `None`（空でよい行かどうかは、読込の検査 L5 が見る。D68 §3.3）。
     """
 
     split: bool
     hold: bool | None
-    variants: Paired[VariantLedgerResult]
+    variants: RunVariants[VariantLedgerResult]
 
     def __post_init__(self) -> None:
         if not isinstance(self.split, bool):
             raise KernelValueError("LedgerResults.split must be a bool")
         if self.hold is not None and not isinstance(self.hold, bool):
             raise KernelValueError("LedgerResults.hold must be a bool or None")
-        if not isinstance(self.variants, Paired):
-            raise KernelValueError("LedgerResults.variants must be Paired[VariantLedgerResult]")
+        if not isinstance(self.variants, RunVariants):
+            raise KernelValueError(
+                "LedgerResults.variants must be RunVariants[VariantLedgerResult]"
+            )
         self.variants.require(VariantLedgerResult, "LedgerResults.variants")
 
 
@@ -3998,14 +4021,9 @@ class TrialLedgerEntry:
     def __post_init__(self) -> None:
         from odyssey_fx.evaluation.domain.experiment import ExperimentStatus
 
-        expected_version = (
-            TRIAL_LEDGER_SCHEMA_VERSION
-            if isinstance(self, TrialLedgerEntryV3)
-            else TRIAL_LEDGER_SCHEMA_VERSION_2
-        )
-        if isinstance(self.schema_version, bool) or self.schema_version != expected_version:
+        if LEDGER_ENTRY_TYPES.get(self.schema_version) is not type(self):
             raise KernelValueError(
-                f"{type(self).__name__}.schema_version must be {expected_version}"
+                f"{type(self).__name__} does not hold the schema_version {self.schema_version!r}"
             )
         if not isinstance(self.event, TrialLedgerEvent):
             raise KernelValueError("TrialLedgerEntry.event must be a TrialLedgerEvent")
@@ -4092,8 +4110,24 @@ class TrialLedgerEntryV3(TrialLedgerEntry):
             )
 
 
+@dataclass(frozen=True, slots=True)
+class TrialLedgerEntryV4(TrialLedgerEntryV3):
+    """形式版 4 の行（D68 の決定 D68-2 = A）。項目は版 3 と同じで、結末の行の候補の組の結果を
+    空にできる（空でよい条件は読込の検査 L5。D68 §3.3）。"""
+
+
+#: 読める行の形式版と、その型（形式版 1 の行は読込で止める）。
+LEDGER_ENTRY_TYPES: Final[Mapping[int, type[TrialLedgerEntry]]] = MappingProxyType(
+    {
+        TRIAL_LEDGER_SCHEMA_VERSION_2: TrialLedgerEntry,
+        TRIAL_LEDGER_SCHEMA_VERSION: TrialLedgerEntryV3,
+        TRIAL_LEDGER_SCHEMA_VERSION_4: TrialLedgerEntryV4,
+    }
+)
+
+
 def ledger_kind(entry: TrialLedgerEntry) -> LedgerRowKind:
-    """行の種類。形式版 3 は欄から、形式版 2 は名前の頭から読む（決定 D46-R7）。
+    """行の種類。形式版 3 以上は欄から、形式版 2 は名前の頭から読む（決定 D46-R7）。
 
     形式版 2 の行に前さばきは無い（前さばきの行は版 3 でだけ書く）ので、版 2 の行の名前が
     `screening_` で始まっていても探索（か基準）として読む。
@@ -4260,7 +4294,25 @@ def _shape_defect(entry: TrialLedgerEntry) -> str | None:
     if entry.frequency_class is not None:
         return "a FINISHED line keeps frequency_class null; the classes are per variant in results"
     if entry.results is None:
-        return "a FINISHED line has the results of both variants"
+        return "a FINISHED line has the results of the variants"
+    if entry.results.variants.candidate is None:
+        return _candidate_not_run_defect(entry, entry.results)
+    return None
+
+
+def _candidate_not_run_defect(entry: TrialLedgerEntry, results: LedgerResults) -> str | None:
+    """L5 の候補の組の結果が空の行: 空でよいのは、形式版 4 の、比較の基準でも「満たす」でもない行
+    だけ（D68 §3.3）。版の判定は標準の組の区分のままで、割れた・保留の印は付かない。"""
+    if not isinstance(entry, TrialLedgerEntryV4):
+        return "only a line of the schema version 4 may leave the candidate variant null"
+    if entry.kind is LedgerRowKind.BASELINE:
+        return "a baseline line always has the results of the candidate variant"
+    if entry.verdict in _MET_VERDICTS:
+        return "a line that meets the standard has the results of the candidate variant"
+    if entry.verdict is not results.variants.standard.verdict:
+        return "without the candidate variant the verdict is that of the standard variant"
+    if results.split or results.hold is not None:
+        return "without the candidate variant split is false and hold is null"
     return None
 
 
@@ -4280,7 +4332,7 @@ def _screening_finish_defect(entry: TrialLedgerEntryV3) -> str | None:
 def _verdict_purpose_defect(entry: TrialLedgerEntry) -> str | None:
     """L10: 判定と用途の組が実験の判定の手順4 で作れる組か（D09 §7.3。Q33）。
 
-    形式版 2 では組の判定（最上位の `verdict`）と組ごとの判定の両方に当てる（実装 PR の仮置き 55）。
+    組の判定（最上位の `verdict`）と、走らせた組ごとの判定の両方に当てる（実装 PR の仮置き 55）。
     """
     verdicts = [entry.verdict]
     if entry.results is not None:

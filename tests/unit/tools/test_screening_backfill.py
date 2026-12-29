@@ -551,6 +551,8 @@ def test_the_table_counts_cards_by_line_and_verdict(
     assert sum(int(_cells(text, "合計", name)[-1]) for name in ("落ちる", "通る")) == 1
     assert sum(line.startswith("| 版 ") for line in text.splitlines()) == 4
     assert "中央値 2.0 分" in text and "2.0 GiB" in text
+    # 「満たす」のほかの列は、候補の組を走らせていない版では決め方が違う（D68 §3.3 の注記）。
+    assert "「満たす」のほかの判定は、版によって決め方が少し違う。" in text
 
 
 def test_the_table_shows_no_names_and_no_values(

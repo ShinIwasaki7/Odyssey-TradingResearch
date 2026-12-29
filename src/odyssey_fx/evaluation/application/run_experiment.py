@@ -156,7 +156,7 @@ from odyssey_fx.evaluation.domain.search import (
 from odyssey_fx.evaluation.domain.splits import SplitSpec
 from odyssey_fx.evaluation.domain.status import EvaluationStatus
 from odyssey_fx.evaluation.domain.trade_diagnostics import trade_diagnostics_digest
-from odyssey_fx.evaluation.domain.variant import VARIANTS, Paired, Variant
+from odyssey_fx.evaluation.domain.variant import VARIANTS, Paired, RunVariants, Variant
 from odyssey_fx.marketdata.domain.calendar import TradingCalendar
 from odyssey_fx.strategy.compiler.compiled import CompiledStrategy
 
@@ -1659,10 +1659,12 @@ class RunExperiment:
     def reproduce_search(
         self,
         prepared: PreparedSearch,
-        recorded: Paired[RecordedSearch],
+        recorded: RunVariants[RecordedSearch],
         segments: SegmentPlanner,
     ) -> tuple[ReproductionRow, ...]:
         """探索の実験を別の成果物の基点でやり直し、保存済みの記録と照合する（D13-25 (a)）。
+
+        元の実験で走らせた組だけをやり直す（D68 §8 の仮決定 6）。
 
         (1) 独立口座の単位: 試行記録のある各単位の run をやり直し、`run_id` と結果のダイジェストを
         試行記録の値と照合し、選定区間の結果から選定を計算し直して選定記録と照合する。(2) 経路の
@@ -1670,7 +1672,8 @@ class RunExperiment:
         を読んで使わない。仮置き 20）、各区間の `RunId`・結果のダイジェスト・終わりの残高を区間の
         開始記録・終端の記録と照合する。記録は書かない（run と評価の成果物だけを別の基点に書く）。
         """
-        return self._reproduce(prepared, dict(recorded.items()), VARIANTS, segments, _no_boundary)
+        by_variant = dict(recorded.items())
+        return self._reproduce(prepared, by_variant, tuple(by_variant), segments, _no_boundary)
 
     def reproduce_variant(
         self,

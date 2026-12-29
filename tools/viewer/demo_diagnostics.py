@@ -387,6 +387,7 @@ def _rendered(
 class _Plan:
     """見本の 1 つの版の、組ごとの材料の作り方と、ファイルを書いた後の細工。"""
 
+    #: 候補の組が無ければ、候補の組を走らせていない版（D68 §3.3）。
     recipes: Mapping[Variant, str]
     #: ダイジェストを書き換える組（ファイルが記録と合わない = 読めない）。
     tampered: tuple[Variant, ...] = ()
@@ -407,6 +408,7 @@ _PLANS: Final[Mapping[str, _Plan]] = {
     "unavailable": _Plan({_STANDARD: "main", _CANDIDATE: "unavailable"}),
     "unreadable": _Plan({_STANDARD: "main", _CANDIDATE: "main"}, bad_record=True),
     "tied": _Plan({_STANDARD: "tied", _CANDIDATE: "tied"}),
+    "standard_only": _Plan({_STANDARD: "main"}),
     "spread_table": _Plan({_STANDARD: "main", _CANDIDATE: "second"}, spread="table"),
     "spread_mixed": _Plan({_STANDARD: "main", _CANDIDATE: "second"}, spread="mixed"),
     "spread_unknown": _Plan(
@@ -423,6 +425,7 @@ DEMO_STATES: Final[Mapping[str, str]] = {
     "unavailable": "候補の組だけ出せなかった",
     "unreadable": "両方の組が読めない（記録の欄を読めない）",
     "tied": "区分の平均がすべて同じ（同じ値の区分をすべて並べる）",
+    "standard_only": "候補の組を走らせていない（標準の組が満たさなかった）",
     "spread_table": "費用は時刻で変わる幅の表（見出しの下に注記。D48 第9.6節）",
     "spread_mixed": "表を使った実行と固定の幅の実行が混ざっている",
     "spread_unknown": "費用の前提を確かめられない（設定と記録が食い違う）",
@@ -451,6 +454,12 @@ def add_diagnostics(directory: Path, state: str) -> None:
     premise: list[str] = []
     section = ["", "## 9. 診断（判定に使わない）", ""]
     for variant in VARIANTS:
+        label = "標準の組（standard）" if variant is _STANDARD else "候補の組（candidate）"
+        section.extend([f"### {label}", ""])
+        if variant not in plan.recipes:
+            outcome["search"]["variants"] = {_STANDARD.value: {}, variant.value: None}
+            section.extend(["標準の組が満たさなかったので、走らせていない。", ""])
+            continue
         text, digest, lines, basis = _rendered(plan.recipes[variant], variant, plan.spread)
         path = directory / "search" / f"trade_diagnostics_{variant.value}.json"
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -458,8 +467,7 @@ def add_diagnostics(directory: Path, state: str) -> None:
         if variant in plan.tampered:
             digest = "0" * 64
         digests.append({"variant": variant.value, "digest": digest})
-        label = "標準の組（standard）" if variant is _STANDARD else "候補の組（candidate）"
-        section.extend([f"### {label}", "", "#### 取引の診断（判定に使わない）", ""])
+        section.extend(["#### 取引の診断（判定に使わない）", ""])
         section.extend(lines)
         section.append("")
         if basis:

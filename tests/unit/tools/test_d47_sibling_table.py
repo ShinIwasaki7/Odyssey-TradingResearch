@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -14,8 +15,10 @@ import pytest
 from tests.fixtures.hypothesis_cards import card_bytes, card_data, with_rationale
 from tools.ops.hypothesis_cards.card import experiment_id_of
 from tools.viewer import research_viewer as rv
+from tools.viewer.diagnostics_data import candidate_not_run
 from tools.viewer.names import experiment_strategy_name
 from tools.viewer.siblings import (
+    CANDIDATE_NOT_RUN,
     DEFINITION_TEXT,
     GROUPS_SPLIT,
     MINUS,
@@ -80,6 +83,28 @@ def test_direction_of(
     signs: tuple[int | None, ...] | None, place: str, expected: tuple[str, int | None]
 ) -> None:
     assert direction_of(_way(signs=signs, place=place)) == expected
+
+
+# D68 §3.3: 候補の組を走らせていない版は「向きなし」。正負の比べに入れず、判定の区分は比べに残る。
+def test_a_way_without_the_candidate_variant_has_no_direction() -> None:
+    outcome = {
+        "search": {
+            "combined": {"verdict": "BELOW_STANDARD", "split": False, "hold": None},
+            "variants": {
+                "standard": {
+                    "path": {"metrics": [["NET_RETURN_RATE", {"kind": "RATIO", "ratio": "0.5"}]]}
+                },
+                "candidate": None,
+            },
+        }
+    }
+    assert rv.net_signs(outcome) == (1, None) and candidate_not_run(outcome)
+    alone = replace(_way(signs=rv.net_signs(outcome)), candidate_not_run=True)
+    assert direction_of(alone) == (CANDIDATE_NOT_RUN, None)
+    assert CANDIDATE_NOT_RUN in fold_html([alone], alone.card_id)
+    minus = _way("a-20261120-pair-b", signs=(-1, -1))
+    assert not is_split([alone, minus])
+    assert is_split([alone, replace(minus, verdict="MEETS_STANDARD")])
 
 
 # D47 §6.4・表 2 の I2、PR4-5 = C・PR4-15: 割れは正負か判定の区分（満たす・満たさない）の違い。
