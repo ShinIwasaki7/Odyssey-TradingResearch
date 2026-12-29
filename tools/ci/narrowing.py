@@ -29,7 +29,7 @@ NARROW_ROUTINE_RESEARCH = True
 #: 1 か所。
 NARROW_TOOLS_ONLY = True
 
-#: 絞った実行でも必ず実行するテストの保存先（構造のテスト）。
+#: 絞った実行でも必ず実行するテストの場所（構造のテスト）。
 ALWAYS_RUN = "tests/architecture/"
 
 #: Voyager Research Engine が作る定型 PR のブランチの名前の始まり（D52 の仮置き 21）。

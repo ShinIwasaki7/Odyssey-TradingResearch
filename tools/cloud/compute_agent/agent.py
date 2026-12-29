@@ -247,7 +247,7 @@ class _BaselineUnavailable(Exception):
 
 @dataclass(frozen=True, slots=True)
 class AgentPaths:
-    """計算機の上の保存先（リポジトリの取り出しと作業場）。"""
+    """計算機の上の場所（リポジトリの取り出しと作業場）。"""
 
     repo: Path
     work: Path

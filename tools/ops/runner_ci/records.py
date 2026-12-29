@@ -439,7 +439,7 @@ def _boolean(value: object, where: str) -> list[str]:
 
 
 #: 版 1 の事前登録の注記の事前スクリーニングの設定の写し（D46 §8.2。実装 PR 4。取り出しの時点の
-#: `configs/runner/screening.yaml` の保存先・コミット・SHA-256・中身。いまは表示だけで線を
+#: `configs/runner/screening.yaml` の場所・コミット・SHA-256・中身。いまは表示だけで線を
 #: 置かない）。
 _SCREENING_COPY: Final = mapping(
     {

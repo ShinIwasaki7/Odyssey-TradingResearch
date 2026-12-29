@@ -79,7 +79,7 @@ __all__ = [
 #: `config.yaml` の形の版。
 CONFIG_SCHEMA: Final = 1
 
-#: ツールのファイルの保存先（コミットと未コミットの変更を記録する範囲）。
+#: ツールのファイルの場所（コミットと未コミットの変更を記録する範囲）。
 _TOOL_PATH: Final = "tools/evaluation_checks"
 
 
