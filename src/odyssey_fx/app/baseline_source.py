@@ -76,7 +76,7 @@ from odyssey_fx.evaluation.domain.experiment import (
     ExperimentStatus,
 )
 from odyssey_fx.evaluation.domain.path import PathEnd
-from odyssey_fx.evaluation.domain.variant import VARIANTS, Paired, Variant
+from odyssey_fx.evaluation.domain.variant import Paired, Variant
 from odyssey_fx.marketdata.domain.calendar import TradingCalendar
 
 __all__ = [
@@ -227,6 +227,11 @@ class FileSystemBaselineSource:
                 f"基準の実験の結末が完了でない（{outcome.status.value}）",
             )
         found = outcome.search.variants.of(variant)
+        if found is None:
+            return self._missing(
+                BaselineState.UNAVAILABLE,
+                "基準の実験の記録に候補の組の結果が無い（基準は必ず両方の組を走らせる決まり）",
+            )
         _, ends = read_path_records(directory, variant)
         profile = path_profile(
             variant=variant,
@@ -241,7 +246,8 @@ class FileSystemBaselineSource:
 
 
 def baseline_is_complete(directory: Path) -> bool:
-    """基準の実験の版のディレクトリの結末記録が完了で、探索の部分を持つか（D45 第18節）。
+    """基準の実験の版のディレクトリの結末記録が完了で、両組の結果を持つか（D45 第18節。候補の組の
+    結果が無い記録は、基準としては完了にしない。D68 §3.3）。
 
     経路の区間の run が 1 本も無い完了した基準（両組の全区間で試行が選ばれなかったなど）も完了と
     する（比べの材料は run を読まずに作れる。`baseline_path_run_ids` が空でも渡してよい）。
@@ -252,6 +258,7 @@ def baseline_is_complete(directory: Path) -> bool:
         outcome is not None
         and outcome.status is ExperimentStatus.COMPLETED
         and outcome.search is not None
+        and outcome.search.variants.candidate is not None
     )
 
 
@@ -259,7 +266,7 @@ def baseline_path_run_ids(directory: Path) -> tuple[str, ...]:
     """基準の実験の版のディレクトリから、比べの材料が読む経路の区間の run の識別子を返す。
 
     `path_profile` が資産の点と取引（`equity_points`・`segment_trade_facts`）を読む
-    `runs/<run_id>/` の run_id を、両組（標準・候補）について重複なく昇順で返す（実行器が AWS で
+    `runs/<run_id>/` の run_id を、走らせた組について重複なく昇順で返す（実行器が AWS で
     走った基準の使い捨ての写しを作るときに、写す run を決める。D45 第18節）。
 
     選び方は比べの材料の取引日の点（`baseline_comparison._days`）と同じにする: 経路が判定できない
@@ -278,8 +285,8 @@ def baseline_path_run_ids(directory: Path) -> tuple[str, ...]:
     if search is None:
         return ()
     found: set[str] = set()
-    for variant in VARIANTS:
-        summary = search.variants.of(variant).path
+    for variant, item in search.variants.items():
+        summary = item.path
         if summary.end is PathEnd.INCOMPLETE or not summary.segments:
             continue
         _, ends = read_path_records(directory, variant)

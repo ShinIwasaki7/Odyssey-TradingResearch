@@ -22,8 +22,8 @@
   選ぶ。平均（R）を出せる区分（R が決まる取引が下限以上）だけが対象。同じ値はすべて出す。対象が
   2 つ未満なら選ばない。
 - **無い・読めない理由**（D48 §7.1、前提の決定 10）: 組ごとに決める。途中で止まった（結末記録が
-  無い）・実装の前に走った・読めない（記録と合わない）・出せなかった・一部だけある。理由の文に
-  置き場のパスを出さない。
+  無い）・実装の前に走った・読めない（記録と合わない）・出せなかった・一部だけある・候補の組を
+  走らせていない（D68 §3.3）。理由の文に置き場のパスを出さない。
 - **控え**（D48 §8.3、前提の決定 12）: 読む時間を抑えるため、版ごと・組ごとの材料の小さな控えを
   画面のフォルダ（`runs/viewer/` か写しの画面の `runs/viewer_store/runs/viewer/`。版管理の外）の
   `diagnostics_cache.json` に置く。鍵は「版のディレクトリ・組・記録のダイジェスト・診断のファイルの
@@ -100,6 +100,7 @@ __all__ = [
     "VariantDiagnostics",
     "VersionDiagnostics",
     "cache_path",
+    "candidate_not_run",
     "cost_premise",
     "read_version_diagnostics",
 ]
@@ -150,6 +151,8 @@ class DiagnosticsState(Enum):
     UNREADABLE = "UNREADABLE"
     #: T5 出せなかった（ファイルの中で「出せない（理由）」）。
     UNAVAILABLE = "UNAVAILABLE"
+    #: 候補の組を走らせていない（標準の組が満たさなかった版。D68 §3.3）。
+    NOT_RUN = "NOT_RUN"
     #: T3 要点を出す（一部の表だけ無いこともある。`Missing`）。
     AVAILABLE = "AVAILABLE"
 
@@ -294,6 +297,7 @@ _STATE_MESSAGES: Final[Mapping[DiagnosticsState, str]] = {
     DiagnosticsState.UNAVAILABLE: (
         "この版の取引の診断は出せませんでした（{reason}）。判定は変わりません。"
     ),
+    DiagnosticsState.NOT_RUN: "標準の組が満たさなかったので、候補の組は走らせていません。",
 }
 
 
@@ -942,6 +946,16 @@ def _recorded_digests(outcome: Mapping[str, Any]) -> dict[str, str] | None:
     return found
 
 
+def candidate_not_run(outcome: Mapping[str, Any]) -> bool:
+    """結末記録の候補の組の欄が空（走らせていない。D68 §3.3）か。欄そのものが無い記録には当て
+    ない。"""
+    search = outcome.get("search")
+    variants = search.get("variants") if isinstance(search, Mapping) else None
+    if not isinstance(variants, Mapping) or Variant.CANDIDATE.value not in variants:
+        return False
+    return variants[Variant.CANDIDATE.value] is None
+
+
 def _file_sha256(path: Path) -> str | None:
     """診断のファイルのバイト列の SHA-256。読めなければ `None`（無い・権限が無い・ディレクトリ）。
 
@@ -1010,16 +1024,14 @@ def read_version_diagnostics(
             tuple(VariantDiagnostics(variant, DiagnosticsState.STOPPED) for variant in VARIANTS)
         )
     digests = _recorded_digests(outcome)
-    if digests is None:
-        return VersionDiagnostics(
-            tuple(
-                VariantDiagnostics(variant, DiagnosticsState.UNREADABLE, reason=REASON_BAD_RECORD)
-                for variant in VARIANTS
+
+    def read(variant: Variant) -> VariantDiagnostics:
+        if variant is Variant.CANDIDATE and candidate_not_run(outcome):
+            return VariantDiagnostics(variant, DiagnosticsState.NOT_RUN)
+        if digests is None:
+            return VariantDiagnostics(
+                variant, DiagnosticsState.UNREADABLE, reason=REASON_BAD_RECORD
             )
-        )
-    return VersionDiagnostics(
-        tuple(
-            _read_variant(directory, variant, digests.get(variant.value), used)
-            for variant in VARIANTS
-        )
-    )
+        return _read_variant(directory, variant, digests.get(variant.value), used)
+
+    return VersionDiagnostics(tuple(read(variant) for variant in VARIANTS))

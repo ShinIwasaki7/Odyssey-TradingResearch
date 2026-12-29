@@ -187,7 +187,7 @@ def _trade_count(setup: _Setup, variant: Variant) -> tuple[tuple[int, ...], int]
     _, runs = read_unit_records(directory, variant)
     folds: list[int] = []
     total = 0
-    for selection in outcome.search.variants.of(variant).selections:
+    for selection in dict(outcome.search.variants.items())[variant].selections:
         if selection.selected_trial_index is None:
             continue
         record = runs.get(
@@ -528,7 +528,7 @@ def _saved_categories(setup: _Setup, variant: Variant) -> dict[tuple[str, str], 
     assert outcome is not None and outcome.search is not None
     _, runs = read_unit_records(directory, variant)
     totals: dict[tuple[str, str], int] = {}
-    for selection in outcome.search.variants.of(variant).selections:
+    for selection in dict(outcome.search.variants.items())[variant].selections:
         if selection.selected_trial_index is None:
             continue
         record = runs[

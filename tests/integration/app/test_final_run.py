@@ -72,7 +72,7 @@ from odyssey_fx.evaluation.adapters.fs_store import FileSystemResultRepository
 from odyssey_fx.evaluation.application.ports import ColumnValueKind, TraceColumnSpec
 from odyssey_fx.evaluation.domain.final_validation import WINDOW_START, FinalReason
 from odyssey_fx.evaluation.domain.search import SearchVerdict
-from odyssey_fx.evaluation.domain.variant import VARIANTS, Paired, Variant
+from odyssey_fx.evaluation.domain.variant import VARIANTS, Paired, RunVariants, Variant
 from odyssey_fx.marketdata.adapters.parquet_store import ParquetSnapshotStore
 from odyssey_fx.marketdata.application.partition_digest import partition_digest_hex
 from odyssey_fx.marketdata.domain.access import (
@@ -307,7 +307,7 @@ def env(tmp_path_factory: pytest.TempPathFactory) -> Iterator[_Env]:
         facts = replace(
             recorded,
             completed=True,
-            verdicts=Paired(
+            verdicts=RunVariants(
                 standard=SearchVerdict.MEETS_STANDARD, candidate=SearchVerdict.MEETS_STANDARD
             ),
             combined=SearchVerdict.MEETS_STANDARD,
@@ -1449,7 +1449,7 @@ def conv_env(tmp_path_factory: pytest.TempPathFactory) -> Iterator[_ConvEnv]:
         facts = replace(
             recorded,
             completed=True,
-            verdicts=Paired(
+            verdicts=RunVariants(
                 standard=SearchVerdict.MEETS_STANDARD, candidate=SearchVerdict.MEETS_STANDARD
             ),
             combined=SearchVerdict.MEETS_STANDARD,

@@ -518,7 +518,7 @@ def _record(
         seed=seed,
         combined_verdict=outcome.combined.verdict.value,
         standard_verdict=outcome.variants.standard.verdict.value,
-        candidate_verdict=outcome.variants.candidate.verdict.value,
+        candidate_verdict=dict(outcome.variants.items())[Variant.CANDIDATE].verdict.value,
         profitability=standard.profitability.value,
         evidence=standard.evidence.value,
         hold=outcome.combined.hold,

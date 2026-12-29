@@ -28,12 +28,13 @@ D）が読む型を、記録票・結末記録・単位の記録・選定記録�
 from __future__ import annotations
 
 import dataclasses
+import json
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import timedelta
 from decimal import Decimal
 from pathlib import Path
-from typing import Final
+from typing import Any, Final
 
 import pytest
 
@@ -41,6 +42,7 @@ from odyssey_fx.backtest.domain.orders import OrderSide
 from odyssey_fx.backtest.domain.policies import RunEndMode
 from odyssey_fx.backtest.trace.result import HypotheticalCloseLine, RunStatus
 from odyssey_fx.common.canonical import digest
+from odyssey_fx.common.errors import KernelValueError
 from odyssey_fx.common.ids import ExperimentId, PositionId, RunId, SnapshotId
 from odyssey_fx.common.money import Money, Price, Quantity, decimal_from_str
 from odyssey_fx.common.refs import (
@@ -58,6 +60,8 @@ from odyssey_fx.evaluation.adapters.fs_store import (
     TRIAL_LEDGER_PATH,
     FileSystemExperimentStore,
     append_trial_ledger_file,
+    experiment_outcome_from_payload,
+    experiment_outcome_payload,
     read_experiment_manifest,
     read_experiment_outcome,
     read_ledger_binding,
@@ -115,6 +119,7 @@ from odyssey_fx.evaluation.domain.search import (
     SearchOutcome,
     SearchPlan,
     SearchPlanKind,
+    SearchVerdict,
     StandardPurpose,
     TrialLedgerBinding,
     TrialLedgerLine,
@@ -152,6 +157,7 @@ from tests.fixtures.evaluation.search_units import (
     train_unit,
     validation_unit,
 )
+from tests.fixtures.evaluation.standard_only import outcome_payload_without_candidate
 from tests.fixtures.evaluation.traces import CALENDAR, JPY, RUN_INTERVAL, repository_for
 from tests.fixtures.synthetic import market
 
@@ -895,3 +901,44 @@ def test_the_v6_manifest_carries_the_swap_basis() -> None:
     assert '"swap"' not in (GOLDEN / "experiment_manifest_search_v3.json").read_text(
         encoding="utf-8"
     )
+
+
+# --- 候補の組を走らせていない結末記録（D68 §3.3）-----------------------------------------------
+
+
+def _standard_only_payload() -> dict[str, Any]:
+    """両組の結末記録の JSON から、候補の組を取り除いた物（標準の組は「満たさない」）。"""
+    outcome = _search_outcome(_v6_search_manifest())
+    payload = json.loads(json.dumps(experiment_outcome_payload(outcome)))
+    payload["search"]["variants"]["standard"]["verdict"] = SearchVerdict.BELOW_STANDARD.value
+    return outcome_payload_without_candidate(payload)
+
+
+def test_an_outcome_without_the_candidate_is_read_back() -> None:
+    payload = _standard_only_payload()
+    outcome = experiment_outcome_from_payload(payload)
+    assert outcome.search is not None and outcome.search.variants.candidate is None
+    assert outcome.search.verdict is SearchVerdict.BELOW_STANDARD
+    assert [item.variant for item in outcome.regimes] == [Variant.STANDARD]
+    assert experiment_outcome_payload(outcome) == payload
+
+
+@pytest.mark.parametrize(
+    ("path", "value"),
+    [
+        (("variants", "standard", "verdict"), "MEETS_STANDARD"),
+        (("combined", "verdict"), "INSUFFICIENT_EVIDENCE"),
+        (("combined", "hold"), False),
+        (("variants", "standard"), None),
+    ],
+)
+def test_an_outcome_that_needs_the_candidate_is_refused(path: tuple[str, ...], value: Any) -> None:
+    payload = _standard_only_payload()
+    if value == "MEETS_STANDARD":
+        payload["search"]["combined"]["verdict"] = value
+    target = payload["search"]
+    for key in path[:-1]:
+        target = target[key]
+    target[path[-1]] = value
+    with pytest.raises(KernelValueError):
+        experiment_outcome_from_payload(payload)

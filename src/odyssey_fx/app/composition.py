@@ -199,6 +199,7 @@ from odyssey_fx.evaluation.domain.search import (
     TrialPhase,
     TrialPlan,
     TrialUnitKey,
+    VariantOutcome,
     compile_rejections_of,
     enumerate_assignments,
     ledger_kind,
@@ -3757,6 +3758,11 @@ def reproduce_experiment(
         raise ConfigError(f"記録票か結末記録を読めない: {exc}") from exc
     if manifest.is_search:
         mode = variant_mode
+        concluded = None if outcome is None else outcome.search
+        if concluded is not None and concluded.variants.candidate is None:
+            _notify(notify, "この版は候補の組を走らせていないので、標準の組だけを、順番で再現する")
+            # 並列は組ごとに 1 つの子なので、1 組だけなら順番と同じになる。
+            mode = VariantMode.SERIAL
         if mode is VariantMode.PARALLEL:
             shortfall = parallel_memory_shortfall()
             if shortfall is not None:
@@ -3906,14 +3912,16 @@ def _reproduce_search(
 
     手順1（記録票の改変・取り違え）と手順2（環境）は実験全体に 1 回当て、手順3〜5 を独立口座の
     単位・選定・経路の区間ごとに当てる。全体の判定は今の 5 値で、全行が一致すれば `REPRODUCED`
-    （終了コード 0）、それ以外は優先順で最初の不一致（終了コード 6）。
+    （終了コード 0）、それ以外は優先順で最初の不一致（終了コード 6）。候補の組を走らせていない版は、
+    標準の組だけをやり直して照らす（D68 §8 の仮決定 6）。
     """
     if outcome is None:
         raise ConfigError(
             f"{experiment_dir} に結末記録が無い。途中で止まった実験には再現する結果が無い"
             "（D07 §21.2 の手順1）"
         )
-    if outcome.search is None:
+    search = outcome.search
+    if search is None:
         raise ConfigError(
             f"{experiment_dir} の結末記録は探索の結果を持たない（{outcome.status.value}）。"
             "再現する結果が無い（D07 §21.2 の手順1）"
@@ -3968,12 +3976,9 @@ def _reproduce_search(
     rebuilt = replace(prepared, manifest=manifest)
     parts = replace(parts, prepared=rebuilt)
 
-    def recorded_of(variant: Variant) -> RecordedSearch:
+    def recorded_of(variant: Variant, concluded: VariantOutcome) -> RecordedSearch:
         _, runs = read_unit_records(experiment_dir, variant)
         starts, ends = read_path_records(experiment_dir, variant)
-        search = outcome.search
-        assert search is not None  # noqa: S101  上で確かめた
-        concluded = search.variants.of(variant)
         return RecordedSearch(
             runs=runs,
             selections=read_selections(experiment_dir, variant),
@@ -3984,7 +3989,7 @@ def _reproduce_search(
         )
 
     try:
-        recorded = Paired.build(recorded_of)
+        recorded = search.variants.map(recorded_of)
     except KernelValueError as exc:
         raise ConfigError(f"探索の記録を読めない: {exc}") from exc
     if parallel is None:
@@ -4031,12 +4036,13 @@ def _reproduce_search(
         rows = tuple(
             row for variant, value in returned.items() for row in _variant_rows(variant, value)
         )
-    return report(
-        overall_reproduction(rows),
+    detail = (
         "re-ran every recorded unit and path segment in a separate artifacts root and compared"
-        " run_id, result_digest, the selections and the passed balances",
-        rows,
+        " run_id, result_digest, the selections and the passed balances"
     )
+    if recorded.candidate is None:
+        detail += "（候補の組は元の実験で走らせていないので、標準の組だけを照らした）"
+    return report(overall_reproduction(rows), detail, rows)
 
 
 @dataclass(frozen=True, slots=True)

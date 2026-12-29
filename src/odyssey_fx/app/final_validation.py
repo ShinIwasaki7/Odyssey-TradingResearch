@@ -153,12 +153,13 @@ from odyssey_fx.evaluation.domain.search import (
     StandardPurpose,
     TrialLedgerEvent,
     ValidationRuleV5,
+    VariantOutcome,
     finished_line_of,
     frequency_class_of,
     started_line_of,
 )
 from odyssey_fx.evaluation.domain.splits import FinalHoldoutSpec
-from odyssey_fx.evaluation.domain.variant import VARIANTS, Paired, Variant
+from odyssey_fx.evaluation.domain.variant import VARIANTS, Paired, RunVariants, Variant
 from odyssey_fx.marketdata.adapters.parquet_store import ParquetSnapshotStore, manifest_from_bytes
 from odyssey_fx.marketdata.domain.access import OANDA_SEALED_CLASSES, HoldoutState
 from odyssey_fx.marketdata.domain.consumption_log import (
@@ -309,7 +310,7 @@ class CandidateFacts:
 
     key: CandidateKey
     completed: bool
-    verdicts: Paired[SearchVerdict] | None
+    verdicts: RunVariants[SearchVerdict] | None
     combined: SearchVerdict | None
     policy_id: str
     policy_version: int
@@ -404,19 +405,18 @@ class ExperimentCandidates:
             - symbols
         )
 
+        def concluded(variant: Variant) -> VariantOutcome | None:
+            return None if search is None else search.variants.of(variant)
+
         def requirement(variant: Variant) -> FrequencyClass | None:
-            if search is None:
+            item = concluded(variant)
+            if item is None or item.frequency is None:
                 return None
-            frequency = search.variants.of(variant).frequency
-            return (
-                None if frequency is None else frequency_class_of(frequency, standard.sufficiency)
-            )
+            return frequency_class_of(item.frequency, standard.sufficiency)
 
         def final_trial(variant: Variant) -> int | None:
-            if search is None:
-                return None
-            selections = search.variants.of(variant).selections
-            return None if not selections else selections[-1].selected_trial_index
+            item = concluded(variant)
+            return None if item is None else item.selections[-1].selected_trial_index
 
         return CandidateFacts(
             key=CandidateKey(
@@ -426,9 +426,7 @@ class ExperimentCandidates:
                 experiment_version=manifest.experiment_version,
             ),
             completed=outcome is not None and outcome.status is ExperimentStatus.COMPLETED,
-            verdicts=None
-            if search is None
-            else Paired.build(lambda variant: search.variants.of(variant).verdict),
+            verdicts=None if search is None else search.variants.map(lambda _, item: item.verdict),
             combined=None if search is None else search.combined.verdict,
             policy_id=policy.policy_id,
             policy_version=policy.version,

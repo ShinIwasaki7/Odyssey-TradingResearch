@@ -67,7 +67,7 @@ from odyssey_fx.evaluation.domain.metrics import MetricId, RatioValue
 from odyssey_fx.evaluation.domain.path import PathTradeTotals
 from odyssey_fx.evaluation.domain.search import SearchVerdict, StandardPurpose
 from odyssey_fx.evaluation.domain.splits import FinalHoldoutSpec
-from odyssey_fx.evaluation.domain.variant import VARIANTS, Paired, Variant
+from odyssey_fx.evaluation.domain.variant import VARIANTS, Paired, RunVariants, Variant
 from odyssey_fx.marketdata.adapters.parquet_store import ParquetSnapshotStore
 from odyssey_fx.marketdata.application.partition_digest import partition_digest_hex
 from odyssey_fx.marketdata.application.report_digest import integrity_report_digest_hex
@@ -383,7 +383,7 @@ class FinalWorkspace:
         base = CandidateFacts(
             key=self.key,
             completed=True,
-            verdicts=Paired(
+            verdicts=RunVariants(
                 standard=SearchVerdict.MEETS_STANDARD, candidate=SearchVerdict.MEETS_STANDARD
             ),
             combined=SearchVerdict.MEETS_STANDARD,
