@@ -1,9 +1,10 @@
-"""図の作成の記録と台本の置き場（D41 §4.8 の表 2-4、仮置き 10・26・27・28）。
+"""図の作成の記録と台本の保存先（D41 §4.8 の表 2-4、仮置き 10・26・27・28）。
 
-置き場は `runs/runner/figures/`（版管理の外。主の作業木の `runs/` の下）。カードごとに 2 つ:
+保存先は `runs/runner/figures/`（版管理の外。メインの worktree の `runs/` の下）。カードごとに 2 つ:
 
-- 台本 `<カード>.figure.yaml`: 実行器が図の書き手の出力を機械の検査に通し、`card_sha256` を
-  入れてから置く（仮置き 10）。カードの移動（queue → taken → done）に合わせて動かさない。
+- 台本 `<カード>.figure.yaml`: Voyager Research Engine が図の書き手の出力を機械の検査に通し、
+  `card_sha256` を入れてから置く（仮置き 10）。カードの移動（queue → taken → done）に
+  合わせて動かさない。
 - 図の作成の記録 `<カード>.status.json`（仮置き 27。項目は実装 PR 3 の仮置き）:
 
   - `schema_version`: 1。`card`: カードの識別子。
@@ -12,7 +13,8 @@
   - `attempts`: 今の作成の回で使った試みの数（作成中はその試みを含む。上限 `MAX_ATTEMPTS`）。
   - `result`: 最後の試みの結果の識別子（`RESULTS`。作成中・まだ無いときは `null`）。
   - `failed_items`: 検査に落ちた項目の鍵（`tools.cards.figure_script.ITEM_LABELS` の鍵）。
-  - `failures`: 検査に落ちた項目の文（「台本の形: …」。2 回目の束の `previous_check.md` に入れる）。
+  - `failures`: 検査に落ちた項目の文（「台本の形: …」。2 回目のエージェント入力用ディレクトリの
+    `previous_check.md` に入れる）。
   - `detail`: 検査の外の失敗の短い説明（時間切れなど）。
   - `card_sha256`: できたときの、台本を作ったカードの SHA-256。
   - `previous`: 作成中の試みに渡した 1 回目の失敗の中身（2 回目の試みだけ）。
@@ -80,10 +82,15 @@ RESULTS: Final = {
     RESULT_DONE: "できた",
     RESULT_CHECK_FAILED: "機械の検査に落ちた",
     RESULT_QUESTION: "規則の読み方が割れて、台本を書かずに問いを返した",
-    RESULT_WORKER_FAILED: "作業役が台本を出さずに終わった（時間切れ・回数の上限・出力の形など）",
-    RESULT_LOST: "作業役が結果を残さずに消えた（実行器の再起動など）",
-    RESULT_BOUNDARY: "読む束の写しが変わった（束の境目の破れ）",
-    RESULT_LAUNCH_FAILED: "作業役を起動できなかった",
+    RESULT_WORKER_FAILED: (
+        "エージェントが台本を出さずに終わった（時間切れ・回数の上限・出力の形など）"
+    ),
+    RESULT_LOST: "エージェントが結果を残さずに消えた（Voyager Research Engine の再起動など）",
+    RESULT_BOUNDARY: (
+        "エージェント入力用ディレクトリの写しが変わった"
+        "（エージェント入力用ディレクトリの境目の破れ）"
+    ),
+    RESULT_LAUNCH_FAILED: "エージェントを起動できなかった",
 }
 SCHEMA_VERSION: Final = 1
 SCRIPT_SUFFIX: Final = ".figure.yaml"
@@ -92,7 +99,8 @@ _CARD_ID: Final = re.compile(r"[a-z0-9][a-z0-9-]{0,127}")
 
 
 def valid_card_id(card_id: str) -> bool:
-    """置き場のファイル名に使えるカードの識別子か（束の外に届く名前を作らない）。"""
+    """保存先のファイル名に使えるカードの識別子か（エージェント入力用ディレクトリの外に届く名前を
+    作らない）。"""
     return bool(_CARD_ID.fullmatch(card_id))
 
 
@@ -137,7 +145,8 @@ class FigureRecord:
         return record
 
     def previous_text(self) -> str:
-        """2 回目の束の `previous_check.md`（1 回目の失敗の中身。成績を含まない。仮置き 26）。"""
+        """2 回目のエージェント入力用ディレクトリの `previous_check.md`（1 回目の失敗の中身。
+        成績を含まない。仮置き 26）。"""
         label = RESULTS.get(self.result or "", self.result or "不明")
         lines = [
             "# 1 回目の試みの失敗の中身",
@@ -173,17 +182,17 @@ class FigureStore:
     @staticmethod
     def _name(card_id: str) -> str:
         if not valid_card_id(card_id):
-            raise ToolFailure(f"カードの識別子が置き場の名前でない: {card_id!r}")
+            raise ToolFailure(f"カードの識別子が保存先の名前でない: {card_id!r}")
         return card_id
 
     def _plain_root(self) -> bool:
-        """置き場が無い（まだ何も無い）か、リンクでない普通のディレクトリか。"""
+        """保存先が無い（まだ何も無い）か、リンクでない普通のディレクトリか。"""
         try:
             mode = os.lstat(self.root).st_mode
         except FileNotFoundError:
             return False
         if stat.S_ISLNK(mode) or not stat.S_ISDIR(mode):
-            raise ToolFailure("図の置き場がディレクトリでない")
+            raise ToolFailure("図の保存先がディレクトリでない")
         return True
 
     def load(self, card_id: str) -> FigureRecord | None:
@@ -273,7 +282,7 @@ class ResetOutcome:
     """`figures-reset` の結果。`removed` は消したファイルの名前（空なら消すものが無かった）。"""
 
     removed: tuple[str, ...] = ()
-    #: 1 歩が走っていて何もしなかった。
+    #: 1 歩が実行中で何もしなかった。
     busy: bool = False
     #: 作成中なので受け付けなかった（表 2-4 の「作成中」×「作り直しのコマンド」）。
     running: bool = False
@@ -290,14 +299,14 @@ def reset_figure(
 ) -> ResetOutcome:
     """台本と図の作成の記録を消し、次の空きで作り直させる（仮置き 28。人間か司令塔が呼ぶ）。
 
-    1 歩のロックが取れなければ何もしない（走っている 1 歩と同時に記録を書かない）。作成中なら
-    受け付けない。読めない記録も消す（作り直しの手段）。カードの識別子が置き場の名前でなければ
+    1 歩のロックが取れなければ何もしない（実行中の 1 歩と同時に記録を書かない）。作成中なら
+    受け付けない。読めない記録も消す（作り直しの手段）。カードの識別子が保存先の名前でなければ
     `ToolFailure`。出来事の記録に `figures_reset`（カードと消したファイルの名前）を 1 行足す。
     """
     from tools.ops.research_runner.events import EventLog
     from tools.ops.research_runner.lock import StepLock
 
-    store.status_path(card_id)  # 名前の確かめ（違えば `ToolFailure`）
+    store.status_path(card_id)  # 名前の検査（違えば `ToolFailure`）
     lock = StepLock(lock_path, now, alive)
     if not lock.acquire():
         return ResetOutcome(busy=True)
@@ -319,8 +328,9 @@ def reset_figure(
 def order_candidates(state_cards: Sequence[str], done_cards: Sequence[str]) -> list[str]:
     """図の書き手を起動するカードを選ぶ順（仮置き 25）。
 
-    実行器の状態にあるカード（取り出した順。古い順）→ `research/hypotheses/done/` の終わった
-    カードのうち状態に無いもの（識別子の日付の古い順、同じ日は識別子の順。実装 PR 3 の仮置き）。
+    Voyager Research Engine の状態にあるカード（取り出した順。古い順）→ `research/hypotheses/done/`
+    の終わったカードのうち状態に無いもの（識別子の日付の古い順、同じ日は識別子の順。実装 PR 3 の
+    仮置き）。
     """
     seen = set(state_cards)
     rest = sorted((card for card in done_cards if card not in seen), key=_date_key)

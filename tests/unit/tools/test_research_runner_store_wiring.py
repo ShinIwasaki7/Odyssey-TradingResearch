@@ -122,7 +122,7 @@ def test_moving_an_attempt_gives_the_same_layout_on_a_path_and_on_s3(tmp_path: P
     remote.write("launch.json", b"{}")
     with pytest.raises(FileExistsError):
         move_attempt(remote, 1, plan)
-    with pytest.raises(ValueError, match="反映の計画の置き場"):
+    with pytest.raises(ValueError, match="反映の計画の保存先"):
         move_attempt(remote, 2)
 
 

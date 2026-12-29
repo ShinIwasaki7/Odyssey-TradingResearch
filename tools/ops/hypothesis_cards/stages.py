@@ -19,8 +19,8 @@
    見つけない。
 5. カードや前の段とまったく同じ段でない（`STAGE_SAME_AS_OTHER`）。
 
-固定済みのカードの段の別のファイル（`research/hypotheses/stages/<カード>.yaml`）と、その隣の要約値の記録
-（`<カード>.digests.yaml`。D45 §20.2）の形もここに置く。
+固定済みのカードの段の別のファイル（`research/hypotheses/stages/<カード>.yaml`）と、その隣の要約値の
+記録（`<カード>.digests.yaml`。D45 §20.2）の形もここに置く。
 """
 
 from __future__ import annotations
@@ -160,7 +160,7 @@ class StageResult:
     stale_sources: tuple[str, ...] = ()
     #: 注文の前の確認の条件がカードと違うか（注意の印）。
     confirmation_changed: bool = False
-    #: 段の戦略の宣言の本体と格子の軸（作れる段だけ。段を走らせる側（B-2）が使う）。
+    #: 段の戦略の宣言の本体と格子の軸（作れる段だけ。段を実行する側（B-2）が使う）。
     strategy: Mapping[str, Any] | None = field(default=None, repr=False)
     axes: tuple[Axis, ...] = ()
 
@@ -334,7 +334,8 @@ def _not_entry_only(card: Mapping[str, Any], stage: Mapping[str, Any]) -> list[s
     入る条件なので、そこから**だけ**着く部品は、外すこととつなぎの違いを数えない（つなぎは検査 3・4
     が見る）。残っていれば設定の値はカードと同じこと。確認の部品そのもの・ほかの道でも読まれる部品は
     今までどおり全部を比べる（人間の決定 2026-12-25、5 回目の 1 = A。D45 §19.3 の 17・18）。
-    注文も損切りも確認の結果を読まない形のカードでも同じに比べるよう、確認の役割もたどり始めに入れる。
+    注文も損切りも確認の結果を読まない形のカードでも同じに比べるよう、確認の役割もたどり始めに
+    入れる。
     """
     before, after = _by_instance(card), _by_instance(stage)
     roles = (*_FOUR_ROLES, "execution_filter")

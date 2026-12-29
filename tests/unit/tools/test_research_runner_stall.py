@@ -437,7 +437,7 @@ def test_a_pr_reopened_between_steps_is_not_asked_but_stops_after_30_minutes(
     assert "merge できると読めたか: 読めた（実行器は merge を頼まない: 閉じられたことがある" in (
         issue.body
     )
-    assert "実行器が merge を頼んだ回数: 0" in issue.body
+    assert "Voyager Research Engine が merge を頼んだ回数: 0" in issue.body
     # 答え 2 は、選んでも実行器は merge しないと分かる文（人間の決定「答えの文を直す（推奨）」）。
     assert "2. 時計だけ戻す（この PR は実行器が merge しない。手で merge する）" in issue.body
     assert "確かめ直して merge を頼み直す" not in issue.body
@@ -660,7 +660,7 @@ def test_unmergeable_reads_are_not_asked_but_stop_after_30_minutes(
     (issue,) = _stall_issues(rig)
     assert word in issue.body
     assert "merge できると読めたか: 読めない" in issue.body
-    assert "実行器が merge を頼んだ回数: 0" in issue.body
+    assert "Voyager Research Engine が merge を頼んだ回数: 0" in issue.body
 
 
 # --- 試験 5: 頼んでから 1 歩は止めない（眠りの後の最初の歩。仮置き 11） --------------------------

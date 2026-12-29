@@ -1184,7 +1184,11 @@ def _tool_global(rig: Rig) -> dict[str, Any]:
 
 @pytest.mark.parametrize(
     "found",
-    ["写しが変わった: rules/d25_3_1.md", "束に増えたファイル: notes.md", "写しが消えた: x.md"],
+    [
+        "写しが変わった: rules/d25_3_1.md",
+        "エージェント入力用ディレクトリに増えたファイル: notes.md",
+        "写しが消えた: x.md",
+    ],
 )
 def test_a_boundary_breach_stops_everything_without_a_retry(rig: Rig, found: str) -> None:
     """作業役の後に読むだけの束が書き換わっていた・増えていた・減っていたら、やり直さずに全体の

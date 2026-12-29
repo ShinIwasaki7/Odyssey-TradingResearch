@@ -325,8 +325,8 @@ def test_an_unknown_identifier_is_answered_and_not_stopped(
         _assert_refused_once(
             rig,
             "止めて h-20261120-dual",  # 識別子の一部だけは状態に無い識別子（仮置き 2）
-            "h-20261120-dual は実行器の状態に無い"
-            "（取り出し前のカードは普通の PR で待ち行列から外す）",
+            "h-20261120-dual は Voyager Research Engine の状態に無い"
+            "（取り出し前のカードは普通の PR で仮説カードキューから外す）",
         )
         assert _phase(rig) == "C3"
 
@@ -336,7 +336,7 @@ def test_a_running_card_is_answered_and_not_stopped(rig: Rig) -> None:
     _assert_refused_once(
         rig,
         f"止めて {A}",
-        f"{A} は run が走っている。止めるなら全体の停止か、見積りの 2 倍の一時停止の問いで",
+        f"{A} は run が実行中。止めるなら全体の停止か、見積りの 2 倍の一時停止の問いで",
     )
     assert _phase(rig) == "C4"
 
@@ -594,7 +594,7 @@ def test_answer_three_returns_an_analysis_card_to_the_analysis(rig: Rig) -> None
 @pytest.mark.parametrize(
     ("mark", "expected"),
     [
-        ("worker", "は分析役が走っている。終わってからもう一度書く"),
+        ("worker", "は分析役が実行中。終わってからもう一度書く"),
         ("reproduce", "は再現の途中。終わってからもう一度書く"),
     ],
 )

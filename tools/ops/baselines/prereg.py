@@ -1,4 +1,4 @@
-"""基準の実験の鍵・識別子・置き場と、事前登録の生成・作り直し（D45 §5.2・§7.1・§7.4、実装 A-2）。
+"""基準の実験の鍵・識別子・保存先と、事前登録の生成・作り直し（D45 §5.2・§7.1・§7.4、実装 A-2）。
 
 **判断を入れず、写す・決まった値を入れるだけ**（カードの事前登録の生成と同じ。D25-1 (a)）。同じ
 入力（その時点のリポジトリの基準の定義・研究ポリシー・登録簿・型板）からは同じバイト列が出る。
@@ -10,18 +10,20 @@ CI の検査 4（作り直しの一致）は `regenerate_from_note` を呼んで
   基準の定義の版）に、定義の名前を足した組。実験の識別子は
   `baseline_<定義の名前>_<通貨の小文字>_p<研究ポリシーの版>_d<定義の版>_<snapshot の組の 8 桁>`
   （8 桁は「標準の snapshot の識別子・改行・候補の snapshot の識別子」の SHA-256 の先頭 8 文字）。
-  実行器の状態の識別子もこの名前を使う。頭 `baseline_` は基準だけが使う（カードの実験の識別子は
-  `c_` で始まる。D25 §3.2）。
-- **A2-N2 置き場**: 実験設定は `configs/experiments/<識別子>.yaml`（版 1。カードと同じ置き場）、
+  Voyager Research Engine の状態の識別子もこの名前を使う。頭 `baseline_` は基準だけが使う（カードの
+  実験の識別子は `c_` で始まる。D25 §3.2）。
+- **A2-N2 保存先**: 実験設定は `configs/experiments/<識別子>.yaml`（版 1。カードと同じ保存先）、
   戦略の宣言は基準の定義が指す宣言（PR #485 の 8 本。新しく作らない）、事前登録の注記は
   `research/baselines/<識別子>/prereg.yaml`、数値なしの実行記録は
-  `research/baselines/<識別子>/run.yaml`（カードの記録の置き場 `research/loops/` には置かない）。
-  run の結果は `runs/experiments/<識別子>/v1/`（カードと同じ形。AWS で走れば研究の置き場が正本）。
+  `research/baselines/<識別子>/run.yaml`（カードの記録の保存先 `research/loops/` には置かない）。
+  run の結果は `runs/experiments/<識別子>/v1/`（カードと同じ形。AWS で実行すれば研究の保存先が
+  正本）。
 - **A2-N3 最終検証の書き方**: `final_holdout: NONE`（最終検証を予定しない。D45 §7.4・仮置き 13 の
-  決定「研究期間だけ」）。実行器は基準の実験を審査の入口に送らない（予約を作らない）。
+  決定「研究期間だけ」）。Voyager Research Engine は基準の実験を審査の入口に送らない（予約を
+  作らない）。
 - **A2-Q2 現行の定義**: `configs/baselines/` の定義のファイルのうち、定義の版が最大のもの
-  （定義の名前が 2 つ以上あれば道具の失敗。設計は 1 つの定義だけを決めている）。定義の
-  ファイルが 1 つも無ければ基準を作らない（`None`。今の実行器の動き）。
+  （定義の名前が 2 つ以上あればツールの失敗。設計は 1 つの定義だけを決めている）。定義の
+  ファイルが 1 つも無ければ基準を作らない（`None`。今の Voyager Research Engine の動き）。
 
 成績の数値を書かない。値は研究ポリシー・型板・定義から写すだけ。
 """
@@ -77,9 +79,9 @@ __all__ = [
     "snapshot_tag",
 ]
 
-#: 基準の定義の置き場（PR #485。D45 §5.1.2 の A1-10）。
+#: 基準の定義の保存先（PR #485。D45 §5.1.2 の A1-10）。
 BASELINES_DIR: Final = "configs/baselines"
-#: 基準の事前登録の注記と数値なしの実行記録の置き場（通知 A2-N2）。
+#: 基準の事前登録の注記と数値なしの実行記録の保存先（通知 A2-N2）。
 RECORDS_DIR: Final = "research/baselines"
 #: 基準の実験の識別子の頭（通知 A2-N1。台帳の行の種類もこの頭で決める。仮置き A2-Q3）。
 EXPERIMENT_PREFIX: Final = "baseline_"
@@ -97,16 +99,16 @@ _MODULE: Final = Path(__file__).resolve()
 _POLICY_ID: Final = "research_policy"
 
 
-# --- 置き場 -------------------------------------------------------------------------
+# --- 保存先 -------------------------------------------------------------------------
 
 
 def note_path(experiment_id: str) -> str:
-    """事前登録の注記の置き場（通知 A2-N2）。"""
+    """事前登録の注記の保存先（通知 A2-N2）。"""
     return f"{RECORDS_DIR}/{experiment_id}/prereg.yaml"
 
 
 def run_record_path(experiment_id: str) -> str:
-    """数値なしの実行記録の置き場（通知 A2-N2）。"""
+    """数値なしの実行記録の保存先（通知 A2-N2）。"""
     return f"{RECORDS_DIR}/{experiment_id}/run.yaml"
 
 
@@ -117,13 +119,13 @@ def is_baseline_experiment(name: str) -> bool:
 
 # --- 試行台帳の行の種類（決定 D45-9、仮置き A2-Q3。D46 の S-9 と形をそろえる） ------------
 
-#: 台帳の行の種類（表示の名前）。今の探索の実験の行・比較の基準の行・前さばき（D46）の行。段の比較
-#: （D45 B 群）の行は、その実装 PR が種類を足す。
+#: 台帳の行の種類（表示の名前）。今の探索の実験の行・比較の基準の行・事前スクリーニング（D46）の行。
+#: 段の比較（D45 B 群）の行は、その実装 PR が種類を足す。
 ROW_KIND_SEARCH: Final = "探索"
 ROW_KIND_BASELINE: Final = "基準"
-ROW_KIND_SCREENING: Final = "前さばき"
+ROW_KIND_SCREENING: Final = "事前スクリーニング"
 #: 形式の版 3 以上の行の種類の欄 `kind` の値と表示の名前（`evaluation.domain.search.LedgerRowKind`
-#: の値の写し。試験が同じことを確かめる）。
+#: の値の写し。テストが同じことを確かめる）。
 ROW_KIND_NAMES: Final[Mapping[str, str]] = {
     "SEARCH": ROW_KIND_SEARCH,
     "BASELINE": ROW_KIND_BASELINE,
@@ -335,8 +337,8 @@ def key_from_note(note: Mapping[str, Any]) -> BaselineKey:
 
 
 def baseline_generator_digest() -> str:
-    """基準の生成の道具のダイジェスト（カードの生成の道具のダイジェストと、このファイルの
-    SHA-256 の組の SHA-256）。道具を直すと値が変わる（過去の生成物は作り直さない）。"""
+    """基準の生成のツールのダイジェスト（カードの生成のツールのダイジェストと、このファイルの
+    SHA-256 の組の SHA-256）。ツールを直すと値が変わる（過去の生成物は作り直さない）。"""
     own = hashlib.sha256(_MODULE.read_bytes()).hexdigest()
     return hashlib.sha256(f"{generator_digest()}\n{own}\n".encode()).hexdigest()
 
@@ -366,7 +368,7 @@ class BaselinePrereg:
 
 
 def generate_baseline(view: RepoView, key: BaselineKey) -> BaselinePrereg:
-    """鍵の基準の実験設定を作る（いまの定義・研究ポリシー・snapshot が鍵と違えば道具の失敗）。"""
+    """鍵の基準の実験設定を作る（いまの定義・研究ポリシー・snapshot が鍵と違えばツールの失敗）。"""
     definition = load_definition(view)
     if definition is None:
         raise ToolFailure(f"{BASELINES_DIR}/ に基準の定義が無い")
@@ -545,7 +547,7 @@ def run_record(
     artifacts: list[dict[str, str]],
 ) -> bytes:
     """数値なしの実行記録 `research/baselines/<識別子>/run.yaml`（カードの実行記録と同じ項目に、
-    走らせた場所を足した形。通知 A2-N2）。"""
+    実行した場所を足した形。通知 A2-N2）。"""
     return dump_document(
         {
             "schema_version": 1,

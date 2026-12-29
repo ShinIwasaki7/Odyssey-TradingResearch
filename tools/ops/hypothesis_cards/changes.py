@@ -1,7 +1,8 @@
 """改善の変更の提案の書式・静的な検査・適用（D25 §3.9、決定 102・103、仮置き 6・12）。
 
-分析役は版ごとに変更の提案を 1 つ書く（束の `out/change.yaml`）。実行器が検査し、通れば
-`research/loops/<カード>/change_v<次の版>.yaml` に写して改善後の事前登録を生成する。
+分析役は版ごとに変更の提案を 1 つ書く（エージェント入力用ディレクトリの `out/change.yaml`）。
+Voyager Research Engine が検査し、通れば `research/loops/<カード>/change_v<次の版>.yaml` に
+写して改善後の事前登録を生成する。
 
 本モジュールは、生成の前に当てられる検査（第3.9節の (1)〜(4)・(6)・(7)）と、操作の適用を持つ。
 適用の後の検査（(5) 部品・どこにもつながない部品・履歴窓・試行 4〜6・複雑さ、と生成・読込・
@@ -178,8 +179,8 @@ def _nonempty_text(value: object) -> bool:
 def parse_change(raw: bytes, *, card_id: str, expected_from_version: int) -> Change:
     """変更の提案を読み、静的な検査（(1)〜(4)・(6)・(7)）を当てる。
 
-    `expected_from_version` は、いま結果を読んだ版（実行器の状態の版）。違えば (1) の不合格。
-    不合格は `ChangeRejected`（理由の識別子つき）。
+    `expected_from_version` は、いま結果を読んだ版（Voyager Research Engine の状態の版）。
+    違えば (1) の不合格。不合格は `ChangeRejected`（理由の識別子つき）。
     """
     try:
         data = load_yaml_mapping(Path("change.yaml"), text=raw.decode("utf-8"))
@@ -324,9 +325,9 @@ def missing_component_text(reason_id: object, value: object) -> str | None:
     """`accepted_missing_component` の中身（読んだ値のまま当てる形）。理由の識別子が
     `NEEDS_COMPONENT` で、値が受け取れる文のときだけ、空白をまとめた文を返す。
 
-    実行器は、変更の提案をメモの識別子の埋め込みで書き直す前にもこれを当て、受け取れない値
-    （文字列でない値・数字入りの文など）を提案から外す（書き直しで提案全体が読めなくならない
-    ように。PR #525 の Codex 3 巡目）。
+    Voyager Research Engine は、変更の提案をメモの識別子の埋め込みで書き直す前にもこれを当て、
+    受け取れない値（文字列でない値・数字入りの文など）を提案から外す（書き直しで提案全体が
+    読めなくならないように。PR #525 の Codex 3 巡目）。
     """
     if reason_id != NEEDS_COMPONENT or not isinstance(value, str):
         return None

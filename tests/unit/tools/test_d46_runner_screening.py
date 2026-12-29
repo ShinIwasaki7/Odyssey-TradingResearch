@@ -762,7 +762,7 @@ def test_stop_while_screening_runs_is_refused_with_one_line(rig: Rig) -> None:
     rig.step()
     assert _phase(rig) == "CS2" and rig.card(A)["reasons"] == []
     replies = [comment.body for comment in weekly.comments if comment.by_runner]
-    assert any("前さばきが走っている" in body for body in replies), replies
+    assert any("事前スクリーニングが実行中" in body for body in replies), replies
 
 
 # --- 全体の停止の間 ---
@@ -959,7 +959,7 @@ def test_a_result_that_cannot_be_copied_stops_only_that_card(rig: Rig) -> None:
         "screening.json",
     ]  # 書きかけを残さない
     question = _stop_question(rig)
-    assert "前さばきは終わったが" in question.body and str(blocked) not in question.body
+    assert "事前スクリーニングは終わったが" in question.body and str(blocked) not in question.body
     blocked.rmdir()
     rig.world.answer(question.number, "1")
     rig.step()

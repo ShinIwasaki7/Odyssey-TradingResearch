@@ -1,11 +1,13 @@
-"""GitHub の応答の行から、実行器が読む物だけを選ぶ（D25 §4.7・§6.4 の 2026-12-27 の注記）。
+"""GitHub の応答の行から、Voyager Research Engine が読む物だけを選ぶ（D25 §4.7・
+§6.4 の 2026-12-27 の注記）。
 
 - コメントと issue は、リポジトリの持ち主が書いた物だけ。書いた人は、GitHub が 1 行ごとに付ける
   書き手の印（`author_association`）で見分ける。印の無い行と、ほかの値の行は読まない。
-- PR と検査の実行は、このリポジトリの枝の物だけ。リポジトリは、名前ではなく番号（`id`）で比べる。
+- PR と検査の実行は、このリポジトリのブランチの物だけ。リポジトリは、名前ではなく番号（`id`）で
+  比べる。
 
-外の世界に触れない関数だけを置く。`adapters.GhGitHub` と試験の偽の GitHub が同じ関数を使う。欄の
-欠けた行は、`KeyError` などの例外のまま返す（道具の失敗に直すのは `adapters` の読み口）。
+外の世界に触れない関数だけを置く。`adapters.GhGitHub` とテストの偽の GitHub が同じ関数を使う。欄の
+欠けた行は、`KeyError` などの例外のまま返す（ツールの失敗に直すのは `adapters` の読み口）。
 """
 
 from __future__ import annotations
@@ -20,7 +22,7 @@ __all__ = ["comments_after", "own_pulls", "owner_comments", "owner_issues", "rec
 
 #: リポジトリの持ち主の印（GitHub の GraphQL の型 `CommentAuthorAssociation` の値）。
 _OWNER: Final = "OWNER"
-#: 走らせ直しの相手を探す実行の数（枝の直近 5 本。D25 §6.4）。
+#: 再実行の相手を探す実行の数（ブランチの直近 5 本。D25 §6.4）。
 _RECENT_RUNS: Final = 5
 
 
@@ -44,7 +46,8 @@ def owner_issues(rows: Iterable[Mapping[str, Any]], title: str) -> tuple[int, ..
 
 
 def own_pulls(rows: Iterable[Mapping[str, Any]], branch: str) -> tuple[int, ...]:
-    """PR の一覧（REST の応答）のうち、このリポジトリの枝 `branch` から main に向けた PR の番号。"""
+    """PR の一覧（REST の応答）のうち、このリポジトリのブランチ `branch` から main に向けた PR の
+    番号。"""
     return tuple(
         int(row["number"])
         for row in rows
@@ -54,11 +57,11 @@ def own_pulls(rows: Iterable[Mapping[str, Any]], branch: str) -> tuple[int, ...]
 
 
 def recent_own_runs(rows: Iterable[Mapping[str, Any]]) -> tuple[Mapping[str, Any], ...]:
-    """検査の実行の一覧（REST の応答。新しい順）のうち、このリポジトリの枝で走った直近 5 本。
-    1 本も無ければ `ToolFailure`（走らせ直す相手が無いのに「1 回やった」と数えない）。"""
+    """検査の実行の一覧（REST の応答。新しい順）のうち、このリポジトリのブランチで実行した直近
+    5 本。1 本も無ければ `ToolFailure`（実行し直す相手が無いのに「1 回やった」と数えない）。"""
     own = [row for row in rows if _same_repository(row["head_repository"], row["repository"])]
     if not own:
-        raise ToolFailure("走らせ直す検査の実行が見つからない")
+        raise ToolFailure("実行し直す検査の実行が見つからない")
     return tuple(own[:_RECENT_RUNS])
 
 

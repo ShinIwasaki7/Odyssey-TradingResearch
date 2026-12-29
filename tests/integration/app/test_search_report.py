@@ -1098,7 +1098,7 @@ def test_the_report_shows_the_screening_only_when_the_version_has_one(
     code, output = _report(version, repo)
     assert code == 0, output
     text = (version / "report.md").read_text(encoding="utf-8")
-    heading = "#### 前さばき（判定に使わない）"
+    heading = "#### 事前スクリーニング（判定に使わない）"
     assert text.count(heading) == 1
     # 標準の組の側だけ・「基準との比べ」の後（決定 D46-N4）。
     standard, candidate = text.split("## 9. 診断", 1)[1].split("### 候補の組（candidate）", 1)

@@ -445,7 +445,7 @@ def test_run_details_wait_while_an_aws_machine_runs_but_the_reproduction_does_no
     jobs.save(running)
     world.machines.machines = [Machine("i-run", "running", running.job_id)]
     notes = world.rig.step()
-    assert any("AWS の計算機が走っている間" in note for note in notes)
+    assert any("AWS の計算機が実行中の間" in note for note in notes)
     assert world.keys(f"runs/{ids[0]}/")
     assert not (repro & world.keys())  # 再現の出力は待たない（D32 の決定 20）
     assert world.checks()["deleted_places"] == ["repro:v1"]
@@ -713,8 +713,8 @@ def test_the_weekly_line_is_absent_without_aws_and_present_with_it() -> None:
         ),
     )
     assert (
-        "AWS: 月の費用の数え（2026-12。UTC。実行器の数え）16.25 ドル／上限 50 ドル"
-        "（使った分 10.00・走っている仕事の残りの予約 1.25・置き場の見込み 5.00）、"
+        "AWS: 月の費用の数え（2026-12。UTC。Voyager Research Engine の数え）16.25 ドル／"
+        "上限 50 ドル（使った分 10.00・実行中の仕事の残りの予約 1.25・保存先の見込み 5.00）、"
         "S3 で自動で消した 12・3.5 GB"
     ) in loud
 
@@ -780,5 +780,5 @@ def test_the_weekly_comment_has_the_month_of_the_week(tmp_path: Path) -> None:
     assert len(weekly) == 1
     body = weekly[0].comments[-1].body
     line = next(line for line in body.splitlines() if line.startswith("AWS:"))
-    assert line.startswith("AWS: 月の費用の数え（2026-11。UTC。実行器の数え）")
+    assert line.startswith("AWS: 月の費用の数え（2026-11。UTC。Voyager Research Engine の数え）")
     assert "上限 50 ドル" in line

@@ -243,7 +243,7 @@ def test_the_command_writes_both_files_and_only_them(setup: _Setup) -> None:
     assert data["attempt"] == 1 and data["launch_id"] == "launch-test"
     assert "前さばきの時間: " in setup.screen_output and "最大メモリ: " in setup.screen_output
     text = (setup.attempt / "screening.md").read_text(encoding="utf-8")
-    assert text.startswith("# 前さばき（判定に使わない）")
+    assert text.startswith("# 事前スクリーニング（判定に使わない）")
 
 
 def test_the_signals_are_the_entry_requests_of_the_same_unit_run(setup: _Setup) -> None:

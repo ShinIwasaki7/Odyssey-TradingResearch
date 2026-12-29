@@ -1,7 +1,7 @@
 """カードの機械の検査（D25 §3.5）と、改善の変更の提案の検査（D25 §3.9）。
 
-**カード**（段 1 の取り出しの直後と、発想役のカードを待ち行列に入れる前。第3.5節・第5.3節の 5）は、
-次をこの順に当て、最初の不合格の理由の識別子で棄却する（棄却の型）。
+**カード**（段 1 の取り出しの直後と、発想役のカードを仮説カードキューに入れる前。
+第3.5節・第5.3節の 5）は、次をこの順に当て、最初の不合格の理由の識別子で棄却する（棄却の型）。
 
 | 順 | 検査 | 理由の識別子 |
 |---|---|---|
@@ -16,8 +16,9 @@
 
 - 3 はコンパイルした試行の窓を測る。コンパイルに通らない試行は 3 では測らずに 4〜6 へ進み、7 で
   落ちる（本 PR の仮置き）。
-- 7 の「準備の確かめ」（`composition.prepare_search`。snapshot を開く）は実行器（PR 8a）が行う。本
-  モジュールは CI と同じく snapshot を読まない範囲（読込とコンパイル）だけを確かめる（D25 §3.8）。
+- 7 の「準備の確かめ」（`composition.prepare_search`。snapshot を開く）は Voyager Research Engine
+  （PR 8a）が行う。本モジュールは CI と同じく snapshot を読まない範囲（読込とコンパイル）だけを
+  確かめる（D25 §3.8）。
 - 5b は役割（`roles`）と取引機会を有効に保つ条件（`opportunity_validity.bindings`）の両方から入力を
   遡る（決定 D25-18 = (b)）。説明のページの欄「どの役割からも辿れない部品」
   （`tools/cards/sentences.py`。役割からだけ辿る）とは数え方が違う。
@@ -221,14 +222,14 @@ def verify_preregistration(view: RepoView, prereg: Preregistration) -> Verificat
 
     ファイルに書き出さずに、記録票の本文から組み立て直すときと同じ読込
     （`experiment_v2_from_texts`）を使う。研究ポリシーは版の登録簿とも照合する。前提のファイルの
-    実ファイルとの照合と準備の確かめ（snapshot を開く）は、実行器が実行用の作業木で
-    `load_experiment_v2` と `prepare_search` で行う。
+    実ファイルとの照合と準備の検査（snapshot を開く）は、Voyager Research Engine が実行用の
+    worktree で `load_experiment_v2` と `prepare_search` で行う。
     """
     files = prereg.files
     experiment_text = files[prereg.experiment_path].decode("utf-8")
     try:
         payload = load_yaml_mapping(Path(prereg.experiment_path), text=experiment_text)
-    except ConfigError as exc:  # pragma: no cover - 生成の道具が読み直して確かめ済み
+    except ConfigError as exc:  # pragma: no cover - 生成のツールが読み直して検査済み
         raise ToolFailure(str(exc)) from exc
     environment = payload["environment"]
     policy = select_policy(view)
@@ -341,7 +342,7 @@ def _unconnected_components(strategy: Mapping[str, Any]) -> list[str]:
     返す。見るのは部品の単位のつながりだけ（仮置き 42）。接続そのものが壊れた戦略（宣言に無い名前を
     指す・接続が輪になる・参照の接頭辞や形の書き間違い）には当てず空を返す。部品か有効に保つ条件の
     欄に知らない項目の名前がある戦略（`inputs` を `input` と書いたなど。第3.5.1節の 3）も同じ。
-    そのような戦略は、読込か接続の確かめ（検査 7）が必ず落とす（仮置き 40）。項目がただ無い・空の
+    そのような戦略は、読込か接続の検査（検査 7）が必ず落とす（仮置き 40）。項目がただ無い・空の
     部品は、本当につながっていないので落とす。
     """
     body = thaw(strategy)
@@ -451,8 +452,8 @@ def known_rule_digests(
     同じ規則の宣言も除く（D38 第13節）。
 
     読めない・正規化できない出どころ（書式で棄却されて `done/` に入ったカードなど）は照合から外し、
-    `skipped` に理由を残す。道具の失敗にしない（D25 §3.5 の `TOOL_FAILURE` は道具と環境の失敗だけ。
-    外した出どころは、そもそも走る宣言にならないので重なりの相手にならない）。
+    `skipped` に理由を残す。ツールの失敗にしない（D25 §3.5 の `TOOL_FAILURE` はツールと環境の
+    失敗だけ。外した出どころは、そもそも実行する宣言にならないので重なりの相手にならない）。
     """
     found: dict[str, list[str]] = {}
     skipped: list[str] = []
@@ -624,7 +625,7 @@ def build_stages(
 ) -> tuple[StageResult, ...]:
     """段の一覧をカードの版 1 の戦略に当て、段ごとの要約値と検査の結果を返す。
 
-    `verification` はカードの版 1 の生成物の読込とコンパイルの結果（通っていなければ道具の失敗）。
+    `verification` はカードの版 1 の生成物の読込とコンパイルの結果（通っていなければツールの失敗）。
     """
     loaded = verification.loaded
     if not verification.passed or loaded is None or loaded.search is None:
@@ -644,7 +645,7 @@ def preregistered_stages(view: RepoView, raw: bytes) -> tuple[StageResult, ...] 
 
 
 def frozen_card_stages(view: RepoView, raw: bytes, listed: StageFile) -> tuple[StageResult, ...]:
-    """固定済みのカードの段を、別のファイルの一覧から作る（カードの中身が違えば道具の失敗）。"""
+    """固定済みのカードの段を、別のファイルの一覧から作る（カードの中身が違えばツールの失敗）。"""
     card = parse_card(raw)
     if card.card_id != listed.card_id or hashlib.sha256(raw).hexdigest() != listed.card_sha256:
         raise ToolFailure("段の一覧のファイルの `card`・`card_sha256` がカードと違う")
@@ -710,11 +711,12 @@ def screen_card(
     allowed_read_paths: Collection[str] | None = None,
     new_card: bool = False,
 ) -> Screening:
-    """第3.5節の検査 1〜5・5b・6・7（準備の確かめを除く）を順に当てる。
+    """第3.5節の検査 1〜5・5b・6・7（準備の検査を除く）を順に当てる。
 
-    `path` はカードの置き場（`research/hypotheses/queue/<カード>.yaml`。ファイル名の検査と、同じ
-    識別子の検査で自分を除くのに使う）。`allowed_read_paths` は発想役の読む束の一覧（第5.2節）。
-    `new_card` は新しく足すカードで、書式の版 3 を求める（D47 §3.2。`card.parse_card`）。
+    `path` はカードの保存先（`research/hypotheses/queue/<カード>.yaml`。ファイル名の検査と、同じ
+    識別子の検査で自分を除くのに使う）。`allowed_read_paths` は発想役のエージェント入力用
+    ディレクトリの一覧（第5.2節）。`new_card` は新しく足すカードで、書式の版 3 を求める（D47 §3.2。
+    `card.parse_card`）。
     """
     try:
         card = parse_card(raw, path=path, allowed_read_paths=allowed_read_paths, new_card=new_card)
@@ -774,7 +776,7 @@ class ChangeScreening:
     """変更の提案の検査の結果。
 
     `reason` が `None` なら合格で、`decision` が `CHANGE` なら `prereg` が次の版の生成物、
-    `FINISH`・`AMBIGUOUS` なら生成物は無い（実行器が段 7 へ進むか、停止にする）。
+    `FINISH`・`AMBIGUOUS` なら生成物は無い（Voyager Research Engine が段 7 へ進むか、停止にする）。
     """
 
     reason: str | None

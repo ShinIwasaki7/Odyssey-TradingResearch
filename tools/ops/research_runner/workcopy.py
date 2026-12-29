@@ -5,32 +5,33 @@
 いつ消してもよい。手元のディレクトリの実装（Mac のカード）は写しを作らず、正本のパスをそのまま
 渡す（いまと同じ動き。仮置き 54）。
 
-- `fetch_version_dir`: 版のディレクトリ 1 つを新しく取ってきて、控え（`reflect.Baseline`）を返す
+- `fetch_version_dir`: 版のディレクトリ 1 つを新しく取ってきて、記録（`reflect.Baseline`）を返す
   （固定・最終検証・計算機の係の手順 4。書いた物は `reflect` の規則で正本に戻す）。
-- `sync_tree`: 置き場の接頭辞の下を、ETag が変わった物だけ取ってきて写しを新しくする（研究の画面・
-  読み戻し・束縛の記録）。取ってきた時刻を写しの根の `.workcopy.json` に残す（画面に出す。
-  仮置き 53）。届かなければ写しを変えずに `StoreUnavailable`（呼び手は最後の写しで続けられる）。
-- `binding_tree`: 段 4 の台帳の確かめ（L11）に渡す、全部の版の束縛の記録だけの木（手元のカードは
+- `sync_tree`: 保存先の接頭辞の下を、ETag が変わった物だけ取ってきて写しを新しくする（研究の画面・
+  読み戻し・束縛の記録）。取ってきた時刻を写しのルートディレクトリの `.workcopy.json` に残す（画面に
+  出す。仮置き 53）。届かなければ写しを変えずに `StoreUnavailable`（呼び手は最後の写しで
+  続けられる）。
+- `binding_tree`: 段 4 の台帳の検査（L11）に渡す、全部の版の束縛の記録だけの木（手元のカードは
   手元から、AWS のカードは S3 から）。同じ名前の物の中身が手元と S3 で違えば、木を作らずに
   `BindingConflict`（D37 §5.3.6 の 8）。
 - `mirror_mac_results`: Mac の結果の写しの 1 つの仕組み（D40 §4.2.1、H15 (b)。実装 PR 4）。1 歩の
   中で次の 2 つの層をこの順に行う（D40 の仮置き 16）。
   - **層 1**（`mirror_bindings`。いつも）: Mac のカードの束縛の記録の写しを S3 の
     `runs/experiments/` に置き続ける（計算機の上の探索の開始の前の照合のため。D37 の仮置き 43）。
-    写す物・書く・消す・控え（`mirrored_bindings.json`。D40 の仮置き 15）・止まりは、この PR の前の
+    写す物・書く・消す・記録（`mirrored_bindings.json`。D40 の仮置き 15）・止まりは、この PR の前の
     `mirror_bindings` と同じ。書く・消すのは自分が写した物だけ。S3 に自分が写していない別の中身の
     物があれば、何も書かずに `BindingConflict`（D37 §5.3.6 の B。仕組みはそれを報告に入れて層 2 へ
     進む）。写しの項目・写しの対象の印・層 2 の状態に依らない。
   - **層 2**（`mirror_results`。写しの項目が真で、写しの対象の印のあるカードだけ）: 版の
     ディレクトリのほかの物（束縛の記録・`console.log`・`final/<実行>/attempts/` を除く。D40
-    §4.1）を写す。控えは
+    §4.1）を写す。記録は
     カードごとに `mirrored_results/<カード>.json`。食い違いはそのカードの写しだけを止める（D40 の
     H9 (a)。`CardMirror.conflict`）。
 - `compare_results`: 正本の切り替えの前の、手元と S3 の名前と SHA-256 の突き合わせ（D40 §4.2。
   束縛の記録も含む）。
 
-どれも実行器の状態に依存せず、macOS の前提を入れない（計算機の係からも呼べる。D37 §11 の 1）。
-中身は写すだけで、開いて解釈しない（成績を読まない）。
+どれも Voyager Research Engine の状態に依存せず、macOS の前提を入れない（計算機の係からも呼べる。
+D37 §11 の 1）。中身は写すだけで、開いて解釈しない（成績を読まない）。
 """
 
 from __future__ import annotations
@@ -85,9 +86,9 @@ __all__ = [
     "sync_tree",
 ]
 
-#: 版のディレクトリの根の接頭辞（手元でも S3 でも同じ。D37 §4.3）。
+#: 版のディレクトリのルートディレクトリの接頭辞（手元でも S3 でも同じ。D37 §4.3）。
 EXPERIMENTS_PREFIX: Final = "runs/experiments"
-#: 作業用の写しの根に置く控え（取ってきた時刻と、物ごとの ETag）。
+#: 作業用の写しのルートディレクトリに置く記録（取ってきた時刻と、物ごとの ETag）。
 WORKCOPY_MANIFEST: Final = ".workcopy.json"
 #: 束縛の記録（版のディレクトリの `search/` と、退避した世代の `search.<n>/`。D01 §10.3・
 #: D09 §11.3）。版と世代の番号の形は評価のコマンドの読み方（`fs_store` の L11）と同じ。実験の名前は
@@ -95,10 +96,10 @@ WORKCOPY_MANIFEST: Final = ".workcopy.json"
 BINDING_RECORD: Final = re.compile(
     r"runs/experiments/[^/]+/v[1-9][0-9]*/search(\.[1-9][0-9]*)?/ledger_execution\.json"
 )
-#: 層 1 の控え（実行器の状態の置き場 `runs/runner/state/cloud/` の中。D40 の仮置き 15 で、この PR の
-#: 前と同じ名前・同じ形のまま使い続ける）。
+#: 層 1 の記録（Voyager Research Engine の状態の保存先 `runs/runner/state/cloud/` の中。
+#: D40 の仮置き 15 で、この PR の前と同じ名前・同じ形のまま使い続ける）。
 BINDING_MANIFEST: Final = "mirrored_bindings.json"
-#: 層 2 の控えのディレクトリ（カードごとに `<カード>.json`。D40 §4.2.1「層 2 の控えは別に持つ」）。
+#: 層 2 の記録のディレクトリ（カードごとに `<カード>.json`。D40 §4.2.1「層 2 の控えは別に持つ」）。
 RESULT_MANIFEST_DIR: Final = "mirrored_results"
 #: 版のディレクトリの下の物（`runs/experiments/<実験>/v<版>/<名前>`）。
 _VERSION_OBJECT: Final = re.compile(r"runs/experiments/[^/]+/v[1-9][0-9]*/.+")
@@ -109,11 +110,11 @@ _FINAL_ATTEMPTS: Final = re.compile(r"runs/experiments/[^/]+/v[1-9][0-9]*/final/
 class BindingConflict(Exception):
     """束縛の記録の同じ名前の物の中身が、手元と S3 で違う（`keys` は物の名前。中身は含まない）。
 
-    - `mirror_bindings`: S3 に、自分が写していない（控えに無い）別の中身の物がある（何も書いて
-      いない。実行器は全体を `BINDING_MIRROR_CONFLICT` で止める）。
+    - `mirror_bindings`: S3 に、自分が写していない（記録に無い）別の中身の物がある（何も書いて
+      いない。Voyager Research Engine は全体を `BINDING_MIRROR_CONFLICT` で止める）。
     - `binding_tree`: 手元に版のディレクトリがある版で、同じ名前の物の中身が手元と S3 で違う（木を
-      作っていない。実行器は台帳の確かめに通らないものとしてカードを `LEDGER_CHECK_FAILED` で
-      止める）。
+      作っていない。Voyager Research Engine は台帳の検査に通らないものとしてカードを
+      `LEDGER_CHECK_FAILED` で止める）。
     """
 
     def __init__(self, keys: Iterable[str], detail: str) -> None:
@@ -155,15 +156,15 @@ def _write(path: Path, data: bytes) -> None:
 
 
 def fetch_version_dir(source: VersionDir, dest: Path) -> Baseline:
-    """版のディレクトリを `dest` に新しく取ってくる（`dest` は空か無いこと）。控えを返す。
+    """版のディレクトリを `dest` に新しく取ってくる（`dest` は空か無いこと）。記録を返す。
 
-    控えは一覧の ETag と、取ってきた中身の SHA-256（`console.log` は取ってこない）。取ってくる
-    途中で物が書き換えられたら（一覧の後に書かれた）、次の反映の前の確かめで食い違いとして見つかる。
-    一覧にあった物が読む前に消えていたら、控えから落とすと反映の前の確かめで消えたことを見つけられ
+    記録は一覧の ETag と、取ってきた中身の SHA-256（`console.log` は取ってこない）。取ってくる
+    途中で物が書き換えられたら（一覧の後に書かれた）、次の反映の前の検査で食い違いとして見つかる。
+    一覧にあった物が読む前に消えていたら、記録から落とすと反映の前の検査で消えたことを見つけられ
     ないので、取ってくるのをやめ、写しを消して `StoreUnavailable`（呼び手は次の 1 歩で取り直す）。
     """
     if dest.exists() and any(dest.iterdir()):
-        raise ValueError(f"作業用の写しの置き場が空でない: {dest}")
+        raise ValueError(f"作業用の写しの保存先が空でない: {dest}")
     dest.mkdir(parents=True, exist_ok=True)
     objects: dict[str, tuple[str, str | None]] = {}
     for info in source.list():
@@ -210,10 +211,10 @@ def sync_tree(
 ) -> SyncResult:
     """`store` の `prefix` の下を `dest` に写す（ETag が変わった物だけ取ってくる。仮置き 53）。
 
-    `dest` の下の物の名前は置き場と同じ（`dest/<物の名前>`）。前に写して、いま置き場に無い物は
-    写しから消す（写しが自分で置いた物のうち、`prefix` の下で `select` に合う物だけ。控えに無い
+    `dest` の下の物の名前は保存先と同じ（`dest/<物の名前>`）。前に写して、いま保存先に無い物は
+    写しから消す（写しが自分で置いた物のうち、`prefix` の下で `select` に合う物だけ。記録に無い
     ファイルと、ほかの接頭辞で写した物には触れない。同じ `dest` に版のディレクトリ 1 つと全体を
-    交互に写しても、互いの物を消さない）。一覧か読みが失敗したら、写しと控えを変えずに
+    交互に写しても、互いの物を消さない）。一覧か読みが失敗したら、写しと記録を変えずに
     `StoreUnavailable`。
     """
     previous = _load_manifest(dest)
@@ -240,7 +241,7 @@ def sync_tree(
         if data is None:
             raise StoreUnavailable(f"{key}: 一覧の後に消えた（次の 1 歩で取り直す）")
         fetched[key] = data
-    # ここから先は手元だけ（置き場に届かなくても写しが半端にならない順）。
+    # ここから先は手元だけ（保存先に届かなくても写しが半端にならない順）。
     for key, data in fetched.items():
         _write(_place(dest, key), data)
     removed = 0
@@ -268,13 +269,14 @@ def sync_tree(
 
 
 def binding_tree(local: LocalStore, remote: ObjectStore | None, cache: Path, dest: Path) -> Path:
-    """全部の版の束縛の記録だけの木を `dest` に作り直して、その根を返す（段 4 の L11 の `--out`）。
+    """全部の版の束縛の記録だけの木を `dest` に作り直して、そのルートディレクトリを返す（段 4 の
+    L11 の `--out`）。
 
-    研究の置き場が無ければ（すべて Mac のカード）手元の根をそのまま返す（いまと同じ。写さない）。
-    ある場合は、S3 の束縛の記録を `cache` に写し（ETag が変わった物だけ）、`dest` を空から作り、
-    S3 の分 → 手元の分の順に置く。手元に版のディレクトリがある版は、S3 の分を使わず手元の分だけを
-    置く（Mac のカードの正本は手元。仮置き 54。S3 に置いた写しが退避の前の古い世代のままでも、
-    「最も新しい世代」の選び方（L11）を手元と同じにするため）。
+    研究の保存先が無ければ（すべて Mac のカード）手元のルートディレクトリをそのまま返す（いまと
+    同じ。写さない）。ある場合は、S3 の束縛の記録を `cache` に写し（ETag が変わった物だけ）、
+    `dest` を空から作り、S3 の分 → 手元の分の順に置く。手元に版のディレクトリがある版は、S3 の分を
+    使わず手元の分だけを置く（Mac のカードの正本は手元。仮置き 54。S3 に置いた写しが退避の前の
+    古い世代のままでも、「最も新しい世代」の選び方（L11）を手元と同じにするため）。
 
     ただし、手元に版のディレクトリがある版で、**同じ名前の物が手元と S3 の両方にあり中身が違えば**、
     どちらが正しいかを機械で決めず、木を作らずに `BindingConflict`（人間の決定 2026-12-07。D37
@@ -326,13 +328,14 @@ def _remote_sha256(remote: ObjectStore, key: str) -> str | None:
 def mirror_bindings(local: LocalStore, remote: ObjectStore, manifest: Path) -> tuple[int, int]:
     """Mac のカードの束縛の記録の写しを S3 に置き続ける（仮置き 43）。書いた数と消した数を返す。
 
-    `manifest` は前に写した物（名前 → SHA-256）の控え（実行器の状態の置き場。リポジトリの外の
-    `runs/runner/state/cloud/` の中）。中身が変わった物・S3 に無い物を書き、手元から無くなった物
-    （退避で `search/` が `search.<n>/` へ移ったときなど）は、前に自分が写した物だけを S3 から消す。
+    `manifest` は前に写した物（名前 → SHA-256）の記録（Voyager Research Engine の状態の保存先。
+    リポジトリの外の `runs/runner/state/cloud/` の中）。中身が変わった物・S3 に無い物を書き、
+    手元から無くなった物（退避で `search/` が `search.<n>/` へ移ったときなど）は、前に自分が
+    写した物だけを S3 から消す。
 
     書く側も「自分が写した物だけ」（人間の決定 2026-12-07。D37 §5.3.6 の B）: S3 に同じ名前の物が
-    あって控えに無いときは、中身（付記の SHA-256、無ければ中身を読んで数える）を手元と比べる。同じ
-    なら書かずに控えに入れる。違えば、どの物も書かず・消さず・控えも変えずに `BindingConflict`。
+    あって記録に無いときは、中身（付記の SHA-256、無ければ中身を読んで数える）を手元と比べる。同じ
+    なら書かずに記録に入れる。違えば、どの物も書かず・消さず・記録も変えずに `BindingConflict`。
     """
     try:
         known = json.loads(manifest.read_text(encoding="utf-8"))
@@ -354,7 +357,7 @@ def mirror_bindings(local: LocalStore, remote: ObjectStore, manifest: Path) -> t
         if key not in remote_keys or key in known:
             continue
         if _remote_sha256(remote, key) == sha256_hex(data):
-            adopted.add(key)  # 同じ中身: 書かずに自分の写しとして控える
+            adopted.add(key)  # 同じ中身: 書かずに自分の写しとして記録する
         else:
             foreign.append(key)
     if foreign:
@@ -371,8 +374,8 @@ def mirror_bindings(local: LocalStore, remote: ObjectStore, manifest: Path) -> t
         if not is_binding_record(str(key)):
             continue
         if not (local.root / _version_of(str(key))).is_dir():
-            # 版のディレクトリごと手元から無くなった（移す道具で S3 に移した後に人間が消した
-            # など）: S3 の物は正本になりうるので消さない。控えからだけ外す。
+            # 版のディレクトリごと手元から無くなった（移すツールで S3 に移した後に人間が消した
+            # など）: S3 の物は正本になりうるので消さない。記録からだけ外す。
             continue
         remote.delete(str(key))
         removed += 1
@@ -426,7 +429,7 @@ class MirrorReport:
     binding_removed: int
     binding_conflict: BindingConflict | None
     cards: tuple[CardMirror, ...] | None
-    #: 層 2 の途中で研究の置き場に届かなくなった（`cards` は届かなくなる前に終えたカードだけ）。
+    #: 層 2 の途中で研究の保存先に届かなくなった（`cards` は届かなくなる前に終えたカードだけ）。
     unreachable: StoreUnavailable | None = None
 
 
@@ -446,12 +449,12 @@ class ResultMismatch:
 
 
 def result_manifest(state_dir: Path, card_id: str) -> Path:
-    """層 2 のカードの控えのパス（`<状態の置き場>/mirrored_results/<カード>.json`）。"""
+    """層 2 のカードの記録のパス（`<状態の保存先>/mirrored_results/<カード>.json`）。"""
     return state_dir / RESULT_MANIFEST_DIR / f"{card_id}.json"
 
 
 def _load_result(manifest: Path) -> tuple[dict[str, str], dict[str, str], tuple[str, ...]]:
-    """層 2 の控え（写した物・書く途中の物・食い違い）。無い・読めなければ空。"""
+    """層 2 の記録（写した物・書く途中の物・食い違い）。無い・読めなければ空。"""
     try:
         data = json.loads(manifest.read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -522,16 +525,16 @@ def mirror_results(
 ) -> CardMirror:
     """層 2: カード 1 枚の版のディレクトリのほかの物を S3 に写す（D40 §4.2・§4.2.1・§4.6）。
 
-    - 書く・消すのは自分が写した物だけ（層 1 と同じ決まり）。控えに無い同じ名前の物が S3 にあれば
-      中身（SHA-256）を比べ、同じなら書かずに控えに入れる。違う物・S3 にだけある控えに無い物が 1 つ
-      でもあれば、何も書かず・消さず、控えに食い違いを書いて `conflict` を返す（MX。H9 (a)）。
+    - 書く・消すのは自分が写した物だけ（層 1 と同じ決まり）。記録に無い同じ名前の物が S3 にあれば
+      中身（SHA-256）を比べ、同じなら書かずに記録に入れる。違う物・S3 にだけある記録に無い物が 1 つ
+      でもあれば、何も書かず・消さず、記録に食い違いを書いて `conflict` を返す（MX。H9 (a)）。
       食い違いが無くなれば、次の呼び出しで食い違いを外して写す（MX → M1）。
-    - **書く途中の控え**（D40 §8.2 の PR 4 の「実装の注意」(1)）: S3 に書く前に、書く物の名前と
-      SHA-256 を控えの `pending` に書き残す。書いた後・控えを書き終える前に止まり、その間に手元が
+    - **書く途中の記録**（D40 §8.2 の PR 4 の「実装の注意」(1)）: S3 に書く前に、書く物の名前と
+      SHA-256 を記録の `pending` に書き残す。書いた後・記録を書き終える前に止まり、その間に手元が
       変わっても、次の呼び出しは `pending` の物を自分の写しと読み、食い違いと見ない（書き直す）。
     - 手元から消えた物は、前に自分が写した物（`objects` と `pending`）だけを S3 から消す。版の
       ディレクトリごと手元から無くなった版の物は消さない（層 1 の D37 §5.3.6 の 9 と同じ）。
-    - 届かなければ `StoreUnavailable`（控えは書く途中の印のまま。次の 1 歩でやり直す）。
+    - 届かなければ `StoreUnavailable`（記録は書く途中の印のまま。次の 1 歩でやり直す）。
     """
     objects, pending, conflict = _load_result(manifest)
     # 切り替えの前の突き合わせで束縛の記録が S3 と合わずに止めた（人間の決定 D1 a）: 束縛の記録は
@@ -549,14 +552,14 @@ def mirror_results(
     for key in sorted(listed - ours):
         data = current.get(key)
         if data is not None and _remote_sha256(remote, key) == sha256_hex(data):
-            adopted.add(key)  # 同じ中身: 書かずに自分の写しとして控える
+            adopted.add(key)  # 同じ中身: 書かずに自分の写しとして記録する
         else:
             foreign.append(key)
     if foreign:
         _save_result(manifest, objects, pending, foreign)
         return CardMirror(card.card_id, 0, 0, tuple(sorted(foreign)))
     digests = {key: sha256_hex(data) for key, data in current.items()}
-    # 書く途中の印（`pending`）のある物は、控えの中身と同じでも書き直す（書いた後に止まり、手元が
+    # 書く途中の印（`pending`）のある物は、記録の中身と同じでも書き直す（書いた後に止まり、手元が
     # 前の中身に戻っても、S3 を手元にそろえる）。
     writes = sorted(
         key
@@ -571,7 +574,7 @@ def mirror_results(
     removed = 0
     for key in sorted(ours - set(current)):
         if not (local.root / _version_of(key)).is_dir():
-            continue  # 版のディレクトリごと手元から無くなった: S3 の物は消さない（控えから外す）
+            continue  # 版のディレクトリごと手元から無くなった: S3 の物は消さない（記録から外す）
         if key in listed:
             remote.delete(key)
             removed += 1
@@ -643,7 +646,7 @@ def deletable_dirs(local: LocalStore, prefixes: Iterable[str]) -> list[dict[str,
 
 
 def own_copies(manifest: Path) -> dict[str, set[str]]:
-    """層 2 の控えにある、自分が S3 に書いた（書く途中だった物を含む）物の名前 → SHA-256 の組。"""
+    """層 2 の記録にある、自分が S3 に書いた（書く途中だった物を含む）物の名前 → SHA-256 の組。"""
     objects, pending, _ = _load_result(manifest)
     found: dict[str, set[str]] = {}
     for table in (objects, pending):
@@ -653,7 +656,7 @@ def own_copies(manifest: Path) -> dict[str, set[str]]:
 
 
 def forget_results(manifest: Path, keys: Iterable[str], conflict: Iterable[str] = ()) -> None:
-    """層 2 の控えから `keys` を外す（自分の写しと読まない）。`conflict` があれば MX にする。
+    """層 2 の記録から `keys` を外す（自分の写しと読まない）。`conflict` があれば MX にする。
 
     切り替えの前の突き合わせで、自分が写したはずの物が S3 で無い・違うと分かったときに使う。無い物は
     次の呼び出しが書き直し、違う物は次の呼び出しが「自分が写していない別の中身の物」と見て MX の

@@ -98,19 +98,21 @@
 
 ## 5. 古い呼び名が残っている場所
 
-人間が決めた語（第1節・第2節）に、まだ置き換えていない場所。プログラムやテストが文字列を読んでいるか、設計文書の写しなので、文だけを変えられない。置き換えるには、コードの変更を含む別の PR が要る。この表は主な場所だけを並べている。全部の場所と件数は、別の PR を作る前に洗い出す。
+人間が決めた語（第1節・第2節）に、まだ置き換えていない場所。プログラムやテストが文字列を読んでいる、ハッシュ値が固定されている、設計文書の写しである、ほかの変更と一緒に直す必要がある、のいずれかの理由で残っている。この表は主な場所だけを並べている。全部の場所と件数は、置き換える PR を作る前に洗い出す。
 
 | 場所 | 残っている呼び名 |
 |---|---|
-| Skill `decision-page`（本体・`reference/`・ツール・テスト・ページに出る文） | 作業役、評価役、道具、控え、置き場、試験、根。本体には文字数の上限のテストがあり、`reference/data_format.md` は設計文書 D51 の写し |
-| `.claude/agents/` のエージェントの定義 | 実行器、束、道具、評価役 など。Voyager Research Engine の動きと、定義の文を読むテストに関わる |
-| ツールとテストの中のメッセージ・コメント（研究の画面の `tools/viewer/`・`tools/cards/` は、次の 2 行の文だけ） | 道具（CI の出力「道具だけの PR」）、実行器、実装役、安全弁、前さばき など |
-| 研究の画面に出る文の一部 | 前さばき（見出し「前さばき（判定に使わない）」はレポートの文と対。進行状況の段の名前「前さばき待ち」「前さばき中」は `tools/ops/research_runner/state.py` の文）、束（「同じ発想の作り方」の表の定義の文。`ideator` の定義と対） |
-| `tools/cards/figure_script_guide.md`（図の書き手が読む、台本の書き方） | 束、実行器、道具、走らせる。`figure-writer` の定義と一緒に置き換える |
-| `docs/components/`（`README.md` と、部品の仕様票） | 型紙、実装役、作業役、置き場、控え、道具、試験、待ち行列 |
-| ルートディレクトリの `README.md` | 実行器、待ち行列、道具 |
-| `configs/` のコメントと、`.github/workflows/` | 実行器、道具、待ち行列 など |
-| 方針文書 | 名詞の「確かめ」（手順の名前「merge の前の確かめ」のほかに 3 か所）。かぎ括弧で引用した、設計文書と人間の言葉の中の呼び名 |
+| プログラムが後で読む文字列（`tools/ops/merge_check/records.py`、`tools/ops/runner_ci/routine.py`、`tools/ci/narrowing.py`、`.github/workflows/ledger.yml` の出力 など） | 道具、安全弁、実行器、控え など。それを引用しているコメント・docstring・テストも、そのまま引用している |
+| Voyager Research Engine（`tools/ops/research_runner/`）の、知らせの issue の題 5 つ、止まりの issue に書き足す文と選択肢の文、事前スクリーニングの時間とメモリの行（`src/odyssey_fx/app/cli/screening_command.py` と対）、選択肢「確かめをやり直す」（`src/odyssey_fx/app/spread_final.py` が引用する）、1 歩のログの一部 | 実行器、前さばき、走らせる、置き場、実装役、確かめ（名詞）、道具、控え |
+| 生成する設定の注記と `purpose` の値（`tools/ops/hypothesis_cards/generate.py`、`tools/ops/baselines/prereg.py`） | 実行器。CI が作り直して、バイト単位の一致を見る |
+| 成果物の JSON に保存する文（`src/odyssey_fx/app/screening.py`・`baseline_source.py` など） | 前さばき、走らせる など |
+| 発想役と分析役の定義（`.claude/agents/ideator.md`・`analyst.md`）の、前に作ったレポートの見出しと行の名前 | 前さばき、確かめ（名詞）。前に作ったレポートは作り直さないので、読むときの名前として書いてある |
+| Skill `decision-page` の設計文書の写し（`reference/data_format.md`）と固定の見本（`assets/eval_task_v1.md`・`v2.md`、`examples/` の一部） | 作業役、評価役、道具、控え、置き場 など |
+| 承認済みの部品の仕様票（`docs/components/*_v1.md`） | 型紙、控え、道具、試験 など |
+| ハッシュ値がテストに固定されたファイル（`tests/unit/app/test_spread_sealed_rules.py` が並べる 12 個）と、記録にハッシュ値が残る `configs/`・取得と調査のツール（`tools/survey/`） | 置き場、道具、走らせる、控え、実行器 など |
+| `tests/` のコメント・docstring・文字列（期待の文字列、`pytest.param` の `id`、`assert` のメッセージ、架空のデータの文）と、`tests/golden/` | 置き場、道具、走らせる、試験 など |
+| ルートディレクトリの `README.md` の、設計文書の題を引く行と、`configs/runner/workers.yaml` の引用 | 実行器、待ち行列、作業役 |
+| 方針文書の、かぎ括弧で引用した設計文書と人間の言葉、CI の出力「道具だけの PR」の引用 | 道具 など |
 | 既存の設計文書（`docs/design/`）と決定記録（`docs/decisions/`） | すべて。書き換えない（人間の決定 2026-12-29） |
 
 ## 6. 定義が計算結果を変える用語

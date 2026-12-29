@@ -142,9 +142,9 @@ _CELLS: list[tuple[str, str, list[Row], bool, str | None]] = [
     ("起動していない", "落ち", [], True, None),
     ("起動していない", "待ち", [], False, "wait"),
     ("起動していない", "ほか", [], False, "end"),
-    ("走っている", "落ち", ONE_DOWN, True, "wait"),
-    ("走っている", "待ち", ONE_DOWN, False, "wait"),
-    ("走っている", "ほか", ONE_DOWN, False, "wait"),
+    ("実行中", "落ち", ONE_DOWN, True, "wait"),
+    ("実行中", "待ち", ONE_DOWN, False, "wait"),
+    ("実行中", "ほか", ONE_DOWN, False, "wait"),
     # 終わった: 今の読み方のまま（合格と落ちの両方を見る）。
     ("終わった・合格", "落ち", _split(FIRST, 18, PASSED, "SUCCESS"), True, None),
     ("終わった・合格", "待ち", _split(FIRST, 18, PASSED, "SUCCESS"), False, "wait"),

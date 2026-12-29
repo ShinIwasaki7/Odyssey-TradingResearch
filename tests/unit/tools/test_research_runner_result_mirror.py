@@ -1029,12 +1029,12 @@ def test_a_card_with_a_pending_reproduction_does_not_switch(
     notes = world.step()
     assert not world.places.results_on_s3(MAC)
     assert world.s3(f"{V1}/report.md") == b"report"  # 写しは続く
-    assert sum("再現の計算の予約か走っている再現" in note for note in notes) == 1
+    assert sum("再現の計算の予約か実行中の再現" in note for note in notes) == 1
     world.files(EXP, 1, {"report.md": b"later"})
     notes = world.step()
     assert not world.places.results_on_s3(MAC)
     assert world.s3(f"{V1}/report.md") == b"later"
-    assert not any("再現の計算の予約か走っている再現" in note for note in notes)
+    assert not any("再現の計算の予約か実行中の再現" in note for note in notes)
     store = StateStore(world.rig.paths.state_dir)
     card = store.load_card(MAC)
     assert "reproduce" in card.reservations or "reproduce" in card.procs

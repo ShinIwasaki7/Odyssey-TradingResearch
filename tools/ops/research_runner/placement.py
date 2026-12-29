@@ -5,7 +5,7 @@ Mac」）。
 通貨の組は入力に無い（D40 §1.2「成績で場所を選ばない」）。
 
 - 判定の表の正本は D40 §3.1.3。行 1〜8 は `place: auto`、行 10・11 は `place: mac`・`place: aws`。
-  行 9（設定の形が違う）は設定を読む所（`compute.py` の `parse_compute`）の道具の失敗で、ここには
+  行 9（設定の形が違う）は設定を読む所（`compute.py` の `parse_compute`）のツールの失敗で、ここには
   来ない。
 - 判定の順（D40 §3.1.3）: (1) 設定の形 → (2) 届くか（`auto` のときだけ。H16 (a)）→ (3) 口ごとの
   上限 → (4) 場所の判定。(1) と (3) は呼び手の仕事で、この関数は (2) と (4) を受け持つ。
@@ -13,9 +13,9 @@ Mac」）。
   場所を問わず 1 枚ずつで、呼び手（`runner.py` の `_intake`）が先に確かめる。場所ごとに数える入口
   （D40 §3.1.2 の d・e）を使うのは `auto` のときだけ（H13 (a)）。
 
-実行器は `place: auto` のときだけ、取り出し（`runner.py` の `_intake`）からこの判定を呼ぶ（D40 の
-実装 PR 3）。入力は `_placement_inputs` が既存の式で作る。`mac`・`aws` のときは呼ばない（いまの
-動きのまま。D40 §3.1.3 の行 10・11）。
+Voyager Research Engine は `place: auto` のときだけ、取り出し（`runner.py` の `_intake`）からこの
+判定を呼ぶ（D40 の実装 PR 3）。入力は `_placement_inputs` が既存の式で作る。`mac`・`aws` のときは
+呼ばない（いまの動きのまま。D40 §3.1.3 の行 10・11）。
 """
 
 from __future__ import annotations
@@ -77,12 +77,12 @@ _AUTO: Final = "auto"
 class PlacementInputs:
     """判定の入力（D40 §3.1.2 の a〜g。h（設定の形）は読めた時点で満たしている）。
 
-    値はすべて実行器の状態と設定から呼び手が作る。成績は入れない。
+    値はすべて Voyager Research Engine の状態と設定から呼び手が作る。成績は入れない。
     """
 
     #: a. 予算の止まり（`CLOUD_BUDGET`）が開いているか。
     budget_stop: bool
-    #: b. 今月の数え（使った分 ＋ 走っている仕事の残りの予約 ＋ 置き場の月の見込み。ドル）。
+    #: b. 今月の数え（使った分 ＋ 実行中の仕事の残りの予約 ＋ 保存先の月の見込み。ドル）。
     month_spend_usd: float
     #: b. 探索 1 本（試行 6）の枠の見込み（ドル。H3 (a)）。
     estimate_usd: float
@@ -100,7 +100,7 @@ class PlacementInputs:
     mac_used_slots: int
     #: f. Mac の重い処理の枠の上限（`resources.MAX_SLOTS`）。
     mac_max_slots: int
-    #: g. この 1 歩で研究の置き場に届いたか（H5 (a)。`auto` のときだけ見る。H16 (a)）。
+    #: g. この 1 歩で研究の保存先に届いたか（H5 (a)。`auto` のときだけ見る。H16 (a)）。
     reachable: bool
 
     def __post_init__(self) -> None:

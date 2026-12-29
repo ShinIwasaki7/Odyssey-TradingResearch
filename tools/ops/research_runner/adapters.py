@@ -1,14 +1,14 @@
-"""実行器の口の実物（git・`gh`・プロセス・計算機・評価の基盤のコマンド）。
+"""Voyager Research Engine の口の実物（git・`gh`・プロセス・計算機・評価の基盤のコマンド）。
 
-- git: 定型 PR のコミットは作業木に触れずに一時の索引で作る（`commit_files`。本 PR の仮置き）。
-  枝を書くのは `runner/`・`candidate-fix/` だけ。管理者の権限で検査を飛ばす merge はしない。
+- git: 定型 PR のコミットは worktree に触れずに一時の索引で作る（`commit_files`。本 PR の仮置き）。
+  ブランチを書くのは `runner/`・`candidate-fix/` だけ。管理者の権限で検査を飛ばす merge はしない。
 - `gh`: PR の作成・様子・merge の頼み（merge のコミットの方式。読んだ head と同じときだけ。
   自動 merge は指定しない。D33 の決定 1・2）・main の規則の評価の記録の読み・issue の問いと
-  コメント。読むコメントと issue は持ち主の物、使う PR はこのリポジトリの枝の物、走らせ直す
-  検査の実行は持ち主が始めたこのリポジトリの枝の物だけ（`github_rows`）。
+  コメント。読むコメントと issue は持ち主の物、使う PR はこのリポジトリのブランチの物、実行し直す
+  検査の実行は持ち主が始めたこのリポジトリのブランチの物だけ（`github_rows`）。
 - プロセス: 切り離した処理は新しいセッション（プロセスグループの先頭）で起動する。
-- 再現だけの作業木（D56 §4.2）: 元のコミットを鍵つきで取り出し、終わったら `--force` なしで消す。
-- 作業役の起動と出力の検査は `workers`、関門の機械の項目は `gate`（PR 8b の 2 本目）。
+- 再現だけの worktree（D56 §4.2）: 元のコミットを鍵つきで取り出し、終わったら `--force` なしで消す。
+- エージェントの起動と出力の検査は `workers`、関門の機械の項目は `gate`（PR 8b の 2 本目）。
 
 どの実物も成績の数値を読まない（`console.log`・評価の結果・指標・取引表を開かない）。
 """
@@ -78,10 +78,11 @@ __all__ = [
     "required_checks_from_rollup",
 ]
 
-#: 必須の検査の名前（D33 の仮置き 2。正本は実行器のコード。`ci.yml` と `ledger.yml` のジョブの
-#: 名前と一致することは単体試験で確かめ、ルールセットの必須の検査との照合は実機で行う）。
+#: 必須の検査の名前（D33 の仮置き 2。正本は Voyager Research Engine のコード。`ci.yml` と
+#: `ledger.yml` のジョブの名前と一致することは単体テストで確かめ、ルールセットの必須の検査との照合は
+#: 実機で行う）。
 REQUIRED_CHECKS: Final = ("lint / types / imports / tests", "ledger / routine PR checks")
-#: 本体の CI のワークフローの名前（`ci.yml` の `name`。一致は単体試験で確かめる）と、その合否を
+#: 本体の CI のワークフローの名前（`ci.yml` の `name`。一致は単体テストで確かめる）と、その合否を
 #: 1 つにまとめる検査（まとめ役）の名前（D33 第15.2節）。ジョブが 1 つの形では、その 1 つが
 #: まとめ役の名前を持つ。
 BODY_WORKFLOW: Final = "CI"
@@ -94,7 +95,8 @@ _UNSET_TIME: Final = "0001-01-01T00:00:00Z"
 _REFUSAL_CHARS: Final = 200
 
 _OWNED_BRANCHES: Final = ("runner/", "candidate-fix/")
-#: 実行器のコードの根（`tools/ops/research_runner/adapters.py` の 3 つ上。包みの import 元）。
+#: Voyager Research Engine のコードのルートディレクトリ（`tools/ops/research_runner/adapters.py`
+#: の 3 つ上。包みの import 元）。
 _CODE_ROOT: Final = Path(__file__).resolve().parents[3]
 _PR_URL: Final = re.compile(r"/pull/([0-9]+)\s*$")
 _ISSUE_URL: Final = re.compile(r"/issues/([0-9]+)\s*$")
@@ -114,10 +116,10 @@ def _run(
     env: Mapping[str, str] | None = None,
     stdin: bytes | None = None,
 ) -> subprocess.CompletedProcess[bytes]:
-    """コマンドを走らせる。コマンドが無い・起動できない（macOS の外の `vm_stat` など）ときも
-    例外にせず、終了コード 127 の失敗として返す（呼び手が道具の失敗か安全側の値に直す）。"""
+    """コマンドを実行する。コマンドが無い・起動できない（macOS の外の `vm_stat` など）ときも
+    例外にせず、終了コード 127 の失敗として返す（呼び手がツールの失敗か安全側の値に直す）。"""
     try:
-        return subprocess.run(  # noqa: S603 - 固定の部分命令と実行器が決めた引数
+        return subprocess.run(  # noqa: S603 - 固定の部分命令と Voyager Research Engine が決めた引数
             list(args),
             cwd=cwd,
             env=None if env is None else dict(env),
@@ -149,7 +151,8 @@ def _read[T](what: str, call: Callable[[], str], choose: Callable[[Any], T]) -> 
 
 @dataclass(frozen=True, slots=True)
 class LocalGit:
-    """`repo` は人間の主の作業木、`exec_worktree` は実行用の作業木（枝 `runner/exec`）。"""
+    """`repo` は人間のメインの worktree、`exec_worktree` は実行用の worktree（ブランチ
+    `runner/exec`）。"""
 
     repo: Path
     exec_worktree: Path
@@ -183,7 +186,7 @@ class LocalGit:
 
     def push_branch(self, commit: str, branch: str) -> None:
         if not branch.startswith(_OWNED_BRANCHES):
-            raise ToolFailure(f"実行器が書かない枝: {branch}")
+            raise ToolFailure(f"Voyager Research Engine が書かないブランチ: {branch}")
         self._git("push", "-q", "--force", self.remote, f"{commit}:refs/heads/{branch}")
 
     def first_seen_times(self, ref: str, card_ids: Sequence[str]) -> dict[str, int]:
@@ -323,8 +326,8 @@ class LocalGit:
     def repro_discard(self, path: Path) -> None:
         self._check_repro_path(path)
         if not self._registered(path):
-            raise ToolFailure(f"{path.name} は git の作業木でない（消さずに残す）")
-        # 鍵の無い作業木を外すと git は失敗を返すが、次の「消す」が結果を決めるので見ない。
+            raise ToolFailure(f"{path.name} は git の worktree でない（消さずに残す）")
+        # 鍵の無い worktree を外すと git は失敗を返すが、次の「消す」が結果を決めるので見ない。
         _run(["git", "-C", str(self.repo), "worktree", "unlock", str(path)])
         completed = _run(["git", "-C", str(self.repo), "worktree", "remove", str(path)])
         if completed.returncode != 0:
@@ -332,17 +335,17 @@ class LocalGit:
             _ok(completed, "git worktree remove")
 
     def _check_repro_path(self, path: Path) -> None:
-        """再現の作業木の置き場と名前だけを受け付ける（ほかの作業木に触れない）。"""
+        """再現の worktree の保存先と名前だけを受け付ける（ほかの worktree に触れない）。"""
         if (
             path.parent != self.exec_worktree.parent
             or not path.name.startswith(WORKTREE_PREFIX)
             or path.is_symlink()
         ):
-            raise ToolFailure(f"再現の作業木の場所でない: {path}")
+            raise ToolFailure(f"再現の worktree の場所でない: {path}")
 
     def _registered(self, path: Path) -> bool:
-        """`path` がこのリポジトリの作業木として登録されているか（ただのフォルダなら `False`。
-        その中で git を呼ぶと、外側の主の作業木を読んでしまうため先に確かめる）。"""
+        """`path` がこのリポジトリの worktree として登録されているか（ただのフォルダなら `False`。
+        その中で git を呼ぶと、外側のメインの worktree を読んでしまうため先に確かめる）。"""
         wanted = f"worktree {path.resolve()}"
         return wanted in self._git("worktree", "list", "--porcelain").splitlines()
 
@@ -379,16 +382,16 @@ class LocalGit:
 # （人間の決定「(b)(c) 検査の読み方 = 両方直す（推奨）」の (c)。2026-12-02）。
 _PASSED_CONCLUSIONS: Final = frozenset({"SUCCESS", "NEUTRAL", "SKIPPED"})
 _PENDING_CONCLUSIONS: Final = frozenset({"", "PENDING", "EXPECTED"})
-# 走らせ直さない結論（合格 3 種と、後の実行に置き換えられた取り消し）。実行の一覧の結論は
+# 実行し直さない結論（合格 3 種と、後の実行に置き換えられた取り消し）。実行の一覧の結論は
 # 小文字なので大文字にそろえて比べる。
 _NOT_RERUN_CONCLUSIONS: Final = _PASSED_CONCLUSIONS | {"CANCELLED"}
-# GitHub がその実行の走らせ直しをはっきり拒んだときの `gh run rerun` の標準エラーの形。`gh` は
+# GitHub がその実行の再実行をはっきり拒んだときの `gh run rerun` の標準エラーの形。`gh` は
 # 再実行の API が HTTP 403 を返したときだけ `run <番号> cannot be rerun; <GitHub の文>` を返し、
 # ほかの失敗（接続の失敗・時間切れ・5xx・ほかの 4xx）は `failed to rerun: ...`、実行の読みの失敗は
 # `failed to get run: ...` になる（cli/cli v2.92.0 の `pkg/cmd/run/rerun/rerun.go` の `rerunRun`）。
 # GitHub の REST の文書は 201 しか挙げておらず、どの結論・状態で 403 を返すかは未確認。
 _RERUN_REFUSED: Final = "run {number} cannot be rerun; "
-# 403 でも利用の上限（rate limit）は一時の失敗なので、拒否と読まない（道具の失敗にする）。
+# 403 でも利用の上限（rate limit）は一時の失敗なので、拒否と読まない（ツールの失敗にする）。
 _RERUN_TRANSIENT_403: Final = ("rate limit",)
 
 
@@ -396,7 +399,7 @@ def rerun_refused(number: int, completed: subprocess.CompletedProcess[bytes]) ->
     """`gh run rerun <number>` の失敗が、GitHub のはっきりした拒否か（拒否なら無視してよい）。
 
     終了コードが 0 でなく、標準エラーのどれかの行が「`run <number> cannot be rerun; `」で始まり、
-    利用の上限の文を含まないときだけ拒否。判定できない失敗はすべて拒否でない（道具の失敗の側）。
+    利用の上限の文を含まないときだけ拒否。判定できない失敗はすべて拒否でない（ツールの失敗の側）。
     """
     if completed.returncode == 0:
         return False
@@ -428,7 +431,7 @@ def _check_key(item: Mapping[str, Any]) -> tuple[str, str, str]:
 
 
 def _run_verdict(item: Mapping[str, Any]) -> Checks:
-    """検査の実行 1 本の合否（まだ走っている・合格・落ち）。
+    """検査の実行 1 本の合否（まだ実行中・合格・落ち）。
 
     合格は `SUCCESS`・`NEUTRAL`・`SKIPPED` だけ。取り消し（`CANCELLED`）も 1 本としては落ち
     （置き換えられた古い取り消しを落ちに数えないのは、いちばん新しい 1 本だけを見る
@@ -446,7 +449,7 @@ class _BodyCi(Enum):
     """いまの head の本体の CI（`ci.yml`）の様子（D33 第15.2節）。"""
 
     NOT_STARTED = "起動していない"
-    RUNNING = "走っている"
+    RUNNING = "実行中"
     FINISHED = "終わった"
 
 
@@ -462,7 +465,7 @@ def _time_or_empty(value: object) -> str:
 
 
 def _run_of(item: Mapping[str, Any]) -> int:
-    """本体の CI の行がどの実行の物か（実行の識別子 `databaseId`）。読めなければ道具の失敗
+    """本体の CI の行がどの実行の物か（実行の識別子 `databaseId`）。読めなければツールの失敗
     （D52 の仮置き 53）。"""
     matched = _RUN_IN_URL.search(str(item.get("detailsUrl") or ""))
     if matched is None:
@@ -475,9 +478,9 @@ def _body_ci(rollup: Sequence[Mapping[str, Any]]) -> _BodyCi:
 
     - 行が 1 つも無ければ「起動していない」（決定 43）。
     - いちばん新しい実行（始まりの時刻がいちばん新しい行を持つ実行。同じ時刻なら一覧で後の行の
-      実行。D52 の仮置き 53・54）に、終わっていない行があるか、まとめ役がまだ無ければ「走って
-      いる」。どちらでもなければ「終わった」。
-    - 終わっていない行に始まりの時刻が無ければ、どの実行の物でも「走っている」（仮置き 54）。
+      実行。D52 の仮置き 53・54）に、終わっていない行があるか、まとめ役がまだ無ければ「実行中」。
+      どちらでもなければ「終わった」。
+    - 終わっていない行に始まりの時刻が無ければ、どの実行の物でも「実行中」（仮置き 54）。
       終わった行に始まりの時刻が無ければ、終わりの時刻で代える（D52 の仮置き 57）。
       未設定の形（`_UNSET_TIME`）を「無い」と読むのはここだけで、下の合否の読みは変えない
       （仮置き 55）。
@@ -502,7 +505,7 @@ def _body_ci(rollup: Sequence[Mapping[str, Any]]) -> _BodyCi:
 def checks_from_rollup(rollup: Sequence[Mapping[str, Any]]) -> Checks:
     """PR の検査の一覧（`gh pr view --json statusCheckRollup`）から検査の合否を読む。
 
-    本体の CI が走っている間（`_body_ci`）は、本体の CI の行をまだ読まない: 1 台の落ち・ほかの
+    本体の CI が実行中の間（`_body_ci`）は、本体の CI の行をまだ読まない: 1 台の落ち・ほかの
     ジョブの落ち・同じ head の古い実行の落ちがあっても「まだ」（D52 の決定 38）。ほかの検査（台帳
     など）の落ちは、終わりを待たずに落ち（決定 42）。起動していない・終わったときは、一覧の
     すべてを `_latest_checks` の規則で読む（D33 第15.3節の表）。
@@ -516,7 +519,7 @@ def checks_from_rollup(rollup: Sequence[Mapping[str, Any]]) -> Checks:
 def _latest_checks(rollup: Sequence[Mapping[str, Any]]) -> Checks:
     """検査ごとにいちばん新しい実行を見て、一覧の全体の合否を読む。
 
-    台帳の検査（`ledger.yml`）は「PR を開いた」と「自動 merge を有効にした」の両方で走り、前の
+    台帳の検査（`ledger.yml`）は「PR を開いた」と「自動 merge を有効にした」の両方で実行され、前の
     実行を取り消す。取り消された古い実行は、新しい実行が置き換えた検査であり、CI の落ちではない
     （GitHub の必須の検査も新しい実行の結果で数える）。そこで、同じ名前の検査が複数あるときは
     次のように読む:
@@ -591,13 +594,13 @@ def required_checks_from_rollup(
     （`SUCCESS`・`NEUTRAL`・`SKIPPED`）のとき「merge できると読める」。名前が一覧に無ければ
     「まだ」（`MISSING`）。
 
-    本体の CI が走っている間は、まとめ役の名前が一覧に無くても、古い実行のまとめ役の結果が
+    本体の CI が実行中の間は、まとめ役の名前が一覧に無くても、古い実行のまとめ役の結果が
     残っていても、「待ち・実行中」（`PENDING`）と読む（D33 第15.3節。待ちの時計が進む）。
     本体の CI の行が 1 つも無ければ、今までどおり「一覧に無い」（終わりの時計。D52 の決定 43）。
 
-    `checks_from_rollup`（`CI_FAILED` に使う。いちばん新しい 1 本だけを見る）は変えない。走らせ直し
+    `checks_from_rollup`（`CI_FAILED` に使う。いちばん新しい 1 本だけを見る）は変えない。再実行
     （同じ実行の次の試み）の前の試みは、GitHub の検査の一覧に出ない（PR #244 で確かめた。D33
-    §3.10 の 2）ので、実行器の走らせ直しが合格すれば「merge できる」と読める。
+    §3.10 の 2）ので、Voyager Research Engine の再実行が合格すれば「merge できる」と読める。
     """
     runs: dict[str, list[tuple[str, int, Mapping[str, Any]]]] = {
         name: [] for name in REQUIRED_CHECKS
@@ -629,7 +632,7 @@ def issue_gone(completed: subprocess.CompletedProcess[bytes], repository_url: st
       repos/{owner}/{repo}` の `url`）と違う: 無い（見える所への移管。GitHub は移った先を 301 で
       示し、`gh` はそれを読む【未確認: 移した issue で確かめていない】）。
     - ほか（接続の失敗・時間切れ・5xx・ほかの 4xx・読めない応答・このリポジトリの issue）:
-      無いと言えない（`False`。呼び手は今までどおり道具の失敗にする）。
+      無いと言えない（`False`。呼び手は今までどおりツールの失敗にする）。
     """
     if completed.returncode != 0:
         lines = completed.stderr.decode("utf-8", "replace").splitlines()
@@ -646,10 +649,10 @@ def issue_gone(completed: subprocess.CompletedProcess[bytes], repository_url: st
 
 
 def _pull_status(number: int, data: Mapping[str, Any]) -> PullStatus:
-    """PR の様子（`gh pr view --json` の応答）。このリポジトリの枝の PR でなければ
+    """PR の様子（`gh pr view --json` の応答）。このリポジトリのブランチの PR でなければ
     `ToolFailure`。"""
     if data["isCrossRepository"] is not False:
-        raise ToolFailure(f"PR #{number} は、このリポジトリの枝の PR ではない")
+        raise ToolFailure(f"PR #{number} は、このリポジトリのブランチの PR ではない")
     rollup = data["statusCheckRollup"] or []
     merge = data["mergeCommit"] or {}
     closed = data["closedAt"]
@@ -701,12 +704,13 @@ class GhGitHub:
     def create_pr(self, *, branch: str, title: str, body: str) -> int:
         path = f"repos/{{owner}}/{{repo}}/pulls?head={{owner}}:{branch}&base=main&state=open"
         existing = _read(
-            f"枝 {branch} の PR の一覧",
+            f"ブランチ {branch} の PR の一覧",
             lambda: self._gh("api", path),
             lambda rows: own_pulls(rows, branch),
         )
         if existing:
-            # 前の 1 歩が PR を作った後に止まった: 同じ枝の開いた PR を使う（本文は作り直さない）。
+            # 前の 1 歩が PR を作った後に止まった: 同じブランチの開いた PR を使う（本文は
+            # 作り直さない）。
             return existing[0]
         out = self._gh(
             "pr",
@@ -727,8 +731,8 @@ class GhGitHub:
         return int(matched.group(1))
 
     def pr_status(self, number: int) -> PullStatus:
-        # 1 回の読みで、状態・head・枝・検査の一覧・自動 merge の指定・merge の可否の表示を読む
-        # （同じ応答から読むので食い違わない。D33 §3.1）。
+        # 1 回の読みで、状態・head・ブランチ・検査の一覧・自動 merge の指定・merge の可否の表示を
+        # 読む（同じ応答から読むので食い違わない。D33 §3.1）。
         return _read(
             f"PR #{number} の様子",
             lambda: self._gh(
@@ -744,7 +748,7 @@ class GhGitHub:
 
     def request_merge(self, number: int, head: str) -> str | None:
         # 自動 merge の旗と管理者の迂回の旗は付けない（D33 の決定 1、D25 §6.4）。読んだ head と
-        # 違えば GitHub が拒む（`--match-head-commit`。決定 2）。拒否は道具の失敗にしない
+        # 違えば GitHub が拒む（`--match-head-commit`。決定 2）。拒否はツールの失敗にしない
         # （仮置き 5）。
         completed = _run(
             ["gh", "pr", "merge", str(number), "--merge", "--match-head-commit", head],
@@ -803,28 +807,28 @@ class GhGitHub:
         )
 
     def rerun_checks(self, number: int) -> None:
-        """PR の枝の直近の実行（持ち主のアカウントが始めた、このリポジトリの枝の物だけ）のうち、
-        合格でも取り消しでもない終わった実行を走らせ直す。
+        """PR のブランチの直近の実行（持ち主のアカウントが始めた、このリポジトリのブランチの物だけ）
+        のうち、合格でも取り消しでもない終わった実行を実行し直す。
 
         対象は、結論が合格（`success`・`neutral`・`skipped`）でも取り消し（`cancelled`。後の実行に
         置き換えられた実行）でもなく、空（まだ終わっていない）でもない実行すべて（`failure` に
         加え、`timed_out`・`startup_failure`・`action_required`・`stale` など名前を挙げていない
         結論も。2026-12-02 の人間の決定の (b)）。GitHub の再実行がどの結論を受け付けるかは公式の
         文書に書かれていない（未確認）ので、対象から外す結論は決めない。GitHub がはっきり拒んだ
-        走らせ直し（`rerun_refused`）だけは道具の失敗にせず、次の実行へ進む（次の歩の読みで
+        再実行（`rerun_refused`）だけはツールの失敗にせず、次の実行へ進む（次の歩の読みで
         決まる。2 回目の落ちは今までどおり `CI_FAILED`）。接続の失敗・時間切れ・サーバー側の
-        失敗・`gh` が無いなど、拒否と判定できない失敗は、直す前と同じく道具の失敗
+        失敗・`gh` が無いなど、拒否と判定できない失敗は、直す前と同じくツールの失敗
         （人間の決定「副作用を直してから merge（推奨）」。2026-12-02）。直近の実行の一覧が読め
-        ないときと、1 本も無いときも道具の失敗。
+        ないときと、1 本も無いときもツールの失敗。
         """
         branch = _read(
-            f"PR #{number} の枝の名前",
+            f"PR #{number} のブランチの名前",
             lambda: self._gh("pr", "view", str(number), "--json", "headRefName"),
             lambda data: str(data["headRefName"]),
         )
         path = f"repos/{{owner}}/{{repo}}/actions/runs?branch={branch}&actor={{owner}}&per_page=100"
         failed = _read(
-            f"枝 {branch} の実行の一覧",
+            f"ブランチ {branch} の実行の一覧",
             lambda: self._gh("api", path),
             lambda data: [
                 int(run["id"])
@@ -883,8 +887,9 @@ class GhGitHub:
 
     def comments(self, number: int) -> tuple[Comment, ...]:
         """持ち主が issue に書いたコメント。GitHub がその issue は無い（消された・移された）と
-        答えたときは `IssueGone`（実行器は止まりの問いを新しい issue で出し直す。人間の決定
-        「新しい issue で問い直す（推奨）」）。ほかの読めない失敗は今までどおり `ToolFailure`。"""
+        答えたときは `IssueGone`（Voyager Research Engine は止まりの問いを新しい issue で出し直す。
+        人間の決定「新しい issue で問い直す（推奨）」）。ほかの読めない失敗は今までどおり
+        `ToolFailure`。"""
         completed = _run(
             ["gh", "api", "--paginate", f"repos/{{owner}}/{{repo}}/issues/{number}/comments"],
             cwd=self.repo,
@@ -898,7 +903,7 @@ class GhGitHub:
     def close_issue(self, number: int) -> None:
         """issue を閉じる。閉じられず、GitHub がその issue は無い（消された・移された）と答えたとき
         だけ、閉じたのと同じに扱う（人間の決定「issue が無ければ閉じたとみなす（推奨）」。
-        2026-12-02）。接続の失敗・判定できない失敗は今までどおり道具の失敗（呼び手は理由を残し、
+        2026-12-02）。接続の失敗・判定できない失敗は今までどおりツールの失敗（呼び手は理由を残し、
         次の 1 歩でやり直す）。"""
         completed = _run(["gh", "issue", "close", str(number)], cwd=self.repo)
         if completed.returncode != 0 and self._issue_gone(number):
@@ -950,11 +955,12 @@ class LocalProcesses:
         env: Mapping[str, str] | None = None,
         timeout_seconds: int | None = None,
     ) -> int:
-        """包みは実行器のコードの根（`tools` を import できる場所）から起動し、`command` だけを
-        `cwd` で走らせる（作業役の束には `tools/` が無い。Codex 2 巡目の指摘）。`env` と
-        `timeout_seconds` は包みに渡し、包みが `command` にだけ当てる。"""
+        """包みは Voyager Research Engine のコードのルートディレクトリ（`tools` を import できる
+        場所）から起動し、`command` だけを `cwd` で実行する（エージェント入力用ディレクトリには
+        `tools/` が無い。Codex 2 巡目の指摘）。`env` と `timeout_seconds` は包みに渡し、
+        包みが `command` にだけ当てる。"""
         state_dir.mkdir(parents=True, exist_ok=True)
-        process = subprocess.Popen(  # noqa: S603 - 実行器が組み立てた固定のコマンド
+        process = subprocess.Popen(  # noqa: S603 - このプログラムが組み立てた固定のコマンド
             command_line(state_dir, cwd, command, env=env, timeout_seconds=timeout_seconds),
             cwd=_CODE_ROOT,
             stdin=subprocess.DEVNULL,
@@ -1015,13 +1021,13 @@ class LocalEvaluation:
 
         loaded = verification.loaded
         if loaded is None:
-            raise ToolFailure("読込の結果が無い（準備の確かめを当てられない）")
+            raise ToolFailure("読込の結果が無い（準備の検査を当てられない）")
         started = time.monotonic()
         try:
             prepare_search(loaded=loaded, snapshots_root=self.snapshots, repo_root=worktree)
         except (PartitionFileDamaged, OSError) as exc:
-            # 足のファイルが無い・壊れているのはデータの置き場の故障で、カードの中身の理由ではない。
-            raise ToolFailure(f"準備の確かめで snapshot を開けない: {type(exc).__name__}") from exc
+            # 足のファイルが無い・壊れているのはデータの保存先の故障で、カードの中身の理由ではない。
+            raise ToolFailure(f"準備の検査で snapshot を開けない: {type(exc).__name__}") from exc
         except (ConfigError, KernelValueError) as exc:
             raise PrepareFailed(type(exc).__name__) from exc
         seconds = int(time.monotonic() - started)

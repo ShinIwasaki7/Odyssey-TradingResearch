@@ -1,4 +1,5 @@
-"""実行器の動きの記録 `runs/runner/log/events.jsonl`（版管理の外。週の要約の件数の材料。D25 §7）。
+"""Voyager Research Engine の動きの記録 `runs/runner/log/events.jsonl`（版管理の外。週の要約の件数の
+材料。D25 §7）。
 
 1 行が 1 つの出来事（`at`・`kind` と、識別子・件数・時間だけ）。成績の数値・判定の値を書かない。
 """
@@ -27,7 +28,7 @@ EVENT_KINDS: Final = frozenset(
         "run_paused",
         "gate_pass",
         "gate_fail",
-        # 関門の不合格の原因が、事前登録のコミットの控えの空だった（カードの識別子と版だけ。
+        # 関門の不合格の原因が、事前登録のコミットの記録の空だった（カードの識別子と版だけ。
         # `gate_fail` に足して書く。件数に数えない。決定 D46-U37）。
         "gate_prereg_missing",
         "entrance_pass",
@@ -35,7 +36,7 @@ EVENT_KINDS: Final = frozenset(
         "review_advance",
         "review_not",
         "review_deferred",
-        # 最終検証の起動の直前の、判定待ちの控えの確かめに通った（カードの識別子と版だけ。控えの
+        # 最終検証の起動の直前の、判定待ちの記録の検査に通った（カードの識別子と版だけ。記録の
         # 中身は書かない。件数に数えない。D25 §6.5 の 2026-12-28 の注記）。
         "pending_judgment_clear",
         "stop_new",
@@ -50,9 +51,9 @@ EVENT_KINDS: Final = frozenset(
         "cards_discarded",
         "deleted",
         # 人間のコマンド `reset-streaks` が失敗の連続の数を 0 に戻した（種類と前の値。D32 の決定 9、
-        # 仮置き 13）。実行器の 1 歩は書かない。
+        # 仮置き 13）。Voyager Research Engine の 1 歩は書かない。
         "streaks_reset",
-        # merge の頼みと、merge の後の規則の評価の記録の確かめ（D33 の決定 1・6・11）。
+        # merge の頼みと、merge の後の規則の評価の記録の検査（D33 の決定 1・6・11）。
         "merge_requested",
         "merge_verified",
         "merge_bypassed",
@@ -61,7 +62,7 @@ EVENT_KINDS: Final = frozenset(
         # 週の要約の月の費用の行は実装 PR 7）。
         "cloud_launched",
         "cloud_invalid",
-        # 研究の置き場（S3）の run の詳細・再現の出力を消した（物の数と大きさ。D37 の仮置き 33）、
+        # 研究の保存先（S3）の run の詳細・再現の出力を消した（物の数と大きさ。D37 の仮置き 33）、
         # 取り残しの計算機を消した・知らせた（D37 の仮置き 28）。D37 の実装 PR 7。
         "s3_deleted",
         "cloud_stray_terminated",
@@ -85,9 +86,10 @@ EVENT_KINDS: Final = frozenset(
         "baseline_done",
         "baseline_failed",
         "baseline_answered",
-        # 前さばき（D46 §8.2、実装 PR 4）: 試みを起動した・正常に終わった（分類の名前・試行の数・
-        # 時間・最大メモリ。成績の数値は書かない）・試みが失敗した（やり直す）・2 回失敗して
-        # 前さばきなしで起動待ちへ進めた。カードの識別子・試みの番号・理由の文だけ。
+        # 事前スクリーニング（D46 §8.2、実装 PR 4）: 試みを起動した・正常に終わった（分類の名前・
+        # 試行の数・時間・最大メモリ。成績の数値は書かない）・試みが失敗した（やり直す）・
+        # 2 回失敗して事前スクリーニングなしで起動待ちへ進めた。カードの識別子・試みの番号・理由の
+        # 文だけ。
         "screening_started",
         "screening_done",
         "screening_failed",

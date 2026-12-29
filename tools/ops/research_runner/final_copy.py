@@ -1,41 +1,46 @@
 """AWS のカードの最終検証の作業用の写し（D37 §5.3.4 の最終検証の行・§12 の順 8、決定 14・15・21、
 ADR-0050 第2項の 3）。
 
-最終検証は Mac で走らせる（決定 14）。AWS のカードの候補の版のディレクトリ・候補の run の詳細・
-封印のデータの正本は研究の置き場（S3）にあるので、最終検証の直前に **そのときだけ** Mac へ取って
+最終検証は Mac で実行する（決定 14）。AWS のカードの候補の版のディレクトリ・候補の run の詳細・
+封印のデータの正本は研究の保存先（S3）にあるので、最終検証の直前に **そのときだけ** Mac へ取って
 きて、終わったら `final/<execution>/` を正本に反映し、取ってきた写しを消す。
 
-- **版のディレクトリと run の詳細**: 実行器専用の利用者の名乗りで研究の置き場から、リポジトリの外の
-  使い捨ての置き場 `<作業用の写しの根>/private/<カード>--final/` に取ってくる。木の形は
-  `runs/experiments/<実験>/v<版>/` と `runs/<run_id>/`（評価のコマンドが版のディレクトリから
-  元の成果物の根を引く形。D07 §19.1）。
+- **版のディレクトリと run の詳細**: Voyager Research Engine 専用の利用者の名乗りで研究の
+  保存先から、リポジトリの外の使い捨ての
+  保存先 `<作業用の写しのルートディレクトリ>/private/<カード>--final/` に取ってくる。
+  木の形は `runs/experiments/<実験>/v<版>/` と `runs/<run_id>/`（評価のコマンドが版の
+  ディレクトリから元の成果物のルートディレクトリを引く形。D07 §19.1）。
 - **封印のデータ**: 最終検証の読み手の役割（`odyssey-final-reader`。D37 §4.4）を、そのときだけ
   一時の名乗り（STS の役割の引き受け。鍵はメモリの中だけに置き、ファイルに書かない）で名乗り、
-  `sealed/data/snapshots/` と `sealed/data/swap_tables/` を、最終検証のコマンドが読む手元の置き場
-  （snapshot の根と `data/swap_tables/`。移す前と同じ場所。ADR-0013）にファイルのまま写す。
-  **中身を開かず、解釈せず、要約値も計算しない**（ADR-0050 第2項の 3 の (b)。値を解釈して読むのは
-  最終検証のコマンドだけ）。
+  `sealed/data/snapshots/` と `sealed/data/swap_tables/` を、最終検証のコマンドが読む手元の保存先
+  （snapshot のルートディレクトリと `data/swap_tables/`。移す前と同じ場所。ADR-0013）に
+  ファイルのまま写す。**中身を開かず、解釈せず、要約値も計算しない**（ADR-0050 第2項の 3 の (b)。
+  値を解釈して読むのは最終検証のコマンドだけ）。
 - **元からある手元のファイルは触れない**: 置き先に既にあるファイルは取ってこない・上書きしない・
   消さない。版管理のファイル（snapshot の `manifest.json`・検査の報告・消費の記録、スワップの値の
   版の `manifest.json`・`check_report.json`）は取ってこない。
 - **消すのは取ってきた物だけ**: 取ってくる物の一覧（パスと大きさ）と、新しく作るディレクトリを、
-  書く前に控え（`runs/runner/state/cloud/final_copy/<カード>.json`）に書く。消すときは控えの物だけを
-  消し、作ったディレクトリは空のときだけ消す。実行器が途中で止まっても、次の 1 歩が控えから消す。
+  書く前に記録（`runs/runner/state/cloud/final_copy/<カード>.json`）に書く。消すときは記録の物だけを
+  消し、作ったディレクトリは空のときだけ消す。Voyager Research Engine が途中で止まっても、
+  次の 1 歩が記録から消す。
 - **反映**: 最終検証のコマンドが作業用の写しの版のディレクトリに書いた `final/` の下だけを、反映の
-  規則（控えと計画。`reflect`。D37 §5.3.3）で正本に戻す。食い違えば `VersionDirConflict`。
+  規則（記録と計画。`reflect`。D37 §5.3.3）で正本に戻す。食い違えば `VersionDirConflict`。
 - **前の試みの run の詳細は Mac に残す**（D37 第0.1節 31 の A）: 最終検証のやり直しでコマンドが
   `final/<実行>/attempts/<n>/` の下へ退けた前の試みの run の詳細は、正本（S3）に戻さず、
-  作業用の写しを消す前に主の作業木の同じ場所（Mac のカードと同じ形）へ移して残す。移す物の一覧は
-  移す前に控えに書き、別のディスクをまたいでも移せる順（一時名に写す → 名前を付け替える → 元を
-  消す）にする。
+  作業用の写しを消す前にメインの worktree の同じ場所（Mac のカードと同じ形）へ移して残す。
+  移す物の一覧は移す前に記録に書き、別のディスクをまたいでも移せる順（一時名に写す → 名前を
+  付け替える → 元を消す）にする。
 - **問いに出る文に封印の物の名前と大きさを出さない**（D37 第0.1節 31 の B）: 封印のデータに関わる
-  失敗の文は件数だけにする。名前と大きさは失敗の `diagnosis`（`diagnosis_of`）にだけ持たせ、実行器は
-  それを Mac の中の 1 歩の控えにだけ書く（止まりの問いの issue・カードの理由には写さない）。
-- **作業用の写しの置き場はリポジトリと同じディスク**（D37 第0.1節 31 の D）: 最終検証のコマンドは
-  やり直しのとき、主の作業木の run の詳細を作業用の写しへ名前の付け替えで退ける（別のディスクでは
-  失敗する）。設定が別のディスクを指していれば、何かを取ってくる前に止める（`check_same_disk`）。
+  失敗の文は件数だけにする。名前と大きさは失敗の `diagnosis`（`diagnosis_of`）にだけ持たせ、
+  Voyager Research Engine はそれを Mac の中の 1 歩のログにだけ書く（止まりの問いの issue・カードの
+  理由には写さない）。
+- **作業用の写しの保存先はリポジトリと同じディスク**（D37 第0.1節 31 の D）: 最終検証のコマンドは
+  やり直しのとき、メインの worktree の run の詳細を作業用の写しへ名前の付け替えで退ける（別の
+  ディスクでは失敗する）。設定が別のディスクを指していれば、何かを取ってくる前に止める
+  （`check_same_disk`）。
 
-この部品は実行器の状態に依存せず、macOS の前提を入れない（D37 §11 の 1。司令機にも載せられる）。
+この部品は Voyager Research Engine の状態に依存せず、macOS の前提を入れない（D37 §11 の 1。
+司令機にも載せられる）。
 """
 
 from __future__ import annotations
@@ -108,19 +113,20 @@ __all__ = [
 ]
 
 #: 最終検証の読み手の役割の名前（`tools/cloud/aws/odyssey_foundation.yaml` の `FinalReaderRole`。
-#: 試験で型板と同じことを確かめる）。アカウントの番号は書かず、名乗りの問い合わせで知る。
+#: テストで型板と同じことを確かめる）。アカウントの番号は書かず、名乗りの問い合わせで知る。
 FINAL_READER_ROLE: Final = "odyssey-final-reader"
 #: 一時の名乗りの長さ（秒）。封印のデータの一覧と取り寄せにだけ使う（取り寄せの前に名乗り直す）。
 READER_SESSION_SECONDS: Final = 3600
-#: 実行器が名乗りのために呼ぶ STS の操作（D37 の仮置き 61 の「呼べる操作の一覧」に足す分）。
+#: Voyager Research Engine が名乗りのために呼ぶ STS の操作（D37 の仮置き 61 の「呼べる操作の一覧」に
+#: 足す分）。
 STS_OPERATIONS: Final = frozenset({"get_caller_identity", "assume_role"})
 #: 写しを取ってくるときに呼ぶ S3 の操作（読む・一覧だけ。書く・消すは呼ばない）。
 READ_OPERATIONS: Final = frozenset({"get_object", "list_objects_v2"})
 #: 封印のデータの接頭辞（D37 §4.3 の表）。
 SEALED_SNAPSHOTS: Final = "sealed/data/snapshots"
 SEALED_SWAP_TABLES: Final = "sealed/data/swap_tables"
-#: 最終検証のコマンドが読むスワップの値の版の置き場（`--repo-root` からの相対。
-#: `odyssey_fx.app.final_run.SWAP_TABLES_DIRECTORY` と同じ。試験で確かめる）。
+#: 最終検証のコマンドが読むスワップの値の版の保存先（`--repo-root` からの相対。
+#: `odyssey_fx.app.final_run.SWAP_TABLES_DIRECTORY` と同じ。テストで確かめる）。
 SWAP_TABLES_DIRECTORY: Final = Path("data") / "swap_tables"
 #: 版管理のファイル（snapshot・スワップの値の版のディレクトリの直下）。取ってこない。
 VERSIONED_NAMES: Final = frozenset(
@@ -134,13 +140,14 @@ VERSIONED_NAMES: Final = frozenset(
 )
 #: 正本に戻すのは版のディレクトリの `final/` の下だけ（最終検証のコマンドが書く場所。D09 §9.10.5）。
 FINAL_PREFIX: Final = "final/"
-#: やり直しで退けた前の試みの run の詳細の置き場（`final/<実行>/attempts/<n>/`。
-#: `odyssey_fx.app.final_validation_records.ATTEMPTS_DIRECTORY` と同じ。試験で確かめる）。
-#: 正本に戻さず、主の作業木に移して残す（D37 第0.1節 31 の A）。
+#: やり直しで退けた前の試みの run の詳細の保存先（`final/<実行>/attempts/<n>/`。
+#: `odyssey_fx.app.final_validation_records.ATTEMPTS_DIRECTORY` と同じ。テストで確かめる）。
+#: 正本に戻さず、メインの worktree に移して残す（D37 第0.1節 31 の A）。
 ATTEMPTS_DIRECTORY: Final = "attempts"
 #: 取ってくる途中のファイルの名前の後ろ（名前の付け替えで書きかけを残さない）。
 _TMP_SUFFIX: Final = ".final-copy-tmp"
-#: 前の試みの run の詳細を主の作業木へ写す途中のディレクトリの名前の後ろ（別のディスクのとき）。
+#: 前の試みの run の詳細をメインの worktree へ写す途中のディレクトリの名前の後ろ（別の
+#: ディスクのとき）。
 _KEEP_TMP_SUFFIX: Final = ".final-keep-tmp"
 _CHUNK: Final = 8 * 1024 * 1024
 _RECORD_SCHEMA: Final = 1
@@ -161,8 +168,8 @@ _SESSION_CHARS: Final = re.compile(r"[^A-Za-z0-9+=,.@_-]")
 
 
 class LocalFailure(ToolFailure):
-    """手元のファイルの操作（書く・消す・移す）の失敗（道具の失敗）。文はパスを含まない。元の
-    `OSError` の文（パスを含む）は `diagnosis`（Mac の中の 1 歩の控えにだけ書く）。"""
+    """手元のファイルの操作（書く・消す・移す）の失敗（ツールの失敗）。文はパスを含まない。元の
+    `OSError` の文（パスを含む）は `diagnosis`（Mac の中の 1 歩のログにだけ書く）。"""
 
     def __init__(self, message: str, diagnosis: str = "") -> None:
         self.diagnosis = diagnosis
@@ -170,8 +177,8 @@ class LocalFailure(ToolFailure):
 
 
 class SealedFailure(LocalFailure):
-    """封印のデータに関わる道具の失敗。文は件数だけ（封印の物の名前・大きさを出さない。D37 第0.1節
-    31 の B）。名前・大きさを含む元の文は `diagnosis`（Mac の中の 1 歩の控えにだけ書く）。"""
+    """封印のデータに関わるツールの失敗。文は件数だけ（封印の物の名前・大きさを出さない。D37 第0.1節
+    31 の B）。名前・大きさを含む元の文は `diagnosis`（Mac の中の 1 歩のログにだけ書く）。"""
 
 
 def _os_text(error: OSError) -> str:
@@ -181,21 +188,21 @@ def _os_text(error: OSError) -> str:
 
 @contextmanager
 def _local(what: str, *, sealed: bool = False) -> Iterator[None]:
-    """手元のファイルの操作の `OSError` を道具の失敗にする（1 歩を落とさず、カードの道具の失敗の
+    """手元のファイルの操作の `OSError` をツールの失敗にする（1 歩を落とさず、カードのツールの失敗の
     道に乗せる。設計適合レビューで見つかった取りこぼしの直し）。"""
     try:
         yield
     except OSError as exc:
         kind = SealedFailure if sealed else LocalFailure
         raise kind(
-            f"{what}: 手元のファイルの操作に失敗（{_os_text(exc)}。詳細は Mac の 1 歩の控えにだけ"
+            f"{what}: 手元のファイルの操作に失敗（{_os_text(exc)}。詳細は Mac の 1 歩のログにだけ"
             "書いた）",
             str(exc),
         ) from exc
 
 
 class SealedUnavailable(StoreUnavailable):
-    """封印のデータの一覧・取り寄せで置き場に届かない（6 時間まで待つ）。文は件数だけ
+    """封印のデータの一覧・取り寄せで保存先に届かない（6 時間まで待つ）。文は件数だけ
     （`SealedFailure` と同じ）。"""
 
     def __init__(self, message: str, diagnosis: str = "") -> None:
@@ -217,23 +224,23 @@ class NotEnoughSpace(ToolFailure):
         )
         super().__init__(
             f"最終検証の作業用の写し（候補の run の詳細 {runs} 件と封印の物 {sealed} 件）を置く"
-            "空きが足りない（大きさは Mac の 1 歩の控えにだけ書いた）"
+            "空きが足りない（大きさは Mac の 1 歩のログにだけ書いた）"
         )
 
 
 class WorkcopyOnOtherDisk(ToolFailure):
-    """作業用の写しの置き場（`aws.workcopy_root`）が主の作業木と別のディスクにある（設定の誤り。
-    最終検証を始める前に止める。D37 第0.1節 31 の D）。文はパスを含まない（問いに載せる）。パスは
-    `diagnosis`（Mac の中の 1 歩の控えにだけ書く）。"""
+    """作業用の写しの保存先（`aws.workcopy_root`）がメインの worktree と別のディスクにある（設定の
+    誤り。最終検証を始める前に止める。D37 第0.1節 31 の D）。文はパスを含まない（問いに載せる）。
+    パスは `diagnosis`（Mac の中の 1 歩のログにだけ書く）。"""
 
     def __init__(self, work_root: Path, repo: Path) -> None:
-        self.diagnosis = f"作業用の写しの置き場 {work_root}、主の作業木 {repo}"
+        self.diagnosis = f"作業用の写しの保存先 {work_root}、メインの worktree {repo}"
         super().__init__(
-            "作業用の写しの置き場（configs/runner/compute.yaml の aws.workcopy_root）が、"
-            "主の作業木と別のディスクを指している。最終検証のやり直しで、最終検証のコマンドが"
-            "主の作業木の run の詳細を作業用の写しへ名前の付け替えで退けるので、別のディスクでは"
-            "失敗する。最終検証は始めていない（何も取ってきていない）。aws.workcopy_root を主の"
-            "作業木と同じディスクの場所に直す PR を merge してから答える"
+            "作業用の写しの保存先（configs/runner/compute.yaml の aws.workcopy_root）が、"
+            "メインの worktree と別のディスクを指している。最終検証のやり直しで、最終検証の"
+            "コマンドがメインの worktree の run の詳細を作業用の写しへ名前の付け替えで退けるので、"
+            "別のディスクでは失敗する。最終検証は始めていない（何も取ってきていない）。"
+            "aws.workcopy_root を主のworktree と同じディスクの場所に直す PR を merge してから答える"
         )
 
 
@@ -246,14 +253,14 @@ def device_of(path: Path) -> int:
 
 
 def check_same_disk(work_root: Path, repo: Path) -> None:
-    """作業用の写しの置き場が主の作業木と同じディスクか（違えば `WorkcopyOnOtherDisk`。手元の
-    読みだけ。何も作らない）。"""
+    """作業用の写しの保存先がメインの worktree と同じディスクか（違えば `WorkcopyOnOtherDisk`。
+    手元の読みだけ。何も作らない）。"""
     if device_of(work_root) != device_of(repo):
         raise WorkcopyOnOtherDisk(work_root, repo)
 
 
 def diagnosis_of(error: BaseException) -> str:
-    """失敗の診断（封印の物の名前・大きさを含みうる。Mac の中の 1 歩の控えにだけ書く）。
+    """失敗の診断（封印の物の名前・大きさを含みうる。Mac の中の 1 歩のログにだけ書く）。
 
     無ければ空。
     """
@@ -263,7 +270,7 @@ def diagnosis_of(error: BaseException) -> str:
 
 def _hide_sealed(error: ToolFailure | OSError, what: str) -> ToolFailure:
     """封印のデータに関わる失敗の文から、物の名前・大きさを外す（種類は保つ。D37 第0.1節 31 の
-    B）。手元に書けない（`OSError`）は道具の失敗。"""
+    B）。手元に書けない（`OSError`）はツールの失敗。"""
     if isinstance(error, SealedFailure | SealedUnavailable | NotEnoughSpace):
         return error
     if isinstance(error, OSError):
@@ -277,7 +284,7 @@ def _hide_sealed(error: ToolFailure | OSError, what: str) -> ToolFailure:
 
 
 class Downloader(Protocol):
-    """置き場から物を手元のファイルへ取ってくる口（読む・一覧だけ）。"""
+    """保存先から物を手元のファイルへ取ってくる口（読む・一覧だけ）。"""
 
     def list(self, prefix: str) -> tuple[ObjectInfo, ...]:
         """`prefix` の下のすべての物（名前の順）。届かなければ `StoreUnavailable`。"""
@@ -303,7 +310,7 @@ def _replace_into(path: Path, chunks: Iterable[bytes]) -> int:
 
 @dataclass(frozen=True, slots=True)
 class StoreDownloader:
-    """置き場の口（`ObjectStore`）を通して取ってくる（中身をメモリに読む。小さい物と試験）。"""
+    """保存先の口（`ObjectStore`）を通して取ってくる（中身をメモリに読む。小さい物とテスト）。"""
 
     store: ObjectStore
 
@@ -325,7 +332,8 @@ def _code(error: BaseException) -> tuple[str, int | None]:
 
 
 def _failure(what: str, error: BaseException) -> ToolFailure:
-    """AWS の応答を実行器の失敗に直す（権限・設定の誤りは `ToolFailure`、ほかは届かない）。"""
+    """AWS の応答を Voyager Research Engine の失敗に直す（権限・設定の誤りは `ToolFailure`、
+    ほかは届かない）。"""
     from botocore.exceptions import (
         ClientError,
         NoCredentialsError,
@@ -347,7 +355,7 @@ def _failure(what: str, error: BaseException) -> ToolFailure:
 
 @dataclass
 class S3Downloader:
-    """研究の置き場（S3）から取ってくる実物（`get_object`・`list_objects_v2` だけ。中身は少しずつ
+    """研究の保存先（S3）から取ってくる実物（`get_object`・`list_objects_v2` だけ。中身は少しずつ
     ファイルに書く）。client は最初に呼ぶときに 1 回だけ作る（最終検証の読み手の口では、作るときに
     一時の名乗りをする）。"""
 
@@ -422,8 +430,8 @@ def session_name(card_id: str) -> str:
 
 
 def assume_final_reader(sts: Any, name: str) -> Mapping[str, str]:
-    """実行器専用の利用者の名乗り（`sts`）で読み手の役割を引き受け、一時の鍵を返す（メモリの中
-    だけ。ファイルに書かない）。`sts` は `STS_OPERATIONS` だけを呼ぶ。"""
+    """Voyager Research Engine 専用の利用者の名乗り（`sts`）で読み手の役割を引き受け、一時の鍵を返す
+    （メモリの中だけ。ファイルに書かない）。`sts` は `STS_OPERATIONS` だけを呼ぶ。"""
     guarded = GuardedClient(sts, STS_OPERATIONS)
     account = str(guarded.get_caller_identity().get("Account", ""))
     response = guarded.assume_role(
@@ -469,12 +477,13 @@ def final_reader(bucket: str, profile: str | None, name: str) -> S3Downloader:
     return S3Downloader(bucket=bucket, client_factory=factory)
 
 
-# --- 控え -----------------------------------------------------------------------------------
+# --- 記録 -----------------------------------------------------------------------------------
 
 
 @dataclass(frozen=True, slots=True)
 class SealedPlace:
-    """封印のデータの接頭辞と、それを置く手元の根（最終検証のコマンドが読む場所）。"""
+    """封印のデータの接頭辞と、それを置く手元のルートディレクトリ（最終検証のコマンドが
+    読む場所）。"""
 
     prefix: str
     root: Path
@@ -489,22 +498,22 @@ def sealed_places(snapshots: Path, repo: Path) -> tuple[SealedPlace, ...]:
 
 @dataclass
 class CopyRecord:
-    """控え（取ってきた写しの場所。消すのはここに書いた物だけ）。"""
+    """記録（取ってきた写しの場所。消すのはここに書いた物だけ）。"""
 
     card_id: str
     version_prefix: str
     work_root: Path
     roots: list[Path]
     baseline: Baseline | None = None
-    #: 取ってくる封印のファイル（パス → 大きさ）。書く前に控える。
+    #: 取ってくる封印のファイル（パス → 大きさ）。書く前に記録する。
     sealed: dict[str, int] = field(default_factory=dict)
     #: 新しく作るディレクトリ（深い順に、空のときだけ消す）。
     sealed_dirs: list[str] = field(default_factory=list)
     ready: bool = False
     sealed_removed: bool = False
     reflected: bool = False
-    #: 主の作業木へ移して残す前の試みの run の詳細（版のディレクトリからの相対の名前
-    #: `final/<実行>/attempts/<n>`）。移す前に控える（`None` はまだ決めていない。D37 第0.1節
+    #: メインの worktree へ移して残す前の試みの run の詳細（版のディレクトリからの相対の名前
+    #: `final/<実行>/attempts/<n>`）。移す前に記録する（`None` はまだ決めていない。D37 第0.1節
     #: 31 の A）。
     kept: list[str] | None = None
 
@@ -527,7 +536,7 @@ class CopyRecord:
     @classmethod
     def from_json(cls, data: Mapping[str, Any]) -> CopyRecord:
         if data.get("schema_version") != _RECORD_SCHEMA:
-            raise ValueError("最終検証の作業用の写しの控えの書式が違う")
+            raise ValueError("最終検証の作業用の写しの記録の書式が違う")
         baseline = data.get("baseline")
         kept = data.get("kept")
         return cls(
@@ -600,7 +609,7 @@ def _plan_sealed(
 
 
 def _check_unit(name: str) -> str:
-    """控えの「残す物」の名前（`final/<実行>/attempts/<n>`）。それ以外は読まない。"""
+    """記録の「残す物」の名前（`final/<実行>/attempts/<n>`）。それ以外は読まない。"""
     parts = check_key(name).split("/")
     if len(parts) != 4 or parts[0] != FINAL_PREFIX.rstrip("/") or parts[2] != ATTEMPTS_DIRECTORY:
         raise ValueError(f"残す前の試みの名前が違う: {name}")
@@ -629,8 +638,8 @@ def open_copy(
 ) -> Path:
     """作業用の写しを取ってきて、最終検証のコマンドに渡す版のディレクトリのパスを返す。
 
-    順: 控えを書く → 版のディレクトリ（控えの一覧つき）→ run の識別子 → run の詳細と封印のデータの
-    一覧（大きさ）→ 空きの確かめ → 封印のファイルの一覧を控えに書く → run の詳細 → 封印のデータ
+    順: 記録を書く → 版のディレクトリ（記録の一覧つき）→ run の識別子 → run の詳細と封印のデータの
+    一覧（大きさ）→ 空きの検査 → 封印のファイルの一覧を記録に書く → run の詳細 → 封印のデータ
     （名乗り直してから。手元に置く時間をいちばん短くする）。途中で失敗したら、取ってきた物を
     すべて消してから失敗を返す（封印のデータを手元に残さない）。
     """
@@ -643,7 +652,7 @@ def open_copy(
         work_root=work_root,
         roots=roots,
     )
-    with _local("最終検証の作業用の写しの控えを書く"):
+    with _local("最終検証の作業用の写しの記録を書く"):
         record.save(record_path)
     try:
         with _local("最終検証の作業用の写しを取ってくる"):
@@ -661,7 +670,7 @@ def open_copy(
     except BaseException:
         try:
             discard_copy(record_path)
-        except Exception:  # noqa: BLE001 - 元の失敗を返す（控えが残れば次の 1 歩が消す）
+        except Exception:  # noqa: BLE001 - 元の失敗を返す（記録が残れば次の 1 歩が消す）
             pass
         raise
 
@@ -678,7 +687,7 @@ def _fill_copy(
     places: Sequence[SealedPlace],
     space_ok: Callable[[int], bool],
 ) -> Path:
-    """`open_copy` の中身（控えを書いた後の順。失敗の後始末は呼び手）。"""
+    """`open_copy` の中身（記録を書いた後の順。失敗の後始末は呼び手）。"""
     if work_root.exists():
         shutil.rmtree(work_root)
     experiment_dir = work_root / version_dir.prefix
@@ -689,7 +698,7 @@ def _fill_copy(
         prefix = check_key(f"runs/{run_id}")
         found = runs.list(prefix)
         if not any(info.key == f"{prefix}/manifest.json" for info in found):
-            raise ToolFailure(f"候補の run の詳細 {prefix}/ が研究の置き場に無い")
+            raise ToolFailure(f"候補の run の詳細 {prefix}/ が研究の保存先に無い")
         run_objects.extend(found)
     try:
         planned, dirs = _plan_sealed(sealed(), places)
@@ -697,14 +706,14 @@ def _fill_copy(
         raise _hide_sealed(exc, "封印のデータの一覧") from exc
     except ValueError as exc:
         raise SealedFailure(
-            "封印のデータの一覧: 物の名前が置き場の規則に合わない", str(exc)
+            "封印のデータの一覧: 物の名前が保存先の規則に合わない", str(exc)
         ) from exc
     total = sum(info.size for info in run_objects) + sum(size for _, _, size in planned)
     if not space_ok(total):
         raise NotEnoughSpace(total, runs=len(run_objects), sealed=len(planned))
     record.sealed = {str(path): size for _, path, size in planned}
     record.sealed_dirs = [str(path) for path in dirs]
-    record.save(record_path)  # 封印のファイルを書く前に、消す物を控える
+    record.save(record_path)  # 封印のファイルを書く前に、消す物を記録する
     for info in run_objects:
         _fetch_checked(runs, info.key, work_root / check_key(info.key), info.size)
     reader = sealed()  # 一時の名乗りの長さを取り寄せに使い切れるよう、名乗り直す
@@ -724,7 +733,7 @@ def _fill_copy(
 
 
 def remove_sealed(record_path: Path) -> int:
-    """控えに書いた封印のファイル（と書きかけ）だけを消し、作ったディレクトリを空なら消す。
+    """記録に書いた封印のファイル（と書きかけ）だけを消し、作ったディレクトリを空なら消す。
 
     手元の操作だけ（届かなくても消せる）。何度呼んでも同じ。消した数を返す。
     """
@@ -734,9 +743,9 @@ def remove_sealed(record_path: Path) -> int:
     outside = [name for name in sorted(record.sealed) if not record.inside_roots(Path(name))]
     if outside:
         raise SealedFailure(
-            f"控えの封印のファイル {len(record.sealed)} 件のうち {len(outside)} 件が置き場の"
+            f"記録の封印のファイル {len(record.sealed)} 件のうち {len(outside)} 件が保存先の"
             "外を指す（何も消していない）",
-            f"置き場の外を指す控えの封印のファイル: {', '.join(outside)}",
+            f"保存先の外を指す記録の封印のファイル: {', '.join(outside)}",
         )
     removed = 0
     names = sorted(record.sealed)
@@ -760,14 +769,14 @@ def remove_sealed(record_path: Path) -> int:
         except OSError:
             pass
     record.sealed_removed = True
-    with _local("封印の写しを消したことを控えに書く", sealed=True):
+    with _local("封印の写しを消したことを記録に書く", sealed=True):
         record.save(record_path)
     return removed
 
 
 def _remove_work_root(record: CopyRecord, work_parent: Path) -> None:
     if record.work_root.parent != work_parent:
-        raise ToolFailure(f"控えの作業用の写しの置き場が違う: {record.work_root}")
+        raise ToolFailure(f"記録の作業用の写しの保存先が違う: {record.work_root}")
     with _local("最終検証の作業用の写しを消す"):
         if record.work_root.exists():
             shutil.rmtree(record.work_root)
@@ -780,7 +789,7 @@ def discard_copy(record_path: Path, work_parent: Path | None = None) -> None:
         return
     remove_sealed(record_path)
     _remove_work_root(record, work_parent or record.work_root.parent)
-    with _local("最終検証の作業用の写しの控えを消す"):
+    with _local("最終検証の作業用の写しの記録を消す"):
         record_path.unlink(missing_ok=True)
 
 
@@ -797,7 +806,7 @@ def _not_reflected(key: str) -> bool:
 
 
 def _attempt_units(working: Path) -> list[str]:
-    """作業用の写しの版のディレクトリにある前の試みの置き場（`final/<実行>/attempts/<n>`）。"""
+    """作業用の写しの版のディレクトリにある前の試みの保存先（`final/<実行>/attempts/<n>`）。"""
     final = working / FINAL_PREFIX.rstrip("/")
     if not final.is_dir() or final.is_symlink():
         return []
@@ -807,7 +816,7 @@ def _attempt_units(working: Path) -> list[str]:
         if execution.is_symlink() or not execution.is_dir() or not os.path.lexists(attempts):
             continue
         if attempts.is_symlink() or not attempts.is_dir():
-            raise ToolFailure(f"前の試みの置き場がディレクトリでない: {attempts}")
+            raise ToolFailure(f"前の試みの保存先がディレクトリでない: {attempts}")
         units.extend(
             f"{FINAL_PREFIX}{execution.name}/{ATTEMPTS_DIRECTORY}/{child.name}"
             for child in sorted(attempts.iterdir())
@@ -815,17 +824,18 @@ def _attempt_units(working: Path) -> list[str]:
     try:
         return [_check_unit(unit) for unit in units]
     except ValueError as exc:
-        raise ToolFailure(f"前の試みの置き場の名前が置き場の規則に合わない: {exc}") from exc
+        raise ToolFailure(f"前の試みの保存先の名前が保存先の規則に合わない: {exc}") from exc
 
 
 def _move_kept(source: Path, target: Path) -> None:
-    """前の試みの run の詳細 1 つを主の作業木へ移す（別のディスクでも移せる。何度呼んでも同じ）。
+    """前の試みの run の詳細 1 つをメインの worktree へ移す（別のディスクでも移せる。何度呼んでも
+    同じ）。
 
     順: 同じディスクなら名前の付け替え 1 手。別のディスクなら、一時名に写す → 一時名を本来の名前に
     付け替える → 元を消す。本来の名前は付け替えでしか現れないので、あれば写し終えている（途中で
     止まった後の 1 歩は、元が残っていれば元を消すだけ）。元を消すのは写し終えた後だけ。
     """
-    with _local(f"前の試みの run の詳細 {source.name} を主の作業木へ移す"):
+    with _local(f"前の試みの run の詳細 {source.name} をメインの worktree へ移す"):
         _move_kept_once(source, target)
 
 
@@ -862,8 +872,9 @@ def _remove_tree(path: Path) -> None:
 
 
 def _keep_attempts(record_path: Path, record: CopyRecord, keep_root: Path) -> int:
-    """前の試みの run の詳細を、主の作業木の同じ場所（`<keep_root>/<版のディレクトリ>/final/<実行>/
-    attempts/<n>`。Mac のカードと同じ形）へ移す。移す物は移す前に控える。移した数を返す。
+    """前の試みの run の詳細を、メインの worktree の同じ場所（`<keep_root>/<版の
+    ディレクトリ>/final/<実行>/attempts/<n>`。Mac のカードと同じ形）へ移す。移す物は移す前に
+    記録する。移した数を返す。
 
     残す先に元から同じ名前の物があれば、移さず・消さずに止める（`ToolFailure`）。
     """
@@ -879,7 +890,7 @@ def _keep_attempts(record_path: Path, record: CopyRecord, keep_root: Path) -> in
                 "止める）: " + "、".join(clashes)
             )
         record.kept = units
-        record.save(record_path)  # 移す前に、移す物を控える
+        record.save(record_path)  # 移す前に、移す物を記録する
     for unit in record.kept:
         _move_kept(working / unit, keep_root / record.version_prefix / unit)
     return len(record.kept)
@@ -893,14 +904,14 @@ def close_copy(
     work_parent: Path,
     keep_root: Path,
 ) -> ReflectResult | None:
-    """最終検証の後: 封印の写しを消す → 前の試みの run の詳細を主の作業木へ移して残す → `final/` を
-    正本に反映する（`final/<実行>/attempts/` の下は除く）→ 作業用の写しを消す。
+    """最終検証の後: 封印の写しを消す → 前の試みの run の詳細をメインの worktree へ移して残す →
+    `final/` を正本に反映する（`final/<実行>/attempts/` の下は除く）→ 作業用の写しを消す。
 
-    `keep_root` は主の作業木（最終検証の run の詳細の置き場。D37 第0.1節 31 の A・控え §51）。
-    封印の写しを消すのと前の試みを移すのは手元の操作だけで、通信の前に行う。反映は通信が要る。
-    届かなければ `StoreUnavailable`（封印の写しは消え、前の試みは主の作業木に移っている。次の 1 歩で
-    反映からやり直す）。食い違いは `VersionDirConflict`（正本は変えず、作業用の写しは残す。D37
-    §5.6）。控えが無ければ何もしない（`None`）。
+    `keep_root` はメインの worktree（最終検証の run の詳細の保存先。D37 第0.1節 31 の A・人間の
+    答えの記録 §51）。封印の写しを消すのと前の試みを移すのは手元の操作だけで、通信の前に行う。
+    反映は通信が要る。届かなければ `StoreUnavailable`（封印の写しは消え、前の試みはメインの
+    worktree に移っている。次の 1 歩で反映からやり直す）。食い違いは `VersionDirConflict`（正本は
+    変えず、作業用の写しは残す。D37 §5.6）。記録が無ければ何もしない（`None`）。
     """
     record = CopyRecord.load(record_path)
     if record is None:
@@ -944,8 +955,9 @@ def _close_rest(
 
 
 def _resumable_plan(plan_path: Path, prefix: str, baseline: Baseline) -> ReflectPlan | None:
-    """前の試みの計画（届かなくて途中で止まったもの）。同じ版のディレクトリで、同じ写し（控えの
-    一覧が同じ）の計画なら続ける。前の最終検証の写しの計画（食い違いで残ったものなど）は使わない。"""
+    """前の試みの計画（届かなくて途中で止まったもの）。同じ版のディレクトリで、同じ写し（記録の
+    一覧が同じ）の計画なら続ける。前の最終検証の写しの計画（食い違いで残ったものなど）は
+    使わない。"""
     try:
         plan = ReflectPlan.from_bytes(plan_path.read_bytes())
     except (OSError, ValueError, KeyError, TypeError):

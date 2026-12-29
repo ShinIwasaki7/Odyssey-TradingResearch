@@ -772,8 +772,10 @@ def test_the_disk_low_question_lists_candidates_without_scores(rig: Rig) -> None
     _put(rig.world.repo / "runs" / "viewer" / "index.html", "v")
     body, listing = _disk_low_with_candidates(rig)
     lines = body.splitlines()
-    assert any(line.startswith("- (i) 実行器のカードの出力: ") for line in lines)
-    assert any(line.startswith("- (ii) 実行器の外の run の詳細: 13 件") for line in lines)
+    assert any(line.startswith("- (i) Voyager Research Engine のカードの出力: ") for line in lines)
+    assert any(
+        line.startswith("- (ii) Voyager Research Engine の外の run の詳細: 13 件") for line in lines
+    )
     assert any(line.startswith("- (iii) その他の runs/ 直下") for line in lines)
     top = lines.index("大きい順の上位 10 件:")
     assert [line.split(".")[0] for line in lines[top + 1 : top + 11]] == [

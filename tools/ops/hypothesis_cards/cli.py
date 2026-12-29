@@ -1,6 +1,6 @@
-"""仮説カードの道具の小さなコマンド（人間がカードを置く前の確かめと、取り出しの順番の表示）。
+"""仮説カードのツールの小さなコマンド（人間がカードを置く前の検査と、取り出しの順番の表示）。
 
-使い方（リポジトリの根で）::
+使い方（リポジトリのルートディレクトリで）::
 
     uv run python -m tools.ops.hypothesis_cards check research/hypotheses/queue/<カード>.yaml
     uv run python -m tools.ops.hypothesis_cards check-stages \\
@@ -9,8 +9,8 @@
     uv run python -m tools.ops.hypothesis_cards write-stage <カードの識別子> --stage 0 --out <場所>
     uv run python -m tools.ops.hypothesis_cards order --ref origin/main
 
-- `check`: D25 §3.5 の検査 1〜7・5b（準備の確かめを除く）を当て、合否・理由の識別子・食い違いを
-  表示する。カードを置く前の確かめなので、新しく足すカードとして書式の版 3 を求める
+- `check`: D25 §3.5 の検査 1〜7・5b（準備の検査を除く）を当て、合否・理由の識別子・食い違いを
+  表示する。カードを置く前の検査なので、新しく足すカードとして書式の版 3 を求める
   （D47 §3.2）。合格なら版 1 の生成物のパスと SHA-256 も表示する（ファイルは書かない）。
   段の一覧を持つカード（書式の版 4）は、段ごとの結果も表示する。作れない段があっても**カードは合格の
   まま**（終了コード 0）で、固定の前に書き手が直せるように知らせるだけ（D45 §19）。
@@ -21,9 +21,9 @@
 - `write-stage`: 固定済みのカードの段 1 つを作り直し、要約値を事前登録の記録（段の欄のあるカードは
   版 1 の注記、別のファイルのカードは上の記録）と比べ、同じなら戦略の宣言のファイルを `--out` に
   新しく書く（D45 §20.2）。段は実行しない。作れない段と、事前登録と違う段は書かずに 1 で終わる。
-- `order`: 待ち行列のカードを取り出す順に、口と識別子を表示する（決定 151、仮置き 5）。
+- `order`: 仮説カードキューのカードを取り出す順に、口と識別子を表示する（決定 151、仮置き 5）。
 
-終了コード: 0 = 合格（`order` は表示できた）、1 = 不合格（棄却の型）、2 = 入力・道具の誤り。
+終了コード: 0 = 合格（`order` は表示できた）、1 = 不合格（棄却の型）、2 = 入力・ツールの誤り。
 成績の数値は扱わない。
 """
 
@@ -206,7 +206,9 @@ def _order(repo: Path, ref: str) -> int:
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m tools.ops.hypothesis_cards")
-    parser.add_argument("--repo", type=Path, default=Path("."), help="リポジトリの根")
+    parser.add_argument(
+        "--repo", type=Path, default=Path("."), help="リポジトリのルートディレクトリ"
+    )
     sub = parser.add_subparsers(dest="command", required=True)
     check = sub.add_parser("check", help="カードの機械の検査（D25 §3.5）")
     check.add_argument("card", type=Path)

@@ -1312,7 +1312,7 @@ def test_an_unreadable_record_asks_without_its_path(tmp_path: Path) -> None:
     notes = [*rig.step(), *rig.step()]
     assert world.reasons() == ["TOOL_FAILURE"]
     body = rig.world.issue_for("TOOL_FAILURE").body
-    assert "封印のデータの写しが Mac に残っている" in body and "控えを扱えない" in body
+    assert "封印のデータの写しが Mac に残っている" in body and "記録を扱えない" in body
     texts = _issue_texts(world)
     assert all(str(tmp_path) not in text and str(record) not in text for text in texts)
     assert any("Mac の中だけ" in note and str(record) in note for note in notes)

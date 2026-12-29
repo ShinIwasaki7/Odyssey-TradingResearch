@@ -1,15 +1,15 @@
-"""実行器の状態（全体とカードごと）と、その置き場 `runs/runner/state/`
+"""Voyager Research Engine の状態（全体とカードごと）と、その保存先 `runs/runner/state/`
 （D25 §2.3・§2.4・§4.1・§4.3）。
 
-- **カードの状態**（表 2-1 の行）: C0 待ち 〜 C14 終わりと、前さばき（D46 §8.2）の
-  CS1 前さばき待ち・CS2 前さばき中（版 1 の事前登録が main に入った後・起動待ち C3 の前）。
-  `return_phase` は停止（C13）の前の状態、`reasons` は未解除の理由の集合（理由の識別子と
-  issue の番号の組。D25 §4.3）。
+- **カードの状態**（表 2-1 の行）: C0 待ち 〜 C14 終わりと、事前スクリーニング（D46 §8.2）の
+  CS1 事前スクリーニング待ち・CS2 事前スクリーニング中（版 1 の事前登録が main に入った後・
+  起動待ち C3 の前）。`return_phase` は停止（C13）の前の状態、`reasons` は未解除の理由の集合（理由の
+  識別子と issue の番号の組。D25 §4.3）。
 - **全体の状態**（表 2-2 の行）: G0 稼働（理由の集合が空。範囲「AWS の起動」の理由だけなら G0。
   D40 §3.3.1）・G1 全体の停止中（それ以外の理由がある）・
   G2 動いていない（前回の「1 歩」の後に再起動した。最初の「1 歩」で G0 か G1 へ戻し、各カードに
   e17 を当てる）。
-- **置き場**（仮置き 23）: `runs/runner/state/global.json` と
+- **保存先**（仮置き 23）: `runs/runner/state/global.json` と
   `runs/runner/state/cards/<カード>.json`。版管理の外。書くときは一時名に書いてから置き換える
   （`run_experiment.py` の `_write_json` と同じ）。
 
@@ -59,7 +59,7 @@ FAIL_LEDGER: Final = "ledger"
 FAIL_CI: Final = "ci"
 FAILURE_KINDS: Final = (FAIL_PREREG, FAIL_RUN, FAIL_LEDGER, FAIL_CI)
 #: 比較の基準の試みの状態の識別子の頭（`tools.ops.baselines.prereg.EXPERIMENT_PREFIX` と同じ値。
-#: 状態の置き場の道具が基準の道具に依らないよう、値を写して持つ。試験が同じ値を確かめる）。
+#: 状態の保存先のツールが基準のツールに依らないよう、値を写して持つ。テストが同じ値を確かめる）。
 BASELINE_STATE_PREFIX: Final = "baseline_"
 
 
@@ -69,17 +69,18 @@ class CardPhase(Enum):
     C0 = "C0 待ち"
     C1 = "C1 検査中"
     C2 = "C2 登録 PR 待ち"
-    #: 前さばき（D46 §8.1・§8.2、決定 D46-6 (a)）: 版 1 の事前登録が main にあり、前さばきの空きを
-    #: 待つ（CS1）・前さばきのプロセスが走っている（CS2）。どちらもカードの置き場は `taken/`。
-    CS1 = "CS1 前さばき待ち"
-    CS2 = "CS2 前さばき中"
+    #: 事前スクリーニング（D46 §8.1・§8.2、決定 D46-6 (a)）: 版 1 の事前登録が main にあり、
+    #: 事前スクリーニングの空きを待つ（CS1）・事前スクリーニングのプロセスが実行中（CS2）。
+    #: どちらもカードの保存先は `taken/`。
+    CS1 = "CS1 事前スクリーニング待ち"
+    CS2 = "CS2 事前スクリーニング中"
     C3 = "C3 起動待ち"
     C4 = "C4 実行中"
     C5 = "C5 一時停止"
     C6 = "C6 記録 PR 待ち"
     C7 = "C7 分析中"
     C8 = "C8 報告中"
-    C9 = "C9 確かめ中"
+    C9 = "C9 検証中"
     C10 = "C10 入口・審査中"
     C11 = "C11 関所 1 待ち"
     C12 = "C12 最終検証中"
@@ -88,7 +89,7 @@ class CardPhase(Enum):
 
 
 class GlobalPhase(Enum):
-    """実行器の全体の状態（D25 §4.3 の表 2-2）。"""
+    """Voyager Research Engine の全体の状態（D25 §4.3 の表 2-2）。"""
 
     G0 = "G0 稼働"
     G1 = "G1 全体の停止中"
@@ -119,7 +120,7 @@ class OpenReason:
     answer: int | None = None
     #: 全体の理由に当たったカード（`COST_RISK` の「そのカードを終えて続ける」の相手）。
     card: str | None = None
-    #: 自動の確かめで外さない（人間の答えでだけ外す）。作業役の境目の破れで止めた
+    #: 自動の検査で外さない（人間の答えでだけ外す）。エージェントの境目の破れで止めた
     #: `TOOL_FAILURE_GLOBAL`（人間の決定 245。後追いの PR の仮置き H1）。
     hold: bool = False
     #: 問いに出した答えの組（`MERGE_STALLED` だけ。止めた PR の種類で答え 3 の出し方が変わる。
@@ -133,7 +134,8 @@ class OpenReason:
 
 @dataclass(slots=True)
 class CardState:
-    """カード 1 枚の一巡の状態（表 2-1 の行と、表 3 の値のうち実行器の状態に置くもの）。
+    """カード 1 枚の一巡の状態（表 2-1 の行と、表 3 の値のうち Voyager Research Engine の状態に
+    置くもの）。
 
     入れ子の値は JSON のまま持つ（`run`・`procs`・`prs`・`executions` など）。
     """
@@ -155,13 +157,13 @@ class CardState:
     #: merge されない」の時計（`clock`（`end`・`wait`）・`since`・`head`・`asked`・`stalled`・
     #: `fail_noted`。D33 の仮置き 4・11・14。全体の `exec_pr`・`cards_pr` も同じ形で持つ）。
     pr: dict[str, Any] | None = None
-    #: 前さばき（D46 §8.2・§9.1。実装 PR 4）。取り出しの時点（T1）に固定した設定の置き場・
+    #: 事前スクリーニング（D46 §8.2・§9.1。実装 PR 4）。取り出しの時点（T1）に固定した設定の保存先・
     #: コミット・ダイジェスト（`config`）、始めた試みの数と失敗（`attempts`・`failures`）、
     #: 今の試み（`attempt`・`launch_id`・`launched_at`・`estimate_seconds`・`limit_seconds`・
     #: `launch_commit`・`stopping`）、正常に終わった試みの要約（`result`: 状態・分類・試行の数・
-    #: 時間・最大メモリ）、前さばきなしで進めた理由（`skipped`）。成績の数値（平均・順位）は
-    #: 持たない。前さばきの対象でないカード（設定が無い・基準の試み・この実装の前に取り出した
-    #: カード）は `None`。
+    #: 時間・最大メモリ）、事前スクリーニングなしで進めた理由（`skipped`）。成績の数値（平均・順位）
+    #: は持たない。事前スクリーニングの対象でないカード（設定が無い・基準の試み・この実装の前に
+    #: 取り出したカード）は `None`。
     screening: dict[str, Any] | None = None
     #: 探索の run の試み（`version`・`attempt`・`version_dir`・`launched_at`・`paused_since`・
     #: `paused_seconds`・`limit_seconds`・`estimate_seconds`・`slots`・`mode`・`retry_after`）。
@@ -185,9 +187,9 @@ class CardState:
     review: str | None = None
     #: 停止の間に届いた処理の結果（名前 → 終了コード。T39 で続けて当てる）。
     late: dict[str, int] = field(default_factory=dict)
-    #: 一巡の報告の材料（分析役の報告の出力の置き場とハッシュ）。
+    #: 一巡の報告の材料（分析役の報告の出力の保存先とハッシュ）。
     report: dict[str, Any] = field(default_factory=dict)
-    #: 主の作業木の確かめを待ち始めた時刻（`MAIN_CHECKOUT_NOT_READY`。仮置き 32）。
+    #: メインの worktree の検査を待ち始めた時刻（`MAIN_CHECKOUT_NOT_READY`。仮置き 32）。
     main_wait_since: str | None = None
     #: 固定の延期の後にやり直す時刻（項目 6。D15-15 (a)）。
     fix_retry_after: str | None = None
@@ -236,7 +238,7 @@ MAIN_CI_HALT: Final = "failed"
 
 @dataclass(slots=True)
 class GlobalState:
-    """実行器の全体の状態（表 2-2 の行）。"""
+    """Voyager Research Engine の全体の状態（表 2-2 の行）。"""
 
     schema_version: int = SCHEMA_VERSION
     #: 前回の「1 歩」の時点の起動の時刻（再起動を見分ける。G2）。
@@ -248,7 +250,7 @@ class GlobalState:
     reject_streak: int = 0
     #: 取り出した順のカードの識別子（状態のファイルを持つカード）。
     cards: list[str] = field(default_factory=list)
-    #: 実行記録の定型 PR（枝 `runner/exec`。同時に 1 つ。`card`・`version`・`purpose`・
+    #: 実行記録の定型 PR（ブランチ `runner/exec`。同時に 1 つ。`card`・`version`・`purpose`・
     #: `number`・`commit`・`paths`。閉じられた PR を同じコミットで送り直すために `commit` と
     #: `paths` も持つ）。
     exec_pr: dict[str, Any] | None = None
@@ -257,7 +259,7 @@ class GlobalState:
     exec_queue: list[dict[str, Any]] = field(default_factory=list)
     #: 台帳のロックを、書いているはずの処理が居ないのに見つけた時刻（残ったロックの見張り）。
     ledger_lock_since: str | None = None
-    #: 実行用の作業木でコミットする直前から、push と PR の作成が終わるまでの実行記録
+    #: 実行用の worktree でコミットする直前から、push と PR の作成が終わるまでの実行記録
     #: （`card`・`version`・`purpose`・`paths`・`parent`（コミットの前の先頭）・`commit`（コミット。
     #: 書く前に止まったなら `None`））。次の 1 歩は push から続ける。
     exec_sending: dict[str, Any] | None = None
@@ -268,8 +270,9 @@ class GlobalState:
     cards_pr: dict[str, Any] | None = None
     #: CI が落ちた（または閉じられた）と数えた発想役のカードの定型 PR の番号の並び（D32 の
     #: 決定 7、仮置き 12・24）。次のカードの PR を作っても捨てず、1 歩ごとに各 PR を読み、どれかが
-    #: 後で（実行器の外で）merge されたら `ci` を 0 に戻して並びを空にする。`ci` がほかの理由で
-    #: 0 に戻ったときも空にする（`clear_failures`）。閉じられたままの PR は消さない。
+    #: 後で（Voyager Research Engine の外で）merge されたら `ci` を 0 に戻して並びを空にする。
+    #: `ci` がほかの理由で 0 に戻ったときも空にする（`clear_failures`）。閉じられたままの PR は
+    #: 消さない。
     ci_failed_cards_prs: list[int] = field(default_factory=list)
     #: 発想役のカードの定型 PR のうち、コミットの後に送信がまだ終わっていないもの（カードの
     #: `sending` と同じ形）。
@@ -282,14 +285,15 @@ class GlobalState:
     weekly_seen_comment: str | None = None
     #: 最後の「1 歩」の時刻。
     last_step_at: str | None = None
-    #: 実行器が merge を頼んだ PR（番号の文字列 → `head`（最後に頼んだ head）・`at`（最後に
-    #: 頼んだ時刻）・`count`（頼んだ回数）・`refusal`（最後の拒否の文の最初の 1 行）・`accepted`
-    #: （GitHub が受けた head））。merge か閉じたのを見たら外す（D33 の決定 1・2、仮置き 5・7）。
+    #: Voyager Research Engine が merge を頼んだ PR（番号の文字列 → `head`（最後に頼んだ head）・
+    #: `at`（最後に頼んだ時刻）・`count`（頼んだ回数）・`refusal`（最後の拒否の文の最初の 1 行）・
+    #: `accepted`（GitHub が受けた head））。merge か閉じたのを見たら外す（D33 の決定 1・2、
+    #: 仮置き 5・7）。
     merge_requests: dict[str, dict[str, Any]] = field(default_factory=dict)
     #: 閉じられたのを見た PR の番号（開き直されても merge を頼まない。D33 の決定 12）。
     closed_seen_prs: list[int] = field(default_factory=list)
-    #: 実行器の頼みで入った merge のうち、規則の評価の記録をまだ確かめていないもの（`pr`・
-    #: `commit`・`merged_at`）。D33 の決定 6・11、仮置き 6・7。
+    #: Voyager Research Engine の頼みで入った merge のうち、規則の評価の記録をまだ確かめていないもの
+    #: （`pr`・`commit`・`merged_at`）。D33 の決定 6・11、仮置き 6・7。
     merge_checks: list[dict[str, Any]] = field(default_factory=list)
     #: 「迂回か確かめられなかった」の知らせの issue（答えを求めない。D33 の決定 11・仮置き 15）。
     notice_issue: int | None = None
@@ -305,7 +309,8 @@ class GlobalState:
     main_ci: dict[str, Any] = field(default_factory=dict)
     #: 失敗・待ちの種類 → 続き始めた時刻（D46 第0.13節の決定 D46-U3・D46-U4）: `launch_git`
     #: （起動の前の git の操作の失敗）・`exec_send`（台帳の PR を送れない）。成功したら外す。
-    #: 前さばきの「止める合図の後も終わらない」の時刻は、カードの `screening` の `stopping_since`。
+    #: 事前スクリーニングの「止める合図の後も終わらない」の時刻は、カードの `screening` の
+    #: `stopping_since`。
     waiting_since: dict[str, str] = field(default_factory=dict)
 
     @property
@@ -397,7 +402,7 @@ class StateStore:
 
     def card_path(self, card_id: str) -> Path:
         """カードの状態のファイル。比較の基準の試みの状態（識別子が `baseline_` で始まる。D45
-        実装 A-2）は `baselines/cards/` に置く（カードの置き場と研究の画面の読みに混ぜない）。"""
+        実装 A-2）は `baselines/cards/` に置く（カードの保存先と研究の画面の読みに混ぜない）。"""
         if card_id.startswith(BASELINE_STATE_PREFIX):
             return self.root / "baselines" / "cards" / f"{card_id}.json"
         return self.root / "cards" / f"{card_id}.json"
