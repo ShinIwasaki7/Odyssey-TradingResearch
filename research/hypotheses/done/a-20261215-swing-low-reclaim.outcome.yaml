@@ -1,0 +1,5 @@
+schema_version: 1
+card: "a-20261215-swing-low-reclaim"
+reason: "REPRO_MISMATCH"
+at: "2026-12-29T04:50:56Z"
+last_version: 2
