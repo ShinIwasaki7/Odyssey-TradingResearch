@@ -32,6 +32,8 @@ from tests.integration.app.test_search_parallel_variants import _Workspace as Wo
 from tools.viewer import research_viewer as rv
 
 NOT_RUN = "標準の組が満たさなかったので、走らせていない"
+#: 両組を走らせた版だけで、標準の組の診断の節に出る文。
+OTHER_TABLE = "もう 1 つの組にも同じ表がある。"
 
 
 @dataclass(frozen=True)
@@ -84,15 +86,18 @@ def _variant_parts(text: str) -> tuple[list[str], list[str]]:
 def test_the_report_says_the_candidate_was_not_run_and_keeps_the_standard(
     alone: _StandardOnly,
 ) -> None:
-    """候補の組の節は 1 行だけ。組の判定に「標準の組だけで決めた」を添え、標準の組の本文は両組を
-    走らせたときと同じ。"""
+    """候補の組の節は 1 行だけ。組の判定に「標準の組だけで決めた」を添え、標準の組の本文は、
+    もう 1 つの組の表に触れる 1 文が無いことのほかは、両組を走らせたときと同じ。"""
     text = (alone.directory / "report.md").read_text(encoding="utf-8")
     assert [line for line in text.splitlines() if line.startswith("## ")] == list(
         SEARCH_REPORT_HEADINGS
     )
     standard, candidate = _variant_parts(text)
     assert candidate == [f"{NOT_RUN}。"] * 8
-    assert standard == _variant_parts(alone.before)[0]
+    before = _variant_parts(alone.before)[0]
+    assert sum(part.count(OTHER_TABLE) for part in before) == 1
+    assert standard == [part.replace(OTHER_TABLE, "") for part in before]
+    assert "もう 1 つの組" not in text
     verdict = text.split("\n## ")[1]
     assert "（標準の組だけで決めた）" in verdict
     assert f"- 候補の組（candidate）の判定: {NOT_RUN}" in verdict
@@ -171,3 +176,5 @@ def test_the_research_screen_shows_the_version(alone: _StandardOnly, tmp_path: P
     assert view.report is not None
     assert NOT_RUN in "".join(section.html for section in view.report.sections)
     assert "候補の組 ―（走らせていない）" in view.diagnostics_html
+    assert "この組の表 5・6・7・9 に並べた区分" in view.diagnostics_html
+    assert "もう 1 つの組" not in view.diagnostics_html

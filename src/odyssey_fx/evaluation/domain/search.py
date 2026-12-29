@@ -3518,12 +3518,10 @@ def build_variant_outcome(
 
 def build_search_outcome(
     standard: VariantOutcome,
-    candidate: VariantOutcome | None,
+    candidate: VariantOutcome,
     ledger_execution: int,
 ) -> SearchOutcome:
-    """組の結果から結末記録の探索の項目を作る（組の判定は `combine_verdicts`。D09 §7.12）。
-
-    `candidate` は、候補の組を走らせていなければ `None`（D68 §3.3）。
+    """両組の結果から結末記録の探索の項目を作る（組の判定は `combine_verdicts`。D09 §7.12）。
 
     `ledger_execution` は試行台帳の実行番号（1 以上）で、呼び出し側が採番してから渡す。
     """

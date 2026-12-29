@@ -225,6 +225,14 @@ def test_sibling_fold_uses_version_one() -> None:
     assert recipe and "・" in recipe
 
 
+# D68 §3.3: 版 1 が候補の組を走らせていない兄弟は、戦略のページの表にその理由が出る。
+def test_sibling_fold_says_the_candidate_variant_was_not_run() -> None:
+    view = replace(_version("x", 1, "BELOW_STANDARD", (1, None)), candidate_not_run=True)
+    alone = _strategy(_card_info("pair-a", "done"), (view,))
+    page = rv.sibling_fold(alone, rv.sibling_groups([alone]))
+    assert f"<td>{CANDIDATE_NOT_RUN}</td>" in page and NO_VALUE not in page
+
+
 # D43 §5.4.1 の 6、PR4-7 = A: 折りたたみは「仮説」の直後に入り、兄弟でないページは変わらない。
 def test_strategy_html_places_the_fold_after_the_hypothesis() -> None:
     view = _version("x", 1, "BELOW_STANDARD", (1, 1))

@@ -313,7 +313,7 @@ _UNIT_RUNS: Final[Mapping[str, tuple[Mapping[str, object], ...]]] = {
 
 
 def _report_lines(
-    report: TradeDiagnosticsReport | str | None, spread: str
+    report: TradeDiagnosticsReport | str | None, spread: str, *, candidate_ran: bool = True
 ) -> tuple[list[str], list[str]]:
     """レポートの書き手の、「取引の診断」の小見出しの本文と「7. 比較の前提」の幅の表の段（どちらも
     書き手の `_variant_block` と同じく 1 段下げる）。`spread` は `_UNIT_RUNS` の鍵。"""
@@ -334,7 +334,7 @@ def _report_lines(
             ),
         )
         parts = (
-            search_report._trade_diagnostics_lines(inputs),
+            search_report._trade_diagnostics_lines(inputs, candidate_ran=candidate_ran),
             search_report._spread_table_basis_lines(inputs),
         )
     lines, basis = (
@@ -373,13 +373,13 @@ _RECIPES: Final[Mapping[str, Callable[[Variant], TradeDiagnosticsReport]]] = {
 
 @functools.cache
 def _rendered(
-    recipe: str, variant: Variant, spread: str
+    recipe: str, variant: Variant, spread: str, candidate_ran: bool
 ) -> tuple[str, str, tuple[str, ...], tuple[str, ...]]:
     """作り方 `recipe` の組 `variant` の、診断のファイルの文・ダイジェスト（16 進）・レポートの
     小見出しの本文の行・「7. 比較の前提」の幅の表の段（同じ材料を何度も作らない。見本を作る時間を
     抑える）。"""
     report = _RECIPES[recipe](variant)
-    lines, basis = _report_lines(report, spread)
+    lines, basis = _report_lines(report, spread, candidate_ran=candidate_ran)
     return _saved_text(report), trade_diagnostics_digest(report).hex, tuple(lines), tuple(basis)
 
 
@@ -460,7 +460,9 @@ def add_diagnostics(directory: Path, state: str) -> None:
             outcome["search"]["variants"] = {_STANDARD.value: {}, variant.value: None}
             section.extend(["標準の組が満たさなかったので、走らせていない。", ""])
             continue
-        text, digest, lines, basis = _rendered(plan.recipes[variant], variant, plan.spread)
+        text, digest, lines, basis = _rendered(
+            plan.recipes[variant], variant, plan.spread, _CANDIDATE in plan.recipes
+        )
         path = directory / "search" / f"trade_diagnostics_{variant.value}.json"
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")

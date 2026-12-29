@@ -2918,7 +2918,9 @@ def _diagnosis_lines(inputs: _Inputs) -> list[str]:
     lines.extend(["", _INDEPENDENT_RUN_NOTE])
     # 取引の診断は局面の小見出しの前に置く（D44 §6.1、見本 `D44_mockup/diagnostics_sample.html`）。
     lines.extend(["", "### 取引の診断（判定に使わない）", ""])
-    lines.extend(_trade_diagnostics_lines(inputs))
+    whole = inputs.whole
+    candidate_ran = whole is None or whole.variants.candidate is not None
+    lines.extend(_trade_diagnostics_lines(inputs, candidate_ran=candidate_ran))
     # 基準との比べは取引の診断の後、局面の前に置く（D45 §7.1、仮置き 7 の決定。実装 A-3）。
     lines.extend(["", "### 基準との比べ（判定に使わない）", ""])
     lines.extend(_baseline_lines(inputs))
@@ -2996,10 +2998,11 @@ def _cost_premise_note(found: _SpreadTableRuns) -> str:
     return note + "。固定の幅の実行も混ざっている" if found.fixed_runs else note
 
 
-def _trade_diagnostics_lines(inputs: _Inputs) -> list[str]:
+def _trade_diagnostics_lines(inputs: _Inputs, *, candidate_ran: bool = True) -> list[str]:
     """順9 の小見出し「取引の診断（判定に使わない）」の本文（D44 §3.3 の 1・§5.3・§6.1）。
 
-    保存済みの成果物を写すだけで、計算し直さない（D44 §6.1）。
+    保存済みの成果物を写すだけで、計算し直さない（D44 §6.1）。`candidate_ran` は候補の組も
+    走らせた版か（偽なら、もう 1 つの組の表に触れない。D68 §3.3）。
     """
     lines = [_TRADE_DIAGNOSTICS_NOTE + "。", ""]
     absent = _trade_diagnostics_absent(inputs)
@@ -3085,7 +3088,7 @@ def _trade_diagnostics_lines(inputs: _Inputs) -> list[str]:
         f"損益。{_cost_premise_note(spread_runs)}"
     )
     lines.extend(_excursion_lines(report.excursions, table=table))
-    lines.extend(_segment_and_funnel_lines(report))
+    lines.extend(_segment_and_funnel_lines(report, candidate_ran=candidate_ran))
     lines.extend(_width_lines(report.widths, missing_old=report.schema_version < 4))
     return lines
 
@@ -3395,7 +3398,7 @@ def _segment_missing(report: TradeDiagnosticsReport) -> str | None:
     return None
 
 
-def _segment_and_funnel_lines(report: TradeDiagnosticsReport) -> list[str]:
+def _segment_and_funnel_lines(report: TradeDiagnosticsReport, *, candidate_ran: bool) -> list[str]:
     """項目 5・6・7・8・9 の表（D44 §3.3 の 5〜9・§5.3。見本は `D44_mockup/`）。
 
     保存済みの成果物を写すだけで、計算し直さない（D44 §6.1）。区分の表の下に、並べた区分の数を
@@ -3434,13 +3437,14 @@ def _segment_and_funnel_lines(report: TradeDiagnosticsReport) -> list[str]:
     lines.extend(found)
     counted[SegmentKind.WEEKDAY] = count
     total = sum(counted.values())
+    other = "もう 1 つの組にも同じ表がある。" if candidate_ran else ""
     lines.extend(
         [
             "",
             f"- この組の表 5・6・7・9 に並べた区分は計 {total} 個（時間帯"
             f" {counted[SegmentKind.SESSION]}・決済の理由 {counted[SegmentKind.CLOSE_CAUSE]}・向き"
-            f" {counted[SegmentKind.SIDE]}・曜日 {counted[SegmentKind.WEEKDAY]}）。もう 1 つの組"
-            "にも同じ表がある。区分が多いほど、たまたま良い・悪い区分が 1 つ以上見つかりやすい。"
+            f" {counted[SegmentKind.SIDE]}・曜日 {counted[SegmentKind.WEEKDAY]}）。{other}"
+            "区分が多いほど、たまたま良い・悪い区分が 1 つ以上見つかりやすい。"
             "偶然かどうかは研究期間の中では決められず、封印した期間の最終検証で初めて分かる（D44"
             " §5.3・§5.4）",
         ]

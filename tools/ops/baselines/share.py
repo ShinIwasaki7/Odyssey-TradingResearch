@@ -73,7 +73,8 @@ STATUS_COMPLETE: Final = "complete"
 STATUS_PARTIAL: Final = "partial"
 #: 手元が変わった（新しいダイジェストで次の 1 歩から上げ直す）。
 STATUS_RESTARTED: Final = "restarted"
-#: 上げない（版のディレクトリが無い・結末が完了でない・run の詳細が手元に無い）。
+#: 上げない（版のディレクトリが無い・結末が完了でないか候補の組の結果が無い・run の詳細が手元に
+#: 無い）。
 STATUS_REFUSED: Final = "refused"
 
 
@@ -169,7 +170,7 @@ def _items(
         return f"手元に {prefix}/ が無いか空"
     try:
         if not baseline_is_complete(local.root / prefix):
-            return "基準の実験の結末が完了でない"
+            return "基準の実験の結末が完了でないか、候補の組の結果が無い"
         # 完了していれば、経路の区間の run が 1 本も無くても上げる（版のディレクトリだけ）。
         runs = baseline_path_run_ids(local.root / prefix)
     except (ValueError, OSError) as exc:  # `KernelValueError` は `ValueError`
