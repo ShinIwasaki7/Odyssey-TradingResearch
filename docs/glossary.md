@@ -104,7 +104,7 @@
 |---|---|
 | `src/` の一部（#694 で置き換えた残り）: ハッシュ値がテストに固定された 10 ファイル、`app/config/spread_successor.py`（PR #667 が変えている）、プログラムが読む行 2 つ（事前スクリーニングの時間とメモリの行、承認の案内の行）、成果物の JSON に保存する文 8 つ、エージェントの定義が名前で指す見出しと行の名前 | 前さばき、置き場、走らせる、確かめ（名詞）など |
 | `tools/ops/research_runner/` | 実行器、道具、走らせる、置き場、作業役、束、前さばき など。issue の題のようにプログラムが後で読む文字列を含む |
-| `tools/ops/hypothesis_cards/`、`tools/ops/baselines/` | 道具、走らせる、実行器 など。生成の道具のハッシュ値と、生成する YAML の文が変わる |
+| `tools/ops/hypothesis_cards/`、`tools/ops/baselines/` | 道具、走らせる、実行器 など。生成のツールのハッシュ値と、生成する YAML の文が変わる |
 | プログラムが読む・出す文字列（`tools/ops/merge_check/records.py`、`tools/ops/runner_ci/routine.py`、`tools/ci/narrowing.py`、`tools/viewer/research_viewer.py` の見出し、`.github/workflows/ledger.yml` の出力 など） | 道具、安全弁、実行器、前さばき、控え など。それを引用しているコメント・docstring・テストも、そのまま引用している |
 | `.claude/agents/` のエージェントの定義と、`tools/cards/figure_script_guide.md` | 実行器、束、道具、走らせる、評価役 など。Voyager Research Engine の動きと、定義の文を読むテストに関わる |
 | Skill `decision-page` の設計文書の写し（`reference/data_format.md`）と固定の見本（`assets/eval_task_v1.md`・`v2.md`、`examples/` の一部） | 作業役、評価役、道具、控え、置き場 など |
