@@ -1,32 +1,32 @@
-"""見分ける力の検査の格子を走らせ、要約と HTML を書く（D31 §4・§5・§6.1。人工の値だけ）。
+"""見分ける力の検査の格子を実行し、要約と HTML を書く（D31 §4・§5・§6.1。人工の値だけ）。
 
-使い方（リポジトリの根で）::
+使い方（リポジトリのルートディレクトリで）::
 
     uv run python -m tools.evaluation_checks.run --mode pilot        # 下見（各組 200 回）
     uv run python -m tools.evaluation_checks.run --mode production   # 本番（各組 1000 回）
 
-格子の一部だけを走らせる（D31-8 = (a) の足した衰えの 2 組と比べる元。D31 §5 の「部分の実行」）::
+格子の一部だけを実行する（D31-8 = (a) の足した衰えの 2 組と比べる元。D31 §5 の「部分の実行」）::
 
     uv run python -m tools.evaluation_checks.run --mode production \
         --scenarios main-s0.3-f50-t6 decline-s0.3-f50-t6-fold2 decline-s0.3-f50-t6-fold4 \
         --reference-run checks/evaluation_discrimination/20261201T074043Z_befe1bb8
 
-- `--scenarios`: 走らせる組の名前（格子の並びのまま走らせる。組の番号と seed は全体の実行と同じ）。
-  衰えの組を選ぶときは、その比べる元も選ぶ（無ければ走らせる前に止まる）。
-- `--reference-run`: 前の実行の置き場。この実行の組のうち前の実行にもある組の判定の列のハッシュを
+- `--scenarios`: 実行する組の名前（格子の並びのまま実行する。組の番号と seed は全体の実行と同じ）。
+  衰えの組を選ぶときは、その比べる元も選ぶ（無ければ実行する前に止まる）。
+- `--reference-run`: 前の実行の保存先。この実行の組のうち前の実行にもある組の判定の列のハッシュを
   照合し、`provenance.json` と画面に残す。一致しない・比べられない組があれば終了コード 1。
 
-出力（既定の置き場は `checks/evaluation_discrimination/<UTC の日時>_<設定のハッシュ 8 文字>/`。
+出力（既定の保存先は `checks/evaluation_discrimination/<UTC の日時>_<設定のハッシュ 8 文字>/`。
 D31 §6.1）:
 
-- `config.yaml`: 格子と母数・走らせ方・研究ポリシーの版とダイジェスト
+- `config.yaml`: 格子と母数・実行方法・研究ポリシーの版とダイジェスト
 - `replicates.jsonl`: 繰り返しごとの行（組の順・繰り返しの番号の順。組が終わるたびに書き足す）
 - `summary.json`: 組ごとの要約（D31 §4.1）
-- `provenance.json`: 道具のコミット・研究ポリシーのダイジェスト・seed・時刻・組ごとのかかった時間
+- `provenance.json`: ツールのコミット・研究ポリシーのダイジェスト・seed・時刻・組ごとのかかった時間
 - `index.html`: 人間が見る 1 枚の画面（D31 §4.2）
 
-途中から再開しない（D31 §1.4 の表 2: 止まったら最初から走らせ直す）。重い処理なので、下見は
-「重い処理が 0」の時点、本番は順 11 の終了の後に走らせる（D31-6 = (a)）。この道具は時機を
+途中から再開しない（D31 §1.4 の表 2: 止まったら最初から実行し直す）。重い処理なので、下見は
+「重い処理が 0」の時点、本番は順 11 の終了の後に実行する（D31-6 = (a)）。このツールは時機を
 確かめない。
 """
 
@@ -79,7 +79,7 @@ __all__ = [
 #: `config.yaml` の形の版。
 CONFIG_SCHEMA: Final = 1
 
-#: 道具のファイルの置き場（コミットと未コミットの変更を記録する範囲）。
+#: ツールのファイルの保存先（コミットと未コミットの変更を記録する範囲）。
 _TOOL_PATH: Final = "tools/evaluation_checks"
 
 
@@ -94,7 +94,7 @@ def config_document(
     base_seed: int,
     policy: LoadedPolicy,
 ) -> dict[str, Any]:
-    """`config.yaml` と設定のハッシュの入力（格子・走らせ方・研究ポリシーの版とダイジェスト）。"""
+    """`config.yaml` と設定のハッシュの入力（格子・実行方法・研究ポリシーの版とダイジェスト）。"""
     return {
         "schema": CONFIG_SCHEMA,
         "design": "D31",
@@ -126,7 +126,7 @@ def _git(repo_root: Path, *args: str) -> str | None:
 
 
 def _tool_commit(repo_root: Path) -> tuple[str | None, bool | None]:
-    """道具のコミットと、道具のファイルに未コミットの変更があるか（git が無ければ `None`）。"""
+    """ツールのコミットと、ツールのファイルに未コミットの変更があるか（git が無ければ `None`）。"""
     commit = _git(repo_root, "rev-parse", "HEAD")
     status = _git(repo_root, "status", "--porcelain", "--", _TOOL_PATH)
     return commit, None if status is None else bool(status)
@@ -151,7 +151,7 @@ def _prepare_out(out: Path) -> None:
 
 @dataclass(frozen=True, slots=True)
 class RunResult:
-    """1 回の実行の結果（置き場と要約）。"""
+    """1 回の実行の結果（保存先と要約）。"""
 
     out: Path
     summary: dict[str, Any]
@@ -171,13 +171,13 @@ def execute(
     now: Callable[[], datetime] = lambda: datetime.now(UTC),
     progress: TextIO | None = None,
 ) -> RunResult:
-    """格子を走らせ、5 つのファイルを書く。
+    """格子を実行し、5 つのファイルを書く。
 
-    `grid` は走らせる組（既定は決定の格子の全組。一部だけを走らせるときは `select_scenarios` で
-    選ぶ）。`replicates` は試験と小さな確かめのための差し替え口（既定は `mode` の回数）。
-    差し替えたときも、設定のハッシュと `config.yaml` は実際に走らせた格子と回数を記録する。
+    `grid` は実行する組（既定は決定の格子の全組。一部だけを実行するときは `select_scenarios` で
+    選ぶ）。`replicates` はテストと小さな検証のための差し替え口（既定は `mode` の回数）。
+    差し替えたときも、設定のハッシュと `config.yaml` は実際に実行した格子と回数を記録する。
     `reference` を渡すと、前の実行にもある組の判定の列のハッシュを照合し、`provenance.json` の
-    `reference_check` に残す（前の実行は走らせる前に読む）。
+    `reference_check` に残す（前の実行は実行する前に読む）。
     """
     if isinstance(base_seed, bool) or not isinstance(base_seed, int) or base_seed < 0:
         raise ValueError("base_seed must be an int >= 0")
@@ -275,7 +275,7 @@ def execute(
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="評価の仕組みの見分ける力の検査（D31。人工の値だけ）の格子を走らせる"
+        description="評価の仕組みの見分ける力の検査（D31。人工の値だけ）の格子を実行する"
     )
     parser.add_argument(
         "--mode",
@@ -286,7 +286,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--policy-version", type=int, default=5, help="研究ポリシーの版（既定 5）")
     parser.add_argument("--base-seed", type=int, default=0, help="基の seed（既定 0）")
     parser.add_argument(
-        "--repo-root", type=Path, default=Path("."), help="リポジトリの根（既定は今の場所）"
+        "--repo-root",
+        type=Path,
+        default=Path("."),
+        help="リポジトリのルートディレクトリ（既定は今の場所）",
     )
     parser.add_argument(
         "--out",
@@ -297,13 +300,13 @@ def main(argv: list[str] | None = None) -> int:
         "--scenarios",
         nargs="+",
         metavar="NAME",
-        help="走らせる組の名前（既定は格子の全組。衰えの組を選ぶときは比べる元も選ぶ）",
+        help="実行する組の名前（既定は格子の全組。衰えの組を選ぶときは比べる元も選ぶ）",
     )
     parser.add_argument(
         "--reference-run",
         type=Path,
         metavar="DIR",
-        help="照合する前の実行の置き場（同じ組の判定の列のハッシュを比べる）",
+        help="照合する前の実行の保存先（同じ組の判定の列のハッシュを比べる）",
     )
     args = parser.parse_args(argv)
     mode = Mode.PILOT if args.mode == "pilot" else Mode.PRODUCTION
@@ -321,7 +324,7 @@ def main(argv: list[str] | None = None) -> int:
         reference=args.reference_run,
         progress=sys.stderr,
     )
-    # 人工の値から出た結果の置き場だけを出す（割合は画面で見る）。
+    # 人工の値から出た結果の保存先だけを出す（割合は画面で見る）。
     print(f"見分ける力の検査の結果を書いた: {result.out / 'index.html'}")
     check = result.reference_check
     if check is None:

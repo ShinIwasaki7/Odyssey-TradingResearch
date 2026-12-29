@@ -1,16 +1,16 @@
-"""版のディレクトリの作業用の写しを、研究の置き場の正本に反映する（D37 §5.3.3、仮置き 52）。
+"""版のディレクトリの作業用の写しを、研究の保存先の正本に反映する（D37 §5.3.3、仮置き 52）。
 
-**差し替え口**: 版のディレクトリの読み書きの正本の口は、実装 PR 5 の置き場の口
+**差し替え口**: 版のディレクトリの読み書きの正本の口は、実装 PR 5 の保存先の口
 （`tools/ops/research_runner/` の中。反映の規則と `VERSION_DIR_CONFLICT`）が持つ。本 PR では、
 計算機の係だけで完結する最小の形をこの 1 つの関数 `reflect_version_dir` にまとめ、PR 5 の後に
 その口へ差し替える（本 PR の仮置き）。規則は D37 §5.3.3 のとおり:
 
-1. 書き手は、作業用の写しを取ってきた時点の正本の一覧（物の名前と SHA-256・ETag）を控える
+1. 書き手は、作業用の写しを取ってきた時点の正本の一覧（物の名前と SHA-256・ETag）を記録する
    （`Baseline`）。
 2. 反映の計画（物ごとに「書く（新しい SHA-256）・消す」の並び）を作る。並びは、ふつうの物を書く
    → 消す → 完成の印になる記録を書く（`COMPLETION_RECORDS` の順）。退避の世代の付け替えは「新しい
    名前に写してから古い名前を消す」になる（書くが消すより先）。
-3. 計画を `jobs/<id>/reflect_plan.json` に書いてから、正本の一覧を読み、物ごとに「控えのまま」か
+3. 計画を `jobs/<id>/reflect_plan.json` に書いてから、正本の一覧を読み、物ごとに「記録のまま」か
    「計画の操作を済ませた後の姿」のどちらかなら続ける（済んだ操作は飛ばし、残りを計画の順に行う）。
    どちらでもない物が 1 つでもあれば反映せず、食い違い（`VERSION_DIR_CONFLICT`）を返す。
 4. `console.log` は反映しない（読まない・上げない。D37 §5.2 の手順 5）。
@@ -18,8 +18,8 @@
    反映せず、`unsupported` を返す。これは正本との食い違い（`VERSION_DIR_CONFLICT`）ではなく、
    計算機の係が上げきれなかったこと（`done.json` の `failures`。D37 §5.2.1 の 16）として扱う。
 
-「控えのまま」は ETag が控えと同じこと、「計画の後の姿」は、書く物なら付記の SHA-256 が計画と同じ
-こと、消す物なら無いこと。計画に無い物は「控えのまま」だけを認める。
+「記録のまま」は ETag が記録と同じこと、「計画の後の姿」は、書く物なら付記の SHA-256 が計画と同じ
+こと、消す物なら無いこと。計画に無い物は「記録のまま」だけを認める。
 """
 
 from __future__ import annotations
@@ -74,7 +74,7 @@ class ReflectOp:
 class ReflectOutcome:
     """反映の結果。`conflict` か `unsupported` が `None` でなければ反映していない（正本は不変）。
 
-    `conflict` は正本が控えとも計画の後の姿とも違うこと（`VERSION_DIR_CONFLICT`）、`unsupported` は
+    `conflict` は正本が記録とも計画の後の姿とも違うこと（`VERSION_DIR_CONFLICT`）、`unsupported` は
     作業用の写しにふつうのファイルでない物があること（上の説明の 5）。
     """
 
@@ -108,7 +108,7 @@ def local_listing(directory: Path) -> dict[str, str]:
 
 
 def plan_ops(local: Mapping[str, str], baseline: Mapping[str, Baseline]) -> list[ReflectOp]:
-    """控えと作業用の写しの差から、反映の計画を作る（上の説明の 2）。"""
+    """記録と作業用の写しの差から、反映の計画を作る（上の説明の 2）。"""
     puts = [
         ReflectOp("put", name, sha)
         for name, sha in sorted(local.items())
@@ -181,7 +181,7 @@ def reflect_version_dir(
         shown = ", ".join(conflicts[:10])
         return ReflectOutcome(
             conflict=(
-                f"正本の {remote_prefix} が取ってきた時点の控えとも反映の計画の後の姿とも違う物が"
+                f"正本の {remote_prefix} が取ってきた時点の記録とも反映の計画の後の姿とも違う物が"
                 f" {len(conflicts)} 個ある（{shown}）。反映しない（D37 §5.3.3 の"
                 " VERSION_DIR_CONFLICT）"
             )

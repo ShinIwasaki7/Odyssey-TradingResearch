@@ -1,6 +1,7 @@
 """人間への確認の効果を、PR ごとに記録して数える（D66 第6節。数え方の正本は方針 §6.2・§6.6）。
 
-使い方（作業木の根から。`<件>` は確認ページの置き場のフォルダの名前で、1 つの PR に 1 つ）:
+使い方（worktree のルートディレクトリから。`<件>` は確認ページの保存先のフォルダの名前で、1 つの PR
+に 1 つ）:
 
     uv run python .claude/skills/decision-page/scripts/confirmation_log.py \
         ask --topic <件> --stage start|merge|midway|other --individual <数> --provisional <数> \
@@ -11,7 +12,7 @@
     … defect --topic <件> [--pr <番号>]
     … summary [--topic <件>]
 
-- 記録は追記だけの 1 行 1 件の JSON。置き場は `~/odyssey_decision_pages/confirmation_log.jsonl`
+- 記録は追記だけの 1 行 1 件の JSON。保存先は `~/odyssey_decision_pages/confirmation_log.jsonl`
   （リポジトリの外。どの命令でも `--log` で変えられる）。人間の言葉・問いの文・成績は書かない。
 - 時刻は日本時間の分まで。省けば今の時刻。
 - `ask` の無い `answer`・時刻の逆転・負の数などは、書かずに断る（終了コード 1）。
@@ -36,7 +37,7 @@ DEFAULT_LOG: Final = "~/odyssey_decision_pages/confirmation_log.jsonl"
 JST: Final = timezone(timedelta(hours=9))
 AT_FORMAT: Final = "%Y-%m-%d %H:%M"
 AT_FORM: Final = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}")
-# 置き場のフォルダの名前だけを受ける（問いの文や人間の言葉が記録に入らないように）。
+# 保存先のフォルダの名前だけを受ける（問いの文や人間の言葉が記録に入らないように）。
 TOPIC_FORM: Final = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 NUMBER_MAX: Final = 99_999  # 打ち間違いの桁を止める上限
 NIGHT_END: Final = time(8, 30)  # 夜は 0:00〜8:30（日本時間。方針 §6.6）
@@ -82,7 +83,7 @@ class Wait:
 
 @dataclass
 class Topic:
-    """1 つの PR（置き場）の記録をたどった今の姿。"""
+    """1 つの PR（保存先）の記録をたどった今の姿。"""
 
     name: str
     pr: int | None = None
@@ -162,7 +163,7 @@ def record_problem(raw: object) -> str | None:
         return f"{kind} の欄は {'・'.join(sorted(expected))}"
     topic, at = raw["topic"], raw["at"]
     if not isinstance(topic, str) or not TOPIC_FORM.fullmatch(topic):
-        return "件（topic）は置き場のフォルダの名前（英数字と `.` `_` `-`）で書く"
+        return "件（topic）は保存先のフォルダの名前（英数字と `.` `_` `-`）で書く"
     if not isinstance(at, str) or parse_at(at) is None:
         return "時刻（at）は日本時間の YYYY-MM-DD HH:MM で書く"
     if "stage" in raw and not (isinstance(raw["stage"], str) and raw["stage"] in STAGES):
@@ -209,7 +210,7 @@ def _apply_ask(topic: Topic, record: Record, at: datetime) -> str | None:
     if pr is not None and topic.pr is not None and pr != topic.pr:
         return (
             f"「{topic.name}」は PR #{topic.pr} の記録なので、PR #{pr} の問いを書けない"
-            "（置き場は 1 つの PR に 1 つ）"
+            "（保存先は 1 つの PR に 1 つ）"
         )
     topic.pr = topic.pr if pr is None else pr
     topic.asks.append(record)
@@ -464,7 +465,7 @@ def _parser() -> argparse.ArgumentParser:
         sub = commands.add_parser(name, help=text, description=text, allow_abbrev=False)
         sub.add_argument("--log", default=DEFAULT_LOG, help=f"記録のファイル（既定 {DEFAULT_LOG}）")
         sub.add_argument(
-            "--topic", required=name != "summary", help="確認ページの置き場のフォルダの名前"
+            "--topic", required=name != "summary", help="確認ページの保存先のフォルダの名前"
         )
         if at:
             sub.add_argument("--at", help='日本時間の "YYYY-MM-DD HH:MM"。省けば今の時刻')
@@ -481,7 +482,7 @@ def _parser() -> argparse.ArgumentParser:
     ask.add_argument("--stage", required=True, choices=list(STAGES), help="いつの確認か")
     ask.add_argument("--individual", type=int, required=True, help="個別に問う項目の数")
     ask.add_argument("--provisional", type=int, required=True, help="一覧で見せた仮決定の数")
-    answer = command("answer", "返事を控えた直後に書く", at=True)
+    answer = command("answer", "返事を記録した直後に書く", at=True)
     answer.add_argument(
         "--changed-individual", type=int, default=0, help="個別に問う項目で、今の形と違う答えの数"
     )
@@ -529,7 +530,7 @@ def main(argv: Sequence[str] | None = None, now: datetime | None = None) -> int:
     print(f"記録しました: {args.kind} {topic.name} {record['at']}")
     if args.kind == "ask" and record["stage"] != OTHER:
         over = f"（上限 {COUNT_LIMIT} 回を超えた）" if topic.count > COUNT_LIMIT else ""
-        print(f"この PR の {topic.count} 回目の確認{over}。返事を控えたら answer を書く。")
+        print(f"この PR の {topic.count} 回目の確認{over}。返事を記録したら answer を書く。")
     return 0
 
 

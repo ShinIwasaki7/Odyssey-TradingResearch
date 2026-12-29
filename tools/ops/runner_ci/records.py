@@ -1,7 +1,7 @@
 """検査 5（記録の書式）と検査 6（自由文に数字が無い）。D25 §3.1・§3.9・§2.3・§6.3 の 5・6。
 
-対象は、この PR で足された・変わったファイルのうち、仮説カードの置き場 `research/hypotheses/` と
-一巡の記録の置き場 `research/loops/` の下のもの（削除は対象外。移動の先は足されたファイルとして
+対象は、この PR で足された・変わったファイルのうち、仮説カードの保存先 `research/hypotheses/` と
+一巡の記録の保存先 `research/loops/` の下のもの（削除は対象外。移動の先は足されたファイルとして
 読む）。
 
 - カード `research/hypotheses/{queue,taken,done}/<カード>.yaml`: D25 §3.1 の項目・型・語彙（書式の版
@@ -107,7 +107,7 @@ _UTC_TIME_RE: Final = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}
 _HEX64_RE: Final = re.compile(r"^[0-9a-f]{64}$")
 _IDENT_RE: Final = re.compile(r"^[A-Z][A-Z0-9_]*$")
 _EXPERIMENT_ID_RE: Final = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_-]*$")
-#: 記録の置き場の下でも記録として読まない説明のファイル（ディレクトリの README と空の印）。
+#: 記録の保存先の下でも記録として読まない説明のファイル（ディレクトリの README と空の印）。
 _PLACE_FILES: Final = frozenset({"README.md", ".gitkeep"})
 _PLACE_DIRECTORIES: Final = frozenset(
     {
@@ -139,7 +139,7 @@ class RecordKind(Enum):
 
 @dataclass(frozen=True, slots=True)
 class RecordPath:
-    """記録の置き場から読んだ種類・カード・版（版の無い種類は `None`）。"""
+    """記録の保存先から読んだ種類・カード・版（版の無い種類は `None`）。"""
 
     kind: RecordKind
     card: str
@@ -148,7 +148,7 @@ class RecordPath:
 
 
 def record_path(path: str) -> RecordPath | None:
-    """記録の置き場のパスを読む（決まった名前でなければ `None`）。"""
+    """記録の保存先のパスを読む（決まった名前でなければ `None`）。"""
     if (card := _CARD_PATH_RE.fullmatch(path)) is not None:
         return RecordPath(RecordKind.CARD, card["card"], None, card["place"])
     if (outcome := _OUTCOME_PATH_RE.fullmatch(path)) is not None:
@@ -168,7 +168,7 @@ def card_path(place: str, card: str) -> str:
 
 
 def is_place_file(path: str) -> bool:
-    """置き場のディレクトリの README・`.gitkeep`（記録ではない。検査 5 で許す）。"""
+    """保存先のディレクトリの README・`.gitkeep`（記録ではない。検査 5 で許す）。"""
     directory, _, name = path.rpartition("/")
     return name in _PLACE_FILES and directory in _PLACE_DIRECTORIES
 
@@ -334,7 +334,7 @@ def card_version(value: object, where: str) -> list[str]:
     版 2 = 版 1 ＋ `request`（人間が書いた日本語の原文。必須）で、人間の口だけ。版 3 = 版 1 ＋
     理由の欄 ＋ 種類の札（＋ 人間の口は `request`、AI の口は任意の発想の識別子）。版 4 = 版 3 ＋
     段の一覧か、段を書けない理由。版の値は仮説
-    カードの道具（`card.py`）と同じものを使う。
+    カードのツール（`card.py`）と同じものを使う。
     """
     if isinstance(value, bool) or value not in CARD_SCHEMA_VERSIONS:
         return [f"{where}: {' か '.join(map(str, CARD_SCHEMA_VERSIONS))} でない"]
@@ -438,8 +438,8 @@ def _boolean(value: object, where: str) -> list[str]:
     return [] if isinstance(value, bool) else [f"{where}: true か false でない"]
 
 
-#: 版 1 の事前登録の注記の前さばきの設定の写し（D46 §8.2。実装 PR 4。取り出しの時点の
-#: `configs/runner/screening.yaml` の置き場・コミット・SHA-256・中身。いまは表示だけで線を
+#: 版 1 の事前登録の注記の事前スクリーニングの設定の写し（D46 §8.2。実装 PR 4。取り出しの時点の
+#: `configs/runner/screening.yaml` の保存先・コミット・SHA-256・中身。いまは表示だけで線を
 #: 置かない）。
 _SCREENING_COPY: Final = mapping(
     {
@@ -610,7 +610,7 @@ def load(path: str, raw: bytes) -> Record:
 
 
 def changed_records(given: CheckInput) -> tuple[Record, ...]:
-    """この PR で足された・変わった記録（置き場の下のファイル）を読む。"""
+    """この PR で足された・変わった記録（保存先の下のファイル）を読む。"""
     loaded: list[Record] = []
     for change in given.changes:
         if change.status is ChangeStatus.DELETED or not is_record_path(change.path):
@@ -632,11 +632,11 @@ def head_card(given: CheckInput, card: str) -> tuple[str, dict[str, Any] | None,
 
 
 def new_cards(given: CheckInput) -> frozenset[str]:
-    """この PR で新しく足したカードのパス（D47 §3.2）: 足したカードのうち、基点のどの置き場にも
-    同じ識別子のカードが無いもの（置き場の移動は新しいカードではない）。
+    """この PR で新しく足したカードのパス（D47 §3.2）: 足したカードのうち、基点のどの保存先にも
+    同じ識別子のカードが無いもの（保存先の移動は新しいカードではない）。
 
-    基点の無い push（新しい枝）では移動と見分けられないので、どれも新しいと数えない（版 1・2 の
-    移動を誤って落とさない。定型 PR と人間のカードの PR には基点がある）。
+    基点の無い push（新しいブランチ）では移動と見分けられないので、どれも新しいと数えない（版
+    1・2 の移動を誤って落とさない。定型 PR と人間のカードの PR には基点がある）。
     """
     if given.base is None:
         return frozenset()
@@ -655,11 +655,11 @@ def new_cards(given: CheckInput) -> frozenset[str]:
 
 
 def early_stage_cards(given: CheckInput) -> frozenset[str]:
-    """この PR で足した・書き換えた待ち行列のカードのパス（版 4 をまだ受け取らない間だけ）。
+    """この PR で足した・書き換えた仮説カードキューのカードのパス（版 4 をまだ受け取らない間だけ）。
 
-    取り出しは版 1〜4 を受けるので、待ち行列のカードを版 4 に書き換える道もここで閉じる（押し目の
-    実例が走り終わるまで版 4 は受け取らない。D45 §19 の決定 B1-10）。ほかの版の書き換えの扱いは
-    変えない。求める版が 4 になれば、この決まりは当たらない。
+    取り出しは版 1〜4 を受けるので、仮説カードキューのカードを版 4 に書き換える道もここで
+    閉じる（押し目の実例の実行が終わるまで版 4 は受け取らない。D45 §19 の決定 B1-10）。ほかの版の
+    書き換えの扱いは変えない。求める版が 4 になれば、この決まりは当たらない。
     """
     if LATEST_SCHEMA_VERSION >= STAGES_SCHEMA_VERSION:
         return frozenset()
@@ -702,12 +702,12 @@ def _cross_checks(given: CheckInput, record: Record) -> list[str]:
             given
         ):
             errors.append(
-                f"{record.path}: 書式の版 {STAGES_SCHEMA_VERSION} のカードは、押し目の実例が"
-                "走り終わるまで待ち行列に置けない（書き換えも同じ。D45 §19）"
+                f"{record.path}: 書式の版 {STAGES_SCHEMA_VERSION} のカードは、押し目の実例の実行が"
+                "終わるまで仮説カードキューに置けない（書き換えも同じ。D45 §19）"
             )
         return errors
     if data.get("card") != where.card:
-        errors.append(f"{record.path}: `card` が置き場のカードと違う")
+        errors.append(f"{record.path}: `card` が保存先のカードと違う")
     if where.kind is RecordKind.STAGES:
         errors += _stage_file_card(given, record.path, where.card, data)
     if where.kind in {RecordKind.PREREG, RecordKind.RUN} and data.get("version") != where.version:
@@ -727,7 +727,7 @@ def _cross_checks(given: CheckInput, record: Record) -> list[str]:
         located = head_card(given, where.card)
         symbol = None if located is None or located[1] is None else located[1].get("symbol")
         if located is None:
-            errors.append(f"{record.path}: カード {where.card} が置き場に無い")
+            errors.append(f"{record.path}: カード {where.card} が保存先に無い")
         elif isinstance(symbol, str) and data.get("experiment_id") != experiment_id_of(
             where.card, symbol
         ):
@@ -773,7 +773,7 @@ def _duplicate_cards(given: CheckInput) -> list[str]:
         if where is not None and where.kind is RecordKind.CARD:
             seen.setdefault(where.card, []).append(path)
     return [
-        f"カード {card} が複数の置き場にある（{', '.join(paths)}）"
+        f"カード {card} が複数の保存先にある（{', '.join(paths)}）"
         for card, paths in sorted(seen.items())
         if len(paths) > 1
     ]
@@ -785,7 +785,7 @@ def check_formats(given: CheckInput, records: Sequence[Record]) -> CheckResult:
     problems: list[str] = []
     for record in records:
         if record.where is None:
-            problems.append(f"{record.path}: 記録の置き場の決まった名前でない")
+            problems.append(f"{record.path}: 記録の保存先の決まった名前でない")
             continue
         if record.data is None:
             problems.append(f"{record.path}: {record.error}")
@@ -846,8 +846,8 @@ def _stage_texts(data: Mapping[str, Any]) -> Iterator[tuple[str, object]]:
 
 
 def _rule_numbers(path: str, data: Mapping[str, Any]) -> list[str]:
-    """`rule` の数の検査。判定は仮説カードの道具（`tools.ops.hypothesis_cards.card`）の関数を
-    そのまま使い、CI と道具の判定が 2 か所でずれないようにする（D25 §3.1・§6.3 の 6、仮置き 6）。
+    """`rule` の数の検査。判定は仮説カードのツール（`tools.ops.hypothesis_cards.card`）の関数を
+    そのまま使い、CI とツールの判定が 2 か所でずれないようにする（D25 §3.1・§6.3 の 6、仮置き 6）。
     許すのは、部品の各使用箇所の `parameters` の値と格子の軸の `values` に現れる数だけで、系列名
     （`1h`・`15m`）・部品の版・使用箇所の名前に現れる数は許さない。"""
     rule = data.get("rule")

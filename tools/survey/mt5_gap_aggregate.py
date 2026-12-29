@@ -1,4 +1,4 @@
-"""MT5 API の代表 112 週の 1 分足の空白（欠損）の集計（D12 §11.9。Mac 側の道具。読むだけ）。
+"""MT5 API の代表 112 週の 1 分足の空白（欠損）の集計（D12 §11.9。Mac 側のツール。読むだけ）。
 
 入力は空白の測定（段 G。付録 K-9.3）で回収した ``summary_ts-G.json``。読むのは要求ごとの
 **時刻と件数だけ**（``rid``・``pair``・``state``・``date``・``requested_from_api_time``・
@@ -19,7 +19,7 @@
    ウォームアップは日足（``1d_ny17``）60 本。1 週では 60 本の連続を観測できないので、
    言えるのは観測した日の完全・欠けだけ（D12 §11.9.6 の 2）。
 
-作業役の仮置き（付録 K-12 に記録。設計の決定ではない）:
+実装担当の仮置き（付録 K-12 に記録。設計の決定ではない）:
 
 - 取引のセッション（M3）は現地時刻で東京 09:00〜18:00、ロンドン 08:00〜17:00、
   ニューヨーク 08:00〜17:00、日替わりはニューヨーク 17:00〜18:00（重なりは両方に数える）。
@@ -33,7 +33,7 @@ SHA-256）を渡すと、その区間の分を「足が存在すべき時間」�
 空白は入力の不足のまま数え、前値で足を埋めない。休場の中にあった足は空白を埋めるのに使わない。
 指定しないとき（既定）は旧の挙動のまま（出力も旧と同じ）。
 
-実行（リポジトリの根で）::
+実行（リポジトリのルートディレクトリで）::
 
     uv run python -m tools.survey.mt5_gap_aggregate \\
         --summary data/raw/oanda_mt5_probe/2026-10-16/ts-G-9/summary_ts-G.json \\
@@ -98,7 +98,7 @@ REQUEST_KEYS: tuple[str, ...] = (
     "requested_to_api_time",
     "bar_times",
 )
-#: 取引のセッション（M3。作業役の仮置き）: 名前 → (タイムゾーン, 開始, 終了)
+#: 取引のセッション（M3。実装担当の仮置き）: 名前 → (タイムゾーン, 開始, 終了)
 SESSIONS: tuple[tuple[str, str, time, time], ...] = (
     ("tokyo", "Asia/Tokyo", time(9), time(18)),
     ("london", "Europe/London", time(8), time(17)),
@@ -784,7 +784,7 @@ def render_report(
 ) -> str:
     """通貨 × 週の種類 × 年の表（D12 §11.9.6 の 4 の区分）を Markdown で書く。"""
     lines = [
-        "# 空白の集計（D12 §11.9。道具 tools/survey/mt5_gap_aggregate.py）",
+        "# 空白の集計（D12 §11.9。ツール tools/survey/mt5_gap_aggregate.py）",
         "",
         f"- 時刻の規則の表: 版 {TIME_RULE_TABLE_VERSION}（D12 §11.7.10）。"
         f"カレンダー: fx_ny17 版 {inputs.get('calendar_version', '?')}",

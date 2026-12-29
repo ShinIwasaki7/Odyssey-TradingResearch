@@ -1,4 +1,4 @@
-"""基盤の受入れ（MT5 経路）と全期間の集計の道具（PR #85）の突き合わせ（D12 §11.13 の 15）。
+"""基盤の受入れ（MT5 経路）と全期間の集計のツール（PR #85）の突き合わせ（D12 §11.13 の 15）。
 
 2026-10-17 の指示 3-C「実データでは、集計結果と基盤の足生成・
 能力検査の結果を突き合わせてください」の
@@ -14,18 +14,18 @@
 無記録の分・
    取得不足の分、最初と最後の観測の時刻、公開時刻、時刻の規則の表の行と区分の印。
 2. 全分無記録の足（`no_record_bars.csv`。15 分足・1 時間足・4 時間足・日足 × 変換の組）: 基盤の
-   `NO_RECORD_BAR` の足の集合と、道具の行の集合（比べた範囲の中）。
+   `NO_RECORD_BAR` の足の集合と、ツールの行の集合（比べた範囲の中）。
 3. 準備のやり直し（`warmup_resets.csv`。日足 60 本 × 変換の組）: 準備不足になる時刻（基盤は表22
 と同じ
    `marketdata.application.read_readiness.read_resets`。D12-127）と、準備が再び整う時刻。基盤の側は比べた
    範囲の外の足を持たないので、整う時刻が範囲の外なら「範囲の外」と記録する。
 
-両方向で比べる: 基盤の取引日の範囲に入る道具の行はすべて出し、片方にしか無いものは不一致にする。
+両方向で比べる: 基盤の取引日の範囲に入るツールの行はすべて出し、片方にしか無いものは不一致にする。
 
-実行（リポジトリの根で）::
+実行（リポジトリのルートディレクトリで）::
 
     uv run python -m tools.survey.mt5_platform_crosscheck \\
-        --root <原データの置き場>/data/raw/oanda_mt5/2026-10-16 \\
+        --root <原データの保存先>/data/raw/oanda_mt5/2026-10-16 \\
         --feasibility-dir docs/data/full_period_feasibility \\
         --pairs USDJPY EURUSD --months 2018-12 2019-01 2019-02 2022-12 2023-01 2023-02 \\
         --out-dir docs/data/mt5_platform_crosscheck
@@ -65,10 +65,10 @@ from odyssey_fx.marketdata.domain.time_rule import TimeRuleVariant
 __all__ = ["DAY_COLUMNS", "compare_days", "compare_no_record", "main"]
 
 DAILY = "1d_ny17"
-#: 全分無記録の足を比べる時間足（道具の `no_record_bars.csv` の `timeframe`）。
+#: 全分無記録の足を比べる時間足（ツールの `no_record_bars.csv` の `timeframe`）。
 NO_RECORD_TIMEFRAMES: tuple[str, ...] = ("15m", "1h", "4h_ny17", "1d_ny17")
 
-#: 日足で比べる項目（基盤 `platform_*` と道具 `tool_*` の組）。
+#: 日足で比べる項目（基盤 `platform_*` とツール `tool_*` の組）。
 DAY_FIELDS: tuple[str, ...] = (
     "class",
     "expected",
@@ -124,7 +124,7 @@ def _iso(moment: UtcTime) -> str:
 
 
 def _tool_class(row: Mapping[str, str]) -> str:
-    """道具の行の区分（`day_class`。取得不足の分があれば取得不足、存在すべき分 0 は休場）。"""
+    """ツールの行の区分（`day_class`。取得不足の分があれば取得不足、存在すべき分 0 は休場）。"""
     if int(row["expected_minutes"]) == 0:
         return "closed"
     if int(row["shortfall_minutes"]) > 0:
@@ -200,7 +200,7 @@ def _platform_days(
     return days
 
 
-#: 全分無記録の日・取得不足の日には無い項目（道具の側も空。比べない）。
+#: 全分無記録の日・取得不足の日には無い項目（ツールの側も空。比べない）。
 _ONLY_BUILT = ("last_observed", "time_rule_row", "time_rule_mark")
 
 
@@ -222,10 +222,11 @@ def compare_days(
     platform: Mapping[str, _PlatformDay],
     tool_rows: Sequence[Mapping[str, str]],
 ) -> list[dict[str, Any]]:
-    """取引日ごとに比べる（基盤の日足の区間の開始と道具の `interval_start_utc` で対応づける）。
+    """取引日ごとに比べる（基盤の日足の区間の開始とツールの `interval_start_utc` で対応づける）。
 
-    **両方向で比べる**: 基盤の取引日の範囲（最初の日足の開始から最後の日足の終わりまで）に入る道具の
-    行はすべて出力し、片方にしか無い取引日は不一致にする（休場の日はどちらの側にも取引日として現れない）。
+    **両方向で比べる**: 基盤の取引日の範囲（最初の日足の開始から最後の日足の終わりまで）
+    に入るツールの行はすべて出力し、片方にしか無い取引日は不一致にする（休場の日はどちらの側にも
+    取引日として現れない）。
     """
     out: list[dict[str, Any]] = []
     tool_by_start = {row["interval_start_utc"]: row for row in tool_rows}
@@ -500,10 +501,10 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
     record = {
         "tool": "tools/survey/mt5_platform_crosscheck.py",
         "target_commit": _git_head(),
-        # 手元の絶対パスは書かない（置き場はリポジトリの外にあるため）。
+        # 手元の絶対パスは書かない（保存先はリポジトリの外にあるため）。
         "command": (
             "uv run python -m tools.survey.mt5_platform_crosscheck"
-            f" --root <原データの置き場>/{Path(args.root).name}"
+            f" --root <原データの保存先>/{Path(args.root).name}"
             f" --feasibility-dir {args.feasibility_dir}"
             f" --pairs {' '.join(args.pairs)} --months {' '.join(args.months)}"
             f" --variants {' '.join(args.variants)}"
@@ -544,7 +545,7 @@ def _compare_resets(
 ) -> list[dict[str, Any]]:
     """準備のやり直し（日足 `window` 本）を比べる。基盤は表22 と同じ `read_resets`（D12-127）。
 
-    道具の `not_ready_from_utc` と基盤の準備不足になる時刻を比べる。準備が再び整う時刻は、
+    ツールの `not_ready_from_utc` と基盤の準備不足になる時刻を比べる。準備が再び整う時刻は、
     基盤が比べた
     範囲の中で整うときだけ比べ、範囲の外なら「範囲の外」（`ready_compared` が偽）と記録する。
     """
@@ -614,7 +615,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--feasibility-ref",
         default="",
-        help="道具の出力の出どころ（ブランチとコミット。再現の記録に書くだけ）",
+        help="ツールの出力の出どころ（ブランチとコミット。再現の記録に書くだけ）",
     )
     return parser
 

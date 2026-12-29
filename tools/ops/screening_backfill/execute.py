@@ -1,11 +1,13 @@
-"""終わったカードに前さばきを 1 枚ずつ当てる（決定 D46-N12・N14・N15・N19）。
+"""終わったカードに事前スクリーニングを 1 枚ずつ当てる（決定 D46-N12・N14・N15・N19）。
 
-- 始める前に毎回、実行器が Mac で重い計算をしていないこと・空きメモリ・空きディスクを見て、
-  足りなければ待つ。実行器はこの道具を知らないので、走っている途中に実行器が次の計算を始めることはある。
-- 走らせるのは今の前さばきのコマンド（`experiment screen`。扱いの形は表示だけに固定）。時間の上限は
-  実行器と同じ見積もりの 2 倍。失敗は 1 回だけやり直し、それでもだめなら「当てられない」と記録する。
-- カードごとの記録（`record.json`）を失敗のたびに書くので、途中で止めても続きから走る。形の崩れた
-  記録は無いものとして扱い、新しい試みの番号で走らせ直す。
+- 始める前に毎回、Voyager Research Engine が Mac で重い計算をしていないこと・空きメモリ・空
+  きディスクを見て、足りなければ待つ。Voyager Research Engine はこのツールを知らないので、実行中に
+  Voyager Research Engine が次の計算を始めることはある。
+- 実行するのは今の事前スクリーニングのコマンド（`experiment screen`。扱いの形は表示だけに固定）。
+  時間の上限は Voyager Research Engine と同じ見積もりの 2 倍。失敗は 1 回だけやり直し、
+  それでもだめなら「当てられない」と記録する。
+- カードごとの記録（`record.json`）を失敗のたびに書くので、途中で止めても続きから実行する。
+  形の崩れた記録は無いものとして扱い、新しい試みの番号で実行し直す。
 """
 
 from __future__ import annotations
@@ -86,12 +88,13 @@ COMMAND: Final = (sys.executable, "-c", _ENTRY)
 
 
 class RunnerUnreadable(Exception):
-    """実行器の状態が無い・読めない（重い計算をしていないことを確かめられない）。"""
+    """Voyager Research Engine の状態が無い・読めない（重い計算をしていないことを
+    確かめられない）。"""
 
 
 @dataclass(frozen=True, slots=True)
 class Machine:
-    """外の世界との口（試験で差し替える）。"""
+    """外の世界との口（テストで差し替える）。"""
 
     command: tuple[str, ...]
     free_memory: Callable[[], int]
@@ -181,16 +184,17 @@ def _write_record(directory: Path, target: Target, record: Record, at: str) -> N
     )
 
 
-# --- 始める前の確かめ（決定 D46-N14） ------------------------------------------------------
+# --- 始める前の検査（決定 D46-N14） --------------------------------------------------------
 
 
 def _heavy(card: CardState, places: PlaceStore) -> bool:
-    """実行器の `_used` と同じ数え方で、このカードが Mac で重い計算をしているか。"""
+    """Voyager Research Engine の `_used` と同じ数え方で、このカードが Mac で
+    重い計算をしているか。"""
     run = card.run or {}
     try:
         place = places.place_of(card.card_id)
     except ToolFailure:
-        place = None  # 場所を読めないカードは Mac の側に数える（実行器と同じ）
+        place = None  # 場所を読めないカードは Mac の側に数える（Voyager Research Engine と同じ）
     running = card.phase_enum in {CardPhase.C4, CardPhase.C5} or (
         bool(run.get("launched_at")) and not run.get("finished") and card.ending is not None
     )
@@ -200,13 +204,14 @@ def _heavy(card: CardState, places: PlaceStore) -> bool:
 
 
 def runner_heavy(state_dir: Path) -> bool:
-    """実行器が Mac で重い計算をしているか。状態が無い・読めなければ `RunnerUnreadable`。"""
+    """Voyager Research Engine が Mac で重い計算をしているか。状態が無い・読めなければ
+    `RunnerUnreadable`。"""
     store = StateStore(state_dir)
     places = PlaceStore(state_dir / "cloud")
     try:
         state = store.load_global()
         if state is None:
-            raise RunnerUnreadable("実行器の状態が無い")
+            raise RunnerUnreadable("Voyager Research Engine の状態が無い")
         # カードの並びにあるのに状態のファイルが無いカードは、読めないものとして止める。
         cards = [store.load_card(name) for name in state.cards]
         # 比較の基準は、試みを始める前は状態のファイルが無い。
@@ -215,12 +220,12 @@ def runner_heavy(state_dir: Path) -> bool:
                 cards.append(store.load_card(item.experiment_id))
         return any(_heavy(card, places) for card in cards)
     except (OSError, ValueError, LookupError, TypeError, AttributeError, RecursionError) as exc:
-        raise RunnerUnreadable("実行器の状態を読めない") from exc
+        raise RunnerUnreadable("Voyager Research Engine の状態を読めない") from exc
 
 
 def _wait_reason(state_dir: Path, machine: Machine) -> str | None:
     if runner_heavy(state_dir):
-        return "実行器が Mac で計算している"
+        return "Voyager Research Engine が Mac で計算している"
     if machine.free_memory() < MEMORY_FLOOR_BYTES:
         return "空きメモリが 8 GiB 未満"
     if machine.free_disk() < DISK_FLOOR_BYTES + BYTES_PER_TRIAL:
@@ -237,7 +242,7 @@ def _wait(state_dir: Path, machine: Machine) -> None:
         machine.sleep(WAIT_SECONDS)
 
 
-# --- 走らせる ---------------------------------------------------------------------------
+# --- 実行する ---------------------------------------------------------------------------
 
 
 def _stop(process: subprocess.Popen[bytes]) -> None:
@@ -250,14 +255,14 @@ def _stop(process: subprocess.Popen[bytes]) -> None:
 
 
 def run_limited(command: Sequence[str], *, cwd: Path, log: Path, limit: int) -> int:
-    """`command` を時間の上限つきで走らせ、終了コードを返す（出力は `log`）。
+    """`command` を時間の上限つきで実行し、終了コードを返す（出力は `log`）。
 
-    上限を超えたら自分が起動した子だけを止めて 124。この道具が途中で止められたときも、子を止めてから
-    抜ける（残った子と、次の起動の子が重ならないように）。
+    上限を超えたら自分が起動した子だけを止めて 124。このツールが途中で止められたときも、
+    子を止めてから抜ける（残った子と、次の起動の子が重ならないように）。
     """
     with log.open("wb") as output:
         try:
-            process = subprocess.Popen(  # noqa: S603 - この道具が組み立てた固定のコマンド
+            process = subprocess.Popen(  # noqa: S603 - このツールが組み立てた固定のコマンド
                 list(command),
                 cwd=cwd,
                 stdin=subprocess.DEVNULL,
@@ -278,7 +283,7 @@ def run_limited(command: Sequence[str], *, cwd: Path, log: Path, limit: int) -> 
 
 
 def _new_attempt(directory: Path, after: int) -> tuple[int, Path]:
-    """まだ無い試みの番号と置き場（前の試みの置き場は読まない・使い回さない）。"""
+    """まだ無い試みの番号と保存先（前の試みの保存先は読まない・使い回さない）。"""
     attempt = after + 1
     while os.path.lexists(directory / ATTEMPTS_DIR / str(attempt)):
         attempt += 1
@@ -342,12 +347,13 @@ def _attempt(
 
 def run_all(repo: Path, snapshots: Path, machine: Machine, *, retry_failed: bool = False) -> Tally:
     """`done/` のカードに順に当てる。済んだカードと、2 回失敗したカード（`retry_failed` が偽）は
-    飛ばす。実行器の状態を読めなければ `RunnerUnreadable`（済んだ分の記録は残る）。"""
+    飛ばす。Voyager Research Engine の状態を読めなければ `RunnerUnreadable`（済んだ分の記録は
+    残る）。"""
     state_dir = repo / "runs" / "runner" / "state"
     done = failed = skipped = unfit = 0
     targets = done_targets(repo)
     for number, target in enumerate(targets, start=1):
-        # 画面にカードの名前を出さない（D46 第10.3節。名前は道具の置き場の記録にだけ残る）。
+        # 画面にカードの名前を出さない（D46 第10.3節。名前はツールの保存先の記録にだけ残る）。
         label = f"{number} / {len(targets)} 枚目"
         if target.experiment is not None:
             directory = card_directory(repo, target.experiment)
@@ -366,7 +372,7 @@ def run_all(repo: Path, snapshots: Path, machine: Machine, *, retry_failed: bool
             continue
         while record is None or record.state == RETRY:
             _wait(state_dir, machine)
-            machine.say(f"{label}: 走らせる")
+            machine.say(f"{label}: 実行する")
             record = _attempt(repo, snapshots, target, setting.trials, record, machine)
             _write_record(directory, target, record, machine.now())
         if record.state == DONE:

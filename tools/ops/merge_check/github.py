@@ -1,7 +1,7 @@
-"""GitHub の読みと、PR のコメントの書き込み（`gh` を呼ぶのは、この道具ではここだけ）。
+"""GitHub の読みと、PR のコメントの書き込み（`gh` を呼ぶのは、このツールではここだけ）。
 
 読めない物・形の違う物・途中で切れた物は `Unreadable` にする。空や既定の値で埋めない。
-main の実行の一覧は、実行器の読み（D33 第14.5節）をそのまま使う。
+main の実行の一覧は、Voyager Research Engine の読み（D33 第14.5節）をそのまま使う。
 """
 
 from __future__ import annotations
@@ -56,7 +56,7 @@ class Pull:
 
 
 class GitHub(Protocol):
-    """確かめに要る読みと、記録の書き込み。merge の口は持たない。"""
+    """検査に要る読みと、記録の書き込み。merge の口は持たない。"""
 
     def login(self) -> str:
         """`gh` で認証している本人の名前。"""
@@ -79,7 +79,7 @@ class GitHub(Protocol):
     def main_head(self) -> str: ...
 
     def main_runs(self) -> tuple[MainRun, ...]:
-        """main への push で走った `ci.yml` の実行（実行器と同じ読み）。"""
+        """main への push で起きた `ci.yml` の実行（Voyager Research Engine と同じ読み）。"""
         ...
 
     def job_log(self, job: int) -> str:
@@ -109,14 +109,14 @@ def _known(value: object, allowed: frozenset[str], what: str) -> str:
 
 @dataclass(frozen=True, slots=True)
 class GhClient:
-    """`gh` の実物。リポジトリは `root`（作業木）の origin。"""
+    """`gh` の実物。リポジトリは `root`（worktree）の origin。"""
 
     root: Path
 
     def _gh(self, *args: str, stdin: str | None = None) -> str:
         what = f"gh {' '.join(args[:3])}"
         try:
-            completed = subprocess.run(  # noqa: S603 - 固定の部分命令と、数か、道具の作った文
+            completed = subprocess.run(  # noqa: S603 - 固定の部分命令と、数か、ツールの作った文
                 ["gh", *args],  # noqa: S607
                 cwd=self.root,
                 input=stdin,
@@ -128,7 +128,7 @@ class GhClient:
                 timeout=_TIMEOUT,
             )
         except (OSError, subprocess.TimeoutExpired) as exc:
-            raise Unreadable(f"{what} を走らせられない: {exc}") from exc
+            raise Unreadable(f"{what} を実行できない: {exc}") from exc
         if completed.returncode != 0:
             raise Unreadable(f"{what} が失敗した: {completed.stderr.strip()}")
         return completed.stdout

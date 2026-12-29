@@ -4,7 +4,7 @@
 別子・パスだけで、値は出さない（D29 §3.8.5）。封印の部分（2024-01-01 以後）は行の数・日付の範囲・ハ
 ッシュ・合否だけ。
 
-終了コード: 0 = 成功、1 = 検査で止まった・承認を拒んだ（報告を書いた）、2 = 入力・道具の誤り（何も
+終了コード: 0 = 成功、1 = 検査で止まった・承認を拒んだ（報告を書いた）、2 = 入力・ツールの誤り（何も
 書かない）。
 """
 
@@ -96,7 +96,7 @@ def receive(
     now: datetime,
     out: Out,
 ) -> int:
-    """段 1: 人間が保存したファイルを置き場へ写し、取得の記録の写しを書く（仮置き 35〜37【決定】）
+    """段 1: 人間が保存したファイルを保存先へ写し、取得の記録の写しを書く（仮置き 35〜37【決定】）
     。"""
     rules = load_rules(rules_path)
     try:
@@ -134,7 +134,7 @@ def receive(
     raw_exists = raw.exists()
     if raw_exists and _sha256(raw.read_bytes()) != digest:
         out(
-            f"取得日 {fetch_date} の置き場に中身の違うファイルが既にある: {layout.relative(raw)}。"
+            f"取得日 {fetch_date} の保存先に中身の違うファイルが既にある: {layout.relative(raw)}。"
             "何も書いていない（扱いは人間に問う。仮置き 36）"
         )
         return 2
@@ -155,7 +155,7 @@ def receive(
         "fetch_date": fetch_date,
         "source": {
             "url": url,
-            "url_note": "文字列として記録しただけで、道具は接続していない（D29 §3.2）",
+            "url_note": "文字列として記録しただけで、ツールは接続していない（D29 §3.2）",
             "original_file_name": file.name,
             "saved_at": {"value": saved.isoformat(), "kind": "HUMAN_DECLARED"},
             "file_mtime_utc": _utc_text(mtime),
@@ -230,7 +230,7 @@ def _load_source(layout: Layout, fetch_date: str, out: Out) -> tuple[bytes, str]
     manifest_path = layout.fetch_manifest(fetch_date)
     raw = layout.raw_copy(fetch_date)
     if not manifest_path.is_file() or not raw.is_file():
-        out(f"取得日 {fetch_date} の受け取りの記録か写しが無い（先に receive を走らせる）")
+        out(f"取得日 {fetch_date} の受け取りの記録か写しが無い（先に receive を実行する）")
         return None
     recorded = json.loads(manifest_path.read_text(encoding="utf-8")).get("sha256")
     data = raw.read_bytes()
@@ -255,7 +255,7 @@ def ingest(
     if unset:
         what = "「測るだけ」の回" if measure_only else "値の版を作る取り込み"
         out(
-            f"取り込みの規則に未設定の項目がある: {', '.join(unset)}。{what}は走らせない。"
+            f"取り込みの規則に未設定の項目がある: {', '.join(unset)}。{what}は実行しない。"
             "何も書いていない（D29 §3.8.6）"
         )
         return 2
@@ -393,7 +393,7 @@ def _publish(
         out(f"同じ識別子の値の版が既にある: {layout.relative(final)}。何も書いていない")
         return 2
     out(f"値の版を作った（確定・未承認）: {vid}")
-    out(f"  置き場: {layout.relative(final)}")
+    out(f"  保存先: {layout.relative(final)}")
     out(f"  研究の期間の部分のダイジェスト: {identity['research_part_digest']}")
     _print_report(out, run.report)
     return 0

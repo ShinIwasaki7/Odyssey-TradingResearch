@@ -1030,7 +1030,7 @@ def test_baseline_store_error_is_not_delivered(
 
     monkeypatch.setattr(s.store, op, failing)
     assert s.agent().run() == agents.EXIT_DONE
-    _assert_not_delivered(s, tmp_path, "置き場から取ってこられない")
+    _assert_not_delivered(s, tmp_path, "保存先から取ってこられない")
 
 
 def test_baseline_prepare_window_overrun_is_not_delivered(

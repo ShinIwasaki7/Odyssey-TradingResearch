@@ -1,16 +1,16 @@
-"""研究期間の 1 分足の中身が、保存データの記録と同じかを確かめるだけの道具（D50 第5.5節）。
+"""研究期間の 1 分足の中身が、保存データの記録と同じかを確かめるだけのツール（D50 第5.5節）。
 
-研究期間の幅の表を作る走り（D50 の実装 PR 5）の前と後に 1 回ずつ、人間の go の後に走らせる
-（人間の答え 2 = A。原文は D50 付録 AD）。幅の表の道具（``tools/survey/spread_table.py``）は、
-読む 1 分足の中身を記録と照らさないので、その外側で照らす。表の道具は変えない。
+研究期間の幅の表を作る実行（D50 の実装 PR 5）の前と後に 1 回ずつ、人間の go の後に実行する
+（人間の答え 2 = A。原文は D50 付録 AD）。幅の表のツール（``tools/survey/spread_table.py``）は、
+読む 1 分足の中身を記録と照らさないので、その外側で照らす。表のツールは変えない。
 
-- **読む物**: 表の道具が読むのと同じ、8 通貨の研究用 snapshot の 1 分足（bid・研究履歴）の
-  partition を 1 個ずつ。通貨と snapshot の一覧・partition の選び方・守りは、表の道具の物を
+- **読む物**: 表のツールが読むのと同じ、8 通貨の研究用 snapshot の 1 分足（bid・研究履歴）の
+  partition を 1 個ずつ。通貨と snapshot の一覧・partition の選び方・守りは、表のツールの物を
   そのまま呼ぶ。終わりが 2024-01-01T00:00Z より後の partition と、研究履歴でない区分は、
   partition のファイルを開く前に止める（ADR-0037）。
 - **照らし方**: 足から内容ダイジェストを計算し直し、足数・区間・ダイジェストを manifest の記録と
   比べる（バックテストの読み込みと承認が使う ``require_matching_partition_content``）。
-- **出す物**: 道具のコミット、未コミットの直しの有無、snapshot の置き場と識別子、通貨ごとの合否、
+- **出す物**: ツールのコミット、未コミットの直しの有無、snapshot の保存先と識別子、通貨ごとの合否、
   照らしたファイルの数だけ。**値は出さない**: ダイジェストの計算には価格とスプレッドの列も読むので、
   読む途中の例外の文（値を含みうる）は出さず、例外の型の名前だけを出す。読んでいる間に外部の部品が
   標準出力・標準エラーに直接書く文も捨てる（``_silenced``）。
@@ -19,9 +19,10 @@
 
 ファイルは書かない。ネットにつながない。
 
-実行（作業木の根で。人間の go の後だけ）::
+実行（worktree のルートディレクトリで。人間の go の後だけ）::
 
-    nice -n 10 uv run --frozen python -m tools.survey.bar_digest_check --snapshots <snapshot の根>
+    nice -n 10 uv run --frozen python -m tools.survey.bar_digest_check \\
+        --snapshots <snapshot のルートディレクトリ>
 """
 
 from __future__ import annotations
@@ -62,7 +63,7 @@ class PairCheck:
     #: 中身を記録と照らし終えたか（違った場合も真。読めない・止めた場合は偽）。
     compared: bool
     problem: str | None
-    #: snapshot の根からの partition のファイルのパス（選ぶ前に止まれば ``None``）。
+    #: snapshot のルートディレクトリからの partition のファイルのパス（選ぶ前に止まれば ``None``）。
     file: str | None
 
 
@@ -103,7 +104,7 @@ def check_pair(store: ParquetSnapshotStore, pair: str, mt5_table_sha256: str) ->
     def failed(problem: str, file: str | None = None, *, compared: bool = False) -> PairCheck:
         return PairCheck(pair, snapshot_id, compared, problem, file)
 
-    # ここから partition のファイルを開くまでの確かめは、表の道具の読む口
+    # ここから partition のファイルを開くまでの検査は、表のツールの読む口
     # （``spread_table.snapshot_bar_reader``）と同じ物を同じ順で行う。
     try:
         manifest = store.open_readable(snapshot_id).manifest
@@ -149,9 +150,9 @@ def _line(result: PairCheck) -> str:
 def _run(snapshots_root: Path, log: Callable[[str], None]) -> bool:
     clue = st.built_from(REPO_ROOT)
     mt5_table = load_time_rule_table(REPO_ROOT / tt.MT5_TABLE, REPO_ROOT / tt.MT5_APPROVED)
-    log(f"道具のコミット: {clue['git_commit']}")
+    log(f"ツールのコミット: {clue['git_commit']}")
     log(f"未コミットの直し: {'あり' if clue['uncommitted_changes'] else 'なし'}")
-    log(f"snapshot の置き場: {snapshots_root.resolve()}")
+    log(f"snapshot の保存先: {snapshots_root.resolve()}")
     store = ParquetSnapshotStore(root=snapshots_root)
     results: list[PairCheck] = []
     for pair in st.PAIRS:

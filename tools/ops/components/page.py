@@ -24,7 +24,7 @@ _TURN: Final = {
     "requested": "あなた（選ぶ）",
     "selected": "設計役",
     "spec_review": "あなた（go）",
-    "implementing": "実装役",
+    "implementing": "実装担当",
     "long_road": "設計役（長い道の設計）",
 }
 _SUB: Final = (
