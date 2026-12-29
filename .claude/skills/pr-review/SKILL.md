@@ -26,7 +26,7 @@ Codex 応答の取得は [tools/ops/codex_review_poll.py](../../../tools/ops/cod
    機械が読む `仮置きの一覧:` の 1 行を書く。→ 方針文書 §3.1（範囲の書き方）・§6（仮置き）・§7.1（ツールの使い方）
 3. **検証を通す**。`uv sync` → `uv run ruff check .` → `uv run ruff format --check .`
    → `uv run mypy` → `uv run lint-imports` → 変えた所のテストと見張りのテスト。
-   全部のテストは手元で走らせず、CI に任せる。並べて走らせる命令と、動かして見る確認は Skill `verify`。
+   全部のテストは手元で走らせず、CI に任せる。並べて走らせる命令と、動かして見る検証は Skill `verify`。
    → 方針文書 §4 の 2026-12-24 の注記（選び方・命令・例外）
 4. **Codex にレビューを依頼する**。`gh pr comment <PR#> --body "@codex review <対象範囲の1文>"` を投稿し、
    投稿時刻（UTC, ISO8601）を控える。→ 方針文書 §3.1（対象範囲の正本の選び方と添える1文）

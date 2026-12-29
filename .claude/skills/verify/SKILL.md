@@ -87,7 +87,7 @@ perl -e 'alarm 40; exec @ARGV' "/Applications/Google Chrome.app/Contents/MacOS/G
 
 ## 5. 触らない物
 
-- 成績（`runs/`・台帳・評価の結果）と 2024 年以降の値を、確認のために開かない（ADR-0041・ADR-0037）。画面は必ず架空のデータで作る。
+- 成績（`runs/`・台帳・評価の結果）と 2024 年以降の値を、検証のために開かない（ADR-0041・ADR-0037）。画面は必ず架空のデータで作る。
 - 本物の `data/`・`research/`・`runs/` に書く命令を打たない。書き先は `<O>` にする。
 
 ## 6. 報告
