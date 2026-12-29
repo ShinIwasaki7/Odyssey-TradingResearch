@@ -19,6 +19,9 @@ snapshot・origin は置かない（審査は封印を読まない）。
   （`CURRENCY_CONVERSION`）で進めない（終了コード 7、理由に `COST_MODEL_NEEDS_CAPABILITY`）。
 - 版 2 が当たる実行（版 2 の登録より後に開始した同じ版の再実行）: 行 5 が `FITS`（理由に
   `COST_MODEL_NEEDS_CAPABILITY` が無い）。
+- 円に直すための snapshot の足のファイルが壊れていても、取引する通貨のファイルと同じく、台帳に
+  書く前の準備で止まる（D67 第3.1節の 3。探索・再現・前さばき・事前登録の確かめ・採用審査。単一の
+  実験は `test_conversion_snapshot_pairing.py`）。
 - どちらでも、審査の中の固定した試行の再実行（換算の snapshot を使う円以外の run）は最後まで走る
   （行 3 の日またぎが `UNDETERMINED` でないことで、再実行が失敗せずに完走したことを示す。
   run が失敗すれば行 2・行 3 は `UNDETERMINED`。D16 §7.2）。
@@ -42,6 +45,7 @@ import pytest
 
 from odyssey_fx.app.cli.main import main
 from odyssey_fx.app.config.adoption_review import load_adoption_review_rules
+from odyssey_fx.app.config.experiment_v2 import load_experiment_v2
 from odyssey_fx.common.ids import ExperimentId
 from odyssey_fx.common.time import Interval, UtcTime
 from odyssey_fx.evaluation.adapters.fs_store import (
@@ -60,11 +64,14 @@ from odyssey_fx.evaluation.domain.adoption_review import (
     CostFitRow,
     CostModelRow,
     FitOutcome,
+    FloorOutcome,
     ReviewReason,
     ReviewResult,
 )
+from odyssey_fx.evaluation.domain.metrics import METRIC_SET_VERSIONS
 from odyssey_fx.evaluation.domain.variant import VARIANTS, Paired, Variant
 from odyssey_fx.marketdata.domain.time_rule import TimeRuleVariant
+from odyssey_fx.strategy.catalog.initial import INITIAL_CATALOG
 from tests.fixtures import final_conversion as fc
 from tests.fixtures.acceptance import t02_market
 from tests.fixtures.evaluation.adoption_review import REPO_ROOT, install_version_1_rules
@@ -82,7 +89,11 @@ from tests.fixtures.evaluation.search_experiments import (
 )
 from tests.fixtures.evaluation.trial_ledger import _promote, _trial_lines
 from tests.fixtures.synthetic import market
-from tests.fixtures.synthetic.bar_reads import BarReads, watched_bar_reads
+from tests.fixtures.synthetic.bar_reads import BarReads, no_bar_reads, watched_bar_reads
+from tests.fixtures.synthetic.damaged_bars import damaging
+from tools.ops.hypothesis_cards.repo import ToolFailure
+from tools.ops.hypothesis_cards.screening import Verification
+from tools.ops.research_runner.adapters import LocalEvaluation
 
 pytestmark = pytest.mark.repo_inputs("docs/design/time_rules/")
 
@@ -350,6 +361,78 @@ def test_a_search_with_conversion_holds_the_bars_of_one_variant_at_a_time(env: _
     ]
     assert env.reads.held_before(str(traded.candidate)) == 0
     assert env.bars_left == 0
+
+
+def _conversion_file(env: _Env, variant: Variant) -> Path:
+    """組の換算の snapshot の、研究履歴の足のファイル。"""
+    pair = read_experiment_manifest(env.directory).conversion_snapshot_id
+    assert isinstance(pair, Paired)
+    snapshot = env.repo / "data/snapshots" / str(pair.of(variant))
+    return snapshot / "USDJPY_1m_bid/RESEARCH_HISTORY/bars.parquet"
+
+
+@pytest.mark.parametrize(
+    ("command", "variant"),
+    [
+        ("run", Variant.CANDIDATE),
+        ("reproduce", Variant.CANDIDATE),
+        ("screen", Variant.STANDARD),  # 前さばきは標準の組だけを使う
+    ],
+)
+def test_a_damaged_conversion_file_stops_the_preparation(
+    env: _Env, tmp_path: Path, command: str, variant: Variant
+) -> None:
+    """行が足りない換算のファイルは、足に直せるので、準備で照合しなければ台帳に書いた後まで残る。"""
+    path = _conversion_file(env, variant)
+    target = {
+        "run": ["--experiment", str(env.experiment)],
+        "reproduce": ["--experiment-dir", str(env.directory)],
+        "screen": ["--experiment", str(env.experiment), "--card", "c_test"],
+    }[command]
+    common = ["--snapshots", str(env.repo / "data/snapshots"), "--repo-root", str(env.repo)]
+    with damaging() as damage, no_bar_reads():
+        damage(path, "a row is missing")
+        code, _, shown = _cli(
+            ["experiment", command, *target, *common, "--out", str(tmp_path / "out")]
+        )
+    assert code == 1, shown
+    assert f"失敗: the bar file {path} cannot be used" in shown
+    assert (env.repo / TRIAL_LEDGER_PATH).read_bytes() == env.ledger
+    assert not list((tmp_path / "out").rglob("*.json"))
+
+
+def test_a_damaged_conversion_file_is_a_tool_failure_before_registration(env: _Env) -> None:
+    loaded = load_experiment_v2(
+        env.experiment,
+        repo_root=env.repo,
+        registry=INITIAL_CATALOG,
+        metric_set_versions=METRIC_SET_VERSIONS,
+    )
+    verification = Verification(problems=(), trial_count=2, loaded=loaded)
+    evaluation = LocalEvaluation(snapshots=env.repo / "data/snapshots")
+    with damaging() as damage, no_bar_reads():
+        assert evaluation.prepare(env.repo, verification).trial_count == 2
+        damage(_conversion_file(env, Variant.CANDIDATE), "a row is missing")
+        with pytest.raises(ToolFailure, match="snapshot を開けない: PartitionFileDamaged"):
+            evaluation.prepare(env.repo, verification)
+
+
+def test_a_damaged_conversion_file_leaves_the_review_of_both_variants_undetermined(
+    env: _Env,
+) -> None:
+    """ほかに確定した不合格の理由（版 1 の行 5）があるので、結果は保留ではなく「進めない」になり、
+    審査台帳に 1 行残る（D16 §9.1）。"""
+    path = _conversion_file(env, Variant.CANDIDATE)
+    with damaging() as damage, no_bar_reads():
+        damage(path, "a row is missing")
+        code, stdout, stderr = _review(env)
+    assert code == 7, stdout + stderr
+    (entry,) = _reviews(env)
+    assert entry.result is ReviewResult.DO_NOT_PROCEED
+    assert entry.evidence_floor.outcomes == Paired(
+        standard=FloorOutcome.UNDETERMINED, candidate=FloorOutcome.UNDETERMINED
+    )
+    assert f"注意: 審査に要るファイルを使えない: the bar file {path} cannot be used" in stderr
 
 
 def test_ct19_version_1_needs_conversion_for_a_usd_settled_candidate(env: _Env) -> None:

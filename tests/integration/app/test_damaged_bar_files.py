@@ -9,8 +9,8 @@
 - 並列の子は、準備の照合をやり直さない（親が済ませている）。
 - 「いまの組」の入れ物は、どちらへ移っても 1 組の足しか持たず、読めなかった失敗を覚えない。
 
-採用審査は `test_experiment_review.py`、照合そのものは `test_recorded_file_check.py` が見る。
-人工データだけを使う。
+採用審査は `test_experiment_review.py`、照合そのものは `test_recorded_file_check.py`、円に直すための
+snapshot は `test_experiment_review_conversion.py` が見る。人工データだけを使う。
 """
 
 from __future__ import annotations
@@ -30,7 +30,7 @@ from odyssey_fx.app.cli.main import main
 from odyssey_fx.app.config.experiment_v2 import ExperimentV2, load_experiment_v2
 from odyssey_fx.app.parallel_search import EXECUTION_LOCK_FILE
 from odyssey_fx.common.errors import KernelValueError
-from odyssey_fx.evaluation.adapters.fs_store import read_trial_ledger_file
+from odyssey_fx.evaluation.adapters.fs_store import read_experiment_manifest, read_trial_ledger_file
 from odyssey_fx.evaluation.application.ports import TrialLedgerContents
 from odyssey_fx.evaluation.domain.metrics import METRIC_SET_VERSIONS
 from odyssey_fx.evaluation.domain.variant import Variant
@@ -41,7 +41,7 @@ from odyssey_fx.strategy.catalog.initial import INITIAL_CATALOG
 from tests.fixtures.evaluation.search_experiments import BASE_EXPERIMENT
 from tests.fixtures.mt5 import guard_scenes as scenes
 from tests.fixtures.synthetic.bar_reads import no_bar_reads, watched_bar_reads
-from tests.fixtures.synthetic.damaged_bars import DAMAGES, damage
+from tests.fixtures.synthetic.damaged_bars import DAMAGES, MINUTE_DAMAGES, damaging
 from tools.ops.hypothesis_cards.repo import ToolFailure
 from tools.ops.hypothesis_cards.screening import Verification
 from tools.ops.research_runner.adapters import LocalEvaluation
@@ -105,18 +105,15 @@ def scene(tmp_path_factory: pytest.TempPathFactory) -> Iterator[_Scene]:
 @pytest.fixture
 def damaged(scene: _Scene) -> Iterator[Callable[[str, str], Path]]:
     """snapshot の 1 分足のファイルを壊す口。試験の終わりに元へ戻す。"""
-    saved: dict[Path, bytes] = {}
-
-    def apply(snapshot: str, kind: str) -> Path:
-        path = scene.minute_file(snapshot)
-        saved.setdefault(path, path.read_bytes())
-        damage(path, kind)
-        return path
-
     scene.workspace.empty_ledger()
-    yield apply
-    for path, data in saved.items():
-        path.write_bytes(data)
+    with damaging() as damage:
+
+        def apply(snapshot: str, kind: str) -> Path:
+            path = scene.minute_file(snapshot)
+            damage(path, kind)
+            return path
+
+        yield apply
 
 
 def _call(argv: list[str]) -> tuple[int, str]:
@@ -181,6 +178,23 @@ def test_the_check_before_registration_blames_the_tool_and_makes_no_bars(
         damaged(scene.workspace.candidate, kind)
         with pytest.raises(ToolFailure, match="snapshot を開けない"):
             evaluation.prepare(repo, verification)
+
+
+@pytest.mark.parametrize("kind", MINUTE_DAMAGES)
+def test_the_run_wiring_of_a_review_stops_at_a_damaged_mark(
+    scene: _Scene, damaged: Callable[[str, str], Path], tmp_path: Path, kind: str
+) -> None:
+    """審査は、この例外を受けて「判定できない」にする（`test_experiment_review.py`。その場面に
+    1 分足は無いので、1 分足の印の壊れ方だけをここで見る）。"""
+    path = damaged(scene.workspace.candidate, kind)
+    with no_bar_reads(), pytest.raises(PartitionFileDamaged) as stopped:
+        composition.review_run_wiring(
+            manifest=read_experiment_manifest(scene.finished),
+            snapshots_root=scene.snapshots,
+            repo_root=scene.workspace.repo,
+            artifacts_root=tmp_path,
+        )
+    assert str(path) in str(stopped.value)
 
 
 def _prepared(scene: _Scene) -> tuple[ExperimentV2, composition._SearchParts]:
@@ -305,6 +319,7 @@ def test_a_file_that_changes_after_the_check_stops_the_variant_that_reads_it(
     code, shown = _call(scene.argv(command, out))
     assert code == 1, shown
     assert _LATE[kind] in shown
+    assert candidate in shown, "どのデータの版のファイルかが、文から分からない"
     assert scene.events() == ([] if command.startswith("reproduce") else ["STARTED"])
     files = _written(out)
     assert not [name for name in files if name.endswith(("outcome.json", "reproduction.json"))]
@@ -326,6 +341,6 @@ def test_a_screening_whose_file_changes_after_the_check_leaves_only_the_started_
     )
     code, shown = _call(scene.argv("screen", tmp_path / "out"))
     assert code == 1, shown
-    assert _LATE[kind] in shown
+    assert _LATE[kind] in shown and standard in shown
     assert scene.events() == ["STARTED"]
     assert _written(tmp_path / "out") == []

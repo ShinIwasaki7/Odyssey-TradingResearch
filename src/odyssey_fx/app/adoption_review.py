@@ -137,8 +137,8 @@ __all__ = [
 #: 数値の記録の `declaration.detail`（申告を問わない理由。人間の決定 150、ADR-0045）。
 _DECLARATION_DETAIL: Final = "not asked (decision 150, ADR-0045)"
 
-#: 足のファイルを使えない失敗。検査は「判定できない」になり、どのファイルが・なぜかを画面に出す
-#: （D67 第3.1節）。
+#: 足のファイルを使えない失敗と、ファイルが無い失敗（目録を含む）。検査は「判定できない」になり、
+#: どのファイルが・なぜかを画面に出す（D67 第3.1節）。
 _UNUSABLE_FILE: Final = (PartitionFileDamaged, PartitionContentMismatch, FileNotFoundError)
 
 

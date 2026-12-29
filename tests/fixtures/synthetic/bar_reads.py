@@ -7,7 +7,7 @@
 from __future__ import annotations
 
 import gc
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -17,7 +17,7 @@ import pytest
 from odyssey_fx.marketdata.adapters import parquet_store
 from odyssey_fx.marketdata.domain.bar import Bar
 
-__all__ = ["BarReads", "no_bar_reads", "watched_bar_reads"]
+__all__ = ["BarReads", "counts_when_called", "no_bar_reads", "watched_bar_reads"]
 
 
 def _live_bars() -> int:
@@ -73,6 +73,21 @@ def watched_bar_reads() -> Iterator[BarReads]:
             yield seen
     finally:
         gc.enable()
+
+
+def counts_when_called[T](
+    patch: pytest.MonkeyPatch, module: Any, name: str, count: Callable[[], T]
+) -> list[T]:
+    """`module` の関数 `name` が呼ばれるたびに、その直前の `count()` を書き足す並び。"""
+    counts: list[T] = []
+    call = getattr(module, name)
+
+    def watched(*args: Any, **kwargs: Any) -> Any:
+        counts.append(count())
+        return call(*args, **kwargs)
+
+    patch.setattr(module, name, watched)
+    return counts
 
 
 @contextmanager

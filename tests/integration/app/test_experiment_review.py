@@ -39,7 +39,7 @@ from typing import Any
 
 import pytest
 
-from odyssey_fx.app import composition
+from odyssey_fx.app import adoption_review, composition
 from odyssey_fx.app.cli.main import main
 from odyssey_fx.app.config.adoption_review import load_adoption_review_rules
 from odyssey_fx.common.ids import ExperimentId
@@ -77,8 +77,8 @@ from tests.fixtures.evaluation.research_policies import (
 )
 from tests.fixtures.evaluation.search_experiments import TWO_FOLD_SPLIT, write_search_experiment
 from tests.fixtures.evaluation.trial_ledger import _promote, _trial_lines
-from tests.fixtures.synthetic.bar_reads import no_bar_reads, watched_bar_reads
-from tests.fixtures.synthetic.damaged_bars import damage
+from tests.fixtures.synthetic.bar_reads import counts_when_called, no_bar_reads, watched_bar_reads
+from tests.fixtures.synthetic.damaged_bars import DAMAGES, MINUTE_DAMAGES, damage
 
 #: 選定 2 日・検証 2 日の 5 fold（試験用）。人工データの完了取引は 2015-01-07 にあり、fold 0 の
 #: 検証区間（2015-01-06T22:00Z〜2015-01-08T22:00Z）に入る。
@@ -324,10 +324,11 @@ def test_t6_no_declaration_file_does_not_defer(env: _Env) -> None:
 
 
 def test_t6_failed_fixed_trial_runs_defer(env: _Env, tmp_path: Path) -> None:
-    code, stdout, _ = _review(env, snapshots=tmp_path / "no-snapshots", out=tmp_path / "out")
+    code, stdout, stderr = _review(env, snapshots=tmp_path / "no-snapshots", out=tmp_path / "out")
     assert code == 8
     assert "EVIDENCE_FLOOR_UNDETERMINED" in stdout
     assert "COST_MODEL_UNDETERMINED" in stdout
+    assert "注意: 審査に要るファイルを使えない: manifest not found: " in stderr
     (entry,) = _reviews(env)
     assert entry.evidence_floor.outcomes.standard is FloorOutcome.UNDETERMINED
 
@@ -351,7 +352,8 @@ def candidate_file(env: _Env) -> Iterator[Path]:
     path.write_bytes(data)
 
 
-@pytest.mark.parametrize("kind", ["missing", "truncated", "a row is missing", "another price"])
+# この場面の snapshot に 1 分足は無い。1 分足の印の壊れ方は `test_damaged_bar_files.py` が見る。
+@pytest.mark.parametrize("kind", [kind for kind in DAMAGES if kind not in MINUTE_DAMAGES])
 def test_a_damaged_bar_file_defers_the_review_even_when_every_run_is_saved(
     env: _Env, candidate_file: Path, kind: str
 ) -> None:
@@ -404,22 +406,27 @@ def test_a_bar_file_that_changes_after_the_check_defers_its_own_variant(
     (entry,) = _reviews(env)
     floors = entry.evidence_floor.outcomes
     assert (floors.standard, floors.candidate) == (FloorOutcome.MET, FloorOutcome.UNDETERMINED)
-    # 5 つの区間が同じ理由で落ちても、画面には 1 回だけ出す。
+    # 5 つの区間が同じ理由で落ちても、画面には 1 回だけ出す。どのデータの版のファイルかも出す。
     assert stderr.count("does not match the digest recorded in the manifest") == 1
+    assert candidate_file.parents[2].name in stderr
 
 
 def test_a_review_that_recomputes_holds_the_bars_of_one_variant_at_a_time(
-    env: _Env, tmp_path: Path
+    env: _Env, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     out = _without_runs(env, tmp_path)
     pair = [_bar_file(env, variant).parents[2].name for variant in VARIANTS]
     with watched_bar_reads() as reads:
+        held = counts_when_called(
+            monkeypatch, adoption_review, "write_review_record", lambda: reads.held
+        )
         code, stdout, stderr = _review(
             env, directory=out / "runs/experiments/review_case/v1", out=out
         )
         assert code == 0, stdout + stderr
         assert reads.snapshots() == pair
         assert reads.held_before(pair[1]) == 0
+        assert held == [0], "数値の記録を書く時に、最後の組の足が残っている"
         assert reads.held == 0
 
 

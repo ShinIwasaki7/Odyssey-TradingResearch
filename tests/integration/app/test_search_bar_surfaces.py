@@ -50,7 +50,12 @@ from odyssey_fx.marketdata.domain.final_grant import FinalReadGrant
 from odyssey_fx.marketdata.domain.series import SeriesId
 from odyssey_fx.strategy.compiler.compiled import CompiledStrategy
 from tests.fixtures.mt5 import guard_scenes as scenes
-from tests.fixtures.synthetic.bar_reads import BarReads, no_bar_reads, watched_bar_reads
+from tests.fixtures.synthetic.bar_reads import (
+    BarReads,
+    counts_when_called,
+    no_bar_reads,
+    watched_bar_reads,
+)
 from tests.fixtures.synthetic.counted import CountedBars
 
 _VERSION: Final = Path("runs/experiments") / scenes.SEARCH_EXPERIMENT_ID / "v1"
@@ -93,18 +98,6 @@ class _Builds:
     def alive(self) -> int:
         """まだ残っている面の部品の数。"""
         return sum(part() is not None for part in self._parts)
-
-    def watch(self, monkeypatch: pytest.MonkeyPatch, module: Any, name: str) -> list[int]:
-        """`module` の関数 `name` が呼ばれるたびに、残っている面の部品の数を書き足す並び。"""
-        held: list[int] = []
-        call = getattr(module, name)
-
-        def watched(*args: Any, **kwargs: Any) -> Any:
-            held.append(self.alive)
-            return call(*args, **kwargs)
-
-        monkeypatch.setattr(module, name, watched)
-        return held
 
 
 @pytest.fixture
@@ -238,6 +231,13 @@ def _delayed(scene: _Scene, target: Path) -> Path:
     return target
 
 
+def _held_when_writing(
+    patch: pytest.MonkeyPatch, name: str, builds: _Builds, reads: BarReads
+) -> list[tuple[int, int]]:
+    """書き出しの関数 `name` が呼ばれるたびの、残っている面の部品の数と足の本数。"""
+    return counts_when_called(patch, composition, name, lambda: (builds.alive, reads.held))
+
+
 @pytest.mark.parametrize("delayed", [False, True])
 def test_a_serial_search_builds_once_per_variant_and_lets_go(
     scene: _Scene,
@@ -247,18 +247,18 @@ def test_a_serial_search_builds_once_per_variant_and_lets_go(
     delayed: bool,
 ) -> None:
     """2 回目（同じ版の再実行）は計算が全部使い回され、最初に足を読むのは取引の診断の口になる。"""
-    held = builds.watch(monkeypatch, composition, "write_search_report")
     argv = scene.workspace.run_argv(tmp_path / "out", "serial")
     if delayed:
         experiment = _delayed(scene, tmp_path / "delayed.yaml")
         argv[argv.index(str(scene.workspace.experiment))] = str(experiment)
     scene.workspace.empty_ledger()
     for attempt in (1, 2):
-        with watched_bar_reads() as reads:
+        with watched_bar_reads() as reads, monkeypatch.context() as patch:
+            held = _held_when_writing(patch, "write_search_report", builds, reads)
             scenes.run_command(argv)
             assert builds.made == scene.pair, attempt
             assert builds.feeds == len(builds.runs) > 2 * len(VARIANTS)
-            assert held == [0] * attempt, "レポートを書く時に、最後の組の面が残っている"
+            assert held == [(0, 0)], "レポートを書く時に、最後の組の面か足が残っている"
             assert builds.alive == 0
             assert reads.snapshots() == scene.pair, attempt
             assert reads.held_before(scene.workspace.candidate) == 0, attempt
@@ -266,11 +266,17 @@ def test_a_serial_search_builds_once_per_variant_and_lets_go(
 
 
 def test_a_serial_reproduction_builds_once_per_variant_and_lets_go(
-    scene: _Scene, builds: _Builds, reads: BarReads, tmp_path: Path
+    scene: _Scene,
+    builds: _Builds,
+    reads: BarReads,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    held = _held_when_writing(monkeypatch, "write_reproduction", builds, reads)
     argv = ["experiment", "reproduce", "--experiment-dir", str(scene.out / _VERSION)]
     shown = scenes.run_command([*argv, *scene.common(tmp_path / "again"), "--variant-mode=serial"])
     assert "判定: REPRODUCED" in shown
+    assert held == [(0, 0)], "再現の記録を書く時に、最後の組の面か足が残っている"
     assert builds.made == scene.pair
     assert len(builds.runs) > 2 * len(VARIANTS)
     assert builds.alive == 0
@@ -286,7 +292,7 @@ def test_a_screening_builds_once_for_all_trials_and_lets_go(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    held = builds.watch(monkeypatch, screening, "screen_card")
+    held = counts_when_called(monkeypatch, screening, "screen_card", lambda: builds.alive)
     argv = ["experiment", "screen", "--experiment", str(scene.workspace.experiment)]
     scenes.run_command([*argv, *scene.common(tmp_path / "screen"), "--card", "c_test_surfaces"])
     assert builds.made == [scene.workspace.standard]

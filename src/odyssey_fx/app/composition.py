@@ -260,6 +260,7 @@ from odyssey_fx.marketdata.domain.calendar import TradingCalendar
 from odyssey_fx.marketdata.domain.errors import (
     HoldoutAccessViolation,
     MarketDataValueError,
+    PartitionContentMismatch,
     RefillStoreInconsistent,
     TimeLabelCorrectionFailed,
 )
@@ -865,17 +866,22 @@ class SnapshotInputs:
         snapshot・許可集合・足を受け取り、以前はそれぞれが同じ内容照合を行っていた。照合は
         最初にこれを呼んだ経路（従来と同じく、遅延シナリオがあれば公開記録の組み立て、
         なければ as-of ビューの構築）で行い、以後の経路は結果を共有する。照合の失敗は
-        従来と同じ時点・同じ型と文言で起きる。失敗した照合は覚えないので、次に呼べば同じ
-        失敗になる。`label` は照合を行う経路の名前（型の検査の失敗の文言に載る）。
+        従来と同じ時点・同じ型で起き、文言の頭に snapshot の識別子を足す（標準と候補の組は
+        partition の名前が同じなので、名前だけではどちらのファイルか分からない。D67 第4.2節）。
+        失敗した照合は覚えないので、次に呼べば同じ失敗になる。`label` は照合を行う経路の名前
+        （型の検査の失敗の文言に載る）。
         """
         cached = self._verified
         # 覚えた写しは、この入力一式の snapshot・許可集合で関門を通ったものに限って使う。
         # そうでなければ（外から差し替えられたものを含む）照合し直す。
         if cached is not None and cached.verified_for(self.snapshot, self.allowed_partitions):
             return cached
-        verified = VerifiedPartitionBars(
-            self.snapshot, self.allowed_partitions, self.partition_bars, label=label
-        )
+        try:
+            verified = VerifiedPartitionBars(
+                self.snapshot, self.allowed_partitions, self.partition_bars, label=label
+            )
+        except PartitionContentMismatch as exc:
+            raise PartitionContentMismatch(f"snapshot {self.snapshot.snapshot_id}: {exc}") from exc
         object.__setattr__(self, "_verified", verified)
         return verified
 
@@ -2528,8 +2534,7 @@ class _CurrentVariant:
             else replace(self.opened_conversion.of(variant)),
             delay_scenario=self.loaded.body.delay_scenario,
         )
-        self.release()
-        self._held = (variant, held)
+        self._held = (variant, held)  # 前の組の中身は、ここで全部消える（次の組の足はまだ無い）。
         return held
 
     def release(self) -> None:
