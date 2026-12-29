@@ -119,12 +119,13 @@ def _registry_without_v5() -> bytes:
     """リポジトリの登録簿から第 5 版の行を除いた本文（第 5 版の登録の前の時点。D24 §8.2）。
 
     第 6 版の登録（D34 §13.3）の後は、第 6 版の行も除く（第 5 版の登録の前に第 6 版は無い）。
+    第 7 版（D50 第11節の PR 6）の行も同じ。
     """
     path = "configs/policies/research/registry.yaml"
     lines = (REPO_ROOT / path).read_bytes().splitlines(keepends=True)
-    dropped = (b"{id: research_policy, version: 5,", b"{id: research_policy, version: 6,")
+    dropped = tuple(b"{id: research_policy, version: %d," % version for version in (5, 6, 7))
     kept = [line for line in lines if not any(item in line for item in dropped)]
-    assert len(kept) == len(lines) - 2
+    assert len(kept) == len(lines) - 3
     return b"".join(kept)
 
 

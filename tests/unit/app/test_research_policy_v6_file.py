@@ -6,8 +6,8 @@
 - スワップの値の版の 2 つの 64 桁は、登録の PR で版管理の `manifest.json` から道具で写した値
   （D34 の仮置き 16【決定】）。この試験は値の版のファイルを読まず、写した値を固定値として持つ
   （D34 §12「本物の `data/swap_tables` を読まない」）。
-- 登録の後は、現行の版（用途 STANDARD の最大の版）が第 6 版になり、仮説カードの道具は第 6 版と
-  指標集合 v4 を選ぶ。
+- 登録の後・第 7 版の登録の前は、現行の版（用途 STANDARD の最大の版）が第 6 版で、仮説カードの
+  道具は第 6 版と指標集合 v4 を選ぶ（登録簿から第 7 版より後の行を除いて確かめる）。
 - 採用審査の規則 版 3 は版 2 の写しで、行 3 だけ `FITS_WHEN_MODELED`（D34 の仮置き 10【決定】）。
   登録簿の効き始めの行（`effective_after`）は版管理の試行台帳にあり、版 2 の効き始めの行より後
   （D34 の仮置き 12【決定】）。版 1・版 2 の行とダイジェストは変わらない。
@@ -50,6 +50,7 @@ from odyssey_fx.evaluation.domain.policy_basis import (
 )
 from odyssey_fx.evaluation.domain.research_policy import ResearchPolicy, current_standard_version
 from odyssey_fx.evaluation.domain.search import EvaluationStandardV5, StandardPurpose
+from tests.fixtures.hypothesis_cards import workspace as card_workspace
 from tools.ops.hypothesis_cards.generate import _metric_set_version, select_policy
 from tools.ops.hypothesis_cards.repo import DirView
 
@@ -120,7 +121,9 @@ def test_pv6_1_the_v6_file_matches_its_registry_line() -> None:
 
 def test_the_registry_holds_versions_one_to_six_and_the_old_lines_are_unchanged() -> None:
     entries = load_research_policy_registry(research_policy_registry_path(REPO_ROOT))
-    assert [(item.policy_id, item.version) for item in entries] == [
+    # 第 7 版は第 7 版の登録の PR で後ろに足した（D50 第11節の PR 6。
+    # `test_research_policy_v7_file.py`）。
+    assert [(item.policy_id, item.version) for item in entries][:6] == [
         ("research_policy", version) for version in range(1, 7)
     ]
     digests = {item.version: item.digest.hex for item in entries}
@@ -225,13 +228,31 @@ def test_the_profit_factor_note_drops_the_unmodelled_swap() -> None:
 # --- 登録の後の版の選び方 -------------------------------------------------------------------
 
 
+def _registry_text_up_to_6() -> str:
+    lines = research_policy_registry_path(REPO_ROOT).read_text(encoding="utf-8").splitlines(True)
+    kept = [
+        line
+        for line in lines
+        if not (
+            line.lstrip().startswith("- {id: research_policy, version: ")
+            and int(line.split("version: ", 1)[1].split(",", 1)[0]) > 6
+        )
+    ]
+    assert len(kept) < len(lines)
+    return "".join(kept)
+
+
 def test_the_current_version_is_v6_after_the_registration() -> None:
-    entries = load_research_policy_registry(research_policy_registry_path(REPO_ROOT))
+    entries = load_research_policy_registry(
+        research_policy_registry_path(REPO_ROOT), text=_registry_text_up_to_6()
+    )
     assert current_standard_version(entries, "research_policy") == 6
 
 
-def test_the_hypothesis_card_tool_selects_v6_and_metric_set_four() -> None:
-    choice = select_policy(DirView(REPO_ROOT))
+def test_the_hypothesis_card_tool_selects_v6_and_metric_set_four(tmp_path: Path) -> None:
+    root = card_workspace(tmp_path)
+    research_policy_registry_path(root).write_text(_registry_text_up_to_6(), encoding="utf-8")
+    choice = select_policy(DirView(root))
     assert (choice.version, choice.path) == (6, str(POLICY_V6))
     assert choice.policy.digest.hex == V6_DIGEST
     assert _metric_set_version(choice.policy) == 4
@@ -245,10 +266,11 @@ def test_the_committed_rules_version_3_matches_its_registry_entry() -> None:
         adoption_review_rules_path(REPO_ROOT, 3), version=3
     )
     entries = load_adoption_review_registry(adoption_review_registry_path(REPO_ROOT))
-    assert [(item.rules_id, item.version) for item in entries] == [
+    # 版 4 は第 7 版の登録の PR で後ろに足した（D50 第11節の PR 6）。
+    assert [(item.rules_id, item.version) for item in entries][:3] == [
         ("adoption_review", version) for version in (1, 2, 3)
     ]
-    first, second, third = entries
+    first, second, third, *_ = entries
     assert (first.digest.hex, second.digest.hex) == (RULES_V1_DIGEST, RULES_V2_DIGEST)
     assert (third.version, third.digest) == (rules.version, rules_digest)
     assert rules_digest.hex == RULES_V3_DIGEST
@@ -265,7 +287,7 @@ def test_version_3_differs_from_version_2_only_in_the_swap_row() -> None:
 
 def test_version_3_takes_effect_after_a_trial_ledger_line_later_than_version_2() -> None:
     """効き始めの行は版管理の試行台帳の行で、版 2 の効き始めの行より後（R1-10 (a)、D34 §7.3）。"""
-    _, second, third = load_adoption_review_registry(adoption_review_registry_path(REPO_ROOT))
+    _, second, third, *_ = load_adoption_review_registry(adoption_review_registry_path(REPO_ROOT))
     contents = read_trial_ledger_file(REPO_ROOT / TRIAL_LEDGER_PATH)
     assert isinstance(contents, TrialLedgerContents)
     digests = [line.digest for line in contents.lines]

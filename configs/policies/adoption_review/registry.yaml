@@ -18,9 +18,14 @@
 # 版 3 は研究ポリシー第 6 版の登録の PR 6-3 で、第 6 版と同じコミットで足した（行 3 の版 3。D34 §7・§13.3、
 # 仮置き 12）。`effective_after` はその PR を作った時点の試行台帳の末尾の行（22 行目）のダイジェストで、
 # 審査の入口と同じ読み手で道具が計算した（行の中身は開いていない）。
+# 版 4 は研究ポリシー第 7 版の登録の PR（D50 の実装 PR 6）で、第 7 版と同じコミットで足した（行 2 の版 4。
+# D50 第6.4節）。`effective_after` は、main の試行台帳の写しの末尾の行のダイジェストで、審査の入口と同じ読み手で
+# 道具が計算した（行の中身は開いていない）。第 6 版の途中のカードが終わった後に計算し直し、merge の直前に
+# 確かめ直す（D50 第0.3節の「登録の PR」の仮置き 21）。
 
 schema_version: 1
 entries:
   - {id: adoption_review, version: 1, digest: "d1623445fd1407a6bcc0db1f49db14577a1e65dd05119ba399ac1d0cad0df03c", effective_after: null}
   - {id: adoption_review, version: 2, digest: "87a73fa796c10e5a780acc4b7f9c21831b115f67a083f48e749e1c80033603f6", effective_after: "3900e80297420a9b6e1ec463eb07b7355b242d0f8f791d5f46c4de22f7e976ed"}
   - {id: adoption_review, version: 3, digest: "fea43a848adec30213afdbdd383ab3bf6960509158e747e0bdfba18c022df396", effective_after: "fe6ffac94656cf29294a282f9cd79e805e87831a1093c1dc7123dc9111696fd5"}
+  - {id: adoption_review, version: 4, digest: "f1c0cdbd0784dd97b9c63f4e16888184c9b6ceeb1061c416cf6c62116c1a3d1c", effective_after: "fe8c57230db33acb54e5049c268000300f56cb07cd224a42671fcfd979b1046c"}
