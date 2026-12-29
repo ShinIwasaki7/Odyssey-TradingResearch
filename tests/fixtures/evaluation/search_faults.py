@@ -9,6 +9,9 @@
   段では、期間 0 を受け持つ子だけで起こす。
 - ``writing training``・``writing path``: 同じ子が、最初のバックテストの成果物を書いている途中
   （判断履歴の表は書いてあり、``manifest.json`` と ``result.json`` はまだ無い）。
+- 上の 2 つで ``SIGINT``・``SIGTERM`` を届けるときは、同じ段のもう 1 つの子を、最初の単位の前で
+  待たせる。待たせないと、その子も成果物を書いている途中で止まることがあり、書きかけのフォルダの数が
+  実行のたびに変わる。
 - ``launch training``・``launch confirmation``: その段の 2 つ目の子を起こす時。
 - ``selection``: 期間 1 の選定記録を書く前（期間 0 の分は書いてある）。
 - ``judgement``: 組の判定の材料を読む時。
@@ -53,6 +56,8 @@ from odyssey_fx.evaluation.domain.variant import Variant
 _VARIABLE: Final = "ODYSSEY_TEST_SEARCH_FAULT"
 #: 親が強制終了された後、子が次の境目へ着くまでの秒（この間は、同じ版の再実行が断られる）。
 ORPHANED_SECONDS: Final = 5.0
+#: 親へ送った合図が、親から子へ届くのを待つ秒の上限（届けば、その場で終わる）。
+INTERRUPT_SECONDS: Final = 30.0
 
 
 @dataclass(frozen=True)
@@ -139,6 +144,14 @@ def _failing_launch(patch: pytest.MonkeyPatch, fault: Fault) -> None:
     patch.setattr(composition, "run_jobs", launching)
 
 
+def _waits_for_the_interrupt(fault: Fault, training: bool, stage: str | None) -> bool:
+    """故障を起こす子と同じ段の、もう 1 つの子か（親へ `SIGINT`・`SIGTERM` を届けるときだけ）。"""
+    struck = fault.place.removeprefix("writing ")
+    if fault.how not in ("SIGINT", "SIGTERM") or stage == struck:
+        return False
+    return struck == "training" if training else struck in ("validation", "path")
+
+
 def stage_work(payload: bytes, boundary: Callable[[], None]) -> object:
     """子の本物の仕事を、故障を入れて実行する。"""
     fault = Fault(**json.loads(os.environ[_VARIABLE]))
@@ -152,13 +165,22 @@ def stage_work(payload: bytes, boundary: Callable[[], None]) -> object:
         stage = "training" if part.units[0].fold_index == 0 else None
     else:
         stage = "path" if isinstance(part, PathPart) else "validation"
-    if stage is None or given.variant is not Variant(fault.variant):
+    if given.variant is not Variant(fault.variant):
+        return composition.search_stage_work(payload, boundary)
+    if _waits_for_the_interrupt(fault, isinstance(part, TrainingPart), stage):
+
+        def waiting() -> None:
+            time.sleep(INTERRUPT_SECONDS)  # 親から届く合図で、ここで終わる
+            boundary()
+
+        return composition.search_stage_work(payload, waiting)
+    if stage is None:
         return composition.search_stage_work(payload, boundary)
 
     def strike(*_: object) -> None:
         _act(fault.how, os.getppid())
         # 合図は親から子へも届く。届く前（親だけの強制終了では、次の境目まで）に仕事を進めない。
-        time.sleep(ORPHANED_SECONDS if fault.how == "SIGKILL" else 30)
+        time.sleep(ORPHANED_SECONDS if fault.how == "SIGKILL" else INTERRUPT_SECONDS)
 
     calls = 0
 

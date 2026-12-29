@@ -154,14 +154,19 @@ def test_the_two_variants_read_different_bars(searched: _Searched) -> None:
         assert not tables[0].equals(tables[1])
 
 
+@pytest.mark.parametrize("symbol", ["USDJPY", "EURUSD"])
 def test_the_parallel_search_writes_the_same_bytes_as_the_serial_one(
-    fixed: pytest.MonkeyPatch, tmp_path: Path
+    fixed: pytest.MonkeyPatch, tmp_path: Path, symbol: str
 ) -> None:
     """2 つの子プロセスに分けても、全ファイル（記録票と結果も）と試行台帳のバイト列が同じ。
 
-    並列にしない重なり（D68 第3.2節の 4）の無い分け方で、順番と並列の両方を実行する。
+    並列にしない重なり（D68 第3.2節の 4）の無い分け方で、順番と並列の両方を実行する。EURUSD の
+    場面では、子が円に直すための足も読み、遅れて届く足もある（D68 第5.2節）。
     """
-    workspace = scenes.build_search(tmp_path, lengths=scenes.PARALLEL_LENGTHS)
+    if symbol == "USDJPY":
+        workspace = scenes.build_search(tmp_path, lengths=scenes.PARALLEL_LENGTHS)
+    else:
+        workspace = scenes.build_converted_search(tmp_path)
     out, serial = tmp_path / "out", tmp_path / "serial"
     scenes.run_command(workspace.run_argv(out, "serial"))
     ledger = workspace.ledger.read_bytes()
