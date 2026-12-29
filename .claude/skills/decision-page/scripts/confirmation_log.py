@@ -415,7 +415,7 @@ def write(path: Path, record: Record, now: datetime) -> Topic:
     if path.exists():
         ends = follow(path, topics, LOG_KINDS)
     elif not path.parent.is_dir():
-        raise LogError(f"記録の置き場 {path.parent} が無い")
+        raise LogError(f"記録の保存先 {path.parent} が無い")
     target = path
     if side:
         # 記録のファイルには触れない。隣のファイルが壊れていても、ask や answer は書ける。

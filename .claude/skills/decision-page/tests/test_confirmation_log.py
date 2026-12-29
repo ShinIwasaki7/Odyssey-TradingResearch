@@ -216,7 +216,7 @@ def test_one_place_belongs_to_one_pr(log: Log) -> None:
 def test_place_must_exist(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     log = Log(tmp_path / "typo" / "log.jsonl")
     assert log.ask("2026-12-28 10:00") == 1
-    assert "置き場" in capsys.readouterr().out
+    assert "保存先" in capsys.readouterr().out
     assert not (tmp_path / "typo").exists()
 
 
