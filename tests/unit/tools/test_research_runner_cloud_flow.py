@@ -291,6 +291,11 @@ def _aws_world(tmp_path: Path, **changes: object) -> AwsWorld:
     rig.cloud = CloudPorts(settings=settings.aws, machines=machines)
     ledger = FakeLedger()
     rig.ledger = ledger
+    # 現行の研究ポリシーの幅の表（架空）は、研究の置き場に写してあることにする（D37 §6.5.5）。
+    for name in ("manifest.json", "table.csv"):
+        source = rig.world.spread_tables / rig.world.spread_table / name
+        key = f"data/spread_tables/{rig.world.spread_table}/{name}"
+        client.objects[key] = (source.read_bytes(), {})
     return AwsWorld(rig, client, machines, ledger)
 
 

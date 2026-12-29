@@ -253,7 +253,7 @@ def test_an_aws_card_gets_the_canonical_aws_baseline(
     digest = _put_aws_baseline(world, experiment)
     _to_c4(world)
     job = _job(world)
-    assert job["schema_version"] == 2
+    assert job["schema_version"] == 3
     assert job["baseline"] == {
         "experiment": experiment,
         "source_prefix": "",
@@ -287,7 +287,7 @@ def test_picking_up_an_aws_card_queues_a_completed_mac_baseline_and_the_job_gets
     assert _complete(world, experiment, digest) == (RUN_ID,)
     assert _no_pending(world)
     job = _job(world)
-    assert job["schema_version"] == 2
+    assert job["schema_version"] == 3
     assert job["baseline"] == {
         "experiment": experiment,
         "source_prefix": shared_baseline_prefix(experiment, digest),
@@ -300,7 +300,7 @@ def test_a_job_made_before_the_shared_copy_is_complete_gets_no_baseline_and_queu
     tmp_path: Path, run_ids: list[tuple[str, ...] | None]
 ) -> None:
     """取り出しの時に手元の基準が読めず順番に入れられなかった: 仕事を作る時に順番に入れ、その
-    仕事は待たずに基準なし（版 1）。同じ 1 歩の上げる段が上げ終える。"""
+    仕事は待たずに基準なし（`baseline` が `null`）。同じ 1 歩の上げる段が上げ終える。"""
     world, experiment = _baseline_world(tmp_path, place="mac")
     first = world.rig.step()  # 取り出し（手元に基準の版のディレクトリが無い）
     assert any("上げる順番に入れられない" in note for note in first), first
@@ -308,7 +308,7 @@ def test_a_job_made_before_the_shared_copy_is_complete_gets_no_baseline_and_queu
     digest = _put_mac_baseline(world, experiment)
     notes = _steps_to_c4(world)
     job = _job(world)
-    assert job["schema_version"] == 1 and "baseline" not in job
+    assert job["schema_version"] == 3 and job["baseline"] is None
     assert any("この仕事は基準なしで作る" in note for note in notes), notes
     assert _complete(world, experiment, digest) == (RUN_ID,)
     assert _no_pending(world)
@@ -356,7 +356,7 @@ def test_a_baseline_that_is_not_b2_is_not_handed_over(
     world, experiment = _baseline_world(tmp_path, place="aws", phase="B4")
     _put_aws_baseline(world, experiment)
     _to_c4(world)
-    assert _job(world)["schema_version"] == 1
+    assert _job(world)["schema_version"] == 3 and _job(world)["baseline"] is None
 
 
 def test_a_mac_baseline_that_is_not_b2_is_not_queued(
@@ -365,7 +365,7 @@ def test_a_mac_baseline_that_is_not_b2_is_not_queued(
     world, experiment = _baseline_world(tmp_path, place="mac", phase="B4")
     _put_mac_baseline(world, experiment)
     _to_c4(world)
-    assert _job(world)["schema_version"] == 1
+    assert _job(world)["schema_version"] == 3 and _job(world)["baseline"] is None
     assert _no_pending(world)
 
 
@@ -377,7 +377,7 @@ def test_a_card_config_without_a_baseline_definition_gets_no_baseline(
     key = key_for(world.rig.world.view(world.rig.world.main), "GBPUSD")
     assert key is None  # 定義が無い
     _to_c4(world)
-    assert _job(world)["schema_version"] == 1
+    assert _job(world)["schema_version"] == 3 and _job(world)["baseline"] is None
     assert _no_pending(world)
 
 
@@ -390,11 +390,11 @@ def test_a_re_prepared_job_gets_no_baseline(
     world.machines.unreachable = True  # 起こせない: 記録は J0 のまま
     for _ in range(3):
         world.rig.step()
-    assert _job(world)["schema_version"] == 2
+    assert _job(world)["schema_version"] == 3 and _job(world)["baseline"] is not None
     memory_store(world.client).delete(f"jobs/{JOB}/job.json")
     world.machines.unreachable = False
     _to_c4(world)
-    assert _job(world)["schema_version"] == 1
+    assert _job(world)["schema_version"] == 3 and _job(world)["baseline"] is None
 
 
 def test_without_a_research_bucket_nothing_is_handed_over(tmp_path: Path) -> None:
@@ -1231,7 +1231,7 @@ def test_an_aws_card_gets_a_completed_aws_baseline_without_path_runs(
     digest = _put_aws_baseline(world, experiment)
     _to_c4(world)
     job = _job(world)
-    assert job["schema_version"] == 2
+    assert job["schema_version"] == 3
     assert job["baseline"] == {
         "experiment": experiment,
         "source_prefix": "",

@@ -30,8 +30,10 @@ from typing import Any
 import pytest
 import yaml
 
+from odyssey_fx.app.config.research_policy import load_research_policy
 from tests.fixtures.hypothesis_cards import card_bytes, card_data, install_policy_v5, workspace
 from tests.fixtures.runner_ci import trial_ledger
+from tests.fixtures.spread_table import write_spread_version
 from tools.ops.baselines.prereg import EXPERIMENT_PREFIX
 from tools.ops.hypothesis_cards.generate import PreregChecks
 from tools.ops.hypothesis_cards.repo import (
@@ -233,6 +235,33 @@ def _put_mac_compute(root: Path) -> None:
     path.write_text(yaml.safe_dump(data, allow_unicode=True), encoding="utf-8")
 
 
+def _put_fake_spread_table(workspace_root: Path, tables: Path) -> str:
+    """架空の幅の表を `tables` に作り、作業場の現行の研究ポリシーに固定させて、識別子を返す。
+
+    本物の表の版は使わない（版の記録は値から作った識別子を持つので、架空の中身では本物の識別子に
+    合わせられない）。origin/main に見えるのは版の記録（`manifest.json`）だけ。値のファイルは
+    本物と同じく版管理の外なので、AWS か Mac にある世界は、テストの側が `tables` から置く。
+    """
+    ref = write_spread_version(tables, default="0.03")  # ほかのテストの表と別の版にする
+    record = workspace_root / "data" / "spread_tables" / ref.version_id / "manifest.json"
+    record.parent.mkdir(parents=True)
+    shutil.copyfile(tables / ref.version_id / "manifest.json", record)
+    policies = workspace_root / "configs" / "policies" / "research"
+    registry = policies / "registry.yaml"
+    text = registry.read_text(encoding="utf-8")
+    entry = yaml.safe_load(text)["entries"][-1]
+    path = policies / f"research_policy_v{entry['version']}.yaml"
+    body = path.read_text(encoding="utf-8")
+    symbols = yaml.safe_load(body)["evaluation_standard"]["comparison_basis"]["symbols"]
+    (pinned,) = {tuple(costs["spread_table"].values()) for costs in symbols.values()}
+    for real, fake in zip(pinned, (ref.version_id, ref.research_part_digest), strict=True):
+        body = body.replace(real, fake)
+    path.write_text(body, encoding="utf-8")
+    policy = load_research_policy(path, policy_id=entry["id"], version=entry["version"])
+    registry.write_text(text.replace(entry["digest"], policy.digest.hex), encoding="utf-8")
+    return ref.version_id
+
+
 class World:
     """偽の origin・GitHub・主の作業木・実行用の作業木。"""
 
@@ -240,6 +269,9 @@ class World:
         self.clock = clock
         self.workspace = workspace(root / "workspace")
         install_policy_v5(self.workspace)
+        # 現行の研究ポリシーが固定する幅の表は、架空の表に置き換える（本物の表は使わない）。
+        self.spread_tables = root / "fake_spread_tables"
+        self.spread_table = _put_fake_spread_table(self.workspace, self.spread_tables)
         # 口ごとの上限の設定（決定 256）は、リポジトリの通しの値を写さず「設定なし」（上限なし。
         # いまの動き）から始める。上限を確かめる試験は `put_on_main` で main に置く。
         (self.workspace / INTAKE_PATH).unlink(missing_ok=True)
