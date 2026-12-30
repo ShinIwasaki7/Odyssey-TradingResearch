@@ -38,6 +38,7 @@ from odyssey_fx.evaluation.domain.search import (
     SearchPlan,
     StandardPurpose,
     TrialLedgerEntryV3,
+    TrialLedgerEntryV4,
     TrialLedgerEvent,
     TrialLedgerLine,
     finished_screening_entry,
@@ -131,7 +132,7 @@ def start_screening(
         plan=facts.plan,
         period=facts.period,
     )
-    entry = TrialLedgerEntryV3(
+    entry = TrialLedgerEntryV4(
         schema_version=TRIAL_LEDGER_SCHEMA_VERSION,
         event=TrialLedgerEvent.STARTED,
         experiment_id=experiment_id,

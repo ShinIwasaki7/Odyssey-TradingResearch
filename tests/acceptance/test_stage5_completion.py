@@ -377,11 +377,10 @@ def _stopped_copy(completed: _Run, workspace: T02Workspace, root: Path) -> tuple
     （成果物の基点とリポジトリのルートディレクトリを返す）。
 
     標準の組の fold 0 の選定区間の試行 1 の開始記録の後で止まった状態: 結末記録・レポート・
-    集約表・選定記録・fold 0 の検証区間と fold 1 の記録・経路の区間の記録・候補の組の記録を消し
-    （組の順は標準 → 候補で、組の中は全 fold の後に経路。改訂 PR の仮置き 35 (a)）、fold 0 の
+    集約表・選定記録・fold 0 の検証区間と fold 1 の記録・経路の区間の記録を消し（組の中は全 fold の
+    後に経路。候補の組は、標準の組が満たさないので始めから無い）、fold 0 の
     試行 1 の試行記録だけを消す（開始記録は残す）。台帳は別のリポジトリのルートディレクトリへ、
-    この実行の開始の
-    行までを写す。
+    この実行の開始の行までを写す。
     """
     artifacts = root / "artifacts"
     for entry in (completed.artifacts / "runs").iterdir():
@@ -390,7 +389,6 @@ def _stopped_copy(completed: _Run, workspace: T02Workspace, root: Path) -> tuple
     directory = _version_directory(artifacts, 1)
     shutil.copytree(completed.directory, directory)
 
-    shutil.rmtree(directory / SEARCH_DIRECTORY / Variant.CANDIDATE.value)
     search = directory / SEARCH_DIRECTORY / Variant.STANDARD.value
     shutil.rmtree(search / "path")
     (directory / EXPERIMENT_OUTCOME_FILE).unlink()

@@ -39,7 +39,6 @@ from tests.fixtures.evaluation.trial_ledger import (
     chain,
     finished,
     started,
-    version_4,
     without_candidate,
     write_ledger,
 )
@@ -121,7 +120,7 @@ def test_the_listing_says_when_the_candidate_variant_was_not_run(tmp_path: Path)
     """候補の組を実行していない版の列は「実行していない」。両組を実行した行は変わらない（D68
     §3.3）。"""
     _registry(tmp_path)
-    both, alone = started("a"), version_4(started("b"))
+    both, alone = started("a"), started("b")
     closing = without_candidate(finished(alone, verdict=SearchVerdict.BELOW_STANDARD))
     write_ledger(tmp_path, chain([both, finished(both), alone, closing]))
     code, text, stderr = _ledger(tmp_path, tmp_path / "out")

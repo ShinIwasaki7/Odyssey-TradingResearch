@@ -62,7 +62,7 @@ from odyssey_fx.evaluation.adapters.fs_store import (
 )
 from odyssey_fx.evaluation.adapters.screening_artifact import write_screening
 from odyssey_fx.evaluation.adapters.search_report import SEARCH_REPORT_HEADINGS
-from odyssey_fx.evaluation.application import search_execution
+from odyssey_fx.evaluation.application import run_experiment, search_execution
 from odyssey_fx.evaluation.application.manifest import RunEvaluationId
 from odyssey_fx.evaluation.application.screening_stage import unavailable_screening
 from odyssey_fx.evaluation.domain import research_policy
@@ -77,7 +77,7 @@ from odyssey_fx.evaluation.domain.search import (
     TrialPhase,
     TrialUnitKey,
 )
-from odyssey_fx.evaluation.domain.variant import VARIANTS, Variant
+from odyssey_fx.evaluation.domain.variant import Variant
 from tests.fixtures.acceptance.t02_workspace import (
     T02Workspace,
     build_workspace,
@@ -246,6 +246,22 @@ def base(workspace: T02Workspace, tmp_path_factory: pytest.TempPathFactory) -> _
     _reset_ledger(workspace)
     out = tmp_path_factory.mktemp("report-base")
     code, output = _run(workspace, out, "base")
+    assert code == 0, output
+    return _Base(
+        out=out,
+        ledger=(workspace.repo / _LEDGER).read_bytes(),
+        report=(_version(out, "base") / "report.md").read_text(encoding="utf-8"),
+    )
+
+
+@pytest.fixture(scope="module")
+def base_of_both(workspace: T02Workspace, tmp_path_factory: pytest.TempPathFactory) -> _Base:
+    """`base` と同じ実験で、分かれ道だけを「いつも候補の組へ進む」に替えた実行。"""
+    _reset_ledger(workspace)
+    out = tmp_path_factory.mktemp("report-base-of-both")
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(run_experiment, "candidate_is_needed", lambda *_: True)
+        code, output = _run(workspace, out, "base")
     assert code == 0, output
     return _Base(
         out=out,
@@ -620,9 +636,8 @@ def test_25_an_interrupted_run_shows_unit_and_fold_states_without_a_verdict(
     directory = _version(out, "base")
     for name in ("experiment_outcome.json", "report.md"):
         (directory / name).unlink()
-    # 標準の組の fold 1 の途中で止まった形にする（候補の組と経路の区間はまだ始まっていない。
-    # 組の順は標準 → 候補、組の中は全 fold の後に経路。改訂 PR の仮置き 35 (a)）。
-    shutil.rmtree(directory / "search" / "candidate")
+    # 標準の組の fold 1 の途中で止まった形にする（経路の区間はまだ始まっていない。組の中は全 fold の
+    # 後に経路。候補の組は、標準の組が満たさないので始めから無い）。
     search = directory / "search" / "standard"
     shutil.rmtree(search / "path")
     for name in ("trial_units.parquet", "trial_metrics.parquet", "selection_f1.json"):
@@ -875,9 +890,9 @@ def test_a_unit_failing_a_post_run_check_is_listed_first(
     # 1行目に不合格の旨、2行目に用途（D09 §11.5 の順1。§17.7.5 の3）
     assert verdict.splitlines()[2] == "**記録の検査（事後検査）に合格でない単位がある**"
     assert verdict.splitlines()[4] == _MECHANISM_PURPOSE
-    # 単位の名前の前に組を付ける（2026-10-21 改訂。両組の単位と経路の区間を並べる）。
+    # 単位の名前の前に組を付ける（2026-10-21 改訂。計算した組の単位と経路の区間を並べる）。
     assert "| standard f0_TRAIN_t0 | evaluation_rule_matches | FAILED |" in verdict
-    assert "| candidate f0_TRAIN_t0 | evaluation_rule_matches | FAILED |" in verdict
+    assert "| candidate " not in verdict
 
 
 def test_an_unreadable_aggregate_table_is_written_as_unreadable_not_raised(
@@ -1041,8 +1056,7 @@ def test_a_v5_search_records_the_loss_side_conditions_and_shows_them(
     directory = _version(out, "lossside")
     outcome = read_experiment_outcome(directory)
     assert outcome is not None and outcome.search is not None
-    for variant in VARIANTS:
-        result = dict(outcome.search.variants.items())[variant]
+    for _, result in outcome.search.variants.items():
         kinds = {type(item).__name__ for item in result.condition_results}
         assert {
             "NeighborConditionResult",
@@ -1089,8 +1103,9 @@ def _write_screening(directory: Path) -> None:
 
 
 def test_the_report_shows_the_screening_only_when_the_version_has_one(
-    workspace: T02Workspace, base: _Base, tmp_path: Path
+    workspace: T02Workspace, base_of_both: _Base, tmp_path: Path
 ) -> None:
+    base = base_of_both
     repo = _repo_copy(workspace, tmp_path, base.ledger)
     assert "前さばき" not in base.report and "事前スクリーニング" not in base.report
     version, screening = _screened_copy(base, tmp_path)
@@ -1103,6 +1118,7 @@ def test_the_report_shows_the_screening_only_when_the_version_has_one(
     # 標準の組の側だけ・「基準との比べ」の後（決定 D46-N4）。
     standard, candidate = text.split("## 9. 診断", 1)[1].split("### 候補の組（candidate）", 1)
     assert heading not in candidate
+    assert "#### 基準との比べ（判定に使わない）" in candidate  # 候補の組の本文がある
     section = standard.split(heading, 1)
     assert "#### 基準との比べ（判定に使わない）" in section[0]
     assert "##### 事前スクリーニングを出せなかった" in section[1] and "人工の理由" in section[1]

@@ -72,7 +72,7 @@ from odyssey_fx.evaluation.domain.search import (
     CandidateStatus,
     FoldSelection,
     LedgerRowKind,
-    TrialLedgerEntryV3,
+    TrialLedgerEntryV4,
     TrialLedgerEvent,
     TrialPhase,
     TrialUnitKey,
@@ -119,7 +119,7 @@ def setup(tmp_path_factory: pytest.TempPathFactory) -> _Setup:
     root = tmp_path_factory.mktemp("search-v3")
     workspace = build_workspace(root)
     candidate = accept_candidate(workspace, root / "candidate")
-    install_policy_v3(workspace.repo)
+    install_policy_v3(workspace.repo, meets=True)
     ledger = workspace.repo / "research" / "trial_ledger.jsonl"
     ledger.parent.mkdir(parents=True, exist_ok=True)
     ledger.write_bytes(b"")
@@ -205,13 +205,13 @@ def test_the_outcome_holds_both_variants_and_the_combined_verdict(setup: _Setup)
     assert search.combined.verdict is search.verdict
 
 
-def test_the_ledger_rows_are_of_version_three(setup: _Setup) -> None:
+def test_the_ledger_rows_are_of_the_version_written_now(setup: _Setup) -> None:
     contents = read_trial_ledger_file(setup.workspace.repo / "research" / "trial_ledger.jsonl")
     assert isinstance(contents, TrialLedgerContents), contents
     started, finished = (line.entry for line in contents.lines[:2])
-    assert started.schema_version == TRIAL_LEDGER_SCHEMA_VERSION == 3
+    assert started.schema_version == TRIAL_LEDGER_SCHEMA_VERSION == 4
     # これから書く本番の実験の行にも種類の欄が付く（人間の決定 2026-12-24。D46 の決定 D46-R1）。
-    assert isinstance(started, TrialLedgerEntryV3) and isinstance(finished, TrialLedgerEntryV3)
+    assert isinstance(started, TrialLedgerEntryV4) and isinstance(finished, TrialLedgerEntryV4)
     assert started.kind is finished.kind is LedgerRowKind.SEARCH
     assert finished.screening_result is None and finished.screening_artifact_digest is None
     assert started.event is TrialLedgerEvent.STARTED and finished.event is TrialLedgerEvent.FINISHED

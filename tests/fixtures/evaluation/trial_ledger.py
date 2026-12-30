@@ -39,7 +39,7 @@ from odyssey_fx.evaluation.domain.experiment import ExperimentStatus
 from odyssey_fx.evaluation.domain.search import (
     TRIAL_LEDGER_SCHEMA_VERSION,
     TRIAL_LEDGER_SCHEMA_VERSION_2,
-    TRIAL_LEDGER_SCHEMA_VERSION_4,
+    TRIAL_LEDGER_SCHEMA_VERSION_3,
     ComparisonBasis,
     EvidenceAxis,
     LedgerResults,
@@ -67,7 +67,7 @@ __all__ = [
     "screening_started",
     "started",
     "version_2",
-    "version_4",
+    "version_3",
     "with_nonce",
     "without_candidate",
     "write_ledger",
@@ -126,9 +126,9 @@ def started(
     *,
     nonce: str = "0" * 32,
     purpose: StandardPurpose = StandardPurpose.MECHANISM_CHECK,
-) -> TrialLedgerEntryV3:
-    """開始の行（`name` ごとに別の実験。いま書く形 = 形式版 3 の探索の行）。"""
-    return TrialLedgerEntryV3(
+) -> TrialLedgerEntryV4:
+    """開始の行（`name` ごとに別の実験。いま書く形 = 形式版 4 の探索の行）。"""
+    return TrialLedgerEntryV4(
         schema_version=TRIAL_LEDGER_SCHEMA_VERSION,
         event=TrialLedgerEvent.STARTED,
         experiment_id=experiment_id(name),
@@ -159,7 +159,7 @@ def started(
     )
 
 
-def screening_started(name: str = "a", execution: int = 1) -> TrialLedgerEntryV3:
+def screening_started(name: str = "a", execution: int = 1) -> TrialLedgerEntryV4:
     """事前スクリーニングの開始の行（本番の実験 `exp_<name>` の事前スクリーニング。
     識別子は本番と別）。"""
     return replace(
@@ -176,19 +176,19 @@ def version_2(entry: TrialLedgerEntry) -> TrialLedgerEntry:
     return TrialLedgerEntry(**{**values, "schema_version": TRIAL_LEDGER_SCHEMA_VERSION_2})
 
 
-def version_4(entry: TrialLedgerEntry) -> TrialLedgerEntryV4:
-    """同じ中身の形式版 4 の行（D68 の決定 D68-2。製品のコードは D68 §5.1 の順 3 まで書かない）。"""
-    values = {name: getattr(entry, name) for name in TrialLedgerEntryV4.__dataclass_fields__}
-    return TrialLedgerEntryV4(**{**values, "schema_version": TRIAL_LEDGER_SCHEMA_VERSION_4})
+def version_3(entry: TrialLedgerEntry) -> TrialLedgerEntryV3:
+    """同じ中身の形式版 3 の行（もう書いてある行の形。いつも両組の結果を持つ）。"""
+    values = {name: getattr(entry, name) for name in TrialLedgerEntryV3.__dataclass_fields__}
+    return TrialLedgerEntryV3(**{**values, "schema_version": TRIAL_LEDGER_SCHEMA_VERSION_3})
 
 
-def without_candidate(entry: TrialLedgerEntry) -> TrialLedgerEntryV4:
-    """結末の行から候補の組の結果を取り除いた、形式版 4 の行（判定は標準の組のもの）。"""
+def without_candidate(entry: TrialLedgerEntry) -> TrialLedgerEntry:
+    """結末の行から候補の組の結果を取り除いた行（判定は標準の組のもの）。"""
     assert entry.results is not None
     standard = entry.results.variants.standard
     variants = RunVariants(standard=standard, candidate=None)
     return replace(
-        version_4(entry),
+        entry,
         verdict=standard.verdict,
         results=LedgerResults(split=False, hold=None, variants=variants),
     )
@@ -257,32 +257,3 @@ def _trial_lines(repo: Path) -> tuple[TrialLedgerLine, ...]:
     contents = read_trial_ledger_file(repo / TRIAL_LEDGER_PATH)
     assert isinstance(contents, TrialLedgerContents), contents
     return contents.lines
-
-
-def _promote(repo: Path, experiment_id: ExperimentId, execution: int) -> None:
-    """その実行の結末の行（台帳の最後の行）の判定を人工の `MEETS_STANDARD` にする。"""
-    lines = list(_trial_lines(repo))
-    last = lines[-1].entry
-    assert (last.experiment_id, last.execution, last.event) == (
-        experiment_id,
-        execution,
-        TrialLedgerEvent.FINISHED,
-    )
-    assert last.results is not None
-    variants = last.results.variants.map(
-        lambda _, item: replace(
-            item,
-            verdict=SearchVerdict.MEETS_STANDARD,
-            frequency_class="ALL",
-            profitability=ProfitabilityAxis.MET,
-            evidence=EvidenceAxis.SUFFICIENT,
-            hold=None,
-        )
-    )
-    entry = replace(
-        last,
-        verdict=SearchVerdict.MEETS_STANDARD,
-        results=LedgerResults(split=False, hold=None, variants=variants),
-    )
-    lines[-1] = TrialLedgerLine.of(entry, lines[-1].prev)
-    (repo / TRIAL_LEDGER_PATH).write_bytes(b"".join(ledger_line_bytes(line) for line in lines))

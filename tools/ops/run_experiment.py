@@ -39,9 +39,10 @@
     uv run python -m tools.ops.run_experiment \\
         --experiment configs/experiments/<名前>.yaml --repo <リポジトリ>
 
-組（標準・候補）の実行方法は ``--variant-mode``（``parallel`` が既定、``serial`` は今の順番。
-D26-2 (a)・§3.8 の 1）。要求した方式を ``launch.json`` の ``variant_mode`` に書く（D26 仮置き 6。
-空きメモリの検査で順番へ切り替えたかは ``console.log`` にだけ出る）。
+実行方法は ``--variant-mode``。どちらも標準の組 → 必要なら候補の組の順で、``parallel``（既定）は
+1 つの組の計算を 2 つの子プロセスに分け、``serial`` は 1 つのプロセスで順番に実行する（D68 §3.2、
+D26 §3.8 の 1）。要求した方式を ``launch.json`` の ``variant_mode`` に書く（D26 仮置き 6。
+空きメモリが足りないなどで順番へ切り替えたかは ``console.log`` にだけ出る）。
 
 ``--baseline-root <dir>`` を渡すと、``experiment run`` の引数の最後に同じ ``--baseline-root <dir>``
 を足す（基準との比べで基準の実験を探すルートディレクトリ。Voyager Research Engine が AWS で実行した
@@ -73,7 +74,7 @@ from odyssey_fx.evaluation.domain.experiment import require_experiment_name
 EXIT_REFUSED = 2
 #: コマンドを起動できなかったときに書く終了コード（シェルの「見つからない」と同じ）。
 EXIT_NOT_STARTED = 127
-#: 組の実行方法（`experiment run --variant-mode` の値。D26-2 (a)）。包みの既定は並列（D26 §3.8
+#: 実行方法（`experiment run --variant-mode` の値。D26-2 (a)）。包みの既定は並列（D26 §3.8
 #: の 1）。
 VARIANT_MODES = ("parallel", "serial")
 DEFAULT_VARIANT_MODE = "parallel"
@@ -401,7 +402,8 @@ def _parser() -> argparse.ArgumentParser:
         "--variant-mode",
         choices=VARIANT_MODES,
         default=DEFAULT_VARIANT_MODE,
-        help="組（標準・候補）の実行方法（既定: parallel。serial は今の順番。D26-2 (a)）",
+        help="実行方法。標準の組 → 必要なら候補の組の順。parallel（既定）は 1 つの組の計算を 2 つの"
+        "子プロセスに分け、serial は 1 つのプロセスで順番に実行する（D68 §3.2）",
     )
     parser.add_argument(
         "--baseline-root",

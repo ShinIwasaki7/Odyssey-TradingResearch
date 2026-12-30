@@ -61,6 +61,7 @@ from odyssey_fx.evaluation.domain.search import (
     ConditionScope,
     EvidenceAxis,
     FrequencyClass,
+    LedgerRowKind,
     LineageSource,
     ProfitabilityAxis,
     SearchVerdict,
@@ -68,6 +69,7 @@ from odyssey_fx.evaluation.domain.search import (
     SufficiencyShortfallKind,
     TrialLedgerDefect,
     VariantOutcome,
+    candidate_is_needed,
     combine_verdicts,
     hold_mark_of,
     ledger_defect,
@@ -549,6 +551,17 @@ def test_a_split_keeps_the_hold_of_the_short_variant() -> None:
     assert combine_verdicts(standard_, undetermined).hold is None
 
 
+@pytest.mark.parametrize("standard_verdict", list(SearchVerdict))
+def test_the_candidate_is_needed_when_the_standard_meets_or_for_a_baseline(
+    standard_verdict: SearchVerdict,
+) -> None:
+    """D68 §3.1 の 4: 仕組みの確認用の「条件をすべて満たした」も「満たす」と数える。比較の基準は、
+    判定によらず必ず両方の組を計算する。"""
+    met = standard_verdict in (MEETS, SearchVerdict.MET_IN_MECHANISM_CHECK)
+    assert candidate_is_needed(LedgerRowKind.SEARCH, standard_verdict) is met
+    assert candidate_is_needed(LedgerRowKind.BASELINE, standard_verdict)
+
+
 #: 候補の組を実行しないと区分が変わる 4 通り（D68 §2.2 の表）。
 _CHANGED_WITHOUT_CANDIDATE = {
     (BELOW, MEETS): BELOW,
@@ -570,10 +583,11 @@ def test_not_running_the_candidate_never_changes_what_meets_the_standard(
         _variant(right, hold=True if right is SHORT else None), variant=Variant.CANDIDATE
     )
     before = combine_verdicts(standard_, candidate)
-    after = combine_verdicts(standard_, candidate if left is MEETS else None)
+    needed = candidate_is_needed(LedgerRowKind.SEARCH, left)
+    after = combine_verdicts(standard_, candidate if needed else None)
     assert (after.verdict is MEETS) is (before.verdict is MEETS)
     assert after.verdict is _CHANGED_WITHOUT_CANDIDATE.get((left, right), before.verdict)
-    if left is MEETS:
+    if needed:
         assert after == before
     else:
         assert (after.split, after.hold) == (False, None)
