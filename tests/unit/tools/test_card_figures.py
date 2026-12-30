@@ -1,4 +1,4 @@
-"""規則の模式図の台本・機械の検査・描く道具（D41 §4.2〜§4.4。実装 PR 2）の試験。
+"""規則の模式図の台本・機械の検査・描くツール（D41 §4.2〜§4.4。実装 PR 2）のテスト。
 
 人工のカード（`tests.fixtures.hypothesis_cards` の既定のカードと、それに市場の状態の部品を
 足したもの）と、人工の台本だけを使う。値動きはすべて架空。
@@ -474,7 +474,7 @@ def test_number_circles_and_labels_stay_inside_the_figure(place: str) -> None:
 
 
 def _text_spans(svg: str) -> list[tuple[float, float]]:
-    """SVG の名前の左右の端（描く道具と同じ文字の幅の見積もり: どの文字も 12）。"""
+    """SVG の名前の左右の端（描くツールと同じ文字の幅の見積もり: どの文字も 12）。"""
     spans: list[tuple[float, float]] = []
     pattern = (
         r"<text x='([^']+)' y='[^']+' text-anchor='([a-z]+)' font-size='12'[^>]*>([^<]*)</text>"
@@ -581,7 +581,7 @@ def test_scale_failures(change: Any, expected: str) -> None:
     assert any(text.startswith("scale: ") and expected in text for text in texts), texts
 
 
-# --- 描く道具 -------------------------------------------------------------------------------
+# --- 描くツール -------------------------------------------------------------------------------
 
 
 def _checked(script: dict[str, Any] | None = None) -> Any:

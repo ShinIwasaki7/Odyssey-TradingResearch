@@ -1,4 +1,4 @@
-"""関門の機械の項目の試験（D25 §5.5 の 1〜5）。人工の台帳・記録票・レポートと、偽のコマンド。"""
+"""関門の機械の項目のテスト（D25 §5.5 の 1〜5）。人工の台帳・記録票・レポートと、偽のコマンド。"""
 
 from __future__ import annotations
 
@@ -109,7 +109,7 @@ def _items(world: _World, inputs: GateInputs | None = None) -> dict[int, bool]:
 def test_all_items_pass(world: _World) -> None:
     result = world.gate().check(_inputs())
     assert result.passed and [item for item, _ in result.items] == [1, 2, 3, 4, 5]
-    # レポートの作り直しは全版に当て、許可の一覧の `experiment report` だけを走らせる。
+    # レポートの作り直しは全版に当て、許可の一覧の `experiment report` だけを実行する。
     assert [command[3:6] for command in world.commands] == [
         ["odyssey-fx", "experiment", "report"]
     ] * 2
@@ -122,7 +122,7 @@ def test_a_dirty_or_unrelated_record_fails_item_1(world: _World) -> None:
 
 def test_a_missing_record_commit_fails_item_1_but_a_git_failure_is_raised(world: _World) -> None:
     """記録票のコミットだけが履歴に無ければ今までどおり不合格（決定 D46-U29）、git 自体の失敗は
-    不合格にせず道具の失敗（決定 D46-U28）。"""
+    不合格にせずツールの失敗（決定 D46-U28）。"""
 
     def check(error: ToolFailure) -> GateResult:
         def ancestor(first: str, second: str) -> bool:
@@ -142,7 +142,7 @@ def test_only_a_missing_record_commit_is_a_rejection(
     world: _World, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """本物の git で: 記録票のコミットだけが履歴に無ければ不合格（決定 D46-U29）。事前登録の側が
-    無ければ（両方が無いときを含む）不合格にせず道具の失敗（決定 D46-U33）。控えが空なら、git に
+    無ければ（両方が無いときを含む）不合格にせずツールの失敗（決定 D46-U33）。記録が空なら、git に
     聞かずに不合格（決定 D46-U35）。"""
     isolate_git(monkeypatch, tmp_path / "home")
     repo = tmp_path / "git"
@@ -221,11 +221,11 @@ def test_the_note_is_the_report_text() -> None:
     assert NOT_INDEPENDENT_NOTE == search_report._NOT_INDEPENDENT_NOTE
 
 
-# --- 置き場の口（D37 §5.3.4 の「関門の項目 1・5」。実装 PR 5） ------------------------------
+# --- 保存先の口（D37 §5.3.4 の「関門の項目 1・5」。実装 PR 5） ------------------------------
 
 
 def _remote_gate(world: _World, tmp_path: Path) -> tuple[LocalGate, Any]:
-    """同じ記録票とレポートを研究の置き場（偽物の S3）にだけ置いた AWS のカードの関門。"""
+    """同じ記録票とレポートを研究の保存先（偽物の S3）にだけ置いた AWS のカードの関門。"""
     import shutil
 
     from tests.fixtures.research_store import MemoryS3, memory_store, upload_tree
@@ -257,7 +257,7 @@ def test_items_1_and_5_read_the_same_from_the_research_store(world: _World, tmp_
 def test_an_unreachable_research_store_is_a_tool_failure_not_a_failed_item(
     world: _World, tmp_path: Path
 ) -> None:
-    """届かないのは項目の不合格ではない（D37 §5.3.5）: 道具の失敗として上げる。"""
+    """届かないのは項目の不合格ではない（D37 §5.3.5）: ツールの失敗として上げる。"""
     from tools.ops.research_runner.store import StoreUnavailable
 
     gate, client = _remote_gate(world, tmp_path)

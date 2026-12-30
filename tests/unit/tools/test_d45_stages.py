@@ -1,4 +1,4 @@
-"""段の一覧の書式と検査（D45 §4.1〜§4.3・§19。実装 B-1）の試験。
+"""段の一覧の書式と検査（D45 §4.1〜§4.3・§19。実装 B-1）のテスト。
 
 - 書式の版 4 の読み方と、形の誤り（カードごと落とす）。新しく足すカードにはまだ版 3 を求める。
 - 段の操作を当てた戦略と、段ごとの検査（作れない段があってもカードは合格のまま）。
@@ -827,7 +827,7 @@ def test_a_queued_card_may_not_become_version_4_and_other_edits_are_judged_as_be
         assert any("仮説カードキューに置けない" in message for message in rewritten[5])
 
 
-#: この PR の前の道具（main db91fe59）が、同じ入力から書いた注記の全文。
+#: この PR の前のツール（main db91fe59）が、同じ入力から書いた注記の全文。
 NOTE_BEFORE = """\
 schema_version: 1
 card: "h-20261120-dual-ema"

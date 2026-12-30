@@ -23,14 +23,15 @@
 
 **探索の実験の実行**（D09 §4.1・§10.7 の表・§10.12。実装 PR 4。`execute_search`）: 記録票の保存
 （同じ版の再実行の退避を含む）→ 試行台帳の開始の行（採番と成果物からの逆照合 L11）→ 束縛の記録 →
-組ごとに計算の段（`search_stages`）と組の判定 → 集約表 → 結末記録 → 台帳の結末の行、の順に進める。
+組ごとに計算の段（`search_stages`）と判定（候補の組は、標準の組が「満たす」か、比較の基準の実験の
+ときだけ。D68 §3.1）→ 集約表 → 結末記録 → 台帳の結末の行、の順に進める。
 **台帳に開始の行を書くまで、どの run も始めない**。台帳が読めない・追記が断られた・照合が合わない
 ときは `TrialLedgerStop` を送出する（表に無い失敗。終了コード 1）。
 """
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from enum import Enum
 
@@ -111,7 +112,7 @@ from odyssey_fx.evaluation.domain.search import (
     SearchPlan,
     TrialLedgerBinding,
     TrialLedgerEntry,
-    TrialLedgerEntryV3,
+    TrialLedgerEntryV4,
     TrialLedgerEvent,
     TrialLedgerLine,
     TrialPhase,
@@ -121,9 +122,11 @@ from odyssey_fx.evaluation.domain.search import (
     binding_mismatch,
     build_search_outcome,
     build_variant_outcome,
+    candidate_is_needed,
     finished_entry,
     has_finished_line,
     last_digest,
+    ledger_kind,
     ledger_kind_of_names,
     lineage_of,
     next_execution,
@@ -395,8 +398,9 @@ class RunExperiment:
         - `baseline`: 基準との比べに使う基準の実験を探す口（D45 §5.2・§7.1。合成が渡す）。`None`
           なら基準との比べの成果物を書かない（基準の実験そのもの。結末記録の形を変えない）。
 
-        1 回の実行で標準 → 候補の順に、組の全部の段を進めて、その組を判定する。両組の判定の後に、
-        基準との比べ → 組の判定 → 集約表 → 結末記録 → 台帳の結末の行の順に書く（D68 第3.1節）。
+        標準の組の全部の段を進めて判定し、必要なときだけ（`candidate_is_needed`）、候補の組も同じ手順で
+        進めて判定する。その後に、基準との比べ → 組の判定 → 集約表 → 結末記録 → 台帳の結末の行の順に
+        書く（D68 第3.1節）。候補の組を計算しなかったことは、結末記録と台帳の空の欄だけに残す。
 
         台帳が読めない・追記が断られた・照合が合わないときは `TrialLedgerStop`（終了コード 1）。
         """
@@ -456,6 +460,10 @@ class RunExperiment:
         summaries: dict[Variant, PathSummary] = {}
         judged: dict[Variant, VariantOutcome] = {}
         for variant in VARIANTS:
+            if variant is Variant.CANDIDATE and not candidate_is_needed(
+                ledger_kind(started), judged[Variant.STANDARD].verdict
+            ):
+                break
             run = variant_run(stages.run(prepared, variant))
             if isinstance(standard, EvaluationStandardV5) and run.regimes is None:
                 # 局面の無い結末記録を書かないように、ここで止める（合否には使わないので、通すと
@@ -470,9 +478,9 @@ class RunExperiment:
             judged[variant] = build_variant_outcome(
                 standard, variant, run.folds.evidence, summary, evidence
             )
-        # 基準との比べは両組の経路が終端した後、結末記録より前に書く（D45 §7.1・§14）。判定の関数
-        # には渡さない（決定 D45-8）。比べを作れなくても判定と結末記録は変わらない（仮置き 15 の
-        # 決定）。
+        # 基準との比べは、計算した組の経路が終端した後、結末記録より前に書く（D45 §7.1・§14）。
+        # 判定の関数には渡さない（決定 D45-8）。比べを作れなくても判定と結末記録は変わらない
+        # （仮置き 15 の決定）。
         comparisons: tuple[BaselineComparisonDigest, ...] = ()
         if baseline is not None:
             comparisons = tuple(
@@ -482,7 +490,7 @@ class RunExperiment:
                 for variant, run in runs.items()
             )
         search = build_search_outcome(
-            judged[Variant.STANDARD], judged[Variant.CANDIDATE], binding.execution
+            judged[Variant.STANDARD], judged.get(Variant.CANDIDATE), binding.execution
         )
         failed = failed_checks([check for run in runs.values() for check in run.checks])
         status = ExperimentStatus.FAILED_POST_RUN_CHECK if failed else ExperimentStatus.COMPLETED
@@ -513,13 +521,12 @@ class RunExperiment:
             started,
             binding,
             outcome,
-            Paired.build(
-                lambda variant: (
-                    ExperimentStatus.FAILED_POST_RUN_CHECK
-                    if failed_checks(runs[variant].checks)
-                    else ExperimentStatus.COMPLETED
-                )
-            ),
+            {
+                variant: ExperimentStatus.FAILED_POST_RUN_CHECK
+                if failed_checks(run.checks)
+                else ExperimentStatus.COMPLETED
+                for variant, run in runs.items()
+            },
         )
         return outcome
 
@@ -655,7 +662,7 @@ class RunExperiment:
             if isinstance(built, str):
                 raise TrialLedgerStop(f"{built}; {stopped}")
             written = built
-        entry = TrialLedgerEntryV3(
+        entry = TrialLedgerEntryV4(
             schema_version=TRIAL_LEDGER_SCHEMA_VERSION,
             event=TrialLedgerEvent.STARTED,
             experiment_id=manifest.experiment_id,
@@ -695,7 +702,7 @@ class RunExperiment:
         started: TrialLedgerEntry,
         binding: TrialLedgerBinding,
         outcome: ExperimentOutcome,
-        statuses: Paired[ExperimentStatus],
+        statuses: Mapping[Variant, ExperimentStatus],
     ) -> None:
         """結末の行を足す（D09 §10.12.3 の3）。照合が合わなければ書かずに止める。
 
@@ -726,7 +733,7 @@ class RunExperiment:
             hold=search.combined.hold,
             variants=search.variants.map(
                 lambda variant, item: VariantLedgerResult(
-                    status=statuses.of(variant),
+                    status=statuses[variant],
                     verdict=item.verdict,
                     frequency_class=None if item.frequency is None else item.frequency.class_name,
                     profitability=item.profitability,

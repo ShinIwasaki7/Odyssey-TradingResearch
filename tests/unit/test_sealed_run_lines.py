@@ -1,6 +1,6 @@
-"""封印の取り込みの画面の控えを照らす道具の試験（D50 v0.22）。文はすべて人工。
+"""封印の取り込みの画面のログを照らすツールのテスト（D50 v0.22）。文はすべて人工。
 
-取り込みの道具が本当に出す行が全部合うことは、`tests/unit/app/test_spread_sealed.py` が見る。
+取り込みのツールが本当に出す行が全部合うことは、`tests/unit/app/test_spread_sealed.py` が見る。
 """
 
 from __future__ import annotations
@@ -29,7 +29,7 @@ def _raised_literals() -> set[str]:
         tree = ast.parse(Path(module.__file__).read_text(encoding="utf-8"))
         functions = [node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef)]
         for function in functions:
-            # 承認のコマンドだけが使う確かめの文は、取り込みの画面に出ない。
+            # 承認のコマンドだけが使う検査の文は、取り込みの画面に出ない。
             if function.name in ("approve_successor", "_require_series_files"):
                 continue
             for node in ast.walk(function):

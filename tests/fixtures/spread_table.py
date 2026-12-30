@@ -1,6 +1,6 @@
-"""人工の承認済みの幅の表の版を書く（D50 の実装 PR 3 の試験用。値はすべて作り話）。
+"""人工の承認済みの幅の表の版を書く（D50 の実装 PR 3 のテスト用。値はすべて作り話）。
 
-表を作る道具（`tools/survey/spread_table.py` の `build`）と同じ識別子の計算で、置き場
+表を作るツール（`tools/survey/spread_table.py` の `build`）と同じ識別子の計算で、保存先
 （`<tables_root>/<表の版の識別子>/`）に `manifest.json` と `table.csv` を書く。本物の材料は
 読まない。
 """

@@ -74,7 +74,7 @@ from tests.fixtures.strategy.swing import (
     text_parameter,
 )
 
-#: 足 0 の始まり（試験の道具の足 0 と同じ区間にして、部品を直接呼んだ結果と時刻まで比べる）。
+#: 足 0 の始まり（テストのツールの足 0 と同じ区間にして、部品を直接呼んだ結果と時刻まで比べる）。
 FIRST_START = FIRST_END - timedelta(hours=1)
 
 #: 左右の本数と窓（登録の関係 4 ×（2 × 1 ＋ 1）＝ 12 本ちょうど）。

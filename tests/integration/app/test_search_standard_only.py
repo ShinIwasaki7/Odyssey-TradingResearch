@@ -1,8 +1,8 @@
-"""候補の組を走らせていない版を、読む側が止まらずに読み、正しい文を出すこと（D68 §3.3・§5.2）。
+"""標準の組が満たさず、候補の組を計算しなかった版を、最後まで正しい文で出すこと（D68 §3.3・§5.2）。
 
-製品のコードは D68 §5.1 の順 3 まで、この形を書かない。人工の探索の実験（研究ポリシーの版 5 の形。
-1 試行 × 2 fold。局面・取引の診断・基準との比べの成果物を持つ）を 1 回走らせ、候補の組の記録を
-取り除いた物（`tests/fixtures/evaluation/standard_only.py`）を読ませる。値はすべて人工のもの。
+人工の探索の実験（研究ポリシーの版 5 の形。1 試行 × 2 fold。局面・取引の診断・基準との比べの成果物を
+持つ）を 1 回実行し、画面・レポート・台帳の一覧・再現・最終検証の申請・研究の画面を見る。値はすべて
+人工のもの。
 """
 
 from __future__ import annotations
@@ -19,20 +19,18 @@ from typing import Any
 
 import pytest
 
-from odyssey_fx.app import composition, final_validation, parallel_search
+from odyssey_fx.app import final_validation, parallel_search
 from odyssey_fx.app.cli.main import main
-from odyssey_fx.evaluation.adapters.fs_store import read_experiment_manifest
 from odyssey_fx.evaluation.adapters.search_report import SEARCH_REPORT_HEADINGS
-from odyssey_fx.evaluation.domain.experiment import ExperimentOutcome
+from odyssey_fx.evaluation.application import run_experiment
 from odyssey_fx.evaluation.domain.final_validation import FinalReason
 from odyssey_fx.evaluation.domain.search import SearchVerdict
-from tests.fixtures.evaluation.standard_only import drop_candidate
 from tests.integration.app.test_search_parallel_variants import _reproduce, _run, _workspace
 from tests.integration.app.test_search_parallel_variants import _Workspace as Workspace
 from tools.viewer import research_viewer as rv
 
 NOT_RUN = "標準の組が満たさなかったので、実行していない"
-#: 両組を走らせた版だけで、標準の組の診断の節に出る文。
+#: 両組を実行した版だけで、標準の組の診断の節に出る文。
 OTHER_TABLE = "もう 1 つの組にも同じ表がある。"
 
 
@@ -40,9 +38,8 @@ OTHER_TABLE = "もう 1 つの組にも同じ表がある。"
 class _StandardOnly:
     setup: Workspace
     out: Path
-    #: 候補の組を取り除く前のレポート。
-    before: str
-    outcome: ExperimentOutcome
+    #: 実行の画面。
+    output: str
 
     @property
     def directory(self) -> Path:
@@ -51,15 +48,23 @@ class _StandardOnly:
 
 @pytest.fixture(scope="module")
 def alone(tmp_path_factory: pytest.TempPathFactory) -> Iterator[_StandardOnly]:
-    setup = _workspace(tmp_path_factory.mktemp("standard-only"), policy_version=5)
+    setup = _workspace(tmp_path_factory.mktemp("standard-only"), policy_version=5, both=False)
     out = setup.root / "out"
     code, output = _run(setup, out, "serial")
     assert code == 0, output
-    before = (setup.directory(out) / "report.md").read_text(encoding="utf-8")
-    outcome = drop_candidate(setup.directory(out), setup.ledger)
-    code, output = _cli(["report", "--experiment-dir", str(setup.directory(out))], setup)
+    yield _StandardOnly(setup=setup, out=out, output=output)
+
+
+@pytest.fixture(scope="module")
+def report_of_both(tmp_path_factory: pytest.TempPathFactory) -> str:
+    """`alone` と同じ実験で、分かれ道だけを「いつも候補の組へ進む」に替えたときのレポート。"""
+    setup = _workspace(tmp_path_factory.mktemp("both"), policy_version=5, both=False)
+    out = setup.root / "out"
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(run_experiment, "candidate_is_needed", lambda *_: True)
+        code, output = _run(setup, out, "serial")
     assert code == 0, output
-    yield _StandardOnly(setup=setup, out=out, before=before, outcome=outcome)
+    return (setup.directory(out) / "report.md").read_text(encoding="utf-8")
 
 
 def _cli(args: list[str], setup: Workspace) -> tuple[int, str]:
@@ -84,19 +89,20 @@ def _variant_parts(text: str) -> tuple[list[str], list[str]]:
 
 
 def test_the_report_says_the_candidate_was_not_run_and_keeps_the_standard(
-    alone: _StandardOnly,
+    alone: _StandardOnly, report_of_both: str
 ) -> None:
     """候補の組の節は 1 行だけ。組の判定に「標準の組だけで決めた」を添え、標準の組の本文は、
-    もう 1 つの組の表に触れる 1 文が無いことのほかは、両組を走らせたときと同じ。"""
+    もう 1 つの組の表に触れる 1 文が無いことのほかは、両組を実行したときと同じ。"""
     text = (alone.directory / "report.md").read_text(encoding="utf-8")
     assert [line for line in text.splitlines() if line.startswith("## ")] == list(
         SEARCH_REPORT_HEADINGS
     )
     standard, candidate = _variant_parts(text)
     assert candidate == [f"{NOT_RUN}。"] * 8
-    before = _variant_parts(alone.before)[0]
-    assert sum(part.count(OTHER_TABLE) for part in before) == 1
-    assert standard == [part.replace(OTHER_TABLE, "") for part in before]
+    both, other = _variant_parts(report_of_both)
+    assert len(other) == 8 and not any(NOT_RUN in part for part in other)
+    assert sum(part.count(OTHER_TABLE) for part in both) == 1
+    assert standard == [part.replace(OTHER_TABLE, "") for part in both]
     assert "もう 1 つの組" not in text
     verdict = text.split("\n## ")[1]
     assert "（標準の組だけで決めた）" in verdict
@@ -106,22 +112,9 @@ def test_the_report_says_the_candidate_was_not_run_and_keeps_the_standard(
     assert "最終検証に進める条件" in verdict and "満たさない（" in verdict
 
 
-def test_the_run_screen_says_the_candidate_was_not_run(
-    alone: _StandardOnly, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    """`experiment run` の画面: 候補の組は「走らせていない」。計算はせず、結末だけを差し替える。"""
-    manifest = read_experiment_manifest(alone.directory)
-    finished = SimpleNamespace(
-        manifest=manifest,
-        directory=alone.directory,
-        expected_run_id=None,
-        result=alone.outcome,
-        report=alone.directory / "report.md",
-        report_error=None,
-    )
-    monkeypatch.setattr(composition, "run_experiment", lambda **_: finished)
-    code, output = _run(alone.setup, tmp_path / "out", "serial")
-    assert code == 0, output
+def test_the_run_screen_says_the_candidate_was_not_run(alone: _StandardOnly) -> None:
+    """`experiment run` の画面: 候補の組は「実行していない」。"""
+    output = alone.output
     assert "。標準の組だけで決めた）" in output
     assert "  standard の組の判定: INSUFFICIENT_EVIDENCE" in output
     assert "  候補の組: 実行していない（標準の組が満たさなかったため）" in output
@@ -173,7 +166,7 @@ def test_the_final_validation_refuses_it_because_it_does_not_meet_the_standard(
 
 
 def test_the_research_screen_shows_the_version(alone: _StandardOnly, tmp_path: Path) -> None:
-    """研究の画面: 「結果」と「診断」のタブが止まらず、候補の組は「走らせていない」。"""
+    """研究の画面: 「結果」と「診断」のタブが止まらず、候補の組は「実行していない」。"""
     directory = tmp_path / "v1"
     shutil.copytree(alone.directory, directory)
     view = rv._run_version(directory)

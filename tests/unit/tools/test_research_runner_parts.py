@@ -1,4 +1,4 @@
-"""実行器の部品の試験。
+"""Voyager Research Engine の部品のテスト。
 
 理由の表・問いの文・答えの読み方・空きと見積り・包みとの約束・排他・状態の読み書き。
 """
@@ -33,7 +33,7 @@ from tools.ops.research_runner.texts import (
     weekly_body,
 )
 
-#: D25 §4.7 の表の理由の識別子（全体の道具の失敗は表示が `TOOL_FAILURE`）。
+#: D25 §4.7 の表の理由の識別子（全体のツールの失敗は表示が `TOOL_FAILURE`）。
 DESIGNED = {
     "SAME_FAILURE_TWICE",
     "RUN_OVER_ESTIMATE",

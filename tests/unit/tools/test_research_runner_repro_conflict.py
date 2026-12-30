@@ -1,11 +1,11 @@
 """再現の仕事の版のフォルダの食い違いの止まりへの答え 3「1 回目の再現の結果を採って続ける」
-（D37 §5.3.8 の決定 2・4 と確認 2〜6。issue #386 の止まり）を、偽物の AWS の口と置き場の口で試す。
+（D37 §5.3.8 の決定 2・4 と確認 2〜6。issue #386 の止まり）を、偽物の AWS の口と保存先の口で試す。
 AWS を呼ばない。データは人工のものだけ。
 
 - 答え 3 は再現の仕事の食い違いにだけ出る（計算・審査の仕事の食い違いには出ない。確認 3）。
 - 印の無いまま立った止まり（#386 の形）には、1 歩目に印を付けて issue に 1 回だけ書き足す
   （確認 4）。
-- 採る前の機械の確かめ 4 つ（確認 5）。合わなければ当てず、理由を issue に 1 回書く。
+- 採る前の機械の検査 4 つ（確認 5）。合わなければ当てず、理由を issue に 1 回書く。
 - 結果の記録と後片づけ（確認 6）。答え 1・2 の動きは変わらない。
 """
 
@@ -116,7 +116,7 @@ def _issue_comments(world: AwsWorld) -> list[str]:
 
 
 def _runner_comments(world: AwsWorld) -> list[str]:
-    """実行器が止まりの issue に書いた文（人間の答えの番号を除く）。"""
+    """Voyager Research Engine が止まりの issue に書いた文（人間の答えの番号を除く）。"""
     return [body for body in _issue_comments(world) if not body.strip().isdigit()]
 
 
@@ -133,7 +133,7 @@ def test_answer_three_is_added_only_to_the_reproduction_variant() -> None:
     held = options_for("VERSION_DIR_CONFLICT", variant=HELD_OUTPUT)
     assert marked[:2] == plain and len(plain) == 2  # 1・2 は変えない（推奨は 1 のまま）
     assert marked[2].action is Action.TAKE_FIRST_REPRO
-    assert held[2].action is Action.REFLECT_HELD  # 作業役の出力を残した組とは別の組
+    assert held[2].action is Action.REFLECT_HELD  # エージェントの出力を残した組とは別の組
     assert Action.TAKE_FIRST_REPRO not in {option.action for option in held}
     for other in ("RUN_ARTIFACT_CONFLICT", "REPRO_MISMATCH"):
         actions = {option.action for option in options_for(other, variant=REPRO_CONFLICT)}
@@ -295,7 +295,7 @@ def test_answer_three_ends_a_second_job_that_was_not_yet_written(tmp_path: Path)
     assert _launched_jobs(world) == [FIRST]
 
 
-# --- 採る前の機械の確かめ（確認 5） ---------------------------------------------------------
+# --- 採る前の機械の検査（確認 5） ---------------------------------------------------------
 
 
 @pytest.mark.parametrize(
@@ -327,7 +327,7 @@ def test_answer_three_is_not_applied_when_a_check_fails(
     written = _runner_comments(world)
     assert len(written) == 1 and said in written[0] and FIRST in written[0]
     assert "当てなかった" in written[0]
-    assert any(said in note for note in notes)  # 実行器のログにも出す
+    assert any(said in note for note in notes)  # Voyager Research Engine のログにも出す
     for _ in range(2):
         world.rig.step()
     assert len(_runner_comments(world)) == 1  # 同じ答えで重ねて書かない
@@ -384,7 +384,7 @@ def test_answer_two_ends_the_card_without_launching_the_second_job(tmp_path: Pat
     assert world.rig.card(CARD_ID)["repro"] is None
 
 
-# --- 人間の決定（2026-12-14、仮置き 1〜11）の後に足した試験 ------------------------------------
+# --- 人間の決定（2026-12-14、仮置き 1〜11）の後に足したテスト ------------------------------------
 
 #: 当てなかった理由の文の末尾（仮置き 5 の人間の決定）。
 NEXT_STEP = "答え 1・2 は今のまま使える。もう一度 3 と書けば確かめ直す"
@@ -601,8 +601,8 @@ def test_a_second_job_in_the_middle_of_launching_is_not_ended(tmp_path: Path) ->
 
 
 def test_a_three_already_read_before_the_mark_is_not_applied(tmp_path: Path) -> None:
-    """直しの前の実行器が読み過ぎた「3」（答えの数が 2 の間に書かれた）は、印を付けた後も答えと
-    して読まない。"""
+    """直しの前の Voyager Research Engine が読み過ぎた「3」（答えの数が 2 の間に書かれた）は、
+    印を付けた後も答えとして読まない。"""
     world = _conflict_stop(tmp_path)
     _strip_mark(world)
     _answer(world, "3")
@@ -707,15 +707,15 @@ def test_without_a_lock_exit_code(tmp_path: Path, exit_code: int | None, said: s
         assert said in _runner_comments(world)[0]
 
 
-# --- PR #404 の設計との突き合わせで持ち越した試験（2026-12-14。コードは変えていない） -------------
+# --- PR #404 の設計との突き合わせで持ち越したテスト（2026-12-14。コードは変えていない） -----------
 
 
 def test_an_old_stop_is_not_marked_while_the_comments_cannot_be_read(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """答え 3 の文を書き足す直前に issue の書き込みの一覧を読めなければ、その 1 歩では書き足さず、
-    印も控えも付けず、次の 1 歩でやり直す（D37 §5.3.8 (9) の仮置き 13 の実装の注記 2）。やり直した
-    1 歩で、書き足しより前の「3」は控えに入り、答えとして読まない。"""
+    印も記録も付けず、次の 1 歩でやり直す（D37 §5.3.8 (9) の仮置き 13 の実装の注記 2）。やり直した
+    1 歩で、書き足しより前の「3」は記録に入り、答えとして読まない。"""
     from tests.fixtures.research_runner import FakeGitHub
     from tools.ops.hypothesis_cards.repo import ToolFailure
 
@@ -740,7 +740,7 @@ def test_an_old_stop_is_not_marked_while_the_comments_cannot_be_read(
     assert refused == [issue.number]
     card = world.rig.card(CARD_ID)
     assert card["reasons"][0]["variant"] is None  # 印を付けない
-    assert REPRO_SKIP_KEY not in card["checks"]  # 控えも取らない
+    assert REPRO_SKIP_KEY not in card["checks"]  # 記録も取らない
     assert _runner_comments(world) == []  # 書き足さない
     assert any(f"止まりの issue #{issue.number} を読めない（次の 1 歩）" in n for n in notes)
     _assert_untouched(world)
@@ -757,16 +757,16 @@ def test_an_old_stop_is_not_marked_while_the_comments_cannot_be_read(
 
 
 def test_the_skip_list_left_after_answer_two_skips_no_other_answer(tmp_path: Path) -> None:
-    """答え 2（このカードを終える）で終えると、読まない「3」の控えは消えずに残る（消すのは答え 3 を
-    当てたときだけ。仮置き 13 の実装の注記 3）。残った控えは issue の番号と書き込みの識別子つき
+    """答え 2（このカードを終える）で終えると、読まない「3」の記録は消えずに残る（消すのは答え 3 を
+    当てたときだけ。仮置き 13 の実装の注記 3）。残った記録は issue の番号と書き込みの識別子つき
     なので、その issue の書き足しより前の「3」のほかは読み飛ばさない。"""
     world = _conflict_stop(tmp_path)
     _strip_mark(world)
-    _answer(world, "3")  # 書き足しより前の「3」（控えに入る）
+    _answer(world, "3")  # 書き足しより前の「3」（記録に入る）
     issue = world.rig.world.issue_for("VERSION_DIR_CONFLICT")
     early = issue.comments[-1].identifier
     world.rig.step()  # 印を付けて書き足す
-    _answer(world, "2")  # 控えがあっても「2」は読む
+    _answer(world, "2")  # 記録があっても「2」は読む
     for _ in range(3):
         world.rig.step()
     assert world.job(SECOND)["state"] == "J5"
@@ -780,7 +780,7 @@ def test_the_skip_list_left_after_answer_two_skips_no_other_answer(tmp_path: Pat
         return _before_repro_mark(card, item, comment, number)
 
     here = issue.number
-    assert skipped(3, early, issue_number=here, variant=REPRO_CONFLICT)  # 控えにある「3」だけ
+    assert skipped(3, early, issue_number=here, variant=REPRO_CONFLICT)  # 記録にある「3」だけ
     later = str(int(early) + 1)  # 書き足しの後
     assert not skipped(3, later, issue_number=here, variant=REPRO_CONFLICT)
     assert not skipped(1, early, issue_number=here, variant=REPRO_CONFLICT)

@@ -1,4 +1,5 @@
-"""中断の途中に 2 通目の中断の合図を必ず入れる親（重ねた中断の試験の道具。D26 §3.4 の E6、D26-5）。
+"""中断の途中に 2 通目の中断の合図を必ず入れる親（重ねた中断のテストのツール。
+D26 §3.4 の E6、D26-5）。
 
 使い方::
 
@@ -8,7 +9,7 @@
 外から続けて送ると、間の空き方が機械の忙しさで変わり、OS が届く前に順番を入れ替えることもある。
 そこで、2 通目は親が決まった時点で自分に送り、1 通目が先に届いたことを次の形で確かめてある。
 
-1 通目を試験が外から送る時点（1 通目の扱いが始まってから 2 通目を送る）:
+1 通目をテストが外から送る時点（1 通目の扱いが始まってから 2 通目を送る）:
 
 - ``entering_handler``: 1 通目の受け手の中（受け手を差し替える前）。
 - ``before_stopping``: 中断の例外を受けた直後（子へ中断を送る前）。
@@ -144,7 +145,7 @@ def _interrupted_launch(launching: str, first: int, second: int) -> parallel_sea
         if job.label == launching:
             for signum in (first, second):
                 os.kill(os.getpid(), signum)
-                # 専用のスレッドが無ければ書き残されない。そのときは待つのをやめ、試験を落とす。
+                # 専用のスレッドが無ければ書き残されない。そのときは待つのをやめ、テストを落とす。
                 deadline = time.monotonic() + 30
                 while not recorded(signum) and time.monotonic() < deadline:
                     time.sleep(0.001)

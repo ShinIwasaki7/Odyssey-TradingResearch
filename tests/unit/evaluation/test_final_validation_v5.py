@@ -351,7 +351,7 @@ def _facts(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 _RUN: Final = RunId(ContentDigest.sha256("ab" * 32))
-#: 材料の読み出し（`segment_trade_facts`）は差し替えたので、結果の置き場は使わない。
+#: 材料の読み出し（`segment_trade_facts`）は差し替えたので、結果の保存先は使わない。
 _NO_REPOSITORY: Final = cast("ResultRepository", object())
 
 

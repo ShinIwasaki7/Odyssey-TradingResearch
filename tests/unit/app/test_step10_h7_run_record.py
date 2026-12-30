@@ -66,7 +66,7 @@ def test_section_2_carries_no_verdict_values() -> None:
 
 
 def test_every_artifact_hash_in_section_2_is_a_full_sha256() -> None:
-    """第 2 節の成果物の表（`runs/` の置き場の行）の SHA-256 の列は 64 桁の小文字の 16 進。
+    """第 2 節の成果物の表（`runs/` の保存先の行）の SHA-256 の列は 64 桁の小文字の 16 進。
 
     分析メモの行は手順 3 で作るので、まだ値が無い（「まだ無い」）。
     """

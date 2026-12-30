@@ -195,7 +195,7 @@ def _nested(generator: random.Random, leaves: Sequence[object], depth: int) -> o
 
 
 def _type_name(value: object) -> str:
-    """試験の名前（値そのものを使うと、番地や集合の並びで、走らせるたびに名前が変わる）。"""
+    """テストの名前（値そのものを使うと、番地や集合の並びで、実行するたびに名前が変わる）。"""
     return type(value).__name__
 
 

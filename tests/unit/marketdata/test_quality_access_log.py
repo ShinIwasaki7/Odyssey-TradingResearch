@@ -417,7 +417,7 @@ def test_a_read_permit_never_covers_quarantine_or_extra_outputs() -> None:
 
 def test_the_store_refuses_a_sealed_partition_before_opening_any_file(tmp_path: Path) -> None:
     store = ParquetSnapshotStore(tmp_path)
-    # partition のファイルは無い。許可の確かめがファイルを開く前に止める
+    # partition のファイルは無い。許可の検査がファイルを開く前に止める
     # （FileNotFoundError ではない）。
     with pytest.raises(HoldoutAccessViolation):
         store.read_partition("s1", SEALED_PID)
@@ -429,11 +429,11 @@ def test_the_store_refuses_a_sealed_partition_before_opening_any_file(tmp_path: 
 
 
 def _require_live_accesses(later: Sequence[QualityAccessRow]) -> None:
-    """監査の 2 行より後の行の確かめ（本物の記録の試験と、人工の行の試験の両方から呼ぶ）。
+    """監査の 2 行より後の行の検査（本物の記録のテストと、人工の行のテストの両方から呼ぶ）。
 
     終了の行には、それより前に同じ閲覧の開始の行が要り、どちらも 1 つの閲覧に 1 行まで。終了の行の
     無い開始の行は「結果不明」として残る記録なので通す（ADR-0035 第4項の 6。取り込みが強制終了
-    した走りの記録）。
+    した実行の記録）。
     """
     starts: set[str] = set()
     ends: set[str] = set()

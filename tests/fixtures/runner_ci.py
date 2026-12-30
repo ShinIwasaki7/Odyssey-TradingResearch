@@ -1,4 +1,4 @@
-"""台帳と定型 PR の CI の段（`tools.ops.runner_ci`）の試験の人工の入力。
+"""台帳と定型 PR の CI の段（`tools.ops.runner_ci`）のテストの人工の入力。
 
 台帳・カード・記録はすべて人工の値（成績・判定の値・価格を読まない・書かない）。
 """
@@ -20,7 +20,13 @@ from odyssey_fx.evaluation.adapters.fs_store import ledger_line_bytes
 from odyssey_fx.evaluation.adapters.review_store import review_line_bytes
 from odyssey_fx.evaluation.domain.final_validation import CandidateKey, FinalLedgerResult
 from tests.fixtures.evaluation.adoption_review import review_entry, review_lines
-from tests.fixtures.evaluation.trial_ledger import chain, experiment_id, finished, started
+from tests.fixtures.evaluation.trial_ledger import (
+    chain,
+    experiment_id,
+    finished,
+    started,
+    without_candidate,
+)
 from tests.fixtures.hypothesis_cards import RATIONALE
 from tools.ops.runner_ci.model import (
     Change,
@@ -49,11 +55,12 @@ GENERATOR: Final = "b" * 64
 
 
 def trial_ledger(count: int, *, name: str = "a") -> bytes:
-    """人工の試行台帳（`count` 行。開始と結末を交互に）。"""
+    """人工の試行台帳（`count` 行。開始と結末を交互に）。結末は、標準の組が満たさず候補の組を計算
+    しなかった版の形（D68 §3.3。通らないカードの、いま書かれる形）。"""
     entries = []
     for index in range(count):
         opening = started(f"{name}{index // 2}", nonce=f"{index // 2:032x}")
-        entries.append(opening if index % 2 == 0 else finished(opening))
+        entries.append(opening if index % 2 == 0 else without_candidate(finished(opening)))
     return b"".join(ledger_line_bytes(line) for line in chain(entries))
 
 

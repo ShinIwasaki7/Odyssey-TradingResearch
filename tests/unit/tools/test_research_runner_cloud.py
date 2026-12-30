@@ -1,9 +1,9 @@
-"""外の仕事の口と AWS の口（D37 §5.1・§5.8・§4.6、実装 PR 6）の部品の試験。AWS を呼ばない。
+"""外の仕事の口と AWS の口（D37 §5.1・§5.8・§4.6、実装 PR 6）の部品のテスト。AWS を呼ばない。
 
 - 外の仕事の状態×出来事表（D37 §5.8。必須表）の全マス（「—」の組と終端の J5 を含む）。
 - AWS の口が呼ぶ操作の一覧の固定（仮置き 61）と、起こす要求の中身（botocore の Stubber。
   仮置き 59）。
-- 台数（3 台）・審査（1 本）・月の費用（50 ドル。走っている仕事の残りの予約つき。仮置き 29）。
+- 台数（3 台）・審査（1 本）・月の費用（50 ドル。実行中の仕事の残りの予約つき。仮置き 29）。
 """
 
 from __future__ import annotations
@@ -387,7 +387,7 @@ def test_the_unreachable_clock_counts_from_the_first_failure(tmp_path: Path) -> 
     assert clock.note("h-1", NOW + timedelta(hours=3)) == timedelta(0)
 
 
-# --- done.json の読み方（D37 §5.2.1 の「実行器が読む項目」の表） ---------------------------------
+# --- done.json の読み方（D37 §5.2.1 の「実行器が読む項目」の表） ---------------
 
 
 def _done_json(**fields: object) -> bytes:

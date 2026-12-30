@@ -1,14 +1,15 @@
-"""探索の実験の run が、承認済みの時刻の規則の表の一覧を `--repo-root` から読むことの結合試験。
+"""探索の実験の run が、承認済みの時刻の規則の表の一覧を `--repo-root` から読むことの結合テスト。
 
 MT5 経路の run は、実行前の能力検査で承認済みの表の一覧
 （`docs/design/time_rules/approved_time_rule_tables.yaml`）を読む（D06 §18.9 の 3）。探索の実験と
-前さばきの run は、この基点を渡し忘れて、コマンドを打った場所（今のディレクトリ）の下を読んでいた。
-リポジトリの根の外から打つと、一覧が無くて止まるか、別の一覧を読んで全部の run が
-`FAILED_CAPABILITY` になった。この試験は、作業場の根から打った実行と、何も無い別の場所から打った
-実行の保存物が、全ファイルのバイト列まで同じことを確かめる。
+事前スクリーニングの run は、この基点を渡し忘れて、コマンドを打った場所（今のディレクトリ）の下を
+読んでいた。リポジトリのルートディレクトリの外から打つと、一覧が無くて止まるか、別の一覧を読んで
+全部の run が `FAILED_CAPABILITY` になった。このテストは、作業場のルートディレクトリから打った
+実行と、何も無い別の場所から打った実行の保存物が、全ファイルのバイト列まで同じことを確かめる。
 
-探索の単位を走らせる経路ごとに見る: 順番の実行・並列の子・並列の再現・採用審査の結線・前さばき。
-順番の再現は、準備（`_prepare_search`）と runner が順番の実行と同じなので省く（試験の時間のため）。
+探索の単位を実行する経路ごとに見る: 順番の実行・並列の子・並列の再現・採用審査の結線・
+事前スクリーニング。順番の再現は、準備（`_prepare_search`）と runner が順番の実行と同じなので省く
+（テストの時間のため）。
 
 場面は、人工の 1 分足の snapshot（標準の組と、30 分だけ無記録の候補の組）と、検証戦略 A の 1 試行・
 1 fold（選定と検証が半日ずつ）。人工データだけを使う（実価格・成績は読まない。値の中身は比べず、
@@ -77,13 +78,13 @@ def _prices() -> dict[UtcTime, tuple[str, str, str, str]]:
 
 @dataclass(frozen=True)
 class _Scene:
-    """作業場と、作業場の根から打った順番の実行の保存物。"""
+    """作業場と、作業場のルートディレクトリから打った順番の実行の保存物。"""
 
     repo: Path
     experiment: Path
     #: 何も無い別の場所（この下に承認済みの一覧は無い）。
     elsewhere: Path
-    #: どの実行も同じ置き場に書く（保存物に置き場の違いを出さない）。
+    #: どの実行も同じ保存先に書く（保存物に保存先の違いを出さない）。
     out: Path
     from_root: Path
     ledger_from_root: bytes
@@ -174,6 +175,7 @@ def scene(_fixed: None, tmp_path_factory: pytest.TempPathFactory) -> _Scene:
     (repo / BASE_EXPERIMENT).write_text(text, encoding="utf-8")
     install_policy_v3(
         repo,
+        meets=True,
         split=(
             "  split:\n"
             f'    range: {{start: "{_RANGE.start}", end: "{_RANGE.end}"}}\n'
@@ -202,6 +204,7 @@ def scene(_fixed: None, tmp_path_factory: pytest.TempPathFactory) -> _Scene:
         _start_from(patch, repo)
         code, output = _command("run", repo, out, "--experiment", str(experiment))
     assert code == 0, output
+    assert (out / "runs/experiments" / _NAME / "v1/search/candidate").is_dir()
     out.rename(from_root)
     return _Scene(
         repo=repo,
@@ -215,7 +218,7 @@ def scene(_fixed: None, tmp_path_factory: pytest.TempPathFactory) -> _Scene:
 
 @pytest.fixture
 def started_elsewhere(scene: _Scene, monkeypatch: pytest.MonkeyPatch) -> _Scene:
-    """何も無い別の場所でコマンドを打つ。試行台帳と置き場は空に戻す。"""
+    """何も無い別の場所でコマンドを打つ。試行台帳と保存先は空に戻す。"""
     _start_from(monkeypatch, scene.elsewhere)
     scene.ledger.write_bytes(b"")
     shutil.rmtree(scene.out, ignore_errors=True)
@@ -223,7 +226,8 @@ def started_elsewhere(scene: _Scene, monkeypatch: pytest.MonkeyPatch) -> _Scene:
 
 
 def test_the_scene_completes_and_trades_when_started_from_the_root(scene: _Scene) -> None:
-    """比べる相手が空でないこと: 作業場の根から打つと全部の run が完走し、約定がある。"""
+    """比べる相手が空でないこと: 作業場のルートディレクトリから打つと全部の run が完走し、
+    約定がある。"""
     assert _statuses(scene.from_root) == {RunStatus.COMPLETED.value}
     fills = [pl.read_parquet(path) for path in scene.from_root.glob("runs/*/FILLS.parquet")]
     assert sum(table.height for table in fills) > 0
@@ -269,7 +273,7 @@ def test_a_parallel_reproduction_started_elsewhere_reproduces(started_elsewhere:
 
 
 def test_a_review_run_started_elsewhere_completes(started_elsewhere: _Scene) -> None:
-    """採用審査の固定した試行の run（`review_run_wiring` の runner）を 1 単位だけ走らせる。"""
+    """採用審査の固定した試行の run（`review_run_wiring` の runner）を 1 単位だけ実行する。"""
     scene = started_elsewhere
     wiring = composition.review_run_wiring(
         manifest=read_experiment_manifest(scene.version_directory),
@@ -285,7 +289,7 @@ def test_a_review_run_started_elsewhere_completes(started_elsewhere: _Scene) -> 
 
 
 def test_a_screening_started_elsewhere_reads_the_signals(started_elsewhere: _Scene) -> None:
-    """前さばきの run が完走し、合図を読める（完走しなければ `trials` は空になる）。"""
+    """事前スクリーニングの run が完走し、合図を読める（完走しなければ `trials` は空になる）。"""
     scene = started_elsewhere
     code, output = _command(
         "screen",

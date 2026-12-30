@@ -146,7 +146,7 @@ def test_accept_mt5_prints_the_list_at_the_end(
     def accepted(**_: Any) -> object:
         return pending
 
-    # 確認済みハッシュの一覧（D03 §17.7）は暫定 snapshot の原ファイルの置き場とハッシュで作る。
+    # 確認済みハッシュの一覧（D03 §17.7）は暫定 snapshot の原ファイルの保存先とハッシュで作る。
     verified = VerifiedRawList(
         fetch_date="synthetic",
         fetch_manifest_sha256="b" * 64,

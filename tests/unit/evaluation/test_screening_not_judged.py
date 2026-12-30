@@ -1,9 +1,10 @@
-"""判定の関数は前さばきの型を入力に取らない（D46 §3.8 の 4・5。実装 PR 1）。
+"""判定の関数は事前スクリーニングの型を入力に取らない（D46 §3.8 の 4・5。実装 PR 1）。
 
-取引の診断（`test_trade_diagnostics_not_judged.py`）と同じ形。前さばきの型（合図の材料・候補・
+取引の診断（`test_trade_diagnostics_not_judged.py`）と同じ形。事前スクリーニングの型（合図の材料・候補・
 段・試行と カードの結果・扱いの形・線・分類）は、判定・選定の関数（`evaluation.domain.search`）の
 引数の型にも、戻り値の型にも、判定の結果の型の項目にも現れない。判定・選定と研究ポリシーの
-モジュールは前さばきのモジュールを import しない。前さばきの計算は実時計を読まない。
+モジュールは事前スクリーニングのモジュールを import しない。
+事前スクリーニングの計算は実時計を読まない。
 """
 
 from __future__ import annotations
@@ -17,7 +18,8 @@ from typing import Any, Final
 
 from odyssey_fx.evaluation.domain import research_policy, screening, search
 
-#: 前さばきの型（判定の関数が受け取ってはならないもの）の名前。モジュールが公開する型を全部数える。
+#: 事前スクリーニングの型（判定の関数が受け取ってはならないもの）の名前。
+#: モジュールが公開する型を全部数える。
 SCREENING_TYPES: Final[frozenset[str]] = frozenset(
     name
     for name in screening.__all__

@@ -41,7 +41,7 @@ REPO_ROOT: Final = Path(__file__).resolve().parents[3]
 #: 作業場に置く `uv.lock` の固定の文面（lock のダイジェストを依存の更新から切り離す）。
 FIXED_LOCK_TEXT: Final = "# synthetic uv.lock for the MT5 workspace fixture\n"
 
-#: 作業場の実験設定の置き場（リポジトリの根からの相対パス）。
+#: 作業場の実験設定の保存先（リポジトリのルートディレクトリからの相対パス）。
 EXPERIMENT_FILE: Final = "configs/experiments/strategy_a_mt5_synthetic.yaml"
 
 #: 作業場へ写す設定（正本の相対パス）。
@@ -163,10 +163,10 @@ def build_mt5_workspace(
     """作業場を作り、人工の 1 分足（`data` の区間）を受け入れて承認し、`run` の実験設定を書く。
 
     `months` は取得記録の要求の月（API の時刻の年と月）の並び。既定の `None` は `data` の始まりの
-    月 1 つだけ（既存の試験の snapshot を変えない）。月をまたぐ `data` では全部の月を渡す。
+    月 1 つだけ（既存のテストの snapshot を変えない）。月をまたぐ `data` では全部の月を渡す。
 
     `rule_coverage` は人工の時刻の規則の表の対象の期間（`from`・`to`）。既定の `None` は今までの
-    期間（既存の試験の表を変えない）。研究期間の日付の作業場（D50 の PR 3 の幅の表の場面）で使う。
+    期間（既存のテストの表を変えない）。研究期間の日付の作業場（D50 の PR 3 の幅の表の場面）で使う。
     `rule_pairs` は、その表の対象の通貨ペア（既定の `None` は USDJPY だけ）。
     """
     repo = root / "repo"

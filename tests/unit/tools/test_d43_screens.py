@@ -1,4 +1,4 @@
-"""研究の画面の見直し D43 の実装 PR 1 の試験（上の帯・表示名・立案者・進行状況の画面の言葉）。
+"""研究の画面の見直し D43 の実装 PR 1 のテスト（上の帯・表示名・立案者・進行状況の画面の言葉）。
 
 すべて人工のデータ（`tools.viewer.demo_screens` が一時のフォルダに作る架空のカード・状態）。本物の
 `runs/`・作業用の写し・`research/` は開かない（D43 §10）。照合表（D43 §11.2）の P1〜P3・P7・P8 を
@@ -119,7 +119,7 @@ def _bar(page: str) -> str:
 
 
 def _bar_shape(bar: str) -> str:
-    """今いる印・行き先・右端の文を除いた上の帯（D43 §3.2 の試験）。"""
+    """今いる印・行き先・右端の文を除いた上の帯（D43 §3.2 のテスト）。"""
     shape = re.sub(r" aria-current='page'", "", bar)
     shape = re.sub(r"<a class='tab' href='[^']*'>([^<]*)</a>", r"<TAB>\1</TAB>", shape)
     shape = re.sub(r"<span class='tab(?: off)?'>([^<]*)</span>", r"<TAB>\1</TAB>", shape)
@@ -156,7 +156,7 @@ def test_the_demo_writes_every_kind_of_page(demo: Path) -> None:
     } <= written
     # 戦略と結果（D43 §5。実装 PR 2）: 一覧 1 枚と、架空の 45 戦略の戦略のページ。
     assert len(list((demo / "strategies").glob("*.html"))) == 45
-    assert len(list((demo / "cards").glob("*.html"))) == 41  # 主の作業木のカードの数
+    assert len(list((demo / "cards").glob("*.html"))) == 41  # 主の worktree のカードの数
 
 
 def test_p1_the_top_bar_is_the_same_on_every_page(demo: Path) -> None:
@@ -292,7 +292,7 @@ def test_d_the_gave_up_figure_says_what_happened_and_what_to_type(demo: Path) ->
 
 def test_d_the_machine_check_result_is_shown_in_words(demo: Path) -> None:
     """`--check` を付けた詳しい説明のページの 7 章は、検査に落ちた理由を識別子でなく言葉で出し、
-    検査の道具の細かい説明を後ろに今のまま並べる。検査を呼べなかったときも識別子を出さない
+    検査のツールの細かい説明を後ろに今のまま並べる。検査を呼べなかったときも識別子を出さない
     （D43 §9.2 の決定 18・19）。本物の検査を架空の世界に当てる。"""
     from tools.cards import readback
 

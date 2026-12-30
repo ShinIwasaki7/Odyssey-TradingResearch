@@ -542,7 +542,7 @@ class _Maker:
 
 
 def _type_name(value: object) -> str:
-    """試験の名前（値そのものを使うと、番地や集合の並びで、走らせるたびに名前が変わる）。"""
+    """テストの名前（値そのものを使うと、番地や集合の並びで、実行するたびに名前が変わる）。"""
     return type(value).__name__
 
 
@@ -664,7 +664,7 @@ def _engine_rows() -> Iterator[object]:
 
 
 def test_the_rows_of_a_real_run_flatten_as_before() -> None:
-    """人工の足で走らせたバックテストの全部の行が、前と同じ列になる。"""
+    """人工の足で実行したバックテストの全部の行が、前と同じ列になる。"""
     rows = list(_engine_rows())
     assert len(rows) > 50
     for row in rows:
@@ -830,7 +830,7 @@ def test_no_type_depends_on_the_order_of_the_two_former_steps() -> None:
 
     今は型の規則だけを当てる。答えが違いうるのは、器でもあり、器より先に判定する型（列挙・数・
     文字列など）でもある型だけで、そういう型は `odyssey_fx` に無い。足すときは、書き方を決めて
-    からこの試験を直す。
+    からこのテストを直す。
     """
     earlier = (Enum, Decimal, int, float, str, set, frozenset)
     for cls in _package_classes():

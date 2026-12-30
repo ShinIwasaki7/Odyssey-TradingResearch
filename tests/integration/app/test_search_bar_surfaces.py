@@ -4,16 +4,16 @@ D67 第3.1節の 2・4）。
 `app.composition.BarSurfaces` は、探索の実験の組（標準・候補）ごとに 1 回だけ作り、その組の全部の
 バックテストに引数で渡す。ここで確かめること:
 
-- 1 本ずつの探索・再現・採用審査・前さばきで、作る回数が組の数と同じ。次の組の分を作る時には、
-  前の組の分が残っていない。終わった後には 1 つも残らない（弱い参照で見る。不要メモリの回収は
-  止めておくので、回収を待たないと消えない持ち方も見つかる）。
+- 1 本ずつの探索・再現・採用審査・事前スクリーニングで、作る回数が組の数と同じ。
+  次の組の分を作る時には、前の組の分が残っていない。終わった後には 1 つも残らない（弱い参照で見る。
+  不要メモリの回収は止めておくので、回収を待たないと消えない持ち方も見つかる）。
 - 候補の組の足を読む直前に、標準の組の足が 1 本も残っていない。遅延の設定がある場合・同じ版の
   再実行（計算が全部使い回される場合）・再現・採用審査でも同じ。
 - 並列の実行と再現の親は、足も、足から作る面も、1 つも作らない。
 - 後の区間で使った面を前の区間のバックテストに使っても、作りたての面と保存物が 1 バイトも違わない。
 - 短い区間のバックテストの結線は、系列の全部の足を読まない（読んだ本数を数える）。
 - 研究のバックテストの面に、封印の許可を入れる欄も、許可も無い（D65 の仮置き 8【決定】）。許可が
-  通りうる 4 つの道（ビュー 2 つ・照合済みの足・公開フィードの組み立て）を、走らせた全部の
+  通りうる 4 つの道（ビュー 2 つ・照合済みの足・公開フィードの組み立て）を、実行した全部の
   バックテストで見る。
 
 場面は、標準と候補で足の値も無記録の足も違う小さな探索（`tests/fixtures/mt5/guard_scenes.py` の
@@ -80,7 +80,7 @@ class _Builds:
     def __init__(self) -> None:
         #: 作った面が読む snapshot（作った順）。
         self.made: list[str] = []
-        #: バックテストが読む snapshot（走った順）。
+        #: バックテストが読む snapshot（実行した順）。
         self.runs: list[str] = []
         #: 組み立てた公開フィードの数。
         self.feeds = 0
@@ -152,7 +152,7 @@ def reads() -> Iterator[BarReads]:
 @dataclasses.dataclass(frozen=True)
 class _Scene:
     workspace: scenes.SearchWorkspace
-    #: 並列で走らせた探索の出力（再現と審査が読む）。
+    #: 並列で実行した探索の出力（再現と審査が読む）。
     out: Path
 
     @property
@@ -168,7 +168,7 @@ class _Scene:
         ]
 
     def wiring(self, out: Path) -> composition.ReviewRunWiring:
-        """採用審査の、固定した試行の run の結線（全部の単位を走らせられる）。"""
+        """採用審査の、固定した試行の run の結線（全部の単位を実行できる）。"""
         repo = self.workspace.repo
         wiring = composition.review_run_wiring(
             manifest=read_experiment_manifest(self.out / _VERSION),
@@ -185,7 +185,7 @@ def scene(tmp_path_factory: pytest.TempPathFactory) -> Iterator[_Scene]:
     """探索を並列で 1 回通した場面。親が面を作ったら、その場で失敗する。"""
     root = tmp_path_factory.mktemp("bar-surfaces")
     with scenes.fixed_fingerprints() as patch:
-        workspace = scenes.build_search(root, lengths=scenes.PARALLEL_LENGTHS)
+        workspace = scenes.build_search(root, lengths=scenes.PARALLEL_LENGTHS, meets=True)
         out = root / "parallel"
         with pytest.MonkeyPatch.context() as parent:
 
@@ -265,6 +265,19 @@ def test_a_serial_search_builds_once_per_variant_and_lets_go(
             assert reads.held == 0, attempt
 
 
+def test_a_search_that_does_not_need_the_candidate_never_reads_its_bars(
+    builds: _Builds, tmp_path: Path
+) -> None:
+    """標準の組が満たさない版は、候補の組の足を 1 本も読まず、面も作らない（D68 §3.1）。"""
+    workspace = scenes.build_search(tmp_path)
+    with watched_bar_reads() as reads:
+        scenes.run_command(workspace.run_argv(tmp_path / "out", "serial"))
+        assert reads.snapshots() == [workspace.standard]
+        assert reads.held == 0
+    assert builds.made == [workspace.standard]
+    assert builds.alive == 0
+
+
 def test_a_serial_reproduction_builds_once_per_variant_and_lets_go(
     scene: _Scene,
     builds: _Builds,
@@ -325,7 +338,7 @@ def _units(
 def test_the_review_runs_build_once_per_variant_and_let_go(
     scene: _Scene, builds: _Builds, reads: BarReads, tmp_path: Path
 ) -> None:
-    """採用審査は、組ごとに全部の検証区間を続けて走らせる（`app.adoption_review._fixed_run`）。"""
+    """採用審査は、組ごとに全部の検証区間を続けて実行する（`app.adoption_review._fixed_run`）。"""
     wiring = scene.wiring(tmp_path)
     for variant in VARIANTS:
         for config, compiled in _units(wiring, variant, TrialPhase.VALIDATION):
@@ -393,7 +406,7 @@ def test_the_wiring_of_a_short_run_does_not_walk_all_bars(
         return times(**kwargs)
 
     class _Wired(Exception):
-        """結線が終わった（バックテストは走らせない）。"""
+        """結線が終わった（バックテストは実行しない）。"""
 
     def stop(*args: Any, **kwargs: Any) -> None:
         raise _Wired

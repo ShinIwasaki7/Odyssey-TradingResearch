@@ -1,9 +1,12 @@
-"""取り出しのときの場所の振り分けの判定（D40 §3.1、実装 PR 1）の試験。人工の値だけ。AWS を呼ばない。
+"""取り出しのときの場所の振り分けの判定（D40 §3.1、実装 PR 1）のテスト。
+人工の値だけ。AWS を呼ばない。
 
 - D40 §3.1.3 の判定の表の全行（1〜11）を、表の形で当てる。行 9（設定の形が違う）は設定を読む所の
-  道具の失敗として同じ表の中で当てる。
-- 実行器が `place: auto` で判定を呼ぶ流れは `test_research_runner_intake_placement.py`（実装
-  PR 3）。ここには、AWS の口の無い実行器と壊れた `auto` の設定で取り出さないことだけを残す。
+  ツールの失敗として同じ表の中で当てる。
+- Voyager Research Engine が `place: auto` で判定を呼ぶ
+  流れは `test_research_runner_intake_placement.py`（実装
+  PR 3）。ここには、AWS の口の無い Voyager Research Engine と
+  壊れた `auto` の設定で取り出さないことだけを残す。
 """
 
 from __future__ import annotations
@@ -57,7 +60,7 @@ BASE = PlacementInputs(
 
 
 def _setting(place: str, **top: Any) -> dict[str, Any]:
-    """出荷ファイルの写しの `place` を置き換えた設定（研究の置き場の名前は出荷ファイルのまま）。"""
+    """出荷ファイルの写しの `place` を置き換えた設定（研究の保存先の名前は出荷ファイルのまま）。"""
     data = copy.deepcopy(SHIPPED)
     data["place"] = place
     if place == PLACE_AUTO:
@@ -67,7 +70,7 @@ def _setting(place: str, **top: Any) -> dict[str, Any]:
 
 
 #: D40 §3.1.3 の判定の表（行・設定・入力の差・判定（`None` = 取り出さない）・理由の記録）。
-#: 行 9 は判定ではなく設定を読む所の道具の失敗（理由の記録なし。Mac に倒さない）。
+#: 行 9 は判定ではなく設定を読む所のツールの失敗（理由の記録なし。Mac に倒さない）。
 TABLE: list[tuple[int, dict[str, Any], dict[str, Any], str | None, str | None]] = [
     # 1: 止まりなし、今月 10 ドル、AWS の進行中 1 枚、AWS の入口は空 → AWS
     (1, _setting("auto"), {}, "aws", "aws_free"),
@@ -86,7 +89,7 @@ TABLE: list[tuple[int, dict[str, Any], dict[str, Any], str | None, str | None]] 
     (7, _setting("auto"), {"aws_cards": 3, "mac_lane_busy": True}, None, "mac_lane_busy"),
     # 8: place: auto で、この 1 歩で S3 に届かなかった → 取り出さない（H5 (a)・H16 (a)）
     (8, _setting("auto"), {"reachable": False}, None, "unreachable"),
-    # 9: compute.yaml の形が違う → 取り出さない（道具の失敗。Mac に倒さない）
+    # 9: compute.yaml の形が違う → 取り出さない（ツールの失敗。Mac に倒さない）
     (9, _setting("auto", auto={"rule": "spare_first"}), {}, None, None),
     # 10: place: mac → Mac（いまのまま。枠の空きが要る。届くかは見ない）
     (10, _setting("mac"), {"reachable": False}, "mac", "fixed"),
@@ -205,11 +208,12 @@ def test_impossible_inputs_are_refused(changes: dict[str, Any]) -> None:
         replace(BASE, **changes)
 
 
-# --- 実行器（AWS の口が無い・設定が壊れているときは取り出さない） ------------------------------
+# --- Voyager Research Engine（AWS の口が無い・設定が壊れているときは取り出さない） ----------------
 
 
 def test_the_runner_without_cloud_ports_does_not_take_cards_under_auto(tmp_path: Path) -> None:
-    """`place: auto` で AWS の口か研究の置き場が無い実行器は、取り出さずに道具の失敗（Mac に
+    """`place: auto` で AWS の口か研究の保存先が無い Voyager Research Engine は、
+    取り出さずにツールの失敗（Mac に
     倒さない。D37 §5.8.1 の 1 への D40 の注記）。カードの場所の記録も書かない。"""
     rig = make_rig(tmp_path)
     rig.world.put_on_main(
@@ -229,8 +233,9 @@ def test_the_runner_without_cloud_ports_does_not_take_cards_under_auto(tmp_path:
 def test_the_runner_does_not_take_cards_under_a_broken_auto_setting(
     tmp_path: Path, auto: object
 ) -> None:
-    """判定の表の行 9: `place: auto` で項目 `auto` が壊れている・無いときも、実行器は取り出さず
-    道具の失敗（Mac に倒さない。D37 §5.8.1 の 1）。カードの場所の記録も書かない。"""
+    """判定の表の行 9: `place: auto` で項目 `auto` が壊れている・無いときも、
+    Voyager Research Engine は取り出さず
+    ツールの失敗（Mac に倒さない。D37 §5.8.1 の 1）。カードの場所の記録も書かない。"""
     setting = _setting("auto")
     if auto is None:
         del setting["auto"]

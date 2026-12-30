@@ -2,26 +2,26 @@
 
 T02 の人工データの作業場（足の 4 本値は取引が起きる人工の価格表 `trending_bars`。取引の診断の結合
 テストと同じ）に候補の組の snapshot と人工の基準の定義
-（`configs/baselines/breakout_both_h1_v1.yaml`。**試験用の定義で、宣言のパスは読まない**）を
-置き、試験用の研究ポリシー版 3（2 fold。**テスト用であり研究ポリシーではない**）を指す探索の
-実験を 1 試行で走らせる。
+（`configs/baselines/breakout_both_h1_v1.yaml`。**テスト用の定義で、宣言のパスは読まない**）を
+置き、テスト用の研究ポリシー版 3（2 fold。**テスト用であり研究ポリシーではない**）を指す探索の
+実験を 1 試行で実行する。
 
-1. 基準の実験が無い成果物の置き場でカードの実験を走らせる → 組ごとの成果物は「基準がまだ無い」
+1. 基準の実験が無い成果物の保存先でカードの実験を実行する → 組ごとの成果物は「基準がまだ無い」
    （表 2-B の B0 × F5）で、鍵（通貨・研究ポリシーの版・snapshot の組・定義の版）と基準の実験の
    識別子を持つ。結末記録はそのダイジェストを持つ。
-2. 同じ鍵の基準の実験（識別子は 1 の鍵のもの。**試験ではカードと同じ戦略・同じ格子**）を走らせて
-   から、同じ置き場でカードの実験を走らせる → 「比べた」（B2）。カードと基準が同じ戦略なので、両方に
+2. 同じ鍵の基準の実験（識別子は 1 の鍵のもの。**テストではカードと同じ戦略・同じ格子**）を実行して
+   から、同じ保存先でカードの実験を実行する → 「比べた」（B2）。カードと基準が同じ戦略なので、両方に
    値のある項目の差はすべて 0、日ごとの損益の相関は 1（ばらつきがあれば）、両方に建玉のある日は
    カードが建玉を持った日と同じ数。
-3. 先読みを持ち込まないことの確かめ（D45 §10）: 基準があってもなくても、カードの選定・判定・run の
+3. 先読みを持ち込まないことの検査（D45 §10）: 基準があってもなくても、カードの選定・判定・run の
    識別子・結果のダイジェストは同じ（比べは判定の入力にならない）。
 4. レポートの順 9 に小見出し「基準との比べ（判定に使わない）」が取引の診断の後に出て、判定の節
    （順 1〜8）には出ない。基準の実験そのもののレポートは「基準そのもの」と書く。
 5. 事前登録の時点の基準の定義（実験設定の `baseline_definition`。実装 A-3b）を書かない実験は、定義が
    ある作業場では比べを作らず「出せない（事前登録の記録に版が無い）」になり、鍵の行は「基準の定義の版が
    事前登録の記録に無い」（決定 A3b-2 = B・仮置き 9 = B）。書いた実験と run の識別子・結果の
-   ダイジェスト・選定・判定は同じ（D45 §10 の先読みを持ち込まないことの確かめ）。
-6. Mac で走るカードの流れ（D45 第18節）: 基準の版のディレクトリと `baseline_path_run_ids` の
+   ダイジェスト・選定・判定は同じ（D45 §10 の先読みを持ち込まないことの検査）。
+6. Mac で実行するカードの流れ（D45 第18節）: 基準の版のディレクトリと `baseline_path_run_ids` の
    経路の run だけを使い捨ての写しに置き、`experiment run --baseline-root` で渡すと「比べた」。
    経路の run を写さなければ「出せない」（カードは止まらない）。
 
@@ -71,7 +71,7 @@ ONE_TRIAL: Final = (
     "    - {instance: stop_level, parameter: lookback, values: [10]}"
 )
 _SYMBOLS: Final = ("USDJPY", "EURJPY", "GBPJPY", "AUDJPY", "EURUSD", "GBPUSD", "AUDUSD", "USDCHF")
-#: 試験用の基準の定義（人工。宣言のパスは比べでは読まない）。
+#: テスト用の基準の定義（人工。宣言のパスは比べでは読まない）。
 _DEFINITION: Final = (
     'schema_version: 1\ndefinition: "breakout_both_h1"\ndefinition_version: 1\ntimeframe: "1h"\n'
     "strategies:\n"
@@ -127,7 +127,7 @@ def setup(tmp_path_factory: pytest.TempPathFactory) -> _Setup:
         patch.setattr(t02_workspace, "sealed_raw_bars", lambda: trending_bars(sealed()))
         workspace = build_workspace(root)
         candidate = accept_candidate(workspace, root / "candidate")
-    install_policy_v3(workspace.repo)
+    install_policy_v3(workspace.repo, meets=True)
     ledger = workspace.repo / "research" / "trial_ledger.jsonl"
     ledger.parent.mkdir(parents=True, exist_ok=True)
     ledger.write_bytes(b"")
@@ -197,7 +197,7 @@ def test_with_the_same_strategy_as_baseline_every_difference_is_zero(setup: _Set
         report = _report(setup.with_baseline, "card_after", variant)
         assert report.state is BaselineState.COMPARED, report.detail
         assert report.key.experiment_name == setup.baseline_name
-        assert isinstance(report.baseline_git_commit, str)  # 試験の作業場は git の外なので空
+        assert isinstance(report.baseline_git_commit, str)  # テストの作業場は git の外なので空
         assert [item.metric for item in report.path] == list(COMPARED_METRICS)
         values = [item for item in report.path if item.difference is not None]
         values += [
@@ -215,7 +215,7 @@ def test_with_the_same_strategy_as_baseline_every_difference_is_zero(setup: _Set
 
 
 def test_the_comparison_does_not_change_the_judgement_or_the_runs(setup: _Setup) -> None:
-    """先読みを持ち込まないことの確かめ（D45 §10）: 基準の有無で判定・選定・run が同じ。"""
+    """先読みを持ち込まないことの検査（D45 §10）: 基準の有無で判定・選定・run が同じ。"""
     before = read_experiment_outcome(_version(setup.without, "card_before"))
     after = read_experiment_outcome(_version(setup.with_baseline, "card_after"))
     assert before is not None and after is not None
@@ -229,7 +229,8 @@ def test_the_comparison_does_not_change_the_judgement_or_the_runs(setup: _Setup)
         for item in fields(one):
             if item.name != "path":
                 assert getattr(one, item.name) == getattr(two, item.name), (variant, item.name)
-        # 経路の区間の run は、基準の実験が先に同じ設定で走らせた run を再利用する（試験ではカードと
+        # 経路の区間の run は、基準の実験が先に同じ設定で実行した run を再利用する（テストでは
+        # カードと
         # 基準が同じ戦略のため。D07 §19.6）。再利用の印のほかは同じ。
         assert [replace(row, run_reused=None) for row in one.path.segments] == [
             replace(row, run_reused=None) for row in two.path.segments
@@ -377,14 +378,15 @@ def test_the_path_run_ids_are_the_runs_of_the_baseline_path(setup: _Setup) -> No
     found = baseline_source.baseline_path_run_ids(directory)
     assert found and found == tuple(sorted(expected))
     assert all(run_directory(setup.with_baseline, run).is_dir() for run in found)
-    # 基準の版のディレクトリの無い置き場では結末記録も無いので空。
+    # 基準の版のディレクトリの無い保存先では結末記録も無いので空。
     assert baseline_source.baseline_path_run_ids(_version(setup.without, setup.baseline_name)) == ()
 
 
 def test_a_card_compares_against_a_disposable_copy_of_the_baseline(
     setup: _Setup, tmp_path: Path
 ) -> None:
-    """Mac で走るカードの流れ（D45 第18節）: 別の置き場で走った基準の版のディレクトリと経路の run
+    """Mac で実行するカードの流れ（D45 第18節）: 別の保存先で実行した基準の版のディレクトリと経路の
+    run
     だけを使い捨ての写しに置き、`--baseline-root` で渡すと「比べた」。写しに経路の run が無ければ
     「出せない」（カードは止まらない）。"""
     source = _version(setup.with_baseline, setup.baseline_name)

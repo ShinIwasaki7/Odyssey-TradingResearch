@@ -1,4 +1,4 @@
-"""作業用の写しの試験（D37 §5.3.1・§5.3.4、仮置き 43・53、§10 の 2「研究の画面の作業用の写しが
+"""作業用の写しのテスト（D37 §5.3.1・§5.3.4、仮置き 43・53、§10 の 2「研究の画面の作業用の写しが
 ETag の変わった物だけ取ってくること」）。AWS を呼ばない。中身は人工の文字列だけ。
 """
 
@@ -69,8 +69,8 @@ def test_sync_fetches_only_objects_whose_etag_changed(tmp_path: Path) -> None:
 
 
 def test_syncing_one_version_does_not_remove_the_others(tmp_path: Path) -> None:
-    """同じ写しの根に、版のディレクトリ 1 つ（評価のコマンドに渡す分）と全体（研究の画面の分）を
-    交互に写しても、互いの物を消さず、取り直しもしない。"""
+    """同じ写しのルートディレクトリに、版のディレクトリ 1 つ（評価のコマンドに渡す分）と全体（研究の
+    画面の分）を交互に写しても、互いの物を消さず、取り直しもしない。"""
     client = _seeded()
     store = memory_store(client)
     dest = tmp_path / "copy"
@@ -128,8 +128,8 @@ def test_fetching_a_version_dir_returns_the_baseline(tmp_path: Path) -> None:
 def test_an_object_gone_between_listing_and_reading_stops_the_fetch(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """一覧にあった物が読む前に消えたら、控えから落とさずに取ってくるのをやめる（落とすと、反映の
-    前の確かめで消えたことを見つけられない。Codex の取り込み後 4 巡目の指摘）。"""
+    """一覧にあった物が読む前に消えたら、記録から落とさずに取ってくるのをやめる（落とすと、反映の
+    前の検査で消えたことを見つけられない。Codex の取り込み後 4 巡目の指摘）。"""
     client = _seeded()
     source = VersionDir(memory_store(client), V1)
     original = client.get_object
@@ -221,12 +221,12 @@ def test_mirroring_mac_bindings_to_the_research_store(tmp_path: Path) -> None:
     puts = sum(1 for name, _ in client.calls if name == "put_object")
     assert mirror_bindings(local, remote, manifest) == (0, 0)
     assert sum(1 for name, _ in client.calls if name == "put_object") == puts
-    # 走らせ直しの退避で search/ が search.1/ へ移った: 古い名前の写しを消し、新しい名前で置く。
+    # 実行し直しの退避で search/ が search.1/ へ移った: 古い名前の写しを消し、新しい名前で置く。
     (repo / V1 / "search").rename(repo / V1 / "search.1")
     assert mirror_bindings(local, remote, manifest) == (1, 1)
     assert remote.read(f"{V1}/search/ledger_execution.json") is None
     assert remote.read(f"{V1}/search.1/ledger_execution.json") == b"one"
-    # 版のディレクトリごと手元から無くなった（移す道具で S3 に移した後など）: S3 の物は消さない。
+    # 版のディレクトリごと手元から無くなった（移すツールで S3 に移した後など）: S3 の物は消さない。
     import shutil
 
     shutil.rmtree(repo / V2)
@@ -249,7 +249,7 @@ def _puts(client: MemoryS3) -> int:
 def test_mirroring_does_not_overwrite_a_binding_record_it_did_not_copy(
     tmp_path: Path, sha256_tag: bool
 ) -> None:
-    """B: S3 に自分が写していない（控えに無い）別の中身の物があれば、何も書かずに止める。"""
+    """B: S3 に自分が写していない（記録に無い）別の中身の物があれば、何も書かずに止める。"""
     repo = tmp_path / "repo"
     _local_binding(repo, V1, data=b"local")
     _local_binding(repo, V2, data=b"two")
@@ -269,7 +269,7 @@ def test_mirroring_does_not_overwrite_a_binding_record_it_did_not_copy(
 
 
 def test_mirroring_adopts_an_identical_binding_record_without_writing(tmp_path: Path) -> None:
-    """B: 控えが失われても、S3 の物が同じ中身なら止めずに書かず、自分の写しとして控える。"""
+    """B: 記録が失われても、S3 の物が同じ中身なら止めずに書かず、自分の写しとして記録する。"""
     repo = tmp_path / "repo"
     _local_binding(repo, V1, data=b"same")
     client = MemoryS3()

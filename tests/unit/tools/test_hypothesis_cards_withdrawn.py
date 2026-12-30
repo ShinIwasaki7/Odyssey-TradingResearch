@@ -89,7 +89,7 @@ def test_the_same_content_passes_after_the_withdrawn_card_ended() -> None:
 def test_an_unlisted_card_still_blocks_with_both_the_card_and_the_declaration() -> None:
     result = screen_card(_world(listing=_listing()), card_bytes(_again()))
     assert result.reason == CARD_DUPLICATE_RULE
-    # 相手はカードと宣言の 2 つ。取り下げでは両方が外れる（上の試験）。
+    # 相手はカードと宣言の 2 つ。取り下げでは両方が外れる（上のテスト）。
     assert len(result.problems) == 2
     assert any("/done/" in item for item in result.problems)
     assert any("configs/strategies/" in item for item in result.problems)
@@ -337,7 +337,8 @@ def test_a_card_without_an_ending_record_still_blocks() -> None:
 
 
 def test_the_midway_reasons_are_the_stops_a_human_can_end_before_the_report() -> None:
-    """実行器の止まりの表とそろえる。表に理由が増えたら、取り下げてよい終わり方かをここで決める。"""
+    """Voyager Research Engine の止まりの表とそろえる。
+    表に理由が増えたら、取り下げてよい終わり方かをここで決める。"""
     endable = {
         row.identifier
         for row in REASONS.values()

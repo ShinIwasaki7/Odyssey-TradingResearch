@@ -1,4 +1,4 @@
-"""部品の日本語の説明（D30 §4.2・§9 の試験 R2・D1、D30-3 (c)・D30-9 (a) の決定）。
+"""部品の日本語の説明（D30 §4.2・§9 のテスト R2・D1、D30-3 (c)・D30-9 (a) の決定）。
 
 - R2: カタログの全登録（説明を足した時点の 21 件と、その後に足した登録）に説明があり、
   差し込みと説明の名前が契約の入力・出力・パラメータと一致する。
@@ -10,8 +10,9 @@
 D1 の固定値は、説明を足す前の main（834e93a）で計算した値である。説明は指紋に入らないので、
 説明を書き足しても直しても、この値は変わってはならない。説明を足した後に増えた登録
 （`ADDED_AFTER_DESCRIPTIONS`）には「足す前」が無いので、説明が指紋に入らないことだけを確かめる。
-戦略ファイルも同じで、説明を足した後に登録された戦略ファイル（実行器の事前登録など）には「足す前」
-が無いので固定値の対象にしない。固定値の表にあるファイルがすべて在り、ハッシュが同じことを確かめる。
+戦略ファイルも同じで、説明を足した後に登録された戦略ファイル（Voyager Research Engine の事前登録
+など）には「足す前」が無いので固定値の対象にしない。固定値の表にあるファイルがすべて在り、ハッシュが
+同じことを確かめる。
 """
 
 from __future__ import annotations
@@ -204,7 +205,8 @@ def _strategy_files() -> list[Path]:
 def test_every_pinned_strategy_file_still_exists() -> None:
     """説明を足す前から在った戦略ファイルは、すべて今も在る（固定値の対象を黙って減らさない）。
 
-    説明を足した後に登録された戦略ファイル（実行器の事前登録など）には「足す前」が無いので、
+    説明を足した後に登録された戦略ファイル（Voyager Research Engine の事前登録など）には
+    「足す前」が無いので、
     固定値の表には足さない（`ADDED_AFTER_DESCRIPTIONS` と同じ扱い）。
     """
     names = {path.name for path in _strategy_files()}
@@ -294,5 +296,5 @@ def test_the_description_mappings_are_frozen() -> None:
 
 
 def test_a_contract_without_description_is_still_valid() -> None:
-    """既定は説明なし（D30 仮置き 24）。説明の有無は全登録の試験（R2）が守る。"""
+    """既定は説明なし（D30 仮置き 24）。説明の有無は全登録のテスト（R2）が守る。"""
     assert replace(ema.CONTRACT, description=None).description is None

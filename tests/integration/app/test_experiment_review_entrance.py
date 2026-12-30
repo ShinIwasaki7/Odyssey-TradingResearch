@@ -71,7 +71,6 @@ from tests.fixtures.evaluation.trial_ledger import (
     experiment_id,
     finished,
     started,
-    version_4,
     without_candidate,
     write_ledger,
 )
@@ -276,7 +275,7 @@ def test_order_5_an_execution_below_the_standard(tmp_path: Path) -> None:
 
 def test_order_5_an_execution_that_did_not_run_the_candidate_variant(tmp_path: Path) -> None:
     """候補の組を走らせていない版も、同じ「満たさない」の理由で断る（D68 §3.3）。"""
-    opening = version_4(_standard(started("a", purpose=StandardPurpose.STANDARD)))
+    opening = _standard(started("a", purpose=StandardPurpose.STANDARD))
     closing = without_candidate(finished(opening, verdict=SearchVerdict.BELOW_STANDARD))
     repo = _repo(tmp_path, chain([opening, closing]))
     _rejected(repo, tmp_path, "ENTRY_VERDICT_NOT_MEETS_STANDARD")

@@ -1,4 +1,4 @@
-"""すべての部品に当たる共通の守りの試験（D49 §5.4、決定 D49-P4・通知 6。実装 PR 1）。
+"""すべての部品に当たる共通の守りのテスト（D49 §5.4、決定 D49-P4・通知 6。実装 PR 1）。
 
 部品のカタログの全登録（今ある 30 件と、これから足すもの）を列挙して、次の守りを当てる。
 部品を足すと、ここが自動でその部品にも当たる。
@@ -15,11 +15,11 @@
   merge まで届かせない）。
 
 守り 3（今ある戦略が変わらない）は `test_existing_strategies_guard.py`、守り 4（ゴールデン）は
-`tests/golden/` の今の試験そのもの（`tests/golden/README.md` の注記）。
+`tests/golden/` の今のテストそのもの（`tests/golden/README.md` の注記）。
 
-後半は、守りの試験そのものが効くことの確かめ（D49 §8 の PR 1 の行）: わざと未来を読む人工の
+後半は、守りのテストそのものが効くことの検証（D49 §8 の PR 1 の行）: わざと未来を読む人工の
 部品・固定の一覧の行の書き換え・材料の無い登録・呼ぶたびに変わる部品・10 進数の文脈に依る部品・
-NumPy を import する部品で、それぞれの守りが落ちること。人工の部品は試験の中だけのもの。
+NumPy を import する部品で、それぞれの守りが落ちること。人工の部品はテストの中だけのもの。
 """
 
 from __future__ import annotations
@@ -83,7 +83,7 @@ from tools.ops.research_runner.bundle import catalog_document
 #: カタログの全登録（部品の名前と版の順）。部品を足すと、ここに自動で入る。
 KEYS: Final = sorted(INITIAL_CATALOG.registrations, key=lambda key: (key.component_id, key.version))
 
-#: リポジトリの根と、そこからの固定の一覧の場所（git で main の一覧を読むため）。
+#: リポジトリのルートディレクトリと、そこからの固定の一覧の場所（git で main の一覧を読むため）。
 REPO_ROOT: Final = Path(__file__).resolve().parents[3]
 CONTRACT_PINS_RELATIVE: Final = CONTRACT_PINS.relative_to(REPO_ROOT).as_posix()
 
@@ -137,7 +137,7 @@ _VALUE_TYPES: Final = {
 def test_every_material_uses_parameters_the_contract_accepts(key: ContractKey) -> None:
     """材料のパラメータは契約のとおり（名前・型・範囲・許す値・パラメータどうしの関係）。
 
-    契約が拒む値で呼んで「先読みが無い」と言っても確かめにならないため。
+    契約が拒む値で呼んで「先読みが無い」と言っても検証にならないため。
     """
     registration = _registration(key)
     material = _material(key)
@@ -193,7 +193,7 @@ def test_the_pinned_contract_list_matches_the_catalog() -> None:
     """固定の一覧とカタログが一致する（D49 §5.4 の 2）。
 
     今ある行の指紋が変われば落ちる。カタログにあって一覧に行の無い登録も落ちる（部品を足す
-    PR は、同じ PR で一覧の末尾に行を足す）。登録の件数を数える試験の代わり（通知 6）。
+    PR は、同じ PR で一覧の末尾に行を足す）。登録の件数を数えるテストの代わり（通知 6）。
     """
     assert contract_pin_problems(_digests(), load_contract_pins()) == []
 
@@ -212,7 +212,8 @@ def test_the_pinned_contract_list_keeps_every_row_of_main() -> None:
 
 
 def test_the_bundle_catalog_lists_every_registration_once() -> None:
-    """発想役と図の書き手の束の部品の一覧（`catalog/components.json`）に、全登録が 1 行ずつ載る。"""
+    """発想役と図の書き手のエージェント入力用ディレクトリの部品の一覧
+    （`catalog/components.json`）に、全登録が 1 行ずつ載る。"""
     document = json.loads(catalog_document())
     rows = [(item["name"], item["version"]) for item in document["components"]]
     assert len(rows) == len(set(rows))
@@ -237,7 +238,7 @@ def test_no_registration_uses_numpy(key: ContractKey) -> None:
     assert numpy_problems(_registration(key)) == []
 
 
-# --- 守りの試験そのものが効くことの確かめ（人工の部品） -------------------------------------
+# --- 守りのテストそのものが効くことの検証（人工の部品） -------------------------------------
 
 
 def _last_price(inputs: ResolvedInputsView) -> Price:
@@ -249,7 +250,7 @@ def _last_price(inputs: ResolvedInputsView) -> Price:
 
 
 def _probe(evaluate: object) -> ComponentRegistration:
-    """EMA の契約を借りた人工の部品（試験の中だけ。カタログには載らない）。"""
+    """EMA の契約を借りた人工の部品（テストの中だけ。カタログには載らない）。"""
     assert callable(evaluate)
     return ComponentRegistration(
         contract=ema.CONTRACT,
@@ -312,7 +313,7 @@ def test_the_lookahead_guard_catches_a_part_that_reads_past_its_inputs() -> None
 
 
 def test_the_lookahead_guard_rejects_a_material_without_any_output() -> None:
-    """1 度も出力の無い材料は、確かめにならないので落ちる。"""
+    """1 度も出力の無い材料は、検証にならないので落ちる。"""
 
     def never(series: Sequence[GuardBar], t: int) -> ResolvedInputs | None:
         del series, t
@@ -416,7 +417,7 @@ def _commit(repo: Path, home: Path, text: str, message: str) -> str:
 def _pr_checkout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pr_text: str) -> Path:
     """CI が PR で取り出す形を人工の履歴で作る。
 
-    main の先端 M0 に PR の枝 P を重ねた merge 用のコミットを取り出し、その後に main が M1 へ
+    main の先端 M0 に PR のブランチ P を重ねた merge 用のコミットを取り出し、その後に main が M1 へ
     進む（M1 は一覧を変えない）。取り出しは 2 世代（`fetch-depth: 2`）なので、M0 と P は手元に
     あり、M1 は無い。
     """
@@ -484,7 +485,7 @@ def test_ci_catches_a_rewritten_row_against_the_main_the_pr_is_merged_onto(
 def test_reading_main_stops_when_main_has_no_such_list(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """一覧の名前や置き場を変えた PR は、main にその一覧が無いので、比べずに通らず止まる。"""
+    """一覧の名前や保存先を変えた PR は、main にその一覧が無いので、比べずに通らず止まる。"""
     checkout = _pr_checkout(tmp_path, monkeypatch, "ema 1 " + "a" * 64 + "\n")
     with pytest.raises(BaseUnreadable, match="main has no such file"):
         read_base_text(checkout, "renamed_pins.txt", environ={"GITHUB_ACTIONS": "true"})

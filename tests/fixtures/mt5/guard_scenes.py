@@ -1,4 +1,4 @@
-"""高速化の守りの試験（D65 第5.5節の表の 1〜3 行目）が使う、MT5 経路の人工の場面と比べ方。
+"""高速化の守りのテスト（D65 第5.5節の表の 1〜3 行目）が使う、MT5 経路の人工の場面と比べ方。
 
 場面は 3 つ。どれも人工の 1 分足から受け入れ・承認した snapshot と、作業場の実験設定を作る。
 
@@ -73,7 +73,7 @@ def _earlier(shift: timedelta) -> tuple[UtcTime, ...]:
     """1 時間足の始まりの時刻を `shift`（週の整数倍）だけ前へずらした並び。
 
     足の終わりを、取得の要求の月の終わりに寄せるために使う。月の残りはぜんぶ無記録の足になり、
-    表22 の計算が、戻らない窓の分だけ月の終わりまで続くためである（試験の時間を短くする）。
+    表22 の計算が、戻らない窓の分だけ月の終わりまで続くためである（テストの時間を短くする）。
     """
     return tuple(start - shift for start in _STARTS)
 
@@ -309,7 +309,8 @@ def _an_hour_earlier(path: pp.PricePath) -> pp.PricePath:
 
 
 #: 並列で実行する場面の、選定の区間と検証の区間の長さ（端数の fold を入れて 3 fold）。`build_search`
-#: の既定は、検証の区間が別の fold の選定の区間と同じなので、並列を頼んでも順番で走る（D68 第3.2節
+#: の既定は、検証の区間が別の fold の選定の区間と同じなので、
+#: 並列を頼んでも順番で実行される（D68 第3.2節
 #: の 4）。既定の 2 つの検証の区間はそのまま残り、閉じた取引がある。
 PARALLEL_LENGTHS: Final = ("18h", "1d")
 
@@ -319,11 +320,13 @@ def build_search(
     *,
     lengths: tuple[str, str] = ("1d", "1d"),
     rule_pairs: tuple[str, ...] | None = None,
+    meets: bool = False,
 ) -> SearchWorkspace:
     """探索の作業場。候補の組の足は、標準の組と同じ値動きを 1 時間早めたもの。
 
     時刻の規則の候補（同じ記録を 1 時間ずらして読む）をまねる。値も無記録の足も変わるので、
-    片方の組の足をもう片方で使うと、必ず保存物が変わる。
+    片方の組の足をもう片方で使うと、必ず保存物が変わる。`meets` なら、標準の組が条件をすべて
+    満たし、候補の組も計算する（既定では計算しない。D68 §3.1）。
     """
     path = _search_path()
     standard = _search_snapshot(
@@ -375,6 +378,7 @@ def build_search(
             "    partial_fold: AT_START\n"
             "    min_folds: 2"
         ),
+        meets=meets,
     )
     workspace = SearchWorkspace(
         repo=repo,
@@ -398,13 +402,15 @@ def build_search(
 _CONVERTED_DELAYS: Final = ((9, "30m"), (10, "75m"), (33, "45m"), (34, "90m"), (58, "50m"))
 
 
-def build_converted_search(root: Path) -> SearchWorkspace:
+def build_converted_search(root: Path, *, meets: bool = False) -> SearchWorkspace:
     """`build_search` と同じ値動きの EURUSD を取引し、USDJPY の足で円に直す探索の作業場。
 
     値は 1/100（1.5 前後）で、1 時間足が 5 本、遅れて届く。期間の分け方は、並列で実行できる
     `PARALLEL_LENGTHS`。円に直すための snapshot は、`build_search` の 2 つの組の物を使う。
     """
-    yen = build_search(root, lengths=PARALLEL_LENGTHS, rule_pairs=conversion.RULE_PAIRS)
+    yen = build_search(
+        root, lengths=PARALLEL_LENGTHS, rule_pairs=conversion.RULE_PAIRS, meets=meets
+    )
     path = _search_path()
     data = Interval(start=_SEARCH_STARTS[_SEARCH_DATA], end=_SEARCH_STARTS[len(path.hours)])
     traded = [

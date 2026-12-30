@@ -13,7 +13,7 @@
 | 開始位置の違う 2 つの run が、合流の条件（D36 §4.3 の 3）がそろった後に同じ答えを出す | 9・10 |
 | 途切れの後の作り直しが、守っている押し安値を新しい上昇が無いときだけ引き継ぐ | 11(3)(4) |
 
-答え合わせの並び（`tests.fixtures.strategy.swing.oracle`）は、山と谷の並びの試験
+答え合わせの並び（`tests.fixtures.strategy.swing.oracle`）は、山と谷の並びのテスト
 （`test_swing_memory_properties.py`）が部品と一致することを確かめたものを使う。
 """
 

@@ -1,7 +1,7 @@
 """テストの入力の申告の読み方と、守りのフック（D52 第4.2〜4.4節・第6.2節の 2）。
 
 守りのフックは、リポジトリの直下の `conftest.py` を一時の場所の小さなリポジトリに写し、別の
-プロセスの pytest で人工のテストファイルを走らせて確かめる（監査フックは登録を取り消せないので、
+プロセスの pytest で人工のテストファイルを実行して確かめる（監査フックは登録を取り消せないので、
 このプロセスには足さない）。
 """
 
@@ -80,7 +80,7 @@ def repo(tmp_path: Path) -> Path:
 
 
 def _pytest(repo: Path, source: str, *args: str) -> tuple[int, str]:
-    """人工のテストファイルを 1 つ置いて走らせ、終了コードと出力を返す。"""
+    """人工のテストファイルを 1 つ置いて実行し、終了コードと出力を返す。"""
     header = "import os, shutil\nfrom pathlib import Path\nimport pytest\nROOT = Path.cwd()\n"
     (repo / "tests/test_sample.py").write_text(header + textwrap.dedent(source), encoding="utf-8")
     env = {key: value for key, value in os.environ.items() if not key.startswith("PYTEST_")}
@@ -211,7 +211,7 @@ def test_reads_in_setup_and_teardown_and_module_fixtures_are_checked(repo: Path)
     ids=["skip", "xfail", "xpass", "swallowed"],
 )
 def test_the_outcome_of_the_test_does_not_hide_the_read(repo: Path, source: str) -> None:
-    # 1 本だけで走らせる（ほかの失敗があると、終了コードが 0 になる誤りに気づけない）。
+    # 1 本だけで実行する（ほかの失敗があると、終了コードが 0 になる誤りに気づけない）。
     code, output = _pytest(repo, source)
     assert code == 1, output
     assert "1 failed" in output

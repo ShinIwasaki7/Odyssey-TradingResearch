@@ -20,8 +20,8 @@ D08 §2.4 の規約に従う。
 - **コマンドを `subprocess` で起こす**（`experiment run` / `experiment report` / `experiment
   ledger`。D08 §2.3 の規約1）。
 - 作業場は封印 partition を持つ T02 の人工データの作業場（`t02_workspace.build_sealed_workspace`。
-  D08 §9.5 の例外、D09 §9.8 の Q2 決定）。試験用の研究ポリシー版 3（2 fold。**テスト用であり
-  研究ポリシーではない**）と登録簿と空の試行台帳を、テストの中のリポジトリの根に作る。
+  D08 §9.5 の例外、D09 §9.8 の Q2 決定）。テスト用の研究ポリシー版 3（2 fold。**テスト用であり
+  研究ポリシーではない**）と登録簿と空の試行台帳を、テストの中のリポジトリのルートディレクトリに作る。
 - 探索は既定の2軸 × 2値（`search_experiments.DEFAULT_AXES`）。15分足 EMA の期間 40 の2試行は
   コンパイルが拒否する（試行の失敗）。
 - **戦略の成績は読まない**（判定・指標の値を確かめない。確かめるのは記録の形と出どころ）。
@@ -97,7 +97,7 @@ from tests.fixtures.evaluation.search_experiments import install_policy_v3, writ
 #: 版 3 = 途中で止める実行）。
 _NAME = "strategy_b_search"
 
-#: 台帳のファイル（リポジトリの根からの相対パス。D09 §10.10）。
+#: 台帳のファイル（リポジトリのルートディレクトリからの相対パス。D09 §10.10）。
 _LEDGER = Path("research") / "trial_ledger.jsonl"
 
 #: D09 §11.5 の表の9見出し（この順で必ず出る）。
@@ -246,7 +246,7 @@ def workspace(tmp_path_factory: pytest.TempPathFactory) -> T02Workspace:
 
 @pytest.fixture(scope="module")
 def artifacts(tmp_path_factory: pytest.TempPathFactory) -> Path:
-    """版 1 と版 2 の成果物の基点（同じ研究の成果物の置き場をまねる）。"""
+    """版 1 と版 2 の成果物の基点（同じ研究の成果物の保存先をまねる）。"""
     return tmp_path_factory.mktemp("stage5-artifacts")
 
 
@@ -373,13 +373,14 @@ def test_2b_every_unit_is_in_the_table_and_the_counts_match_the_outcome(complete
 
 
 def _stopped_copy(completed: _Run, workspace: T02Workspace, root: Path) -> tuple[Path, Path]:
-    """完了した版 1 から途中で止まった状態を人工に作る（成果物の基点とリポジトリの根を返す）。
+    """完了した版 1 から途中で止まった状態を人工に作る
+    （成果物の基点とリポジトリのルートディレクトリを返す）。
 
     標準の組の fold 0 の選定区間の試行 1 の開始記録の後で止まった状態: 結末記録・レポート・
-    集約表・選定記録・fold 0 の検証区間と fold 1 の記録・経路の区間の記録・候補の組の記録を消し
-    （組の順は標準 → 候補で、組の中は全 fold の後に経路。改訂 PR の仮置き 35 (a)）、fold 0 の
-    試行 1 の試行記録だけを消す（開始記録は残す）。台帳は別のリポジトリの根へ、この実行の開始の
-    行までを写す。
+    集約表・選定記録・fold 0 の検証区間と fold 1 の記録・経路の区間の記録を消し（組の中は全 fold の
+    後に経路。候補の組は、標準の組が満たさないので始めから無い）、fold 0 の
+    試行 1 の試行記録だけを消す（開始記録は残す）。台帳は別のリポジトリのルートディレクトリへ、
+    この実行の開始の行までを写す。
     """
     artifacts = root / "artifacts"
     for entry in (completed.artifacts / "runs").iterdir():
@@ -388,7 +389,6 @@ def _stopped_copy(completed: _Run, workspace: T02Workspace, root: Path) -> tuple
     directory = _version_directory(artifacts, 1)
     shutil.copytree(completed.directory, directory)
 
-    shutil.rmtree(directory / SEARCH_DIRECTORY / Variant.CANDIDATE.value)
     search = directory / SEARCH_DIRECTORY / Variant.STANDARD.value
     shutil.rmtree(search / "path")
     (directory / EXPERIMENT_OUTCOME_FILE).unlink()

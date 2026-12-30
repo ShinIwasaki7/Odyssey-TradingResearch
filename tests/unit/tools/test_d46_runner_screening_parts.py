@@ -1,4 +1,5 @@
-"""前さばきを実行器に組み込む小さな部品（`tools.ops.research_runner.screening`。D46 実装 PR 4）。
+"""事前スクリーニングを Voyager Research Engine に組み込む小さな部品
+（`tools.ops.research_runner.screening`。D46 実装 PR 4）。
 
 設定の読み方（表示だけ・線なし・知らないキーを拒む）、取り出しの時点の記録と照合、起動の記録の
 排他、成果物の照合（試みの番号と起動の記録の識別子）、時間と最大メモリの読み方、事前登録の注記の

@@ -1,9 +1,9 @@
 """足のファイルが壊れているとき、どこで・どう止まるか（D67 第3.1節の表・第4.2節・第4.3節）。
 
-- 準備の照合: どの壊れ方でも、試行台帳にも記録票にも何も書かず、バックテストを 1 本も走らせずに、
+- 準備の照合: どの壊れ方でも、試行台帳にも記録票にも何も書かず、バックテストを 1 本も実行せずに、
   どのファイルが・なぜ使えないかを画面に出して終わる（終了コード 1）。1 本ずつの探索・並列の探索・
-  再現・前さばき・単一の実験で同じ。
-- 事前登録の確かめ: カードの棄却ではなく「道具の失敗」にする。足は 1 本も作らない。
+  再現・事前スクリーニング・単一の実験で同じ。
+- 事前登録の検査: カードの棄却ではなく「道具の失敗」にする。足は 1 本も作らない。
 - 準備の照合の後、使う前にファイルが替わったとき: 台帳の「開始」の行を残して、同じ形で止まる。
 
 - 並列の子は、準備の照合をやり直さない（親が済ませている）。
@@ -66,7 +66,7 @@ class _Scene:
         return path
 
     def argv(self, command: str, out: Path) -> list[str]:
-        """`command` の引数。空白の後ろは組の走らせ方。"""
+        """`command` の引数。空白の後ろは組の実行の仕方。"""
         name, _, mode = command.partition(" ")
         target = {
             "run": ["--experiment", str(self.workspace.experiment)],
@@ -98,14 +98,14 @@ def scene(tmp_path_factory: pytest.TempPathFactory) -> Iterator[_Scene]:
     root = tmp_path_factory.mktemp("damaged-bars")
     with scenes.fixed_fingerprints() as patch:
         patch.setattr(parallel_search, "free_memory_bytes", lambda: 1 << 50)
-        workspace = scenes.build_search(root, lengths=scenes.PARALLEL_LENGTHS)
+        workspace = scenes.build_search(root, lengths=scenes.PARALLEL_LENGTHS, meets=True)
         scenes.run_command(workspace.run_argv(root / "finished", "parallel"))
         yield _Scene(workspace=workspace, finished=root / "finished" / _VERSION)
 
 
 @pytest.fixture
 def damaged(scene: _Scene) -> Iterator[Callable[[str, str], Path]]:
-    """snapshot の 1 分足のファイルを壊す口。試験の終わりに元へ戻す。"""
+    """snapshot の 1 分足のファイルを壊す口。テストの終わりに元へ戻す。"""
     scene.workspace.empty_ledger()
     with damaging() as damage:
 
@@ -144,7 +144,7 @@ def test_the_preparation_stops_before_anything_is_written(
     command: str,
     kind: str,
 ) -> None:
-    # 前さばきと単一の実験は、標準の組の snapshot だけを使う。
+    # 事前スクリーニングと単一の実験は、標準の組の snapshot だけを使う。
     both = command.startswith(("run", "reproduce"))
     path = damaged(scene.workspace.candidate if both else scene.workspace.standard, kind)
     with no_bar_reads():

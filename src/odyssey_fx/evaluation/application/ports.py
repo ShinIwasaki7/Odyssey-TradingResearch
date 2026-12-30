@@ -410,6 +410,8 @@ class TrialLedgerRefusal(Enum):
     TAIL_CHANGED = "TAIL_CHANGED"
     #: 台帳が読めない。
     READ_FAILED = "READ_FAILED"
+    #: 足す行が読込の検査に合わない（書くと、次の読込から台帳全体が読めなくなる）。
+    LINE_INVALID = "LINE_INVALID"
     #: 書き込みか同期に失敗した（行が完全に残っていれば、次の読込で有効な行になる）。
     WRITE_FAILED = "WRITE_FAILED"
 

@@ -19,8 +19,8 @@
 `swap_assumed_total`・…）。辞書の項目の並びは `_fit_row_payload` の戻り値でだけ見える。直さずに、
 両方をそのまま固定する。
 
-値はすべて人工で、実データ・成績・2024 年以降の市場の値を持たない。乱数の置き場の名前（審査の
-乱数）は試験の中の固定の文字列を渡す。
+値はすべて人工で、実データ・成績・2024 年以降の市場の値を持たない。乱数の保存先の名前（審査の
+乱数）はテストの中の固定の文字列を渡す。
 """
 
 from __future__ import annotations
@@ -60,12 +60,12 @@ from odyssey_fx.evaluation.domain.adoption_review import (
 from odyssey_fx.evaluation.domain.variant import Paired
 from tests.fixtures.evaluation.adoption_review import review_entry, review_lines, rules_ref
 
-#: 期待値の置き場（`test_fs_store_roundtrip.py` と同じ。本 PR の仮置き）。
+#: 期待値の保存先のフォルダ（`test_fs_store_roundtrip.py` と同じ。本 PR の仮置き）。
 GOLDEN: Final = Path(__file__).resolve().parents[2] / "golden" / "records" / "expected"
 
 #: 人工の値の版の全体の識別子（16 進 64 文字）。
 _VERSION_ID: Final = "6" * 64
-#: 審査の乱数（数値の記録の置き場の名前）。人工の固定の文字列。
+#: 審査の乱数（数値の記録の保存先の名前）。人工の固定の文字列。
 _NONCE: Final = "b" * 32
 
 

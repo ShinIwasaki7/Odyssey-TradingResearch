@@ -1,7 +1,7 @@
-"""階層の検査の件数・照合値と、新旧の書式の読み方（D65 第4.6節・第5.5節の表の最後の行）。
+"""階層の検査の件数・ハッシュ値と、新旧の書式の読み方（D65 第4.6節・第5.5節の表の最後の行）。
 
 古い書式の見本 `tests/fixtures/backtest/old_capability_report.json` は、書式を変える前のプログラム
-（266a819e）で、下の `_run(children=5)` と同じ人工の run を走らせた `manifest.json` から、能力検査の
+（266a819e）で、下の `_run(children=5)` と同じ人工の run を実行した `manifest.json` から、能力検査の
 報告だけを切り出した物。15 分足 2 本を 5 分足 5 本で覆い、最後の 5 分（09:25〜09:30）が足りない。
 """
 
@@ -157,7 +157,7 @@ def _counts(coverage: int, basis: int, boundary: int, available: int, *, of: int
     return tuple(HierarchyCheckCount(check=name, count=of, passed=n) for name, n in passed.items())
 
 
-# --- 件数と照合値 -----------------------------------------------------------------
+# --- 件数とハッシュ値 -----------------------------------------------------------------
 
 
 def test_the_old_format_is_folded_into_counts_a_digest_and_the_failures(
@@ -193,7 +193,7 @@ def test_the_old_format_is_folded_into_counts_a_digest_and_the_failures(
     assert coverage.coverage_gaps == (Interval(start=_at("09:25"), end=_at("09:30")),)
     assert boundary.expected_boundary == _at("09:30")
     assert boundary.observed_boundary == _at("09:25")
-    # 同じ run を今のプログラムで走らせた報告とも、結果のファイルから読んだ報告とも等しい。
+    # 同じ run を今のプログラムで実行した報告とも、結果のファイルから読んだ報告とも等しい。
     assert report == output.manifest.capability_report == result.capability_report
 
 
@@ -201,7 +201,8 @@ def test_the_old_format_is_folded_into_counts_a_digest_and_the_failures(
 def test_the_old_and_the_new_format_read_as_the_same_report(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, children: int
 ) -> None:
-    """同じ run を、新しい書式で書いて読んだ報告と、古い書式を読んだ報告が等しい（照合値も）。"""
+    """同じ run を、新しい書式で書いて読んだ報告と、古い書式を読んだ報告が等しい
+    （ハッシュ値も）。"""
     output = _run(monkeypatch, children=children)
     directory = _write(tmp_path, output)
     new = _payload(directory)
@@ -304,7 +305,7 @@ def test_a_run_without_checks_has_no_counts_and_the_digest_of_nothing(tmp_path: 
 def test_a_run_whose_checks_all_pass_runs_and_keeps_only_the_counts(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """古いデータの経路で全部合格なら、「足が無い」と止まらずに走り、合格の記録は書かない。"""
+    """古いデータの経路で全部合格なら、「足が無い」と止まらずに実行し、合格の記録は書かない。"""
     output = _run(monkeypatch, children=6)
 
     assert output.result.status is RunStatus.COMPLETED

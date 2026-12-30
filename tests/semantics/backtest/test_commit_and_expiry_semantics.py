@@ -60,7 +60,7 @@ from tests.fixtures.backtest.paths import (
 )
 from tests.fixtures.strategy.strategy_a import strategy_a
 
-# --- 観測の道具 -------------------------------------------------------------
+# --- 観測のツール -------------------------------------------------------------
 
 
 class RecordingContext(EngineContext):
@@ -292,7 +292,7 @@ def test_every_order_event_of_a_run_is_committed_exactly_once() -> None:
 def test_a_redelivered_order_event_is_never_applied_twice() -> None:
     """上位 §4.7.13 A・D06 §4.4: 再配送で約定・balance 更新・予約解放を二重に実行しない。
 
-    経路2 を走らせ終えた台帳へ、run の中で確定した損切り決済の受付・約定イベントを
+    経路2 を実行し終えた台帳へ、run の中で確定した損切り決済の受付・約定イベントを
     **同じ `event_id` のまま**もう一度確定させようとする。台帳はそれを拒否し（終端した注文への
     遷移も、処理済みの識別子の再追加も受け付けない）、手元の台帳の残高・建玉・割当は
     変わらない。呼び出し側は `has_processed` で再配送を見分けられる。
@@ -398,7 +398,7 @@ def test_an_expiry_at_the_candidate_open_is_expressible_and_expires_first() -> N
     `open_time < expires_at` で検査してから候補を固定するので（D06 §5.3）、期限と始値が
     重なる注文は受付前拒否（`NO_CANDIDATE`）になり、注文そのものが作られない
     （次のテスト）。起きるようになるのは価格条件を待つ注文を入れる段階6 である（D06 §12）。
-    そこで D08 §6.2 の規約に従い、受付を経由せずに注文を台帳へ置いて run を走らせ、
+    そこで D08 §6.2 の規約に従い、受付を経由せずに注文を台帳へ置いて run を実行し、
     **表現できること**を固定する。
 
     置く注文: 候補 `[09:15,09:30)` の始値、期限 09:15。run は 09:15 から始め、戦略は助走が

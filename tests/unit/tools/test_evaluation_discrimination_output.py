@@ -1,6 +1,8 @@
-"""見分ける力の検査の出力先の守りと置き場（D31 §6.1。受入テスト DC-8 と `.gitignore` の 1 行）。
+"""見分ける力の検査の出力先の守りと保存先のフォルダ（D31 §6.1。受入テスト DC-8
+と `.gitignore` の 1 行）。
 
-一時ディレクトリを人工のリポジトリの根にして確かめる。本物の `runs/`・`research/`・`data/` には
+一時ディレクトリを人工のリポジトリのルートディレクトリにして確かめる。
+本物の `runs/`・`research/`・`data/` には
 触れない。
 """
 
@@ -109,5 +111,5 @@ def _ignored(path: str) -> bool:
 @pytest.mark.skipif(shutil.which("git") is None, reason="git is not available")
 def test_the_results_are_outside_version_control() -> None:
     assert _ignored("checks/evaluation_discrimination/20261201T000000Z_0123abcd/summary.json")
-    # リポジトリの根の checks/ だけを指し、他の階層の checks/ を巻き込まない。
+    # リポジトリのルートディレクトリの checks/ だけを指し、他の階層の checks/ を巻き込まない。
     assert not _ignored("tests/unit/checks/test_x.py")

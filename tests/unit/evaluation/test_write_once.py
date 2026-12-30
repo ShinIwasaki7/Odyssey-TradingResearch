@@ -314,9 +314,11 @@ def test_a_linked_run_directory_is_never_replaced(tmp_path: Path) -> None:
 
 
 def test_a_linked_runs_root_is_the_users_place_and_is_written_through(tmp_path: Path) -> None:
-    """成果物の根 `runs/` 自体はリンクでもよい（2026-09-28 の人間の決定。D06 §9.1、D07 §8.2）。
+    """成果物のルートディレクトリ `runs/` 自体はリンクでもよい
+    （2026-09-28 の人間の決定。D06 §9.1、D07 §8.2）。
 
-    検査はリンクを辿らないが、それは根の下（`<run_id>` 以降）だけである。根が別ディスク
+    検査はリンクを辿らないが、それはルートディレクトリの下（`<run_id>` 以降）だけである。
+    ルートディレクトリが別ディスク
     へのリンクなら、run の確保も置換も評価の書き出しもリンク先で行う。
     """
     disk = tmp_path / "disk"
@@ -340,10 +342,12 @@ def test_a_linked_runs_root_is_the_users_place_and_is_written_through(tmp_path: 
 
 
 def test_a_file_at_the_runs_root_is_refused_before_the_run(tmp_path: Path) -> None:
-    """根 `runs` が通常ファイルなら、実行前検査も書き出し前検査も型付きで失敗し、触れない。
+    """ルートディレクトリ `runs` が通常ファイルなら、実行前検査も書き出し前検査も型付きで失敗し、
+    触れない。
 
-    根はリンクでもよいが（D06 §9.1）、ディレクトリでないものの下には成果物を書けない。
-    実行前検査が「子の保存先は無い」と読んで run を走らせ、書き出しで未捕捉の例外になる
+    ルートディレクトリはリンクでもよいが（D06 §9.1）、
+    ディレクトリでないものの下には成果物を書けない。
+    実行前検査が「子の保存先は無い」と読んで run を実行し、書き出しで未捕捉の例外になる
     経路を塞ぐ（D06 §10.6）。
     """
     (tmp_path / "runs").write_text("not a root", encoding="utf-8")
@@ -359,7 +363,7 @@ def test_a_file_at_the_runs_root_is_refused_before_the_run(tmp_path: Path) -> No
 
 
 def test_a_dangling_link_at_the_runs_root_is_refused(tmp_path: Path) -> None:
-    """根 `runs` が先の無いリンクなら、リンクは許す規則の下でも型付きで失敗する。"""
+    """ルートディレクトリ `runs` が先の無いリンクなら、リンクは許す規則の下でも型付きで失敗する。"""
     (tmp_path / "runs").symlink_to(tmp_path / "nowhere")
     with pytest.raises(ArtifactAlreadyExists, match="not a directory"):
         require_run_directory_absent(tmp_path, "9" * 64)
@@ -397,7 +401,8 @@ def test_a_legacy_replaced_manifest_must_be_a_plain_file(tmp_path: Path, kind: s
 
 
 def test_a_file_at_the_runs_root_is_refused_on_replacement_too(tmp_path: Path) -> None:
-    """根 `runs` が通常ファイルなら、置換の経路でも型付きで失敗し、触れない（D06 §9.1）。"""
+    """ルートディレクトリ `runs` が通常ファイルなら、置換の経路でも型付きで失敗し、
+    触れない（D06 §9.1）。"""
     (tmp_path / "runs").write_text("not a root", encoding="utf-8")
     with pytest.raises(ArtifactAlreadyExists, match="not a directory"):
         reserve_run_directory(tmp_path, "9" * 64, replace=True)
@@ -437,9 +442,11 @@ def test_a_wrong_kind_of_entry_in_the_run_directory_is_refused(
 
 
 def test_a_file_at_the_out_directory_is_refused_before_the_run(tmp_path: Path) -> None:
-    """`--out` そのものが通常ファイルで根 `runs` がまだ無くても、実行前検査で型付きに失敗する。
+    """`--out` そのものが通常ファイルでルートディレクトリ `runs` がまだ無くても、
+    実行前検査で型付きに失敗する。
 
-    根の最も近い既存の祖先を見る（D06 §9.1）。見ないと、根の作成で未捕捉の例外になる。
+    ルートディレクトリの最も近い既存の祖先を見る（D06 §9.1）。
+    見ないと、ルートディレクトリの作成で未捕捉の例外になる。
     """
     out = tmp_path / "out"
     out.write_text("not a directory", encoding="utf-8")
@@ -457,7 +464,8 @@ def test_a_file_at_the_out_directory_is_refused_before_the_run(tmp_path: Path) -
 
 
 def test_a_missing_out_directory_is_created_with_the_root(tmp_path: Path) -> None:
-    """`--out` も根もまだ無ければ、祖先ごと作って書ける（既存の祖先はディレクトリ）。"""
+    """`--out` もルートディレクトリもまだ無ければ、祖先ごと作って書ける
+    （既存の祖先はディレクトリ）。"""
     out = tmp_path / "new" / "out"
     reserved = reserve_run_directory(out, "9" * 64)
     assert reserved.is_dir()

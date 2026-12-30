@@ -1,4 +1,4 @@
-"""mt5_api_probe（MT5 Python API の小規模な試験の道具）の単体テスト。
+"""mt5_api_probe（MT5 Python API の小規模な試験のツール）の単体テスト。
 
 MetaTrader5 は Windows 専用なので、ここでは偽の API を使う。人工データだけを使う。
 """

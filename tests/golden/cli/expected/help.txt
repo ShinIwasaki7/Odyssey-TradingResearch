@@ -266,8 +266,9 @@ options:
   --repo-root REPO_ROOT
                         実験設定のパスを解決し、`uv.lock` と作業ツリーの状態を読むリポジトリの位置
   --variant-mode {serial,parallel}
-                        探索の実験の標準と候補の組の実行方法。serial = 今の順番（既定）、parallel = 2
-                        つの子プロセスで同時に実行する（空きメモリが足りなければ順番に切り替える。D26 §3）
+                        探索の実験の実行方法。どちらも標準の組 → 必要なら候補の組の順。serial = 1
+                        つのプロセスで順番に実行する（既定）、parallel = 1 つの組の計算を 2 つの子プロセスに分ける（
+                        空きメモリが足りないか、検証の区間が別の期間の選定の区間と同じ版なら、順番に切り替える。D68 §3.2）
   --swap-tables SWAP_TABLES
                         スワップの値の版の保存先（data/swap_tables/）。実験設定が swap_table
                         を書くときだけ読む。既定は --snapshots の親の下の swap_tables
@@ -370,8 +371,9 @@ options:
   --repo-root REPO_ROOT
                         現在の環境の `uv.lock` を読むリポジトリの位置（設定ファイルは読まない）
   --variant-mode {serial,parallel}
-                        探索の実験の標準と候補の組の実行方法。serial = 今の順番（既定）、parallel = 2
-                        つの子プロセスで同時に実行する（空きメモリが足りなければ順番に切り替える。D26 §3）
+                        探索の実験の実行方法。どちらも標準の組 → 必要なら候補の組の順。serial = 1
+                        つのプロセスで順番に実行する（既定）、parallel = 1 つの組の計算を 2 つの子プロセスに分ける（
+                        空きメモリが足りないか、検証の区間が別の期間の選定の区間と同じ版なら、順番に切り替える。D68 §3.2）
   --swap-tables SWAP_TABLES
                         スワップの値の版の保存先（data/swap_tables/）。実験設定が swap_table
                         を書くときだけ読む。既定は --snapshots の親の下の swap_tables

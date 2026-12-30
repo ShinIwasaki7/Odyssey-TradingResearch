@@ -29,7 +29,8 @@ TEST-02 の (A)1・SWAP-3）。
 レポートの行・評価の記録の欄）で変わるときは写してよい（D50 の PR 3 の仮置き 22 = A）。そのときは
 差分の種類を PR の本文と `tests/golden/README.md` の更新の記録に書き、その行に無い変化なら写さない。
 3 場面の記録票 `manifest.json` と結果 `result.json`（計 6 つ）は、階層の検査の合格の記録を件数と
-照合値に替えた変更（D65 の実装 PR 3。仮置き 14 = A）で写した。D65 で写してよいのはこの 6 つだけ。
+ハッシュ値に替えた変更（D65 の実装 PR 3。仮置き 14 = A）で写した。
+D65 で写してよいのはこの 6 つだけ。
 
 人工データだけを使う（実価格・成績は読まない。値の中身は比べず、ダイジェストと行数だけを見る）。
 """
@@ -214,7 +215,7 @@ def _run(scenario: _Scenario, root: Path) -> _Ran:
         rule_coverage=scenario.rule_coverage,
     )
     if scenario.table:
-        # 置き場は既定（`--snapshots` の親の下の `spread_tables`）。値はすべて作り話。
+        # 保存先は既定（`--snapshots` の親の下の `spread_tables`）。値はすべて作り話。
         entry = trading_slot_of(TABLE_ENTRY)
         kind = kind_of("3", entry)
         assert kind is not None
@@ -232,7 +233,7 @@ def _run(scenario: _Scenario, root: Path) -> _Ran:
             encoding="utf-8",
         )
     if scenario.swap:
-        # 置き場は既定（`--snapshots` の親の下の `swap_tables`）。値はすべて 1（人工）。
+        # 保存先は既定（`--snapshots` の親の下の `swap_tables`）。値はすべて 1（人工）。
         tables = workspace.repo / "data/swap_tables"
         ref = write_swap_version(tables, SWAP_DAY - timedelta(days=7), SWAP_DAY + timedelta(days=7))
         workspace.experiment.write_text(

@@ -2,16 +2,15 @@
 
 順 7 の残課題 R4（D17 §3.3、D19 §5。D08 §7.5 の #72・§13.1 の未整備 1 件）: 採用審査の規則の
 版 2（D16 §7.2 の行 5 の版 2。決済通貨が米ドル・スイスフランなら「合う」）を、規則の層だけでなく
-審査の道具の結合の経路で確かめる。
+審査のツールの結合の経路で確かめる。
 
 作業場は `tests/integration/app/test_final_run.py` の CT-22 の作業場と同じ作り方（**人工データ**。
 `tests/fixtures/final_conversion.py`）: EURUSD（決済通貨は米ドル）の研究期間の OANDA MT5 の経路の
 人工の snapshot と、換算の snapshot（USDJPY。一定の人工の率）を標準・候補の 2 組置き、検証戦略 B の
-2 試行の探索の実験（`conversion_snapshots` つき）を `experiment run` で 1 回走らせる。封印の
+2 試行の探索の実験（`conversion_snapshots` つき）を `experiment run` で 1 回実行する。封印の
 snapshot・origin は置かない（審査は封印を読まない）。
 
-人工データの判定は「満たす」にならないので、試行台帳の結末の行の判定だけを人工の
-`MEETS_STANDARD` にする（`test_experiment_review.py` の `_promote` と同じ。開始の行は変えない）。
+条件の線は `meeting_lines` のとおり緩めてあり、両方の組が本当に「満たす」になる。
 
 確かめること（数値は読まない。終了コード・理由の識別子・審査台帳の行の項目だけ）:
 
@@ -20,18 +19,19 @@ snapshot・origin は置かない（審査は封印を読まない）。
 - 版 2 が当たる実行（版 2 の登録より後に開始した同じ版の再実行）: 行 5 が `FITS`（理由に
   `COST_MODEL_NEEDS_CAPABILITY` が無い）。
 - 円に直すための snapshot の足のファイルが壊れていても、取引する通貨のファイルと同じく、台帳に
-  書く前の準備で止まる（D67 第3.1節の 3。探索・再現・前さばき・事前登録の確かめ・採用審査。単一の
-  実験は `test_conversion_snapshot_pairing.py`）。
+  書く前の準備で止まる（D67 第3.1節の 3。探索・再現・事前スクリーニング・事前登録の検査・
+  採用審査。単一の実験は `test_conversion_snapshot_pairing.py`）。
 - 円に直すための snapshot からは足を作らず、1 分足の開始の時刻と終値だけを、組ごとに 1 度読む。
   準備の後に替わったファイルは、そこで見つかる（D67 第3.3節）。
-- どちらでも、審査の中の固定した試行の再実行（換算の snapshot を使う円以外の run）は最後まで走る
+- どちらでも、審査の中の固定した試行の再実行（換算の snapshot を使う円以外の run）は
+  最後まで実行される
   （行 3 の日またぎが `UNDETERMINED` でないことで、再実行が失敗せずに完走したことを示す。
   run が失敗すれば行 2・行 3 は `UNDETERMINED`。D16 §7.2）。
 
-この人工の候補は、固定した試行の検証区間に完了取引が無いので、証拠の最低線（`EVIDENCE_FLOOR_NOT_MET`）
-と行 2 の固定のスプレッド（`UNDETERMINED`。約定が無いと集中を測れない）で、版 2 でも「進める」には
-ならない。行 5 と関係の無いこの 2 つは人工データの性質なので、本テストは行 5・当たる版・再実行の
-完走だけを確かめ、全体の結果（進める）は確かめない（PR の仮置き）。
+この人工の候補は、固定した試行の検証区間に完了取引が無いので、行 2 の固定のスプレッド
+（`UNDETERMINED`。約定が無いと集中を測れない）が決まらず、版 2 では「保留」（終了コード 8）になる。
+行 5 と関係の無い人工データの性質なので、本テストは行 5・当たる版・再実行の完走だけを確かめ、
+全体の結果（進める）は確かめない（PR の仮置き）。
 """
 
 from __future__ import annotations
@@ -83,6 +83,7 @@ from tests.fixtures.evaluation.research_policies import (
     TEST_BASIS,
     TEST_COMPARISON_BASIS,
     append_registry_entry,
+    meeting_lines,
     policy_v3_text,
     write_policy,
 )
@@ -91,7 +92,7 @@ from tests.fixtures.evaluation.search_experiments import (
     TWO_FOLD_SPLIT,
     search_experiment_text,
 )
-from tests.fixtures.evaluation.trial_ledger import _promote, _trial_lines
+from tests.fixtures.evaluation.trial_ledger import _trial_lines
 from tests.fixtures.synthetic import market
 from tests.fixtures.synthetic.bar_reads import BarReads, no_bar_reads, watched_bar_reads
 from tests.fixtures.synthetic.damaged_bars import damage, damaging
@@ -101,15 +102,9 @@ from tools.ops.research_runner.adapters import LocalEvaluation
 
 pytestmark = pytest.mark.repo_inputs("docs/design/time_rules/")
 
-#: 選定 2 日・検証 2 日の 5 fold（試験用。`test_experiment_review.py` と同じ）。
+#: 選定 2 日・検証 2 日の 5 fold（テスト用。`test_experiment_review.py` と同じ）。
 _SPLIT = TWO_FOLD_SPLIT.replace('train_length: "4d"', 'train_length: "2d"').replace(
     'validation_length: "4d"', 'validation_length: "2d"'
-)
-#: 証拠の要件（試験用）: 区分 `ALL` だけ、検証の合計の最低件数 1。
-_SUFFICIENCY = (
-    "  sufficiency:\n    classes:\n"
-    '      - {name: ALL, min_train_trades_per_365d: "0", min_validation_trades_per_fold: 0,'
-    " min_validation_trades_total: 1}"
 )
 _AXES = "    - {instance: m15_ema, parameter: period, values: [10, 20]}"
 _RULES = Path("configs/policies/adoption_review")
@@ -203,10 +198,10 @@ def _write_workspace(repo: Path) -> Path:
     text = policy_v3_text(
         version=3,
         replace={
+            **meeting_lines(3),  # この人工データでは検証の区間に取引が無い
             "split": _SPLIT,
             "purpose": "  purpose: STANDARD",
             "basis": basis,
-            "sufficiency": _SUFFICIENCY,
             "comparison_basis": TEST_COMPARISON_BASIS.replace("USDJPY", "EURUSD"),
         },
     )
@@ -257,7 +252,6 @@ def env(tmp_path_factory: pytest.TempPathFactory) -> _Env:
         _run(repo, experiment, out)
         left = (reads.held, reads.held_closes)
     target = _trial_lines(repo)[-1].entry.experiment_id
-    _promote(repo, target, 1)
     return _Env(
         repo=repo,
         out=out,
@@ -272,7 +266,7 @@ def env(tmp_path_factory: pytest.TempPathFactory) -> _Env:
 
 @pytest.fixture(autouse=True)
 def restore(env: _Env) -> Iterator[None]:
-    """各テストは同じ出発点から始める（判定を書き換えた試行台帳・空の審査台帳・版 1 の規則）。"""
+    """各テストは同じ出発点から始める（探索の後の試行台帳・空の審査台帳・版 1 の規則）。"""
     repo = env.repo
     (repo / TRIAL_LEDGER_PATH).write_bytes(env.ledger)
     (repo / ADOPTION_REVIEW_LEDGER_PATH).write_bytes(b"")
@@ -328,7 +322,7 @@ def _row_5(entry: AdoptionReviewEntry) -> Paired[tuple[FitOutcome, tuple[Capabil
 
 
 def _rerun_finished(entry: AdoptionReviewEntry) -> bool:
-    """固定した試行の再実行が両組とも最後まで走った（行 3 が `UNDETERMINED` でない）。"""
+    """固定した試行の再実行が両組とも最後まで実行された（行 3 が `UNDETERMINED` でない）。"""
     swap = _row(entry, CostModelRow.SWAP_ROLLOVER)
     return all(outcome is not FitOutcome.UNDETERMINED for _, (outcome, _caps) in swap.items())
 
@@ -380,7 +374,7 @@ def _conversion_file(env: _Env, variant: Variant) -> Path:
     [
         ("run", Variant.CANDIDATE),
         ("reproduce", Variant.CANDIDATE),
-        ("screen", Variant.STANDARD),  # 前さばきは標準の組だけを使う
+        ("screen", Variant.STANDARD),  # 事前スクリーニングは標準の組だけを使う
     ],
 )
 def test_a_damaged_conversion_file_stops_the_preparation(
@@ -453,7 +447,7 @@ def _damaged_after_the_check(patch: pytest.MonkeyPatch, path: Path) -> None:
 
 @pytest.fixture
 def candidate_file(env: _Env) -> Iterator[Path]:
-    """候補の組の換算のファイル。試験の終わりに、始めの中身へ戻す。"""
+    """候補の組の換算のファイル。テストの終わりに、始めの中身へ戻す。"""
     path = _conversion_file(env, Variant.CANDIDATE)
     data = path.read_bytes()
     yield path
@@ -484,7 +478,7 @@ def test_a_conversion_file_that_changes_after_the_check_leaves_its_own_variant_u
     shutil.copytree(env.out, out, symlinks=True)
     for run in (out / "runs").iterdir():
         if run.name != "experiments":
-            shutil.rmtree(run)  # 保存済みの run を使い回さずに、走らせ直させる
+            shutil.rmtree(run)  # 保存済みの run を使い回さずに、実行し直させる
     _damaged_after_the_check(monkeypatch, candidate_file)
     code, stdout, stderr = _review(env, out=out)
     assert code == 7, stdout + stderr
@@ -519,15 +513,14 @@ def test_ct19_version_2_fits_a_usd_settled_candidate_started_after_it(
     code, stdout, stderr = _review(env, out=out)
     assert code == 7, stdout + stderr  # 実行番号 1 は版 2 の登録より前に開始した
     _run(repo, env.experiment, out)  # 同じ版の再実行（実行番号 2）は登録より後に開始する
-    _promote(repo, env.experiment_id, 2)
     code, stdout, stderr = _review(env, execution=2, out=out)
-    assert code == 7, stdout + stderr  # 行 5 と関係の無い人工データの性質で進めない（冒頭の注記）
+    assert code == 8, stdout + stderr  # 行 5 と関係の無い人工データの性質で保留（冒頭の注記）
     assert "CURRENCY_CONVERSION=FITS" in stdout
     assert "CURRENCY_CONVERSION=NEEDS_CAPABILITY" not in stdout
     first, second = _reviews(env)
     assert (first.execution, first.review_rules_ref.version) == (1, 1)
     assert _row_5(first) == Paired(standard=_NEEDS, candidate=_NEEDS)
     assert (second.execution, second.review_rules_ref.version) == (2, 2)
-    assert ReviewReason.COST_MODEL_NEEDS_CAPABILITY not in second.reasons
+    assert second.reasons == (ReviewReason.COST_MODEL_UNDETERMINED,)
     assert _row_5(second) == Paired(standard=_FITS, candidate=_FITS)
     assert _rerun_finished(second)

@@ -1,4 +1,4 @@
-"""条件つきの書き込みの本物の確かめの道具（D37 の仮置き 39）。AWS を呼ばずに Stubber で試す。"""
+"""条件つきの書き込みの本物の検証のツール（D37 の仮置き 39）。AWS を呼ばずに Stubber で試す。"""
 
 from __future__ import annotations
 

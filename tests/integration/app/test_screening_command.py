@@ -1,23 +1,26 @@
-"""前さばきのコマンド `experiment screen` の結合テスト（人工データ。D46 の実装 PR 2）。
+"""事前スクリーニングのコマンド `experiment screen` の結合テスト（人工データ。D46 の実装 PR 2）。
 
 T02 の人工データの作業場（足の 4 本値は取引が起きる人工の価格表 `trending_bars`。取引の診断の
-結合テストと同じ）で、試験用の研究ポリシー版 3（2 fold。**テスト用であり研究ポリシーではない**）を
-指す 1 試行の探索の実験に、前さばきを当てる。T02 の snapshot には 1 分足の系列が無いので、1 分足の
+結合テストと同じ）で、テスト用の研究ポリシー版 3（2 fold。**テスト用であり研究ポリシーではない**）を
+指す 1 試行の探索の実験に、事前スクリーニングを当てる。T02 の snapshot には 1 分足の系列が無いので、
+1 分足の
 読み口だけを「15 分足を読んで 1 分ごとに同じ 4 本値の足に分けたもの」に差し替える（人工。読みの
 制限は本物の読み口を通る）。1 時間足は snapshot の 1 時間足をそのまま読む。
 
 確かめること:
 
 - 成果物 `screening.json`・`screening.md` が書かれ、合図の数が判断履歴の注文の要求の数と一致する
-  （D46 §11 の PR 2 の試験）。前さばきの run は探索の実験の同じ単位（標準の組・最初の選定区間・
+  （D46 §11 の PR 2 のテスト）。
+  事前スクリーニングの run は探索の実験の同じ単位（標準の組・最初の選定区間・
   試行 0）と同じ識別子になる。
-- 判断履歴の作業場は消え、成果物の置き場には 2 つのファイルだけが残る。`runs/<run_id>/` は作らない
+- 判断履歴の作業場は消え、成果物の保存先には 2 つのファイルだけが残る。`runs/<run_id>/` は作らない
   （§11.1 の S-7）。
-- 先読みの確かめの 3: 1 分足と 1 時間足の読み口へは、前さばきの期間（最初の選定区間）だけを
+- 先読みの検査の 3: 1 分足と 1 時間足の読み口へは、事前スクリーニングの期間（最初の選定区間）だけを
   要求する。
-- 先読みの確かめの 4: 前さばきの成果物を版の置き場に置いてから探索の実験を走らせても、全単位の
-  run の識別子と結果のダイジェスト・判定が、前さばきの無い実行と同じ。
-- 同じ置き場に 2 回目を走らせると、何も書かずに拒否する。
+- 先読みの検査の 4: 事前スクリーニングの成果物を版の保存先に置いてから探索の実験を実行しても、
+  全単位の
+  run の識別子と結果のダイジェスト・判定が、事前スクリーニングの無い実行と同じ。
+- 同じ保存先に 2 回目を実行すると、何も書かずに拒否する。
 - 試行台帳（D46 第6.3節）: 開始の行は最初の run の前に、終わりの行は `screening.json` の後に入る。
   両方の組の比較の前提は本番の行と同じ値で、候補の組の足は開かない。開始の行を書けなければ run を
   始めず、終わりの行を書けなければ失敗（終了コード 1）になる。
@@ -61,7 +64,7 @@ from odyssey_fx.evaluation.domain.experiment import ExperimentStatus
 from odyssey_fx.evaluation.domain.search import (
     LedgerRowKind,
     ScreeningLedgerResult,
-    TrialLedgerEntryV3,
+    TrialLedgerEntryV4,
     TrialLedgerEvent,
     TrialPhase,
     TrialUnitKey,
@@ -83,13 +86,13 @@ ONE_TRIAL: Final = (
     "    - {instance: stop_level, parameter: lookback, values: [10]}"
 )
 _NAME: Final = "screening"
-#: 試験用の 2 fold の最初の選定区間（fold 0 の選定区間。どの検証区間にも入らない）。
+#: テスト用の 2 fold の最初の選定区間（fold 0 の選定区間。どの検証区間にも入らない）。
 PERIOD: Final = Interval(
     UtcTime.parse("2015-01-04T22:00:00Z"), UtcTime.parse("2015-01-08T22:00:00Z")
 )
 _ONE_MINUTE: Final = timedelta(minutes=1)
 _REAL_MINUTE_BARS: Final = composition._SearchMinuteBars.minute_bars
-#: 前さばきの読み口への要求（時間足の名前・組・bounds・window）。
+#: 事前スクリーニングの読み口への要求（時間足の名前・組・bounds・window）。
 _CALLS: list[tuple[str, Variant, Interval, Interval]] = []
 
 
@@ -179,7 +182,7 @@ def setup(tmp_path_factory: pytest.TempPathFactory) -> _Setup:
         patch.setattr(t02_workspace, "sealed_raw_bars", lambda: trending_bars(sealed()))
         workspace = build_workspace(root)
         candidate = accept_candidate(workspace, root / "candidate")
-    install_policy_v3(workspace.repo)
+    install_policy_v3(workspace.repo, meets=True)
     ledger = workspace.repo / "research" / "trial_ledger.jsonl"
     ledger.parent.mkdir(parents=True, exist_ok=True)
     ledger.write_bytes(b"")
@@ -194,7 +197,8 @@ def setup(tmp_path_factory: pytest.TempPathFactory) -> _Setup:
     )
     plain = root / "plain"
     screened = root / "screened"
-    # 実行器の置き場（版の置き場の screening/attempts/<試み>/）に前さばきの成果物を先に置く。
+    # Voyager Research Engine の保存先（版の保存先の screening/attempts/<試み>/）に
+    # 事前スクリーニングの成果物を先に置く。
     attempt = _version(screened) / "screening/attempts/1"
     _CALLS.clear()
     with pytest.MonkeyPatch.context() as patch:
@@ -216,12 +220,12 @@ def setup(tmp_path_factory: pytest.TempPathFactory) -> _Setup:
     )
 
 
-def _ledger_entries(repo: Path) -> list[TrialLedgerEntryV3]:
+def _ledger_entries(repo: Path) -> list[TrialLedgerEntryV4]:
     contents = read_trial_ledger_file(repo / TRIAL_LEDGER_PATH)
     assert isinstance(contents, TrialLedgerContents), contents
     entries = [line.entry for line in contents.lines]
-    assert all(isinstance(entry, TrialLedgerEntryV3) for entry in entries)
-    return [entry for entry in entries if isinstance(entry, TrialLedgerEntryV3)]
+    assert all(isinstance(entry, TrialLedgerEntryV4) for entry in entries)
+    return [entry for entry in entries if isinstance(entry, TrialLedgerEntryV4)]
 
 
 def _artifact(setup: _Setup) -> dict[str, object]:
@@ -258,14 +262,14 @@ def test_the_signals_are_the_entry_requests_of_the_same_unit_run(setup: _Setup) 
     trials = data["trials"]
     assert isinstance(trials, list) and len(trials) == 1
     trial = trials[0]
-    # 前さばきの run は探索の実験の同じ単位と同じ設定なので、同じ識別子になる。
+    # 事前スクリーニングの run は探索の実験の同じ単位と同じ設定なので、同じ識別子になる。
     assert trial["run_id"] == str(record.run_id)
     assert trial["entry_request_count"] == len(signals) > 0
     assert trial["signal_count"] + trial["outside_period_count"] == len(signals)
 
 
 def test_the_screening_leaves_no_run_directory(setup: _Setup) -> None:
-    # 版の置き場の下には前さばきの置き場だけがあり、runs/<run_id>/ も作業場も残らない。
+    # 版の保存先の下には事前スクリーニングの保存先だけがあり、runs/<run_id>/ も作業場も残らない。
     screened_runs = sorted(path.name for path in (setup.screened / "runs").iterdir())
     plain_runs = sorted(path.name for path in (setup.plain / "runs").iterdir())
     assert screened_runs == plain_runs
@@ -284,6 +288,7 @@ def test_a_screening_beforehand_changes_no_search_result(setup: _Setup) -> None:
     for variant in VARIANTS:
         _, before = read_unit_records(_version(setup.plain), variant)
         _, after = read_unit_records(_version(setup.screened), variant)
+        assert before  # どちらの組も計算している
         assert {key: (item.run_id, item.result_digest) for key, item in after.items()} == {
             key: (item.run_id, item.result_digest) for key, item in before.items()
         }
@@ -327,7 +332,7 @@ def test_the_ledger_has_the_two_lines_of_the_screening_before_the_search(setup: 
     # 見た区間は最初の選定区間だけで、本番の検証区間とは重ならない（D46 第6.1節）。
     assert opening.validation_intervals == (PERIOD,)
     assert not any(PERIOD.overlaps(item) for item in production.validation_intervals)
-    # 識別子は前さばき専用で、本番の実行番号は 1 から始まる。
+    # 識別子は事前スクリーニング専用で、本番の実行番号は 1 から始まる。
     assert opening.experiment_id != production.experiment_id
     assert opening.execution == production.execution == 1
     assert closing.status is ExperimentStatus.COMPLETED
@@ -355,7 +360,8 @@ def test_the_report_and_the_listing_show_the_screening_with_its_result(setup: _S
             str(setup.plain),
         ]
     )
-    # 逆照合 L11 は、別の基点で走らせた最新の実行の束縛の記録だけを見る（前さばきは対象の外）。
+    # 逆照合 L11 は、別の基点で実行した最新の実行の束縛の記録だけを見る（事前スクリーニングは
+    # 対象の外）。
     assert code == 0, listing
     listed = next(
         line for line in listing.splitlines() if line.startswith(f"| screening_{_NAME} |")
@@ -365,7 +371,7 @@ def test_the_report_and_the_listing_show_the_screening_with_its_result(setup: _S
 
 @contextmanager
 def _ledger_copy(setup: _Setup) -> Iterator[Path]:
-    """台帳を変える試験の後に、作業場の台帳を元のバイトに戻す。"""
+    """台帳を変えるテストの後に、作業場の台帳を元のバイトに戻す。"""
     path = setup.workspace.repo / TRIAL_LEDGER_PATH
     before = path.read_bytes()
     try:
@@ -378,7 +384,7 @@ def _ledger_copy(setup: _Setup) -> Iterator[Path]:
 def test_nothing_runs_when_the_start_line_cannot_be_written(
     setup: _Setup, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """決定 D46-Q8: 開始の行を書けなければ前さばきを始めず、終了コード 1。"""
+    """決定 D46-Q8: 開始の行を書けなければ事前スクリーニングを始めず、終了コード 1。"""
     monkeypatch.setattr(
         "odyssey_fx.app.screening._run_use_case", lambda *_, **__: pytest.fail("a run started")
     )
@@ -506,12 +512,13 @@ def test_no_row_is_written_when_no_trial_compiles(
 def test_a_lineage_may_name_a_search_row_but_not_a_screening_row(
     setup: _Setup, tmp_path: Path
 ) -> None:
-    """元の実行に前さばきの行を書いた設定は、始める前に断る（決定 D46-T1）。本番の行なら通る。"""
+    """元の実行に事前スクリーニングの行を書いた設定は、始める前に断る（決定 D46-T1）。
+    本番の行なら通る。"""
     entries = _ledger_entries(setup.workspace.repo)
     screening = next(item for item in entries if item.kind is LedgerRowKind.SCREENING)
     production = next(item for item in entries if item.kind is LedgerRowKind.SEARCH)
 
-    def run(origin: TrialLedgerEntryV3, name: str) -> tuple[int, str]:
+    def run(origin: TrialLedgerEntryV4, name: str) -> tuple[int, str]:
         text = setup.experiment.read_text(encoding="utf-8")
         text = text.replace(f"id: {_NAME}\n", f"id: {name}\n", 1) + (
             "lineage:\n"
