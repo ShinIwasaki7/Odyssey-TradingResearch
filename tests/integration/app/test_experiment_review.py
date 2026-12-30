@@ -6,9 +6,8 @@ T02 の人工データを受け入れて承認した作業場（`tests/fixtures/
 試行台帳と審査台帳・
 版管理の審査の規則（版 1 と登録簿の写し）を置き、検証戦略 B の 2 試行の探索の実験を 1 回実行する。
 
-人工データの判定は「満たす」にならないので、試行台帳の結末の行の判定だけを人工の値
-`MEETS_STANDARD`（両組。頻度区分 `ALL`）に書き換えた台帳を作る（開始の行は変えないので、成果物の
-束縛の記録はそのまま合う）。審査のツールはこの台帳と成果物から審査する。
+条件の線は `meeting_lines` のとおり緩めてあり、両方の組が本当に「満たす」になる。審査のツールは、
+その台帳と成果物から審査する。
 
 確かめること（数値は読まない。終了コード・理由の識別子・審査台帳の行の項目の有無・ハッシュだけ）:
 
@@ -33,7 +32,7 @@ import re
 import shutil
 from collections.abc import Iterator, Sequence
 from contextlib import redirect_stderr, redirect_stdout
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -72,11 +71,12 @@ from tests.fixtures.evaluation.adoption_review import REPO_ROOT, install_version
 from tests.fixtures.evaluation.research_policies import (
     TEST_BASIS,
     append_registry_entry,
+    meeting_lines,
     policy_v3_text,
     write_policy,
 )
 from tests.fixtures.evaluation.search_experiments import TWO_FOLD_SPLIT, write_search_experiment
-from tests.fixtures.evaluation.trial_ledger import _promote, _trial_lines
+from tests.fixtures.evaluation.trial_ledger import _trial_lines
 from tests.fixtures.synthetic.bar_reads import counts_when_called, no_bar_reads, watched_bar_reads
 from tests.fixtures.synthetic.damaged_bars import DAMAGES, MINUTE_DAMAGES, damage
 
@@ -140,6 +140,7 @@ def env(tmp_path_factory: pytest.TempPathFactory) -> _Env:
     text = policy_v3_text(
         version=3,
         replace={
+            **meeting_lines(3),
             "split": _SPLIT,
             "purpose": "  purpose: STANDARD",
             "basis": basis,
@@ -157,7 +158,6 @@ def env(tmp_path_factory: pytest.TempPathFactory) -> _Env:
     _run(workspace, experiment, out)
     lines = _trial_lines(workspace.repo)
     target = lines[-1].entry.experiment_id
-    _promote(workspace.repo, target, 1)
     return _Env(
         workspace=workspace,
         out=out,
@@ -189,7 +189,7 @@ def _declare(repo: Path, experiment_id: ExperimentId, execution: int, used: bool
 def restore(env: _Env) -> Iterator[None]:
     """各テストは同じ出発点から始める。
 
-    判定を書き換えた試行台帳・空の審査台帳・版 1 の規則・申告ファイルなし。
+    探索の後の試行台帳・空の審査台帳・版 1 の規則・申告ファイルなし。
     """
     repo = env.workspace.repo
     (repo / TRIAL_LEDGER_PATH).write_bytes(env.ledger)
@@ -293,6 +293,26 @@ def test_t7_a_proceeded_execution_is_not_reviewed_again(env: _Env) -> None:
     assert code == 7
     assert "理由の識別子: ENTRY_ALREADY_REVIEWED" in stdout
     assert (env.workspace.repo / ADOPTION_REVIEW_LEDGER_PATH).read_bytes() == before
+
+
+def test_a_candidate_without_enough_trades_does_not_proceed(
+    env: _Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """検証の取引が 0 件なら、研究ポリシーの最低件数 1 に届かず、進めない（D16 §4.2）。"""
+    fixed_run = adoption_review._fixed_run
+    monkeypatch.setattr(
+        adoption_review,
+        "_fixed_run",
+        lambda **arguments: replace(fixed_run(**arguments), trade_count=0),
+    )
+    code, stdout, stderr = _review(env)
+    assert code == 7, stdout + stderr
+    (entry,) = _reviews(env)
+    assert entry.result is ReviewResult.DO_NOT_PROCEED
+    assert [reason.value for reason in entry.reasons] == ["EVIDENCE_FLOOR_NOT_MET"]
+    assert {outcome for _, outcome in entry.evidence_floor.outcomes.items()} == {
+        FloorOutcome.NOT_MET
+    }
 
 
 # --- T5・T6 -------------------------------------------------------------------------
@@ -495,7 +515,6 @@ def test_t7c_a_new_rules_version_applies_only_to_executions_started_after_it(
     assert code == 0, stdout + stderr
     # 版 2 の登録より後に開始した実行（同じ版の再実行。実行番号 2）には版 2 が当たる。
     _run(env.workspace, env.experiment, out)
-    _promote(repo, env.experiment_id, 2)
     code, stdout, stderr = _review(env, execution=2, directory=directory, out=out)
     assert code == 0, stdout + stderr
     first, second = _reviews(env)

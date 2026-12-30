@@ -177,14 +177,16 @@ _DEFAULT_REFILL_TIMEFRAMES = Path("configs/calendars/timeframes_v1.yaml")
 
 
 def _add_variant_mode(command: argparse.ArgumentParser) -> None:
-    """探索の実験の組の実行方法の引数（D26-2 (a)。既定は今の順番）。"""
+    """探索の実験の実行方法の引数（D26-2 (a)。既定は順番）。"""
     command.add_argument(
         "--variant-mode",
         choices=[mode.value for mode in composition.VariantMode],
         default=composition.VariantMode.SERIAL.value,
         help=(
-            "探索の実験の標準と候補の組の実行方法。serial = 今の順番（既定）、parallel = 2 つの"
-            "子プロセスで同時に実行する（空きメモリが足りなければ順番に切り替える。D26 §3）"
+            "探索の実験の実行方法。どちらも標準の組 → 必要なら候補の組の順。serial = 1 つの"
+            "プロセスで順番に実行する（既定）、parallel = 1 つの組の計算を 2 つの子プロセスに"
+            "分ける（空きメモリが足りないか、検証の区間が別の期間の選定の区間と同じ版なら、順番に"
+            "切り替える。D68 §3.2）"
         ),
     )
 

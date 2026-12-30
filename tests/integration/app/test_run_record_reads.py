@@ -185,8 +185,9 @@ def _bench(root: Path, split: str) -> _Bench:
         setup=setup,
         root=root,
         table=table,
-        table_experiment=_two_trials(_search(setup, "reads_table", table=table)),
-        fixed_experiment=_two_trials(_search(setup, "reads_fixed", policy_version=6)),
+        # 比較の基準の名前にして、両方の組を計算させる（標準の組は条件を満たさない）。
+        table_experiment=_two_trials(_search(setup, "baseline_reads_table", table=table)),
+        fixed_experiment=_two_trials(_search(setup, "baseline_reads_fixed", policy_version=6)),
     )
 
 
@@ -387,6 +388,8 @@ def test_a_fixed_spread_search_has_no_mark_and_reads_each_unit_within_the_limit(
     assert "spread_table" not in _outcome(out, experiment)
     records = _unit_records(out, experiment)
     assert {record.unit.phase for record in records} == set(TrialPhase)
+    # 比較の基準の名前なので、両方の組を計算する。
+    assert (_directory(out, experiment) / "search/candidate").is_dir()
     units = Counter(record.run_id for record in records)
     for run_id, count in units.items():
         # 1 つの単位が記録票を読むのは、run の直後（か再利用の検査）の 1 回と、選定の区間なら

@@ -175,6 +175,7 @@ def scene(_fixed: None, tmp_path_factory: pytest.TempPathFactory) -> _Scene:
     (repo / BASE_EXPERIMENT).write_text(text, encoding="utf-8")
     install_policy_v3(
         repo,
+        meets=True,
         split=(
             "  split:\n"
             f'    range: {{start: "{_RANGE.start}", end: "{_RANGE.end}"}}\n'
@@ -203,6 +204,7 @@ def scene(_fixed: None, tmp_path_factory: pytest.TempPathFactory) -> _Scene:
         _start_from(patch, repo)
         code, output = _command("run", repo, out, "--experiment", str(experiment))
     assert code == 0, output
+    assert (out / "runs/experiments" / _NAME / "v1/search/candidate").is_dir()
     out.rename(from_root)
     return _Scene(
         repo=repo,

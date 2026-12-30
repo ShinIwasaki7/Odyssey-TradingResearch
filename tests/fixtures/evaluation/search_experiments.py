@@ -24,6 +24,7 @@ from odyssey_fx.app.cli.main import main
 from tests.fixtures.acceptance.t02_workspace import T02Workspace
 from tests.fixtures.evaluation.research_policies import (
     append_registry_entry,
+    meeting_lines,
     policy_v3_text,
     write_policy,
 )
@@ -75,10 +76,21 @@ _SNAPSHOT_LINE: Final = re.compile(r'^snapshot: "([0-9a-f]{64})"\n', re.MULTILIN
 
 
 def install_policy_v3(
-    repo: Path, *, version: int = 3, split: str = TWO_FOLD_SPLIT, trials: int = 100
+    repo: Path,
+    *,
+    version: int = 3,
+    split: str = TWO_FOLD_SPLIT,
+    trials: int = 100,
+    meets: bool = False,
 ) -> None:
-    """作業場にテスト用の研究ポリシー版 3 を書き、作業場の登録簿に1行足す（D09 §10.9）。"""
-    text = policy_v3_text(version=version, trials=trials, replace={"split": split})
+    """作業場にテスト用の研究ポリシー版 3 を書き、作業場の登録簿に1行足す（D09 §10.9）。
+
+    `meets` なら、どの版も条件をすべて満たし、候補の組も計算する（`meeting_lines`）。
+    """
+    replace: dict[str, str | None] = {"split": split}
+    if meets:
+        replace.update(meeting_lines(version))
+    text = policy_v3_text(version=version, trials=trials, replace=replace)
     write_policy(repo, "research_policy", version, text)
     append_registry_entry(repo, "research_policy", version)
 

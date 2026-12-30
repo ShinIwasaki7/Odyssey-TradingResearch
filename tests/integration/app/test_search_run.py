@@ -114,12 +114,13 @@ _NO_CANDIDATE = (
 
 @pytest.fixture(scope="module")
 def workspace(tmp_path_factory: pytest.TempPathFactory) -> T02Workspace:
-    """テスト用の研究ポリシー版 3（2 fold）・版 4（試行数の上限 3）・版 5（足切りを通らない）。"""
+    """テスト用の研究ポリシー版 3（2 fold。両組が条件をすべて満たす）・版 4（試行数の上限 3）・版 5
+    （足切りを通らない）。"""
     root = tmp_path_factory.mktemp("t02-search-run")
     built = build_workspace(root)
     # 探索の実験は標準・候補の両組の snapshot を書く（2026-10-21 改訂。D13-15 (a)）。
     install_candidate(built, root / "candidate")
-    install_policy_v3(built.repo)
+    install_policy_v3(built.repo, meets=True)
     install_policy_v3(built.repo, version=4, trials=3)
     text = policy_v3_text(version=5, replace={"split": TWO_FOLD_SPLIT, "selection": _NO_CANDIDATE})
     write_policy(built.repo, "research_policy", 5, text)
@@ -793,15 +794,14 @@ def test_6_the_next_fold_runs_after_a_fold_without_a_candidate(
     code, output = _run(workspace, out, _experiment(workspace, "nocand", policy_version=5))
     assert code == 0, output
     directory = _version(out, "nocand")
-    for variant in VARIANTS:
-        selections = read_selections(directory, variant)
-        assert sorted(selections) == [0, 1]
-        assert all(item.selected_trial_index is None for item in selections.values())
-        starts, _ = read_unit_records(directory, variant)
-        assert {unit.fold_index for unit in starts} == {0, 1}
-        assert all(unit.phase is TrialPhase.TRAIN for unit in starts)
-        # 候補なしの fold は取引しない現金の区間で、区間の run は無い（仮置き 15）。
-        assert read_path_records(directory, variant) == ({}, {})
+    selections = read_selections(directory, Variant.STANDARD)
+    assert sorted(selections) == [0, 1]
+    assert all(item.selected_trial_index is None for item in selections.values())
+    starts, _ = read_unit_records(directory, Variant.STANDARD)
+    assert {unit.fold_index for unit in starts} == {0, 1}
+    assert all(unit.phase is TrialPhase.TRAIN for unit in starts)
+    # 候補なしの fold は取引しない現金の区間で、区間の run は無い（仮置き 15）。
+    assert read_path_records(directory, Variant.STANDARD) == ({}, {})
     outcome = read_experiment_outcome(directory)
     assert outcome is not None and outcome.search is not None
     assert outcome.search.verdict.value == "BELOW_STANDARD"
@@ -825,15 +825,12 @@ def test_7_a_unit_failing_a_post_run_check_is_excluded_and_fails_the_search(
     outcome = read_experiment_outcome(directory)
     assert outcome is not None and outcome.status is ExperimentStatus.FAILED_POST_RUN_CHECK
     assert outcome.failed_checks == (PolicyCheck.EVALUATION_RULE_MATCHES,)
-    for variant in VARIANTS:
-        _, runs = read_unit_records(directory, variant)
-        record = runs[_unit(0, TrialPhase.TRAIN, 0, variant)]
-        assert record.outcome_checks[1].outcome is CheckOutcome.FAILED
-        assert '"metric_set_version":3' in record.outcome_checks[1].observed
-        for selection in read_selections(directory, variant).values():
-            assert {entry[2] for entry in selection.inputs} == {
-                CandidateStatus.EXCLUDED_POST_RUN_CHECK
-            }
+    _, runs = read_unit_records(directory, Variant.STANDARD)
+    record = runs[_unit(0, TrialPhase.TRAIN, 0)]
+    assert record.outcome_checks[1].outcome is CheckOutcome.FAILED
+    assert '"metric_set_version":3' in record.outcome_checks[1].observed
+    for selection in read_selections(directory, Variant.STANDARD).values():
+        assert {entry[2] for entry in selection.inputs} == {CandidateStatus.EXCLUDED_POST_RUN_CHECK}
     assert _ledger(workspace)[-1].entry.status is ExperimentStatus.FAILED_POST_RUN_CHECK
 
 

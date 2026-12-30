@@ -389,13 +389,17 @@ def _golden_reports() -> list[Path]:
 
 def test_the_detail_tables_are_cut_from_the_report_by_the_heading() -> None:
     """固定の期待値のレポート（形の版 1〜4 の診断を含む）から、組ごとの小見出しを切り出せて、
-    「結果」の 9 節目と同じ HTML（見出しの移る先の印だけが違う）になる（D48 §11.2 の 4）。"""
+    「結果」の 9 節目と同じ HTML（見出しの移る先の印だけが違う）になる（D48 §11.2 の 4）。候補の組の
+    小見出しは、候補の組を実行していない版にだけ無い（D68 §3.3）。"""
     reports = _golden_reports()
     assert len(reports) >= 5
+    seen = set()
     for path in reports:
         text = path.read_text(encoding="utf-8")
         tables = detail_tables(text)
-        assert set(tables) == {STANDARD, CANDIDATE}, path
+        not_run = "\n標準の組が満たさなかったので、実行していない。\n" in text
+        seen.add(not_run)
+        assert set(tables) == ({STANDARD} if not_run else {STANDARD, CANDIDATE}), path
         section = next(s for s in convert(text).sections if s.title.startswith("9. 診断"))
         for variant, detail in tables.items():
             plain = re.sub(r' id="diag-[a-z]+-t\d+"', "", detail)
@@ -407,6 +411,7 @@ def test_the_detail_tables_are_cut_from_the_report_by_the_heading() -> None:
             assert "<h6>" not in detail.replace('<h6 id="', "")  # 印の無い表の見出しは無い
             # 局面の小見出しなど、取引の診断の後ろの小見出しは入らない。
             assert "局面（判定に使わない）" not in detail
+    assert seen == {True, False}
 
 
 def test_a_report_without_the_heading_points_to_the_results_tab(tmp_path: Path) -> None:

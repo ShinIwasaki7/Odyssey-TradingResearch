@@ -667,9 +667,9 @@ def build_workspace(
         candidate=write_snapshot(snapshots, sealed_manifest(TimeRuleVariant.CANDIDATE, periods)),
     )
     opening = trial_ledger.started("cand", purpose=StandardPurpose.STANDARD)
-    lines = trial_ledger.chain(
-        [opening, trial_ledger.finished(opening, verdict=SearchVerdict.MEETS_STANDARD)]
-    )
+    # 台帳のハッシュ値は固定の期待値に入るので、行はもう書いてある形（形式版 3）で書く。
+    written = (opening, trial_ledger.finished(opening, verdict=SearchVerdict.MEETS_STANDARD))
+    lines = trial_ledger.chain([trial_ledger.version_3(entry) for entry in written])
     trial_ledger.write_ledger(repo, lines)
     key = CandidateKey(
         experiment_id=trial_ledger.experiment_id("cand").hex,

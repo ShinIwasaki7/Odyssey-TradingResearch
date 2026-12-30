@@ -122,6 +122,7 @@ from odyssey_fx.evaluation.domain.search import (
     SearchVerdict,
     StandardPurpose,
     TrialLedgerBinding,
+    TrialLedgerEntry,
     TrialLedgerLine,
     TrialPhase,
     TrialPlan,
@@ -129,6 +130,7 @@ from odyssey_fx.evaluation.domain.search import (
     TrialStartRecord,
     TrialStatus,
     TrialUnitKey,
+    VariantOutcome,
     build_search_outcome,
     compile_rejections_of,
     enumerate_assignments,
@@ -157,7 +159,6 @@ from tests.fixtures.evaluation.search_units import (
     train_unit,
     validation_unit,
 )
-from tests.fixtures.evaluation.standard_only import outcome_payload_without_candidate
 from tests.fixtures.evaluation.traces import CALENDAR, JPY, RUN_INTERVAL, repository_for
 from tests.fixtures.synthetic import market
 
@@ -291,8 +292,9 @@ def _trains() -> list[object]:
     return [train_unit(index, {_NET: _D(rates[index])}) for index in range(3)]
 
 
-def _v5_search_outcome() -> SearchOutcome:
-    """版 5 の形の判定を両組に持つ探索の項目（条件ごとの結果の 5 種と経路の取引の要約を持つ）。"""
+def _v5_judged(variant: Variant, final: str) -> VariantOutcome:
+    """版 5 の形の組の判定（条件ごとの結果の 5 種と経路の取引の要約を持つ。`final` は経路の終わりの
+    残高）。"""
     rule = v5_standard()
     trains = _trains()
     trains[2] = train_unit(2, status=TrialStatus.FAILED)
@@ -300,15 +302,11 @@ def _v5_search_outcome() -> SearchOutcome:
         evidence(rule, make_fold(index), trains, validation_unit(1))  # type: ignore[arg-type]
         for index in range(2)
     ]
-    path = v5_path(2, final="1050000", series=("1000000", "1050000"))
-    standard_outcome, candidate_outcome = (
-        judge(rule, folds, path, variant=variant, loss_side=loss_side())
-        for variant in (Variant.STANDARD, Variant.CANDIDATE)
-    )
-    return build_search_outcome(standard_outcome, candidate_outcome, 1)
+    path = v5_path(2, final=final, series=("1000000", final))
+    return judge(rule, folds, path, variant=variant, loss_side=loss_side())
 
 
-def _search_outcome(manifest: ExperimentManifest) -> ExperimentOutcome:
+def _search_outcome(manifest: ExperimentManifest, search: SearchOutcome) -> ExperimentOutcome:
     """探索の実験の結末記録（版 5 の形の判定と、組ごとの局面の成果物のダイジェスト）。"""
     return ExperimentOutcome(
         experiment_id=manifest.experiment_id,
@@ -327,12 +325,24 @@ def _search_outcome(manifest: ExperimentManifest) -> ExperimentOutcome:
         result_digest=None,
         outcome_checks=(check_preregistration(manifest.experiment_id.hex, None),),
         failed_checks=(),
-        search=_v5_search_outcome(),
+        search=search,
         regimes=tuple(
             RegimeDigest(variant=variant, digest=digest(f"regimes {variant.value}"))
-            for variant in (Variant.STANDARD, Variant.CANDIDATE)
+            for variant, _ in search.variants.items()
         ),
     )
+
+
+def _both_variants_outcome() -> ExperimentOutcome:
+    """両組とも「満たす」の版の結末記録。"""
+    judged, candidate = (_v5_judged(variant, "1050000") for variant in Variant)
+    return _search_outcome(_v6_search_manifest(), build_search_outcome(judged, candidate, 1))
+
+
+def _standard_only_outcome() -> ExperimentOutcome:
+    """標準の組が「満たさない」ので、候補の組を実行していない版の結末記録（D68 §3.3）。"""
+    standard_alone = _v5_judged(Variant.STANDARD, "950000")
+    return _search_outcome(_v6_search_manifest(), build_search_outcome(standard_alone, None, 1))
 
 
 _EXPERIMENT: Final = ExperimentId(digest("experiment search_v3"))
@@ -561,8 +571,8 @@ def _ledger_lines_v2() -> tuple[TrialLedgerLine, ...]:
     return tuple(trial_ledger.chain([trial_ledger.version_2(entry) for entry in entries]))
 
 
-def _ledger_lines_v3() -> tuple[TrialLedgerLine, ...]:
-    """いま書く形（形式版 3）の 4 行（探索の開始と結末、事前スクリーニングの開始と終わり）。"""
+def _search_and_screening() -> tuple[TrialLedgerEntry, ...]:
+    """事前スクリーニングの開始と終わり、探索の開始と結末の 4 行。"""
     opening = trial_ledger.started("roundtrip", purpose=StandardPurpose.STANDARD)
     screening = trial_ledger.screening_started("roundtrip")
     closing = finished_screening_entry(
@@ -570,7 +580,21 @@ def _ledger_lines_v3() -> tuple[TrialLedgerLine, ...]:
         result=ScreeningLedgerResult.DISPLAY_ONLY,
         artifact_digest=digest("screening.json"),
     )
-    return tuple(trial_ledger.chain([screening, closing, opening, trial_ledger.finished(opening)]))
+    return (screening, closing, opening, trial_ledger.finished(opening))
+
+
+def _ledger_lines_v3() -> tuple[TrialLedgerLine, ...]:
+    """もう書いてある形（形式版 3）の 4 行（探索と事前スクリーニング）。"""
+    return tuple(
+        trial_ledger.chain([trial_ledger.version_3(item) for item in _search_and_screening()])
+    )
+
+
+def _ledger_lines_v4() -> tuple[TrialLedgerLine, ...]:
+    """いま書く形（形式版 4）の 6 行（探索・事前スクリーニング・候補の組を実行していない探索）。"""
+    alone = trial_ledger.started("alone", purpose=StandardPurpose.STANDARD)
+    closing = trial_ledger.without_candidate(trial_ledger.finished(alone))
+    return tuple(trial_ledger.chain([*_search_and_screening(), alone, closing]))
 
 
 # --- 書き口と読み口 -------------------------------------------------------------------------
@@ -783,7 +807,14 @@ CASES: Final = (
     Case(
         "探索の実験の結末記録（版 5 の形の判定・局面の成果物のダイジェスト）",
         "experiment_outcome_search.json",
-        lambda: _search_outcome(_v6_search_manifest()),
+        _both_variants_outcome,
+        _write_outcome_of(_v6_search_manifest),
+        _read_outcome,
+    ),
+    Case(
+        "探索の実験の結末記録（候補の組を実行していない版）",
+        "experiment_outcome_standard_only.json",
+        _standard_only_outcome,
         _write_outcome_of(_v6_search_manifest),
         _read_outcome,
     ),
@@ -841,6 +872,13 @@ CASES: Final = (
         "試行台帳の形式版 3 の行（前さばきと探索の、開始と結末の 4 行）",
         "trial_ledger_v3.jsonl",
         _ledger_lines_v3,
+        _write_ledger,
+        _read_ledger,
+    ),
+    Case(
+        "試行台帳の形式版 4 の行（いま書く形。候補の組を実行していない探索の 2 行も持つ）",
+        "trial_ledger_v4.jsonl",
+        _ledger_lines_v4,
         _write_ledger,
         _read_ledger,
     ),
@@ -907,23 +945,6 @@ def test_the_v6_manifest_carries_the_swap_basis() -> None:
 # --- 候補の組を実行していない結末記録（D68 §3.3）-----------------------------------------------
 
 
-def _standard_only_payload() -> dict[str, Any]:
-    """両組の結末記録の JSON から、候補の組を取り除いた物（標準の組は「満たさない」）。"""
-    outcome = _search_outcome(_v6_search_manifest())
-    payload = json.loads(json.dumps(experiment_outcome_payload(outcome)))
-    payload["search"]["variants"]["standard"]["verdict"] = SearchVerdict.BELOW_STANDARD.value
-    return outcome_payload_without_candidate(payload)
-
-
-def test_an_outcome_without_the_candidate_is_read_back() -> None:
-    payload = _standard_only_payload()
-    outcome = experiment_outcome_from_payload(payload)
-    assert outcome.search is not None and outcome.search.variants.candidate is None
-    assert outcome.search.verdict is SearchVerdict.BELOW_STANDARD
-    assert [item.variant for item in outcome.regimes] == [Variant.STANDARD]
-    assert experiment_outcome_payload(outcome) == payload
-
-
 @pytest.mark.parametrize(
     ("path", "value"),
     [
@@ -934,7 +955,8 @@ def test_an_outcome_without_the_candidate_is_read_back() -> None:
     ],
 )
 def test_an_outcome_that_needs_the_candidate_is_refused(path: tuple[str, ...], value: Any) -> None:
-    payload = _standard_only_payload()
+    payload = json.loads(json.dumps(experiment_outcome_payload(_standard_only_outcome())))
+    assert payload["search"]["combined"]["verdict"] == SearchVerdict.BELOW_STANDARD.value
     if value == "MEETS_STANDARD":
         payload["search"]["combined"]["verdict"] = value
     target = payload["search"]

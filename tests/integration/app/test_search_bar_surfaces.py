@@ -185,7 +185,7 @@ def scene(tmp_path_factory: pytest.TempPathFactory) -> Iterator[_Scene]:
     """探索を並列で 1 回通した場面。親が面を作ったら、その場で失敗する。"""
     root = tmp_path_factory.mktemp("bar-surfaces")
     with scenes.fixed_fingerprints() as patch:
-        workspace = scenes.build_search(root, lengths=scenes.PARALLEL_LENGTHS)
+        workspace = scenes.build_search(root, lengths=scenes.PARALLEL_LENGTHS, meets=True)
         out = root / "parallel"
         with pytest.MonkeyPatch.context() as parent:
 
@@ -263,6 +263,19 @@ def test_a_serial_search_builds_once_per_variant_and_lets_go(
             assert reads.snapshots() == scene.pair, attempt
             assert reads.held_before(scene.workspace.candidate) == 0, attempt
             assert reads.held == 0, attempt
+
+
+def test_a_search_that_does_not_need_the_candidate_never_reads_its_bars(
+    builds: _Builds, tmp_path: Path
+) -> None:
+    """標準の組が満たさない版は、候補の組の足を 1 本も読まず、面も作らない（D68 §3.1）。"""
+    workspace = scenes.build_search(tmp_path)
+    with watched_bar_reads() as reads:
+        scenes.run_command(workspace.run_argv(tmp_path / "out", "serial"))
+        assert reads.snapshots() == [workspace.standard]
+        assert reads.held == 0
+    assert builds.made == [workspace.standard]
+    assert builds.alive == 0
 
 
 def test_a_serial_reproduction_builds_once_per_variant_and_lets_go(

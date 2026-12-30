@@ -16,9 +16,8 @@
 - PV6-14: `run` の画面の「swap / rollover の計上」の行は、計上した run で値の版の識別子を 64 桁の
   まま出し、計上しない run は今と同じ「なし（ADR-0029）」。
 
-人工データの判定は「満たす」にならないので、試行台帳の結末の行の判定だけを人工の
-`MEETS_STANDARD` にする（`test_experiment_review_conversion.py` の `_promote` と同じ）。全体の
-結果（進める・進めない）は人工データの性質で決まるので確かめない。
+取引が起きる人工の価格表（`trending_workspaces`）と緩めた条件の線（`meeting_lines`）で、両方の組が
+本当に「満たす」になる。全体の結果（進める・進めない）は人工データの性質で決まるので確かめない。
 """
 
 from __future__ import annotations
@@ -58,7 +57,7 @@ from odyssey_fx.evaluation.domain.adoption_review import (
 )
 from odyssey_fx.evaluation.domain.variant import VARIANTS
 from tests.fixtures.evaluation.adoption_review import REPO_ROOT, install_version_1_rules
-from tests.fixtures.evaluation.trial_ledger import _promote, _trial_lines
+from tests.fixtures.evaluation.trial_ledger import _trial_lines
 from tests.integration.app.test_policy_v6_swap_entry import (
     _run_single,
     _search,
@@ -66,6 +65,7 @@ from tests.integration.app.test_policy_v6_swap_entry import (
     _single,
     build_setup,
 )
+from tests.integration.app.test_search_artifact_identity_trending import trending_workspaces
 
 _RULES: Final = Path("configs/policies/adoption_review")
 _NAME: Final = "swap_review"
@@ -133,18 +133,17 @@ def _register_v3(repo: Path) -> None:
 def env(tmp_path_factory: pytest.TempPathFactory) -> _Env:
     """計上する探索の実験を 2 回実行する。1 回目の後に版 3 を登録するので、実行 1 には版 1、
     実行 2 には版 3 が当たる（R1-10 (a)。CT-19 と同じ当て方）。"""
-    setup = build_setup(tmp_path_factory.mktemp("policy-v6-review"))
+    with trending_workspaces():
+        setup = build_setup(tmp_path_factory.mktemp("policy-v6-review"), meets=True)
     install_version_1_rules(setup.repo)
     experiment = _search(setup, _NAME)
     first = tmp_path_factory.mktemp("policy-v6-review-out")
     _run_search(setup, experiment, first)
     target = _trial_lines(setup.repo)[-1].entry.experiment_id
-    _promote(setup.repo, target, 1)
     _register_v3(setup.repo)
     second = tmp_path_factory.mktemp("policy-v6-review-out2") / "out"
     shutil.copytree(first, second, symlinks=True)
     _run_search(setup, experiment, second)
-    _promote(setup.repo, target, 2)
     return _Env(
         setup=setup,
         outs={1: first, 2: second},
@@ -155,7 +154,7 @@ def env(tmp_path_factory: pytest.TempPathFactory) -> _Env:
 
 @pytest.fixture(autouse=True)
 def restore(request: pytest.FixtureRequest) -> Iterator[None]:
-    """審査のテストは同じ出発点（判定を書き換えた試行台帳・空の審査台帳）から始める。"""
+    """審査のテストは同じ出発点（探索の後の試行台帳・空の審査台帳）から始める。"""
     if "env" not in request.fixturenames:
         yield
         return

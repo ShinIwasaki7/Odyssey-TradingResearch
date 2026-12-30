@@ -80,6 +80,7 @@ from tests.fixtures.evaluation.research_policies import (
     TEST_SWAP_RESEARCH_PART_DIGEST,
     TEST_SWAP_VERSION_ID,
     append_registry_entry,
+    meeting_lines,
     policy_v3_text,
     write_policy,
 )
@@ -167,10 +168,11 @@ class _Setup:
         return self.workspace.repo / "data/snapshots"
 
 
-def build_setup(root: Path) -> _Setup:
+def build_setup(root: Path, *, meets: bool = False) -> _Setup:
     """T02 の作業場に、用途が共通基準の判定のテスト用の版 5（第 5 版の形）と版 6（第 6 版の形。
     比較の前提の `swap` は作業場の保存先に書いた人工の値の版）を足したもの（実装 PR 6-2 の
-    テスト `test_policy_v6_review.py` も同じ作業場を使う）。"""
+    テスト `test_policy_v6_review.py` も同じ作業場を使う）。`meets` なら、版 6 の条件の線を緩める
+    （`meeting_lines`）。"""
     patch = pytest.MonkeyPatch()
     patch.setattr(composition, "code_version", lambda: FIXED_CODE_VERSION)
     try:
@@ -186,7 +188,8 @@ def build_setup(root: Path) -> _Setup:
     comparison = TEST_COMPARISON_BASIS_V6.replace(TEST_SWAP_VERSION_ID, ref.version_id).replace(
         TEST_SWAP_RESEARCH_PART_DIGEST, ref.research_part_digest
     )
-    v6 = policy_v3_text(version=6, replace={**common, "comparison_basis": comparison})
+    lines = meeting_lines(6) if meets else {}
+    v6 = policy_v3_text(version=6, replace={**lines, **common, "comparison_basis": comparison})
     write_policy(built.repo, "research_policy", 6, v6)
     append_registry_entry(built.repo, "research_policy", 6)
     # 用途が共通基準の判定の探索は試行台帳に書く（台帳は版管理の下に空で置く。D09 §10.12.2）。
@@ -370,13 +373,14 @@ class _Searched:
 
 @pytest.fixture(scope="module")
 def searched(setup: _Setup, tmp_path_factory: pytest.TempPathFactory) -> _Searched:
-    """計上する探索の実験を `experiment run`（順番）で 1 回通す（保存先は既定）。
+    """計上する探索の実験を `experiment run`（順番）で 1 回通す（保存先は既定）。比較の基準の名前に
+    して、両方の組を計算させる。
 
     最終検証と同じ単位の `RunConfig` の組み立て（`_unit_run_config`）の結果も
     記録しておく（PV6-10）。
     """
     out = tmp_path_factory.mktemp("v6-search")
-    path = _search(setup, "swap_search")
+    path = _search(setup, "baseline_swap_search")
     captured: list[Any] = []
     real = composition._unit_run_config
 
@@ -407,7 +411,7 @@ def searched(setup: _Setup, tmp_path_factory: pytest.TempPathFactory) -> _Search
     assert code == 0, output
     return _Searched(
         out=out,
-        directory=out / "runs/experiments/swap_search/v1",
+        directory=out / "runs/experiments/baseline_swap_search/v1",
         unit_configs=tuple(captured),
     )
 
@@ -416,7 +420,7 @@ def test_pv6_7_every_unit_and_path_run_of_a_v6_search_models_swaps(
     setup: _Setup, searched: _Searched
 ) -> None:
     run_ids = _run_ids(searched.out)
-    assert len(run_ids) > 8  # 2 組 × 4 試行 × 2 fold の単位と経路の区間
+    assert len(run_ids) == 22  # 両方の組の単位と経路の区間（1 組 11 本）
     for run_id in run_ids:
         _assert_modeled(searched.out, run_id, setup.ref)
 

@@ -63,6 +63,9 @@ from tests.fixtures.evaluation.search_experiments import (
 )
 from tests.fixtures.synthetic.bar_reads import BarReads, watched_bar_reads
 
+#: 比較の基準の名前にする（標準の組が満たさなくても、両方の組を計算する。D68 §3.1 の 4）。
+NAME: Final = "baseline_v5_regimes"
+
 #: 1 試行（両軸とも値 1 つ）。両 fold で同じ試行が選ばれ、経路は 1 区間になる。
 ONE_TRIAL: Final = (
     "    - {instance: m15_ema, parameter: period, values: [10]}\n"
@@ -108,8 +111,8 @@ def setup(tmp_path_factory: pytest.TempPathFactory) -> _Setup:
     ledger.write_bytes(b"")
     experiment = write_search_experiment(
         workspace.repo,
-        "v5_regimes.yaml",
-        experiment_id="v5_regimes",
+        f"{NAME}.yaml",
+        experiment_id=NAME,
         policy_version=5,
         axes=ONE_TRIAL,
         max_trials=1,
@@ -135,7 +138,7 @@ def setup(tmp_path_factory: pytest.TempPathFactory) -> _Setup:
 
 
 def _directory(setup: _Setup) -> Path:
-    return setup.out / "runs/experiments/v5_regimes/v1"
+    return setup.out / f"runs/experiments/{NAME}/v1"
 
 
 def test_the_regime_artifacts_are_written_and_the_outcome_holds_their_digests(
@@ -283,9 +286,9 @@ def test_rp5_16_unavailable_regimes_do_not_change_the_judgement(
     )
     workspace = T02Workspace(repo=copied, snapshot_id=setup.workspace.snapshot_id)
     out = tmp_path / "out"
-    code, output = _run(workspace, copied / "configs/experiments/v5_regimes.yaml", out)
+    code, output = _run(workspace, copied / f"configs/experiments/{NAME}.yaml", out)
     assert code == 0, output
-    directory = out / "runs/experiments/v5_regimes/v1"
+    directory = out / f"runs/experiments/{NAME}/v1"
     rerun = read_experiment_outcome(directory)
     assert rerun is not None and rerun.search is not None
     assert rerun.search.variants == original.search.variants
@@ -310,7 +313,7 @@ def test_a_variant_without_its_regime_digest_stops_before_the_outcome(
     code, output = _run(setup.workspace, setup.experiment, out)
     assert code == 1, output
     assert "the standard variant run carries no regime digest of its own" in output
-    assert read_experiment_outcome(out / "runs/experiments/v5_regimes/v1") is None
+    assert read_experiment_outcome(out / f"runs/experiments/{NAME}/v1") is None
 
 
 def test_rp5_16_a_broken_regime_artifact_changes_only_the_regime_subsection(
@@ -319,7 +322,7 @@ def test_rp5_16_a_broken_regime_artifact_changes_only_the_regime_subsection(
     """局面の成果物を書き換えると、局面の小見出しはダイジェストの不一致を出し、判定の節は同じ。"""
     copied = tmp_path / "copied"
     shutil.copytree(setup.out, copied)
-    directory = copied / "runs/experiments/v5_regimes/v1"
+    directory = copied / f"runs/experiments/{NAME}/v1"
     registry = composition.search_registry(
         setup.workspace.repo, read_experiment_manifest(directory)
     )

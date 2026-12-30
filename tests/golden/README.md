@@ -15,7 +15,7 @@ PR 1-1。幅の表を使う run の 1 本は D50 の実装 PR 3）。比べる�
 ## 更新の記録
 
 - 2026-12-29（エージェントの定義と Voyager Research Engine の文の古い呼び名を、用語辞書 `docs/glossary.md` の語に置き換える PR。人間の決定 2026-12-29）: 探索の報告の行の名前「得意な局面の確かめ」を「得意な局面の検証」に変えたので、`search/expected/` と `search/expected_trending/` の `search_v5`・`search_v6_swap`・`search_v6_swap_mixed` の 12 ファイルを取り直した。違いは 2 種類だけ:
-  - 報告 `*_report.md`（6 ファイル）: この行の名前（1 ファイルに 2 行ずつ）。
+  - 報告 `*_report.md`（6 ファイル）: この行の名前（1 ファイルに 1 行ずつ。候補の組の節が 1 行になった D68 の実装 PR 3 を取り込んだ後の数）。
   - 保存物の一覧（`.json` の 6 ファイル）: `report.md` のダイジェスト 1 つずつ。ほかのファイルのダイジェストと試行台帳は変わっていない。
   前の期待値の行の名前だけを置き換えて、報告の全文とダイジェストを先に作り、プログラムの出力がそれと一致することを確かめた。
 - 2026-12-29（`src/` の古い呼び名を、用語辞書 `docs/glossary.md` の語に置き換える PR。人間の決定 2026-12-29）: 出力の文の呼び名だけが変わったので、36 ファイルを取り直した。違いは 3 種類だけ:
@@ -23,6 +23,11 @@ PR 1-1。幅の表を使う run の 1 本は D50 の実装 PR 3）。比べる�
   - `search/expected/` と `search/expected_trending/` の報告 `*_report.md`（14 ファイル）: 「走り終えた」→「実行し終えた」、「走らせた」→「実行した」の 2 種類。
   - 保存物の一覧（`experiment/expected/` の 5 ファイル、`search/` の 15 ファイル）: `report.md` のダイジェスト 1 つずつ。ほかのファイルのダイジェストと試行台帳は変わっていない。
   新しい報告の文の呼び名を元に戻すと、前の期待値の全文かダイジェストと一致することを、全部のファイルで確かめた。
+- 2026-12-29（D68 の実装 PR 3。標準の組が「満たす」の版と比較の基準の版だけ、候補の組を計算する。D68 第5.2節が取り直しを許した所。人間の決定 D68-1 = A・D68-2 = A）: 下の 3 種類を取り直した。取り直しの前に、変更の前のプログラム（main e1ff5374）が今の期待値と 1 バイトも違わない出力を作ることを確かめ、前と後の全ファイルの違いがどれも D68 第3.3節の表か、引数の説明文の直しに当たることをスクリプトで確かめた。**標準の組のファイルは 1 つも変わっていない。**
+  - `search/expected/` と `search/expected_trending/`（どちらも同じ 7 場面で同じ数。事前検査で止めた `rejected` は変わらない）: (1) 途中で止めた `interrupted` を除く 6 場面で、候補の組のファイルが無くなった（合わせて 117 個ずつ）。(2) 同じ 6 場面の `experiment_outcome.json`（候補の組の欄が空になり、候補の組のダイジェストが消えた）と、`report.md`（候補の組の節が 1 行になり、組の判定の行・組の保留の印・前書きの文が替わった。標準の組の節で消えたのは「もう 1 つの組にも同じ表がある。」の 1 文だけ）。(3) `interrupted` も含む 7 場面で、試行台帳のハッシュ値（行の形式版が 3 から 4 になり、終わりの行の候補の組の欄が空になった）と、始めの行のハッシュ値を持つ `search/ledger_execution.json`。
+  - `search/expected_mt5/search_tree.json`: 同じ理由で、候補の組のバックテストの成果物 210 個と記録 22 個が無くなり、`experiment_outcome.json`・`report.md`・`search/ledger_execution.json`・試行台帳の 4 つの中身が変わった。
+  - `cli/expected/surface.json`・`cli/expected/help.txt`: `experiment run` と `experiment reproduce` の `--variant-mode` の説明文だけ（2 か所ずつ）。引数・既定値・ほかのコマンドの説明は変わっていない。
+  - 新しく足した期待値（取り直しではない）: 両方の組を計算する版の `search/expected_both/`（標準の組が「満たす」の版と、比較の基準の版。4 ファイル）と `search/expected_mt5/search_tree_meets.json`。変更の前と後の両方のプログラムで作り、違いが試行台帳のハッシュ値と `search/ledger_execution.json` の 2 つだけであることを確かめた。`records/expected/trial_ledger_v4.jsonl`（行の形式版 4）と `experiment_outcome_standard_only.json`（候補の組の欄が空の結末記録）は、書き口と読み口の往復の固定。
 - 2026-12-28（D65 の実装 PR 3。階層の検査の合格の記録を、件数と照合値に替える。D65 の仮置き 14 = A）: `experiment/expected/` の `artifact_tree_plain.json`・`artifact_tree_swap.json`・`artifact_tree_table.json` の、記録票 `manifest.json` と結果 `result.json` のダイジェスト（3 場面・計 6 つ）だけを取り直した。差分の種類は 1 つだけ: 2 つのファイルの能力検査の報告 `capability_report` から、検査の全件 `hierarchy_checks` が無くなり、書式の番号 `schema_version`・件数と照合値 `hierarchy_summary`・不合格の記録 `hierarchy_failures` の 3 項目が増えた。変更の前（266a819e）と後のプログラムで 3 場面を走らせて比べ、報告のこの 4 項目を除く全部の値と並びが同じこと、ほかの全ファイルのダイジェストが同じことを確かめた。増えた・無くなったファイルは無く、探索の期待値（`search/`）を含むほかの期待値は変えていない。
 - 2026-12-27（D50 v0.28。閲覧の記録に「違反でない」の行を足す PR）: `cli/expected/surface.json` と `cli/expected/help.txt` を取り直した。差分は、コマンド `gate judge-no-violation` が増えたことと、それに伴うまとまり `gate` の一覧と字下げだけ（1 回目の確認ページの 1 = A・軽い a）。葉のコマンドの数は 24 から 25。ほかのコマンドの引数と help は変わっていない。
 

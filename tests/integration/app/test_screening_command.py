@@ -64,7 +64,7 @@ from odyssey_fx.evaluation.domain.experiment import ExperimentStatus
 from odyssey_fx.evaluation.domain.search import (
     LedgerRowKind,
     ScreeningLedgerResult,
-    TrialLedgerEntryV3,
+    TrialLedgerEntryV4,
     TrialLedgerEvent,
     TrialPhase,
     TrialUnitKey,
@@ -182,7 +182,7 @@ def setup(tmp_path_factory: pytest.TempPathFactory) -> _Setup:
         patch.setattr(t02_workspace, "sealed_raw_bars", lambda: trending_bars(sealed()))
         workspace = build_workspace(root)
         candidate = accept_candidate(workspace, root / "candidate")
-    install_policy_v3(workspace.repo)
+    install_policy_v3(workspace.repo, meets=True)
     ledger = workspace.repo / "research" / "trial_ledger.jsonl"
     ledger.parent.mkdir(parents=True, exist_ok=True)
     ledger.write_bytes(b"")
@@ -220,12 +220,12 @@ def setup(tmp_path_factory: pytest.TempPathFactory) -> _Setup:
     )
 
 
-def _ledger_entries(repo: Path) -> list[TrialLedgerEntryV3]:
+def _ledger_entries(repo: Path) -> list[TrialLedgerEntryV4]:
     contents = read_trial_ledger_file(repo / TRIAL_LEDGER_PATH)
     assert isinstance(contents, TrialLedgerContents), contents
     entries = [line.entry for line in contents.lines]
-    assert all(isinstance(entry, TrialLedgerEntryV3) for entry in entries)
-    return [entry for entry in entries if isinstance(entry, TrialLedgerEntryV3)]
+    assert all(isinstance(entry, TrialLedgerEntryV4) for entry in entries)
+    return [entry for entry in entries if isinstance(entry, TrialLedgerEntryV4)]
 
 
 def _artifact(setup: _Setup) -> dict[str, object]:
@@ -288,6 +288,7 @@ def test_a_screening_beforehand_changes_no_search_result(setup: _Setup) -> None:
     for variant in VARIANTS:
         _, before = read_unit_records(_version(setup.plain), variant)
         _, after = read_unit_records(_version(setup.screened), variant)
+        assert before  # どちらの組も計算している
         assert {key: (item.run_id, item.result_digest) for key, item in after.items()} == {
             key: (item.run_id, item.result_digest) for key, item in before.items()
         }
@@ -517,7 +518,7 @@ def test_a_lineage_may_name_a_search_row_but_not_a_screening_row(
     screening = next(item for item in entries if item.kind is LedgerRowKind.SCREENING)
     production = next(item for item in entries if item.kind is LedgerRowKind.SEARCH)
 
-    def run(origin: TrialLedgerEntryV3, name: str) -> tuple[int, str]:
+    def run(origin: TrialLedgerEntryV4, name: str) -> tuple[int, str]:
         text = setup.experiment.read_text(encoding="utf-8")
         text = text.replace(f"id: {_NAME}\n", f"id: {name}\n", 1) + (
             "lineage:\n"
