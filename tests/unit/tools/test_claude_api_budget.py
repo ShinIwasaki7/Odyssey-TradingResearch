@@ -211,14 +211,14 @@ def test_overspending_of_one_use_is_not_available_to_the_other(
 def test_overspending_before_the_next_grant_started_uses_up_the_first(
     budget: b.Budget, tmp_path: Path, clock: Clock
 ) -> None:
-    """a だけのときに評価担当が 2 超えた分だけ、点検が a から払えた額は少ない。"""
+    """a だけのときに評価担当が 2 超えた分は a から減ったので、点検が a から払えたのは 4 だけ。"""
     _spend(budget, "evaluator", "15", reserved="13")
     late = _grant("b", 5, 40, evaluator="20", design_audit="8")
     _settings(tmp_path, A, late)
     clock.at = T0 + timedelta(days=6)
     _spend(budget, "design_audit", "6")
     clock.at = T0 + timedelta(days=11)
-    assert (_available(budget), _available(budget, "design_audit")) == (Decimal(18), Decimal(8))
+    assert (_available(budget), _available(budget, "design_audit")) == (Decimal(20), Decimal(6))
 
 
 def test_overspending_may_be_paid_by_a_grant_that_started_during_the_run(
@@ -231,6 +231,46 @@ def test_overspending_may_be_paid_by_a_grant_that_started_during_the_run(
     budget.settle(key, Decimal(15), {})
     clock.at = T0 + timedelta(days=11)
     assert _available(budget) == 18
+
+
+def test_overspending_in_an_old_cycle_does_not_reduce_later_grants(
+    budget: b.Budget, tmp_path: Path, clock: Clock
+) -> None:
+    _spend(budget, "evaluator", "15", reserved="13")  # a だけのときに、枠を 2 超えた
+    later = [_grant("b", 11, 20, evaluator="20"), _grant("c", 11, 40, evaluator="20")]
+    _settings(tmp_path, *later)
+    clock.at = T0 + timedelta(days=12)
+    _spend(budget, "evaluator", "6")
+    clock.at = T0 + timedelta(days=21)
+    assert _available(budget) == 20
+
+
+def test_spending_near_an_old_expiry_does_not_reduce_the_grant_after_next(
+    budget: b.Budget, tmp_path: Path, clock: Clock
+) -> None:
+    """a の失効の直前に使った 5 は a か b から減った。b も失効した後は、c から引かない。"""
+    later = [_grant("b", 10, 20, evaluator="20"), _grant("c", 15, 40, evaluator="20")]
+    _settings(tmp_path, A, *later)
+    clock.at = T0 + timedelta(days=9.5)
+    _spend(budget, "evaluator", "5")
+    clock.at = T0 + timedelta(days=16)
+    _spend(budget, "evaluator", "6")
+    clock.at = T0 + timedelta(days=21)
+    assert _available(budget) == 20
+
+
+def test_unclear_old_spending_uses_up_the_later_grant_first(
+    budget: b.Budget, tmp_path: Path, clock: Clock
+) -> None:
+    """a の失効の直前の 5 が b から減っていれば、b の枠 20 を使った次の行の 5 は c から減る。"""
+    later = [_grant("b", 10, 20, evaluator="20"), _grant("c", 15, 40, evaluator="20")]
+    _settings(tmp_path, A, *later)
+    clock.at = T0 + timedelta(days=9.5)
+    _spend(budget, "evaluator", "5")
+    clock.at = T0 + timedelta(days=16)
+    _spend(budget, "evaluator", "20")
+    clock.at = T0 + timedelta(days=21)
+    assert _available(budget) == 15
 
 
 def test_changed_allotment_is_applied_to_past_spending(
@@ -248,7 +288,7 @@ def _strip_new_field(folder: Path, *, settled_at: bool = True) -> None:
     path = folder / b.USAGE_NAME
     rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
     for row in rows:
-        row.pop("allot", None)
+        row.pop("terms", None)
         if row["kind"] == "settle" and not settled_at:
             del row["at"]
     path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
@@ -285,8 +325,8 @@ def test_never_more_than_the_real_balance(
     """期限の早い付与から減る残高を別に計算し、どの時点でも、使える額がそれを超えないこと。
 
     残高は、使ってから 24 時間までの遅れで減る。まだ減っていない分も、減った後の残高と比べる。
-    期間の重なる 3 つの付与・2 つの用途・予約を超えた実額・確定しない予約・分け方の変更・
-    失効した付与の削除を、乱数で混ぜる。
+    期間の重なる 5 つの付与・設定に足すのが遅れた付与・写しの無い行・2 つの用途・
+    予約を超えた実額・確定しない予約・分け方の変更・失効した付与の削除を、乱数で混ぜる。
     """
     monkeypatch.setattr("os.fsync", lambda fd: None)  # 速くするためだけ
     rng = random.Random(seed)
@@ -302,9 +342,13 @@ def test_never_more_than_the_real_balance(
         raw["usd"] = str(sum(int(v) for v in raw["allot"].values()))
         return raw
 
-    starts = [0.0, rng.uniform(0, 6), rng.uniform(0, 12)]
-    ends = [rng.uniform(4, 8), rng.uniform(8, 14), rng.uniform(14, 20)]
-    grants = [grant(*one) for one in zip("abc", starts, ends, strict=True)]
+    ends = [rng.uniform(5 * n - 1, 5 * n + 3) for n in range(1, 6)]
+    starts = [0.0, *(max(0.0, end - rng.uniform(5, 12)) for end in ends[1:])]
+    grants = sorted(
+        (grant(*one) for one in zip("abcde", starts, ends, strict=True)),
+        key=lambda g: g["expires_at"],
+    )
+    listed_from = {g["id"]: T0 + timedelta(days=rng.choice([0, 0, 3, 9, 15])) for g in grants}
     balance = {g["id"]: Decimal(g["usd"]) for g in grants}
 
     def live(at: datetime) -> list[str]:
@@ -321,20 +365,23 @@ def test_never_more_than_the_real_balance(
     def post(until: datetime, funds: dict[str, Decimal]) -> list[tuple[datetime, Decimal]]:
         """``until`` までに減る分を ``funds`` から引き、残りを返す。"""
         for at, usd in sorted(one for one in waiting if one[0] <= until):
-            for name in live(at):  # a・b・c は期限の早い順
+            for name in live(at):  # 期限の早い順
                 part = min(usd, funds[name])
                 funds[name] -= part
                 usd -= part
         return [one for one in waiting if one[0] > until]
 
-    for _ in range(40):
+    for _ in range(60):
         clock.at += timedelta(hours=rng.uniform(1, 20))
         if rng.random() < 0.1:
             one = rng.choice(grants)
             share = rng.randint(0, int(one["usd"]))
             one["allot"] = {names[0]: str(share), names[1]: str(int(one["usd"]) - share)}
-        _settings(tmp_path, *grants)
-        kept = [g for g in grants if datetime.fromisoformat(g["expires_at"]) > clock.at]
+        listed = [g for g in grants if listed_from[g["id"]] <= clock.at]
+        _settings(tmp_path, *listed)
+        if rng.random() < 0.02:
+            _strip_new_field(tmp_path)
+        kept = [g for g in listed if datetime.fromisoformat(g["expires_at"]) > clock.at]
         shown = budget.status()["uses"]
         _settings(tmp_path, *kept)
         assert isinstance(shown, dict)
@@ -346,7 +393,7 @@ def test_never_more_than_the_real_balance(
         settings = b.parse_settings((tmp_path / b.SETTINGS_NAME).read_text(encoding="utf-8"))
         usage = b._parse_usage((tmp_path / b.USAGE_NAME).read_text(encoding="utf-8"))
         for span in (timedelta(0), lasts):
-            both = set(live(clock.at)) & set(live(clock.at + span))
+            both = set(live(clock.at)) & set(live(clock.at + span)) & {g["id"] for g in kept}
             real = sum((after[name] for name in both), Decimal(0))
             for use in names:
                 assert budget._available(settings, usage, use, clock.at, span) <= real

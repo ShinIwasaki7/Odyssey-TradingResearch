@@ -157,8 +157,8 @@ class _Entry:
 class _Usage:
     entries: dict[str, _Entry] = field(default_factory=dict)
     stops: list[_Entry] = field(default_factory=list)
-    # 付与ごとの、用途ごとの枠。最後に書かれた写し。付与が設定から消えた後も使う。
-    allots: dict[str, Mapping[str, Decimal]] = field(default_factory=dict)
+    # 付与の期間と枠の、最後に書かれた写し。付与が設定から消えた後も使う。
+    terms: dict[str, Grant] = field(default_factory=dict)
 
 
 def _money(value: object, where: str, *, positive: bool = False) -> Decimal:
@@ -281,9 +281,84 @@ def _parse_usage(text: str) -> _Usage:
             reserved_at=_time(raw["at"], where) if "at" in raw else None,
         )
         # この欄の無い行は、欄を足す前に書かれた物。
-        for name, allot in _mapping(raw.get("allot", {}), where).items():
-            usage.allots[name] = {u: _money(v, where) for u, v in _mapping(allot, where).items()}
+        for name, term in _mapping(raw.get("terms", {}), where).items():
+            one = _fields(term, {"starts_at", "allot"}, where)
+            if name not in grants:
+                raise RecordUnreadableError(f"{where}: 写しの付与が、使えた付与に無い")
+            allot = {u: _money(v, where) for u, v in _mapping(one["allot"], where).items()}
+            usage.terms[name] = Grant(
+                id=name,
+                usd=sum(allot.values(), Decimal(0)),
+                starts_at=_time(one["starts_at"], where),
+                expires_at=grants[name],
+                allot=allot,
+            )
     return usage
+
+
+def _taken(usage: _Usage, usable: Mapping[str, Grant], until: datetime) -> dict[str, Decimal]:
+    """用途ごとの、``usable`` の付与から減ったかもしれない額。
+
+    ``until`` までに失効する付与へ、枠の写しの分まで使用額を割り当て、残りを返す。実際の
+    クレジットは期限の早い付与から減る。だから、起きえた割り当てを 1 つ作れば、失効する付与から
+    実際に減った額は、それより少なくならない。割り当てる順は次のとおり。
+
+    1. 失効する付与からしか払えなかった行。用途の枠を超えた分は、同じ付与のほかの用途の枠から払う。
+    2. ``usable`` の付与からも払えた行。残高が減る時まで確かに使えた付与に、その用途の枠の分まで。
+    """
+    room = {name: dict(grant.allot) for name, grant in usage.terms.items()}
+
+    def pay(rest: Decimal, names: list[str], use: str | None) -> Decimal:
+        """``names`` の付与の枠から払い、払えない額を返す。``use`` が無ければ全部の用途の枠から。"""
+        for name in names:
+            purse = room.get(name, {})
+            for owner in [use] if use else list(purse):
+                paid = min(rest, purse.get(owner, Decimal(0)))
+                if paid:
+                    purse[owner] -= paid
+                    rest -= paid
+        return rest
+
+    never = datetime.max.replace(tzinfo=UTC) - BILLING_DELAY
+    only_gone: list[tuple[_Entry, list[str], list[str]]] = []
+    either: list[tuple[_Entry, list[str]]] = []
+    for entry in usage.entries.values():
+        settled = min(entry.settled_at or never, never)
+        begun = entry.reserved_at or datetime.min.replace(tzinfo=UTC)
+        ended = min(settled, begun + LONGEST_RUN) if entry.reserved_at else settled
+        # 払えた付与: 記録にある物と、設定に足すのが遅れたか、途中で始まった物。
+        ends = {
+            g.id: g.expires_at
+            for g in [*usage.terms.values(), *usable.values()]
+            if g.starts_at <= ended + BILLING_DELAY and begun < g.expires_at
+        } | dict(entry.grants)
+        order = sorted(ends, key=lambda name: (ends[name], name))
+        # 予約は、実行の終わりまで続く付与があるときだけ通る。だから期限が最後の付与だけは、
+        # 確定していない行でも、実行の一番長い時間から終わりを言える。
+        last = max(entry.grants.values())
+        sure = [
+            name
+            for name in order
+            if name in entry.grants
+            and name not in usable
+            and ends[name] <= until
+            and (ended if ends[name] == last else settled) + BILLING_DELAY < ends[name]
+        ]
+        if any(name in usable or end > until for name, end in ends.items()):
+            either.append((entry, sure))
+        else:
+            # どれから減ったか言えなければ、期限の遅い方から。後の行が払える枠を多く見ない。
+            only_gone.append((entry, sure, [name for name in reversed(order) if name not in sure]))
+    # この行は、``usable`` のどの付与が始まるより前に終わっている。割り当てきれない額が残るのは、
+    # 払えた付与の枠が全部 0 になったときで、``either`` の行がそこへ割り当てられることは無い。
+    for entry, sure, unsure in only_gone:
+        rest = entry.usd
+        for names in (sure, unsure):
+            rest = pay(pay(rest, names, entry.use), names, None)
+    taken: defaultdict[str, Decimal] = defaultdict(Decimal)
+    for entry, sure in either:
+        taken[entry.use] += pay(entry.usd, sure, entry.use)
+    return taken
 
 
 def _now() -> datetime:
@@ -344,51 +419,15 @@ class Budget:
     def _available(
         settings: Settings, usage: _Usage, use: str, now: datetime, lasts: timedelta
     ) -> Decimal:
-        """``lasts`` の後まで使える付与の枠から、そこから減ったかもしれない額を引く。
-
-        使えなくなる付与から払ったと数えるのは、残高が減る時まで確かに使えた付与に、枠の写しの分まで
-        だけ。写しの合計は付与の額を超えず、実際のクレジットは期限の早い付与から減るので、実際に
-        その付与から減った額は、ここで数えた額より少なくならない。
-        """
+        """``lasts`` の後まで使える付与の枠から、そこから減ったかもしれない額を引く。"""
         until = now + lasts
         usable = {g.id: g for g in settings.grants if g.live(now) and g.live(until)}
         left: defaultdict[str, Decimal] = defaultdict(Decimal)
         for grant in usable.values():
             for name, usd in grant.allot.items():
                 left[name] += usd
-        room = {(g, name): usd for g, allot in usage.allots.items() for name, usd in allot.items()}
-        moved = Decimal(0)
-        over: defaultdict[str, Decimal] = defaultdict(Decimal)
-        for entry in usage.entries.values():
-            rest = entry.usd
-            never = datetime.max.replace(tzinfo=UTC) - BILLING_DELAY
-            settled = min(entry.settled_at or never, never)
-            ended = min(settled, entry.reserved_at + LONGEST_RUN) if entry.reserved_at else settled
-            last = max(entry.grants.values())
-            gone = sorted(
-                (expires, g)
-                for g, expires in entry.grants.items()
-                if g not in usable and expires <= until
-            )
-            for expires, g in gone:
-                # 予約は、実行の終わりまで続く付与があるときだけ通る。だから期限が最後の付与だけは、
-                # 確定していない行でも、実行の一番長い時間から終わりを言える。
-                if (ended if expires == last else settled) + BILLING_DELAY < expires:
-                    paid = min(rest, room.get((g, entry.use), Decimal(0)))
-                    if paid:
-                        room[g, entry.use] -= paid
-                        rest -= paid
-            if len(gone) < len(entry.grants) or any(
-                g.starts_at <= ended + BILLING_DELAY for g in usable.values()
-            ):
-                left[entry.use] -= rest
-                moved += entry.usd - rest
-            else:
-                over[entry.use] += rest
-        # 使えなくなった付与だけから払い、枠の写しを超えた額。その分、ほかの行がその付与から
-        # 払ったと数えた額（moved）は、残る付与から減っていたかもしれない。
-        for name, usd in over.items():
-            left[name] -= min(usd, moved)
+        for name, usd in _taken(usage, usable, until).items():
+            left[name] -= usd
         # 付与の残高は全部の用途で 1 つなので、ほかの用途が枠を超えた分も使えない。
         return left[use] + sum(
             (min(usd, Decimal(0)) for name, usd in left.items() if name != use), Decimal(0)
@@ -421,8 +460,11 @@ class Budget:
                     "usd": str(usd),
                     "at": now.isoformat(),
                     "grants": self._live_grants(settings, now),
-                    "allot": {
-                        g.id: {name: str(value) for name, value in g.allot.items()}
+                    "terms": {
+                        g.id: {
+                            "starts_at": g.starts_at.isoformat(),
+                            "allot": {name: str(value) for name, value in g.allot.items()},
+                        }
                         for g in settings.grants
                         if g.live(now)
                     },
