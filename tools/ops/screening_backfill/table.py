@@ -1,7 +1,8 @@
 """候補の線で分けた枚数と、版 1 の判定の突き合わせの表（D46 §7.3、決定 D46-N2・N17・N23 など）。
 
-出すのは枚数と、前さばきの時間・最大メモリだけ。順位・平均などの成績の数値と、カードの名前は出さない。
-分類は前さばきの計算の核（`classify_screening`）をそのまま使う（同じ定義を 2 か所に書かない）。
+出すのは枚数と、事前スクリーニングの時間・最大メモリだけ。順位・平均などの成績の数値と、カードの
+名前は出さない。分類は事前スクリーニングの計算の核（`classify_screening`）をそのまま使う（同じ定義を
+2 か所に書かない）。
 """
 
 from __future__ import annotations
@@ -51,7 +52,7 @@ _CLASSES: Final[tuple[tuple[ScreeningVerdict | None, str], ...]] = (
     # 比べを作れず「出せない（理由）」で終わったカード。3 つの分類に混ぜない（決定 D46-N23）。
     (None, "値を出せない"),
 )
-FAILED_TWICE: Final = "前さばきが 2 回失敗した"
+FAILED_TWICE: Final = "事前スクリーニングが 2 回失敗した"
 
 
 class LineError(ValueError):
@@ -134,7 +135,7 @@ def _measures(records: Sequence[Record]) -> list[str]:
 def build_table(repo: Path, snapshots: Path, lines: Sequence[ScreeningLine]) -> str:
     """件数の表（Markdown）。試行台帳を読めなければ `OSError`。
 
-    結果の無いカードには、走らせる側と同じ確かめ（価格データの有無を含む）を当て、当てられない理由を
+    結果の無いカードには、実行する側と同じ検査（価格データの有無を含む）を当て、当てられない理由を
     数える（決定 D46-N2）。結果のあるカードは、価格データが後で無くなっても表に残す。
     """
     verdicts, broken = latest_verdicts((repo / TRIAL_LEDGER).read_bytes())
@@ -167,7 +168,7 @@ def build_table(repo: Path, snapshots: Path, lines: Sequence[ScreeningLine]) -> 
         verdict = names.get(verdicts.get((target.experiment, 1)) or "", NO_VERDICT)
         rows.append(_Row(int(setting.policy_version or 0), verdict, result))
     text = [
-        "# 前さばきの分類と、版 1 の判定の突き合わせ（枚数だけ）",
+        "# 事前スクリーニングの分類と、版 1 の判定の突き合わせ（枚数だけ）",
         "",
         f"- 終わったカード: {len(targets)} 枚（表に入れた {len(rows)} 枚、当てられない"
         f" {sum(unfit.values())} 枚、まだ当てていない {waiting} 枚）",
@@ -181,7 +182,13 @@ def build_table(repo: Path, snapshots: Path, lines: Sequence[ScreeningLine]) -> 
         "違う判定を足した枚数。"
     )
     text.append(
-        "- 「値を出せない」は、前さばきが比べを作れずに終わったカード（1 分足の系列が無いなど）。"
+        "- 「満たす」のほかの判定は、版によって決め方が少し違う（候補の組 = 時刻の直し方の仮定だけ"
+        "が違う 2 つ目のデータを実行していない版は、標準の組だけで決める。「満たす」は、どの版も両"
+        "方の組が満たすとき）。"
+    )
+    text.append(
+        "- 「値を出せない」は、事前スクリーニングが比べを作れずに終わったカード"
+        "（1 分足の系列が無いなど）。"
         "分類の枚数に入れず、どの候補の線でも同じ枚数になる。"
     )
     text.extend(f"- 当てられない: {reason} {count} 枚" for reason, count in sorted(unfit.items()))

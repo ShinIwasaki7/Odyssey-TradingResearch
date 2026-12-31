@@ -1,7 +1,7 @@
 """`odyssey-fx experiment ledger`（D09 §11.4・§10.12.2。段階5 実装 PR 5）。
 
-試行台帳・登録簿・束縛の記録はテストの中のリポジトリの根と成果物の基点に直接組み立てる（台帳の
-行は人工のもの。実データも run も使わない。D09 §13）。
+試行台帳・登録簿・束縛の記録はテストの中のリポジトリのルートディレクトリと成果物の基点に
+直接組み立てる（台帳の行は人工のもの。実データも run も使わない。D09 §13）。
 
 確かめること:
 
@@ -35,7 +35,13 @@ from odyssey_fx.evaluation.domain.search import (
     TrialLedgerBinding,
     TrialLedgerEntry,
 )
-from tests.fixtures.evaluation.trial_ledger import chain, finished, started, write_ledger
+from tests.fixtures.evaluation.trial_ledger import (
+    chain,
+    finished,
+    started,
+    without_candidate,
+    write_ledger,
+)
 
 _V3 = PolicyRef(policy_kind="research", policy_id="research", version=3, digest=digest("v3"))
 
@@ -108,6 +114,22 @@ def test_the_listing_groups_by_policy_version_and_marks_differing_basis_cells(
     )
     assert "`*` はまとまりの最初の行と比較の前提が違う項目。" in text
     assert "末尾に書きかけの行がある（数えていない。次の追記で切り詰められる）。" in text
+
+
+def test_the_listing_says_when_the_candidate_variant_was_not_run(tmp_path: Path) -> None:
+    """候補の組を実行していない版の列は「実行していない」。両組を実行した行は変わらない（D68
+    §3.3）。"""
+    _registry(tmp_path)
+    both, alone = started("a"), started("b")
+    closing = without_candidate(finished(alone, verdict=SearchVerdict.BELOW_STANDARD))
+    write_ledger(tmp_path, chain([both, finished(both), alone, closing]))
+    code, text, stderr = _ledger(tmp_path, tmp_path / "out")
+    assert code == 0, stderr
+    header = next(line for line in text.splitlines() if line.startswith("| 実験 |"))
+    at = [cell.strip() for cell in header.strip("|").split("|")].index("組の判定")
+    below = "共通基準を満たさない（`BELOW_STANDARD`）"
+    assert _row(text, "exp_b")[at : at + 3] == [below, f"{below}（LOW）", "実行していない"]
+    assert _row(text, "exp_a")[at + 1] == _row(text, "exp_a")[at + 2]
 
 
 def test_the_listing_can_be_narrowed_to_one_strategy(tmp_path: Path) -> None:

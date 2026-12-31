@@ -3,13 +3,13 @@
 
 - 第 5 版のファイルは登録簿の 1 行（用途 STANDARD）と一致し、D24 §7.1 の表の値を持つ。第 4 版から
   引き継ぐ値（評価範囲・fold・選定・証拠の要件・前提の記録・比較の前提・上限）は第 4 版と同じ
-  （D23 の仮置き 10）。足した値は判定の試験が使う人工の評価基準（`loss_side_units.v5_standard`）と
-  同じなので、RP5-6〜RP5-11 の試験は登録した値で判定を確かめている。
-- 登録の後は、現行の版（用途 STANDARD の最大の版）が第 5 版になり、仮説カードの道具は第 5 版と
+  （D23 の仮置き 10）。足した値は判定のテストが使う人工の評価基準（`loss_side_units.v5_standard`）と
+  同じなので、RP5-6〜RP5-11 のテストは登録した値で判定を確かめている。
+- 登録の後は、現行の版（用途 STANDARD の最大の版）が第 5 版になり、仮説カードのツールは第 5 版と
   指標集合 v4 を選ぶ。第 5 版を指す探索の実験は指標集合 v4 でだけ読め、判定は第 5 版の条件を当てる。
 - 第 4 版・第 3 版のファイル・ダイジェストと、それを指す既存の実験設定の読込は変わらない。第 4 版を
-  指す実行が審査の入口で止まる（`ENTRY_POLICY_NOT_CURRENT`）のは決定 142 の帰結で、その規則の試験は
-  審査の入口の試験にある。
+  指す実行が審査の入口で止まる（`ENTRY_POLICY_NOT_CURRENT`）のは決定 142 の帰結で、その規則の
+  テストは審査の入口のテストにある。
 
 テストは設定ファイルと人工の実験設定・人工の単位の結果だけを読み、snapshot も価格も戦略の成績も
 読まない。
@@ -294,7 +294,7 @@ def test_the_v5_body_is_the_v4_body_plus_the_d24_lines_only() -> None:
 
 
 def test_the_test_standard_of_the_judgement_tests_has_the_registered_values() -> None:
-    """判定の試験（RP5-6〜RP5-11）が使う人工の評価基準の条件と局面は、登録した値と同じ。"""
+    """判定のテスト（RP5-6〜RP5-11）が使う人工の評価基準の条件と局面は、登録した値と同じ。"""
     registered = _v5_standard()
     fixture = v5_standard()
     assert fixture.validation == registered.validation

@@ -1,7 +1,7 @@
 """refill_report（補充の後の残存欠落と連続期間の報告。D03 v1.17 §14.15）のテスト。
 
-補充の置き場の中身は手書きしない。本体の ``build_plan`` → ``create_plan`` → ``fetch_plan``
-（録画した bi5 を返す偽の取得元。通信しない）→ ``finalize_plan`` を実際に走らせて、正式な計画・
+補充の保存先のフォルダの中身は手書きしない。本体の ``build_plan`` → ``create_plan`` → ``fetch_plan``
+（録画した bi5 を返す偽の取得元。通信しない）→ ``finalize_plan`` を実際に実行して、正式な計画・
 取得記録・補充分を一時ディレクトリに作る（決定論なので毎回同じ）。報告が読む snapshot の
 manifest は本体の ``ParquetSnapshotStore`` で書く（新 snapshot の ``sources`` は書き出した
 補充分の記録から作る）。実データには触れない。
@@ -276,7 +276,7 @@ def _run(
 
 @dataclass(frozen=True)
 class Scene:
-    """本体で作った置き場と snapshot、報告の引数。"""
+    """本体で作った保存先と snapshot、報告の引数。"""
 
     root: Path
     plan_a: str
@@ -625,7 +625,7 @@ def test_unfinished_and_unused_records_make_the_state_undetermined(tmp_path: Pat
     assert len(row["basis_plan_ids"].split("|")) == 3
     assert f" plan {rr.IN_PROGRESS}×4" in row["history"]
     assert f"{rr.BUILT_NOT_IN_SNAPSHOT}×4" in row["history"]
-    # 計画の無い足は変わらない（置き場はすべて読めた）。
+    # 計画の無い足は変わらない（保存先はすべて読めた）。
     assert scene.rows()[ROW_04_15M]["states"] == rr.NOT_PLANNED
 
 
@@ -641,7 +641,7 @@ def test_a_rejected_plan_on_a_snapshot_outside_the_ancestry_is_collected(
     # 照合の時間の原データ（人工の値。出所 histdata）は配信元の値の差になる（v1.19）。
     assert row["states"] == rr.SOURCE_DIFFERENCE
     assert row["basis_plan_ids"] == scene.plan_c
-    assert "置き場の中はすべて読めた" in scene.report()
+    assert "保存先の中はすべて読めた" in scene.report()
 
 
 def test_an_unreadable_input_snapshot_of_a_record_leaves_coverage_unknown(
@@ -818,7 +818,7 @@ def test_an_unapproved_snapshot_gives_only_a_draft(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize("stray", ["file", "link", "dir", "work_file", "broken_plan", "partial"])
 def test_unknown_coverage_turns_not_planned_into_undetermined(tmp_path: Path, stray: str) -> None:
-    """(iv) 置き場に読めないもの・想定外のものがあれば「計画されていない」と言わない。"""
+    """(iv) 保存先に読めないもの・想定外のものがあれば「計画されていない」と言わない。"""
     scene = _scene(tmp_path)
     root = scene.refill_root
     if stray == "file":
@@ -977,7 +977,7 @@ def test_the_report_has_the_five_sections_and_no_prices(tmp_path: Path) -> None:
     assert not report.startswith("# 【下書き】")
     assert f"`{scene.refill_a}`" in report
     assert "計画 1 件・補充分 1 件" in report
-    assert "置き場の中はすべて読めた" in report
+    assert "保存先の中はすべて読めた" in report
     short = f"`{scene.refill_a[:12]}…`"
     assert f"| {short} | USDJPY/15m/bid | 8 | 4 | 4 | HOUR_NOT_FETCHED 4 |" in report
     assert f"| {short} | USDJPY/1h/bid | 2 | 1 | 1 | HOUR_NOT_FETCHED 1 |" in report

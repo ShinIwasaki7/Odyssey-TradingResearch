@@ -8,14 +8,17 @@
    どれも例外を投げない。基準の実験そのものには口を作らない。版のディレクトリがあっても記録票の
    ファイルが無い（AWS の計算機が束縛の記録だけを落とした）ときは基準がまだ無い。記録票のファイルが
    あって読めないときは今までどおり出せない。基準の実験を渡せなかった理由のファイル（計算機の係か
-   Mac のカードの実行器が置く）があれば、記録票より先に見て「出せない（基準の実験を渡せなかった
+   Mac のカードの Voyager Research Engine が置く）があれば、
+   記録票より先に見て「出せない（基準の実験を渡せなかった
    （理由））」（D45 第18節の仮置き A3a-20 = B で、文をどちらの道にも当てはまる形にした）。
 4. 事前登録の時点の基準の定義の版（実験設定の `baseline_definition`。D45 §5.2、実装 A-3b）があれば
    その版で鍵を作り、定義の版が上がった後もその版の基準だけを探す。通貨の有無はその版のファイルで
    確かめる（ファイルが無ければ確かめない）。記録の無い実験は、定義が 1 つも無ければ「基準がまだ
    無い」、定義があれば「出せない（事前登録の記録に版が無い）」（現行の版で代えない）。
-5. 基準の根（`baseline_root`。実行器が AWS で走った基準の使い捨ての写しを渡す。D45 第18節）を
-   渡すと、基準の実験と経路の区間の run をその根の下で探す。省くと成果物の根の下で探す。
+5. 基準のルートディレクトリ（`baseline_root`。Voyager Research Engine が AWS で
+   実行した基準の使い捨ての写しを渡す。D45 第18節）を
+   渡すと、基準の実験と経路の区間の run をそのルートディレクトリの下で探す。
+   省くと成果物のルートディレクトリの下で探す。
 6. `baseline_path_run_ids` は、比べの材料が読む経路の区間の run の識別子（両組・重複なし・昇順）を
    返す。結末記録が無い・完了でない・探索の部分が無いときは空。
 
@@ -49,7 +52,7 @@ from odyssey_fx.evaluation.application.baseline_comparison import BaselineFound,
 from odyssey_fx.evaluation.domain.baseline_comparison import NO_RECORDED_VERSION, BaselineState
 from odyssey_fx.evaluation.domain.experiment import ExperimentStatus
 from odyssey_fx.evaluation.domain.path import PathEnd
-from odyssey_fx.evaluation.domain.variant import Paired, Variant
+from odyssey_fx.evaluation.domain.variant import Paired, RunVariants, Variant
 from tests.fixtures.hypothesis_cards import REPO_ROOT
 from tools.ops.baselines.prereg import key_for
 from tools.ops.hypothesis_cards.repo import DirView
@@ -163,7 +166,7 @@ def test_no_definition_or_no_symbol_means_no_baseline_yet(tmp_path: Path) -> Non
 def test_a_missing_version_directory_means_no_baseline_yet(tmp_path: Path) -> None:
     found = _missing(_source(tmp_path, symbols=["USDJPY"]))
     assert found.state is BaselineState.NO_BASELINE
-    # 基準が別の計算機で走っても、届けば比べる（D45 第18節）ので、文は「届いていない」と言う。
+    # 基準が別の計算機で実行されても、届けば比べる（D45 第18節）ので、文は「届いていない」と言う。
     assert found.detail == (
         "この実験の成果物の置き場に、鍵の一致する基準の実験が無い（まだ作っていないか、"
         "作っている途中か、届いていない）"
@@ -209,6 +212,28 @@ def test_an_outcome_that_did_not_complete_means_not_made(
     found = _with_directory(tmp_path, monkeypatch, _manifest(_baseline_name(tmp_path)), outcome)
     assert found.state is BaselineState.NOT_MADE
     assert "FAILED_POST_RUN_CHECK" in found.detail
+
+
+def test_a_baseline_without_the_candidate_variant_cannot_be_compared(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """D68 §3.3: 基準は必ず両方の組を実行する。候補の組の結果が無い記録は、候補の組の比べを
+    「出せない（理由）」にする（例外で止めない）。"""
+    path = SimpleNamespace(end=PathEnd.COMPLETED, segments=())
+    outcome = _ran(RunVariants(standard=SimpleNamespace(path=path), candidate=None))
+    name = _baseline_name(tmp_path)
+    monkeypatch.setattr(
+        baseline_source, "read_experiment_manifest", lambda directory: _manifest(name)
+    )
+    monkeypatch.setattr(baseline_source, "read_experiment_outcome", lambda directory: outcome)
+    directory = tmp_path / "out/runs/experiments" / name / "v1"
+    directory.mkdir(parents=True)
+    (directory / EXPERIMENT_MANIFEST_FILE).write_text("{}", encoding="utf-8")
+    found = _source(tmp_path, symbols=["USDJPY"]).lookup(Variant.CANDIDATE)
+    assert isinstance(found, BaselineMissing)
+    assert found.state is BaselineState.UNAVAILABLE
+    assert "候補の組の結果が無い" in found.detail
+    assert baseline_path_run_ids(directory) == ()
 
 
 def test_a_manifest_that_does_not_match_the_key_is_not_used(
@@ -420,7 +445,8 @@ def test_a_reason_file_means_unavailable_with_the_reason(
 
 
 def test_a_reason_file_from_the_mac_runner_reads_the_same_way(tmp_path: Path) -> None:
-    """Mac のカードの実行器が写しの根に置く理由のファイル（同じ形。D45 第18節の仮置き
+    """Mac のカードの Voyager Research Engine が写しのルートディレクトリに置く理由のファイル
+    （同じ形。D45 第18節の仮置き
     A3a-20 = B）も、同じ文で「出せない」になる。理由の文がどちらの道かを自分で言う。"""
     source = _source(tmp_path, symbols=["USDJPY"])
     name = source.key.experiment_name
@@ -493,7 +519,7 @@ def test_without_a_reason_file_a_directory_without_manifest_is_still_no_baseline
     assert found.detail == NO_MANIFEST_DETAIL
 
 
-# --- 基準の根（`baseline_root`。D45 第18節） ------------------------------------------------------
+# --- 基準のルートディレクトリ（`baseline_root`。D45 第18節） --------------------------------------
 
 
 def _rooted_source(tmp_path: Path, baseline_root: Path | None) -> FileSystemBaselineSource:
@@ -511,14 +537,12 @@ def _rooted_source(tmp_path: Path, baseline_root: Path | None) -> FileSystemBase
 
 
 def _completed_baseline(monkeypatch: pytest.MonkeyPatch, name: str) -> list[Path]:
-    """完了した基準の実験の読み手に差し替え、比べの材料の経路の run を読む根を記録する。"""
+    """完了した基準の実験の読み手に差し替え、
+    比べの材料の経路の run を読むルートディレクトリを記録する。"""
+    item = SimpleNamespace(path=object(), selections=())
     outcome = SimpleNamespace(
         status=ExperimentStatus.COMPLETED,
-        search=SimpleNamespace(
-            variants=SimpleNamespace(
-                of=lambda variant: SimpleNamespace(path=object(), selections=())
-            )
-        ),
+        search=SimpleNamespace(variants=RunVariants(standard=item, candidate=item)),
     )
     roots: list[Path] = []
 
@@ -538,7 +562,8 @@ def _completed_baseline(monkeypatch: pytest.MonkeyPatch, name: str) -> list[Path
 def test_the_baseline_root_is_searched_instead_of_the_artifacts_root(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """成果物の根に基準が無く、基準の根にある → 見つかる（経路の run も基準の根から読む）。"""
+    """成果物のルートディレクトリに基準が無く、基準のルートディレクトリにある → 見つかる（経路の run
+    も基準のルートディレクトリから読む）。"""
     other = tmp_path / "baseline_copy"
     source = _rooted_source(tmp_path, other)
     name = source.key.experiment_name
@@ -553,7 +578,7 @@ def test_the_baseline_root_is_searched_instead_of_the_artifacts_root(
 def test_with_a_baseline_root_the_artifacts_root_is_not_searched(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """成果物の根に基準があっても、基準の根に無ければ「基準がまだ無い」（混ぜない）。"""
+    """成果物のルートディレクトリに基準があっても、基準のルートディレクトリに無ければ「基準がまだ無い」（混ぜない）。"""
     plain = _rooted_source(tmp_path, None)
     name = plain.key.experiment_name
     assert name is not None
@@ -561,7 +586,7 @@ def test_with_a_baseline_root_the_artifacts_root_is_not_searched(
         "{}", "utf-8"
     )
     roots = _completed_baseline(monkeypatch, name)
-    # 基準の根を省くと今までどおり成果物の根の下で見つかる。
+    # 基準のルートディレクトリを省くと今までどおり成果物のルートディレクトリの下で見つかる。
     assert isinstance(plain.lookup(Variant.STANDARD), BaselineFound)
     assert roots == [tmp_path / "out"]
     found = _missing(_rooted_source(tmp_path, tmp_path / "baseline_copy"))
@@ -584,7 +609,10 @@ def _search_outcome(paths: dict[Variant, Any], status: ExperimentStatus) -> Any:
     return SimpleNamespace(
         status=status,
         search=SimpleNamespace(
-            variants=SimpleNamespace(of=lambda variant: SimpleNamespace(path=paths[variant]))
+            variants=RunVariants(
+                standard=SimpleNamespace(path=paths[Variant.STANDARD]),
+                candidate=SimpleNamespace(path=paths[Variant.CANDIDATE]),
+            )
         ),
     )
 
@@ -661,15 +689,22 @@ def test_an_unreadable_outcome_raises(tmp_path: Path) -> None:
         baseline_path_run_ids(tmp_path)
 
 
+def _ran(variants: RunVariants[Any]) -> Any:
+    return SimpleNamespace(
+        status=ExperimentStatus.COMPLETED, search=SimpleNamespace(variants=variants)
+    )
+
+
 @pytest.mark.parametrize(
     ("outcome", "expected"),
     [
         (None, False),
         (SimpleNamespace(status=ExperimentStatus.FAILED_POST_RUN_CHECK, search=object()), False),
         (SimpleNamespace(status=ExperimentStatus.COMPLETED, search=None), False),
-        (SimpleNamespace(status=ExperimentStatus.COMPLETED, search=object()), True),
+        (_ran(RunVariants(standard=object(), candidate=object())), True),
+        (_ran(RunVariants(standard=object(), candidate=None)), False),
     ],
-    ids=["no-outcome", "not-completed", "no-search", "completed"],
+    ids=["no-outcome", "not-completed", "no-search", "completed", "no-candidate"],
 )
 def test_baseline_is_complete_follows_the_outcome(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, outcome: Any, expected: bool

@@ -114,7 +114,7 @@ PLAN_FORMAT: Final = "refill_plan_v2"
 #: まま `plan_id` を計算し直す（無い項目を補わない。2026-10-13 の人間の決定。PR #78 の仮置き 7）。
 PLAN_FORMAT_V1: Final = "refill_plan_v1"
 
-#: 補充の置き場の下の、tick の保管場所と作業ディレクトリの名前（D03 §14.11）。
+#: 補充の保存先の下の、tick の保管場所と作業ディレクトリの名前（D03 §14.11）。
 ARCHIVE_DIRECTORY: Final = "_ticks"
 WORK_DIRECTORY: Final = "_work"
 
@@ -247,7 +247,7 @@ class HourKey:
 
     @property
     def archive_directory(self) -> str:
-        """tick の保管場所の時間のディレクトリ（補充の置き場からの相対。D03 §14.5）。
+        """tick の保管場所の時間のディレクトリ（補充の保存先からの相対。D03 §14.5）。
 
         `_ticks/<SYMBOL>/<YYYY>/<MM>/<DD>/<HH>h`。**月は 1 始まりの 2 桁**、日と時も 2 桁。
         """
@@ -1748,7 +1748,7 @@ class ArchiveRead:
     """保管場所の 1 件を読んだ結果（`RefillStore.read_archive` の戻り値。D03 §14.11.1 の W5）。
 
     adapters はファイルを読み、応答の中身の sha256 を計算し、解凍して tick を読み取るところ
-    まで行う。記録との突き合わせ（W5 の検算）は application が行う。`path` は補充の置き場
+    まで行う。記録との突き合わせ（W5 の検算）は application が行う。`path` は補充の保存先
     からの相対パス、`directory_source_digest` と `file_tick_digest` はパスから読んだ名前。
     解凍できなければ `decoded` は `None` で、`decode_error` に理由を持つ。
     """

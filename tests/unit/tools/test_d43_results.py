@@ -1,7 +1,7 @@
-"""研究の画面の見直し D43 の実装 PR 2 の試験（戦略と結果: 一覧のページと戦略のページ）。
+"""研究の画面の見直し D43 の実装 PR 2 のテスト（戦略と結果: 一覧のページと戦略のページ）。
 
 すべて人工のデータ（`tools.viewer.demo_screens` が一時のフォルダに作る架空の 45 戦略・カード・
-実行基盤の状態と、この試験の中で作る人工の行）。本物の `runs/`・作業用の写し・`research/` は
+実行基盤の状態と、このテストの中で作る人工の行）。本物の `runs/`・作業用の写し・`research/` は
 開かない（D43 §10）。照合表（D43 §11.2）の R1〜R15・S1〜S11 をここで確かめる。
 
 ページの中のスクリプトは、node があるときだけ、最小の作り物の DOM（`_LIST_HARNESS` など）の上で
@@ -434,7 +434,7 @@ def test_r7_the_latest_judged_version_decides_and_carries_the_day(tmp_path: Path
 
 
 def test_r7_a_runner_card_without_a_card_file_still_makes_a_row(tmp_path: Path) -> None:
-    """カードがまだ主の作業木に無くても、状態のカードの識別子と通貨から行を作る（表 2-2）。"""
+    """カードがまだ主の worktree に無くても、状態のカードの識別子と通貨から行を作る（表 2-2）。"""
     rows, _ = build_strategies([], {}, {CARD: RunnerCard(RUNNING, "USDJPY")}, tmp_path)
     (row,) = rows
     assert (row.experiment, row.state, row.card) == (EXPERIMENT, "run", None)
@@ -442,7 +442,7 @@ def test_r7_a_runner_card_without_a_card_file_still_makes_a_row(tmp_path: Path) 
 
 def test_r13_the_fallback_note_and_rows(demo: Path) -> None:
     page = _read(demo / "variants" / "results_fallback" / "index.html")
-    assert "<span class='muted'>進行中かどうかはカードの置き場から決めた</span>" in page
+    assert "<span class='muted'>進行中かどうかはカードの保存先から決めた</span>" in page
     rows = {row["id"]: row["st"] for row in _index(demo, "variants/results_fallback")["rows"]}
     assert rows["c_a20261210_ema_pullback_usdjpy"] == "run"  # taken/
     assert rows["c_h20261212_range_breakout_gbpjpy"] == "wait"  # queue/
@@ -790,7 +790,7 @@ def test_the_strategy_folder_is_replaced_whole(tmp_path: Path) -> None:
         "c_h20261212_range_breakout_gbpjpy.html"
     ]
     # 書きかけ・退けたフォルダは残らない（残るのは排他の印のファイルと、「診断」のタブの材料の
-    # 控え（D48 §8.3・第9.4節の P4）だけ）。
+    # キャッシュ（D48 §8.3・第9.4節の P4）だけ）。
     assert sorted(p.name for p in viewer.iterdir()) == [
         ".strategies.lock",
         "diagnostics_cache.json",
@@ -800,16 +800,16 @@ def test_the_strategy_folder_is_replaced_whole(tmp_path: Path) -> None:
 
 
 def _ended_pid() -> int:
-    """もう無いプロセスの番号（すぐ終わる子のプロセスを走らせて待つ）。"""
+    """もう無いプロセスの番号（すぐ終わる子のプロセスを起動して待つ）。"""
     child = subprocess.Popen([sys.executable, "-c", "pass"])
     child.wait()
     return child.pid
 
 
 def _plant_leftovers(viewer: Path) -> tuple[set[str], set[str]]:
-    """強制終了された道具が残す形の書きかけと、消してはいけないものを人工的に置く。
+    """強制終了されたツールが残す形の書きかけと、消してはいけないものを人工的に置く。
     （消えるべき名前, 残るべき名前）を返す。"""
-    dead, alive = _ended_pid(), os.getppid()  # 親（この試験を走らせているもの）は生きている
+    dead, alive = _ended_pid(), os.getppid()  # 親（このテストを実行しているもの）は生きている
     viewer.mkdir(parents=True, exist_ok=True)
     gone = {
         f"strategies.next.{dead}.ab_c12de",  # 戦略のページの書きかけ
@@ -825,7 +825,7 @@ def _plant_leftovers(viewer: Path) -> tuple[set[str], set[str]]:
     kept_dirs = {
         f"strategies.next.{alive}.livewrit",  # 生きているプロセスの書きかけ
         "strategies.next.abcd_123",  # 番号の無い古い形（作ったプロセスを確かめられない）
-        "notes",  # 人間や他の道具のもの
+        "notes",  # 人間や他のツールのもの
     }
     kept_files = {
         f".index.html.{alive}.tmp",
@@ -845,8 +845,8 @@ def _plant_leftovers(viewer: Path) -> tuple[set[str], set[str]]:
 
 
 def test_leftovers_of_a_killed_run_are_swept_when_publishing(tmp_path: Path) -> None:
-    """道具が強制終了されると書きかけが画面のフォルダに残る（PR #414 の設計適合レビューの軽い
-    指摘）。次に道具を単独で走らせたとき、錠の中で、この道具がプロセス番号を入れて作った名前で
+    """ツールが強制終了されると書きかけが画面のフォルダに残る（PR #414 の設計適合レビューの軽い
+    指摘）。次にツールを単独で実行したとき、錠の中で、このツールがプロセス番号を入れて作った名前で
     そのプロセスがもう無いものだけを消す（D43 §5.1 の v0.13 の注記）。"""
     viewer = tmp_path / "runs" / "viewer"
     gone, kept = _plant_leftovers(viewer)
@@ -856,7 +856,7 @@ def test_leftovers_of_a_killed_run_are_swept_when_publishing(tmp_path: Path) -> 
     assert research_viewer.main(["--runs-root", str(tmp_path), "--repo-root", str(tmp_path)]) == 0
     names = {p.name for p in viewer.iterdir()}
     assert names.isdisjoint(gone)
-    # 「診断」のタブの材料の控え（D48 §8.3・第9.4節の P4）も画面のフォルダに書かれる。
+    # 「診断」のタブの材料のキャッシュ（D48 §8.3・第9.4節の P4）も画面のフォルダに書かれる。
     assert names == kept | {
         ".strategies.lock",
         "diagnostics_cache.json",
@@ -909,7 +909,7 @@ def test_the_sweep_keeps_what_it_cannot_prove_it_made(tmp_path: Path) -> None:
 
 def test_the_main_worktree_gives_cards_state_and_figures(tmp_path: Path) -> None:
     """実行の包みは実験の worktree を `--repo-root` に渡す。カード・実行基盤の状態・台本は
-    `--main-root`（主の作業木）から読む（Codex 2 巡目の P1）。"""
+    `--main-root`（主の worktree）から読む（Codex 2 巡目の P1）。"""
     main, worktree = tmp_path / "main", tmp_path / "worktree"
     worktree.mkdir()
     card_id, symbol = "a-20261210-ema-pullback", "USDJPY"
@@ -930,7 +930,7 @@ def test_the_main_worktree_gives_cards_state_and_figures(tmp_path: Path) -> None
     assert (row["st"], row["label"]) == ("run", "ema_pullback（USDJPY）")
     assert research_viewer.FALLBACK_NOTE not in index  # 状態が読めている
     page = _read(main / "runs" / "viewer" / "strategies" / "c_a20261210_ema_pullback_usdjpy.html")
-    assert "<svg viewBox='0 0 820 300'" in page.replace("\\u003c", "<")  # 主の作業木の台本の図
+    assert "<svg viewBox='0 0 820 300'" in page.replace("\\u003c", "<")  # 主の worktree の台本の図
 
 
 def test_publishing_waits_for_a_concurrent_publisher(tmp_path: Path) -> None:
@@ -949,7 +949,7 @@ def test_publishing_waits_for_a_concurrent_publisher(tmp_path: Path) -> None:
                 research_viewer.main(["--runs-root", str(tmp_path), "--repo-root", str(tmp_path)])
                 == 0
             )
-        except BaseException as exc:  # noqa: BLE001  別のスレッドの失敗を試験に返す
+        except BaseException as exc:  # noqa: BLE001  別のスレッドの失敗をテストに返す
             errors.append(exc)
 
     with research_viewer.publish_lock(viewer):  # 5 分ごとの処理が公開している間

@@ -1,10 +1,10 @@
-"""AWS の土台の型板（tools/cloud/aws/odyssey_foundation.yaml）の試験（D37 第10節の 6）。
+"""AWS の土台の型板（tools/cloud/aws/odyssey_foundation.yaml）のテスト（D37 第10節の 6）。
 
 AWS を呼ばない。型板のファイルを標準の YAML の読み手で読み、設計の守り（公開の遮断・TLS 必須・
-暗号化・``sealed/`` の明示の拒否と拒否しない者の 3 つ・台帳の置き場の版の保持と 90 日と消す操作の
+暗号化・``sealed/`` の明示の拒否と拒否しない者の 3 つ・台帳の保存先の版の保持と 90 日と消す操作の
 明示の拒否・権限の範囲・計算機の型と目印のタグとディスクの上限・受け入れの規則が無いこと・
 起動の手順の最初の命令の電源を切る予約・予算のしきい値）が書かれていることを確かめる。
-実物の AWS での確かめ（D37 第10節の 7）は人間の go の後に手順書で行い、ここでは扱わない。
+実物の AWS での検証（D37 第10節の 7）は人間の go の後に手順書で行い、ここでは扱わない。
 """
 
 from __future__ import annotations
@@ -180,8 +180,9 @@ def test_resources_are_exactly_the_foundation(template: dict[str, Any]) -> None:
             "AWS::EC2::LaunchTemplate",
         }
     )
-    # 利用者は移す係専用の 1 つだけ（D37 §6.4 の 2「案 1」）。実行器の利用者（決定 18）と、すべての
-    # 鍵は人間が作る。NAT・受け入れの規則・鍵ペア・計算機そのものは作らない。
+    # 利用者は移す係専用の 1 つだけ（D37 §6.4 の 2「案 1」）。
+    # Voyager Research Engine の利用者（決定
+    # 18）と、すべての鍵は人間が作る。NAT・受け入れの規則・鍵ペア・計算機そのものは作らない。
     assert [name for name, kind in types.items() if kind == "AWS::IAM::User"] == ["MigratorUser"]
     for forbidden in (
         "AWS::IAM::AccessKey",
@@ -196,7 +197,7 @@ def test_resources_are_exactly_the_foundation(template: dict[str, Any]) -> None:
         assert forbidden not in types.values()
 
 
-# --- 置き場 -------------------------------------------------------------------------------------
+# --- 保存先 -------------------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize("bucket", ["ResearchBucket", "LedgerBucket"])
@@ -436,7 +437,7 @@ def test_migrator_user_can_only_assume_the_migrator_role(template: dict[str, Any
     assert stmt["Action"] == "sts:AssumeRole"
     assert stmt["Resource"] == MIGRATOR
     assert "Condition" not in stmt
-    # 封印の場所の拒否の例外は役割のまま（利用者を足さない）。役割の権限は広げない（上の試験）
+    # 封印の場所の拒否の例外は役割のまま（利用者を足さない）。役割の権限は広げない（上のテスト）
     stmts = _statements(_props(template, "ResearchBucketPolicy")["PolicyDocument"])
     for sid in ("DenySealedObjectsExceptThree", "DenySealedListingExceptThree"):
         exempt = _by_sid(stmts, sid)["Condition"]["ArnNotEquals"]["aws:PrincipalArn"]
@@ -538,7 +539,7 @@ def test_runner_reads_only_cost_and_forecast_from_cost_explorer(
 
 
 def test_cost_operations_match_the_viewer_guard() -> None:
-    """型板の 2 つの操作と、画面の道具が通す boto3 の操作の名前が同じ 2 つ（D43 §7.3.1）。"""
+    """型板の 2 つの操作と、画面のツールが通す boto3 の操作の名前が同じ 2 つ（D43 §7.3.1）。"""
     from tools.viewer.aws_bill import COST_OPERATIONS
 
     snake = {re.sub(r"(?<!^)([A-Z])", r"_\1", a.split(":")[1]).lower()
@@ -696,7 +697,7 @@ def test_readme_says_only_humans_deploy_and_numbers_steps() -> None:
     section = text[text.index("### F.") :]
     for phrase in ("odyssey-migrator-user", "スタックの更新", "アクセスキーを作成", "無効", "削除"):
         assert phrase in section, phrase
-    # 実際の請求（D43 §7.3.3）: Cost Explorer の有効化・型板の更新・次の日の確かめ。
+    # 実際の請求（D43 §7.3.3）: Cost Explorer の有効化・型板の更新・次の日の検査。
     bill = text[text.index("### H.") : text.index("## 起動の手順")]
     for phrase in ("Launch Cost Explorer", "odyssey-runner-policy", "RunnerPolicy",
                    "UPDATE_COMPLETE", "実際の請求", "月末の請求見込み"):  # fmt: skip

@@ -7,7 +7,7 @@
   当てる）。
 - **origin**: 一時ディレクトリの bare リポジトリ（実際の origin に触れない。D09 §9.8）。
 - **候補**: 人工の候補の事実（`CandidateFacts`）、試行台帳の 2 行、採用審査の `PROCEED` の行、
-  候補の固定の記録。決定 150 の前の形の申告のファイル（道具が読まないことを確かめるためだけ。
+  候補の固定の記録。決定 150 の前の形の申告のファイル（ツールが読まないことを確かめるためだけ。
   人間の決定 150「申告を無くす」、ADR-0045）。
 
 価格・成績の値は持たない（指標は人工の値で、出力と記録に価格が現れないことを確かめる）。
@@ -67,7 +67,7 @@ from odyssey_fx.evaluation.domain.metrics import MetricId, RatioValue
 from odyssey_fx.evaluation.domain.path import PathTradeTotals
 from odyssey_fx.evaluation.domain.search import SearchVerdict, StandardPurpose
 from odyssey_fx.evaluation.domain.splits import FinalHoldoutSpec
-from odyssey_fx.evaluation.domain.variant import VARIANTS, Paired, Variant
+from odyssey_fx.evaluation.domain.variant import VARIANTS, Paired, RunVariants, Variant
 from odyssey_fx.marketdata.adapters.parquet_store import ParquetSnapshotStore
 from odyssey_fx.marketdata.application.partition_digest import partition_digest_hex
 from odyssey_fx.marketdata.application.report_digest import integrity_report_digest_hex
@@ -252,7 +252,7 @@ class FakeRunner:
     trade_count: int = 40
     #: 予測の `RunId` に足す文字（入力が変わったやり直しを作る。仮置き R2-22）。
     run_suffix: str = ""
-    #: run の成果物の置き場（`plan.run_directories`。やり直しの条件 R2-23・R2-24 の確かめに使う）。
+    #: run の成果物の保存先（`plan.run_directories`。やり直しの条件 R2-23・R2-24 の検査に使う）。
     run_root: Path | None = None
     #: 研究履歴の換算の脚の partition（USDJPY の 1 分足）を読む snapshot（組ごと。円以外の決済
     #: 通貨の候補の人工の run。D06 v1.20 案 §19.14。`None` は換算の snapshot を読まない）。
@@ -383,7 +383,7 @@ class FinalWorkspace:
         base = CandidateFacts(
             key=self.key,
             completed=True,
-            verdicts=Paired(
+            verdicts=RunVariants(
                 standard=SearchVerdict.MEETS_STANDARD, candidate=SearchVerdict.MEETS_STANDARD
             ),
             combined=SearchVerdict.MEETS_STANDARD,
@@ -416,7 +416,7 @@ class FinalWorkspace:
         return git(self.repo, *args, home=self.home)
 
     def commit_and_push(self, message: str = "change", *, date: UtcTime | None = None) -> None:
-        """作業木のすべてを commit して push する（`date` はコミットの時刻。固定時点に使う）。"""
+        """worktree のすべてを commit して push する（`date` はコミットの時刻。固定時点に使う）。"""
         self.git("add", "-A")
         git(
             self.repo,
@@ -547,7 +547,7 @@ _FORWARD_RULES_DIGEST: Final = "ffa59802bc831f1b37cffb69d3f5c2de367a7bbb2b685c34
 
 
 def review_row_sha256(repo: Path, key: CandidateKey) -> str:
-    """作業木の採用審査の台帳の、その候補の行の SHA-256（改行を除く。無ければ 0 の並び）。"""
+    """worktree の採用審査の台帳の、その候補の行の SHA-256（改行を除く。無ければ 0 の並び）。"""
     path = repo / "research" / "adoption_reviews.jsonl"
     contents = parse_review_ledger_bytes(path.read_bytes() if path.is_file() else b"")
     assert not isinstance(contents, ReviewLedgerReadFailure)
@@ -570,7 +570,7 @@ def fixation_record(
     supersedes: CandidateFixId | None = None,
     forward_rules_digest: str = _FORWARD_RULES_DIGEST,
 ) -> CandidateFix:
-    """人工の候補の固定の記録（D09 §9.11.12 の 2 の形。審査の行は作業木の台帳から）。"""
+    """人工の候補の固定の記録（D09 §9.11.12 の 2 の形。審査の行は worktree の台帳から）。"""
     chosen = trials or Paired(standard=2, candidate=2)
     return CandidateFix(
         candidate=FixCandidate(
@@ -667,9 +667,9 @@ def build_workspace(
         candidate=write_snapshot(snapshots, sealed_manifest(TimeRuleVariant.CANDIDATE, periods)),
     )
     opening = trial_ledger.started("cand", purpose=StandardPurpose.STANDARD)
-    lines = trial_ledger.chain(
-        [opening, trial_ledger.finished(opening, verdict=SearchVerdict.MEETS_STANDARD)]
-    )
+    # 台帳のハッシュ値は固定の期待値に入るので、行はもう書いてある形（形式版 3）で書く。
+    written = (opening, trial_ledger.finished(opening, verdict=SearchVerdict.MEETS_STANDARD))
+    lines = trial_ledger.chain([trial_ledger.version_3(entry) for entry in written])
     trial_ledger.write_ledger(repo, lines)
     key = CandidateKey(
         experiment_id=trial_ledger.experiment_id("cand").hex,

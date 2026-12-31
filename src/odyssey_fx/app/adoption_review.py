@@ -124,6 +124,7 @@ from odyssey_fx.evaluation.domain.splits import SplitSpec
 from odyssey_fx.evaluation.domain.status import EvaluationStatus
 from odyssey_fx.evaluation.domain.variant import VARIANTS, Paired, Variant
 from odyssey_fx.marketdata.domain.calendar import TradingCalendar
+from odyssey_fx.marketdata.domain.errors import PartitionContentMismatch, PartitionFileDamaged
 
 __all__ = [
     "ArtifactBindingMismatch",
@@ -136,6 +137,10 @@ __all__ = [
 #: 数値の記録の `declaration.detail`（申告を問わない理由。人間の決定 150、ADR-0045）。
 _DECLARATION_DETAIL: Final = "not asked (decision 150, ADR-0045)"
 
+#: 足のファイルを使えない失敗と、ファイルが無い失敗（目録を含む）。検査は「判定できない」になり、
+#: どのファイルが・なぜかを画面に出す（D67 第3.1節）。
+_UNUSABLE_FILE: Final = (PartitionFileDamaged, PartitionContentMismatch, FileNotFoundError)
+
 
 def spread_table_note(version_id: str, fill_total: int) -> str:
     """行 2 が幅の表で「合う」になった審査の注記の 1 行（D50 第6.4節。実装 PR 4 の確認ページ
@@ -147,7 +152,7 @@ def spread_table_note(version_id: str, fill_total: int) -> str:
     """
     return (
         "行 2（固定のスプレッド）は、時刻で変わる幅の表（仮定付き。表の版 "
-        f"{version_id}）で走ったので一律に合う（表で幅を付けた約定 {fill_total} 件。2-1・2-2 の"
+        f"{version_id}）で実行したので一律に合う（表で幅を付けた約定 {fill_total} 件。2-1・2-2 の"
         "測った値は数値の記録に残る）"
     )
 
@@ -173,6 +178,8 @@ class ReviewOutcome:
     line_digest: ContentDigest | None
     record_directory: Path | None
     sync_failed: bool
+    #: 使えなかったファイルと、その理由（`_UNUSABLE_FILE`）。
+    unusable_files: tuple[str, ...] = ()
 
     @property
     def recorded(self) -> bool:
@@ -217,7 +224,8 @@ def _bound_directory(
 ) -> tuple[Path, Path, ExperimentManifest]:
     """`--experiment-dir` の記録票と束縛の記録が、入口で認めた実行を指すことを確かめる。
 
-    返すのは（版のディレクトリ、元の成果物の根、記録票）。違えば `ArtifactBindingMismatch`。
+    返すのは（版のディレクトリ、元の成果物のルートディレクトリ、記録票）。違えば
+    `ArtifactBindingMismatch`。
     """
     if experiment_dir is None:
         raise ArtifactBindingMismatch(
@@ -297,6 +305,8 @@ class _FoldRun:
     swap: RunSwapState | None = None
     #: 幅の表の使用（完了した run だけ。審査の規則 版 4 の行 2 が読む。D50 第6.4節）。
     spread: RunSpreadState | None = None
+    #: 使えなかったファイルと、その理由（`_UNUSABLE_FILE` で止まった run だけ）。
+    unusable_file: str | None = None
 
 
 def _metric(metrics: Sequence[MetricRecord], metric_id: MetricId) -> MetricRecord | None:
@@ -320,10 +330,10 @@ def _fixed_run(
 ) -> _FoldRun:
     """固定した試行の 1 つの検証区間の run（既にあれば再利用）と評価（D16 §4.2 の 1〜4）。
 
-    `roots[0]` は `--out`（新しい run を書く基点）、`roots[1:]` は元の成果物の根（読むだけ）。同じ
-    `RunId` の成果物は入力が一致する（`RunId` は完全入力の識別。D02 §7.1）ので、記録票の予測
-    `ConfigDigest` との一致を確かめて再利用する。run・評価・事後検査のどれかが失敗すれば件数は
-    `None`（判定できない）。
+    `roots[0]` は `--out`（新しい run を書く基点）、`roots[1:]` は元の成果物のルートディレクトリ
+    （読むだけ）。同じ `RunId` の成果物は入力が一致する（`RunId` は完全入力の識別。D02 §7.1）ので、
+    記録票の予測 `ConfigDigest` との一致を確かめて再利用する。run・評価・事後検査のどれかが
+    失敗すれば件数は `None`（判定できない）。
     """
     prepared = wiring.prepared
     trial = prepared.trials[trial_index]
@@ -502,7 +512,10 @@ def _minimum_trades(
     results = accepted.finished.entry.results
     if standard is None or results is None:
         return None, "the research policy has no evaluation standard"
-    name = results.variants.of(variant).frequency_class
+    result = results.variants.of(variant)
+    if result is None:  # pragma: no cover - 「満たす」の行は両組の結果を持つ（台帳の読込の検査）
+        return None, "the ledger line has no result of this variant"
+    name = result.frequency_class
     found = next((item for item in standard.sufficiency.classes if item.name == name), None)
     if found is None:
         return None, f"the frequency class {name!r} is not in the research policy"
@@ -567,7 +580,17 @@ def _review_variant(
                     )
                 )
             except (KernelValueError, OSError, ValueError) as exc:
-                runs.append(_FoldRun(fold.fold_index, None, False, None, None, type(exc).__name__))
+                runs.append(
+                    _FoldRun(
+                        fold.fold_index,
+                        None,
+                        False,
+                        None,
+                        None,
+                        type(exc).__name__,
+                        unusable_file=str(exc) if isinstance(exc, _UNUSABLE_FILE) else None,
+                    )
+                )
     counts: list[int | None] = [run.trade_count for run in runs] if runs else [None]
     floor = evidence_floor(counts, minimum)
     trades: tuple[TradeRecord, ...] | None = None
@@ -830,7 +853,7 @@ def review_experiment(
 ) -> ReviewOutcome:
     """`odyssey-fx experiment review` の 1 回（D16 §2.2・§11）。
 
-    `swap_tables_root` はスワップの値の版の置き場（省くと `--snapshots` の親の下の
+    `swap_tables_root` はスワップの値の版の保存先（省くと `--snapshots` の親の下の
     `swap_tables`。D34 §5.3）。記録票の実験設定が `swap_table` を書くときだけ読む。
     """
     repo_root = Path(repo_root)
@@ -877,7 +900,9 @@ def review_experiment(
     if snapshots_root is None or out_root is None:
         raise ConfigError("入口を通った実行の審査には `--snapshots` と `--out` が要る")
     calendar = composition.manifest_calendar(manifest)
+    unusable: list[str] = []
     try:
+        # 保存済みの run だけで足りるときも、ここで両方の組の足のファイルを照合する（D67-2）。
         wiring: composition.ReviewRunWiring | str = composition.review_run_wiring(
             manifest=manifest,
             snapshots_root=snapshots_root,
@@ -887,6 +912,8 @@ def review_experiment(
         )
     except (ConfigError, KernelValueError, OSError, ValueError) as exc:
         wiring = f"the search cannot be rebuilt from the manifest: {type(exc).__name__}"
+        if isinstance(exc, _UNUSABLE_FILE):
+            unusable.append(str(exc))
     tally = ledger_tally(trial_lines, accepted.started)
     reviews = Paired.build(
         lambda variant: _review_variant(
@@ -903,6 +930,10 @@ def review_experiment(
             trial_total=tally.overlapping_trials,
         )
     )
+    if isinstance(wiring, composition.ReviewRunWiring):
+        wiring.runner.release()
+    for _, item in reviews.items():
+        unusable.extend(run.unusable_file for run in item.folds if run.unusable_file is not None)
     # 研究の外の相場の申告は問わない（人間の決定 150、ADR-0045。行の形は変えず `NOT_ASKED` を書く）
     declaration = DeclarationState(status=DeclarationStatus.NOT_ASKED, file_digest=None)
     fits: Paired[tuple[CostFitRow, ...]] = reviews.map(lambda _, item: item.fit.rows)
@@ -978,4 +1009,5 @@ def review_experiment(
         line_digest=line.digest,
         record_directory=place,
         sync_failed=appended.sync_failed,
+        unusable_files=tuple(dict.fromkeys(unusable)),
     )

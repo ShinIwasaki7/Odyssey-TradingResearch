@@ -219,7 +219,8 @@ def test_the_pull_request_base_is_the_merge_base(repo: Path, tmp_path: Path) -> 
 
 
 def _github_merge(repo: Path, base_tip: str, branch: str) -> str:
-    """GitHub の `refs/pull/<n>/merge` に当たるコミット（最初の親 = 基点の枝、2 番目 = PR）。"""
+    """GitHub の `refs/pull/<n>/merge` に当たるコミット
+    （最初の親 = 基点のブランチ、2 番目 = PR）。"""
     _git(repo, "checkout", "-q", "--detach", base_tip)
     _git(repo, "merge", "-q", "--no-ff", "-m", f"Merge {branch} into {base_tip}", branch)
     return _git(repo, "rev-parse", "HEAD")
@@ -262,7 +263,8 @@ def test_a_stale_base_sha_does_not_count_later_main_changes(
 
 
 def test_a_routine_pr_on_the_latest_main_keeps_the_same_input(repo: Path, tmp_path: Path) -> None:
-    """実行器の定型 PR（main の先頭から作る）は、直す前の基点の計算と同じ入力になる。"""
+    """Voyager Research Engine の定型 PR（main の先頭から作る）は、直す前の基点の計算と
+    同じ入力になる。"""
     start = _commit(repo, ledgers(tmp_path / "l"), "base")
     _git(repo, "checkout", "-q", "-b", "runner/exec")
     _commit(repo, {TRIAL: trial_ledger(4)}, "append")
@@ -330,7 +332,7 @@ def test_a_torn_tail_left_on_main_does_not_stop_unrelated_changes(
 
 
 def test_the_workflow_runs_the_trusted_copy_of_the_checks() -> None:
-    """検査の道具は基点から取り出したものを走らせ、PR の中身は --repo の入力にするだけ。"""
+    """検査のツールは基点から取り出したものを実行し、PR の中身は --repo の入力にするだけ。"""
     workflow = Path(__file__).resolve().parents[3] / ".github/workflows/ledger.yml"
     loaded = yaml.safe_load(workflow.read_text(encoding="utf-8"))
     steps = loaded["jobs"]["ledger"]["steps"]

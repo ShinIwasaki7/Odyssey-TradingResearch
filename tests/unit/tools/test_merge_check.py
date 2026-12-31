@@ -1,4 +1,4 @@
-"""merge の前の確かめの道具の、条件ごとの合否と記録の読み書き（D54 第3.3節〜第3.6節）。
+"""merge の前の確かめのツールの、条件ごとの合否と記録の読み書き（D54 第3.3節〜第3.6節）。
 
 GitHub には触れない。応答はすべて作り物で、`gh` を呼ぶ所（`GitHub`）を差し替える。`gh` の応答の
 読み方は `test_merge_check_github.py` で確かめる。
@@ -290,7 +290,7 @@ def test_a_reply_older_than_the_record_of_a_cancellation_is_not_used() -> None:
 
 
 def broken(record: Record, at: datetime, *, edited: datetime | None = None) -> Comment:
-    """種類は読めるが、道具の書いた文と違う記録。"""
+    """種類は読めるが、ツールの書いた文と違う記録。"""
     return comment(render(record).replace("（道具", "（手で"), at, edited=edited)
 
 
@@ -303,7 +303,7 @@ def test_an_unreadable_cancellation_still_cancels() -> None:
 
 
 def test_a_reservation_written_by_hand_can_be_written_again() -> None:
-    """道具で書く前の、書式の誤りだけの記録は、同じ返信の時刻で書き直せる。"""
+    """ツールで書く前の、書式の誤りだけの記録は、同じ返信の時刻で書き直せる。"""
     wrong = broken(reservation(), hours(1))
     again = comment(reservation(), hours(0.5))
     assert run(FakeGitHub(listed=[*REVIEWED, wrong])).row is Row.RECORD
@@ -575,7 +575,7 @@ def test_a_conformance_review_of_an_older_commit_does_not_count() -> None:
 @pytest.mark.parametrize("scene", list(Scene))
 def test_fixes_after_a_clean_independent_review_do_not_need_another_round(scene: Scene) -> None:
     """重大な指摘 0 件の後の直しでは、独立レビューをやり直さない（方針 §4.6 の規則4）。直しだけかは
-    道具に分からないので、司令塔が確かめることとして出す。"""
+    ツールに分からないので、司令塔が確かめることとして出す。"""
     listed = [
         comment(independent(OLD), hours(4)),
         comment(conformance(OLD, p1=1, fixes=1), hours(3)),
@@ -1156,7 +1156,7 @@ def test_only_a_newer_reply_can_reserve_again(earlier: Comment) -> None:
 
 
 def test_a_conformance_result_of_an_older_list_is_not_written() -> None:
-    """見た後に一覧が変わった結果は使えない。書く時の一覧を、見た一覧として控えない。"""
+    """見た後に一覧が変わった結果は使えない。書く時の一覧を、見た一覧として記録しない。"""
     pulls = with_line("仮置きの一覧: 全部=1,2,3 未回答=なし")
     github = FakeGitHub(pulls=pulls, listed=[])
     counts = ("--head", HEAD[:7], "--p0", "0", "--p1", "0", "--p2", "0", "--fixes", "0")

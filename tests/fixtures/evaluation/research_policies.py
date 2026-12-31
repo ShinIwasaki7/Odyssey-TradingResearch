@@ -1,10 +1,11 @@
-"""試験用の研究ポリシーと版の登録簿をテストの中のリポジトリの根に作る（D09 §10.9・§13、D08 §2.3）。
+"""テスト用の研究ポリシーと版の登録簿をテストの中のリポジトリのルートディレクトリに作る
+（D09 §10.9・§13、D08 §2.3）。
 
-テストは評価基準の値（D09 §17.3 の Q19〜Q32。未決定）に依存させず、試験用の研究ポリシーと
-登録簿を**テストの中のリポジトリの根**に作って使う。リポジトリの `registry.yaml` には試験用の
-版を載せない（D09 §10.9）。
+テストは評価基準の値（D09 §17.3 の Q19〜Q32。未決定）に依存させず、テスト用の研究ポリシーと
+登録簿を**テストの中のリポジトリのルートディレクトリ**に作って使う。
+リポジトリの `registry.yaml` にはテスト用の版を載せない（D09 §10.9）。
 
-- `policy_v3_text`: 試験用の版 3 以上の研究ポリシーの本文（評価基準の群を持つ形。値は人工
+- `policy_v3_text`: テスト用の版 3 以上の研究ポリシーの本文（評価基準の群を持つ形。値は人工
   データ向けの仮の値で、研究ポリシーではない）。キーごとに差し替えられる。版 4 以上は前提の記録と
   比較の前提を通貨ごとの形（D18 §3.4、仮置き 7）で書く（`TEST_BASIS_V4`・
   `TEST_COMPARISON_BASIS_V4`。USDJPY 1 通貨）。
@@ -16,7 +17,7 @@
   版 7 以上は、通貨ごとの固定の幅の代わりに幅の表の版の参照（`spread_table`）を書く（研究ポリシー
   第 7 版の形。D50 v0.8 第6.1節の検査 E14: 全通貨が同じ 1 つの表の版。`TEST_COMPARISON_BASIS_V7`。
   表の版の識別子は人工の値）。
-- `write_policy`: 作業場に研究ポリシーファイルを書く。版 4 以上では、試験用の前提のファイル
+- `write_policy`: 作業場に研究ポリシーファイルを書く。版 4 以上では、テスト用の前提のファイル
   （`TEST_PREMISE_FILES`。読込が SHA-256 を実ファイルと照合する。D18 §3.4）も書く。
 - `append_registry_entry`: 作業場の登録簿に1行足す（無ければ作る）。ダイジェストは作業場の
   研究ポリシーファイルを読込と同じ関数で読んで計算する。
@@ -53,12 +54,13 @@ __all__ = [
     "TEST_VALIDATION_V5",
     "TEST_VALIDATION_V5_GROUPS",
     "append_registry_entry",
+    "meeting_lines",
     "policy_v3_text",
     "write_policy",
 ]
 
-#: 試験用の評価基準の群の既定の行（`evaluation_standard:` の下。字下げ込み）。キー名で差し替える。
-#: 試験用の前提の記録（研究ポリシー第 3 版の `basis`。2026-10-21 改訂。用途が機構の確認の版では
+#: テスト用の評価基準の群の既定の行（`evaluation_standard:` の下。字下げ込み）。キー名で差し替える。
+#: テスト用の前提の記録（研究ポリシー第 3 版の `basis`。2026-10-21 改訂。用途が機構の確認の版では
 #: 実験の snapshot と照合しないので、値は形だけの仮の値）。
 TEST_BASIS: Final = (
     "  basis:\n"
@@ -82,8 +84,9 @@ TEST_BASIS: Final = (
     )
 )
 
-#: 版 4 以上の試験用の前提のファイル（作業場の根からの相対パス → 本文）。版 3 の 7 件・
-#: `verified_raw`・`symbol_USDJPY`（USDJPY の銘柄の設定。ファイル名は銘柄名。D18 §3.1）。
+#: 版 4 以上のテスト用の前提のファイル（作業場のルートディレクトリからの相対パス → 本文）。
+#: 版 3 の 7 件・`verified_raw`・`symbol_USDJPY`（USDJPY の銘柄の設定。ファイル名は銘柄名。
+#: D18 §3.1）。
 TEST_PREMISE_FILES: Final[dict[str, str]] = {
     **{
         f"configs/premises/{name}.yaml": f"# テスト用の前提 {name}（研究ポリシーではない）\n"
@@ -117,7 +120,7 @@ def _premise_line(name: str, path: str) -> str:
     return f'      - {{name: {name}, version: 1, path: "{path}", sha256: "{sha}"}}'
 
 
-#: 版 4 以上の試験用の前提の記録（通貨ごとの形。USDJPY 1 通貨。値は形だけの仮の値）。
+#: 版 4 以上のテスト用の前提の記録（通貨ごとの形。USDJPY 1 通貨。値は形だけの仮の値）。
 TEST_BASIS_V4: Final = (
     "  basis:\n"
     "    symbols:\n"
@@ -150,7 +153,7 @@ TEST_BASIS_V4: Final = (
     )
 )
 
-#: 版 4 以上の試験用の比較の前提（同梱の T02 の実験設定と同じ値。換算の上限も同じ 15 分）。
+#: 版 4 以上のテスト用の比較の前提（同梱の T02 の実験設定と同じ値。換算の上限も同じ 15 分）。
 TEST_COMPARISON_BASIS_V4: Final = (
     "  comparison_basis:\n"
     '    account: {currency: "JPY", initial_balance: "1000000"}\n'
@@ -163,11 +166,11 @@ TEST_COMPARISON_BASIS_V4: Final = (
     ' adverse_fill_limit: "0.05"}'
 )
 
-#: 版 6 以上の試験用のスワップの値の版の参照（人工の値。本物の値の版を指さない。D34 §12）。
+#: 版 6 以上のテスト用のスワップの値の版の参照（人工の値。本物の値の版を指さない。D34 §12）。
 TEST_SWAP_VERSION_ID: Final = "5" * 64
 TEST_SWAP_RESEARCH_PART_DIGEST: Final = "6" * 64
 
-#: 版 6 以上の試験用の比較の前提（版 4 の形に `swap` を足し、手数料を 0 にする。D34 §3.1）。
+#: 版 6 以上のテスト用の比較の前提（版 4 の形に `swap` を足し、手数料を 0 にする。D34 §3.1）。
 TEST_COMPARISON_BASIS_V6: Final = (
     TEST_COMPARISON_BASIS_V4.replace('commission_per_unit: "0.001"', 'commission_per_unit: "0"')
     + "\n    swap:\n"
@@ -176,11 +179,11 @@ TEST_COMPARISON_BASIS_V6: Final = (
     + "      early_period_method: R"
 )
 
-#: 版 7 以上の試験用の幅の表の版の参照（人工の値。本物の表の版を指さない。D50 第6.1節）。
+#: 版 7 以上のテスト用の幅の表の版の参照（人工の値。本物の表の版を指さない。D50 第6.1節）。
 TEST_SPREAD_TABLE_VERSION_ID: Final = "3" * 64
 TEST_SPREAD_TABLE_RESEARCH_PART_DIGEST: Final = "4" * 64
 
-#: 版 7 以上の試験用の比較の前提（版 6 の形の通貨ごとの固定の幅を、幅の表の版の参照にする。
+#: 版 7 以上のテスト用の比較の前提（版 6 の形の通貨ごとの固定の幅を、幅の表の版の参照にする。
 #: 第 7 版の形は全通貨が同じ 1 つの表の版を指す。D50 v0.8 第6.1節の検査 E14）。
 TEST_COMPARISON_BASIS_V7: Final = TEST_COMPARISON_BASIS_V6.replace(
     'spread_offset: "0.02",',
@@ -188,7 +191,7 @@ TEST_COMPARISON_BASIS_V7: Final = TEST_COMPARISON_BASIS_V6.replace(
     f' research_part_digest: "{TEST_SPREAD_TABLE_RESEARCH_PART_DIGEST}"}},',
 )
 
-#: 試験用の比較の前提の固定（今の同梱の実験設定と同じ値）。
+#: テスト用の比較の前提の固定（今の同梱の実験設定と同じ値）。
 TEST_COMPARISON_BASIS: Final = (
     "  comparison_basis:\n"
     '    account: {currency: "JPY", initial_balance: "1000000"}\n'
@@ -198,7 +201,7 @@ TEST_COMPARISON_BASIS: Final = (
     '    execution_policy: {entry_delay_bars: 0, adverse_fill_limits: {USDJPY: "0.05"}}'
 )
 
-#: 試験用の連続口座の検証経路の条件（指標集合 v2 の実験でも計れる純収益率だけで、必ず満たす
+#: テスト用の連続口座の検証経路の条件（指標集合 v2 の実験でも計れる純収益率だけで、必ず満たす
 #: 水準。経路の最低条件は置かない。2026-10-21 改訂）。
 TEST_PATH: Final = (
     "    path:\n"
@@ -244,7 +247,7 @@ DEFAULT_STANDARD_LINES: Final[dict[str, str]] = {
 }
 
 
-#: 版 5 以上の試験用の損失の側の判定の 3 群（`validation:` の下。字下げ込み。値は D24 §7.1 の表の
+#: 版 5 以上のテスト用の損失の側の判定の 3 群（`validation:` の下。字下げ込み。値は D24 §7.1 の表の
 #: 方針の値を写した仮の値で、研究ポリシーではない）。
 TEST_VALIDATION_V5_GROUPS: Final = (
     "    loss_concentration:\n"
@@ -264,7 +267,7 @@ TEST_VALIDATION_V5_GROUPS: Final = (
     '      min_probability: "0.95"'
 )
 
-#: 版 5 以上の試験用の検証の条件（既定の版 3 の行に、区間末の評価を含む純収益率の fold の床と
+#: 版 5 以上のテスト用の検証の条件（既定の版 3 の行に、区間末の評価を含む純収益率の fold の床と
 #: 3 群を足したもの）。
 TEST_VALIDATION_V5: Final = (
     "  validation:\n"
@@ -278,7 +281,7 @@ TEST_VALIDATION_V5: Final = (
     + TEST_VALIDATION_V5_GROUPS
 )
 
-#: 版 5 以上の試験用の局面の値（D23 §3.3 の値を写した仮の値。表示・分析用だけ）。
+#: 版 5 以上のテスト用の局面の値（D23 §3.3 の値を写した仮の値。表示・分析用だけ）。
 TEST_REGIMES: Final = (
     "  regimes:\n"
     "    role: DISPLAY_ONLY\n"
@@ -290,6 +293,26 @@ TEST_REGIMES: Final = (
 )
 
 
+def meeting_lines(version: int) -> dict[str, str]:
+    """計算が全部終わった版なら必ず「満たす」になる、`policy_v3_text` の `replace` の値。
+
+    標準の組が「満たす」の版だけが候補の組も計算する（D68 §3.1）ので、両組の記録を使うテストが
+    指す。人工データの成績によらないように、条件の線と取引の件数の下限だけを緩める。
+    """
+    validation = TEST_VALIDATION_V5 if version >= 5 else DEFAULT_STANDARD_LINES["validation"]
+    return {
+        "validation": validation.replace(
+            'statistic: MEDIAN, comparator: GE, threshold: "0"',
+            'statistic: MEDIAN, comparator: GE, threshold: "-1"',
+        ).replace('min_probability: "0.95"', 'min_probability: "0.01"'),
+        "sufficiency": (
+            "  sufficiency:\n    classes:\n"
+            '      - {name: ALL, min_train_trades_per_365d: "0",'
+            " min_validation_trades_per_fold: 0, min_validation_trades_total: 0}"
+        ),
+    }
+
+
 def policy_v3_text(
     *,
     policy_id: str = "research_policy",
@@ -297,7 +320,7 @@ def policy_v3_text(
     trials: int = 100,
     replace: dict[str, str | None] | None = None,
 ) -> str:
-    """試験用の版 3 以上の研究ポリシーの本文。
+    """テスト用の版 3 以上の研究ポリシーの本文。
 
     `replace` はキー名（`purpose` / `split` / `selection` / `validation` / `sufficiency`、版 5
     以上は `regimes` も）から差し替える行への対応。`None` を渡すとそのキーを書かない（省略の拒否を
@@ -341,9 +364,9 @@ def policy_v3_text(
 
 
 def write_policy(repo: Path, policy_id: str, version: int, text: str) -> Path:
-    """作業場に研究ポリシーファイルを書く（置き場は `research_policy_path` と同じ規則）。
+    """作業場に研究ポリシーファイルを書く（保存先は `research_policy_path` と同じ規則）。
 
-    版 4 以上では、試験用の前提のファイル（`TEST_PREMISE_FILES`）も作業場に書く（読込が
+    版 4 以上では、テスト用の前提のファイル（`TEST_PREMISE_FILES`）も作業場に書く（読込が
     SHA-256 を実ファイルと照合する。D18 §3.4）。
     """
     if version >= 4:

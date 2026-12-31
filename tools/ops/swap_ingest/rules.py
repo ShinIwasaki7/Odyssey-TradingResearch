@@ -2,7 +2,7 @@
 
 本体は封印の部分の取り込みの PR（PR 2b-1。D29 §3.9.4）で `odyssey_fx.app.config.swap_rules` へ
 移した（封印の部分の取り込みの入口が同じ規則を読むため。設定の読込は `app.config` に置く）。ここは
-道具の中の import の名前を保つための置き換えだけである。
+ツールの中の import の名前を保つための置き換えだけである。
 """
 
 from __future__ import annotations

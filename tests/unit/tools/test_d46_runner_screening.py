@@ -1,19 +1,23 @@
-"""前さばき（D46）を実行器に組み込んだ段（実装 PR 4）を人工の世界で確かめる。
+"""事前スクリーニング（D46）を Voyager Research Engine に組み込んだ段（実装 PR 4）を
+人工の世界で確かめる。
 
 確かめること（D46 §8.2 の遷移 TS1〜TS9 と §8.3 の表 2 の CS1・CS2 の行。決定 D46-P12〜P16・
 D46-P19・D46-P20・D46-J1）:
 
 - 取り出しの時点の `configs/runner/screening.yaml` を固定し（コミットと SHA-256 をカードの状態に、
-  写しを版 1 の事前登録の注記に）、版 1 の事前登録の merge の後に起動待ちの代わりに前さばき待ちへ
-  進む（TS1）。設定が無い・無効なら今までどおり起動待ちへ（T5）。
-- 前さばきは Mac の枠 1 つで、起動待ちのカードより先に起動され（TS2）、正常に終われば分類・試行の
-  数・時間・最大メモリを状態に残して起動待ちへ（TS3。表示だけなのでカードを落とさない）。
-- 失敗は 1 回目にやり直し（TS6）、2 回目は前さばきなしで起動待ちへ進めて知らせの issue を出す
-  （TS7）。全体の失敗の連続の数え・棄却の連続の数えは変わらない。時間の上限を超えたら止める（es3）。
-- 人間の「止めて」は前さばき待ちで受け付け（TS8・TS9）、前さばき中は受け付けない。
-- 起動の途中で実行器が止まっても、同じ試みで 2 つ起こさない（CS1 の e17）。
+  写しを版 1 の事前登録の注記に）、版 1 の事前登録の merge の後に起動待ちの代わりに
+  事前スクリーニング待ちへ進む（TS1）。設定が無い・無効なら今までどおり起動待ちへ（T5）。
+- 事前スクリーニングは Mac の枠 1 つで、起動待ちのカードより先に起動され（TS2）、正常に終われば
+  分類・試行の数・時間・最大メモリを状態に残して起動待ちへ（TS3。表示だけなのでカードを
+  落とさない）。
+- 失敗は 1 回目にやり直し（TS6）、2 回目は事前スクリーニングなしで起動待ちへ進めて知らせの
+  issue を出す（TS7）。全体の失敗の連続の数え・棄却の連続の数えは変わらない。
+  時間の上限を超えたら止める（es3）。
+- 人間の「止めて」は事前スクリーニング待ちで受け付け（TS8・TS9）、事前スクリーニング中は
+  受け付けない。
+- 起動の途中で Voyager Research Engine が止まっても、同じ試みで 2 つ起こさない（CS1 の e17）。
 
-本物の run・GitHub・作業役・`runs/` には触れない（`tests.fixtures.research_runner`）。
+本物の run・GitHub・エージェント・`runs/` には触れない（`tests.fixtures.research_runner`）。
 カード・成果物・時間はすべて人工の値で、成績の数値・判定の値は扱わない。
 """
 
@@ -39,6 +43,7 @@ from odyssey_fx.evaluation.domain.search import (
     SCREENING_EXPERIMENT_PREFIX,
     LedgerRowKind,
     ScreeningLedgerResult,
+    TrialLedgerEntry,
     finished_screening_entry,
     last_digest,
     next_execution,
@@ -93,7 +98,7 @@ A = str(FIRST["id"])
 B = str(SECOND["id"])
 CONFIG = b"schema_version: 1\nenabled: true\nmode: display_only\nline: null\nscreening_version: 1\n"
 OFF = CONFIG.replace(b"enabled: true", b"enabled: false")
-#: 前さばきのコマンドが標準エラーに出す 1 行の形（人工の値）。
+#: 事前スクリーニングのコマンドが標準エラーに出す 1 行の形（人工の値）。
 MEASURE = "前さばきの時間: 1234.5 秒、最大メモリ: 1100 MiB\n"
 
 
@@ -123,7 +128,7 @@ def _until(rig: Rig, phase: str, *, card: str = A, limit: int = 8) -> None:
 
 @contextmanager
 def _no_launch(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    """起動（`_schedule`）だけを止める（前さばき待ち・起動待ちに置いておくため）。"""
+    """起動（`_schedule`）だけを止める（事前スクリーニング待ち・起動待ちに置いておくため）。"""
     with monkeypatch.context() as patch:
         patch.setattr(Runner, "_schedule", lambda self, ctx: None)
         yield
@@ -137,7 +142,8 @@ def _edit_card(rig: Rig, card: str, **fields: Any) -> None:
 
 
 def _base(rig: Rig, card: str = A) -> Path:
-    """Mac のカードの前さばきの置き場 = 版の置き場の `screening/`（決定 D46-P17・D46-L2）。"""
+    """Mac のカードの事前スクリーニングの保存先 = 版の保存先の `screening/`
+    （決定 D46-P17・D46-L2）。"""
     return rig.paths.version_dir(str(rig.card(card)["experiment"]), 1) / "screening"
 
 
@@ -160,7 +166,7 @@ def _finish(
     directory: Path | None = None,
     **override: Any,
 ) -> None:
-    """前さばきのプロセスを終わらせる（成果物は人工の値。合図の件数・順位は書かない）。"""
+    """事前スクリーニングのプロセスを終わらせる（成果物は人工の値。合図の件数・順位は書かない）。"""
     directory = directory or _attempt_dir(rig, attempt, card)
     launch = json.loads((directory / LAUNCH_RECORD).read_text(encoding="utf-8"))
     if artifact:
@@ -189,7 +195,7 @@ def _events(rig: Rig, kind: str) -> list[dict[str, Any]]:
     return [item for item in map(json.loads, lines) if item["kind"] == kind]
 
 
-# --- TS1: 取り出しの時点の設定の固定と、事前登録の後の前さばき待ち ---
+# --- TS1: 取り出しの時点の設定の固定と、事前登録の後の事前スクリーニング待ち ---
 
 
 def test_the_setting_is_fixed_at_take_time_and_copied_into_the_prereg_note(
@@ -217,7 +223,8 @@ def test_the_setting_is_fixed_at_take_time_and_copied_into_the_prereg_note(
                 "screening_version": 1,
             },
         }
-        _until(rig, "CS1")  # 事前登録の merge の後、起動待ち（C3）の代わりに前さばき待ち（TS1）
+        # 事前登録の merge の後、起動待ち（C3）の代わりに事前スクリーニング待ち（TS1）。
+        _until(rig, "CS1")
     card = rig.card(A)
     assert card["return_phase"] is None and card["screening"]["version"] == 1
     assert rig.wrapper.launched == []
@@ -248,8 +255,8 @@ def test_a_disabled_setting_goes_to_waiting_and_a_later_change_is_not_applied(
 
 
 def test_the_shipped_setting_screens_a_card_and_never_drops_it(tmp_path: Path) -> None:
-    """出荷の設定のファイルそのもの（D46 第0.12節）: 版 1 の前に前さばきを走らせ、終わったら
-    カードを落とさずに版 1 を起動する（表示だけ。決定 D46-1 (a)）。"""
+    """出荷の設定のファイルそのもの（D46 第0.12節）: 版 1 の前に事前スクリーニングを実行し、
+    終わったらカードを落とさずに版 1 を起動する（表示だけ。決定 D46-1 (a)）。"""
     rig = make_rig(tmp_path)
     shipped = (Path(__file__).resolve().parents[3] / SCREENING_CONFIG_PATH).read_bytes()
     rig.world.put_on_main({SCREENING_CONFIG_PATH: shipped, _queue(A): card_bytes(FIRST)})
@@ -262,15 +269,15 @@ def test_the_shipped_setting_screens_a_card_and_never_drops_it(tmp_path: Path) -
 
 
 def test_turning_it_off_keeps_the_taken_card_and_skips_the_next_one(tmp_path: Path) -> None:
-    """切り方（D46 §8.2・第0.12節）: 無効に戻しても、有効のときに取り出したカードには前さばきを
-    走らせ、その後に取り出すカードには走らせない。"""
+    """切り方（D46 §8.2・第0.12節）: 無効に戻しても、有効のときに取り出したカードには
+    事前スクリーニングを実行し、その後に取り出すカードには実行しない。"""
     rig = make_rig(tmp_path)
     rig.world.put_on_main({SCREENING_CONFIG_PATH: CONFIG, _queue(A): card_bytes(FIRST)})
     rig.step()  # 有効のときに A を取り出す
     assert _screen_commands(rig) == []
     rig.world.put_on_main({SCREENING_CONFIG_PATH: OFF, _queue(B): card_bytes(SECOND)})
     _until(rig, "CS2")
-    assert len(_screen_commands(rig)) == 1  # A は前さばきを受ける
+    assert len(_screen_commands(rig)) == 1  # A は事前スクリーニングを受ける
     # A を終えた形にして、B を取り出せるようにする（人工の状態の書き換え）。
     _edit_card(rig, A, phase="C14", procs={})
     _until(rig, "C4", card=B)
@@ -378,15 +385,15 @@ def test_an_unavailable_result_is_still_a_normal_end(rig: Rig) -> None:
 def test_screening_takes_the_slot_before_a_waiting_card(
     rig: Rig, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """空きが 1 つなら、起動待ち（C3）のカードより先に前さばきへ渡す（決定 D46-P12）。"""
+    """空きが 1 つなら、起動待ち（C3）のカードより先に事前スクリーニングへ渡す（決定 D46-P12）。"""
     with _no_launch(monkeypatch):
         _until(rig, "CS1")
-        # B を前さばきなしで起動待ちに置く（B を取り出す前に設定を消す）。
+        # B を事前スクリーニングなしで起動待ちに置く（B を取り出す前に設定を消す）。
         _edit_card(rig, A, phase="C13")
         rig.world.put_on_main({SCREENING_CONFIG_PATH: None, _queue(B): card_bytes(SECOND)})
         _until(rig, "C3", card=B)
         _edit_card(rig, A, phase="CS1")
-    rig.system.memory = 1  # 走っている処理があると 2 つ目は起動できない
+    rig.system.memory = 1  # 実行中の処理があると 2 つ目は起動できない
     rig.step()
     assert _phase(rig, A) == "CS2"
     assert rig.card(A)["procs"]["screening"]["slots"] == 1
@@ -402,11 +409,12 @@ def test_the_intake_waits_while_a_card_is_in_screening(rig: Rig) -> None:
     assert B not in rig.state()["cards"]
 
 
-# --- 試行台帳の前さばきの行（D46 第6.3節の決定 D46-R4・D46-R5） ---
+# --- 試行台帳の事前スクリーニングの行（D46 第6.3節の決定 D46-R4・D46-R5） ---
 
 
 def _with_screening_rows(before: bytes, experiment: str, *, finish: bool) -> bytes:
-    """台帳のバイト列に、人工の前さばきの行を足したもの（`experiment screen` の代わり）。"""
+    """台帳のバイト列に、人工の事前スクリーニングの行を足したもの
+    （`experiment screen` の代わり）。"""
     read = parse_trial_ledger_bytes(before)
     assert isinstance(read, TrialLedgerContents)
     identifier = screening_started("runner").experiment_id
@@ -414,7 +422,7 @@ def _with_screening_rows(before: bytes, experiment: str, *, finish: bool) -> byt
         screening_started("runner", next_execution(read.lines, identifier)),
         experiment_name=f"screening_{experiment}",
     )
-    entries = [opening]
+    entries: list[TrialLedgerEntry] = [opening]
     if finish:
         entries.append(
             finished_screening_entry(
@@ -428,7 +436,7 @@ def _with_screening_rows(before: bytes, experiment: str, *, finish: bool) -> byt
 
 
 def _append_screening_rows(rig: Rig, experiment: str, *, finish: bool) -> bytes:
-    """実行用の作業木の台帳に、人工の前さばきの行を足す。"""
+    """実行用の worktree の台帳に、人工の事前スクリーニングの行を足す。"""
     path = rig.world.exec_dir / TRIAL
     rows = _with_screening_rows(path.read_bytes(), experiment, finish=finish)
     path.write_bytes(rows)
@@ -440,7 +448,8 @@ def _exec_pulls(rig: Rig) -> list[Any]:
 
 
 def test_the_rows_go_to_main_before_the_run_although_nothing_is_running(rig: Rig) -> None:
-    """終わった前さばきの行だけの PR をすぐ出し、main に入ってから本番を始める（決定 D46-R4）。"""
+    """終わった事前スクリーニングの行だけの PR をすぐ出し、main に入ってから本番を始める（決定
+    D46-R4）。"""
     _until(rig, "CS2")
     rows = _append_screening_rows(rig, str(rig.card(A)["experiment"]), finish=True)
     _finish(rig)
@@ -463,7 +472,7 @@ def test_a_start_row_of_a_failed_attempt_does_not_block_the_retry(rig: Rig) -> N
     rig.step()
     card = rig.card(A)
     assert card["phase"] == "CS1" and "result" not in card["screening"]
-    assert not (_base(rig) / "screening.json").exists()  # 使わない（版の置き場に写さない）
+    assert not (_base(rig) / "screening.json").exists()  # 使わない（版の保存先に写さない）
     _until(rig, "CS2")
     assert rig.card(A)["procs"]["screening"]["attempt"] == 2
     assert rig.world.files(rig.world.main)[TRIAL] == rows
@@ -472,7 +481,8 @@ def test_a_start_row_of_a_failed_attempt_does_not_block_the_retry(rig: Rig) -> N
 def test_rows_of_a_backfill_are_sent_with_a_known_card(
     rig: Rig, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """終わったカードに後から当てた分も同じ PR で入る（実行器の知らない実験でも送る）。"""
+    """終わったカードに後から当てた分も同じ PR で入る（Voyager Research Engine の知らない実験でも
+    送る）。"""
     with _no_launch(monkeypatch):
         _until(rig, "CS1")
         rows = _append_screening_rows(rig, "c_an_older_card", finish=True)
@@ -495,13 +505,13 @@ def test_rows_that_are_not_screenings_are_not_sent_by_this_path(
 
 
 def test_rows_in_the_s3_ledger_reach_main_through_the_worktree(rig: Rig) -> None:
-    """S3 の台帳に書かれた行が、作業木への写し → 定型の PR → main と進む通し（人工の置き場）。"""
+    """S3 の台帳に書かれた行が、worktree への写し → 定型の PR → main と進む通し（人工の保存先）。"""
     path = rig.world.exec_dir / TRIAL
     ledger = FakeLedger(data=path.read_bytes())
     rig.ledger = ledger
     _until(rig, "CS2")
     assert ledger.data is not None
-    # 前さばきのコマンドは S3 にだけ書く（手元の台帳は触らない）。
+    # 事前スクリーニングのコマンドは S3 にだけ書く（手元の台帳は触らない）。
     ledger.data = _with_screening_rows(ledger.data, str(rig.card(A)["experiment"]), finish=True)
     assert path.read_bytes() != ledger.data
     _finish(rig)
@@ -516,7 +526,7 @@ def test_rows_in_the_s3_ledger_reach_main_through_the_worktree(rig: Rig) -> None
 
 
 def test_rows_wait_while_a_heavy_process_is_running(rig: Rig) -> None:
-    """重い処理（ここでは走っている前さばき自身）がある間は、この道では送らない。"""
+    """重い処理（ここでは実行中の事前スクリーニング自身）がある間は、この道では送らない。"""
     _until(rig, "CS2")
     _append_screening_rows(rig, str(rig.card(A)["experiment"]), finish=False)
     rig.step()
@@ -531,7 +541,7 @@ def test_rows_wait_while_a_heavy_process_is_running(rig: Rig) -> None:
 def test_a_ledger_that_is_not_an_append_is_not_sent(
     rig: Rig, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """作業木の台帳が git の台帳の続きでなければ、前さばきの行があっても送らない。"""
+    """worktree の台帳が git の台帳の続きでなければ、事前スクリーニングの行があっても送らない。"""
     with _no_launch(monkeypatch):
         _until(rig, "CS1")
         _append_screening_rows(rig, "c_an_older_card", finish=True)
@@ -559,14 +569,14 @@ def test_first_failure_retries_and_second_failure_goes_on_without_screening(rig:
     _until(rig, "CS2")
     before = rig.state()
     _finish(rig, 1, artifact=False)
-    rig.step()  # 1 回目（TS6 → CS1）の後、同じ 1 歩で新しい試みの置き場で起動し直す
+    rig.step()  # 1 回目（TS6 → CS1）の後、同じ 1 歩で新しい試みの保存先で起動し直す
     card = rig.card(A)
     assert card["phase"] == "CS2" and card["procs"]["screening"]["attempt"] == 2
     assert [item["attempt"] for item in card["screening"]["failures"]] == [1]
     assert (_attempt_dir(rig, 2) / LAUNCH_RECORD).is_file()
     assert _notices(rig) == []
     _finish(rig, 1, attempt=2, artifact=False)
-    rig.step()  # 2 回目（TS7 → C3）。前さばきなしで起動待ちへ進み、同じ 1 歩で起動
+    rig.step()  # 2 回目（TS7 → C3）。事前スクリーニングなしで起動待ちへ進み、同じ 1 歩で起動
     card = rig.card(A)
     assert card["phase"] == "C4" and len(rig.wrapper.launched) == 1
     assert card["screening"]["skipped"]["attempts"] == 2
@@ -646,14 +656,14 @@ def test_the_failure_notice_is_retried_when_github_fails(
 
 
 def test_a_tool_failure_after_the_process_ended_stops_the_card_in_c13(rig: Rig) -> None:
-    """前さばきが終わった後の照合（TS3 の設定の読み直し）が道具の失敗なら、走っている処理が無い
-    ので C13 に入れる（止まる前の段は CS2。答えの後に同じ照合からやり直す）。"""
+    """事前スクリーニングが終わった後の照合（TS3 の設定の読み直し）がツールの失敗なら、
+    実行中の処理が無いので C13 に入れる（止まる前の段は CS2。答えの後に同じ照合からやり直す）。"""
     _until(rig, "CS2")
     _finish(rig)
     info = rig.card(A)["screening"]
     info["config"]["sha256"] = "0" * 64
     _edit_card(rig, A, screening=info)
-    rig.step()  # 1 回目の道具の失敗: そのまま（次の 1 歩でやり直す）
+    rig.step()  # 1 回目のツールの失敗: そのまま（次の 1 歩でやり直す）
     assert _phase(rig) == "CS2"
     rig.step()
     card = rig.card(A)
@@ -662,7 +672,7 @@ def test_a_tool_failure_after_the_process_ended_stops_the_card_in_c13(rig: Rig) 
     assert "result" not in card["screening"] and rig.wrapper.launched == []
 
 
-# --- e17: 起動の途中で実行器が止まった ---
+# --- e17: 起動の途中で Voyager Research Engine が止まった ---
 
 
 def test_a_launch_mark_with_a_record_is_adopted_without_a_second_process(
@@ -762,7 +772,7 @@ def test_stop_while_screening_runs_is_refused_with_one_line(rig: Rig) -> None:
     rig.step()
     assert _phase(rig) == "CS2" and rig.card(A)["reasons"] == []
     replies = [comment.body for comment in weekly.comments if comment.by_runner]
-    assert any("前さばきが走っている" in body for body in replies), replies
+    assert any("事前スクリーニングが実行中" in body for body in replies), replies
 
 
 # --- 全体の停止の間 ---
@@ -787,7 +797,7 @@ def test_while_stopped_a_waiting_card_is_not_screened(
     assert _phase(rig) == "CS1" and _screen_commands(rig) == []
 
 
-# --- 前さばきは研究を止めない・消さない（決定 D46-P14） ---
+# --- 事前スクリーニングは研究を止めない・消さない（決定 D46-P14） ---
 
 
 def test_low_disk_with_nothing_running_skips_screening_without_deleting_or_stopping(
@@ -795,7 +805,7 @@ def test_low_disk_with_nothing_running_skips_screening_without_deleting_or_stopp
 ) -> None:
     with _no_launch(monkeypatch):
         _until(rig, "CS1")
-    rig.system.disk = 1  # 前さばきの起動に足りない（人工の値）
+    rig.system.disk = 1  # 事前スクリーニングの起動に足りない（人工の値）
     deleted: list[int] = []
     monkeypatch.setattr(Runner, "_auto_delete", lambda self, ctx, need: deleted.append(need))
     rig.step()
@@ -804,7 +814,7 @@ def test_low_disk_with_nothing_running_skips_screening_without_deleting_or_stopp
     assert _screen_commands(rig) == [] and deleted == []
     assert len(_notices(rig)) == 1
     # 起動待ちのバックテストの起動は、今の決まりのまま空きを確かめる（ここで初めて削除と
-    # 全体の停止の道に入る。前さばきが新しい入口を足していない）。
+    # 全体の停止の道に入る。事前スクリーニングが新しい入口を足していない）。
     rig.step()
     assert deleted and "DISK_LOW" in {item["reason"] for item in rig.state()["reasons"]}
 
@@ -854,12 +864,13 @@ def _stop_question(rig: Rig) -> FakeIssue:
 def test_a_launch_record_that_cannot_be_written_goes_on_without_screening(
     rig: Rig, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """起動の記録を書けない: 1 歩を落とさず、2 回目で前さばきなしで進む（決定 D46-U1）。"""
+    """起動の記録を書けない: 1 歩を落とさず、2 回目で事前スクリーニングなしで進む
+    （決定 D46-U1）。"""
     with _no_launch(monkeypatch):
         _until(rig, "CS1")
     base = _base(rig)
     base.parent.mkdir(parents=True, exist_ok=True)
-    base.write_bytes(b"")  # 置き場の名前にファイルがある: フォルダを作れない
+    base.write_bytes(b"")  # 保存先の名前にファイルがある: フォルダを作れない
     rig.step()
     card = rig.card(A)
     assert card["phase"] == "CS1" and card["procs"] == {} and _notices(rig) == []
@@ -926,7 +937,8 @@ def test_after_two_failed_launches_only_the_notice_is_retried(
 def test_a_pid_that_cannot_be_recorded_keeps_the_running_screening(
     rig: Rig, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """起動の後に PID を書き足せない: 走っている前さばきを見張り続ける（決定 D46-U10）。"""
+    """起動の後に PID を書き足せない: 実行中の事前スクリーニングを見張り続ける
+    （決定 D46-U10）。"""
 
     def refuse(*_: Any) -> None:
         raise PermissionError(13, "人工の失敗")
@@ -959,7 +971,7 @@ def test_a_result_that_cannot_be_copied_stops_only_that_card(rig: Rig) -> None:
         "screening.json",
     ]  # 書きかけを残さない
     question = _stop_question(rig)
-    assert "前さばきは終わったが" in question.body and str(blocked) not in question.body
+    assert "事前スクリーニングは終わったが" in question.body and str(blocked) not in question.body
     blocked.rmdir()
     rig.world.answer(question.number, "1")
     rig.step()
@@ -1049,7 +1061,8 @@ def _broken_ancestor(*_: Any) -> bool:
 def test_only_the_ancestor_check_failing_before_a_launch_is_noticed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, phase: str
 ) -> None:
-    """「祖先か」を見る操作だけが失敗し続けても、黙って待たない（Mac の前さばきと本番の起動。
+    """「祖先か」を見る操作だけが失敗し続けても、黙って待たない（Mac の事前スクリーニングと本番の
+    起動。
     決定 D46-U21）。ほかの git の操作は通る。"""
     rig = make_rig(tmp_path)
     config = CONFIG if phase == "CS1" else OFF
@@ -1075,7 +1088,7 @@ def test_only_the_ancestor_check_failing_before_a_launch_is_noticed(
 def test_the_ancestor_check_of_the_prereg_is_also_inside_the_clock(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, phase: str
 ) -> None:
-    """作業木を最新にする確かめが通った後の、事前登録の確かめだけの失敗も同じに数える。"""
+    """worktree を最新にする検査が通った後の、事前登録の検査だけの失敗も同じに数える。"""
     rig = make_rig(tmp_path)
     config = CONFIG if phase == "CS1" else OFF
     rig.world.put_on_main({SCREENING_CONFIG_PATH: config, _queue(A): card_bytes(FIRST)})
@@ -1090,7 +1103,8 @@ def test_the_ancestor_check_of_the_prereg_is_also_inside_the_clock(
 def test_a_screening_that_ignores_the_signal_is_noticed_after_two_hours(
     rig: Rig, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """合図の後も終わらない前さばき: 強制終了せず、2 時間で知らせを 1 件（決定 D46-U4）。"""
+    """合図の後も終わらない事前スクリーニング: 強制終了せず、2 時間で知らせを 1 件
+    （決定 D46-U4）。"""
     _until(rig, "CS2")
     pid = int(rig.card(A)["procs"]["screening"]["pid"])
     monkeypatch.setattr(
@@ -1170,7 +1184,7 @@ def test_a_rewritten_ledger_stops_everything_and_is_released_after_the_repair(
 
 
 def test_a_rewritten_ledger_is_not_committed_while_something_runs(rig: Rig) -> None:
-    """重い処理が走っている間の道でも、コミットの前に同じ確かめで止める（決定 D46-U6）。"""
+    """重い処理が実行されている間の道でも、コミットの前に同じ検査で止める（決定 D46-U6）。"""
     _until(rig, "CS2")
     rows = _append_screening_rows(rig, str(rig.card(A)["experiment"]), finish=True)
     _finish(rig)
@@ -1182,7 +1196,7 @@ def test_a_rewritten_ledger_is_not_committed_while_something_runs(rig: Rig) -> N
     head = rig.world.exec_head
     rig.step()
     assert [item["reason"] for item in rig.state()["reasons"]] == ["LEDGER_CHECK_FAILED"]
-    assert rig.world.exec_head == head and _phase(rig) == "C4"  # 走っている計算は止めない
+    assert rig.world.exec_head == head and _phase(rig) == "C4"  # 実行中の計算は止めない
 
 
 @pytest.mark.parametrize("damage", ["cut", "emptied"])
@@ -1245,7 +1259,7 @@ def test_a_step_that_does_not_try_git_restarts_the_clock(
 
 
 def test_the_step_failure_notice_is_not_closed_by_the_next_step(rig: Rig) -> None:
-    """手元の控えを使わずに作った知らせを、次の 1 歩が「状態に無い issue」として閉じない。"""
+    """手元の記録を使わずに作った知らせを、次の 1 歩が「状態に無い issue」として閉じない。"""
     failures = StepFailures(rig.paths.step_failing_path, rig.github, rig.clock.now)
     failures.unexpected(OSError(28, "人工の失敗"))
     rig.step()
@@ -1261,12 +1275,13 @@ def test_the_runner_may_launch_the_screen_command() -> None:
     assert "screen" in ALLOWED_EXPERIMENT_COMMANDS
 
 
-# --- 置き場（決定 D46-P17・D46-L2。置き場を直す PR） ---
+# --- 保存先（決定 D46-P17・D46-L2。保存先を直す PR） ---
 
 
 def test_a_mac_card_screens_in_its_version_dir_and_not_in_the_runner_place(rig: Rig) -> None:
-    """Mac のカードは、試みごとの置き場も成果物の写しも版の置き場の `screening/` に置き、実行器の
-    置き場（PR 4 の置き場）には何も作らない。版 1 の run は同じ版の置き場で今までどおり起動する。"""
+    """Mac のカードは、試みごとの保存先も成果物の写しも版の保存先の `screening/` に置き、
+    Voyager Research Engine の保存先（PR 4 の保存先）には何も作らない。版 1 の run は同じ版の
+    保存先で今までどおり起動する。"""
     _until(rig, "CS2")
     experiment = str(rig.card(A)["experiment"])
     base = rig.paths.version_dir(experiment, 1) / "screening"
@@ -1282,7 +1297,8 @@ def test_a_mac_card_screens_in_its_version_dir_and_not_in_the_runner_place(rig: 
 
 
 def _aws_screening(tmp_path: Path) -> AwsWorld:
-    """AWS で版 1 を走らせるカード（研究の置き場は記憶の中の S3。人工）を前さばき中まで進める。"""
+    """AWS で版 1 を実行するカード（研究の保存先は記憶の中の S3。人工）を事前スクリーニング中まで
+    進める。"""
     world = _aws_world(tmp_path)
     world.rig.world.put_on_main({SCREENING_CONFIG_PATH: CONFIG})
     _until(world.rig, "CS2", card=CARD_ID)
@@ -1301,8 +1317,9 @@ def _s3_screening(world: AwsWorld) -> str:
 def test_an_aws_card_keeps_attempts_on_the_mac_and_puts_the_result_in_s3(
     tmp_path: Path,
 ) -> None:
-    """AWS のカード（決定 D46-M1 = A）: 試みごとの置き場は Mac の実行器の置き場、正常に終わった
-    試みの成果物は研究の置き場の版の置き場（反映の規則）。手元に版のディレクトリを作らない。"""
+    """AWS のカード（決定 D46-M1 = A）: 試みごとの保存先は Mac の Voyager Research Engine の
+    保存先、正常に終わった試みの成果物は研究の保存先の版の保存先（反映の規則）。手元に版の
+    ディレクトリを作らない。"""
     world = _aws_screening(tmp_path)
     rig = world.rig
     directory = _aws_attempt(world)
@@ -1324,8 +1341,9 @@ def test_an_aws_card_keeps_attempts_on_the_mac_and_puts_the_result_in_s3(
 def test_an_unreachable_store_keeps_screening_and_stops_after_six_hours(
     tmp_path: Path,
 ) -> None:
-    """S3 に届かない（決定 D46-M2 = A）: 前さばき中のまま 1 歩ごとに書き直し、前さばきは走らせ
-    直さない。6 時間を超えたら道具の失敗でカードを止める。答えの後は同じ試みの成果物を書く。"""
+    """S3 に届かない（決定 D46-M2 = A）: 事前スクリーニング中のまま 1 歩ごとに書き直し、
+    事前スクリーニングは実行し直さない。6 時間を超えたらツールの失敗でカードを止める。
+    答えの後は同じ試みの成果物を書く。"""
     world = _aws_screening(tmp_path)
     rig = world.rig
     _finish(rig, card=CARD_ID, directory=_aws_attempt(world))
@@ -1341,13 +1359,13 @@ def test_an_unreachable_store_keeps_screening_and_stops_after_six_hours(
     card = rig.card(CARD_ID)
     assert card["phase"] == "C13" and card["return_phase"] == "CS2"
     assert [item["reason"] for item in card["reasons"]] == ["TOOL_FAILURE"]
-    assert len(_screen_commands(rig)) == 1  # 前さばきは 1 回だけ起動した
+    assert len(_screen_commands(rig)) == 1  # 事前スクリーニングは 1 回だけ起動した
     assert memory_store(world.client).read(f"{_s3_screening(world)}/screening.json") is None
 
 
 def test_a_different_object_in_s3_stops_the_card_without_writing(tmp_path: Path) -> None:
     """S3 の同じ名前に別の中身がある（決定 D46-M2 = A）: 何も書かずに `VERSION_DIR_CONFLICT`
-    でカードを止める（前さばきを止まりの前の段に残し、走らせ直さない）。"""
+    でカードを止める（事前スクリーニングを止まりの前の段に残し、実行し直さない）。"""
     world = _aws_screening(tmp_path)
     rig = world.rig
     prefix = _s3_screening(world)

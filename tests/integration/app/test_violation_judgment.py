@@ -86,9 +86,9 @@ def _git(repo: Path, *args: str) -> str:
 
 
 def _publish_repo(repo: Path, tmp_path: Path) -> Path:
-    """`repo` を git の作業木にし、一時ディレクトリの bare の origin へ main を push する。"""
+    """`repo` を git の worktree にし、一時ディレクトリの bare の origin へ main を push する。"""
     assert tmp_path in repo.parents  # 一時ディレクトリの中だけで動かす
-    if (repo / ".git").exists():  # 写した作業木の git を捨てて作り直す
+    if (repo / ".git").exists():  # 写した worktree の git を捨てて作り直す
         shutil.rmtree(repo / ".git")
     shutil.copy(ROOT / ".gitignore", repo / ".gitignore")
     _git(repo, "init", "--quiet")
@@ -609,7 +609,7 @@ def test_a_failed_consumption_append_leaves_no_commit_and_a_retry_adds_only_the_
 def test_an_edited_record_file_is_never_committed(
     sealed_base: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """作業木の記録が「commit 済みの内容 + 追記」でなければ止める（追記専用）。"""
+    """worktree の記録が「commit 済みの内容 + 追記」でなければ止める（追記専用）。"""
     repo, origin = _sealed_repo(sealed_base, tmp_path)
     accept_id = _access_ids(repo)[0]
     log = repo / "research" / "quality_access_log.jsonl"
@@ -639,7 +639,7 @@ def test_a_consumption_log_that_git_ignores_stops_before_anything_is_written(
     """origin に届かない（版管理されない）消費の記録には書かない（ADR-0014）。"""
     repo, origin = _sealed_repo(sealed_base, tmp_path)
     accept_id = _access_ids(repo)[0]
-    # 消費の記録はまだ無い（最初の消費）。無い置き場にも無視の規則を当てる（Codex 2 巡目）。
+    # 消費の記録はまだ無い（最初の消費）。無い保存先にも無視の規則を当てる（Codex 2 巡目）。
     assert not (_final(repo) / "access_log.jsonl").exists()
     with (repo / ".gitignore").open("a", encoding="utf-8") as handle:
         handle.write("data/snapshots/*/access_log.jsonl\n")

@@ -14,7 +14,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from datetime import timedelta
 from decimal import Decimal, localcontext
@@ -47,7 +47,10 @@ from odyssey_fx.backtest.engine.loop import (
 from odyssey_fx.backtest.engine.phases import BACKTEST_PHASES
 from odyssey_fx.backtest.execution.protection_hits import ExcusedSpans, hierarchy_checks
 from odyssey_fx.backtest.portfolio.conversion import ConversionQuotes, resolve_route
-from odyssey_fx.backtest.trace.hierarchy_summary import summarize_hierarchy_checks
+from odyssey_fx.backtest.trace.hierarchy_summary import (
+    HierarchySummary,
+    summarize_hierarchy_checks,
+)
 from odyssey_fx.backtest.trace.manifest import (
     ConversionCapability,
     ConversionLegCapability,
@@ -152,7 +155,7 @@ def capability_report(
     minutes: MinuteObservation | None = None,
 ) -> DataCapabilityReport:
     """実行前のデータ能力検査（D06 §10.5、MT5 経路は §18.9）。合格・
-    不合格のどちらでも保存する（階層の検査の合格の記録は、件数と照合値に畳む。D65 第4.6節）。
+    不合格のどちらでも保存する（階層の検査の合格の記録は、件数とハッシュ値に畳む。D65 第4.6節）。
 
     MT5 経路（`mt5` を渡したとき）の読み方（D06 §18.9）:
 
@@ -239,7 +242,8 @@ def capability_report(
         )
 
     hierarchy = execution_policy.resolution_hierarchy
-    checks: tuple[HierarchyCheckResult, ...] = ()
+    hierarchy_summary = HierarchySummary()
+    hierarchy_failures: tuple[HierarchyCheckResult, ...] = ()
     if len(hierarchy.levels) > 1:
         if intrabar_series is None:
             # 下位足を宣言しているのに走査する手段が無ければ、検査1〜4 を1件も実行できない。
@@ -248,19 +252,21 @@ def capability_report(
                 "the resolution hierarchy declares child levels but no series to scan them"
             )
         else:
-            # 親足を渡さないと検査が1件も走らず、被覆の欠けや価格基準の食い違いを
+            # 親足を渡さないと検査が1件も実行されず、被覆の欠けや価格基準の食い違いを
             # 見逃したまま実行可能と報告してしまう（D06 §7.4 の検査1〜4）。
-            checks = hierarchy_checks(
-                hierarchy,
-                intrabar_series.bars_in(hierarchy.levels[0], config.run_interval),
-                intrabar_series.bars_in,
-                excused=None if mt5 is None else mt5.excused,
+            hierarchy_summary, hierarchy_failures = _tally(
+                hierarchy_checks(
+                    hierarchy,
+                    intrabar_series.bars_in(hierarchy.levels[0], config.run_interval),
+                    intrabar_series.bars_in,
+                    excused=None if mt5 is None else mt5.excused,
+                )
             )
-            if not checks and mt5 is None:
+            if not hierarchy_summary.levels and mt5 is None:
                 reasons.append(
                     "the execution series has no bars in the run interval to check the hierarchy"
                 )
-    if any(not check.passed for check in checks):
+    if hierarchy_failures:
         reasons.append("the resolution hierarchy does not fit the data")
     # 幅の表を使う run の能力検査（D50 第4.3節の (1)〜(4)。固定の幅の run では何もしない）。
     reasons.extend(
@@ -276,20 +282,34 @@ def capability_report(
         )
     )
     runnable = not reasons
-    # 階層の検査の全件を畳むのは、始めてよいかを決めた後（D65 第4.6節）。検査が不合格だけを返す形に
-    # すると、全部合格の run が、上の「足が無い」に当たって止まってしまう。
-    hierarchy_summary, failed = summarize_hierarchy_checks(canonical_text(item) for item in checks)
     return DataCapabilityReport(
         compiled_match=compiled_match,
         integrity=integrity,
         hierarchy_summary=hierarchy_summary,
-        hierarchy_failures=tuple(checks[position] for position in failed),
+        hierarchy_failures=hierarchy_failures,
         runnable=runnable,
         reason=None if runnable else Reason(ReasonCode.DATA_ERROR),
         diagnostics=tuple(reasons),
         coverage=None if mt5 is None else mt5.coverage,
         conversion=conversion_report,
     )
+
+
+def _tally(
+    checks: Iterable[HierarchyCheckResult],
+) -> tuple[HierarchySummary, tuple[HierarchyCheckResult, ...]]:
+    """階層の検査を 1 件ずつ数えて捨て、件数・ハッシュ値と不合格の記録だけを残す（D67 第3.2節の
+    1）。"""
+    failures: list[HierarchyCheckResult] = []
+
+    def texts() -> Iterator[str]:
+        for check in checks:
+            if not check.passed:
+                failures.append(check)
+            yield canonical_text(check)
+
+    summary, _ = summarize_hierarchy_checks(texts())
+    return summary, tuple(failures)
 
 
 def _conversion_capability(

@@ -1,4 +1,5 @@
-"""前さばきの結果を見せる所（D46 §9.2、実装 PR 5）: 発想役の束・研究の画面・進行状況の画面・指示文。
+"""事前スクリーニングの結果を見せる所（D46 §9.2、
+実装 PR 5）: 発想役のエージェント入力用ディレクトリ・研究の画面・進行状況の画面・指示文。
 
 すべて人工のファイル（一時のフォルダ）。落とす線はまだ無いので、「落とす」の分類は架空の値で作る。
 """
@@ -37,7 +38,8 @@ DROPPED: Final[dict[str, Any]] = {
     "verdict": "DROP",
 }
 TEXT: Final = (
-    "# 前さばき（判定に使わない）— 線で落とす\n\n前置き\n\n## 試行ごとのまとめ\n\n架空の表\n"
+    "# 事前スクリーニング（判定に使わない）— 線で落とす\n\n"
+    "前置き\n\n## 試行ごとのまとめ\n\n架空の表\n"
 )
 BROKEN: Final = [
     b"",
@@ -56,7 +58,7 @@ BROKEN: Final = [
 
 
 def _screened(root: Path, body: bytes | None = None) -> Path:
-    """`root/runs` の下の、版 1 が走っていない前さばきの結果。"""
+    """`root/runs` の下の、版 1 が実行されていない事前スクリーニングの結果。"""
     version = root / "runs" / "experiments" / EXPERIMENT / "v1"
     place = version / "screening"
     place.mkdir(parents=True)
@@ -77,11 +79,11 @@ def test_other_or_broken_results_are_not_dropped(body: bytes) -> None:
     assert not is_dropped(body, EXPERIMENT)
 
 
-# --- 発想役の束 ------------------------------------------------------------------------
+# --- 発想役のエージェント入力用ディレクトリ -------------------------------------------------------
 
 
 def _bundle(root: Path, *, place: str = "done", role: str = "ideator") -> dict[str, bytes]:
-    """実際の順（計画 → 確かめ → 写す）で作った束の `reports/` の下。"""
+    """実際の順（計画 → 検査 → 写す）で作ったエージェント入力用ディレクトリの `reports/` の下。"""
     view = DictView(
         {
             f"research/hypotheses/{place}/{CARD.card_id}.yaml": RAW,
@@ -162,9 +164,9 @@ def _screen(root: Path, *, place: str = "done") -> dict[str, Any]:
 def test_the_strategy_page_shows_the_screening_as_the_result(tmp_path: Path) -> None:
     _screened(tmp_path)
     version = _screen(tmp_path)
-    assert version["statusLabel"] == "前さばきで終えた（未実行）"
+    assert version["statusLabel"] == "事前スクリーニングで終えた（未実行）"
     (section,) = version["sections"]
-    assert section["title"] == "前さばき（判定に使わない）"
+    assert section["title"] == "事前スクリーニング（判定に使わない）"
     assert "試行ごとのまとめ" in section["html"] and "架空の表" in section["html"]
     assert version["verdict"] is None
 
@@ -172,7 +174,7 @@ def test_the_strategy_page_shows_the_screening_as_the_result(tmp_path: Path) -> 
 def test_an_unreadable_table_is_one_line(tmp_path: Path) -> None:
     (_screened(tmp_path) / "screening" / "screening.md").write_bytes(b"\xff")
     (section,) = _screen(tmp_path)["sections"]
-    assert "前さばきの結果を表示できない" in section["html"]
+    assert "事前スクリーニングの結果を表示できない" in section["html"]
 
 
 @pytest.mark.parametrize("body", BROKEN, ids=range(len(BROKEN)))
@@ -208,7 +210,7 @@ def _progress(root: Path, phase: str, **fields: Any) -> str:
 def test_a_screening_card_shows_elapsed_time_and_estimate(tmp_path: Path) -> None:
     launched = format_time(NOW - timedelta(minutes=25))
     page = _progress(tmp_path, "CS2", screening={"launched_at": launched, "estimate_seconds": 4080})
-    assert "前さばき中" in page and "25 分" in page and "見積もり 1 時間 8 分" in page
+    assert "事前スクリーニング中" in page and "25 分" in page and "見積もり 1 時間 8 分" in page
     assert "（目安）" not in page
 
 
@@ -221,12 +223,12 @@ def test_a_malformed_screening_state_does_not_break_the_page(
     tmp_path: Path, screening: Any
 ) -> None:
     page = _progress(tmp_path, "CS2", screening=screening)
-    assert "前さばき中" in page and "見積もり" not in page
+    assert "事前スクリーニング中" in page and "見積もり" not in page
 
 
 def test_a_dropped_card_is_marked_in_the_finished_table(tmp_path: Path) -> None:
     page = _progress(tmp_path, "C14", screening={"result": {"verdict": "DROP"}})
-    assert "前さばきで終えた" in page
+    assert "事前スクリーニングで終えた" in page
 
 
 @pytest.mark.parametrize(
@@ -240,7 +242,7 @@ def test_a_dropped_card_is_marked_in_the_finished_table(tmp_path: Path) -> None:
     ],
 )
 def test_other_finished_cards_are_not_marked(tmp_path: Path, fields: dict[str, Any]) -> None:
-    assert "前さばきで終えた" not in _progress(tmp_path, "C14", **fields)
+    assert "事前スクリーニングで終えた" not in _progress(tmp_path, "C14", **fields)
 
 
 # --- 指示文 --------------------------------------------------------------------------
@@ -252,8 +254,8 @@ def test_the_agents_carry_the_reading_rules() -> None:
         assert text in analyst
     ideator = "".join((REPO / ".claude/agents/ideator.md").read_text(encoding="utf-8").split())
     for text in (
-        "前さばきの順位だけを根拠に新しいカードを書かない",
-        "前さばきで落ちた案と同じ合図の考え方を、出口を変えただけで書き直さない",
+        "事前スクリーニングの順位だけを根拠に新しいカードを書かない",
+        "事前スクリーニングで落ちた案と同じ合図の考え方を、出口を変えただけで書き直さない",
         "同じ起動で兄弟のカードを書くこと（下の「兄弟のカード」）は妨げない",
     ):
         assert "".join(text.split()) in ideator

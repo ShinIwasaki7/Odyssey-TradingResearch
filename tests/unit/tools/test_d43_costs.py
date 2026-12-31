@@ -1,11 +1,11 @@
-"""研究の画面の見直し D43 の実装 PR 3 の試験（計算の見込みを進行状況の画面に出す）。
+"""研究の画面の見直し D43 の実装 PR 3 のテスト（計算の見込みを進行状況の画面に出す）。
 
 照合表（D43 §11.2）の P4 の 3 つ目の箱「実行基盤の計算（いま）」・P5 と P6 の計算費用の列を、
-人工の外の仕事の記録（`tools.viewer.demo_screens` と、この試験が一時のフォルダに書く架空の記録）で
+人工の外の仕事の記録（`tools.viewer.demo_screens` と、このテストが一時のフォルダに書く架空の記録）で
 確かめる。金額・単価はすべて架空。本物の `runs/`・作業用の写し・AWS には触れない（D43 §10）。
 
-期待の金額は、記録の時刻と架空の単価（1 時間ちょうど 1 ドル）から手で数えた値（実行器の数えの
-関数を通さずに決めた値）と比べる。
+期待の金額は、記録の時刻と架空の単価（1 時間ちょうど 1 ドル）から手で数えた値（Voyager Research
+Engine の数えの関数を通さずに決めた値）と比べる。
 """
 
 from __future__ import annotations
@@ -31,7 +31,7 @@ from tools.viewer.progress_page import render
 
 NOW = datetime(2026, 12, 14, 11, 34, tzinfo=UTC)
 
-#: 架空の計算機の設定（1 時間 1 ドル。置き場の月の見込み 2 ドル。月の上限 50 ドル）。
+#: 架空の計算機の設定（1 時間 1 ドル。保存先の月の見込み 2 ドル。月の上限 50 ドル）。
 _SETTINGS = """schema_version: 1
 place: mac
 aws:
@@ -123,17 +123,18 @@ def test_p4_the_compute_box_matches_the_records(demo: Path) -> None:
 
     今月（UTC 12 月）に起こした仕事: 動いている run 1 時間 12 分（1.20）・終わった run 2 時間
     30 分（2.50）・審査 36 分（0.60）→ 使った分 4.30。動いている run の残りの予約 1 時間 48 分
-    （1.80）。置き場 2.00。合計 8.10。先月の run（1.00）は今月の数えに入らない。
+    （1.80）。保存先 2.00。合計 8.10。先月の run（1.00）は今月の数えに入らない。
     """
     box = _box((demo / "progress.html").read_text(encoding="utf-8"))
     assert "<h2>今月（12 月）の AWS の費用</h2>" in box
-    assert "<div class='k'>実行基盤の計算（いま）</div>" in box
+    assert "<div class='k'>Voyager Research Engine の計算（いま）</div>" in box
     assert "<div class='v'>$8.10 <span class='cap'>/ 上限 $50</span></div>" in box
     assert "aria-label='上限の 16%'><span style='width: 16%'></span>" in box
     assert "<div class='s'>稼働時間 × 単価。5 分ごとに更新</div>" in box
-    assert "使った分 $4.30・走っている仕事の残り $1.80・置き場 $2.00" in box
-    # 実際の請求の 2 つの箱（実装 PR 4）は、この箱の前に並ぶ（試験は test_d43_bill.py）。
-    assert box.index("実際の請求") < box.index("月末の請求見込み") < box.index("実行基盤の計算")
+    assert "使った分 $4.30・実行中の仕事の残り $1.80・保存先 $2.00" in box
+    # 実際の請求の 2 つの箱（実装 PR 4）は、この箱の前に並ぶ（テストは test_d43_bill.py）。
+    engine = box.index("Voyager Research Engine の計算")
+    assert box.index("実際の請求") < box.index("月末の請求見込み") < engine
 
 
 def test_p4_box_is_the_same_count_as_the_monthly_budget_check(tmp_path: Path) -> None:
@@ -149,7 +150,7 @@ def test_p4_box_is_the_same_count_as_the_monthly_budget_check(tmp_path: Path) ->
     settings = load_compute(tmp_path / "configs" / "runner" / "compute.yaml")
     assert settings.aws is not None
     total = month_spend(records, month="2026-12", now=NOW, prices=settings.aws.prices).total
-    # 2 時間 ＋ 24 時間 ＋ 予約 1 時間 ＋ 置き場 2 = 29.00（手で数えた値とも一致する）。
+    # 2 時間 ＋ 24 時間 ＋ 予約 1 時間 ＋ 保存先 2 = 29.00（手で数えた値とも一致する）。
     assert round(total, 2) == 29.0
     assert f"<div class='v'>${total:,.2f} <span class='cap'>" in _box(_page(tmp_path))
 
@@ -191,7 +192,7 @@ def test_p4_unreadable_records_say_so_and_keep_other_sections(demo: Path) -> Non
 
 
 def test_without_aws_settings_the_box_is_hidden(demo: Path) -> None:
-    """研究の置き場が設定に無い（設定のファイルが無い = Mac だけ）ときは欄を出さない（§7.2）。"""
+    """研究の保存先が設定に無い（設定のファイルが無い = Mac だけ）ときは欄を出さない（§7.2）。"""
     page = (demo / "variants" / "runner_missing.html").read_text(encoding="utf-8")
     assert "<section class='costs'>" not in page and "AWS の費用" not in page
 
@@ -213,7 +214,7 @@ def test_month_is_utc_and_previous_month_is_left_out(tmp_path: Path) -> None:
     assert snapshot.costs is not None and snapshot.costs.month == "2026-11"
     box = _box(render(snapshot, results_href=None, issue_base=None))
     assert "<h2>今月（11 月）の AWS の費用</h2>" in box
-    assert "使った分 $3.00・走っている仕事の残り $0.00・置き場 $2.00" in box
+    assert "使った分 $3.00・実行中の仕事の残り $0.00・保存先 $2.00" in box
     # カードの計算費用は月をまたいで足す（3.00 ＋ 先々月の 1.00）。
     by_card = dict(snapshot.costs.by_card or {})
     assert by_card.keys() == {"a-20261101-x-y"}
@@ -236,7 +237,7 @@ def test_card_costs_leave_out_the_reservation(tmp_path: Path) -> None:
     )  # fmt: skip
     page = _page(tmp_path)
     assert "<span class='cost'>計算費用 $0.50（見込み）</span>" in page
-    assert "走っている仕事の残り $5.00" in _box(page)
+    assert "実行中の仕事の残り $5.00" in _box(page)
 
 
 def test_aws_card_without_records_shows_zero_dollars(tmp_path: Path) -> None:
@@ -276,7 +277,7 @@ def test_over_budget_fills_the_bar_and_budget_keeps_cents(tmp_path: Path) -> Non
 
 
 def test_research_bucket_null_hides_the_box_but_keeps_card_costs(tmp_path: Path) -> None:
-    """AWS の設定はあるが研究の置き場が無い（AWS を使わない設定）: 欄は出さないが、カードの
+    """AWS の設定はあるが研究の保存先が無い（AWS を使わない設定）: 欄は出さないが、カードの
     計算費用は記録から出す。"""
     _settings(tmp_path, bucket=None)
     card = CardState(card_id="a-20261210-x-y", mouth="ai", phase="C4", symbol="USDJPY")

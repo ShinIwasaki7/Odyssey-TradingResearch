@@ -35,7 +35,7 @@ def _e(text: str) -> int:
 
 @pytest.fixture(autouse=True)
 def _at_root(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.chdir(ROOT)  # 規則ファイルの中のパスはリポジトリの根から
+    monkeypatch.chdir(ROOT)  # 規則ファイルの中のパスはリポジトリのルートディレクトリから
 
 
 # --- 入力点 1: 数え方の規則 -------------------------------------------------------------
@@ -104,7 +104,8 @@ def test_load_time_rule_table_requires_approved_hash(tmp_path: Path) -> None:
 
 
 def test_load_time_rule_table_uses_base_loader_on_every_day() -> None:
-    """集計の道具の変換の組は、基盤の読込（app.config）の表と全暦日で一致する（D03 §15.9 の 5）。"""
+    """集計のツールの変換の組は、基盤の読込（app.config）の表と
+    全暦日で一致する（D03 §15.9 の 5）。"""
     table = load_base_time_rule_table(TABLE, APPROVED)
     conversions = fin.load_time_rule_table(TABLE, APPROVED)
     assert [c.table_sha256 for c in conversions] == [table.sha256, table.sha256]
@@ -128,7 +129,7 @@ def test_load_time_rule_table_uses_base_loader_on_every_day() -> None:
 
 
 def test_load_time_rule_table_rejects_what_the_base_loader_rejects(tmp_path: Path) -> None:
-    # 未宣言のキー（基盤の表の形の検査。以前の道具の自前の読込は黙って受け付けていた）
+    # 未宣言のキー（基盤の表の形の検査。以前のツールの自前の読込は黙って受け付けていた）
     old = "    status: 確認済み\n"
     table, approved = _table_with(tmp_path, old, old + "    note: x\n")
     with pytest.raises(FeasibilityError, match="受け付けない"):

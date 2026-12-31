@@ -414,9 +414,9 @@ def test_the_exit_minute_is_not_read_but_the_exit_price_beyond_the_level_touches
 def test_an_exit_minute_without_a_record_closes_at_the_level() -> None:
     """PR #483 の仮置き 2 の決定: 決済の分足の記録が無いときは、窓開けを見ずに水準で決済する。
 
-    上の試験と同じ取引（保有中は 149.91 以上、決済の価格 149.79）で、01:03 の 1 分足が無い
+    上のテストと同じ取引（保有中は 149.91 以上、決済の価格 149.79）で、01:03 の 1 分足が無い
     （記録の無い分）。決済の分足の始値を確かめられないので、水準 149.90 で決済 → −1 R − 0.12 R。
-    始値 149.88 の分足があれば −1.32 R になる（上の試験）ので、始値を読んでいないと分かる。
+    始値 149.88 の分足があれば −1.32 R になる（上のテスト）ので、始値を読んでいないと分かる。
     """
     holding = (
         _bar(0, "150.00", "150.05", "149.95"),
@@ -883,7 +883,7 @@ def test_the_subsection_says_why_the_widths_are_missing() -> None:
     gone = replace(report, widths=unavailable_widths("幅の近似を計算できない（試験）"))
     assert "幅の近似を出せない: 幅の近似を計算できない（試験）" in _lines(gone)
     old = replace(report, schema_version=3, diagnostics_version=1, widths=None)
-    assert "取引の診断の実装 PR 4 より前に走った版" in _lines(old)
+    assert "取引の診断の実装 PR 4 より前に実行した版" in _lines(old)
 
 
 def test_a_row_with_a_trade_that_cannot_be_approximated_says_so() -> None:

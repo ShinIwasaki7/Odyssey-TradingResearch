@@ -193,7 +193,7 @@ def test_any_sealed_intake_can_be_cleared_and_its_result_stays(
     [
         ((), "「開始」の行が", None),
         ((replace(START, access_id="b1"),), "「開始」の行が", None),
-        ((RESEARCH, END), "研究期間の原ファイルの確かめ", None),
+        ((RESEARCH, END), "研究期間の原ファイルの検証", None),
         ((START, END, JUDGMENT), "違反の行がある", None),
         ((START, END, CLEARED), "既にある", None),
         ((START, END, CLEARED, JUDGMENT), "違反の行がある", None),

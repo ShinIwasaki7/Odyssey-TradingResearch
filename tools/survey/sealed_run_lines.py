@@ -1,8 +1,9 @@
-r"""封印の幅の取り込みの画面の控えから、決まった形の行だけを出す道具（D50 第5.5節の v0.22 の注記）。
+r"""封印の幅の取り込みの画面のログから、決まった形の行だけを出すツール（D50 第5.5節の v0.22 の
+注記）。
 
 封印の期間（2024 年以降）の幅の取り込み（``odyssey-fx spread accept-sealed``）の画面の文は、全部を
-走りのフォルダのファイルに受ける。Claude はそのファイルを開かず、この道具の出力だけを見る（確認
-ページ 3 回目の 1 = A）。取り込みの道具の守りに漏れがあって値の入った文が出ても、Claude の目に
+実行のフォルダのファイルに受ける。Claude はそのファイルを開かず、このツールの出力だけを見る（確認
+ページ 3 回目の 1 = A）。取り込みのツールの守りに漏れがあって値の入った文が出ても、Claude の目に
 入らないようにするため。
 
 - **出す物**: 下の ``SHAPES`` と ``FIXED_REASONS`` に**行の全体**が合う行と、最後の 1 行
@@ -13,12 +14,13 @@ r"""封印の幅の取り込みの画面の控えから、決まった形の行�
   増えたかで分かる。合わない行があるときの動きは、D50 第5.5節の v0.22 の注記。
 - **終了コード**: 合わない行が無ければ 0、あれば 1、ファイルが読めなければ 2。
 
-取り込みの道具の文を直したら、ここの一覧も直す（``tests/unit/test_sealed_run_lines.py`` が落ちる）。
+取り込みのツールの文を直したら、ここの一覧も直す（``tests/unit/test_sealed_run_lines.py`` が
+落ちる）。
 
-実行（作業木の根で）::
+実行（worktree のルートディレクトリで）::
 
     uv run --frozen --no-sync python -m tools.survey.sealed_run_lines \
-        --log <走りのフォルダ>/screen.txt
+        --log <実行のフォルダ>/screen.txt
 """
 
 from __future__ import annotations
@@ -95,7 +97,7 @@ FIXED_REASONS: Final = frozenset(
         "補正の値のファイルの形が違うか、使う通貨の値が無い（値は出さない）",
         "窓の設定の取得の開始時点が空。封印の区分の境界が決まらないので読まない",
         "窓の設定の通貨が 8 通貨でない",
-        # 取り込みの規則と置き場の止まり（SealedSpreadStop）。
+        # 取り込みの規則と保存先の止まり（SealedSpreadStop）。
         "a partition without a trading week cannot be ingested",
         "no approved sealed 1-minute partition of the standard set exists",
         "a trading week without an approved partition lies inside the period to ingest; nothing was"
@@ -148,7 +150,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         kept, others = split_lines(args.log.read_bytes())
     except OSError as error:
-        print(f"画面の控えが読めない（{type(error).__name__}）", flush=True)
+        print(f"画面のログが読めない（{type(error).__name__}）", flush=True)
         return 2
     for line in kept:
         print(line)

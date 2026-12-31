@@ -1,21 +1,21 @@
 """ディスクの片づけの部品（D32 実装 PR 1。決定 1〜6・10〜19、仮置き 4・6・7・11・17〜23）。
 
-実行器の本体（`runner.py`）が使う、状態を持たない部品だけを置く。
+Voyager Research Engine の本体（`runner.py`）が使う、状態を持たない部品だけを置く。
 
-- **置き場**（仮置き 20）: 版ごとに 2 種類。`run:v<版>`（その版の探索の記録にある run の識別子の
+- **保存先**（仮置き 20）: 版ごとに 2 種類。`run:v<版>`（その版の探索の記録にある run の識別子の
   `runs/<run_id>/` の集まり）と `repro:v<版>`（`runs/reproductions/<実験>/v<版>/runs/` と、
   やり直しの出力の `runs/reproductions/<実験>/v<版>/redo-<n>/runs/` の全部。D56 §6.2）。照合の報告
-  `reproduction.json` と、再現の置き場の基点にあるほかのものは、どの経路でも消さない（仮置き 22、
+  `reproduction.json` と、再現の保存先の基点にあるほかのものは、どの経路でも消さない（仮置き 22、
   D32 §3.14 の「実装で閉じる 3」）。
-- **片づけ済みの記録**（仮置き 20）: カードの状態の `checks.deleted_places`（消し終えた置き場の
-  名前）と `checks.kept_places`（守りのために残した置き場・理由・場所）。版の記録
+- **片づけ済みの記録**（仮置き 20）: カードの状態の `checks.deleted_places`（消し終えた保存先の
+  名前）と `checks.kept_places`（守りのために残した保存先・理由・場所）。版の記録
   `checks.deleted_versions` は、その版の 2 種類がどちらも片づけ済みになったときだけ足す写し。
   いまの実装（D32 の前）が書いた `deleted_versions` の版は、2 種類とも片づけ済みとして読む。
-- **置き場の調べ**（仮置き 4）: `runs/` から置き場までのどれかがリンク・ディレクトリでないもの、
-  置き場の中にリンク・普通でないファイルがあれば丸ごと残す（守り）。置き場が無ければ「無い」。
+- **保存先の調べ**（仮置き 4）: `runs/` から保存先までのどれかがリンク・ディレクトリでないもの、
+  保存先の中にリンク・普通でないファイルがあれば丸ごと残す（守り）。保存先が無ければ「無い」。
 - **一覧の SHA-256**（仮置き 17）: ファイルを 8 MB ずつ読んで計算する（メモリを決まった大きさに
   抑える）。
-- **見込みの大きさ**（決定 12）: 1 試行あたり 4 GB × 試行の数。走っている重い処理の残り
+- **見込みの大きさ**（決定 12）: 1 試行あたり 4 GB × 試行の数。実行中の重い処理の残り
   （仮置き 7）は、見込み −（起動の時の空き − いまの空き）を 0 から見込みまでに収めたもの。
 
 大きさはすべて 10 進のバイト（1 GB = 1,000,000,000 バイト。仮置き 11）。成績の数値・判定の値は
@@ -69,7 +69,7 @@ BYTES_PER_TRIAL: Final = 4 * 1000**3
 HASH_CHUNK: Final = 8 * 1024**2
 PLACE_RUN: Final = "run"
 PLACE_REPRO: Final = "repro"
-#: 再現の置き場の基点で消さないもの（照合の報告。仮置き 22）と、消す置き場の名前。
+#: 再現の保存先の基点で消さないもの（照合の報告。仮置き 22）と、消す保存先の名前。
 REPRO_KEEP: Final = "reproduction.json"
 REPRO_RUNS: Final = "runs"
 #: 再現のやり直しの出力のフォルダ `redo-<n>`（D56 §6.2、仮置き 4・15）。
@@ -90,7 +90,7 @@ def gb(size: int) -> str:
     return f"{size / 1000**3:.1f} GB"
 
 
-# --- 置き場の名前と記録 ---------------------------------------------------------------------
+# --- 保存先の名前と記録 ---------------------------------------------------------------------
 
 
 def place_name(kind: str, version: int) -> str:
@@ -120,8 +120,8 @@ def redo_number(name: str) -> int | None:
 
 
 def repro_copies(origin: Path) -> list[Path]:
-    """再現の置き場の基点の、計算の写しの置き場: `runs/` と全部の `redo-<n>/runs/`（番号の順。
-    無い置き場も含む。D56 §6.2）。基点を読めなければ `runs/` だけ。"""
+    """再現の保存先の基点の、計算の写しの保存先: `runs/` と全部の `redo-<n>/runs/`（番号の順。
+    無い保存先も含む。D56 §6.2）。基点を読めなければ `runs/` だけ。"""
     try:
         names = [child.name for child in origin.iterdir()]
     except OSError:
@@ -165,7 +165,7 @@ def _sync_versions(checks: dict[str, Any], version: int) -> None:
 def mark_deleted(checks: dict[str, Any], place: str) -> None:
     parsed = parse_place(place)
     if parsed is None:
-        raise ValueError(f"置き場の名前でない: {place}")
+        raise ValueError(f"保存先の名前でない: {place}")
     done = list(checks.get("deleted_places", []) or [])
     if place not in done:
         done.append(place)
@@ -176,7 +176,7 @@ def mark_deleted(checks: dict[str, Any], place: str) -> None:
 def mark_kept(checks: dict[str, Any], place: str, reason: str, paths: Sequence[str]) -> None:
     parsed = parse_place(place)
     if parsed is None:
-        raise ValueError(f"置き場の名前でない: {place}")
+        raise ValueError(f"保存先の名前でない: {place}")
     kept = [
         item
         for item in checks.get("kept_places", []) or []
@@ -187,7 +187,7 @@ def mark_kept(checks: dict[str, Any], place: str, reason: str, paths: Sequence[s
     _sync_versions(checks, parsed[1])
 
 
-# --- 置き場の調べ（仮置き 4 の守り） --------------------------------------------------------
+# --- 保存先の調べ（仮置き 4 の守り） --------------------------------------------------------
 
 
 class ScanStatus(Enum):
@@ -203,12 +203,12 @@ class Scan:
 
 
 def scan_place(runs: Path, target: Path) -> Scan:
-    """消してよい置き場の中のファイル（名前の順）。
+    """消してよい保存先の中のファイル（名前の順）。
 
     守り（D25 §4.5、決定 147、#201 の後追いの PR）: シンボリックリンクは先を読まず、消さない。
-    `runs/` そのもの・`runs/` から置き場までの途中のディレクトリ・置き場そのもの・中のどれか
-    1 つでもリンクか、普通のファイルとディレクトリのほか（名前付きパイプなど）なら、その置き場を
-    丸ごと残す（`PROTECTED`）。`runs/` の外・`..` を含む置き場も残す。置き場（か途中の
+    `runs/` そのもの・`runs/` から保存先までの途中のディレクトリ・保存先そのもの・中のどれか
+    1 つでもリンクか、普通のファイルとディレクトリのほか（名前付きパイプなど）なら、その保存先を
+    丸ごと残す（`PROTECTED`）。`runs/` の外・`..` を含む保存先も残す。保存先（か途中の
     ディレクトリ）が無いなら `MISSING`（消すものが無い）。
     """
     try:
@@ -258,7 +258,7 @@ def file_digest(path: Path, chunk: int = HASH_CHUNK) -> tuple[int, str]:
 
 
 def tree_size(path: Path) -> int:
-    """置き場の普通のファイルの大きさの合計（`lstat`。リンクの先は数えない。中身は読まない）。"""
+    """保存先の普通のファイルの大きさの合計（`lstat`。リンクの先は数えない。中身は読まない）。"""
     try:
         mode = path.lstat().st_mode
     except OSError:
@@ -280,7 +280,7 @@ def tree_size(path: Path) -> int:
 
 
 def remaining_bytes(estimate: int, free_at_launch: int | None, free_now: int) -> int:
-    """走っている重い処理の残りの見込み（仮置き 7）。起動の時の空きが無い（古い状態）なら見込みの
+    """実行中の重い処理の残りの見込み（仮置き 7）。起動の時の空きが無い（古い状態）なら見込みの
     全量（安全側）。0 未満は 0、見込みより多くはしない（起動の後に消して空きが増えた分を、残りに
     数えない。本 PR の仮置き P3）。"""
     if free_at_launch is None:

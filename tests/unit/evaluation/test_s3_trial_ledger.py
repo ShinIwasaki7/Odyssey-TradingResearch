@@ -1,4 +1,4 @@
-"""試行台帳の S3 の置き場（D37 §5.4・§10 の 1、仮置き 38〜41・59）。
+"""試行台帳の S3 の保存先（D37 §5.4・§10 の 1、仮置き 38〜41・59）。
 
 AWS を呼ばない。要求の中身（物の名前・条件つきの書き込みの `IfMatch`・書くバイト）と応答の扱い
 （ETag・412・404）は `botocore` の Stubber で、状態のある振る舞い（2 つの書き手の並び・応答が
@@ -6,7 +6,7 @@ AWS を呼ばない。要求の中身（物の名前・条件つきの書き込�
 
 確かめること（D37 §10 の 1）:
 
-- 同じバイトの台帳に対して、手元のファイルの置き場と S3 の置き場が、読込の結果・断る理由の種類・
+- 同じバイトの台帳に対して、手元のファイルの保存先と S3 の保存先が、読込の結果・断る理由の種類・
   書いた後のバイトで一致する（同じ入力の表で両方に当てる）。
 - 2 つの書き手が同じ末尾を読んでから書く順を入れ替えた全部の並びで、成功は 1 つだけで、もう 1 つは
   何も書かずに `TAIL_CHANGED`。
@@ -53,7 +53,11 @@ from odyssey_fx.evaluation.application.ports import (
     TrialLedgerReadFailure,
     TrialLedgerRefusal,
 )
-from odyssey_fx.evaluation.domain.search import TrialLedgerDefect, TrialLedgerLine
+from odyssey_fx.evaluation.domain.search import (
+    SearchVerdict,
+    TrialLedgerDefect,
+    TrialLedgerLine,
+)
 from tests.fixtures.evaluation.fake_s3 import (
     BUCKET,
     KEY,
@@ -69,13 +73,14 @@ from tests.fixtures.evaluation.trial_ledger import (
     ledger_path,
     started,
     with_nonce,
+    without_candidate,
     write_ledger,
 )
 
 
 @pytest.fixture(autouse=True)
 def no_local_aws_settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    """手元の AWS の設定（`~/.aws/`）と環境変数の認証を読まない（試験は AWS を呼ばない）。"""
+    """手元の AWS の設定（`~/.aws/`）と環境変数の認証を読まない（テストは AWS を呼ばない）。"""
     for name in (
         "AWS_PROFILE",
         "AWS_DEFAULT_PROFILE",
@@ -101,7 +106,7 @@ A, B = started("a"), started("b")
 LINES = chain([A, finished(A), B])
 
 
-# --- 手元のファイルと S3 の置き場が同じ入力で同じ結果になる（D37 §10 の 1）---------------------
+# --- 手元のファイルと S3 の保存先が同じ入力で同じ結果になる（D37 §10 の 1）---------------------
 
 
 @dataclass(frozen=True)
@@ -120,12 +125,18 @@ def _bytes(lines: list[TrialLedgerLine]) -> bytes:
 _NEXT = TrialLedgerLine.of(finished(B), LINES[-1].digest)
 _FIRST = TrialLedgerLine.of(A, None)
 _BROKEN = chain([A])[0], TrialLedgerLine.of(B, None)
+#: 書くと、次の読込から台帳全体が読めなくなる行（「満たす」なのに候補の組の結果が無い）。
+_UNREADABLE = TrialLedgerLine.of(
+    without_candidate(finished(B, verdict=SearchVerdict.MET_IN_MECHANISM_CHECK)), LINES[-1].digest
+)
 
 CASES = (
     Case("空の台帳に最初の行", b"", _FIRST),
     Case("3 行の台帳に末尾が合う行", _bytes(LINES), _NEXT),
     Case("3 行の台帳に古い末尾の行（TAIL_CHANGED）", _bytes(LINES), TrialLedgerLine.of(B, None)),
     Case("末尾に書きかけ（切り詰めてから足す）", _bytes(LINES) + b'{"digest":"ab', _NEXT),
+    Case("読込の検査に合わない行（LINE_INVALID）", _bytes(LINES), _UNREADABLE),
+    Case("同じ、末尾に書きかけ（切り詰めもしない）", _bytes(LINES) + b'{"digest":"ab', _UNREADABLE),
     Case("壊れた行（LINE_CORRUPT）", _bytes(LINES[:1]) + b"garbage\n", _NEXT),
     Case("鎖が切れている（CHAIN_BROKEN）", _bytes(list(_BROKEN)), _NEXT),
     Case("台帳が無い（FILE_MISSING）", None, _FIRST),
@@ -138,7 +149,7 @@ def _shape(
     | TrialLedgerLine
     | TrialLedgerAppendRefused,
 ) -> object:
-    """置き場によって変わる説明の文字を除いた結果の形。"""
+    """保存先によって変わる説明の文字を除いた結果の形。"""
     if isinstance(value, TrialLedgerReadFailure):
         return ("read failure", value.kind, value.line_number)
     if isinstance(value, TrialLedgerAppendRefused):
@@ -173,6 +184,17 @@ def test_the_file_and_the_s3_ledger_agree_on_reads_refusals_and_bytes(
     if isinstance(s3_appended, TrialLedgerAppendRefused):
         # 断ったときは何も書かない（版も増えない）。
         assert len(target.versions) == 1
+
+
+def test_a_line_that_would_make_the_ledger_unreadable_is_refused_with_the_reason() -> None:
+    """書いた行は後で消せないので、読込の検査に合わない行は、書く前に理由を出して断る。"""
+    target = FakeLedgerObject(_bytes(LINES))
+    refused = _ledger(target).append(_UNREADABLE)
+    assert isinstance(refused, TrialLedgerAppendRefused)
+    assert refused.kind is TrialLedgerRefusal.LINE_INVALID and refused.read_failure is None
+    assert "EVENT_SHAPE" in refused.detail and "the results of the candidate" in refused.detail
+    assert target.data == _bytes(LINES)
+    assert _ledger(target).append(_NEXT) == _NEXT
 
 
 def test_the_s3_ledger_never_reports_locked() -> None:
@@ -374,11 +396,11 @@ def test_a_client_that_cannot_be_made_is_unreadable_and_nothing_is_written() -> 
     assert appended.read_failure.kind is TrialLedgerDefect.FILE_UNREADABLE
 
 
-# --- 保存（ExperimentStore）の台帳の操作が S3 の置き場へ向く -------------------------------------
+# --- 保存（ExperimentStore）の台帳の操作が S3 の保存先へ向く -------------------------------------
 
 
 def test_the_experiment_store_routes_only_the_ledger_to_the_s3_place(tmp_path: Path) -> None:
-    """S3 の置き場を渡した保存は、手元の台帳のファイルを読みも書きもしない（仮置き 41）。"""
+    """S3 の保存先を渡した保存は、手元の台帳のファイルを読みも書きもしない（仮置き 41）。"""
     repo = tmp_path / "repo"
     local = write_ledger(repo, [])
     target = FakeLedgerObject(b"")
@@ -397,7 +419,7 @@ def test_the_experiment_store_routes_only_the_ledger_to_the_s3_place(tmp_path: P
     assert contents.lines == (_FIRST,)
     assert target.data == ledger_line_bytes(_FIRST)
     assert local.read_bytes() == b""
-    # 手元のファイルが無くても S3 の置き場で読み書きする。
+    # 手元のファイルが無くても S3 の保存先で読み書きする。
     local.unlink()
     assert isinstance(store.read_trial_ledger(), TrialLedgerContents)
 

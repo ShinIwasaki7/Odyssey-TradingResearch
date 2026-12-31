@@ -1,4 +1,4 @@
-"""取り込みの検査 1〜10・測るだけの回の試験（D29 §3.8.7 の T4〜T8・T13・T14）。人工データだけ。"""
+"""取り込みの検査 1〜10・測るだけの回のテスト（D29 §3.8.7 の T4〜T8・T13・T14）。人工データだけ。"""
 
 from __future__ import annotations
 
@@ -196,7 +196,7 @@ def test_missing_rows_and_zero_values_are_zero_filled_and_counted_separately(
         "assumed": "true",
     }
     assert table[("2023-11-16", "EURJPY", "LONG")]["assumed"] == "false"
-    # 2023-10-02〜2023-10-31 は試験の規則で仮定付きの期間（仮置き 11【決定】の形）
+    # 2023-10-02〜2023-10-31 はテストの規則で仮定付きの期間（仮置き 11【決定】の形）
     assert table[("2023-10-03", "EURJPY", "LONG")]["assumed"] == "true"
     assert table[("2023-10-03", "EURJPY", "LONG")]["value"] != "0"
     manifest = json.loads((_only_version(ws) / "manifest.json").read_text(encoding="utf-8"))
@@ -342,7 +342,7 @@ def test_failed_reports_under_different_rules_are_kept_separately(tmp_path: Path
     before = first[0].read_bytes()
     # 同じ原ファイル・同じ規則でやり直しても、同じ中身なので通る（上書きはしない）
     assert ingest(ws.layout, ws.rules, fetch_date=FETCH_DATE, measure_only=False, out=print) == 1
-    # 規則（幅）を変えてやり直すと、別の置き場に書き、前の報告は残る
+    # 規則（幅）を変えてやり直すと、別の保存先に書き、前の報告は残る
     text = ws.rules.read_text(encoding="utf-8").replace('"high": "3.5"', '"high": "3.6"')
     ws.rules.write_text(text, encoding="utf-8")
     assert ingest(ws.layout, ws.rules, fetch_date=FETCH_DATE, measure_only=False, out=print) == 1

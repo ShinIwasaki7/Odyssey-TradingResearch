@@ -38,7 +38,7 @@ __all__ = [
     "select_baseline_definition",
 ]
 
-#: 基準の定義の置き場（リポジトリの根からの相対。PR #485。D45 §5.1.2 の A1-10）。
+#: 基準の定義の保存先（リポジトリのルートディレクトリからの相対。PR #485。D45 §5.1.2 の A1-10）。
 BASELINES_DIR: Final = "configs/baselines"
 #: 定義の名前の形（ファイルの名前の前半と同じ。基準の実験の識別子に入る）。
 DEFINITION_NAME: Final = re.compile(r"[a-z][a-z0-9_]*")
@@ -100,7 +100,7 @@ def select_baseline_definition(files: Iterable[tuple[str, str]]) -> BaselineDefi
     """`configs/baselines/` の直下の `.yaml` の（ファイルの名前, 本文）から現行の定義を選ぶ。
 
     選び方は決定 A2-Q2（版が最大・名前が 2 つ以上なら誤り・1 つも無ければ `None`）。ファイルの
-    読み方（作業木か git のある時点か）は呼び出し側が決める。
+    読み方（worktree か git のある時点か）は呼び出し側が決める。
     """
     found = [
         _definition(file_name, text, Path(BASELINES_DIR) / file_name)

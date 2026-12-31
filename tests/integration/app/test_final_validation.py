@@ -188,7 +188,7 @@ def test_1_the_first_application_consumes_records_and_validates(ws: FinalWorkspa
         f"data/snapshots/{snapshot}/access_log.jsonl"
         for snapshot in (ws.sealed.standard, ws.sealed.candidate)
     )
-    # 控え・最終検証の記録・人が読む記録・台帳の行。
+    # 許可の記録・最終検証の記録・人が読む記録・台帳の行。
     final = _final(ws)
     assert sorted(p.name for p in final.iterdir()) == sorted(
         [PERMIT_FILE, FINAL_EVALUATION_FILE, REPORT_FILE, ATTEMPTS_FILE]
@@ -310,7 +310,7 @@ def test_4_ledger_lines_that_are_only_in_the_working_tree_are_not_enough(
 ) -> None:
     ws.git("rm", "--quiet", "research/trial_ledger.jsonl")
     ws.commit_and_push("the ledger is gone from origin")
-    ws.git("checkout", "HEAD~1", "--", "research/trial_ledger.jsonl")  # 作業木にだけ戻す
+    ws.git("checkout", "HEAD~1", "--", "research/trial_ledger.jsonl")  # worktree にだけ戻す
     outcome = _run(ws)
     assert (outcome.exit_code, outcome.reason) == (EXIT_REFUSED, FinalReason.LEDGER_NOT_ON_ORIGIN)
 
@@ -333,7 +333,7 @@ def test_5_23_the_declaration_is_not_read_and_no_declared_used_row_is_written(
 
 
 def _declared_used_row_from_before_decision_150(ws: FinalWorkspace, key: CandidateKey) -> None:
-    """決定 150 の前に書かれた `DECLARED_USED` の行（人工。今の道具はこの行を書かない）。"""
+    """決定 150 の前に書かれた `DECLARED_USED` の行（人工。今のツールはこの行を書かない）。"""
     append_ledger_row(
         ws.repo,
         {
@@ -385,7 +385,7 @@ def test_6_origin_ahead_unreachable_or_an_uncommitted_append_stops_with_8(
     ws: FinalWorkspace,
 ) -> None:
     before = _logs(ws)
-    # 作業木に未コミットの追記。
+    # worktree に未コミットの追記。
     log = ws.snapshots / ws.sealed.standard / "access_log.jsonl"
     log.write_text('{"kind":"CONSUMED","partition":"x"}\n')
     outcome = _run(ws)
@@ -942,7 +942,12 @@ def test_18_experiment_run_never_takes_the_final_permit_nor_calls_the_gate() -> 
     )
     assert probe.stdout.strip() == "[]"
     root = Path(__file__).resolve().parents[3] / "src" / "odyssey_fx"
-    for module in ("app/composition.py", "evaluation/application/run_experiment.py"):
+    for module in (
+        "app/composition.py",
+        "evaluation/application/run_experiment.py",
+        "evaluation/application/search_execution.py",
+        "evaluation/application/reproduction.py",
+    ):
         text = (root / module).read_text(encoding="utf-8")
         assert "final_sources" not in text and "FinalReadGrant" not in text
 
@@ -1163,7 +1168,7 @@ def _run_as(
     *,
     mode: FinalMode = FinalMode.APPLY,
 ) -> FinalValidationOutcome:
-    """候補ごとの実験の版のディレクトリで最終検証を起動する（控えの置き場が候補ごとに別）。"""
+    """候補ごとの実験の版のディレクトリで最終検証を起動する（許可の記録の保存先が候補ごとに別）。"""
     directory = ws.repo / "runs" / "experiments" / facts.key.experiment_name / "v1"
     directory.mkdir(parents=True, exist_ok=True)
     return final_validate(
@@ -1187,7 +1192,7 @@ def _log_rows(ws: FinalWorkspace, snapshot_id: str) -> list[dict[str, Any]]:
 
 
 def _consumed(ws: FinalWorkspace, snapshot_id: str) -> frozenset[str]:
-    """origin と同じ作業木の消費の記録から導いた `CONSUMED` の partition（状態の導出）。"""
+    """origin と同じ worktree の消費の記録から導いた `CONSUMED` の partition（状態の導出）。"""
     from odyssey_fx.app.sealed_intake import parse_consumption_bytes
     from odyssey_fx.marketdata.adapters.parquet_store import ParquetSnapshotStore
     from odyssey_fx.marketdata.domain.consumption_log import ParsedAccessLog
@@ -1204,7 +1209,7 @@ def test_ct23_conversion_reads_are_recorded_apart_and_leave_the_partitions_seale
 ) -> None:
     """CT-23: 換算用の読み取りの行が消費の行と同じ commit で書かれ、USDJPY は SEALED のまま。
 
-    控え・台帳に別の項目で一覧と数。同じ週を別の円以外の候補が換算に読め、USDJPY の候補が
+    許可の記録・台帳に別の項目で一覧と数。同じ週を別の円以外の候補が換算に読め、USDJPY の候補が
     消費できる。
     """
     ws, ids = _conversion_ws(tmp_path)
@@ -1283,7 +1288,7 @@ def test_ct24_a_consumed_usdjpy_week_cuts_the_window_of_the_non_yen_candidate(
     tmp_path: Path,
 ) -> None:
     """CT-24: 他の候補が USDJPY の週を消費していると、その週は円以外の候補の窓の抜け（換算にも
-    読まない）。古い読込の道具は換算用の読み取りの行を知らない種別として止める。"""
+    読まない）。古い読込のツールは換算用の読み取りの行を知らない種別として止める。"""
     ws, ids = _conversion_ws(tmp_path)
     first_week = PartitionId(
         series=_series("USDJPY", "1m"),
@@ -1310,7 +1315,7 @@ def test_ct24_a_consumed_usdjpy_week_cuts_the_window_of_the_non_yen_candidate(
     assert not any("20240101T0000Z" in name for name in permit["conversion_reads"])
     # EURUSD の最初の週は消費の対象に入らず SEALED のまま（窓の抜け）。
     assert not any("20240101T0000Z" in name for name in permit["targets"])
-    # 古い読込の道具（C2 より前。版 1 の行の種別は CONSUMED だけ）は、この行の種別を知らない。
+    # 古い読込のツール（C2 より前。版 1 の行の種別は CONSUMED だけ）は、この行の種別を知らない。
     from odyssey_fx.app.sealed_intake import parse_consumption_bytes
     from odyssey_fx.common.canonical import encode
     from odyssey_fx.marketdata.adapters.parquet_store import ParquetSnapshotStore
@@ -1386,7 +1391,8 @@ def test_ct25_a_shortfall_or_an_error_of_the_conversion_leg_stops_before_consump
 def test_c1_15_long_unrecorded_spans_of_the_conversion_leg_are_counted_not_stopped(
     tmp_path: Path,
 ) -> None:
-    """仮置き C1-15: 15 分より長い無記録の区間の数を段 2 の画面に件数だけ出し、控えにも書く。"""
+    """仮置き C1-15: 15 分より長い無記録の区間の数を段 2 の画面に件数だけ出し、
+    許可の記録にも書く。"""
     from odyssey_fx.common.time import Interval
     from odyssey_fx.marketdata.domain.integrity import CheckKind, CheckResult, IntegrityReport
 
@@ -1449,7 +1455,8 @@ def test_ct28_a_resume_reads_the_usdjpy_week_another_candidate_consumed_meanwhil
     tmp_path: Path,
 ) -> None:
     """CT-28（人間の決定 (24) (a)）: 状態 C の間に USDJPY の候補が同じ週を消費しても、同じ許可の
-    `--resume` は控えと一致して続く。別の許可（新しい申請）はその週を読まず、窓の抜けになる。"""
+    `--resume` は許可の記録と一致して続く。別の許可（新しい申請）はその週を読まず、
+    窓の抜けになる。"""
     ws, ids = _conversion_ws(tmp_path)
     names = _candidates(ws, ["cand", "gbp"])
     failed = _run_as(

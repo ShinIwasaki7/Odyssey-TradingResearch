@@ -2,8 +2,9 @@
 2026-10-21 改訂。順 4 の実装 PR）。
 
 T02 の人工データを受け入れた作業場に候補の組の snapshot を足し（評価範囲の中は同じ値で、延ばした
-週だけが違う）、試験用の研究ポリシー版 3（2 fold。機構の確認）を指す探索の実験を 1 試行で走らせる。
-1 試行なので両 fold で同じ試行が選ばれ、連続口座の検証経路は 2 つの fold の検証区間をつないだ
+週だけが違う）、テスト用の研究ポリシー版 3（2 fold。機構の確認）を指す探索の実験を 1 試行で
+実行する。1 試行なので両 fold で同じ試行が選ばれ、連続口座の検証経路は
+2 つの fold の検証区間をつないだ
 1 区間（1 本の run）になる（D13-22 (a)）。
 
 確かめること:
@@ -50,14 +51,13 @@ from odyssey_fx.evaluation.adapters.fs_store import (
     read_trial_ledger_file,
     read_unit_records,
 )
-from odyssey_fx.evaluation.application import run_experiment
+from odyssey_fx.evaluation.application import search_execution
 from odyssey_fx.evaluation.application.evaluate_run import EvaluateRun
 from odyssey_fx.evaluation.application.ports import TrialLedgerContents
-from odyssey_fx.evaluation.application.run_experiment import (
-    PreparedSearch,
-    RecordedSearch,
-    RunExperiment,
-)
+from odyssey_fx.evaluation.application.prepared_search import PreparedSearch
+from odyssey_fx.evaluation.application.reproduction import RecordedSearch, SearchReproduction
+from odyssey_fx.evaluation.application.search_execution import SearchExecution
+from odyssey_fx.evaluation.application.unit_runs import RunEvaluations
 from odyssey_fx.evaluation.domain.metrics import METRIC_SET_VERSIONS, MetricId, RatioValue
 from odyssey_fx.evaluation.domain.path import (
     PathEnd,
@@ -72,12 +72,11 @@ from odyssey_fx.evaluation.domain.search import (
     CandidateStatus,
     FoldSelection,
     LedgerRowKind,
-    TrialLedgerEntryV3,
+    TrialLedgerEntryV4,
     TrialLedgerEvent,
     TrialPhase,
     TrialUnitKey,
 )
-from odyssey_fx.evaluation.domain.splits import SplitSpec
 from odyssey_fx.evaluation.domain.status import EvaluationStatus
 from odyssey_fx.evaluation.domain.variant import VARIANTS, Variant
 from odyssey_fx.strategy.catalog.initial import INITIAL_CATALOG
@@ -120,7 +119,7 @@ def setup(tmp_path_factory: pytest.TempPathFactory) -> _Setup:
     root = tmp_path_factory.mktemp("search-v3")
     workspace = build_workspace(root)
     candidate = accept_candidate(workspace, root / "candidate")
-    install_policy_v3(workspace.repo)
+    install_policy_v3(workspace.repo, meets=True)
     ledger = workspace.repo / "research" / "trial_ledger.jsonl"
     ledger.parent.mkdir(parents=True, exist_ok=True)
     ledger.write_bytes(b"")
@@ -206,13 +205,13 @@ def test_the_outcome_holds_both_variants_and_the_combined_verdict(setup: _Setup)
     assert search.combined.verdict is search.verdict
 
 
-def test_the_ledger_rows_are_of_version_three(setup: _Setup) -> None:
+def test_the_ledger_rows_are_of_the_version_written_now(setup: _Setup) -> None:
     contents = read_trial_ledger_file(setup.workspace.repo / "research" / "trial_ledger.jsonl")
     assert isinstance(contents, TrialLedgerContents), contents
     started, finished = (line.entry for line in contents.lines[:2])
-    assert started.schema_version == TRIAL_LEDGER_SCHEMA_VERSION == 3
+    assert started.schema_version == TRIAL_LEDGER_SCHEMA_VERSION == 4
     # これから書く本番の実験の行にも種類の欄が付く（人間の決定 2026-12-24。D46 の決定 D46-R1）。
-    assert isinstance(started, TrialLedgerEntryV3) and isinstance(finished, TrialLedgerEntryV3)
+    assert isinstance(started, TrialLedgerEntryV4) and isinstance(finished, TrialLedgerEntryV4)
     assert started.kind is finished.kind is LedgerRowKind.SEARCH
     assert finished.screening_result is None and finished.screening_artifact_digest is None
     assert started.event is TrialLedgerEvent.STARTED and finished.event is TrialLedgerEvent.FINISHED
@@ -365,40 +364,32 @@ def _path(
     )
 
     def fake_segment(
-        self: RunExperiment,
-        prepared_: PreparedSearch,
-        variant: Variant,
-        segment: PlannedSegment,
-        balance: Money,
-        planner: object,
-        cache: object,
+        self: SearchExecution, variant: Variant, segment: PlannedSegment, balance: Money
     ) -> PathSegmentEnd:
         if ran is not None:
             ran.append(segment.segment_index)
         value = settled[segment.segment_index]
         key = PathSegmentKey(variant=variant, segment_index=segment.segment_index)
         if value is None:
-            return _segment_end(prepared_, key, None, status=RunStatus.FAILED_DATA_ERROR)
-        return _segment_end(prepared_, key, value)
+            return _segment_end(prepared, key, None, status=RunStatus.FAILED_DATA_ERROR)
+        return _segment_end(prepared, key, value)
 
-    monkeypatch.setattr(RunExperiment, "_run_segment", fake_segment)
+    monkeypatch.setattr(SearchExecution, "_run_segment", fake_segment)
     monkeypatch.setattr(
-        run_experiment, "equity_series", lambda repository, run_id: (Decimal("1000000"),)
+        search_execution, "equity_series", lambda repository, run_id: (Decimal("1000000"),)
     )
-    use_case = RunExperiment(
+    work = SearchExecution(
+        prepared=prepared,
         store=object(),  # type: ignore[arg-type]
         runner=object(),  # type: ignore[arg-type]
-        repository=object(),  # type: ignore[arg-type]
-        evaluator=EvaluateRun(evaluation_code_digest=prepared.code_digest),
+        runs=RunEvaluations(
+            repository=object(),  # type: ignore[arg-type]
+            evaluator=EvaluateRun(evaluation_code_digest=prepared.code_digest),
+        ),
+        segments=object(),  # type: ignore[arg-type]
     )
-    run = use_case._run_path(
-        prepared,
-        Variant.STANDARD,
-        tuple(_selection(fold, trial) for fold, trial in enumerate(selections)),
-        object(),  # type: ignore[arg-type]
-        {},
-    )
-    return run.summary
+    chosen = [_selection(fold, trial) for fold, trial in enumerate(selections)]
+    return work.run_path(Variant.STANDARD, chosen, lambda: None).run.summary
 
 
 def test_a_fold_without_a_candidate_is_a_cash_segment(
@@ -465,14 +456,6 @@ def test_a_cash_segment_balance_is_compared_with_the_outcome(
         snapshots_root=setup.workspace.repo / "data/snapshots",
         repo_root=setup.workspace.repo,
     )
-    split = prepared.manifest.split
-    assert isinstance(split, SplitSpec)
-    use_case = RunExperiment(
-        store=object(),  # type: ignore[arg-type]
-        runner=object(),  # type: ignore[arg-type]
-        repository=object(),  # type: ignore[arg-type]
-        evaluator=EvaluateRun(evaluation_code_digest=prepared.code_digest),
-    )
 
     def reproduce(path: PathSummary) -> list[tuple[str, str]]:
         record = RecordedSearch(
@@ -483,15 +466,15 @@ def test_a_cash_segment_balance_is_compared_with_the_outcome(
             outcome_selections={},
             outcome_path=path,
         )
-        rows = use_case._reproduce_path(
-            prepared,
-            Variant.STANDARD,
-            split,
-            [None, None],
-            record,
-            object(),  # type: ignore[arg-type]
-            object(),  # type: ignore[arg-type]
+        work = SearchReproduction(
+            prepared=prepared,
+            runner=object(),  # type: ignore[arg-type]
+            runs=object(),  # type: ignore[arg-type]
+            segments=object(),  # type: ignore[arg-type]
+            recorded={Variant.STANDARD: record},
         )
+        chosen = [_selection(0, None), _selection(1, None)]
+        rows = work.run_path(Variant.STANDARD, chosen, lambda: None)
         return [(row.key, row.verdict.value) for row in rows]
 
     assert reproduce(summary) == [("s0", "REPRODUCED"), ("s1", "REPRODUCED"), ("end", "REPRODUCED")]
@@ -513,7 +496,7 @@ def test_a_cash_segment_balance_is_compared_with_the_outcome(
 def test_a_capital_loss_does_not_run_the_later_segments(
     setup: _Setup, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """資金喪失の区間の後ろの区間は走らせない（仮置き 29。試行が変わる 2 区間の計画で確かめる）。"""
+    """資金喪失の区間の後ろの区間は実行しない（仮置き 29。試行が変わる 2 区間の計画で確かめる）。"""
     ran: list[int] = []
     summary = _path(setup, monkeypatch, (0, 1), {0: "0", 1: "1050000"}, ran)
     assert ran == [0]
@@ -524,7 +507,7 @@ def test_a_capital_loss_does_not_run_the_later_segments(
 def test_the_balance_passes_to_the_next_trial_across_real_segment_runs(
     setup: _Setup, tmp_path: Path
 ) -> None:
-    """試行が変わる境目（2 区間）を実際の区間の run で走らせ、区間 0 の終わりの費用を引いた後の
+    """試行が変わる境目（2 区間）を実際の区間の run で実行し、区間 0 の終わりの費用を引いた後の
     資産が区間 1 の初期残高になる（D13 §4.5・§4.6 の表 3。仮置き 28）。選定は与える。"""
     experiment = write_search_experiment(
         setup.workspace.repo,
@@ -552,20 +535,15 @@ def test_the_balance_passes_to_the_next_trial_across_real_segment_runs(
     runner, planner = composition._search_wiring(
         loaded, parts, out, setup.workspace.repo / "data/swap_tables"
     )
-    use_case = RunExperiment(
-        store=FileSystemExperimentStore(
-            root=out,
-            experiment_name=prepared.manifest.experiment_name,
-            experiment_version=prepared.manifest.experiment_version,
-            identity_of=composition.recompute_experiment_id,
-        ),
-        runner=runner,
-        repository=FileSystemResultRepository(root=out),
-        evaluator=EvaluateRun(evaluation_code_digest=prepared.code_digest),
+    store = FileSystemExperimentStore(
+        root=out,
+        experiment_name=prepared.manifest.experiment_name,
+        experiment_version=prepared.manifest.experiment_version,
+        identity_of=composition.recompute_experiment_id,
     )
-    run = use_case._run_path(
-        prepared, Variant.STANDARD, (_selection(0, 0), _selection(1, 1)), planner, {}
-    )
+    work = composition._execution_work(parts, runner, planner, store)
+    chosen = [_selection(0, 0), _selection(1, 1)]
+    run = work.run_path(Variant.STANDARD, chosen, lambda: None).run
     summary = run.summary
     assert summary.end is PathEnd.COMPLETED
     assert [row.trial_index for row in summary.segments] == [0, 1]
@@ -587,7 +565,7 @@ def test_the_balance_passes_to_the_next_trial_across_real_segment_runs(
 def test_a_failed_segment_stops_the_path_as_incomplete(
     setup: _Setup, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """区間の run が失敗すれば判定できないで終え、後ろの区間は走らせない（仮置き 16）。"""
+    """区間の run が失敗すれば判定できないで終え、後ろの区間は実行しない（仮置き 16）。"""
     summary = _path(setup, monkeypatch, (0, None), {0: None})
     assert summary.end is PathEnd.INCOMPLETE and summary.end_segment == 0
     assert len(summary.segments) == 1 and summary.metrics == ()

@@ -4,26 +4,26 @@
 この順で fail-closed に行う。**段 1 と段 2 では何も書かない**（`.git` の中の取得を除く。例外は
 状態 D の台帳の書き足し。D09 §9.10.6）。
 
-1. **申請の確かめ**: origin の既定ブランチの名前を尋ねて取得し、申請の状態（D09 §9.10.6）と申請の
+1. **申請の検査**: origin の既定ブランチの名前を尋ねて取得し、申請の状態（D09 §9.10.6）と申請の
    資格（判定・試行台帳・審査・固定・順番。D09 §9.10.10）を確かめる。資格 6（研究の外の相場の
    申告）は人間の決定 150「申告を無くす」（ADR-0045）で外した（申告の撤去の PR 4b）。申告の
-   ファイルを読まず、台帳に `DECLARED_USED` の行を書かない。控え・記録・台帳の項目
+   ファイルを読まず、台帳に `DECLARED_USED` の行を書かない。許可の記録・最終検証の記録・台帳の項目
    `declaration_sha256` は形を変えずに空の文字列にする。決定 150 の前に書かれた `DECLARED_USED`
    の行は、読むときに従来どおり扱う（状態 G と順番の「終わった」。PR 4b の仮置き）。
-2. **許可の前の確かめ**: 再計算とウォームアップ（`FinalRunner.prepare`。段 2 (f)）→ 窓と消費の
-   対象の導出（(b)）→ origin の確かめ（(a)）→ 出力先（(c)）→ 実行前のデータ能力検査のうち戦略に
+2. **許可の前の検査**: 再計算とウォームアップ（`FinalRunner.prepare`。段 2 (f)）→ 窓と消費の
+   対象の導出（(b)）→ origin の検査（(a)）→ 出力先（(c)）→ 実行前のデータ能力検査のうち戦略に
    よらない部分（(e)）→ run の予測（`FinalRunner.plan`。(g)）→ 検査 P2F の (1)・(3)（(h)）。
    消費の対象が `SEALED` であること（(d)）は許可の発行（段 3）で関所が確かめる。
 3. **許可の発行**: 許可の識別子（128 ビットの乱数）とロック `final/<execution>/final.lock`。
 4. **消費**: 消費の行（版 1。D09 §9.10.4）を追記して 1 つの commit にし、origin の既定ブランチへ
    push する。拒否されたら commit を取り消し、追記したファイルを戻す（仮置き R2-2）。成功したら
-   控え `permit.json`。
+   許可の記録 `permit.json`。
 5. **公開と評価**: 検査 P2F の (2) と許可集合の照合 → 両組の run と評価（`FinalRunner.run`）→
    P4F・P5 → 判定（要決定 R2-7 (a)）→ 最終検証の記録 → 台帳の行 → ロックの削除。
 
 **消費の後のやり直し（`--resume`）**（要決定 R2-8 (b)、仮置き R2-21〜R2-27。2026-10-30 に決定。
 要決定 R4b-A (a) により R4b で実装）: 状態 C の申請を、同じ許可の識別子でだけ段 5 からやり直す。
-控えと origin の消費の行・段 2 を読み直した窓と予測が一致し（R2-22）、結果を見ていないこと
+許可の記録と origin の消費の行・段 2 を読み直した窓と予測が一致し（R2-22）、結果を見ていないこと
 （R2-23）、回数の上限 2 回（R2-25）を確かめ、前の試みの途中の成果物を開かずに `attempts/<n>/`
 へ退けて（R2-24）、消費の行を増やさずに段 5 を行う。外れれば何も書かずに終了コード 8
 `RESUME_NOT_ALLOWED`。
@@ -153,12 +153,13 @@ from odyssey_fx.evaluation.domain.search import (
     StandardPurpose,
     TrialLedgerEvent,
     ValidationRuleV5,
+    VariantOutcome,
     finished_line_of,
     frequency_class_of,
     started_line_of,
 )
 from odyssey_fx.evaluation.domain.splits import FinalHoldoutSpec
-from odyssey_fx.evaluation.domain.variant import VARIANTS, Paired, Variant
+from odyssey_fx.evaluation.domain.variant import VARIANTS, Paired, RunVariants, Variant
 from odyssey_fx.marketdata.adapters.parquet_store import ParquetSnapshotStore, manifest_from_bytes
 from odyssey_fx.marketdata.domain.access import OANDA_SEALED_CLASSES, HoldoutState
 from odyssey_fx.marketdata.domain.consumption_log import (
@@ -207,8 +208,8 @@ EXIT_FAILED_AFTER_CONSUMPTION: Final = 9
 
 #: 採用審査の台帳（D16 v0.2 §10.1。R3 が読込を実装するまでの最小の読み方。仮置き R2-7）。
 ADOPTION_REVIEWS_PATH: Final = Path("research") / "adoption_reviews.jsonl"
-#: 控え・最終検証の記録・台帳の項目 `declaration_sha256` の値（申告を読まないので空。決定 150、
-#: ADR-0045。項目は消さずに行の形を保つ。申告の撤去の PR 4b の仮置き）。
+#: 許可の記録・最終検証の記録・台帳の項目 `declaration_sha256` の値（申告を読まないので空。
+#: 決定 150、ADR-0045。項目は消さずに行の形を保つ。申告の撤去の PR 4b の仮置き）。
 _NO_DECLARATION_SHA256: Final = ""
 #: 封印の snapshot の時刻の規則の表の承認済みの一覧（D03 §15.9 の 2・§16.2）。
 SEALED_APPROVED_TABLES: Final = Path("docs/design/time_rules/approved_time_rule_tables_sealed.yaml")
@@ -305,11 +306,11 @@ def _reason(reason: FinalReason, detail: str) -> _Stop:
 
 @dataclass(frozen=True, slots=True)
 class CandidateFacts:
-    """申請の資格の確かめに使う候補の事実（研究履歴の成果物から。価格・指標の値を含まない）。"""
+    """申請の資格の検査に使う候補の事実（研究履歴の成果物から。価格・指標の値を含まない）。"""
 
     key: CandidateKey
     completed: bool
-    verdicts: Paired[SearchVerdict] | None
+    verdicts: RunVariants[SearchVerdict] | None
     combined: SearchVerdict | None
     policy_id: str
     policy_version: int
@@ -404,19 +405,18 @@ class ExperimentCandidates:
             - symbols
         )
 
+        def concluded(variant: Variant) -> VariantOutcome | None:
+            return None if search is None else search.variants.of(variant)
+
         def requirement(variant: Variant) -> FrequencyClass | None:
-            if search is None:
+            item = concluded(variant)
+            if item is None or item.frequency is None:
                 return None
-            frequency = search.variants.of(variant).frequency
-            return (
-                None if frequency is None else frequency_class_of(frequency, standard.sufficiency)
-            )
+            return frequency_class_of(item.frequency, standard.sufficiency)
 
         def final_trial(variant: Variant) -> int | None:
-            if search is None:
-                return None
-            selections = search.variants.of(variant).selections
-            return None if not selections else selections[-1].selected_trial_index
+            item = concluded(variant)
+            return None if item is None else item.selections[-1].selected_trial_index
 
         return CandidateFacts(
             key=CandidateKey(
@@ -426,9 +426,7 @@ class ExperimentCandidates:
                 experiment_version=manifest.experiment_version,
             ),
             completed=outcome is not None and outcome.status is ExperimentStatus.COMPLETED,
-            verdicts=None
-            if search is None
-            else Paired.build(lambda variant: search.variants.of(variant).verdict),
+            verdicts=None if search is None else search.variants.map(lambda _, item: item.verdict),
             combined=None if search is None else search.combined.verdict,
             policy_id=policy.policy_id,
             policy_version=policy.version,
@@ -679,7 +677,7 @@ def _review_lines(log: GitHoldoutAccessLog) -> tuple[AdoptionReviewLine, ...]:
 def review_lines_at_origin(log: GitHoldoutAccessLog) -> tuple[AdoptionReviewLine, ...]:
     """origin の既定ブランチ上の採用審査の台帳（R3 の読込と同じ検査。読めなければ `ConfigError`）。
 
-    候補の固定の前の確かめ（D09 §9.11.10 の項目 1。順 11 の PR 4c）も同じ読み方で読む。
+    候補の固定の前の検査（D09 §9.11.10 の項目 1。順 11 の PR 4c）も同じ読み方で読む。
     """
     return _review_lines(log)
 
@@ -826,7 +824,8 @@ class _Context:
     now: Callable[[], UtcTime]
     new_id: Callable[[], str]
     lines: list[str]
-    #: 控えと最終検証の記録に写す値（審査・固定の記録のダイジェストと台帳の累計。D09 §9.10.5）。
+    #: 許可の記録と最終検証の記録に写す値（審査・固定の記録のダイジェストと台帳の累計。
+    #: D09 §9.10.5）。
     extras: dict[str, Any] = field(default_factory=dict)
     _snapshots: dict[str, _OriginSnapshot] | None = None
 
@@ -924,7 +923,7 @@ def _final_validate(
     new_id: Callable[[], str],
     lines: list[str],
 ) -> FinalValidationOutcome:
-    # --- 段 1: 申請の確かめ ---------------------------------------------------------------
+    # --- 段 1: 申請の検査 -----------------------------------------------------------------
     try:
         branch, remote = log.fetch_origin()
     except HoldoutAccessLogStop as stop:
@@ -962,7 +961,7 @@ def _final_validate(
         return outcome
     fixation = _eligibility(ctx)
     declaration_sha = _NO_DECLARATION_SHA256
-    # --- 段 2: 許可の前の確かめ ------------------------------------------------------------
+    # --- 段 2: 許可の前の検査 --------------------------------------------------------------
     permit, plan = _before_permit(ctx, runner, fixation)
     lines.extend(_count_lines(permit.window))
     if request.mode is FinalMode.DRY_RUN:
@@ -1195,8 +1194,8 @@ def _close_failed(ctx: _Context) -> FinalValidationOutcome:
         except (KeyError, ValueError):
             commit, t_fix = "", ""
     if not t_fix:
-        # 控えが無い・読めないときは origin の既定ブランチ上の候補の固定の記録から補う。読めなければ
-        # 空のまま閉じ、画面に出す（閉じる操作は止めない。仮置き R4b-12）。
+        # 許可の記録が無い・読めないときは origin の既定ブランチ上の候補の固定の記録から補う。
+        # 読めなければ空のまま閉じ、画面に出す（閉じる操作は止めない。仮置き R4b-12）。
         t_fix = _fixation_t_fix(ctx)
         if t_fix:
             ctx.lines.append("固定時点 T_fix は origin の候補の固定の記録から補った")
@@ -1276,7 +1275,7 @@ def _resume(ctx: _Context, runner: FinalRunner) -> FinalValidationOutcome:
     やり直しの条件をすべて確かめ、通れば段 3 でロックを作り、段 4 を飛ばして同じ許可で段 5 を
     行う（消費の行は増やさない）。外れれば何も書かずに終了コード 8 `RESUME_NOT_ALLOWED`。
     """
-    # R2-22: 控えがあり、許可の識別子と消費の対象が origin の消費の行と一致する
+    # R2-22: 許可の記録があり、許可の識別子と消費の対象が origin の消費の行と一致する
     path = ctx.final_dir / PERMIT_FILE
     if not path.is_file():
         raise _resume_refused(f"the permit copy {PERMIT_FILE} does not exist (仮置き R2-22)")
@@ -1284,7 +1283,7 @@ def _resume(ctx: _Context, runner: FinalRunner) -> FinalValidationOutcome:
         copy = json.loads(path.read_text(encoding="utf-8"))
         permit_id = str(copy["permit_id"])
         copied_targets = sorted(str(item) for item in copy["targets"])
-        # 換算用の読み取りの対象（D06 v1.20 案 §19.14。円の候補の控えには項目が無い）
+        # 換算用の読み取りの対象（D06 v1.20 案 §19.14。円の候補の許可の記録には項目が無い）
         copied_conversion = sorted(str(item) for item in copy.get("conversion_reads", []))
         copied_scoring = str(copy["scoring_start"])
         copied_predicted = {
@@ -1306,7 +1305,8 @@ def _resume(ctx: _Context, runner: FinalRunner) -> FinalValidationOutcome:
         raise _resume_refused(
             "the consumption rows on origin do not match the permit copy (仮置き R2-22)"
         )
-    # 換算用の読み取りの行は消費の行と別に、控えの換算用の読み取りの対象と照合する（D06 §19.14）
+    # 換算用の読み取りの行は消費の行と別に、許可の記録の換算用の読み取りの対象と照合する
+    # （D06 §19.14）
     conversion_rows = _candidate_rows(ctx.snapshots, ctx.key, ConsumptionKind.CONVERSION_READ)
     if {row.permit_id for _, row in conversion_rows} - {permit_id} or sorted(
         f"{snapshot}:{row.partition}" for snapshot, row in conversion_rows
@@ -1330,7 +1330,7 @@ def _resume(ctx: _Context, runner: FinalRunner) -> FinalValidationOutcome:
     started, failures = _attempt_summary(attempts)
     if max(started - 1, 0) >= MAX_RESUMES:
         raise _resume_refused(f"the attempts reached the limit of {MAX_RESUMES} resumes")
-    # 段 1・段 2 を読み直す（R2-22: 消費の対象・採点の始まり・予測が控えと同じ）
+    # 段 1・段 2 を読み直す（R2-22: 消費の対象・採点の始まり・予測が許可の記録と同じ）
     try:
         fixation = _eligibility(ctx)
     except _Stop as stop:
@@ -1506,7 +1506,7 @@ def _eligibility(ctx: _Context) -> ResolvedFix:
             FinalReason.NOT_PROCEEDED_BY_REVIEW,
             f"no PROCEED row of this execution on {ADOPTION_REVIEWS_PATH} of origin",
         )
-    # 5. 候補の固定（D09 §9.10.10 の 5 の v0.10 案: 固定の記録は第9.11.3節の形と置き場で、固定時点は
+    # 5. 候補の固定（D09 §9.10.10 の 5 の v0.10 案: 固定の記録は第9.11.3節の形と保存先で、固定時点は
     #    版管理の履歴から導く。順 11 の PR 4c）
     try:
         fixation = valid_fix_at_origin(ctx.log, key.experiment_id, key.execution)
@@ -1594,7 +1594,7 @@ def derive_window(
 
     `preparation.warmup_at` があれば、ウォームアップの長さを消費する範囲の始まりから数える（R4b の
     仮置き）。範囲の始まりはウォームアップの長さによらないので、長さ 0 で範囲を導いてから数え直す。
-    候補の固定の前の確かめの項目 6（D09 §9.11.10。順 11 の PR 4c）も同じ定義で数える（要決定
+    候補の固定の前の検査の項目 6（D09 §9.11.10。順 11 の PR 4c）も同じ定義で数える（要決定
     R2-9 (a)）。
     """
 
@@ -1621,7 +1621,7 @@ def sealed_facts_at_origin(log: GitHoldoutAccessLog) -> list[SealedPartitionFact
     """origin の既定ブランチ上の承認済みの封印の partition と状態（D09 §9.10.3 の 1）。
 
     価格を読まない。
-    消費の記録が壊れているときは `WindowRefusal`（`CONSUMPTION_LOG_BROKEN`）。候補の固定の前の確かめ
+    消費の記録が壊れているときは `WindowRefusal`（`CONSUMPTION_LOG_BROKEN`）。候補の固定の前の検査
     （順 11 の PR 4c）が使う。
     """
     try:
@@ -1652,7 +1652,7 @@ def _before_permit(
 
     `resume_permit` はやり直しの許可の識別子（D09 §9.10.2 の「消費の後のやり直し」）。窓にその
     許可の消費の行がある partition を含め、(d) をその許可の消費の行で読み替え、(c) の出力先の
-    確かめはやり直しの条件（仮置き R2-23）に任せる。
+    検査はやり直しの条件（仮置き R2-23）に任せる。
     """
     facts = ctx.facts
     # (f) 再計算とウォームアップ
@@ -1690,14 +1690,14 @@ def _before_permit(
         raise _refuse(derived)
     window = derived
     holdout = facts.final_holdout
-    assert holdout is not None  # noqa: S101 - 資格の確かめで済んでいる
+    assert holdout is not None  # noqa: S101 - 資格の検査で済んでいる
     if not _covers(holdout.interval, window.consumption):
         raise _reason(
             FinalReason.FINAL_HOLDOUT_NOT_COVERING,
             f"final_holdout {holdout.interval} does not cover the window {window.consumption}"
             " (要決定 R2-5 (a))",
         )
-    # (a) origin の確かめ（換算用の読み取りの行を書く snapshot も。D06 v1.20 案 §19.14）
+    # (a) origin の検査（換算用の読み取りの行を書く snapshot も。D06 v1.20 案 §19.14）
     prefix = ctx.log.snapshots_relative()
     try:
         ctx.log.require_clean_base(
@@ -1706,7 +1706,7 @@ def _before_permit(
         )
     except HoldoutAccessLogStop as stop:
         raise _reason(FinalReason.ORIGIN_NOT_CONFIRMED, stop.detail) from stop
-    # (c) 出力先（やり直しは控えと試みの記録があるので、仮置き R2-23 の確かめに任せる）
+    # (c) 出力先（やり直しは許可の記録と試みの記録があるので、仮置き R2-23 の検査に任せる）
     if resume_permit is None and ctx.final_dir.exists() and any(ctx.final_dir.iterdir()):
         raise _reason(FinalReason.OUTPUT_NOT_EMPTY, f"{ctx.final_dir} is not empty")
     # (e) 実行前のデータ能力検査（戦略によらない部分。manifest と検査報告だけ。仮置き R2-11）
@@ -1758,7 +1758,7 @@ def _capability(ctx: _Context, window: FinalWindow) -> None:
     D06 v1.20 案 §19.14）: 承認（検査報告に ERROR がある snapshot は承認済みとして開けない。
     D03 §4 の 4）、MT5 の記録、時刻の規則の表の承認、その通貨ペアの取得不足の区間（消費する範囲と
     重なるもの）。続けて、その検査報告の 15 分より長い無記録の区間の数を組ごとに数えて画面に件数
-    だけを出し、控えに写す値にする（止める条件にしない。仮置き C1-15）。
+    だけを出し、許可の記録に写す値にする（止める条件にしない。仮置き C1-15）。
     """
     from odyssey_fx.app.config.time_rules import load_approved_tables, require_approved
     from odyssey_fx.marketdata.domain.errors import MarketDataValueError
@@ -1929,7 +1929,7 @@ def _permit_payload(
     prior: Sequence[Mapping[str, str]],
     declaration_sha: str,
 ) -> dict[str, Any]:
-    """控え `permit.json` の中身（D09 §9.10.5 の表。価格・指標の値を含まない）。"""
+    """許可の記録 `permit.json` の中身（D09 §9.10.5 の表。価格・指標の値を含まない）。"""
     window = permit.window
     return {
         "schema_version": 1,
@@ -1965,9 +1965,10 @@ def _permit_payload(
 
 
 def _conversion_payload(window: FinalWindow) -> dict[str, Any]:
-    """控えと最終検証の記録の換算用の読み取りの対象（消費の対象と別の項目。仮置き C1-17）。
+    """許可の記録と最終検証の記録の換算用の読み取りの対象（消費の対象と別の項目。仮置き C1-17）。
 
-    円の候補（換算用の読み取りの対象が無い）は項目を書かない（控えと記録の形を変えない）。
+    円の候補（換算用の読み取りの対象が無い）は項目を書かない（許可の記録と最終検証の記録の形を
+    変えない）。
     """
     if not window.conversion:
         return {}

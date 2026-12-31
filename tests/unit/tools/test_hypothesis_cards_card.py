@@ -1,5 +1,5 @@
 """仮説カードの書式と識別子（D25 §3.1・§3.2、仮置き 4・6・7。検査 1 `CARD_FORMAT`）と、生成物の
-YAML の書き方（`emit`）の試験。人工のカードだけを使い、成績を読まない。"""
+YAML の書き方（`emit`）のテスト。人工のカードだけを使い、成績を読まない。"""
 
 from __future__ import annotations
 
@@ -110,7 +110,10 @@ def test_the_written_axis_parameter_must_be_the_first_grid_value() -> None:
 def test_ai_cards_need_a_read_scope_inside_the_bundle() -> None:
     data = card_data(mouth="ai")
     parse_card(card_bytes(data), allowed_read_paths={"ledger/trial_ledger.jsonl"})
-    assert any("読む束" in item for item in _problems(data, allowed_read_paths={"other"}))
+    assert any(
+        "エージェント入力用ディレクトリ" in item
+        for item in _problems(data, allowed_read_paths={"other"})
+    )
     del data["read_scope"]
     assert any("read_scope" in item for item in _problems(data))
 
@@ -124,7 +127,7 @@ def test_the_strategy_must_have_exactly_the_five_body_keys() -> None:
     assert any("strategy_id" in item for item in problems)
 
 
-# --- 書式の版 2（人間の原文 `request`。D30 §3.2・仮置き 21〜23、受入テスト C1） -------------------
+# --- 書式の版 2（人間の原文 `request`。D30 §3.2・仮置き 21〜23、受入テスト C1） ------------------
 
 
 def test_a_version_1_card_reads_as_before_without_a_request() -> None:
@@ -137,7 +140,7 @@ def test_a_version_2_human_card_keeps_the_request_verbatim() -> None:
     version_1 = parse_card(card_bytes(card_data()), path=path)
     version_2 = parse_card(card_bytes(with_request(card_data())), path=path)
     assert (version_2.schema_version, version_2.request) == (2, REQUEST_TEXT)
-    # `request` のほかの読んだ値は版 1 と同じ（生成の道具が使う値は変わらない）。
+    # `request` のほかの読んだ値は版 1 と同じ（生成のツールが使う値は変わらない）。
     for name in ("card_id", "mouth", "symbol", "rule", "strategy", "axes", "prediction"):
         assert getattr(version_2, name) == getattr(version_1, name)
     assert version_2.experiment_id == version_1.experiment_id

@@ -1,7 +1,7 @@
 """D09 v0.3 の試行台帳の運用規則の意味論の行（D08 §7.4 の #18〜#29 の台帳の部分）。
 
-1行1テストで名前を付けて固定する（D01 §9、D08 §2.1）。台帳はテストの中のリポジトリの根に作り、
-ロック・途中停止・合流は、ファイルを直接組み立てるか、追記の操作の途中で例外を起こす偽の書き込みで
+1行1テストで名前を付けて固定する（D01 §9、D08 §2.1）。台帳はテストの中のリポジトリの
+ルートディレクトリに作り、ロック・途中停止・合流は、ファイルを直接組み立てるか、追記の操作の途中で例外を起こす偽の書き込みで
 作る（実データも git も使わない。D09 §13）。
 
 - #18（`test_18_*`）: 書きかけの末尾（D09 §10.12.1 の W3・§10.12.2 の L0〜L2）。
@@ -17,7 +17,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
@@ -43,6 +43,7 @@ from odyssey_fx.evaluation.application.ports import (
 )
 from odyssey_fx.evaluation.domain.experiment import ExperimentStatus
 from odyssey_fx.evaluation.domain.search import (
+    LedgerResults,
     LedgerRowKind,
     ParameterAxis,
     ScreeningLedgerResult,
@@ -54,6 +55,7 @@ from odyssey_fx.evaluation.domain.search import (
     TrialLedgerDefect,
     TrialLedgerEntry,
     TrialLedgerEntryV3,
+    TrialLedgerEntryV4,
     TrialLedgerEvent,
     TrialLedgerLine,
     count_prior_executions,
@@ -75,9 +77,12 @@ from tests.fixtures.evaluation.trial_ledger import (
     screening_started,
     started,
     version_2,
+    version_3,
     with_nonce,
+    without_candidate,
     write_ledger,
 )
+from tools.ops.runner_ci import ledgers
 
 
 def _read(root: Path) -> TrialLedgerContents:
@@ -462,7 +467,7 @@ def test_20_a_verdict_made_by_step_4_for_its_purpose_passes_l10(tmp_path: Path) 
     assert last_digest(contents.lines) == lines[-1].digest
 
 
-# --- 行の形式版 3 と前さばきの行（D46 第6.3節。人間の決定 2026-12-24）--------------------------
+# --- 行の形式版 3 と事前スクリーニングの行（D46 第6.3節。人間の決定 2026-12-24）-------------------
 
 
 def _screening_finished(
@@ -473,12 +478,14 @@ def _screening_finished(
     )
 
 
-def test_version_2_lines_are_read_as_written_and_counted_with_version_3_lines(
-    tmp_path: Path,
+@pytest.mark.parametrize("written", [version_2, version_3])
+def test_old_lines_are_read_as_written_and_counted_with_the_new_lines(
+    tmp_path: Path, written: Callable[[TrialLedgerEntry], TrialLedgerEntry]
 ) -> None:
-    """版 2 の行は版 2 の形のまま読み、バイトも要約値も変えない。版 3 の行を同じ鎖に足せる。"""
-    old = version_2(started("a"))
-    kept = chain([old, version_2(finished(started("a")))])
+    """版 2・3 の行は書いたときの形のまま読み、バイトもハッシュ値も変えない。いま書く形の行を
+    同じ鎖に足せる。"""
+    old = written(started("a"))
+    kept = chain([old, written(finished(started("a")))])
     path = write_ledger(tmp_path, kept)
     before = path.read_bytes()
     added = chain([screening_started("a"), started("a", 2)], prev=kept[-1].digest)
@@ -487,8 +494,8 @@ def test_version_2_lines_are_read_as_written_and_counted_with_version_3_lines(
     assert path.read_bytes().startswith(before)
     contents = _read(tmp_path)
     assert contents.lines == (*kept, *added)
-    assert type(contents.lines[0].entry) is TrialLedgerEntry
-    assert b'"kind"' not in before
+    assert type(contents.lines[0].entry) is type(old)
+    assert (b'"kind"' in before) is (written is version_3)
     assert next_execution(contents.lines, experiment_id("a")) == 3
     counts = count_prior_executions(contents.lines, added[-1])
     assert [item.kind for item in counts.same_strategy] == [
@@ -497,7 +504,7 @@ def test_version_2_lines_are_read_as_written_and_counted_with_version_3_lines(
     ]
 
 
-@pytest.mark.parametrize("version", [1, 4, True, "3", None])
+@pytest.mark.parametrize("version", [1, 5, True, "3", None])
 def test_an_unknown_row_version_is_entry_invalid(tmp_path: Path, version: object) -> None:
     raw = json.loads(ledger_line_bytes(chain([started("a")])[0]))["entry"]
     raw["schema_version"] = version
@@ -510,7 +517,7 @@ def test_the_kind_of_a_row_comes_from_the_column_or_the_old_names() -> None:
     named = replace(started("a"), experiment_name="baseline_x", kind=LedgerRowKind.BASELINE)
     assert ledger_kind(version_2(started("a"))) is LedgerRowKind.SEARCH
     assert ledger_kind(version_2(named)) is LedgerRowKind.BASELINE
-    # 版 2 の行に前さばきは無い（名前が偶然同じ頭でも探索と読む）。
+    # 版 2 の行に事前スクリーニングは無い（名前が偶然同じ頭でも探索と読む）。
     assert ledger_kind(version_2(screening_started("a"))) is LedgerRowKind.SEARCH
     assert ledger_kind(screening_started("a")) is LedgerRowKind.SCREENING
     assert ledger_kind_of_names("exp", "baseline_ema") is LedgerRowKind.BASELINE
@@ -557,8 +564,108 @@ def test_the_shape_of_a_screening_row_is_checked_by_l5(tmp_path: Path, case: str
     assert (failure.kind, failure.line_number) == (TrialLedgerDefect.EVENT_SHAPE, len(entries))
 
 
+# --- 行の形式版 4 と、実行していない候補の組（D68 §3.3。決定 D68-2 = A）--------------------------
+
+
+def test_version_4_lines_are_read_with_and_without_the_candidate(tmp_path: Path) -> None:
+    """版 2・3・4 の行を同じ鎖で読む。版 4 の終わりの行は、候補の組の結果があっても無くてもよい。
+    CI の台帳の検査も同じ読み口なので通る。"""
+    first, second = started("b"), started("b", 2)
+    lines = chain(
+        [
+            version_2(started("a")),
+            version_3(started("a", 2)),
+            version_3(finished(started("a", 2))),
+            first,
+            finished(first),
+            second,
+            without_candidate(finished(second)),
+        ]
+    )
+    path = write_ledger(tmp_path, lines)
+    contents = _read(tmp_path)
+    assert contents.lines == tuple(lines)
+    entry = contents.lines[-1].entry
+    assert type(entry) is TrialLedgerEntryV4 and entry.kind is LedgerRowKind.SEARCH
+    assert entry.results is not None and entry.results.variants.candidate is None
+    assert b'"candidate":null' in ledger_line_bytes(lines[-1])
+    assert ledgers.LEDGERS[0][2](path.read_bytes()) is None
+    counts = count_prior_executions(contents.lines, lines[5])
+    assert [item.verdict for item in counts.same_strategy] == [
+        None,
+        SearchVerdict.INSUFFICIENT_EVIDENCE,
+        SearchVerdict.INSUFFICIENT_EVIDENCE,
+    ]
+
+
+def _refused_without_candidate() -> dict[str, list[TrialLedgerEntry]]:
+    opening = started("a", purpose=StandardPurpose.STANDARD)
+    checked = started("a")
+    baseline = replace(started("a"), experiment_name="baseline_x", kind=LedgerRowKind.BASELINE)
+    named = replace(started("a"), strategy_id="baseline_x", kind=LedgerRowKind.BASELINE)
+    old = without_candidate(finished(started("a")))
+    assert old.results is not None
+    short = without_candidate(finished(opening))
+    assert short.results is not None
+    return {
+        "it meets the standard": [
+            opening,
+            without_candidate(finished(opening, verdict=SearchVerdict.MEETS_STANDARD)),
+        ],
+        "it meets every condition of a mechanism check": [
+            checked,
+            without_candidate(finished(checked, verdict=SearchVerdict.MET_IN_MECHANISM_CHECK)),
+        ],
+        "a baseline experiment": [baseline, without_candidate(finished(baseline))],
+        "a baseline strategy": [named, without_candidate(finished(named))],
+        "a version 3 line": [
+            version_3(started("a")),
+            replace(version_3(finished(started("a"))), results=old.results),
+        ],
+        "a version 2 line": [
+            version_2(started("a")),
+            replace(version_2(finished(started("a"))), results=old.results),
+        ],
+        "a verdict other than the standard variant": [
+            opening,
+            replace(short, verdict=SearchVerdict.BELOW_STANDARD),
+        ],
+        "a split": [
+            opening,
+            replace(short, results=LedgerResults(True, None, variants=short.results.variants)),
+        ],
+        "a hold": [
+            opening,
+            replace(short, results=LedgerResults(False, True, variants=short.results.variants)),
+        ],
+    }
+
+
+@pytest.mark.parametrize("case", list(_refused_without_candidate()))
+def test_a_line_that_needs_the_candidate_is_refused_without_it(tmp_path: Path, case: str) -> None:
+    write_ledger(tmp_path, chain(_refused_without_candidate()[case]))
+    failure = _failure(tmp_path)
+    assert (failure.kind, failure.line_number) == (TrialLedgerDefect.EVENT_SHAPE, 2), failure
+
+
+def test_a_baseline_with_both_variants_and_the_basis_of_both_are_still_required(
+    tmp_path: Path,
+) -> None:
+    """比較の基準の版 4 の行は両組そろえば読める。比較の前提は、実行していない組の分も要る。"""
+    opening = replace(started("a"), experiment_name="baseline_x", kind=LedgerRowKind.BASELINE)
+    lines = chain([opening, finished(opening)])
+    write_ledger(tmp_path, lines)
+    assert _read(tmp_path).lines == tuple(lines)
+
+    raw = json.loads(ledger_line_bytes(chain([started("a")])[0]))["entry"]
+    raw["basis"]["candidate"] = None
+    body = {"digest": digest({"entry": raw, "prev": None}).hex, "entry": raw, "prev": None}
+    write_ledger(tmp_path, [encode(body) + b"\n"])
+    assert _failure(tmp_path).kind is TrialLedgerDefect.ENTRY_INVALID
+
+
 def test_the_finish_of_a_screening_keeps_the_items_of_its_start(tmp_path: Path) -> None:
-    """L9 は前さばきの行にも同じに当たる（変わってよいのは状態・結果・要約値だけ）。"""
+    """L9 は事前スクリーニングの行にも同じに当たる（変わってよいのは状態・結果・要約値だけ）。"""
     lines = chain([screening_started("a"), replace(_screening_finished(), trial_count=5)])
     write_ledger(tmp_path, lines)
     assert _failure(tmp_path).kind is TrialLedgerDefect.INVARIANT_MISMATCH

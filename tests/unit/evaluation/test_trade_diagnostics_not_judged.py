@@ -1,4 +1,4 @@
-"""判定の関数は取引の診断を入力に取らない（D44 §5.1・§9 の先読みの確かめの 3）。
+"""判定の関数は取引の診断を入力に取らない（D44 §5.1・§9 の先読みの検査の 3）。
 
 局面の RP5-16 と同じ形。取引の診断の型（取引ごとの診断の値・項目 1 の表・診断の成果物・成果物の
 ダイジェスト）は、判定・選定の関数（`evaluation.domain.search`）の引数の型にも、戻り値の型にも、
@@ -18,7 +18,7 @@ import re
 from dataclasses import fields, is_dataclass
 from typing import Any, Final
 
-from odyssey_fx.evaluation.application import run_experiment
+from odyssey_fx.evaluation.application import search_execution
 from odyssey_fx.evaluation.application import trade_diagnostics as diagnostics_stage
 from odyssey_fx.evaluation.domain import (
     research_policy,
@@ -158,7 +158,7 @@ def test_the_judgement_and_policy_modules_never_import_the_trade_diagnoses() -> 
 
 def test_the_diagnostics_stage_reads_no_real_clock() -> None:
     """診断の段の時間は合成が渡した時計で測る（application は実時計を読まない。D01 §2.2）。"""
-    for module in (run_experiment, diagnostics_stage, trade_diagnostics):
+    for module in (search_execution, diagnostics_stage, trade_diagnostics):
         assert not ({"time", "datetime"} & _imports(module)), module.__name__
 
 

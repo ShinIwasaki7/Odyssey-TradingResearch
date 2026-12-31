@@ -1,21 +1,21 @@
-"""比較の基準の状態（D45 §5.2 の表 2-B。実装 A-2）と、その置き場 `runs/runner/state/baselines/`。
+"""比較の基準の状態（D45 §5.2 の表 2-B。実装 A-2）と、その保存先 `runs/runner/state/baselines/`。
 
 基準の鍵 1 つにつき 1 つの記録を持つ（ファイルの名前は基準の実験の識別子）。表 2-B の行:
 
 - B0 無い: 記録が無い（ファイルが無い）。
-- B1 走っている: 事前登録の生成から、run の記録の PR が入るまで（試み 1 つ）。試みの段
+- B1 実行中: 事前登録の生成から、run の記録の PR が入るまで（試み 1 つ）。試みの段
   （登録 PR 待ち・起動待ち・実行中・記録 PR 待ち）は、カードと同じ形の状態（`CardState`。口は
-  `baseline`）で持ち、実行器のカードと同じ段の道（事前登録の定型 PR・空きの渡し方・Mac と AWS の
-  起動・実行記録の定型 PR）を通す。その状態のファイルは
-  `runs/runner/state/baselines/cards/<識別子>.json`（`state.StateStore.card_path`。全体の状態のカードの並びには入れない。研究の画面はカードの並び
-  だけを読む）。
+  `baseline`）で持ち、Voyager Research Engine のカードと同じ段の道（事前登録の定型 PR・空きの
+  渡し方・Mac と AWS の起動・実行記録の定型 PR）を通す。その状態のファイルは
+  `runs/runner/state/baselines/cards/<識別子>.json`（`state.StateStore.card_path`。全体の状態の
+  カードの並びには入れない。研究の画面はカードの並びだけを読む）。
 - B2 ある: 記録の PR が入った（基準を使う）。
 - B3 作れない（やり直し待ち）: 試みが 1 回失敗・中断した。次にその鍵のカードを取り出す番（F1）で
   1 回だけやり直す。
 - B4 止まった: やり直しも失敗した。人間に問いの issue を出す。カードの取り出しは止めない。
 
 カードの状態のファイルと全体の状態のファイルには項目を足さない（D37 の仮置き 62 と同じ。状態の
-固定値の試験を変えない）。記録は成績を持たない（識別子・時刻・件数・理由の識別子だけ）。
+固定値のテストを変えない）。記録は成績を持たない（識別子・時刻・件数・理由の識別子だけ）。
 """
 
 from __future__ import annotations
@@ -42,7 +42,7 @@ __all__ = [
 BASELINE_MOUTH: Final = "baseline"
 #: 基準の試みが記録の PR まで終わったときの終わり方（カードの `outcome` の欄に書く）。
 BASELINE_DONE: Final = "BASELINE_DONE"
-#: 生成した基準の実験設定が、読込・全試行のコンパイル・準備の確かめに通らない。
+#: 生成した基準の実験設定が、読込・全試行のコンパイル・準備の検査に通らない。
 BASELINE_PREREG_REJECTED: Final = "BASELINE_PREREG_REJECTED"
 #: 続けて失敗したら人間に問う回数（仮置き A2-Q4: 最初の失敗は B3 で 1 回だけやり直し、
 #: 2 回目で B4）。
@@ -52,7 +52,7 @@ FAILURES_BEFORE_ASKING: Final = 2
 class BaselinePhase(Enum):
     """基準の状態（D45 §5.2 の表 2-B の行。B0 は記録が無いこと）。"""
 
-    B1 = "B1 走っている"
+    B1 = "B1 実行中"
     B2 = "B2 ある"
     B3 = "B3 作れない（やり直し待ち）"
     B4 = "B4 止まった"
@@ -60,7 +60,8 @@ class BaselinePhase(Enum):
 
 @dataclass(slots=True)
 class BaselineRecord:
-    """基準の鍵 1 つの記録（表 2-B の行と、表 3 の値のうち実行器の状態に置くもの）。"""
+    """基準の鍵 1 つの記録（表 2-B の行と、表 3 の値のうち Voyager Research Engine の状態に
+    置くもの）。"""
 
     experiment_id: str
     #: 基準の鍵（`tools.ops.baselines.prereg.BaselineKey.as_mapping` の形）。
@@ -74,13 +75,13 @@ class BaselineRecord:
     failures: list[dict[str, Any]] = field(default_factory=list)
     started_at: str = ""
     finished_at: str | None = None
-    #: 走らせた場所（`mac`・`aws`。最初の試みのときに固定し、やり直しでも変えない）。
+    #: 実行した場所（`mac`・`aws`。最初の試みのときに固定し、やり直しでも変えない）。
     place: str | None = None
     #: 事前登録を生成した時点の `origin/main`（基準を作ったコードの版。D45 §5.2）。
     code_commit: str | None = None
     #: 事前登録の定型 PR の merge のコミット。
     prereg_commit: str | None = None
-    #: 走った実行（`experiment_id`（記録票の識別子）・`execution`（実行番号））。
+    #: 行った実行（`experiment_id`（記録票の識別子）・`execution`（実行番号））。
     execution: dict[str, Any] | None = None
     #: B4 の問いの issue と、読み終えた最後のコメント・最後に受けた答え。
     issue: int | None = None

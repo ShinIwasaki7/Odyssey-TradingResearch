@@ -135,7 +135,7 @@ class ReviewReason(Enum):
     COST_MODEL_NEEDS_CAPABILITY = "COST_MODEL_NEEDS_CAPABILITY"
     #: 適合の検査の `UNDETERMINED`（D16 §7.1・§9.1 の 2。理由の名前は R3 の仮置き）。
     COST_MODEL_UNDETERMINED = "COST_MODEL_UNDETERMINED"
-    #: 申告に由来する理由（D16 §8）。人間の決定 150「申告を無くす」（ADR-0045）で審査の道具は
+    #: 申告に由来する理由（D16 §8）。人間の決定 150「申告を無くす」（ADR-0045）で審査のツールは
     #: 出さなくなった。決定 150 の前に書かれた審査台帳の行を読めるよう、読込のためだけに残す
     #: （申告の撤去の PR 4b の仮置き。新しい行には現れない）。
     OUTSIDE_VIEWING_DECLARED = "OUTSIDE_VIEWING_DECLARED"
@@ -234,7 +234,7 @@ class DsrBasis(Enum):
 class DeclarationStatus(Enum):
     """審査台帳の行の項目 `declaration` の状態（D16 §8・§10.2）。
 
-    人間の決定 150「申告を無くす」（ADR-0045）の後、審査の道具は申告ファイルを読まず、新しい行には
+    人間の決定 150「申告を無くす」（ADR-0045）の後、審査のツールは申告ファイルを読まず、新しい行には
     いつも `NOT_ASKED`（申告を問わない。ダイジェストなし）を書く。行の形（項目 `declaration` と
     その中の `status`・`file_digest`）は変えない（申告の撤去の PR 4b の仮置き）。`NOT_DECLARED`・
     `DECLARED`・`MISSING` は決定 150 の前の行（R1-8 (a)）を読むためだけに残す。

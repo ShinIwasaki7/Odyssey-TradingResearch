@@ -14,8 +14,8 @@
 4. 先に、取り出したコミットの実験設定が使う幅の表と仕事の書式の `inputs.spread_tables` が同じかを
    確かめる（違えば `prepare_failed`。D37 §6.5.2）。幅の表は、研究期間だけの版の 2 つのファイル
    だけを取ってくる（§6.5.1）。
-   続けて、研究の置き場から、snapshot・スワップの値の版・版のディレクトリ（一覧のダイジェストが仕事の
-   書式と同じことを確かめる）・元の run の詳細・（探索なら）全部の実験の版の束縛の記録を取って
+   続けて、研究の保存先から、snapshot・スワップの値の版・版のディレクトリ（一覧のダイジェストが
+   仕事の書式と同じことを確かめる）・元の run の詳細・（探索なら）全部の実験の版の束縛の記録を取って
    くる。前の版の run の詳細は取ってこない（仮置き 13）。起動から 1 時間（準備の枠）を超えたら
    `prepare_failed`。その後、仕事の書式（版 2）に基準の実験があれば、その版のディレクトリと run の
    詳細を作業場の仮置きの場所に取ってきて一覧のダイジェストを確かめ、そろえば成果物の基点の下に移す
@@ -26,42 +26,44 @@
    なるようにする（人間の決定 2026-12-20）。移した物と理由のファイルは取ってきた入力として扱い、
    手順 7 で上げない。
 5. 電源を切る予約を「コマンドの起動 ＋ 上限 ＋ 図の段の枠 30 分 ＋ 上げ込み 1 時間 ＋ 10 分」に
-   置き直す。置き直せなければコマンドを走らせず `prepare_failed` で終わる（起動の手順の最初の
+   置き直す。置き直せなければコマンドを実行せず `prepare_failed` で終わる（起動の手順の最初の
    予約は起動から 70 分なので、長い仕事は結果ごと失われる。人間の決定 2026-12-07。D37 §5.2.1 の
    19）。置き直せたら、コマンドを新しいプロセスグループで起動する。上限は計算機の時計で数え、超えたら
    プロセスグループを終わらせる（`SIGTERM`、30 秒後に `SIGKILL`。終了コード 124。D37 §5.5）。
 6. `exit_code.txt`・`finished_at_utc.txt`・`time.log` を書く。図の段（トレードの図）は止めた
    （D41 §5 の 3・4、D41-5 (a)。人間の指示 2026-12-13）。仕事の書式の `charts` は互換のために
-   受け取るが、真でも図を作らない（実行器は偽だけを書く）。枠の長さの図の段の 30 分は残す
-   （D41 の仮置き 20。`CHARTS_WINDOW_SECONDS`）。`done.json` の `charts_exit_code` はいつも `null`。
-7. 結果を研究の置き場に反映する: run の詳細（`upload.upload_runs`）、ほかの成果物（再現の出力
+   受け取るが、真でも図を作らない（Voyager Research Engine は偽だけを書く）。枠の長さの図の段の
+   30 分は残す（D41 の仮置き 20。`CHARTS_WINDOW_SECONDS`）。`done.json` の `charts_exit_code`
+   はいつも `null`。
+7. 結果を研究の保存先に反映する: run の詳細（`upload.upload_runs`）、ほかの成果物（再現の出力
    など）、版のディレクトリ（`reflect.reflect_version_dir`。関門のレポートの仕事は何も反映しない。
    仮置き 64）、審査なら審査台帳の写し。**元の実験の再現の仕事は、版のディレクトリの反映（と
-   控えとの比べ）だけを飛ばす**。run の詳細とほかの成果物は今までどおり上げる（人間の決定
-   2026-12-14。D37 §5.3.8 の決定 1。再現の間に実行器が同じ版へ分析メモを書いても、食い違いの
-   止まり `VERSION_DIR_CONFLICT` にしない。作業用の写しは `jobs/<id>/version_dir/` にも上げず、
-   `done.json` にだけ印 `version_dir_skipped` を書く）。時間の上限で終わったときは版の
-   ディレクトリだけ（仮置き 47。再現の仕事なら何も反映しない。人間の決定 2026-12-14）。最後に
-   `done.json`。上げきれない物（書き終わっていない run の詳細・ふつうのファイルでない物）が
-   あれば、完成した物は反映したうえで `done.json` の `status` を `failed` にし、終了コード 6 で
-   終わる（人間の決定 2026-12-07。D37 §5.2.1 の 16）。基準の実験のある仕事の `done.json` にだけ
-   `baseline`（実験の名前・渡せたか `delivered`／`not_delivered`・渡せなかった理由）を書く（D45
-   第18節）。実行器（`parse_done`）は読まない。
+   記録との比べ）だけを飛ばす**。run の詳細とほかの成果物は今までどおり上げる（人間の決定
+   2026-12-14。D37 §5.3.8 の決定 1。再現の間に Voyager Research Engine が同じ版へ分析メモを
+   書いても、食い違いの止まり `VERSION_DIR_CONFLICT` にしない。作業用の写しは
+   `jobs/<id>/version_dir/` にも上げず、`done.json` にだけ印 `version_dir_skipped` を書く）。時間の
+   上限で終わったときは版のディレクトリだけ（仮置き 47。再現の仕事なら何も反映しない。人間の決定
+   2026-12-14）。最後に `done.json`。上げきれない物（書き終わっていない run の詳細・ふつうの
+   ファイルでない物）があれば、完成した物は反映したうえで `done.json` の `status` を `failed` にし、
+   終了コード 6 で終わる（人間の決定 2026-12-07。D37 §5.2.1 の 16）。基準の実験のある仕事の
+   `done.json` にだけ `baseline`（実験の名前・渡せたか `delivered`／`not_delivered`・渡せなかった
+   理由）を書く（D45 第18節）。Voyager Research Engine（`parse_done`）は読まない。
 8. 反映できなければ間隔を空けて、手順 7 の始まりから 1 時間までやり直す。
 
 印を置く場所（本 PR の仮置き）: 探索の実行（`run`）の `started_at_utc.txt`・`exit_code.txt`・
 `finished_at_utc.txt`・`time.log`・`console.log` は作業用の写しの版のディレクトリ（いまの包みと
 同じ。`console.log` は上げない）。ほかの処理の種類では、版のディレクトリの正本の印を上書きしない
-よう、仕事の記録の置き場 `jobs/<id>/records/` に置く。
+よう、仕事の記録の保存先 `jobs/<id>/records/` に置く。
 
 試行台帳を汚していないことの記録（D37 §5.2.1 の 12）: コマンドの前後で、計算機の上の台帳
-ファイルに加えて、宣言が S3 なら台帳の置き場の台帳の物の ETag も比べ、`done.json` の
+ファイルに加えて、宣言が S3 なら台帳の保存先の台帳の物の ETag も比べ、`done.json` の
 `s3_trial_ledger` に書く（記録だけ。失敗にはしない。読めなければ「確かめられなかった」と書く）。
 
-試行台帳の名乗り（本 PR の仮置き）: 台帳の置き場の宣言（`configs/ledger/trial_ledger_store.yaml`）は
-Mac の実行器のプロファイルの名前を書く。計算機には鍵が無いので、宣言の名前の節を「地域だけで鍵の
-無い」設定のファイルとして作業場に作り、コマンドにだけ `AWS_CONFIG_FILE` で渡す。botocore は、
-名前の指定された節に鍵が無いとき、名乗りの順の最後の計算機の役割（IMDS）を使う。`src/` は変えない。
+試行台帳の名乗り（本 PR の仮置き）: 台帳の保存先の宣言（`configs/ledger/trial_ledger_store.yaml`）は
+Mac の Voyager Research Engine のプロファイルの名前を書く。計算機には鍵が無いので、宣言の名前の節を
+「地域だけで鍵の無い」設定のファイルとして作業場に作り、コマンドにだけ `AWS_CONFIG_FILE` で渡す。
+botocore は、名前の指定された節に鍵が無いとき、名乗りの順の最後の計算機の役割（IMDS）を使う。`src/`
+は変えない。
 """
 
 from __future__ import annotations
@@ -162,16 +164,17 @@ __all__ = [
 EXIT_DONE: Final = 0
 EXIT_PREPARE_FAILED: Final = 3
 EXIT_REFLECT_GAVE_UP: Final = 4
-#: 準備ができた印（`started.json`）も上げられなかった（実行器は e13 と電源の予約で知る）。
+#: 準備ができた印（`started.json`）も上げられなかった（Voyager Research Engine は e13 と電源の予約で
+#: 知る）。
 EXIT_NO_MARKER: Final = 5
 #: 反映はしたが、上げきれない物があった（`done.json` の `status` が `failed`。D37 §5.2.1 の 16）。
 EXIT_FAILED: Final = 6
 
-#: `done.json` の `status`（計算機の係の結末。実行器はこれで成功と失敗を分ける）。
+#: `done.json` の `status`（計算機の係の結末。Voyager Research Engine はこれで成功と失敗を分ける）。
 STATUS_OK: Final = "ok"
 STATUS_FAILED: Final = "failed"
-#: `done.json` の `failures` の種類（実行器の止まる理由の識別子ではない。実行器は `status` が
-#: `failed` なら run の失敗として扱う）。
+#: `done.json` の `failures` の種類（Voyager Research Engine の止まる理由の識別子ではない。
+#: Voyager Research Engine は `status` が `failed` なら run の失敗として扱う）。
 FAILURE_INCOMPLETE_RUN: Final = "incomplete_run"
 FAILURE_UNSUPPORTED_FILE: Final = "unsupported_file"
 
@@ -203,7 +206,7 @@ TERMINATE_POLL_SECONDS: Final = 1.0
 #: 上げ込みのやり直しの間隔（秒。最後の値を繰り返す）。
 RETRY_DELAYS: Final = (30, 60, 120, 300)
 
-#: 研究の置き場の名前を持つ目印のタグ（Mac が起こすときに付ける。本 PR の仮置き）。
+#: 研究の保存先の名前を持つ目印のタグ（Mac が起こすときに付ける。本 PR の仮置き）。
 BUCKET_TAG: Final = "OdysseyResearchBucket"
 BUCKET_NAME: Final = re.compile(r"[a-z0-9][a-z0-9-]{1,61}[a-z0-9]")
 
@@ -223,14 +226,14 @@ _STAGING: Final = "staging/"
 _NO_VERSION_DIR_REFLECTION: Final = frozenset({"reproduce"})
 #: 上の処理の種類の `done.json` にだけ足す印（版のディレクトリへの反映を飛ばした。値は常に真。
 #: 人間の決定 2026-12-14。D37 §5.3.8 (8) の点 6）。ほかの処理の種類の `done.json` には書かない。
-#: 実行器（`parse_done`）は読まない。
+#: Voyager Research Engine（`parse_done`）は読まない。
 VERSION_DIR_SKIPPED: Final = "version_dir_skipped"
 _PREPARE_OVER: Final = "準備の枠（起動から 1 時間）を超えた（D37 §5.2 の手順 4）"
 #: 基準の実験を取ってくる仮置きの場所（作業場の下。成果物の基点の外）。
 _BASELINE_STAGE: Final = "baseline_stage"
 
 
-#: 台帳の置き場のバケットの名前から、その置き場を読む口を作る（計算機の上では計算機の役割）。
+#: 台帳の保存先のバケットの名前から、その保存先を読む口を作る（計算機の上では計算機の役割）。
 LedgerStoreFactory = Callable[[str], ObjectStore]
 
 
@@ -244,7 +247,7 @@ class _BaselineUnavailable(Exception):
 
 @dataclass(frozen=True, slots=True)
 class AgentPaths:
-    """計算機の上の置き場（リポジトリの取り出しと作業場）。"""
+    """計算機の上の場所（リポジトリの取り出しと作業場）。"""
 
     repo: Path
     work: Path
@@ -384,12 +387,12 @@ def _sha_or_none(path: Path) -> str | None:
 
 @dataclass(slots=True)
 class _Fetched:
-    """取ってきた入力（成果物の基点からの相対の名前と SHA-256）と、版のディレクトリの控え。"""
+    """取ってきた入力（成果物の基点からの相対の名前と SHA-256）と、版のディレクトリの記録。"""
 
     inputs: dict[str, str] = field(default_factory=dict)
     baseline: dict[str, Baseline] = field(default_factory=dict)
     #: 基準の実験を渡せたか（`done.json` の `baseline`。基準の実験の無い仕事では `None`）。
-    #: 上の `baseline` はその仕事の版のディレクトリの控えで、基準の実験とは別。
+    #: 上の `baseline` はその仕事の版のディレクトリの記録で、基準の実験とは別。
     baseline_delivery: dict[str, str] | None = None
 
 
@@ -412,11 +415,11 @@ def ledger_check(
     「変化なし」と同じにしない。記録だけで、失敗にはしない。
     """
     if declaration.kind is not TrialLedgerStoreKind.S3:
-        return {"state": LEDGER_LOCAL_STORE, "detail": "台帳の置き場の宣言が手元のファイル"}
+        return {"state": LEDGER_LOCAL_STORE, "detail": "台帳の保存先の宣言が手元のファイル"}
     reads: list[tuple[str, LedgerRead]] = []
     for moment, read in (("前", before), ("後", after)):
         if read is None or read.error is not None:
-            reason = "台帳の置き場を読む口が無い" if read is None else read.error
+            reason = "台帳の保存先を読む口が無い" if read is None else read.error
             return {
                 "state": LEDGER_UNVERIFIED,
                 "detail": f"コマンドの{moment}に S3 の台帳を読めなかった: {reason}",
@@ -434,7 +437,7 @@ class _Ran:
 
 
 class Agent:
-    """1 つの仕事を走らせる計算機の係。"""
+    """1 つの仕事を実行する計算機の係。"""
 
     def __init__(
         self,
@@ -550,7 +553,8 @@ class Agent:
     def _require_same_spread_tables(self, job: JobSpec) -> None:
         """実験設定が使う幅の表と、仕事の書式の一覧が同じか（D37 §6.5.2）。
 
-        書き手（実行器）が幅の表を知らない古い版でも、表なしで走り出さないための確かめ。
+        書き手（Voyager Research Engine）が幅の表を知らない古い版でも、表なしで実行を始めないための
+        検証。
         """
         name = experiment_path(job.version_dir.experiment, job.version_dir.version)
         if _EXPERIMENT_ARGUMENT in job.argv[:-1]:
@@ -563,7 +567,7 @@ class Agent:
             raise PrepareFailed(f"実験設定 {name} が対応表でない")
         if experiment_spread_tables(config) != job.spread_tables:
             raise PrepareFailed(
-                f"実験設定 {name} が使う幅の表と、仕事の書式の一覧が違う（表なしでは走らせない。"
+                f"実験設定 {name} が使う幅の表と、仕事の書式の一覧が違う（表なしでは実行しない。"
                 "D37 §6.5.2）"
             )
 
@@ -574,7 +578,7 @@ class Agent:
         require_transfer_names(version, names)
         data = self.store.read(prefix + MANIFEST_FILE)
         if data is None:
-            raise PrepareFailed(f"幅の表の版 {version} の記録が研究の置き場に無い")
+            raise PrepareFailed(f"幅の表の版 {version} の記録が研究の保存先に無い")
         expected = transferable_table_sha256(version, data)
         target = self.paths.spread_tables / version
         try:
@@ -601,12 +605,12 @@ class Agent:
                     self.paths.snapshots / snapshot,
                     deadline=deadline,
                 ):
-                    raise PrepareFailed(f"snapshot {snapshot} が研究の置き場に無い")
+                    raise PrepareFailed(f"snapshot {snapshot} が研究の保存先に無い")
             for table in job.swap_tables:
                 if not self._download_prefix(
                     f"data/swap_tables/{table}/", self.paths.swap_tables / table, deadline=deadline
                 ):
-                    raise PrepareFailed(f"スワップの値の版 {table} が研究の置き場に無い")
+                    raise PrepareFailed(f"スワップの値の版 {table} が研究の保存先に無い")
             version_dir = job.version_dir
             relative = str(version_dir.relative)
 
@@ -660,7 +664,7 @@ class Agent:
         """基準の実験を取ってくる（D45 第18節）。`done.json` の `baseline` の中身を返す。
 
         仮置きの場所に全部を取ってきて確かめてから、成果物の基点の下に移す。渡せないときは
-        仮置きの場所を捨て、準備の失敗にせずに理由を返す（基準の実験なしでコマンドを走らせる）。
+        仮置きの場所を捨て、準備の失敗にせずに理由を返す（基準の実験なしでコマンドを実行する）。
         そのときは基準の実験の版のディレクトリに理由のファイルを置く（`_write_not_delivered`）。
         """
         stage = self.paths.work / _BASELINE_STAGE
@@ -671,7 +675,7 @@ class Agent:
         except (_BaselineUnavailable, StoreError, ValueError, OSError) as exc:
             reason = str(exc)
             if isinstance(exc, StoreError):
-                reason = f"置き場から取ってこられない: {exc}"
+                reason = f"保存先から取ってこられない: {exc}"
             print(f"基準の実験を渡さない: {reason}", file=sys.stderr, flush=True)
             self._write_not_delivered(baseline, reason, fetched)
             return {
@@ -727,7 +731,7 @@ class Agent:
             listed[name] = sha
             staged[f"{relative}/{name}"] = sha
         if not listed:
-            raise _BaselineUnavailable("基準の実験の版のディレクトリが置き場に無い（一覧が空）")
+            raise _BaselineUnavailable("基準の実験の版のディレクトリが保存先に無い（一覧が空）")
         if listing_digest(listed) != baseline.listing_digest:
             raise _BaselineUnavailable("基準の実験の版のディレクトリの一覧のダイジェストが違う")
         for run_id in baseline.runs:
@@ -777,7 +781,7 @@ class Agent:
         try:
             return load_trial_ledger_store(self.paths.repo)
         except ConfigError as exc:
-            raise PrepareFailed(f"台帳の置き場の宣言を読めない: {exc}") from exc
+            raise PrepareFailed(f"台帳の保存先の宣言を読めない: {exc}") from exc
 
     def _read_s3_ledger(self, declaration: TrialLedgerStoreDeclaration) -> LedgerRead | None:
         """S3 の台帳の物の ETag を読む（宣言が手元のファイルなら読まない。上の説明）。
@@ -819,20 +823,20 @@ class Agent:
     def _reschedule_shutdown(self, job: JobSpec) -> None:
         """手順 5 の電源を切る予約の置き直し。できなければ準備の失敗（D37 §5.2.1 の 19）。
 
-        置き直せないまま走らせると、起動の手順の最初の予約（起動から 70 分）で、長い仕事は
+        置き直せないまま実行すると、起動の手順の最初の予約（起動から 70 分）で、長い仕事は
         上げ込みの前に計算機ごと消える（結果も `done.json` も残らない）。
         """
         try:
             self.system.schedule_shutdown(shutdown_minutes(job.time_limit_seconds))
         except SystemError_ as exc:
             raise PrepareFailed(
-                f"電源を切る予約を置き直せない（D37 §5.2 の手順 5）。コマンドを走らせない: {exc}"
+                f"電源を切る予約を置き直せない（D37 §5.2 の手順 5）。コマンドを実行しない: {exc}"
             ) from exc
 
     def _execute(self, job: JobSpec, environ: Mapping[str, str]) -> _Ran:
         """手順 5・6（コマンドの起動・時間の上限・終了の記録）。予約は置き直し済み。
 
-        図の段は走らせない（D41 §5 の 3・4）。`job.charts` が真でも読まない。
+        図の段は実行しない（D41 §5 の 3・4）。`job.charts` が真でも読まない。
         """
         markers = self._markers_dir(job)
         markers.mkdir(parents=True, exist_ok=True)
@@ -970,7 +974,7 @@ class Agent:
                     failures.append(
                         {"kind": FAILURE_UNSUPPORTED_FILE, "path": "", "detail": str(exc)}
                     )
-            # 元の実験の再現の仕事は、版のディレクトリの反映（と控えとの比べ）だけを飛ばす。
+            # 元の実験の再現の仕事は、版のディレクトリの反映（と記録との比べ）だけを飛ばす。
             # 上の run の詳細とほかの成果物（再現の出力）は上げた（D37 §5.3.8 の決定 1）。
             if job.kind not in _NO_VERSION_DIR_REFLECTION:
                 outcome = reflect_version_dir(
@@ -1001,7 +1005,7 @@ class Agent:
                 total.objects += outcome.objects
                 total.size += outcome.size
         # ふつうのファイルでない物（リンクなど）は、その単位だけ上げずに残っている（ほかは上げた）。
-        # 置き場の正本との食い違いではないので、食い違いの識別子にしない（D37 §5.2.1 の 16）。
+        # 保存先の正本との食い違いではないので、食い違いの識別子にしない（D37 §5.2.1 の 16）。
         failures.extend(
             {"kind": FAILURE_UNSUPPORTED_FILE, "path": item["path"], "detail": item["detail"]}
             for item in total.unsupported
@@ -1042,7 +1046,7 @@ class Agent:
         return status
 
     def _put_tree(self, directory: Path, prefix: str) -> None:
-        """ディレクトリの中身を仕事の置き場に上げる（`console.log` は上げない）。"""
+        """ディレクトリの中身を仕事の保存先に上げる（`console.log` は上げない）。"""
         if not directory.is_dir():
             return
         for path in sorted(directory.rglob("*")):

@@ -25,7 +25,7 @@
   この集合は経路の `PROFIT_FACTOR`（乗算の形。判定は実装 PR 4-2）の入力である。
 
 ここは純粋関数と記録の型だけを持つ。区間の run の実行・評価・記録の保存は
-`evaluation.application.run_experiment` が行う。
+`evaluation.application.search_execution` が行う。
 """
 
 from __future__ import annotations
@@ -111,9 +111,9 @@ def _require_index(value: object, label: str) -> int:
 class PathEnd(Enum):
     """経路の終端（D13 §4.6 の表 2 の終端の状態。仮置き 16・29、実装 PR の仮置き 50）。"""
 
-    #: 全区間を走り終えた。
+    #: 全区間を実行し終えた。
     COMPLETED = "COMPLETED"
-    #: 区間の run が失敗した（判定できない。後ろの区間は走らせない。仮置き 16）。
+    #: 区間の run が失敗した（判定できない。後ろの区間は実行しない。仮置き 16）。
     INCOMPLETE = "INCOMPLETE"
     #: 区間の終わりの費用を引いた後の残高が 0 以下（資金喪失。仮置き 29）。
     CAPITAL_LOST = "CAPITAL_LOST"

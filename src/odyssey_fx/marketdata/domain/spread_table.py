@@ -5,7 +5,7 @@
 （`swap_table`。D29 §3.6、D34-1 (a)）に合わせた（第11.1節の (2) の 1。字句は D50 の実装 PR 2 の
 仮置き）。
 
-- 置き場: `data/spread_tables/<表の版の識別子>/`。`manifest.json` は版管理で追い、値の表
+- 保存先: `data/spread_tables/<表の版の識別子>/`。`manifest.json` は版管理で追い、値の表
   `table.csv` は版管理の外（決定 P8）。値はエージェントが開かない（決定 P9）。manifest には値を
   書かない（件数・分け方・ハッシュ・作り方の引数だけ）。
 - 表（`table.csv`）: 1 行 = 通貨ペア × 期間 × 曜日の種類 × 15 分の区分。列は `TABLE_COLUMNS`。
@@ -200,7 +200,7 @@ class TableRow:
 
 
 def value_text(value: Decimal) -> str:
-    """値の書き方（指数を使わない十進の文字列。桁は表を作る道具が決めたまま）。"""
+    """値の書き方（指数を使わない十進の文字列。桁は表を作るツールが決めたまま）。"""
     return format(value, "f")
 
 
@@ -473,7 +473,7 @@ class SpreadTable:
     def period_at(self, symbol: str, moment: UtcTime) -> str | None:
         """時刻が入る期間の名前（表が覆わない時刻・通貨は `None`。D50 第4.3節の能力検査 (2)）。
 
-        研究期間の表が覆うのは、UTC の研究期間（`RESEARCH_PERIOD`）の中の時刻だけ（表を作る道具が
+        研究期間の表が覆うのは、UTC の研究期間（`RESEARCH_PERIOD`）の中の時刻だけ（表を作るツールが
         材料を研究期間で切るのと同じ。D50 第5.4節の段 3）。年ごとの分け方では、さらに取引日の名前の
         年が研究期間の年であること（D50 の実装 PR 3 の仮置き）。最終検証の run では、許可の週の時刻
         も覆う（期間は 1 つだけ）。
@@ -489,8 +489,9 @@ class SpreadTable:
     def cell_at(self, symbol: str, moment: UtcTime) -> SpreadCell | None:
         """時刻を含むマスの幅（D50 第4.3節。無ければ `None`。値を埋めない）。
 
-        マスは `common.trading_slot` の関数で決める（表を作る道具と同じ関数。第9.3節）。表が覆わない
-        時刻、どの曜日の種類にも入らない時刻（金曜 17 時〜日曜 17 時）、表に行の無いマスは `None`。
+        マスは `common.trading_slot` の関数で決める（表を作るツールと同じ関数。第9.3節）。表が
+        覆わない時刻、どの曜日の種類にも入らない時刻（金曜 17 時〜日曜 17 時）、表に行の無いマスは
+        `None`。
         """
         period = self.period_at(symbol, moment)
         if period is None:

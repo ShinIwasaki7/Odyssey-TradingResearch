@@ -49,13 +49,14 @@ from odyssey_fx.common.errors import KernelValueError
 from odyssey_fx.common.money import (
     ConversionRate,
     CurrencyCode,
+    Price,
     decimal_from_int,
     kernel_context,
 )
 from odyssey_fx.common.refs import EvidenceRef, SnapshotRef
 from odyssey_fx.common.symbol import Symbol
 from odyssey_fx.common.time import Interval, UtcTime
-from odyssey_fx.marketdata.domain.bar import Bar
+from odyssey_fx.marketdata.domain.bar import Bar, BarKey
 from odyssey_fx.marketdata.domain.calendar import TradingCalendar
 from odyssey_fx.marketdata.domain.series import SeriesId
 
@@ -63,6 +64,8 @@ __all__ = [
     "ConversionFailure",
     "ConversionQuotes",
     "ConversionUnavailable",
+    "IndexedMinutes",
+    "ObservedMinute",
     "RecordedMinuteSpans",
     "RecordedMinutes",
     "RouteHop",
@@ -135,6 +138,27 @@ class RouteHop:
             raise KernelValueError("RouteHop.inverted must be a bool")
 
 
+class ObservedMinute(Protocol):
+    """換算の脚の観測に使う 1 分足（D06 §19.4）。`Bar` も `MinuteClose` も満たす。"""
+
+    @property
+    def bar_start(self) -> UtcTime: ...
+
+    @property
+    def bar_end(self) -> UtcTime: ...
+
+    @property
+    def close(self) -> Price: ...
+
+
+class IndexedMinutes[MinuteT](Protocol):
+    """位置で引ける 1 分足の並び（開始の昇順）。"""
+
+    def __len__(self) -> int: ...
+
+    def __getitem__(self, position: int, /) -> MinuteT: ...
+
+
 @runtime_checkable
 class ConversionQuotes(Protocol):
     """換算の脚の 1 分足の供給（D06 §19.3・§19.4）。合成（`app`）が実装する。
@@ -148,7 +172,7 @@ class ConversionQuotes(Protocol):
     @property
     def symbols(self) -> frozenset[Symbol]: ...
 
-    def last_minute(self, symbol: Symbol, moment: UtcTime) -> Bar | None: ...
+    def last_minute(self, symbol: Symbol, moment: UtcTime) -> ObservedMinute | None: ...
 
     def series_of(self, symbol: Symbol) -> SeriesId: ...
 
@@ -171,7 +195,7 @@ class RecordedMinuteSpans(Protocol):
     """取引の通貨ペアの記録のある 1 分足の**時刻だけ**（D18 §4.2。価格を持たない）。
 
     `minute_spans_in(interval)` は、区間に始まる記録のある 1 分足の `(開始, 終わり)`（時刻順）。
-    エンジンは `RecordedMinutes`（1 分足）をこの形に読み替えて渡し、古さとずれの集計の道具
+    エンジンは `RecordedMinutes`（1 分足）をこの形に読み替えて渡し、古さとずれの集計のツール
     （`tools/survey/conversion_staleness_scan.py`）は snapshot の時刻の列だけからこの形を作る。
     両方が同じ `session_time_between` を呼ぶので、数え方がずれない（D18 の仮置き 9）。
     """
@@ -194,12 +218,12 @@ def _spans(recorded: RecordedMinutes | None) -> RecordedMinuteSpans | None:
 
 
 def last_minute_index[MinuteT](
-    minutes: Sequence[MinuteT], moment: UtcTime, start_of: Callable[[MinuteT], UtcTime]
+    minutes: IndexedMinutes[MinuteT], moment: UtcTime, start_of: Callable[[MinuteT], UtcTime]
 ) -> int:
     """記録のある 1 分足（開始の昇順）のうち、終わりが `moment` 以下の最後の足の位置（D06 §19.4）。
 
     1 分足の終わりは開始の 1 分後なので、開始が `moment − 1 分` 以下の最後の足。無ければ −1。
-    換算の脚の供給（`app.conversion`）と古さとずれの集計の道具が同じ関数で脚の観測を引く。
+    換算の脚の供給（`app.conversion`）と古さとずれの集計のツールが同じ関数で脚の観測を引く。
     `start_of` は、並びの要素から開始の時刻を取り出す（足の並びも、時刻だけの並びも渡せる）。
     """
     return bisect.bisect_right(minutes, moment - _MINUTE, key=start_of) - 1
@@ -298,22 +322,23 @@ def observe_path(
     with localcontext(kernel_context()):
         rate = _ONE
         for hop in route:
-            bar = quotes.last_minute(hop.symbol, at)
-            if bar is None:
+            series = quotes.series_of(hop.symbol)
+            minute = quotes.last_minute(hop.symbol, at)
+            if minute is None:
                 raise ConversionUnavailable(
                     ConversionFailure.NO_OBSERVATION,
                     f"no recorded 1m bar of {hop.symbol} ends by {at} (D06 §19.4)",
-                    series=quotes.series_of(hop.symbol),
+                    series=series,
                 )
-            close: Decimal = bar.close.value
+            close: Decimal = minute.close.value
             leg_rate = _ONE / close if hop.inverted else close
             rate = rate * leg_rate
             legs.append(
                 ConversionLeg(
-                    series=bar.series,
-                    bar_key=bar.key,
+                    series=series,
+                    bar_key=BarKey(series=series, bar_start=minute.bar_start),
                     rate=leg_rate,
-                    observed_at=bar.bar_start,
+                    observed_at=minute.bar_start,
                     inverted=hop.inverted,
                 )
             )

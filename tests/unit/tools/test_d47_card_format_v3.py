@@ -1,6 +1,6 @@
-"""カードの書式の版 3（理由の欄と種類の札。D47 §3・§5.1、D47 の実装 PR 1）の試験。
+"""カードの書式の版 3（理由の欄と種類の札。D47 §3・§5.1、D47 の実装 PR 1）のテスト。
 
-- 道具（`card.parse_card`）が版 3 の両方の口を受け、理由の欄の欠け・数字・同じ文・語彙の外を
+- ツール（`card.parse_card`）が版 3 の両方の口を受け、理由の欄の欠け・数字・同じ文・語彙の外を
   落とす（決定 D47-P2・D47-P4）。
 - 新しく足すカード（`new_card=True`。発想役のカードの受け取りと `check`）には版 3 を求め、段 1 の
   取り出し（既定）は版 1・2 をそのまま受ける（決定 D47-P3・D47-P11）。
@@ -59,7 +59,7 @@ def _problems(data: dict[str, Any], *, new_card: bool = False) -> tuple[str, ...
     return ()
 
 
-# --- 道具の書式の検査 ----------------------------------------------------------------------
+# --- ツールの書式の検査 ----------------------------------------------------------------------
 
 
 @pytest.mark.parametrize("mouth", ["human", "ai"])
@@ -214,7 +214,7 @@ def test_the_gate_1_body_carries_the_kind_and_the_three_sentences() -> None:
         reason_lines=lines,
     )
     body = text.body
-    assert body.index(REASON_HEADING) < body.index("固定の前の確かめの出力:")
+    assert body.index(REASON_HEADING) < body.index("固定の前の検査の出力:")
     assert all(sentence in body for sentence in RATIONALE.values())
 
 
@@ -319,7 +319,7 @@ def test_a_version_that_is_not_a_known_number_is_a_format_error(written: object)
     assert any("`schema_version`" in item for item in _problems(data))
 
 
-# --- 人間の決定（D47 §11.2）を直接確かめる試験 ---------------------------------------------
+# --- 人間の決定（D47 §11.2）を直接確かめるテスト ---------------------------------------------
 
 
 @pytest.mark.parametrize("short", ["対", "対価"])
@@ -342,7 +342,8 @@ def test_sentences_differing_only_in_full_and_half_width_are_the_same() -> None:
 
 
 def _gate_1_rig(tmp_path: Path, taken: bytes) -> Any:
-    """C11（関所 1 待ち）のカードを置いた実行器の試験台（`taken/` のカードの中身は `taken`）。"""
+    """C11（関所 1 待ち）のカードを置いた Voyager Research Engine のテスト台（`taken/` のカードの
+    中身は `taken`）。"""
     from tests.fixtures.research_runner import make_rig
     from tools.ops.research_runner.state import CardState, GlobalState, StateStore, format_time
 
@@ -364,7 +365,7 @@ def _gate_1_rig(tmp_path: Path, taken: bytes) -> Any:
         )
     )
     store.save_global(GlobalState(boot_id="boot-1", cards=[card_id], weekly_last_week="2026-11-16"))
-    rig.step()  # 固定の前の確かめを起動する
+    rig.step()  # 固定の前の検査を起動する
     record = rig.world.exec_dir / "research/candidate_fixes" / ("a" * 64) / "1" / "1.yaml"
     record.parent.mkdir(parents=True)
     record.write_text("schema_version: 1\n", encoding="utf-8")
@@ -381,7 +382,7 @@ def _gate_1_body(rig: Any) -> str:
 
 def test_the_gate_1_pr_is_made_even_when_the_taken_card_is_unreadable(tmp_path: Path) -> None:
     """PR1-8: 取り出したカードが読めなくても関所 1 の PR は止めずに作り、本文に「読めなかった」の
-    1 行を出す（実行器の側の経路）。"""
+    1 行を出す（Voyager Research Engine の側の経路）。"""
     rig = _gate_1_rig(tmp_path, b"schema_version: [\n")
     body = _gate_1_body(rig)
     assert f"{REASON_HEADING}\n- カードが読めなかった（理由の欄を写せない）\n" in body
@@ -390,9 +391,10 @@ def test_the_gate_1_pr_is_made_even_when_the_taken_card_is_unreadable(tmp_path: 
 
 
 def test_the_gate_1_pr_carries_the_rationale_of_the_taken_card(tmp_path: Path) -> None:
-    """PR1-8: 版 3 のカードなら、関所 1 の PR の本文に種類の札と 3 つの文が出る（実行器の側）。"""
+    """PR1-8: 版 3 のカードなら、関所 1 の PR の本文に種類の札と 3 つの文が出る
+    （Voyager Research Engine の側）。"""
     raw = card_bytes(with_rationale(card_data(), kind="CARRY"))
     body = _gate_1_body(_gate_1_rig(tmp_path, raw))
     assert "- 案の種類: キャリー" in body
     assert all(text in body for text in RATIONALE.values())
-    assert body.index(REASON_HEADING) < body.index("固定の前の確かめの出力:")
+    assert body.index(REASON_HEADING) < body.index("固定の前の検査の出力:")

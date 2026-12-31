@@ -1,6 +1,6 @@
-"""試行台帳の S3 の置き場（D37 §5.4、決定 10・20・22、仮置き 38〜41・58）。
+"""試行台帳の S3 の保存先（D37 §5.4、決定 10・20・22、仮置き 38〜41・58）。
 
-台帳の正本を、台帳の置き場（研究の置き場とは別のバケット。版の保持あり）の 1 つの物
+台帳の正本を、台帳の保存先（研究の保存先とは別のバケット。版の保持あり）の 1 つの物
 `trial_ledger.jsonl` に置くときの、試行台帳の読み書き。中身のバイトの形（1 行 = `{digest, entry,
 prev}` の正規化エンコード＋改行）と読込の検査（L1〜L10）は手元のファイルと同じで、検査の関数も
 同じもの（`fs_store.parse_trial_ledger_bytes`）を使う（D37 §5.4.1・§5.4.2）。
@@ -10,7 +10,8 @@ prev}` の正規化エンコード＋改行）と読込の検査（L1〜L10）�
 1. 物と ETag を読む。物が無ければ（最新が削除の印の場合も） `READ_FAILED`（`FILE_MISSING`）。
    台帳は追記で作らない（W2）。ロックの物は作らない（仮置き 40。`LOCKED` は出ない）。
 2. 読んだ中身に読込の検査を当てる。読めなければ `READ_FAILED`。
-3. 末尾のダイジェストが `line.prev` と違えば `TAIL_CHANGED`。
+3. 末尾のダイジェストが `line.prev` と違えば `TAIL_CHANGED`。足した後の中身が読込の検査に
+   合わなければ `LINE_INVALID`（何も書かない）。
 4. 読んだ中身（末尾の書きかけは切り詰める）＋ 1 行を、**読んだときの ETag と同じなら**という条件
    （`If-Match`）で物ごと書く。条件つきの書き込みが、ロックと末尾の照合の 2 つの役をする。
 5. 書けなかったときは読み直す。読み直した行の中にこの行があれば成功（応答が届かなかっただけ。
@@ -19,7 +20,7 @@ prev}` の正規化エンコード＋改行）と読込の検査（L1〜L10）�
 
 S3 は boto3 で呼ぶ（決定 20、仮置き 38）。`src/` の中で boto3 を import してよいのはこの層だけ
 （import の契約 F5d。仮置き 58）。名乗り（プロファイルの名前）とバケットの名前は `app` が台帳の
-置き場の宣言（`configs/ledger/trial_ledger_store.yaml`。仮置き 41・63）から読んで渡す。
+保存先の宣言（`configs/ledger/trial_ledger_store.yaml`。仮置き 41・63）から読んで渡す。
 """
 
 from __future__ import annotations
@@ -31,7 +32,7 @@ from botocore.exceptions import BotoCoreError, ClientError
 
 from odyssey_fx.common.errors import KernelValueError
 from odyssey_fx.common.refs import ContentDigest
-from odyssey_fx.evaluation.adapters.fs_store import ledger_line_bytes, parse_trial_ledger_bytes
+from odyssey_fx.evaluation.adapters.fs_store import ledger_bytes_with, parse_trial_ledger_bytes
 from odyssey_fx.evaluation.application.ports import (
     TrialLedgerAppendRefused,
     TrialLedgerContents,
@@ -53,10 +54,10 @@ __all__ = [
     "s3_client",
 ]
 
-#: 台帳の置き場の中の台帳の物の名前（D37 §4.3。置くのはこの 1 つだけ）。
+#: 台帳の保存先の中の台帳の物の名前（D37 §4.3。置くのはこの 1 つだけ）。
 TRIAL_LEDGER_OBJECT_KEY: Final = "trial_ledger.jsonl"
 
-#: 台帳の置き場の地域（D37 の決定 1: AWS の東京リージョン）。
+#: 台帳の保存先の地域（D37 の決定 1: AWS の東京リージョン）。
 TRIAL_LEDGER_REGION: Final = "ap-northeast-1"
 
 #: 条件が合わずに断られたことを表す S3 の応答（412）。同時の条件つきの書き込みが衝突したとき
@@ -69,7 +70,7 @@ _MISSING_CODES: Final = frozenset({"NoSuchKey", "404", "NotFound"})
 
 
 class S3ObjectClient(Protocol):
-    """台帳の置き場の物を読み書きする口（boto3 の S3 の client が構造的に満たす）。
+    """台帳の保存先の物を読み書きする口（boto3 の S3 の client が構造的に満たす）。
 
     呼ぶのは物を読む（`get_object`）と、条件つきで書く（`put_object` の `IfMatch`）の 2 つだけ。
     物を消す・一覧する・版を指定する操作は呼ばない（D37 §4.4。消すのは人間の管理者だけ）。
@@ -81,7 +82,7 @@ class S3ObjectClient(Protocol):
 
 
 def s3_client(*, profile: str | None, region: str = TRIAL_LEDGER_REGION) -> S3ObjectClient:
-    """台帳の置き場を読み書きする S3 の client を作る（D37 §4.4 の「鍵」）。
+    """台帳の保存先を読み書きする S3 の client を作る（D37 §4.4 の「鍵」）。
 
     `profile` を渡すと、そのプロファイルの名乗りだけを使う（環境変数の認証は使わない。botocore は
     プロファイルの名前が明示されると環境変数の認証を候補から外す）。`None` なら既定の名乗りの順
@@ -116,7 +117,7 @@ def _describe(error: BaseException) -> str:
 
 
 class S3TrialLedger:
-    """台帳の置き場の 1 つの物に置いた試行台帳（D37 §5.4）。
+    """台帳の保存先の 1 つの物に置いた試行台帳（D37 §5.4）。
 
     `FileSystemExperimentStore.trial_ledger` に渡すと、その保存の試行台帳の読み
     （`read_trial_ledger`）と追記（`append_trial_ledger`）がこの物に向く（`ExperimentStore` の形は
@@ -213,12 +214,14 @@ class S3TrialLedger:
         tail = last_digest(contents.lines)
         if tail != line.prev:
             return _tail_changed(tail)
-        keep = data[: data.rfind(b"\n") + 1] if contents.torn_tail else data
+        after = ledger_bytes_with(data, line)
+        if isinstance(after, TrialLedgerAppendRefused):
+            return after
         try:
             self._s3().put_object(
                 Bucket=self._bucket,
                 Key=self._key,
-                Body=keep + ledger_line_bytes(line),
+                Body=after,
                 IfMatch=etag,
             )
         except ClientError as exc:

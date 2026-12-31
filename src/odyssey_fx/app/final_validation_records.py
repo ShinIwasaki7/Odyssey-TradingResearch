@@ -4,12 +4,13 @@
   書かない）。書き込み規約は試行台帳と同じ（追記だけ・行の鎖・ロック
   `research/final_validations.lock`・空のファイルを先に版管理に置く・コミットと push は人間。
   D09 §10.12.1・§10.12.6）。
-- **控えと最終検証の記録**（版管理の外）: `<実験の版のディレクトリ>/final/<execution>/` の
-  ロック `final.lock`、控え `permit.json`、最終検証の記録 `final_evaluation.json`、人が読む
+- **許可の記録と最終検証の記録**（版管理の外）: `<実験の版のディレクトリ>/final/<execution>/` の
+  ロック `final.lock`、許可の記録 `permit.json`、最終検証の記録 `final_evaluation.json`、人が読む
   `report.md`。
 
-行の項目の名前・行の鎖の持ち方・控えと記録のキーの名前は R4 の仮置き（D09 は中身を決め、名前は
-実装に委ねた）。行の値は文字列・整数・入れ子の対象で、正規化エンコード（D02 §9.3）で 1 行 1 JSON。
+行の項目の名前・行の鎖の持ち方・許可の記録と最終検証の記録のキーの名前は R4 の仮置き（D09 は中身を
+決め、名前は実装に委ねた）。行の値は文字列・整数・入れ子の対象で、正規化エンコード（D02 §9.3）で 1
+行 1 JSON。
 """
 
 from __future__ import annotations
@@ -71,7 +72,7 @@ FINAL_LEDGER_LOCK_PATH: Final = Path("research") / "final_validations.lock"
 #: 入る前）に `STARTED` の行を、その試みが消費の後の失敗で終わったら `FAILED` の行を足す。
 #: 最初の試み（段 4 の直後）も 1 回と数える（やり直しの回数は `STARTED` の行の数 − 1。R4b）。
 ATTEMPTS_FILE: Final = "attempts.jsonl"
-#: やり直しで退けた前の試みの途中の成果物の置き場（仮置き R2-24。`attempts/<n>/`）。
+#: やり直しで退けた前の試みの途中の成果物の保存先（仮置き R2-24。`attempts/<n>/`）。
 ATTEMPTS_DIRECTORY: Final = "attempts"
 #: 台帳の行の書式の版（最新）。版 1 は換算用の読み取りの項目を持たない行（円の候補と、C2 より前の
 #: 行）、版 2 は換算用の読み取りの対象の数と一覧のダイジェストを消費の対象と別の項目で持つ行
@@ -127,7 +128,8 @@ class FinalLedgerError(Exception):
 
 
 def candidate_payload(candidate: CandidateKey) -> dict[str, str]:
-    """台帳・控え・記録の候補の値（消費の行の `candidate` と同じ形。値は文字列）。"""
+    """台帳・許可の記録・最終検証の記録の候補の値
+    （消費の行の `candidate` と同じ形。値は文字列）。"""
     return candidate.consumption().payload()
 
 
@@ -217,7 +219,7 @@ def parse_final_ledger(data: bytes) -> FinalLedger:
 
 
 def read_final_ledger(repo_root: Path) -> FinalLedger:
-    """作業木の台帳を読む（無ければ `FinalLedgerError`。空のファイルを版管理に置く）。"""
+    """worktree の台帳を読む（無ければ `FinalLedgerError`。空のファイルを版管理に置く）。"""
     path = Path(repo_root) / FINAL_LEDGER_PATH
     if not path.is_file():
         raise FinalLedgerError(
@@ -232,7 +234,7 @@ def read_final_ledger(repo_root: Path) -> FinalLedger:
 
 
 def _lock_text() -> bytes:
-    """ロックの中身（人間が読むためのもの。道具はこれを見て判断しない）。"""
+    """ロックの中身（人間が読むためのもの。ツールはこれを見て判断しない）。"""
     return (
         json.dumps(
             {

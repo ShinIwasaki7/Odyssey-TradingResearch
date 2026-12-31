@@ -635,7 +635,8 @@ def test_a_snapshot_is_not_written_through_a_linked_pending_directory(tmp_path: 
 
 
 def test_a_file_at_the_snapshot_root_is_refused(tmp_path: Path) -> None:
-    """snapshot の根が通常ファイルなら、型付きで失敗し、触れない（R4）。根はリンクでもよい。"""
+    """snapshot のルートディレクトリが通常ファイルなら、型付きで失敗し、触れない（R4）。
+    ルートディレクトリはリンクでもよい。"""
     root = tmp_path / "snapshots"
     root.write_text("not a root", encoding="utf-8")
     store = ParquetSnapshotStore(root=root)
@@ -646,7 +647,8 @@ def test_a_file_at_the_snapshot_root_is_refused(tmp_path: Path) -> None:
 
 
 def test_a_linked_snapshot_root_is_written_through(tmp_path: Path) -> None:
-    """snapshot の根そのものは利用者が指す置き場なので、別ディスクへのリンクでもよい（R4）。"""
+    """snapshot のルートディレクトリそのものは利用者が指す保存先のフォルダなので、
+    別ディスクへのリンクでもよい（R4）。"""
     disk = tmp_path / "disk"
     disk.mkdir()
     root = tmp_path / "snapshots"
@@ -657,7 +659,7 @@ def test_a_linked_snapshot_root_is_written_through(tmp_path: Path) -> None:
 
 
 def test_a_looping_link_at_the_snapshot_root_is_refused(tmp_path: Path) -> None:
-    """根そのものが循環リンクでも、解決の失敗ではなく型付きで止まる（R4）。"""
+    """ルートディレクトリそのものが循環リンクでも、解決の失敗ではなく型付きで止まる（R4）。"""
     root = tmp_path / "snapshots"
     root.symlink_to(root)
     identifier = "e" * 64
@@ -676,7 +678,8 @@ def test_a_looping_link_at_the_pending_directory_is_refused(tmp_path: Path) -> N
 
 
 def test_a_file_above_the_snapshot_root_is_refused(tmp_path: Path) -> None:
-    """`--out` そのものが通常ファイルで根がまだ無くても、型付きで失敗し、触れない（R4）。"""
+    """`--out` そのものが通常ファイルでルートディレクトリがまだ無くても、型付きで失敗し、
+    触れない（R4）。"""
     out = tmp_path / "out"
     out.write_text("not a directory", encoding="utf-8")
     identifier = "1" * 64

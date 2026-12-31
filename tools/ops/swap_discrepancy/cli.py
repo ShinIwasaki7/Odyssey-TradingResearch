@@ -1,8 +1,8 @@
-"""ズレの測定の道具のコマンド（D29 §6.3.3、仮置き 59・73・74）。
+"""ズレの測定のツールのコマンド（D29 §6.3.3、仮置き 59・73・74）。
 
-使い方（リポジトリの根で）::
+使い方（リポジトリのルートディレクトリで）::
 
-    uv run python -m tools.ops.swap_discrepancy fetch-bis --go <控えの節の参照> [--refetch]
+    uv run python -m tools.ops.swap_discrepancy fetch-bis --go <記録の節の参照> [--refetch]
     uv run python -m tools.ops.swap_discrepancy receive-tfx \\
         --file <2017 年の CSV> ... --file <2023 年の CSV> \\
         --saved-at <保存した日時。時差つきの ISO 8601> --url <CSV を保存したページの URL>
@@ -18,7 +18,7 @@
 - `check`: 原ファイルを検査し、正規化した入力を書く。
 - `measure`: 承認済みの値の版・正規化した入力・承認済みの価格の snapshot から差の統計を書く。
 
-終了コード: 0 = 成功、1 = 検査で止まった・人間に問う、2 = 入力・道具の誤り（何も送らない
+終了コード: 0 = 成功、1 = 検査で止まった・人間に問う、2 = 入力・ツールの誤り（何も送らない
 ・書かない）。
 """
 
@@ -48,14 +48,16 @@ DEFAULT_CONFIG = "configs/swap/discrepancy_v1.yaml"
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m tools.ops.swap_discrepancy")
-    parser.add_argument("--repo", type=Path, default=Path("."), help="リポジトリの根")
+    parser.add_argument(
+        "--repo", type=Path, default=Path("."), help="リポジトリのルートディレクトリ"
+    )
     parser.add_argument("--data-root", type=Path, default=None, help="既定は <repo>/data")
     parser.add_argument("--config", type=Path, default=None, help=f"既定は <repo>/{DEFAULT_CONFIG}")
     sub = parser.add_subparsers(dest="command", required=True)
     fetch = sub.add_parser(
         "fetch-bis", help="段 1: BIS の取得（外へ接続する。人間の go の後に 1 回）"
     )
-    fetch.add_argument("--go", required=True, help="人間の go の控えの節の参照")
+    fetch.add_argument("--go", required=True, help="人間の go の記録の節の参照")
     fetch.add_argument("--refetch", action="store_true", help="人間の新しい go の下でだけ使う")
     rec = sub.add_parser("receive-tfx", help="段 2: くりっく 365 の 7 本の受け取り（接続しない）")
     rec.add_argument("--file", type=Path, action="append", required=True)

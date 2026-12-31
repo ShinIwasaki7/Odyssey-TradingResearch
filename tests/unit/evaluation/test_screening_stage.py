@@ -1,11 +1,13 @@
-"""前さばきの段の組み立て（D46 実装 PR 2。`evaluation.application.screening_stage` のテスト）。
+"""事前スクリーニングの段の組み立て（D46 実装 PR 2。
+`evaluation.application.screening_stage` のテスト）。
 
 人工の相場と人工の合図（`tests/fixtures/evaluation/screening_market.py`）だけを使う。値はすべて架空で、
 成績の値は確かめない（件数・状態・構造・同じ入力で同じ結果になることだけを見る）。
 
 - 判断履歴から合図を読む（§11.1 の S-1）: 新規エントリーの要求だけ・判断時刻の順・表や列が無い・
   同じ取引機会の要求が 2 行・解釈できない値。
-- カードの前さばき: 結果の件数（注文の要求の数 = 合図の数）・期間の終わりちょうどの要求・同じ入力で
+- カードの事前スクリーニング: 結果の件数（注文の要求の数 = 合図の数）・期間の終わりちょうどの要求・
+  同じ入力で
   同じ結果・読み口に期間だけを要求する（§3.8 の 3）・読めないときは理由だけ・読みの制限の外は
   構造エラーのまま・試行が無いとき。
 """
@@ -111,7 +113,7 @@ def test_an_uninterpretable_side_is_a_reason() -> None:
     assert "cannot be interpreted" in str(entry_signals(repository, RUN))  # type: ignore[arg-type]
 
 
-# --- カードの前さばき ----------------------------------------------------------------------------
+# --- カードの事前スクリーニング -------------------------------------------------------------------
 
 MINUTES: Final = sm.minute_bars()
 HOURS: Final = sm.hour_bars()

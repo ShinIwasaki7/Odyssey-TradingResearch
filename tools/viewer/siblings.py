@@ -12,7 +12,7 @@
 - **2 回目の確認ページの決定**（D47 §11.5 の PR4-15〜PR4-17）:
   証拠不足・判定できない・正負が 0・読めない・組で割れた兄弟は割れの比べから外す（PR4-15）。
   向きは両方の組の正負が同じならその正負、違えば「組で割れた」（PR4-16）。終わったのに版 1 の判定が
-  無い兄弟は「判定なし」、走らせた版が 1 つも無ければ「判定なし（版 1 を走らせずに終わった）」
+  無い兄弟は「判定なし」、実行した版が 1 つも無ければ「判定なし（版 1 を実行せずに終わった）」
   （PR4-17。段 1 の棄却と人間の停止は、終わり方の記録を画面が開かないので見分けない。D43 §10）。
 - **3 回目の確認ページの決定**（D47 §11.5 の PR4-22〜PR4-27）: 兄弟がすべて終わり、正負でも判定の
   区分でも比べられる兄弟が 2 枚未満なら、見出しに「比べられる作り方が足りない」と添える（PR4-22）。
@@ -23,7 +23,7 @@
 - **4 回目の確認ページの決定**（D47 §11.5 の PR4-28〜PR4-32）: 比べられる兄弟が足りない発想の書き
   直しは止めない（PR4-28。指示文に何も書かない）。片方の比べだけ足りない発想の見出しには何も添えない
   （PR4-29）。「向きなし」の行に理由を添える（PR4-30）。判定の区分は版 1 の判定のまま比べる
-  （PR4-31）。定義の文がずれないことを試験で確かめる（PR4-32）。
+  （PR4-31）。定義の文がずれないことをテストで確かめる（PR4-32）。
 - 割れの印は兄弟がすべて終わってから出す（表 2 の I2）。終わっていない兄弟は「まだ」（表 2 の I1）。
   受け取りで 1 枚に減った発想は「作り方 1 つ」と添える。
 
@@ -64,10 +64,11 @@ SPLIT_TEXT: Final = "作り方で向きが割れた"
 #: 比べられる兄弟が足りないときの添え書き（D47 §11.5 の PR4-22）。
 SHORT_TEXT: Final = "比べられる作り方が足りない"
 #: 割れの定義の文（D47 §11.5 の PR4-24）。発想役の指示文（`.claude/agents/ideator.md`）にも同じ
-#: 字句で書き、試験が突き合わせる（PR4-32）。
+#: 字句で書き、テストが突き合わせる（PR4-32）。
 DEFINITION_TEXT: Final = (
-    "兄弟（束の records/ のカードで idea_id が同じカード）の向きは、各兄弟の版 1 の研究期間の経路の"
-    "純損益（費用を引いた損益）の正負で見る。両方の組（標準・候補）の正負が同じならその正負、違えば"
+    "兄弟（エージェント入力用ディレクトリの records/ のカードで idea_id が同じカード）の向きは、"
+    "各兄弟の版 1 の研究期間の経路の純損益（費用を引いた損益）の正負で見る。両方の組"
+    "（標準・候補）の正負が同じならその正負、違えば"
     "「組で割れた」で向きなし。片方の組に値が無い・純損益が 0 の兄弟も向きなし。判定の区分は版 1 の"
     "判定の「満たす」（「条件をすべて満たした」を含む）と「満たさない」。証拠不足・判定できない・"
     "判定なしの兄弟は判定の区分の比べから、向きなしの兄弟は正負の比べから外す。兄弟がすべて終わり、"
@@ -82,10 +83,11 @@ FOOT_TEXT: Final = DEFINITION_TEXT
 ONE_WAY_TEXT: Final = "作り方 1 つ（ほかの作り方は受け取られなかった）。"
 NOT_YET: Final = "まだ"
 NO_VERDICT: Final = "判定なし"
-NOT_RUN: Final = "判定なし（版 1 を走らせずに終わった）"
+NOT_RUN: Final = "判定なし（版 1 を実行せずに終わった）"
 NO_DIRECTION: Final = "向きなし"
 #: 向きなしの理由（D47 §11.5 の PR4-30）。組で割れたは `GROUPS_SPLIT`。
 NO_VALUE: Final = "向きなし（片方の組に値が無い）"
+CANDIDATE_NOT_RUN: Final = "向きなし（候補の組を実行していない）"
 ZERO: Final = "向きなし（純損益が 0）"
 GROUPS_SPLIT: Final = "組で割れた（向きなし）"
 PLUS: Final = "プラス"
@@ -105,7 +107,7 @@ _PLACE_TEXT: Final[Mapping[str, str]] = {"queue": "待ち", "taken": "進行中"
 class Way:
     """兄弟のカード 1 枚（表の 1 行の材料）。
 
-    `place` はカードの置き場（`queue`・`taken`・`done`）、`ran` は走らせた版があるか、`verdict` は
+    `place` はカードの保存先（`queue`・`taken`・`done`）、`ran` は実行した版があるか、`verdict` は
     版 1 の判定（`SearchVerdict` の値）、`signs` は版 1 の組ごとの純損益の正負（1・-1・0、読めな
     ければ `None`。版 1 の結果が無ければ `None`）、`verdict_label` は判定の表示名、`file` は戦略の
     ページ。
@@ -120,6 +122,8 @@ class Way:
     verdict_label: str | None
     signs: tuple[int | None, ...] | None
     recipe: str
+    #: 版 1 が候補の組を実行していないか（標準の組が満たさなかった版。D68 §3.3）。
+    candidate_not_run: bool = False
 
 
 def verdict_class(verdict: str | None) -> str | None:
@@ -129,7 +133,7 @@ def verdict_class(verdict: str | None) -> str | None:
 
 def direction_of(way: Way) -> tuple[str, int | None]:
     """向きの言葉と、割れの比べに使う正負（比べに入れなければ `None`。PR4-15・PR4-16・PR4-23・
-    PR4-30）。"""
+    PR4-30）。候補の組を実行していない版は、片方の組に値が無い版と同じ「向きなし」。"""
     if way.signs is None:
         return (NOT_YET if way.place != "done" else NO_DIRECTION), None
     signs = set(way.signs)
@@ -139,6 +143,8 @@ def direction_of(way: Way) -> tuple[str, int | None]:
         return MINUS, -1
     if {1, -1} <= signs:
         return GROUPS_SPLIT, None
+    if way.candidate_not_run:
+        return CANDIDATE_NOT_RUN, None
     if None in signs:
         return (NO_DIRECTION if signs == {None} else NO_VALUE), None
     if 0 in signs:

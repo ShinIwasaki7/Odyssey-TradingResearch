@@ -1,11 +1,12 @@
-"""Mac の結果の写し（D40 §4、実装 PR 4）の試験。AWS を呼ばない（置き場は偽物の S3 `MemoryS3`）。
+"""Mac の結果の写し（D40 §4、実装 PR 4）のテスト。AWS を呼ばない（保存先は偽物の S3 `MemoryS3`）。
 
 - 設定: 写しの項目 `aws.mirror_mac_results` は無くてもよい（いまの形の設定を同じに読む）。
 - 1 つの写しの仕組み（H15 (b)、D40 §4.2.1）: 層 1（束縛の記録）は、写しの項目が偽のとき、この
-  PR の前の `mirror_bindings` と同じ物を写し・消し・控え・止まる（試験 (i)）。印の無い・MX・M2 の
-  カードがあっても同じ集合（(ii)）。いまの控えが残った状態から続く（(iii)）。層 1 と層 2 の
+  PR の前の `mirror_bindings` と同じ物を写し・消し・記録し・止まる（テスト (i)）。
+  印の無い・MX・M2 の
+  カードがあっても同じ集合（(ii)）。いまの記録が残った状態から続く（(iii)）。層 1 と層 2 の
   食い違いの分かれ方（(iv)）。設定が読めない 1 歩でも層 1 は写す（(v)）。
-- 層 2 の書く途中の控え（D40 §8.2 の PR 4 の「実装の注意」(1)）。
+- 層 2 の書く途中の記録（D40 §8.2 の PR 4 の「実装の注意」(1)）。
 - D40 §4.5 の状態×出来事表の全マス（「—」の組を含む）。
 - 正本の切り替え（片づけの対象のカードは片づけの後、対象外のカードは待たずに。§4.2）と、切り替えた
   後の片づけの共有の守り（手元と S3 の両方から読む。仮置き 17）・消してよい候補の一覧。
@@ -71,7 +72,7 @@ pytestmark = pytest.mark.repo_inputs(
 )
 
 SHIPPED_COMPUTE = Path(__file__).resolve().parents[3].joinpath(COMPUTE_PATH).read_bytes()
-#: 試験の中だけのカードと実験の名前（人工）。
+#: テストの中だけのカードと実験の名前（人工）。
 MAC = "h-20261212-mirror-mac"
 OTHER = "h-20261212-mirror-other"
 EXP = "c_h20261212_mirror_mac_usdjpy"
@@ -85,7 +86,7 @@ RUN_B = "b" * 64
 
 
 def _compute(*, mirror: bool | None, place: str = "mac", workcopy: str = "/unused") -> bytes:
-    """出荷の設定の写しを、研究の置き場ありの形にした人工の設定（`mirror` が None は項目なし）。"""
+    """出荷の設定の写しを、研究の保存先ありの形にした人工の設定（`mirror` が None は項目なし）。"""
     data = yaml.safe_load(SHIPPED_COMPUTE)
     data["place"] = place
     data["aws"]["research_bucket"] = BUCKET
@@ -164,12 +165,12 @@ def test_the_version_stores_return_s3_for_a_switched_card(tmp_path: Path) -> Non
     assert stores.for_card("switched") is remote
     assert stores.for_card("running") is stores.local
     assert stores.for_card(None) is stores.local
-    # 研究の置き場が無ければ、切り替えたカードも手元（D40 §8.6 の 4 (b)）。
+    # 研究の保存先が無ければ、切り替えたカードも手元（D40 §8.6 の 4 (b)）。
     bare = VersionStores(local=LocalStore(tmp_path / "repo"), results_remote=places.results_on_s3)
     assert bare.for_card("switched") is bare.local
 
 
-# --- 層 1: いまの `mirror_bindings` と同じ（試験 (i)〜(iii)） ---------------------------------
+# --- 層 1: いまの `mirror_bindings` と同じ（テスト (i)〜(iii)） ---------------------------------
 
 
 def _binding(repo: Path, version: str, folder: str = "search", data: bytes = b"{}") -> None:
@@ -191,7 +192,7 @@ def _new(local: LocalStore, client: MemoryS3, state: Path) -> tuple[int, int]:
 
 
 def _scenario(root: Path, mirror: Any, extra: Any = None) -> list[Any]:
-    """いまの `mirror_bindings` の試験の場面を順に当て、各場面の結果・S3・控えを並べて返す。"""
+    """いまの `mirror_bindings` のテストの場面を順に当て、各場面の結果・S3・記録を並べて返す。"""
     repo = root / "repo"
     state = root / "state" / "cloud"
     client = MemoryS3(page_size=2)
@@ -234,7 +235,7 @@ def _scenario(root: Path, mirror: Any, extra: Any = None) -> list[Any]:
 
 
 def test_layer_one_with_the_item_false_matches_the_old_binding_mirror(tmp_path: Path) -> None:
-    """(i): 写しの項目が偽のとき、層 1 が S3 に置く物・消す物・控え・止まる場面が、この PR の前の
+    """(i): 写しの項目が偽のとき、層 1 が S3 に置く物・消す物・記録・止まる場面が、この PR の前の
     `mirror_bindings` と 1 バイトも違わない。"""
     old = _scenario(tmp_path / "old", _old)
     new = _scenario(tmp_path / "new", _new)
@@ -247,7 +248,7 @@ def test_layer_one_copies_the_same_set_with_marked_switched_and_stopped_cards(
     tmp_path: Path,
 ) -> None:
     """(ii): 写しの項目が真で、印のあるカード・MX のカード・M2 のカード（層 2 に渡さない）が
-    あっても、層 1 が写す束縛の記録の集合と控えは (i) と同じ。層 2 は束縛の記録を書きも消しも
+    あっても、層 1 が写す束縛の記録の集合と記録は (i) と同じ。層 2 は束縛の記録を書きも消しも
     しない。"""
 
     def layer_two(repo: Path, client: MemoryS3) -> None:
@@ -278,7 +279,7 @@ def test_layer_one_copies_the_same_set_with_marked_switched_and_stopped_cards(
 
 
 def test_the_first_step_after_the_switch_keeps_the_old_manifest(tmp_path: Path) -> None:
-    """(iii): この PR の前の控え（`mirrored_bindings.json`）が残った状態の最初の 1 歩で、消すべき
+    """(iii): この PR の前の記録（`mirrored_bindings.json`）が残った状態の最初の 1 歩で、消すべき
     古い世代を消し、前の写しを「自分が写していない別の中身の物」と見て止まらない（仮置き 15）。"""
     repo = tmp_path / "repo"
     state = tmp_path / "state" / "cloud"
@@ -295,7 +296,8 @@ def test_the_first_step_after_the_switch_keeps_the_old_manifest(tmp_path: Path) 
 
 
 def test_a_binding_conflict_still_lets_layer_two_copy(tmp_path: Path) -> None:
-    """(iv) と仮置き 16: 層 1 の食い違いは報告に入る（全体の停止は実行器）。層 2 はその間も写す。
+    """(iv) と仮置き 16: 層 1 の食い違いは報告に入る（全体の停止は Voyager Research Engine）。
+    層 2 はその間も写す。
     層 2 の食い違いはそのカードだけ（層 1 は写す）。"""
     repo = tmp_path / "repo"
     state = tmp_path / "state" / "cloud"
@@ -394,9 +396,9 @@ def test_layer_two_adopts_an_identical_object_and_stops_on_a_different_one(
     result = mirror_results(LocalStore(repo), memory_store(client), card, manifest)
     assert result.conflict == (f"{V1}/differ.md",)
     assert not [name for name, _ in client.calls if name in {"put_object", "delete_object"}]
-    assert result_conflict(tmp_path, MAC) == ()  # 別の置き場の控えは読まない
+    assert result_conflict(tmp_path, MAC) == ()  # 別の保存先の記録は読まない
     assert json.loads(manifest.read_text(encoding="utf-8"))["conflict"] == [f"{V1}/differ.md"]
-    # 直れば（人間が S3 の物を消せば）食い違いを外して写し、同じ中身の物は書かずに控える。
+    # 直れば（人間が S3 の物を消せば）食い違いを外して写し、同じ中身の物は書かずに記録する。
     del client.objects[f"{V1}/differ.md"]
     result = mirror_results(LocalStore(repo), memory_store(client), card, manifest)
     assert result.conflict == () and result.written == 1
@@ -408,7 +410,7 @@ def test_layer_two_adopts_an_identical_object_and_stops_on_a_different_one(
 
 
 def test_an_object_written_before_a_stop_is_not_read_as_foreign(tmp_path: Path) -> None:
-    """D40 §8.2 の PR 4 の「実装の注意」(1): S3 に書いた後・控えを書く前に止まり、その間に手元が
+    """D40 §8.2 の PR 4 の「実装の注意」(1): S3 に書いた後・記録を書く前に止まり、その間に手元が
     変わっても、次の 1 歩で自分が書いた物を食い違いと見ない（書き直す）。"""
     repo = tmp_path / "repo"
     (repo / V1).mkdir(parents=True)
@@ -426,7 +428,7 @@ def test_an_object_written_before_a_stop_is_not_read_as_foreign(tmp_path: Path) 
         calls += 1
         result = original(**kwargs)
         if calls == 1:
-            raise KeyboardInterrupt  # 実行器が止まった（控えを書き終える前）
+            raise KeyboardInterrupt  # Voyager Research Engine が止まった（記録を書き終える前）
         return result
 
     client.put_object = stop_after_first  # type: ignore[method-assign]
@@ -443,7 +445,7 @@ def test_an_object_written_before_a_stop_is_not_read_as_foreign(tmp_path: Path) 
 
 
 def test_a_pending_object_is_rewritten_even_if_the_local_copy_went_back(tmp_path: Path) -> None:
-    """書く途中の印のある物は、手元が控えの中身（前に写した中身）に戻っても書き直す（S3 が書く
+    """書く途中の印のある物は、手元が記録の中身（前に写した中身）に戻っても書き直す（S3 が書く
     途中の新しい中身のまま残らない）。"""
     repo = tmp_path / "repo"
     (repo / V1).mkdir(parents=True)
@@ -458,7 +460,7 @@ def test_a_pending_object_is_rewritten_even_if_the_local_copy_went_back(tmp_path
 
     def stop_after_write(**kwargs: Any) -> Any:
         original(**kwargs)
-        raise KeyboardInterrupt  # S3 に書いた後、控えを書き終える前に止まった
+        raise KeyboardInterrupt  # S3 に書いた後、記録を書き終える前に止まった
 
     client.put_object = stop_after_write  # type: ignore[method-assign]
     with pytest.raises(KeyboardInterrupt):
@@ -487,11 +489,11 @@ def test_the_comparison_includes_the_binding_record(tmp_path: Path) -> None:
     assert compare_results(LocalStore(repo), store, (V1,)).matched
 
 
-# --- 実行器の 1 歩（組み立ての配線 `cli.cloud_ports` を通す） ----------------------------------
+# --- Voyager Research Engine の 1 歩（組み立ての配線 `cli.cloud_ports` を通す） -------------------
 
 
 class NoMachines:
-    """計算機の口の偽物（Mac のカードだけの試験なので、目印の計算機は無い）。"""
+    """計算機の口の偽物（Mac のカードだけのテストなので、目印の計算機は無い）。"""
 
     def launch(self, request: LaunchRequest) -> str:
         raise AssertionError("Mac のカードの試験で計算機を起こさない")
@@ -763,7 +765,7 @@ def test_row3_m1_stops_only_this_card_and_notices_once(
     issues = world.mirror_issues()
     assert len(issues) == 1 and MAC in issues[0].body and issues[0].label == "runner-notice"
     assert "someone else" not in issues[0].body
-    # 確認 5 の 1: 知らせの行と出来事はカードの名前と物の数だけ（物の名前は層 2 の控えに残る）。
+    # 確認 5 の 1: 知らせの行と出来事はカードの名前と物の数だけ（物の名前は層 2 の記録に残る）。
     assert f"- カード {MAC}・食い違った物 1 個・" in issues[0].body
     assert "extra.md" not in issues[0].body
     assert world.manifest(MAC)["conflict"] == [f"{V1}/extra.md"]
@@ -949,7 +951,7 @@ def test_a_local_change_after_this_steps_copy_does_not_stop_the_mirror(
     world = _world(tmp_path, monkeypatch)
     _save(world, _card(world, MAC, EXP, phase="C14", review="ADVANCE"))
     base = world.files(EXP, 1, {**RUNNING, "gone.md": b"g"})
-    original = compare_results  # 実行器が呼ぶのと同じ関数
+    original = compare_results  # Voyager Research Engine が呼ぶのと同じ関数
 
     def change_then_compare(*args: Any, **kwargs: Any) -> Any:
         (base / "report.md").write_bytes(b"changed after the copy")
@@ -1012,7 +1014,7 @@ def _with_origin(world: World) -> dict[str, bytes]:
 def test_a_card_with_a_pending_reproduction_does_not_switch(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """人間の決定 D4 a: 棄却で終わったカードに再現の予約か走っている再現があれば、正本を S3 に
+    """人間の決定 D4 a: 棄却で終わったカードに再現の予約か実行中の再現があれば、正本を S3 に
     切り替えない（写しは続ける）。待つ理由の知らせの行は理由が出た 1 歩だけ。"""
     world = _world(tmp_path, monkeypatch)
     rejected = _card(
@@ -1029,12 +1031,12 @@ def test_a_card_with_a_pending_reproduction_does_not_switch(
     notes = world.step()
     assert not world.places.results_on_s3(MAC)
     assert world.s3(f"{V1}/report.md") == b"report"  # 写しは続く
-    assert sum("再現の計算の予約か走っている再現" in note for note in notes) == 1
+    assert sum("再現の計算の予約か実行中の再現" in note for note in notes) == 1
     world.files(EXP, 1, {"report.md": b"later"})
     notes = world.step()
     assert not world.places.results_on_s3(MAC)
     assert world.s3(f"{V1}/report.md") == b"later"
-    assert not any("再現の計算の予約か走っている再現" in note for note in notes)
+    assert not any("再現の計算の予約か実行中の再現" in note for note in notes)
     store = StateStore(world.rig.paths.state_dir)
     card = store.load_card(MAC)
     assert "reproduce" in card.reservations or "reproduce" in card.procs
@@ -1068,7 +1070,7 @@ def test_a_finished_cards_reproduction_end_is_picked_up_and_the_switch_follows(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """人間の決定 E1 a（D40 §8.7 の PR4-27）: 終わったカードの再現の終わり（一致）を拾い、
-    「走っている」の印を消す。D4 a の待ちが外れて正本を S3 に切り替えられる。段・判定は変えない。"""
+    「実行中」の印を消す。D4 a の待ちが外れて正本を S3 に切り替えられる。段・判定は変えない。"""
     world = _world(tmp_path, monkeypatch)
     _finished_with_reproduction(world)
     prs = len(world.rig.world.routine())
@@ -1209,7 +1211,7 @@ def test_the_failure_is_picked_up_again_when_the_notice_cannot_be_written(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """知らせの issue に書けない 1 歩は、カードを変えずに（印を残して）次の 1 歩でやり直す。
-    書いた後に状態を保存する前に止まっても、同じ出来事を二度書かない（控えの鍵）。"""
+    書いた後に状態を保存する前に止まっても、同じ出来事を二度書かない（記録の鍵）。"""
     world = _world(tmp_path, monkeypatch)
     _finished_with_reproduction(world)
     _fail(world, False)
@@ -1231,7 +1233,7 @@ def test_the_failure_is_picked_up_again_when_the_notice_cannot_be_written(
     world.step()
     (issue,) = _repro_notices(world)
     assert world.rig.card(MAC)["repro"] == "MISMATCH"
-    # 書いた後・状態を保存する前に止まった形: 控えには鍵があり、カードは前のまま（印が残る）。
+    # 書いた後・状態を保存する前に止まった形: 記録には鍵があり、カードは前のまま（印が残る）。
     state_path.write_bytes(before)
     world.step()
     assert len(_repro_notices(world)) == 1 and not issue.comments
@@ -1405,7 +1407,7 @@ def test_the_switch_writes_the_list_of_local_version_dirs_matched_on_s3(
 def test_the_list_is_not_written_without_a_switch(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """一致しない（写しを止めた）カード・切り替えていない走っているカード・写しの項目が偽のときは、
+    """一致しない（写しを止めた）カード・切り替えていない実行中のカード・写しの項目が偽のときは、
     一覧を書かない。"""
     world = _world(tmp_path, monkeypatch)
     mx = _card(world, MAC, EXP, phase="C14", review="ADVANCE")
@@ -1436,7 +1438,7 @@ def test_a_vanished_version_dir_of_a_copying_card_stops_and_notices(
     world.step()
     assert world.s3(f"{V1}/report.md") == b"report"
     shutil.rmtree(world.repo / V1)
-    world.step()  # 消さず、控えから外す
+    world.step()  # 消さず、記録から外す
     assert world.s3(f"{V1}/report.md") == b"report"
     world.step()  # 自分が写した覚えの無い物になり、写しを止めて知らせる
     assert world.mx(MAC)
@@ -1449,7 +1451,7 @@ def test_a_vanished_version_dir_of_a_copying_card_stops_and_notices(
 def test_layer_one_results_are_applied_when_layer_two_becomes_unreachable(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """D40 §4.2.1: 層 2 の途中で研究の置き場に届かなくなっても、その 1 歩の層 1 の結果（全体の停止
+    """D40 §4.2.1: 層 2 の途中で研究の保存先に届かなくなっても、その 1 歩の層 1 の結果（全体の停止
     `BINDING_MIRROR_CONFLICT` の立て・外し）は当てる。"""
     from tests.fixtures.research_store import unreachable
 
@@ -1531,7 +1533,7 @@ def test_row8_mx_returns_to_m1_after_the_fix(
     world.files(EXP, 1, {"report.md": b"report 2"})
     world.step()
     assert world.s3(f"{V1}/report.md") == b"report 2"
-    # 知らせの控えから外れ、また止まれば新しく知らせる。
+    # 知らせの記録から外れ、また止まれば新しく知らせる。
     memory_store(world.client).write(f"{V1}/extra.md", b"foreign again")
     world.step()
     assert world.mx(MAC)
@@ -1567,7 +1569,7 @@ def test_row9_turning_the_item_off_stops_layer_two_but_not_layer_one(
     assert world.places.results_on_s3(OTHER)  # M2 のまま
     assert world.rig.stores is not None
     assert world.rig.stores.for_card(OTHER) is world.rig.stores.remote
-    # 真に戻すと、控えの続きで写して切り替える（本 PR の仮置き）。
+    # 真に戻すと、記録の続きで写して切り替える（本 PR の仮置き）。
     world.setting(True)
     world.step()
     assert world.s3(f"{V1}/report.md") == b"report 2"
@@ -1732,7 +1734,7 @@ def test_with_a_switched_card_a_cleanup_without_candidates_does_not_read_s3(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """§8.6 の 1: 切り替えたカードがあっても、消す候補の run の詳細が手元に無い 1 歩の片づけは S3 の
-    一覧を呼ばない（共有の確かめが要る 1 歩だけ読む）。"""
+    一覧を呼ばない（共有の検査が要る 1 歩だけ読む）。"""
     from tools.ops.research_runner.runner import _Context
 
     world = _world(tmp_path, monkeypatch)
@@ -1818,11 +1820,13 @@ def test_intake_marks_a_mac_card_only_while_the_item_is_true(
         assert set(record) == {"card_id", "place", "fixed_at"}  # いまと同じ中身
 
 
-# --- 組み立てた実行器（`cli.build_runner`）を通す流れ（D40 §8.3 の (5)・(6)・(7)） -------------
+# --- 組み立てた Voyager Research Engine（`cli.build_runner`）を通す流れ（D40 §8.3 の
+# (5)・(6)・(7)） -------------
 #
-# 1 歩ごとに `cli.build_runner` で実行器を組み立て、git・GitHub・起動・作業役・関門の口だけを偽物に
-# 替える（`tests/fixtures/assembled_runner.py`）。組み立てが作業役の口と関門の口に同じ置き場の口を
-# 渡していることも 1 歩ごとに確かめる。
+# 1 歩ごとに `cli.build_runner` で Voyager Research Engine を組み立て、
+# git・GitHub・起動・エージェント・関門の口だけを偽物に
+# 替える（`tests/fixtures/assembled_runner.py`）。組み立てがエージェントの口と関門の口に同じ保存先の
+# 口を渡していることも 1 歩ごとに確かめる。
 
 
 def _assembled(
@@ -1841,7 +1845,8 @@ def _assembled(
 
 
 def _built_stores(world: World) -> VersionStores:
-    """いまの設定で組み立てた実行器の置き場の口（`assembled_steps` の差し替えのまま）。"""
+    """いまの設定で組み立てた Voyager Research Engine の保存先の口（`assembled_steps`
+    の差し替えのまま）。"""
     built = cli.build_runner(world.repo, world.rig.world.exec_dir, world.rig.paths.snapshots)
     assert built.ports.stores is not None
     return built.ports.stores

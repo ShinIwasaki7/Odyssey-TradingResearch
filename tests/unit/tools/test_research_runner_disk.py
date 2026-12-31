@@ -4,7 +4,8 @@
 人工の状態だけを使う。本物の `runs/`・台帳・snapshot には触れない。成績の数値は扱わない（台帳の行は
 作らず、判定の値を読む関数は経路 (1) で呼ばれないことを確かめる）。
 
-「実行器が止まった」は、それ以後の状態の保存がすべて行われない形で真似る（`_kill`）。
+「Voyager Research Engine が止まった」は、それ以後の状態の保存がすべて行われない
+形で真似る（`_kill`）。
 """
 
 from __future__ import annotations
@@ -57,7 +58,8 @@ class _GrowingDisk(FakeSystem):
 
 
 def _run_details(runs: Path) -> int:
-    """`runs/` 直下の 64 桁の名前の置き場の大きさの合計（状態のファイルの書き込みを数えない）。"""
+    """`runs/` 直下の 64 桁の名前の保存先のフォルダの大きさの合計
+    （状態のファイルの書き込みを数えない）。"""
     if not runs.is_dir():
         return 0
     return sum(tree_size(child) for child in runs.iterdir() if len(child.name) == 64)
@@ -157,7 +159,7 @@ def _runs_of(
 
 
 def _repro(rig: Rig, experiment: str, version: int = 1) -> tuple[Path, Path]:
-    """再現の置き場（照合の報告と、走らせ直した run の詳細の `runs/`）。"""
+    """再現の保存先（照合の報告と、実行し直した run の詳細の `runs/`）。"""
     base = rig.paths.repro_out(experiment, version)
     report = _put(base / "reproduction.json", "{}")
     copy = _put(base / "runs" / _hex(f"copy-{experiment}") / "trades.parquet", "cc")
@@ -216,13 +218,13 @@ def _through_world(rig: Rig) -> dict[str, Path]:
     }
 
 
-# --- 1・1b・1g: 候補でない終わりのカードは 1 歩に 1 つの置き場ずつ、全版を消す -------------
+# --- 1・1b・1g: 候補でない終わりのカードは 1 歩に 1 つの保存先ずつ、全版を消す -------------
 
 
 def test_finished_cards_are_cleared_one_place_per_step_in_seven_steps(
     rig: Rig, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """実装より前に終わった通しの 2 枚と同じ形（報告の PR は merge 済み）で、1 歩に 1 つの置き場ずつ
+    """実装より前に終わった通しの 2 枚と同じ形（報告の PR は merge 済み）で、1 歩に 1 つの保存先ずつ
     消え、7 歩で終わる。版の記録は 2 種類がそろった歩で足される。照合の報告・版のディレクトリ・
     ほかのカード・64 桁でない名前・`runs/runner/` は残る。8 歩目は何も消さない（決定 1・2・6、
     仮置き 18・20・22）。判定の値は読まない。"""
@@ -251,7 +253,7 @@ def test_finished_cards_are_cleared_one_place_per_step_in_seven_steps(
         assert cleared & heavy == set(done)
         assert _load(rig, card_id).checks.get("deleted_versions", []) == versions
         assert len(_listed(rig)) > before
-    # 存在しない置き場（版 2 以降の再現）は枠を使わずに片づけ済みになる。
+    # 存在しない保存先（版 2 以降の再現）は枠を使わずに片づけ済みになる。
     assert set(_load(rig, HUMAN).checks["deleted_places"]) == {
         "run:v1",
         "repro:v1",
@@ -273,7 +275,8 @@ def test_finished_cards_are_cleared_one_place_per_step_in_seven_steps(
 def _open_pr(rig: Rig) -> dict[str, Any]:
     rig.world.branches["runner/report-x"] = rig.world.main
     number = rig.world.open_pr("runner/report-x", "報告", "本文")
-    # merge されないまま（GitHub が実行器の頼みを拒む。D33 の決定 1 の後は実行器が頼む）。
+    # merge されないまま（GitHub が Voyager Research Engine の頼みを拒む。
+    # D33 の決定 1 の後は Voyager Research Engine が頼む）。
     rig.world.prs[number].merge_refusal = "Pull request is not mergeable"
     return {"kind": "report", "number": number}
 
@@ -330,7 +333,7 @@ def test_the_chunked_digest_equals_the_whole_file_digest(tmp_path: Path) -> None
 def test_an_interrupted_place_resumes_and_then_does_nothing(
     rig: Rig, monkeypatch: pytest.MonkeyPatch, stage: str
 ) -> None:
-    """一覧を書いた後・消す前、置き場の一部を消した後、消した後・記録の前、のどこで止めても、次の
+    """一覧を書いた後・消す前、保存先の一部を消した後、消した後・記録の前、のどこで止めても、次の
     1 歩で残りだけが消え、記録がそろう。その次の 1 歩は何も消さない（D32 §3.11 の (b)、
     仮置き 23）。"""
     import shutil
@@ -557,7 +560,7 @@ def _shared_world(rig: Rig, other: CardState) -> tuple[Path, Path, Path]:
 def test_runs_shared_across_experiments_are_collected_with_the_last_card(rig: Rig) -> None:
     """2 つの実験が同じ run の識別子を使う: 片方のカードだけが片づいても残り、もう片方も候補でない
     終わりになると、その片づけの歩で回収され、消す前の一覧に載る（D32 §3.14 の (b)(1)(4)）。"""
-    # 相手は審査が保留で止まったカード（審査の結果がまだ出ていない。重い処理は走っていない）。
+    # 相手は審査が保留で止まったカード（審査の結果がまだ出ていない。重い処理は実行されていない）。
     waiting = [OpenReason("REVIEW_DEFERRED", None, "", "2026-11-24T00:00:00Z")]
     other = _card(AI, EXP_A, 1, phase="C13", review="DEFERRED", repro=None, reasons=waiting)
     shared, own_h, own_a = _shared_world(rig, other)
@@ -577,8 +580,8 @@ def test_runs_shared_across_experiments_are_collected_with_the_last_card(rig: Ri
 @pytest.mark.parametrize("variant", ["ADVANCE", "pending", "gate_failed", "hand_run"])
 def test_runs_shared_with_a_kept_version_are_never_collected(rig: Rig, variant: str) -> None:
     """共有の相手が残す版（審査が「進める」・審査の結果がまだ出ていない・関門を通らずに終わった・
-    実行器のカードでない手で走らせた実験）なら、もう片方が片づけ終えても回収されない
-    （D32 §3.14 の (b)(2)、決定 10・17・18）。"""
+    Voyager Research Engine のカードでない手で実行した実験）なら、もう片方が片づけ終えても
+    回収されない（D32 §3.14 の (b)(2)、決定 10・17・18）。"""
     if variant == "ADVANCE":
         other = _card(AI, EXP_A, 1, phase="C11", review="ADVANCE")
     elif variant == "pending":
@@ -635,7 +638,7 @@ def test_an_interrupted_collection_resumes_and_then_does_nothing(
     assert _listed(rig) == rows
 
 
-# --- 1n・1o・5: 守りで残した置き場・再現の基点のほかのもの・候補の一覧 ---------------------------
+# --- 1n・1o・5: 守りで残した保存先・再現の基点のほかのもの・候補の一覧 ---------------------------
 
 
 def _disk_low_with_candidates(rig: Rig, *cards: CardState) -> tuple[str, dict[str, Any]]:
@@ -665,7 +668,7 @@ def _disk_low_with_candidates(rig: Rig, *cards: CardState) -> tuple[str, dict[st
 
 
 def test_kept_places_are_listed_with_their_reason_and_never_retried(rig: Rig) -> None:
-    """守りで残した置き場（リンクがある）と run の識別子が読めない置き場は、`kept_places` に理由と
+    """守りで残した保存先（リンクがある）と run の識別子が読めない保存先は、`kept_places` に理由と
     場所つきで残り、やり直さず、ディスク不足の問いの候補の一覧に「守りで残した」と載る
     （仮置き 20、D32 §3.14 の実装で閉じる 2。再判定は入れない）。"""
     card = _card(HUMAN, EXP_H, 2, repro=None)
@@ -702,7 +705,7 @@ def test_kept_places_are_listed_with_their_reason_and_never_retried(rig: Rig) ->
 
 
 def test_other_things_in_a_reproduction_base_are_kept_and_listed(rig: Rig) -> None:
-    """再現の置き場の基点に照合の報告と `runs/` のほかのものがあれば、消さずに残し、候補の一覧に
+    """再現の保存先の基点に照合の報告と `runs/` のほかのものがあれば、消さずに残し、候補の一覧に
     載せる（D32 §3.14 の実装で閉じる 3）。"""
     card = _card(HUMAN, EXP_H, 1)
     _save(rig, card)
@@ -772,8 +775,10 @@ def test_the_disk_low_question_lists_candidates_without_scores(rig: Rig) -> None
     _put(rig.world.repo / "runs" / "viewer" / "index.html", "v")
     body, listing = _disk_low_with_candidates(rig)
     lines = body.splitlines()
-    assert any(line.startswith("- (i) 実行器のカードの出力: ") for line in lines)
-    assert any(line.startswith("- (ii) 実行器の外の run の詳細: 13 件") for line in lines)
+    assert any(line.startswith("- (i) Voyager Research Engine のカードの出力: ") for line in lines)
+    assert any(
+        line.startswith("- (ii) Voyager Research Engine の外の run の詳細: 13 件") for line in lines
+    )
     assert any(line.startswith("- (iii) その他の runs/ 直下") for line in lines)
     top = lines.index("大きい順の上位 10 件:")
     assert [line.split(".")[0] for line in lines[top + 1 : top + 11]] == [
@@ -790,7 +795,7 @@ def test_the_disk_low_question_lists_candidates_without_scores(rig: Rig) -> None
     assert listing["summary"]["ii"]["count"] == 13
 
 
-# --- 4・4b: 起動の前の確かめと、止まりの解除の式 ------------------------------------------------
+# --- 4・4b: 起動の前の検査と、止まりの解除の式 ------------------------------------------------
 
 
 def _review_waiting(card_id: str, experiment: str) -> CardState:
@@ -823,7 +828,7 @@ def test_a_running_process_without_estimates_counts_in_full_and_makes_launches_w
     rig: Rig,
 ) -> None:
     """この PR の前に起動した（印に見込みが無い）重い処理は見込みの全量で数える。足りなければ、
-    走っている処理があるので待ち、削除も止まりの issue も作らない（仮置き 7・8、後方互換）。"""
+    実行中の処理があるので待ち、削除も止まりの issue も作らない（仮置き 7・8、後方互換）。"""
     pid = 7001
     rig.procs.alive_pids.add(pid)
     state_dir = rig.paths.proc_dir(AI, "reproduce", 1)
@@ -917,7 +922,7 @@ def test_an_old_card_file_without_the_new_records_still_loads(rig: Rig) -> None:
 
 
 def test_rewriting_the_report_keeps_the_deletion_records(rig: Rig) -> None:
-    """関門の不合格の答え「報告をもう一度書き直させる」は段 8 の結果を空にするが、片づけ済みの置き場
+    """関門の不合格の答え「報告をもう一度書き直させる」は段 8 の結果を空にするが、片づけ済みの保存先
     の記録は残す（ディスクの事実。仮置き 20）。"""
     records = {"deleted_places": ["repro:v1"], "kept_places": [], "deleted_versions": []}
     card = _card(
@@ -953,8 +958,8 @@ def test_the_adapter_tells_unreadable_records_from_missing_ones(tmp_path: Path) 
 
 
 def test_run_details_wait_while_a_heavy_process_is_running(rig: Rig) -> None:
-    """走っている審査・探索は既にある run の詳細を（別の実験のものでも）使いうるが、探索の記録は
-    探索の終わりに書かれるので、走っている間は共有を確かめられない。経路 (1) は run の詳細を消さずに
+    """実行中の審査・探索は既にある run の詳細を（別の実験のものでも）使いうるが、探索の記録は
+    探索の終わりに書かれるので、実行中の間は共有を確かめられない。経路 (1) は run の詳細を消さずに
     待ち（再現の写しは消す）、処理が終わった後の 1 歩で続ける（Codex 1 巡目の指摘。仮置き P15）。"""
     pid = 7101
     rig.procs.alive_pids.add(pid)
@@ -1059,8 +1064,10 @@ def test_an_unreadable_record_of_a_kept_version_makes_run_details_wait(rig: Rig)
 
 
 def test_a_card_missing_from_the_state_list_keeps_its_runs_and_shared_ones(rig: Rig) -> None:
-    """状態の一覧（`state.cards`）に無いカード（実行器は一覧から外さないが、手で直された場合）は、
-    終わっていても実行器のカードとして扱わない: その版は残す版として共有の run の詳細を守り、
+    """状態の一覧（`state.cards`）に無いカード（Voyager Research Engine は一覧から外さないが
+    、手で直された場合）は、
+    終わっていても Voyager Research Engine のカードとして扱わない:
+    その版は残す版として共有の run の詳細を守り、
     その版自身の run の詳細も消さない（残す側）。"""
     other = _card(AI, EXP_A, 1, repro=None)
     shared, own_h, own_a = _shared_world(rig, other)

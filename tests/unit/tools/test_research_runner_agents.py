@@ -1,9 +1,12 @@
-"""実行器が起動する作業役の定義（`.claude/agents/`）の形の試験（順 11 の PR 8b。D25 §5.1・§5.2）。
+"""Voyager Research Engine が起動するエージェントの定義（`.claude/agents/`）の形のテスト
+（順 11 の PR 8b。D25 §5.1・§5.2）。
 
-- 定義が 3 つあり、前置き（名前・説明・モデル・道具）が D25 §5.1・§5.2 のとおり。
-- 実行器が起動する役の名前（`runner.py` の `_worker` の呼び出し）が、どれかの定義に当たる。
+- 定義が 3 つあり、前置き（名前・説明・モデル・ツール）が D25 §5.1・§5.2 のとおり。
+- Voyager Research Engine が起動する役の名前（`runner.py` の `_worker` の呼び出し）が、
+  どれかの定義に当たる。
 - 各定義に、プロジェクトの絶対の制約の文と、D25 §5.1 の出力のファイルがある。
-- `model-routing` の作業役の表（§1.1 が指す `reference/runner_agents.md`）のモデルが定義と同じ。
+- `model-routing` のエージェントの表（§1.1 が指す `reference/runner_agents.md`）
+  のモデルが定義と同じ。
 """
 
 from __future__ import annotations
@@ -25,7 +28,8 @@ RUNNER_AGENTS: Final = MODEL_ROUTING.parent / "reference" / "runner_agents.md"
 #: D25 §5.1 の表（定義の名前 → モデル）。確かめ役は Sonnet（D25 の仮置き 16）。
 MODELS: Final = {"ideator": "opus", "analyst": "opus", "verifier": "sonnet"}
 
-#: 実行器の役（`WorkerRequest.role`）→ 定義の名前。分析役は段 5・段 7 の 2 つの役を持つ
+#: Voyager Research Engine の役（`WorkerRequest.role`）→ 定義の名前。
+#: 分析役は段 5・段 7 の 2 つの役を持つ
 #: （D25 §5.1）。
 AGENT_OF_ROLE: Final = {
     "ideator": "ideator",
@@ -34,11 +38,11 @@ AGENT_OF_ROLE: Final = {
     "verifier": "verifier",
 }
 
-#: 作業役に許す道具（D25 §5.2: 束の中の読み取りと out/ への書き込みだけ。Bash・ネットワーク・
-#: ほかのエージェントの起動は許さない）。
+#: エージェントに許すツール（D25 §5.2: エージェント入力用ディレクトリの中の読み取りと
+#: out/ への書き込みだけ。Bash・ネットワーク・ほかのエージェントの起動は許さない）。
 TOOLS: Final = {"Read", "Glob", "Grep", "Write"}
 
-#: D25 §5.1 の出力（束の `out/`）。
+#: D25 §5.1 の出力（エージェント入力用ディレクトリの `out/`）。
 OUTPUTS: Final = {
     "ideator": ("out/cards/", "out/unwritable_kinds.yaml"),
     "analyst": (
@@ -126,7 +130,7 @@ def test_each_definition_names_its_outputs_and_the_bundle(name: str) -> None:
     for output in OUTPUTS[name]:
         assert output in body
     assert "manifest.json" in body
-    assert "束の外を探さない" in body
+    assert "エージェント入力用ディレクトリの外を探さない" in body
 
 
 def test_the_analyst_knows_both_stages_it_is_launched_for() -> None:
@@ -137,7 +141,8 @@ def test_the_analyst_knows_both_stages_it_is_launched_for() -> None:
 
 
 def test_the_analyst_writes_the_missing_component_in_the_runner_s_words() -> None:
-    """部品の不足の理由の識別子・欄の名前・上限が、実行器の受け取り（`changes.py`）と同じ
+    """部品の不足の理由の識別子・欄の名前・上限が、Voyager Research Engine の
+    受け取り（`changes.py`）と同じ
     （D49 §5.5 の 3、実装 PR 2 の選択 2）。"""
     from tools.ops.hypothesis_cards.changes import (
         MISSING_COMPONENT_KEY,
@@ -153,7 +158,7 @@ def test_the_analyst_writes_the_missing_component_in_the_runner_s_words() -> Non
 
 def test_model_routing_lists_the_workers_with_the_same_models() -> None:
     skill = MODEL_ROUTING.read_text(encoding="utf-8")
-    assert "### 1.1 実行器が起動する作業役" in skill
+    assert "### 1.1 Voyager Research Engine が起動するエージェント" in skill
     assert "reference/runner_agents.md" in skill
     text = RUNNER_AGENTS.read_text(encoding="utf-8")
     label = {"opus": "Opus", "sonnet": "Sonnet"}
@@ -161,6 +166,6 @@ def test_model_routing_lists_the_workers_with_the_same_models() -> None:
         row = next((line for line in text.splitlines() if f"| `{name}` |" in line), None)
         assert row is not None, f"runner_agents.md に {name} の行が無い"
         assert f"| {label[model]}" in row
-    # 図の書き手（D41 §4.5）を足して 4 つ（行の確かめは test_research_runner_figures）。
+    # 図の書き手（D41 §4.5）を足して 4 つ（行の検査は test_research_runner_figures）。
     assert "司令塔はこの 4 つを起動しない" in text
     assert "司令塔はこの 4 つを起動しない" in skill

@@ -1,4 +1,4 @@
-"""幅の表を人間が見る HTML を作る道具（D50 第5.5節。`tools/survey/spread_table_view.py`）。
+"""幅の表を人間が見る HTML を作るツール（D50 第5.5節。`tools/survey/spread_table_view.py`）。
 
 人工の表だけを使う（値・倍率・日数はすべて作り話。一時フォルダに書く）。本物の表の版と
 `data/spread_tables` は開かない。確かめること: 値が HTML に出て、標準出力・標準エラー・ログ・例外の
@@ -50,7 +50,7 @@ def _write(
     approval: Any = None,
     correction: bytes | None = None,
 ) -> str:
-    """表の道具と同じ形・同じ識別子の計算で、人工の表の版を書く。"""
+    """表のツールと同じ形・同じ識別子の計算で、人工の表の版を書く。"""
     rows = [
         _row(symbol, period, kind, slot)
         for symbol in symbols
@@ -109,7 +109,7 @@ def _hashes(directory: Path) -> dict[str, str]:
 
 
 def _args(tables: Path, version: str, out: Path, record: dict[str, str] | None = None) -> list[str]:
-    """命令の引数。`record` は走りの控えのハッシュ（無ければ今あるファイルのハッシュ）。"""
+    """命令の引数。`record` は実行の記録のハッシュ（無ければ今あるファイルのハッシュ）。"""
     expected = record or _hashes(tables / version)
     return [
         *("--tables-root", str(tables), "--version", version, "--out-dir", str(out)),
@@ -127,7 +127,7 @@ def _snapshot(root: Path) -> dict[str, bytes]:
 def run(
     tmp_path: Path, capfd: pytest.CaptureFixture[str], caplog: pytest.LogCaptureFixture
 ) -> Callable[..., tuple[int, str]]:
-    """道具を走らせる。目印の値が出力に出ないことと、表の置き場が変わらないことを毎回確かめる。"""
+    """ツールを実行する。目印の値が出力に出ないことと、表の保存先が変わらないことを毎回確かめる。"""
 
     def call(
         version: str, out: Path | None = None, record: dict[str, str] | None = None
@@ -165,7 +165,7 @@ def test_values_go_to_the_html_and_only_facts_go_to_the_terminal(
     directory = tmp_path / "tables" / version
     path = tmp_path.resolve() / "view" / f"spread_table_{version}.html"
     lines = out.splitlines()
-    assert lines[0] == f"道具のコミット: {st.built_from(REPO)['git_commit']}"
+    assert lines[0] == f"ツールのコミット: {st.built_from(REPO)['git_commit']}"
     assert lines[1].startswith("未コミットの直し: ")
     assert lines[2:] == [
         f"表の版の識別子: {version}（{state}）",
@@ -175,7 +175,7 @@ def test_values_go_to_the_html_and_only_facts_go_to_the_terminal(
         ),
         "通貨の数: 8、行の数: 3840",
         f"HTML: {path}",
-        "結果: 合格（ハッシュが記録とも走りの控えとも同じ表から HTML を作った）",
+        "結果: 合格（ハッシュが記録とも実行のログとも同じ表から HTML を作った）",
     ]
     html = path.read_text(encoding="utf-8")
     assert path.stat().st_mode & 0o777 == 0o600
@@ -330,19 +330,19 @@ def test_a_file_that_differs_from_its_record_stops_before_any_value_is_read(
 def test_a_file_that_differs_from_the_run_record_stops_before_any_value_is_read(
     tmp_path: Path, run: Run, parsed: list[str], name: str
 ) -> None:
-    """版の中の記録とは合っていても、走りの控えのハッシュと違えば描かない。"""
+    """版の中の記録とは合っていても、実行の記録のハッシュと違えば描かない。"""
     version = _write(tmp_path / "tables")
     record = {**_hashes(tmp_path / "tables" / version), name: "f" * 64}
     code, out = run(version, record=record)
     assert code == 1
-    assert f"{name} のハッシュが、渡した走りの控えのハッシュと違う" in out
+    assert f"{name} のハッシュが、渡した実行のログのハッシュと違う" in out
     assert parsed == []
 
 
 def test_a_correction_changed_together_with_its_record_stops(
     tmp_path: Path, run: Run, parsed: list[str]
 ) -> None:
-    """補正の値と記録が一緒に書き換わると識別子では分からないが、走りの控えで止まる。"""
+    """補正の値と記録が一緒に書き換わると識別子では分からないが、実行の記録で止まる。"""
     version = _write(tmp_path / "tables")
     directory = tmp_path / "tables" / version
     record = _hashes(directory)
@@ -351,7 +351,7 @@ def test_a_correction_changed_together_with_its_record_stops(
     _edit(directory, lambda manifest: manifest["correction"].update(sha256=_sha(body)))
     code, out = run(version, record=record)
     assert code == 1
-    assert "走りの控えのハッシュと違う" in out
+    assert "実行のログのハッシュと違う" in out
     assert parsed == []
 
 
@@ -366,7 +366,7 @@ def test_after_the_approval_the_hash_of_the_approved_record_is_passed(
     _edit(directory, lambda manifest: manifest.update(approval=approval))
     code, out = run(version, record=before)
     assert code == 1
-    assert "manifest.json のハッシュが、渡した走りの控えのハッシュと違う" in out
+    assert "manifest.json のハッシュが、渡した実行のログのハッシュと違う" in out
     after = _hashes(directory)
     assert {name for name in before if before[name] != after[name]} == {"manifest.json"}
     assert run(version, record=after)[0] == 0
@@ -378,7 +378,7 @@ def test_a_malformed_hash_of_the_run_record_stops(tmp_path: Path, run: Run, name
     record = {**_hashes(tmp_path / "tables" / version), name: "ABC"}
     code, out = run(version, record=record)
     assert code == 1
-    assert f"{name} の控えのハッシュは、小文字の 16 進 64 文字で渡す" in out
+    assert f"{name} のハッシュ（実行のログの値）は、小文字の 16 進 64 文字で渡す" in out
 
 
 @pytest.mark.parametrize("name", ["--manifest-sha256", "--table-sha256", "--correction-sha256"])
@@ -531,7 +531,7 @@ def test_the_text_of_an_unexpected_error_is_never_shown(
 
 @pytest.mark.parametrize("kind", ["folder", "file"])
 def test_a_place_inside_a_git_work_tree_is_refused(tmp_path: Path, run: Run, kind: str) -> None:
-    """`.git` がフォルダの作業フォルダも、ファイルの作業木（worktree）も断る。"""
+    """`.git` がフォルダの作業フォルダも、ファイルの worktree も断る。"""
     version = _write(tmp_path / "tables")
     tree = tmp_path / "tree"
     tree.mkdir()
@@ -541,7 +541,7 @@ def test_a_place_inside_a_git_work_tree_is_refused(tmp_path: Path, run: Run, kin
         (tree / ".git").write_text("gitdir: 人工\n", encoding="utf-8")
     code, out = run(version, tree / "a" / "b")
     assert code == 1
-    assert "git の作業木の中" in out
+    assert "git の worktree の中" in out
     assert not (tree / "a").exists()
 
 
@@ -549,7 +549,7 @@ def test_a_place_inside_the_tables_is_refused(tmp_path: Path, run: Run) -> None:
     version = _write(tmp_path / "tables")
     code, out = run(version, tmp_path / "tables" / version)
     assert code == 1
-    assert "表の置き場の中" in out
+    assert "表の保存先の中" in out
 
 
 def test_an_existing_html_is_not_overwritten(tmp_path: Path, run: Run) -> None:

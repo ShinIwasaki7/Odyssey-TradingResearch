@@ -1,12 +1,12 @@
 """片づけと見張り（D37 の実装 PR 7。D37 §4.3・§5.3.4・§5.6・§7・§12 の順 7、仮置き 28・29・33）の
-試験。AWS を呼ばない（偽物の S3 と偽物の計算機の口。EC2 の要求の形だけ botocore の Stubber）。
+テスト。AWS を呼ばない（偽物の S3 と偽物の計算機の口。EC2 の要求の形だけ botocore の Stubber）。
 
 - D32 の経路 (1)（候補でない終わりのカードの全版）と経路 (3)（再現の一致の直後の `runs/`）を、
-  研究の置き場（S3）に同じ条件・同じ記録・同じ 1 歩の枠で当てる。経路 (2)（下限の手前）は当てない。
+  研究の保存先（S3）に同じ条件・同じ記録・同じ 1 歩の枠で当てる。経路 (2)（下限の手前）は当てない。
 - 消すのは `runs/<run_id>/` と `runs/reproductions/<実験>/v<版>/runs/` だけ。版のディレクトリ・
   照合の報告・封印の場所 `sealed/`・`data/`・`jobs/` には触れない。消す順は完成の印から。
-- 残す版（ほかの実験・候補のカード）が使う run の詳細は消さない。AWS の計算機が走っている間は run の
-  詳細を消さない。S3 に届かない・読めないときは待つ（手元の片づけは止めない）。
+- 残す版（ほかの実験・候補のカード）が使う run の詳細は消さない。AWS の計算機が実行されている間は
+  run の詳細を消さない。S3 に届かない・読めないときは待つ（手元の片づけは止めない）。
 - 取り残しの計算機: 記録にあり終わった仕事の計算機は消す、記録に無い計算機は知らせだけ（1 回）。
 - 週の要約の月の費用の 1 行（月の上限の判定と同じ数え）。
 
@@ -105,7 +105,7 @@ class FakeMachines:
     terminated: list[str] = field(default_factory=list)
     unreachable: bool = False
 
-    def launch(self, request: LaunchRequest) -> str:  # pragma: no cover - この試験では起こさない
+    def launch(self, request: LaunchRequest) -> str:  # pragma: no cover - このテストでは起こさない
         raise AssertionError("起こさない")
 
     def find(self, job_id: str) -> tuple[Machine, ...]:
@@ -152,7 +152,7 @@ class World:
         memory_store(self.client).write(key, data)
 
     def version(self, experiment: str, version: int, ids: tuple[str, ...]) -> None:
-        """研究の置き場の版のディレクトリ（探索の記録の表と記録票）と、その run の詳細。"""
+        """研究の保存先の版のディレクトリ（探索の記録の表と記録票）と、その run の詳細。"""
         base = f"runs/experiments/{experiment}/v{version}"
         self.put(f"{base}/search/trial_units.parquet", f"{experiment}{version}".encode())
         self.put(f"{base}/record.json", b"{}")
@@ -413,7 +413,8 @@ def test_runs_shared_with_a_kept_version_stay_in_s3(tmp_path: Path) -> None:
 
 
 def test_a_version_dir_outside_the_cards_protects_its_runs(tmp_path: Path) -> None:
-    """実行器のカードでない研究の置き場の版のディレクトリ（移した古い実験）の run の詳細は守る。"""
+    """Voyager Research Engine のカードでない研究の保存先の版のディレクトリ（移した古い実験）
+    の run の詳細は守る。"""
     shared = _hex("migrated")
     world = _world(tmp_path, _card(AWS_CARD, EXP, 1, repro=None))
     world.version(EXP, 1, (shared,))
@@ -445,7 +446,7 @@ def test_run_details_wait_while_an_aws_machine_runs_but_the_reproduction_does_no
     jobs.save(running)
     world.machines.machines = [Machine("i-run", "running", running.job_id)]
     notes = world.rig.step()
-    assert any("AWS の計算機が走っている間" in note for note in notes)
+    assert any("AWS の計算機が実行中の間" in note for note in notes)
     assert world.keys(f"runs/{ids[0]}/")
     assert not (repro & world.keys())  # 再現の出力は待たない（D32 の決定 20）
     assert world.checks()["deleted_places"] == ["repro:v1"]
@@ -574,7 +575,7 @@ def test_a_matching_aws_reproduction_loses_only_its_runs_folder(tmp_path: Path) 
     assert world.checks()["deleted_places"] == ["repro:v1"]
 
 
-# --- 取り残しの計算機（D37 §5.6・§7、仮置き 28） -------------------------------------------------
+# --- 取り残しの計算機（D37 §5.6・§7、仮置き 28） ------------------------------------------------
 
 
 def _job(job_id: str, state: str) -> JobRecord:
@@ -713,8 +714,8 @@ def test_the_weekly_line_is_absent_without_aws_and_present_with_it() -> None:
         ),
     )
     assert (
-        "AWS: 月の費用の数え（2026-12。UTC。実行器の数え）16.25 ドル／上限 50 ドル"
-        "（使った分 10.00・走っている仕事の残りの予約 1.25・置き場の見込み 5.00）、"
+        "AWS: 月の費用の数え（2026-12。UTC。Voyager Research Engine の数え）16.25 ドル／"
+        "上限 50 ドル（使った分 10.00・実行中の仕事の残りの予約 1.25・保存先の見込み 5.00）、"
         "S3 で自動で消した 12・3.5 GB"
     ) in loud
 
@@ -780,5 +781,5 @@ def test_the_weekly_comment_has_the_month_of_the_week(tmp_path: Path) -> None:
     assert len(weekly) == 1
     body = weekly[0].comments[-1].body
     line = next(line for line in body.splitlines() if line.startswith("AWS:"))
-    assert line.startswith("AWS: 月の費用の数え（2026-11。UTC。実行器の数え）")
+    assert line.startswith("AWS: 月の費用の数え（2026-11。UTC。Voyager Research Engine の数え）")
     assert "上限 50 ドル" in line

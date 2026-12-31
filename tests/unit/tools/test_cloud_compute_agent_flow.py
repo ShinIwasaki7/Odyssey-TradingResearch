@@ -1,7 +1,7 @@
 """計算機の係の手順 1〜8 を端から端まで（D37 §5.2・§10 の 4）。AWS を呼ばない。
 
-置き場と計算機の操作は偽物（`tests/fixtures/cloud_compute.py`）、リポジトリは一時の git の
-リポジトリ、走らせるコマンドは `odyssey-fx experiment …` の代わりの小さな Python のスクリプト
+保存先と計算機の操作は偽物（`tests/fixtures/cloud_compute.py`）、リポジトリは一時の git の
+リポジトリ、実行するコマンドは `odyssey-fx experiment …` の代わりの小さな Python のスクリプト
 （引数の `--out` の下に run の詳細と版のディレクトリの物を書く）。
 """
 
@@ -150,7 +150,7 @@ class Setup:
         self.store.seed(f"data/snapshots/{SNAP}/USDJPY/part.parquet", b"bars")
         self.store.seed(VD + "launch.json", b'{"job": 1}')
         self.kind = kind
-        #: コマンドが終わった後・反映の前に呼ぶ口（試験の割り込み。時間の記録を書くときに呼ぶ）。
+        #: コマンドが終わった後・反映の前に呼ぶ口（テストの割り込み。時間の記録を書くときに呼ぶ）。
         self.after_command: Any = None
 
     def spec(self, **changes: Any) -> JobSpec:
@@ -260,7 +260,7 @@ def test_success_markers_order_and_reflection(tmp_path: Path) -> None:
     # 図の段は止めたが、枠の長さは変えない（D41 の仮置き 20）。
     assert s.system.shutdowns == [agents.shutdown_minutes(3600)] == [160]
     assert agents.CHARTS_WINDOW_SECONDS == 30 * 60
-    # 図の段は走らない（D41 §5 の 3・4）: 版のディレクトリに図を置かない。
+    # 図の段は実行されない（D41 §5 の 3・4）: 版のディレクトリに図を置かない。
     assert not any("/charts/" in key for key in s.store.objects)
 
 
@@ -437,7 +437,8 @@ def test_report_job_reflects_nothing_and_keeps_records(tmp_path: Path) -> None:
     assert f"jobs/{JOB}/records/console.log" not in s.store.objects
 
 
-#: 実行器が正本の版のディレクトリに書く分析メモ（D37 §5.3.8。仕事の途中に足される）。
+#: Voyager Research Engine が正本の版のディレクトリに書く分析メモ（D37 §5.3.8。
+#: 仕事の途中に足される）。
 MEMO = VD + "analysis/analysis_memo.md"
 #: 再現の仕事の前からある `done.json` の項目と並び（計算・審査・レポートの仕事は今もこのまま）。
 DONE_KEYS: tuple[str, ...] = (
@@ -465,7 +466,7 @@ REPRODUCE_DONE_KEYS: tuple[str, ...] = (
 
 
 def test_reproduce_job_skips_version_dir_reflection_but_uploads_outputs(tmp_path: Path) -> None:
-    """再現の仕事は版のディレクトリを反映しない（控えとの比べもしない）。
+    """再現の仕事は版のディレクトリを反映しない（記録との比べもしない）。
 
     仕事の途中に正本へ分析メモが足されても食い違いにならず、正本は変えない。run の詳細と再現の
     出力（照合の報告）は今までどおり上げる（人間の決定 2026-12-14。D37 §5.3.8 の決定 1。
@@ -493,7 +494,7 @@ def test_reproduce_job_skips_version_dir_reflection_but_uploads_outputs(tmp_path
         "matched": True
     }
     assert done["reflected"]["objects"] > 0
-    # 印は仕事の記録の置き場（今までどおり）
+    # 印は仕事の記録の保存先（今までどおり）
     assert s.store.text(f"jobs/{JOB}/records/exit_code.txt") == "0\n"
 
 
@@ -609,7 +610,7 @@ def test_timed_out_run_and_review_jobs_have_no_skip_mark(
 
 def test_reproduce_job_does_not_report_links_in_version_dir(tmp_path: Path) -> None:
     """再現の仕事は版のディレクトリを反映しないので、その中のリンクなどは `failures` に載らない
-    （人間の決定 2026-12-14。PR #405 の仮置き 2）。計算の仕事では失敗になる（上の試験）。
+    （人間の決定 2026-12-14。PR #405 の仮置き 2）。計算の仕事では失敗になる（上のテスト）。
     """
     s = Setup(tmp_path, kind="reproduce")
     s.put_job(s.spec())
@@ -666,14 +667,14 @@ def test_command_gets_no_keys_and_a_keyless_ledger_profile(tmp_path: Path) -> No
 
 
 def test_shutdown_reschedule_failure_is_a_prepare_failure(tmp_path: Path) -> None:
-    """予約を置き直せなければ、コマンドを走らせずに準備の失敗で終わる（D37 §5.2.1 の 19）。"""
+    """予約を置き直せなければ、コマンドを実行せずに準備の失敗で終わる（D37 §5.2.1 の 19）。"""
     s = Setup(tmp_path)
     s.put_job(s.spec())
     s.system.fail_shutdown = True
     assert s.agent().run() == agents.EXIT_PREPARE_FAILED
     failed = json.loads(s.store.text(f"jobs/{JOB}/prepare_failed.json"))
     assert "電源を切る予約" in failed["reason"]
-    assert not s.env_dump.exists()  # コマンドは走っていない
+    assert not s.env_dump.exists()  # コマンドは実行されていない
     assert f"jobs/{JOB}/done.json" not in s.store.objects
     assert [key for key in s.store.keys("runs/") if key != VD + "launch.json"] == []
 
@@ -817,7 +818,7 @@ def test_main_builds_the_agent_from_tags(monkeypatch: pytest.MonkeyPatch, tmp_pa
     assert compute_agent.main(["--job-id", JOB, "--repo", str(tmp_path), "--work", "w"]) == 0
     assert built["profile"] is None and built["bucket"] == BUCKET
     assert built["paths"].repo == tmp_path.resolve()
-    assert built["ledger"] == "odyssey-ledger-x"  # 台帳の置き場も同じ名乗りで読む（12）
+    assert built["ledger"] == "odyssey-ledger-x"  # 台帳の保存先も同じ名乗りで読む（12）
 
 
 def test_file_sha256_helper_matches(tmp_path: Path) -> None:
@@ -949,11 +950,11 @@ def _assert_not_delivered(s: Setup, tmp_path: Path, reason: str) -> None:
     }
     expected = json.dumps(payload, ensure_ascii=False, sort_keys=True, indent=2) + "\n"
     assert data == expected.encode("utf-8")
-    # 理由のファイルはどこにも上げない（正本の runs/・共有の写し・仕事の置き場 jobs/ のどれにも）
+    # 理由のファイルはどこにも上げない（正本の runs/・共有の写し・仕事の保存先 jobs/ のどれにも）
     assert _baseline_writes(s) == []
     assert not any(key.endswith(NOT_DELIVERED_FILE) for key in s.store.written())
     assert not any(key.endswith(NOT_DELIVERED_FILE) for key in s.store.objects)
-    # カードは今までどおり走って反映された
+    # カードは今までどおり実行されて反映された
     assert s.store.text(VD + "exit_code.txt") == "0\n"
     assert f"runs/{RUN}/manifest.json" in s.store.objects
 
@@ -967,7 +968,7 @@ def test_baseline_digest_mismatch_is_not_delivered_and_card_runs(tmp_path: Path)
 
 
 def test_baseline_shared_copy_with_other_digest_is_not_delivered(tmp_path: Path) -> None:
-    """共有の写しの置き場の名前は一覧のダイジェストで決まる。中身が違えば渡さない。"""
+    """共有の写しの保存先の名前は一覧のダイジェストで決まる。中身が違えば渡さない。"""
     s = Setup(tmp_path)
     source = shared_baseline_prefix(BASE, _base_digest())
     _seed_baseline(s, source)
@@ -1030,7 +1031,7 @@ def test_baseline_store_error_is_not_delivered(
 
     monkeypatch.setattr(s.store, op, failing)
     assert s.agent().run() == agents.EXIT_DONE
-    _assert_not_delivered(s, tmp_path, "置き場から取ってこられない")
+    _assert_not_delivered(s, tmp_path, "保存先から取ってこられない")
 
 
 def test_baseline_prepare_window_overrun_is_not_delivered(
@@ -1129,7 +1130,7 @@ def test_reason_file_write_failure_is_cleaned_and_card_runs(
     assert not any(key.endswith(NOT_DELIVERED_FILE) for key in s.store.written())
 
 
-# --- 共有の写しの置き場 `runs/shared-baselines/` を正本と取り違えない（人間の決定 2026-12-20） ---
+# --- 共有の写しの保存先 `runs/shared-baselines/` を正本と取り違えない（人間の決定 2026-12-20） ---
 
 
 def test_binding_pattern_does_not_match_shared_copies() -> None:
@@ -1145,7 +1146,7 @@ def test_binding_pattern_does_not_match_shared_copies() -> None:
 
 def test_bindings_fetch_skips_shared_copies(tmp_path: Path) -> None:
     """探索の束縛の記録を取ってくるときに、共有の写しの下の物を取ってこない（基準の実験の無い
-    仕事）。共有の写しの置き場にも何も書かない。"""
+    仕事）。共有の写しの保存先にも何も書かない。"""
     s = Setup(tmp_path)
     shared = shared_baseline_prefix(BASE, _base_digest())
     _seed_baseline(s, shared)
@@ -1162,7 +1163,7 @@ def test_bindings_fetch_skips_shared_copies(tmp_path: Path) -> None:
 
 def test_upload_never_writes_under_shared_copies(tmp_path: Path) -> None:
     """run の詳細の上げ込みは `runs/<16 進 64 文字>/` だけを見る。ほかの成果物の上げ込みは、
-    共有の写しの置き場の下の物を上げず、`unsupported` にもせずに黙って飛ばす（コマンドがそこに
+    共有の写しの保存先の下の物を上げず、`unsupported` にもせずに黙って飛ばす（コマンドがそこに
     書いても。リンクも。D45 第18節の仮置き A3a-18 = B）。"""
     out = tmp_path / "out"
     shared = shared_baseline_prefix(BASE, _base_digest())

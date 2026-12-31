@@ -1,14 +1,13 @@
 """`odyssey-fx experiment review` を人工データの探索の実験で最後まで通す（D16 §13。T1〜T7c ほか）。
 
 T02 の人工データを受け入れて承認した作業場（`tests/fixtures/acceptance/t02_workspace.py`）に、
-試験用の研究ポリシー版 3（用途は共通基準の判定。期間分割は選定 2 日・検証 2 日の 5 fold、証拠の
+テスト用の研究ポリシー版 3（用途は共通基準の判定。期間分割は選定 2 日・検証 2 日の 5 fold、証拠の
 要件は区分 `ALL` で検証の合計の最低件数 1。**テスト用であり研究ポリシーではない**）・空の
 試行台帳と審査台帳・
-版管理の審査の規則（版 1 と登録簿の写し）を置き、検証戦略 B の 2 試行の探索の実験を 1 回走らせる。
+版管理の審査の規則（版 1 と登録簿の写し）を置き、検証戦略 B の 2 試行の探索の実験を 1 回実行する。
 
-人工データの判定は「満たす」にならないので、試行台帳の結末の行の判定だけを人工の値
-`MEETS_STANDARD`（両組。頻度区分 `ALL`）に書き換えた台帳を作る（開始の行は変えないので、成果物の
-束縛の記録はそのまま合う）。審査の道具はこの台帳と成果物から審査する。
+条件の線は `meeting_lines` のとおり緩めてあり、両方の組が本当に「満たす」になる。審査のツールは、
+その台帳と成果物から審査する。
 
 確かめること（数値は読まない。終了コード・理由の識別子・審査台帳の行の項目の有無・ハッシュだけ）:
 
@@ -20,7 +19,7 @@ T02 の人工データを受け入れて承認した作業場（`tests/fixtures/
   `ENTRY_ALREADY_REVIEWED`。
 - T7b: 保留の後のやり直しは最初の行の規則の版（版 1）が当たり、版 1 のファイルを書き換えると
   `ENTRY_RULES_VERSION_CHANGED`。T7c: 版 2 の登録より前に開始した実行には版 1、後の実行には版 2。
-- T10・T16: 追記を断られると終了コード 1・行なし、やり直しは新しい置き場に書き前の置き場を変えない。
+- T10・T16: 追記を断られると終了コード 1・行なし、やり直しは新しい保存先に書き前の保存先を変えない。
   完全な行を書いた後の同期の失敗は記録あり。T11: 別のディレクトリは `ARTIFACT_BINDING_MISMATCH`。
 """
 
@@ -33,18 +32,20 @@ import re
 import shutil
 from collections.abc import Iterator, Sequence
 from contextlib import redirect_stderr, redirect_stdout
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from odyssey_fx.app import adoption_review, composition
 from odyssey_fx.app.cli.main import main
 from odyssey_fx.app.config.adoption_review import load_adoption_review_rules
 from odyssey_fx.common.ids import ExperimentId
 from odyssey_fx.evaluation.adapters import review_store
 from odyssey_fx.evaluation.adapters.fs_store import (
     TRIAL_LEDGER_PATH,
+    read_experiment_manifest,
 )
 from odyssey_fx.evaluation.adapters.review_store import (
     ADOPTION_REVIEW_LEDGER_PATH,
@@ -60,6 +61,7 @@ from odyssey_fx.evaluation.domain.adoption_review import (
     FloorOutcome,
     ReviewResult,
 )
+from odyssey_fx.evaluation.domain.variant import VARIANTS, Paired, Variant
 from tests.fixtures.acceptance.t02_workspace import (
     T02Workspace,
     build_workspace,
@@ -69,18 +71,21 @@ from tests.fixtures.evaluation.adoption_review import REPO_ROOT, install_version
 from tests.fixtures.evaluation.research_policies import (
     TEST_BASIS,
     append_registry_entry,
+    meeting_lines,
     policy_v3_text,
     write_policy,
 )
 from tests.fixtures.evaluation.search_experiments import TWO_FOLD_SPLIT, write_search_experiment
-from tests.fixtures.evaluation.trial_ledger import _promote, _trial_lines
+from tests.fixtures.evaluation.trial_ledger import _trial_lines
+from tests.fixtures.synthetic.bar_reads import counts_when_called, no_bar_reads, watched_bar_reads
+from tests.fixtures.synthetic.damaged_bars import DAMAGES, MINUTE_DAMAGES, damage
 
-#: 選定 2 日・検証 2 日の 5 fold（試験用）。人工データの完了取引は 2015-01-07 にあり、fold 0 の
+#: 選定 2 日・検証 2 日の 5 fold（テスト用）。人工データの完了取引は 2015-01-07 にあり、fold 0 の
 #: 検証区間（2015-01-06T22:00Z〜2015-01-08T22:00Z）に入る。
 _SPLIT = TWO_FOLD_SPLIT.replace('train_length: "4d"', 'train_length: "2d"').replace(
     'validation_length: "4d"', 'validation_length: "2d"'
 )
-#: 証拠の要件（試験用）: 区分 `ALL` だけ、検証の合計の最低件数 1。
+#: 証拠の要件（テスト用）: 区分 `ALL` だけ、検証の合計の最低件数 1。
 _SUFFICIENCY = (
     "  sufficiency:\n    classes:\n"
     '      - {name: ALL, min_train_trades_per_365d: "0", min_validation_trades_per_fold: 0,'
@@ -135,6 +140,7 @@ def env(tmp_path_factory: pytest.TempPathFactory) -> _Env:
     text = policy_v3_text(
         version=3,
         replace={
+            **meeting_lines(3),
             "split": _SPLIT,
             "purpose": "  purpose: STANDARD",
             "basis": basis,
@@ -152,7 +158,6 @@ def env(tmp_path_factory: pytest.TempPathFactory) -> _Env:
     _run(workspace, experiment, out)
     lines = _trial_lines(workspace.repo)
     target = lines[-1].entry.experiment_id
-    _promote(workspace.repo, target, 1)
     return _Env(
         workspace=workspace,
         out=out,
@@ -164,7 +169,7 @@ def env(tmp_path_factory: pytest.TempPathFactory) -> _Env:
 
 
 def _declare(repo: Path, experiment_id: ExperimentId, execution: int, used: bool) -> Path:
-    """決定 150 の前の形の申告ファイルを置く（道具が読まないことを確かめるためだけ）。"""
+    """決定 150 の前の形の申告ファイルを置く（ツールが読まないことを確かめるためだけ）。"""
     path = repo / "research/declarations" / f"{experiment_id}_{execution}.yaml"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(
@@ -184,7 +189,7 @@ def _declare(repo: Path, experiment_id: ExperimentId, execution: int, used: bool
 def restore(env: _Env) -> Iterator[None]:
     """各テストは同じ出発点から始める。
 
-    判定を書き換えた試行台帳・空の審査台帳・版 1 の規則・申告ファイルなし。
+    探索の後の試行台帳・空の審査台帳・版 1 の規則・申告ファイルなし。
     """
     repo = env.workspace.repo
     (repo / TRIAL_LEDGER_PATH).write_bytes(env.ledger)
@@ -290,6 +295,26 @@ def test_t7_a_proceeded_execution_is_not_reviewed_again(env: _Env) -> None:
     assert (env.workspace.repo / ADOPTION_REVIEW_LEDGER_PATH).read_bytes() == before
 
 
+def test_a_candidate_without_enough_trades_does_not_proceed(
+    env: _Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """検証の取引が 0 件なら、研究ポリシーの最低件数 1 に届かず、進めない（D16 §4.2）。"""
+    fixed_run = adoption_review._fixed_run
+    monkeypatch.setattr(
+        adoption_review,
+        "_fixed_run",
+        lambda **arguments: replace(fixed_run(**arguments), trade_count=0),
+    )
+    code, stdout, stderr = _review(env)
+    assert code == 7, stdout + stderr
+    (entry,) = _reviews(env)
+    assert entry.result is ReviewResult.DO_NOT_PROCEED
+    assert [reason.value for reason in entry.reasons] == ["EVIDENCE_FLOOR_NOT_MET"]
+    assert {outcome for _, outcome in entry.evidence_floor.outcomes.items()} == {
+        FloorOutcome.NOT_MET
+    }
+
+
 # --- T5・T6 -------------------------------------------------------------------------
 
 
@@ -319,12 +344,110 @@ def test_t6_no_declaration_file_does_not_defer(env: _Env) -> None:
 
 
 def test_t6_failed_fixed_trial_runs_defer(env: _Env, tmp_path: Path) -> None:
-    code, stdout, _ = _review(env, snapshots=tmp_path / "no-snapshots", out=tmp_path / "out")
+    code, stdout, stderr = _review(env, snapshots=tmp_path / "no-snapshots", out=tmp_path / "out")
     assert code == 8
     assert "EVIDENCE_FLOOR_UNDETERMINED" in stdout
     assert "COST_MODEL_UNDETERMINED" in stdout
+    assert "注意: 審査に要るファイルを使えない: manifest not found: " in stderr
     (entry,) = _reviews(env)
     assert entry.evidence_floor.outcomes.standard is FloorOutcome.UNDETERMINED
+
+
+# --- 足のファイルが壊れているとき（D67 第3.1節・D67-2）-----------------------------------------
+
+
+def _bar_file(env: _Env, variant: Variant) -> Path:
+    """組の snapshot の、執行の系列の研究履歴の足のファイル。"""
+    snapshots = read_experiment_manifest(env.directory).snapshot_id
+    assert isinstance(snapshots, Paired)
+    root = env.workspace.repo / "data/snapshots" / str(snapshots.of(variant))
+    return root / "USDJPY_15m_bid/RESEARCH_HISTORY/bars.parquet"
+
+
+@pytest.fixture
+def candidate_file(env: _Env) -> Iterator[Path]:
+    path = _bar_file(env, Variant.CANDIDATE)
+    data = path.read_bytes()
+    yield path
+    path.write_bytes(data)
+
+
+# この場面の snapshot に 1 分足は無い。1 分足の印の壊れ方は `test_damaged_bar_files.py` が見る。
+@pytest.mark.parametrize("kind", [kind for kind in DAMAGES if kind not in MINUTE_DAMAGES])
+def test_a_damaged_bar_file_defers_the_review_even_when_every_run_is_saved(
+    env: _Env, candidate_file: Path, kind: str
+) -> None:
+    """保存済みの計算だけで足りる審査でも、始めに両方の組を照合する。片方が使えなければ、両方の
+    組の検査が「判定できない」になり、審査台帳に保留の行が 1 行残る。直せば、やり直せる。"""
+    good = candidate_file.read_bytes()
+    damage(candidate_file, kind)
+    with no_bar_reads():
+        code, stdout, stderr = _review(env)
+    assert code == 8, stdout + stderr
+    (entry,) = _reviews(env)
+    assert entry.result is ReviewResult.DEFERRED
+    assert {floor for _, floor in entry.evidence_floor.outcomes.items()} == {
+        FloorOutcome.UNDETERMINED
+    }
+    assert "注意: 審査に要るファイルを使えない: " in stderr and str(candidate_file) in stderr
+    assert stderr.count(str(candidate_file)) == 1
+
+    candidate_file.write_bytes(good)
+    with no_bar_reads():  # 保存済みの計算だけで足りるので、足は 1 本も作らない
+        code, stdout, stderr = _review(env)
+    assert (code, stderr) == (0, ""), stdout
+    assert [item.result for item in _reviews(env)] == [ReviewResult.DEFERRED, ReviewResult.PROCEED]
+
+
+def _without_runs(env: _Env, root: Path) -> Path:
+    """審査が固定した試行を実行し直すように、バックテストの保存物を消した出力の写し。"""
+    out = root / "out"
+    shutil.copytree(env.out, out, symlinks=True)
+    for path in (out / "runs").iterdir():
+        if path.name != "experiments":
+            shutil.rmtree(path)
+    return out
+
+
+def test_a_bar_file_that_changes_after_the_check_defers_its_own_variant(
+    env: _Env, candidate_file: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    out = _without_runs(env, tmp_path)
+    prepare = composition._prepare_search
+
+    def changed(**arguments: Any) -> Any:
+        parts = prepare(**arguments)
+        damage(candidate_file, "another price")
+        return parts
+
+    monkeypatch.setattr(composition, "_prepare_search", changed)
+    code, stdout, stderr = _review(env, directory=out / "runs/experiments/review_case/v1", out=out)
+    assert code == 8, stdout + stderr
+    (entry,) = _reviews(env)
+    floors = entry.evidence_floor.outcomes
+    assert (floors.standard, floors.candidate) == (FloorOutcome.MET, FloorOutcome.UNDETERMINED)
+    # 5 つの区間が同じ理由で落ちても、画面には 1 回だけ出す。どのデータの版のファイルかも出す。
+    assert stderr.count("does not match the digest recorded in the manifest") == 1
+    assert candidate_file.parents[2].name in stderr
+
+
+def test_a_review_that_recomputes_holds_the_bars_of_one_variant_at_a_time(
+    env: _Env, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    out = _without_runs(env, tmp_path)
+    pair = [_bar_file(env, variant).parents[2].name for variant in VARIANTS]
+    with watched_bar_reads() as reads:
+        held = counts_when_called(
+            monkeypatch, adoption_review, "write_review_record", lambda: reads.held
+        )
+        code, stdout, stderr = _review(
+            env, directory=out / "runs/experiments/review_case/v1", out=out
+        )
+        assert code == 0, stdout + stderr
+        assert reads.snapshots() == pair
+        assert reads.held_before(pair[1]) == 0
+        assert held == [0], "数値の記録を書く時に、最後の組の足が残っている"
+        assert reads.held == 0
 
 
 # --- T7b・T7c（規則の版。仮置き 12・R1-10 (a)）--------------------------------------------
@@ -392,7 +515,6 @@ def test_t7c_a_new_rules_version_applies_only_to_executions_started_after_it(
     assert code == 0, stdout + stderr
     # 版 2 の登録より後に開始した実行（同じ版の再実行。実行番号 2）には版 2 が当たる。
     _run(env.workspace, env.experiment, out)
-    _promote(repo, env.experiment_id, 2)
     code, stdout, stderr = _review(env, execution=2, directory=directory, out=out)
     assert code == 0, stdout + stderr
     first, second = _reviews(env)
@@ -453,7 +575,7 @@ def test_t16_a_refused_append_leaves_no_line_and_a_retry_writes_elsewhere(env: _
     (repo / ADOPTION_REVIEW_LOCK_PATH).unlink()
     assert _review(env)[0] == 0
     (entry,) = _reviews(env)
-    assert entry.review_nonce != first.name  # 新しい乱数の置き場（T10 の前者）
+    assert entry.review_nonce != first.name  # 新しい乱数の保存先（T10 の前者）
     assert (first / REVIEW_RECORD_FILE).read_bytes() == kept
 
 

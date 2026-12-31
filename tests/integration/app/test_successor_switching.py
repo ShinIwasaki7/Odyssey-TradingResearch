@@ -1,4 +1,4 @@
-"""最終検証が使う後継の版を切り替える時期の検査と、前後の違いの道具（D50 の実装 PR 8）。
+"""最終検証が使う後継の版を切り替える時期の検査と、前後の違いのツール（D50 の実装 PR 8）。
 
 材料はすべて人工（一時の git の作業場。封印のデータ・成績は読まない）。
 """
@@ -143,7 +143,7 @@ def test_the_three_differences_are_written_from_the_two_records(
     assert len(first) == 3 and all("前の版は無い" in line for line in first)
     assert successor_differences.main([*argv, "--before", before]) == 0
     assert capsys.readouterr().out.splitlines() == [
-        "- 道具の版: oanda_spread_sealed_accept 1 → oanda_spread_sealed_accept 1（同じ）",
+        "- ツールの版: oanda_spread_sealed_accept 1 → oanda_spread_sealed_accept 1（同じ）",
         "- 必要な日数: 4 → 4（同じ）",
         f"- 元の表の版: {base} → {base}（同じ）",
     ]

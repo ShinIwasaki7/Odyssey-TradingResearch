@@ -1,5 +1,6 @@
-"""実行器が最終検証を始める直前の、判定待ちの控えの確かめ（D25 §6.5 の 2026-12-28 の注記、
-D50 §5.5）。控えはどれも一時フォルダの人工のファイルで、本物の `~/odyssey_d50_seen/` は読まない。
+"""Voyager Research Engine が最終検証を始める直前の、判定待ちの記録の検査
+（D25 §6.5 の 2026-12-28 の注記、
+D50 §5.5）。記録はどれも一時フォルダの人工のファイルで、本物の `~/odyssey_d50_seen/` は読まない。
 """
 
 from __future__ import annotations
@@ -62,7 +63,7 @@ def rig(tmp_path: Path) -> Rig:
     return made
 
 
-# --- 控えの読み方 -----------------------------------------------------------------------
+# --- 記録の読み方 -----------------------------------------------------------------------
 
 
 @pytest.mark.parametrize(
@@ -79,7 +80,7 @@ def test_no_rows_or_only_finished_rows_are_clear(tmp_path: Path, text: str) -> N
 def test_a_stopping_state_is_found_wherever_it_is(tmp_path: Path, state: str) -> None:
     path = tmp_path / "pending.md"
     path.write_text(_line(DONE, "a") + _line(state, "b") + _line(DONE, "c"), encoding="utf-8")
-    assert pending_problems(path) == (f"判定待ちの控え: 「{state}」の行が 1 件ある",)
+    assert pending_problems(path) == (f"判定待ちの記録: 「{state}」の行が 1 件ある",)
 
 
 @pytest.mark.parametrize(
@@ -101,7 +102,7 @@ def test_a_stopping_state_is_found_wherever_it_is(tmp_path: Path, state: str) ->
 def test_a_line_of_another_shape_is_never_read_as_finished(tmp_path: Path, line: str) -> None:
     path = tmp_path / "pending.md"
     path.write_bytes((_line(DONE) + line + "\n").encode("utf-8"))
-    assert pending_problems(path) == ("判定待ちの控え: 決まった形でない行が 1 件ある（2 行目）",)
+    assert pending_problems(path) == ("判定待ちの記録: 決まった形でない行が 1 件ある（2 行目）",)
 
 
 def test_the_problem_text_never_copies_a_line(tmp_path: Path) -> None:
@@ -109,8 +110,8 @@ def test_the_problem_text_never_copies_a_line(tmp_path: Path) -> None:
     path.write_text("SECRET-TEXT\n" * 7 + _line(PENDING, "SECRET-ID"), encoding="utf-8")
     problems = pending_problems(path)
     assert problems == (
-        "判定待ちの控え: 「待ち」の行が 1 件ある",
-        "判定待ちの控え: 決まった形でない行が 7 件ある（1・2・3・4・5 行目 ほか）",
+        "判定待ちの記録: 「待ち」の行が 1 件ある",
+        "判定待ちの記録: 決まった形でない行が 7 件ある（1・2・3・4・5 行目 ほか）",
     )
 
 
@@ -125,13 +126,13 @@ def test_a_file_that_cannot_be_read_is_a_problem(
     assert "ふつうのファイルでない" in pending_problems(pipe)[0]  # 開いて待ち続けない
     broken = tmp_path / "broken.md"
     broken.write_bytes(b"\xff\xfe\x00")
-    assert pending_problems(broken) == ("判定待ちの控え: 読めない（UnicodeDecodeError）",)
+    assert pending_problems(broken) == ("判定待ちの記録: 読めない（UnicodeDecodeError）",)
 
     def denied(self: Path) -> bytes:
         raise PermissionError(13, "denied", str(self))
 
     monkeypatch.setattr(Path, "read_bytes", denied)
-    assert pending_problems(broken) == ("判定待ちの控え: 読めない（PermissionError）",)
+    assert pending_problems(broken) == ("判定待ちの記録: 読めない（PermissionError）",)
 
 
 def test_the_cli_passes_the_file_in_the_home_folder(
@@ -157,14 +158,14 @@ def test_the_cli_passes_the_file_in_the_home_folder(
     assert passed[0].pending_file == expected
 
 
-# --- 実行器の動き -----------------------------------------------------------------------
+# --- Voyager Research Engine の動き ---------------------------------------------------------------
 
 
 def test_the_final_validation_starts_when_the_file_is_clear(rig: Rig) -> None:
     rig.pending_file.write_text(_line(DONE), encoding="utf-8")
     rig.step()
     assert _launched(rig) and _reasons(rig) == set()
-    # 通った跡は、時刻・カード・版だけ（控えの中身は書かない）。
+    # 通った跡は、時刻・カード・版だけ（記録の中身は書かない）。
     (passed,) = _passed(rig)
     assert set(passed) == {"at", "kind", "card", "version"} and passed["card"] == CARD_ID
 
@@ -185,9 +186,9 @@ def test_the_runner_stops_and_asks_instead_of_starting(rig: Rig, case: str) -> N
     assert card["phase"] == "C13" and _reasons(rig) == {REASON}
     assert "final" not in card["reservations"] and _passed(rig) == []
     issue = rig.world.issue_for(REASON)
-    assert "判定待ちの控え: " in issue.body
+    assert "判定待ちの記録: " in issue.body
     assert "access-1" not in issue.body and str(path) not in issue.body
-    # 答えが無い間は、控えが直っても自動では始めない。
+    # 答えが無い間は、記録が直っても自動では始めない。
     path.write_text("", encoding="utf-8")
     rig.step()
     assert not _launched(rig) and _reasons(rig) == {REASON}
@@ -290,7 +291,7 @@ def test_a_change_while_the_copy_is_fetched_stops_and_removes_the_copy(
 def test_the_trace_has_the_time_of_the_check_not_of_the_step(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """写しを取ってくるのに 40 分かかったら、跡の時刻は取ってきた後の確かめの時刻。"""
+    """写しを取ってくるのに 40 分かかったら、跡の時刻は取ってきた後の検査の時刻。"""
     world, _, _ = _final_world(tmp_path)
     rig = world.rig
     real = final_copy.open_copy

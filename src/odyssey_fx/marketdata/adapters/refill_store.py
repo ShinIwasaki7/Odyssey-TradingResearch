@@ -1,7 +1,7 @@
-"""補充の置き場の読み書き（D03 §8・§14.11・§14.11.1、D01 §4 v2.9）。
+"""補充の保存先の読み書き（D03 §8・§14.11・§14.11.1、D01 §4 v2.9）。
 
 `RefillStore`（`marketdata.application.ports`）を実装する。ポートの定義は import せず構造的に
-満たす（D01 §2.2 規則7）。置き場（`data/raw/market/refill/`）の下だけを扱い、原データと
+満たす（D01 §2.2 規則7）。保存先（`data/raw/market/refill/`）の下だけを扱い、原データと
 snapshot には書かない（D03 §14.2 の原則2）。
 
 書き方は D03 §14.11.1 の規則に従う:
@@ -15,7 +15,7 @@ snapshot には書かない（D03 §14.2 の原則2）。
   名前の変更（置き換えうる）は使わない。ディレクトリも排他的に作る。
 - **W3 取得記録の行にダイジェストを付ける**: 1 行は `{"digest": …, "entry": …}` の正規化
   エンコード。追記は 1 行を 1 回の書き込みで末尾に足して確定する。
-- 置き場の下のディレクトリ・ファイルがシンボリックリンクなら、辿らずに食い違いとして止める。
+- 保存先の下のディレクトリ・ファイルがシンボリックリンクなら、辿らずに食い違いとして止める。
 """
 
 from __future__ import annotations
@@ -108,7 +108,7 @@ def _parse_journal_line(segment: bytes) -> tuple[Mapping[str, Any] | None, str]:
 
 
 class FsRefillStore:
-    """ファイルシステム上の補充の置き場（D03 §14.11）。`root` は `data/raw/market/refill/`。"""
+    """ファイルシステム上の補充の保存先（D03 §14.11）。`root` は `data/raw/market/refill/`。"""
 
     def __init__(self, root: Path) -> None:
         self._root = Path(root)
@@ -117,8 +117,8 @@ class FsRefillStore:
     # --- パス --------------------------------------------------------------------------
 
     def _root_chain(self) -> list[Path]:
-        """リンクでないことを確かめる道筋: 置き場そのものと、現在のディレクトリから置き場まで
-        の途中のディレクトリ（置き場が現在のディレクトリの下にあるとき）。
+        """リンクでないことを確かめる道筋: 保存先そのものと、現在のディレクトリから保存先まで
+        の途中のディレクトリ（保存先が現在のディレクトリの下にあるとき）。
 
         現在のディレクトリより上（`/var` など環境のリンク）は利用者の環境なので見ない。
         """
@@ -135,9 +135,9 @@ class FsRefillStore:
         return chain or [self._root]
 
     def _require_plain_root(self) -> None:
-        """置き場そのものがリンクでもディレクトリでないものでもないことを確かめる（W6）。
+        """保存先そのものがリンクでもディレクトリでないものでもないことを確かめる（W6）。
 
-        置き場がリンクだと、`_work`・`_ticks` の作成と書き込みがリンク先（所定の置き場の外）で
+        保存先がリンクだと、`_work`・`_ticks` の作成と書き込みがリンク先（所定の保存先の外）で
         行われる。リンクは辿らずに食い違いとして止める。
         """
         for path in self._root_chain():
@@ -153,10 +153,10 @@ class FsRefillStore:
             )
 
     def _inside(self, relative: str, *, create_parents: bool) -> Path:
-        """置き場からの相対パスを、リンクを辿らずに組み立てる。
+        """保存先からの相対パスを、リンクを辿らずに組み立てる。
 
         途中のディレクトリがシンボリックリンク・ディレクトリでないものなら食い違い（W6）。
-        `create_parents` なら、無い親ディレクトリを作る（作るのは置き場の下だけ）。
+        `create_parents` なら、無い親ディレクトリを作る（作るのは保存先の下だけ）。
         """
         parts = Path(relative).parts
         if not parts or any(part in ("", ".", "..") or "/" in part for part in parts):
@@ -224,7 +224,7 @@ class FsRefillStore:
     # --- 補充分 ------------------------------------------------------------------------
 
     def list_refills(self) -> tuple[RefillDirectory, ...]:
-        """置き場の直下の補充分（名前が 16進 64 文字のもの）を名前順に返す。"""
+        """保存先の直下の補充分（名前が 16進 64 文字のもの）を名前順に返す。"""
         self._require_plain_root()
         if not self._root.exists():
             return ()
@@ -268,7 +268,7 @@ class FsRefillStore:
         )
 
     def list_unexpected(self) -> tuple[str, ...]:
-        """置き場の直下と `_work/` の直下の想定外のもの（置き場からの相対パス）。"""
+        """保存先の直下と `_work/` の直下の想定外のもの（保存先からの相対パス）。"""
         self._require_plain_root()
         if not self._root.exists():
             return ()
@@ -634,7 +634,7 @@ def _csv_rows(content: bytes) -> int | None:
 
 
 def _refuse_link(path: Path) -> None:
-    """置き場の中のファイルがリンクなら、辿らずに食い違いとして止める（W6）。"""
+    """保存先の中のファイルがリンクなら、辿らずに食い違いとして止める（W6）。"""
     if path.is_symlink():
         raise RefillStoreInconsistent(
             f"{path} is a symbolic link; the refill store never follows links."

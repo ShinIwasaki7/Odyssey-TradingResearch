@@ -1,5 +1,5 @@
 """カードの読み戻し（D30 §4、実装 PR 5。受入テスト R1・R3〜R6）と、トレードの図が使う
-「Entry の条件」「Exit の条件」の機械の文の試験。
+「Entry の条件」「Exit の条件」の機械の文のテスト。
 
 人工のカードを使う（`tests.fixtures.hypothesis_cards` の既定のカードと、それを書き換えた
 カード）。値は書式を示すための仮の値で、成績を見て選んでいない。本物のカードは、既存の文が変わら
@@ -131,7 +131,7 @@ def _without_description(component: str, version: int) -> ComponentRegistry:
     return build_registry(registrations)
 
 
-# --- Entry の条件・Exit の条件（トレードの図が使う。試験 R7 の材料） ---------------------------
+# --- Entry の条件・Exit の条件（トレードの図が使う。テスト R7 の材料） ---------------------------
 
 
 def test_entry_and_exit_conditions_are_built_from_the_component_descriptions() -> None:
@@ -750,7 +750,7 @@ def test_d1_d2_the_card_page_has_the_top_bar_and_no_back_links(tmp_path: Path) -
         assert "<h2>1. ひとことで</h2>" in text
         assert re.search(r"(?:src|href|action)=['\"]?(?:https?:)?//", text) is None
         assert "fetch(" not in text and "XMLHttpRequest" not in text
-    # 相対の行き先は研究の画面の既定の置き場（runs/viewer/index.html）に届く。
+    # 相対の行き先は研究の画面の既定の保存先（runs/viewer/index.html）に届く。
     assert (out / "../index.html").resolve() == (tmp_path / "runs/viewer/index.html").resolve()
 
 
@@ -794,7 +794,7 @@ def test_the_machine_check_is_not_run_unless_asked(
     chapter = plain.split("<h3>機械の検査の結果</h3>", 1)[1].split("</section>", 1)[0]
     assert chapter == (
         "<p class='muted'>未実行（このページは、ふだんは機械の検査を当てずに作ります。"
-        "カードを取り出すときに、研究の実行基盤が同じ検査を当てます）</p>"
+        "カードを取り出すときに、Voyager Research Engine が同じ検査を当てます）</p>"
     )
     assert "--check" not in plain and "check" not in chapter and "理由の識別子" not in plain
 
@@ -819,7 +819,7 @@ def test_every_card_check_reason_has_screen_words_without_identifiers() -> None:
 
     検査に理由が足されたら、ここが落ちて言葉の足し忘れに気づく。言葉は決定 17 の決まり
     （識別子・設計書の番号を入れない、「です・ます」で文末の「。」なし）にそろえる。言葉の中の
-    数（日足 60 本・試行 4〜6）は検査の道具の値と同じ。
+    数（日足 60 本・試行 4〜6）は検査のツールの値と同じ。
     """
     from tools.ops.hypothesis_cards import screening
     from tools.ops.hypothesis_cards.history import HISTORY_LIMIT_DAILY_BARS
@@ -839,7 +839,7 @@ def test_every_card_check_reason_has_screen_words_without_identifiers() -> None:
 def test_the_machine_check_shows_reasons_in_words(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """`--check` の検査の結果は、不合格の理由を識別子でなく言葉で出し、検査の道具の細かい説明は
+    """`--check` の検査の結果は、不合格の理由を識別子でなく言葉で出し、検査のツールの細かい説明は
     今のまま後ろに並べる。表に無い理由は識別子のまま。検査を呼べなかったときも `TOOL_FAILURE` の
     字を出さない（D43 §9.2 の決定 18・19）。合格の文は変えない。"""
     from tools.ops.hypothesis_cards import screening
@@ -865,7 +865,7 @@ def test_the_machine_check_shows_reasons_in_words(
     assert checker(b"", None) == ("合格",)
     answers["now"] = ToolFailure("人工の道具の文")
     assert checker(b"", None) == (
-        "検査を呼べなかった（検査の道具か環境の失敗で、カードの中身の不合格ではありません: "
+        "検査を呼べなかった（検査のツールか環境の失敗で、カードの中身の不合格ではありません: "
         "人工の道具の文）",
     )
 
@@ -886,8 +886,8 @@ def test_chapter_7_names_the_chapters_to_compare_without_a_design_number() -> No
 
 # --- 7 章の細かい説明の行の画面の言葉（D43 §9.3。決定 21） -------------------------------------
 
-#: 7 章の細かい説明の行に出うる文を作る検査の道具のモジュール（書式に合うカードに当てる検査 2〜7
-#: と同じ識別子の照合、戦略の接続の文）。書式の検査（`card.py`）の文は 7 章に出ない（下の試験）。
+#: 7 章の細かい説明の行に出うる文を作る検査のツールのモジュール（書式に合うカードに当てる検査 2〜7
+#: と同じ識別子の照合、戦略の接続の文）。書式の検査（`card.py`）の文は 7 章に出ない（下のテスト）。
 _DETAIL_SOURCES = ("screening.py", "normalize.py")
 _JAPANESE = re.compile(r"[぀-ゟ゠-ヺー-ヿ一-鿿]")
 #: 画面に残してはいけない内部の名前の形（設計書の番号・決定や仮置きの番号・節の番号・事前検査の
@@ -900,11 +900,12 @@ _PLAIN_ASCII_WORDS: set[str] = set()
 
 
 def _detail_source_samples() -> list[tuple[str, str]]:
-    """検査の道具が細かい説明として返しうる文の型を、ソースから 1 つずつ取り出す。
+    """検査のツールが細かい説明として返しうる文の型を、ソースから 1 つずつ取り出す。
 
     関数の中の日本語を含む文字列（f-string は埋める所を `X` にした見本）のうち、docstring・
-    道具の失敗（`ToolFailure`。7 章では「検査を呼べなかった（…）」の 1 行になる）と、照合から外した
-    出どころのメモ（`skipped.append`。画面に出ない）を除いたもの。道具に文が足されたらここに現れる。
+    ツールの失敗（`ToolFailure`。7 章では「検査を呼べなかった（…）」の 1 行になる）と、
+    照合から外した出どころのメモ（`skipped.append`。画面に出ない）を除いたもの。
+    ツールに文が足されたらここに現れる。
     """
     import ast
 
@@ -973,8 +974,8 @@ def _assert_plain(text: str) -> None:
 
 def test_every_detail_line_form_has_screen_words_or_has_no_internal_names() -> None:
     """7 章に出うる細かい説明の文の型は、すべて表の言葉になるか、内部の名前を含まず元の文のまま
-    出る（D43 §9.3。決定 21）。道具に内部の名前を含む文が足されて表に無ければ、ここが落ちる。
-    表の行はどれも道具の文の型に当たる（道具の文が変わって表の行が使われなくなっても落ちる）。"""
+    出る（D43 §9.3。決定 21）。ツールに内部の名前を含む文が足されて表に無ければ、ここが落ちる。
+    表の行はどれもツールの文の型に当たる（ツールの文が変わって表の行が使われなくなっても落ちる）。"""
     samples = _detail_source_samples()
     assert len(set(samples)) >= 20  # 取り出しが壊れていない
     used: set[str] = set()
@@ -1085,7 +1086,7 @@ def test_detail_words_keep_values_and_leave_other_lines_as_they_are() -> None:
 def test_the_check_command_still_prints_the_tool_lines(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """`check` コマンドの端末の出力（AI のカードの書き手が読む）は、理由の識別子と検査の道具の
+    """`check` コマンドの端末の出力（AI のカードの書き手が読む）は、理由の識別子と検査のツールの
     元の文のまま（D43 §9.3。画面だけを直す）。"""
     from tools.ops.hypothesis_cards import cli, screening
 

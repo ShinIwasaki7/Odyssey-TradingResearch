@@ -32,7 +32,7 @@ import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
-#: 版管理の対象にする `data/` の置き場。ここに無い置き場は、丸ごと git 管理外。
+#: 版管理の対象にする `data/` の保存先のフォルダ。ここに無いフォルダは、丸ごと git 管理外。
 DATA_PLACES = {"raw", "snapshots", "spread_tables", "swap_discrepancy", "swap_tables"}
 
 #: git 管理外であるべきパス。原データ・snapshot 実体・実行成果物。
@@ -46,7 +46,7 @@ IGNORED_PATHS = [
     "data/snapshots/_pending/p1/integrity_report.json",
     "data/snapshots/_pending/p1/USDJPY_1h_bid/RESEARCH_HISTORY/bars.parquet",
     # 補充分（ADR-0013 2026-10-01 改訂、D03 §14.11）: 補充した足のファイル・tick の保管場所・
-    # 作業ディレクトリ・置き場の直下の迷い込んだファイルは git 管理外。
+    # 作業ディレクトリ・保存先のフォルダの直下の迷い込んだファイルは git 管理外。
     f"data/raw/market/refill/{'a' * 64}/USDJPY_15m_refill.csv",
     f"data/raw/market/refill/{'a' * 64}/.tmp-refill_manifest.json-1-x",
     "data/raw/market/refill/_ticks/USDJPY/2020/11/30/00h/lock",
@@ -61,24 +61,24 @@ IGNORED_PATHS = [
     "research/quality_access_log.lock",
     # 採用審査の審査台帳の追記のロック（D16 §10.2）。版管理しない。
     "research/adoption_reviews.lock",
-    # スワップの値の版の表・止まった回と測るだけの回の置き場（D29 仮置き 38・43）。
+    # スワップの値の版の表・止まった回と測るだけの回の保存先（D29 仮置き 38・43）。
     # 版管理しない。
     f"data/swap_tables/{'e' * 64}/table.csv",
     f"data/swap_tables/{'e' * 64}/check_report.html",
     f"data/swap_tables/_failed/{'e' * 64}/{'f' * 64}/check_report.json",
     f"data/swap_tables/_measure/{'e' * 64}/{'f' * 64}/measure.html",
-    # スワップの値の版の封印の部分（通貨ペア × 区分 × 取引週）と組み立ての途中の置き場（D29 仮置き
+    # スワップの値の版の封印の部分（通貨ペア × 区分 × 取引週）と組み立ての途中の保存先（D29 仮置き
     # 152・162【決定】）。`data/swap_tables/*/*` の規則で版管理の外。
     f"data/swap_tables/{'e' * 64}/sealed/USDJPY/HOLDOUT_SINCE_2024/20240101T0000Z.csv",
     f"data/swap_tables/{'e' * 64}/sealed/AUDUSD/FORWARD_HOLDOUT/20261101T2200Z.csv",
     f"data/swap_tables/.staging-{'e' * 64}-1/sealed/USDJPY/HOLDOUT_SINCE_2024/20240101T0000Z.csv",
-    # 幅の表の版の値の表・補正の値・封印の部分の系列・組み立ての途中の置き場（D50 第6.1節・決定
+    # 幅の表の版の値の表・補正の値・封印の部分の系列・組み立ての途中の保存先（D50 第6.1節・決定
     # P8・P9）。版管理しない。
     f"data/spread_tables/{'e' * 64}/table.csv",
     f"data/spread_tables/{'e' * 64}/correction.json",
     f"data/spread_tables/{'e' * 64}/sealed/USDJPY/HOLDOUT_SINCE_2024/20240101T0000Z.csv",
     f"data/spread_tables/.staging-{'e' * 64}/manifest.json",
-    # スワップのズレの測定の正規化した入力の表・人間が見る結果のページ・組み立ての途中の置き場
+    # スワップのズレの測定の正規化した入力の表・人間が見る結果のページ・組み立ての途中の保存先
     # （D29 仮置き 72、D29-18 (a)）。版管理しない。BIS・くりっく 365 の原ファイルも版管理しない。
     f"data/swap_discrepancy/inputs/bis/{'e' * 64}/table.csv",
     f"data/swap_discrepancy/measure/{'e' * 64}/report.html",
@@ -86,7 +86,8 @@ IGNORED_PATHS = [
     "data/swap_discrepancy/stray.txt",
     "data/raw/bis_cbpol/2026-12-02/WS_CBPOL_D.csv",
     "data/raw/tfx_click365/2026-12-02/2017.csv",
-    # 知らない置き場と、`data/` の直下のファイル（中身の名前が追跡するものと同じでも入れない）。
+    # 知らない保存先のフォルダと、`data/` の直下のファイル
+    # （中身の名前が追跡するものと同じでも入れない）。
     "data/new_place/prices.csv",
     "data/new_place/v1/manifest.json",
     "data/prices.csv",
@@ -113,7 +114,7 @@ SECRET_PATHS = [
     "id_dsa",
     "credentials.json",
     "configs/credentials_oanda.json",
-    # 戻す規則（`!`）のある置き場の中でも入れない。
+    # 戻す規則（`!`）のある保存先のフォルダの中でも入れない。
     "docs/runs/credentials.json",
     f"data/spread_tables/{'e' * 64}/credentials.json",
 ]
@@ -235,7 +236,8 @@ def _opens_another_data_place(rule: str) -> bool:
 
 
 def test_only_the_known_data_places_can_be_tracked() -> None:
-    """`data/` の下で戻す置き場は `DATA_PLACES` だけで、追跡しているファイルもその中だけにある。"""
+    """`data/` の下で戻す保存先のフォルダは `DATA_PLACES` だけで、追跡しているファイルも
+    その中だけにある。"""
     rules = (REPO_ROOT / ".gitignore").read_text(encoding="utf-8").splitlines()
     assert "/data/*" in rules
     assert {f"!/data/{place}/" for place in DATA_PLACES} <= set(rules)
@@ -372,7 +374,8 @@ def test_the_spread_table_record_may_be_tracked(path: str) -> None:
     ],
 )
 def test_other_spread_table_files_must_not_be_tracked(path: str) -> None:
-    """値のファイル・ほかの名前・ほかの深さは、強制追加されていれば見張りが落とす（決定 P9）。"""
+    """値のファイル・ほかの名前・ほかの深さは、強制追加されていればガードテストが落とす
+    （決定 P9）。"""
     assert not _is_spread_table_record(path)
 
 
@@ -473,7 +476,7 @@ def test_snapshot_directory_lists_exactly_the_tracked_files(tmp_path: Path) -> N
 
 
 def test_refill_directory_lists_exactly_the_manifest_and_validation(tmp_path: Path) -> None:
-    """補充の置き場で追跡されるのは補充分ごとの manifest と検証記録だけ（ADR-0013、D03 §14.11）。
+    """補充の保存先で追跡されるのは補充分ごとの manifest と検証記録だけ（ADR-0013、D03 §14.11）。
 
     原データの 20 ファイル・補充した足のファイル・tick の保管場所・作業ディレクトリは追跡しない。
     実リポジトリには触れず、`.gitignore` を複製した一時リポジトリで git 自身に列挙させる。

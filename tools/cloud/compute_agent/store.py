@@ -1,13 +1,14 @@
-"""研究の置き場（S3）の物を読み書きする小さな口（計算機の係と、手で 1 本出す道具が使う）。
+"""研究の保存先（S3）の物を読み書きする小さな口（計算機の係と、手で 1 本出すツールが使う）。
 
-D37 §4.3 の研究の置き場のうち、`data/`・`runs/`・`jobs/` だけを扱う（`sealed/` には触れない。
+D37 §4.3 の研究の保存先のうち、`data/`・`runs/`・`jobs/` だけを扱う（`sealed/` には触れない。
 バケットの決まりの明示の拒否で読めない）。呼ぶ S3 の操作は `ALLOWED_S3_OPERATIONS` の 6 つだけで、
-試験（botocore の Stubber）で固定する（D37 の仮置き 59・61 と同じ考え方）。
+テスト（botocore の Stubber）で固定する（D37 の仮置き 59・61 と同じ考え方）。
 
 書く物には、中身の SHA-256 を物の付記（`x-amz-meta-sha256`）として持たせる（D37 §5.3.3）。
 
-実行器の置き場の口（D37 §5.3、実装 PR 5。`tools/ops/research_runner/` の中）とは別の、計算機の係の
-ための口（本 PR の仮置き）。PR 5 の置き場の口が入った後に、同じ形の操作をそちらに寄せる。
+Voyager Research Engine の保存先の口（D37 §5.3、実装 PR 5。`tools/ops/research_runner/` の中）とは別
+の、計算機の係のための口（本 PR の仮置き）。PR 5 の保存先の口が入った後に、
+同じ形の操作をそちらに寄せる。
 """
 
 from __future__ import annotations
@@ -40,7 +41,7 @@ __all__ = [
 REGION: Final = "ap-northeast-1"
 #: 物の付記の名前（中身の SHA-256。16 進 64 文字）。
 SHA256_METADATA: Final = "sha256"
-#: この口が呼ぶ S3 の操作（試験で固定する）。
+#: この口が呼ぶ S3 の操作（テストで固定する）。
 ALLOWED_S3_OPERATIONS: Final = frozenset(
     {"list_objects_v2", "head_object", "get_object", "put_object", "copy_object", "delete_object"}
 )
@@ -51,7 +52,7 @@ _CONDITION_FAILED: Final = frozenset({"PreconditionFailed"})
 
 
 class StoreError(Exception):
-    """置き場に届かない・断られた（呼び手は間隔を空けてやり直してよい）。"""
+    """保存先に届かない・断られた（呼び手は間隔を空けてやり直してよい）。"""
 
 
 @dataclass(frozen=True, slots=True)
@@ -76,7 +77,7 @@ class ObjectHead:
 
 
 class ObjectStore(Protocol):
-    """研究の置き場の物の読み書き（S3 の実装と、試験の偽物が満たす）。"""
+    """研究の保存先の物の読み書き（S3 の実装と、テストの偽物が満たす）。"""
 
     def list(self, prefix: str) -> list[ObjectInfo]: ...
 
@@ -172,7 +173,7 @@ def _describe(error: BaseException) -> str:
 
 
 class S3ObjectStore:
-    """研究の置き場の S3 の実装（boto3 の client を受け取る）。"""
+    """研究の保存先の S3 の実装（boto3 の client を受け取る）。"""
 
     __slots__ = ("_bucket", "_client")
 
@@ -305,7 +306,7 @@ class S3ObjectStore:
             raise StoreError(f"ファイルを読めない（{path}）: {_describe(exc)}") from exc
 
     def copy(self, source: str, target: str) -> None:
-        """同じ置き場の中で写す（付記も写る。5 GB まで）。"""
+        """同じ保存先の中で写す（付記も写る。5 GB まで）。"""
         try:
             self._client.copy_object(
                 Bucket=self._bucket,

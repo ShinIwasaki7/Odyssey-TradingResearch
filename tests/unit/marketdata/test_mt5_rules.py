@@ -69,7 +69,7 @@ def test_load_mt5_rules_reads_and_cross_checks_the_files() -> None:
 def test_the_oanda_calendar_equals_version_2_minus_the_holiday_definition() -> None:
     """D03 §15.6 の 1: `fx_ny17_oanda` 版 1 の 2017〜2023 年のセッションの分は、版 2
     のセッションの分から
-    休場の定義ファイルの 11 行の区間を除いたもの（除かれた分 2,500）。道具の再集計（付録 K-14）
+    休場の定義ファイルの 11 行の区間を除いたもの（除かれた分 2,500）。ツールの再集計（付録 K-14）
     と本番の
     休場が同じであることの 1 分単位の照合（D12 §11.13 の 15）。"""
     rules = load_mt5_rules(REPO)
@@ -240,7 +240,8 @@ def test_counting_rules_file_is_required(tmp_path: Path) -> None:
 
 
 def test_the_file_table_matches_the_survey_tool_for_every_day() -> None:
-    """D12 §11.13 の行 1（D03 §15.9 の 4）: 表のファイルと、付録 K-12・K-14 の集計に使った道具の関数
+    """D12 §11.13 の行 1（D03 §15.9 の 4）: 表のファイルと、付録 K-12・K-14 の集計に使った
+    ツールの関数
     （`tools/survey/mt5_gap_aggregate.time_rule`）が、8 通貨 × 2017-01-01〜2023-12-31
     の全暦日で同じ行・
     区分・標準の変換・候補の変換を返す（設計 PR で行った突き合わせの回帰テスト）。"""

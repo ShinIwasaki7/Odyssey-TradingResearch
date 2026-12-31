@@ -14,7 +14,7 @@
 
 場面は設計書の 6 つ（場面の名前は `SCENES` の鍵）:
 
-1. `v3`: 研究ポリシーの版 3（機構の確認）の探索。何も無い成果物の基点から走らせる。
+1. `v3`: 研究ポリシーの版 3（機構の確認）の探索。何も無い成果物の基点から実行する。
 2. `v4`: 版 4（前提の記録と比較の前提が通貨ごとの形。試行数の上限 3）の探索。
 3. `v5`: 版 5（共通基準の判定。損失の側の判定の 3 群と局面を持つ形）の探索。
 4. `v6_swap`: 版 6 のスワップを計上する探索（手数料 0・実験設定に `swap_table`。人工の値の版）。
@@ -29,9 +29,9 @@
 
 時間を抑えるため、試行は 1 軸 × 2 値（2 試行。`rejected` だけ 2 軸 × 2 値の 4 試行）にし、
 `v3` だけが run を計算する。`v4`・`v5`・失敗・途中停止は `v3` が作った run と評価の成果物を写した
-基点から走らせる（同じ設定の単位は既存の run を再利用する。D07 §19.6。試行記録の `run_reused` は
+基点から実行する（同じ設定の単位は既存の run を再利用する。D07 §19.6。試行記録の `run_reused` は
 真になる）。
-`v6_swap` は計上する run が別の識別子なので、何も無い基点から走らせる。
+`v6_swap` は計上する run が別の識別子なので、何も無い基点から実行する。
 
 比べ方（PR 1-1 の `test_artifact_tree_identity.py` と同じ考え方）: parquet は列名・列の型・全行、
 JSON・Markdown・実行の印（`execution.lock`）はバイト列（JSON をバイト列で比べるのは PR 1-1・1-2 の
@@ -41,7 +41,7 @@ JSON・Markdown・実行の印（`execution.lock`）はバイト列（JSON を�
 保存物か報告が変わることを設計で決めた変更のときだけである（D35 の段階 2・3 では写さない）。
 
 人工データだけを使う（実価格・成績は読まない）。報告の全文には人工データの結果の数値が入るが、
-試験は値の意味を見ず、全文の一致だけを見る。
+テストは値の意味を見ず、全文の一致だけを見る。
 """
 
 from __future__ import annotations
@@ -70,7 +70,7 @@ from odyssey_fx.evaluation.adapters.fs_store import (
     evaluation_directory,
     read_unit_records,
 )
-from odyssey_fx.evaluation.application import run_experiment
+from odyssey_fx.evaluation.application import search_execution
 from odyssey_fx.evaluation.application.manifest import TRADE_SWAP_COLUMNS, RunEvaluationId
 from odyssey_fx.evaluation.domain import research_policy
 from odyssey_fx.evaluation.domain.research_policy import PolicyCheckResult
@@ -146,7 +146,7 @@ class _Scene:
     axes: str
     trials: int
     code: int | None  # None = 処理が例外で止まる（途中停止）
-    seeded: bool  # `v3` の run と評価の成果物を写した基点から走らせるか
+    seeded: bool  # `v3` の run と評価の成果物を写した基点から実行するか
 
 
 SCENES: Final[Mapping[str, _Scene]] = {
@@ -195,11 +195,11 @@ def artifact_tree(root: Path) -> dict[str, str]:
 
 
 def _workspace(root: Path) -> T02Workspace:
-    """T02 の作業場に、試験用の研究ポリシーの版 3〜6 と人工の値の版を足したもの。
+    """T02 の作業場に、テスト用の研究ポリシーの版 3〜6 と人工の値の版を足したもの。
 
     版 5・6 は用途が共通基準の判定で、前提の記録の snapshot を作業場の 2 つの snapshot にする
     （`test_policy_v6_swap_entry.build_setup` と同じ形）。版 6 の比較の前提の `swap` は作業場の
-    置き場に書いた人工の値の版を指す。
+    保存先に書いた人工の値の版を指す。
     """
     patch = pytest.MonkeyPatch()
     patch.setattr(composition, "code_version", lambda: FIXED_CODE_VERSION)
@@ -380,7 +380,7 @@ def _observe_all(root: Path) -> dict[str, _Observed]:
             directory = _version(out, name)
             with pytest.MonkeyPatch.context() as local:
                 if name == "post_run_failed":
-                    local.setattr(run_experiment, "check_evaluation_rule", _failing_rule)
+                    local.setattr(search_execution, "check_evaluation_rule", _failing_rule)
                 if name == "interrupted":
                     local.setattr(composition, "FileSystemExperimentStore", _StoppingStore)
                     with pytest.raises(_Stopped):
@@ -519,8 +519,8 @@ def test_the_ledger_has_the_lines_of_each_scene(observed: dict[str, _Observed]) 
 def test_the_seeded_scenes_reuse_the_runs_and_the_others_do_not(
     observed: dict[str, _Observed],
 ) -> None:
-    """`v3`・`v6_swap` は run を計算し、写した基点から走らせた場面はすべての単位で run を再利用する
-    （試行記録の `run_reused`。固定値がどちらの経路を固定しているかの確かめ）。
+    """`v3`・`v6_swap` は run を計算し、写した基点から実行した場面はすべての単位で run を再利用する
+    （試行記録の `run_reused`。固定値がどちらの経路を固定しているかの検査）。
 
     `v3`・`v6_swap` にも再利用の単位がある: fold 0 の検証区間と fold 1 の選定区間は同じ区間なので
     （`TWO_FOLD_SPLIT`）、同じ試行の単位は同じ実験の中で先の run を再利用する。

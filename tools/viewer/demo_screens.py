@@ -1,10 +1,10 @@
 """人工のデータの見本の画面を作るコマンド（D43 §11.3、実装 PR 1。PR 2〜4 で足す）。
 
 人間が見本（ゴール。`docs/design/D43_mockup/`）と実物を見比べる（D43 §11.2 の照合表）ために、
-**すべて架空の材料**（カード 3 枚・研究の実行基盤の状態・場所の記録・出来事の記録・外の仕事の
-記録・計算機の設定・請求の記録）を一時のフォルダに作り、そこから本物の道具の関数で画面を書く。本物の
-`runs/`・作業用の写し・`research/` は開かない（D43 §10）。カードの名前・通貨・時刻・金額は
-すべて架空（成績・判定の値は無い）。
+**すべて架空の材料**（カード 3 枚・Voyager Research Engine の状態・場所の記録・出来事の記録・
+外の仕事の記録・計算機の設定・請求の記録）を一時のフォルダに作り、そこから本物のツールの関数で
+画面を書く。本物の `runs/`・作業用の写し・`research/` は開かない（D43 §10）。カードの名前・通貨・
+時刻・金額はすべて架空（成績・判定の値は無い）。
 
 使い方::
 
@@ -13,18 +13,19 @@
 書くもの（`--out` の下。上の帯の行き先は同じフォルダの中で届く）:
 
 - `progress.html`: 進行状況の画面（照合表の P1・P2・P4〜P7。P4 は 3 つの箱「実際の請求（M/D
-  まで）」「月末の請求見込み」「実行基盤の計算（いま）」。請求は架空の記録から読み、AWS は
-  呼ばない）。
+  まで）」「月末の請求見込み」「Voyager Research Engine の計算（いま）」。請求は架空の記録から
+  読み、AWS は呼ばない）。
 - `index.html`: 戦略と結果の一覧のページ（照合表の R1〜R12・R14。架空の 45 戦略: 終わった戦略
   37 件（表示名の重なる 2 件・両組で割れた 1 件・結果なし 1 件・去年に終わった 1 件を含む）・
-  カードより前の実験 3 件・見本のカード 4 枚（進行中 1・待ち 1・終わった 2）・実行基盤の状態に
-  だけあるカード 1 枚。動作確認の実験 2 件は一覧に出ない）。
+  カードより前の実験 3 件・見本のカード 4 枚（進行中 1・待ち 1・終わった 2）・Voyager Research
+  Engine の状態にだけあるカード 1 枚。動作確認の実験 2 件は一覧に出ない）。
 - `strategies/<実験の名前>.html`: 戦略のページ（照合表の S1〜S11）。「診断」のタブ（D48 §9.2 の
   照合表 G1〜G10）の見本は `c_a20261205_trend_reclaim_eurjpy` の版 2（両方の組に要点）と版 1
   （候補の組の件数が少ない）と、終わった戦略の 2〜5・7 件目の最新の版（一部だけ出せない・候補の組
-  だけ読めない・候補の組だけ出せなかった・両方の組が読めない・区分の平均がすべて同じ。
-  `DIAGNOSTICS_DEMO`）。ほかの版は「取引の診断を作るようになる前に走った版」の文を出す。値は
-  すべて架空（`tools.viewer.demo_diagnostics`）。
+  だけ読めない・候補の組だけ出せなかった・両方の組が読めない・区分の平均がすべて同じ）と、
+  9〜11 件目の最新の版（費用の前提の注記: 時刻で変わる幅・混ざる・確かめられない。D48 第9.6節）と、
+  13 件目の版（候補の組を実行していない。D68 第3.3節）（`DIAGNOSTICS_DEMO`）。ほかの版は「取引の
+  診断を作るようになる前に実行した版」の文を出す。値はすべて架空（`tools.viewer.demo_diagnostics`）。
 - `cards/<カード>.html`: 詳しい説明のページ（照合表の D1・D2）。
 - `variants/*.html`: 進行状況の画面の見出しの 4 つの場合（P3）と、始めたカードの枚数の上限を
   置いたとき（P8）と、外の仕事の記録が読めないとき（P4 の 3 つ目の箱の「数えられません」）と、
@@ -36,7 +37,7 @@
 - `variants/card_check_failed/<カード>.html`・`variants/card_check_unavailable/<カード>.html`:
   機械の検査を当てた（`--check`）詳しい説明のページ。7 章の「機械の検査の結果」が、検査に落ちた
   ときと、検査を呼べなかったときの文（D43 §9.2 の決定 18・19）。
-- `variants/results_fallback/`: 実行基盤の状態が読めないときの一覧（R13）。
+- `variants/results_fallback/`: Voyager Research Engine の状態が読めないときの一覧（R13）。
   `variants/results_stale/`: 作業用の写しを 2 時間前に取ってきた一覧（R15。開くと右端が橙）。
 
 `--out` のフォルダにある同じ名前のファイルは上書きする。ほかのファイルには触れない。
@@ -89,7 +90,7 @@ from tools.viewer.progress_data import Paths, collect
 
 __all__ = ["DEMO_CARDS", "build", "main"]
 
-#: 架空のカード（識別子・口・通貨・置き場）。名前は見本の形を示すための作り物。
+#: 架空のカード（識別子・口・通貨・保存先）。名前は見本の形を示すための作り物。
 DEMO_CARDS: Final = (
     ("a-20261210-ema-pullback", "ai", "USDJPY", "taken"),
     ("h-20261212-range-breakout", "human", "GBPJPY", "queue"),
@@ -106,9 +107,10 @@ _STOPPED_CARD: Final = ("a-20261211-swing-retest", "ai", "GBPUSD")
 _DEMO_GLOBAL_REASONS: Final = ("SAME_FAILURE_TWICE", "USAGE_LIMIT", "CLOUD_BUDGET")
 _DEMO_CARD_REASONS: Final = ("HUMAN_CARD_STOP",)
 
-#: 架空の計算機の設定（D43 §7.2 の箱を出すため、架空の研究の置き場を書く）。単価は 1 時間
-#: ちょうど 1 ドルになる架空の値（計算機 0.95 ＋ 公開の IP 0.05。ディスクは 0 GiB）で、置き場の
-#: 月の見込みは 2 ドル。写しの根は一時のフォルダの中の、作らない場所（見本は写しを読まない）。
+#: 架空の計算機の設定（D43 §7.2 の箱を出すため、架空の研究の保存先を書く）。単価は 1 時間
+#: ちょうど 1 ドルになる架空の値（計算機 0.95 ＋ 公開の IP 0.05。ディスクは 0 GiB）で、保存先の
+#: 月の見込みは 2 ドル。写しのルートディレクトリは一時のフォルダの中の、作らない場所（見本は
+#: 写しを読まない）。
 _COMPUTE: Final = """schema_version: 1
 place: mac
 aws:
@@ -278,7 +280,7 @@ def _job(
 def _write_jobs(jobs: JobStore, now: datetime) -> None:
     """架空の外の仕事の記録（D43 §7.2 の材料。単価は 1 時間 1 ドル）。
 
-    - 動いている AWS のカード: 1 時間 12 分走っている run（使った分 1.20、残りの予約 1.80）。
+    - 動いている AWS のカード: 1 時間 12 分実行している run（使った分 1.20、残りの予約 1.80）。
     - 終わった AWS のカード: 版 2 の run 2 時間 30 分（2.50）と審査 36 分（0.60）、先月（UTC）の
       版 1 の run 1 時間（1.00。今月の数えには入らず、カードの計算費用には入る）。
     - Mac のカード（`h-20261201-dow-fib-sample`）: 記録なし（「$0（Mac）」）。
@@ -311,7 +313,8 @@ def _write_state(
     step_ago: timedelta = timedelta(minutes=1),
     stopped_reasons: Sequence[str] = (),
 ) -> None:
-    """架空の研究の実行基盤の状態（動いているカード 1 枚・終わったカード 1 枚）と場所の記録。
+    """架空の Voyager Research Engine の状態（動いているカード 1 枚・終わったカード 1 枚）と
+    場所の記録。
 
     `stopped_reasons` があれば、その理由で止まっている架空のカード（`_STOPPED_CARD`）を 1 枚足す
     （止まりの理由の言葉を見る場合。D43 §9 の決定 16・17）。
@@ -420,8 +423,8 @@ def _bill_cases(now: datetime) -> dict[str, BillRecord | None]:
 
 # --- 戦略と結果の架空の材料（D43 §11.3、実装 PR 2） --------------------------------------------
 
-#: 研究の実行基盤の状態にだけある架空のカード（カードのファイルがまだ主の作業木に無い。
-#: 照合表 S11）。
+#: Voyager Research Engine の状態にだけある架空のカード（カードのファイルがまだメインの worktree に
+#: 無い。照合表 S11）。
 _NOT_HERE_CARD: Final = ("a-20261214-gap-fade", "ai", "EURUSD")
 #: 架空の戦略の題（カードの `title` の形）。2 語を組み合わせて 36 個を作る。
 _TITLE_HEADS: Final = ("trend", "range", "swing", "pivot", "channel", "momentum")
@@ -637,6 +640,10 @@ DIAGNOSTICS_DEMO: Final[dict[int, str]] = {
     3: "unavailable",
     4: "unreadable",
     6: "tied",
+    8: "spread_table",
+    9: "spread_mixed",
+    10: "spread_unknown",
+    12: "standard_only",
 }
 #: 「診断」のタブの主な見本の戦略（版 2 = 両方の組に要点、版 1 = 候補の組の件数が少ない）。
 DIAGNOSTICS_MAIN: Final = "c_a20261205_trend_reclaim_eurjpy"
@@ -714,7 +721,7 @@ def _results_world(repo: Path, now: datetime) -> None:
             continue  # 待ちのカードの図はまだ無い（図の書き手は取り出しの後）
         raw = (repo / "research" / "hypotheses" / place / f"{card_id}.yaml").read_bytes()
         (figures / f"{card_id}.figure.yaml").write_bytes(_demo_script(card_id, raw))
-    # 状態にだけあるカード（カードのファイルがまだ主の作業木に無い。照合表 S11）。
+    # 状態にだけあるカード（カードのファイルがまだメインの worktree に無い。照合表 S11）。
     store = StateStore(repo / "runs" / "runner" / "state")
     state = store.load_global()
     if state is not None:
@@ -727,7 +734,7 @@ def _results_world(repo: Path, now: datetime) -> None:
 
 
 def _world(root: Path, now: datetime, **state: Any) -> Path:
-    """架空の主の作業木を `root` に作る（設定・カード・状態）。"""
+    """架空のメインの worktree を `root` に作る（設定・カード・状態）。"""
     configs = root / "configs" / "runner"
     configs.mkdir(parents=True, exist_ok=True)
     workcopy = json.dumps(str(root / "workcopy-not-used"))  # YAML の文字列として書く
@@ -756,8 +763,8 @@ def _results(
     fetched: str | None = None,
     diagnostics_cache: DiagnosticsCache | None = None,
 ) -> list[Path]:
-    """戦略と結果（`out/index.html` と `out/strategies/`）を本物の道具の関数で書く。詳しい説明の
-    有無は `cards`（見本の `cards/`）で見る。`diagnostics_cache` は「診断」のタブの材料の控え
+    """戦略と結果（`out/index.html` と `out/strategies/`）を本物のツールの関数で書く。詳しい説明の
+    有無は `cards`（見本の `cards/`）で見る。`diagnostics_cache` は「診断」のタブの材料のキャッシュ
     （同じ架空の世界から 2 回書くときに、架空の診断のファイルを読み直さない）。"""
     out.mkdir(parents=True, exist_ok=True)
     screen = research_viewer.collect_screen(
@@ -782,7 +789,7 @@ _GAVE_UP_CARD: Final = "h-20261212-range-breakout"
 
 def _gave_up_page(repo: Path, out: Path, temp: Path) -> Path:
     """待ちのカードの詳しい説明のページを、架空の「諦めた」の記録（図の作成の記録を書く本物の
-    書き手 `FigureStore.save`）だけを置いた台本の置き場から書く。"""
+    書き手 `FigureStore.save`）だけを置いた台本の保存先から書く。"""
     figures = temp / "figures_gave_up"
     FigureStore(figures).save(
         FigureRecord(
@@ -807,7 +814,7 @@ def _check_pages(variants: Path, temp: Path, now: datetime) -> list[Path]:
     「機械の検査の結果」の言葉を見るため。D43 §9.2 の決定 18・19）。どちらも本物の検査を当てる。
 
     - `card_check_failed/`: 同じ識別子のカードを `done/` にも置いた世界。検査 1（書式）で不合格。
-    - `card_check_unavailable/`: 見本の世界のまま（研究ポリシーの登録簿を置かない）。検査の道具が
+    - `card_check_unavailable/`: 見本の世界のまま（研究ポリシーの登録簿を置かない）。検査のツールが
       失敗して、検査を呼べない。
     """
     written: list[Path] = []
@@ -839,7 +846,7 @@ def build(out: Path, *, now: datetime | None = None) -> list[Path]:
         page = out / style.PROGRESS_PAGE
         _progress(repo, moment, style.SCREEN_PAGE, page)
         written.append(page)
-        # 2. 詳しい説明のページ（本物の道具と同じ引数。上の帯は書いた先のフォルダから決まる）。
+        # 2. 詳しい説明のページ（本物のツールと同じ引数。上の帯は書いた先のフォルダから決まる）。
         cards = out / "cards"
         for path in sorted((repo / "research" / "hypotheses").glob("*/*.yaml")):
             target = cards / path.name.replace(".yaml", ".html")
@@ -856,8 +863,8 @@ def build(out: Path, *, now: datetime | None = None) -> list[Path]:
         # 3. 戦略と結果（一覧のページと戦略のページ。D43 §5）。
         cache = DiagnosticsCache(Path(temp) / "diagnostics_cache.json")
         written.extend(_results(repo, out, moment, cards, diagnostics_cache=cache))
-        # 3'. 一覧の 2 つの場合: 実行基盤の状態が読めない（照合表 R13）と、作業用の写しの取って
-        #     きた時刻が 2 時間前（照合表 R15。ページを開くと右端が橙になる）。
+        # 3'. 一覧の 2 つの場合: Voyager Research Engine の状態が読めない（照合表 R13）と、作業用の
+        #     写しの取ってきた時刻が 2 時間前（照合表 R15。ページを開くと右端が橙になる）。
         variants = out / "variants"
         fallback = _world(Path(temp) / "results_fallback", moment)
         _results_world(fallback, moment)

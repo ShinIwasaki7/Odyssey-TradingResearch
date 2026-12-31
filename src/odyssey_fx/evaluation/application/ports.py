@@ -410,6 +410,8 @@ class TrialLedgerRefusal(Enum):
     TAIL_CHANGED = "TAIL_CHANGED"
     #: 台帳が読めない。
     READ_FAILED = "READ_FAILED"
+    #: 足す行が読込の検査に合わない（書くと、次の読込から台帳全体が読めなくなる）。
+    LINE_INVALID = "LINE_INVALID"
     #: 書き込みか同期に失敗した（行が完全に残っていれば、次の読込で有効な行になる）。
     WRITE_FAILED = "WRITE_FAILED"
 
@@ -443,9 +445,10 @@ class ExperimentStore(Protocol):
 
     **探索の実験の記録**（D09 §10.3・§10.10・§10.12・§11.1。段階5 実装 PR 4）: 開始記録・試行記録・
     選定記録・集約表・実行番号の束縛の記録を版のディレクトリの `search/` に書き（どれも既にあれば
-    何も書かずに失敗する。R4）、試行台帳（`<リポジトリの根>/research/trial_ledger.jsonl`）を読み、
-    1行ずつ追記する。同じ版の再実行の退避（「退避中」の印を含む。D09 §11.3）は、探索の記録票の
-    `save_manifest` が保存の直後に行う。
+    何も書かずに失敗する。R4）、試行台帳
+    （`<リポジトリのルートディレクトリ>/research/trial_ledger.jsonl`）を読み、1行ずつ追記する。同じ
+    版の再実行の退避（「退避中」の印を含む。D09 §11.3）は、探索の記録票の `save_manifest` が保存の
+    直後に行う。
     """
 
     def save_manifest(self, manifest: ExperimentManifest) -> ManifestSaveResult:
@@ -469,7 +472,7 @@ class ExperimentStore(Protocol):
     def write_trial_start(self, record: TrialStartRecord) -> None:
         """単位の開始記録 `search/<組>/units/f<k>_<局面>_t<i>.start.json` を書く（D09 §10.3）。
 
-        置き場は組ごと（2026-10-21 改訂。実装 PR の仮置き 47）。
+        保存先は組ごと（2026-10-21 改訂。実装 PR の仮置き 47）。
         """
         ...
 
@@ -500,7 +503,7 @@ class ExperimentStore(Protocol):
         metrics: Mapping[TrialUnitKey, tuple[MetricRecord, ...]],
     ) -> None:
         """組の集約表2つを `search/<組>/` に書く（D09 §11.2、D07 v2.11 §3。2026-10-21 改訂で
-        組ごとの置き場。実装 PR の仮置き 47）。
+        組ごとの保存先。実装 PR の仮置き 47）。
 
         記録票（割当・コンパイル結果）・選定記録（候補の区分・選んだ試行）・試行記録（run と評価の
         項目）から行を作る。指標の行は、選定・判定に使った各単位の指標（`metrics`。試行記録の
@@ -583,7 +586,7 @@ class SegmentPlanner(Protocol):
     ので、記録票の時点では作れない（D13 §4.7）。合成は独立口座の単位と同じ材料（組の snapshot・
     口座・ポリシー・執行系列・seed・コンパイル結果）から、実行区間・初期残高・run の終わり方
     `CLOSE_ALL` だけを変えた `RunConfig` と、その `ConfigDigest`・予測 `RunId` を返し、その設定を
-    走らせてよい設定として runner に登録する。
+    実行してよい設定として runner に登録する。
     """
 
     def plan(
@@ -674,8 +677,9 @@ class HoldoutAccessLog(Protocol):
     def require_published_base(self, paths: Sequence[str]) -> None:
         """origin の既定ブランチに知らない追記が無いことを確かめる（ADR-0014 の消費の手順 (1)）。
 
-        `paths` はこれから commit するファイル（リポジトリの根からの相対パス）。作業木のそれらの
-        ファイルが、手元の最新の commit の内容の後ろに行を足しただけであることも確かめる。
+        `paths` はこれから commit するファイル（リポジトリのルートディレクトリからの相対パス）。
+        worktree のそれらのファイルが、手元の最新の commit の内容の後ろに行を足しただけであることも
+        確かめる。
         """
         ...
 

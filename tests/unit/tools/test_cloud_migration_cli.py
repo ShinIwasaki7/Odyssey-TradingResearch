@@ -1,4 +1,4 @@
-"""移す道具の入口。下見は AWS を呼ばないこと、`--go` と前提の印、手元を消さないこと。"""
+"""移すツールの入口。下見は AWS を呼ばないこと、`--go` と前提の印、手元を消さないこと。"""
 
 from __future__ import annotations
 
@@ -178,7 +178,7 @@ def test_go_end_to_end_with_fake_store(repo: Path, tmp_path: Path) -> None:
     assert deletable == payload["deletable_paths"]
     assert f"data/snapshots/{SNAPSHOT_ID}/manifest.json" not in deletable
     assert any(key.startswith("migration/") and "/verify-" in key for key in fake.objects)
-    # 道具は手元を消さない
+    # ツールは手元を消さない
     assert _local(repo) == before
     # 報告は上書きしない
     code, _ = _run(

@@ -1,10 +1,10 @@
-"""組み立ての道具と、CI が使う部品・uv の版が固定されていること。
+"""組み立てのツールと、CI が使う部品・uv の版が固定されていること。
 
 決めは D01 §11・D02 §9.4・D08 §12 の【2026-12-27 注記】にある。
 
-`uv.lock` が固定するのは、実行と開発に使う部品だけである。このリポジトリ自身を組み立てる道具
+`uv.lock` が固定するのは、実行と開発に使う部品だけである。このリポジトリ自身を組み立てるツール
 （`[build-system]`）と、CI が取り込む部品・uv は固定しないので、書いた所で版を決めておかないと、同じ
-コミットでも走らせた日によって違う版が選ばれる。
+コミットでも実行した日によって違う版が選ばれる。
 
 CI の静的検査は、`uv.lock` が `pyproject.toml` と合っていることも確かめる（D02 §9.4）。
 """
@@ -22,7 +22,7 @@ import yaml
 REPO_ROOT = Path(__file__).resolve().parents[2]
 WORKFLOWS = sorted((REPO_ROOT / ".github" / "workflows").glob("*.y*ml"))
 
-#: 組み立ての道具（hatchling）、それが引く部品、uv が `src/` を直接指す形で入れるときに要る部品。
+#: 組み立てのツール（hatchling）、それが引く部品、uv が `src/` を直接指す形で入れるときに要る部品。
 BUILD_TOOLS = {
     "editables",
     "hatchling",
@@ -112,7 +112,7 @@ def test_the_static_job_rejects_a_stale_lock_file() -> None:
 
 @each_workflow
 def test_uv_run_never_rewrites_the_lock_file(path: Path) -> None:
-    """付け忘れた `uv run` は、`uv.lock` を黙って作り直し、確かめていない版で走る。"""
+    """付け忘れた `uv run` は、`uv.lock` を黙って作り直し、確かめていない版で実行される。"""
     found = [
         line.strip()
         for step in _steps(path)

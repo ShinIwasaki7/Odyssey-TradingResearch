@@ -492,7 +492,7 @@ def test_other_pair_e1_without_conflict_changes_nothing(e1: str | None) -> None:
     assert ev.auto_plan == base.auto_plan
 
 
-# --- 人間の回答（評価の道具に C5・C8 を当てる (a)）: 観測と現行基準の区分を分ける -----------------
+# --- 人間の回答（評価のツールに C5・C8 を当てる (a)）: 観測と現行基準の区分を分ける ---------------
 
 
 def _current(ev: ts.Evaluation, pair: str, year: int, state: str) -> dict[str, Any]:

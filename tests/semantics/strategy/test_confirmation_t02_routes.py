@@ -521,7 +521,7 @@ def test_the_trigger_waits_while_the_market_state_chain_waits() -> None:
 def test_a_waiting_confirmation_is_skipped_when_its_opportunity_expires() -> None:
     """D05 §6.8 の手順2: 待機のあいだに機会が終わった要求は見送りで閉じ、出来事に理由を残す。
 
-    確認部品に「条件が届くまで待つ」版の契約を試験用に登録し、15分足の EMA と比較も待つ版に
+    確認部品に「条件が届くまで待つ」版の契約をテスト用に登録し、15分足の EMA と比較も待つ版に
     差し替える。09:00Z 以降の15分足を3時間遅らせると、09:15Z〜09:45Z の確認要求は条件を待った
     まま（追い越されても待ち続ける設定）、10:00Z に機会が確認期限で `EXPIRED` になる。3件とも
     見送りで決着し、確認試行も `WAITING` から `SKIPPED` へ置き換わる。
@@ -587,7 +587,7 @@ def test_the_run_end_settles_a_waiting_confirmation_and_its_attempt() -> None:
 def test_only_the_execution_filter_output_decides_the_confirmation() -> None:
     """D05 §7.7: 同じ使用箇所が同じ型の出力を他にも返しても、成否は役割の出力だけで決まる。
 
-    役割の出力が未成立（開始足で EMA を上回らない）で、もう1つの出力が成立を返す試験用の
+    役割の出力が未成立（開始足で EMA を上回らない）で、もう1つの出力が成立を返すテスト用の
     契約を使う。機会は `OPEN` のまま、確認試行は未成立で、注文意図は起動しない。
     """
     echo = _filter_with_an_inverted_echo()
@@ -641,7 +641,7 @@ def _waiting_filter_run() -> ConfirmationRun:
 
 
 def _filter_waiting_for_the_condition() -> ComponentRegistration:
-    """条件が届くまで15分足8本ぶん待ち、追い越されても待ち続ける確認部品（試験用の契約）。"""
+    """条件が届くまで15分足8本ぶん待ち、追い越されても待ち続ける確認部品（テスト用の契約）。"""
     wait = WaitForInput(
         deadline=BarsDeadline(bars=8),
         on_deadline=WaitDeadlineAction.SKIP_EVALUATION,
@@ -662,8 +662,8 @@ def _filter_waiting_for_the_condition() -> ComponentRegistration:
 
 
 def _filter_with_an_inverted_echo() -> ComponentRegistration:
-    """役割の出力 `confirmation` のほかに、成否を反転した `echo` も返す確認部品（試験用）。"""
-    # 説明は出力と名前が一致しなければならない（D30 §4.2）ので、試験用の契約では外す。
+    """役割の出力 `confirmation` のほかに、成否を反転した `echo` も返す確認部品（テスト用）。"""
+    # 説明は出力と名前が一致しなければならない（D30 §4.2）ので、テスト用の契約では外す。
     contract = replace(
         condition_filter.CONTRACT,
         version=91,

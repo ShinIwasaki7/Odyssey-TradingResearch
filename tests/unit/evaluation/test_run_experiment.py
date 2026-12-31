@@ -25,12 +25,11 @@ from odyssey_fx.evaluation.application.ports import (
     ResultReadFailure,
     StoredEvaluation,
 )
-from odyssey_fx.evaluation.application.run_experiment import (
-    ExperimentRefusal,
-    RefusalKind,
+from odyssey_fx.evaluation.application.reproduction import (
     ReproductionVerdict,
     judge_reproduction,
 )
+from odyssey_fx.evaluation.application.run_experiment import ExperimentRefusal, RefusalKind
 from odyssey_fx.evaluation.domain.experiment import ExperimentOutcome, ExperimentStatus
 from odyssey_fx.evaluation.domain.research_policy import PolicyCheck
 from odyssey_fx.evaluation.domain.status import (
@@ -223,7 +222,7 @@ def test_the_run_manifest_is_read_once_and_the_same_read_reaches_c11_and_p4(
 ) -> None:
     """run の直後に記録票を 1 回だけ読み、評価の C11 と検査 P4 に同じ値を渡す（D65 §3.2 の 7）。
 
-    2 回目からは違う答えを返す置き場にして、どちらかが読み直せば答えが変わるようにしてある。
+    2 回目からは違う答えを返す保存先にして、どちらかが読み直せば答えが変わるようにしてある。
     """
     bench = Workbench()
     first = (
@@ -270,7 +269,7 @@ def test_the_run_manifest_is_read_once_and_the_same_read_reaches_c11_and_p4(
 def test_a_reused_run_is_not_read_again_after_the_check_that_found_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """再利用する run の記録票は、保存の前の確かめで読んだ値を使い回す（評価が無くても）。"""
+    """再利用する run の記録票は、保存の前の検査で読んだ値を使い回す（評価が無くても）。"""
     bench = Workbench()
     _completed(bench)
     bench.repository.evaluations.clear()

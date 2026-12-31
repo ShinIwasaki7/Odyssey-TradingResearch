@@ -4,15 +4,17 @@
 AWS を呼ばない。偽物の S3（`MemoryS3`）と偽物の STS と、人工のバイト列のファイルだけを使う（封印の
 データ・2024 年以降の値は使わない・開かない）。確かめること:
 
-- 封印のデータは、最終検証の読み手の口（別の偽物の S3。研究の置き場の口とは別の名乗り）から、最終
+- 封印のデータは、最終検証の読み手の口（別の偽物の S3。研究の保存先の口とは別の名乗り）から、最終
   検証のコマンドが読む手元の場所にファイルのまま置かれ、版管理のファイル・元からある手元のファイルは
   取ってこない・上書きしない・消さない。
 - 最終検証が終わったら、封印の写しを消し（手元だけ。届かなくても消す）、`final/` だけを正本に
-  反映し、作業用の写しを消す。消すのは控えに書いた物だけ。
-- 途中で失敗したら、取ってきた物をすべて消す。実行器が途中で止まった写しは、次の 1 歩が消す。
-- 実行器の流れ（`place: aws` のカードの C12）: Mac の枠で最終検証を起動し、終わったら後始末してから
+  反映し、作業用の写しを消す。消すのは記録に書いた物だけ。
+- 途中で失敗したら、取ってきた物をすべて消す。Voyager Research Engine が途中で止まった写しは、
+  次の 1 歩が消す。
+- Voyager Research Engine の流れ（`place: aws` のカードの C12）: Mac の枠で最終検証を起動し、
+  終わったら後始末してから
   いまの記録の PR へ進む。Mac のカードの最終検証は変わらない。
-- 前の試みの run の詳細（`final/<実行>/attempts/`）は正本に戻さず、主の作業木に移して残す。別の
+- 前の試みの run の詳細（`final/<実行>/attempts/`）は正本に戻さず、主の worktree に移して残す。別の
   ディスクでも、途中で止まっても、S3 に上がらず・二重に消えない（D37 第0.1節 31 の A）。
 - 止まりの問い・カードの理由に、封印の物の名前と大きさが出ない（件数だけ。D37 第0.1節 31 の B）。
 """
@@ -288,7 +290,7 @@ def test_open_places_the_copies_where_the_final_command_reads(tmp_path: Path) ->
     assert not (setup.snapshots / "_pending").exists()
     assert not (setup.repo / SWAP_TABLES_DIRECTORY / SWAP / "manifest.json").exists()
     assert not (setup.repo / "data" / "raw").exists()
-    # 研究の置き場の口は封印の接頭辞を読まない。読み手の口は封印の接頭辞だけを読む。
+    # 研究の保存先の口は封印の接頭辞を読まない。読み手の口は封印の接頭辞だけを読む。
     assert not any(
         str(kwargs.get("Key", kwargs.get("Prefix", ""))).startswith("sealed/")
         for _, kwargs in setup.research.calls
@@ -463,7 +465,7 @@ def test_a_tampered_record_cannot_delete_outside_the_copy_places(tmp_path: Path)
     assert outside.read_bytes() == b"keep"
 
 
-# --- 実行器の流れ（place: aws のカードの C12） -----------------------------------------------
+# --- Voyager Research Engine の流れ（place: aws のカードの C12） ----------------------------------
 
 
 def _final_world(tmp_path: Path) -> tuple[AwsWorld, MemoryS3, list[str]]:
@@ -514,7 +516,7 @@ def test_an_aws_card_runs_its_final_validation_on_the_mac_with_the_copies(
     assert sessions == [f"odyssey-final-{CARD_ID}"] * 2
     assert not world.machines.launched  # 計算機は起こさない（決定 14）
     assert rig.card(CARD_ID)["procs"]["final"]["slots"] == 1  # Mac の枠を使う
-    # 最終検証のコマンドの代わり: final/ を書き、台帳の行を主の作業木に足して終わる。
+    # 最終検証のコマンドの代わり: final/ を書き、台帳の行を主の worktree に足して終わる。
     (experiment_dir / "final" / "1").mkdir(parents=True)
     (experiment_dir / "final" / "1" / "final_evaluation.json").write_bytes(b'{"artificial": 3}')
     (rig.world.repo / FINAL).write_bytes(final_ledger(rig.world.repo / "tmp", 1))
@@ -570,7 +572,8 @@ def test_a_copy_left_by_a_stopped_runner_is_removed_by_the_next_step(tmp_path: P
     ctx = _Context(state=GlobalState(), cards={CARD_ID: card}, now=rig.clock.now(), origin="")
     assert runner._open_final_copy(ctx, card) is not None  # noqa: SLF001
     assert len(_sealed_on_mac(world)) == 3
-    # 起動の前に実行器が止まった（処理の印が無い）。主の作業木が直るまで起動しない。
+    # 起動の前に Voyager Research Engine が止まった（処理の印が無い）。
+    # 主の worktree が直るまで起動しない。
     rig.world.main_clean = False
     rig.step()
     assert _sealed_on_mac(world) == []
@@ -614,7 +617,8 @@ def test_a_mac_card_final_validation_is_unchanged(tmp_path: Path) -> None:
 
 def test_the_compute_setting_ships_with_auto_and_a_research_bucket() -> None:
     """出荷ファイルは `place: auto`（D40 §8.2 の実装 PR 5。AWS に回ったカードの最終検証の写しは
-    いまどおり研究の置き場から読む）で、研究の置き場の名前がある（D37 §5.7 の切り替えの手順 3）。"""
+    いまどおり研究の保存先から読む）で、研究の保存先の名前がある
+    （D37 §5.7 の切り替えの手順 3）。"""
     data = yaml.safe_load((ROOT / "configs" / "runner" / "compute.yaml").read_text("utf-8"))
     assert data["place"] == "auto"
     assert data["auto"] == {"rule": "aws_first"}
@@ -660,7 +664,7 @@ def test_the_sealed_copy_goes_even_when_the_step_cannot_reach_github(
     monkeypatch.setattr(FakeGit, "fetch", offline)
     with pytest.raises(ToolFailure):
         rig.step()
-    assert len(_sealed_on_mac(world)) == 3  # 走っている処理の写しは消さない
+    assert len(_sealed_on_mac(world)) == 3  # 実行中の処理の写しは消さない
     rig.procs.finish("final-validate", 1)
     with pytest.raises(ToolFailure):
         rig.step()
@@ -668,7 +672,7 @@ def test_the_sealed_copy_goes_even_when_the_step_cannot_reach_github(
 
 
 def test_only_one_final_validation_shares_the_sealed_place(tmp_path: Path) -> None:
-    """ほかのカードの写しの控えがある間は、最終検証を起動しない（Codex 1 巡目）。"""
+    """ほかのカードの写しの記録がある間は、最終検証を起動しない（Codex 1 巡目）。"""
     world, _, _ = _final_world(tmp_path)
     rig = world.rig
     other = rig.paths.cloud_dir / "final_copy" / "h-other-card.json"
@@ -688,7 +692,7 @@ def test_a_running_final_validation_keeps_its_sealed_copy(tmp_path: Path) -> Non
     rig = world.rig
     for _ in range(4):
         rig.step()
-    assert len(_sealed_on_mac(world)) == 3  # 走っている間は消さない
+    assert len(_sealed_on_mac(world)) == 3  # 実行されている間は消さない
 
 
 # --- 前の試みの run の詳細は Mac に残す（D37 第0.1節 31 の A） ----------------------------------
@@ -699,7 +703,7 @@ RUN_B = "9" * 64
 
 def _write_attempt(experiment_dir: Path, attempt: int, run_id: str) -> dict[str, bytes]:
     """最終検証のコマンドの代わり: やり直しで前の試みの途中の run を `attempts/<n>/runs/` へ退け、
-    `final/1/` に控えと試みの記録を書く（人工のバイト列）。版のディレクトリからの相対の名前を
+    `final/1/` に写しの記録と試みの記録を書く（人工のバイト列）。版のディレクトリからの相対の名前を
     返す。"""
     files = {
         f"final/1/{ATTEMPTS_DIRECTORY}/{attempt}/runs/{run_id}/config.json": b'{"partial": 1}\n',
@@ -737,7 +741,7 @@ def test_attempt_run_details_stay_on_the_mac_and_are_not_reflected(tmp_path: Pat
     assert not any(
         op == "put_object" and "attempts/" in str(kw.get("Key")) for op, kw in setup.research.calls
     )
-    # Mac の主の作業木の同じ場所（Mac のカードと同じ形）に残る。作業用の写しは消える。
+    # Mac の主の worktree の同じ場所（Mac のカードと同じ形）に残る。作業用の写しは消える。
     for name, data in files.items():
         assert (setup.repo / PREFIX / name).read_bytes() == data
     assert not setup.work_root.exists() and not setup.record.exists()
@@ -797,7 +801,7 @@ def test_a_stop_after_copying_removes_the_source_once_and_keeps_the_copy(
     def stop_once(path: Path) -> None:
         if path.is_relative_to(setup.work_root) and not stopped:
             stopped.append(path)
-            raise KeyboardInterrupt  # 実行器が止まった
+            raise KeyboardInterrupt  # Voyager Research Engine が止まった
         real(path)
 
     monkeypatch.setattr(final_copy, "_remove_tree", stop_once)
@@ -867,7 +871,8 @@ def test_unreachable_reflection_keeps_attempts_on_the_mac_first(tmp_path: Path) 
 
 
 def test_an_aws_card_retry_keeps_the_attempt_in_the_main_worktree(tmp_path: Path) -> None:
-    """実行器の流れ: やり直しの最終検証が退けた前の試みの run の詳細は、主の作業木に残る。"""
+    """Voyager Research Engine の流れ: やり直しの最終検証が退けた前の試みの run の詳細は、
+    主の worktree に残る。"""
     world, _, _ = _final_world(tmp_path)
     rig = world.rig
     rig.step()
@@ -923,7 +928,7 @@ def test_sealed_fetch_failures_show_counts_only(tmp_path: Path, error: type[Tool
     text = str(caught.value)
     assert _shows_no_sealed_name(text) and "987654" not in text
     assert "封印の物 3 件のうち 1 件目" in text
-    # 種類は保つ（届かないは待つ、ほかは道具の失敗）。名前と大きさは診断にだけ残る。
+    # 種類は保つ（届かないは待つ、ほかはツールの失敗）。名前と大きさは診断にだけ残る。
     assert isinstance(caught.value, StoreUnavailable) == (error is StoreUnavailable)
     assert SEALED_PART in diagnosis_of(caught.value) or "sealed/" in diagnosis_of(caught.value)
     assert "987654" in diagnosis_of(caught.value)
@@ -969,7 +974,7 @@ def test_a_stop_for_too_little_disk_asks_without_sealed_names_or_sizes(tmp_path:
     total = sum(len(RUN_FILES[key]) for key in RUN_FILES) + len(ART) * (1 + 2 + 3)
     assert all(str(total) not in text for text in texts)
     assert any("封印の物 3 件" in text for text in texts)
-    # 大きさの診断は Mac の中の 1 歩の控え（実行器の出力）にだけ書く。
+    # 大きさの診断は Mac の中の 1 歩のログ（Voyager Research Engine の出力）にだけ書く。
     assert any("Mac の中だけ" in note and str(total) in note for note in notes)
 
 
@@ -987,7 +992,7 @@ def test_a_sealed_fetch_unreachable_for_six_hours_stops_without_sealed_names(
     assert any("Mac の中だけ" in note and "sealed/" in note for note in notes)
 
 
-# --- 作業用の写しの置き場は主の作業木と同じディスク（D37 第0.1節 31 の D） ------------------------
+# --- 作業用の写しの保存先は主の worktree と同じディスク（D37 第0.1節 31 の D） --------------------
 
 
 def _other_disk(monkeypatch: pytest.MonkeyPatch, other: Path) -> None:
@@ -1004,7 +1009,7 @@ def test_same_disk_check_passes_on_one_disk_and_reads_only(tmp_path: Path) -> No
     repo = tmp_path / "repo"
     repo.mkdir()
     work = tmp_path / "workcopy" / "private"
-    final_copy.check_same_disk(work, repo)  # まだ無い置き場は、いちばん近いある親で比べる
+    final_copy.check_same_disk(work, repo)  # まだ無い保存先は、いちばん近いある親で比べる
     assert not work.exists()  # 何も作らない
 
 
@@ -1077,11 +1082,12 @@ def test_a_mac_card_does_not_check_the_disk(
     assert rig.procs.by_kind("final-validate")
 
 
-# --- 手元のファイルの操作の失敗は道具の失敗（1 歩を落とさない。設計適合レビューの直し） -----------
+# --- 手元のファイルの操作の失敗はツールの失敗（1 歩を落とさない。設計適合レビューの直し） ---------
 
 
 def _no_space_for_sealed(monkeypatch: pytest.MonkeyPatch, snapshots: Path) -> None:
-    """封印の写しを書くとき（snapshot の根の下）だけ、ディスクが埋まった失敗にする。"""
+    """封印の写しを書くとき（snapshot のルートディレクトリの下）だけ、
+    ディスクが埋まった失敗にする。"""
     real = final_copy._replace_into  # noqa: SLF001
 
     def replace_into(path: Path, chunks: Any) -> int:
@@ -1165,7 +1171,7 @@ def test_an_aws_card_unlink_failure_after_the_final_does_not_break_the_step(
         notes = [*rig.step(), *rig.step()]  # 落ちない
     finally:
         unlock()
-    # 処理の印のあるカード: 後始末の道具の失敗（1 回やり直し → 止めて問う）。
+    # 処理の印のあるカード: 後始末のツールの失敗（1 回やり直し → 止めて問う）。
     assert world.reasons() == ["TOOL_FAILURE"]
     texts = _issue_texts(world)
     assert texts and all(_shows_no_sealed_name(text) for text in texts)
@@ -1226,7 +1232,8 @@ def test_a_failure_to_remove_the_working_copy_keeps_the_record(
 
 
 def _left_copy(world: AwsWorld) -> Path:
-    """処理の印が無い写し（起動の前に実行器が止まった）を作り、封印の写しの 1 つの置き場を返す。"""
+    """処理の印が無い写し（起動の前に Voyager Research Engine が止まった）を作り、
+    封印の写しの 1 つの保存先を返す。"""
     rig = world.rig
     runner = rig.runner()
     from tools.ops.research_runner.runner import _Context
@@ -1235,7 +1242,7 @@ def _left_copy(world: AwsWorld) -> Path:
     card = StateStore(rig.paths.state_dir).load_card(CARD_ID)
     ctx = _Context(state=GlobalState(), cards={CARD_ID: card}, now=rig.clock.now(), origin="")
     assert runner._open_final_copy(ctx, card) is not None  # noqa: SLF001
-    rig.world.main_clean = False  # 起動しない（主の作業木が直るまで待つ）
+    rig.world.main_clean = False  # 起動しない（主の worktree が直るまで待つ）
     return sorted(rig.paths.snapshots.rglob("LEGACY_HOLDOUT"))[0]
 
 
@@ -1303,7 +1310,7 @@ def test_after_the_answer_an_unremovable_copy_stops_again(tmp_path: Path) -> Non
 
 
 def test_an_unreadable_record_asks_without_its_path(tmp_path: Path) -> None:
-    """控えが読めない: 問いは出るが、文に Mac のパスが無い（パスは 1 歩の控えの診断だけ）。"""
+    """記録が読めない: 問いは出るが、文に Mac のパスが無い（パスは 1 歩のログの診断だけ）。"""
     world, _, _ = _final_world(tmp_path)
     rig = world.rig
     _left_copy(world)
@@ -1312,7 +1319,7 @@ def test_an_unreadable_record_asks_without_its_path(tmp_path: Path) -> None:
     notes = [*rig.step(), *rig.step()]
     assert world.reasons() == ["TOOL_FAILURE"]
     body = rig.world.issue_for("TOOL_FAILURE").body
-    assert "封印のデータの写しが Mac に残っている" in body and "控えを扱えない" in body
+    assert "封印のデータの写しが Mac に残っている" in body and "記録を扱えない" in body
     texts = _issue_texts(world)
     assert all(str(tmp_path) not in text and str(record) not in text for text in texts)
     assert any("Mac の中だけ" in note and str(record) in note for note in notes)

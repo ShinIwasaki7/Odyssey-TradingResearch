@@ -3,7 +3,7 @@
 人工の成果物で確かめる（実データ・成績・価格は読まない）。
 
 - 小さな人工の成果物（`runs/<run_id>/` の run manifest・判断履歴の表と、`eval/<run_evaluation_id>/`
-  の評価 manifest・評価 5 表を、実際の置き場と列名で書いたもの）: run の識別子とコードのダイジェスト
+  の評価 manifest・評価 5 表を、実際の保存先と列名で書いたもの）: run の識別子とコードのダイジェスト
   だけが違う 2 つで同じ値（整合検査の表の C2 の `expected`・`observed` に埋め込まれた run の識別子を
   含めて）、金額の列を 1 つ変えると違う値、後の run にだけある列が既定の値でなければ失敗。
 - 人工データの MT5 経路の作業場（`tests/fixtures/mt5/workspace.py`）で `experiment run` を、コードの
@@ -71,10 +71,10 @@ def _write_artifact(
     extra: Mapping[str, list[Any]] | None = None,
     reverse: bool = False,
 ) -> Path:
-    """人工の成果物を 1 本書く（実際の置き場・ファイル名・列名。値は形だけの人工の値）。
+    """人工の成果物を 1 本書く（実際の保存先・ファイル名・列名。値は形だけの人工の値）。
 
     `reverse` は判断履歴の表の格納順を逆にする（整列鍵で並べるので結果は変わらない）。
-    `extra` は約定の表（`FILLS`）に足す列（後の run にだけある列の確かめ）。
+    `extra` は約定の表（`FILLS`）に足す列（後の run にだけある列の検査）。
     """
     run = root / "runs" / ids.run_id
     run.mkdir(parents=True)

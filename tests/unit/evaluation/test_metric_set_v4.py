@@ -95,7 +95,7 @@ def _ratio(report: EvaluationReport, metric_id: MetricId) -> Decimal:
 
 
 def _end_equity_rate(report: EvaluationReport) -> Decimal:
-    """#13 の率（含み込みの最終資産 ÷ 初期残高 − 1）。#13 は金額なので率は試験の側で作る。"""
+    """#13 の率（含み込みの最終資産 ÷ 初期残高 − 1）。#13 は金額なので率はテストの側で作る。"""
     value = _value(report, MetricId.END_EQUITY_MTM)
     assert isinstance(value, AmountValue), value
     initial = decimal_from_str("1000000")

@@ -1,6 +1,6 @@
-"""スワップの付与の意味論の試験（D29 §9.1。人工データ。手計算と照らす。実装 PR 3）。
+"""スワップの付与の意味論のテスト（D29 §9.1。人工データ。手計算と照らす。実装 PR 3）。
 
-値の版の値・価格・率はすべて試験のための人工の値で、実際のスワップ・換算率の値ではない。
+値の版の値・価格・率はすべてテストのための人工の値で、実際のスワップ・換算率の値ではない。
 
 数え方の前提（D29 §4）:
 
@@ -208,7 +208,7 @@ def _rows(
 
 
 def _table(rows: Sequence[TableRow], *, source: str = "0", method: str = "UNSELECTED") -> SwapTable:
-    """人工の行から、識別子つきの承認済みの値の版を組み立てる（道具と同じ識別子の計算）。
+    """人工の行から、識別子つきの承認済みの値の版を組み立てる（ツールと同じ識別子の計算）。
 
     `source` は原ファイルの SHA-256 の代わりの 1 文字（取り直した原ファイルは別のハッシュ）。
     `method` は 2017-01〜2019-03 の作り方（D29-3。既定は未選択）。
@@ -281,7 +281,7 @@ def _account(balance: str) -> AccountSpec:
 
     数量はリスク枠（残高 × 2%）÷ 1 通貨あたりのリスクから決まる（D06 §6.4）。下の残高は、
     人工の足で数量が D29 §9.1 の表の値（10,000・20,000 通貨）になるように選んだ値で、
-    試験は数量そのものも確かめる。
+    テストは数量そのものも確かめる。
     """
     return replace(ACCOUNT, initial_balance=Money(Decimal(balance), ACCOUNT.currency))
 
@@ -791,7 +791,7 @@ def _check_two_accruals(
 
 
 def test_a_rollover_before_the_first_date_fails_the_run() -> None:
-    """値の版の最初の日より前の付与は失敗（D29 §4.6。S13 の本体は作り方が未選択の試験）。"""
+    """値の版の最初の日より前の付与は失敗（D29 §4.6。S13 の本体は作り方が未選択のテスト）。"""
     table = _table(_rows(date(2023, 1, 11), date(2023, 1, 31)))
     _, swap = _pair(TUESDAY_0900, _at(2023, 1, 11, 12), table)
     assert swap.result.status is RunStatus.FAILED_DATA_ERROR

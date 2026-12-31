@@ -1,4 +1,4 @@
-"""取得道具（tools/survey/aws_mt5_probe）の、全期間取得（D12 付録 K-17）で問題になった
+"""取得ツール（tools/survey/aws_mt5_probe）の、全期間取得（D12 付録 K-17）で問題になった
 分岐の回帰テスト。
 
 付録 K-17.4・K-17.6 の 3 件を、偽の ``aws`` コマンド（``PATH`` の先頭に置く。AWS には
@@ -274,7 +274,7 @@ def test_full_fetch_execute_creates_a_valid_bucket_without_sigpipe(tmp_path: Pat
     assert f"S3_BUCKET={name}" in s3env and "FETCH_DATE=2026-10-16" in s3env
     assert "S3 の一時バケットを作った" in r.stderr
     assert any(c[:2] == ["ssm", "send-command"] for c in _calls(tmp_path))  # 作成の後の段まで進んだ
-    # S3 の道具の確認: 20_prepare.sh が入れて版を記録した固定の場所の aws を、
+    # S3 のツールの確認: 20_prepare.sh が入れて版を記録した固定の場所の aws を、
     # PATH 上の aws より先に選び、実際に使う aws の場所と版を表示する（人間の決定 2026-10-17 の④）
     client = "\n".join(
         json.loads((tmp_path / "fake_aws" / "ssm_000.json").read_text(encoding="utf-8"))["commands"]
@@ -592,7 +592,7 @@ def test_prepare_stops_on_3010_and_guides_a_human_restart(tmp_path: Path) -> Non
     assert "自動では再起動も続行もしない" in r.stderr
     assert "人間が Windows を再起動した後に、20_prepare.sh --execute をもう一度実行する" in r.stderr
     assert "導入に失敗した" not in r.stderr
-    assert _sent_after_awscli(tmp_path) == []  # 道具の配置などへ続行しない
+    assert _sent_after_awscli(tmp_path) == []  # ツールの配置などへ続行しない
     calls = _calls(tmp_path)
     assert not any("reboot" in " ".join(c).lower() for c in calls)  # 再起動の操作をしない
 
@@ -630,7 +630,7 @@ def test_prepare_logs_the_exact_awscli_version_in_use(
     r = _prepare_with(tmp_path, {"awscli_out": awscli_out})
     assert r.returncode == 0, r.stderr
     assert expected in r.stderr
-    assert _sent_after_awscli(tmp_path)  # 版を記録した後、道具の配置へ進む
+    assert _sent_after_awscli(tmp_path)  # 版を記録した後、ツールの配置へ進む
 
 
 # --- 20_prepare.sh の自動の停止の予約し直し（人間の決定 2026-10-17 の (A)。付録 K-18 の⑤） ---

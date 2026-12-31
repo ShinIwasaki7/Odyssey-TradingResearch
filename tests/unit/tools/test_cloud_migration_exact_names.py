@@ -1,7 +1,7 @@
-"""写す道具は、指定した名前が手元の実際の名前と一字ずつ同じときだけ進む（D37 §6.5.1 の「名前」）。
+"""写すツールは、指定した名前が手元の実際の名前と一字ずつ同じときだけ進む（D37 §6.5.1 の「名前」）。
 
 大文字小文字を区別するファイルシステム（CI）では、綴りの違う名前は「手元に無い」で止まる。区別しない
-ファイルシステムでの確かめは、名前があると答える偽物を差し込んで、どちらの上でも同じように試す。
+ファイルシステムでの検査は、名前があると答える偽物を差し込んで、どちらの上でも同じように試す。
 人工のファイルだけを使い、AWS を呼ばない。
 """
 
@@ -146,7 +146,7 @@ def test_an_edited_inventory_stops_before_the_store_is_called(
 def test_a_name_that_changed_during_the_upload_is_not_put(
     root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """置き場を呼ぶ前の確かめの後に綴りが変わっても、上げる直前の確かめで止まる。"""
+    """保存先を呼ぶ前の検査の後に綴りが変わっても、上げる直前の検査で止まる。"""
     inventory = _build(root, "data/raw/oldcsv")
     s3 = FakeS3()
     store = MigrationStore(bucket=s3.bucket, client=s3)
@@ -168,7 +168,7 @@ def test_a_name_that_changed_during_the_upload_is_not_put(
 
 @pytest.mark.parametrize("name", ["Spread_Tables", "SPREAD_TABLES", "spread_tableS"])
 def test_the_routing_rule_refuses_other_spellings_of_the_spread_tables(name: str) -> None:
-    """指定の確かめとは別に、分ける規則も、綴りだけが違う幅の表の置き場を扱わない。"""
+    """指定の検査とは別に、分ける規則も、綴りだけが違う幅の表の保存先を扱わない。"""
     facts = RouteFacts(
         swap_table=lambda _v: True, final_run=lambda _r: False, spread_table=lambda _v: None
     )

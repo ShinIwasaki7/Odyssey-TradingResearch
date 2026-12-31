@@ -22,6 +22,9 @@
 # 1〜19 はすべて人間の決定）の値で、登録の PR 6-3 で採用審査の規則 版 3 と同じコミットで足した（D34 §13.3、
 # 仮置き 12。`digest` は読込が計算した値）。人間がその PR を merge した時点が登録で、そこから版 6 が現行の
 # 版になり、版 5 は旧版になる（ADR-0044 第3項）。
+# 版 7（比較の前提の通貨ごとのスプレッドを、時刻で変わる幅の表の版にした）は D50（スプレッドを時間で変える
+# 設計）の値で、D50 の実装 PR 6 で採用審査の規則 版 4 と同じコミットで足した（`digest` は読込が計算した値）。
+# 人間がその PR を merge した時点が登録で、そこから版 7 が現行の版になり、版 6 は旧版になる（ADR-0044 第3項）。
 
 schema_version: 1
 entries:
@@ -31,3 +34,4 @@ entries:
   - {id: research_policy, version: 4, digest: "5e9ac02b3e8102479ad843852833757acc0b92747501af823b2f940aecfc7149", purpose: STANDARD}
   - {id: research_policy, version: 5, digest: "3aff86c5c46f3848e060dfa2ace1d9971e84146c4c7a84190c28eefb8ef8f663", purpose: STANDARD}
   - {id: research_policy, version: 6, digest: "be59e7217b5ae09df6879300b613d8ba3d76e396693f013b02b47bcca8e63b24", purpose: STANDARD}
+  - {id: research_policy, version: 7, digest: "e69191e435ba43cfd29a987fc38018a93e0ccb3e1828206f66c38ab649339c80", purpose: STANDARD}

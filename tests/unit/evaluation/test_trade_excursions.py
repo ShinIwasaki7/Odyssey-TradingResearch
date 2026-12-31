@@ -7,7 +7,7 @@
   区間の決済は「決済の分足が決まらない」とし、区間の始まりの前までで測る。
 - 記録の無い分: 飛ばして、保有中の範囲の分だけを数える。
 - 区間の終わり: 時点が run の区間の終わりを越えれば「測れない」。公開時刻（遅延）で足を選ぶ。
-- 読む区間と読みの制限（先読みを持ち込まないことの確かめの 2 の domain の側）。
+- 読む区間と読みの制限（先読みを持ち込まないことの検査の 2 の domain の側）。
 - 表と件数の守り（29 件と 30 件の境目）、成果物の保存と読み戻し（形式の版 1 の成果物も読める）、
   レポートの小見出しの表示、application の組み立て（ポートに渡す区間・読みの制限を捕まえない）。
 """
@@ -319,7 +319,7 @@ def test_the_read_window_covers_the_holding_and_24_hours_inside_the_run() -> Non
 
 
 def test_reading_outside_the_run_or_the_research_period_is_a_structural_error() -> None:
-    """先読みを持ち込まないことの確かめの 2（domain の側。ポートの側は結合テスト）。"""
+    """先読みを持ち込まないことの検査の 2（domain の側。ポートの側は結合テスト）。"""
     run = Interval(_ENTRY, _RUN_END)
     require_minute_window(run, Interval(_ENTRY, _at(60)))
     with pytest.raises(MinuteWindowViolation, match="outside the run interval"):
@@ -595,14 +595,14 @@ def test_the_subsection_says_why_the_excursions_are_missing() -> None:
         funnel=None,
         widths=None,
     )
-    assert "取引の診断の実装 PR 2 より前に走った版" in _lines(old)
+    assert "取引の診断の実装 PR 2 より前に実行した版" in _lines(old)
 
 
 # --- application の組み立て（ポートに渡す区間・読みの制限）-----------------------------------
 
 
 class _Source:
-    """人工の 1 分足を返し、受けた要求を控える読み出し（`MinuteBarSource`）。"""
+    """人工の 1 分足を返し、受けた要求を記録する読み出し（`MinuteBarSource`）。"""
 
     def __init__(self, result: MinuteBars | MinuteBarsUnavailable | Exception) -> None:
         self.result = result

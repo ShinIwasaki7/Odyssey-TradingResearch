@@ -1,6 +1,6 @@
-"""幅の表の道具の 1 分足の読み口（`snapshot_bar_reader`。D50 第5.2節の 2）の単体テスト。
+"""幅の表のツールの 1 分足の読み口（`snapshot_bar_reader`。D50 第5.2節の 2）の単体テスト。
 
-人工のデータだけを使う（研究用 snapshot の置き場を偽の物に差し替え、架空のスプレッドの列を書いた
+人工のデータだけを使う（研究用 snapshot の保存先を偽の物に差し替え、架空のスプレッドの列を書いた
 parquet を読ませる）。本物の snapshot と 1 分足は開かない。2024 年以降の partition は開く前に断る
 こと（ADR-0037・ADR-0046）を確かめる。D50 の実装 PR 2 で、PR 1 の設計適合レビューの指摘により
 足した。
@@ -156,7 +156,7 @@ def test_refuses_partitions_from_2024_or_outside_the_research_history_before_ope
     made = _install(monkeypatch, records=[_record(access_class, end)], file=file, sha256=_mt5_sha())
     with pytest.raises(st.ScanRefused):
         st.snapshot_bar_reader(tmp_path / "snapshots", REPO)("USDJPY")
-    # partition のファイルの置き場を引く前に止まる（開かない）。
+    # partition のファイルの保存先を引く前に止まる（開かない）。
     assert made[0].files == []
 
 

@@ -1,4 +1,4 @@
-"""受入れテストの土台: 人工データを受け入れ、run を通し、評価まで走らせる。
+"""受入れテストの土台: 人工データを受け入れ、run を通し、評価まで実行する。
 
 **コマンド経由で通す**（`odyssey-fx data accept` → `classify` → `approve` → `run` →
 `evaluate`）。実装の内部関数を直接呼ぶと、設定ファイルの読込・承認済み snapshot の関門・
@@ -36,7 +36,7 @@ _SNAPSHOT_PLACEHOLDER = "0" * 64
 
 @dataclass(frozen=True, slots=True)
 class Artifacts:
-    """1回通した結果の置き場所と、画面へ出た内容。"""
+    """1回通した結果の保存先と、画面へ出た内容。"""
 
     repo: Path
     artifacts_root: Path
@@ -47,7 +47,7 @@ class Artifacts:
 
     @property
     def run_directory(self) -> Path:
-        """判断履歴と run manifest の置き場所。"""
+        """判断履歴と run manifest の保存先。"""
         return self.artifacts_root / "runs" / self.run_id
 
     def trace(self, table: str) -> list[dict[str, object]]:
@@ -56,7 +56,7 @@ class Artifacts:
 
     @property
     def evaluation_directory(self) -> Path:
-        """評価結果の置き場所（`runs/<run_id>/eval/<評価 ID>/`）。"""
+        """評価結果の保存先（`runs/<run_id>/eval/<評価 ID>/`）。"""
         directories = sorted((self.run_directory / "eval").iterdir())
         assert len(directories) == 1, directories
         return directories[0]
@@ -117,7 +117,7 @@ def _workspace(root: Path) -> Path:
 
 
 def run_argv(repo: Path, artifacts_root: Path, *, replace: bool = False) -> list[str]:
-    """`run` コマンドの引数（同じ成果物の基点へもう一度回す試験が使う）。"""
+    """`run` コマンドの引数（同じ成果物の基点へもう一度回すテストが使う）。"""
     configs = repo / "configs"
     argv = [
         "run",
@@ -297,7 +297,7 @@ def build(root: Path) -> Artifacts:
 
 @pytest.fixture(scope="session")
 def artifacts(tmp_path_factory: pytest.TempPathFactory) -> Artifacts:
-    """人工データを受け入れ、run を通し、評価まで走らせた成果物（1回目）。"""
+    """人工データを受け入れ、run を通し、評価まで実行した成果物（1回目）。"""
     return build(tmp_path_factory.mktemp("stage2-first"))
 
 

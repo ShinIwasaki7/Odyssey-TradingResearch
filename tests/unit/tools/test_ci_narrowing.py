@@ -2,12 +2,12 @@
 
 規則の表（D52 第4.1節）の行のうち、main への push とラベル `ci-full` の行は、`ci.yml` の
 範囲を決める係が規則を当てないことで守るので、その段の命令を取り出し、偽の `gh`・`uv` を置いて
-走らせて確かめる。テストの台に絞る引数を渡す条件も、同じやり方で確かめる。
+実行して確かめる。テストの台に絞る引数を渡す条件も、同じやり方で確かめる。
 
-道具だけの PR の行（D52 第4.10節）のうち、届くテストの求め方は `test_ci_reach.py` が確かめる。
+ツールだけの PR の行（D52 第4.10節）のうち、届くテストの求め方は `test_ci_reach.py` が確かめる。
 
-このファイルでは、道具の架空のパスを `TOOLS` から組み立てる。そのまま書くと、文字の中のパスとして
-たどられ、このファイルが全部の道具に届く。すると「どのテストも届かない道具」が無くなり、全部の
+このファイルでは、ツールの架空のパスを `TOOLS` から組み立てる。そのまま書くと、文字の中のパスとして
+たどられ、このファイルが全部のツールに届く。すると「どのテストも届かないツール」が無くなり、全部の
 実行に倒す守り（D52 第4.10.3節）が働かなくなる。
 """
 
@@ -37,11 +37,11 @@ TOOL = f"{TOOLS}/a.py"
 @pytest.mark.parametrize(
     ("changed", "branch", "reason"),
     [
-        # 1 行目: 変更の一覧が空・取れない、枝の名前が取れない
+        # 1 行目: 変更の一覧が空・取れない、ブランチの名前が取れない
         (None, "docs/x", "変更の一覧"),
         ((), "docs/x", "変更の一覧"),
         (None, "runner/exec", "変更の一覧"),
-        (("docs/a.md",), "", "枝の名前"),
+        (("docs/a.md",), "", "ブランチの名前"),
         # 5 行目: 定型 PR ではなく、research/ を含む
         (("research/a",), "candidate-fix/x", "定型 PR ではない"),
         (("docs/a.md", "research/a"), "docs/x", "定型 PR ではない"),
@@ -61,7 +61,7 @@ TOOL = f"{TOOLS}/a.py"
         (("src/a.py",), "runner/x", "research/ の外"),
         (("research/a", TOOL), "feat/x", "定型 PR ではない"),
         ((TOOL,), "runner/x", "research/ の外"),
-        # 最後の行: それ以外のパス。道具と一緒でも同じ
+        # 最後の行: それ以外のパス。ツールと一緒でも同じ
         *(
             (("docs/a.md", TOOL, path), "feat/x", f"tests/ の外のパスを含む: {path}")
             for path in (
@@ -77,13 +77,13 @@ TOOL = f"{TOOLS}/a.py"
                 "tools_old/a.py",
             )
         ),
-        # 道具だけの PR の条件（第4.10.1節の表）のうち、パスだけで外れる行
+        # ツールだけの PR の条件（第4.10.1節の表）のうち、パスだけで外れる行
         *(
             (("docs/a.md", TOOL, path), "feat/x", reason)
             for path, reason in (
-                (f"{TOOLS}/ops/research_runner/a.py", "実行器の道具"),
-                (f"{TOOLS}/ops/a.py", "実行器の道具"),
-                (f"{TOOLS}/ops/a.json", "実行器の道具"),
+                (f"{TOOLS}/ops/research_runner/a.py", "Voyager Research Engine のツール"),
+                (f"{TOOLS}/ops/a.py", "Voyager Research Engine のツール"),
+                (f"{TOOLS}/ops/a.json", "Voyager Research Engine のツール"),
                 (f"{TOOLS}/ci/a.py", "絞る仕組み"),
                 (f"{TOOLS}/a.sh", "Python でない"),
                 (f"{TOOLS}/docs/a.md", "Python でない"),
@@ -114,7 +114,7 @@ def test_these_changes_run_everything(
 
 @pytest.mark.parametrize("branch", ["docs/x", "feat/x", "runner/x"])
 def test_a_change_only_under_docs_is_narrowed(branch: str) -> None:
-    # 3 行目。表は上の行を先に当てるので、枝の名前によらない。
+    # 3 行目。表は上の行を先に当てるので、ブランチの名前によらない。
     assert decide(("docs/a.md", "docs/design/b.md"), branch).narrow
 
 
@@ -153,7 +153,7 @@ def test_tools_only_narrowing_is_on() -> None:
     assert narrowing.NARROW_TOOLS_ONLY
 
 
-# --- 絞った実行で走るテスト（第4.2節） -----------------------------------------------------
+# --- 絞った実行で実行するテスト（第4.2節） -----------------------------------------------------
 
 
 @pytest.mark.parametrize(
@@ -306,7 +306,8 @@ def test_a_routine_research_change_runs_only_the_tests_that_declare_it(repo: Pat
 
 @pytest.fixture
 def tools_repo(repo: Path) -> Path:
-    """`repo` に、実行器の本体・道具 3 つ・それぞれを名指しするテストを足したもの。"""
+    """`repo` に、Voyager Research Engine の本体・ツール 3 つ・それぞれを名指しするテストを
+    足したもの。"""
     files = {
         f"{TOOLS}/ops/research_runner/runner.py": f"from {TOOLS} import used\n",
         f"{TOOLS}/ops/runner_ci/cli.py": "",
@@ -362,7 +363,11 @@ def test_a_tools_only_change_runs_the_tests_that_reach_it(
 @pytest.mark.parametrize(
     ("name", "text", "reason"),
     [
-        (f"{TOOLS}/used.py", "x = 1\n", "実行器の本体が import する道具を変えた"),
+        (
+            f"{TOOLS}/used.py",
+            "x = 1\n",
+            "Voyager Research Engine の本体が import するツールを変えた",
+        ),
         (f"{TOOLS}/lonely.py", "x = 1\n", "どのテストも届かないファイルを変えた"),
         ("tests/helper.py", "x = 1\n", "どのテストも届かないファイルを変えた: tests/helper.py"),
         (f"{TOOLS}/a.py", "def broken(:\n", "届くテストを求められない: SyntaxError"),
@@ -387,7 +392,7 @@ def test_a_deleted_test_file_needs_no_test_but_a_deleted_tool_does(tools_repo: P
     assert "tests/test_tool_a.py" not in unrelated
     assert "tests/test_used.py" in unrelated
     assert not plan(tools_repo, (TOOL, gone_tool), "feat/x").narrow
-    # 消した道具をまだ使っているテストは選ばれる。
+    # 消したツールをまだ使っているテストは選ばれる。
     (tools_repo / "tests/test_user.py").write_text(f"import {TOOLS}.gone\n", encoding="utf-8")
     unrelated = plan(tools_repo, (gone_tool,), "feat/x").unrelated
     assert unrelated is not None
@@ -435,7 +440,7 @@ _END = "== uv =="
 def _run_ci_step(
     tmp_path: Path, job: str, name: str, env: dict[str, str], gh: str = ""
 ) -> list[list[str]]:
-    """`ci.yml` の段を偽の道具で走らせ、`uv` の呼び出しごとの引数を、呼ばれた順に返す。
+    """`ci.yml` の段を偽のツールで実行し、`uv` の呼び出しごとの引数を、呼ばれた順に返す。
 
     偽の `uv` は、自分の引数を標準出力にも書く（どこへ書き出されたかを確かめるため）。
     """
@@ -459,7 +464,7 @@ def _run_ci_step(
 
 
 def _run_scope_step(tmp_path: Path, event: str, branch: str, gh: str) -> str:
-    """範囲を決める係の段が、道具に渡した引数。"""
+    """範囲を決める係の段が、ツールに渡した引数。"""
     env = {
         "GITHUB_EVENT_NAME": event,
         "GITHUB_REPOSITORY": "owner/repo",
@@ -499,7 +504,7 @@ def test_ci_passes_the_base_and_the_branch_for_a_pull_request(tmp_path: Path, la
     ("narrow", "passed"),
     [
         ("true", ["--narrow-to-changes=HEAD^1:docs/a b$(x)"]),
-        # 範囲を決める係が「絞る」と言わなければ、引数を渡さない（この台のファイルを全部走らせる）
+        # 範囲を決める係が「絞る」と言わなければ、引数を渡さない（この台のファイルを全部実行する）
         ("false", []),
         ("", []),
         ("True", []),
@@ -521,7 +526,7 @@ def test_a_shard_narrows_only_when_the_scope_job_said_so(
 def test_a_shard_lists_its_own_files_before_running_them(
     tmp_path: Path, shard: str, count: str
 ) -> None:
-    """番号か台数が固定の値になると、どの台も走らせないテストが出ても CI は合格になる。"""
+    """番号か台数が固定の値になると、どの台も実行しないテストが出ても CI は合格になる。"""
     env = {"NARROW": "false", "PR_BRANCH": "feat/x", "SHARD": shard, "SHARD_COUNT": count}
     listing, running = _run_ci_step(tmp_path, "tests", "pytest", env)
     assert listing == [

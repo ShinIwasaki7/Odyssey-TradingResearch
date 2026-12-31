@@ -1,10 +1,12 @@
 """人間が起動待ちのカード 1 枚を、他のカードを止めずに終える仕組み（D38）を人工の世界で確かめる。
 
-週の要約の issue に「止めて <カードの識別子>」と書くと、実行器はそのカードだけを止めて
+週の要約の issue に「止めて <カードの識別子>」と書くと、
+Voyager Research Engine はそのカードだけを止めて
 （C13。理由 `HUMAN_CARD_STOP`）問いの issue を立て、答え「1」で今の「このカードを終える」（T41）の
 動きでカードを `done/` に移す（D38 の決定 1〜3・仮置き 2〜8）。
 
-本物の run・GitHub・作業役・`runs/` には触れない（`tests.fixtures.research_runner`）。カード・台帳の
+本物の run・GitHub・エージェント・`runs/` には触れない（`tests.fixtures.research_runner`）。
+カード・台帳の
 行はすべて人工の値で、成績の数値・判定の値は扱わない。
 """
 
@@ -73,7 +75,7 @@ def _no_launch(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 
 
 def _edit_card(rig: Rig, card: str, **fields: Any) -> None:
-    """状態のファイルの項目を書き換える（試験の場面を作るためだけ）。"""
+    """状態のファイルの項目を書き換える（テストの場面を作るためだけ）。"""
     path = rig.paths.state_dir / "cards" / f"{card}.json"
     data = json.loads(path.read_text(encoding="utf-8"))
     data.update(fields)
@@ -92,7 +94,7 @@ def _write(rig: Rig, body: str) -> None:
 
 
 def _replies(rig: Rig) -> list[str]:
-    """週の要約の issue への実行器の返し（週の要約の本文を除く）。"""
+    """週の要約の issue への Voyager Research Engine の返し（週の要約の本文を除く）。"""
     return [
         comment.body
         for comment in _weekly(rig).comments
@@ -325,8 +327,8 @@ def test_an_unknown_identifier_is_answered_and_not_stopped(
         _assert_refused_once(
             rig,
             "止めて h-20261120-dual",  # 識別子の一部だけは状態に無い識別子（仮置き 2）
-            "h-20261120-dual は実行器の状態に無い"
-            "（取り出し前のカードは普通の PR で待ち行列から外す）",
+            "h-20261120-dual は Voyager Research Engine の状態に無い"
+            "（取り出し前のカードは普通の PR で仮説カードキューから外す）",
         )
         assert _phase(rig) == "C3"
 
@@ -336,7 +338,7 @@ def test_a_running_card_is_answered_and_not_stopped(rig: Rig) -> None:
     _assert_refused_once(
         rig,
         f"止めて {A}",
-        f"{A} は run が走っている。止めるなら全体の停止か、見積りの 2 倍の一時停止の問いで",
+        f"{A} は run が実行中。止めるなら全体の停止か、見積りの 2 倍の一時停止の問いで",
     )
     assert _phase(rig) == "C4"
 
@@ -352,7 +354,7 @@ def test_an_already_stopped_card_is_answered_with_its_question(
         _assert_refused_once(
             rig, f"止めて {A}", f"{A} は既に受け付けた。問い #{own.number} に答える"
         )
-    # ほかの理由の止まり（起動の道具の失敗 2 回で TOOL_FAILURE）。
+    # ほかの理由の止まり（起動のツールの失敗 2 回で TOOL_FAILURE）。
     rig2 = make_rig(tmp_path / "other")
     rig2.world.put_on_main({_queue(A): card_bytes(FIRST)})
     rig2.wrapper.refuse = True
@@ -428,8 +430,8 @@ def _change() -> bytes:
 def test_a_waiting_version_two_is_refused_while_its_reproduction_runs(
     rig: Rig, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """版 2 の起動待ちで再現が走っている間は受け付けず、再現が終わった後は受け付けて終える
-    （終わり方の記録の最後の版は、事前登録だけで走っていない版 2。D38 §5.7）。"""
+    """版 2 の起動待ちで再現が実行されている間は受け付けず、再現が終わった後は受け付けて終える
+    （終わり方の記録の最後の版は、事前登録だけで実行されていない版 2。D38 §5.7）。"""
     rig.workers.add("analyst_change", ChangeOutput("CHANGE", _change(), "analysis/memo.md", MEMO))
     _until(rig, "C4")
     rig.wrapper.finish(0, 0, lines=2)
@@ -496,7 +498,8 @@ def test_a_global_and_a_card_stop_in_the_same_step_both_apply(
 
 
 def test_a_failed_reply_is_not_retried(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
-    """返しを書けなくても実行器の 1 歩は止めない（読んだ印は進むので、同じコメントに返し
+    """返しを書けなくても Voyager Research Engine の 1 歩は止めない
+    （読んだ印は進むので、同じコメントに返し
     直さない）。"""
     from tests.fixtures.research_runner import FakeGitHub
 
@@ -540,3 +543,78 @@ def test_an_ended_card_still_counts_toward_the_mouth_cap(
     )
     rig.step()
     assert rig.state()["cards"] == [A, B]
+
+
+# --- 8. 分析中のカード（D38 第13節） ---
+
+
+def _analysis_during_the_pause(rig: Rig) -> None:
+    """全体の停止の間に版 1 の run が終わり、分析役も再現も起動していない分析中（C7）に置く。"""
+    _until(rig, "C4")
+    _write(rig, "止めて")
+    rig.step()
+    rig.wrapper.finish(0, 0, lines=2)
+    _until(rig, "C7")
+    rig.step()
+    card = rig.card(A)
+    assert card["phase"] == "C7"
+    assert "worker" not in card["procs"] and "reproduce" not in card["procs"]
+
+
+def test_an_analysis_card_is_stopped_and_ended_during_the_global_pause(rig: Rig) -> None:
+    _analysis_during_the_pause(rig)
+    launched = len(rig.workers.launched)
+    _write(rig, f"止めて {A}")
+    rig.step()
+    card = rig.card(A)
+    assert card["phase"] == "C13" and card["return_phase"] == "C7"
+    assert [item["reason"] for item in card["reasons"]] == ["HUMAN_CARD_STOP"]
+    issue = rig.world.issue_for("HUMAN_CARD_STOP")
+    assert "C7 分析中" in issue.body and _replies(rig) == []
+    rig.world.answer(issue.number, "1")
+    rig.step()
+    card = rig.card(A)
+    assert card["phase"] == "C14" and card["outcome"] == "HUMAN_CARD_STOP" and issue.closed
+    rig.step()  # 全体の停止の間も、終わりの定型 PR は CI の合格で main に入る
+    files = rig.world.files(rig.world.main)
+    assert f"research/hypotheses/done/{A}.outcome.yaml" in files
+    assert f"research/hypotheses/taken/{A}.yaml" not in files
+    assert f"research/loops/{A}/run_v1.yaml" in files  # 実行記録は消えない
+    assert len(rig.workers.launched) == launched and len(rig.wrapper.launched) == 1
+    assert [item["reason"] for item in rig.state()["reasons"]] == ["HUMAN_PAUSE"]
+
+
+def test_answer_three_returns_an_analysis_card_to_the_analysis(rig: Rig) -> None:
+    _analysis_during_the_pause(rig)
+    _write(rig, f"止めて {A}")
+    rig.step()
+    rig.world.answer(rig.world.issue_for("HUMAN_CARD_STOP").number, "3")
+    rig.step()
+    card = rig.card(A)
+    assert card["phase"] == "C7" and card["reasons"] == [] and card["return_phase"] is None
+
+
+@pytest.mark.parametrize(
+    ("mark", "expected"),
+    [
+        ("worker", "は分析役が実行中。終わってからもう一度書く"),
+        ("reproduce", "は再現の途中。終わってからもう一度書く"),
+    ],
+)
+def test_an_analysis_card_is_refused_while_something_runs(
+    rig: Rig, mark: str, expected: str
+) -> None:
+    """実行中の分析役・再現は途中で止めない。受け付けずに理由を返す。"""
+    rig.workers.hold.add("analyst_change")
+    _until(rig, "C4")
+    rig.wrapper.finish(0, 0, lines=2)
+    _until(rig, "C7")
+    rig.step()
+    procs = rig.card(A)["procs"]
+    assert "worker" in procs and "reproduce" in procs
+    if mark == "worker":  # 再現だけが先に終わった場面
+        rig.procs.finish("reproduce", 0)
+        rig.step()
+        assert "reproduce" not in rig.card(A)["procs"]
+    _assert_refused_once(rig, f"止めて {A}", f"{A} {expected}")
+    assert _phase(rig) == "C7" and "worker" in rig.card(A)["procs"]

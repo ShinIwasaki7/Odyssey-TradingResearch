@@ -1,7 +1,7 @@
 """探索の実験の準備: 読込 → 試行の列挙 → 試行ごとのコンパイル → 記録票の値（D09 §4.1 の1・2）。
 
 段階5 の実装 PR 2 の統合テスト（D09 §14 の分割案 A の PR 2）。T02 の人工データを受け入れて
-承認した作業場（`tests/fixtures/acceptance/t02_workspace.py`）に、試験用の研究ポリシー版 3
+承認した作業場（`tests/fixtures/acceptance/t02_workspace.py`）に、テスト用の研究ポリシー版 3
 （2 fold。テスト用であり研究ポリシーではない）と探索の実験設定（検証戦略 B の2軸 × 2値）を
 作り、合成の `prepare_search` を通す。**run はしない**。
 
@@ -9,7 +9,7 @@
 
 - 2軸 × 2 fold の実験から、試行数・単位数・単位ごとの予測ダイジェストが記録票に事前に全部入る。
 - コンパイル拒否の試行が失敗（`compiled_ref = None`）として `compile_rejections` を持つ。
-- 同じ試行を同じ区間で走らせる単位は、別の fold でも同じ予測 `RunId` を持つ（D09 §6.2）。
+- 同じ試行を同じ区間で実行する単位は、別の fold でも同じ予測 `RunId` を持つ（D09 §6.2）。
 - 事前検査は P1・P2・P6・P7（P6 はコンパイルが通った試行の最大、P7 は列挙した試行の数）。
 - 記録票の保存の前に、全単位の既存の run 成果物を確かめる（選ばれるかどうかによらず検証区間の
   単位も。D09 §10.5 の注記）。
@@ -34,11 +34,8 @@ from odyssey_fx.evaluation.adapters.fs_store import (
 )
 from odyssey_fx.evaluation.application.evaluate_run import EvaluateRun
 from odyssey_fx.evaluation.application.manifest import METRIC_SET_VERSION
-from odyssey_fx.evaluation.application.run_experiment import (
-    PreparedSearch,
-    RefusalKind,
-    RunExperiment,
-)
+from odyssey_fx.evaluation.application.prepared_search import PreparedSearch
+from odyssey_fx.evaluation.application.run_experiment import RefusalKind, RunExperiment
 from odyssey_fx.evaluation.domain.research_policy import PolicyCheck
 from odyssey_fx.evaluation.domain.search import TrialPhase, TrialUnitKey
 from odyssey_fx.evaluation.domain.status import CheckOutcome
@@ -60,7 +57,7 @@ from tests.fixtures.evaluation.search_experiments import (
 
 @pytest.fixture(scope="module")
 def workspace(tmp_path_factory: pytest.TempPathFactory) -> T02Workspace:
-    """T02 の人工データを受け入れて承認し、試験用の研究ポリシー版 3 と版 4 を載せた作業場。
+    """T02 の人工データを受け入れて承認し、テスト用の研究ポリシー版 3 と版 4 を載せた作業場。
 
     版 4 は試行数の上限だけを 3 に下げたもの（P7 の不合格を作るため）。候補の組の snapshot も
     足す（2026-10-21 改訂。探索の実験は両組を評価する。D13-15 (a)）。
@@ -254,11 +251,6 @@ def test_the_trials_compile_against_the_given_registry(workspace: T02Workspace) 
     )
 
 
-class _NoRunner:
-    def run(self, config: object, compiled: object) -> object:  # pragma: no cover - 呼ばれない
-        raise AssertionError("the existing-artifact check must not run anything")
-
-
 def _use_case(artifacts: Path, prepared: PreparedSearch) -> RunExperiment:
     return RunExperiment(
         store=FileSystemExperimentStore(
@@ -267,7 +259,6 @@ def _use_case(artifacts: Path, prepared: PreparedSearch) -> RunExperiment:
             experiment_version=prepared.manifest.experiment_version,
             identity_of=composition.recompute_experiment_id,
         ),
-        runner=_NoRunner(),  # type: ignore[arg-type]
         repository=FileSystemResultRepository(root=artifacts),
         evaluator=EvaluateRun(evaluation_code_digest=prepared.code_digest),
     )

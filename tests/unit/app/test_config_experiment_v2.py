@@ -1,7 +1,7 @@
 """実験設定の書式 v2 と戦略ファイルの読込（D07 §18、D04 §13.1、ADR-0018）。
 
-**正本の設定ファイルをそのまま読む**。拒否の試験は正本を作業場へ写し、1か所だけ書き換えた
-ものを読む（書き方が変われば試験も追従する）。
+**正本の設定ファイルをそのまま読む**。拒否のテストは正本を作業場へ写し、1か所だけ書き換えた
+ものを読む（書き方が変わればテストも追従する）。
 """
 
 from __future__ import annotations
@@ -43,7 +43,7 @@ B_EXPERIMENTS = {
 }
 B_STRATEGY = CONFIGS / "strategies/strategy_b_v1.yaml"
 
-#: この試験が「この実装が持つ」とみなす指標集合の版（呼び出し側が渡す値。CLI は評価の実装
+#: このテストが「この実装が持つ」とみなす指標集合の版（呼び出し側が渡す値。CLI は評価の実装
 #: から渡す）。同梱の設定が書く版と揃える。
 _METRIC_SET_VERSIONS = frozenset({METRIC_SET_VERSION})
 
@@ -67,7 +67,7 @@ def _timeframe_defs() -> dict[str, TimeframeDefinition]:
 def test_the_strategy_files_declare_the_validation_strategies() -> None:
     """戦略ファイルが検証戦略 A・B の宣言そのものに読める（D04 §13.1、D07 §18.4）。
 
-    正本の宣言は段階2・3 の試験が使う組み立て（`tests/fixtures/strategy/`）である。
+    正本の宣言は段階2・3 のテストが使う組み立て（`tests/fixtures/strategy/`）である。
     """
     timeframes = _timeframe_defs()
     loaded_a = load_strategy_file(
@@ -186,7 +186,7 @@ def test_the_schema_version_selects_the_reader() -> None:
 
 
 def _workspace(tmp_path: Path) -> Path:
-    """正本の設定を写した作業場（書式 v2 のパスはこの根から解決される）。"""
+    """正本の設定を写した作業場（書式 v2 のパスはこのルートディレクトリから解決される）。"""
     for relative in (
         "configs/calendars/fx_ny17_v1.yaml",
         "configs/calendars/timeframes_v1.yaml",

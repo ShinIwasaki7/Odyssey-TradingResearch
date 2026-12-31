@@ -1,14 +1,16 @@
-"""実行器の読み書きを置き場の口へ（D37 §5.3.4、実装 PR 5）の試験。AWS を呼ばない。
+"""Voyager Research Engine の読み書きを保存先の口へ（D37 §5.3.4、実装 PR 5）のテスト。
+AWS を呼ばない。
 
-- 包みのファイルの読みと走らせ直しの退避が、手元のパスと S3 の版のディレクトリで同じ意味になる。
-- 研究の置き場を置いても、Mac のカードはいまと同じに動く（仮置き 54）。置き場がある間は、Mac の
+- 包みのファイルの読みと実行し直しの退避が、手元のパスと S3 の版のディレクトリで同じ意味になる。
+- 研究の保存先を置いても、Mac のカードはいまと同じに動く（仮置き 54）。保存先がある間は、Mac の
   カードの束縛の記録の写しを S3 に置き（仮置き 43）、研究の画面の作業用の写しを新しくし（仮置き
-  53）、段 4 の台帳の確かめには全部の版の束縛の記録の木を渡す（D37 §5.3.4）。
-- 置き場に届かない 1 歩は、写しを変えずに次の 1 歩でやり直す（D37 §5.3.5。6 時間の扱いは PR 6）。
+  53）、段 4 の台帳の検査には全部の版の束縛の記録の木を渡す（D37 §5.3.4）。
+- 保存先に届かない 1 歩は、写しを変えずに次の 1 歩でやり直す（D37 §5.3.5。6 時間の扱いは PR 6）。
 - 版のディレクトリの食い違いはカードを `VERSION_DIR_CONFLICT` で止め、停止に残す（D37 §5.6）。
-- 人間の決定 2026-12-07（D37 §5.3.6）: 作業役の出力を残して止め、残した出力で反映し直せる（A）。
-  束縛の記録の写しは自分が写した物だけを書く（B）。退避の移し先の確かめは、続けられる計画のとき
-  だけ飛ばす（C）。台帳の確かめの木で同じ名前の中身が手元と S3 で違えば止める（8）。無い物の 403 を
+- 人間の決定 2026-12-07（D37 §5.3.6）: エージェントの出力を残して止め、
+  残した出力で反映し直せる（A）。
+  束縛の記録の写しは自分が写した物だけを書く（B）。退避の移し先の検査は、続けられる計画のとき
+  だけ飛ばす（C）。台帳の検査の木で同じ名前の中身が手元と S3 で違えば止める（8）。無い物の 403 を
   「届かない」と取り違えない。退避で元を消す順は終了コードが最後。
 """
 
@@ -81,7 +83,7 @@ def test_read_run_means_the_same_on_a_path_and_on_s3(tmp_path: Path) -> None:
 
 
 def test_an_unreachable_store_is_not_read_as_no_exit_code(tmp_path: Path) -> None:
-    """届かないのを「終了コードが無い」と取り違えない（道具の失敗として上げる。D37 §5.3.5）。"""
+    """届かないのを「終了コードが無い」と取り違えない（ツールの失敗として上げる。D37 §5.3.5）。"""
     _local_version(tmp_path / "local")
     client = MemoryS3()
     upload_tree(client, tmp_path / "local")
@@ -122,11 +124,11 @@ def test_moving_an_attempt_gives_the_same_layout_on_a_path_and_on_s3(tmp_path: P
     remote.write("launch.json", b"{}")
     with pytest.raises(FileExistsError):
         move_attempt(remote, 1, plan)
-    with pytest.raises(ValueError, match="反映の計画の置き場"):
+    with pytest.raises(ValueError, match="反映の計画の保存先"):
         move_attempt(remote, 2)
 
 
-# --- 実行器の 1 歩 -----------------------------------------------------------------------
+# --- Voyager Research Engine の 1 歩 --------------------------------------------------------------
 
 
 @pytest.fixture
@@ -137,7 +139,7 @@ def rig(tmp_path: Path) -> Rig:
 
 
 def _with_store(rig: Rig, tmp_path: Path) -> MemoryS3:
-    """研究の置き場（偽物の S3）を置く。カードの場所の固定は PR 6 なので、カードはすべて Mac。"""
+    """研究の保存先（偽物の S3）を置く。カードの場所の固定は PR 6 なので、カードはすべて Mac。"""
     client = MemoryS3(page_size=3)
     rig.stores = VersionStores(
         local=LocalStore(rig.world.repo),
@@ -167,7 +169,7 @@ def _launch_and_finish(rig: Rig) -> Path:
 def test_a_mac_card_runs_the_same_with_and_without_a_research_store(
     tmp_path: Path,
 ) -> None:
-    """研究の置き場を置いても、Mac のカードの版のディレクトリは手元のまま（仮置き 54）。"""
+    """研究の保存先を置いても、Mac のカードの版のディレクトリは手元のまま（仮置き 54）。"""
     plain = make_rig(tmp_path / "plain")
     plain.world.put_on_main({QUEUE: RAW})
     stored = make_rig(tmp_path / "stored")
@@ -238,7 +240,7 @@ def test_an_unreachable_research_store_waits_for_the_next_step(tmp_path: Path, r
 
 
 def _conflicting_worker(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> list[WorkerRequest]:
-    """終わった作業役の出力の反映が食い違う作業役の口（呼ばれた要求を返す）。"""
+    """終わったエージェントの出力の反映が食い違うエージェントの口（呼ばれた要求を返す）。"""
     calls: list[WorkerRequest] = []
 
     def conflict(request: WorkerRequest) -> WorkerPoll:
@@ -264,7 +266,7 @@ def test_a_version_dir_conflict_stops_the_card_and_keeps_it_stopped(
     assert _phase(rig) == "C13"
     reasons = [item["reason"] for item in rig.card(CARD_ID)["reasons"]]
     assert reasons == ["VERSION_DIR_CONFLICT"]
-    # 終わった作業役の印は外れ、同じ反映を繰り返さない（ほかの作業役を待たせない）。
+    # 終わったエージェントの印は外れ、同じ反映を繰り返さない（ほかのエージェントを待たせない）。
     assert "worker" not in rig.card(CARD_ID)["procs"]
     assert len(calls) == 1
     issue = rig.world.issue_for("VERSION_DIR_CONFLICT")
@@ -379,7 +381,7 @@ def test_an_s3_attempt_move_deletes_the_exit_code_last_and_a_cut_reads_the_same(
             with pytest.raises(StoreUnavailable):
                 move_attempt(remote, 1, plan)
         assert read_run(remote).exit_code == 0, cut
-        assert move_attempt(remote, 1, plan) is None  # 続けられる計画: 移し先の確かめを飛ばす
+        assert move_attempt(remote, 1, plan) is None  # 続けられる計画: 移し先の検査を飛ばす
         assert sorted(client.objects) == sorted(reference.objects), cut
         assert not plan.exists()
 
@@ -428,14 +430,14 @@ def test_the_console_log_is_not_part_of_an_s3_attempt_move(
     assert remote.read("runner_attempts/1/console.log") is None
 
 
-# A: 作業役の出力を残して止め、残した出力で反映し直す。
+# A: エージェントの出力を残して止め、残した出力で反映し直す。
 
 
 REPORT = ReportOutput("予想の文", ("理由の文",), ("中身の文",), "analysis/c.md", "ef" * 32)
 
 
 def _conflict_then(rig: Rig, monkeypatch: pytest.MonkeyPatch, conflicts: int) -> list[str]:
-    """最初の `conflicts` 回の終わりの読みで反映が食い違い、その後は出力を返す作業役の口。"""
+    """最初の `conflicts` 回の終わりの読みで反映が食い違い、その後は出力を返すエージェントの口。"""
     seen: list[str] = []
     rig.workers.add("analyst_report", REPORT)
     original = rig.workers.poll
@@ -469,7 +471,7 @@ def test_a_conflicting_worker_output_is_kept_and_asked_with_a_third_answer(
     card = rig.card(CARD_ID)
     assert [item["reason"] for item in card["reasons"]] == ["VERSION_DIR_CONFLICT"]
     assert card["reasons"][0]["variant"] == HELD_OUTPUT
-    # 起動の印は外れ（ほかの作業役を待たせない）、出力は残した印として持つ。
+    # 起動の印は外れ（ほかのエージェントを待たせない）、出力は残した印として持つ。
     assert "worker" not in card["procs"]
     assert card["checks"]["held_worker"]["role"] == "analyst_report"
     issue = rig.world.issue_for("VERSION_DIR_CONFLICT")
@@ -493,7 +495,8 @@ def test_reflecting_the_kept_output_again_does_not_launch_the_worker_again(
     issue = rig.world.issue_for("VERSION_DIR_CONFLICT")
     rig.world.answer(issue.number, "3")
     rig.step()
-    # 作業役は起動し直さず（使用量を二重に使わない）、計画を作り直して同じ起動の出力を反映した。
+    # エージェントは起動し直さず（使用量を二重に使わない）、計画を作り直して同じ起動の出力を
+    # 反映した。
     assert _launches(rig, "analyst_report") == 1
     assert seen == ["analyst_report:a1", "analyst_report:a1"]
     assert [request.role for request in rig.workers.discarded] == ["analyst_report"]
@@ -518,7 +521,7 @@ def test_a_kept_output_that_conflicts_again_stops_again_without_a_launch(
     assert rig.world.issue_for("VERSION_DIR_CONFLICT")
 
 
-# B と 8: 束縛の記録の写しと台帳の確かめの木。
+# B と 8: 束縛の記録の写しと台帳の検査の木。
 
 
 def test_a_foreign_binding_record_on_s3_stops_everything_until_it_is_fixed(
@@ -547,8 +550,8 @@ def test_a_foreign_binding_record_on_s3_stops_everything_until_it_is_fixed(
 def test_a_binding_record_that_differs_on_s3_stops_the_ledger_check(
     tmp_path: Path, rig: Rig
 ) -> None:
-    """8: 台帳の確かめに渡す木で、同じ名前の物の中身が手元と S3 で違えば、確かめに渡さずに止めて
-    問う（台帳の確かめに通らない `LEDGER_CHECK_FAILED`）。"""
+    """8: 台帳の検査に渡す木で、同じ名前の物の中身が手元と S3 で違えば、検査に渡さずに止めて
+    問う（台帳の検査に通らない `LEDGER_CHECK_FAILED`）。"""
     client = _with_store(rig, tmp_path)
     key = f"runs/experiments/{EXPERIMENT}/v1/search/ledger_execution.json"
     manifest = rig.paths.cloud_dir / "mirrored_bindings.json"
@@ -630,7 +633,8 @@ def test_a_locked_rerun_move_cut_after_the_last_delete_resumes_without_a_run_fai
 
 
 def _weekly_issue(rig: Rig) -> int:
-    """週の要約の issue（まだ無ければ、実行器と同じ題で作って状態に入れる。場面を作るためだけ）。"""
+    """週の要約の issue（まだ無ければ、Voyager Research Engine と同じ題で作って状態に入れる。
+    場面を作るためだけ）。"""
     store = StateStore(rig.paths.state_dir)
     state = store.load_global()
     assert state is not None
@@ -682,7 +686,8 @@ def test_a_card_with_a_kept_output_is_not_stopped_again_and_can_be_ended_with_an
 ) -> None:
     """出力を残して止めたカードに「止めて <カード>」を書くと、止まりを足さずに、その問いに
     「このカードを終える」の番号で答えるよう返す（D38 の仮置き 3）。その番号は出力を残さない止まり
-    と同じ 2 で（仮置き 13）、答えると作業役を起動せず、残した出力も反映せずにカードを終える。"""
+    と同じ 2 で（仮置き 13）、答えるとエージェントを起動せず、残した出力も反映せずにカードを終える。
+    """
     _inject(rig, "C8")
     _conflict_then(rig, monkeypatch, conflicts=1)
     rig.step()

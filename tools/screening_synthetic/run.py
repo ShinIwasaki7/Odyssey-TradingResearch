@@ -1,15 +1,15 @@
-"""前さばきの良し悪しの人工データでの確かめを走らせ、結果のファイルを書く（D46 §7.2）。
+"""事前スクリーニングの良し悪しの人工データでの検証を実行し、結果のファイルを書く（D46 §7.2）。
 
-使い方（リポジトリの根で。数はすべて人工の値）::
+使い方（リポジトリのルートディレクトリで。数はすべて人工の値）::
 
     uv run python -m tools.screening_synthetic.run --lines <線 1> <線 2> ... --replicates <枚数>
 
-- `--lines`（必須。既定値なし）: 候補の線（R の順位の境。0 より大きく 1 より小さい）。この道具は
+- `--lines`（必須。既定値なし）: 候補の線（R の順位の境。0 より大きく 1 より小さい）。このツールは
   線を決めない・勧めない。渡された候補ごとに表を出すだけ（D46 §5.2）。
 - `--replicates`（必須）: 組と合図の数の段ごとに作る人工のカードの数。
-- `--trials-per-card`（既定 4）・`--permutations`（既定 1,000。前さばきと同じ）・`--seed`
+- `--trials-per-card`（既定 4）・`--permutations`（既定 1,000。事前スクリーニングと同じ）・`--seed`
   （既定 0）。
-- `--groups`: 走らせる組の種類（random・entry_edge・session_bias・exit_edge。既定は全部）。
+- `--groups`: 実行する組の種類（random・entry_edge・session_bias・exit_edge。既定は全部）。
   `--edge-levels`: 入場に優位性のある組の大きさ（R の倍数。既定 0.1・0.25・0.5）。
   `--count-levels`: 合図の数の段（yearly・monthly・weekly。既定は全部）。
 - `--workers`（既定 1）: 繰り返しを並べるプロセスの数（結果は同じ）。
@@ -19,12 +19,12 @@
 
 出力:
 
-- `config.json`: 設定（人工のデータの母数・合図の組・候補の線・走らせ方）
+- `config.json`: 設定（人工のデータの母数・合図の組・候補の線・実行方法）
 - `trials.jsonl`: 人工のカードの試行ごとの行（件数・時点ごとの順位など）
 - `cards.jsonl`: 人工のカードごとの、候補の線ごとの分類
 - `summary.json`: 組と段ごとの要約（2 つの誤りの割合）
 - `summary.md`: 人間が読む表
-- `provenance.json`: 道具のコミット・Python の版・時刻・繰り返しごとのかかった時間
+- `provenance.json`: ツールのコミット・Python の版・時刻・繰り返しごとのかかった時間
 
 本物の成績・台帳・相場の値は読まない・書かない。
 """
@@ -65,28 +65,29 @@ __all__ = [
     "main",
 ]
 
-#: 既定の置き場（リポジトリの根からの相対。版管理の外。`.gitignore` の `/checks/`）。
+#: 既定の保存先（リポジトリのルートディレクトリからの相対。版管理の外。`.gitignore` の
+#: `/checks/`）。
 OUTPUT_ROOT: Final = Path("checks") / "screening_synthetic"
 
-#: 書いてはいけない置き場（本物の実験の成果物・台帳・データ・文書）。
+#: 書いてはいけない保存先（本物の実験の成果物・台帳・データ・文書）。
 FORBIDDEN_OUTPUT_ROOTS: Final = (Path("runs"), Path("research"), Path("data"), Path("docs"))
 
 _TOOL_PATH: Final = "tools/screening_synthetic"
 
 
 class OutputLocationError(ValueError):
-    """出力先が本物の置き場の下にあるか、既にファイルがある。"""
+    """出力先が本物の保存先の下にあるか、既にファイルがある。"""
 
 
 def check_output_dir(out: Path, repo_root: Path) -> Path:
-    """出力先を解決し、本物の置き場の下なら止める。解決した道を返す。"""
+    """出力先を解決し、本物の保存先の下なら止める。解決した道を返す。"""
     root = repo_root.resolve()
     resolved = (out if out.is_absolute() else root / out).resolve()
     for forbidden in FORBIDDEN_OUTPUT_ROOTS:
         if is_within(resolved, (root / forbidden).resolve()):
             raise OutputLocationError(
-                f"出力先 {resolved} は {forbidden.as_posix()}/ の下にある。人工データの確かめは"
-                "本物の成果物・台帳・データ・文書の置き場に書かない（D46 §7.2 の 4）"
+                f"出力先 {resolved} は {forbidden.as_posix()}/ の下にある。人工データの検証は"
+                "本物の成果物・台帳・データ・文書の保存先に書かない（D46 §7.2 の 4）"
             )
     return resolved
 
@@ -169,7 +170,7 @@ def execute(
     now: Callable[[], datetime] = lambda: datetime.now(UTC),
     progress: TextIO | None = None,
 ) -> Path:
-    """走らせて 6 つのファイルを書き、出力先を返す。
+    """実行して 6 つのファイルを書き、出力先を返す。
 
     出力先のディレクトリは、計算に入る前に排他に作る（既にあれば、空でも止まる）。同じ出力先を
     指した実行が並んでも、後から来た方は計算の前に止まり、先の結果を上書きしない。ファイルも
@@ -252,14 +253,14 @@ def _write_new(path: Path, text: str) -> None:
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python -m tools.screening_synthetic.run",
-        description="前さばきの良し悪しを人工のデータで測る（D46 §7.2。すべて人工の値）",
+        description="事前スクリーニングの良し悪しを人工のデータで測る（D46 §7.2。すべて人工の値）",
     )
     parser.add_argument(
         "--lines",
         type=_decimal,
         nargs="+",
         required=True,
-        help="候補の線（R の順位の境。0〜1。既定値なし。この道具は線を決めない）",
+        help="候補の線（R の順位の境。0〜1。既定値なし。このツールは線を決めない）",
     )
     parser.add_argument("--replicates", type=int, required=True, help="組と段ごとのカードの数")
     parser.add_argument("--trials-per-card", type=int, default=4)

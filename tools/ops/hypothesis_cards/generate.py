@@ -31,13 +31,13 @@
   `{definition, definition_version}`（D45 §5.2、決定 A3-3 = B。実装 A-3b。D25 §3.8 の
   2026-12-19 の注記）。現行の定義の選び方は基準の事前登録の生成と同じ（決定 A2-Q2。
   `app.config.baselines.select_baseline_definition`）。`configs/baselines/` に定義が無ければ書かない
-  （今までの生成物とバイト列が同じ）。定義が読めない・名前が 2 つ以上のときも、道具の失敗に
+  （今までの生成物とバイト列が同じ）。定義が読めない・名前が 2 つ以上のときも、ツールの失敗に
   せず項目を書かずに生成を続ける（D45 §17.2 の決定 A3b-5 = B。比べは判定に使わず、基準の不具合で
   カードの一巡を止めない。その版の比べは「出せない（事前登録の記録に版が無い）」になる）。
 - 先頭のコメント: 生成の印（`# generated-by: research_runner card=… card_sha256=…
   generator=…`）と出どころの参照。
 
-**置き場**（D25 の仮置き 8）: 戦略は `configs/strategies/<識別子>_v<戦略の版>.yaml`、実験は版 1 が
+**保存先**（D25 の仮置き 8）: 戦略は `configs/strategies/<識別子>_v<戦略の版>.yaml`、実験は版 1 が
 `configs/experiments/<識別子>.yaml`、版 2 からは `configs/experiments/<識別子>_v<版>.yaml`
 （順 8・10 の前例の名前。本 PR の仮置き）。版 n の生成物は、実験設定と、版 n で戦略の版が上がった
 とき（版 1 と `STRATEGY_CODE` の改善）の戦略の宣言である。`PARAMETERS` の改善では戦略の宣言を
@@ -127,7 +127,7 @@ _TEMPLATE_SCHEMA_VERSION: Final = 1
 _PACKAGE_DIR: Final = Path(__file__).resolve().parent
 
 
-# --- 置き場 -------------------------------------------------------------------------
+# --- 保存先 -------------------------------------------------------------------------
 
 
 def strategy_path(experiment_id: str, strategy_version: int) -> str:
@@ -152,13 +152,13 @@ def run_record_path(card_id: str, version: int) -> str:
     return f"{LOOPS_DIR}/{card_id}/run_v{version}.yaml"
 
 
-# --- 生成の道具のダイジェストと生成の印 ---------------------------------------------------
+# --- 生成のツールのダイジェストと生成の印 ---------------------------------------------------
 
 
 def generator_digest() -> str:
-    """生成の道具のダイジェスト（このパッケージの `.py` の名前と SHA-256 の並びの SHA-256）。
+    """生成のツールのダイジェスト（このパッケージの `.py` の名前と SHA-256 の並びの SHA-256）。
 
-    D25 §3.4 の 2「生成の道具のダイジェスト（道具のファイルの SHA-256）」。道具を直すと値が変わる
+    D25 §3.4 の 2「生成の道具のダイジェスト（道具のファイルの SHA-256）」。ツールを直すと値が変わる
     （過去の生成物は作り直さない。D25 §3.4 の 3）。
     """
     lines = [
@@ -212,7 +212,7 @@ def _read_yaml(view: RepoView, path: str) -> dict[str, Any]:
 
 
 def load_template(view: RepoView, symbol: str) -> Template:
-    """`configs/runner/experiment_templates/<通貨>.yaml` を読む（無い・形が違えば道具の失敗）。"""
+    """`configs/runner/experiment_templates/<通貨>.yaml` を読む（無い・形が違えばツールの失敗）。"""
     path = f"{TEMPLATES_DIR}/{symbol}.yaml"
     data = _read_yaml(view, path)
     keys = {
@@ -272,7 +272,8 @@ class PolicyChoice:
 def select_policy(view: RepoView) -> PolicyChoice:
     """登録簿の用途 `STANDARD` の最大の版を選んで読む（仮置き 10）。
 
-    第 5 版より前かどうかで取り出しを止めるのは実行器（PR 8a）の役目で、ここでは止めない。
+    第 5 版より前かどうかで取り出しを止めるのは Voyager Research Engine（PR 8a）の役目で、ここでは
+    止めない。
     """
     registry_path = f"{POLICY_DIR}/registry.yaml"
     raw_registry = view.read(registry_path)
@@ -396,12 +397,12 @@ def baseline_definition_at(view: RepoView) -> BaselineDefinition | None:
 
     `configs/baselines/` の直下の `.yaml` を `view` から読む。無ければ `None`。読めない・形が違う・
     名前が 2 つ以上のときも `None`（項目を書かずに生成を続ける。決定 A3b-5 = B。版 1 の取り出しの
-    前の基準の確かめ（実行器の `_baseline_gate`）は変えていない）。
+    前の基準の検査（Voyager Research Engine の `_baseline_gate`）は変えていない）。
     """
     try:
         return select_baseline_definition(_baseline_files(view))
     except (OSError, UnicodeDecodeError, ConfigError):
-        # 一覧の取得・読み取り（権限が無いなど）・復号・形の確かめのどれで読めなくても、
+        # 一覧の取得・読み取り（権限が無いなど）・復号・形の検査のどれで読めなくても、
         # 項目を書かずに生成を続ける（決定 A3b-5 = B）。
         return None
 
@@ -654,10 +655,11 @@ def regenerate(
 
 @dataclass(frozen=True, slots=True)
 class PreregChecks:
-    """実行器が生成の後に当てた確かめの合否と件数と時間（注記に書く。D25 §3.8）。
+    """Voyager Research Engine が生成の後に当てた検査の合否と件数と時間（注記に書く。D25 §3.8）。
 
     読込・全試行のコンパイル・照合（本パッケージの `screening.verify_preregistration`）と、準備の
-    確かめ（`composition.prepare_search`。snapshot を開くので実行器が行う）。成績の数値を持たない。
+    検査（`composition.prepare_search`。snapshot を開くので Voyager Research Engine が行う）。
+    成績の数値を持たない。
     """
 
     trial_count: int
@@ -675,10 +677,10 @@ def prereg_note(
     """事前登録の注記 `research/loops/<カード>/prereg_v<版>.yaml` の本文（D25 §2.3・§3.4 の 2）。
 
     項目は PR 6 の検査 5（記録の書式）の形に合わせる。合否は通ったものだけを書く（通らなければ
-    注記を作らず、カードの棄却か停止にする）。`screening` は、取り出しの時点の前さばきの設定の写し
-    （置き場・コミット・SHA-256・中身。D46 §8.2。版 1 で前さばきの設定があるカードだけ）。無ければ
-    項目を書かない（今までの注記とバイト列が同じ）。段の一覧を持つカードの版 1 は、段ごとの要約値と
-    検査の結果を項目 `stages` に残す（D45 §19。無ければ書かない）。
+    注記を作らず、カードの棄却か停止にする）。`screening` は、取り出しの時点の事前スクリーニングの
+    設定の写し（保存先・コミット・SHA-256・中身。D46 §8.2。版 1 で事前スクリーニングの設定がある
+    カードだけ）。無ければ項目を書かない（今までの注記とバイト列が同じ）。段の一覧を持つカードの
+    版 1 は、段ごとの要約値と検査の結果を項目 `stages` に残す（D45 §19。無ければ書かない）。
     """
     data: dict[str, Any] = {
         "schema_version": 1,

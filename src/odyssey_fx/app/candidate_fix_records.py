@@ -57,7 +57,7 @@ class Reservation:
 def fix_ids_at_origin(log: GitHoldoutAccessLog) -> dict[tuple[str, int], list[CandidateFixId]]:
     """origin の既定ブランチの固定の記録の識別子を実行ごとに集める（`fix_no` の昇順）。
 
-    置き場の下に形の違うファイルがあれば構造の誤り（`FixRecordStop`）。
+    保存先の下に形の違うファイルがあれば構造の誤り（`FixRecordStop`）。
     """
     found: dict[tuple[str, int], list[CandidateFixId]] = {}
     for rel in log.list_at_origin(CANDIDATE_FIXES_DIRECTORY.as_posix()):

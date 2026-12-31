@@ -220,7 +220,7 @@ from odyssey_fx.evaluation.domain.research_policy import (
     PolicyCheckStage,
 )
 from odyssey_fx.evaluation.domain.search import (
-    TRIAL_LEDGER_SCHEMA_VERSION,
+    LEDGER_ENTRY_TYPES,
     AggregateCondition,
     CandidateStatus,
     ChangeKind,
@@ -354,7 +354,7 @@ from odyssey_fx.evaluation.domain.trade_widths import (
     WidthRow,
     WidthStatus,
 )
-from odyssey_fx.evaluation.domain.variant import VARIANTS, Paired, Variant
+from odyssey_fx.evaluation.domain.variant import VARIANTS, Paired, RunVariants, Variant
 from odyssey_fx.marketdata.domain.access import AccessClass
 from odyssey_fx.marketdata.domain.bar import BarKey
 from odyssey_fx.marketdata.domain.final_grant import GrantedRead
@@ -417,6 +417,7 @@ __all__ = [
     "read_trade_diagnostics",
     "trade_diagnostics_name",
     "regimes_name",
+    "ledger_bytes_with",
     "ledger_entry_of",
     "ledger_line_bytes",
     "manifest_from_payload",
@@ -502,15 +503,15 @@ def _nearest_existing(path: Path) -> Path | None:
 
 
 def _require_root_is_directory(base: Path) -> None:
-    """成果物の根（`runs/`）と、それが無いときはその最も近い既存の祖先（`--out` など）が、
-    （リンクの先が）ディレクトリでなければならない。
+    """成果物のルートディレクトリ（`runs/`）と、それが無いときはその最も近い既存の祖先（`--out`
+    など）が、（リンクの先が）ディレクトリでなければならない。
 
-    根は利用者が指す置き場の一部なので、別ディスクへのリンクでもよい（D06 §9.1、
+    ルートディレクトリは利用者が指す保存先の一部なので、別ディスクへのリンクでもよい（D06 §9.1、
     2026-09-28 の人間の決定）。ただし通常ファイルや先の無いリンクなら、その下に成果物は
-    書けない。根がまだ無いときは、根を作るときに通る最初の既存の祖先を同じ条件で見る
-    （`--out` そのものが通常ファイルなら、根の作成が失敗する）。ここで型付きに止めないと、
-    実行前の検査は子の保存先を「無い」と判定して run を最後まで走らせ、書き出しで
-    未捕捉の例外になる（D06 §10.6）。
+    書けない。ルートディレクトリがまだ無いときは、ルートディレクトリを作るときに通る最初の既存の
+    祖先を同じ条件で見る（`--out` そのものが通常ファイルなら、ルートディレクトリの作成が失敗する）。
+    ここで型付きに止めないと、実行前の検査は子の保存先を「無い」と判定して run を最後まで実行し、
+    書き出しで未捕捉の例外になる（D06 §10.6）。
     """
     existing = _nearest_existing(base)
     if existing is not None and not existing.is_dir():
@@ -526,7 +527,7 @@ def _root_not_a_directory(path: Path) -> ArtifactAlreadyExists:
 
 
 def _make_root(base: Path) -> None:
-    """成果物の根を（無ければ祖先ごと）作る。作れなければ型付きで失敗する。
+    """成果物のルートディレクトリを（無ければ祖先ごと）作る。作れなければ型付きで失敗する。
 
     種類は `_require_root_is_directory` で先に見ているが、確かめた後に別のプロセスが
     祖先へファイルを置いた場合も未捕捉の例外にはしない。
@@ -541,9 +542,9 @@ def _make_root(base: Path) -> None:
 def _make_plain_parents(base: Path, directory: Path, error: ArtifactAlreadyExists) -> None:
     """`base` から `directory` の親までの要素を、リンクでない実ディレクトリとして用意する。
 
-    `base`（成果物の根 `runs/`。利用者が指す置き場の一部で、別ディスクへのリンクでもよい。
-    D06 §9.1、2026-09-28 の人間の決定）そのものは検査しない。その下の要素
-    （`<run_id>`・`eval` など）がリンクや別の種類なら、リンク先や根の外に成果物が
+    `base`（成果物のルートディレクトリ `runs/`。利用者が指す保存先の一部で、別ディスクへのリンク
+    でもよい。D06 §9.1、2026-09-28 の人間の決定）そのものは検査しない。その下の要素
+    （`<run_id>`・`eval` など）がリンクや別の種類なら、リンク先やルートディレクトリの外に成果物が
     書かれるので、何も作らずに `error` で失敗する。無い要素は作る。
     """
     relative = directory.relative_to(base)
@@ -707,7 +708,7 @@ def require_run_directory_absent(root: Path, run_id: object) -> None:
 
 
 def reserve_run_directory(root: Path, run_id: object, *, replace: bool = False) -> Path:
-    """成果物の置き場所を確保する（ADR-0006、D06 §9.1、R4）。
+    """成果物の保存先を確保する（ADR-0006、D06 §9.1、R4）。
 
     同じ完全入力の再実行は同じ `RunId` になるので、`runs/<run_id>/` が既にあることは
     ふつうに起こる。**既定は「存在すれば、何も書かずに失敗する」**（R4。空のディレクトリ
@@ -717,12 +718,13 @@ def reserve_run_directory(root: Path, run_id: object, *, replace: bool = False) 
     途中まで書いたところで失敗すると新旧の表が混ざるので、書き始める前にここで判断する。
     """
     directory = run_directory(root, run_id)
-    # 根の種類は置換の有無に依らず先に見る（置換経路で未捕捉の例外にしない）。
+    # ルートディレクトリの種類は置換の有無に依らず先に見る（置換経路で未捕捉の例外にしない）。
     _require_root_is_directory(Path(root) / "runs")
     if not replace:
         return create_artifact_directory(directory, base=Path(root) / "runs", remedy=_RUN_REMEDY)
     if directory.is_symlink():
-        # 置換はリンクを辿らない。辿ると、リンク先（別の run や根の外）を消してしまう。
+        # 置換はリンクを辿らない。辿ると、リンク先（別の run やルートディレクトリの外）を
+        # 消してしまう。
         raise ArtifactAlreadyExists(
             f"{directory} is a symbolic link; a replacement never follows links, and nothing"
             " was replaced. Remove the link first (D06 §9.3, R4)"
@@ -762,14 +764,14 @@ def reserve_run_directory(root: Path, run_id: object, *, replace: bool = False) 
 class FileSystemTraceSink:
     """19表を `runs/<run_id>/<TABLE>.parquet` へ書く（D06 §9.1・§9.2）。
 
-    最初の書き出しの前に置き場所を確保し、書き出し先が既にあれば何も書かずに失敗する
+    最初の書き出しの前に保存先を確保し、書き出し先が既にあれば何も書かずに失敗する
     （ADR-0006、R4）。
     """
 
     root: Path
     run_id: object
     replace: bool = False
-    #: 置き場所を確保したかどうか。run のはじめに1度だけ検査するための覚えで、
+    #: 保存先を確保したかどうか。run のはじめに1度だけ検査するための覚えで、
     #: 書き出し口の同一性には関わらない。
     _reserved: bool = field(default=False, repr=False, compare=False)
 
@@ -785,16 +787,28 @@ class FileSystemTraceSink:
             self._reserved = True
         directory = run_directory(self.root, self.run_id)
         run_id = str(self.run_id)
-        flattened = [{"run_id": run_id, **flatten_row(row)} for row in rows]
-        columns = _columns(flattened, table_columns(table))
         kinds = table_column_kinds(table)
-        frame = pl.DataFrame(
-            columns,
-            schema={name: _dtype_of(kinds.get(name, "string")) for name in columns},
-            strict=False,
-        )
+        # 全部の行を一度に列の辞書へ開くと、行そのものの数倍のメモリが要る（D67 第3.2節の 2）。
+        frames = []
+        for start in range(0, max(len(rows), 1), _TRACE_ROWS):  # 0 行の表も 1 回は通す
+            chunk = rows[start : start + _TRACE_ROWS]
+            columns = _columns(
+                [{"run_id": run_id, **flatten_row(row)} for row in chunk], table_columns(table)
+            )
+            frames.append(
+                pl.DataFrame(
+                    columns,
+                    schema={name: _dtype_of(kinds.get(name, "string")) for name in columns},
+                    strict=False,
+                )
+            )
+        # つながずに書くと、大きい表でファイルのバイト列が変わる。
+        frame = pl.concat(frames, how="diagonal", rechunk=True)
         frame.write_parquet(directory / f"{table.value}.parquet")
 
+
+#: 判断履歴の表を書くとき、一度に列へ開く行の数。
+_TRACE_ROWS: Final = 5_000
 
 #: 列の物理的な型（`backtest.trace.recorder` が宣言した名前から引く）。
 _DTYPES: Mapping[str, pl.DataType] = {
@@ -823,7 +837,7 @@ class FileSystemResultWriter:
     def write(self, result: BacktestResult, manifest: RunManifest) -> None:
         """`manifest.json` と `result.json` を書き出す。
 
-        置き場所の確保（既存成果物の検査）は判断履歴の書き出し口が run のはじめに行う
+        保存先の確保（既存成果物の検査）は判断履歴の書き出し口が run のはじめに行う
         （ADR-0006）。ここで作り直すと、同じ run の途中でもう一度検査することになる。
         """
         directory = run_directory(self.root, manifest.run_id)
@@ -996,9 +1010,9 @@ def _capability_payload(report: DataCapabilityReport) -> dict[str, Any]:
     """データ能力検査の結果を JSON へ落とす（D06 §9.3 の能力検査の群）。
 
     合格・不合格のどちらでも残し、不合格の個別結果を落とさない。階層の検査の合格の記録だけは、
-    件数と照合値に畳んである（D65 第4.6節）。run manifest と結果 DTO の両方が同じ内容を持つのは、
-    `FAILED_CAPABILITY` の run では判断履歴の表が空になりうるため、結果からも直接読めるように
-    するという D06 §9.4 の要求による。
+    件数とハッシュ値に畳んである（D65 第4.6節）。run manifest と結果 DTO の両方が同じ内容を
+    持つのは、`FAILED_CAPABILITY` の run では判断履歴の表が空になりうるため、結果からも
+    直接読めるようにするという D06 §9.4 の要求による。
     """
     payload: dict[str, Any] = {
         "schema_version": _CAPABILITY_SCHEMA_VERSION,
@@ -1019,7 +1033,7 @@ def _capability_payload(report: DataCapabilityReport) -> dict[str, Any]:
 
 
 def _hierarchy_summary_payload(summary: HierarchySummary) -> dict[str, Any]:
-    """階層の検査の件数と照合値（D65 第4.6節）。"""
+    """階層の検査の件数とハッシュ値（D65 第4.6節）。"""
     return {
         "levels": [
             {
@@ -1351,7 +1365,7 @@ def _hierarchy_check_of(text: str, timeframes: Mapping[str, TimeframeRef]) -> Hi
 def _hierarchy_of(
     payload: Mapping[str, Any], timeframes: Mapping[str, TimeframeRef]
 ) -> tuple[HierarchySummary, tuple[HierarchyCheckResult, ...]]:
-    """階層の検査の件数・照合値と、不合格の記録（D65 第4.6節）。
+    """階層の検査の件数・ハッシュ値と、不合格の記録（D65 第4.6節）。
 
     書式の番号の無い報告は、検査の全件を持つ古い書式として読み、書くときと同じ関数で畳む。合格の
     記録は型に戻さない。知らない番号は、古い書式と読み替えずに拒否する。
@@ -1636,7 +1650,7 @@ def _list_column(value: object) -> str | None:
 def _linked_run_path(directory: Path) -> Path | None:
     """run のディレクトリ（と、あればその `eval`）のうち、リンクまたはディレクトリでないもの。
 
-    成果物の根 `runs/` の下はリンクを辿らない（R4。D06 §9.1）。評価の書き込み
+    成果物のルートディレクトリ `runs/` の下はリンクを辿らない（R4。D06 §9.1）。評価の書き込み
     （`create_artifact_directory`）は `<run_id>` と `eval` がリンクなら失敗するので、読む側も
     同じ境界で「読めない」とする。
     """
@@ -1706,8 +1720,8 @@ class FileSystemResultRepository:
         linked = _linked_run_path(directory)
         if linked is not None:
             # リンク越しの run は「読めない」とする。読めても、その run の評価は書き込みの
-            # 検査（R4。根の下のリンクを辿らない）で必ず止まるので、再利用や評価の対象に
-            # 選んでから失敗させない（D07 §19.6 の手順1〜3・5。PR #47 第2巡）。
+            # 検査（R4。ルートディレクトリの下のリンクを辿らない）で必ず止まるので、再利用や評価の
+            # 対象に選んでから失敗させない（D07 §19.6 の手順1〜3・5。PR #47 第2巡）。
             return ResultReadFailure(
                 run_id=run_id,
                 detail=(
@@ -2153,7 +2167,7 @@ def require_plain_experiment_path(artifacts_root: Path, directory: Path) -> bool
 
     要素がリンク（リンク切れを含む）か、ディレクトリでないものなら `ArtifactAlreadyExists`。
     途中が無ければ `False`（版のディレクトリが無い）、すべて実ディレクトリなら `True`。
-    成果物の根 `runs/` そのものはリンクでもよい（D06 §9.1）。
+    成果物のルートディレクトリ `runs/` そのものはリンクでもよい（D06 §9.1）。
     """
     base = Path(artifacts_root) / "runs"
     current = base
@@ -2176,12 +2190,13 @@ def experiment_directory(root: Path, experiment_name: str, experiment_version: i
 
 
 def _ensure_plain_directory(base: Path, directory: Path) -> Path:
-    """`base`（成果物の根 `runs/`）の下に、リンクでない実ディレクトリを（無ければ）作る。
+    """`base`（成果物のルートディレクトリ `runs/`）の下に、リンクでない実ディレクトリを（無ければ）
+    作る。
 
-    記録票の置き場は同じ版の再実行で使い回す（D07 §19.3）ので、`create_artifact_directory`
-    と違って**あっても失敗しない**。ただし根の下の要素（`experiments`・名前・版）がリンクや
-    別の種類なら、リンク先に書かずに `ArtifactAlreadyExists` で失敗する（R4 と同じ境界。
-    根そのものはリンクでもよい。D06 §9.1）。
+    記録票の保存先は同じ版の再実行で使い回す（D07 §19.3）ので、`create_artifact_directory`
+    と違って**あっても失敗しない**。ただしルートディレクトリの下の要素（`experiments`・名前・版）が
+    リンクや別の種類なら、リンク先に書かずに `ArtifactAlreadyExists` で失敗する（R4 と同じ境界。
+    ルートディレクトリそのものはリンクでもよい。D06 §9.1）。
     """
     _make_root(base)
     current = base
@@ -2279,6 +2294,19 @@ def _paired_of[ValueT](
     return Paired(
         standard=decoder(item[Variant.STANDARD.value]),
         candidate=decoder(item[Variant.CANDIDATE.value]),
+    )
+
+
+def _run_variants_of[ValueT](
+    payload: object, decoder: Callable[[Any], ValueT], label: str
+) -> RunVariants[ValueT]:
+    """実行した組の写像 `{standard, candidate}` を読む（キーはちょうど 2 組。実行していない候補の
+    組は `null`。D68 §3.3）。"""
+    item = _keys(payload, tuple(variant.value for variant in VARIANTS), label)
+    candidate = item[Variant.CANDIDATE.value]
+    return RunVariants(
+        standard=decoder(item[Variant.STANDARD.value]),
+        candidate=None if candidate is None else decoder(candidate),
     )
 
 
@@ -2616,7 +2644,7 @@ def read_experiment_outcome(directory: Path) -> ExperimentOutcome | None:
 
 
 class TrialLedgerPlace(Protocol):
-    """試行台帳の手元のファイルでない置き場（D37 §5.4。実装は `s3_trial_ledger.S3TrialLedger`）。
+    """試行台帳の手元のファイルでない保存先（D37 §5.4。実装は `s3_trial_ledger.S3TrialLedger`）。
 
     読込の検査（L1〜L10）・断る理由の種類・書いた後のバイトの形は手元のファイルと同じにする
     （D37 §5.4.2 の表）。
@@ -2631,7 +2659,7 @@ class TrialLedgerPlace(Protocol):
 class FileSystemExperimentStore:
     """1つの実験の版の記録票と結末記録の保存（D01 §4、D07 §19.3）。
 
-    `ExperimentStore`（`evaluation.application.ports`）を構造的に満たす。置き場は
+    `ExperimentStore`（`evaluation.application.ports`）を構造的に満たす。保存先は
     `runs/experiments/<experiment_name>/v<experiment_version>/`（D07 §19.1）。
     """
 
@@ -2641,13 +2669,14 @@ class FileSystemExperimentStore:
     #: 記録票の中身から識別子を再計算する関数（D07 §19.2 の「識別の入力」。合成が渡す）。
     #: 計算できなければ `ValueError` 系を送出する（その記録票は読めないものと同じに扱う）。
     identity_of: Callable[[ExperimentManifest], ExperimentId]
-    #: 試行台帳を置くリポジトリの根（`<根>/research/trial_ledger.jsonl`。D09 §10.10）。探索の
-    #: 実験だけが使う（単一実行の実験は台帳に書かない）。
+    #: 試行台帳を置くリポジトリのルートディレクトリ
+    #: （`<ルートディレクトリ>/research/trial_ledger.jsonl`。D09 §10.10）。探索の実験だけが使う
+    #: （単一実行の実験は台帳に書かない）。
     repo_root: Path | None = None
-    #: 試行台帳の置き場が手元のファイルでないとき（S3 の台帳の置き場。D37 §5.4）の置き場。
+    #: 試行台帳の保存先が手元のファイルでないとき（S3 の台帳の保存先。D37 §5.4）の保存先。
     #: 渡すと試行台帳の読み（`read_trial_ledger`）と追記（`append_trial_ledger`）だけがそこへ向き、
     #: 手元の `research/trial_ledger.jsonl` は読みも書きもしない（D37 の仮置き 41）。省くと手元の
-    #: ファイル（いまどおり）。束縛の記録（`read_ledger_bindings`）は置き場によらず `--out` を読む。
+    #: ファイル（いまどおり）。束縛の記録（`read_ledger_bindings`）は保存先によらず `--out` を読む。
     trial_ledger: TrialLedgerPlace | None = None
 
     @property
@@ -2767,7 +2796,7 @@ class FileSystemExperimentStore:
     def write_trial_start(self, record: TrialStartRecord) -> None:
         """開始記録を書く（D09 §10.3。既にあれば何も書かずに失敗する。R4）。
 
-        置き場は組ごとの `search/<組>/units/`（2026-10-21 改訂。実装 PR の仮置き 47）。
+        保存先は組ごとの `search/<組>/units/`（2026-10-21 改訂。実装 PR の仮置き 47）。
         """
         path = self._search_path(
             record.unit.variant.value, UNITS_DIRECTORY, unit_name(record.unit) + _START_SUFFIX
@@ -2919,7 +2948,7 @@ class FileSystemExperimentStore:
     def append_trial_ledger(
         self, line: TrialLedgerLine
     ) -> TrialLedgerLine | TrialLedgerAppendRefused:
-        """1行を台帳へ追記する（D09 §10.12.1 の操作の形。S3 の置き場は D37 §5.4.2）。"""
+        """1行を台帳へ追記する（D09 §10.12.1 の操作の形。S3 の保存先は D37 §5.4.2）。"""
         if self.trial_ledger is not None:
             return self.trial_ledger.append(line)
         return append_trial_ledger_file(self._ledger_root(), line)
@@ -2971,12 +3000,12 @@ def segment_name(segment_index: int) -> str:
 
 
 def variant_directory(directory: Path, variant: Variant) -> Path:
-    """組の探索の記録の置き場 `search/<組>/`（2026-10-21 改訂。実装 PR の仮置き 47）。"""
+    """組の探索の記録の保存先 `search/<組>/`（2026-10-21 改訂。実装 PR の仮置き 47）。"""
     return search_directory(directory) / variant.value
 
 
 def unit_of_name(name: str, variant: Variant) -> TrialUnitKey:
-    """ファイル名の鍵の部分（と置き場の組）から単位の鍵を読む。一致しなければ構造エラー。"""
+    """ファイル名の鍵の部分（と保存先の組）から単位の鍵を読む。一致しなければ構造エラー。"""
     match = UNIT_NAME.fullmatch(name)
     if match is None:
         raise KernelValueError(
@@ -4063,7 +4092,7 @@ def _search_outcome_of(payload: object) -> SearchOutcome:
     if not isinstance(split, bool):
         raise KernelValueError("search.combined.split must be a bool")
     return SearchOutcome(
-        variants=_paired_of(item["variants"], _variant_outcome_of, "search.variants"),
+        variants=_run_variants_of(item["variants"], _variant_outcome_of, "search.variants"),
         combined=CombinedVerdict(
             verdict=SearchVerdict(combined["verdict"]),
             split=split,
@@ -4425,27 +4454,31 @@ def _ledger_results_of(payload: object) -> LedgerResults | None:
     return LedgerResults(
         split=split,
         hold=_optional_bool(item["hold"], "results.hold"),
-        variants=_paired_of(item["variants"], _variant_ledger_result_of, "results.variants"),
+        variants=_run_variants_of(item["variants"], _variant_ledger_result_of, "results.variants"),
     )
 
 
 def ledger_entry_of(payload: object) -> TrialLedgerEntry:
     """台帳の行の `entry`（正規化形の JSON の値）を型に直す（D09 §10.12.2 の L4）。
 
-    形式版 2 の行は版 2 の形（`TrialLedgerEntry`）のまま、形式版 3 の行は `TrialLedgerEntryV3` に
-    直す（D46 の決定 D46-R7。版 2 の行に欄を補わない）。未知のキー・欠けたキー・型の不一致・
-    語彙外の値・`schema_version` が 2 でも 3 でもないもの（形式版 1 の行は読込で止める。実装 PR の
-    仮置き 55）は `KernelValueError`（`ValueError` 系）。行の種類ごとの形と判定と用途の組は見ない
-    （L5・L10）。
+    行は、書いたときの形式版の型のまま読む（`LEDGER_ENTRY_TYPES`。D46 の決定 D46-R7。古い版の行に
+    欄を補わない）。未知のキー・欠けたキー・型の不一致・語彙外の値・読めない `schema_version`
+    （形式版 1 の行は読込で止める。実装 PR の仮置き 55）は `KernelValueError`（`ValueError` 系）。
+    行の種類ごとの形と判定と用途の組は見ない（L5・L10）。
     """
-    version = payload.get("schema_version") if isinstance(payload, dict) else None
-    shape = TrialLedgerEntryV3 if version == TRIAL_LEDGER_SCHEMA_VERSION else TrialLedgerEntry
+    version = _int_of(
+        payload.get("schema_version") if isinstance(payload, dict) else None,
+        "entry.schema_version",
+    )
+    shape = LEDGER_ENTRY_TYPES.get(version)
+    if shape is None:
+        raise KernelValueError(f"the ledger entry has the unknown schema_version {version}")
     item = _keys(payload, tuple(shape.__dataclass_fields__), "ledger entry")
     status = item["status"]
     verdict = item["verdict"]
     frequency_class = item["frequency_class"]
     common: dict[str, Any] = {
-        "schema_version": _int_of(version, "entry.schema_version"),
+        "schema_version": version,
         "event": TrialLedgerEvent(item["event"]),
         "experiment_id": ExperimentId(_hex_id(item["experiment_id"], "entry.experiment_id")),
         "execution": _int_of(item["execution"], "entry.execution"),
@@ -4470,11 +4503,11 @@ def ledger_entry_of(payload: object) -> TrialLedgerEntry:
         else _str_of(frequency_class, "entry.frequency_class"),
         "results": _ledger_results_of(item["results"]),
     }
-    if shape is TrialLedgerEntry:
-        return TrialLedgerEntry(**common)
+    if not issubclass(shape, TrialLedgerEntryV3):
+        return shape(**common)
     screened = item["screening_result"]
     artifact = item["screening_artifact_digest"]
-    return TrialLedgerEntryV3(
+    return shape(
         **common,
         kind=LedgerRowKind(item["kind"]),
         screening_result=None if screened is None else ScreeningLedgerResult(screened),
@@ -4485,7 +4518,7 @@ def ledger_entry_of(payload: object) -> TrialLedgerEntry:
 
 
 def search_directory(directory: Path) -> Path:
-    """実験の版のディレクトリの探索の記録の置き場 `search/`（D09 §11.1）。"""
+    """実験の版のディレクトリの探索の記録の保存先 `search/`（D09 §11.1）。"""
     return Path(directory) / SEARCH_DIRECTORY
 
 
@@ -4603,7 +4636,7 @@ def read_path_records(
     """組の経路の区間の開始記録と終端の記録を区間の番号で読む（D13 §4.7。仮置き 48）。
 
     `search/<組>/path/` の名前は `s<b>.start.json` か `s<b>.json` だけを読み、それ以外・ファイル名と
-    中身の鍵の食い違いは構造エラー。置き場が無ければ両方とも空。
+    中身の鍵の食い違いは構造エラー。保存先が無ければ両方とも空。
     """
     folder = variant_directory(directory, variant) / PATH_DIRECTORY
     starts: dict[int, PathSegmentStart] = {}
@@ -4908,7 +4941,8 @@ def trial_units_rows(
 
 # --- 試行台帳（D09 §10.10・§10.12）----------------------------------------------------
 
-#: 台帳とロックの置き場（リポジトリの根からの相対パス。D01 §10.4、D09 §10.10・§10.12.1）。
+#: 台帳とロックの保存先（リポジトリのルートディレクトリからの相対パス。D01 §10.4、
+#: D09 §10.10・§10.12.1）。
 TRIAL_LEDGER_PATH = Path("research") / "trial_ledger.jsonl"
 TRIAL_LEDGER_LOCK_PATH = Path("research") / "trial_ledger.lock"
 
@@ -4980,7 +5014,7 @@ def read_trial_ledger_file(path: Path) -> TrialLedgerContents | TrialLedgerReadF
 
 
 def parse_trial_ledger_bytes(data: bytes) -> TrialLedgerContents | TrialLedgerReadFailure:
-    """台帳の内容（作業木か origin の既定ブランチのもの）に読込の検査 L1〜L10 を当てる。
+    """台帳の内容（worktree か origin の既定ブランチのもの）に読込の検査 L1〜L10 を当てる。
 
     最終検証の申請が origin の既定ブランチ上の台帳を読む（D09 §9.10.10 の 2）ときにも使う。
     """
@@ -5022,6 +5056,26 @@ def parse_trial_ledger_bytes(data: bytes) -> TrialLedgerContents | TrialLedgerRe
     return TrialLedgerContents(lines=tuple(lines), torn_tail=bool(fragment))
 
 
+def ledger_bytes_with(data: bytes, line: TrialLedgerLine) -> bytes | TrialLedgerAppendRefused:
+    """台帳の中身に 1 行を足した後の中身（末尾の書きかけは切り詰める）。まだ書かない。
+
+    足した後の中身に読込の検査を当て、合わなければ断る。書いた行は後で消せないので、次の読込で
+    台帳全体を止める行を、書く前に見つける。
+    """
+    after = data[: data.rfind(b"\n") + 1] + ledger_line_bytes(line)
+    checked = parse_trial_ledger_bytes(after)
+    if isinstance(checked, TrialLedgerReadFailure):
+        return TrialLedgerAppendRefused(
+            kind=TrialLedgerRefusal.LINE_INVALID,
+            read_failure=None,
+            detail=(
+                "the new line would make the ledger unreadable"
+                f" ({checked.kind.value}: {checked.detail}); nothing was written"
+            ),
+        )
+    return after
+
+
 def _append_bytes(path: Path, keep: int, data: bytes) -> None:
     """末尾の書きかけを切り詰め（`keep` バイトまで戻す）、行全体を1回で書いて同期する。
 
@@ -5046,7 +5100,8 @@ def append_trial_ledger_file(
 
     (1) 台帳が無ければロックも作らずに `READ_FAILED`。あればロックを排他的に作る（できなければ
     `LOCKED`）。(2) ロックの下で読み直して検査し、(3) 最後の完全な行の `digest` と `line.prev` を
-    照合し（違えば `TAIL_CHANGED`）、(4) 末尾の書きかけを切り詰め、(5) 行を1回で書いて同期し、
+    照合し（違えば `TAIL_CHANGED`）、足した後の中身に読込の検査を当て（合わなければ
+    `LINE_INVALID`）、(4) 末尾の書きかけを切り詰め、(5) 行を1回で書いて同期し、
     (6) ロックを消す。断るとき（(1) を除く）もロックを消してから返す。
     """
     if line.digest != ledger_line_digest(line.entry, line.prev):
@@ -5087,11 +5142,12 @@ def append_trial_ledger_file(
                     f" {None if tail is None else tail.hex}); nothing was written"
                 ),
             )
-        keep = len(path.read_bytes())
-        if contents.torn_tail:
-            keep = path.read_bytes().rfind(b"\n") + 1
+        after = ledger_bytes_with(path.read_bytes(), line)
+        if isinstance(after, TrialLedgerAppendRefused):
+            return after
+        added = ledger_line_bytes(line)
         try:
-            _append_bytes(path, keep, ledger_line_bytes(line))
+            _append_bytes(path, len(after) - len(added), added)
         except OSError as exc:
             return TrialLedgerAppendRefused(
                 kind=TrialLedgerRefusal.WRITE_FAILED,
@@ -5299,7 +5355,7 @@ def search_reproduction_payload(
 
 
 def reproduction_path(out_root: Path) -> Path:
-    """再現の報告の置き場（`--out` の直下）。"""
+    """再現の報告の保存先（`--out` の直下）。"""
     return Path(out_root) / REPRODUCTION_FILE
 
 
@@ -5549,7 +5605,7 @@ def read_trade_diagnostics(directory: Path, variant: Variant) -> TradeDiagnostic
     try:
         report = _trade_diagnostics_of(raw)
         # 正規化形の往復: 保存した形（形式の版 1 は版 2 で足した項目を持たない形）のダイジェストが、
-        # 読んだ値のダイジェストに等しい（`_exact` と同じ確かめ。形式の版 1 も照合できる）。
+        # 読んだ値のダイジェストに等しい（`_exact` と同じ検査。形式の版 1 も照合できる）。
         if trade_diagnostics_digest(report) != digest(raw):
             raise KernelValueError(
                 "the trade diagnostics report is not in the canonical form it was saved in"

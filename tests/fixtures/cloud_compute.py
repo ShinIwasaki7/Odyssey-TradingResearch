@@ -1,8 +1,8 @@
-"""計算機の係と手で 1 本出す道具の試験に使う偽物（D37 §10 の 4、仮置き 59）。AWS を呼ばない。
+"""計算機の係と手で 1 本出すツールのテストに使う偽物（D37 §10 の 4、仮置き 59）。AWS を呼ばない。
 
-- `FakeObjectStore`: 研究の置き場の偽物（手元の辞書）。物ごとに中身・ETag（書くたびに変わる）・
+- `FakeObjectStore`: 研究の保存先の偽物（手元の辞書）。物ごとに中身・ETag（書くたびに変わる）・
   付記を持ち、「無ければ作る」・一覧（名前の順）・写す・消すを真似る。指定の回数だけ操作を
-  `StoreError` で失敗させられる（上げ込みのやり直しの試験）。呼んだ操作の名前を順に記録する。
+  `StoreError` で失敗させられる（上げ込みのやり直しのテスト）。呼んだ操作の名前を順に記録する。
 - `FakeSystem`: 計算機の上の操作の偽物。時計は `sleep` で進み、電源を切る予約を記録する
   （`fail_shutdown` で予約の置き直しを失敗させられる）。
 """
@@ -36,7 +36,7 @@ class StoredObject:
 
 
 class FakeObjectStore:
-    """研究の置き場の偽物（上の説明）。"""
+    """研究の保存先の偽物（上の説明）。"""
 
     def __init__(self) -> None:
         self.objects: dict[str, StoredObject] = {}
@@ -45,7 +45,7 @@ class FakeObjectStore:
         self.fail: dict[str, int] = {}
         self._writes = 0
 
-    # --- 試験の補助 ---------------------------------------------------------------------------
+    # --- テストの補助 ---------------------------------------------------------------------------
 
     def seed(self, key: str, data: bytes, metadata: Mapping[str, str] | None = None) -> None:
         meta = {SHA256_METADATA: hashlib.sha256(data).hexdigest(), **(metadata or {})}
@@ -73,7 +73,7 @@ class FakeObjectStore:
                 self.fail[name] = remaining - 1
                 raise StoreError(f"偽物の失敗（{op} {key}）")
 
-    # --- 置き場の口 ---------------------------------------------------------------------------
+    # --- 保存先の口 ---------------------------------------------------------------------------
 
     def list(self, prefix: str) -> list[ObjectInfo]:
         self.calls.append(("list", prefix))

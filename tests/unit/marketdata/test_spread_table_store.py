@@ -1,4 +1,4 @@
-"""幅の表の版の形と、承認済みの表の版を読む口（D50 第6.1節・決定 P8・P9。第11節の PR 2）の試験。
+"""幅の表の版の形と、承認済みの表の版を読む口（D50 第6.1節・決定 P8・P9。第11節の PR 2）のテスト。
 
 人工の表だけを使う（値はすべて架空。本物の表の版と `data/spread_tables` は読まない）。表の版が無い・
 承認前・識別子や研究の期間の部分のダイジェストの不一致・表のハッシュ違い・行の誤りで読めないこと、
@@ -48,7 +48,7 @@ def _write(
     approval: Any = None,
     approved: bool = True,
 ) -> sp.SpreadTableRef:
-    """表を作る道具と同じ識別子の計算で、人工の表の版を `root` に書く。"""
+    """表を作るツールと同じ識別子の計算で、人工の表の版を `root` に書く。"""
     rows = _rows() if rows is None else rows
     identity = sp.identity_material(rows, _partitions(), PARAMS, INPUTS)
     ref = sp.SpreadTableRef(

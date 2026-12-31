@@ -370,7 +370,7 @@
           "nargs": null,
           "choices": null,
           "metavar": null,
-          "help": "原データを実際に読む基点（既定は列対応の宣言の root。許可の対象と結果の置き場は正規の置き場 data/raw/oanda_mt5/<取得日>/ のまま）"
+          "help": "原データを実際に読む基点（既定は列対応の宣言の root。許可の対象と結果の保存先は正規の保存先 data/raw/oanda_mt5/<取得日>/ のまま）"
         },
         {
           "option_strings": [
@@ -400,7 +400,7 @@
           "nargs": null,
           "choices": null,
           "metavar": null,
-          "help": "結果の JSON の書き出し先（置き場・ハッシュ・合否・閲覧の識別子だけ。省略可。既にあれば失敗）"
+          "help": "結果の JSON の書き出し先（保存先・ハッシュ・合否・閲覧の識別子だけ。省略可。既にあれば失敗）"
         }
       ],
       "mutually_exclusive": []
@@ -709,7 +709,7 @@
           "nargs": null,
           "choices": null,
           "metavar": null,
-          "help": "補充の置き場（data/raw/market/refill/）"
+          "help": "補充の保存先（data/raw/market/refill/）"
         },
         {
           "option_strings": [
@@ -831,7 +831,7 @@
           "nargs": null,
           "choices": null,
           "metavar": null,
-          "help": "補充の置き場（data/raw/market/refill/）"
+          "help": "補充の保存先（data/raw/market/refill/）"
         },
         {
           "option_strings": [
@@ -846,7 +846,7 @@
           "nargs": null,
           "choices": null,
           "metavar": null,
-          "help": "リポジトリの位置（既定は現在のディレクトリ。補充の置き場の検査に使う）"
+          "help": "リポジトリの位置（既定は現在のディレクトリ。補充の保存先の検査に使う）"
         }
       ],
       "mutually_exclusive": []
@@ -893,7 +893,7 @@
           "nargs": null,
           "choices": null,
           "metavar": null,
-          "help": "補充の置き場（data/raw/market/refill/）"
+          "help": "補充の保存先（data/raw/market/refill/）"
         },
         {
           "option_strings": [
@@ -1103,7 +1103,7 @@
           "nargs": null,
           "choices": null,
           "metavar": null,
-          "help": "スワップの値の版の置き場（data/swap_tables/）。実験設定が swap_table を書くときだけ読む。既定は --snapshots の親の下の swap_tables"
+          "help": "スワップの値の版の保存先（data/swap_tables/）。実験設定が swap_table を書くときだけ読む。既定は --snapshots の親の下の swap_tables"
         }
       ],
       "mutually_exclusive": []
@@ -1299,7 +1299,7 @@
             "parallel"
           ],
           "metavar": null,
-          "help": "探索の実験の標準と候補の組の走らせ方。serial = 今の順番（既定）、parallel = 2 つの子プロセスで同時に走らせる（空きメモリが足りなければ順番に切り替える。D26 §3）"
+          "help": "探索の実験の実行方法。どちらも標準の組 → 必要なら候補の組の順。serial = 1 つのプロセスで順番に実行する（既定）、parallel = 1 つの組の計算を 2 つの子プロセスに分ける（空きメモリが足りないか、検証の区間が別の期間の選定の区間と同じ版なら、順番に切り替える。D68 §3.2）"
         },
         {
           "option_strings": [
@@ -1314,7 +1314,7 @@
           "nargs": null,
           "choices": null,
           "metavar": null,
-          "help": "スワップの値の版の置き場（data/swap_tables/）。実験設定が swap_table を書くときだけ読む。既定は --snapshots の親の下の swap_tables"
+          "help": "スワップの値の版の保存先（data/swap_tables/）。実験設定が swap_table を書くときだけ読む。既定は --snapshots の親の下の swap_tables"
         },
         {
           "option_strings": [
@@ -1329,7 +1329,7 @@
           "nargs": null,
           "choices": null,
           "metavar": null,
-          "help": "基準との比べで基準の実験を探す根（実行器が AWS で走った基準の使い捨ての写しを渡す。D45 第18節）"
+          "help": "基準との比べで基準の実験を探すルートディレクトリ（Voyager Research Engine が AWS で実行した基準の使い捨ての写しを渡す。D45 第18節）"
         }
       ],
       "mutually_exclusive": []
@@ -1340,7 +1340,7 @@
         "screen"
       ],
       "prog": "odyssey-fx experiment screen",
-      "help": "版 1 の探索の実験設定から、合図の後の値動きを同じ条件のランダムな時刻と比べる前さばきを走らせ、screening.json と screening.md を書く（判定に使わない。D46）",
+      "help": "版 1 の探索の実験設定から、合図の後の値動きを同じ条件のランダムな時刻と比べる事前スクリーニングを実行し、screening.json と screening.md を書く（判定に使わない。D46）",
       "description": null,
       "defaults": {
         "command": "experiment_screen"
@@ -1390,7 +1390,7 @@
           "nargs": null,
           "choices": null,
           "metavar": null,
-          "help": "成果物を書くディレクトリ（実行器は runs/experiments/<実験>/v1/screening/attempts/<試み>/ を渡す）。前さばきの run の判断履歴はこの下の一時の置き場に書き、読んだら消す"
+          "help": "成果物を書くディレクトリ（Voyager Research Engine は runs/experiments/<実験>/v1/screening/attempts/<試み>/ を渡す）。事前スクリーニングの run の判断履歴はこの下の一時の保存先に書き、読んだら消す"
         },
         {
           "option_strings": [
@@ -1420,7 +1420,7 @@
           "nargs": null,
           "choices": null,
           "metavar": null,
-          "help": "前さばきの版（乱数の種の材料。既定 1。実行器は設定ファイルの値を渡す）"
+          "help": "事前スクリーニングの版（乱数の種の材料。既定 1。Voyager Research Engine は設定ファイルの値を渡す）"
         },
         {
           "option_strings": [
@@ -1435,7 +1435,7 @@
           "nargs": null,
           "choices": null,
           "metavar": null,
-          "help": "実行器の試みの番号（成果物に写す）"
+          "help": "Voyager Research Engine の試みの番号（成果物に写す）"
         },
         {
           "option_strings": [
@@ -1450,7 +1450,7 @@
           "nargs": null,
           "choices": null,
           "metavar": null,
-          "help": "実行器の起動の記録の識別子（成果物に写す）"
+          "help": "Voyager Research Engine の起動の記録の識別子（成果物に写す）"
         },
         {
           "option_strings": [
@@ -1480,7 +1480,7 @@
           "nargs": null,
           "choices": null,
           "metavar": null,
-          "help": "スワップの値の版の置き場（data/swap_tables/）。実験設定が swap_table を書くときだけ読む。既定は --snapshots の親の下の swap_tables"
+          "help": "スワップの値の版の保存先（data/swap_tables/）。実験設定が swap_table を書くときだけ読む。既定は --snapshots の親の下の swap_tables"
         }
       ],
       "mutually_exclusive": []
@@ -1526,7 +1526,7 @@
           "nargs": null,
           "choices": null,
           "metavar": null,
-          "help": "試行台帳と研究ポリシーの版の登録簿を読むリポジトリの根（探索の実験では必須。単一実行の実験では使わない。D09 §11.4）"
+          "help": "試行台帳と研究ポリシーの版の登録簿を読むリポジトリのルートディレクトリ（探索の実験では必須。単一実行の実験では使わない。D09 §11.4）"
         }
       ],
       "mutually_exclusive": []
@@ -1557,7 +1557,7 @@
           "nargs": null,
           "choices": null,
           "metavar": null,
-          "help": "試行台帳（research/trial_ledger.jsonl）と研究ポリシーの版の登録簿を読むリポジトリの根"
+          "help": "試行台帳（research/trial_ledger.jsonl）と研究ポリシーの版の登録簿を読むリポジトリのルートディレクトリ"
         },
         {
           "option_strings": [
@@ -1648,7 +1648,7 @@
           "nargs": null,
           "choices": null,
           "metavar": null,
-          "help": "試行台帳・登録簿・審査の規則のファイル・審査台帳を読むリポジトリの根"
+          "help": "試行台帳・登録簿・審査の規則のファイル・審査台帳を読むリポジトリのルートディレクトリ"
         },
         {
           "option_strings": [
@@ -1708,7 +1708,7 @@
           "nargs": null,
           "choices": null,
           "metavar": null,
-          "help": "スワップの値の版の置き場（data/swap_tables/）。実験設定が swap_table を書くときだけ読む。既定は --snapshots の親の下の swap_tables"
+          "help": "スワップの値の版の保存先（data/swap_tables/）。実験設定が swap_table を書くときだけ読む。既定は --snapshots の親の下の swap_tables"
         }
       ],
       "mutually_exclusive": []
@@ -1802,7 +1802,7 @@
             "parallel"
           ],
           "metavar": null,
-          "help": "探索の実験の標準と候補の組の走らせ方。serial = 今の順番（既定）、parallel = 2 つの子プロセスで同時に走らせる（空きメモリが足りなければ順番に切り替える。D26 §3）"
+          "help": "探索の実験の実行方法。どちらも標準の組 → 必要なら候補の組の順。serial = 1 つのプロセスで順番に実行する（既定）、parallel = 1 つの組の計算を 2 つの子プロセスに分ける（空きメモリが足りないか、検証の区間が別の期間の選定の区間と同じ版なら、順番に切り替える。D68 §3.2）"
         },
         {
           "option_strings": [
@@ -1817,7 +1817,7 @@
           "nargs": null,
           "choices": null,
           "metavar": null,
-          "help": "スワップの値の版の置き場（data/swap_tables/）。実験設定が swap_table を書くときだけ読む。既定は --snapshots の親の下の swap_tables"
+          "help": "スワップの値の版の保存先（data/swap_tables/）。実験設定が swap_table を書くときだけ読む。既定は --snapshots の親の下の swap_tables"
         }
       ],
       "mutually_exclusive": []
@@ -1878,7 +1878,7 @@
           "nargs": null,
           "choices": null,
           "metavar": null,
-          "help": "リポジトリの根（git の作業木）"
+          "help": "リポジトリのルートディレクトリ（git の worktree）"
         },
         {
           "option_strings": [
@@ -2004,7 +2004,7 @@
         "fix"
       ],
       "prog": "odyssey-fx experiment fix",
-      "help": "採用審査で「進める」になった候補の固定の前の確かめ（9 項目）を行い、通れば固定の記録を作業木に書く（commit・PR・merge はしない。D09 §9.11.10）",
+      "help": "採用審査で「進める」になった候補の固定の前の検査（9 項目）を行い、通れば固定の記録を worktree に書く（commit・PR・merge はしない。D09 §9.11.10）",
       "description": null,
       "defaults": {
         "command": "experiment_fix"
@@ -2054,7 +2054,7 @@
           "nargs": null,
           "choices": null,
           "metavar": null,
-          "help": "リポジトリの根（git の作業木）"
+          "help": "リポジトリのルートディレクトリ（git の worktree）"
         },
         {
           "option_strings": [
@@ -2114,7 +2114,7 @@
           "nargs": 0,
           "choices": null,
           "metavar": null,
-          "help": "確かめだけを行い、何も書かない"
+          "help": "検査だけを行い、何も書かない"
         }
       ],
       "mutually_exclusive": []
@@ -2125,7 +2125,7 @@
         "fix-check"
       ],
       "prog": "odyssey-fx experiment fix-check",
-      "help": "作業木の既存の固定の記録に固定の前の確かめ（9 項目）を当て直す（何も書かない）",
+      "help": "worktree の既存の固定の記録に固定の前の検査（9 項目）を当て直す（何も書かない）",
       "description": null,
       "defaults": {
         "command": "experiment_fix_check"
@@ -2175,7 +2175,7 @@
           "nargs": null,
           "choices": null,
           "metavar": null,
-          "help": "リポジトリの根（git の作業木）"
+          "help": "リポジトリのルートディレクトリ（git の worktree）"
         },
         {
           "option_strings": [
@@ -2266,7 +2266,7 @@
           "nargs": null,
           "choices": null,
           "metavar": null,
-          "help": "リポジトリの根（git の作業木）"
+          "help": "リポジトリのルートディレクトリ（git の worktree）"
         }
       ],
       "mutually_exclusive": []
@@ -2380,7 +2380,7 @@
           "nargs": null,
           "choices": null,
           "metavar": null,
-          "help": "リポジトリの位置（品質確認の閲覧の記録と git の作業木。既定は現在のディレクトリ）"
+          "help": "リポジトリの位置（品質確認の閲覧の記録と git の worktree。既定は現在のディレクトリ）"
         },
         {
           "option_strings": [
@@ -2486,7 +2486,7 @@
           "nargs": null,
           "choices": null,
           "metavar": null,
-          "help": "行を足す作業フォルダの根（既定は現在のディレクトリ）"
+          "help": "行を足す作業フォルダのルートディレクトリ（既定は現在のディレクトリ）"
         },
         {
           "option_strings": [
@@ -2501,7 +2501,7 @@
           "nargs": 0,
           "choices": null,
           "metavar": null,
-          "help": "確かめだけを行い、何も書かない"
+          "help": "検査だけを行い、何も書かない"
         }
       ],
       "mutually_exclusive": []
@@ -2660,7 +2660,7 @@
           "nargs": null,
           "choices": null,
           "metavar": null,
-          "help": "後継の版を書く仮の置き場（版管理の外の、まだ無いフォルダ。親は先に作る）"
+          "help": "後継の版を書く仮の保存先（版管理の外の、まだ無いフォルダ。親は先に作る）"
         },
         {
           "option_strings": [
@@ -2675,7 +2675,7 @@
           "nargs": null,
           "choices": null,
           "metavar": null,
-          "help": "設定と閲覧の記録のフォルダ（走らせるコードと同じ作業フォルダに限る）"
+          "help": "設定と閲覧の記録のフォルダ（実行するコードと同じ作業フォルダに限る）"
         }
       ],
       "mutually_exclusive": []
@@ -2751,7 +2751,7 @@
           "nargs": null,
           "choices": null,
           "metavar": null,
-          "help": "後継の版がある仮の置き場（版管理の外。取り込みに渡した物と同じ）"
+          "help": "後継の版がある仮の保存先（版管理の外。取り込みに渡した物と同じ）"
         }
       ],
       "mutually_exclusive": []

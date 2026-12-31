@@ -1,4 +1,4 @@
-"""置き場のパスと、途中で止まっても半端なファイルを残さない書き込み（D29 §3.2・§3.8.3）。"""
+"""保存先のパスと、途中で止まっても半端なファイルを残さない書き込み（D29 §3.2・§3.8.3）。"""
 
 from __future__ import annotations
 
@@ -24,7 +24,8 @@ SOURCE_FILE_NAME = "Tokyo-mt4-and-mt5swaps.csv"
 
 @dataclass(frozen=True, slots=True)
 class Layout:
-    """置き場（D29 §3.2、仮置き 9・38【決定】）。`repo` はリポジトリの根、`data_root` は `data`。"""
+    """保存先（D29 §3.2、仮置き 9・38【決定】）。`repo` はリポジトリのルートディレクトリ、
+    `data_root` は `data`。"""
 
     repo: Path
     data_root: Path
@@ -42,15 +43,15 @@ class Layout:
         return self.tables() / version_id
 
     def failed_dir(self, source_sha256: str, rules_key: str) -> Path:
-        """検査で止まった回の報告の置き場。原ファイルと規則（規則とカレンダーの中身）の組ごと。"""
+        """検査で止まった回の報告の保存先。原ファイルと規則（規則とカレンダーの中身）の組ごと。"""
         return self.tables() / "_failed" / source_sha256 / rules_key
 
     def measure_dir(self, source_sha256: str, rules_key: str) -> Path:
-        """「測るだけ」の回の置き場。原ファイルと規則の組ごと。"""
+        """「測るだけ」の回の保存先。原ファイルと規則の組ごと。"""
         return self.tables() / "_measure" / source_sha256 / rules_key
 
     def relative(self, path: Path) -> str:
-        """リポジトリの根からの相対パス（記録に書く形）。根の外なら絶対パス。"""
+        """リポジトリのルートディレクトリからの相対パス（記録に書く形）。ルートディレクトリの外なら絶対パス。"""
         try:
             return path.resolve().relative_to(self.repo.resolve()).as_posix()
         except ValueError:

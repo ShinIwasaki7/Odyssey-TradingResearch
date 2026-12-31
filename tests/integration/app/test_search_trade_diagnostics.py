@@ -1,8 +1,8 @@
 """取引の診断の成果物と表示の結合テスト（人工データ。D44 §6・§9 の実装 PR 1〜3）。
 
 T02 の人工データの作業場（足の 4 本値は、取引が起きる人工の価格表 `trending_bars` に差し替える。
-`test_search_artifact_identity_trending.py` と同じ）に候補の組の snapshot を足し、試験用の研究
-ポリシー版 3（2 fold。**テスト用であり研究ポリシーではない**）を指す探索の実験を 1 試行で走らせる。
+`test_search_artifact_identity_trending.py` と同じ）に候補の組の snapshot を足し、テスト用の研究
+ポリシー版 3（2 fold。**テスト用であり研究ポリシーではない**）を指す探索の実験を 1 試行で実行する。
 
 確かめること:
 
@@ -18,12 +18,12 @@ T02 の人工データの作業場（足の 4 本値は、取引が起きる人�
 - 実装 PR 2: 最大含み益・最大含み損・入場の後の値動きを、判断履歴の約定の時刻と 1 分足から測る。
   T02 の snapshot には 1 分足の系列が無いので、主の実行では 1 分足の読み出しを「15 分足を読んで
   1 分ごとに同じ 4 本値の足に分けたもの」に差し替える（人工。読みの制限は本物の読み口を通る）。
-  先読みを持ち込まないことの確かめの 1（診断を作る実行と作らない実行で選定・判定・run の識別子・
+  先読みを持ち込まないことの検査の 1（診断を作る実行と作らない実行で選定・判定・run の識別子・
   結果のダイジェストが同じ）と 2（1 分足の読み口に run の区間の外・研究期間の外・封印の partition を
   要求すると、足を読む前に構造エラー）。
 - 実装 PR 3: 区分ごとの損益（項目 5・6・7・9）と通過件数（項目 8）が項目 1 と同じ取引・同じ run を
   覆い、通過件数は保存済みの評価の集計を直に足した値と一致する。区分と通過件数を出せない実行でも
-  判定が同じ（先読みを持ち込まないことの確かめの 1 を実装 PR 3 の型に当てる）。
+  判定が同じ（先読みを持ち込まないことの検査の 1 を実装 PR 3 の型に当てる）。
 
 人工データだけを使う（実価格・成績の値は確かめない。件数・識別子・構造だけを見る）。
 """
@@ -155,7 +155,7 @@ def setup(tmp_path_factory: pytest.TempPathFactory) -> _Setup:
         patch.setattr(t02_workspace, "sealed_raw_bars", lambda: trending_bars(sealed()))
         workspace = build_workspace(root)
         candidate = accept_candidate(workspace, root / "candidate")
-    install_policy_v3(workspace.repo)
+    install_policy_v3(workspace.repo, meets=True)
     ledger = workspace.repo / "research" / "trial_ledger.jsonl"
     ledger.parent.mkdir(parents=True, exist_ok=True)
     ledger.write_bytes(b"")
@@ -187,7 +187,7 @@ def _trade_count(setup: _Setup, variant: Variant) -> tuple[tuple[int, ...], int]
     _, runs = read_unit_records(directory, variant)
     folds: list[int] = []
     total = 0
-    for selection in outcome.search.variants.of(variant).selections:
+    for selection in dict(outcome.search.variants.items())[variant].selections:
         if selection.selected_trial_index is None:
             continue
         record = runs.get(
@@ -296,7 +296,7 @@ def test_a_broken_artifact_changes_only_the_diagnostics_subsection(
 
 
 def test_a_version_without_diagnostics_says_so(setup: _Setup, tmp_path: Path) -> None:
-    """実装より前に走った版（成果物も結末記録のダイジェストも無い）の表示（決定 D44-7）。"""
+    """実装より前に実行された版（成果物も結末記録のダイジェストも無い）の表示（決定 D44-7）。"""
     copied = tmp_path / "older"
     shutil.copytree(setup.out, copied)
     directory = _directory(copied)
@@ -308,7 +308,7 @@ def test_a_version_without_diagnostics_says_so(setup: _Setup, tmp_path: Path) ->
     path.write_text(json.dumps(saved, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     text = _report_of(copied, setup)
     _, diagnosis = text.split("## 9. 診断（判定に使わない）")
-    assert diagnosis.count("取引の診断の実装より前に走った版") == 2
+    assert diagnosis.count("取引の診断の実装より前に実行した版") == 2
 
 
 def test_unavailable_diagnostics_do_not_change_the_judgement(
@@ -395,7 +395,7 @@ def test_the_report_shows_items_2_to_4_in_the_diagnosis(setup: _Setup) -> None:
 def test_no_lookahead_1_the_judgement_is_the_same_with_and_without_the_excursions(
     setup: _Setup, tmp_path: Path
 ) -> None:
-    """先読みを持ち込まないことの確かめの 1（D44 §9）。
+    """先読みを持ち込まないことの検査の 1（D44 §9）。
 
     主の実行（項目 2・3・4 を測った）と、1 分足を読まない実行（T02 に 1 分足が無いので「出せない」）
     で、選定・判定・単位の run の識別子・結果のダイジェストが同じ。
@@ -459,8 +459,8 @@ def _minute_source(setup: _Setup, timeframe_id: str) -> composition._SearchMinut
     )
     return composition._SearchMinuteBars(
         loaded=loaded,
-        parts=parts,
-        publication_logs=runner.publication_logs,
+        spec=parts.spec,
+        current=runner.current,
         timeframe_id=timeframe_id,
     )
 
@@ -468,7 +468,7 @@ def _minute_source(setup: _Setup, timeframe_id: str) -> composition._SearchMinut
 def test_no_lookahead_2_the_minute_port_stops_before_reading_outside_its_limits(
     setup: _Setup, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """先読みを持ち込まないことの確かめの 2（D44 §9）。T02 の 15 分足で読み口の守りを試す。
+    """先読みを持ち込まないことの検査の 2（D44 §9）。T02 の 15 分足で読み口の守りを試す。
 
     候補の組の snapshot は `2015-01-18T22:00Z` から封印期間。run の区間の外・研究期間の外
     （2024-01-01 以降）・封印の partition への要求は、足を 1 本も読まずに構造エラーで止まる。
@@ -528,7 +528,7 @@ def _saved_categories(setup: _Setup, variant: Variant) -> dict[tuple[str, str], 
     assert outcome is not None and outcome.search is not None
     _, runs = read_unit_records(directory, variant)
     totals: dict[tuple[str, str], int] = {}
-    for selection in outcome.search.variants.of(variant).selections:
+    for selection in dict(outcome.search.variants.items())[variant].selections:
         if selection.selected_trial_index is None:
             continue
         record = runs[
@@ -642,7 +642,7 @@ def test_the_report_shows_items_5_to_9_only_in_the_diagnosis(setup: _Setup) -> N
 def test_no_lookahead_1_the_judgement_is_the_same_without_the_segments_and_the_funnel(
     setup: _Setup, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """先読みを持ち込まないことの確かめの 1（D44 §9）を実装 PR 3 の型にも当てる。
+    """先読みを持ち込まないことの検査の 1（D44 §9）を実装 PR 3 の型にも当てる。
 
     区分と通過件数を出せない実行（区分と通過件数の組み立てを失敗させた）でも、選定・判定・単位の
     run の識別子・結果のダイジェストが主の実行と同じ。

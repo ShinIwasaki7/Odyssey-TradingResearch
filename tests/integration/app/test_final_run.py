@@ -1,7 +1,7 @@
 """最終検証の本番の run を人工データで通す（D09 v0.6 案 §9.10.14・§9.10.11 の 1。R4b）。
 
 T02 の人工データの作業場（`tests/fixtures/acceptance/t02_workspace.py`）で検証戦略 B の 2 試行の
-探索の実験を 1 回走らせ（研究履歴の成果物）、2024 年以降の封印の区分の partition を持つ人工の
+探索の実験を 1 回実行し（研究履歴の成果物）、2024 年以降の封印の区分の partition を持つ人工の
 snapshot（標準・候補の 2 組。足は、取引が起きる人工の値の表 `tests/fixtures/final_trades.py`
 から作る。D55 第3節。**実データではない**。D09 §9.8 の例外）を置き、一時の bare リポジトリを
 origin にして、本番の最終検証の run（`app.final_run.RecordedFinalRunner`）で段 1〜段 5 を通す。
@@ -18,13 +18,13 @@ origin にして、本番の最終検証の run（`app.final_run.RecordedFinalRu
   テスト（`test_swap_accrual.py`・`test_final_validation_v5.py`）が守る。
 - **前の区分の守りの受け持ち**（D55 の決定 6）: 取引があるのは、封印の 2 つの区分のうち後の区分
   （取得の開始の後）だけである。前の区分の足の読み落としは、形によって受け持つ所が違う。run に
-  渡し忘れる形と 0 本で読む形は、道具が止まり、終了コード 0 の確かめで落ちる。戦略にだけ見えない
+  渡し忘れる形と 0 本で読む形は、ツールが止まり、終了コード 0 の検査で落ちる。戦略にだけ見えない
   形は、日足の平均に要る 60 本（約半分が前の区分にある）がそろわず取引が 0 件になり、「1 件以上」の
-  確かめで落ちる。スワップの値の読み方は `tests/unit/app/test_final_swap.py` が両方の区分の週で
+  検査で落ちる。スワップの値の読み方は `tests/unit/app/test_final_swap.py` が両方の区分の週で
   受け持つ。
 
-人工データの探索は判定が「満たす」にならないので、候補の事実（判定の値）だけを人工の
-`MEETS_STANDARD` にする（`_Candidates`）。再計算は記録された結末記録と照合する（書き換えない）。
+探索は、条件の線を緩めた研究ポリシー（`meeting_lines`）で両方の組が本当に「満たす」になる。候補の
+事実は、その記録から読んだ物を使う。再計算は記録された結末記録と照合する。
 """
 
 from __future__ import annotations
@@ -34,15 +34,19 @@ import hashlib
 import json
 import shutil
 from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
+import polars as pl
 import pytest
 
+from odyssey_fx.app import final_run
 from odyssey_fx.app.config.swap_successor import SEALED_SUCCESSOR_PATH
+from odyssey_fx.app.conversion import conversion_supply
 from odyssey_fx.app.final_run import RecordedFinalRunner
 from odyssey_fx.app.final_validation import (
     EXIT_OK,
@@ -56,6 +60,7 @@ from odyssey_fx.app.final_validation import (
 )
 from odyssey_fx.app.final_validation_records import final_directory, read_final_ledger
 from odyssey_fx.app.swap_sealed import SealedSwapAccepted, accept_sealed_swap
+from odyssey_fx.backtest.application.run_backtest import ConversionSupply
 from odyssey_fx.backtest.domain.positions import PositionStatus
 from odyssey_fx.backtest.trace.manifest import RunManifest
 from odyssey_fx.backtest.trace.recorder import TraceTable
@@ -93,6 +98,7 @@ from tests.fixtures.acceptance.t02_workspace import T02Workspace, build_workspac
 from tests.fixtures.evaluation.research_policies import (
     TEST_BASIS,
     append_registry_entry,
+    meeting_lines,
     policy_v3_text,
     write_policy,
 )
@@ -146,8 +152,8 @@ class _Env:
     out: Path
     home: Path
     clean: Path
-    #: 作業場の全部（作業木・origin・研究履歴の成果物）の手つかずの写し。最終検証を本番の run で
-    #: 通す試験を、ほかの試験の消費・台帳の行と混ぜずに動かすために使う（`_pristine_copy`）。
+    #: 作業場の全部（worktree・origin・研究履歴の成果物）の手つかずの写し。最終検証を本番の run で
+    #: 通すテストを、ほかのテストの消費・台帳の行と混ぜずに動かすために使う（`_pristine_copy`）。
     pristine: Path
 
 
@@ -256,6 +262,7 @@ def env(tmp_path_factory: pytest.TempPathFactory) -> Iterator[_Env]:
         text = policy_v3_text(
             version=3,
             replace={
+                **meeting_lines(3),
                 "split": _SPLIT,
                 "purpose": "  purpose: STANDARD",
                 "basis": basis,
@@ -298,16 +305,9 @@ def env(tmp_path_factory: pytest.TempPathFactory) -> Iterator[_Env]:
             == 0
         )
         directory = out / "runs/experiments/final_case/v1"
-        recorded = ExperimentCandidates(repo).read(directory, 1)
-        facts = replace(
-            recorded,
-            completed=True,
-            verdicts=Paired(
-                standard=SearchVerdict.MEETS_STANDARD, candidate=SearchVerdict.MEETS_STANDARD
-            ),
-            combined=SearchVerdict.MEETS_STANDARD,
-        )
-        trials = Paired.build(lambda variant: _int(recorded.final_trials.of(variant)))
+        facts = ExperimentCandidates(repo).read(directory, 1)
+        assert facts.completed and facts.combined is SearchVerdict.MEETS_STANDARD
+        trials = Paired.build(lambda variant: _int(facts.final_trials.of(variant)))
         snapshots = repo / "data" / "snapshots"
         research = {
             item.series_id.timeframe.id: item.series_id
@@ -350,6 +350,40 @@ def env(tmp_path_factory: pytest.TempPathFactory) -> Iterator[_Env]:
         )
 
 
+@contextmanager
+def _recorded_reads() -> Iterator[list[str]]:
+    """この中で読んだ足の partition の並び（`<snapshot>:<partition>`。`permit.json` と同じ形）。
+
+    足に直さない照合（`require_recorded_file`）と、開始の時刻と終値だけの読み方
+    （`read_minute_closes`）は、最終検証には当てない。呼ばれたら失敗する。
+    """
+    seen: list[str] = []
+    read = ParquetSnapshotStore.read_partition
+
+    def recorded(store: Any, snapshot: str, partition_id: Any, *args: Any, **kwargs: Any) -> Any:
+        seen.append(f"{snapshot}:{partition_id}")
+        return read(store, snapshot, partition_id, *args, **kwargs)
+
+    def refuse(*args: Any) -> None:
+        pytest.fail("最終検証が、足のファイルを足に直さずに読んだ")
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(ParquetSnapshotStore, "read_partition", recorded)
+        patch.setattr(ParquetSnapshotStore, "require_recorded_file", refuse)
+        patch.setattr(ParquetSnapshotStore, "read_minute_closes", refuse)
+        yield seen
+
+
+def _research_reads(snapshots: Path, snapshot: object) -> list[str]:
+    """snapshot の研究履歴の partition の全部（文字列の順。最終検証が読む順）。"""
+    manifest = ParquetSnapshotStore(root=snapshots).read_manifest(str(snapshot))
+    return sorted(
+        f"{snapshot}:{record.partition_id}"
+        for record in manifest.partitions
+        if record.partition_id.access_class is AccessClass.RESEARCH_HISTORY
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class _FinishedRun:
     """手つかずの写しの上で終えた最終検証（読むだけ。書き換えない）。"""
@@ -357,18 +391,20 @@ class _FinishedRun:
     root: Path
     directory: Path
     outcome: FinalValidationOutcome
+    #: 読んだ足の partition の並び（`_recorded_reads`）。
+    reads: list[str]
 
 
 @pytest.fixture(scope="module")
 def v4_run(env: _Env, tmp_path_factory: pytest.TempPathFactory) -> _FinishedRun:
-    """版 4 以下の候補の最終検証を 1 回だけ走らせた結果（D52 §3.4.2）。
+    """版 4 以下の候補の最終検証を 1 回だけ実行した結果（D52 §3.4.2）。
 
     受入テスト 1 と、版 5 の候補の比べのテスト（版 4 の側）が同じ結果を読む。
     """
     root, directory = _pristine_copy(env, tmp_path_factory.mktemp("final-run-v4"), "v4")
-    return _FinishedRun(
-        root=root, directory=directory, outcome=_validate_copy(root, directory, env.facts)
-    )
+    with _recorded_reads() as reads:
+        outcome = _validate_copy(root, directory, env.facts)
+    return _FinishedRun(root=root, directory=directory, outcome=outcome, reads=reads)
 
 
 def _int(value: int | None) -> int:
@@ -376,12 +412,12 @@ def _int(value: int | None) -> int:
     return value
 
 
-# --- 取引が起きていることの確かめ（D55 第4節。決定 3・4・7・10）--------------------------------
+# --- 取引が起きていることの検査（D55 第4節。決定 3・4・7・10）--------------------------------
 #
 # 封印した期間の人工の足（`tests/fixtures/final_trades.py`）は、どの run でも、完了した取引と、
 # 期間の終わりに残って仮決済になる建玉を起こす。件数と「額が 0 でないか」だけを見る。
 #
-# **額を記録に出さない**（決定 10）: 額は下の読み取りの関数の中で真偽に変え、確かめの文（assert）は
+# **額を記録に出さない**（決定 10）: 額は下の読み取りの関数の中で真偽に変え、検査の文（assert）は
 # テストの本体に、件数・真偽の変数と、どの額かの名前だけで書く。額を引数に受け取る関数を作らない
 # （pytest は落ちた関数の引数を記録に出す）。落ちたときの調べも、件数と 0 かどうかで行う。
 
@@ -588,15 +624,27 @@ def test_1_the_production_run_validates_with_the_sealed_reads(v4_run: _FinishedR
         assert activity.settled_profit_nonzero, (variant, "仮決済の損益が 0")
 
 
+def test_the_research_bars_are_read_before_the_sealed_ones(env: _Env, v4_run: _FinishedRun) -> None:
+    """最終検証が足を読む順（D67 第3.1節の 6）: 組ごとに、研究の足の全部 → 許可の並びの封印の足。"""
+    permit = json.loads((final_directory(v4_run.directory, 1) / "permit.json").read_text())
+    snapshots = v4_run.root / "repo/data/snapshots"
+    expected: list[str] = []
+    for variant in VARIANTS:
+        expected += _research_reads(snapshots, env.facts.record_snapshots.of(variant))
+        expected += permit["reads"][variant.value]
+    assert v4_run.reads == expected
+
+
 # --- 研究ポリシー第 5 版を指す候補の本番の run（D09 §9.10.16。FV5-T4・FV5-T7）-----------------
 #
 # 研究履歴の成果物は版 3 の実験のまま、候補の事実の評価基準だけを人工の版 5（`v5_standard()`）に
 # 差し替えて、判定と記録の側を本番の run の成果物で通す（**人工データ**）。作業場の手つかずの
-# 写しで動かし、ほかの試験の消費・台帳の行と混ぜない。
+# 写しで動かし、ほかのテストの消費・台帳の行と混ぜない。
 
 
 def _pristine_copy(env: _Env, tmp_path: Path, name: str) -> tuple[Path, Path]:
-    """作業場の写し（作業木と origin）を作り、写しの作業木が写しの origin を指すようにする。"""
+    """作業場の写し（worktree と origin）を作り、写しの worktree が写しの origin を
+    指すようにする。"""
     from tests.fixtures.git_origin import git
 
     root = tmp_path / name
@@ -632,6 +680,49 @@ def _validate_copy(root: Path, directory: Path, facts: CandidateFacts) -> FinalV
                 out_root=root / "final_out",
             ),
         )
+
+
+def test_a_version_that_meets_goes_from_the_review_to_the_final_validation(
+    env: _Env, tmp_path: Path
+) -> None:
+    """D68 第5.2節: 本当に「満たす」になった版が、本物の採用審査 → 候補の固定 → 研究履歴の再計算 →
+    最終検証を、人工の審査の行も固定の記録も使わずに、最後まで通る。"""
+    from odyssey_fx.app.candidate_fixation import FixRequest, fix_candidate
+    from odyssey_fx.app.cli.main import main
+    from tests.fixtures.evaluation.adoption_review import install_version_1_rules
+    from tests.fixtures.git_origin import git
+
+    root, directory = _pristine_copy(env, tmp_path, "chain")
+    repo, home = root / "repo", root / "githome"
+    snapshots = repo / "data" / "snapshots"
+    (repo / "research" / "adoption_reviews.jsonl").write_bytes(b"")
+    shutil.rmtree(repo / "research" / "candidate_fixes")
+    install_version_1_rules(repo)
+    key = env.facts.key
+    argv = ["experiment", "review", "--experiment-id", key.experiment_id, "--execution", "1"]
+    argv += ["--repo-root", str(repo), "--experiment-dir", str(directory)]
+    assert main([*argv, "--snapshots", str(snapshots), "--out", str(root / "out")]) == 0
+    with pytest.MonkeyPatch.context() as patch:
+        isolate_git(patch, home)
+        publish_repo(repo, root / "origin.git", home=home, date="2024-04-01T00:00:00Z")
+        fixed = fix_candidate(
+            FixRequest(
+                experiment_dir=directory,
+                execution=1,
+                repo_root=repo,
+                snapshots_root=snapshots,
+                by="人工の記録者",
+            ),
+            now=lambda: T_FIX,
+        )
+        assert fixed.exit_code == EXIT_OK, (fixed.detail, fixed.lines)
+        git(repo, "add", "-A", home=home)
+        git(repo, "commit", "--quiet", "-m", "fix", home=home, date=str(T_FIX))
+        git(repo, "push", "--quiet", "origin", "main", home=home)
+    facts = ExperimentCandidates(repo).read(directory, 1)
+    outcome = _validate_copy(root, directory, facts)
+    assert outcome.exit_code == EXIT_OK, (outcome.detail, outcome.lines)
+    assert (final_directory(directory, 1) / "final_evaluation.json").is_file()
 
 
 def test_fv5_t4_t7_a_v5_candidate_runs_as_a_v4_one_and_judges_the_run_trades(
@@ -696,7 +787,7 @@ def test_fv5_t4_t7_a_v5_candidate_runs_as_a_v4_one_and_judges_the_run_trades(
 # 記録票の run の設定が値の版の参照を持つ（スワップを計上する）候補は、実験設定の入口（D34 の
 # 実装 PR 6-1）がまだ無いので、最終検証の run の設定を作る関数（`final_run._unit_run_config`）に
 # 人工の参照を足して模す（研究履歴の区間の再計算（段 2 (f)）は今のまま）。値の版は封印の部分の
-# 取り込みの試験と同じ人工のリポジトリ（`tests/fixtures/swap_sealed.py`）で作った後継の版
+# 取り込みのテストと同じ人工のリポジトリ（`tests/fixtures/swap_sealed.py`）で作った後継の版
 # （**人工データ**）。
 
 
@@ -783,7 +874,7 @@ def _write_pointer(repo: Path, version: str) -> None:
 
 
 def _tree(*roots: Path) -> dict[str, str]:
-    """作業木（`.git` を除く）・origin・成果物のファイルのハッシュ（何も書かない確かめ）。"""
+    """worktree（`.git` を除く）・origin・成果物のファイルのハッシュ（何も書かない検査）。"""
     out: dict[str, str] = {}
     for root in roots:
         for path in sorted(root.rglob("*")):
@@ -825,8 +916,8 @@ def test_w9_a_swap_candidate_stops_before_any_seal_is_used(
     env: _Env, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
 ) -> None:
     """W9: 指し示しのファイルが無い・後継の版の封印の部分が窓の最後の日替わりより前に終わる・研究の
-    期間の部分のダイジェストが違う → 段 2 で止まり（終了コード 7）、消費の記録・控え・台帳・run の
-    どれも書かない（封印の利用の記録が増えない）。"""
+    期間の部分のダイジェストが違う → 段 2 で止まり（終了コード 7）、消費の記録・許可の記録・
+    台帳・run のどれも書かない（封印の利用の記録が増えない）。"""
     root, directory = _pristine_copy(env, tmp_path, "swap")
     tables, successor = _swap_successor(tmp_path / "swap_repo", date(2024, 1, 26))
     if case != "no_pointer":
@@ -893,7 +984,7 @@ def _spread_case(
     sufficient: dict[int, bool] | None = None,
     calendar: tuple[str, int] | None = None,
 ) -> tuple[Path, Path, Path, Any]:
-    """作業場の写し・版のディレクトリ・表の置き場・後継の版の参照（記録は main にある）。"""
+    """作業場の写し・版のディレクトリ・表の保存先・後継の版の参照（記録は main にある）。"""
     from odyssey_fx.app import final_run as module
     from odyssey_fx.app import spread_final
     from odyssey_fx.app.config.spread_sealed import SEALED_REQUIRED_DAYS_PATH
@@ -971,7 +1062,7 @@ def _spread_validate(
 def test_the_fixation_reads_the_table_reference_and_the_pair_from_the_record(
     env: _Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """固定の前の確かめの項目 9 が見る物は、記録票の本文から読む（本番の読む口）。"""
+    """固定の前の検査の項目 9 が見る物は、記録票の本文から読む（本番の読む口）。"""
     from odyssey_fx.app import final_run as module
     from odyssey_fx.app.candidate_fixation import ExperimentFixSource
     from odyssey_fx.marketdata.domain.spread_table import SpreadTableRef
@@ -1013,8 +1104,8 @@ def test_a_spread_table_candidate_stops_before_any_seal_is_used(
     reason: FinalReason,
     text: str,
 ) -> None:
-    """後継の版が使えなければ段 2 で止まり（終了コード 7）、消費の記録・控え・台帳・run のどれも
-    書かない。画面には、理由と選べる 2 つを出す。"""
+    """後継の版が使えなければ段 2 で止まり（終了コード 7）、消費の記録・許可の記録・台帳・
+    run のどれも書かない。画面には、理由と選べる 2 つを出す。"""
     root, directory, tables, ref = _spread_case(
         env,
         spread_base,
@@ -1100,7 +1191,7 @@ def test_w8_a_swap_candidate_runs_with_the_successor_and_reads_only_the_granted_
     """W8: 計上する候補の run の設定は後継の版を指し（予測 RunId に入る）、段 5 は関所の許可の並びの
     執行の通貨ペアの週の封印のスワップの partition だけを、同じ許可の下で読む。
 
-    候補は研究ポリシーの版 5 を指す（D55 の決定 4。スワップ込みの損益の和の確かめが働き、和が
+    候補は研究ポリシーの版 5 を指す（D55 の決定 4。スワップ込みの損益の和の検査が働き、和が
     合わなければ構造エラーで止まって終了コード 0 にならない）。採点の区間の長さは差し替えず、
     製品の値のまま使う（区間は 1 つになる）。"""
     from odyssey_fx.app import final_run as module
@@ -1171,7 +1262,7 @@ def test_w8_a_swap_candidate_runs_with_the_successor_and_reads_only_the_granted_
 # --- CT-22・CT-23・CT-25・CT-27: 円以外の決済通貨の候補の本番の run（D06 §19.14） ---------------
 #
 # EURUSD（決済通貨は米ドル）の探索の実験を、研究期間の OANDA MT5 の経路の人工の snapshot（EURUSD
-# と、換算の snapshot の USDJPY。両組）で 1 回走らせ、封印の人工の snapshot（EURUSD と USDJPY の
+# と、換算の snapshot の USDJPY。両組）で 1 回実行し、封印の人工の snapshot（EURUSD と USDJPY の
 # 1 分足。両組）を置く（`tests/fixtures/final_conversion.py`。**人工データ**）。作業場は 1 回だけ
 # 作り、各テストは写しで動かす（写しの origin を指し直す）。
 
@@ -1328,10 +1419,10 @@ def conv_env(tmp_path_factory: pytest.TempPathFactory) -> Iterator[_ConvEnv]:
         text = policy_v3_text(
             version=3,
             replace={
+                **meeting_lines(3),  # この人工データでは検証の区間に取引が無い
                 "split": _SPLIT,
                 "purpose": "  purpose: STANDARD",
                 "basis": basis,
-                "sufficiency": _SUFFICIENCY,
                 "comparison_basis": TEST_COMPARISON_BASIS.replace("USDJPY", "EURUSD"),
             },
         )
@@ -1391,18 +1482,11 @@ def conv_env(tmp_path_factory: pytest.TempPathFactory) -> Iterator[_ConvEnv]:
         )
         assert code == 0
         directory = out / "runs/experiments/final_conv/v1"
-        recorded = ExperimentCandidates(repo).read(directory, 1)
-        assert recorded.conversion_snapshots == research["USDJPY"]
-        assert recorded.conversion_symbols == frozenset({"USDJPY"})
-        facts = replace(
-            recorded,
-            completed=True,
-            verdicts=Paired(
-                standard=SearchVerdict.MEETS_STANDARD, candidate=SearchVerdict.MEETS_STANDARD
-            ),
-            combined=SearchVerdict.MEETS_STANDARD,
-        )
-        trials = Paired.build(lambda variant: _int(recorded.final_trials.of(variant)))
+        facts = ExperimentCandidates(repo).read(directory, 1)
+        assert facts.conversion_snapshots == research["USDJPY"]
+        assert facts.conversion_symbols == frozenset({"USDJPY"})
+        assert facts.completed and facts.combined is SearchVerdict.MEETS_STANDARD
+        trials = Paired.build(lambda variant: _int(facts.final_trials.of(variant)))
         sealed = _sealed_set(snapshots)
         window_config(repo, merge_time=_MERGE_TIME)
         rules_digest = forward_rules_config(repo, min_days=_LENGTH_DAYS)
@@ -1419,7 +1503,7 @@ def conv_env(tmp_path_factory: pytest.TempPathFactory) -> Iterator[_ConvEnv]:
 
 
 def _conv_copy(env: _ConvEnv, tmp_path: Path) -> _ConvCopy:
-    """作業場を写し、写しの作業木が写しの origin を指すようにする。"""
+    """作業場を写し、写しの worktree が写しの origin を指すようにする。"""
     root = tmp_path / "copy"
     shutil.copytree(env.base, root, symlinks=True)
     copy = _ConvCopy(root=root, facts=env.facts)
@@ -1451,17 +1535,46 @@ def test_ct22_ct23_the_sealed_reads_carry_the_usdjpy_leg_and_the_prediction_matc
 ) -> None:
     """CT-22: その組の `RunConfig` の並びに EURUSD と USDJPY の partition が入り、換算の snapshot は
     記録票のその組の研究期間の USDJPY。予測 `RunId` が実際の run と一致する（P4F）。CT-23 の本番の
-    run の側: 換算用の読み取りの行・控え・台帳の別の項目、状態は SEALED のまま。"""
+    run の側: 換算用の読み取りの行・許可の記録・台帳の別の項目、状態は SEALED のまま。
+    円に直した記録の観測の時刻は、封印の期間に入る。"""
     from odyssey_fx.app.sealed_intake import parse_consumption_bytes
     from odyssey_fx.marketdata.domain.consumption_log import ParsedAccessLog
+    from tests.fixtures import final_conversion as fc
 
     copy = _conv_copy(conv_env, tmp_path)
     final_out = tmp_path / "final_out"
-    outcome = _conv_validate(copy, final_out)
+    supplies: list[ConversionSupply] = []
+
+    def supplied(**sources: Any) -> ConversionSupply:
+        supplies.append(conversion_supply(**sources))
+        return supplies[-1]
+
+    with _recorded_reads() as reads, pytest.MonkeyPatch.context() as patch:
+        patch.setattr(final_run, "conversion_supply", supplied)
+        outcome = _conv_validate(copy, final_out)
     assert outcome.exit_code == EXIT_OK, (outcome.detail, outcome.lines)
     final = final_directory(copy.directory, 1)
     record = json.loads((final / "final_evaluation.json").read_text())
     permit = json.loads((final / "permit.json").read_text())
+    # 足を読む順（D67 第3.1節の 6）: 組ごとに、EURUSD の研究の足 → 許可の並びの封印の足 →
+    # 円に直すための USDJPY の研究の足。
+    expected: list[str] = []
+    for variant in VARIANTS:
+        expected += _research_reads(copy.snapshots, conv_env.research["EURUSD"].of(variant))
+        expected += permit["reads"][variant.value]
+        expected += _research_reads(copy.snapshots, conv_env.research["USDJPY"].of(variant))
+    assert reads == expected
+    # 円に直す 1 分足は、研究の期間も封印の期間も、EURUSD は取引する通貨の足から、USDJPY は換算の足
+    # から渡る（EURUSD の脚は USDCHF 型の候補だけが使うので、記録には出ない）。
+    assert len(supplies) == len(VARIANTS)
+    researched = t02_market.RUN_INTERVAL.end
+    last = (Interval(start=researched - timedelta(days=1), end=researched), fc.sealed_weeks()[-1])
+    for made in supplies:
+        for symbol, rate in ((fc.EURUSD, fc.EURUSD_RATE), (fc.USDJPY, fc.RATE)):
+            for span in last:
+                minute = made.quotes.last_minute(symbol, span.end)
+                assert minute is not None and span.contains(minute.bar_start), (symbol, span)
+                assert str(minute.close.value) == rate
     repository = FileSystemResultRepository(root=final_out)
     for variant in VARIANTS:
         block = record["variants"][variant.value]
@@ -1496,11 +1609,19 @@ def test_ct22_ct23_the_sealed_reads_carry_the_usdjpy_leg_and_the_prediction_matc
     assert row.payload["schema_version"] == 2
     assert row.payload["conversion_read_count"] == len(permit["conversion_reads"])
     for variant in VARIANTS:
-        activity = _run_activity(repository, record["variants"][variant.value]["run_id"])
+        run_hex = record["variants"][variant.value]["run_id"]
+        activity = _run_activity(repository, run_hex)
         assert activity.completed >= 1, (variant, "完了した取引が無い")
         assert activity.settled >= 1, (variant, "仮決済が無い")
         assert activity.completed_profit_nonzero, (variant, "完了した取引の損益が 0")
         assert activity.settled_profit_nonzero, (variant, "仮決済の損益が 0")
+        evidence = pl.read_parquet(final_out / "runs" / run_hex / "EVIDENCE.parquet")
+        observed = {
+            UtcTime.parse(json.loads(path)["observed_at"])
+            for paths in evidence["conversion_paths"].to_list()
+            for path in paths
+        }
+        assert observed and all(fc.SEALED.contains(moment) for moment in observed), variant
 
 
 def test_ct25_a_usdjpy_partition_of_another_acquisition_round_stops_before_consumption(

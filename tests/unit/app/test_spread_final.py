@@ -324,7 +324,7 @@ def test_a_version_of_an_older_tool_is_not_used(
         module, "SPREAD_SEALED_TOOL", ToolRef(name="oanda_spread_sealed_accept", version="2")
     )
     stop = case.stop()
-    assert stop.kind is SpreadStopKind.RULES and "道具の版が古い" in stop.detail
+    assert stop.kind is SpreadStopKind.RULES and "ツールの版が古い" in stop.detail
 
 
 # --- 1 分足と main の記録の照らし ---------------------------------------------------------------

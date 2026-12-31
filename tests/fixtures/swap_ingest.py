@@ -1,7 +1,7 @@
-"""スワップの取り込みの道具の試験の人工データ（D29 §3.8.7）。
+"""スワップの取り込みのツールのテストの人工データ（D29 §3.8.7）。
 
-値と日付はすべて試験のための人工のもので、実際のスワップの値と一致させない。実物の CSV は使わない。
-CSV は試験の中で一時ディレクトリに作る。
+値と日付はすべてテストのための人工のもので、実際のスワップの値と一致させない。
+実物の CSV は使わない。CSV はテストの中で一時ディレクトリに作る。
 """
 
 from __future__ import annotations
@@ -21,7 +21,7 @@ CALENDAR = "configs/calendars/fx_ny17_oanda_v1.yaml"
 SYMBOLS = ("USDJPY", "USDCHF", "AUDJPY", "EURUSD", "EURJPY", "GBPJPY", "GBPUSD", "AUDUSD")
 #: 人工の綴り（CSV の `Symbol` の書き方が `USD/JPY` の形だとした場合。仮置き 47【決定】）。
 SPELLING = {f"{s[:3]}/{s[3:]}": s for s in SYMBOLS}
-#: 試験の時刻（固定）。
+#: テストの時刻（固定）。
 NOW = datetime(2026, 12, 1, 3, 0, tzinfo=UTC)
 #: 人工の目印の値（研究の期間の行・封印の部分の行）。どの出力にも現れてはならない。
 RESEARCH_MARKER = "123.456789"
@@ -30,7 +30,7 @@ SEALED_MARKER = "987.654321"
 
 @dataclass
 class Workspace:
-    """一時ディレクトリの中のリポジトリの形（規則・カレンダー・置き場）。"""
+    """一時ディレクトリの中のリポジトリの形（規則・カレンダー・保存先）。"""
 
     root: Path
     layout: Layout

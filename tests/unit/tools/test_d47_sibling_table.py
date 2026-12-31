@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -14,8 +15,10 @@ import pytest
 from tests.fixtures.hypothesis_cards import card_bytes, card_data, with_rationale
 from tools.ops.hypothesis_cards.card import experiment_id_of
 from tools.viewer import research_viewer as rv
+from tools.viewer.diagnostics_data import candidate_not_run
 from tools.viewer.names import experiment_strategy_name
 from tools.viewer.siblings import (
+    CANDIDATE_NOT_RUN,
     DEFINITION_TEXT,
     GROUPS_SPLIT,
     MINUS,
@@ -82,6 +85,28 @@ def test_direction_of(
     assert direction_of(_way(signs=signs, place=place)) == expected
 
 
+# D68 §3.3: 候補の組を実行していない版は「向きなし」。正負の比べに入れず、判定の区分は比べに残る。
+def test_a_way_without_the_candidate_variant_has_no_direction() -> None:
+    outcome = {
+        "search": {
+            "combined": {"verdict": "BELOW_STANDARD", "split": False, "hold": None},
+            "variants": {
+                "standard": {
+                    "path": {"metrics": [["NET_RETURN_RATE", {"kind": "RATIO", "ratio": "0.5"}]]}
+                },
+                "candidate": None,
+            },
+        }
+    }
+    assert rv.net_signs(outcome) == (1, None) and candidate_not_run(outcome)
+    alone = replace(_way(signs=rv.net_signs(outcome)), candidate_not_run=True)
+    assert direction_of(alone) == (CANDIDATE_NOT_RUN, None)
+    assert CANDIDATE_NOT_RUN in fold_html([alone], alone.card_id)
+    minus = _way("a-20261120-pair-b", signs=(-1, -1))
+    assert not is_split([alone, minus])
+    assert is_split([alone, replace(minus, verdict="MEETS_STANDARD")])
+
+
 # D47 §6.4・表 2 の I2、PR4-5 = C・PR4-15: 割れは正負か判定の区分（満たす・満たさない）の違い。
 # 証拠不足・向きなしの兄弟は比べに入れない。兄弟がすべて終わるまで出さない。
 def test_is_split() -> None:
@@ -99,7 +124,7 @@ def test_is_split() -> None:
 
 
 # D47 §6.4・表 2 の I1・I2、§11.5 の PR4-7 = A・PR4-6 = B・PR4-17・PR4-14: 閉じた折りたたみに
-# 版 1 の判定と向きを並べる。終わっていない兄弟は「まだ」、走らせた版の無い兄弟は判定なし。
+# 版 1 の判定と向きを並べる。終わっていない兄弟は「まだ」、実行した版の無い兄弟は判定なし。
 def test_fold_html() -> None:
     rows = [
         _way(signs=(1, 1)),
@@ -200,6 +225,14 @@ def test_sibling_fold_uses_version_one() -> None:
     assert recipe and "・" in recipe
 
 
+# D68 §3.3: 版 1 が候補の組を実行していない兄弟は、戦略のページの表にその理由が出る。
+def test_sibling_fold_says_the_candidate_variant_was_not_run() -> None:
+    view = replace(_version("x", 1, "BELOW_STANDARD", (1, None)), candidate_not_run=True)
+    alone = _strategy(_card_info("pair-a", "done"), (view,))
+    page = rv.sibling_fold(alone, rv.sibling_groups([alone]))
+    assert f"<td>{CANDIDATE_NOT_RUN}</td>" in page and NO_VALUE not in page
+
+
 # D43 §5.4.1 の 6、PR4-7 = A: 折りたたみは「仮説」の直後に入り、兄弟でないページは変わらない。
 def test_strategy_html_places_the_fold_after_the_hypothesis() -> None:
     view = _version("x", 1, "BELOW_STANDARD", (1, 1))
@@ -246,7 +279,7 @@ def test_split_by_verdict_class_only() -> None:
     assert is_split([below, mechanism])
 
 
-# D47 §11.5 の PR4-33（5 回目の確認ページの決定）: カードがまだ走っていても（`taken/`）、版 1 の
+# D47 §11.5 の PR4-33（5 回目の確認ページの決定）: カードがまだ実行されていても（`taken/`）、版 1 の
 # 判定があれば版 1 の判定と向きを出し、状態の列は「進行中」。割れの印は兄弟がすべて終わってから。
 def test_a_running_sibling_shows_its_version_one_result() -> None:
     done = _way(signs=(1, 1))

@@ -1,6 +1,6 @@
-"""スワップの値の取り込みの道具のコマンド（D29 §3.8.3、仮置き 34・35・42【決定】）。
+"""スワップの値の取り込みのツールのコマンド（D29 §3.8.3、仮置き 34・35・42【決定】）。
 
-使い方（リポジトリの根で。どの段も業者のサイトに接続しない）::
+使い方（リポジトリのルートディレクトリで。どの段も業者のサイトに接続しない）::
 
     uv run python -m tools.ops.swap_ingest receive --file <保存したファイル> \\
         --saved-at <保存した日時。時差つきの ISO 8601> --url <CSV を保存したページの URL>
@@ -16,13 +16,13 @@
 - `ingest --measure-only`: 値の版を作らず、検査 8 の比と検査 7 の値の絶対値の散らばりを
   `data/swap_tables/_measure/<SHA-256>/measure.html` に書く（人間がブラウザで見る）。
 - `ingest`: 検査 1〜10 → 値の版 `data/swap_tables/<識別子>/`（確定・未承認）。取り込みの規則の未設
-  定の項目（通貨ペアの対応の表・検査 7 の上限・検査 8 の幅）があれば走らない。
+  定の項目（通貨ペアの対応の表・検査 7 の上限・検査 8 の幅）があれば実行しない。
 - `approve`: 人間の承認の発言の後に 1 回だけ実行する。
 - `early-r`: 承認済みの既存の値の版に、2017-01〜2019-03 の R（政策金利の差から計算）の行を
   足した新しい値の版（確定・未承認）を書く（D29 §6.4。設定は
   `configs/swap/early_r_v1.yaml`）。承認は `approve`。
 
-終了コード: 0 = 成功、1 = 検査で止まった・承認を拒んだ、2 = 入力・道具の誤り（何も書かない）。
+終了コード: 0 = 成功、1 = 検査で止まった・承認を拒んだ、2 = 入力・ツールの誤り（何も書かない）。
 """
 
 from __future__ import annotations
@@ -46,7 +46,9 @@ DEFAULT_RULES = "configs/swap/oanda_tokyo_v1.yaml"
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m tools.ops.swap_ingest")
-    parser.add_argument("--repo", type=Path, default=Path("."), help="リポジトリの根")
+    parser.add_argument(
+        "--repo", type=Path, default=Path("."), help="リポジトリのルートディレクトリ"
+    )
     parser.add_argument("--data-root", type=Path, default=None, help="既定は <repo>/data")
     parser.add_argument("--rules", type=Path, default=None, help=f"既定は <repo>/{DEFAULT_RULES}")
     sub = parser.add_subparsers(dest="command", required=True)

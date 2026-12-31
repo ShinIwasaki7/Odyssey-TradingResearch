@@ -1,4 +1,4 @@
-"""再取得（補充）のコマンドの通し試験（D03 §10 の v1.15、§14.12 の出来事1・2・9）。
+"""再取得（補充）のコマンドの通しのテスト（D03 §10 の v1.15、§14.12 の出来事1・2・9）。
 
 人工の原 CSV（USDJPY 2020-11-30 の 01 時台を 15分足・1時間足の両方で欠かせる。00 時台は
 実証の値）を受け入れ → 欠落をデータ欠損と分類 → 承認し、`data refill plan` と
@@ -268,7 +268,7 @@ def test_fetching_an_unknown_plan_fails_cleanly(
 def test_refill_files_are_written_only_under_the_refill_root(
     repo: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """`--out` が所定の補充の置き場でなければ何も書かずに止める（D03 §14.2・§14.11）。"""
+    """`--out` が所定の補充の保存先でなければ何も書かずに止める（D03 §14.2・§14.11）。"""
     snapshot = _approved_snapshot(repo)
     elsewhere = repo / "data/snapshots" / snapshot
     before = sorted(str(path) for path in elsewhere.rglob("*"))
@@ -292,7 +292,7 @@ def test_refill_files_are_written_only_under_the_refill_root(
         str(repo),
     )
     assert code != 0
-    assert "補充の置き場" in capsys.readouterr().err
+    assert "補充の保存先" in capsys.readouterr().err
     assert sorted(str(path) for path in elsewhere.rglob("*")) == before
     assert (
         _run(
@@ -308,7 +308,7 @@ def test_refill_files_are_written_only_under_the_refill_root(
         )
         != 0
     )
-    assert "補充の置き場" in capsys.readouterr().err
+    assert "補充の保存先" in capsys.readouterr().err
 
 
 # --- 書き出しと受入れ（D03 §14.11・§14.12 の出来事10・12、§4 の v1.15）------------------------
@@ -451,7 +451,7 @@ def test_accept_refuses_a_refill_outside_its_place_or_with_the_old_datasource(
     # 案内は入力 snapshot の補正規則に合う宣言を選ばせる（D03 §4 の v1.19、§14.14 の段 7）。
     assert "補正後の snapshot なら legacy_merged_csv_v3.yaml" in err
     assert "補正なしなら legacy_merged_csv_v2.yaml" in err
-    # 所定の置き場の外へ写した補充分は受けない。
+    # 所定の保存先の外へ写した補充分は受けない。
     copied = repo / "elsewhere" / refill_id
     shutil.copytree(refill_dir, copied)
     assert _accept_with(repo, copied) == 1

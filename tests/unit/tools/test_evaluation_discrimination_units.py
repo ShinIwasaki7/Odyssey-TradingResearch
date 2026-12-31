@@ -1,7 +1,7 @@
 """判定の関数に渡す単位の行と選定の記録（D31 §2。受入テスト DC-9・DC-10）。
 
-人工の値だけを使う。指標は、試験の中で人工の取引の列から資産の列を作り直し、本物の関数
-（`evaluation.domain.metrics`）で計算した値と照合する。試験の時間を短くするため試行は 3 つ。
+人工の値だけを使う。指標は、テストの中で人工の取引の列から資産の列を作り直し、本物の関数
+（`evaluation.domain.metrics`）で計算した値と照合する。テストの時間を短くするため試行は 3 つ。
 """
 
 from __future__ import annotations
@@ -86,7 +86,7 @@ def _ratio(value: Decimal | MetricUnavailableReason) -> MetricValue:
 def _expected(
     trades: Sequence[SyntheticTrade], days: range, initial: Decimal, rate: Decimal, currency: str
 ) -> dict[MetricId, MetricValue]:
-    """試験の側で資産の列を作り直し、本物の指標の関数で計算する（道具の `_run` を使わない）。"""
+    """テストの側で資産の列を作り直し、本物の指標の関数で計算する（ツールの `_run` を使わない）。"""
     equity = initial
     equities = [equity]
     points = [initial]

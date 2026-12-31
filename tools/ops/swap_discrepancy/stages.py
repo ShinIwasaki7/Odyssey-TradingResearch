@@ -4,10 +4,10 @@
 （金利・スワップ・価格・差）は出さない。2024-01-01 以後の行は、件数だけ（仮置き 61【決定】）。
 
 終了コード: 0 = 成功、1 = 検査で止まった（人間に問う。受け取り・検査の段は何も書かない）、2 = 入力・
-道具の誤り（何も書かない・何も送らない）。
+ツールの誤り（何も書かない・何も送らない）。
 
 BIS へ接続するのは `fetch_bis` に渡す `transport` だけ（既定はコマンドの入口が
-`fetch.https_get` を渡す）。ほかの段は接続しない（試験 U3）。
+`fetch.https_get` を渡す）。ほかの段は接続しない（テスト U3）。
 """
 
 from __future__ import annotations
@@ -85,12 +85,12 @@ _FETCH_DATE: Final = re.compile(r"\d{4}-\d{2}-\d{2}")
 #: 十進数として読む値の形。数字は半角の 0〜9 だけ（全角の数字などは読まない。PR の仮置き）。
 _DECIMAL_TEXT: Final = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)")
 #: くりっく 365 の値の桁区切りの正しい形: 1〜3 桁 +（コンマ + 3 桁）のくり返し、符号と小数部分も
-#: 許す（控えの第75節）。コンマは半角だけ。
+#: 許す（人間の答えの記録の第75節）。コンマは半角だけ。
 _GROUPED_TEXT: Final = re.compile(r"[+-]?[0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]*)?")
 _MISSING_VALUES: Final = frozenset({"", "NaN", "nan", "NA"})
 _BOM: Final = b"\xef\xbb\xbf"
 #: 読めない値の「形」の最大の長さ（字。超えた分は切る）と、画面に出す行・形の種類の上限
-#: （控えの第73節）。
+#: （人間の答えの記録の第73節）。
 SHAPE_MAX_CHARS: Final = 20
 UNREADABLE_ROWS_SHOWN: Final = 50
 SHAPES_SHOWN: Final = 20
@@ -104,7 +104,8 @@ def _iso(day: date | None) -> str | None:
 
 
 def bis_url(config: Config) -> str:
-    """BIS への要求の URL（要求 1 本。控えの第57節の A2 の形。終わりの日はコードの定数で上限）。"""
+    """BIS への要求の URL（要求 1 本。人間の答えの記録の第57節の A2 の形。終わりの日はコードの定数で
+    上限）。"""
     end = min(config.input_end, REQUEST_END_LIMIT)
     query = (
         f"startPeriod={config.input_start.isoformat()}&endPeriod={end.isoformat()}"
@@ -136,7 +137,7 @@ def fetch_bis(
 ) -> int:
     """段 1: BIS に要求を 1 本だけ送り、2024-01-01 以後の行を捨てた原ファイルと取得の記録を書く。"""
     if not go.strip():
-        out("--go（人間の go の控えの節）が無い。何も送っていない（D29 仮置き 74）")
+        out("--go（人間の go の記録の節）が無い。何も送っていない（D29 仮置き 74）")
         return 2
     if config.input_end > REQUEST_END_LIMIT:  # 読込で止まるが、送る直前にも確かめる
         out(f"要求の終わりの日が {REQUEST_END_LIMIT} より後。何も送っていない")
@@ -159,14 +160,14 @@ def fetch_bis(
     manifest_path = record_dir / "manifest.json"
     if raw.exists() or manifest_path.exists():
         out(
-            f"取得日 {fetch_date} の置き場に既にファイルがある。"
+            f"取得日 {fetch_date} の保存先に既にファイルがある。"
             "何も送っていない（一度書いたら変えない）"
         )
         return 2
 
     sent_at = _utc_text(now)
     stamp = f"{now.astimezone(UTC):%Y%m%dT%H%M%SZ}"
-    # 送る前に「送ろうとした」記録を書く。送った後に何が起きても（途中の切断・道具の停止）、
+    # 送る前に「送ろうとした」記録を書く。送った後に何が起きても（途中の切断・ツールの停止）、
     # この記録が残るので、次の実行は `--refetch`（人間の新しい go）なしでは送らない
     # （1 回だけ。D29 §6.3.4）。
     attempt = {"schema": BIS_ATTEMPT_SCHEMA, "url": url, "sent_at_utc": sent_at, "go": go}
@@ -338,13 +339,14 @@ def _tfx_problems(
             # 前置きの行の中身は出さない（値かもしれない）
             problems.append(
                 f"{item.name}: 前置きの行が「期間指定」（1 行目）→「通貨ペア」（2 行目）の 2 行の"
-                "形でない（1 行だけ・順が逆を含む。前置きの行の中身は出さない。控えの第69節）"
+                "形でない（1 行だけ・順が逆を含む。前置きの行の中身は出さない。"
+                "人間の答えの記録の第69節）"
             )
             continue
         if parsed.preamble_problem == "PAIRS_FORMAT":
             problems.append(
                 f"{item.name}: 2 行目の「通貨ペア」の行の並びが 'AAA/BBB,CCC/DDD,…' の形で読めない"
-                "（欄は 2 つであること。読めなかった欄の中身は出さない。控えの第69節）"
+                "（欄は 2 つであること。読めなかった欄の中身は出さない。人間の答えの記録の第69節）"
             )
             continue
         if parsed.preamble_problem is not None:
@@ -353,20 +355,20 @@ def _tfx_problems(
                 problems.append(
                     f"{item.name}: 1 行目の「期間指定」の行の期間が 'YYYY/MM/DD～YYYY/MM/DD' の"
                     "形で読めない（欄は 2 つであること。読めなかった欄の中身は出さない。"
-                    "控えの第66節）"
+                    "人間の答えの記録の第66節）"
                 )
             else:
                 shown = _period_shown(parsed.period)
                 problems.append(
                     f"{item.name}: 1 行目の「期間指定」の期間 {shown} が 1 月 1 日〜12 月 31 日の"
-                    " 1 年でない（控えの第66節）"
+                    " 1 年でない（人間の答えの記録の第66節）"
                 )
             continue
         if not parsed.header_ok:
             problems.append(
                 f"{item.name}: {parsed.header_line} 行目の見出しが {list(config.tfx.columns)} "
                 f"でない（見出し: {[_masked(f) for f in parsed.header]}。前置きの 2 行の後の"
-                "未知の行もここで止まる。控えの第66節・第69節）"
+                "未知の行もここで止まる。人間の答えの記録の第66節・第69節）"
             )
             continue
         kinds = Counter(kind for _line, kind in parsed.problems)
@@ -386,7 +388,7 @@ def _tfx_problems(
             shown = _period_shown(parsed.period)
             problems.append(
                 f"{item.name}: 1 行目の「期間指定」の期間 {shown} の年と、取引日の年 {year} が"
-                "合わない（控えの第66節）"
+                "合わない（人間の答えの記録の第66節）"
             )
             continue
         years[index] = year
@@ -491,7 +493,7 @@ def receive_tfx(
     ]
     for path, data in planned:
         if path.exists() and path.read_bytes() != data:
-            out(f"置き場に中身の違うファイルが既にある: {layout.relative(path)}。何も書いていない")
+            out(f"保存先に中身の違うファイルが既にある: {layout.relative(path)}。何も書いていない")
             return 2
 
     assert config.tfx.product_map is not None  # noqa: S101 - 未設定は _tfx_problems が問題に挙げ、上で返す
@@ -511,8 +513,8 @@ def receive_tfx(
         "fetch_date": fetch_date,
         "saved": {
             "url": url,
-            "url_note": "文字列として記録しただけで、道具は接続していない（D29 §6.3.3、"
-            "控えの第58節）",
+            "url_note": "文字列として記録しただけで、ツールは接続していない（D29 §6.3.3、"
+            "人間の答えの記録の第58節）",
             "saved_at": {"value": saved.isoformat(), "kind": "HUMAN_DECLARED"},
             "received_at_utc": _utc_text(now),
         },
@@ -523,8 +525,8 @@ def receive_tfx(
                 "received": {"sha256": _sha256(r.data), "bytes": len(r.data)},
                 "file_mtime_utc": _utc_text(r.mtime),
                 "encoding": r.parsed.encoding,
-                # 前置きの 2 行目「通貨ペア」の並び（検査には使わず、記録だけ。控えの第69節。
-                # 前置きの無いファイルは null）
+                # 前置きの 2 行目「通貨ペア」の並び（検査には使わず、記録だけ。人間の答えの記録の
+                # 第69節。前置きの無いファイルは null）
                 "listed_pairs": (
                     None if r.parsed.listed_pairs is None else list(r.parsed.listed_pairs)
                 ),
@@ -605,7 +607,7 @@ def _read_record(layout: Layout, source: str, fetch_date: str) -> tuple[dict[str
 
 
 def value_shape(text: str) -> tuple[str, int]:
-    """数値として読めない値の「形」と、元の字数を返す（控えの第73節）。
+    """数値として読めない値の「形」と、元の字数を返す（人間の答えの記録の第73節）。
 
     数字（`str.isdigit` が真の字。半角の 0〜9・全角の ０〜９ などを含む）をすべて「9」に置き換え、
     それ以外の字はそのまま残す。`SHAPE_MAX_CHARS` 字を超えた分は切る。値そのものは返さない。
@@ -632,7 +634,8 @@ def unreadable_lines(found: Sequence[Unreadable]) -> list[str]:
     ordered = sorted(found, key=lambda u: (u.where, u.day, u.key))
     lines = [
         f"  数値として読めない値の行: {len(ordered)} 行（場所と「形」だけ。形は数字をすべて 9 に"
-        f"置き換えた文字列で、{SHAPE_MAX_CHARS} 字を超えた分は切る。値は出さない。控えの第73節）"
+        f"置き換えた文字列で、{SHAPE_MAX_CHARS} 字を超えた分は切る。値は出さない。"
+        "人間の答えの記録の第73節）"
     ]
     for u in ordered[:UNREADABLE_ROWS_SHOWN]:
         cut = (
@@ -660,7 +663,7 @@ def _decimal(text: str) -> Decimal | None:
 
 def tfx_value(text: str) -> tuple[Decimal | None, bool]:
     """くりっく 365 の値を十進数として読む（読めなければ `None`）。2 つ目は桁区切りのコンマを
-    取り除いて読んだか（控えの第75節）。
+    取り除いて読んだか（人間の答えの記録の第75節）。
 
     中の半角の空白は今までどおり取り除く。コンマは「1〜3 桁 +（,3 桁）のくり返し」の正しい形の
     ときだけ取り除き、崩れた形（`1,23`・`12,3456`・`,123` など）は読まない。
@@ -774,7 +777,7 @@ def _check_tfx(
     """くりっく 365 の写しの検査（仮置き 65・76【決定】）。報告・正規化した行・合否を返す。
 
     `unreadable` を渡すと、数値として読めない値の行の場所（写しのファイル名・通貨ペア・取引日）と
-    形を足す（報告には入れない。控えの第73節）。
+    形を足す（報告には入れない。人間の答えの記録の第73節）。
     """
     failures: Counter[str] = Counter()
     missing_values: Counter[str] = Counter()
@@ -794,7 +797,8 @@ def _check_tfx(
         if parsed.dropped_from_2024:
             failures["ROWS_FROM_2024"] += parsed.dropped_from_2024
         if parsed.period is not None:
-            # 「期間指定」の年と取引日の年が合わない行（受け取りの検査と同じ。控えの第66節）
+            # 「期間指定」の年と取引日の年が合わない行（受け取りの検査と同じ。人間の答えの記録の
+            # 第66節）
             other_year = sum(
                 1 for row in parsed.rows if row.trade_date.year != parsed.period[0].year
             )
@@ -839,7 +843,7 @@ def _check_tfx(
         "failures": dict(sorted(failures.items())),
         "rows_used": len(rows),
         "missing_value_rows": dict(sorted(missing_values.items())),
-        # 桁区切りのコンマを取り除いて読んだ行の数（通貨ペアごと。控えの第75節）
+        # 桁区切りのコンマを取り除いて読んだ行の数（通貨ペアごと。人間の答えの記録の第75節）
         "thousands_separator_rows": dict(sorted(grouped_rows.items())),
         "symbols_without_values": absent,
         "trading_days_without_value": {s: len(trading_days - present[s]) for s in config.symbols},
@@ -854,7 +858,7 @@ def _table_bytes(header: str, rows: Sequence[tuple[str, str, str]]) -> bytes:
 
 
 def _publish(layout: Layout, final: Path, files: Mapping[str, bytes]) -> bool:
-    """`files` を置き場に書く。
+    """`files` を保存先に書く。
 
     既にあれば中身を比べ、同じなら何もせず真、違えば偽（上書きしない）。
     """
@@ -961,7 +965,7 @@ def check(layout: Layout, config: Config, *, source: str, fetch_date: str, out: 
     }
     final = layout.input_dir(source, input_digest)
     if not _publish(layout, final, {"table.csv": table, "manifest.json": json_bytes(manifest)}):
-        out(f"置き場に中身の違うファイルが既にある: {layout.relative(final)}。何も書いていない")
+        out(f"保存先に中身の違うファイルが既にある: {layout.relative(final)}。何も書いていない")
         return 2
     out(f"  正規化した入力: {layout.relative(final)}（識別子 {input_digest}、行 {len(rows)}）")
     return 0
@@ -1091,7 +1095,7 @@ def measure_stage(
         "manifest.json": json_bytes(manifest),
     }
     if not _publish(layout, final, files):
-        out(f"置き場に中身の違うファイルが既にある: {layout.relative(final)}。何も書いていない")
+        out(f"保存先に中身の違うファイルが既にある: {layout.relative(final)}。何も書いていない")
         return 2
     out(f"測定: 識別子 {measure_id}")
     out(

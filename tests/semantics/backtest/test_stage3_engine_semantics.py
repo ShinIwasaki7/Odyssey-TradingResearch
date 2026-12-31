@@ -334,7 +334,7 @@ class _FailingRecheckRuntime:
 def test_a_recheck_that_fails_to_read_stops_the_run_before_admission() -> None:
     """D06 §4.2 の停止判定 (b): `MISSING_FAILED` の再検査があれば、その判断時点で run を止める。
 
-    再検査は評価の外側で走るので評価記録（`Failed`）は作られない。失敗の診断は表19 に残し、
+    再検査は評価の外側で実行されるので評価記録（`Failed`）は作られない。失敗の診断は表19 に残し、
     受付以降のフェーズを1つも実行しない（`DATA_ERROR` の実行失敗）。
     """
     runtime = _FailingRecheckRuntime()

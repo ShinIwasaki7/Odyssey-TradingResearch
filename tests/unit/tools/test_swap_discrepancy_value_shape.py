@@ -1,4 +1,4 @@
-"""検査の段が、数値として読めない値の行の場所と「形」を出す（控えの第73節、D29 §6.3.7 の U18）。
+"""検査の段が、数値として読めない値の行の場所と「形」を出す（記録の第73節、D29 §6.3.7 の U18）。
 
 形は数字（半角・全角など `str.isdigit` が真の字）をすべて「9」に置き換えた文字列で、値そのものは
 出さない。値・日付・商品名はすべて人工。
@@ -168,7 +168,7 @@ def test_u18_the_rows_and_shapes_shown_are_capped(tmp_path: Path) -> None:
 def test_u18_a_passing_check_writes_the_same_record_as_before(tmp_path: Path) -> None:
     """読めない値が無ければ形の行を出さず、記録（manifest.json）に形を足さない。
 
-    記録の項目は、桁区切りの行の数（控えの第75節で足した）のほかは今までどおり。
+    記録の項目は、桁区切りの行の数（記録の第75節で足した）のほかは今までどおり。
     """
     ws = workspace(tmp_path)
     _receive(ws, {2019: tfx_year_csv(2019, preamble=real_preamble(2019))})

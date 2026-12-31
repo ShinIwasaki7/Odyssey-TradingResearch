@@ -1,4 +1,5 @@
-"""前さばきを実行器に組み込む小さな部品（`tools.ops.research_runner.screening`。D46 実装 PR 4）。
+"""事前スクリーニングを Voyager Research Engine に組み込む小さな部品
+（`tools.ops.research_runner.screening`。D46 実装 PR 4）。
 
 設定の読み方（表示だけ・線なし・知らないキーを拒む）、取り出しの時点の記録と照合、起動の記録の
 排他、成果物の照合（試みの番号と起動の記録の識別子）、時間と最大メモリの読み方、事前登録の注記の
@@ -15,7 +16,13 @@ import pytest
 
 from odyssey_fx.evaluation.application.screening_stage import SCREENING_ARTIFACT_SCHEMA
 from tools.ops.hypothesis_cards.repo import DirView, ToolFailure
-from tools.ops.research_runner.resources import SCREENING_DAYS, screening_estimate_seconds
+from tools.ops.research_runner.resources import (
+    SCREENING_DAYS,
+    SERIAL,
+    estimate_seconds,
+    screening_estimate_seconds,
+    stage_estimate_seconds,
+)
 from tools.ops.research_runner.screening import (
     ARTIFACT_SCHEMA,
     LAUNCH_RECORD,
@@ -195,3 +202,15 @@ def test_the_prereg_note_format_accepts_the_screening_copy() -> None:
     assert PREREG(_note(**bad_settings), "note") != []
     assert PREREG(_note(**{**good, "commit": "short"}), "note") != []
     assert PREREG(_note(**{**good, "extra": 1}), "note") != []
+
+
+def test_the_stage_estimate_counts_the_checks_and_the_path_only() -> None:
+    """段 1 つは、組ごとに検証区間 1,743 日と経路 1,743 日（選定区間は実行しない。D45 §20.2）。"""
+    assert stage_estimate_seconds(1) == int(3486 * 1.40)
+    assert stage_estimate_seconds(2) == int(2 * 3486 * 1.40)
+    # 探索の run の見積りから、選定区間の分（試行 1 つにつき 5 × 728 日）を除いた値と同じ。
+    selection = int(2 * 5 * 728 * 1.40)
+    assert abs(estimate_seconds(1, mode=SERIAL) - selection - stage_estimate_seconds(2)) <= 1
+    for wrong in (0, 3):
+        with pytest.raises(ValueError, match="組の数"):
+            stage_estimate_seconds(wrong)

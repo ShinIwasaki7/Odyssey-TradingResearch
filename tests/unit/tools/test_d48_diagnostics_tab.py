@@ -1,10 +1,11 @@
-"""D48 の実装 PR 2 の試験（研究の画面の戦略のページの「診断」のタブ）。
+"""D48 の実装 PR 2 のテスト（研究の画面の戦略のページの「診断」のタブ）。
 
 すべて人工のデータ（`d48_diagnostics_fixture` の架空の取引、`tools.viewer.demo_diagnostics` の
-架空の取引、試験の固定の期待値のレポート `tests/golden/search/expected*/`）。本物の `runs/`・版の
-ディレクトリ・控えは開かない（D48 §8.4）。決まった決まり 1 つにつき試験 1 つ（赤い文字の範囲・
-同じ値の並び・選べる区分が足りない・読めないときの文・控えが無いときも画面が出る・5 分の決まり
-（控えで読み直さない））と、D48 §9.2 の照合表 G1〜G10 を確かめる。
+架空の取引、テストの固定の期待値のレポート `tests/golden/search/expected*/`）。本物の `runs/`・版の
+ディレクトリ・キャッシュは開かない（D48 §8.4）。決まった決まり 1 つにつきテスト 1 つ
+（赤い文字の範囲・
+同じ値の並び・選べる区分が足りない・読めないときの文・キャッシュが無いときも画面が出る・5 分の決まり
+（キャッシュで読み直さない））と、D48 §9.2 の照合表 G1〜G10 を確かめる。
 
 ページの中のスクリプトは、node があるときだけ、最小の作り物の DOM の上で動かす（無ければ飛ばす）。
 """
@@ -43,6 +44,7 @@ from tools.viewer import demo_diagnostics, diagnostics_data, diagnostics_tab
 from tools.viewer import research_viewer as rv
 from tools.viewer.diagnostics_data import (
     REASON_MISMATCH,
+    CostPremise,
     DiagnosticsState,
     PickedSegment,
     SegmentPicks,
@@ -111,6 +113,25 @@ def _summary_part(tab: str) -> str:
 
 def _detail_part(tab: str) -> str:
     return tab.split('<h3 class="diag-h3">細かい表</h3>', 1)[1]
+
+
+# --- 候補の組を実行していない版（D68 §3.3）--------------------------------------------------------
+
+
+def test_a_candidate_variant_that_was_not_run_is_said_so_everywhere(tmp_path: Path) -> None:
+    """件数の行・要点の表・細かい表のどれも「実行していない」と出し、無い表や古い版へ案内しない。
+    標準の組は今までどおり。"""
+    directory, outcome = _version(tmp_path, build_report(_losing_book()))
+    outcome["search"] = {"variants": {"standard": {}, "candidate": None}}
+    report = (directory / "report.md").read_text(encoding="utf-8")
+    report += "### 候補の組（candidate）\n\n標準の組が満たさなかったので、走らせていない。\n"
+    tab = tab_html(3, read_version_diagnostics(directory, outcome), detail_tables(report))
+    assert "標準の組 62 件・候補の組 ―（実行していない）" in tab
+    assert tab.count("標準の組が満たさなかったので、候補の組は実行していません。") == 1
+    detail = _detail_part(tab)
+    assert "候補の組は実行していないので、細かい表はありません。" in detail
+    assert 'id="diag-fold-standard"' in detail and 'id="diag-fold-candidate"' not in detail
+    assert "候補の組の細かい表は「結果」" not in tab and "作り直しません" not in tab
 
 
 # --- 赤い文字の範囲（前提の決定 7）----------------------------------------------------------------
@@ -266,7 +287,7 @@ def test_the_caveat_counts_m_and_n_per_group(tmp_path: Path) -> None:
 
 
 def test_an_unreadable_group_shows_its_reason_in_its_column_without_paths(tmp_path: Path) -> None:
-    """片方の組だけ読めない版は、その組の列だけに理由の文。置き場のパスは出さない。"""
+    """片方の組だけ読めない版は、その組の列だけに理由の文。保存先のパスは出さない。"""
     directory, outcome = _version(
         tmp_path, build_report(_losing_book()), build_report(_losing_book(), variant=CANDIDATE)
     )
@@ -295,7 +316,7 @@ def test_both_groups_absent_in_the_same_way_give_one_sentence(tmp_path: Path) ->
     assert "この版は途中で止まったので、取引の診断はありません。" in stopped
     assert "diag-summary" not in stopped
     before = tab_html(2, read_version_diagnostics(tmp_path, {"search": {}}), {})
-    assert "取引の診断を作るようになる前に走った版です" in before
+    assert "取引の診断を作るようになる前に実行した版です" in before
     assert "diag-summary" not in before
     # 片方だけ出せなかった版は 1 文にせず、その組の列に理由の文。
     directory, outcome = _version(
@@ -368,13 +389,17 @@ def _golden_reports() -> list[Path]:
 
 def test_the_detail_tables_are_cut_from_the_report_by_the_heading() -> None:
     """固定の期待値のレポート（形の版 1〜4 の診断を含む）から、組ごとの小見出しを切り出せて、
-    「結果」の 9 節目と同じ HTML（見出しの移る先の印だけが違う）になる（D48 §11.2 の 4）。"""
+    「結果」の 9 節目と同じ HTML（見出しの移る先の印だけが違う）になる（D48 §11.2 の 4）。候補の組の
+    小見出しは、候補の組を実行していない版にだけ無い（D68 §3.3）。"""
     reports = _golden_reports()
     assert len(reports) >= 5
+    seen = set()
     for path in reports:
         text = path.read_text(encoding="utf-8")
         tables = detail_tables(text)
-        assert set(tables) == {STANDARD, CANDIDATE}, path
+        not_run = "\n標準の組が満たさなかったので、実行していない。\n" in text
+        seen.add(not_run)
+        assert set(tables) == ({STANDARD} if not_run else {STANDARD, CANDIDATE}), path
         section = next(s for s in convert(text).sections if s.title.startswith("9. 診断"))
         for variant, detail in tables.items():
             plain = re.sub(r' id="diag-[a-z]+-t\d+"', "", detail)
@@ -386,6 +411,7 @@ def test_the_detail_tables_are_cut_from_the_report_by_the_heading() -> None:
             assert "<h6>" not in detail.replace('<h6 id="', "")  # 印の無い表の見出しは無い
             # 局面の小見出しなど、取引の診断の後ろの小見出しは入らない。
             assert "局面（判定に使わない）" not in detail
+    assert seen == {True, False}
 
 
 def test_a_report_without_the_heading_points_to_the_results_tab(tmp_path: Path) -> None:
@@ -464,11 +490,124 @@ def test_the_strategy_page_has_four_tabs_and_the_diagnostics_payload(tmp_path: P
     ]
 
 
+_PREMISE_TITLES = {
+    "spread_table": "費用は時刻で変わる幅（仮定付き）",
+    "spread_mixed": "費用の前提が混ざっています",
+    "spread_unknown": "費用の前提を確かめられません",
+}
+_FIXED_SENTENCE = "費用はペアごとの固定値で、時間帯で変わる費用は入っていない"
+_TABLE_SENTENCE = (
+    "スプレッドは時刻と曜日で変わる幅の表の値（仮定付き）。スリッページはペアごとの固定値、"
+    "手数料は全ペア共通の固定値"
+)
+
+
+@pytest.mark.parametrize("state", list(_PREMISE_TITLES))
+def test_the_premise_note_is_right_under_the_heading_of_the_diagnostics_tab(
+    tmp_path: Path, state: str
+) -> None:
+    """レポートの書き手の本物の行から作った人工の版で、注記・細かい表の文・範囲（診断のタブだけ）を
+    見る（D48 第9.6節の 1・a・c・d・e）。キャッシュを使う 2 回目の作り直しでも同じ。"""
+    demo_diagnostics.add_diagnostics(write_run(tmp_path, 1, [20, 50]), state)
+    for _ in range(2):
+        run_viewer(tmp_path)
+        page = strategy_page_text(tmp_path, "synthetic_cross")
+        (version,) = _page_data(page)["versions"]
+        tab = version["diagnostics"]
+        head, rest = tab.split("</h2>", 1)
+        assert "diag-cost" not in head
+        assert rest.startswith(f'<div class="diag-cost"><b>{_PREMISE_TITLES[state]}</b><p>')
+        assert tab.count('<div class="diag-cost">') == 1
+        assert rest.split("</p></div>", 1)[1].startswith('<p class="diag-lead">')
+        # 細かい表の文は表の版の文（両方の組）。混ざる版だけ、混ざっている旨が続く。
+        assert tab.count(_TABLE_SENTENCE) == 2 and _FIXED_SENTENCE not in tab
+        mixed = _TABLE_SENTENCE + "。固定の幅の実行も混ざっている"
+        assert tab.count(mixed) == (2 if state == "spread_mixed" else 0)
+        others = json.dumps({**version, "diagnostics": ""}, ensure_ascii=False)
+        assert "diag-cost" not in others
+
+
+#: 組の単位の run の評価の記録（人工）: 表を使った run・固定の幅の run・形が違って読めない記録。
+_GROUP_RUNS: dict[str, tuple[object, ...]] = {
+    "table": demo_diagnostics._UNIT_RUNS["table"],
+    "fixed": ({},),
+    "unreadable": ([],),
+}
+
+
+@pytest.mark.parametrize(
+    "spreads",
+    [
+        # 仮決定 9: 片方の組の実行が全部「表」、もう片方が全部「固定の幅」。
+        ("table", "fixed"),
+        ("fixed", "table"),
+        # 仮決定 10: 実行はあるが、どちらの組も評価の記録を 1 つも読めない。
+        ("unreadable", "unreadable"),
+    ],
+)
+def test_the_note_stays_time_varying_when_a_group_has_the_fixed_width_sentence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, spreads: tuple[str, str]
+) -> None:
+    """注記は結末記録と実験設定で決まるので、固定の幅の文が出る組があっても「時刻で変わる幅」のまま。
+    レポートの文は組ごとの評価の記録で決まる（D48 第9.6節の仮決定 9・10）。"""
+    monkeypatch.setattr(demo_diagnostics, "_UNIT_RUNS", _GROUP_RUNS)
+    directory = write_run(tmp_path, 1, [20, 50])
+    premise, section = ["", "## 7. 比較の前提"], ["", "## 9. 診断（判定に使わない）", ""]
+    digests = {}
+    for variant, spread in zip((STANDARD, CANDIDATE), spreads, strict=True):
+        report = build_report(_losing_book(), variant=variant)
+        digests[variant] = write_report(directory, report)
+        lines, basis = demo_diagnostics._report_lines(report, spread)
+        label = f"### {'標準' if variant is STANDARD else '候補'}の組（{variant.value}）"
+        premise.extend(["", label, *basis])
+        section.extend([label, "", "#### 取引の診断（判定に使わない）", "", *lines, ""])
+    demo_diagnostics._use_spread_table(directory)
+    path = directory / "experiment_outcome.json"
+    outcome = json.loads(path.read_text(encoding="utf-8"))
+    outcome["trade_diagnostics"] = outcome_with(digests)["trade_diagnostics"]
+    mark = demo_diagnostics._DEMO_TABLE["version_id"]
+    outcome["spread_table"] = {"version_id": mark, "fill_count": 1}
+    path.write_text(json.dumps(outcome), encoding="utf-8")
+    (directory / "report.md").write_text(
+        REPORT + "\n".join([*premise, *section]) + "\n", encoding="utf-8"
+    )
+    run_viewer(tmp_path)
+    (version,) = _page_data(strategy_page_text(tmp_path, "synthetic_cross"))["versions"]
+    tab = version["diagnostics"]
+    assert tab.count('<div class="diag-cost">') == 1
+    assert f'<div class="diag-cost"><b>{_PREMISE_TITLES["spread_table"]}</b>' in tab
+    groups = tab.split('id="diag-fold-candidate"')
+    assert len(groups) == 2
+    for group, spread in zip(groups, spreads, strict=True):
+        assert (_TABLE_SENTENCE in group) is (spread == "table")
+        assert (_FIXED_SENTENCE in group) is (spread != "table")
+
+
+def test_a_fixed_width_version_has_no_premise_note(tmp_path: Path) -> None:
+    _diagnosed_run(tmp_path)
+    run_viewer(tmp_path)
+    (version,) = _page_data(strategy_page_text(tmp_path, "synthetic_cross"))["versions"]
+    assert "diag-cost" not in version["diagnostics"]
+    assert version["diagnostics"].count(_FIXED_SENTENCE) == 2
+
+
+@pytest.mark.parametrize("premise", list(CostPremise))
+def test_a_tab_with_only_a_reason_has_no_premise_note(tmp_path: Path, premise: CostPremise) -> None:
+    """要点を出さないタブには出さない。片方の組だけ読めない版には出す（D48 第9.6節の g）。"""
+    absent: tuple[dict[str, Any] | None, ...] = (None, {"search": {}})
+    for record in absent:
+        diagnostics = read_version_diagnostics(tmp_path, record)
+        assert tab_html(1, diagnostics, {}, premise) == tab_html(1, diagnostics, {})
+    directory, outcome = _version(tmp_path, build_report(_losing_book()))
+    one_group = tab_html(1, read_version_diagnostics(directory, outcome), {}, premise)
+    assert ("diag-cost" in one_group) is (premise is not CostPremise.FIXED)
+
+
 def test_the_viewer_rebuilds_from_the_cache_without_reading_again(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """5 分の決まり（前提の決定 12・16、第9.4節の P7）: 画面のコマンドは控えを画面のフォルダに書き、
-    次の作り直しは鍵が同じ版の診断のファイルを読み直さない（普段の作り直しは 1 秒未満）。"""
+    """5 分の決まり（前提の決定 12・16、第9.4節の P7）: 画面のコマンドはキャッシュを画面のフォルダに
+    書き、次の作り直しは鍵が同じ版の診断のファイルを読み直さない（普段の作り直しは 1 秒未満）。"""
     _diagnosed_run(tmp_path)
     run_viewer(tmp_path)
     cache = cache_path(tmp_path / "runs" / "viewer")
@@ -487,7 +626,7 @@ def test_the_viewer_rebuilds_from_the_cache_without_reading_again(
 
 @pytest.mark.parametrize("broken", ["{", "not json", '{"cache_format": 99, "entries": {}}'])
 def test_the_page_appears_without_a_usable_cache(tmp_path: Path, broken: str) -> None:
-    """控えが無い・壊れている・形の版が違うときは読み直すだけで、画面を止めない（D48 §7.2 の
+    """キャッシュが無い・壊れている・形の版が違うときは読み直すだけで、画面を止めない（D48 §7.2 の
     E7）。"""
     _diagnosed_run(tmp_path)
     viewer = tmp_path / "runs" / "viewer"
@@ -502,7 +641,7 @@ def test_the_page_appears_without_a_usable_cache(tmp_path: Path, broken: str) ->
 def test_the_page_appears_when_the_cache_cannot_be_written(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """控えを書けないとき（書く権限が無いなど）も、書かずに画面を作る（第9.4節の P4）。"""
+    """キャッシュを書けないとき（書く権限が無いなど）も、書かずに画面を作る（第9.4節の P4）。"""
     _diagnosed_run(tmp_path)
 
     def refuse(*_: object, **__: object) -> tuple[int, str]:
@@ -598,7 +737,7 @@ def test_the_diagnostics_tab_opens_from_the_url_and_the_open_link_moves(tmp_path
     # 最初に開くのは「戦略」（D43 の決定 4）。
     first = _run_page(tmp_path, page, "#v1")
     assert first["active"] == "戦略"
-    # `#v1/diagnostics` で「診断」を開き、中身は画面の道具が作った HTML。
+    # `#v1/diagnostics` で「診断」を開き、中身は画面のツールが作った HTML。
     opened = _run_page(tmp_path, page, "#v1/diagnostics", click="t4")
     assert opened["active"] == "診断"
     assert opened["pane"] == data["versions"][0]["diagnostics"]

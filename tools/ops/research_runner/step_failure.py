@@ -6,11 +6,11 @@
 - **想定していない失敗**（`ToolFailure` 以外の例外）で落ちた: すぐに書く。手元のファイルを読まない・
   書かないので、ディスクがいっぱいで状態を保存できないときも書ける見込み（`gh` が動くことが前提）。
 - **想定した失敗**（`ToolFailure`）で 1 歩が終わることが `STEP_FAILURE_LIMIT` 続いた: 始まりの
-  時刻を手元の控え（`Paths.step_failing_path`）で数える。控えを書けない間は数えられない。1 歩が
-  最後まで進むと控えを消す。時刻の差で数え、Mac が眠っていた時間も含む。
+  時刻を手元の記録（`Paths.step_failing_path`）で数える。記録を書けない間は数えられない。1 歩が
+  最後まで進むと記録を消す。時刻の差で数え、Mac が眠っていた時間も含む。
 
 同じ題の issue が開いていれば増やさない（閉じるのは人間）。ほかの知らせの口
-（`Runner._notice_once`）は手元に控えを書いてから issue を作るので使わない。題の控えを残さない
+（`Runner._notice_once`）は手元に記録を書いてから issue を作るので使わない。題の記録を残さない
 ので、次の 1 歩の `Runner._close_orphan_issues` がこの issue を閉じることは無い。
 issue に書くのは時刻と例外の型の名前だけ（例外の文は、標準エラーのログにだけ残る）。
 知らせを書けなくても、1 歩の終わり方は変えない。
@@ -65,7 +65,7 @@ class StepFailures:
             try:
                 write_json(self.path, {"since": format_time(now)})
             except OSError as error:
-                _log(f"続いた時間の控えを書けない（数えられない）: {error}")
+                _log(f"続いた時間の記録を書けない（数えられない）: {error}")
             return
         if now - since >= STEP_FAILURE_LIMIT:
             self._notify(
@@ -74,11 +74,11 @@ class StepFailures:
             )
 
     def progressed(self) -> None:
-        """1 歩が最後まで進んだ: 続いた時間の控えを消す。"""
+        """1 歩が最後まで進んだ: 続いた時間の記録を消す。"""
         try:
             self.path.unlink(missing_ok=True)
         except OSError as error:
-            _log(f"続いた時間の控えを消せない: {error}")
+            _log(f"続いた時間の記録を消せない: {error}")
 
     def _since(self) -> datetime | None:
         try:

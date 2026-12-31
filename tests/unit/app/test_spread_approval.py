@@ -1,4 +1,4 @@
-"""幅の表の後継の版の承認の試験（D50 の実装 PR 7）。材料はすべて人工。"""
+"""幅の表の後継の版の承認のテスト（D50 の実装 PR 7）。材料はすべて人工。"""
 
 from __future__ import annotations
 
@@ -160,7 +160,7 @@ def test_the_approval_is_written_once(successor: tuple[SpreadRepo, str]) -> None
 def test_a_successor_of_another_tool_version_is_not_approved(
     successor: tuple[SpreadRepo, str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """道具の版を上げた後に、前の版で作った未承認の後継の版が残っている場面。"""
+    """ツールの版を上げた後に、前の版で作った未承認の後継の版が残っている場面。"""
     repo, version = successor
     before = (repo.place / version / "manifest.json").read_bytes()
     raised = ToolRef(name=SPREAD_SEALED_TOOL.name, version="2")
@@ -176,7 +176,7 @@ def test_only_a_successor_with_a_named_approver_is_accepted(
     repo, version = successor
     with pytest.raises(SpreadApprovalRefused, match="--by"):
         approve_sealed_spread(successor_root=repo.place, version=version, by=" ")
-    # 研究期間だけの元の表の版を、仮の置き場に置いた場面。
+    # 研究期間だけの元の表の版を、仮の保存先に置いた場面。
     shutil.copytree(repo.tables / repo.base, repo.place / repo.base)
     with pytest.raises(SpreadApprovalRefused, match="not a successor"):
         approve_sealed_spread(successor_root=repo.place, version=repo.base, by="試験")
@@ -187,7 +187,7 @@ def test_only_a_successor_with_a_named_approver_is_accepted(
 
 
 def test_a_place_inside_a_git_work_tree_is_not_approved(successor: tuple[SpreadRepo, str]) -> None:
-    """正式の置き場（版管理のフォルダの中）の版には、承認の欄を書かない。"""
+    """正式の保存先（版管理のフォルダの中）の版には、承認の欄を書かない。"""
     repo, version = successor
     (repo.root / ".git").mkdir()
     shutil.copytree(repo.place / version, repo.tables / version)

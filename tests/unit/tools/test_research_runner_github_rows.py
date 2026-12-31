@@ -1,5 +1,6 @@
-"""GitHub の応答の行から実行器が読む物を選ぶ関数（`github_rows`）と、それを使う本物の口
-（`GhGitHub`）の試験。D25 §4.7・§6.4 の 2026-12-27 の注記。
+"""GitHub の応答の行から Voyager Research Engine が読む物を選ぶ関数（`github_rows`）と
+、それを使う本物の口
+（`GhGitHub`）のテスト。D25 §4.7・§6.4 の 2026-12-27 の注記。
 
 `gh` の呼び出しはすべて偽物（`FakeGh`）。本物の GitHub には触れない。番号は人工の値。
 """
@@ -45,7 +46,7 @@ def _issue(number: int, title: str = "題", **fields: object) -> dict[str, Any]:
 def _pull(
     number: int, head: object, *, branch: str = "runner/x", target: str = "main"
 ) -> dict[str, Any]:
-    """PR の一覧の 1 行（`head` は枝のあるリポジトリ。1 がこのリポジトリ）。"""
+    """PR の一覧の 1 行（`head` はブランチのあるリポジトリ。1 がこのリポジトリ）。"""
     return {
         "number": number,
         "head": {"ref": branch, "repo": head},
@@ -54,7 +55,7 @@ def _pull(
 
 
 def _run(number: int, head: object) -> dict[str, Any]:
-    """落ちた検査の実行の一覧の 1 行（`head` は枝のあるリポジトリ。1 がこのリポジトリ）。"""
+    """落ちた検査の実行の一覧の 1 行（`head` はブランチのあるリポジトリ。1 がこのリポジトリ）。"""
     here = {"id": 1}
     return {"id": number, "conclusion": "failure", "head_repository": head, "repository": here}
 
@@ -66,7 +67,7 @@ OTHER_PULLS = {
     "別の枝": _pull(4, {"id": 1}, branch="runner/y"),
     "main 以外に向けた PR": _pull(4, {"id": 1}, target="develop"),
 }
-#: このリポジトリの枝の実行が 1 本も無い一覧。
+#: このリポジトリのブランチの実行が 1 本も無い一覧。
 NO_OWN_RUNS = {
     "空の一覧": [],
     "ほかのリポジトリの行だけ": [_run(100, {"id": 2}), _run(101, None)],
@@ -113,7 +114,7 @@ def test_the_latest_five_runs_are_counted_after_leaving_out_other_repositories()
 
 @pytest.mark.parametrize("rows", NO_OWN_RUNS.values(), ids=NO_OWN_RUNS)
 def test_no_run_of_this_repository_is_a_tool_failure(rows: list[dict[str, Any]]) -> None:
-    with pytest.raises(ToolFailure, match="走らせ直す検査の実行が見つからない"):
+    with pytest.raises(ToolFailure, match="実行し直す検査の実行が見つからない"):
         recent_own_runs(rows)
 
 
@@ -250,7 +251,7 @@ def test_a_known_pr_from_another_repository_is_a_tool_failure(
 ) -> None:
     for wrong in (True, None):
         gh.answers[VIEW] = {**STATUS, "state": state, "isCrossRepository": wrong}
-        with pytest.raises(ToolFailure, match="PR #5 は、このリポジトリの枝の PR ではない"):
+        with pytest.raises(ToolFailure, match="PR #5 は、このリポジトリのブランチの PR ではない"):
             GhGitHub(tmp_path).pr_status(5)
     gh.answers[VIEW] = {**STATUS, "state": state}
     assert GhGitHub(tmp_path).pr_status(5).state is PrState(state)
@@ -265,12 +266,12 @@ def test_nothing_is_rerun_without_a_run_of_this_repository(
     gh: FakeGh, tmp_path: Path, rows: list[dict[str, Any]]
 ) -> None:
     gh.answers = {VIEW: {"headRefName": "runner/x"}, RUNS: {"workflow_runs": rows}}
-    with pytest.raises(ToolFailure, match="走らせ直す検査の実行が見つからない"):
+    with pytest.raises(ToolFailure, match="実行し直す検査の実行が見つからない"):
         _rerun(GhGitHub(tmp_path))
     assert [call[:2] for call in gh.calls] == [VIEW, RUNS]
 
 
-# --- 読めない応答・欄の欠けた応答は、どの読み口でも道具の失敗 -------------------------------------
+# --- 読めない応答・欄の欠けた応答は、どの読み口でもツールの失敗 -----------------------------------
 
 
 @dataclass(frozen=True)

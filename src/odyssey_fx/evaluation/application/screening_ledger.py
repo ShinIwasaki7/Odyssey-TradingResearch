@@ -1,15 +1,16 @@
-"""前さばきの試行台帳の行（D46 第6.3節。人間の決定 2026-12-24、付録 N・付録 O）。
+"""事前スクリーニングの試行台帳の行（D46 第6.3節。人間の決定 2026-12-24、付録 N・付録 O）。
 
-前さばきのコマンド `experiment screen` は、最初の run の前に開始の行を、結果のファイルを書いた後に
-終わりの行を、試行台帳へ自分で書く（決定 D46-Q5）。
+事前スクリーニングのコマンド `experiment screen` は、最初の run の前に開始の行を、結果のファイルを
+書いた後に終わりの行を、試行台帳へ自分で書く（決定 D46-Q5）。
 
-- 開始の行を書けなければ `TrialLedgerStop`（何も走らせない。決定 D46-Q8）。
-- 終わりの行を書けなければ `TrialLedgerStop`（前さばきの失敗。結果は使わない。決定 D46-R5）。
-- 途中で失敗した前さばきは、開始の行だけが残る（本番の実験と同じ）。
+- 開始の行を書けなければ `TrialLedgerStop`（何も実行しない。決定 D46-Q8）。
+- 終わりの行を書けなければ `TrialLedgerStop`（事前スクリーニングの失敗。結果は使わない。
+  決定 D46-R5）。
+- 途中で失敗した事前スクリーニングは、開始の行だけが残る（本番の実験と同じ）。
 - 成果物への束縛の記録と、成果物からの逆照合（D09 §10.12.2 の L11）は作らない・当てない
   （決定 D46-R3。行と結果のファイルは `screening.json` の SHA-256 で結ぶ）。
 
-台帳の置き場（手元のファイルか S3）と追記の操作は、本番の実験と同じ口を使う。
+台帳の保存先（手元のファイルか S3）と追記の操作は、本番の実験と同じ口を使う。
 """
 
 from __future__ import annotations
@@ -37,6 +38,7 @@ from odyssey_fx.evaluation.domain.search import (
     SearchPlan,
     StandardPurpose,
     TrialLedgerEntryV3,
+    TrialLedgerEntryV4,
     TrialLedgerEvent,
     TrialLedgerLine,
     finished_screening_entry,
@@ -70,11 +72,11 @@ class TrialLedgerAccess(Protocol):
 
 @dataclass(frozen=True, slots=True)
 class ScreeningLedgerFacts:
-    """前さばきの行の中身のうち、実験設定から決まる値（合成が組み立てる）。
+    """事前スクリーニングの行の中身のうち、実験設定から決まる値（合成が組み立てる）。
 
     `experiment_name` は本番の実験の名前（頭を付ける前）、`strategy_id` は本番と同じ戦略の名前
-    （決定 D46-Q6）、`basis` は両方の組の比較の前提（決定 D46-Q3。環境の要約値は前さばきを
-    走らせた時点の値）、`period` は前さばきが見た区間（最初の選定区間。D46 第6.1節）。
+    （決定 D46-Q6）、`basis` は両方の組の比較の前提（決定 D46-Q3。環境の要約値は事前スクリーニングを
+    実行した時点の値）、`period` は事前スクリーニングが見た区間（最初の選定区間。D46 第6.1節）。
     """
 
     experiment_name: str
@@ -130,7 +132,7 @@ def start_screening(
         plan=facts.plan,
         period=facts.period,
     )
-    entry = TrialLedgerEntryV3(
+    entry = TrialLedgerEntryV4(
         schema_version=TRIAL_LEDGER_SCHEMA_VERSION,
         event=TrialLedgerEvent.STARTED,
         experiment_id=experiment_id,

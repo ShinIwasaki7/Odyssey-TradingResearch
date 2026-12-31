@@ -1,23 +1,23 @@
-"""研究の置き場（S3）の片づけと、取り残しの計算機の知らせの部品（D37 §4.3・§5.3.4 の片付けの行・
+"""研究の保存先（S3）の片づけと、取り残しの計算機の知らせの部品（D37 §4.3・§5.3.4 の片付けの行・
 §5.6・§7、仮置き 28・33、D32 の決定 1〜20。D37 の実装 PR 7）。
 
-実行器の本体（`runner.py`）が使う、状態を持たない部品だけを置く。片づけの条件・置き場の単位・
-記録（`checks.deleted_places`・`kept_places`）は D32 の手元の片づけ（`disk.py`）と同じものを使う
-（規則を 2 つにしない。D37 の仮置き 33）。
+Voyager Research Engine の本体（`runner.py`）が使う、状態を持たない部品だけを置く。片づけの条件・
+保存先の単位・記録（`checks.deleted_places`・`kept_places`）は D32 の手元の片づけ（`disk.py`）と
+同じものを使う（規則を 2 つにしない。D37 の仮置き 33）。
 
-- **置き場の接頭辞**: `run:v<版>` は、その版の探索の記録にある run の識別子ごとの `runs/<run_id>/`。
+- **保存先の接頭辞**: `run:v<版>` は、その版の探索の記録にある run の識別子ごとの `runs/<run_id>/`。
   `repro:v<版>` は `runs/reproductions/<実験>/v<版>/runs/` と、やり直しの出力の
   `runs/reproductions/<実験>/v<版>/redo-<n>/runs/`（D56 §6.2。照合の報告 `reproduction.json` と、
-  再現の置き場の基点のほかのものは消さない。D32 の仮置き 22・§3.14 の 3）。
+  再現の保存先の基点のほかのものは消さない。D32 の仮置き 22・§3.14 の 3）。
 - **消す順**（D37 の仮置き 33）: 完成の印から。`manifest.json`（run 本体の完成の印）→
   `evaluation.json`（評価の成果物の完成の印）→ ほか（名前の順）。途中で止まっても、読む側
   （計算機の係の上げ込みの (a)〜(c)・審査・再現）は「無い」と読む。
 - **消した一覧の行**: `{"store": "s3", "path": <物の名前>, "size": <バイト>, "etag": <ETag>}`。
   手元の片づけと同じファイル（`runs/runner/deleted/<時刻>.jsonl`）に書き足す（`store` で見分ける）。
-- **run の識別子の索引**: 研究の置き場の `runs/experiments/` のうち、探索の記録の表
+- **run の識別子の索引**: 研究の保存先の `runs/experiments/` のうち、探索の記録の表
   （`search/` の下の `trial_units.parquet`）だけを作業用の写しに取ってくる（`sync_tree` の
   `select`）。読み方は手元と同じ（評価の口の `run_ids`）。
-- **取り残しの知らせの控え**（`StrayLog`）: `runs/runner/state/cloud/strays.json`（知らせの issue の
+- **取り残しの知らせの記録**（`StrayLog`）: `runs/runner/state/cloud/strays.json`（知らせの issue の
   番号と、知らせ済みの計算機の識別子）。カードの状態・全体の状態のファイルには項目を足さない
   （D37 の仮置き 62）。
 
@@ -53,9 +53,10 @@ __all__ = [
     "run_prefix",
 ]
 
-#: 研究の置き場の探索の記録の表だけを写す作業用の写し（作業用の写しの根の下。いつ消してもよい）。
+#: 研究の保存先の探索の記録の表だけを写す作業用の写し（作業用の写しのルートディレクトリの下。
+#: いつ消してもよい）。
 INDEX_DIR: Final = "tidy-index"
-#: 取り残しの知らせの控え（`runs/runner/state/cloud/` の下）。
+#: 取り残しの知らせの記録（`runs/runner/state/cloud/` の下）。
 STRAYS_FILE: Final = "strays.json"
 #: 探索の記録の表（評価の口の `run_ids` が読む `search/` の下の `trial_units.parquet`）。
 _TRIAL_UNITS: Final = re.compile(
@@ -129,7 +130,7 @@ def index_dirs(cache: Path) -> dict[tuple[str, int], Path]:
 
 @dataclass(frozen=True, slots=True)
 class StrayLog:
-    """取り残しの知らせの控え（知らせの issue の番号と、知らせ済みの計算機の識別子）。"""
+    """取り残しの知らせの記録（知らせの issue の番号と、知らせ済みの計算機の識別子）。"""
 
     root: Path
 

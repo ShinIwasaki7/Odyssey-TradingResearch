@@ -1,7 +1,7 @@
-"""階層の検査の件数・照合値と、新旧の書式の読み方（D65 第4.6節・第5.5節の表の最後の行）。
+"""階層の検査の件数・ハッシュ値と、新旧の書式の読み方（D65 第4.6節・第5.5節の表の最後の行）。
 
 古い書式の見本 `tests/fixtures/backtest/old_capability_report.json` は、書式を変える前のプログラム
-（266a819e）で、下の `_run(children=5)` と同じ人工の run を走らせた `manifest.json` から、能力検査の
+（266a819e）で、下の `_run(children=5)` と同じ人工の run を実行した `manifest.json` から、能力検査の
 報告だけを切り出した物。15 分足 2 本を 5 分足 5 本で覆い、最後の 5 分（09:25〜09:30）が足りない。
 """
 
@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
@@ -16,7 +17,8 @@ from typing import Any, Final
 
 import pytest
 
-from odyssey_fx.backtest.domain.policies import ResolutionHierarchy
+from odyssey_fx.backtest.application import run_backtest as run_backtest_module
+from odyssey_fx.backtest.domain.policies import HierarchyCheckResult, ResolutionHierarchy
 from odyssey_fx.backtest.execution.protection_hits import hierarchy_checks
 from odyssey_fx.backtest.trace.hierarchy_summary import (
     HierarchyCheckCount,
@@ -31,7 +33,6 @@ from odyssey_fx.common.errors import KernelValueError
 from odyssey_fx.common.reason import Reason, ReasonCode
 from odyssey_fx.common.refs import ContentDigest
 from odyssey_fx.common.time import Interval, UtcTime
-from odyssey_fx.common.timeframe import TimeframeRef
 from odyssey_fx.evaluation.adapters import report as run_report
 from odyssey_fx.evaluation.adapters.fs_store import (
     FileSystemResultRepository,
@@ -39,6 +40,7 @@ from odyssey_fx.evaluation.adapters.fs_store import (
     run_directory,
 )
 from odyssey_fx.evaluation.application.ports import ManifestReadFailure, ResultReadFailure
+from odyssey_fx.marketdata.domain.bar import Bar
 from odyssey_fx.marketdata.domain.integrity import IntegrityReport
 from odyssey_fx.marketdata.domain.series import SeriesId
 from tests.fixtures.backtest import harness
@@ -71,17 +73,28 @@ def _flat(target: SeriesId, minutes: int, count: int) -> Any:
     return bars(target, DECISION_TIME, timedelta(minutes=minutes), [price] * count)
 
 
-def _run(monkeypatch: pytest.MonkeyPatch, *, children: int) -> RunOutput:
-    """15 分足 2 本を 5 分足 `children` 本で覆う run（古いデータの経路。6 本なら全部合格）。"""
-    refs = (*harness.TIMEFRAME_REFS, TimeframeRef("5m", 1))
+def _run_with(
+    monkeypatch: pytest.MonkeyPatch, intrabar: Mapping[SeriesId, Sequence[Bar]]
+) -> RunOutput:
+    """`intrabar` の系列の順を足の階層にした、15 分足 2 本ぶんの run（古いデータの経路）。"""
+    children = tuple(intrabar)[1:]
+    refs = (*harness.TIMEFRAME_REFS, *(child.timeframe for child in children))
     monkeypatch.setattr(harness, "TIMEFRAME_REFS", refs)
-    hierarchy = ResolutionHierarchy(levels=(EXECUTION_SERIES, FIVE_MINUTES))
+    hierarchy = ResolutionHierarchy(levels=tuple(intrabar))
     return run_backtest(
         signal_bars=signal_bars(),
         execution_bars=execution_bars(),
         run_interval=HALF_HOUR,
         execution_policy=replace(EXECUTION_POLICY, resolution_hierarchy=hierarchy),
-        intrabar={
+        intrabar=intrabar,
+    )
+
+
+def _run(monkeypatch: pytest.MonkeyPatch, *, children: int) -> RunOutput:
+    """15 分足 2 本を 5 分足 `children` 本で覆う run（6 本なら全部合格）。"""
+    return _run_with(
+        monkeypatch,
+        {
             EXECUTION_SERIES: execution_bars(),
             FIVE_MINUTES: _flat(FIVE_MINUTES, 5, children),
         },
@@ -144,7 +157,7 @@ def _counts(coverage: int, basis: int, boundary: int, available: int, *, of: int
     return tuple(HierarchyCheckCount(check=name, count=of, passed=n) for name, n in passed.items())
 
 
-# --- 件数と照合値 -----------------------------------------------------------------
+# --- 件数とハッシュ値 -----------------------------------------------------------------
 
 
 def test_the_old_format_is_folded_into_counts_a_digest_and_the_failures(
@@ -180,7 +193,7 @@ def test_the_old_format_is_folded_into_counts_a_digest_and_the_failures(
     assert coverage.coverage_gaps == (Interval(start=_at("09:25"), end=_at("09:30")),)
     assert boundary.expected_boundary == _at("09:30")
     assert boundary.observed_boundary == _at("09:25")
-    # 同じ run を今のプログラムで走らせた報告とも、結果のファイルから読んだ報告とも等しい。
+    # 同じ run を今のプログラムで実行した報告とも、結果のファイルから読んだ報告とも等しい。
     assert report == output.manifest.capability_report == result.capability_report
 
 
@@ -188,7 +201,8 @@ def test_the_old_format_is_folded_into_counts_a_digest_and_the_failures(
 def test_the_old_and_the_new_format_read_as_the_same_report(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, children: int
 ) -> None:
-    """同じ run を、新しい書式で書いて読んだ報告と、古い書式を読んだ報告が等しい（照合値も）。"""
+    """同じ run を、新しい書式で書いて読んだ報告と、古い書式を読んだ報告が等しい
+    （ハッシュ値も）。"""
     output = _run(monkeypatch, children=children)
     directory = _write(tmp_path, output)
     new = _payload(directory)
@@ -233,6 +247,40 @@ def test_each_pair_of_levels_is_counted_but_the_digest_is_one() -> None:
     assert summary.failed == 2
 
 
+def test_the_checks_of_one_parent_are_counted_before_the_next_children_are_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """親の足 1 本ごとに、子の足を読み、検査の 4 件を数えてから、次の親へ進む（D67 第3.2節の 1）。
+
+    検査する側か受け取る側が全件を抱えても、出力は同じで、崩れるのはこの順番だけである。
+    """
+    log: list[object] = []
+    bars_in = FakeIntrabarSeries.bars_in
+
+    def read(self: FakeIntrabarSeries, target: SeriesId, interval: Interval) -> tuple[Bar, ...]:
+        log.append((target, interval))
+        return bars_in(self, target, interval)
+
+    def text_of(check: HierarchyCheckResult) -> str:
+        log.append(check.check)
+        return canonical_text(check)
+
+    monkeypatch.setattr(FakeIntrabarSeries, "bars_in", read)
+    monkeypatch.setattr(run_backtest_module, "canonical_text", text_of)
+
+    _run(monkeypatch, children=5)  # 不合格の run は計算を始めないので、読むのは検査だけ
+
+    kinds = ("coverage", "price_basis", "bar_boundary", "available_at")
+    first, second = (parent.interval for parent in _flat(EXECUTION_SERIES, 15, 2))
+    assert log == [
+        (EXECUTION_SERIES, HALF_HOUR),
+        (FIVE_MINUTES, first),
+        *kinds,
+        (FIVE_MINUTES, second),
+        *kinds,
+    ]
+
+
 def test_a_run_without_checks_has_no_counts_and_the_digest_of_nothing(tmp_path: Path) -> None:
     """足の階層が 1 段なら検査は 0 件。書いて読んでも、古い書式を読んでも、同じ形になる。"""
     output = run_backtest(
@@ -257,7 +305,7 @@ def test_a_run_without_checks_has_no_counts_and_the_digest_of_nothing(tmp_path: 
 def test_a_run_whose_checks_all_pass_runs_and_keeps_only_the_counts(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """古いデータの経路で全部合格なら、「足が無い」と止まらずに走り、合格の記録は書かない。"""
+    """古いデータの経路で全部合格なら、「足が無い」と止まらずに実行し、合格の記録は書かない。"""
     output = _run(monkeypatch, children=6)
 
     assert output.result.status is RunStatus.COMPLETED
@@ -290,6 +338,46 @@ def test_a_run_stopped_by_the_checks_keeps_every_failure_and_the_same_report_lin
         "- 不合格の理由（能力検査の診断）:",
         "  - the resolution hierarchy does not fit the data",
     ]
+
+
+def test_a_run_of_three_levels_is_stopped_by_a_gap_in_the_last_pair(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """15 分足 2 本 → 5 分足 6 本 → 1 分足（最後の 1 分が無い 29 本）。"""
+    output = _run_with(
+        monkeypatch,
+        {
+            EXECUTION_SERIES: execution_bars(),
+            FIVE_MINUTES: _flat(FIVE_MINUTES, 5, 6),
+            ONE_MINUTE: _flat(ONE_MINUTE, 1, 29),
+        },
+    )
+
+    assert output.result.status is RunStatus.FAILED_CAPABILITY
+    report = output.manifest.capability_report
+    assert report.diagnostics == ("the resolution hierarchy does not fit the data",)
+    first, second = report.hierarchy_summary.levels
+    assert (first.checks, second.checks) == (_counts(2, 2, 2, 2, of=2), _counts(5, 6, 5, 6, of=6))
+    assert (first.child_bars, second.child_bars) == (6, 29)
+    coverage, boundary = report.hierarchy_failures
+    assert (coverage.check, boundary.check) == ("coverage", "bar_boundary")
+    assert coverage.child_series == boundary.child_series == ONE_MINUTE
+    assert coverage.coverage_gaps == (Interval(start=_at("09:29"), end=_at("09:30")),)
+
+
+def test_a_run_without_parent_bars_is_stopped_because_nothing_was_checked(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """親の足が 0 本なら検査は 0 件。不合格が無くても、古いデータの経路では「足が無い」で止まる。"""
+    output = _run_with(monkeypatch, {EXECUTION_SERIES: (), FIVE_MINUTES: _flat(FIVE_MINUTES, 5, 6)})
+
+    assert output.result.status is RunStatus.FAILED_CAPABILITY
+    report = output.manifest.capability_report
+    assert report.diagnostics == (
+        "the execution series has no bars in the run interval to check the hierarchy",
+    )
+    assert report.hierarchy_summary == HierarchySummary()
+    assert report.hierarchy_failures == ()
 
 
 # --- 読めない記録 -----------------------------------------------------------------

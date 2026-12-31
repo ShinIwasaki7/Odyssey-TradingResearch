@@ -1,7 +1,7 @@
 """見分ける力の検査の判定への通し（D31 §2。受入テスト DC-1〜DC-5）。
 
 人工の値だけを使う。研究ポリシーは既存の読込で読む（本物のファイルと登録簿）。結果の判定は人工の
-値から出たもので、戦略の成績ではない（D31 §6.2、人間の 2026-12-01 の決定）。試験の時間を短くする
+値から出たもので、戦略の成績ではない（D31 §6.2、人間の 2026-12-01 の決定）。テストの時間を短くする
 ため、試行の数と繰り返しの回数は小さくする（D31 の仮置き 14）。
 """
 
@@ -100,11 +100,11 @@ def test_verdict_hash_follows_the_order_of_the_verdicts(standard: EvaluationStan
     assert verdict_hash(records + other) != verdict_hash(other + records)
 
 
-# --- DC-2: 閾値は研究ポリシーから取る（道具の中に数を持たない） -------------------------------
+# --- DC-2: 閾値は研究ポリシーから取る（ツールの中に数を持たない） -------------------------------
 
 
 def _weak_standard(standard: EvaluationStandardV5) -> EvaluationStandardV5:
-    """検証の合計の取引件数の要件だけを大きくした研究ポリシー（登録しない試験用の文面）。"""
+    """検証の合計の取引件数の要件だけを大きくした研究ポリシー（登録しないテスト用の文面）。"""
     path = research_policy_path(REPO_ROOT, "research_policy", 5)
     text = path.read_text(encoding="utf-8")
     old = "min_validation_trades_total: 8\n"

@@ -8,7 +8,7 @@ D35 §4.3 の PR 1-4 の「やること」の 1・1b。
 1. 人工の値を保存役の書き口で書いたバイト列が、期待値のファイル
    （`tests/golden/records/expected/<名前>`）とバイト列で同じ（JSON の項目の並びも含む）。
 2. 保存役の読み口で読み戻した値が、書いた値と同じ。
-3. 読み戻した値を別の置き場へもう一度書いたバイト列が、1 と同じ。
+3. 読み戻した値を別の保存先へもう一度書いたバイト列が、1 と同じ。
 
 対象の型（書き口 → 読み口）は `CASES` の表のとおり。探索の記録の読み戻しの部品（付録 A の EVAL-01 の
 D）が読む型を、記録票・結末記録・単位の記録・選定記録・経路の区間の記録・局面の成果物・束縛の記録・
@@ -16,7 +16,7 @@ D）が読む型を、記録票・結末記録・単位の記録・選定記録�
 付録 A の SWAP-5 の (i)）は、第 6 版の形の評価基準を持つ探索の記録票の場面で固定する。
 
 値はすべて人工で、実データ・成績・2024 年以降の市場の値を持たない。現在時刻・乱数・絶対パスに依存
-しない（書いた記録は置き場の絶対パスを含まない。`test_the_bytes_do_not_depend_on_the_place` で
+しない（書いた記録は保存先の絶対パスを含まない。`test_the_bytes_do_not_depend_on_the_place` で
 確かめる）。
 コードの指紋は記録に入るが、人工の固定の値（`digest("code")` など）を渡すので、`src/` を変えても
 期待値は変わらない。
@@ -28,12 +28,13 @@ D）が読む型を、記録票・結末記録・単位の記録・選定記録�
 from __future__ import annotations
 
 import dataclasses
+import json
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import timedelta
 from decimal import Decimal
 from pathlib import Path
-from typing import Final
+from typing import Any, Final
 
 import pytest
 
@@ -41,6 +42,7 @@ from odyssey_fx.backtest.domain.orders import OrderSide
 from odyssey_fx.backtest.domain.policies import RunEndMode
 from odyssey_fx.backtest.trace.result import HypotheticalCloseLine, RunStatus
 from odyssey_fx.common.canonical import digest
+from odyssey_fx.common.errors import KernelValueError
 from odyssey_fx.common.ids import ExperimentId, PositionId, RunId, SnapshotId
 from odyssey_fx.common.money import Money, Price, Quantity, decimal_from_str
 from odyssey_fx.common.refs import (
@@ -58,6 +60,8 @@ from odyssey_fx.evaluation.adapters.fs_store import (
     TRIAL_LEDGER_PATH,
     FileSystemExperimentStore,
     append_trial_ledger_file,
+    experiment_outcome_from_payload,
+    experiment_outcome_payload,
     read_experiment_manifest,
     read_experiment_outcome,
     read_ledger_binding,
@@ -115,8 +119,10 @@ from odyssey_fx.evaluation.domain.search import (
     SearchOutcome,
     SearchPlan,
     SearchPlanKind,
+    SearchVerdict,
     StandardPurpose,
     TrialLedgerBinding,
+    TrialLedgerEntry,
     TrialLedgerLine,
     TrialPhase,
     TrialPlan,
@@ -124,6 +130,7 @@ from odyssey_fx.evaluation.domain.search import (
     TrialStartRecord,
     TrialStatus,
     TrialUnitKey,
+    VariantOutcome,
     build_search_outcome,
     compile_rejections_of,
     enumerate_assignments,
@@ -155,7 +162,8 @@ from tests.fixtures.evaluation.search_units import (
 from tests.fixtures.evaluation.traces import CALENDAR, JPY, RUN_INTERVAL, repository_for
 from tests.fixtures.synthetic import market
 
-#: 期待値の置き場（PR 1-1・1-3 と同じく `tests/golden/<領域>/expected/`。本 PR の仮置き）。
+#: 期待値の保存先のフォルダ（PR 1-1・1-3 と同じく
+#: `tests/golden/<領域>/expected/`。本 PR の仮置き）。
 GOLDEN: Final = Path(__file__).resolve().parents[2] / "golden" / "records" / "expected"
 
 _NET: Final = MetricId.NET_RETURN_RATE
@@ -284,8 +292,9 @@ def _trains() -> list[object]:
     return [train_unit(index, {_NET: _D(rates[index])}) for index in range(3)]
 
 
-def _v5_search_outcome() -> SearchOutcome:
-    """版 5 の形の判定を両組に持つ探索の項目（条件ごとの結果の 5 種と経路の取引の要約を持つ）。"""
+def _v5_judged(variant: Variant, final: str) -> VariantOutcome:
+    """版 5 の形の組の判定（条件ごとの結果の 5 種と経路の取引の要約を持つ。`final` は経路の終わりの
+    残高）。"""
     rule = v5_standard()
     trains = _trains()
     trains[2] = train_unit(2, status=TrialStatus.FAILED)
@@ -293,15 +302,11 @@ def _v5_search_outcome() -> SearchOutcome:
         evidence(rule, make_fold(index), trains, validation_unit(1))  # type: ignore[arg-type]
         for index in range(2)
     ]
-    path = v5_path(2, final="1050000", series=("1000000", "1050000"))
-    standard_outcome, candidate_outcome = (
-        judge(rule, folds, path, variant=variant, loss_side=loss_side())
-        for variant in (Variant.STANDARD, Variant.CANDIDATE)
-    )
-    return build_search_outcome(standard_outcome, candidate_outcome, 1)
+    path = v5_path(2, final=final, series=("1000000", final))
+    return judge(rule, folds, path, variant=variant, loss_side=loss_side())
 
 
-def _search_outcome(manifest: ExperimentManifest) -> ExperimentOutcome:
+def _search_outcome(manifest: ExperimentManifest, search: SearchOutcome) -> ExperimentOutcome:
     """探索の実験の結末記録（版 5 の形の判定と、組ごとの局面の成果物のダイジェスト）。"""
     return ExperimentOutcome(
         experiment_id=manifest.experiment_id,
@@ -320,12 +325,24 @@ def _search_outcome(manifest: ExperimentManifest) -> ExperimentOutcome:
         result_digest=None,
         outcome_checks=(check_preregistration(manifest.experiment_id.hex, None),),
         failed_checks=(),
-        search=_v5_search_outcome(),
+        search=search,
         regimes=tuple(
             RegimeDigest(variant=variant, digest=digest(f"regimes {variant.value}"))
-            for variant in (Variant.STANDARD, Variant.CANDIDATE)
+            for variant, _ in search.variants.items()
         ),
     )
+
+
+def _both_variants_outcome() -> ExperimentOutcome:
+    """両組とも「満たす」の版の結末記録。"""
+    judged, candidate = (_v5_judged(variant, "1050000") for variant in Variant)
+    return _search_outcome(_v6_search_manifest(), build_search_outcome(judged, candidate, 1))
+
+
+def _standard_only_outcome() -> ExperimentOutcome:
+    """標準の組が「満たさない」ので、候補の組を実行していない版の結末記録（D68 §3.3）。"""
+    standard_alone = _v5_judged(Variant.STANDARD, "950000")
+    return _search_outcome(_v6_search_manifest(), build_search_outcome(standard_alone, None, 1))
 
 
 _EXPERIMENT: Final = ExperimentId(digest("experiment search_v3"))
@@ -554,8 +571,8 @@ def _ledger_lines_v2() -> tuple[TrialLedgerLine, ...]:
     return tuple(trial_ledger.chain([trial_ledger.version_2(entry) for entry in entries]))
 
 
-def _ledger_lines_v3() -> tuple[TrialLedgerLine, ...]:
-    """いま書く形（形式版 3）の 4 行（探索の開始と結末、前さばきの開始と終わり）。"""
+def _search_and_screening() -> tuple[TrialLedgerEntry, ...]:
+    """事前スクリーニングの開始と終わり、探索の開始と結末の 4 行。"""
     opening = trial_ledger.started("roundtrip", purpose=StandardPurpose.STANDARD)
     screening = trial_ledger.screening_started("roundtrip")
     closing = finished_screening_entry(
@@ -563,7 +580,21 @@ def _ledger_lines_v3() -> tuple[TrialLedgerLine, ...]:
         result=ScreeningLedgerResult.DISPLAY_ONLY,
         artifact_digest=digest("screening.json"),
     )
-    return tuple(trial_ledger.chain([screening, closing, opening, trial_ledger.finished(opening)]))
+    return (screening, closing, opening, trial_ledger.finished(opening))
+
+
+def _ledger_lines_v3() -> tuple[TrialLedgerLine, ...]:
+    """もう書いてある形（形式版 3）の 4 行（探索と事前スクリーニング）。"""
+    return tuple(
+        trial_ledger.chain([trial_ledger.version_3(item) for item in _search_and_screening()])
+    )
+
+
+def _ledger_lines_v4() -> tuple[TrialLedgerLine, ...]:
+    """いま書く形（形式版 4）の 6 行（探索・事前スクリーニング・候補の組を実行していない探索）。"""
+    alone = trial_ledger.started("alone", purpose=StandardPurpose.STANDARD)
+    closing = trial_ledger.without_candidate(trial_ledger.finished(alone))
+    return tuple(trial_ledger.chain([*_search_and_screening(), alone, closing]))
 
 
 # --- 書き口と読み口 -------------------------------------------------------------------------
@@ -587,7 +618,7 @@ _HOLDER: Final = _single_manifest()
 class Case:
     """型 1 つの往復。
 
-    `write` は値を置き場 `root` に書いて書いたファイルを返し、`read` はそのファイルから読み戻す。
+    `write` は値を保存先 `root` に書いて書いたファイルを返し、`read` はそのファイルから読み戻す。
     """
 
     name: str
@@ -776,7 +807,14 @@ CASES: Final = (
     Case(
         "探索の実験の結末記録（版 5 の形の判定・局面の成果物のダイジェスト）",
         "experiment_outcome_search.json",
-        lambda: _search_outcome(_v6_search_manifest()),
+        _both_variants_outcome,
+        _write_outcome_of(_v6_search_manifest),
+        _read_outcome,
+    ),
+    Case(
+        "探索の実験の結末記録（候補の組を実行していない版）",
+        "experiment_outcome_standard_only.json",
+        _standard_only_outcome,
         _write_outcome_of(_v6_search_manifest),
         _read_outcome,
     ),
@@ -837,10 +875,17 @@ CASES: Final = (
         _write_ledger,
         _read_ledger,
     ),
+    Case(
+        "試行台帳の形式版 4 の行（いま書く形。候補の組を実行していない探索の 2 行も持つ）",
+        "trial_ledger_v4.jsonl",
+        _ledger_lines_v4,
+        _write_ledger,
+        _read_ledger,
+    ),
 )
 
 
-# --- 試験 -------------------------------------------------------------------------------
+# --- テスト -------------------------------------------------------------------------------
 
 
 def _ids(case: Case) -> str:
@@ -862,7 +907,7 @@ def test_the_written_bytes_match_the_golden_and_read_back_to_the_same_value(
 
 
 def test_the_bytes_do_not_depend_on_the_place(tmp_path: Path) -> None:
-    """書いた記録は置き場の絶対パスを含まない（期待値が一時ディレクトリに依らないことの確かめ）。"""
+    """書いた記録は保存先の絶対パスを含まない（期待値が一時ディレクトリに依らないことの検証）。"""
     for case in CASES:
         written = case.write(tmp_path / case.golden.replace(".", "_"), case.make())
         text = written.read_text(encoding="utf-8")
@@ -870,12 +915,12 @@ def test_the_bytes_do_not_depend_on_the_place(tmp_path: Path) -> None:
 
 
 def test_every_golden_file_belongs_to_a_case() -> None:
-    """期待値の置き場に、どの型の往復も指さないファイルを残さない（古い期待値の取り残しを防ぐ）。"""
+    """期待値の保存先のフォルダに、どの型の往復も指さないファイルを残さない（古い期待値の取り残しを防ぐ）。"""
     owned = {case.golden for case in CASES} | _OTHER_GOLDENS
     assert {path.name for path in GOLDEN.iterdir()} == owned
 
 
-#: 同じ置き場の、ほかの試験（記録の往復の固定の他のファイル）が使う期待値。
+#: 同じ保存先のフォルダの、ほかのテスト（記録の往復の固定の他のファイル）が使う期待値。
 _OTHER_GOLDENS: Final = frozenset(
     {
         "review_ledger.jsonl",
@@ -895,3 +940,28 @@ def test_the_v6_manifest_carries_the_swap_basis() -> None:
     assert '"swap"' not in (GOLDEN / "experiment_manifest_search_v3.json").read_text(
         encoding="utf-8"
     )
+
+
+# --- 候補の組を実行していない結末記録（D68 §3.3）-----------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("path", "value"),
+    [
+        (("variants", "standard", "verdict"), "MEETS_STANDARD"),
+        (("combined", "verdict"), "INSUFFICIENT_EVIDENCE"),
+        (("combined", "hold"), False),
+        (("variants", "standard"), None),
+    ],
+)
+def test_an_outcome_that_needs_the_candidate_is_refused(path: tuple[str, ...], value: Any) -> None:
+    payload = json.loads(json.dumps(experiment_outcome_payload(_standard_only_outcome())))
+    assert payload["search"]["combined"]["verdict"] == SearchVerdict.BELOW_STANDARD.value
+    if value == "MEETS_STANDARD":
+        payload["search"]["combined"]["verdict"] = value
+    target = payload["search"]
+    for key in path[:-1]:
+        target = target[key]
+    target[path[-1]] = value
+    with pytest.raises(KernelValueError):
+        experiment_outcome_from_payload(payload)

@@ -18,11 +18,12 @@ ADR-0025）。
 from __future__ import annotations
 
 import json
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from decimal import Decimal
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import Any, Final
 
 import polars as pl
 
@@ -31,9 +32,13 @@ from odyssey_fx.common.refs import ContentDigest
 from odyssey_fx.common.symbol import Symbol
 from odyssey_fx.common.time import Interval, UtcTime
 from odyssey_fx.common.timeframe import TimeframeRef
+from odyssey_fx.marketdata.application.minute_closes import ONE_MINUTE, MinuteCloses
 from odyssey_fx.marketdata.application.partition_digest import (
     PARTITION_COLUMNS,
+    UNIT_SEPARATOR,
     columns_for,
+    columns_named,
+    content_of_rows,
     negative_spread_text,
     partition_digest_hex,
     partition_row,
@@ -64,6 +69,7 @@ from odyssey_fx.marketdata.domain.classification import (
 from odyssey_fx.marketdata.domain.errors import (
     HoldoutAccessViolation,
     MarketDataValueError,
+    PartitionFileDamaged,
     SnapshotAlreadyExists,
     SnapshotNotApproved,
 )
@@ -118,7 +124,7 @@ MANIFEST_SCHEMA_VERSION = 2
 _PARTITION_FILE = "bars.parquet"
 
 #: 時刻だけの読み取り（`read_partition_times`）で読んでよい列。価格・出来高・スプレッドの列を
-#: 含めない（古さとずれの集計の道具が使う。D18 §4.2「価格の列は読まない」）。
+#: 含めない（古さとずれの集計のツールが使う。D18 §4.2「価格の列は読まない」）。
 TIME_COLUMNS: frozenset[str] = frozenset(
     {"bar_start", "bar_end", "first_observed_at", "last_observed_at"}
 )
@@ -611,198 +617,107 @@ def manifest_from_bytes(data: bytes, label: str) -> SnapshotManifest:
     return manifest
 
 
-@dataclass(frozen=True, slots=True)
-class ParquetSnapshotStore:
-    """partition の Parquet と manifest を扱う（D03 §8）。
+#: partition の表を 1 度に読む行の数。全部の行を一度に文字列の列へ写すと、足そのものの 2 倍を超える
+#: メモリが要る（D67 第2.2節）。
+_READ_ROWS: Final = 20_000
 
-    `root` は `data/snapshots/`。`snapshot_dir` は `root` からの相対パス
-    （`<snapshot_id>` または `_pending/<provisional_id>`）。
+
+def _frames(path: Path) -> Iterator[pl.DataFrame]:
+    """partition の表を、行の順に `_READ_ROWS` 行ずつ読む（行が無ければ、列だけの表を 1 つ）。"""
+    table = pl.scan_parquet(path)
+    height = int(table.select(pl.len()).collect().item())
+    for start in range(0, max(height, 1), _READ_ROWS):
+        yield table.slice(start, _READ_ROWS).collect()
+
+
+def _joined_rows(
+    path: Path, take: Callable[[pl.DataFrame], None] | None = None
+) -> Iterator[list[str]]:
+    """partition の表の行を、列をつないだ文字列にして、行の順に少しずつ返す（足は作らない）。
+
+    `take` を渡すと、返すのと同じ行の表を、そこへも渡す。
     """
+    for frame in _frames(path):
+        columns = columns_named(frame.columns)
+        if columns is None:
+            raise MarketDataValueError(f"the columns are {frame.columns}")
+        rows = frame.select(pl.concat_str(columns, separator=UNIT_SEPARATOR)).to_series()
+        if rows.null_count():
+            # 値の無い升が 1 つでもある行は、つないだ結果も「値が無い」になる。
+            raise MarketDataValueError(f"{rows.null_count()} row(s) have an empty cell")
+        if take is not None:
+            take(frame)
+        yield rows.to_list()
 
-    root: Path
 
-    def _snapshot_path(self, snapshot_dir: str) -> Path:
-        root = self.root.resolve()
-        candidate = (root / snapshot_dir).resolve()
-        if root != candidate and root not in candidate.parents:
-            raise ValueError(f"{snapshot_dir!r} resolves outside the snapshot root {root}")
-        return candidate
+#: 足のファイルが壊れているときに、表を読むツールと、足に直す検査が出す例外。`PanicException` は
+#: 表を読むツールの内部の停止で、`Exception` の仲間ではない。
+_DAMAGE: Final = (
+    pl.exceptions.PolarsError,
+    pl.exceptions.PanicException,
+    OSError,
+    ValueError,
+    TypeError,
+    KeyError,
+    ArithmeticError,
+)
 
-    # --- 書き出し先の確保（R4）----------------------------------------------
 
-    def create_directory(self, snapshot_dir: str, snapshot_id: str) -> None:
-        """snapshot の書き出し先を新しく作る（D03 §3.7.2・§10、R4）。
+@contextmanager
+def _reporting_damage(path: Path) -> Iterator[None]:
+    """足のファイルの失敗を、どのファイルが・なぜ使えないかを書いた例外 1 つにまとめる。"""
+    try:
+        yield
+    except _DAMAGE as exc:
+        raise PartitionFileDamaged(
+            f"the bar file {path} cannot be used: {type(exc).__name__}: {exc} (D03 §3.7.1)"
+        ) from exc
 
-        成果物の書き込みは「存在すれば、何も書かずに失敗する」。確かめてから作ると、
-        確かめた後に別の実行が同じディレクトリを作る隙間が残るので、**作ること自体で
-        確かめる**（既にあれば作成が失敗する）。親（`_pending/` など）は無ければ作る。
 
-        書き出し先の名前は書く snapshot の識別子と一致しなければならない。食い違うと、
-        読み取りの関門（`open_readable` の3者の一致）を通らない成果物ができる。
-        """
-        name = PurePosixPath(snapshot_dir).name
-        if name != snapshot_id:
-            raise MarketDataValueError(
-                f"{snapshot_dir!r} does not name the snapshot {snapshot_id!r} it would hold;"
-                " a snapshot directory is named after its identifier (D03 §3.7.1)"
-            )
-        # **リンクを解決する前に**、書き出し先そのものと、根から書き出し先の親までの要素の
-        # 種類を見る。解決後のパスを作ると、置かれたリンク（先が無いものを含む）を辿って
-        # リンク先に作れてしまい、循環するリンクは解決の失敗（未捕捉の例外）になる。
-        # 解決前に見れば、どれも「既にある／種類が違う」として型付きで止まる。
-        root = Path(self.root)
-        # 根そのものは利用者が指す置き場なのでリンクでもよいが、既にあるなら（リンクの
-        # 先が）ディレクトリでなければならない。通常ファイル・先の無いリンク・循環する
-        # リンクなら、その下に snapshot は書けない。
-        # 根がまだ無いときは、根を作るときに通る最初の既存の祖先（`--out` そのもの
-        # など）を同じ条件で見る。
-        existing = next((p for p in (root, *root.parents) if p.is_symlink() or p.exists()), None)
-        if existing is not None and not existing.is_dir():
-            raise self._root_not_a_directory(existing)
-        # 根の下から書き出し先の親まで（`_pending` など）は、リンクでない実ディレクトリに限る。
-        # リンクを受け入れると、根の中の別の場所へ snapshot を書いてしまう。
-        parents: list[Path] = []
-        current = root
-        for part in PurePosixPath(snapshot_dir).parts[:-1]:
-            current = current / part
-            if current.is_symlink() or (current.exists() and not current.is_dir()):
-                raise SnapshotAlreadyExists(
-                    f"{current} is a symbolic link or not a directory; snapshots are never"
-                    " written through links, and nothing was written. Replace it with a"
-                    " plain directory first (D03 §3.7.2, R4)"
-                )
-            parents.append(current)
-        target = root / snapshot_dir
-        if target.is_symlink() or target.exists():
-            raise self._already_exists(target)
-        # ここまでで根の下にリンクは無いので、解決は失敗しない。根の外を指さないことを確かめる。
-        self._snapshot_path(snapshot_dir)
-        try:
-            root.mkdir(parents=True, exist_ok=True)
-        except (FileExistsError, NotADirectoryError) as error:
-            # 確かめた後に別のプロセスが祖先へファイルを置いた場合も型付きで止める。
-            raise self._root_not_a_directory(root) from error
-        for parent in parents:
-            parent.mkdir(exist_ok=True)
-        try:
-            target.mkdir()
-        except FileExistsError:
-            raise self._already_exists(target) from None
+def _read_bars(path: Path, series: SeriesId) -> tuple[Bar, ...]:
+    """partition の表を少しずつ読み、足に直して、開始時刻の昇順で返す。"""
+    # 同じ文字列から作る値は 1 度だけ解釈して使い回す（時刻は 1 度に読む行の中、ほかは partition
+    # の中）。足の終了時刻は次の足の開始時刻と、公開時刻は足の終了時刻と同じ文字列であることが
+    # 多く、価格・出来高・出所も繰り返し現れる。どれも不変の値なので、同じ文字列から作り直した
+    # ものと区別できない。解釈と足の構築時の検査（D03 §3.3）は従来どおり行い、最初に失敗する
+    # 行・列も変わらない（失敗した解釈は覚えないため）。
+    times: dict[str, UtcTime] = {}
+    prices: dict[str, Price] = {}
+    volumes: dict[str, Decimal] = {}
+    provenances: dict[tuple[str, str], Provenance] = {}
 
-    @staticmethod
-    def _root_not_a_directory(path: Path) -> SnapshotAlreadyExists:
-        """snapshot の根（またはその最も近い既存の祖先）がディレクトリでないことの例外（R4）。"""
-        return SnapshotAlreadyExists(
-            f"{path} exists but is not a directory (or links to none); snapshots are"
-            " written only under a directory, and nothing was written. Move or delete"
-            " it first (D03 §3.7.2, R4)"
-        )
+    def utc(text: str) -> UtcTime:
+        value = times.get(text)
+        if value is None:
+            value = times[text] = UtcTime.parse(text)
+        return value
 
-    @staticmethod
-    def _already_exists(target: Path) -> SnapshotAlreadyExists:
-        """書き出し先が既にあることの例外（R4）。"""
-        return SnapshotAlreadyExists(
-            f"{target} already exists; snapshot artifacts are never overwritten, and"
-            " nothing was written. Move or delete that directory first if it should be"
-            " written again (D03 §3.7.2, R4)"
-        )
+    def price(text: str) -> Price:
+        value = prices.get(text)
+        if value is None:
+            value = prices[text] = Price(decimal_from_str(text))
+        return value
 
-    # --- partition ----------------------------------------------------------
+    def volume_of(text: str) -> Decimal:
+        value = volumes.get(text)
+        if value is None:
+            value = volumes[text] = decimal_from_str(text)
+        return value
 
-    def write_partition(
-        self, snapshot_dir: str, partition_id: PartitionId, bars: Iterable[Bar]
-    ) -> str:
-        """partition の足を Parquet へ書き、内容のダイジェストを返す。
+    def provenance(kind: str, ref: str) -> Provenance:
+        value = provenances.get((kind, ref))
+        if value is None:
+            value = provenances[(kind, ref)] = Provenance(kind=ProvenanceKind(kind), source_ref=ref)
+        return value
 
-        価格・出来高は文字列列として保存する。Decimal を浮動小数へ落とすと、書いた値と
-        読んだ値が一致しなくなるため（ADR-0012）。
-        """
-        target = self._snapshot_path(snapshot_dir) / partition_id.directory
-        target.mkdir(parents=True, exist_ok=True)
-        ordered = sorted(bars, key=lambda bar: bar.bar_start.value)
-        rows = [partition_row(bar) for bar in ordered]
-        # 列は足の属性で決まる（MT5 経路の足は被覆・1 分足の列を足す。D03 §15.6 の 3）。
-        # 1 つの partition の足は同じ経路・同じ系列なので、列も同じでなければならない。
-        columns = columns_for(ordered[0]) if ordered else PARTITION_COLUMNS
-        if any(columns_for(bar) != columns for bar in ordered):
-            raise MarketDataValueError(
-                f"partition {partition_id} mixes bars with and without the MT5 attributes"
-            )
-        frame = pl.DataFrame(
-            {column: [row[index] for row in rows] for index, column in enumerate(columns)},
-            schema=dict.fromkeys(columns, pl.String),
-        )
-        frame.write_parquet(target / _PARTITION_FILE)
+    columns: dict[str, list[Any]] = {}
 
-        # ダイジェストは Parquet のバイト列ではなく論理的な内容から取る（D03 §3.7.1）。
-        # 算法は application にあり、読み取り側が同じ値を再計算して照合できる。
-        return partition_digest_hex(ordered)
+    def column(name: str) -> Sequence[Any]:
+        return columns[name] if name in columns else _MissingColumn(name)
 
-    def read_partition(
-        self,
-        snapshot_dir: str,
-        partition_id: PartitionId,
-        read_permit: QualityReadPermit | FinalReadGrant | None = None,
-    ) -> Sequence[Bar]:
-        """partition の足を開始時刻の昇順で読む。
-
-        OANDA MT5 の経路の封印の区分の partition は、読み取りの許可の値（品質確認の許可、または
-        関所の最終評価の許可の並び）が覆うときだけ読む（ファイルを開く前に確かめる。ADR-0036
-        第9項の 3、D09 §9.10.3 の 4）。旧データの snapshot の 2024 年以降の partition
-        （`LEGACY_HOLDOUT`・`QUARANTINED_UNASSIGNED`）は、manifest の記録の期間を見て、どの許可でも
-        読まない（ADR-0038 第8項の 1、D09 §9.10.13 の 2。分類・承認の検算の読み取りも含む）。
-        """
-        if partition_id.access_class in LEGACY_FROZEN_CLASSES:
-            try:
-                manifest = self.read_manifest(snapshot_dir)
-            except Exception as exc:  # noqa: BLE001 - 期間を確かめられなければ読まない
-                raise HoldoutAccessViolation(
-                    f"the period of {partition_id} cannot be confirmed from the manifest"
-                    f" ({type(exc).__name__}); it is not read (ADR-0038 第8項の 1)"
-                ) from exc
-            require_not_frozen_legacy(manifest, partition_id)
-        require_partition_read_allowed(partition_id, read_permit, snapshot_dir)
-        path = self._snapshot_path(snapshot_dir) / partition_id.directory / _PARTITION_FILE
-        if not path.is_file():
-            raise FileNotFoundError(f"partition file not found: {path}")
-        frame = pl.read_parquet(path)
-        series = partition_id.series
-        # 同じ文字列から作る値は、partition の中で1度だけ解釈して使い回す。足の終了時刻は
-        # 次の足の開始時刻と、公開時刻は足の終了時刻と同じ文字列であることが多く、価格・
-        # 出来高・出所も繰り返し現れる。どれも不変の値なので、同じ文字列から作り直したものと
-        # 区別できない。解釈と足の構築時の検査（D03 §3.3）は従来どおり行い、最初に失敗する
-        # 行・列も変わらない（失敗した解釈は覚えないため）。
-        times: dict[str, UtcTime] = {}
-        prices: dict[str, Price] = {}
-        volumes: dict[str, Decimal] = {}
-        provenances: dict[tuple[str, str], Provenance] = {}
-
-        def utc(text: str) -> UtcTime:
-            value = times.get(text)
-            if value is None:
-                value = times[text] = UtcTime.parse(text)
-            return value
-
-        def price(text: str) -> Price:
-            value = prices.get(text)
-            if value is None:
-                value = prices[text] = Price(decimal_from_str(text))
-            return value
-
-        def volume_of(text: str) -> Decimal:
-            value = volumes.get(text)
-            if value is None:
-                value = volumes[text] = decimal_from_str(text)
-            return value
-
-        def provenance(kind: str, ref: str) -> Provenance:
-            value = provenances.get((kind, ref))
-            if value is None:
-                value = provenances[(kind, ref)] = Provenance(
-                    kind=ProvenanceKind(kind), source_ref=ref
-                )
-            return value
-
+    bars: list[Bar] = []
+    for frame in _frames(path):
+        times.clear()
         has_coverage = "expected_minutes" in frame.columns
         has_minute = "api_time" in frame.columns
         if has_minute and "negative_spread" not in frame.columns:
@@ -812,14 +727,10 @@ class ParquetSnapshotStore:
                 f"{path} has no negative_spread column; 1m partitions carry it since"
                 " D03 v1.25 (D03 §15.6 の 3)"
             )
-        bars: list[Bar] = []
         # 行ごとの辞書（`iter_rows(named=True)`）を作らず、列を1度だけ Python の列へ写して行の
         # 位置で引く。値の型は行ごとの辞書と同じで、行ごとの解釈・検査の順序と、最初に失敗する
         # 行・列も従来と同じである（無い列は、行ごとの辞書と同じく最初に引いた所で `KeyError`）。
         columns = {name: frame.get_column(name).to_list() for name in frame.columns}
-
-        def column(name: str) -> Sequence[Any]:
-            return columns[name] if name in columns else _MissingColumn(name)
 
         volume_column = column("volume")
         bar_start_column = column("bar_start")
@@ -891,8 +802,242 @@ class ParquetSnapshotStore:
                     minute=minute,
                 )
             )
-        # DataFrame はここで捨てる（D01 §2.2 規則1）。
-        return tuple(sorted(bars, key=lambda bar: bar.bar_start.value))
+    # DataFrame はここで捨てる（D01 §2.2 規則1）。
+    return tuple(sorted(bars, key=lambda bar: bar.bar_start.value))
+
+
+@dataclass(frozen=True, slots=True)
+class ParquetSnapshotStore:
+    """partition の Parquet と manifest を扱う（D03 §8）。
+
+    `root` は `data/snapshots/`。`snapshot_dir` は `root` からの相対パス
+    （`<snapshot_id>` または `_pending/<provisional_id>`）。
+    """
+
+    root: Path
+
+    def _snapshot_path(self, snapshot_dir: str) -> Path:
+        root = self.root.resolve()
+        candidate = (root / snapshot_dir).resolve()
+        if root != candidate and root not in candidate.parents:
+            raise ValueError(f"{snapshot_dir!r} resolves outside the snapshot root {root}")
+        return candidate
+
+    # --- 書き出し先の確保（R4）----------------------------------------------
+
+    def create_directory(self, snapshot_dir: str, snapshot_id: str) -> None:
+        """snapshot の書き出し先を新しく作る（D03 §3.7.2・§10、R4）。
+
+        成果物の書き込みは「存在すれば、何も書かずに失敗する」。確かめてから作ると、
+        確かめた後に別の実行が同じディレクトリを作る隙間が残るので、**作ること自体で
+        確かめる**（既にあれば作成が失敗する）。親（`_pending/` など）は無ければ作る。
+
+        書き出し先の名前は書く snapshot の識別子と一致しなければならない。食い違うと、
+        読み取りの関門（`open_readable` の3者の一致）を通らない成果物ができる。
+        """
+        name = PurePosixPath(snapshot_dir).name
+        if name != snapshot_id:
+            raise MarketDataValueError(
+                f"{snapshot_dir!r} does not name the snapshot {snapshot_id!r} it would hold;"
+                " a snapshot directory is named after its identifier (D03 §3.7.1)"
+            )
+        # **リンクを解決する前に**、書き出し先そのものと、ルートディレクトリから書き出し先の親までの
+        # 要素の種類を見る。解決後のパスを作ると、置かれたリンク（先が無いものを含む）を辿って
+        # リンク先に作れてしまい、循環するリンクは解決の失敗（未捕捉の例外）になる。
+        # 解決前に見れば、どれも「既にある／種類が違う」として型付きで止まる。
+        root = Path(self.root)
+        # ルートディレクトリそのものは利用者が指す保存先なのでリンクでもよいが、既にあるなら（リンク
+        # の先が）ディレクトリでなければならない。通常ファイル・先の無いリンク・循環する
+        # リンクなら、その下に snapshot は書けない。
+        # ルートディレクトリがまだ無いときは、ルートディレクトリを作るときに通る最初の既存の祖先
+        # （`--out` そのものなど）を同じ条件で見る。
+        existing = next((p for p in (root, *root.parents) if p.is_symlink() or p.exists()), None)
+        if existing is not None and not existing.is_dir():
+            raise self._root_not_a_directory(existing)
+        # ルートディレクトリの下から書き出し先の親まで（`_pending` など）は、リンクでない実
+        # ディレクトリに限る。リンクを受け入れると、ルートディレクトリの中の別の場所へ snapshot を
+        # 書いてしまう。
+        parents: list[Path] = []
+        current = root
+        for part in PurePosixPath(snapshot_dir).parts[:-1]:
+            current = current / part
+            if current.is_symlink() or (current.exists() and not current.is_dir()):
+                raise SnapshotAlreadyExists(
+                    f"{current} is a symbolic link or not a directory; snapshots are never"
+                    " written through links, and nothing was written. Replace it with a"
+                    " plain directory first (D03 §3.7.2, R4)"
+                )
+            parents.append(current)
+        target = root / snapshot_dir
+        if target.is_symlink() or target.exists():
+            raise self._already_exists(target)
+        # ここまででルートディレクトリの下にリンクは無いので、解決は失敗しない。ルートディレクトリの
+        # 外を指さないことを確かめる。
+        self._snapshot_path(snapshot_dir)
+        try:
+            root.mkdir(parents=True, exist_ok=True)
+        except (FileExistsError, NotADirectoryError) as error:
+            # 確かめた後に別のプロセスが祖先へファイルを置いた場合も型付きで止める。
+            raise self._root_not_a_directory(root) from error
+        for parent in parents:
+            parent.mkdir(exist_ok=True)
+        try:
+            target.mkdir()
+        except FileExistsError:
+            raise self._already_exists(target) from None
+
+    @staticmethod
+    def _root_not_a_directory(path: Path) -> SnapshotAlreadyExists:
+        """snapshot のルートディレクトリ（またはその最も近い既存の祖先）がディレクトリでないことの
+        例外（R4）。"""
+        return SnapshotAlreadyExists(
+            f"{path} exists but is not a directory (or links to none); snapshots are"
+            " written only under a directory, and nothing was written. Move or delete"
+            " it first (D03 §3.7.2, R4)"
+        )
+
+    @staticmethod
+    def _already_exists(target: Path) -> SnapshotAlreadyExists:
+        """書き出し先が既にあることの例外（R4）。"""
+        return SnapshotAlreadyExists(
+            f"{target} already exists; snapshot artifacts are never overwritten, and"
+            " nothing was written. Move or delete that directory first if it should be"
+            " written again (D03 §3.7.2, R4)"
+        )
+
+    # --- partition ----------------------------------------------------------
+
+    def write_partition(
+        self, snapshot_dir: str, partition_id: PartitionId, bars: Iterable[Bar]
+    ) -> str:
+        """partition の足を Parquet へ書き、内容のダイジェストを返す。
+
+        価格・出来高は文字列列として保存する。Decimal を浮動小数へ落とすと、書いた値と
+        読んだ値が一致しなくなるため（ADR-0012）。
+        """
+        target = self._snapshot_path(snapshot_dir) / partition_id.directory
+        target.mkdir(parents=True, exist_ok=True)
+        ordered = sorted(bars, key=lambda bar: bar.bar_start.value)
+        rows = [partition_row(bar) for bar in ordered]
+        # 列は足の属性で決まる（MT5 経路の足は被覆・1 分足の列を足す。D03 §15.6 の 3）。
+        # 1 つの partition の足は同じ経路・同じ系列なので、列も同じでなければならない。
+        columns = columns_for(ordered[0]) if ordered else PARTITION_COLUMNS
+        if any(columns_for(bar) != columns for bar in ordered):
+            raise MarketDataValueError(
+                f"partition {partition_id} mixes bars with and without the MT5 attributes"
+            )
+        frame = pl.DataFrame(
+            {column: [row[index] for row in rows] for index, column in enumerate(columns)},
+            schema=dict.fromkeys(columns, pl.String),
+        )
+        frame.write_parquet(target / _PARTITION_FILE)
+
+        # ダイジェストは Parquet のバイト列ではなく論理的な内容から取る（D03 §3.7.1）。
+        # 算法は application にあり、読み取り側が同じ値を再計算して照合できる。
+        return partition_digest_hex(ordered)
+
+    def read_partition(
+        self,
+        snapshot_dir: str,
+        partition_id: PartitionId,
+        read_permit: QualityReadPermit | FinalReadGrant | None = None,
+    ) -> Sequence[Bar]:
+        """partition の足を開始時刻の昇順で読む。
+
+        OANDA MT5 の経路の封印の区分の partition は、読み取りの許可の値（品質確認の許可、または
+        関所の最終評価の許可の並び）が覆うときだけ読む（ファイルを開く前に確かめる。ADR-0036
+        第9項の 3、D09 §9.10.3 の 4）。旧データの snapshot の 2024 年以降の partition
+        （`LEGACY_HOLDOUT`・`QUARANTINED_UNASSIGNED`）は、manifest の記録の期間を見て、どの許可でも
+        読まない（ADR-0038 第8項の 1、D09 §9.10.13 の 2。分類・承認の検算の読み取りも含む）。
+        """
+        path = self._readable_file(snapshot_dir, partition_id, read_permit)
+        return _read_bars(path, partition_id.series)
+
+    def _readable_file(
+        self,
+        snapshot_dir: str,
+        partition_id: PartitionId,
+        read_permit: QualityReadPermit | FinalReadGrant | None = None,
+    ) -> Path:
+        """読んでよいことを確かめてから、partition のファイルのパスを返す（ファイルは開かない）。"""
+        if partition_id.access_class in LEGACY_FROZEN_CLASSES:
+            try:
+                manifest = self.read_manifest(snapshot_dir)
+            except Exception as exc:  # noqa: BLE001 - 期間を確かめられなければ読まない
+                raise HoldoutAccessViolation(
+                    f"the period of {partition_id} cannot be confirmed from the manifest"
+                    f" ({type(exc).__name__}); it is not read (ADR-0038 第8項の 1)"
+                ) from exc
+            require_not_frozen_legacy(manifest, partition_id)
+        require_partition_read_allowed(partition_id, read_permit, snapshot_dir)
+        path = self.partition_file(snapshot_dir, partition_id)
+        if not path.is_file():
+            raise FileNotFoundError(f"partition file not found: {path}")
+        return path
+
+    def require_recorded_file(self, snapshot_dir: str, record: PartitionRecord) -> None:
+        """partition のファイルの中身が manifest の記録どおりであることを、足に直さずに確かめる。
+
+        保存された列の文字列のまま、本数と内容ダイジェストを計算して比べる（D03 §3.7.1、D67
+        第3.1節の 3）。読み取りの許可の検査は `read_partition` と同じ（ファイルを開く前）。
+        使えないファイルは `PartitionFileDamaged`、無いファイルは `FileNotFoundError`。
+        """
+        self._check_recorded(snapshot_dir, record)
+
+    def read_minute_closes(
+        self, snapshot_dir: str, records: Iterable[PartitionRecord]
+    ) -> MinuteCloses:
+        """1 分足の partition から、開始の時刻と終値だけを、渡された順に読む（D67 第3.3節）。
+
+        読みながら `require_recorded_file` と同じ照合を行い、照合の値を計算したのと同じ行から取る。
+        許可の検査と、使えないファイルの扱いも同じ。足は作らないので `Bar` の検査は通らないが、
+        照合に合う中身は、snapshot を承認するときにその検査を通った物である。
+        """
+        found = MinuteCloses()
+        prices: dict[str, Price] = {}
+
+        def take(frame: pl.DataFrame) -> None:
+            starts, ends, closes = (
+                frame.get_column(name).to_list() for name in ("bar_start", "bar_end", "close")
+            )
+            times = {text: UtcTime.parse(text) for text in {*starts, *ends}}
+            for start, end, close in zip(starts, ends, closes, strict=True):
+                if times[end] - times[start] != ONE_MINUTE:
+                    # 終わりの時刻は持たず、開始の 1 分後とする。
+                    raise MarketDataValueError(f"the bar {start}..{end} does not last one minute")
+                price = prices.get(close)
+                if price is None:
+                    price = prices[close] = Price(decimal_from_str(close))
+                found.append(times[start], price)
+
+        for record in records:
+            self._check_recorded(snapshot_dir, record, take)
+        return found
+
+    def _check_recorded(
+        self,
+        snapshot_dir: str,
+        record: PartitionRecord,
+        take: Callable[[pl.DataFrame], None] | None = None,
+    ) -> None:
+        """`require_recorded_file` の本体。`take` には、照合した行の表を少しずつ渡す。"""
+        path = self._readable_file(snapshot_dir, record.partition_id)
+        with _reporting_damage(path):
+            count, digest_hex = content_of_rows(_joined_rows(path, take))
+            if (count, digest_hex) != (record.bar_count, record.digest.hex):
+                raise MarketDataValueError(
+                    f"it holds {count} bar(s) hashing to {digest_hex} but the manifest records"
+                    f" {record.bar_count} hashing to {record.digest.hex}"
+                )
+
+    def bars_on_demand(
+        self, snapshot_dir: str, partitions: Iterable[PartitionId]
+    ) -> Mapping[PartitionId, tuple[Bar, ...]]:
+        """partition の足の対応表。引くたびにファイルから読み、覚えない（D67 第3.1節の 2）。
+
+        使えないファイルを引くと `PartitionFileDamaged`、無いファイルを引くと `FileNotFoundError`。
+        """
+        return _BarsOnDemand(self, snapshot_dir, tuple(partitions))
 
     def read_partition_times(
         self, snapshot_dir: str, partition_id: PartitionId, columns: Sequence[str]
@@ -910,19 +1055,7 @@ class ParquetSnapshotStore:
                 f"read_partition_times reads only the time columns {sorted(TIME_COLUMNS)};"
                 f" got {list(columns)} (D18 §4.2)"
             )
-        if partition_id.access_class in LEGACY_FROZEN_CLASSES:
-            try:
-                manifest = self.read_manifest(snapshot_dir)
-            except Exception as exc:  # noqa: BLE001 - 期間を確かめられなければ読まない
-                raise HoldoutAccessViolation(
-                    f"the period of {partition_id} cannot be confirmed from the manifest"
-                    f" ({type(exc).__name__}); it is not read (ADR-0038 第8項の 1)"
-                ) from exc
-            require_not_frozen_legacy(manifest, partition_id)
-        require_partition_read_allowed(partition_id, None, snapshot_dir)
-        path = self.partition_file(snapshot_dir, partition_id)
-        if not path.is_file():
-            raise FileNotFoundError(f"partition file not found: {path}")
+        path = self._readable_file(snapshot_dir, partition_id)
         frame = pl.read_parquet(path, columns=list(columns))
         cache: dict[str, UtcTime] = {}
 
@@ -1105,3 +1238,32 @@ class ParquetSnapshotStore:
             if line.strip():
                 entries.append({key: str(value) for key, value in json.loads(line).items()})
         return tuple(entries)
+
+
+class _BarsOnDemand(Mapping[PartitionId, tuple[Bar, ...]]):
+    """`ParquetSnapshotStore.bars_on_demand` が返す対応表。
+
+    dataclass にしない。対応表でもレコードでもある型は、記録の書き方が 1 つに決まらない。
+    """
+
+    __slots__ = ("_partitions", "_snapshot_dir", "_store")
+
+    def __init__(
+        self, store: ParquetSnapshotStore, snapshot_dir: str, partitions: tuple[PartitionId, ...]
+    ) -> None:
+        self._store = store
+        self._snapshot_dir = snapshot_dir
+        self._partitions = partitions
+
+    def __getitem__(self, partition_id: PartitionId) -> tuple[Bar, ...]:
+        if partition_id not in self._partitions:
+            raise KeyError(partition_id)
+        path = self._store._readable_file(self._snapshot_dir, partition_id)
+        with _reporting_damage(path):
+            return _read_bars(path, partition_id.series)
+
+    def __iter__(self) -> Iterator[PartitionId]:
+        return iter(self._partitions)
+
+    def __len__(self) -> int:
+        return len(self._partitions)

@@ -1,10 +1,12 @@
-"""読む束の試験（D25 §5.2。順 11 の PR 8b の 2 本目）。すべて人工のファイル（一時ディレクトリ）。
+"""エージェント入力用ディレクトリのテスト（D25 §5.2。順 11 の PR 8b の 2 本目）。
+すべて人工のファイル（一時ディレクトリ）。
 
 - 役ごとに、許されたものだけが入る。
-- 封印・2024 年以降・最終検証と前向き検証の結果に見立てた偽のファイルが、どの役の束にも入らない
-  （中身の印がどの束のファイルにも現れない）。
+- 封印・2024 年以降・最終検証と前向き検証の結果に見立てた偽のファイルが、
+  どの役のエージェント入力用ディレクトリにも入らない
+  （中身の印がどのエージェント入力用ディレクトリのファイルにも現れない）。
 - 一覧の外が要るときは、写す前に `BundleOutOfScope`（何も書かない）。
-- リンクと `..` で束の外・許しの外に届かない。
+- リンクと `..` でエージェント入力用ディレクトリの外・許しの外に届かない。
 """
 
 from __future__ import annotations
@@ -131,7 +133,7 @@ def runs(tmp_path: Path) -> Path:
     _version(root, EXPERIMENT, 1)
     _version(root, EXPERIMENT, 2)
     _version(root, OTHER, 1)
-    # 研究期間の外に見立てた置き場へのリンク（実験のディレクトリそのもの・版の中のファイル）。
+    # 研究期間の外に見立てた保存先へのリンク（実験のディレクトリそのもの・版の中のファイル）。
     outside = tmp_path / "outside"
     (outside / "v1" / "search").mkdir(parents=True)
     (outside / "v1" / "report.md").write_bytes(SEALED)
@@ -319,7 +321,8 @@ def test_the_catalog_is_made_from_the_code() -> None:
 
 
 def test_a_hardlinked_runs_file_is_not_copied(runs: Path, tmp_path: Path) -> None:
-    """`runs/` の下のファイルが、ほかの名前（束の外の封印データなど）からの hardlink なら
+    """`runs/` の下のファイルが、ほかの名前（エージェント入力用ディレクトリの外の封印データなど）
+    からの hardlink なら
     写さない。"""
     sealed = tmp_path / "sealed.bin"
     sealed.write_bytes(SEALED)
@@ -381,7 +384,7 @@ def test_the_listing_covers_everything_outside_out(runs: Path, tmp_path: Path) -
     not hasattr(os, "geteuid") or os.geteuid() == 0, reason="root は読めないディレクトリを作れない"
 )
 def test_an_unreadable_directory_is_not_skipped_silently(runs: Path, tmp_path: Path) -> None:
-    """読めないディレクトリは黙って飛ばさず、一覧づくりは道具の失敗・比べると破れ（破れ側に倒す）。"""
+    """読めないディレクトリは黙って飛ばさず、一覧づくりはツールの失敗・比べると破れ（破れ側に倒す）。"""
     from tools.ops.hypothesis_cards.repo import ToolFailure
     from tools.ops.research_runner.bundle import bundle_listing, listing_problem
 
@@ -400,7 +403,8 @@ def test_an_unreadable_directory_is_not_skipped_silently(runs: Path, tmp_path: P
 
 # --- 外部知識の要約集（D47 §4.5、決定 D47-P7。実装 PR 2） ------------------------------------
 
-#: 架空の要約（中身は作り話。束に写るかだけを見るので、書式の検査は当てない）。
+#: 架空の要約（中身は作り話。エージェント入力用ディレクトリに写るかだけを見る
+#: ので、書式の検査は当てない）。
 SUMMARY_A: Final = "---\nid: k-demo-alpha\n---\n## 要点\n\n架空の甲。\n".encode()
 SUMMARY_B: Final = "---\nid: k-demo-beta\n---\n## 要点\n\n架空の乙。\n".encode()
 
@@ -460,7 +464,7 @@ def test_the_ideator_bundle_has_no_knowledge_place_without_summaries(runs: Path)
 @pytest.mark.parametrize(
     ("dest", "origin"),
     [
-        # 版管理の外（runs:・made:）のものは knowledge/ に入らない（D47 §11 の確かめ）。
+        # 版管理の外（runs:・made:）のものは knowledge/ に入らない（D47 §11 の検証）。
         ("knowledge/k-demo-alpha.md", f"runs:experiments/{EXPERIMENT}/v1/report.md"),
         ("knowledge/k-demo-alpha.md", "made:catalog"),
         # 版管理の中でも、要約集の要約でないもの。
@@ -492,5 +496,5 @@ def test_a_summary_in_another_roles_bundle_stops_before_copying(role: str, runs:
     good = _plan(role, runs)
     origin = "repo:research/knowledge/k-demo-alpha.md"
     summary = Entry("knowledge/k-demo-alpha.md", origin, SUMMARY_A)
-    with pytest.raises(BundleOutOfScope, match="この役に写さない置き場 knowledge/"):
+    with pytest.raises(BundleOutOfScope, match="この役に写さない保存先 knowledge/"):
         check_plan(BundlePlan(good.scope, (*good.entries, summary)))

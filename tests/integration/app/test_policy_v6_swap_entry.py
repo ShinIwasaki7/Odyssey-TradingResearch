@@ -3,22 +3,23 @@ PV6-3〜PV6-10。実装 PR 6-1）。
 
 - PV6-3・PV6-4: 照合 C8（第 6 版を指す探索の実験の `swap_table` は必須で、比較の前提と一致する。
   第 5 版の形の版を指す探索の実験には書けない）。
-- PV6-5: 第 5 版の形の試験用の版を指す探索の実験の記録票の識別子と、全単位の予測 `ConfigDigest` が、
-  6-1 の前の main（4073d37）で同じ組み立てから記録した固定値と一致する（計上しない実験の識別子は
-  変わらない。run の識別子・判断履歴・結果のダイジェストの固定値は `test_mt5_run_identity.py`）。
+- PV6-5: 第 5 版の形のテスト用の版を指す探索の実験の記録票の識別子と、全単位の予測
+  `ConfigDigest` が、6-1 の前の main（4073d37）で同じ組み立てから記録した固定値と一致する
+  （計上しない実験の識別子は変わらない。
+  run の識別子・判断履歴・結果のダイジェストの固定値は `test_mt5_run_identity.py`）。
 - PV6-6: 単一実行の実験に `swap_table` を書けば計上し（表 23 を書く）、書かなければ今と同じ。2 つの
   `RunId` は違う。
 - PV6-7: 計上する探索の実験の run を作る経路（探索の単位・経路の区間・再現・採用審査の固定した試行の
   結線・並列の子の結線・MT5 の経路の単一の run）で、値の版の参照・費用モデルの計上の印・読んだ値の版
   が揃う。
 - PV6-8: 手数料 0 の第 6 版の実験が照合 C4 を通り、run が完走する。
-- PV6-9: 値の版の置き場の既定（`--snapshots` の親の下の `swap_tables`）と `--swap-tables` の上書き。
-  置き場に無い版は run の失敗。
+- PV6-9: 値の版の保存先の既定（`--snapshots` の親の下の `swap_tables`）と `--swap-tables` の上書き。
+  保存先に無い版は run の失敗。
 - PV6-10: 最終検証の run の設定（`_unit_run_config`）が実験設定の値の版の参照を持つ（PR #285 の
-  計画の段の確かめが働く前提。確かめそのものの試験は `test_final_run.py` の W9）。
+  計画の段の検査が働く前提。検査そのもののテストは `test_final_run.py` の W9）。
 
-**人工データだけ**: T02・MT5 の人工の snapshot と、試験の中で作る人工の値の版（値はすべて `1`。
-取り込みの道具と同じ識別子の計算で組み立て、作業場の置き場に書く）。本物の値の版も
+**人工データだけ**: T02・MT5 の人工の snapshot と、テストの中で作る人工の値の版（値はすべて `1`。
+取り込みのツールと同じ識別子の計算で組み立て、作業場の保存先に書く）。本物の値の版も
 `data/swap_tables` も読まない。
 """
 
@@ -51,6 +52,9 @@ from odyssey_fx.evaluation.adapters.fs_store import (
     FileSystemResultRepository,
     read_experiment_manifest,
 )
+from odyssey_fx.evaluation.application.reproduction import SearchReproduction
+from odyssey_fx.evaluation.application.search_execution import SearchExecution
+from odyssey_fx.evaluation.application.search_stages import PathPart
 from odyssey_fx.evaluation.domain.metrics import METRIC_SET_VERSIONS
 from odyssey_fx.evaluation.domain.variant import VARIANTS
 from odyssey_fx.marketdata.domain.swap_table import (
@@ -76,6 +80,7 @@ from tests.fixtures.evaluation.research_policies import (
     TEST_SWAP_RESEARCH_PART_DIGEST,
     TEST_SWAP_VERSION_ID,
     append_registry_entry,
+    meeting_lines,
     policy_v3_text,
     write_policy,
 )
@@ -110,7 +115,7 @@ def _cli(argv: list[str]) -> tuple[int, str]:
 
 
 def write_swap_version(tables_root: Path, first: date, last: date) -> SwapTableRef:
-    """人工の承認済みの値の版を `tables_root` に書く（取り込みの道具と同じ識別子の計算）。
+    """人工の承認済みの値の版を `tables_root` に書く（取り込みのツールと同じ識別子の計算）。
 
     `first`〜`last` の毎日、USDJPY の買い・売りとも値 1（仮定付きでない）。作り方は「R」。
     """
@@ -163,10 +168,11 @@ class _Setup:
         return self.workspace.repo / "data/snapshots"
 
 
-def build_setup(root: Path) -> _Setup:
-    """T02 の作業場に、用途が共通基準の判定の試験用の版 5（第 5 版の形）と版 6（第 6 版の形。
-    比較の前提の `swap` は作業場の置き場に書いた人工の値の版）を足したもの（実装 PR 6-2 の
-    試験 `test_policy_v6_review.py` も同じ作業場を使う）。"""
+def build_setup(root: Path, *, meets: bool = False) -> _Setup:
+    """T02 の作業場に、用途が共通基準の判定のテスト用の版 5（第 5 版の形）と版 6（第 6 版の形。
+    比較の前提の `swap` は作業場の保存先に書いた人工の値の版）を足したもの（実装 PR 6-2 の
+    テスト `test_policy_v6_review.py` も同じ作業場を使う）。`meets` なら、版 6 の条件の線を緩める
+    （`meeting_lines`）。"""
     patch = pytest.MonkeyPatch()
     patch.setattr(composition, "code_version", lambda: FIXED_CODE_VERSION)
     try:
@@ -182,7 +188,8 @@ def build_setup(root: Path) -> _Setup:
     comparison = TEST_COMPARISON_BASIS_V6.replace(TEST_SWAP_VERSION_ID, ref.version_id).replace(
         TEST_SWAP_RESEARCH_PART_DIGEST, ref.research_part_digest
     )
-    v6 = policy_v3_text(version=6, replace={**common, "comparison_basis": comparison})
+    lines = meeting_lines(6) if meets else {}
+    v6 = policy_v3_text(version=6, replace={**lines, **common, "comparison_basis": comparison})
     write_policy(built.repo, "research_policy", 6, v6)
     append_registry_entry(built.repo, "research_policy", 6)
     # 用途が共通基準の判定の探索は試行台帳に書く（台帳は版管理の下に空で置く。D09 §10.12.2）。
@@ -366,12 +373,14 @@ class _Searched:
 
 @pytest.fixture(scope="module")
 def searched(setup: _Setup, tmp_path_factory: pytest.TempPathFactory) -> _Searched:
-    """計上する探索の実験を `experiment run`（順番）で 1 回通す（置き場は既定）。
+    """計上する探索の実験を `experiment run`（順番）で 1 回通す（保存先は既定）。比較の基準の名前に
+    して、両方の組を計算させる。
 
-    最終検証と同じ単位の `RunConfig` の組み立て（`_unit_run_config`）の結果も控える（PV6-10）。
+    最終検証と同じ単位の `RunConfig` の組み立て（`_unit_run_config`）の結果も
+    記録しておく（PV6-10）。
     """
     out = tmp_path_factory.mktemp("v6-search")
-    path = _search(setup, "swap_search")
+    path = _search(setup, "baseline_swap_search")
     captured: list[Any] = []
     real = composition._unit_run_config
 
@@ -402,7 +411,7 @@ def searched(setup: _Setup, tmp_path_factory: pytest.TempPathFactory) -> _Search
     assert code == 0, output
     return _Searched(
         out=out,
-        directory=out / "runs/experiments/swap_search/v1",
+        directory=out / "runs/experiments/baseline_swap_search/v1",
         unit_configs=tuple(captured),
     )
 
@@ -411,7 +420,7 @@ def test_pv6_7_every_unit_and_path_run_of_a_v6_search_models_swaps(
     setup: _Setup, searched: _Searched
 ) -> None:
     run_ids = _run_ids(searched.out)
-    assert len(run_ids) > 8  # 2 組 × 4 試行 × 2 fold の単位と経路の区間
+    assert len(run_ids) == 22  # 両方の組の単位と経路の区間（1 組 11 本）
     for run_id in run_ids:
         _assert_modeled(searched.out, run_id, setup.ref)
 
@@ -419,8 +428,8 @@ def test_pv6_7_every_unit_and_path_run_of_a_v6_search_models_swaps(
 def test_pv6_10_the_final_run_config_carries_the_reference_of_the_entry(
     setup: _Setup, searched: _Searched
 ) -> None:
-    """最終検証の run の設定も同じ `_unit_run_config` で作るので、PR #285 の計画の段の確かめ
-    （`base.swap_table_ref` があれば後継の版を確かめる）が実験設定から効く（控えの第97節）。"""
+    """最終検証の run の設定も同じ `_unit_run_config` で作るので、PR #285 の計画の段の検査
+    （`base.swap_table_ref` があれば後継の版を確かめる）が実験設定から効く（記録の第97節）。"""
     assert searched.unit_configs
     assert {config.swap_table_ref for config in searched.unit_configs} == {setup.ref}
 
@@ -456,7 +465,7 @@ def test_pv6_7_the_review_wiring_reads_the_swap_table(
         artifacts_root=tmp_path,
     )
     assert isinstance(wiring, composition.ReviewRunWiring), wiring
-    table = wiring.runner.swap_table  # type: ignore[attr-defined]
+    table = wiring.runner.swap_table
     assert isinstance(table, SwapTable) and table.ref == setup.ref
     missing = composition.review_run_wiring(
         manifest=read_experiment_manifest(searched.directory),
@@ -466,16 +475,16 @@ def test_pv6_7_the_review_wiring_reads_the_swap_table(
         swap_tables_root=tmp_path / "empty",
     )
     assert isinstance(missing, composition.ReviewRunWiring)
-    assert isinstance(missing.runner.swap_table, SwapTableUnavailable)  # type: ignore[attr-defined]
+    assert isinstance(missing.runner.swap_table, SwapTableUnavailable)
 
 
 @pytest.mark.parametrize("work", ["search", "reproduce"])
 def test_pv6_7_a_parallel_child_rebuilds_the_swap_table_from_its_task(
     setup: _Setup, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, work: str
 ) -> None:
-    """並列の組の子（`search_variant_work`・`reproduce_variant_work`）は、親から渡された置き場
-    （`_SearchTask.swap_tables_root`。子の入力の写しを通す）から値の版を読み直す。子の仕事の後半
-    （run と記録）は差し替え、子が組み立てた runner だけを確かめる（同じプロセスで動かす）。"""
+    """並列の子（`search_stage_work`）は、親から渡された保存先（`_SearchTask.swap_tables_root`。子の
+    入力の写しを通す）から値の版を読み直す。子の仕事の後半（計算と記録）は差し替え、子が組み立てた
+    runner だけを確かめる（同じプロセスで動かす）。"""
     loaded = _load(_search(setup, f"parallel_{work}"), setup.repo)
     parts = composition._prepare_search(
         loaded=loaded,
@@ -495,39 +504,26 @@ def test_pv6_7_a_parallel_child_rebuilds_the_swap_table_from_its_task(
         swap_tables_root=tables,
     )
     seen: list[Any] = []
-
-    class _Stub:
-        def execute_variant(self, *args: Any, **kwargs: Any) -> str:
-            return "done"
-
-        def reproduce_variant(self, *args: Any, **kwargs: Any) -> tuple[()]:
-            return ()
-
-    def use_case(child: Any, runner: Any) -> _Stub:
-        seen.append(runner)
-        return _Stub()
-
-    monkeypatch.setattr(composition, "_child_use_case", use_case)
-    monkeypatch.setattr(composition, "_daily_bars_of", lambda *args: None)
+    monkeypatch.setattr(composition, "run_part", lambda stage_work, *rest: seen.append(stage_work))
     for variant in VARIANTS:
         payload = parallel_dumps(
-            composition._VariantWork(
+            composition._StageInput(
                 task=task,
                 prepared=parts.prepared,
                 variant=variant,
+                part=PathPart(selections=()),
                 recorded=None if work == "search" else object(),  # type: ignore[arg-type]
             )
         )
-        if work == "search":
-            composition.search_variant_work(payload, lambda: None)
-        else:
-            composition.reproduce_variant_work(payload, lambda: None)
-    assert len(seen) == len(VARIANTS)
-    for runner in seen:
-        assert isinstance(runner.swap_table, SwapTable) and runner.swap_table.ref == setup.ref
+        composition.search_stage_work(payload, lambda: None)
+    expected = SearchExecution if work == "search" else SearchReproduction
+    assert [type(item) for item in seen] == [expected] * len(VARIANTS)
+    for item in seen:
+        table = item.runner.swap_table
+        assert isinstance(table, SwapTable) and table.ref == setup.ref
 
 
-# --- PV6-6・PV6-9: 単一実行の実験と値の版の置き場 ------------------------------------------------
+# --- PV6-6・PV6-9: 単一実行の実験と値の版の保存先 ------------------------------------------------
 
 
 def _single(setup: _Setup, name: str, *, swap: bool) -> Path:

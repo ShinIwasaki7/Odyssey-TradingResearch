@@ -1486,7 +1486,7 @@ class BacktestEngine:
         if failed is not None:
             raise _RunFailure(failed.reason, phase)
         # (b) 有効性の再検査が「読めず失敗した」（`MISSING_FAILED`）。再検査は評価の外側で
-        # 走るので評価記録を作らず、この列にしか失敗が現れない（D05 §7.3）。
+        # 実行されるので評価記録を作らず、この列にしか失敗が現れない（D05 §7.3）。
         missing = next(
             (
                 recheck
@@ -3294,7 +3294,7 @@ def mid_bar_resumption_minutes(
     `minutes` は執行系列の通貨ペアの再開の分（無記録の後の最初の記録のある分）、
     `first_observed_of(minute)` はその分を含む作られた執行足の最初の観測の分（足が無ければ
     `None`）。run 区間の中（終端を含まない）で、執行足の最初の観測の分でない再開の分を返す
-    （最初の観測の分は始値の段で処理する）。エンジンと古さとずれの集計の道具が同じ関数を呼ぶ。
+    （最初の観測の分は始値の段で処理する）。エンジンと古さとずれの集計のツールが同じ関数を呼ぶ。
     """
     found: list[UtcTime] = []
     for minute in minutes:

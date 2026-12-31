@@ -1,6 +1,7 @@
 """D47 実装 PR 3: 種類ごとの数と直近の並び・発想役の起動の文・週の要約・書けない種類の記録。
 
-各試験は D47 の文と 1 対 1 に対応する（試験の名前の上の注に節を書く）。カード・記録はすべて人工で、
+各テストは D47 の文と 1 対 1 に対応する（テストの名前の上の注に節を書く）。
+カード・記録はすべて人工で、
 値は架空。成績は扱わない。
 """
 
@@ -108,7 +109,7 @@ def test_only_ai_cards_with_a_kind_are_counted(tmp_path: Path) -> None:
 
 
 def test_all_three_places_are_counted_and_outcome_files_are_not_cards(tmp_path: Path) -> None:
-    """§5.3 の 1: 待ち行列・取り出し済み・終わりのすべて（終わり方は問わない）。"""
+    """§5.3 の 1: 仮説カードキュー・取り出し済み・終わりのすべて（終わり方は問わない）。"""
     rig = make_rig(tmp_path)
     queued = _ai("queued", kind="TREND_FOLLOWING")
     taken = _ai("taken", kind="MEAN_REVERSION", symbol="EURUSD")
@@ -152,7 +153,7 @@ def test_an_unreadable_card_is_skipped(tmp_path: Path) -> None:
 
 def test_the_order_is_first_seen_on_main_then_the_identifier(tmp_path: Path) -> None:
     """§5.3 の 2: main に初めて現れた順（同じなら識別子の辞書順）。取り出し済み・終わりに移った
-    カードも、初めて現れた時刻のまま（置き場の移動で並びが変わらない）。"""
+    カードも、初めて現れた時刻のまま（保存先の移動で並びが変わらない）。"""
     rig = make_rig(tmp_path)
     early = _ai("zz-early", kind="MEAN_REVERSION")
     _put(rig, "queue", early)
@@ -161,7 +162,7 @@ def test_the_order_is_first_seen_on_main_then_the_identifier(tmp_path: Path) -> 
     same_a = _ai("aa-same", kind="SESSION", symbol="USDJPY")
     _put(rig, "queue", same_b, same_a)
     rig.clock.advance(hours=1)
-    # 早いカードが終わりに移る（初めて現れた時刻は待ち行列に入った時刻のまま）。
+    # 早いカードが終わりに移る（初めて現れた時刻は仮説カードキューに入った時刻のまま）。
     rig.world.put_on_main({_path("queue", early): None, _path("done", early): card_bytes(early)})
     view = _main_view(rig)
     ideas = ideas_of(ai_kind_cards(view))
@@ -228,14 +229,15 @@ def test_the_launch_gets_the_counts_built_from_main(tmp_path: Path) -> None:
 
 
 def test_the_counts_are_rebuilt_from_main_and_survive_a_restart(tmp_path: Path) -> None:
-    """§5.3 の 4: 数と並びは毎回 main から作り直す（実行器の状態に数を持たない）。起動し直した
-    実行器（作り直した `Runner`）が同じ main から作る文は、起動の文と同じ。"""
+    """§5.3 の 4: 数と並びは毎回 main から作り直す（Voyager Research Engine の状態に数を
+    持たない）。起動し直した Voyager Research Engine（作り直した `Runner`）が同じ main から作る
+    文は、起動の文と同じ。"""
     rig = make_rig(tmp_path)
     _put(rig, "done", _ai("one", kind="MEAN_REVERSION"))
     rig.clock.advance(minutes=5)
     _put(rig, "done", _ai("two", kind="VOLATILITY_EXPANSION", symbol="EURUSD"))
     rig.workers.hold.add("ideator")
-    rig.step()  # 起動（走り続ける）
+    rig.step()  # 起動（実行され続ける）
     launched = rig.workers.launched[-1].extra["kinds"]
     again, problem = kinds_for_launch(
         _main_view(rig), lambda cards: FakeGit(rig.world).card_first_seen(rig.world.main, cards)
@@ -372,8 +374,8 @@ def test_the_record_is_kept_per_launch_outside_version_control(tmp_path: Path) -
 
 
 def test_the_runner_keeps_the_unwritable_kinds_and_the_week_lists_them(tmp_path: Path) -> None:
-    """§5.4: 実行器は形を検査し、版管理の外に起動ごとに残し、週の要約に「書けなかった種類」と
-    足りない部品の文を出す。カードの受け取りは変わらない。"""
+    """§5.4: Voyager Research Engine は形を検査し、版管理の外に起動ごとに残し、
+    週の要約に「書けなかった種類」と足りない部品の文を出す。カードの受け取りは変わらない。"""
     rig = make_rig(tmp_path)
     card = _ai("with-note")
     raw = _unwritable(("SESSION", "時刻で取引を許す条件"))

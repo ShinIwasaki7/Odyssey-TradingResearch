@@ -4,18 +4,18 @@ D22 の関門 X1〜X3・X5 の形のうち、見た成績の範囲の項目を�
 含まない部分だけ:
 
 1. 全版の事前登録の merge のコミットが、その版の記録票の `git_commit` の祖先で、`git_dirty` が偽。
-   読むのは実行器の状態の merge のコミットと、記録票 `experiment_manifest.json` の 2 つの項目だけ。
-   git 自体が失敗したときは不合格にせず `ToolFailure`（決定 D46-U25・D46-U28。
+   読むのは Voyager Research Engine の状態の merge のコミットと、記録票 `experiment_manifest.json`
+   の 2 つの項目だけ。git 自体が失敗したときは不合格にせず `ToolFailure`（決定 D46-U25・D46-U28。
    事前登録のコミットの側が手元の履歴に無いときも同じ。決定 D46-U33）。
 2. 台帳に全版の開始と結末の行があり、改善の版の系譜が前の版を指し、変更の種類が 1 つで、理由の
    文のダイジェストがある。読むのは試行台帳の行の種類と系譜の識別子だけ
    （`ledger_rows.lineage_of_execution`）。
 3. 全版のレポートが保存済みの成果物から作り直せる（`experiment report` が終了コード 0）。
    終了コードだけを見て、出力は捨てる。
-4. 元の実験の再現が一致する（決定 107）。実行器の状態の再現の結果。
+4. 元の実験の再現が一致する（決定 107）。Voyager Research Engine の状態の再現の結果。
 5. 改善の版のレポートに「独立した確認ではない」の注記が出ている（決まった注記の文の有無だけ）。
 
-項目 1・5 の記録票とレポートは、版のディレクトリの置き場の口（`store.VersionDir`）で読む（D37
+項目 1・5 の記録票とレポートは、版のディレクトリの保存先の口（`store.VersionDir`）で読む（D37
 §5.3.4。Mac のカードは手元のディレクトリで、いまと同じ。項目 3 は AWS のカードでは外の計算機の
 仕事になる。実装 PR 6）。
 
@@ -65,9 +65,9 @@ REPORT_TIMEOUT_SECONDS: Final = 20 * 60
 
 
 def run_quietly(command: Sequence[str], cwd: Path) -> int:
-    """コマンドを走らせて終了コードだけを返す（出力は判定の値を含みうるので読まずに捨てる）。"""
+    """コマンドを実行して終了コードだけを返す（出力は判定の値を含みうるので読まずに捨てる）。"""
     try:
-        completed = subprocess.run(  # noqa: S603 - 実行器が組み立てた固定のコマンド
+        completed = subprocess.run(  # noqa: S603 - このプログラムが組み立てた固定のコマンド
             list(command),
             cwd=cwd,
             stdin=subprocess.DEVNULL,
@@ -84,8 +84,9 @@ def run_quietly(command: Sequence[str], cwd: Path) -> int:
 def _read(version_dir: VersionDir, name: str) -> bytes | None:
     """普通のファイルの中身（無い・リンク・読めないは `None`。項目の不合格の側）。
 
-    S3 などの置き場に届かないときは不合格にせず `StoreUnavailable` を上げる（届かないのは項目の
-    中身の不合格ではない。実行器は道具の失敗として次の 1 歩でやり直す。D37 §5.3.5）。
+    S3 などの保存先に届かないときは不合格にせず `StoreUnavailable` を上げる（届かないのは項目の
+    中身の不合格ではない。Voyager Research Engine はツールの失敗として次の 1 歩でやり直す。
+    D37 §5.3.5）。
     """
     try:
         return version_dir.read(name)
@@ -97,19 +98,21 @@ def _read(version_dir: VersionDir, name: str) -> bytes | None:
 
 @dataclass
 class LocalGate:
-    """`repo` は人間の主の作業木（`runs/` の根）、`exec_worktree` は台帳と登録簿を読む根。"""
+    """`repo` は人間のメインの worktree（`runs/` のルートディレクトリ）、`exec_worktree` は台帳と
+    登録簿を読むルートディレクトリ。"""
 
     repo: Path
     exec_worktree: Path
     view: Callable[[], RepoView]
     #: `Git.is_ancestor_checked`（git 自体の失敗は `ToolFailure`）。
     is_ancestor: Callable[[str, str], bool]
-    #: レポートの作り直しを走らせるコマンドの頭。
+    #: レポートの作り直しを実行するコマンドの頭。
     odyssey: tuple[str, ...] = ODYSSEY
     run: Callable[[Sequence[str], Path], int] = run_quietly
-    #: 許可の一覧の `odyssey-fx` の頭（実行器の `Ports.odyssey` と同じ。確かめはこちらに当てる）。
+    #: 許可の一覧の `odyssey-fx` の頭（Voyager Research Engine の `Ports.odyssey` と同じ。
+    #: 検査はこちらに当てる）。
     listed_odyssey: tuple[str, ...] = ODYSSEY
-    #: 版のディレクトリの置き場の選び方（`None` は `repo` の手元のディレクトリだけ。D37 §5.3）。
+    #: 版のディレクトリの保存先の選び方（`None` は `repo` の手元のディレクトリだけ。D37 §5.3）。
     stores: VersionStores | None = None
 
     def _version_dir(self, experiment: str, version: int) -> Path:
@@ -130,7 +133,7 @@ class LocalGate:
         ledger = self.view().read(TRIAL_LEDGER)
         codes = inputs.report_codes
         if codes is not None:
-            # AWS のカード: 外の計算機の仕事の終了コードで決める（D37 の仮置き 25。手元では走らせ
+            # AWS のカード: 外の計算機の仕事の終了コードで決める（D37 の仮置き 25。手元では実行し
             # ない）。無い版は不合格（安全側）。
             item3 = bool(versions) and all(codes.get(str(v)) == 0 for v in versions)
         else:

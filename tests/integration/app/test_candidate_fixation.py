@@ -10,7 +10,7 @@ manifest だけの人工の形、origin は一時ディレクトリの bare リ�
   （merge のコミット）。main に入った後に変わった記録は読込で拒否する。開始と期間の終わりの計算の
   細部（夏時間の切替の週・境目ちょうど）は
   `tests/unit/evaluation/test_candidate_fixation_rules.py`。
-- F-5: 固定の前の確かめの項目 1〜9 の合否（人工の台帳と manifest）と、終了コード（0・7・8・2）。
+- F-5: 固定の前の検査の項目 1〜9 の合否（人工の台帳と manifest）と、終了コード（0・7・8・2）。
 
 頻度 `r` と取引の件数は人工の値で、出力に現れないことも確かめる。
 """
@@ -86,7 +86,7 @@ from tests.fixtures.spread_sealed import SpreadRepo, write_base, write_configs
 
 pytestmark = pytest.mark.repo_inputs("docs/design/time_rules/")
 
-#: 確かめの時刻（人工の封印の partition は 2025-02-09 の週まである）。
+#: 検査の時刻（人工の封印の partition は 2025-02-09 の週まである）。
 _NOW = UtcTime.parse("2025-03-01T00:00:00Z")
 #: 人工の検証区間（2 年。頻度 `r` = 件数 × 365 ÷ 731）。
 _VALIDATION = (
@@ -290,8 +290,8 @@ def _reasons(outcome: FixOutcome) -> dict[int, tuple[str, ...]]:
     }
 
 
-#: 7 文字以上の 16 進の語（コミットの SHA・ダイジェスト）。試験用リポジトリのコミットの SHA は
-#: 実行ごとに違い、件数の印（例 `37`）をたまたま含むことがあるので、数字の確かめの前に除く。
+#: 7 文字以上の 16 進の語（コミットの SHA・ダイジェスト）。テスト用リポジトリのコミットの SHA は
+#: 実行ごとに違い、件数の印（例 `37`）をたまたま含むことがあるので、数字の検査の前に除く。
 _HEX_WORD = re.compile(r"(?<![0-9A-Za-z])[0-9a-f]{7,}(?![0-9A-Za-z])")
 
 
@@ -313,7 +313,7 @@ def _no_numbers(outcome: FixOutcome) -> None:
 
 
 def _merge(ws: FinalWorkspace, rel: str, when: str) -> str:
-    """固定の記録を別の枝で commit し、main へ merge のコミット（時刻 `when`）で入れる。"""
+    """固定の記録を別のブランチで commit し、main へ merge のコミット（時刻 `when`）で入れる。"""
     ws.git("checkout", "--quiet", "-b", "candidate-fix/cand-1")
     ws.git("add", rel)
     git(ws.repo, "commit", "--quiet", "-m", "fix record", home=ws.home, date="2025-02-20T09:00:00Z")
@@ -374,13 +374,13 @@ def test_f5_the_dry_run_and_the_check_write_nothing(tmp_path: Path) -> None:
     checked = _fix(ws, mode=FixMode.CHECK, record=Path(made.record_path))
     assert (checked.exit_code, checked.verdict) == (EXIT_OK, FixVerdict.PASSED), checked.lines
     assert (ws.repo / made.record_path).read_bytes() == before
-    # 同じ記録を 2 度作らない（作業木にある記録も「ほかの有効な記録」として数える）。
+    # 同じ記録を 2 度作らない（worktree にある記録も「ほかの有効な記録」として数える）。
     again = _fix(ws)
     assert again.exit_code == EXIT_REFUSED
     assert _reasons(again)[2] == (FixCheckReason.OTHER_VALID_FIX_EXISTS.value,)
 
 
-# --- 出力に件数が現れないことの確かめそのもの（空の確かめでないこと・SHA との偶然の一致） ---------
+# --- 出力に件数が現れないことの検査そのもの（空の検査でないこと・SHA との偶然の一致） ---------
 
 
 #: 件数の印を含む 16 進の語（決め打ち）。12 文字は出力の「origin の既定ブランチ」の行の短い SHA、
@@ -393,7 +393,7 @@ _LUCKY_SHAS = (
 )
 
 
-#: 件数が出力に出てしまった形（漏れ方）。どれを足しても確かめは落ちなければならない。
+#: 件数が出力に出てしまった形（漏れ方）。どれを足しても検査は落ちなければならない。
 _LEAKS = (
     f"件数: {_MANY_TRADES}",
     f"取引 {_FEW_TRADES}件",
@@ -405,7 +405,7 @@ _LEAKS = (
 
 
 def _is_caught(outcome: FixOutcome) -> bool:
-    """確かめ（`_no_numbers`）が落ちるか。"""
+    """検査（`_no_numbers`）が落ちるか。"""
     try:
         _no_numbers(outcome)
     except AssertionError:
@@ -414,8 +414,8 @@ def _is_caught(outcome: FixOutcome) -> bool:
 
 
 def test_the_no_numbers_check_fails_on_shown_counts_and_ignores_lucky_shas(tmp_path: Path) -> None:
-    """件数が出力に出たら確かめは落ち（SHA と同じ行に出ても）、SHA・ダイジェストが件数の印と偶然
-    一致しただけでは落ちない（不安定だった確かめの決め打ちの再現）。固定は 1 回だけ行い、その実際の
+    """件数が出力に出たら検査は落ち（SHA と同じ行に出ても）、SHA・ダイジェストが件数の印と偶然
+    一致しただけでは落ちない（不安定だった検査の決め打ちの再現）。固定は 1 回だけ行い、その実際の
     出力に、漏れ方と偶然の一致を 1 つずつ足して確かめる。"""
     ws, _ = _workspace(tmp_path)
     outcome = _fix(ws)
@@ -443,7 +443,7 @@ def test_f4_t_fix_is_the_committer_time_of_the_first_parent_merge_commit(tmp_pat
     assert shown.exit_code == EXIT_OK, shown.detail
     assert shown.fix is not None
     assert shown.fix.commit == merge
-    # 枝のコミット（2025-02-20）ではなく、main へ入れた merge のコミットの時刻。
+    # ブランチのコミット（2025-02-20）ではなく、main へ入れた merge のコミットの時刻。
     assert shown.fix.t_fix == UtcTime.parse("2025-02-21T12:34:56Z")
     period = forward_period(shown.fix.t_fix, shown.fix.length_days)
     assert shown.fix.forward_period == period
@@ -468,7 +468,7 @@ def test_f4_without_a_record_on_origin_show_says_not_fixed(tmp_path: Path) -> No
     ws, _ = _workspace(tmp_path)
     made = _fix(ws)
     assert made.written
-    # 作業木にあっても origin に無ければ固定されていない（merge が固定時点）。
+    # worktree にあっても origin に無ければ固定されていない（merge が固定時点）。
     shown = show_fix(experiment_id=ws.key.experiment_id, execution=1, repo_root=ws.repo)
     assert shown.exit_code == EXIT_REFUSED and shown.fix is None
 
@@ -617,7 +617,7 @@ def test_f5_item_3_the_forward_rules_must_be_registered_current_and_on_origin(
     checked = _fix(ws, mode=FixMode.CHECK, record=Path(made.record_path))
     assert FixCheckReason.FORWARD_RULES_NOT_REGISTERED.value in _reasons(checked)[3]
     path.write_text(text, encoding="utf-8")
-    # 作業木の登録簿が origin と違う（push されていない）。
+    # worktree の登録簿が origin と違う（push されていない）。
     registry = ws.repo / "configs" / "policies" / "forward_validation" / "registry.yaml"
     registry.write_text(registry.read_text(encoding="utf-8") + "# 手元だけの書き足し\n")
     local = _fix(ws, mode=FixMode.CHECK, record=Path(made.record_path))
@@ -752,7 +752,7 @@ def test_d210_an_earlier_fixed_candidate_pending_its_final_validation_defers(
     assert not outcome.written
     assert any("先の候補の最終検証が終わっていない" in line for line in outcome.lines)
     _no_numbers(outcome)
-    # 確かめだけ（`--dry-run`）も同じ。
+    # 検査だけ（`--dry-run`）も同じ。
     dry = _fix(ws, mode=FixMode.DRY_RUN)
     assert dry.exit_code == EXIT_DEFERRED and not dry.written
     # 先の候補の最終検証が「満たさない」で終わると予約が解かれ（決定 74）、固定できる。
@@ -825,7 +825,7 @@ def _use_table(
     shutil.copyfile(base.root / SEALED_REQUIRED_DAYS_PATH, ws.repo / SEALED_REQUIRED_DAYS_PATH)
     point_to(ws.repo, ref.version_id)
     ws.commit_and_push("the artificial successor")
-    # この作業場に 1 分足は無いので、main との照らしは人工の値にする（計算の試験は
+    # この作業場に 1 分足は無いので、main との照らしは人工の値にする（計算のテストは
     # `tests/unit/app/test_spread_final.py`）。
     monkeypatch.setattr(spread_final, "_main_source_digest", lambda log, part: ARTIFICIAL_SOURCE)
     return SpreadUse(ref=replace(ref, version_id=base.base), symbol=symbol)
@@ -1010,7 +1010,8 @@ def test_the_cli_fix_check_reports_a_read_error_and_writes_nothing(
     """`experiment fix-check` の入口の終了コードと標準出力（D35 §4.3 の PR 1-3 の 2。TEST-03）。
 
     本番の記録票の読み口は、記録票の無い版のディレクトリを読込の誤り（終了コード 2）にする
-    （`experiment fix` の入口の試験と同じ作業場）。確かめ直す固定の記録は作業木にあり、変わらない。
+    （`experiment fix` の入口のテストと同じ作業場）。
+    確かめ直す固定の記録は worktree にあり、変わらない。
     """
     ws, _ = _workspace(tmp_path)
     made = _fix(ws)

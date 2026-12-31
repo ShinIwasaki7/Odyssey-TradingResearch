@@ -1,11 +1,13 @@
-"""実行器の回復の点検表（PR #193 本文）の穴の再発防止（Codex 4 巡目の指摘 2 件と同じ型）。
+"""Voyager Research Engine の回復の点検表（PR #193 本文）の穴の再発防止（Codex 4 巡目の指摘 2 件と
+同じ型）。
 
 外部のもの（PR・issue・コミット・切り離した処理・ロック・予約）ごとに、(b) 操作の直後・状態の
 保存の前に止まったら次の 1 歩で回復するか、(c) 外で閉じられた・消えた・失敗したら回復するか
 止まりの issue を出すか、を人工の世界で確かめる。成績の数値は扱わない（台帳の行・記録は人工）。
 
-「実行器が止まった」は、それ以後の状態の保存がすべて行われない形で真似る（`_kill`。停電・強制終了
-では `finally` の保存も走らないため）。
+「Voyager Research Engine が止まった」は、それ以後の状態の保存がすべて行われない形で
+真似る（`_kill`。停電・強制終了
+では `finally` の保存も実行されないため）。
 """
 
 from __future__ import annotations
@@ -84,8 +86,8 @@ def _until(rig: Rig, phase: str, *, limit: int = 6) -> None:
 def test_a_run_record_request_survives_a_stop_before_the_global_state_is_saved(
     rig: Rig, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """run の終わりでカードを C6 として保存した後、全体の状態を保存する前に実行器が止まっても、
-    次の 1 歩はカードに残った要求から実行記録の PR を作る（Codex 4 巡目の指摘 2）。"""
+    """run の終わりでカードを C6 として保存した後、全体の状態を保存する前に Voyager Research Engine
+    が止まっても、次の 1 歩はカードに残った要求から実行記録の PR を作る（Codex 4 巡目の指摘 2）。"""
     _launch(rig)
     with _kill(monkeypatch) as kill:
 
@@ -147,7 +149,7 @@ def test_ending_a_card_after_its_run_record_pr_was_closed_sends_the_rows_again(
 
 def test_a_run_record_that_cannot_be_made_does_not_block_the_queue(rig: Rig) -> None:
     """実行記録を作れない（包みのファイルが欠けた）ときは、要求を待ちから外して問う。答え
-    「確かめからやり直す」で同じ要求を出し直す（後ろの要求を止めない）。"""
+    「検査からやり直す」で同じ要求を出し直す（後ろの要求を止めない）。"""
     _launch(rig)
     rig.wrapper.finish(0, 0, lines=2)
     finished = rig.world.repo / "runs/experiments" / EXPERIMENT / "v1" / "finished_at_utc.txt"
@@ -169,7 +171,8 @@ def test_a_review_record_merged_while_the_card_was_stopped_is_followed_after_res
     従う（入ったことはカードの要求が無いことで分かる）。"""
     rig.world.branches["runner/report-x"] = rig.world.main
     report = rig.world.open_pr("runner/report-x", "[runner] 報告", "本文")
-    # GitHub が merge を拒み続ける（閉じられるまで開いたまま。D33 の決定 1 の後は実行器が頼む）。
+    # GitHub が merge を拒み続ける（閉じられるまで開いたまま。D33 の決定 1 の後は Voyager Research
+    # Engine が頼む）。
     rig.world.prs[report].merge_refusal = "Pull request is not mergeable"
     _inject(
         rig,
@@ -261,8 +264,8 @@ def test_ending_a_card_is_refused_after_the_final_validation_consumed(rig: Rig) 
 def test_a_stop_issue_created_just_before_the_runner_stopped_is_not_left_twice(
     rig: Rig, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """止まりの issue を作った直後（番号を状態に保存する前）に実行器が止まっても、次の 1 歩の後に
-    開いた問いは 1 つだけ（状態に無い issue は閉じる）。"""
+    """止まりの issue を作った直後（番号を状態に保存する前）に Voyager Research Engine が
+    止まっても、次の 1 歩の後に開いた問いは 1 つだけ（状態に無い issue は閉じる）。"""
     _launch(rig)
     rig.wrapper.finish(0, 1)
     create = FakeGitHub.create_issue
@@ -285,7 +288,8 @@ def test_a_stop_issue_created_just_before_the_runner_stopped_is_not_left_twice(
 def test_the_weekly_comment_is_not_written_twice_after_a_stop(
     rig: Rig, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """週の要約を書いた直後（週を保存する前）に実行器が止まっても、同じ週を二度書かない。"""
+    """週の要約を書いた直後（週を保存する前）に Voyager Research Engine が止まっても、
+    同じ週を二度書かない。"""
     rig.step()  # 1 週目の要約（issue も作る）
     rig.clock.advance(days=7)
     comment = FakeGitHub.comment
@@ -326,7 +330,7 @@ def test_a_ledger_lock_left_without_a_writer_stops_everything_and_clears(tmp_pat
 
 
 def test_leftover_ledger_rows_are_sent_after_the_card_was_ended(rig: Rig) -> None:
-    """台帳の確かめに落ちたカードを「このカードを終える」で終えた後も、毎回の 1 歩で確かめ直し、
+    """台帳の検査に落ちたカードを「このカードを終える」で終えた後も、毎回の 1 歩で確かめ直し、
     通れば残った台帳の行を実行記録の PR で送り、全体の理由を外す（D25 §4.7 の表の 3）。"""
     _launch(rig)
     rig.evaluation.ledger_code = 1
@@ -336,7 +340,7 @@ def test_leftover_ledger_rows_are_sent_after_the_card_was_ended(rig: Rig) -> Non
     rig.world.answer(rig.world.issue_for("LEDGER_CHECK_FAILED").number, "3")
     rig.step()
     assert _phase(rig) == "C14"
-    assert "LEDGER_CHECK_FAILED" in _global_reasons(rig)  # 確かめが通るまで残る
+    assert "LEDGER_CHECK_FAILED" in _global_reasons(rig)  # 検査が通るまで残る
     rig.evaluation.ledger_code = 0
     for _ in range(3):
         rig.step()
@@ -395,7 +399,7 @@ def test_a_final_validation_that_consumed_before_failing_is_not_restarted(rig: R
 
 
 def test_a_binding_repaired_after_the_stop_is_read_again(rig: Rig) -> None:
-    """run の終わりに束縛の記録が読めずに止まり、人間が直して「確かめからやり直す」と答えたら、
+    """run の終わりに束縛の記録が読めずに止まり、人間が直して「検査からやり直す」と答えたら、
     束縛を読み直して実行記録を作る（Codex 5 巡目の指摘 2）。"""
     _launch(rig)
     key = f"{EXPERIMENT}/v1"
@@ -433,7 +437,7 @@ def test_a_review_recorded_before_its_exit_code_is_not_run_again(rig: Rig) -> No
 
 
 def test_fixation_records_of_two_cards_are_not_mixed_up(rig: Rig) -> None:
-    """別のカードの固定の記録が同じ実行用の作業木に並んでも、この実行の置き場の記録だけを
+    """別のカードの固定の記録が同じ実行用の worktree に並んでも、この実行の保存先の記録だけを
     取り出して関所 1 の PR を作る（Codex 6 巡目の指摘 2）。"""
     _inject(rig, "C11")
     rig.step()
@@ -488,7 +492,7 @@ def _re_review(rig: Rig, before: bytes, executions: dict[str, Any]) -> dict[str,
     """「保留」の行が台帳にある C10 のカードで、やり直しの審査を起動する。"""
     _inject(rig, "C10", reservations=["review"], executions=executions, review="DEFERRED")
     rig.world.put_on_main({REVIEW: before})  # 前の審査の「保留」の行は main に入っている
-    rig.step()  # 実行用の作業木を早送りし、やり直しの審査を起動
+    rig.step()  # 実行用の worktree を早送りし、やり直しの審査を起動
     review = rig.procs.by_kind("review")
     assert rig.card(CARD_ID)["procs"]["review"]["prior_rows"] == 1
     return review
@@ -529,11 +533,11 @@ def test_an_ideator_stopped_by_the_usage_limit_is_launched_again_after_recovery(
     tmp_path: Path, trigger: str
 ) -> None:
     """発想役が利用上限で終わったら、起動のきっかけを戻す。停止に「回復を待って続ける」と答えた
-    後に発想役をもう一度起動し、それでも書けなければ待ち行列が空の停止で問う（Codex 7 巡目の
+    後に発想役をもう一度起動し、それでも書けなければ仮説カードキューが空の停止で問う（Codex 7 巡目の
     指摘 2。直す前はきっかけを使い切ったまま外し、何も進まなかった）。"""
     from tools.ops.research_runner.ports import IdeatorOutput, WorkerStatus
 
-    rig = make_rig(tmp_path)  # 待ち行列は空
+    rig = make_rig(tmp_path)  # 仮説カードキューは空
     if trigger != "queue_empty":
         store = StateStore(rig.paths.state_dir)
         store.save_global(
@@ -560,7 +564,7 @@ def test_an_ideator_stopped_by_the_usage_limit_is_launched_again_after_recovery(
 def test_an_ideator_that_could_not_be_launched_keeps_its_trigger(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """同じ型の点検: 発想役を起動できなかった（定義が無いなど）ときも、待ち行列が空のときの
+    """同じ型の点検: 発想役を起動できなかった（定義が無いなど）ときも、仮説カードキューが空のときの
     1 回を使い切らず、次の 1 歩でもう一度起動する。"""
     from tests.fixtures.research_runner import FakeWorkers
     from tools.ops.research_runner.ports import IdeatorOutput, WorkerRequest, WorkerUnavailable
@@ -587,8 +591,8 @@ def test_an_ideator_that_could_not_be_launched_keeps_its_trigger(
 
 @pytest.mark.parametrize("stage", ["C8", "C9"])
 def test_card_workers_stopped_by_the_usage_limit_are_launched_again(rig: Rig, stage: str) -> None:
-    """同じ型の点検: カードの作業役（報告を書く分析役・確かめ役）は、利用上限の停止の答えの後に
-    段がもう一度当たって起動し直す（きっかけを失わない）。"""
+    """同じ型の点検: カードのエージェント（報告を書く分析役・確かめ役）は、利用上限の停止の答えの
+    後に段がもう一度当たって起動し直す（きっかけを失わない）。"""
     role = {"C8": "analyst_report", "C9": "verifier"}[stage]
     checks = {"gate": [[item, True] for item in range(1, 6)]} if stage == "C9" else {}
     _inject(rig, stage, checks=checks)
@@ -620,8 +624,8 @@ def _put(path: Path, text: str = "x") -> Path:
 
 
 def _deletion_world(rig: Rig, last_verdict: Any) -> dict[str, Any]:
-    """確かめを通り審査が「進めない」と分かったカード A（版 2。C10 で審査の行の記録を待つ。下限の
-    手前の削除（D32 の経路 (2)）だけが当たる）と、確かめを通っていないカード B の世界を作る。A の
+    """検査を通り審査が「進めない」と分かったカード A（版 2。C10 で審査の行の記録を待つ。下限の
+    手前の削除（D32 の経路 (2)）だけが当たる）と、検査を通っていないカード B の世界を作る。A の
     最後の版の試行台帳の結末の行の判定は `last_verdict`（人工の値）。再現の出力は基点の `runs/` の
     下に置き、照合の報告 `reproduction.json` を基点に置く（D32 の仮置き 22）。"""
     from odyssey_fx.evaluation.adapters.fs_store import ledger_line_bytes
@@ -698,9 +702,9 @@ def _low_disk_step(rig: Rig) -> None:
 
 @pytest.mark.parametrize("verdict", ["BELOW_STANDARD", "INSUFFICIENT_EVIDENCE"])
 def test_auto_deletion_removes_only_what_the_design_allows(rig: Rig, verdict: str) -> None:
-    """消してよいもの（確かめを通ったカードの最後でない版と、判定が「満たす」でない最後の版の
+    """消してよいもの（検査を通ったカードの最後でない版と、判定が「満たす」でない最後の版の
     `runs/<run_id>/` と再現の出力）だけが消え、ほか（記録票・探索の記録・固定の記録・台帳・
-    `runs/runner/`・確かめを通っていないカードの出力・64 桁の 16 進でない名前）は残る。"""
+    `runs/runner/`・検査を通っていないカードの出力・64 桁の 16 進でない名前）は残る。"""
     from odyssey_fx.evaluation.domain.search import SearchVerdict
 
     paths = _deletion_world(rig, SearchVerdict[verdict])
@@ -722,7 +726,7 @@ def test_auto_deletion_keeps_a_last_version_that_meets_the_standard(rig: Rig) ->
 
     D32 の決定 2 で、この規則は**まだ終わっていないカード**だけに当たる: カードが候補でない終わり
     （C14・関門を通った・審査が「進めない」・理由 0 件・報告の PR が merge 済み）になると、
-    経路 (1) が判定の値を見ずに最後の版も消す（D32 §7 の改訂依頼の試験の直し）。"""
+    経路 (1) が判定の値を見ずに最後の版も消す（D32 §7 の改訂依頼のテストの直し）。"""
     from odyssey_fx.evaluation.domain.search import SearchVerdict
 
     paths = _deletion_world(rig, SearchVerdict.MEETS_STANDARD)
@@ -809,7 +813,7 @@ def test_the_deletion_list_is_written_before_each_removal(
 
 def test_run_ids_that_are_not_64_hex_digits_are_never_listed(tmp_path: Path) -> None:
     """消す対象の `runs/<run_id>/` は、探索の記録の `run_id` が 64 桁の 16 進のものだけ（`..` や
-    別の名前で `runs/` の外や別の置き場を消さない）。"""
+    別の名前で `runs/` の外や別の保存先を消さない）。"""
     import polars as pl
 
     from tools.ops.research_runner.adapters import LocalEvaluation
@@ -823,7 +827,7 @@ def test_run_ids_that_are_not_64_hex_digits_are_never_listed(tmp_path: Path) -> 
     assert LocalEvaluation(snapshots=tmp_path).run_ids(tmp_path / "v1") == (good,)
 
 
-# --- 設計適合のレビュー: 作業役のセッションは同時に 1 つまで（D25 §4.4、仮置き 15） -----------
+# --- 設計適合のレビュー: エージェントのセッションは同時に 1 つまで（D25 §4.4、仮置き 15） ---------
 
 
 def _report() -> Any:
@@ -845,7 +849,7 @@ def _load_global(rig: Rig) -> GlobalState:
 
 
 def test_a_card_worker_waits_for_the_running_ideator_and_keeps_its_stage(tmp_path: Path) -> None:
-    """発想役が走っている間、カードの分析役は起動しない。発想役が終われば、待っていた段がもう一度
+    """発想役が実行されている間、カードの分析役は起動しない。発想役が終われば、待っていた段がもう一度
     当たって起動する（待たされた側は何も失わない）。"""
     from tools.ops.research_runner.ports import IdeatorOutput
 
@@ -858,13 +862,13 @@ def test_a_card_worker_waits_for_the_running_ideator_and_keeps_its_stage(tmp_pat
         )
     )
     rig.workers.hold.add("ideator")
-    rig.step()  # done/ に移った後の 1 回 → 発想役を起動（走り続ける）
+    rig.step()  # done/ に移った後の 1 回 → 発想役を起動（実行され続ける）
     assert [item.role for item in rig.workers.launched] == ["ideator"]
     ideator = dict(rig.state()["ideator"])
     _inject(rig, "C8")
     store = StateStore(rig.paths.state_dir)
     whole = _load_global(rig)
-    whole.ideator = ideator  # 走っている発想役の起動の印を残す
+    whole.ideator = ideator  # 実行中の発想役の起動の印を残す
     store.save_global(whole)
     for _ in range(2):
         rig.step()
@@ -879,8 +883,9 @@ def test_a_card_worker_waits_for_the_running_ideator_and_keeps_its_stage(tmp_pat
 
 
 def test_the_ideator_waits_for_a_card_worker_without_using_its_trigger(tmp_path: Path) -> None:
-    """カードの作業役が走っている間、発想役は起動せず、待ち行列が空のときの 1 回を使い切らない。
-    カードの作業役が終われば発想役が起動する。"""
+    """カードのエージェントが実行されている間、発想役は起動せず、仮説カードキューが空のときの 1 回を
+    使い切らない。
+    カードのエージェントが終われば発想役が起動する。"""
     rig = make_rig(tmp_path)
     _inject(rig, "C8")
     rig.workers.hold.add("analyst_report")
@@ -900,7 +905,8 @@ def test_the_ideator_waits_for_a_card_worker_without_using_its_trigger(tmp_path:
 
 
 def test_two_cards_do_not_run_workers_at_the_same_time(rig: Rig) -> None:
-    """カード同士でも作業役は同時に 1 つ。先のカードの作業役が終われば、後のカードが起動する。"""
+    """カード同士でもエージェントは同時に 1 つ。先のカードのエージェントが終われば、
+    後のカードが起動する。"""
     _inject(rig, "C8")
     store = StateStore(rig.paths.state_dir)
     other = CardState(
@@ -926,7 +932,7 @@ def test_two_cards_do_not_run_workers_at_the_same_time(rig: Rig) -> None:
     rig.workers.hold.add("verifier")
     for _ in range(3):
         rig.step()
-    # 先のカードの確かめ役が走っている間、後のカードの分析役は待つ
+    # 先のカードの確かめ役が実行されている間、後のカードの分析役は待つ
     assert [(item.role, item.card_id) for item in rig.workers.launched] == [
         ("analyst_report", CARD_ID),
         ("verifier", CARD_ID),
@@ -939,7 +945,7 @@ def test_two_cards_do_not_run_workers_at_the_same_time(rig: Rig) -> None:
     assert cards == [CARD_ID, other.card_id]
 
 
-# --- 後追いの PR: 段の外に残った作業役の起動の印（作業役は同時に 1 つのまま） -------
+# --- 後追いの PR: 段の外に残ったエージェントの起動の印（エージェントは同時に 1 つのまま） -------
 
 
 def _second_card(rig: Rig, phase: str = "C8") -> CardState:
@@ -960,7 +966,8 @@ def _second_card(rig: Rig, phase: str = "C8") -> CardState:
 
 
 def _stop_by_hand(rig: Rig, identifier: str, *, back_to: str) -> int:
-    """作業役が走っている間に、カードを停止（C13）に移す（遅れて届いた止まりの理由の代わり）。"""
+    """エージェントが実行されている間に、カードを停止（C13）に移す（遅れて届いた止まりの理由の
+    代わり）。"""
     from tools.ops.research_runner.state import OpenReason
 
     number = rig.github.create_issue(
@@ -980,8 +987,10 @@ def _launched(rig: Rig) -> list[tuple[str, str | None]]:
 
 
 def test_a_worker_left_behind_by_a_stopped_card_is_cleared_when_it_ends(rig: Rig) -> None:
-    """作業役が走っている間にカードが停止（C13）に移っても、作業役が終われば起動の印が外れ、
-    ほかのカードの作業役が人間の解除を待たずに起動する。走っている間は待つ（同時に 1 つ）。"""
+    """エージェントが実行されている間にカードが停止（C13）に移っても、エージェントが終われば起動の
+    印が外れ、
+    ほかのカードのエージェントが人間の解除を待たずに起動する。実行されている間は待つ（同時に 1
+    つ）。"""
     _inject(rig, "C8")
     other = _second_card(rig)
     rig.workers.hold.add("analyst_report")
@@ -990,10 +999,10 @@ def test_a_worker_left_behind_by_a_stopped_card_is_cleared_when_it_ends(rig: Rig
     _stop_by_hand(rig, "REPRO_MISMATCH", back_to="C8")
     for _ in range(2):
         rig.step()
-    assert _launched(rig) == [("analyst_report", CARD_ID)]  # 走っている間は待つ
+    assert _launched(rig) == [("analyst_report", CARD_ID)]  # 実行されている間は待つ
     assert "worker" in rig.card(CARD_ID)["procs"]
     rig.workers.hold.discard("analyst_report")
-    rig.workers.add("analyst_report", _report())  # 止まったカードの作業役が終わる
+    rig.workers.add("analyst_report", _report())  # 止まったカードのエージェントが終わる
     rig.step()
     assert "worker" not in rig.card(CARD_ID)["procs"]
     assert _launched(rig) == [("analyst_report", CARD_ID), ("analyst_report", other.card_id)]
@@ -1001,8 +1010,8 @@ def test_a_worker_left_behind_by_a_stopped_card_is_cleared_when_it_ends(rig: Rig
 
 
 def test_an_answer_that_discards_a_running_worker_waits_for_it_to_end(rig: Rig) -> None:
-    """答え（範囲を変えずに別の変更を選ぶ）で走っている作業役の結果を捨てても、その作業役が
-    終わるまで次の作業役を起動しない（すぐに印を外すと 2 つ同時に動く）。"""
+    """答え（範囲を変えずに別の変更を選ぶ）で実行されているエージェントの結果を捨てても、
+    そのエージェントが終わるまで次のエージェントを起動しない（すぐに印を外すと 2 つ同時に動く）。"""
     _inject(rig, "C7")
     rig.workers.hold.add("analyst_change")
     rig.step()
@@ -1013,16 +1022,20 @@ def test_an_answer_that_discards_a_running_worker_waits_for_it_to_end(rig: Rig) 
     assert _phase(rig) == "C7"
     assert rig.card(CARD_ID)["procs"]["worker"]["stale"] is True
     rig.step()
-    assert _launched(rig) == [("analyst_change", CARD_ID)]  # 前の作業役が走っている間は待つ
+    # 前のエージェントが実行されている間は待つ
+    assert _launched(rig) == [("analyst_change", CARD_ID)]
     rig.workers.hold.discard("analyst_change")
-    rig.workers.add("analyst_change", status=WorkerStatus.FAILED)  # 前の作業役が終わる（捨てる）
+    # 前のエージェントが終わる（捨てる）
+    rig.workers.add("analyst_change", status=WorkerStatus.FAILED)
     rig.step()
     assert _launched(rig) == [("analyst_change", CARD_ID), ("analyst_change", CARD_ID)]
 
 
 def test_ending_a_card_waits_for_its_running_worker(rig: Rig) -> None:
-    """「このカードを終える」は、走っている作業役が終わるまで終わりにしない（印を消すと、ほかの
-    カードの作業役が同時に起動しうる）。終われば終わり、ほかのカードの作業役が起動する。"""
+    """「このカードを終える」は、実行されているエージェントが終わるまで終わりにしない（印を消すと、
+    ほかの
+    カードのエージェントが同時に起動しうる）。終われば終わり、ほかのカードのエージェントが起動する。
+    """
     _inject(rig, "C8")
     other = _second_card(rig)
     rig.workers.hold.add("analyst_report")
@@ -1048,7 +1061,7 @@ def test_ending_a_card_waits_for_its_running_worker(rig: Rig) -> None:
 def test_auto_deletion_keeps_everything_when_the_experiment_name_is_not_a_place_name(
     rig: Rig, bad: str
 ) -> None:
-    """実験名が置き場の名前でない（空・`..`・区切り文字など）なら、そのカードの出力を何も消さない。"""
+    """実験名が保存先の名前でない（空・`..`・区切り文字など）なら、そのカードの出力を何も消さない。"""
     from odyssey_fx.evaluation.domain.search import SearchVerdict
 
     paths = _deletion_world(rig, SearchVerdict.BELOW_STANDARD)
@@ -1068,8 +1081,8 @@ def test_auto_deletion_keeps_everything_when_the_experiment_name_is_not_a_place_
 
 
 def test_auto_deletion_does_not_follow_or_remove_symbolic_links(rig: Rig, tmp_path: Path) -> None:
-    """置き場の中にリンクがあれば、その置き場を丸ごと残し、リンクの先を一覧にも書かない。置き場
-    そのものがリンクでも残す。リンクの無い置き場は従来どおり消す。"""
+    """保存先の中にリンクがあれば、その保存先を丸ごと残し、リンクの先を一覧にも書かない。保存先
+    そのものがリンクでも残す。リンクの無い保存先は従来どおり消す。"""
     import json
     import shutil
 
@@ -1140,7 +1153,8 @@ def test_the_allowed_list_names_the_design_commands_only() -> None:
 def test_a_bundle_that_needs_files_outside_the_allowed_list_stops_everything(
     rig: Rig, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """読む束を作る段で許可の一覧の外のファイルを求められたら（束を作る道具が知らせる）、作業役を
+    """エージェント入力用ディレクトリを作る段で許可の一覧の外のファイルを
+    求められたら（エージェント入力用ディレクトリを作るツールが知らせる）、エージェントを
     起動せず、当たったカードを添えて全体の停止（`SEALED_NEEDED`）。起動の印を残さない。"""
     from tests.fixtures.research_runner import FakeWorkers
     from tools.ops.research_runner.ports import BundleOutOfScope, WorkerRequest
@@ -1159,8 +1173,9 @@ def test_a_bundle_that_needs_files_outside_the_allowed_list_stops_everything(
 
 
 def test_a_worker_left_behind_that_hit_the_usage_limit_stops_everything(rig: Rig) -> None:
-    """段の外に残った作業役が利用上限で終わったら、印を外すだけでなく全体の停止（`USAGE_LIMIT`）
-    にし、同じ 1 歩でほかのカードの作業役を起動しない（Codex 1 巡目の指摘）。"""
+    """段の外に残ったエージェントが利用上限で終わったら、印を外すだけでなく全体の
+    停止（`USAGE_LIMIT`）
+    にし、同じ 1 歩でほかのカードのエージェントを起動しない（Codex 1 巡目の指摘）。"""
     _inject(rig, "C8")
     _second_card(rig)
     rig.workers.hold.add("analyst_report")
@@ -1174,7 +1189,7 @@ def test_a_worker_left_behind_that_hit_the_usage_limit_stops_everything(rig: Rig
     assert _launched(rig) == [("analyst_report", CARD_ID)]
 
 
-# --- 後追いの PR 2: 作業役の境目の破れは全体を止める（人間の決定 245） ---------------------------
+# --- 後追いの PR 2: エージェントの境目の破れは全体を止める（人間の決定 245） ----------------------
 
 
 def _tool_global(rig: Rig) -> dict[str, Any]:
@@ -1184,11 +1199,16 @@ def _tool_global(rig: Rig) -> dict[str, Any]:
 
 @pytest.mark.parametrize(
     "found",
-    ["写しが変わった: rules/d25_3_1.md", "束に増えたファイル: notes.md", "写しが消えた: x.md"],
+    [
+        "写しが変わった: rules/d25_3_1.md",
+        "エージェント入力用ディレクトリに増えたファイル: notes.md",
+        "写しが消えた: x.md",
+    ],
 )
 def test_a_boundary_breach_stops_everything_without_a_retry(rig: Rig, found: str) -> None:
-    """作業役の後に読むだけの束が書き換わっていた・増えていた・減っていたら、やり直さずに全体の
-    停止（`TOOL_FAILURE_GLOBAL`。自動の確かめでは外れない）。人間の「続ける」で外れ、段がもう
+    """エージェントの後に読むだけのエージェント入力用ディレクトリが
+    書き換わっていた・増えていた・減っていたら、やり直さずに全体の
+    停止（`TOOL_FAILURE_GLOBAL`。自動の検査では外れない）。人間の「続ける」で外れ、段がもう
     一度当たって起動する。"""
     _inject(rig, "C8")
     rig.workers.add("analyst_report", status=WorkerStatus.BOUNDARY_BROKEN, reason=found)
@@ -1215,7 +1235,7 @@ def test_a_boundary_breach_stops_everything_without_a_retry(rig: Rig, found: str
 
 
 def test_a_breach_by_a_worker_left_behind_also_stops_everything(rig: Rig) -> None:
-    """結果を捨てる作業役（段の外に残った印）でも、境目の破れは捨てずに全体の停止。"""
+    """結果を捨てるエージェント（段の外に残った印）でも、境目の破れは捨てずに全体の停止。"""
     _inject(rig, "C8")
     _second_card(rig)
     rig.workers.hold.add("analyst_report")

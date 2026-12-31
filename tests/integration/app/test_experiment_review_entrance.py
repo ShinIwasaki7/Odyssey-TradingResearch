@@ -71,6 +71,7 @@ from tests.fixtures.evaluation.trial_ledger import (
     experiment_id,
     finished,
     started,
+    without_candidate,
     write_ledger,
 )
 
@@ -155,12 +156,16 @@ def test_r5_the_step5_h2_executions_also_point_at_a_policy_version_that_is_not_c
 
     2026-12-03 改訂: 第 6 版を登録した（D34 §13.3）ので現行の版は第 6 版になり、対照は第 4 版〜
     第 6 版の要素を除いた登録簿にした。
+
+    2026-12-29 改訂: 第 7 版を登録した（D50 第11節の PR 6）ので現行の版は第 7 版になり、対照は
+    第 4 版〜
+    第 7 版の要素を除いた登録簿にした。
     """
     opening = _h2_started(experiment)
     refs = {basis.research_policy_ref for _, basis in opening.basis.items()}
     assert {(ref.policy_id, ref.version) for ref in refs} == {("research_policy", 3)}
     registry = load_research_policy_registry(research_policy_registry_path(REPO_ROOT))
-    assert current_standard_version(registry, "research_policy") == 6
+    assert current_standard_version(registry, "research_policy") == 7
     lines = chain([opening, finished(opening, verdict=SearchVerdict.MEETS_STANDARD)])
     rules = load_adoption_review_registry(adoption_review_registry_path(REPO_ROOT))
     target = ExperimentId(ContentDigest.sha256(experiment))
@@ -176,7 +181,7 @@ def test_r5_the_step5_h2_executions_also_point_at_a_policy_version_that_is_not_c
         )
 
     assert entrance(registry) == EntranceRejected(ReviewReason.ENTRY_POLICY_NOT_CURRENT)
-    without_v4 = tuple(item for item in registry if item.version not in (4, 5, 6))
+    without_v4 = tuple(item for item in registry if item.version not in (4, 5, 6, 7))
     assert isinstance(entrance(without_v4), EntranceAccepted)
 
 
@@ -265,6 +270,14 @@ def test_order_4_a_mechanism_check(tmp_path: Path) -> None:
 
 def test_order_5_an_execution_below_the_standard(tmp_path: Path) -> None:
     repo = _repo(tmp_path, _candidate(SearchVerdict.INSUFFICIENT_EVIDENCE))
+    _rejected(repo, tmp_path, "ENTRY_VERDICT_NOT_MEETS_STANDARD")
+
+
+def test_order_5_an_execution_that_did_not_run_the_candidate_variant(tmp_path: Path) -> None:
+    """候補の組を走らせていない版も、同じ「満たさない」の理由で断る（D68 §3.3）。"""
+    opening = _standard(started("a", purpose=StandardPurpose.STANDARD))
+    closing = without_candidate(finished(opening, verdict=SearchVerdict.BELOW_STANDARD))
+    repo = _repo(tmp_path, chain([opening, closing]))
     _rejected(repo, tmp_path, "ENTRY_VERDICT_NOT_MEETS_STANDARD")
 
 

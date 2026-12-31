@@ -28,6 +28,8 @@ from __future__ import annotations
 
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import FrozenInstanceError, dataclass
+from datetime import datetime
+from itertools import chain, pairwise
 from pathlib import PurePosixPath
 from types import MappingProxyType
 
@@ -61,7 +63,9 @@ __all__ = [
     "ReadableSnapshot",
     "VerifiedPartitionBars",
     "freeze_partition_bars",
+    "in_start_order",
     "readable_surface",
+    "require_allowed_partitions",
     "require_matching_partition_content",
     "require_not_frozen_legacy",
     "require_readable_snapshot",
@@ -158,7 +162,7 @@ class ReadableSnapshot:
 
     4点目以降を manifest だけでは確かめられないので、報告（`report`）も併せて受け取る。
     検査は**この型の中で完結させる**。呼び出し側（`ParquetSnapshotStore.open_readable`）に
-    だけ検査を置くと、型を直接組み立てる経路——別の読み取り実装や試験用の組み立て——が
+    だけ検査を置くと、型を直接組み立てる経路——別の読み取り実装やテスト用の組み立て——が
     素通りしてしまう。5点目が要るのは、重大な違反を含む報告をダイジェストごと保存すれば、
     構造的に無効なデータの snapshot が読めてしまうためである。
 
@@ -514,20 +518,57 @@ def require_readable_snapshot(
 
     if final_sources is not None and not isinstance(final_sources, FinalSources):
         raise MarketDataValueError(f"{label}.final_sources must be FinalSources or None")
+    require_allowed_partitions(snapshot, allowed_partitions, final_sources)
+    if not verified:
+        for partition_id in sorted(allowed_partitions, key=str):
+            manifest = _source_manifest(snapshot, partition_id, final_sources)
+            require_matching_partition_content(manifest, partition_id, frozen.get(partition_id, ()))
+    return frozen
+
+
+def require_allowed_partitions(
+    snapshot: ReadableSnapshot,
+    allowed_partitions: frozenset[PartitionId],
+    final_sources: FinalSources | None = None,
+) -> None:
+    """許可集合に、読んではいけない区分と、manifest に無い partition が無いことを確かめる。
+
+    足の中身は見ない。足を作らずに読む所（換算の 1 分足。D67 第3.3節）も、読む前にこれを通す。
+    """
     grant = None if final_sources is None else final_sources.grant
     _reject_quarantined(allowed_partitions)
     _reject_legacy_holdout(allowed_partitions)
     _reject_sealed_since_2024(allowed_partitions, grant)
     for partition_id in sorted(allowed_partitions, key=str):
-        source = None if final_sources is None else final_sources.manifest_of(partition_id)
-        manifest = snapshot.manifest if source is None else source
+        manifest = _source_manifest(snapshot, partition_id, final_sources)
         if manifest.partition_record(partition_id) is None:
             raise MarketDataValueError(
                 f"partition {partition_id} is not recorded in the snapshot manifest"
             )
-        if not verified:
-            require_matching_partition_content(manifest, partition_id, frozen.get(partition_id, ()))
-    return frozen
+
+
+def _source_manifest(
+    snapshot: ReadableSnapshot, partition_id: PartitionId, final_sources: FinalSources | None
+) -> SnapshotManifest:
+    """partition を照合する相手の manifest。最終評価の許可の並びにある物は、並びが指す方。"""
+    source = None if final_sources is None else final_sources.manifest_of(partition_id)
+    return snapshot.manifest if source is None else source
+
+
+def _start_value(bar: Bar) -> datetime:
+    return bar.interval.start.value
+
+
+def in_start_order(bars: Sequence[Bar]) -> tuple[Bar, ...]:
+    """開始の時刻の順に並べた、後から変更できない足の組。
+
+    もう並んでいる `tuple` は、写しと区別できないので、そのまま使う（派生の型は写し取る）。
+    """
+    if type(bars) is tuple and all(
+        a.interval.start.value <= b.interval.start.value for a, b in pairwise(bars)
+    ):
+        return bars
+    return tuple(sorted(bars, key=_start_value))
 
 
 def freeze_partition_bars(
@@ -542,10 +583,7 @@ def freeze_partition_bars(
 
     `MappingProxyType` と `tuple` の組で返すので、返り値自体も書き換えられない。
     """
-    frozen = {
-        partition_id: tuple(sorted(bars, key=lambda bar: bar.bar_start.value))
-        for partition_id, bars in partition_bars.items()
-    }
+    frozen = {partition_id: in_start_order(bars) for partition_id, bars in partition_bars.items()}
     return MappingProxyType(frozen)
 
 
@@ -690,11 +728,11 @@ class PartitionedBars:
         partition_bars: Mapping[PartitionId, Sequence[Bar]],
         allowed_partitions: frozenset[PartitionId],
     ) -> None:
-        by_series: dict[SeriesId, list[Bar]] = {}
+        by_series: dict[SeriesId, list[Sequence[Bar]]] = {}
         for partition_id, bars in partition_bars.items():
             if partition_id not in allowed_partitions:
                 continue
-            by_series.setdefault(partition_id.series, []).extend(bars)
+            by_series.setdefault(partition_id.series, []).append(bars)
         # 読み取り面は同じ run の複数の読み取り経路で共有される（`readable_surface`）ので、
         # 構築後は付け替えも中身の差し替えもできない形で持つ（D03 §6.1）。
         object.__setattr__(
@@ -702,8 +740,8 @@ class PartitionedBars:
             "_by_series",
             MappingProxyType(
                 {
-                    series: tuple(sorted(bars, key=lambda bar: bar.bar_start.value))
-                    for series, bars in by_series.items()
+                    series: in_start_order(parts[0] if len(parts) == 1 else [*chain(*parts)])
+                    for series, parts in by_series.items()
                 }
             ),
         )

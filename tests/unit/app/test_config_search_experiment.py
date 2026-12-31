@@ -1,8 +1,8 @@
 """探索の実験設定の読込と拒否（D09 §5.1・§5.5・§5.6・§6.1、D07 §18.2・§18.6 v2.9）。
 
 探索の実験設定は同梱の検証戦略 B の単一実行の実験設定を複製して書き換えたもの
-（`tests/fixtures/evaluation/search_experiments.py`）。研究ポリシーは試験用の版 3（2 fold）を
-作業場に作り、作業場の登録簿に載せる。拒否の試験は1か所だけ書き換えた実験設定を読む。
+（`tests/fixtures/evaluation/search_experiments.py`）。研究ポリシーはテスト用の版 3（2 fold）を
+作業場に作り、作業場の登録簿に載せる。拒否のテストは1か所だけ書き換えた実験設定を読む。
 """
 
 from __future__ import annotations
@@ -53,7 +53,7 @@ def _workspace(tmp_path: Path) -> Path:
         target = tmp_path / relative
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes((REPO_ROOT / relative).read_bytes())
-    # 登録簿はリポジトリの正本を写さず作業場で作る（正本の版 3 と試験用の版 3 が重ならないよう
+    # 登録簿はリポジトリの正本を写さず作業場で作る（正本の版 3 とテスト用の版 3 が重ならないよう
     # にする。2026-10-21 改訂で正本に版 3 を登録した）。
     append_registry_entry(tmp_path, "research_policy", 1)
     append_registry_entry(tmp_path, "research_policy", 2)

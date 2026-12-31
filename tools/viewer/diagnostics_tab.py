@@ -16,6 +16,8 @@
   小見出し「取引の診断（判定に使わない）」を見出しの文字で切り出し、「結果」と同じ変換
   （`markdown_html.convert`）で HTML にする。表を画面の側で作り直さない。見つからなければ
   「細かい表は『結果』の 9. 診断にあります」の 1 文を出す。
+- **費用の前提の注記**（D48 第9.6節）: 時刻で変わる幅の表を使った版だけ、見出しのすぐ下に灰色の枠で
+  出す（混ざる版・確かめられない版は別の文）。固定の幅の版と、理由の 1 文だけのタブには出さない。
 - **層の決まり**（D48 §8.2）: 評価の側から使うのは型と定数だけ（`tests/unit/tools/
   test_d48_diagnostics_tab.py` が import を確かめる）。
 """
@@ -35,6 +37,7 @@ from odyssey_fx.evaluation.domain.trade_excursions import POST_ENTRY_HORIZON_MIN
 from odyssey_fx.evaluation.domain.trade_segments import SegmentKind, TradingSession, TradingWeekday
 from odyssey_fx.evaluation.domain.variant import VARIANTS, Variant
 from tools.viewer.diagnostics_data import (
+    CostPremise,
     DiagnosticsState,
     DiagnosticsSummary,
     ExcursionPoints,
@@ -60,7 +63,8 @@ __all__ = [
 TAB_KEY: Final = "diagnostics"
 
 #: 細かい表を切り出す小見出しの文字（レポートの書き手 `search_report.py` の小見出しと同じ字句。
-#: 字句が変わったら `tests/unit/tools/test_d48_diagnostics_tab.py` の固定の期待値の試験が落ちる）。
+#: 字句が変わったら `tests/unit/tools/test_d48_diagnostics_tab.py` の固定の期待値のテストが
+#: 落ちる）。
 DETAIL_HEADING: Final = "取引の診断（判定に使わない）"
 #: 細かい表のある節（レポートの `## ` の見出しの書き出し）。
 _DIAGNOSIS_SECTION: Final = "9. 診断"
@@ -81,6 +85,7 @@ _STATE_WORDS: Final[Mapping[DiagnosticsState, str]] = {
     DiagnosticsState.BEFORE: "取引の診断の無い版",
     DiagnosticsState.UNREADABLE: "読めない",
     DiagnosticsState.UNAVAILABLE: "出せなかった",
+    DiagnosticsState.NOT_RUN: "実行していない",
 }
 
 #: 一番良い・悪い区分の表の名前（区分の名前の後ろに括弧で添える）。
@@ -609,10 +614,15 @@ def _table_range(detail: str) -> str:
     return f"（{min(numbers)}〜{max(numbers)}）"
 
 
-def _detail_part(details: Mapping[Variant, str]) -> str:
+def _detail_part(diagnostics: VersionDiagnostics, details: Mapping[Variant, str]) -> str:
     folds: list[str] = []
     for variant in VARIANTS:
         label = _GROUP_LABELS[variant]
+        if diagnostics.of(variant).state is DiagnosticsState.NOT_RUN:
+            folds.append(
+                f'<p class="diag-note">{label}は実行していないので、細かい表はありません。</p>'
+            )
+            continue
         detail = details.get(variant)
         if detail is None:
             folds.append(
@@ -650,7 +660,7 @@ def _basis(diagnostics: VersionDiagnostics) -> str:
         f'<p class="diag-basis">対象: 各 fold で選ばれた試行の、検証区間の完了取引 — {counts}。'
         f"{excluded}R = エントリーのときの、エントリー価格から最初のストップロスまでの損失の"
         "見込みの額。損益を「最初に取ったリスクの何倍か」でそろえた値です。2 つの組は、日足の"
-        "区切りなど時刻の扱いの仮説だけが違う走らせ方です。</p>"
+        "区切りなど時刻の扱いの仮説だけが違う実行です。</p>"
     )
 
 
@@ -664,8 +674,44 @@ _TAIL: Final = (
 )
 
 
-def tab_html(version: int, diagnostics: VersionDiagnostics, details: Mapping[Variant, str]) -> str:
-    """版 1 つの「診断」のタブの中身（D48 §3.3 の順）。
+#: 費用の前提の注記の題と文（D48 第9.6節。人間が見た見本の字句）。固定の幅の版には無い。
+_PREMISE_NOTES: Final[Mapping[CostPremise, tuple[str, str]]] = {
+    CostPremise.TIME_TABLE: (
+        "費用は時刻で変わる幅（仮定付き）",
+        "スプレッドを、時刻と曜日で変わる幅の表で計算した版です。「仮定付き」は、表の幅を実際の"
+        "取引との照合でまだ確かめていない、という意味です。固定の幅で計算した版とは費用の前提が"
+        "違うので、数字を並べて比べないでください（表の版は「結果」の 7. 比較の前提にあります）。",
+    ),
+    CostPremise.MIXED: (
+        "費用の前提が混ざっています",
+        "この版には、時刻と曜日で変わる幅の表（仮定付き）で計算した実行と、固定の幅で計算した実行の"
+        "両方があります。「仮定付き」は、表の幅を実際の取引との照合でまだ確かめていない、という意味"
+        "です。ほかの版と数字を並べて比べないでください（本数は「結果」の 7. 比較の前提にあり"
+        "ます）。",
+    ),
+    CostPremise.UNKNOWN: (
+        "費用の前提を確かめられません",
+        "時刻で変わる幅の表を使ったかどうかが、設定と記録で食い違うか、記録を読めません。ほかの版と"
+        "数字を並べて比べないでください。判定は変わりません。",
+    ),
+}
+
+
+def _premise_note(premise: CostPremise) -> str:
+    found = _PREMISE_NOTES.get(premise)
+    if found is None:
+        return ""
+    title, text = found
+    return f'<div class="diag-cost"><b>{_esc(title)}</b><p>{_esc(text)}</p></div>'
+
+
+def tab_html(
+    version: int,
+    diagnostics: VersionDiagnostics,
+    details: Mapping[Variant, str],
+    premise: CostPremise = CostPremise.FIXED,
+) -> str:
+    """版 1 つの「診断」のタブの中身（D48 §3.3 の順）。`premise` は費用の前提（D48 第9.6節）。
 
     両方の組が同じ「無い」状態（途中で止まった・実装の前）なら、見出しと理由の 1 文だけ
     （D48 §7.1）。それ以外は、組ごとの状態で 2 列に出す（要点を出さない組は、その列に理由の文）。
@@ -680,11 +726,12 @@ def tab_html(version: int, diagnostics: VersionDiagnostics, details: Mapping[Var
     return (
         '<div class="diag">'
         + head
+        + _premise_note(premise)
         + _LEAD
         + _basis(diagnostics)
         + _summary_table(diagnostics)
         + _segment_box(diagnostics)
-        + _detail_part(details)
+        + _detail_part(diagnostics, details)
         + _TAIL
         + "</div>"
     )
@@ -697,6 +744,11 @@ DIAGNOSTICS_CSS: Final = """
 .diag-chip { display: inline-block; background: var(--soft); border: 1px solid var(--line);
   border-radius: 999px; padding: 1px 10px; font-size: 12px; color: var(--muted);
   margin-left: 8px; font-weight: 600; vertical-align: 3px; }
+.diag-cost { border: 1px solid var(--line); border-left: 4px solid var(--muted);
+  border-radius: 4px; background: var(--soft); padding: 10px 14px; margin: 10px 0 14px;
+  max-width: 70em; }
+.diag-cost b { display: block; font-size: 15px; }
+.diag-cost p { margin: 3px 0 0; font-size: 13.5px; }
 .diag-lead { margin: 4px 0 6px; max-width: 60em; }
 .diag-basis { font-size: 13px; color: var(--muted); margin: 0 0 14px; max-width: 70em; }
 table.diag-summary { width: 100%; font-size: 14px; }

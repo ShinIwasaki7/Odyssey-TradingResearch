@@ -195,7 +195,7 @@ def verify_archive(read: ArchiveRead, plan: RefillPlan) -> DecodedTicks:
 
     応答の中身の sha256＝出所の記録、解凍した tick の内容のダイジェスト＝ファイル名＝出所の
     記録、出所の `<source_digest>`＝ディレクトリ名＝計画の設定から求めた値、出所の URL＝
-    置き場の `(銘柄, 時間)` と計画の URL の型から組み立て直した URL、tick の件数＝出所の記録。
+    保存先の `(銘柄, 時間)` と計画の URL の型から組み立て直した URL、tick の件数＝出所の記録。
     合わなければ `RefillStoreInconsistent`（W6）。
     """
     settings = plan.provider.settings

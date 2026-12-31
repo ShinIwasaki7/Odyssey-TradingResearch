@@ -1,16 +1,19 @@
-"""足から作った読み取りの面を、組ごとに 1 回だけ作り、使い回し、手放すこと（D65 第3.2節の 10）。
+"""足と、足から作った読み取りの面を、組ごとに 1 回だけ作り、使い回し、手放すこと（D65 第3.2節の 10、
+D67 第3.1節の 2・4）。
 
 `app.composition.BarSurfaces` は、探索の実験の組（標準・候補）ごとに 1 回だけ作り、その組の全部の
 バックテストに引数で渡す。ここで確かめること:
 
-- 1 本ずつの探索・再現・採用審査・前さばきで、作る回数が組の数と同じ。次の組の分を作る時には、
-  前の組の分が残っていない。終わった後には 1 つも残らない（弱い参照で見る。不要メモリの回収は
-  止めておくので、回収を待たないと消えない持ち方も見つかる）。
-- 並列の実行では、親は 1 つも作らない（親は子を起こす前に足を手放す。D26 §3.3）。
+- 1 本ずつの探索・再現・採用審査・事前スクリーニングで、作る回数が組の数と同じ。
+  次の組の分を作る時には、前の組の分が残っていない。終わった後には 1 つも残らない（弱い参照で見る。
+  不要メモリの回収は止めておくので、回収を待たないと消えない持ち方も見つかる）。
+- 候補の組の足を読む直前に、標準の組の足が 1 本も残っていない。遅延の設定がある場合・同じ版の
+  再実行（計算が全部使い回される場合）・再現・採用審査でも同じ。
+- 並列の実行と再現の親は、足も、足から作る面も、1 つも作らない。
 - 後の区間で使った面を前の区間のバックテストに使っても、作りたての面と保存物が 1 バイトも違わない。
 - 短い区間のバックテストの結線は、系列の全部の足を読まない（読んだ本数を数える）。
 - 研究のバックテストの面に、封印の許可を入れる欄も、許可も無い（D65 の仮置き 8【決定】）。許可が
-  通りうる 4 つの道（ビュー 2 つ・照合済みの足・公開フィードの組み立て）を、走らせた全部の
+  通りうる 4 つの道（ビュー 2 つ・照合済みの足・公開フィードの組み立て）を、実行した全部の
   バックテストで見る。
 
 場面は、標準と候補で足の値も無記録の足も違う小さな探索（`tests/fixtures/mt5/guard_scenes.py` の
@@ -47,6 +50,12 @@ from odyssey_fx.marketdata.domain.final_grant import FinalReadGrant
 from odyssey_fx.marketdata.domain.series import SeriesId
 from odyssey_fx.strategy.compiler.compiled import CompiledStrategy
 from tests.fixtures.mt5 import guard_scenes as scenes
+from tests.fixtures.synthetic.bar_reads import (
+    BarReads,
+    counts_when_called,
+    no_bar_reads,
+    watched_bar_reads,
+)
 from tests.fixtures.synthetic.counted import CountedBars
 
 _VERSION: Final = Path("runs/experiments") / scenes.SEARCH_EXPERIMENT_ID / "v1"
@@ -71,7 +80,7 @@ class _Builds:
     def __init__(self) -> None:
         #: 作った面が読む snapshot（作った順）。
         self.made: list[str] = []
-        #: バックテストが読む snapshot（走った順）。
+        #: バックテストが読む snapshot（実行した順）。
         self.runs: list[str] = []
         #: 組み立てた公開フィードの数。
         self.feeds = 0
@@ -89,18 +98,6 @@ class _Builds:
     def alive(self) -> int:
         """まだ残っている面の部品の数。"""
         return sum(part() is not None for part in self._parts)
-
-    def watch(self, monkeypatch: pytest.MonkeyPatch, module: Any, name: str) -> list[int]:
-        """`module` の関数 `name` が呼ばれるたびに、残っている面の部品の数を書き足す並び。"""
-        held: list[int] = []
-        call = getattr(module, name)
-
-        def watched(*args: Any, **kwargs: Any) -> Any:
-            held.append(self.alive)
-            return call(*args, **kwargs)
-
-        monkeypatch.setattr(module, name, watched)
-        return held
 
 
 @pytest.fixture
@@ -135,8 +132,8 @@ def builds(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Builds]:
         ("ExecutionSeriesView", _Execution),
     ):
         monkeypatch.setattr(composition, name, value)
+    monkeypatch.setattr(composition, "_research_surfaces", made)
     for module in (composition, screening):
-        monkeypatch.setattr(module, "_research_surfaces", made)
         monkeypatch.setattr(module, "_run_use_case", wired)
     gc.collect()
     gc.disable()
@@ -146,10 +143,16 @@ def builds(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Builds]:
         gc.enable()
 
 
+@pytest.fixture
+def reads() -> Iterator[BarReads]:
+    with watched_bar_reads() as seen:
+        yield seen
+
+
 @dataclasses.dataclass(frozen=True)
 class _Scene:
     workspace: scenes.SearchWorkspace
-    #: 並列で走らせた探索の出力（再現と審査が読む）。
+    #: 並列で実行した探索の出力（再現と審査が読む）。
     out: Path
 
     @property
@@ -165,7 +168,7 @@ class _Scene:
         ]
 
     def wiring(self, out: Path) -> composition.ReviewRunWiring:
-        """採用審査の、固定した試行の run の結線（全部の単位を走らせられる）。"""
+        """採用審査の、固定した試行の run の結線（全部の単位を実行できる）。"""
         repo = self.workspace.repo
         wiring = composition.review_run_wiring(
             manifest=read_experiment_manifest(self.out / _VERSION),
@@ -182,7 +185,7 @@ def scene(tmp_path_factory: pytest.TempPathFactory) -> Iterator[_Scene]:
     """探索を並列で 1 回通した場面。親が面を作ったら、その場で失敗する。"""
     root = tmp_path_factory.mktemp("bar-surfaces")
     with scenes.fixed_fingerprints() as patch:
-        workspace = scenes.build_search(root)
+        workspace = scenes.build_search(root, lengths=scenes.PARALLEL_LENGTHS, meets=True)
         out = root / "parallel"
         with pytest.MonkeyPatch.context() as parent:
 
@@ -191,8 +194,9 @@ def scene(tmp_path_factory: pytest.TempPathFactory) -> Iterator[_Scene]:
 
             parent.setattr(composition, "_research_surfaces", refuse)
             parent.setattr(parallel_search, "free_memory_bytes", lambda: 1 << 50)
-            shown = scenes.run_command(workspace.run_argv(out, "parallel"))
-        assert "2 つの子プロセスで並列に走らせる" in shown
+            with no_bar_reads():
+                shown = scenes.run_command(workspace.run_argv(out, "parallel"))
+        assert "2 つの子プロセスで並列に実行する" in shown
         assert patch is not None
         yield _Scene(workspace=workspace, out=out)
 
@@ -202,39 +206,116 @@ def test_the_parallel_parent_builds_nothing_and_the_children_run(scene: _Scene) 
     assert len(list(scene.out.glob("runs/*/result.json"))) > 2 * len(VARIANTS)
 
 
-def test_a_serial_search_builds_once_per_variant_and_lets_go(
-    scene: _Scene, builds: _Builds, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def test_the_parent_of_a_parallel_reproduction_makes_no_bars(
+    scene: _Scene, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    held = builds.watch(monkeypatch, composition, "write_search_report")
+    monkeypatch.setattr(parallel_search, "free_memory_bytes", lambda: 1 << 50)
+    argv = ["experiment", "reproduce", "--experiment-dir", str(scene.out / _VERSION)]
+    with no_bar_reads():
+        shown = scenes.run_command(
+            [*argv, *scene.common(tmp_path / "again"), "--variant-mode=parallel"]
+        )
+    assert "2 つの子プロセスで並列に再現する" in shown
+    assert "判定: REPRODUCED" in shown
+
+
+def _delayed(scene: _Scene, target: Path) -> Path:
+    """場面の実験に、足が 1 本遅れて届く設定を足した実験設定。"""
+    head, tail = scene.workspace.experiment.read_text(encoding="utf-8").split("evaluation:")
+    target.write_text(
+        f'{head}delay_scenario:\n  id: "one_bar_late"\n  version: 1\n  rules:\n'
+        '    - {kind: "INJECTED_BAR_DELAY", series: "USDJPY/1h/bid",'
+        f' bar_start: "{scenes.first_search_hour(3)}", delay: "150m"}}\n\nevaluation:{tail}',
+        encoding="utf-8",
+    )
+    return target
+
+
+def _held_when_writing(
+    patch: pytest.MonkeyPatch, name: str, builds: _Builds, reads: BarReads
+) -> list[tuple[int, int]]:
+    """書き出しの関数 `name` が呼ばれるたびの、残っている面の部品の数と足の本数。"""
+    return counts_when_called(patch, composition, name, lambda: (builds.alive, reads.held))
+
+
+@pytest.mark.parametrize("delayed", [False, True])
+def test_a_serial_search_builds_once_per_variant_and_lets_go(
+    scene: _Scene,
+    builds: _Builds,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    delayed: bool,
+) -> None:
+    """2 回目（同じ版の再実行）は計算が全部使い回され、最初に足を読むのは取引の診断の口になる。"""
+    argv = scene.workspace.run_argv(tmp_path / "out", "serial")
+    if delayed:
+        experiment = _delayed(scene, tmp_path / "delayed.yaml")
+        argv[argv.index(str(scene.workspace.experiment))] = str(experiment)
     scene.workspace.empty_ledger()
-    scenes.run_command(scene.workspace.run_argv(tmp_path / "out", "serial"))
-    assert builds.made == scene.pair
-    assert builds.feeds == len(builds.runs) > 2 * len(VARIANTS)
-    assert held == [0], "レポートを書く時に、最後の組の面が残っている"
+    for attempt in (1, 2):
+        with watched_bar_reads() as reads, monkeypatch.context() as patch:
+            held = _held_when_writing(patch, "write_search_report", builds, reads)
+            scenes.run_command(argv)
+            assert builds.made == scene.pair, attempt
+            assert builds.feeds == len(builds.runs) > 2 * len(VARIANTS)
+            assert held == [(0, 0)], "レポートを書く時に、最後の組の面か足が残っている"
+            assert builds.alive == 0
+            assert reads.snapshots() == scene.pair, attempt
+            assert reads.held_before(scene.workspace.candidate) == 0, attempt
+            assert reads.held == 0, attempt
+
+
+def test_a_search_that_does_not_need_the_candidate_never_reads_its_bars(
+    builds: _Builds, tmp_path: Path
+) -> None:
+    """標準の組が満たさない版は、候補の組の足を 1 本も読まず、面も作らない（D68 §3.1）。"""
+    workspace = scenes.build_search(tmp_path)
+    with watched_bar_reads() as reads:
+        scenes.run_command(workspace.run_argv(tmp_path / "out", "serial"))
+        assert reads.snapshots() == [workspace.standard]
+        assert reads.held == 0
+    assert builds.made == [workspace.standard]
     assert builds.alive == 0
 
 
 def test_a_serial_reproduction_builds_once_per_variant_and_lets_go(
-    scene: _Scene, builds: _Builds, tmp_path: Path
+    scene: _Scene,
+    builds: _Builds,
+    reads: BarReads,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    held = _held_when_writing(monkeypatch, "write_reproduction", builds, reads)
     argv = ["experiment", "reproduce", "--experiment-dir", str(scene.out / _VERSION)]
     shown = scenes.run_command([*argv, *scene.common(tmp_path / "again"), "--variant-mode=serial"])
     assert "判定: REPRODUCED" in shown
+    assert held == [(0, 0)], "再現の記録を書く時に、最後の組の面か足が残っている"
     assert builds.made == scene.pair
     assert len(builds.runs) > 2 * len(VARIANTS)
     assert builds.alive == 0
+    assert reads.snapshots() == scene.pair
+    assert reads.held_before(scene.workspace.candidate) == 0
+    assert reads.held == 0
 
 
 def test_a_screening_builds_once_for_all_trials_and_lets_go(
-    scene: _Scene, builds: _Builds, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    scene: _Scene,
+    builds: _Builds,
+    reads: BarReads,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    held = builds.watch(monkeypatch, screening, "screen_card")
+    held = counts_when_called(monkeypatch, screening, "screen_card", lambda: builds.alive)
     argv = ["experiment", "screen", "--experiment", str(scene.workspace.experiment)]
     scenes.run_command([*argv, *scene.common(tmp_path / "screen"), "--card", "c_test_surfaces"])
     assert builds.made == [scene.workspace.standard]
     assert builds.runs == [scene.workspace.standard] * 2
     assert held == [0], "合図を比べる時に、バックテストの面が残っている"
     assert builds.alive == 0
+    # 足は、合図の比べ（1 分足の口）まで読み直さずに使う。
+    assert reads.snapshots() == [scene.workspace.standard]
+    assert len(reads.reads) == len({path for path, _ in reads.reads})
+    assert reads.held == 0
 
 
 def _length(interval: Interval) -> timedelta:
@@ -244,7 +325,7 @@ def _length(interval: Interval) -> timedelta:
 def _units(
     wiring: composition.ReviewRunWiring, variant: Variant, phase: TrialPhase | None = None
 ) -> list[tuple[RunConfig, CompiledStrategy]]:
-    """組の単位の設定（試行 → 区間の順）。同じ設定（前の fold の検証と次の選定）は 1 つにする。"""
+    """組の単位の設定（試行 → 区間の順）。（同じ設定は 1 つにする）。"""
     found: dict[RunConfig, CompiledStrategy] = {}
     for trial in wiring.prepared.trials:
         assert trial.compiled is not None
@@ -255,17 +336,19 @@ def _units(
 
 
 def test_the_review_runs_build_once_per_variant_and_let_go(
-    scene: _Scene, builds: _Builds, tmp_path: Path
+    scene: _Scene, builds: _Builds, reads: BarReads, tmp_path: Path
 ) -> None:
-    """採用審査は、組ごとに全部の検証区間を続けて走らせる（`app.adoption_review._fixed_run`）。"""
+    """採用審査は、組ごとに全部の検証区間を続けて実行する（`app.adoption_review._fixed_run`）。"""
     wiring = scene.wiring(tmp_path)
     for variant in VARIANTS:
         for config, compiled in _units(wiring, variant, TrialPhase.VALIDATION):
             wiring.runner.run(config, compiled)
     assert builds.made == scene.pair
-    assert builds.alive > 0
-    del wiring
-    assert builds.alive == 0
+    assert reads.snapshots() == scene.pair
+    assert reads.held_before(scene.workspace.candidate) == 0
+    assert builds.alive > 0 and reads.held > 0
+    wiring.runner.release()
+    assert builds.alive == 0 and reads.held == 0
 
 
 def _tree(root: Path) -> dict[str, str]:
@@ -285,13 +368,12 @@ def test_surfaces_that_served_a_later_interval_write_the_same_bytes(
     units = sorted(
         _units(shared, variant), key=lambda unit: unit[0].run_interval.start.value, reverse=True
     )
-    assert len({config.run_interval for config, _ in units}) == 3
+    assert len({config.run_interval for config, _ in units}) == 6
     for config, compiled in units:
         shared.runner.run(config, compiled)
     assert len(builds.made) == 1
     del shared
     runner = fresh.runner
-    assert isinstance(runner, composition._SearchRunner)
     for config, compiled in units:
         runner.run(config, compiled)
         runner.release()
@@ -324,7 +406,7 @@ def test_the_wiring_of_a_short_run_does_not_walk_all_bars(
         return times(**kwargs)
 
     class _Wired(Exception):
-        """結線が終わった（バックテストは走らせない）。"""
+        """結線が終わった（バックテストは実行しない）。"""
 
     def stop(*args: Any, **kwargs: Any) -> None:
         raise _Wired
@@ -338,8 +420,8 @@ def test_the_wiring_of_a_short_run_does_not_walk_all_bars(
     )
     with pytest.raises(_Wired):
         wiring.runner.run(config, compiled)
-    # 足は 7 日分、区間は 1 日。全件を 1 回でも調べれば、読んだ本数は系列の本数以上になる。
-    assert _length(config.run_interval) == timedelta(days=1)
+    # 足は 7 日分、区間は 6 時間。全件を 1 回でも調べれば、読んだ本数は系列の本数以上になる。
+    assert _length(config.run_interval) == timedelta(hours=6)
     long = {series: bars for series, bars in counted.items() if len(bars) >= 100}
     assert {series.timeframe.id for series in long} == {"1m", "15m", "1h"}
     for series, bars in long.items():

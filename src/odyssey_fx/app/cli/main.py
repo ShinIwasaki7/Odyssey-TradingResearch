@@ -35,10 +35,10 @@ CLI ライブラリは段階2まで標準の `argparse` を使う（ADR-0028）�
   封印の閲覧について、「違反でない」の行を品質確認の閲覧の記録に 1 行足す。commit も push もせず、
   封印の状態を変えない（ADR-0035 の追補 2026-12-27）。
 - `odyssey-fx experiment fix` / `fix-check` / `fix-show`（順 11 の PR 4c）: 採用審査で「進める」に
-  なった候補の固定の前の確かめ（D09 §9.11.10 の 9 項目）を行い、通れば固定の記録
-  `research/candidate_fixes/<experiment_id>/<execution>/<fix_no>.yaml` を作業木に書く。終了コード
-  0 = 合格、8 = 固定の延期（窓の長さだけ）、7 = 固定しない、2 = 読込の誤り、1 = 書けなかった。
-  申告は求めない（決定 150）。
+  なった候補の固定の前の検査（D09 §9.11.10 の 9 項目）を行い、通れば固定の記録
+  `research/candidate_fixes/<experiment_id>/<execution>/<fix_no>.yaml` を worktree に書く。終了
+  コード 0 = 合格、8 = 固定の延期（窓の長さだけ）、7 = 固定しない、2 = 読込の誤り、1 =
+  書けなかった。申告は求めない（決定 150）。
 - `odyssey-fx experiment review`（順 6 の R3）: 探索の実験の 1 つの実行を、事前に固定した規則で
   採用審査し、結果を審査台帳 `research/adoption_reviews.jsonl` に 1 行足す（D16 §11）。入口の検査は
   試行台帳と登録簿だけで行い、候補でない実行は何も書かずに「進めない」（終了コード 7）。標準出力には
@@ -97,10 +97,8 @@ from odyssey_fx.common.time import Interval, UtcTime
 from odyssey_fx.evaluation.adapters.report import ReportWrite
 from odyssey_fx.evaluation.application.manifest import METRIC_SET_VERSION
 from odyssey_fx.evaluation.application.ports import ResultReadFailure
-from odyssey_fx.evaluation.application.run_experiment import (
-    ExperimentRefusal,
-    ReproductionVerdict,
-)
+from odyssey_fx.evaluation.application.reproduction import ReproductionVerdict
+from odyssey_fx.evaluation.application.run_experiment import ExperimentRefusal
 from odyssey_fx.evaluation.domain.adoption_review import (
     ReviewReason,
     ReviewResult,
@@ -169,8 +167,8 @@ _EXIT_NOT_REPRODUCED = 6
 _EXIT_REVIEW_DO_NOT_PROCEED = 7
 _EXIT_REVIEW_DEFERRED = 8
 #: 同じ版の実行中の印のロックが取れない拒否（D26 仮置き 11・§3.8 の 3。何も書かない）。既存の
-#: 0〜9 と重ならない専用の値。実行器はこの値を run の失敗に数えず、待ってから走らせ直す（D25 の
-#: 仮置き 36）。
+#: 0〜9 と重ならない専用の値。Voyager Research Engine はこの値を run の失敗に数えず、待ってから
+#: 実行し直す（D25 の仮置き 36）。
 _EXIT_EXECUTION_LOCKED = 10
 
 #: `data refill plan` と `data refill finalize` に共通の既定のパス（D35 の PR 3-1）。
@@ -179,26 +177,28 @@ _DEFAULT_REFILL_TIMEFRAMES = Path("configs/calendars/timeframes_v1.yaml")
 
 
 def _add_variant_mode(command: argparse.ArgumentParser) -> None:
-    """探索の実験の組の走らせ方の引数（D26-2 (a)。既定は今の順番）。"""
+    """探索の実験の実行方法の引数（D26-2 (a)。既定は順番）。"""
     command.add_argument(
         "--variant-mode",
         choices=[mode.value for mode in composition.VariantMode],
         default=composition.VariantMode.SERIAL.value,
         help=(
-            "探索の実験の標準と候補の組の走らせ方。serial = 今の順番（既定）、parallel = 2 つの"
-            "子プロセスで同時に走らせる（空きメモリが足りなければ順番に切り替える。D26 §3）"
+            "探索の実験の実行方法。どちらも標準の組 → 必要なら候補の組の順。serial = 1 つの"
+            "プロセスで順番に実行する（既定）、parallel = 1 つの組の計算を 2 つの子プロセスに"
+            "分ける（空きメモリが足りないか、検証の区間が別の期間の選定の区間と同じ版なら、順番に"
+            "切り替える。D68 §3.2）"
         ),
     )
 
 
 def _add_swap_tables(command: argparse.ArgumentParser) -> None:
-    """スワップの値の版の置き場の引数（D34 §5.3）。実験設定が `swap_table` を書くときだけ読む。"""
+    """スワップの値の版の保存先の引数（D34 §5.3）。実験設定が `swap_table` を書くときだけ読む。"""
     command.add_argument(
         "--swap-tables",
         type=Path,
         default=None,
         help=(
-            "スワップの値の版の置き場（data/swap_tables/）。実験設定が swap_table を書くときだけ"
+            "スワップの値の版の保存先（data/swap_tables/）。実験設定が swap_table を書くときだけ"
             "読む。既定は --snapshots の親の下の swap_tables"
         ),
     )
@@ -307,8 +307,8 @@ def build_parser() -> argparse.ArgumentParser:
         type=Path,
         default=None,
         help=(
-            "原データを実際に読む基点（既定は列対応の宣言の root。許可の対象と結果の置き場は"
-            "正規の置き場 data/raw/oanda_mt5/<取得日>/ のまま）"
+            "原データを実際に読む基点（既定は列対応の宣言の root。許可の対象と結果の保存先は"
+            "正規の保存先 data/raw/oanda_mt5/<取得日>/ のまま）"
         ),
     )
     verify_raw.add_argument(
@@ -322,7 +322,7 @@ def build_parser() -> argparse.ArgumentParser:
         type=Path,
         default=None,
         help=(
-            "結果の JSON の書き出し先（置き場・ハッシュ・合否・閲覧の識別子だけ。省略可。"
+            "結果の JSON の書き出し先（保存先・ハッシュ・合否・閲覧の識別子だけ。省略可。"
             "既にあれば失敗）"
         ),
     )
@@ -481,8 +481,8 @@ def build_parser() -> argparse.ArgumentParser:
         type=Path,
         default=None,
         help=(
-            "基準との比べで基準の実験を探す根（実行器が AWS で走った基準の使い捨ての写しを渡す。"
-            "D45 第18節）"
+            "基準との比べで基準の実験を探すルートディレクトリ（Voyager Research Engine が AWS で"
+            "実行した基準の使い捨ての写しを渡す。D45 第18節）"
         ),
     )
     add_screen_parser(experiment)
@@ -502,8 +502,8 @@ def build_parser() -> argparse.ArgumentParser:
         type=Path,
         default=None,
         help=(
-            "試行台帳と研究ポリシーの版の登録簿を読むリポジトリの根（探索の実験では必須。"
-            "単一実行の実験では使わない。D09 §11.4）"
+            "試行台帳と研究ポリシーの版の登録簿を読むリポジトリのルートディレクトリ"
+            "（探索の実験では必須。単一実行の実験では使わない。D09 §11.4）"
         ),
     )
     ledger_command = experiment.add_parser(
@@ -515,7 +515,10 @@ def build_parser() -> argparse.ArgumentParser:
         "--repo-root",
         type=Path,
         required=True,
-        help="試行台帳（research/trial_ledger.jsonl）と研究ポリシーの版の登録簿を読むリポジトリの根",
+        help=(
+            "試行台帳（research/trial_ledger.jsonl）と研究ポリシーの版の登録簿を読む"
+            "リポジトリのルートディレクトリ"
+        ),
     )
     ledger_command.add_argument(
         "--out",
@@ -544,7 +547,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--repo-root",
         type=Path,
         default=Path("."),
-        help="試行台帳・登録簿・審査の規則のファイル・審査台帳を読むリポジトリの根",
+        help="試行台帳・登録簿・審査の規則のファイル・審査台帳を読むリポジトリのルートディレクトリ",
     )
     review_command.add_argument(
         "--experiment-dir",
@@ -627,7 +630,10 @@ def _add_final_validate_parser(
     )
     final.add_argument("--execution", type=int, required=True, help="実行番号（試行台帳の番号）")
     final.add_argument(
-        "--repo-root", type=Path, default=Path("."), help="リポジトリの根（git の作業木）"
+        "--repo-root",
+        type=Path,
+        default=Path("."),
+        help="リポジトリのルートディレクトリ（git の worktree）",
     )
     final.add_argument(
         "--snapshots",
@@ -667,14 +673,14 @@ def _add_fix_parsers(
     fix = experiment.add_parser(
         "fix",
         help=(
-            "採用審査で「進める」になった候補の固定の前の確かめ（9 項目）を行い、通れば固定の記録を"
-            "作業木に書く（commit・PR・merge はしない。D09 §9.11.10）"
+            "採用審査で「進める」になった候補の固定の前の検査（9 項目）を行い、通れば固定の記録を"
+            " worktree に書く（commit・PR・merge はしない。D09 §9.11.10）"
         ),
     )
     fix.set_defaults(command="experiment_fix")
     check = experiment.add_parser(
         "fix-check",
-        help="作業木の既存の固定の記録に固定の前の確かめ（9 項目）を当て直す（何も書かない）",
+        help="worktree の既存の固定の記録に固定の前の検査（9 項目）を当て直す（何も書かない）",
     )
     check.set_defaults(command="experiment_fix_check")
     for parser in (fix, check):
@@ -688,7 +694,10 @@ def _add_fix_parsers(
             "--execution", type=int, required=True, help="実行番号（試行台帳の番号）"
         )
         parser.add_argument(
-            "--repo-root", type=Path, default=Path("."), help="リポジトリの根（git の作業木）"
+            "--repo-root",
+            type=Path,
+            default=Path("."),
+            help="リポジトリのルートディレクトリ（git の worktree）",
         )
         parser.add_argument(
             "--snapshots",
@@ -705,7 +714,7 @@ def _add_fix_parsers(
             "書き誤りの直しだけ。仮置き F1-12）"
         ),
     )
-    fix.add_argument("--dry-run", action="store_true", help="確かめだけを行い、何も書かない")
+    fix.add_argument("--dry-run", action="store_true", help="検査だけを行い、何も書かない")
     check.add_argument(
         "--record",
         type=Path,
@@ -725,7 +734,10 @@ def _add_fix_parsers(
     )
     show.add_argument("--execution", type=int, required=True, help="実行番号")
     show.add_argument(
-        "--repo-root", type=Path, default=Path("."), help="リポジトリの根（git の作業木）"
+        "--repo-root",
+        type=Path,
+        default=Path("."),
+        help="リポジトリのルートディレクトリ（git の worktree）",
     )
 
 
@@ -759,7 +771,7 @@ def _add_gate_parsers(top: argparse._SubParsersAction[argparse.ArgumentParser]) 
         "--repo-root",
         type=Path,
         default=Path("."),
-        help="リポジトリの位置（品質確認の閲覧の記録と git の作業木。既定は現在のディレクトリ）",
+        help="リポジトリの位置（品質確認の閲覧の記録と git の worktree。既定は現在のディレクトリ）",
     )
     judge.add_argument(
         "--snapshots",
@@ -789,9 +801,9 @@ def _add_gate_parsers(top: argparse._SubParsersAction[argparse.ArgumentParser]) 
         "--repo-root",
         type=Path,
         default=Path("."),
-        help="行を足す作業フォルダの根（既定は現在のディレクトリ）",
+        help="行を足す作業フォルダのルートディレクトリ（既定は現在のディレクトリ）",
     )
-    clear.add_argument("--dry-run", action="store_true", help="確かめだけを行い、何も書かない")
+    clear.add_argument("--dry-run", action="store_true", help="検査だけを行い、何も書かない")
 
 
 def _add_swap_parsers(top: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
@@ -841,13 +853,13 @@ def _add_spread_parsers(top: argparse._SubParsersAction[argparse.ArgumentParser]
         "--successor-root",
         type=Path,
         required=True,
-        help="後継の版を書く仮の置き場（版管理の外の、まだ無いフォルダ。親は先に作る）",
+        help="後継の版を書く仮の保存先（版管理の外の、まだ無いフォルダ。親は先に作る）",
     )
     accept.add_argument(
         "--repo-root",
         type=Path,
         default=Path("."),
-        help="設定と閲覧の記録のフォルダ（走らせるコードと同じ作業フォルダに限る）",
+        help="設定と閲覧の記録のフォルダ（実行するコードと同じ作業フォルダに限る）",
     )
     approve = spread.add_parser(
         "approve-sealed",
@@ -864,7 +876,7 @@ def _add_spread_parsers(top: argparse._SubParsersAction[argparse.ArgumentParser]
         "--successor-root",
         type=Path,
         required=True,
-        help="後継の版がある仮の置き場（版管理の外。取り込みに渡した物と同じ）",
+        help="後継の版がある仮の保存先（版管理の外。取り込みに渡した物と同じ）",
     )
 
 
@@ -901,7 +913,7 @@ def _add_refill_parsers(data: argparse._SubParsersAction[argparse.ArgumentParser
         help="絞り込む区間（任意。UTC の時刻 2 つ。足の区間がこの中に収まる対象足だけを残す）",
     )
     plan.add_argument(
-        "--out", type=Path, required=True, help="補充の置き場（data/raw/market/refill/）"
+        "--out", type=Path, required=True, help="補充の保存先（data/raw/market/refill/）"
     )
     plan.add_argument(
         "--snapshots",
@@ -939,13 +951,13 @@ def _add_refill_parsers(data: argparse._SubParsersAction[argparse.ArgumentParser
         help="取得できなかった時間ファイルを取り直しの対象に戻してから取得する（D03 §14.12）",
     )
     fetch.add_argument(
-        "--out", type=Path, required=True, help="補充の置き場（data/raw/market/refill/）"
+        "--out", type=Path, required=True, help="補充の保存先（data/raw/market/refill/）"
     )
     fetch.add_argument(
         "--repo-root",
         type=Path,
         default=Path("."),
-        help="リポジトリの位置（既定は現在のディレクトリ。補充の置き場の検査に使う）",
+        help="リポジトリの位置（既定は現在のディレクトリ。補充の保存先の検査に使う）",
     )
 
     finalize_command = refill.add_parser(
@@ -955,7 +967,7 @@ def _add_refill_parsers(data: argparse._SubParsersAction[argparse.ArgumentParser
     finalize_command.set_defaults(command="refill_finalize")
     finalize_command.add_argument("--plan", required=True, help="取得計画の識別子（plan_id）")
     finalize_command.add_argument(
-        "--out", type=Path, required=True, help="補充の置き場（data/raw/market/refill/）"
+        "--out", type=Path, required=True, help="補充の保存先（data/raw/market/refill/）"
     )
     finalize_command.add_argument(
         "--snapshots",
@@ -1044,7 +1056,7 @@ def _run_accept(args: argparse.Namespace, out: _Writer) -> int:
     ]
     out.line(f"受入れ対象: {len(targets)} ファイル（{len(symbol_specs)} 銘柄）")
 
-    # 補充分は読む前にすべて検算する（置き場所・識別子・ファイル・同じ計画の重複・重ねた補充分
+    # 補充分は読む前にすべて検算する（保存先・識別子・ファイル・同じ計画の重複・重ねた補充分
     # の渡し漏れ。D03 §14.11・§14.11.1 の W5）。どれかが合わなければ何も書かずに失敗する。
     refills = composition.load_refills_for_acceptance(
         refill_dirs=args.refill,
@@ -1093,7 +1105,7 @@ def _run_accept_mt5(args: argparse.Namespace, out: _Writer) -> int:
 
     研究期間の受入れ（`--sealed` なし）は、区分を OANDA MT5 の経路の境界で決め（ADR-0038 第0項の
     1）、封印の区分の足が現れれば何も書かずに失敗する（D03 §16.1、PR #109 の仮置き S2b-7）。原
-    ファイルは許可の値なしで読むので、封印の置き場の下と 2024-01-01 を越える要求のファイルは読まない
+    ファイルは許可の値なしで読むので、封印の保存先の下と 2024-01-01 を越える要求のファイルは読まない
     （ADR-0036 第8項。`read_symbol_files`）。さらに、読む前に確認済みハッシュの一覧（取得日ごとの
     `configs/datasources/oanda_mt5_m1_verified_raw_<取得日>.yaml`）と照合し、一覧が無い・載って
     いない・ハッシュが違うファイルがあれば何も読まずに止まる（ADR-0036 第8項、D03 §17.7）。画面に
@@ -1127,7 +1139,7 @@ def _run_accept_mt5(args: argparse.Namespace, out: _Writer) -> int:
     )
     sources = pending.manifest.sources
     unmatched = [item.path for item in sources if verified.sha256_of(item.path) != item.sha256]
-    if unmatched:  # pragma: no cover - 読む前の照合で止まる（照合の行が事実と違わないための確かめ）
+    if unmatched:  # pragma: no cover - 読む前の照合で止まる（照合の行が事実と違わないための検査）
         raise HoldoutAccessViolation(
             f"{len(unmatched)} source file(s) of the snapshot are not in the verified hash list"
             f" {verified.source} with the same SHA-256 (first: {unmatched[0]}); nothing is written"
@@ -1154,7 +1166,7 @@ def _run_accept_mt5(args: argparse.Namespace, out: _Writer) -> int:
     mt5_record = pending.manifest.conversion.mt5
     used = () if mt5_record is None else mt5_record.months
     out.line(f"受け入れた年月（API の時刻）: {' '.join(used) if used else 'なし'}")
-    out.line(f"原データの置き場: {(raw_root / args.fetch_date).as_posix()}")
+    out.line(f"原データの保存先: {(raw_root / args.fetch_date).as_posix()}")
     out.line(
         f"確認済みハッシュの一覧との照合: 一致（受け入れた原ファイル {len(sources)} 件がすべて"
         f"一覧 {verified.source}（SHA-256 {verified.source_sha256}）に載り、読む前のハッシュが"
@@ -1170,7 +1182,7 @@ def _run_accept_mt5(args: argparse.Namespace, out: _Writer) -> int:
 def _run_verify_raw_mt5(args: argparse.Namespace, out: _Writer) -> int:
     """研究期間の原ファイルの確認の読み取り（D03 §17.4。関所の品質確認の許可の下。1 通貨）。
 
-    出力は件数・置き場・ハッシュ・合否と不合格の理由の種類の名前・閲覧の識別子だけ（ADR-0040
+    出力は件数・保存先・ハッシュ・合否と不合格の理由の種類の名前・閲覧の識別子だけ（ADR-0040
     第1項の 5）。時刻・区間・価格を出さない。終了コードは、すべて合格なら 0、不合格のファイルが
     あれば 1、途中で止めた・許可が出ない・読む前の照合に外れたときも 1。
     """
@@ -1276,7 +1288,7 @@ def _run_accept_mt5_sealed(args: argparse.Namespace, out: _Writer) -> int:
         table = mt5_record.time_rule_table
         out.line(f"時刻の規則の表: {table}、変換の組 {args.variant}")
         out.line(f"受け入れた要求（API の時刻の年月）: {' '.join(mt5_record.months)}")
-    out.line(f"原データの置き場: {accepted.raw_location}")
+    out.line(f"原データの保存先: {accepted.raw_location}")
     out.line(
         f"銘柄の検査（D03 §16.3.1 の検査 3）: 合格（取得記録の point・digits・chart_mode と"
         f" {accepted.symbol_spec}・列対応の宣言の価格基準が一致）"
@@ -1472,7 +1484,7 @@ def _run_classify(args: argparse.Namespace, out: _Writer) -> int:
     final_id = str(finalized.snapshot_id)
 
     # 既に確定済みの snapshot は**上書きしない**。同じ原ファイル・設定・分類なら同じ最終
-    # 識別子になるので、確定をもう一度走らせると同じディレクトリを指す。そこには既に
+    # 識別子になるので、確定をもう一度実行すると同じディレクトリを指す。そこには既に
     # 承認（`approval`）と価格基準の宣言記録（`declaration_record`）が入っているかもしれず、
     # 書き直すとそれらが消える。承認は人間の確認の記録なので、黙って失わせない。
     # 検査は書き出しの最初に書き出し先を新しく作ることで行う（`_write_snapshot`、R4）。
@@ -1626,12 +1638,12 @@ def _refill_filter(args: argparse.Namespace) -> RefillFilter:
         raise ConfigError(f"絞り込みの指定が読めない: {exc}") from exc
 
 
-#: 補充の置き場（リポジトリからの相対。D03 §14.11）。
+#: 補充の保存先（リポジトリからの相対。D03 §14.11）。
 _REFILL_ROOT = Path("data/raw/market/refill")
 
 
 def _refill_root(args: argparse.Namespace) -> Path:
-    """`--out` が所定の補充の置き場 `<repo-root>/data/raw/market/refill` であることを確かめる。
+    """`--out` が所定の補充の保存先 `<repo-root>/data/raw/market/refill` であることを確かめる。
 
     snapshot の下や任意の場所に補充のファイルを書かない（D03 §14.2 の原則2・§14.11）。
     リンクを解いた絶対パスで比べ、違えば何も書かずに設定の誤りとして止める。
@@ -1640,7 +1652,7 @@ def _refill_root(args: argparse.Namespace) -> Path:
     given = args.out.resolve()
     if given != expected:
         raise ConfigError(
-            f"--out は補充の置き場 {expected} でなければならない（指定: {given}。"
+            f"--out は補充の保存先 {expected} でなければならない（指定: {given}。"
             "D03 §14.11）。何も書いていない"
         )
     return Path(args.out)
@@ -1917,7 +1929,7 @@ def _run_evaluate(args: argparse.Namespace, out: _Writer) -> int:
         ) from exc
 
     if args.metric_set_version not in METRIC_SET_VERSIONS:
-        # **式のある版だけを受ける**。版の番号だけを変えても評価は現在の版の式で走るので、
+        # **式のある版だけを受ける**。版の番号だけを変えても評価は現在の版の式で実行されるので、
         # 「別の指標集合で作った」と名乗る成果物ができてしまう（D07 §9.2 は版を評価の
         # 識別子の材料にしている）。実装が持つのは版 2 と版 3（D07 §5.5・§5.6。実装 PR の
         # 仮置き 53）。
@@ -2022,7 +2034,7 @@ def _check_lines(checks: Sequence[PolicyCheckResult]) -> list[str]:
 
 
 def _notice(text: str) -> None:
-    """実行の途中の知らせ（組の走らせ方・子の失敗。D26 §3.3・§3.4）を標準エラーへ1行出す。"""
+    """実行の途中の知らせ（組の実行方法・子の失敗。D26 §3.3・§3.4）を標準エラーへ1行出す。"""
     sys.stderr.write(text + "\n")
     sys.stderr.flush()
 
@@ -2097,10 +2109,14 @@ def _run_experiment_run(args: argparse.Namespace, out: _Writer) -> int:
         out.line(f"別プロセスで再現するには `{command}` を実行すること")
     search = result.search
     if search is not None:
-        out.line(f"判定: {search.verdict.value}（評価基準の用途: {search.purpose.value}）")
+        candidate_ran = search.variants.candidate is not None
+        basis = "" if candidate_ran else "。標準の組だけで決めた"
+        out.line(f"判定: {search.verdict.value}（評価基準の用途: {search.purpose.value}{basis}）")
         # 組の判定の内訳（2026-10-21 改訂。D09 §7.12）。
         for variant, item in search.variants.items():
             out.line(f"  {variant.value} の組の判定: {item.verdict.value}")
+        if not candidate_ran:
+            out.line("  候補の組: 実行していない（標準の組が満たさなかったため）")
         out.line(f"試行台帳の実行番号: {search.ledger_execution}")
         if result.failed_checks:
             out.line("事後検査に合格しなかった単位がある（どの単位かは試行記録にある。D09 §10.8）")
@@ -2114,7 +2130,8 @@ def _run_experiment_run(args: argparse.Namespace, out: _Writer) -> int:
         sys.stderr.write(
             f"失敗: レポートを書けなかった（結末記録と試行台帳の行は書き終えている）: "
             f"{outcome.report_error}。原因を直してから `odyssey-fx experiment report"
-            " --experiment-dir <実験の版のディレクトリ> --repo-root <リポジトリの根>` で作る\n"
+            " --experiment-dir <実験の版のディレクトリ>"
+            " --repo-root <リポジトリのルートディレクトリ>` で作る\n"
         )
         return _EXIT_FAILED
     return _EXPERIMENT_EXIT[result.status]
@@ -2228,7 +2245,7 @@ def _run_experiment_final_validate(args: argparse.Namespace, out: _Writer) -> in
 
 
 def _run_experiment_fix(args: argparse.Namespace, out: _Writer) -> int:
-    """固定の前の確かめと固定の記録の作成（出力は日数・件数・合否・理由の識別子だけ）。"""
+    """固定の前の検査と固定の記録の作成（出力は日数・件数・合否・理由の識別子だけ）。"""
     from odyssey_fx.app import candidate_fixation as fixing
 
     check = args.command == "experiment_fix_check"
@@ -2331,7 +2348,7 @@ def _run_spread_accept_sealed(args: argparse.Namespace, out: _Writer) -> int:
 
     取り込みの間に画面へ書かれた文はすべて捨て、`Exception` の下に無い急な停止（外部の部品の内部の
     異常など）も、種類の名前だけの文に替える。行の形は `tools/survey/sealed_run_lines.py` が照らす。
-    ここの文を直したら、そちらの一覧も直す（試験が落ちる）。
+    ここの文を直したら、そちらの一覧も直す（テストが落ちる）。
     """
     # 結線（関所を含む）は使うときだけ読み込む（`_run_swap_accept_sealed` と同じ理由）。
     from odyssey_fx.app import spread_sealed
@@ -2383,7 +2400,7 @@ def _run_spread_accept_sealed(args: argparse.Namespace, out: _Writer) -> int:
 def _run_spread_approve_sealed(args: argparse.Namespace, out: _Writer) -> int:
     """後継の版の承認の欄を書く（D50 の実装 PR 7 の確認ページ 3 回目の答え 4 = A）。
 
-    出力は識別子と承認者だけ。確かめに外れたら何も書かず、終了コード 1。
+    出力は識別子と承認者だけ。検査に外れたら何も書かず、終了コード 1。
     """
     from odyssey_fx.app import spread_approval  # 使うときだけ読み込む
 
@@ -2637,6 +2654,8 @@ def _run_experiment_review(args: argparse.Namespace, out: _Writer) -> int:
         sys.stderr.write(f"失敗: {exc}\n")
         return _EXIT_FAILED
     out.lines(_review_lines(outcome))
+    for text in outcome.unusable_files:
+        sys.stderr.write(f"注意: 審査に要るファイルを使えない: {text}\n")
     if outcome.sync_failed:
         sys.stderr.write(
             "注意: 審査台帳の行は書き終えたが、同期に失敗した（行は次の読込で有効。D16 §11.3）\n"
@@ -2714,11 +2733,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         sys.stderr.write(f"失敗: {exc}\n")
         return _EXIT_FAILED
     except composition.ExecutionLocked as exc:
-        # 同じ版の実行（かその組の子）がまだ動いている。何も書かずに拒否する（D26 仮置き 11）。
+        # 同じ版の実行（かその子）がまだ動いている。何も書かずに拒否する（D26 仮置き 11）。
         sys.stderr.write(f"拒否: {exc}\n")
         return _EXIT_EXECUTION_LOCKED
-    except composition.ParallelVariantsFailed as exc:
-        # 並列の実行で組の子が失敗・停止した（D26 §3.4 の S6。表に無い失敗。終了コード 1）。
+    except composition.ParallelRunFailed as exc:
+        # 並列の実行で子が失敗・停止した（D26 §3.4 の S6。表に無い失敗。終了コード 1）。
         sys.stderr.write(f"失敗: {exc}\n")
         return _EXIT_FAILED
     except (ConfigError, KernelValueError, FileNotFoundError, ValueError) as exc:

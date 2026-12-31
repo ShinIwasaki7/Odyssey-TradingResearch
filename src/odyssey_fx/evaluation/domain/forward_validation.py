@@ -9,7 +9,7 @@
 - **登録簿の要素**は `ForwardRulesEntry`（採用審査の規則の登録簿と同じ形。D16 §10.3）。
 - **固定の記録**（`research/candidate_fixes/<experiment_id>/<execution>/<fix_no>.yaml`。
   仮置き F1-2）の書式の型が `CandidateFix`。本モジュールは型と、型だけで決まる検査だけを持つ。
-  固定の記録の読込・固定の前の確かめ・長さと期間の計算は順 11 の PR 4c（人間の決定 189）で
+  固定の記録の読込・固定の前の検査・長さと期間の計算は順 11 の PR 4c（人間の決定 189）で
   `evaluation.domain.candidate_fixation`・`app.config.candidate_fix`・`app.candidate_fixation` に
   置いた。前向き検証の申請のコマンドは別の実装 PR（決定 75 の注記）。
   固定の記録には `T_fix`・`S`・`W`・`S'`・`E` を書かない（D09 §9.11.3・§9.11.6）。
@@ -82,7 +82,8 @@ FORWARD_VALIDATION_ID: Final = "forward_validation"
 CANDIDATE_FIX_SCHEMA_VERSION: Final = 1
 
 _NAME: Final = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*")
-#: 参照先の設定ファイルのパス（リポジトリの根からの相対。`/` 区切り、`..` と空の要素を許さない）。
+#: 参照先の設定ファイルのパス（リポジトリのルートディレクトリからの相対。`/` 区切り、`..` と空の
+#: 要素を許さない）。
 _RELATIVE_PATH: Final = re.compile(r"[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*")
 
 
@@ -173,7 +174,7 @@ class MinTradesSource(Enum):
 class FrequencySource(Enum):
     """頻度 `r` の出どころ（決定 72＝要決定 F1-B (a)）。"""
 
-    #: 採用審査の、組ごとに固定した試行を研究履歴の全 fold の検証区間で走らせた完了取引の件数。
+    #: 採用審査の、組ごとに固定した試行を研究履歴の全 fold の検証区間で実行した完了取引の件数。
     ADOPTION_REVIEW_FIXED_TRIAL_VALIDATION_FOLDS = "ADOPTION_REVIEW_FIXED_TRIAL_VALIDATION_FOLDS"
 
 
@@ -210,7 +211,7 @@ class PeriodEnd(Enum):
 
 
 class UsableWindow(Enum):
-    """固定の前の確かめの使える窓の定義（D09 §9.10.3 の 5、要決定 R2-9 (a)）。"""
+    """固定の前の検査の使える窓の定義（D09 §9.10.3 の 5、要決定 R2-9 (a)）。"""
 
     LATEST_CONTIGUOUS = "LATEST_CONTIGUOUS"
 
@@ -574,7 +575,7 @@ class CandidateFix:
     型だけで決まる検査:
 
     - `forward_rules` の id は `forward_validation`。
-    - `length_days` は 1 以上の整数（規則のファイルの下限との照合は固定の前の確かめの項目 5）。
+    - `length_days` は 1 以上の整数（規則のファイルの下限との照合は固定の前の検査の項目 5）。
     - `supersedes`（置き換える前の固定の記録）: 同じ実行を指すなら `fix_no − 1`。`fix_no` が 2 以上
       なら同じ実行の `fix_no − 1` を指す（置き換えのときだけ 2 以上のファイルが増える。仮置き
       F1-12）。別の実行を指すのは別の版の固定（D09 §9.11.9 の 2）。

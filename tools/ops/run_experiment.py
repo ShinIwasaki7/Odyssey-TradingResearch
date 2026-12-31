@@ -1,4 +1,4 @@
-"""実行の包み: 探索の実験を 1 本走らせ、終わったら研究の画面を必ず作り直す。
+"""実行の包み: 探索の実験を 1 本実行し、終わったら研究の画面を必ず作り直す。
 
 設計は計画書 D14 §2.3.1（2026-10-28 の人間の決定。D14 §0.5 の 7 回目、仮置き 17〜22）。実行の
 指示ごとに一時のスクリプトを書くと手順が抜ける（版 2 では画面の作り直しが抜けた）ので、手順を
@@ -13,20 +13,21 @@
    すぐに終わる。子のプロセスの標準出力と標準エラーは ``launcher.log``。``--foreground`` を
    付けると切り離さない。
 4. ``caffeinate -i /usr/bin/time -l -o time.log uv run --frozen odyssey-fx experiment run …
-   --variant-mode <方式>`` を走らせる。標準出力と標準エラーは ``console.log`` に保存し、読まない
+   --variant-mode <方式>`` を実行する。標準出力と標準エラーは ``console.log`` に保存し、読まない
    （判定が画面に出るため）。``caffeinate`` は新しいプロセスグループの先頭として起動し（``run_pid``
-   がそのグループの番号になる）、包み自身はそのグループに入らない（実行器がグループ全体に一時
-   停止・終了の合図を送っても、包みが 5〜7 を行えるように。D26 §3.8 の 2、D14 §2.3.1）。
+   がそのグループの番号になる）、包み自身はそのグループに入らない（Voyager Research Engine が
+   グループ全体に一時停止・終了の合図を送っても、包みが 5〜7 を行えるように。D26 §3.8 の 2、
+   D14 §2.3.1）。
 5. ``exit_code.txt`` と ``finished_at_utc.txt``（開始と同じ ISO 8601 の形。仮置き 20）を書く。
 6. （消した。D41 §5 の 2。人間の指示 2026-12-13「今の実際のトレードの図はやめてください」）
    もとは run の直後にトレードの図を作る段（D30 実装 PR 7）。包みは図を作らない。版の
-   ディレクトリに既にある ``charts/`` は消さない。番号は D14 §2.3.1 と実行器の説明との照合の
-   ために詰めない。
+   ディレクトリに既にある ``charts/`` は消さない。番号は D14 §2.3.1 と Voyager Research Engine の
+   説明との照合のために詰めない。
 7. run の終了コードによらず研究の画面を作り直してブラウザで開き、結果を
-   ``viewer_exit_code.txt`` と ``viewer.log`` に残す（仮置き 21）。画面の道具が失敗しても run の
+   ``viewer_exit_code.txt`` と ``viewer.log`` に残す（仮置き 21）。画面のツールが失敗しても run の
    扱いは変えない。
 
-図の段の関数（``refresh_charts`` と ``build_charts_command``）と図の道具
+図の段の関数（``refresh_charts`` と ``build_charts_command``）と図のツール
 （``tools.viewer.trade_charts``）は、AWS の計算機の側の図の段と一緒に D41 の実装 PR 5 で消した
 （D41 §5 の 3・4、D41-5 (a)）。戻すときは git の履歴から戻す。
 
@@ -38,13 +39,14 @@
     uv run python -m tools.ops.run_experiment \\
         --experiment configs/experiments/<名前>.yaml --repo <リポジトリ>
 
-組（標準・候補）の走らせ方は ``--variant-mode``（``parallel`` が既定、``serial`` は今の順番。
-D26-2 (a)・§3.8 の 1）。要求した方式を ``launch.json`` の ``variant_mode`` に書く（D26 仮置き 6。
-空きメモリの確かめで順番へ切り替えたかは ``console.log`` にだけ出る）。
+実行方法は ``--variant-mode``。どちらも標準の組 → 必要なら候補の組の順で、``parallel``（既定）は
+1 つの組の計算を 2 つの子プロセスに分け、``serial`` は 1 つのプロセスで順番に実行する（D68 §3.2、
+D26 §3.8 の 1）。要求した方式を ``launch.json`` の ``variant_mode`` に書く（D26 仮置き 6。
+空きメモリが足りないなどで順番へ切り替えたかは ``console.log`` にだけ出る）。
 
 ``--baseline-root <dir>`` を渡すと、``experiment run`` の引数の最後に同じ ``--baseline-root <dir>``
-を足す（基準との比べで基準の実験を探す根。研究の実行器が AWS で走った基準の使い捨ての写しを渡す。
-D45 第18節の仮置き 9）。渡さなければコマンドは今までと同じ。
+を足す（基準との比べで基準の実験を探すルートディレクトリ。Voyager Research Engine が AWS で実行した
+基準の使い捨ての写しを渡す。D45 第18節の仮置き 9）。渡さなければコマンドは今までと同じ。
 
 標準ライブラリと PyYAML、実験の名前の検査（`odyssey_fx.evaluation.domain.experiment`）だけを使う。
 """
@@ -72,7 +74,7 @@ from odyssey_fx.evaluation.domain.experiment import require_experiment_name
 EXIT_REFUSED = 2
 #: コマンドを起動できなかったときに書く終了コード（シェルの「見つからない」と同じ）。
 EXIT_NOT_STARTED = 127
-#: 組の走らせ方（`experiment run --variant-mode` の値。D26-2 (a)）。包みの既定は並列（D26 §3.8
+#: 実行方法（`experiment run --variant-mode` の値。D26-2 (a)）。包みの既定は並列（D26 §3.8
 #: の 1）。
 VARIANT_MODES = ("parallel", "serial")
 DEFAULT_VARIANT_MODE = "parallel"
@@ -87,7 +89,7 @@ class LaunchError(Exception):
 
 @dataclass(frozen=True)
 class Plan:
-    """1 回の実行の置き場とコマンドの材料。"""
+    """1 回の実行の保存先とコマンドの材料。"""
 
     experiment: str
     experiment_id: str
@@ -97,7 +99,8 @@ class Plan:
     snapshots: Path
     version_dir: Path
     variant_mode: str = DEFAULT_VARIANT_MODE
-    #: 基準との比べで基準の実験を探す根（D45 第18節の仮置き 9。`None` なら付けない）。
+    #: 基準との比べで基準の実験を探すルートディレクトリ（D45 第18節の仮置き 9。`None` なら
+    #: 付けない）。
     baseline_root: Path | None = None
 
     @property
@@ -148,9 +151,10 @@ def plan_from_args(args: argparse.Namespace) -> Plan:
 
 
 def build_run_command(plan: Plan) -> list[str]:
-    """run のコマンド（版 1・版 2 と同じ形に、組の走らせ方の引数を足したもの。D26 §7）。
+    """run のコマンド（版 1・版 2 と同じ形に、組の実行方法の引数を足したもの。D26 §7）。
 
-    基準の実験を探す根があるときだけ、最後に `--baseline-root` を足す（D45 第18節の仮置き 9）。
+    基準の実験を探すルートディレクトリがあるときだけ、最後に `--baseline-root` を足す（D45 第18節の
+    仮置き 9）。
     """
     command = [
         "caffeinate",
@@ -183,7 +187,7 @@ def build_run_command(plan: Plan) -> list[str]:
 
 def build_viewer_command(plan: Plan) -> list[str]:
     """研究の画面を作り直して開くコマンド（D14 §2.3 の 5）。カード・規則の図の台本・研究の実行
-    基盤の状態は主の作業木から読む（`--main-root`。D43 §5.3・§5.4.2、実装 PR 2）。"""
+    基盤の状態はメインの worktree から読む（`--main-root`。D43 §5.3・§5.4.2、実装 PR 2）。"""
     return [
         sys.executable,
         "-m",
@@ -233,7 +237,7 @@ def launch_facts(plan: Plan, started_at: str, *, mode: str) -> dict[str, Any]:
         "experiment_version": plan.experiment_version,
         "started_at_utc": started_at,
         "mode": mode,
-        # 要求した組の走らせ方（D26 仮置き 6。実際に並列で走ったかは run の中で決まり、ここには
+        # 要求した組の実行方法（D26 仮置き 6。実際に並列で実行されたかは run の中で決まり、ここには
         # 書かない）。
         "variant_mode": plan.variant_mode,
         "launcher_pid": None,
@@ -289,7 +293,7 @@ def prepare(plan: Plan, *, mode: str) -> None:
 
 
 def execute(plan: Plan) -> int:
-    """手順 4・5・7: run を走らせ、終了を記録し、研究の画面を作り直す。
+    """手順 4・5・7: run を実行し、終了を記録し、研究の画面を作り直す。
 
     手順 6（トレードの図）は D41 で消した（図を作らない）。run の終了コードを返す（画面の段の
     結果はこの値を変えない）。
@@ -298,7 +302,7 @@ def execute(plan: Plan) -> int:
     with (plan.version_dir / "console.log").open("wb") as console:
         try:
             # `caffeinate` を新しいプロセスグループの先頭にする（`run_pid` = グループの番号）。
-            # `experiment run` とその組の子はこのグループに入り、包みは入らない（D26 §3.8 の 2）。
+            # `experiment run` とその子はこのグループに入り、包みは入らない（D26 §3.8 の 2）。
             process = subprocess.Popen(
                 build_run_command(plan),
                 cwd=plan.worktree,
@@ -331,7 +335,7 @@ def refresh_viewer(plan: Plan) -> int:
             check=False,
         )
     except OSError as exc:
-        code, stdout, stderr = EXIT_NOT_STARTED, "", f"画面の道具を起動できない: {exc}\n"
+        code, stdout, stderr = EXIT_NOT_STARTED, "", f"画面のツールを起動できない: {exc}\n"
     else:
         code, stdout, stderr = completed.returncode, completed.stdout, completed.stderr
     (plan.version_dir / "viewer.log").write_text(
@@ -342,7 +346,7 @@ def refresh_viewer(plan: Plan) -> int:
 
 
 def child_command(plan: Plan) -> list[str]:
-    """子のプロセスのコマンド。子は worktree で動くので、置き場はすべて絶対パスで渡す。"""
+    """子のプロセスのコマンド。子は worktree で動くので、保存先はすべて絶対パスで渡す。"""
     command = [
         sys.executable,
         "-m",
@@ -383,27 +387,32 @@ def _parser() -> argparse.ArgumentParser:
         "--experiment", required=True, help="worktree からの実験設定のパス（書式 v2）"
     )
     parser.add_argument(
-        "--repo", type=Path, required=True, help="メインの checkout の根（--out の置き場）"
+        "--repo",
+        type=Path,
+        required=True,
+        help="メインの checkout のルートディレクトリ（--out の保存先）",
     )
     parser.add_argument(
         "--worktree", type=Path, default=Path("."), help="実行する worktree（既定: いまの場所）"
     )
     parser.add_argument(
-        "--snapshots", type=Path, help="snapshot の置き場（既定: <repo>/data/snapshots）"
+        "--snapshots", type=Path, help="snapshot の保存先（既定: <repo>/data/snapshots）"
     )
     parser.add_argument(
         "--variant-mode",
         choices=VARIANT_MODES,
         default=DEFAULT_VARIANT_MODE,
-        help="組（標準・候補）の走らせ方（既定: parallel。serial は今の順番。D26-2 (a)）",
+        help="実行方法。標準の組 → 必要なら候補の組の順。parallel（既定）は 1 つの組の計算を 2 つの"
+        "子プロセスに分け、serial は 1 つのプロセスで順番に実行する（D68 §3.2）",
     )
     parser.add_argument(
         "--baseline-root",
         type=Path,
         default=None,
-        help="基準との比べで基準の実験を探す根（experiment run に渡す。D45 第18節）",
+        help="基準との比べで基準の実験を探すルートディレクトリ（experiment run に渡す。"
+        "D45 第18節）",
     )
-    parser.add_argument("--foreground", action="store_true", help="端末から切り離さずに走らせる")
+    parser.add_argument("--foreground", action="store_true", help="端末から切り離さずに実行する")
     parser.add_argument("--child", action="store_true", help=argparse.SUPPRESS)
     return parser
 
@@ -425,13 +434,13 @@ def main(argv: list[str] | None = None) -> int:
     try:
         pid = spawn_child(plan)
     except OSError as exc:
-        # 何も走っていないので、この起動が書いたファイルを消して再起動できるようにする
+        # 何も実行していないので、この起動が書いたファイルを消して再起動できるようにする
         # （PR #103 の仮置き 5 の人間の決定。D14 仮置き 27）。
         for name in ("launch.json", "started_at_utc.txt", "launcher.log"):
             (plan.version_dir / name).unlink(missing_ok=True)
         print(f"起動しない: 切り離した実行を起動できない: {exc}", file=sys.stderr)
         return EXIT_REFUSED
-    # 成績は出さない（置き場と PID だけ）。
+    # 成績は出さない（保存先と PID だけ）。
     print(f"実行を切り離して起動した: {plan.version_dir}（包みの PID {pid}）")
     return 0
 

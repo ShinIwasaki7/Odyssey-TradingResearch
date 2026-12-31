@@ -19,6 +19,7 @@ import polars as pl
 import pytest
 import yaml
 
+from odyssey_fx.app import composition
 from odyssey_fx.app.cli.main import main
 from odyssey_fx.app.config import ConfigError
 from odyssey_fx.app.config.experiment_v2 import _validated
@@ -28,12 +29,15 @@ from odyssey_fx.evaluation.adapters.fs_store import (
     EXPERIMENT_OUTCOME_FILE,
 )
 from odyssey_fx.marketdata.adapters.parquet_store import ParquetSnapshotStore
+from odyssey_fx.marketdata.application.snapshot_access import ReadableSnapshot
 from odyssey_fx.marketdata.domain.time_rule import TimeRuleVariant
 from tests.fixtures.mt5.conversion_workspace import (
     ConversionWorkspace,
     build_conversion_workspace,
     experiment_text,
 )
+from tests.fixtures.synthetic.bar_reads import no_bar_reads
+from tests.fixtures.synthetic.damaged_bars import damaging
 
 
 @pytest.fixture(scope="module")
@@ -87,7 +91,6 @@ def test_ct10_a_yen_settlement_with_a_conversion_snapshot_is_refused(
         name="usdjpy_with_conversion",
         snapshot=usdjpy,
         symbol="USDJPY",
-        strategy="configs/strategies/strategy_a_v1.yaml",
         conversion_line=f'conversion_snapshot: "{usdjpy}"\n',
     )
     code, output = _run(workspace, "usdjpy_with_conversion", text, tmp_path)
@@ -187,6 +190,70 @@ def test_ct9_each_pairing_item_is_checked_and_named(workspace: ConversionWorkspa
         require_conversion_pairing(execution, conversion, **{**kwargs, "calendar_version": 7})
 
 
+# --- 足のファイルが壊れているとき（D67 第3.1節の 3）------------------------------------
+
+
+def test_a_damaged_conversion_file_stops_before_anything_is_written(
+    workspace: ConversionWorkspace, tmp_path: Path
+) -> None:
+    eurusd, usdjpy, _ = _ids(workspace)
+    text = experiment_text(
+        name="eurusd_damaged_conversion",
+        snapshot=eurusd,
+        conversion_line=f'conversion_snapshot: "{usdjpy}"\n',
+    )
+    path = workspace.snapshots_root / usdjpy / "USDJPY_1m_bid/RESEARCH_HISTORY/bars.parquet"
+    with damaging() as damage, no_bar_reads():
+        damage(path, "a row is missing")
+        code, output = _run(workspace, "eurusd_damaged_conversion", text, tmp_path / "out")
+    assert code == 1, output
+    assert f"失敗: the bar file {path} cannot be used" in output
+    assert _no_runs(tmp_path / "out")
+    assert not (tmp_path / "out/runs/experiments").exists()
+
+
+@pytest.mark.parametrize(
+    ("kind", "reason"),
+    [
+        ("missing", "partition file not found"),
+        ("truncated", "cannot be used: ComputeError"),
+        ("a column is missing", "the columns are"),
+        ("a flipped mark", "but the manifest records"),
+        ("a row is missing", "but the manifest records"),
+        ("another price", "but the manifest records"),
+        ("an empty cell", "1 row(s) have an empty cell"),
+    ],
+)
+def test_a_conversion_file_that_changes_after_the_check_stops_the_run_with_the_reason(
+    workspace: ConversionWorkspace,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    kind: str,
+    reason: str,
+) -> None:
+    """準備の照合の後に替わったファイルは、円に直す値を読むときに見つかる（D67 第3.3節）。"""
+    eurusd, usdjpy, _ = _ids(workspace)
+    text = experiment_text(
+        name="eurusd_late_damage",
+        snapshot=eurusd,
+        conversion_line=f'conversion_snapshot: "{usdjpy}"\n',
+    )
+    path = workspace.snapshots_root / usdjpy / "USDJPY_1m_bid/RESEARCH_HISTORY/bars.parquet"
+    check = composition.require_recorded_files
+    with damaging() as damage:
+
+        def checked(root: Path, snapshot: ReadableSnapshot) -> None:
+            check(root, snapshot)
+            if str(snapshot.snapshot_id) == usdjpy:
+                damage(path, kind)
+
+        monkeypatch.setattr(composition, "require_recorded_files", checked)
+        code, output = _run(workspace, "eurusd_late_damage", text, tmp_path / "out")
+    assert code == 1, output
+    assert reason in output and str(path) in output
+    assert not list((tmp_path / "out").rglob("result.json"))
+
+
 # --- CT-26・CT-17: 研究期間の run --------------------------------------------------
 
 
@@ -262,3 +329,41 @@ def test_ct15_a_mid_bar_resumption_converts_with_the_minute_that_ended_just_befo
 
     assert observed("MARK_TO_MARKET")["2026-01-23T20:36:00Z"] == "2026-01-23T20:35:00Z"
     assert observed("FILL")["2026-01-23T20:45:00Z"] == "2026-01-23T20:44:00Z"
+
+
+def test_each_leg_of_a_two_leg_run_is_observed_on_its_own_minutes(
+    workspace: ConversionWorkspace, tmp_path: Path
+) -> None:
+    """USDCHF の run の脚は 2 本で、1 本目は取引する通貨の、2 本目は USDJPY の 1 分足から引く。
+
+    20:36 の時価評価では、USDCHF の 20:34〜20:36 が無記録なので、2 本の観測の時刻が違う。
+    """
+    text = experiment_text(
+        name="usdchf_converted",
+        snapshot=workspace.snapshots[("USDCHF", TimeRuleVariant.STANDARD)],
+        symbol="USDCHF",
+        conversion_line=f'conversion_snapshot: "{_ids(workspace)[1]}"\n',
+    )
+    code, output = _run(workspace, "usdchf_converted", text, tmp_path)
+    assert code == 0, output
+    (path,) = (tmp_path / "runs").glob("*/EVIDENCE.parquet")
+    evidence = pl.read_parquet(path)
+
+    def legs(kind: str, at: str) -> list[tuple[str, str, bool]]:
+        rows = evidence.filter(
+            (pl.col("kind") == kind) & (pl.col("at_time") == f"2026-01-23T{at}:00Z")
+        )
+        (path,) = {item for paths in rows["conversion_paths"].to_list() for item in paths}
+        return [
+            (leg["series"], leg["observed_at"][11:16], leg["inverted"])
+            for leg in json.loads(path)["legs"]
+        ]
+
+    assert legs("MARK_TO_MARKET", "20:36") == [
+        ("USDCHF/1m/bid", "20:33", True),
+        ("USDJPY/1m/bid", "20:35", False),
+    ]
+    assert legs("FILL", "20:45") == [
+        ("USDCHF/1m/bid", "20:44", True),
+        ("USDJPY/1m/bid", "20:44", False),
+    ]

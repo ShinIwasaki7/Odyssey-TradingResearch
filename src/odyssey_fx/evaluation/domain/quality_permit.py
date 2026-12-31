@@ -4,8 +4,8 @@
 **別の型・別の手順**として品質確認専用の許可を持つ（ADR-0036 第3項。P1-3 の「最終評価用の
 許可に目的名だけを追加する設計では不十分」）。
 
-**許可の定義**（`QualityCheckDefinition`）: 品質確認の道具ごとに版管理の定義ファイル
-（`configs/quality_checks/<道具の名前>.yaml`）を置き、人間が PR の merge で承認する（ADR-0036
+**許可の定義**（`QualityCheckDefinition`）: 品質確認のツールごとに版管理の定義ファイル
+（`configs/quality_checks/<ツールの名前>.yaml`）を置き、人間が PR の merge で承認する（ADR-0036
 第4項。PR #80 の仮置き 6 の決定）。定義が覆ってよいのは、制約の改定文（ADR-0037）が取得と封印の
 取り込みを許す範囲（OANDA MT5 の 1 分足と、それから作る partition）の中だけで、許す品質確認は
 封印の取り込みの受入れの検査だけ（ADR-0037 第9項、D03 §3.8.1 の注記）。出力は件数・時刻の範囲・
@@ -16,17 +16,18 @@
 定義も置ける。1 つの定義は研究履歴の区分だけか、2 つの封印の区分だけのどちらかを覆い、混ぜた定義と
 隔離の区分を含む定義は拒む。研究履歴の定義は、期間が [2016-01-01T00:00Z, 2024-01-01T00:00Z) の
 内側、種類が確認の読み取り、対象が原ファイル、出力が件数・ハッシュ・合否の部分集合に限る。封印の
-定義の規則は変えない。原ファイルの置き場の根は区分で決まる（`QualityCheckDefinition.raw_root`）。
+定義の規則は変えない。原ファイルの保存先のルートディレクトリは区分で決まる
+（`QualityCheckDefinition.raw_root`）。
 
 **スワップの CSV の封印の部分の定義**（ADR-0036 第4項の 2026-12-02 の注記、D29 §3.9.4・仮置き
 156【決定】）: データ源 `oanda_tokyo_swap_csv`（OANDA 東京サーバーの公開のスワップの CSV を人間が
 ブラウザで保存したもの）の定義も置ける。区分は 2 つの封印の区分の中だけ、種類は受入れだけ、期間は
-2024-01-01T00:00Z から、対象は原ファイル（置き場 `data/raw/oanda_swap/<取得日>/<ファイル>`。通貨ご
+2024-01-01T00:00Z から、対象は原ファイル（保存先 `data/raw/oanda_swap/<取得日>/<ファイル>`。通貨ご
 との階層は無く、1 本が 8 通貨を含むので対象の銘柄は書かない。SHA-256 が必須）、時間足は持たない、
 出力は件数・ハッシュ・合否・時刻（日付の範囲）だけ（区間は出さない）。MT5 の 1 分足の定義の規則は
 変えない。
 
-**要求**（`QualityCheckRequest`）: 実行しようとする道具の名前と版・設定のダイジェスト・要求する
+**要求**（`QualityCheckRequest`）: 実行しようとするツールの名前と版・設定のダイジェスト・要求する
 区分と期間・対象。関所は要求が承認済みの定義と一致することを確かめてから許可を出す。
 """
 
@@ -87,12 +88,12 @@ SEALED_INTAKE_SYMBOLS: Final = frozenset(
     for code in ("USDJPY", "USDCHF", "AUDJPY", "EURUSD", "EURJPY", "GBPJPY", "GBPUSD", "AUDUSD")
 )
 
-#: 封印の原ファイルの置き場（`data/raw/oanda_mt5_sealed/<取得日>/<通貨>/`。D03 §16 の
+#: 封印の原ファイルの保存先（`data/raw/oanda_mt5_sealed/<取得日>/<通貨>/`。D03 §16 の
 #: PR #109 の仮置き S2b-6）。品質確認の許可が覆う原ファイルはこの下に限る（旧データの CSV
 #: `data/raw/market/` などを許可の対象にしない。ADR-0036 第4項）。
 SEALED_RAW_ROOT: Final = ("data", "raw", "oanda_mt5_sealed")
 
-#: スワップの CSV の原ファイルの置き場（`data/raw/oanda_swap/<取得日>/<ファイル>`。通貨ごとの階層は
+#: スワップの CSV の原ファイルの保存先（`data/raw/oanda_swap/<取得日>/<ファイル>`。通貨ごとの階層は
 #: 無い。D29 §3.2・§3.9.4）。スワップの定義が覆う原ファイルはこの下に限る。
 SWAP_SEALED_RAW_ROOT: Final = ("data", "raw", "oanda_swap")
 
@@ -130,9 +131,9 @@ def _require_classes(classes: object, label: str) -> None:
 
 @dataclass(frozen=True, slots=True)
 class QualityCheckDefinition:
-    """承認済みの品質確認の道具の許可の定義（ADR-0036 第4項）。
+    """承認済みの品質確認のツールの許可の定義（ADR-0036 第4項）。
 
-    `source` は定義ファイルの置き場（拒否の理由に示すためのもの。照合には使わない）。
+    `source` は定義ファイルの保存先（拒否の理由に示すためのもの。照合には使わない）。
 
     区分が研究履歴だけなら研究期間の定義（確認の読み取り）、2 つの封印の区分の中なら封印の定義
     として、それぞれの規則を確かめる（ADR-0040 第2項。モジュールの説明文）。
@@ -248,7 +249,8 @@ class QualityCheckDefinition:
 
     @property
     def raw_root(self) -> tuple[str, ...]:
-        """原ファイルの置き場の根（区分とデータ源で決まる。ADR-0040 第2項の 2、D29 §3.9.4）。"""
+        """原ファイルの保存先のルートディレクトリ（区分とデータ源で決まる。ADR-0040 第2項の 2、
+        D29 §3.9.4）。"""
         if self.is_swap:
             return SWAP_SEALED_RAW_ROOT
         return RESEARCH_RAW_ROOT if self.is_research else SEALED_RAW_ROOT
@@ -314,7 +316,7 @@ class QualityCheckDefinition:
 
 @dataclass(frozen=True, slots=True)
 class QualityCheckRequest:
-    """品質確認の読み取りの要求（道具の名前と版・設定のダイジェスト・区分と期間・対象）。"""
+    """品質確認の読み取りの要求（ツールの名前と版・設定のダイジェスト・区分と期間・対象）。"""
 
     tool: ToolRef
     config_digest: str
@@ -350,7 +352,7 @@ class QualityCheckRequest:
 class QualityPermitRefusal(Enum):
     """品質確認の許可を出さなかった・記録に失敗した理由（ADR-0036 第7項）。"""
 
-    #: 要求の道具の名前と版に一致する承認済みの定義が無い。
+    #: 要求のツールの名前と版に一致する承認済みの定義が無い。
     NO_DEFINITION = "NO_DEFINITION"
     #: 設定のダイジェスト・品質確認の種類・出力の種類が定義と一致しない。
     DEFINITION_MISMATCH = "DEFINITION_MISMATCH"

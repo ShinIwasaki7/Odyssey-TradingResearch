@@ -2,7 +2,7 @@
 
 順 7 の残課題 R1（D17 §3.3、D19 §5。PR #147 で見送った軽微な指摘）: 時刻だけの読み取りが
 封印・隔離の partition を、snapshot の保存の部品そのものの段で止めることを直接確かめる
-（道具の前段の拒否は RP4-17 が確かめている）。
+（ツールの前段の拒否は RP4-17 が確かめている）。
 
 - OANDA MT5 の経路の封印の区分（`HOLDOUT_SINCE_2024`・`FORWARD_HOLDOUT`）は、ファイルが
   あっても開かずに止まる（時刻だけの読み取りは許可を受け取らない）。
@@ -69,7 +69,7 @@ def _stored(
 def _spoil(store: ParquetSnapshotStore, snapshot_id: str, partition_id: PartitionId) -> None:
     """partition のファイルを Parquet でないバイト列にする（開こうとすれば別の例外で落ちる）。
 
-    Parquet を開く関数の記録（`opened`）は `polars.read_parquet` だけを見るので、読み方が変わっても
+    Parquet を開く関数の記録（`opened`）は polars の 2 つの関数だけを見るので、読み方が変わっても
     「開かない」を確かめられるよう、ファイルの側でも開けば失敗するようにしておく。
     """
     path = store.partition_file(snapshot_id, partition_id)
@@ -81,13 +81,18 @@ def _spoil(store: ParquetSnapshotStore, snapshot_id: str, partition_id: Partitio
 def opened(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     """保存の部品が partition の Parquet を開いたら、そのパスを記録する。"""
     calls: list[str] = []
-    original = pl.read_parquet
 
-    def spy(source: Any, *args: Any, **kwargs: Any) -> Any:
-        calls.append(str(source))
-        return original(source, *args, **kwargs)
+    def watch(name: str) -> None:
+        original = getattr(pl, name)
 
-    monkeypatch.setattr(pl, "read_parquet", spy)  # 保存の部品は呼ぶ時に `pl.read_parquet` を引く
+        def spy(source: Any, *args: Any, **kwargs: Any) -> Any:
+            calls.append(str(source))
+            return original(source, *args, **kwargs)
+
+        monkeypatch.setattr(pl, name, spy)  # 保存の部品は、呼ぶ時に `pl` から関数を引く
+
+    watch("read_parquet")
+    watch("scan_parquet")
     return calls
 
 

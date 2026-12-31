@@ -1,22 +1,22 @@
 """候補の固定の記録のコマンドの結線（`odyssey-fx experiment fix`・`fix-check`・`fix-show`）。
 
 順 11 の PR 4c（人間の決定 189。D25 §2.1・§6.5・§8、D23 §8）。採用審査（D16）が
-「進める」になった研究候補について、**固定の前の機械的な確かめ**（D09 §9.11.10 の
-9 項目）を行い、通れば**固定の記録**（D09 §9.11.3・§9.11.12 の 2）を作る。置き場は
+「進める」になった研究候補について、**固定の前の機械的な検査**（D09 §9.11.10 の
+9 項目）を行い、通れば**固定の記録**（D09 §9.11.3・§9.11.12 の 2）を作る。保存先は
 `research/candidate_fixes/<experiment_id>/<execution>/<fix_no>.yaml`。固定時点 `T_fix` は、
 人間がその記録の PR を merge した時刻（main の first-parent の履歴で記録を初めて含んだ
 コミットの committer の時刻。仮置き F1-3。関所 1）で、記録には書かない。
 
 - **作る**（`experiment fix`）: 審査台帳の「進める」の行・試行台帳・記録票・審査の数値の
   記録（頻度 `r` の材料）・登録簿から固定の記録の値を組み立て、9 項目を確かめ、すべて
-  通れば作業木に書く（「存在すれば失敗」）。commit・PR・merge はしない（PR は実行器が
-  作り、merge は人間。D25 §6.5）。`--dry-run` は確かめだけで何も書かない。
-- **確かめ直す**（`experiment fix-check`）: 作業木の既存の固定の記録（merge の前の PR の
-  枝の上のもの）に 9 項目を当て直す（他の記録が先に main に入ったとき。D09 §9.11.10）。
+  通れば worktree に書く（「存在すれば失敗」）。commit・PR・merge はしない（PR は
+  Voyager Research Engine が作り、merge は人間。D25 §6.5）。`--dry-run` は検査だけで何も書かない。
+- **確かめ直す**（`experiment fix-check`）: worktree の既存の固定の記録（merge の前の PR の
+  ブランチの上のもの）に 9 項目を当て直す（他の記録が先に main に入ったとき。D09 §9.11.10）。
 - **読む**（`experiment fix-show`）: origin の既定ブランチ上の有効な固定の記録と、そこから
   導く固定時点・開始 `S`・前向きの期間 `[S, E)` を出す（何も書かない）。
 
-**終了コード**（実行器が呼ぶ入口。D25 §4.1 の T32・§6.5 の 3・4）:
+**終了コード**（Voyager Research Engine が呼ぶ入口。D25 §4.1 の T32・§6.5 の 3・4）:
 
 - 0 = 9 項目すべて合格（`fix` は記録を書いた）。
 - 8 = 項目 6（窓の長さ）だけが、待てば解けうる理由で外れた（固定の延期。何も書かない）。
@@ -305,7 +305,7 @@ def _sha(data: bytes) -> str:
 
 
 def _row_sha(line: AdoptionReviewLine) -> str:
-    """審査台帳の行の SHA-256（改行を除いたバイト列。最終検証の控えの値と同じ）。"""
+    """審査台帳の行の SHA-256（改行を除いたバイト列。最終検証の許可の記録の値と同じ）。"""
     return _sha(review_line_bytes(line).rstrip(b"\n"))
 
 
@@ -314,7 +314,7 @@ def _material_id(nonce: str) -> str:
     return f"{REVIEW_DIRECTORY}/{nonce}/{REVIEW_RECORD_FILE}"
 
 
-# --- 入力（origin の既定ブランチと作業木）---------------------------------------------------
+# --- 入力（origin の既定ブランチと worktree）---------------------------------------------------
 
 
 @dataclass(slots=True)
@@ -361,7 +361,7 @@ class _Inputs:
         )
 
     def same_on_origin(self, rel: str) -> bool:
-        """作業木の `rel` の内容が origin の既定ブランチの内容と同じか（版管理の入力の確かめ）。"""
+        """worktree の `rel` の内容が origin の既定ブランチの内容と同じか（版管理の入力の検査）。"""
         path = Path(self.request.repo_root) / rel
         worktree = path.read_bytes() if path.is_file() else None
         return worktree is not None and worktree == self.log.read_at_origin(rel)
@@ -515,7 +515,7 @@ def _length(inputs: _Inputs, review: AdoptionReviewLine, rules_version: int) -> 
 
 
 def _existing_ids(inputs: _Inputs) -> list[CandidateFixId]:
-    """この実行の固定の記録（origin と作業木。`fix_no` の昇順。重複は 1 つ）。"""
+    """この実行の固定の記録（origin と worktree。`fix_no` の昇順。重複は 1 つ）。"""
     found = {
         item.fix_no: item
         for item in fix_ids_at_origin(inputs.log).get((inputs.experiment_hex, inputs.execution), [])
@@ -673,7 +673,8 @@ def _check_review(inputs: _Inputs, record: CandidateFix) -> FixCheckOutcome:
 
 
 def _applied(inputs: _Inputs) -> bool:
-    """この実行が最終検証を申請したか（台帳の行・控え・ロックのどれか。D09 §9.11.10 の項目 2）。"""
+    """この実行が最終検証を申請したか（台帳の行・許可の記録・ロックのどれか。D09 §9.11.10 の
+    項目 2）。"""
     rows = [
         row
         for ledger in inputs.ledgers
@@ -689,8 +690,9 @@ def _applied(inputs: _Inputs) -> bool:
 def _check_other_fixes(inputs: _Inputs, record: CandidateFix, rel: str) -> FixCheckOutcome:
     """項目 2: その実行にほかの有効な固定の記録が無い。
 
-    置き換えは、申請の前の書き誤りの直しだけ（仮置き F1-12）。確かめ直し（`fix-check`）では確かめる
-    記録そのものを数えない。作るとき（`fix`）は同じ置き場の既存の記録も「ほかの記録」に数える。
+    置き換えは、申請の前の書き誤りの直しだけ（仮置き F1-12）。検査のやり直し（`fix-check`）では
+    確かめる記録そのものを数えない。作るとき（`fix`）は同じ保存先の既存の記録も「ほかの記録」に
+    数える。
     """
     checking = inputs.request.mode is FixMode.CHECK
     others = [
@@ -756,7 +758,7 @@ def _check_forward_rules(inputs: _Inputs, record: CandidateFix) -> FixCheckOutco
 
 
 def _check_research_policy(inputs: _Inputs, record: CandidateFix) -> FixCheckOutcome:
-    """項目 4: 研究ポリシーの版が、確かめの時点の現行の版である（仮置き F1-16）。"""
+    """項目 4: 研究ポリシーの版が、検査の時点の現行の版である（仮置き F1-16）。"""
     root = inputs.request.repo_root
     ref = record.research_policy
     reasons: list[FixCheckReason] = []
@@ -833,7 +835,7 @@ def _earlier_pending(inputs: _Inputs) -> set[tuple[str, int]]:
 
 
 def _window_end(facts_now: Sequence[SealedPartitionFact], inputs: _Inputs) -> UtcTime | None:
-    """確かめの時点の窓の終わり（組・系列ごとの承認済みの partition の最も遅い終わりの最小）。
+    """検査の時点の窓の終わり（組・系列ごとの承認済みの partition の最も遅い終わりの最小）。
 
     取得・承認の前の週は、まだ封印のデータが無いので窓に入れない（仮置き。窓の途中の抜けは
     `WINDOW_HAS_MISSING_WEEK` のまま）。
@@ -862,7 +864,7 @@ def _check_window(
     reservations: Sequence[Reservation],
     pending: set[tuple[str, int]],
 ) -> FixCheckOutcome:
-    """項目 6: 確かめの時点の使える窓の採点区間の日数が `L` 以上（外れれば固定の延期）。"""
+    """項目 6: 検査の時点の使える窓の採点区間の日数が `L` 以上（外れれば固定の延期）。"""
     item = FixCheckItem.WINDOW_LONG_ENOUGH
     if pending:
         return _outcome(
@@ -910,7 +912,7 @@ def _check_window(
 def _window_lines(window: FinalWindow, length_days: int) -> list[str]:
     scored = window.scoring.end - window.scoring.start
     return [
-        f"確かめの時点の使える窓: [{window.consumption.start}, {window.consumption.end})"
+        f"検査の時点の使える窓: [{window.consumption.start}, {window.consumption.end})"
         f"（取引週 {window.weeks}、partition {len(window.targets)}）",
         f"採点区間: {scored // timedelta(days=1)} 日（長さ L: {length_days} 日）",
     ]
@@ -919,7 +921,7 @@ def _window_lines(window: FinalWindow, length_days: int) -> list[str]:
 def _check_reservations(
     reservations: Sequence[Reservation], now: UtcTime, pending: set[tuple[str, int]]
 ) -> FixCheckOutcome:
-    """項目 7: 他の候補の予約した前向きの期間の終わりが、確かめの時刻より後にない。
+    """項目 7: 他の候補の予約した前向きの期間の終わりが、検査の時刻より後にない。
 
     終わっていない予約のうち、審査の順で先の候補で最終検証が終わっていないもの（`pending`）の
     予約は `EARLIER_CANDIDATE_PENDING`、それ以外は `RESERVATION_NOT_ENDED`（人間の決定 210。
@@ -1122,7 +1124,7 @@ def fix_candidate(
     log: GitHoldoutAccessLog | None = None,
     now: Callable[[], UtcTime] = _now,
 ) -> FixOutcome:
-    """固定の前の確かめと固定の記録の作成（`experiment fix`・`fix-check`）。"""
+    """固定の前の検査と固定の記録の作成（`experiment fix`・`fix-check`）。"""
     lines: list[str] = []
     try:
         if isinstance(request.execution, bool) or request.execution < 1:
@@ -1213,7 +1215,7 @@ def _fix(inputs: _Inputs) -> FixOutcome:
         outcome.written = True
         lines.append(
             f"固定の記録を書いた: {rel}"
-            "（commit・PR は実行器、merge は人間。merge の時刻が固定時点）"
+            "（commit・PR は Voyager Research Engine、merge は人間。merge の時刻が固定時点）"
         )
     else:
         lines.append("9 項目すべて合格。何も書いていない")

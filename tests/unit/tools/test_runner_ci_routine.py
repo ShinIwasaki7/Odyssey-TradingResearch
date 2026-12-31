@@ -1,4 +1,5 @@
-"""検査 2〜8（枝と種類・許されたパス・作り直し・記録の書式・自由文の数字・題と本文・自動 merge）。
+"""検査 2〜8（ブランチと種類・許されたパス・作り直し・記録の書式・自由文の数字・題と本文・自動
+merge）。
 
 D25 §6.2・§6.3。関門 AU3 の「許されないパス・数字の入った自由文・自動 merge の付いた設計 PR で
 落ちる試験」を含む。人工のカード・記録・台帳だけを使う。
@@ -331,7 +332,7 @@ def test_numbers_in_the_rule_must_be_parameters_or_grid_values(base: dict[str, b
     assert 6 in _failed(run_checks(make_input(base, bad, **options)))  # type: ignore[arg-type]
 
 
-# --- rule の数: CI と仮説カードの道具の判定を揃える（D25 §3.1・§6.3 の 6、仮置き 6） ------------
+# --- rule の数: CI と仮説カードのツールの判定を揃える（D25 §3.1・§6.3 の 6、仮置き 6） ------------
 
 _D04_CARD_ID = "a-20261120-dual-ema"
 
@@ -339,8 +340,8 @@ _D04_CARD_ID = "a-20261120-dual-ema"
 def _d04_card(
     rule: str, *, series: str | None = None, version: int | None = None
 ) -> dict[str, Any]:
-    """D04 の形の部品を持つ人工のカード（仮説カードの道具の試験と同じもの）。`series` は速い EMA が
-    読む系列の足の名前を、`version` は速い EMA の部品の版を差し替える。"""
+    """D04 の形の部品を持つ人工のカード（仮説カードのツールのテストと同じもの）。
+    `series` は速い EMA が読む系列の足の名前を、`version` は速い EMA の部品の版を差し替える。"""
     data = card_data(mouth="ai")
     data["rule"] = rule
     fast = data["strategy"]["components"][0]
@@ -421,7 +422,7 @@ _HUMAN_QUEUE = "research/hypotheses/queue/h-20261120-dual-ema.yaml"
 
 
 def _v2_checks(base: Mapping[str, bytes], data: dict[str, Any]) -> dict[int, CheckResult]:
-    """カードを置き場に足す PR の検査（人間の口は定型でない PR、AI の口は発想役の定型 PR）。"""
+    """カードを保存先に足す PR の検査（人間の口は定型でない PR、AI の口は発想役の定型 PR）。"""
     if data.get("mouth") == "ai":
         head = dict(base, **{f"research/hypotheses/queue/{_D04_CARD_ID}.yaml": hc_card_bytes(data)})
         given = make_input(
@@ -481,8 +482,8 @@ def test_a_new_card_of_version_1_or_2_fails_the_format_check(
 def test_an_old_card_already_on_main_still_passes_when_unchanged_or_moved(
     base: dict[str, bytes], data: dict[str, Any]
 ) -> None:
-    """D47 の決定 D47-P11: 過去のカード（版 1・2）は書き換えず、待ち行列の古い書式のカードは
-    そのまま走る。基点にあるカードの移動は新しいカードではない。"""
+    """D47 の決定 D47-P11: 過去のカード（版 1・2）は書き換えず、仮説カードキューの古い書式のカードは
+    そのまま実行される。基点にあるカードの移動は新しいカードではない。"""
     raw = hc_card_bytes(data)
     before = dict(base, **{_HUMAN_QUEUE: raw})
     unchanged = dict(before, **{"docs/note.md": b"note\n"})
@@ -580,7 +581,7 @@ def test_version_2_cards_outside_the_format_fail_the_format_check(
 def test_the_ci_and_the_card_tool_judge_the_card_versions_alike(
     base: dict[str, bytes], data: dict[str, Any]
 ) -> None:
-    """新しく足すカードとして、CI と道具（`new_card=True`）の合否が同じ（D47 §3.3）。"""
+    """新しく足すカードとして、CI とツール（`new_card=True`）の合否が同じ（D47 §3.3）。"""
     results = _v2_checks(base, data)
     ci_fails = results[5].status is Status.FAIL or results[6].status is Status.FAIL
     try:
@@ -852,7 +853,7 @@ def test_an_improved_version_writes_its_own_experiment_file(
 ) -> None:
     """改善の版 n の実験設定は `<実験>_v<n>.yaml`（PR 7 の `experiment_path`。PR 8a で合わせた）。
 
-    版 2 の事前登録の PR で版 1 の置き場を変えると落ちる。
+    版 2 の事前登録の PR で版 1 の保存先を変えると落ちる。
     """
     from tools.ops.runner_ci.routine import check_paths, parse_routine
 
@@ -880,3 +881,48 @@ def test_an_improved_version_writes_its_own_experiment_file(
     routine = parse_routine(given.pull_request)
     result = check_paths(given, routine)
     assert (result.status is Status.PASS) is allowed, result.messages
+
+
+# --- 取り下げの一覧（D38 第13節） ------------------------------------------------------------
+
+_WITHDRAWN = "configs/runner/withdrawn_cards.yaml"
+
+
+def _withdrawing() -> bytes:
+    row = {
+        "card": CARD_ID,
+        "mouth": "ai",
+        "withdrawn_on": "2026-12-29",
+        "reason": "人工の理由",
+    }
+    return dump({"schema_version": 1, "cards": [row]})
+
+
+def test_a_human_pr_may_withdraw_only_a_card_in_progress_or_ended_midway(
+    base: dict[str, bytes],
+) -> None:
+    def check(files: Mapping[str, bytes]) -> CheckResult:
+        before = {**base, **files}
+        given = make_input(before, {**before, _WITHDRAWN: _withdrawing()}, branch="claude/withdraw")
+        return _by_number(run_checks(given))[3]
+
+    raw = card_bytes()
+    ending = f"research/hypotheses/done/{CARD_ID}.outcome.yaml"
+    midway = outcome().replace(b"FINISHED", b"REPRO_MISMATCH")
+    assert b"REPRO_MISMATCH" in midway
+    assert check({TAKEN: raw}).status is Status.PASS
+    assert check({DONE: raw, ending: midway}).status is Status.PASS
+    assert check({DONE: raw, ending: outcome()}).status is Status.FAIL
+    assert check({}).status is Status.FAIL
+
+
+def test_a_routine_pr_cannot_change_the_withdrawn_listing(base: dict[str, bytes]) -> None:
+    before = {**base, TAKEN: card_bytes()}
+    given = make_input(
+        before,
+        {**before, _WITHDRAWN: _withdrawing()},
+        branch=f"runner/report-{CARD_ID}",
+        title=f"[runner] 一巡の報告 {CARD_ID} v1",
+        kind="一巡の報告",
+    )
+    assert 3 in _failed(run_checks(given))
