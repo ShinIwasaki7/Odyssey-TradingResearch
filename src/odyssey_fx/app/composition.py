@@ -1789,9 +1789,9 @@ def complexity_profiles(
 def _resolved_files(loaded: ExperimentV2, symbols: Sequence[Symbol]) -> tuple[ResolvedFile, ...]:
     """記録票の `resolved_files`（D07 §19.2）。
 
-    銘柄仕様は**実行する銘柄と、換算の経路に現れる銘柄**のものだけを入れる。換算は段階2 から
-    恒等換算だけを通す（D06 §8.5.1。口座通貨と決済通貨が違う run は換算不能で止まる）ので、
-    換算の経路に現れる銘柄は無く、入るのは実行する銘柄だけである。
+    銘柄仕様は、run が仕様を読む銘柄（実行する銘柄）のものだけを入れる。決済通貨が口座通貨と違う
+    run の換算は USDJPY の 1 分足の終値だけを使い、USDJPY の仕様を読まないので、換算の経路だけに
+    現れる銘柄の仕様は入れない（D07 §19.2 の 2026-12-31 の注記）。
     """
     files = [ResolvedFile.of(role, loaded.texts[role]) for role in TEXT_ROLES]
     for symbol in symbols:
