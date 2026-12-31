@@ -603,10 +603,12 @@ def test_contract_run(
 
     job.answer.write_text(GOOD, encoding="utf-8")
     monkeypatch.setenv("ANTHROPIC_API_KEY", FAKE_KEY)
+    monkeypatch.setenv("CLAUDE_CODE_EFFORT_LEVEL", "xhigh")  # ``--effort`` より優先される
     monkeypatch.setattr(subprocess, "run", fake)
     launch = ev.run_contract(job, ev.AnswerCheck(job.eval_dir))
     assert launch.result == expected
     assert "ANTHROPIC_API_KEY" not in seen["env"]
+    assert "CLAUDE_CODE_EFFORT_LEVEL" not in seen["env"]
     assert seen["env"]["CLAUDE_CODE_DISABLE_CLAUDE_MDS"] == "1"
     assert seen["cwd"] == job.root
     if expected == "ok":

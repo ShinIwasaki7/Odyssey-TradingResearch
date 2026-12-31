@@ -726,7 +726,9 @@ def contract_command(job: Job) -> list[str]:
 
 
 def contract_env(environ: Mapping[str, str]) -> dict[str, str]:
-    env = {name: value for name, value in environ.items() if name != "ANTHROPIC_API_KEY"}
+    # CLAUDE_CODE_EFFORT_LEVEL は ``--effort`` より優先されるので、渡さない。
+    removed = {"ANTHROPIC_API_KEY", "CLAUDE_CODE_EFFORT_LEVEL"}
+    env = {name: value for name, value in environ.items() if name not in removed}
     env["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] = "1"
     env["CLAUDE_CODE_DISABLE_CLAUDE_MDS"] = "1"
     return env

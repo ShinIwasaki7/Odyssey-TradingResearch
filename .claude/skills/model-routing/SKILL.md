@@ -101,7 +101,7 @@ Workflow のツールを使うのは、人間が明示的に頼んだときだ�
 - 司令塔の深さは人間が選ぶ。司令塔が `xhigh` でも、サブエージェントには上の表の深さを渡す。
 - 第1.1〜1.3節のエージェントには、この表を当てない（起動の形は今のまま）。
 
-理由: Anthropic の公式文書は、Opus と Sonnet の今の版では `medium` から始めるよう勧めている（[effort の説明](https://platform.claude.com/docs/en/build-with-claude/effort)）。公開の計測では、Opus 5.6 の `xhigh` と `max` は、`medium` より点数が少し高いだけで、費用が約 2〜7 倍になる（どちらも 2026-12-31 に参照）。
+理由: Anthropic の公式文書は、Opus と Sonnet の今の版では `medium` から始めるよう勧めている（[effort の説明](https://platform.claude.com/docs/en/build-with-claude/effort)）。公開の計測（Artificial Analysis の [Coding Agent Index](https://artificialanalysis.ai/agents/coding-agents/claude-code)。`max` のほかの値は[二次記事](https://projedefteri.com/en/blog/claude-opus-5-6-vs-fable-5-2/)から）では、Opus 5.6 の `xhigh` と `max` は、`medium` より点数が少し高いだけで、費用が約 2〜7 倍になる（どちらも 2026-12-31 に参照）。
 
 ## 6. 途中で止まったとき
 
