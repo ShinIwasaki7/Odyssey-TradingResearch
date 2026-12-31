@@ -19,9 +19,9 @@ from odyssey_fx.evaluation.application.evaluate_run import equity_series
 from odyssey_fx.evaluation.application.ports import (
     BacktestRunner,
     DailyBarSource,
-    ExperimentStore,
     ManifestReadFailure,
     MinuteBarSource,
+    SearchRecords,
     SegmentPlanner,
     SegmentRunPlan,
 )
@@ -201,7 +201,7 @@ class SearchExecution:
     """
 
     prepared: PreparedSearch
-    store: ExperimentStore
+    store: SearchRecords
     runner: BacktestRunner
     runs: RunEvaluations
     #: 連続口座の検証経路の区間の run の設定を組み立てる合成の口（D13 §4.7）。
@@ -284,7 +284,7 @@ class SearchExecution:
         局面は経路が終端した直後に書く（D24 §5.2・仮置き 15）。判定の関数には渡さない（決定 134。
         RP5-16）。
         """
-        path = self._run_segments(variant, selections, boundary)
+        path = self.run_segments(variant, selections, boundary)
         standard = self.prepared.manifest.evaluation_standard
         regimes = (
             self._write_regimes(standard, variant, path)
@@ -325,10 +325,12 @@ class SearchExecution:
             )
         return TradeDiagnosticsDigest(variant=variant, digest=trade_diagnostics_digest(report))
 
-    def _run_segments(
+    def run_segments(
         self, variant: Variant, selections: Sequence[FoldSelection], boundary: Boundary
     ) -> PathRun:
         """組の連続口座の検証経路を区間 0 から順に実行する（D13 §4.5〜§4.7 の表 2）。
+
+        カードの経路（`run_path`）と、段の経路（`stage_execution`。局面の成果物は書かない）が使う。
 
         区間の run を 1 つ終えるごとに `boundary` を呼ぶ（D26 §3.4 の子の表の K2）。
 

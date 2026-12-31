@@ -2,8 +2,8 @@
 
 段は、カードの戦略から入る条件だけを減らした戦略。軽い形は、カードの最初の版が fold ごとに選んだ
 試行の設定をそのまま使い、選び直しをせずに、検証区間の run と経路の run だけを実行する
-（決定 D45-5）。ここは純粋関数と記録の型だけを持つ。run の実行（検証区間と経路の計算につなぐ部分）は
-まだ無く、`plan_stage` はどこからも呼ばれない（D45 §20.3 の残りの PR で足す）。
+（決定 D45-5）。ここは純粋関数と記録の型だけを持つ。計算は `application.stage_execution`、結線は
+`app.stage_run`（D45 §20.6）。
 
 - **実行する組**は、最初の版が実行した組だけ（決定 B2-2）。
 - **経路の区切り**は、カードが選んだ試行の番号で決める（決定 B2-4）。段が軸を外して 2 つの試行が
@@ -23,6 +23,7 @@ from dataclasses import dataclass, fields
 from enum import Enum
 from typing import Final
 
+from odyssey_fx.backtest.trace.result import RunStatus
 from odyssey_fx.common.errors import KernelValueError
 from odyssey_fx.common.ids import ExperimentId
 from odyssey_fx.common.refs import CodeDigest, ContentDigest, EnvDigest, LockDigest
@@ -45,12 +46,14 @@ from odyssey_fx.evaluation.domain.search import (
 )
 from odyssey_fx.evaluation.domain.splits import Fold
 from odyssey_fx.evaluation.domain.status import EvaluationStatus
+from odyssey_fx.evaluation.domain.trade_diagnostics import TradeDiagnosticsReport
 from odyssey_fx.evaluation.domain.variant import VARIANTS, Variant
 from odyssey_fx.marketdata.domain.access import SEALED_RESEARCH_UNTIL
 
 __all__ = [
     "CARD_RERUN",
     "MAX_STAGES",
+    "OpenOpportunities",
     "ProgramDigests",
     "StageFoldResult",
     "StagePlan",
@@ -107,6 +110,17 @@ class StageRefusalReason(Enum):
     SELECTION_RECORDS_DIFFER = "SELECTION_RECORDS_DIFFER"
     #: 実行した全部の組の全部の fold で、選んだ試行が無い（決定 B2-19）。
     NOTHING_SELECTED = "NOTHING_SELECTED"
+    #: プログラム・依存・環境のどれかが、比べる相手と違う（仮決定 c。相手は、最初の版か、実行し
+    #: 直したカードの行）。
+    PROGRAM_DIFFERS = "PROGRAM_DIFFERS"
+    #: 今のプログラムで組み立て直したカードの設定が、最初の版の記録票と違う（決定 B2-1 の前提）。
+    CARD_NOT_REBUILT = "CARD_NOT_REBUILT"
+    #: カードの行を実行し直して比べるカードなのに、その結果がまだ無い（D45 §20.6）。
+    CARD_RERUN_MISSING = "CARD_RERUN_MISSING"
+    #: 実行し直したカードの行の計算が失敗していて、比べる相手が無い（D45 §20.6）。
+    CARD_RERUN_FAILED = "CARD_RERUN_FAILED"
+    #: 実行し直したカードの行の結果のファイルに合う終わりの行が、試行台帳に無い（D45 §20.6）。
+    CARD_RERUN_NOT_RECORDED = "CARD_RERUN_NOT_RECORDED"
 
 
 @dataclass(frozen=True, slots=True)
@@ -271,6 +285,32 @@ def plan_stage(
 
 
 @dataclass(frozen=True, slots=True)
+class OpenOpportunities:
+    """run の終わりまで注文にならずに残った取引機会の数（決定 B2-23、D45 §20.6）。
+
+    - `without_stop`: ストップロスの部品が、入力の値が無いために計算できなかった取引機会。
+    - `other`: それ以外（計算の終わりの直前の合図で、確認を待つ間に終わった物など。正しい動き）。
+    """
+
+    without_stop: int
+    other: int
+
+    def __post_init__(self) -> None:
+        for item in fields(self):
+            value = getattr(self, item.name)
+            if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+                raise KernelValueError(f"OpenOpportunities.{item.name} must be an int >= 0")
+
+
+def _require_open(run_status: RunStatus, found: OpenOpportunities | None, label: str) -> None:
+    """残った取引機会の数は、終わりまで計算した run だけが、必ず持つ。"""
+    if found is not None and not isinstance(found, OpenOpportunities):
+        raise KernelValueError(f"{label}: 残った取引機会の数の型が違う")
+    if (run_status is RunStatus.COMPLETED) != (found is not None):
+        raise KernelValueError(f"{label}: 残った取引機会の数は、完了した run だけが持つ")
+
+
+@dataclass(frozen=True, slots=True)
 class StageFoldResult:
     """検証区間 1 つの結果（休んだ fold は `trial_index`・`run` が `None` で、指標が空）。
 
@@ -282,6 +322,7 @@ class StageFoldResult:
     trial_index: int | None
     run: TrialRunRecord | None
     metrics: tuple[MetricRecord, ...]
+    open_opportunities: OpenOpportunities | None
 
     def __post_init__(self) -> None:
         if (self.trial_index is None) != (self.run is None):
@@ -301,16 +342,27 @@ class StageFoldResult:
             or self.run.unit.trial_index != self.trial_index
         ):
             raise KernelValueError("StageFoldResult: run の単位が、fold・試行・検証区間と違う")
+        if self.run is not None:
+            _require_open(self.run.run_status, self.open_opportunities, "StageFoldResult")
+        elif self.open_opportunities is not None:
+            raise KernelValueError(
+                "StageFoldResult: 残った取引機会の数は、run のある期間だけが持つ"
+            )
 
 
 @dataclass(frozen=True, slots=True)
 class StageVariantResult:
-    """組 1 つの結果（検証区間・経路の区間の終端の記録・経路の要約）。"""
+    """組 1 つの結果（検証区間・経路の区間の終端の記録・経路の要約・取引の診断）。
+
+    `segment_open_opportunities` は `segments` と同じ並び。
+    """
 
     variant: Variant
     folds: tuple[StageFoldResult, ...]
     segments: tuple[PathSegmentEnd, ...]
+    segment_open_opportunities: tuple[OpenOpportunities | None, ...]
     path: PathSummary
+    trade_diagnostics: TradeDiagnosticsReport
 
     def __post_init__(self) -> None:
         if not self.folds or [item.fold_index for item in self.folds] != list(
@@ -336,6 +388,31 @@ class StageVariantResult:
             (item.key.variant, item.key.segment_index, item.run_id) for item in self.segments
         ]:
             raise KernelValueError("StageVariantResult: 経路の要約と区間の終端の記録が違う")
+        if len(self.segment_open_opportunities) != len(self.segments):
+            raise KernelValueError("StageVariantResult: 残った取引機会の数の並びが区間と違う")
+        for end, found in zip(self.segments, self.segment_open_opportunities, strict=True):
+            _require_open(end.run_status, found, "StageVariantResult")
+        if (
+            not isinstance(self.trade_diagnostics, TradeDiagnosticsReport)
+            or self.trade_diagnostics.variant is not self.variant
+        ):
+            raise KernelValueError("StageVariantResult: 取引の診断が、この組の物でない")
+
+    @property
+    def failure(self) -> str | None:
+        """計算が最後まで正しく終わっていなければ、その理由（比べに使えない。値は入れない）。"""
+        for fold in self.folds:
+            run = fold.run
+            if run is not None and (
+                run.evaluation_status is not EvaluationStatus.COMPLETED
+                or not run.post_run_checks_passed
+            ):
+                return f"期間 {fold.fold_index} の検証の計算が失敗した（組 {self.variant.value}）"
+        if self.path.end is PathEnd.INCOMPLETE or any(
+            not end.post_run_checks_passed for end in self.segments
+        ):
+            return f"経路の計算が途中で止まった（組 {self.variant.value}）"
+        return None
 
 
 @dataclass(frozen=True, slots=True)
@@ -374,3 +451,8 @@ class StageRunResult:
         owners = {*(item.experiment_id for item in records), *(item.experiment_id for item in ends)}
         if owners - {self.experiment_id}:
             raise KernelValueError("StageRunResult: 別の実験の run が混ざっている")
+
+    @property
+    def failure(self) -> str | None:
+        """比べに使えない結果なら、その理由（表では「出せない（理由）」）。"""
+        return next((item.failure for item in self.variants if item.failure is not None), None)

@@ -7,6 +7,8 @@
         research/hypotheses/stages/<カード>.yaml
     uv run python -m tools.ops.hypothesis_cards record-stages <カードの識別子>
     uv run python -m tools.ops.hypothesis_cards write-stage <カードの識別子> --stage 0 --out <場所>
+    uv run python -m tools.ops.hypothesis_cards run-stage <カードの識別子> --stage 0 \\
+        --snapshots data/snapshots --out . --ledger-switched
     uv run python -m tools.ops.hypothesis_cards order --ref origin/main
 
 - `check`: D25 §3.5 の検査 1〜7・5b（準備の検査を除く）を当て、合否・理由の識別子・食い違いを
@@ -21,9 +23,16 @@
 - `write-stage`: 固定済みのカードの段 1 つを作り直し、要約値を事前登録の記録（段の欄のあるカードは
   版 1 の注記、別のファイルのカードは上の記録）と比べ、同じなら戦略の宣言のファイルを `--out` に
   新しく書く（D45 §20.2）。段は実行しない。作れない段と、事前登録と違う段は書かずに 1 で終わる。
+- `run-stage`: 固定済みのカードの段 1 つ（`--stage`）か、実行し直すカードの行（`--card-rerun`。固定
+  済みの押し目の戦略だけ）を実行し、結果のファイルを最初の版のディレクトリの `stages/` に新しく書く
+  （D45 §20.6）。段の要約値は、**main に入った**事前登録の記録（手元の `origin/main`。ほかの参照は
+  選べない）と比べる。実行できない段は「出せない（理由）」と書いて 1 で終わる。画面には成績を
+  出さない。`--ledger-switched` は、台帳の版の切り替えの手順（D45 §20.6.3）を踏んだ印で、
+  無ければ何も実行しない。
 - `order`: 仮説カードキューのカードを取り出す順に、口と識別子を表示する（決定 151、仮置き 5）。
 
-終了コード: 0 = 合格（`order` は表示できた）、1 = 不合格（棄却の型）、2 = 入力・ツールの誤り。
+終了コード: 0 = 合格（`order` は表示できた）、1 = 不合格（棄却の型。作れない段・出せない段）、2 =
+入力・ツールの誤り。
 成績の数値は扱わない。
 """
 
@@ -34,12 +43,14 @@ import hashlib
 import sys
 from collections.abc import Sequence
 from pathlib import Path
+from typing import Final
 
 from odyssey_fx.app.config.loader import ConfigError, load_yaml_mapping
 from tools.ops.hypothesis_cards.card import CardFormatError
 from tools.ops.hypothesis_cards.emit import dump_document
 from tools.ops.hypothesis_cards.queue import first_seen_times, order_cards, queue_from, queued_cards
-from tools.ops.hypothesis_cards.repo import LOOPS_DIR, DirView, ToolFailure
+from tools.ops.hypothesis_cards.repo import LOOPS_DIR, DirView, RepoView, ToolFailure
+from tools.ops.hypothesis_cards.run_stage import run_card_stage
 from tools.ops.hypothesis_cards.screening import (
     frozen_card,
     frozen_card_stages,
@@ -59,6 +70,10 @@ from tools.ops.hypothesis_cards.stages import (
     registered_problem,
     stage_digests_path,
 )
+from tools.ops.runner_ci.model import GitError, GitSnapshot, resolve
+
+#: 段の要約値の記録を読む所（仮決定 g: main に入った記録だけと比べる。D45 §20.1）。
+_MAIN: Final = "refs/remotes/origin/main"
 
 
 def _print_stages(results: Sequence[StageResult]) -> None:
@@ -150,22 +165,26 @@ def _record_stages(repo: Path, card_id: str) -> int:
     return 0
 
 
-def _registered_stages(view: DirView, card_id: str) -> tuple[Sequence[StageResult], object]:
-    """作り直した段の並びと、事前登録の記録の `stages`（記録が無ければツールの失敗）。"""
+def _registered_stages(
+    view: DirView, card_id: str, records: RepoView
+) -> tuple[Sequence[StageResult], object]:
+    """作り直した段の並びと、`records` の時点の事前登録の記録の `stages`（無ければツールの
+    失敗）。"""
     results = preregistered_stages(view, frozen_card(view, card_id))
     if results is not None:
         path = f"{LOOPS_DIR}/{card_id}/prereg_v1.yaml"
     else:
         results, path = rebuild_frozen_stages(view, card_id).results, stage_digests_path(card_id)
-    raw = view.read(path)
+    raw = records.read(path)
     if raw is None:
         raise ToolFailure(f"段の要約値の記録が無い: {path}")
     return results, load_yaml_mapping(Path(path), text=raw.decode("utf-8")).get("stages")
 
 
-def _write_stage(repo: Path, card_id: str, number: int, out: Path) -> int:
+def _usable_stage(repo: Path, card_id: str, number: int, records: RepoView) -> StageResult | int:
+    """事前登録の記録と同じで、作れる段 1 つ（そうでなければ、理由を表示して終了コードを返す）。"""
     try:
-        results, registered = _registered_stages(DirView(repo), card_id)
+        results, registered = _registered_stages(DirView(repo), card_id, records)
         if not 0 <= number < len(results):
             raise ToolFailure(f"段 {number} が無い（段は 0 から {len(results) - 1}）")
     except (
@@ -185,12 +204,44 @@ def _write_stage(repo: Path, card_id: str, number: int, out: Path) -> int:
     if stage.reason is not None or stage.strategy is None:
         print(f"段 {number}: 作れない — {STAGE_REASON_WORDS[stage.reason or STAGE_BUILD_REJECTED]}")
         return 1
+    return stage
+
+
+def _write_stage(repo: Path, card_id: str, number: int, out: Path) -> int:
+    stage = _usable_stage(repo, card_id, number, DirView(repo))
+    if isinstance(stage, int):
+        return stage
+    assert stage.strategy is not None  # noqa: S101 - 作れる段は戦略を持つ
     if not _write_new(out, stage_strategy_file(stage.strategy_id, stage.strategy)):
         return 2
     print(f"段 {number}: 書いた（{stage.strategy_id}、要約値 {stage.digest}）")
     for instance, parameter in stage.dropped_axes:
         print(f"  使わない格子の軸: {instance}.{parameter}")
     return 0
+
+
+def _run_stage(args: argparse.Namespace) -> int:
+    repo: Path = args.repo
+    try:
+        records = GitSnapshot(repo, resolve(repo, _MAIN))
+    except GitError as exc:
+        print(f"TOOL_FAILURE: {exc}", file=sys.stderr)
+        return 2
+    stage: StageResult | None = None
+    if not args.card_rerun:
+        found = _usable_stage(repo, args.card, args.stage, records)
+        if isinstance(found, int):
+            return found
+        stage = found
+    return run_card_stage(
+        repo,
+        args.card,
+        stage,
+        artifacts_root=args.out,
+        snapshots_root=args.snapshots,
+        swap_tables_root=args.swap_tables,
+        ledger_switched=args.ledger_switched,
+    )
 
 
 def _order(repo: Path, ref: str) -> int:
@@ -220,6 +271,37 @@ def main(argv: Sequence[str] | None = None) -> int:
     write.add_argument("card", help="カードの識別子")
     write.add_argument("--stage", type=int, required=True, help="段の番号（0 から）")
     write.add_argument("--out", type=Path, required=True, help="書く場所（新しいファイル）")
+    run = sub.add_parser("run-stage", help="固定済みのカードの段 1 つを実行する（D45 §20.6）")
+    run.add_argument("card", help="カードの識別子")
+    target = run.add_mutually_exclusive_group(required=True)
+    target.add_argument("--stage", type=int, help="段の番号（0 から）")
+    target.add_argument(
+        "--card-rerun",
+        action="store_true",
+        help="カードの行を今のプログラムで実行し直す（固定済みの押し目の戦略だけ）",
+    )
+    run.add_argument(
+        "--snapshots", type=Path, required=True, help="snapshot の基点（data/snapshots/）"
+    )
+    run.add_argument(
+        "--out", type=Path, required=True, help="最初の版の成果物の基点（`runs/` の親）"
+    )
+    run.add_argument(
+        "--swap-tables",
+        type=Path,
+        default=None,
+        help="スワップの値の版の保存先（既定は --snapshots の親の下の swap_tables）",
+    )
+    run.add_argument(
+        "--ledger-switched",
+        action="store_true",
+        help=(
+            "試行台帳の版の切り替えの手順を踏んだ印（D45 §20.6.3）。次の 3 つを確かめてから付ける:"
+            " Voyager Research Engine が止まって走っている計算が 0 本、送っていない台帳の行が無い、"
+            "Voyager Research Engine の worktree と手で使う作業場所が、段の行を読める main。"
+            "無ければ何も実行しない"
+        ),
+    )
     order = sub.add_parser("order", help="取り出しの順番（D25 §3.6）")
     order.add_argument("--ref", default="HEAD", help="main の first-parent の履歴を読む参照")
     args = parser.parse_args(argv)
@@ -231,4 +313,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _record_stages(args.repo, args.card)
     if args.command == "write-stage":
         return _write_stage(args.repo, args.card, args.stage, args.out)
+    if args.command == "run-stage":
+        return _run_stage(args)
     return _order(args.repo, args.ref)

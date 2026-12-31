@@ -21,15 +21,24 @@ import pytest
 
 from odyssey_fx.app.config.loader import load_yaml_mapping
 from odyssey_fx.app.config.strategy_file import load_strategy_file
+from odyssey_fx.app.stage_run import StageRequest
+from odyssey_fx.evaluation.domain.stage_run import (
+    CARD_RERUN,
+    StageRefusal,
+    StageRefusalReason,
+    StageRow,
+)
 from odyssey_fx.strategy.catalog.initial import INITIAL_CATALOG
 from odyssey_fx.strategy.declarations.datatypes import CONDITION_STATE_V1
 from odyssey_fx.strategy.declarations.digest import strategy_digest
+from tests.fixtures.git_origin import git, isolate_git
 from tests.fixtures.hypothesis_cards import REPO_ROOT, card_bytes, card_data, with_rationale
 from tests.fixtures.runner_ci import ledgers, make_input
 from tests.fixtures.synthetic.market import TIMEFRAME_DEFS
 from tools.cards import readback
 from tools.ops.hypothesis_cards import card as card_module
 from tools.ops.hypothesis_cards import cli, screening
+from tools.ops.hypothesis_cards import run_stage as run_stage_module
 from tools.ops.hypothesis_cards import stages as stages_module
 from tools.ops.hypothesis_cards.card import CardFormatError, parse_card
 from tools.ops.hypothesis_cards.generate import PreregChecks, generate, prereg_note
@@ -1120,6 +1129,89 @@ def test_a_card_with_its_own_stages_is_matched_with_its_note(
     assert _write_stage(root, CARD_ID, 1, "other.yaml") == 1
     assert STAGE_REASON_WORDS[STAGE_NOT_ENTRY_ONLY] in capsys.readouterr().out
     assert not (tmp_path / "other.yaml").exists()
+
+
+def _run_stage(root: Path, card: str, *which: str) -> int:
+    """切り替えの手順を踏んだ印つきの実行。"""
+    places = ["--snapshots", "snapshots", "--out", "out", "--ledger-switched"]
+    return cli.main(["--repo", str(root), "run-stage", card, *which, *places])
+
+
+def _commit(root: Path) -> None:
+    git(root, "init", "--quiet")
+    git(root, "symbolic-ref", "HEAD", "refs/heads/main")
+    git(root, "config", "user.name", "test")
+    git(root, "config", "user.email", "test@example.invalid")
+    git(root, "config", "commit.gpgsign", "false")
+    git(root, "add", "-A")
+    git(root, "commit", "-q", "-m", "main")
+    _publish(root)
+
+
+def _publish(root: Path) -> None:
+    """いまのコミットを、手元の `origin/main` にする。"""
+    git(root, "update-ref", "refs/remotes/origin/main", "HEAD")
+
+
+def test_a_stage_is_run_only_with_the_record_in_main(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    """段の要約値は、作業中のフォルダではなく main に入った記録と比べる（D45 §20.1 の仮決定 g）。"""
+    asked: list[StageRequest] = []
+    marks: list[bool] = []
+
+    def fake(request: StageRequest, **given: Any) -> StageRefusal:
+        marks.append(given["ledger_switched"])
+        asked.append(request)
+        return StageRefusal(StageRefusalReason.CARD_RERUN_MISSING, "人工の理由")
+
+    monkeypatch.setattr(run_stage_module, "run_stage", fake)
+    isolate_git(monkeypatch, tmp_path)
+    root = _frozen_tree(tmp_path, monkeypatch)
+    assert _run_stage(root, FROZEN_ID, "--stage", "1") == 2  # main が無い
+    _commit(root)
+    assert cli.main(["--repo", str(root), "record-stages", FROZEN_ID]) == 0
+    assert _run_stage(root, FROZEN_ID, "--stage", "1") == 2  # 記録がまだ main に無い
+    assert "段の要約値の記録が無い" in capsys.readouterr().err
+    assert asked == []
+
+    git(root, "add", "-A")
+    git(root, "commit", "-q", "-m", "digests")
+    # 手元の main に入っていても、`origin/main` に無い記録とは比べない（ほかの参照も渡せない）。
+    assert _run_stage(root, FROZEN_ID, "--stage", "1") == 2
+    with pytest.raises(SystemExit):
+        _run_stage(root, FROZEN_ID, "--stage", "1", "--main-ref", "main")
+    assert asked == []
+    _publish(root)
+    # 作業中のフォルダの記録だけを書き換えても、比べる相手は変わらない。
+    (root / DIGESTS_PATH).write_text("broken", encoding="utf-8")
+    assert _run_stage(root, FROZEN_ID, "--stage", "1") == 1
+    assert "段 1: 出せない — 人工の理由（CARD_RERUN_MISSING）" in capsys.readouterr().out
+    assert _run_stage(root, FROZEN_ID, "--card-rerun") == 1
+    # 印を付けなければ、付いていないことがそのまま届く（`run_stage` が何も書かずに断る）。
+    bare = ["--card-rerun", "--snapshots", "s", "--out", "o"]
+    assert cli.main(["--repo", str(root), "run-stage", FROZEN_ID, *bare]) == 1
+    assert marks == [True, True, False]
+    stage, rerun, _ = asked
+    assert (stage.row, rerun.row) == (StageRow(1), CARD_RERUN)
+    assert stage.compare_with_rerun and rerun.compare_with_rerun
+    assert stage.strategy_text is not None and rerun.strategy_text is None
+    definition = load_strategy_file(
+        Path("s.yaml"), INITIAL_CATALOG, TIMEFRAME_DEFS, text=stage.strategy_text
+    )
+    assert strategy_digest(definition).hex == stage.strategy_digest
+
+
+def test_only_the_frozen_card_is_run_again(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    isolate_git(monkeypatch, tmp_path)
+    root = _frozen_tree(tmp_path, monkeypatch)
+    raw = card_bytes(_pullback())
+    (root / f"research/hypotheses/done/{CARD_ID}.yaml").write_bytes(raw)
+    _commit(root)
+    assert _run_stage(root, CARD_ID, "--card-rerun") == 2
+    assert "固定済みの押し目の戦略だけ" in capsys.readouterr().err
 
 
 def test_a_record_without_the_stage_or_with_another_kind_does_not_match() -> None:

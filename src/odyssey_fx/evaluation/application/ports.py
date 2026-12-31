@@ -79,6 +79,7 @@ __all__ = [
     "QualityAccessLog",
     "ResultReadFailure",
     "ResultRepository",
+    "SearchRecords",
     "SegmentPlanner",
     "SegmentRunPlan",
     "SnapshotCatalog",
@@ -435,6 +436,29 @@ class TrialLedgerAppendRefused:
             )
         if not isinstance(self.detail, str) or not self.detail:
             raise KernelValueError("TrialLedgerAppendRefused.detail must be a non-empty str")
+
+
+class SearchRecords(Protocol):
+    """計算の段の中身（`SearchExecution`）が記録を渡す先。
+
+    探索の実行では `ExperimentStore`（版のディレクトリに書く）、段の実行では `StageRecords`
+    （ファイルに書かずに受け取る。D45 §20.6）。操作の意味は `ExperimentStore` の同じ名前の操作に
+    書く。
+    """
+
+    def write_trial_start(self, record: TrialStartRecord) -> None: ...
+
+    def write_trial_run(self, record: TrialRunRecord) -> None: ...
+
+    def write_selection(self, variant: Variant, selection: FoldSelection) -> None: ...
+
+    def write_path_segment_start(self, record: PathSegmentStart) -> None: ...
+
+    def write_path_segment_end(self, record: PathSegmentEnd) -> None: ...
+
+    def write_regimes(self, report: RegimeReport) -> None: ...
+
+    def write_trade_diagnostics(self, report: TradeDiagnosticsReport) -> int: ...
 
 
 @runtime_checkable

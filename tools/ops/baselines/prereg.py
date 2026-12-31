@@ -58,6 +58,7 @@ __all__ = [
     "ROW_KIND_BASELINE",
     "ROW_KIND_NAMES",
     "ROW_KIND_SCREENING",
+    "ROW_KIND_STAGE",
     "ROW_KIND_SEARCH",
     "BaselineKey",
     "BaselinePrereg",
@@ -119,17 +120,19 @@ def is_baseline_experiment(name: str) -> bool:
 
 # --- 試行台帳の行の種類（決定 D45-9、仮置き A2-Q3。D46 の S-9 と形をそろえる） ------------
 
-#: 台帳の行の種類（表示の名前）。今の探索の実験の行・比較の基準の行・事前スクリーニング（D46）の行。
-#: 段の比較（D45 B 群）の行は、その実装 PR が種類を足す。
+#: 台帳の行の種類（表示の名前）。今の探索の実験の行・比較の基準の行・事前スクリーニング（D46）の
+#: 行・段の比較（D45 第20.6節）の行。
 ROW_KIND_SEARCH: Final = "探索"
 ROW_KIND_BASELINE: Final = "基準"
 ROW_KIND_SCREENING: Final = "事前スクリーニング"
+ROW_KIND_STAGE: Final = "段の比較"
 #: 形式の版 3 以上の行の種類の欄 `kind` の値と表示の名前（`evaluation.domain.search.LedgerRowKind`
 #: の値の写し。テストが同じことを確かめる）。
 ROW_KIND_NAMES: Final[Mapping[str, str]] = {
     "SEARCH": ROW_KIND_SEARCH,
     "BASELINE": ROW_KIND_BASELINE,
     "SCREENING": ROW_KIND_SCREENING,
+    "STAGE": ROW_KIND_STAGE,
 }
 
 

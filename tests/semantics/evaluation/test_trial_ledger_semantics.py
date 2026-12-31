@@ -45,29 +45,37 @@ from odyssey_fx.evaluation.domain.experiment import ExperimentStatus
 from odyssey_fx.evaluation.domain.search import (
     LedgerResults,
     LedgerRowKind,
+    LineageSource,
     ParameterAxis,
     ScreeningLedgerResult,
     SearchPlan,
     SearchPlanKind,
     SearchVerdict,
+    StageLedgerResult,
     StandardPurpose,
     TrialLedgerBinding,
     TrialLedgerDefect,
     TrialLedgerEntry,
     TrialLedgerEntryV3,
     TrialLedgerEntryV4,
+    TrialLedgerEntryV5,
     TrialLedgerEvent,
     TrialLedgerLine,
     count_prior_executions,
     finished_screening_entry,
+    finished_stage_entry,
     last_digest,
     ledger_kind,
     ledger_kind_of_names,
+    lineage_of,
     next_execution,
     screening_ledger_experiment_id,
     screening_result_of,
+    stage_ledger_experiment_id,
+    stage_result_of,
     unmatched_binding,
 )
+from odyssey_fx.evaluation.domain.variant import VARIANTS, Variant
 from odyssey_fx.strategy.declarations.specs import IntValue
 from tests.fixtures.evaluation.trial_ledger import (
     chain,
@@ -75,6 +83,7 @@ from tests.fixtures.evaluation.trial_ledger import (
     finished,
     ledger_path,
     screening_started,
+    stage_started,
     started,
     version_2,
     version_3,
@@ -701,3 +710,124 @@ def test_the_screening_identity_depends_on_its_five_materials() -> None:
     ]
     ids = {screening_ledger_experiment_id(**{**base, **change}) for change in changes}
     assert len(ids) == len(changes) and same not in ids
+
+
+# --- 段の比較の行（形式版 5。D45 §4.7・§20.6。決定 B2-3・B2-20）-----------------------------------
+
+
+def _stage_finished(opening: TrialLedgerEntryV5) -> TrialLedgerEntryV5:
+    return finished_stage_entry(
+        opening, result=StageLedgerResult.AVAILABLE, result_digest=digest("stage result")
+    )
+
+
+def test_the_two_lines_of_a_stage_are_read_with_the_older_versions(tmp_path: Path) -> None:
+    """段の行は、版 2〜4 の行と同じ鎖で読む。累計には実行 1・試行 1 として入り、同じ戦略の実行には
+    入らない。CI の台帳の検査も同じ読み口なので通る。"""
+    opening = stage_started("a")
+    later = started("a", 3)
+    lines = chain(
+        [
+            version_2(started("a")),
+            version_3(started("a", 2)),
+            opening,
+            _stage_finished(opening),
+            later,
+        ]
+    )
+    path = write_ledger(tmp_path, lines)
+    contents = _read(tmp_path)
+    assert contents.lines == tuple(lines)
+    closing = contents.lines[3].entry
+    assert isinstance(closing, TrialLedgerEntryV5) and closing.kind is LedgerRowKind.STAGE
+    assert closing.stage_variants == (Variant.STANDARD,) and closing.verdict is None
+    assert closing.stage_result_digest == digest("stage result")
+    assert ledgers.LEDGERS[0][2](path.read_bytes()) is None
+    counts = count_prior_executions(contents.lines, lines[4])
+    assert (counts.overlapping_executions, counts.overlapping_trials) == (3, 4 + 4 + 1)
+    assert len(counts.same_strategy) == 2
+
+
+def test_a_failed_stage_is_told_from_the_ledger_alone(tmp_path: Path) -> None:
+    """計算が失敗した段は、状態は「完了」のまま、終わり方の欄が「出せない」になる。"""
+    opening = stage_started("a")
+    closing = finished_stage_entry(
+        opening, result=StageLedgerResult.UNAVAILABLE, result_digest=digest("failed result")
+    )
+    write_ledger(tmp_path, chain([opening, closing]))
+    read = _read(tmp_path).lines
+    assert read[1].entry.status is ExperimentStatus.COMPLETED
+    assert stage_result_of(read[1]) is StageLedgerResult.UNAVAILABLE
+    assert stage_result_of(read[0]) is None
+
+
+def test_the_other_rows_keep_the_schema_version_4() -> None:
+    """形を変えるのは段の行だけ（探索・基準・事前スクリーニングの行は、今までと同じバイト列）。"""
+    assert type(started("a")) is TrialLedgerEntryV4
+    assert b"stage_variants" not in ledger_line_bytes(chain([started("a")])[0])
+
+
+def _stage_shapes() -> dict[str, list[TrialLedgerEntry]]:
+    opening = stage_started("a")
+    closing = _stage_finished(opening)
+    search = started("a")
+    return {
+        "a name without the prefix": [replace(opening, experiment_name="exp_a")],
+        "a search named as a stage": [replace(search, experiment_name="stage_exp_a")],
+        "a stage in the schema version 4": [
+            replace(search, experiment_name="stage_exp_a", kind=LedgerRowKind.STAGE)
+        ],
+        "a start with a result": [replace(opening, stage_result_digest=digest("early"))],
+        "a finish without a result": [opening, replace(closing, stage_result_digest=None)],
+        "a start with an ending": [replace(opening, stage_result=StageLedgerResult.UNAVAILABLE)],
+        "a finish without an ending": [opening, replace(closing, stage_result=None)],
+        "a finish without a status": [opening, replace(closing, status=None)],
+        "a verdict": [opening, replace(closing, verdict=SearchVerdict.INSUFFICIENT_EVIDENCE)],
+        "a screening result": [
+            opening,
+            replace(closing, screening_result=ScreeningLedgerResult.PASS),
+        ],
+        "more than one trial": [replace(opening, trial_count=4)],
+    }
+
+
+@pytest.mark.parametrize("case", list(_stage_shapes()))
+def test_the_shape_of_a_stage_row_is_checked_by_l5(tmp_path: Path, case: str) -> None:
+    entries = _stage_shapes()[case]
+    write_ledger(tmp_path, chain(entries))
+    failure = _failure(tmp_path)
+    assert (failure.kind, failure.line_number) == (TrialLedgerDefect.EVENT_SHAPE, len(entries))
+
+
+def test_the_finish_of_a_stage_keeps_the_variants_of_its_start(tmp_path: Path) -> None:
+    opening = stage_started("a")
+    write_ledger(
+        tmp_path, chain([opening, replace(_stage_finished(opening), stage_variants=VARIANTS)])
+    )
+    assert _failure(tmp_path).kind is TrialLedgerDefect.INVARIANT_MISMATCH
+
+
+def test_a_stage_is_never_the_origin_of_a_lineage() -> None:
+    lines = chain([stage_started("a")])
+    entry = lines[0].entry
+    source = LineageSource(entry.experiment_id, entry.execution)
+    found = lineage_of(lines, source, (), None)
+    assert isinstance(found, str) and "stage of a card" in found
+
+
+def test_the_identity_of_a_stage_depends_on_its_four_materials() -> None:
+    strategy = started("a").basis.standard.strategy_ref
+    base: dict[str, Any] = {
+        "card": experiment_id("a"),
+        "card_outcome": digest("outcome"),
+        "stage": "stage0",
+        "strategy": strategy,
+    }
+    changes: list[dict[str, Any]] = [
+        {},
+        {"card": experiment_id("b")},
+        {"card_outcome": digest("another outcome")},
+        {"stage": "stage1"},
+        {"strategy": replace(strategy, digest=digest("another strategy"))},
+    ]
+    assert len({stage_ledger_experiment_id(**{**base, **change}) for change in changes}) == 5

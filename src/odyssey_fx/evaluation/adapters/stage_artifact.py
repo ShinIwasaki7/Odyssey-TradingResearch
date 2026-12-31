@@ -37,6 +37,7 @@ from odyssey_fx.evaluation.adapters.fs_store import (
     _read_json_value,
     _run_record_of,
     _segment_end_of,
+    _trade_diagnostics_of,
     _write_new_json,
     ensure_experiment_directory,
     experiment_directory,
@@ -57,6 +58,7 @@ from odyssey_fx.evaluation.domain.metrics import (
     Unavailable,
 )
 from odyssey_fx.evaluation.domain.stage_run import (
+    OpenOpportunities,
     ProgramDigests,
     StageFoldResult,
     StageRow,
@@ -184,11 +186,14 @@ def _payload(result: StageRunResult) -> dict[str, Any]:
                         "trial_index": fold.trial_index,
                         "run": _canonical_json(fold.run),
                         "metrics": [_metric_payload(record) for record in fold.metrics],
+                        "open_opportunities": _canonical_json(fold.open_opportunities),
                     }
                     for fold in item.folds
                 ],
                 "segments": _canonical_json(item.segments),
+                "segment_open_opportunities": _canonical_json(item.segment_open_opportunities),
                 "path": _canonical_json(item.path),
+                "trade_diagnostics": _canonical_json(item.trade_diagnostics),
             }
             for item in result.variants
         },
@@ -199,26 +204,42 @@ def _digest(value: object, label: str) -> ContentDigest:
     return ContentDigest.sha256(str_of(value, label))
 
 
+def _open_of(payload: object) -> OpenOpportunities | None:
+    if payload is None:
+        return None
+    item = keys(payload, ("without_stop", "other"), "open_opportunities")
+    return OpenOpportunities(
+        without_stop=int_of(item["without_stop"], "open_opportunities.without_stop"),
+        other=int_of(item["other"], "open_opportunities.other"),
+    )
+
+
 def _fold_of(payload: object) -> StageFoldResult:
-    item = keys(payload, ("fold_index", "trial_index", "run", "metrics"), "stage fold")
+    names = ("fold_index", "trial_index", "run", "metrics", "open_opportunities")
+    item = keys(payload, names, "stage fold")
     trial, run = item["trial_index"], item["run"]
     return StageFoldResult(
         fold_index=int_of(item["fold_index"], "stage fold.fold_index"),
         trial_index=None if trial is None else int_of(trial, "stage fold.trial_index"),
         run=None if run is None else _run_record_of(run),
         metrics=tuple(_metric_of(each) for each in list_of(item["metrics"], "stage fold.metrics")),
+        open_opportunities=_open_of(item["open_opportunities"]),
     )
 
 
 def _variant_of(name: str, payload: object) -> StageVariantResult:
-    item = keys(payload, ("folds", "segments", "path"), "stage variant")
+    names = ("folds", "segments", "segment_open_opportunities", "path", "trade_diagnostics")
+    item = keys(payload, names, "stage variant")
+    counted = list_of(item["segment_open_opportunities"], "stage variant.segment_open")
     return StageVariantResult(
         variant=Variant(name),
         folds=tuple(_fold_of(each) for each in list_of(item["folds"], "stage variant.folds")),
         segments=tuple(
             _segment_end_of(each) for each in list_of(item["segments"], "stage variant.segments")
         ),
+        segment_open_opportunities=tuple(_open_of(each) for each in counted),
         path=_path_summary_of(item["path"]),
+        trade_diagnostics=_trade_diagnostics_of(item["trade_diagnostics"]),
     )
 
 
